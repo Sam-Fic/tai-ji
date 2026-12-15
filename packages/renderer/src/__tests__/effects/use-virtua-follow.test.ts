@@ -674,6 +674,102 @@ describe('useVirtuaFollow', () => {
     })
   })
 
+  /** [S-residual 2026-12-15] fake 滚动容器（DOM 真值路径断言用）：几何由用例声明，scrollTo 可断言 */
+  function fakeScrollEl(geo: { scrollHeight: number; scrollTop: number; clientHeight: number }) {
+    return {
+      scrollHeight: geo.scrollHeight,
+      scrollTop: geo.scrollTop,
+      clientHeight: geo.clientHeight,
+      scrollTo: vi.fn(),
+    } as unknown as HTMLElement
+  }
+
+  describe('[S-residual 2026-12-15] DOM 真值回底 / S 记账残留检测自愈 / distance 口径统一', () => {
+    it('scrollEl 注入后回底走 DOM 真值：el.scrollTo 直写（免疫 virtua 缓存），不再调 scrollToIndex', () => {
+      const el = fakeScrollEl({ scrollHeight: 2000, scrollTop: 500, clientHeight: 500 })
+      const { followToBottom } = setupFollow({ itemCount: () => 5, scrollEl: () => el })
+      followToBottom(true)
+      // force 同步路径：真值 gap = 2000-500-500 = 1000 > 1 → 直写 scrollHeight（浏览器 clamp 收口）
+      expect(el.scrollTo).toHaveBeenCalledWith({ top: 2000, behavior: 'instant' })
+      expect(mock.scrollToIndex).not.toHaveBeenCalled()
+    })
+
+    it('DOM 真值路径 gap≤1 恒等跳过（不写不滚）', () => {
+      const el = fakeScrollEl({ scrollHeight: 2000, scrollTop: 1499, clientHeight: 500 })
+      const { followToBottom } = setupFollow({ itemCount: () => 5, scrollEl: () => el })
+      followToBottom(true)
+      expect(el.scrollTo).not.toHaveBeenCalled()
+      expect(mock.scrollToIndex).not.toHaveBeenCalled()
+    })
+
+    it('「回到最新」平滑传递：smoothAllowed 放行时 behavior=smooth（原生平滑，不进 virtua jump 相位）', () => {
+      const el = fakeScrollEl({ scrollHeight: 2000, scrollTop: 500, clientHeight: 500 })
+      const { followToBottom } = setupFollow({
+        itemCount: () => 5,
+        scrollEl: () => el,
+        smoothAllowed: () => true,
+      })
+      followToBottom(true, true)
+      expect(el.scrollTo).toHaveBeenCalledWith({ top: 2000, behavior: 'smooth' })
+    })
+
+    it('smoothAllowed 门关时平滑降级即时跳（behavior=instant）', () => {
+      const el = fakeScrollEl({ scrollHeight: 2000, scrollTop: 500, clientHeight: 500 })
+      const { followToBottom } = setupFollow({
+        itemCount: () => 5,
+        scrollEl: () => el,
+        smoothAllowed: () => false,
+      })
+      followToBottom(true, true)
+      expect(el.scrollTo).toHaveBeenCalledWith({ top: 2000, behavior: 'instant' })
+    })
+
+    it('onScroll distance 补齐 endOffset：旧口径误判恢复的窗口不再翻 true（脱离阈值回 40 设计语义）', () => {
+      const { stickToBottom, onScroll } = setupFollow(
+        { endOffset: () => 100 },
+        { scrollSize: 1000, viewportSize: 500 },
+      )
+      stickToBottom.value = false
+      onScroll(500) // NaN 哨兵：只建快照
+      // offset 递减 500→470：旧口径 distance = 1000-470-500 = 30 ≤ 40 会误判恢复；
+      // 新口径 = 1000+100-470-500 = 130 > 40 → 保持脱离（真实距底 130px）
+      onScroll(470)
+      expect(stickToBottom.value).toBe(false)
+    })
+
+    it('S 残留自愈：贴底态检测到残留 → 一次 1px 位移（门防重复），残留清零后门复位', () => {
+      const el = fakeScrollEl({ scrollHeight: 2000, scrollTop: 500, clientHeight: 500 })
+      const getItemOffset = vi.fn(() => -300) // S = 300（getItemOffset(0) = -S）
+      const { onScroll } = setupFollow(
+        { scrollEl: () => el },
+        { getItemOffset: getItemOffset as unknown as (index: number) => number },
+      )
+      onScroll(600)
+      expect(el.scrollTop).toBe(499) // 一次 1px 位移触发真实 scroll → scroll-end 冲销
+      el.scrollTop = 500
+      onScroll(600)
+      expect(el.scrollTop).toBe(500) // 门生效：冲销完成前不重复位移
+      getItemOffset.mockReturnValue(0) // 冲销完成（S=0）
+      onScroll(600)
+      expect(el.scrollTop).toBe(500) // 门复位（无写入）
+      getItemOffset.mockReturnValue(-300) // 新一轮残留
+      onScroll(600)
+      expect(el.scrollTop).toBe(499) // 门已复位，自愈再次触发
+    })
+
+    it('兜底路径（无 scrollEl）：scrollToIndex 目标含 S 补偿（offset = endOffset + |S|）', async () => {
+      const getItemOffset = vi.fn((_index: number) => -300)
+      const { followIfStuck } = setupFollow(
+        { itemCount: () => 5, endOffset: () => 50 },
+        { getItemOffset: getItemOffset as unknown as (index: number) => number },
+      )
+      followIfStuck()
+      await vi.advanceTimersByTimeAsync(16)
+      // distance = 1200 + (50+300) - 500 - 500 = 550 > 1 → 写入；目标 offset = 50+300
+      expect(mock.scrollToIndex).toHaveBeenCalledWith(4, { align: 'end', offset: 350, smooth: false })
+    })
+  })
+
   describe('ManualResizeObserverStub（happy-dom RO 手动派发 stub，_virtua-mock-helper 定稿）', () => {
     beforeEach(() => {
       ManualResizeObserverStub.install()

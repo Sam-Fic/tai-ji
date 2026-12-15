@@ -57,10 +57,19 @@ export interface StartupReattachDeps {
   /** startup 先 hello 查 holder，并把实例交给 restore 的 spawn 入口。 */
   prepareHolderResume?: (sessionId: string) => Promise<boolean>
   /**
-   * 等待「live 孤儿收割完成」（startup-background-init 的收殓链 settle，含 5s 调度宽限）。
-   * 契约：永不 reject（内部全 catch）。live 孤儿未收割完不 spawn（P9 消灭双持）。
+   * 等待「live 孤儿收割完成」（startup-background-init 的收殓链 settle）。契约：永不
+   * reject（内部全 catch）。live 孤儿未收割完不 spawn（P9 消灭双持）。
    */
   waitForOrphanReap: () => Promise<void>
+  /**
+   * E 程序 N4（G5）：reattach-skip 边沿终态编排回调（组合根注入：
+   * persistSessionEnd(stopped,'reattach-skipped')（第一终态优先）+ 摘要 upsert）。
+   * filePath = checkpoint 条目 filePath（file-missing 时可能 undefined——写点自按
+   * 规则 #6 安全跳过）。两个 skip 点（file-missing / restore-failed）与收割链
+   * reject 防御分支（同 reason 词表）恒经本回调；restore 成功路径不调（occupancy
+   * 恢复真实在飞）。可选；缺省 = 不写终态（行为同旧）。
+   */
+  onSessionSkipped?: (sessionId: string, filePath: string | undefined, reason: string) => void
 }
 
 export interface StartupReattachOptions {
@@ -176,7 +185,7 @@ async function runStartupReattachOrchestrating(
 
   // ④ 等孤儿收割完成（事实判定，无时间上界）；收割 promise 意外 reject（契约永不 reject
   //    的防御兜底）时完成「全部候选跳过 + 删 checkpoint」的终态处理，返回 false 直接收束。
-  if (!(await waitForOrphanReap(ctx, report))) return report
+  if (!(await waitForOrphanReap(ctx, report, entryById))) return report
 
   // ⑤ 分批 restore（并发上限；Promise.allSettled 结构性保证单 session 失败不阻断批次，
   //    逐 session 容错在 restoreOne 内部收敛——allSettled 是第二道结构防线）。
@@ -194,7 +203,7 @@ async function runStartupReattachOrchestrating(
  * 收割 promise reject（契约外形态）时本函数完成全部候选的终态处理：逐候选记
  * reattach-skipped（restore-failed 同向的退化 lazy）+ 删 checkpoint（A6 语义）。
  */
-async function waitForOrphanReap(ctx: ReattachContext, report: ReattachReport): Promise<boolean> {
+async function waitForOrphanReap(ctx: ReattachContext, report: ReattachReport, entryById: Map<string, RuntimeCheckpointEntry>): Promise<boolean> {
   try {
     await ctx.deps.waitForOrphanReap()
     return true
@@ -202,6 +211,8 @@ async function waitForOrphanReap(ctx: ReattachContext, report: ReattachReport): 
     // 收割 promise 契约永不 reject；防御性 reject 按「未收割」处理（宁 lazy 不双持）。
     console.warn('[reattach] orphan reap wait rejected unexpectedly, skipping reattach:', e)
     for (const sessionId of report.candidates) {
+      // E 程序 N4：防御分支同走终态编排（reason 词表同 restore-failed）。
+      ctx.deps.onSessionSkipped?.(sessionId, entryById.get(sessionId)?.filePath ?? undefined, REATTACH_SKIP_RESTORE_FAILED)
       appendSkip(ctx.journal, sessionId, REATTACH_SKIP_RESTORE_FAILED,
         'orphan reap chain rejected unexpectedly; all candidates fall back to lazy (never double-spawn)')
       report.skipped.push({ sessionId, reason: REATTACH_SKIP_RESTORE_FAILED })
@@ -231,6 +242,34 @@ async function restoreCandidates(
   }
 }
 
+/** 记录 skip 事件三元组（事件回调 + journal 行 + report 登记；skip/失败两路共用）。 */
+function markSkipped(
+  input: {
+    sessionId: string
+    entry: RuntimeCheckpointEntry | undefined
+    deps: StartupReattachDeps
+    journal: CrashJournalWriter
+    report: ReattachReport
+  },
+  reason: string,
+  detailDigest: string,
+): void {
+  input.deps.onSessionSkipped?.(input.sessionId, input.entry?.filePath ?? undefined, reason)
+  appendSkip(input.journal, input.sessionId, reason, detailDigest)
+  input.report.skipped.push({ sessionId: input.sessionId, reason })
+}
+
+/** staleness skip 的 detail 文案（filePath=null 是 pi 延迟写入窗口，非磁盘缺失）。 */
+function stalenessDetail(entry: RuntimeCheckpointEntry | undefined): string {
+  return entry?.filePath
+    ? `session file missing on disk: ${entry.filePath} (deleted by user or cleaned)`
+    : 'checkpoint filePath unknown (pi delayed-write window before first flush)'
+}
+
+function errorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
+
 /** 单 session 恢复（staleness guard → restore；失败记事件，不向上抛）。 */
 async function restoreOne(input: {
   sessionId: string
@@ -240,27 +279,25 @@ async function restoreOne(input: {
   fileExists: (path: string) => boolean
   report: ReattachReport
 }): Promise<void> {
-  const { sessionId, entry, deps, journal, fileExists, report } = input
+  const { sessionId, entry, deps, fileExists } = input
   try {
     // staleness guard（D3 契约 2，消费侧职责）：filePath=null（pi 延迟写入窗口，快照未知）
     // 或会话文件已缺失（用户删除/清理）→ 跳过 + 记事件（逐 session 一条）。
     if (!entry?.filePath || !fileExists(entry.filePath)) {
-      const detail = entry?.filePath
-        ? `session file missing on disk: ${entry.filePath} (deleted by user or cleaned)`
-        : 'checkpoint filePath unknown (pi delayed-write window before first flush)'
-      appendSkip(journal, sessionId, REATTACH_SKIP_STALENESS, detail)
-      report.skipped.push({ sessionId, reason: REATTACH_SKIP_STALENESS })
+      // E 程序 N4：skip 边沿写终态 stopped（persistSessionEnd 规则 #6：文件缺失不创建
+      // sidecar——本分支文件缺失/路径未知，写点自然安全跳过）。
+      markSkipped(input, REATTACH_SKIP_STALENESS, stalenessDetail(entry))
       return
     }
     const prepared = await deps.prepareHolderResume?.(sessionId)
     if (prepared) console.log(`[reattach] holder resume prepared for ${sessionId}`)
     await deps.restore(sessionId)
-    report.restored.push(sessionId)
+    input.report.restored.push(sessionId)
   } catch (e: unknown) {
     // 逐 session 容错（D3「失败走既有 lazy，不阻断」）：记录事件后继续其余候选。
-    const message = e instanceof Error ? e.message : String(e)
-    appendSkip(journal, sessionId, REATTACH_SKIP_RESTORE_FAILED, `restore failed: ${message}`)
-    report.skipped.push({ sessionId, reason: REATTACH_SKIP_RESTORE_FAILED })
+    // E 程序 N4：restore-failed 边沿写终态 stopped（文件在场 = sidecar 落盘；恢复
+    // 失败会话不再停 idle 假中性态）。
+    markSkipped(input, REATTACH_SKIP_RESTORE_FAILED, `restore failed: ${errorMessage(e)}`)
   }
 }
 

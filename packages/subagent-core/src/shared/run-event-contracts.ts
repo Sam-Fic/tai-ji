@@ -10,7 +10,7 @@
 // 内容：
 // - EventEnvelope（seq/ts 公共信封）+ AgentIdentity（身份三元组）
 // - 11 个事件成员接口（run-created / phase-started / phase-settled / agent-started /
-//   agent-retrying / agent-settled / run-interrupted / run-resumed / run-settled /
+//   agent-settled / run-interrupted / run-resumed / run-settled /
 //   model-override / worker-log）
 // - WorkflowRunEvent 判别联合 + WorkflowRunEventInput（写侧无 seq 形态）
 // - RunEventJournal（journal 接口形态；实装在 execution/persistence/run-event-journal.ts）
@@ -206,19 +206,6 @@ export interface AgentStartedEvent extends AgentIdentity, EventEnvelope { // oe-
    * agent 模板的调用（纯 prompt 调用）或旧格式行——缺省不造键。
    */
   agentRef?: string;
-}
-
-/** `agent-retrying`——失败尝试后将退避重试（重试轨迹从脚本内部状态变为 record 事件，重试不再能掩盖事故）。 */
-export interface AgentRetryingEvent extends EventEnvelope { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
-  type: "agent-retrying";
-  /** call 关联键（见 AgentIdentity——投影按 calls[].id 关联）。 */
-  taskIndex: number;
-  /** 触发本次重试的失败尝试序号（1 起——刚失败的 attempt，退避后序号 +1 再执行）。 */
-  attempt: number;
-  /** 退避等待毫秒（指数退避，executeAgentCall 的 BACKOFF_* 常数同源）。 */
-  backoffMs: number;
-  /** 重试原因摘要（失败分类或错误文案摘要）。 */
-  reason: string;
 }
 
 /** `agent-settled`——单次 call 终局（每次尝试各一帧，attempt 区分重试波；pi 原生同名采纳）。 */
@@ -449,7 +436,6 @@ export type WorkflowRunEvent =
   | RunCreatedEvent
   | PhaseStartedEvent
   | AgentStartedEvent
-  | AgentRetryingEvent
   | AgentSettledEvent
   | PhaseSettledEvent
   | RunInterruptedEvent

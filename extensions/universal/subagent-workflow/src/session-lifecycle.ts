@@ -9,7 +9,6 @@
  *      pi-delivery-port 恒装配于 base-tool-enhance，本包零装配义务）
  *   3. 双 Service 装配 + initSession（createOrReuseServices 封装，单例语义 D8）
  *   4. GC / manifest tmp 清扫（[U4c/D6] promote 退役）/ 索引重建（[U4c/G1] boot 全量路径）/ worktree 恢复 / 保留维护回合兜底（[W1/D5] session_start 触发）
- *   5. per-session run store + kill-9 恢复循环 + evictDoneRunsBeyondCap
  *   6. SAR + engine 基线（经 SessionLifecycleResult 返回，sessionState 写入留在组合根）
  *
  * 测试入口：deps（SessionLifecycleDeps）注入 fake 即可验证装配行为，无需挂载整个
@@ -19,14 +18,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import type { ExtensionAPI, ExtensionContext, SessionStartEvent } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { oncePerProcess, toErrorMessage } from "@zhushanwen/pi-ext-guards";
-// [W2/V4 D6] 恢复链注销直落消费的 protocol SSOT（customType + status 映射单点——
-// 与 finalizeRun 直落 / reconcile-sweep 补注销同一函数，零新增定义点）。
-import { mapReasonToStatus, PENDING_UNREGISTER_ENTRY_TYPE } from "@zhushanwen/extension-protocol";
-
 // ═══ core 宿主端口消费（随迁块的依赖；production 默认实现住本文件） ═══
 import { getOrCreateChannelRegistry } from "@zhushanwen/subagent-core";
 import { DialogGlobalQueue } from "@zhushanwen/subagent-core";
@@ -40,16 +35,17 @@ import {
 import { IDENTITY_CUSTOM_TYPE, type SubagentIdentityData } from "@zhushanwen/subagent-core";
 import type { ExecutionMode } from "@zhushanwen/subagent-core";
 import { startEngineJournalGcTimer } from "@zhushanwen/subagent-core";
-// [W1 / D5] session_start 兜底触发点的统一保留维护回合：入口 + 两域目录锚——run 域 =
-// resolvePiWorkflowRunsDir（分区键 rootSessionId，布局单源在 core），record 域 =
-// getSubagentRecordsDir（同分区键）；全部经 barrel 消费（壳生产消费纪律）。
-import { reapOrphanRuns, runRetentionMaintenanceRound } from "@zhushanwen/subagent-core";
+// [W1 / D5] session_start 兜底触发点的统一保留维护回合：入口 + 目录锚——record 域 =
+// getSubagentRecordsDir（分区键 rootSessionId，布局单源在 core）；run 域清理随旧
+// record 形态退役（orphan-run-reap 对账段随 [cleanup-legacy] 一并拆除）。
+import { runRetentionMaintenanceRound } from "@zhushanwen/subagent-core";
 import { getSubagentRecordsDir } from "@zhushanwen/subagent-core";
-import { listWorkflowRunsDirs, resolvePiWorkflowRunsDir } from "@zhushanwen/subagent-core";
+import { resolvePiWorkflowRunsDir } from "@zhushanwen/subagent-core";
+// [branch-sandbox-resume B7②] 树导航门的折叠事实单源（workflow2 barrel：
+// listNewFormatRunIds 只认新格式且排除 .record.jsonl；readJournalEvents+reduce
+// 与引擎/读侧同一折叠）。
+import { listNewFormatRunIds, readJournalEvents, reduce } from "@zhushanwen/subagent-core/workflow2";
 import { ENV_ROOT_SESSION_ID } from "@zhushanwen/subagent-core";
-// workflow 族 customType 词表单源（workflow-record 现役）：引用集解析的判别
-// 字面量经 barrel 消费，勿手抄。
-import { WORKFLOW_RECORD_CUSTOM_TYPE } from "@zhushanwen/subagent-core";
 import {
   getSubagentService,
   setSubagentService,
@@ -57,17 +53,10 @@ import {
 } from "@zhushanwen/subagent-core";
 import { SubprocessAgentRunner } from "@zhushanwen/subagent-core";
 import { WorktreeManager } from "@zhushanwen/subagent-core";
-import { clearSkillPathCache } from "@zhushanwen/subagent-core";
-// kill-9 崩溃恢复四步（loadAll → failed → save → evict）收敛进 core（D8：宿主各写
-// 一遍正是 failure-mode-B）；dev 侧 u-audit-fix 的 6 个 oncePerProcess 检查随迁块
-// 从 index.ts 原样迁入（f23fbcc3c）。
-import { recoverCrashedRuns } from "@zhushanwen/subagent-core";
-import type { WorkflowRun } from "@zhushanwen/subagent-core";
 // [engine-awareness D1b] lastEngine 基线归一（随迁块 6 消费）——normalizeEngineId
 // 单一权威源在 core，直连 barrel（engine-awareness 的历史再导出范围已删，dev 侧
 // 「导入侧折叠直连」语义）
 import { normalizeEngineId } from "@zhushanwen/subagent-core";
-import { JsonlRunStore } from "./jsonl-run-store.ts";
 import { countUnsettledDeliveriesFor } from "./delivery-records-count.ts";
 // [subagent-message-steer] busy 受理承诺存储（SubagentServiceInit.createChatDeliveryStore
 // 端口的宿主实现）+ 启动重放触发点（service 创建后 fire-and-forget 补投扫描）。
@@ -160,10 +149,6 @@ export function resolveRootSessionId(ctx: ExtensionContext): string {
   return envRoot !== undefined && envRoot !== "" ? envRoot : ctx.sessionManager.getSessionId();
 }
 
-function resolveWorkflowRunsDir(ctx: ExtensionContext): string {
-  return resolvePiWorkflowRunsDir(resolveRootSessionId(ctx));
-}
-
 /**
  * session 存储树根的 state 目录触发点（孤儿对账 / 保留维护回合的枚举对象）。
  *
@@ -187,101 +172,6 @@ function resolveWorkflowRunsDir(ctx: ExtensionContext): string {
 // 进观察期而非直接删除，宽限窗兜底）。成本量级 = 全池文件流式扫描，秒级～
 // 十秒级（设计「实现落点」登记的实测预期——每 session_start 一次，oncePerProcess
 // 检查下进程内单跑）。
-
-/** Node fs 错误 code 判定（ENOENT = 路径不存在；core shared/fs-error 的 errorCodeOf
- *  未进 barrel——本地等价 helper，判据与 pi-host-run-store 的读错分通道同款）。 */
-function isEnoent(err: unknown): boolean {
-  return typeof err === "object" && err !== null && (err as NodeJS.ErrnoException).code === "ENOENT";
-}
-
-/** workflow custom entry 的最小消费视图（宽容扫描用）：customType 保持 unknown
- *  （值域分流在调用方），data 已过对象校验（字段级读取仍走 unknown 判型）。 */
-interface WorkflowCustomEntryView {
-  customType: unknown;
-  data: Record<string, unknown>;
-}
-
-/** [extractRunReferencesFromLine 检查] 是否为 data 载荷成形的 workflow custom
- *  entry（type=custom 且 data 为对象；customType 免判型——分流在调用方）。 */
-function isWorkflowCustomEntry(v: unknown): v is WorkflowCustomEntryView {
-  if (typeof v !== "object" || v === null) return false;
-  const rec = v as Record<string, unknown>;
-  return rec.type === "custom" && typeof rec.data === "object" && rec.data !== null;
-}
-
-function extractRunReferencesFromLine(line: string, out: Set<string>): void {
-  const trimmed = line.trim();
-  if (trimmed === "" || !trimmed.includes("workflow")) return; // 行级预过滤
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    return;
-  }
-  if (!isWorkflowCustomEntry(parsed)) return;
-  // v2-only：只认 v2 注册条目的 runId（v1 快照 / link 指针旧格式按不存在处理，
-  // 见本节头注释的用户裁决登记）。
-  if (
-    parsed.customType === WORKFLOW_RECORD_CUSTOM_TYPE &&
-    parsed.data.kind === "registered" &&
-    typeof parsed.data.runId === "string" &&
-    parsed.data.runId !== ""
-  ) {
-    out.add(parsed.data.runId);
-  }
-}
-
-/**
- * [裁决点 7] 采集全部存活 session 的 workflow run 引用并集（agentDir 活源）。
- *
- * sessions 布局对齐 pi 实装 getSessionsDir（config.js）：`<agentDir>/sessions`
- * 下的 encoded-cwd 子目录（session-manager.js——`--<cwd 编码>--` 目录内
- * `<ts>_<sessionId>.jsonl`）。指向错误层级会静默扫出空集，裁决点 7 的引用
- * 保护整体落空（活跃 run 误判无主）——布局锚点以 pi dist 实装为准。
- */
-async function collectAliveWorkflowRunReferences(
-  agentDir: string,
-): Promise<ReadonlySet<string>> {
-  const refs = new Set<string>();
-  let slugDirs: string[];
-  try {
-    slugDirs = listSessionSlugDirs(agentDir);
-  } catch (err) {
-    // 读错分通道（对齐 core pi-host-run-store 同款纪律）：ENOENT = 从未落盘的
-    // 正常空态，空集返回（core reapOrphanRuns 按「无引用」正常判定）；非 ENOENT
-    // （EACCES/EIO 等真 IO 故障）上抛——空集会把「引用状态不可知」折叠成「无任何
-    // 引用」的成功返回，core 的「采集失败 = 整回合跳过（宁保留）」防御（reapOrphan
-    // Runs 的 collectAliveRunReferences catch）在生产路径将不可达，持续 IO 权限
-    // 故障下被存活 session 引用的 run 会在宽限窗后被不可逆删除。
-    if (isEnoent(err)) return refs;
-    throw err;
-  }
-  const readOpts = { encoding: "utf8" as const };
-  for (const dir of slugDirs) {
-    let files: string[];
-    try {
-      files = fs.readdirSync(dir);
-    } catch (err) {
-      // 同款分通道：ENOENT = 该 slug 目录被并发清走（会话删除竞态），跳过；真 IO
-      // 故障上抛整回合跳过（该目录下 session 的引用集缺席只延后删除——但「缺席的
-      // 原因不可知」时按失败处置，不冒充空集）。
-      if (!isEnoent(err)) throw err;
-      continue;
-    }
-    for (const file of files) {
-      if (!file.endsWith(".jsonl")) continue;
-      try {
-        const content = fs.readFileSync(path.join(dir, file), readOpts);
-        for (const line of content.split("\n")) {
-          extractRunReferencesFromLine(line, refs);
-        }
-      } catch {
-        continue; // 单文件读失败跳过（宁保留——该文件的引用缺席只延后删除）
-      }
-    }
-  }
-  return refs;
-}
 
 // ── 进程级单例（dialog queue；原 index.ts module 级随域搬移） ────────────────────
 //
@@ -330,51 +220,24 @@ export interface SessionLifecycleDeps {
    * （如 scanCalls 计数）观察扫描行为，见设计 §3.1 使用者视角样例。
    */
   worktreeManager?: Pick<WorktreeManager, "scan">;
-  /**
-   * per-session run store 工厂（随迁块 5）。默认 = new JsonlRunStore({ runsDir, pi, ctx })
-   *  （per-session 新建为现状设计：store 生命周期与 session 等同，D-008/F-4）。
-   * 测试注入 fake 以控制 loadAll 行为（kill-9 恢复分支）。
-   */
-  createRunStore?: (runsDir: string, pi: ExtensionAPI, ctx: ExtensionContext) => JsonlRunStore;
-  /**
-   * [skill-reload D4] adoption 失败处置回调（组合根注入）：terminate adopted running
-   * runs（notifyDone: true——用户可见）+ 移除 sessionState 条目。terminate 依赖的
-   * LauncherDeps 完整形态（workerHost / onRunDone 通知链 / notifiedRunIds 去重窗口）
-   * 与 sessionState Map 归 workflow 域闭包（workflow-events.ts）持有，本 seam 无访问
-   * 通道，经此注入；未注入时失败处置仅完成 rebind-first + 日志（测试可观察调用）。
-   */
-  onAdoptionFailed?: (existing: SessionLifecycleResult, reason: string) => Promise<void>;
 }
 
-/** setupSessionLifecycle 的 adoption 分流入参（[skill-reload D4]）。 */
+/** setupSessionLifecycle 的入参（session_start 事件 reason 承载）。 */
 export interface SessionStartOptions {
   /**
    * session_start 事件 reason（pi SessionStartEvent.reason，SDK 锚定）。缺省视为
-   * 非 reload——现状全量装配路径（向后兼容，现有调用/测试不传即走原行为）。
+   * 非 reload。
    */
-  reason?: SessionStartEvent["reason"];
-  /**
-   * adoption 候选（既有 per-session 条目）。调用点在 reason==='reload' 时从
-   * sessionState 取；条目缺失（reload 落在首次装配 await 链中）传 undefined →
-   * 全量装配（唯一差异 = 恢复门控已跳过）。
-   */
-  existing?: SessionLifecycleResult;
+  reason?: string;
 }
 
 /** setupSessionLifecycle 装配结果——组合根据此写入 per-session sessionState。 */
 export interface SessionLifecycleResult {
   sessionId: string;
-  store: JsonlRunStore;
-  runs: Map<string, WorkflowRun>;
-  runsDir: string;
-  /** D-008 per-session SAR（subagentService 委托目标） */
+  /** per-session SAR（subagentService 委托目标）。 */
   runner: SubprocessAgentRunner;
   /** session 上下文（notifyDone 需要 GuiContext） */
   ctx: ExtensionContext;
-  /** MF-1: store 健康度。session_start 时 store.loadAll 失败则 false，
-   *  workflow 域启动时 fail-fast，避免后续 store.save 再次失败导致 run 状态不落地。
-   *  subagent 域不依赖 store，不受此标志影响。 */
-  storeHealthy: boolean;
   /** [engine-awareness D1b] 上一次已知默认引擎（session_start 初始化，per-turn 检测
    *  diff 基准）。undefined = 初始化时 config 读失败——首 turn 检测遇 undefined
    *  静默基线化，不算变更、不发通知（防首 turn 伪通知）。 */
@@ -410,6 +273,8 @@ function createOrReuseServices(pi: ExtensionAPI, ctx: ExtensionContext): Service
     modelRegistry: ctx.modelRegistry,
     sessionId: ctx.sessionManager.getSessionId(),
     ctxModel: ctx.model ?? undefined,
+    // 四象限「都不指定」的档位继承源——主 agent 跑什么档，派发的子代理就继承什么档。
+    ctxThinking: ctx.thinkingLevel,
   });
 
   // ── W3: handler 注入链路接通 ──
@@ -626,11 +491,10 @@ async function runProcessLevelMaintenance(
   }
 
   // [W1 / D5] session_start 兜底触发：统一保留维护回合（冷启动即清——进程首启
-  // 无任何新写时的清理机会，覆盖「崩溃后重开的会话」历史遗留）。两域目录锚同为
-  // rootSessionId 分区（[session-store-layout-inversion D2/D3]）：run 域 =
-  // resolveWorkflowRunsDir（`<root>/<rootSid>/workflow/runs/`），record 域 =
-  // getSubagentRecordsDir(同 rootSid)（`<root>/<rootSid>/subagents/records/`）——
-  // 两目录同树同键，否则同 run 的 journal 与 record 分落两棵树、GC 互相找不到。
+  // 无任何新写时的清理机会，覆盖「崩溃后重开的会话」历史遗留）。目录锚 =
+  // rootSessionId 分区（[session-store-layout-inversion D2/D3]）：
+  // getSubagentRecordsDir(rootSid)（`<root>/<rootSid>/subagents/records/`）；
+  // 旧 run 域锚（.record.jsonl 形态）随 [cleanup-legacy] 退役。
   // 进程级维护幂等，oncePerProcess 检查防双跑；/resume /fork 同进程复用时跳过
   // （record-only 会话的持续累积由 record 首写触发点 RecordStore.register 覆盖）。
   try {
@@ -638,7 +502,6 @@ async function runProcessLevelMaintenance(
       const rootSessionId = resolveRootSessionId(ctx);
       await runRetentionMaintenanceRound(
         {
-          stateDir: resolvePiWorkflowRunsDir(rootSessionId),
           recordsDir: getSubagentRecordsDir(rootSessionId),
         },
         {},
@@ -648,234 +511,12 @@ async function runProcessLevelMaintenance(
           toMsg: (err: unknown) => toErrorMessage(err),
         },
       );
-      // [裁决点 7]（workflow-run-resume-revision）孤儿 run 对账清理：引用集采集 =
-      // 壳侧注入点（core 不 import pi SDK——全池 session 文件流式扫描，v2 注册
-      // 条目解析，v2-only）。同维护回合触发点、
-      // 同 oncePerProcess 检查（幂等整回合）；宽限窗缺省 7 天（env 可调）。
-      // 触发范围 = session 存储树内全部 runs 目录（core listWorkflowRunsDirs 枚举，
-      // 与 core pi-host-run-store 同一单源——「引用 session 全删的目录」的残留 run
-      // 对本 session 维护回合结构性可达），判定与删除判据归 core reapOrphanRuns，本处
-      // 只做目录枚举。引用集预采集一次复用全部目录（同回合同快照，逐目录重复全池
-      // 扫描无增益）；登记文件（orphan-run-reap.json）落各自 stateDir，多目录天然
-      // 隔离。枚举读错分通道 = core listWorkflowRunsDirs 契约原样消费（树根 ENOENT
-      // 空集在函数内消化；EACCES/EIO 真故障上抛——静默折叠成空集会让持续 IO 故障
-      // 伪装成「0 个 run 待对账」，与同文件 collectAliveWorkflowRunReferences 同一口径）。
-      // 此处不接故障：真故障沿外层 catch warn 留痕并跳过本回合对账段（宁保留方向
-      // 不变；oncePerProcess 失败不落缓存，下回合触发可重试）。
-      const stateDirs = await listWorkflowRunsDirs();
-      // 引用集惰性单次采集（同回合同快照，逐目录重复全池扫描无增益）：promise 在
-      // core reapOrphanRuns 的 await 表达式内才创建——采集器上抛（真 IO 故障，
-      // 读错分通道）时拒绝被该 await 的 try/catch 即时接住，不产生提前创建导致的
-      // 未处理拒绝告警；登记文件（orphan-run-reap.json）落各自 stateDir，多目录天然隔离。
-      let aliveRefsPromise: Promise<ReadonlySet<string>> | undefined;
-      const collectAliveRefsOnce = (): Promise<ReadonlySet<string>> => {
-        aliveRefsPromise ??= collectAliveWorkflowRunReferences(agentDir);
-        return aliveRefsPromise;
-      };
-      const reapDeps = {
-        collectAliveRunReferences: collectAliveRefsOnce,
-        warn: (msg: string) => logger.warn(`[subagent-workflow] ${msg}`),
-        debug: (msg: string) => logger.debug(`[subagent-workflow] ${msg}`),
-        toMsg: (err: unknown) => toErrorMessage(err),
-      };
-      for (const dir of stateDirs) {
-        await reapOrphanRuns({ stateDir: dir }, reapDeps);
-      }
     });
   } catch (err) {
     logger.warn("[subagents] retention maintenance round failed", {
       reason: toErrorMessage(err),
     });
   }
-}
-
-/** createSessionRunState 返回值（随迁块 5 的装配产物）。 */
-interface SessionRunState {
-  store: JsonlRunStore;
-  runs: Map<string, WorkflowRun>;
-  /** MF-1: loadAll 失败则 false，workflow 域启动时 fail-fast */
-  storeHealthy: boolean;
-}
-
-/**
- * 随迁块 5：per-session run store + runs + kill-9 崩溃恢复循环 + storeHealthy 跟踪。
- *
- * MF-1: store 健康度跟踪。loadAll 失败 → storeHealthy=false，workflow 域启动时 fail-fast。
- * 崩溃恢复四步（loadAll → failed → save → evict）收敛到 core recoverCrashedRuns（D8：
- * 宿主各写一遍正是 failure-mode-B）；pending:unregister 经 hooks 外置回调在本面
- * appendEntry 直落（[W2/V4 D6] 与 reload-closeout D4 定案对齐——不经 emit；位置在
- * transition 后、save 前，对齐原内联实现）；save 走 store 冷路径（done 绕过去抖）——
- * 冷路径语义在 JsonlRunStore.save 内，不随循环归属转移。loadAll 失败的 fail-fast
- * （storeHealthy=false 停初始化）是宿主职责，core 原样上抛、这里 catch 兜住。
- */
-async function createSessionRunState(
-  runsDir: string,
-  pi: ExtensionAPI,
-  ctx: ExtensionContext,
-  deps: SessionLifecycleDeps,
-  opts: { skipRecovery: boolean },
-): Promise<SessionRunState> {
-  const store = deps.createRunStore
-    ? deps.createRunStore(runsDir, pi, ctx)
-    : new JsonlRunStore({
-        runsDir,
-        pi,
-        ctx,
-      });
-  const runs = new Map<string, WorkflowRun>();
-
-  // F-4/D-003: agent 发现走 shared/resource-discovery（ADR-031），modelService
-  // 自持 AgentRegistry（subagents/workflow 两域共用同一发现结果）。
-  // M2 修正：workflow 域 resolveAgentOpts 不再消费 agentRegistry（agent ref 交
-  // resolveIdentity），无需经 state 透传——modelService 是唯一 registry 源。
-  let storeHealthy = true;
-  // [skill-reload D4] 恢复门控：session_start(reason==='reload') 全程不跑
-  // recoverCrashedRuns（无论条目有无）。暗礁（设计 §2.4）：recoverCrashedRuns 判
-  // 「crashed」只看 record fold 出的 running 态（loadAll 产物；runs Map 内存活
-  // run 不参与判定）——loadAll 折叠重建出 running 态即经 interruptRun（终局编排
-  // 单一入口）收编，事件流不含进程存活信息、窗口内存活 run 的流同样是 running
-  // 形态——契约前提是「拥有这些 run 的进程已死」，而 reload 恰恰证明进程没死，
-  // 跑恢复即误杀窗口内存活的 run。条目缺失场景同理
-  // 门控：磁盘可能有本 session 的 running entry（前一回合 adoption 未完成又
-  // reload 的窗口），由下一次**非 reload** 的 session_start（真重启/切换）按既有
-  // kill-9 语义收编。跳过 loadAll 时无从证伪健康度：storeHealthy 保持 true
-  // （workflow 域可用，可派发新 run）。
-  if (!opts.skipRecovery) {
-    try {
-      // [B1 修复] 恢复不挂 oncePerProcess：loadAll 只认本 session 的 v2 注册
-      // 条目（record 流折叠重建，W17 定界的现行形态）、收编即向本 run 的 record
-      // 流追加 run-interrupted 转移事件（不覆盖任何文件，天然幂等）——恢复是
-      // session 级幂等操作，挂进程级检查会让同进程的后续 session_start（如 /new
-      // 后 /resume 一个上次崩溃退出的 session）重放首次 Promise、跳过 loadAll，
-      // 该 session 的 running 残留既不收编也不进 run 列表。reload 的防误杀由上方
-      // opts.skipRecovery（分流处按 reason 判定）承担，无需进程级检查。
-      const { loaded, recovered } = await recoverCrashedRuns(
-        store,
-        runs,
-        "Process killed (kill-9 or crash recovery)",
-        {
-          onRunRecovered: (payload) => {
-            // [W2/V4 D6] 注销直写权威部分：appendEntry 直接落盘，不经 emit。
-            // [reload-closeout D4] 定案「emit 链在 reload 转换窗失效、appendEntry
-            // 是唯一可靠通道」在崩溃恢复链同样适用（session_start 装配窗可能仍在
-            // reload 转换内）；pending 域消费方全部从持久化 entries 现算，直落对其
-            // 即时生效。status 经 protocol mapReasonToStatus 单点（与 finalizeRun
-            // 直落 / reconcile-sweep 补注销同一函数）；抛错由 core 侧 hook 围栏
-            // warn 留痕后恢复循环继续，差集残留交 reconcile-sweep 下次收尾。
-            pi.appendEntry(PENDING_UNREGISTER_ENTRY_TYPE, {
-              id: payload.id,
-              reason: payload.reason,
-              status: mapReasonToStatus(payload.reason),
-            });
-          },
-          // [W1 / D4] 收编终态条目补写（恢复链收编的条目半边）：core 在 journal
-          // run-settled 写入 journal 记录后回调本面，v2 终态条目经当前 pi appendEntry 落主
-          // session（注册 + 终态两条 v2 小条目的收编补齐；本 store loadAll 对
-          // 「journal 已终局而条目缺失」形态的幂等补写与此同构）。围栏在 core 消费
-          // 侧（同步抛错 warn 后恢复循环继续，lifecycle.ts hooks 契约）。
-          appendSettledEntry: (customType, data) => {
-            pi.appendEntry(customType, data);
-          },
-        },
-      );
-      logger.debug(
-        `[subagent-workflow] recoverCrashedRuns: loaded=${loaded} recovered=${recovered}`,
-      );
-    } catch (err) {
-      // QMF-4 fix: store.loadAll 失败是关键路径错误，workflow 域将未初始化
-      logger.error("[subagent-workflow] store.loadAll failed, workflow domain uninitialized", {
-        reason: toErrorMessage(err),
-      });
-      storeHealthy = false;
-    }
-  }
-  return { store, runs, storeHealthy };
-}
-
-// ── [skill-reload D4] post-reload adoption（接管而非重建） ─────────────────────
-
-/**
- * adoption 主体：接管既有条目（同引用原地改写）。成功返回原 SessionLifecycleResult
- * （sessionState.get(sid) 与 reload 前同一引用——探针红线，store/runs 不换实例）；
- * 失败（健康检查不过 / rebind 抛错）走 {@link failAdoption} 后返回
- * undefined（调用方落到全量装配）。
- */
-async function tryAdoptExistingSession(
-  pi: ExtensionAPI,
-  ctx: ExtensionContext,
-  deps: SessionLifecycleDeps,
-  existing: SessionLifecycleResult,
-  lastEngine: string | undefined,
-): Promise<SessionLifecycleResult | undefined> {
-  // 健康检查：上一回合装配时 loadAll 失败（storeHealthy=false）的 store 不具备承载
-  // 接管的写入可靠性 → 失败处置（G3 用户可见），不接管。
-  if (!existing.storeHealthy) {
-    await failAdoption(pi, ctx, deps, existing, "store unhealthy (loadAll failed in previous session_start)");
-    return undefined;
-  }
-  try {
-    // D3 rebind：store 实例跨 reload 存活（this 引用不变），原地改写 .pi/.ctx；
-    // 换入的 appendEntry 源带 stale guard（D5）。[D1] record 单源后 store 无派生视图
-    // 物化面（原 D4 快照重发随 state 快照删除而退役）——接管动作收敛为 rebind，
-    // 后续 v2 终态条目补写自动走新 pi。
-    existing.store.rebind(pi, ctx);
-  } catch (err) {
-    await failAdoption(pi, ctx, deps, existing, toErrorMessage(err));
-    return undefined;
-  }
-  // 接管：同引用原地改写（ctx 换新——旧 ctx 已被 invalidate；lastEngine 按当前
-  // config 重置基线）。跳过 store/runner 重建（幂等 last-wins）。
-  existing.ctx = ctx;
-  existing.lastEngine = lastEngine;
-  logger.debug(
-    `[subagent-workflow] adoption ok (sessionId=${existing.sessionId}, runs=${existing.runs.size})`,
-  );
-  return existing;
-}
-
-/**
- * adoption 失败处置（顺序敏感，设计 D4/r4）：
- * ① 先无条件 store.rebind(newPi, newCtx)——失败若发生在 rebind 之前，terminate
- *   的终态 flush 走未 rebind 的旧 pi 且 stale guard 未装 → 终态 failed entry 不落
- *   权威 JSONL，run 从 session 历史消失；先 rebind 让终态 flush 走新 pi，G3 可见性
- *   与权威记录同时兑现。rebind 自身再失败则跳过并日志登记终态丢失风险。
- * ②+③ 经组合根注入回调：terminateRunningRuns（notifyDone: true，用户可见）+
- *   移除 sessionState 条目（不残留半接管状态）。
- * ④ adoption=failed 归因日志（G4：可从日志直接读出因果）。
- */
-async function failAdoption(
-  pi: ExtensionAPI,
-  ctx: ExtensionContext,
-  deps: SessionLifecycleDeps,
-  existing: SessionLifecycleResult,
-  reason: string,
-): Promise<void> {
-  try {
-    existing.store.rebind(pi, ctx);
-  } catch (rebindErr) {
-    logger.warn(
-      "[subagent-workflow] adoption failure rebind also failed (terminal entries may be lost)",
-      { sessionId: existing.sessionId, reason: toErrorMessage(rebindErr) },
-    );
-  }
-  if (!deps.onAdoptionFailed) {
-    logger.warn(
-      "[subagent-workflow] adoption failure cleanup callback not injected (runs not terminated, entry not removed)",
-      { sessionId: existing.sessionId },
-    );
-  } else {
-    try {
-      await deps.onAdoptionFailed(existing, reason);
-    } catch (err) {
-      logger.error("[subagent-workflow] adoption failure cleanup failed", {
-        sessionId: existing.sessionId,
-        reason: toErrorMessage(err),
-      });
-    }
-  }
-  logger.error(
-    `[subagent-workflow] adoption=failed sessionId=${existing.sessionId} reason=${reason}`,
-  );
 }
 
 // ── 单一装配入口 ─────────────────────────────────────────────────────────────────
@@ -888,24 +529,80 @@ async function failAdoption(
  * 「失败记日志不阻断」；kill-9 恢复 save 失败 error 日志不阻断其余 run（下次
  * session_start 幂等重试）。
  */
+// ── [branch-sandbox-resume B7②] 树导航运行态门（主会话撤回/编辑拦截的 pi 侧背面）──
+
+/** session_before_tree 门是否已在本 extension runner 上注册（module 级；jiti reload 后归零 → 新 runner 重注册）。 */
+let treeGateRegistered = false;
+
+/** 树导航事件的 pi handler 签名（只消费 ctx；事件载荷含 preparation/signal 不需）。 */
+type TreeGateCtx = { sessionManager: { getSessionId(): string } };
+
+/**
+ * 本会话运行中 workflow run 集合（磁盘折叠事实单源：扫描 workflow/runs/*.jsonl，
+ * 折叠 lifecycle === running）。读错单文件保守跳过（门是撤回背壑不是恢复侧，
+ * 不可读 ≠ 在途，不阻断导航）。
+ */
+async function collectRunningWorkflowRunIds(rootSessionId: string): Promise<string[]> {
+  let runsDir: string;
+  try {
+    runsDir = resolvePiWorkflowRunsDir(rootSessionId);
+  } catch {
+    return [];
+  }
+  const running: string[] = [];
+  for (const runId of listNewFormatRunIds(runsDir)) {
+    try {
+      const view = reduce(readJournalEvents(path.join(runsDir, `${runId}.jsonl`)));
+      if (view.lifecycle === "running") running.push(runId);
+    } catch (err) {
+      logger.warn("[subagent-workflow] tree gate skipped unreadable workflow journal", {
+        detail: { runId, reason: err instanceof Error ? err.message : String(err) },
+      });
+    }
+  }
+  return running;
+}
+
+/**
+ * 注册 session_before_tree 门（幂等：同一 runner 只注册一次）。
+ *
+ * 拦截面：本会话存在 running workflow run 时，树导航（桌面撤回/编辑信令与裸 pi
+ * 侧 navigateTree 同路）被取消——防 session_tree 静默打断后台运行（UC-24）；
+ * 桌面侧的 workflow-running 错误码由 runtime 撤回编排器的同名前置检查返回，
+ * 本门是 pi 侧背壑（检查与信令之间的竞态窗 + 裸 pi 无 runtime 形态）。
+ * 中止/中断后磁盘折叠非 running → 放行（确定性事实，无时间窗）。
+ */
+function registerTreeNavigationGate(pi: ExtensionAPI): void {
+  if (treeGateRegistered) return;
+  treeGateRegistered = true;
+  pi.on("session_before_tree", async (_event: unknown, ctx: TreeGateCtx) => {
+    const sid = ctx.sessionManager.getSessionId();
+    const running = await collectRunningWorkflowRunIds(sid);
+    if (running.length === 0) return undefined;
+    logger.warn(`[subagent-workflow] tree navigation blocked (workflow-running): ${running.length} running run(s); abort or wait for settlement before rewinding`, {
+      detail: { sessionId: sid, runningRuns: running },
+    });
+    return { cancel: true };
+  });
+}
+
 export async function setupSessionLifecycle(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
   deps: SessionLifecycleDeps,
-  options?: SessionStartOptions,
+  _options?: SessionStartOptions,
 ): Promise<SessionLifecycleResult> {
   const agentDir = getAgentDir();
   const sessionId = ctx.sessionManager.getSessionId();
+
+  // [branch-sandbox-resume B7②] 树导航运行态门：注册先于装配（门独立于 Service
+  // 装配成败——装配失败也得拦住会打断后台 run 的树导航）。
+  registerTreeNavigationGate(pi);
 
   // [U7] 引擎列表同步 engines.json（幂等零写 + fail-safe；组合根注册已在
   // extension 工厂体完成，此处 registry 已含全部引擎）。写 agentDir 全局文件属
   // 跨 session 副作用——oncePerProcess 检查防 factory 二调/handler 累积双跑（u-audit-fix）。
   oncePerProcess("subagent-workflow:sync-engines-file", () => syncEnginesFile(agentDir));
-
-  // skill 路径两级缓存 session 级失效：pi 同进程可能有多个 session（TUI /new、/fork），
-  // 运行中安装的 skill 需对新 session 可见（含曾 miss 缓存的 undefined 条目与 npm 新装
-  // 包的候选目录）。session 内复用收益不变（IF8/DM3 重读发生在同 session 的重复调用）。
-  clearSkillPathCache();
 
   // ── [M4] identity 子进程写入（随迁块 1）──
   appendSubagentIdentityEntry(pi);
@@ -922,31 +619,13 @@ export async function setupSessionLifecycle(
   // 是模块级状态，reload 后归零属预期——D9）。
   await runProcessLevelMaintenance(agentDir, ctx, service, deps);
 
-  // [engine-awareness D1b] lastEngine 基线重算提前到 adoption 分流前（两分支共用）：
-  // 构造性同源——单次 reloadGlobalConfig 读取同时刷新 Service 路由缓存与 lastEngine
-  // 基准，消灭 initModel 与本处两次独立读取间的分叉窗口。ok/absent → 归一后的当前
-  // 引擎；failed → undefined（首 turn 检测静默基线化兜底）。
+  // [engine-awareness D1b] lastEngine 基线重算（构造性同源——单次 reloadGlobalConfig
+  // 读取同时刷新 Service 路由缓存与 lastEngine 基准，消灭 initModel 与本处两次独立
+  // 读取间的分叉窗口）。ok/absent → 归一后的当前引擎；failed → undefined（首 turn
+  // 检测静默基线化兜底）。
   const engineRead = modelService.reloadGlobalConfig();
   const lastEngine =
     engineRead.status === "failed" ? undefined : normalizeEngineId(engineRead.config.defaultEngine);
-
-  // ── [skill-reload D4] adoption 分流（post-reload session_start(reason==='reload')）──
-  // 恢复门控已由 isReload 承载（先于条目判断）；条目存在 → 接管（同引用原地改写，
-  // store/runner 不重建）；条目缺失（reload 落在首次装配 await 链中）→ 落到下方
-  // 全量装配，唯一差异 = 恢复门控已跳过。
-  const isReload = options?.reason === "reload";
-  if (isReload && options.existing) {
-    const adopted = await tryAdoptExistingSession(pi, ctx, deps, options.existing, lastEngine);
-    if (adopted) return adopted;
-    // adoption 失败处置已完成（rebind-first + terminate + 条目移除 + 日志）→
-    // 落到下方全量装配（session 继续可用：新建 store/runs/runner，恢复仍被门控跳过）。
-  }
-
-  // ── workflow 域：per-session store + runs + kill-9 恢复（随迁块 5）──
-  const runsDir = resolveWorkflowRunsDir(ctx);
-  const { store, runs, storeHealthy } = await createSessionRunState(runsDir, pi, ctx, deps, {
-    skipRecovery: isReload,
-  });
 
   // D-008: per-session SAR（subagentService 委托目标）——per-session session_start
   // 时创建，经 SessionLifecycleResult 传给组合根。
@@ -956,12 +635,8 @@ export async function setupSessionLifecycle(
 
   return {
     sessionId,
-    store,
-    runs,
-    runsDir,
     runner,
     ctx,
-    storeHealthy,
     lastEngine,
   };
 }

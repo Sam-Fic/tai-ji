@@ -1,7 +1,7 @@
 // src/__tests__/bash-tool.test.ts —— M1 前台委托回归 + M2 background 分支接入 +
 // M4 白名单强制后台（D3/D13）与双模式 timeout 注入 + subagent 形态同语义
 // （subagent-bash-bg 事故裁决：D14 静默降级退役，白名单/background 不再区分进程形态）
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -759,4 +759,243 @@ describe("timeout injection dual-mode (M4, 优先级 LLM 显式 > 配置默认 >
 		expect(callArg).not.toHaveProperty("maxConcurrent");
 	});
 
+});
+
+// ───────────── G3-1 护栏接线（execute 级误伤矩阵）─────────────
+// 三个子模块（force-patterns 单文件排除 / 项目级配置、log-retention、sleep-poll-guard）
+// 各有纯函数单测；本组只锁「接线」：execute 入口的分支顺序、拒绝回执形态、B2 保留落盘。
+import { readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+import { registerSpawnedTask } from "../background/task-store.ts";
+
+/** 本 worktree 根（含 .git 文件 + configs/base-tool-enhance.json）：项目级配置经真实文件加载。 */
+const WORKTREE_ROOT = fileURLToPath(new URL("../../../../../", import.meta.url));
+/** 必然不存在的 pid（远大于各平台 pid 上限，kill -0 恒 ESRCH）：B2 形态的死进程。 */
+const DEAD_PID = 999999999;
+
+function createCtxAt(cwd: string) {
+	return { cwd, sessionManager: { getSessionId: () => "sess-1" } };
+}
+
+function textOf(result: { content: Array<{ type: string; text?: string }> }): string {
+	return result.content.map((block) => block.text ?? "").join("\n");
+}
+
+/**
+ * 官方 execute 桩：按包装命令串里的 --state-file / --log 路径写「pid 已死、未转换」状态文件
+ * 与日志文件（真实场景由 wrapper 写；B2 正常完成形态）。
+ */
+function officialExecuteWritesDeadState() {
+	officialExecuteMock.mockImplementation(async (_id: string, args: { command: string }) => {
+		const statePath = /--state-file '([^']+)'/.exec(args.command)?.[1];
+		if (statePath !== undefined) {
+			writeFileSync(statePath, JSON.stringify({ pid: DEAD_PID, pidStartTimeSec: 0 }), "utf8");
+		}
+		const logPath = /--log '([^']+)'/.exec(args.command)?.[1];
+		if (logPath !== undefined) writeFileSync(logPath, "full output\n", "utf8");
+		return { content: [{ type: "text", text: "ok" }], details: undefined };
+	});
+}
+
+function tasksDirEntries(): string[] {
+	const dir = join(fgDataDir, "ext-sessions", "sess-1", "background-tasks");
+	try {
+		return readdirSync(dir);
+	} catch {
+		return [];
+	}
+}
+
+describe("G3-1 护栏接线：白名单 / 项目配置 / 截断管道 / sleep 轮询 / 日志保留", () => {
+	it("单文件测试运行留在前台（内置条目命中后被必选后置谓词放行）", async () => {
+		setupFactory();
+		officialExecuteMock.mockResolvedValue({ content: [], details: undefined });
+		const tool = createBashOverrideToolDefinition();
+		await tool.execute("t-g31-single", { command: "npx vitest run src/foo.test.ts" }, undefined, undefined, createCtx() as never);
+
+		expect(spawnBackgroundTaskMock).not.toHaveBeenCalled();
+		expect(officialExecuteMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("项目级白名单经真实 configs/base-tool-enhance.json 生效：quality-gates.mjs 转后台", async () => {
+		setupFactory();
+		spawnBackgroundTaskMock.mockReturnValue(makeSpawnedTask("node scripts/quality-gates.mjs --base main"));
+		const tool = createBashOverrideToolDefinition();
+		await tool.execute(
+			"t-g31-project",
+			{ command: "node scripts/quality-gates.mjs --base main" },
+			undefined,
+			undefined,
+			createCtxAt(WORKTREE_ROOT) as never,
+		);
+
+		expect(spawnBackgroundTaskMock).toHaveBeenCalledTimes(1);
+		expect(officialExecuteMock).not.toHaveBeenCalled();
+	});
+
+	it("项目级白名单：tree-plant.mjs 无子命令（静态门，秒级）留在前台", async () => {
+		setupFactory();
+		officialExecuteMock.mockResolvedValue({ content: [], details: undefined });
+		const tool = createBashOverrideToolDefinition();
+		await tool.execute("t-g31-project-miss", { command: "node tree-plant.mjs gates" }, undefined, undefined, createCtxAt(WORKTREE_ROOT) as never);
+
+		expect(spawnBackgroundTaskMock).not.toHaveBeenCalled();
+		expect(officialExecuteMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("强制后台路径拒绝尾随截断管道（零执行返错 + 一步替代）", async () => {
+		setupFactory();
+		spawnBackgroundTaskMock.mockReturnValue(makeSpawnedTask("pnpm test"));
+		const tool = createBashOverrideToolDefinition();
+		const result = await tool.execute("t-g31-pipe", { command: "pnpm test | tail -20" }, undefined, undefined, createCtx() as never);
+
+		expect(spawnBackgroundTaskMock).not.toHaveBeenCalled();
+		expect(officialExecuteMock).not.toHaveBeenCalled();
+		expect(result.isError).toBe(true);
+		const text = textOf(result);
+		expect(text).toContain("Refused");
+		expect(text).toContain("WITHOUT the pipe");
+	});
+
+	it("强制后台路径放行带 tee 落盘的管道（完整输出已有持久化面）", async () => {
+		setupFactory();
+		spawnBackgroundTaskMock.mockReturnValue(makeSpawnedTask("pnpm test"));
+		const tool = createBashOverrideToolDefinition();
+		await tool.execute("t-g31-tee", { command: "pnpm test | tee out.log | tail -5" }, undefined, undefined, createCtx() as never);
+
+		expect(spawnBackgroundTaskMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("sleep 轮询拦截：无可等待活跃任务时裸 sleep 放行", async () => {
+		setupFactory();
+		officialExecuteMock.mockResolvedValue({ content: [], details: undefined });
+		const tool = createBashOverrideToolDefinition();
+		const result = await tool.execute("t-g31-sleep-ok", { command: "sleep 30" }, undefined, undefined, createCtx() as never);
+
+		expect(result.isError).toBeUndefined();
+		expect(officialExecuteMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("sleep 轮询拦截：本会话有活跃后台任务时裸 sleep 拒绝（不执行、给替代动作）", async () => {
+		setupFactory();
+		registerSpawnedTask({ ...makeSpawnedTask("npm run build").task });
+		const tool = createBashOverrideToolDefinition();
+		const result = await tool.execute("t-g31-sleep-no", { command: "sleep 30" }, undefined, undefined, createCtx() as never);
+
+		expect(spawnBackgroundTaskMock).not.toHaveBeenCalled();
+		expect(officialExecuteMock).not.toHaveBeenCalled();
+		expect(result.isError).toBe(true);
+		const text = textOf(result);
+		expect(text).toContain("End this turn");
+		expect(text).toContain("bash_output");
+		expect(text).toContain("bt-1724589012-ffff");
+		expect(text).toContain("collect_results");
+	});
+
+	it("sleep 轮询拦截：dev server（builtin-longrun）活跃不算可等待任务", async () => {
+		setupFactory();
+		registerSpawnedTask({ ...makeSpawnedTask("pnpm dev").task });
+		officialExecuteMock.mockResolvedValue({ content: [], details: undefined });
+		const tool = createBashOverrideToolDefinition();
+		await tool.execute("t-g31-sleep-dev", { command: "sleep 30" }, undefined, undefined, createCtx() as never);
+
+		expect(officialExecuteMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("sleep 轮询拦截：读其他文件的就绪循环放行", async () => {
+		setupFactory();
+		registerSpawnedTask({ ...makeSpawnedTask("npm run build").task });
+		officialExecuteMock.mockResolvedValue({ content: [], details: undefined });
+		const tool = createBashOverrideToolDefinition();
+		await tool.execute(
+			"t-g31-ready",
+			{ command: "for i in $(seq 30); do sleep 1; grep -q READY /tmp/srv.log && break; done" },
+			undefined,
+			undefined,
+			createCtx() as never,
+		);
+
+		expect(officialExecuteMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("sleep 轮询拦截：轮询本会话后台任务日志的循环拒绝", async () => {
+		setupFactory();
+		registerSpawnedTask({ ...makeSpawnedTask("npm run build").task });
+		const tool = createBashOverrideToolDefinition();
+		const result = await tool.execute(
+			"t-g31-poll",
+			{ command: "while true; do sleep 5; tail -n 5 background-tasks/bt-1.log; done" },
+			undefined,
+			undefined,
+			createCtx() as never,
+		);
+
+		expect(officialExecuteMock).not.toHaveBeenCalled();
+		expect(result.isError).toBe(true);
+	});
+
+	it("B2 截断管道且未 tee：保留 <taskId>.log 并在回执附路径，其余两件照删、零登记", async () => {
+		setupFactory();
+		officialExecuteWritesDeadState();
+		const tool = createBashOverrideToolDefinition();
+		const result = await tool.execute("t-g31-retain", { command: "echo hi | tail -1" }, undefined, undefined, createCtx() as never);
+
+		const text = textOf(result);
+		expect(text).toContain("Output log retained:");
+		const retained = /Output log retained: (\S+\.log)/.exec(text)?.[1];
+		expect(retained).toBeDefined();
+		expect(existsSync(retained!)).toBe(true);
+		expect(readFileSync(retained!, "utf8")).toBe("full output\n");
+		expect(tasksDirEntries()).toEqual([retained!.split("/").pop()]);
+		expect(getAllTasks()).toHaveLength(0);
+	});
+
+	it("B2 无截断管道：三文件照旧全清，回执不附路径", async () => {
+		setupFactory();
+		officialExecuteWritesDeadState();
+		const tool = createBashOverrideToolDefinition();
+		const result = await tool.execute("t-g31-clean", { command: "echo hi" }, undefined, undefined, createCtx() as never);
+
+		expect(textOf(result)).toBe("ok");
+		expect(tasksDirEntries()).toEqual([]);
+	});
+
+	it("B2 带 tee 落盘：不保留日志", async () => {
+		setupFactory();
+		officialExecuteWritesDeadState();
+		const tool = createBashOverrideToolDefinition();
+		const result = await tool.execute("t-g31-tee-clean", { command: "echo hi | tee out.log | tail -1" }, undefined, undefined, createCtx() as never);
+
+		expect(textOf(result)).toBe("ok");
+		expect(tasksDirEntries()).toEqual([]);
+	});
+});
+
+describe("G3-1 护栏接线：审查修复回归", () => {
+	it("强制后台路径不把 || 控制符当截断管道（合法回退分支照常转后台）", async () => {
+		setupFactory();
+		spawnBackgroundTaskMock.mockReturnValue(makeSpawnedTask("pnpm test"));
+		const tool = createBashOverrideToolDefinition();
+		const result = await tool.execute(
+			"t-g31-orpipe",
+			{ command: "pnpm test || grep error /tmp/x.log" },
+			undefined,
+			undefined,
+			createCtx() as never,
+		);
+
+		expect(spawnBackgroundTaskMock).toHaveBeenCalledTimes(1);
+		expect(result.isError).toBeUndefined();
+	});
+
+	it("单文件谓词只看命中段：全量套件 + 另一段 cat 测试文件仍转后台", async () => {
+		setupFactory();
+		spawnBackgroundTaskMock.mockReturnValue(makeSpawnedTask("npx vitest run"));
+		const tool = createBashOverrideToolDefinition();
+		await tool.execute("t-g31-seg", { command: "npx vitest run && cat src/foo.test.ts" }, undefined, undefined, createCtx() as never);
+
+		expect(spawnBackgroundTaskMock).toHaveBeenCalledTimes(1);
+		expect(officialExecuteMock).not.toHaveBeenCalled();
+	});
 });

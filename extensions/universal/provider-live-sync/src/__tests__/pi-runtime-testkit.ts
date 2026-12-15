@@ -1,5 +1,5 @@
 /**
- * pi 运行时契约测试共用夹具（pi-semantics-catalog-injection 与 sdk-contract 的同款
+ * pi 运行时契约测试共用夹具（pi-semantics-registry 与 sdk-contract 的同款
  * runtime 装配、注册入参与可见集合断言）。不 mock pi 本体——契约测试的价值即
  * 「实装版 pi 的真实组合行为」，夹具只收敛重复形态，断言对象仍由各用例持有。
  */

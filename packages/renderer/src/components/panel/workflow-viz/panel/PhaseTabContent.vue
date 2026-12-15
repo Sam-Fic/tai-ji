@@ -69,7 +69,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import RunTraceTable from './RunTraceTable.vue'
-import { deriveWorkflowGanttSegments } from '../gantt-segments'
+import { createMemoizedGanttSegments } from '../gantt-segments'
 import { useWorkflowStore } from '@/stores/workflow'
 import type { WorkflowRunEventEntry, WorkflowRunRecord } from '@taiji/shared'
 
@@ -90,8 +90,9 @@ const store = useWorkflowStore()
 const entry = computed(() => store.runEventsOf(props.run.runId))
 const events = computed(() => entry.value?.events)
 
-/** 规则③头卡派生（本 phase 行）。 */
-const card = computed(() => deriveWorkflowGanttSegments(events.value ?? []).phaseCards.find((c) => c.phase === props.phase))
+/** 规则③头卡派生（本 phase 行）。[W6] 记忆化派生（本实例闭包）：同事件流引用重算直取缓存。 */
+const memoizedGanttSegments = createMemoizedGanttSegments()
+const card = computed(() => memoizedGanttSegments.derive(events.value ?? []).phaseCards.find((c) => c.phase === props.phase))
 
 /** phase 内 trace = 本 phase 归属实例（与 run 级 trace 子页同口径：agentCalls 按 phase 字段分组）。 */
 const phaseCalls = computed(() => props.run.agentCalls.filter((c) => c.phase === props.phase))

@@ -17,8 +17,9 @@
     ]
   },
   "tests": [
+    "packages/renderer/src/__tests__/composables/queue-detail-bundle.test.ts",
     "packages/renderer/src/__tests__/composables/use-file-tree-bundle.test.ts",
-    "packages/renderer/src/__tests__/composables/queue-detail-bundle.test.ts"
+    "packages/renderer/src/__tests__/stores/fileTree-keyed-isolation.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],

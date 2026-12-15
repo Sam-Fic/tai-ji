@@ -48,6 +48,19 @@ for (const [pkgDir, files] of Object.entries(doc.packages ?? {})) {
   for (const rel of files) registered.add(`${pkgDir}/${rel}`)
 }
 
+// 清单元数据自洽锁（G1-2 ②）：_meta.totalFiles 必须等于 packages 各清单长度之和。该数字是
+// 文档/CI 读「集成池有多少件」的唯一入口；曾与实际登记差 1（425 vs 424）长期无人发现——
+// 登记表本身有实况对账兜底，元数据没有。差一即红，恢复动作 = 重新生成登记表。
+const declaredTotal = doc?._meta?.totalFiles
+if (!Number.isInteger(declaredTotal) || declaredTotal !== registered.size) {
+  failedMeta(declaredTotal, registered.size)
+}
+function failedMeta(declared, actual) {
+  console.error(`[fs-pool] _meta.totalFiles=${JSON.stringify(declared)} 与登记表实际件数 ${actual} 不一致`)
+  console.error('  恢复动作：node scripts/gen-integration-fs-pool.mjs 重新生成登记表（含 _meta）并同 commit 提交。')
+  process.exit(1)
+}
+
 const missing = [...live].filter((p) => !registered.has(p)).sort()
 // 过期 = 登记了但实况闭包判定不再命中（文件已删 / mkdtemp 挪走 / 闭包链断）——live 集合
 // 已是全量判定结果，差集即过期，无需逐文件复检（与生成器逐字同源保证口径一致）。

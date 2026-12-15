@@ -83,6 +83,7 @@ import type { CrashJournalEvent } from '@taiji/shared'
 import { PI_SPAWN_MODE_ARGS, PI_SPAWN_NO_EXTENSIONS, PI_SPAWN_SKILL_FLAG, PI_SPAWN_EXTENSION_FLAG } from '@zhushanwen/pi-rpc'
 import { getCrashJournal } from '../infra/crash-journal.js'
 import { redactArgvLine } from '../infra/pi/argv-redact.js'
+import type { SpawnMarkerEntry } from '../infra/pi/spawn-markers.js'
 
 /**
  * reaped journal 行使用 schema 登记的扩展字段 pid/ppid（偏差 #32③：扩展字段登记 SSOT =
@@ -272,6 +273,12 @@ export interface ReapOrphanOptions {
    */
   readSpawnMarkers: () => string[] | null
   /**
+   * spawn 清单条目视图（E 程序 N3/E10：收割 stopped 定位链的 path→sessionId 反查源）。
+   * 可选：未注入 = reapedSessionIds 恒空（不定位不写终态，宁漏不误写）；返回 null
+   * （清单缺失/坏）同空处理。
+   */
+  readSpawnMarkerEntries?: () => SpawnMarkerEntry[] | null
+  /**
    * 进程启动时间读取注入（SIGKILL 前 pid 复用复验的防线依赖）；缺省真实执行
    * `ps -p <pid> -o lstart=`。返回 null = ps 不可用/解析失败——防线尽力而为，
    * 调用方按现状继续（不因防线缺席放弃处置）。
@@ -288,6 +295,13 @@ export interface ReapOrphanResult {
   failed: number[]
   /** 平台不支持（Windows / ps 不可用）时为 true——已知边界，非错误。 */
   unsupported: boolean
+  /**
+   * E 程序 N3/E10：成功回收孤儿按 spawn 清单反查得的 sessionId 清单（去重；定位链 =
+   * 孤儿 argv 值 ∩ 清单条目.path → 条目.sessionId）。终态 sidecar 写入与摘要 upsert
+   * 归调用方编排（本模块不触 sessionStore/publisher）。定位不可得（未注入 entries /
+   * 清单旧形态无 sessionId / fork relabel 指旧 id）= 清单缺项，宁漏不误写。
+   */
+  reapedSessionIds: string[]
 }
 
 /** ESRCH = 目标 pid 不存在（扫描到处置之间自行退出，或探活确认已死）。 */
@@ -344,6 +358,38 @@ function defaultReadProcessStartTime(pid: number): Promise<number | null> {
       resolve(Number.isNaN(parsed) ? null : parsed)
     })
   })
+}
+
+/**
+ * 收割定位链（E10/UR-2）：成功回收 pid 集 → 孤儿 argv 值 ∩ 清单条目 path → sessionId。
+ * 值匹配同判据③（=== 整 token 精确相等，禁子串/前缀）；entries 未注入/空/无 sessionId
+ * = 定位不可得，返回空（宁漏不误写）。
+ */
+function resolveReapedSessionIds(
+  reapedPids: readonly number[],
+  rows: readonly PsRow[],
+  entries: readonly SpawnMarkerEntry[] | null,
+): string[] {
+  if (!entries || entries.length === 0) return []
+  const pathToSid = new Map<string, string>()
+  for (const entry of entries) {
+    if (entry.sessionId !== undefined) pathToSid.set(entry.path, entry.sessionId)
+  }
+  if (pathToSid.size === 0) return []
+  const rowByPid = new Map(rows.map((r) => [r.pid, r] as const))
+  const located = new Set<string>()
+  for (const pid of reapedPids) {
+    const row = rowByPid.get(pid)
+    if (row === undefined) continue
+    const tokens = tokenizeArgv(row.command)
+    for (const flag of MARKER_FLAGS) {
+      for (const value of collectFlagValues(tokens, flag)) {
+        const sid = pathToSid.get(value)
+        if (sid !== undefined) located.add(sid)
+      }
+    }
+  }
+  return [...located]
 }
 
 /**
@@ -404,7 +450,7 @@ export async function reapOrphanPiProcesses(options: ReapOrphanOptions): Promise
   const signal = options.signal ?? defaultSignal
   const readProcessStartTime = options.readProcessStartTime ?? defaultReadProcessStartTime
 
-  const result: ReapOrphanResult = { scanned: 0, reaped: [], failed: [], unsupported: false }
+  const result: ReapOrphanResult = { scanned: 0, reaped: [], failed: [], unsupported: false, reapedSessionIds: [] }
 
   // 平台边界：Windows 无 ps（也无 /proc）。降级为单条 warn 的已知边界，不阻塞启动。
   if (process.platform === 'win32') {
@@ -457,6 +503,8 @@ export async function reapOrphanPiProcesses(options: ReapOrphanOptions): Promise
   })
   result.reaped = reaped
   result.failed = failed
+  // E 程序 N3：收割定位链（E10 清单条目 sessionId 反查）——空 entries / 定位不可得 = 空清单。
+  result.reapedSessionIds = resolveReapedSessionIds(result.reaped, rows, options.readSpawnMarkerEntries?.() ?? null)
   // 收殓结果汇总（D6-⑥ 配套：决策 → 结果闭环，failed 非空时归因有据）
   console.log('[orphan-reap] reap result', {
     action: 'reap_orphan_pi_result',

@@ -2744,7 +2744,7 @@ describe("model-switch", () => {
       const h = makeHarness({
         registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]),
         assertRunNotTerminal: () => {
-          throw new Error("run already terminal (done/failed/cancelled/time_limited) — no future step to apply the override");
+          throw new Error("run already terminal (done/failed/cancelled) — no future step to apply the override");
         },
       });
       const reply = await setModel(h.deps, { domain: "workflow-run", runId: "run-1" }, TARGET_MODEL);
@@ -2755,13 +2755,15 @@ describe("model-switch", () => {
       expect(h.service.getModelOverride("run-1")).toBeUndefined();
     });
 
-    it("thinking 档位预检：显式候选档位对新模型不可用 → 拒（不写）", async () => {
-      const onlyHigh = makeModel({ id: "glm-5.3-flash", reasoning: true, thinkingLevelMap: { high: true } });
-      const h = makeHarness({ registry: makeRegistry([onlyHigh]) });
+    it("thinking 档位预检：不可用档位不再拒单（记录意图，派发期钳到该模型最高可用档）", async () => {
+      const withMap = makeModel({ id: "glm-5.3-flash", reasoning: true, thinkingLevelMap: { high: true } });
+      const h = makeHarness({ registry: makeRegistry([withMap]) });
+      // 2026-12 四象限：档位不可用不是校验型失败——记录的是用户意图（xhigh），
+      // 下一回合解析器按新模型能力表钳制（这里 off..high → high）。
       const reply = await setModel(h.deps, { domain: "chat", record: h.record }, TARGET_MODEL, "xhigh");
-      expect(reply).toMatchObject({ scope: "error" });
-      if (reply.scope === "error") expect(reply.message).toMatch(/thinkingLevel "xhigh" is not available/);
-      expect(h.record.modelOverride).toBeUndefined();
+      expect(reply).toMatchObject({ scope: "chat", reply: { kind: "recorded" } });
+      expect(h.record.modelOverride?.ref).toEqual(TARGET_MODEL);
+      expect(h.record.modelOverride?.thinkingLevel).toBe("xhigh");
     });
 
     it("凭据预检 + 档位预检先于 capability 分流（无活进程路径同样生效——§7.2 步骤①）", async () => {

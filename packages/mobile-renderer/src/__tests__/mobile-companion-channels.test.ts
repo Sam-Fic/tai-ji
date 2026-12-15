@@ -94,7 +94,7 @@ describe('移动壳 form 请求链（remote-use-mobile-v2 §6.5 FormSheet 承接
 
     // 使用者视角：待回答 Sheet 在场，题干与选项逐项渲染
     expect(bodyEl('form-sheet-form-section')).not.toBeNull()
-    expect(expectBodyEl('form-sheet-form-title').textContent).toBe('用哪个数据库？')
+    expect(expectBodyEl('form-sheet-question-text').textContent).toBe('用哪个数据库？')
     expect(bodyEl('form-sheet-option-pg')).not.toBeNull()
     expect(bodyEl('form-sheet-option-mysql')).not.toBeNull()
     // 未答 Submit 禁用；form 请求在场 composer 常驻可起草（P1-2：禁发送而非隐藏）
@@ -391,7 +391,7 @@ describe('移动壳 form 请求链（remote-use-mobile-v2 §6.5 FormSheet 承接
     shellConnectionState.value = 'connected'
     await flushPromises()
     expect(bodyEl('form-sheet-form-section')).not.toBeNull()
-    expect(expectBodyEl('form-sheet-form-title').textContent).toBe('用哪个数据库？')
+    expect(expectBodyEl('form-sheet-question-text').textContent).toBe('用哪个数据库？')
   })
 
   it('回传失败（WS 未送达）→ 内联错误行可见（submit/cancel 双路）；重试成功收尾，新请求不带旧错误', async () => {

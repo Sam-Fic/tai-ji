@@ -126,4 +126,14 @@ describe('Sheet（spec §6.3 底部浮层）', () => {
     expect(emitted).toBeTruthy()
     expect(emitted?.[0]?.[0]).toBe(evt)
   })
+
+  it('键盘 inset 消费（B 地基）：面板 bottom / max-height 类消费壳级 --shell-keyboard-inset（缺省 0px 回退）', async () => {
+    // 类存在性断言（Tailwind 任意值类 = 消费点契约；单测环境无 Tailwind 产物，计算样式不可判）：
+    // bottom 抬升 + max-height 收窄两处都钉在 shell-keyboard-inset 变量上，变量由移动壳
+    // use-visual-viewport 事件驱动写入；桌面零写入 → 0px 回退，几何与旧形态等价。
+    await mountSheet()
+    const cls = contentEl().className
+    expect(cls).toContain('bottom-[var(--shell-keyboard-inset,0px)]')
+    expect(cls).toContain('max-h-[calc(var(--m-sheet-max)-var(--shell-keyboard-inset,0px))]')
+  })
 })

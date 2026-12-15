@@ -2,7 +2,7 @@
  * L3 判定核心：引用 provider-instances.json 路径的生产文件是否全部在角色登记表内、写方是否
  * 只有一个、组合根是否只把路径喂给写方构造器、extensions/ 侧引用者是否零写入调用且路径不出
  * 读侧模块。守护的不变量 = provider-instances 设计方案骨架第 1 条（runtime 唯一写方、pi
- * 扩展进程只读）与约束 C-ext-32（投喂单点）。
+ * 扩展进程只读）与约束 C-ext-32（注册表注入调用点白名单）。
  * 命令行入口与三条扫描的总览见同目录 pi-files-hygiene-scan.mjs 头注释。
  *
  * 输入文件集合（仓库相对路径 + 源文本），输出违规清单与引用统计；纯计算、零 fs。
@@ -44,7 +44,7 @@ export function isPathLiteral(text) {
  *   definition  路径公式 SSOT（纯公式模块：零变更调用，须声明登记的函数与常量）
  *   writer      唯一写方（恰一个文件；路径经构造器注入，文件内不出现路径字面量——须声明写方类且真有变更调用）
  *   composition 组合根（路径公式调用只能作为实参直接喂给写方构造器，不得落变量、不得自行拼路径）
- *   reader      读侧（零变更调用；路径只进读原语 / 本文件内函数 / 日志行；extensions/ 下的读侧还须位于投喂单点包内）
+ *   reader      读侧（零变更调用；路径只进读原语 / 本文件内函数 / 日志行；extensions/ 下的读侧还须位于注册表注入白名单的实例桥包内）
  */
 export const PATH_ROLE_REGISTRY = Object.freeze({
   'packages/extension-protocol/src/provider-store-paths.ts': Object.freeze({ role: 'definition' }),
@@ -57,8 +57,8 @@ export const PATH_ROLE_REGISTRY = Object.freeze({
 export const WRITER_CLASS_NAME = 'ProviderInstancesStore'
 
 /**
- * extensions/ 下允许引用实例路径的包前缀 = 模型可见性投喂单点包（约束 C-ext-32；
- * 同 .githooks/check_register_allowlist.py 白名单首项）。读侧出现在别的扩展包 = 第二投喂点。
+ * extensions/ 下允许引用实例路径的包前缀 = 注册表注入调用点白名单（约束 C-ext-32）的实例桥包
+ * （同 .githooks/check_register_allowlist.py 白名单首项）。读侧出现在别的扩展包 = 第二注入点。
  */
 export const EXTENSION_FEED_PACKAGE_PREFIX = 'extensions/universal/provider-live-sync/'
 
@@ -410,7 +410,7 @@ function declaredDefinitionSymbols(ts, sf) {
  *   composition-rebuilds-path    组合根引用文件名常量或路径形态字面量（第二条产出路径）
  *   reader-mutates               读侧文件出现变更调用
  *   reader-path-escapes          读侧文件把路径交给读原语 / 本文件函数 / 日志行之外的去处
- *   reader-outside-feed-package  extensions/ 下引用者不在投喂单点包内
+ *   reader-outside-feed-package  extensions/ 下引用者不在白名单实例桥包内
  */
 /** 逐文件解析 + 路径指称收集（模板只做文本级指称；解析失败文件以文本级指称兜底防盲区）。 */
 function collectParseAndReferences(ts, files, parseProblems) {
@@ -526,11 +526,11 @@ function checkDefinitionAndReaderRoles(ts, registry, present, push) {
   }
 }
 
-/** extensions/ 下引用者必须在投喂单点包内（第二投喂点拦截）。 */
+/** extensions/ 下引用者必须在白名单实例桥包内（第二注入点拦截）。 */
 function checkFeedPackageClosure(registry, push) {
   for (const [rel, entry] of Object.entries(registry)) {
     if (rel.startsWith('extensions/') && !rel.startsWith(EXTENSION_FEED_PACKAGE_PREFIX)) {
-      push('reader-outside-feed-package', rel, `extensions/ 下引用实例路径的文件（${entry.role}）不在投喂单点包 ${EXTENSION_FEED_PACKAGE_PREFIX} 内`)
+      push('reader-outside-feed-package', rel, `extensions/ 下引用实例路径的文件（${entry.role}）不在注册表注入调用点白名单的实例桥包 ${EXTENSION_FEED_PACKAGE_PREFIX} 内`)
     }
   }
 }

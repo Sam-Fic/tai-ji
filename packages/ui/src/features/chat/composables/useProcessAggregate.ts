@@ -157,6 +157,33 @@ export function useTapeScroll(params: {
   /** 未走完的程序滚动行程；为空表示当前没有程序滚动在途 */
   let trip: ScrollTrip | null = null
   let resizeObserver: ResizeObserver | null = null
+  /** [ro-raf 2026-12-15] RO 回调同步体的 pending rAF 句柄（null = 无 pending；连续投递合并一帧） */
+  let roSyncRafId: number | null = null
+
+  /** RO 投递后的同步体（贴底或量测）：由 rAF 调度执行 */
+  function syncAfterResize(): void {
+    if (params.live.value && follow.value) stickToBottom()
+    else measure()
+  }
+
+  /**
+   * [ro-raf 2026-12-15] RO 回调内不做几何读/写（stickToBottom 读 scrollHeight 写 scrollTop、
+   * measure 全行 getBoundingClientRect——回调内同步几何操作会 flush 待处理布局，与 virtua
+   * 帧内写 spacer 叠加放大 RO「undelivered notifications」环）。rAF 化 + 连续投递合并一帧；
+   * 执行时重读 live/follow（状态在帧内可能已变）。rAF 缺失分支退化为同步执行：happy-dom
+   * 与 Electron 均实现 rAF，该分支由测试 stub rAF=undefined 覆盖（防未实现 rAF 的宿主）。
+   */
+  function scheduleRoSync(): void {
+    if (typeof requestAnimationFrame === 'undefined') {
+      syncAfterResize()
+      return
+    }
+    if (roSyncRafId !== null) cancelAnimationFrame(roSyncRafId)
+    roSyncRafId = requestAnimationFrame(() => {
+      roSyncRafId = null
+      syncAfterResize()
+    })
+  }
 
   function measure(): void {
     const el = params.window.value
@@ -253,8 +280,7 @@ export function useTapeScroll(params: {
     const content = el.firstElementChild
     if (content && typeof ResizeObserver !== 'undefined') {
       resizeObserver = new ResizeObserver(() => {
-        if (params.live.value && follow.value) stickToBottom()
-        else measure()
+        scheduleRoSync()
       })
       resizeObserver.observe(content)
     }
@@ -266,6 +292,11 @@ export function useTapeScroll(params: {
   onBeforeUnmount(() => {
     resizeObserver?.disconnect()
     resizeObserver = null
+    // [ro-raf] pending rAF 一并取消（防卸载后幽灵几何读/写）
+    if (roSyncRafId !== null) {
+      cancelAnimationFrame(roSyncRafId)
+      roSyncRafId = null
+    }
   })
 
   /* 内容增长（成员增量）：进行中且跟随时贴底；落成后打开窗口时停在用户该看的位置（从第一条起）。

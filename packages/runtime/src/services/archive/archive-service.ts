@@ -18,7 +18,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { zstdCompressSync, zstdDecompressSync, constants as zlibConstants } from 'node:zlib'
 import { basename, join } from 'node:path'
-import type { ArchiveLedger, ArchiveLedgerStaging, ArchiveSummary, SessionSummary } from '@taiji/shared'
+import type { ArchiveLedger, ArchiveLedgerStaging, ArchiveSummary, SessionPurgeArchiveBatchReply, SessionPurgeBatchEntryResult, SessionSummary } from '@taiji/shared'
 import { getSessionStoreDir } from '@taiji/shared/paths'
 import { cascadeDeleteSessionContent } from '../session/session-content-cascade.js'
 // DR-1（card-03-2 收口）：归档窗口守卫（与 SessionService 门面 delete / lifecycle 聚合删除
@@ -62,8 +62,39 @@ import {
   tmpPathOf,
   writeLedgerAtomic,
 } from './archive-paths.js'
+import type { LocatedLedger } from './archive-paths.js'
 
 export { ArchiveError } from './archive-unit-io.js'
+
+/**
+ * 批量彻底删除的逐条执行并发度（purge-archive-batch）。purge 的同步段（扫描/解压/
+ * trash 子进程等待）在单线程事件循环上天然串行，并发只重叠逐条间的异步间隙
+ * （reap / btw 关线 / 废纸篓 await）；4 = 间隙重叠已饱和且广播帧不风暴的最小档。
+ * 非时间基机制（并发上限，非判死/等待）。
+ */
+const PURGE_BATCH_CONCURRENCY = 4
+
+/**
+ * 有限并发映射（结果与入参等长等序）：k 个 worker 按索引消费，逐项独立完成；
+ * 单项异常向上抛出（调用方决定逐项吸收——批量入口在 fn 内部 catch）。
+ */
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let next = 0
+  const workerCount = Math.min(limit, items.length)
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (next < items.length) {
+      const index = next++
+      results[index] = await fn(items[index])
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
 
 /** 活跃 session 的定位视图（archive 前置编排所需的最小字段）。 */
 export interface ActiveSessionRef {  // oe-exempt:20261020:wip:归档域内部形态类型（fixture/seed/context 描述），单实现为当前形态——30 天窗口内联或等第二变体
@@ -127,8 +158,23 @@ export interface ArchiveServiceDeps { // oe-exempt:20261020:framework:服务依�
   trashDirectory(dirPath: string): Promise<void>
   /** 扫描缓存失效（archive/unarchive 步骤末——删除后立即从侧栏消失的同款范式）。 */
   invalidateScanCache(): void
-  /** 整表广播（config.sessions 帧全连接送达；archiveCount 携带属 u-rpc-wiring 帧构造）。 */
-  broadcastSessionList(): void
+  /**
+   * 摘要增量通道（E 程序触发点 #12-#15，G2 方案 B；替代旧 broadcastSessionList 依赖）：
+   * archive/purge → session.removed（携 archiveCount 角标，F14）；unarchive →
+   * session.summary upsert（携 archiveCount）；压缩开始/结束 → config.archivesMeta
+   * 小帧（OQ-2）。旧整表广播面已随 Phase 2 双壳消费就绪退役。
+   */
+  notifySessionRemoved(sessionId: string, reason: 'archived' | 'purged', archiveCount?: number): void
+  /**
+   * 结构性移除批量（purge-archive-batch 尾帧：成功集合单次批量广播调用——publisher 逐 session 发帧 + 单次扫描派生的
+   * archiveCount，角标一次收敛）。缺省（既有测试 deps 未注入）= service 内退化逐条
+   * notifySessionRemoved，行为等价。
+   */
+  notifySessionsRemoved?(sessionIds: readonly string[], reason: 'archived' | 'purged', archiveCount?: number): void
+  /** unarchive 后的单会话 upsert（session 已回场；archiveCount 随帧携桌面归档角标）。 */
+  notifySessionChanged(sessionId: string, meta?: { archiveCount?: number }): void
+  /** 归档角标小帧（OQ-2）：压缩开始/结束边沿发布 config.archivesMeta。 */
+  notifyArchivesMeta(): void
   /** 恢复后的 SessionSummary 读回（unarchive reply；组装根经 scanner/lifecycle 构造）。 */
   getSessionSummary(sessionId: string): SessionSummary | undefined
   /** 汇总出声通道（生产 console.warn；测试收集断言）。 */
@@ -284,6 +330,10 @@ export class ArchiveService {
     mainPath: string | undefined,
   ): void {
     if (mainPath === undefined) return
+    // OQ-2：压缩开始边沿发布归档角标小帧（桌面归档视图「压缩中」标注的即时性载体；
+    // 列表内容零变化不发 summary——角标数在 staging 态已计入，值不变，仅作为
+    // 「有压缩开始了」的信号帧）。
+    this.deps.notifyArchivesMeta()
     void this.queueCompression(stagingLedger, unitDir).catch((e: unknown) => {
       this.deps.warn(`[archive] 后台压缩任务失败（条目保持 staging 态，启动自愈重试）(sessionId=${sessionId}): ${toMessage(e)}`)
     })
@@ -319,9 +369,10 @@ export class ArchiveService {
     // 读归档目录内明文提取名称（尾读有界）+ 写簿记骨架（D5 步骤 4）。
     const stagingLedger = writeStagingLedger({ sessionId, unitDir, originalFile, cwd })
 
-    // 步骤 5：缓存失效 + 广播（reply 由 u-rpc-wiring 层发；archiveCount 属帧构造）。
+    // 步骤 5：缓存失效 + 摘要增量 removed（reply 由 u-rpc-wiring 层发；archiveCount
+    // 角标随 removed 帧携——F14 等价保证）。列表行语义 = 该会话从侧栏消失。
     this.deps.invalidateScanCache()
-    this.deps.broadcastSessionList()
+    this.deps.notifySessionRemoved(sessionId, 'archived', this.listArchiveEntries().length)
 
     this.queueCompressionIfMain(stagingLedger, unitDir, sessionId, mainPath)
     return { sessionId }
@@ -419,12 +470,11 @@ export class ArchiveService {
         sha256: sha256Hex(compressed),
         summary,
       })
-      // 压缩完成的完成通知（D11「后台任务完成事件刷新」的事件源承载）：归档条目不在
-      // 会话列表、archiveCount 两态同计（staging/archived 均计数），会话列表帧内容不变——
-      // 广播的作用 = 提示帧本身（renderer 收帧时归档视图/摘要视图打开则重拉 config.archives，
-      // 「压缩中」标注与「摘要生成中」占位随之刷新）。拉为主：帧丢失或视图关闭时按
-      // 既有拉取路径收敛（打开视图/域内操作后刷新），无额外补偿。
-      this.deps.broadcastSessionList()
+      // 压缩完成边沿（OQ-2）：归档条目不在会话列表、archiveCount 两态同计（staging/
+      // archived 均计数），列表内容不变——不发 summary；config.archivesMeta 小帧承载
+      // 桌面归档视图「压缩中」标注消退（视图未接时收敛 = 视图内操作/重开拉取，拉为主）。
+      // 触发点 #13 的旧整表广播职责由本帧 + publisher [过渡] 通道承接。
+      this.deps.notifyArchivesMeta()
     } catch (e: unknown) {
       // 残留 tmp 不回滚（自愈行 6 清收）；条目保持 staging 态，自愈行 1 重试。
       throw new ArchiveError('archive_io_error', `压缩任务写盘失败 (sessionId=${ledger.sessionId}): ${toMessage(e)}`)
@@ -530,9 +580,10 @@ export class ArchiveService {
     })
     archiveEntryMachine.transition('restoring', 'restore_done')
 
-    // 步骤 7：缓存失效 + 广播（reply 的 SessionSummary 由 unarchive 出口构造）。
+    // 步骤 7：缓存失效 + 摘要增量 upsert（reply 的 SessionSummary 由 unarchive 出口构造；
+    // archiveCount 随 upsert 帧携——恢复后角标递减即时）。
     this.deps.invalidateScanCache()
-    this.deps.broadcastSessionList()
+    this.deps.notifySessionChanged(sessionId, { archiveCount: this.listArchiveEntries().length })
   }
 
   // ── session.purgeArchive（D5 彻底删除，全部步骤幂等）─────────────────────────
@@ -543,13 +594,27 @@ export class ArchiveService {
    * → 广播。keep-all 保守分支触发时 reply 携带 keptSubagentsDir（失败显式上报）。
    */
   async purgeArchive(sessionId: string): Promise<{ sessionId: string; keptSubagentsDir?: string }> {
-    return this.serialize(sessionId, async () => this.runPurge(sessionId))
+    return this.serialize(sessionId, async () => {
+      const result = await this.runPurgeSteps(sessionId)
+      // 步骤 7：摘要增量 removed + reply（keep-all 保守保留说明——判据 referenceScan === 'failed'；
+      // archiveCount 角标随 removed 帧携）。单条路径逐帧携带当次计数（逐次重扫派生，
+      // D5 原行为）；批量路径经 purgeArchiveBatch 合并广播，不经本处。
+      this.deps.invalidateScanCache()
+      this.deps.notifySessionRemoved(sessionId, 'purged', this.listArchiveEntries().length)
+      return result
+    })
   }
 
-  private async runPurge(sessionId: string): Promise<{ sessionId: string; keptSubagentsDir?: string }> {
+  /**
+   * purge 步骤 1-6 核心（单条与批量共用）：簿记定位与状态机门 → 插件 KV tombstone →
+   * turn 索引挂点 → 残树处置 → btw 级联 → 画布解绑 → 归档物处置 → 扫描缓存失效。
+   * preLocated：批量入口单次扫描的预定位簿记（跳过逐条全量重扫——批量 RPC 存在的
+   * 根因，O(N·M) → O(N+M)）；单条路径缺省自扫（定位门位置与串行化序不变）。
+   */
+  private async runPurgeSteps(sessionId: string, preLocated?: LocatedLedger): Promise<{ sessionId: string; keptSubagentsDir?: string }> {
     // 步骤 1：簿记存在性门（D9 表外转移 fail-fast 的落地承载——无簿记 = 归档单元不
     // 存在或已被恢复，不拒绝则后续步骤会对在场 session 执行完整删除链）。
-    const located = findLedgerBySessionId(this.archiveRoot, sessionId, this.deps.warn)
+    const located = preLocated ?? findLedgerBySessionId(this.archiveRoot, sessionId, this.deps.warn)
     if (located === null) {
       throw new ArchiveError('archive_not_found', `归档记录不存在（已恢复或已彻底删除）(sessionId=${sessionId})`)
     }
@@ -638,12 +703,74 @@ export class ArchiveService {
       ledger.status === 'archived' ? [compressedPath] : [plainPath, compressedPath]
     await disposeArchiveUnit({ unitDir, ledger, trashMain: true, mainCandidates, trash: (p) => this.deps.trash(p) })
 
-    // 步骤 7：广播 + reply（keep-all 保守保留说明——判据 referenceScan === 'failed'）。
+    // 缓存失效收尾（removed 广播归各公共入口：单条 = purgeArchive 包装逐帧携当次计数；
+    // 批量 = purgeArchiveBatch 尾帧单次批量广播调用（publisher 逐 session 发 N 帧、计数只扫一次）
+    // ——逐条 notify 在批量下会退化为 N 次全扫 + N 帧）。
     this.deps.invalidateScanCache()
-    this.deps.broadcastSessionList()
     const keptSubagentsDir =
       cascadeResult.referenceScan === 'failed' ? join(this.sessionStoreRoot, sessionId, 'subagents') : undefined
     return { sessionId, ...(keptSubagentsDir !== undefined ? { keptSubagentsDir } : {}) }
+  }
+
+  /**
+   * 批量彻底删除（session.purgeArchiveBatch）：单次扫描定位全部簿记 → 有限并发逐条
+   * 执行步骤 1-6 核心 → 收尾单次计数 + 真实删除集合单次批量广播调用（publisher 逐 session 发 removed 帧，角标一次收敛）。
+   *
+   * 与单条路径的关系：per-session 串行化（serialize）原样生效——批量内同 sessionId 去重
+   * 后仍与其他入口（单条 RPC / agent 工具）的同 session 操作互斥排队；跨 session 无互斥
+   * 需求（purge 全部步骤 per-session 作用域，共享态仅缓存失效与广播，均幂等）。
+   *
+   * per-entry 失败吸收：预扫描无簿记或执行时簿记已被并发操作删除 → 'purged'（幂等达成，
+   * 与前端原串行循环「archive_not_found 计成功」口径一致）；其余异常按 ArchiveError code
+   * （词表外归一 'archive_failed'，与单条 RPC error envelope 同口径）记 'failed'，不中断
+   * 整批。results 与入参等长等序（transport 入口对重复 id 去重；service 层对重复入参同样安全——
+   * 第二次执行时幂等门吸收为 no-op）。
+   */
+  async purgeArchiveBatch(sessionIds: readonly string[]): Promise<SessionPurgeArchiveBatchReply> {
+    // 单次扫描定位（O(M) 一次）——替代逐条 findLedgerBySessionId 的 O(N·M) 重扫。
+    const locatedAll = scanLedgers(this.archiveRoot, this.deps.warn)
+    const bySessionId = new Map(locatedAll.map((l) => [l.ledger.sessionId, l]))
+    // 真实删除集合（尾帧广播对象）：幂等 no-op（预扫描无簿记 / 执行时簿记已被并发操作
+    // 摘除）与失败条目不发 removed——前者从未在归档列表，发帧是噪声；后者仍在场。
+    const actuallyPurged: string[] = []
+    const results = await mapWithConcurrency(
+      sessionIds,
+      PURGE_BATCH_CONCURRENCY,
+      async (sessionId): Promise<SessionPurgeBatchEntryResult> => {
+        if (!bySessionId.has(sessionId)) {
+          return { sessionId, outcome: 'purged' } // 预扫描即无簿记 = 幂等达成
+        }
+        try {
+          return await this.serialize(sessionId, async () => {
+            const located = bySessionId.get(sessionId)!
+            // 执行时幂等门（串行化队列内，与单条路径步骤 1 同位置）：预扫描到执行之间
+            // 簿记被并发单条 purge 摘除的窗口，existsSync 单点复检，不重扫整根。
+            if (!existsSync(located.ledgerPath)) {
+              return { sessionId, outcome: 'purged' as const }
+            }
+            const { keptSubagentsDir } = await this.runPurgeSteps(sessionId, located)
+            actuallyPurged.push(sessionId)
+            return keptSubagentsDir !== undefined
+              ? { sessionId, outcome: 'purged_kept' as const, keptSubagentsDir }
+              : ({ sessionId, outcome: 'purged' } as const)
+          })
+        } catch (e: unknown) {
+          const errorCode = e instanceof ArchiveError ? e.code : 'archive_failed'
+          return { sessionId, outcome: 'failed', errorCode, errorMessage: toMessage(e) }
+        }
+      },
+    )
+    // 尾帧：整批收尾后的单次计数 + 真实删除集合单次批量广播调用（角标一次收敛；幂等 no-op 与
+    // 失败条目不在集合——前者不在归档列表、后者仍在场）。
+    const archiveCount = this.listArchiveEntries().length
+    if (actuallyPurged.length > 0) {
+      if (this.deps.notifySessionsRemoved !== undefined) {
+        this.deps.notifySessionsRemoved(actuallyPurged, 'purged', archiveCount)
+      } else {
+        for (const sid of actuallyPurged) this.deps.notifySessionRemoved(sid, 'purged', archiveCount)
+      }
+    }
+    return { results, archiveCount }
   }
 
   /**

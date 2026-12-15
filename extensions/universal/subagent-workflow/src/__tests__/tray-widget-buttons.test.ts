@@ -19,9 +19,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 // ── 共用 fixture 单点（tray-widget-test-fixtures：mock 注册 / record fixture / 树解包辅助；
-//    workflow-run-fixture：WorkflowRun 真聚合根 fixture）──
-// subagent-core 走真实现（runSummary 真派生视图），与 workflow-tray-widget.test 同口径——
-// 本文件只测 build* 纯函数，不装推送器，无需可控 service（分工见 fixtures 头注释）。
+// subagent-core 走真实现（runSummary 真派生视图）——本文件只测 build* 纯函数，不装推送器。
 
 import {
   TRAY_TEST_LOCALE,
@@ -33,11 +31,9 @@ import {
   segmentItems,
   trayWidgetMocks,
 } from "./tray-widget-test-fixtures.ts";
-import { makeRun } from "./workflow-run-fixture.ts";
 
-import type { SubagentRecord, WorkflowRun } from "@zhushanwen/subagent-core";
+import type { SubagentRecord } from "@zhushanwen/subagent-core";
 import { buildSubagentTrayWidget } from "../interface/gui/tray-widget.ts";
-import { buildWorkflowTrayWidget } from "../interface/gui/workflow-tray-widget.ts";
 
 /** subagent 托盘 widget 构造（中文文案 locale 固定）。 */
 function subagentWidget(records: readonly SubagentRecord[]): ReturnType<typeof buildSubagentTrayWidget> {
@@ -45,10 +41,6 @@ function subagentWidget(records: readonly SubagentRecord[]): ReturnType<typeof b
 }
 
 /** workflow 托盘 widget 构造（中文文案 locale 固定）。 */
-function workflowWidget(runs: readonly WorkflowRun[]): ReturnType<typeof buildWorkflowTrayWidget> {
-  return buildWorkflowTrayWidget(runs, TRAY_TEST_LOCALE);
-}
-
 beforeEach(() => {
   trayWidgetMocks.setWidgetDual.mockReset();
 });
@@ -203,74 +195,3 @@ describe("buildSubagentTrayWidget 行内操作按钮（M3，使用者视角）",
   });
 });
 
-describe("buildWorkflowTrayWidget 行内操作按钮（M3，使用者视角）", () => {
-  it("running 行中止按钮：commandId=taiji.workflowAbort + args.runId + danger 档 + confirm「确认中止？」（abort 不可恢复必须带确认）", () => {
-    const widget = workflowWidget([
-      makeRun({ runId: "wf-run-live", scriptName: "build", slug: "ci", status: "running", calls: [{ settled: false }] }),
-    ]);
-    expect(segmentItems(widget!.gui.component, 0)).toHaveLength(1);
-    expect(segmentActionItems(widget!.gui.component, 0)).toEqual([
-      {
-        id: "abort-wf-run-live",
-        label: "中止",
-        kind: "danger",
-        commandId: "taiji.workflowAbort",
-        args: { runId: "wf-run-live" },
-        confirm: "确认中止？",
-      },
-    ]);
-  });
-
-  it("interrupted 行续跑按钮：commandId=taiji.workflowResume + args.runId（恢复操作本体，无 danger/confirm）", () => {
-    const widget = workflowWidget([
-      makeRun({ runId: "wf-run-halt", scriptName: "halt", status: "running", interrupted: true }),
-    ]);
-    const endedItems = segmentItems(widget!.gui.component, 1);
-    expect(endedItems).toHaveLength(1);
-    const items = segmentActionItems(widget!.gui.component, 1);
-    expect(items).toEqual([
-      {
-        id: "resume-wf-run-halt",
-        label: "续跑",
-        commandId: "taiji.workflowResume",
-        args: { runId: "wf-run-halt" },
-      },
-    ]);
-    expect(items[0].kind).toBeUndefined();
-    expect(items[0].confirm).toBeUndefined();
-  });
-
-  it("终局行（done/failed）→ 无行内操作按钮（abort-only 无 pause/resume；workflow 无重派发通道，AX5）", () => {
-    const widget = workflowWidget([
-      makeRun({ runId: "wf-run-ok", scriptName: "ok", status: "done", reason: "completed" }),
-      makeRun({ runId: "wf-run-boom", scriptName: "boom", status: "done", reason: "failed" }),
-    ]);
-    expect(segmentItems(widget!.gui.component, 1)).toHaveLength(2);
-    expect(segmentActionItems(widget!.gui.component, 1)).toEqual([]);
-    for (const item of segmentItems(widget!.gui.component, 1)) {
-      expect(item).not.toHaveProperty("actions");
-    }
-  });
-
-  it("段结构（观察者）：D8 富行——段为纯 list-tree 序列；abort/resume 挂行 actions（无独立 action-bar 兄弟块）", () => {
-    const widget = workflowWidget([
-      makeRun({ runId: "wf-run-live", scriptName: "build", status: "running", calls: [{ settled: false }] }),
-      makeRun({ runId: "wf-run-halt", scriptName: "halt", status: "running", interrupted: true }),
-    ]);
-    // 段结构（观察者）：D8 富行——段为纯 list-tree 序列；abort/resume 挂行 actions（无独立 action-bar 兄弟块）
-    expectSegmentsAllListTree(widget!.gui.component);
-    expect(segmentItems(widget!.gui.component, 0)[0].actions?.map((i) => i.id)).toEqual(["abort-wf-run-live"]);
-    expect(segmentItems(widget!.gui.component, 1)[0].actions?.map((i) => i.id)).toEqual(["resume-wf-run-halt"]);
-  });
-
-  it("行 hostAction（查看入口）与行内按钮并存：导航声明不受按钮增删影响", () => {
-    const widget = workflowWidget([
-      makeRun({ runId: "wf-run-live", scriptName: "build", status: "running", calls: [{ settled: false }] }),
-    ]);
-    expect(rowHostAction(segmentItems(widget!.gui.component, 0)[0])).toEqual({
-      kind: "overlay",
-      tabId: "ui.workflow",
-      params: { runId: "wf-run-live" },
-    });
-  });
-});

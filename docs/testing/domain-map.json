@@ -163,8 +163,8 @@
         "packages/renderer/src/__tests__/panel/session-trace/trace-view.test.ts",
         "packages/renderer/src/__tests__/panel/subagent-tab-bundle.test.ts",
         "packages/renderer/src/components/panel/__tests__/SubagentTab.bundle.test.ts",
+        "packages/renderer/src/components/panel/workflow-viz/__tests__/workflow-viz-gantt-bundle.test.ts",
         "packages/renderer/src/components/panel/workflow-viz/__tests__/workflow-viz-live-bundle.test.ts",
-        "packages/renderer/src/components/panel/workflow-viz/__tests__/workflow-viz-pure-bundle.test.ts",
         "packages/renderer/src/components/panel/workflow-viz/overlay/__tests__/workflow-viz-overlay-bundle.test.ts"
       ]
     },

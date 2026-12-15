@@ -179,8 +179,28 @@ export function interleaveSkillNoticeItems(
   return out
 }
 
+/** 单条 skill-notice 系统消息 → 内联行 entry；reason 缺失/畸形返回 null（不产出行，与全量
+ *  派生的跳过语义一致）。解析是 message 对象的纯函数（ADR-0039 不可变更新：引用同 ⇒ 内容
+ *  同 ⇒ 解析结果同，引用稳定缓存以此为准）。 */
+function skillNoticeEntryOfMessage(message: Message): SkillNoticeEntry | null {
+  if (message.customType !== SKILL_NOTICE_CUSTOM_TYPE) return null
+  const details = (typeof message.details === 'object' && message.details !== null ? message.details : {}) as Record<string, unknown>
+  const reason = details['reason']
+  if (typeof reason !== 'string' || !isSkillNoticeReason(reason)) return null
+  const rawSkills = Array.isArray(details['skills']) ? details['skills'] : []
+  const skills = rawSkills.filter((s): s is string => typeof s === 'string')
+  const clientUuid = typeof details['clientUuid'] === 'string' ? details['clientUuid'] : undefined
+  return {
+    id: message.id,
+    ...(clientUuid !== undefined ? { clientUuid } : {}),
+    reason,
+    skills,
+  }
+}
+
 /**
- * 从投影的 skill-notice 系统消息派生内联行 entries。
+ * 从投影的 skill-notice 系统消息派生内联行 entries（无状态全量派生，语义基准实现；流式
+ * 热路径消费方用 createStableSkillNoticeEntries 的引用稳定形态，见 useSkillNoticeStreamItems）。
  *
  * 渲染单一来源 = core 记录投影（notice{kind:'skill'} → skill-notice 系统消息，
  * display:false 不进 systemNotice 通面）：记录层 key 幂等 + 随快照收敛，切回 / WS 重连 /
@@ -192,21 +212,63 @@ export function interleaveSkillNoticeItems(
 export function skillNoticeEntriesOfMessages(messages: readonly Message[]): DeepReadonly<SkillNoticeEntry>[] {
   const out: SkillNoticeEntry[] = []
   for (const message of messages) {
-    if (message.customType !== SKILL_NOTICE_CUSTOM_TYPE) continue
-    const details = (typeof message.details === 'object' && message.details !== null ? message.details : {}) as Record<string, unknown>
-    const reason = details['reason']
-    if (typeof reason !== 'string' || !isSkillNoticeReason(reason)) continue
-    const rawSkills = Array.isArray(details['skills']) ? details['skills'] : []
-    const skills = rawSkills.filter((s): s is string => typeof s === 'string')
-    const clientUuid = typeof details['clientUuid'] === 'string' ? details['clientUuid'] : undefined
-    out.push({
-      id: message.id,
-      ...(clientUuid !== undefined ? { clientUuid } : {}),
-      reason,
-      skills,
-    })
+    const entry = skillNoticeEntryOfMessage(message)
+    if (entry !== null) out.push(entry)
   }
   return out
+}
+
+/**
+ * skill-notice entries 的引用稳定派生源工厂（streaming perf H2）。
+ *
+ * 问题：notices computed 依赖 currentMessages，流式每帧 messages 数组替换（ADR-0039）即
+ * 重算——旧实现每帧全扫全部消息并新建全部 SkillNoticeEntry，下游 canReuseSkillNoticeView
+ * （prev.entry === item.entry 引用比对）被击穿，skillNotice 视图项每帧重建。
+ *
+ * 形态：全部状态持在工厂返回的闭包内（per-instance，禁模块级可变缓存）：
+ * - entryCache = WeakMap<Message, SkillNoticeEntry>：消息 → entry 单例。Message 不可变且
+ *   不跨 session 共享，键随消息数组替换自然失去引用被 GC 回收，无泄漏面；
+ * - lastMessages / lastNoticeMessages / lastEntries：上帧快照。
+ * 命中判定 = skill-notice 消息引用序列逐项恒等（引用同 ⇒ 解析结果同 ⇒ 输出逐字节不变）：
+ * 序列未变时严格返回上次数组引用与全部 entry 引用；序列变化时只对未见过的新消息解析建
+ * entry（WeakMap 命中即复用旧对象）。流式 100 帧只改末条 assistant 时 entries 数组引用
+ * 恒等，canReuseSkillNoticeView 100% 命中。
+ */
+export function createStableSkillNoticeEntries(): (messages: readonly Message[]) => DeepReadonly<SkillNoticeEntry>[] {
+  const entryCache = new WeakMap<Message, SkillNoticeEntry>()
+  let lastMessages: readonly Message[] | null = null
+  let lastNoticeMessages: readonly Message[] = []
+  let lastEntries: DeepReadonly<SkillNoticeEntry>[] = []
+  return (messages: readonly Message[]): DeepReadonly<SkillNoticeEntry>[] => {
+    if (messages === lastMessages) return lastEntries
+    const noticeMessages: Message[] = []
+    for (const message of messages) {
+      if (message.customType === SKILL_NOTICE_CUSTOM_TYPE) noticeMessages.push(message)
+    }
+    if (
+      noticeMessages.length === lastNoticeMessages.length &&
+      noticeMessages.every((message, i) => message === lastNoticeMessages[i])
+    ) {
+      lastMessages = messages
+      return lastEntries
+    }
+    const entries: SkillNoticeEntry[] = []
+    for (const message of noticeMessages) {
+      const cached = entryCache.get(message)
+      if (cached !== undefined) {
+        entries.push(cached)
+        continue
+      }
+      const built = skillNoticeEntryOfMessage(message)
+      if (built === null) continue
+      entryCache.set(message, built)
+      entries.push(built)
+    }
+    lastMessages = messages
+    lastNoticeMessages = noticeMessages
+    lastEntries = entries
+    return entries
+  }
 }
 
 /**
@@ -225,7 +287,11 @@ export function useSkillNoticeStreamItems(
 ): { streamItems: ComputedRef<SkillNoticeStreamItem[]> } {
   // live 订阅只承载 toast（失效类禁静默）；内联行渲染源 = 记录投影（下方 notices）。
   useSkillNoticeStream(sessionId)
-  const notices = computed(() => skillNoticeEntriesOfMessages(currentMessages.value))
+  // H2 引用稳定派生（工厂闭包 per-instance）：流式每帧 messages 数组替换不再重建全部
+  // entry，skill-notice 序列未变时 notices 引用恒等，canReuseSkillNoticeView 得以命中
+  // （机制见 createStableSkillNoticeEntries）。
+  const stableEntries = createStableSkillNoticeEntries()
+  const notices = computed(() => stableEntries(currentMessages.value))
   const streamItems = computed(() => interleaveSkillNoticeItems(renderItems.value, notices.value))
   return { streamItems }
 }

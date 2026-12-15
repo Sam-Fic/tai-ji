@@ -23,18 +23,15 @@
     "scripts/",
     "src/i18n.ts",
     "src/index.ts",
-    "src/jsonl-run-store.ts",
     "src/session-lifecycle.ts",
     "src/model-events.ts",
     "src/subagents-events.ts",
-    "src/workflow-events.ts",
-    "src/workflow-notify.ts",
     "src/delivery-records-count.ts",
     "src/chat-delivery-store.ts",
     "src/host/",
     "src/injectors/",
     "src/interface/",
-    "src/workflow-notify-reconcile.ts"
+    "src/workflow2/"
   ],
   "taiji": {
     "role": "universal",
@@ -94,7 +91,6 @@
   "devDependencies": {
     "@types/node": "^24.0.0",
     "@vitest/coverage-v8": "^4.1.9",
-    "proper-lockfile": "^4.1.2",
     "vitest": "^4.1.8"
   }
 }

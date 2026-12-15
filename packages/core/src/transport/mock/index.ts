@@ -244,7 +244,9 @@ function buildGroups(): SessionGroup[] {
 }
 
 /**
- * 模拟 runtime broadcastSessionList（create/delete/rename 后推全量分组到 global 通道）。
+ * mock 推 config.sessions 全量分组快照到 global 通道（create/delete/rename 边沿共用）。
+ * 生产形态 = SessionSummaryPublisher 增量帧（session.summary/session.removed）+ 拉取快照；
+ * mock 无 publisher 装配，以整表推送近似（VITE_MOCK dev-only，终态收敛一致）。
  * useSidebar 经 events.onGlobalType('config.sessions') 订阅（refCount 防重复），mock 直 dispatchGlobal。
  */
 function pushSessionList(): void {
@@ -614,7 +616,7 @@ const sessionImpl = {
     if (projectId !== undefined) s.projectId = projectId
     if (clientUuid !== undefined) recordMockCreate(clientUuid, s)
     fixtureSessions.push(s)
-    // 模拟 runtime create 后 broadcastSessionList（server-push 全量分组）
+    // create 后推 config.sessions 全量分组快照（mock 形态；生产 = publisher session.summary 边沿帧）
     pushSessionList()
     return { ...s }
   },
@@ -691,7 +693,7 @@ const sessionImpl = {
     const target = fixtureSessions.find((s) => s.id === sessionId)
     if (!target) throw new Error(`mock: session ${sessionId} 不存在`)
     target.label = label
-    // 模拟 runtime rename 后 broadcastSessionList
+    // rename 后推 config.sessions 全量分组快照（mock 形态）
     pushSessionList()
   },
 
@@ -710,7 +712,7 @@ const sessionImpl = {
     if (idx === -1) throw new Error(`mock: session ${sessionId} 不存在`)
     fixtureSessions.splice(idx, 1)
     delete fixtureMessages[sessionId]
-    // 模拟 runtime delete 后 broadcastSessionList
+    // delete 后推 config.sessions 全量分组快照（mock 形态）
     pushSessionList()
   },
 
@@ -731,7 +733,7 @@ const sessionImpl = {
       delete fixtureMessages[s.id]
       deleted.push(s.id)
     }
-    // 模拟 runtime deleteByCwd 后单次 broadcastSessionList
+    // deleteByCwd 后单次推 config.sessions 全量分组快照（mock 形态）
     pushSessionList()
     return { cwd, deleted, failed: [] }
   },
@@ -802,6 +804,26 @@ const sessionImpl = {
     mockArchivedSessions.delete(sessionId)
     pushSessionList()
     return { sessionId }
+  },
+
+  /**
+   * Mock 批量彻底删除：逐条复用 purgeArchive 内存语义，not-found 幂等吸收为 'purged'
+   * （与 runtime 口径一致）；mock 无 keep-all 分支，恒干净删除。archiveCount = 收尾后计数。
+   */
+  async purgeArchiveBatch(sessionIds: string[]): Promise<import('@taiji/shared').SessionPurgeArchiveBatchReply> {
+    const results: import('@taiji/shared').SessionPurgeBatchEntryResult[] = []
+    for (const sessionId of [...new Set(sessionIds)]) {
+      await sleep(TIMING.ack)
+      const idx = mockArchives.findIndex((a) => a.sessionId === sessionId)
+      if (idx !== -1) {
+        mockArchives.splice(idx, 1)
+        mockArchivedSessions.delete(sessionId)
+      }
+      // idx === -1：archive_not_found 幂等达成，计 'purged'（与 runtime 批量口径一致）。
+      results.push({ sessionId, outcome: 'purged' })
+    }
+    pushSessionList()
+    return { results, archiveCount: mockArchives.length }
   },
 
   /** Mock 归档列表：内存数组快照（调用方突变不污染源）。 */
@@ -879,8 +901,8 @@ const sessionImpl = {
   /**
    * Mock run DAG 蓝图（workflow-visualization §3.1-5；[G4 锚定补齐] 同因：门面三元下 mock
    * 缺成员即接口同构破）。[D8 定稿②③] 按 runId 查预置表返回——成功臂 fixtureDagByRun
-   * （预置成品 DAG，mock 内不跑解析器）、错误臂 fixtureDagErrors（parse_failed 演员——
-   * 降级断言 V5①/OV4 的唯一数据源）；未登记 runId 恒 record_not_found 领域回执
+   * （预置成品 DAG，mock 内不跑解析器）、错误臂 fixtureDagErrors（dag-error 演员——
+   * 降级断言的唯一数据源）；未登记 runId 恒 record_not_found 领域回执
    *（形态对齐 real 错误臂；未登记 runId 的降级形态仍由本负例承载）。
    */
   async getWorkflowDag(sessionId: string, runId: string): Promise<WorkflowDagReply> {
@@ -981,12 +1003,12 @@ const sessionImpl = {
    * （applyRecord / applySnapshot）不因缺字段走兼容分支。
    * 不抛错——保持与 real domain 签名同构（facade 三元要求），renderer 的 reconcile 路径在 mock 下走空 snapshot + stateSnapshot。
    */
-  async subscribe(_sessionId: string, _fromSeq?: number, _reason?: import('@taiji/shared').ResyncReason): Promise<ServerMessageMap['session.subscribe']> {
+  async subscribe(_sessionId: string, _fromSeq?: number, _reason?: import('@taiji/shared').ResyncReason, _opts?: { includeSnapshot?: boolean }): Promise<ServerMessageMap['session.subscribe']> {
     await sleep(TIMING.ack)
     return { snapshot: [], stateSnapshot: [], lastSeq: 0, entries: [], watermark: 0, inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] }, pending: [], notices: [], fileChanges: [] }
   },
 
-  async subscribeByOrdinal(_sessionId: string, _fromOrdinal?: number, _reason?: import('@taiji/shared').ResyncReason): Promise<ServerMessageMap['session.subscribe']> {
+  async subscribeByOrdinal(_sessionId: string, _fromOrdinal?: number, _reason?: import('@taiji/shared').ResyncReason, _opts?: { includeSnapshot?: boolean }): Promise<ServerMessageMap['session.subscribe']> {
     await sleep(TIMING.ack)
     return {
       snapshot: [],

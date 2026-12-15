@@ -42,7 +42,7 @@ import type {
 // ./quota-call-refresh，本文件仅登记 type→payload 映射
 import type { QuotaCallRefreshConfig } from './quota-call-refresh'
 import type { SubagentRecord } from './subagent'
-import type { WorkflowDag, WorkflowDagFinding, WorkflowRunEventEntry, WorkflowRunRecord } from './workflow'
+import type { WorkflowDag, WorkflowRunEventEntry, WorkflowRunRecord } from './workflow'
 import type { PiLaunchPreset, PresetUsageEntry, ThinkingLevel } from './pi-preset'
 import type { SourceDetectResult } from './migration'
 import type {
@@ -61,6 +61,8 @@ import type {
   SessionUnarchiveReply,
   SessionPurgeArchiveRequest,
   SessionPurgeArchiveReply,
+  SessionPurgeArchiveBatchRequest,
+  SessionPurgeArchiveBatchReply,
   ConfigArchivesReply,
 } from './archive'
 // codemode 域：payload/reply 形状 SSOT 在 ./codemode（codemode 设计 D1/A1，本文件仅登记
@@ -275,7 +277,7 @@ export type ClientMessageType =
   // 的归档态版本）；config.archives 拉归档列表（拉为主——打开归档视图时调用）。命名避开
   // session.restore（已承载「重开 dead session 重新 spawn pi」语义）。reply 与 request 同名
   //（payload 消费型，session.getSubagentStreamState 同模式）。
-  | 'session.archive' | 'session.unarchive' | 'session.purgeArchive' | 'config.archives'
+  | 'session.archive' | 'session.unarchive' | 'session.purgeArchive' | 'session.purgeArchiveBatch' | 'config.archives'
   | 'message.send' | 'message.abort'
   // delivery.*（投递所有权内核 D5，ADR-0046 配对）：renderer 统一提交/单条撤销/全量回收回草稿/
   // 断连重报四 RPC。submit 后内核永不拒绝（排队取代拒绝）。
@@ -595,6 +597,7 @@ export const CLIENT_MESSAGE_TYPES = [
   'session.migrateImage',
   'notice.append',
   'session.purgeArchive',
+  'session.purgeArchiveBatch',
   'session.rename',
   'body.subscribe',
   'session.removeAttachment',
@@ -1351,7 +1354,10 @@ export interface ClientMessageMap {
   // （若 ring 内已淘汰 fromSeq 之前的消息则返回全量 snapshot + reply 标记 gap=true）。
   // reply 'session.subscribe' { snapshot: ServerMessage[]; lastSeq: number; gap?: boolean }。
   // [chat-log T-c] reason：同 session.history（重连 / runtime 重启 / seq 回拉的路径标注）。
-  'session.subscribe': { sessionId: string; fromOrdinal?: number; fromSeq?: number; reason?: ResyncReason }
+  // includeSnapshot（E7 轻量订阅）：false = 轻量订阅——仅订阅状态/生命周期帧（reply 只带
+  // stateSnapshot/lastSeq），不拉消息快照与 entries；缺省 true = 完整快照订阅（向后兼容，
+  // 既有客户端零改动）。
+  'session.subscribe': { sessionId: string; fromOrdinal?: number; fromSeq?: number; reason?: ResyncReason; includeSnapshot?: boolean }
   // session.unsubscribe（runtime-message-bus wave:runtime-wiring 补登记，对应 IF7 契约）：
   // renderer 切走 session 时调用（可选），触发 bus.unsubscribe 减少不活跃 session 的 live push 开销。
   // 不调也安全——ws 断开时 ConnectionManager.onClose → bus.unsubscribeAll 兜底。
@@ -1384,6 +1390,8 @@ export interface ClientMessageMap {
   'session.archive': SessionArchiveRequest
   'session.unarchive': SessionUnarchiveRequest
   'session.purgeArchive': SessionPurgeArchiveRequest
+  // session.purgeArchiveBatch：批量彻底删除（单次扫描定位 + 有限并发 + 广播合并；请求形状 SSOT = ./archive）。
+  'session.purgeArchiveBatch': SessionPurgeArchiveBatchRequest
   // config.archives：归档列表拉取（无参数——列表 = 归档目录扫描全量派生，D9 不变量 3）。
   'config.archives': Record<string, never>
   // message.send：images 是 Cmd+V 富呈现通路的图片数据（base64，不含 data: 前缀）。
@@ -1957,6 +1965,13 @@ export const MESSAGE_BLOCKED_CODE: MessageBlockedCode = 'message_blocked'
 
 export type ServerMessageType =
   | 'session.created' | 'session.deleted' | 'session.deletedByCwd' | 'config.sessions' | 'session.history' | 'session.switched'
+  // session.summary / session.removed（E 程序「会话摘要投影 + 增量通道」G2，方案 B）：
+  // 按会话增量 upsert / remove（last-value、幂等）。**不经 message-bus**（无 seq、
+  // 无 ring、无 stateSnapshot 回放——design F11 删除裁定：重连收敛只靠 config.sessions
+  // 拉取快照；runtime 侧 TOPIC_TABLE 注释同源，机器检查 scripts/check-summary-channel.mjs）。
+  // 帧经 broker 全局通道广播（与 config.sessions 同通路），payload 顶层 sessionId
+  // 供 route-inbound sid 路由 + 跨会话消费面（core 分发骨架为 Phase 2 branch-client）。
+  | 'session.summary' | 'session.removed'
   | 'session.compacting' | 'session.compacted' | 'session.compactBackground' | 'session.renamed' | 'session.forkNotice' | 'session.skillNotice' | 'session.handoffStarted' | 'session.handoffComplete' | 'session.handoffAborted' | 'session.setProject'
   // session.occupancy（session-occupancy-send-closure P3）：占用四维快照（turn/compacting/
   // bash/handingOff）广播（state topic，
@@ -2121,7 +2136,12 @@ export type ServerMessageType =
   // （request = 发起记录，reply = 记录身份三件套 {seq, epoch, key}）。
   | 'notice.append'
   // session 归档域 reply（与 request 同名，payload 消费型——session.getSubagentStreamState 同模式）
-  | 'session.archive' | 'session.unarchive' | 'session.purgeArchive' | 'config.archives'
+  | 'session.archive' | 'session.unarchive' | 'session.purgeArchive' | 'session.purgeArchiveBatch' | 'config.archives'
+  // config.archivesMeta（E 程序 OQ-2 采纳裁定）：归档角标小帧（≈40B，全局通道，payload
+  // 无 sessionId）。承载整表广播退役后桌面归档视图「压缩中」标注的即时性——runtime 在
+  // 归档压缩开始/结束边沿发布（archive-service）；不经 message-bus（同 session.summary
+  // 族的 F11 裁定）。
+  | 'config.archivesMeta'
   | 'session.exited'
   // D7（u8-pi-respawn）：pi 崩溃自动恢复结果推送（payload 见
   // ServerMessageMapBase 两行注释）。
@@ -2698,17 +2718,16 @@ export type SessionEditAndResendReply =
  * session.getWorkflowDag 的错误码闭集（workflow-visualization 设计 §3.1-5 全枚举，
  * 字面量逐字对齐；改码须先改设计再同步此处与 workflow-viz-protocol.test.ts 锚定集）。
  * 值语义：
- * - parse_failed：脚本含解析器不支持的语法（解析器 fail-fast，不产半个错误 DAG）；
- * - unsupported：脚本过 acorn 解析但方言 lint 有 error 级违规（静态结构事实不可得，
- *   不产半个 DAG；reply 附 findings 摘要供降级展示）；
- * - no_script_source：旧格式 run（run-created 帧无 scriptSource——record 单源收敛前）；
- * - record_not_found：record 文件不存在或已被清理（v1 run / 过保留期——点击列表中
- *   这类 run 打开 overlay 即触发，非边角）；
+ * - legacy_format_unsupported：预留给 wf2- 形态 id 但仅存旧 `.record.jsonl` 的合成形态
+ *   （真实旧 run id 不匹配 wf2 id 词表，runtime 读侧路由 record_not_found；工具 / 命令
+ *   侧则先经 isWorkflowRunId 词表判 invalid_params；静态指引无重试）；
+ * - no_script_source：journal 首帧无冻结 scriptSource（解析器写前冻结缺失）；
+ * - record_not_found：journal 文件不存在或已被清理（点击列表中这类 run 打开 overlay
+ *   即触发，非边角）；
  * - path_rejected：路径白名单拒绝（防御性返回）。
  */
 export type WorkflowDagErrorCode =
-  | 'parse_failed'
-  | 'unsupported'
+  | 'legacy_format_unsupported'
   | 'no_script_source'
   | 'record_not_found'
   | 'path_rejected'
@@ -2717,11 +2736,10 @@ export type WorkflowDagErrorCode =
  * session.getWorkflowDag 的 reply（workflow-visualization 设计 §3.1-5）。
  *
  * 成功形态：{ sessionId, runId, dag }——DAG JSON（WorkflowDag，runtime 按 runId 内存缓存、
- * 仅缓存成功结果，失败不缓存故 parse_failed 可重试）。
- * 错误形态：{ sessionId, runId, code, message, findings? }——五码闭集（见 WorkflowDagErrorCode）。错误臂
+ * 仅缓存成功结果）。
+ * 错误形态：{ sessionId, runId, code, message }——四码闭集（见 WorkflowDagErrorCode）。错误臂
  * 不走统一 error envelope——它们是设计内领域回执（renderer 按码分流降级形态：
- * parse_failed 给重试解析入口；unsupported 展示方言 lint findings 摘要（仅该码携带
- * findings，可可选字段——其余码不带）；no_script_source / record_not_found 静态指引、无重试
+ * legacy_format_unsupported / no_script_source / record_not_found 静态指引、无重试
  * 按钮），判别字段 code。RPC 通道错误（service 抛错走 server 中央 catch）另走
  * error envelope；两通道在 renderer 侧经同一错误适配函数归一为「DAG 不可得 + 原因码」。
  * 两臂恒带 sessionId——C-comm-05 会话隔离（runtime→前端消息必须带 sessionId，
@@ -2729,15 +2747,18 @@ export type WorkflowDagErrorCode =
  */
 export type WorkflowDagReply =
   | { sessionId: string; runId: string; dag: WorkflowDag }
-  | { sessionId: string; runId: string; code: WorkflowDagErrorCode; message: string; findings?: WorkflowDagFinding[] }
+  | { sessionId: string; runId: string; code: WorkflowDagErrorCode; message: string }
 
 /**
  * session.getWorkflowRunEvents 的错误码闭集（workflow-visualization 设计 §3.1-2
- * 降级路径「事件流 RPC 失败错误二分」的结构化半边）：record_not_found → 静态指引
- * 「该 run 无事件流记录（旧格式或已清理）」；暂时性失败走 RPC 通道错误 error
+ * 降级路径「事件流 RPC 失败错误二分」的结构化半边）：legacy_format_unsupported →
+ * 预留给 wf2- 形态 id 但仅存旧 `.record.jsonl` 的合成形态（真实旧 run id 路由
+ * record_not_found——runtime 读侧；工具/命令侧先经 id 词表判 invalid_params）静态指引；
+ * record_not_found → 静态指引
+ * 「该 run 无事件流记录（已清理）」；暂时性失败走 RPC 通道错误 error
  * envelope → 子页错误 + 重试按钮——两形态在 renderer 侧归一。
  */
-export type WorkflowRunEventsErrorCode = 'record_not_found'
+export type WorkflowRunEventsErrorCode = 'record_not_found' | 'legacy_format_unsupported'
 
 /**
  * session.getWorkflowRunEvents 的 reply（workflow-visualization 设计 §3.1-4 D4）。
@@ -3194,6 +3215,21 @@ export interface ServerMessageMapBase {
   // 变更点）= 归档目录条目数（侧栏归档入口角标数据源），reply 与广播帧均携带；可选字段
   //（旧 runtime / mock 缺省 = 无归档数据，消费方按 0 隐藏角标）。
   'config.sessions': { groups: SessionGroup[]; archiveCount?: number }
+  // session.summary（E 程序方案 B）：按会话增量 upsert（last-value、幂等；无 seq、无 ring、
+  // 无 stateSnapshot 回放——design F11 删除裁定，重连收敛只靠 config.sessions 拉取快照）。
+  // payload.sessionId 顶层在场（路由规则 #7 + 跨会话消费面分流）；session 为完整
+  // SessionSummary（非字段级 delta——单帧 ~1KB，delta 无收益）。archiveCount?：仅归档
+  // 域边沿携带（unarchive upsert，桌面角标消费，F14 等价保证）；非归档边沿恒缺省。
+  // **字段封闭性约束**：summary 若未来引入无界载荷（如内嵌摘要文本），必须先登记
+  // outbound-frame-registry LARGE_FIELD_REGISTRY（广播通道 × 连接数放大面）。
+  'session.summary': { sessionId: string; session: SessionSummary; archiveCount?: number }
+  // session.removed（同上族）：按会话移除（删除 / 归档 / purge / deleteByCwd 出列表）。
+  // reason 封闭枚举；archiveCount? 仅 archived/purged 边沿携带（桌面归档角标同源）。
+  'session.removed': { sessionId: string; reason: 'deleted' | 'deleteByCwd' | 'archived' | 'purged'; archiveCount?: number }
+  // config.archivesMeta（OQ-2）：归档角标小帧（全局通道）。archiveCount 与 config.sessions
+  // 帧同源同语义（listArchiveEntries 过滤 .restoring 后长度）；压缩开始/结束边沿发布，
+  // 桌面归档视图消费（Phase 2 branch-client 接线）。
+  'config.archivesMeta': { archiveCount: number }
   /** config.systemPrompt：reply + broadcast + 初始推送三用。corrupted=true 表示磁盘配置损坏已回退默认（SR5）。 */
   'config.systemPrompt': { config: SystemPromptConfig; corrupted?: boolean }
   // config.uiLocaleSet：config.setUiLocale 的 ack 型 reply（无读回字段——写盘失败走错误信封）。
@@ -3444,6 +3480,9 @@ export interface ServerMessageMapBase {
   'session.archive': SessionArchiveReply
   'session.unarchive': SessionUnarchiveReply
   'session.purgeArchive': SessionPurgeArchiveReply
+  // session.purgeArchiveBatch：批量彻底删除 reply——per-entry 结果逐条承载（失败不中断整批），
+  // archiveCount 为整批收尾后的单次扫描计数（替代逐条 removed 帧的逐次重扫角标口径）。
+  'session.purgeArchiveBatch': SessionPurgeArchiveBatchReply
   'config.archives': ConfigArchivesReply
   // session.subagents：当前 session 派生的 subagent 列表。
   // [W1 读路径换源] 数据源 = runtime 每会话内存派生视图（pi entry 游标 + record 事件文件 journal tail
@@ -4519,6 +4558,7 @@ export interface ReplyPayloadMap {
   'session.archive': ServerMessageMap['session.archive']
   'session.unarchive': ServerMessageMap['session.unarchive']
   'session.purgeArchive': ServerMessageMap['session.purgeArchive']
+  'session.purgeArchiveBatch': ServerMessageMap['session.purgeArchiveBatch']
   'config.archives': ServerMessageMap['config.archives']
   // plugin.* RPC reply 映射（plugin-message-handler.ts 全部发 reply）：
   //  - plugin.list / toggle / uninstall / install → reply 'config.plugins' { plugins }（前端读 plugins 列表刷新 UI）

@@ -98,6 +98,8 @@ vi.mock('@/api', () => ({
 }))
 vi.mock('@taiji/core/transport/api', () => ({
   onGlobalType: vi.fn(() => () => {}),
+  onCrossSession: vi.fn(() => () => {}),
+  command: vi.fn(() => Promise.resolve({})),
 }))
 
 beforeEach(() => {
@@ -144,6 +146,28 @@ describe('桌面壳 SessionApiPort 适配器透传（rest 传播形态）', () =
     expect(sessionApi.migrateImage).toHaveBeenCalledWith({
       fromPath: '/tmp/a.png', sessionId: 's1', fileName: 'a.png',
     })
+  })
+
+  it('[E 程序 branch-client] onSessionUpsert/onSessionRemoved 适配：onCrossSession 收窄帧 type 后透传 payload', () => {
+    const port: SessionApiPort = buildSessionApiPort()
+    const upserts: Array<{ sessionId: string; session: { id: string } }> = []
+    const removed: Array<{ sessionId: string; reason: string }> = []
+
+    const unsubUpsert = port.onSessionUpsert!((p) => upserts.push(p))
+    const unsubRemoved = port.onSessionRemoved!((p) => removed.push(p))
+
+    expect(events.onCrossSession).toHaveBeenCalledTimes(2)
+    const upsertAdapter = vi.mocked(events.onCrossSession).mock.calls[0]![0]
+    const removedAdapter = vi.mocked(events.onCrossSession).mock.calls[1]![0]
+    // session.summary 帧命中 → payload 透传；其他 type 静默滤除
+    upsertAdapter({ type: 'session.summary', payload: { sessionId: 's1', session: { id: 's1' } } } as never)
+    upsertAdapter({ type: 'message.complete', payload: {} } as never)
+    expect(upserts).toEqual([{ sessionId: 's1', session: { id: 's1' } }])
+    // session.removed 帧命中 → payload 透传
+    removedAdapter({ type: 'session.removed', payload: { sessionId: 's2', reason: 'deleted' } } as never)
+    expect(removed).toEqual([{ sessionId: 's2', reason: 'deleted' }])
+    expect(typeof unsubUpsert).toBe('function')
+    expect(typeof unsubRemoved).toBe('function')
   })
 
   it('onConfigSessions 改编：handler 收 msg.payload.groups，返回退订函数', () => {

@@ -21,8 +21,7 @@
  * 进入子进程。改为指令内容直传（不写盘、无临时文件）。
  */
 
-import type { AgentCallOpts } from "./models/types.ts";
-import { resolveSkillPath } from "./skill-discovery.ts";
+import type { AgentCallOpts } from "../shared/agent-call-types.ts";
 import { stringifySchemaCached } from "../shared/schema-jsonify.ts";
 
 export interface ResolveResult {
@@ -151,11 +150,9 @@ export function resolveAgentOpts(opts: AgentCallOpts): ResolveResult {
 
   // Resolve skill name to SKILL.md path
   if (opts.skill) {
-    const skillPath = resolveSkillPath(opts.skill);
-    if (!skillPath) {
-      return { opts, error: `Skill not found: ${opts.skill}. Searched .agents/skills/ and ~/.pi/agent/skills/` };
-    }
-    opts = { ...opts, skillPath };
+    // [cleanup-legacy] skill → resolveSkillPath 解析分支已随 skill-discovery 退役
+    //（消费方 = 旧引擎派发链）；skill 字段的现役消费面在 subagents 域（engine 路由）。
+    opts = { ...opts };
   }
 
   // Inject schema as structured-output instruction into appendSystemPrompt (content,

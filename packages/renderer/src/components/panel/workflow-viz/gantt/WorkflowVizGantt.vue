@@ -228,8 +228,8 @@ function bandWidth(band: WorkflowGanttPhaseBand): number {
  */
 function segClass(seg: WorkflowGanttAttemptSegment): string {
   if (seg.state === 'running' && segStopped.value) {
-    // D9 停止着色：failed/time_limited → 失败色系；interrupted/cancelled/数据缺口 → 中性暗
-    return props.runOutcome === 'failed' || props.runOutcome === 'time_limited'
+    // D9 停止着色：failed → 失败色系；interrupted/cancelled/数据缺口 → 中性暗
+    return props.runOutcome === 'failed'
       ? 'bg-danger opacity-90'
       : 'bg-neutral-dim opacity-70'
   }

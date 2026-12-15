@@ -194,14 +194,13 @@ event handler（如 `tool_execution_end`）中向 LLM 注入提示词/通知消�
 - **检查**：`check_subagent_channels.py` 拦截白名单外的 `"--model"` 字面量（pre-commit + CI，行级豁免须给职责定性注释）；全等裁决不通过时 start 同步期拒单并给纠错候选
 - **约束登记**：[docs/constraints.json](../constraints.json) C-ext-19；能力档位同理由 C-pi-12 禁本地推断（只消费注册表下发的 supportedLevels）
 
-## 模型可见性投喂单点 [MANDATORY]
+## 注册表注入白名单 [MANDATORY]
 
-扩展需要模型一律查 pi 注册表（pi 进程内的模型视图唯一事实源）；**查不到 = 投喂缺口，报给 provider-live-sync 补数据来源**（改其投喂模块输入），**禁止自行注入或静默降级扩大化**。
+扩展需要模型一律查 pi 注册表（pi 进程内的模型视图唯一事实源）；**查不到 = 配置缺口，指引用户写 `models.json`**（pi 自己会把 `models.json` 叠在内置 provider 定义上），**禁止自行注入或静默降级扩大化**。
 
-- **已知例外**：用户在 `models.json` 里给某个 catalog provider 手写的自定义模型，在该 provider 被目录投喂注入后从视图中被挤出（extension 层是映射替换语义，注入集就是该 provider 的最终可见集合）。该场景同样表现为「查不到模型」，但根因是注入集映射替换挤出用户配置、不是目录缓存缺数据——「补数据来源」对它无效。已接受边界（2026-10-20 用户裁决不立项修法；删掉手写条目即恢复），不按投喂缺口上报
-
-- **原因**：taiji 侧目录缓存 → pi 注册表常驻条目的写入单点 = provider-live-sync 包（`extensions/universal/provider-live-sync/`，投喂模块 `src/catalog-bridge.ts`）。注册表是事实源，全部消费方（`--model` 解析 / rpc `set_model` / rename / smart-context / permission 分类器 / scheduler / subagent 模型校验 / provider 对账）零改动即自动受益——扩展自行注入等于绕过单点、制造第二写入方，两侧数据各自演化后「展示可见 ≠ 执行可用」在该子集反向复现；静默降级扩大化则把投喂缺口转成用户侧无提示的能力失效
-- **检查**：`check_register_allowlist.py` 拦截白名单外的 `registerProvider`/`registerNativeProvider`/`registerVirtualModel` 调用点（pre-commit，包粒度白名单常量见脚本、测试目录排除；scheduler 的 ack 合成轮已随任务库分离退役，包内无注册表注入调用点）
+- **原因**：pi 的 extension 层是**映射替换**语义（`provider-composer.js` 的 `applyExtension` 走 `config.models.map`）——一旦注册带 `models`，该清单就是 provider 的最终可见集合，`models.json` 的同名 provider 自定义模型被整体挤出。2026-12-13 前的「目录投喂」正是这个形态：taiji 目录缓存经 provider-live-sync 注入补投上游新模型，代价是用户给内置 provider 手写的自定义模型在运行中会话里切不过去（刷新重读 models.json 后仍被替换，`Model not found`）。该通道已删除——pi 自身的内置 provider 由 `withRemoteCatalog` 合并 pi.dev 目录（RPC 模式启动后台刷新并落盘 `models-store.json`），补投是重复实现
+- **现行白名单**（`registerProvider` / `registerNativeProvider` / `registerVirtualModel` 调用点）：provider-live-sync 的实例桥（注册 taiji 的 provider 实例：凭据 / 实例 id / 模型启停）与 provider-aggregation 的路由虚拟模型（`aggregation` 命名空间执行入口，非可见性投喂）
+- **检查**：`check_register_allowlist.py` 拦截白名单外的注入调用点（pre-commit，包粒度白名单常量见脚本、测试目录排除）
 - **消费侧静默失败的基本盘**：扩展域解析失败统一 warn 日志，且 taiji 托管环境恒落盘（`TAIJI_AGENT_EXT_LOG=1`）——查不到模型时留痕可查，不靠 UI 提示
 - **约束登记**：[docs/constraints.json](../constraints.json) C-ext-32
 
@@ -263,7 +262,7 @@ event handler（如 `tool_execution_end`）中向 LLM 注入提示词/通知消�
 
 ### 配置路径约定 [强制]
 
-所有扩展的磁盘配置文件统一放 `<agentDir>/config/<extension简名>-ext-config.json`。
+扩展的磁盘配置文件有两个合法配置面：**用户全局**（默认）放 `<agentDir>/config/<extension简名>-ext-config.json`；**项目级**（按需启用）放 `<项目根>/configs/`，见本节末「项目级配置」。
 
 - **命名 = `<extension简名>-ext-config.json`**（从 extension 名直接推导）：`permission-ext-config.json` / `scheduler-ext-config.json` / `rename-session-ext-config.json`
   - 后缀 `-ext-config` 与 config skill 名 `<简名>-ext-config` 对齐：skill（SKILL.md 指导文档）与它指导的配置文件（.json 数据）同名配对，agent 按 skill 名即可定位到配置文件，反之亦然
@@ -271,6 +270,12 @@ event handler（如 `tool_execution_end`）中向 LLM 注入提示词/通知消�
 - `<agentDir>` = pi 的 `getAgentDir()`（`PI_CODING_AGENT_DIR` 覆盖，默认 `~/.pi/agent`；taiji 隔离环境 `~/.taiji/agent`）
 - shared 库（如 quota-providers）的领域数据文件（providers.json / secrets.json / quota-cache.json）也放 `config/`，可用领域名（非包名）
 - 目录形态的配置（如 plan-templates/）不在此约定内
+
+**项目级配置（第二配置面，按需启用）**：语义随项目分发、由项目作者（非扩展安装者）维护的配置放项目面，路径形态 `<项目根>/configs/<extension简名>-ext-config.json`。项目根 = 从命令 cwd 向上定位的首个含 `pnpm-workspace.yaml` 或 `.git` 的祖先目录（`.git` 为文件（bare worktree 形态）或目录均算）。先例：`configs/base-tool-enhance.json`（base-tool-enhance 项目级 force-background 白名单；该先例文件名取包简名，无 `-ext-config` 后缀，后续扩展按标准形态命名）。约束：
+
+- **追加-only 信任边界 [强制]**：项目级文件只允许承载安全追加的数据条目（如白名单模式数组），禁止任何开关键——加载器不得从项目文件读开关，项目文件不得关闭内置行为或放宽限制；全部开关仍由用户全局配置唯一裁决
+- **与用户全局面的分工**：用户全局面持全部开关与个人偏好；项目面只承载「该项目特有、随仓库分发」的数据条目；两文件并存时的合并语义由各扩展定义并写入其 config skill（base-tool-enhance 合并序 = 内置 → 项目级 → 用户全局）
+- 项目面文件缺失 = 合法常态（可选配置，静默跳过）；项目文件损坏只降级项目面自身，不得波及用户全局配置的读取
 
 **历史路径迁移（session_start 运行时迁移，过渡性——一个 major 后去除）**：
 

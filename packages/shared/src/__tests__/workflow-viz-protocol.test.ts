@@ -63,13 +63,13 @@ import type {
 } from '../index'
 
 /**
- * §3.1-5 DAG 错误码五枚举（逐字）。改码 / 加码须先改设计表，再同步 protocol.ts
- * 与本锚定集（类型级双向穷举让漂移在编译期红，快照式 toEqual 让字面量变动在
- * 运行时红）。
+ * §3.1-5 DAG 错误码四枚举（逐字；parse_failed/unsupported 历史码已随 E28 方言硬闸
+ * 拆除退役，legacy_format_unsupported = 裁决 2=A 旧格式一刀切拒读）。改码 / 加码须先改
+ * 设计表，再同步 protocol.ts 与本锚定集（类型级双向穷举让漂移在编译期红，快照式
+ * toEqual 让字面量变动在运行时红）。
  */
 const DAG_ERROR_CODES = [
-  'parse_failed',
-  'unsupported',
+  'legacy_format_unsupported',
   'no_script_source',
   'record_not_found',
   'path_rejected',
@@ -107,8 +107,7 @@ type EventsErrArm = Extract<WorkflowRunEventsReply, { code: WorkflowRunEventsErr
 describe('session.getWorkflowDag 协议契约（U2，设计 §3.1-5 SSOT）', () => {
   it('错误码五枚举：与 §3.1-5 全枚举逐字一致（快照式锚定）', () => {
     expect([...DAG_ERROR_CODES]).toEqual([
-      'parse_failed',
-      'unsupported',
+      'legacy_format_unsupported',
       'no_script_source',
       'record_not_found',
       'path_rejected',
@@ -141,17 +140,17 @@ describe('session.getWorkflowDag 协议契约（U2，设计 §3.1-5 SSOT）', ()
     }
   })
 
-  it('边界：parse_failed 可重试语义在类型层无阻碍（成功与错误臂同带 sessionId/runId——renderer 分区路由无需判臂）', () => {
+  it('边界：legacy_format_unsupported 静态指引语义在类型层无阻碍（成功与错误臂同带 sessionId/runId——renderer 分区路由无需判臂）', () => {
     const ok: DagOkArm = { sessionId: 's1', runId: 'wf-1', dag: { nodes: [], edges: [], phases: [], parallelGroups: [], loops: [] } }
-    const err: DagErrArm = { sessionId: 's1', runId: 'wf-1', code: 'parse_failed', message: '不支持语法' }
+    const err: DagErrArm = { sessionId: 's1', runId: 'wf-1', code: 'legacy_format_unsupported', message: '旧格式 run 不再支持读取' }
     expect(ok.sessionId).toBe(err.sessionId)
     expect(ok.runId).toBe(err.runId)
   })
 })
 
 describe('session.getWorkflowRunEvents 协议契约（U2，设计 §3.1-4 SSOT）', () => {
-  it('结构化错误码闭集 = record_not_found 单码（降级路径错误二分的结构化半边）', () => {
-    expectTypeOf<WorkflowRunEventsErrorCode>().toEqualTypeOf<'record_not_found'>()
+  it('结构化错误码闭集 = record_not_found | legacy_format_unsupported（降级路径错误二分的结构化半边）', () => {
+    expectTypeOf<WorkflowRunEventsErrorCode>().toEqualTypeOf<'record_not_found' | 'legacy_format_unsupported'>()
     const reply: WorkflowRunEventsReply = {
       sessionId: 's1',
       runId: 'wf-1',

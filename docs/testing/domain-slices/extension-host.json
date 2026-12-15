@@ -35,6 +35,7 @@
     "packages/runtime/test/extension-upgrade-budget.test.ts",
     "packages/runtime/test/extension-resolver.test.ts",
     "packages/runtime/test/server-extension.test.ts",
+    "packages/runtime/src/transport/__tests__/server-pending-ui-summary-notify.test.ts",
     "packages/core/src/extension-host/**",
     "packages/ui/src/extension-host/__tests__/ViewHost.test.ts",
     "packages/renderer/src/__tests__/composables/useExtensionUI.test.ts"

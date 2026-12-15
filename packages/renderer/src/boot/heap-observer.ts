@@ -141,7 +141,81 @@ type HeapProfileFields = Pick<
   | 'hydratedCount'
   | 'lruMaxSessions'
   | 'messageEntryCounts'
+  | 'mainPartitionCount'
+  | 'virtualPartitionCount'
+  | 'foldStateCount'
+  | 'entryStateCount'
+  | 'lruTrackedCount'
+  | 'totalMessages'
 >
+
+// ── 细分计数（frontend-incremental F11/Stage 3）───────────────────────
+// core chat getDiagnosticsCounts()（W2-G1 提供）返回的 6 字段契约；本模块只用运行时
+// 收窄消费（方法可能缺席——旧测试 stub / 未升级 store 形态），不硬依赖。
+type ChatDiagnosticsCounts = {
+  mainPartitionCount: number
+  virtualPartitionCount: number
+  foldStateCount: number
+  entryStateCount: number
+  lruTrackedCount: number
+  totalMessages: number
+}
+
+const DIAGNOSTICS_COUNT_KEYS = [
+  'mainPartitionCount',
+  'virtualPartitionCount',
+  'foldStateCount',
+  'entryStateCount',
+  'lruTrackedCount',
+  'totalMessages',
+] as const satisfies readonly (keyof ChatDiagnosticsCounts)[]
+
+type HeapDiagnosticsFields = Pick<RendererHeapSample, (typeof DIAGNOSTICS_COUNT_KEYS)[number]>
+
+function isChatDiagnosticsCounts(v: unknown): v is ChatDiagnosticsCounts {
+  if (typeof v !== 'object' || v === null) return false
+  const c = v as Record<string, unknown>
+  return DIAGNOSTICS_COUNT_KEYS.every((k) => typeof c[k] === 'number' && Number.isFinite(c[k]))
+}
+
+/**
+ * 降级实算（getDiagnosticsCounts 读口缺席/形态不符/抛错时）：从 chat.messages
+ * 实时算主/虚拟分区数与消息总数，foldState / entryState / lruTracked 三维度无
+ * 本地事实源，省略（「不知道 ≠ 没打点」）。
+ */
+function readFallbackDiagnosticsFields(chat: ReturnType<typeof useChatStore>): HeapDiagnosticsFields {
+  let mainPartitionCount = 0
+  let virtualPartitionCount = 0
+  let totalMessages = 0
+  for (const sid of chat.messages.keys()) {
+    if (sid.startsWith('subagent:') || sid.startsWith('agentcall:')) {
+      virtualPartitionCount += 1
+    } else {
+      mainPartitionCount += 1
+    }
+    totalMessages += chat.getMessages(sid).length
+  }
+  return { mainPartitionCount, virtualPartitionCount, totalMessages }
+}
+
+function readChatDiagnosticsFields(chat: ReturnType<typeof useChatStore>): HeapDiagnosticsFields {
+  try {
+    const candidate = (chat as { getDiagnosticsCounts?: unknown }).getDiagnosticsCounts
+    if (typeof candidate !== 'function') return readFallbackDiagnosticsFields(chat)
+    const counts = (candidate as () => unknown).call(chat) as unknown
+    if (!isChatDiagnosticsCounts(counts)) return readFallbackDiagnosticsFields(chat)
+    return {
+      mainPartitionCount: counts.mainPartitionCount,
+      virtualPartitionCount: counts.virtualPartitionCount,
+      foldStateCount: counts.foldStateCount,
+      entryStateCount: counts.entryStateCount,
+      lruTrackedCount: counts.lruTrackedCount,
+      totalMessages: counts.totalMessages,
+    }
+  } catch {
+    return readFallbackDiagnosticsFields(chat)
+  }
+}
 
 function readStoreProfileFields(): HeapProfileFields {
   try {
@@ -162,6 +236,7 @@ function readStoreProfileFields(): HeapProfileFields {
       hydratedCount: chat.hydrated.size,
       lruMaxSessions: getLruMaxSessions(),
       messageEntryCounts: counts,
+      ...readChatDiagnosticsFields(chat),
     }
   } catch {
     return {}

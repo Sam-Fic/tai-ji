@@ -30,9 +30,20 @@ import { useTurnExpansionStore } from '@/stores/turn-expansion'
  */
 const EMPTY_SET: ReadonlySet<string> = Object.freeze(new Set<string>()) as ReadonlySet<string>
 
-/** 逐项引用恒等：长度相等且每项引用相同（引用同 ⇒ 内容同，ADR-0039 不可变更新保证）。 */
-function sameTurnRefSequence(a: readonly MessageTurn[], b: readonly MessageTurn[]): boolean {
-  return a.length === b.length && a.every((turn, i) => turn === b[i])
+/** 逐项引用恒等（引用同 ⇒ 内容同，ADR-0039 不可变更新保证）。两参调用 = 全序列比对
+ *  （长度相等且每项引用相同，旧语义）；传入显式 length = 前缀比对（两侧长度 ≥ length 且
+ *  前 length 项引用逐一相同）——供派生视图恒等判定免中间数组（禁 slice 再比对，H4）。 */
+function sameTurnRefSequence(a: readonly MessageTurn[], b: readonly MessageTurn[], length?: number): boolean {
+  if (length === undefined) {
+    if (a.length !== b.length) return false
+    length = a.length
+  } else if (a.length < length || b.length < length) {
+    return false
+  }
+  for (let i = 0; i < length; i += 1) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
 }
 
 /** rail 可见派生视图签名逐字段比对（railMemoFor 四字段 = TurnRail 渲染消费的全部 turn 派生字段）。
@@ -94,7 +105,7 @@ export function useMessageStreamRail(deps: UseMessageStreamRailDeps): {
    * rail 节点数据源：renderItems 中所有 turn（rail 列表渲染 + jump/toggle 索引空间）。
    *
    * 引用恒等（streaming perf）：renderItems 每条流式 delta 替换数组引用（ADR-0039 不可变
-   * 替换），filter/map 每次重算产出新数组——即使 turn 成员引用一个都没变，下游 TurnRail 的
+   * 替换），单遍循环提取每次重算产出新数组——即使 turn 成员引用一个都没变，下游 TurnRail 的
    * turns prop / expandedTurns 的依赖也会因引用变更连带重算/重渲。末尾逐项 === 比对：
    * 长度相等且每项引用相同 → 返回上次数组引用（下游 props 不变 → Vue 跳过 patch）；
    * 任一 turn 引用变化（消息增删 / 消息内容替换）→ 照常产出新数组，行为不变。
@@ -147,7 +158,7 @@ export function useMessageStreamRail(deps: UseMessageStreamRailDeps): {
       prevLast === undefined ||
       nextLast === undefined ||
       lastRailTurns.length !== next.length ||
-      !sameTurnRefSequence(lastRailTurns.slice(0, lastIdx), next.slice(0, lastIdx))
+      !sameTurnRefSequence(lastRailTurns, next, lastIdx)
     ) {
       return false
     }
@@ -175,7 +186,13 @@ export function useMessageStreamRail(deps: UseMessageStreamRailDeps): {
   }
 
   const railTurns = computed<MessageTurn[]>(() => {
-    const next = renderItems.value.filter((item) => item.kind === 'turn').map((item) => item.turn)
+    // 单遍循环提取 turn 子序列（streaming perf H4：替换 filter+map 的两次全长中间数组分配，
+    // 每帧只付一次提取分配；turn 成员引用全部未变时下方快判直接返回旧引用，下游零 diff）。
+    const items = renderItems.value
+    const next: MessageTurn[] = []
+    for (const item of items) {
+      if (item.kind === 'turn') next.push(item.turn)
+    }
     // 快判 → 派生视图恒等放宽 → 全量重建，三级判定语义见上方 railTurns 机制注释
     if (sameTurnRefSequence(lastRailTurns, next)) return lastRailTurns
     if (lastTurnProjectionUnchanged(next)) return lastRailTurns

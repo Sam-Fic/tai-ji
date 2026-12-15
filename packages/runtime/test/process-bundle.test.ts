@@ -435,7 +435,7 @@ describe('reapOrphanPiProcesses 编排层', () => {
   it('无孤儿（进程表无匹配行）→ 零处置早退', async () => {
     const { options, calls } = makeOptions([], '  1     0 /sbin/launchd\n 999 1 zsh --mode rpc\n')
     const result = await reapOrphanPiProcesses(options)
-    expect(result).toEqual({ scanned: 2, reaped: [], failed: [], unsupported: false })
+    expect(result).toEqual({ scanned: 2, reaped: [], failed: [], unsupported: false, reapedSessionIds: [] })
     expect(calls).toEqual([])
   })
 

@@ -5,7 +5,7 @@ exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > batch.js：1
   "edges": [],
   "nodeCount": 1,
   "nodeIds": [
-    "agent-L111-C45",
+    "agent-L58-C26",
   ],
   "phases": [
     "batch",
@@ -16,14 +16,14 @@ exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > batch.js：1
 exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > chain.js：3 节点 1`] = `
 {
   "edges": [
-    "agent-L69-C26->agent-L90-C22:dataflow",
-    "agent-L90-C22->agent-L113-C23:dataflow",
+    "agent-L66-C35->agent-L88-C31:sequence",
+    "agent-L88-C31->agent-L112-C32:sequence",
   ],
   "nodeCount": 3,
   "nodeIds": [
-    "agent-L69-C26",
-    "agent-L90-C22",
-    "agent-L113-C23",
+    "agent-L66-C35",
+    "agent-L88-C31",
+    "agent-L112-C32",
   ],
   "phases": [
     "analyze",
@@ -38,21 +38,21 @@ exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > dev-merge-ga
   "edges": [],
   "nodeCount": 8,
   "nodeIds": [
-    "agent-L1053-C50",
-    "agent-L1154-C46",
-    "agent-L1450-C39",
-    "agent-L1532-C39",
-    "agent-L1620-C37",
-    "agent-L2009-C54",
-    "agent-L2062-C54",
-    "agent-L2348-C36",
+    "agent-L1146-C50",
+    "agent-L1247-C46",
+    "agent-L1469-C39",
+    "agent-L1574-C37",
+    "agent-L1764-C39",
+    "agent-L2139-C54",
+    "agent-L2192-C54",
+    "agent-L2478-C36",
   ],
   "phases": [
     "质量门与 changeset 前置（gates，恒跑）",
     "branch-review 审查修复循环（每轮重审活跃维度）",
     "聚合裁决（跨维度合并与修复分组）",
     "修复执行（分组修复 + 组级提交）",
-    "gates（质量门聚合 + changeset 前置）",
+    "gates（冒烟 + changeset 前置 → 质量门聚合）",
     "branch-review（分支横切审查）",
   ],
 }
@@ -63,8 +63,8 @@ exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > fan-out.js�
   "edges": [],
   "nodeCount": 2,
   "nodeIds": [
-    "agent-L122-C45",
-    "agent-L133-C23",
+    "agent-L332-C54",
+    "agent-L374-C26",
   ],
   "phases": [
     "fan-out",
@@ -78,8 +78,8 @@ exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > map-reduce.j
   "edges": [],
   "nodeCount": 2,
   "nodeIds": [
-    "agent-L103-C7",
-    "agent-L151-C31",
+    "agent-L102-C7",
+    "agent-L151-C40",
   ],
   "phases": [
     "map",
@@ -125,7 +125,7 @@ exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > parallel.js�
   "edges": [],
   "nodeCount": 1,
   "nodeIds": [
-    "agent-L87-C7",
+    "agent-L82-C7",
   ],
   "phases": [
     "parallel-analyze",
@@ -139,16 +139,16 @@ exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > pr-lifecycle
   "edges": [],
   "nodeCount": 10,
   "nodeIds": [
-    "agent-L1017-C129",
-    "agent-L1387-C51",
-    "agent-L1507-C50",
-    "agent-L1739-C156",
-    "agent-L1850-C57",
-    "agent-L1898-C68",
-    "agent-L1906-C72",
-    "agent-L2211-C147",
-    "agent-L2704-C148",
-    "agent-L2829-C102",
+    "agent-L1086-C129",
+    "agent-L1456-C51",
+    "agent-L1576-C50",
+    "agent-L1808-C156",
+    "agent-L1919-C57",
+    "agent-L1967-C68",
+    "agent-L1975-C72",
+    "agent-L2282-C147",
+    "agent-L2746-C148",
+    "agent-L2871-C102",
   ],
   "phases": [
     "发起前检查",
@@ -171,13 +171,13 @@ exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > review-fix-l
   "edges": [],
   "nodeCount": 7,
   "nodeIds": [
-    "agent-L1245-C63",
-    "agent-L1296-C34",
-    "agent-L1448-C24",
-    "agent-L1492-C22",
-    "agent-L2015-C60",
-    "agent-L2149-C34",
-    "agent-L2222-C17",
+    "agent-L3540-C63",
+    "agent-L3591-C34",
+    "agent-L3743-C24",
+    "agent-L3785-C22",
+    "agent-L4304-C60",
+    "agent-L4438-C34",
+    "agent-L4510-C17",
   ],
   "phases": [
     "Review",
@@ -190,13 +190,13 @@ exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > review-fix-l
 exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > scatter-gather.js：3 节点 1`] = `
 {
   "edges": [
-    "agent-L70-C23->agent-L155-C32:sequence",
+    "agent-L69-C32->agent-L158-C41:sequence",
   ],
   "nodeCount": 3,
   "nodeIds": [
-    "agent-L70-C23",
-    "agent-L110-C7",
-    "agent-L155-C32",
+    "agent-L69-C32",
+    "agent-L112-C7",
+    "agent-L158-C41",
   ],
   "phases": [
     "scatter",
@@ -215,6 +215,123 @@ exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > wait-until.j
     "确认起点状态",
     "按间隔轮询，等待条件全部满足",
     "终态复核并汇总结果",
+  ],
+}
+`;
+
+exports[`workflow-dag 快照锁定（V2-1：仓内 7 可解析产物） > batch.js：1 节点 1`] = `
+{
+  "edges": [],
+  "nodeCount": 1,
+  "nodeIds": [
+    "agent-L111-C45",
+  ],
+  "phases": [
+    "batch",
+  ],
+}
+`;
+
+exports[`workflow-dag 快照锁定（V2-1：仓内 7 可解析产物） > chain.js：3 节点 1`] = `
+{
+  "edges": [
+    "agent-L69-C26->agent-L90-C22:dataflow",
+    "agent-L90-C22->agent-L113-C23:dataflow",
+  ],
+  "nodeCount": 3,
+  "nodeIds": [
+    "agent-L69-C26",
+    "agent-L90-C22",
+    "agent-L113-C23",
+  ],
+  "phases": [
+    "analyze",
+    "transform",
+    "synthesize",
+  ],
+}
+`;
+
+exports[`workflow-dag 快照锁定（V2-1：仓内 7 可解析产物） > fan-out.js：2 节点 1`] = `
+{
+  "edges": [],
+  "nodeCount": 2,
+  "nodeIds": [
+    "agent-L122-C45",
+    "agent-L133-C23",
+  ],
+  "phases": [
+    "fan-out",
+    "aggregate",
+  ],
+}
+`;
+
+exports[`workflow-dag 快照锁定（V2-1：仓内 7 可解析产物） > map-reduce.js：2 节点 1`] = `
+{
+  "edges": [],
+  "nodeCount": 2,
+  "nodeIds": [
+    "agent-L103-C7",
+    "agent-L151-C31",
+  ],
+  "phases": [
+    "map",
+    "reduce",
+  ],
+}
+`;
+
+exports[`workflow-dag 快照锁定（V2-1：仓内 7 可解析产物） > parallel.js：1 节点 1`] = `
+{
+  "edges": [],
+  "nodeCount": 1,
+  "nodeIds": [
+    "agent-L87-C7",
+  ],
+  "phases": [
+    "parallel-analyze",
+    "aggregate",
+  ],
+}
+`;
+
+exports[`workflow-dag 快照锁定（V2-1：仓内 7 可解析产物） > review-fix-loop.js：7 节点 1`] = `
+{
+  "edges": [],
+  "nodeCount": 7,
+  "nodeIds": [
+    "agent-L1244-C63",
+    "agent-L1295-C34",
+    "agent-L1447-C24",
+    "agent-L1491-C22",
+    "agent-L2014-C60",
+    "agent-L2148-C34",
+    "agent-L2221-C17",
+  ],
+  "phases": [
+    "Review",
+    "Aggregate",
+    "Fix",
+  ],
+}
+`;
+
+exports[`workflow-dag 快照锁定（V2-1：仓内 7 可解析产物） > scatter-gather.js：3 节点 1`] = `
+{
+  "edges": [
+    "agent-L70-C23->agent-L155-C32:sequence",
+  ],
+  "nodeCount": 3,
+  "nodeIds": [
+    "agent-L70-C23",
+    "agent-L110-C7",
+    "agent-L155-C32",
+  ],
+  "phases": [
+    "scatter",
+    "process",
+    "gather",
   ],
 }
 `;

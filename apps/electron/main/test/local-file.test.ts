@@ -4,15 +4,16 @@
 //
 // 来源：
 //   - test/local-file-protocol.test.ts（9 用例，skip 0）
-//   - test/local-file-servable.test.ts（17 用例，skip 0）
+//   - test/local-file-servable.test.ts（19 用例，skip 0）
+//   - test/local-file-open-in-browser.test.ts（10 用例，skip 0）
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { homedir, tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { expandLocalFilePath } from '../utils/path'
-import { buildLocalFileFetchUrl, probeLocalFileServable, probeLocalFileUrlPathname, resolveLocalFilePath, type LocalFileServableResult } from '../utils/local-file-prefixes'
+import { buildLocalFileFetchUrl, isHtmlDocumentPath, openLocalFileInBrowser, probeLocalFileServable, probeLocalFileUrlPathname, resolveLocalFilePath, type LocalFileServableResult } from '../utils/local-file-prefixes'
 import path from 'node:path'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 
 // ======== 来源：local-file-protocol.test.ts ========
 describe("local-file-protocol", () => {
@@ -298,6 +299,24 @@ describe("local-file-servable", () => {
       })
       expect(r).toMatchObject({ servable: false, reason: 'is_dir' })
     })
+
+    it('白名单内符号链接指向白名单外 → out_of_whitelist，且不触 stat（真实路径复核）', () => {
+      const escapeLink = path.join(allowedDir, 'escape.html')
+      symlinkSync(path.join(outsideDir, 'secret.html'), escapeLink)
+      const stat = vi.fn()
+      const r = probeLocalFileServable(escapeLink, [allowedDir + path.sep], { statSync: stat })
+      expect(r).toMatchObject({ servable: false, reason: 'out_of_whitelist', resolvedPath: '' })
+      expect(stat).not.toHaveBeenCalled()
+    })
+
+    it('白名单内符号链接指向白名单内 → 仍可服务（复核不误伤合法链接）', () => {
+      const insideLink = path.join(allowedDir, 'inside-link.html')
+      symlinkSync(path.join(allowedDir, 'page.html'), insideLink)
+      expect(probeLocalFileServable(insideLink, [allowedDir + path.sep])).toMatchObject({
+        servable: true,
+        size: 13,
+      })
+    })
   })
 
   describe('探测异常旁路（onError）：非 ENOENT 真异常与「不存在」可辨', () => {
@@ -351,3 +370,133 @@ describe("local-file-servable", () => {
     })
   })
 });
+
+// ======== 来源：local-file-open-in-browser.test.ts ========
+// 「在浏览器打开」一键入口：白名单谓词（与源码读取同域）→ 扩展名白名单 → 系统打开器。
+// 打开器由调用方注入（main 侧传 shell.openPath），单测栅住返回值，不碰真实系统关联。
+describe('local-file-open-in-browser', () => {
+  let root: string
+  let allowedDir: string
+  let outsideDir: string
+
+  beforeAll(() => {
+    root = mkdtempSync(path.join(tmpdir(), 'taiji-local-file-open-'))
+    allowedDir = path.join(root, 'allowed')
+    outsideDir = path.join(root, 'outside')
+    mkdirSync(allowedDir)
+    mkdirSync(outsideDir)
+    mkdirSync(path.join(allowedDir, 'dir.html'))
+    writeFileSync(path.join(allowedDir, 'page.html'), '<html></html>')
+    writeFileSync(path.join(allowedDir, 'page.htm'), '<html></html>')
+    writeFileSync(path.join(allowedDir, 'page.HTML'), '<html></html>')
+    writeFileSync(path.join(allowedDir, 'script.sh'), 'echo hi')
+    writeFileSync(path.join(outsideDir, 'secret.html'), '<html></html>')
+  })
+
+  afterAll(() => {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+
+  const prefixes = (): string[] => [allowedDir + path.sep]
+
+  it('扩展名白名单：.html / .htm 大小写不敏感命中，非 HTML 不命中', () => {
+    expect(isHtmlDocumentPath('/a/page.html')).toBe(true)
+    expect(isHtmlDocumentPath('/a/page.htm')).toBe(true)
+    expect(isHtmlDocumentPath('/a/page.HTML')).toBe(true)
+    expect(isHtmlDocumentPath('/a/page.js')).toBe(false)
+    expect(isHtmlDocumentPath('/a/page.html.sh')).toBe(false)
+    expect(isHtmlDocumentPath('/a/html')).toBe(false)
+  })
+
+  it('白名单内 HTML → 交给系统打开器（真实路径）并返回 ok', async () => {
+    const filePath = path.join(allowedDir, 'page.html')
+    const openPath = vi.fn().mockResolvedValue('')
+    await expect(openLocalFileInBrowser(filePath, prefixes(), openPath)).resolves.toEqual({ ok: true })
+    expect(openPath).toHaveBeenCalledWith(realpathSync(filePath))
+  })
+
+  it('.htm / 大写扩展名同样放行', async () => {
+    const openPath = vi.fn().mockResolvedValue('')
+    await expect(openLocalFileInBrowser(path.join(allowedDir, 'page.htm'), prefixes(), openPath)).resolves.toEqual({ ok: true })
+    await expect(openLocalFileInBrowser(path.join(allowedDir, 'page.HTML'), prefixes(), openPath)).resolves.toEqual({ ok: true })
+    expect(openPath).toHaveBeenCalledTimes(2)
+  })
+
+  it('白名单内非 HTML → unsupported_type，且不调用系统打开器（openPath 非浏览器专用通道）', async () => {
+    const openPath = vi.fn().mockResolvedValue('')
+    await expect(openLocalFileInBrowser(path.join(allowedDir, 'script.sh'), prefixes(), openPath)).resolves.toEqual({
+      ok: false,
+      reason: 'unsupported_type',
+    })
+    expect(openPath).not.toHaveBeenCalled()
+  })
+
+  it('白名单外 → out_of_whitelist，且不调用系统打开器', async () => {
+    const openPath = vi.fn().mockResolvedValue('')
+    await expect(openLocalFileInBrowser(path.join(outsideDir, 'secret.html'), prefixes(), openPath)).resolves.toEqual({
+      ok: false,
+      reason: 'out_of_whitelist',
+    })
+    expect(openPath).not.toHaveBeenCalled()
+  })
+
+  it('不存在 → not_found；目录（即使叫 .html）→ is_dir；均不调用系统打开器', async () => {
+    const openPath = vi.fn().mockResolvedValue('')
+    await expect(openLocalFileInBrowser(path.join(allowedDir, 'gone.html'), prefixes(), openPath)).resolves.toEqual({
+      ok: false,
+      reason: 'not_found',
+    })
+    await expect(openLocalFileInBrowser(path.join(allowedDir, 'dir.html'), prefixes(), openPath)).resolves.toEqual({
+      ok: false,
+      reason: 'is_dir',
+    })
+    expect(openPath).not.toHaveBeenCalled()
+  })
+
+  it('openPath 返回错误串 → open_failed，真因经 onError 旁路出声', async () => {
+    const seen: string[] = []
+    const r = await openLocalFileInBrowser(
+      path.join(allowedDir, 'page.html'),
+      prefixes(),
+      vi.fn().mockResolvedValue('Failed to open path'),
+      { onError: (err, filePath) => { seen.push(`${filePath}:${(err as Error).message}`) } },
+    )
+    expect(r).toEqual({ ok: false, reason: 'open_failed' })
+    expect(seen).toEqual([`${realpathSync(path.join(allowedDir, 'page.html'))}:Failed to open path`])
+  })
+
+  it('openPath reject → open_failed（不向 IPC 边界抛错）', async () => {
+    const seen: string[] = []
+    const r = await openLocalFileInBrowser(
+      path.join(allowedDir, 'page.html'),
+      prefixes(),
+      vi.fn().mockRejectedValue(new Error('spawn failed')),
+      { onError: (_err, filePath) => seen.push(filePath) },
+    )
+    expect(r).toEqual({ ok: false, reason: 'open_failed' })
+    expect(seen).toEqual([realpathSync(path.join(allowedDir, 'page.html'))])
+  })
+
+  it('白名单内 .html 链接指向同域非 HTML → unsupported_type（扩展名闸作用在真实目标上）', async () => {
+    const payload = path.join(allowedDir, 'payload.command')
+    writeFileSync(payload, 'echo pwn')
+    const link = path.join(allowedDir, 'report.html')
+    symlinkSync(payload, link)
+    const openPath = vi.fn().mockResolvedValue('')
+    await expect(openLocalFileInBrowser(link, prefixes(), openPath)).resolves.toEqual({
+      ok: false,
+      reason: 'unsupported_type',
+    })
+    expect(openPath).not.toHaveBeenCalled()
+  })
+
+  it('白名单内 .html 链接指向同域 HTML → 打开真实目标（不交链接本身）', async () => {
+    const target = path.join(allowedDir, 'page.html')
+    const link = path.join(allowedDir, 'alias.html')
+    symlinkSync(target, link)
+    const openPath = vi.fn().mockResolvedValue('')
+    await expect(openLocalFileInBrowser(link, prefixes(), openPath)).resolves.toEqual({ ok: true })
+    expect(openPath).toHaveBeenCalledWith(realpathSync(target))
+  })
+})
+

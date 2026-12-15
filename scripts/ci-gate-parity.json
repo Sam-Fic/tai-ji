@@ -51,7 +51,7 @@
       "surfaces": [
         {
           "surface": "pre-commit",
-          "anchor": "2. 前端 vue-tsc 类型检查"
+          "anchor": "2. 前端类型检查（按包路由"
         },
         {
           "surface": "premerge",

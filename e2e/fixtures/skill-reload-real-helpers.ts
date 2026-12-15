@@ -16,7 +16,7 @@
  * - D8-b 决策行 `[reload-orchestrator] sessionId=<sid> decision=immediate|queued|
  *   queued-consumed|skipped-deleted`：services/session/reload-orchestrator.ts:70/89/100/108/113。
  * - preserved 行 `[workflow-events] session_shutdown reason=reload preserved={runs:N,
- *   records:M, stores:K}`：extensions/universal/subagent-workflow/src/workflow-events.ts:486，
+ *   records:M, stores:K}`：extensions/universal/subagent-workflow/src/workflow2/tray-widget.ts（workflow2 边沿束），
  *   走 extension-logger logger.debug——**仅在 TAIJI_AGENT_DEBUG=1 时落文件**
  *   （extensions/shared/extension-logger/src/index.ts:411-434：`<agentDir>/logs/<extName>-<date>.log`，
  *   extName="subagents"；agentDir = PI_CODING_AGENT_DIR = <dataDir>/agent，rpc-client.ts:283 注入）。
@@ -164,7 +164,7 @@ export function writeUserWorkflowScripts(dataDir: string, scripts: Array<{ name:
  * args:{action:'run', name}}` 在现行 pi 下恒 "Tool workflow not found"（workflow-disconnect-recovery
  * 与该 helper 自 2026-10-13 起静默腐坏；真实进程层 spec 不进 CI 门禁故未被捕获）。现行形态：
  * 工具 = `workflow_run`，参数 = 平铺 `{ name: <脚本绝对路径> }`（action 段随拆分删除，
- * WorkflowRunParams 见 extensions/universal/subagent-workflow/src/interface/tool/tool-workflow.ts）。
+ * WorkflowRunParams 见 extensions/universal/subagent-workflow/src/workflow2/tools.ts）。
  */
 export function mainDispatchSteps(runPaths: string[], closingText: string): FauxStep[] {
   const steps: FauxStep[] = runPaths.map((p) => ({

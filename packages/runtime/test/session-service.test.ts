@@ -1969,14 +1969,22 @@ describe('SessionService · onSessionExit callback', () => {
     expect(typeof vi.mocked(setup.pm.onSessionExit).mock.calls[0][0]).toBe('function')
   })
 
-  it('on exit: removes session, broadcasts list + session.exited', async () => {
+  it('on exit: removes session, list 帧经摘要 publisher + session.exited', async () => {
+    // E 程序 M1/M2：退出收敛的列表刷新已从 config.sessions 整表广播改为摘要增量帧
+    // （notifySessionChanged 'terminal'，dead 簿记 upsert）——fixture 注入 spy publisher
+    // 钉住新通道（publisher 未注入 = no-op，无帧可断言）。
+    const notifySessionChanged = vi.fn()
+    setup.service.setSummaryPublisher({
+      notifySessionChanged,
+    } as unknown as Parameters<SessionService['setSummaryPublisher']>[0])
     const { id } = await setup.seedSession()
     setup.triggerExit(id, 1)
     // session 已移除
     expect(setup.service.getSummary(id)).toBeUndefined()
-    // 广播 config.sessions（刷新列表，D1 重命名 session.list → config.sessions）
-    const listMsg = findBroadcast(setup, 'config.sessions')
-    expect(listMsg).toBeDefined()
+    // 列表刷新 = publisher 增量帧（dead 语义：removed 帧会抹行，破坏置灰/重开入口）
+    expect(notifySessionChanged).toHaveBeenCalledWith(id, 'terminal')
+    // 不再广播 config.sessions 整表（E 程序 M1/M2 后 publisher 单点 [过渡] 通道）
+    expect(findBroadcast(setup, 'config.sessions')).toBeUndefined()
     // 广播 session.exited（含 exit code），不再用 message.error（消除双广播 + 语义分离）
     const exitedMsg = findBroadcast(setup, 'session.exited')
     expect(exitedMsg?.payload).toMatchObject({ sessionId: id, code: 1 })

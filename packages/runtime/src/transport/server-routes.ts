@@ -62,6 +62,8 @@ export type AssembleRoutableHandlersDeps = {
   fileService?: FileService
   messageBus?: IMessageBus
   extensionTimeoutMgr: ExtensionTimeoutManager
+  /** N2 respond 口（pendingUi 四口）：server.clearExtensionTimeout 薄委托（摘除命中才发摘要 upsert）。 */
+  clearExtensionTimeout: (requestId: string) => void
   nextPushId: () => string
   broadcast: (msg: ServerMessage) => void
   broadcastProviderList: () => void
@@ -161,6 +163,7 @@ export function assembleRoutableHandlers(deps: AssembleRoutableHandlersDeps): Ro
       sessionService,
       extensionService: deps.extensionService,
       extensionTimeoutMgr: deps.extensionTimeoutMgr,
+      clearExtensionTimeout: deps.clearExtensionTimeout,
     }),
     pluginMessageHandler: new PluginMessageHandler({
       ...messaging,

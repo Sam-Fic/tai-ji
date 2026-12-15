@@ -9,11 +9,13 @@
 //   review-fix-loop.shared.ts     单源机制段（TS 写法；纯逻辑无平台 API——平台差异经
 //                                 ContentRepairCtx 等注入面由壳装配）
 //   review-fix-loop.zcode.tpl.ts  zcode 壳（frontmatter + 主体 + @@STITCH@@）
-//   review-fix-loop.pi.tpl.js     pi 壳（@pi-meta + utils require + 主体 + @@STITCH@@）
+//   review-fix-loop.pi.tpl.js     pi 壳（@pi-meta + @@UTILS@@ + 主体 + @@STITCH@@）
+//   review-fix-loop-utils.cjs     pi 壳纯函数模块（@@UTILS@@ 内联源；vitest 单测同源直载）
 // 产物（入 git；zcode saved 副本随构建同步）：
-//   workflows/review-fix-loop.js       pi 产物（npm 分发路径不变）
-//   workflows/review-fix-loop.dwf.ts   zcode 产物（仓内权威副本）
-//   ~/.zcode/workflows/review-fix-loop.dwf.ts   zcode saved（CreateWorkflow 发现目录）
+//   workflows/review-fix-loop.js                pi 产物（npm 分发路径不变）
+//   ~/.zcode/workflows/review-fix-loop.dwf.ts   zcode saved（CreateWorkflow 发现目录；
+//                                               仓内不再落 .dwf.ts 副本——zcode 产物
+//                                               只活在 zcode 发现目录，B9 构建闭包）
 //
 // pi 管线（zcode 产物 = 壳 + shared 原文，零转换）：
 //   ① 词法安全改写：代码区的 agent( → wfAgent(（字符串/模板/注释/正则内不动）
@@ -29,15 +31,21 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 
+const requireLib = createRequire(import.meta.url);
+
 const PKG_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const WF = join(PKG_ROOT, "workflows");
 const SRC = join(WF, "src");
 const SAVED_DIR = join(homedir(), ".zcode", "workflows");
 const NAME = "review-fix-loop";
 
-const ts = createRequire(import.meta.url)("typescript");
+const ts = requireLib("typescript");
 
 const STITCH = /^\s*@@STITCH@@\s*$/;
+// pi 壳第二拼缝：review-fix-loop-utils.cjs 内联段（新沙箱禁本地 require——
+// 单文件契约下纯函数模块只能随构建拼进产物；utils.cjs 文件本体保留，供 vitest
+// 单测直载同一实现，双消费零漂移）。
+const UTILS_STITCH = /^\s*@@UTILS@@\s*$/;
 
 // ── 拼接：标记行替换为 shared 全文（保持标记行缩进）──
 function stitch(template, shared) {
@@ -54,6 +62,128 @@ function stitch(template, shared) {
   }
   if (replaced !== 1) throw new Error(`模板应有恰好 1 个 @@STITCH@@ 标记行，实际 ${replaced}`);
   return out.join("\n");
+}
+
+// ── utils.cjs 内联段：剥 module.exports 尾块、"use strict" 指令与模块级 path 声明
+// （产物是 AsyncFunction 函数体，module 未定义；模块级 fs/path/os 由壳的 Per-run
+// isolation 段唯一声明——utils 函数体内引用、调用点在其后，TDZ 安全；壳内 require
+// 全部内置模块，沙箱合法）──
+function utilsInlineBody() {
+  const raw = readFileSync(join(WF, `${NAME}-utils.cjs`), "utf8");
+  const cut = raw.indexOf("module.exports = {");
+  if (cut < 0) {
+    throw new Error("review-fix-loop-utils.cjs 缺 module.exports 块——内联契约破坏（@@UTILS@@ 拼缝找不到剥除锚点）");
+  }
+  return raw
+    .slice(0, cut)
+    .replace(/^"use strict";\s*$/m, "")
+    .replace(/^const path = require\("path"\);\s*$/m, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trimEnd() + "\n";
+}
+
+/** 第二拼缝（@@UTILS@@ → utils 内联段；保持标记行缩进）。 */
+function stitchUtils(template) {
+  const body = utilsInlineBody();
+  const out = [];
+  let replaced = 0;
+  for (const line of template.split("\n")) {
+    if (UTILS_STITCH.test(line)) {
+      replaced++;
+      const indent = line.match(/^\s*/)[0];
+      out.push(body.split("\n").map((l) => (l === "" ? "" : indent + l)).join("\n"));
+    } else {
+      out.push(line);
+    }
+  }
+  if (replaced !== 1) throw new Error(`pi 壳模板应有恰好 1 个 @@UTILS@@ 标记行，实际 ${replaced}`);
+  return out.join("\n");
+}
+
+// ── 产物 schema 机检（#01a2686c 防复发；build 与 --check 都跑，红即终止）──
+// ① aggregatorSchema.properties 含 suggestion_ids 且与 must_fix_ids 同构（共享
+//    issueEntryItemSchema）；② 根级 additionalProperties:false（引擎侧结构化校验
+//    的 strict 前提——prompt 已申报字段必须在 schema 有合法申报位）；③ freshState()
+//    不含 JSON Schema 关键字（错位回归即红）；④ prompt 声明字段集合 ↔ schema
+//    properties 双向一致。
+
+/** pi 产物 → 两张 schema 对象（段定位 + 求值；段缺失 / 顺序倒置即红）。 */
+function loadArtifactSchemas(piArtifact) {
+  const schemaStart = piArtifact.indexOf("const issueEntryItemSchema = {");
+  const fixStart = piArtifact.indexOf("const fixSchema = {");
+  if (schemaStart < 0 || fixStart < 0 || fixStart <= schemaStart) {
+    throw new Error("schema 机检失败：pi 产物缺少 issueEntryItemSchema/aggregatorSchema 段");
+  }
+  const schemaSection = piArtifact.slice(schemaStart, fixStart);
+  const loadSchemas = new Function(`${schemaSection}\n; return { issueEntryItemSchema, aggregatorSchema };`);
+  return loadSchemas();
+}
+
+/** ①②：根级 strict 前提 + suggestion_ids 在册 + 两 id 列表与 issueEntryItemSchema 同构。 */
+function assertAggregatorSchemaShape(issueEntryItemSchema, aggregatorSchema) {
+  if (aggregatorSchema.additionalProperties !== false) {
+    throw new Error("schema 机检失败：aggregatorSchema 根级缺 additionalProperties:false（#01a2686c strict 前提）");
+  }
+  const props = aggregatorSchema.properties || {};
+  if (props.suggestion_ids === undefined) {
+    throw new Error("schema 机检失败：aggregatorSchema.properties 缺 suggestion_ids（#01a2686c 错位回归）");
+  }
+  if (props.suggestion_ids.items !== issueEntryItemSchema || props.must_fix_ids.items !== issueEntryItemSchema) {
+    throw new Error("schema 机检失败：must_fix_ids/suggestion_ids 未共享 issueEntryItemSchema（同构漂移）");
+  }
+  return props;
+}
+
+/** ③：freshState() 段去注释后不得含 JSON Schema 关键字或 suggestion_ids（错位回归）。 */
+function assertFreshStateShape(piArtifact) {
+  const freshStart = piArtifact.indexOf("function freshState() {");
+  const freshEnd = piArtifact.indexOf("function loadState");
+  if (freshStart < 0 || freshEnd < 0 || freshEnd <= freshStart) {
+    throw new Error("schema 机检失败：pi 产物缺少 freshState() 段");
+  }
+  const freshBody = piArtifact.slice(freshStart, freshEnd).replace(/^\s*\/\/.*$/gm, "");
+  if (/oneOf|items:|type:\s*["'](?:object|array)/.test(freshBody) || freshBody.includes("suggestion_ids")) {
+    throw new Error("schema 机检失败：freshState() 含 JSON Schema 关键字或 suggestion_ids（错位回归）");
+  }
+}
+
+/** ④ 块提取：从锚点前最近的 { 到独行 }（Required shape 的收尾）；字段只认恰好两空格缩进的顶层字段行（嵌套元素缩进更深，不误入）。 */
+function promptShapeFields(prompt) {
+  const shapeAnchor = prompt.indexOf('"report_file"');
+  if (shapeAnchor < 0) {
+    throw new Error("schema 机检失败：aggregator prompt 未声明 Required shape 字段（双向机检锚点缺失）");
+  }
+  const blockStart = prompt.lastIndexOf("{", shapeAnchor);
+  const rest = prompt.slice(blockStart);
+  const endAt = rest.search(/^\}/m);
+  const shapeBlock = endAt >= 0 ? rest.slice(0, endAt) : rest.slice(0, 2000);
+  const fields = [...shapeBlock.matchAll(/^ {2}"([a-z_]+)":/gm)].map((m) => m[1]);
+  if (fields.length === 0) {
+    throw new Error("schema 机检失败：aggregator prompt Required shape 段解析为空");
+  }
+  return fields;
+}
+
+/** ④：prompt 声明字段集合 ↔ schema properties 双向一致（任一方向漂移即红）。 */
+function assertPromptSchemaAlignment(props) {
+  const { buildAggregatorPrompt } = requireLib(join(WF, `${NAME}-utils.cjs`));
+  const prompt = buildAggregatorPrompt({ header: "H", round: 1, max: 10, roundDir: "/d", reviewResults: [], prevFixResult: null, prevTitles: [] });
+  const promptFields = promptShapeFields(prompt);
+  const schemaFields = Object.keys(props);
+  const missingInSchema = promptFields.filter((f) => !schemaFields.includes(f));
+  const missingInPrompt = schemaFields.filter((f) => !promptFields.includes(f));
+  if (missingInSchema.length > 0 || missingInPrompt.length > 0) {
+    throw new Error(
+      `schema 机检失败：prompt↔schema 字段双向漂移（prompt-only: ${missingInSchema.join(", ") || "-"}；schema-only: ${missingInPrompt.join(", ") || "-"}）`,
+    );
+  }
+}
+
+function assertArtifactSchemaContract(piArtifact) {
+  const { issueEntryItemSchema, aggregatorSchema } = loadArtifactSchemas(piArtifact);
+  const props = assertAggregatorSchemaShape(issueEntryItemSchema, aggregatorSchema);
+  assertFreshStateShape(piArtifact);
+  assertPromptSchemaAlignment(props);
 }
 
 // ── 词法规则表（lexSegments 的分派依据）──────────────────────────────────────
@@ -224,10 +354,10 @@ export function runBuildOrCheck({ check }) {
   const rewritten = rewriteAgentCalls(stripExports(shared));
   const piShared = stripTs(rewritten.text);
   const zcOut = stitch(zcTpl, stripExports(shared));
-  const piOut = stitch(piTpl, piShared);
+  const piOut = stitchUtils(stitch(piTpl, piShared));
+  assertArtifactSchemaContract(piOut);
 
   const targets = [
-    [join(WF, `${NAME}.dwf.ts`), zcOut],
     [join(WF, `${NAME}.js`), piOut],
   ];
   // zcode saved 副本与仓内产物同内容（CreateWorkflow 的 saved 发现目录；滞后时实际

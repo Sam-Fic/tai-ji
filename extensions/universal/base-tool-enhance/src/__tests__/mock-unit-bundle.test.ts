@@ -1408,7 +1408,9 @@ describe("idle 转后台登记计入活跃表（并发上限已删除，登记�
 		const filler: BackgroundTask = {
 			taskId: "bt-1700000000-filler0",
 			pid: 4_000_000,
-			command: "sleep 999",
+			// 占位任务用长驻命令而非 sleep：G3-1 ③ 的 sleep 轮询拦截会把「活跃可等待任务 +
+			// 裸 sleep」拒绝，与本用例要验的登记门语义正交，不能让夹具误触新护栏
+			command: "pnpm dev",
 			outputFile: join(dataDir_m2, "filler.log"),
 			registryPath: getRegistryPath(dataDir_m2, SESSION_ID_m2),
 			startedAt: 1,

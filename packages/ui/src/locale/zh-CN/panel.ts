@@ -619,6 +619,14 @@ export default {
     refresh: '刷新',
     expand: '展开',
     collapse: '收起',
+    // 全屏预览（Dialog 内 iframe 占满视口）+ 在系统浏览器打开（一键 shell.openPath）
+    fullscreen: '全屏预览',
+    fullscreenTitle: 'HTML 全屏预览',
+    fullscreenDesc: '全屏查看 HTML 文件内容。',
+    closeFullscreen: '关闭全屏预览',
+    openInBrowser: '在浏览器打开',
+    openFailed: '打开失败',
+    openUnsupportedType: '仅支持打开 HTML 文件',
     checking: '检查中…',
     // 源码态读取失败（deps.readArtifact reject → 错误占位 + 重试）
     sourceLoadFailed: '源码读取失败',

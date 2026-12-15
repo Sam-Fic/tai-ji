@@ -28,7 +28,8 @@ import type { TSchema } from "typebox";
 import type { Static } from "@earendil-works/pi-schema";
 
 import { getSubagentService } from "@zhushanwen/subagent-core";
-import type { SubagentService, SubagentToolResult } from "@zhushanwen/subagent-core";
+import { getModelConfigService } from "@zhushanwen/subagent-core";
+import type { ModelSwitchTarget, SubagentService, SubagentToolResult } from "@zhushanwen/subagent-core";
 import {
   cancelHandler,
   closeHandler,
@@ -43,9 +44,10 @@ import { adapter } from "../gui/subagent-actions.ts";
 import {
   SubagentManageParams,
   SubagentMessageParams,
+  SubagentSetModelParams,
   SubagentStartParams,
 } from "./subagent-tool-schema.ts";
-import { type RenderContext, renderSubagentCall, renderSubagentResult } from "./tool-render.ts";
+import { type RenderContext, renderSubagentCall, renderSubagentResult, renderSubagentSetModelResult } from "./tool-render.ts";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 
 // ============================================================
@@ -72,6 +74,27 @@ type SubagentExecuteCb<P extends TSchema> = (
 type SubagentStartExecuteCb = SubagentExecuteCb<typeof SubagentStartParams>;
 type SubagentManageExecuteCb = SubagentExecuteCb<typeof SubagentManageParams>;
 type SubagentMessageExecuteCb = SubagentExecuteCb<typeof SubagentMessageParams>;
+
+/** subagent_set_model 的 details（独立于 SubagentToolResult 联合：GUI 通用 tool 行直接读
+ *  details.summary，不经 SubagentRow——那一行按工具名分派且期望五动作的 details 形状）。 */
+interface SubagentSetModelDetails {
+  action: "set-model";
+  summary: string;
+  /** 生效范围：effective = 引擎已热切；recorded = 下一回合生效；workflow-run = 成员聚合 */
+  scope: "effective" | "recorded" | "workflow-run";
+  subagentId?: string;
+  runId?: string;
+  model?: string;
+  thinkingLevel?: string;
+}
+
+type SubagentSetModelExecuteCb = (
+  toolCallId: string,
+  params: Static<typeof SubagentSetModelParams>,
+  signal: AbortSignal | undefined,
+  onUpdate?: (partialResult: AgentToolResult<SubagentSetModelDetails>) => void,
+  ctx?: ExtensionContext,
+) => Promise<AgentToolResult<SubagentSetModelDetails>>;
 
 type SubagentRenderCallCb = (args: unknown, theme: Theme, ctx: RenderContext) => Component;
 
@@ -259,8 +282,9 @@ A subagent MAY call \`subagent_start\` itself (environment shows "Depth: N/10"; 
   pi.registerTool({
     name: "subagent_message",
     label: "Subagent Message",
-    // deferred（2026-10-23 裁决，ADR-0136 补记）：同 subagent_manage
-    exposure: "deferred",
+    // direct 常驻（2026-12 暴露重划）：子代理的续聊节点，且嵌套 {action,messageParam}
+    // 形状首调易错（schema 不可见时「第一轮就写对调用形状」无从谈起）——与 ADR-0156
+    // 决策 3 对 subagent_batch 的常驻论证同构。
     promptSnippet: "Send a follow-up to a subagent, or fork-from an older one's history",
     // D1 单源化终态：同 manage——schema 承载字段语义（message 的受理/复活语义在
     // subagentId 字段说明），description 只留调用形状正例（B1），promptGuidelines
@@ -278,6 +302,26 @@ A subagent MAY call \`subagent_start\` itself (environment shows "Depth: N/10"; 
     renderCall: messageRenderCall,
     renderResult: renderSubagentResult,
     execute: executeSubagentMessage,
+  });
+
+  pi.registerTool({
+    name: "subagent_set_model",
+    label: "Subagent Set Model",
+    // direct 常驻（2026-12 用户裁决）：“模型不对”是任务进行中的即时纠偏需求，
+    // 检索一轮再激活等于中断任务；且新增能力模型不知道存在就不会去检索。
+    promptSnippet: "Change a subagent's or workflow run's model and thinking depth",
+    description: `Change the model and thinking depth of a subagent record (subagentId) or a whole workflow run (runId).
+
+Rules:\n- model is required; an unknown model fails before anything changes.\n- omit thinkingLevel → the model's highest available level.\n- a thinkingLevel the model does not support → that model's highest available level.\n\nEffect:\n- Running subagent: the model switches immediately. The thinking level is RECORDED and applies to the next run — the reply reports the live thinking level separately when it differs.\n- Idle/finished subagent: both are recorded and apply to the next run (send it a message to start one).\n- Workflow run: forwarded to every member; not-yet-dispatched steps inherit the run-level override. Terminal runs are rejected.\n\n## Example\n{"subagentId":"sa-...","model":"deepseek/deepseek-v4-pro","thinkingLevel":"high"}\n{"runId":"wf-...","model":"anthropic/claude-sonnet-5"}`,
+    promptGuidelines: [
+      "Exactly one of subagentId or runId is required — get ids from subagent_start / subagent_manage list / workflow_control status, never guess them.",
+      "A recorded (not yet effective) switch is not a failure — the reply says which case applies; do not re-issue the call.",
+    ],
+    executionMode: "sequential",
+    parameters: SubagentSetModelParams,
+    renderCall: setModelRenderCall,
+    renderResult: renderSubagentSetModelResult,
+    execute: executeSubagentSetModel,
   });
 }
 
@@ -333,6 +377,25 @@ function actionToolRenderCall(toolName: string): SubagentRenderCallCb {
 
 const manageRenderCall: SubagentRenderCallCb = actionToolRenderCall("subagent_manage");
 const messageRenderCall: SubagentRenderCallCb = actionToolRenderCall("subagent_message");
+
+/** subagent_set_model 的 args 读取窄口（类型谓词而非全可选结构 as——taste/no-unsafe-cast）。 */
+function isSetModelArgs(a: unknown): a is { model?: unknown; subagentId?: unknown; runId?: unknown } {
+  return typeof a === "object" && a !== null;
+}
+
+/** subagent_set_model 标题行：工具名 + 目标 id + 模型（首个参数可见性）。 */
+const setModelRenderCall: SubagentRenderCallCb = (args, theme, _ctx) => {
+  const t = theme as { fg(tag: string, text: string): string; bold(text: string): string };
+  const rec: { model?: unknown; subagentId?: unknown; runId?: unknown } = isSetModelArgs(args) ? args : {};
+  const target = typeof rec.subagentId === "string"
+    ? rec.subagentId
+    : typeof rec.runId === "string"
+      ? rec.runId
+      : "?";
+  const model = typeof rec.model === "string" ? rec.model : "";
+  const head = t.fg("toolTitle", t.bold("subagent_set_model ")) + t.fg("accent", target);
+  return new Text(model !== "" ? `${head}${t.fg("dim", " · ")}${t.fg("accent", model)}` : head, 0, 0);
+};
 
 /**
  * subagent_start 的 execute 实现（无 action 路由——schema 必填性已由 pi 层先拦）。
@@ -424,4 +487,120 @@ const executeSubagentMessage: SubagentMessageExecuteCb = async (
     default:
       throw new Error(`Unknown subagent_message action: ${assertNever(params.action)}`);
   }
+};
+
+/**
+ * subagent_set_model 的 execute 实现（2026-12）：目标二选一 → 四象限解析 → 宿主编排。
+ *
+ * 直调 service.setModel（与 /subagent-model 命令同一编排）：工具本就住在扩展进程内，
+ * 不走 runtime gateway（那条通道存在的唯一理由是 renderer 进程够不到扩展进程）。
+ *
+ * 生效语义按 core 应答两型如实呈现（effective = 引擎已热切 / recorded = 下一回合生效）：
+ * pi 的 set_model 原子命令不带档位参数，所以活进程场景「模型立即生效、档位记录到下一
+ * 回合」——回执分开显示实时档位与已记录档位，不虚构。
+ */
+const executeSubagentSetModel: SubagentSetModelExecuteCb = async (_toolCallId, params) => {
+  const service = assertServiceAvailable();
+  const recordId =
+    typeof params.subagentId === "string" && params.subagentId !== "" ? params.subagentId : undefined;
+  const runId = typeof params.runId === "string" && params.runId !== "" ? params.runId : undefined;
+  if ((recordId === undefined) === (runId === undefined)) {
+    throw new Error(
+      "subagent_set_model: exactly one of subagentId (chat subagent) or runId (workflow run) is required. " +
+        "Get ids from subagent_start / subagent_manage {\"action\":\"list\"} / workflow_control status.",
+    );
+  }
+
+  // 四象限前置裁决：模型必填（变量名即约束——档位单给无意义）；档位缺省或不可用 →
+  // 该模型最高可用档。模型不存在 / 无凭据在此抛出（不产生任何写入）；core setModel
+  // 编排内部还会用同一条裁决链再校验一次（预检与真写同源）。
+  const modelService = getModelConfigService();
+  if (!modelService) {
+    throw new Error(
+      "subagents model service not initialized (session_start assembly failed). " +
+        "Recovery: reload this session or restart pi to re-run initialization.",
+    );
+  }
+  const resolved = modelService.resolveModel("", {
+    model: params.model,
+    thinkingLevel: params.thinkingLevel,
+  });
+  const modelRef = `${resolved.model.provider}/${resolved.model.id}`;
+  const thinkingLevel = resolved.thinkingLevel;
+
+  const target: ModelSwitchTarget = recordId !== undefined
+    ? { domain: "chat", record: service.chatActions.getRecordForAction(recordId) }
+    : { domain: "workflow-run", runId: runId as string };
+  const idLabel = recordId ?? (runId as string);
+
+  const reply = await service.setModel(
+    target,
+    { provider: resolved.model.provider, modelId: resolved.model.id },
+    thinkingLevel,
+  );
+
+  if (reply.scope === "error") {
+    // 校验型失败（目录无此模型 / 凭据缺失 / run 已终局）：fail-fast 应答，恒未写入
+    throw new Error(`subagent_set_model: ${reply.message}`);
+  }
+
+  const thinkingSeg = thinkingLevel !== undefined ? ` · thinking ${thinkingLevel}` : "";
+
+  if (reply.scope === "workflow-run") {
+    const summary = `${idLabel} model → ${modelRef}${thinkingSeg} — ${reply.aggregate.summary}`;
+    return {
+      content: [{
+        type: "text" as const,
+        text: `${summary}\nMembers: ${reply.aggregate.members.length}, failures: ${reply.aggregate.failures.length}`,
+      }],
+      details: {
+        action: "set-model" as const,
+        summary,
+        scope: "workflow-run" as const,
+        ...(runId !== undefined ? { runId } : {}),
+        model: modelRef,
+        ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+      },
+    };
+  }
+
+  const chat = reply.reply;
+  if (chat.kind === "error") {
+    throw new Error(`subagent_set_model: ${chat.message}`);
+  }
+  if (chat.kind === "recorded") {
+    // recorded：档位无回读源，如实标「已记录，下一回合生效」+ core 的 notice（原因）。
+    const summary = `${idLabel} model → ${modelRef}${thinkingSeg} (recorded, applies next run)`;
+    return {
+      content: [{ type: "text" as const, text: `${summary}\n${chat.notice}` }],
+      details: {
+        action: "set-model" as const,
+        summary,
+        scope: "recorded" as const,
+        ...(recordId !== undefined ? { subagentId: recordId } : {}),
+        model: modelRef,
+        ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+      },
+    };
+  }
+
+  // effective：模型已热切（读回值，pi 可能替换同族条目）；档位由 pi 切模型时联动重设，
+  // 与解析值不一致时把两者分开报（记录值下一回合生效）。
+  const effectiveRef = `${chat.effectiveModel.provider}/${chat.effectiveModel.modelId}`;
+  const liveThinking = chat.effectiveThinkingLevel;
+  const sameThinking = thinkingLevel === undefined || thinkingLevel === liveThinking;
+  const summary = sameThinking
+    ? `${idLabel} model → ${effectiveRef}${thinkingLevel !== undefined ? ` · thinking ${liveThinking}` : ""} (effective now)`
+    : `${idLabel} model → ${effectiveRef} · live thinking ${liveThinking}; recorded ${thinkingLevel} for the next run`;
+  return {
+    content: [{ type: "text" as const, text: summary }],
+    details: {
+      action: "set-model" as const,
+      summary,
+      scope: "effective" as const,
+      ...(recordId !== undefined ? { subagentId: recordId } : {}),
+      model: effectiveRef,
+      ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+    },
+  };
 };

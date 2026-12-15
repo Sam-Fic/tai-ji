@@ -633,8 +633,7 @@
       "summary": "runtime→前端消息必须带 sessionId（缺失被前端忽略）；route-inbound 三通道是分发单一真相源，禁 transport 旁路偷听",
       "scope": [
         "packages/runtime/src/**",
-        "packages/renderer/src/**",
-        "apps/electron/sidecar/**"
+        "packages/renderer/src/**"
       ],
       "authority": [
         "../AGENTS.md",
@@ -645,10 +644,6 @@
       ],
       "enforcement": [
         {
-          "type": "machine",
-          "hook": "check_sidecar_session.py"
-        },
-        {
           "type": "review",
           "agent": "review-arch-boundary"
         }
@@ -656,7 +651,7 @@
     },
     {
       "id": "C-comm-06",
-      "summary": "session 级消息必须经 MessageBus publish（单调 seq）；切 session 经 session.subscribe 快照回放 + lastSeq 基线 + gap reconcile；禁绕过 bus 直接 broadcast",
+      "summary": "session 级消息必须经 MessageBus publish（单调 seq）；切 session 经 session.subscribe 快照回放 + lastSeq 基线 + gap reconcile；禁绕过 bus 直接 broadcast。**已裁决例外（fix-mobile-ask-user 分支登记，arch-boundary 审查建议采纳）**：会话列表行 last-value 增量帧（session.summary / session.removed / config.archivesMeta）经 broker 全局通道 broadcast，不经对话流 bus——F11 裁定（无 seq/ring/stateSnapshot 回放，last-value upsert 幂等，丢帧收敛 = 重连/进列表页拉取 config.sessions 快照〔ADR-0097〕），与被替代的 config.sessions 整表通道同通路同语义，非新开创旁路类目；规则本体 = message-bus TOPIC_TABLE 头注释 + shared/protocol.ts 帧注释，机器防线 = scripts/check-summary-channel.mjs（bus 误入与整表广播复活双拦截）",
       "scope": [
         "packages/runtime/src/**",
         "packages/renderer/src/**"
@@ -1916,7 +1911,7 @@
     },
     {
       "id": "C-state-11",
-      "summary": "消息流滚动到底唯一入口 = useVirtuaFollow（末项索引直取 + offset=tailHeight 真实底部原语）；禁止 findItemIndex(scrollSize) 反查模式；新增尾部文档流块必须进 tailEl；contentWrapEl 禁止定位样式",
+      "summary": "消息流滚动到底唯一入口 = useVirtuaFollow（scrollEl 注入时主路径 = DOM 真值 scrollHeight 直写回底 + S 残留事件驱动自愈；缺省回退 virtua scrollToIndex 兑底）；跟随链路 scrollTop/scrollTo 写只许在 useVirtuaFollow 白名单内；禁止 findItemIndex(scrollSize) 反查模式；新增尾部文档流块必须进 tailEl；contentWrapEl 禁止定位样式",
       "scope": [
         "packages/renderer/src/**"
       ],
@@ -2782,17 +2777,17 @@
     },
     {
       "id": "C-ext-23",
-      "summary": "session 替换/恢复非破坏语义四支柱（原 skill-reload-nondestructive D11；2026-09-25 W5 skill 变更→pi reload 编排退役，pi 侧不再有 reload 触发范围，四支柱转为 pi 进程崩溃恢复/session 替换路径的防御性锁定，机制与测试保留）：subagent-workflow 的 session_shutdown 处理必须按 reason 分支，替换/恢复不得触发 dispose/terminate/store 清理；registerEngineDescriptor 同稳定标识覆盖不得 dispose 已实例化单例；host-ui-endpoint 槽的 EngineClient 消费点必须现读（不得构造期固化）；session 重启后 session_start 必须走 adoption（同 sessionId 接管而非重建）且不得运行 kill-9 恢复。执行方式 = 单测锁定（运行载体 = 包内 vitest，authority 所列测试文件即四支柱锁定落点：reload 分支 / adoption 含恢复门控 / 同标识重注册幂等 / 槽现读路由；「R2 按改动范围触发」无独立机器触发器，以 CR 的 scope 匹配近似承载），改 scope 面实现必须同批维持这些测试的断言语义，不得为通过测试弱化断言",
+      "summary": "session 替换/恢复非破坏语义四支柱（workflow2 引擎现行形态；旧 workflow-events/adoption 侧锚点测试随旧编排域删除退役）：① session_shutdown 处理必须按 reason 分支——reload 保活跳过破坏性终止，非 reload 才广播 abort + run.interrupted(shutdown) 收尾；② 引擎装配槽同进程 factory 重跑（含 pi reload 重求值整个模块图）必须复用同一 Workflow2Engine 实例——引擎与 journal 单写者一一对应，第二实例会让旧引擎在途 run 变成不可中止且 seq 相撞的僵尸；③ host-ui-endpoint 槽的 EngineClient 消费点必须现读（不得构造期固化）；④ session_start 生命周期必须先判定 workflow runs 目录可用性——不可读置 storeHealthy = false + 明确错误回执（发起/续跑以 data_dir_unhealthy fail-fast，不阻塞会话启动），reload 活体接管跳过崩溃恢复收编。执行方式 = 单测锁定（运行载体 = 包内 vitest，authority 所列测试文件即支柱锁定落点：装配 reload 幂等 / session_start 目录健康门控 / 引擎注册幂等 / 槽现读路由；「R2 按改动范围触发」无独立机器触发器，以 CR 的 scope 匹配近似承载），改 scope 面实现必须同批维持这些测试的断言语义，不得为通过测试弱化断言",
       "scope": [
-        "extensions/universal/subagent-workflow/src/workflow-events.ts",
+        "extensions/universal/subagent-workflow/src/workflow2/engine-assembly.ts",
+        "extensions/universal/subagent-workflow/src/workflow2/lifecycle.ts",
         "extensions/universal/subagent-workflow/src/session-lifecycle.ts",
-        "extensions/universal/subagent-workflow/src/jsonl-run-store.ts",
         "packages/subagent-core/src/execution/engine/registry.ts",
         "packages/subagent-core/src/execution/engine/client/reverse-router.ts"
       ],
       "authority": [
-        "../extensions/universal/subagent-workflow/src/__tests__/workflow-events.test.ts",
-        "../extensions/universal/subagent-workflow/src/__tests__/adoption.test.ts",
+        "../extensions/universal/subagent-workflow/src/workflow2/__tests__/engine-assembly-reload.test.ts",
+        "../extensions/universal/subagent-workflow/src/workflow2/__tests__/lifecycle-session-start.test.ts",
         "../packages/subagent-core/src/execution/engine/__tests__/registry.test.ts",
         "../packages/subagent-core/src/execution/engine/client/__tests__/engine-client.test.ts"
       ],
@@ -3381,7 +3376,7 @@
     },
     {
       "id": "C-ext-32",
-      "summary": "模型可见性投喂单点 = provider-live-sync 包（extensions/universal/provider-live-sync/，投喂模块 src/catalog-bridge.ts）：taiji 侧目录缓存 → pi 进程注册表常驻条目的写入单点。新增模型数据来源（未来第三条缓存链、新目录源）时改该投喂模块的输入，禁止在其他扩展新开 registerProvider/registerNativeProvider/registerVirtualModel 常驻注入——注入修的是注册表这一事实源，消费方（--model 解析 / rpc set_model / rename / smart-context / permission / scheduler / subagent 校验 / provider 对账）零改动自动受益，新开注入点等于绕过单点、制造第二写入方。机器执行点 = check_register_allowlist.py 调用点白名单（包粒度、测试目录排除）；scheduler 的 ack 合成轮已随任务库分离退役，包内无注册表注入调用点。豁免（provider-plugin-access D7）：羊毛 pi 扩展 pi-wool-<family>（独立仓 tai-ji-plugin）自行 registerProvider 注册自有 provider（providerId = wool-<family>），数据源 = models.json 条目（上游目录由 taiji 插件经 providers.write 的 models 字段写回），不参与 catalog-bridge 投喂链 → 属本条豁免；豁免边界 = 不得注册 wool-<family> 之外的 provider、不得向 taiji 目录缓存写入。主仓 extensions/ 无羊毛包（已迁独立仓）。豁免（模型路由 provider-aggregation）：extensions/universal/provider-aggregation/ 经 pi.registerVirtualModel 注册 aggregation 命名空间（AGGREGATION_PROVIDER_ID = 'aggregation'）路由虚拟模型——语义 = 路由执行入口（route 回调请求期经 ctx.modelRegistry.find 解析物理端点，物理模型可见性仍由 provider-live-sync 单点投喂，非「taiji 侧数据 → pi 注册表常驻模型条目」的可见性投喂），数据源 = providers.json routes 域（AggregationRoutesFile 唯一权威），不参与 catalog-bridge 投喂链、不写 taiji 目录缓存 → 属本条豁免；豁免边界 = 不得注册 aggregation 命名空间之外的 provider 或物理模型条目、不得向 taiji 目录缓存写入。补充（2026-11-21 G-extra 改造）：taiji 附加段内置 provider（快照 taijiExtra 标记，如 opendesign）的执行可见性不经 catalog-bridge 投喂链——其 provider 实例由 runtime setProvider 写路径播种进 models.json（pi 原生加载源），远程目录刷新对其跳过（404 否定信号会永久失效 overlay）；catalog-bridge 对附加段的不注入/撤销是预期行为，非漂移",
+      "summary": "注册表注入调用点白名单 = provider-live-sync / provider-aggregation（原「模型可见性投喂单点」语义）：provider-live-sync 的实例桥（src/instances-bridge.ts）是唯一允许写 pi 注册表常驻 provider 条目的执行点，语义 = 把 taiji 的 provider 实例定义（provider-instances.json，凭据 / 实例 id / 模型启停）注册进 pi；provider-aggregation 的 registerVirtualModel 是路由执行入口（aggregation 命名空间），非可见性投喂。新开注入点 = 制造第二写入方，且 pi 的 extension 层是映射替换语义（注入集即最终可见集合），会静默覆盖 models.json 的同名 provider 定义。机器执行点 = check_register_allowlist.py 调用点白名单（包粒度，扫描面 = 本仓 extensions/）。豁免（provider-plugin-access D7，载体 ADR-0164「形态修订（provider-plugin-access D6/D7）」/ ADR-0166 D6-D7）：羊毛 pi 扩展 pi-wool-<family>（独立仓 tai-ji-plugin，不在本仓扫描面 → 该豁免是文档登记、无机器兜底）自行 registerProvider 注册自有 provider（providerId = wool-<family>），数据源 = models.json 条目（上游目录由 taiji 插件经 providers.write 的 models 字段写回）；豁免边界 = 不得注册 wool-<family> 之外的 provider、不得自行写 models.json 或 taiji 目录缓存（写入只经 providers.write 写策略链）。豁免边界（provider-aggregation）：本条豁免只覆盖 aggregation 命名空间的路由虚拟模型——不得注册该命名空间之外的 provider 或物理模型条目，不得写 taiji 目录缓存 / models.json（路由期物理端点只经 ctx.modelRegistry 读，不落盘）。补充（2026-11-21 G-extra）：taiji 附加段内置 provider（快照 taijiExtra 标记，如 opendesign）不在 pi-ai 上游 catalog / pi.dev 远程目录内——远程目录刷新对其跳过（404 否定信号会永久失效 overlay、杀死可见性，2026-11-21 route-3 故障根因）；其执行可见性由 pi 注册表条目承载（runtime 写路径播种 models.json 实例〔pi 原生加载源〕+ 实例桥注册 provider-instances.json 实例），不经远程目录 overlay 投喂。[HISTORICAL] 原语义「taiji 目录缓存 → pi 注册表」的目录投喂通道（src/catalog-bridge.ts）已删除（2026-12-13）：pi 自身的内置 provider 由 withRemoteCatalog 合并 pi.dev 目录（RPC 启动后台刷新 + models-store.json 落盘），注入反而挤掉用户在 models.json 给内置 provider 手写的自定义模型（映射替换语义），且刷新救不回来。",
       "scope": [
         "extensions/**"
       ],
@@ -3883,16 +3878,16 @@
     },
     {
       "id": "C-sw-02",
-      "summary": "workflow 脚本封闭方言约束：注入名（agent/parallel/pipeline 等）只许裸 callee 直呼、phase 实参只许字面量等（规则全集 = WORKFLOW_DIALECT_RULES R-A..R-G 代码单源）——LLM 生成与手工写入的越方言脚本在三处红灯（generate 拒绝写盘 / run 拒绝启动 / pre-commit+CI 扫产物），DAG 解析器对 lint 红 scriptSource 返回 unsupported 不产节点（渲染层显示 findings，不猜）",
+      "summary": "workflow2 脚本静态契约（旧封闭方言世界已退役，现行门禁两道）：① parseCallSiteSkeleton 骨架解析（domain/skeleton.ts 单源）零否决权——parsed:false 允许但必须携带具名 parseError，抛异常即解析器内部错误红；② 零本地 require 闭包红线——workflow2 模板自包含单文件，相对路径 require 一律红（绝对路径与 node: 内建由沙箱 require 白名单运行时拦截，静态面只查相对加载）。机器执行体：pre-commit/CI 的 check-workflow-scripts.mjs 扫 packages/subagent-core/workflows/*.js 与 .agents/workflows/*.js 产物；sandbox static-check 在派发/resume 前对脚本源做零副作用文本扫描（本地 require / 动态 import / process.getBuiltinModule 命中即同步拒绝，不创建 journal）",
       "scope": [
         "packages/subagent-core/workflows/**",
-        "packages/subagent-core/src/shared/script-analysis.ts",
-        "packages/subagent-core/src/shared/workflow-dag-parser.ts",
         ".agents/workflows/**",
         "packages/renderer/src/components/panel/workflow-viz/**"
       ],
       "authority": [
-        "../packages/subagent-core/src/shared/script-analysis.ts",
+        "../.githooks/check-workflow-scripts.mjs",
+        "../packages/subagent-core/src/workflow2/sandbox/static-check.ts",
+        "../packages/subagent-core/src/workflow2/domain/skeleton.ts",
         "adr/decisions.md#ADR-0213"
       ],
       "dimensions": [

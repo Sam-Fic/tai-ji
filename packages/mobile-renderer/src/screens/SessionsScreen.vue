@@ -23,12 +23,14 @@ import { computed, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'v
 import { useI18n } from 'vue-i18n'
 import { MessageSquare, Plus, Search, SlidersHorizontal } from '@lucide/vue'
 import { Button, EmptyState, Input } from '@taiji/ui'
+import { hasSessionBackgroundWork } from '@taiji/shared'
 import type { MobileGroupingDeps, MobileSessionRowModel } from '../shell/sessions-runtime'
 import {
   groupSessions,
   isSessionUnread,
   overlayPendingOf,
   saveSessionsListScroll,
+  sessionById,
   sessionExcerptOf,
   sessionsListScrollRestore,
   sessionsQuery,
@@ -65,9 +67,18 @@ const groupingDeps: MobileGroupingDeps = {
   isSubscribed: (sid) => chatStore.isHydrated(sid) || chatStore.isActive(sid),
   isActive: (sid) => chatStore.isActive(sid),
   isCompacting: (sid) => chatStore.isCompacting(sid),
-  hasBackgroundWork: (sid) => hasRunningSubagents(sid),
+  // hasBackgroundWork 双源合成（E13）：summary 计数谓词为主源（shared
+  // hasSessionBackgroundWork——未订阅会话由摘要帧点亮，不再依赖分区订阅）；subagent
+  // 分区作点开会话时的实时细粒度补充（分区帧先于摘要发布边沿到达，判据同 shared 单源），
+  // 两源取并集（任一说有后台工作即亮）。
+  hasBackgroundWork: (sid) => {
+    const s = sessionById.value.get(sid)
+    return (s !== undefined && hasSessionBackgroundWork(s)) || hasRunningSubagents(sid)
+  },
   hasBlockingOverlay: (sid) => overlayPendingOf(sid),
   isUnread: (sid) => isSessionUnread(sid),
+  // occupancy turn 维（E3）：点开运行中会话行状态即时 streaming，不等 message_start 回放自愈
+  occupancyTurn: (sid) => chatStore.sessionPhase(sid).turn,
 }
 
 /** 双源分组（computed 体内读 chat 分区/未读集建立响应式依赖——列表 N 小，整表重算） */
@@ -184,7 +195,16 @@ onMounted(() => {
   void loadSessions().finally(() => {
     firstLoadDone.value = true
   })
+  // [OQ-1 第三拉取时机] 可见性恢复边沿（E 程序用户裁决采纳推荐：列表页可见时拉一次
+  // config.sessions 快照，事件驱动非轮询——ADR-0190 禁令不触）：回前台瞬间拉一次，
+  // 消除断连窗口内错过的增量边沿陈旧窗。复用 App.vue onVisibilityChange 同款挂法；
+  // 屏随路由 v-if 卸载，监听随卸载摘除（非常驻）。
+  document.addEventListener('visibilitychange', onVisibilityPull)
 })
+
+function onVisibilityPull(): void {
+  if (document.visibilityState === 'visible') void loadSessions()
+}
 
 // ── 下拉刷新（B9；纯事件驱动无定时器——ADR-0190；仅列表滚到顶时生效防滚动冲突）──
 
@@ -236,6 +256,8 @@ function onTouchEnd(): void {
 onBeforeUnmount(() => {
   if (listEl.value) saveSessionsListScroll(listEl.value.scrollTop)
   clearPressTimer()
+  // [OQ-1] 屏随路由 v-if 卸载：可见性拉取监听随卸载摘除（非常驻）
+  document.removeEventListener('visibilitychange', onVisibilityPull)
 })
 onUnmounted(() => {
   if (activeSheet.value === 'sessionActions') closeSheet()

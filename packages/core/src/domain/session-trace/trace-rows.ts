@@ -5,7 +5,12 @@
  * 不做 i18n 文案（trace-i18n 单元职责）；inspector 详情消费原始 entry 透传。
  * inContext / shadowed 由 context-boundary 计算（探针 P4 语义）。
  */
-import { computeTraceContextBoundary } from './context-boundary'
+import {
+  buildTraceSessionPath,
+  computeTraceContextBoundary,
+  convertsToContextMessages,
+  type TraceContextBoundary,
+} from './context-boundary'
 import { extractContentBlocks } from './trace-blocks'
 import type {
   ParsedSessionTraceLine,
@@ -138,7 +143,7 @@ function bool(v: unknown): boolean | undefined {
 }
 
 /** 行摘要产物（headline + meta；子函数与分派表的统一返回形状）。 */
-type RowSummary = { headline: string; meta: TraceRowMeta }
+export type RowSummary = { headline: string; meta: TraceRowMeta }
 
 function summarizeSessionRow(entry: TraceFileEntry | TraceSessionEndMeta): RowSummary {
   const meta: TraceRowMeta = {}
@@ -345,80 +350,258 @@ function summarizeRow(entry: TraceFileEntry | TraceSessionEndMeta, kind: TraceRo
 }
 
 /**
- * JSONL 逐行产物 + sidecar → 条目清单行数组。
- *
- * 行序 = 文件行序（损坏行占位在原位）；sidecar session_end 追加尾部。
- * inContext/shadowed 语义见 context-boundary；无 id 行（handoff_marker、畸形 entry）无法
- * 匹配 context 集合，恒为 false（不可进类型语义本就如此）。
+ * [W4/F18] 单条摘要缓存（WeakMap 按 entry 引用，ADR-0039 引用恒等下 O(1) 查表）：
+ * 5000 行 Trace 视图每次追加全量重跑时，未变 entry 的摘要提取（content 块遍历 / usage
+ * 解包）直接命中缓存。实例由调用方持有（useTraceRows 闭包 / 派生器内部），禁模块级。
  */
-export function mapSessionTraceRows(input: SessionTraceInput): TraceRow[] {
-  const { lines, sessionEnd, leafId } = input
+export type TraceRowSummaryCache = WeakMap<TraceFileEntry | TraceSessionEndMeta, RowSummary>
 
-  // boundary 输入 = 排除 header 的全部 ok entry（pi getEntries 语义；handoff_marker 等自定义行保留——
-  // 忠实复刻 pi 把它们当 loose entry 参与尾 fallback 的行为）
+export function createTraceRowSummaryCache(): TraceRowSummaryCache {
+  return new WeakMap()
+}
+
+/** mapSessionTraceRows / createTraceRowsDerivation 的可选参数。 */
+export interface MapSessionTraceRowsOptions {
+  /** 单条摘要缓存（WeakMap 按 entry 引用；缺省不缓存，行为与旧版逐字节等价）。 */
+  summaryCache?: TraceRowSummaryCache
+}
+
+/** 带缓存的摘要（[W4/F18]；cache 缺省直查）。 */
+function summarizeRowCached(entry: TraceFileEntry | TraceSessionEndMeta, kind: TraceRowKind, cache: TraceRowSummaryCache | undefined): RowSummary {
+  if (cache === undefined) return summarizeRow(entry, kind)
+  const hit = cache.get(entry)
+  if (hit !== undefined) return hit
+  const built = summarizeRow(entry, kind)
+  cache.set(entry, built)
+  return built
+}
+
+/**
+ * boundary 输入装配（排除 header 的全部 ok entry；pi getEntries 语义；handoff_marker 等
+ * 自定义行保留——忠实复刻 pi 把它们当 loose entry 参与尾 fallback 的行为）。全量与增量
+ * 两路径共用同一装配。
+ */
+function buildEntriesForBoundary(lines: ParsedSessionTraceLine[]): TraceSessionEntry[] {
   const entriesForBoundary: TraceSessionEntry[] = []
   for (const line of lines) {
     if (line.ok && line.entry.type !== 'session') {
       entriesForBoundary.push(line.entry as TraceSessionEntry)
     }
   }
-  const boundary = computeTraceContextBoundary(entriesForBoundary, leafId)
+  return entriesForBoundary
+}
+
+/**
+ * JSONL 逐行产物 + sidecar → 条目清单行数组。
+ *
+ * 行序 = 文件行序（损坏行占位在原位）；sidecar session_end 追加尾部。
+ * inContext/shadowed 语义见 context-boundary；无 id 行（handoff_marker、畸形 entry）无法
+ * 匹配 context 集合，恒为 false（不可进类型语义本就如此）。
+ */
+export function mapSessionTraceRows(input: SessionTraceInput, options: MapSessionTraceRowsOptions = {}): TraceRow[] {
+  return mapRowsWithBoundary(input, options.summaryCache).rows
+}
+
+/** 全量派生本体（boundary 一并产出：增量派生器缓存复用，避免回退路径双算）。 */
+function mapRowsWithBoundary(input: SessionTraceInput, cache: TraceRowSummaryCache | undefined): { rows: TraceRow[]; boundary: TraceContextBoundary } {
+  const { lines, sessionEnd } = input
+
+  const boundary = computeTraceContextBoundary(buildEntriesForBoundary(lines), input.leafId)
+  const flags = boundaryRowFlags(boundary)
 
   const rows: TraceRow[] = []
   let seq = 0
   for (const line of lines) {
     seq++
-    if (!line.ok) {
-      rows.push({
-        key: `malformed:${line.lineNumber}`,
-        seq,
-        kind: 'MALFORMED',
-        lineNumber: line.lineNumber,
-        inContext: false,
-        shadowed: false,
-        headline: `unparseable line #${line.lineNumber}`,
-        meta: {},
-        raw: line.raw,
-        source: 'jsonl',
-      })
-      continue
-    }
-    const entry = line.entry
-    const kind = resolveTraceRowKind(entry)
-    const { headline, meta } = summarizeRow(entry, kind)
-    const id = entry.id
-    rows.push({
-      key: id !== undefined && id !== '' ? id : `line:${line.lineNumber}`,
-      seq,
-      kind,
-      lineNumber: line.lineNumber,
-      timestamp: entry.timestamp,
-      inContext: id !== undefined && id !== '' ? boundary.contextEntryIds.has(id) : false,
-      shadowed: id !== undefined && id !== '' ? boundary.shadowedEntryIds.has(id) : false,
-      headline,
-      meta,
-      entry,
-      source: 'jsonl',
-    })
+    rows.push(buildJsonlRow(line, seq, flags, cache))
   }
 
   if (sessionEnd !== undefined) {
-    seq++
-    const kind = 'BOUNDARY' as const
-    const { headline, meta } = summarizeRow(sessionEnd, kind)
-    rows.push({
-      key: 'sidecar:session_end',
-      seq,
-      kind,
-      timestamp: sessionEnd.timestamp,
-      inContext: false,
-      shadowed: false,
-      headline,
-      meta,
-      entry: sessionEnd,
-      source: 'sidecar',
-    })
+    rows.push(buildSessionEndRow(sessionEnd, seq + 1))
   }
 
-  return rows
+  return { rows, boundary }
+}
+
+/** 单条 JSONL 行 → TraceRow（全量与增量尾段共用；seq 由调用方按 1-based 行序传入）。 */
+function buildJsonlRow(line: ParsedSessionTraceLine, seq: number, flags: TraceRowFlags, cache: TraceRowSummaryCache | undefined): TraceRow {
+  if (!line.ok) {
+    return {
+      key: `malformed:${line.lineNumber}`,
+      seq,
+      kind: 'MALFORMED',
+      lineNumber: line.lineNumber,
+      inContext: false,
+      shadowed: false,
+      headline: `unparseable line #${line.lineNumber}`,
+      meta: {},
+      raw: line.raw,
+      source: 'jsonl',
+    }
+  }
+  const entry = line.entry
+  const kind = resolveTraceRowKind(entry)
+  const { headline, meta } = summarizeRowCached(entry, kind, cache)
+  const id = entry.id
+  return {
+    key: id !== undefined && id !== '' ? id : `line:${line.lineNumber}`,
+    seq,
+    kind,
+    lineNumber: line.lineNumber,
+    timestamp: entry.timestamp,
+    inContext: flags.inContext(id),
+    shadowed: flags.shadowed(id),
+    headline,
+    meta,
+    entry,
+    source: 'jsonl',
+  }
+}
+
+/** 行标志位解析口（id → inContext/shadowed；全量与增量两路径共用同一判定形状）。 */
+interface TraceRowFlags {
+  inContext(id: string | undefined): boolean
+  shadowed(id: string | undefined): boolean
+}
+
+/** 全量路径标志位（直接查 boundary 两集合）。 */
+function boundaryRowFlags(boundary: TraceContextBoundary): TraceRowFlags {
+  return {
+    inContext: (id) => id !== undefined && id !== '' && boundary.contextEntryIds.has(id),
+    shadowed: (id) => id !== undefined && id !== '' && boundary.shadowedEntryIds.has(id),
+  }
+}
+
+/** sidecar session_end → 终态行（尾部追加；与 JSONL 行序号连续）。 */
+function buildSessionEndRow(sessionEnd: TraceSessionEndMeta, seq: number): TraceRow {
+  const kind = 'BOUNDARY' as const
+  const { headline, meta } = summarizeRow(sessionEnd, kind)
+  return {
+    key: 'sidecar:session_end',
+    seq,
+    kind,
+    timestamp: sessionEnd.timestamp,
+    inContext: false,
+    shadowed: false,
+    headline,
+    meta,
+    entry: sessionEnd,
+    source: 'sidecar',
+  }
+}
+
+/** 增量派生器（[W4/F18]）：持久上次输入与产物，尾部追加走快路径复用前缀 TraceRow 引用。 */
+export interface TraceRowsDerivation {
+  /** 派生本次输入的行列表（语义与 mapSessionTraceRows 逐字段等价；追加场景前缀引用复用）。 */
+  derive(input: SessionTraceInput): TraceRow[]
+}
+
+/**
+ * [W4/F18] Trace 5000 行增量派生器（frontend-incremental-impl Stage 3）。
+ *
+ * Trace 视图打开时每条 entry 追加曾全量重跑约 5000 行转换。本工厂闭包持上次输入/产物
+ * + boundary + 摘要 WeakMap（实例独占，非模块级可变量）。快路径判据（全部命中才增量，
+ * 任一不满足回退全量重算）：
+ * - 严格尾部追加：lines 严格变长，且前 prevLen 行逐行等价（ok/lineNumber 标量相等 +
+ *   entry 引用全等 / raw 相等——mergeTraceLines 每次重建行包装对象，行级引用不可比，
+ *   entry 引用是分区存储的稳定锚，ADR-0039 引用恒等下引用同 ⇒ 内容同）；
+ * - leafId 未跳跃（纯延伸判据）：新 leaf 的祖先链（buildTraceSessionPath，自 leafId 沿
+ *   不可变 parentId 回溯）以上次 path 为严格前缀，且延伸段不含 compaction——活跃会话
+ *   流式追加的正常形态是新 entry 接在 leaf 尾（leafId 每次前进），链延伸即通过；分支
+ *   切换 / 补压（新 compaction 上链）改变 boundary 集合 ⇒ 回退全量；
+ * - sessionEnd 引用未变。
+ *
+ * 快路径命中时复用前 prevLen 条 TraceRow 引用 + 上次 boundary 的两集合（前缀行标志位
+ * 不变的正确性锚：path 延伸且延伸段无 compaction ⇒ 旧 shadowed 集不变、path 尾段可进
+ * 类型全部进 context），仅转换新增尾段；摘要 WeakMap 同时服务回退路径（全量重算时未变
+ * entry 摘要命中缓存）。等价性由单测对拍 mapSessionTraceRows 全量输出锁定。
+ */
+export function createTraceRowsDerivation(options: MapSessionTraceRowsOptions = {}): TraceRowsDerivation {
+  let prevInput: SessionTraceInput | undefined
+  let prevRows: TraceRow[] = []
+  let prevBoundary: TraceContextBoundary | undefined
+  const cache = options.summaryCache
+  return {
+    derive(input) {
+      const prev = prevInput
+      if (prev !== undefined && prevBoundary !== undefined) {
+        const prevLen = prev.lines.length
+        const strictAppend =
+          input.lines.length > prevLen &&
+          input.sessionEnd === prev.sessionEnd &&
+          isStrictTailAppend(prev.lines, input.lines)
+        const boundary = prevBoundary
+        if (strictAppend && input.leafId !== undefined && input.leafId !== '') {
+          const newPath = buildTraceSessionPath(buildEntriesForBoundary(input.lines), input.leafId)
+          if (isPurePathExtension(newPath, boundary)) {
+            const rows = prevRows.slice(0, prevLen) // 前缀 TraceRow 引用 100% 复用
+            // 尾段标志位：path 延伸段可进类型全进 context（无新 compaction 判据保证），
+            // 影子化集合不变（旧 path 上的影子化成员不因尾部追加增减）
+            const prevPathLen = boundary.path.length
+            const tailContextIds = new Set<string>()
+            for (let i = prevPathLen; i < newPath.length; i++) {
+              const e = newPath[i]
+              if (e !== undefined && e.id !== undefined && convertsToContextMessages(e)) tailContextIds.add(e.id)
+            }
+            const flags: TraceRowFlags = {
+              inContext: (id) => id !== undefined && id !== '' && (boundary.contextEntryIds.has(id) || tailContextIds.has(id)),
+              shadowed: (id) => id !== undefined && id !== '' && boundary.shadowedEntryIds.has(id),
+            }
+            for (let j = prevLen; j < input.lines.length; j++) {
+              const line = input.lines[j]
+              if (line === undefined) break
+              rows.push(buildJsonlRow(line, j + 1, flags, cache))
+            }
+            if (input.sessionEnd !== undefined) {
+              rows.push(buildSessionEndRow(input.sessionEnd, input.lines.length + 1))
+            }
+            prevInput = input
+            prevRows = rows
+            return rows
+          }
+        }
+      }
+      const mapped = mapRowsWithBoundary(input, cache)
+      prevInput = input
+      prevRows = mapped.rows
+      prevBoundary = mapped.boundary
+      return mapped.rows
+    },
+  }
+}
+
+/**
+ * 纯延伸判定：newPath 以上次 path 为严格前缀（逐元素引用相等），且延伸段不含 compaction
+ * （新 compaction 上链 = lastCompaction 变化 ⇒ 前缀行 shadowed 标志位翻转，必须全量重算）。
+ */
+function isPurePathExtension(newPath: TraceSessionEntry[], prevBoundary: TraceContextBoundary): boolean {
+  const prevPath = prevBoundary.path
+  if (newPath.length < prevPath.length) return false
+  for (let i = 0; i < prevPath.length; i++) {
+    if (newPath[i] !== prevPath[i]) return false
+  }
+  for (let i = prevPath.length; i < newPath.length; i++) {
+    if (newPath[i]?.type === 'compaction') return false
+  }
+  return true
+}
+
+/**
+ * 前缀逐行等价（严格尾部追加判定）：前 prevLen 行 ok/lineNumber 相等且内容源一致
+ * （ok 行比 entry 引用，损坏行比 raw）。行包装对象每次由 mergeTraceLines 重建，故比
+ * entry 引用而非行对象引用。
+ */
+function isStrictTailAppend(prevLines: ParsedSessionTraceLine[], nextLines: ParsedSessionTraceLine[]): boolean {
+  for (let i = 0; i < prevLines.length; i++) {
+    const a = prevLines[i]
+    const b = nextLines[i]
+    if (a === undefined || b === undefined) return false
+    if (a.ok !== b.ok || a.lineNumber !== b.lineNumber) return false
+    if (a.ok && b.ok) {
+      if (a.entry !== b.entry) return false
+    } else if (!a.ok && !b.ok) {
+      if (a.raw !== b.raw) return false
+    }
+  }
+  return true
 }

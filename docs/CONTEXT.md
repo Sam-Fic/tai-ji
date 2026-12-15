@@ -289,9 +289,9 @@ info string 为 `html-preview` 的 fenced code block，内容是被预览 HTML �
 **代码映射**: 段切分 `packages/renderer/src/composables/logic/markdown-incremental.ts`（`'html-preview'` 段类型）→ 分发 `packages/ui/src/features/chat/MarkdownRenderer.vue` → 内联预览容器 `HtmlPreviewInline.vue`（v16）。
 
 ### 预览卡片（v16 后：内联预览容器的降级占位存续形态）
-HTML 预览块在对话流中的渲染载体为**内联预览容器**（v16，ADR-0119）：头部条（文件名/大小 + 源码-预览切换 + 刷新 + 收起/展开）+ sandbox iframe 原位嵌入消息流，脚本可执行、原位渲染、免点击跳转。「卡片」概念（v16 前形态：消息内单按钮卡片，点击后抽屉渲染）仅存续于降级占位——预检不过时容器退化为降级占位（文件名 + 原因两行，无操作区）。走 Vue 段组件产出 DOM，不经 v-html / DOMPurify 通道（用户 HTML 白名单契约不受影响）。
+HTML 预览块在对话流中的渲染载体为**内联预览容器**（v16，ADR-0119）：头部条（文件名/大小 + 源码-预览切换 + 刷新 + 收起/展开 + 全屏 + 在浏览器打开）+ sandbox iframe 原位嵌入消息流，脚本可执行、原位渲染、免点击跳转；全屏 = Dialog 内同源 iframe（单实例，打开期间内联卸载），在浏览器打开 = `localFile:open-in-browser`（主进程白名单 + 真实目标 HTML 扩展名闸后交系统默认程序）。「卡片」概念（v16 前形态：消息内单按钮卡片，点击后抽屉渲染）仅存续于降级占位——预检不过时容器退化为降级占位（文件名 + 原因两行，无操作区）。走 Vue 段组件产出 DOM，不经 v-html / DOMPurify 通道（用户 HTML 白名单契约不受影响）。
 
-**代码映射**: `packages/ui/src/features/chat/HtmlPreviewInline.vue`；预检能力经 `chat-view-deps.ts` 的 `probeArtifact?` 注入（未 provide → 跳过预检、不显示大小）；源码态读取经 `readArtifact?`（`localFile:read` 通道）。
+**代码映射**: `packages/ui/src/features/chat/HtmlPreviewInline.vue` + `HtmlPreviewFullscreenDialog.vue`；预检能力经 `chat-view-deps.ts` 的 `probeArtifact?` 注入（未 provide → 跳过预检、不显示大小）；源码态读取经 `readArtifact?`（`localFile:read` 通道）；在浏览器打开经 `openArtifactInBrowser?`（`localFile:open-in-browser` 通道）。
 
 ### 渲染态（v16 退役词条）
 DetailPane 对 HTML 文件的 iframe 预览形态（v16 前与「源码态」相对、可切换）——v16 已退役（ADR-0119）：DetailPane 对 `.html` 恢复 shiki 源码高亮，机制规格（`sandbox="allow-scripts"` iframe、无 `allow-same-origin` 落 opaque origin、servable 预检、URL 百分号编码、`?r=n` 刷新）整体平移至内联预览容器承载。现役「源码态」= 容器头部切换（iframe 卸载、内容经 `localFile:read` 读取走 shiki 高亮）与 DetailPane 源码高亮。
@@ -730,7 +730,7 @@ pi settings.json 的默认工具集字段（数组，settings-manager 解析后�
 
 ### deferred（extension 工具可达性分级）
 
-extension 工具注册定义（`registerTool`）的 `exposure` 字段取 `deferred` 档（pi `ToolExposure` 五档 `direct / model-only / codemode / deferred / hidden` 之一）时的行为：该工具**不声明给模型**（不进每回合请求的 tools 数组），被 pi 内置 [tool_search](#tool_searchpi-内置工具检索) 检索命中后加入激活集，下一回合起模型可直接调用。跨进程边界：fork/resume 后先前激活的 deferred 工具退场（pi 构造期激活恢复分支不可达），再次需要时重新检索一次即恢复。taiji 现状分级（下述名单限 tool-declaration-slimming（ADR-0136）重划射程内的工具；射程外存量 canvas 六件 canvas_enter、canvas_edit、canvas_read、canvas_review、canvas_export、canvas_list 注册即 deferred，不入名单）：低频工具（session_read、rename_session、bash_output、bash_kill、subagent_manage、subagent_message、workflow_control、session-manager 七件套）为 deferred，高频工具（bash、todo、ask_user、pending_notifications、structured-output、subagent_start、subagent_batch、workflow_run、workflow-script、plan、goal_control、schedule、schedule_control、compact_context、create_managed_session）保持 direct（批量派发工具原名 `subagents`，2026-10-23 改名）。direct 例外一条（ADR-0136 分级规则的登记例外）：provider-aggregation 的 quota_wait_arm（守望额度恢复）为低频但保持 direct——它的调用时机由 quota-watch 提醒触发，必须在提醒被读到的那次请求就可调用；deferred 要先经 tool_search 检索激活（多一跳，「读到提醒后起守望」更难成立），且子进程会话模板不装载 tool_search（见 [tool_search](#tool_searchpi-内置工具检索) 词条）在那里调不到。与 [暴露档位（exposure）](#暴露档位exposure) 词条的边界：彼处管 MCP 服务器工具的 per-server 档位（mcp.json 条目字段），本词条管 taiji extension 工具注册定义的 exposure——两处档位语义同源（pi 同一 `ToolExposure` 类型）但载体与配置入口不同。defer 名单归属与启用机制决策：[ADR-0136](adr/decisions.md)；能力分级：[FEATURE-PRIORITIES.md](FEATURE-PRIORITIES.md)「工具延迟加载」条目（P2）。
+extension 工具注册定义（`registerTool`）的 `exposure` 字段取 `deferred` 档（pi `ToolExposure` 五档 `direct / model-only / codemode / deferred / hidden` 之一）时的行为：该工具**不声明给模型**（不进每回合请求的 tools 数组），被 pi 内置 [tool_search](#tool_searchpi-内置工具检索) 检索命中后加入激活集，下一回合起模型可直接调用。跨进程边界：fork/resume 后先前激活的 deferred 工具退场（pi 构造期激活恢复分支不可达），再次需要时重新检索一次即恢复。taiji 现状分级（下述名单限 tool-declaration-slimming（ADR-0136）重划射程内的工具；射程外存量 canvas 六件 canvas_enter、canvas_edit、canvas_read、canvas_review、canvas_export、canvas_list 注册即 deferred，不入名单）：低频工具（session_read、rename_session、bash_output、bash_kill、subagent_manage、message_manage、workflow_control、session-manager 五件套）为 deferred，主流程节点与写操作（bash、todo、ask_user、pending_notifications、structured-output、subagent_start、subagent_batch、subagent_message、subagent_set_model、workflow_run、workflow-script、plan、goal_control、schedule、schedule_control、compact_context、create_managed_session、send_to_session、read_session_history、set_session_model）保持 direct（批量派发工具原名 `subagents`，2026-10-23 改名；2026-12 暴露重划见 ADR-0136 补记：send/read/subagent_message 三个链上节点转常驻 + 两个改模型工具为 direct）。direct 例外一条（ADR-0136 分级规则的登记例外）：provider-aggregation 的 quota_wait_arm（守望额度恢复）为低频但保持 direct——它的调用时机由 quota-watch 提醒触发，必须在提醒被读到的那次请求就可调用；deferred 要先经 tool_search 检索激活（多一跳，「读到提醒后起守望」更难成立），且子进程会话模板不装载 tool_search（见 [tool_search](#tool_searchpi-内置工具检索) 词条）在那里调不到。与 [暴露档位（exposure）](#暴露档位exposure) 词条的边界：彼处管 MCP 服务器工具的 per-server 档位（mcp.json 条目字段），本词条管 taiji extension 工具注册定义的 exposure——两处档位语义同源（pi 同一 `ToolExposure` 类型）但载体与配置入口不同。defer 名单归属与启用机制决策：[ADR-0136](adr/decisions.md)；能力分级：[FEATURE-PRIORITIES.md](FEATURE-PRIORITIES.md)「工具延迟加载」条目（P2）。
 
 **代码映射**: defer 名单各工具的注册定义（`extensions/universal/*/src/`）。
 
@@ -749,29 +749,33 @@ provider-edit 域动作错误的归属判定机制：每条动作错误带 sourc
 ### 组级 load 归并（loadError）
 字段组（`setting-field` 的 `SettingFieldGroup`）任一字段 loader 失败即整组置 loadError：控件禁用 + 常驻提示 + 重试，加载失败时默认值明确标注为默认而非已存值（RD-4#8 契约），全部 loader 成功后复位。**Avoid**：逐字段独立 try/catch 后按默认值静默渲染、console.warn 冒充已存值。
 
-### 目录投喂（catalog overlay）
-taiji 向 pi 注册表补投模型目录的机制：runtime 把 catalog 模型清单刷进目录缓存文件（`<数据目录>/provider-catalog-overlay.json`），provider-live-sync 扩展在该文件变化时于 pi 进程内 `registerProvider` 注入（工厂期首注入 + 运行中 tick 检出刷新，实测 ~2s）。注入是**映射替换**语义（pi extension 层 `models.map`）——注入集就是该 provider 的最终可见集合；过期（lastModified 过旧）不注入、撤销回落内置基线、结构缺失的模型跳过不阻断其他 provider。**Avoid**：叫「模型同步」（与 provider-live-sync 的凭据/启停同步职责混淆）、「模型注入」（丢了「目录缓存文件」这个载体语义）。
+### 目录投喂（catalog overlay）【已退役】
+[HISTORICAL] 2026-12-13 前的机制：runtime 把 catalog 模型清单刷进目录缓存文件（`<数据目录>/provider-catalog-overlay.json`），provider-live-sync 扩展在 pi 进程内 `registerProvider` 注入，补投「上游目录有、pi 内置快照没有」的模型。**已删除**：pi 自身的内置 provider 由 `withRemoteCatalog` 合并 pi.dev 目录（RPC 模式启动后台刷新并落盘 `models-store.json`），补投是重复实现；而 pi 的 extension 层是映射替换语义（注入集 = 该 provider 最终可见集合），注入会把用户在 `models.json` 给同一内置 provider 手写的自定义模型整体挤出，且刷新重读 `models.json` 后仍被替换（表现为运行中会话切新模型报 `Model not found`）。
 
-**代码映射**: `extensions/shared/llm-shared/src/catalog-overlay.ts`（判据模块：缓存解析 + staleness + 并集判据，纯函数零 IO）；`extensions/universal/provider-live-sync/src/catalog-bridge.ts`（缓存文件读取 + 注入执行 + 运行中监视）；runtime 刷缓存写点 `provider-catalog-refresh.ts`。约束登记 [C-ext-32](constraints.json)。
+现行形态：目录缓存文件仍由 runtime 维护，但**只服务设置页展示**（模型列表的目录段 = 编译期快照 ⊕ 自刷缓存 ⊕ pi 已刷的 `models-store.json`，按 `lastModified` 新者胜）；pi 执行侧完全由 pi 自己决定（内置快照 ⊕ pi.dev 目录 ⊕ `models.json`），taiji 不再注入。**Avoid**：把「目录缓存」当成执行侧可见性的事实源（它只是展示侧数据）。
+
+**代码映射**: 展示侧合并视图 `packages/runtime/src/services/provider-catalog.ts`；缓存刷新写点 `packages/runtime/src/services/provider-catalog-refresh.ts`。原注入实现已删（git 可追溯）。
 
 ### 播种（seeding，投喂域）
-验收/测试场景里往目录缓存文件写入一条投喂条目的准备动作（如给 xiaomi 名下加一个内置目录不存在的模型 id），使「[overlay-only 模型](#overlay-only-模型)」在真机数据条件下成立。**Avoid**：叫「mock」（形态是真实缓存文件的真实条目，pi 侧全链路真实消费）。
+验收/测试场景里往目录缓存文件写入一条投喂条目的准备动作（如给 xiaomi 名下加一个内置目录不存在的模型 id），使「[overlay-only 模型](#overlay-only-模型)」在真机数据条件下成立。**Avoid**：叫「mock」（形态是真实缓存文件的真实条目；只影响设置页合并视图，pi 执行侧由 pi 自己组合（内置快照 ⊕ pi.dev 目录 ⊕ `models.json`），taiji 不注入）。
 
 ### catalog provider
-pi 内置模型目录内的 provider（pi-ai 编译期目录快照；`getBuiltinProviders` 列全集——注意三个目录导出在 pi-ai 的 `providers/all` 子路径、主入口不导出，pi 语义门禁登记 docs/pi-semantics.json PS-85）。目录投喂不新建 provider，只往既有 catalog provider 名下注入模型（映射替换语义，注入集 = 该 provider 的最终可见集合）；用户在 `models.json` 手写的自定义模型在该 provider 被注入后从视图挤出，属已接受边界（2026-10-20 用户裁决不立项修法；删掉手写条目即恢复）。
+pi 内置模型目录内的 provider（pi-ai 编译期目录快照；`getBuiltinProviders` 列全集——注意三个目录导出在 pi-ai 的 `providers/all` 子路径、主入口不导出，pi 语义门禁登记 docs/pi-semantics.json PS-85）。执行侧的模型集 = pi 内置快照 ⊕ pi.dev 目录（`withRemoteCatalog`）⊕ `models.json`（`applyModelsJson` 追加 / 同 id 覆盖）——三层都由 pi 自己组合，taiji 不注入（[目录投喂](#目录投喂catalog-overlay已退役)已退役）。
 
 **代码映射**: 目录合并视图 `packages/runtime/src/services/provider-catalog.ts`；pi 实装锚 `dist/providers/all.js`。
 
 ### overlay-only 模型
-只在 taiji 目录缓存、pi 内置目录没有的模型（如远端目录比内置快照先出的新模型、验收播种的条目）。经目录投喂注入后在 pi 执行侧可见；所属条目过期（[三态判据](#三态判据)判 expired）或缓存文件被清即从视图消失。可设为默认模型（默认模型校验基准 = models.json ⊕ 目录缓存合并视图）；所属 provider 无投喂条目（从未配置凭据）时其下模型整体不可用，属 provider 级配置约束。
+只在 taiji 目录缓存、pi 内置目录没有的模型（如远端目录比内置快照先出的新模型）。**设置页可见性按行型分两种**：该 provider 无同 id 实例时经 base 行合并视图可见（合并视图含目录缓存）；存在同 id 实例行时 base 行被实例行取代，实例行按 pi 可执行集展示——pi store 尚未刷新到该条目的领先窗口内**不可见**（恢复 = pi 下一次目录刷新 / 重开会话，taiji 侧无需动作；同口径见 [provider-instances/api.md](provider-instances/api.md) 差额段）。执行侧可见性归 pi：pi 启动时后台刷新 pi.dev 目录并落盘 `models-store.json`，之后随其自身刷新出现在执行侧（不再由 taiji 注入）。所属条目过期（[三态判据](#三态判据)判 expired）或缓存文件被清即从展示视图消失。
 
 ### 三态判据
-对目录缓存条目相对 pi 内置快照的三态判定（`CatalogOverlayState`）：**fresh**（有条目且 `lastModified` 晚于快照时刻）→ 条目模型进注入集；**expired**（有条目但 `lastModified` 缺失或不晚于快照时刻，含远端 404/501 落盘的 `lastModified: 0` 否定信号）→ 不注入；**never-seen**（无条目：缓存文件缺失/损坏、该 provider 从未出现、条目缺 `models` 数组）→ 不注入。快照时刻锚 = `getBuiltinModelDataGeneratedAt()`（编译期 manifest 值，非运行时钟；导出为 undefined 时扩展侧回落 0 取保守档——否定信号条目不注入）。runtime 侧对时刻缺失跳过检查视为 fresh，与扩展侧差异是有意的：扩展侧裁决「执行可见性」，执行侧权威是 pi 的判定。
+对目录缓存条目相对 pi 内置快照的三态判定（`CatalogOverlayState`，**展示侧 / base provider 路径判据**）：**fresh**（有条目且 `lastModified` 晚于快照时刻，或条目缺 `lastModified` 字段——旧格式 legacy 不过滤、pi 旧格式条目照旧并入）→ 条目模型进合并视图；**expired**（有条目但 `lastModified` 有值且不晚于快照时刻，含远端 404/501 落盘的 `lastModified: 0` 否定信号）→ 不进合并视图；**never-seen**（无条目：缓存文件缺失/损坏、该 provider 从未出现、条目缺 `models` 数组）→ 不进合并视图。快照时刻锚 = 快照 `catalogGeneratedAt`（构建期 manifest 值，非运行时钟；`getCatalogGeneratedAt()` 缺该字段时回落 0 取保守档——此时仅 `lastModified: 0` 命中否定信号、不进合并视图）。「缺 `lastModified` → fresh」只属展示侧 legacy 口径（判据实装 `overlayStateOf`：唯一 expired 条件是 `lastModified !== undefined && lastModified <= 快照时刻`），执行侧对同类条目恒不并入（见下段）。
 
-**代码映射**: `extensions/shared/llm-shared/src/catalog-overlay.ts`（`getCatalogOverlayState`）；runtime 侧同名实现 `packages/runtime/src/services/provider-catalog-refresh.ts`（`getCatalogOverlayState`）。
+执行侧（同 id 实例的 pi 可执行集，`ExecutableOverlayState`）用 pi 自己的判据，两侧口径不同：**fresh** 并入；**stale** 不并入（`lastModified` 缺失——pi `isNewer` 对 undefined 恒 false，或 `lastModified` 不晚于快照时刻）；**unavailable**（pi store 缺失 / 损坏 / 无该 provider 条目）→ 无从判定，默认模型裁定 pass-through 不改写 settings，交 pi 执行侧显式报错。
 
-### 模型可见性投喂
-目录投喂通道承载的写入单点约束命名：把 taiji 侧可见的目录数据常驻写入 pi 注册表，写入单点 = provider-live-sync 包（投喂模块 `catalog-bridge.ts`）——新增模型数据来源只改该模块输入，禁止在其他扩展新开 `registerProvider` / `registerNativeProvider` / `registerVirtualModel` 常驻注入；消费方（--model 解析 / rpc set_model / rename / smart-context 等）零改动自动受益。约束登记 [C-ext-32](constraints.json)；守则章节 extension-conventions「模型可见性投喂单点 [MANDATORY]」；机器执行点 = 调用点白名单检查 `check_register_allowlist.py`。与 [目录投喂](#目录投喂catalog-overlay) 的边界：彼词条描述机制与数据流（缓存文件形态、注入语义），本词条是该通道写入单点约束的登记名（constraints / 守则 / 机器检查引用的形态）；scheduler 的 ack 合成回合已随任务库分离退役，扩展侧现无第二个注册表注入通道。
+**代码映射**: `packages/runtime/src/services/provider-catalog-refresh.ts`（`getCatalogOverlayState`）；原扩展侧实现随目录投喂删除（git 可追溯）。
+
+### 注册表注入白名单
+pi 注册表写入点的约束命名（原词条名「模型可见性投喂」，随目录投喂删除改名）：`registerProvider` / `registerNativeProvider` / `registerVirtualModel` 的调用点只允许 provider-live-sync（实例桥：凭据 / 实例 id / 模型启停）与 provider-aggregation（路由虚拟模型）。新开注入点 = 制造第二写入方；且 pi extension 层的 `models` 是映射替换语义（注入集即最终可见集合），会覆盖 `models.json` 的同名 provider 定义。约束登记 [C-ext-32](constraints.json)；守则章节 extension-conventions「注册表注入白名单 [MANDATORY]」；机器执行点 = `check_register_allowlist.py`。与 [目录投喂](#目录投喂catalog-overlay已退役) 的关系：目录投喂（该白名单最初的承载者）已删除，白名单保留给实例桥。
 
 ## v3 UI 结构术语（2026-06 重构）
 

@@ -20,6 +20,7 @@ import {
   hasExecutableLines,
   judgeNoLcov,
   runGates,
+  buildSuiteSteps,
   gateLockPath,
   gateProgressPath,
   acquireGateLock,
@@ -49,6 +50,26 @@ function okExec() {
 
 function okRunPython() {
   return () => ({ status: 0, stdout: 'Gate ok', stderr: '' })
+}
+
+/**
+ * 缺省假 receipts（G2-2 凭证协议注入面）：checkReceipt 恒 miss（读侧照跑语义，现有用例
+ * 零改动）；writeReceipt 记账到 calls（写侧 gate key / mode 可断言）。需要可复用 /
+ * 写失败形态时用 overrides.receipts 整体覆盖。
+ */
+function makeFakeReceipts() {
+  const calls = { check: [], write: [] }
+  return {
+    calls,
+    checkReceipt: (opts) => {
+      calls.check.push(opts)
+      return { reusable: false, reason: 'no-receipt', detail: 'fake receipts: 恒 miss' }
+    },
+    writeReceipt: (opts) => {
+      calls.write.push(opts)
+      return { ok: true, path: `/fake-receipts/${opts.gate}.receipt.json` }
+    },
+  }
 }
 
 /** 组装带计数 stub 的 deps 跑 runGates（两个 exitCode 2 用例共用，消除重复块）；
@@ -85,6 +106,8 @@ function makeDeps(overrides = {}) {
     readReviewJson: jsonStub,
     // worktree 级互斥锁：单测注入直通（真锁走 acquireGateLock 单测覆盖）
     acquireGateLock: () => () => {},
+    // 凭证协议假读写面：恒 miss + 写入计数（可复用 / 写失败形态经 overrides.receipts 注入）
+    receipts: makeFakeReceipts(),
     ...overrides,
   }
 }
@@ -874,5 +897,92 @@ describe('通道 3：--help / --progress 参数解析', () => {
     expect(a.progress).toBe(true)
     expect(a.progressBucket).toBeNull()
     expect(a.json).toBe(true)
+  })
+})
+
+describe('G2-2 凭证协议接线：typecheck / test-suite 读侧复用 + 写侧落盘（纯注入桩，零真进程）', () => {
+  /** 可复用收据形态（readeReceipt 返回的字段子集：读侧只消费 headCommit / producedAt）。 */
+  const reusableReceipt = { headCommit: 'a'.repeat(40), producedAt: '2026-01-01T00:00:00.000Z' }
+  /** 全门可复用的假 receipts；writeReceipt 被调即炸（可复用路径不应触达写侧）。 */
+  const alwaysReusable = () => ({
+    checkReceipt: () => ({ reusable: true, receipt: reusableReceipt }),
+    writeReceipt: () => {
+      throw new Error('可复用路径不应写收据')
+    },
+  })
+
+  it('typecheck 五门收据可复用 → exec 0 次，五条 PASS 且 reused: true，detail 带 headCommit/producedAt', async () => {
+    let execCalls = 0
+    const deps = makeDeps({
+      exec: () => {
+        execCalls += 1
+        return { status: 0, stdout: '', stderr: '' }
+      },
+      receipts: alwaysReusable(),
+    })
+    const { exitCode, result } = await runGates(deps, { side: 'pr-cr-fix', base: null, only: ['typecheck'] })
+    expect(exitCode).toBe(0)
+    expect(execCalls).toBe(0)
+    expect(result.gates.map((g) => g.name)).toEqual(buildTypecheckSteps().map((s) => s.name))
+    for (const g of result.gates) {
+      expect(g.status).toBe('PASS')
+      expect(g.reused).toBe(true)
+      expect(g.detail).toContain('receipt reused')
+      expect(g.detail).toContain('headCommit aaaaaaaaaa') // 前 10 位
+      expect(g.detail).toContain('producedAt 2026-01-01T00:00:00.000Z')
+    }
+  })
+
+  it('test-suite 四族收据可复用 → needs 与本体 exec 均 0 次（整门复用）', async () => {
+    const calls = []
+    const deps = makeDeps({
+      exec: (cmd, args) => {
+        calls.push([cmd, ...args].join(' '))
+        return { status: 0, stdout: '', stderr: '' }
+      },
+      receipts: alwaysReusable(),
+    })
+    const { exitCode, result } = await runGates(deps, { side: 'pr-cr-fix', base: null, only: ['test'] })
+    expect(exitCode).toBe(0)
+    expect(calls).toEqual([]) // needs（prepare-builtin-extensions）与 vitest 本体都未执行
+    expect(result.gates.map((g) => g.name)).toEqual(buildSuiteSteps().map((s) => s.name))
+    expect(result.gates.every((g) => g.reused === true && g.status === 'PASS')).toBe(true)
+  })
+
+  it('收据 miss → 照跑且 PASS 后 writeReceipt 以正确 gate key + mode 调用（typecheck ×5 + test-suite ×4）', async () => {
+    const deps = makeDeps() // 缺省假 receipts：恒 miss + 写入计数
+    const { exitCode, result } = await runGates(deps, { side: 'pr-cr-fix', base: null, only: ['typecheck', 'test'] })
+    expect(exitCode).toBe(0)
+    expect(result.gates.every((g) => !g.reused)).toBe(true)
+    const expectedGates = [...buildTypecheckSteps(), ...buildSuiteSteps()].map((s) => s.name)
+    expect(deps.receipts.calls.write.map((o) => o.gate)).toEqual(expectedGates)
+    expect(deps.receipts.calls.write.every((o) => o.mode === 'full')).toBe(true)
+    // 写调用数 = 门数（9），前置 needs 的 exec 不触发写收据
+    expect(deps.receipts.calls.write).toHaveLength(9)
+  })
+
+  it('写失败（ok:false）→ 门仍 PASS，detail 尾行含「收据未写」与 reason（判定不被收据写失败改写）', async () => {
+    const deps = makeDeps({
+      receipts: {
+        checkReceipt: () => ({ reusable: false, reason: 'no-receipt' }),
+        writeReceipt: () => ({ ok: false, reason: 'worktree-dirty', detail: '工作树有未提交改动（含 untracked）' }),
+      },
+    })
+    const { exitCode, result } = await runGates(deps, { side: 'pr-cr-fix', base: null, only: ['typecheck'] })
+    expect(exitCode).toBe(0)
+    expect(result.verdict).toBe('pass')
+    expect(result.gates).toHaveLength(5)
+    for (const g of result.gates) {
+      expect(g.status).toBe('PASS')
+      expect(g.detail).toContain('收据未写（worktree-dirty）')
+    }
+  })
+
+  it('--json 结果对象透出 reused 字段（序列化往返不丢，消费方 dev-merge 披露依赖）', async () => {
+    const deps = makeDeps({ receipts: alwaysReusable() })
+    const { result } = await runGates(deps, { side: 'pr-cr-fix', base: null, only: ['typecheck'], json: true })
+    const roundTrip = JSON.parse(JSON.stringify(result))
+    expect(roundTrip.gates.filter((g) => g.reused === true)).toHaveLength(5)
+    expect(roundTrip.gates[0]).toMatchObject({ name: 'typecheck:extensions', status: 'PASS', reused: true })
   })
 })

@@ -1,13 +1,13 @@
 /**
  * session-manager extension 的类型定义。
  *
- * 10 个 action 的请求 params 和结果类型，供 handler 和 extension 共用。
+ * 11 个 action 的请求 params 和结果类型，供 handler 和 extension 共用。
  * marker 检测后按 action 分发到对应 handler 分支。
  */
 import type { SESSION_MANAGER_ACTIONS } from './marker.js'
 import type { ChannelErrorResult } from '../../core/select-rpc.js'
 
-/** session-manager 支持的 10 个 action（从 SESSION_MANAGER_ACTIONS 集合派生，值与类型同源） */
+/** session-manager 支持的 11 个 action（从 SESSION_MANAGER_ACTIONS 集合派生，值与类型同源） */
 export type SessionManagerAction = (typeof SESSION_MANAGER_ACTIONS)[number]
 
 /** 各 action 的请求参数映射 */
@@ -22,6 +22,7 @@ export interface SessionManagerParams {
   archive: SessionManagerArchiveParams
   watch: SessionManagerWatchParams
   manage: SessionManagerManageParams
+  setModel: SessionManagerSetModelParams
 }
 
 /** create action 参数 */
@@ -47,6 +48,18 @@ export interface SessionManagerCreateParams {
    */
   model?: string
   /**
+   * 创建时生效思考档位（optional，`off|minimal|low|medium|high|xhigh|max`）。
+   *
+   * 解析在 extension 侧完成（四象限规则）：
+   *   - model + thinking → 按指定；档位在该模型不可用 → 该模型最高可用档
+   *   - 仅 thinking     → 报错（推断不出属于哪个模型）
+   *   - 仅 model        → 该模型最高可用档
+   *   - 都不给          → 继承发起会话的 model + thinking
+   * 所以载荷里出现 thinkingLevel 时它已是解析终值；runtime 只透传
+   *（SessionCreateOptions.thinkingOverride → spawn `--thinking`）。
+   */
+  thinkingLevel?: string
+  /**
    * 完成通知债权的幂等键（optional，notify-once D2/D6）：extension 侧
    * `crypto.randomUUID()` 前缀 `sm-` 生成。缺省/畸形 → runtime 不 arm、
    * `willNotify:false`、零完成通知——兼容判据从版本二分改为字段有无。
@@ -54,6 +67,22 @@ export interface SessionManagerCreateParams {
    * 由 runtime 受理点消费 `isSessionManagerNotifyId` 作 arm 判据。
    */
   notifyId?: string
+}
+
+/** setModel action 参数（2026-12 set_session_model 工具面） */
+export interface SessionManagerSetModelParams {
+  /** 目标会话（extension 缺省填发起会话 id；runtime 不信任 null → 必须 string） */
+  sessionId: string
+  /** 目标模型 provider（已过 extension 侧目录全等校验） */
+  provider: string
+  /** 目标模型 id（与 provider 同一目录条目） */
+  modelId: string
+  /**
+   * 解析终值思考档位（extension 侧四象限解析产物）：显式不可用 → 该模型最高可用档；
+   * 缺省 → 该模型最高可用档。runtime 在 switchModel 成功后显式落该档位
+   *（pi 的 set_model 会把档位重置成 per-model/全局默认，不能依赖联动值）。
+   */
+  thinkingLevel: string
 }
 
 /** send action 参数 */
@@ -215,7 +244,19 @@ export function isSessionManagerCreateParams(v: unknown): v is SessionManagerCre
     isOptionalString(v.label) &&
     isOptionalString(v.prompt) &&
     isOptionalString(v.model) &&
+    isOptionalString(v.thinkingLevel) &&
     isOptionalNotifyId(v.notifyId)
+  )
+}
+
+/** setModel：sessionId/provider/modelId/thinkingLevel 四字段必填 string（类型范围） */
+export function isSessionManagerSetModelParams(v: unknown): v is SessionManagerSetModelParams {
+  return (
+    isRecord(v) &&
+    typeof v.sessionId === 'string' &&
+    typeof v.provider === 'string' &&
+    typeof v.modelId === 'string' &&
+    typeof v.thinkingLevel === 'string'
   )
 }
 
@@ -307,6 +348,8 @@ export interface SessionManagerCreateResult {
   sessionId: string
   status: 'created'
   modelId?: string
+  /** 创建时生效思考档位（get_state 读回值；无档位上下文时缺席） */
+  thinkingLevel?: string
   /**
    * 完成通知债权是否已 arm（notify-once D6，LLM 契约范围显式化）：create 无 prompt /
    * notifyId 缺省或畸形 → false（零完成通知）；true 时首次完成恰回一条通知。
@@ -319,6 +362,21 @@ export interface SessionManagerCreateResult {
    * 杜绝撞幂等键。extension 据此注册 pending（register id = 本键）并开终身 watch。
    */
   lifetimeNotifyId: string
+}
+
+/**
+ * setModel 结果（2026-12 set_session_model 工具面）：**恒为读回生效值**。
+ *
+ * `model` = switchModel 后 get_state 读回的 'provider/id'复合串（pi 可能把请求模型
+ * 静默换成同族条目，故不回显请求值）；`thinkingLevel` = setThinkingLevel 后 get_state
+ * 读回的钳制后档位。
+ */
+export interface SessionManagerSetModelResult {
+  sessionId: string
+  /** 生效模型（'provider/modelId'复合串） */
+  model: string
+  /** 生效思考档位（pi 侧钳制后的真值） */
+  thinkingLevel: string
 }
 
 /**

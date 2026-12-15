@@ -172,9 +172,10 @@ function subagentRecordEntry(
 /**
  * 自描述 workflow-record entry 族（W1 v2：注册条目恒有 + 非 running 时终态条目）。
  *
- * 第 5 参 = 注册条目的 recordPath 锚点（v2 run 步骤级详情读侧发现锚；旧 v1 快照的
- * trace 参数随运行态移出条目删除——agentCalls 现由 run journal fold 供骨架，需要
- * 步骤断言的用例自建 `workflow-state/<runId>.record.jsonl`）。
+ * [E28 收口] 该 customType 条目已无任何读侧消费面（workflow 域持久化收敛 workflow2
+ * 单文件 journal，条目扫描随旧读臂拆除退役）——本 helper 现役用途 = 退役锁锚：
+ * 条目在场不产生 workflow 记录的断言（见 getWorkflows 磁盘读侧 / [W1] 组用例）。
+ * 需要步骤断言的用例自建 `<runsDir>/<runId>.jsonl`（wf2RunCreated helper）。
  */
 function workflowRecordEntry(
   runId: string,
@@ -226,6 +227,28 @@ function workflowRecordEntry(
 /** entry 族数组 → JSONL 文本（磁盘 fixture 写入口，与 pi appendCustomEntry 落盘形态同构）。 */
 function jsonlLines(entries: Array<Record<string, unknown>>): string {
   return entries.map((entry) => JSON.stringify(entry)).join('\n') + '\n'
+}
+
+// ── workflow2 journal 事件 fixture（[E28 收口] workflow 状态单源 = workflow/runs/<runId>.jsonl）──
+//
+// 旧词表（run-created / agent-started 无 v 信封、*.record.jsonl 文件名）已被域行解析器
+// 与文件名守卫一刀切拒读（裁决 2=A）——run 域 fixture 恒用 v:1 信封 9 类事件 + wf2- 词表 runId。
+
+/** 新格式 runId 词表形态（wf2-<毫秒时戳>-<12 hex>，isWorkflowRunId 白名单）。 */
+const WF2_RUN_ID = 'wf2-1765500000000-abcdefabcdef'
+
+/** workflow2 journal 事件 fixture（v:1 信封——v!==1 被域行解析器拒；形态对齐 session-record-entries 同族迁移）。 */
+function wf2Event(fields: Record<string, unknown>): { type: string; ts: number; seq: number; v: number; [key: string]: unknown } {
+  return { v: 1, ts: 1000, ...fields } as { type: string; ts: number; seq: number; v: number; [key: string]: unknown }
+}
+
+/** run.created 首帧（首帧冻结运行规格；scriptSource 占位——本文件断言面不涉骨架解析）。 */
+function wf2RunCreated(overrides: Record<string, unknown> = {}): { type: string; ts: number; seq: number; v: number; [key: string]: unknown } {
+  return wf2Event({
+    type: 'run.created', seq: 1, runId: WF2_RUN_ID, rootSessionId: 's1', workflowName: 'test-flow',
+    displayScriptPath: '/tmp/test-flow.js', scriptSource: 'const x = 1', args: {},
+    ...overrides,
+  })
 }
 
 /** 最小装置：deps 全 mock（publish spy 收集 bus 发布；client 可编程）。 */
@@ -346,40 +369,39 @@ describe('refreshRecordEntries：拉取与发布', () => {
   // （严格超集：三家族帧 + 内容等价），此处不重复。
 
   it('running 态仅步骤数变化也发布 workflowUpdate（GUI 步骤实时可见，[步骤可见性修复 2026-09-14]）', async () => {
-    // [W1 / D6] 步骤视图换源：agentCalls 骨架改由 run journal fold 供给（v2 条目不内嵌
-    // trace）——本用例用真实 run journal 驱动「同 run 新增一个 agent 步骤」。
+    // [E28 收口] workflow 状态单源 = workflow2 journal（workflow-record 条目读臂已退役）：
+    // run 注册与步骤骨架都由 journal fold 供给——本用例用 v:1 信封 journal 事件驱动
+    // 「run 注册首发 + 同 run 新增一个步骤也发布」。
     const dir = mkdtempSync(join(tmpdir(), 'session-records-wfsteps-'))
     // [session-store-layout-inversion D2/D3] run journal 随 workflow 域换根：
     // <root>/<sid>/workflow/runs/（分区键 = 当前 sid，与生产 resolvePiWorkflowRunsDir 同源）
     const runJournalDir = resolvePiWorkflowRunsDir('s1', dir)
     mkdirSync(runJournalDir, { recursive: true })
-    const runJournalPath = join(runJournalDir, 'run-1.record.jsonl')
-    writeFileSync(runJournalPath, `${JSON.stringify({ type: 'run-created', runId: 'run-1', workflowName: 'test-flow', argsSummary: '', ts: 1000 })}\n`)
+    const runJournalPath = join(runJournalDir, `${WF2_RUN_ID}.jsonl`)
+    writeFileSync(runJournalPath, jsonlLines([wf2RunCreated()]))
     try {
       piAgentDirRef.dir = dir
       const { records, publish, client } = makeRecords({
         sessionStore: { scanSessions: vi.fn(() => [{ id: 's1', filePath: join(dir, 's1.jsonl') }]) } as unknown as ISessionStore,
       })
       const fire = registerSession(records)
-      client.getEntries.mockResolvedValue({
-        data: { entries: [...workflowRecordEntry('run-1', 'running', 'e1', undefined, runJournalPath)], leafId: 'e1' },
-      })
+      client.getEntries.mockResolvedValue({ data: { entries: [], leafId: null } })
       fire('s1')
       records.invalidateRecordEntries('s1', 'subagent-record')
       await flushDebounce()
-      // 新增 run：首发一次（status 变化）
+      // 新增 run：首发一次（journal 冷读 run.created → 新 run 注册，status 变化）
       expect(publish.mock.calls.filter(([, m]) => (m as { type: string }).type === 'session.workflowUpdate')).toHaveLength(1)
 
-      // 同 runId 仍 running，run journal 追加一个 agent 步骤（core 启动即写入 journal 的产物）——
-      // status/reason 未变，但步骤数 / 步骤状态序列变化也必须发布（否则 GUI 详情整个 run
-      // 期间收不到 reload 触发）。[event-push-channel] 增量喂入 = journal 推送报告
-      // （经 journal-report-router 生产路径路由到本 session 派生视图）。
-      const agentStarted = { type: 'agent-started', taskIndex: 0, agentName: 'reviewer', attempt: 1, seq: 2, ts: 1100 }
-      writeFileSync(runJournalPath, `${JSON.stringify(agentStarted)}\n`, { flag: 'a' })
+      // 同 runId 仍 running，journal 追加 step.started（core 启动 agent 步骤即写入 journal 的产物，
+      // 旧词表 agent-started 的 9 类事件对应物）——status/reason 未变，但步骤数变化也必须发布
+      // （否则 GUI 详情整个 run 期间收不到 reload 触发）。[event-push-channel] 增量喂入 =
+      // journal 推送报告（经 journal-report-router 生产路径路由到本 session 派生视图）。
+      const stepStarted = wf2Event({ type: 'step.started', seq: 2, ts: 1100, stepIndex: 0, attempt: 1, name: 'reviewer', inputHash: 'h0', reuse: false })
+      appendFileSync(runJournalPath, `${JSON.stringify(stepStarted)}\n`)
       expect(routeJournalReport('s1', {
         domain: 'run',
-        fileKey: 'run-1',
-        events: [agentStarted],
+        fileKey: WF2_RUN_ID,
+        events: [stepStarted],
         sessionId: 's1',
         emittedAt: Date.now(),
       })).toBe(true)
@@ -801,17 +823,32 @@ describe('磁盘读侧（scanSessions → extractor 真实执行）', () => {
     expect(await records.getSubagents('s-none')).toEqual({ records: [], oversize: false, found: false, batchInProgress: false })
   })
 
-  it('getWorkflows：定位 session 文件后提取 workflow 列表', async () => {
+  it('getWorkflows：定位 session 文件后读 workflow2 journal fold（列表单源；v2 条目不再驱动列表）', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'session-records-test-'))
-    const filePath = join(dir, 'session.jsonl')
-    writeFileSync(filePath, jsonlLines(workflowRecordEntry('run-1', 'done', 'e1')))
-    const { records } = makeRecords({
-      sessionStore: { scanSessions: vi.fn(() => [{ id: 's1', filePath }]) } as unknown as ISessionStore,
-    })
-    const result = await records.getWorkflows('s1')
-    expect(result.records).toHaveLength(1)
-    expect(result.oversize).toBe(false)
-    expect(result.records[0]).toEqual(expect.objectContaining({ runId: 'run-1', status: 'done' }))
+    try {
+      const filePath = join(dir, 'session.jsonl')
+      // 退役锁锚：v2 workflow-record 条目在场（E28 后无消费面）——runId 与 journal 错开，
+      // 列表恰一条且 runId 取 journal 即锁「旧条目不再被扫描」（旧 entry-only 降级已拆除）。
+      writeFileSync(filePath, jsonlLines(workflowRecordEntry('run-legacy', 'done', 'e1')))
+      // 磁盘事实源 = workflow/runs/<runId>.jsonl（v:1 信封 9 类事件；run.settled → done/completed）
+      const runJournalDir = resolvePiWorkflowRunsDir('s1', dir)
+      mkdirSync(runJournalDir, { recursive: true })
+      writeFileSync(join(runJournalDir, `${WF2_RUN_ID}.jsonl`), jsonlLines([
+        wf2RunCreated(),
+        { v: 1, type: 'run.settled', seq: 2, ts: 2000, outcome: 'done' },
+      ]))
+      piAgentDirRef.dir = dir
+      const { records } = makeRecords({
+        sessionStore: { scanSessions: vi.fn(() => [{ id: 's1', filePath }]) } as unknown as ISessionStore,
+      })
+      const result = await records.getWorkflows('s1')
+      expect(result.records).toHaveLength(1)
+      expect(result.oversize).toBe(false)
+      expect(result.records[0]).toEqual(expect.objectContaining({ runId: WF2_RUN_ID, status: 'done', reason: 'completed' }))
+    } finally {
+      piAgentDirRef.dir = ''
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
   })
 
   it('[RT-4#8] oversize（文件 >32MB 预检阈值）：records 恒空 + oversize=true 透传 + 每会话一次 warn', async () => {
@@ -1763,14 +1800,14 @@ describe('plan-state 派生视图（D1③④）', () => {
 // oversize 分流才触达兼容路径）；④ 派生视图驱动信号（事件流 事件 → tail 复查 → 派生视图
 // 变更 → publish）。
 
-/** v2 subagent-record 注册条目 entry（W1 D1 契约）。 */
-function subagentRegisteredV2(id: string): Record<string, unknown> {
+/** v2 subagent-record 注册条目 entry（W1 D1 契约；parentRunId 缺省为 record 域孤立值，涉 workflow overlay 的用例传 journal runId）。 */
+function subagentRegisteredV2(id: string, parentRunId = 'wf-1'): Record<string, unknown> {
   return {
     type: 'custom', customType: 'subagent-record', id: 'e-r1', parentId: null,
     timestamp: '2026-09-26T00:00:00Z',
     data: {
       v: 2, kind: 'registered', id, agent: 'worker', task: 'Do work', slug: 'work',
-      origin: 'workflow', parentRunId: 'wf-1', stepIndex: 0, rootSessionId: 's1',
+      origin: 'workflow', parentRunId, stepIndex: 0, rootSessionId: 's1',
       depth: 0, startedAt: 1000,
     },
   }
@@ -1832,16 +1869,21 @@ describe('[W1] 读侧换源：磁盘 entry-only 派生视图 / v2 读派生视�
     piAgentDirRef.dir = ''
   })
 
-  it('磁盘 v2 会话 entry-only 降级：无 事件流 时 getSubagents/getWorkflows 经派生视图读 v2 条目', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'session-records-v2disk-'))
-    const filePath = join(dir, 'session.jsonl')
-    writeFileSync(filePath, jsonlLines([
-      ...subagentRecordEntry('sa-1', 'running', 'e1', { origin: 'workflow', parentRunId: 'run-1', stepIndex: 0 }),
-      ...workflowRecordEntry('run-1', 'running', 'e2'),
-    ]))
+  it('磁盘 v2 会话：subagent 域 entry 驱动 + workflow 域 journal fold 驱动（workflow-record 条目 entry-only 降级已退役，条目不产生 workflow 记录）', async () => {
+    const cwd = '/tmp/w1-v2disk'
+    const world = makeV2World(cwd)
+    piAgentDirRef.dir = world.worldDir
     try {
+      writeFileSync(world.sessionFile, jsonlLines([
+        ...subagentRecordEntry('sa-1', 'running', 'e1', { origin: 'workflow', parentRunId: WF2_RUN_ID, stepIndex: 0 }),
+        ...workflowRecordEntry('run-legacy', 'running', 'e2'),
+      ]))
+      writeFileSync(join(world.runJournalDir, `${WF2_RUN_ID}.jsonl`), jsonlLines([
+        wf2RunCreated(),
+        wf2Event({ type: 'step.started', seq: 2, ts: 1100, stepIndex: 0, attempt: 1, name: 'worker', inputHash: 'h0', reuse: false }),
+      ]))
       const { records } = makeRecords({
-        sessionStore: { scanSessions: vi.fn(() => [{ id: 's1', filePath, cwd: '/tmp/proj' }]) } as unknown as ISessionStore,
+        sessionStore: { scanSessions: vi.fn(() => [{ id: 's1', filePath: world.sessionFile, cwd }]) } as unknown as ISessionStore,
       })
       const subagents = await records.getSubagents('s1')
       const workflows = await records.getWorkflows('s1')
@@ -1850,18 +1892,18 @@ describe('[W1] 读侧换源：磁盘 entry-only 派生视图 / v2 读派生视�
         subagentId: 'sa-1',
         status: 'running',
         origin: 'workflow',
-        parentRunId: 'run-1',
+        parentRunId: WF2_RUN_ID,
         stepIndex: 0,
       })
+      // [E28 收口] 退役锁：workflow-record 条目（run-legacy）在场也不产生记录——
+      // workflow 列表单源 = run journal fold，旧「entry-only 降级读条目」通道已拆除。
       expect(workflows.records).toHaveLength(1)
-      expect(workflows.records[0]).toMatchObject({ runId: 'run-1', status: 'running', scriptName: 'test-flow' })
-      // [W1 / D6] 步骤视图换源：v2 条目不内嵌 trace；无 run journal fold 时步骤行由
-      // subagent record overlay（[W0 / D1] parentRunId + stepIndex 合并）合成——
-      // 原「v1 快照 trace → agentCalls」断言随兼容层删除，fold 供骨架的覆盖范围由
-      // 本 describe 后续 事件流 用例承担。
+      expect(workflows.records[0]).toMatchObject({ runId: WF2_RUN_ID, status: 'running', scriptName: 'test-flow' })
+      // [W1 / D6] 步骤视图合并：journal fold 骨架行 × subagent record overlay
+      // （[W0 / D1] parentRunId + stepIndex 合并——journal 供编排骨架，record 供运行时状态）。
       expect(workflows.records[0]!.agentCalls[0]).toMatchObject({ id: 0, agent: 'worker', status: 'running', sessionId: 'sa-1' })
     } finally {
-      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+      rmSync(world.worldDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
   })
 
@@ -1906,18 +1948,18 @@ describe('[W1] 读侧换源：磁盘 entry-only 派生视图 / v2 读派生视�
       // 事件源：created（无 settled）→ running；条目：settled(interrupted) → 事件源胜出显示 running
       writeFileSync(join(world.recordsDir, 'sa-1.events'), [
         JSON.stringify({ type: 'record-events', id: 'sa-1' }),
-        JSON.stringify({ type: 'record-created', seq: 1, ts: 1000, id: 'sa-1', agent: 'worker', task: 'Do work', slug: 'work', origin: 'workflow', parentRunId: 'wf-1', stepIndex: 0, rootSessionId: 's1', depth: 0, mode: 'bg', startedAt: 1000 }),
+        JSON.stringify({ type: 'record-created', seq: 1, ts: 1000, id: 'sa-1', agent: 'worker', task: 'Do work', slug: 'work', origin: 'workflow', parentRunId: WF2_RUN_ID, stepIndex: 0, rootSessionId: 's1', depth: 0, mode: 'bg', startedAt: 1000 }),
       ].join('\n') + '\n')
       writeFileSync(world.sessionFile, [
         JSON.stringify({ type: 'session', id: 's1', cwd }),
-        JSON.stringify(subagentRegisteredV2('sa-1')),
+        JSON.stringify(subagentRegisteredV2('sa-1', WF2_RUN_ID)),
         JSON.stringify(subagentSettledV2('sa-1')),
-        JSON.stringify(workflowRegisteredV2('wf-1', join(world.runJournalDir, 'wf-1.record.jsonl'))),
+        JSON.stringify(workflowRegisteredV2(WF2_RUN_ID, join(world.runJournalDir, `${WF2_RUN_ID}.jsonl`))),
       ].join('\n') + '\n')
-      writeFileSync(join(world.runJournalDir, 'wf-1.record.jsonl'), [
-        JSON.stringify({ type: 'run-created', runId: 'wf-1', workflowName: 'test-flow', argsSummary: '', ts: 1000 }),
-        JSON.stringify({ type: 'agent-started', taskIndex: 0, agentName: 'worker', attempt: 1, ts: 1100 }),
-      ].join('\n') + '\n')
+      writeFileSync(join(world.runJournalDir, `${WF2_RUN_ID}.jsonl`), jsonlLines([
+        wf2RunCreated(),
+        wf2Event({ type: 'step.started', seq: 2, ts: 1100, stepIndex: 0, attempt: 1, name: 'worker', inputHash: 'h0', reuse: false }),
+      ]))
       const { records } = makeRecords({
         sessionStore: { scanSessions: vi.fn(() => [{ id: 's1', filePath: world.sessionFile, cwd }]) } as unknown as ISessionStore,
       })
@@ -1928,12 +1970,12 @@ describe('[W1] 读侧换源：磁盘 entry-only 派生视图 / v2 读派生视�
         status: 'running', // 事件源胜出（条目 settled idle 不生效）
         model: 'p/m', // 条目独有字段
         result: 'full result text',
-        parentRunId: 'wf-1',
+        parentRunId: WF2_RUN_ID,
         stepIndex: 0,
       })
       const workflows = await records.getWorkflows('s1')
       expect(workflows.records).toHaveLength(1)
-      expect(workflows.records[0]).toMatchObject({ runId: 'wf-1', status: 'running', scriptName: 'test-flow' })
+      expect(workflows.records[0]).toMatchObject({ runId: WF2_RUN_ID, status: 'running', scriptName: 'test-flow' })
       // 步骤视图合并（W0 输入换源）：record 派生视图 overlay 到 事件 fold 骨架行
       expect(workflows.records[0]!.agentCalls[0]).toMatchObject({ status: 'running', sessionId: 'sa-1' })
       // 验收③：正常体量会话零调用全文读路径
@@ -1951,16 +1993,16 @@ describe('[W1] 读侧换源：磁盘 entry-only 派生视图 / v2 读派生视�
     try {
       writeFileSync(join(world.recordsDir, 'sa-1.events'), [
         JSON.stringify({ type: 'record-events', id: 'sa-1' }),
-        JSON.stringify({ type: 'record-created', seq: 1, ts: 1000, id: 'sa-1', agent: 'worker', task: 'Do work', slug: 'work', origin: 'workflow', parentRunId: 'wf-1', stepIndex: 0, rootSessionId: 's1', depth: 0, mode: 'bg', startedAt: 1000 }),
+        JSON.stringify({ type: 'record-created', seq: 1, ts: 1000, id: 'sa-1', agent: 'worker', task: 'Do work', slug: 'work', origin: 'workflow', parentRunId: WF2_RUN_ID, stepIndex: 0, rootSessionId: 's1', depth: 0, mode: 'bg', startedAt: 1000 }),
       ].join('\n') + '\n')
       writeFileSync(world.sessionFile, [
-        JSON.stringify(subagentRegisteredV2('sa-1')),
-        JSON.stringify(workflowRegisteredV2('wf-1', join(world.runJournalDir, 'wf-1.record.jsonl'))),
+        JSON.stringify(subagentRegisteredV2('sa-1', WF2_RUN_ID)),
+        JSON.stringify(workflowRegisteredV2(WF2_RUN_ID, join(world.runJournalDir, `${WF2_RUN_ID}.jsonl`))),
       ].join('\n') + '\n')
-      writeFileSync(join(world.runJournalDir, 'wf-1.record.jsonl'), [
-        JSON.stringify({ type: 'run-created', runId: 'wf-1', workflowName: 'test-flow', argsSummary: '', ts: 1000 }),
-        JSON.stringify({ type: 'agent-started', taskIndex: 0, agentName: 'worker', attempt: 1, ts: 1100 }),
-      ].join('\n') + '\n')
+      writeFileSync(join(world.runJournalDir, `${WF2_RUN_ID}.jsonl`), jsonlLines([
+        wf2RunCreated(),
+        wf2Event({ type: 'step.started', seq: 2, ts: 1100, stepIndex: 0, attempt: 1, name: 'worker', inputHash: 'h0', reuse: false }),
+      ]))
       const { records, publish } = makeRecords({
         sessionStore: { scanSessions: vi.fn(() => [{ id: 's1', filePath: world.sessionFile, cwd }]) } as unknown as ISessionStore,
       })
@@ -1996,7 +2038,7 @@ describe('[W1] 读侧换源：磁盘 entry-only 派生视图 / v2 读派生视�
       const wfSignals = publish.mock.calls.filter(([, m]) => (m as { type: string }).type === 'session.workflowUpdate')
       expect(wfSignals).toHaveLength(1)
       expect((wfSignals[0]![1] as { payload: { update: { runId: string; status: string } } }).payload.update)
-        .toEqual({ runId: 'wf-1', status: 'running', reason: undefined })
+        .toEqual({ runId: WF2_RUN_ID, status: 'running', reason: undefined })
     } finally {
       rmSync(world.worldDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }

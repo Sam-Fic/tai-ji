@@ -13,7 +13,7 @@ import { tmpdir, homedir } from 'node:os'
 import { mkdtemp, mkdir, writeFile, rm, utimes, readFile, appendFile } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { parseArchiveLedgerText, scanArchiveLedgers, formatArchivedText, formatArchivedDisambiguation, resolveArchiveDir, type ArchiveLedgerEntry } from '../discovery/archive-ledger.js'
-import { resolveSessionRoots, resolveStoreSubagentSessionsDir, resolveStoreSubagentRecordsDir, resolveSessionStoreRoot } from '../discovery/roots.js'
+import { resolveSessionRoots, resolveStoreSubagentSessionsDir, resolveStoreSubagentRecordsDir, resolveSessionStoreRoot, resolveStoreWorkflowRunsDir } from '../discovery/roots.js'
 import { handleSessionRead, type SessionReadParams, type SessionReadSignals } from '../tool-handler.js'
 import { FIX_E6 } from './fixtures.js'
 import { findSessions, type SessionMetadataProvider } from '../discovery/find.js'
@@ -3234,7 +3234,40 @@ describe("tool-handler", () => {
       return recordPath
     }
 
-    it('[D16③] v2 档 record 流概览：注册条目锚点直读流——steps 提 sessionFile、status 三态、不进 skippedRuns（活跃 run 红线）', async () => {
+    /** 直写一条 wf2 journal（新格式 `<runId>.jsonl`；runsDir = resolveStoreWorkflowRunsDir
+     *  镜像公式派生——生产布局 `<dataDir>/ext-sessions/<sid>/workflow/runs/`）。
+     *  [E28 新世界] runs 概览行为主题（单/多 run、过滤、call jump、MF-2）在新格式上续锚；
+     *  旧 .record.jsonl 档已 fail-visible（见 D16③ 用例），不再承载概览主题。 */
+    async function wf2JournalRun(
+      sid: string,
+      runId: string,
+      calls: Array<{ sessionId: string; sessionFile: string }>,
+      opts: { settled?: boolean; interrupted?: boolean; inFlight?: { stepIndex: number; name: string } } = {},
+    ): Promise<string> {
+      const runsDir = resolveStoreWorkflowRunsDir(dir, sid)
+      await mkdir(runsDir, { recursive: true })
+      const lines: string[] = [
+        JSON.stringify({ v: 1, seq: 1, ts: 1758000000000, type: 'run.created', runId, rootSessionId: sid, workflowName: 'test-wf', displayScriptPath: '/proj/test-wf.js', scriptSource: 'agent("a");', args: {} }),
+      ]
+      let seq = 2
+      if (opts.inFlight !== undefined) {
+        lines.push(JSON.stringify({ v: 1, seq: seq++, ts: 1758000000100, type: 'step.started', stepIndex: opts.inFlight.stepIndex, attempt: 1, name: opts.inFlight.name }))
+      }
+      for (const [i, c] of calls.entries()) {
+        lines.push(JSON.stringify({ v: 1, seq: seq++, ts: 1758000001000 + i, type: 'step.settled', stepIndex: i, attempt: 1, outcome: 'done', durationMs: 100, result: { content: 'ok', sessionId: c.sessionId, sessionFile: c.sessionFile } }))
+      }
+      if (opts.interrupted) {
+        lines.push(JSON.stringify({ v: 1, seq: seq++, ts: 1758000009000, type: 'run.interrupted', cause: 'crashed', reason: 'process killed' }))
+      }
+      if (opts.settled !== false) {
+        lines.push(JSON.stringify({ v: 1, seq: seq++, ts: 1758000002000, type: 'run.settled', outcome: 'done' }))
+      }
+      const path = join(runsDir, `${runId}.jsonl`)
+      await writeFile(path, lines.join('\n') + '\n')
+      return path
+    }
+
+    it('[D16③][E28] v2 档 record 流（旧格式 .record.jsonl）→ 显式 legacy_format_unsupported（不解析不静默；概览兑底不崩）', async () => {
       const slug = '--wf-record--'
       await wfMainSession(dir, slug, WF_ROOT)
       const callSession = join(dir, 'sessions', slug, `${WF_CALL}.jsonl`)
@@ -3248,46 +3281,35 @@ describe("tool-handler", () => {
 
       const r = await handleSessionRead({ action: 'workflow', session: WF_ROOT }, { agentDir: dir })
       const d = r.details as {
-        runs: Array<{ runId: string; status: string; script?: string; steps: Array<{ sessionId?: string; sessionFile?: string }> }>
-        skippedRuns?: unknown[]
+        runs: Array<{ runId: string }>
+        skippedRuns?: Array<{ runId: string; stateFile: string; reason: string }>
       }
-      // 红线：record 流 run 正常解析——不退化为 skippedRuns
-      expect(d.skippedRuns).toBeUndefined()
-      expect(d.runs).toHaveLength(1)
-      expect(d.runs[0].runId).toBe('wf-rec-1')
-      expect(d.runs[0].status).toBe('done')
-      expect(d.runs[0].script).toBe('rec-flow')
-      expect(d.runs[0].steps).toHaveLength(1)
-      expect(d.runs[0].steps[0].sessionFile).toBe(callSession)
-      expect(d.runs[0].steps[0].sessionId).toBe(WF_CALL)
+      // [E28 裁决 2=A] 旧 record 流 fail-visible：显式报问题（reason 正确），不静默解析也不静默消失
+      expect(d.skippedRuns).toHaveLength(1)
+      expect(d.skippedRuns?.[0]?.runId).toBe('wf-rec-1')
+      expect(d.skippedRuns?.[0]?.stateFile).toBe(recordPath)
+      expect(d.skippedRuns?.[0]?.reason).toBe('legacy_format_unsupported')
+      expect(d.runs).toEqual([])
+      // 概览走兑底不崩：handler 正常返回 ToolResult，可操作文案指路新格式
       expect(r.content[0].type).toBe('text')
-      expect((r.content[0] as { text: string }).text).toContain('wf-rec-1')
-      expect((r.content[0] as { text: string }).text).toContain('rec-step')
+      const text = (r.content[0] as { text: string }).text
+      expect(text).toContain('legacy_format_unsupported')
+      expect(text).toContain('wf-rec-1')
+      expect(text).toContain('👉')
     })
 
-    it('[D16③][D2] v2 档活跃 run（流无终局帧）→ status running、概览不退化为 skippedRuns；中断转移帧 → interrupted', async () => {
+    it('[D16③][D2] 活跃 run（journal 无终局帧）→ status running、概览不退化为 skippedRuns；中断转移帧 → interrupted（wf2 journal 形态续锚）', async () => {
       const slug = '--wf-running--'
       await wfMainSession(dir, slug, WF_ROOT)
-      // 活跃：run-created + agent-started（无 settled/终局帧）
-      const activePath = await wfStateFile(dir, slug, 'wf-run-1.record.jsonl', [
-        JSON.stringify({ type: 'run-created', seq: 1, ts: 1758000000000, runId: 'wf-run-1', workflowName: 'run-flow', argsSummary: '{}' }),
-        JSON.stringify({ type: 'agent-started', seq: 2, ts: 1758000000100, taskIndex: 0, agentName: 'in-flight', attempt: 1 }),
-      ])
-      await wfV2Registered(dir, slug, WF_ROOT, 'wf-run-1', activePath)
+      // 活跃：run.created + step.started（无 settled/终局帧）——wf2 journal 形态（新格式发现链）
+      await wf2JournalRun(WF_ROOT, 'wf-run-1', [], { settled: false, inFlight: { stepIndex: 0, name: 'in-flight' } })
       const r1 = await handleSessionRead({ action: 'workflow', session: WF_ROOT }, { agentDir: dir })
       const d1 = r1.details as { runs: Array<{ runId: string; status: string }>; skippedRuns?: unknown[] }
       expect(d1.skippedRuns).toBeUndefined()
       expect(d1.runs.find((x) => x.runId === 'wf-run-1')?.status).toBe('running')
 
-      // 中断：追加 run-interrupted 转移帧 → status interrupted（[D2] 暂停态）
-      // 同 slug 同 main session 追加条目（第二个 slug 目录会触发同 id 多匹配消歧）
-      const slug2 = slug
-      const intPath = await wfStateFile(dir, slug2, 'wf-int-1.record.jsonl', [
-        JSON.stringify({ type: 'run-created', seq: 1, ts: 1758000000000, runId: 'wf-int-1', workflowName: 'int-flow', argsSummary: '{}' }),
-        JSON.stringify({ type: 'agent-started', seq: 2, ts: 1758000000100, taskIndex: 0, agentName: 'crashed-step', attempt: 1 }),
-        JSON.stringify({ type: 'run-interrupted', seq: 3, ts: 1758000009000, errorCode: 'crashed', reason: 'process killed' }),
-      ])
-      await wfV2Registered(dir, slug2, WF_ROOT, 'wf-int-1', intPath)
+      // 中断：run.interrupted 转移帧（无 settled）→ status interrupted（[D2] 暂停态）
+      await wf2JournalRun(WF_ROOT, 'wf-int-1', [], { settled: false, interrupted: true, inFlight: { stepIndex: 0, name: 'crashed-step' } })
       const r2 = await handleSessionRead({ action: 'workflow', session: WF_ROOT }, { agentDir: dir })
       const d2 = r2.details as { runs: Array<{ runId: string; status: string }>; skippedRuns?: unknown[] }
       expect(d2.skippedRuns).toBeUndefined()
@@ -3298,9 +3320,9 @@ describe("tool-handler", () => {
       const slug = '--wf-single--'
       await wfMainSession(dir, slug, WF_ROOT)
       const callSession = join(dir, 'sessions', slug, `${WF_CALL}.jsonl`)
-      await wfV2Run(dir, slug, WF_ROOT, 'wf-single-1', [
+      await wf2JournalRun(WF_ROOT, 'wf-single-1', [
         { sessionId: WF_CALL, sessionFile: callSession },
-      ], { settled: true })
+      ])
 
       const r = await handleSessionRead({ action: 'workflow', session: WF_ROOT }, { agentDir: dir })
       const d = r.details as {
@@ -3331,8 +3353,8 @@ describe("tool-handler", () => {
     it('TC-w6-multi-run：多 run 拼接，content 含两段 overview，runs.length===2', async () => {
       const slug = '--wf-multi--'
       await wfMainSession(dir, slug, WF_ROOT)
-      await wfV2Run(dir, slug, WF_ROOT, 'wf-multi-1', [{ sessionId: WF_CALL, sessionFile: '/abs/a.jsonl' }], { settled: true })
-      await wfV2Run(dir, slug, WF_ROOT, 'wf-multi-2', [{ sessionId: WF_CALL, sessionFile: '/abs/b.jsonl' }], { settled: true })
+      await wf2JournalRun(WF_ROOT, 'wf-multi-1', [{ sessionId: WF_CALL, sessionFile: '/abs/a.jsonl' }])
+      await wf2JournalRun(WF_ROOT, 'wf-multi-2', [{ sessionId: WF_CALL, sessionFile: '/abs/b.jsonl' }])
 
       const r = await handleSessionRead({ action: 'workflow', session: WF_ROOT }, { agentDir: dir })
       const d = r.details as { runs: Array<{ runId: string }>; runIds: string[] }
@@ -3348,8 +3370,8 @@ describe("tool-handler", () => {
     it('TC-w6-runid-filter：runId 过滤命中单 run', async () => {
       const slug = '--wf-filter--'
       await wfMainSession(dir, slug, WF_ROOT)
-      await wfV2Run(dir, slug, WF_ROOT, 'wf-filter-1', [{ sessionId: WF_CALL, sessionFile: '/abs/a.jsonl' }], { settled: true })
-      await wfV2Run(dir, slug, WF_ROOT, 'wf-filter-2', [{ sessionId: WF_CALL, sessionFile: '/abs/b.jsonl' }], { settled: true })
+      await wf2JournalRun(WF_ROOT, 'wf-filter-1', [{ sessionId: WF_CALL, sessionFile: '/abs/a.jsonl' }])
+      await wf2JournalRun(WF_ROOT, 'wf-filter-2', [{ sessionId: WF_CALL, sessionFile: '/abs/b.jsonl' }])
 
       const r = await handleSessionRead(
         { action: 'workflow', session: WF_ROOT, runId: 'wf-filter-1' },
@@ -3415,7 +3437,7 @@ describe("tool-handler", () => {
       await wfMainSession(dir, slug, WF_ROOT)
       // 真实存在的 call session（main session 形态，findSessions 可匹配）
       const callPath = await wfMainSession(dir, slug, WF_CALL, { cwd: '/proj/call' })
-      await wfV2Run(dir, slug, WF_ROOT, 'wf-jump-1', [{ sessionId: WF_CALL, sessionFile: callPath }], { settled: true })
+      await wf2JournalRun(WF_ROOT, 'wf-jump-1', [{ sessionId: WF_CALL, sessionFile: callPath }])
 
       // 第一次：workflow 概览，拿 call sessionId
       const rWf = await handleSessionRead({ action: 'workflow', session: WF_ROOT }, { agentDir: dir })
@@ -3447,24 +3469,9 @@ describe("tool-handler", () => {
         JSON.stringify({ type: 'session', id: SUB_WF_ROOT, cwd: `/proj/${slug}` }) + '\n',
       )
       const callSession = join(dir, 'sessions', slug, `${WF_CALL}.jsonl`)
-      // subagent session 的 v2 注册条目（[ADR-0095] v1 link 形态删除；record 流直读同源）
-      const recordPath = await wfStateFile(dir, slug, 'wf-sub-1.record.jsonl', [
-        JSON.stringify({ type: 'run-created', seq: 1, ts: 1758000000000, runId: 'wf-sub-1', workflowName: 'test-wf', argsSummary: '{}' }),
-        JSON.stringify({ type: 'agent-settled', seq: 2, ts: 1758000001000, taskIndex: 0, attempt: 1, outcome: 'done', durationMs: 100, result: { content: 'ok', sessionId: WF_CALL, sessionFile: callSession } }),
-        JSON.stringify({ type: 'run-settled', seq: 3, ts: 1758000002000, outcome: 'done' }),
-      ])
-      await writeFile(
-        subPath,
-        JSON.stringify({
-          type: 'custom',
-          id: 'wf-reg-wf-sub-1',
-          parentId: SUB_WF_ROOT,
-          customType: 'workflow-record',
-          data: { v: 2, kind: 'registered', runId: 'wf-sub-1', workflowName: 'test-wf', scriptName: 'test-wf', slug: 'wf-sub', startedAt: 1758000000000, recordPath },
-          timestamp: '2026-09-28T00:00:00Z',
-        }) + '\n',
-        { flag: 'a' },
-      )
+      // subagent session 的 runs = 它自己 sid 的 runsDir（[E28 新世界] wf2 journal 发现链——
+      // 旧 v2 注册条目 + record 流档已 fail-visible，不再承载概览主题）
+      await wf2JournalRun(SUB_WF_ROOT, 'wf-sub-1', [{ sessionId: WF_CALL, sessionFile: callSession }])
 
       const r = await handleSessionRead({ action: 'workflow', session: SUB_WF_ROOT }, { agentDir: dir })
       const d = r.details as { runs: Array<{ runId: string }>; runIds: string[] }

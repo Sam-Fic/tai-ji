@@ -4,9 +4,10 @@
  * pi extension 通过 select 通道 + SESSION_MANAGER_MARKER 发送 session 管理请求，
  * runtime event-adapter 检测 marker 后路由到本 handler 的 handle() 方法。
  *
- * 10 个 action：create / send / history / status / list / abort / delete / archive /
+ * 11 个 action：create / send / history / status / list / abort / delete / archive /
  * watch（notify-once D2/D6；delete/archive 终局双 action 见 session-manager-archive-delete U3）/
- * manage（v13.1 E 档 message_manage 工具面转发，执行体 = MessageManageService）。
+ * manage（v13.1 E 档 message_manage 工具面转发，执行体 = MessageManageService）/
+ * setModel（2026-12 set_session_model 工具面：switchModel + setThinkingLevel 串联）。
  * 响应通过 sendExtensionUiResponse 回写 pi（select value 通道）。
  *
  * notify-once 桥接（设计 U3）：本 handler 是债权状态机（ClaimLedger）的受理侧——
@@ -49,6 +50,7 @@ import {
   isSessionManagerArchiveParams,
   isSessionManagerWatchParams,
   isSessionManagerManageParams,
+  isSessionManagerSetModelParams,
   isSessionManagerNotifyId,
 } from '@zhushanwen/extension-protocol'
 import type {
@@ -74,6 +76,8 @@ import type {
   SessionManagerErrorResult,
   SessionManagerWatchParams,
   SessionManagerManageParams,
+  SessionManagerSetModelParams,
+  SessionManagerSetModelResult,
   SessionManagerWatchRespondPayload,
 } from '@zhushanwen/extension-protocol'
 import type { MessageManageReply, MessageManageService } from '../services/session/message-manage-service.js'
@@ -133,6 +137,7 @@ type SessionManagerDispatchResult =
   | SessionManagerAbortResult
   | SessionManagerDeleteResult
   | SessionManagerArchiveResult
+  | SessionManagerSetModelResult
   | MessageManageReply
   | SessionManagerErrorResult
 
@@ -165,8 +170,9 @@ export interface SessionManagerHandlerOptions {
    * void/undefined（client 缺失、旧测试替身）一律按失败计（`=== true` 收敛）。
    */
   sendExtensionUiResponse: (sessionId: string, requestId: string, response: unknown, method?: string) => boolean | void
-  /** 广播 session 列表变更（create 成功后触发） */
-  broadcastSessionList: () => void
+  /** 摘要增量 upsert（E 程序触发点 #9：agent-managed create 后单会话帧；publisher diff
+   * 无变化零帧） */
+  notifySessionChanged: (sessionId: string) => void
   /**
    * 通知债权状态机（notify-once U2/U3，组合根 index.ts 构造后经 server 注入）。
    * **可选 = 停用语义**：缺席（存量测试 / 退化装配）时不 arm、willNotify 恒 false、
@@ -190,7 +196,7 @@ export interface SessionManagerHandlerOptions {
 }
 
 /**
- * SessionManagerHandler — 处理 agent-managed session 的 10 个 action（含 notify-once watch 纯应答通道）。
+ * SessionManagerHandler — 处理 agent-managed session 的 11 个 action（含 notify-once watch 纯应答通道）。
  *
  * handle() 是唯一入口，由 EventInterpreter.onSessionManagerRequest 调用。
  * dispatch() 纯分发（各分支只 return 结果），回写统一由 respond() 收尾；
@@ -204,7 +210,7 @@ export class SessionManagerHandler {
    *
    * @param requestId       pi extension_ui_request id（回写 response 用；watch 分支 = watchId）
    * @param parentSessionId 发起方 session id（response 直发其 pi 进程；create 时注入为父 id）
-   * @param action          10 个 action 之一，或 marker 解析失败哨兵 '__malformed__'
+   * @param action          11 个 action 之一，或 marker 解析失败哨兵 '__malformed__'
    * @param params          action 对应的参数（已由 event-adapter 解析）
    */
   async handle(
@@ -309,6 +315,10 @@ export class SessionManagerHandler {
         isParams: isSessionManagerManageParams,
         run: (parentSessionId, params) => this.handleManage(parentSessionId, params),
       },
+      setModel: {
+        isParams: isSessionManagerSetModelParams,
+        run: (_parentSessionId, params) => this.handleSetModel(params),
+      },
     }
 
   /**
@@ -385,7 +395,7 @@ export class SessionManagerHandler {
    *   extension 收到 error 不会开表，留记录必悬挂）。
    */
   private async handleCreate(parentSessionId: string, params: SessionManagerCreateParams): Promise<SessionManagerCreateResult> {
-    const { cwd, label, prompt, model } = params
+    const { cwd, label, prompt, model, thinkingLevel } = params
 
     // 0. project 归属继承（u8，设计文档 D8）：子会话随父会话归入同一 project。
     // 侧栏命名 project 视图按 projectId 过滤，不继承会让派发出的子会话在用户当前
@@ -420,21 +430,24 @@ export class SessionManagerHandler {
     // （agent-managed create 不携 presetId，preset 档不可达），经 buildPresetClientOptions
     // 落 pi spawn --model + readBackCreateState 的生效值播种与 L2 对账探针。
     // 缺省（undefined）= 全局默认模型档，与既有行为逐字节一致。
+    // thinkingLevel：extension 侧已按四象限解析成终值（缺省继承 / 显式钳制），本层只透传——
+    // buildPresetClientOptions → spawn `--thinking`。
     const session = await this.opts.sessionService.create(cwd, label, {
       spawnSource: 'agent',
       parentAgentSessionId: parentSessionId,
       persistLabel: true,
       projectId: parentProjectId,
       modelOverride: model,
+      thinkingOverride: thinkingLevel,
     })
 
-    // 2. broadcastSessionList（先于 sendMessage，opts 注入回调）
-    // broadcast 失败不阻断 create 结果（解耦：已广播的侧栏可见性不受 sendMessage 影响）
+    // 2. notifySessionChanged（先于 sendMessage，opts 注入回调）
+    // 失败不阻断 create 结果（解耦：侧栏可见性不受 sendMessage 影响）
     try {
-      this.opts.broadcastSessionList()
+      this.opts.notifySessionChanged(session.id)
     } catch (e) {
-      // broadcast 失败只 warn，不阻断 create 的 respond
-      console.warn('[session-manager] broadcastSessionList failed:', toErrorMessage(e))
+      // 失败只 warn，不阻断 create 的 respond
+      console.warn('[session-manager] notifySessionChanged failed:', toErrorMessage(e))
     }
 
     // 3. sendMessage：初始 prompt 同一 handler 调用内注入（设计文档 §5.2——
@@ -456,6 +469,8 @@ export class SessionManagerHandler {
       // 模型改读 lifecycle 注册表记录的同名双写缓存字段（IManagedSessionView.modelId，
       // 值与原 summary 派生逐字一致）。
       modelId: this.opts.sessionService.getSession(session.id)?.modelId || undefined,
+      // 生效档位同为读回播种值（get_state → metaOverride），非请求值
+      thinkingLevel: this.opts.sessionService.getSession(session.id)?.thinkingLevel || undefined,
       willNotify: claimArmed,
       lifetimeNotifyId,
     }
@@ -892,5 +907,37 @@ export class SessionManagerHandler {
       ...(params.deliveryId !== undefined ? { deliveryId: params.deliveryId } : {}),
       ...(params.content !== undefined ? { content: params.content } : {}),
     })
+  }
+
+  /**
+   * setModel 分支（2026-12 set_session_model 工具面）：模型切换 + 档位落地。
+   *
+   * 为什么不新写编排：switchModel 已含激活前置（冷会话 restore 拉活）、模型快照
+   * 自愈（一次刷新重试）、get_state 读回、三个 replicated state 失效、session.modelId
+   * 直写与错误三型归因。本方法只做两步串联与回包。
+   *
+   * 为什么 switchModel 后必须显式 setThinkingLevel：pi 的 set_model 会把档位重置为
+   * 「该模型 per-model 默认 / 全局默认」（agent-session.js _getThinkingLevelForModelSwitch），
+   * 不是四象限解析出的值——「只给 model → 该模型最高档」不显式落就不成立。
+   *
+   * 部分成功如实报：模型已切、档位失败 → 报错并点明当前模型已生效（不回滚——回滚是
+   * 第二次写，会把状态带到更坏的位置）。
+   */
+  private async handleSetModel(params: SessionManagerSetModelParams): Promise<SessionManagerSetModelResult> {
+    const { sessionId, provider, modelId, thinkingLevel } = params
+    const effectiveModel = await this.opts.sessionService.switchModel(sessionId, provider, modelId)
+    let effectiveThinking: string
+    try {
+      effectiveThinking = await this.opts.sessionService.setThinkingLevel(sessionId, thinkingLevel)
+    } catch (e) {
+      throw Object.assign(
+        new Error(
+          `model switched to "${effectiveModel}" but setting thinkingLevel `
+          + `"${thinkingLevel}" failed: ${toErrorMessage(e)}`,
+        ),
+        { sessionId, model: effectiveModel },
+      )
+    }
+    return { sessionId, model: effectiveModel, thinkingLevel: effectiveThinking }
   }
 }

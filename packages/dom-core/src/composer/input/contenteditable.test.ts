@@ -387,6 +387,49 @@ describe('useContenteditableInput setText / clear / syncEmpty', () => {
   })
 })
 
+describe('useContenteditableInput setText 数值 caret 档（文本偏移定位）', () => {
+  let cleanup: () => void
+  afterEach(() => {
+    cleanup?.()
+  })
+
+  function caretInfo(): { text: string | null; offset: number } {
+    const sel = window.getSelection()!
+    return {
+      text: sel.anchorNode?.nodeType === Node.TEXT_NODE ? (sel.anchorNode as Text).textContent : null,
+      offset: sel.anchorOffset,
+    }
+  }
+
+  it('数值 offset 跨文本节点累计定位（中间触发 pick 原位插 chip 的支撑档）', () => {
+    const c = setup('')
+    c.setText('ab\ncd') // DOM: 'ab' + <br> + 'cd'
+    c.setText('ab\ncd', 3) // 偏移 3 = 第二文本节点 offset 1（br 不占字符）
+    const info = caretInfo()
+    expect(info.text).toBe('cd')
+    expect(info.offset).toBe(1)
+    cleanup = c.cleanup
+  })
+
+  it("偏移越界 → 回退末尾（'end' 同兼容）", () => {
+    const c = setup('')
+    c.setText('ab', 99)
+    const info = caretInfo()
+    expect(info.text).toBe('ab')
+    expect(info.offset).toBe(2)
+    cleanup = c.cleanup
+  })
+
+  it("偏移 0 = 首节点开头（'start' 等价形态）", () => {
+    const c = setup('')
+    c.setText('hello', 0)
+    const info = caretInfo()
+    expect(info.text).toBe('hello')
+    expect(info.offset).toBe(0)
+    cleanup = c.cleanup
+  })
+})
+
 describe('useContenteditableInput saveSelection / restoreSelection', () => {
   let cleanup: () => void
   afterEach(() => {

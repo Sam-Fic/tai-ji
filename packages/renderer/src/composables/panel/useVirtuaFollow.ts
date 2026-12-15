@@ -106,12 +106,23 @@ const CONVERGENCE_HARD_CAP_MS = 1500
  *   scrollToIndex 目标——流式期 scroll 永不静默 150ms、case 2 冲销分支饿死，h 永不复位
  *   （真机插桩实证：点击后 ~50ms 内 h=+703/+770，停滞距离 ≈ h，跨采样拍恒定）。即时跳
  *   不进 jump 相位（A9 发送即回底深脱离精准收敛实证），无此缺陷。
+ *   [S-residual 2026-12-15 处置登记] 该缺陷的持久形态（S/h 残留不复位）已两层根治：
+ *   ① scrollToRealBottom 主路径改 DOM 真值 + 原生 behavior:'smooth'——不再进入 virtua
+ *   jump 相位，S 的产生源消失；② onScroll 的事件驱动自愈（healSResidual）对历史残留
+ *   一次 1px 真实位移触发 scroll-end 冲销。smoothAllowed 门保留承载流式期降级
+ *   （原生平滑仍会被跟随直写打断，降级即时跳避免假动画）。
  */
 export function useVirtuaFollow(opts: {
   vlistRef: Ref<VirtualizerHandle | null>
   itemCount?: () => number
   endOffset?: () => number
   smoothAllowed?: () => boolean
+  /**
+   * [S-residual 2026-12-15] 滚动容器 el getter（MessageStream 注入 scrollEl）。注入后回底
+   * 走 DOM 真值路径（scrollToRealBottom），并启用 S 记账残留的事件驱动自愈（onScroll）。
+   * 缺省 = 旧 virtua 缓存路径（测试宿主 / 未接线窗口期）。
+   */
+  scrollEl?: () => HTMLElement | null
 }): {
   stickToBottom: Ref<boolean>
   showJumpButton: ComputedRef<boolean>
@@ -160,29 +171,50 @@ export function useVirtuaFollow(opts: {
   let lastOffset = Number.NaN
 
   /**
+   * [S-residual 2026-12-15] virtua smooth jump 相位的 S 记账残留读数。
+   * core store 的 $getItemOffset = raw - S（case 3 的补偿量，`$getItemOffset: t => r(t) - S`），
+   * 而 raw(0) = 0 恒成立 → handle.getItemOffset(0) === -S。|S| ≤ 1 视为无残留（亚像素/取整噪声）。
+   * S 残留的效应：全部 item 上移 S、spacer 不变 → 底部 S 高空白带 + 一切 scrollToIndex 目标
+   * 被折减 S（发送后回底停在偏上位置的直接成因）。冲销条件 = case 2 且滚动方向 I≠0——
+   * jump 期（y=1）scroll 不置 I，动画结束即残留。
+   */
+  function jumpResidualS(v: VirtualizerHandle): number {
+    const s = -v.getItemOffset(0)
+    return Math.abs(s) <= 1 ? 0 : s
+  }
+
+  /**
    * follow 原语的滚动目标（D1 + D2）：末项索引直取 + offset = endOffset()。
    * 边界4：itemCount() ≤ 0（空列表）→ 无末项可滚，跳过。
    */
   function scrollToRealBottom(v: VirtualizerHandle, smooth = false): void {
     const count = opts.itemCount?.() ?? Number.MAX_SAFE_INTEGER
     if (count <= 0) return
-    // [batch6 R1] 已在底就不写：virtua 的 end 目标 = offset + startSpacer + itemOffset(last) +
-    // itemSize(last) - viewport，其中 offset 还叠加了 endOffset（尾部块 + 头部 spacer）——落点
-    // **结构性超出**浏览器 scrollTop 上界，由浏览器 clamp 收口。也就是说：已经贴底时每次写都是
-    // 「算出一个 ≥ max 的目标，写进去被夹回原位」的恒等写，却不免费——它仍会走 Blink 的 scroll
-    // 更新路径（真机插桩实测：流式窗 3018 次写里 85.7% 属此类，写前 scrollTop 已在 max 且目标
-    // ≥ max 占 86.6%）。
-    // 判据只用 virtua 自身缓存（scrollSize / scrollOffset / viewportSize 都是它的 store 属性，
-    // 不读 DOM 几何，无强制布局）：距底 ≤ 1px ⇒ 写入必被 clamp 成恒等，直接跳过。
-    // 内容真增长时 scrollSize 先变，距底恢复 >1px，写入照常发生——不影响跟随收敛。
-    // 距底必须按 virtua 的目标公式算（含 endOffset）：virtua 的 scrollSize 只覆盖条目总高，
-    // 真实底部还要加尾部块 + 头部 spacer（D2/F4 的 endOffset 补偿项），只用 scrollSize 会在
-    // 「差一个 tail+padTop」时误判已到底而漏跟随。
-    const endOffset = opts.endOffset?.() ?? 0
+    // [S-residual 2026-12-15] 主路径 = DOM 真值：scrollHeight 天然全包含（virtua spacer +
+    // 尾部块 + 前置 spacer），无需 endOffset 记账补偿，且免疫 virtua 测量缓存的三类失真
+    // （S 记账残留折减 / itemSize 估算偏差 / CV 占位冻结）。外部 scrollTop 写入经 virtua 的
+    // scroll 监听吸收（z() → $update(1)），单一 owner 契约不破坏（与用户滚动同型）。
+    // 平滑走原生 behavior:'smooth'——不进 virtua 的 smooth jump 相位（case 8/9），S 记账残留
+    // 的产生源随之消失（缺陷①：此前「回到最新」的 smooth 动画扫过未测项，估算→实测差永久
+    // 记入 S 且 case 2 因 I=0 不冲销；见 opts.smoothAllowed 注释）。平滑动画仍会被流式期的
+    // 跟随直写打断（CSSOM View 规范），smoothAllowed 门保留承载降级。
+    // [batch6 R1] 已在底就不写的判据保留：gap ≤ 1px ⇒ 写入必被 clamp 成恒等，直接跳过
+    // （流式窗插桩实测 85.7% 写属此类恒等写）；内容真增长时 gap 恢复 >1px，写入照常。
+    const el = opts.scrollEl?.()
+    if (el) {
+      const gap = el.scrollHeight - el.scrollTop - el.clientHeight
+      if (gap <= 1) return
+      el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'instant' })
+      return
+    }
+    // 兜底路径（scrollEl 未注入 / 未挂载——测试宿主）：旧 virtua 缓存坐标 + S 补偿。
+    // [batch6 R1] 判据只用 virtua 自身缓存（不读 DOM 几何，无强制布局）；endOffset 必须计入
+    // （virtua scrollSize 只覆盖条目总高，真实底部还要加尾部块 + 头部 spacer），另加 S 补偿——
+    // scrollToIndex 目标经 $getItemOffset 被残留 S 折减，offset 侧加回。
+    const s = jumpResidualS(v)
+    const endOffset = (opts.endOffset?.() ?? 0) + s
     const distance = v.scrollSize + endOffset - v.scrollOffset - v.viewportSize
     if (distance <= 1) return
-    // smooth 仅胶囊点击路径（决策 12「点击平滑回底」断言），且经 opts.smoothAllowed 通行门
-    // （缺陷①：流式增长期降级即时跳，见 opts 注释）。
     v.scrollToIndex(count - 1, { align: 'end', offset: endOffset, smooth })
   }
 
@@ -294,7 +326,9 @@ export function useVirtuaFollow(opts: {
       distanceFromBottom.value = 0
       return
     }
-    distanceFromBottom.value = v.scrollSize - v.scrollOffset - v.viewportSize
+    // [S-residual 2026-12-15] 与 onScroll 同口径补 endOffset（真实底部 = 条目总高 + 尾部块 +
+    // 前置 spacer）：缺补偿时距底快照系统性偏小 60-90px，胶囊浮现阈值被抬高。
+    distanceFromBottom.value = v.scrollSize + (opts.endOffset?.() ?? 0) - v.scrollOffset - v.viewportSize
     viewportHeight.value = v.viewportSize
   }
 
@@ -320,7 +354,10 @@ export function useVirtuaFollow(opts: {
       return
     }
 
-    const distance = v.scrollSize - offset - v.viewportSize
+    // [S-residual 2026-12-15] 与 scrollToRealBottom 同口径补 endOffset：真实底部 = 条目总高 +
+    // 尾部块 + 前置 spacer。缺补偿时脱离阈值实际 ≈110px 而非 40（差值 ≈ tail+padTop 60-90px），
+    // 滚动条拖拽 / 键盘上滑的小距离上滑被误判贴底拉回。
+    const distance = v.scrollSize + (opts.endOffset?.() ?? 0) - offset - v.viewportSize
     // 决策 12：距底/视口快照每事件照常维护（含 NaN 哨兵期与抑制窗内——胶囊浮现与
     // stickToBottom 判定是两条独立链，前者纯几何、无抑制窗概念）
     distanceFromBottom.value = distance
@@ -328,6 +365,10 @@ export function useVirtuaFollow(opts: {
     const hadSnapshot = !Number.isNaN(lastOffset)
     const prevOffset = lastOffset
     lastOffset = offset
+
+    // [S-residual] 自愈先于 NaN 哨兵早退：残留是几何事实（getItemOffset 读数），不依赖
+    // 快照建立——force 后（lastOffset=NaN）的首个回声即可触发自愈。
+    healSResidual(v)
 
     // D7① NaN 重置规则：无快照 → 本事件只建快照不判定
     if (!hadSnapshot) return
@@ -346,6 +387,31 @@ export function useVirtuaFollow(opts: {
       }
     }
     // 其余（程序性写入回声等）→ 不动
+  }
+
+  /** [S-residual] 自愈一次性门：触发后到检测到 S 清零前不再重复触发（scroll-end 冲销有
+   *  150ms debounce，期间避免每 scroll 事件重复 1px 位移）。 */
+  let sHealPending = false
+
+  /**
+   * [S-residual] S 记账残留的事件驱动自愈：贴底态检测到残留 → 一次 1px 真实位移产生
+   * I≠0 的 scroll 事件 → scroll-end（150ms debounce 后 case 2）满足冲销条件 → S 搬入
+   * spacer 侧 b、driver scrollBy(b) 保锚定，布局一致化（空白带消失、scrollToIndex 目标
+   * 复真）。零 timer（ADR-0190：触发源 = scroll 事件 / 状态复位 = 残留清零事实）。
+   * 主路径（scrollToRealBottom DOM 真值 + 原生平滑）已封死 S 的产生源，本自愈只防
+   * 历史残留会话与上游未知路径。
+   */
+  function healSResidual(v: VirtualizerHandle): void {
+    const residual = jumpResidualS(v)
+    if (residual === 0) {
+      sHealPending = false
+      return
+    }
+    if (!stickToBottom.value || sHealPending) return
+    const el = opts.scrollEl?.()
+    if (!el) return
+    sHealPending = true
+    el.scrollTop += el.scrollTop > 0 ? -1 : 1
   }
 
   /**

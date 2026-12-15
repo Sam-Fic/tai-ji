@@ -15,8 +15,8 @@
  * v1 全量快照条目与 `workflow-state-link` 指针条目仅作历史 run 的 v1 冻结兼容
  * 读（[D16②]：不再新增事件、不可 resume，跟随裁决点 7 清理消亡）。
  *
- * 扩展源码：extensions/universal/subagent-workflow/src/jsonl-run-store.ts（record
- * store 单模式）。
+ * 扩展源码：workflow2 journal 单文件存储（packages/subagent-core/src/workflow2/
+ * storage/journal-store.ts；run 域唯一持久化形态）。
  */
 
 // SubagentModelOverrideStatus / SubagentRecentEffectiveModel：wire 详情载荷字段形状
@@ -35,17 +35,14 @@ export type WorkflowRunStatus = 'running' | 'interrupted' | 'done'
  * done 终态原因（WorkflowRun 不变式 I2：done 时必有 reason）。
  * [subagent-observability §3.3.8] 增 partially_succeeded（run 终局吸收成员交付的
  * 独立档——「一半成功」与全败不可分辨即故障 B 的反方向失真，不入失败族折叠）。
- * 与 core DoneReason（低层镜像 RunDoneReason）值级对齐，漂移由 core
- * run-vocabulary.test.ts 的「DoneReason 三词表跨词表对拍」钉住（core
- * ALL_DONE_REASONS ≡ shared WORKFLOW_DONE_REASON_ALL 值级对拍 + 镜像联合双向
- * 编译锚）。
+ * 与 core 值域对齐（time_limited 已随 ADR-0190 墙钟判死退役收口——shared/core
+ * 同词表，漂移由 runtime 值级对拍锚定）。
  */
 export type WorkflowDoneReason =
   | 'completed'
   | 'failed'
   | 'aborted'
   | 'budget_limited'
-  | 'time_limited'
   | 'partially_succeeded'
 
 /**
@@ -62,7 +59,6 @@ export const WORKFLOW_DONE_REASON_ALL = [
   'failed',
   'aborted',
   'budget_limited',
-  'time_limited',
   'partially_succeeded',
 ] as const satisfies readonly WorkflowDoneReason[]
 
@@ -196,22 +192,18 @@ export interface WorkflowAgentCall {
  * [P3/D6] run 终局形态（record 事件流 run-settled 终帧 outcome，事件 journal fold 派生视图）。
  * 与 status/reason（DoneReason）正交——「run 自身怎么死的」维度（harness 系统层）。
  *
- * [W2 D5 → D2] 四值终态词表（done/failed/cancelled/time_limited），归类为**派生视图输出**（单一生产者 = runtime extractor
- * 派生视图构建点，renderer 消费派生视图载荷字段、不自行翻译）：core↔shared 依赖方向
- * （@taiji/shared 为 private 包、subagent-core 为 npm 发布包）不允许物理单源，
- * 值域跟随由两道锚承载——① runtime extractor 值级判定集合 WORKFLOW_RUN_OUTCOMES
- * （漏升 = interrupted 经提取链被静默丢弃）；② runtime 双包值级等价断言
- * （core ALL_RUN_OUTCOMES ≡ extractor 集合 ≡ 本词表成员，runtime 单测）。
+ * 值域跟随：core ALL_RUN_OUTCOMES 值级等价（time_limited 已随 ADR-0190 墙钟判死
+ * 退役 + workflow2 单文件 journal 收敛同步收口——历史帧解析词表归 core RunErrorCode
+ * 注释登记，协议面不再携带）；runtime 值级等价断言（core ALL_RUN_OUTCOMES ≡ 本词表
+ * 成员）。
  *
- * 值语义（[D2] 后四值 + [subagent-observability §3.3.8] 第五值）：done=成功 /
- * failed=失败 / cancelled=已取消（用户主动）/ time_limited=已超时（活体墙钟预算
- * 超时，升格独立 outcome——错误处理分级双路判定的超时通道）/ partially_succeeded=
- * 部分成功（存在失败且存在非失败成员，或无失败但部分交付——run 终局吸收成员交付
+ * 值语义（四值）：done=成功 / failed=失败 / cancelled=已取消（用户主动）/ 
+ * partially_succeeded=部分成功（存在失败且存在非失败成员，或无失败但部分交付——run 终局吸收成员交付
  * 债结算集合的派生物，聚合规则裁决权威 = core terminal-actions）。中断语义已移出
  * outcome（入 status 三态 'interrupted'——暂停态显示「已中断（可续跑）」，非终局），
  * 显示名见 WORKFLOW_RUN_OUTCOME_LABELS。
  */
-export type WorkflowRunOutcome = 'done' | 'failed' | 'cancelled' | 'time_limited' | 'partially_succeeded'
+export type WorkflowRunOutcome = 'done' | 'failed' | 'cancelled' | 'partially_succeeded'
 
 /**
  * WorkflowRunOutcome 值全集（[W2 D5] 值级跟随锚的 shared 侧载体；形态对齐
@@ -226,7 +218,6 @@ export const WORKFLOW_RUN_OUTCOME_ALL = [
   'done',
   'failed',
   'cancelled',
-  'time_limited',
   'partially_succeeded',
 ] as const satisfies readonly WorkflowRunOutcome[]
 
@@ -247,7 +238,7 @@ type _WorkflowRunOutcomeCoversAll = [WorkflowRunOutcome] extends [
 export const WORKFLOW_RUN_OUTCOME_COVERAGE_LOCK: _WorkflowRunOutcomeCoversAll = true
 
 /**
- * [W2 D8] outcome 状态中文显示名单源词表（成功/失败/已取消/已超时/部分成功——章程 D2
+ * [W2 D8] outcome 状态中文显示名单源词表（成功/失败/已取消/部分成功——章程 D2
  * 中文词表）。
  *
  * 消费方 = 通知渲染与 tray 文案（显示接线归 UI 单元）；「已取消」（用户主动）
@@ -258,7 +249,6 @@ export const WORKFLOW_RUN_OUTCOME_LABELS: Record<WorkflowRunOutcome, string> = {
   done: '成功',
   failed: '失败',
   cancelled: '已取消',
-  time_limited: '已超时',
   partially_succeeded: '部分成功',
 }
 
@@ -356,7 +346,7 @@ export interface WorkflowRunPhaseFoldEntry {
 //
 // 类型跟随的权威源（@taiji/shared 为 private 包、subagent-core 为 npm 发布包，
 // 不允许物理单源——同 WorkflowRunOutcome 值域跟随先例）：
-// - record 事件载荷实装 = packages/subagent-core/src/orchestration/run-events.ts
+// - run 事件载荷实装 = packages/subagent-core/src/workflow2/domain/types.ts
 //   （WorkflowRunEvent 判别联合 + EventEnvelope{seq,ts}）；词表漂移由
 //   workflow-viz-protocol.test.ts 的锚定集与覆盖编译锁拦截。
 // - DAG 形态与 RPC 错误码 = workflow-visualization 设计 §3.1-3/§3.1-4/§3.1-5。
@@ -879,21 +869,6 @@ export interface WorkflowDag { // oe-exempt:20261002:framework:workflow-viz 协�
   phases: WorkflowDagPhase[]
   /** 并行组集。 */
   parallelGroups: WorkflowDagParallelGroup[]
-  /** 循环标注集（现行解析器不产——循环携带 phase 静态不可定序，字段为 u2 冻结协议面保留占位）。 */
+  /** 循环标注集（现行骨架派生不产——循环携带 phase 静态不可定序，字段为 u2 冻结协议面保留占位）。 */
   loops: WorkflowDagLoop[]
-}
-
-/**
- * DAG 解析 unsupported 臂的方言 finding 摘要（方言 lint 的 error/warning 全量随行——
- * ruleId/message 摘自 script-analysis 的 DialectFinding，suggestion 不进协议面）。
- */
-export interface WorkflowDagFinding { // oe-exempt:20261002:framework:workflow-viz 协议契约类型——类型契约先行、单实现常态（shared 跨包消费，同 run-events.ts 先例）
-  /** 方言规则 id（R-A/R-B/R-C/R-D/R-F/R-G 闭集，core DialectRuleId 的字面量域）。 */
-  ruleId: string
-  /** error = 阻断渲染（unsupported 归因）；warning = 提示（不阻断）。 */
-  severity: 'error' | 'warning'
-  /** 违规位置行号（scriptSource 内 1-based）。 */
-  line: number
-  /** 违规说明（面向作者的一句话归因）。 */
-  message: string
 }

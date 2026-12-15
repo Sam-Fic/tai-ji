@@ -37,12 +37,12 @@ import type {
   PlanStateView,
   PlanDocMeta,
 } from '@taiji/shared'
+import { isSubagentRecordRunning, isWorkflowRecordRunning } from '@taiji/shared'
 import { READ_PRECHECK_MAX_BYTES } from '@taiji/shared'
-// subagent-record / workflow-record 词表均已收 core 单源（runtime 派生视图经 core barrel 消费；
-// shared 的 subagent-record 副本仅剩 renderer 消费）
+// subagent-record 词表收 core 单源（runtime 派生视图经 core barrel 消费；workflow-record
+// 词表随 E28 读臂拆除退役，不再 import）；shared 的 subagent-record 副本仅剩 renderer 消费
 import {
   SUBAGENT_RECORD_CUSTOM_TYPE,
-  WORKFLOW_RECORD_CUSTOM_TYPE,
   getSubagentRecordsDir,
   resolvePiWorkflowRunsDir,
   readGlobalConfig,
@@ -61,6 +61,7 @@ import { SUBAGENTS_ENGINES_FILENAME, PLAN_STATE_CUSTOM_TYPE } from '@zhushanwen/
 // paths.ts 是 Node-only 模块，刻意不从 shared barrel 导出（见 shared/src/index.ts L32 注释），
 // Node 端从子路径 import
 import { getDataDir } from '@taiji/shared/paths'
+import { isWorkflowRunId } from '@zhushanwen/subagent-core/workflow2'
 // session 存储树根公式（subagent 会话 jsonl 路径穿越守卫锚；零 env 纯公式模块，
 // dataDir 由本进程 getDataDir() 提供）
 import { getSessionStoreDir } from '@taiji/shared/session-store-paths'
@@ -359,6 +360,13 @@ export interface SessionRecordsDeps {
   /** MessageBus 当前值（Facade setter 晚期注入，未注入时 null → 广播 no-op）。 */
   getMessageBus(): IMessageBus | null
   /**
+   * E 程序 N1（摘要投影 G1）：subagent/workflow 派生视图发布后同拍回调（计数与帧同拍，
+   * UR-3 置零）。publishRecordChanges 尾部在 subagents/workflowUpdate 帧命中后调用；
+   * 生产 = Facade 闭包转发 SessionSummaryPublisher.notifySessionChanged('counts')，
+   * 缺省（未注入/测试装配）= no-op。
+   */
+  notifyCountsChanged?(sessionId: string): void
+  /**
    * [W4] 冷启动引擎发现回退（engines.json 缺失/损坏时）。缺省 = core 发现器三级
    * 扫描（L1 env TAIJI_AGENT_ENGINE_ROOTS / 宿主根 / L2 node 解析 / L3 config.json），
    * 与派发同源（设计 §3.4 派生视图表「冷启动回退源单源化」）。测试注入 fake 隔离
@@ -577,7 +585,6 @@ export class SessionRecords {
     // 新成员漏扩本门/扫描器时失效链静默断链，无日志不可排查——此前纯早退 = 永久静默丢弃。
     if (
       customType !== SUBAGENT_RECORD_CUSTOM_TYPE &&
-      customType !== WORKFLOW_RECORD_CUSTOM_TYPE &&
       customType !== PLAN_STATE_CUSTOM_TYPE
     ) {
       warnUnknownCustomTypeOnce(customType)
@@ -670,6 +677,28 @@ export class SessionRecords {
     const cache = this.recordEntriesCaches.get(sessionId)
     if (!cache || !isInReconcileDomain(cache)) return
     void this.refreshRecordEntries(sessionId, 'reconcile-settled').catch((e) => this.warnReconcileRoundFailed(sessionId, e))
+  }
+
+  /**
+   * [B11① 尾帧收敛边沿] workflow 域 journal 事件源核对（interpreter 经组合根注入
+   * onWorkflowJournalReconcile → Facade 委托到达）：workflow-result 通知与 workflow 工具
+   * 结束边沿触发，对当前 session 投影跑一次 reconcileEventSources()（双向对账——推送尾帧
+   * 丢失后的确定性收敛点，不等下一轮查询）。session 未激活 / 投影未建 = no-op（冷启动
+   * 路径由 getWorkflows RPC 的 ensureProjection 承接）；同步读盘，零定时器零重试（
+   * ADR-0122 事件驱动对账白名单）。
+   */
+  reconcileWorkflowJournal(sessionId: string): void {
+    const cache = this.recordEntriesCaches.get(sessionId)
+    const projection = cache?.projection
+    if (projection === null || projection === undefined) return
+    try {
+      projection.reconcileEventSources()
+    } catch (err) {
+      // best-effort 收敛：投影核对失败不阻断记录读取主链（下一轮拉取/边沿照常收敛）
+      console.warn(
+        `[session-records] workflow journal reconcile failed for ${sessionId}: ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
   }
 
   /**
@@ -1267,36 +1296,70 @@ export class SessionRecords {
       return []
     }
     const frames: string[] = []
+    this.publishSubagentsFrameIfChanged(bus, cache, sessionId, frames)
+    const workflowSignalRunIds = this.publishWorkflowUpdateFrames(bus, cache, sessionId, frames)
+    this.publishPlanStateFrameIfChanged(bus, cache, sessionId, frames)
 
-    if (subagentsDifferFromPublished(cache.subagents, cache.publishedSubagents)) {
-      // [U3 / D12] 发布链死扫描与无效定位锚构造已删（本帧原有一轮 sessionStore 全目录
-      // 重扫 + SessionMetaRef 锚构造）——产物在 model-override-query 侧已无消费方
-      // （getRecordOverride 第三参形参下划线忽略、getRunOverride 形参已删，注释明言
-      // 反推链已消失）。删除后每次发布省一轮全目录扫描；覆盖查询的定位锚语义保留在
-      // 查询路径（getSubagents/getWorkflows 的 target 透传，非本帧）。
-      // [合并裁决] theirs 在本帧构造 resolveQuerySessionRef 锚透传的形态不并入：合并后
-      // 发布体 enhanceSubagentDetails 调用（下方）不传 resolved、覆盖查询实现侧已忽略
-      // 该参——锚在此处解析后无消费点（unused variable），取 dev 线删除形态。
-      bus.publish(sessionId, {
-        type: 'session.subagents',
-        // 详情载荷增强（覆盖状态 + 最近生效值）在帧构造点施放——派生缓存（cache.subagents）
-        // 保持纯派生视图产物，增强不回写缓存、不参与水位 diff（覆盖写入的 runtime 感知走
-        // record 事件流 → 派生视图变化 → 水位 diff → 本帧构造时读最新值的时序）。
-        // [U1-lite D10] 推送帧携带 additive「批进行中」标志（判据与 getSubagents 同源：
-        // 在途 entry 拉取轮或投影批加载窗口）。批末补发点投影批标志已闭（endBatch 先清
-        // 标志再补发），本帧值实际由在途轮显形。呈现半边（消费方对无旧数据会话据 true
-        // 显示骨架屏、不把部分数据当全量照显）归后续波次（u-m2/SC9）接线，本模块只交
-        // 机制半边。
-        payload: {
-          sessionId,
-          subagents: this.enhanceSubagentDetails(sessionId, Array.from(cache.subagents.values())),
-          batchInProgress: cache.inflight !== null || (cache.projection?.isBatchLoading() ?? false),
-        },
-      })
-      cache.publishedSubagents = new Map(cache.subagents) // publish 完成即推进（镜像当前派生 id 集）
-      frames.push('session.subagents')
+    // E 程序 N1（摘要投影 G1）：subagent/workflow 计数边沿与帧同拍——发布完成后
+    // 立即回调（UR-3 置零：计数读口与 session.subagents / session.workflowUpdate 帧同
+    // 一派生视图实例，无窗口）。publisher 内部逐字段 diff，无变化零帧。
+    if (frames.includes('session.subagents') || frames.includes('session.workflowUpdate')) {
+      this.deps.notifyCountsChanged?.(sessionId)
     }
 
+    this.logRecordFramesPublished(cache, sessionId, source, frames, roundStartedAt, workflowSignalRunIds)
+    return frames
+  }
+
+  /**
+   * subagents 帧水位发布（与 publishedSubagents diff，无变化零帧）。帧构造、水位推进
+   * 语义原样保持——实现体自 publishRecordChanges 原文搬移，出处注释随代码保留。
+   */
+  private publishSubagentsFrameIfChanged(
+    bus: IMessageBus,
+    cache: RecordEntriesCache,
+    sessionId: string,
+    frames: string[],
+  ): void {
+    if (!subagentsDifferFromPublished(cache.subagents, cache.publishedSubagents)) return
+    // [U3 / D12] 发布链死扫描与无效定位锚构造已删（本帧原有一轮 sessionStore 全目录
+    // 重扫 + SessionMetaRef 锚构造）——产物在 model-override-query 侧已无消费方
+    // （getRecordOverride 第三参形参下划线忽略、getRunOverride 形参已删，注释明言
+    // 反推链已消失）。删除后每次发布省一轮全目录扫描；覆盖查询的定位锚语义保留在
+    // 查询路径（getSubagents/getWorkflows 的 target 透传，非本帧）。
+    // [合并裁决] theirs 在本帧构造 resolveQuerySessionRef 锚透传的形态不并入：合并后
+    // 发布体 enhanceSubagentDetails 调用（下方）不传 resolved、覆盖查询实现侧已忽略
+    // 该参——锚在此处解析后无消费点（unused variable），取 dev 线删除形态。
+    bus.publish(sessionId, {
+      type: 'session.subagents',
+      // 详情载荷增强（覆盖状态 + 最近生效值）在帧构造点施放——派生缓存（cache.subagents）
+      // 保持纯派生视图产物，增强不回写缓存、不参与水位 diff（覆盖写入的 runtime 感知走
+      // record 事件流 → 派生视图变化 → 水位 diff → 本帧构造时读最新值的时序）。
+      // [U1-lite D10] 推送帧携带 additive「批进行中」标志（判据与 getSubagents 同源：
+      // 在途 entry 拉取轮或投影批加载窗口）。批末补发点投影批标志已闭（endBatch 先清
+      // 标志再补发），本帧值实际由在途轮显形。呈现半边（消费方对无旧数据会话据 true
+      // 显示骨架屏、不把部分数据当全量照显）归后续波次（u-m2/SC9）接线，本模块只交
+      // 机制半边。
+      payload: {
+        sessionId,
+        subagents: this.enhanceSubagentDetails(sessionId, Array.from(cache.subagents.values())),
+        batchInProgress: cache.inflight !== null || (cache.projection?.isBatchLoading() ?? false),
+      },
+    })
+    cache.publishedSubagents = new Map(cache.subagents) // publish 完成即推进（镜像当前派生 id 集）
+    frames.push('session.subagents')
+  }
+
+  /**
+   * workflowUpdate 信号帧水位发布（发射前可读性门 + 逐信号 publish；无变化零帧）。
+   * 返回信号涉及 run 的 runId 序列（观测载荷，与发布同轮采集）。
+   */
+  private publishWorkflowUpdateFrames(
+    bus: IMessageBus,
+    cache: RecordEntriesCache,
+    sessionId: string,
+    frames: string[],
+  ): string[] {
     // [待裁决项 5 根治 2026-10-04] 发射前可读性门：信号构造源与读路径同一派生视图实例，
     // 现行调用图下结构性可读、常态零拦截——它是发射点的显式不变量（未来信号源与读源
     // 解耦时在此拦截，替代消费侧时间兜底）。不可读 run 不进本轮发布 = 推迟到下一轮触发。
@@ -1315,32 +1378,49 @@ export class SessionRecords {
       cache.publishedWorkflows = projectPublishedWorkflowStates(cache.workflows)
       frames.push('session.workflowUpdate')
     }
+    return workflowSignalRunIds
+  }
 
-    if (planStateDiffersFromPublished(cache.planState, cache.publishedPlanState)) {
-      bus.publish(sessionId, {
-        type: 'session.planState',
-        payload: { sessionId, planState: cache.planState ?? INACTIVE_PLAN_STATE_VIEW },
-      })
-      cache.publishedPlanState = cache.planState
-      frames.push('session.planState')
-    }
+  /** planState 帧水位发布（与 publishedPlanState diff，无变化零帧）。 */
+  private publishPlanStateFrameIfChanged(
+    bus: IMessageBus,
+    cache: RecordEntriesCache,
+    sessionId: string,
+    frames: string[],
+  ): void {
+    if (!planStateDiffersFromPublished(cache.planState, cache.publishedPlanState)) return
+    bus.publish(sessionId, {
+      type: 'session.planState',
+      payload: { sessionId, planState: cache.planState ?? INACTIVE_PLAN_STATE_VIEW },
+    })
+    cache.publishedPlanState = cache.planState
+    frames.push('session.planState')
+  }
 
-    // [可观测性 2026-10-02] 发布观测：水位门后有帧才落一行（稳态零帧零日志）。
-    // trigger = 发布归因；elapsedMs = entry 轮耗时（事件派生视图路径缺省）；
-    // workflowFolds = workflowUpdate 信号涉及 run 的 fold 证据（缺席/停帧在观测范围
-    // 直接分形，空窗类事故一步定位）。
-    if (frames.length > 0) {
-      logger.info('[session-records] record frames published', {
-        sessionId,
-        trigger: source,
-        frames,
-        ...(roundStartedAt !== undefined ? { elapsedMs: Date.now() - roundStartedAt } : {}),
-        ...(workflowSignalRunIds.length > 0
-          ? { workflowFolds: this.workflowFoldEvidence(cache, workflowSignalRunIds) }
-          : {}),
-      })
-    }
-    return frames
+  /**
+   * [可观测性 2026-10-02] 发布观测：水位门后有帧才落一行（稳态零帧零日志）。
+   * trigger = 发布归因；elapsedMs = entry 轮耗时（事件派生视图路径缺省）；
+   * workflowFolds = workflowUpdate 信号涉及 run 的 fold 证据（缺席/停帧在观测范围
+   * 直接分形，空窗类事故一步定位）。
+   */
+  private logRecordFramesPublished(
+    cache: RecordEntriesCache,
+    sessionId: string,
+    source: RecordPublishSource,
+    frames: readonly string[],
+    roundStartedAt: number | undefined,
+    workflowSignalRunIds: readonly string[],
+  ): void {
+    if (frames.length === 0) return
+    logger.info('[session-records] record frames published', {
+      sessionId,
+      trigger: source,
+      frames: [...frames],
+      ...(roundStartedAt !== undefined ? { elapsedMs: Date.now() - roundStartedAt } : {}),
+      ...(workflowSignalRunIds.length > 0
+        ? { workflowFolds: this.workflowFoldEvidence(cache, workflowSignalRunIds) }
+        : {}),
+    })
   }
 
   /**
@@ -1358,11 +1438,12 @@ export class SessionRecords {
           ? { fold: 'absent' }
           : {
             fold: 'present',
-            lastSeq: fold.lastSeq,
-            lifecycle: fold.state.lifecycle,
-            asks: fold.asks.size,
-            phases: fold.phases.size,
-            runSettled: fold.runSettled !== undefined,
+            // [B11①] 判据换 workflow2 聚合字段（共享 reduce 产物；语义同构映射）
+            lastSeq: fold.seq,
+            lifecycle: fold.lifecycle,
+            asks: fold.steps.size,
+            phases: fold.phaseOccurrences.length,
+            runSettled: fold.settlement !== undefined,
           }
     }
     return evidence
@@ -1506,6 +1587,22 @@ export class SessionRecords {
     const ref: QuerySessionRef = { filePath: scanned.filePath, cwd: scanned.cwd }
     this.querySessionRefs.set(sessionId, ref)
     return ref
+  }
+
+  /**
+   * E 程序 G1/N1：后台工作运行计数（内存派生视图只读快照，与 session.subagents /
+   * session.workflowUpdate 帧同源同判据——isSubagentRecordRunning /
+   * isWorkflowRecordRunning）。无缓存条目（未激活/已销毁）= 全零。供
+   * SessionSummaryPublisher 的 summary 投影读，不触发扫描不拉取。
+   */
+  getRunningCounts(sessionId: string): { runningSubagents: number; runningWorkflows: number } {
+    const cache = this.recordEntriesCaches.get(sessionId)
+    if (!cache) return { runningSubagents: 0, runningWorkflows: 0 }
+    let runningSubagents = 0
+    for (const r of cache.subagents.values()) if (isSubagentRecordRunning(r)) runningSubagents++
+    let runningWorkflows = 0
+    for (const w of cache.workflows.values()) if (isWorkflowRecordRunning(w)) runningWorkflows++
+    return { runningSubagents, runningWorkflows }
   }
 
   async getSubagents(sessionId: string): Promise<OversizeAwareResult<SubagentRecord>> {
@@ -1847,44 +1944,83 @@ export class SessionRecords {
 
   /**
    * [可视化 U3，设计 §3.1-4] 单 run 事件流原文拉取（session.getWorkflowRunEvents 后端）。
-   * record 路径发现 = 派生视图源 v2 注册条目的 recordPath 锚点（引擎写侧与实写侧同源；
-   * 注册条目缺席 = 该 run 非本会话实体或 record 流已被清理 → 结构化 record_not_found，
-   * 与派生视图定界语义一致）。读侧（坏行宽容 / 大字段截断 / 错误臂）归 WorkflowRunEventsReader。
+   * journal 路径发现 = workflow2 runs 目录（`<runId>.jsonl` 在场即新格式源）；[裁决 2=A
+   * 旧格式一刀切] 仅存旧 `.record.jsonl` 的 run 显式返回 `legacy_format_unsupported`
+   * （api.md「旧格式一刀切处置」——旧记录重建代价 = 未完旧运行重新发起），均不在场
+   * 才落 record_not_found。读侧（坏行宽容 / 大字段截断 / 错误臂）归 WorkflowRunEventsReader。
    */
   async getWorkflowRunEvents(sessionId: string, runId: string): Promise<WorkflowRunEventsReply> {
-    const recordPath = this.resolveWorkflowRecordPath(sessionId, runId)
-    if (recordPath === undefined) {
-      return { sessionId, runId, code: 'record_not_found', message: `no v2 workflow record registration for run ${runId} in this session` }
+    // [B11①] workflow2 journal 优先：`<runId>.jsonl` 在场即新格式源。
+    const journalPath = this.resolveWorkflow2JournalPath(sessionId, runId)
+    if (journalPath !== undefined) {
+      return this.runEventsReader.readRunEvents(sessionId, runId, journalPath)
     }
-    return this.runEventsReader.readRunEvents(sessionId, runId, recordPath)
+    // [裁决 2=A] 旧格式一刀切（E28 收口）：同目录仅存 `.record.jsonl` 的旧 run 显式拒读。
+    if (this.hasLegacyWorkflowRecord(sessionId, runId)) {
+      return {
+        sessionId,
+        runId,
+        code: 'legacy_format_unsupported',
+        message: `legacy run record (.record.jsonl) is no longer readable (re-initiate unfinished legacy runs to continue): ${runId}`,
+      }
+    }
+    return { sessionId, runId, code: 'record_not_found', message: `no workflow journal for run ${runId} in this session` }
   }
 
   /**
    * [可视化 U3，设计 §3.1-5] 单 run DAG 静态蓝图拉取（session.getWorkflowDag 后端）。
-   * 读 record 首帧 scriptSource 原文调 core 解析器；错误臂四码全枚举；DAG 成功缓存
-   * 在 reader（runId 内存缓存仅成功结果，失败不缓存故 parse_failed 可重试）。
+   * 读 journal 首帧 scriptSource → 共享骨架解析（零否决权）；错误臂闭集 + DAG 成功
+   * 缓存在 reader（runId 内存缓存仅成功结果）。旧格式路由同 getWorkflowRunEvents。
    */
   async getWorkflowDag(sessionId: string, runId: string): Promise<WorkflowDagReply> {
-    const recordPath = this.resolveWorkflowRecordPath(sessionId, runId)
-    if (recordPath === undefined) {
-      return { sessionId, runId, code: 'record_not_found', message: `no v2 workflow record registration for run ${runId} in this session` }
+    // [B12] workflow2 journal 优先（静态骨架经共享 parseCallSiteSkeleton）。
+    const journalPath = this.resolveWorkflow2JournalPath(sessionId, runId)
+    if (journalPath !== undefined) {
+      return this.runEventsReader.readDag(sessionId, runId, journalPath)
     }
-    return this.runEventsReader.readDag(sessionId, runId, recordPath)
+    if (this.hasLegacyWorkflowRecord(sessionId, runId)) {
+      return {
+        sessionId,
+        runId,
+        code: 'legacy_format_unsupported',
+        message: `legacy run record (.record.jsonl) is no longer readable (re-initiate unfinished legacy runs to continue): ${runId}`,
+      }
+    }
+    return { sessionId, runId, code: 'record_not_found', message: `no workflow journal for run ${runId} in this session` }
   }
 
   /**
-   * [可视化 U3] record 路径发现：session meta（[U2 D5] 直查单点，与
-   * getSubagents/getWorkflows 同理——miss 回退扫描内刚落盘 session 仍 force 旁路
-   * TTL）→ 派生视图源 v2 注册条目 recordPath。
-   * 注册条目缺席（run 非本会话实体 / v1 会话 / pi 延迟写入窗口）返回 undefined。
+   * [B11①] workflow2 journal 定位（`<runsDir>/<runId>.jsonl`）：runId 白名单防穿越 +
+   * 文件在场判定；runsDir 推导与投影 runJournalDir 同源（resolvePiWorkflowRunsDir）。
+   * 目录整体缺席（尚无 workflow run 的会话）= 不在场。
    */
-  private resolveWorkflowRecordPath(sessionId: string, runId: string): string | undefined {
-    const target = this.resolveQuerySessionRef(sessionId)
-    if (!target) return undefined
-    const cache = this.ensureRecordEntriesCache(sessionId)
-    // target 透传 = 查询核对素材（[U1 续读化] size/游标核对，同 getSubagents，查询是真理通道）
-    const projection = this.ensureProjection(sessionId, cache, target)
-    return projection.sources.v2WorkflowRegistered.get(runId)?.recordPath
+  private resolveWorkflow2JournalPath(sessionId: string, runId: string): string | undefined {
+    // runId 白名单判定单点 = core workflow2 isWorkflowRunId（路径穿越防线不另立第二套）
+    if (!isWorkflowRunId(runId)) return undefined
+    const journalPath = join(resolvePiWorkflowRunsDir(sessionId, getConfigDir()), `${runId}.jsonl`)
+    try {
+      statSync(journalPath)
+      return journalPath
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * [裁决 2=A 旧格式一刀切] legacy record 在场判定（`<runsDir>/<runId>.record.jsonl`
+   * statSync 存在性）：runId 白名单同 resolveWorkflow2JournalPath（路径穿越防线单源），
+   * 后缀字面量 = 旧格式固定名（格式已冻结，不再单源常量——core RUN_EVENTS_SUFFIX
+   * 兼容导出随 E28 拆除）。
+   */
+  private hasLegacyWorkflowRecord(sessionId: string, runId: string): boolean {
+    if (!isWorkflowRunId(runId)) return false
+    const legacyPath = join(resolvePiWorkflowRunsDir(sessionId, getConfigDir()), `${runId}.record.jsonl`)
+    try {
+      statSync(legacyPath)
+      return true
+    } catch {
+      return false
+    }
   }
 
   /**

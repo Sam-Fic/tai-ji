@@ -345,7 +345,11 @@ if [ -n "$FRONTEND_FILES" ]; then
     if [ "$SKIP_FRONTEND_LINT" != "1" ]; then
         echo -e "${BLUE}[INFO] 运行 ESLint 检查...${NC}"
 
-        CHANGED_VUE_TS=$(echo "$FRONTEND_FILES" | grep -E "\.(vue|ts)$" || true)
+        # 后缀含 .tsx（tsconfig.typecheck-test.json 纳入的 *.test.tsx）；纯 .ts 测试与 __tests__/**
+        # 下的 .ts 已被 taste-lint/base.mjs 的全局 ignores 排除（**/*.test.ts / **/*.spec.ts /
+        # **/__tests__/**/*.ts，均 .ts 形态）——ESLint 对它们是空跑（每个文件仍付解析成本），这里
+        # 直接剔除；.tsx 测试与 .vue 测试壳组件不在 ignores 内，保留检查
+        CHANGED_VUE_TS=$(echo "$FRONTEND_FILES" | grep -E "\.(vue|tsx?)$" | grep -vE '(/__tests__/.*\.ts$|\.(test|spec)\.[jt]s$)' || true)
 
         if [ -n "$CHANGED_VUE_TS" ]; then
             ESLINT_FILES=$(echo "$CHANGED_VUE_TS" | tr '\n' ' ')
@@ -383,73 +387,104 @@ if [ -n "$FRONTEND_FILES" ]; then
 fi
 
 # ============================================================================
-# 2. 前端 vue-tsc 类型检查（与 CI 等价）
+# 2. 前端类型检查（按包路由，与 CI 等价）
+#    曾是：5 包任一 .vue/.ts 变动 → 跑 renderer 全量 + renderer 测试 tsconfig + ui + mobile 四处
+#    全量 vue-tsc（core / extension-protocol 反而不跑）。实测改单个 renderer 单测要付 4 处
+#    全量类型检查（25–45s），其中 3 处与改动包无关。现按 staged 路径所属包路由，且生产码与
+#    测试码分流（与 tsconfig.exclude / typecheck-test.json 的 include 口径同源）：
+#      renderer 生产码 → vue-tsc 全量；renderer 测试码 → tsconfig.typecheck-test.json
+#      ui 叶子测试 → ui vue-tsc（include "src" 含测试）；ui 非叶子 __tests__/ helper → 连带
+#        renderer 测试 tsconfig（renderer 测试跨包导入 ui 的 __tests__/helpers）
+#      mobile-renderer / core / extension-protocol → 各自 typecheck 脚本
+#      生产码→跨包消费方方向同样不连带（dmg-r2-2 取舍登记）：core/ui 等包生产码改 API
+#        破坏 renderer/mobile-renderer 的类型错误不进 pre-commit，由 pre-merge
+#        quality-gates typecheck 门（dev-merge 四处 + extensions）与 PR CI 兜底；ui 非叶子
+#        __tests__/ helper 连带 renderer 测试 tsconfig 是唯一登记的测试侧特例（上方既有条目）。
+#    测试文件判定用单源 TEST_FILE_RE（test-file-patterns.mjs）的 shell 等价形态；4 处手抄
+#      镜像（本段两处 + RUNTIME_SRC_TEST_RE + i18n 触发段）由
+#      scripts/__tests__/test-file-patterns.test.mjs 机器对账，演进劈叉即红。
 # ============================================================================
 
-if [ -n "$FRONTEND_FILES" ]; then
-    print_section "[前端 vue-tsc 类型检查]"
+if [ -n "$FRONTEND_FILES" ] && [ "$SKIP_TYPE_CHECK" != "1" ]; then
+    FRONTEND_CODE_FILES=$(echo "$FRONTEND_FILES" | grep -vE '(/__tests__/|\.(test|spec)\.[cm]?[jt]sx?$)' || true)
+    FRONTEND_TEST_FILES=$(echo "$FRONTEND_FILES" | grep -E '(/__tests__/|\.(test|spec)\.[cm]?[jt]sx?$)' || true)
+    NEED_TYPECHECK_RENDERER=0
+    NEED_TYPECHECK_RENDERER_TEST=0
+    NEED_TYPECHECK_UI=0
+    NEED_TYPECHECK_MOBILE=0
+    NEED_TYPECHECK_CORE=0
+    NEED_TYPECHECK_EXT_PROTO=0
+    if echo "$FRONTEND_CODE_FILES" | grep -q "^packages/renderer/src/"; then NEED_TYPECHECK_RENDERER=1; fi
+    if echo "$FRONTEND_TEST_FILES" | grep -q "^packages/renderer/src/"; then NEED_TYPECHECK_RENDERER_TEST=1; fi
+    if echo "$FRONTEND_CODE_FILES" | grep -q "^packages/ui/src/"; then NEED_TYPECHECK_UI=1; fi
+    if echo "$FRONTEND_TEST_FILES" | grep -q "^packages/ui/src/"; then
+        NEED_TYPECHECK_UI=1
+        # ui 的共享 __tests__/ helper 被 renderer 测试跨包导入（chat-stream-mount.ts 等）：改它连带核 renderer 测试类型
+        if echo "$FRONTEND_TEST_FILES" | grep -q "^packages/ui/src/.*/__tests__/"; then NEED_TYPECHECK_RENDERER_TEST=1; fi
+    fi
+    if echo "$FRONTEND_FILES" | grep -q "^packages/mobile-renderer/src/"; then NEED_TYPECHECK_MOBILE=1; fi
+    if echo "$FRONTEND_FILES" | grep -q "^packages/core/src/"; then NEED_TYPECHECK_CORE=1; fi
+    if echo "$FRONTEND_FILES" | grep -q "^packages/extension-protocol/src/"; then NEED_TYPECHECK_EXT_PROTO=1; fi
 
-    if [ "$SKIP_TYPE_CHECK" != "1" ]; then
-        CHANGED_VUE_TS=$(echo "$FRONTEND_FILES" | grep -E "\.(vue|ts)$" || true)
-
-        if [ -n "$CHANGED_VUE_TS" ]; then
-            echo -e "${BLUE}[INFO] 执行全量类型检查...${NC}"
-
-            if ! (cd packages/renderer && npx vue-tsc --noEmit 2>&1); then
-                echo ""
-                echo -e "${RED}[ERROR] vue-tsc 类型检查失败${NC}"
-                echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
-                exit 1
-            fi
-
-            echo -e "${GREEN}[OK] vue-tsc 类型检查通过${NC}"
-
-            # 测试 tsconfig（tsconfig.typecheck-test.json）：vitest 测试文件被默认 tsconfig
-            # 的 exclude 挡在门外，只有此处纳入 include——测试桩与生产契约漂移的唯一编译期
-            # 拦截点（残留风险 8：该脚本此前从未被任何 gate 执行，3 个测试文件的基线漂移
-            # 因此长期无信号）。
-            echo -e "${BLUE}[INFO] 执行测试类型检查（tsconfig.typecheck-test.json）...${NC}"
-
-            if ! (cd packages/renderer && npx vue-tsc --noEmit -p tsconfig.typecheck-test.json 2>&1); then
-                echo ""
-                echo -e "${RED}[ERROR] vue-tsc 测试类型检查失败（测试桩与生产契约漂移）${NC}"
-                echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
-                exit 1
-            fi
-
-            echo -e "${GREEN}[OK] vue-tsc 测试类型检查通过${NC}"
-
-            # [type-gate-coverage 2026-10-15] ui / mobile-renderer 两包纳入门禁：堵住既有盲区——
-            # renderer 全量虽经 include 传递覆盖 ui src，但 ui 测试文件不在任何既有运行内
-            # （renderer 默认 tsconfig 排除测试；typecheck-test 变体只含 renderer 自己的测试），
-            # mobile 全包同理。ui 默认 tsconfig include "src"（测试天然含内，无需 renderer 式
-            # typecheck-test 变体）；mobile 同构。实测 ui ~5s / mobile ~3s（warm cache）。
-            echo -e "${BLUE}[INFO] 执行 packages/ui vue-tsc 类型检查...${NC}"
-
-            if ! (cd packages/ui && npx vue-tsc --noEmit 2>&1); then
-                echo ""
-                echo -e "${RED}[ERROR] packages/ui vue-tsc 类型检查失败${NC}"
-                echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
-                exit 1
-            fi
-
-            echo -e "${GREEN}[OK] packages/ui 类型检查通过${NC}"
-
-            echo -e "${BLUE}[INFO] 执行 packages/mobile-renderer vue-tsc 类型检查...${NC}"
-
-            if ! (cd packages/mobile-renderer && npx vue-tsc --noEmit 2>&1); then
-                echo ""
-                echo -e "${RED}[ERROR] packages/mobile-renderer vue-tsc 类型检查失败${NC}"
-                echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
-                exit 1
-            fi
-
-            echo -e "${GREEN}[OK] packages/mobile-renderer 类型检查通过${NC}"
-        else
-            echo -e "${GREEN}[OK] 无 .vue/.ts 文件变更${NC}"
+    if [ $NEED_TYPECHECK_RENDERER -eq 1 ] || [ $NEED_TYPECHECK_RENDERER_TEST -eq 1 ] || [ $NEED_TYPECHECK_UI -eq 1 ] || [ $NEED_TYPECHECK_MOBILE -eq 1 ] || [ $NEED_TYPECHECK_CORE -eq 1 ] || [ $NEED_TYPECHECK_EXT_PROTO -eq 1 ]; then
+        print_section "[前端类型检查（按包路由）]"
+    fi
+    if [ $NEED_TYPECHECK_RENDERER -eq 1 ]; then
+        echo -e "${BLUE}[INFO] renderer 生产码变更 → vue-tsc 全量...${NC}"
+        if ! (cd packages/renderer && npx vue-tsc --noEmit 2>&1); then
+            echo -e "${RED}[ERROR] renderer vue-tsc 类型检查失败${NC}"
+            echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+            exit 1
         fi
-    else
-        echo -e "${YELLOW}[SKIP] vue-tsc 类型检查已跳过${NC}"
+        echo -e "${GREEN}[OK] renderer 类型检查通过${NC}"
+    fi
+    if [ $NEED_TYPECHECK_RENDERER_TEST -eq 1 ]; then
+        # 测试 tsconfig（tsconfig.typecheck-test.json）：vitest 测试文件被默认 tsconfig 的 exclude
+        # 挡在门外，只有此处纳入 include——测试桩与生产契约漂移的唯一编译期拦截点
+        echo -e "${BLUE}[INFO] renderer 测试码变更 → tsconfig.typecheck-test.json...${NC}"
+        if ! (cd packages/renderer && npx vue-tsc --noEmit -p tsconfig.typecheck-test.json 2>&1); then
+            echo -e "${RED}[ERROR] renderer 测试类型检查失败（测试桩与生产契约漂移）${NC}"
+            echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+            exit 1
+        fi
+        echo -e "${GREEN}[OK] renderer 测试类型检查通过${NC}"
+    fi
+    if [ $NEED_TYPECHECK_UI -eq 1 ]; then
+        # ui 默认 tsconfig include "src"（测试天然含内，无需 renderer 式 typecheck-test 变体）；实测 ~5s（warm）
+        echo -e "${BLUE}[INFO] ui 变更 → vue-tsc...${NC}"
+        if ! (cd packages/ui && npx vue-tsc --noEmit 2>&1); then
+            echo -e "${RED}[ERROR] packages/ui vue-tsc 类型检查失败${NC}"
+            echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+            exit 1
+        fi
+        echo -e "${GREEN}[OK] packages/ui 类型检查通过${NC}"
+    fi
+    if [ $NEED_TYPECHECK_MOBILE -eq 1 ]; then
+        echo -e "${BLUE}[INFO] mobile-renderer 变更 → vue-tsc...${NC}"
+        if ! (cd packages/mobile-renderer && npx vue-tsc --noEmit 2>&1); then
+            echo -e "${RED}[ERROR] packages/mobile-renderer vue-tsc 类型检查失败${NC}"
+            echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+            exit 1
+        fi
+        echo -e "${GREEN}[OK] packages/mobile-renderer 类型检查通过${NC}"
+    fi
+    if [ $NEED_TYPECHECK_CORE -eq 1 ]; then
+        echo -e "${BLUE}[INFO] core 变更 → tsc --noEmit（tsconfig include src）...${NC}"
+        if ! pnpm --filter @taiji/core run typecheck 2>&1; then
+            echo -e "${RED}[ERROR] packages/core 类型检查失败${NC}"
+            echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+            exit 1
+        fi
+        echo -e "${GREEN}[OK] packages/core 类型检查通过${NC}"
+    fi
+    if [ $NEED_TYPECHECK_EXT_PROTO -eq 1 ]; then
+        echo -e "${BLUE}[INFO] extension-protocol 变更 → tsc --noEmit（tsconfig include src）...${NC}"
+        if ! pnpm --filter @zhushanwen/extension-protocol run typecheck 2>&1; then
+            echo -e "${RED}[ERROR] packages/extension-protocol 类型检查失败${NC}"
+            echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+            exit 1
+        fi
+        echo -e "${GREEN}[OK] packages/extension-protocol 类型检查通过${NC}"
     fi
 fi
 
@@ -975,8 +1010,10 @@ fi
 #     注：不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兑底）。
 # ============================================================================
 
-WF_SCRIPTS_STAGED=$(git diff --cached --name-only -- packages/subagent-core/workflows/ packages/subagent-core/src/shared/script-lint.ts packages/subagent-core/src/shared/script-analysis.ts packages/subagent-core/src/shared/workflow-dag-parser.ts .githooks/check-workflow-scripts.mjs)
-if echo "$WF_SCRIPTS_STAGED" | grep -qE "^packages/subagent-core/workflows/|^packages/subagent-core/src/shared/(script-lint|script-analysis|workflow-dag-parser)\.ts$|^\.githooks/check-workflow-scripts\.mjs$"; then
+# [E28 收口] script-analysis / workflow-dag-parser 方言文件族已拆除——方言 lint 门禁
+# 触发面只剩 script-lint.ts（lintAgentMeta）与 workflows/ 资产。
+WF_SCRIPTS_STAGED=$(git diff --cached --name-only -- packages/subagent-core/workflows/ packages/subagent-core/src/shared/script-lint.ts .githooks/check-workflow-scripts.mjs)
+if echo "$WF_SCRIPTS_STAGED" | grep -qE "^packages/subagent-core/workflows/|^packages/subagent-core/src/shared/script-lint\.ts$|^\.githooks/check-workflow-scripts\.mjs$"; then
     print_section "[workflow 脚本方言 lint 门禁]"
     if [ ! -f ".githooks/check-workflow-scripts.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 .githooks/check-workflow-scripts.mjs（检查脚本被删除）${NC}"
@@ -1068,31 +1105,32 @@ if echo "$STAGED_FILES" | grep -qE "^scripts/lib/pi-env-admission-gate\.mjs$|^sc
 fi
 
 # ============================================================================
-# 2i. 模型可见性投喂单点调用点白名单检查（约束 C-ext-32）
+# 2i. 注册表注入调用点白名单检查（约束 C-ext-32）
 #     .githooks/check_register_allowlist.py：全仓 extensions/ 下
 #     registerProvider|registerNativeProvider|registerVirtualModel 调用点只许
-#     出现在两个白名单包——provider-live-sync（投喂通道本体，写入单点）与
-#     provider-aggregation（路由执行入口，非可见性投喂，语义区分见脚本头注释）。
-#     防未来新开常驻注入点绕过投喂单点、制造第二写入方：pi 进程注册表是模型
+#     出现在两个白名单包——provider-live-sync（实例桥：注册 taiji 的 provider
+#     实例，凭据 / 实例 id / 模型启停）与 provider-aggregation（路由虚拟模型，
+#     非可见性投喂，语义区分见脚本头注释）。
+#     防白名单外新开常驻注入点制造第二写入方：pi 进程注册表是模型
 #     可见性的事实源，消费方（--model 解析 / rpc set_model / rename /
 #     smart-context / permission / scheduler / subagent 校验 / provider 对账）
-#     零改动即自动受益，新开注入点等于绕过单点。零第三方依赖，实测 ~0.1s 量级
+#     零改动即自动受益，新开注入点等于绕过白名单。零第三方依赖，实测 ~0.1s 量级
 #     （数百个源文件，extensions/ 全量扫描、已排除测试目录，随仓库线性增长）。
 #     复用 SKIP_EXTENSION_LINT
 #     开关（与 2b-2e 扩展检查同族，不新增逃生口）。
 # ============================================================================
 
 if echo "$STAGED_FILES" | grep -qE "^extensions/.*\.(ts|mts|cts|js|mjs)$|^\.githooks/check_register_allowlist\.py$|^\.githooks/install-hooks\.sh$"; then
-    print_section "[模型可见性投喂单点调用点白名单检查]"
+    print_section "[注册表注入调用点白名单检查]"
 
     if [ "$SKIP_EXTENSION_LINT" != "1" ]; then
         if ! python3 .githooks/check_register_allowlist.py; then
-            echo -e "${RED}[ERROR] 发现白名单外的注册表注入调用点——投喂单点 = provider-live-sync 包（C-ext-32），按上方 ✗ 明细修复后重试${NC}"
+            echo -e "${RED}[ERROR] 发现白名单外的注册表注入调用点——白名单 = provider-live-sync 实例桥 / provider-aggregation（C-ext-32），按上方 ✗ 明细修复后重试${NC}"
             echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
             exit 1
         fi
     else
-        echo -e "${YELLOW}[SKIP] 投喂单点调用点白名单检查已跳过${NC}"
+        echo -e "${YELLOW}[SKIP] 注册表注入调用点白名单检查已跳过${NC}"
     fi
 fi
 
@@ -1137,35 +1175,9 @@ else
 fi
 
 # ============================================================================
-# Sidecar session 隔离检查
+# [HISTORICAL] Sidecar session 隔离检查已退役：sidecar 源码目录与对应检查脚本均已删除
+# （死段曾每次提交走「无 sidecar server.ts」分支）。
 # ============================================================================
-
-SIDECAR_CHECKER=".githooks/check_sidecar_session.py"
-SIDECAR_SERVER="apps/electron/sidecar/src/server.ts"
-
-if [ "$SKIP_SIDECAR_SESSION_CHECK" != "1" ]; then
-    if [ -f "$SIDECAR_SERVER" ]; then
-        echo -e "${BLUE}[INFO] 运行 Sidecar session 隔离检查...${NC}"
-
-        if [ ! -f "$SIDECAR_CHECKER" ]; then
-            echo -e "${YELLOW}[WARN] 找不到检查脚本 $SIDECAR_CHECKER${NC}"
-        else
-            python3 "$SIDECAR_CHECKER" "$SIDECAR_SERVER"
-            EXIT_CODE=$?
-
-            if [ $EXIT_CODE -ne 0 ]; then
-                echo ""
-                echo -e "${RED}[ERROR] Sidecar session 隔离检查失败${NC}"
-                echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
-                exit 1
-            fi
-        fi
-    else
-        echo -e "${GREEN}[OK] 无 sidecar server.ts，跳过 session 隔离检查${NC}"
-    fi
-else
-    echo -e "${YELLOW}[SKIP] Sidecar session 隔离检查已跳过${NC}"
-fi
 
 # ============================================================================
 # CSS tokens 检查（style.css 不含组件级样式）
@@ -1633,11 +1645,17 @@ fi
 
 RUNTIME_BUNDLE_CHECKER="scripts/validate-runtime-bundle.sh"
 RUNTIME_SRC="packages/runtime/src"
+# 排除测试文件（与单源 TEST_FILE_RE 同口径）：runtime/src 下的 *.test.ts / *.spec.ts / __tests__/
+# 不进 runtime bundle（tsup 只打生产入口），单测提交不该触发 15–30s 的 bundle 构建验证
+RUNTIME_SRC_TEST_RE='(/__tests__/|\.(test|spec)\.[cm]?[jt]sx?$)'
+RUNTIME_BUNDLE_VALIDATED=0
 
 if [ "$SKIP_RUNTIME_BUNDLE_CHECK" != "1" ]; then
-    if echo "$STAGED_FILES" | grep -q "^$RUNTIME_SRC/"; then
+    RUNTIME_SRC_CODE_STAGED=$(echo "$STAGED_FILES" | grep "^$RUNTIME_SRC/" | grep -vE "$RUNTIME_SRC_TEST_RE" || true)
+    RUNTIME_SRC_ANY_STAGED=$(echo "$STAGED_FILES" | grep "^$RUNTIME_SRC/" || true)
+    if [ -n "$RUNTIME_SRC_CODE_STAGED" ]; then
         print_section "[Runtime Bundle 验证]"
-        echo -e "${BLUE}[INFO] runtime 源码有变更，运行 Bundle 验证...${NC}"
+        echo -e "${BLUE}[INFO] runtime 源码（非测试）有变更，运行 Bundle 验证...${NC}"
 
         if [ ! -f "$RUNTIME_BUNDLE_CHECKER" ]; then
             echo -e "${RED}[ERROR] 找不到验证脚本: $RUNTIME_BUNDLE_CHECKER${NC}"
@@ -1645,8 +1663,13 @@ if [ "$SKIP_RUNTIME_BUNDLE_CHECK" != "1" ]; then
             exit 1
         fi
 
+        # 同次提交只验证一次：runtime/src 触发的验证通过后置位，下方打包配置变更分支据此跳过重复执行
+        #（两分支触发路径可交集：同改 runtime/src + tsup.config.ts 曾双跑，每次 15–30s）。
+        # 两个 SKIP 开关保持相互独立：设 SKIP_RUNTIME_BUNDLE_CHECK=1 时本段不执行、标记不置位，
+        # 打包配置分支照常验证。验证失败不置位（exit 1 终止）。
         bash "$RUNTIME_BUNDLE_CHECKER"
         EXIT_CODE=$?
+        if [ $EXIT_CODE -eq 0 ]; then RUNTIME_BUNDLE_VALIDATED=1; fi
 
         if [ $EXIT_CODE -ne 0 ]; then
             echo ""
@@ -1654,6 +1677,8 @@ if [ "$SKIP_RUNTIME_BUNDLE_CHECK" != "1" ]; then
             echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
             exit 1
         fi
+    elif [ -n "$RUNTIME_SRC_ANY_STAGED" ]; then
+        echo -e "${GREEN}[OK] runtime/src 仅测试文件变更，跳过 Bundle 验证（单测不进 runtime bundle）${NC}"
     else
         echo -e "${GREEN}[OK] runtime 源码无变更，跳过 Bundle 验证${NC}"
     fi
@@ -1849,6 +1874,9 @@ if [ "$SKIP_PREFLIGHT_CHECK" != "1" ]; then
         # electron-builder.yml 或 tsup.config.ts 变更时，额外运行 runtime bundle 验证
         # 包含 CJS smoke test（第 6 步），能拦截 files/asarUnpack 不一致等打包配置错误
         if echo "$STAGED_FILES" | grep -qE '^apps/electron/electron-builder\.yml$|^packages/runtime/tsup\.config\.ts$'; then
+            if [ "$RUNTIME_BUNDLE_VALIDATED" = "1" ]; then
+                echo -e "${GREEN}[OK] 打包配置变更，runtime bundle 验证已在本提交前段通过，不重复执行${NC}"
+            else
             echo -e "${BLUE}[INFO] 打包配置变更，额外运行 runtime bundle 验证（含 smoke test）...${NC}"
             bash "$RUNTIME_BUNDLE_CHECKER"
             if [ $? -ne 0 ]; then
@@ -1856,6 +1884,7 @@ if [ "$SKIP_PREFLIGHT_CHECK" != "1" ]; then
                 echo -e "${YELLOW}[FIX] cd packages/runtime && pnpm run build，然后重新 commit${NC}"
                 echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
                 exit 1
+            fi
             fi
         fi
     else
@@ -2010,8 +2039,10 @@ fi
 #   在测试文件内维护）。无独立 SKIP 开关（R1 后惯例，SKIP_ALL_CHECKS 兜底）。
 # ============================================================================
 
-# staged 触及 renderer / ui 源码即检查（使用面与定义面两侧入口都在这两根下）
-I18N_USAGE_TRIGGER=$(echo "$STAGED_FILES" | grep -E "^packages/(renderer/src|ui/src)/" || true)
+# staged 触及 renderer / ui 生产码，或 renderer/src/i18n/（含守卫文件 i18n.test.ts 自身的 USAGE_WHITELIST）
+# 即检查——改守卫文件自身绕过校验是已知漏网形态，故 i18n/ 目录下任何变动（含测试）都触发
+I18N_USAGE_TRIGGER=$(echo "$STAGED_FILES" | grep -E "^packages/(renderer/src|ui/src)/" | grep -vE '(/__tests__/|\.(test|spec)\.[cm]?[jt]sx?$)' || true)
+if echo "$STAGED_FILES" | grep -qE "^packages/renderer/src/i18n/"; then I18N_USAGE_TRIGGER=1; fi
 if [ -n "$I18N_USAGE_TRIGGER" ]; then
     echo -e "${BLUE}[INFO] 运行 i18n 使用面-定义面比对守卫...${NC}"
 
@@ -3050,6 +3081,34 @@ else
 fi
 
 # ============================================================================
+# TEST_FILE_RE 单源 ↔ shell 镜像对账（dmg-r2-5）
+#   staged 命中单源 scripts/test-file-patterns.mjs 或镜像所在地 install-hooks.sh 时触发：
+#   scripts/__tests__/test-file-patterns.test.mjs —— install-hooks.sh 4 处 TEST_FILE_RE
+#   的 grep -E 等价镜像（前端类型检查生产/测试两处分流、runtime bundle 测试排除、
+#   i18n 使用面守卫触发）与单源逐字对账，单源演进时镜像静默劈叉即红（新测试后缀被
+#   当生产码误触发 15-30s bundle 验证或反向漏触发）。CI 面登记在 scripts/test-suites.mjs
+#   scripts-guards 族（check-test-suite-wiring 双向对账）。
+#   注：不设独立 SKIP_* 开关（R1 后惯例，总开关兜底）。
+# ============================================================================
+
+TEST_FILE_PATTERN_STAGED=$(git diff --cached --name-only -- scripts/test-file-patterns.mjs .githooks/install-hooks.sh)
+if echo "$TEST_FILE_PATTERN_STAGED" | grep -qE "^scripts/test-file-patterns\.mjs$|^\.githooks/install-hooks\.sh$"; then
+    print_section "[TEST_FILE_RE 单源对账]"
+    if [ ! -f "scripts/__tests__/test-file-patterns.test.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/__tests__/test-file-patterns.test.mjs（对账单测被删除）${NC}"
+        exit 1
+    fi
+    if ! npx vitest run scripts/__tests__/test-file-patterns.test.mjs --silent; then
+        echo -e "${RED}[ERROR] TEST_FILE_RE 与 install-hooks.sh shell 镜像对账失败——按失败明细同步两处后重试${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] TEST_FILE_RE 单源对账通过${NC}"
+else
+    echo -e "${GREEN}[OK] 无单源/镜像变更，跳过 TEST_FILE_RE 对账${NC}"
+fi
+
+# ============================================================================
 # hook 脚本反模式检查（G3）
 #   staged 命中 install-hooks.sh / 检查自身时触发：
 #   .githooks/check_hook_exitcode_antipattern.py —— install-hooks.sh 内 `VAR=$(cmd)`
@@ -3327,11 +3386,16 @@ if echo "$SESSION_HIDDEN_SURFACE_STAGED" | grep -qE "^packages/[^/]+/src/.*\.(ts
         echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
         exit 1
     fi
-    echo -e "${BLUE}[INFO] 运行 hidden/surface 检查脚本单测...${NC}"
-    if ! npx vitest run scripts/__tests__/check-session-hidden-surface.test.mjs --silent; then
-        echo -e "${RED}[ERROR] hidden/surface 检查脚本单测失败——按上方失败明细修复后重试${NC}"
-        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
-        exit 1
+    # 检查脚本自身的单测只在检查脚本 / 其测试被 staged 时跑（曾漏内层条件：提交任意 packages/*/src
+    # 的 .ts/.vue 都无条件起一次 vitest，叠加前端路径正则未排测试文件——单个 renderer/runtime 单测
+    # 提交 25–45s）。生产码触发的检查脚本本体（上方 node 直跑）不受影响。
+    if echo "$SESSION_HIDDEN_SURFACE_STAGED" | grep -qE "^scripts/(__tests__/)?check-session-hidden-surface(\.test)?\.mjs$"; then
+        echo -e "${BLUE}[INFO] hidden/surface 检查脚本变更，运行其单测...${NC}"
+        if ! npx vitest run scripts/__tests__/check-session-hidden-surface.test.mjs --silent; then
+            echo -e "${RED}[ERROR] hidden/surface 检查脚本单测失败——按上方失败明细修复后重试${NC}"
+            echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+            exit 1
+        fi
     fi
     echo -e "${GREEN}[OK] hidden/surface 白名单检查通过（C-data-28 / C-data-29，E2E-PIPE-20）${NC}"
 else
@@ -3350,6 +3414,59 @@ if [ -f ".githooks/snapshot-skills.sh" ]; then
     if ! bash .githooks/snapshot-skills.sh; then
         echo -e "${YELLOW}[WARN] skills 快照失败（非阻断，不影响本次提交）；下次提交自动重试${NC}"
     fi
+fi
+
+# ============================================================================
+# E 程序静态防线：摘要通道 bus 误入 + config.sessions 广播面（scripts/check-summary-channel.mjs）
+#   触发范围：packages/runtime/src / packages/shared/src / 检查脚本本体（wire 契约与
+#   发布通路变更面）。规则本体 = message-bus.ts TOPIC_TABLE 头注释（F11 删除裁定）
+#   + shared/protocol.ts 帧注释；本门只把违例变红：① session.summary/removed/
+#   config.archivesMeta 入 TOPIC_TABLE/STATE_TYPE_KEY_MAP 或 bus.publish 调用点；
+#   ② broadcastSessionList / broker 携 config.sessions 调用点逸出白名单（拉取快照
+#   组装点 + publisher [过渡] legacy 通道，M1 扩展裁定）。
+#   不设独立 SKIP_* 开关（R1 后惯例，SKIP_ALL_CHECKS 总开关兑底）。
+# ============================================================================
+SUMMARY_CHANNEL_STAGED=$(git diff --cached --name-only -- 'packages/runtime/src/**' 'packages/shared/src/**' 'scripts/check-summary-channel.mjs')
+if echo "$SUMMARY_CHANNEL_STAGED" | grep -qE "^packages/(runtime|shared)/src/|^scripts/check-summary-channel\.mjs$"; then
+    print_section "[摘要通道静态防线]"
+    if [ ! -f "scripts/check-summary-channel.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/check-summary-channel.mjs（防线缺失）${NC}"
+        exit 1
+    fi
+    if ! node scripts/check-summary-channel.mjs; then
+        echo -e "${RED}[ERROR] 摘要通道静态防线未通过——按上方 ✗ 明细修复（白名单条目均附理由与退役条件）${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] 摘要通道静态防线通过（bus 误入零命中 + 广播面 ⊆ 白名单）${NC}"
+else
+    echo -e "${GREEN}[OK] 无摘要通道载体变更，跳过摘要通道静态防线${NC}"
+fi
+
+# ============================================================================
+# E 程序静态防线：列表行谓词单源（scripts/check-session-predicate-single-source.mjs）
+#   触发范围：任意包 .ts 源码（判据字面跨包扫描面）。规则本体 =
+#   packages/shared/src/session-list-predicates.ts 模块头注释；本门拦截判据字面模式
+#   （status==='running' && stopReason===undefined / 计数 ?? 0 拆字 / 'active' 三元合成）
+#   在白名单（shared 定义点 + extension-protocol 本体 + mobile 存量副本〔Phase 2 退役〕）
+#   之外出现。
+#   不设独立 SKIP_* 开关（R1 后惯例，SKIP_ALL_CHECKS 总开关兑底）。
+# ============================================================================
+PREDICATE_SS_STAGED=$(git diff --cached --name-only -- '*.ts' 'scripts/check-session-predicate-single-source.mjs')
+if echo "$PREDICATE_SS_STAGED" | grep -qE "\.ts$|^scripts/check-session-predicate-single-source\.mjs$"; then
+    print_section "[列表行谓词单源防线]"
+    if [ ! -f "scripts/check-session-predicate-single-source.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/check-session-predicate-single-source.mjs（防线缺失）${NC}"
+        exit 1
+    fi
+    if ! node scripts/check-session-predicate-single-source.mjs; then
+        echo -e "${RED}[ERROR] 列表行谓词副本拦截——按上方 ✗ 明细改为 import @taiji/shared 谓词单源${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] 列表行谓词单源防线通过（判据字面零第二副本）${NC}"
+else
+    echo -e "${GREEN}[OK] 无 TS 源码变更，跳过列表行谓词单源防线${NC}"
 fi
 
 # ============================================================================
@@ -3418,7 +3535,6 @@ echo -e "  ${GREEN}[+]${NC} pi extensions manifest & convention 检查（禁废�
 echo -e "  ${GREEN}[+]${NC} extension 结构一致性检查（分组/role/依赖清单/一层路径残留）"
 echo -e "  ${GREEN}[+]${NC} extension npm 发布 files 白名单检查（import 闭包 ⊆ files）"
 echo -e "  ${GREEN}[+]${NC} Vue 组件规范检查（禁止原生 HTML、Emoji、自定义 CSS）"
-echo -e "  ${GREEN}[+]${NC} Sidecar session 隔离检查"
 echo -e "  ${GREEN}[+]${NC} CSS tokens 检查"
 echo -e "  ${GREEN}[+]${NC} ENV_WHITELIST_PREFIXES SSOT 单一性检查"
 echo -e "  ${GREEN}[+]${NC} Pi extension tool schema 顶层 Object 合规检查（OpenAI 兼容性）"
@@ -3461,6 +3577,8 @@ echo -e "  ${GREEN}[+]${NC} chat store facet 双清单对账（E2E-CHATOPS-01：
 echo -e "  ${GREEN}[+]${NC} useSessionScopedState 调用点 census 静态锁（E2E-CENSUS-01：ADR-0049 入口边界快照对账，.ts/.tsx/.vue 变更时触发）"
 echo -e "  ${GREEN}[+]${NC} 跨进程契约字面量多侧对账（taiji.client-msg-id / taiji:revoked 登记侧变更时触发：AST 字面量同串断言）"
 echo -e "  ${GREEN}[+]${NC} 零特征共享池健康度检查（三包测试/config/登记表变更时触发：G1-G7，池内文件引入 mock/门控特征即红）"
+echo -e "  ${GREEN}[+]${NC} 摘要通道静态防线（E 程序：bus 误入 + config.sessions 广播面白名单，runtime/shared 变更时触发）"
+echo -e "  ${GREEN}[+]${NC} 列表行谓词单源防线（E 程序 G8/M3：判据字面跨包副本拦截，TS 源码变更时触发）"
 echo ""
 echo -e "${CYAN}Hook 脚本位置:${NC} .githooks/"
 echo ""

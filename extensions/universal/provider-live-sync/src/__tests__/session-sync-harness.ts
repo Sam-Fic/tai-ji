@@ -1,6 +1,5 @@
 /**
- * provider-live-sync 测试的 session_start 驱动共用件（catalog-bridge 与 model-sync 的
- * 同款夹具）。
+ * provider-live-sync 测试的 session_start 驱动共用件（model-sync 夹具）。
  *
  * 启动扩展并注入 fake modelRegistry 会话 ctx（session_start 同步用例的共同骨架）：
  * 捕获 session_start handler、以 `{ refresh, getError }` spy 的 ctx 调用它（handler

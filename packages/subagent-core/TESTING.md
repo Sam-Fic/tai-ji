@@ -13,7 +13,7 @@ workflow 域有三层测试，覆盖度逐层提升，执行成本也逐层上�
 |----|---------|---------|--------|------|
 | **L1 字符串断言** | `src/orchestration/__tests__/worker-script-builder.test.ts` | 生成的 worker 源码**包含**特定子串（函数声明、消息协议字面量） | 最低——只读字符串，从不执行 | 极低（2ms） |
 | **L2 Worker 运行时** | `src/orchestration/__tests__/worker-script-builder-runtime.test.ts` | 生成的 worker 源码在**真实 `node:worker_threads` Worker** 里执行正确（return/throw/agent/abort/workflow 链路） | 中——真实 Worker thread，mock 主线程回发消息 | 低（~100ms） |
-| **L3 Workflow E2E** | shell 包 `extensions/universal/subagent-workflow/src/__tests__/workflows-e2e.test.ts` | 5 个内置 workflow 通过**完整编排链路**（registry→lint→runWorkflow→真实 Worker→脚本→agent/parallel 编排→outcome 聚合） | 高——唯一 mock 的是 LLM 本身（AgentRunner） | 中（~2s） |
+| **L3 Workflow E2E** | （已退役：jsonl-run-store 编排链随 workflow2 重构移除，链路锚点由 workflow2 域单测 + E2E-WF2-01 t1/t2 探针承接） | — | — | — |
 
 ### 为什么需要三层
 
@@ -84,7 +84,7 @@ new Worker(buildWorkerScript(   →   执行注入的 infra + 用户脚本
 
 ## L3：Workflow E2E（完整编排链路）
 
-文件：shell 包 `extensions/universal/subagent-workflow/src/__tests__/workflows-e2e.test.ts`
+文件：（已退役，见上表 L3 行说明——替代覆盖：workflow2 域单测 + E2E-WF2-01 探针）
 
 **用途**：验证 5 个内置 workflow（parallel/chain/map-reduce/scatter-gather/review-fix-loop）通过真实的 `runAndWait()` 编排链路执行成功。
 

@@ -8,7 +8,8 @@
 //
 //   ① 校验（全部写入前拦截）：目录存在性（assertModelInCatalog 分类化拒单）+
 //     canonical ref 全等 / 凭据 / thinking 档位（resolveModel 对新模型按现役候选链
-//     完整裁决——预检 = 提前跑一遍未来解析，同一函数同一路径）；workflow 域附加
+//     完整裁决——预检 = 提前跑一遍未来解析，同一函数同一路径；档位不可用按四象限
+//     钳到同一模型最高可用档，不是拒单）；workflow 域附加
 //     run 非终局检查（终局 fail-fast）。凭据与档位预检对有活进程与无活进程两条
 //     路径统一生效（「无活进程 + 无凭据模型」组合在写入前即拦截，不留死状态）。
 //   ② 按状态分流：chat 域有活进程 → capability 预检（不支持转记录 + 提示）→
@@ -70,8 +71,9 @@ export type ChatSetModelReply =
 
 /**
  * setModel 总应答。`error` scope = 校验型失败（两域共用——ref 非法 / 目录无此模型 /
- * 凭据缺失 / thinking 档位不可用 / run 已终局，§7.5 前四行的 fail-fast 应答；
- * 恒未写入，message 携带候选 / 可用档位恢复指引）。
+ * 凭据缺失 / run 已终局，§7.5 fail-fast 应答；恒未写入，message 携带候选恢复指引）。
+ * 档位不可用**不属于**校验型失败（2026-12 四象限）：解析链钳到同一模型的最高可用档；
+ * 记录写的是调用方请求值（意图），派发期按新模型能力表钳制生效。
  */
 export type SetModelReply =
   | { scope: "chat"; reply: ChatSetModelReply }

@@ -17,12 +17,7 @@ import { firstContentText } from "@zhushanwen/extension-protocol";
 
 import type { AgentEventLogEntry, DisplayItem, ExecutionStatus } from "@zhushanwen/subagent-core";
 import { DEFAULT_AGENT_NAME } from "@zhushanwen/subagent-core";
-import type {
-  DoneReason,
-  ExecutionTraceNode,
-  RunEventFoldCheckpoint,
-  ToolCallEntry,
-} from "@zhushanwen/subagent-core";
+import type { ExecutionTraceNode, ToolCallEntry } from "@zhushanwen/subagent-core";
 import { displayAgentName } from "@zhushanwen/subagent-core";
 
 /**
@@ -431,10 +426,10 @@ const MS_PER_SEC = 1000;
  * 可显示的状态文本集合。
  *
  * 生命周期三态（"running"|"done" 不直接显示，done 转 reason；"interrupted" 为
- * [D2] 重新加载进内存时的中断派生视图——displayStatusOf 三态输出的第三值，与 core runSummary
- * 派生视图 / shared WorkflowRunStatus 同词）+ DoneReason（completed/failed/aborted/
- * budget_limited/time_limited）+ ExecutionTraceNode.status（含 "pending"——trace
- * 节点的初始态；"cancelled" = run 终局收尾在途成员，§3.3.8——中性档）。
+ * 中断暂停态）+ 终局 reason 字面族（completed/failed/aborted/budget_limited/
+ * partially_succeeded——[cleanup-legacy] DoneReason 词表退役，字面内联）+
+ * ExecutionTraceNode.status（含 "pending"——trace 节点的初始态；"cancelled" =
+ * run 终局收尾在途成员，§3.3.8——中性档）。
  *
  * 收窄自 string → 显式联合，编译器会在新增 status 时强制 switch 补齐分支。
  */
@@ -442,7 +437,11 @@ export type StatusText =
   | "running"
   | "interrupted"
   | "done"
-  | DoneReason
+  | "completed"
+  | "failed"
+  | "aborted"
+  | "budget_limited"
+  | "partially_succeeded"
   | "pending"
   | "cancelled";
 
@@ -455,7 +454,7 @@ function statusColorToken(
   switch (status) {
     // [§2.2 色档对齐] 预算耗尽 / 超时是失败族终局——与 formatStatusBadge 同档 error
     //（此前本函数把它们归 muted，同一状态在徽标与圆点两处一个当错误一个当灰）。
-    case "failed": case "aborted": case "budget_limited": case "time_limited": return "error";
+    case "failed": case "aborted": case "budget_limited": return "error";
     case "completed": case "done": return "success";
     case "running": return "warning";
     // cancelled（§3.3.8 run 终局收尾在途成员）=「未交付且非失败」中性档（muted）
@@ -488,7 +487,6 @@ export function formatStatusBadge(
     case "failed": return theme.fg("error", "\u2717 failed");
     case "aborted": return theme.fg("error", "\u2717 aborted");
     case "budget_limited": return theme.fg("error", "\u26A0 budget");
-    case "time_limited": return theme.fg("error", "\u26A0 timeout");
     default: return theme.fg("muted", status);
   }
 }
@@ -600,13 +598,12 @@ export function formatActivityLine(entry: ToolCallEntry, maxWidth: number): stri
 /**
  * phase 折叠派生视图的展示消费方（[D3] phase 状态机与展示分组同源）。
  *
- * 数据源 = core fold 的 phases 半边（RunEventFoldCheckpoint["phases"]：
- * phase 名 → { startedAt, settledAt? }——settledAt 有无即 running/settled 态，
- * 由 phase-settled 转移事件驱动）。展示分组的 phase 完成判定读它而非「组内节点
- * 全部 completed」的推导——「续聊时算不算完成」的唯一答案：phase 看 call 落定
- * 事件（fold 权威），agent 会话续聊是另一层。
+ * 数据源 = fold 的 phases 半边（phase 名 → { startedAt, settledAt? }——settledAt
+ * 有无即 running/settled 态，由 phase 转移事件驱动）。展示分组的 phase 完成判定
+ * 读它而非「组内节点全部 completed」的推导——「续聊时算不算完成」的唯一答案：
+ * phase 看 call 落定事件（fold 权威），agent 会话续聊是另一层。
  */
-export type PhaseFoldProjection = RunEventFoldCheckpoint["phases"];
+export type PhaseFoldProjection = Record<string, { startedAt: string; settledAt?: string }>;
 
 export interface PhaseGroup {
   name: string;
@@ -662,7 +659,7 @@ export function buildPhaseGroups(
       const doneCount = phaseNodes.filter((n) => n.status === "completed").length;
       // 派生视图在场且该 phase 有行 → 读派生视图（行存在即权威——running 行 settledAt
       // undefined 判 false，不回落推导）；未注入派生视图 / 无该行（(default) 组）→ 推导兜底
-      const foldRow = phaseFold?.get(name);
+      const foldRow = phaseFold?.[name];
       const settled = foldRow !== undefined
         ? foldRow.settledAt !== undefined
         : doneCount === phaseNodes.length;

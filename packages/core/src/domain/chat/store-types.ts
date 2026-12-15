@@ -83,6 +83,31 @@ export interface SessionFoldState {
    * undefined = 本地无基线（窗口内首条 model_change 只写基线不出行——旧行为不变）。
    */
   lastModel?: { provider: string; modelId: string }
+  // ── [frontend-incremental E1 档位 1 分层增量物化] 投影派生切片（仅 store.ts 读写，
+  //    随 foldStates.delete(sid) 同步销毁；初始化完整干净见 getFoldState）──
+  /** 持久层投影（已截断缓存，升序）：仅 baseDirty 时重算，未变消息引用恒等复用。 */
+  projectedBase: Message[]
+  /** 持久层脏位：st.persistent 任一写点置位，重建投影消费后清。 */
+  baseDirty: boolean
+  /** 持久层 ordinal 升序索引（与 st.persistent 键集同步；确认新增增量插入，快照全量重建）。 */
+  sortedOrdinals: number[]
+  /** 持久层 id 索引：diff 键（`piEntryId ?? id`，与确认路径 diff 段的键同构）→ ordinal。
+   *  applyConfirmedEntry 的 diff 写判定基线——旧条目 O(1) 定位，替代每次确认建 O(N) 哈希；
+   *  键集与 st.persistent 一一对应（写点：快照整体替换全量重建 / prepend 增量 / 确认新增 /
+   *  正文提升）。按消息 id 判「是否已持久化」的消费方（pending 气泡守卫）仍用局部 id 集，
+   *  不再读本索引（键不是裸 id）。 */
+  persistentIds: Map<string, number>
+  /** 待确认层投影（masked 过滤后）：仅 pendingDirty 时重算。 */
+  projectedPending: Message[]
+  /** 待确认层脏位：st.pending / localUser.masked 任一写点置位。 */
+  pendingDirty: boolean
+  /** 提示记录投影缓存：键 = notice key，record 引用不变时复用 message（record 每次内容
+   *  变化都换新对象——引用即内容恒等的失效信号，无手工比对）。 */
+  projectedNotices: Map<string, { record: NoticeRecord; message: Message }>
+  /** 已送达 toolResult id 累积态（applyConfirmedEntry 增量回写，替代每条确认全表 flatMap）。 */
+  deliveredToolResultIds: Set<string>
+  /** 末位带 toolCalls 的 assistant 下标累积态（同上；快照/prepend 全量重算）。 */
+  lastAssistantWithToolCalls: number
 }
 
 /**

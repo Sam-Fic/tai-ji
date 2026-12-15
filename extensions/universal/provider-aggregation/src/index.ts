@@ -14,7 +14,7 @@
  * 配置生效机制（D1 修订形态——时间机制红线对齐，AS21：无定时器、无 fs.watch）：
  * ① 工厂期注册：扩展工厂函数体内同步读配置并 registerVirtualModel——pi 的 pending
  *    队列在全部工厂返回后、--model 解析之前统一 flush（provider-live-sync 同款先例，
- *    catalog-bridge.ts:8-12）；子 agent spawn --model 命中路由依赖此时点（AS12/GL4）。
+ *    实例桥头注释）；子 agent spawn --model 命中路由依赖此时点（AS12/GL4）。
  * ② session_start 对账：重读配置，覆盖工厂期之后到会话开始之间的变化——已注册 id
  *    幂等替换、条目消失标记删除态（保持注册）、新增 id 补注册（「下次会话加载可用」
  *    的后半边）；同时为全部条目补齐 contextWindow 元数据（工厂期会话目录未装配，

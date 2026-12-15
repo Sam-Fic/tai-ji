@@ -30,6 +30,7 @@ export { useComposerDragDrop } from './dragdrop'
 export {
   getSegmentsFromEl,
   getTextFromEl,
+  textBeforeCursorFromEl,
   detectHashTriggerFromEl,
   detectFileDollarTriggerFromEl,
   detectSubagentTriggerFromEl,

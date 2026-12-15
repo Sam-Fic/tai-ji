@@ -63,7 +63,7 @@ vi.mock('virtua/vue', async () => {
     }),
   }
 })
-import { activeSheet, openSheet, resetSheetManagerForTesting, sheetPayloadOf } from '../../shell/sheet-manager'
+import { activeSheet, resetSheetManagerForTesting, sheetPayloadOf } from '../../shell/sheet-manager'
 import { resetRouteForTesting, shellRoute } from '../../shell/route'
 
 const {
@@ -537,29 +537,9 @@ describe('页头「已停止」稳定源（P2-10 §9.2.9/AC-34/裁决 C4 三态�
   })
 })
 
-describe('点对话流收起输入浮层（P2-15 §9.2.5/AC-29）', () => {
-  it('浮层开启时 tap 对话流（位移 ≤ 阈值）→ inputOverlay 槽关闭', async () => {
-    const wrapper = await mountScreen()
-    openSheet('inputOverlay')
-    await nextTick()
-    const stream = wrapper.find('[data-testid="mobile-message-stream"]')
-    await stream.trigger('pointerdown', { clientX: 100, clientY: 100 })
-    await stream.trigger('click', { clientX: 103, clientY: 102 })
-    expect(activeSheet.value).toBeNull()
-    wrapper.unmount()
-  })
-
-  it('滚动位移（pointerdown 与 click 落点位移 > 阈值）不收起浮层', async () => {
-    const wrapper = await mountScreen()
-    openSheet('inputOverlay')
-    await nextTick()
-    const stream = wrapper.find('[data-testid="mobile-message-stream"]')
-    await stream.trigger('pointerdown', { clientX: 100, clientY: 10 })
-    await stream.trigger('click', { clientX: 100, clientY: 120 })
-    expect(activeSheet.value).toBe('inputOverlay')
-    wrapper.unmount()
-  })
-})
+// [mobile-redesign §4 重做] 点对话流收起的两条用例已随 ChatScreen 监听删除退役：
+// 停靠式浮层开启时面板上方铺 veil 遮罩，收层入口 = 点遮罩（InputOverlay veil 用例
+// 在 features/__tests__/composer.test.ts 浮层段）。
 
 describe('待回答/待授权条摘要（P2-19 §9.2.4-2/§10.16）', () => {
   it('askPending + 摘要/选项数 props → 条文案含问题摘要与选项数段', async () => {

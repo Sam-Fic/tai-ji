@@ -1107,6 +1107,9 @@ function makeCtx(client: IPiEngine | undefined): { ctx: ExtensionHandlerContext;
     sessionService: { getRpcClient: vi.fn(() => client) },
     extensionService: undefined,
     extensionTimeoutMgr: mgr,
+    // N2 respond 口（ctx 现行必选成员）：镜像 server.clearExtensionTimeout 装配——
+    // 薄委托 mgr.removeRequest（fixture 无 summaryPublisher，省略 notify 分支）
+    clearExtensionTimeout: (requestId: string) => { mgr.removeRequest(requestId) },
   } as unknown as ExtensionHandlerContext
   return { ctx, sendError, mgr }
 }
@@ -1402,21 +1405,31 @@ function archivePort(archives: ArchiveSummary[]): Pick<ArchiveRpcPort, 'listArch
 
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
 describe('message-broker-archive', () => {
-describe('ServerMessageBroker config.sessions 帧 archiveCount（D5 协议变更点）', () => {
-  it('broadcastSessionList 帧 payload 携带 archiveCount = 归档条目数（角标随广播即时）', () => {
-    const { broker, sent } = makeBroker(archivePort(ARCHIVES))
-    broker.broadcastSessionList()
-    expect(sent).toHaveLength(1)
-    const msg = JSON.parse(sent[0]) as ServerMessage<'config.sessions'>
-    expect(msg.type).toBe('config.sessions')
+describe('ServerMessageBroker config.sessions 拉取快照帧 archiveCount（D5 协议变更点；E 程序 Phase 2 整表广播退役后唯一帧面 = 拉取快照）', () => {
+  /** sendInitialState 首推中的 config.sessions 段（拉取快照唯一载体，buildSessionListMsg 构造）。 */
+  function initialSessionList(
+    broker: ServerMessageBroker,
+    sent: string[],
+    fakeWs: unknown,
+  ): ServerMessage<'config.sessions'> {
+    sent.length = 0
+    broker.sendInitialState(fakeWs as unknown as import('ws').WebSocket)
+    const sessionMsgs = sent
+      .map((s) => JSON.parse(s) as ServerMessage<'config.sessions'>)
+      .filter((m) => m.type === 'config.sessions')
+    expect(sessionMsgs).toHaveLength(1)
+    return sessionMsgs[0]
+  }
+  it('拉取快照帧 payload 携带 archiveCount = 归档条目数（角标随快照即时）', () => {
+    const { broker, sent, fakeWs } = makeBroker(archivePort(ARCHIVES))
+    const msg = initialSessionList(broker, sent, fakeWs)
     expect(msg.payload.archiveCount).toBe(3)
     expect(msg.payload.groups).toEqual([])
   })
 
   it('空归档目录 → archiveCount: 0（值照发——角标 0 隐藏是消费方呈现裁决，D10）', () => {
-    const { broker, sent } = makeBroker(archivePort([]))
-    broker.broadcastSessionList()
-    const msg = JSON.parse(sent[0]) as ServerMessage<'config.sessions'>
+    const { broker, sent, fakeWs } = makeBroker(archivePort([]))
+    const msg = initialSessionList(broker, sent, fakeWs)
     expect(msg.payload.archiveCount).toBe(0)
   })
 
@@ -1431,9 +1444,8 @@ describe('ServerMessageBroker config.sessions 帧 archiveCount（D5 协议变更
   })
 
   it('archiveService 未注入 → archiveCount 字段缺省（协议 optional，消费方按 0 隐藏角标）', () => {
-    const { broker, sent } = makeBroker(undefined)
-    broker.broadcastSessionList()
-    const msg = JSON.parse(sent[0]) as ServerMessage<'config.sessions'>
+    const { broker, sent, fakeWs } = makeBroker(undefined)
+    const msg = initialSessionList(broker, sent, fakeWs)
     expect('archiveCount' in msg.payload).toBe(false)
   })
 })

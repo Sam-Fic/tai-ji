@@ -102,6 +102,24 @@ export interface RendererHeapSample {
   lruMaxSessions?: number
   /** 各 session 消息条目计数（超过上限时截断，见 RENDERER_HEAP_SAMPLE_COUNT_CAP）。 */
   messageEntryCounts?: Record<string, number>
+
+  // ── 细分计数（frontend-incremental F11/Stage 3 观测补强：支配者定位的读侧维度）──
+  // 优先经 core chat getDiagnosticsCounts() 读口取值（W2-G1 提供）；读口缺席/形态
+  // 不符时 renderer 降级实算前三字段。字段全可选——读口与降级都拿不到的维度省略
+  // （「不知道 ≠ 没打点」）。
+  /** 主会话分区数（非 subagent:/agentcall: 前缀的分区，≈ 主 LRU 占用）。 */
+  mainPartitionCount?: number
+  /** 虚拟分区数（subagent:/agentcall: 前缀，独立 LRU 上限约束）。 */
+  virtualPartitionCount?: number
+  /** fold 状态存量（core SessionFoldState Map，含未 hydrate 的状态残留观测）。 */
+  foldStateCount?: number
+  /** entry 状态存量（core entry 派生状态 Map）。 */
+  entryStateCount?: number
+  /** LRU 簿记跟踪的 sid 数（含虚拟分区，对照 mainPartitionCount/virtualPartitionCount）。 */
+  lruTrackedCount?: number
+  /** 各分区消息条目总数（全量分区统计；messageEntryCounts 受 CAP=16 截断，
+   *  仅当 partitionCount ≤ 16 时两者之和才可比——对账需先核 partitionCount）。 */
+  totalMessages?: number
 }
 
 // ── toolResult 图片落盘（IMAGE_CACHE_WRITE = 'image-cache:write' invoke 通道）
@@ -404,6 +422,23 @@ export type LocalFileReadReason = LocalFileServableReason | 'read_failed'
 export type LocalFileReadResult =
   | { ok: true; content: string; truncated: boolean }
   | { ok: false; reason: LocalFileReadReason }
+
+/**
+ * `localFile:open-in-browser` 失败原因：
+ * - servable 三原因：白名单 / 存在性 / 目录性（与预检同一谓词，判定顺序同源）
+ * - `unsupported_type`：白名单内但不是 HTML 文档（闸门理由见 main `isHtmlDocumentPath`）
+ * - `open_failed`：`shell.openPath` 返回错误（无默认处理程序 / 权限等，真因落 main 日志）
+ */
+export type LocalFileOpenReason = LocalFileServableReason | 'unsupported_type' | 'open_failed'
+
+/**
+ * `localFile:open-in-browser` 结果（HtmlPreviewInline「在浏览器打开」按钮消费）：
+ * - `ok: true`  → 已委托系统默认程序打开
+ * - `ok: false` → `reason` 指明未打开的原因（容器按原因显具体文案，不静默失败）
+ */
+export type LocalFileOpenResult =
+  | { ok: true }
+  | { ok: false; reason: LocalFileOpenReason }
 
 // ── cookie 登录态刷新（QUOTA_REFRESH_COOKIE = 'quota:refresh-cookie' invoke 通道）
 //    [quota cookie 刷新器] ──────────────────────────────────────────────────

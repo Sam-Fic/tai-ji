@@ -665,18 +665,6 @@ export default [
       'max-lines': 'off',
     },
   },
-  // [HISTORICAL] buildWorkerScript 是 worker 源码生成器——返回单一字符串数组的纯模板函数，
-  // 数组每个元素是生成脚本的逐行源码。AC-4 不变式要求脚本格式逐字保留（用户资产：workflow 脚本
-  // 依赖 agent/parallel/pipeline/$ARGS/$BUDGET 等注入契约），不可为凑行数随意合并/拆分行。
-  // returnMeta 透传补全后函数体超 300（303），属同质唯一聚合中心，override 避免误报。
-  {
-    // [u1-move] 文件随 core 切面迁入 packages/subagent-core（subagent-core 包抽离），
-    // override 路径同步跟随，约束语义不变。
-    files: ['packages/subagent-core/src/orchestration/worker-script-builder.ts'],
-    rules: {
-      'max-lines-per-function': 'off',
-    },
-  },
   // [HISTORICAL] i18n settings 字典（zh-CN/en-US 镜像）是 settings 全文案的 SSOT，
   // 每新增一个设置项需双语同步追加。auto-rename-session 开关追加后行数微超 500（501 行），
   // 属唯一聚合中心、结构内聚（扁平 key），强行拆分需设计 per-section 文件组织，
@@ -864,20 +852,6 @@ export default [
     ],
     rules: {
       'max-lines': ['warn', { max: 1000, skipBlankLines: true, skipComments: true }],
-    },
-  },
-  // [workflow 状态机接线 2026-09-22] worker-message-pump.ts 单独提额：P1b-1 起
-  // 该文件承载 run 状态机投递入口（dispatchRunTrigger/journal 记录写入/终局派生视图），A2
-  // 修复轮补 errorCode 构造与 ask-retrying 帧后折算 1066（提额 1100）。
-  // [W1 介质归位 2026-09-26] 物化时机收敛 + v2 条目接线（u1-core 批）净增后折算
-  // 1218——再提额 1240 过渡。拆分属独立重构任务（候选轴：run 事件投递族 / ask 编排
-  // 族 / v2 条目物化接线族），归 W2 状态机收敛波次（该波次本就要重组 run 域编排），
-  // 按「微超即提额，保留软上限告警」先例（engine-client 650 / event-interpreter 700
-  // 同型）。
-  {
-    files: ['packages/subagent-core/src/orchestration/worker-message-pump.ts'],
-    rules: {
-      'max-lines': ['warn', { max: 1240, skipBlankLines: true, skipComments: true }],
     },
   },
   // [H4 record 持久化收敛] record-store 三轴拆分（2026-09-13 落地）：store 保留容器 +
@@ -1195,71 +1169,12 @@ export default [
     },
   },
 
-  // [2026-09-27 W2 L0] worker-message-pump：run 终局 coda 单写点 + worker 消息路由 +
-  // 事件状态机接线的聚合点（finalizeRun 五步序的唯一编排处），1244 > 1240 微超
-  // （先例：pi-provider-store「微超即提额，保留软上限告警」同型；8 个模块级常量已
-  // 提取至 worker-message-pump-constants.ts，再拆属独立重构）。
-  // [2026-09-27 W2/V1 D1] 终局统一落地复测：终局记录原语 settleRunAccounting +
-  // 终局记录注册表 + D1 分流表读者换源收拢本文件（折算 1340）——按「微超即提额」
-  // 同型提额 1400 保留软上限告警（长期拆分候选：记录原语/注册表段独立成轴）。
-  {
-    files: ['packages/subagent-core/src/orchestration/worker-message-pump.ts'],
-    rules: {
-      'max-lines': ['warn', { max: 1400, skipBlankLines: true, skipComments: true }],
-    },
-  },
-
-  // [2026-09-29 gate static-gate 复测] 以下四文件随 workflow resume / run 状态机
-  // 收敛波次多轮追加（workflow-run-resume-revision 及后续修复批）折算行越过
-  // packages 域 500 基线，均为各自职责的唯一聚合点（见各块说明）。
-  // 按「微超即提额，保留软上限告警」惯例登记 override（先例：worker-message-pump
-  // 1240→1400 / run-orchestration 800 同型），拆分属独立重构任务，禁止再抬。
-  //
-  // run-events.ts：run 事件词表/类型层 + 状态机（合法转移表 + transition 纯函数）
-  // + journal 实装（append/scan）——三者同址支撑「词表 ↔ 转移表」可核验性。
-  {
-    files: ['packages/subagent-core/src/orchestration/run-events.ts'],
-    rules: {
-      'max-lines': ['warn', { max: 650, skipBlankLines: true, skipComments: true }],
-    },
-  },
-  // terminal-actions.ts：[D15] 终局编排单一入口 + run 事件投递域（单写者链，
-  // dispatchRunTrigger 唯一投递入口）——两段共享 per-run 串行队列与活体态缓存。
-  // [2026-12-10 workflow 运行时事实字段阶段 0] dispatchAgentStarted 落 callSite /
-  // dispatchChain / agentRef：两可选形参 + 三条件展开 + 一行类型导入，有效行 +6（870 → 876），
-  // 按「微超即提额」同型登记（agent-started 事件的唯一写点，无处可拆）。
-  {
-    files: ['packages/subagent-core/src/orchestration/terminal-actions.ts'],
-    rules: {
-      'max-lines': ['warn', { max: 876, skipBlankLines: true, skipComments: true }],
-    },
-  },
-  // resume-run.ts：[U2] interrupted 态 run 的断点续跑编排（重放式恢复：资格校验 →
-  // v2 注册条目补写 → run-resumed 落 record → 活体注册，D7 锁段内单序列）。
-  {
-    files: ['packages/subagent-core/src/orchestration/resume-run.ts'],
-    rules: {
-      'max-lines': ['warn', { max: 620, skipBlankLines: true, skipComments: true }],
-    },
-  },
   // run-state-evidence.ts：run 终局证据判定核 + 磁盘保留期维护（journal 与
   // manifest 是判定与清理的事实源，两职责共享同一事实源枚举）。
   {
     files: ['packages/subagent-core/src/execution/persistence/run-state-evidence.ts'],
     rules: {
       'max-lines': ['warn', { max: 620, skipBlankLines: true, skipComments: true }],
-    },
-  },
-  // workflow-dag-parser.ts：workflow 脚本 → 静态 DAG 的唯一解析器纯函数（acorn 解析 +
-  // AST 遍历 + helper 映射命运结算 + 边收尾，产物类型双侧等值锚在本文件头注释）。
-  // helper 映射两笔提交（调用点映射 + 依赖命运结算）入列后折算 657 越过 500 基线。
-  // 自然拆分缝（helper 结算族 / 遍历上下文）需连动 AstNode 帧类型与 isGlobalCall 等
-  // 共享谓词迁位，属独立重构任务——按 gate static-gate 复测同款先例（run-events 650 /
-  // resume-run 620 同型）登记 override 保留软上限告警，增长即告警。
-  {
-    files: ['packages/subagent-core/src/shared/workflow-dag-parser.ts'],
-    rules: {
-      'max-lines': ['warn', { max: 700, skipBlankLines: true, skipComments: true }],
     },
   },
   // [2026-11-02 gate static-gate 复测] subagent-service.ts：SubagentService facade 壳（run 派发

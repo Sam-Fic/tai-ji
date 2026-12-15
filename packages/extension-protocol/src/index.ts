@@ -187,6 +187,7 @@ export type {
   SessionManagerArchiveParams,
   SessionManagerWatchParams,
   SessionManagerManageParams,
+  SessionManagerSetModelParams,
   SessionManagerCreateResult,
   SessionManagerSendResult,
   SessionManagerHistoryResult,
@@ -196,6 +197,7 @@ export type {
   SessionManagerAbortResult,
   SessionManagerDeleteResult,
   SessionManagerArchiveResult,
+  SessionManagerSetModelResult,
   SessionManagerErrorResult,
   SessionManagerWatchReason,
   SessionManagerWatchRespondPayload,
@@ -212,6 +214,7 @@ export {
   isSessionManagerNotifyId,
   isSessionManagerWatchParams,
   isSessionManagerManageParams,
+  isSessionManagerSetModelParams,
   isSessionManagerWatchRespondPayload,
 } from './extensions/session-manager/types'
 export { SESSION_MANAGER_MARKER, SESSION_MANAGER_ACTIONS } from './extensions/session-manager/marker'
@@ -473,9 +476,11 @@ export {
   BASE_TOOL_ENHANCE_DIRNAME,
   BACKGROUND_TASK_ID_PREFIX,
   BACKGROUND_TASK_REGISTRY_VERSION,
+  BACKGROUND_TASK_STATES,
   MAX_TERMINAL_REGISTRY_ENTRIES,
   isActiveBackgroundTaskState,
   isTerminalBackgroundTaskState,
+  isBackgroundTaskState,
   isBackgroundTaskRegistryEntry,
 } from './background-task'
 

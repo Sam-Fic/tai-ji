@@ -95,7 +95,8 @@ import {
 import { fixPathEnv } from './supervisor/shell-env.js'
 import { flushStderrSink } from './supervisor/process-control.js'
 import { initMainLogger, closeMainLogger, mainLogger } from './logs/main-logger.js'
-import { initCrashJournal, crashJournal } from './logs/crash-journal.js'
+import { initCrashJournal, crashJournal, getCrashJournalDir } from './logs/crash-journal.js'
+import { backfillMinidumpSummaries } from './diagnostics/minidump-backfill.js'
 import { RemoteLinkController } from './remote-link/controller.js'
 import { RemoteHostStore } from './remote-link/host-store.js'
 import { attachRuntimePortSnapshotDecorator } from './remote-link/send-decorator.js'
@@ -279,6 +280,33 @@ if (gotSingleInstanceLock) {
   }
   // ③ 写本实例存活 marker（覆盖式：本实例是唯一主实例，旧残留已在 ① 消费）
   writeRunningMarker(runStatePaths)
+  // ④ minidump 自动归因回填（frontend-incremental F11/Stage 3）：上次运行崩溃留下的
+  //    .dmp 解析 Crashpad 注解回填 crashes/main.jsonl（幂等：已回填文件名从 journal
+  //    读集合跳过）。单次启动扫描，零重试零定时器（ADR-0190）；回填是崩溃取证旁路，
+  //    任何失败只 warn 不阻断启动。目录从 getDataDir() 动态推导（dev 多实例天然隔离）。
+  try {
+    const journalPath = path.join(getCrashJournalDir(), 'main.jsonl')
+    const backfill = backfillMinidumpSummaries({
+      pendingDir: path.join(getDataDir(), 'crash-dumps', 'pending'),
+      journalPath,
+      journal: crashJournal,
+      logger: mainLogger,
+    })
+    if (backfill.failed > 0) {
+      // 回读校验未命中 = append 静默吞错（journal 不可写 / crashes 目录被同名文件占位 /
+      // 磁盘故障）。回执必须与落盘事实一致：现象（N 条未落盘）→ 原因 → 下一步（查权限重启）。
+      console.error(
+        `[main] minidump backfill: ${backfill.failed} crash entries NOT persisted `
+          + `(${journalPath} not writable or disk error); `
+          + 'check the crashes directory permissions and restart',
+      )
+    }
+    if (backfill.appended > 0) console.log(`[main] minidump backfill: ${backfill.appended} crash entries appended`)
+  } catch (err) {
+    // 启动期取证旁路：回填失败不阻断启动链（对齐 crashReporter 块同款容错），
+    // 只经 console 落 stderr（main-logger 已 init 但旁路故障不反灌主日志流）
+    console.error('[main] minidump backfill failed:', err)
+  }
 }
 
 // ── 全局状态容器 ─────────────────────────────────────────────────

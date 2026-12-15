@@ -33,8 +33,11 @@
  * spawn：console.error 出声后返回（宁漏不崩——reap 侧对清单缺失本就跳过收殓，
  * fail-safe 方向 = 宁漏不误杀）。
  *
- * 文件格式：JSON 字符串数组（本次 spawn 收录的路径全集，保序去重；空数组合法——
- * 零 staged 值的 spawn 仍须写文件，§11.11）。
+ * 文件格式：JSON 数组，元素两种形态（E 程序 E10 起）——
+ *   - 旧形态：字符串（裸路径，无 sessionId 归属——兼容读侧永久支持）；
+ *   - 新形态：对象 `{ path: string; sessionId?: string }`（staged 路径 + 本次 spawn 的
+ *     session 归属，孤儿收割 stopped 定位链用：收割命中 pid → argv 值反查 sessionId）。
+ *   数组语义不变：本次 spawn 收录的全集，保序去重；空数组合法。
  */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -76,12 +79,30 @@ export function getSpawnMarkersPath(dataDir: string): string {
  * 分层：infra 唯一持有清单文件 io（services 层 IO 须经 port，D6c——reap-orphan-pi 经
  * 组合根注入本函数，不直接 import infra）。
  *
- * 返回 null = 清单缺失/读不到/坏 JSON/格式非字符串数组——消费方（reap）跳过本轮
+ * 返回 null = 清单缺失/读不到/坏 JSON/格式非数组——消费方（reap）跳过本轮
  * marker 匹配（fail-safe：宁漏不误杀），原因已在此记 warn 日志（console 经 logger
  * tee 落盘，同写侧 recordSpawnMarkers 惯例）。文件不存在属常态分支（首启前 / 从未
  * spawn 过），warn 保留路径信息便于排障但语义是「跳过」不是「错误」。
  */
 export function readSpawnMarkerList(dataDir: string): string[] | null {
+  const entries = readSpawnMarkerEntries(dataDir)
+  if (entries === null) return null
+  return entries.map((e) => e.path)
+}
+
+/** 清单条目（E10 新形态；旧字符串形态归一为 { path }）。 */
+export interface SpawnMarkerEntry {
+  path: string
+  /** 本次 spawn 的 session 归属（孤儿收割 stopped 定位链用；旧形态/未知 = 缺省）。 */
+  sessionId?: string
+}
+
+/**
+ * 读 spawn 清单条目视图（readSpawnMarkerList 的结构化形态）：E10 收割定位链按
+ * path → sessionId 反查用。兼容读新旧两形态；其余读失败语义与 readSpawnMarkerList
+ * 逐字一致（null = 跳过，宁漏不误杀）。
+ */
+export function readSpawnMarkerEntries(dataDir: string): SpawnMarkerEntry[] | null {
   const markersPath = getSpawnMarkersPath(dataDir)
   let raw: string
   try {
@@ -92,10 +113,15 @@ export function readSpawnMarkerList(dataDir: string): string[] | null {
   }
   try {
     const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed) || parsed.some(v => typeof v !== 'string')) {
-      throw new Error('expected a JSON string array')
-    }
-    return parsed
+    if (!Array.isArray(parsed)) throw new Error('expected a JSON array')
+    return parsed.map((v: unknown): SpawnMarkerEntry => {
+      if (typeof v === 'string') return { path: v } // 旧形态（裸路径）兼容归一
+      if (typeof v === 'object' && v !== null && typeof (v as { path?: unknown }).path === 'string') {
+        const obj = v as { path: string; sessionId?: unknown }
+        return { path: obj.path, ...(typeof obj.sessionId === 'string' && obj.sessionId !== '' ? { sessionId: obj.sessionId } : {}) }
+      }
+      throw new Error('entry must be a path string or { path, sessionId? } object')
+    })
   } catch (e) {
     console.warn(`${READ_SKIP_WARN_PREFIX} malformed (${markersPath}):`, e instanceof Error ? e.message : e)
     return null
@@ -175,7 +201,7 @@ let tmpSeq = 0
  * io 失败原样上抛，降级语义（不阻断 spawn）归 recordSpawnMarkers 裁决。
  */
 export function writeSpawnMarkersFile(
-  paths: readonly string[],
+  entries: readonly (string | SpawnMarkerEntry)[],
   dataDir: string,
   fsDeps: SpawnMarkerFsDeps = defaultFsDeps,
 ): void {
@@ -185,7 +211,7 @@ export function writeSpawnMarkersFile(
   // tmp 必须与终态文件同目录（跨文件系统 rename 不原子）；名含 pid/时戳/序号防并发 spawn 互撞
   const tmpPath = `${finalPath}.tmp-${process.pid}-${Date.now()}-${tmpSeq++}`
   try {
-    fsDeps.writeFileSync(tmpPath, `${JSON.stringify([...paths], null, MARKERS_JSON_INDENT)}\n`, { encoding: 'utf-8' })
+    fsDeps.writeFileSync(tmpPath, `${JSON.stringify([...entries], null, MARKERS_JSON_INDENT)}\n`, { encoding: 'utf-8' })
     fsDeps.renameSync(tmpPath, finalPath)
   } catch (e) {
     try {
@@ -202,6 +228,11 @@ export function writeSpawnMarkersFile(
 export interface SpawnMarkerOptions {
   skillPaths?: string[]
   extensionPaths?: string[]
+  /**
+   * 本次 spawn 的 session 归属（E10：收割 stopped 定位链——孤儿收割按 argv 值反查
+   * sessionId 后写终态 sidecar；缺省 = 旧形态裸路径条目，收割定位不可得，宁漏不误写）。
+   */
+  sessionId?: string
 }
 
 /**
@@ -219,7 +250,16 @@ export function recordSpawnMarkers(
       [...(options.skillPaths ?? []), ...(options.extensionPaths ?? [])],
       dataDir,
     )
-    writeSpawnMarkersFile(selected, dataDir, fsDeps)
+    // E10：条目携 sessionId（新形态对象；sessionId 缺省 = 旧形态语义，读侧兼容）。
+    // 覆盖写时序（UR-2）：spawn 成功后本调用登记（rpc-client start() 内 argv 构造后、
+    // spawn 前）；收割时读清单快照按 pid 反查。已知边界：fork relabel 后清单仍指旧 id
+    // ——反查命中已不存在/已终态的旧会话时写点静默跳过（sidecar 检查 + 规则 #6），
+    // 宁漏不误写。
+    const entries: SpawnMarkerEntry[] = selected.map((path) => ({
+      path,
+      ...(options.sessionId !== undefined && options.sessionId !== '' ? { sessionId: options.sessionId } : {}),
+    }))
+    writeSpawnMarkersFile(entries, dataDir, fsDeps)
   } catch (e) {
     // 降级策略（宁漏不崩，设计 §6.12）：清单写入失败不阻断 spawn；console.error 经
     // logger tee 进 runtime 日志出声。文案按失败后的终态文件现状分两形态——决定 reap

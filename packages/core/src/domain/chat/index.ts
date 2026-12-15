@@ -34,6 +34,8 @@ export {
 export {
   getDeliveryProjectionRef,
   findDeliveryEntry,
+  replaceDeliveryProjection,
+  resetDeliveryProjectionForTest,
 } from './effects/user-delivery'
 export type { DeliveryFrameEntry, DeliverySubmitReply } from './api-port'
 // [remote-use D5] lifecycle-effects factory：exited/restored/restoreFailed 的 core 最小语义

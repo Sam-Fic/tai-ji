@@ -1,11 +1,22 @@
+<!-- split-justified: html-preview 内联容器（路径解析 / 预检 / 源码态 / 全屏与浏览器打开的单容器状态机；全屏 Dialog 已拆 HtmlPreviewFullscreenDialog，余量为主容器编排本体） -->
 <!--
   HtmlPreviewInline —— html-preview fence 的内联预览容器（chat-html-support §6.3 D3，v16 形态变更）。
 
   形态：fence info 首词为 `html-preview`、内容为被预览 HTML 文件路径（绝对路径直用——
   含 `~` 家目录形态；相对路径按 resourceBaseDir ?? sessionCwdOf(sessionId) 矩阵解析，与
   MarkdownRenderer ④路同一传值矩阵）。消息流内原位渲染：头部条（文件名 + 大小 +
-  「源码 | 预览」切换默认预览 + 刷新 + 收起/展开）+ sandbox iframe 本体；预检不过时容器
-  退化为降级占位（原卡片降级形态延续）。
+  「源码 | 预览」切换默认预览 + 刷新 + 全屏 + 在浏览器打开 + 收起/展开）+ sandbox iframe
+  本体；预检不过时容器退化为降级占位（原卡片降级形态延续）。
+
+  全屏预览：Dialog（复用 ui 原语，遮罩 + Esc/关闭按钮）内 iframe 占满视口；打开瞬间
+  内联 iframe 卸载（开侧单实例，不双跑脚本）。关闭后内联 iframe 按当前 src 重新挂载
+  ——iframe 重挂载必然重新执行文档脚本，这是浏览器语义（DOM 节点重建），不是状态丢失
+  补偿面；Dialog 退出过渡窗（~150ms）内两 iframe 短暂共存，属显式取舍（不为过渡引入
+  时间逻辑）。
+
+  在浏览器打开：经 deps.openArtifactInBrowser（可选注入）调主进程
+  `localFile:open-in-browser`（白名单同源码读取 + `.html`/`.htm` 闸 → shell.openPath），
+  失败按结构化 reason 现译显示；deps 未 provide 时按钮隐藏。
 
   高度策略（实施降级，设计 §6.3 高度自适应条款「协作脚本不可假设」）：iframe 高度固定
   480px（超限 iframe 内部滚动），「展开」切 720px——不做内容高度自适应。原设计的
@@ -103,6 +114,31 @@
           >
             <RefreshCw class="size-3 text-neutral-dim" />
           </Button>
+          <!-- 全屏预览：与内联 iframe 同一源（Dialog 打开期间内联 iframe 卸载，单实例执行） -->
+          <Button
+            v-if="iframeMounted"
+            variant="ghost"
+            size="sm"
+            class="h-5 w-5 rounded-sm p-0"
+            :title="t('panel.htmlPreview.fullscreen')"
+            data-testid="html-preview-fullscreen"
+            @click="fullscreenOpen = true"
+          >
+            <Maximize2 class="size-3 text-neutral-dim" />
+          </Button>
+          <!-- 在浏览器打开：deps.openArtifactInBrowser 未 provide → 隐藏（无打开能力不暴露入口） -->
+          <Button
+            v-if="openInBrowserAvailable"
+            variant="ghost"
+            size="sm"
+            class="h-5 w-5 rounded-sm p-0"
+            :title="t('panel.htmlPreview.openInBrowser')"
+            :disabled="opening"
+            data-testid="html-preview-open-browser"
+            @click="openInBrowser"
+          >
+            <ExternalLink class="size-3 text-neutral-dim" />
+          </Button>
           <!-- 收起/展开：高度上限切换（480 ⇄ 720，超限 iframe 内部滚动） -->
           <Button
             v-if="iframeMounted"
@@ -119,7 +155,16 @@
         </div>
       </div>
 
-      <!-- 预览态：预检 pending 中性加载 / sandbox iframe（懒挂载：进视口才设 src） -->
+      <!-- 浏览器打开失败：按结构化 reason 现译显具体文案（locale 切换跟随；无墙钟自动消失，
+           下一次点击重试即刷新） -->
+      <div
+        v-if="openErrorText"
+        class="border-b border-border px-3 py-1 text-[length:var(--text-2xs)] text-danger"
+        data-testid="html-preview-open-error"
+      >{{ openErrorText }}</div>
+
+      <!-- 预览态：预检 pending 中性加载 / sandbox iframe（懒挂载：进视口才设 src；全屏打开瞬间
+           内联 iframe 卸载，开侧单实例；关侧 Dialog 退出过渡窗内短暂共存，见文件头说明） -->
       <div v-if="viewMode === 'preview'">
         <div
           v-if="!iframeMounted"
@@ -132,13 +177,21 @@
         <!-- bg-white = 内容语义色例外（同 QR 码白底条款）：iframe 是用户 HTML 的浏览器式画布，
              白底对齐浏览器默认行为，预览不失真；非 UI 主题色，不随主题切换 -->
         <iframe
-          v-else
+          v-else-if="!fullscreenOpen"
           data-testid="html-preview-frame"
           class="block w-full border-0 bg-white"
           :class="expanded ? 'h-[720px]' : 'h-[480px]'"
           sandbox="allow-scripts"
           :src="iframeSrc"
           title="html-preview"
+        />
+        <!-- 全屏期间占位：内联 iframe 已卸载（单实例），但保留同一高度——否则消息流
+             高度在 Modal 后塌成 0、关闭瞬间列表跳一次 -->
+        <div
+          v-else
+          data-testid="html-preview-frame-spacer"
+          class="block w-full"
+          :class="expanded ? 'h-[720px]' : 'h-[480px]'"
         />
       </div>
 
@@ -175,6 +228,20 @@
           :markdown="sourceMarkdown"
         />
       </div>
+
+      <!-- 全屏预览 Dialog（子组件纯展示）：与内联 iframe 同一 src；打开期间内联 iframe
+           卸载（单 iframe 实例执行脚本，不双开），动作经 emit 回父容器。 -->
+      <HtmlPreviewFullscreenDialog
+        v-model:open="fullscreenOpen"
+        :src="iframeSrc"
+        :name="displayName"
+        :size-text="sizeText"
+        :open-error="openErrorText"
+        :open-in-browser-available="openInBrowserAvailable"
+        :opening="opening"
+        @refresh="refresh"
+        @open-in-browser="openInBrowser"
+      />
     </template>
   </div>
 </template>
@@ -195,10 +262,11 @@
  *   宿主经 #source 作用域插槽渲染（markdown 槽参 = fence 包裹后的源码，走宿主的高亮
  *   通道）；插槽未提供（宿主无渲染能力）时「源码」切换同样隐藏。
  */
-import { computed, onMounted, onUnmounted, ref, watch, useSlots } from 'vue'
+import { computed, onMounted, onUnmounted, ref, useSlots, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ChevronDown, ChevronUp, FileCode2, Loader2, RefreshCw } from '@lucide/vue'
+import { ChevronDown, ChevronUp, ExternalLink, FileCode2, Loader2, Maximize2, RefreshCw } from '@lucide/vue'
 import { Button } from '../../primitives/button'
+import HtmlPreviewFullscreenDialog from './HtmlPreviewFullscreenDialog.vue'
 import { useChatViewDeps } from './chat-view-deps'
 import { basenameOf, buildLocalFileUrl, formatSize, isAbsolutePath, resolvePosixPath } from './html-preview-path'
 
@@ -238,6 +306,14 @@ const probeState = ref<ProbeState>({ kind: 'pending' })
 const viewMode = ref<InlineViewMode>('preview')
 /** 收起/展开高度切换（480 ⇄ 720，模板 Tailwind 类 h-[480px] / h-[720px]；超限由 iframe 内部滚动承载） */
 const expanded = ref(false)
+/** 全屏预览 Dialog（开侧单实例：打开瞬间内联 iframe 卸载；关侧 Dialog 退出过渡窗内两 iframe
+ *  短暂共存——为 150ms 重叠引入时间逻辑得不偿失，按现状接受） */
+const fullscreenOpen = ref(false)
+/** 「在浏览器打开」在途锁（防重复点击，无墙钟超时；失败由 openErrorReason 承载） */
+const opening = ref(false)
+/** 「在浏览器打开」失败原因（null = 无错误；下一次点击或路径变更时清空，不做时间自动消失）。
+ *  存结构化 reason 而非已翻译文案：locale 热切换时文案跟随，与 sourceErrorText 同范式。 */
+const openErrorReason = ref<string | null>(null)
 /** 懒挂载：进视口后恒 true（已挂载不卸载） */
 const inView = ref(false)
 /** 刷新在途：重检期间保持 iframe 挂载（避免闪空），servable 后 ?r=n 递增重导航 */
@@ -270,14 +346,18 @@ const degradeReason = computed<string | null>(() => {
   return null
 })
 
-/** 降级原因 → i18n key（字面全路径：locale 反向检查要求每个叶子 key 在源码里有字面引用，
- *  动态拼接 `panel.htmlPreview.degrade.${reason}` 会被判为死键） */
-const DEGRADE_LABEL_KEYS: Readonly<Record<string, string>> = {
-  invalid_path: 'panel.htmlPreview.invalidPath',
-  unresolved_path: 'panel.htmlPreview.unresolvedPath',
+/** 文件状态原因 → i18n key（降级占位与浏览器打开共用；字面全路径便于反向引用检查） */
+const FILE_REASON_LABEL_KEYS: Readonly<Record<string, string>> = {
   not_found: 'panel.htmlPreview.notFound',
   is_dir: 'panel.htmlPreview.isDir',
   out_of_whitelist: 'panel.htmlPreview.outOfWhitelist',
+}
+
+/** 降级原因 → i18n key（文件状态三原因 + 路径两原因） */
+const DEGRADE_LABEL_KEYS: Readonly<Record<string, string>> = {
+  ...FILE_REASON_LABEL_KEYS,
+  invalid_path: 'panel.htmlPreview.invalidPath',
+  unresolved_path: 'panel.htmlPreview.unresolvedPath',
 }
 
 const displayName = computed(() => basenameOf(trimmedPath.value) || trimmedPath.value || '—')
@@ -321,6 +401,55 @@ const iframeSrc = computed<string | undefined>(() => {
   const path = resolvedPath.value
   if (path === null || !iframeMounted.value) return undefined
   return buildLocalFileUrl(path, revision.value)
+})
+
+// ── 在浏览器打开（deps.openArtifactInBrowser 可选注入）──
+
+/** 打开能力可用性：deps 提供且路径可解析（降级态不暴露打开入口——文件不存在/非法） */
+const openInBrowserAvailable = computed(
+  () => typeof deps.openArtifactInBrowser === 'function' && resolvedPath.value !== null,
+)
+
+/** 打开失败原因 → i18n key（文件状态三原因 + 打开域两原因） */
+const OPEN_ERROR_LABEL_KEYS: Readonly<Record<string, string>> = {
+  ...FILE_REASON_LABEL_KEYS,
+  unsupported_type: 'panel.htmlPreview.openUnsupportedType',
+  open_failed: 'panel.htmlPreview.openFailed',
+}
+
+/** 打开失败文案（reason 现译——locale 切换跟随；未映射 reason → 固定文案） */
+const openErrorText = computed<string | null>(() => {
+  const reason = openErrorReason.value
+  if (reason === null) return null
+  const key = OPEN_ERROR_LABEL_KEYS[reason]
+  return t(key ?? 'panel.htmlPreview.openFailed')
+})
+
+/** 在系统默认浏览器打开：失败按结构化原因显具体文案（出声不静默），成功清空旧错误 */
+async function openInBrowser(): Promise<void> {
+  const path = resolvedPath.value
+  const open = deps.openArtifactInBrowser
+  if (path === null || !open || opening.value) return
+  opening.value = true
+  openErrorReason.value = null
+  try {
+    await open(path)
+  } catch (e) {
+    console.warn('[HtmlPreviewInline] openArtifactInBrowser failed:', e)
+    // 迟到回包：目标路径已变（流式 fence 改写 / 切 session），不得把旧文件错误写到新文件上
+    if (path !== resolvedPath.value) return
+    openErrorReason.value = readReasonOf(e) ?? 'open_failed'
+  } finally {
+    opening.value = false
+  }
+}
+
+/** 路径变更 → 旧错误不再对应新文件；降级（文件没了/非法）→ 关闭全屏 Dialog 并清错 */
+watch(resolvedPath, () => { openErrorReason.value = null })
+watch(degradeReason, (reason) => {
+  if (reason === null) return
+  fullscreenOpen.value = false
+  openErrorReason.value = null
 })
 
 // ── 预检（probe）──
@@ -375,6 +504,8 @@ async function refresh(): Promise<void> {
   }
   if (probeState.value.kind === 'servable' || probeState.value.kind === 'skipped') {
     revision.value += 1
+    // 刷新成功 = 文件重新可服务：清掉上一次「在浏览器打开」失败的旧错误行
+    openErrorReason.value = null
   }
 }
 
@@ -401,7 +532,7 @@ const sourceErrorText = computed(() => {
   return t(key ?? 'panel.htmlPreview.sourceLoadFailed')
 })
 
-/** deps 契约错误的结构化 reason 提取（unknown 运行时窄化，禁断言直取） */
+/** deps 契约错误的结构化 reason 提取（unknown 运行时窄化，禁断言直取；源码态与浏览器打开共用） */
 function readReasonOf(e: unknown): string | undefined {
   if (e !== null && typeof e === 'object' && 'reason' in e) {
     const r = (e as { reason: unknown }).reason

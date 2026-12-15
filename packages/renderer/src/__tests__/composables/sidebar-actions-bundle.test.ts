@@ -42,6 +42,7 @@ const apiMocks = vi.hoisted(() => ({
   listArchives: vi.fn(),
   unarchive: vi.fn(),
   purgeArchive: vi.fn(),
+  purgeArchiveBatch: vi.fn(),
   list: vi.fn(),
 }))
 // toast 四键单例：三键驻 sidebar-mount triple，warning 为本产物新增（archive 节断言面）
@@ -61,6 +62,7 @@ vi.mock('@/api', async (importActual) => {
       listArchives: apiMocks.listArchives,
       unarchive: apiMocks.unarchive,
       purgeArchive: apiMocks.purgeArchive,
+      purgeArchiveBatch: apiMocks.purgeArchiveBatch,
       list: apiMocks.list,
     },
   }
@@ -93,7 +95,7 @@ vi.mock('@/composables/useToast', () => ({
 import { useSidebarSessionActions } from '@/composables/features/sidebar/useSidebarSessionActions'
 import { consumeForcedExit, resetForcedExitMarks } from '@/composables/effects/forced-exit-marks'
 import { useArchiveView, useArchiveCountBroadcast } from '@/composables/features/sidebar/useArchiveView'
-import { dispatchGlobal } from '@taiji/core/transport/api'
+import { dispatchCrossSession, dispatchGlobal } from '@taiji/core/transport/api'
 import { useArchiveStore } from '@/stores/archive'
 import { useNavigationStore } from '@/stores/navigation'
 import { useSessionStore } from '@/stores/session'
@@ -439,7 +441,7 @@ describe('markRestored 恢复高亮生命周期（§5.1「accent-soft 高亮渐�
   })
 })
 
-describe('config.sessions 帧消费（D11 压缩完成刷新 + 角标更新）', () => {
+describe('归档角标帧消费（E 程序 OQ-2/F14：config.archivesMeta + crossSession archiveCount 双通道；旧 config.sessions 整表广播已退役）', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
@@ -456,7 +458,7 @@ describe('config.sessions 帧消费（D11 压缩完成刷新 + 角标更新）',
     apiMocks.listArchives.mockClear()
     const wrapper = mountSubscriber()
 
-    dispatchGlobal({ id: 'push_broadcast_1', type: 'config.sessions', payload: { groups: [], archiveCount: 3 } })
+    dispatchGlobal({ id: 'push_meta_1', type: 'config.archivesMeta', payload: { archiveCount: 3 } })
     await Promise.resolve()
 
     expect(useArchiveStore().archiveCount).toBe(3)
@@ -470,7 +472,7 @@ describe('config.sessions 帧消费（D11 压缩完成刷新 + 角标更新）',
     apiMocks.listArchives.mockResolvedValue([makeArchive()])
     const wrapper = mountSubscriber()
 
-    dispatchGlobal({ id: 'push_broadcast_2', type: 'config.sessions', payload: { groups: [], archiveCount: 1 } })
+    dispatchGlobal({ id: 'push_meta_2', type: 'config.archivesMeta', payload: { archiveCount: 1 } })
     await vi.waitFor(() => expect(apiMocks.listArchives).toHaveBeenCalledTimes(1), { interval: 1 })
 
     expect(useArchiveStore().archives).toHaveLength(1)
@@ -485,7 +487,7 @@ describe('config.sessions 帧消费（D11 压缩完成刷新 + 角标更新）',
     apiMocks.listArchives.mockResolvedValue([archived])
     const wrapper = mountSubscriber()
 
-    dispatchGlobal({ id: 'push_broadcast_3', type: 'config.sessions', payload: { groups: [], archiveCount: 1 } })
+    dispatchGlobal({ id: 'push_meta_3', type: 'config.archivesMeta', payload: { archiveCount: 1 } })
     // 占位清除判据（D11）：ArchiveMainView 以 selected 驱动 ArchiveSummaryView，selected
     // 持旧 staging 引用则 isArchived 恒 false、「摘要生成中」占位永不消失——重锚后
     // status 须为 archived（pinia store 读出对象为 reactive proxy，引用断言不可靠，
@@ -502,7 +504,7 @@ describe('config.sessions 帧消费（D11 压缩完成刷新 + 角标更新）',
     apiMocks.listArchives.mockResolvedValue([])
     const wrapper = mountSubscriber()
 
-    dispatchGlobal({ id: 'push_broadcast_5', type: 'config.sessions', payload: { groups: [], archiveCount: 0 } })
+    dispatchGlobal({ id: 'push_meta_5', type: 'config.archivesMeta', payload: { archiveCount: 0 } })
     await vi.waitFor(() => expect(store.selected).toBeNull(), { interval: 1 })
 
     wrapper.unmount()
@@ -514,10 +516,40 @@ describe('config.sessions 帧消费（D11 压缩完成刷新 + 角标更新）',
     apiMocks.listArchives.mockClear()
     const wrapper = mountSubscriber()
 
-    dispatchGlobal({ id: 'push_broadcast_4', type: 'config.sessions', payload: { groups: [] } })
+    dispatchGlobal({ id: 'push_meta_4', type: 'config.archivesMeta', payload: {} } as unknown as Parameters<typeof dispatchGlobal>[0])
     await Promise.resolve()
 
     expect(store.archiveCount).toBe(7) // 缺省不覆盖（拉取对账另按列表事实源收敛）
+    expect(apiMocks.listArchives).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('crossSession 归档域边沿帧携 archiveCount（F14）：removed(archived) 与 upsert(unarchive) 更新角标 + 视图打开顺带刷新', async () => {
+    useArchiveStore().openView()
+    // 列表 mock 与帧计数一致（refreshArchives 落地 archiveCount=list.length，与帧值互证）
+    const archives5 = Array.from({ length: 5 }, (_, i) => makeArchive(`arc-i-${i}`))
+    const archives4 = Array.from({ length: 4 }, (_, i) => makeArchive(`arc-u-${i}`))
+    apiMocks.listArchives.mockClear()
+    apiMocks.listArchives.mockResolvedValue(archives5)
+    const wrapper = mountSubscriber()
+
+    // session.removed（archived 边沿，archiveCount 携带）→ 角标 + 刷新
+    dispatchCrossSession({ id: 'push_inc_1', type: 'session.removed', payload: { sessionId: 's9', reason: 'archived', archiveCount: 5 } } as Parameters<typeof dispatchCrossSession>[0])
+    await vi.waitFor(() => expect(apiMocks.listArchives).toHaveBeenCalledTimes(1), { interval: 1 })
+    expect(useArchiveStore().archiveCount).toBe(5)
+
+    // session.summary（unarchive 边沿，archiveCount 携带）→ 角标回落 + 再刷新
+    apiMocks.listArchives.mockClear()
+    apiMocks.listArchives.mockResolvedValue(archives4)
+    dispatchCrossSession({ id: 'push_inc_2', type: 'session.summary', payload: { sessionId: 's9', session: { id: 's9', label: 'L', cwd: '/c', status: 'idle', lastActiveAt: 1 }, archiveCount: 4 } } as unknown as Parameters<typeof dispatchCrossSession>[0])
+    await vi.waitFor(() => expect(apiMocks.listArchives).toHaveBeenCalledTimes(1), { interval: 1 })
+    expect(useArchiveStore().archiveCount).toBe(4)
+
+    // 非归档边沿（archiveCount 缺省）→ 角标不动、不刷新（diff 无变化帧高频，字段缺席即滤）
+    apiMocks.listArchives.mockClear()
+    dispatchCrossSession({ id: 'push_inc_3', type: 'session.summary', payload: { sessionId: 's9', session: { id: 's9', label: 'L', cwd: '/c', status: 'done', lastActiveAt: 2 } } } as unknown as Parameters<typeof dispatchCrossSession>[0])
+    await Promise.resolve()
+    expect(useArchiveStore().archiveCount).toBe(4)
     expect(apiMocks.listArchives).not.toHaveBeenCalled()
     wrapper.unmount()
   })
@@ -569,7 +601,7 @@ describe('purgeArchiveEntry（D5 步骤 7：keep-all 保守分支显式上报）
   })
 })
 
-describe('purgeArchivesBatch（筛选行批量彻底删除：串行循环 + 结果分流）', () => {
+describe('purgeArchivesBatch（筛选行批量彻底删除：批量 RPC + 结果分流）', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
@@ -577,18 +609,23 @@ describe('purgeArchivesBatch（筛选行批量彻底删除：串行循环 + 结�
     apiMocks.list.mockResolvedValue([])
   })
 
-  it('全部成功：串行逐条 purgeArchive + info toast + 列表刷新 + batchPurging 全程置位后复位', async () => {
+  it('全部成功：单次批量 RPC（携带全量 sessionIds）+ info toast + 列表刷新 + batchPurging 全程置位后复位', async () => {
     const { purgeArchivesBatch } = useArchiveView()
     const store = useArchiveStore()
     const entries = [makeArchive(), makeArchive('arc-2'), makeArchive('arc-3')]
-    apiMocks.purgeArchive.mockResolvedValue({ sessionId: 'x' })
+    apiMocks.purgeArchiveBatch.mockResolvedValue({
+      results: entries.map((e) => ({ sessionId: e.sessionId, outcome: 'purged' })),
+      archiveCount: 0,
+    })
     apiMocks.listArchives.mockResolvedValue([])
 
     const promise = purgeArchivesBatch(entries)
     expect(store.batchPurging).toBe(true) // 在途置位（钮禁用的数据源）
     await promise
 
-    expect(apiMocks.purgeArchive).toHaveBeenCalledTimes(3)
+    expect(apiMocks.purgeArchiveBatch).toHaveBeenCalledTimes(1)
+    expect(apiMocks.purgeArchiveBatch).toHaveBeenCalledWith(['arc-1', 'arc-2', 'arc-3'])
+    expect(apiMocks.purgeArchive).not.toHaveBeenCalled() // 不再逐条串行 RPC
     expect(store.batchPurging).toBe(false)
     expect(toastMocks.info).toHaveBeenCalledWith('已彻底删除 3 个归档会话')
     expect(toastMocks.warning).not.toHaveBeenCalled()
@@ -597,32 +634,40 @@ describe('purgeArchivesBatch（筛选行批量彻底删除：串行循环 + 结�
 
   it('部分失败：单条失败不中断整批 + warning toast 汇总成功/失败数并附首个失败原因文案', async () => {
     const { purgeArchivesBatch } = useArchiveView()
-    apiMocks.purgeArchive
-      .mockResolvedValueOnce({ sessionId: 'arc-1' })
-      .mockRejectedValueOnce(new Error('会话目录被占用'))
-      .mockResolvedValueOnce({ sessionId: 'arc-3' })
+    apiMocks.purgeArchiveBatch.mockResolvedValue({
+      results: [
+        { sessionId: 'arc-1', outcome: 'purged' },
+        // 未知码（archive_failed transport 归一口径）回退操作级通用模板
+        { sessionId: 'arc-2', outcome: 'failed', errorCode: 'archive_failed', errorMessage: '会话目录被占用' },
+        { sessionId: 'arc-3', outcome: 'purged' },
+      ],
+      archiveCount: 1,
+    })
 
     await purgeArchivesBatch([makeArchive(), makeArchive('arc-2'), makeArchive('arc-3')])
 
-    expect(apiMocks.purgeArchive).toHaveBeenCalledTimes(3)
-    // 未知码回退操作级通用模板（archive.entry.purgeFailed）——原因文案随汇总 toast 附带
+    expect(apiMocks.purgeArchiveBatch).toHaveBeenCalledTimes(1)
     expect(toastMocks.warning).toHaveBeenCalledWith(
       '已彻底删除 2 个、失败 1 个；彻底删除失败：会话目录被占用；列表已刷新，可重试剩余项',
     )
     expect(toastMocks.info).not.toHaveBeenCalled()
   })
 
-  it('archive_not_found 幂等达成：计成功口径不入 failed（不触发「可重试」误导指引），warning 只汇总真实失败并附首因', async () => {
+  it('archive_not_found 幂等达成：reply 已吸收为 purged 计成功口径（不触发「可重试」误导指引），warning 只汇总真实失败并附首因', async () => {
     const { purgeArchivesBatch } = useArchiveView()
-    // 第 2 条列表过期（并发单条删除/陈旧快照形态）：code 信封挂 Error.code，archiveErrorKey 命中映射
-    apiMocks.purgeArchive
-      .mockResolvedValueOnce({ sessionId: 'arc-1' })
-      .mockRejectedValueOnce(Object.assign(new Error('归档记录不存在'), { code: 'archive_not_found' }))
-      .mockRejectedValueOnce(Object.assign(new Error('disk io hung'), { code: 'archive_io_error' }))
+    // 第 2 条列表过期（并发单条删除/陈旧快照形态）：runtime 侧已按幂等达成吸收为 'purged'
+    apiMocks.purgeArchiveBatch.mockResolvedValue({
+      results: [
+        { sessionId: 'arc-1', outcome: 'purged' },
+        { sessionId: 'arc-2', outcome: 'purged' },
+        { sessionId: 'arc-3', outcome: 'failed', errorCode: 'archive_io_error', errorMessage: 'disk io hung' },
+      ],
+      archiveCount: 1,
+    })
 
     await purgeArchivesBatch([makeArchive(), makeArchive('arc-2'), makeArchive('arc-3')])
 
-    expect(apiMocks.purgeArchive).toHaveBeenCalledTimes(3)
+    expect(apiMocks.purgeArchiveBatch).toHaveBeenCalledTimes(1)
     // ok=2（真实成功 + 幂等达成）、failed=1（仅 archive_io_error）；首因取 ioError 映射文案
     expect(toastMocks.warning).toHaveBeenCalledWith(
       '已彻底删除 2 个、失败 1 个；操作失败：disk io hung（archive_io_error）。session 状态以磁盘为准，启动自愈会归位，重试或检查磁盘；列表已刷新，可重试剩余项',
@@ -632,9 +677,13 @@ describe('purgeArchivesBatch（筛选行批量彻底删除：串行循环 + 结�
 
   it('全部 archive_not_found（列表过期形态）：幂等达成全计成功口径，info toast 不出 warning', async () => {
     const { purgeArchivesBatch } = useArchiveView()
-    apiMocks.purgeArchive.mockRejectedValue(
-      Object.assign(new Error('归档记录不存在'), { code: 'archive_not_found' }),
-    )
+    apiMocks.purgeArchiveBatch.mockResolvedValue({
+      results: [
+        { sessionId: 'arc-1', outcome: 'purged' },
+        { sessionId: 'arc-2', outcome: 'purged' },
+      ],
+      archiveCount: 0,
+    })
     apiMocks.listArchives.mockResolvedValue([])
 
     await purgeArchivesBatch([makeArchive(), makeArchive('arc-2')])
@@ -643,11 +692,15 @@ describe('purgeArchivesBatch（筛选行批量彻底删除：串行循环 + 结�
     expect(toastMocks.warning).not.toHaveBeenCalled()
   })
 
-  it('keep-all 保守分支（keptSubagentsDir 携带）：warning toast 出声（与单条 purge 同语义）', async () => {
+  it('keep-all 保守分支（reply 携 purged_kept + keptSubagentsDir）：warning toast 出声（与单条 purge 同语义）', async () => {
     const { purgeArchivesBatch } = useArchiveView()
-    apiMocks.purgeArchive
-      .mockResolvedValueOnce({ sessionId: 'arc-1', keptSubagentsDir: '/data/ext-sessions/arc-1/subagents' })
-      .mockResolvedValueOnce({ sessionId: 'arc-2' })
+    apiMocks.purgeArchiveBatch.mockResolvedValue({
+      results: [
+        { sessionId: 'arc-1', outcome: 'purged_kept', keptSubagentsDir: '/data/ext-sessions/arc-1/subagents' },
+        { sessionId: 'arc-2', outcome: 'purged' },
+      ],
+      archiveCount: 0,
+    })
 
     await purgeArchivesBatch([makeArchive(), makeArchive('arc-2')])
 
@@ -656,18 +709,30 @@ describe('purgeArchivesBatch（筛选行批量彻底删除：串行循环 + 结�
     )
   })
 
+  it('整批 RPC 级失败：toastError 显式上报 + batchPurging 复位 + 列表不刷新', async () => {
+    const { purgeArchivesBatch } = useArchiveView()
+    const store = useArchiveStore()
+    apiMocks.purgeArchiveBatch.mockRejectedValue(new Error('ws not delivered'))
+
+    await purgeArchivesBatch([makeArchive()])
+
+    expect(store.batchPurging).toBe(false)
+    expect(toastMocks.error).toHaveBeenCalledWith('彻底删除失败：ws not delivered')
+    expect(apiMocks.listArchives).not.toHaveBeenCalled() // 磁盘无变化，不刷新
+  })
+
   it('防重入：batchPurging 在途期间新触发直接忽略（零 RPC）', async () => {
     const { purgeArchivesBatch } = useArchiveView()
     const store = useArchiveStore()
     let release!: () => void
-    apiMocks.purgeArchive.mockImplementationOnce(
-      () => new Promise<{ sessionId: string }>((res) => { release = () => res({ sessionId: 'arc-1' }) }),
+    apiMocks.purgeArchiveBatch.mockImplementationOnce(
+      () => new Promise<{ results: never[]; archiveCount: number }>((res) => { release = () => res({ results: [], archiveCount: 0 }) }),
     )
     apiMocks.listArchives.mockResolvedValue([])
 
     const first = purgeArchivesBatch([makeArchive()])
     await purgeArchivesBatch([makeArchive('arc-2')]) // 在途期间再触发：直接返回
-    expect(apiMocks.purgeArchive).toHaveBeenCalledTimes(1)
+    expect(apiMocks.purgeArchiveBatch).toHaveBeenCalledTimes(1)
 
     release()
     await first
@@ -677,6 +742,13 @@ describe('purgeArchivesBatch（筛选行批量彻底删除：串行循环 + 结�
   it('主区 selected 落在被删集合：清空选中 + 导航回 chat（对齐单条 purge 编排）', async () => {
     const { purgeArchivesBatch } = useArchiveView()
     const { archive, navigation } = stageSummaryViewForPurge({ sessionId: 'arc-1' })
+    apiMocks.purgeArchiveBatch.mockResolvedValue({
+      results: [
+        { sessionId: 'arc-1', outcome: 'purged' },
+        { sessionId: 'arc-2', outcome: 'purged' },
+      ],
+      archiveCount: 0,
+    })
 
     await purgeArchivesBatch([archive, makeArchive('arc-2')])
 
@@ -690,9 +762,13 @@ describe('purgeArchivesBatch（筛选行批量彻底删除：串行循环 + 结�
     openSummary(archive)
     const navigation = useNavigationStore()
 
-    apiMocks.purgeArchive
-      .mockRejectedValueOnce(new Error('会话目录被占用'))
-      .mockResolvedValueOnce({ sessionId: 'arc-2' })
+    apiMocks.purgeArchiveBatch.mockResolvedValue({
+      results: [
+        { sessionId: 'arc-1', outcome: 'failed', errorCode: 'archive_failed', errorMessage: '会话目录被占用' },
+        { sessionId: 'arc-2', outcome: 'purged' },
+      ],
+      archiveCount: 1,
+    })
     // 刷新后失败条目仍在列表（删除失败 = 磁盘未动，列表即事实源）——store 对账不清选中
     apiMocks.listArchives.mockResolvedValue([archive])
 

@@ -5,7 +5,7 @@ import { ImportServiceError, type ImportService } from '../../services/session/i
 import { SessionNotFoundError, SessionStateQuery, _resetSessionStateQueryForTest, bindSessionStateQuery, type SessionStateQueryDeps } from '../../services/session/session-state-query.js';
 import { OUTPUT_TAIL_MAX_REQUEST_BYTES, SessionMessageHandler, type ArchiveRpcPort, type SessionHandlerContext } from '../session-message-handler.js';
 import { SubagentMessageHandler } from '../subagent-message-handler.js';
-import type { ArchiveSummary, ClientMessage, SessionSummary } from '@taiji/shared';
+import type { ArchiveSummary, ClientMessage, SessionPurgeArchiveBatchReply, SessionSummary } from '@taiji/shared';
 import { getDataDir } from '@taiji/shared/paths';
 import type { BackgroundTaskRegistryEntry } from '@zhushanwen/extension-protocol';
 import { zcodeImportDbAllowlist } from '@zhushanwen/zcode-session-source';
@@ -44,7 +44,9 @@ function mockContext(sessionService: ISessionService, archiveService?: ArchiveRp
     sessionService,
     archiveService,
     nextPushId: vi.fn(() => 'push-1'),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
     broadcast: vi.fn(),
     invalidatePendingUiRequests: vi.fn(),
   }
@@ -63,6 +65,10 @@ function fakeArchiveService(archives: ArchiveSummary[] = []): ArchiveRpcPort {
     archive: vi.fn(async (sessionId: string) => ({ sessionId })),
     unarchive: vi.fn(async (sessionId: string) => ({ sessionId, session: RESTORED_SUMMARY })),
     purgeArchive: vi.fn(async (sessionId: string) => ({ sessionId })),
+    purgeArchiveBatch: vi.fn(async (sessionIds: readonly string[]) => ({
+      results: sessionIds.map((sessionId) => ({ sessionId, outcome: 'purged' as const })),
+      archiveCount: archives.length,
+    })),
     listArchiveEntries: vi.fn(() => archives),
   }
 }
@@ -80,18 +86,19 @@ afterEach(() => {
 // ── handles 清单 ────────────────────────────────────────────────
 
 describe('SessionMessageHandler.handles（归档域）', () => {
-  it('认领 session.archive / session.unarchive / session.purgeArchive / config.archives 四消息', () => {
+  it('认领 session.archive / session.unarchive / session.purgeArchive / session.purgeArchiveBatch / config.archives 五消息', () => {
     const handler = new SessionMessageHandler(mockContext(fakeSessionService()))
     expect(handler.handles).toContain('session.archive')
     expect(handler.handles).toContain('session.unarchive')
     expect(handler.handles).toContain('session.purgeArchive')
+    expect(handler.handles).toContain('session.purgeArchiveBatch')
     expect(handler.handles).toContain('config.archives')
   })
 })
 // ── 端口缺省防御分支 ────────────────────────────────────────────
 
 describe('SessionMessageHandler archive 端口缺省', () => {
-  it('archiveService 未注入 → 三 RPC + config.archives 均 archive_unsupported envelope', async () => {
+  it('archiveService 未注入 → 四 RPC + config.archives 均 archive_unsupported envelope', async () => {
     const ctx = mockContext(fakeSessionService(), undefined)
     const handler = new SessionMessageHandler(ctx)
     const ws = mockWs()
@@ -99,15 +106,17 @@ describe('SessionMessageHandler archive 端口缺省', () => {
     await handler.handleSessionMessage(msg('session.archive', { sessionId: SID }), ws)
     await handler.handleSessionMessage(msg('session.unarchive', { sessionId: SID }), ws)
     await handler.handleSessionMessage(msg('session.purgeArchive', { sessionId: SID }), ws)
+    await handler.handleSessionMessage(msg('session.purgeArchiveBatch', { sessionIds: [SID] }), ws)
     await handler.handleSessionMessage(msg('config.archives', {}), ws)
 
-    expect(ctx.sendError).toHaveBeenCalledTimes(4)
+    expect(ctx.sendError).toHaveBeenCalledTimes(5)
     for (const call of vi.mocked(ctx.sendError).mock.calls) {
       expect(call[1]).toBe('archive_unsupported')
     }
-    // 带 sessionId 的三 RPC envelope 携带 sessionId；config.archives 无请求参数不带
+    // 带 sessionId 的三 RPC envelope 携带 sessionId；批量与 config.archives 无单条 id 不带
     expect(vi.mocked(ctx.sendError).mock.calls[0][4]).toEqual({ sessionId: SID })
     expect(vi.mocked(ctx.sendError).mock.calls[3][4]).toBeUndefined()
+    expect(vi.mocked(ctx.sendError).mock.calls[4][4]).toBeUndefined()
     expect(ctx.reply).not.toHaveBeenCalled()
   })
 })
@@ -146,8 +155,9 @@ describe('SessionMessageHandler session.archive', () => {
 
     expect(svc.archive).toHaveBeenCalledWith(SID)
     expect(ctx.reply).toHaveBeenCalledWith(ws, 'msg-1', 'session.archive', { sessionId: SID })
-    // 广播由 service 步骤 5 自理（fake service 不广播——断言 handler 层零重复广播）
-    expect(ctx.broadcastSessionList).not.toHaveBeenCalled()
+    // 摘要增量由 service 步骤自理（fake service 不发帧——断言 handler 层零重复边沿）
+    expect(ctx.notifySessionChanged).not.toHaveBeenCalled()
+    expect(ctx.notifySessionRemoved).not.toHaveBeenCalled()
     expect(ctx.sendError).not.toHaveBeenCalled()
   })
 
@@ -279,6 +289,60 @@ describe('SessionMessageHandler session.purgeArchive', () => {
       'msg-1',
       { sessionId: SID },
     )
+  })
+})
+// ── session.purgeArchiveBatch ───────────────────────────────
+
+describe('SessionMessageHandler session.purgeArchiveBatch', () => {
+  it('批量透传：入参去重后调 service，reply 原样携带 results + archiveCount', async () => {
+    const svc = fakeArchiveService()
+    const ctx = mockContext(fakeSessionService(), svc)
+    const handler = new SessionMessageHandler(ctx)
+    const ws = mockWs()
+    const reply = {
+      results: [
+        { sessionId: SID, outcome: 'purged' },
+        { sessionId: 's2', outcome: 'failed', errorCode: 'archive_io_error', errorMessage: 'io' },
+      ],
+      archiveCount: 1,
+    } satisfies SessionPurgeArchiveBatchReply
+    vi.mocked(svc.purgeArchiveBatch).mockResolvedValueOnce(reply)
+
+    await handler.handleSessionMessage(msg('session.purgeArchiveBatch', { sessionIds: [SID, 's2', SID] }), ws)
+
+    expect(svc.purgeArchiveBatch).toHaveBeenCalledWith([SID, 's2']) // 同 id 双条目去重
+    expect(ctx.reply).toHaveBeenCalledWith(ws, 'msg-1', 'session.purgeArchiveBatch', reply)
+  })
+
+  it.each([
+    ['非数组', { sessionIds: 'not-array' }],
+    ['含空串', { sessionIds: [SID, ''] }],
+    ['含非 string 成员', { sessionIds: [SID, 42] }],
+  ])('wire 预检 invalid_payload：%s', async (_label, payload) => {
+    const svc = fakeArchiveService()
+    const ctx = mockContext(fakeSessionService(), svc)
+    const handler = new SessionMessageHandler(ctx)
+    const ws = mockWs()
+
+    await handler.handleSessionMessage(msg('session.purgeArchiveBatch', payload), ws)
+
+    expect(svc.purgeArchiveBatch).not.toHaveBeenCalled()
+    expect(ctx.sendError).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(ctx.sendError).mock.calls[0][1]).toBe('invalid_payload')
+  })
+
+  it('整批级意外失败 → archive_failed envelope（无单条 sessionId 可附，details 不带）', async () => {
+    const svc = fakeArchiveService()
+    vi.mocked(svc.purgeArchiveBatch).mockRejectedValueOnce(new Error('boom'))
+    const ctx = mockContext(fakeSessionService(), svc)
+    const handler = new SessionMessageHandler(ctx)
+    const ws = mockWs()
+
+    await handler.handleSessionMessage(msg('session.purgeArchiveBatch', { sessionIds: [SID] }), ws)
+
+    expect(ctx.sendError).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(ctx.sendError).mock.calls[0][1]).toBe('archive_failed')
+    expect(vi.mocked(ctx.sendError).mock.calls[0][4]).toBeUndefined()
   })
 })
 // ── 错误码词表守门（envelope code 不泄漏系统码）─────────────────
@@ -443,7 +507,9 @@ function mockContext_m2(sessionService: ISessionService): SessionHandlerContext 
     reply: vi.fn(),
     sessionService,
     nextPushId: vi.fn(() => 'push-1'),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
     broadcast: vi.fn(),
     invalidatePendingUiRequests: vi.fn(),
   }
@@ -764,7 +830,9 @@ function mockContext_m3(sessionService: ISessionService = {} as unknown as ISess
     reply: vi.fn(),
     sessionService,
     nextPushId: vi.fn(() => 'push-1'),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
     broadcast: vi.fn(),
     invalidatePendingUiRequests: vi.fn(),
   }
@@ -934,7 +1002,9 @@ function mockContext_m4(overrides?: Partial<SessionHandlerContext>): SessionHand
     reply: vi.fn(),
     sessionService: {} as ISessionService,
     nextPushId: vi.fn(() => 'push-1'),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
     broadcast: vi.fn(),
     invalidatePendingUiRequests: vi.fn(),
     ...overrides,
@@ -1055,7 +1125,7 @@ describe('SessionMessageHandler session.importCandidates', () => {
 // ── session.import ──────────────────────────────────────────
 
 describe('SessionMessageHandler session.import', () => {
-  it('成功 → importSession 收到完整 payload，reply session.import + broadcastSessionList 被调', async () => {
+  it('成功 → importSession 收到完整 payload，reply session.import + notifySessionChanged 被调', async () => {
     const svc = mockImportService()
     const result: ImportReply = { sessionId: '01a020full-uuid', targetPath: '/taiji/sessions/--x--/2026-08-27_01a020.jsonl' }
     svc.importSession.mockResolvedValue(result)
@@ -1075,14 +1145,15 @@ describe('SessionMessageHandler session.import', () => {
     expect(svc.importSession).toHaveBeenCalledWith(payload)
     expect(svc.importSession).toHaveBeenCalledTimes(1)
     expect(reply).toHaveBeenCalledWith(ws, 'msg-1', 'session.import', result)
-    expect(ctx.broadcastSessionList).toHaveBeenCalledTimes(1)
-    // P-broadcast 时序：reply 先于广播（对齐 session.create/setProject 惯例——前端 pending
-    // 先 resolve，随后列表刷新携带新会话）。
+    expect(ctx.notifySessionChanged).toHaveBeenCalledTimes(1)
+    expect(ctx.notifySessionChanged).toHaveBeenCalledWith(result.sessionId)
+    // P-notify 时序：reply 先于 upsert（对齐 session.create/setProject 惯例——前端 pending
+    // 先 resolve，随后摘要增量携带新会话）。
     const replyOrder = reply.mock.invocationCallOrder[0]
-    const broadcastOrder = (ctx.broadcastSessionList as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]
+    const notifyOrder = (ctx.notifySessionChanged as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]
     expect(replyOrder).toBeDefined()
-    expect(broadcastOrder).toBeDefined()
-    expect(replyOrder).toBeLessThan(broadcastOrder)
+    expect(notifyOrder).toBeDefined()
+    expect(replyOrder).toBeLessThan(notifyOrder)
   })
 
   it('成功带 warning（sidecar_failed）→ 仍走成功 reply 原样透传，不走 error envelope', async () => {
@@ -1101,7 +1172,7 @@ describe('SessionMessageHandler session.import', () => {
 
     expect(ctx.reply).toHaveBeenCalledWith(ws, 'msg-1', 'session.import', result)
     expect(ctx.sendError).not.toHaveBeenCalled()
-    expect(ctx.broadcastSessionList).toHaveBeenCalledTimes(1)
+    expect(ctx.notifySessionChanged).toHaveBeenCalledTimes(1)
   })
 
   it('ImportServiceError → code 透传 error envelope（import_invalid_session）', async () => {
@@ -1124,7 +1195,7 @@ describe('SessionMessageHandler session.import', () => {
     )
     expect(ctx.reply).not.toHaveBeenCalled()
     // 失败路径不广播（列表未变）
-    expect(ctx.broadcastSessionList).not.toHaveBeenCalled()
+    expect(ctx.notifySessionChanged).not.toHaveBeenCalled()
   })
 
   it('ImportServiceError → code 透传 error envelope（import_already_imported）', async () => {
@@ -1151,7 +1222,7 @@ describe('SessionMessageHandler session.import', () => {
     await handler.handleSessionMessage(msg_m4('session.import', { sourcePath: '/ext/a.jsonl', projectId: 'p1' }), ws)
 
     expect(ctx.sendError).toHaveBeenCalledWith(ws, 'import_failed', 'unexpected', 'msg-1')
-    expect(ctx.broadcastSessionList).not.toHaveBeenCalled()
+    expect(ctx.notifySessionChanged).not.toHaveBeenCalled()
   })
 
   it('非 string code（number 形态）→ 不透传，归 import_failed 兜底', async () => {
@@ -1165,7 +1236,7 @@ describe('SessionMessageHandler session.import', () => {
     await handler.handleSessionMessage(msg_m4('session.import', { sourcePath: '/ext/a.jsonl', projectId: 'p1' }), ws)
 
     expect(ctx.sendError).toHaveBeenCalledWith(ws, 'import_failed', 'numeric code', 'msg-1')
-    expect(ctx.broadcastSessionList).not.toHaveBeenCalled()
+    expect(ctx.notifySessionChanged).not.toHaveBeenCalled()
     expect(errSpy).toHaveBeenCalledOnce()
   })
 
@@ -1180,7 +1251,7 @@ describe('SessionMessageHandler session.import', () => {
     // sessionId——pi 源可不带 → 收到 undefined，与「有则必带」的实现形态锁定）
     expect(ctx.sendError).toHaveBeenCalledWith(ws, 'import_unsupported', 'import service not available', 'msg-1', undefined)
     expect(ctx.reply).not.toHaveBeenCalled()
-    expect(ctx.broadcastSessionList).not.toHaveBeenCalled()
+    expect(ctx.notifySessionChanged).not.toHaveBeenCalled()
   })
 
   it('payload 携带 source/sessionId/dbPath（白名单内）→ 原样透传（zcode 形态，handler 零分支）', async () => {
@@ -1207,7 +1278,8 @@ describe('SessionMessageHandler session.import', () => {
     expect(svc.importSession).toHaveBeenCalledWith(payload)
     expect(svc.importSession).toHaveBeenCalledTimes(1)
     expect(ctx.reply).toHaveBeenCalledWith(ws, 'msg-1', 'session.import', result)
-    expect(ctx.broadcastSessionList).toHaveBeenCalledTimes(1)
+    expect(ctx.notifySessionChanged).toHaveBeenCalledTimes(1)
+    expect(ctx.notifySessionChanged).toHaveBeenCalledWith('normalized-id')
   })
 
   it('dbPath 白名单集合外 → sendError import_db_path_forbidden，service 不被调不广播（MF-3-1）', async () => {
@@ -1235,7 +1307,7 @@ describe('SessionMessageHandler session.import', () => {
     )
     expect(svc.importSession).not.toHaveBeenCalled()
     expect(ctx.reply).not.toHaveBeenCalled()
-    expect(ctx.broadcastSessionList).not.toHaveBeenCalled()
+    expect(ctx.notifySessionChanged).not.toHaveBeenCalled()
     expect(errSpy).not.toHaveBeenCalled()
   })
 
@@ -1285,7 +1357,9 @@ function mockContext_m5(sessionService: ISessionService): SessionHandlerContext 
     reply: vi.fn(),
     sessionService,
     nextPushId: vi.fn(() => 'push-1'),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
     broadcast: vi.fn(),
     invalidatePendingUiRequests: vi.fn(),
   }
@@ -1405,7 +1479,9 @@ function mockContext_m6(sessionService: ISessionService): SessionHandlerContext 
     reply: vi.fn(),
     sessionService,
     nextPushId: vi.fn(() => 'push-1'),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
     broadcast: vi.fn(),
     invalidatePendingUiRequests: vi.fn(),
   }
@@ -1644,7 +1720,9 @@ function mockContext_m7(sessionService: ISessionService): SessionHandlerContext 
     reply: vi.fn(),
     sessionService,
     nextPushId: vi.fn(() => 'push-1'),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
     broadcast: vi.fn(),
     invalidatePendingUiRequests: vi.fn(),
   }
@@ -1728,9 +1806,9 @@ describe('SessionMessageHandler session.getWorkflowRunEvents', () => {
 describe('SessionMessageHandler session.getWorkflowDag', () => {
   it('成功与结构化错误臂（四码闭集形态）都经 reply 正常返回', async () => {
     const dagReply: WorkflowDagReply = { sessionId: SID_m6, runId: RUN_ID, dag: { nodes: [], edges: [], phases: [], parallelGroups: [], loops: [] } }
-    const parseFailedReply: WorkflowDagReply = { sessionId: SID_m6, runId: RUN_ID, code: 'parse_failed', message: 'unsupported syntax' }
+    const legacyReply: WorkflowDagReply = { sessionId: SID_m6, runId: RUN_ID, code: 'legacy_format_unsupported', message: 'legacy run (.record.jsonl) is no longer readable' }
     const svc = fakeSessionService_m3({
-      getWorkflowDag: vi.fn().mockResolvedValueOnce(dagReply).mockResolvedValueOnce(parseFailedReply),
+      getWorkflowDag: vi.fn().mockResolvedValueOnce(dagReply).mockResolvedValueOnce(legacyReply),
     })
     const ctx = mockContext_m7(svc)
     const handler = new SessionMessageHandler(ctx)
@@ -1741,7 +1819,7 @@ describe('SessionMessageHandler session.getWorkflowDag', () => {
 
     expect(ctx.sendError).not.toHaveBeenCalled()
     expect(ctx.reply).toHaveBeenNthCalledWith(1, ws, 'm1', 'session.workflowDag', dagReply)
-    expect(ctx.reply).toHaveBeenNthCalledWith(2, ws, 'm2', 'session.workflowDag', parseFailedReply)
+    expect(ctx.reply).toHaveBeenNthCalledWith(2, ws, 'm2', 'session.workflowDag', legacyReply)
   })
 
   it('通道错误：service throw → workflow_dag_failed error envelope（sessionId 必带）', async () => {

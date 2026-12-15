@@ -1939,3 +1939,37 @@ describe('C02-2 回归：直投补投失败上报为事实驱动文案（无「�
     expect(notices[0]).not.toContain('将自动补投')
   })
 })
+
+describe('notifySummaryUpsertSafe 隔离（E 程序 T3 #17/#18 出站面）', () => {
+  it('notifySummaryUpsert 抛错 → 不影响投递受理回执（best-effort 出站）且 warn 出声', async () => {
+    const view = makeView()
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const deps: SessionDeliveryDeps = {
+        getSession: (sid) => (sid === view.id ? view : undefined),
+        ensureActive: vi.fn(async () => ({
+          prompt: vi.fn(async () => ({})),
+          getEntries: vi.fn(async () => ({ data: { entries: [] } })),
+          onEvent: vi.fn(() => () => {}),
+        }) as unknown as IPiEngine),
+        subscribeAgentSettled: () => () => {},
+        recordWorkspace: vi.fn(),
+        getMessageBus: () => null,
+        // 抛错通道：断言 notifySummaryUpsertSafe 的 catch 臂（出站失败不反噬受理链）
+        notifySummaryUpsert: () => { throw new Error('summary frame socket gone') },
+      }
+      const registry = createSessionDeliveryRegistry(deps)
+      const receipt = registry.submit('s1', { content: 'upsert-safe probe' })
+      // 受理回执正常返回（受理与出站解耦）
+      expect(receipt).toMatchObject({ lane: 'direct', state: expect.any(String) })
+      // 受理链尾部 notifySummaryUpsertSafe：异常被吞且 warn 出声（含 sessionId）。
+      // 受理链纯 microtask await（ensureActive/prompt 均 sync-resolve），flush 排空即确定到位
+      for (let i = 0; i < 40; i += 1) await Promise.resolve()
+      const flat = warnSpy.mock.calls.map((c) => c.join(' ')).join('\n')
+      expect(flat).toContain('notifySummaryUpsert failed (non-blocking)')
+      expect(flat).toContain('s1')
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+})

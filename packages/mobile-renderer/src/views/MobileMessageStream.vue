@@ -1,6 +1,97 @@
+<script lang="ts">
+// 普通 script 块（W1-G5）：热路径 helper 工厂，具名导出供 mobile-message-stream-incremental
+// 测试直接消费（setup 块顶层绑定不暴露组件实例——本段注释在块内，是 JS 上下文；
+// 注释内不得出现 script 开标签字面量，SFC 解析器会当嵌套块截断本块）。
+// 与 setup 块共享模块作用域。
+import { createTurnRenderCache } from '@taiji/core/domain/chat'
+import type { RenderItem, TurnRenderCache } from '@taiji/core/domain/chat'
+import { registerSessionCleanup, registerSessionEviction } from '@taiji/core/foundation/use-session-scoped-state'
+
+/**
+ * per-session TurnRenderCache 分区注册表（W1-G5 M1）。
+ *
+ * 组件实例级 Map 分区（刻意不进模块级：模块级可变状态需 @data-owner 登记，且跨组件实例共享
+ * 缓存会放大泄漏面）。刻意不走 useSessionScopedState：该工厂调用点是 census 门禁锁定清单
+ * （scripts/check-session-scoped-state-census.mjs），packages/mobile-renderer 不在清单内；
+ * 组件局部 Map 分区 + registerSessionCleanup 联动达成同等生命周期契约：
+ * - get(sid)：惰性建分区（首次渲染 / 切 session 时创建）
+ * - drop(sid)：session 销毁时释放（随 registerSessionCleanup 触发），下次 get 惰性重建
+ * - clear()：组件卸载全清（缓存是纯派生数据，可随时丢弃重建，零持久语义）
+ */
+export interface TurnCacheRegistry {
+  get(sid: string): TurnRenderCache
+  drop(sid: string): void
+  clear(): void
+}
+
+export function createTurnCacheRegistry(): TurnCacheRegistry {
+  const caches = new Map<string, TurnRenderCache>()
+  return {
+    get(sid: string): TurnRenderCache {
+      let cache = caches.get(sid)
+      if (cache === undefined) {
+        cache = createTurnRenderCache()
+        caches.set(sid, cache)
+      }
+      return cache
+    },
+    drop(sid: string): void {
+      caches.delete(sid)
+    },
+    clear(): void {
+      caches.clear()
+    },
+  }
+}
+
+/**
+ * TurnRenderCache 生命周期守卫绑定（W1-G5 M1 + E5）：cleanup（deleteSession 永久销毁）与
+ * eviction（LRU 驻留边界回收，triggerSessionEvictions 逐主 sid 触发）双触发源同动作
+ * drop——缓存纯可重建，下次 get 惰性重建。返回合并反注册（卸载时一并撤离）。
+ */
+export function bindTurnCacheLifecycleGuards(turnCaches: TurnCacheRegistry): () => void {
+  const unregisters = [
+    registerSessionCleanup((sid) => {
+      turnCaches.drop(sid)
+    }),
+    registerSessionEviction((sid) => {
+      turnCaches.drop(sid)
+    }),
+  ]
+  return () => {
+    for (const unregister of unregisters) unregister()
+  }
+}
+
+/**
+ * :keep-mounted 下标稳定器（W1-G5 M2）。
+ *
+ * computed 每次重算产出新数组会让 Virtualizer 的 keep-mounted 每帧重跑内部 new Set + 排序；
+ * 闭包缓存上一次产出，长度与逐项元素全等时返回旧引用——流式期间 streaming 轮次下标不变
+ * （恒末位），连续多帧同一数组引用；下标集合变化（流式开始 / 结束）才换新引用。
+ */
+export interface KeepMountedStabilizer {
+  next(renderItems: RenderItem[]): number[]
+}
+
+export function createKeepMountedStabilizer(): KeepMountedStabilizer {
+  let prev: number[] = []
+  return {
+    next(renderItems: RenderItem[]): number[] {
+      const out: number[] = []
+      renderItems.forEach((item, i) => {
+        if (item.kind === 'turn' && item.turn.isStreaming) out.push(i)
+      })
+      if (out.length === prev.length && out.every((v, i) => v === prev[i])) return prev
+      prev = out
+      return prev
+    },
+  }
+}
+</script>
+
 <script setup lang="ts">
 // MobileMessageStream v3 —— 移动壳消息流窗口化容器（r2-s2 G1，spec §9.2.3/§20.2 Gate）。
-//
 // v3 相对 v2 的核心变化： virtua <Virtualizer> 窗口化渲染（桌面 MessageStream w3 同款接入
 // 形态的移动简化子集——滚动测量/窗口化/前插锚定补偿全交框架，应用层只持领域语义）：
 // - 只挂视口附近轮次（Gate：100 轮夹具首屏挂载受限）；streaming 轮次经 :keep-mounted 常挂
@@ -13,14 +104,14 @@
 // 承接 v2（逐项核对不丢失）：density:'mobile' provide、ChatViewDeps 注入义务、TruncatedHistoryBar、
 // M-7 撤回 / M-8 bash 停止 / M-9 hover no-op / mermaid 占位 / markdown 渲染桥接、diffReview
 // 白名单路由。渲染链组件（Turn/SystemNotice/BashOutputBlock）从 @taiji/ui 具名消费（ChatView
-// 薄壳拆用——ui 包不改，桌面共用同一导出面）。
+// 薄壳拆用——ui 包不改，桌面共用同一导出面）。文件首块是普通 script 块（W1-G5 helper 导出）。
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowDown } from '@lucide/vue'
 import { Virtualizer, type VirtualizerHandle } from 'virtua/vue'
 import { ChatViewDepsKey, TruncatedHistoryBar, Turn, SystemNotice, BashOutputBlock } from '@taiji/ui'
 import type { ChatViewDeps } from '@taiji/ui'
-import { renderKey, toRenderItems } from '@taiji/core/domain/chat'
+import { renderKey, toRenderItemsIncremental } from '@taiji/core/domain/chat'
 import { renderMarkdownSegments } from '@taiji/ui/features/chat/markdown'
 import {
   createIncrementalRenderCache,
@@ -41,21 +132,29 @@ const { t } = useI18n()
 
 const messages = computed<Message[]>(() => chatStore.getMessages(props.sessionId))
 const changesetEnv = createChangesetMarkdownEnv(messages)
-const renderItems = computed(() => toRenderItems(messages.value))
+// [W1-G5 M1 + E5] per-session TurnRenderCache 分区（工厂与双守卫绑定实现见首普通块）
+const turnCaches = createTurnCacheRegistry()
+const unregisterTurnCacheGuards = bindTurnCacheLifecycleGuards(turnCaches)
+
+// [W1-G5 M1] 增量分组（core D-4）：流式 delta 只重建末位 turn，历史 MessageTurn 引用恒等
+// 复用（Turn props 不再每帧换新引用）。第 4 参 turnInFlight 相位 = chatStore.isGenerating
+//（[chat-log T-a2] 改源值，桌面 MessageStream 同款）——刻意不用 isActive：其语义是「会话
+// 活跃」（含 pendingSend 空窗），喂入即埋「pending 空窗保持末位回合工作态」分叉
+//（ADR-0208 否决行为，与下方 turnInFlight 折叠门注释同源裁决）。
+const renderItems = computed(() =>
+  // false = forceWorking：移动壳无 subagent 虚拟 session 渲染形态（桌面走 useSubagentThinking）
+  toRenderItemsIncremental(messages.value, false, turnCaches.get(props.sessionId), chatStore.isGenerating(props.sessionId)),
+)
 
 /** 历史回填门槛（P3-5）：core hydrated 信号（chatStore.isHydrated 读 hydrated Set 分区）。
  *  computed 体内调用即建立响应式依赖——hydrate 落位驱动空态/骨架切换。 */
 const historyHydrated = computed(() => chatStore.isHydrated(props.sessionId))
 
-/** streaming 轮次下标集（:keep-mounted——streaming/editing 常挂，spec §9.2.3；移动壳无
- *  editing 形态——editAndResend 为 no-op，只 streaming）。下标空间 = renderItems。 */
-const keepMountedIndexes = computed(() => {
-  const out: number[] = []
-  renderItems.value.forEach((item, i) => {
-    if (item.kind === 'turn' && item.turn.isStreaming) out.push(i)
-  })
-  return out
-})
+/** streaming 轮次下标集（:keep-mounted——streaming 常挂，spec §9.2.3；移动壳无 editing 形态）。
+ *  下标空间 = renderItems。[W1-G5 M2] 稳定器闭包缓存上次产出：下标集合不变时返回旧引用
+ *  ——Virtualizer :keep-mounted prop 恒定，流式期间不再每帧重跑内部 new Set + 排序。 */
+const keepMountedStabilizer = createKeepMountedStabilizer()
+const keepMountedIndexes = computed(() => keepMountedStabilizer.next(renderItems.value))
 
 const lastItemIndex = computed(() => Math.max(renderItems.value.length - 1, 0))
 
@@ -179,6 +278,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   ro?.disconnect()
   ro = null
+  unregisterTurnCacheGuards()
+  turnCaches.clear()
 })
 
 // 切 session 重置贴底（Virtualizer :key=session 重建测量缓存，nextTick 后回底）
@@ -229,9 +330,9 @@ async function handleLoadMore(): Promise<void> {
       data-testid="mobile-message-stream"
       :style="{ overflowAnchor: 'none' }"
     >
-      <!-- 历史空态（P3-13 §9.2.3）：窗口化 0 项时不留白——显式空态文案。
+      <!-- 历史空态（P3-13 §9.2.3）：窗口化 0 项时不留白：显式空态文案。
            P3-5 空态门槛：仅历史回填完成（hydrated）后的空列表才显「暂无消息」；
-           未 hydrate 显骨架占位（纯 CSS animate-pulse，无定时器——ADR-0190 白名单外
+           未 hydrate 显骨架占位（纯 CSS animate-pulse，无定时器：ADR-0190 白名单外
            零定时器），防首挂载历史回填在途时闪现假空态 -->
       <p
         v-if="historyHydrated && renderItems.length === 0"
@@ -258,7 +359,7 @@ async function handleLoadMore(): Promise<void> {
       <div ref="roTarget">
         <!-- <Virtualizer>：滚动测量/窗口化/前插锚定补偿全交框架（恒等写守卫 N-2）。
              :key=session 跨会话测量缓存隔离；:keep-mounted streaming 轮次常挂（spec §9.2.3）；
-             slot 恰 1 个 vnode（virtua item key 提取契约——分支根 vnode 挂 renderKey 稳定 key） -->
+             slot 恰 1 个 vnode（virtua item key 提取契约：分支根 vnode 挂 renderKey 稳定 key） -->
         <Virtualizer
           ref="vlistRef"
           :data="renderItems"

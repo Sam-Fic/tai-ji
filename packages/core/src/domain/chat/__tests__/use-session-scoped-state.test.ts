@@ -10,7 +10,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { effectScope, ref, shallowRef, nextTick } from 'vue'
 import { toRenderItems, toRenderItemsIncremental, createTurnRenderCache, turnStableId, type RenderItem, type TurnRenderCache } from '../message-turns'
-import { useSessionScopedState, registerSessionCleanup, triggerSessionCleanups, __clearSessionCleanupRegistryForTest } from '../../../foundation/use-session-scoped-state'
+import { useSessionScopedState, registerSessionCleanup, triggerSessionCleanups, __clearSessionCleanupRegistryForTest, registerSessionEviction, triggerSessionEvictions, __clearSessionEvictionRegistryForTest } from '../../../foundation/use-session-scoped-state'
 import { type Message } from '@taiji/shared'
 
 // ======== 来源：message-turns.incremental.test.ts ========
@@ -1981,5 +1981,81 @@ describe("use-session-scoped-state [src/foundation]", () => {
         warnSpy.mockRestore()
       }
     })
+  })
+});
+
+// ======== frontend-incremental E5：LRU 驱逐清理注册表（与 cleanup 注册表对称） ========
+describe("session eviction registry [src/foundation]", () => {
+  // 驱逐注册表跨测试残留防污染（同 cleanup registry 的隔离纪律）
+  beforeEach(() => {
+    __clearSessionEvictionRegistryForTest()
+  })
+
+  it('注册 + 触发：triggerSessionEvictions(sid) 以该 sid 调用全部已注册回调', () => {
+    const fnA = vi.fn()
+    const fnB = vi.fn()
+    registerSessionEviction(fnA)
+    registerSessionEviction(fnB)
+
+    triggerSessionEvictions('evict-1')
+    expect(fnA).toHaveBeenCalledWith('evict-1')
+    expect(fnB).toHaveBeenCalledWith('evict-1')
+    expect(fnA).toHaveBeenCalledTimes(1)
+  })
+
+  it('反注册：返回的函数调后该 fn 不再被触发（其余回调不受影响）', () => {
+    const fnA = vi.fn()
+    const fnB = vi.fn()
+    const unregisterA = registerSessionEviction(fnA)
+    registerSessionEviction(fnB)
+
+    unregisterA()
+    triggerSessionEvictions('evict-2')
+    expect(fnA).not.toHaveBeenCalled()
+    expect(fnB).toHaveBeenCalledTimes(1)
+  })
+
+  it('异常隔离：单回调抛错不阻断其余，错误经 console.warn 上报', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const boom = vi.fn(() => {
+        throw new Error('eviction callback exploded')
+      })
+      const fnAfter = vi.fn()
+      registerSessionEviction(boom)
+      registerSessionEviction(fnAfter)
+
+      expect(() => triggerSessionEvictions('evict-3')).not.toThrow()
+      expect(fnAfter).toHaveBeenCalledTimes(1)
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+      expect(warnSpy.mock.calls[0]).toContain('evict-3')
+      expect(warnSpy.mock.calls[0][2]).toBeInstanceOf(Error)
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it('__clearSessionEvictionRegistryForTest：清空后 trigger 零调用', () => {
+    const fn = vi.fn()
+    registerSessionEviction(fn)
+    __clearSessionEvictionRegistryForTest()
+
+    triggerSessionEvictions('evict-4')
+    expect(fn).not.toHaveBeenCalled()
+  })
+
+  it('与 cleanup 注册表正交：清理触发不串扰驱逐注册表（反之亦然）', () => {
+    const evictFn = vi.fn()
+    const cleanupFn = vi.fn()
+    registerSessionEviction(evictFn)
+    registerSessionCleanup(cleanupFn)
+
+    triggerSessionCleanups('sid-x')
+    expect(cleanupFn).toHaveBeenCalledWith('sid-x')
+    expect(evictFn).not.toHaveBeenCalled()
+
+    triggerSessionEvictions('sid-y')
+    expect(evictFn).toHaveBeenCalledWith('sid-y')
+    expect(cleanupFn).toHaveBeenCalledTimes(1)
   })
 });

@@ -196,7 +196,8 @@ export const DEFAULT_PRESETS: PiLaunchPreset[] = [
     // 同序会退化为 id 字符串比较（'builtin:readonly' < 'builtin:session-dispatch'），排位与意图不符。
     order: 3,
     toolMode: 'allowlist',
-    // session-manager 八件套全部列入（含 archive_session / delete_session，裁决登记 ADR-0136 补记）：
+    // session-manager 九件套全部列入（含 archive_session / delete_session，裁决登记 ADR-0136 补记；
+    // set_session_model 为 2026-12 新增：调度模式下「改子会话模型」是真实需求）：
     // allowlist 下 --tools 命名的 deferred 工具直接激活并声明给模型（pi 1.0.0 sdk.js:148 initialActiveToolNames
     // = options.tools → _applyToolLoadout 只滤 hidden，本地 pi CLI 探针实证），deferred「平时不可见」保护在本
     // 模式对白名单全部工具整体让位于用户显式选择模式的语义，并非 delete 独有；delete 的发起者约束
@@ -206,7 +207,7 @@ export const DEFAULT_PRESETS: PiLaunchPreset[] = [
       'read', 'grep', 'find', 'ls',
       'create_managed_session', 'send_to_session', 'read_session_history',
       'list_sessions', 'get_session_status', 'abort_session',
-      'archive_session', 'delete_session',
+      'archive_session', 'delete_session', 'set_session_model',
       'ask_user', 'todo',
     ],
     extensionMode: 'denylist',

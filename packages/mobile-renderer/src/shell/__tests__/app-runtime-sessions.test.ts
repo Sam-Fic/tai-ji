@@ -5,12 +5,14 @@
 // ③ 删除级联三件：关闭相关 Sheet + localStorage lastVisitedAt 条目摘除 + 草稿条目丢弃。
 //
 // mock 策略（对齐 shell/__tests__/app-runtime.test.ts）：仅 transport 出口（session 域
-// remove RPC）模块级 vi.mock 隔离 WS，app-runtime 组装与 core 链保持全真实；config.sessions
-// 广播帧经 dispatchGlobal（core events 层真实现）驱动。存储经 PlatformPort 内存实现注入
-// （真实 localStorage 桥接语义不在本层）。
+// remove RPC）模块级 vi.mock 隔离 WS，app-runtime 组装与 core 链保持全真实。帧驱动两通道
+// 均走 core events 层真实现：连接快照（sendInitialState 形态）经 dispatchGlobal（
+// config.sessions）；增量边沿（E 程序 branch-client）经 dispatchCrossSession（
+// session.summary / session.removed，route-inbound crossSession 通道同款分发）。存储经
+// PlatformPort 内存实现注入（真实 localStorage 桥接语义不在本层）。
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
-import { dispatchGlobal } from '@taiji/core/transport/api'
+import { dispatchCrossSession, dispatchGlobal } from '@taiji/core/transport/api'
 import { providePlatform, __resetPlatformForTesting } from '@taiji/core'
 import type { KVStorage } from '@taiji/core'
 import type { SessionGroup, SessionSummary, ServerMessage, Segment } from '@taiji/shared'
@@ -64,6 +66,16 @@ function groupOf(...sessions: SessionSummary[]): SessionGroup[] {
 
 function sessionsFrame(groups: SessionGroup[]): ServerMessage<'config.sessions'> {
   return { type: 'config.sessions', payload: { groups } } as ServerMessage<'config.sessions'>
+}
+
+/** 增量 upsert 帧（E 程序 branch-client；route-inbound crossSession 通道分发形态） */
+function summaryFrame(s: SessionSummary): { type: 'session.summary'; payload: { sessionId: string; session: SessionSummary } } {
+  return { type: 'session.summary', payload: { sessionId: s.id, session: s } }
+}
+
+/** 增量 removed 帧 */
+function removedFrame(sid: string): { type: 'session.removed'; payload: { sessionId: string; reason: 'deleted' } } {
+  return { type: 'session.removed', payload: { sessionId: sid, reason: 'deleted' } }
 }
 
 /** DeriveStatusChat 合成实现（判定输入显式注入；派生行为矩阵归 core 既有测试） */
@@ -235,22 +247,16 @@ describe('未读 diff（§6.3）', () => {
     expect(isSessionUnread('s2')).toBe(false)
   })
 
-  it('lastActiveAt 推进且非活跃会话 → 置未读（新投递触发）', () => {
+  it('lastActiveAt 推进且非活跃会话 → 置未读（新投递触发；E 程序增量 upsert 帧驱动）', () => {
     dispatchGlobal(sessionsFrame(baseGroups()))
-    dispatchGlobal(sessionsFrame(groupOf(
-      summary({ id: 's1', status: 'active', lastActiveAt: 200 }),
-      summary({ id: 's2', status: 'active', lastActiveAt: 100 }),
-    )))
+    dispatchCrossSession(summaryFrame(summary({ id: 's1', status: 'active', lastActiveAt: 200 })) as never)
     expect(isSessionUnread('s1')).toBe(true)
     expect(isSessionUnread('s2')).toBe(false)
   })
 
   it('status 翻转且非活跃会话 → 置未读（新终态触发，lastActiveAt 不变）', () => {
     dispatchGlobal(sessionsFrame(baseGroups()))
-    dispatchGlobal(sessionsFrame(groupOf(
-      summary({ id: 's1', status: 'active', lastActiveAt: 100 }),
-      summary({ id: 's2', status: 'stopped', lastActiveAt: 100 }),
-    )))
+    dispatchCrossSession(summaryFrame(summary({ id: 's2', status: 'stopped', lastActiveAt: 100 })) as never)
     expect(isSessionUnread('s2')).toBe(true)
     expect(isSessionUnread('s1')).toBe(false)
   })
@@ -258,16 +264,13 @@ describe('未读 diff（§6.3）', () => {
   it('当前活跃会话的变更不置未读（§6.3「不是当前活跃会话」分支）', () => {
     activeSessionId.value = 's1'
     dispatchGlobal(sessionsFrame(baseGroups()))
-    dispatchGlobal(sessionsFrame(groupOf(
-      summary({ id: 's1', status: 'active', lastActiveAt: 500 }),
-      summary({ id: 's2', status: 'active', lastActiveAt: 100 }),
-    )))
+    dispatchCrossSession(summaryFrame(summary({ id: 's1', status: 'active', lastActiveAt: 500 })) as never)
     expect(isSessionUnread('s1')).toBe(false)
   })
 
   it('点入即清：markSessionVisited 摘未读点 + lastVisitedAt 落 storage', async () => {
     dispatchGlobal(sessionsFrame(baseGroups()))
-    dispatchGlobal(sessionsFrame(groupOf(summary({ id: 's1', status: 'active', lastActiveAt: 200 }))))
+    dispatchCrossSession(summaryFrame(summary({ id: 's1', status: 'active', lastActiveAt: 200 })) as never)
     expect(isSessionUnread('s1')).toBe(true)
 
     markSessionVisited('s1')
@@ -276,10 +279,25 @@ describe('未读 diff（§6.3）', () => {
     expect(storage.map.get(LAST_VISITED_KEY_PREFIX + 's1')).not.toBeUndefined()
   })
 
-  it('会话从快照消失 → 基线与未读同步摘除（删除/批量删除兜底收敛）', () => {
+  it('session.removed 帧 → 基线与未读同步摘除（E 程序：removed 承接「已消失会话摘除」段）', () => {
     dispatchGlobal(sessionsFrame(baseGroups()))
+    dispatchCrossSession(summaryFrame(summary({ id: 's1', status: 'active', lastActiveAt: 200 })) as never)
+    expect(isSessionUnread('s1')).toBe(true)
+    dispatchCrossSession(removedFrame('s1') as never)
+    expect(isSessionUnread('s1')).toBe(false)
+    // 幂等：重复 removed 不炸
+    dispatchCrossSession(removedFrame('s1') as never)
+    expect(isSessionUnread('s1')).toBe(false)
+  })
+
+  it('connect 快照通道仍收敛基线（sendInitialState 形态；增量帧丢失由重连拉取收敛——ADR-0097）', () => {
+    dispatchGlobal(sessionsFrame(baseGroups()))
+    dispatchCrossSession(summaryFrame(summary({ id: 's1', status: 'active', lastActiveAt: 200 })) as never)
+    expect(isSessionUnread('s1')).toBe(true)
+    // 重连快照：s1 已在基线且值同 → 不重复置位/不熄灭既有未读（同一 diff 函数幂等）
     dispatchGlobal(sessionsFrame(groupOf(summary({ id: 's1', status: 'active', lastActiveAt: 200 }))))
     expect(isSessionUnread('s1')).toBe(true)
+    // 快照中消失的会话仍按「已消失摘除」收敛
     dispatchGlobal(sessionsFrame(groupOf(summary({ id: 's2', status: 'active', lastActiveAt: 100 }))))
     expect(isSessionUnread('s1')).toBe(false)
   })

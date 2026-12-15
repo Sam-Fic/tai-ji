@@ -58,7 +58,8 @@ import type { SessionChatLogPort } from '../ports/session-chat-log.js'
 import { resolveSkillPaths, resolveExtensionPaths, resolveReplaceSystemPrompt, resolveLaunchPresetOptions } from './launch-params.js'
 // 行为保持抽取的实现体外移（max-lines 门禁）：summary 派生视图 / projection bus 视图构建，
 // Facade 保留一行委托，语义注释见各新模块。
-import { buildSessionSummary } from './session-summary.js'
+import { buildSessionSummary, type SessionSummaryProjectionExtras } from './session-summary.js'
+import type { SessionSummaryPublisher } from './session-summary-publisher.js'
 import { createProjectionBusView } from './projection-bus-view.js'
 // D1 journal 登记（crash-forensics §3.3 D1）：crash / deleted 事件的 runtime 侧双写源。
 import { getCrashJournal } from '../../infra/crash-journal.js'
@@ -371,6 +372,26 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    */
   private records!: SessionRecords
   /**
+   * E 程序 M2（dead 投影事实源）：本进程内 pi 进程已退出且未 restore 的 session 簿记。
+   * 退出收敛链置位（onSessionExit），registerSession（restore 复活）清除；载体选
+   * registry 侧集合而非 view 扩展字段——退出链 removeSessionEntry 已删 Map 条目，
+   * 字段无处附著。读口：toSummary（注册表路径 dead 投影）+ IScannerSessionOps.
+   * isSessionExited（磁盘路径 dead 投影，快照与增量帧同源一致）。
+   */
+  private readonly exitedSessionIds = new Set<string>()
+  /**
+   * E 程序：摘要投影与增量发布单点（SessionSummaryPublisher）。组合根后置注入
+   * （setSummaryPublisher，与 setBtwService 同型 late-bound setter）；未注入时
+   * 各触发点闭包 no-op（测试装配零变化）。
+   */
+  private summaryPublisher: SessionSummaryPublisher | undefined
+  /**
+   * E 程序 G4：挂起待答 UI 请求计数源（组合根注入 server.getPendingUiRequests 闭包，
+   * late-bound——server 构造早于本 Facade）。toSummary / 快照路径经它填
+   * pendingUiRequests；未注入 = 字段缺省（旧投影行为）。
+   */
+  private pendingUiCountSource: ((sessionId: string) => number) | undefined
+  /**
    * pi 崩溃自动恢复编排（crash-resilience §3.3 D7，u8-pi-respawn）。构造器内组装（deps 窄
    * 注入，同 traceSync/records 形态），三条挂点：
    * - 调度 = 本构造器 pm.onSessionExit 链尾部（该链只对非主动退出通知；forceQuitSession
@@ -538,10 +559,11 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
       fetchContext: (sessionId) => this.fetchContext(sessionId),
       persistSessionOutcome: (sessionId, outcome, reason) => this.persistSessionOutcome(sessionId, outcome, reason),
       tryPersistProjectBinding: (session) => this.tryPersistProjectBinding(session),
-      // [remote-use-mobile-v2 §6.3 fallback] 回合终态写点补发整表广播：形态与进程退出链
-      // onSessionExit 的广播同构（broker.broadcast + listPersistedSessions；archiveCount
-      // 缺省走协议 optional 语义，同 :746 进程退出链行为）。
-      broadcastSessionList: () => this.broker.broadcast({ type: 'config.sessions', payload: { groups: this.listPersistedSessions() } }),
+      // [E 程序 T2] 回合终态写点改走摘要增量通道：persistSessionOutcome 后经 publisher
+      // 单会话 upsert（无变化零帧；diff 恒发帧频度契约 = 每回合终态恰好一帧 upsert，
+      // 护栏测试 broadcast-session-list-fanout.test.ts 钉住）。publisher 未注入（测试装配）
+      // = no-op。
+      notifyTurnEndUpsert: (sessionId) => this.summaryPublisher?.notifySessionChanged(sessionId, 'turn-end'),
     })
     // subagent/workflow 记录域（S6 迁出至 session-records.ts）：deps 窄注入——session 存在性
     // 经 lifecycle（Map 所有者）只读侧，messageBus 经 getter 每次调用动态读（setter 晚期注入
@@ -560,6 +582,8 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
       // 与 traceSync/records 等域内构造同范式）；测试经 deps.modelOverrideQuery 显式
       // mock 覆盖（U1「端口缺席 = 载荷不造键」语义不受影响）。
       modelOverrideQuery: createModelOverrideQuery({}),
+      // [E 程序 N1] 派生视图发布后同拍计数回调（publishRecordChanges 尾部，帧命中即调）。
+      notifyCountsChanged: (sessionId) => this.summaryPublisher?.notifySessionChanged(sessionId, 'counts'),
     }, new SkillInjector(this.skillSource))
     // pi 崩溃自动恢复编排组装（u8，D7）：restore = 恢复执行内核（唯一执行点，join 注册表内
     // 运行）——lifecycle.restoreSession 全流程（附着自动走 u4c 预算化 restore 路径——⑤档超
@@ -592,6 +616,12 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     // 如此)。订阅扇出不设异常隔离、异常直接传播(与迁移前 Facade 订阅体内顺序调用等价)。
     this.projection.subscribe(this.lifecycle)
     this.records.subscribe(this.lifecycle)
+    // [E 程序 M2] restore 复活清 dead 簿记：registerSession（create/restore/fork 三入口
+    // 汇聚点）即退出集合摘除——restore 后回正常投影（dead 防穿越由客户端 store 继承，
+    // runtime 侧事实源在此归零）。
+    this.lifecycle.onSessionRegistered((sessionId) => {
+      this.exitedSessionIds.delete(sessionId)
+    })
     this.lifecycle.onSessionRegistered((sessionId) => {
       // U6（D2②）：session 附着触发能力对账（getAvailableModels vs 配置聚合，drift 经
       // setCapabilityDriftSink 上报 + runtime 日志）。一次调用，fire-and-forget——对账是
@@ -809,7 +839,15 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
           }
         }
 
-        this.broker.broadcast({ type: 'config.sessions', payload: { groups: this.listPersistedSessions() } })
+        // [E 程序 M1/M2] 退出收敛改走摘要增量通道（原 config.sessions 直调已删——整表
+        // 广播面收敛到 publisher 单点 [过渡] 通道）：置位 dead 簿记后经 publisher 发
+        // status='dead' 的 upsert（removed 帧会把它从列表抹掉，破坏 dead 语义的置灰 /
+        // 「重新打开」入口）。publisher 对 scanned 形态（注册表条目已删）+ exited 簿记
+        // 投影 dead；快照路径（scanner）同源一致（isSessionExited 读同一集合）。
+        // [E 程序 Phase 2] 列表刷新 = session.summary 增量帧（双壳 store upsert 消费）。
+        // publisher 未注入（测试装配）= no-op。
+        this.exitedSessionIds.add(sessionId)
+        this.summaryPublisher?.notifySessionChanged(sessionId, 'terminal')
         // session.exited（独立事件，区别于 message.error 的「单次消息失败」语义）：
         // 前端据此标记 session dead 态 + 插入 error 消息 + toast 提示。
         //（wave:perf-w09：exitedMsg 的 broadcast 路径已删——session 级单通道，上方 publish 唯一出口。）
@@ -827,6 +865,40 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
         console.error(`[session-service] onSessionExit convergence tail failed (sessionId=${sessionId}):`, e)
       }
     })
+  }
+
+  /**
+   * 注入摘要投影与增量发布单点（E 程序，组合根在 SessionService 构造后调用）。setter
+   * 注入同 setConfigService/setBtwService 惯例（避免破坏现有测试构造点）；未注入时
+   * 各触发点闭包 no-op（测试装配零变化）。
+   */
+  setSummaryPublisher(publisher: SessionSummaryPublisher): void {
+    this.summaryPublisher = publisher
+  }
+
+  /**
+   * 注入挂起待答 UI 请求计数源（E 程序 G4；组合根传 server.getPendingUiRequests 长度
+   * 闭包——server 构造早于本 Facade，闭包动态解析）。
+   */
+  setPendingUiCountSource(source: (sessionId: string) => number): void {
+    this.pendingUiCountSource = source
+  }
+
+  /**
+   * E 程序 M2：pi 进程已退出且未 restore 的簿记查询（退出收敛链置位，registerSession
+   * 复活清除）。IScannerSessionOps.isSessionExited 的实现——磁盘扫描路径经它报 dead
+   * 投影（SessionScanner 以本 Facade 作 svc 注入，成员需公开可见以满足窄接口）。
+   */
+  isSessionExited(sessionId: string): boolean {
+    return this.exitedSessionIds.has(sessionId)
+  }
+
+  /**
+   * E 程序 flushAll 读源（git 边沿全表 diff）：侧栏全量 summary 平铺。与
+   * listPersistedSessions 同源（scanner.listGrouped），仅形态差异（扁平 vs 分组）。
+   */
+  listAllSidebarSummaries(): SessionSummary[] {
+    return this.listPersistedSessions().flatMap((g) => g.sessions)
   }
 
   /**
@@ -1145,6 +1217,14 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
   }
   setSendMessageHook(hook: SendMessageHook): void { this.dispatcher.setSendMessageHook(hook) }
   listPersistedSessions(): SessionGroup[] { return this.scanner.listPersistedSessions() }
+
+  /**
+   * E 程序：单会话磁盘路径 summary 构造（SessionSummaryPublisher scanned 路径读口——
+   * 收割/冷会话 upsert 用；scanner.summaryOf 薄转发）。查无条目返回 undefined。
+   */
+  findScannedSummary(sessionId: string): SessionSummary | undefined {
+    return this.scanner.summaryOf(sessionId)
+  }
   /**
    * session.list 通用查询（W4b，设计 §3.3.1/§5-W4b）：按 surface / mainSessionId 派生分组
    * 列表——btw 线进通用列表的 runtime 侧入口（取代 renderer 侧 btw.list 拉取）。与
@@ -1259,23 +1339,16 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     return this.records.invalidateRecordEntries(sessionId, customType)
   }
 
-  /**
-   * [reload-closeout D2] 送达水位对账路径入口（agent_settled 触发，interpreter 经组合根
-   * 注入）。实现迁 session-records.ts——重跑同一条 fetch→merge→publish 管线，发布门 =
-   * 已发布快照水位（检查/发布门处曾丢的帧补发；扫描域门与 inflight 合并见该模块）。
-   */
+  /** [reload-closeout D2] 送达水位对账入口（实现与扫描域门见 session-records 同名方法）。 */
   reconcileRecordEntries(sessionId: string): void {
     return this.records.reconcileRecordEntries(sessionId)
   }
 
-  /**
-   * [U1 检查点·同 id 复活布防] 导入落地派生缓存失效委托（ImportService 组合根接线）：
-   * 实现迁 session-records.ts invalidateProjectionAfterImport——同 id 再导入 = 主文件
-   * 整文件替换，按会话 id 失效派生缓存与游标（旧游标续读会漏读新文件头部）。
-   */
-  invalidateProjectionAfterImport(sessionId: string): void {
-    return this.records.invalidateProjectionAfterImport(sessionId)
-  }
+  /** [B11① 尾帧收敛边沿] workflow 域 journal 事件源核对（实现迁 session-records.ts，语义见该模块）。 */
+  reconcileWorkflowJournal(sessionId: string): void { return this.records.reconcileWorkflowJournal(sessionId) }
+
+  /** [U1 检查点·同 id 复活布防] 导入落地派生缓存失效委托（实现见 session-records 同名方法）。 */
+  invalidateProjectionAfterImport(sessionId: string): void { return this.records.invalidateProjectionAfterImport(sessionId) }
 
   /**
    * 确保会话活跃;不存在则自动 restore。返回时该会话必已完整注册（sessions Map 条目在）——
@@ -1675,7 +1748,17 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     // Facade 其余状态，gitInfoReader 读点参数化后模块级化。W3 起三状态字段（modelId /
     // thinkingLevel / tokenCount）已从 SessionSummary 删除，replicated states 读点
     // （原 tokenCount 派生）随形参一并退役。
-    return buildSessionSummary(s, this.gitInfoReader)
+    // E 程序 G1/G4/M2：扩展投影事实源——sidecar 终态尾读（O(1) 缓存读）+ dead 簿记 +
+    // 派生视图计数 + 挂起表计数（pendingUiCountSource 未注入时字段缺省）。
+    const counts = this.records.getRunningCounts(s.id)
+    const extras: SessionSummaryProjectionExtras = {
+      outcome: s.sessionFilePath ? this.sessionStore.extractSessionOutcome(s.sessionFilePath) ?? undefined : undefined,
+      exited: this.exitedSessionIds.has(s.id),
+      runningSubagents: counts.runningSubagents,
+      runningWorkflows: counts.runningWorkflows,
+      ...(this.pendingUiCountSource !== undefined ? { pendingUiRequests: this.pendingUiCountSource(s.id) } : {}),
+    }
+    return buildSessionSummary(s, this.gitInfoReader, extras)
   }
 
   getSession(sessionId: string): IManagedSessionView | undefined { return this.lifecycle.get(sessionId) }

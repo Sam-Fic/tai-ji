@@ -1444,28 +1444,21 @@ beforeEach(() => {
     expect(r.thinkingLevel).toBe("high");
   });
 
-  it("override path: explicit unsupported thinkingLevel → throws (no silent clamp)", () => {
+  it("override path: explicit unsupported thinkingLevel → clamped to the model's highest available level", () => {
     const m = makeModel({
       id: "limited-model",
       provider: "lp",
       reasoning: true,
-      thinkingLevelMap: { low: 1, medium: 2 }, // 不含 xhigh
+      thinkingLevelMap: { low: 1, medium: 2 }, // pi 语义：off..medium 支持，xhigh 需显式声明
     });
     const reg = makeRegistry([m]);
-    let msg = "";
-    try {
-      resolveModel(undefined, reg, { model: "lp/limited-model", thinkingLevel: "xhigh" });
-    } catch (e) {
-      msg = (e as Error).message;
-    }
-    // 显式指定了档位 → 不可用即抛错（不静默降到最高可用档），错误含请求值 + 可用档位 + 恢复指引
-    expect(msg).toContain('thinkingLevel "xhigh" is not available for model "limited-model"');
-    expect(msg).toContain("Available levels for this model: low, medium");
-    expect(msg).toContain("Recovery:");
-    expect(msg).toContain("never silently");
+    const r = resolveModel(undefined, reg, { model: "lp/limited-model", thinkingLevel: "xhigh" });
+    // 2026-12 四象限：档位不可用 → 该模型最高可用档（同模型内换档；模型本身错误仍抛错），并留 warn
+    expect(r.thinkingLevel).toBe("medium");
+    expect(loggerMock.warn).toHaveBeenCalledWith(expect.stringContaining("not available for model"));
   });
 
-  it("agentConfig.thinkingLevel explicit unsupported → throws too（配置显式同权）", () => {
+  it("agentConfig.thinkingLevel explicit unsupported → clamped too（配置显式同权）", () => {
     const m = makeModel({
       id: "cfg-model",
       provider: "cp",
@@ -1473,17 +1466,16 @@ beforeEach(() => {
       thinkingLevelMap: { low: 1, medium: 2 },
     });
     const reg = makeRegistry([m]);
-    expect(() =>
-      resolveModel(
-        { name: "worker", systemPrompt: "", model: "cp/cfg-model", thinkingLevel: "xhigh" },
-        reg,
-        undefined,
-        ctxModel,
-      ),
-    ).toThrow(/thinkingLevel "xhigh" is not available/);
+    const r = resolveModel(
+      { name: "worker", systemPrompt: "", model: "cp/cfg-model", thinkingLevel: "xhigh" },
+      reg,
+      undefined,
+      ctxModel,
+    );
+    expect(r.thinkingLevel).toBe("medium");
   });
 
-  it("paramOverride.thinkingLevel（无 model）+ agentConfig.model → 显式档位不被丢弃，按该模型校验", () => {
+  it("paramOverride.thinkingLevel（无 model）+ agentConfig.model → 显式档位不被丢弃，按该模型裁决", () => {
     const m = makeModel({
       id: "cross-model",
       provider: "xp",
@@ -1491,14 +1483,14 @@ beforeEach(() => {
       thinkingLevelMap: { low: 1 },
     });
     const reg = makeRegistry([m]);
-    expect(() =>
-      resolveModel(
-        { name: "worker", systemPrompt: "", model: "xp/cross-model" },
-        reg,
-        { thinkingLevel: "high" },
-        ctxModel,
-      ),
-    ).toThrow(/thinkingLevel "high" is not available for model "cross-model"/);
+    // 不可用档位（xhigh 需显式 map 项）→ 钳到该模型最高可用档（off..high → high）
+    const clamped = resolveModel(
+      { name: "worker", systemPrompt: "", model: "xp/cross-model" },
+      reg,
+      { thinkingLevel: "xhigh" },
+      ctxModel,
+    );
+    expect(clamped.thinkingLevel).toBe("high");
     // 可用档位时按调用方显式档位生效（同一条组合链的放行范围）
     const ok = resolveModel(
       { name: "worker", systemPrompt: "", model: "xp/cross-model" },
@@ -1663,10 +1655,11 @@ beforeEach(() => {
     expect(r.thinkingLevel).toBe("high");
   });
 
-  it('串里的档位该模型不可用 → 抛错（与独立字段同口径，不静默换档）', () => {
+  it('串里的档位该模型不可用 → 钳到该模型最高可用档（与独立字段同口径）', () => {
     const m = makeModel({ id: "r", provider: "p", reasoning: true, thinkingLevelMap: { low: 1 } });
     const reg = makeRegistry([m]);
-    expect(() => resolveModel(undefined, reg, { model: "p/r:xhigh" })).toThrow(/not available for model/);
+    // map 存在但未声明 xhigh → 不可用 → off..high 的最高档
+    expect(resolveModel(undefined, reg, { model: "p/r:xhigh" }).thinkingLevel).toBe("high");
   });
 
   it('调用参数串的档位优先于 frontmatter 档位', () => {
@@ -1742,21 +1735,26 @@ beforeEach(() => {
   loggerMock.warn.mockClear();
   loggerMock.error.mockClear();
 });
-  it("returns [] when reasoning false", () => {
-    expect(availableThinkingLevels({ reasoning: false })).toEqual([]);
+  it("non-reasoning → ['off']（pi getSupportedThinkingLevels 同义）", () => {
+    expect(availableThinkingLevels({ reasoning: false })).toEqual(["off"]);
   });
-  it("returns [] when no thinkingLevelMap", () => {
-    expect(availableThinkingLevels({ reasoning: true })).toEqual([]);
+  it("reasoning 无 map → off..high（xhigh/max 必须由 map 显式声明）", () => {
+    expect(availableThinkingLevels({ reasoning: true })).toEqual(["off", "minimal", "low", "medium", "high"]);
   });
-  it("filters THINKING_ORDER to non-null map entries, ascending", () => {
+  it("有 map → off..high 仅被显式 null 排除；缺席视为支持（pi 语义）", () => {
     expect(
       availableThinkingLevels({ reasoning: true, thinkingLevelMap: { off: 0, high: 2, low: 1, xhigh: 3 } }),
-    ).toEqual(["off", "low", "high", "xhigh"]);
+    ).toEqual(["off", "minimal", "low", "medium", "high", "xhigh"]);
+  });
+  it("map 中 null = 显式不支持（off..high 段）", () => {
+    expect(
+      availableThinkingLevels({ reasoning: true, thinkingLevelMap: { high: null } }),
+    ).toEqual(["off", "minimal", "low", "medium"]);
   });
 
   it("P2: includes 'max' as the last level (THINKING_ORDER SSOT derived)", () => {
     const levels = availableThinkingLevels({ reasoning: true, thinkingLevelMap: { off: 0, low: 1, high: 2, xhigh: 3, max: 4 } });
-    expect(levels).toEqual(["off", "low", "high", "xhigh", "max"]);
+    expect(levels).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
     expect(levels.slice(-3)).toEqual(["high", "xhigh", "max"]);
   });
 });
@@ -1993,11 +1991,10 @@ beforeEach(() => {
     expect(r.thinkingLevel).toBe("medium");
   });
 
-  it("显式候选档位对新模型不可用 → 抛错（不静默降级，§6.2）", () => {
-    const onlyMedium = makeModel({ id: "target", provider: "ovr", reasoning: true, thinkingLevelMap: { medium: true } });
-    expect(() =>
-      resolveModel(undefined, makeRegistry([onlyMedium]), undefined, undefined, { model: "ovr/target", thinkingLevel: "xhigh" }),
-    ).toThrow(/thinkingLevel "xhigh" is not available/);
+  it("显式候选档位对新模型不可用 → 钳到该模型最高可用档（§6.2 候选链裁决）", () => {
+    const withMap = makeModel({ id: "target", provider: "ovr", reasoning: true, thinkingLevelMap: { medium: true } });
+    const r = resolveModel(undefined, makeRegistry([withMap]), undefined, undefined, { model: "ovr/target", thinkingLevel: "xhigh" });
+    expect(r.thinkingLevel).toBe("high");
   });
 });
 

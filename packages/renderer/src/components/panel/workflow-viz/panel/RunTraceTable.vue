@@ -126,7 +126,7 @@ interface TraceRow {
 }
 
 /**
- * 停止着色映射（D9 全枚举）：failed/time_limited → 失败色系；done/cancelled/
+ * 停止着色映射（D9 口径）：failed → 失败色系（退役词经 default 臂同落失败族）；done/cancelled/
  * partially_succeeded/undefined → 中性停止色；interrupted（暂停态，无 outcome）→
  * 中性停止色。非停止在途 = accent 蓝脉冲（不叠加）。
  * [subagent-observability §3.3.8] partially_succeeded 是 run 级聚合形态（成员交付债
@@ -139,13 +139,15 @@ function stoppedColorOf(runStatus: WorkflowRunStatus, outcome: WorkflowRunOutcom
   if (runStatus === 'interrupted') return 'text-neutral-mid'
   switch (outcome) {
     case 'failed':
-    case 'time_limited':
       return 'text-danger'
     case 'done':
     case 'cancelled':
     case 'partially_succeeded':
     case undefined:
       return 'text-neutral-mid'
+    default:
+      // 退役词形态防御兜底：落失败族（D9 口径 failed/time_limited → 失败色系）
+      return 'text-danger'
   }
 }
 

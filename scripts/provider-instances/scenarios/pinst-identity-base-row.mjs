@@ -270,7 +270,7 @@ async function seg2SuppressCatalog(ctx) {
     })
   }
   // 首实例在位时 opendesign 是实例行 → 模型进 model.list（与段 1 的空集构成门控对照）。
-  // 模型集 = 模板 ⊕ 远程元数据补丁（getBaseVisibleModels 单点），故只断言非空且含快照模板
+  // 模型集 = 模板 ⊕ 远程元数据补丁（getBaseDefinitionModels 单点），故只断言非空且含快照模板
   // 首个模型 id——不锁全集条数，避免远程元数据缓存有无造成环境相关假红。
   const ml2 = await modelIdsOf(protocol, BASE)
   ev.assert(

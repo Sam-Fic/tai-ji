@@ -55,10 +55,10 @@ export const SubagentStartParams = Type.Object({
     // 属跨工具通用纪律，收敛到 <available_subagents> 注入段（subagent-list-injector.ts
     // SUBAGENT_DISPATCH_SHARED_RULES）说一次，原文见 git 历史。Resolution order
     // 是本参数的功能语义（三层优先级链），保留。
-    description: 'Model override in "provider/modelId" format. CASE-SENSITIVE — must equal a registry entry exactly; mismatches are rejected with "Did you mean" suggestions (retry with the exact string). Resolution order (top wins): this param > agent .md frontmatter > the main agent\'s current model. A missing or unauthorized explicit model THROWS — no silent fallback.',
+    description: 'Model override in "provider/modelId" format. CASE-SENSITIVE — must equal a registry entry exactly; mismatches are rejected with "Did you mean" suggestions (retry with the exact string). Resolution order (top wins): this param > agent .md frontmatter > the main agent\'s current model. A missing or unauthorized explicit model THROWS — no silent fallback. Omit to inherit.',
   })),
   thinkingLevel: Type.Optional(StringEnum(THINKING_ORDER, {
-    description: "Thinking depth override (THINKING_ORDER SSOT, includes 'max'). Omit for the model's highest available level.",
+    description: "Thinking depth (THINKING_ORDER SSOT, includes 'max'). Requires a model — pass model too (an agent .md frontmatter model also counts); thinking alone is rejected. With a model: that level, or that model's highest available level when the level is not supported. Omit with no model at all: inherits the main agent's current model and thinking level.",
   })),
   skillPath: Type.Optional(Type.String({
     description:
@@ -127,11 +127,14 @@ const SubagentsMember = Type.Object({
   model: Type.Optional(Type.String({
     description:
       "Member-level model in 'provider/modelId' format. Overrides the run-level 'model' — set it to " +
-      "isolate this member from a failing provider. Omit to inherit.",
+      "isolate this member from a failing provider. Omit to inherit (run-level model, then agent " +
+      "frontmatter, then the main agent's current model).",
   })),
   thinkingLevel: Type.Optional(StringEnum(THINKING_ORDER, {
     description:
-      "Member-level thinking depth; overrides the run-level 'thinkingLevel'. Omit to inherit.",
+      "Member-level thinking depth; overrides the run-level 'thinkingLevel'. Requires a model " +
+      "(this level, run level, or the agent frontmatter) — thinking alone is rejected. A level the " +
+      "model does not support falls back to that model's highest available level.",
   })),
 });
 
@@ -156,12 +159,14 @@ export const SubagentsParams = Type.Object({
     // 批内继承 run 级值（$MODEL）是本参数的功能语义，保留。
     description:
       "Run-level default model in 'provider/modelId' format — members WITHOUT their own 'model' inherit it. " +
-      "To isolate a member from a failing provider, set that member's own 'model' instead.",
+      "To isolate a member from a failing provider, set that member's own 'model' instead. " +
+      "Omit to inherit (agent frontmatter, then the main agent's current model).",
   })),
   thinkingLevel: Type.Optional(StringEnum(THINKING_ORDER, {
     description:
       "Run-level default thinking depth — members WITHOUT their own 'thinkingLevel' inherit it. " +
-      "Omit to default each agent to its model's highest available level.",
+      "Requires a run-level 'model' (member/frontmatter models do not count for the run-level default) — " +
+      "thinking alone is rejected. Omit to default each agent to its model's highest available level.",
   })),
   slug: Type.Optional(Type.String({
     description: "Batch label (max 35 chars, kebab-case) shown on the conversation block and run list. Omit to auto-generate.",
@@ -263,5 +268,42 @@ export const SubagentMessageParams = Type.Object({
     prompt: Type.Optional(Type.String({
       description: "Continuation instruction. Omitted = standard handover frame (reconstruct done/remaining, continue). Whitespace-only treated as omitted.",
     })),
+  })),
+});
+
+// ── subagent_set_model：改已有子代理 / workflow run 的模型与档位（2026-12） ──
+
+/**
+ * 四象限规则（与 create 同族，2026-12 用户裁决）：
+ *   - model + thinking → 按指定；档位在该模型不可用 → 该模型最高可用档
+ *   - 仅 thinking     → 报错（模型必填，推断不出档位属于谁）
+ *   - 仅 model        → 该模型最高可用档
+ * 「都不给」在 set-model 无意义（无操作）→ model 必填。
+ *
+ * 目标二选一：subagentId（chat 域 record）或 runId（workflow run 级，逐成员转发 +
+ * run 级覆盖记账）。模型存在性 / 凭据 / 档位由 core 的 setModel 编排校验（
+ * assertModelInCatalog + resolveModel 预检），本 schema 只做形状约束。
+ */
+export const SubagentSetModelParams = Type.Object({
+  subagentId: Type.Optional(Type.String({
+    description:
+      "Target subagent record id (from subagent_start / subagent_manage list). " +
+      "Exactly one of subagentId or runId is required.",
+  })),
+  runId: Type.Optional(Type.String({
+    description:
+      "Target workflow run id — switches every member (and records the override for not-yet-dispatched " +
+      "steps; terminal runs are rejected). Exactly one of subagentId or runId is required.",
+  })),
+  model: Type.String({
+    description:
+      'Model in "provider/modelId" format. CASE-SENSITIVE, must equal a registry entry exactly — ' +
+      'an unknown model fails before anything changes. This parameter is REQUIRED: a thinking level ' +
+      'alone has no model to belong to.',
+  }),
+  thinkingLevel: Type.Optional(StringEnum(THINKING_ORDER, {
+    description:
+      "Thinking depth. Omit for the model's highest available level; a level the model does not " +
+      "support also falls back to its highest available level.",
   })),
 });

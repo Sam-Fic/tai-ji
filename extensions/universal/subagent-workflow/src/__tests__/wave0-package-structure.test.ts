@@ -13,7 +13,7 @@
  * - subagent_start/manage/message 三工具名：interface/tool/__tests__/subagent-tool-actions.test.ts
  * - subagents tool：interface/tool/__tests__/tool-subagents.test.ts
  * - workflow_run / workflow_control：interface/tool/__tests__/tool-workflow.test.ts
- * - workflow-script：interface/tool/__tests__/tool-workflow-script.test.ts
+ * - message_manage：interface/tool/__tests__/message-manage-tool.test.ts
  * - /subagents 命令：__tests__/sdk-contract.test.ts + rpc-command-handling.test.ts
  * - /workflows 命令：interface/command/__tests__/commands-open.test.ts / commands-resume.test.ts
  * - subagent-bg-notify renderer：__tests__/contract.notify-custom-types.test.ts
@@ -78,16 +78,16 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       mod.default(mounted.api);
     }, 30_000);
 
-    it("AC-1.1: registers 7 tools (subagent 组三件 + subagent_batch + workflow 组两件 + workflow-script)", () => {
-      // D3 拆分后 7 tools: subagent_start/manage/message (from subagents) + subagent_batch +
-      // workflow_run/workflow_control + workflow-script
+    it("AC-1.1: registers 7 tools (subagent 组三件 + subagent_batch + workflow 组两件 + message_manage)", () => {
+      // 7 tools: subagent_start/manage/message (from subagents) + subagent_batch +
+      // workflow_run/workflow_control + message_manage（workflow_script 已随 cleanup-legacy 退役）
       expect(mounted.tools).toContain("subagent_start");
       expect(mounted.tools).toContain("subagent_manage");
       expect(mounted.tools).toContain("subagent_message");
       expect(mounted.tools).toContain("subagent_batch");
       expect(mounted.tools).toContain("workflow_run");
       expect(mounted.tools).toContain("workflow_control");
-      expect(mounted.tools).toContain("workflow_script");
+      expect(mounted.tools).toContain("message_manage");
       expect(mounted.tools.length).toBeGreaterThanOrEqual(7);
     });
 

@@ -144,10 +144,13 @@ function onDismiss(): void {
     :open="open && hasContent"
     :title="t('mobile.sheet.formTitle')"
     :description="suspendHintVisible ? t('mobile.sheet.submitSuspended') : undefined"
+    :hide-title="request !== undefined"
     @update:open="!$event && onDismiss()"
   >
     <!-- form 类请求节（choice/text/schedule 题型自包含子组件；根节 testid 由
-         FormRequestSection 根 div 自带——此处 attrs 会覆盖根元素同名属性，不另传） -->
+         FormRequestSection 根 div 自带——此处 attrs 会覆盖根元素同名属性，不另传）。
+         form 节在场时隐藏 Sheet 可见标题（一题一屏 stepper 的进度条 + kicker 即视觉头；
+         读屏仍播「待回答」）——替代旧「Sheet 标题 + head 首题全文」双标题 -->
     <FormRequestSection
       :request="request"
       :suspended="submitSuspended"

@@ -89,8 +89,8 @@ export function deriveWorkflowRunElapsedMs(
 /**
  * 单 run 事件流缓存条目（workflow-visualization D11②：overlay 关闭不清——重开秒显；
  * session 删除随 clearSession 清；LRU 上界 5）。错误二分数据源（设计 §3.1-2 降级路径）：
- * errorCode = 结构化领域回执（record_not_found——静态指引无重试按钮）；errorMessage =
- * RPC 通道错误（暂时性失败——子页错误 + 重试按钮）。
+ * errorCode = 结构化领域回执（record_not_found / legacy_format_unsupported——静态指引
+ * 无重试按钮）；errorMessage = RPC 通道错误（暂时性失败——子页错误 + 重试按钮）。
  */
 export interface WorkflowRunEventsEntry {
   /** 归属主 session（clearSession 按 sid 反查清理的依据）。 */
@@ -98,7 +98,7 @@ export interface WorkflowRunEventsEntry {
   status: 'loading' | 'ready' | 'error'
   /** 事件流原文行（status === 'ready' 时有值；行形态含截断标注，见 WorkflowRunEventEntry）。 */
   events?: WorkflowRunEventEntry[]
-  /** 结构化领域回执错误码（协议闭集 = record_not_found）。 */
+  /** 结构化领域回执错误码（协议闭集 = record_not_found | legacy_format_unsupported）。 */
   errorCode?: WorkflowRunEventsErrorCode
   /** RPC 通道错误消息（恢复指引展示位）。 */
   errorMessage?: string

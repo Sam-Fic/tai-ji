@@ -144,6 +144,16 @@ export type { SegmentsMetadataFile, SegmentsMetadataEntry } from './message-meta
 export type {
   SessionStatus, SessionSummary, SessionGroup, SessionSurface,
 } from './session'
+// 会话列表行谓词单源（E 程序 G8/M3）：deriveSessionListStatus / isSessionListRunning /
+// hasSessionBackgroundWork / hasPendingUiAsk / isSubagentRecordRunning /
+// isWorkflowRecordRunning / sessionSummaryEquals —— runtime
+// publisher、core、双壳共同 import 防副本漂移；规则本体见模块头注释，副本拦截 =
+// scripts/check-session-predicate-single-source.mjs。
+export {
+  deriveSessionListStatus, isSessionListRunning, hasSessionBackgroundWork, hasPendingUiAsk,
+  isSubagentRecordRunning, isWorkflowRecordRunning, sessionSummaryEquals,
+} from './session-list-predicates'
+export type { SessionListOutcome } from './session-list-predicates'
 // session 归档域共享契约（session-archive 设计 §7 D3 簿记 schema + D5 RPC 消息，
 // 实施计划 u-foundation：ArchiveSummary / 簿记 schema 与解析校验 / 三 RPC payload /
 // 错误码词表——runtime ArchiveService、renderer 归档视图、session-reader 三端共同
@@ -161,6 +171,8 @@ export type {
   SessionArchiveRequest, SessionArchiveReply,
   SessionUnarchiveRequest, SessionUnarchiveReply,
   SessionPurgeArchiveRequest, SessionPurgeArchiveReply,
+  SessionPurgeArchiveBatchRequest, SessionPurgeArchiveBatchReply,
+  SessionPurgeBatchEntryResult,
   ConfigArchivesReply,
 } from './archive'
 export {
@@ -378,7 +390,7 @@ export { PI_HOLDER_SOCKET_ENV, APP_VERSION_ENV, PI_BINARY_SHA256_ENV, MAIN_PID_E
 // Electron IPC 通道名 SSOT（u-foundation：全量 invoke / 推送通道常量——preload 与
 // main 两侧注册 import 消费，renderer 经 preload electronAPI 方法面间接使用）。
 export {
-  RENDERER_LOG, IMAGE_CACHE_WRITE, DEBUG_RUN_LOG_RETENTION, DIAGNOSTICS_EXPORT_BUNDLE, DIAGNOSTICS_HEAP_SAMPLE, SESSION_EXPORT_JSONL, LOCAL_FILE_SERVABLE, LOCAL_FILE_READ,
+  RENDERER_LOG, IMAGE_CACHE_WRITE, DEBUG_RUN_LOG_RETENTION, DIAGNOSTICS_EXPORT_BUNDLE, DIAGNOSTICS_HEAP_SAMPLE, SESSION_EXPORT_JSONL, LOCAL_FILE_SERVABLE, LOCAL_FILE_READ, LOCAL_FILE_OPEN_IN_BROWSER,
   RUNTIME_PORT, RUNTIME_ERROR, RUNTIME_RESTARTING, RUNTIME_FAILED, GET_RUNTIME_START_ERROR, RUNTIME_RESTART,
   // 连接目标快照读口（connection-datasync-ssot §6.1，u1 同批接线 preload / renderer ipc）
   GET_RUNTIME_TARGET_SNAPSHOT,
@@ -397,8 +409,8 @@ export {
 export type {
   LocalFileServableReason,
   LocalFileServableResult,
-  LocalFileReadReason,
-  LocalFileReadResult,
+  LocalFileReadReason, LocalFileReadResult,
+  LocalFileOpenReason, LocalFileOpenResult,
 } from './ipc-payloads'
 // renderer-log 通道 payload 类型（u2：preload ElectronAPI 签名与 main
 // handler 校验共用同一形态声明，防两端漂移；main 侧仍做运行时再校验，见 ipc-payloads.ts 头注释）。
@@ -458,16 +470,18 @@ export type { RendererHeapSample, RendererHeapSampleTrigger } from './ipc-payloa
 // u1c main 两 writer 共用，禁止复制定义；纯类型/常量无 node 依赖，barrel 安全）。
 export type {
   CrashJournalLayer,
+  MinidumpLayer,
   CrashJournalEventName,
   CrashJournalReason,
   CrashJournalMemPressure,
   CrashJournalSystemReport,
+  MinidumpSummary,
   CrashJournalEvent,
   CrashJournalFileRole,
   CrashJournalWriterOptions,
   CrashJournalWriter,
 } from './crash-journal-schema'
-export { CRASH_JOURNAL_LAYERS, CRASH_JOURNAL_EVENTS, CRASH_JOURNAL_KNOWN_REASONS } from './crash-journal-schema'
+export { CRASH_JOURNAL_LAYERS, CRASH_JOURNAL_EVENTS, CRASH_JOURNAL_KNOWN_REASONS, MINIDUMP_LAYERS } from './crash-journal-schema'
 // 出站 env 契约 SSOT + 子进程 env 构建器（纯常量/纯函数无 node 依赖，renderer barrel 安全）。
 // main 进程 safe-env 薄封装与 runtime infra/spawn-env.ts 门面均经此消费。
 export type { BuildOutboundChildEnvOptions, SpawnEnvForwardEntry } from './spawn-env-contract'
@@ -549,6 +563,9 @@ export {
   isSubagentVirtualId,
   extractSubagentId,
   extractMainSessionId,
+  // [cleanup-legacy] agentcall: 通道出口保留（runtime vid 守卫测试与 renderer 兼容
+  // 分支经 barrel 消费——通道构造点已清零，零活跃入口构造 agentcall:，本出口仅为
+  // 存量消费面的导入兼容；E23 全量联动拆除随 renderer 禁触面另行收口）
   AGENTCALL_PREFIX,
   agentCallVirtualId,
   isAgentCallVirtualId,
@@ -657,7 +674,6 @@ export type {
   WorkflowDagParallelGroup,
   WorkflowDagLoop,
   WorkflowDag,
-  WorkflowDagFinding,
 } from './workflow'
 // [W2 D8] 状态中文显示名词表运行时常量（ALL = 值域全集 / LABELS = outcome → 中文
 // 显示名（成功/失败/已取消/已超时/部分成功），通知渲染与 tray 文案消费它 / COVERAGE_LOCK =
@@ -683,11 +699,11 @@ export {
   WORKFLOW_RUN_EVENT_TYPES_ALL,
   WORKFLOW_RUN_EVENT_ENTRY_COVERAGE_LOCK,
 } from './workflow'
-// [可视化 U2] DAG 跨侧运行时常量单源（workflow-dag.ts 纯常量模块）——renderer 经
-// 包根消费（dag/layout 空缺省分区消隐判据 + dag/callpoint-name 模板名变量段标记）；
-// subagent-core 经 './workflow-dag' subpath 消费（解析器产出侧，bundle 内联——见
-// 该模块头注释）。
-export { WORKFLOW_DAG_DEFAULT_PHASE, WORKFLOW_DAG_VAR_MARKER } from './workflow-dag'
+// [可视化 U2] DAG 跨侧运行时常量单源（workflow-dag.ts 纯常量模块）——workflow2
+// 骨架→兼容 DAG 派生视图（runtime workflow2-events-entry）经包根消费缺省分区名。
+// （VAR_MARKER 已随 core 解析器方言族拆除 E28 删除；'./workflow-dag' subpath 出口
+// 同步移除——唯一 subpath 消费方是已拆除的解析器。）
+export { WORKFLOW_DAG_DEFAULT_PHASE } from './workflow-dag'
 // pi-preset 用具名导出（S-SH-3）：避免 export * 导致的命名冲突与 tree-shaking 不友好。
 // 所有 type / const / 运行时检查均显式列出，新增导出时同步在此登记。
 export type {

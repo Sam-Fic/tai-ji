@@ -9,7 +9,8 @@
  *
  * fake pi/ctx（不 import Pi SDK 真实实现，harness 对齐 __tests__/event-adapter.test.ts）。
  *
- * no-progress-thresholds.test.ts 已并入本文件（test-growth files 并簇，2026-12-11）。
+ * no-progress-thresholds.test.ts 已并入本文件（test-growth files 并簇，2026-12-11）；
+ * liveness.test.ts（defer 通知去重判定纯函数）已并入（test-growth cpuSeconds 棘轮，2026-12-14）。
  */
 import type { AgentEndEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
@@ -21,6 +22,7 @@ import {
 import { resumeToActiveState } from "../adapters/command-adapter";
 import { handleAgentEnd } from "../adapters/event-handlers/agent-end";
 import { createGoalState } from "../engine/goal";
+import { pendingSetChanged } from "../engine/liveness";
 import type { GoalRuntimeState } from "../engine/types";
 import { continuationPrompt } from "../projection/prompts";
 import { createGoalSession, type GoalSession } from "../session";
@@ -561,5 +563,31 @@ describe("计数 episode 重置", () => {
 		).toBe(true);
 		expect(session.state!.status).toBe("active");
 		expect(session.state!.noProgressTurns).toBe(0);
+	});
+});
+
+// ═══════════════════════════════════════════════════════
+// 并入自 liveness.test.ts（test-growth cpuSeconds 棘轮，2026-12-14）
+// engine/liveness.ts 纯函数：defer 通知去重判定。行为级 defer 去重（经 handleAgentEnd）
+// 的覆盖在上方 continuation 段落。
+// ═══════════════════════════════════════════════════════
+
+describe("pendingSetChanged", () => {
+	it("集合相同（含顺序不同）→ 无变化", () => {
+		expect(pendingSetChanged(["a", "b"], ["b", "a"])).toBe(false);
+		expect(pendingSetChanged([], [])).toBe(false);
+	});
+
+	it("首次进入 defer（last 为空）或有增删 → 变化", () => {
+		expect(pendingSetChanged(["a"], [])).toBe(true);
+		expect(pendingSetChanged(["a"], ["a", "b"])).toBe(true);
+		expect(pendingSetChanged(["a", "c"], ["a", "b"])).toBe(true);
+	});
+});
+
+describe("createGoalState — defer 去重锚初始化", () => {
+	it("新 goal 的 defer 去重锚从空集开始", () => {
+		const state = createGoalState("obj");
+		expect(state.lastDeferredPendingIds).toEqual([]);
 	});
 });

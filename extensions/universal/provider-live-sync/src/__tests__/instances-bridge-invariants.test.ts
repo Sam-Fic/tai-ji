@@ -11,8 +11,7 @@
  *   判定与 pi 实装 isCommandConfigValue 逐输入对拍（本桥是它的字面量镜像）；
  * - **实例不携带端点（2026-12-04 设计修订）**：存量 baseUrl / headers / authHeader 键读侧
  *   剥除（不判损坏），注册面 = { name?, apiKey? }（+ 显式携带清单），条目端点按 base 定义
- *   原样透传；同 id 首实例撤销 / 重建 / 确认失败时 touched 经 rebuildAfterInstanceWithdrawal
- *   交给目录投喂桥原位重灌（共享注册项语义）；
+ *   随注册项（条目不自带端点，显式清单条目也是 base 定义里的模型对象）；
  * - **后缀实例显式携带 base 的操作能力**：classifiers / images 按 api 委托，图像 /
  *   分类器模型进清单。
  *
@@ -30,7 +29,6 @@ import {
   getBuiltinImageModels,
   getBuiltinModels,
 } from '@earendil-works/pi-ai/providers/all'
-import type { CatalogOverlayBridge } from '../catalog-bridge.ts'
 import type { ProviderInstance } from '../instances-bridge.ts'
 import { injectProviderInstances, toRegistrationPlan } from '../instances-bridge.ts'
 // runtime ProviderInstancesStore（本桥损坏判定的 SSOT 侧）：跨包源码消费先例 =
@@ -105,8 +103,8 @@ function registeredConfig(pi: SpyPi, id: string): ProviderConfig {
   return call[1] as ProviderConfig
 }
 
-function bridgeOf(pi: ExtensionAPI, overlayBridge: CatalogOverlayBridge | null = null) {
-  const bridge = injectProviderInstances(pi, overlayBridge)
+function bridgeOf(pi: ExtensionAPI) {
+  const bridge = injectProviderInstances(pi)
   if (bridge === null) throw new Error('bridge must be non-null under test env')
   return bridge
 }
@@ -173,24 +171,6 @@ function pendingQueuePi() {
       return diagnostics
     },
   }
-}
-
-type OverlaySpy = CatalogOverlayBridge & { rebuildAfterInstanceWithdrawal: ReturnType<typeof vi.fn> }
-
-function spyOverlay(): OverlaySpy {
-  return {
-    reconcile: () => false,
-    baseModels: () => null,
-    rebuildAfterInstanceWithdrawal: vi.fn(),
-  } as unknown as OverlaySpy
-}
-
-/** 最近一次 rebuildAfterInstanceWithdrawal 的入参（被撤销的同 id）。 */
-function lastReinstate(overlay: OverlaySpy): string[] {
-  const call = overlay.rebuildAfterInstanceWithdrawal.mock.calls.at(-1)
-  if (call === undefined) throw new Error('rebuildAfterInstanceWithdrawal was not called')
-  const [touched] = call as unknown as [Iterable<string>]
-  return [...touched]
 }
 
 async function callHook(config: ProviderConfig): Promise<Array<{ baseUrl?: string }> | undefined> {
@@ -317,13 +297,13 @@ describe('R12：command 形态凭据读侧拒绝', () => {
     }
     const corpus = ['!echo x', '!', '!!x', '! $NOT_A_REFERENCE', 'sk-plain', '$TEAM_KEY', '${TEAM_KEY}', 'sk-!x', ' $SPACE_PREFIX', '$!escaped', '']
     for (const apiKey of corpus) {
-      const result = toRegistrationPlan({ id: `${BASE}-2`, instanceOf: BASE, apiKey }, null)
+      const result = toRegistrationPlan({ id: `${BASE}-2`, instanceOf: BASE, apiKey })
       expect(result.status === 'skipped', JSON.stringify(apiKey)).toBe(pi.isCommandConfigValue(apiKey))
     }
   })
 })
 
-// ── 实例不携带端点（2026-12-04 设计修订）：存量端点键剥除 + touched 原位重灌 ──────────
+// ── 实例不携带端点（2026-12-04 设计修订）：存量端点键剥除 ─────────────────────────
 
 describe('实例不携带端点（2026-12-04 设计修订）', () => {
   it('后缀实例带存量 baseUrl 键：读侧剥除——注册面无 provider 级端点，清单与钩子发布按 base 定义端点透传', async () => {
@@ -351,65 +331,23 @@ describe('实例不携带端点（2026-12-04 设计修订）', () => {
         authHeader: true,
       } as ProviderInstance,
     ])
-    const overlay = spyOverlay()
     const pi = spyPi()
-    bridgeOf(pi, overlay)
+    bridgeOf(pi)
 
     const config = registeredConfig(pi, BASE)
     expect(config.models).toBeUndefined()
     expect(config.baseUrl).toBeUndefined()
     expect(config.headers).toBeUndefined()
     expect(config.authHeader).toBeUndefined()
-    expect(overlay.rebuildAfterInstanceWithdrawal).not.toHaveBeenCalled()
   })
 
-  it('对账确认不触发重灌；同 id 实例重建 / 移除时 touched 带上它（共享注册项被清），后缀实例不进 touched', () => {
-    writeInstances([
-      { id: BASE, instanceOf: BASE, apiKey: 'k' },
-      { id: `${BASE}-2`, instanceOf: BASE, apiKey: 'k2' },
-    ])
-    const overlay = spyOverlay()
-    const h = pendingQueuePi()
-    const bridge = bridgeOf(h.pi, overlay)
-    h.flush()
-    expect(overlay.rebuildAfterInstanceWithdrawal).not.toHaveBeenCalled()
-
-    // 确认注册：无撤销
-    bridge.reconcile()
-    expect(overlay.rebuildAfterInstanceWithdrawal).not.toHaveBeenCalled()
-
-    // 两条都改 key → 重建；只有同 id 那条进 touched
-    writeInstances([
-      { id: BASE, instanceOf: BASE, apiKey: 'k-new' },
-      { id: `${BASE}-2`, instanceOf: BASE, apiKey: 'k2-new' },
-    ])
-    bridge.reconcile()
-    expect(lastReinstate(overlay)).toEqual([BASE])
-
-    // 同 id 实例移除：共享注册项被清，目录投喂桥原位重灌
-    writeInstances([{ id: `${BASE}-2`, instanceOf: BASE, apiKey: 'k2-new' }])
-    bridge.reconcile()
-    expect(lastReinstate(overlay)).toEqual([BASE])
-  })
-
-  it('同 id 实例确认注册失败：撤销后 touched 带上它（目录投喂桥原位重灌）', () => {
-    writeInstances([{ id: BASE, instanceOf: BASE, apiKey: 'k' }])
-    const overlay = spyOverlay()
-    const h = pendingQueuePi()
-    const bridge = bridgeOf(h.pi, overlay)
-    h.flush()
-
-    h.reject.add(BASE)
-    bridge.reconcile()
-    expect(lastReinstate(overlay)).toEqual([BASE])
-  })
 })
 
 // ── 后缀实例显式携带 base 的操作能力 ──────────────────────────────────────────────
 
 describe('后缀实例显式携带 base 的操作能力', () => {
   it('classify / generateImages 按模型 api 委托内置 provider，图像 / 分类器模型进清单', () => {
-    const result = toRegistrationPlan({ id: `${OPENROUTER}-2`, instanceOf: OPENROUTER, apiKey: 'k' }, null)
+    const result = toRegistrationPlan({ id: `${OPENROUTER}-2`, instanceOf: OPENROUTER, apiKey: 'k' })
     if (result.status !== 'ok') throw new Error(result.reason)
     const { config } = result.plan
 
@@ -427,8 +365,8 @@ describe('后缀实例显式携带 base 的操作能力', () => {
   })
 
   it('base 无操作能力 / 同 id 结构继承 / 显式 models override：不携带 classifiers 与 images', () => {
-    const suffixNoOps = toRegistrationPlan({ id: `${BASE}-2`, instanceOf: BASE, apiKey: 'k' }, null)
-    const sameId = toRegistrationPlan({ id: OPENROUTER, instanceOf: OPENROUTER, apiKey: 'k' }, null)
+    const suffixNoOps = toRegistrationPlan({ id: `${BASE}-2`, instanceOf: BASE, apiKey: 'k' })
+    const sameId = toRegistrationPlan({ id: OPENROUTER, instanceOf: OPENROUTER, apiKey: 'k' })
     // override 条目 id 取 base 目录真实成员（条目必填字段按 base 目录折叠，查无 id 的条目剥除）
     const override = toRegistrationPlan(
       {
