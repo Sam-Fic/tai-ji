@@ -753,7 +753,8 @@ export class WorkflowDispatch {
     let acquired = false;
     if (pooled) {
       const acquireFailure = await this.deps.acquirePoolOrFinalize(record, signal, PRIORITY_BACKGROUND);
-      if (acquireFailure !== undefined) return mapToWorkflowAgentResult(acquireFailure);
+      // [conformance MF-6] 失败早退路径同样透传 record id（本调用 record 已创建在册）。
+      if (acquireFailure !== undefined) return mapToWorkflowAgentResult(acquireFailure, record.id);
       acquired = true;
     }
 
@@ -807,7 +808,8 @@ export class WorkflowDispatch {
       const result = this.deps.outcomeToAgentResult(record, outcome);
       // D7 收尾（origin 分支在 settleOneShotRound 函数顶部；aborted 判外部 signal）。
       await this.deps.settleOneShotRound(record, result, signal?.aborted === true);
-      const wfResult = outcomeToWorkflowResult(outcome);
+      // [conformance MF-6] record id 随结果透传（journal step 帧 memberRecordId 的数据源）。
+      const wfResult = outcomeToWorkflowResult(outcome, record.id);
       return wfResult;
     } catch (err) {
       // swallow（不 re-throw）：脚本观察到合成 failed result 而非异常（引擎死亡
@@ -817,7 +819,8 @@ export class WorkflowDispatch {
       // 内部改调 worker-message-pump 的 settleWorkflowRecord 单点（原直写对删除），
       // agent-settled 事件流由 pump call 完成链投递——失败不再绕过状态机体系无痕。
       const failed = await this.deps.finalizeFailed(record, err);
-      return mapToWorkflowAgentResult(failed);
+      // [conformance MF-6] 失败路径同样透传 record id（GUI 对失败成员的详情入口同链）。
+      return mapToWorkflowAgentResult(failed, record.id);
     } finally {
       // 归还池槽与 journal 收尾（SAR 同序）。内构 stream 的 widget
       // 清除（dispose）同经 releaseRoundResources 回收。
@@ -856,7 +859,7 @@ function restampRecordModel(
  * 消费方（usage 进预算、sessionFile/worktreePath 进 returnMeta、failureKind 进
  * 失败分诊）依赖的字段。
  */
-function outcomeToWorkflowResult(outcome: AgentOutcome): WorkflowAgentResult {
+function outcomeToWorkflowResult(outcome: AgentOutcome, subagentId: string | undefined): WorkflowAgentResult {
   return {
     content: outcome.content,
     ...(outcome.failureKind !== undefined ? { failureKind: outcome.failureKind } : {}),
@@ -869,6 +872,8 @@ function outcomeToWorkflowResult(outcome: AgentOutcome): WorkflowAgentResult {
     error: outcome.error,
     sessionId: outcome.sessionId,
     sessionFile: outcome.sessionFile,
+    // [conformance MF-6] record id 透传（journal step 帧 memberRecordId 数据源）。
+    ...(subagentId !== undefined ? { subagentId } : {}),
     worktreePath: outcome.worktreePath,
     // [D5 诊断引用登记] 失败伴随的 stderr tee 路径透传（引擎终态应答 → call.result
     // → dispatchAgentSettled 载荷；上报判据见 AgentOutcome.stderrTeePath 注释）。

@@ -44,8 +44,10 @@ function toAgentCallOpts(opts: AgentStepOpts): AgentCallOpts {
 	};
 }
 
-/** AgentResult → StepDispatchResult（信封原料；失败以返回值表达，不抛）。 */
-function toDispatchResult(result: AgentResult): StepDispatchResult {
+/** AgentResult → StepDispatchResult（信封原料；失败以返回值表达，不抛）。
+ *  导出面：纯函数测试锚定（engine-assembly-dispatch.test.ts——[conformance MF-6]
+ *  subagentId → memberRecordId 映射的回归锚），非引擎扩展点。 */
+export function toDispatchResult(result: AgentResult): StepDispatchResult {
 	const usage = result.usage;
 	return {
 		ok: result.error === undefined,
@@ -55,6 +57,10 @@ function toDispatchResult(result: AgentResult): StepDispatchResult {
 			? { error: { code: result.failureKind ?? "step_failed", message: result.error } }
 			: {}),
 		...(result.sessionId !== undefined ? { sessionId: result.sessionId } : {}),
+		// [conformance MF-6] record id 映射（宿主 AgentResult.subagentId → 域面
+		// memberRecordId）：下游 journal step 帧写点与 GUI 成员详情入口的消费链已在位，
+		// 此前唯独本读取面缺席 → 写点恒 undefined（RW §2.1 断链的最后一环）。
+		...(result.subagentId !== undefined ? { memberRecordId: result.subagentId } : {}),
 		...(result.sessionFile !== undefined ? { sessionFile: result.sessionFile } : {}),
 		...(result.toolCalls !== undefined ? { toolCallCount: result.toolCalls.length } : {}),
 		...(usage !== undefined
