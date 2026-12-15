@@ -191,6 +191,12 @@
     "packages/runtime/test/rpc-client-args-bundle.test.ts": [
       "preset",
       "settings"
+    ],
+    "packages/core/src/transport/api/__tests__/errors.test.ts": [
+      "plugin",
+      "settings",
+      "worktree",
+      "uncategorized"
     ]
   },
   "contracts": [

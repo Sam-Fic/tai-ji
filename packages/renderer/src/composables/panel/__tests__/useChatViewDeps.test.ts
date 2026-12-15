@@ -30,10 +30,12 @@ const mockRenderIncremental = vi.fn(async () => ({
 }))
 const mockServable = vi.fn()
 const mockLocalFileRead = vi.fn()
+const mockLocalFileOpen = vi.fn()
 
 vi.mock('@/lib/ipc', () => ({
   localFileServable: (...args: unknown[]) => mockServable(...(args as [string])),
   localFileRead: (...args: unknown[]) => mockLocalFileRead(...(args as [string])),
+  localFileOpenInBrowser: (...args: unknown[]) => mockLocalFileOpen(...(args as [string])),
 }))
 
 vi.mock('@taiji/ui/features/chat/markdown', () => ({
@@ -440,6 +442,16 @@ describe('useChatViewDeps — 虚拟 id 解析（fileSearch vid 修复：需要�
 })
 
 describe('useChatViewDeps — 产物预检与源码读取接线（chat-html-support §6.3 D3 / §6.9 D9）', () => {
+  it('openArtifactInBrowser 委托 lib/ipc.localFileOpenInBrowser；失败透传结构化 reason（在浏览器打开一键入口）', async () => {
+    mockLocalFileOpen.mockResolvedValueOnce({ ok: true })
+    const deps = assemble(ref('s1'))
+    await expect(deps.openArtifactInBrowser('/data/artifacts/s1/x.html')).resolves.toBeUndefined()
+    expect(mockLocalFileOpen).toHaveBeenCalledWith('/data/artifacts/s1/x.html')
+
+    mockLocalFileOpen.mockResolvedValueOnce({ ok: false, reason: 'unsupported_type' })
+    await expect(deps.openArtifactInBrowser('/data/artifacts/s1/x.js')).rejects.toMatchObject({ reason: 'unsupported_type' })
+  })
+
   it('probeArtifact 委托 lib/ipc.localFileServable（产物目录 cwd 外，预检落主进程）', async () => {
     mockServable.mockResolvedValue({ servable: true, size: 2048 })
     const deps = assemble(ref('s1'))

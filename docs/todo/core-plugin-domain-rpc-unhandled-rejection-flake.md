@@ -1,6 +1,6 @@
 # core plugin-domain-rpc 测试调度型闪挂：mocked rejection 从 Vue hook 逸出为 unhandled error（未解决）
 
-状态：未解决。`packages/core/src/transport/api/__tests__/plugin-domain-rpc.test.ts` 在全仓 CPU 单测（run-unit-tests）中偶发 rc=1：`sendPluginUiEvent` 的 mocked rejection（`code: 'disconnected', notDelivered: true`）从某个未干净卸载的 Vue 组件 hook（`callWithAsyncErrorHandling`）逸出为 unhandled error——测试文件自身断言（rejects.toMatchObject）规范，闪挂与调度时序相关。发现于 mobile-v3 P0 branch 门禁 S2-5（2026-12-05，gate 内 3 次 / standalone 3 次全绿）。
+状态：未解决。`packages/core/src/transport/api/__tests__/errors.test.ts`（`pluginDomainRpc` 段，原独立文件已并簇）在全仓 CPU 单测（run-unit-tests）中偶发 rc=1：`sendPluginUiEvent` 的 mocked rejection（`code: 'disconnected', notDelivered: true`）从某个未干净卸载的 Vue 组件 hook（`callWithAsyncErrorHandling`）逸出为 unhandled error——测试文件自身断言（rejects.toMatchObject）规范，闪挂与调度时序相关。发现于 mobile-v3 P0 branch 门禁 S2-5（2026-12-05，gate 内 3 次 / standalone 3 次全绿）。
 
 ## 为什么现在不修
 

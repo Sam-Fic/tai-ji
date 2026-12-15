@@ -332,7 +332,6 @@
       "src/__tests__/composables/useCommandPopoverTrigger.mutual-exclusion.test.ts",
       "src/__tests__/panel/context-chips-bar.test.ts",
       "src/__tests__/panel/model-picker-aggregation.test.ts",
-      "src/__tests__/panel/session-file-format.test.ts",
       "src/__tests__/panel/session-trace/trace-row-item.test.ts",
       "src/__tests__/panel/turn-in-flight.test.ts",
       "src/__tests__/settings/settings-error-esc.test.ts",
@@ -342,17 +341,12 @@
       "src/__tests__/v6-visual/tokens.test.ts",
       "src/components/canvas/canvas-ops.test.ts",
       "src/components/panel/__tests__/ModelPickerPanel.route-hit.test.ts",
-      "src/components/panel/__tests__/terminal-cell-measure.test.ts",
       "src/components/panel/__tests__/terminal-instance-bar.test.ts",
       "src/components/panel/__tests__/terminal-xterm-options.test.ts",
-      "src/components/panel/message-stream/__tests__/preview-lazy.test.ts",
-      "src/components/panel/workflow-viz/__tests__/gantt-memo.test.ts",
       "src/components/panel/workflow-viz/__tests__/workflow-viz-dag-layout.test.ts",
       "src/components/settings/usage/__tests__/usage-analysis-section.test.ts",
       "src/components/sidebar/__tests__/SegmentedTab.test.ts",
       "src/components/ui/__tests__/ToastContainer.transition.test.ts",
-      "src/composables/panel/__tests__/composition-guard.test.ts",
-      "src/features/fonts/__tests__/file-font-source.test.ts",
       "src/features/fonts/__tests__/use-font-registry.test.ts"
     ]
   }

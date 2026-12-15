@@ -17,8 +17,7 @@
   },
   "tests": [
     "packages/runtime/src/services/worktree/workspace-detector.test.ts",
-    "packages/runtime/src/services/worktree/worktree-bundle.test.ts",
-    "packages/core/src/transport/api/__tests__/worktree.test.ts"
+    "packages/runtime/src/services/worktree/worktree-bundle.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],

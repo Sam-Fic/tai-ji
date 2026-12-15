@@ -652,10 +652,8 @@ describe('useQueueRows（use-queue-rows 合并节）', () => {
 
   /** 写 core 派生视图（帧消费链路由 core useChat handler 承担，本层只读派生视图） */
   function setProjection(sid: string, entries: DeliveryFrameEntry[]): void {
-    const ref = getDeliveryProjectionRef()
-    const next = new Map(ref.value)
-    next.set(sid, entries)
-    ref.value = next
+    // 稳定 KeyedShallowMap 视图：必须原地 set（整值替换会丢响应式）
+    getDeliveryProjectionRef().value.set(sid, entries)
   }
 
   function setup(sessionId: string | null, restoreDraft = vi.fn()) {
@@ -666,7 +664,7 @@ describe('useQueueRows（use-queue-rows 合并节）', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
-    getDeliveryProjectionRef().value = new Map()
+    getDeliveryProjectionRef().value.clear()
     phaseMock.mockReturnValue({ compacting: false, bash: false, turn: 'idle' })
     deliveryMock.cancelDelivery.mockResolvedValue({ clientUuid: 'u-1', cancelled: true, content: '被撤销的文本' })
     deliveryMock.resyncDelivery.mockResolvedValue({ sessionId: 's1', deduped: [] })

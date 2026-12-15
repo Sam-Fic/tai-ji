@@ -423,6 +423,23 @@ export type LocalFileReadResult =
   | { ok: true; content: string; truncated: boolean }
   | { ok: false; reason: LocalFileReadReason }
 
+/**
+ * `localFile:open-in-browser` 失败原因：
+ * - servable 三原因：白名单 / 存在性 / 目录性（与预检同一谓词，判定顺序同源）
+ * - `unsupported_type`：白名单内但不是 HTML 文档（闸门理由见 main `isHtmlDocumentPath`）
+ * - `open_failed`：`shell.openPath` 返回错误（无默认处理程序 / 权限等，真因落 main 日志）
+ */
+export type LocalFileOpenReason = LocalFileServableReason | 'unsupported_type' | 'open_failed'
+
+/**
+ * `localFile:open-in-browser` 结果（HtmlPreviewInline「在浏览器打开」按钮消费）：
+ * - `ok: true`  → 已委托系统默认程序打开
+ * - `ok: false` → `reason` 指明未打开的原因（容器按原因显具体文案，不静默失败）
+ */
+export type LocalFileOpenResult =
+  | { ok: true }
+  | { ok: false; reason: LocalFileOpenReason }
+
 // ── cookie 登录态刷新（QUOTA_REFRESH_COOKIE = 'quota:refresh-cookie' invoke 通道）
 //    [quota cookie 刷新器] ──────────────────────────────────────────────────
 

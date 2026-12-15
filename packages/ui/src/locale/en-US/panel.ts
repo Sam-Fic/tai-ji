@@ -638,6 +638,14 @@ export default {
     refresh: 'Refresh',
     expand: 'Expand',
     collapse: 'Collapse',
+    // Fullscreen preview (Dialog iframe fills the viewport) + open in the system browser (one-click shell.openPath)
+    fullscreen: 'Fullscreen preview',
+    fullscreenTitle: 'HTML fullscreen preview',
+    fullscreenDesc: 'View the HTML file fullscreen.',
+    closeFullscreen: 'Close fullscreen preview',
+    openInBrowser: 'Open in browser',
+    openFailed: 'Failed to open',
+    openUnsupportedType: 'Only HTML files can be opened',
     checking: 'Checking…',
     // Source-mode read failure (deps.readArtifact reject → error placeholder + retry)
     sourceLoadFailed: 'Failed to load source',

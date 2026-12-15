@@ -95,6 +95,12 @@ export interface ChatViewDeps {
    *  optional，同 probeArtifact：未 provide（测试 mock 壳）→「源码」按钮隐藏（容器只有
    *  预览态）；renderer useChatViewDeps 运行时总 provide 真实实现。 */
   readArtifact?: (absPath: string) => Promise<{ content: string }>
+  /** 在系统默认浏览器打开产物 HTML（HtmlPreviewInline「在浏览器打开」一键入口）：通道 =
+   *  主进程 `localFile:open-in-browser`（白名单同 readArtifact + `.html`/`.htm` 闸 →
+   *  shell.openPath）。失败 reject，Error 携带结构化 reason（not_found / is_dir /
+   *  out_of_whitelist / unsupported_type / open_failed）；未携带 → 容器用固定文案。
+   *  optional：未 provide（测试 mock 壳 / 无打开能力宿主）→ 按钮隐藏；renderer 运行时总 provide。 */
+  openArtifactInBrowser?: (absPath: string) => Promise<void>
   /** 查询某消息的朗读态（ai-voice-tts 设计 §5.1 按钮状态机数据范围，TurnSummary 朗读按钮消费；
    *  三态与 renderer useTtsPlayer 的 SpeakStatus 结构同形——ui 不 import renderer，形状各自声明）。
    *  optional，同 onSpeak：两字段成对 provide/缺席，未 provide 时朗读按钮不渲染 */

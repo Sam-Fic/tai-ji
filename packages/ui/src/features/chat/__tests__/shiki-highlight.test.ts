@@ -11,7 +11,12 @@
  * shiki-highlight-worker.ts 逐条对应）；shiki/core stub 区分「worker 产物」与「主线程
  * 降级产物」两条通道的输出。模块级状态（worker 单例 / degraded）每例 resetModules 隔离。
  */
+// 机械合并产物（同目录合并）：源文件 shiki-highlight-memo.test.ts 见文件末尾横幅。
+// 两段同属 shiki 渲染管线的 node 侧原语（零 vi.mock），共享「同 code+lang 产物恒同」
+// 前提；重名顶层标识符无冲突，故未加 _mN 后缀。
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import type { HighlighterCore } from 'shiki/core'
+import { createHighlightMemo } from '../shiki-highlight-memo'
 
 // ── 假 Worker：记录发出的消息，按测试脚本决定如何回应 ─────────────────────────
 interface FakeMessageEvent { data: unknown }
@@ -485,5 +490,97 @@ describe('取消标志链路（渲染产物 memo 拒写判据，chat-stream-flic
     respondResults(await waitForWorker(), [WORKER_HTML])
     const result = await promise
     expect(result.cancelled).toBe(false)
+  })
+})
+
+// ======================================================================
+// ← shiki-highlight-memo.test.ts
+// ======================================================================
+// 渲染产物 LRU memo（跨调用缓存层）：工厂形态注入高亮函数，worker 主路径与主线程
+// 降级路径消费同一实现。本段只测纯工厂，不触 worker / 全局，故与前序 describe 的
+// stubGlobal 与 doMock 链路互不影响。
+
+const fakeHl = {} as HighlighterCore
+
+/** 稳定产物工厂：html 长度可由 options 控制的确定性高亮替身 */
+function makeHighlightSpy(defaultLen = 10) {
+  return vi.fn((hl: HighlighterCore, code: string, _lang: string) => `H(${defaultLen},${code.length})`.padEnd(defaultLen, 'x'))
+}
+
+describe('createHighlightMemo（高亮产物 LRU）', () => {
+  it('缺失路径调高亮函数，命中路径零重算（同 code+lang 第二次不再调）', () => {
+    const highlight = makeHighlightSpy()
+    const memo = createHighlightMemo(highlight)
+    const r1 = memo.get(fakeHl, 'const a = 1', 'typescript')
+    const r2 = memo.get(fakeHl, 'const a = 1', 'typescript')
+    expect(r1).toBe(r2)
+    expect(highlight).toHaveBeenCalledTimes(1)
+  })
+
+  it('同 code 不同 lang 分别缓存（键含 lang）', () => {
+    const highlight = makeHighlightSpy()
+    const memo = createHighlightMemo(highlight)
+    memo.get(fakeHl, 'x', 'typescript')
+    memo.get(fakeHl, 'x', 'json')
+    expect(highlight).toHaveBeenCalledTimes(2)
+    expect(memo.size()).toBe(2)
+  })
+
+  it('LRU touch：命中条目移到迭代序尾部，不被容量淘汰误删', () => {
+    const highlight = makeHighlightSpy()
+    const memo = createHighlightMemo(highlight, { maxEntries: 2 })
+    memo.get(fakeHl, 'a', 'ts') // A
+    memo.get(fakeHl, 'b', 'ts') // B
+    memo.get(fakeHl, 'a', 'ts') // A 命中（touch 到尾）
+    memo.get(fakeHl, 'c', 'ts') // 插入 C 触发淘汰 → 淘汰最旧 = B（非 A）
+    expect(memo.size()).toBe(2)
+    highlight.mockClear()
+    memo.get(fakeHl, 'a', 'ts')
+    expect(highlight).not.toHaveBeenCalled() // A 仍在缓存
+    memo.get(fakeHl, 'b', 'ts')
+    expect(highlight).toHaveBeenCalledTimes(1) // B 已被淘汰重算
+  })
+
+  it('字符预算：超预算淘汰最旧直到预算内', () => {
+    const highlight = makeHighlightSpy()
+    highlight.mockImplementation((_hl, code) => 'y'.repeat(10 + code.length))
+    const memo = createHighlightMemo(highlight, { maxChars: 50 })
+    // 每条 ~11-13 字符，插 6 条必超 50 → 淘汰最旧
+    for (const c of ['a', 'b', 'c', 'd', 'e', 'f']) memo.get(fakeHl, c, 'ts')
+    expect(memo.size()).toBeLessThan(6)
+    highlight.mockClear()
+    memo.get(fakeHl, 'a', 'ts')
+    expect(highlight).toHaveBeenCalledTimes(1) // 最旧的 a 已被挤出
+  })
+
+  it('单条超半字符预算不入缓存（防巨型条目占满预算）', () => {
+    const highlight = makeHighlightSpy()
+    highlight.mockImplementation((_hl, code) => 'z'.repeat(code.length))
+    const memo = createHighlightMemo(highlight, { maxChars: 100 })
+    const big = 'B'.repeat(60) // 60 > 100/2 → 不入缓存
+    memo.get(fakeHl, big, 'ts')
+    expect(memo.size()).toBe(0)
+    highlight.mockClear()
+    memo.get(fakeHl, big, 'ts')
+    expect(highlight).toHaveBeenCalledTimes(1) // 每次都重算（不入缓存）
+  })
+
+  it('空串产物照常入缓存（确定性失败省重试）', () => {
+    const highlight = vi.fn(() => '')
+    const memo = createHighlightMemo(highlight)
+    memo.get(fakeHl, 'bad', 'ts')
+    memo.get(fakeHl, 'bad', 'ts')
+    expect(highlight).toHaveBeenCalledTimes(1)
+  })
+
+  it('clear 清空并复位', () => {
+    const highlight = makeHighlightSpy()
+    const memo = createHighlightMemo(highlight)
+    memo.get(fakeHl, 'a', 'ts')
+    memo.clear()
+    expect(memo.size()).toBe(0)
+    highlight.mockClear()
+    memo.get(fakeHl, 'a', 'ts')
+    expect(highlight).toHaveBeenCalledTimes(1)
   })
 })

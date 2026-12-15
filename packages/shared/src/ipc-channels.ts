@@ -10,12 +10,13 @@
  * - 单动作扁平 kebab-case：'renderer-log'（同 'runtime-port' / 'open-external' / 'reveal-in-folder'）
  * - 领域通道族 `domain:action` 冒号式：'image-cache:write'（同 'browser:create' / 'update:check' / 'sound:list'）
  *   领域前缀内层同用 kebab-case（image-cache / debug / diagnostics）；例外 = `localFile:` 族
- *   （`localFile:servable` / `localFile:read`，均为设计/ADR 逐字记录值）
- *   ——该族字面量已由设计 §6.9 D9 / ADR-0118 第 3 条与 renderer 侧 lib/ipc、preload/index.d.ts
- *   注释逐字记录为契约，改 kebab 会与设计/ADR 记录漂移，故保持设计字面量，此处只做 SSOT 收敛。
+ *   （`localFile:servable` / `localFile:read` / `localFile:open-in-browser`，均为设计/ADR 逐字
+ *   记录值）——该族字面量已由设计 §6.9 D9 / ADR-0118 第 3 条与 3e（打开通道）及 renderer 侧
+ *   lib/ipc、preload/index.d.ts 注释逐字记录为契约，改 kebab 会与设计/ADR 记录漂移，故保持
+ *   设计字面量，此处只做 SSOT 收敛。
  *
  * 消费方：u2-renderer-errors（RENDERER_LOG）· u7-memory-governance（IMAGE_CACHE_WRITE）·
- * chat-html-support u2-infra（LOCAL_FILE_SERVABLE / LOCAL_FILE_READ）。
+ * chat-html-support u2-infra（LOCAL_FILE_SERVABLE / LOCAL_FILE_READ / LOCAL_FILE_OPEN_IN_BROWSER）。
  */
 
 /**
@@ -124,6 +125,22 @@ export const LOCAL_FILE_SERVABLE = 'localFile:servable' as const
  * 通道名沿用 `localFile:` 族前缀（与 `LOCAL_FILE_SERVABLE` 同一族，见文件头命名惯例注）。
  */
 export const LOCAL_FILE_READ = 'localFile:read' as const
+
+/**
+ * local-file 系统浏览器打开通道（对话流 HTML 预览续作：「在浏览器打开」一键入口）。
+ *
+ * invoke 通道：内联预览容器 HtmlPreviewInline 传绝对路径，main 侧经与 `LOCAL_FILE_READ`
+ * 同一白名单谓词（产物子树 + 会话项目 `.tmp/` 子树）判定后，委托 `shell.openPath` 交系统
+ * 默认程序打开；额外叠加 `.html` / `.htm` 扩展名闸（闸门理由单点在 main
+ * `utils/local-file-prefixes.ts` 的 `isHtmlDocumentPath`）。
+ *
+ * 信任边界：外开不继承应用内预览的文档 CSP（`default-src 'none'`）——真实浏览器无此
+ * 限制（可出网/可弹窗）；这是用户显式点击动作带来的边界变更，不是静默行为。
+ *
+ * 出参 = `LocalFileOpenResult`：越界 / 不存在 / 目录 / 非 HTML / 打开失败均返回结构化
+ * reason，不向 renderer 抛错。通道名沿用 `localFile:` 族前缀。
+ */
+export const LOCAL_FILE_OPEN_IN_BROWSER = 'localFile:open-in-browser' as const
 
 // ── font:* 族（用户导入字体文件字节读取）────────────────────────────────────
 

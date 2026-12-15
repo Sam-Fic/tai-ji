@@ -86,17 +86,15 @@ import { resetChatModuleState } from '@/composables/features/chat/useChat'
 
 /** 写投递派生视图（模拟内核 session.delivery 帧到达后的派生视图状态） */
 function setProjection(sid: string, entries: DeliveryFrameEntry[]): void {
-  const projection = getDeliveryProjectionRef()
-  const next = new Map(projection.value)
-  next.set(sid, entries)
-  projection.value = next
+  // 稳定 KeyedShallowMap 视图：必须原地 set（整值替换会丢响应式，队列区不重渲染）
+  getDeliveryProjectionRef().value.set(sid, entries)
 }
 
 beforeEach(() => {
   setActivePinia(createPinia())
   vi.clearAllMocks()
   lastInputText.value = ''
-  getDeliveryProjectionRef().value = new Map()
+  getDeliveryProjectionRef().value.clear()
   deliveryMock.cancelDelivery.mockResolvedValue({ clientUuid: 'u-1', cancelled: true, content: '被撤销的文本' })
   deliveryMock.resyncDelivery.mockResolvedValue({ sessionId: 's1', deduped: [] })
   resetChatModuleState()
