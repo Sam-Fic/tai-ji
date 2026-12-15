@@ -47,6 +47,7 @@ import { SUBAGENT_BG_NOTIFY_CUSTOM_TYPE } from "@zhushanwen/extension-protocol";
 import { setupEngineAwarenessInjector } from "./injectors/engine-awareness.ts";
 import { setupModelListInjector } from "./injectors/model-list-injector.ts";
 import { setupSubagentListInjector } from "./injectors/subagent-list-injector.ts";
+import { setupSubagentsCascadeEvents } from "./subagents-events.ts";
 import { setupWorkflowListInjector } from "./injectors/workflow-list-injector.ts";
 import { setupModelEvents } from "./model-events.ts";
 import { renderBgNotifyMessage } from "./interface/gui/bg-notify-render.ts";
@@ -131,6 +132,12 @@ export default function subagentsWorkflowExtension(pi: ExtensionAPI): void {
   //  before_agent_start——session_start 内部经 session-lifecycle.ts 双 Service 装配）。
   // ════════════════════════════════════════════════════════════
   mountWorkflow2Domain(pi);
+
+  // ════════════════════════════════════════════════════════════
+  //  subagent 级联收尾（/fork、/new 前清旧 record——原 workflow-events.ts:698
+  //  装配点随 cleanup-legacy 退役后漏接，parent-child-matrix SP-4 锚定）。
+  // ════════════════════════════════════════════════════════════
+  setupSubagentsCascadeEvents(pi);
 
   // ════════════════════════════════════════════════════════════
   //  [U7 + engine-awareness U3] before_agent_start：引擎感知注入（链尾注册，D7——
