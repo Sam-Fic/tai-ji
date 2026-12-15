@@ -217,6 +217,28 @@ describe('E17 统一入口：focus / visibility 边沿与 refCount', () => {
   })
 })
 
+describe('P3-9 face 绑定自身 sid（不跨 session 透传）', () => {
+  it('双 sid 注册：refreshVisibleFaces 只调用匹配 sid 的 face；focus 边沿各自 sid 各一次', () => {
+    const calls: string[] = []
+    const unA = registerVisibleFace({ getSid: () => 'sid-A', refresh: (sid) => calls.push(`A:${sid}`) })
+    const unB = registerVisibleFace({ getSid: () => 'sid-B', refresh: (sid) => calls.push(`B:${sid}`) })
+
+    refreshVisibleFaces('sid-A')
+    expect(calls).toEqual(['A:sid-A'])
+
+    calls.length = 0
+    refreshVisibleFaces('sid-B')
+    expect(calls).toEqual(['B:sid-B'])
+
+    calls.length = 0
+    window.dispatchEvent(new Event('focus'))
+    expect(calls).toEqual(['A:sid-A', 'B:sid-B'])
+
+    unA()
+    unB()
+  })
+})
+
 describe('E17 drawer 边沿（setupDrawerCompensationEdge）', () => {
   it('打开 / 切 tab 触发一次；切 session 的分区控制态跳变不算 drawer 边沿；关闭不触发', async () => {
     const calls: string[] = []

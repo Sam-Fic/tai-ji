@@ -187,10 +187,15 @@ function acquireOutputWatch(sid: string, taskId: string): void {
     existing.count += 1
     return
   }
-  outputWatchCounts.set(key, { sid, taskId, count: 1 })
+  const entry = { sid, taskId, count: 1 }
+  outputWatchCounts.set(key, entry)
   void backgroundTaskApi.outputWatch(sid, taskId).catch((err: unknown) => {
-    // 降级策略（best-effort）：订阅是性能提示通道（ADR-0097），失败只留诊断日志；
-    // 下一个帧边沿 / 重连边沿会重试订阅，不影响拉取为主的内容新鲜度。
+    // [prune-adversarial wave2 P1-2] 失败排空：订阅 RPC reject 时删掉本条（仅当仍是自己——
+    // 期间可能已 release / 重建新条目），下次 acquire 重新发 outputWatch 而非只 count++；
+    // 排空后对应 release 无条目可减，不发多余 outputUnwatch（release 平衡）。
+    if (outputWatchCounts.get(key) === entry) outputWatchCounts.delete(key)
+    // 降级策略（best-effort）：订阅是性能提示通道（ADR-0097），失败只留诊断日志，
+    // 不影响拉取为主的内容新鲜度。
     console.debug('[background-tasks] outputWatch failed', sid, taskId, err)
   })
 }

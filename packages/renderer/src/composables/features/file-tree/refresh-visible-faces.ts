@@ -4,8 +4,9 @@
  * 职责（单一变化原因「用户动作边沿 → 可见面补偿重拉」）：
  * - 可见面注册表：组件挂载即登记该面（树 / 预览 / git 面板），卸载即注销——**注册项存在 =
  *   该面有可见消费者**（F8：非可见 session 分区不订阅不刷新；无注册项的面不可被补偿边沿刷新）。
- * - 统一入口 `refreshVisibleFaces(sid)`：对当前 sid 的每个已注册可见面各重拉一次（各面内部
- *   复用自身的尾随重拉原语，本模块不重发 RPC）。
+ * - 统一入口 `refreshVisibleFaces(sid)`：只对自身 sid 等于入参的已注册可见面各重拉一次
+ *   （face 绑定自身 sid 收口，双实例 / 多 pane 不跨 session 透传；各面内部复用自身的尾随
+ *   重拉原语，本模块不重发 RPC）。
  * - 边沿：
  *   ① 窗口 focus / document visibilitychange→visible —— 模块级 refCount 监听（AGENTS.md 规则 2：
  *      多实例防重复注册；首个面注册安装、末个面注销拆除），隐藏态不拉；
@@ -20,7 +21,8 @@
  */
 import { watch } from 'vue'
 
-/** 一个可见面的补偿刷新契约：`getSid` 用于 focus 边沿解析当前可见 session；`refresh` 按传入 sid 重拉本面。 */
+/** 一个可见面的补偿刷新契约：`getSid` 绑定该面自身 session（同时用于 focus 边沿解析与
+ *  刷新匹配）；`refresh(sid)` 仅在 face.getSid() === sid 时调用。 */
 export interface VisibleFace { // oe-exempt:20261216:framework:类型契约先行——可见面注册表契约，树/预览/git 三面实现 + 单测替身消费
   getSid: () => string | null | undefined
   refresh: (sid: string) => void
@@ -44,6 +46,9 @@ function isDocumentVisible(): boolean {
 export function refreshVisibleFaces(sid: string | null | undefined): void {
   if (!sid || !isDocumentVisible()) return
   for (const face of [...faces]) {
+    // [prune-adversarial wave2 P3-9] face 绑定自身 sid：只刷新匹配 sid 的面（F8 非可见分区
+    // 不后台刷新；跨 session 透传会刷到非可见面的分区）
+    if (face.getSid() !== sid) continue
     try {
       face.refresh(sid)
     } catch (e) {
@@ -53,15 +58,15 @@ export function refreshVisibleFaces(sid: string | null | undefined): void {
   }
 }
 
-/** focus / visibilitychange 边沿：从在册面解析当前可见 session（各面同属 focused 分区）后走统一入口。 */
+/** focus / visibilitychange 边沿：收集在册面的 distinct sid（单面板一个、多实例多个），各走统一入口一次。 */
 function onCompensationEdge(): void {
   if (!isDocumentVisible()) return
-  let sid: string | null | undefined = null
+  const sids = new Set<string>()
   for (const face of faces) {
-    sid = face.getSid()
-    if (sid) break
+    const sid = face.getSid()
+    if (sid) sids.add(sid)
   }
-  if (sid) refreshVisibleFaces(sid)
+  for (const sid of sids) refreshVisibleFaces(sid)
 }
 
 function installListenersIfNeeded(): void {

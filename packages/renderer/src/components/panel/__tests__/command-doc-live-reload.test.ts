@@ -19,6 +19,7 @@ import { getSettingsStore } from '@taiji/core'
 import type { SkillInfo } from '@taiji/shared'
 import { useCommandStore, __testing } from '@/composables/features/command/useCommandStore'
 import { useSideDrawer, resetSideDrawer } from '@/composables/features/drawer/useSideDrawer'
+import { __resetVisibleFacesForTest } from '@/composables/features/file-tree/refresh-visible-faces'
 import CommandDocPanel from '@/components/panel/CommandDocPanel.vue'
 
 const readMock = vi.fn()
@@ -75,6 +76,13 @@ async function setup(): Promise<void> {
   settings.skills.value = SKILLS as typeof settings.skills.value
 }
 
+function deferred<T>() {
+  let resolve!: (v: T) => void
+  let reject!: (e: unknown) => void
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
+}
+
 function mountPanel() {
   return mount(CommandDocPanel, {
     props: { sessionId: 's1' },
@@ -85,6 +93,7 @@ function mountPanel() {
 beforeEach(() => {
   setActivePinia(createPinia())
   resetSideDrawer()
+  __resetVisibleFacesForTest()
   __testing.__resetCommandStoreForTesting()
   readMock.mockReset()
 })
@@ -165,6 +174,144 @@ describe('CommandDocPanel 失效重读（E9 / F16）', () => {
     readMock.mockRejectedValue(Object.assign(new Error('not found'), { code: 'not_found' }))
     changed('s1', [DOC_REL])
     await vi.waitFor(() => expect(wrapper.find('[data-testid="command-doc-load-failed"]').exists()).toBe(true))
+    wrapper.unmount()
+  })
+
+  it('P2-4 切换 skill→非 skill→原 skill：清正文同清 etag，notModified 不导致正文空白', async () => {
+    useCommandStore().applyCommands('s1', [
+      { name: '/skill:demo', description: 'demo skill', source: 'skill', sourceInfo: { path: DOC_PATH, source: 'skill', scope: 'project' } },
+      { name: '/plain', description: 'plain command', source: 'builtin' },
+    ])
+    const settings = getSettingsStore()
+    settings.skills.value = SKILLS as typeof settings.skills.value
+    readMock.mockImplementation(async (_p: string, _sid?: string, ifNone?: string) => {
+      if (ifNone === '10-100') return { content: '', truncated: false, etag: '10-100', notModified: true }
+      return { content: '# demo\n\nv1 marker\n', truncated: false, etag: '10-100' }
+    })
+    useSideDrawer().open('doc', { commandName: '/skill:demo' })
+    const wrapper = mountPanel()
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="command-doc-content"]').text()).toContain('v1 marker'))
+
+    useSideDrawer().open('doc', { commandName: '/plain' })
+    await flushPromises()
+    useSideDrawer().open('doc', { commandName: '/skill:demo' })
+    await flushPromises()
+    await vi.waitFor(() => expect(readMock).toHaveBeenCalledTimes(2))
+    // 正文清空后旧 etag 不再参与 ifNoneMatch
+    expect(readMock).toHaveBeenLastCalledWith(DOC_PATH, 's1', undefined)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="command-doc-content"]').text()).toContain('v1 marker')
+    wrapper.unmount()
+  })
+
+  it('P1-4 同文档加载在途 + notModified 静默重读并发：loading 态收敛且正文恢复', async () => {
+    const OTHER_PATH = '/repo/.agents/skills/other/SKILL.md'
+    const otherSkill: SkillInfo = {
+      id: 'sk-other',
+      name: 'other',
+      description: 'other skill',
+      enabled: true,
+      source: 'agents',
+      triggers: [],
+      sourcePath: OTHER_PATH,
+      content: '',
+      effective: true,
+    }
+    useCommandStore().applyCommands('s1', [
+      { name: '/skill:demo', description: 'demo skill', source: 'skill', sourceInfo: { path: DOC_PATH, source: 'skill', scope: 'project' } },
+      { name: '/skill:other', description: 'other skill', source: 'skill', sourceInfo: { path: OTHER_PATH, source: 'skill', scope: 'project' } },
+    ])
+    const settings = getSettingsStore()
+    settings.skills.value = [...SKILLS, otherSkill] as typeof settings.skills.value
+    const dOther = deferred<{ content: string; truncated: boolean; etag: string }>()
+    const dDemo = deferred<{ content: string; truncated: boolean; etag: string }>()
+    let call = 0
+    readMock.mockImplementation((path: string) => {
+      call += 1
+      if (path === OTHER_PATH) return dOther.promise
+      if (call === 1) return Promise.resolve({ content: '# demo\n\nv1\n', truncated: false, etag: '10-100' })
+      if (call === 3) return dDemo.promise
+      if (call === 4) return Promise.resolve({ content: '', truncated: false, etag: '10-100', notModified: true })
+      return Promise.resolve({ content: '# demo\n\nv2 marker\n', truncated: false, etag: '20-100' })
+    })
+    useSideDrawer().open('doc', { commandName: '/skill:demo' })
+    const wrapper = mountPanel()
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="command-doc-content"]').exists()).toBe(true))
+
+    useSideDrawer().open('doc', { commandName: '/skill:other' })
+    await flushPromises()
+    useSideDrawer().open('doc', { commandName: '/skill:demo' })
+    await flushPromises()
+    await vi.waitFor(() => expect(readMock).toHaveBeenCalledTimes(3))
+
+    changed('s1', [DOC_REL])
+    await vi.waitFor(() => expect(readMock).toHaveBeenCalledTimes(5))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="command-doc-loading"]').exists()).toBe(false)
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="command-doc-content"]').text()).toContain('v2 marker'))
+
+    // 在途旧加载迟到：不得覆盖新正文
+    dDemo.resolve({ content: '# demo\n\nstale\n', truncated: false, etag: '10-100' })
+    dOther.resolve({ content: '# other', truncated: false, etag: '5-5' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="command-doc-content"]').text()).toContain('v2 marker')
+    wrapper.unmount()
+  })
+
+  it('P3-4 窗口 focus 补偿边沿：可见面静默重读当前文档（cwd 外文档 F9 边沿）', async () => {
+    await setup()
+    readMock.mockResolvedValue({ content: '# demo\n\nv1 marker\n', truncated: false, etag: '10-100' })
+    useSideDrawer().open('doc', { commandName: '/skill:demo' })
+    const wrapper = mountPanel()
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="command-doc-content"]').text()).toContain('v1 marker'))
+
+    readMock.mockClear()
+    readMock.mockResolvedValue({ content: '', truncated: false, etag: '10-100', notModified: true })
+    window.dispatchEvent(new Event('focus'))
+    await vi.waitFor(() => expect(readMock).toHaveBeenCalledTimes(1))
+    expect(readMock).toHaveBeenCalledWith(DOC_PATH, 's1', '10-100')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="command-doc-loading"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="command-doc-content"]').text()).toContain('v1 marker')
+    wrapper.unmount()
+  })
+
+  it('P3-4 切 session 边沿：以新 sessionId 静默重读当前文档（走 etag 通路）', async () => {
+    await setup()
+    readMock.mockResolvedValue({ content: '# demo\n\nv1 marker\n', truncated: false, etag: '10-100' })
+    useSideDrawer().open('doc', { commandName: '/skill:demo' })
+    const wrapper = mountPanel()
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="command-doc-content"]').exists()).toBe(true))
+
+    readMock.mockClear()
+    await wrapper.setProps({ sessionId: 's2' })
+    await flushPromises()
+    await vi.waitFor(() => expect(readMock).toHaveBeenCalledTimes(1))
+    expect(readMock).toHaveBeenCalledWith(DOC_PATH, 's2', '10-100')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="command-doc-content"]').text()).toContain('v1 marker')
+    wrapper.unmount()
+  })
+
+  it('P4-2 warn 内插文档路径压平换行（防日志行伪造）', async () => {
+    const forgedPath = '/repo/.agents/skills/de\nmo[forged]/SKILL.md'
+    useCommandStore().applyCommands('s1', [
+      { name: '/forged', description: 'forged', source: 'skill', sourceInfo: { path: forgedPath, source: 'skill', scope: 'project' } },
+    ])
+    readMock.mockRejectedValue(new Error('not found'))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    useSideDrawer().open('doc', { commandName: '/forged' })
+    const wrapper = mountPanel()
+    await flushPromises()
+    await vi.waitFor(() => expect(warn).toHaveBeenCalled())
+    const msg = warn.mock.calls.map((c) => String(c[0])).find((m) => m.includes('SKILL.md 读取失败')) ?? ''
+    expect(msg).not.toMatch(/[\r\n\u2028\u2029]/)
+    expect(msg).toContain('/repo/.agents/skills/de mo[forged]/SKILL.md')
+    warn.mockRestore()
     wrapper.unmount()
   })
 })

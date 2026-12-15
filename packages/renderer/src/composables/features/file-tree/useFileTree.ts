@@ -32,7 +32,7 @@ import { watchFileChangesForInvalidation } from './useFileChangeInvalidation'
 import { useSessionEvents } from '@/composables/features/chat/useSessionEvents'
 import { findNodeByPath, findNodePath } from '@/composables/logic/file-tree-utils'
 
-/** 尾随重拉队列资源 key：session + 目录路径（面内唯一；跨面 key 前缀由各面自加，见 api.md createTrailingReload） */
+/** 尾随重拉队列资源 key：session + 目录路径（面内唯一；api.md 渲染消费挂点：六面各自内联 createInflightDedup({ trailing: true })） */
 function dirReloadKey(sessionId: string, path: string): string {
   return `${sessionId}\u0000${path}`
 }
@@ -63,6 +63,46 @@ function isInFlight(sessionId: string, path: string): boolean {
   return dirReload.has(dirReloadKey(sessionId, path))
 }
 
+/** 该 session 当前在途重拉的目录（不含顶层根；供 all:true 失效把在途 expand 目录一并排尾随补拉） */
+function inFlightDirs(sessionId: string): string[] {
+  const prefix = `${sessionId}\u0000`
+  return dirReload
+    .keys()
+    .filter((k) => k.startsWith(prefix))
+    .map((k) => k.slice(prefix.length))
+    .filter((path) => path !== '')
+}
+
+/**
+ * [prune-adversarial wave2 P1-6] 树尚未落盘（loadTree 在途）期间到达的失效暂存：
+ * applyInvalidation 首行原按 `!getTree` 直接丢弃，`file.tree` 回执（早于变更的快照）
+ * 落盘后顶层/展开目录陈旧且无补拉。按 session 合并 paths/all，loadTree 成功后回放一次。
+ */
+interface PendingInvalidation {
+  paths: Set<string>
+  all: boolean
+}
+// @data-owner #61
+// （文件树面板域：树未落盘期间的失效暂存，loadTree 完成后回放）
+const pendingInvalidations = new Map<string, PendingInvalidation>()
+
+function recordPendingInvalidation(sessionId: string, paths: string[], all: boolean): void {
+  const pending = pendingInvalidations.get(sessionId)
+  if (pending) {
+    if (all) pending.all = true
+    for (const p of paths) pending.paths.add(p)
+    return
+  }
+  pendingInvalidations.set(sessionId, { paths: new Set(paths), all })
+}
+
+function takePendingInvalidation(sessionId: string): PendingInvalidation | null {
+  const pending = pendingInvalidations.get(sessionId)
+  if (!pending) return null
+  pendingInvalidations.delete(sessionId)
+  return pending
+}
+
 export function useFileTree() {
   const store = useFileTreeStore()
 
@@ -75,6 +115,9 @@ export function useFileTree() {
       const children = await fileApi.expand(sessionId, path)
       // [prune-adversarial P-01-4] await 窗口内会话被 LRU 驱逐 → 迟到回写不得经 setNodeState
       // （mergeChildren）复活 tree 分桶；重开由 loadTree 重新拉取。
+      // [prune-adversarial wave2 P1-1] 会话已删除同理：连 setNodeState('unloaded') 都不能写——
+      // 否则 ensure 分支会为已删 sid 重建 nodeStates 分桶（无驱逐点永久驻留）。
+      if (store.isSessionDeleted(sessionId)) return
       if (store.isSessionEvicted(sessionId)) {
         store.setNodeState(sessionId, path, { status: 'unloaded' })
         return
@@ -83,6 +126,7 @@ export function useFileTree() {
     } catch (e) {
       // [prune-adversarial P-01-4] 驱逐后 error 态回写同样无意义（分区已不驻留），拦；
       // [prune-review R2] loading 复位同理
+      if (store.isSessionDeleted(sessionId)) return
       if (store.isSessionEvicted(sessionId)) {
         store.setNodeState(sessionId, path, { status: 'unloaded' })
         return
@@ -96,11 +140,11 @@ export function useFileTree() {
   async function fetchRootTree(sessionId: string): Promise<void> {
     try {
       const nodes = await fileApi.tree(sessionId)
-      if (store.isSessionEvicted(sessionId)) return
+      if (store.isSessionEvicted(sessionId) || store.isSessionDeleted(sessionId)) return
       store.mergeRootTree(sessionId, nodes)
       store.setNodeState(sessionId, '', { status: 'loaded' })
     } catch (e) {
-      if (store.isSessionEvicted(sessionId)) return
+      if (store.isSessionEvicted(sessionId) || store.isSessionDeleted(sessionId)) return
       const code = (e as { code?: string })?.code ?? 'unknown'
       store.setNodeState(sessionId, '', { status: 'error', reason: code })
     }
@@ -135,18 +179,37 @@ export function useFileTree() {
    * 未展开目录不重拉（F8：无可见消费者的面不后台刷新；下次展开按 invalidated 分支重发）。
    */
   function applyInvalidation(sessionId: string, paths: string[], all: boolean): void {
-    if (!store.getTree(sessionId)) return
+    if (store.isSessionDeleted(sessionId)) {
+      pendingInvalidations.delete(sessionId)
+      return
+    }
+    if (!store.getTree(sessionId)) {
+      // [prune-adversarial wave2 P1-6] 树尚未落盘（loadTree 在途）→ 暂存，loadTree 完成后回放
+      recordPendingInvalidation(sessionId, paths, all)
+      return
+    }
     if (all) {
       store.invalidateAllDirs(sessionId)
       reloadDir(sessionId, '')
-      for (const dir of store.liveExpandedDirs(sessionId)) reloadDir(sessionId, dir)
+      const dirs = new Set(store.liveExpandedDirs(sessionId))
+      for (const dir of inFlightDirs(sessionId)) dirs.add(dir)
+      for (const dir of dirs) reloadDir(sessionId, dir)
       return
     }
     const affected = store.invalidate(sessionId, paths)
     const expanded = store.getExpanded(sessionId)
     for (const dir of affected) {
-      if (dir === '' || expanded.has(dir)) reloadDir(sessionId, dir)
+      // [prune-adversarial wave2 P1-5] 在途 expand 的目录尚未进 expanded，但 dirReload 同 key
+      // 在途 → reloadDir 登记尾随补拉（1 跑 + 1 排，不并发重复请求），回执后补拉一次。
+      if (dir === '' || expanded.has(dir) || isInFlight(sessionId, dir)) reloadDir(sessionId, dir)
     }
+  }
+
+  /** 回放 loadTree 落盘前暂存的失效（树已在 store → applyInvalidation 正常分派重拉） */
+  function replayPendingInvalidation(sessionId: string): void {
+    const pending = takePendingInvalidation(sessionId)
+    if (!pending) return
+    applyInvalidation(sessionId, [...pending.paths], pending.all)
   }
 
   /**
@@ -187,9 +250,12 @@ export function useFileTree() {
     // [prune-adversarial P-01-4] 重开恢复解除驱逐标记（重拉 = 分区重新驻留意图）。放在
     // 缓存检查前：命中缓存说明分桶驻留，标记必然已清或本不在（幂等无害）。
     store.clearEvictedMark(sessionId)
+    // [prune-adversarial wave2 P1-1] 重开同样解除删除标记（会话重建后迟到回写放行）
+    store.clearDeletedMark(sessionId)
     // 已缓存 → rehydrate（D-019，graceful：展开态中的路径若已删则跳过，NFR-AC-D1）
     if (store.getTree(sessionId)) {
       rehydrateExpanded(sessionId)
+      replayPendingInvalidation(sessionId)
       return
     }
 
@@ -204,6 +270,10 @@ export function useFileTree() {
 
     // [prune-adversarial P-01-4] await 窗口内会话被 LRU 驱逐 → 迟到回写不得复活 tree/
     // nodeStates 分桶（复活的分桶无驱逐点，永久驻留）；重开由下次 loadTree 重新拉取恢复
+    if (store.isSessionDeleted(sessionId)) {
+      pendingInvalidations.delete(sessionId)
+      return
+    }
     if (store.isSessionEvicted(sessionId)) return
 
     // file.tree 失败 → setNodeState error（T2.5 error 重试依赖此态）
@@ -229,6 +299,9 @@ export function useFileTree() {
       // 不可分（红线 1）。树仍渲染，用户可开 git 抽屉手动刷新恢复。
       console.warn(`[fileTree] git.status overlay 拉取失败，角标降级为不显示: sid=${sessionId}`, overlayResult.reason)
     }
+
+    // [prune-adversarial wave2 P1-6] 树已落盘 → 回放暂存的失效（补拉一次，防陈旧快照）
+    replayPendingInvalidation(sessionId)
   }
 
   /**
@@ -276,7 +349,7 @@ export function useFileTree() {
     await promise
     // 在途切 session 丢弃 stale（AC-3.7）——校验当前 store 的 session 上下文仍一致
     // （此处 sessionId 是闭包捕获的请求发起时的值，store 状态可能已变；回写已落原 sessionId 分桶）
-    if (store.isSessionEvicted(sessionId)) return
+    if (store.isSessionEvicted(sessionId) || store.isSessionDeleted(sessionId)) return
     if (store.getNodeState(sessionId, path).status === 'loaded') store.addExpanded(sessionId, path)
   }
 

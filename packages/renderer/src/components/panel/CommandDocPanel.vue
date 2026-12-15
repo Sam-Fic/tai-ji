@@ -150,7 +150,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, provide, ref, toRef, watch } from 'vue'
+import { computed, onScopeDispose, provide, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Wrench, Copy, Check, FolderOpen, Loader2 } from '@lucide/vue'
 import type { Component } from 'vue'
@@ -164,6 +164,7 @@ import { useChatViewDeps } from '@/composables/panel/useChatViewDeps'
 import { useCopy } from '@/composables/useCopy'
 import { useToast } from '@/composables/useToast'
 import { useSessionEvents } from '@/composables/features/chat/useSessionEvents'
+import { registerVisibleFace } from '@/composables/features/file-tree/refresh-visible-faces'
 import { useSessionStore } from '@/stores/session'
 import { isAbsolutePath, resolvePreviewPath } from '@/lib/path-utils'
 import { revealInFolder } from '@/lib/ipc'
@@ -173,6 +174,12 @@ import { Button } from '@/components/ui/button'
 
 const { t } = useI18n()
 const { error: toastError } = useToast()
+
+/** 日志内插值压平（与 runtime utils/log-sanitize 同口径；renderer 不跨包 import，就地实现）。 */
+const LOG_CONTROL_CHARS = /[\u0000-\u001f\u007f\u2028\u2029]/g
+function sanitizeLogValue(value: string): string {
+  return value.replace(LOG_CONTROL_CHARS, ' ')
+}
 
 const props = defineProps<{
   /** drawer 所属 panel 的 session（查 commandStore + file.read cwd 守门用） */
@@ -255,6 +262,13 @@ let loadingPath: string | null = null
 
 /** 当前文档的 etag 记账（E5）：path 绑定——切文档后旧 etag 不参与新路径的 ifNoneMatch */
 let docEtag: { path: string; etag: string } | null = null
+
+/** 清空正文/元信息与 etag 记账（P2-4：正文清空后旧 etag 不得再参与 ifNoneMatch 短路） */
+function clearDocBody(): void {
+  skillContent.value = null
+  skillFrontmatter.value = null
+  docEtag = null
+}
 /**
  * 失效重读队列（E7 尾随重拉的 doc 面组装，1 跑 + 1 排零 timer，C-data-18 禁手写同构）：
  * 模块级（doc tab 单实例——DrawerPanel 按 activeTab 条件挂载）+ path key。
@@ -288,31 +302,31 @@ function parseFrontmatter(content: string): { frontmatter: string | null; body: 
  * 失败（out_of_cwd）再不带 sessionId 走白名单（全局 skill 如 ~/.agents/skills）。
  * 两条守门都不绕过，任一通过即读到。
  */
+async function readSkillDoc(path: string, ifNoneMatch: string | undefined) {
+  const sid = props.sessionId ?? undefined
+  return sid
+    ? await fileApi.read(path, sid, ifNoneMatch).catch(() => fileApi.read(path, undefined, ifNoneMatch))
+    : await fileApi.read(path, undefined, ifNoneMatch)
+}
+
 async function loadSkillContent(path: string): Promise<void> {
-  if (!path || loadingPath === path) {
-    if (!path) {
-      skillContent.value = null
-      skillFrontmatter.value = null
-      skillLoadState.value = 'idle'
-      docEtag = null
-    }
+  if (!path) {
+    clearDocBody()
+    skillLoadState.value = 'idle'
     return
   }
+  if (loadingPath === path) return
   loadingPath = path
   skillLoadState.value = 'loading'
   const seq = ++docLoadSeq
-  const stale = (): boolean => seq !== docLoadSeq
+  const stale = (): boolean => seq !== docLoadSeq || skillPath.value !== path
   try {
-    const sid = props.sessionId ?? undefined
     const etag = docEtag?.path === path ? docEtag.etag : undefined
-    const result = sid
-      ? await fileApi.read(path, sid, etag).catch(() => fileApi.read(path, undefined, etag))
-      : await fileApi.read(path, undefined, etag)
-    // 防竞态：异步期间用户已切到别的命令（loadingPath 变化）或新加载/重读已发起（序号
-    // 失效）——丢弃本次结果。解析 frontmatter：body 给正文渲染，frontmatter 给元信息卡片复制
-    if (loadingPath === path && !stale()) {
+    const result = await readSkillDoc(path, etag)
+    // 防竞态：异步期间用户已切到别的命令或新加载/重读已发起（序号失效）——丢弃本次结果。
+    if (!stale()) {
       if (result.notModified) {
-        // E5 短路：切换重入同文档且未变（etag 记账命中）——正文原样保持
+        // E5 短路：正文已在屏且未变（切换重入清空正文时 etag 同清，不会命中此处）
         skillLoadState.value = 'loaded'
       } else {
         const { frontmatter, body } = parseFrontmatter(result.content)
@@ -325,10 +339,9 @@ async function loadSkillContent(path: string): Promise<void> {
   } catch (e) {
     // [RD-2#3] 两路守门均拒绝（路径既不在 cwd 下也不在白名单）或读取异常：留日志（带 path）
     // + 显式失败态——不再并入「无文档正文」空态（用户无法区分「文档坏了」与「没写文档」）
-    console.warn(`[command-doc-panel] SKILL.md 读取失败（${path}）:`, e)
-    if (loadingPath === path && !stale()) {
-      skillContent.value = null
-      skillFrontmatter.value = null
+    console.warn(`[command-doc-panel] SKILL.md 读取失败（${sanitizeLogValue(path)}）:`, e)
+    if (!stale()) {
+      clearDocBody()
       skillLoadState.value = 'failed'
     }
   } finally {
@@ -342,14 +355,16 @@ watch(
   skillPath,
   (path) => {
     descExpanded.value = false
+    // [prune-adversarial wave2 P2-4] 切换即清正文并同清 etag：旧 etag 参与 ifNoneMatch
+    // 短路会让已清空的正文在 notModified 回执下永久留白。
+    clearDocBody()
+    // 使在途切换加载回执作废（否则 seq 未变仍可回写旧文档正文/失败态）
+    docLoadSeq += 1
+    loadingPath = null
     if (path) {
-      skillContent.value = null
-      skillFrontmatter.value = null
       skillLoadState.value = 'loading'
       void loadSkillContent(path)
     } else {
-      skillContent.value = null
-      skillFrontmatter.value = null
       skillLoadState.value = 'idle'
     }
   },
@@ -379,29 +394,61 @@ async function reloadSkillDoc(path: string): Promise<void> {
     const seq = ++docLoadSeq
     const stale = (): boolean => seq !== docLoadSeq
     try {
-      const sid = props.sessionId ?? undefined
-      const etag = docEtag?.path === path ? docEtag.etag : undefined
-      const result = sid
-        ? await fileApi.read(path, sid, etag).catch(() => fileApi.read(path, undefined, etag))
-        : await fileApi.read(path, undefined, etag)
+      // 正文已空时不带旧 etag（切文档已清 etag，双保险防 notModified 留白）
+      let etag = skillContent.value !== null && docEtag?.path === path ? docEtag.etag : undefined
+      let result = await readSkillDoc(path, etag)
       if (skillPath.value !== path || stale()) return
+      if (result.notModified && skillContent.value === null) {
+        // 防御：notModified 不携带正文而本地正文缺失 → 无 etag 全量重读一次
+        etag = undefined
+        result = await readSkillDoc(path, etag)
+        if (skillPath.value !== path || stale()) return
+      }
       if (!result.notModified) {
         const { frontmatter, body } = parseFrontmatter(result.content)
         skillContent.value = body
         skillFrontmatter.value = frontmatter
-        skillLoadState.value = 'loaded'
       }
       if (result.etag) docEtag = { path, etag: result.etag }
+      // [prune-adversarial wave2 P1-4] 最新重读接替加载态收敛：notModified 亦须从
+      // loading 复位为 loaded（切换加载回执已被 seq 判 stale 提前 return）
+      skillLoadState.value = 'loaded'
     } catch (e) {
-      console.warn(`[command-doc-panel] SKILL.md 失效重读失败（${path}）:`, e)
+      console.warn(`[command-doc-panel] SKILL.md 失效重读失败（${sanitizeLogValue(path)}）:`, e)
       if (skillPath.value === path && !stale()) {
-        skillContent.value = null
-        skillFrontmatter.value = null
+        clearDocBody()
         skillLoadState.value = 'failed'
       }
     }
   })
 }
+
+// [prune-adversarial wave2 P3-4] 补偿边沿（F9 / F16 边界：cwd 外文档无 file:changed 事件）：
+// 面板打开由 watch(skillPath, { immediate }) 首读；窗口聚焦 / 切 session 经可见面统一入口
+// 重读当前文档（走既有 notModified/etag 静默通路，不闪 loading 不清空正文）。
+const unregisterDocFace = registerVisibleFace({
+  getSid: () => props.sessionId,
+  refresh: (sid) => {
+    if (sid !== props.sessionId) return
+    const path = skillPath.value
+    if (path) void reloadSkillDoc(path)
+  },
+})
+onScopeDispose(unregisterDocFace)
+
+// 切 session 边沿：useGitStatus 的统一入口 watcher 早于子组件 props 更新，按本面 sid 收口会跳过
+// 旧 props 的 face；面板自行响应 props.sessionId 变化静默重读当前文档（同路径未变时走 etag）。
+watch(
+  () => props.sessionId,
+  (sid, prevSid) => {
+    if (!sid || sid === prevSid) return
+    const path = skillPath.value
+    if (!path) return
+    // 同一次切换若 skillPath 也变化，切换键 watch 已发起加载，不再并发重读
+    if (loadingPath === path) return
+    void reloadSkillDoc(path)
+  },
+)
 
 const onDocMessage = useSessionEvents(toRef(props, 'sessionId'))
 onDocMessage('file:changed', (msg, sid) => {

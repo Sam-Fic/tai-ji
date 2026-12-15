@@ -161,6 +161,33 @@ describe('useBackgroundTasks outputWatch refCount（renderer 侧记账）', () =
   })
 })
 
+describe('useBackgroundTasks outputWatch 失败排空（prune wave2 P1-2）', () => {
+  it('outputWatch reject 后删条目：同 key 再 acquire 重发 RPC；失败条目 release 不发 unwatch', async () => {
+    const a = mountHost('s1')
+    await settle()
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
+    apiMock.outputWatch.mockRejectedValueOnce(new Error('ws not open'))
+
+    a.tasks.acquireOutputWatch('s1', 't1')
+    await settle()
+    await settle()
+    expect(apiMock.outputWatch).toHaveBeenCalledTimes(1)
+
+    // 失败条目已排空：release 无条目可减，不多发 unwatch
+    a.tasks.releaseOutputWatch('s1', 't1')
+    expect(apiMock.outputUnwatch).not.toHaveBeenCalled()
+
+    // 再次 acquire 重发 RPC（而非只 count++）
+    a.tasks.acquireOutputWatch('s1', 't1')
+    expect(apiMock.outputWatch).toHaveBeenCalledTimes(2)
+    await settle()
+    a.tasks.releaseOutputWatch('s1', 't1')
+    expect(apiMock.outputUnwatch).toHaveBeenCalledTimes(1)
+    expect(apiMock.outputUnwatch).toHaveBeenCalledWith('s1', 't1')
+    debug.mockRestore()
+  })
+})
+
 describe('useBackgroundTasks 帧边沿分发（outputChanged / updated）', () => {
   it('outputChanged 帧（带 taskId）分发到 listener；updated 帧同时分发 edge 并写分区', async () => {
     const a = mountHost('s1')

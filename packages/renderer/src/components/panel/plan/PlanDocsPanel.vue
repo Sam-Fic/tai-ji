@@ -222,7 +222,7 @@
  * 现行版本产出的 entry 在 !isActive 时恒无该字段——仅封顶机制上线前的历史 entry 可达，
  * 保留为 D4 兼容读，勿误当活路径扩展。
  */
-import { computed, nextTick, onMounted, provide, ref, toRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onScopeDispose, provide, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { FileText, Loader2, X } from '@lucide/vue'
 import { Button, MarkdownRenderer, ChatViewDepsKey } from '@taiji/ui'
@@ -235,6 +235,7 @@ import { usePlanStore, resolvePlanLifecycleState } from '@/stores/plan-store'
 import { useSessionStore } from '@/stores/session'
 import { usePlanState } from '@/composables/use-plan-sync'
 import { useSessionEvents } from '@/composables/features/chat/useSessionEvents'
+import { registerVisibleFace } from '@/composables/features/file-tree/refresh-visible-faces'
 import { resolvePreviewPath } from '@/lib/path-utils'
 import PlanCommentPopover from './PlanCommentPopover.vue'
 
@@ -334,10 +335,15 @@ let loadingPath: string | null = null
 // ── 失效重读（realtime-file-refresh E9 / F16，[D5 用户裁决回写] 纳入）──
 /** 当前文档的 etag 记账（E5）：path 绑定——切文档后旧 etag 不参与新路径的 ifNoneMatch */
 let docEtag: { path: string; etag: string } | null = null
-/**
- * 失效重读队列（E7 尾随重拉的 plan docs 面组装，1 跑 + 1 排零 timer，C-data-18 禁手写同构）：
- * 模块级（plan tab 单实例——DrawerPanel 按 activeTab 条件挂载）+ path key。
- */
+
+/** 清正文/错误态与 etag 记账（P2-4：正文清空后旧 etag 不得再参与 ifNoneMatch 短路） */
+function clearDocBody(): void {
+  content.value = null
+  loadFailed.value = false
+  docEtag = null
+}
+
+/** 失效重读队列（E7：1 跑 + 1 排零 timer，模块级单实例 + path key，C-data-18） */
 const docReload = createInflightDedup<void>({ trailing: true })
 /** 加载序号（L3 并发检查，useDetailPane.loadTokens 同形态）：切换加载 vs 失效重读后发者胜 */
 let planDocLoadSeq = 0
@@ -345,17 +351,17 @@ let planDocLoadSeq = 0
 async function loadSelected(): Promise<void> {
   const doc = selectedDoc.value
   if (!doc) {
-    content.value = null
-    loadFailed.value = false
+    clearDocBody()
     isLoading.value = false
+    loadingPath = null
+    planDocLoadSeq += 1
     return
   }
   const path = doc.absPath
   if (loadingPath === path) return
   loadingPath = path
-  // [RD-2#4] 切换即同步清正文：请求期间头部/meta 已是新条目，残留上一文档内容 = 串内容误读
-  content.value = null
-  loadFailed.value = false
+  // [RD-2#4/P2-4] 切换清正文同清 etag（防 notModified 短路留白）
+  clearDocBody()
   isLoading.value = true
   const seq = ++planDocLoadSeq
   const stale = (): boolean => seq !== planDocLoadSeq
@@ -410,9 +416,14 @@ async function reloadPlanDoc(path: string): Promise<void> {
     const seq = ++planDocLoadSeq
     const stale = (): boolean => seq !== planDocLoadSeq
     try {
-      const etag = docEtag?.path === path ? docEtag.etag : undefined
-      const result = await fileApi.read(path, props.sessionId ?? undefined, etag)
+      const etag = content.value !== null && docEtag?.path === path ? docEtag.etag : undefined
+      let result = await fileApi.read(path, props.sessionId ?? undefined, etag)
       if (selectedDoc.value?.absPath !== path || stale()) return
+      if (result.notModified && content.value === null) {
+        // 防御：本地正文缺失时不采信 notModified，无 etag 全量重读一次
+        result = await fileApi.read(path, props.sessionId ?? undefined, undefined)
+        if (selectedDoc.value?.absPath !== path || stale()) return
+      }
       if (!result.notModified) {
         content.value = result.content
         loadFailed.value = false
@@ -422,9 +433,34 @@ async function reloadPlanDoc(path: string): Promise<void> {
       if (selectedDoc.value?.absPath !== path || stale()) return
       content.value = null
       loadFailed.value = true
+    } finally {
+      // [wave2 P1-3] 最新重读接替加载态收敛（初始加载 stale 提前 return 不复位）
+      if (seq === planDocLoadSeq) isLoading.value = false
     }
   })
 }
+
+// [wave2 P3-4] 补偿边沿（cwd 外文档无事件）：面板打开首拉 / 聚焦 / 切 session 经可见面静默重读
+const unregisterPlanDocFace = registerVisibleFace({
+  getSid: () => props.sessionId,
+  refresh: () => {
+    const doc = selectedDoc.value
+    if (doc) void reloadPlanDoc(doc.absPath)
+  },
+})
+onScopeDispose(unregisterPlanDocFace)
+
+// 切 session 边沿：统一入口 watcher 早于 props 更新会按旧 sid 跳过本面，面板自查 props 静默重读
+watch(
+  () => props.sessionId,
+  (sid, prevSid) => {
+    // 刷新键同时变化时已由 loadSelected 发起加载，不再并发重读
+    if (!sid || sid === prevSid) return
+    const doc = selectedDoc.value
+    if (!doc || loadingPath === doc.absPath) return
+    void reloadPlanDoc(doc.absPath)
+  },
+)
 
 const onDocMessage = useSessionEvents(toRef(props, 'sessionId'))
 onDocMessage('file:changed', (msg, sid) => {

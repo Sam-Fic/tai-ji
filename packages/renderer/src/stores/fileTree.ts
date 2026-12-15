@@ -407,6 +407,14 @@ export const useFileTreeStore = defineStore('fileTree', () => {
    */
   const evictedSids = new Set<string>()
 
+  /**
+   * [prune-adversarial wave2 P1-1] 已删除会话标记（clearSession 登记，loadTree 重开解除）：
+   * 与 LRU 驱逐标记分轨——clearSession 清驱逐标记（既有语义），在途 loadTree / expandNode /
+   * 目录重拉的迟到回写守卫需另判「会话已删」：否则 setNodeState 的 ensure 分支会为已删
+   * sid 重建 nodeStates 分桶（复活且无驱逐点，永久驻留）。
+   */
+  const deletedSids = new Set<string>()
+
   // ── Getters（per-session 读，默认参数便于 composable 调用）──
 
   /** 取 session 的文件树（无缓存返回 undefined） */
@@ -770,6 +778,7 @@ export const useFileTreeStore = defineStore('fileTree', () => {
     selectedPaths.value.delete(sessionId)
     detailTabs.value.delete(sessionId)
     evictedSids.delete(sessionId) // [prune-adversarial P-01-4] 永久销毁后标记无意义，防集合残留
+    deletedSids.add(sessionId) // [prune-adversarial wave2 P1-1] 迟到回写守卫（会话已删，loadTree 重开解除）
   }
 
   /**
@@ -786,6 +795,19 @@ export const useFileTreeStore = defineStore('fileTree', () => {
    */
   function clearEvictedMark(sessionId: string): void {
     evictedSids.delete(sessionId)
+  }
+
+  /**
+   * [prune-adversarial wave2 P1-1] 该会话是否已被删除（未重开）。
+   * 消费方 = useFileTree 的 await 后迟到回写守卫（与驱逐守卫并列）。
+   */
+  function isSessionDeleted(sessionId: string): boolean {
+    return deletedSids.has(sessionId)
+  }
+
+  /** [prune-adversarial wave2 P1-1] 重开恢复解除删除标记（loadTree 入口调用）。 */
+  function clearDeletedMark(sessionId: string): void {
+    deletedSids.delete(sessionId)
   }
 
   return {
@@ -828,6 +850,8 @@ export const useFileTreeStore = defineStore('fileTree', () => {
     clearSession,
     isSessionEvicted,
     clearEvictedMark,
+    isSessionDeleted,
+    clearDeletedMark,
     /** 反注册驱逐回调（测试/HMR/卸载 Pinia 实例时调，避免模块级 registry 累积废弃闭包） */
     $unregisterEviction: () => {
       unregisterEviction?.()

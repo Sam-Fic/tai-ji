@@ -350,3 +350,85 @@ describe('setupLiveInvalidation（file:changed 帧订阅）', () => {
     await nextTick()
   })
 })
+
+describe('prune wave2：在途竞态与迟到回写守卫（P1-1 / P1-5 / P1-6）', () => {
+  it('P1-1 会话删除发生在目录重拉在途期间 → 迟到回执不复活 nodeStates 分桶；重开 loadTree 恢复', async () => {
+    const store = useFileTreeStore()
+    const { loadTree, applyInvalidation } = useFileTree()
+    mockFileTree.mockResolvedValueOnce([dir('src')])
+    mockGitStatus.mockResolvedValueOnce(notRepo)
+    await loadTree('s-del')
+    store.setNodeState('s-del', 'src', { status: 'loaded' }, [file('src/old.ts')])
+    store.addExpanded('s-del', 'src')
+
+    let release: (v: FileNode[]) => void = () => {}
+    mockFileExpand.mockImplementationOnce(() => new Promise<FileNode[]>((resolve) => { release = resolve }))
+    applyInvalidation('s-del', ['src/x.ts'], false)
+    expect(mockFileExpand).toHaveBeenCalledTimes(1)
+
+    store.clearSession('s-del')
+    release([file('src/x.ts')])
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve()
+    expect(store.nodeStates.has('s-del')).toBe(false)
+    expect(store.getTree('s-del')).toBeUndefined()
+
+    // 重开解除删除标记，正常拉取
+    mockFileTree.mockResolvedValueOnce([dir('src')])
+    mockGitStatus.mockResolvedValueOnce(notRepo)
+    await loadTree('s-del')
+    expect(store.getTree('s-del')).toEqual([dir('src')])
+  })
+
+  it('P1-5 expand 在途期间到达的失效不得丢失 → 尾随补拉恰一次、不并发重复请求', async () => {
+    const store = useFileTreeStore()
+    const { loadTree, expandNode, applyInvalidation } = useFileTree()
+    mockFileTree.mockResolvedValueOnce([dir('src')])
+    mockGitStatus.mockResolvedValueOnce(notRepo)
+    await loadTree('s-exp')
+
+    let releaseFirst: (v: FileNode[]) => void = () => {}
+    let releaseSecond: (v: FileNode[]) => void = () => {}
+    mockFileExpand
+      .mockImplementationOnce(() => new Promise<FileNode[]>((resolve) => { releaseFirst = resolve }))
+      .mockImplementationOnce(() => new Promise<FileNode[]>((resolve) => { releaseSecond = resolve }))
+    const expandP = expandNode('s-exp', 'src')
+    expect(mockFileExpand).toHaveBeenCalledTimes(1)
+
+    applyInvalidation('s-exp', ['src/new.ts'], false)
+    // 在途不并发重复请求（由 dirReload 原语合并为尾随补拉标记）
+    expect(mockFileExpand).toHaveBeenCalledTimes(1)
+
+    releaseFirst([file('src/old.ts')])
+    await expandP
+    expect(mockFileExpand).toHaveBeenCalledTimes(2)
+
+    releaseSecond([file('src/old.ts'), file('src/new.ts')])
+    await vi.waitFor(() =>
+      expect(store.getTree('s-exp')!.find((n) => n.path === 'src')!.children?.map((c) => c.path)).toEqual([
+        'src/old.ts',
+        'src/new.ts',
+      ]),
+    )
+    expect(mockFileExpand).toHaveBeenCalledTimes(2)
+    expect(store.getExpanded('s-exp').has('src')).toBe(true)
+  })
+
+  it('P1-6 loadTree 在途期间到达的失效暂存，树落盘后补拉一次', async () => {
+    const store = useFileTreeStore()
+    const { loadTree, applyInvalidation } = useFileTree()
+    let release: (v: FileNode[]) => void = () => {}
+    mockFileTree
+      .mockImplementationOnce(() => new Promise<FileNode[]>((resolve) => { release = resolve }))
+      .mockResolvedValueOnce([file('old-root.ts'), file('new-root.ts')])
+    mockGitStatus.mockResolvedValueOnce(notRepo)
+
+    const pending = loadTree('s-load')
+    applyInvalidation('s-load', ['new-root.ts'], false)
+    expect(mockFileTree).toHaveBeenCalledTimes(1)
+    release([file('old-root.ts')])
+    await pending
+
+    await vi.waitFor(() => expect(mockFileTree).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(store.getTree('s-load')!.map((n) => n.path)).toContain('new-root.ts'))
+  })
+})
