@@ -9,8 +9,8 @@
  *
  * 运行：cd packages/renderer && TAIJI_TEST_DOMAIN=subagent TAIJI_SKIP_REAL_PI=1 npx vitest run src/components/panel/workflow-viz/__tests__/workflow-viz-gantt-bundle.test.ts
  */
-import { describe, it, expect } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import {
@@ -20,6 +20,7 @@ import {
 } from '../gantt-segments'
 import { normalizeWorkflowScriptName } from '../run-name'
 import WorkflowVizGantt from '../gantt/WorkflowVizGantt.vue'
+import WorkflowVizCanvas from '../canvas2/WorkflowVizCanvas.vue'
 import { buildGanttRows, computeGanttDomain, toPercent } from '../gantt/gantt-view'
 import {
   deriveRuntimeCanvas,
@@ -1473,3 +1474,232 @@ describe('edge-geometry（连线几何路由）', () => {
   })
 })
 
+// ═══════════ 来源节：canvas2 组件（WorkflowVizCanvas / WorkflowVizEdges，黑盒 DOM） ═══════════
+
+/** happy-dom 无布局：连线层按 getBoundingClientRect / scrollWidth 测量，零盒会让 SVG 恒不渲染。
+ *  桩 = 每个元素一个非零盒（按测量序递增，列/卡自然错位），滚动尺寸非零。 */
+function installLayoutStub(): () => void {
+  let seq = 0
+  const rectSpy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    const n = seq++
+    const left = 40 + (n % 4) * 220
+    const top = 40 + Math.floor(n / 4) * 260
+    return { left, top, width: 180, height: 160, right: left + 180, bottom: top + 160, x: left, y: top, toJSON: () => ({}) } as DOMRect
+  })
+  const wSpy = vi.spyOn(Element.prototype, 'scrollWidth', 'get').mockReturnValue(1200)
+  const hSpy = vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(900)
+  return () => { rectSpy.mockRestore(); wSpy.mockRestore(); hSpy.mockRestore() }
+}
+
+describe('WorkflowVizCanvas / WorkflowVizEdges 组件（黑盒 DOM；happy-dom 布局桩）', () => {
+  const T0 = Date.parse('2026-12-12T00:00:00.000Z')
+  const iso = (offset: number): string => new Date(T0 + offset).toISOString()
+  function call(over: Partial<WorkflowAgentCall> & { id: number }): WorkflowAgentCall {
+    return { agent: `member-${over.id}`, status: 'done', startedAt: iso(0), inputTokens: 10, outputTokens: 5, ...over }
+  }
+  /** Review → Aggregate(双实例) → Fix 两轮：前向边 + 汇流总线 + 回边通道 + 末轮收敛。 */
+  const rafSkeleton: VizSkeleton = {
+    callSites: [
+      { callSiteId: 1, kind: 'agent', line: 5, column: 3, nameExpr: '"reviewer"', phase: 'Review', loopNest: 1, dynamicName: false },
+      { callSiteId: 2, kind: 'agent', line: 9, column: 3, nameExpr: '"aggregator"', phase: 'Aggregate', loopNest: 1, dynamicName: false },
+      { callSiteId: 3, kind: 'agent', line: 13, column: 5, nameExpr: '"fixer"', phase: 'Fix', loopNest: 1, dynamicName: false },
+    ],
+    phases: ['Review', 'Aggregate', 'Fix'],
+    declaredPhases: ['Review', 'Aggregate', 'Fix'],
+    parsed: true,
+  }
+  function rafRunView(over: WorkflowAgentCall[] = rafCalls()): CanvasRunView {
+    return {
+      status: 'done',
+      usedTokens: 90,
+      phases: [
+        { phase: 'Review', startedAt: T0 },
+        { phase: 'Aggregate', startedAt: T0 + 100 },
+        { phase: 'Fix', startedAt: T0 + 200 },
+        { phase: 'Review', startedAt: T0 + 300 },
+        { phase: 'Aggregate', startedAt: T0 + 400 },
+      ],
+      agentCalls: over,
+    }
+  }
+  function rafCalls(): WorkflowAgentCall[] {
+    return [
+      call({ id: 0, callSite: { line: 5, column: 3 } }),
+      call({ id: 1, startedAt: iso(110), callSite: { line: 9, column: 3 } }),
+      call({ id: 2, startedAt: iso(115), callSite: { line: 9, column: 3 } }),
+      call({ id: 3, startedAt: iso(210), callSite: { line: 13, column: 5 } }),
+      call({ id: 4, startedAt: iso(310), callSite: { line: 5, column: 3 } }),
+      call({ id: 5, startedAt: iso(410), callSite: { line: 9, column: 3 } }),
+    ]
+  }
+
+  let restoreLayout: (() => void) | undefined
+  afterEach(() => {
+    restoreLayout?.()
+    restoreLayout = undefined
+  })
+
+  /** 挂载后落定微任务队列（连线层重测依赖布局的用例另用 vi.waitFor 等 SVG 出现）。 */
+  async function settle(): Promise<void> {
+    await flushPromises()
+  }
+
+  it('实例行：按卡挂载、状态 dot 同色语言、token 合计；点击上抛 openAgent（call 原样）', async () => {
+    const wrapper = mount(WorkflowVizCanvas, {
+      props: {
+        run: rafRunView([
+          call({ id: 0, status: 'failed', callSite: { line: 5, column: 3 } }),
+          call({ id: 1, status: 'cancelled', startedAt: iso(110), callSite: { line: 9, column: 3 } }),
+          call({ id: 2, status: 'running', startedAt: iso(115), callSite: { line: 9, column: 3 } }),
+        ]),
+        skeleton: rafSkeleton,
+      },
+    })
+    await settle()
+    const failed = wrapper.find('[data-testid="wfvz-instance-0"]')
+    expect(failed.attributes('data-status')).toBe('failed')
+    expect(failed.find('span[aria-hidden="true"]').classes()).toContain('bg-danger')
+    expect(wrapper.find('[data-testid="wfvz-instance-1"] span[aria-hidden="true"]').classes()).toContain('bg-neutral-dim')
+    expect(wrapper.find('[data-testid="wfvz-instance-2"] span[aria-hidden="true"]').classes()).toContain('bg-accent')
+    expect(wrapper.find('[data-testid="wfvz-instance-0"] [data-testid="wfvz-instance-tokens"]').text()).toBe('15')
+    await failed.trigger('click')
+    const emittedOpen = wrapper.emitted('openAgent')
+    expect(emittedOpen).toHaveLength(1)
+    expect(emittedOpen?.[0]?.[0]).toMatchObject({ id: 0, status: 'failed' })
+  })
+
+  it('连线层：前向边 + 汇流总线 junction + 回边通道标注；末轮泳道收敛标注（用户可见文本零 * 零 L:col）', async () => {
+    restoreLayout = installLayoutStub()
+    const wrapper = mount(WorkflowVizCanvas, { props: { run: rafRunView(), skeleton: rafSkeleton } })
+    await settle()
+    const svg = wrapper.find('[data-testid="wfvz-edges"]')
+    expect(svg.exists()).toBe(true)
+    const kinds = wrapper.findAll('[data-testid="wfvz-edge"]').map((e) => e.attributes('data-kind'))
+    expect(kinds).toContain('forward')
+    expect(kinds).toContain('bus')
+    expect(kinds).toContain('back')
+    expect(wrapper.findAll('[data-testid="wfvz-bus-junction"]').length).toBeGreaterThan(0)
+    const channelLabel = wrapper.find('[data-testid="wfvz-back-channel-label"]')
+    expect(channelLabel.exists()).toBe(true)
+    expect(channelLabel.text()).toBe(backChannelLabel(1))
+    const converged = wrapper.find('[data-testid="wfvz-cycle-converged"]')
+    expect(converged.text()).toBe(CONVERGED_EXIT_LABEL)
+    for (const text of [channelLabel.text(), converged.text()]) {
+      expect(text.includes('*')).toBe(false)
+      expect(/L\d+:\d+/.test(text)).toBe(false)
+    }
+  })
+
+  it('扇出组头：同卡时间重叠 ≥2 实例 → 并发数 + 组 token', async () => {
+    const wrapper = mount(WorkflowVizCanvas, {
+      props: {
+        run: rafRunView([
+          call({ id: 0, startedAt: iso(0), completedAt: iso(100), callSite: { line: 5, column: 3 } }),
+          call({ id: 1, startedAt: iso(10), completedAt: iso(120), callSite: { line: 5, column: 3 } }),
+        ]),
+        skeleton: rafSkeleton,
+      },
+    })
+    await settle()
+    const group = wrapper.find('[data-testid="wfvz-fanout-group"]')
+    expect(group.exists()).toBe(true)
+    expect(group.attributes('data-concurrency')).toBe('2')
+    expect(wrapper.find('[data-testid="wfvz-fanout-concurrency"]').text()).toContain('2')
+  })
+
+  it('开跑前：待触发卡可读名 + ↻ 标注；声明阶段零调用点列显空列兜底；无骨架无实例显画布空提示', async () => {
+    const fixed: VizSkeleton = {
+      callSites: [{ callSiteId: 1, kind: 'agent', line: 111, column: 45, nameExpr: '"prep-agent"', phase: 'prep', loopNest: 2, dynamicName: false }],
+      phases: ['prep', 'report'],
+      declaredPhases: ['prep', 'report'],
+      parsed: true,
+    }
+    const wrapper = mount(WorkflowVizCanvas, { props: { run: { status: 'running', agentCalls: [], usedTokens: 0 }, skeleton: fixed } })
+    await settle()
+    const card = wrapper.find('[data-testid="wfvz-card-1"]')
+    expect(card.attributes('data-pending')).toBe('true')
+    expect(card.attributes('data-loop-nest')).toBe('2')
+    expect(wrapper.find('[data-testid="wfvz-card-loop-marker"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="wfvz-card-pending-label"]').text().length).toBeGreaterThan(0)
+    // report 列：声明但零调用点 → 空列兜底
+    expect(wrapper.find('[data-testid="wfvz-column-report"] [data-testid="wfvz-column-empty"]').exists()).toBe(true)
+
+    const empty = mount(WorkflowVizCanvas, { props: { run: { status: 'running', agentCalls: [], usedTokens: 0 }, skeleton: null } })
+    await settle()
+    expect(empty.find('[data-testid="wfvz-canvas-empty"]').exists()).toBe(true)
+  })
+
+  it('未归属实例显式分组：占比 ≤50% 右下角 / >50% 横跨底行；连线层画画布左锚虚线引导', async () => {
+    const bound = call({ id: 0, callSite: { line: 5, column: 3 } })
+    const boundAgain = call({ id: 2, startedAt: iso(110), callSite: { line: 9, column: 3 } })
+    const unbound = call({ id: 1, startedAt: iso(10) })
+    // 2 绑定 + 1 未归属 = 1/3 ≤ 50% → 右下角
+    const corner = mount(WorkflowVizCanvas, { props: { run: rafRunView([bound, unbound, boundAgain]), skeleton: rafSkeleton } })
+    await settle()
+    expect(corner.find('[data-testid="wfvz-canvas-unattributed"]').attributes('data-span')).toBe('corner')
+    expect(corner.findAll('[data-testid="wfvz-unattributed-item"]')).toHaveLength(1)
+    expect(corner.find('[data-testid="wfvz-unattributed-item"] span[aria-hidden="true"]').classes()).toContain('bg-success')
+    corner.unmount()
+
+    // 1 绑定 + 2 未归属 = 2/3 > 50% → 横跨底行；连线层补画布左锚虚线引导（不连任何节点）
+    restoreLayout = installLayoutStub()
+    const full = mount(WorkflowVizCanvas, { props: { run: rafRunView([bound, unbound, call({ id: 3, startedAt: iso(20) })]), skeleton: rafSkeleton } })
+    await vi.waitFor(() => { expect(full.find('[data-testid="wfvz-edges"]').exists()).toBe(true) })
+    expect(full.find('[data-testid="wfvz-canvas-unattributed"]').attributes('data-span')).toBe('full')
+    expect(full.find('[data-testid="wfvz-unattributed-lead"]').exists()).toBe(true)
+    expect(full.find('[data-testid="wfvz-unattributed-anchor"]').exists()).toBe(true)
+  })
+
+  it('连线边线型：开跑前结构边 muted 实线（data-structure）；同调用点相邻列 → 弱化虚线候选边（dasharray + muted）', async () => {
+    restoreLayout = installLayoutStub()
+    // ① 开跑前：prep / report 两列各一张待触发卡 → 结构边（静态顺序）
+    const prerun = mount(WorkflowVizCanvas, {
+      props: {
+        run: { status: 'running', agentCalls: [], usedTokens: 0 },
+        skeleton: {
+          callSites: [
+            { callSiteId: 1, kind: 'agent', line: 5, column: 3, nameExpr: '"prep-agent"', phase: 'prep', loopNest: 0, dynamicName: false },
+            { callSiteId: 2, kind: 'agent', line: 9, column: 3, nameExpr: '"report-agent"', phase: 'report', loopNest: 0, dynamicName: false },
+          ],
+          phases: ['prep', 'report'],
+          declaredPhases: ['prep', 'report'],
+          parsed: true,
+        },
+      },
+    })
+    await vi.waitFor(() => { expect(prerun.find('[data-testid="wfvz-edges"]').exists()).toBe(true) })
+    const structureEdges = prerun.findAll('[data-testid="wfvz-edge"]')
+    expect(structureEdges.length).toBeGreaterThan(0)
+    expect(structureEdges.every((e) => e.attributes('data-structure') === 'true')).toBe(true)
+    expect(structureEdges.every((e) => e.classes().includes('stroke-neutral-dim'))).toBe(true)
+    prerun.unmount()
+
+    // ② 同一跨阶段调用点在相邻两列各一张单实例卡 → dashed 候选边（muted 虚线）
+    const helper: VizSkeleton = {
+      callSites: [{ callSiteId: 7, kind: 'agent', line: 21, column: 3, nameExpr: '"helper"', phase: null, loopNest: 0, dynamicName: false }],
+      phases: ['Review', 'Aggregate'],
+      declaredPhases: ['Review', 'Aggregate'],
+      parsed: true,
+    }
+    const dashed = mount(WorkflowVizCanvas, {
+      props: {
+        run: {
+          status: 'running',
+          usedTokens: 30,
+          phases: [{ phase: 'Review', startedAt: T0 }, { phase: 'Aggregate', startedAt: T0 + 100 }],
+          agentCalls: [
+            call({ id: 0, callSite: { line: 21, column: 3 } }),
+            call({ id: 1, startedAt: iso(110), callSite: { line: 21, column: 3 } }),
+          ],
+        },
+        skeleton: helper,
+      },
+    })
+    await vi.waitFor(() => { expect(dashed.findAll('[data-testid="wfvz-edge"]').length).toBeGreaterThan(0) })
+    expect(dashed.findAll('[data-testid="wfvz-edge"]')).toHaveLength(1)
+    const dashedEdge = dashed.find('[data-testid="wfvz-edge"]')
+    expect(dashedEdge.attributes('stroke-dasharray')).toBe('5 4')
+    expect(dashedEdge.classes()).toContain('stroke-neutral-mid')
+    expect(dashedEdge.attributes('data-kind')).toBe('forward')
+  })
+})
