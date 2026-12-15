@@ -16,7 +16,7 @@ import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionToolContext, Theme } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 
-import { displayWorkflowName } from "@zhushanwen/subagent-core";
+import { displayWorkflowName, THINKING_ORDER } from "@zhushanwen/subagent-core";
 import { Workflow2Error, isWorkflow2Error, isWorkflowRunId } from "@zhushanwen/subagent-core/workflow2";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
@@ -26,8 +26,6 @@ import { getWorkflow2Assembly, requireRootSessionId } from "./engine-assembly.ts
 import { builtinBatchTemplatePath } from "./batch-template.ts";
 
 const logger = getLogger("workflow2-tools");
-
-const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 /** subagent_batch 任务数上限（api.md 1..20；模板 planBatch 同值夹取）。 */
 const BATCH_MAX_TASKS = 20;
@@ -45,11 +43,13 @@ function errorText(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);
 }
 
-function textResult(text: string, isError: boolean, details?: Record<string, unknown>) {
+/** 成功结果（文本 + details；details 键恒在——AgentToolResult 必需属性）。失败不产
+ * 结果对象——execute 统一 throw（pi agent-loop catch 置 isError:true，与
+ * subagent-tool / message-manage 同款，C-ext-09）。 */
+function textResult(text: string, details?: Record<string, unknown>) {
 	return {
 		content: [{ type: "text" as const, text }],
 		details,
-		...(isError ? { isError: true as const } : {}),
 	};
 }
 
@@ -103,12 +103,13 @@ const WorkflowRunParams = Type.Object({
 	args: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "Arguments passed to $ARGS; validated against the script's @pi-meta parameters schema." })),
 	slug: Type.Optional(Type.String({ maxLength: 35, description: "Short label (max 35 chars)." })),
 	model: Type.Optional(Type.String({ description: "Run-level initial model override (provider/modelId)." })),
-	thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((l) => Type.Literal(l)))),
+	thinkingLevel: Type.Optional(Type.Union(THINKING_ORDER.map((l) => Type.Literal(l)))),
 });
 
 /**
- * 注册 workflow_run（常驻暴露）。发起前置拒绝零副作用：脚本缺失 / meta 非法 /
- * 参数不合 schema / 模型不在目录 / 静态检查命中 → isError 且不创建 journal。
+ * 注册 workflow_run（常驻暴露）。发起前置拒绝零副作用（脚本缺失 / meta 非法 /
+ * 参数不合 schema / 模型不在目录 / 静态检查命中）→ execute throw（pi agent-loop
+ * catch 置 isError:true），不创建 journal。
  */
 export function registerWorkflowRunTool(pi: ExtensionAPI): void {
 	pi.registerTool({
@@ -142,7 +143,6 @@ export function registerWorkflowRunTool(pi: ExtensionAPI): void {
 				});
 				return textResult(
 					`Workflow started in background.\nrunId: ${started.runId}\nname: ${started.workflowName}\nCollect the result later via collect_results with id "${started.runId}".`,
-					false,
 					{
 						action: "run",
 						name: started.workflowName,
@@ -152,8 +152,10 @@ export function registerWorkflowRunTool(pi: ExtensionAPI): void {
 					},
 				);
 			} catch (err) {
+				// 观测后原样重抛（Workflow2Error 的 code/message 契约不丢——pi agent-loop
+				// catch 置 isError:true，错误文案带恢复动作）。
 				logger.warn("[workflow2] workflow_run rejected", { reason: errorText(err) });
-				return textResult(errorText(err), true);
+				throw err;
 			}
 		},
 	});
@@ -165,14 +167,14 @@ const BatchTaskParams = Type.Object({
 	task: Type.String({ minLength: 1, description: "Task prompt (non-empty)." }),
 	agent: Type.Optional(Type.String({ description: "Member-level agent ref (absolute .md path)." })),
 	model: Type.Optional(Type.String({ description: "Member-level model override (provider/modelId)." })),
-	thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((l) => Type.Literal(l)))),
+	thinkingLevel: Type.Optional(Type.Union(THINKING_ORDER.map((l) => Type.Literal(l)))),
 });
 
 const SubagentBatchParams = Type.Object({
 	tasks: Type.Array(BatchTaskParams, { minItems: 1, maxItems: BATCH_MAX_TASKS, description: "1..20 independent task prompts." }),
 	agent: Type.Optional(Type.String({ description: "Run-level default agent ref (absolute .md path)." })),
 	model: Type.Optional(Type.String({ description: "Run-level default model (provider/modelId); fail-closed catalog check for run-level and member-level explicit models." })),
-	thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((l) => Type.Literal(l)))),
+	thinkingLevel: Type.Optional(Type.Union(THINKING_ORDER.map((l) => Type.Literal(l)))),
 	maxConcurrency: Type.Optional(Type.Integer({ minimum: 1, maximum: BATCH_MAX_TASKS, description: "Max concurrently in-flight members (1..20). Default: min(tasks.length, global pool limit)." })),
 	slug: Type.Optional(Type.String({ maxLength: 35, description: "Short label (max 35 chars); default batch-<base36>." })),
 });
@@ -241,7 +243,6 @@ export function registerSubagentBatchTool(pi: ExtensionAPI): void {
 				});
 				return textResult(
 					`Batch started in background (${params.tasks.length} tasks).\nrunId: ${started.runId}\nCollect the result later via collect_results with id "${started.runId}".`,
-					false,
 					{
 						action: "batch",
 						runId: started.runId,
@@ -251,8 +252,9 @@ export function registerSubagentBatchTool(pi: ExtensionAPI): void {
 					},
 				);
 			} catch (err) {
+				// 观测后原样重抛（与 workflow_run 同款；pi agent-loop catch 置 isError:true）。
 				logger.warn("[workflow2] subagent_batch rejected", { reason: errorText(err) });
-				return textResult(errorText(err), true);
+				throw err;
 			}
 		},
 	});
@@ -264,8 +266,8 @@ const WorkflowControlParams = Type.Object({
 	action: Type.Union([Type.Literal("status"), Type.Literal("abort"), Type.Literal("resume")], { description: "status: list runs or show one run's steps. abort: cancel a running run or discard an interrupted one. resume: resume an interrupted run from its frozen first-frame source." }),
 	runId: Type.Optional(Type.String({ description: "wf2 run id (required for abort/resume; optional for status single-run view)." })),
 	args: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "resume only: must deep-equal the first-frame args." })),
-	model: Type.Optional(Type.String({ description: "resume/set: model override applied via model.overridden before replay." })),
-	thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((l) => Type.Literal(l)))),
+	model: Type.Optional(Type.String({ description: "resume only: model override applied via model.overridden before replay." })),
+	thinkingLevel: Type.Optional(Type.Union(THINKING_ORDER.map((l) => Type.Literal(l)))),
 });
 
 /** status 单 run 步骤行渲染（超 8000 字符预算优先保留失败行）。 */
@@ -303,14 +305,14 @@ export function registerWorkflowControlTool(pi: ExtensionAPI): void {
 			if (signal?.aborted === true) {
 				throw new Error("workflow_control aborted before dispatch");
 			}
-			const engine = getWorkflow2Assembly().engine;
-			const rootSessionId = requireRootSessionId();
 			try {
+				const engine = getWorkflow2Assembly().engine;
+				const rootSessionId = requireRootSessionId();
 				if (params.action === "status") {
 					if (params.runId === undefined) {
 						const rows = engine.listSummaries(rootSessionId);
 						if (rows.length === 0) {
-							return textResult("No workflow runs in this session yet.", false);
+							return textResult("No workflow runs in this session yet.");
 						}
 						const body = rows
 							.map(
@@ -318,7 +320,7 @@ export function registerWorkflowControlTool(pi: ExtensionAPI): void {
 									`${r.runId} [${r.lifecycle}${r.outcome !== undefined ? `/${r.outcome}` : ""}] ${r.name} elapsed=${r.elapsedMs}ms tokens=${r.usage.totalTokens}${r.scriptOutcomeTag !== undefined ? ` script:${r.scriptOutcomeTag}` : ""}`,
 							)
 							.join("\n");
-						return textResult(`Workflow runs (${rows.length}):\n${body}`, false);
+						return textResult(`Workflow runs (${rows.length}):\n${body}`);
 					}
 					if (!isWorkflowRunId(params.runId)) {
 						throw new Workflow2Error("invalid_params", `runId is not a wf2 run id: ${params.runId}`);
@@ -326,7 +328,6 @@ export function registerWorkflowControlTool(pi: ExtensionAPI): void {
 					const { summary, steps } = engine.statusView(rootSessionId, params.runId);
 					return textResult(
 						`${summary.runId} [${summary.lifecycle}${summary.outcome !== undefined ? `/${summary.outcome}` : ""}] ${summary.name} elapsed=${summary.elapsedMs}ms tokens=${summary.usage.totalTokens}\n${renderStepRows(steps)}`,
-						false,
 					);
 				}
 				if (params.runId === undefined) {
@@ -337,7 +338,7 @@ export function registerWorkflowControlTool(pi: ExtensionAPI): void {
 				}
 				if (params.action === "abort") {
 					await engine.abortRun(rootSessionId, params.runId, "aborted via workflow_control");
-					return textResult(`Run ${params.runId} settled as cancelled (in-flight steps converged).`, false);
+					return textResult(`Run ${params.runId} settled as cancelled (in-flight steps converged).`);
 				}
 				// resume
 				await engine.resumeRun({
@@ -347,10 +348,12 @@ export function registerWorkflowControlTool(pi: ExtensionAPI): void {
 					...(params.model !== undefined ? { model: params.model } : {}),
 					...(params.thinkingLevel !== undefined ? { thinkingLevel: params.thinkingLevel } : {}),
 				});
-				return textResult(`Run ${params.runId} resumed (settled steps replay from cache, the frontier re-dispatches).`, false);
+				return textResult(`Run ${params.runId} resumed (settled steps replay from cache, the frontier re-dispatches).`);
 			} catch (err) {
+				// 观测后原样重抛（与 workflow_run 同款；引擎/装配/参数校验全部同轨 throw，
+				// pi agent-loop catch 置 isError:true）。
 				logger.warn("[workflow2] workflow_control rejected", { action: params.action, runId: params.runId, reason: errorText(err) });
-				return textResult(errorText(err), true);
+				throw err;
 			}
 		},
 	});

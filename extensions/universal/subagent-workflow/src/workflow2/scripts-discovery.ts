@@ -7,9 +7,9 @@
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { parseResourceMeta, type WorkflowMeta } from "@zhushanwen/subagent-core";
 
 export type DiscoveredWorkflowScript = {
@@ -36,11 +36,10 @@ function projectWorkflowsDir(): string {
 	return join(process.cwd(), ".pi", "workflows");
 }
 
-/** 用户级脚本目录（pi 布局 ~/.pi/agent/workflows；PI_CODING_AGENT_DIR 注入时跟随）。 */
+/** 用户级脚本目录（pi 布局 `<agentDir>/workflows`；PI_CODING_AGENT_DIR 覆盖与缺省回落
+ * 由 pi SDK getAgentDir 单点承载——C-pi-06 禁手拼第二实现）。 */
 function userWorkflowsDir(): string {
-	const agentDir = process.env.PI_CODING_AGENT_DIR;
-	if (agentDir !== undefined && agentDir !== "") return join(agentDir, "workflows");
-	return join(homedir(), ".pi", "agent", "workflows");
+	return join(getAgentDir(), "workflows");
 }
 
 /** 文件头注释块的 @pi-meta 提取（parseResourceMeta 单点；kind=workflow）。 */

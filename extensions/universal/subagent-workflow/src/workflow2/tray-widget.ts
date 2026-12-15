@@ -10,8 +10,8 @@
  * ADR-0122 事件顺序承载）。推送通道 = setWidgetDual（宿主 ViewHost per-session 分区 →
  * composer 托盘 widget 区；TUI text 臂同帧）。
  *
- * 与旧域互斥装载（workflow2 独立入口，同 viewId "workflow" 不同进程共存——旧域入口
- * 挂旧件、本入口挂本件；合入后旧件随 cleanup-legacy 删除）。
+ * 旧域同 viewId 件（workflow-tray-widget）已随 cleanup-legacy 退役，本件是
+ * viewId "workflow" 的唯一写者。
  */
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -33,7 +33,7 @@ import { getWorkflow2Assembly, requireRootSessionId } from "./assembly-slot.ts";
 
 const logger = getLogger("workflow2-tray");
 
-/** 托盘 widget 的 viewId（宿主 widget 区分区键；与旧件同键——两入口互斥装载不共存）。 */
+/** 托盘 widget 的 viewId（宿主 widget 区分区键；旧域同键件已随 cleanup-legacy 退役）。 */
 export const WORKFLOW2_TRAY_VIEW_ID = "workflow";
 
 /** 行点击导航目标（旧件同款全局 id；宿主 lookup 侧按 OVERLAY_REGISTRY 投影解析）。 */

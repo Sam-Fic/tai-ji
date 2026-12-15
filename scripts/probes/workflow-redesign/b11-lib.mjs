@@ -2,8 +2,8 @@
  * b11/b12 探针共享装配（branch-host-projection 专用；只读复用 verify-taiji 技能库，
  * 禁改技能实体）。
  *
- * - 实例：createInstance（dev 实例 + mock-http LLM 孙进程可达 + TAIJI_WORKFLOW2=1 入口
- *   分流——桌面装配链装载本扩展 staged bundle，env 是 workflow2 入口的唯一可控切换面）。
+ * - 实例：createInstance（dev 实例 + mock-http LLM 孙进程可达；桌面装配链装载本扩展
+ *   staged bundle，正式入口直装 workflow2 域）。
  * - 主 actor 动态剧本：script 对象引用保留，session.create 拿到 sid 后向主队列追加步骤
  *   （mock-llm 的 selectQueue 每请求活读 script[key]——追加步骤后续 turn 消费）。
  * - workflow 脚本夹具：mkdtemp 自建自清（绝对路径直传 workflow_run）。
@@ -137,7 +137,7 @@ for (let i = 1; i <= 8; i++) {
   }
 }
 
-/** b11/b12 实例装配（TAIJI_WORKFLOW2=1 分流 + 主 actor 队列引用透出）。 */
+/** b11/b12 实例装配（主 actor 队列引用透出）。 */
 export function makeScript() {
   const script = {
     'mockllm/mock-1': [],
@@ -300,7 +300,6 @@ export async function createProbeInstance({ name, script, dataDir, tps = 0 }) {
     repo: REPO,
     name,
     ...(dataDir !== undefined ? { dataDir } : {}),
-    env: { TAIJI_WORKFLOW2: '1' },
     llm: { responses: script, mainModel: 'mock-1', subModel: 'mock-sub-a', ...(tps > 0 ? { tps } : {}) },
     background: true,
   })

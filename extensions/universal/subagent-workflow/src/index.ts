@@ -60,7 +60,7 @@ import { registerSubagentsCommand } from "./interface/command/subagents.ts";
 // 此处不得再 registerSubagentModelCommand——pi loader 的 commands.set 是后写覆盖，
 // 双注册会让 recordId 分支（聊天域热切）静默失效。
 // ═══ workflow2 域（合入——引擎装配 + 注册面 + 生命周期挂点） ═══
-import workflow2Domain from "./workflow2/index.ts";
+import { mountWorkflow2Domain } from "./workflow2/index.ts";
 // ═══ 会话生命周期装配 seam（测试可注入 fake 依赖）═══
 import { isDispatchedChildProcess, setupChildProcessLifecycle } from "./session-lifecycle.ts";
 
@@ -130,7 +130,7 @@ export default function subagentsWorkflowExtension(pi: ExtensionAPI): void {
   //  （session_start / session_shutdown / session_tree / agent_settled /
   //  before_agent_start——session_start 内部经 session-lifecycle.ts 双 Service 装配）。
   // ════════════════════════════════════════════════════════════
-  workflow2Domain(pi);
+  mountWorkflow2Domain(pi);
 
   // ════════════════════════════════════════════════════════════
   //  [U7 + engine-awareness U3] before_agent_start：引擎感知注入（链尾注册，D7——

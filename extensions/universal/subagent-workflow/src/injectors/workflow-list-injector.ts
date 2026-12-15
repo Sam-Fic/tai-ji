@@ -47,7 +47,7 @@ import { createResourceListInjector } from "./resource-list-injector.ts";
  * 而不进模板 meta——zsw 宿主清单注入不会照搬本句。
  */
 export const WORKFLOW_LIST_GUIDE =
-	"The following workflows are available. Do NOT call list to discover available workflows — they are listed below; use list only for running state. All listed workflows run directly via the workflow_run tool. For parameter details, read the <location> script file (script header has @pi-meta parameters + usage). For 2+ independent tasks dispatched together, prefer the `subagent_batch` tool — it drives the batch workflow for you.";
+	"The following workflows are available. All listed workflows run directly via the workflow_run tool. For parameter details, read the <location> script file (script header has @pi-meta parameters + usage). Use workflow_control (action: status) to inspect running state. For 2+ independent tasks dispatched together, prefer the `subagent_batch` tool — it drives the batch workflow for you.";
 
 /**
  * 解析 workflow .js 文件的 meta（name + description），经 IF1 parseResourceMeta。
@@ -93,9 +93,8 @@ const installedOn = new WeakSet<ExtensionAPI>();
 
 /**
  * 注册 session 生命周期 handler，注入 `<available_workflows>` 段（与 subagent 注入
- * handler 链式）。幂等：同一 pi 实例只装一次——入口组合有两种形态（`src/index.ts`
- * 全量装配 / `TAIJI_WORKFLOW2=1` 的 `src/workflow2/index.ts` 独立装配），两边都调
- * 本函数，后调方拿 no-op（清单只能有一个写者：双段同名块会重复列同一批脚本）。
+ * handler 链式）。幂等：同一 pi 实例只装一次（组合根只调一次；WeakSet 兼防同实例
+ * 重复调——清单只能有一个写者：双段同名块会重复列同一批脚本）。
  */
 export function setupWorkflowListInjector(pi: ExtensionAPI): void {
 	if (installedOn.has(pi)) return;

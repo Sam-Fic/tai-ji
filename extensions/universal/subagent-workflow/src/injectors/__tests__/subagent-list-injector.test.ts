@@ -203,14 +203,15 @@ phases: [Review, Fix]
   		// guide 段硬编码（锁文本）：期望值不插值生产常量——改写 WORKFLOW_LIST_GUIDE
   		// 即红灯，避免「两侧同源插值」下文案漂移无检查
   		expect(out).toBe(
-  			`\n\n<available_workflows>\nThe following workflows are available. Do NOT call list to discover available workflows — they are listed below; use list only for running state. All listed workflows run directly via the workflow_run tool. For parameter details, read the <location> script file (script header has @pi-meta parameters + usage). For 2+ independent tasks dispatched together, prefer the \`subagent_batch\` tool — it drives the batch workflow for you.\n  <workflow><name>chain</name><description>三步链</description><location>/workflows/chain.js</location></workflow>\n</available_workflows>`,
+  			`\n\n<available_workflows>\nThe following workflows are available. All listed workflows run directly via the workflow_run tool. For parameter details, read the <location> script file (script header has @pi-meta parameters + usage). Use workflow_control (action: status) to inspect running state. For 2+ independent tasks dispatched together, prefer the \`subagent_batch\` tool — it drives the batch workflow for you.\n  <workflow><name>chain</name><description>三步链</description><location>/workflows/chain.js</location></workflow>\n</available_workflows>`,
   		);
   	});
 
-  	it("包含 'Do NOT call list to discover available workflows' 引导语", () => {
+  	it("运行态查询指引 workflow_control status（workflow 域无 list 工具/action）", () => {
   		const out = formatWorkflowList([{ name: "chain", description: "d", path: "/workflows/chain.js" }], { guide: WORKFLOW_LIST_GUIDE });
-  		expect(out).toContain("Do NOT call list to discover available workflows");
-  		expect(out).toContain("use list only for running state");
+  		expect(out).toContain("Use workflow_control (action: status) to inspect running state");
+  		// 不再引用不存在的 list action（workflow_control 词表 = status/abort/resume）
+  		expect(out).not.toContain("use list only for running state");
   	});
 
   	it("引导语通用化：不写死内置 workflow 名，含 info 回收指引", () => {
