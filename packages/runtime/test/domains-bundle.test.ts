@@ -7158,77 +7158,72 @@ const SID = 'sess-reader'
 const RUN_ID = 'wf-run-1'
 
 
-/** 全词表事件 fixture（seq 严格递增 1..11，ts 递增 epoch ms）。 */
-const FULL_STREAM_LINES = [
+/** 全词表事件 fixture（workflow2 9 类事件，v:1 信封；seq 严格递增 1..9，ts 递增 epoch ms）。 */
+const FULL_STREAM_LINES: Array<Record<string, unknown>> = [
   {
-    type: 'run-created',
+    v: 1,
+    type: 'run.created',
     seq: 1,
     ts: 1000,
     runId: RUN_ID,
+    rootSessionId: SID,
     workflowName: 'demo-wf',
-    argsSummary: '{"k":"v"}',
     args: { k: 'v' },
     model: 'prov/m1',
-    scriptSource: 'const wf = phase("p1")',
-    scriptPath: '/scripts',
-    budgetTimeMs: 100,
-    budgetTokens: 200,
+    scriptSource: 'await agent({ description: "a1" })',
+    displayScriptPath: '/scripts',
   },
-  { type: 'phase-started', seq: 2, ts: 1001, phase: 'p1' },
+  { v: 1, type: 'phase.entered', seq: 2, ts: 1001, occurrenceIndex: 0, phase: 'p1' },
   {
-    type: 'agent-started',
+    v: 1,
+    type: 'step.started',
     seq: 3,
     ts: 1002,
-    taskIndex: 0,
-    agentName: 'a1',
+    stepIndex: 0,
     attempt: 1,
+    name: 'a1',
     phase: 'p1',
+    callSiteId: 1,
+    inputHash: 'h1',
+    reuse: false,
     memberRecordId: 'rec-1',
-    input: 'do it',
   },
-  { type: 'agent-retrying', seq: 4, ts: 1003, taskIndex: 0, attempt: 1, backoffMs: 500, reason: 'stale_context' },
   {
-    type: 'agent-settled',
-    seq: 5,
+    v: 1,
+    type: 'step.settled',
+    seq: 4,
     ts: 1004,
-    taskIndex: 0,
+    stepIndex: 0,
     attempt: 1,
     outcome: 'failed',
-    errorCode: 'unknown',
     durationMs: 42,
-    stderrTeePath: '/tmp/tee.log',
+    error: 'unknown',
+    memberRecordId: 'rec-1',
     result: { ok: false },
   },
-  { type: 'phase-settled', seq: 6, ts: 1005, phase: 'p1' },
-  { type: 'run-interrupted', seq: 7, ts: 1006, errorCode: 'crashed', reason: 'host restart' },
+  { v: 1, type: 'run.logged', seq: 5, ts: 1005, level: 'warn', message: 'boom', phase: 'p1' },
   {
-    type: 'run-resumed',
-    seq: 8,
-    ts: 1007,
-    reason: 'manual resume',
-    host: 'hostA',
-    budgetTimeMs: 3000,
-    budgetTokens: 9000,
-    model: 'prov/m2',
-  },
-  {
-    type: 'model-override',
-    seq: 9,
-    ts: 1008,
-    model: { provider: 'p1', modelId: 'm9' },
+    v: 1,
+    type: 'model.overridden',
+    seq: 6,
+    ts: 1006,
+    provider: 'p1',
+    modelId: 'm9',
     thinkingLevel: 'high',
   },
-  { type: 'worker-log', seq: 10, ts: 1009, entry: { level: 'warn', message: 'boom' } },
+  { v: 1, type: 'run.interrupted', seq: 7, ts: 1007, cause: 'crash', reason: 'host restart' },
+  { v: 1, type: 'run.resumed', seq: 8, ts: 1008, host: 'hostA', replayCount: 2, model: 'prov/m2' },
   {
-    type: 'run-settled',
-    seq: 11,
-    ts: 1010,
+    v: 1,
+    type: 'run.settled',
+    seq: 9,
+    ts: 1009,
     outcome: 'failed',
-    errorCode: 'budget_limited',
-    reason: 'budget exhausted',
-    artifactsDir: '/tmp/artifacts',
+    error: 'budget_limited',
+    result: { status: 'error' },
+    failedSteps: [{ stepIndex: 0, name: 'a1', error: 'unknown' }],
   },
-] as const
+]
 
 
 // ======================================================================
@@ -7592,7 +7587,7 @@ beforeEach(() => {
   savedEnv = process.env.TAIJI_AGENT_DATA_DIR
   process.env.TAIJI_AGENT_DATA_DIR = tmpDataDir
   mkdirSync(getPiAgentDir(), { recursive: true })
-  recordPath = join(getPiAgentDir(), 'wf-run-1.record.jsonl')
+  recordPath = join(getPiAgentDir(), 'wf-run-1.jsonl')
 })
 afterEach(() => {
   if (savedEnv === undefined) delete process.env.TAIJI_AGENT_DATA_DIR
@@ -7600,7 +7595,7 @@ afterEach(() => {
   rmSync(tmpDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
 })
 describe('WorkflowRunEventsReader.readRunEvents 读侧派生视图', () => {
-  it('全词表闭集：11 种事件逐型映射，载荷字段透传 + 信封 ts/seq 保留；坏行与空行跳过不计', () => {
+  it('全词表闭集：workflow2 9 类事件逐型映射，载荷字段透传 + 信封 ts/seq 保留；坏行与空行跳过不计', () => {
     const body = FULL_STREAM_LINES.map((e) => JSON.stringify(e)).join('\n')
     writeFileSync(recordPath, `${body}\nnot-json\n\n`, 'utf-8')
 
@@ -7610,61 +7605,79 @@ describe('WorkflowRunEventsReader.readRunEvents 读侧派生视图', () => {
     expect(reply.sessionId).toBe(SID)
     expect(reply.runId).toBe(RUN_ID)
     if (!('events' in reply)) throw new Error(`expected events reply, got ${JSON.stringify(reply)}`)
-    // 坏行（非 JSON）与空行宽容跳过：11 帧全词表恰 11 条。
+    // 坏行（非 JSON）与空行宽容跳过：9 帧全词表恰 9 条。
     expect(reply.events).toHaveLength(FULL_STREAM_LINES.length)
 
     const byType = (t: string) => reply.events.find((e) => e.type === t)
 
-    // 以下五型此前无测试到达（映射函数体零覆盖）——逐字段钉住载荷透传形态。
-    const retrying = byType('agent-retrying')
-    expect(retrying).toMatchObject({ taskIndex: 0, attempt: 1, backoffMs: 500, reason: 'stale_context' })
-
-    const phaseSettled = byType('phase-settled')
-    expect(phaseSettled).toMatchObject({ phase: 'p1' })
-
-    const interrupted = byType('run-interrupted')
-    expect(interrupted).toMatchObject({ errorCode: 'crashed', reason: 'host restart' })
-
-    const settled = byType('run-settled')
-    expect(settled).toMatchObject({
-      outcome: 'failed',
-      errorCode: 'budget_limited',
-      reason: 'budget exhausted',
-      artifactsDir: '/tmp/artifacts',
+    // 逐型钉住投影形态（projectWorkflow2EventEntry 的字段搬运面）。
+    expect(byType('run-created')).toEqual({
+      type: 'run-created',
+      ts: 1000,
+      seq: 1,
+      runId: RUN_ID,
+      workflowName: 'demo-wf',
+      argsSummary: '{"k":"v"}',
+      args: '{"k":"v"}',
+      model: 'prov/m1',
+      scriptSource: 'await agent({ description: "a1" })',
+      scriptPath: '/scripts',
     })
-
-    const override = byType('model-override')
-    expect(override).toMatchObject({ model: { provider: 'p1', modelId: 'm9' }, thinkingLevel: 'high' })
-
-    // 信封透传（ts/seq）与其余已覆盖型的关键载荷抽检。
-    const created = byType('run-created')
-    expect(created).toMatchObject({ ts: 1000, seq: 1, runId: RUN_ID, workflowName: 'demo-wf' })
-    expect(created && 'args' in created && typeof created.args === 'string' ? JSON.parse(created.args) : null).toEqual({ k: 'v' })
-    expect(byType('phase-started')).toMatchObject({ ts: 1001, seq: 2, phase: 'p1' })
-    expect(byType('agent-started')).toMatchObject({
+    expect(byType('phase-started')).toEqual({ type: 'phase-started', ts: 1001, seq: 2, phase: 'p1' })
+    // step.started：callSiteId 1 → 首帧骨架调用点坐标（await agent 形态 line 1 / column 7）
+    expect(byType('agent-started')).toEqual({
+      type: 'agent-started',
+      ts: 1002,
+      seq: 3,
       taskIndex: 0,
       agentName: 'a1',
       attempt: 1,
       phase: 'p1',
       memberRecordId: 'rec-1',
-      input: 'do it',
+      callSite: { line: 1, column: 7 },
     })
-    expect(byType('agent-settled')).toMatchObject({
+    // step.settled：result 序列化为 JSON 文本；error → errorCode
+    expect(byType('agent-settled')).toEqual({
+      type: 'agent-settled',
+      ts: 1004,
+      seq: 4,
       taskIndex: 0,
       attempt: 1,
       outcome: 'failed',
-      errorCode: 'unknown',
       durationMs: 42,
-      stderrTeePath: '/tmp/tee.log',
+      errorCode: 'unknown',
+      result: '{"ok":false}',
     })
-    expect(byType('run-resumed')).toMatchObject({
-      reason: 'manual resume',
+    expect(byType('worker-log')).toEqual({ type: 'worker-log', ts: 1005, seq: 5, entry: { level: 'warn', message: 'boom' } })
+    expect(byType('model-override')).toEqual({
+      type: 'model-override',
+      ts: 1006,
+      seq: 6,
+      model: { provider: 'p1', modelId: 'm9' },
+      thinkingLevel: 'high',
+    })
+    // run.interrupted：cause → errorCode；reason 透传
+    expect(byType('run-interrupted')).toEqual({ type: 'run-interrupted', ts: 1007, seq: 7, errorCode: 'crash', reason: 'host restart' })
+    // run.resumed：replayCount 进 reason 摘要位
+    expect(byType('run-resumed')).toEqual({
+      type: 'run-resumed',
+      ts: 1008,
+      seq: 8,
       host: 'hostA',
-      budgetTimeMs: 3000,
-      budgetTokens: 9000,
       model: 'prov/m2',
+      reason: 'replay=2',
     })
-    expect(byType('worker-log')).toMatchObject({ entry: { level: 'warn', message: 'boom' } })
+    // run.settled：脚本非正常终局标签经 reason 透出；failedSteps → failedMembers；artifactsDir 恒空串
+    expect(byType('run-settled')).toEqual({
+      type: 'run-settled',
+      ts: 1009,
+      seq: 9,
+      outcome: 'failed',
+      errorCode: 'budget_limited',
+      reason: 'status=error',
+      artifactsDir: '',
+      failedMembers: [{ taskIndex: 0, cause: 'unknown' }],
+    })
 
     // 小载荷无截断 → truncatedFields 键不造。
     for (const entry of reply.events) {
@@ -7676,12 +7689,12 @@ describe('WorkflowRunEventsReader.readRunEvents 读侧派生视图', () => {
     const bigSource = 'a'.repeat(WORKFLOW_RUN_EVENT_TRUNCATE_BYTES * 2)
     const cjkArgs = { k: '汉'.repeat(1000) } // 序列化后 ≈3KB > 2KB 上限，且全多字节
     const created = {
-      type: 'run-created',
+      v: 1,
+      type: 'run.created',
       seq: 1,
       ts: 1000,
       runId: RUN_ID,
       workflowName: 'big-wf',
-      argsSummary: 's',
       args: cjkArgs,
       scriptSource: bigSource,
     }

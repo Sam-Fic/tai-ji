@@ -135,9 +135,10 @@ function seedRecordEvent(recordId: string, ownerSessionId: string = SESSION_ID):
     `${JSON.stringify(envelope)}\n${JSON.stringify(created)}\n`,
   )
 }
-/** run journal 预置（resolveSessionId 定位锚：workflow-state journal 存在性）。
- *  ownerSessionId 提供时写 run-created 首帧（dmg-r2-5 归属锚——rootSessionId 紧跟
- *  runId 的生产字段序）；缺省 = 空文件（旧格式行形态：无归属锚，读侧回落存在性）。 */
+/** run journal 预置（resolveSessionId 定位锚：workflow2 journal 存在性）。
+ *  文件 = `<runsDir>/<runId>.jsonl`（[B11②] workflow2 单源；旧 `.record.jsonl` 回落臂随
+ *  E28 拆除）；ownerSessionId 提供时写 run.created 首帧（v:1 信封，rootSessionId 归属锚
+ *  ——dmg-r2-5），缺省 = 空文件（无归属锚，读侧回落存在性）。 */
 function seedRunJournal(runId: string, ownerSessionId: string = SESSION_ID): void {
   // [session-store-layout-inversion D2/D3] run journal 随 workflow 域换根：
   // <root>/<ownerSid>/workflow/runs/（分区键 = 归属会话 id）
@@ -146,8 +147,8 @@ function seedRunJournal(runId: string, ownerSessionId: string = SESSION_ID): voi
   const created =
     ownerSessionId === undefined
       ? ''
-      : `${JSON.stringify({ type: 'run-created', seq: 1, ts: 1, runId, rootSessionId: ownerSessionId })}\n`
-  writeFileSync(join(journalDir, `${runId}.record.jsonl`), created)
+      : `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1, runId, rootSessionId: ownerSessionId, workflowName: 'flow', args: {} })}\n`
+  writeFileSync(join(journalDir, `${runId}.jsonl`), created)
 }
 // ── 成功路：结果文件映射 + 读后即删 ──────────────────────────────────────
 
@@ -301,12 +302,12 @@ describe('createSubagentModelSwitchGateway — 检查', () => {
     expect(gw.resolveSessionId({ recordId: 'sa-owned-by-first' })).toBe(SESSION_ID)
   })
 
-  it('resolveSessionId：runId 按 workflow-state journal 存在性命中', () => {
+  it('resolveSessionId：runId 按 workflow2 journal 存在性命中', () => {
     const gw = createSubagentModelSwitchGateway(deps())
     expect(gw.resolveSessionId({ runId: 'wf-1' })).toBe(SESSION_ID)
   })
 
-  it('resolveSessionId：同 cwd 多会话按 run-created 帧 rootSessionId 归属，不误路由首个会话（dmg-r2-5 回归）', () => {
+  it('resolveSessionId：同 cwd 多会话按 run.created 帧 rootSessionId 归属，不误路由首个会话（dmg-r2-5 回归）', () => {
     const OTHER_ID = 'main-session-2'
     const other = { ...scannedSession(), id: OTHER_ID, lastModified: 1 }
     seedRunJournal('wf-owned-by-other', OTHER_ID)
@@ -324,17 +325,17 @@ describe('createSubagentModelSwitchGateway — 检查', () => {
     expect(gw.resolveSessionId({ runId: 'wf-owned-by-first' })).toBe(SESSION_ID)
   })
 
-  it('resolveSessionId：旧格式 run journal（首帧无 rootSessionId）回落存在性命中——存量 run 行为不劣化', () => {
-    seedRunJournal('wf-legacy') // 空文件 = 本字段落地前的流
+  it('resolveSessionId：runId 首帧无 rootSessionId 回落存在性命中——存量 run 行为不劣化', () => {
+    seedRunJournal('wf-legacy') // 空文件 = 首帧无归属锚的流
     const gw = createSubagentModelSwitchGateway(deps())
     expect(gw.resolveSessionId({ runId: 'wf-legacy' })).toBe(SESSION_ID)
   })
 
   it('resolveSessionId：大 scriptSource 帧（远超 4KB 读窗）行尾补读后锚可解析——精确锚命中，不因扫描首序误判（dmg-r3-1 回归的新布局形态）', () => {
-    // 生产字段序 = dispatchRunCreated 字面量序（type → runId → rootSessionId → … →
+    // 生产字段序 = run.created 写侧字面量序（type → runId → rootSessionId → … →
     // scriptSource 巨大载荷在锚尾部）。[session-store-layout-inversion D2/D3] runs
     // 目录按会话 id 分区后，journal 落归属会话树（锚帧 rootSessionId 与所在树一致
-    // 是写入方不变量）；「弱锚放行」场景保留在下方空文件用例（旧格式行回落存在性）。
+    // 是写入方不变量）；「弱锚放行」场景保留在下方空文件用例（首帧无锚回落存在性）。
     // 双会话 fixture：main-1 树内无该 journal → 即便扫描首序在前也不命中；截断若使
     // 锚不可读则连 OTHER 也不命中（undefined）——与「精确锚命中 OTHER」可区分。
     const OTHER_ID = 'main-session-2'
@@ -343,14 +344,16 @@ describe('createSubagentModelSwitchGateway — 检查', () => {
     mkdirSync(journalDir, { recursive: true })
     const bigScript = 'x'.repeat(64 * 1024)
     const frame = JSON.stringify({
-      type: 'run-created',
+      v: 1,
+      type: 'run.created',
+      seq: 1,
       runId: 'wf-big-script',
       rootSessionId: OTHER_ID,
       workflowName: 'big',
       scriptSource: bigScript,
       ts: 1,
     })
-    writeFileSync(join(journalDir, 'wf-big-script.record.jsonl'), `${frame}\n`)
+    writeFileSync(join(journalDir, 'wf-big-script.jsonl'), `${frame}\n`)
     const gw = createSubagentModelSwitchGateway(
       deps({ scanSessions: () => [scannedSession(), other as ScannedSessionMeta] }),
     )
@@ -395,13 +398,13 @@ describe('createSubagentModelSwitchGateway — 检查', () => {
 
   it('resolveSessionId：截断行补读失败（半写行 EOF 无行尾）warn 留痕后按无锚裁决，不静默同判（dmg-r3-1）', () => {
     // 文件 > 4KB 且末行无行尾 = 半写行形态：补读至 EOF 无行尾 → 无锚。runId 侧
-    // 回落目录存在性放行首个会话（与旧格式行同语义），差别 = console.warn 留痕——
+    // 回落目录存在性放行首个会话（与首帧无锚同语义），差别 = console.warn 留痕——
     // 锚失败从静默变为可诊断。
     const journalDir = resolvePiWorkflowRunsDir(SESSION_ID, root)
     mkdirSync(journalDir, { recursive: true })
-    const head = JSON.stringify({ type: 'run-created', seq: 1, ts: 1, runId: 'wf-half-written', rootSessionId: SESSION_ID })
+    const head = JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1, runId: 'wf-half-written', rootSessionId: SESSION_ID })
     const partial = `${head}${'x'.repeat(5 * 1024)}`
-    writeFileSync(join(journalDir, 'wf-half-written.record.jsonl'), partial)
+    writeFileSync(join(journalDir, 'wf-half-written.jsonl'), partial)
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       const gw = createSubagentModelSwitchGateway(deps())

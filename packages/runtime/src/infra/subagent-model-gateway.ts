@@ -31,7 +31,6 @@ import {
 import type { SubagentModelSwitchGateway } from '../interfaces.js'
 import type { ScannedSessionMeta } from '../services/ports/session.js'
 import { toErrorMessage } from '../utils/errors.js'
-import { parseWorkflow2EventFileLine } from '../services/session/events-projection-run2-line.js'
 
 /** 结果文件读取的单次预算（uuid 命名 + 请求作用域，文件体 = 单条 JSON 应答，KB 级）。 */
 // eslint-disable-next-line no-magic-numbers -- 预算常数 256KB（256 × 1024，语义见上注）
@@ -385,30 +384,19 @@ function isCreatedFrame(parsed: unknown, createdType: string): boolean {
 
 /**
  * [B11②] workflow2 journal（`<runId>.jsonl`）首帧 rootSessionId 读取：首帧恒为
- * run.created（api.md 9 类事件首帧契约），v:1 信封 + rootSessionId 同字段名——与旧
- * 格式 readEventsRootSessionId 同语义（归属锚），解析器 = 投影同款 parseWorkflow2EventFileLine
- * （首帧行超窗口的形态与旧侧同policy：先读 4KB，rootSessionId 缺失再整行补读——
- * 简化：journal 首帧行短（scriptSource 在载荷尾部），4KB 窗口取首行整行即可）。
+ * run.created（api.md 9 类事件首帧契约），rootSessionId 字段名与 record-created 帧同
+ * ——归属锚读取直接复用 readEventsRootSessionId（4KB 首窗 + 行尾补读 + 补读失败
+ * warn 留痕，dmg-r3-1）：run.created 帧携带冻结 scriptSource 全文，真实工作流脚本
+ * 恒超 4KB 首窗，只读首窗会让锚在常态下不可读而静默退化为目录存在性判定。
+ * 文件身份（新格式 vs 旧 `.record.jsonl`）由调用方的文件名推导确立，本读取器只取
+ * 首帧锚字段。打开失败（existsSync 与 open 之间的删除竞争）归无锚。
  */
 function readWorkflow2JournalRootSessionId(journalFile: string): string | undefined {
-  let text: string
   try {
-    const fd = openSync(journalFile, 'r')
-    try {
-      const buf = Buffer.alloc(HEAD_BYTES)
-      const read = readSync(fd, buf, 0, HEAD_BYTES, 0)
-      text = buf.toString('utf8', 0, read)
-    } finally {
-      closeSync(fd)
-    }
+    return readEventsRootSessionId(journalFile, 'run.created')
   } catch {
     return undefined
   }
-  const firstLine = text.split('\n').find((l) => l.trim() !== '')
-  if (firstLine === undefined) return undefined
-  const parsed = parseWorkflow2EventFileLine(firstLine)
-  if (parsed === undefined || parsed.type !== 'run.created') return undefined
-  return anchorRootSessionId(parsed)
 }
 
 /**
