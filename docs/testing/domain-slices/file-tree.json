@@ -52,7 +52,7 @@
     "packages/runtime/test/background-task-output-watch.test.ts",
     "packages/renderer/src/composables/features/sidebar/__tests__/use-background-task-output.test.ts",
     "packages/renderer/src/composables/features/file-tree/__tests__/visible-face-compensation.test.ts",
-    "packages/runtime/src/infra/system/file-live-fs.integration.test.ts",
+    "packages/runtime/test/file-live-fs.integration.test.ts",
     "packages/runtime/test/cwd-observe-cold-session.test.ts",
     "packages/runtime/test/log-sanitize.test.ts",
     "packages/runtime/test/non-regular-file-guard.test.ts"

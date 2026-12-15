@@ -13,19 +13,19 @@
  * 同时登记在 test-guard/integration-fs-pool.json（mkdtemp 闭包判据，门控关闭时各 project
  * 不收集该文件）。临时目录一律 mkdtempSync(join(tmpdir(), …))，用例自建自删。
  *
- * 运行：TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/infra/system/file-live-fs.integration.test.ts
+ * 运行：TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run test/file-live-fs.integration.test.ts
  */
 import { execFileSync, spawnSync } from 'node:child_process'
 import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { INTEGRATION_TESTS_ENABLED } from '../../../../../test-guard/integration-gate.ts'
-import { CwdWatcher, readWorktreeGitDir } from './cwd-watcher.js'
-import { OutputFileWatcher } from './output-file-watcher.js'
-import { FsExecutor } from '../fs-executor.js'
-import { FileService } from '../../services/file-service.js'
-import { FileError } from '../../services/file-error.js'
+import { INTEGRATION_TESTS_ENABLED } from '../../../test-guard/integration-gate.ts'
+import { CwdWatcher, readWorktreeGitDir } from '../src/infra/system/cwd-watcher.js'
+import { OutputFileWatcher } from '../src/infra/system/output-file-watcher.js'
+import { FsExecutor } from '../src/infra/fs-executor.js'
+import { FileService } from '../src/services/file-service.js'
+import { FileError } from '../src/services/file-error.js'
 
 /** 条件轮询（先查条件再让出；20ms < 盲等检查阈值 50ms，非固定 sleep 断言） */
 async function waitFor(pred: () => boolean, what: string, budgetMs = 4000): Promise<void> {

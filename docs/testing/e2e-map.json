@@ -8588,6 +8588,7 @@
         "packages/runtime/src/services/background-task/**",
         "packages/runtime/src/transport/session-message-handler.ts",
         "packages/runtime/test/cwd-observe-cold-session.test.ts",
+            "packages/runtime/test/file-live-fs.integration.test.ts",
         "packages/runtime/test/log-sanitize.test.ts",
         "packages/runtime/test/non-regular-file-guard.test.ts"
       ],
