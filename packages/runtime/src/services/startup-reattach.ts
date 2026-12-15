@@ -242,6 +242,34 @@ async function restoreCandidates(
   }
 }
 
+/** 记录 skip 事件三元组（事件回调 + journal 行 + report 登记；skip/失败两路共用）。 */
+function markSkipped(
+  input: {
+    sessionId: string
+    entry: RuntimeCheckpointEntry | undefined
+    deps: StartupReattachDeps
+    journal: CrashJournalWriter
+    report: ReattachReport
+  },
+  reason: string,
+  detailDigest: string,
+): void {
+  input.deps.onSessionSkipped?.(input.sessionId, input.entry?.filePath ?? undefined, reason)
+  appendSkip(input.journal, input.sessionId, reason, detailDigest)
+  input.report.skipped.push({ sessionId: input.sessionId, reason })
+}
+
+/** staleness skip 的 detail 文案（filePath=null 是 pi 延迟写入窗口，非磁盘缺失）。 */
+function stalenessDetail(entry: RuntimeCheckpointEntry | undefined): string {
+  return entry?.filePath
+    ? `session file missing on disk: ${entry.filePath} (deleted by user or cleaned)`
+    : 'checkpoint filePath unknown (pi delayed-write window before first flush)'
+}
+
+function errorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
+
 /** 单 session 恢复（staleness guard → restore；失败记事件，不向上抛）。 */
 async function restoreOne(input: {
   sessionId: string
@@ -251,33 +279,25 @@ async function restoreOne(input: {
   fileExists: (path: string) => boolean
   report: ReattachReport
 }): Promise<void> {
-  const { sessionId, entry, deps, journal, fileExists, report } = input
+  const { sessionId, entry, deps, fileExists } = input
   try {
     // staleness guard（D3 契约 2，消费侧职责）：filePath=null（pi 延迟写入窗口，快照未知）
     // 或会话文件已缺失（用户删除/清理）→ 跳过 + 记事件（逐 session 一条）。
     if (!entry?.filePath || !fileExists(entry.filePath)) {
-      const detail = entry?.filePath
-        ? `session file missing on disk: ${entry.filePath} (deleted by user or cleaned)`
-        : 'checkpoint filePath unknown (pi delayed-write window before first flush)'
       // E 程序 N4：skip 边沿写终态 stopped（persistSessionEnd 规则 #6：文件缺失不创建
       // sidecar——本分支文件缺失/路径未知，写点自然安全跳过）。
-      input.deps.onSessionSkipped?.(sessionId, entry?.filePath ?? undefined, REATTACH_SKIP_STALENESS)
-      appendSkip(journal, sessionId, REATTACH_SKIP_STALENESS, detail)
-      report.skipped.push({ sessionId, reason: REATTACH_SKIP_STALENESS })
+      markSkipped(input, REATTACH_SKIP_STALENESS, stalenessDetail(entry))
       return
     }
     const prepared = await deps.prepareHolderResume?.(sessionId)
     if (prepared) console.log(`[reattach] holder resume prepared for ${sessionId}`)
     await deps.restore(sessionId)
-    report.restored.push(sessionId)
+    input.report.restored.push(sessionId)
   } catch (e: unknown) {
     // 逐 session 容错（D3「失败走既有 lazy，不阻断」）：记录事件后继续其余候选。
-    const message = e instanceof Error ? e.message : String(e)
     // E 程序 N4：restore-failed 边沿写终态 stopped（文件在场 = sidecar 落盘；恢复
     // 失败会话不再停 idle 假中性态）。
-    input.deps.onSessionSkipped?.(sessionId, input.entry?.filePath ?? undefined, REATTACH_SKIP_RESTORE_FAILED)
-    appendSkip(journal, sessionId, REATTACH_SKIP_RESTORE_FAILED, `restore failed: ${message}`)
-    report.skipped.push({ sessionId, reason: REATTACH_SKIP_RESTORE_FAILED })
+    markSkipped(input, REATTACH_SKIP_RESTORE_FAILED, `restore failed: ${errorMessage(e)}`)
   }
 }
 

@@ -8471,10 +8471,12 @@
     },
     {
       "id": "E2E-PIPE-38",
-      "summary": "E 程序静态防线脚本组：check-summary-channel（① bus 误入——session.summary/removed/config.archivesMeta 零 TOPIC_TABLE/STATE_TYPE_KEY_MAP 登记、零 bus.publish 调用点，F11/E5；② config.sessions 广播面——broadcastSessionList 与 broker 携 config.sessions 调用点 ⊆ 白名单〔拉取快照组装点 + publisher 过渡 legacy 通道〕，M1 扩展裁定）+ check-session-predicate-single-source（G8/M3 列表行谓词字面跨包副本拦截，白名单附理由与退役条件〔mobile 存量副本 Phase 2 退役〕）",
+      "summary": "E 程序静态防线脚本组：check-summary-channel（① bus 误入——session.summary/removed/config.archivesMeta 零 TOPIC_TABLE/STATE_TYPE_KEY_MAP 登记、零 bus.publish 调用点，F11/E5；② config.sessions 广播面——broadcastSessionList 与 broker 携 config.sessions 调用点 ⊆ 白名单〔拉取快照组装点 + publisher 过渡 legacy 通道〕，M1 扩展裁定）+ check-session-predicate-single-source（G8/M3 列表行谓词字面跨包副本拦截，白名单附理由与退役条件〔mobile 存量副本 Phase 2 退役〕）；两脚本内联剥离 walker 收编 scripts/lib/strip-comments.mjs 单源（复杂度重构），等价性由 strip-comments.test.mjs 对拍原实现逐字节锁定",
       "scope": [
         "scripts/check-summary-channel.mjs",
-        "scripts/check-session-predicate-single-source.mjs"
+        "scripts/check-session-predicate-single-source.mjs",
+        "scripts/lib/strip-comments.mjs",
+        "scripts/__tests__/strip-comments.test.mjs"
       ],
       "layer": "L1",
       "assets": [
@@ -8485,6 +8487,14 @@
         {
           "kind": "script",
           "ref": "scripts/check-session-predicate-single-source.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/lib/strip-comments.mjs"
+        },
+        {
+          "kind": "harness",
+          "ref": "scripts/__tests__/strip-comments.test.mjs"
         }
       ],
       "trigger": "on-diff",

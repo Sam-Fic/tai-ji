@@ -27,6 +27,7 @@
 // 运行：node scripts/check-summary-channel.mjs
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
+import { stripComments } from './lib/strip-comments.mjs'
 
 const ROOT = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
 
@@ -56,41 +57,6 @@ function collectTsFiles(dir, out = []) {
     } else if (name.endsWith('.ts') && !/\.(test|spec)\.ts$/.test(name) && !name.endsWith('.d.ts')) {
       out.push(full)
     }
-  }
-  return out
-}
-
-/** 剥注释（行注释 + 块注释 + 字符串内容保守保留——字面量形态按原文判定）。 */
-function stripComments(src) {
-  let out = ''
-  let i = 0
-  let inBlock = false
-  let inLine = false
-  let quote = null
-  while (i < src.length) {
-    const ch = src[i]
-    const next = src[i + 1]
-    if (inBlock) {
-      if (ch === '*' && next === '/') { inBlock = false; i += 2; out += ' ' } else i += 1
-      continue
-    }
-    if (inLine) {
-      if (ch === '\n') { inLine = false; out += ch }
-      i += 1
-      continue
-    }
-    if (quote !== null) {
-      if (ch === '\\') { i += 2; continue }
-      if (ch === quote) quote = null
-      out += ch
-      i += 1
-      continue
-    }
-    if (ch === '/' && next === '*') { inBlock = true; i += 2; out += ' '; continue }
-    if (ch === '/' && next === '/') { inLine = true; i += 2; continue }
-    if (ch === '"' || ch === "'" || ch === '`') quote = ch
-    out += ch
-    i += 1
   }
   return out
 }

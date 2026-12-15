@@ -28,43 +28,9 @@
 // 运行：node scripts/check-session-predicate-single-source.mjs
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
+import { stripCommentsAndStrings } from './lib/strip-comments.mjs'
 
 const ROOT = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
-
-/** strip 注释（行/块）与模板字符串内容——只对可执行代码判定。 */
-function stripCommentsAndStrings(src) {
-  let out = ''
-  let i = 0
-  let inBlock = false
-  let inLine = false
-  let quote = null
-  while (i < src.length) {
-    const ch = src[i]
-    const next = src[i + 1]
-    if (inBlock) {
-      if (ch === '*' && next === '/') { inBlock = false; i += 2; out += ' ' } else i += 1
-      continue
-    }
-    if (inLine) {
-      if (ch === '\n') { inLine = false; out += ch }
-      i += 1
-      continue
-    }
-    if (quote !== null) {
-      if (ch === '\\') { i += 2; continue }
-      if (ch === quote) quote = null
-      out += ' '
-      i += 1
-      continue
-    }
-    if (ch === '/' && next === '*') { inBlock = true; i += 2; out += ' '; continue }
-    if (ch === '/' && next === '/') { inLine = true; i += 2; continue }
-    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; out += ch; i += 1; continue }
-    out += ch
-    i += 1
-  }
-  return out
-}
 
 const SCAN_ROOTS = [
   'packages/runtime/src',
