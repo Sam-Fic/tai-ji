@@ -1759,17 +1759,17 @@ describe('fileTreeStore T2.6/T2.7/T2.8/T2.9 git overlay', () => {
 describe('fileTreeStore T4.6 invalidate graceful', () => {
   beforeEach(() => setActivePinia(createPinia()))
 
-  it('invalidate loaded → invalidated（不报错）', () => {
+  it('invalidate loaded → invalidated（不报错；E8 父目录链：变更路径 src/a.ts 的父目录 src 被标）', () => {
     const store = useFileTreeStore()
     store.setNodeState('s1', 'src', { status: 'loaded' })
-    store.invalidate('s1', ['src'])
+    store.invalidate('s1', ['src/a.ts'])
     expect(store.getNodeState('s1', 'src').status).toBe('invalidated')
   })
 
-  it('invalidate 未 loaded 的节点不变（只标 loaded→invalidated）', () => {
+  it('invalidate loading 的目录不变（只标 loaded→invalidated）', () => {
     const store = useFileTreeStore()
     store.setNodeState('s1', 'src', { status: 'loading' })
-    store.invalidate('s1', ['src'])
+    store.invalidate('s1', ['src/a.ts'])
     expect(store.getNodeState('s1', 'src').status).toBe('loading')
   })
 

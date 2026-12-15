@@ -204,6 +204,10 @@ export function useGitStatus(sessionIdRef: Ref<string | null> | (() => string | 
   // () => activePanelSessionId.value）用本地 computed 归一为 useSessionEvents 所需的 Ref。
   const onMessage = useSessionEvents(sidRef)
   onMessage('message.complete', () => void refresh())
+  // realtime-file-refresh E16（trunk 最小订阅）：runtime `file:changed` 帧（cwd 内容的 OS fs 事件，含
+  // 纯索引操作写的 .git/index）→ git 状态重拉。pending guard 期间到达的帧被丢弃是既有形态，
+  // 「在途期间排一次尾随刷新」由 gitpanel 枝（E10）承接；本订阅只保证外部改动后变更集自动反映。
+  onMessage('file:changed', () => void refresh())
 
   return {
     result,

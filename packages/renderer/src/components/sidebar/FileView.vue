@@ -161,8 +161,16 @@ const props = defineProps<{
 const store = useFileTreeStore()
 /** 选中行高亮（per-session 选中态，W3 selectedPath 串线终局解——各会话各自的选择互不干扰） */
 const selectedPath = computed(() => store.getSelectedPath(props.sessionId))
-const { loadTree, setFilter, setupInvalidation, expandNode, collapseNode, selectFile } = useFileTree()
+const { loadTree, setFilter, setupInvalidation, setupLiveInvalidation, expandNode, collapseNode, selectFile } = useFileTree()
 const drawer = useSideDrawer()
+
+/**
+ * 实时失效（realtime-file-refresh E1 / E8）：订阅 runtime `file:changed` 帧（CwdWatcher 的 OS fs
+ * 事件）→ 展开中目录立即重拉（展开态 / 滚动 / 选中不跳变）。useSessionEvents 随 props.sessionId
+ * 自动重订、卸载退订；必须在 setup 同步调用。与下方 onMounted 的 ready 帧失效（AI turn 边界）
+ * 两路信号在 useFileTree.applyInvalidation 汇合。
+ */
+setupLiveInvalidation(toRef(props, 'sessionId'))
 
 // 滚动宿主（Virtualizer scroll-ref）：reka ScrollArea 内部 wrapper 使
 // parentElement 探测不成立，从 ScrollArea expose 显式取 viewport 元素

@@ -34,7 +34,7 @@ import { ref, reactive, type Ref } from 'vue'
 import { defineStore } from 'pinia'
 import { registerSessionEviction } from '@taiji/core'
 import type { FileNode, GitFileStatus } from '@taiji/shared'
-import { findNodeByPath, nodeMatchesFilter } from '@/composables/logic/file-tree-utils'
+import { findNodeByPath, findNodePath, nodeMatchesFilter } from '@/composables/logic/file-tree-utils'
 import { detectFileKind, type FileKind } from '@/composables/logic/file-type'
 
 /** 节点加载态（②§5 状态机：5 态） */
@@ -189,6 +189,44 @@ const HINT_KEY_PREFIX: Record<NonNullable<VisibleRow['hint']>, string> = {
  */
 export function visibleRowKey(row: VisibleRow): string {
   return row.hint ? `${HINT_KEY_PREFIX[row.hint]}${row.path}` : row.path
+}
+
+/**
+ * 变更路径 → 受影响目录（父目录）：目录项增删改名只影响**父目录**的子项列表，故
+ * `a/b.ts` → `a`、`a/b`（目录）→ `a`、顶层 `x.ts` → `''`。与 FileNode.path 同基（'/' 分隔、
+ * 无前导斜杠）。
+ */
+export function parentDirPath(path: string): string {
+  const i = path.lastIndexOf('/')
+  return i === -1 ? '' : path.slice(0, i)
+}
+
+/** 收集树内全部带 children 的目录（path → children），供根刷新时原位搬回。 */
+function collectLoadedChildren(nodes: FileNode[], into: Map<string, FileNode[]>): void {
+  for (const node of nodes) {
+    if (node.type !== 'dir' || node.children === undefined) continue
+    into.set(node.path, node.children)
+    collectLoadedChildren(node.children, into)
+  }
+}
+
+/** 把收集到的 children 按 path 搬回新树对应目录（新树中已不存在的目录自然丢弃）。 */
+function reattachLoadedChildren(nodes: FileNode[], from: Map<string, FileNode[]>): void {
+  for (const node of nodes) {
+    if (node.type !== 'dir') continue
+    const children = from.get(node.path)
+    if (children !== undefined) node.children = children
+    if (node.children) reattachLoadedChildren(node.children, from)
+  }
+}
+
+/** 遍历树内全部目录节点 path（含顶层目录自身）。 */
+function walkDirs(nodes: FileNode[], visit: (dirPath: string) => void): void {
+  for (const node of nodes) {
+    if (node.type !== 'dir') continue
+    visit(node.path)
+    if (node.children) walkDirs(node.children, visit)
+  }
 }
 
 /**
@@ -489,6 +527,28 @@ export const useFileTreeStore = defineStore('fileTree', () => {
     }
   }
 
+  /**
+   * 顶层根的原位刷新（realtime-file-refresh E8 / F12：顶层增删改名后重拉 file.tree，保展开态）。
+   * 直接 setTree 会丢掉已展开目录懒加载来的 children（file.tree 只带一级子）——展开中的目录会
+   * 变成「展开但无子行」。故把旧树中已加载的 children 按 path 搬进新树（原位替换语义同
+   * mergeChildren），顶层列表本身的变化由新 nodes 反映；已不在树中的展开路径 graceful 移除
+   * （D-019 rehydrate 同款）。被搬入的 children 若自身也陈旧，由同一轮失效帧对该目录的
+   * 重拉（all:true 对全部展开目录重拉 / 子路径事件的父目录重拉）覆盖。
+   */
+  function mergeRootTree(sessionId: string, nodes: FileNode[]): void {
+    const previous = tree.value.get(sessionId)
+    if (previous) {
+      const loadedChildren = new Map<string, FileNode[]>()
+      collectLoadedChildren(previous, loadedChildren)
+      reattachLoadedChildren(nodes, loadedChildren)
+    }
+    tree.value.set(sessionId, nodes)
+    // graceful 移除已删路径的展开态（T1.7 同款）
+    for (const path of getExpanded(sessionId)) {
+      if (!findNodePath(nodes, path)) removeExpanded(sessionId, path)
+    }
+  }
+
   /** 记录展开路径（D-019 rehydrate；keyed set 只触发本 sid 读者，C2/E15） */
   function addExpanded(sessionId: string, path: string): void {
     if (!expandedPaths.value.has(sessionId)) {
@@ -604,19 +664,68 @@ export const useFileTreeStore = defineStore('fileTree', () => {
   }
 
   /**
-   * [K-9] 跨 store 失效接口——标相关节点 loaded→invalidated（D-017）。
-   * 供 composable 派发（useFileTree.invalidateOnFileChanges watch chat store 后调此），
-   * store 不自行监听（stores 间禁止 import）。
+   * [K-9] 跨 store 失效接口——标相关目录节点 loaded→invalidated（D-017；realtime-file-refresh E8
+   * 扩展为父目录链语义）。
+   *
+   * 失效范围 = 每条变更路径的**父目录**（目录项增删改名只影响父目录的子项列表：文件 `a/b.ts`
+   * → `a/b`；目录 `a/b` → `a`；顶层 `x.ts` → `''` 顶层根），去重后返回受影响目录列表供调用方
+   * 决定哪些立即重拉（展开中的目录）。无 nodeState 记录的目录也登记 invalidated：首加载的
+   * 一级子目录自带 children 但无记录，不登记则下一次展开会按「unloaded 且有 children」复用陈旧列表。
+   * loading / error 态不动（在途加载自带新结果；error 态的重试归用户交互或下一次失效）。
+   * 供 composable 派发（useFileTree.applyInvalidation），store 不自行监听（stores 间禁止 import）。
+   *
+   * @returns 受影响的目录路径（去重，含 '' 表示顶层根）
    */
-  function invalidate(sessionId: string, paths: string[]): void {
-    const sessionStates = nodeStates.value.get(sessionId)
-    if (!sessionStates) return
+  function invalidate(sessionId: string, paths: string[]): string[] {
+    const sessionStates = ensureNodeStates(sessionId)
+    const affected: string[] = []
     for (const p of paths) {
-      const current = sessionStates.get(p)
-      if (current?.status === 'loaded') {
-        sessionStates.set(p, { status: 'invalidated' })
+      const dir = parentDirPath(p)
+      if (affected.includes(dir)) continue
+      affected.push(dir)
+      const current = sessionStates.get(dir)
+      if (current === undefined || current.status === 'loaded' || current.status === 'invalidated') {
+        sessionStates.set(dir, { status: 'invalidated' })
       }
     }
+    return affected
+  }
+
+  /**
+   * 全量失效（realtime-file-refresh：`file:changed{all:true}` 路径集超上限折叠）：树内全部目录
+   * 节点标 invalidated（含无记录的一级子目录，理由同 invalidate），调用方随后对顶层根与
+   * 展开中目录重拉；未展开目录在下次展开时按 invalidated 分支重发请求。
+   */
+  function invalidateAllDirs(sessionId: string): void {
+    const sessionStates = ensureNodeStates(sessionId)
+    const nodes = tree.value.get(sessionId)
+    if (!nodes) return
+    walkDirs(nodes, (dir) => {
+      const current = sessionStates.get(dir)
+      if (current === undefined || current.status === 'loaded' || current.status === 'invalidated') {
+        sessionStates.set(dir, { status: 'invalidated' })
+      }
+    })
+  }
+
+  /** 该 session 全部仍在树中的展开目录路径（失效帧 all:true 的重拉目标；已删路径的陈旧展开记录不进） */
+  function liveExpandedDirs(sessionId: string): string[] {
+    const nodes = tree.value.get(sessionId)
+    const out: string[] = []
+    if (!nodes) return out
+    for (const path of getExpanded(sessionId)) {
+      if (findNodePath(nodes, path)) out.push(path)
+    }
+    return out
+  }
+
+  function ensureNodeStates(sessionId: string): PathMap<NodeState> {
+    let sessionStates = nodeStates.value.get(sessionId)
+    if (!sessionStates) {
+      sessionStates = new Map()
+      nodeStates.value.set(sessionId, sessionStates)
+    }
+    return sessionStates
   }
 
   /**
@@ -687,6 +796,7 @@ export const useFileTreeStore = defineStore('fileTree', () => {
     setTree,
     setNodeState,
     mergeChildren,
+    mergeRootTree,
     addExpanded,
     removeExpanded,
     selectFile,
@@ -697,6 +807,8 @@ export const useFileTreeStore = defineStore('fileTree', () => {
     setGitOverlay,
     setFilter,
     invalidate,
+    invalidateAllDirs,
+    liveExpandedDirs,
     clearSession,
     isSessionEvicted,
     clearEvictedMark,

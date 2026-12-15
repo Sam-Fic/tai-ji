@@ -91,11 +91,13 @@ describe('[C2/E15] fileTree 跨会话单键隔离', () => {
     stop()
   })
 
-  it('invalidate / clearSession keyed 写后行为不变（既有语义回归）', () => {
+  it('invalidate / clearSession keyed 写后行为不变（既有语义回归；realtime-file-refresh E8：失效按父目录链）', () => {
     const store = useFileTreeStore()
     store.setNodeState('sess-A', 'src', { status: 'loaded' })
     store.setNodeState('sess-B', 'src', { status: 'loaded' })
-    store.invalidate('sess-A', ['src'])
+    // 变更路径 `src/a.ts` → 受影响目录 = 父目录 `src`（目录项增删改名只影响父目录列表）
+    const affected = store.invalidate('sess-A', ['src/a.ts'])
+    expect(affected).toEqual(['src'])
     expect(store.getNodeState('sess-A', 'src').status).toBe('invalidated')
     expect(store.getNodeState('sess-B', 'src').status).toBe('loaded')
 
