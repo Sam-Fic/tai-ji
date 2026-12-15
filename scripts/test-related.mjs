@@ -1,288 +1,207 @@
 #!/usr/bin/env node
 /**
- * scripts/test-related.mjs —— diff 关联文件级测试跑（测试提速目标 B 的替代口径 B2）。
+ * test-related.mjs —— 按改动文件派发 `vitest related` 的聚合入口（tree-plant 运行配置
+ * `relatedTestCommand` 登记的执行体 `node scripts/test-related.mjs {changed}`；realtime-file-refresh
+ * 设计实体 E23，测试基建：不进产品包、不进 runtime bundle、不入 e2e-map 看护目录）。
  *
- * 用途：日常循环只跑「本次改动触及的源文件」按 import 关系反查出的关联测试
- * （vitest related 语义），而非包级全量。
+ * 为什么不直接在仓根跑 `npx vitest related`（fact-check E-③）：根 config 没有包级 alias / plugin，
+ * `@taiji/ui` 子路径导出解析失败（PLUGIN_ERROR），且会扫到与改动无关的 mobile-renderer 测试；
+ * 按包 cwd 执行是仓内「单包日常入口 = 各包 cwd」纪律的脚本化（E-③a / E-③c 可用）。
  *
- * ── 输入形态 ─────────────────────────────────────────────────────────────────
- * 1. 显式文件列表：`node scripts/test-related.mjs <file> [<file> ...]`
- *    路径相对仓库根或绝对路径均可；不存在的文件按 0 关联容错（vitest related 对
- *    缺失 target 自然给出 0 关联，已实测）。
- * 2. 无参数：自动取 `git diff --name-only $(git merge-base HEAD <base>)`（工作树 vs
- *    base，含未提交改动——日常循环的主场景是 feat worktree 上「分支以来 + 未提交」）。
- *    base 解析顺序：`--base <ref>` 参数 > env `TAIJI_TEST_RELATED_BASE` > 自动推导。
+ * 契约：
+ * - 入参 = 改动文件列表（仓根相对或绝对路径；重复 / 不存在文件不特殊处理，交 vitest 判定）。
+ * - 归属：`packages/<pkg>/…` → 包目录 `packages/<pkg>`；`apps/<app>/…` → `apps/<app>`；
+ *   `extensions/<group>/<pkg>/…` → `extensions/<group>/<pkg>`。其余（根级配置、docs、scripts、e2e…）
+ *   无包归属 → 跳过并在 stderr 提示（不判失败：这类改动没有「所属包的 related 用例」）。
+ * - 逐包串行在该包 cwd 执行 `npx vitest related --run <包内相对路径…>`（包间不并发：跨包并发
+ *   饱和 CPU，e2e 执行准则同款）；全部跑完后聚合退出码——任一包非零即非零（一次给全红灯面）。
+ * - 某包 vitest 输出 `No test files found`（exit 0 零用例；fs-pool 门控文件的 related 即此形态，
+ *   fact-check E-③b / N-19）→ 计通过但 stderr 打 warning（含包名与文件清单），让「零用例」可见；
+ *   不把零用例伪造成失败（门控是既定设计）。gate 侧以「Tests > 0」判绿由运行配置承接。
+ * - 输入文件登记在 test-guard/integration-fs-pool.json（真文件系统协作测试门控池，默认不收集）
+ *   → stderr 逐文件提示（同轮若整包零用例，上一条 warning 覆盖）。
+ * - 全部通过时末行打印 `related-ok` 与逐包用例数（gate 的成功锚）。
  *
- *    默认 base = HEAD 与主开发分支的 merge-base。选 merge-base 而非固定 ref 的理由：
- *    DEV-WORKFLOW 的 worktree 模型下 feat 分支从 dev 队列分支切出，
- *    merge-base(HEAD, dev) 恰好 = 分叉点，diff 即「本分支自己的改动」，不含 dev 分支
- *    上别人的未发布提交（对比 merge-base(HEAD, main) 会把 dev 领先 main 的整段都算进来）。
- *    主开发分支自动推导：取远程 github/dev-* 中版本号最高者（dev 队列尾即当前活跃
- *    dev 分支），排除与当前分支同名者；无 dev-* 时退化 main。merge-base == HEAD
- *    （当前就在主开发分支上，无独立改动）时打印提示退出 0——此时请显式传文件或 --base。
- *
- * ── 定位与执行 ───────────────────────────────────────────────────────────────
- * - 从变更文件路径逐级向上推导最近的测试根：优先「含 vitest.config.ts 的目录」
- *   （apps/electron/main 这类非 workspace 包的独立 config 先例），其次「含
- *   package.json 的 workspace 包目录」；到仓库根仍无 → 该文件打印跳过
- *   （docs / 根配置 / e2e / taste-lint / 根 scripts 等均属此类——根 config 是
- *   全仓跑的兜底防线而非日常入口，变更根 scripts 不在本脚本范围）。
- * - 每包一次 vitest 程序化预检（vitest/node 的 createVitest +
- *   getRelevantTestSpecifications，即 `vitest list --files-only` 同款纯枚举管线，
- *   做 import 图分析但不执行测试）：
- *   - 关联测试文件数 N == 0：打印「无关联测试」，正常跳过。
- *   - 0 < N <= CAP：spawn CLI `npx vitest run <预检枚举出的 N 个文件>`——文件
- *     集合与 `npx vitest related --run <files>` 完全相同（清单即 related 过滤器
- *     输出），但省掉第二次 import 图分析（runtime 级大模块图单次 ~7s）。
- *   - N > CAP：该包回退包全量——spawn CLI `npx vitest run`（cwd = 包根，走该包
- *     config 的分池与门控），打印提示。触及 barrel / 大模块枢纽时 related 会爆炸，
- *     全量的分池调度（串行尾组、threads 池满并行）比散弹式 related 更可预期。
- * - CAP = env `TAIJI_TEST_RELATED_CAP`（默认 60，超限判定为 N > CAP）。
- * - 包内逐包严格串行（本脚本不引入任何并发）；overall 并行度 = 1。
- *
- * ── 回退名单（related 兼容性探针结论，2026-10-26 于 vitest 4.1.9 实测）────────
- * 以下形态特殊的包 `vitest related` 均可用（探针 + 30 merge 回放复核）：
- * - packages/runtime（main/real-pi/integration 三池）：related 可用（import 图分析
- *   固定成本 ~8s，是模块图体量决定的，与分池无关）。
- * - packages/zcode-session-source（unit/slow-sqlite 双池）、
- *   apps/electron/main（guarded/legacy 双池）、extensions/shared/file-lock
- *   （unit/integration 两池）：related 均可用。
- * 「CLI 旗标 + 多 project 配置」的冲突前科（packages/runtime 三池曾启动即失败）
- * 未在 related 路径复发。
- *
- * 静态不兼容名单（见 STATIC_FALLBACK_PKGS，直接回退包全量）：
- * - packages/subagent-core：workflows/*.js 是构建期壳模板（顶层 return 的 CJS
- *   形态，文件头声明「语法上不可 import」），而其契约测试以动态 import 断言
- *   import 该文件必须 rejects——related 预检的 import 图分析（含 dynamicDeps）
- *   transform 该文件即 Parse failure（30 merge 回放 20/22 次复现）；执行路径
- *   不受影响（运行时 reject 恰是断言对象），故仅预检不可用，直接全量。
- * 其余包若运行时枚举失败，同样自动回退该包全量并注明原因。
- *
- * ── 环境与退出码 ─────────────────────────────────────────────────────────────
- * - 内部统一带 TAIJI_SKIP_REAL_PI=1（不烧真实 LLM token；real-pi 池组内
- *   REAL_PI_READY 门控自动 skip，integration 池 TAIJI_TEST_INTEGRATION 不设即跳过）。
- * - 退出码：全部包绿（或全部无关联/跳过）= 0；任一包测试红或启动失败 = 1。
- * - 输出：每包打印 变更文件清单 / 关联测试数 N / 模式（related | full-fallback |
- *   no-related | skipped-no-pkg）/ 墙钟 / 通过与失败计数；末尾 SUMMARY 一行。
+ * 用法：node scripts/test-related.mjs <file…>
  */
-import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { dirname, join, relative, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { spawnSync } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join, relative, resolve, sep } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const CAP = Number.parseInt(process.env.TAIJI_TEST_RELATED_CAP ?? '60', 10)
-const TEST_ENV = { ...process.env, TAIJI_SKIP_REAL_PI: '1' }
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
+const REPO_ROOT = resolve(SCRIPT_DIR, '..')
+const FS_POOL_FILE = join(REPO_ROOT, 'test-guard', 'integration-fs-pool.json')
 
-// 静态不兼容名单（理由见文件头「回退名单」节）：这些包不做 related 预检，直接全量。
-const STATIC_FALLBACK_PKGS = new Set(['packages/subagent-core'])
+/** `vitest related` 零用例时 vitest 的输出原句（stdout / stderr 任一命中即判定）。 */
+export const NO_TEST_FILES_MARKER = 'No test files found'
+/** 全部通过时的末行标记（gate 成功锚）。 */
+export const OK_MARKER = 'related-ok'
 
-// ── 参数解析 ─────────────────────────────────────────────────────────────────
-function parseArgs(argv) {
-  const files = []
-  let base = null
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i]
-    if (a === '--base') {
-      base = argv[++i]
-      if (!base) throw new Error('--base 需要一个 ref 参数')
-    } else if (a.startsWith('--base=')) {
-      base = a.slice('--base='.length)
-    } else if (a === '--help' || a === '-h') {
-      printUsage()
-      process.exit(0)
-    } else {
-      files.push(a)
-    }
+/**
+ * 仓根相对路径 → 包目录（仓根相对）。无包归属返回 null。
+ * 规则：packages/<pkg>（2 段）/ apps/<app>（2 段）/ extensions/<group>/<pkg>（3 段）。
+ */
+export function packageDirOf(repoRelPath) {
+  const parts = repoRelPath.split('/')
+  if (parts[0] === 'packages' || parts[0] === 'apps') {
+    return parts.length >= 3 && parts[1] ? `${parts[0]}/${parts[1]}` : null
   }
-  return { files, base }
-}
-
-function printUsage() {
-  console.log(`用法:
-  node scripts/test-related.mjs <file> [<file> ...]   显式文件列表（相对仓库根或绝对）
-  node scripts/test-related.mjs --base <ref>          无文件时 git diff 的 base 覆盖
-  node scripts/test-related.mjs                       自动：git diff merge-base(HEAD, 主开发分支)
-
-环境变量:
-  TAIJI_TEST_RELATED_BASE   默认 base ref 覆盖（优先级低于 --base）
-  TAIJI_TEST_RELATED_CAP    关联测试文件数上限（默认 60，超过回退该包全量）
-内部统一带 TAIJI_SKIP_REAL_PI=1。`)
-}
-
-function git(args, opts = {}) {
-  return execFileSync('git', args, { cwd: REPO_ROOT, encoding: 'utf8', ...opts }).trim()
-}
-
-// ── 默认 base：主开发分支自动推导 ─────────────────────────────────────────────
-function versionKey(ref) {
-  const m = ref.match(/dev-(\d+(?:\.\d+)*)$/)
-  return m ? m[1].split('.').map(Number) : null
-}
-
-function cmpVersion(a, b) {
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    const d = (a[i] ?? 0) - (b[i] ?? 0)
-    if (d) return d
-  }
-  return 0
-}
-
-function resolveMainDevBranch() {
-  const refs = git(['for-each-ref', '--format=%(refname:short)', 'refs/remotes/github'])
-    .split('\n')
-    .filter(Boolean)
-  const devRefs = refs
-    .map((r) => r.replace(/^github\//, ''))
-    .filter((r) => r.startsWith('dev-') && versionKey(r))
-    .sort((x, y) => cmpVersion(versionKey(x), versionKey(y)))
-  if (devRefs.length) return `github/${devRefs[devRefs.length - 1]}`
-  return 'github/main'
-}
-
-function collectChangedFiles(baseOverride) {
-  const baseRef = baseOverride ?? process.env.TAIJI_TEST_RELATED_BASE ?? resolveMainDevBranch()
-  const mergeBase = git(['merge-base', 'HEAD', baseRef])
-  // merge-base == HEAD 的两种场景都合法：当前分支即主开发分支（diff 退化为
-  // 未提交改动）；或当前分支领先 base。均直接用 merge-base，diff 为空再退出。
-  console.log(`[test-related] 无文件参数：git diff --name-only ${mergeBase}（base 分支 ${baseRef} 的 merge-base，含未提交改动）`)
-  return git(['diff', '--name-only', mergeBase]).split('\n').filter(Boolean)
-}
-
-// ── 包归属推导：最近 vitest.config.ts > 最近 package.json（非根）──────────────
-// 仓库根本身有 vitest.config.ts（全仓跑的兜底防线）与 package.json，均不算归属
-// 目标——日常入口必须是各包 cwd（仓规），无包归属文件一律跳过。
-function resolveTestRoot(fileRel) {
-  let dir = dirname(resolve(REPO_ROOT, fileRel))
-  while (dir !== REPO_ROOT) {
-    if (existsSync(join(dir, 'vitest.config.ts'))) return dir
-    if (existsSync(join(dir, 'package.json'))) return dir
-    dir = dirname(dir)
+  if (parts[0] === 'extensions') {
+    return parts.length >= 4 && parts[1] && parts[2] ? `extensions/${parts[1]}/${parts[2]}` : null
   }
   return null
 }
 
-// ── 单包执行：预检（纯枚举）→ 按枚举清单跑 / 全量回退 ───────────────────────
-// 预检：createVitest + getRelevantTestSpecifications（vitest list --files-only 同款
-// 管线）——只做 import 图分析与 glob，不执行测试、不触发 reporter 事件（程序化
-// runTestSpecifications 路径在 vitest 4.1.9 有 reporter ctx 注入崩溃，实测于
-// packages/shared：每个 reporter 事件抛 reading 'config'/reading 'logger'，故执行段
-// 一律走 CLI 子进程）。执行段用 `npx vitest run <预检枚举出的关联测试文件清单>`
-// 而非二次 `vitest related --run`：跑的文件集合与 related --run 完全相同（清单就是
-// related 过滤器的输出），但省掉第二次 import 图分析（runtime 级大模块图单次 ~7s）。
-async function enumerateRelated(pkgRoot, absTargets) {
-  const { createVitest } = await import('vitest/node')
-  const vitest = await createVitest('test', {
-    root: pkgRoot,
-    watch: false,
-    run: true,
-    reporters: [],
-    related: absTargets,
-  })
+/** 输入路径归一为仓根相对（'/' 分隔；绝对路径须在仓内，否则原样返回交由上层跳过）。 */
+export function toRepoRelative(input, repoRoot = REPO_ROOT) {
+  const abs = resolve(repoRoot, input)
+  const rel = relative(repoRoot, abs)
+  return rel.startsWith('..') ? rel.split(sep).join('/') : rel.split(sep).join('/')
+}
+
+/**
+ * 把输入文件按包分组。
+ * @returns {{ grouped: Map<string, { dir: string, files: string[] }>, skipped: string[] }}
+ *   grouped 保插入序（按首次出现的包）；files = 包内相对路径（去重）。
+ */
+export function groupByPackage(inputs, repoRoot = REPO_ROOT) {
+  const grouped = new Map()
+  const skipped = []
+  for (const raw of inputs) {
+    const rel = toRepoRelative(raw, repoRoot)
+    if (rel.startsWith('..')) {
+      skipped.push(rel)
+      continue
+    }
+    const pkgDir = packageDirOf(rel)
+    if (!pkgDir) {
+      skipped.push(rel)
+      continue
+    }
+    let entry = grouped.get(pkgDir)
+    if (!entry) {
+      entry = { dir: join(repoRoot, pkgDir), files: [] }
+      grouped.set(pkgDir, entry)
+    }
+    const inFile = rel.slice(pkgDir.length + 1)
+    if (inFile && !entry.files.includes(inFile)) entry.files.push(inFile)
+  }
+  return { grouped, skipped }
+}
+
+/**
+ * 输入源文件 → 其同目录同名测试文件候选（`X.ts` → `X.test.ts` / `X.test.tsx` / `X.spec.ts`；
+ * 输入本身是测试文件时即自身）。vitest related 对某输入零收集的事实只在 vitest 内部可知，脚本侧用
+ * 「同名测试在门控池」做静态判定，只为让门控文件的零用例可见（不参与红绿）。
+ */
+export function siblingTestCandidates(pkgRelFile) {
+  const idx = pkgRelFile.lastIndexOf('.')
+  const base = idx === -1 ? pkgRelFile : pkgRelFile.slice(0, idx)
+  const ext = idx === -1 ? '' : pkgRelFile.slice(idx)
+  if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(pkgRelFile)) return [pkgRelFile]
+  return [`${base}.test.ts`, `${base}.test.tsx`, `${base}.spec.ts`].filter((c) => c !== pkgRelFile || ext === '')
+}
+
+/** 读 fs-pool 登记表（仓根相对路径集合）；文件缺失或不可解析 → 空集合（提示功能降级，不影响判定）。 */
+export function loadFsPoolPaths() {
+  const out = new Set()
   try {
-    const specs = await vitest.getRelevantTestSpecifications()
-    return specs.map((s) => s.moduleId)
-  } finally {
-    await vitest.close().catch(() => {})
+    if (!existsSync(FS_POOL_FILE)) return out
+    const json = JSON.parse(readFileSync(FS_POOL_FILE, 'utf8'))
+    for (const [pkgDir, files] of Object.entries(json.packages ?? {})) {
+      for (const f of files ?? []) out.add(`${pkgDir}/${f}`)
+    }
+  } catch {
+    return out
+  }
+  return out
+}
+
+/**
+ * 从 vitest 输出提取摘要。
+ * @returns {{ noTestFiles: boolean, testsPassed: number|null, filesPassed: number|null }}
+ */
+export function summarizeVitestOutput(stdout, stderr) {
+  const text = `${stdout}\n${stderr}`
+  const noTestFiles = text.includes(NO_TEST_FILES_MARKER)
+  // vitest 摘要行形态：` Tests  1320 passed (1320)` 或 ` Tests  1 failed | 71 passed (72)`——取 passed 前的数
+  const tests = [...text.matchAll(/^\s*Tests\s+(?:[^\n]*\|\s*)?(\d+)\s+passed/gm)]
+  const files = [...text.matchAll(/^\s*Test Files\s+(?:[^\n]*\|\s*)?(\d+)\s+passed/gm)]
+  return {
+    noTestFiles,
+    testsPassed: tests.length ? Number(tests.at(-1)[1]) : null,
+    filesPassed: files.length ? Number(files.at(-1)[1]) : null,
   }
 }
 
-async function runPackage(pkgRoot, filesRel) {
-  const pkgLabel = relative(REPO_ROOT, pkgRoot) || '.'
-  const t0 = performance.now()
-  const absTargets = filesRel.map((f) => resolve(REPO_ROOT, f))
-  const wall = () => `${((performance.now() - t0) / 1000).toFixed(1)}s`
-
-  if (STATIC_FALLBACK_PKGS.has(pkgLabel)) {
-    console.log(`[test-related] ${pkgLabel}: 在静态不兼容名单（related 预检不可用，见脚本头注释），直接包全量`)
-    return runFullFallback(pkgRoot, pkgLabel, filesRel, t0, 'static-fallback-list')
-  }
-
-  let relatedFiles
-  try {
-    relatedFiles = await enumerateRelated(pkgRoot, absTargets)
-  } catch (e) {
-    console.log(`[test-related] ${pkgLabel}: 关联枚举失败（${String(e.message).split('\n')[0]}），该包回退全量`)
-    return runFullFallback(pkgRoot, pkgLabel, filesRel, t0, `enumerate-failed: ${String(e.message).split('\n')[0]}`)
-  }
-
-  const n = relatedFiles.length
-  if (n === 0) {
-    console.log(`[test-related] ${pkgLabel}: 无关联测试，跳过（files=${filesRel.join(', ')}，wall=${wall()}）`)
-    return { pkg: pkgLabel, mode: 'no-related', related: 0, passed: 0, failed: 0, fallback: false, wallSec: (performance.now() - t0) / 1000, files: filesRel }
-  }
-  if (n > CAP) {
-    console.log(`[test-related] ${pkgLabel}: 关联测试 ${n} 个 > 上限 ${CAP}，回退包全量（触及 barrel/枢纽的爆炸保护）`)
-    return runFullFallback(pkgRoot, pkgLabel, filesRel, t0, `cap-${n}-gt-${CAP}`)
-  }
-
-  console.log(`[test-related] ${pkgLabel}: related 模式，关联测试文件 ${n} 个（files=${filesRel.join(', ')}）`)
-  const res = spawnSync('npx', ['vitest', 'run', ...relatedFiles], {
-    cwd: pkgRoot,
-    env: TEST_ENV,
-    stdio: 'inherit',
+/** 在包 cwd 执行 `npx vitest related --run <files>`，返回退出码与输出。 */
+function runVitestRelated(pkgDir, files) {
+  const t0 = Date.now()
+  const r = spawnSync('npx', ['vitest', 'related', '--run', ...files], {
+    cwd: pkgDir,
+    encoding: 'utf-8',
+    env: { ...process.env, NO_COLOR: '1' },
+    maxBuffer: 64 * 1024 * 1024,
   })
-  const wallSec = (performance.now() - t0) / 1000
-  const failed = res.status === 0 ? 0 : 1
-  console.log(`[test-related] ${pkgLabel}: related 完成 exit=${res.status}，wall=${wallSec.toFixed(1)}s`)
-  return { pkg: pkgLabel, mode: 'related', related: n, passed: failed ? 0 : n, failed, fallback: false, wallSec, files: filesRel }
+  return { code: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '', error: r.error, elapsedMs: Date.now() - t0 }
 }
 
-function runFullFallback(pkgRoot, pkgLabel, filesRel, t0, reason) {
-  console.log(`[test-related] ${pkgLabel}: 包全量回退执行（npx vitest run，reason=${reason}）`)
-  const res = spawnSync('npx', ['vitest', 'run'], {
-    cwd: pkgRoot,
-    env: TEST_ENV,
-    stdio: 'inherit',
-  })
-  const wallSec = (performance.now() - t0) / 1000
-  const failed = res.status === 0 ? 0 : 1
-  console.log(`[test-related] ${pkgLabel}: 全量回退完成 exit=${res.status}，wall=${wallSec.toFixed(1)}s`)
-  return { pkg: pkgLabel, mode: 'full-fallback', related: -1, passed: failed ? 0 : 1, failed, fallback: true, fallbackReason: reason, wallSec, files: filesRel }
+function main(argv) {
+  if (argv.length === 0) {
+    process.stderr.write('[test-related] 未给改动文件（用法：node scripts/test-related.mjs <file…>）；零用例不是绿灯。\n')
+    process.exitCode = 1
+    return
+  }
+  const { grouped, skipped } = groupByPackage(argv)
+  for (const f of skipped) process.stderr.write(`[test-related] 跳过（无包归属）：${f}\n`)
+  if (grouped.size === 0) {
+    process.stderr.write('[test-related] 全部输入无包归属，未执行任何用例。\n')
+    process.exitCode = 1
+    return
+  }
+  const pool = loadFsPoolPaths()
+  const summaries = []
+  let failed = 0
+  for (const [pkgDir, { dir, files }] of grouped) {
+    process.stdout.write(`\n[test-related] ▶ ${pkgDir} (${files.length} 文件)\n`)
+    for (const f of files) {
+      if (siblingTestCandidates(f).some((c) => pool.has(`${pkgDir}/${c}`))) {
+        process.stderr.write(`[test-related] WARNING ${pkgDir}/${f} 的 related 用例在 integration-fs-pool（真文件系统协作测试门控，默认不收集）：单独 related 即「${NO_TEST_FILES_MARKER}」形态（exit 0 零用例，N-19），本轮同包有用例时不触发整包 warning\n`)
+      }
+    }
+    const r = runVitestRelated(dir, files)
+    if (r.stdout) process.stdout.write(r.stdout.endsWith('\n') ? r.stdout : `${r.stdout}\n`)
+    if (r.stderr) process.stderr.write(r.stderr.endsWith('\n') ? r.stderr : `${r.stderr}\n`)
+    const s = summarizeVitestOutput(r.stdout, r.stderr)
+    summaries.push({ pkgDir, files, code: r.code, ...s, elapsedMs: r.elapsedMs })
+    if (r.error) {
+      failed += 1
+      process.stderr.write(`[test-related] FAIL ${pkgDir}: vitest 不可用 — ${r.error.message}\n`)
+      continue
+    }
+    if (r.code !== 0) {
+      failed += 1
+      process.stderr.write(`[test-related] FAIL ${pkgDir}: exit ${r.code}\n`)
+      continue
+    }
+    if (s.noTestFiles) {
+      process.stderr.write(`[test-related] WARNING ${pkgDir}: vitest related 输出「${NO_TEST_FILES_MARKER}」——零用例计通过但不是绿灯信号；文件：${files.join(', ')}\n`)
+      continue
+    }
+    process.stdout.write(`[test-related] ok ${pkgDir}: ${s.testsPassed ?? '?'} tests / ${s.filesPassed ?? '?'} files (${r.elapsedMs}ms)\n`)
+  }
+
+  const total = summaries.reduce((n, s) => n + (s.testsPassed ?? 0), 0)
+  if (failed > 0) {
+    process.stderr.write(`\n[test-related] ${failed}/${summaries.length} 包失败（零用例包：${summaries.filter((s) => s.noTestFiles).map((s) => s.pkgDir).join(', ') || '无'}）\n`)
+    process.exitCode = 1
+    return
+  }
+  const perPkg = summaries.map((s) => `${s.pkgDir}=${s.testsPassed ?? 0}`).join(' ')
+  process.stdout.write(`\n[test-related] total tests=${total} ${perPkg}\n`)
+  process.stdout.write(`${OK_MARKER}\n`)
 }
 
-// ── 主流程 ───────────────────────────────────────────────────────────────────
-const { files: fileArgs, base } = parseArgs(process.argv.slice(2))
-const changed = fileArgs.length ? fileArgs : collectChangedFiles(base)
-if (!changed.length) {
-  console.log('[test-related] 变更文件列表为空，无事可做。')
-  process.exit(0)
-}
-
-// 归属分桶（保持包序稳定）
-const buckets = new Map()
-const noPkg = []
-for (const f of changed) {
-  const root = resolveTestRoot(f)
-  if (!root) noPkg.push(f)
-  else if (!buckets.has(root)) buckets.set(root, [f])
-  else buckets.get(root).push(f)
-}
-for (const f of noPkg) {
-  console.log(`[test-related] 跳过（无 workspace 包归属）：${f}`)
-}
-
-const totalT0 = performance.now()
-const results = []
-for (const [pkgRoot, files] of buckets) {
-  results.push(await runPackage(pkgRoot, files))
-}
-
-const totalWall = ((performance.now() - totalT0) / 1000).toFixed(1)
-const failedPkgs = results.filter((r) => r.failed > 0)
-console.log('')
-console.log('── 每包明细 ──')
-for (const r of results) {
-  const rel = r.related < 0 ? 'fallback' : String(r.related)
-  console.log(
-    `${r.pkg}: mode=${r.mode}, related=${rel}, files=[${r.files.join(', ')}], wall=${r.wallSec.toFixed(1)}s` +
-      (r.fallback ? `, fallbackReason=${r.fallbackReason}` : '') +
-      (r.failed ? `, RED=${r.failed}` : ''),
-  )
-}
-console.log(
-  `[test-related] SUMMARY packages=${results.length} no-related=${results.filter((r) => r.mode === 'no-related').length} ` +
-    `fallback=${results.filter((r) => r.fallback).length} skipped-no-pkg=${noPkg.length} ` +
-    `failed=${failedPkgs.length} wall=${totalWall}s`,
-)
-process.exit(failedPkgs.length ? 1 : 0)
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href
+if (isMain) main(process.argv.slice(2))
