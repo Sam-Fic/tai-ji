@@ -195,6 +195,7 @@
     "packages/runtime/src/services/session/__tests__/session-model-virtual.test.ts",
     "packages/runtime/src/services/session/__tests__/session-records-reconcile.test.ts",
     "packages/runtime/src/services/session/__tests__/session-service-edit-resend.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-service-projection-reads.test.ts",
     "packages/runtime/src/services/session/__tests__/session-state-projection.test.ts",
     "packages/runtime/src/services/session/__tests__/session-summary-channel.test.ts",
     "packages/runtime/src/services/session/__tests__/session-tree-snapshot.test.ts",
