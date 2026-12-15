@@ -305,7 +305,7 @@ describe('session.getWorkflowRunEvents（§3.1-4 事件流拉取）', () => {
     mkdirSync(journalPath, { recursive: true }) // 目录：openRegularFileSync 前置判非常规
     const records = makeRecords()
     const reply = await records.getWorkflowRunEvents(SID, RUN_ID)
-    expect(reply.code).toBe('record_not_found')
+    expect(reply).toEqual({ sessionId: SID, runId: RUN_ID, code: 'record_not_found', message: expect.any(String) })
   })
 
   it('runId 词表防穿越归一 record_not_found（查询通道结构性拒绝：不经 session 扫描、不抛错）', async () => {
