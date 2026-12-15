@@ -1911,7 +1911,7 @@
     },
     {
       "id": "C-state-11",
-      "summary": "消息流滚动到底唯一入口 = useVirtuaFollow（末项索引直取 + offset=tailHeight 真实底部原语）；禁止 findItemIndex(scrollSize) 反查模式；新增尾部文档流块必须进 tailEl；contentWrapEl 禁止定位样式",
+      "summary": "消息流滚动到底唯一入口 = useVirtuaFollow（scrollEl 注入时主路径 = DOM 真值 scrollHeight 直写回底 + S 残留事件驱动自愈；缺省回退 virtua scrollToIndex 兑底）；跟随链路 scrollTop/scrollTo 写只许在 useVirtuaFollow 白名单内；禁止 findItemIndex(scrollSize) 反查模式；新增尾部文档流块必须进 tailEl；contentWrapEl 禁止定位样式",
       "scope": [
         "packages/renderer/src/**"
       ],
