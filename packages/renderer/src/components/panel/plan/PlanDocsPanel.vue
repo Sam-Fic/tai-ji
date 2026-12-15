@@ -222,16 +222,20 @@
  * 现行版本产出的 entry 在 !isActive 时恒无该字段——仅封顶机制上线前的历史 entry 可达，
  * 保留为 D4 兼容读，勿误当活路径扩展。
  */
-import { computed, nextTick, onMounted, provide, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, provide, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { FileText, Loader2, X } from '@lucide/vue'
 import { Button, MarkdownRenderer, ChatViewDepsKey } from '@taiji/ui'
 import type { PlanDocMeta } from '@taiji/shared'
 import { useChatViewDeps } from '@/composables/panel/useChatViewDeps'
 import * as fileApi from '@taiji/core/transport/api/domains/file'
+import { createInflightDedup } from '@taiji/core/foundation/create-inflight-dedup'
 import { useChatStore } from '@/stores/chat'
 import { usePlanStore, resolvePlanLifecycleState } from '@/stores/plan-store'
+import { useSessionStore } from '@/stores/session'
 import { usePlanState } from '@/composables/use-plan-sync'
+import { useSessionEvents } from '@/composables/features/chat/useSessionEvents'
+import { resolvePreviewPath } from '@/lib/path-utils'
 import PlanCommentPopover from './PlanCommentPopover.vue'
 
 const props = defineProps<{
@@ -327,6 +331,17 @@ const isLoading = ref(false)
 /** 防竞态标记：异步期间选中项已切走则丢弃本次结果（CommandDocPanel 同款） */
 let loadingPath: string | null = null
 
+// ── 失效重读（realtime-file-refresh E9 / F16，[D5 用户裁决回写] 纳入）──
+/** 当前文档的 etag 记账（E5）：path 绑定——切文档后旧 etag 不参与新路径的 ifNoneMatch */
+let docEtag: { path: string; etag: string } | null = null
+/**
+ * 失效重读队列（E7 尾随重拉的 plan docs 面组装，1 跑 + 1 排零 timer，C-data-18 禁手写同构）：
+ * 模块级（plan tab 单实例——DrawerPanel 按 activeTab 条件挂载）+ path key。
+ */
+const docReload = createInflightDedup<void>({ trailing: true })
+/** 加载序号（L3 并发检查，useDetailPane.loadTokens 同形态）：切换加载 vs 失效重读后发者胜 */
+let planDocLoadSeq = 0
+
 async function loadSelected(): Promise<void> {
   const doc = selectedDoc.value
   if (!doc) {
@@ -342,15 +357,21 @@ async function loadSelected(): Promise<void> {
   content.value = null
   loadFailed.value = false
   isLoading.value = true
+  const seq = ++planDocLoadSeq
+  const stale = (): boolean => seq !== planDocLoadSeq
   try {
-    const result = await fileApi.read(path, props.sessionId ?? undefined)
-    if (loadingPath !== path) return
-    content.value = result.content
-    loadFailed.value = false
+    const etag = docEtag?.path === path ? docEtag.etag : undefined
+    const result = await fileApi.read(path, props.sessionId ?? undefined, etag)
+    if (loadingPath !== path || stale()) return
+    if (!result.notModified) {
+      content.value = result.content
+      loadFailed.value = false
+    }
+    if (result.etag) docEtag = { path, etag: result.etag }
     isLoading.value = false
   } catch {
     // E2：文件不存在 / cwd 守门拒绝 → 占位错误态（条目不清，docs 保留）
-    if (loadingPath !== path) return
+    if (loadingPath !== path || stale()) return
     content.value = null
     loadFailed.value = true
     isLoading.value = false
@@ -373,6 +394,53 @@ watch(
   () => void loadSelected(),
   { immediate: true },
 )
+
+// ── 失效重读订阅（realtime-file-refresh E9 / F16）：file:changed 命中当前文档路径 →
+// 静默重读（fact-check N-23：不经切换键 watch——watch 先清正文进 loading 态，静默路径
+// 正文就地替换不闪 loading 不清空；1 跑 + 1 排，file.read 带 ifNoneMatch）。cwd 外文档
+// 无事件，由 F9 动作边沿补偿（design 显式不做表登记边界）。
+
+/**
+ * 静默重读：notModified → 不动正文（零成本）；全量 → 就地替换，不进 loading、不清空；
+ * 失败 → 既有失败态（plan-docs-error，api.md 降级行为）。
+ */
+async function reloadPlanDoc(path: string): Promise<void> {
+  await docReload.run(`plan-doc\u0000${path}`, async () => {
+    if (selectedDoc.value?.absPath !== path) return
+    const seq = ++planDocLoadSeq
+    const stale = (): boolean => seq !== planDocLoadSeq
+    try {
+      const etag = docEtag?.path === path ? docEtag.etag : undefined
+      const result = await fileApi.read(path, props.sessionId ?? undefined, etag)
+      if (selectedDoc.value?.absPath !== path || stale()) return
+      if (!result.notModified) {
+        content.value = result.content
+        loadFailed.value = false
+      }
+      if (result.etag) docEtag = { path, etag: result.etag }
+    } catch {
+      if (selectedDoc.value?.absPath !== path || stale()) return
+      content.value = null
+      loadFailed.value = true
+    }
+  })
+}
+
+const onDocMessage = useSessionEvents(toRef(props, 'sessionId'))
+onDocMessage('file:changed', (msg, sid) => {
+  const doc = selectedDoc.value
+  if (!doc) return
+  const cwd = useSessionStore().list.find((s) => s.id === sid)?.cwd ?? null
+  const rel = cwd ? resolvePreviewPath(cwd, doc.absPath).relative : null
+  if (rel === null) return
+  const payload = msg.payload as { changes?: unknown; all?: unknown }
+  if (payload.all === true) {
+    void reloadPlanDoc(doc.absPath)
+    return
+  }
+  if (!Array.isArray(payload.changes)) return
+  if (payload.changes.some((c) => (c as { path?: unknown })?.path === rel)) void reloadPlanDoc(doc.absPath)
+})
 
 // ── 草稿回看消费（§3.5）：审批条评论计数点击 → 打开/聚焦 drawer 计划产物 tab 后滚动
 // 到草稿列表。openDrawerTab 由 PlanReviewBar 调用，本面板只消费 plan-store 的回看请求：

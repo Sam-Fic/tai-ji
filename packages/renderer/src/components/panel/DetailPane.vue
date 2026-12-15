@@ -335,8 +335,13 @@ const props = defineProps<{
   sessionId: string | null
 }>()
 
-const { tabs, activePath, state, toggleView, activateTab, closeTab, saveScroll, sessionCwd } =
+const { tabs, activePath, state, toggleView, activateTab, closeTab, saveScroll, sessionCwd, setupLiveInvalidation } =
   useDetailPane(computed(() => props.sessionId))
+
+// 失效重读订阅（realtime-file-refresh E9）：file:changed 帧命中打开 tab → 1 跑 + 1 排重读
+// （滚动 / 视图模式 / tab 身份保持）；focus / visibility 补偿边沿全量重读（P4 未变短路）。
+// 必须在 setup 同步调用（useSessionEvents 依赖组件实例生命周期），同 useFileTree 先例。
+setupLiveInvalidation()
 
 // [w6 T6] ui MarkdownRenderer 经 ChatViewDeps inject 消费壳层依赖。DetailPane 不在 MessageStream
 // provide 作用域内，需自行 provide（sessionId 可为 null，coalesce '' 后 renderMarkdown 无路径链接降级）。
@@ -398,13 +403,20 @@ const imageLoadFailed = ref(false)
  * - main.ts:142 的 protocol.handle('local-file') 拦截，白名单含 homedir()（cwd 通常在其下）
  * - encodeURIComponent 处理中文/空格路径（main.ts:143 decodeURIComponent 还原）
  * - 无 cwd 或加载失败 → null（模板走占位分支）
+ * - realtime-file-refresh F17（P-05 处置①）：追加 `?v=<etag>` 查询串——etag 变化 → src 变化
+ *   → <img> 重新请求（local-file handler 只取 URL pathname，查询串不参与白名单判定，
+ *   fact-check N-22，apps/electron 零改动）。etag 缺失 → 无查询串，行为同现状：
+ *   cwd 外产物图片（artifacts，localFile:read 通道回执无 mtime/size，fact-check N-21）
+ *   不在 CwdWatcher 观测范围且无 etag——维持「重开 tab 取新」边界（design 显式不做表）。
  */
 const imageUrl = computed(() => {
   if (imageLoadFailed.value) return null
   const cwd = sessionCwd(props.sessionId)
   if (!cwd || !state.value.path) return null
   const absPath = resolvePreviewPath(cwd, state.value.path).absolute
-  return `local-file:///${encodeURIComponent(absPath)}`
+  const base = `local-file:///${encodeURIComponent(absPath)}`
+  const etag = state.value.etag
+  return etag ? `${base}?v=${encodeURIComponent(etag)}` : base
 })
 
 /** img onerror：白名单 403 / 文件损坏 → 标记失败降级占位 */
@@ -412,9 +424,10 @@ function onImageError(): void {
   imageLoadFailed.value = true
 }
 
-// 切文件时重置图片失败标志（新文件应重新尝试加载）
+// 切文件时重置图片失败标志（新文件应重新尝试加载）；etag 变化（F17 失效重读拿到新回执）
+// 同样重置——上次加载失败的占位不得跨文件新版本残留
 watch(
-  () => state.value.path,
+  () => [state.value.path, state.value.etag],
   () => {
     imageLoadFailed.value = false
   },

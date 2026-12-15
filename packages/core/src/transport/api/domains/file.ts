@@ -37,13 +37,22 @@ export async function expand(sessionId: string, path: string): Promise<FileNode[
  * - 无 sessionId：走 BC-3 三目录白名单（skill 文件预览，向后兼容）
  * @param path 文件路径（有 sessionId 时相对 cwd，无 sessionId 时为白名单目录内绝对路径）
  * @param sessionId 可选，文件树预览时传入
+ * @param ifNoneMatch 可选（realtime-file-refresh E5）：上次回执的 etag；服务端判定未变时回
+ *   notModified=true + content 空串 + etag 等于请求值（读层新鲜度判据，零内容重传）
  */
 export async function read(
   path: string,
   sessionId?: string,
-): Promise<{ content: string; truncated: boolean }> {
-  const payload: { path: string; sessionId?: string } = { path }
+  ifNoneMatch?: string,
+): Promise<{ content: string; truncated: boolean; etag?: string; notModified?: boolean }> {
+  const payload: { path: string; sessionId?: string; ifNoneMatch?: string } = { path }
   if (sessionId !== undefined) payload.sessionId = sessionId
+  if (ifNoneMatch !== undefined) payload.ifNoneMatch = ifNoneMatch
   const reply = await command('file.read', payload)
-  return { content: reply.content, truncated: reply.truncated }
+  return {
+    content: reply.content,
+    truncated: reply.truncated,
+    etag: reply.etag,
+    notModified: reply.notModified,
+  }
 }

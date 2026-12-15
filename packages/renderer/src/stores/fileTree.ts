@@ -100,6 +100,14 @@ export interface DetailTabState { // oe-exempt:20261003:framework:类型契约�
   forceDiff: boolean
   /** keep-alive 滚动锚点：滚动即存、切 tab 恢复（S4「切 tab 不丢滚动位置」） */
   scrollTop: number
+  /**
+   * 上次 file.read 回执的 etag（`${mtimeMs}-${size}`，realtime-file-refresh E5/E6 合并形态）。
+   * 失效重拉 / 补偿刷新带 ifNoneMatch 短路「未变文件」（P4）；DetailPane imageUrl 追加
+   * `?v=<etag>` 驱动图片重载（F17，P-05 处置①）。null = 无 etag（旧 runtime / cwd 外产物
+   * 文件的 localFile:read 通道回执无 mtime/size——fact-check N-21，该路径重开 tab 取新）。
+   * 内存字段不落盘，随 tab 分区生命周期。
+   */
+  etag: string | null
 }
 
 /** per-session detail 展示分区（打开的 tab 列表（开序）+ 当前激活） */
@@ -126,6 +134,7 @@ function createDetailTab(path: string, forceDiff: boolean): DetailTabState {
     kind: detectFileKind(path),
     forceDiff,
     scrollTop: 0,
+    etag: null,
   })
 }
 

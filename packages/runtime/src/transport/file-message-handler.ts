@@ -131,13 +131,21 @@ export class FileMessageHandler {
   private async handleRead(msg: Extract<ClientMessage, { type: 'file.read' }>, ws: WsType): Promise<void> {
     // file.read 分流（#7 BC-3 扩展）：有 sessionId → readFile(sessionId, path) cwd 守门（文件树预览）；
     // 无 sessionId → readFileFromWhitelist（BC-3 三目录白名单：skill 文件预览，向后兼容）。
-    const { path, sessionId } = msg.payload
+    // realtime-file-refresh E5：ifNoneMatch 透传 + 回执 etag / notModified 透传（字段缺省形态
+    // 兼容旧 renderer——不传 ifNoneMatch 时两字段照带，消费方按可选字段处理）。
+    const { path, sessionId, ifNoneMatch } = msg.payload
     if (sessionId) this.ctx.observeCwd?.(sessionId)
     try {
       const result = sessionId
-        ? await this.ctx.fileService.readFile(sessionId, path)
-        : await this.ctx.fileService.readFileFromWhitelist(path)
-      return this.ctx.reply(ws, msg.id, 'file.read:result', { content: result.content, truncated: result.truncated, path })
+        ? await this.ctx.fileService.readFile(sessionId, path, ifNoneMatch)
+        : await this.ctx.fileService.readFileFromWhitelist(path, ifNoneMatch)
+      return this.ctx.reply(ws, msg.id, 'file.read:result', {
+        content: result.content,
+        truncated: result.truncated,
+        path,
+        etag: result.etag,
+        notModified: result.notModified,
+      })
     } catch (e) {
       return this.sendFileError(ws, msg.id, sessionId ?? '', e)
     }

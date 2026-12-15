@@ -1,3 +1,4 @@
+<!-- split-justified: 命令/skill 文档面板单一语义域（应用命令信息卡 + SKILL.md 四态渲染 + 失效重读编排——同一文档面板上下文；realtime-file-refresh F16 接入后 script 超 300，按登记制放行） -->
 <template>
   <!--
     展示组件 · 命令/skill 文档（drawer Doc tab 内容）。
@@ -98,7 +99,7 @@
              请求期间不残留上一文档内容——头部已新条目而正文旧内容 = 串内容误读）/
              failed→显式失败（含绝对路径，区别于「无文档正文」空态；绝对路径可打开所在目录，
              复用 reveal-in-folder IPC）/ loaded 空 body→「无文档正文」 -->
-        <MarkdownRenderer v-if="skill.content" key="skill-content" :content="skill.content" :session-id="sessionId ?? undefined" />
+        <MarkdownRenderer v-if="skill.content" key="skill-content" :content="skill.content" :session-id="sessionId ?? undefined" data-testid="command-doc-content" />
         <div
           v-else-if="skillLoadState === 'loading'"
           data-testid="command-doc-loading"
@@ -149,7 +150,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, provide, ref, watch } from 'vue'
+import { computed, provide, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Wrench, Copy, Check, FolderOpen, Loader2 } from '@lucide/vue'
 import type { Component } from 'vue'
@@ -158,10 +159,13 @@ import { getSettingsStore } from '@taiji/core'
 import { selectedCommandName } from '@taiji/core/domain/drawer'
 import { SLASH_ICON_COMPONENTS } from '@/composables/slashIcons'
 import * as fileApi from '@taiji/core/transport/api/domains/file'
+import { createInflightDedup } from '@taiji/core/foundation/create-inflight-dedup'
 import { useChatViewDeps } from '@/composables/panel/useChatViewDeps'
 import { useCopy } from '@/composables/useCopy'
 import { useToast } from '@/composables/useToast'
-import { isAbsolutePath } from '@/lib/path-utils'
+import { useSessionEvents } from '@/composables/features/chat/useSessionEvents'
+import { useSessionStore } from '@/stores/session'
+import { isAbsolutePath, resolvePreviewPath } from '@/lib/path-utils'
 import { revealInFolder } from '@/lib/ipc'
 // [w6 chat-ui-and-shell T7] MarkdownRenderer 迁 ui 包（经 ChatViewDeps inject 消费 renderMarkdown）
 import { MarkdownRenderer, ChatViewDepsKey } from '@taiji/ui'
@@ -247,6 +251,19 @@ const skillLoadState = ref<'idle' | 'loading' | 'loaded' | 'failed'>('idle')
 /** 防重入标记：避免 watch 多次触发时并发发请求（竞态导致旧请求覆盖新结果） */
 let loadingPath: string | null = null
 
+// ── 失效重读（realtime-file-refresh E9 / F16，[D5 用户裁决回写] 纳入）──
+
+/** 当前文档的 etag 记账（E5）：path 绑定——切文档后旧 etag 不参与新路径的 ifNoneMatch */
+let docEtag: { path: string; etag: string } | null = null
+/**
+ * 失效重读队列（E7 尾随重拉的 doc 面组装，1 跑 + 1 排零 timer，C-data-18 禁手写同构）：
+ * 模块级（doc tab 单实例——DrawerPanel 按 activeTab 条件挂载）+ path key。
+ */
+const docReload = createInflightDedup<void>({ trailing: true })
+/** 加载序号（L3 并发检查，useDetailPane.loadTokens 同形态）：切换加载 vs 失效重读后发者胜，
+ *  在途慢响应不回写（失效重读的新内容不得被先发的切换加载旧行为覆盖，反之亦然） */
+let docLoadSeq = 0
+
 /** 元信息卡片复制 + 反馈态（name/路径/description/frontmatter 各一个 key，copied===key 时切 Check 图标） */
 const { copied, copy } = useCopy()
 /** description 折叠阈值：超过此字符数显示展开/收起按钮（line-clamp-2 截断） */
@@ -277,28 +294,39 @@ async function loadSkillContent(path: string): Promise<void> {
       skillContent.value = null
       skillFrontmatter.value = null
       skillLoadState.value = 'idle'
+      docEtag = null
     }
     return
   }
   loadingPath = path
   skillLoadState.value = 'loading'
+  const seq = ++docLoadSeq
+  const stale = (): boolean => seq !== docLoadSeq
   try {
     const sid = props.sessionId ?? undefined
+    const etag = docEtag?.path === path ? docEtag.etag : undefined
     const result = sid
-      ? await fileApi.read(path, sid).catch(() => fileApi.read(path))
-      : await fileApi.read(path)
-    // 防竞态：异步期间用户已切到别的命令，丢弃本次结果。解析 frontmatter：body 给正文渲染，frontmatter 给元信息卡片复制
-    if (loadingPath === path) {
-      const { frontmatter, body } = parseFrontmatter(result.content)
-      skillContent.value = body
-      skillFrontmatter.value = frontmatter
-      skillLoadState.value = 'loaded'
+      ? await fileApi.read(path, sid, etag).catch(() => fileApi.read(path, undefined, etag))
+      : await fileApi.read(path, undefined, etag)
+    // 防竞态：异步期间用户已切到别的命令（loadingPath 变化）或新加载/重读已发起（序号
+    // 失效）——丢弃本次结果。解析 frontmatter：body 给正文渲染，frontmatter 给元信息卡片复制
+    if (loadingPath === path && !stale()) {
+      if (result.notModified) {
+        // E5 短路：切换重入同文档且未变（etag 记账命中）——正文原样保持
+        skillLoadState.value = 'loaded'
+      } else {
+        const { frontmatter, body } = parseFrontmatter(result.content)
+        skillContent.value = body
+        skillFrontmatter.value = frontmatter
+        skillLoadState.value = 'loaded'
+      }
+      if (result.etag) docEtag = { path, etag: result.etag }
     }
   } catch (e) {
     // [RD-2#3] 两路守门均拒绝（路径既不在 cwd 下也不在白名单）或读取异常：留日志（带 path）
     // + 显式失败态——不再并入「无文档正文」空态（用户无法区分「文档坏了」与「没写文档」）
     console.warn(`[command-doc-panel] SKILL.md 读取失败（${path}）:`, e)
-    if (loadingPath === path) {
+    if (loadingPath === path && !stale()) {
       skillContent.value = null
       skillFrontmatter.value = null
       skillLoadState.value = 'failed'
@@ -327,6 +355,68 @@ watch(
   },
   { immediate: true },
 )
+
+// ── 失效重读订阅（realtime-file-refresh E9 / F16）：file:changed 命中当前文档路径 →
+// 静默重读（E9 同构：1 跑 + 1 排，file.read 带 ifNoneMatch；fact-check N-23：不经切换键
+// watch——watch 先清正文进 loading 态，静默路径正文就地替换不闪 loading 不清空）。
+// cwd 外文档（用户级 skill 目录）无事件，由 F9 动作边沿补偿（design 显式不做表登记边界）。
+
+/** 文档绝对路径 → 相对 cwd 路径（与 file:changed 帧的 path 同基比对）；cwd 外/无 cwd → null */
+function docRelativePath(sid: string | null, absPath: string): string | null {
+  if (!sid) return null
+  const cwd = useSessionStore().list.find((s) => s.id === sid)?.cwd ?? null
+  if (!cwd) return null
+  return resolvePreviewPath(cwd, absPath).relative
+}
+
+/**
+ * 静默重读：notModified → 不动正文（零成本）；全量 → 就地替换正文，不进 loading、不清空；
+ * 失败 → 既有失败态（command-doc-load-failed，api.md 降级行为）。
+ */
+async function reloadSkillDoc(path: string): Promise<void> {
+  await docReload.run(`doc\u0000${path}`, async () => {
+    if (skillPath.value !== path) return
+    const seq = ++docLoadSeq
+    const stale = (): boolean => seq !== docLoadSeq
+    try {
+      const sid = props.sessionId ?? undefined
+      const etag = docEtag?.path === path ? docEtag.etag : undefined
+      const result = sid
+        ? await fileApi.read(path, sid, etag).catch(() => fileApi.read(path, undefined, etag))
+        : await fileApi.read(path, undefined, etag)
+      if (skillPath.value !== path || stale()) return
+      if (!result.notModified) {
+        const { frontmatter, body } = parseFrontmatter(result.content)
+        skillContent.value = body
+        skillFrontmatter.value = frontmatter
+        skillLoadState.value = 'loaded'
+      }
+      if (result.etag) docEtag = { path, etag: result.etag }
+    } catch (e) {
+      console.warn(`[command-doc-panel] SKILL.md 失效重读失败（${path}）:`, e)
+      if (skillPath.value === path && !stale()) {
+        skillContent.value = null
+        skillFrontmatter.value = null
+        skillLoadState.value = 'failed'
+      }
+    }
+  })
+}
+
+const onDocMessage = useSessionEvents(toRef(props, 'sessionId'))
+onDocMessage('file:changed', (msg, sid) => {
+  const path = skillPath.value
+  if (!path) return
+  const rel = docRelativePath(sid, path)
+  if (rel === null) return
+  const payload = msg.payload as { changes?: unknown; all?: unknown }
+  if (payload.all === true) {
+    void reloadSkillDoc(path)
+    return
+  }
+  if (!Array.isArray(payload.changes)) return
+  if (payload.changes.some((c) => (c as { path?: unknown })?.path === rel)) void reloadSkillDoc(path)
+})
 
 /** skill 渲染对象（合并 name/sourcePath/content/description/frontmatter 供模板用） */
 const skill = computed(() => {

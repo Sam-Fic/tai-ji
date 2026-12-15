@@ -1585,7 +1585,9 @@ export interface ClientMessageMap {
   'plugin.cancelInstall': { pluginId: string }
   // plugin.listVersions：版本下拉数据源（packageName = npm 包名，scoped 形态原样）。
   'plugin.listVersions': { packageName: string }
-  'file.read': { path: string; sessionId?: string }
+  // ifNoneMatch（realtime-file-refresh E5）：上次回执的 etag，读层新鲜度判据（VS Code
+  // FILE_NOT_MODIFIED_SINCE 同款）——失效重拉 / 补偿刷新把「未变文件」从 ≤1MB 读降为一次 stat。
+  'file.read': { path: string; sessionId?: string; ifNoneMatch?: string }
   'file.tree': { sessionId: string }
   'file.tree.expand': { sessionId: string; path: string }
   /** file.search：composer $ 文件候选，全量递归当前 cwd（受 ignore 过滤 + 深度上限 8 + DoS 上限 5000）*/
@@ -4053,9 +4055,12 @@ export interface ServerMessageMapBase {
   // requests 元素是 runtime PendingUIRequest（runtime 专有类型，未下沉 shared），
   // 用 unknown[] 保持 shared 依赖最小化（与 extension.ui_request 的 askUserQuestions:unknown[] 先例一致）。
   'extension.pendingRequests': { sessionId: string; requests: unknown[] }
-  // file.read:result：file.read reply（file-message-handler.ts:86 reply { content, truncated, path }，runtime 不发 sessionId）。
+  // file.read:result：file.read reply（file-message-handler.ts:86 reply { content, truncated, path }；runtime 不发 sessionId）。
   // sessionId optional 对齐前端 file.ts:47 register（无 sessionId）+ rpc-type-pairing.test U1（带 sessionId 样本）。
-  'file.read:result': { sessionId?: string; content: string; truncated: boolean; path: string }
+  // etag / notModified（realtime-file-refresh E5）：etag = `${mtimeMs}-${size}`（双判据，fact-check I-08）；
+  // notModified=true 时 content 为空串、etag 等于请求值——旧 runtime（无 etag 字段）混合版本期两字段缺省，
+  // 消费方按 undefined 处理（字段缺失 = 无值纪律）。
+  'file.read:result': { sessionId?: string; content: string; truncated: boolean; path: string; etag?: string; notModified?: boolean }
   // config.scannedSkills：scanSkills reply（settings-message-handler.ts:69 reply { skills, success: true }）。
   // skills 是扫描发现结果，形状为 ScannedSkillInfo（含 sourceType/alreadyImported），非已加载的 SkillInfo。
   'config.scannedSkills': { skills: ScannedSkillInfo[]; success: boolean }

@@ -12,6 +12,9 @@
  * - keep-alive 多实例语义：每个打开的文件是一条独立状态实例（内容/模式态/滚动锚点），
  *   切 tab 不重载不丢状态——「滚动保持」由 per-tab scrollTop（滚动即存、激活恢复）承载，
  *   「模式态保持」由 per-tab viewMode 承载（DetailPane.vue 是分区的单内容视图）
+ * - 失效重读（realtime-file-refresh E9）：setupLiveInvalidation 订阅 file:changed 帧 +
+ *   focus / visibility 补偿边沿，命中打开 tab 路径即 1 跑 + 1 排尾随重读（tabReload）；
+ *   重读带 ifNoneMatch（E5）短路未变文件，viewMode / scrollTop / tab 身份保持
  *
  * 数据流（code-architecture §4 功能3）：
  *   点文件 → store.selectFile(sid, path)（同步注入 tab 实例）→ DetailPane 挂载 →
@@ -28,12 +31,14 @@
  * [NFR-AC-S4] 禁 v-html：本 composable 只负责取数据，渲染层 DetailPane.vue 用文本插值/<pre>，
  * 不用 v-html（T6.10 XSS 断言——含 <script> 的内容被转义不执行）。
  */
-import { computed, watch, watchEffect, type Ref } from 'vue'
+import { computed, getCurrentInstance, onBeforeUnmount, watch, watchEffect, type Ref } from 'vue'
 import { useFileTreeStore, type DetailTabState, type DetailViewMode } from '@/stores/fileTree'
 import { useSessionStore } from '@/stores/session'
 import { useSideDrawer } from '@/composables/features/drawer/useSideDrawer'
 import { closeDrawerIfTabsEmpty } from '@taiji/core/domain/drawer'
+import { createInflightDedup } from '@taiji/core/foundation/create-inflight-dedup'
 import { registerSessionCleanup } from '@/composables/useSessionScopedState'
+import { useSessionEvents } from '@/composables/features/chat/useSessionEvents'
 import { file as fileApi, git as gitApi } from '@/api'
 import { parseDiff } from '@/composables/logic/parseDiff'
 import { resolvePreviewPath } from '@/lib/path-utils'
@@ -60,6 +65,49 @@ const pendingLoads = new Map<string, Promise<void>>()
 
 function loadKey(sid: string, path: string): string {
   return `${sid}\u0000${path}`
+}
+
+/**
+ * 预览 tab 失效重读队列（realtime-file-refresh E7 尾随重拉队列的预览面组装）：模块级
+ * split mode 多面板共享；在途期间同 key 新失效不丢弃——settle 后自动再跑一轮（1 跑 + 1 排，
+ * 零 timer，仓约束 C-data-18 禁手写同构队列）。执行体 reloadTabNow 在执行时刻读 tab 现态
+ * （viewMode / etag），尾随补拉永远取当前模式不回退旧模式。
+ * @data-owner #61（文件树面板域：detailTabs 分区的失效重拉写入口之一）
+ */
+const tabReload = createInflightDedup<void>({ trailing: true })
+
+function tabReloadKey(sid: string, path: string): string {
+  return `${sid}\u0000${path}`
+}
+
+/**
+ * 补偿边沿监听（E17 预览面切片的模块级基础设施）：window focus + document
+ * visibilitychange→visible 时通知全部在册 DetailPane 实例重读其可见 tab。refCount 语义
+ * （AGENTS.md 规则 2）：首个实例安装、末个实例卸载时拆除。visibilitychange 对 hidden
+ * 亦触发——通知前检查可见性，隐藏态不拉（F8：非可见面不后台刷新）。
+ */
+type FocusReloadFn = () => void
+// taste:allow-no-data-owner W24-EX-C（非 GUI 数据技术结构，登记表 §4 ⑧ 已补登）：E17 预览面补偿边沿监听注册表（模块级 refCount 监听注册基建，非 GUI 数据）
+const focusReloadFns = new Set<FocusReloadFn>()
+let focusListenersInstalled = false
+
+function onCompensationEdge(): void {
+  if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+  for (const fn of [...focusReloadFns]) fn()
+}
+
+function ensureFocusListeners(): void {
+  if (focusListenersInstalled || typeof window === 'undefined') return
+  focusListenersInstalled = true
+  window.addEventListener('focus', onCompensationEdge)
+  document.addEventListener('visibilitychange', onCompensationEdge)
+}
+
+function releaseFocusListenersIfIdle(): void {
+  if (!focusListenersInstalled || focusReloadFns.size > 0) return
+  focusListenersInstalled = false
+  window.removeEventListener('focus', onCompensationEdge)
+  document.removeEventListener('visibilitychange', onCompensationEdge)
 }
 
 /**
@@ -90,6 +138,7 @@ function emptyDetailState(): DetailTabState {
     kind: 'text',
     forceDiff: false,
     scrollTop: 0,
+    etag: null,
   }
 }
 
@@ -134,13 +183,21 @@ export function useDetailPane(sessionId: Ref<string | null>) {
    * 白名单通道（与 servable 预检同一白名单谓词，main 侧单一实现）。只有 out_of_whitelist 才回落
    * cwd 通道；not_found / is_dir / read_failed 是真实失败，带原因直接进错误态（不静默吞掉）。
    * IPC 通道不可用（mock / 旧 preload 的 reject）同样回落 cwd 通道。
+   *
+   * @param ifNoneMatch E5：上次回执的 etag，透传 file.read（服务端未变短路 notModified）；
+   *   cwd 外产物文件的 localFile:read 通道回执无 mtime / size、无 etag（fact-check N-21，
+   *   E5 不扩该通道）——本设计不为其做失效重读（CwdWatcher 不观测 cwd 外路径，无事件），
+   *   该路径维持「重开 tab 取新」边界（design 显式不做表登记）。
    */
   async function readFileContent(
     sid: string,
     path: string,
-  ): Promise<{ content: string; truncated: boolean }> {
+    ifNoneMatch?: string,
+  ): Promise<{ content: string; truncated: boolean; etag?: string | null; notModified?: boolean }> {
     const resolved = resolvePreviewPath(sessionCwd(sid) ?? '', path)
-    if (resolved.relative !== null) return fileApi.read(path, sid)
+    // 初始加载（ifNoneMatch undefined）保持既有两参调用形态（存量测试断言 toHaveBeenCalledWith(path, sid)）；
+    // 仅失效重读 / 补偿边沿带第三参（E5）
+    if (resolved.relative !== null) return ifNoneMatch !== undefined ? fileApi.read(path, sid, ifNoneMatch) : fileApi.read(path, sid)
     const result = await localFileRead(resolved.absolute).catch((e) => {
       console.warn('[useDetailPane] localFileRead failed, falling back to cwd channel:', e)
       return null
@@ -169,12 +226,17 @@ export function useDetailPane(sessionId: Ref<string | null>) {
    *
    * @param autoFallback diff 空 patch 时是否自动降级 preview：初始加载传 true（空 diff 无
    *   信息量，改显文件内容）；toggleView 传 false（用户主动选 Diff，尊重选择显空态）。
+   * @param ifNoneMatch E5/E9：失效重拉（reloadTabNow）携带上次回执 etag；初始加载 / toggleView
+   *   不传（恒全量）。notModified=true 时不替换 content / truncated（内容未变，零成本短路），
+   *   仅刷新 etag（等于请求值）；全量回执把 etag 存 per-tab（含初始加载——P4 补偿刷新的
+   *   ifNoneMatch 来源）。etag 缺省（旧 runtime 混合版本 / localFile 通道）存 null。
    */
   async function runLoad(
     sid: string,
     path: string,
     mode: DetailViewMode,
     autoFallback: boolean,
+    ifNoneMatch?: string,
   ): Promise<void> {
     const key = loadKey(sid, path)
     const token = (loadTokens.get(key) ?? 0) + 1
@@ -200,12 +262,19 @@ export function useDetailPane(sessionId: Ref<string | null>) {
           })
         }
       } else {
-        const result = await readFileContent(sid, path)
+        const result = await readFileContent(sid, path, ifNoneMatch)
         if (stale()) return
-        store.updateDetailTab(sid, path, {
-          content: result.content,
-          truncated: result.truncated,
-        })
+        if (result.notModified) {
+          // E5 notModified 短路：内容未变 → 不替换 content / truncated（滚动锚点对应的
+          // DOM 文本不变，零重排），仅刷新 etag（等于请求值）
+          store.updateDetailTab(sid, path, { etag: result.etag ?? ifNoneMatch ?? null })
+        } else {
+          store.updateDetailTab(sid, path, {
+            content: result.content,
+            truncated: result.truncated,
+            etag: result.etag ?? null,
+          })
+        }
       }
       if (stale()) return
       store.updateDetailTab(sid, path, { status: 'content' })
@@ -294,6 +363,108 @@ export function useDetailPane(sessionId: Ref<string | null>) {
     if (!sid || !path || state.value.viewMode === mode) return
     store.updateDetailTab(sid, path, { viewMode: mode, status: 'loading', error: '' })
     await trackPending(loadKey(sid, path), runLoad(sid, path, mode, false))
+  }
+
+  // ── 失效重读（realtime-file-refresh E9：file:changed 帧 + 补偿边沿 → 1 跑 + 1 排重读）──
+
+  /**
+   * 单 tab 失效重读（E7 尾随队列的预览面组装）：idle tab 跳过（未拉起的实例由挂载编排
+   * 拉起，拉起即新鲜）；其余（content / loading / error）入队——loading 在途的初始加载可能
+   * 拿到变更前内容，排队补拉保证收敛到磁盘（token 判定使后发的重读胜出）。
+   */
+  function reloadTab(sid: string, path: string): void {
+    const tab = store.getDetailTab(sid, path)
+    if (!tab || tab.status === 'idle') return
+    void tabReload.run(tabReloadKey(sid, path), () => reloadTabNow(sid, path))
+  }
+
+  /**
+   * 重读执行体（尾随复跑的就是本闭包）：viewMode / etag 在**执行时刻**读现态——
+   * 在途期间用户切了视图模式，补拉按新模式取数，不回退旧模式。错误态 tab 同样重读
+   * （删除后重建的文件经下一次失效边沿恢复内容态，P3）。
+   */
+  async function reloadTabNow(sid: string, path: string): Promise<void> {
+    const tab = store.getDetailTab(sid, path)
+    if (!tab || tab.status === 'idle') return
+    await runLoad(sid, path, tab.viewMode, false, tab.etag ?? undefined)
+  }
+
+  /** cwd 查询（useChatViewDeps.sessionCwdOf 同源同层：sessionStore.list 线性查） */
+  function cwdOf(sid: string): string | null {
+    return sessionStore.list.find((s) => s.id === sid)?.cwd ?? null
+  }
+
+  /**
+   * 按失效路径集裁决重读：tab path 归一为相对 cwd 路径后与 change.path 比对（帧路径与
+   * FileNode.path 同基）；cwd 外产物文件 tab（relative === null）无事件，跳过（N-21 边界）。
+   */
+  function reloadTabsForPaths(sid: string, paths: string[]): void {
+    const cwd = cwdOf(sid)
+    for (const tab of store.getDetailTabs(sid)) {
+      if (tab.status === 'idle') continue
+      const rel = resolvePreviewPath(cwd ?? '', tab.path).relative
+      if (rel === null) continue
+      if (paths.includes(rel)) reloadTab(sid, tab.path)
+    }
+  }
+
+  /** all:true（路径数超上限折叠）：全部 cwd 内 tab 重读，终态一致 */
+  function reloadVisibleTabs(sid: string): void {
+    const cwd = cwdOf(sid)
+    for (const tab of store.getDetailTabs(sid)) {
+      if (tab.status === 'idle') continue
+      if (resolvePreviewPath(cwd ?? '', tab.path).relative === null) continue
+      reloadTab(sid, tab.path)
+    }
+  }
+
+  /**
+   * `file:changed` 帧订阅 + 补偿边沿（E9 / E17 预览面切片）。E17 的统一入口
+   * refreshVisibleFaces（树 / 预览 / git 三面合并）归 compensate 枝；preview 枝先交付
+   * 本面的消费端（P4 的失焦补偿依赖）——统一入口落地后本函数的补偿段并入该入口。
+   *
+   * 必须在组件 setup 同步调用（useSessionEvents 依赖组件实例生命周期）；同型先例
+   * useFileTree.setupLiveInvalidation / FileView.vue:173。handler 收到的 sid 是订阅时
+   * 捕获的 session（ADR-0049：写入按消息所属 sid 分区）。focus / visibilitychange 的
+   * window / document 监听为模块级 refCount（AGENTS.md 规则 2：多实例防重复注册）。
+   */
+  function setupLiveInvalidation(): void {
+    const onMessage = useSessionEvents(sessionId)
+    onMessage('file:changed', (msg, sid) => {
+      const payload = msg.payload as { changes?: unknown; all?: unknown }
+      if (payload.all === true) {
+        reloadVisibleTabs(sid)
+        return
+      }
+      if (!Array.isArray(payload.changes)) {
+        console.warn(`[useDetailPane] file:changed 帧畸形（changes 非数组且无 all），已丢弃: sid=${sid}`)
+        return
+      }
+      const paths: string[] = []
+      for (const c of payload.changes) {
+        const p = (c as { path?: unknown })?.path
+        if (typeof p === 'string') paths.push(p)
+      }
+      if (paths.length > 0) reloadTabsForPaths(sid, paths)
+    })
+    registerFocusCompensation()
+  }
+
+  // ── 补偿边沿监听（模块级 refCount，多 DetailPane 实例共享同一对 window/document 监听）──
+
+  function registerFocusCompensation(): void {
+    const reloadCurrent = (): void => {
+      const sid = sessionId.value
+      if (sid) reloadVisibleTabs(sid)
+    }
+    focusReloadFns.add(reloadCurrent)
+    ensureFocusListeners()
+    if (getCurrentInstance()) {
+      onBeforeUnmount(() => {
+        focusReloadFns.delete(reloadCurrent)
+        releaseFocusListenersIfIdle()
+      })
+    }
   }
 
   /** 激活已开 tab（keep-alive：实例状态原样保持，不重载） */
@@ -387,6 +558,7 @@ export function useDetailPane(sessionId: Ref<string | null>) {
     closeTab,
     saveScroll,
     sessionCwd,
+    setupLiveInvalidation,
   }
 }
 

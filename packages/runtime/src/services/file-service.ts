@@ -204,9 +204,16 @@ export class FileService implements IFileService {
   /**
    * 读文件内容（UC-6 前置，#7，AC-7.1/7.3）。越界守门 + >1MB 截断。
    * W1b 范围：cwd 越界守门 + 读取 + 截断。BC-3 白名单（~/.agents/skills 等）W2 补。
+   * realtime-file-refresh E5：ifNoneMatch 读层新鲜度判据——etag = `${mtimeMs}-${size}`
+   * （双判据，fact-check I-08 / ARG-24 VS Code 同款；stat 本就为截断判定而做，零额外 IO）。
+   * 命中即返回 notModified=true + content 空串 + etag 等于请求值（零内容重传），不执行 readFile。
    * @throws FileError('out_of_cwd' | 'not_found' | 'permission_denied' | 'read_failed')
    */
-  async readFile(sessionId: string, path: string): Promise<{ content: string; truncated: boolean }> {
+  async readFile(
+    sessionId: string,
+    path: string,
+    ifNoneMatch?: string,
+  ): Promise<{ content: string; truncated: boolean; etag?: string; notModified?: boolean }> {
     const cwd = this.requireCwd(sessionId)
     // 路径识别：~ 展开 → 绝对路径直接用，相对路径基于 cwd resolve
     const expandedPath = expandHome(path)
@@ -223,21 +230,30 @@ export class FileService implements IFileService {
       throw new FileError('out_of_cwd', path)
     }
     const statResult = await this.callFs(() => this.opts.executor.stat(resolvePath_), 'stat')
+    const etag = `${statResult.mtimeMs}-${statResult.size}`
+    if (ifNoneMatch !== undefined && ifNoneMatch === etag) {
+      // E5 notModified 短路：内容未变 → 不读内容（一次 stat 即返回），零成本补偿刷新
+      return { content: '', truncated: false, etag, notModified: true }
+    }
     const full = await this.callFs(() => this.opts.executor.readFile(resolvePath_), 'readFile')
     if (statResult.size > MAX_FILE_SIZE) {
-      return { content: full.slice(0, MAX_FILE_SIZE), truncated: true }
+      return { content: full.slice(0, MAX_FILE_SIZE), truncated: true, etag }
     }
-    return { content: full, truncated: false }
+    return { content: full, truncated: false, etag }
   }
 
   /**
    * 从白名单目录读文件（BC-3，#7，T6.11）。file.read protocol payload 只有 path 无 sessionId，
    * 无法走 cwd 守门，改走 allowedReadDirs 全局白名单（~/.agents/skills 等 skill 目录）。
+   * realtime-file-refresh E5：ifNoneMatch etag 语义同 readFile（白名单路径亦可带 etag，api.md）。
    *
    * 原 server.ts handleFileRead 内联逻辑下沉至此（解三层违纪 AC-2b）。白名单目录由装配时传入。
    * @throws FileError('out_of_cwd' | 'not_found' | 'permission_denied' | 'read_failed')
    */
-  async readFileFromWhitelist(path: string): Promise<{ content: string; truncated: boolean }> {
+  async readFileFromWhitelist(
+    path: string,
+    ifNoneMatch?: string,
+  ): Promise<{ content: string; truncated: boolean; etag?: string; notModified?: boolean }> {
     const allowed = this.opts.allowedReadDirs ?? []
     const absPath = resolvePath(path)
     // 白名单守门（与旧 server.ts handleFileRead 一致：absPath 必须在某白名单目录之下）。
@@ -248,11 +264,15 @@ export class FileService implements IFileService {
       throw new FileError('out_of_cwd', `路径不在允许的 skill 目录内: ${path}`)
     }
     const statResult = await this.callFs(() => this.opts.executor.stat(absPath), 'stat')
+    const etag = `${statResult.mtimeMs}-${statResult.size}`
+    if (ifNoneMatch !== undefined && ifNoneMatch === etag) {
+      return { content: '', truncated: false, etag, notModified: true }
+    }
     const full = await this.callFs(() => this.opts.executor.readFile(absPath), 'readFile')
     if (statResult.size > MAX_FILE_SIZE) {
-      return { content: full.slice(0, MAX_FILE_SIZE), truncated: true }
+      return { content: full.slice(0, MAX_FILE_SIZE), truncated: true, etag }
     }
-    return { content: full, truncated: false }
+    return { content: full, truncated: false, etag }
   }
 
   /**

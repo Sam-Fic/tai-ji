@@ -1,6 +1,6 @@
 {
   "name": "file-tree",
-  "summary": "文件树（runtime file-service/file-error + transport/file-message-handler + renderer stores/fileTree、file-tree composables 与 workspace 组件；runtime 侧无专属测试，git-file-bundle 的 diff 节归 git 域）；realtime-file-refresh：runtime CwdWatcher（infra/system/cwd-watcher）+ shared file-changed 帧 DTO + file/git handler 的 observeCwd 挂点测试 + renderer 实时失效单测归本域",
+  "summary": "文件树（runtime file-service/file-error + transport/file-message-handler + renderer stores/fileTree、file-tree composables 与 workspace 组件；runtime 侧无专属测试，git-file-bundle 的 diff 节归 git 域）；realtime-file-refresh：runtime CwdWatcher（infra/system/cwd-watcher）+ shared file-changed 帧 DTO + file/git handler 的 observeCwd 挂点测试 + renderer 实时失效与预览/文档面板失效重读单测归本域",
   "layers": [
     "runtime",
     "renderer"
@@ -13,7 +13,10 @@
     ],
     "renderer": [
       "packages/renderer/src/stores/fileTree.ts",
-      "packages/renderer/src/composables/features/file-tree/**"
+      "packages/renderer/src/composables/features/file-tree/**",
+      "packages/renderer/src/components/panel/DetailPane.vue",
+      "packages/renderer/src/components/panel/CommandDocPanel.vue",
+      "packages/renderer/src/components/panel/plan/PlanDocsPanel.vue"
     ],
     "shared": [
       "packages/shared/src/file-changed.ts"
@@ -28,7 +31,11 @@
     "packages/renderer/src/__tests__/stores/fileTree-keyed-isolation.test.ts",
     "packages/runtime/src/infra/system/cwd-watcher.test.ts",
     "packages/runtime/test/cwd-observe-hook.test.ts",
-    "packages/renderer/src/__tests__/composables/file-tree-live-invalidation.test.ts"
+    "packages/renderer/src/__tests__/composables/file-tree-live-invalidation.test.ts",
+    "packages/renderer/src/composables/features/file-tree/__tests__/detail-pane-live-reload.test.ts",
+    "packages/renderer/src/components/panel/__tests__/command-doc-live-reload.test.ts",
+    "packages/renderer/src/components/panel/plan/__tests__/plan-docs-live-reload.test.ts",
+    "packages/runtime/test/file-read-etag.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],

@@ -197,6 +197,13 @@ pnpm dev
 | T6 checkout 风暴 | 两分支各 200 文件来回切一次：`file:changed` 帧 ≤ 20 且单帧路径 ≤ 1000 或 `all:true`；树与磁盘一致 |
 | T7 在途尾随重拉 | 首次重拉 reply 被扣留期间连续 3 次新建 → 放行后 `file.tree.expand` 请求 = 首次 + 1；终态 = 磁盘 |
 | T8 目录删除 / 权限错误 | 展开中目录被 `rm -rf` → 父目录重拉后行消失；`chmod 000` → `file-tree-error-<B>` 持久占位，点击占位行折叠、再点目录行重发 expand；`chmod 755` 后折叠再展开进 loaded；同帧其他目录照常 |
+| P1 preview 就地更新 | 外部追加一行 → `detail-content` 文本 = 磁盘新内容；scrollTop 差 ≤ 2px、viewMode 仍 preview、`detail-tab` data-path 不变 count=1；B 通道重读 `file.read` 带 `ifNoneMatch`、回执新 etag |
+| P2 diff 就地更新 | 外部追加一行 → `detail-diff` patch 含新行、viewMode 仍 diff、tab 身份不变；B 通道重读 `git.diff` 恰一次（diff 无 etag） |
+| P3 删除错误态 | 外部删除 → `detail-error` 出现、`detail-content` 消失（旧内容不保留）；重建后下一失效边沿恢复内容态 |
+| P4 etag 未变短路 | 补偿边沿（window focus）→ 两 tab 各一次 `file.read` 带 `ifNoneMatch` = 上次 etag；回执 `notModified=true` + content 空串 + etag 等于请求值；文本 / scrollTop / tab 身份不变；touch 后边沿 → 被触 tab 全量重读（新 etag ≠ 旧），未触 tab 仍 notModified |
+| P5 改名错误态 | 外部 mv → 旧路径 tab 重读后 `detail-error`；不自动新建 tab（count 恒 1、data-path 不变） |
+| P6 doc / plan 面板正文 | 外部改写 SKILL.md / plan.md → `command-doc-content` / `plan-docs-content` 含新标记行；期间 `command-doc-loading` / `plan-docs-loading` 不出现（静默重读，N-23）；B 通道重读带 `ifNoneMatch`、回执 etag 变化 |
+| P7 图片 ?v=etag 重载 | 外部覆盖写图片 → `detail-image` 内 img 的 src 查询串 `?v=<etag>` 变化并重新加载完成（naturalWidth > 0、无失败占位）、tab 身份不变；B 通道重读带 `ifNoneMatch`、回执 etag 变化 |
 
 ## 8. Playwright E2E 测试（已落地）
 
@@ -388,10 +395,11 @@ testid 以组件 template 内 data-testid 属性为准（下表均已核实有�
 | `detail-binary` | DetailPane.vue | 二进制文件 |
 | `detail-content` | DetailPane.vue | 内容区（恒显，加载完成后） |
 | `detail-truncated` | DetailPane.vue | 文件 >1MB 截断 |
+| `command-doc-content` | CommandDocPanel.vue | skill 文档正文（MarkdownRenderer；realtime-file-refresh F16 随枝新增，P6 断言锚） |
 | `drawer-tab-{key}` | DrawerPanel.vue | tab 栏按钮（终态 8 员：git/doc/detail/subagent/workflow/bashTask/plan/btw；terminal 迁底抽屉、browser 走浮层） |
 | `drawer-panel` / `drawer-close` | DrawerPanel.vue | 抽屉容器 / 关闭（`drawer-pin` 已随 docked 死状态删除，display-containers §6.6③） |
 
-> GitPanel 仅有 `git-inject-file` 一个 testid，git 状态内容查询仍靠内部元素文本；CommandDocPanel 无 testid。bashTask tab（后台命令详情）的完整 testid 清单见 [02-panels-sidebar.md](./02-panels-sidebar.md)。
+> GitPanel 仅有 `git-inject-file` 一个 testid，git 状态内容查询仍靠内部元素文本；CommandDocPanel 正文 testid = `command-doc-content`（其余沿用既有四态锚点 `command-doc-loading` / `command-doc-load-failed`）。bashTask tab（后台命令详情）的完整 testid 清单见 [02-panels-sidebar.md](./02-panels-sidebar.md)。
 
 ## 4. detail tab 数据流（useDetailPane）
 

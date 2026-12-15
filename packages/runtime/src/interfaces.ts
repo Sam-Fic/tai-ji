@@ -1040,8 +1040,15 @@ export interface IFileService {
   /** landing cwd 路核心（file.search.cwd）：全量递归给定 cwd；session 路经 searchFiles 薄包装复用。
    *  truncated = DoS 上限 5000 截止（D7，file.search.cwd:result 携带；file.search:result 不带）。 */
   searchFilesInCwd(cwd: string, showIgnored?: boolean): Promise<{ files: FileNode[]; truncated: boolean }>
-  readFile(sessionId: string, path: string): Promise<{ content: string; truncated: boolean }>
-  readFileFromWhitelist(path: string): Promise<{ content: string; truncated: boolean }>
+  readFile(
+    sessionId: string,
+    path: string,
+    ifNoneMatch?: string,
+  ): Promise<{ content: string; truncated: boolean; etag?: string; notModified?: boolean }>
+  readFileFromWhitelist(
+    path: string,
+    ifNoneMatch?: string,
+  ): Promise<{ content: string; truncated: boolean; etag?: string; notModified?: boolean }>
   createFile(sessionId: string, path: string, content: string): Promise<never>
   renameFile(sessionId: string, oldPath: string, newPath: string): Promise<never>
   deleteFile(sessionId: string, path: string): Promise<never>

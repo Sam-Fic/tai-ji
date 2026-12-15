@@ -94,7 +94,13 @@ export const file = {
    * 有 sessionId → 文件树预览（cwd 内），按 path 返回模拟内容（含 <script> 用于 XSS 断言 T6.10）
    * 无 sessionId → BC-3 白名单（skill 预览）
    */
-  async read(path: string, _sessionId?: string): Promise<{ content: string; truncated: boolean }> {
+  async read(
+    path: string,
+    _sessionId?: string,
+    _ifNoneMatch?: string,
+  ): Promise<{ content: string; truncated: boolean; etag?: string; notModified?: boolean }> {
+    // _ifNoneMatch（realtime-file-refresh E5）：mock 层忽略 etag 短路，恒全量返回；签名与 real
+    // domain 同构（api/index 门面三元要求两侧同接口），保证调用方无 mock/real 分叉
     await sleep(TIMING.ack)
     // E2E T6.10 XSS 断言：含 <script> 的内容应被转义不执行（DetailPane 禁 v-html）
     if (path.includes('xss') || path.includes('script')) {
