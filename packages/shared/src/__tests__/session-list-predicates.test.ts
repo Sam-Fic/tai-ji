@@ -11,7 +11,9 @@ import {
   isSessionListRunning,
   isSubagentRecordRunning,
   isWorkflowRecordRunning,
+  sessionSummaryEquals,
 } from '../session-list-predicates'
+import type { SessionSummary } from '../session'
 
 describe('deriveSessionListStatus（registry/scanner 双路径同源合成）', () => {
   it('turn=dispatching/generating → active（生成中优先于一切）', () => {
@@ -89,5 +91,39 @@ describe('hasPendingUiAsk / isWorkflowRecordRunning / isSubagentRecordRunning', 
     expect(isSubagentRecordRunning({ status: 'running', stopReason: undefined })).toBe(true)
     expect(isSubagentRecordRunning({ status: 'running', stopReason: 'turnEnd' })).toBe(false)
     expect(isSubagentRecordRunning({ status: 'idle' })).toBe(false)
+  })
+})
+
+/** 最小合法 SessionSummary（可选字段按用例需要增减；sessionSummaryEquals 只做浅比较）。 */
+function summary(overrides: Partial<SessionSummary> = {}): SessionSummary {
+  return { id: 's1', label: '会话', cwd: '/tmp', status: 'idle', lastActiveAt: 1, ...overrides }
+}
+
+describe('sessionSummaryEquals（摘要通道投影 diff 单源；runtime publisher 与 core store 行为锁）', () => {
+  it('同形同值（不同引用）→ true', () => {
+    expect(sessionSummaryEquals(summary(), summary())).toBe(true)
+    expect(sessionSummaryEquals(summary({ gitBranch: 'main', projectId: 'p1' }), summary({ gitBranch: 'main', projectId: 'p1' }))).toBe(true)
+  })
+
+  it('任一字段值不同 → false（逐键浅比较，首个差异短路）', () => {
+    expect(sessionSummaryEquals(summary(), summary({ label: '改名' }))).toBe(false)
+    expect(sessionSummaryEquals(summary(), summary({ lastActiveAt: 2 }))).toBe(false)
+    expect(sessionSummaryEquals(summary({ status: 'idle' }), summary({ status: 'active' }))).toBe(false)
+  })
+
+  it('字段集封闭取并集：单侧多键即不等', () => {
+    expect(sessionSummaryEquals(summary(), summary({ projectId: 'p1' }))).toBe(false)
+    expect(sessionSummaryEquals(summary({ projectId: 'p1' }), summary())).toBe(false)
+  })
+
+  it('undefined 与缺省键等价（序列化后同形）', () => {
+    expect(sessionSummaryEquals(summary({ projectId: undefined }), summary())).toBe(true)
+    expect(sessionSummaryEquals(summary(), summary({ projectId: undefined }))).toBe(true)
+  })
+
+  it('双空对象 → true；同一引用 → true', () => {
+    expect(sessionSummaryEquals({} as SessionSummary, {} as SessionSummary)).toBe(true)
+    const same = summary()
+    expect(sessionSummaryEquals(same, same)).toBe(true)
   })
 })
