@@ -134,6 +134,6 @@ describe('strip-comments walker（两防线单源）', () => {
   it('非恒绿证明：块注释闭合补位（进入/闭合各一空格）与未闭合吞段', () => {
     expect(stripCommentsAndStrings('/*x*/y')).toBe('  y')
     expect(stripCommentsAndStrings('/*never closed')).toBe(' ')
-    expect(stripCommentsAndStrings('a /*x*/ b')).toBe('a   b')
+    expect(stripCommentsAndStrings('a /*x*/ b')).toBe('a    b') // 原空格 + 进入补位 + 闭合补位 + 原空格
   })
 })
