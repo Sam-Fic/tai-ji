@@ -2,7 +2,7 @@
  * @zhushanwen/subagent-core — 公共 API barrel（D5 定稿 + post-convergence B-2 扩大范围）
  *
  * 公共 API 面 = 本文件导出 + package.json exports 的语义子入口
- * （./engine/paths、./engine/engine-discovery-scan）+ ./workflows/* 资产子入口。
+ * （./engine/paths、./engine/engine-discovery-scan、./workflow2）+ ./workflows/* 资产子入口。
  * exports 面即 semver 契约（D5）：收窄不放宽——
  * 新增导出走 minor，本文件刻意不使用 `export *`，逐名列出以使 diff 可审。
  * 内部实现细节（error-recovery / execute-agent-call / worker-script-builder 等
@@ -455,7 +455,8 @@ export { splitZcodeModelRef } from "./shared/zcode-model-ref.ts";
 // discoverWorkflows 对称范围，第三宿主「列 agents」入口）。
 export { discoverAgents } from "./execution/assembly/agents-assembly.ts";
 
-// ── workflow 编排（[cleanup-legacy] 旧引擎编排面退役；workflow2 见下方 workflow2 段）──
+// ── workflow 编排（[cleanup-legacy] 旧引擎编排面退役；workflow2 经 ./workflow2 子入口承载，
+// 不入 barrel（closure 检查把关））──
 // [cleanup-legacy] 共享域类型出口保留（消费方：renderer/runtime/扩展壳的 run 视图与
 // port 契约）——定义文件在 shared/，经本 barrel 维持既有导入路径。
 export type {

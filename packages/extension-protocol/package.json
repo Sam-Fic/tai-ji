@@ -69,6 +69,14 @@
         "types": "./dist/scheduler-store-entry.d.ts",
         "import": "./dist/scheduler-store-entry.js"
       },
+      "./aggregation": {
+        "types": "./dist/aggregation.d.ts",
+        "import": "./dist/aggregation.js"
+      },
+      "./provider-store-paths": {
+        "types": "./dist/provider-store-paths.d.ts",
+        "import": "./dist/provider-store-paths.js"
+      },
       "./fs-guard": {
         "types": "./dist/fs-guard-entry.d.ts",
         "import": "./dist/fs-guard-entry.js"
