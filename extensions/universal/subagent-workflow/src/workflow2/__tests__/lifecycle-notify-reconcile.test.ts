@@ -23,7 +23,10 @@ import { assembleWorkflow2, bindWorkflow2Factory } from "../engine-assembly.ts";
 import { setupWorkflow2Lifecycle } from "../lifecycle.ts";
 
 /** 合法 pi session id 形态（resolvePiWorkflowRunsDir 过 isPiSessionId 同域校验）。 */
-const ROOT_SESSION_ID = "01a26ff7-7cba-77c1-b1f8-8fcf7d103167";
+// 独立 sid（数据面隔离）：同 worker 并行跑的 lifecycle-session-start.test.ts 用同一
+// dataDir——若共用 sid，其 session_start 维护轮会清走本文件刚 seed 的 terminal journal
+// （文件级并行互相踩，表现为补投 0 次的偶发红）。sid 形态仍过 isPiSessionId。
+const ROOT_SESSION_ID = "02b37aa8-8ddb-88d2-c2a9-9eda4e214278";
 let runId = "";
 
 /** global-setup 钉好的测试数据根（C-proc-26 白名单内，测试可写）。 */

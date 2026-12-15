@@ -300,11 +300,12 @@ describe('session.getWorkflowRunEvents（§3.1-4 事件流拉取）', () => {
     expect(reply).toEqual({ sessionId: SID, runId: RUN_ID, code: 'record_not_found', message: expect.stringContaining('rejected by allowlist') })
   })
 
-  it('RPC 通道错误：非 ENOENT fs 错误上抛（renderer 走 error envelope 重试按钮）', async () => {
+  it('非常规文件（目录）→ 结构化 record_not_found（读侧 fail-closed：常规文件前置拦截，不区分缺失形态）', async () => {
     rmSync(journalPath)
-    mkdirSync(journalPath, { recursive: true }) // EISDIR：读文件抛非 ENOENT
+    mkdirSync(journalPath, { recursive: true }) // 目录：openRegularFileSync 前置判非常规
     const records = makeRecords()
-    await expect(records.getWorkflowRunEvents(SID, RUN_ID)).rejects.toThrow()
+    const reply = await records.getWorkflowRunEvents(SID, RUN_ID)
+    expect(reply.code).toBe('record_not_found')
   })
 
   it('runId 词表防穿越归一 record_not_found（查询通道结构性拒绝：不经 session 扫描、不抛错）', async () => {
