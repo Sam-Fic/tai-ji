@@ -170,6 +170,8 @@ export function coreTransportApiModule() {
     onGlobalType: vi.fn(() => () => {}),
     dispatchSession: vi.fn(),
     dispatchGlobal: vi.fn(),
+    // crossSession 通道（abe7b1708 摘要帧消费：useArchiveCountBroadcast 的 session.summary 订阅）
+    onCrossSession: vi.fn(() => () => {}),
   }
 }
 

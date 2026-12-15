@@ -54,6 +54,8 @@ vi.mock('@/composables/features/chat/useSessionDerivations', () => ({
 vi.mock('@taiji/core/transport/api', () => ({
   onGlobalType: vi.fn(() => () => {}),
   dispatchSession: vi.fn(),
+  // crossSession 通道（useArchiveCountBroadcast 的 session.summary 订阅，Sidebar 装配必经）
+  onCrossSession: vi.fn(() => () => {}),
 }))
 vi.mock('@/api', () => ({ project: apiProjectMock(),
   extension: { scan: vi.fn() },
