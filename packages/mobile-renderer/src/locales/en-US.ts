@@ -11,6 +11,9 @@ export default {
     restarting: 'Server restarting, will be back…',
     connectionFailed: 'Connection failed',
     connectionFailedHint: 'Refresh this page to retry; if it keeps failing, re-scan the QR code on your desktop',
+    retryConnection: 'Retry connection',
+    failedRestarting: 'Desktop is restarting — try again shortly',
+    failedHostClosed: 'Host closed remote access or credentials are invalid',
     tabs: {
       sessions: "Sessions",
     },

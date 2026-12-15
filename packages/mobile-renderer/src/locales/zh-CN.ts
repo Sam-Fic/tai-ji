@@ -13,6 +13,9 @@ export default {
     restarting: '服务重启中，即将恢复…',
     connectionFailed: '连接失败',
     connectionFailedHint: '请刷新页面重试；若持续失败，回主机「设置 → 远程访问」重新扫码',
+    retryConnection: '重试连接',
+    failedRestarting: '桌面端正在重启，稍候重试',
+    failedHostClosed: '主机已关闭远程访问或凭据失效',
     tabs: {
       sessions: "会话",
     },

@@ -8,7 +8,8 @@
 // - token-input → 验身入口（TokenInputView：扫码 URL ?token= 摄取 / 地址栏抹除 / 坏 token
 //   不毁既有凭据的凭据三分支在 platform/connection-profile 既有装配层，提交重试经
 //   submitRemoteToken）
-// - failed → 重连预算用尽指引（可行动恢复文案；重试 = 刷新页面重走验身链）
+// - failed → 连接异常关闭终态指引（重试按钮复用 retryConnection 编排骨架 + 提示行按
+//   最近一次关闭码分流，见 failedHintI18nKey）
 //
 // 字号口径：本屏与 TokenInputView 的辅助文案走 Tailwind 固定字号（text-xs/text-sm，
 // 不随 --m-font-scale 档位缩放）——验身页是「进入壳前的过渡屏」，文案短且无阅读密度
@@ -17,8 +18,11 @@
 // （不随档缩放）；是否统一收敛到移动尺度层待产品裁决。
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Skeleton } from '@taiji/ui'
+import { Button, Skeleton } from '@taiji/ui'
 import {
+  failedHintI18nKey,
+  retryConnection,
+  retryInFlight,
   shellConnectionState,
   submitRemoteToken,
   tokenSubmit,
@@ -36,6 +40,10 @@ const SKELETON_ROWS: ReadonlyArray<string> = ['w-3/4', 'w-full', 'w-5/6', 'w-2/3
 
 function onTokenSubmit(token: string): void {
   void submitRemoteToken(token)
+}
+
+function onRetry(): void {
+  retryConnection().catch((e) => console.error('[connect-screen] retry failed:', e))
 }
 </script>
 
@@ -61,7 +69,7 @@ function onTokenSubmit(token: string): void {
       </p>
     </div>
 
-    <!-- 验身入口：token 输入（凭据缺失 / 验身失败 / 重连预算用尽前的手动重试入口） -->
+    <!-- 验身入口：token 输入（凭据缺失 / 验身失败的手动重试入口） -->
     <TokenInputView
       v-else-if="isTokenInput"
       :submitting="tokenSubmit.submitting"
@@ -69,8 +77,10 @@ function onTokenSubmit(token: string): void {
       @submit="onTokenSubmit"
     />
 
-    <!-- failed：重连预算用尽终态，全屏接管必须给可行动指引（禁无限期「连接中」假态；
-         容器独立 testid 不复用 boot 骨架：「failed 态无 connecting 视图」类断言依赖二者不撞名） -->
+    <!-- failed：连接异常关闭终态，全屏接管必须给可行动指引（禁无限期「连接中」假态；
+         容器独立 testid 不复用 boot 骨架：「failed 态无 connecting 视图」类断言依赖二者不撞名）。
+         提示行按最近一次关闭码分流（1001 重启窗口 / 1008 主机关闭远程访问或凭据失效 /
+         其余通用）；重试按钮复用 token 提交编排骨架（retryConnection），编排进行中禁用防连点 -->
     <div
       v-else-if="isFailed"
       class="flex flex-1 flex-col items-center justify-center gap-2"
@@ -79,7 +89,17 @@ function onTokenSubmit(token: string): void {
       <p class="text-sm text-neutral-fg" role="alert" data-testid="shell-failed">
         {{ t('mobile.connectionFailed') }}
       </p>
-      <p class="px-8 text-center text-xs text-neutral-mid">{{ t('mobile.connectionFailedHint') }}</p>
+      <p class="px-8 text-center text-xs text-neutral-mid" data-testid="shell-failed-hint">
+        {{ t(failedHintI18nKey) }}
+      </p>
+      <Button
+        class="mt-2"
+        :disabled="retryInFlight"
+        data-testid="shell-failed-retry"
+        @click="onRetry"
+      >
+        {{ t('mobile.retryConnection') }}
+      </Button>
     </div>
   </div>
 </template>
