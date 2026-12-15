@@ -8,7 +8,7 @@
  */
 import { mount } from '@vue/test-utils'
 import { computed, defineComponent, nextTick, ref } from 'vue'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ProcessSegment } from '@taiji/core/domain/chat'
 import { scrollOrigin, useTapeScroll } from '../useProcessAggregate'
 
@@ -28,7 +28,7 @@ type FakeWindow = HTMLElement & {
 }
 
 /** 伪滚动窗口：scrollTop / scrollHeight 写入按真实浏览器钳位；行坐标随滚动进入/离开视口 */
-function fakeWindow(contentHeight: number, viewport = 100): FakeWindow {
+function fakeWindow(contentHeight: number, viewport = 100, withContent = false): FakeWindow {
   const state: FakeWindow['__state'] = { contentHeight, top: 0, rows: [] }
   const el = {
     get scrollHeight() {
@@ -47,7 +47,7 @@ function fakeWindow(contentHeight: number, viewport = 100): FakeWindow {
     getBoundingClientRect: () => new DOMRect(0, 0, 300, viewport),
     querySelectorAll: () =>
       state.rows.map((r) => ({ getBoundingClientRect: () => new DOMRect(0, r.top - state.top, 300, r.bottom - r.top) })) as unknown as NodeListOf<Element>,
-    firstElementChild: null,
+    firstElementChild: withContent ? document.createElement('div') : null,
     scrollTo: vi.fn(),
     __state: state,
   }
@@ -79,6 +79,70 @@ function setupTape(live: boolean) {
     }),
   )
   return { wrapper, tape, windowRef, segment }
+}
+
+/** 伪 ResizeObserver：捕获实例与回调，测试手动投递（happy-dom 的 RO 不驱动尺寸回调） */
+class FakeResizeObserver {
+  static instances: FakeResizeObserver[] = []
+  observed: Element[] = []
+  disconnected = false
+  private readonly cb: () => void
+
+  constructor(cb: () => void) {
+    this.cb = cb
+    FakeResizeObserver.instances.push(this)
+  }
+
+  observe(el: Element): void {
+    this.observed.push(el)
+  }
+
+  disconnect(): void {
+    this.disconnected = true
+  }
+
+  trigger(): void {
+    this.cb()
+  }
+
+  static latest(): FakeResizeObserver {
+    const ro = FakeResizeObserver.instances[FakeResizeObserver.instances.length - 1]
+    if (!ro) throw new Error('ResizeObserver 未构造')
+    return ro
+  }
+
+  static reset(): void {
+    FakeResizeObserver.instances = []
+  }
+}
+
+/** 队列化 rAF：手动 flush 一帧，验证调度时序与合并 */
+function stubRaf() {
+  let nextId = 1
+  const queue = new Map<number, FrameRequestCallback>()
+  const raf = vi.fn((cb: FrameRequestCallback) => {
+    const id = nextId++
+    queue.set(id, cb)
+    return id
+  })
+  const caf = vi.fn((id: number) => {
+    queue.delete(id)
+  })
+  vi.stubGlobal('requestAnimationFrame', raf)
+  vi.stubGlobal('cancelAnimationFrame', caf)
+  return {
+    raf,
+    caf,
+    pendingCount: () => queue.size,
+    /** 投递当前排队的一帧（回调内新排的帧也跑完） */
+    flush(): void {
+      while (queue.size > 0) {
+        const entries = [...queue.entries()]
+        queue.clear()
+        for (const [, cb] of entries) cb(0)
+      }
+    },
+  }
 }
 
 describe('scrollOrigin：scroll 事件归属', () => {
@@ -201,6 +265,151 @@ describe('useTapeScroll：贴底跟随只听用户滚动意图', () => {
     win.scrollTop = 140
     tape.onScroll()
     expect(tape.hint.value).toBe('回到开头')
+    wrapper.unmount()
+  })
+})
+
+describe('useTapeScroll：RO 回调 rAF 调度（[ro-raf 2026-12-15]）', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    FakeResizeObserver.reset()
+  })
+
+  it('rAF 存在：RO 投递只排帧不同步几何；flush 后 live+follow 贴底', async () => {
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    const scheduled = stubRaf()
+    const { wrapper, tape, windowRef } = setupTape(true)
+    const win = fakeWindow(180, 100, true)
+    windowRef.value = win
+    tape.attach(win)
+    const ro = FakeResizeObserver.latest()
+    expect(ro.observed).toEqual([win.firstElementChild])
+    await nextTick()
+    await nextTick()
+    expect(win.scrollTop).toBe(80)
+    win.__state.contentHeight = 260
+    ro.trigger()
+    expect(scheduled.raf).toHaveBeenCalledTimes(1)
+    expect(scheduled.pendingCount()).toBe(1)
+    // 未 flush 前不执行几何写：内容已增高但未贴底
+    expect(win.scrollTop).toBe(80)
+    scheduled.flush()
+    expect(win.scrollTop).toBe(160)
+    wrapper.unmount()
+  })
+
+  it('rAF 存在：非 live（measure 分支）RO 投递后 flush 才更新提示', async () => {
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    const scheduled = stubRaf()
+    const { wrapper, tape, windowRef } = setupTape(false)
+    const win = fakeWindow(240, 100, true)
+    win.__state.rows = [
+      { top: 10, bottom: 34 },
+      { top: 34, bottom: 58 },
+      { top: 150, bottom: 174 },
+      { top: 174, bottom: 198 },
+      { top: 198, bottom: 222 },
+    ]
+    windowRef.value = win
+    tape.attach(win)
+    const ro = FakeResizeObserver.latest()
+    await nextTick()
+    await nextTick()
+    expect(tape.hint.value).toBe('下面还有 3 条')
+    win.scrollTop = 140
+    ro.trigger()
+    // 未 flush 前不 measure
+    expect(tape.hint.value).toBe('下面还有 3 条')
+    scheduled.flush()
+    expect(tape.hint.value).toBe('回到开头')
+    wrapper.unmount()
+  })
+
+  it('rAF 存在：live 但已停吸（follow=false）走 measure，不贴底', async () => {
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    const scheduled = stubRaf()
+    const { wrapper, tape, windowRef } = setupTape(true)
+    const win = fakeWindow(180, 100, true)
+    windowRef.value = win
+    tape.attach(win)
+    const ro = FakeResizeObserver.latest()
+    await nextTick()
+    await nextTick()
+    tape.onWheel(new WheelEvent('wheel', { deltaY: -40 }))
+    win.scrollTop = 40
+    tape.onScroll()
+    expect(tape.hint.value).toBe('回到最新')
+    win.__state.contentHeight = 260
+    ro.trigger()
+    scheduled.flush()
+    expect(win.scrollTop).toBe(40)
+    expect(tape.hint.value).toBe('回到最新')
+    wrapper.unmount()
+  })
+
+  it('连续投递合并一帧：前一次 rAF 被取消，只执行最后一次同步体', async () => {
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    const scheduled = stubRaf()
+    const { wrapper, tape, windowRef } = setupTape(true)
+    const win = fakeWindow(180, 100, true)
+    windowRef.value = win
+    tape.attach(win)
+    const ro = FakeResizeObserver.latest()
+    await nextTick()
+    await nextTick()
+    const rectSpy = vi.spyOn(win, 'getBoundingClientRect')
+    win.__state.contentHeight = 260
+    ro.trigger()
+    ro.trigger()
+    expect(scheduled.raf).toHaveBeenCalledTimes(2)
+    expect(scheduled.caf).toHaveBeenCalledTimes(1)
+    expect(scheduled.caf).toHaveBeenCalledWith(scheduled.raf.mock.results[0].value)
+    expect(scheduled.pendingCount()).toBe(1)
+    scheduled.flush()
+    expect(win.scrollTop).toBe(160)
+    // 两次投递只跑一次同步体（stickToBottom 内 measure 只量一次）
+    expect(rectSpy).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('onBeforeUnmount 取消 pending rAF：卸载后帧不再执行同步体', async () => {
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    const scheduled = stubRaf()
+    const { wrapper, tape, windowRef } = setupTape(true)
+    const win = fakeWindow(180, 100, true)
+    windowRef.value = win
+    tape.attach(win)
+    const ro = FakeResizeObserver.latest()
+    await nextTick()
+    await nextTick()
+    expect(win.scrollTop).toBe(80)
+    win.__state.contentHeight = 260
+    ro.trigger()
+    expect(scheduled.pendingCount()).toBe(1)
+    const pendingId = scheduled.raf.mock.results[0].value
+    wrapper.unmount()
+    expect(scheduled.caf).toHaveBeenCalledWith(pendingId)
+    expect(ro.disconnected).toBe(true)
+    expect(scheduled.pendingCount()).toBe(0)
+    scheduled.flush()
+    // 卸载后无幽灵几何写
+    expect(win.scrollTop).toBe(80)
+  })
+
+  it('requestAnimationFrame 不存在：RO 回调退化为同步执行（live+follow 立即贴底）', async () => {
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    vi.stubGlobal('requestAnimationFrame', undefined)
+    const { wrapper, tape, windowRef } = setupTape(true)
+    const win = fakeWindow(180, 100, true)
+    windowRef.value = win
+    tape.attach(win)
+    const ro = FakeResizeObserver.latest()
+    await nextTick()
+    await nextTick()
+    expect(win.scrollTop).toBe(80)
+    win.__state.contentHeight = 260
+    ro.trigger()
+    expect(win.scrollTop).toBe(160)
     wrapper.unmount()
   })
 })
