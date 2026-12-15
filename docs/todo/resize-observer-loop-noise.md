@@ -29,7 +29,7 @@ Chromium 在单帧观察者广播超限时经 window-onerror 派发一条无堆�
 | 告警文本固定、无堆栈、由浏览器在帧边界派发 | 已确认事实 | error-reporter.ts 的 `isRoLoopNoiseHit` 判据（window-onerror ∧ 无堆栈 ∧ 规范化全等）；带堆栈的同文本错误不被聚合即实证 |
 | 聚合窗计数与窗尾汇总行为 | 已确认事实 | error-reporter.ts `countRoLoopNoise` / `flushRoLoopNoiseAggregate` 实装 + 单测 13 例 |
 | 高频注册点 = wrap RO（useMessageStreamFollowTriggers）+ virtua 库内部 RO | 已确认事实（2026-11-08 探针真机数据） | 流式期窗：wrap RO 14 回调、virtua 10 回调，其余注册点 ≤3；同窗聚合告警 x10~x12，量级随两者活动同涨落（restore 期 3+4 回调对 x2） |
-| 环主体在 virtua 库内部（RO 回调同步写 spacer/transform 扰动同帧被观察元素） | 已确认事实（排除法实证） | 业务侧回调全只读 + rAF 延迟写；升级 virtua 0.54.2（含上游 suppress）与消除回调内强制布局读两项修复后，真机流式窗告警量级均不变（x12） |
+| 环主体 = Vue 微任务 flush 落在 RO 广播循环内的 observe 时序（本分支新归因，顶部修正后口径） | 已确认事实（2026-12-15 归因修正） | 旧归因「环主体在 virtua 库内部（RO 回调同步写 spacer/transform 扰动同帧被观察元素）」不准确，已废弃；真实链路 = RO 回调返回后的微任务检查点执行 Vue flush，流式期 range 边缘新挂载 item 的 post watch 在广播循环内同步 `observe()`，新观察初始投递计入同一轮广播下一轮迭代，超限即 undelivered 告警；virtua 0.54.2 推迟守卫对本形态失效（pending 回调体内同步清空，返回后守卫窗口已关闭）。旧排除法证据仍有效：业务侧回调全只读 + rAF 延迟写，升级 0.54.2（含上游 suppress）与消除回调内强制布局读两项修复后告警量级不变（x12）——与环体不在业务回调内、也不在 virtua 库内回调写的归因一致 |
 
 ## 长期方案（三步）
 

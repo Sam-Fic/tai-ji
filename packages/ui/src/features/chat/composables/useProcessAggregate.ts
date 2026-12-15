@@ -170,8 +170,8 @@ export function useTapeScroll(params: {
    * [ro-raf 2026-12-15] RO 回调内不做几何读/写（stickToBottom 读 scrollHeight 写 scrollTop、
    * measure 全行 getBoundingClientRect——回调内同步几何操作会 flush 待处理布局，与 virtua
    * 帧内写 spacer 叠加放大 RO「undelivered notifications」环）。rAF 化 + 连续投递合并一帧；
-   * 执行时重读 live/follow（状态在帧内可能已变）。无 rAF 环境（测试 DOM）退化为同步执行，
-   * 保持既有 happy-dom 行为。
+   * 执行时重读 live/follow（状态在帧内可能已变）。rAF 缺失分支退化为同步执行：happy-dom
+   * 与 Electron 均实现 rAF，该分支由测试 stub rAF=undefined 覆盖（防未实现 rAF 的宿主）。
    */
   function scheduleRoSync(): void {
     if (typeof requestAnimationFrame === 'undefined') {

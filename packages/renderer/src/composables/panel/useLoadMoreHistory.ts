@@ -36,7 +36,7 @@
  *
  * @param sessionId 当前 session id getter
  */
-import { computed, nextTick, onMounted, reactive, watch, type ComputedRef, type Ref } from 'vue'
+import { computed, getCurrentInstance, nextTick, onMounted, reactive, watch, type ComputedRef, type Ref } from 'vue'
 import { useChat } from '@/composables/features/chat/useChat'
 import { useChatStore } from '@/stores/chat'
 import { useSessionScopedState } from '@/composables/useSessionScopedState'
@@ -80,7 +80,13 @@ interface LoadMorePartition {
 
 export function useLoadMoreHistory(
   sessionId: () => string,
-  /** 列表项数 getter（顶部条占位判据：无条目时条不渲染，占位归 0） */
+  /**
+   * 列表项数 getter（顶部条占位判据：无条目时条不渲染，占位归 0）。
+   * 前置条件：getter 不得引用 setup 期「本调用点之后才声明的绑定」——isPrepend 复位
+   * watch 创建即求值 getter，组件内经 onMounted 延迟注册规避 TDZ（MessageStream 的 getter
+   * 闭包引用后置声明的 streamItems）；组件外（无当前实例）同步直接注册，后置声明绑定会
+   * 即时命中 TDZ。
+   */
   itemCount?: () => number,
 ): {
   /** 加载中状态（disabled / spinner / 文案切换驱动） */
@@ -162,10 +168,12 @@ export function useLoadMoreHistory(
   // append）即安排 nextTick 复位，与 virtua 消费 length change 的时序兼容（watcher flush 在
   // 渲染帧，nextTick 在其后）；连续翻页时第二页置位重新走同一路径，各自复位。finally 复位
   // 保留作兑底（加载失败长度不变时也复位）。两路复位幂等。
-  // 注册在 onMounted 内：watch 创建即求值 getter，itemCount 闭包引用宿主的 streamItems
-  // （声明序在本 composable 调用点之后）——创建期求值会命中 TDZ（ReferenceError），
-  // mounted 后 streamItems 必已初始化，且 isPrepend 只在挂载后的翻页交互中为 true，语义等价。
-  onMounted(() => {
+  // [注册时机] 组件内走 onMounted 延迟注册：watch 创建即求值 getter，MessageStream 的
+  // itemCount 闭包引用后置声明的 streamItems（声明序在本调用点之后）——setup 同步段注册
+  // 会命中 TDZ（ReferenceError）；mounted 后 streamItems 必已初始化，且 isPrepend 只在挂载
+  // 后的翻页交互中为 true，语义等价。组件外（无当前实例：测试宿主 / 非 setup 上下文）直接
+  // 注册，保住「任意响应式上下文可调」契约（直接 onMounted 会在 dev 下 Vue warn 且丢失注册）。
+  const registerIsPrependResetWatch = (): void => {
     watch(
       () => [itemCount?.() ?? 0, isPrepend.value] as const,
       ([count, prep], [prevCount]) => {
@@ -180,7 +188,9 @@ export function useLoadMoreHistory(
         })
       },
     )
-  })
+  }
+  if (getCurrentInstance()) onMounted(registerIsPrependResetWatch)
+  else registerIsPrependResetWatch()
 
   async function handleLoadMore(): Promise<void> {
     if (loadingMore.value || !showLoadMore.value) return

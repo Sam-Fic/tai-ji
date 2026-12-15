@@ -171,10 +171,6 @@ export function useVirtuaFollow(opts: {
   let lastOffset = Number.NaN
 
   /**
-   * follow 原语的滚动目标（D1 + D2）：末项索引直取 + offset = endOffset()。
-   * 边界4：itemCount() ≤ 0（空列表）→ 无末项可滚，跳过。
-   */
-  /**
    * [S-residual 2026-12-15] virtua smooth jump 相位的 S 记账残留读数。
    * core store 的 $getItemOffset = raw - S（case 3 的补偿量，`$getItemOffset: t => r(t) - S`），
    * 而 raw(0) = 0 恒成立 → handle.getItemOffset(0) === -S。|S| ≤ 1 视为无残留（亚像素/取整噪声）。
@@ -187,6 +183,10 @@ export function useVirtuaFollow(opts: {
     return Math.abs(s) <= 1 ? 0 : s
   }
 
+  /**
+   * follow 原语的滚动目标（D1 + D2）：末项索引直取 + offset = endOffset()。
+   * 边界4：itemCount() ≤ 0（空列表）→ 无末项可滚，跳过。
+   */
   function scrollToRealBottom(v: VirtualizerHandle, smooth = false): void {
     const count = opts.itemCount?.() ?? Number.MAX_SAFE_INTEGER
     if (count <= 0) return
