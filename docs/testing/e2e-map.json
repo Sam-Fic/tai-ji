@@ -8586,7 +8586,10 @@
         "packages/runtime/test/background-task-output-watch.test.ts",
         "packages/runtime/src/infra/system/output-file-watcher.test.ts",
         "packages/runtime/src/services/background-task/**",
-        "packages/runtime/src/transport/session-message-handler.ts"
+        "packages/runtime/src/transport/session-message-handler.ts",
+        "packages/runtime/test/cwd-observe-cold-session.test.ts",
+        "packages/runtime/test/log-sanitize.test.ts",
+        "packages/runtime/test/non-regular-file-guard.test.ts"
       ],
       "layer": "L2.5",
       "assets": [

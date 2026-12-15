@@ -27,6 +27,10 @@
  * 挂载集合（E3 并入）：cwd → Set<sessionId>（GitHeadWatcher dirCwds 同构）。observe 由任何
  * 读方把 cwd 带进观测（file.tree / expand / read / git.status handler），幂等；forget 由
  * session 销毁驱动。同 cwd 多 session 共用一个 watcher，帧对每个 session 各发一份。
+ * worktree 布局（prune-attacks card05 P2-5）：cwd/.git 是 gitfile（`gitdir: <path>`）时
+ * 额外观测其 gitdir（cwd 之外，非递归）——纯索引操作（git add / git reset）只写该目录的
+ * index，事件映射为 `.git/<rel>` 进帧（git 面脏提示；树消费方按约定忽略 `.git/` 前缀）；
+ * 主 watcher 与 gitdir watcher 同属一个挂载条目，error / forget / dispose 一并收尾。
  *
  * error 处置（设计非功能项「watcher error 显式上报与收窄拆除」）：构造抛 / error 事件 →
  * 只拆该 cwd 的 watcher + warn（含 errno），挂载集合保留——恢复归下一次 observe 边沿，
@@ -36,11 +40,12 @@
  * FileChangedPayload 的 changes 段），不带内容（ADR-0097）。本模块不 value import services
  * （C-comm-01）——排除集在此本地定义，与 BUILTIN_IGNORE_DIRS 的同步由单测断言。
  */
-import { watch } from 'node:fs'
+import { lstatSync, readFileSync, watch } from 'node:fs'
 import type { FSWatcher, WatchEventType } from 'node:fs'
-import { basename } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { FILE_CHANGED_PATH_LIMIT } from '@taiji/shared'
 import type { FileChangedChange, FileChangedType } from '@taiji/shared'
+import { sanitizeLogValue } from '../../utils/log-sanitize.js'
 
 /**
  * 观测排除集（路径首段命中即丢弃）：与 services/file-service 的 BUILTIN_IGNORE_DIRS 同源，
@@ -74,6 +79,8 @@ export interface CwdWatcherOptions { // oe-exempt:20261215:framework:类型契�
   watchImpl?: typeof watch
   /** @internal 测试注入：轮次调度替身（缺省 setImmediate）。 */
   scheduleFlush?: (cb: () => void) => void
+  /** @internal 测试注入：worktree gitdir 解析替身（缺省 readWorktreeGitDir）。 */
+  readGitDir?: (cwd: string) => string | null
 }
 
 /** 单个 cwd 的挂载条目：watcher 句柄（error 后可为 null）+ 共享该 cwd 的 session 集 + 本轮待发路径集。 */
@@ -82,6 +89,12 @@ type CwdEntry = {
   /** 根目录 basename（darwin 合成根事件的 filename 形态） */
   rootName: string
   watcher: FSWatcher | null
+  /** worktree 布局的 gitdir（cwd/.git 是 gitfile 时指向 cwd 之外的目录；非该形态 null） */
+  gitDir: string | null
+  /** gitdir basename（该目录 watch 的合成根事件 filename 形态） */
+  gitDirRootName: string
+  /** gitdir 的附属 watcher（index 等纯索引写入落点；error 时随主 watcher 一并拆） */
+  gitDirWatcher: FSWatcher | null
   sessionIds: Set<string>
   /** 本轮待发路径集（按路径去重）；null = 已折叠为 all:true */
   pending: Map<string, FileChangedType> | null
@@ -96,9 +109,30 @@ function extractErrno(err: unknown): string {
   return ''
 }
 
-/** 归一 fs.watch 的 filename 为相对 cwd 的 '/' 分隔形态（Windows 反斜杠 / 前导 './'）。 */
-export function normalizeWatchRelPath(filename: string): string {
-  return filename.replace(/\\/g, '/').replace(/^\.\//, '')
+/**
+ * 归一 fs.watch 的 filename 为相对 cwd 的 '/' 分隔形态（Windows 反斜杠 / 前导 './'）。
+ * 反斜杠只在 win32 归一：POSIX 上 `\` 是合法文件名字符，压平成 '/' 会把 `a\b.txt` 改写成
+ * 不存在的 `a/b.txt`（树父目录计算与预览 tab 路径比对全部失配，prune-attacks card04 P4-1）。
+ */
+export function normalizeWatchRelPath(filename: string, platform: NodeJS.Platform = process.platform): string {
+  const normalized = platform === 'win32' ? filename.replace(/\\/g, '/') : filename
+  return normalized.replace(/^\.\//, '')
+}
+
+/**
+ * 读 `<cwd>/.git` 文件里的 `gitdir: <path>`（worktree / submodule 布局；.git 是目录或
+ * 不存在时返回 null）。返回相对 cwd 解析后的绝对路径。
+ */
+export function readWorktreeGitDir(cwd: string): string | null {
+  try {
+    const gitPath = join(cwd, '.git')
+    if (!lstatSync(gitPath).isFile()) return null
+    const m = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(gitPath, 'utf8'))
+    if (!m) return null
+    return resolve(cwd, m[1])
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -116,6 +150,7 @@ export class CwdWatcher {
   private readonly callbacks: CwdWatcherOptions
   private readonly watchImpl: typeof watch
   private readonly scheduleFlush: (cb: () => void) => void
+  private readonly readGitDir: (cwd: string) => string | null
 
   /** cwd → 挂载条目（observe 建 / forget 收缩 / dispose 清）。 */
   private readonly entries = new Map<string, CwdEntry>()
@@ -127,6 +162,7 @@ export class CwdWatcher {
     this.callbacks = options
     this.watchImpl = options.watchImpl ?? watch
     this.scheduleFlush = options.scheduleFlush ?? ((cb) => setImmediate(cb))
+    this.readGitDir = options.readGitDir ?? readWorktreeGitDir
   }
 
   // ── 挂载集合维护（读方 observe / session 销毁 forget 驱动）─────────────────
@@ -142,7 +178,18 @@ export class CwdWatcher {
     if (prevCwd !== undefined && prevCwd !== cwd) this.unlinkSession(sessionId, prevCwd)
     let entry = this.entries.get(cwd)
     if (!entry) {
-      entry = { cwd, rootName: basename(cwd), watcher: null, sessionIds: new Set(), pending: new Map(), flushScheduled: false }
+      const gitDir = this.readGitDir(cwd)
+      entry = {
+        cwd,
+        rootName: basename(cwd),
+        watcher: null,
+        gitDir,
+        gitDirRootName: gitDir === null ? '' : basename(gitDir),
+        gitDirWatcher: null,
+        sessionIds: new Set(),
+        pending: new Map(),
+        flushScheduled: false,
+      }
       this.entries.set(cwd, entry)
     }
     entry.sessionIds.add(sessionId)
@@ -201,16 +248,30 @@ export class CwdWatcher {
   private mount(entry: CwdEntry): void {
     try {
       const watcher = this.watchImpl(entry.cwd, { recursive: true, persistent: false }, (eventType, filename) => {
-        this.onWatchEvent(entry, eventType, filename)
+        this.onWatchEvent(entry, eventType, filename, '')
       })
       watcher.on('error', (err: NodeJS.ErrnoException) => this.handleWatchError(entry, err))
       entry.watcher = watcher
     } catch (e) {
       this.handleWatchError(entry, e)
+      return
+    }
+    if (entry.gitDir === null) return
+    try {
+      // worktree 布局（.git 是 gitfile，指向 cwd 之外的 main repo .git/worktrees/<name>）：
+      // index 等纯索引操作只写该 gitdir，不动工作树——额外挂它的 watcher（非递归，index / HEAD
+      // 均在目录第一层），事件映射为 `.git/<rel>` 进帧（git 面脏提示；树消费方按约定忽略 .git/ 前缀）。
+      const gitWatcher = this.watchImpl(entry.gitDir, { persistent: false }, (eventType, filename) => {
+        this.onWatchEvent(entry, eventType, filename, '.git/')
+      })
+      gitWatcher.on('error', (err: NodeJS.ErrnoException) => this.handleWatchError(entry, err))
+      entry.gitDirWatcher = gitWatcher
+    } catch (e) {
+      this.handleWatchError(entry, e)
     }
   }
 
-  private onWatchEvent(entry: CwdEntry, eventType: WatchEventType, filename: string | null): void {
+  private onWatchEvent(entry: CwdEntry, eventType: WatchEventType, filename: string | null, prefix: string): void {
     if (this.disposed || entry.watcher === null) return
     if (entry.pending === null) return // 本轮已折叠，后续事件无需再记
     if (filename === null) {
@@ -221,9 +282,11 @@ export class CwdWatcher {
     }
     const rel = normalizeWatchRelPath(filename)
     // 合成根事件按形态丢弃（fact-check I-01 ④ / N-02）：相对路径 === 根目录 basename
-    if (rel === entry.rootName) return
-    if (isExcludedCwdWatchPath(rel)) return
-    entry.pending.set(rel, toChangeType(eventType))
+    if (prefix === '' && rel === entry.rootName) return
+    if (prefix !== '' && rel === entry.gitDirRootName) return
+    const mapped = `${prefix}${rel}`
+    if (isExcludedCwdWatchPath(mapped)) return
+    entry.pending.set(mapped, toChangeType(eventType))
     if (entry.pending.size > FILE_CHANGED_PATH_LIMIT) entry.pending = null
     this.scheduleFlushRound(entry)
   }
@@ -258,22 +321,26 @@ export class CwdWatcher {
   private handleWatchError(entry: CwdEntry, err: unknown): void {
     this.closeWatcher(entry)
     console.warn(
-      `[cwd-watcher] fs.watch error${extractErrno(err)} — watcher for ${entry.cwd} closed ` +
+      `[cwd-watcher] fs.watch error${extractErrno(err)} — watcher for ${sanitizeLogValue(entry.cwd)} closed ` +
         '（无自动补挂：恢复归下一次 observe 边沿，ADR-0190）',
     )
   }
 
   private closeWatcher(entry: CwdEntry): void {
     const watcher = entry.watcher
+    const gitDirWatcher = entry.gitDirWatcher
     entry.watcher = null
+    entry.gitDirWatcher = null
     entry.pending = new Map()
     entry.flushScheduled = false
-    if (!watcher) return
-    try {
-      watcher.close()
-    // eslint-disable-next-line taste/no-silent-catch -- close 竞态失败（watcher 已死/目录已删）无害且不可恢复，GitHeadWatcher 同语义
-    } catch {
-      // Ignore watcher close errors
+    for (const w of [watcher, gitDirWatcher]) {
+      if (!w) continue
+      try {
+        w.close()
+      // eslint-disable-next-line taste/no-silent-catch -- close 竞态失败（watcher 已死/目录已删）无害且不可恢复，GitHeadWatcher 同语义
+      } catch {
+        // Ignore watcher close errors
+      }
     }
   }
 }

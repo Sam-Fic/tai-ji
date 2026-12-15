@@ -106,6 +106,23 @@ export function resolveSessionContext(
   return { kind: 'not-found' }
 }
 
+/**
+ * 组合根 observeCwd 挂点实装（realtime-file-refresh E4；prune-attacks card08 P3-10）：
+ * session → cwd 定位与 file/git 纯读链同源——经 resolveSessionContext 两级解析（内存活跃
+ * 表 → 磁盘会话 header cwd）。只用内存活跃表（getSummary）会让冷读态（kill -9 恢复窗口
+ * 的纯读会话）file.tree / file.read / git.status 照常成功却永不挂 watcher；btw-line /
+ * not-found 不挂（无非 btw 受信 cwd）。
+ */
+export function createObserveCwd(deps: {
+  lookupActiveCwd: (sessionId: string) => string | undefined
+  observe: (sessionId: string, cwd: string) => void
+}): (sessionId: string) => void {
+  return (sessionId: string) => {
+    const ctx = resolveSessionContext(sessionId, deps.lookupActiveCwd)
+    if (ctx.kind === 'active' || ctx.kind === 'disk') deps.observe(sessionId, ctx.cwd)
+  }
+}
+
 /** FileService 依赖（accept deps，可测性：executor + sessionService 经构造注入）。 */
 export interface FileServiceOptions {
   sessionService: ISessionService
@@ -591,6 +608,9 @@ export class FileService implements IFileService {
       const code = (e as { code?: string } | null)?.code
       if (code === 'EACCES' || code === 'EPERM') throw new FileError('permission_denied')
       if (code === 'ENOENT') throw new FileError('not_found')
+      // 非常规文件（FIFO / 设备 / 目录）前置拒绝（infra FsExecutor.readFile 的 ENOTREG，
+      // 防 open FIFO 挂死）：按显式读取失败上抛，不挂起
+      if (code === 'ENOTREG') throw new FileError('read_failed', e instanceof Error ? e.message : 'not a regular file')
       throw e // 未知错误透传（已分类 FileError 亦经此路径原样上抛）
     }
   }

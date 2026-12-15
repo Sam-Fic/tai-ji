@@ -12,7 +12,8 @@
       "packages/runtime/src/transport/file-message-handler.ts",
       "packages/runtime/src/infra/system/output-file-watcher.ts",
       "packages/runtime/src/services/background-task/background-task-service.ts",
-      "packages/runtime/src/transport/session-message-handler.ts"
+      "packages/runtime/src/transport/session-message-handler.ts",
+      "packages/runtime/src/utils/log-sanitize.ts"
     ],
     "renderer": [
       "packages/renderer/src/stores/fileTree.ts",
@@ -50,7 +51,11 @@
     "packages/runtime/src/infra/system/output-file-watcher.test.ts",
     "packages/runtime/test/background-task-output-watch.test.ts",
     "packages/renderer/src/composables/features/sidebar/__tests__/use-background-task-output.test.ts",
-    "packages/renderer/src/composables/features/file-tree/__tests__/visible-face-compensation.test.ts"
+    "packages/renderer/src/composables/features/file-tree/__tests__/visible-face-compensation.test.ts",
+    "packages/runtime/src/infra/system/file-live-fs.integration.test.ts",
+    "packages/runtime/test/cwd-observe-cold-session.test.ts",
+    "packages/runtime/test/log-sanitize.test.ts",
+    "packages/runtime/test/non-regular-file-guard.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],

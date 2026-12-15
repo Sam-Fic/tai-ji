@@ -37,7 +37,7 @@ type MountRecord = {
 }
 
 /** 组装被测实例：替身 watch 记录每次挂载，刷新回调入队由测试排空。 */
-function makeRig() {
+function makeRig(extra: { readGitDir?: (cwd: string) => string | null } = {}) {
   const mounts: MountRecord[] = []
   const flushQueue: Array<() => void> = []
   const frames: Array<{ cwd: string; changes: Array<{ type: string; path: string }>; all?: boolean; reason?: string; sids: string[] }> = []
@@ -57,9 +57,14 @@ function makeRig() {
     scheduleFlush: (cb) => {
       flushQueue.push(cb)
     },
+    readGitDir: extra.readGitDir ?? (() => null),
   })
   /** 对第 idx 个挂载（默认最近一个）灌事件 */
   const emit = (eventType: WatchEventType, filename: string | null, idx = mounts.length - 1) => {
+    mounts[idx].watcher.emit('event', eventType, filename)
+  }
+  /** 显式指定挂载下标的灌事件（worktree 双 watcher 场景） */
+  const emitAt = (idx: number, eventType: WatchEventType, filename: string | null) => {
     mounts[idx].watcher.emit('event', eventType, filename)
   }
   /** 排空一轮刷新队列（一次 flush 调用即一个 IO 轮次边界） */
@@ -69,7 +74,7 @@ function makeRig() {
       for (const cb of batch) cb()
     }
   }
-  return { watcher, mounts, flushQueue, frames, onCwdChanged, watchImpl, emit, flushRounds }
+  return { watcher, mounts, flushQueue, frames, onCwdChanged, watchImpl, emit, emitAt, flushRounds }
 }
 
 afterEach(() => {
@@ -249,9 +254,21 @@ describe('CwdWatcher 排除过滤（F11，开关表行 1-2）', () => {
     expect(isExcludedCwdWatchPath('.git')).toBe(false)
     expect(isExcludedCwdWatchPath('.git/index.lock')).toBe(true)
     expect(isExcludedCwdWatchPath('.git/index.lock.bak')).toBe(false)
-    expect(normalizeWatchRelPath('src\\lib\\a.ts')).toBe('src/lib/a.ts')
-    expect(normalizeWatchRelPath('./a.ts')).toBe('a.ts')
-    expect(normalizeWatchRelPath('a.ts')).toBe('a.ts')
+    // 反斜杠只在 win32 归一：POSIX 上 `\` 是合法文件名字符（P4-1）
+    expect(normalizeWatchRelPath('src\\lib\\a.ts', 'win32')).toBe('src/lib/a.ts')
+    expect(normalizeWatchRelPath('src\\lib\\a.ts', 'darwin')).toBe('src\\lib\\a.ts')
+    expect(normalizeWatchRelPath('./a.ts', 'darwin')).toBe('a.ts')
+    expect(normalizeWatchRelPath('a.ts', 'darwin')).toBe('a.ts')
+    expect(normalizeWatchRelPath('a\\b.txt', 'linux')).toBe('a\\b.txt')
+  })
+
+  it('含反斜杠的文件名在 POSIX 上保真进帧（不被压平成不存在的子路径）', () => {
+    if (process.platform === 'win32') return
+    const rig = makeRig()
+    rig.watcher.observe('s1', '/repo/a')
+    rig.emit('rename', 'a\\b.txt')
+    rig.flushRounds()
+    expect(rig.frames).toEqual([{ cwd: '/repo/a', changes: [{ type: 'rename', path: 'a\\b.txt' }], sids: ['s1'] }])
   })
 })
 
@@ -330,5 +347,77 @@ describe('CwdWatcher error 收窄拆除（非功能项 watcher error 出口）',
     expect(rig.watcher.sessionIdsForTests('/gone')).toEqual(['s1'])
     expect(String(warn.mock.calls[0][0])).toContain('ENOENT')
     warn.mockRestore()
+  })
+
+  it('warn 内插的 cwd 含换行 / 控制字符 → 压平成单行（不伪造独立日志行，P4-2）', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const rig = makeRig()
+    const forged = '/nonexistent-dir\n[file:changed] forged-frame-line\u2028cwd'
+    rig.watcher.observe('s1', forged)
+    rig.mounts[rig.mounts.length - 1].watcher.emit('error', Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))
+    const msg = String(warn.mock.calls[0][0])
+    expect(msg).not.toMatch(/[\r\n\u2028\u2029]/)
+    expect(msg).toContain('/nonexistent-dir [file:changed] forged-frame-line cwd')
+    expect(msg.split('\n')).toHaveLength(1)
+    warn.mockRestore()
+  })
+})
+
+describe('CwdWatcher worktree 布局 gitdir 观测（P2-5）', () => {
+  it('cwd/.git 为 gitfile 时额外挂 gitdir watcher（非递归）；事件映射 .git/<rel> 进帧 + 过滤 lock', () => {
+    const rig = makeRig({ readGitDir: (cwd) => (cwd === '/repo/wt' ? '/main/.git/worktrees/wt' : null) })
+    rig.watcher.observe('s1', '/repo/wt')
+    expect(rig.mounts.map((m) => m.cwd)).toEqual(['/repo/wt', '/main/.git/worktrees/wt'])
+    expect(rig.mounts[0].opts).toEqual({ recursive: true, persistent: false })
+    expect(rig.mounts[1].opts).toEqual({ persistent: false })
+    expect(rig.watcher.watchedCwdsForTests()).toEqual(['/repo/wt'])
+
+    // gitdir 事件：index / HEAD → `.git/...` 进帧；index.lock 被排除；合成根事件（basename=wt）丢弃
+    rig.emitAt(1, 'rename', 'index')
+    rig.emitAt(1, 'rename', 'HEAD')
+    rig.emitAt(1, 'rename', 'index.lock')
+    rig.emitAt(1, 'change', 'wt')
+    rig.flushRounds()
+    expect(rig.frames).toEqual([{
+      cwd: '/repo/wt',
+      changes: [{ type: 'rename', path: '.git/index' }, { type: 'rename', path: '.git/HEAD' }],
+      sids: ['s1'],
+    }])
+  })
+
+  it('gitdir watcher error → 与主 watcher 一并拆（同一 error 收尾）；下一次 observe 重挂两者', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const rig = makeRig({ readGitDir: (cwd) => (cwd === '/repo/wt' ? '/main/.git/worktrees/wt' : null) })
+    rig.watcher.observe('s1', '/repo/wt')
+    rig.mounts[1].watcher.emit('error', Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))
+    expect(rig.mounts[0].watcher.close).toHaveBeenCalledTimes(1)
+    expect(rig.mounts[1].watcher.close).toHaveBeenCalledTimes(1)
+    expect(rig.watcher.watchedCwdsForTests()).toEqual([])
+    expect(String(warn.mock.calls[0][0])).toContain('/repo/wt')
+
+    // 重挂边沿：两个 watcher 都重新建
+    rig.watcher.observe('s1', '/repo/wt')
+    expect(rig.mounts).toHaveLength(4)
+    rig.emitAt(3, 'rename', 'index')
+    rig.flushRounds()
+    expect(rig.frames[0].changes).toEqual([{ type: 'rename', path: '.git/index' }])
+    warn.mockRestore()
+  })
+
+  it('forgetSessions / dispose 同时关闭主 watcher 与 gitdir watcher', () => {
+    const rig = makeRig({ readGitDir: (cwd) => (cwd === '/repo/wt' ? '/main/.git/worktrees/wt' : null) })
+    rig.watcher.observe('s1', '/repo/wt')
+    rig.watcher.forgetSessions(['s1'])
+    expect(rig.mounts[0].watcher.close).toHaveBeenCalledTimes(1)
+    expect(rig.mounts[1].watcher.close).toHaveBeenCalledTimes(1)
+    expect(rig.watcher.watchedCwdsForTests()).toEqual([])
+
+    const rig2 = makeRig({ readGitDir: (cwd) => (cwd === '/repo/wt' ? '/main/.git/worktrees/wt' : null) })
+    rig2.watcher.observe('s1', '/repo/wt')
+    rig2.watcher.dispose()
+    expect(rig2.mounts.every((m) => m.watcher.close.mock.calls.length === 1)).toBe(true)
+    rig2.emitAt(1, 'rename', 'index')
+    rig2.flushRounds()
+    expect(rig2.frames).toEqual([])
   })
 })

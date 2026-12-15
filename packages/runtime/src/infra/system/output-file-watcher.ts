@@ -21,8 +21,9 @@
  * 单文件 watch 是否有构造后合成首事件未实测（E14 [D2b 回写]）：即便有 = 订阅时多一次
  * re-tail（幂等读尾部，无害），不做抑制。
  */
-import { existsSync, watch } from 'node:fs'
+import { existsSync, lstatSync, watch } from 'node:fs'
 import type { FSWatcher } from 'node:fs'
+import { sanitizeLogValue } from '../../utils/log-sanitize.js'
 
 export interface OutputFileWatcherOptions { // oe-exempt:20261215:framework:类型契约先行——infra 模块选项契约，组合根装配 + 单测注入替身两个消费方
   /** 合帧回调（每 (sessionId, taskId) 每 IO 轮次至多一次）：组合根接 messageBus.publish(backgroundTask:outputChanged) */
@@ -31,8 +32,10 @@ export interface OutputFileWatcherOptions { // oe-exempt:20261215:framework:类�
   watchImpl?: typeof watch
   /** @internal 测试注入：轮次调度替身（缺省 setImmediate）。 */
   scheduleFlush?: (cb: () => void) => void
-  /** @internal 测试注入：文件存在性判定替身（缺省 existsSync；删除 / 改名的收窄拆区分点）。 */
+  /** @internal 测试注入：文件存在性判定替身（缺省 existsSync；缺失与非普通文件的 warn 措辞分界）。 */
   fileExists?: (file: string) => boolean
+  /** @internal 测试注入：常规文件判定替身（缺省 lstatSync().isFile()；FIFO / 设备 / 目录 / symlink → false）。 */
+  fileIsRegular?: (file: string) => boolean
 }
 
 /** 单个 (sessionId, taskId) 的观测条目：watcher 句柄（error / 文件被删后为 null，可经下次订阅重挂）。 */
@@ -61,6 +64,7 @@ export class OutputFileWatcher {
   private readonly watchImpl: typeof watch
   private readonly scheduleFlush: (cb: () => void) => void
   private readonly fileExists: (file: string) => boolean
+  private readonly fileIsRegular: (file: string) => boolean
 
   /** key = `${sessionId}\0${taskId}` → 观测条目（watch 建 / unwatch 删）。 */
   private readonly entries = new Map<string, OutputWatchEntry>()
@@ -71,6 +75,15 @@ export class OutputFileWatcher {
     this.watchImpl = options.watchImpl ?? watch
     this.scheduleFlush = options.scheduleFlush ?? ((cb) => setImmediate(cb))
     this.fileExists = options.fileExists ?? existsSync
+    this.fileIsRegular =
+      options.fileIsRegular ??
+      ((file) => {
+        try {
+          return lstatSync(file).isFile()
+        } catch {
+          return false
+        }
+      })
   }
 
   // ── 句柄生命周期（service 持订阅表驱动）────────────────────────────────
@@ -170,11 +183,15 @@ export class OutputFileWatcher {
     this.callbacks.onOutputChanged(entry.sessionId, entry.taskId)
     // 回调内可能触发 unwatch / dispose（重入）：已退出观测态则不继续收窄判定
     if (this.disposed || this.entries.get(watchKey(entry.sessionId, entry.taskId)) !== entry || entry.watcher === null) return
-    if (this.fileExists(entry.outputFile)) return
+    if (this.fileIsRegular(entry.outputFile)) return
+    const exists = this.fileExists(entry.outputFile)
     this.closeWatcher(entry)
     console.warn(
-      `[output-file-watcher] output file missing (deleted or renamed) — watcher closed sid=${entry.sessionId} taskId=${entry.taskId} ` +
-        '（无自动补挂：恢复归下一次 outputWatch 订阅边沿，ADR-0190）',
+      exists
+        ? `[output-file-watcher] output file is not a regular file (FIFO/device/dir) — watcher closed sid=${sanitizeLogValue(entry.sessionId)} taskId=${sanitizeLogValue(entry.taskId)} ` +
+            '（lost 语义：消费方 re-tail 读到 undefined 落 lost 态；无自动补挂，恢复归下一次 outputWatch 订阅边沿，ADR-0190）'
+        : `[output-file-watcher] output file missing (deleted or renamed) — watcher closed sid=${sanitizeLogValue(entry.sessionId)} taskId=${sanitizeLogValue(entry.taskId)} ` +
+            '（无自动补挂：恢复归下一次 outputWatch 订阅边沿，ADR-0190）',
     )
   }
 
@@ -185,7 +202,7 @@ export class OutputFileWatcher {
   private handleWatchError(entry: OutputWatchEntry, err: unknown): void {
     this.closeWatcher(entry)
     console.warn(
-      `[output-file-watcher] fs.watch error${extractErrno(err)} — watcher closed sid=${entry.sessionId} taskId=${entry.taskId} ` +
+      `[output-file-watcher] fs.watch error${extractErrno(err)} — watcher closed sid=${sanitizeLogValue(entry.sessionId)} taskId=${sanitizeLogValue(entry.taskId)} ` +
         '（无自动补挂：恢复归下一次 outputWatch 订阅边沿，ADR-0190）',
     )
   }

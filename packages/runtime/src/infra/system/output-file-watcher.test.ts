@@ -26,6 +26,7 @@ function makeRig() {
   const flushQueue: Array<() => void> = []
   const frames: Array<{ sessionId: string; taskId: string }> = []
   const missing = new Set<string>()
+  const nonRegular = new Set<string>()
   const throwOnWatch = new Set<string>()
   const onOutputChanged = vi.fn((sessionId: string, taskId: string) => frames.push({ sessionId, taskId }))
 
@@ -53,6 +54,7 @@ function makeRig() {
       flushQueue.push(cb)
     },
     fileExists: (file) => !missing.has(file),
+    fileIsRegular: (file) => !missing.has(file) && !nonRegular.has(file),
   })
 
   return {
@@ -62,6 +64,7 @@ function makeRig() {
     onOutputChanged,
     watchImpl,
     missing,
+    nonRegular,
     throwOnWatch,
     flush: () => {
       const queued = flushQueue.splice(0)
@@ -196,6 +199,29 @@ describe('OutputFileWatcher 不可信输出面（文件被删 / watch error / �
     expect(rig.watcher.watchedKeysForTests()).toEqual([])
     expect(warn).toHaveBeenCalledTimes(1)
     expect(String(warn.mock.calls[0][0])).toContain('ENOENT')
+  })
+
+  it('输出文件被置换为非普通文件（FIFO/设备/目录）：按 lost 处理——先发一帧再拆 watcher + warn（P2-3）', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const rig = makeRig()
+    rig.watcher.watch('s1', 't1', '/logs/t1.log')
+    // 文件存在但不是普通文件（existsSync(FIFO)=true，lstat().isFile()=false）
+    rig.nonRegular.add('/logs/t1.log')
+
+    rig.mounts[0].emit()
+    rig.flush()
+    expect(rig.frames).toEqual([{ sessionId: 's1', taskId: 't1' }])
+    expect(rig.mounts[0].watcher.close).toHaveBeenCalledTimes(1)
+    expect(rig.watcher.isWatching('s1', 't1')).toBe(false)
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(String(warn.mock.calls[0][0])).toContain('not a regular file')
+    expect(String(warn.mock.calls[0][0])).toContain('s1')
+    expect(String(warn.mock.calls[0][0])).toContain('t1')
+
+    // 拆后不再发帧（自动 re-tail 不会由持续观察引入挂起）
+    rig.mounts[0].emit()
+    rig.flush()
+    expect(rig.frames).toHaveLength(1)
   })
 
   it('error 事件：只拆该任务 watcher + warn；再次 watch 为重挂边沿（成功恢复观测）', () => {

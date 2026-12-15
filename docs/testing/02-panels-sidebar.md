@@ -199,7 +199,7 @@ pnpm dev
 | T3 顶层新建 / 删除 | 首层列表出现 / 消失（事件父为空串 → `file.tree` 重拉根，展开目录 children 保留） |
 | T4 刷新稳定 | 三层 aria-expanded 全保持、scrollTop 差 ≤ 2px、选中行不变、行节点身份不变；刷新前 / 中 / 后三帧截屏 |
 | T5 排除目录 / .git 索引 | node_modules / dist 内写入零帧零重拉；外部 `git add` → 一帧（含 `.git/index`）、git 面暂存态翻转、树不重拉 `.git/` 路径 |
-| T6 checkout 风暴 | 两分支各 200 文件来回切一次：`file:changed` 帧 ≤ 20 且单帧路径 ≤ 1000 或 `all:true`；树与磁盘一致 |
+| T6 checkout 风暴 | 两分支各 200 文件来回切一次：两次 checkout 各自收敛（总帧数 ≤ 40 的软上界仅作防失控哨兵，不作时序精度断言——帧数取决于 runtime 事件循环在 checkout 窗口的忙闲）；单帧路径数 ≤ 1000 或带 `all:true`（硬断言）；重拉后树与磁盘一致 |
 | T7 在途尾随重拉 | 首次重拉 reply 被扣留期间连续 3 次新建 → 放行后 `file.tree.expand` 请求 = 首次 + 1；终态 = 磁盘 |
 | T8 目录删除 / 权限错误 | 展开中目录被 `rm -rf` → 父目录重拉后行消失；`chmod 000` → `file-tree-error-<B>` 持久占位，点击占位行折叠、再点目录行重发 expand；`chmod 755` 后折叠再展开进 loaded；同帧其他目录照常 |
 | P1 preview 就地更新 | 外部追加一行 → `detail-content` 文本 = 磁盘新内容；scrollTop 差 ≤ 2px、viewMode 仍 preview、`detail-tab` data-path 不变 count=1；B 通道重读 `file.read` 带 `ifNoneMatch`、回执新 etag |

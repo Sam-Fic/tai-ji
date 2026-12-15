@@ -17,6 +17,10 @@ import {
   loadFsPoolPaths,
   siblingTestCandidates,
   summarizeVitestOutput,
+  parseArgs,
+  resolveBaseRef,
+  decidePackageMode,
+  usageText,
 } from '../test-related.mjs'
 
 describe('packageDirOf：仓根相对路径 → 包目录', () => {
@@ -119,5 +123,60 @@ describe('summarizeVitestOutput：vitest 摘要行解析', () => {
   })
   it('成功锚常量固定', () => {
     expect(OK_MARKER).toBe('related-ok')
+  })
+})
+
+describe('parseArgs / usageText：既有 CLI 接口（P2-8 恢复）', () => {
+  it('--help / -h 置 help 且不算文件；显式文件原样保留', () => {
+    expect(parseArgs(['--help'])).toEqual({ files: [], base: null, help: true })
+    expect(parseArgs(['-h'])).toEqual({ files: [], base: null, help: true })
+    expect(parseArgs(['packages/runtime/a.ts', 'packages/shared/b.ts'])).toEqual({
+      files: ['packages/runtime/a.ts', 'packages/shared/b.ts'],
+      base: null,
+      help: false,
+    })
+  })
+  it('--base <ref> 与 --base=<ref> 两种形态都接受', () => {
+    expect(parseArgs(['--base', 'main', 'packages/runtime/a.ts'])).toEqual({
+      files: ['packages/runtime/a.ts'], base: 'main', help: false,
+    })
+    expect(parseArgs(['--base=dev-1.2.3'])).toEqual({ files: [], base: 'dev-1.2.3', help: false })
+  })
+  it('--base 缺 ref → 抛错（带原因）', () => {
+    expect(() => parseArgs(['--base'])).toThrow(/--base 需要一个 ref 参数/)
+  })
+  it('usageText 含用法与两个环境变量（--help 退出 0 的输出锚）', () => {
+    const u = usageText()
+    expect(u).toContain('用法:')
+    expect(u).toContain('--base <ref>')
+    expect(u).toContain('TAIJI_TEST_RELATED_BASE')
+    expect(u).toContain('TAIJI_TEST_RELATED_CAP')
+  })
+})
+
+describe('resolveBaseRef：--base > env > 自动推导（P2-8 恢复）', () => {
+  it('参数优先于 env；env 优先于未设（null = 自动）', () => {
+    expect(resolveBaseRef('main', { TAIJI_TEST_RELATED_BASE: 'dev-1' })).toBe('main')
+    expect(resolveBaseRef(null, { TAIJI_TEST_RELATED_BASE: 'dev-1' })).toBe('dev-1')
+    expect(resolveBaseRef(null, {})).toBeNull()
+    expect(resolveBaseRef(null, { TAIJI_TEST_RELATED_BASE: '' })).toBeNull()
+  })
+})
+
+describe('decidePackageMode：预检枚举结果 → 执行模式（超限回退 / 静态回退 / 无关联）', () => {
+  it('0 关联 → no-related；<=cap → related；>cap → full-fallback', () => {
+    expect(decidePackageMode({ pkgDir: 'packages/runtime', relatedCount: 0, cap: 60 })).toEqual({ mode: 'no-related' })
+    expect(decidePackageMode({ pkgDir: 'packages/runtime', relatedCount: 3, cap: 60 })).toEqual({ mode: 'related' })
+    expect(decidePackageMode({ pkgDir: 'packages/runtime', relatedCount: 60, cap: 60 })).toEqual({ mode: 'related' })
+    expect(decidePackageMode({ pkgDir: 'packages/runtime', relatedCount: 61, cap: 60 })).toEqual({
+      mode: 'full-fallback',
+      reason: 'cap-61-gt-60',
+    })
+  })
+  it('静态不兼容名单（subagent-core）直接回退包全量', () => {
+    expect(decidePackageMode({ pkgDir: 'packages/subagent-core', relatedCount: 2, cap: 60 })).toEqual({
+      mode: 'full-fallback',
+      reason: 'static-fallback-list',
+    })
   })
 })

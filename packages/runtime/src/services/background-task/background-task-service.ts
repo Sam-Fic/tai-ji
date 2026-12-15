@@ -43,6 +43,7 @@ import {
   writeOrphanedTerminalLocked,
 } from '../session/background-task-reaper.js'
 import { withFileLockSync } from '../../utils/file-lock.js'
+import { sanitizeLogValue } from '../../utils/log-sanitize.js'
 import { writeExitedTransitionalLocked, writeKillingStateLocked } from './registry-write.js'
 import { probeProcessStartTimeMs } from './process-probe.js'
 import {
@@ -184,7 +185,7 @@ export class BackgroundTaskService {
     for (const [key, sub] of [...this.outputSubscriptions]) {
       if (sub.sessionId !== sessionId) continue
       this.outputSubscriptions.delete(key)
-      console.log(`${LOG_TAG} outputWatch release sid=${sessionId} taskId=${sub.taskId} reason=session-destroyed subscribers=0`)
+      console.log(`${LOG_TAG} outputWatch release sid=${sanitizeLogValue(sessionId)} taskId=${sanitizeLogValue(sub.taskId)} reason=session-destroyed subscribers=0`)
     }
     this.outputFileWatcher?.unwatchSession(sessionId)
   }
@@ -209,12 +210,12 @@ export class BackgroundTaskService {
     const entry = this.listTasks(sessionId).entries.find((e) => e.taskId === taskId)
     if (!entry || isTerminalBackgroundTaskState(entry.state)) {
       this.releaseOutputSubscription(sessionId, taskId, 'task-terminal')
-      console.log(`${LOG_TAG} outputWatch skip sid=${sessionId} taskId=${taskId} reason=${entry ? 'task-terminal' : 'task-missing'}`)
+      console.log(`${LOG_TAG} outputWatch skip sid=${sanitizeLogValue(sessionId)} taskId=${sanitizeLogValue(taskId)} reason=${entry ? 'task-terminal' : 'task-missing'}`)
       return false
     }
     const watcher = this.outputFileWatcher
     if (!watcher) {
-      console.log(`${LOG_TAG} outputWatch skip sid=${sessionId} taskId=${taskId} reason=no-watcher`)
+      console.log(`${LOG_TAG} outputWatch skip sid=${sanitizeLogValue(sessionId)} taskId=${sanitizeLogValue(taskId)} reason=no-watcher`)
       return false
     }
     const key = outputSubscriptionKey(sessionId, taskId)
@@ -224,18 +225,18 @@ export class BackgroundTaskService {
       if (!watcher.isWatching(sessionId, taskId) && !watcher.watch(sessionId, taskId, existing.outputFile)) {
         // 重挂失败（文件已丢失 / 不可挂）：拆订阅回 watching=false（下次订阅边沿再试）
         this.outputSubscriptions.delete(key)
-        console.log(`${LOG_TAG} outputWatch skip sid=${sessionId} taskId=${taskId} reason=watch-failed`)
+        console.log(`${LOG_TAG} outputWatch skip sid=${sanitizeLogValue(sessionId)} taskId=${sanitizeLogValue(taskId)} reason=watch-failed`)
         return false
       }
-      console.log(`${LOG_TAG} outputWatch subscribe sid=${sessionId} taskId=${taskId} subscribers=${existing.count}`)
+      console.log(`${LOG_TAG} outputWatch subscribe sid=${sanitizeLogValue(sessionId)} taskId=${sanitizeLogValue(taskId)} subscribers=${existing.count}`)
       return true
     }
     if (!watcher.watch(sessionId, taskId, entry.outputFile)) {
-      console.log(`${LOG_TAG} outputWatch skip sid=${sessionId} taskId=${taskId} reason=watch-failed`)
+      console.log(`${LOG_TAG} outputWatch skip sid=${sanitizeLogValue(sessionId)} taskId=${sanitizeLogValue(taskId)} reason=watch-failed`)
       return false
     }
     this.outputSubscriptions.set(key, { sessionId, taskId, count: 1, outputFile: entry.outputFile })
-    console.log(`${LOG_TAG} outputWatch subscribe sid=${sessionId} taskId=${taskId} subscribers=1`)
+    console.log(`${LOG_TAG} outputWatch subscribe sid=${sanitizeLogValue(sessionId)} taskId=${sanitizeLogValue(taskId)} subscribers=1`)
     return true
   }
 
@@ -252,12 +253,12 @@ export class BackgroundTaskService {
     }
     existing.count -= 1
     if (existing.count > 0) {
-      console.log(`${LOG_TAG} outputUnwatch sid=${sessionId} taskId=${taskId} subscribers=${existing.count}`)
+      console.log(`${LOG_TAG} outputUnwatch sid=${sanitizeLogValue(sessionId)} taskId=${sanitizeLogValue(taskId)} subscribers=${existing.count}`)
       return this.outputFileWatcher?.isWatching(sessionId, taskId) ?? false
     }
     this.outputSubscriptions.delete(key)
     this.outputFileWatcher?.unwatch(sessionId, taskId)
-    console.log(`${LOG_TAG} outputUnwatch sid=${sessionId} taskId=${taskId} subscribers=0`)
+    console.log(`${LOG_TAG} outputUnwatch sid=${sanitizeLogValue(sessionId)} taskId=${sanitizeLogValue(taskId)} subscribers=0`)
     return false
   }
 
@@ -266,7 +267,7 @@ export class BackgroundTaskService {
     const key = outputSubscriptionKey(sessionId, taskId)
     if (!this.outputSubscriptions.delete(key)) return
     this.outputFileWatcher?.unwatch(sessionId, taskId)
-    console.log(`${LOG_TAG} outputWatch release sid=${sessionId} taskId=${taskId} reason=${reason} subscribers=0`)
+    console.log(`${LOG_TAG} outputWatch release sid=${sanitizeLogValue(sessionId)} taskId=${sanitizeLogValue(taskId)} reason=${reason} subscribers=0`)
   }
 
   /**
@@ -283,7 +284,7 @@ export class BackgroundTaskService {
       try {
         entries = this.listTasks(sessionId).entries
       } catch (err) {
-        console.warn(`${LOG_TAG} outputWatch reap skipped (registry read failed): sid=${sessionId}`, err instanceof Error ? err.message : err)
+        console.warn(`${LOG_TAG} outputWatch reap skipped (registry read failed): sid=${sanitizeLogValue(sessionId)}`, err instanceof Error ? err.message : err)
         continue
       }
       const byId = new Map(entries.map((e) => [e.taskId, e]))
@@ -407,13 +408,13 @@ export class BackgroundTaskService {
           return { kind: 'already-exited' }
         } catch (err) {
           // ⑤ 终态写失败：条目停留原状态（下次 app 启动 reaper 全量扫描兜底 / 属主活由 exit-collector 收尾）
-          console.warn(`${LOG_TAG} dead-entry terminal write failed: taskId=${taskId}`, err instanceof Error ? err.message : err)
+          console.warn(`${LOG_TAG} dead-entry terminal write failed: taskId=${sanitizeLogValue(taskId)}`, err instanceof Error ? err.message : err)
           return { kind: 'write-failed' }
         }
       })
     } catch (err) {
       // ⑤：锁获取失败（预算耗尽 fail-fast）同归写路径失败，中止 kill
-      console.warn(`${LOG_TAG} registry lock failed, aborting dead-entry finalize: taskId=${taskId}`, err instanceof Error ? err.message : err)
+      console.warn(`${LOG_TAG} registry lock failed, aborting dead-entry finalize: taskId=${sanitizeLogValue(taskId)}`, err instanceof Error ? err.message : err)
       return { killed: false, reason: 'registry-write-failed' }
     }
     return this.settleOutcome(registryPath, outcome, undefined)
@@ -503,7 +504,7 @@ export class BackgroundTaskService {
             }
             return { kind: 'already-exited' } as const
           } catch (err) {
-            console.warn(`${LOG_TAG} in-lock terminal write failed: taskId=${taskId}`, err instanceof Error ? err.message : err)
+            console.warn(`${LOG_TAG} in-lock terminal write failed: taskId=${sanitizeLogValue(taskId)}`, err instanceof Error ? err.message : err)
             return { kind: 'write-failed' } as const
           }
         }
@@ -518,13 +519,13 @@ export class BackgroundTaskService {
           return { kind: 'signal-orphan', fresh } as const
         } catch (err) {
           // ⑤：intent 预写失败 → 中止 kill（未发信号则不杀）
-          console.warn(`${LOG_TAG} killing pre-write failed: taskId=${taskId}`, err instanceof Error ? err.message : err)
+          console.warn(`${LOG_TAG} killing pre-write failed: taskId=${sanitizeLogValue(taskId)}`, err instanceof Error ? err.message : err)
           return { kind: 'write-failed' } as const
         }
       })
     } catch (err) {
       // ⑤：锁预算耗尽 fail-fast → 中止 kill，条目停留原状态
-      console.warn(`${LOG_TAG} registry lock failed, aborting kill: taskId=${taskId}`, err instanceof Error ? err.message : err)
+      console.warn(`${LOG_TAG} registry lock failed, aborting kill: taskId=${sanitizeLogValue(taskId)}`, err instanceof Error ? err.message : err)
       return { killed: false, reason: 'registry-write-failed' }
     }
     return this.settleOutcome(registryPath, outcome, current.pid)
