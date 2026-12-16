@@ -4296,9 +4296,10 @@ export interface ServerMessageMapBase {
   // message.thinking_start / message.thinking_end：pi message_update 子事件直译帧（此前
   // 无 payload 契约、走 ServerMessageMap 的 Record 占位——加 timestamp 字段前先立契约）。
   // wire 双生产形态：event-adapter 直译带 contentIndex（pi thinking_start 自带）；mock 传输
-  // 带 thinkingId（legacy registry 的块 id 幂等键，可选）。生产 filelog 路径 core 丢弃这两帧
-  //（思考起止以 thinking_delta 建块 + block_end 闭合为准），契约登记的是 legacy 分区消费的
-  // 真实 wire 形态。timestamp = 出站盖章（同约定）。
+  // 带 thinkingId（legacy registry 的块 id 幂等键，可选）。生产 filelog 路径 core 消费
+  // thinking_start 登记建块起点（thinkingStartStamps，取用序 = 登记戳 → 建块帧戳），
+  // thinking_end 不单独建块（思考起止以 thinking_delta 建块 + block_end 闭合为准）；
+  // 契约登记的是 legacy 分区消费的真实 wire 形态。timestamp = 出站盖章（同约定）。
   'message.thinking_start': { sessionId: string; thinkingId?: string; contentIndex?: number; timestamp?: number }
   'message.thinking_end': { sessionId: string; timestamp?: number }
 
