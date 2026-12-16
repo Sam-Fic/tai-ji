@@ -1,0 +1,883 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>taiji 移动端 · 远程目录浏览器（Sheet）demo</title>
+<style>
+  /* ───────────────────────────────────────────────────────────────────────────
+     tokens：太极纯灰暗色族（对齐 renderer style.css :root）
+     + 移动尺度层 --m-*（对齐 @taiji/ui mobile-tokens.css 字面）
+     ─────────────────────────────────────────────────────────────────────────── */
+  :root {
+    --bg-stage: #111114;
+    --bg: #242428;
+    --bg-elevated: #323236;
+    --bg-input: #1d1d20;
+    --bg-card: #2d2d30;
+    --border: rgba(255,255,255,0.07);
+    --border-strong: rgba(255,255,255,0.13);
+    --fg: #e6e6e6;
+    --fg-2: #d2d2d2;
+    --mid: #949494;
+    --faint: #525257;
+    --accent: #7fb89c;
+    --accent-hover: #92c7ae;
+    --accent-fg: #152019;
+    --accent-soft: rgba(127,184,156,0.10);
+    --danger: #bf6b6b;
+    --danger-text: #d9a0a0;
+    --danger-soft: rgba(191,107,107,0.10);
+    --scrim: rgba(0,0,0,0.4);
+    --shadow-2: 0 8px 24px rgba(0,0,0,0.4);
+
+    --font: -apple-system, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+    /* 移动尺度层（mobile-tokens.css 字面）：触控热区 / 列表行高 / 页边距 / Sheet 圆角与最大高 / 动效曲线 */
+    --m-tap: 44px;
+    --m-row-h: 64px;
+    --m-gutter: 16px;
+    --m-radius-sheet: 16px;
+    --m-sheet-max: 90%;
+    --m-ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+    --m-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+
+    /* demo 专属：模拟安全区。真机 = env(safe-area-inset-bottom)，桌面浏览器恒 0，故用变量模拟 12px */
+    --safe-bottom: 12px;
+    --z-sheet: 1000;      /* 一级 Sheet（新建任务）遮罩 / 面板 +1 */
+    --z-sheet-2: 1010;    /* 二级 Sheet（目录浏览器）叠层 */
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { min-height: 100%; }
+  body {
+    font-family: var(--font);
+    background: #0a0a0c;
+    color: var(--fg);
+    font-size: 13px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  button { font-family: inherit; border: 0; background: none; color: inherit; cursor: pointer; font-size: inherit; }
+  button:disabled { cursor: default; }
+  input, textarea { font-family: inherit; }
+  .ic { flex: none; display: block; }
+
+  /* ───────────────────────────────────────────────────────────────────────────
+     演示页布局：手机外框居中 + 侧边说明
+     ─────────────────────────────────────────────────────────────────────────── */
+  .stage {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 40px;
+    padding: 32px 24px;
+    flex-wrap: wrap;
+  }
+  .phone {
+    position: relative;
+    flex: none;
+    padding: 12px;
+    border-radius: 42px;
+    background: var(--bg-input);
+    box-shadow: 0 0 0 1px var(--border-strong), var(--shadow-2);
+  }
+  /* 机身侧键（纯装饰） */
+  .phone::before, .phone::after {
+    content: ""; position: absolute; left: -3px; width: 3px; border-radius: 2px 0 0 2px;
+    background: var(--bg-elevated);
+  }
+  .phone::before { top: 150px; height: 34px; box-shadow: 0 48px 0 var(--bg-elevated); }
+  .phone::after  { top: 212px; height: 58px; }
+  .screen {
+    position: relative;
+    width: 390px;
+    height: 760px;
+    border-radius: 32px;
+    overflow: hidden;
+    background: var(--bg-stage);
+    display: flex;
+    flex-direction: column;
+    font-size: 13px;
+  }
+  /* 手机内部不显示滚动条（真机形态） */
+  .screen * { scrollbar-width: none; }
+  .screen *::-webkit-scrollbar { display: none; }
+
+  .home-bar {
+    position: absolute; left: 50%; bottom: 8px; width: 134px; height: 5px; border-radius: 3px;
+    background: var(--faint); transform: translateX(-50%); pointer-events: none; z-index: 1300;
+  }
+  .island {
+    position: absolute; top: 12px; left: 50%; width: 110px; height: 30px; border-radius: 20px;
+    background: var(--bg-input); transform: translateX(-50%); pointer-events: none; z-index: 1300;
+  }
+
+  .side { width: 300px; font-size: 12px; color: var(--mid); line-height: 1.65; }
+  .side h1 { font-size: 15px; font-weight: 600; color: var(--fg); margin-bottom: 10px; }
+  .side h2 { font-size: 12px; font-weight: 600; color: var(--fg-2); margin: 14px 0 4px; }
+  .side ol { padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
+  .side p + p { margin-top: 4px; }
+  .side code { font-family: var(--mono); font-size: 11px; color: var(--accent); background: var(--bg-input); padding: 0 4px; border-radius: 3px; white-space: nowrap; }
+  .side .tag { display: inline-block; font-size: 11px; color: var(--mid); background: var(--bg-card); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; margin-bottom: 10px; }
+
+  /* ───────────────────────────────────────────────────────────────────────────
+     底层页面：会话列表骨架（SessionsScreen 形态）
+     ─────────────────────────────────────────────────────────────────────────── */
+  .statusbar {
+    flex: none; height: 44px; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 28px 0 32px; font-size: 13px; font-weight: 600; color: var(--fg);
+  }
+  .statusbar .ic { color: var(--fg-2); }
+
+  .topbar {
+    flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 4px 12px;
+  }
+  .topbar .left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .btn-icon-36 {
+    width: 36px; height: 36px; border-radius: 10px; display: flex; align-items: center; justify-content: center;
+    background: var(--bg); border: 1px solid var(--border); color: var(--fg-2);
+  }
+  .btn-icon-36:hover { background: var(--bg-elevated); }
+  .topbar h1 { font-size: 15px; font-weight: 700; line-height: 1.32; color: var(--fg); }
+  .topbar .right { display: flex; align-items: center; gap: 4px; }
+  .seg {
+    display: flex; align-items: center; height: var(--m-tap); border: 1px solid var(--border);
+    border-radius: 8px; background: var(--bg); overflow: hidden;
+  }
+  .seg button {
+    height: 100%; padding: 0 8px; font-size: 12px; font-weight: 500; color: var(--mid);
+    transition: color .15s;
+  }
+  .seg button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+  .btn-new {
+    display: flex; align-items: center; gap: 6px; height: var(--m-tap); padding: 0 12px;
+    border-radius: 8px; font-size: 13px; font-weight: 600; color: var(--fg);
+  }
+  .btn-new:hover { background: var(--bg-card); }
+
+  .search-wrap { flex: none; padding: 0 16px 8px; }
+  .search-box {
+    position: relative; height: var(--m-tap); border-radius: 12px; background: var(--bg-input);
+    border: 1px solid var(--border); display: flex; align-items: center;
+  }
+  .search-box .ic { position: absolute; left: 12px; color: var(--mid); }
+  .search-box input {
+    flex: 1; height: 100%; border: 0; background: transparent; color: var(--fg);
+    font-size: 15px; padding: 0 12px 0 38px; outline: none;
+  }
+  .search-box input::placeholder { color: var(--faint); }
+
+  .sess-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 24px; display: flex; flex-direction: column; gap: 6px; }
+  .sess-group { font-size: 11px; color: var(--mid); padding: 8px 8px 2px; }
+  .sess-row {
+    min-height: 72px; padding: 12px; border-radius: 8px; background: var(--bg-card);
+    border: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px;
+  }
+  .sess-row .l1 { display: flex; align-items: center; gap: 6px; }
+  .sess-row .t { font-size: 13px; font-weight: 500; color: var(--fg); flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sess-row .time { font-family: var(--mono); font-size: 11px; color: var(--faint); flex: none; }
+  .sess-row .x { font-size: 12px; color: var(--mid); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
+
+  /* ───────────────────────────────────────────────────────────────────────────
+     Sheet（mobile-renderer 唯一浮层范式）：遮罩 + 底部面板
+     - 进场 translateY(100%→0)，退场回落；关态用 visibility 延迟隐藏保证退场动画可见
+     ─────────────────────────────────────────────────────────────────────────── */
+  .scrim {
+    position: absolute; inset: 0; background: var(--scrim);
+    opacity: 0; pointer-events: none; transition: opacity 220ms var(--m-ease-enter);
+  }
+  .scrim.open { opacity: 1; pointer-events: auto; }
+  .scrim-l1 { z-index: var(--z-sheet); }
+  .scrim-l2 { z-index: var(--z-sheet-2); }
+
+  .sheet {
+    position: absolute; left: 0; right: 0; bottom: 0;
+    display: flex; flex-direction: column;
+    max-height: var(--m-sheet-max);
+    border-radius: var(--m-radius-sheet) var(--m-radius-sheet) 0 0;
+    visibility: hidden;
+    transform: translateY(100%);
+    transition: transform 200ms var(--m-ease-exit), visibility 0s linear 200ms;
+    will-change: transform;
+  }
+  .sheet.open {
+    visibility: visible; transform: translateY(0);
+    transition: transform 250ms var(--m-ease-enter), visibility 0s;
+  }
+  .sheet-l1 { z-index: calc(var(--z-sheet) + 1); background: var(--bg-elevated); box-shadow: var(--shadow-2); }
+  .sheet-l2 {
+    z-index: calc(var(--z-sheet-2) + 1);
+    height: var(--m-sheet-max);
+    background: var(--bg); border: 1px solid var(--border); border-bottom: 0;
+    box-shadow: var(--shadow-2);
+  }
+  .grip-zone { flex: none; height: 26px; display: flex; align-items: center; justify-content: center; }
+  .grip { width: 36px; height: 4px; border-radius: 999px; background: var(--border-strong); }
+  .sheet-l2 .grip { width: 44px; }
+
+  .sheet-title { flex: none; padding: 0 var(--m-gutter) 4px; font-size: 15px; font-weight: 600; line-height: 1.32; color: var(--fg); }
+  .sheet-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 8px var(--m-gutter) 16px; display: flex; flex-direction: column; gap: 12px; }
+  .sheet-foot {
+    flex: none; display: flex; gap: 8px; padding: 12px var(--m-gutter);
+    padding-bottom: calc(12px + var(--safe-bottom)); border-top: 1px solid var(--border);
+  }
+  .sheet-foot > button { flex: 1; }
+
+  .field { display: flex; flex-direction: column; gap: 6px; }
+  .field-label { font-size: 12px; color: var(--mid); }
+  .textarea, .cwd-field {
+    width: 100%; background: var(--bg-input); border: 1px solid var(--border); border-radius: 8px;
+    color: var(--fg); font-size: 13px; padding: 10px 12px; outline: none; resize: none;
+  }
+  .textarea { min-height: 84px; line-height: 1.5; }
+  .textarea:focus { border-color: var(--border-strong); }
+  .textarea::placeholder { color: var(--faint); }
+  .cwd-field { display: flex; align-items: center; gap: 8px; min-height: 44px; font-family: var(--mono); font-size: 12px; }
+  .cwd-field .host { color: var(--mid); flex: none; }
+  .cwd-field .txt { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cwd-field.unset .txt { color: var(--faint); font-family: var(--font); }
+
+  /* 项目 chip 行：目录 chip + 「浏览主机…」小按钮（视觉 32px，热区 44px） */
+  .chip-row { display: flex; align-items: center; gap: 8px; overflow-x: auto; }
+  .dir-chip, .browse-btn { flex: none; height: var(--m-tap); display: flex; align-items: center; }
+  .dir-chip .pill, .browse-btn .pill {
+    display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 8px;
+    border: 1px solid var(--border-strong); background: var(--bg-card); font-size: 12px; font-weight: 500; color: var(--fg-2);
+    transition: background .15s, border-color .15s;
+  }
+  .dir-chip .pill { color: var(--fg); }
+  .dir-chip .ic { color: var(--mid); }
+  .dir-chip.selected .pill { border-color: var(--accent); background: var(--accent-soft); }
+  .dir-chip.selected .ic { color: var(--accent); }
+  .dir-chip .chip-host, .browse-btn .chip-host {
+    display: inline-flex; align-items: center; gap: 4px; font-family: var(--mono); font-size: 10.5px;
+    color: var(--accent); background: var(--accent-soft); border-radius: 999px; padding: 1px 7px;
+  }
+  .dir-chip .chip-host { display: none; }
+  .dir-chip.selected .chip-host { display: inline-flex; }
+  .chip-host::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+  .dir-chip:hover .pill, .browse-btn:hover .pill { background: var(--bg-elevated); }
+  .dir-chip.selected:hover .pill { background: var(--accent-soft); }
+  .browse-btn .pill { color: var(--fg-2); font-weight: 400; }
+  .browse-btn .ic { color: var(--mid); }
+
+  /* ───────────────────────────────────────────────────────────────────────────
+     目录浏览器 Sheet（二级）
+     ─────────────────────────────────────────────────────────────────────────── */
+  .bh-head { flex: none; height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 4px 0 var(--m-gutter); }
+  .bh-title { font-size: 15px; font-weight: 600; color: var(--fg); }
+  .host-badge {
+    display: inline-flex; align-items: center; gap: 5px; font-family: var(--mono); font-size: 10.5px;
+    color: var(--accent); background: var(--accent-soft); border-radius: 999px; padding: 2px 9px;
+  }
+  .host-badge::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+  .icon-btn-44 {
+    width: var(--m-tap); height: var(--m-tap); border-radius: 8px;
+    display: flex; align-items: center; justify-content: center; color: var(--mid); flex: none;
+  }
+  .icon-btn-44:hover { background: var(--bg-card); color: var(--fg); }
+  .bh-head .icon-btn-44 { margin-left: auto; }
+
+  /* 面包屑行：横向可滚动 + 右侧固定「向上」 */
+  .crumb-row { flex: none; height: var(--m-tap); display: flex; align-items: center; gap: 4px; padding: 0 8px 0 8px; }
+  .crumbs {
+    flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 0;
+    overflow-x: auto; white-space: nowrap;
+  }
+  .crumb {
+    height: 100%; display: inline-flex; align-items: center; padding: 0 6px; flex: none;
+    font-family: var(--mono); font-size: 11.5px; color: var(--mid); border-radius: 6px;
+  }
+  .crumb:hover { color: var(--fg); background: var(--bg-card); }
+  .crumb.current { color: var(--fg); font-weight: 600; pointer-events: none; }
+  .crumb-sep { color: var(--faint); font-size: 11px; flex: none; }
+  .up-btn {
+    border: 1px solid var(--border); background: transparent; color: var(--fg-2);
+  }
+  .up-btn:hover:not(:disabled) { background: var(--bg-card); border-color: var(--border-strong); }
+  .up-btn:disabled { opacity: .35; }
+
+  /* 快捷行：视觉 32px 胶囊，容器 44px 热区 */
+  .quick-row { flex: none; height: var(--m-tap); display: flex; align-items: center; gap: 8px; padding: 0 var(--m-gutter); overflow-x: auto; }
+  .quick { flex: none; height: 100%; display: flex; align-items: center; }
+  .quick .pill {
+    display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 11px; border-radius: 999px;
+    background: var(--bg-card); border: 1px solid var(--border); font-size: 11.5px; color: var(--fg-2);
+    transition: background .15s, border-color .15s;
+  }
+  .quick .ic { color: var(--mid); }
+  .quick.recent .ic { color: var(--accent); }
+  .quick:hover .pill { border-color: var(--border-strong); background: var(--bg-elevated); }
+  .quick.active .pill { border-color: var(--accent); background: var(--accent-soft); color: var(--fg); }
+
+  /* 路径行：只读主机前缀 + 输入 */
+  .path-row { flex: none; padding: 4px var(--m-gutter) 10px; }
+  .path-field {
+    display: flex; align-items: center; height: var(--m-tap); background: var(--bg-input);
+    border: 1px solid var(--border); border-radius: 8px; padding-right: 10px;
+    transition: border-color .15s;
+  }
+  .path-field:focus-within { border-color: var(--accent); }
+  .path-prefix {
+    flex: none; align-self: stretch; display: flex; align-items: center; padding: 0 10px 0 12px;
+    font-family: var(--mono); font-size: 11px; color: var(--mid); border-right: 1px solid var(--border);
+  }
+  .path-input {
+    flex: 1; min-width: 0; height: 100%; border: 0; background: transparent; outline: none;
+    color: var(--fg); font-family: var(--mono); font-size: 12px; padding: 0 10px;
+  }
+  .path-input::placeholder { color: var(--faint); }
+
+  /* 目录列表 */
+  .dir-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; border-top: 1px solid var(--border); }
+  .dir-row {
+    display: flex; align-items: center; gap: 12px; width: 100%; height: var(--m-row-h);
+    padding: 0 var(--m-gutter); border-bottom: 1px solid var(--border); text-align: left;
+    color: var(--fg); font-size: 13px;
+  }
+  .dir-row:hover, .dir-row:active { background: var(--bg-card); }
+  .dir-row .dir { color: var(--accent); }
+  .dir-row .name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dir-row .tail { margin-left: auto; color: var(--faint); }
+  .dir-row.hidden { color: var(--mid); }
+  .dir-row.hidden .name { font-family: var(--mono); font-size: 12.5px; }
+  .dir-row.locked .dir { color: var(--faint); }
+
+  /* 骨架加载（模拟远程往返） */
+  .skeleton { padding: 0 }
+  .sk-row { display: flex; align-items: center; gap: 12px; height: var(--m-row-h); padding: 0 var(--m-gutter); border-bottom: 1px solid var(--border); }
+  .sk-ic, .sk-line {
+    border-radius: 4px; flex: none;
+    background: linear-gradient(90deg, var(--bg-card) 25%, var(--bg-elevated) 50%, var(--bg-card) 75%);
+    background-size: 200% 100%; animation: shimmer 1.1s infinite;
+  }
+  .sk-ic { width: 20px; height: 20px; }
+  .sk-line { height: 12px; }
+  @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+
+  /* 空目录（EmptyState 范式） */
+  .empty {
+    height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+    color: var(--mid); font-size: 13px;
+  }
+  .empty .ic { color: var(--faint); }
+
+  /* 错误态 */
+  .err-block {
+    margin: 16px; padding: 18px 14px 14px; display: flex; flex-direction: column; align-items: center; gap: 6px;
+    text-align: center; border: 1px solid var(--danger); border-radius: 12px; background: var(--danger-soft);
+  }
+  .err-block .err-ic { color: var(--danger); margin-bottom: 4px; }
+  .err-title { font-size: 13px; font-weight: 500; color: var(--danger-text); }
+  .err-path { font-family: var(--mono); font-size: 11.5px; color: var(--mid); word-break: break-all; }
+  .err-actions { display: flex; gap: 8px; margin-top: 8px; }
+  .err-actions .btn { flex: none; }
+
+  /* 底部操作栏 */
+  .bh-foot {
+    flex: none; display: flex; align-items: center; gap: 8px; padding: 10px var(--m-gutter);
+    padding-bottom: calc(12px + var(--safe-bottom)); border-top: 1px solid var(--border); background: var(--bg);
+  }
+  .sel { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .sel-label { font-size: 11px; color: var(--mid); }
+  .sel-path {
+    display: block; align-self: flex-start; min-width: 0; max-width: 100%; padding: 3px 8px; border-radius: 6px; background: var(--accent-soft);
+    font-family: var(--mono); font-size: 11.5px; color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .sel-path:empty { background: none; }
+  .sel-path:empty::before { content: "—"; color: var(--faint); }
+
+  /* 按钮 */
+  .btn {
+    height: var(--m-tap); padding: 0 14px; border-radius: 8px; font-size: 13px; font-weight: 500;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: none;
+    transition: background .15s, color .15s;
+  }
+  .btn-ghost { color: var(--fg-2); }
+  .btn-ghost:hover { background: var(--bg-card); }
+  .btn-outline { color: var(--fg-2); border: 1px solid var(--border-strong); background: var(--bg-card); }
+  .btn-outline:hover { background: var(--bg-elevated); }
+  .btn-primary { background: var(--accent); color: var(--accent-fg); font-weight: 600; }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+  .btn-primary:disabled { opacity: .4; }
+
+  /* toast：壳底部居中上滑，2s 自动撤 */
+  .toast {
+    position: absolute; left: 50%; bottom: calc(64px + var(--safe-bottom)); z-index: 1200;
+    transform: translate(-50%, 12px); opacity: 0; pointer-events: none;
+    display: flex; align-items: center; gap: 8px; max-width: calc(100% - 48px);
+    padding: 8px 12px; border-radius: 8px; background: var(--bg-elevated); border: 1px solid var(--border);
+    box-shadow: var(--shadow-2); font-size: 12px; color: var(--fg);
+    transition: opacity 220ms var(--m-ease-enter), transform 220ms var(--m-ease-enter);
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .toast .ic { color: var(--accent); }
+  .toast span { min-width: 0; word-break: break-all; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .sheet, .scrim, .toast { transition-duration: 1ms; }
+    .sk-ic, .sk-line { animation: none; }
+  }
+</style>
+</head>
+<body>
+
+<div class="stage">
+  <!-- ── 手机外框：机身 12px 包边，内部视口 390×760 ── -->
+  <div class="phone">
+    <div class="screen" id="screen">
+
+      <!-- 底层页面：会话列表 -->
+      <div class="island" aria-hidden="true"></div>
+      <div class="statusbar" aria-hidden="true">
+        <span>9:41</span>
+        <svg class="ic" width="22" height="12" viewBox="0 0 24 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="1" width="18" height="10" rx="2.5"/><path d="M22 4v4"/></svg>
+      </div>
+
+      <div class="topbar">
+        <div class="left">
+          <button type="button" class="btn-icon-36" aria-label="设置" title="设置">
+            <svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/></svg>
+          </button>
+          <h1>会话</h1>
+        </div>
+        <div class="right">
+          <div class="seg" role="group" aria-label="分组方式">
+            <button type="button" aria-pressed="true">按时间</button>
+            <button type="button" aria-pressed="false">按项目</button>
+            <button type="button" aria-pressed="false">按状态</button>
+          </div>
+          <button type="button" class="btn-new" id="newTaskBtn" data-testid="sessions-new-task" aria-label="新建任务" title="新建任务">
+            <svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+            新建
+          </button>
+        </div>
+      </div>
+
+      <div class="search-wrap">
+        <div class="search-box">
+          <svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <input type="text" placeholder="搜索会话…" aria-label="搜索会话">
+        </div>
+      </div>
+
+      <div class="sess-list" aria-label="会话列表">
+        <p class="sess-group">进行中</p>
+        <div class="sess-row">
+          <div class="l1"><span class="dot" aria-hidden="true"></span><span class="t">修复 Sheet 关闭焦点归还</span><span class="time">2 分钟前</span></div>
+          <div class="x">好的，我先检查 sheet-manager 的三分支守卫消费点…</div>
+        </div>
+        <div class="sess-row">
+          <div class="l1"><span class="dot" aria-hidden="true"></span><span class="t">移动端远程目录浏览器</span><span class="time">刚刚</span></div>
+          <div class="x">唯一浮层形态 = Sheet，主机徽标恒显…</div>
+        </div>
+        <p class="sess-group">最近</p>
+        <div class="sess-row">
+          <div class="l1"><span class="t">整理 docs/todo 登记项</span><span class="time">昨天</span></div>
+          <div class="x">feat-remote-host-open-cwd</div>
+        </div>
+        <div class="sess-row">
+          <div class="l1"><span class="t">pnpm store 布局排查</span><span class="time">3 天前</span></div>
+          <div class="x">ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY</div>
+        </div>
+        <div class="sess-row">
+          <div class="l1"><span class="t">dev 分支队列同步</span><span class="time">上周</span></div>
+          <div class="x">dev-queue.md 更新到 0.13.12 位线</div>
+        </div>
+      </div>
+
+      <!-- ── 一级 Sheet：新建任务 ── -->
+      <div class="scrim scrim-l1" id="taskScrim"></div>
+      <section class="sheet sheet-l1" id="taskSheet" role="dialog" aria-modal="true" aria-label="新建任务" data-testid="new-task-sheet">
+        <div class="grip-zone" aria-hidden="true"><span class="grip"></span></div>
+        <h2 class="sheet-title">新建任务</h2>
+        <div class="sheet-body">
+          <div class="field">
+            <span class="field-label">关联项目</span>
+            <div class="chip-row" data-testid="new-task-chip-row">
+              <button type="button" class="dir-chip" id="dirChip" data-testid="new-task-chip-cwd" aria-haspopup="dialog">
+                <span class="pill">
+                  <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+                  <span id="chipLabel">选择目录</span>
+                  <span class="chip-host">dev-box-01</span>
+                </span>
+              </button>
+              <button type="button" class="browse-btn" id="browseBtn" data-testid="new-task-browse-host" aria-haspopup="dialog">
+                <span class="pill">
+                  <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="m16 13 3-3-3-3"/><path d="M4 16v-3a2 2 0 0 1 2-2h13"/></svg>
+                  浏览主机…
+                </span>
+              </button>
+            </div>
+          </div>
+          <label class="field">
+            <span class="field-label">项目路径</span>
+            <div class="cwd-field unset" id="cwdField" data-testid="new-task-cwd">
+              <span class="host">dev-box-01:</span>
+              <span class="txt" id="cwdText">未选择——点上方「浏览主机…」选择主机目录</span>
+            </div>
+          </label>
+          <label class="field">
+            <span class="field-label">第一条消息</span>
+            <textarea class="textarea" id="firstMsg" rows="3" placeholder="描述任务…" data-testid="new-task-message"></textarea>
+          </label>
+        </div>
+        <footer class="sheet-foot">
+          <button type="button" class="btn btn-ghost" id="taskCancel" data-testid="new-task-cancel">取消</button>
+          <button type="button" class="btn btn-primary" id="taskSubmit" data-testid="new-task-submit" disabled>创建并发送</button>
+        </footer>
+      </section>
+
+      <!-- ── 二级 Sheet：浏览主机目录（覆盖在新建任务之上） ── -->
+      <div class="scrim scrim-l2" id="browserScrim"></div>
+      <section class="sheet sheet-l2" id="browserSheet" role="dialog" aria-modal="true" aria-label="浏览主机目录" data-testid="directory-browser">
+        <div class="grip-zone" aria-hidden="true"><span class="grip"></span></div>
+        <header class="bh-head">
+          <span class="bh-title">浏览主机目录</span>
+          <span class="host-badge" data-testid="browser-host">dev-box-01</span>
+          <button type="button" class="icon-btn-44" id="browserClose" aria-label="关闭" title="关闭">
+            <svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
+        </header>
+
+        <div class="crumb-row">
+          <nav class="crumbs" id="crumbs" data-testid="dir-crumbs" aria-label="当前路径"></nav>
+          <button type="button" class="icon-btn-44 up-btn" id="upBtn" data-testid="dir-up" aria-label="返回上级" title="向上">
+            <svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>
+          </button>
+        </div>
+
+        <div class="quick-row" id="quickRow" data-testid="dir-quick-row"></div>
+
+        <div class="path-row">
+          <label class="path-field">
+            <span class="path-prefix">dev-box-01:</span>
+            <input type="text" class="path-input" id="pathInput" data-testid="dir-path-input" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="输入绝对路径，回车跳转" aria-label="主机绝对路径">
+          </label>
+        </div>
+
+        <div class="dir-list" id="dirList" data-testid="dir-list"></div>
+
+        <footer class="bh-foot">
+          <div class="sel">
+            <span class="sel-label">将打开</span>
+            <span class="sel-path" id="selPath" data-testid="selected-path"></span>
+          </div>
+          <button type="button" class="btn btn-ghost" id="btnCancel" data-testid="browser-cancel">取消</button>
+          <button type="button" class="btn btn-primary" id="btnConfirm" data-testid="confirm-dir" disabled>选择此目录</button>
+        </footer>
+      </section>
+
+      <div class="toast" id="toast" role="status" aria-live="polite" data-testid="shell-toast">
+        <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+        <span id="toastText"></span>
+      </div>
+
+      <div class="home-bar" aria-hidden="true"></div>
+    </div>
+  </div>
+
+  <aside class="side">
+    <span class="tag">交互 demo · 可离线打开</span>
+    <h1>taiji 移动端 · 远程目录浏览器</h1>
+    <p>手机 WS 直连 runtime（无 Electron IPC），目录浏览器在移动端不是「远程特判」而是<b>唯一形态</b>，主机徽标恒显。</p>
+
+    <h2>交互流</h2>
+    <ol>
+      <li>右上「新建」→ 新建任务 Sheet 底部升起</li>
+      <li>点「选择目录」chip 或「浏览主机…」→ 目录浏览器以二级 Sheet 覆盖弹出</li>
+      <li>面包屑祖先回跳 / 右侧「向上」（根目录置灰）/ 快捷 chips / 路径输入回车（支持 <code>~</code> 展开）</li>
+      <li>点行进入子目录，每次导航先出骨架再出列表</li>
+      <li>「选择此目录」→ 两层 Sheet 依次收起 → chip 回填目录名 + toast</li>
+    </ol>
+
+    <h2>错误态与空态</h2>
+    <p>进入 <code>/home/zhushanwen</code> 后点带锁的 <code>.ssh</code> 行，或在路径框输入 <code>/root</code> 回车 → 权限不足错误块（重试 / 返回上级）。</p>
+    <p><code>projects/archived</code> 为空目录；<code>/tmp</code> 同样为空。</p>
+
+    <h2>还原 mobile-renderer Sheet 范式</h2>
+    <p>唯一浮层 = 底部 Sheet（<code>@taiji/ui</code> Sheet 原语形态：顶圆角 16 / 最大高 90% / 把手 / 底栏固定 + 安全区 <code>env(safe-area-inset-bottom)</code>，demo 以 12px 模拟）。不新开路由态、不用居中 Dialog / Popover。</p>
+    <p>二级 Sheet 取「覆盖」形态：新建任务 Sheet 留在底层被遮罩压暗；另一形态 = 先把新建 Sheet 收到半高再弹出，两者任选其一。</p>
+    <p>列表行 64px（<code>--m-row-h</code>），触控热区 ≥44px（<code>--m-tap</code>），快捷 chips 视觉 32px、容器 44px 热区。</p>
+  </aside>
+</div>
+
+<script>
+// ── mock 主机文件树（与桌面 demo 同一棵树；null = 无权限）──
+const HOME = '/home/zhushanwen'
+const TREE = {
+  '/': ['home', 'opt', 'etc', 'srv', 'var', 'tmp'],
+  '/home': ['zhushanwen'],
+  '/home/zhushanwen': ['projects', 'documents', 'downloads', '.ssh', '.config'],
+  '/home/zhushanwen/projects': ['tai-ji', 'zsw-skills', 'useful-dev-tools', 'archived'],
+  '/home/zhushanwen/projects/tai-ji': ['packages', 'apps', 'extensions', 'docs', 'scripts', '.git', 'node_modules'],
+  '/home/zhushanwen/projects/tai-ji/packages': ['runtime', 'renderer', 'core', 'shared', 'ui', 'mobile-renderer'],
+  '/home/zhushanwen/projects/tai-ji/apps': ['electron'],
+  '/home/zhushanwen/projects/tai-ji/docs': ['adr', 'architecture', 'testing', 'todo'],
+  '/home/zhushanwen/projects/tai-ji/scripts': ['merge'],
+  '/home/zhushanwen/projects/zsw-skills': ['skills', 'agents', '.git'],
+  '/home/zhushanwen/projects/useful-dev-tools': ['claude-code-tool', '.git'],
+  '/home/zhushanwen/projects/archived': [],
+  '/srv': ['taiji-workspaces'],
+  '/srv/taiji-workspaces': ['main', 'dev-0.13.12'],
+  '/opt': ['homebrew'],
+  '/etc': ['nginx', 'systemd'],
+  '/var': ['log'],
+  '/tmp': [],
+  '/root': null,
+  '/home/zhushanwen/documents': ['screenshots'],
+  '/home/zhushanwen/downloads': [],
+  '/home/zhushanwen/.ssh': null,
+}
+const HIDDEN = new Set(['.git', '.ssh', '.config', 'node_modules'])
+const LOCKED = new Set(['.ssh'])
+const QUICK = [
+  { label: '主目录', path: HOME, icon: 'house' },
+  { label: '默认会话目录', path: '/srv/taiji-workspaces', icon: 'folder' },
+  { label: '最近 tai-ji', path: HOME + '/projects/tai-ji', icon: 'clock', recent: true },
+  { label: '最近 zsw-skills', path: HOME + '/projects/zsw-skills', icon: 'clock', recent: true },
+]
+const INITIAL_PATH = HOME + '/projects'
+const RPC_LATENCY_MS = 200 // 模拟远程 file.listDir 往返
+
+// ── 图标（inline SVG 手绘）──
+const ICONS = {
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  'chevron-right': '<path d="m9 18 6-6-6-6"/>',
+  'chevron-left': '<path d="m15 18-6-6 6-6"/>',
+  house: '<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  alert: '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
+  'arrow-up': '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+}
+function icon(name, size = 16, sw = 2, cls = 'ic') {
+  return `<svg class="${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`
+}
+
+const $ = id => document.getElementById(id)
+const crumbsEl = $('crumbs'), listEl = $('dirList'), upBtn = $('upBtn'), pathInput = $('pathInput')
+const selPath = $('selPath'), btnConfirm = $('btnConfirm')
+const chipEl = $('dirChip'), chipLabel = $('chipLabel'), cwdField = $('cwdField'), cwdText = $('cwdText')
+const taskSheet = $('taskSheet'), taskScrim = $('taskScrim'), browserSheet = $('browserSheet'), browserScrim = $('browserScrim')
+
+// ── 状态 ──
+let currentPath = INITIAL_PATH   // 浏览器所在路径（含进入失败的路径：面包屑/向上/输入框以它为准）
+let readable = false             // 当前路径是否可读（不可读时「将打开」为 — 且禁止选择）
+let selectedDir = null           // 已回填到 chip 的目录
+let navSeq = 0                   // 导航序号：旧往返结果一律丢弃
+let browserOpened = false        // 首次打开才导航
+
+// ── 路径工具 ──
+function normalize(p) {
+  const out = []
+  for (const seg of p.split('/')) {
+    if (seg === '' || seg === '.') continue
+    if (seg === '..') out.pop()
+    else out.push(seg)
+  }
+  return '/' + out.join('/')
+}
+function parentOf(p) {
+  const parts = p.split('/').filter(Boolean)
+  parts.pop()
+  return '/' + parts.join('/')
+}
+function expandInput(raw) {
+  let s = raw.trim()
+  if (s === '~') s = HOME
+  else if (s.startsWith('~/')) s = HOME + s.slice(1)
+  if (!s.startsWith('/')) s = (currentPath === '/' ? '' : currentPath) + '/' + s
+  return normalize(s)
+}
+const basename = p => p.split('/').filter(Boolean).pop() || '/'
+
+// ── Sheet 开合 ──
+function openTask() { taskScrim.classList.add('open'); taskSheet.classList.add('open') }
+function closeTask() { taskScrim.classList.remove('open'); taskSheet.classList.remove('open') }
+function openBrowser() {
+  browserScrim.classList.add('open'); browserSheet.classList.add('open')
+  if (!browserOpened) { browserOpened = true; navigate(currentPath) }
+}
+function closeBrowser() { browserScrim.classList.remove('open'); browserSheet.classList.remove('open') }
+
+$('newTaskBtn').addEventListener('click', openTask)
+$('taskCancel').addEventListener('click', closeTask)
+taskScrim.addEventListener('click', closeTask)
+$('browseBtn').addEventListener('click', openBrowser)
+chipEl.addEventListener('click', openBrowser)
+$('browserClose').addEventListener('click', closeBrowser)
+$('btnCancel').addEventListener('click', closeBrowser)
+browserScrim.addEventListener('click', closeBrowser)
+
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return
+  if (browserSheet.classList.contains('open')) closeBrowser()
+  else if (taskSheet.classList.contains('open')) closeTask()
+})
+
+// 分组切换（装饰性，互斥 aria-pressed）
+document.querySelectorAll('.seg button').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('.seg button').forEach(x => x.setAttribute('aria-pressed', String(x === b)))
+}))
+
+// ── 导航 ──
+function navigate(path) {
+  path = normalize(path)
+  currentPath = path
+  readable = false
+  const seq = ++navSeq
+  setLocation(path)
+  setFooter(path, false)
+  renderLoading()
+  setTimeout(() => {                 // 模拟远程 RPC 往返
+    if (seq !== navSeq) return       // 已有更新的导航，丢弃旧结果
+    const entries = TREE[path]
+    if (entries === null) return renderError(path, '权限不足，无法读取该目录')
+    if (entries === undefined) return renderError(path, '目录不存在')
+    readable = true
+    setFooter(path, true)
+    renderList(path, entries)
+  }, RPC_LATENCY_MS)
+}
+
+function setLocation(path) {
+  const parts = path.split('/').filter(Boolean)
+  let acc = ''
+  let html = `<button type="button" class="crumb${parts.length ? '' : ' current'}" data-p="/">/</button>`
+  parts.forEach((seg, i) => {
+    acc += '/' + seg
+    const last = i === parts.length - 1
+    html += `<span class="crumb-sep" aria-hidden="true">›</span><button type="button" class="crumb${last ? ' current' : ''}"${last ? ' aria-current="page"' : ''} data-p="${acc}">${seg}</button>`
+  })
+  crumbsEl.innerHTML = html
+  crumbsEl.scrollLeft = crumbsEl.scrollWidth   // 当前级滚到可见区（面包屑易截断）
+  upBtn.disabled = path === '/'
+  pathInput.value = path
+  document.querySelectorAll('.quick').forEach(q => q.classList.toggle('active', q.dataset.path === path))
+}
+
+function setFooter(path, ok) {
+  selPath.textContent = ok ? path : ''
+  selPath.title = ok ? path : ''
+  btnConfirm.disabled = !ok
+}
+
+function renderLoading() {
+  listEl.setAttribute('aria-busy', 'true')
+  listEl.innerHTML = `<div class="skeleton" data-testid="dir-skeleton" aria-hidden="true">${Array.from({ length: 6 }, (_, i) =>
+    `<div class="sk-row"><div class="sk-ic"></div><div class="sk-line" style="width:${48 + (i * 13) % 36}%"></div></div>`).join('')}</div>`
+}
+
+function renderList(path, entries) {
+  listEl.removeAttribute('aria-busy')
+  listEl.scrollTop = 0
+  if (!entries.length) {
+    listEl.innerHTML = `<div class="empty" data-testid="dir-empty">${icon('folder', 28, 1.6)}<span>空目录</span></div>`
+    return
+  }
+  const sorted = [...entries].sort((a, b) => (HIDDEN.has(a) ? 1 : 0) - (HIDDEN.has(b) ? 1 : 0) || a.localeCompare(b))
+  listEl.innerHTML = sorted.map(name => {
+    const hidden = HIDDEN.has(name), locked = LOCKED.has(name)
+    const child = (path === '/' ? '' : path) + '/' + name
+    return `<button type="button" class="dir-row${hidden ? ' hidden' : ''}${locked ? ' locked' : ''}" data-path="${child}" data-testid="dir-row" aria-label="${name}${locked ? '（已锁定）' : ''}">
+      ${icon('folder', 20, 1.8, 'ic dir')}
+      <span class="name">${name}</span>
+      ${icon(locked ? 'lock' : 'chevron-right', 16, 2, 'ic tail')}
+    </button>`
+  }).join('')
+}
+
+function renderError(path, msg) {
+  listEl.removeAttribute('aria-busy')
+  listEl.innerHTML = `<div class="err-block" role="alert" data-testid="dir-error">
+    ${icon('alert', 24, 2, 'ic err-ic')}
+    <p class="err-title">${msg}</p>
+    <p class="err-path">${path}</p>
+    <div class="err-actions">
+      <button type="button" class="btn btn-outline" data-testid="dir-error-retry">重试</button>
+      <button type="button" class="btn btn-primary" data-testid="dir-error-up">${icon('arrow-up', 16)}返回上级</button>
+    </div>
+  </div>`
+}
+
+// 列表区事件委托：行进入 / 错误块按钮
+listEl.addEventListener('click', e => {
+  const retry = e.target.closest('[data-testid="dir-error-retry"]')
+  if (retry) return navigate(currentPath)
+  const up = e.target.closest('[data-testid="dir-error-up"]')
+  if (up) return navigate(parentOf(currentPath))
+  const row = e.target.closest('.dir-row')
+  if (row) navigate(row.dataset.path)
+})
+
+// 面包屑祖先回跳（当前级不可点）
+crumbsEl.addEventListener('click', e => {
+  const c = e.target.closest('.crumb')
+  if (c) navigate(c.dataset.p)
+})
+
+// 向上按钮：根目录禁用
+upBtn.addEventListener('click', () => { if (currentPath !== '/') navigate(parentOf(currentPath)) })
+
+// 路径输入：回车跳转（~ 展开、相对路径按当前目录解析）
+pathInput.addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return
+  const v = pathInput.value.trim()
+  if (!v) return
+  navigate(expandInput(v))
+  pathInput.blur()
+})
+
+// 快捷 chips（视觉 32px / 热区 44px）
+$('quickRow').innerHTML = QUICK.map(q =>
+  `<button type="button" class="quick${q.recent ? ' recent' : ''}" data-path="${q.path}" data-testid="dir-quick">
+    <span class="pill">${icon(q.icon, 12, 2)}${q.label}</span>
+  </button>`).join('')
+$('quickRow').addEventListener('click', e => {
+  const q = e.target.closest('.quick')
+  if (q) navigate(q.dataset.path)
+})
+
+// ── 选择确认：两层 Sheet 依次收起 → chip 回填 → toast ──
+btnConfirm.addEventListener('click', () => {
+  if (!readable) return
+  applySelection(currentPath)
+  closeBrowser()
+  setTimeout(closeTask, 140)   // 先收浏览器再收新建任务，保留「依次」可感
+  showToast(`已选择主机目录 ${currentPath}`)
+})
+
+function applySelection(dir) {
+  selectedDir = dir
+  chipEl.classList.add('selected')
+  chipLabel.textContent = basename(dir)
+  cwdField.classList.remove('unset')
+  cwdText.textContent = dir
+  $('taskSubmit').disabled = false
+}
+
+$('taskSubmit').addEventListener('click', () => {
+  if ($('taskSubmit').disabled) return
+  closeTask()
+  showToast(`已创建任务（示意）：${basename(selectedDir ?? '')}`)
+})
+
+// ── toast：底部上滑，2s 自动撤 ──
+let toastTimer = null
+function showToast(text) {
+  $('toastText').textContent = text
+  $('toast').classList.add('show')
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => $('toast').classList.remove('show'), 2000)
+}
+</script>
+</body>
+</html>
