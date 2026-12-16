@@ -32,6 +32,7 @@ import { openSheet } from '../shell/sheet-manager'
 import { renderMermaidPlaceholder } from '../shell/mermaid-placeholder'
 import { collectChangesetPaths, createChangesetMarkdownEnv } from '../features/changeset-markdown-env'
 import { isChangesetPathIn } from '../features/git-path'
+import { chatArtifactDeps, createArtifactPreview } from '../features/artifact-preview'
 
 const props = defineProps<{ sessionId: string }>()
 
@@ -74,7 +75,7 @@ function openDiffIfInChangeset(filePath: string): void {
   openSheet('diffReview', { sessionId: props.sessionId, filePath })
 }
 
-const deps: ChatViewDeps = {
+const depsBase = {
   isActive: (sid) => chatStore.isActive(sid),
   isHandingOff: (sid) => chatStore.isHandingOff(sid),
   getChangeSetStatus: (sid, messageId) => chatStore.getChangeSetStatus(sid, messageId),
@@ -130,7 +131,14 @@ const deps: ChatViewDeps = {
     return renderMermaidPlaceholder(t('mobile.mermaid.placeholder'))
   },
   density: 'mobile',
-}
+} satisfies ChatViewDeps
+
+// spread 装配（非字面量直赋）：ChatViewDeps 契约的 artifactUrlOf 字段由桌面 html 预览枝
+// 并行落盘，落盘前 spread 不触发 excess 检查、落盘后字段精确匹配契约——两侧态均类型安全。
+// 产物预览同源直连（remote-host-parity F13/E13，MP1–MP3）：票据签发/同会话缓存/WS 断开
+// 清缓存与同源 URL 拼接归 artifact-preview 单点；readArtifact 双形态适配见 chatArtifactDeps。
+const artifactPreview = createArtifactPreview()
+const deps = { ...depsBase, ...chatArtifactDeps(artifactPreview, () => props.sessionId) }
 
 provide(ChatViewDepsKey, deps)
 
