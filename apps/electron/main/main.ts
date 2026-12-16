@@ -498,7 +498,8 @@ app.whenReady().then(async () => {
   // 上与 read IPC 平行实现必然分叉。白名单前缀构造单一来源 = gateway/local-file-handlers 的
   // getAllowedLocalFilePrefixes（D2a 打包态剔除 cwd 的检查在该处，单测
   // main/test/local-file-prefixes.test.ts 守护）。
-  // 响应头（全部响应 no-store + .html/.htm 内容级 CSP）见 gateway/local-file-response（§6.5 D5）。
+  // 响应头（全部响应 no-store）见 gateway/local-file-response（html 预览链已退出本协议，
+  // 内容级 CSP 装饰随 [.html] 分支退役——remote-host-parity F14/E22）。
   protocol.handle('local-file', async (request) => {
     const allowedPrefixes = getAllowedLocalFilePrefixes(isDev)
     // 渲染进程无法安全展开 ~，主进程统一处理（URL 可能含 ~/ + 百分号编码路径段）
@@ -517,7 +518,7 @@ app.whenReady().then(async () => {
       // pathToFileURL 而非裸拼：resolvedPath 是解码后的明文，含 `#`/`?`/`%` 时裸拼会被
       // URL 解析吞成 fragment/query 或错解码到另一路径（§6.4 D4 编码规格 / §11 检查点 4）
       const response = await net.fetch(buildLocalFileFetchUrl(probe.resolvedPath))
-      return decorateLocalFileResponse(response, probe.resolvedPath)
+      return decorateLocalFileResponse(response)
     } catch (err) {
       // 预检后文件被删 / 读取失败的残余窗口：降级为可读 404 文档。错误文档本身不回显路径
       // （无反射注入风险），诊断细分（errno + 路径）由 main 日志承载（§6.4 D4 子决策③）
