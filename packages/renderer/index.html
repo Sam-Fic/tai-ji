@@ -19,12 +19,18 @@
        安全侧依据：用户内容无 audio/video 注入通道——markdown 渲染管线 DOMPurify 标签白名单
        不含 audio/video；local-file: 受 main 侧路径白名单约束。实测（设计前提 8）：无本指令
        时 local-file 音频 media-src violation ×3，补齐后直播 PLAYING。
-       frame-src 'self' local-file:：对话流内联预览容器的 sandbox iframe 加载 local-file://
-       预览文档（chat-html-support §6.6 D6，v16——HtmlPreviewInline，ADR-0108）。无该指令时
-       iframe 回退 default-src 'self' 被拦，本地 HTML 预览不可行；新增后仅放行应用自身与 local-file 协议，远程 http(s)
-       iframe 继续被拦。拦截边界：CSP 对嵌套上下文的每次导航都按创建它的父文档
-       frame-src 检查——预览文档自发起的自导航（meta-refresh / location.href 跳远程）
-       同样被拦（探针 P-1 实证）。
+       frame-src 'self' http://127.0.0.1:*：对话流内联预览容器的 sandbox iframe 加载 html
+       预览产物（chat-html-support §6.6 D6；remote-host-parity E11/F11/F14 形态变更：
+       `local-file:` 移除、main loopback 端点 `http://127.0.0.1:*` 放行——白名单制已退役，
+       预览数据面统一 = main loopback 端点（本地+远程）的票据 + 会话树归属准入；产物
+       文档自身的网络出站由端点响应头 CSP `default-src 'none'` 封死，与父文档 CSP 正交）。
+       无该指令时 iframe 回退 default-src 'self' 被拦，预览不可行；仅放行回环精确形态，
+       远程 http(s) iframe 继续被拦。拦截边界：CSP 对嵌套上下文的每次导航都按创建它的
+       父文档 frame-src 检查——预览文档自发起的自导航（meta-refresh / location.href 跳
+       远程）同样被拦（探针 P-1 实证）。`connect-src` 同步放行 `http://127.0.0.1:*`：
+       预览链路对 loopback 端点的 fetch 面（源码态票据通道预留，与 frame-src 同源同一
+       准入边界）。检查器注：`.githooks/check_csp_compatibility.py` 只判 script-src，
+       本变更不触发其拦截（A21），登记同步以本注释为准。
        依据 dev 实测（W2 门）+ 打包态实测（S3）：round1 违规 ws://localhost:3310（dev）、
        data:font/woff2（打包），逐一最小增量补齐后双态零违规。
        worker-src 'self'（批3 B-csp，fence 闭合 shiki 高亮 Worker 化）：worker 脚本与
@@ -34,7 +40,7 @@
        脚本同源策略」变成显式决策，防未来收紧 script-src 时静默断裂（设计文档
        docs/tp-design-batch3.md「CSP 一次性评估」节）。blob: 不放行：无 blob worker
        使用方，实测当前策略下 blob worker 被拦（error 事件 → 降级主线程同步高亮）。 -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: local-file:; font-src 'self' data:; connect-src 'self' ws://localhost:*; media-src 'self' local-file: data:; frame-src 'self' local-file:" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: local-file:; font-src 'self' data:; connect-src 'self' ws://localhost:* http://127.0.0.1:*; media-src 'self' local-file: data:; frame-src 'self' http://127.0.0.1:*" />
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TaiJi</title>

@@ -619,16 +619,24 @@ export default {
     refresh: '刷新',
     expand: '展开',
     collapse: '收起',
-    checking: '检查中…',
+    // URL 解析在途（artifactUrlOf 链路：readBinary → 缓存落盘 → loopback URL）
+    loading: '加载预览…',
     // 源码态读取失败（deps.readArtifact reject → 错误占位 + 重试）
     sourceLoadFailed: '源码读取失败',
+    // 预览加载失败（未映射原因兜底：通道不可用 / 写盘失败 / 网络失败等）
+    loadFailed: '预览加载失败',
     // 路径非法：fence 内容 trim 后为空或含换行（单条路径语义）
     invalidPath: '路径非法',
     // 无法解析路径：相对路径 + resourceBaseDir / session cwd 皆缺（不静默猜基准）
     unresolvedPath: '无法解析路径',
     notFound: '文件不存在',
     isDir: '路径是目录',
-    outOfWhitelist: '不可预览（不在预览白名单）',
+    // 产物边界（白名单退役后的统一准入 = 票据 + 会话树归属）：会话外路径
+    outOfScope: '不可预览（不在该会话产物内）',
+    // 无法定位所属会话（sessionId 缺失，归属通道不可用）
+    noSession: '无法定位所属会话',
+    // 产物超过单文件大小上限（端点/通道显式拒绝）
+    tooLarge: '产物过大，无法预览',
   },
   modelSelect: {
     noModel: '暂无可用模型，请先在设置中导入凭据或配置供应商',
@@ -779,8 +787,9 @@ export default {
     copyFilePath: '复制路径',
     injectFileRef: '加入文件引用到对话框',
     injectToNew: '引用到新对话',
-    // [chat-html-support §6.9 D9] 产物目录源码读取的白名单通道真实失败原因（cwd 通道兜底前的错误态文案；
-    // out_of_whitelist 不在此列——该原因落 cwd 通道兜底，预览白名单提示由内联容器 panel.htmlPreview 承载）
+    // [chat-html-support §6.9 D9] DetailPane 产物源码读取（localFile:read 白名单通道）真实失败原因
+    // （cwd 通道兜底前的错误态文案；out_of_whitelist 不在此列——该原因落 cwd 通道兜底；
+    // html 预览链已退出白名单通道，预览态原因由内联容器 panel.htmlPreview 承载）
     htmlReasonNotFound: '文件不存在',
     htmlReasonIsDir: '目标是一个目录',
   },

@@ -49,19 +49,28 @@ import { expandLocalFilePath } from './path.js'
 import type {
   LocalFileReadReason,
   LocalFileReadResult,
-  LocalFileServableReason,
-  LocalFileServableResult,
 } from '@taiji/shared'
 
-// local-file 两条 IPC 通道的 payload 类型定义 SSOT = `@taiji/shared`
+// local-file 读通道 payload 类型定义 SSOT = `@taiji/shared`
 // （packages/shared/src/ipc-payloads.ts，C-comm-22 唯一类型源）；此处 re-export 保持
-// gateway/local-file-handlers 与单测的既有消费方（本地探测结果 LocalFileProbeResult
-// 仍在本模块扩展）。
+// gateway/local-file-handlers 与单测的既有消费方。同族 servable 预检 IPC 载荷类型
+// （LocalFileServableReason/Result）已随通道退役（remote-host-parity F14/E23）——探测
+// 形状收玫为本模块本地声明（下方 LocalFileProbeShape，仅 main 内部谓词出参消费）。
 export type {
   LocalFileReadReason,
   LocalFileReadResult,
-  LocalFileServableReason,
-  LocalFileServableResult,
+}
+
+/**
+ * local-file 白名单谓词的出参形状（协议 handler + read IPC 同源；[remote-host-parity
+ * F14/E23] `localFile:servable` 预检 IPC 已退役，本形状不再是 IPC 载荷——仅 main 内部
+ * 谓词消费）。
+ */
+export interface LocalFileProbeShape {
+  servable: boolean
+  reason?: 'not_found' | 'is_dir' | 'out_of_whitelist'
+  /** servable=true 时的文件字节数 */
+  size?: number
 }
 
 /** computeLocalFilePrefixes 入参（全部环境参数显式注入，便于单测） */
@@ -290,13 +299,14 @@ export function computeLocalFileReadPrefixes(
     .map(p => (p.endsWith(sep) ? p : p + sep))
 }
 
-// ── local-file servable 预检谓词（chat-html-support §6.4 D4 子决策 / §6.9 D9）──────
-// 内联预览容器 HtmlPreviewInline（经 deps probeArtifact?）挂载前经 `localFile:servable` IPC
-// 预检（v16 唯一渲染范围）；协议 handler 与预检必须复用本模块的同一谓词——边缘路径（.. 穿越 /
+// ── local-file servable 预检谓词（chat-html-support §6.4 D4 子决策）──────
+// 协议 handler 与 read IPC 复用本模块的同一谓词——边缘路径（.. 穿越 /
 // // 冗余斜杠 / %2e2e 编码遍历 / 含 % # 空格的文件名）上两份平行实现必然分叉。
+// [remote-host-parity F14/E23] 原 `localFile:servable` 预检 IPC 入口已随白名单制退役，
+// 谓词本体保留（协议 handler / read IPC 仍消费）。
 
-/** 内部探测结果：比 IPC 出参多带规范化后的绝对路径（协议 handler 的 net.fetch 需要） */
-export interface LocalFileProbeResult extends LocalFileServableResult {
+/** 内部探测结果：比谓词形状多带规范化后的绝对路径（协议 handler 的 net.fetch 需要） */
+export interface LocalFileProbeResult extends LocalFileProbeShape {
   /** 规范化后的绝对路径；out_of_whitelist 短路返回空串（未进入文件系统面） */
   resolvedPath: string
 }
