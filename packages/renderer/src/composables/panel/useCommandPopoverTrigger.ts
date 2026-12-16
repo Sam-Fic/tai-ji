@@ -25,7 +25,9 @@ import { ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useSearchModal } from '@taiji/core'
 import { useCommandStore } from '@/composables/features/command/useCommandStore'
+import { useToast } from '@/composables/useToast'
 import { pickFile } from '@/lib/ipc'
+import { guardRemoteHandling } from '@/lib/remote-mode-handling'
 // D2b 注入前清理：非光标锚定的活跃域 token 文本定位删除（带域约束正则 + 非唯一命中 no-op）
 import {
   removeActiveTokenText,
@@ -104,6 +106,7 @@ export function useCommandPopoverTrigger(
 } {
   const { t } = useI18n()
   const commandStore = useCommandStore()
+  const { info: toastInfo } = useToast()
   /** 命令浮层状态（§2d #/$/@//） */
   const cmdOpen = ref(false)
   const cmdType = ref<CommandPopoverType>('file')
@@ -286,6 +289,10 @@ export function useCommandPopoverTrigger(
    *  file 入口已移除（$ 文件走输入区 inline 触发，四符号体系 D 项确认 +菜单无 #/$ 提示入口）。 */
   async function onAddSelect(type: 'attach' | 'image' | 'slash'): Promise<void> {
     if (type === 'attach' || type === 'image') {
+      // 远程模式显式处置（F27/MS3）：pickFile 选中客户端路径入消息，远程 pi 读不到裸 path。
+      // 守卫先于 pickFile，引导既有粘贴/拖拽内容上传通道（session.writeImage 不动），
+      // 不把客户端裸路径写入消息；本地模式 pickFile 行为不变。
+      if (guardRemoteHandling('attachPickGuide', (k) => toastInfo(t(k)))) return
       inputRef.value?.focus()
       try {
         const result =

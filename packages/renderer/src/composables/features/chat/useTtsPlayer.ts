@@ -38,6 +38,7 @@ import { MAX_SPEAK_CHARS, cleanTextForSpeech } from '@taiji/shared'
 import * as ttsApi from '@taiji/core/transport/api/domains/tts'
 import i18n from '@/i18n'
 import { useToast } from '@/composables/useToast'
+import { guardRemoteHandling } from '@/lib/remote-mode-handling'
 
 // i18n.global.t 的类型窄化（对齐 useQuotaQuery 的非 setup composable 模式：这里只需 key + 命名参数）
 const t = i18n.global.t as (key: string, params?: Record<string, unknown>) => string
@@ -131,6 +132,9 @@ function cancelCurrent(): void {
 }
 
 async function runSpeak(sessionId: string | undefined, messageId: string, rawText: string): Promise<void> {
+  // ⓪ 远程模式显式处置（F26/MS2）：合成落远程 tts-cache，播放 URL 拼客户端 local-file://
+  //    必然 403 无声（静默失败）。守卫先于本地拦截，朗读入口在远程模式即短路，零 RPC。
+  if (guardRemoteHandling('speakDisabled', (k) => toastError(t(k)))) return
   // ① 发送前本地拦截（§7.5 要点 1）：判空/判长本地完成、不发 RPC——status 从未离开 idle
   const cleaned = cleanTextForSpeech(rawText)
   if (cleaned === '') {

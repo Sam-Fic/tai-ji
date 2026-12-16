@@ -33,7 +33,10 @@
     "renderer": [
       "packages/renderer/src/components/remote-link/**",
       "packages/renderer/src/stores/remote-link.ts",
-      "packages/renderer/src/composables/useRemoteLink.ts"
+      "packages/renderer/src/composables/useRemoteLink.ts",
+      "packages/renderer/src/lib/remote-mode-handling.ts",
+      "packages/renderer/src/i18n/locales/zh-CN/remoteMode.ts",
+      "packages/renderer/src/i18n/locales/en-US/remoteMode.ts"
     ]
   },
   "tests": [

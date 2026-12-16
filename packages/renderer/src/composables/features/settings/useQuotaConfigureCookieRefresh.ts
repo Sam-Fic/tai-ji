@@ -13,6 +13,7 @@ import type { ComputedRef } from 'vue'
 import { getQuotaRefreshTarget } from '@taiji/shared'
 import type { QuotaCookieRefreshView } from '@taiji/core'
 import { refreshQuotaCookie } from '@/lib/ipc'
+import { remoteHandlingActive } from '@/lib/remote-mode-handling'
 
 /**
  * 控制器输入：主工厂内 ref 的 getter 只读视图（getter 内读 ref 建立响应式依赖）。
@@ -60,6 +61,7 @@ export function createCookieRefreshController(inputs: {
 
   const view = computed<QuotaCookieRefreshView>(() => ({
     available: available.value,
+    remoteDisabled: remoteHandlingActive(),
     running: running.value,
     result: result.value,
     succeededAt: succeededAt.value,
@@ -86,6 +88,10 @@ export function createCookieRefreshController(inputs: {
     const pid = inputs.providerId()
     const fid = inputs.fetcherId()
     if (!pid || !fid || !available.value || running.value) return
+    // 远程模式显式处置（F30/MS6）：刷新写客户端 secrets、远程 fetcher 读主机 secrets，
+    // 刷了也读不到（假象）。守卫先于 QUOTA_REFRESH_COOKIE IPC；入口禁用态 + 提示由
+    // view.remoteDisabled 承载（CodingPlanSection 渲染），本守卫兜程序化触发。
+    if (remoteHandlingActive()) return
 
     // 代际守卫：在途刷新可达 15s~120s，期间编辑体可能切到别的 provider——落盘按触发时
     // 捕获的 pid 已正确完成，显示态写入与重查须丢弃（旧 provider 的结果不得写进新

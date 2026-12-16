@@ -120,6 +120,8 @@
             v-if="revealableSkillPath"
             variant="ghost"
             size="sm"
+            :disabled="remoteRevealBlocked"
+            :title="remoteRevealBlocked ? t('remoteMode.revealDisabled') : undefined"
             class="h-5 shrink-0 gap-1 px-1.5 text-[length:var(--text-2xs)] text-neutral-dim"
             data-testid="command-doc-open-dir"
             @click="onRevealSkillDir"
@@ -163,6 +165,7 @@ import { useCopy } from '@/composables/useCopy'
 import { useToast } from '@/composables/useToast'
 import { isAbsolutePath } from '@/lib/path-utils'
 import { revealInFolder } from '@/lib/ipc'
+import { remoteHandlingActive, guardRemoteHandling } from '@/lib/remote-mode-handling'
 // [w6 chat-ui-and-shell T7] MarkdownRenderer 迁 ui 包（经 ChatViewDeps inject 消费 renderMarkdown）
 import { MarkdownRenderer, ChatViewDepsKey } from '@taiji/ui'
 import { Button } from '@/components/ui/button'
@@ -365,9 +368,15 @@ const revealableSkillPath = computed(() => {
   return p !== null && isAbsolutePath(p) && !p.startsWith('~')
 })
 
+/** 远程模式禁用 reveal（F32/MS8）：shell.showItemInFolder 在客户端 Finder 执行，远程路径
+ *  必然静默 no-op。computed 包裹建立对 core remoteProxyActive ref 的响应式依赖。 */
+const remoteRevealBlocked = computed(() => remoteHandlingActive())
+
 function onRevealSkillDir(): void {
   const p = skillPath.value
   if (p === null) return
+  // 远程模式显式处置（F32/MS8）：守卫先于 reveal IPC（按钮已禁用，此处兜程序化触发）
+  if (guardRemoteHandling('revealDisabled', (k) => toastError(t(k)))) return
   void revealInFolder(p).catch((e: unknown) => {
     toastError(t('panel.command.revealFailed'))
     console.error('[command-doc-panel] reveal-in-folder failed:', e)

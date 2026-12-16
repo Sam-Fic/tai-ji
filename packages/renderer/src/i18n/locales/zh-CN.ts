@@ -22,6 +22,7 @@ import subagent from './zh-CN/subagent'
 import archive from './zh-CN/archive'
 import piSetup from './zh-CN/piSetup'
 import dirBrowser from './zh-CN/dirBrowser'
+import remoteMode from './zh-CN/remoteMode'
 
 export default {
   common,
@@ -58,4 +59,5 @@ export default {
   find,
   piSetup,
   dirBrowser,
+  remoteMode,
 }

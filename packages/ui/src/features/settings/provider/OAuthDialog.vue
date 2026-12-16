@@ -19,6 +19,7 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AlertCircle, Check, Copy, ExternalLink, KeyRound, Loader2 } from '@lucide/vue'
+import { isRemoteProxyMode } from '@taiji/core'
 import { Button, Dialog, DialogContent, DialogHeader, DialogTitle } from '@taiji/ui'
 
 export interface OAuthDialogDeviceInfo {
@@ -96,6 +97,26 @@ const openProxy = computed<boolean>({
 const callbackPort = computed(
   () => props.authUrl?.callbackPort ?? props.provider?.oauthConfig?.callbackPort,
 )
+
+// ── 远程模式 × callback 型登录显式处置（remote-host-parity F29/MS5）──
+
+/** 当前连接是否远程代理（ui 经 core 直读判据——ui 不依赖 renderer 包） */
+const remoteMode = computed(() => isRemoteProxyMode())
+
+/**
+ * callback 型判定（读 config 侧判据）：oauthConfig 含 callbackPort，或 flow 为
+ * 'callback'/'both'——runtime startOAuth 对非 'device' flow 一律走 runCallbackFlow（回调
+ * server 绑 runtime 进程所在机回环，远程连接下客户端浏览器回跳不可达 → 登录卡死）。
+ * 'device' flow 不在此列，登录行为不变。
+ */
+const callbackTypeOAuth = computed(() => {
+  const cfg = props.provider?.oauthConfig
+  if (!cfg) return false
+  return cfg.flow !== 'device' || cfg.callbackPort !== undefined
+})
+
+/** 远程模式 × callback 型 → 登录入口禁用 + 显式提示（device 型与本地模式不受影响） */
+const remoteCallbackBlocked = computed(() => remoteMode.value && callbackTypeOAuth.value)
 
 // ── device 态倒计时（expiresIn 秒，每秒递减，归零停止）──
 const COUNTDOWN_INTERVAL_MS = 1000
@@ -225,12 +246,18 @@ function onOpenBrowser(): void {
           <Button
             size="dense"
             data-testid="oauth-login"
-            :disabled="busy"
+            :disabled="busy || remoteCallbackBlocked"
+            :title="remoteCallbackBlocked ? t('remoteMode.oauthCallback') : undefined"
             @click="emit('oauth-login')"
           >
             <Loader2 v-if="busy" class="size-4 animate-spin" />
             {{ authorized ? t('settings.provider.oauthDialog.reauthorize') : t('settings.provider.oauthDialog.login', { name: displayName }) }}
           </Button>
+          <p
+            v-if="remoteCallbackBlocked"
+            data-testid="oauth-remote-callback-hint"
+            class="rounded-md border border-warn/30 bg-warn-soft px-3 py-2 text-[length:var(--text-xs)] text-warn"
+          >{{ t('remoteMode.oauthCallback') }}</p>
         </template>
 
         <!-- pending：device / callback / 通用等待三分支 -->
