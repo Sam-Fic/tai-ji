@@ -30,6 +30,7 @@ import type {
 import { session as sessionApi } from '@/api'
 import { useToast } from '@/composables/useToast'
 import { useProjectStore } from '@/stores/project'
+import { remoteHandlingActive } from '@/lib/remote-mode-handling'
 import { pickDirectory } from '@/lib/ipc'
 import i18n from '@/i18n'
 
@@ -186,6 +187,8 @@ export function useImportSession(options: UseImportSessionOptions = {}) {
    * 缺省不传字段，runtime 侧动态推导，禁止 renderer 硬编码路径）。
    */
   const rootDir = ref<string | null>(null)
+  /** 远程模式自绘目录浏览器开关态（F24 分流：远程 chooseRootDir 打开，确认/取消关） */
+  const dirBrowserOpen = ref(false)
   /** 导入目标 project（resetForOpen 时默认当前活跃 project） */
   const selectedProjectId = ref('')
   /** 当前点选的候选（sessionId；列表行高亮 + 底部导入按钮的作用对象） */
@@ -368,15 +371,38 @@ export function useImportSession(options: UseImportSessionOptions = {}) {
   }
 
   /**
-   * 「选择其他目录」（V8）：OS 原生目录选择器 → 选中则切换扫描根并带新 rootDir
-   * 重新拉取候选（D5：打开/搜索/切目录都走 importCandidates）；取消（canceled 或无
- * path）无任何操作。切根后目录过滤/选中/错误态回到初始（新根的 dirs 全新，
-   * 旧 selectedDir 在其中无意义）；搜索词保留——跨根找同一目标的 V9 场景依赖。
+   * 「选择其他目录」（V8）：按连接模式分流（remote-host-parity F24/F-06-1，对齐 landing
+   * 入口 openDirDialog 同款分流语义）——远程模式打开自绘 DirectoryBrowserDialog（确认经
+   * confirmRootDir 回流，不再弹客户端 native picker——远程态下选中的客户端路径作 rootDir
+   * 发给远程 session.importCandidates 必报 import_dir_unreadable）；本地 → pickDirectory
+   * 原样。取消（canceled 或无 path）无任何操作。切根后目录过滤/选中/错误态回到初始
+   * （新根的 dirs 全新，旧 selectedDir 在其中无意义）；搜索词保留——跨根找同一目标的
+   * V9 场景依赖。
    */
   async function chooseRootDir(): Promise<void> {
+    if (remoteHandlingActive()) {
+      dirBrowserOpen.value = true
+      return
+    }
     const result = await pickDirectory({ title: t('importSession.chooseDirTitle') })
     if (result.canceled || !result.path) return
-    rootDir.value = result.path
+    applyRootDir(result.path)
+  }
+
+  /** 远程自绘目录浏览器确认回流（F24：导入会话入口接线，与本地分支共用同一切根逻辑） */
+  function confirmRootDir(payload: { cwd: string }): void {
+    dirBrowserOpen.value = false
+    applyRootDir(payload.cwd)
+  }
+
+  /** 远程自绘目录浏览器取消/Esc/点外出口：仅关闭，无切根 */
+  function cancelRootDir(): void {
+    dirBrowserOpen.value = false
+  }
+
+  /** 切扫描根并重新拉候选（本地 picker 与远程浏览器确认共用；切根重置语义见 chooseRootDir 注释） */
+  function applyRootDir(path: string): void {
+    rootDir.value = path
     selectedDir.value = ''
     selectedId.value = null
     importErrorCode.value = null
@@ -499,6 +525,9 @@ export function useImportSession(options: UseImportSessionOptions = {}) {
     select,
     selectSource,
     chooseRootDir,
+    dirBrowserOpen,
+    confirmRootDir,
+    cancelRootDir,
     importSession,
     fetchCandidates,
     debouncedFetch,

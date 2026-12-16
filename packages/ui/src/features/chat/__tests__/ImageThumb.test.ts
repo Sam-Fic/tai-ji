@@ -10,13 +10,20 @@
  *
  * Turn 部分改 provide mock ChatViewDeps（替代 renderer 旧 vi.mock(useChat/useSideDrawer/useFileTreeStore)）。
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { ImageThumb, Turn } from '@taiji/ui'
 import type { MessageTurn } from '@taiji/core/domain/chat'
 import type { Message, Segment } from '@taiji/shared'
 import { mockChatProvide } from './helpers'
+
+// F-08-1 远程分流 seam：默认 false（本地直拼既有用例零感知）；远程用例置 true 后复位。
+const coreSeam = vi.hoisted(() => ({ remote: false }))
+vi.mock('@taiji/core', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  isRemoteProxyMode: () => coreSeam.remote,
+}))
 
 describe('ImageThumb', () => {
   it('正常 path 渲染 img，src 含编码后 path', () => {
@@ -47,6 +54,37 @@ describe('ImageThumb', () => {
     expect(wrapper.find('img').exists()).toBe(false)
     expect(wrapper.find('.image-fallback-badge').exists()).toBe(true)
     expect(wrapper.text()).toContain('empty.png')
+  })
+
+  it('远程模式解析未装配：不产 local-file src，走降级 badge（F-08-1 跨机错位守卫）', () => {
+    // 远程路径 + 客户端白名单字符串重合（双机同布局仓库）时直拼会静默显示客户端文件；
+    // 守卫后回退空串 → img 不渲染，走显式失败 badge
+    coreSeam.remote = true
+    try {
+      const wrapper = mount(ImageThumb, {
+        props: { path: '/remote-host/repo/docs/a.png', displayName: 'a.png' },
+        global: { provide: mockChatProvide({ lookupImageSrc: () => undefined }) },
+      })
+      expect(wrapper.find('img').exists()).toBe(false)
+      expect(wrapper.find('.image-fallback-badge').exists()).toBe(true)
+    } finally {
+      coreSeam.remote = false
+    }
+  })
+
+  it('远程模式 lookup 命中：正常渲染解析器 URL（守卫不误伤成功路径）', () => {
+    coreSeam.remote = true
+    try {
+      const cached = 'local-file:///cache/abc.png'
+      const wrapper = mount(ImageThumb, {
+        props: { path: '/remote-host/repo/docs/a.png', displayName: 'a.png' },
+        global: { provide: mockChatProvide({ lookupImageSrc: () => cached }) },
+      })
+      expect(wrapper.find('img').attributes('src')).toBe(cached)
+      expect(wrapper.find('.image-fallback-badge').exists()).toBe(false)
+    } finally {
+      coreSeam.remote = false
+    }
   })
 })
 

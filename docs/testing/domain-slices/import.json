@@ -23,7 +23,8 @@
   },
   "tests": [
     "packages/runtime/src/__tests__/scan-external.test.ts",
-    "packages/renderer/src/__tests__/composables/use-import-session-close.test.ts"
+    "packages/renderer/src/__tests__/composables/use-import-session-close.test.ts",
+    "packages/renderer/src/__tests__/composables/use-import-session-dir-split.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],

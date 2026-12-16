@@ -312,6 +312,7 @@ import { Button } from '@/components/ui/button'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/hover-card'
 import { useDetailPane, type DetailViewMode } from '@/composables/features/file-tree/useDetailPane'
 import { useDetailImageSrc } from '@/composables/panel/use-detail-image-src'
+import { remoteHandlingActive } from '@/lib/remote-mode-handling'
 import { useCopy } from '@/composables/useCopy'
 import { composerInjectionStore } from '@/composables/panel/composer-injection-store'
 import { extToLang } from '@/composables/logic/file-type'
@@ -395,9 +396,11 @@ const lang = computed(() => extToLang(state.value.path ?? ''))
 const imageLoadFailed = ref(false)
 
 /**
- * 图片 URL（remote-host-parity E15 解析器单点）：解析器产出（本地直通/远程缓存副本 URL）
- * 优先；解析器未装配或解析中 → 既有直拼回退（本地模式等价；远程解析完成前短暂 403 由
- * onImageError 重拉路径承接）。无 cwd / 加载失败 → null（模板走占位分支）。
+ * 图片 URL（remote-host-parity E15 解析器单点 + F-08-1 分流）：解析器产出（本地直通/
+ * 远程缓存副本 URL）优先；解析器未装配或解析中时按连接模式分流——本地回退既有直拼
+ * （等价）；远程不回退客户端 local-file 直拼（远程主机路径与客户端白名单字符串重合
+ * 时会静默显示客户端文件——跨机错位），null 走模板占位分支（显式失败态）。
+ * 无 cwd / 加载失败 → null（模板走占位分支）。
  * 解析编排（watch + 重拉）在 useDetailImageSrc（本 SFC 近 max-lines 上限，抽离单点）。
  */
 const { resolvedUrl: resolvedImageUrl, onImageError } = useDetailImageSrc(
@@ -410,6 +413,7 @@ const { resolvedUrl: resolvedImageUrl, onImageError } = useDetailImageSrc(
 const imageUrl = computed(() => {
   if (imageLoadFailed.value) return null
   if (resolvedImageUrl.value) return resolvedImageUrl.value
+  if (remoteHandlingActive()) return null // F-08-1：远程不直拼客户端白名单路径
   const cwd = sessionCwd(props.sessionId)
   if (!cwd || !state.value.path) return null
   const absPath = resolvePreviewPath(cwd, state.value.path).absolute

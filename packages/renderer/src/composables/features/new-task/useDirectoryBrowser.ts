@@ -108,21 +108,29 @@ export function useDirectoryBrowser(initialPath?: string) {
     return base === '/' ? '/' + seg : base + '/' + seg
   }
 
+  /** 导航序号：runtime 同连接消息 fire-and-forget 并发处理，回包完成顺序不确定——
+   *  迟到旧回包（大目录慢回包落后于后发快回包）不得覆写 currentPath/entries/pathInput，
+   *  也不得关闭后发导航的 loading（对齐移动端 dir-browser navSeq 守卫形态） */
+  let navSeq = 0
+
   async function navigate(path: string): Promise<void> {
+    const seq = ++navSeq
     loading.value = true
     error.value = null
     try {
       const result = await file.listDir(path)
+      if (seq !== navSeq) return // 迟到旧回包：判活失败整包丢弃
       // currentPath 取 runtime 归一后绝对路径（~ 展开 / 尾斜杠归一），后续导航续传该值
       currentPath.value = result.path
       entries.value = result.entries
       truncated.value = result.truncated
       pathInput.value = result.path
     } catch (e) {
+      if (seq !== navSeq) return // 迟到旧回包失败也不落错误条（错误条只反映最新导航）
       // 错误条承载（DB2）：currentPath 保持最后成功目录（selected-path 不回退），重试/返回上级可解
       error.value = readError(e, path)
     } finally {
-      loading.value = false
+      if (seq === navSeq) loading.value = false
     }
   }
 

@@ -9,7 +9,7 @@
   -->
   <span class="image-chip-badge inline-flex items-center">
     <img
-      v-if="!failed && path"
+      v-if="!failed && path && thumbSrc"
       :src="thumbSrc"
       :alt="displayName"
       loading="lazy"
@@ -34,6 +34,7 @@
 import { computed, inject, ref, watch } from 'vue'
 import { Image as ImageIcon } from '@lucide/vue'
 import { localFileUrl } from '@taiji/shared'
+import { isRemoteProxyMode } from '@taiji/core'
 import { ChatViewDepsKey, type ChatViewDeps } from './chat-view-deps'
 
 /**
@@ -59,12 +60,17 @@ const failed = ref(false)
 const resolvedSrc = ref<string | null>(null)
 
 /**
- * 图片 URL：解析器单点（E15）——本地模式直通 localFileUrl；远程模式 resolveImageSrc
- * 拉取后填充 resolvedSrc；解析器未装配（deps 缺位/无 sessionId）→ 回退直拼（既有行为）。
+ * 图片 URL：解析器单点（E15）——解析成功/lookup 命中优先；两者皆无时按连接模式分流
+ * （F-08-1）：本地模式回退直拼（既有行为）；远程模式不回退客户端 local-file 直拼——
+ * 远程主机路径与客户端白名单字符串重合（双机同布局仓库）时直拼会静默显示客户端文件——
+ * 回退空串走降级 badge（显式失败态）。模式是连接属性非响应式快照（切换走窗口重载）。
  */
-const thumbSrc = computed(
-  () => resolvedSrc.value ?? deps?.lookupImageSrc?.(props.sessionId, props.path) ?? localFileUrl(props.path),
-)
+const thumbSrc = computed(() => {
+  const resolved = resolvedSrc.value ?? deps?.lookupImageSrc?.(props.sessionId, props.path)
+  if (resolved !== undefined) return resolved
+  if (isRemoteProxyMode()) return ''
+  return localFileUrl(props.path)
+})
 
 watch(
   () => [props.sessionId, props.path] as const,

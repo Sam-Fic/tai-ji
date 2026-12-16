@@ -298,6 +298,15 @@
       </div>
     </DialogContent>
   </Dialog>
+
+  <!-- 远程模式自绘目录浏览器（F24/F-06-1：chooseRootDir 远程分流打开，不再弹客户端
+       native picker）；确认回流切扫描根，取消仅关。挂对话框层（overlay 顶层） -->
+  <DirectoryBrowserDialog
+    v-if="dirBrowserOpen"
+    :initial-path="rootDir ?? undefined"
+    @confirm="confirmRootDir"
+    @cancel="cancelRootDir"
+  />
 </template>
 
 <script setup lang="ts">
@@ -305,6 +314,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Folder, ChevronDown, Search, FileText, ArrowLeft } from '@lucide/vue'
 import ImportSourcePicker from '@/components/sidebar/ImportSourcePicker.vue'
+import DirectoryBrowserDialog from '@/components/new-task/DirectoryBrowserDialog.vue'
 import {
   Dialog,
   DialogContent,
@@ -357,6 +367,9 @@ const {
   selectedDir,
   rootDir,
   chooseRootDir,
+  dirBrowserOpen,
+  confirmRootDir,
+  cancelRootDir,
   selectedProjectId,
   selectedProjectName,
   selectedId,
