@@ -31,6 +31,7 @@
     "packages/renderer/src/__tests__/shell/app-nav-controls.test.ts",
     "packages/renderer/src/__tests__/shell/useGlobalShortcuts-forward-keys.test.ts",
     "packages/renderer/src/__tests__/lib/ipc.test.ts",
+    "packages/renderer/src/lib/__tests__/ipc.test.ts",
     "packages/renderer/src/lib/__tests__/shortcut-glyphs.test.ts",
     "packages/renderer/src/components/ui/__tests__/**"
   ],
