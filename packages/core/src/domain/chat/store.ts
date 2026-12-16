@@ -504,6 +504,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       entryStates.delete(sid)
       // [chat-log T-a1] 折叠状态同点清理（重建型簿记，驱逐重进后由新快照重建）
       foldStates.delete(sid)
+      // [thinking-time-fix F4] thinking_start 登记戳同点清理（重建型簿记，同 foldStates 生命周期）
+      thinkingStartStamps.delete(sid)
       // [u4d] 截断窗口状态同点清理（重建型，驱逐重进后重 hydrate 重建）
       clearHistoryWindow(sid)
       // [session-cold-switch-perf §3.3-3] 基线前置 tick 分区同点清理（重建型事件计数，
@@ -613,6 +615,38 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * 复用原引用，每帧零重复 encode。随 factory 实例隔离（测试隔离），弱引用免清理挂点。
    */
   const mainProjectedCache = new WeakMap<Message, Message>()
+
+  /**
+   * [thinking-time-fix F4] thinking_start 帧登记的思考块起点（filelog 分区）。runtime
+   * 出站盖章 timestamp 按 (sessionId, contentIndex) 登记，首个 thinking delta / progress
+   * 建块时取用（比 delta_batch 拍尾 flush 时刻更早的块起点）；无登记回落建块帧 timestamp。
+   * thinking_start 帧不带消息 key（协议契约只登记 sessionId/contentIndex），同会话同时刻
+   * 只有一条在飞 assistant 流，contentIndex 即块身份。生命周期：block_end(thinking) 删单
+   * 条目、turn_complete 清全会话、disposeSession 与 LRU 驱逐随 foldStates 同点清理。
+   */
+  const thinkingStartStamps = new Map<string, Map<number, number>>()
+
+  /** 登记 thinking_start 出站盖章（applyFileLogHint thinking_start case 唯一写方）。 */
+  function recordThinkingStartStamp(sessionId: string, contentIndex: number, stamp: number): void {
+    let byContent = thinkingStartStamps.get(sessionId)
+    if (byContent === undefined) {
+      byContent = new Map()
+      thinkingStartStamps.set(sessionId, byContent)
+    }
+    byContent.set(contentIndex, stamp)
+  }
+
+  /**
+   * [thinking-time-fix F4] 建块起点取用序：thinking_start 登记戳 → 建块帧戳 → 接收时刻。
+   * 末级是兼容回退，非主路径（仅旧 runtime / mock 帧缺出站盖章时触发）；新 runtime 恒盖章，
+   * 回退不触发。快照/重建路径无此回退（禁伪造，缺值留缺省）。
+   */
+  function takeThinkingStartStamp(sessionId: string, contentIndex: number, frameStamp: number | undefined): number {
+    const registered = thinkingStartStamps.get(sessionId)?.get(contentIndex)
+    if (registered !== undefined) return registered
+    if (frameStamp !== undefined) return frameStamp
+    return Date.now()
+  }
 
   /** 取（惰性建）指定 session 的折叠状态分区。分层投影切片同步初始化（完整干净）。 */
   function getFoldState(sessionId: string): SessionFoldState {
@@ -1550,7 +1584,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     rebuildFileLogProjection(sessionId, st)
   }
 
-  function applyDeltaToInflight(message: Message, delta: Delta): Message | undefined {
+  function applyDeltaToInflight(sessionId: string, message: Message, delta: Delta, frameStamp: number | undefined): Message | undefined {
     if (delta.type === 'text') {
       const block = message.textChunks ?? {
         chunks: message.content === '' ? [] : [message.content as string],
@@ -1570,7 +1604,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         id: `th-${message.id}-${delta.contentIndex}`,
         content: delta.text,
         collapsed: false,
-        startTime: Date.now(),
+        // [thinking-time-fix F4] 起点取用序见 takeThinkingStartStamp（登记戳 → 帧戳 → 接收时刻）
+        startTime: takeThinkingStartStamp(sessionId, delta.contentIndex, frameStamp),
         contentIndex: delta.contentIndex,
         chunks: { chunks: [delta.text], len: delta.text.length },
       })
@@ -1584,7 +1619,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     return { ...message, thinking }
   }
 
-  function applyProgressToInflight(message: Message, progress: { contentIndex: number; bytes: number; chars: number }): Message {
+  function applyProgressToInflight(sessionId: string, message: Message, progress: { contentIndex: number; bytes: number; chars: number }, frameStamp: number | undefined): Message {
     const thinking = [...(message.thinking ?? [])]
     const index = thinking.findIndex((block) => block.contentIndex === progress.contentIndex)
     if (index < 0) {
@@ -1592,7 +1627,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         id: `th-${message.id}-${progress.contentIndex}`,
         content: '',
         collapsed: false,
-        startTime: Date.now(),
+        // [thinking-time-fix F4] 起点取用序见 takeThinkingStartStamp（登记戳 → 帧戳 → 接收时刻）
+        startTime: takeThinkingStartStamp(sessionId, progress.contentIndex, frameStamp),
         contentIndex: progress.contentIndex,
         progress: { bytes: progress.bytes, chars: progress.chars },
       })
@@ -1701,7 +1737,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     return undefined
   }
 
-  function handleHintMessageStart(sessionId: string, st: SessionFoldState, key: string | undefined): void {
+  function handleHintMessageStart(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>, key: string | undefined): void {
     // filelog F-06：message_start 的旁路状态清理与 legacy effect 同语义——file-log 模式
     // 下该帧只落到本分支，漏清会让 isPendingSend 整回合滞留 true、重试横幅挂满新流
     // 输出期（auto_retry_end 在 assistant message_end 才发）、自然终态守卫不复位。
@@ -1716,7 +1752,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         role: 'assistant',
         content: '',
         status: 'streaming',
-        timestamp: Date.now(),
+        // [thinking-time-fix F4] 在飞气泡 timestamp 读帧出站盖章；缺戳回退接收时刻
+        //（兼容回退，非主路径）——turn 耗时起点与行尾时钟同源于此值
+        timestamp: typeof payload['timestamp'] === 'number' ? payload['timestamp'] : Date.now(),
         contentBlocks: [],
       })
     }
@@ -1725,8 +1763,10 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   }
 
   function applyHintProgress(
+    sessionId: string,
     st: SessionFoldState,
     progress: Array<{ key?: unknown; contentIndex?: unknown; bytes?: unknown; chars?: unknown }>,
+    frameStamp: number | undefined,
   ): boolean {
     let changed = false
     for (const item of progress) {
@@ -1734,11 +1774,11 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         || typeof item.bytes !== 'number' || typeof item.chars !== 'number') continue
       const message = st.inflightMessages.get(item.key)
       if (message === undefined) continue
-      st.inflightMessages.set(item.key, applyProgressToInflight(message, {
+      st.inflightMessages.set(item.key, applyProgressToInflight(sessionId, message, {
         contentIndex: item.contentIndex,
         bytes: item.bytes,
         chars: item.chars,
-      }))
+      }, frameStamp))
       changed = true
     }
     return changed
@@ -1750,7 +1790,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * joinBlockChunks 重建 content。全 no-op（偏移不匹配 / 已闭合 / 新建块 from > 0）
    * 返回 undefined（调用方零 commitMessages 早退）。
    */
-  function applyDeltaBatchToInflight(message: Message, deltas: Delta[]): Message | undefined {
+  function applyDeltaBatchToInflight(sessionId: string, message: Message, deltas: Delta[], frameStamp: number | undefined): Message | undefined {
     let textChunks: { chunks: string[]; len: number } | undefined
     let textTouched = false
     let thinking: NonNullable<Message['thinking']> | undefined
@@ -1785,7 +1825,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
           id: `th-${message.id}-${delta.contentIndex}`,
           content: delta.text,
           collapsed: false,
-          startTime: Date.now(),
+          // [thinking-time-fix F4] 起点取用序见 takeThinkingStartStamp（登记戳 → 帧戳 → 接收时刻）
+          startTime: takeThinkingStartStamp(sessionId, delta.contentIndex, frameStamp),
           contentIndex: delta.contentIndex,
           chunks: { chunks: [delta.text], len: delta.text.length },
         }
@@ -1825,7 +1866,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       bytes?: unknown
       chars?: unknown
     }> : []
-    let changed = applyHintProgress(st, progress)
+    // [thinking-time-fix F4] 合并帧出站盖章（拍尾 flush 时刻）：批内建块起点源
+    const frameStamp = typeof payload['timestamp'] === 'number' ? payload['timestamp'] : undefined
+    let changed = applyHintProgress(sessionId, st, progress, frameStamp)
     // [H1 批内单次 join] 批内 delta 按 key 聚合（保持顺序），逐消息单次累积物化；
     // [缺口④] closedBlocks 键含 type 维度（runtime 合并器已声明 thinking 与 text 即使
     // contentIndex 相同也不可混）。
@@ -1840,7 +1883,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     for (const [key, list] of deltasByKey) {
       const message = st.inflightMessages.get(key)
       if (message === undefined) continue
-      const updated = applyDeltaBatchToInflight(message, list)
+      const updated = applyDeltaBatchToInflight(sessionId, message, list, frameStamp)
       if (updated !== undefined) {
         st.inflightMessages.set(key, updated)
         changed = true
@@ -1864,13 +1907,13 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     if (st.closedBlocks.has(`${key}:${type}:${contentIndex}`)) return
     const message = st.inflightMessages.get(key)
     if (message === undefined) return
-    const updated = applyDeltaToInflight(message, {
+    const updated = applyDeltaToInflight(sessionId, message, {
       key,
       contentIndex,
       type,
       from: typeof payload['from'] === 'number' ? payload['from'] : 0,
       text: typeof payload['delta'] === 'string' ? payload['delta'] : '',
-    })
+    }, typeof payload['timestamp'] === 'number' ? payload['timestamp'] : undefined)
     if (updated !== undefined) st.inflightMessages.set(key, updated)
     rebuildFileLogProjection(sessionId, st)
   }
@@ -1900,6 +1943,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         }
         : block)
       st.inflightMessages.set(key, { ...message, thinking })
+      // [thinking-time-fix F4] 块已闭合：起点登记条目随闭合删除（同 contentIndex 复用防陈旧）
+      thinkingStartStamps.get(sessionId)?.delete(contentIndex)
     } else {
       st.inflightMessages.set(key, {
         ...message,
@@ -1964,7 +2009,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         toolName: entry.toolName,
         input: entry.arguments,
         status: 'running' as const,
-        startTime: Date.now(),
+        // [thinking-time-fix F4] 起点读帧出站盖章；缺戳回退接收时刻（兼容回退，非主路径）
+        startTime: typeof payload['timestamp'] === 'number' ? payload['timestamp'] : Date.now(),
       }]
       : host.message.toolCalls!.map((call) => call.id === callId
         ? { ...call, toolName: entry.toolName, input: entry.arguments, status: 'running' as const }
@@ -2011,7 +2057,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       ...call,
       status: entry?.message.isError === true ? 'error' as const : 'completed' as const,
       ...(output !== undefined ? { output } : {}),
-      endTime: Date.now(),
+      // [thinking-time-fix F4] 终点读帧出站盖章；缺戳回退接收时刻（兼容回退，非主路径）
+      endTime: typeof payload['timestamp'] === 'number' ? payload['timestamp'] : Date.now(),
     }))
     if (!updated) return
     st.closedTools.add(callId)
@@ -2028,6 +2075,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     }
     st.inflightMessages.clear()
     st.closedBlocks.clear()
+    // [thinking-time-fix F4] 思考块起点登记随回合清空（残留条目会被下一回合同 contentIndex
+    // 建块误取为陈旧起点）
+    thinkingStartStamps.delete(sessionId)
     setTurnInFlight(sessionId, false)
     rebuildFileLogProjection(sessionId, st)
     // [dmg-r1-3] reason=aborted 派生 isInterrupted（design.md:90 契约），与 legacy
@@ -2072,10 +2122,20 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     const payload = frame.payload as Record<string, unknown>
     const key = fileLogHintKey(payload)
     switch (frame.type) {
-      case 'message.message_start': return handleHintMessageStart(sessionId, st, key)
+      case 'message.message_start': return handleHintMessageStart(sessionId, st, payload, key)
       case 'message.delta_batch': return handleHintDeltaBatch(sessionId, st, payload)
       case 'message.text_delta': return handleHintTextDelta(sessionId, st, payload, key, 'text')
       case 'message.thinking_delta': return handleHintTextDelta(sessionId, st, payload, key, 'thinking')
+      case 'message.thinking_start': {
+        // [thinking-time-fix F4] 登记思考块起点（runtime 出站盖章）：首个 delta / progress
+        // 建块时经 takeThinkingStartStamp 取用，无登记回落建块帧 timestamp。帧缺戳（旧
+        // runtime）不登记——缺省时不伪造起点。thinking_end 维持丢弃（闭合以 block_end 为准）。
+        const stamp = typeof payload['timestamp'] === 'number' ? payload['timestamp'] : undefined
+        if (stamp !== undefined) {
+          recordThinkingStartStamp(sessionId, typeof payload['contentIndex'] === 'number' ? payload['contentIndex'] : 0, stamp)
+        }
+        return
+      }
       case 'message.block_end': return handleHintBlockEnd(sessionId, st, payload, key)
       case 'message.tool_call_start': return handleHintToolCallStart(sessionId, st, payload)
       case 'message.tool_call_update': return handleHintToolCallUpdate(sessionId, st, payload)
@@ -2936,6 +2996,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     entryStates.delete(sessionId)
     // [chat-log T-a1] 会话日志折叠状态同点清理（快照/记录簿记随分区销毁；重进由新快照重建）
     foldStates.delete(sessionId)
+    // [thinking-time-fix F4] thinking_start 登记戳同点清理（与 foldStates 同生命周期）
+    thinkingStartStamps.delete(sessionId)
     // [D3 closure] executingBash ephemeral 分区同点清理（bash-effects 模块级 Map 挂接本
     // 编排——session 删除无残留；形态定案理由见 bash-effects.ts 文件头注释）
     clearExecutingBash(sessionId)

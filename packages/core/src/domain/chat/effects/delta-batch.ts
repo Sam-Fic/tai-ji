@@ -25,6 +25,7 @@ import { joinBlockChunks } from '@taiji/shared'
 import { findLastAssistantIndex } from '../chunk-processor'
 import type { MessageEffectHandler } from '../effect-types'
 import { commitMessages } from '../mutations'
+import { readNumber } from '../readers'
 
 /** delta_batch 的单块增量（wire 形状 = shared `Delta`；此处按 unknown 窄化，不 import 协议类型）。 */
 interface BatchDelta { // oe-exempt:20261130:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
@@ -90,19 +91,21 @@ function thinkingIndexByContentIndex(msg: Message, contentIndex: number): number
 }
 
 /** 确保 thinking 块在场（按需订阅前只有 progress 到达时也要能建块 + 显示 chip）。 */
-function ensureThinkingBlock(msg: Message, contentIndex: number): { thinking: ThinkingBlock[]; contentBlocks: Message['contentBlocks'] } {
+function ensureThinkingBlock(msg: Message, contentIndex: number, frameStamp?: number): { thinking: ThinkingBlock[]; contentBlocks: Message['contentBlocks'] } {
   const existing = thinkingIndexByContentIndex(msg, contentIndex)
   if (existing >= 0) return { thinking: msg.thinking ?? [], contentBlocks: msg.contentBlocks }
   const id = `th-${msg.id}-${contentIndex}`
-  const thinking = [...(msg.thinking ?? []), { id, content: '', collapsed: true, startTime: Date.now(), contentIndex }]
+  // [thinking-time-fix F4] 块起点读帧出站盖章；缺戳回退接收时刻（兼容回退，非主路径——
+  // body.subscribe reply 无帧可读，恒走回退）
+  const thinking = [...(msg.thinking ?? []), { id, content: '', collapsed: true, startTime: frameStamp ?? Date.now(), contentIndex }]
   const contentBlocks = [...(msg.contentBlocks ?? []), { type: 'thinking' as const, refId: id, contentIndex }]
   return { thinking, contentBlocks }
 }
 
 /** 推进度 chip（只写 progress 字段，不触碰正文；块不存在则建块——进度先于正文到达是正常形态）。 */
-function applyProgress(msg: Message, p: BatchProgress): Message {
+function applyProgress(msg: Message, p: BatchProgress, frameStamp: number | undefined): Message {
   if (msg.textFinalized === true) return msg
-  const { thinking, contentBlocks } = ensureThinkingBlock(msg, p.contentIndex)
+  const { thinking, contentBlocks } = ensureThinkingBlock(msg, p.contentIndex, frameStamp)
   // 新块由 ensureThinkingBlock 追加在尾部；已在场的块按 contentIndex 经 contentBlocks 定位。
   // 判据用**确保后**的 thinking 数组（不是入参 msg）——否则首条 progress（块尚不存在）会因
   // 在原 contentBlocks 里找不到锚点而早退，块永远建不起来。
@@ -137,9 +140,9 @@ function applyTextDelta(msg: Message, d: BatchDelta): Message {
 }
 
 /** thinking 块推入一个 delta（偏移门控 + 分块链表 + 单点 join 回写块正文）。 */
-function applyThinkingDelta(msg: Message, d: BatchDelta): Message {
+function applyThinkingDelta(msg: Message, d: BatchDelta, frameStamp: number | undefined): Message {
   if (msg.textFinalized === true) return msg
-  const { thinking, contentBlocks } = ensureThinkingBlock(msg, d.contentIndex)
+  const { thinking, contentBlocks } = ensureThinkingBlock(msg, d.contentIndex, frameStamp)
   const idx = thinkingIndexByContentIndex(msg, d.contentIndex)
   if (idx < 0 || idx >= thinking.length) return msg
   const target = thinking[idx]!
@@ -157,6 +160,8 @@ export const deltaBatchEffect: MessageEffectHandler = (ctx, sid, payload) => {
   const deltas = readDeltas(payload)
   const progress = readProgressList(payload)
   if (deltas.length === 0 && progress.length === 0) return
+  // [thinking-time-fix F4] 建块起点源 = 合并帧出站盖章（拍尾 flush 时刻）；缺戳回退在建块点
+  const frameStamp = readNumber(payload, 'timestamp')
   const prev = ctx.messages.value.get(sid)?.value ?? []
   const next = [...prev]
   let touched = false
@@ -170,9 +175,9 @@ export const deltaBatchEffect: MessageEffectHandler = (ctx, sid, payload) => {
     next[at] = updated
     touched = true
   }
-  for (const p of progress) patch(p.key, (m) => applyProgress(m, p))
+  for (const p of progress) patch(p.key, (m) => applyProgress(m, p, frameStamp))
   for (const d of deltas) {
-    patch(d.key, (m) => (d.type === 'text' ? applyTextDelta(m, d) : applyThinkingDelta(m, d)))
+    patch(d.key, (m) => (d.type === 'text' ? applyTextDelta(m, d) : applyThinkingDelta(m, d, frameStamp)))
   }
   if (!touched) return
   commitMessages(ctx.messages, sid, next)
