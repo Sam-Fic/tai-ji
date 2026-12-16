@@ -8085,6 +8085,14 @@
         {
           "kind": "probe",
           "ref": "scripts/acceptance/inflight-time-switch.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/acceptance/inflight-time/probe.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/acceptance/inflight-time/no-forged-clock.mjs"
         }
       ],
       "trigger": "on-diff",
@@ -8092,7 +8100,7 @@
       "run": "node scripts/acceptance/inflight-time/no-forged-clock.mjs && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case runtime-stamp && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case materialize-continuity && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case missing-timestamp && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case tool-duration-reload && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case live-chain-frame-clock && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case finalize-join",
       "owner": "packages/core",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件 = scope 内探针/剧本自身 diff 命中。scope 先占位登记（trunk 交付）：后续枝在 scripts/acceptance/inflight-time/ 新增探针文件不触 pre-commit --staged 拦截；asset ref 磁盘必须存在（validate-e2e-map 强校验），故 assets 随枝同 commit 补齐——trunk 现仅真机探针 inflight-time-switch.mjs，轻量探针族（inflight-time/probe.mts 六例 / no-forged-clock.mjs / tool-duration-live.mjs）随 snapshot-timestamp、tool-duration-ms、clock-stamp-convergence 枝交付时逐文件增补 asset 条目，run 命令中尚未落地的探针在对应枝交付后可执行。选独立 rule 而非并入 E2E-ACCEPT-01：时间语义探针族有自己的 run 与 owner（packages/core，过程卡族 owner 为 packages/ui）。serial=真 的理由 = 真机段独占（faux 计时断言对 CPU 争用敏感，切回动作须赶在工具执行结束前完成）；轻量段秒级零 token。真机段执行归阶段 5 验收窗口空载串行，PR/merge/CI 门禁不跑（AGENTS.md e2e 执行准则）"
+      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件 = scope 内探针/剧本自身 diff 命中。scope 先占位登记（trunk 交付）：后续枝在 scripts/acceptance/inflight-time/ 新增探针文件不触 pre-commit --staged 拦截；asset ref 磁盘必须存在（validate-e2e-map 强校验），故 assets 随枝同 commit 补齐——已登记：真机探针 inflight-time-switch.mjs（trunk）、轻量探针族 probe.mts（runtime-stamp / materialize-continuity / missing-timestamp / live-chain-frame-clock / thinking-start-stamp / stamp-convergence / finalize-join + tool-duration-ms 枝两例）与静态扫描 no-forged-clock.mjs（S2 验收资产交付）；tool-duration-live.mjs（真机）仍待 tool-duration-ms 枝登记。run 命令中各 case 均已可执行。选独立 rule 而非并入 E2E-ACCEPT-01：时间语义探针族有自己的 run 与 owner（packages/core，过程卡族 owner 为 packages/ui）。serial=真 的理由 = 真机段独占（faux 计时断言对 CPU 争用敏感，切回动作须赶在工具执行结束前完成）；轻量段秒级零 token。真机段执行归阶段 5 验收窗口空载串行，PR/merge/CI 门禁不跑（AGENTS.md e2e 执行准则）"
     }
   ]
 }
