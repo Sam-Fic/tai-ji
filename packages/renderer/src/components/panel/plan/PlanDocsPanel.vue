@@ -406,38 +406,44 @@ watch(
 // 正文就地替换不闪 loading 不清空；1 跑 + 1 排，file.read 带 ifNoneMatch）。cwd 外文档
 // 无事件，由 F9 动作边沿补偿（design 显式不做表登记边界）。
 
-/**
- * 静默重读：notModified → 不动正文（零成本）；全量 → 就地替换，不进 loading、不清空；
- * 失败 → 既有失败态（plan-docs-error，api.md 降级行为）。
- */
+/** 静默重读：notModified → 不动正文（零成本）；全量 → 就地替换不进 loading；失败 → plan-docs-error 失败态。 */
 async function reloadPlanDoc(path: string): Promise<void> {
-  await docReload.run(`plan-doc\u0000${path}`, async () => {
-    if (selectedDoc.value?.absPath !== path) return
-    const seq = ++planDocLoadSeq
-    const stale = (): boolean => seq !== planDocLoadSeq
-    try {
-      const etag = content.value !== null && docEtag?.path === path ? docEtag.etag : undefined
-      let result = await fileApi.read(path, props.sessionId ?? undefined, etag)
-      if (selectedDoc.value?.absPath !== path || stale()) return
-      if (result.notModified && content.value === null) {
-        // 防御：本地正文缺失时不采信 notModified，无 etag 全量重读一次
-        result = await fileApi.read(path, props.sessionId ?? undefined, undefined)
-        if (selectedDoc.value?.absPath !== path || stale()) return
-      }
-      if (!result.notModified) {
-        content.value = result.content
-        loadFailed.value = false
-      }
-      if (result.etag) docEtag = { path, etag: result.etag }
-    } catch {
-      if (selectedDoc.value?.absPath !== path || stale()) return
-      content.value = null
-      loadFailed.value = true
-    } finally {
-      // [wave2 P1-3] 最新重读接替加载态收敛（初始加载 stale 提前 return 不复位）
-      if (seq === planDocLoadSeq) isLoading.value = false
+  await docReload.run(`plan-doc\u0000${path}`, () => reloadPlanDocNow(path))
+}
+
+/** 重读请求头：本地正文存在且命中文档 etag 才带 ifNoneMatch（正文缺失时带 etag 会因 notModified 留白）。 */
+function reloadEtag(path: string): string | undefined {
+  return content.value !== null && docEtag?.path === path ? docEtag.etag : undefined
+}
+
+/** 重读执行体（从 run 回调抽出命名函数——复杂度门禁单函数阈值内聚）。 */
+async function reloadPlanDocNow(path: string): Promise<void> {
+  const seq = ++planDocLoadSeq
+  const stale = (): boolean => seq !== planDocLoadSeq
+  const invalid = (): boolean => selectedDoc.value?.absPath !== path || stale()
+  try {
+    let result = await fileApi.read(path, props.sessionId ?? undefined, reloadEtag(path))
+    if (invalid()) return
+    if (result.notModified && content.value === null) {
+      // 防御：本地正文缺失时不采信 notModified，无 etag 全量重读一次
+      result = await fileApi.read(path, props.sessionId ?? undefined, undefined)
+      if (invalid()) return
     }
-  })
+    if (!result.notModified) {
+      // 全量回执就地替换正文（notModified 零成本短路不动正文）
+      content.value = result.content
+      loadFailed.value = false
+    }
+    // etag 刷新在 notModified 检查之外：notModified 回执也携带最新 etag（同 useDetailPane.runLoad E5）
+    if (result.etag) docEtag = { path, etag: result.etag }
+  } catch {
+    if (invalid()) return
+    content.value = null
+    loadFailed.value = true
+  } finally {
+    // [wave2 P1-3] 最新重读接替加载态收敛（初始加载 stale 提前 return 不复位）
+    if (seq === planDocLoadSeq) isLoading.value = false
+  }
 }
 
 // [wave2 P3-4 / wave3 P5-1] 补偿边沿（cwd 外文档无事件）：面板打开首拉 / 聚焦 / 切 session

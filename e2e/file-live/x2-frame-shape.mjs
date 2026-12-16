@@ -48,32 +48,40 @@ function check(cond, message) {
   if (!cond) failures.push(message)
 }
 
+/** file:changed 帧专属形状检查（shapeViolations 的分支助手，压平圈复杂度）。 */
+function fileChangedViolations(payload) {
+  const bad = []
+  if ('content' in payload) bad.push('file:changed 携带 content 字段')
+  if ('text' in payload) bad.push('file:changed 携带 text 字段')
+  if (!Array.isArray(payload.changes)) return [...bad, 'changes 非数组']
+  for (const c of payload.changes) {
+    if (typeof c?.path !== 'string' || c.path.length === 0) bad.push(`change.path 非法: ${JSON.stringify(c)}`)
+    if (c && 'content' in c) bad.push(`change 携带 content: ${c.path}`)
+  }
+  return bad
+}
+
+/** backgroundTask:outputChanged 帧专属形状检查（shapeViolations 的分支助手）。 */
+function outputChangedViolations(payload) {
+  const bad = []
+  const keys = Object.keys(payload).sort()
+  if (keys.length !== 2 || keys[0] !== 'sessionId' || keys[1] !== 'taskId') {
+    bad.push(`outputChanged payload 键集非法: ${JSON.stringify(keys)}（应仅 sessionId + taskId）`)
+  }
+  if (typeof payload.taskId !== 'string' || payload.taskId.length === 0) bad.push('taskId 缺失')
+  if ('content' in payload || 'text' in payload) bad.push('outputChanged 携带 content / text 字段')
+  return bad
+}
+
 /** 帧形状契约（与 shared/file-changed.ts / protocol.ts 一致）。 */
 function shapeViolations(frame) {
-  const bad = []
   const payload = frame?.payload
   if (!payload || typeof payload !== 'object') return ['payload 非对象']
+  const bad = []
   if (typeof payload.sessionId !== 'string' || payload.sessionId.length === 0) bad.push('sessionId 缺失')
-  if (frame.type === 'file:changed') {
-    if ('content' in payload) bad.push('file:changed 携带 content 字段')
-    if ('text' in payload) bad.push('file:changed 携带 text 字段')
-    if (!Array.isArray(payload.changes)) bad.push('changes 非数组')
-    else {
-      for (const c of payload.changes) {
-        if (typeof c?.path !== 'string' || c.path.length === 0) bad.push(`change.path 非法: ${JSON.stringify(c)}`)
-        if (c && 'content' in c) bad.push(`change 携带 content: ${c.path}`)
-      }
-    }
-  } else if (frame.type === 'backgroundTask:outputChanged') {
-    const keys = Object.keys(payload).sort()
-    if (keys.length !== 2 || keys[0] !== 'sessionId' || keys[1] !== 'taskId') {
-      bad.push(`outputChanged payload 键集非法: ${JSON.stringify(keys)}（应仅 sessionId + taskId）`)
-    }
-    if (typeof payload.taskId !== 'string' || payload.taskId.length === 0) bad.push('taskId 缺失')
-    if ('content' in payload || 'text' in payload) bad.push('outputChanged 携带 content / text 字段')
-  } else {
-    bad.push(`未登记帧型: ${String(frame.type)}`)
-  }
+  if (frame.type === 'file:changed') bad.push(...fileChangedViolations(payload))
+  else if (frame.type === 'backgroundTask:outputChanged') bad.push(...outputChangedViolations(payload))
+  else bad.push(`未登记帧型: ${String(frame.type)}`)
   return bad
 }
 

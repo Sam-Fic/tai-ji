@@ -233,39 +233,8 @@ export function useDetailPane(sessionId: Ref<string | null>) {
     loadTokens.set(key, token)
     const stale = (): boolean => loadTokens.get(key) !== token
     try {
-      if (mode === 'diff') {
-        // git diff 必须用相对 cwd 路径；gitPath 为 null 时回退原始 path（越界会自然失败）
-        const gitPath = gitPathOf(sid, path)
-        const result = await gitApi.getDiff(sid, gitPath ?? path)
-        if (stale()) return
-        store.updateDetailTab(sid, path, { binary: result.binary, content: result.patch })
-        // diff 无 hunk 且非二进制 → 自动降级 preview：untracked 文件 git diff 必空，
-        // 此时展示「无差异内容」空态无信息量，改显文件内容更实用。
-        // 仅初始加载（autoFallback=true）降级；toggleView 传 false，尊重用户主动选择 Diff。
-        if (autoFallback && !result.binary && parseDiff(result.patch).hunks.length === 0) {
-          store.updateDetailTab(sid, path, { viewMode: 'preview' })
-          const fileResult = await readFileContent(sid, path)
-          if (stale()) return
-          store.updateDetailTab(sid, path, {
-            content: fileResult.content,
-            truncated: fileResult.truncated,
-          })
-        }
-      } else {
-        const result = await readFileContent(sid, path, ifNoneMatch)
-        if (stale()) return
-        if (result.notModified) {
-          // E5 notModified 短路：内容未变 → 不替换 content / truncated（滚动锚点对应的
-          // DOM 文本不变，零重排），仅刷新 etag（等于请求值）
-          store.updateDetailTab(sid, path, { etag: result.etag ?? ifNoneMatch ?? null })
-        } else {
-          store.updateDetailTab(sid, path, {
-            content: result.content,
-            truncated: result.truncated,
-            etag: result.etag ?? null,
-          })
-        }
-      }
+      if (mode === 'diff') await runDiffLoad(sid, path, autoFallback, stale)
+      else await runPreviewLoad(sid, path, ifNoneMatch, stale)
       if (stale()) return
       store.updateDetailTab(sid, path, { status: 'content' })
     } catch (e) {
@@ -273,6 +242,57 @@ export function useDetailPane(sessionId: Ref<string | null>) {
       store.updateDetailTab(sid, path, {
         status: 'error',
         error: (e as Error)?.message ?? t('composable.loadFailed'),
+      })
+    }
+  }
+
+  /**
+   * diff 模式加载：git diff 必须用相对 cwd 路径（gitPath 为 null 时回退原始 path，越界
+   * 会自然失败）；空 patch 且非二进制时按 autoFallback 降级 preview（untracked 文件
+   * git diff 必空，空态无信息量改显内容；toggleView 传 false 尊重用户主动选择）。
+   */
+  async function runDiffLoad(
+    sid: string,
+    path: string,
+    autoFallback: boolean,
+    stale: () => boolean,
+  ): Promise<void> {
+    const gitPath = gitPathOf(sid, path)
+    const result = await gitApi.getDiff(sid, gitPath ?? path)
+    if (stale()) return
+    store.updateDetailTab(sid, path, { binary: result.binary, content: result.patch })
+    if (autoFallback && !result.binary && parseDiff(result.patch).hunks.length === 0) {
+      store.updateDetailTab(sid, path, { viewMode: 'preview' })
+      const fileResult = await readFileContent(sid, path)
+      if (stale()) return
+      store.updateDetailTab(sid, path, {
+        content: fileResult.content,
+        truncated: fileResult.truncated,
+      })
+    }
+  }
+
+  /**
+   * preview 模式加载（E5 notModified 短路：内容未变 → 不替换 content / truncated
+   * （滚动锚点对应的 DOM 文本不变，零重排），仅刷新 etag（等于请求值）；全量回执把
+   * etag 存 per-tab（含初始加载——P4 补偿刷新的 ifNoneMatch 来源）。etag 缺省
+   * （旧 runtime 混合版本 / localFile 通道）存 null。
+   */
+  async function runPreviewLoad(
+    sid: string,
+    path: string,
+    ifNoneMatch: string | undefined,
+    stale: () => boolean,
+  ): Promise<void> {
+    const result = await readFileContent(sid, path, ifNoneMatch)
+    if (stale()) return
+    if (result.notModified) {
+      store.updateDetailTab(sid, path, { etag: result.etag ?? ifNoneMatch ?? null })
+    } else {
+      store.updateDetailTab(sid, path, {
+        content: result.content,
+        truncated: result.truncated,
+        etag: result.etag ?? null,
       })
     }
   }
