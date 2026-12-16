@@ -18,6 +18,7 @@ import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { execSync } from 'node:child_process'
 import { FsExecutor } from '../src/infra/fs-executor.js'
 import { FileService, type FileServiceOptions } from '../src/services/file-service.js'
 import type { IFileService } from '../src/interfaces.js'
@@ -81,6 +82,14 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('FileService.readBinary 真实 IO（
     await expect(service.readBinary(SID, join(root, 'dir'))).rejects.toMatchObject({ code: 'is_dir' })
     await expect(service.readBinary(SID, join(root, 'no-such.png'))).rejects.toMatchObject({ code: 'not_found' })
     await expect(service.readBinary(SID, '/etc/hosts')).rejects.toMatchObject({ code: 'out_of_scope' })
+  })
+
+  it('真实 FIFO → is_unsupported（读前拒绝，不挂起，F-05-1）', async () => {
+    // 真 FIFO 证明 stat 两值归一归 'file' 而形态门拦截：open(FIFO) 若未被拦将永久阻塞本用例
+    execSync(`mkfifo ${JSON.stringify(join(root, 'p.fifo'))}`)
+    await expect(service.readBinary(SID, join(root, 'p.fifo'))).rejects.toMatchObject({
+      code: 'is_unsupported',
+    })
   })
 
   it('IfChanged 真实字节：正确哈希短路（无 bytes）/ 错误哈希全量 / 非法哈希拒绝', async () => {

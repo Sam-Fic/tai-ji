@@ -60,4 +60,12 @@ export interface IFileExecutor {
   readFile(path: string): Promise<string>
   /** 读文件原始字节（file.readBinary 通道，F18）。ENOENT → reject（FileService 转 not_found）。 */
   readFileBinary(path: string): Promise<Uint8Array>
+  /**
+   * 读前形态门（F-05-1）：目标是否常规文件（follow symlink 后判定）。
+   * stat 两值归一（dir/file）会把 FIFO/socket/device 归 'file'——这些目标 open
+   * 会永久阻塞（FIFO 等写方）或产生设备副作用，字节读通道必须在读前拒绝；
+   * FileService 据此转 FileError('is_unsupported')。symlink→常规文件合法放行
+   * （follow 后 isFile 为真），symlink→FIFO 正确拒绝。
+   */
+  isRegularFile(path: string): Promise<boolean>
 }

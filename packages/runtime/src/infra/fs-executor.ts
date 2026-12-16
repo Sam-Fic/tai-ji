@@ -78,4 +78,9 @@ export class FsExecutor implements IFileExecutor {
     return readFile(path)
   }
 
+  /** 读前形态门（F-05-1，见 port 注释）：follow-symlink stat 后判 isFile。 */
+  async isRegularFile(path: string): Promise<boolean> {
+    const s = await stat(path)
+    return s.isFile()
+  }
 }

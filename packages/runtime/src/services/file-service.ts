@@ -483,7 +483,7 @@ export class FileService implements IFileService {
    * 不截断、连接存活（16 MiB WS 帧上限的结构性保护，常量扣除 JSON 信封余量）。
    *
    * @throws FileError('session_not_found' | 'btw_line_inactive' | 'out_of_scope' |
-   *   'not_found' | 'permission_denied' | 'is_dir' | 'too_large' | 'read_failed')
+   *   'not_found' | 'permission_denied' | 'is_dir' | 'is_unsupported' | 'too_large' | 'read_failed')
    */
   async readBinary(sessionId: string, path: string): Promise<FileReadBinaryResult> {
     const { absPath, data } = await this.readBinaryBytes(sessionId, path)
@@ -550,6 +550,12 @@ export class FileService implements IFileService {
     const statResult = await this.callFs(() => this.opts.executor.stat(resolvePath_), 'stat')
     if (statResult.type !== 'file') {
       throw new FileError('is_dir', `目标是目录: ${path}`)
+    }
+    // 读前形态门（F-05-1）：stat 两值归一（dir/file）放行的 FIFO/socket/device 在此拒绝——
+    // open(FIFO) 阻塞至写方出现，runtime 无墙钟超时（ADR-0190 白名单不含本形态），
+    // 永不回执比显式错误更恶劣；错误语义形态对齐 listDir 的 not_a_directory（明确错误码）。
+    if (!(await this.callFs(() => this.opts.executor.isRegularFile(resolvePath_), 'stat'))) {
+      throw new FileError('is_unsupported', `目标不是常规文件（FIFO/socket/device 不支持字节读）: ${path}`)
     }
     if (statResult.size > FILE_READ_BINARY_MAX_BYTES) {
       throw new FileError('too_large', `文件超过字节读上限 ${FILE_READ_BINARY_MAX_BYTES}: ${path}`)

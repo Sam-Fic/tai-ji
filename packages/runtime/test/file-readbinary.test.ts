@@ -29,11 +29,14 @@ import { FileMessageHandler } from '../src/transport/file-message-handler.js'
 const SID = '11111111-2222-3333-4444-555555555555'
 const CWD = '/tmp/proj'
 
-/** executor 全 mock（readBinary 链触 stat/readFileBinary）。 */
-function makeExecutor(over: Partial<Record<'stat' | 'readFileBinary', ReturnType<typeof vi.fn>>> = {}) {
+/** executor 全 mock（readBinary 链触 stat/isRegularFile/readFileBinary）。 */
+function makeExecutor(
+  over: Partial<Record<'stat' | 'readFileBinary' | 'isRegularFile', ReturnType<typeof vi.fn>>> = {},
+) {
   return {
     stat: over.stat ?? vi.fn(),
     readFileBinary: over.readFileBinary ?? vi.fn(),
+    isRegularFile: over.isRegularFile ?? vi.fn().mockResolvedValue(true),
   }
 }
 
@@ -138,6 +141,30 @@ describe('FileService.readBinary 错误映射与正常读', () => {
   it('目标为目录 → is_dir', async () => {
     const executor = makeExecutor({ stat: statOk('dir') })
     await expect(svc(executor).readBinary(SID, `${CWD}/dir`)).rejects.toMatchObject({ code: 'is_dir' })
+  })
+
+  it('非常规文件（FIFO：stat 两值归一归 file 而 isRegularFile false）→ is_unsupported，不触读', async () => {
+    // F-05-1：open(FIFO) 阻塞至写方出现（RPC 永不回执），读前必须拒绝；
+    // mock 锚定 executor.stat 归 'file' 而 isRegularFile=false 的形态（真 FIFO 行为由 real-io 用例承接）
+    const executor = makeExecutor({
+      stat: statOk('file', 0),
+      isRegularFile: vi.fn().mockResolvedValue(false),
+      readFileBinary: vi.fn(),
+    })
+    await expect(svc(executor).readBinary(SID, `${CWD}/p.fifo`)).rejects.toMatchObject({
+      code: 'is_unsupported',
+    })
+    expect(executor.readFileBinary).not.toHaveBeenCalled()
+  })
+
+  it('IfChanged 共用同一形态门（共用 readBinaryBytes）→ is_unsupported', async () => {
+    const executor = makeExecutor({
+      stat: statOk('file', 0),
+      isRegularFile: vi.fn().mockResolvedValue(false),
+    })
+    await expect(svc(executor).readBinaryIfChanged(SID, `${CWD}/p.fifo`, 'a'.repeat(64))).rejects.toMatchObject({
+      code: 'is_unsupported',
+    })
   })
 
   it('超 FILE_READ_BINARY_MAX_BYTES → too_large（读取前拒绝，不发超限读）', async () => {
