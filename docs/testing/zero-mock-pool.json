@@ -291,7 +291,6 @@
       "src/__tests__/panel/context-chips-bar.test.ts",
       "src/__tests__/panel/session-file-format.test.ts",
       "src/__tests__/panel/session-trace/trace-row-item.test.ts",
-      "src/__tests__/settings/settings-i18n.test.ts",
       "src/__tests__/stores/stores-pure-bundle.test.ts",
       "src/__tests__/v6-visual/tokens.test.ts",
       "src/components/canvas/canvas-ops.test.ts",
