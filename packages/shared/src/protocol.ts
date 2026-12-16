@@ -17,8 +17,9 @@ import type { Segment } from './segments'
 // 形状与「回合进行中」判定集合 SSOT 在 ./session-occupancy
 import type { SessionTurnPhase } from './session-occupancy'
 import type { PiEntry, PiMessageEntry, PiToolCallEntryForm } from './pi-entry'
-import type { FileNode } from './file-tree'
+import type { DirListResult, FileNode } from './file-tree'
 import type { FileChangedPayload } from './file-changed'
+import type { FileReadBinaryIfChangedResult, FileReadBinaryResult } from './file-binary'
 // 领域 DTO 已下沉到各自领域文件（E2 架构候选）：protocol.ts 仅保留 type→payload 映射 SSOT，
 // 领域形状（ExtensionInfo / GitStatusResult / PluginInfo …）按领域就近归属。
 import type { ExtensionInfo, RecommendedExtension, ExtensionInteractMethod, ExtensionUpgradeResult } from './extension'
@@ -354,7 +355,19 @@ export type ClientMessageType =
   // 裁决 = ①调用防陈旧，家族切换时消费侧调用）。reply pong ack。
   | 'plugin.ui.clearMount'
   | 'file.read'
+  // file.listDir：单层目录列举 RPC（remote-host-parity F4，远程目录浏览器唯一合规数据源；
+  // 任意绝对路径/~/...，相对路径拒绝，不返回文件内容）。session 无关（跨会话）。
+  | 'file.listDir'
+  // file.readBinary / file.readBinaryIfChanged：二进制字节读 RPC（remote-host-parity
+  // F18/F19/E14，图片族 + 桌面产物拉取共用一条字节通道）。归属根 = session cwd 树 ∪ 该
+  // session 存储树域（越界 out_of_scope）；字节上限 FILE_READ_BINARY_MAX_BYTES（超限
+  // too_large 不发超限帧）；IfChanged 哈希短路（unchanged 无 bytes，非法哈希 invalid_hash）。
+  | 'file.readBinary'
+  | 'file.readBinaryIfChanged'
   | 'file.tree' | 'file.tree.expand' | 'file.search' | 'file.search.cwd'
+  // artifact.ticket（remote-host-parity F9）：产物端点票据签发 RPC——经已鉴权 WS 签发，
+  // 绑定 sessionId；票据校验/撤销/轮换语义见 runtime ArtifactService。reply 同名（payload 消费型）。
+  | 'artifact.ticket'
   | 'git.diff'
   | 'file.write.create' | 'file.write.rename' | 'file.write.delete'
   | 'git.status' | 'git.stage' | 'git.unstage' | 'git.commit' | 'git.checkout' | 'git.checkoutCwd' | 'git.createBranch'
@@ -519,6 +532,8 @@ export type ClientMessageType =
 // 互锁：类型加成员而清单漏 → 下方完备性断言编译错（错误信息列缺失成员名）；
 // 清单写错名 → satisfies 编译错。两处同文件相邻，改类型时同屏维护清单。
 export const CLIENT_MESSAGE_TYPES = [
+  // ── artifact 域 ──
+  'artifact.ticket',
   // ── aggregation 域 ──
   'aggregation.deleteRoute', 'aggregation.getRouteView', 'aggregation.saveRoute',
   // ── backgroundTask 域 ──
@@ -561,8 +576,8 @@ export const CLIENT_MESSAGE_TYPES = [
   'extension.setAutoUpgrade', 'extension.toggle', 'extension.ui_response', 'extension.uninstall',
   'extension.upgrade',
   // ── file 域 ──
-  'file.read', 'file.search', 'file.search.cwd', 'file.tree', 'file.tree.expand', 'file.write.create',
-  'file.write.delete', 'file.write.rename',
+  'file.listDir', 'file.read', 'file.readBinary', 'file.readBinaryIfChanged', 'file.search', 'file.search.cwd',
+  'file.tree', 'file.tree.expand', 'file.write.create', 'file.write.delete', 'file.write.rename',
   // ── git 域 ──
   'git.checkout', 'git.checkoutCwd', 'git.commit', 'git.createBranch', 'git.diff', 'git.stage', 'git.status',
   'git.unstage',
@@ -1601,6 +1616,17 @@ export interface ClientMessageMap {
   'plugin.cancelInstall': { pluginId: string }
   // plugin.listVersions：版本下拉数据源（packageName = npm 包名，scoped 形态原样）。
   'plugin.listVersions': { packageName: string }
+  /** file.listDir：单层目录列举（远程目录浏览器数据源）。绝对路径或 `~/...`；相对/空路径拒绝
+   *  （invalid_path）；与 session 无关（跨会话，任意主机路径列举）。 */
+  'file.listDir': { path: string }
+  /** file.readBinary：二进制字节读（F18）。归属校验需 sessionId（会话 cwd 树 ∪ 存储树域）；
+   *  相对路径按 session cwd resolve，`~` 展开；超 FILE_READ_BINARY_MAX_BYTES → too_large。 */
+  'file.readBinary': { path: string; sessionId: string }
+  /** file.readBinaryIfChanged：哈希短路读（F19）。sha256 = 64 位小写 hex（内容未变 →
+   *  unchanged:true 无字节返回；非法哈希 → invalid_hash）。 */
+  'file.readBinaryIfChanged': { path: string; sessionId: string; sha256: string }
+  // artifact.ticket：产物端点票据签发请求（sessionId 过 isPiSessionId + 会话存在校验）
+  'artifact.ticket': { sessionId: string }
   // ifNoneMatch（realtime-file-refresh E5）：上次回执的 etag，读层新鲜度判据（VS Code
   // FILE_NOT_MODIFIED_SINCE 同款）——失效重拉 / 补偿刷新把「未变文件」从 ≤1MB 读降为一次 stat。
   'file.read': { path: string; sessionId?: string; ifNoneMatch?: string }
@@ -2222,6 +2248,10 @@ export type ServerMessageType =
   | 'message.changeSetInvalidated'
   | 'message.customStart'
   | 'file.read:result'
+  | 'file.listDir:result'
+  | 'file.readBinary:result'
+  | 'file.readBinaryIfChanged:result'
+  | 'artifact.ticket:result'
   | 'file.tree:result' | 'file.tree.expand:result' | 'file.search:result' | 'file.search.cwd:result'
   | 'git.diff:result'
   | 'file.write.create:result' | 'file.write.rename:result' | 'file.write.delete:result'
@@ -4090,7 +4120,18 @@ export interface ServerMessageMapBase {
   // requests 元素是 runtime PendingUIRequest（runtime 专有类型，未下沉 shared），
   // 用 unknown[] 保持 shared 依赖最小化（与 extension.ui_request 的 askUserQuestions:unknown[] 先例一致）。
   'extension.pendingRequests': { sessionId: string; requests: unknown[] }
-  // file.read:result：file.read reply（file-message-handler.ts:86 reply { content, truncated, path }；runtime 不发 sessionId）。
+  // file.listDir:result：单层目录列举 reply（remote-host-parity F4）。path = 归一后绝对路径
+  // （~ 已展开，浏览器导航续传用）；entries 无任何文件内容字段（只有名字/类型/大小）。
+  'file.listDir:result': DirListResult
+  // file.readBinary:result：二进制字节读 reply（remote-host-parity F18）。sha256 对原始字节
+  // 计算（口径见 file-binary.ts 头注）；base64 受 FILE_READ_BINARY_MAX_BYTES 上限约束。
+  'file.readBinary:result': FileReadBinaryResult
+  // file.readBinaryIfChanged:result：哈希短路读 reply（F19）。unchanged:true 时无字节字段。
+  'file.readBinaryIfChanged:result': FileReadBinaryIfChangedResult
+  // artifact.ticket:result：产物端点票据签发回执（remote-host-parity F9）。ticket 为高熵
+  // base64url（≥128 bit，路径段安全字符）；expiresAt 为绝对过期时刻（epoch ms，客户端据此自判剩余窗）。
+  'artifact.ticket:result': { ticket: string; expiresAt: number }
+  // file.read:result：file.read reply（file-message-handler.ts:86 reply { content, truncated, path }，runtime 不发 sessionId）。
   // sessionId optional 对齐前端 file.ts:47 register（无 sessionId）+ rpc-type-pairing.test U1（带 sessionId 样本）。
   // etag / notModified（realtime-file-refresh E5）：etag = `${mtimeMs}-${size}`（双判据，fact-check I-08）；
   // notModified=true 时 content 为空串、etag 等于请求值——旧 runtime（无 etag 字段）混合版本期两字段缺省，
@@ -4534,6 +4575,10 @@ export interface ReplyPayloadMap {
   'extension.installDir': ServerMessageMap['extension.discovered']
   'extension.installGit': ServerMessageMap['extension.discovered']
   'extension.recommended': ServerMessageMap['extension.recommended']
+  'file.listDir': ServerMessageMap['file.listDir:result']
+  'file.readBinary': ServerMessageMap['file.readBinary:result']
+  'file.readBinaryIfChanged': ServerMessageMap['file.readBinaryIfChanged:result']
+  'artifact.ticket': ServerMessageMap['artifact.ticket:result']
   'file.read': ServerMessageMap['file.read:result']
   'file.search': ServerMessageMap['file.search:result']
   'file.search.cwd': ServerMessageMap['file.search.cwd:result']

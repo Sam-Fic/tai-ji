@@ -3,6 +3,7 @@ import { openRekaDropdown, pickRekaOption } from '../helpers/reka-select-harness
 import { makeSettingsTransportStub } from '../helpers/settings-transport-stub';
 import SubagentEngineSection from '@/components/settings/agent/SubagentEngineSection.vue';
 import ExtensionPage from '@/components/settings/extension/ExtensionPage.vue';
+import ExtensionInstallFlow from '@/components/settings/extension/ExtensionInstallFlow.vue';
 import { useToast } from '@/composables/useToast';
 import { createSettingsStore, getSettingsStore, provideSettingsStore, provideSettingsTransport } from '@taiji/core';
 import type { SkillDirConfig, ServerMessageMap } from '@taiji/shared';
@@ -1000,4 +1001,95 @@ afterEach(() => {
   wrapper_m2?.unmount()
   wrapper_m2 = null
   document.body.innerHTML = ''
+})
+
+// ======== 来源：extension-install-flow-remote.test.ts（MS4/F28 远程 extension 本地目录
+// 安装显式报错——同组件安装流的远程分流面归并本 bundle；remote-mode seam mock 对既有
+// 各节等价：seam=false 时守卫为 no-op，与真实 remote-mode-handling 本地行为一致）========
+const remoteSeam = vi.hoisted(() => ({ remote: false }))
+vi.mock('@/lib/remote-mode-handling', () => ({
+  guardRemoteHandling: (kind: string, notify: (key: string) => void) => {
+    if (!remoteSeam.remote) return false
+    notify(`remoteMode.${kind}`)
+    return true
+  },
+  remoteHandlingActive: () => remoteSeam.remote,
+}))
+
+const transportSpies = vi.hoisted(() => ({
+  installDir: vi.fn(async () => ({ tempDir: '/tmp/ext-stage', candidates: [] })),
+  installNpm: vi.fn(async () => undefined),
+  installGit: vi.fn(async () => ({ tempDir: '/tmp/ext-stage', candidates: [] })),
+}))
+
+function provideSpiedTransport(): void {
+  provideSettingsTransport(makeSettingsTransportStub({
+    installExtensionDir: transportSpies.installDir,
+    installExtension: transportSpies.installNpm,
+    installExtensionGitRepository: transportSpies.installGit,
+  }))
+}
+
+async function mountFlow() {
+  const w = mount(ExtensionInstallFlow, { props: { extensions: [] } })
+  await flushPromises()
+  return w
+}
+
+/** 切 dir tab → 填路径 → enter 触发 onInstall */
+async function submitDir(w: ReturnType<typeof mount>, path = '/Users/local/my-extension'): Promise<void> {
+  const dirTab = w.findAll('button').find((b) => b.text() === 'Local Dir')
+  if (!dirTab) throw new Error('dir tab 未找到')
+  await dirTab.trigger('click')
+  await flushPromises()
+  const input = w.find('[data-testid="install-input"]')
+  await input.setValue(path)
+  await input.trigger('keyup.enter')
+  await flushPromises()
+}
+
+describe('MS4（F28）：远程 extension 本地目录安装显式报错（原 extension-install-flow-remote）', () => {
+beforeEach(() => {
+  remoteSeam.remote = false
+  transportSpies.installDir.mockClear()
+  transportSpies.installNpm.mockClear()
+  transportSpies.installGit.mockClear()
+  provideSpiedTransport()
+})
+
+afterEach(() => {
+  remoteSeam.remote = false
+})
+
+describe('MS4（F28）：远程 extension 本地目录安装显式报错', () => {
+  it('远程模式 dir 提交：不发 installExtensionDir RPC，错误行显式说明原因', async () => {
+    remoteSeam.remote = true
+    const w = await mountFlow()
+    await submitDir(w)
+    expect(transportSpies.installDir).not.toHaveBeenCalled()
+    expect(w.text()).toContain('本地目录安装需在主机侧操作')
+  })
+
+  it('远程模式 dir 提交不拦 npm：切回 npm 提交仍直装（npm/git 通道不变）', async () => {
+    remoteSeam.remote = true
+    const w = await mountFlow()
+    const npmTab = w.findAll('button').find((b) => b.text() === 'npm')
+    if (!npmTab) throw new Error('npm tab 未找到')
+    await npmTab.trigger('click')
+    await flushPromises()
+    const input = w.find('[data-testid="install-input"]')
+    await input.setValue('some-pkg')
+    await input.trigger('keyup.enter')
+    await flushPromises()
+    expect(transportSpies.installNpm).toHaveBeenCalledWith('npm:some-pkg')
+    expect(transportSpies.installDir).not.toHaveBeenCalled()
+  })
+
+  it('本地模式 dir 提交：RPC 正常发起，无错误行（行为不变）', async () => {
+    const w = await mountFlow()
+    await submitDir(w, '/Users/local/another-ext')
+    expect(transportSpies.installDir).toHaveBeenCalledWith('/Users/local/another-ext')
+    expect(w.text()).not.toContain('本地目录安装需在主机侧操作')
+  })
+})
 })

@@ -28,14 +28,13 @@ const mockRenderIncremental = vi.fn(async () => ({
   stableBoundary: 0,
   mode: 'incremental' as const,
 }))
-const mockServable = vi.fn()
-const mockLocalFileRead = vi.fn()
-const mockLocalFileOpen = vi.fn()
+const mockResolveArtifactPreviewUrl = vi.fn()
+const mockReadArtifactSource = vi.fn()
 
-vi.mock('@/lib/ipc', () => ({
-  localFileServable: (...args: unknown[]) => mockServable(...(args as [string])),
-  localFileRead: (...args: unknown[]) => mockLocalFileRead(...(args as [string])),
-  localFileOpenInBrowser: (...args: unknown[]) => mockLocalFileOpen(...(args as [string])),
+vi.mock('@taiji/core/domain/chat', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  resolveArtifactPreviewUrl: (...args: unknown[]) => mockResolveArtifactPreviewUrl(...(args as [string, string, number])),
+  readArtifactSource: (...args: unknown[]) => mockReadArtifactSource(...(args as [string, string])),
 }))
 
 vi.mock('@taiji/ui/features/chat/markdown', () => ({
@@ -132,6 +131,7 @@ describe('useChatViewDeps — resourceBaseDir 传值矩阵（对话流 cwd 装�
     expect(mockRenderMarkdownSegments).toHaveBeenCalledWith('hello', {
       filePaths: expect.any(Set),
       localFiles: expect.any(Set),
+      imageSrcLookup: expect.any(Function),
       resourceBaseDir: '/home/demo/project-a',
       copyLabel: '复制',
     })
@@ -146,6 +146,7 @@ describe('useChatViewDeps — resourceBaseDir 传值矩阵（对话流 cwd 装�
       {
         filePaths: expect.any(Set),
         localFiles: expect.any(Set),
+        imageSrcLookup: expect.any(Function),
         resourceBaseDir: '/home/demo/project-b',
         copyLabel: '复制',
       },
@@ -159,6 +160,7 @@ describe('useChatViewDeps — resourceBaseDir 传值矩阵（对话流 cwd 装�
     expect(mockRenderMarkdownSegments).toHaveBeenCalledWith('hello', {
       filePaths: expect.any(Set),
       localFiles: expect.any(Set),
+      imageSrcLookup: expect.any(Function),
       resourceBaseDir: undefined,
       copyLabel: '复制',
     })
@@ -201,6 +203,7 @@ describe('useChatViewDeps — sessionCwdOf deps 字段 + override 传值矩阵�
     expect(mockRenderMarkdownSegments).toHaveBeenCalledWith('hello', {
       filePaths: expect.any(Set),
       localFiles: expect.any(Set),
+      imageSrcLookup: expect.any(Function),
       resourceBaseDir: '/home/demo/project-a/docs',
       copyLabel: '复制',
     })
@@ -441,38 +444,44 @@ describe('useChatViewDeps — 虚拟 id 解析（fileSearch vid 修复：需要�
   })
 })
 
-describe('useChatViewDeps — 产物预检与源码读取接线（chat-html-support §6.3 D3 / §6.9 D9）', () => {
-  it('openArtifactInBrowser 委托 lib/ipc.localFileOpenInBrowser；失败透传结构化 reason（在浏览器打开一键入口）', async () => {
-    mockLocalFileOpen.mockResolvedValueOnce({ ok: true })
+describe('useChatViewDeps — 产物预览 URL 解析与源码读取接线（remote-host-parity E12/F11/F24）', () => {
+  it('artifactUrlOf 走 core resolveArtifactPreviewUrl 单点（realSid 归一 + revision 透传），成功返回 url', async () => {
+    mockResolveArtifactPreviewUrl.mockResolvedValue({ ok: true, url: 'http://127.0.0.1:45651/artifact/s1/t/x.html?r=1' })
     const deps = assemble(ref('s1'))
-    await expect(deps.openArtifactInBrowser('/data/artifacts/s1/x.html')).resolves.toBeUndefined()
-    expect(mockLocalFileOpen).toHaveBeenCalledWith('/data/artifacts/s1/x.html')
-
-    mockLocalFileOpen.mockResolvedValueOnce({ ok: false, reason: 'unsupported_type' })
-    await expect(deps.openArtifactInBrowser('/data/artifacts/s1/x.js')).rejects.toMatchObject({ reason: 'unsupported_type' })
+    await expect(deps.artifactUrlOf?.('s1', '/data/ext-sessions/s1/artifacts/x.html', 1)).resolves.toBe(
+      'http://127.0.0.1:45651/artifact/s1/t/x.html?r=1',
+    )
+    expect(mockResolveArtifactPreviewUrl).toHaveBeenCalledWith('s1', '/data/ext-sessions/s1/artifacts/x.html', 1)
   })
 
-  it('probeArtifact 委托 lib/ipc.localFileServable（产物目录 cwd 外，预检落主进程）', async () => {
-    mockServable.mockResolvedValue({ servable: true, size: 2048 })
+  it('artifactUrlOf 结构化失败 → reject 附 reason 结构化属性 + message 保留诊断（容器显可读错误态）', async () => {
+    mockResolveArtifactPreviewUrl.mockResolvedValue({ ok: false, reason: 'out_of_scope' })
     const deps = assemble(ref('s1'))
-    await expect(deps.probeArtifact('/data/artifacts/s1/x.html')).resolves.toEqual({ servable: true, size: 2048 })
-    expect(mockServable).toHaveBeenCalledWith('/data/artifacts/s1/x.html')
+    await expect(deps.artifactUrlOf?.('s1', '/tmp/elsewhere.html', 1)).rejects.toMatchObject({ reason: 'out_of_scope' })
+    await expect(deps.artifactUrlOf?.('s1', '/tmp/elsewhere.html', 1)).rejects.toThrow('out_of_scope')
   })
 
-  it('readArtifact 白名单命中 → { content }（HtmlPreviewInline 源码态消费）', async () => {
-    mockLocalFileRead.mockResolvedValue({ ok: true, content: '<html>x</html>', truncated: false })
+  it('readArtifact 走 core readArtifactSource 票据通道（WS readBinary → UTF-8，白名单通道退役）', async () => {
+    mockReadArtifactSource.mockResolvedValue({ content: '<html>x</html>' })
     const deps = assemble(ref('s1'))
-    await expect(deps.readArtifact('/data/artifacts/s1/x.html')).resolves.toEqual({ content: '<html>x</html>' })
-    expect(mockLocalFileRead).toHaveBeenCalledWith('/data/artifacts/s1/x.html')
+    await expect(deps.readArtifact?.('s1', '/data/ext-sessions/s1/artifacts/x.html')).resolves.toEqual({ content: '<html>x</html>' })
+    expect(mockReadArtifactSource).toHaveBeenCalledWith('s1', '/data/ext-sessions/s1/artifacts/x.html')
   })
 
-  it('readArtifact 结构化失败（not_found）→ reject 附 reason 结构化属性 + message 保留诊断（容器按原因显文案）', async () => {
-    mockLocalFileRead.mockResolvedValue({ ok: false, reason: 'not_found' })
+  it('readArtifact 结构化失败（not_found）→ reject 透传（容器按原因显文案）', async () => {
+    mockReadArtifactSource.mockRejectedValue(Object.assign(new Error('readBinary failed: not_found'), { reason: 'not_found' }))
     const deps = assemble(ref('s1'))
-    // 结构化透传：容器（HtmlPreviewInline）按 err.reason 显具体原因文案（panel.detail.htmlReason*）
-    await expect(deps.readArtifact('/data/artifacts/s1/gone.html')).rejects.toMatchObject({ reason: 'not_found' })
-    // message 保留：console 诊断仍可见原始原因
-    await expect(deps.readArtifact('/data/artifacts/s1/gone.html')).rejects.toThrow('not_found')
+    await expect(deps.readArtifact?.('s1', '/data/ext-sessions/s1/artifacts/gone.html')).rejects.toMatchObject({ reason: 'not_found' })
+  })
+
+  it('artifactUrlOf/readArtifact 经 realSidOf 归一（非虚拟 sid 直透传）', async () => {
+    mockResolveArtifactPreviewUrl.mockResolvedValue({ ok: true, url: 'http://127.0.0.1:1/x' })
+    mockReadArtifactSource.mockResolvedValue({ content: 'x' })
+    const deps = assemble(ref('s1'))
+    await deps.artifactUrlOf?.('s2', '/data/ext-sessions/s2/artifacts/x.html', 1)
+    expect(mockResolveArtifactPreviewUrl).toHaveBeenCalledWith('s2', '/data/ext-sessions/s2/artifacts/x.html', 1)
+    await deps.readArtifact?.('s2', '/data/ext-sessions/s2/artifacts/x.html')
+    expect(mockReadArtifactSource).toHaveBeenCalledWith('s2', '/data/ext-sessions/s2/artifacts/x.html')
   })
 })
 

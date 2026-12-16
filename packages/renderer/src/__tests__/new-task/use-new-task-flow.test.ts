@@ -179,12 +179,14 @@ describe('useNewTaskFlow 状态机', () => {
   })
 
   /**
-   * INV-7 / D-008: submitFirstMessage create 后比对 cwd 判断 runtime 是否降级 homedir，
-   * fallback 则 toastError。真实断言（修正 T4.4 只测 emit 格式的语义偷换）。
+   * INV-7 / D-008 → F7 演进: submitFirstMessage create 后比对 cwd 的降级回调只剩 E7 两空
+   * 形态（runtime 对显式路径不存在已改抛 cwd_not_found，见 session-lifecycle F7）。
+   * 壳侧 onCwdFallback 恒发 cwdFallbackToHome 专属文案。
    */
-  describe('submitFirstMessage cwd fallback toast（INV-7, D-008）', () => {
-    it('create 返回 cwd != 请求 cwd（runtime 降级 homedir）→ toastError 被调且文案含原 cwd', async () => {
-      // 模拟 runtime create 因 cwd 失效降级：返回的 session.cwd 与请求 cwd 不一致
+  describe('submitFirstMessage cwd fallback toast（INV-7 → F7 后仅剩空串场景）', () => {
+    it('create 返回 cwd != 请求 cwd（防御形态）→ toastError 被调且文案为主目录语义', async () => {
+      // 模拟返回的 session.cwd 与请求 cwd 不一致（F7 后 runtime 对显式路径不存在已改抛错，
+      // 此形态只剩防御性比对路径；壳侧文案统一为主目录语义）
       apiMock.create.mockResolvedValueOnce({
         id: 'fallback-s', label: 'x', cwd: '/home/user',
         status: 'idle', lastActiveAt: 1,
@@ -196,10 +198,9 @@ describe('useNewTaskFlow 状态机', () => {
       await flow.submitFirstMessage(textToSegments('hello'))
       // create 用兜底 cwd 调用
       expect(apiMock.create).toHaveBeenCalledWith('/gone', expect.any(String), undefined, undefined, undefined, 'high', expect.any(String))
-      // toast 触发一次，文案含「已不存在」+ 原 cwd
+      // toast 触发一次，文案是 cwdFallbackToHome（F7 后壳侧不再按 reqCwd 区分文案）
       expect(toastMock.error).toHaveBeenCalledTimes(1)
-      expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining('已不存在'))
-      expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining('/gone'))
+      expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining('未选择目录'))
     })
 
     it('create 返回 cwd == 请求 cwd（目录存在，未降级）→ 不 toast', async () => {
@@ -215,7 +216,7 @@ describe('useNewTaskFlow 状态机', () => {
     it('两空（未选目录且 defaultCwd=undefined，create(\'\') 落主目录）→ toast E7 专属文案（无 dir 空插值）', async () => {
       // E7（D10）两空提示：runtime create('') 静默落 homedir → actualCwd ≠ reqCwd('')
       // → onCwdFallback('', homedir)。壳侧按 reqCwd 空串发专属文案（cwdFallbackToHome），
-      // 不发 dirNotExist（否则用户看到「目录  已不存在…」空插值）。
+      // （F7 后壳侧文案统一 cwdFallbackToHome；dirNotExist 键已随 INV-7 静默降级退役。）
       apiMock.create.mockResolvedValueOnce({
         id: 'home-s', label: 'x', cwd: '/home/user',
         status: 'idle', lastActiveAt: 1,
@@ -228,7 +229,7 @@ describe('useNewTaskFlow 状态机', () => {
       // create 以空串 cwd 调用（两空形态：pendingCwd=null + defaultCwd=''）
       expect(apiMock.create).toHaveBeenCalledTimes(1)
       expect(apiMock.create).toHaveBeenCalledWith('', expect.any(String), undefined, undefined, undefined, 'high', expect.any(String))
-      // toast 触发一次，文案是 E7 专属文案（不含 dirNotExist 的「已不存在」空插值形态）
+      // toast 触发一次，文案是 E7 专属文案
       expect(toastMock.error).toHaveBeenCalledTimes(1)
       expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining('未选择目录'))
       expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining('已在主目录创建'))

@@ -142,6 +142,24 @@ function tokenEquals(a: string, b: string): boolean {
 export type MobileStaticHandler = (req: IncomingMessage, res: ServerResponse) => Promise<void>
 
 /**
+ * 产物端点 handler 注入形态（remote-host-parity E3）：实现居 infra/artifact-http.ts
+ *（createArtifactHttpHandler 返回值与其结构兼容），与 MobileStaticHandler 同款「边界类型
+ * 本地声明 + 装配处结构对账」模式。URL 前缀判定字面量 '/artifact/' 与 infra/artifact-http.ts
+ * 的 ARTIFACT_PATH_PREFIX 是同一 HTTP 协议事实的两处引用（transport 不 import infra；
+ * 漂移由 EP 探针拒绝矩阵立即暴露）。
+ */
+export type ArtifactHttpHandler = (req: IncomingMessage, res: ServerResponse) => Promise<void>
+
+/** 产物端点 URL 前缀（与 infra/artifact-http.ts 同一协议事实；见 ArtifactHttpHandler 注释）。 */
+const ARTIFACT_URL_PREFIX = '/artifact/'
+
+/** 产物端点 URL 判定（前缀匹配；/artifactology 类相邻路径不误判进端点）。 */
+function isArtifactUrl(url: string | undefined): boolean {
+  if (url === undefined) return false
+  return url.startsWith(ARTIFACT_URL_PREFIX)
+}
+
+/**
  * server 主机环境只读快照（desktop-remote-connect M1，RuntimeHostInfo.hostname/platform/
  * osVersion 三字段的数据源形状）：组合根以 node:os 的 hostname()/platform()/release()
  * 解析填充。transport 层不 import node:os——环境读留组合根，本类型只承载注入值；
@@ -187,6 +205,14 @@ export interface ConnectionManagerOptions {
    * 是否对外可达由监听绑定面决定。
    */
   mobileStaticHandler?: MobileStaticHandler
+  /**
+   * 产物端点 handler（remote-host-parity E3）：组合根在 ArtifactService 就绪后经
+   * setArtifactHttpHandler 回填（构造期 sessionService 未就绪，注入走 setter——
+   * configService.setCredentialWriter 同款「回填前无请求处理窗口」先例：server.start
+   * 在全部装配后，回填完成前不存在可命中本端点的连接）。未注入（null）= 端点关闭，
+   * /artifact/ 请求走 mobileStatic → 404 原路径，与无产物端点形态逐字节一致。
+   */
+  artifactHandler?: ArtifactHttpHandler
   /**
    * remote token 热读 provider（remote-access D2）：**每次 auth 握手时调用**，
    * 返回值非 null 时作为集合第二成员参与校验（逐成员 tokenEquals）。
@@ -259,6 +285,11 @@ export class ConnectionManager {
    */
   private readonly mobileStaticHandler: MobileStaticHandler | null
   /**
+   * 产物端点 handler（remote-host-parity E3）：构造期恒 null，组合根经 setArtifactHttpHandler
+   * 回填（见 ConnectionManagerOptions.artifactHandler 注释）。
+   */
+  private artifactHandler: ArtifactHttpHandler | null
+  /**
    * 本进程实例标识（connection-datasync-ssot §6.1）：auth 成功应答回传（见
    * handleUnauthedMessage 的 auth.result）；null = env 未注入的裸跑形态。
    */
@@ -301,6 +332,7 @@ export class ConnectionManager {
     private options: ConnectionManagerOptions = {},
   ) {
     this.mobileStaticHandler = options.mobileStaticHandler ?? null
+    this.artifactHandler = options.artifactHandler ?? null
     this.runtimeId = options.runtimeId ?? null
     this.appVersion = options.appVersion ?? BARE_APP_VERSION
     this.hostEnvironment = options.hostEnvironment ?? null
@@ -324,6 +356,12 @@ export class ConnectionManager {
       if (req.url === '/health') {
         res.writeHead(HTTP_OK, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify(this.buildHealthPayload()))
+      } else if (this.artifactHandler !== null && isArtifactUrl(req.url)) {
+        // 产物端点（remote-host-parity E3）：分派顺序固定在 /health 之后、mobileStatic
+        // 之前（R14：排 mobileStatic 后会被移动壳 index.html 回退吞掉 /artifact/ 请求）。
+        // 状态码语义 / 鉴权 / 归属校验全部在 handler 内（infra/artifact-http.ts），
+        // 内部错误自兜底，不抛崩进程。
+        void this.artifactHandler(req, res)
       } else if (this.mobileStaticHandler !== null) {
         // 静态实现委托注入的 handler（infra/mobile-static.ts）；handler 所有分支都写完响应。
         void this.mobileStaticHandler(req, res)
@@ -341,6 +379,11 @@ export class ConnectionManager {
     this.wss.on('error', (err) => {
       console.warn(`[runtime] wss error (forwarded, handled by http server error path): ${String((err as NodeJS.ErrnoException).code ?? err.message)}`)
     })
+  }
+
+  /** 组合根回填产物端点 handler（ArtifactService 就绪后；见 ConnectionManagerOptions.artifactHandler）。 */
+  setArtifactHandler(handler: ArtifactHttpHandler): void {
+    this.artifactHandler = handler
   }
 
   /**

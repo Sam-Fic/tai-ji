@@ -13,6 +13,12 @@
     <h4 class="px-3 py-2 text-[length:var(--text-xs)] font-medium text-neutral-fg">
       {{ t('settings.loadPaths.importFromAgents.title') }}
     </h4>
+    <!-- 扫描目标标注（F31/MS7）：扫描机制不变，只消除「扫的是哪台机」的歧义 -->
+    <p
+      data-testid="import-scan-target"
+      class="border-t border-border px-3 py-1.5 text-[length:var(--text-2xs)]"
+      :class="props.scanHostname ? 'text-warn' : 'text-neutral-dim'"
+    >{{ scanTargetLabel }}</p>
 
     <div v-if="loading" class="border-t border-border px-3 py-2 text-[length:var(--text-2xs)] text-neutral-mid">
       {{ t('settings.loadPaths.importFromAgents.loading') }}
@@ -124,6 +130,12 @@ const props = defineProps<{
   existingDirs: string[]
   /** 操作禁用 */
   disabled?: boolean
+  /**
+   * 扫描目标主机名（remote-host-parity F31/MS7）：detectSources 的扫描执行体在 runtime
+   * 进程 = 连接目标主机，远程连接下 UI 必须标注扫的是哪台机。缺省/空串 = 本地模式
+   * 「将扫描本机配置」。宿主（SettingsResourcePage → LoadPaths）从 remote-link 状态注入。
+   */
+  scanHostname?: string
 }>()
 
 const emit = defineEmits<{
@@ -132,6 +144,13 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+
+/** 扫描目标标注文案（F31/MS7）：远程标主机名、本地标本机；键在 renderer locales remoteMode.ts */
+const scanTargetLabel = computed(() =>
+  props.scanHostname
+    ? t('remoteMode.importScanHost', { hostname: props.scanHostname })
+    : t('remoteMode.importScanLocal'),
+)
 
 // ── 检测状态 ──
 const detectedSources = ref<SourceDetectResult[]>([])

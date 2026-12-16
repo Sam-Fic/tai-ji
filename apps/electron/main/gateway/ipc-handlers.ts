@@ -13,6 +13,7 @@ import { registerBrowserHandlers } from './browser-handlers.js'
 import { registerUpdateHandlers } from './update-handlers.js'
 import { registerSoundHandlers } from './sound-handlers.js'
 import { registerLocalFileHandlers } from './local-file-handlers.js'
+import { registerArtifactCacheHandlers } from '../artifact/html-cache-ipc.js'
 import { registerRendererLogHandler } from '../logs/renderer-log-handler.js'
 import { registerImageCacheHandlers } from '../images/image-cache-ipc.js'
 import { registerLogRetentionDebugHandler } from '../logs/log-retention-ipc.js'
@@ -35,10 +36,13 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
   registerBrowserHandlers(deps.browserViewManager, deps.getMainWindow)
   registerUpdateHandlers(deps)
   registerSoundHandlers()
-  // local-file servable 预检 + 源码读取 + 系统浏览器打开 IPC（chat-html-support §6.9 D9）：
-  // 挂载前准入检查、源码态读取与「在浏览器打开」一键入口，谓词与 main.ts 的 local-file
-  // 协议 handler 同一模块；准入前缀 = 产物子树收窄范围（computeLocalFileReadPrefixes），无需注入 deps
+  // local-file 源码读取 IPC（chat-html-support §8.2 S3）：DetailPane 等非 html 消费的产物
+  // 源码读取，谓词与 main.ts 的 local-file 协议 handler 同一模块；[remote-host-parity F14]
+  // 同族 servable 预检通道已随 html 预览白名单制退役删除
   registerLocalFileHandlers()
+  // [remote-host-parity E9/E10] html 预览桌面缓存拉取链 IPC（cache-put 原子落盘 +
+  // loopback-url 签发；loopback 端点本体由 main.ts whenReady 装配，handler 现查）
+  registerArtifactCacheHandlers()
   registerRendererLogHandler()
   // [D6-⑨ u7] toolResult 图片落盘（含启动清扫：孤儿扫描 + 软上限）
   registerImageCacheHandlers()

@@ -40,6 +40,12 @@ import type { RecentWorkspaceRecord } from '@taiji/shared'
 const props = defineProps<{
   /** 当前 cwd（高亮已选项，Card-Active） */
   currentCwd: string | null
+  /**
+   * 远程代理模式（remote-host-parity F5）：「打开文件夹」动作项文案随模式切换
+   * （demo「打开文件夹（浏览主机…）」；本地模式保持原文案）。纯展示 prop，
+   * 分流判据与执行在 core dir-select（openDirDialog），组件不改行为。
+   */
+  remote?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -289,7 +295,7 @@ const { activeIndex, onKeydown, isActiveItem } = useFlatListNav({
         {{ t('newTask.dirSelect.defaultSession') }}
       </PopoverActionItem>
 
-      <!-- 动作项：打开文件夹（空态时即 Primary 入口，spec §6） -->
+      <!-- 动作项：打开文件夹（空态时即 Primary 入口，spec §6）；远程模式文案随 prop 切换 -->
       <PopoverActionItem
         test-id="action-open-dir"
         :active="isActiveItem(openDirIdx)"
@@ -299,7 +305,7 @@ const { activeIndex, onKeydown, isActiveItem } = useFlatListNav({
         <template #icon>
           <FolderPlus class="shrink-0 text-neutral-dim" />
         </template>
-        {{ t('newTask.dirSelect.openFolder') }}
+        {{ props.remote ? t('newTask.dirSelect.openFolderRemote') : t('newTask.dirSelect.openFolder') }}
       </PopoverActionItem>
     </div>
   </div>

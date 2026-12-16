@@ -150,6 +150,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { getSettingsTransport } from '@taiji/core'
 import type { ExtensionItem } from '@taiji/core'
 import { useToast } from '@/composables/useToast'
+import { guardRemoteHandling } from '@/lib/remote-mode-handling'
 
 const props = defineProps<{ extensions: ExtensionItem[] }>()
 
@@ -238,6 +239,10 @@ async function onInstall() {
       installInput.value = ''
       toastInfo(t('settings.extension.installedToast'))
     } else if (activeTab.value === 'dir') {
+      // 远程模式显式处置（F28/MS4）：installLocalDirectory 的 existsSync/lstat/cpSync 全在
+      // runtime（主机）执行，客户端目录路径在主机必然不存在 → 深层报错。守卫先于
+      // extension.installDir RPC，显式说明原因与可用来源；npm/git 通道不受影响。
+      if (guardRemoteHandling('extensionDirInstall', (k) => { actionError.value = t(k) })) return
       const result = await getSettingsTransport().installExtensionDir(input)
       setDiscovered(result)
     } else {

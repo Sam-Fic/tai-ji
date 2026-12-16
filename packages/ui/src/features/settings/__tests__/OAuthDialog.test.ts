@@ -174,3 +174,73 @@ describe('OAuthDialog', () => {
     expect(wrapper.emitted('oauth-cancel')).toBeTruthy()
   })
 })
+
+// ── 远程模式 × callback 型处置（remote-host-parity F29/MS5）：flag 驱动 core 判据。
+//    OAuthDialog 对 '@taiji/core' 唯一 import = isRemoteProxyMode，整包 mock 安全。──
+const remoteSeam = vi.hoisted(() => ({ remote: false }))
+vi.mock('@taiji/core', () => ({ isRemoteProxyMode: () => remoteSeam.remote }))
+
+describe('OAuthDialog 远程模式 callback 型处置（F29/MS5）', () => {
+  beforeEach(() => {
+    remoteSeam.remote = false
+  })
+
+  afterEach(() => {
+    remoteSeam.remote = false
+  })
+
+  it('远程 + callback 型（flow callback）：登录按钮禁用 + 显式提示，点击不 emit oauth-login', async () => {
+    remoteSeam.remote = true
+    wrapper = await mountDialog({
+      provider: { id: 'anthropic', name: 'Anthropic', oauthConfig: { flow: 'callback', callbackPort: 53692 } },
+    })
+    const btn = document.body.querySelector<HTMLButtonElement>('[data-testid="oauth-login"]')
+    expect(btn?.disabled).toBe(true)
+    const hint = document.body.querySelector('[data-testid="oauth-remote-callback-hint"]')
+    expect(hint?.textContent).toContain('remoteMode.oauthCallback')
+    btn?.click()
+    await flushPromises()
+    expect(wrapper!.emitted('oauth-login')).toBeUndefined()
+  })
+
+  it('远程 + callbackPort 缺省但 flow both：runtime 非 device 一律走 callback → 同样禁用', async () => {
+    remoteSeam.remote = true
+    wrapper = await mountDialog({
+      provider: { id: 'openrouter', name: 'OpenRouter', oauthConfig: { flow: 'both' } },
+    })
+    const btn = document.body.querySelector<HTMLButtonElement>('[data-testid="oauth-login"]')
+    expect(btn?.disabled).toBe(true)
+    expect(document.body.querySelector('[data-testid="oauth-remote-callback-hint"]')).toBeTruthy()
+  })
+
+  it('远程 + device 型（flow device）：登录按钮可用、无提示（device flow 不变）', async () => {
+    remoteSeam.remote = true
+    wrapper = await mountDialog({
+      provider: { id: 'codex', name: 'Codex', oauthConfig: { flow: 'device' } },
+    })
+    const btn = document.body.querySelector<HTMLButtonElement>('[data-testid="oauth-login"]')
+    expect(btn?.disabled).toBe(false)
+    expect(document.body.querySelector('[data-testid="oauth-remote-callback-hint"]')).toBeNull()
+    clickBody('[data-testid="oauth-login"]')
+    expect(wrapper!.emitted('oauth-login')).toBeTruthy()
+  })
+
+  it('远程 + 无 oauthConfig：登录按钮可用（无 OAuth 配置不属 callback 型）', async () => {
+    remoteSeam.remote = true
+    wrapper = await mountDialog({ provider: { id: 'custom', name: 'Custom' } })
+    expect(document.body.querySelector<HTMLButtonElement>('[data-testid="oauth-login"]')?.disabled).toBe(false)
+    expect(document.body.querySelector('[data-testid="oauth-remote-callback-hint"]')).toBeNull()
+  })
+
+  it('本地 + callback 型：登录按钮可用、无提示（行为不变）', async () => {
+    remoteSeam.remote = false
+    wrapper = await mountDialog({
+      provider: { id: 'anthropic', name: 'Anthropic', oauthConfig: { flow: 'callback', callbackPort: 53692 } },
+    })
+    const btn = document.body.querySelector<HTMLButtonElement>('[data-testid="oauth-login"]')
+    expect(btn?.disabled).toBe(false)
+    expect(document.body.querySelector('[data-testid="oauth-remote-callback-hint"]')).toBeNull()
+    clickBody('[data-testid="oauth-login"]')
+    expect(wrapper!.emitted('oauth-login')).toBeTruthy()
+  })
+})

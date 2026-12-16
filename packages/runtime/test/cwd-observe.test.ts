@@ -161,6 +161,8 @@ function makeFileExecutor(): IFileExecutor {
     listDir: vi.fn().mockResolvedValue([]),
     stat: vi.fn().mockResolvedValue({ type: 'file', size: 5, mtimeMs: 1 }),
     readFile: vi.fn().mockResolvedValue(''),
+    readFileBinary: vi.fn().mockResolvedValue(new Uint8Array()),
+    isRegularFile: vi.fn().mockResolvedValue(true),
   }
 }
 

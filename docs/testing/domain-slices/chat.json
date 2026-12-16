@@ -193,8 +193,6 @@
     "packages/runtime/src/services/session/__tests__/session-locate-single-source.test.ts",
     "packages/runtime/src/services/session/__tests__/session-model-bundle.test.ts",
     "packages/runtime/src/services/session/__tests__/session-model-virtual.test.ts",
-    "packages/runtime/src/services/session/__tests__/session-model-virtual.test.ts",
-    "packages/runtime/src/services/session/__tests__/session-model-virtual.test.ts",
     "packages/runtime/src/services/session/__tests__/session-records-reconcile.test.ts",
     "packages/runtime/src/services/session/__tests__/session-service-edit-resend.test.ts",
     "packages/runtime/src/services/session/__tests__/session-service-projection-reads.test.ts",
@@ -246,7 +244,10 @@
     "packages/shared/src/__tests__/session.test.ts",
     "packages/ui/src/__tests__/diff-fallback-hunk-lines.test.ts",
     "packages/ui/src/__tests__/turn-trace-prefix-reuse.test.ts",
-    "packages/ui/src/features/chat/**"
+    "packages/ui/src/features/chat/**",
+    "apps/electron/main/test/artifact-loopback-server.test.ts",
+    "apps/electron/main/test/html-cache.test.ts",
+    "packages/shared/src/__tests__/local-file-url.test.ts"
   ],
   "sharedBy": {
     "packages/runtime/src/services/session/__tests__/session-locate-single-source.test.ts": [

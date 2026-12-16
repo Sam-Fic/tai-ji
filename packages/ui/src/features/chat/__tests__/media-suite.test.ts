@@ -15,10 +15,11 @@ import { nextTick } from 'vue';
 // 机械合并产物（同目录合并，vi.mock 相对路径不变）；源文件见各节横幅。重名顶层标识符已加 _mN 后缀。
 
 // ======================================================================
-// ← HtmlPreviewInline.test.ts
+// ← HtmlPreviewInline.test.ts（remote-host-parity E12：预检态退役、数据面切
+//   artifactUrlOf 票据通道端点；失败态显式 + 刷新失败保留缓存回看）
 // ======================================================================
 
-/** flush 异步链（watch immediate → runProbe → await probe → 状态写回） */
+/** flush 异步链（watch immediate → resolvePreview → await artifactUrlOf → 状态写回） */
 async function flush(): Promise<void> {
   await Promise.resolve()
   await new Promise((r) => setTimeout(r, 0))
@@ -55,6 +56,16 @@ afterEach(() => {
 const SOURCE_SLOT =
   '<template #source="params"><div data-testid="html-preview-source" :data-content="params.markdown" /></template>'
 
+/** artifactUrlOf 的 mock URL（loopback 端点形态，?r= 与 revision 对齐） */
+const MOCK_URL_BASE = 'http://127.0.0.1:45651/artifact/s1/t/report.html'
+
+function urlOfMock(): NonNullable<ChatViewDeps['artifactUrlOf']> & ReturnType<typeof vi.fn> {
+  // 返回类型交叉契约签名（vi.fn() 宽 Mock 类型不能直赋 deps 字段——TS2322）
+  return vi.fn().mockImplementation((_sid: string, _path: string, revision: number) =>
+    Promise.resolve(`${MOCK_URL_BASE}?r=${revision}`),
+  ) as NonNullable<ChatViewDeps['artifactUrlOf']> & ReturnType<typeof vi.fn>
+}
+
 interface MountOpts {  // oe-exempt:20261027:test:
   /** 注入宿主 #source 插槽桩（源码态用例必传——插槽缺席时「源码」切换整组隐藏） */
   withSourceSlot?: boolean
@@ -73,7 +84,7 @@ function mountInline(props: Record<string, unknown>, overrides: Partial<ChatView
   })
 }
 
-/** 挂载并触发进视口（懒挂载放行）+ flush 预检链 */
+/** 挂载并触发进视口（懒挂载放行）+ flush URL 解析链 */
 async function mountInView(props: Record<string, unknown>, overrides: Partial<ChatViewDeps> = {}, opts: MountOpts = {}): Promise<VueWrapper> {
   const wrapper = mountInline(props, overrides, opts)
   MockIntersectionObserver.instances[0]?.trigger(true)
@@ -82,14 +93,14 @@ async function mountInView(props: Record<string, unknown>, overrides: Partial<Ch
 }
 
 /**
- * 源码态用例骨架：servable 预检 + readArtifact 注入 + 源码插槽桩，挂载进视口后
+ * 源码态用例骨架：artifactUrlOf + readArtifact 注入 + 源码插槽桩，挂载进视口后
  * 点「源码」切源码态（iframe 卸载、插槽桩接管渲染）。
  */
 async function mountAndSwitchToSource(readArtifact: NonNullable<ChatViewDeps['readArtifact']>): Promise<VueWrapper> {
   const wrapper = await mountInView(
-    { path: '/abs/report.html' },
+    { path: '/abs/report.html', sessionId: 's1' },
     {
-      probeArtifact: vi.fn().mockResolvedValue({ servable: true }),
+      artifactUrlOf: urlOfMock(),
       readArtifact,
     },
     { withSourceSlot: true },
@@ -103,163 +114,147 @@ async function mountAndSwitchToSource(readArtifact: NonNullable<ChatViewDeps['re
 }
 
 const nameOf = (w: VueWrapper): string => w.find('[data-testid="html-preview-name"]').text()
-const sizeOf = (w: VueWrapper): string => w.find('[data-testid="html-preview-size"]').text()
 const metaOf = (w: VueWrapper): string => w.find('[data-testid="html-preview-meta"]').text()
 const frame = (w: VueWrapper) => w.find('[data-testid="html-preview-frame"]')
 const loading = (w: VueWrapper) => w.find('[data-testid="html-preview-loading"]')
 const degraded = (w: VueWrapper) => w.find('[data-testid="html-preview-degraded"]')
+const loadError = (w: VueWrapper) => w.find('[data-testid="html-preview-load-error"]')
 const refreshBtn = (w: VueWrapper) => w.find('[data-testid="html-preview-refresh"]')
 const expandBtn = (w: VueWrapper) => w.find('[data-testid="html-preview-expand"]')
 const fullscreenBtn = (w: VueWrapper) => w.find('[data-testid="html-preview-fullscreen"]')
-const openBrowserBtn = (w: VueWrapper) => w.find('[data-testid="html-preview-open-browser"]')
-const openErrorRow = (w: VueWrapper) => w.find('[data-testid="html-preview-open-error"]')
 const viewToggle = (w: VueWrapper) => w.find('[data-testid="html-preview-view-toggle"]')
 
-describe('默认预览态挂载（servable → 头部条 + iframe）', () => {
-  it('servable（带 size）→ 文件名 + 大小 + iframe（sandbox allow-scripts、?r=1）', async () => {
-    const probeArtifact = vi.fn().mockResolvedValue({ servable: true, size: 2355 })
-    const wrapper = await mountInView({ path: '/abs/report.html' }, { probeArtifact })
-    expect(probeArtifact).toHaveBeenCalledWith('/abs/report.html')
+describe('默认预览态挂载（artifactUrlOf 成功 → 头部条 + iframe）', () => {
+  it('解析成功 → 文件名 + iframe（sandbox allow-scripts、src = loopback URL 带 ?r=1）', async () => {
+    const artifactUrlOf = urlOfMock()
+    const wrapper = await mountInView({ path: '/ext-sessions/s1/artifacts/report.html', sessionId: 's1' }, { artifactUrlOf })
+    expect(artifactUrlOf).toHaveBeenCalledWith('s1', '/ext-sessions/s1/artifacts/report.html', 1)
     expect(nameOf(wrapper)).toBe('report.html')
-    expect(sizeOf(wrapper)).toBe('2.3 KB')
     expect(frame(wrapper).exists()).toBe(true)
     expect(frame(wrapper).attributes('sandbox')).toBe('allow-scripts')
-    expect(frame(wrapper).attributes('src')).toBe('local-file:///abs/report.html?r=1')
+    expect(frame(wrapper).attributes('src')).toBe(`${MOCK_URL_BASE}?r=1`)
   })
 
-  it('servable 无 size → 仅文件名（大小空缺），iframe 照常挂载', async () => {
-    const wrapper = await mountInView({ path: '/abs/report.html' }, {
-      probeArtifact: vi.fn().mockResolvedValue({ servable: true }),
-    })
-    expect(sizeOf(wrapper)).toBe('')
-    expect(frame(wrapper).exists()).toBe(true)
-  })
-
-  it('文件名含空格/# → src 按段百分号编码（handler decodeURIComponent 成对）', async () => {
-    const wrapper = await mountInView({ path: '/abs/my report#1.html' }, {
-      probeArtifact: vi.fn().mockResolvedValue({ servable: true }),
-    })
-    expect(frame(wrapper).attributes('src')).toBe('local-file:///abs/my%20report%231.html?r=1')
+  it('文件名含空格/# → 路径解析不受影响（URL 构造归 artifactUrlOf 实装，容器只传明文路径）', async () => {
+    const artifactUrlOf = urlOfMock()
+    const wrapper = await mountInView({ path: '/ext-sessions/s1/artifacts/my report#1.html', sessionId: 's1' }, { artifactUrlOf })
+    expect(artifactUrlOf).toHaveBeenCalledWith('s1', '/ext-sessions/s1/artifacts/my report#1.html', 1)
+    expect(frame(wrapper).attributes('src')).toBe(`${MOCK_URL_BASE}?r=1`)
   })
 })
 
-describe('预检降级三原因 + 路径非法 + 无法解析（降级占位：无 iframe 无操作）', () => {
-  it.each([
-    ['not_found', 'panel.htmlPreview.notFound'],
-    ['is_dir', 'panel.htmlPreview.isDir'],
-    ['out_of_whitelist', 'panel.htmlPreview.outOfWhitelist'],
-  ] as const)('reason=%s → 降级占位 + 原因文案 + 无 iframe', async (reason, key) => {
-    const probeArtifact = vi.fn().mockResolvedValue({ servable: false, reason })
-    const wrapper = await mountInView({ path: '/abs/report.html' }, { probeArtifact })
-    expect(degraded(wrapper).exists()).toBe(true)
-    expect(metaOf(wrapper)).toBe(key)
-    expect(nameOf(wrapper)).toBe('report.html')
-    expect(frame(wrapper).exists()).toBe(false)
-    expect(refreshBtn(wrapper).exists()).toBe(false)
-    expect(expandBtn(wrapper).exists()).toBe(false)
-    expect(fullscreenBtn(wrapper).exists()).toBe(false)
-    expect(openBrowserBtn(wrapper).exists()).toBe(false)
-  })
-
-  it('空内容 → 「路径非法」且不调预检', async () => {
-    const probeArtifact = vi.fn()
-    const wrapper = await mountInView({ path: '\n  \n' }, { probeArtifact })
+describe('路径非法 + 无法解析（降级占位：无 iframe 无操作、不调 artifactUrlOf）', () => {
+  it('空内容 → 「路径非法」且不调解析', async () => {
+    const artifactUrlOf = urlOfMock()
+    const wrapper = await mountInView({ path: '\n  \n', sessionId: 's1' }, { artifactUrlOf })
     expect(metaOf(wrapper)).toBe('panel.htmlPreview.invalidPath')
-    expect(probeArtifact).not.toHaveBeenCalled()
+    expect(artifactUrlOf).not.toHaveBeenCalled()
   })
 
   it('多行内容 → 「路径非法」', async () => {
-    const wrapper = await mountInView({ path: '/a.html\n/b.html' })
+    const wrapper = await mountInView({ path: '/a.html\n/b.html', sessionId: 's1' })
     expect(metaOf(wrapper)).toBe('panel.htmlPreview.invalidPath')
   })
 
   it('相对路径 + 基准与 session 语境皆缺 → 「无法解析路径」（不静默猜基准）', async () => {
-    const wrapper = await mountInView({ path: 'sub/x.html' }, { sessionCwdOf: () => undefined })
+    const wrapper = await mountInView({ path: 'sub/x.html', sessionId: 's1' }, { sessionCwdOf: () => undefined })
     expect(metaOf(wrapper)).toBe('panel.htmlPreview.unresolvedPath')
   })
 })
 
 describe('路径解析矩阵（resourceBaseDir 覆盖优先 / sessionCwdOf 兜底）', () => {
   it('绝对路径 → 直用（不查基准）', async () => {
-    const probeArtifact = vi.fn().mockResolvedValue({ servable: true })
+    const artifactUrlOf = urlOfMock()
     const sessionCwdOf = vi.fn(() => '/cwd')
-    await mountInView({ path: '/abs/x.html' }, { probeArtifact, sessionCwdOf })
-    expect(probeArtifact).toHaveBeenCalledWith('/abs/x.html')
+    await mountInView({ path: '/abs/x.html', sessionId: 's1' }, { artifactUrlOf, sessionCwdOf })
+    expect(artifactUrlOf).toHaveBeenCalledWith('s1', '/abs/x.html', 1)
     expect(sessionCwdOf).not.toHaveBeenCalled()
   })
 
-  it('`~` 家目录形态 → 直用（不拼 cwd，与 servable 入参域对齐）', async () => {
-    const probeArtifact = vi.fn().mockResolvedValue({ servable: true })
+  it('`~` 家目录形态 → 直用（不拼 cwd，与解析入参域对齐）', async () => {
+    const artifactUrlOf = urlOfMock()
     const sessionCwdOf = vi.fn(() => '/cwd')
-    await mountInView({ path: '~/artifacts/x.html', sessionId: 's1' }, { probeArtifact, sessionCwdOf })
-    expect(probeArtifact).toHaveBeenCalledWith('~/artifacts/x.html')
+    await mountInView({ path: '~/artifacts/x.html', sessionId: 's1' }, { artifactUrlOf, sessionCwdOf })
+    expect(artifactUrlOf).toHaveBeenCalledWith('s1', '~/artifacts/x.html', 1)
     expect(sessionCwdOf).not.toHaveBeenCalled()
   })
 
   it('相对路径 + resourceBaseDir 与 sessionCwdOf 皆在 → resourceBaseDir 优先', async () => {
-    const probeArtifact = vi.fn().mockResolvedValue({ servable: true })
+    const artifactUrlOf = urlOfMock()
     await mountInView(
       { path: 'sub/x.html', resourceBaseDir: '/base', sessionId: 's1' },
-      { probeArtifact, sessionCwdOf: () => '/cwd' },
+      { artifactUrlOf, sessionCwdOf: () => '/cwd' },
     )
-    expect(probeArtifact).toHaveBeenCalledWith('/base/sub/x.html')
+    expect(artifactUrlOf).toHaveBeenCalledWith('s1', '/base/sub/x.html', 1)
   })
 
   it('相对路径 + 无 resourceBaseDir → sessionCwdOf 兜底', async () => {
-    const probeArtifact = vi.fn().mockResolvedValue({ servable: true })
-    await mountInView({ path: 'sub/x.html', sessionId: 's1' }, { probeArtifact, sessionCwdOf: () => '/cwd' })
-    expect(probeArtifact).toHaveBeenCalledWith('/cwd/sub/x.html')
+    const artifactUrlOf = urlOfMock()
+    await mountInView({ path: 'sub/x.html', sessionId: 's1' }, { artifactUrlOf, sessionCwdOf: () => '/cwd' })
+    expect(artifactUrlOf).toHaveBeenCalledWith('s1', '/cwd/sub/x.html', 1)
   })
 })
 
-describe('预检通道缺失 / pending（不挂死）', () => {
-  it('deps.probeArtifact 未 provide → 跳过预检（无大小、iframe 直接挂载）', async () => {
-    const wrapper = await mountInView({ path: '/abs/report.html' })
-    expect(sizeOf(wrapper)).toBe('')
-    expect(frame(wrapper).exists()).toBe(true)
-    expect(frame(wrapper).attributes('src')).toBe('local-file:///abs/report.html?r=1')
-  })
-
-  it('预检 pending（never-resolving）→ 中性加载态（无 iframe，无墙钟超时，用例不阻塞）', async () => {
-    const probeArtifact = vi.fn(() => new Promise<{ servable: boolean }>(() => {}))
-    const wrapper = await mountInView({ path: '/abs/report.html' }, { probeArtifact })
-    expect(loading(wrapper).exists()).toBe(true)
+describe('显式失败态（E12：URL 解析失败 → 可读原因 + 重试，不静默挂载空 iframe）', () => {
+  it('deps.artifactUrlOf 未 provide → unavailable 错误态（无 iframe）', async () => {
+    const wrapper = await mountInView({ path: '/ext-sessions/s1/artifacts/x.html', sessionId: 's1' })
+    expect(loadError(wrapper).exists()).toBe(true)
     expect(frame(wrapper).exists()).toBe(false)
   })
 
-  it('预检通道 reject（IPC 不可用）→ 跳过预检直接挂载（不固定在降级）', async () => {
+  it('无 sessionId → no_session 错误态（归属通道不可用，不调解析）', async () => {
+    const artifactUrlOf = urlOfMock()
+    const wrapper = await mountInView({ path: '/abs/x.html' }, { artifactUrlOf })
+    expect(loadError(wrapper).exists()).toBe(true)
+    expect(artifactUrlOf).not.toHaveBeenCalled()
+  })
+
+  it('解析 reject（reason=out_of_scope 会话外路径）→ 错误态显对应词条 + 重试；重试成功回 iframe', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      const wrapper = await mountInView({ path: '/abs/report.html' }, {
-        probeArtifact: vi.fn().mockRejectedValue(new Error('localFileServable unavailable')),
-      })
+      const artifactUrlOf = vi.fn()
+        .mockRejectedValueOnce(Object.assign(new Error('artifactUrlOf failed: out_of_scope'), { reason: 'out_of_scope' }))
+        .mockImplementation((_sid: string, _path: string, revision: number) => Promise.resolve(`${MOCK_URL_BASE}?r=${revision}`))
+      const wrapper = await mountInView({ path: '/tmp/elsewhere.html', sessionId: 's1' }, { artifactUrlOf })
+      const errorLine = loadError(wrapper)
+      expect(errorLine.exists()).toBe(true)
+      expect(errorLine.text()).toContain('panel.htmlPreview.outOfScope')
+      await wrapper.find('[data-testid="html-preview-load-retry"]').trigger('click')
+      await flush()
       expect(frame(wrapper).exists()).toBe(true)
+      expect(artifactUrlOf).toHaveBeenCalledTimes(2)
     } finally {
       warn.mockRestore()
     }
+  })
+
+  it('解析 pending（never-resolving）→ 中性加载态（无 iframe，无墙钟超时，用例不阻塞）', async () => {
+    const artifactUrlOf = vi.fn(() => new Promise<string>(() => {}))
+    const wrapper = await mountInView({ path: '/ext-sessions/s1/artifacts/x.html', sessionId: 's1' }, { artifactUrlOf })
+    expect(loading(wrapper).exists()).toBe(true)
+    expect(frame(wrapper).exists()).toBe(false)
   })
 })
 
 describe('懒挂载（IntersectionObserver threshold 0.1）', () => {
   it('进视口前 → loading 占位、无 iframe；进视口后 → iframe 挂载', async () => {
-    const wrapper = mountInline({ path: '/abs/report.html' }, {
-      probeArtifact: vi.fn().mockResolvedValue({ servable: true, size: 2355 }),
+    const wrapper = mountInline({ path: '/ext-sessions/s1/artifacts/report.html', sessionId: 's1' }, {
+      artifactUrlOf: urlOfMock(),
     })
     await flush()
-    // 预检已过但未进视口 → 不设 src
-    expect(sizeOf(wrapper)).toBe('2.3 KB')
+    // 解析已在途但未进视口 → 不设 src
     expect(frame(wrapper).exists()).toBe(false)
     expect(loading(wrapper).exists()).toBe(true)
 
     MockIntersectionObserver.instances[0]?.trigger(true)
     await flush()
     expect(frame(wrapper).exists()).toBe(true)
-    expect(frame(wrapper).attributes('src')).toBe('local-file:///abs/report.html?r=1')
+    expect(frame(wrapper).attributes('src')).toBe(`${MOCK_URL_BASE}?r=1`)
   })
 
   it('挂载后离视口不卸载（observer 首次相交即断开）', async () => {
-    const wrapper = await mountInView({ path: '/abs/report.html' }, {
-      probeArtifact: vi.fn().mockResolvedValue({ servable: true }),
+    const wrapper = await mountInView({ path: '/ext-sessions/s1/artifacts/x.html', sessionId: 's1' }, {
+      artifactUrlOf: urlOfMock(),
     })
     const io = MockIntersectionObserver.instances[0]
     expect(io?.disconnect).toHaveBeenCalled()
@@ -269,42 +264,53 @@ describe('懒挂载（IntersectionObserver threshold 0.1）', () => {
   })
 
   it('组件卸载 → observer disconnect（不残留观测）', () => {
-    const wrapper = mountInline({ path: '/abs/report.html' })
+    const wrapper = mountInline({ path: '/ext-sessions/s1/artifacts/x.html', sessionId: 's1' }, {
+      artifactUrlOf: urlOfMock(),
+    })
     const io = MockIntersectionObserver.instances[0]
     wrapper.unmount()
     expect(io?.disconnect).toHaveBeenCalled()
   })
 })
 
-describe('刷新 ?r=n 递增（servable 重检；文件已删 → 降级占位）', () => {
-  it('点刷新 → 重走预检 + revision 递增（?r=2）', async () => {
-    const probeArtifact = vi.fn().mockResolvedValue({ servable: true, size: 10 })
-    const wrapper = await mountInView({ path: '/abs/report.html' }, { probeArtifact })
-    expect(frame(wrapper).attributes('src')).toBe('local-file:///abs/report.html?r=1')
+describe('刷新 ?r=n 递增（重走解析；断连失败保留缓存回看 HP2）', () => {
+  it('点刷新 → 重走解析 + revision 递增（第二次调用 revision=2，src ?r=2）', async () => {
+    const artifactUrlOf = urlOfMock()
+    const wrapper = await mountInView({ path: '/ext-sessions/s1/artifacts/report.html', sessionId: 's1' }, { artifactUrlOf })
+    expect(frame(wrapper).attributes('src')).toBe(`${MOCK_URL_BASE}?r=1`)
     await refreshBtn(wrapper).trigger('click')
     await flush()
-    expect(probeArtifact).toHaveBeenCalledTimes(2)
-    expect(frame(wrapper).attributes('src')).toBe('local-file:///abs/report.html?r=2')
+    expect(artifactUrlOf).toHaveBeenCalledTimes(2)
+    expect(artifactUrlOf).toHaveBeenLastCalledWith('s1', '/ext-sessions/s1/artifacts/report.html', 2)
+    expect(frame(wrapper).attributes('src')).toBe(`${MOCK_URL_BASE}?r=2`)
   })
 
-  it('改写后文件被删（not_found）→ 刷新落降级占位、iframe 卸载', async () => {
-    const probeArtifact = vi.fn()
-      .mockResolvedValueOnce({ servable: true, size: 10 })
-      .mockResolvedValueOnce({ servable: false, reason: 'not_found' })
-    const wrapper = await mountInView({ path: '/abs/report.html' }, { probeArtifact })
-    expect(frame(wrapper).exists()).toBe(true)
-    await refreshBtn(wrapper).trigger('click')
-    await flush()
-    expect(degraded(wrapper).exists()).toBe(true)
-    expect(metaOf(wrapper)).toBe('panel.htmlPreview.notFound')
-    expect(frame(wrapper).exists()).toBe(false)
+  it('刷新失败（断连重拉 reject）→ iframe 保留旧 src（缓存回看，不卸载不落错误态）', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const artifactUrlOf = vi.fn()
+        // Once 队列按注册序消费：第1次（挂载）成功、第2次（刷新）reject、后续回 default
+        .mockResolvedValueOnce(`${MOCK_URL_BASE}?r=1`)
+        .mockRejectedValueOnce(Object.assign(new Error('readBinary failed: read_failed'), { reason: 'read_failed' }))
+        .mockImplementation((_sid: string, _path: string, revision: number) => Promise.resolve(`${MOCK_URL_BASE}?r=${revision}`))
+      const wrapper = await mountInView({ path: '/ext-sessions/s1/artifacts/report.html', sessionId: 's1' }, { artifactUrlOf })
+      expect(frame(wrapper).exists()).toBe(true)
+      await refreshBtn(wrapper).trigger('click')
+      await flush()
+      // 缓存回看：iframe 仍在且 src 保持旧 revision；错误态不出现
+      expect(frame(wrapper).exists()).toBe(true)
+      expect(frame(wrapper).attributes('src')).toBe(`${MOCK_URL_BASE}?r=1`)
+      expect(loadError(wrapper).exists()).toBe(false)
+    } finally {
+      warn.mockRestore()
+    }
   })
 })
 
 describe('展开-收起高度切换（固定高度降级形态：480 ⇄ 720）', () => {
   it('默认 480px；点「展开」→ 720px；再点「收起」→ 480px', async () => {
-    const wrapper = await mountInView({ path: '/abs/report.html' }, {
-      probeArtifact: vi.fn().mockResolvedValue({ servable: true }),
+    const wrapper = await mountInView({ path: '/ext-sessions/s1/artifacts/x.html', sessionId: 's1' }, {
+      artifactUrlOf: urlOfMock(),
     })
     expect(frame(wrapper).classes()).toContain('h-[480px]')
     await expandBtn(wrapper).trigger('click')
@@ -315,7 +321,7 @@ describe('展开-收起高度切换（固定高度降级形态：480 ⇄ 720）'
   })
 })
 
-describe('全屏预览（Dialog 内 iframe 与内联同一 src，单实例执行）', () => {
+describe('全屏预览（Dialog 内 iframe 与内联同一 artifact src，单实例执行）', () => {
   /** 清掉 attachTo 容器与 Portal 残留（DialogContent 传送到 document.body） */
   function cleanup(wrapper: VueWrapper): void {
     wrapper.unmount()
@@ -329,8 +335,8 @@ describe('全屏预览（Dialog 内 iframe 与内联同一 src，单实例执行
   }
 
   it('点全屏 → Dialog 内 iframe 挂载、内联 iframe 卸载；关闭 → 内联恢复', async () => {
-    const wrapper = await mountInView({ path: '/abs/report.html' }, {
-      probeArtifact: vi.fn().mockResolvedValue({ servable: true, size: 2355 }),
+    const wrapper = await mountInView({ path: '/ext-sessions/s1/artifacts/report.html', sessionId: 's1' }, {
+      artifactUrlOf: urlOfMock(),
     }, { attachTo: true })
     try {
       expect(fullscreenBtn(wrapper).exists()).toBe(true)
@@ -343,9 +349,9 @@ describe('全屏预览（Dialog 内 iframe 与内联同一 src，单实例执行
       // DialogContent 基类带 max-w-lg（twMerge 里 w 与 max-w 不同组）——必须显式覆盖，
       // 否则「全屏」实际只有 512px 宽
       expect(dialog?.className).toContain('max-w-[95vw]')
-      // Dialog 内 iframe：与内联同一 local-file src + 同一 sandbox 单权限（opaque origin）
+      // Dialog 内 iframe：与内联同一 artifact 预览 URL + 同一 sandbox 单权限（opaque origin）
       const dialogFrame = document.body.querySelector('[data-testid="html-preview-fullscreen-frame"]')
-      expect(dialogFrame?.getAttribute('src')).toBe('local-file:///abs/report.html?r=1')
+      expect(dialogFrame?.getAttribute('src')).toBe(`${MOCK_URL_BASE}?r=1`)
       expect(dialogFrame?.getAttribute('sandbox')).toBe('allow-scripts')
       // 单实例不变量：打开期间内联 iframe 卸载（不双开脚本），但保留同高占位
       expect(frame(wrapper).exists()).toBe(false)
@@ -363,8 +369,8 @@ describe('全屏预览（Dialog 内 iframe 与内联同一 src，单实例执行
   })
 
   it('全屏 Dialog 内刷新 → revision 递增（?r=2），内联恢复后沿用新 revision', async () => {
-    const probeArtifact = vi.fn().mockResolvedValue({ servable: true })
-    const wrapper = await mountInView({ path: '/abs/report.html' }, { probeArtifact }, { attachTo: true })
+    const artifactUrlOf = urlOfMock()
+    const wrapper = await mountInView({ path: '/ext-sessions/s1/artifacts/report.html', sessionId: 's1' }, { artifactUrlOf }, { attachTo: true })
     try {
       await fullscreenBtn(wrapper).trigger('click')
       await flush()
@@ -373,21 +379,23 @@ describe('全屏预览（Dialog 内 iframe 与内联同一 src，单实例执行
       await flush()
       await nextTick()
       const dialogFrame = document.body.querySelector('[data-testid="html-preview-fullscreen-frame"]')
-      expect(dialogFrame?.getAttribute('src')).toBe('local-file:///abs/report.html?r=2')
+      expect(dialogFrame?.getAttribute('src')).toBe(`${MOCK_URL_BASE}?r=2`)
       clickInBody('html-preview-fullscreen-close')
       await flush()
       await nextTick()
-      expect(frame(wrapper).attributes('src')).toBe('local-file:///abs/report.html?r=2')
+      expect(frame(wrapper).attributes('src')).toBe(`${MOCK_URL_BASE}?r=2`)
     } finally {
       cleanup(wrapper)
     }
   })
 
-  it('全屏内刷新遇 not_found → Dialog 自动关闭并落降级占位（不留空壳 Dialog）', async () => {
-    const probeArtifact = vi.fn()
-      .mockResolvedValueOnce({ servable: true })
-      .mockResolvedValueOnce({ servable: false, reason: 'not_found' })
-    const wrapper = await mountInView({ path: '/abs/report.html' }, { probeArtifact }, { attachTo: true })
+  it('全屏内刷新遇解析失败 → 保持旧 URL（HP2 缓存回看，iframe 不卸载）+ warn 出声', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const artifactUrlOf = vi.fn()
+      .mockImplementationOnce((_sid: string, _path: string, revision: number) =>
+        Promise.resolve(`${MOCK_URL_BASE}?r=${revision}`))
+      .mockRejectedValue(Object.assign(new Error('readBinary failed: not_found'), { reason: 'not_found' }))
+    const wrapper = await mountInView({ path: '/ext-sessions/s1/artifacts/report.html', sessionId: 's1' }, { artifactUrlOf }, { attachTo: true })
     try {
       await fullscreenBtn(wrapper).trigger('click')
       await flush()
@@ -397,166 +405,27 @@ describe('全屏预览（Dialog 内 iframe 与内联同一 src，单实例执行
       clickInBody('html-preview-fullscreen-refresh')
       await flush()
       await nextTick()
-      expect(degraded(wrapper).exists()).toBe(true)
-      expect(document.body.querySelector('[data-testid="html-preview-fullscreen-frame"]')).toBeNull()
-      expect(document.body.querySelector('[data-testid="html-preview-fullscreen-dialog"]')).toBeNull()
-    } finally {
-      cleanup(wrapper)
-    }
-  })
+      // HP2：刷新失败保留已挂载 iframe 与旧 URL（缓存回看），显式 warn（渲染失败可诊断）
+      const dialogFrame = document.body.querySelector('[data-testid="html-preview-fullscreen-frame"]')
+      expect(dialogFrame?.getAttribute('src')).toBe(`${MOCK_URL_BASE}?r=1`)
+      expect(warn).toHaveBeenCalled()
 
-  it('全屏 Dialog 内「在浏览器打开」失败 → Dialog 内错误行显示原因（与内联错误行同源状态）', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const openArtifactInBrowser = vi.fn()
-      .mockRejectedValue(Object.assign(new Error('localFileOpenInBrowser failed: open_failed'), { reason: 'open_failed' }))
-    const wrapper = await mountInView({ path: '/abs/report.html' }, {
-      probeArtifact: vi.fn().mockResolvedValue({ servable: true }),
-      openArtifactInBrowser,
-    }, { attachTo: true })
-    try {
-      await fullscreenBtn(wrapper).trigger('click')
+      clickInBody('html-preview-fullscreen-close')
       await flush()
       await nextTick()
-      clickInBody('html-preview-fullscreen-open-browser')
-      await flush()
-      await nextTick()
-      const err = document.body.querySelector('[data-testid="html-preview-fullscreen-open-error"]')
-      expect(err?.textContent?.trim()).toBe('panel.htmlPreview.openFailed')
-      expect(openArtifactInBrowser).toHaveBeenCalledTimes(1)
+      expect(frame(wrapper).attributes('src')).toBe(`${MOCK_URL_BASE}?r=1`)
     } finally {
       cleanup(wrapper)
       warn.mockRestore()
     }
-  })
-})
-
-describe('在浏览器打开（deps.openArtifactInBrowser 一键入口）', () => {
-  it('deps 未 provide → 按钮隐藏（无打开能力不暴露入口）', async () => {
-    const wrapper = await mountInView({ path: '/abs/report.html' }, {
-      probeArtifact: vi.fn().mockResolvedValue({ servable: true }),
-    })
-    expect(openBrowserBtn(wrapper).exists()).toBe(false)
-  })
-
-  it('点击 → 以解析后绝对路径调用 dep，成功后无错误行', async () => {
-    const openArtifactInBrowser = vi.fn().mockResolvedValue(undefined)
-    const wrapper = await mountInView(
-      { path: 'sub/x.html', resourceBaseDir: '/base' },
-      { probeArtifact: vi.fn().mockResolvedValue({ servable: true }), openArtifactInBrowser },
-    )
-    expect(openBrowserBtn(wrapper).exists()).toBe(true)
-    await openBrowserBtn(wrapper).trigger('click')
-    await flush()
-    expect(openArtifactInBrowser).toHaveBeenCalledWith('/base/sub/x.html')
-    expect(openErrorRow(wrapper).exists()).toBe(false)
-  })
-
-  it.each([
-    ['not_found', 'panel.htmlPreview.notFound'],
-    ['is_dir', 'panel.htmlPreview.isDir'],
-    ['out_of_whitelist', 'panel.htmlPreview.outOfWhitelist'],
-    ['unsupported_type', 'panel.htmlPreview.openUnsupportedType'],
-    ['open_failed', 'panel.htmlPreview.openFailed'],
-  ] as const)('reject 附结构化 reason=%s → 错误行显 %s', async (reason, key) => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      const openArtifactInBrowser = vi.fn()
-        .mockRejectedValue(Object.assign(new Error(`localFileOpenInBrowser failed: ${reason}`), { reason }))
-      const wrapper = await mountInView({ path: '/abs/report.html' }, {
-        probeArtifact: vi.fn().mockResolvedValue({ servable: true }),
-        openArtifactInBrowser,
-      })
-      await openBrowserBtn(wrapper).trigger('click')
-      await flush()
-      expect(openErrorRow(wrapper).exists()).toBe(true)
-      expect(openErrorRow(wrapper).text()).toBe(key)
-    } finally {
-      warn.mockRestore()
-    }
-  })
-
-  it('非契约 reject（无结构化 reason）→ 固定文案 openFailed；重试成功 → 错误行清除', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      const openArtifactInBrowser = vi.fn()
-        .mockRejectedValueOnce(new Error('localFileOpenInBrowser unavailable'))
-        .mockResolvedValueOnce(undefined)
-      const wrapper = await mountInView({ path: '/abs/report.html' }, {
-        probeArtifact: vi.fn().mockResolvedValue({ servable: true }),
-        openArtifactInBrowser,
-      })
-      await openBrowserBtn(wrapper).trigger('click')
-      await flush()
-      expect(openErrorRow(wrapper).text()).toBe('panel.htmlPreview.openFailed')
-      await openBrowserBtn(wrapper).trigger('click')
-      await flush()
-      expect(openErrorRow(wrapper).exists()).toBe(false)
-      expect(openArtifactInBrowser).toHaveBeenCalledTimes(2)
-    } finally {
-      warn.mockRestore()
-    }
-  })
-
-  it('路径变更 → 旧错误行清除（错误不跟随到新文件）', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const openArtifactInBrowser = vi.fn()
-      .mockRejectedValue(Object.assign(new Error('localFileOpenInBrowser failed: not_found'), { reason: 'not_found' }))
-    const wrapper = await mountInView({ path: '/abs/a.html' }, {
-      probeArtifact: vi.fn().mockResolvedValue({ servable: true }),
-      openArtifactInBrowser,
-    })
-    try {
-      await openBrowserBtn(wrapper).trigger('click')
-      await flush()
-      expect(openErrorRow(wrapper).text()).toBe('panel.htmlPreview.notFound')
-      await wrapper.setProps({ path: '/abs/b.html' })
-      await flush()
-      expect(openErrorRow(wrapper).exists()).toBe(false)
-    } finally {
-      warn.mockRestore()
-    }
-  })
-
-  it('打开失败后刷新成功 → 错误行清除（预览已恢复不撒谎）', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const openArtifactInBrowser = vi.fn()
-      .mockRejectedValue(Object.assign(new Error('localFileOpenInBrowser failed: not_found'), { reason: 'not_found' }))
-    const wrapper = await mountInView({ path: '/abs/report.html' }, {
-      probeArtifact: vi.fn().mockResolvedValue({ servable: true }),
-      openArtifactInBrowser,
-    })
-    try {
-      await openBrowserBtn(wrapper).trigger('click')
-      await flush()
-      expect(openErrorRow(wrapper).text()).toBe('panel.htmlPreview.notFound')
-      await refreshBtn(wrapper).trigger('click')
-      await flush()
-      expect(openErrorRow(wrapper).exists()).toBe(false)
-    } finally {
-      warn.mockRestore()
-    }
-  })
-
-  it('在途锁：双击只调用一次 dep（事件完成解锁，无时间窗）', async () => {
-    let resolveOpen: (() => void) | undefined
-    const openArtifactInBrowser = vi.fn(() => new Promise<void>((resolve) => { resolveOpen = resolve }))
-    const wrapper = await mountInView({ path: '/abs/report.html' }, {
-      probeArtifact: vi.fn().mockResolvedValue({ servable: true }),
-      openArtifactInBrowser,
-    })
-    await openBrowserBtn(wrapper).trigger('click')
-    await openBrowserBtn(wrapper).trigger('click')
-    expect(openArtifactInBrowser).toHaveBeenCalledTimes(1)
-    resolveOpen?.()
-    await flush()
   })
 })
 
 describe('源码态（deps.readArtifact 注入 + 宿主 #source 插槽）', () => {
-  it('切「源码」→ iframe 卸载 + 源码插槽收到 fence 包裹源码', async () => {
+  it('切「源码」→ iframe 卸载 + 源码插槽收到 fence 包裹源码（readArtifact 收到 sessionId）', async () => {
     const readArtifact = vi.fn().mockResolvedValue({ content: '<html><body>hi</body></html>' })
     const wrapper = await mountAndSwitchToSource(readArtifact)
-    expect(readArtifact).toHaveBeenCalledWith('/abs/report.html')
+    expect(readArtifact).toHaveBeenCalledWith('s1', '/abs/report.html')
     expect(frame(wrapper).exists()).toBe(false)
     // 源码插槽桩收到 fence 包裹：```html 开栅 + 原文 + 闭栅（shiki html 高亮通道）。
     const stub = wrapper.find('[data-testid="html-preview-source"]')
@@ -576,7 +445,7 @@ describe('源码态（deps.readArtifact 注入 + 宿主 #source 插槽）', () =
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       const readArtifact = vi.fn()
-        .mockRejectedValueOnce(new Error('localFileRead failed: not_found'))
+        .mockRejectedValueOnce(new Error('readBinary failed: not_found'))
         .mockResolvedValueOnce({ content: '<html>ok</html>' })
       const wrapper = await mountAndSwitchToSource(readArtifact)
       expect(wrapper.find('[data-testid="html-preview-source-error"]').exists()).toBe(true)
@@ -594,14 +463,14 @@ describe('源码态（deps.readArtifact 注入 + 宿主 #source 插槽）', () =
   it.each([
     ['not_found', 'panel.detail.htmlReasonNotFound'],
     ['is_dir', 'panel.detail.htmlReasonIsDir'],
-    ['out_of_whitelist', 'panel.htmlPreview.outOfWhitelist'],
+    ['out_of_scope', 'panel.htmlPreview.outOfScope'],
     ['read_failed', 'panel.htmlPreview.sourceLoadFailed'],
   ] as const)('reject 附结构化 reason=%s → 错误行显对应词条 %s', async (reason, key) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       // deps 契约形态：reason 结构化属性附于 reject 的 Error（useChatViewDeps 实装形态）
       const readArtifact = vi.fn()
-        .mockRejectedValue(Object.assign(new Error(`localFileRead failed: ${reason}`), { reason }))
+        .mockRejectedValue(Object.assign(new Error(`readBinary failed: ${reason}`), { reason }))
       const wrapper = await mountAndSwitchToSource(readArtifact)
       const errorLine = wrapper.find('[data-testid="html-preview-source-error"]')
       expect(errorLine.exists()).toBe(true)
@@ -613,8 +482,8 @@ describe('源码态（deps.readArtifact 注入 + 宿主 #source 插槽）', () =
   })
 
   it('deps.readArtifact 未 provide → 切换整组隐藏（容器只有预览态，mock 壳不碎）', async () => {
-    const wrapper = await mountInView({ path: '/abs/report.html' }, {
-      probeArtifact: vi.fn().mockResolvedValue({ servable: true }),
+    const wrapper = await mountInView({ path: '/ext-sessions/s1/artifacts/x.html', sessionId: 's1' }, {
+      artifactUrlOf: urlOfMock(),
     })
     expect(viewToggle(wrapper).exists()).toBe(false)
     expect(frame(wrapper).exists()).toBe(true)
@@ -627,7 +496,7 @@ describe('源码态（deps.readArtifact 注入 + 宿主 #source 插槽）', () =
     await buttons[0].trigger('click')
     await flush()
     expect(frame(wrapper).exists()).toBe(true)
-    expect(frame(wrapper).attributes('src')).toBe('local-file:///abs/report.html?r=1')
+    expect(frame(wrapper).attributes('src')).toBe(`${MOCK_URL_BASE}?r=1`)
   })
 })
 
@@ -1463,5 +1332,117 @@ describe('chat-html-support §6.3 D3: html-preview 段 finalize 事件契约（�
     await flushRaf()
     expect(calls[calls.length - 1]).toBe(true)
     expect(wrapper.find('[data-testid="md-streaming-fence"]').exists()).toBe(false)
+  })
+})
+
+// ── remote-host-parity E15/F-08-1: 远程图片异步 hydrate（segments 落 DOM 后扫 img 补 src）──
+// F-08-1 占位（data-remote-src，远程未缓存不产 src）与旧形态直拼（local-file:///）两条
+// 待拉通道，经 deps.resolveImageSrc 拉取就地补 src；失败置 data-remote-failed 显式占位
+// （无 src 不可见 = 静默丢图）；缓存命中短路（lookup 命中即 hook 已产出正确 URL）。
+describe('remote-host-parity E15/F-08-1: 远程图片异步 hydrate（渲染后扫 img 补 src）', () => {
+  // happy-dom + test-utils 默认挂载在脱离文档的根上（isConnected 恒 false）——hydrate 的
+  // 断连守卫（!img.isConnected → 跳过补写）会拦截全部属性写入；attachTo 真实连接树才能
+  // 驱动补写链。unmount 统一收尾（防 body 残留跨用例污染）。
+  const mounted: VueWrapper[] = []
+  afterEach(() => {
+    for (const w of mounted.splice(0)) w.unmount()
+  })
+
+  /** hydrate 用例挂载骨架：单帧增量 mock 产出含 img 的 text 段 + sessionId 注入，
+   *  flushRaf 驱动渲染链后 drain hydrate 异步链（nextTick → resolve await → 属性写回）。 */
+  async function mountWithImg(
+    imgHtml: string,
+    resolve: (sid: string, path: string) => Promise<string | undefined> = async () => undefined,
+    lookupImageSrc?: ChatViewDeps['lookupImageSrc'],
+  ): Promise<{ wrapper: VueWrapper; resolveImageSrc: ReturnType<typeof vi.fn> }> {
+    const renderMarkdownIncremental = vi.fn(
+      async (_source: string, cache: IncrementalMarkdownCache | null): Promise<IncResult & { cache: IncrementalMarkdownCache }> =>
+        incResult([], [seg('text', `<p>frame</p>${imgHtml}`, 0)], cache ?? emptyCache(1)),
+    )
+    const resolveImageSrc = vi.fn(resolve)
+    const wrapper = mount(MarkdownRenderer, {
+      props: { content: 'img-frame', sessionId: 's1' } as never,
+      attachTo: document.body,
+      global: {
+        provide: mockChatProvide({
+          renderMarkdownIncremental,
+          resolveImageSrc: resolveImageSrc as unknown as ChatViewDeps['resolveImageSrc'],
+          ...(lookupImageSrc ? { lookupImageSrc } : {}),
+        }),
+        stubs: {
+          MermaidRenderer: true,
+          AmbiguousFilePopover: { name: 'AmbiguousFilePopover', render: () => null },
+        },
+      },
+    })
+    mounted.push(wrapper)
+    await flushRaf()
+    await flush()
+    await nextTick()
+    return { wrapper, resolveImageSrc }
+  }
+
+  it('F-08-1 占位补 src 成功：resolve URL 到达 → img 就地补 src，占位标记摘除', async () => {
+    const path = '/remote-host/repo/docs/a.png'
+    const { wrapper, resolveImageSrc } = await mountWithImg(
+      `<img alt="a.png" data-remote-src="${encodeURIComponent(path)}">`,
+      async () => 'local-file:///cache/abc.png',
+    )
+    const img = wrapper.find('img')
+    expect(img.exists()).toBe(true)
+    expect(img.attributes('src')).toBe('local-file:///cache/abc.png')
+    expect(img.attributes('data-remote-src')).toBeUndefined()
+    expect(img.attributes('data-remote-failed')).toBeUndefined()
+    expect(resolveImageSrc).toHaveBeenCalledWith('s1', path)
+  })
+
+  it('拉取失败 → data-remote-failed 显式占位（不静默消失），占位标记摘除', async () => {
+    const { wrapper, resolveImageSrc } = await mountWithImg(
+      `<img alt="lost.png" data-remote-src="${encodeURIComponent('/remote-host/repo/lost.png')}">`,
+    )
+    expect(resolveImageSrc).toHaveBeenCalledTimes(1)
+    const img = wrapper.find('img')
+    expect(img.exists()).toBe(true)
+    expect(img.attributes('src')).toBeUndefined()
+    expect(img.attributes('data-remote-failed')).toBe('1')
+    expect(img.attributes('data-remote-src')).toBeUndefined()
+  })
+
+  it('缓存命中短路：lookupImageSrc 命中 → 不发起 resolve（hook 已产出正确 URL 的既定前提）', async () => {
+    const lookupImageSrc = vi.fn(() => 'local-file:///cache/hit.png')
+    const { wrapper, resolveImageSrc } = await mountWithImg(
+      `<img alt="hit.png" data-remote-src="${encodeURIComponent('/remote-host/repo/hit.png')}">`,
+      async () => undefined,
+      lookupImageSrc,
+    )
+    expect(lookupImageSrc).toHaveBeenCalledWith('s1', '/remote-host/repo/hit.png')
+    expect(resolveImageSrc).not.toHaveBeenCalled()
+    const img = wrapper.find('img')
+    expect(img.exists()).toBe(true)
+  })
+
+  it('旧形态直拼解码：local-file:/// src 解出绝对路径交 resolve，补写解析 URL', async () => {
+    const { wrapper, resolveImageSrc } = await mountWithImg(
+      `<img alt="b.png" src="local-file:///${encodeURIComponent('/remote-host/repo/docs/b.png')}">`,
+      async () => 'local-file:///cache/repulled.png',
+    )
+    expect(resolveImageSrc).toHaveBeenCalledWith('s1', '/remote-host/repo/docs/b.png')
+    const img = wrapper.find('img')
+    expect(img.exists()).toBe(true)
+    expect(img.attributes('src')).toBe('local-file:///cache/repulled.png')
+  })
+
+  it('非管线形态跳过：https src / 非法 %-序列（两条通道）均不发起 resolve（属性原样保留）', async () => {
+    const { wrapper, resolveImageSrc } = await mountWithImg(
+      `<img alt="x.png" src="https://cdn.example.com/x.png">`
+        + `<img alt="y.png" data-remote-src="%ZZ">`
+        + `<img alt="z.png" src="local-file:///%ZZ">`,
+    )
+    expect(resolveImageSrc).not.toHaveBeenCalled()
+    const imgs = wrapper.findAll('img')
+    expect(imgs).toHaveLength(3)
+    expect(imgs[0].attributes('src')).toBe('https://cdn.example.com/x.png')
+    expect(imgs[1].attributes('data-remote-src')).toBe('%ZZ')
+    expect(imgs[2].attributes('src')).toBe('local-file:///%ZZ')
   })
 })

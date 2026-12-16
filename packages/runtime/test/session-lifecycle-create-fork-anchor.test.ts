@@ -260,18 +260,25 @@ describe('create 特征锚定（复杂度债务偿还 W3）', () => {
     expect(client2.setSessionName).not.toHaveBeenCalled()
   })
 
+  // remote-host-parity 移动链回归锚：本用例锁 create 全链 id 归一（spawn tempId → 读回
+  // piSessionId → rekey 归一 → registry 键/回执 id = piSessionId）。对话流
+  // subscribe/broadcast 的 sessionId 源自 registry 键，会话树名随 rekey 迁移到同 id——
+  // 任一环改用 tempId 即「树名 ≠ 广播 id」双轨，移动端 html 预览（按对话流 sid 锚定
+  // artifacts）构造性 not_found。
   it('A7: pi 真实 id ≠ tempId → pm.rekey(tempId, piId)（进程句柄重绑）', async () => {
     const { lifecycle, pm } = makeEnv({
       clientOverrides: { getState: async () => ({ sessionId: 'pi-real-1', sessionFile: undefined }) },
     })
 
-    await lifecycle.create('/repo', 'label')
+    const created = await lifecycle.create('/repo', 'label')
     expect(pm.rekey).toHaveBeenCalledTimes(1)
     const [oldId, newId] = (pm.rekey as ReturnType<typeof vi.fn>).mock.calls[0] as [string, string]
     expect(newId).toBe('pi-real-1')
     expect(oldId).not.toBe('pi-real-1') // oldId 是内部 tempId（uuid 形态）
     // 注册进 Map 的键是真实 pi id
     expect(lifecycle.has('pi-real-1')).toBe(true)
+    // create 回执 id = 同一 id（移动壳 setActiveId/useChat.send 以它锚定对话流）
+    expect(created.id).toBe('pi-real-1')
   })
 })
 

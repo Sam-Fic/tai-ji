@@ -42,6 +42,7 @@
     "packages/extension-protocol/src/background-task-process.test.ts",
     "packages/extension-protocol/src/background-task.test.ts",
     "packages/extension-protocol/src/store-paths-and-registry-primitives.test.ts",
+    "packages/mobile-renderer/src/features/__tests__/dir-browser.test.ts",
     "packages/renderer/src/__tests__/composables/composable-logic-bundle.test.ts",
     "packages/renderer/src/__tests__/composables/rd5-hardening.test.ts",
     "packages/renderer/src/__tests__/composables/use-composables-bundle.test.ts",

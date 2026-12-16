@@ -372,7 +372,7 @@ export * from './extension'
 export * from './git'
 export * from './plugin'
 
-export { BASE_PORT, DEV_PORT_OFFSET, MAX_PORT, ENV_WHITELIST_PREFIXES, AMBIENT_ENV_NAMES, SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES, SUBAGENT_RECORD_CUSTOM_TYPE, PROVIDER_API_TYPES, KNOWN_PI_API_TYPES, SYSTEM_PROMPT_MAX_LENGTH, RENAME_INSTRUCTION_MAX_LENGTH, PRESET_SKILL_DIRS, PRESET_AGENT_DIRS, PRESET_EXTENSION_DIRS, DEFAULT_DISCOVERY_CONFIG, IMAGE_LIMITS, MAX_WS_PAYLOAD_BYTES, IMAGE_RAW_SAFE_MAX_BYTES, IMAGE_RAW_SAFE_MAX_MB, PLUGIN_NOTIFY_LIMITS, UI_TOAST_LIMITS, ENGINE_LAUNCH_ENV_KEYS, PRESET_FALLBACK_ENV_KEYS, DISCOVERY_AGENT_DIRS_ENV, MAX_SPEAK_CHARS, TTS_CACHE_MAX_FILES, TTS_CACHE_MAX_BYTES, NARROW_WINDOW_MAX_WIDTH_PX, DEFAULT_MIN_WINDOW_WIDTH_PX } from './constants'
+export { BASE_PORT, DEV_PORT_OFFSET, MAX_PORT, ENV_WHITELIST_PREFIXES, AMBIENT_ENV_NAMES, SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES, SUBAGENT_RECORD_CUSTOM_TYPE, PROVIDER_API_TYPES, KNOWN_PI_API_TYPES, SYSTEM_PROMPT_MAX_LENGTH, RENAME_INSTRUCTION_MAX_LENGTH, LIST_DIR_MAX_ENTRIES, ARTIFACT_TICKET_TTL_MS, ARTIFACT_MAX_RESPONSE_BYTES, HTML_CACHE_DOMAIN, PRESET_SKILL_DIRS, PRESET_AGENT_DIRS, PRESET_EXTENSION_DIRS, DEFAULT_DISCOVERY_CONFIG, IMAGE_LIMITS, MAX_WS_PAYLOAD_BYTES, IMAGE_RAW_SAFE_MAX_BYTES, IMAGE_RAW_SAFE_MAX_MB, FILE_READ_BINARY_MAX_BYTES, PLUGIN_NOTIFY_LIMITS, UI_TOAST_LIMITS, ENGINE_LAUNCH_ENV_KEYS, PRESET_FALLBACK_ENV_KEYS, DISCOVERY_AGENT_DIRS_ENV, MAX_SPEAK_CHARS, TTS_CACHE_MAX_FILES, TTS_CACHE_MAX_BYTES, NARROW_WINDOW_MAX_WIDTH_PX, DEFAULT_MIN_WINDOW_WIDTH_PX } from './constants'
 
 export type { ProviderApiType } from './constants'
 // 崩溃韧性共享契约 SSOT（实施计划 u-foundation：
@@ -391,7 +391,7 @@ export { PI_HOLDER_SOCKET_ENV, APP_VERSION_ENV, PI_BINARY_SHA256_ENV, MAIN_PID_E
 // Electron IPC 通道名 SSOT（u-foundation：全量 invoke / 推送通道常量——preload 与
 // main 两侧注册 import 消费，renderer 经 preload electronAPI 方法面间接使用）。
 export {
-  RENDERER_LOG, IMAGE_CACHE_WRITE, DEBUG_RUN_LOG_RETENTION, DIAGNOSTICS_EXPORT_BUNDLE, DIAGNOSTICS_HEAP_SAMPLE, SESSION_EXPORT_JSONL, LOCAL_FILE_SERVABLE, LOCAL_FILE_READ, LOCAL_FILE_OPEN_IN_BROWSER,
+  RENDERER_LOG, IMAGE_CACHE_WRITE, DEBUG_RUN_LOG_RETENTION, DIAGNOSTICS_EXPORT_BUNDLE, DIAGNOSTICS_HEAP_SAMPLE, SESSION_EXPORT_JSONL, LOCAL_FILE_READ, ARTIFACT_CACHE_PUT, ARTIFACT_LOOPBACK_URL,
   RUNTIME_PORT, RUNTIME_ERROR, RUNTIME_RESTARTING, RUNTIME_FAILED, GET_RUNTIME_START_ERROR, RUNTIME_RESTART,
   // 连接目标快照读口（connection-datasync-ssot §6.1，u1 同批接线 preload / renderer ipc）
   GET_RUNTIME_TARGET_SNAPSHOT,
@@ -405,13 +405,17 @@ export {
   QUOTA_REFRESH_COOKIE,
   READ_FONT_BYTES,
 } from './ipc-channels'
-// local-file 预检 / 源码读取通道 payload 类型（chat-html-support §6.9 D9：preload 两文件 /
-// renderer lib/ipc / main local-file-prefixes 四方共用同一形态声明——C-comm-22 唯一类型源）。
+// local-file 源码读取通道 payload 类型（DetailPane 消费，C-comm-22 唯一类型源）+
+// artifact:* 桌面缓存拉取链通道类型（remote-host-parity E9/E10：preload / renderer
+// lib/ipc / main html-cache 三方共用同一形态声明）。
 export type {
-  LocalFileServableReason,
-  LocalFileServableResult,
-  LocalFileReadReason, LocalFileReadResult,
-  LocalFileOpenReason, LocalFileOpenResult,
+  LocalFileReadReason,
+  LocalFileReadResult,
+  ArtifactCachePutPayload,
+  ArtifactCachePutResult,
+  ArtifactCachePutFailureReason,
+  ArtifactLoopbackUrlPayload,
+  ArtifactLoopbackUrlResult,
 } from './ipc-payloads'
 // renderer-log 通道 payload 类型（u2：preload ElectronAPI 签名与 main
 // handler 校验共用同一形态声明，防两端漂移；main 侧仍做运行时再校验，见 ipc-payloads.ts 头注释）。
@@ -513,6 +517,8 @@ export { mandatoryExtensions }
 export * from './file-tree'
 // file:changed 失效提示帧载荷 DTO（realtime-file-refresh E1）：runtime 组合根构造、renderer 消费
 export * from './file-changed'
+// file.readBinary / readBinaryIfChanged 领域 DTO（remote-host-parity F18/F19/E14）：二进制字节读 reply 契约
+export * from './file-binary'
 // local-file:// 协议 URL 构造（浏览器安全纯函数；本体不进 paths.ts——见该模块 barrel 注释）
 export * from './local-file-url'
 export type { RecentWorkspaceRecord } from './workspace'

@@ -1,23 +1,17 @@
 /**
- * successCriteria string[] 全链测试（schema / adapter / 持久化迁移 / 声明文本单源锁）
+ * criteria-array.test.ts — successCriteria string[] 结构化（W1）四切面合并宿主。
  *
- * W1：successCriteria 从单条自由文本 string 结构化为条件数组 string[]
- *（1~8 条、每条单行短条件）。四段覆盖面：
- * A. schema 层：接受 string[]、拒绝空数组/超限/含换行项（Typebox Value.Check 与 pi
- *    生产校验器 Compile(schema).Check 同源）
- * B. adapter 层：handleCreate 接收 string[]，空数组/空串项/脏元素 → throw 含 Correct: 正例
- * C. 持久化层：string → string[] 迁移（按行拆分、trim、去空行、空态归一 undefined）
- *    与新格式 round-trip
- * D. 声明文本单源锁：粒度约束只在 schema description 承载，工具 description 与
- *    promptGuidelines 不复述（回填即红，来源见设计 tool-declaration-slimming.md §3.3 D1）
+ * criteria-array-{adapter,migration,prompt-guidance,schema}.test.ts 四文件已并入本文件
+ * （test-growth files 并簇，2026-12-16 fold）：同一 W1 主题的四个切面（schema 约束 /
+ * handleCreate 行为 / 旧数据迁移 / prompt 粒度单源分布锁）并簇减 worker，用例逐字保留。
  *
- * criteria-array-schema/adapter/migration/prompt-guidance 四文件并簇（test-growth
- * cpuSeconds 棘轮，2026-12-14）：隔离环境按测试文件建立，逐文件装载成本 ≈ 0.2s CPU，
- * 同主题用例零改动合并即回收该成本。
- *
- * D 段为什么按源码文本断言而非 import：description / promptGuidelines 内联在
- * registerGoalControlTool、未导出常量；断言按 marker 切片（禁止跨块 [\s\S]*? 全文
- * 穿越，否则删掉某层约束后其余层文本仍能命中，测试假绿）。
+ * 切面索引：
+ * - schema：GoalControlParams.successCriteria 的 typebox 约束（string[] / 1~8 条 /
+ *   单行 / 拒绝旧格式 string）
+ * - adapter：handleCreate 对 string[] 的存取与脏数据防御（U5b/U6/U7/U28②）
+ * - migration：serialize/deserialize round-trip + 旧 string 按行拆分迁移（U10~U15b）
+ * - prompt-guidance：粒度约束单源分布锁（D1——schema description 唯一承载位，
+ *   工具 description 与 promptGuidelines 不复述）
  */
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -26,116 +20,19 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { Value } from "typebox/value";
 
-import { GoalControlParams, handleCreate, type GoalControlParamsT } from "../adapters/goal-control-adapter";
+import {
+	GoalControlParams,
+	handleCreate,
+	type GoalControlParamsT,
+} from "../adapters/goal-control-adapter";
+import { deserializeState, makeHistoryEntry, serializeState } from "../persistence";
 import { createGoalState } from "../engine/goal";
 import type { GoalRuntimeState } from "../engine/types";
-import { deserializeState, makeHistoryEntry, serializeState } from "../persistence";
 import type { UiPort } from "../ports";
 import type { ServicePorts } from "../service";
 import { createGoalSession } from "../session";
 
-// ═══════════════════════════════════════════════════════
-// A. schema 层：successCriteria 结构化约束
-// ═══════════════════════════════════════════════════════
-
-describe("goal_control schema — successCriteria string[]", () => {
-	it("valid: successCriteria 为 string[] → 通过", () => {
-		expect(
-			Value.Check(GoalControlParams, {
-				action: "create",
-				objective: "x",
-				successCriteria: ["criterion 1", "criterion 2"],
-			}),
-		).toBe(true);
-	});
-
-	it("valid: successCriteria 单项 → 通过", () => {
-		expect(
-			Value.Check(GoalControlParams, {
-				action: "create",
-				objective: "x",
-				successCriteria: ["single criterion"],
-			}),
-		).toBe(true);
-	});
-
-	it("valid: successCriteria 8 项（上限）→ 通过", () => {
-		const criteria = Array.from({ length: 8 }, (_, i) => `criterion ${i + 1}`);
-		expect(
-			Value.Check(GoalControlParams, {
-				action: "create",
-				objective: "x",
-				successCriteria: criteria,
-			}),
-		).toBe(true);
-	});
-
-	it("invalid: successCriteria 空数组 → 拒绝", () => {
-		expect(
-			Value.Check(GoalControlParams, {
-				action: "create",
-				objective: "x",
-				successCriteria: [],
-			}),
-		).toBe(false);
-	});
-
-	it("invalid: successCriteria 超过 8 项 → 拒绝", () => {
-		const criteria = Array.from({ length: 9 }, (_, i) => `criterion ${i + 1}`);
-		expect(
-			Value.Check(GoalControlParams, {
-				action: "create",
-				objective: "x",
-				successCriteria: criteria,
-			}),
-		).toBe(false);
-	});
-
-	it("invalid: successCriteria 项含换行符 → 拒绝", () => {
-		expect(
-			Value.Check(GoalControlParams, {
-				action: "create",
-				objective: "x",
-				successCriteria: ["line1\nline2"],
-			}),
-		).toBe(false);
-	});
-
-	it("invalid: successCriteria 项含孤立 \\r（CR）→ 拒绝（pattern ^[^\\r\\n]+$ 拦截）", () => {
-		expect(
-			Value.Check(GoalControlParams, {
-				action: "create",
-				objective: "x",
-				successCriteria: ["a\rb"],
-			}),
-		).toBe(false);
-	});
-
-	it("invalid: successCriteria 为空 string（旧格式）→ 拒绝", () => {
-		expect(
-			Value.Check(GoalControlParams, {
-				action: "create",
-				objective: "x",
-				successCriteria: "single string",
-			}),
-		).toBe(false);
-	});
-
-	it("invalid: successCriteria 项为空 string → 拒绝（schema minLength:1）", () => {
-		// schema minLength:1 拒绝空字符串项
-		expect(
-			Value.Check(GoalControlParams, {
-				action: "create",
-				objective: "x",
-				successCriteria: [""],
-			}),
-		).toBe(false);
-	});
-});
-
-// ═══════════════════════════════════════════════════════
-// B. adapter 层：handleCreate 接收 string[]
-// ═══════════════════════════════════════════════════════
+// ══════════════════ adapter 切面 helpers ══════════════════
 
 function makeFakePorts(): ServicePorts & {
 	states: GoalRuntimeState[];
@@ -331,9 +228,9 @@ describe("handleCreate — successCriteria string[]", () => {
 	});
 });
 
-// ═══════════════════════════════════════════════════════
-// C. 持久化层：string → string[] 迁移与 round-trip
-// ═══════════════════════════════════════════════════════
+// ══════════════════ migration 切面 ══════════════════
+
+// ── 旧数据 fixture 工厂 ───────────────────────────────
 
 /** 构造含指定 successCriteria 的旧持久化数据（其余必填字段齐全）。 */
 function makeLegacyData(successCriteria: unknown): Record<string, unknown> {
@@ -355,6 +252,8 @@ function makeLegacyData(successCriteria: unknown): Record<string, unknown> {
 	};
 }
 
+// ── 类型断言辅助 ─────────────────────────────────────
+
 describe("GoalRuntimeState.successCriteria — string[] 类型", () => {
 	it("createGoalState 返回 string[] 类型的 successCriteria", () => {
 		const state = createGoalState("obj", undefined, undefined, ["criterion 1", "criterion 2"]);
@@ -367,6 +266,8 @@ describe("GoalRuntimeState.successCriteria — string[] 类型", () => {
 		expect(state.successCriteria).toBeUndefined();
 	});
 });
+
+// ── 持久化 round-trip（新格式 string[]）───────────────
 
 describe("serializeState / deserializeState — string[] round-trip", () => {
 	it("successCriteria string[] 正确 round-trip", () => {
@@ -391,6 +292,8 @@ describe("serializeState / deserializeState — string[] round-trip", () => {
 		expect(restored.successCriteria).toEqual(["a", "b"]);
 	});
 });
+
+// ── 旧持久化数据迁移（string → string[]，按行拆分）────
 
 describe("deserializeState — 旧数据迁移 string → string[]（按行拆分）", () => {
 	it("U10: 单行 string → 单元素数组", () => {
@@ -450,6 +353,8 @@ describe("deserializeState — 旧数据迁移 string → string[]（按行拆�
 	});
 });
 
+// ── makeHistoryEntry 类型链 ──────────────────────────
+
 describe("makeHistoryEntry — 数组形态透传", () => {
 	it("state.successCriteria 数组透传到 entry（类型链不变形）", () => {
 		const state = createGoalState("obj", undefined, "slug", ["x", "y"]) as GoalRuntimeState;
@@ -457,9 +362,7 @@ describe("makeHistoryEntry — 数组形态透传", () => {
 	});
 });
 
-// ═══════════════════════════════════════════════════════
-// D. 声明文本单源锁：粒度约束只在 schema description 承载
-// ═══════════════════════════════════════════════════════
+// ══════════════════ prompt-guidance 切面（源码文本切片 helpers + 分布锁）══════════════════
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ADAPTER_SRC = readFileSync(
@@ -517,6 +420,8 @@ if (CREATE_GUIDELINE_LINE === undefined) {
 	throw new Error('create guideline line not found in promptGuidelines block of goal-control-adapter.ts');
 }
 
+// ── 第 1 层：successCriteria 参数 schema description（粒度约束唯一承载位）──
+
 describe("第 1 层：successCriteria 参数 schema description（粒度约束唯一承载位）", () => {
 	it("schema 结构为 string[]（type: array + items type: string）", () => {
 		expect(successCriteriaSchema.type).toBe("array");
@@ -547,6 +452,8 @@ describe("第 1 层：successCriteria 参数 schema description（粒度约束�
 	});
 });
 
+// ── 第 2 层：工具 description —— 单源化后只留枚举 + 指向，不复述粒度约束 ──
+
 describe("第 2 层：工具 description（单源化：枚举 + 指向，不复述）", () => {
 	it("description 含 action 枚举与 schema 字段说明指向", () => {
 		expect(TOOL_DESCRIPTION).toContain("create（创建）| complete（完成）| report_blocked（阻塞报告）");
@@ -560,6 +467,8 @@ describe("第 2 层：工具 description（单源化：枚举 + 指向，不复�
 		expect(TOOL_DESCRIPTION).not.toContain("禁止倾倒完整规格");
 	});
 });
+
+// ── 第 3 层：promptGuidelines create 条目 —— 触发纪律，不复述粒度约束 ──
 
 describe("第 3 层：promptGuidelines create 条目（触发纪律，不复述粒度约束）", () => {
 	it("create 条目含主动触发纪律（复杂多步骤工作 + 值得追踪自查）", () => {
@@ -576,5 +485,102 @@ describe("第 3 层：promptGuidelines create 条目（触发纪律，不复述�
 		expect(CREATE_GUIDELINE_LINE).not.toMatch(/3~8 high-level terminal conditions as string\[\]/);
 		expect(CREATE_GUIDELINE_LINE).not.toContain("Fine-grained checklists belong in todo/plan");
 		expect(CREATE_GUIDELINE_LINE).not.toContain("Do NOT dump full specs into successCriteria");
+	});
+});
+
+// ══════════════════ schema 切面 ══════════════════
+
+describe("goal_control schema — successCriteria string[]", () => {
+	it("valid: successCriteria 为 string[] → 通过", () => {
+		expect(
+			Value.Check(GoalControlParams, {
+				action: "create",
+				objective: "x",
+				successCriteria: ["criterion 1", "criterion 2"],
+			}),
+		).toBe(true);
+	});
+
+	it("valid: successCriteria 单项 → 通过", () => {
+		expect(
+			Value.Check(GoalControlParams, {
+				action: "create",
+				objective: "x",
+				successCriteria: ["single criterion"],
+			}),
+		).toBe(true);
+	});
+
+	it("valid: successCriteria 8 项（上限）→ 通过", () => {
+		const criteria = Array.from({ length: 8 }, (_, i) => `criterion ${i + 1}`);
+		expect(
+			Value.Check(GoalControlParams, {
+				action: "create",
+				objective: "x",
+				successCriteria: criteria,
+			}),
+		).toBe(true);
+	});
+
+	it("invalid: successCriteria 空数组 → 拒绝", () => {
+		expect(
+			Value.Check(GoalControlParams, {
+				action: "create",
+				objective: "x",
+				successCriteria: [],
+			}),
+		).toBe(false);
+	});
+
+	it("invalid: successCriteria 超过 8 项 → 拒绝", () => {
+		const criteria = Array.from({ length: 9 }, (_, i) => `criterion ${i + 1}`);
+		expect(
+			Value.Check(GoalControlParams, {
+				action: "create",
+				objective: "x",
+				successCriteria: criteria,
+			}),
+		).toBe(false);
+	});
+
+	it("invalid: successCriteria 项含换行符 → 拒绝", () => {
+		expect(
+			Value.Check(GoalControlParams, {
+				action: "create",
+				objective: "x",
+				successCriteria: ["line1\nline2"],
+			}),
+		).toBe(false);
+	});
+
+	it("invalid: successCriteria 项含孤立 \\r（CR）→ 拒绝（pattern ^[^\\r\\n]+$ 拦截）", () => {
+		expect(
+			Value.Check(GoalControlParams, {
+				action: "create",
+				objective: "x",
+				successCriteria: ["a\rb"],
+			}),
+		).toBe(false);
+	});
+
+	it("invalid: successCriteria 为空 string（旧格式）→ 拒绝", () => {
+		expect(
+			Value.Check(GoalControlParams, {
+				action: "create",
+				objective: "x",
+				successCriteria: "single string",
+			}),
+		).toBe(false);
+	});
+
+	it("invalid: successCriteria 项为空 string → 拒绝（schema minLength:1）", () => {
+		// schema minLength:1 拒绝空字符串项
+		expect(
+			Value.Check(GoalControlParams, {
+				action: "create",
+				objective: "x",
+				successCriteria: [""],
+			}),
+		).toBe(false);
 	});
 });

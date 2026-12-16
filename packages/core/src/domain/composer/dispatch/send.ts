@@ -36,6 +36,18 @@ import { stashOrphanedDraft, takeOrphanedDraft } from '../orphan-draft'
 import { nextTick } from 'vue'
 
 /**
+ * 错误对象 code 最小读侧（不用 any：仅 string code 参与 F7 分型）。
+ * runtime error envelope 经 pending.resolveEnvelope 已把 code 透传到 reject 的 Error 上。
+ */
+function readErrorCode(e: unknown): string {
+  if (typeof e === 'object' && e !== null) {
+    const code = (e as { code?: unknown }).code
+    if (typeof code === 'string') return code
+  }
+  return ''
+}
+
+/**
  * 本模块视角的最小契约：发送前快照只需 getSegments。
  * getSegments 不在域级权威接口 ComposerInputInstance（../types，context 消费方）内，
  * 有意不扩权威接口收编——dispatch 消费方字段留在消费模块局部声明（同 context-chips 立场，
@@ -224,7 +236,13 @@ async function sendLandingFirstMessage(deps: ComposerSendDeps, segments: Segment
       // 对 display:none 内元素调 focus() 会静默失败（真机实测 activeElement 停在 BODY）
       void nextTick(() => deps.inputRef.value?.focus?.())
     }
-    deps.toastError(deps.t('panel.panel.taskFailed', { error: toErrorMessage(e) }))
+    // F7（remote-host-parity）：runtime 对不存在 cwd 显式报错（cwd_not_found，零创建）——
+    // code 分型专属文案（含 runtime message 内的目标目录），通用任务失败文案承接其余失败。
+    deps.toastError(
+      readErrorCode(e) === 'cwd_not_found'
+        ? deps.t('panel.panel.cwdNotFound', { error: toErrorMessage(e) })
+        : deps.t('panel.panel.taskFailed', { error: toErrorMessage(e) }),
+    )
   } finally {
     deps.isSending.value = false
   }

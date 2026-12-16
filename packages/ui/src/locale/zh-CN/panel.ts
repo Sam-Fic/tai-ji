@@ -622,24 +622,33 @@ export default {
     refresh: '刷新',
     expand: '展开',
     collapse: '收起',
-    // 全屏预览（Dialog 内 iframe 占满视口）+ 在系统浏览器打开（一键 shell.openPath）
+    // 全屏预览（Dialog 内 iframe 占满视口）
     fullscreen: '全屏预览',
     fullscreenTitle: 'HTML 全屏预览',
     fullscreenDesc: '全屏查看 HTML 文件内容。',
     closeFullscreen: '关闭全屏预览',
-    openInBrowser: '在浏览器打开',
-    openFailed: '打开失败',
-    openUnsupportedType: '仅支持打开 HTML 文件',
-    checking: '检查中…',
+    // URL 解析在途（artifactUrlOf 链路：readBinary → 缓存落盘 → loopback URL）
+    loading: '加载预览…',
     // 源码态读取失败（deps.readArtifact reject → 错误占位 + 重试）
     sourceLoadFailed: '源码读取失败',
+    // 预览加载失败（未映射原因兜底：通道不可用 / 写盘失败 / 网络失败等）
+    loadFailed: '预览加载失败',
     // 路径非法：fence 内容 trim 后为空或含换行（单条路径语义）
     invalidPath: '路径非法',
     // 无法解析路径：相对路径 + resourceBaseDir / session cwd 皆缺（不静默猜基准）
     unresolvedPath: '无法解析路径',
     notFound: '文件不存在',
     isDir: '路径是目录',
-    outOfWhitelist: '不可预览（不在预览白名单）',
+    // 产物边界（白名单退役后的统一准入 = 票据 + 会话树归属）：会话外路径
+    outOfScope: '不可预览（不在该会话产物内）',
+    // 无法定位所属会话（sessionId 缺失，归属通道不可用）
+    noSession: '无法定位所属会话',
+    // 产物超过单文件大小上限（端点/通道显式拒绝）
+    tooLarge: '产物过大，无法预览',
+    // 权限不足（主机侧 EACCES/EPERM 拒绝读取）
+    permissionDenied: '无读取权限',
+    // 目标是非常规文件（FIFO/socket/device，不支持字节读）
+    unsupportedFile: '目标不是常规文件，无法读取',
   },
   modelSelect: {
     noModel: '暂无可用模型，请先在设置中导入凭据或配置供应商',
@@ -790,8 +799,9 @@ export default {
     copyFilePath: '复制路径',
     injectFileRef: '加入文件引用到对话框',
     injectToNew: '引用到新对话',
-    // [chat-html-support §6.9 D9] 产物目录源码读取的白名单通道真实失败原因（cwd 通道兜底前的错误态文案；
-    // out_of_whitelist 不在此列——该原因落 cwd 通道兜底，预览白名单提示由内联容器 panel.htmlPreview 承载）
+    // [chat-html-support §6.9 D9] DetailPane 产物源码读取（localFile:read 白名单通道）真实失败原因
+    // （cwd 通道兜底前的错误态文案；out_of_whitelist 不在此列——该原因落 cwd 通道兜底；
+    // html 预览链已退出白名单通道，预览态原因由内联容器 panel.htmlPreview 承载）
     htmlReasonNotFound: '文件不存在',
     htmlReasonIsDir: '目标是一个目录',
   },
@@ -807,6 +817,8 @@ export default {
     startConversation: '输入消息开始对话',
     selectSession: '选择左侧会话开始',
     taskFailed: '任务创建失败：{error}',
+    // F7（remote-host-parity）：session.create 对不存在 cwd 显式报错的专属文案（error 含 runtime message 与目标目录）
+    cwdNotFound: '所选目录在主机上不存在，未创建会话：{error}',
     sendFailed: '消息发送失败：{error}',
     // ── U4 模型/档位切换失败（model-switch-live-provider-sync §3.4 错误规格表）──
     // 4 个新码 + provider-aggregation 2 码（AGGREGATION_ROUTE_NOT_IN_SESSION /

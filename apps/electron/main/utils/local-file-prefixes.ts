@@ -47,23 +47,30 @@ import { pathToFileURL } from 'node:url'
 import { encodeCwd, getSessionStoreDir, isPiSessionId } from '@taiji/shared/paths'
 import { expandLocalFilePath } from './path.js'
 import type {
-  LocalFileOpenResult,
   LocalFileReadReason,
   LocalFileReadResult,
-  LocalFileServableReason,
-  LocalFileServableResult,
 } from '@taiji/shared'
 
-// local-file 三条 IPC 通道的 payload 类型定义 SSOT = `@taiji/shared`
+// local-file 读通道 payload 类型定义 SSOT = `@taiji/shared`
 // （packages/shared/src/ipc-payloads.ts，C-comm-22 唯一类型源）；此处 re-export 保持
-// gateway/local-file-handlers 与单测的既有消费方（本地探测结果 LocalFileProbeResult
-// 仍在本模块扩展）。
+// gateway/local-file-handlers 与单测的既有消费方。同族 servable 预检 IPC 载荷类型
+// （LocalFileServableReason/Result）已随通道退役（remote-host-parity F14/E23）——探测
+// 形状收玫为本模块本地声明（下方 LocalFileProbeShape，仅 main 内部谓词出参消费）。
 export type {
-  LocalFileOpenResult,
   LocalFileReadReason,
   LocalFileReadResult,
-  LocalFileServableReason,
-  LocalFileServableResult,
+}
+
+/**
+ * local-file 白名单谓词的出参形状（协议 handler + read IPC 同源；[remote-host-parity
+ * F14/E23] `localFile:servable` 预检 IPC 已退役，本形状不再是 IPC 载荷——仅 main 内部
+ * 谓词消费）。
+ */
+export interface LocalFileProbeShape {
+  servable: boolean
+  reason?: 'not_found' | 'is_dir' | 'out_of_whitelist'
+  /** servable=true 时的文件字节数 */
+  size?: number
 }
 
 /** computeLocalFilePrefixes 入参（全部环境参数显式注入，便于单测） */
@@ -353,13 +360,14 @@ export function computeLocalFileReadPrefixes(
     .map(p => (p.endsWith(sep) ? p : p + sep))
 }
 
-// ── local-file servable 预检谓词（chat-html-support §6.4 D4 子决策 / §6.9 D9）──────
-// 内联预览容器 HtmlPreviewInline（经 deps probeArtifact?）挂载前经 `localFile:servable` IPC
-// 预检（v16 唯一渲染范围）；协议 handler 与预检必须复用本模块的同一谓词——边缘路径（.. 穿越 /
+// ── local-file servable 预检谓词（chat-html-support §6.4 D4 子决策）──────
+// 协议 handler 与 read IPC 复用本模块的同一谓词——边缘路径（.. 穿越 /
 // // 冗余斜杠 / %2e2e 编码遍历 / 含 % # 空格的文件名）上两份平行实现必然分叉。
+// [remote-host-parity F14/E23] 原 `localFile:servable` 预检 IPC 入口已随白名单制退役，
+// 谓词本体保留（协议 handler / read IPC 仍消费）。
 
-/** 内部探测结果：比 IPC 出参多带规范化后的绝对路径（协议 handler 的 net.fetch 需要） */
-export interface LocalFileProbeResult extends LocalFileServableResult {
+/** 内部探测结果：比谓词形状多带规范化后的绝对路径（协议 handler 的 net.fetch 需要） */
+export interface LocalFileProbeResult extends LocalFileProbeShape {
   /** 规范化后的绝对路径；out_of_whitelist 短路返回空串（未进入文件系统面） */
   resolvedPath: string
 }
@@ -556,66 +564,3 @@ export function readLocalFileContent(
   }
 }
 
-// ── local-file 系统浏览器打开（对话流 HTML 预览「在浏览器打开」一键入口）────────────
-
-/**
- * 扩展名白名单：只有 HTML 文档允许交系统默认程序打开。
- *
- * 为什么需要这一关：`shell.openPath` 不是浏览器专用 API，OS 会按文件关联启动程序——
- * 白名单内若放过任意文件（产物子树里的 `.sh` / `.command` / `.app` 等），一个来自模型
- * 消息文本的路径载荷就能变成执行通道。扩展名白名单把语义锁死为「打开 HTML 文档」。
- */
-export function isHtmlDocumentPath(filePath: string): boolean {
-  return /\.html?$/i.test(filePath)
-}
-
-/**
- * 系统浏览器打开白名单内 HTML 文件（与源码读取同一 servable 谓词 + 扩展名白名单）。
- *
- * 判定顺序是安全性质：白名单成员资格先行短路（越界不触 fs，不构成存在性探测通道）→
- * 存在性 → 目录性 → **真实目标的扩展名白名单** → 委托系统打开器。`openPath` 由调用方
- * 注入（main 侧传 `shell.openPath`），单测可直接栅住返回值，不碰真实系统关联。
- *
- * 扩展名闸必须作用在 realpath 之后：白名单内（artifacts / 会话 .tmp）是 agent 可写域，
- * 一个 `report.html -> payload.command` 的同域链接能过期名闸把 OS 文件关联变成执行通道；
- * 对真实目标判扩展名并打开真实路径，同时消掉检查与打开之间的链接交换窗口。
- *
- * @param rawPath 绝对路径或 `~` 形态路径（IPC 入参）
- * @param allowedPrefixes 准入前缀集（与 `readLocalFileContent` 同一读通道域）
- * @param openPath 系统打开器（Electron `shell.openPath` 签名：返回空串 = 成功）
- * @param fs 探测切面（缺省 node:fs；`onError` 旁路承载打开失败真因）
- * @param sessionTmpDirs 会话项目 `.tmp/` 准入的 encodeCwd 目录集
- */
-export async function openLocalFileInBrowser(
-  rawPath: string,
-  allowedPrefixes: readonly string[],
-  openPath: (filePath: string) => Promise<string>,
-  fs: LocalFileProbeFs = {},
-  sessionTmpDirs?: ReadonlySet<string>,
-): Promise<LocalFileOpenResult> {
-  const probe = probeLocalFileServable(rawPath, allowedPrefixes, fs, sessionTmpDirs)
-  if (!probe.servable) return { ok: false, reason: probe.reason ?? 'not_found' }
-  let realPath: string
-  try {
-    realPath = (fs.realpathSync ?? defaultRealpath)(probe.resolvedPath)
-  } catch (err) {
-    // 探测已确认存在，realpath 失败属竞争（删除/权限）——不降级到词法路径打开，
-    // 否则会绕过扩展名闸
-    fs.onError?.(err, probe.resolvedPath)
-    return { ok: false, reason: 'open_failed' }
-  }
-  if (!isHtmlDocumentPath(realPath)) return { ok: false, reason: 'unsupported_type' }
-  let openError: string
-  try {
-    openError = await openPath(realPath)
-  } catch (err) {
-    fs.onError?.(err, realPath)
-    return { ok: false, reason: 'open_failed' }
-  }
-  if (openError !== '') {
-    // Electron 契约：openPath 成功返回空串，失败返回错误描述（不 reject）——真因落 main 日志
-    fs.onError?.(new Error(openError), realPath)
-    return { ok: false, reason: 'open_failed' }
-  }
-  return { ok: true }
-}

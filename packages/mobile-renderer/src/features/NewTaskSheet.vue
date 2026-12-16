@@ -13,11 +13,13 @@
 // 首条消息必填校验 + clientUuid 幂等（per-open 黏滞槽，v1 A17/U18 语义原样）。
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { FolderSearch } from '@lucide/vue'
 import { randomUuid } from '@taiji/core'
 import { Button, Input, Sheet, Textarea } from '@taiji/ui'
 import type { Project, SessionSummary } from '@taiji/shared'
 import { createMobileTask, fetchProjects, sessionList } from '../shell/app-runtime'
 import { aggregateProjectChips, type ProjectChip } from './project-chips'
+import DirectoryBrowserSheet from './DirectoryBrowserSheet.vue'
 
 const props = defineProps<{ open: boolean }>()
 
@@ -71,6 +73,32 @@ function switchToManual(): void {
   selectedChip.value = null
 }
 
+// ── 浏览主机目录（remote-host-parity MD1：同槽视图态，R12 回填丢失规避）────────
+// 浏览器是 newTask 槽内视图态（非 sheet-manager 新槽——单槽互斥会顶掉 newTask 槽，
+// 确认回填时表单已被 open watcher 重置即 R12）；确认后只收浏览器视图，cwd 回填、
+// 槽位不动。确认回填清 selectedChip（派生只读态显示的是 chip cwd，与浏览选中目录
+// 不同源——混排会把浏览路径伪装成项目派生值）。浏览器收起随 open 两沿（见下 watcher）。
+const browserOpen = ref(false)
+
+// 浏览器导航状态生命周期：newTask 每次打开沿递增 epoch → :key 重挂浏览器组件，
+// 导航状态机（currentPath/quick 源）随组件实例重建归零——无需 imperative reset
+// 通道（<script setup> 组件默认封闭，defineExpose 面只为本组件服务是反常开口）。
+const browserEpoch = ref(0)
+
+function openBrowser(): void {
+  browserOpen.value = true
+}
+
+function onBrowserConfirm(path: string): void {
+  cwd.value = path
+  selectedChip.value = null
+  browserOpen.value = false
+}
+
+function onBrowserClose(): void {
+  browserOpen.value = false
+}
+
 // ── 表单字段（v1 语义原样：必填校验 + 幂等键黏滞槽）────────────────────────
 
 const cwd = ref('')
@@ -99,6 +127,11 @@ watch(
       selectedChip.value = null
       manualOverride.value = false
     }
+    // 两沿都收浏览器（open：重置到初始；close：newTask 整体关闭时浏览器视图若悬开，
+    // 覆盖层会残留在壳上——closeSheet 全关后 directory-browser 必须消失）；epoch 递增
+    // 重挂浏览器，导航状态随实例重建归零（下次浏览从主目录首发）。
+    browserOpen.value = false
+    browserEpoch.value += 1
   },
   { immediate: true },
 )
@@ -173,10 +206,35 @@ function onClose(): void {
             class="max-w-[220px] truncate font-mono text-[length:var(--m-text-sub)] text-neutral-mid"
           >{{ chip.cwd }}</span>
         </Button>
+        <!-- 浏览主机入口（remote-host-parity MD1；demo chip 行尾随 browse-btn 同位） -->
+        <Button
+          variant="ghost"
+          class="min-h-[var(--m-tap)] shrink-0 flex-col items-start gap-0.5 rounded-lg border border-border bg-surface-2 px-3 py-2"
+          data-testid="new-task-browse-host"
+          @click="openBrowser"
+        >
+          <span class="flex items-center gap-1.5 text-[length:var(--m-text-sub)] font-medium text-neutral-fg-2">
+            <FolderSearch class="size-3.5 text-neutral-mid" aria-hidden="true" />
+            {{ t('mobile.dirBrowser.browseHost') }}
+          </span>
+        </Button>
       </div>
       <!-- 手输逃生口（chip 模式下目标项目不在清单时，不必回桌面） -->
       <Button variant="quiet" data-testid="new-task-manual-switch" @click="switchToManual">
         {{ t('mobile.newTask.switchToManual') }}
+      </Button>
+    </div>
+    <!-- 手输/无项目形态：chip 行隐藏后浏览入口仍恒可达（空实例无项目亦可选目录；
+         不带 new-task-chips testid——该 testid 语义 = chip 行，手输形态下必须缺席） -->
+    <div v-else class="flex flex-col gap-2">
+      <Button
+        variant="ghost"
+        class="min-h-[var(--m-tap)] shrink-0 justify-start gap-1.5 rounded-lg border border-border bg-surface-2 px-3"
+        data-testid="new-task-browse-host"
+        @click="openBrowser"
+      >
+        <FolderSearch class="size-3.5 text-neutral-mid" aria-hidden="true" />
+        {{ t('mobile.dirBrowser.browseHost') }}
       </Button>
     </div>
 
@@ -209,6 +267,10 @@ function onClose(): void {
     <p v-if="errorText" class="text-[length:var(--m-text-sub)] text-danger" data-testid="new-task-error" role="alert">
       {{ errorText }}
     </p>
+
+    <!-- 浏览主机目录（newTask 槽内同槽视图态覆盖层；单槽互斥不入 sheet-manager 表）。
+         :key = epoch：newTask 打开沿重挂，浏览器导航状态随实例重建归零。 -->
+    <DirectoryBrowserSheet :key="browserEpoch" :open="browserOpen" @confirm="onBrowserConfirm" @close="onBrowserClose" />
 
     <template #footer>
       <Button variant="ghost" data-testid="new-task-cancel" @click="onClose">

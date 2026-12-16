@@ -29,6 +29,7 @@ export default {
     searchPlaceholder: '搜索工作区',
     noRecent: '暂无最近工作区 · 选择一个本地目录开始',
     openFolder: '打开文件夹',
+    openFolderRemote: '打开文件夹（浏览主机…）',
     createWorktree: '新建 worktree…',
     remoteConnect: '远程连接',
     existingWorktrees: '已有 worktree',

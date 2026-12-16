@@ -33,6 +33,8 @@ import type { ChatStoreInstance } from './store'
 import { historyWindowFromReply, snapshotMetaFromReply } from './truncated-window'
 import { isVirtualKey } from './lru'
 import { disposeImageCacheForSession } from './image-cache'
+import { disposeImageSourceForSession } from './image-source-resolver'
+import { disposeArtifactPreviewForSession } from './artifact-preview'
 import { toErrorMessage } from '../../utils/error-message'
 import { issueMessageClientUuid } from './message-client-uuid'
 import type { EnsureStreamSubDeps, SessionLiveStateLike, SessionStoreLike, UseChatDeps } from './use-chat-types'
@@ -2019,6 +2021,11 @@ export function createUseChat(deps: UseChatDeps) {
     // （标记是 main 回执派生缓存非权威，清后由 main 重判；deleteSession / LRU 驱逐 /
     // fork 回滚 / stream-sync 移除全部经本函数收敛，单点接线）。
     disposeImageCacheForSession(sessionId)
+    // [remote-host-parity E15] 图片源解析记账同点清理（远程路径 → 缓存 URL 的 per-session
+    // Map 分区；deleteSession / LRU 驱逐 / fork 回滚全部经本函数收敛，单点接线）
+    disposeImageSourceForSession(sessionId)
+    // [remote-host-parity E12] html 预览解析 in-flight 同点清理（per-session 分区，同上收敛点）
+    disposeArtifactPreviewForSession(sessionId)
   }
 
   return {

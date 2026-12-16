@@ -34,6 +34,10 @@
       "purpose": "Extension 领域 DTO（runtime ↔ renderer 流转的扩展相关 payload：ExtensionInfo / UI 交互 / 安装流 / 状态推送 + 内置/必装判定纯函数）。"
     },
     {
+      "file": "file-binary.ts",
+      "purpose": "file.readBinary / file.readBinaryIfChanged 领域 DTO（remote-host-parity F18/F19/E14）：runtime ↔ core/renderer 共享的二进制字节读 reply 契约（sha256 内容哈希 + base64 载荷 + IfChanged 短路形态），图片族与产物拉取共用字节通道的类型 SSOT。"
+    },
+    {
       "file": "file-changed.ts",
       "purpose": "shared/file-changed.ts — `file:changed` 失效提示帧载荷 DTO（realtime-file-refresh 设计实体 E1）：runtime CwdWatcher 合帧 → 组合根按 session 发布，renderer 文件树 / 预览 / git 面消费；只带 type / path 不带内容（ADR-0097），type 仅提示不作语义。"
     },

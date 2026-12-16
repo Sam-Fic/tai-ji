@@ -125,6 +125,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         // 未收编模态族：模态自消费 + 聚合让位（modal-surface-registry 登记表成员）
         'packages/renderer/src/components/settings/SettingsModal.vue': '未收编模态族（自消费 + 聚合让位）',
         'packages/ui/src/overlays/SearchModal.vue': '未收编模态族（自消费 + 聚合让位）',
+        // 远程目录浏览器模态（remote-host-parity F1，桌面）：reka Dialog 模态自消费 Esc——
+        // 元素级 @keydown.esc 与 reka Escape-dismiss 同一取消出口（emit cancel → closeOverlay），
+        // 聚合让位经 DialogContent 原语注册的 dialog-confirm 成员（yieldsEsc）生效
+        'packages/renderer/src/components/new-task/DirectoryBrowserDialog.vue': '未收编模态族（自消费 + 聚合让位）',
         // 设置懒加载错误占位态的自关兜底（宿主 AppShell 装配）：占位表面
         // async-error-fallback-overlay 让位后的消费通道，与 SettingsModal window 兜底同档
         'packages/renderer/src/composables/shell/useSettingsErrorEsc.ts': '未收编模态族（错误占位态自关兜底 + 聚合让位）',

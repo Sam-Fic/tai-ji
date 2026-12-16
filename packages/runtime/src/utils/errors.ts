@@ -81,6 +81,16 @@ export const SESSION_NOT_FOUND = 'SESSION_NOT_FOUND'
 export const RESTORE_FAILED = 'RESTORE_FAILED'
 
 /**
+ * session.create 显式请求的 cwd 在本机不存在（remote-host-parity F7/E18，DB6）。
+ *
+ * 跨机静默回退 homedir 的错误形态退役：同名巧合时静默建到无关目录比显式报错更糟
+ * （T002 配套必改 2）。零创建（resolveCreateCwd 先于 pm.createSession 抛出）；
+ * transport 中央 catch 透传本 code 为 error envelope，前端据 code 做专属文案。
+ * 码面用小写蛇形对齐 file.listDir 错误码词表（invalid_path/not_found 同族）。
+ */
+export const CWD_NOT_FOUND = 'cwd_not_found'
+
+/**
  * settings.json 损坏时拒绝启动 pi 会话的错误码（pi 会话启动门禁，用户终裁 fail-fast）。
  *
  * 触发点：ProcessManager.createSession（pi 进程 spawn 唯一入口）顶部经

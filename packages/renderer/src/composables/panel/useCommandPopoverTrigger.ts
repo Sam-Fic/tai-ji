@@ -25,7 +25,9 @@ import { ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useSearchModal } from '@taiji/core'
 import { useCommandStore } from '@/composables/features/command/useCommandStore'
+import { useToast } from '@/composables/useToast'
 import { pickFile } from '@/lib/ipc'
+import { guardRemoteHandling } from '@/lib/remote-mode-handling'
 // D2b 注入前清理：非光标锚定的活跃域 token 文本定位删除（带域约束正则 + 非唯一命中 no-op）
 import {
   removeActiveTokenText,
@@ -41,6 +43,11 @@ import type CommandPopover from '@/components/panel/CommandPopover.vue'
 
 /** + 菜单「附件」项的图片类型过滤扩展名（「图片」入口 pickFile filters 用） */
 const IMAGE_FILTER_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg']
+
+/** 磁盘已存在文件的 basename（image chip 两字段同值名；无分隔符时原样返回）。 */
+function diskFileBaseName(filePath: string): string {
+  return filePath.split(/[\\/]/).pop() || filePath
+}
 
 /** 命令浮层五路类型（四符号体系 + skill：$/file、#//session、@/subagent、//slash、空格后 //skill） */
 export type CommandPopoverType = 'file' | 'slash' | 'session' | 'subagent' | 'skill'
@@ -104,6 +111,7 @@ export function useCommandPopoverTrigger(
 } {
   const { t } = useI18n()
   const commandStore = useCommandStore()
+  const { info: toastInfo } = useToast()
   /** 命令浮层状态（§2d #/$/@//） */
   const cmdOpen = ref(false)
   const cmdType = ref<CommandPopoverType>('file')
@@ -276,6 +284,55 @@ export function useCommandPopoverTrigger(
   /** 输入区空格后 / 触发 → skill 浮层（多 skill 注入 D1；与 onSlashTrigger 行首命令域正则互斥） */
   const onSkillTrigger = makeTriggerHandler(skillTriggerActive, skillQuery, 'skill')
 
+  /** pickFile IPC 参数分流：image 带图片 filters，attach 任意文件（无 filters）。 */
+  async function pickFileForAdd(
+    type: 'attach' | 'image',
+  ): Promise<{ canceled: boolean; path: string | null }> {
+    if (type === 'image') {
+      return pickFile({ filters: [{ name: 'Images', extensions: IMAGE_FILTER_EXTENSIONS }] })
+    }
+    return pickFile()
+  }
+
+  /** 远程模式守卫（F27/MS3）：pickFile 选中客户端路径入消息，远程 pi 读不到裸 path。
+   *  守卫先于 pickFile，引导既有粘贴/拖拽内容上传通道（session.writeImage 不动），
+   *  不把客户端裸路径写入消息；本地模式 pickFile 行为不变。 */
+  function guardAttachPickRemote(): boolean {
+    return guardRemoteHandling('attachPickGuide', (k) => toastInfo(t(k)))
+  }
+
+  /** pickFile 选中结果 → 输入区插入；取消 / 空路径静默 return（取消是预期路径，非错误）。 */
+  function insertPickedFile(type: 'attach' | 'image', result: { canceled: boolean; path: string | null }): void {
+    if (result.canceled || !result.path) return
+    if (type === 'image') {
+      // image：文件已在磁盘，直接以原 path 建 image chip（不走 writeSessionImage，避免复制 + path 漂移）
+      // 磁盘已存在文件的 fileName 与 displayName 相同（basename，无 uuid 前缀）：
+      // 与粘贴/拖拽通路（writeSessionImage 产出 uuid 前缀 fileName + 用户可读 displayName）不同，
+      // 此处两字段同值（磁盘 basename）。
+      const name = diskFileBaseName(result.path)
+      // +菜单选的是用户磁盘已存在文件，不需要迁移（不是 landing 态 writeSessionImage 落 tmpdir 的临时文件）。
+      // needsMigrate 显式传 false——若误传 true，renameSync 会把用户原文件移走（数据丢失）。
+      inputRef.value?.insertImageBadge(result.path, name, name, false)
+      return
+    }
+    // attach：任意文件，走 file chip（与 # 文件引用 / drawer 注入一致产出绿色 badge）。
+    // file segment 全链路（DOM 解析 / segmentsToText / Turn 渲染）已支持，pi 收到裸 path 自己 read。
+    inputRef.value?.insertFileChip(result.path)
+  }
+
+  /** attach/image 共用拾取链：远程守卫 → focus → pickFile IPC → 取消/异常降级 → 插入。 */
+  async function pickAndInsertFile(type: 'attach' | 'image'): Promise<void> {
+    if (guardAttachPickRemote()) return
+    inputRef.value?.focus()
+    try {
+      insertPickedFile(type, await pickFileForAdd(type))
+    } catch (e) {
+      // pickFile reject（IPC 异常 / 主进程崩溃）→ best-effort 降级：取消已是预期路径，
+      // 不 toast、不重抛（用户点 + 菜单选文件失败不应阻断 composer 其他操作）。仅记 warn 便于排查。
+      console.warn('[onAddSelect] pickFile IPC failed', e)
+    }
+  }
+
   /** + 菜单选择：
    *  - attach（任意文件）：调 pickFile IPC（无 filters），选中后插文本路径到输入区。canceled 静默 return。
    *  - image（图片）：调 pickFile IPC（带 image filters），选中后以磁盘 path 插 image chip。
@@ -286,32 +343,7 @@ export function useCommandPopoverTrigger(
    *  file 入口已移除（$ 文件走输入区 inline 触发，四符号体系 D 项确认 +菜单无 #/$ 提示入口）。 */
   async function onAddSelect(type: 'attach' | 'image' | 'slash'): Promise<void> {
     if (type === 'attach' || type === 'image') {
-      inputRef.value?.focus()
-      try {
-        const result =
-          type === 'image'
-            ? await pickFile({ filters: [{ name: 'Images', extensions: IMAGE_FILTER_EXTENSIONS }] })
-            : await pickFile()
-        if (result.canceled || !result.path) return
-        if (type === 'image') {
-          // image：文件已在磁盘，直接以原 path 建 image chip（不走 writeSessionImage，避免复制 + path 漂移）
-          // 磁盘已存在文件的 fileName 与 displayName 相同（basename，无 uuid 前缀）：
-          // 与粘贴/拖拽通路（writeSessionImage 产出 uuid 前缀 fileName + 用户可读 displayName）不同，
-          // 此处两字段同值（磁盘 basename）。
-          const name = result.path.split(/[\\/]/).pop() || result.path
-          // +菜单选的是用户磁盘已存在文件，不需要迁移（不是 landing 态 writeSessionImage 落 tmpdir 的临时文件）。
-          // needsMigrate 显式传 false——若误传 true，renameSync 会把用户原文件移走（数据丢失）。
-          inputRef.value?.insertImageBadge(result.path, name, name, false)
-        } else {
-          // attach：任意文件，走 file chip（与 # 文件引用 / drawer 注入一致产出绿色 badge）。
-          // file segment 全链路（DOM 解析 / segmentsToText / Turn 渲染）已支持，pi 收到裸 path 自己 read。
-          inputRef.value?.insertFileChip(result.path)
-        }
-      } catch (e) {
-        // pickFile reject（IPC 异常 / 主进程崩溃）→ best-effort 降级：取消已是预期路径，
-        // 不 toast、不重抛（用户点 + 菜单选文件失败不应阻断 composer 其他操作）。仅记 warn 便于排查。
-        console.warn('[onAddSelect] pickFile IPC failed', e)
-      }
+      await pickAndInsertFile(type)
       return
     }
     // slash

@@ -176,6 +176,7 @@
       :kind="kind"
       :existing-dirs="localDirs.filter((d) => d.enabled).map((d) => d.path)"
       :disabled="disabled"
+      :scan-hostname="scanHostname"
       @import="onImportFromAgents"
     />
 
@@ -225,6 +226,8 @@ const props = defineProps<{
   disabled?: boolean
   /** 保存失败常驻态（RD-4#1）：置位时 localDirs 回弹至最近落盘值（props.dirs）并常驻红字标注 */
   saveError?: boolean
+  /** 扫描目标主机名（F31/MS7 透传 SourceImportSection；缺省 = 本地模式「扫描本机」） */
+  scanHostname?: string
 }>()
 
 const emit = defineEmits<{

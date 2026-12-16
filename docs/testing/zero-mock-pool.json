@@ -311,7 +311,6 @@
       "src/__tests__/panel/session-trace/trace-row-item.test.ts",
       "src/__tests__/panel/turn-in-flight.test.ts",
       "src/__tests__/settings/settings-error-esc.test.ts",
-      "src/__tests__/settings/settings-i18n.test.ts",
       "src/__tests__/stores/fileTree-keyed-isolation.test.ts",
       "src/__tests__/stores/stores-pure-bundle.test.ts",
       "src/__tests__/v6-visual/tokens.test.ts",

@@ -20,6 +20,7 @@ import { BtwMessageHandler } from '../src/transport/btw-message-handler.js'
 import { CanvasMessageHandler } from '../src/transport/canvas-message-handler.js'
 import { ExtensionMessageHandler } from '../src/transport/extension-message-handler.js'
 import { FileMessageHandler } from '../src/transport/file-message-handler.js'
+import { ArtifactMessageHandler } from '../src/transport/artifact-message-handler.js'
 import { GitMessageHandler } from '../src/transport/git-message-handler.js'
 import { PluginMessageHandler } from '../src/transport/plugin-message-handler.js'
 import { PresetMessageHandler } from '../src/transport/preset-message-handler.js'
@@ -69,7 +70,7 @@ function collectClaimedTypes(): Set<ClientMessageType> {
   }
   // server.ts buildRoutes 内联两项（ping 直回 pong；session.compactBackground 直连 handler）
   addAll(['ping', 'session.compactBackground'])
-  // 16 个显式 handler（handles 已全部从内部分发表派生或字面量登记）
+  // 17 个显式 handler（handles 已全部从内部分发表派生或字面量登记）
   addAll(new SessionMessageHandler(minimalCtx()).handles)
   addAll(new ExtensionMessageHandler(minimalCtx()).handles)
   addAll(new CanvasMessageHandler(minimalCtx()).handles)
@@ -77,6 +78,7 @@ function collectClaimedTypes(): Set<ClientMessageType> {
   addAll(new SubagentMessageHandler(minimalCtx()).handles)
   addAll(new GitMessageHandler(minimalCtx()).handles)
   addAll(new FileMessageHandler(minimalCtx()).handles)
+  addAll(new ArtifactMessageHandler(minimalCtx()).handles)
   addAll(new WorkspaceMessageHandler(minimalCtx()).handles)
   addAll(new ProjectMessageHandler(minimalCtx()).handles)
   addAll(new WorktreeMessageHandler(minimalCtx()).handles)

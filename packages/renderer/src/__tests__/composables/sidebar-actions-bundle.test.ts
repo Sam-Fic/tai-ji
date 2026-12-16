@@ -781,3 +781,60 @@ describe('purgeArchivesBatch（筛选行批量彻底删除：批量 RPC + 结果
     )
   })
 })
+
+// ======== 来源：use-sidebar-session-actions-remote.test.ts（MS1/F25 远程导出显式提示——
+// 同一 composable 的远程分流面归并同文件。toast 断言适配本产物 useToast 四键 mock：
+// 守卫 notify 走 toastError(t(k))，以 toastErrorMock 收到解析后 zh 文案断言）========
+const remoteSeam = vi.hoisted(() => ({ remote: false }))
+vi.mock('@/lib/remote-mode-handling', () => ({
+  guardRemoteHandling: (kind: string, notify: (key: string) => void) => {
+    if (!remoteSeam.remote) return false
+    notify(`remoteMode.${kind}`)
+    return true
+  },
+  remoteHandlingActive: () => remoteSeam.remote,
+}))
+
+function buildRemoteActions() {
+  return useSidebarSessionActions({
+    selectSession: vi.fn(),
+    restoreSession: vi.fn(),
+    newSession: vi.fn(),
+    loadSessions: vi.fn(),
+    renameSession: vi.fn(),
+    archiveSession: vi.fn(),
+    deleteFolder: vi.fn(),
+    assignSessionToProject: vi.fn(),
+    renameOpen: ref(false),
+    targetSessionId: ref(''),
+  })
+}
+
+describe('MS1（F25）：远程会话 JSONL 导出显式提示', () => {
+  beforeEach(() => {
+    remoteSeam.remote = false
+    exportSessionJsonlMock.mockReset()
+    exportSessionJsonlMock.mockResolvedValue({ status: 'canceled' })
+    // 本节 toast 断言按「本用例内是否调用」判定——清共享 toastErrorMock 的跨用例历史
+    toastErrorMock.mockClear()
+  })
+
+  afterEach(() => {
+    remoteSeam.remote = false
+  })
+
+  it('远程模式：导出入口不发 IPC + toast「仅本地会话可导出」（不触发 EPATH）', async () => {
+    remoteSeam.remote = true
+    await buildRemoteActions().onExportSessionJsonl({ sessionId: 's-remote-1' })
+    expect(exportSessionJsonlMock).not.toHaveBeenCalled()
+    // renderer i18n setup 解析真实 zh-CN 文案（用户可见断言）
+    expect(toastErrorMock).toHaveBeenCalledWith('仅本地会话可导出')
+  })
+
+  it('本地模式：IPC 正常发起，无提示 toast（行为不变）', async () => {
+    await buildRemoteActions().onExportSessionJsonl({ sessionId: 's-local-1' })
+    expect(exportSessionJsonlMock).toHaveBeenCalledTimes(1)
+    expect(exportSessionJsonlMock).toHaveBeenCalledWith({ sessionId: 's-local-1' })
+    expect(toastErrorMock).not.toHaveBeenCalledWith('仅本地会话可导出')
+  })
+})

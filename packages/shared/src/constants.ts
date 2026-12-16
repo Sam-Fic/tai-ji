@@ -139,6 +139,17 @@ export const SYSTEM_PROMPT_MAX_LENGTH = 16000 as const
 export const RENAME_INSTRUCTION_MAX_LENGTH = 2000 as const
 
 /**
+ * file.listDir 单层列举原始条目上限（remote-host-parity F4/E6，目录浏览器数据源）。
+ *
+ * 超限返回前 N 条并置 truncated:true（截断事实来自 runtime，不静默截断）；恰达上限且无
+ * 剩余条目 truncated:false。目录浏览器逐级浏览形态下单屏条目远小于此值，2000 只防
+ * 超大目录（vendor/构建产物）无上界传输。SSOT 在 shared（E6 契约单源），runtime 截断
+ * 与前端提示共用此值。
+ */
+// eslint-disable-next-line no-magic-numbers -- remote-host-parity 设计标定上限，依据见上方 JSDoc
+export const LIST_DIR_MAX_ENTRIES: number = 2000
+
+/**
  * 图片附件相关上限（SSOT）。
  *
  * write-session-image IPC 校验单图大小用 SINGLE_MAX_BYTES（防超大输入撑爆内存/磁盘）。
@@ -176,6 +187,44 @@ export const IMAGE_RAW_SAFE_MAX_BYTES: number = (MAX_WS_PAYLOAD_BYTES * 3) / 4
 /** 上一个常量的 MB 表述（错误文案与预检同源，避免两处各自换算） */
 // eslint-disable-next-line no-magic-numbers -- 1024² = MiB 定义（展示单位换算，非可调参数）
 export const IMAGE_RAW_SAFE_MAX_MB: number = IMAGE_RAW_SAFE_MAX_BYTES / 1024 / 1024
+
+/**
+ * file.readBinary / file.readBinaryIfChanged 的**原始字节**上限（remote-host-parity
+ * F18/E14，runtime 侧判定，超限 → `too_large` 显式失败：不发超限帧、不截断、连接存活）。
+ *
+ * = IMAGE_RAW_SAFE_MAX_BYTES 扣 JSON 信封余量（D2 R7）：12582912 恰为 base64 膨胀后
+ * 撞 MAX_WS_PAYLOAD_BYTES（16 MiB）的理论极限——reply 帧是 JSON 信封
+ * `{type,payload:{path,sha256,size,base64}}`，path/sha256/size 字段与 JSON 结构本身还占
+ * 几十字节到 KB 级（长路径），按理论极限发恰满帧会被信封字段顶破 → 连接 close 1009。
+ * 扣 64 KiB 结构性余量（远大于信封开销、远小于载荷量级，不会误伤合法大图）。
+ */
+// eslint-disable-next-line no-magic-numbers -- 64 KiB = JSON 信封结构性余量（依据见上方 JSDoc，非可调参数）
+export const FILE_READ_BINARY_MAX_BYTES: number = IMAGE_RAW_SAFE_MAX_BYTES - 64 * 1024
+
+/**
+ * 产物端点票据有效期（remote-host-parity F9）：WS 签发的 `artifact.ticket` 的懒过期
+ * TTL——读时判定（`Date.now() > expiresAt` 即拒），无定时器无轮询（ADR-0097/0190：
+ * 票据是凭据 TTL，不是任务级墙钟判死；撤销通道 = WS 断开 revokeConnection / 重签轮换 /
+ * 进程重启全失效）。30 分钟覆盖单次预览会话，缩短会增加 iframe 重取频率，不改变安全面。
+ */
+// eslint-disable-next-line no-magic-numbers -- 30 × 60s = 30 分钟（凭据 TTL，非可调参数）
+export const ARTIFACT_TICKET_TTL_MS: number = 30 * 60 * 1000
+
+/**
+ * 产物端点单响应字节上限（remote-host-parity F8）：stat 预判超限即 413 显式拒绝，
+ * 不截断。同源取 MAX_WS_PAYLOAD_BYTES（16 MiB）——产物读取面（HTTP GET 单文件）与
+ * WS 载荷面（base64 回传）共享同一传输大小标尺，两端上限漂移会让「HTTP 能读、WS 拉不动」
+ * 的产物出现双标行为。
+ */
+export const ARTIFACT_MAX_RESPONSE_BYTES: number = MAX_WS_PAYLOAD_BYTES
+
+/**
+ * 客户端 html 预览缓存的会话树域名（remote-host-parity E9/F11）：桌面缓存拉取链路把产物
+ * 字节落 `<client dataDir>/ext-sessions/<sid>/html-cache/<artifacts-rel-path>`，路径推导
+ * SSOT = paths.ts `getSessionHtmlCacheDir`。字面量独立成常量供推导函数与 main 归属校验
+ * 共用，防两侧字面量分叉。
+ */
+export const HTML_CACHE_DOMAIN = 'html-cache' as const
 
 /**
  * ADR-0021 §2/§3 预设可选 skill/agent/extension 目录候选（UI 「可选目录」的固定来源）。

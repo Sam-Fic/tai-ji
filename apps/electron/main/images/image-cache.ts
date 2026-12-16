@@ -30,7 +30,7 @@
  * 换来无并发编排复杂度）；目录/路径参数显式注入（dataDir/sessionsDir 可选参，缺省经
  * shared paths 动态推导，测试注入 tmpdir——仓规测试红线：禁触碰真实 ~/.taiji）。
  */
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join, basename, dirname } from 'node:path'
 import { getPiSessionsDir, getImageCacheDir, getSessionStoreDir, isPiSessionId } from '@taiji/shared/paths'
@@ -67,6 +67,8 @@ const MIME_EXTENSIONS: Record<string, string> = {
   'image/jpeg': '.jpg',
   'image/webp': '.webp',
   'image/gif': '.gif',
+  'image/svg+xml': '.svg',
+  'image/bmp': '.bmp',
 }
 
 /** 本模块全部 fs 动作的参数侧（测试注入 tmpdir；生产缺省动态推导）。 */
@@ -79,15 +81,83 @@ export interface ImageCacheDirs {
 
 /**
  * 单图定位（无副作用）：payload 校验 + hash/路径计算 + 探测已落盘（hash 命中）。
- * 写动作（mkdir/writeFileSync）留在 writeImagesNewestFirst 的判帽之后——帽判定只作用于
+ * 写动作（mkdir/原子写）留在 writeImagesNewestFirst 的判帽之后——帽判定只作用于
  * 未命中图（U4：cached 不耗新额度），定位阶段不留任何盘上痕迹（超帽图连空目录都不建）。
  */
+/**
+ * 缓存文件原子写（remote-host-parity F20/E16）：同目录 tmp 文件 + rename 覆盖——读方
+ * （local-file 协议 img 加载）只见旧内容或完整新内容，永不见半文件（writeFileSync 直写
+ * 在进程中断/并发写下会产生半文件，且旧实现 existsSync 命中即当 cached，半文件被永久
+ * 复用）。tmp 名带进程号 + 随机量（同帧同名并发写不互踩）；失败时清理 tmp 残留并上抛
+ * （调用方把单图失败降级 invalid，不阻断批内其他图）。
+ */
+function writeCacheFileAtomic(filePath: string, bytes: Buffer): void {
+  const tmpPath = `${filePath}.${process.pid}-${Math.random().toString(36).slice(2, 10)}.tmp`
+  try {
+    writeFileSync(tmpPath, bytes)
+    renameSync(tmpPath, filePath)
+  } catch (e) {
+    try {
+      rmSync(tmpPath, { force: true })
+    } catch {
+      // tmp 清理失败不掩盖原始写入错误（上抛的 e 是主因）
+    }
+    throw e
+  }
+}
+
+/** payload 校验（运行时防御，IPC 侧值不可信）：data 非空字符串 + mimeType 为字符串（畸形 → invalid，调用方降级丢弃）。 */
+function isValidImagePayload(image: ImageCacheWriteImage): boolean {
+  return typeof image.data === 'string' && image.data !== '' && typeof image.mimeType === 'string'
+}
+
+/**
+ * 非常规形态判定（F-05-2）：缓存分区可被本机任意进程置入同名非常规文件（FIFO/socket/device）——
+ * readFileSync 的 open 对 FIFO 永久阻塞，而本链在 main 进程 IPC handler 内同步执行
+ * （阻塞的是整个 Electron main，非单请求）。lstatSync 不 follow 不 open 目标本体
+ * （对 FIFO 无害）；lstat 失败（探测与校验间隙被删等竞态）→ 视同非常规，走删后重拉
+ * （unlink 对 FIFO 有效）。
+ */
+function isRegularCacheFile(filePath: string): boolean {
+  try {
+    return lstatSync(filePath).isFile()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 显示前校验（remote-host-parity F20/R13）：文件名哈希只锚定「期望内容」，盘上文件
+ * 可能被并发写中断/外部进程截断/磁盘损坏——existsSync 命中不再无条件当 cached
+ * （现状缺陷：半写文件被当有效缓存永久复用）。内容 sha256 一致 → 盘上字节数（cached 命中）；
+ * 不符 / 读哈希失败（权限/IO 异常）→ null（按坏缓存处置，不静默复用未知内容）。
+ */
+function verifiedCacheSize(filePath: string, expectedHash: string): number | null {
+  try {
+    const actualHash = createHash('sha256').update(readFileSync(filePath)).digest('hex')
+    if (actualHash !== expectedHash) return null
+    return statSync(filePath).size
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 已落盘缓存探测（locateImageCacheTarget 的 cached 判定段，无副作用）：常规文件 +
+ * 内容 sha256 一致 → 盘上字节数；其余形态（非常规文件 / 内容不符 / 读异常 / 探测间隙
+ * 被删）→ null（调用方删后按未命中重拉）。
+ */
+function probeExistingCacheBytes(filePath: string, expectedHash: string): number | null {
+  if (!isRegularCacheFile(filePath)) return null
+  return verifiedCacheSize(filePath, expectedHash)
+}
+
 function locateImageCacheTarget(
   sessionId: string,
   image: ImageCacheWriteImage,
   dirs: ImageCacheDirs,
 ): { status: 'invalid' } | { filePath: string; existingBytes: number | null; incomingBytes: number } {
-  if (typeof image.data !== 'string' || image.data === '' || typeof image.mimeType !== 'string') {
+  if (!isValidImagePayload(image)) {
     return { status: 'invalid' }
   }
   // getImageCacheDir 内含 sessionId 穿越校验（throw）——异常向上传播为 invoke rejection，
@@ -95,11 +165,19 @@ function locateImageCacheTarget(
   const hash = createHash('sha256').update(image.data).digest('hex')
   const ext = MIME_EXTENSIONS[image.mimeType] ?? '.png'
   const filePath = join(getImageCacheDir(sessionId, dirs.dataDir), hash + ext)
+  const expectedBytes = Buffer.from(image.data, 'base64')
+  const expectedHash = createHash('sha256').update(expectedBytes).digest('hex')
   if (existsSync(filePath)) {
-    // 已落盘（幂等命中）：cached 字节数 = 盘上真实字节
-    return { filePath, existingBytes: statSync(filePath).size, incomingBytes: 0 }
+    const cachedBytes = probeExistingCacheBytes(filePath, expectedHash)
+    if (cachedBytes !== null) {
+      // 已落盘且内容一致（幂等命中）：cached 字节数 = 盘上真实字节，零新额度消耗
+      return { filePath, existingBytes: cachedBytes, incomingBytes: 0 }
+    }
+    // 坏缓存统一出口（非常规形态 / 内容不符 / 读异常同一处置）：删后重拉——
+    // writeImagesNewestFirst 对该图重新走原子写路径，无半文件可见。
+    rmSync(filePath, { force: true })
   }
-  return { filePath, existingBytes: null, incomingBytes: Buffer.byteLength(image.data, 'base64') }
+  return { filePath, existingBytes: null, incomingBytes: expectedBytes.byteLength }
 }
 
 /** 统计目录总字节数（文件数有限，sync 遍历；目录不存在 → 0）。 */
@@ -163,7 +241,7 @@ export function writeImagesNewestFirst(
     }
     const sessionDir = dirname(located.filePath)
     if (!existsSync(sessionDir)) mkdirSync(sessionDir, { recursive: true })
-    writeFileSync(located.filePath, Buffer.from(image.data, 'base64'))
+    writeCacheFileAtomic(located.filePath, Buffer.from(image.data, 'base64'))
     used += located.incomingBytes
     results.push({ status: 'written', path: located.filePath, bytes: located.incomingBytes })
   }

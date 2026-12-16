@@ -1,19 +1,3 @@
-// subagent 记录分区（remote-use A9 / U15；D5 去留表 onSubagents 行）。
-//
-// 锁定两个验收条款：
-//   1. onSubagents 消息写分区、读口按判据过滤——bootstrap effects.onSubagents 直挂
-//      applySubagentRecords（写 per-session Map 分区，不可变替换）→ 读口消费
-//      （idle 不计、轮收条已写（stopReason 在场）不计；runningSubagentRecordsOf 供
-//      RunBand/ActivityScreen 计数，hasRunningSubagents 供 SessionsScreen working 态）。
-//      呈现面断言在 features/__tests__/run-band.test.ts（M-10 升级后消费方）。
-//   2. 接线位在壳扩展层非 factory 内——effects.onSubagents 与分区模块导出
-//      applySubagentRecords 同源（直挂）；core lifecycle factory 产物不含 onSubagents
-//      （factory 不含 subagent 语义，D5 去留表口径的机器断言）。
-//
-// 写分区语义 = 桌面 stores/subagent.ts applyRecords 的最小子集（分区范式：不可变整 Map 替换；
-// 推送是权威数据，空数组照写——对齐桌面推送路径不经 strike 检查）。
-//
-// 运行：cd packages/mobile-renderer && npx vitest run src/shell/__tests__/subagent-records.test.ts
 import { describe, expect, it, beforeEach } from 'vitest'
 import {
   applySubagentRecords,
@@ -25,6 +9,12 @@ import { __testing } from '../../bootstrap'
 import { createLifecycleEffects } from '@taiji/core'
 import { chatStore, sessionStore } from '../app-runtime'
 import type { SubagentRecord } from '@taiji/shared'
+import { mount, flushPromises } from '@vue/test-utils'
+import { nextTick } from 'vue'
+import { activeSheet, resetSheetManagerForTesting } from '../sheet-manager'
+import { i18n } from '../../i18n'
+import RunBand from '../../features/RunBand.vue'
+
 
 function record(overrides: Partial<SubagentRecord> & { subagentId: string }): SubagentRecord {
   return {
@@ -111,5 +101,75 @@ describe('subagent 记录分区（A9/U15）', () => {
       { restored: 'r', restoreFailed: 'f' },
     )
     expect(Object.keys(factoryEffects)).not.toContain('onSubagents')
+  })
+})
+
+// ══════════════════════════════ run-band.test.ts 并入区（2026-12-16 fold）══════════════════════════════
+//
+// RunBand 呈现测试（taiji mobile v3 spec §9.3.2/§9.3.3 run-in-chat 枚）——本文件头注释原载「分区写读逻辑在 shell/__tests__/subagent-records.test.ts」，呈现面与分区域并入同一宿主，用例逐字保留（record fixture 复用宿主逐字同形实现）。
+
+
+
+function mountRunBand(sessionId: string, overrides: Partial<{ running: boolean; observedRound: number; completedSteps: number; totalSteps: number }> = {}) {
+  return mount(RunBand, {
+    props: { sessionId, running: true, observedRound: 1, completedSteps: 2, totalSteps: 3, ...overrides },
+    global: { plugins: [i18n] },
+  })
+}
+
+describe('RunBand（M-10 运行带）', () => {
+  beforeEach(() => {
+    subagentRecordsTesting.resetSubagentPartitionsForTest()
+    resetSheetManagerForTesting()
+  })
+
+  it('非运行态（running=false）不渲染不占位（已停止即隐）', () => {
+    const wrapper = mountRunBand('sid-idle', { running: false })
+    expect(wrapper.find('[data-testid="mobile-run-band"]').exists()).toBe(false)
+  })
+
+  it('运行中 → 渲染三段文案（轮次/步数/子代理），点击打开 subagentList 槽（P2-4 §10.6/AC-05 权威形态）', async () => {
+    applySubagentRecords('sid-band', [
+      record({ subagentId: 'bg-1', slug: 'reviewer', status: 'running' }),
+      record({ subagentId: 'bg-2', slug: 'worker', status: 'running' }),
+    ])
+    const wrapper = mountRunBand('sid-band', { observedRound: 2, completedSteps: 3, totalSteps: 5 })
+    const band = wrapper.find('[data-testid="mobile-run-band"]')
+    expect(band.exists()).toBe(true)
+    const count = band.find('[data-testid="mobile-run-band-count"]').text()
+    expect(count).toContain(i18n.global.t('mobile.runBand.round', { round: 2 }))
+    expect(count).toContain(i18n.global.t('mobile.runBand.steps', { completed: 3, total: 5 }))
+    expect(count).toContain(i18n.global.t('mobile.runBand.running', { count: 2 }))
+
+    await band.trigger('click')
+    await flushPromises()
+    expect(activeSheet.value).toBe('subagentList')
+  })
+
+  it('无子代理时子代理段省略（无源段不显示假进度，spec §9.3.3）', () => {
+    const wrapper = mountRunBand('sid-nosub', { observedRound: 1, completedSteps: 1, totalSteps: 2 })
+    const count = wrapper.find('[data-testid="mobile-run-band-count"]').text()
+    expect(count).toContain(i18n.global.t('mobile.runBand.round', { round: 1 }))
+    expect(count).not.toContain(i18n.global.t('mobile.runBand.running', { count: 0 }))
+  })
+
+  it('三段全空回落「运行中」通用文案（运行中但轮次/步数尚无观察值）', () => {
+    const wrapper = mountRunBand('sid-generic', { observedRound: 0, completedSteps: 0, totalSteps: 0 })
+    const count = wrapper.find('[data-testid="mobile-run-band-count"]').text()
+    expect(count).toBe(i18n.global.t('mobile.runBand.runningGeneric'))
+  })
+
+  it('分区清零（跑完推送 idle）→ 子代理段消失（读口响应性；运行带本体随 running prop）', async () => {
+    applySubagentRecords('sid-done', [
+      record({ subagentId: 'bg-1', slug: 'worker', status: 'running' }),
+    ])
+    const wrapper = mountRunBand('sid-done')
+    expect(wrapper.find('[data-testid="mobile-run-band-subagents"]').exists()).toBe(true)
+
+    applySubagentRecords('sid-done', [
+      record({ subagentId: 'bg-1', slug: 'worker', status: 'idle', stopReason: 'completed' }),
+    ])
+    await nextTick()
+    expect(wrapper.find('[data-testid="mobile-run-band-subagents"]').exists()).toBe(false)
   })
 })

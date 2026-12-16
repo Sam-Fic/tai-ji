@@ -12,7 +12,9 @@
     ],
     "renderer": [
       "packages/renderer/src/components/new-task/**",
-      "packages/renderer/src/composables/features/new-task/**"
+      "packages/renderer/src/composables/features/new-task/**",
+      "packages/renderer/src/i18n/locales/en-US/dirBrowser.ts",
+      "packages/renderer/src/i18n/locales/zh-CN/dirBrowser.ts"
     ],
     "ui": [
       "packages/ui/src/features/new-task/**"

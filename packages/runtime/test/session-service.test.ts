@@ -944,20 +944,16 @@ describe('SessionService · lifecycle', () => {
       expect(mocks.refreshAllMock).toHaveBeenCalledTimes(1)
     })
 
-    // INV-7: create 收到不存在的 cwd → 降级 homedir（与 restoreSession fallback 对称）
-    it('falls back to homedir when requested cwd does not exist (INV-7)', async () => {
+    // F7 (remote-host-parity): create 收到不存在的 cwd → 显式 cwd_not_found 零创建（原 INV-7
+    // 静默降级 homedir 已退役；existsSync 真实，路径保证不存在）
+    it('throws cwd_not_found when requested cwd does not exist (F7, zero creation)', async () => {
       const nonexistentCwd = '/tmp/taiji-test-cwd-nonexistent-' + Date.now()
-      const summary = await setup.service.create(nonexistentCwd, 'label')
-      // createSession 收到 homedir 而非不存在的路径（existsSync 真实，路径保证不存在）
-      expect(setup.pm.createSession).toHaveBeenCalledWith(
-        expect.any(String),
-        homedir(),
-        expect.any(Object),
-      )
-      // 返回的 summary.cwd 也是 homedir（前端据此比对发现 fallback 并 toast）
-      expect(summary.cwd).toBe(homedir())
-      // workspaceService.record 记录的是 fallback 后的 homedir
-      expect(vi.mocked(setup.pm.createSession).mock.calls[0][1]).not.toContain('nonexistent')
+      await expect(setup.service.create(nonexistentCwd, 'label')).rejects.toMatchObject({
+        code: 'cwd_not_found',
+        message: expect.stringContaining(nonexistentCwd),
+      })
+      // 零创建：无 spawn
+      expect(setup.pm.createSession).not.toHaveBeenCalled()
     })
   })
 

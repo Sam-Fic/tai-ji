@@ -29,7 +29,8 @@
     "shared": [
       "packages/shared/src/log-sanitize.ts",
       "packages/shared/src/file-changed.ts",
-      "packages/shared/src/protocol.ts"
+      "packages/shared/src/protocol.ts",
+      "packages/shared/src/file-binary.ts"
     ],
     "infra": [
       "packages/runtime/src/infra/system/cwd-watcher.ts"
@@ -49,7 +50,11 @@
     "packages/renderer/src/composables/features/sidebar/__tests__/use-background-task-output.test.ts",
     "packages/renderer/src/composables/features/file-tree/__tests__/visible-face-compensation.test.ts",
     "packages/runtime/test/file-live-fs.integration.test.ts",
-    "packages/runtime/src/infra/system/file-watchers.test.ts"
+    "packages/runtime/src/infra/system/file-watchers.test.ts",
+    "packages/runtime/test/file-listdir.test.ts",
+    "packages/runtime/test/file-listdir-real-io.test.ts",
+    "packages/runtime/test/file-readbinary.test.ts",
+    "packages/runtime/test/file-readbinary-real-io.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],
