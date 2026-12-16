@@ -191,9 +191,11 @@ function logAccess(method: string, sessionId: string, status: number): void {
  * 经 import type 接口依赖，实例由组合根传入）。
  *
  * 处理序（状态码语义与 api.md 一致）：405 非 GET → 400 结构缺失 → 403 sid 非法 →
- * 403 票据校验 → 403 会话不存在 → 403 归属校验（越界/逃逸/编码注入）→ 404 树内不存在
- * → 目录映射 index.html → 413 大小预判 → 200 读字节响应。全部分支收口同一响应头基座
- * 与错误文档；异常兜底 500 且不中断进程（端点内部错误回可读错误文档，不抛崩）。
+ * 403 票据校验 → 403 会话不存在 → 403 归属校验（越界/逃逸/编码注入；目录 → index.html
+ * 映射在其内完成——最终服务路径全程同一校验单点，树内 symlink index.html 不可借道
+ * 穿透逃逸检测）→ 404 树内不存在/目录缺 index → 413 大小预判 → 200 读字节响应。
+ * 全部分支收口同一响应头基座与错误文档；异常兜底 500 且不中断进程（端点内部错误回
+ * 可读错误文档，不抛崩）。
  */
 export function createArtifactHttpHandler(artifactService: ArtifactService): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   return async (req, res) => {
@@ -230,11 +232,15 @@ export function createArtifactHttpHandler(artifactService: ArtifactService): (re
         return
       }
       // 归属段：越界（.. / 编码注入 / 绝对路径）、symlink 逃逸、非 artifacts 域统一 403；
-      // 树内目标不存在（realpath ENOENT，含空 rel 段的根目录形态）→ 404 可读错误文档。
+      // 树内目标不存在（realpath/stat ENOENT）与目录形态缺 index.html（index_missing）
+      // → 404 可读错误文档。目录映射（含空 rel 段的根目录形态）在 resolveOwnership 内
+      // 完成，absPath 恒为最终服务路径（常规文件）。
       const ownership = artifactService.resolveOwnership(sessionId, encodedRel)
       if (!ownership.ok) {
-        if (ownership.reason === 'not_found') {
-          sendError(res, HTTP_NOT_FOUND, '产物不存在', '该会话产物树内没有这个文件，可能已被移动或删除。')
+        if (ownership.reason === 'not_found' || ownership.reason === 'index_missing') {
+          sendError(res, HTTP_NOT_FOUND, '产物不存在', ownership.reason === 'index_missing'
+            ? '目录内没有 index.html，无法作为产物页面加载。'
+            : '该会话产物树内没有这个文件，可能已被移动或删除。')
           logAccess(method, sessionId, HTTP_NOT_FOUND)
           return
         }
@@ -244,7 +250,7 @@ export function createArtifactHttpHandler(artifactService: ArtifactService): (re
         logAccess(method, sessionId, HTTP_FORBIDDEN)
         return
       }
-      // stat：树内不存在 → 404 可读错误文档（与 403 区分，方便客户端判断重取票据无意义）。
+      // stat：413 大小预判（读之前预判不截断；树内竞态删除 → 404，与归属段同语义）。
       const stat = artifactService.statWithin(sessionId, ownership.absPath)
       if (!stat.ok) {
         if (stat.reason === 'too_large') {
@@ -257,24 +263,8 @@ export function createArtifactHttpHandler(artifactService: ArtifactService): (re
         logAccess(method, sessionId, HTTP_NOT_FOUND)
         return
       }
-      // 目录请求映射 index.html（无则 404，可读错误文档）。
-      let servePath = ownership.absPath
-      let isHtml = isHtmlPath(servePath)
-      if (stat.isDirectory) {
-        const root = artifactService.artifactsRoot(sessionId)
-        const indexCandidate = ownership.absPath === root
-          ? `${root}/index.html`
-          : `${ownership.absPath}/index.html`
-        const indexStat = artifactService.statWithin(sessionId, indexCandidate)
-        if (!indexStat.ok || indexStat.isDirectory) {
-          sendError(res, HTTP_NOT_FOUND, '产物不存在', '目录内没有 index.html，无法作为产物页面加载。')
-          logAccess(method, sessionId, HTTP_NOT_FOUND)
-          return
-        }
-        servePath = indexCandidate
-        isHtml = true
-      }
       // 读字节（内部错误 → 500，不泄露细节；413 已在读之前预判——不截断）。
+      const servePath = ownership.absPath
       const bytes = artifactService.readArtifact(servePath)
       if (bytes === null) {
         sendError(res, HTTP_INTERNAL_ERROR, '产物读取失败', '服务端读取产物内容时出错，请稍后重试。')
@@ -283,7 +273,7 @@ export function createArtifactHttpHandler(artifactService: ArtifactService): (re
       }
       const headers = baseHeaders(extContentType(servePath))
       headers['Content-Length'] = String(bytes.byteLength)
-      if (isHtml) headers['Content-Security-Policy'] = buildArtifactDocumentCsp(originFromHost(req))
+      if (isHtmlPath(servePath)) headers['Content-Security-Policy'] = buildArtifactDocumentCsp(originFromHost(req))
       res.writeHead(HTTP_OK, headers)
       res.end(bytes)
       logAccess(method, sessionId, HTTP_OK)

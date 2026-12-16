@@ -14,13 +14,19 @@
  * - 树内子目录 symlink 指向树外目录 → 穿越子目录形态同样被拒；
  * - 树内 symlink 指向树内另一文件 → 放行（树内自引用不逃逸）；
  * - 树内不存在 → not_found（404 语义）；
+ * - 目录形态目标：树内 <dir>/index.html symlink 指向树外哨兵 → out_of_tree 拒绝
+ *   （MF-1：目录 → index.html 映射收进 resolveOwnership 同一校验单点；端点级目录形态
+ *   URL 403，哨兵字节不出响应）；
+ * - 目录形态目标：树内真实 index.html → 映射放行；目录无 index.html → index_missing；
  * - dataDir 自身是 symlink（root 在 symlink 链上）→ realpath(root) 归一后 containment 仍成立。
  */
 import { describe, expect, it } from 'vitest'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { ArtifactService } from '../src/services/artifact-service.js'
+import { createArtifactHttpHandler } from '../src/infra/artifact-http.js'
 
 const SID = '0199aaaa-aaaa-7aaa-8aaa-aaaaaaaaaaaa'
 
@@ -35,6 +41,23 @@ function makeTree(): { base: string; root: string; dataDir: string; cleanup: () 
 
 function makeService(dataDir: string): ArtifactService {
   return new ArtifactService({ sessionExists: (s) => s === SID, dataDir })
+}
+
+/** 端点级驱动（进程内 stub req/res，同 artifact-http.test.ts 形态）：签票 + GET + 收集响应。 */
+async function artifactHttpGet(svc: ArtifactService, rel: string): Promise<{ status: number | undefined; body: string }> {
+  const { ticket } = svc.issueTicket(SID, 'conn-fs-http')
+  const recorded: { status: number | undefined; body: string } = { status: undefined, body: '' }
+  const req = { method: 'GET', url: `/artifact/${SID}/${ticket}/${rel}`, headers: { host: 'localhost:51337' } } as unknown as IncomingMessage
+  const res = {
+    writeHead: (status: number) => {
+      recorded.status = status
+    },
+    end: (body?: unknown) => {
+      recorded.body = String(body ?? '')
+    },
+  } as unknown as ServerResponse
+  await createArtifactHttpHandler(svc)(req, res)
+  return recorded
 }
 
 describe('归属校验真实文件系统（integration 门控；EP4 symlink 逃逸）', () => {
@@ -123,6 +146,76 @@ describe('归属校验真实文件系统（integration 门控；EP4 symlink 逃�
       const svc = makeService(linkPath)
       const verdict = svc.resolveOwnership(SID, 'index.html')
       expect(verdict).toEqual({ ok: true, absPath: realpathSync(join(root, 'index.html')) })
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('目录形态目标：树内 <dir>/index.html symlink 指向树外哨兵 → out_of_tree 拒绝（目录映射同一校验单点）', () => {
+    const { base, root, dataDir, cleanup } = makeTree()
+    try {
+      mkdirSync(join(root, 'sub'))
+      // 哨兵放 mkdtemp 闭包内 artifacts 树外（base 根），避免触碰任何白名单外路径。
+      const sentinelPath = join(base, 'outside-sentinel.txt')
+      writeFileSync(sentinelPath, 'SENTINEL-CONTENT')
+      symlinkSync(sentinelPath, join(root, 'sub', 'index.html'))
+      const svc = makeService(dataDir)
+      // 目录形态（尾随 /）：映射 sub/index.html 后 realpath 落树外 → 拒绝（MF-1：映射
+      // 改写若放在校验之后由端点追加，statWithin/readArtifact 直服改写路径即穿透逃逸检测）
+      expect(svc.resolveOwnership(SID, 'sub/')).toEqual({ ok: false, reason: 'out_of_tree' })
+      // 直连文件形态对照：同一 symlink 不带目录映射同样拒绝（两形态同一校验单点）
+      expect(svc.resolveOwnership(SID, 'sub/index.html')).toEqual({ ok: false, reason: 'out_of_tree' })
+      // 哨兵内容确实存在且在 artifacts 树外（自证场景成立）
+      expect(readFileSync(sentinelPath).toString()).toBe('SENTINEL-CONTENT')
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('目录形态 URL 端点级：树内 index.html symlink 逃逸 → 403，哨兵字节不出响应', async () => {
+    const { base, root, dataDir, cleanup } = makeTree()
+    try {
+      mkdirSync(join(root, 'sub'))
+      const sentinelPath = join(base, 'outside-sentinel.txt')
+      writeFileSync(sentinelPath, 'SENTINEL-CONTENT')
+      symlinkSync(sentinelPath, join(root, 'sub', 'index.html'))
+      const svc = makeService(dataDir)
+      // 攻击面原形态：持票客户端请求目录形态 URL，修复前此处 200 返回哨兵字节
+      const recorded = await artifactHttpGet(svc, 'sub/')
+      expect(recorded.status).toBe(403)
+      expect(recorded.body).not.toContain('SENTINEL-CONTENT')
+      // 直连文件形态同拒绝
+      const direct = await artifactHttpGet(svc, 'sub/index.html')
+      expect(direct.status).toBe(403)
+      expect(direct.body).not.toContain('SENTINEL-CONTENT')
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('目录形态目标：树内真实 index.html → 映射放行（absPath 落 index.html，全链可读）', () => {
+    const { root, dataDir, cleanup } = makeTree()
+    try {
+      mkdirSync(join(root, 'sub'))
+      writeFileSync(join(root, 'sub', 'index.html'), '<html>dir-index-marker</html>')
+      const svc = makeService(dataDir)
+      const verdict = svc.resolveOwnership(SID, 'sub/')
+      expect(verdict.ok).toBe(true)
+      if (verdict.ok) {
+        expect(svc.readArtifact(verdict.absPath)?.toString()).toContain('dir-index-marker')
+        expect(svc.statWithin(SID, verdict.absPath)).toMatchObject({ ok: true, isDirectory: false })
+      }
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('目录形态目标：目录存在但无 index.html → index_missing（404 语义，与树外逃逸区分）', () => {
+    const { root, dataDir, cleanup } = makeTree()
+    try {
+      mkdirSync(join(root, 'empty-dir'))
+      const svc = makeService(dataDir)
+      expect(svc.resolveOwnership(SID, 'empty-dir/')).toEqual({ ok: false, reason: 'index_missing' })
     } finally {
       cleanup()
     }

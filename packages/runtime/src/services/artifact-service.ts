@@ -67,10 +67,14 @@ export interface ArtifactServiceDeps { // oe-exempt:20261216:framework:构造依
   fsOps?: ArtifactFsOps
 }
 
-/** 归属校验结果：ok=false 时 reason 只进内部日志，HTTP 侧统一映射 403/404。 */
+/**
+ * 归属校验结果：ok=false 时 reason 只进内部日志，HTTP 侧统一映射 403/404。
+ * index_missing = 目录形态目标映射的 index.html 不可服务（候选不存在或非常规文件），
+ * 与 not_found 同映射 404，端点据二者区分可读文案。
+ */
 export type OwnershipResolution =
   | { ok: true; absPath: string }
-  | { ok: false; reason: 'bad_session_id' | 'bad_encoding' | 'absolute_or_nul' | 'out_of_tree' | 'not_found' }
+  | { ok: false; reason: 'bad_session_id' | 'bad_encoding' | 'absolute_or_nul' | 'out_of_tree' | 'not_found' | 'index_missing' }
 
 /**
  * rel 路径解码 + 注入形态拒绝（无 fs 的纯前半段；containment 与 realpath 在
@@ -176,8 +180,14 @@ export class ArtifactService {
 
   /**
    * 归属校验（端点唯一消费口）：解码拒绝注入形态 → canonical resolve → containment
-   * → realpath 逃逸检测。树内不存在 → not_found（HTTP 404）；越界/逃逸 → 其余 reason
-   * （HTTP 403，不回显目标路径）。
+   * → 目录形态映射 index.html → realpath 逃逸检测。树内不存在 → not_found；目录形态
+   * 缺可服务 index.html → index_missing（两者 HTTP 404，端点区分可读文案）；越界/逃逸
+   * → 其余 reason（HTTP 403，不回显目标路径）。
+   *
+   * 目录 → index.html 映射必须在 realpath 逃逸检测**之前**完成：映射改写后的最终服务
+   * 路径与直连文件形态共用同一校验单点。映射若放在校验之后由端点追加，树内 symlink
+   * <dir>/index.html 可借道穿透 realpath 逃逸检测（statWithin/readArtifact 直服改写
+   * 路径，不重过校验）读到树外文件。
    */
   resolveOwnership(sessionId: string, encodedRel: string): OwnershipResolution {
     if (!isPiSessionId(sessionId)) return { ok: false, reason: 'bad_session_id' }
@@ -187,21 +197,46 @@ export class ArtifactService {
     // canonical resolve：消解 `.`/`..` 段（双重编码已被 decode 层剥开，这里兜住明文 `..`）。
     const resolved = resolve(root, decoded.decoded)
     if (resolved !== root && !resolved.startsWith(root + sep)) return { ok: false, reason: 'out_of_tree' }
-    // realpath 逃逸检测：resolved 与 root 各自 realpath 后重新比对——resolved 自身或路径
-    // 中任一中间段是 symlink 指向树外时，realpath 会落在树外而被拒。目标不存在时 ENOENT
-    // 归 not_found（404 可读错误文档），不与越界混同。
-    let realRoot: string
-    let realResolved: string
+    // 目录形态目标：服务路径改写为 <resolved>/index.html（前置映射，理由见方法注释）。
+    // 目标不存在（stat ENOENT）归 not_found，与 realpath 缺失同语义（HTTP 404）。
+    let target = resolved
+    let mappedIndex = false
     try {
-      realRoot = this.fsOps.realpath(root)
-      realResolved = this.fsOps.realpath(resolved)
+      if (this.fsOps.statSync(resolved).isDirectory()) {
+        target = resolve(resolved, 'index.html')
+        mappedIndex = true
+      }
     } catch {
       return { ok: false, reason: 'not_found' }
     }
-    if (realResolved !== realRoot && !realResolved.startsWith(realRoot + sep)) {
+    // realpath 逃逸检测：target 与 root 各自 realpath 后重新比对——target 自身或路径
+    // 中任一中间段是 symlink 指向树外时，realpath 会落在树外而被拒。目标不存在时 ENOENT
+    // 归 not_found / index_missing（404 可读错误文档），不与越界混同。
+    let realRoot: string
+    try {
+      realRoot = this.fsOps.realpath(root)
+    } catch {
+      return { ok: false, reason: 'not_found' }
+    }
+    let realTarget: string
+    try {
+      realTarget = this.fsOps.realpath(target)
+    } catch {
+      return { ok: false, reason: mappedIndex ? 'index_missing' : 'not_found' }
+    }
+    if (realTarget !== realRoot && !realTarget.startsWith(realRoot + sep)) {
       return { ok: false, reason: 'out_of_tree' }
     }
-    return { ok: true, absPath: realResolved }
+    // 映射候选必须落为常规文件（候选不存在已由 realpath ENOENT 承接；候选是目录/fifo
+    // 等非常规形态 → index_missing，HTTP 404；大小上限预判 413 仍归端点 statWithin）。
+    if (mappedIndex) {
+      try {
+        if (!this.fsOps.statSync(realTarget).isFile()) return { ok: false, reason: 'index_missing' }
+      } catch {
+        return { ok: false, reason: 'index_missing' }
+      }
+    }
+    return { ok: true, absPath: realTarget }
   }
 
   /**
