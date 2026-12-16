@@ -8075,7 +8075,38 @@
     },
     {
       "id": "E2E-INFLIGHTTIME-01",
-      "summary": "过程块时间语义探针族（thinking-time-fix，R2 按改动范围）：切回计时连续 / 定稿 join / 缺值省略 / 禁伪造静态扫描——轻量探针进程内驱动真实模块秒级回归；真机段（inflight-time-switch / tool-duration-live）执行归验收窗口",
+      "summary": "过程块时间语义探针族·轻量档（thinking-time-fix，R2 按改动范围）：禁伪造静态扫描（重建/快照面 R1 硬禁 + live 面 R2 兼容回退标记）+ probe.mts 全 case 进程内驱动真实模块秒级回归——切回计时连续 / 定稿 join / 缺值省略 / 帧戳主路径与缺戳口径 / durationMs 全链；触发面 = 被守护生产代码（core chat 域、runtime 盖章与快照面、shared 协议、mobile 耗时标签）或探针本体 diff",
+      "scope": [
+        "packages/core/src/domain/chat/**",
+        "packages/runtime/src/services/session/event-interpreter.ts",
+        "packages/runtime/src/services/session/event-interpreter-inflight-tracker.ts",
+        "packages/runtime/src/services/session/event-interpreter-block-tracker.ts",
+        "packages/runtime/src/infra/pi/normalize-tool-result.ts",
+        "packages/shared/src/protocol.ts",
+        "packages/mobile-renderer/src/features/tool-duration-label.ts",
+        "scripts/acceptance/inflight-time/**"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "probe",
+          "ref": "scripts/acceptance/inflight-time/probe.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/acceptance/inflight-time/no-forged-clock.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/acceptance/inflight-time/no-forged-clock.mjs && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case runtime-stamp && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case materialize-continuity && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case missing-timestamp && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case tool-duration-reload && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case tool-duration-live && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case live-chain-frame-clock && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case thinking-start-stamp && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case stamp-convergence && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case finalize-join",
+      "owner": "packages/core",
+      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
+      "note": "R2 态（e2e 资产归宿纪律三态）。D3 修订（G3-M2）：原登记 scope 只含探针目录、layer L2.5——生产代码改动不可达（on-diff 只看 scope）且永不进 CI；现 scope 覆盖被守护生产面、layer 提到 L1 进 CI on-diff × L1 消费面（字段形态对齐 E2E-FINCR-01 / E2E-CHATOPS-02）。run 串覆盖 probe.mts 全部 CASE_RUNNERS 九键（含 tool-duration-live 轻量例与 thinking-start-stamp / stamp-convergence 两别名键）防登记与探针 case 集漂移（G3-M3；结构化 --case all 需改探针本体，未采，case 增删时同步本串）。早稿 scope 形态 event-interpreter*.ts 超出登记表文法（只支持 <prefix>/** 或精确路径），按时间链相关面展开为三个精确文件（interpreter 本体 / inflight-tracker 快照生产者 / block-tracker 偏移锚）。轻量段秒级零 token、可并发（serial=false）。真机段（inflight-time-switch / tool-duration-live）拆归 E2E-INFLIGHTTIME-02。"
+    },
+    {
+      "id": "E2E-INFLIGHTTIME-02",
+      "summary": "过程块时间语义探针族·真机档（thinking-time-fix）：dev 实例 + faux 演员 + CDP——T1 在飞切回计时连续与定稿后切回时长保留（inflight-time-switch）、B5 reload 工具行耗时 = pi durationMs（tool-duration-live）",
       "scope": [
         "scripts/acceptance/inflight-time/**",
         "scripts/acceptance/inflight-time-switch.mjs"
@@ -8088,19 +8119,15 @@
         },
         {
           "kind": "probe",
-          "ref": "scripts/acceptance/inflight-time/probe.mts"
-        },
-        {
-          "kind": "probe",
-          "ref": "scripts/acceptance/inflight-time/no-forged-clock.mjs"
+          "ref": "scripts/acceptance/inflight-time/tool-duration-live.mjs"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "node scripts/acceptance/inflight-time/no-forged-clock.mjs && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case runtime-stamp && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case materialize-continuity && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case missing-timestamp && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case tool-duration-reload && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case live-chain-frame-clock && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case finalize-join",
+      "run": "node scripts/acceptance/inflight-time-switch.mjs && node scripts/acceptance/inflight-time/tool-duration-live.mjs",
       "owner": "packages/core",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件 = scope 内探针/剧本自身 diff 命中。scope 先占位登记（trunk 交付）：后续枝在 scripts/acceptance/inflight-time/ 新增探针文件不触 pre-commit --staged 拦截；asset ref 磁盘必须存在（validate-e2e-map 强校验），故 assets 随枝同 commit 补齐——已登记：真机探针 inflight-time-switch.mjs（trunk）、轻量探针族 probe.mts（runtime-stamp / materialize-continuity / missing-timestamp / live-chain-frame-clock / thinking-start-stamp / stamp-convergence / finalize-join + tool-duration-ms 枝两例）与静态扫描 no-forged-clock.mjs（S2 验收资产交付）；tool-duration-live.mjs（真机）仍待 tool-duration-ms 枝登记。run 命令中各 case 均已可执行。选独立 rule 而非并入 E2E-ACCEPT-01：时间语义探针族有自己的 run 与 owner（packages/core，过程卡族 owner 为 packages/ui）。serial=真 的理由 = 真机段独占（faux 计时断言对 CPU 争用敏感，切回动作须赶在工具执行结束前完成）；轻量段秒级零 token。真机段执行归阶段 5 验收窗口空载串行，PR/merge/CI 门禁不跑（AGENTS.md e2e 执行准则）"
+      "note": "R2 态：真机段执行归验收窗口空载串行，PR/merge/CI 门禁不跑（AGENTS.md e2e 执行准则）。serial=真 的理由 = 真机段独占（faux 计时断言对 CPU 争用敏感，切回动作须赶在工具执行结束前完成）；两条真机探针实例隔离（harness runId = tp-<时间戳>，数据目录 ~/.taiji-dev/tp-<时间戳>，端口组被占换名重试），串内 && 顺序执行不并发。tool-duration-live.mjs 已存在（B5 资产交付，早稿 note「仍待登记」作废）。同批顺手改写 E2E-RECORD-06：read-max-concurrent.test.ts 在 merge 0f8dd12fb 被误删的存量登记漂移修复（资产按磁盘对齐 concurrency-pool.test.ts，note 留痕），登记备查（design.md E17）。选独立 rule 而非并入 E2E-ACCEPT-01：时间语义探针族有自己的 run 与 owner（packages/core，过程卡族 owner 为 packages/ui）。"
     }
   ]
 }
