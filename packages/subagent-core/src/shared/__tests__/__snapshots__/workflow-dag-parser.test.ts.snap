@@ -33,26 +33,27 @@ exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > chain.js：3
 }
 `;
 
-exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > dev-merge-gates.js（.agents）：8 节点 1`] = `
+exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > dev-merge-gates.js（.agents）：9 节点 1`] = `
 {
   "edges": [],
-  "nodeCount": 8,
+  "nodeCount": 9,
   "nodeIds": [
-    "agent-L1053-C50",
-    "agent-L1154-C46",
-    "agent-L1450-C39",
-    "agent-L1532-C39",
-    "agent-L1620-C37",
-    "agent-L2009-C54",
-    "agent-L2062-C54",
-    "agent-L2348-C36",
+    "agent-L1183-C50",
+    "agent-L1289-C50",
+    "agent-L1512-C46",
+    "agent-L1583-C50",
+    "agent-L1641-C46",
+    "agent-L1851-C46",
+    "agent-L2218-C50",
+    "agent-L2275-C50",
+    "agent-L2577-C46",
   ],
   "phases": [
     "质量门与 changeset 前置（gates，恒跑）",
     "branch-review 审查修复循环（每轮重审活跃维度）",
     "聚合裁决（跨维度合并与修复分组）",
     "修复执行（分组修复 + 组级提交）",
-    "gates（质量门聚合 + changeset 前置）",
+    "gates（冒烟 + changeset 前置 → 质量门聚合）",
     "branch-review（分支横切审查）",
   ],
 }
@@ -93,11 +94,11 @@ exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > merge.js（.
   "edges": [],
   "nodeCount": 5,
   "nodeIds": [
-    "agent-L864-C31",
-    "agent-L874-C31",
-    "agent-L884-C31",
-    "agent-L1037-C27",
-    "agent-L1309-C31",
+    "agent-L871-C42",
+    "agent-L885-C42",
+    "agent-L899-C42",
+    "agent-L1056-C38",
+    "agent-L1332-C38",
   ],
   "phases": [
     "环境预检",
@@ -139,16 +140,16 @@ exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > pr-lifecycle
   "edges": [],
   "nodeCount": 10,
   "nodeIds": [
-    "agent-L1017-C129",
-    "agent-L1387-C51",
-    "agent-L1507-C50",
-    "agent-L1739-C156",
-    "agent-L1850-C57",
-    "agent-L1898-C68",
-    "agent-L1906-C72",
-    "agent-L2211-C147",
-    "agent-L2704-C148",
-    "agent-L2829-C102",
+    "agent-L1102-C38",
+    "agent-L1465-C58",
+    "agent-L1588-C46",
+    "agent-L1838-C50",
+    "agent-L1947-C54",
+    "agent-L1998-C62",
+    "agent-L2011-C66",
+    "agent-L2345-C34",
+    "agent-L2811-C38",
+    "agent-L2958-C34",
   ],
   "phases": [
     "发起前检查",

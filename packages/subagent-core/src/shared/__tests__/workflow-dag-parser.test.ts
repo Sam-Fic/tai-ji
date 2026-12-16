@@ -526,7 +526,7 @@ const EXPECTED_NODE_COUNTS: Record<string, number> = {
   parallel: 1,
   "review-fix-loop": 7,
   "scatter-gather": 3,
-  "dev-merge-gates": 8,
+  "dev-merge-gates": 9,
   merge: 5,
   "pr-lifecycle": 10,
   "wait-until": 0,
@@ -578,20 +578,27 @@ describe("workflow-dag 快照锁定（V2-1：11 可解析产物）", () => {
     if (!existsSync(gatesPath)) return; // CI 无 fixture（上方快照用例已 skip 同因）
     const gates = parseOrThrow(readFileSync(gatesPath, "utf8"));
     expect(gates.nodes.every((n) => n.phase !== "default" || n.phaseCertainty !== "single")).toBe(true);
-    const committer = gates.nodes.find((n) => n.templateName.startsWith("dmg-committer"));
+    // 实体构建产物（build-workflows.mjs 重建）不再携带 agent description → templateName 全降级 "*"；
+    // 提交执行节点改按 phase 语义锚定：dynamic 且可达集合同时覆盖 gates 与修复执行（原 dmg-committer 前缀锚定的等价形态）
+    const committers = gates.nodes.filter(
+      (n) => n.phaseCertainty === "dynamic" && n.possiblePhases?.some((p) => p.includes("gates")) && n.possiblePhases?.some((p) => p.includes("修复执行")),
+    );
+    expect(committers.length).toBeGreaterThan(0);
+    const committer = committers[0];
     expect(committer?.phaseCertainty).toBe("dynamic");
     expect(committer?.possiblePhases?.some((p) => p.includes("gates"))).toBe(true);
     expect(committer?.possiblePhases?.some((p) => p.includes("修复执行"))).toBe(true);
   });
 
-  it("V2-1 锚定：merge rescueOnce 三节点 multi（rescue-* 模板互异）", () => {
+  it("V2-1 锚定：merge rescueOnce 三节点 multi", () => {
     const path = join(REPO_ROOT, ".agents", "workflows", "merge.js");
     if (!existsSync(path)) return; // CI 无 fixture（上方快照用例已 skip 同因）
     const dag = parseOrThrow(readFileSync(path, "utf8"));
-    const rescue = dag.nodes.filter((n) => n.templateName.startsWith("rescue-"));
+    // 实体重建后 agent description 不再内联 → templateName 全降级 "*"；rescueOnce 三节点改按 multi certainty 锚定（互异 = 节点 id 互异）
+    const rescue = dag.nodes.filter((n) => n.phaseCertainty === "multi");
     expect(rescue).toHaveLength(3);
-    expect(rescue.every((n) => n.phaseCertainty === "multi")).toBe(true);
-    expect(new Set(rescue.map((n) => n.templateName)).size).toBe(3);
+    expect(rescue.every((n) => (n.possiblePhases?.length ?? 0) > 1)).toBe(true);
+    expect(new Set(rescue.map((n) => n.id)).size).toBe(3);
   });
 });
 
