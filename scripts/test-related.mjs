@@ -358,16 +358,13 @@ async function main(argv) {
   if (args.files.length > 0) {
     inputs = args.files
   } else {
-    try {
-      inputs = collectChangedFiles(args.base)
-    } catch (e) {
-      process.stderr.write(`[test-related] 收集改动文件失败：${e instanceof Error ? e.message : String(e)}\n`)
-      return 1
-    }
-    if (inputs.length === 0) {
-      process.stdout.write('[test-related] 变更文件列表为空，无事可做。\n')
-      return 0
-    }
+    const collected = collectChangedFilesSafe(args.base)
+    if (collected === null) return 1
+    inputs = collected
+  }
+  if (inputs.length === 0) {
+    process.stdout.write('[test-related] 变更文件列表为空，无事可做。\n')
+    return 0
   }
 
   const { grouped, skipped } = groupByPackage(inputs)
@@ -383,36 +380,64 @@ async function main(argv) {
     return 0
   }
 
-  const pool = loadFsPoolPaths()
+  const { summaries, failed } = await runPackages(grouped, loadFsPoolPaths())
+  return summarizePackages(summaries, failed)
+}
+
+/** diff 模式改动收集；失败出声并返回 null（调用方 exit 1）。 */
+function collectChangedFilesSafe(base) {
+  try {
+    return collectChangedFiles(base)
+  } catch (e) {
+    process.stderr.write(`[test-related] 收集改动文件失败：${e instanceof Error ? e.message : String(e)}\n`)
+    return null
+  }
+}
+
+/** fs-pool 门控预警：related 用例落在 integration-fs-pool 里的文件逐个出声（N-19）。 */
+function warnPoolGatedRelated(pkgDir, files, pool) {
+  for (const f of files) {
+    if (siblingTestCandidates(f).some((c) => pool.has(`${pkgDir}/${c}`))) {
+      process.stderr.write(`[test-related] WARNING ${pkgDir}/${f} 的 related 用例在 integration-fs-pool（真文件系统协作测试门控，默认不收集）：单独 related 即「${NO_TEST_FILES_MARKER}」形态（exit 0 零用例，N-19），本轮同包有用例时不触发整包 warning\n`)
+    }
+  }
+}
+
+/** 消化单包结果：打 ok / FAIL / WARNING 日志，返回 failed 计数增量。 */
+function absorbPackageResult(pkgDir, r, files) {
+  if (r.error) {
+    process.stderr.write(`[test-related] FAIL ${pkgDir}: vitest 不可用 — ${r.error.message}\n`)
+    return 1
+  }
+  if (r.code !== 0) {
+    process.stderr.write(`[test-related] FAIL ${pkgDir}: exit ${r.code}\n`)
+    return 1
+  }
+  if (r.mode === 'no-related') return 0
+  if (r.noTestFiles) {
+    process.stderr.write(`[test-related] WARNING ${pkgDir}: vitest 输出「${NO_TEST_FILES_MARKER}」——零用例计通过但不是绿灯信号；文件：${files.join(', ')}\n`)
+    return 0
+  }
+  process.stdout.write(`[test-related] ok ${pkgDir}: ${r.testsPassed ?? '?'} tests / ${r.filesPassed ?? '?'} files (${r.elapsedMs}ms)\n`)
+  return 0
+}
+
+/** 逐包执行 related 用例，返回 summaries 与失败包数。 */
+async function runPackages(grouped, pool) {
   const summaries = []
   let failed = 0
   for (const [pkgDir, { dir, files }] of grouped) {
     process.stdout.write(`\n[test-related] ▶ ${pkgDir} (${files.length} 文件)\n`)
-    for (const f of files) {
-      if (siblingTestCandidates(f).some((c) => pool.has(`${pkgDir}/${c}`))) {
-        process.stderr.write(`[test-related] WARNING ${pkgDir}/${f} 的 related 用例在 integration-fs-pool（真文件系统协作测试门控，默认不收集）：单独 related 即「${NO_TEST_FILES_MARKER}」形态（exit 0 零用例，N-19），本轮同包有用例时不触发整包 warning\n`)
-      }
-    }
+    warnPoolGatedRelated(pkgDir, files, pool)
     const r = await runPackage(pkgDir, dir, files)
     summaries.push(r)
-    if (r.error) {
-      failed += 1
-      process.stderr.write(`[test-related] FAIL ${pkgDir}: vitest 不可用 — ${r.error.message}\n`)
-      continue
-    }
-    if (r.code !== 0) {
-      failed += 1
-      process.stderr.write(`[test-related] FAIL ${pkgDir}: exit ${r.code}\n`)
-      continue
-    }
-    if (r.mode === 'no-related') continue
-    if (r.noTestFiles) {
-      process.stderr.write(`[test-related] WARNING ${pkgDir}: vitest 输出「${NO_TEST_FILES_MARKER}」——零用例计通过但不是绿灯信号；文件：${files.join(', ')}\n`)
-      continue
-    }
-    process.stdout.write(`[test-related] ok ${pkgDir}: ${r.testsPassed ?? '?'} tests / ${r.filesPassed ?? '?'} files (${r.elapsedMs}ms)\n`)
+    failed += absorbPackageResult(pkgDir, r, files)
   }
+  return { summaries, failed }
+}
 
+/** 汇总包结果：失败报总数 exit 1；否则打总测试数与逐包计数，OK 收尾。 */
+function summarizePackages(summaries, failed) {
   const total = summaries.reduce((n, s) => n + (s.testsPassed ?? 0), 0)
   if (failed > 0) {
     process.stderr.write(`\n[test-related] ${failed}/${summaries.length} 包失败（零用例包：${summaries.filter((s) => s.noTestFiles).map((s) => s.pkgDir).join(', ') || '无'}）\n`)

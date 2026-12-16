@@ -56,7 +56,7 @@ import { sanitizeLogValue } from '@taiji/shared'
  * 观测排除集（路径首段命中即丢弃）：与 services/file-service 的 BUILTIN_IGNORE_DIRS 同源，
  * 去 `.git`（F11 回写：纯索引操作只写 .git/index 不动工作树，排除 .git 会让 git 面的
  * 暂存 / 未暂存拆分陈旧）。infra 不得 value import services（C-comm-01），故本地定义；
- * 同步由 cwd-watcher.test.ts 断言两集合相等。
+ * 同步由 file-watchers.test.ts 断言两集合相等。
  */
 export const CWD_WATCH_EXCLUDED_TOP_DIRS: ReadonlySet<string> = new Set([
   'node_modules', 'dist', 'build', 'coverage', '.next', '.cache', '.turbo',

@@ -25,6 +25,7 @@ import type {
 } from '../src/protocol'
 import { FILE_CHANGED_PATH_LIMIT } from '../src/file-changed'
 import type { FileChangedPayload } from '../src/file-changed'
+import { sanitizeLogValue } from '../src/log-sanitize'
 
 // ── 编译期类型断言辅助 ─────────────────────────────────────────
 // 如果类型不存在于映射中，条件类型求值为 never → 赋值失败 → tsc 报错。
@@ -540,5 +541,18 @@ describe('file:changed 失效提示帧契约（realtime-file-refresh E1）', () 
     expect(folded.all).toBe(true)
     expect(folded.changes).toEqual([])
     expect(FILE_CHANGED_PATH_LIMIT).toBe(1000)
+  })
+})
+
+// ════════════════ 来源: __tests__/log-sanitize.test.ts（test-growth 并簇）════════════════
+
+// sanitizeLogValue 本体单测（prune-attacks card04 P4-2 / wave3 P5-6 单源）：换行 /
+// C0 控制字符（含 U+2028/U+2029 行分隔符）→ 空格，一条日志恒占一行。与 file:changed
+// 帧同一条注入防线（帧内 path 经 runtime 侧同源压平后入日志），单源实体
+// packages/shared/src/log-sanitize.ts，runtime / renderer 同口径消费。
+describe('sanitizeLogValue：换行 / 控制字符压平', () => {
+  it('\\r \\n \\u2028 \\u2029 与 C0 控制字符 → 空格；普通字符保留', () => {
+    expect(sanitizeLogValue('a\nb\rc\u2028d\u2029e\u0000f')).toBe('a b c d e f')
+    expect(sanitizeLogValue('/repo/path with space/a.ts')).toBe('/repo/path with space/a.ts')
   })
 })

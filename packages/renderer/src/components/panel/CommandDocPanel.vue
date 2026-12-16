@@ -388,18 +388,9 @@ async function reloadSkillDoc(path: string): Promise<void> {
   await docReload.run(`doc\u0000${path}`, async () => {
     if (skillPath.value !== path) return
     const seq = ++docLoadSeq
-    const stale = (): boolean => seq !== docLoadSeq
     try {
-      // 正文已空时不带旧 etag（切文档已清 etag，双保险防 notModified 留白）
-      let etag = skillContent.value !== null && docEtag?.path === path ? docEtag.etag : undefined
-      let result = await readSkillDoc(path, etag)
-      if (skillPath.value !== path || stale()) return
-      if (result.notModified && skillContent.value === null) {
-        // 防御：notModified 不携带正文而本地正文缺失 → 无 etag 全量重读一次
-        etag = undefined
-        result = await readSkillDoc(path, etag)
-        if (skillPath.value !== path || stale()) return
-      }
+      const result = await fetchSkillDocFresh(path, seq)
+      if (result === null) return
       if (!result.notModified) {
         const { frontmatter, body } = parseFrontmatter(result.content)
         skillContent.value = body
@@ -411,12 +402,27 @@ async function reloadSkillDoc(path: string): Promise<void> {
       skillLoadState.value = 'loaded'
     } catch (e) {
       console.warn(`[command-doc-panel] SKILL.md 失效重读失败（${sanitizeLogValue(path)}）:`, e)
-      if (skillPath.value === path && !stale()) {
+      if (skillPath.value === path && seq === docLoadSeq) {
         clearDocBody()
         skillLoadState.value = 'failed'
       }
     }
   })
+}
+
+/** etag 判据 + 读取（含 notModified 留白防御的全量兜底重读）；切档 / stale 提前收敛返回 null。 */
+async function fetchSkillDocFresh(path: string, seq: number) {
+  const stale = (): boolean => seq !== docLoadSeq
+  // 正文已空时不带旧 etag（切文档已清 etag，双保险防 notModified 留白）
+  const etag = skillContent.value !== null && docEtag?.path === path ? docEtag.etag : undefined
+  let result = await readSkillDoc(path, etag)
+  if (skillPath.value !== path || stale()) return null
+  if (result.notModified && skillContent.value === null) {
+    // 防御：notModified 不携带正文而本地正文缺失 → 无 etag 全量重读一次
+    result = await readSkillDoc(path, undefined)
+    if (skillPath.value !== path || stale()) return null
+  }
+  return result
 }
 
 // [prune-adversarial wave2 P3-4 / wave3 P5-1] 补偿边沿（F9 / F16 边界：cwd 外文档无
