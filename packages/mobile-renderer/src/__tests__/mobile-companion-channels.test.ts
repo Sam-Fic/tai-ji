@@ -1,22 +1,3 @@
-// 移动壳 form/planReview 类请求链装配（remote-use-mobile-v2 §6.5 三通道 Sheet 化）。
-//
-// 链路锁定：bus 'ui-request'（companion-bridge 模块级 form 通道，C4 门排除出 dialog 通道
-// 的富交互入口）→ App Sheet 挂载段 FormSheet 呈现（请求到达自动开 form 槽，sheet-manager
-// 单槽驱动）→ 作答 → sendExtensionUIResponse 回传（extension.ui_response 既有通路，method
-// 透传）→ 送达出队 + 关 Sheet 收尾。
-//
-// 装配 + 通道一体断言（桌面同构语义锚定 useExtensionUI.test.ts / use-extension-ui-* 测试族）；
-// 协议编码纯逻辑契约在 form-protocol.test.ts。断连重连快照对账（connected 边沿 reconcileNow
-// 补充拉取）与回传失败内联错误行（submitFailedId prop）同文件覆盖。
-//
-// mock 策略：extension 域（sendExtensionUIResponse/getPendingRequests）模块级 vi.mock
-// 隔离 WS（断言回传参数与送达布尔）；请求注入经 __testing.mobileExtensionBus.emit
-// （生产订阅侧 = form 通道 bus 订阅）。
-//
-// 呈现查询形态：Sheet 原语经 reka DialogPortal teleport 到 document.body（sheet.test.ts
-// 同款），浮层内容断言走 body.querySelector helper，壳内断言（composer 等）走 wrapper。
-//
-// 运行：cd packages/mobile-renderer && npx vitest run src/__tests__/mobile-form.spec.ts
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick, ref } from 'vue'
@@ -25,7 +6,7 @@ import { i18n } from '../i18n'
 import { __testing, useMobileFormRequests } from '../shell/companion-bridge'
 import { activeSheet } from '../shell/sheet-manager'
 import { sessionStore } from '../shell/app-runtime'
-import { shellConnectionState } from '../shell/connection-view'
+import { shellConnectionState , hasConnectedOnce} from '../shell/connection-view'
 import {
   cleanupCompanionTestState,
   emitFormRequest,
@@ -35,6 +16,8 @@ import {
   singleChoiceRequest,
 } from './helpers/companion-bridge-test-env'
 import type { ExtensionUIRequest } from '@taiji/core/transport/api/domains/extension'
+import App from '../App.vue'
+
 
 // HEAD 整合 bundle 侧既有用例的 import（两版用例共存于本文件）
 
@@ -546,3 +529,87 @@ describe('FormSheet 回传失败错误行（组件级 prop 渲染）', () => {
 // ← runtime-unavailable-form-reset.test.ts
 // ======================================================================
 
+// ══════════════════════════════ mobile-companion-band.spec.ts 并入区（2026-12-16 fold）══════════════════════════════
+//
+// companion band 呈现退役承接面锁定（v1 zone-companion 摘除负断言 + 三通道 Sheet 化）——companion 呈现族并入，用例逐字保留（bodyEl 复用宿主）。
+
+
+function mountApp() {
+  return mount(App, { global: { plugins: [i18n] }, attachTo: document.body })
+}
+
+
+/** 发一条 bridge 归一后的 dialog 类 ui-request（confirm 形态；method 带 method 键同 bridge 产物形状） */
+function emitDialogRequest(sessionId: string, requestId: string): void {
+  __testing.mobileExtensionBus.emit({
+    kind: 'ui-request',
+    sessionId,
+    request: {
+      requestId,
+      pluginId: 'tasks',
+      kind: 'confirm',
+      method: 'confirm',
+      title: '确认执行？',
+      message: '该操作将应用变更',
+    },
+  })
+}
+
+describe('移动壳 dialog 通道 Sheet 化呈现（§6.5）', () => {
+  let wrapper: ReturnType<typeof mountApp> | null = null
+
+  beforeEach(async () => {
+    const { resetCompanionTestState } = await import('./helpers/companion-bridge-test-env')
+    await resetCompanionTestState()
+    // fold 适配（2026-12-16）：原独立 spec 首个用例天然处于初始路由态；并入后宿主
+    // 前序用例的 App 挂载会经连接边沿 watch 推进 shellRoute，此处复位保用例前提等价。
+    const { resetRouteForTesting } = await import('../shell/route')
+    resetRouteForTesting()
+  })
+
+  afterEach(async () => {
+    wrapper?.unmount()
+    wrapper = null
+    document.body.innerHTML = ''
+    const { cleanupCompanionTestState } = await import('./helpers/companion-bridge-test-env')
+    await cleanupCompanionTestState(null)
+  })
+
+  it('装配断言：v1 band 呈现面退役（zone-companion/companion-band 不在渲染树），列表域正常渲染', async () => {
+    hasConnectedOnce.value = true
+    shellConnectionState.value = 'connected'
+    sessionStore.setActiveId('sid-d3')
+    wrapper = mountApp()
+    await nextTick()
+    // 默认路由 = sessions；呈现退役后 band 容器不再存在（负断言锁退役，M-5 对账锚）
+    expect(wrapper.find('[data-testid="zone-companion"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="companion-band"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="screen-sessions"]').exists()).toBe(true)
+  })
+
+  it('呈现：列表域停留期间到达的 dialog 请求自动开 form 槽 Sheet 直接可见可作答（不切路由）', async () => {
+    hasConnectedOnce.value = true
+    shellConnectionState.value = 'connected'
+    sessionStore.setActiveId('sid-d3')
+    wrapper = mountApp()
+    await nextTick()
+    expect(wrapper.find('[data-testid="screen-sessions"]').exists()).toBe(true)
+
+    emitDialogRequest('sid-d3', 'req-d3-visible')
+    await nextTick()
+    await flushPromises()
+    // Sheet 呈现（portal 到 body）：标题 + message + confirm 双钮在场
+    expect(bodyEl('form-sheet-dialog')).not.toBeNull()
+    expect(bodyEl('form-sheet-dialog-message')?.textContent).toBe('该操作将应用变更')
+    expect(bodyEl('form-sheet-dialog-ok')).not.toBeNull()
+    expect(bodyEl('form-sheet-dialog-cancel')).not.toBeNull()
+  })
+
+  it('无请求态：Sheet 不渲染（无活跃 session 安全渲染，P5 的 Sheet 形态）', async () => {
+    wrapper = mountApp()
+    await nextTick()
+    // connecting 态（未连接）：无请求无槽位，浮层不渲染
+    expect(bodyEl('sheet-content')).toBeNull()
+    expect(activeSheet.value).toBeNull()
+  })
+})

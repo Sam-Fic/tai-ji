@@ -9,7 +9,7 @@
 // mock 策略（对齐 chat-screen.test 先例）：app-runtime 部分模块级 mock——模型清单两源
 // （subscribeModels/fetchModels）与切换 RPC（switchSessionModel/setSessionThinkingLevel）
 // 替换；liveStateStore 真实 store 写入（权威值播种走唯一写入口 applyLiveState）。
-// Sheet 内容经 reka portal 渲染到 document.body（permission-sheet.test 同款 document 查询）。
+// Sheet 内容经 reka portal 渲染到 document.body（form-sheet.test 同款 document 查询）。
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import type { ModelInfo, ProviderId } from '@taiji/shared'

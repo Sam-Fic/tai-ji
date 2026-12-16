@@ -1,23 +1,11 @@
-// FormSheet dialog 四型作答组件级单测（remote-use-mobile-v2 §6.5 四型映射；验收条款 1）。
-//
-// 锁定（form 通道链路集成断言在 mobile-form.spec；本文件组件级补 dialog 分发面）：
-// - confirm：确认回传 true / 取消上抛 cancel（App 编排转 respond null——回传 null 的
-//   协议落点同源验证见 mobile-form.spec「取消 → respond null」用例，两通道同一编排函数）
-// - select：未选确认禁用；选中回传 value 字符串
-// - input：单行文本回传字符串
-// - editor：多行 Textarea + prefill 预填 + 等宽字体（v1 CompanionBand editor 实装形态）
-// - 未知 method：只读降级（ERR3——不白屏、无作答钮）
-// - submitSuspended（§6.23）：form/planReview 节禁答 + description 提示在场；dialog 节
-//   与 form 通道恢复事件解耦（不受挂起禁答——回传面独立，送达判定自带）
-//
-// 呈现查询 = Sheet portal 到 body（sheet.test.ts 同款）；回传断言走 emitted 事件
-// （App 编排路由两通道的集成面在 mobile-form.spec / mobile-companion-band.spec）。
 import { describe, expect, it, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import FormSheet from '../FormSheet.vue'
 import { DIALOG_METHODS, DIALOG_METHODS_COVERAGE_LOCK, isDialogMethod } from '../dialog-methods'
 import { i18n } from '../../i18n'
 import type { DialogRequest } from '@taiji/ui/extension-host'
+import PermissionSheet from '../PermissionSheet.vue'
+
 
 function bodyEl(testid: string): HTMLElement | null {
   return document.body.querySelector(`[data-testid="${testid}"]`)
@@ -193,5 +181,115 @@ describe('dialog 放行词表（§6.5 单一来源）', () => {
     expect(isDialogMethod('')).toBe(false)
     expect(isDialogMethod(42)).toBe(false)
     expect(isDialogMethod(undefined)).toBe(false)
+  })
+})
+
+// ══════════════════════════════ permission-sheet.test.ts 并入区（2026-12-16 fold）══════════════════════════════
+//
+// PermissionSheet 呈现测试（§6.18 无归属一等分支 + F8 审批面）——sheet 呈现范式同族并入，用例逐字保留（bodyEl 复用宿主；mountSheet 改名 permMountSheet——两者挂载组件不同）。
+
+
+function permMountSheet(props: Record<string, unknown>) {
+  return mount(PermissionSheet, {
+    global: { plugins: [i18n] },
+    props: {
+      open: true,
+      pluginId: 'tasks',
+      permissions: ['fs.read', 'net.fetch'],
+      pending: true,
+      ...props,
+    },
+    attachTo: document.body,
+  })
+}
+
+afterEach(() => {
+  document.body.innerHTML = ''
+})
+
+describe('PermissionSheet（§6.18 无归属一等分支 + F8 审批面）', () => {
+  it('权限作用域逐条列出 + 全局呈现（无归属分支：不渲染会话归属锚点）', async () => {
+    const wrapper = permMountSheet({})
+    await flushPromises()
+    // 逐条作用域（可作答面）
+    expect(bodyEl('permission-sheet-perm-fs.read')?.textContent).toBe('fs.read')
+    expect(bodyEl('permission-sheet-perm-net.fetch')?.textContent).toBe('net.fetch')
+    // 全局呈现：作用域提示行标明进程级请求；渲染树内无会话归属锚点（无会话名/会话行
+    // testid 域——V-6 不成立时归属位不存在即「一等分支」的呈现语义）
+    const hint = bodyEl('permission-sheet-scope-hint')?.textContent ?? ''
+    expect(hint.includes('进程级请求') || hint.includes('process-level')).toBe(true)
+    expect(wrapper.find('[data-testid="permission-sheet-session"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('拒绝在左（安全侧；中性 ghost 档）+ 允许在右（次级强调档，非实心主按钮）', async () => {
+    const wrapper = permMountSheet({})
+    await flushPromises()
+    const deny = bodyEl('permission-sheet-deny')
+    const approve = bodyEl('permission-sheet-approve')
+    expect(deny).not.toBeNull()
+    expect(approve).not.toBeNull()
+    // 左右序：footer 内 deny 在 approve 之前
+    const footer = deny!.parentElement!
+    const children = Array.from(footer.children)
+    expect(children.indexOf(deny!)).toBeLessThan(children.indexOf(approve!))
+    // §10.16 形态反转：拒绝 = 中性 ghost 档（无 destructive 软底，不做视觉劝导）
+    expect(deny!.className).not.toContain('bg-danger-soft')
+    expect(deny!.className).toContain('hover:bg-surface-hover')
+    // 允许 = 次级强调档（非实心主按钮：default 档的 bg-accent 实底不在场）
+    expect(approve!.className).not.toContain('bg-accent')
+    expect(approve!.className).toContain('bg-transparent')
+    wrapper.unmount()
+  })
+
+  it('作答上抛：approve 携带 pluginId+permissions、deny 携带 pluginId', async () => {
+    // approve 与 deny 各用独立 wrapper：submitting 防重 guard（mobile-action-notice-correctness
+    // 修复引入，§6.5 假成功窗口封堵同族）在提交后禁二次作答，同 wrapper 连点不再是合法用法
+    const approveWrapper = permMountSheet({})
+    await flushPromises()
+    ;(bodyEl('permission-sheet-approve') as HTMLElement).click()
+    await flushPromises()
+    expect(approveWrapper.emitted('approve')).toEqual([[{ pluginId: 'tasks', permissions: ['fs.read', 'net.fetch'] }]])
+    approveWrapper.unmount()
+
+    const denyWrapper = permMountSheet({})
+    await flushPromises()
+    ;(bodyEl('permission-sheet-deny') as HTMLElement).click()
+    await flushPromises()
+    expect(denyWrapper.emitted('deny')).toEqual([[{ pluginId: 'tasks' }]])
+    denyWrapper.unmount()
+  })
+
+  it('防重 guard：提交后 submitting 期内二次作答不再上抛', async () => {
+    const wrapper = permMountSheet({})
+    await flushPromises()
+    ;(bodyEl('permission-sheet-approve') as HTMLElement).click()
+    await flushPromises()
+    ;(bodyEl('permission-sheet-deny') as HTMLElement).click()
+    await flushPromises()
+    expect(wrapper.emitted('approve')).toHaveLength(1)
+    expect(wrapper.emitted('deny')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('BM3 假成功红线呈现面：error=true 显形错误行（RPC 失败弹窗不关供重试）', async () => {
+    const wrapper = permMountSheet({ error: true })
+    await flushPromises()
+    expect(bodyEl('permission-sheet-error')).not.toBeNull()
+    // 错误在位时作答钮仍可用（重试面）
+    expect(bodyEl('permission-sheet-approve')).not.toBeNull()
+    wrapper.unmount()
+  })
+
+  it('pending=false 或 pluginId 空：Sheet 内容门关闭（已收尾/过期撤窗后不渲染浮层内容）', async () => {
+    const wrapper = permMountSheet({ pending: false })
+    await flushPromises()
+    expect(bodyEl('sheet-content')).toBeNull()
+    wrapper.unmount()
+
+    const empty = permMountSheet({ pluginId: '' })
+    await flushPromises()
+    expect(bodyEl('sheet-content')).toBeNull()
+    empty.unmount()
   })
 })

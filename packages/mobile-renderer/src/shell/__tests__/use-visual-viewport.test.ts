@@ -1,11 +1,18 @@
-// useVisualViewport 单测（remote-use-mobile-v2 §6.16 验收条款 5：visualViewport 高度切换，
-// 注入假 viewport 对象驱动——系统对象注入可测形态，零真实 viewport 依赖）。
-import { describe, expect, it, beforeEach } from 'vitest'
+import { describe, expect, it, beforeEach , afterEach} from 'vitest'
 import {
   SHELL_VIEWPORT_HEIGHT_VAR,
   useVisualViewport,
   type VisualViewportLike,
 } from '../use-visual-viewport'
+import { mount } from '@vue/test-utils'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { i18n } from '../../i18n'
+import { sessionStore } from '../app-runtime'
+import { hasConnectedOnce, shellConnectionState } from '../connection-view'
+import { resetRouteForTesting } from '../route'
+import App from '../../App.vue'
+
 
 /** 假 viewport：监听器可枚举 + 手动派生事件（resize/scroll），height 可改写模拟键盘弹起 */
 class FakeViewport implements VisualViewportLike {
@@ -86,5 +93,61 @@ describe('useVisualViewport 高度接管（§6.16）', () => {
     const cleanup = useVisualViewport(null)
     expect(rootVar()).toBe('')
     expect(() => cleanup()).not.toThrow()
+  })
+})
+
+// ══════════════════════════════ safe-area.spec.ts 并入区（2026-12-16 fold）══════════════════════════════
+//
+// safe-area 环境量呈现测试（safe-area-inset-* 在 src 全目录的消费面锁定）——视口/安全区主题同族并入（visual-viewport + safe-area 同屏适配域），用例逐字保留。
+
+
+// vitest 运行时 cwd 即包根（vitest.config.ts 所在目录）
+const pkgRoot = process.cwd()
+
+describe('A16: safe-area env() 消费存在（样式源断言，TC-8 形态）', () => {
+  it('tokens.css 定义四向 --safe-area-* 变量（env(safe-area-inset-*, 0px) 带 0px 回退）', () => {
+    const css = readFileSync(resolve(pkgRoot, 'src/styles/tokens.css'), 'utf-8')
+    expect(css).toContain('--safe-area-top: env(safe-area-inset-top, 0px)')
+    expect(css).toContain('--safe-area-right: env(safe-area-inset-right, 0px)')
+    expect(css).toContain('--safe-area-bottom: env(safe-area-inset-bottom, 0px)')
+    expect(css).toContain('--safe-area-left: env(safe-area-inset-left, 0px)')
+  })
+
+  it('index.html viewport 含 viewport-fit=cover（env() 非零前提，A16 证据锚点）', () => {
+    const html = readFileSync(resolve(pkgRoot, 'index.html'), 'utf-8')
+    expect(html).toMatch(/name="viewport"[^>]*viewport-fit=cover/)
+  })
+})
+
+describe('A16: safe-area 布局类挂载（DOM 断言，TC-1 形态）', () => {
+  let wrapper: ReturnType<typeof mountApp> | null = null
+
+  function mountApp() {
+    return mount(App, { global: { plugins: [i18n] } })
+  }
+
+  beforeEach(() => {
+    resetRouteForTesting()
+    shellConnectionState.value = 'connecting'
+    hasConnectedOnce.value = false
+    sessionStore.setActiveId(null)
+  })
+
+  afterEach(() => {
+    wrapper?.unmount()
+    wrapper = null
+    resetRouteForTesting()
+    shellConnectionState.value = 'connecting'
+    hasConnectedOnce.value = false
+    sessionStore.setActiveId(null)
+  })
+
+  it('壳根 mobile-shell 挂顶部 + 横向 + 底部 safe-area 类（视图态无关，一处覆盖）', () => {
+    wrapper = mountApp()
+    const shell = wrapper.get('[data-testid="mobile-shell"]')
+    expect(shell.classes()).toContain('pt-[var(--safe-area-top)]')
+    expect(shell.classes()).toContain('pr-[var(--safe-area-right)]')
+    expect(shell.classes()).toContain('pb-[var(--safe-area-bottom)]')
+    expect(shell.classes()).toContain('pl-[var(--safe-area-left)]')
   })
 })

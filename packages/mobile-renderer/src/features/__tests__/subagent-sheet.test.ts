@@ -10,7 +10,7 @@
 //
 // mock 策略（对齐 model-sheet.test 先例）：app-runtime 部分模块级 mock——清单/历史/停止
 // 三 RPC 与 appendActionNotice 替换；error-bar 的 showErrorBar 替换（断言出口而非单例槽位）。
-// Sheet 内容经 reka portal 渲染到 document.body（document 查询，permission-sheet.test 同款）。
+// Sheet 内容经 reka portal 渲染到 document.body（document 查询，form-sheet.test 同款）。
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import type { SubagentRecord } from '@taiji/shared'
