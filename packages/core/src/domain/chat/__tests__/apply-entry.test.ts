@@ -15,9 +15,9 @@ import { describe, it, expect } from 'vitest'
 import { applyEntry, createChatViewStateBuffer, createInitialChatViewState, replayEntries, type PiEntry, type PiMessageEntry } from '../apply-entry'
 import { msgEntry, makeCtx as sharedMakeCtx, msg as serverMsg } from './helpers/fixtures'
 import { expectDerivedIdSequence } from './helpers/equivalence-asserts'
-import { computeToolCallFill, isHandoffPromptText, convertMessageBody } from '../apply-entry-convert'
+import { computeToolCallFill, deriveToolResultTimes, applyToolResultTimes, isHandoffPromptText, convertMessageBody } from '../apply-entry-convert'
 import { parseDiffStat, ENTRY_TOOL_OUTPUT_MAX_BYTES, normalizePiToolResult, truncateEntryToolOutput } from '../apply-entry-utils'
-import { type Message, type PiMessageEntry as PiMessageEntryShared, type ServerMessage, HANDOFF_PROMPT_TEMPLATE, resolveNoticeDisplay } from '@taiji/shared'
+import { type Message, type PiMessageBody, type ToolCall, type PiMessageEntry as PiMessageEntryShared, type ServerMessage, HANDOFF_PROMPT_TEMPLATE, resolveNoticeDisplay } from '@taiji/shared'
 import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 import { dispatchMessageEvent } from '../effects/registry'
 import { type MessageEffectContext } from '../effect-types'
@@ -436,6 +436,47 @@ describe("apply-entry-convert", () => {
       ])
       const tc = state.messages[0]!.toolCalls![0]!
       expect('diffStat' in tc).toBe(false)
+    })
+  })
+
+  describe('[thinking-time-fix F3] deriveToolResultTimes / applyToolResultTimes（探针 B4 精确值断言搬迁，G3-M1）', () => {
+    const T = 1_700_000_100_000
+    const bodyOf = (over: Record<string, unknown>): PiMessageBody =>
+      ({ role: 'toolResult', toolCallId: 'tc1', toolName: 'bash', content: [{ type: 'text', text: 'ok' }], ...over } as PiMessageBody)
+
+    it('durationMs 回推：startTime = toolResult.timestamp − durationMs，endTime = timestamp（pi 权威耗时优先于估算）', () => {
+      expect(deriveToolResultTimes(bodyOf({ timestamp: T, durationMs: 1500 }))).toEqual({ endTime: T, startTime: T - 1500 })
+    })
+
+    it('缺 durationMs（旧会话文件 / pi immediate / aborted / 截断路径）→ 只回填 endTime，不产 startTime', () => {
+      const r = deriveToolResultTimes(bodyOf({ timestamp: T }))
+      expect(r).toEqual({ endTime: T })
+      expect('startTime' in r).toBe(false)
+    })
+
+    it('负值 / NaN / Infinity durationMs 拒收视为缺省（不产负耗时、不产 NaN、不伪造新值）', () => {
+      for (const bad of [-1, -0.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+        expect(deriveToolResultTimes(bodyOf({ timestamp: T, durationMs: bad }))).toEqual({ endTime: T })
+      }
+    })
+
+    it('timestamp 缺失 / 非有限 → 不回推（缺值省略，调用方保留 assistant timestamp 估算）', () => {
+      expect(deriveToolResultTimes(bodyOf({}))).toEqual({})
+      // 非有限 timestamp：startTime 不回推（Number.isFinite 守卫；wire 形态不可达——JSONL 序列化
+      // NaN 为 null、live 盖章为 Date.now()，此处锚定纯防御面）。endTime 仅 typeof 守卫，非本断言对象
+      const r = deriveToolResultTimes(bodyOf({ timestamp: Number.NaN, durationMs: 100 }))
+      expect('startTime' in r).toBe(false)
+    })
+
+    it('applyToolResultTimes：有值写入，缺省字段不覆写（undefined 不产字段噪声、保留既有值）', () => {
+      const base: ToolCall = { id: 'tc1', toolName: 'bash', input: {}, status: 'completed', startTime: T, endTime: T + 100 }
+      expect(applyToolResultTimes(base, T + 500, T + 100)).toEqual({ ...base, startTime: T + 100, endTime: T + 500 })
+      expect(applyToolResultTimes(base, undefined, undefined)).toEqual(base)
+      // 无键输入 + undefined 时间 → 结果同样无键（条件 spread 不产字段噪声）
+      const bare = { id: 'tc2', toolName: 'bash', input: {}, status: 'completed' } as ToolCall
+      const kept = applyToolResultTimes(bare, undefined, undefined)
+      expect('startTime' in kept).toBe(false)
+      expect('endTime' in kept).toBe(false)
     })
   })
 });

@@ -71,6 +71,29 @@ describe('deriveTurnAggregates 时间轴', () => {
     expect(agg.endedAt).toBe(T0 + 5_000)
   })
 
+  it('缺 startTime 的工具块（旧形态快照 / 真省略形态）在 max 中显式跳过：endedAt 不受影响、不产 NaN', () => {
+    const agg = deriveTurnAggregates(turn([
+      assistant({
+        timestamp: T0,
+        endedAt: T0 + 1_000,
+        toolCalls: [{ id: 'tc1', toolName: 'bash', input: {}, status: 'running' }],
+      }),
+    ]))
+    expect(agg.endedAt).toBe(T0 + 1_000)
+    expect(Number.isNaN(agg.endedAt)).toBe(false)
+  })
+
+  it('思考块缺起止（持久化重载链路）同样跳过（与工具分支同一守卫写法镜像）', () => {
+    const agg = deriveTurnAggregates(turn([
+      assistant({
+        timestamp: T0,
+        endedAt: T0 + 2_000,
+        thinking: [{ id: 'th1', content: 'x', collapsed: true }],
+      }),
+    ]))
+    expect(agg.endedAt).toBe(T0 + 2_000)
+  })
+
   it('endedAt 缺失（旧历史帧）→ 回退消息 timestamp（修复前行为，降级不虚高）', () => {
     const agg = deriveTurnAggregates(turn([assistant({ timestamp: T0 + 700 })]))
     expect(agg.endedAt).toBe(T0 + 700)

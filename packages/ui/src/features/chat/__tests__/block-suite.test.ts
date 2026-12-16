@@ -865,6 +865,13 @@ describe('chat-flow-timestamp U2: Block 行尾时间槽（A3/A4 + D2 悬停化�
     expectTimeSlotText(wrapper, '[data-testid="tool-time-slot"]', clockOf(1000))
   })
 
+  it('A3 startTime 缺失（旧形态快照 / 真省略形态）→ 整槽不渲染（行无耗时文本；running 与终态同口径）', () => {
+    const running = mountToolRow(makeToolCall({ status: 'running', startTime: undefined, endTime: undefined }))
+    expect(running.find('[data-testid="tool-time-slot"]').exists()).toBe(false)
+    const completed = mountToolRow(makeToolCall({ startTime: undefined, endTime: 3000 }))
+    expect(completed.find('[data-testid="tool-time-slot"]').exists()).toBe(false)
+  })
+
   it('A3 status=running → 耗时 span 恒 text-neutral-dim（M3b demo 形态：.dur 无 accent，accent 只在呼吸弧图标）', () => {
     // endTime 显式剔除：确保断言对象是 running 耗时分支
     const wrapper = mountToolRow(makeToolCall({ status: 'running', startTime: 1000, endTime: undefined }))

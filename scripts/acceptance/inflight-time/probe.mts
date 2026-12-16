@@ -41,6 +41,7 @@ import {
 } from '../../../packages/core/src/domain/chat/apply-entry.ts'
 import { createChatStore, type ChatStoreInstance } from '../../../packages/core/src/domain/chat/store.ts'
 import { deriveTurnAggregates } from '../../../packages/core/src/domain/chat/turn-aggregates.ts'
+import { flattenTurnBlocks, splitProcessSegments } from '../../../packages/core/src/domain/chat/trace-window.ts'
 import { EventInterpreter } from '../../../packages/runtime/src/services/session/event-interpreter.ts'
 import { InflightTracker } from '../../../packages/runtime/src/services/session/event-interpreter-inflight-tracker.ts'
 import { translate } from '../../../packages/runtime/src/infra/pi/event-adapter.ts'
@@ -497,7 +498,7 @@ function caseMissingTimestamp(): void {
   check('B3 缺值不判进行中（isThinkingStreaming=false）', isThinkingStreaming({ startTime: undefined, endTime: undefined }) === false)
   const oldTool = old?.toolCalls?.find((t) => t.id === 'tc-old')
   check('B3 旧快照工具块无 endTime', oldTool?.endTime === undefined)
-  check('B3 旧快照工具 startTime 以 0 承载未知（trunk 形态，非伪造当前时刻）', oldTool?.startTime === 0,
+  check('B3 旧快照工具 startTime 缺省（真省略不产 0 哨兵，F1/E13 缺值省略口径）', oldTool?.startTime === undefined,
     `startTime=${String(oldTool?.startTime)} fake=${fake}`)
   check('B3 缺值时长位省略（toolDurationLabel 空串）', toolDurationLabel(oldTool) === '')
   check('B3 null / undefined / 单缺任一字段均空串',
@@ -522,6 +523,27 @@ function caseMissingTimestamp(): void {
   check('B3 缺起止工具块不影响跨消息 endedAt', turnOf(refMessage, gapTool({ startTime: 0 })).endedAt === base + 5000)
   check('B3 正向对照：带起止工具块参与 max（守卫非空转）',
     turnOf({ ...refMessage, id: 'm-full', toolCalls: [{ id: 'tc-full', toolName: 'tool', input: {}, status: 'completed', startTime: base + 8000, endTime: base + 9000 }] } as Message).endedAt === base + 9000)
+
+  // 桌面聚合侧（trace-window 切段计数）：缺值块时长贡献省略——思考/工具同一条口径，任一
+  // 时刻缺失按 0 贡献（不 NaN、不巨值），双值齐备才计入（时长位省略的聚合面锚点）
+  const aggSegDurationOf = (thinking: Array<Record<string, unknown>>, toolCalls: Array<Record<string, unknown>>): number => {
+    const msg = {
+      id: 'm-agg', role: 'assistant', content: '', status: 'streaming', timestamp: base,
+      ...(thinking.length > 0 ? { thinking } : {}),
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
+      contentBlocks: [
+        ...thinking.map((th) => ({ type: 'thinking', refId: th.id })),
+        ...toolCalls.map((tc) => ({ type: 'toolCall', refId: tc.id })),
+      ],
+    } as unknown as Message
+    const segs = splitProcessSegments(flattenTurnBlocks([msg]))
+    return segs[0]?.counts.totalDurationMs ?? Number.NaN
+  }
+  check('B3 桌面聚合缺值省略：缺起止思考/工具块 totalDurationMs 贡献 0（时长位空，非 NaN / 非巨值）',
+    aggSegDurationOf([{ id: 'th-agg0', content: '', collapsed: false }], [{ id: 'tc-agg0', toolName: 'read', input: {}, status: 'running' }]) === 0,
+    `totalDurationMs=${String(aggSegDurationOf([{ id: 'th-agg0', content: '', collapsed: false }], [{ id: 'tc-agg0', toolName: 'read', input: {}, status: 'running' }]))}`)
+  check('B3 桌面聚合正向对照：双值齐备块计入 totalDurationMs（守卫非空转）',
+    aggSegDurationOf([{ id: 'th-agg1', content: '', collapsed: false, startTime: base + 100, endTime: base + 600 }], []) === 500)
 
   // 反向：带时间戳快照 → 时长位产出 end − start 文本
   const sid2 = 'probe-b3-stamped'

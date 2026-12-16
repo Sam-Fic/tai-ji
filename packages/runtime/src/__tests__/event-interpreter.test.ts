@@ -2049,3 +2049,27 @@ describe('[M5] smart-context 落盘信号 → onCompactionContextEstimate', () =
     expect(estimates).toEqual([])
   })
 })
+
+// ════════════════ 来源: thinking-time-fix E4（探针 B1 出站盖章断言搬迁，G3-M1）════════════════
+describe('[thinking-time-fix E4] 出站帧 timestamp 盖章（TIMESTAMPED_FRAME_TYPES 词表单点）', () => {
+  it('词表内帧（message.thinking_start）出站前写 payload.timestamp（runtime 单一盖章点，live 消费者同读一值）', () => {
+    const { interp, sent } = makeInterpreter()
+    interp.interpret([{
+      kind: 'message',
+      message: { type: 'message.thinking_start', payload: { sessionId: 's1', contentIndex: 0 } },
+    }])
+    expect(sent).toHaveLength(1)
+    const payload = sent[0]!.payload as { timestamp?: unknown }
+    expect(typeof payload.timestamp).toBe('number')
+    expect(payload.timestamp as number).toBeLessThanOrEqual(Date.now())
+  })
+
+  it('词表外帧（session.compacting / message.notice）不带 timestamp 字段（协议未登记，盖了也无消费方）', () => {
+    const { interp, sent } = makeInterpreter()
+    interp.interpret([{ kind: 'compaction-start', reason: 'manual' }])
+    expect(sent.length).toBeGreaterThan(0)
+    for (const frame of sent) {
+      expect('timestamp' in (frame.payload as Record<string, unknown>)).toBe(false)
+    }
+  })
+})
