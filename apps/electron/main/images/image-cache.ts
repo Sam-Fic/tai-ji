@@ -30,7 +30,7 @@
  * 换来无并发编排复杂度）；目录/路径参数显式注入（dataDir/sessionsDir 可选参，缺省经
  * shared paths 动态推导，测试注入 tmpdir——仓规测试红线：禁触碰真实 ~/.taiji）。
  */
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join, basename, dirname } from 'node:path'
 import { getPiSessionsDir, getImageCacheDir, getSessionStoreDir, isPiSessionId } from '@taiji/shared/paths'
@@ -122,18 +122,30 @@ function locateImageCacheTarget(
   const expectedBytes = Buffer.from(image.data, 'base64')
   const expectedHash = createHash('sha256').update(expectedBytes).digest('hex')
   if (existsSync(filePath)) {
-    // 显示前校验（remote-host-parity F20/R13）：文件名哈希只锚定「期望内容」，盘上文件
-    // 可能被并发写中断/外部进程截断/磁盘损坏——existsSync 命中不再无条件当 cached
-    // （现状缺陷：半写文件被当有效缓存永久复用）。内容 sha256 不符 → 删并按未命中
-    // 重拉（writeImagesNewestFirst 对该图重新走原子写路径，无半文件可见）。
+    // 形态前置（F-05-2）：缓存分区可被本机任意进程置入同名非常规文件（FIFO/socket/device）——
+    // readFileSync 的 open 对 FIFO 永久阻塞，而本链在 main 进程 IPC handler 内同步执行
+    // （阻塞的是整个 Electron main，非单请求）。lstatSync 不 follow 不 open 目标本体
+    // （对 FIFO 无害）；非常规形态按坏缓存同一出口处置：删后重拉（unlink 对 FIFO 有效）。
+    let regularFile = false
     try {
-      const actualHash = createHash('sha256').update(readFileSync(filePath)).digest('hex')
-      if (actualHash === expectedHash) {
-        // 已落盘且内容一致（幂等命中）：cached 字节数 = 盘上真实字节，零新额度消耗
-        return { filePath, existingBytes: statSync(filePath).size, incomingBytes: 0 }
-      }
+      regularFile = lstatSync(filePath).isFile()
     } catch {
-      // 读/哈希失败（权限/IO 异常）一律按坏缓存处置：删后重拉，不静默复用未知内容
+      // lstat 失败（探测与校验间隙被删等竞态）→ 视同不存在，走下方 rm+重拉
+    }
+    if (regularFile) {
+      // 显示前校验（remote-host-parity F20/R13）：文件名哈希只锚定「期望内容」，盘上文件
+      // 可能被并发写中断/外部进程截断/磁盘损坏——existsSync 命中不再无条件当 cached
+      // （现状缺陷：半写文件被当有效缓存永久复用）。内容 sha256 不符 → 删并按未命中
+      // 重拉（writeImagesNewestFirst 对该图重新走原子写路径，无半文件可见）。
+      try {
+        const actualHash = createHash('sha256').update(readFileSync(filePath)).digest('hex')
+        if (actualHash === expectedHash) {
+          // 已落盘且内容一致（幂等命中）：cached 字节数 = 盘上真实字节，零新额度消耗
+          return { filePath, existingBytes: statSync(filePath).size, incomingBytes: 0 }
+        }
+      } catch {
+        // 读/哈希失败（权限/IO 异常）一律按坏缓存处置：删后重拉，不静默复用未知内容
+      }
     }
     rmSync(filePath, { force: true })
   }
