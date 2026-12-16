@@ -27,6 +27,7 @@ import { chatStore } from '../shell/app-runtime'
 import { showToast } from '../shell/toast'
 import { findToolCall } from './tool-call-lookup'
 import { OUTPUT_FOLD_CHARS, foldOutputText } from './tool-detail-sheet-constants'
+import { toolDurationLabel } from './tool-duration-label'
 
 const props = defineProps<{
   open: boolean
@@ -112,16 +113,8 @@ const statusLabel = computed(() => {
   }
 })
 
-/** 耗时换算档（<1s 显 ms，≥1s 显秒） */
-const MS_PER_SECOND = 1000
-
-/** 耗时（endTime 缺失不渲染——不产 NaN） */
-const durationLabel = computed(() => {
-  const end = tool.value?.endTime
-  if (tool.value === null || end === undefined) return ''
-  const ms = Math.max(0, end - tool.value.startTime)
-  return ms < MS_PER_SECOND ? `${ms}ms` : `${(ms / MS_PER_SECOND).toFixed(1)}s`
-})
+/** 耗时（起止任一缺失不渲染——不显 0 不 NaN；计算单源 tool-duration-label，探针同读） */
+const durationLabel = computed(() => toolDurationLabel(tool.value))
 
 const sheetTitle = computed(() => t('mobile.toolDetail.title', { name: tool.value?.toolName ?? currentId.value }))
 const sheetDescription = computed(() => {
