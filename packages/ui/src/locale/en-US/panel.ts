@@ -656,6 +656,10 @@ export default {
     noSession: 'Cannot resolve the owning session',
     // 产物超过单文件大小上限（端点/通道显式拒绝）
     tooLarge: 'Artifact too large to preview',
+    // 权限不足（主机侧 EACCES/EPERM 拒绝读取）
+    permissionDenied: 'Permission denied',
+    // 目标是非常规文件（FIFO/socket/device，不支持字节读）
+    unsupportedFile: 'Not a regular file — cannot read',
   },
   modelSelect: {
     noModel: 'No models available. Import credentials or configure a provider in Settings first.',

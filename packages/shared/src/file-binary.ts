@@ -35,6 +35,8 @@ export type FileReadBinaryIfChangedResult =
  * - not_found / permission_denied / read_failed：与 file.read 同族映射
  * - out_of_scope：目标不在会话归属根内（session cwd 树 ∪ 该 session 的存储树域，F18）
  * - is_dir：目标是目录（二进制读只服务文件）
+ * - is_unsupported：目标是非常规文件（FIFO/socket/device——open 挂起或设备副作用，读前拒绝；
+ *   消费侧不折成 read_failed，给精确文案）
  * - too_large：超过 FILE_READ_BINARY_MAX_BYTES（显式失败，不发超限帧）
  * - invalid_hash：IfChanged 的 sha256 参数非 64 位小写 hex
  */
@@ -42,6 +44,8 @@ export type FileBinaryErrorCode =
   | 'not_found'
   | 'is_dir'
   | 'out_of_scope'
+  | 'is_unsupported'
   | 'too_large'
   | 'invalid_hash'
+  | 'permission_denied'
   | 'read_failed'

@@ -99,8 +99,10 @@ const FILE_BINARY_CODES: ReadonlySet<string> = new Set([
   'not_found',
   'is_dir',
   'out_of_scope',
+  'is_unsupported',
   'too_large',
   'invalid_hash',
+  'permission_denied',
   'read_failed',
 ])
 

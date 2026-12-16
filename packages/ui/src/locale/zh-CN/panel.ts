@@ -637,6 +637,10 @@ export default {
     noSession: '无法定位所属会话',
     // 产物超过单文件大小上限（端点/通道显式拒绝）
     tooLarge: '产物过大，无法预览',
+    // 权限不足（主机侧 EACCES/EPERM 拒绝读取）
+    permissionDenied: '无读取权限',
+    // 目标是非常规文件（FIFO/socket/device，不支持字节读）
+    unsupportedFile: '目标不是常规文件，无法读取',
   },
   modelSelect: {
     noModel: '暂无可用模型，请先在设置中导入凭据或配置供应商',

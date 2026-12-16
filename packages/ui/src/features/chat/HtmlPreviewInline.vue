@@ -305,6 +305,8 @@ const LOAD_ERROR_LABEL_KEYS: Readonly<Record<string, string>> = {
   out_of_scope: 'panel.htmlPreview.outOfScope',
   no_session: 'panel.htmlPreview.noSession',
   too_large: 'panel.htmlPreview.tooLarge',
+  permission_denied: 'panel.htmlPreview.permissionDenied',
+  is_unsupported: 'panel.htmlPreview.unsupportedFile',
   invalid_session: 'panel.htmlPreview.noSession',
   invalid_path: 'panel.htmlPreview.outOfScope',
   write_failed: 'panel.htmlPreview.loadFailed',
