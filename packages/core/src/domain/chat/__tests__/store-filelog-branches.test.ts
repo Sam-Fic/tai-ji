@@ -7,7 +7,7 @@
  * 断言只锁可观测投影与告警，不锁内部 Map 形状。
  */
 import { describe, expect, it, vi } from 'vitest'
-import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, overrideSubagentDirectiveDisplay, type Message, type ServerMessage } from '@taiji/shared'
+import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, overrideSubagentDirectiveDisplay, type Message, type PiEntry, type ServerMessage } from '@taiji/shared'
 import { createChatStore } from '../store'
 import { createInitialChatViewState, replayEntries } from '../apply-entry'
 import type { HistorySnapshot } from '../store-types'
@@ -193,6 +193,116 @@ describe('快照入口防御分支（applySnapshot 五规则）', () => {
     expect(store.testInternals._foldStatesForTest.get(SID)!.pending.has('k-late')).toBe(false)
   })
 
+  it('文件行先确认（无 key）→ 后到 message_end：早退补 alias/记录迁移/join，定稿与切回均保留起止（MF-A）', () => {
+    const store = createChatStore()
+    const t = 1_700_000_700_000
+    store.applySnapshot(SID, snapshotOf({ watermark: 0 }))
+    // live：思考块带帧戳起止（thinking_start 登记戳建块取用；block_end 写终点）
+    record(store, 'message.message_start', { key: 'k-live', timestamp: t })
+    record(store, 'message.thinking_start', { contentIndex: 0, timestamp: t + 10 })
+    record(store, 'message.thinking_delta', { key: 'k-live', contentIndex: 0, from: 0, delta: '思', timestamp: t + 20 })
+    record(store, 'message.block_end', { key: 'k-live', contentIndex: 0, type: 'thinking', text: '思', timestamp: t + 30 })
+    // 文件行先确认：无 key entry_appended → 持久层先落无起止副本（live 层不受扰）
+    const entry = {
+      type: 'message',
+      id: 'e-mfa',
+      parentId: null,
+      timestamp: 't',
+      message: { role: 'assistant', content: [{ type: 'thinking', thinking: '思' }, { type: 'text', text: '答' }], timestamp: t + 40 },
+    }
+    record(store, 'message.entry_appended', { ordinal: 1, entryId: 'e-mfa', entry })
+    // 后到 message_end（无 ordinal）→ 身份守卫早退；早退前 join 持久层同 entryId 消息
+    record(store, 'message.message_end', { key: 'k-live', entry })
+    const confirmed = store.getMessages(SID).find((m) => m.piEntryId === 'e-mfa')
+    expect(confirmed?.thinking?.[0]).toMatchObject({ startTime: t + 10, endTime: t + 30 })
+    // 身份守卫语义保持：不写第二份待确认副本
+    expect(store.testInternals._foldStatesForTest.get(SID)!.pending.has('k-live')).toBe(false)
+    // 切回快照：重放产物思考块无起止（前置），join 按 piEntryId 命中本进程定稿记录
+    const replayed = replayEntries([entry as PiEntry]).messages[0]!
+    expect(replayed.thinking?.[0]?.startTime).toBeUndefined()
+    store.applySnapshot(SID, snapshotOf({
+      messages: [{ ...replayed, ordinal: 1 }],
+      pathVersion: { instance: 'cov', n: 2 },
+      watermark: 1,
+      windowStartOrdinal: 0,
+    }))
+    const restored = store.getMessages(SID).find((m) => m.piEntryId === 'e-mfa')
+    expect(restored?.thinking?.[0]).toMatchObject({ startTime: t + 10, endTime: t + 30 })
+  })
+
+  it('文件行先确认 + 无 live 层：早退补 alias 但不伪造起止（MF-A 反向：缺值省略）', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 0 }))
+    const entry = {
+      type: 'message',
+      id: 'e-nolive',
+      parentId: null,
+      timestamp: 't',
+      message: { role: 'assistant', content: [{ type: 'thinking', thinking: '思' }, { type: 'text', text: '答' }], timestamp: 5 },
+    }
+    record(store, 'message.entry_appended', { ordinal: 1, entryId: 'e-nolive', entry })
+    // 无 live 层（他进程产出 / 直接定稿）：message_end 早退路径无记录可 join，起止维持缺省
+    record(store, 'message.message_end', { key: 'k-nolive', entry })
+    const msg = store.getMessages(SID).find((m) => m.piEntryId === 'e-nolive')
+    expect(msg?.thinking?.[0]?.startTime).toBeUndefined()
+    expect(msg?.thinking?.[0]?.endTime).toBeUndefined()
+    // 别名已登记：重复 message_end 幂等早退，不产生第二份
+    record(store, 'message.message_end', { key: 'k-nolive', entry })
+    expect(store.getMessages(SID).filter((m) => m.id === 'k-nolive')).toHaveLength(0)
+  })
+
+  it('切回快照 merge：运行中工具起点采快照帧戳；无快照戳维持现值（MF-B）', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({
+      watermark: 10,
+      messages: [
+        assistant({ id: 'host-stamp', ordinal: 1, toolCalls: [{ id: 'tc-s1', toolName: 'bash', input: {}, status: 'completed', startTime: 1_000 }] }),
+        assistant({ id: 'host-keep', ordinal: 2, toolCalls: [{ id: 'tc-s2', toolName: 'bash', input: {}, status: 'completed', startTime: 2_000 }] }),
+      ],
+      inflight: {
+        state: 'known-present',
+        openMessages: [],
+        blocks: [],
+        tools: [
+          { key: 'host-stamp', toolCallId: 'tc-s1', outputTail: '', hostKey: 'host-stamp', startTime: 9_000 },
+          { key: 'host-keep', toolCallId: 'tc-s2', outputTail: '', hostKey: 'host-keep' },
+        ],
+      },
+    }))
+    expect(store.getMessages(SID).find((m) => m.id === 'host-stamp')?.toolCalls?.[0]).toMatchObject({ status: 'running', startTime: 9_000 })
+    expect(store.getMessages(SID).find((m) => m.id === 'host-keep')?.toolCalls?.[0]).toMatchObject({ status: 'running', startTime: 2_000 })
+  })
+
+  it('旧形态快照（无时间字段）：工具 startTime 真省略（不产 0）；消息 timestamp 保持 0 承载（MF-C）', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({
+      watermark: 10,
+      inflight: {
+        state: 'known-present',
+        openMessages: [{ key: 'k-old', role: 'assistant' }],
+        blocks: [{ key: 'k-old', contentIndex: 0, type: 'thinking', text: 'legacy' }],
+        tools: [{ key: 'k-old', toolCallId: 'tc-old', outputTail: 'tail', hostKey: 'k-old' }],
+      },
+    }))
+    const old = store.getMessages(SID).find((m) => m.id === 'k-old')
+    const oldTool = old?.toolCalls?.[0]
+    expect(oldTool).toMatchObject({ id: 'tc-old', status: 'running', output: 'tail' })
+    expect('startTime' in oldTool!).toBe(false) // 真省略：缺值字段不出现（非 0 假时间戳）
+    expect(old?.timestamp).toBe(0) // Message.timestamp 必填，0 = 旧快照未知，turn 元信息显示侧守卫省略
+    // 带戳快照 → 原样搬运（守卫非空转）
+    store.applySnapshot(`${SID}-stamped`, snapshotOf({
+      watermark: 10,
+      inflight: {
+        state: 'known-present',
+        openMessages: [{ key: 'k-new', role: 'assistant', timestamp: 100 }],
+        blocks: [],
+        tools: [{ key: 'k-new', toolCallId: 'tc-new', outputTail: '', hostKey: 'k-new', startTime: 5_500 }],
+      },
+    }))
+    const stamped = store.getMessages(`${SID}-stamped`).find((m) => m.id === 'k-new')
+    expect(stamped?.toolCalls?.[0]).toMatchObject({ status: 'running', startTime: 5_500 })
+  })
+
   it('prependHistory 缺 meta.pathVersion 拒绝；prepend 快照陈旧版本 / 缺序号拒绝，合法前缀页并入窗口外', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const store = createChatStore()
@@ -353,6 +463,36 @@ describe('提示帧分支（delta / progress / block_end / 工具三宿主）', 
     })
     const inflight = store.getMessages(SID).find((m) => m.id === 'host-inflight')!
     expect(inflight.toolCalls?.[0]).toMatchObject({ id: 'tc-i', status: 'completed', output: 'done' })
+  })
+
+  it('message_end 先于 tool_call_start（pi 顺序）：existing 分支用帧戳覆写运行中工具起点；缺戳保持现值（MF-B）', () => {
+    const store = createChatStore()
+    const assistantTs = 1_700_000_800_000
+    const startTs = assistantTs + 4_200 // tool_execution_start 帧戳（真实执行起点）
+    store.applySnapshot(SID, snapshotOf({ watermark: 0 }))
+    const entry = {
+      type: 'message',
+      id: 'e-mfb',
+      parentId: null,
+      timestamp: 't',
+      message: { role: 'assistant', content: [{ type: 'toolCall', id: 'tc-mfb', name: 'bash', arguments: { command: 'sleep 8' } }], timestamp: assistantTs },
+    }
+    // 定稿先于工具帧：宿主入待确认层，toolCall.startTime = assistant timestamp（请求开始时刻）
+    record(store, 'message.message_end', { key: 'k-host', entry })
+    expect(store.getMessages(SID).find((m) => m.id === 'k-host')?.toolCalls?.[0]?.startTime).toBe(assistantTs)
+    // tool_call_start 后到：existing 分支命中，帧戳覆写起点（运行中耗时不再含 LLM 请求段）
+    record(store, 'message.tool_call_start', {
+      hostKey: 'k-host',
+      timestamp: startTs,
+      entry: { type: 'toolCall', toolCallId: 'tc-mfb', toolName: 'bash', arguments: { command: 'sleep 8' }, messageId: 'k-host' },
+    })
+    expect(store.getMessages(SID).find((m) => m.id === 'k-host')?.toolCalls?.[0]).toMatchObject({ status: 'running', startTime: startTs })
+    // 缺帧戳（旧 runtime）：保持现值不伪造
+    record(store, 'message.tool_call_start', {
+      hostKey: 'k-host',
+      entry: { type: 'toolCall', toolCallId: 'tc-mfb', toolName: 'bash', arguments: { command: 'sleep 8' }, messageId: 'k-host' },
+    })
+    expect(store.getMessages(SID).find((m) => m.id === 'k-host')?.toolCalls?.[0]?.startTime).toBe(startTs)
   })
 
   it('message_start 清理重试横幅（auto_retry_start 写入后置空）', () => {

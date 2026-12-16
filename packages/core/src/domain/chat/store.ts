@@ -890,8 +890,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * [chat-log filelog F04] 快照在途工具尾窗并入持久层宿主：assistant 已 message_end（openMessages
    * 已闭合）而工具仍在运行时，inflight.tools 的 hostKey 只命中持久层消息——此前该段被整体丢弃，
    * 持久层工具停留在 running 且无 outputTail，切回后运行中工具的输出尾窗丢失、后续 update 被吞。
-   * 合并 = 该 toolCall 置回 running + 写入 outputTail，并从 closedTools 撤销（种子判定在合并前跑，
-   * outputTail 会命中「有 output 即闭合」的保守种子）。
+   * 合并 = 该 toolCall 置回 running + 写入 outputTail + 起点采快照携带的 tool_call_start
+   * 帧戳（[thinking-time-fix MF-B] 持久层起点派生自 assistant timestamp 偏早），并从
+   * closedTools 撤销（种子判定在合并前跑，outputTail 会命中「有 output 即闭合」的保守种子）。
    */
   function mergeInflightToolsIntoPersistent(st: SessionFoldState, inflight: InflightSnapshot): void {
     for (const tool of inflight.tools) {
@@ -908,6 +909,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         next[index] = {
           ...call,
           status: 'running' as const,
+          // [thinking-time-fix MF-B] 运行中工具起点优先采快照携带的 tool_call_start 帧戳；
+          // 快照无戳（旧 runtime）维持现值，不伪造。
+          ...(tool.startTime !== undefined ? { startTime: tool.startTime } : {}),
           ...(tool.outputTail !== '' ? { output: tool.outputTail } : {}),
         }
         st.persistent.set(ordinal, { ...message, toolCalls: next })
@@ -955,9 +959,11 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         toolName: 'tool',
         input: {},
         status: 'running' as const,
-        // [thinking-time-fix F1/E13] 同上只搬运；ToolCall.startTime 类型必填（可选化与守卫
-        // 归 snapshot-timestamp 枝 B3），旧 runtime 快照缺值以 0 承载「未知」，补齐守卫后改真省略。
-        startTime: tool.startTime ?? 0,
+        // [thinking-time-fix F1/E13] 起点只从快照搬运（runtime 帧出站盖章的唯一事实源）；
+        // [MF-C] ToolCall.startTime 已可选（桌面消费者守卫已齐，本注释原「可选化归 B3、
+        // 补齐守卫后改真省略」的退役条件已满足）：旧 runtime 快照缺值 → 真省略——缺值省略
+        // 口径禁产 0 假时间戳（0 会让无守卫下游算出 now−0 巨值计时）。
+        ...(tool.startTime !== undefined ? { startTime: tool.startTime } : {}),
         ...(tool.outputTail === '' ? {} : { output: tool.outputTail }),
       }))
       result.set(key, {
@@ -1571,7 +1577,31 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // [缺口⑤] 去重早退不吞投影提交：本帧已删过 inflight（规则 3 交接原子性——在途层
     // 残余必须随本帧清理），即使待确认副本因身份守卫不写，投影仍要随删层更新。
     if (pendingEndDuplicateByIdentity(st, key, joinedMessage)) {
-      if (removedInflight) rebuildFileLogProjection(sessionId, st)
+      // [thinking-time-fix MF-A] 文件行先确认（无 key entry_appended 先落持久层、无思考起止）
+      // → 后到的 message_end 在此被身份守卫早退。早退前补齐定稿三件事，否则该形态 F11 join
+      // 整体失效：定稿瞬间起止消失，切回快照按 piEntryId 查记录也落空——
+      // ① 别名登记（与确认路径同语义：身份守卫命中 = 同一 entry 的 live key 已知，filelog F08）；
+      // ② 定稿记录键迁移（live key → piEntryId，切回快照按 piEntryId 查找可达）；
+      // ③ join 持久层同 entryId 消息（定稿瞬间起止即时可见，E1 引用恒等零写信号不破坏）。
+      // 无 live 记录（他进程产出 / 无思考块）时②③自然 no-op——不伪造，维持缺值省略。
+      const entryId = joinedMessage.piEntryId
+      const record = st.finalizedThinkingTimes.get(key)
+      let joinedPersistent = false
+      if (entryId !== undefined) {
+        if (st.aliases.get(entryId) !== key) st.aliases.set(entryId, key)
+        if (record !== undefined) {
+          if (!st.finalizedThinkingTimes.has(entryId)) st.finalizedThinkingTimes.set(entryId, record)
+          for (const [ordinal, message] of st.persistent) {
+            if (message.piEntryId !== entryId) continue
+            const joined = joinFinalizedThinkingTimes(message, record)
+            if (joined === message) continue
+            st.persistent.set(ordinal, joined)
+            st.baseDirty = true // [E1] 持久层消息变更 → 投影标脏
+            joinedPersistent = true
+          }
+        }
+      }
+      if (removedInflight || joinedPersistent) rebuildFileLogProjection(sessionId, st)
       return
     }
     const localEntry = st.localUser.get(key)
@@ -2013,7 +2043,18 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         startTime: typeof payload['timestamp'] === 'number' ? payload['timestamp'] : Date.now(),
       }]
       : host.message.toolCalls!.map((call) => call.id === callId
-        ? { ...call, toolName: entry.toolName, input: entry.arguments, status: 'running' as const }
+        ? {
+          ...call,
+          toolName: entry.toolName,
+          input: entry.arguments,
+          status: 'running' as const,
+          // [thinking-time-fix MF-B] pi 顺序 message_end → tool_execution_start：宿主已随定稿
+          // 移入 pending / 持久层，toolCall.startTime = assistant body.timestamp（请求开始时刻，
+          // 比真实执行起点早数秒）——此前只改 status 不写起点，运行中耗时含整段 LLM 请求。
+          // 帧戳可用时覆写为 tool_call_start 帧戳（与新建分支同源）；缺戳保持现值不伪造。
+          // 已闭合工具（有 output / error）在上方守卫早退，tool_call_end 之后行为不变。
+          ...(typeof payload['timestamp'] === 'number' ? { startTime: payload['timestamp'] } : {}),
+        }
         : call)
     writeToolHintHost(st, host, toolCalls)
     setTurnInFlight(sessionId, true)
