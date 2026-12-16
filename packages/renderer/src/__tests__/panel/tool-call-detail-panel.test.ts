@@ -135,6 +135,27 @@ describe('ToolCallDetailPanel：头行与身份条', () => {
     expect(wrapper.find('[data-testid="tool-call-detail-dot"]').classes().join(' ')).toContain('bg-accent')
   })
 
+  it('PF-card07-5：缺时间戳（旧快照 / 重启重载形态）→ 耗时位不渲染，身份条无 0s/NaN', async () => {
+    // 双缺：duration 守卫应返回空串（v-if 省略），缺省不得被当 0 计算
+    setFixture([{ toolCalls: [tc({ startTime: undefined, endTime: undefined })] }])
+    setToolCallView('tc-x', ['tc-x'])
+    const bothMissing = await mountPanel()
+    expect(bothMissing.find('[data-testid="tool-call-detail-duration"]').exists()).toBe(false)
+    const bothMeta = bothMissing.find('[data-testid="tool-call-detail-meta"]').text()
+    expect(bothMeta).not.toContain('NaN')
+    expect(bothMeta).not.toContain('0s')
+    expect(bothMeta).not.toContain('0ms')
+    bothMissing.unmount()
+
+    // 终态缺 startTime（endTime 在场）同口径：无耗时位、身份条只剩工具名与状态点
+    setFixture([{ toolCalls: [tc({ startTime: undefined, endTime: 5000 })] }])
+    setToolCallView('tc-x', ['tc-x'])
+    const noStart = await mountPanel()
+    expect(noStart.find('[data-testid="tool-call-detail-duration"]').exists()).toBe(false)
+    expect(noStart.find('[data-testid="tool-call-detail-meta"]').text()).not.toMatch(/NaN|0s|0ms/)
+    noStart.unmount()
+  })
+
   it('失败：danger 状态点 + danger-soft 提示条在场（错误正文显式在场）', async () => {
     setFixture([{ toolCalls: [tc({ status: 'error', output: undefined, error: 'Command failed with exit code 1' })] }])
     setToolCallView('tc-x', ['tc-x'])

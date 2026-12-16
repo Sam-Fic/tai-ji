@@ -800,6 +800,66 @@ describe('process-aggregate-block hover card', () => {
   });
 });
 
+// ─── 缺时间戳显示点（[thinking-time-fix PF-card07-5] design 全称句注入：时长省略、
+// 不显 0、不判进行中、不产 NaN）——SegmentThinkingRow 时长位 / SegmentToolRow 行尾耗时 /
+// AggregateHoverCard 头行耗时三个生产显示点的缺值直接证明 ──────────
+
+describe('process-aggregate-block 缺时间戳显示点（PF-card07-5）', () => {
+  /** 文本口径单源：缺值块不得出现任何时长形态（NaN / 0s / 0ms——缺省被当 0 计算即红） */
+  function expectNoDurationText(text: string): void {
+    expect(text).not.toContain('NaN');
+    expect(text).not.toContain('0s');
+    expect(text).not.toContain('0ms');
+  }
+
+  it('思考块缺 startTime：时长位与「进行中」均不渲染（live 与落成段同口径），无 0s/NaN', async () => {
+    // 流式判定锚 isThinkingStreaming（有 start 无 end）→ 缺 start 即非流式，不判进行中
+    const live = mountAgg(makeSegment([makeThinkingFlat('推理中', { startTime: undefined, endTime: undefined })], { followedByText: false }), true);
+    const liveRow = live.find('[data-testid="agg-thinking-row"]');
+    expect(liveRow.exists()).toBe(true);
+    expect(liveRow.find('[data-testid="agg-thinking-duration"]').exists()).toBe(false);
+    expect(liveRow.find('[data-testid="agg-thinking-running"]').exists()).toBe(false);
+    expectNoDurationText(liveRow.text());
+    live.unmount();
+
+    const settled = await mountExpanded(makeSegment([makeThinkingFlat('落成段缺起点', { startTime: undefined })], { followedByText: true }));
+    const row = settled.find('[data-testid="agg-thinking-row"]');
+    expect(row.exists()).toBe(true);
+    expect(row.find('[data-testid="agg-thinking-duration"]').exists()).toBe(false);
+    expect(row.find('[data-testid="agg-thinking-running"]').exists()).toBe(false);
+    expectNoDurationText(row.text());
+    settled.unmount();
+  });
+
+  it('工具行缺起止时间（终态）：agg-tool-duration 不渲染，整行无 0s/NaN', async () => {
+    const noStart = await mountExpanded(makeSegment([makeToolFlat({ startTime: undefined, endTime: 5000 })], { followedByText: true }));
+    const startRow = noStart.find('[data-testid="agg-tool-row"]');
+    expect(startRow.exists()).toBe(true);
+    expect(startRow.find('[data-testid="agg-tool-duration"]').exists()).toBe(false);
+    expectNoDurationText(startRow.text());
+    noStart.unmount();
+
+    const both = await mountExpanded(makeSegment([makeToolFlat({ startTime: undefined, endTime: undefined })], { followedByText: true }));
+    const row = both.find('[data-testid="agg-tool-row"]');
+    expect(row.find('[data-testid="agg-tool-duration"]').exists()).toBe(false);
+    expectNoDurationText(row.text());
+    both.unmount();
+  });
+
+  it('悬停浮层缺起止时间：头行只有工具名 + 状态词两个 span（无耗时 span），浮层无 0s/NaN', async () => {
+    const wrapper = await mountExpanded(makeSegment([makeToolFlat({ startTime: undefined, endTime: undefined })], { followedByText: true }));
+    await wrapper.find('[data-testid="agg-tool-row"]').trigger('mouseenter');
+    const card = hoverCard();
+    expect(card).not.toBeNull();
+    const head = card?.querySelector('[data-testid="agg-hover-head"]');
+    expect(head?.querySelectorAll('span').length).toBe(2);
+    expectNoDurationText(head?.textContent ?? '');
+    await wrapper.find('[data-testid="agg-tool-row"]').trigger('mouseleave');
+    expect(hoverCard()).toBeNull();
+    wrapper.unmount();
+  });
+});
+
 // ─── 窗口内的入场动效不含位移（chat-flow-v2）─────────────────────
 
 describe('process-aggregate-block window motion: opacity only', () => {
