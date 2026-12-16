@@ -86,6 +86,63 @@ describe('ImageThumb', () => {
       coreSeam.remote = false
     }
   })
+
+  // ── E15 异步解析链 + F20 重拉（remote-host-parity）──
+  // drain 异步链（watch immediate → await resolveImageSrc → 状态写回 → 重渲染）
+  async function flushAsync(): Promise<void> {
+    await Promise.resolve()
+    await new Promise((r) => setTimeout(r, 0))
+    await nextTick()
+  }
+
+  it('sessionId + 解析器装配：watch 异步解析成功 → img src 切为解析 URL（E15）', async () => {
+    const resolveImageSrc = vi.fn(async () => 'local-file:///cache/r1/a.png')
+    const wrapper = mount(ImageThumb, {
+      props: { path: '/remote-host/repo/docs/a.png', displayName: 'a.png', sessionId: 's1' },
+      global: { provide: mockChatProvide({ resolveImageSrc }) },
+    })
+    await flushAsync()
+    expect(resolveImageSrc).toHaveBeenCalledWith('s1', '/remote-host/repo/docs/a.png')
+    const img = wrapper.find('img')
+    expect(img.exists()).toBe(true)
+    expect(img.attributes('src')).toBe('local-file:///cache/r1/a.png')
+    expect(wrapper.find('.image-fallback-badge').exists()).toBe(false)
+  })
+
+  it('img error → F20 重拉成功恢复显示（badge 先降级，repull URL 到达后回到 img）', async () => {
+    const resolveImageSrc = vi.fn()
+      .mockResolvedValueOnce(undefined) // watch 首拉：未命中
+      .mockResolvedValueOnce('local-file:///cache/repulled.png') // onError repull：成功
+    const wrapper = mount(ImageThumb, {
+      props: { path: '/tmp/broken.png', displayName: 'broken.png', sessionId: 's1' },
+      global: { provide: mockChatProvide({ resolveImageSrc }) },
+    })
+    await flushAsync()
+    expect(wrapper.find('img').exists()).toBe(true)
+    await wrapper.find('img').trigger('error')
+    await flushAsync()
+    expect(resolveImageSrc).nthCalledWith(2, 's1', '/tmp/broken.png', { repull: true })
+    const img = wrapper.find('img')
+    expect(img.exists()).toBe(true)
+    expect(img.attributes('src')).toBe('local-file:///cache/repulled.png')
+    expect(wrapper.find('.image-fallback-badge').exists()).toBe(false)
+  })
+
+  it('img error → 重拉仍失败：badge 保持降级态（显式失败，不静默丢图）', async () => {
+    const resolveImageSrc = vi.fn(async () => undefined)
+    const wrapper = mount(ImageThumb, {
+      props: { path: '/tmp/broken.png', displayName: 'broken.png', sessionId: 's1' },
+      global: { provide: mockChatProvide({ resolveImageSrc }) },
+    })
+    await flushAsync()
+    expect(wrapper.find('img').exists()).toBe(true)
+    await wrapper.find('img').trigger('error')
+    await flushAsync()
+    expect(resolveImageSrc).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.find('.image-fallback-badge').exists()).toBe(true)
+    expect(wrapper.text()).toContain('broken.png')
+  })
 })
 
 describe('Turn image segment 集成', () => {

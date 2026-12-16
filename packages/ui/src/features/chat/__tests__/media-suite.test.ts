@@ -1230,3 +1230,115 @@ describe('chat-html-support §6.3 D3: html-preview 段 finalize 事件契约（�
     expect(wrapper.find('[data-testid="md-streaming-fence"]').exists()).toBe(false)
   })
 })
+
+// ── remote-host-parity E15/F-08-1: 远程图片异步 hydrate（segments 落 DOM 后扫 img 补 src）──
+// F-08-1 占位（data-remote-src，远程未缓存不产 src）与旧形态直拼（local-file:///）两条
+// 待拉通道，经 deps.resolveImageSrc 拉取就地补 src；失败置 data-remote-failed 显式占位
+// （无 src 不可见 = 静默丢图）；缓存命中短路（lookup 命中即 hook 已产出正确 URL）。
+describe('remote-host-parity E15/F-08-1: 远程图片异步 hydrate（渲染后扫 img 补 src）', () => {
+  // happy-dom + test-utils 默认挂载在脱离文档的根上（isConnected 恒 false）——hydrate 的
+  // 断连守卫（!img.isConnected → 跳过补写）会拦截全部属性写入；attachTo 真实连接树才能
+  // 驱动补写链。unmount 统一收尾（防 body 残留跨用例污染）。
+  const mounted: VueWrapper[] = []
+  afterEach(() => {
+    for (const w of mounted.splice(0)) w.unmount()
+  })
+
+  /** hydrate 用例挂载骨架：单帧增量 mock 产出含 img 的 text 段 + sessionId 注入，
+   *  flushRaf 驱动渲染链后 drain hydrate 异步链（nextTick → resolve await → 属性写回）。 */
+  async function mountWithImg(
+    imgHtml: string,
+    resolve: (sid: string, path: string) => Promise<string | undefined> = async () => undefined,
+    lookupImageSrc?: ChatViewDeps['lookupImageSrc'],
+  ): Promise<{ wrapper: VueWrapper; resolveImageSrc: ReturnType<typeof vi.fn> }> {
+    const renderMarkdownIncremental = vi.fn(
+      async (_source: string, cache: IncrementalMarkdownCache | null): Promise<IncResult & { cache: IncrementalMarkdownCache }> =>
+        incResult([], [seg('text', `<p>frame</p>${imgHtml}`, 0)], cache ?? emptyCache(1)),
+    )
+    const resolveImageSrc = vi.fn(resolve)
+    const wrapper = mount(MarkdownRenderer, {
+      props: { content: 'img-frame', sessionId: 's1' } as never,
+      attachTo: document.body,
+      global: {
+        provide: mockChatProvide({
+          renderMarkdownIncremental,
+          resolveImageSrc: resolveImageSrc as unknown as ChatViewDeps['resolveImageSrc'],
+          ...(lookupImageSrc ? { lookupImageSrc } : {}),
+        }),
+        stubs: {
+          MermaidRenderer: true,
+          AmbiguousFilePopover: { name: 'AmbiguousFilePopover', render: () => null },
+        },
+      },
+    })
+    mounted.push(wrapper)
+    await flushRaf()
+    await flush()
+    await nextTick()
+    return { wrapper, resolveImageSrc }
+  }
+
+  it('F-08-1 占位补 src 成功：resolve URL 到达 → img 就地补 src，占位标记摘除', async () => {
+    const path = '/remote-host/repo/docs/a.png'
+    const { wrapper, resolveImageSrc } = await mountWithImg(
+      `<img alt="a.png" data-remote-src="${encodeURIComponent(path)}">`,
+      async () => 'local-file:///cache/abc.png',
+    )
+    const img = wrapper.find('img')
+    expect(img.exists()).toBe(true)
+    expect(img.attributes('src')).toBe('local-file:///cache/abc.png')
+    expect(img.attributes('data-remote-src')).toBeUndefined()
+    expect(img.attributes('data-remote-failed')).toBeUndefined()
+    expect(resolveImageSrc).toHaveBeenCalledWith('s1', path)
+  })
+
+  it('拉取失败 → data-remote-failed 显式占位（不静默消失），占位标记摘除', async () => {
+    const { wrapper, resolveImageSrc } = await mountWithImg(
+      `<img alt="lost.png" data-remote-src="${encodeURIComponent('/remote-host/repo/lost.png')}">`,
+    )
+    expect(resolveImageSrc).toHaveBeenCalledTimes(1)
+    const img = wrapper.find('img')
+    expect(img.exists()).toBe(true)
+    expect(img.attributes('src')).toBeUndefined()
+    expect(img.attributes('data-remote-failed')).toBe('1')
+    expect(img.attributes('data-remote-src')).toBeUndefined()
+  })
+
+  it('缓存命中短路：lookupImageSrc 命中 → 不发起 resolve（hook 已产出正确 URL 的既定前提）', async () => {
+    const lookupImageSrc = vi.fn(() => 'local-file:///cache/hit.png')
+    const { wrapper, resolveImageSrc } = await mountWithImg(
+      `<img alt="hit.png" data-remote-src="${encodeURIComponent('/remote-host/repo/hit.png')}">`,
+      async () => undefined,
+      lookupImageSrc,
+    )
+    expect(lookupImageSrc).toHaveBeenCalledWith('s1', '/remote-host/repo/hit.png')
+    expect(resolveImageSrc).not.toHaveBeenCalled()
+    const img = wrapper.find('img')
+    expect(img.exists()).toBe(true)
+  })
+
+  it('旧形态直拼解码：local-file:/// src 解出绝对路径交 resolve，补写解析 URL', async () => {
+    const { wrapper, resolveImageSrc } = await mountWithImg(
+      `<img alt="b.png" src="local-file:///${encodeURIComponent('/remote-host/repo/docs/b.png')}">`,
+      async () => 'local-file:///cache/repulled.png',
+    )
+    expect(resolveImageSrc).toHaveBeenCalledWith('s1', '/remote-host/repo/docs/b.png')
+    const img = wrapper.find('img')
+    expect(img.exists()).toBe(true)
+    expect(img.attributes('src')).toBe('local-file:///cache/repulled.png')
+  })
+
+  it('非管线形态跳过：https src / 非法 %-序列（两条通道）均不发起 resolve（属性原样保留）', async () => {
+    const { wrapper, resolveImageSrc } = await mountWithImg(
+      `<img alt="x.png" src="https://cdn.example.com/x.png">`
+        + `<img alt="y.png" data-remote-src="%ZZ">`
+        + `<img alt="z.png" src="local-file:///%ZZ">`,
+    )
+    expect(resolveImageSrc).not.toHaveBeenCalled()
+    const imgs = wrapper.findAll('img')
+    expect(imgs).toHaveLength(3)
+    expect(imgs[0].attributes('src')).toBe('https://cdn.example.com/x.png')
+    expect(imgs[1].attributes('data-remote-src')).toBe('%ZZ')
+    expect(imgs[2].attributes('src')).toBe('local-file:///%ZZ')
+  })
+})
