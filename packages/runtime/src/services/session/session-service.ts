@@ -74,7 +74,7 @@ import { buildCrashDetailDigest, registerCrashLedgerAttachHooks } from './crash-
 // 后台任务数据域（background-task-sidebar D1/D2/D3/D8，u-runtime-rpc 组装）：
 // registry 读 + mtime 轮询 + kill 矩阵实现在 services/background-task/（u-runtime-svc），
 // 本 Facade 只做组装接线（组装点注释见构造器 backgroundTasks 赋值处）。
-import { BackgroundTaskService } from '../background-task/background-task-service.js'
+import { BackgroundTaskService, type BackgroundTaskOutputWatcher } from '../background-task/background-task-service.js'
 // backgroundTask:updated 广播组装（自本 Facade 行为保持迁出，max-lines 门禁——先例
 // crash-forensics-hooks.ts；组装点一行接线在 assembleSubmodules backgroundTasks 赋值处）。
 import { publishBackgroundTasksUpdate } from '../background-task/update-broadcast.js'
@@ -1019,6 +1019,15 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
   setMessageBus(bus: IMessageBus): void {
     this.messageBus = bus
     this.dispatcher.setMessageBus(bus)
+  }
+
+  /**
+   * 注入输出文件观测器（realtime-file-refresh E14，组合根在 sessionService 构造后调用）：
+   * 转发 BackgroundTaskService（订阅表与 refCount 归 service，fs.watch IO 归 infra）。
+   * 与 setMessageBus / setConfigService 同模式（setter 注入，避免破坏现有测试构造点）。
+   */
+  setOutputFileWatcher(watcher: BackgroundTaskOutputWatcher): void {
+    this.backgroundTasks.setOutputFileWatcher(watcher)
   }
 
   /**

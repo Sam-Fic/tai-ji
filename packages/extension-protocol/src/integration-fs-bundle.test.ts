@@ -350,6 +350,18 @@ describe('readOutputTail（单一签名 file + opts { maxBytes, maxLines }）', 
     expect(readOutputTail(join(freshTailDir(), 'missing.log'), { maxBytes: 100, maxLines: 10 })).toBeUndefined()
   })
 
+  it('FIFO 置换 → 立即返回 undefined 不挂起（P2-3：open 前 lstat 拒绝非常规文件）', () => {
+    if (process.platform === 'win32') return
+    const path = join(freshTailDir(), 'out.log')
+    const mkfifo = spawnSync('mkfifo', [path], { encoding: 'utf8' })
+    expect(mkfifo.status).toBe(0)
+    const { events, logger } = collectTailLogs()
+    // 修复前：statSync(FIFO).size=0 → openSync(O_RDONLY 无写者) 永久阻塞（进程被 timeout 强杀）
+    const result = readOutputTail(path, { maxBytes: 1024, maxLines: 10 }, logger)
+    expect(result).toBeUndefined()
+    expect(events.some((e) => e.level === 'warn' && e.event.includes('non-regular'))).toBe(true)
+  })
+
   it('残首行丢弃：窗口起点落在行中间时首行（必然不完整）被丢弃', () => {
     // 行1 'A'x100、行2 'B'x100、行3 'C'x10；maxBytes=10 → 窗口 74B 起点落在行2 中间
     const content = `${'A'.repeat(100)}\n${'B'.repeat(100)}\n${'C'.repeat(10)}`

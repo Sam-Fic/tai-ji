@@ -106,6 +106,20 @@ describe('GitExecutor.exec（异步化行为等价）', () => {
     expect(opts['timeout']).toBeUndefined()
   })
 
+  it('GIT_OPTIONAL_LOCKS=0 注入（realtime-file-refresh E18 / ARG-43）：git status 不再机会性写回 .git/index，切断 cwd 观测自触发环', async () => {
+    execFileMock.mockImplementation((_file, _args, _opts, cb) => {
+      cb?.(null, '', '')
+      return {} as ReturnType<typeof execFile>
+    })
+    const executor = new GitExecutor()
+
+    await executor.exec('/repo', 'status')
+    const opts = execFileMock.mock.calls.at(-1)?.[2] as { env?: Record<string, string> }
+    expect(opts.env?.['GIT_OPTIONAL_LOCKS']).toBe('0')
+    // 出站边界仍生效：runtime 自身凭据键不外泄给 git 子进程
+    expect(opts.env?.['TAIJI_RUNTIME_TOKEN']).toBeUndefined()
+  })
+
   it('异步性：执行挂起期间事件循环不被阻塞（pending promise 可被并发推进）', async () => {
     const executor = new GitExecutor()
     const pending = executor.exec('/repo', 'status')

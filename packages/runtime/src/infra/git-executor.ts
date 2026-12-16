@@ -50,7 +50,13 @@ export class GitExecutor implements IGitExecutor {
           // 默认隐式全量继承；改传构建器输出，同 shell-runner——白名单基座保 PATH/HOME
           // （R2），deny 兜底。extras 转发代理键与 SSH_AUTH_SOCK：fetch/push/commit
           // 在 corporate 代理与 ssh-agent 认证环境下的刚需（与 npm-git-installer 同源）。
-          env: buildOutboundChildEnv({ parentEnv: process.env, extras: pickProxyExtras(process.env) }),
+          // GIT_OPTIONAL_LOCKS=0（realtime-file-refresh E18 / ARG-43）：git status 会在锁可得时
+          // 机会性刷新并写回 .git/index；cwd 观测纳入 .git 后形成「status 写 index → fs 事件 →
+          // 重拉 status」自触发环，禁止可选锁即切断写回分量（status 输出不变，只禁机会性刷新）。
+          env: buildOutboundChildEnv({
+            parentEnv: process.env,
+            extras: { ...pickProxyExtras(process.env), GIT_OPTIONAL_LOCKS: '0' },
+          }),
         },
         (err: ExecFileException | null, stdout: string, stderr: string) => {
           if (!err) {

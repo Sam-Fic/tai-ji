@@ -21,10 +21,13 @@ function fixture(source: string): string {
 }
 
 describe('chat-log completeness mobile/renderer 直插源码扫描', () => {
+  // timeout 20s：本用例全量扫描 renderer/mobile-renderer 生产源码（千文件级），
+  // coverage-gate 测量运行（V8 插桩 + 包内 3 worker 并发）实测破 vitest 默认 5s 预算；
+  // 其余用例扫 tmp fixture，保持默认预算
   it('当前生产源码零未登记 appendSystemNotice / liveOnly 直插', () => {
     const root = new URL('../../../../../../', import.meta.url).pathname
     expect(findUnregisteredDirectInserts(root)).toEqual([])
-  })
+  }, 20_000)
 
   it('未登记 appendSystemNotice 直插点报红', () => {
     expect(findUnregisteredDirectInserts(fixture("chatStore.appendSystemNotice('s1', 'x')\n")))

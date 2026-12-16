@@ -73,6 +73,36 @@ function cloneNode(n: FileNode): FileNode {
   return { ...n, children: n.children?.map(cloneNode) }
 }
 
+/** mock 文件内容生成（按 path 差异化，E2E 可断言不同文件显示不同内容）。 */
+function mockFileContent(path: string): string {
+  // E2E T6.10 XSS 断言：含 <script> 的内容应被转义不执行（DetailPane 禁 v-html）
+  if (path.includes('xss') || path.includes('script')) {
+    return '<script>alert("xss")</script>\nconst x = 1'
+  }
+  const ext = path.split('.').pop() ?? ''
+  if (ext === 'ts') return `// ${path}\nexport function main(): void {\n  console.log('hello')\n}\n`
+  if (ext === 'json') return `{\n  "name": "sample",\n  "version": "1.0.0"\n}\n`
+  if (ext === 'md') return `# ${path}\n\nSample markdown content.\n`
+  return `// mock content for ${path}`
+}
+
+/**
+ * mock 稳定 etag（与 real FileService `${mtimeMs}-${size}` 同构形态：`<size>-<hash>`）：
+ * 同内容同 etag、内容变即变，使 mock 模式下 ifNoneMatch / notModified 短路与图片 ?v=<etag> 可达。
+ */
+const FNV1A_OFFSET_BASIS = 0x811c9dc5
+const FNV1A_PRIME = 0x01000193
+
+function mockFileEtag(content: string): string {
+  let hash = FNV1A_OFFSET_BASIS
+  for (let i = 0; i < content.length; i += 1) {
+    hash ^= content.charCodeAt(i)
+    hash = Math.imul(hash, FNV1A_PRIME)
+  }
+  const HEX_RADIX = 16
+  return `${content.length}-${(hash >>> 0).toString(HEX_RADIX)}`
+}
+
 export const file = {
   async tree(_sessionId: string): Promise<FileNode[]> {
     await sleep(TIMING.ack)
@@ -93,18 +123,18 @@ export const file = {
    * 读文件内容（UC-6 前置）。
    * 有 sessionId → 文件树预览（cwd 内），按 path 返回模拟内容（含 <script> 用于 XSS 断言 T6.10）
    * 无 sessionId → BC-3 白名单（skill 预览）
+   * etag / ifNoneMatch / notModified（realtime-file-refresh E5）：与 real file.read 契约一致——
+   * 恒回稳定 etag；ifNoneMatch 命中时回 notModified=true + content 空串（零内容重传）。
    */
-  async read(path: string, _sessionId?: string): Promise<{ content: string; truncated: boolean }> {
+  async read(
+    path: string,
+    _sessionId?: string,
+    ifNoneMatch?: string,
+  ): Promise<{ content: string; truncated: boolean; etag?: string; notModified?: boolean }> {
     await sleep(TIMING.ack)
-    // E2E T6.10 XSS 断言：含 <script> 的内容应被转义不执行（DetailPane 禁 v-html）
-    if (path.includes('xss') || path.includes('script')) {
-      return { content: '<script>alert("xss")</script>\nconst x = 1', truncated: false }
-    }
-    // 按 path 返回差异化内容（E2E 可断言不同文件显示不同内容）
-    const ext = path.split('.').pop() ?? ''
-    if (ext === 'ts') return { content: `// ${path}\nexport function main(): void {\n  console.log('hello')\n}\n`, truncated: false }
-    if (ext === 'json') return { content: `{\n  "name": "sample",\n  "version": "1.0.0"\n}\n`, truncated: false }
-    if (ext === 'md') return { content: `# ${path}\n\nSample markdown content.\n`, truncated: false }
-    return { content: `// mock content for ${path}`, truncated: false }
+    const content = mockFileContent(path)
+    const etag = mockFileEtag(content)
+    if (ifNoneMatch === etag) return { content: '', truncated: false, etag, notModified: true }
+    return { content, truncated: false, etag }
   },
 }

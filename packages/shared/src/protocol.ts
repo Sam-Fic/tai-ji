@@ -18,6 +18,7 @@ import type { Segment } from './segments'
 import type { SessionTurnPhase } from './session-occupancy'
 import type { PiEntry, PiMessageEntry, PiToolCallEntryForm } from './pi-entry'
 import type { FileNode } from './file-tree'
+import type { FileChangedPayload } from './file-changed'
 // 领域 DTO 已下沉到各自领域文件（E2 架构候选）：protocol.ts 仅保留 type→payload 映射 SSOT，
 // 领域形状（ExtensionInfo / GitStatusResult / PluginInfo …）按领域就近归属。
 import type { ExtensionInfo, RecommendedExtension, ExtensionInteractMethod, ExtensionUpgradeResult } from './extension'
@@ -457,8 +458,11 @@ export type ClientMessageType =
   | 'aggregation.getRouteView' | 'aggregation.saveRoute' | 'aggregation.deleteRoute'
   // backgroundTask 域（docs/architecture/background-task-sidebar-view.md §3.3 D3，u-proto）：后台命令
   // 侧边栏的拉取/操作 RPC——list 拉全量并隐式把 session 加入 runtime watched 集合（D8③）；
-  // output 按字节窗口 tail 输出尾部；kill 走 D6 分支矩阵。回执/广播登记见 ServerMessageType。
+  // output 按字节窗口 tail 输出尾部；kill 走 D6 分支矩阵；outputWatch / outputUnwatch 为
+  // realtime-file-refresh E12 需求驱动订阅（打开 bashTask tab 订阅、关闭/终态退订）。回执/广播
+  // 登记见 ServerMessageType。
   | 'backgroundTask.list' | 'backgroundTask.output' | 'backgroundTask.kill'
+  | 'backgroundTask.outputWatch' | 'backgroundTask.outputUnwatch'
   // btw.*（btw-question 设计 D6，M2-a 协议根节点；W4b 线枚举帧退役）：btw 旁路线 2 个
   // 控制帧——create（建线 + fork 主会话当前进度）/ remove（关线销毁，单线级联）。
   // ack 必回（ReplyPayloadMap 两帧全登记）。发送复用 message.send（sessionId = btw 线
@@ -519,6 +523,7 @@ export const CLIENT_MESSAGE_TYPES = [
   'aggregation.deleteRoute', 'aggregation.getRouteView', 'aggregation.saveRoute',
   // ── backgroundTask 域 ──
   'backgroundTask.kill', 'backgroundTask.list', 'backgroundTask.output',
+  'backgroundTask.outputUnwatch', 'backgroundTask.outputWatch',
   // ── btw 域 ──
   'btw.create', 'btw.remove',
   // ── canvas 域 ──
@@ -1596,7 +1601,9 @@ export interface ClientMessageMap {
   'plugin.cancelInstall': { pluginId: string }
   // plugin.listVersions：版本下拉数据源（packageName = npm 包名，scoped 形态原样）。
   'plugin.listVersions': { packageName: string }
-  'file.read': { path: string; sessionId?: string }
+  // ifNoneMatch（realtime-file-refresh E5）：上次回执的 etag，读层新鲜度判据（VS Code
+  // FILE_NOT_MODIFIED_SINCE 同款）——失效重拉 / 补偿刷新把「未变文件」从 ≤1MB 读降为一次 stat。
+  'file.read': { path: string; sessionId?: string; ifNoneMatch?: string }
   'file.tree': { sessionId: string }
   'file.tree.expand': { sessionId: string; path: string }
   /** file.search：composer $ 文件候选，全量递归当前 cwd（受 ignore 过滤 + 深度上限 8 + DoS 上限 5000）*/
@@ -1834,6 +1841,11 @@ export interface ClientMessageMap {
   'backgroundTask.output': { sessionId: string; taskId: string; maxBytes?: number }
   // kill：终止任务（D6 分支矩阵；reason 回执语义见 BackgroundTaskKillReason）。
   'backgroundTask.kill': { sessionId: string; taskId: string }
+  // outputWatch / outputUnwatch（realtime-file-refresh E12）：输出文件观测的需求驱动订阅——
+  // runtime 按 (sessionId, taskId) refCount（首个订阅挂 fs.watch，归零 / 任务终态 / session
+  // 删除关闭；无订阅者零观测零帧）。条目不存在或已终态 → reply watching=false（幂等，不报错）。
+  'backgroundTask.outputWatch': { sessionId: string; taskId: string }
+  'backgroundTask.outputUnwatch': { sessionId: string; taskId: string }
   // ── btw.*（btw-question D6 控制帧，M2-a；W4b 线枚举帧退役后剩 create/remove 两帧）──
   // ack 必回：两帧在 ReplyPayloadMap 全登记（create payload 消费型、remove ack 型）；
   // 失败走统一 error envelope（错误契约 D10）。线枚举（原 btw.list { mainSid }）已随
@@ -2284,7 +2296,21 @@ export type ServerMessageType =
   // 对齐 extension:widgetGui），payload 单对象必带 sessionId（架构规则 7），
   // 经 IMessageBus.publish(sessionId, msg) session 级定向推。
   | 'backgroundTask.tasks' | 'backgroundTask.outputResult' | 'backgroundTask.killResult'
+  | 'backgroundTask.outputWatchResult' | 'backgroundTask.outputUnwatchResult'
   | 'backgroundTask:updated'
+  // backgroundTask:outputChanged（realtime-file-refresh E13）：被订阅任务的输出日志文件本
+  // IO 轮次有写入的提示帧（Server→Client 冒号 camelCase 同族；payload 单对象 {sessionId, taskId}
+  // 不带输出内容——拉为主 ADR-0097，允许丢失）。只在 ≥1 订阅者时发布（无订阅者零帧）。未入
+  // TOPIC_TABLE → topicOf fallback 'stream'（入 ring 占 seq，幂等提示帧重放无害）。exit 边沿
+  // 仍以 backgroundTask:updated 为准（updated 到达也 re-tail，保证退出后最终输出）。
+  | 'backgroundTask:outputChanged'
+  // file:changed（realtime-file-refresh 设计实体 E1）：session cwd 内容失效提示帧（Server→Client
+  // 冒号 camelCase 同族；payload 单对象必带 sessionId，经 IMessageBus.publish(sessionId, msg)
+  // 定向推）。只带 type / path 不带内容（ADR-0097 推 = 性能提示，允许丢失）；type 沿用 fs.watch
+  // 词汇但仅作提示不作语义（darwin 文件内容修改也报 rename），消费方一律按 path 裁决。
+  // all:true = 本轮路径数超上限折叠为全量失效提示（changes 为空数组，不省略）。未入 TOPIC_TABLE →
+  // topicOf fallback 'stream'（入 ring 占 seq、断连可回放，幂等提示帧重放无害）。
+  | 'file:changed'
   // readiness 域（startup-readiness-and-current-state 设计 §7.1/D1，u-m0 M0 契约期定形，
   // 实装随 M2）：readiness = 拉取 RPC reply（与 ClientMessageType 的 'runtime.readiness'
   // request 同名——payload 消费型同名模式），同时是初始推送 readiness 段的帧型
@@ -4064,9 +4090,12 @@ export interface ServerMessageMapBase {
   // requests 元素是 runtime PendingUIRequest（runtime 专有类型，未下沉 shared），
   // 用 unknown[] 保持 shared 依赖最小化（与 extension.ui_request 的 askUserQuestions:unknown[] 先例一致）。
   'extension.pendingRequests': { sessionId: string; requests: unknown[] }
-  // file.read:result：file.read reply（file-message-handler.ts:86 reply { content, truncated, path }，runtime 不发 sessionId）。
+  // file.read:result：file.read reply（file-message-handler.ts:86 reply { content, truncated, path }；runtime 不发 sessionId）。
   // sessionId optional 对齐前端 file.ts:47 register（无 sessionId）+ rpc-type-pairing.test U1（带 sessionId 样本）。
-  'file.read:result': { sessionId?: string; content: string; truncated: boolean; path: string }
+  // etag / notModified（realtime-file-refresh E5）：etag = `${mtimeMs}-${size}`（双判据，fact-check I-08）；
+  // notModified=true 时 content 为空串、etag 等于请求值——旧 runtime（无 etag 字段）混合版本期两字段缺省，
+  // 消费方按 undefined 处理（字段缺失 = 无值纪律）。
+  'file.read:result': { sessionId?: string; content: string; truncated: boolean; path: string; etag?: string; notModified?: boolean }
   // config.scannedSkills：scanSkills reply（settings-message-handler.ts:69 reply { skills, success: true }）。
   // skills 是扫描发现结果，形状为 ScannedSkillInfo（含 sourceType/alreadyImported），非已加载的 SkillInfo。
   'config.scannedSkills': { skills: ScannedSkillInfo[]; success: boolean }
@@ -4268,12 +4297,22 @@ export interface ServerMessageMapBase {
   'backgroundTask.outputResult': { sessionId: string; taskId: string; text: string; truncated: boolean; lost: boolean }
   // backgroundTask.kill 的 reply（D6 分支矩阵回执；reason 语义见 BackgroundTaskKillReason）。
   'backgroundTask.killResult': { sessionId: string; taskId: string; killed: boolean; reason: BackgroundTaskKillReason }
+  // backgroundTask.outputWatch / outputUnwatch 的 reply：watching = 本次调用后的观测态
+  // （false = 无订阅 / 条目不存在 / 已终态 / 输出文件不可挂载）。
+  'backgroundTask.outputWatchResult': { sessionId: string; taskId: string; watching: boolean }
+  'backgroundTask.outputUnwatchResult': { sessionId: string; taskId: string; watching: boolean }
+  // backgroundTask:outputChanged：被订阅任务输出文件写入的 session 级提示帧（realtime-file-refresh
+  // E13）。只带 sessionId + taskId，不带内容；与 backgroundTask:updated 并列（exit 边沿以后者为准）。
+  'backgroundTask:outputChanged': { sessionId: string; taskId: string }
   // backgroundTask:updated：registry 变更的 session 级广播（Server→Client 冒号 camelCase，
   // 命名规则同族；经 IMessageBus.publish(sessionId, msg) 定向推）。
   // 广播只做增量刷新、不做唯一真相——renderer 切换/激活 session 后仍须主动 list 拉取
   //（架构约定「runtime broadcast 时序竞争」C6：拉取兜底是唯一真相入口）。
   // corrupted 语义与 backgroundTask.tasks 同源（损坏空表标记，S7）；缺省/false = 正常拍。
   'backgroundTask:updated': { sessionId: string; tasks: BackgroundTaskRegistryEntry[]; corrupted?: boolean }
+  // file:changed：session cwd 内容失效提示（realtime-file-refresh E1；形状 = FileChangedPayload）。
+  // changes 为空且 all=true 表示路径集超 FILE_CHANGED_PATH_LIMIT 折叠；消费方对全部可见面重拉。
+  'file:changed': FileChangedPayload
 
   // ── readiness 域（startup-readiness-and-current-state 设计 §7.1/D1，u-m0 M0 契约期）──
   // readiness：拉取 RPC reply + 初始推送 readiness 段共用帧型（sendInitialState 批内
@@ -4824,6 +4863,8 @@ export interface ReplyPayloadMap {
   'backgroundTask.list': ServerMessageMap['backgroundTask.tasks']
   'backgroundTask.output': ServerMessageMap['backgroundTask.outputResult']
   'backgroundTask.kill': ServerMessageMap['backgroundTask.killResult']
+  'backgroundTask.outputWatch': ServerMessageMap['backgroundTask.outputWatchResult']
+  'backgroundTask.outputUnwatch': ServerMessageMap['backgroundTask.outputUnwatchResult']
   // ── delivery 域（投递所有权内核 D5，u-contracts 契约先行；行为实现归 u1/u2/u3a）──
   // 四 RPC 全部 payload 消费型，reply 与 request 同名（backgroundTask 域同款模式）。
   // 同步失败走 error envelope（内核 FIFO 无界接受，正常路径无拒绝 reply 态——D5）。

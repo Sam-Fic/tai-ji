@@ -66,7 +66,7 @@ import { buildSessionSnapshotReply } from '../services/session/session-snapshot.
  */
 export type BackgroundTaskRpcPort = Pick<
   BackgroundTaskService,
-  'listTasks' | 'getOutputTail' | 'killTask' | 'markWatched'
+  'listTasks' | 'getOutputTail' | 'killTask' | 'markWatched' | 'outputWatch' | 'outputUnwatch'
 >
 
 /**
@@ -640,11 +640,14 @@ export class SessionMessageHandler {
     'delivery.resync': (msg, ws) => this.handleDeliveryResync(msg, ws),
     'delivery.peek': (msg, ws) => this.handleDeliveryPeek(msg, ws),
     'delivery.edit': (msg, ws) => this.handleDeliveryEdit(msg, ws),
-    // backgroundTask 域（background-task-sidebar D3，u-runtime-rpc）：后台命令拉取/详情/终止 3 RPC。
+    // backgroundTask 域（background-task-sidebar D3，u-runtime-rpc）：后台命令拉取/详情/终止 3 RPC
+    // + realtime-file-refresh E12 输出观测订阅 2 RPC（outputWatch / outputUnwatch）。
     // 变更广播不经此处（SessionService 组装的 onTasksChanged → bus.publish 单向推送）。
     'backgroundTask.list': (msg, ws) => this.handleBackgroundTaskList(msg, ws),
     'backgroundTask.output': (msg, ws) => this.handleBackgroundTaskOutput(msg, ws),
     'backgroundTask.kill': (msg, ws) => this.handleBackgroundTaskKill(msg, ws),
+    'backgroundTask.outputWatch': (msg, ws) => this.handleBackgroundTaskOutputWatch(msg, ws),
+    'backgroundTask.outputUnwatch': (msg, ws) => this.handleBackgroundTaskOutputUnwatch(msg, ws),
   }
 
   /**
@@ -1200,6 +1203,35 @@ export class SessionMessageHandler {
       taskId: msg.payload.taskId,
       killed: result.killed,
       reason: result.reason,
+    })
+  }
+
+  private async handleBackgroundTaskOutputWatch(msg: Extract<ClientMessage, { type: 'backgroundTask.outputWatch' }>, ws: WsType): Promise<void> {
+    // 输出文件观测订阅（realtime-file-refresh E12）：需求驱动——首个订阅使 runtime 对任务
+    // outputFile 挂 fs.watch（refCount 合并多订阅方）。reply watching = 本次调用后的观测态
+    // （条目不存在 / 已终态 / 不可挂载 → false，幂等不报错）。
+    const watchSid = msg.payload.sessionId
+    const port = this.requireBackgroundTasks(ws, msg, watchSid)
+    if (!port) return
+    const watching = port.outputWatch(watchSid, msg.payload.taskId)
+    return this.ctx.reply(ws, msg.id, 'backgroundTask.outputWatchResult', {
+      sessionId: watchSid,
+      taskId: msg.payload.taskId,
+      watching,
+    })
+  }
+
+  private async handleBackgroundTaskOutputUnwatch(msg: Extract<ClientMessage, { type: 'backgroundTask.outputUnwatch' }>, ws: WsType): Promise<void> {
+    // 退订输出观测（refCount −1，归零关闭 watcher；任务终态 / session 删除已自动清理时
+    // 幂等回 watching=false）。
+    const unwatchSid = msg.payload.sessionId
+    const port = this.requireBackgroundTasks(ws, msg, unwatchSid)
+    if (!port) return
+    const watching = port.outputUnwatch(unwatchSid, msg.payload.taskId)
+    return this.ctx.reply(ws, msg.id, 'backgroundTask.outputUnwatchResult', {
+      sessionId: unwatchSid,
+      taskId: msg.payload.taskId,
+      watching,
     })
   }
 

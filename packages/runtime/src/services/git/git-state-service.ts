@@ -13,6 +13,11 @@
  *      超时/不可用等瞬态失败**不写**（git 稍后可能恢复，缓存不会因失败写入错误值）。
  * 3. invalidate(sessionId)（D4-3）：写操作后调用，清该 session 的缓存与在途条目。在途条目被标记
  *    dead——完成后不回写缓存，防止「失效后旧值复活」竞态。
+ *    invalidateByCwd(cwd)（realtime-file-refresh F7 / E10）：cwd 范围失效（CwdWatcher fs 事件 /
+ *    checkout）——除清同 cwd 全部 session 缓存与在途条目外，同批清「非仓库」负缓存（cwd 内容变化
+ *    可能改变「是否仓库」判定：.git 创建 / 改名 / 删除），使下一次 getStatus 重新探测。
+ *    曾经探测为仓库的 cwd（knownRepoCwds）丢失 .git 后不静默落 fallback（isRepo=false），而是经
+ *    gitUnavailableReason 显式报不可用（面板可读错误态）；恢复由下一次失效边沿重探（不写负缓存）。
  *
  * 4. repo 观测器（缓存治理批 4 U10）：branch / worktree / bare 判定的单一观测源——内嵌
  *    GitRepoObserver（单 per-cwd 缓存，解析经 IGitRepoResolver），并实现 IGitRepoObserver 作为
@@ -51,7 +56,7 @@ const STATUS_CACHE_MAX_SIZE = 500
 const NOT_REPO_TTL_MS = 60_000
 /** getStatus 缓存键分隔符（sessionId 与 cwd 都可能含 '/'，用 NUL 防拼接歧义）。 */
 const KEY_SEP = '\0'
-/** git fatal 类错误统一退出码（非仓库 / bad object / index.lock 冲突等 fatal 均为 128，与 locale 无关——实测依据见 maybeMarkNotRepo 注释）。 */
+/** git fatal 类错误统一退出码（非仓库 / bad object / index.lock 冲突等 fatal 均为 128，与 locale 无关——实测依据见 classifyNotRepo 注释）。 */
 const GIT_FATAL_EXIT_CODE = 128
 
 /** getStatus 的在途条目：dead 标记用于 invalidate 竞态防护（完成后不回写缓存）。 */
@@ -84,6 +89,12 @@ export interface GitStateServiceOptions {
  */
 type GetStatusOutcome = { result: GitStatusResult | null; unavailableReason?: string }
 
+/**
+ * 「曾经是仓库的 cwd 丢失 .git」的不可用原因（realtime-file-refresh G5 / F7）：与真非仓库
+ * （fallbackResult，无 reason，git tab 走空态）区分——前端据此显示 git-unavailable 错误提示。
+ */
+const REPO_LOST_REASON = 'not_a_repo: 当前目录已不是 git 仓库（.git 缺失或已改名）'
+
 export class GitStateService implements IGitStateService, IGitRepoObserver {
   private readonly executor: IGitExecutor
   /** 具体类型：写失效钩子（invalidateByCwd）需触达 port 面之外的 invalidateCwd。 */
@@ -104,6 +115,11 @@ export class GitStateService implements IGitStateService, IGitRepoObserver {
   /** cwd → 判定为非仓库的时刻（ms）。
    * 2026-09-14 内存审计复核：量级维持可控，维持不治裁决（ADR-0069，原审计文档已删除 git 可追溯） */
   private readonly notRepoCache = new Map<string, number>()
+  /**
+   * 曾经探测为 git 仓库的 cwd 集合（容量帽同 statusCache，pruneCache 随活跃集合收缩）：
+   * 用于区分「从未是仓库」（静默 isRepo=false 空态）与「曾显示变更集后丢 .git」（显式不可用提示）。
+   */
+  private readonly knownRepoCwds = new Set<string>()
 
   constructor(opts: GitStateServiceOptions) {
     this.executor = opts.executor
@@ -126,7 +142,7 @@ export class GitStateService implements IGitStateService, IGitRepoObserver {
     try {
       const res = await this.execGit(cwd, 'status', ['--porcelain'])
       if (res.exitCode !== 0) {
-        this.maybeMarkNotRepo(cwd, res)
+        this.classifyNotRepo(cwd, res)
         return null
       }
       // 探测成功 = cwd 实为仓库：清掉旧负缓存（此前误判/目录被 git init 后 force 重探的场景），
@@ -156,7 +172,7 @@ export class GitStateService implements IGitStateService, IGitRepoObserver {
     try {
       const res = await this.execGit(cwd, 'diff', ['--numstat', 'HEAD'])
       if (res.exitCode !== 0) {
-        this.maybeMarkNotRepo(cwd, res)
+        this.classifyNotRepo(cwd, res)
         return null
       }
       return new Map(parseNumstatEntries(res.stdout).map((e) => [e.path, e]))
@@ -172,7 +188,10 @@ export class GitStateService implements IGitStateService, IGitRepoObserver {
     const key = statusCacheKey(sessionId, cwd)
     const cached = this.statusCache.get(key)
     if (cached) {
-      if (Date.now() - cached.ts < this.statusTtlMs) return cached.result
+      if (Date.now() - cached.ts < this.statusTtlMs) {
+        this.rememberRepoCwd(cwd)
+        return cached.result
+      }
       // 过期即删（W16 审查 Fix-3）：TTL miss 清掉旧条目，后续重写走 set 追加到 Map 尾部——
       // Map 对已有 key 的 set 不换位，不删则重写条目滞留原位，破坏下方驱逐序的「迭代序 = 最后
       // 写入时间升序」不变量（first key 将不再是最旧条目）
@@ -183,6 +202,8 @@ export class GitStateService implements IGitStateService, IGitRepoObserver {
 
     const entry: InflightGetStatus = { dead: false, promise: Promise.resolve(fallbackResult(sessionId)) }
     entry.promise = this.runGetStatus(sessionId, cwd).then((outcome) => {
+      // 仓库事实：后续该 cwd 丢 .git 时按「仓库丢失」显式报不可用（不静默空态）
+      if (outcome.result?.isRepo) this.rememberRepoCwd(cwd)
       // 降级路径（非仓库 / 不可用）不缓存；invalidate 判死的执行不回写（防旧值复活竞态）
       if (outcome.result !== null && !entry.dead) {
         this.evictStatusCacheIfFull()
@@ -217,7 +238,20 @@ export class GitStateService implements IGitStateService, IGitRepoObserver {
         ['--porcelain=v1', '-z', '-b', '--untracked-files=all'],
       )
       if (statusRes.exitCode !== 0) {
-        this.maybeMarkNotRepo(cwd, statusRes)
+        // 曾探测为仓库的 cwd：status 失败一律显式报不可用（不静默落 isRepo=false 空态）——
+        // 判据用「已知仓库 + 非零退出」而非 stderr 文案正则（zh 环境 git 输出「致命错误：不是 git 仓库」，
+        // 英文 not a git repository 正则不命中）。覆盖 cwd 变非仓库 / git 不可用 / fatal 错误；
+        // 不写负缓存（恢复靠下一次失效边沿重探，无 60s 陈旧窗）。realtime-file-refresh G5 / F7
+        if (this.knownRepoCwds.has(cwd)) {
+          return {
+            result: null,
+            unavailableReason:
+              statusRes.exitCode === GIT_FATAL_EXIT_CODE
+                ? REPO_LOST_REASON
+                : `git_failed: git status 退出码 ${statusRes.exitCode}`,
+          }
+        }
+        this.classifyNotRepo(cwd, statusRes)
         return { result: null }
       }
       const { branch, files } = parseGitStatus(statusRes.stdout)
@@ -260,13 +294,16 @@ export class GitStateService implements IGitStateService, IGitRepoObserver {
   }
 
   /**
-   * perf W17：session-less 写操作（checkoutCwd）按 cwd 后缀失效，覆盖共享该 cwd 的所有 session。
-   * 批 4 U10：写失效同步打观测器单点（checkout 换分支后 readGitInfo 下一次读即新值——旧
-   * gitInfoCache 无任何写失效通道，此处为合并后的结构性补齐）。
+   * 按 cwd 失效（perf W17 写失效 / realtime-file-refresh F7 CwdWatcher fs 事件失效）：清该 cwd
+   * 全部 session 的 statusCache 与在途条目（dead 标记防旧值复活），覆盖共享该 cwd 的所有 session；
+   * 批 4 U10：同步打观测器单点（checkout 换分支后 readGitInfo 下一次读即新值）。
+   * cwd 内容变化可能改变「是否仓库」判定（.git 创建 / 改名 / 删除）——负缓存同批清除，下一次
+   * getStatus 重新探测（不清则 60s 内 .git 恢复 / 出现都被负缓存静默吞掉）。
    */
   invalidateByCwd(cwd: string): void {
     this.dropKeysWith((key) => key.endsWith(`${KEY_SEP}${cwd}`))
     this.repoObserver.invalidateCwd(cwd)
+    this.notRepoCache.delete(cwd)
   }
 
   // ── repo 观测器 service 面（IGitRepoObserver）────────────────────────────
@@ -278,6 +315,9 @@ export class GitStateService implements IGitStateService, IGitRepoObserver {
 
   pruneCache(existingCwds: Set<string>): void {
     this.repoObserver.pruneCache(existingCwds)
+    for (const cwd of this.knownRepoCwds) {
+      if (!existingCwds.has(cwd)) this.knownRepoCwds.delete(cwd)
+    }
   }
 
   /**
@@ -294,7 +334,18 @@ export class GitStateService implements IGitStateService, IGitRepoObserver {
         this.inflightGetStatus.delete(key)
       }
     }
-    // 负缓存不清：写操作（stage/commit/checkout…）不改变「是否仓库」判定，语义稳定
+    // 负缓存不在此清：session 级失效（stage/commit 等写操作）不改变「是否仓库」判定；
+    // cwd 级失效（内容变化）由 invalidateByCwd 单独清负缓存——见该方法注释
+  }
+
+  /** 记录「该 cwd 曾探测为仓库」（容量帽同 statusCache，oldest-insert 驱逐）。 */
+  private rememberRepoCwd(cwd: string): void {
+    if (this.knownRepoCwds.has(cwd)) return
+    if (this.knownRepoCwds.size >= this.statusCacheMaxSize) {
+      const oldest = this.knownRepoCwds.values().next().value
+      if (oldest !== undefined) this.knownRepoCwds.delete(oldest)
+    }
+    this.knownRepoCwds.add(cwd)
   }
 
   /**
@@ -315,7 +366,9 @@ export class GitStateService implements IGitStateService, IGitRepoObserver {
   }
 
   /**
-   * 仅「确定非仓库」写负缓存；超时/不可用等瞬态失败不写（缓存不因失败写入错误值）。
+   * 仅「确定非仓库」写负缓存（exit 128 + 官方英文文案；locale 文案不匹配则不写——保守行为）；
+   * 超时/不可用等瞬态失败不写（缓存不因失败写入错误值）。仅用于从未探测为仓库的 cwd——
+   * 已知仓库的 status 失败在 runGetStatus 已先行分流为显式不可用（不触本方法、不写负缓存）。
    *
    * 判据 = exitCode 128（git fatal 类统一退出码）**且** stderr 含英文官方文案（W16 审查 Fix-2，
    * 实测依据：zh_CN 环境输出「致命错误：不是 git 仓库」退出码同为 128）。双条件的取舍：
@@ -326,7 +379,7 @@ export class GitStateService implements IGitStateService, IGitRepoObserver {
    *   （代价仅 locale 环境下每 turn 多一次 spawn 探测）；128 单条件兜底排除「stderr 恰含同文案
    *   的非 git fatal 形态」（如 wrapper 输出）误写。
    */
-  private maybeMarkNotRepo(cwd: string, res: GitExecutorResult): void {
+  private classifyNotRepo(cwd: string, res: GitExecutorResult): void {
     if (res.exitCode === GIT_FATAL_EXIT_CODE && /not a git repository/i.test(res.stderr)) {
       this.notRepoCache.set(cwd, Date.now())
     }
@@ -353,7 +406,8 @@ function fallbackResult(sessionId: string): GitStatusResult {
 /**
  * git 探测失败（不可用/超时/未知异常）的降级结果（RT-8#5）：形状同 fallbackResult，但携带
  * gitUnavailableReason——与「真非仓库」区分（仅 exit 128 + 官方英文文案才判非仓库，
- * 见 maybeMarkNotRepo），前端据此显示「Git 不可用」而非「非 git 仓库」。
+ * 见 classifyNotRepo；曾为仓库的 cwd 丢 .git 也走本形状，reason 以 not_a_repo: 前缀标示），
+ * 前端据此显示「Git 不可用 / 不可用提示」而非「非 git 仓库」空态。
  */
 function unavailableResult(sessionId: string, reason: string): GitStatusResult {
   return { ...fallbackResult(sessionId), gitUnavailableReason: reason }

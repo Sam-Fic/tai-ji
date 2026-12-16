@@ -28,6 +28,7 @@
  *   归一后判定语义 = 物理路径包含关系。expandDir 保持词法判定不变。
  */
 import { resolve as resolvePath, join, relative, isAbsolute } from 'node:path'
+import { sanitizeLogValue } from '@taiji/shared'
 import type { FileNode } from '@taiji/shared'
 import type { IgnoreMatcher } from '../infra/fs/ignore-parser.js'
 import { compileIgnoreRules, matchPath } from '../infra/fs/ignore-parser.js'
@@ -167,10 +168,16 @@ export class FileService implements IFileService {
    *
    * ignore 策略：始终返回所有节点，对 .gitignore 命中的节点标记 `ignored=true`，
    * 前端全量显示（2026-10-15 裁决：showIgnored 过滤开关退役，跟踪态由文件名颜色区分）。
+   * @param onCwdResolved cwd 解析成功后的即时回调（realtime-file-refresh E4 observeCwd 挂点）：
+   *   handler 经此回传把 cwd 带进 CwdWatcher 挂载集合（在真实 IO 之前调用，读与观测起点
+   *   零漏事件窗）。挂点由 service 回传而非 handler 自定位：同一次 RPC 只解析一次 session→cwd，
+   *   冷读态（内存活跃表未命中）不产生第二次 scanPiSessions 全扫。失败路径（session 不存在 /
+   *   btw 不在册）在 requireCwd 抛错，不触发回调。
    * @throws FileError('session_not_found' | 'permission_denied')
    */
-  async listTree(sessionId: string): Promise<FileNode[]> {
+  async listTree(sessionId: string, onCwdResolved?: (cwd: string) => void): Promise<FileNode[]> {
     const cwd = this.requireCwd(sessionId)
+    onCwdResolved?.(cwd)
     // 越界守门（NFR-AC-S2 统一守门，cwd 自身恒在子树内，守门为一致性）
     if (!isUnderOrEqual(cwd, cwd)) throw new FileError('out_of_cwd', cwd)
     const matcher = await this.loadMatcher(cwd)
@@ -192,8 +199,9 @@ export class FileService implements IFileService {
    * 同 listTree 的 ignore 策略：始终返回所有节点并标记 ignored=true。
    * @throws FileError('out_of_cwd' | 'session_not_found' | 'permission_denied')
    */
-  async expandDir(sessionId: string, path: string): Promise<FileNode[]> {
+  async expandDir(sessionId: string, path: string, onCwdResolved?: (cwd: string) => void): Promise<FileNode[]> {
     const cwd = this.requireCwd(sessionId)
+    onCwdResolved?.(cwd)
     const resolvePath_ = resolvePath(cwd, path)
     if (!isUnderOrEqual(cwd, resolvePath_)) throw new FileError('out_of_cwd', path) // 越界统一守门
     const relParent = relative(cwd, resolvePath_) || '' // 相对 cwd 的目录路径（无前导斜杠）
@@ -204,10 +212,19 @@ export class FileService implements IFileService {
   /**
    * 读文件内容（UC-6 前置，#7，AC-7.1/7.3）。越界守门 + >1MB 截断。
    * W1b 范围：cwd 越界守门 + 读取 + 截断。BC-3 白名单（~/.agents/skills 等）W2 补。
+   * realtime-file-refresh E5：ifNoneMatch 读层新鲜度判据——etag = `${mtimeMs}-${size}`
+   * （双判据，fact-check I-08 / ARG-24 VS Code 同款；stat 本就为截断判定而做，零额外 IO）。
+   * 命中即返回 notModified=true + content 空串 + etag 等于请求值（零内容重传），不执行 readFile。
    * @throws FileError('out_of_cwd' | 'not_found' | 'permission_denied' | 'read_failed')
    */
-  async readFile(sessionId: string, path: string): Promise<{ content: string; truncated: boolean }> {
+  async readFile(
+    sessionId: string,
+    path: string,
+    ifNoneMatch?: string,
+    onCwdResolved?: (cwd: string) => void,
+  ): Promise<{ content: string; truncated: boolean; etag?: string; notModified?: boolean }> {
     const cwd = this.requireCwd(sessionId)
+    onCwdResolved?.(cwd)
     // 路径识别：~ 展开 → 绝对路径直接用，相对路径基于 cwd resolve
     const expandedPath = expandHome(path)
     const resolvePath_ = isAbsolute(expandedPath) ? resolvePath(expandedPath) : resolvePath(cwd, expandedPath)
@@ -223,21 +240,30 @@ export class FileService implements IFileService {
       throw new FileError('out_of_cwd', path)
     }
     const statResult = await this.callFs(() => this.opts.executor.stat(resolvePath_), 'stat')
+    const etag = `${statResult.mtimeMs}-${statResult.size}`
+    if (ifNoneMatch !== undefined && ifNoneMatch === etag) {
+      // E5 notModified 短路：内容未变 → 不读内容（一次 stat 即返回），零成本补偿刷新
+      return { content: '', truncated: false, etag, notModified: true }
+    }
     const full = await this.callFs(() => this.opts.executor.readFile(resolvePath_), 'readFile')
     if (statResult.size > MAX_FILE_SIZE) {
-      return { content: full.slice(0, MAX_FILE_SIZE), truncated: true }
+      return { content: full.slice(0, MAX_FILE_SIZE), truncated: true, etag }
     }
-    return { content: full, truncated: false }
+    return { content: full, truncated: false, etag }
   }
 
   /**
    * 从白名单目录读文件（BC-3，#7，T6.11）。file.read protocol payload 只有 path 无 sessionId，
    * 无法走 cwd 守门，改走 allowedReadDirs 全局白名单（~/.agents/skills 等 skill 目录）。
+   * realtime-file-refresh E5：ifNoneMatch etag 语义同 readFile（白名单路径亦可带 etag，api.md）。
    *
    * 原 server.ts handleFileRead 内联逻辑下沉至此（解三层违纪 AC-2b）。白名单目录由装配时传入。
    * @throws FileError('out_of_cwd' | 'not_found' | 'permission_denied' | 'read_failed')
    */
-  async readFileFromWhitelist(path: string): Promise<{ content: string; truncated: boolean }> {
+  async readFileFromWhitelist(
+    path: string,
+    ifNoneMatch?: string,
+  ): Promise<{ content: string; truncated: boolean; etag?: string; notModified?: boolean }> {
     const allowed = this.opts.allowedReadDirs ?? []
     const absPath = resolvePath(path)
     // 白名单守门（与旧 server.ts handleFileRead 一致：absPath 必须在某白名单目录之下）。
@@ -248,11 +274,15 @@ export class FileService implements IFileService {
       throw new FileError('out_of_cwd', `路径不在允许的 skill 目录内: ${path}`)
     }
     const statResult = await this.callFs(() => this.opts.executor.stat(absPath), 'stat')
+    const etag = `${statResult.mtimeMs}-${statResult.size}`
+    if (ifNoneMatch !== undefined && ifNoneMatch === etag) {
+      return { content: '', truncated: false, etag, notModified: true }
+    }
     const full = await this.callFs(() => this.opts.executor.readFile(absPath), 'readFile')
     if (statResult.size > MAX_FILE_SIZE) {
-      return { content: full.slice(0, MAX_FILE_SIZE), truncated: true }
+      return { content: full.slice(0, MAX_FILE_SIZE), truncated: true, etag }
     }
-    return { content: full, truncated: false }
+    return { content: full, truncated: false, etag }
   }
 
   /**
@@ -536,7 +566,7 @@ export class FileService implements IFileService {
    * TAIJI_LOG_LEVEL=debug 时可见）。
    */
   private async loadFileMatcher(gitignorePath: string): Promise<IgnoreMatcher> {
-    console.debug(`[file-service] .gitignore 读取/编译: ${gitignorePath}`)
+    console.debug(`[file-service] .gitignore 读取/编译: ${sanitizeLogValue(gitignorePath)}`)
     return compileIgnoreRules(await this.readIgnoreFile(gitignorePath))
   }
 
@@ -571,6 +601,9 @@ export class FileService implements IFileService {
       const code = (e as { code?: string } | null)?.code
       if (code === 'EACCES' || code === 'EPERM') throw new FileError('permission_denied')
       if (code === 'ENOENT') throw new FileError('not_found')
+      // 非常规文件（FIFO / 设备 / 目录）前置拒绝（infra FsExecutor.readFile 的 ENOTREG，
+      // 防 open FIFO 挂死）：按显式读取失败上抛，不挂起
+      if (code === 'ENOTREG') throw new FileError('read_failed', e instanceof Error ? e.message : 'not a regular file')
       throw e // 未知错误透传（已分类 FileError 亦经此路径原样上抛）
     }
   }

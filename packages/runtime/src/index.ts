@@ -126,6 +126,8 @@ import { initSharedRepoObserver, getSharedRepoObserver, bindSharedRepoObserverCa
 import { GitChangeTrigger } from './services/git/git-change-trigger.js'
 import { GitRepoResolver } from './infra/system/git-repo-resolver.js'
 import { GitHeadWatcher } from './infra/system/git-head-watcher.js'
+import { CwdWatcher } from './infra/system/cwd-watcher.js'
+import { OutputFileWatcher } from './infra/system/output-file-watcher.js'
 import { GitInfoReader } from './infra/system/git-info-reader.js'
 // turn 边界索引扫描 port 的生产装配（C-comm-03：services 层 IO 须经 port——scan/verify 两
 // 原语同名函数在组合根简写属性装配，经 SessionService 构造透传 historyReader/TurnIndexStore）。
@@ -856,6 +858,40 @@ async function main(): Promise<void> {
     },
   })
 
+  // realtime-file-refresh（设计实体 E2 / E4，用户裁决 A 放行 2026-12-15）：session cwd 内容
+  // 观测——infra CwdWatcher 递归 fs.watch + IO 轮次合帧（零 timer），帧语义在本组合根装配：
+  // ① 先打 git 状态缓存失效（GitStateService.invalidateByCwd，与 GitChangeTrigger 的 watch
+  // 路径同入口），使随后的 git.status 重拉不命中陈旧 TTL 缓存；② 对共享该 cwd 的每个 session
+  // 发一帧 `file:changed`（只带 type / path 不带内容，ADR-0097 推 = 性能提示，允许丢失）。
+  // observe 由 file / git 域读 RPC 的成功路径驱动（server.setServices observeCwd 挂点），forget
+  // 由 session 销毁汇聚点驱动（下方 sessionService.setOnSessionDestroyed）。error 处置在
+  // watcher 内收窄拆除（只拆该 cwd，无自动补挂，ADR-0190）。
+  const cwdWatcher = new CwdWatcher({
+    onCwdChanged: (frame, sessionIds) => {
+      gitStateService.invalidateByCwd(frame.cwd)
+      for (const sid of sessionIds) {
+        messageBus.publish(sid, {
+          type: 'file:changed',
+          payload: { sessionId: sid, changes: frame.changes, all: frame.all, reason: frame.reason },
+        })
+      }
+    },
+  })
+
+  // realtime-file-refresh（设计实体 E14 / E12 / E13）：后台命令输出文件观测——infra
+  // OutputFileWatcher 对订阅中的任务 outputFile 挂单文件 fs.watch（IO 轮次合帧，零 timer）；
+  // 订阅表与 refCount 归 BackgroundTaskService（需求驱动：打开 bashTask tab 才订阅，无订阅者
+  // 零观测零帧）。回调在本组合根装配为 session 级提示帧 backgroundTask:outputChanged
+  // （只带 sessionId + taskId，不带内容；ADR-0097）。exit 边沿仍以 backgroundTask:updated 为准。
+  const outputFileWatcher = new OutputFileWatcher({
+    onOutputChanged: (sessionId, taskId) => {
+      messageBus.publish(sessionId, {
+        type: 'backgroundTask:outputChanged',
+        payload: { sessionId, taskId },
+      })
+    },
+  })
+
   const fileChangeDiff = new FileChangeDiffAdapter(gitStateService)
 
   // sd-u5（session-delivery）：agent_settled 多播订阅列表。原 onAgentSettled 注入点是
@@ -1460,6 +1496,9 @@ async function main(): Promise<void> {
   // 传导给 dispatcher；setter 内部同步回填 dispatcher（仅走 setter 路径时保证 dispatcher
   // 不持 undefined bus，见 session-service.setMessageBus）。
   sessionService.setMessageBus(messageBus)
+  // realtime-file-refresh E14：注入输出文件观测器（BackgroundTaskService 持订阅表并驱动
+  // OutputFileWatcher；session 删除经 removeSessionEntry → backgroundTasks.unwatch 释放）。
+  sessionService.setOutputFileWatcher(outputFileWatcher)
 
   // ── composer-gen-stats（u3）：GenStatsService 装配（依赖 bus publish 通道 + pm + sessionService；
   // 存储算法 SSOT 在 gen-stats-store.ts，本处只接线）。三件事：
@@ -1479,6 +1518,12 @@ async function main(): Promise<void> {
   })
   genStatsService.registerSessionCleanup()
   sessionService.setGenStatsModelSwitchTap((sid, modelKey) => genStatsService.onModelSwitched(sid, modelKey))
+
+  // realtime-file-refresh E4：session 销毁 → 释放该 session 在 CwdWatcher 的登记（cwd 无剩余
+  // session 即关 watcher；removeSessionEntry / forceQuit / restore 清场等全部销毁路径共此汇聚点）
+  sessionService.setOnSessionDestroyed((summary) => {
+    cwdWatcher.forgetSessions([summary.id])
+  })
 
   // ── SkillRegistry（W1）：全局 + 项目级 skill 缓存 + chokidar 文件监听 ──
   // 构造在 sessionService 之后（依赖其 getActiveSessionIds/getSessionCwd 窄接口）。
@@ -1800,6 +1845,10 @@ async function main(): Promise<void> {
     plugin: pluginService,
     git: gitService,
     file: fileService,
+    // realtime-file-refresh E4：file.tree / file.tree.expand / file.read / git.status 的 service 解析
+    // cwd 成功后经回调把 cwd 回传 handler → 本挂点直接 observe（幂等）。不再在挂点内自行定位
+    // session→cwd：同一次读 RPC 只解析一次（冷读态单次 scanPiSessions 全扫，零二次全扫）。
+    observeCwd: (sid, cwd) => cwdWatcher.observe(sid, cwd),
     workspace: workspaceService,
     appInfo,
     skillRegistry,
@@ -1882,6 +1931,10 @@ async function main(): Promise<void> {
       // 同为「watch 资源收尾防阻塞退出」语义；触发器的窗口收尾 timer 随之撤销。
       gitHeadWatcher.dispose()
       gitChangeTrigger?.dispose()
+      // realtime-file-refresh：关 cwd watcher（递归 fs.watch 句柄，挂载集合随 runtime 进程消失）
+      cwdWatcher.dispose()
+      // realtime-file-refresh：关输出文件 watcher（订阅句柄；订阅表随 runtime 进程消失）
+      outputFileWatcher.dispose()
       // sd-u5：ClaimLedger 收尾——先读 count（D7b 非零 warn：内存账本随重启物理消失，
       // 持久化二期根治）再 dispose（顺序约束：warn 在 dispose 前读 count）。
       const unsettledClaims = claimLedger.count()

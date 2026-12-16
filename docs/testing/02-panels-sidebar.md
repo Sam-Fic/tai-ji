@@ -100,6 +100,33 @@ file-filter-input input → store.setFilter(query)（useFileTree 200ms 防抖提
        → 全无匹配 → 派生视图空 → file-empty 显示
 ```
 
+### 4.4 实时刷新链路（realtime-file-refresh，`file:changed` 帧 → 展开中目录重拉）
+
+```
+外部进程写 session cwd（编辑器 / git / 构建脚本；来源不限 AI 工具）
+  └─ runtime infra CwdWatcher：递归 fs.watch(cwd) → 启动期合成根事件丢弃 → 排除首段
+       （node_modules / dist / build / coverage / .next / .cache / .turbo；.git 内只滤 *.lock）
+       → 路径去重 + >1000 折叠 all:true → setImmediate 轮次合帧（零 timer）
+       → 组合根：gitStateService.invalidateByCwd + 对 observe 了该 cwd 的每个 session publish
+         `file:changed { sessionId, changes:[{type,path}], all?, reason? }`（只带 type / path）
+  └─ renderer FileView（useFileTree.setupLiveInvalidation，useSessionEvents per-sid 订阅）
+       → applyInvalidation：按父目录链 fileTreeStore.invalidate（文件 → 父目录；目录 → 父目录；
+         顶层 → '' 根；预载一级目录无记录也登记）→ 展开中目录 + 顶层根立即重拉
+       → 重拉经模块级尾随队列 createInflightDedup({ trailing: true })：1 跑 + 1 排、零 timer
+         （在途期间新失效合并为一次补拉）；不翻 loading（children 原位替换，展开态 / 滚动 /
+         选中不跳变）；失败落 error 态（既有 file-tree-error-<path> 占位行）
+       → 顶层根重拉走 store.mergeRootTree（保已展开目录的懒加载 children，已删路径 graceful 移除）
+  └─ useGitStatus：同一帧 → git.status 重拉（外部 git add 只写 .git/index 也能反映到变更集）
+  └─ AI turn 边界的 message.file_changes ready 帧 → 同一入口 applyInvalidation（两路信号一处合并）
+  └─ E17 补偿边沿统一入口 refreshVisibleFaces(sid)（refresh-visible-faces.ts；窗口 focus /
+       visibilitychange→visible、drawer 打开·切 tab、切换 session）：对已注册可见面（树 / 预览 /
+       git 面板 + overlay）各重拉一次（各面内部复用尾随重拉队列，零 timer）；可见面仅在组件挂载
+       （有可见消费者）时注册、卸载即注销——非可见 session 分区不订阅不刷新（F8），切回 / 挂载
+       边沿补一次；单面失败不阻断其余面
+```
+
+设计 SSOT：ADR-0219（docs/adr/decisions.md）；帧契约：`packages/shared/src/file-changed.ts`；`type` 字段仅提示不作语义（darwin 文件内容修改也报 `rename`），消费方一律按 path 裁决。
+
 ## 5. mock 数据
 
 [`transport/mock/file.ts`](../../packages/core/src/transport/mock/file.ts) + [`transport/mock/git.ts`](../../packages/core/src/transport/mock/git.ts)：
@@ -154,6 +181,50 @@ pnpm dev
 - 真实 git status 解析（pi 的 git 输出格式）
 - 大型项目性能（懒加载是否真的只加载一级）
 - 路径检查（BC-3 白名单：file.read 允许 3 全局目录 + session.cwd 子树）
+
+### 7.1 实时刷新（file:changed）验收口径（realtime-file-refresh，e2e-map rule E2E-FILELIVE-01 的 authority）
+
+真机 case 经 verify-taiji 驱动（仓内薄壳 `e2e/file-live/<slug>.mjs` → `.agents/skills/verify-taiji/scenarios/rt-<slug>.mjs`），每 case 自建临时 git 仓库作 session cwd（外部写文件 / git 操作只发生在该仓库），三通道互证：
+
+| 通道 | 观测点 |
+|------|--------|
+| A（UI） | `file-tree-dir-{path}` / `file-tree-file-{path}` / `file-tree-error-{path}` 行的可见性；`file-tree-dir-{path}` 的 `aria-expanded`（刷新前后恒 `true`）；滚动容器 `scrollTop` 前后差 ≤ 2px；选中行 testid 不变；行 DOM 节点身份（刷新前给可见行打标记，刷新后标记仍在 = 无整树重渲染） |
+| B（协议） | 第二条 WS 连接 `session.subscribe` 后收 `file:changed` 帧：必带 `sessionId`、只带 `type` / `path`（无 content / text）、不含根 basename 合成路径；CDP `Network.webSocketFrameSent` 计 renderer 发出的 `file.tree.expand` / `file.tree` 请求（只读） |
+| C（磁盘） | 临时仓库 `ls` / `git status --porcelain` 与树行对照 |
+
+| case | 判据 |
+|------|------|
+| T1 外部新建出现在已展开目录 | 新行出现；`src` / `src/lib` aria-expanded 不变；`src/lib` 自动重拉恰一次、`src` 零次 |
+| T2 删除 / 重命名 | 旧路径行消失、新路径行出现；对应父目录各重拉一次 |
+| T3 顶层新建 / 删除 | 首层列表出现 / 消失（事件父为空串 → `file.tree` 重拉根，展开目录 children 保留） |
+| T4 刷新稳定 | 三层 aria-expanded 全保持、scrollTop 差 ≤ 2px、选中行不变、行节点身份不变；刷新前 / 中 / 后三帧截屏 |
+| T5 排除目录 / .git 索引 | node_modules / dist 内写入零帧零重拉；外部 `git add` → 一帧（含 `.git/index`）、git 面暂存态翻转、树不重拉 `.git/` 路径 |
+| T6 checkout 风暴 | 两分支各 200 文件来回切一次：两次 checkout 各自收敛（总帧数 ≤ 40 的软上界仅作防失控哨兵，不作时序精度断言——帧数取决于 runtime 事件循环在 checkout 窗口的忙闲）；单帧路径数 ≤ 1000 或带 `all:true`（硬断言）；重拉后树与磁盘一致 |
+| T7 在途尾随重拉 | 首次重拉 reply 被扣留期间连续 3 次新建 → 放行后 `file.tree.expand` 请求 = 首次 + 1；终态 = 磁盘 |
+| T8 目录删除 / 权限错误 | 展开中目录被 `rm -rf` → 父目录重拉后行消失；`chmod 000` → `file-tree-error-<B>` 持久占位，点击占位行折叠、再点目录行重发 expand；`chmod 755` 后折叠再展开进 loaded；同帧其他目录照常 |
+| P1 preview 就地更新 | 外部追加一行 → `detail-content` 文本 = 磁盘新内容；scrollTop 差 ≤ 2px、viewMode 仍 preview、`detail-tab` data-path 不变 count=1；B 通道重读 `file.read` 带 `ifNoneMatch`、回执新 etag |
+| P2 diff 就地更新 | 外部追加一行 → `detail-diff` patch 含新行、viewMode 仍 diff、tab 身份不变；B 通道重读 `git.diff` 恰一次（diff 无 etag） |
+| P3 删除错误态 | 外部删除 → `detail-error` 出现、`detail-content` 消失（旧内容不保留）；重建后下一失效边沿恢复内容态 |
+| P4 etag 未变短路 | 补偿边沿（window focus）→ 两 tab 各一次 `file.read` 带 `ifNoneMatch` = 上次 etag；回执 `notModified=true` + content 空串 + etag 等于请求值；文本 / scrollTop / tab 身份不变；touch 后边沿 → 被触 tab 全量重读（新 etag ≠ 旧），未触 tab 仍 notModified |
+| P5 改名错误态 | 外部 mv → 旧路径 tab 重读后 `detail-error`；不自动新建 tab（count 恒 1、data-path 不变） |
+| P6 doc / plan 面板正文 | 外部改写 SKILL.md / plan.md → `command-doc-content` / `plan-docs-content` 含新标记行；期间 `command-doc-loading` / `plan-docs-loading` 不出现（静默重读，N-23）；B 通道重读带 `ifNoneMatch`、回执 etag 变化 |
+| P7 图片 ?v=etag 重载 | 外部覆盖写图片 → `detail-image` 内 img 的 src 查询串 `?v=<etag>` 变化并重新加载完成（naturalWidth > 0、无失败占位）、tab 身份不变；B 通道重读带 `ifNoneMatch`、回执 etag 变化 |
+| G1 git 面板自动反映 | drawer 开 git tab（前态干净无行）→ 外部修改 + 新建 + 删除各一文件 → `git-file-scroll` 行 = `git status --porcelain` 逐条（路径 + 徽标 `M` / `?` / `D`，徽标口径 = runtime `xyToGitStatus` + GitPanel `statusBadge`），全程无手动刷新点击；B 通道 `file:changed` 帧形状合法 |
+| G2 树行角标刷新 | 外部修改已跟踪文件 + 新建未跟踪文件（无 turn 边界）→ 修改行角标 `M` + `bg-warn-soft text-warn`、新文件行角标 `A` + `bg-success-soft text-success`（与 `porcelain` ` M` / `??` 经 `treeBadgeForXy` 同口径）；新行出现在顶层列表 |
+| G3 stage 在途外部改动 | `page.routeWebSocket` 扣留 `git.stage` 回执（renderer pending）期间外部修改另一文件 → 在途期间零竞争 `git.status` 请求；放行后操作收尾重拉使变更集包含外部修改（与 porcelain 一致）、`git.status` 请求计数 1..2（收尾 1 + 尾随 ≤1）；`git diff --cached` 含被 stage 文件且不含外部改动文件 |
+| G4 commit 在途外部改动 | 填 message 点提交、扣留 `git.commit` 回执期间外部新建文件 → 零竞争 `git.status` 请求；放行后变更集显示新文件为未跟踪（`?`）；`git show --name-only HEAD` 不含新文件、commit 主题 = 填写值；`git.status` 计数 1..2 |
+| G5 cwd 变非仓库降级 | `.git` 目录改名（cwd 变非仓库）后外部改文件 + 新建 → `git-unavailable` 出现（runtime `gitUnavailableReason` 含 `not_a_repo`）；`file-view-root` / `drawer-panel` 仍在、树刷新出新行（树角标保持旧值并 warn） |
+| B1 输出尾部随输出增长 | 经 composer 发起后台命令（for 1..30，0.5s 间隔打印 line-i）→ 打开 bashTask tab：命令运行期间（registry 仍 running / `bash-task-kill` 仍在）输出区至少两次出现新的 line-N（事件驱动，非退出后才有）；B 通道 `backgroundTask.outputWatch` 已发、`backgroundTask:outputChanged` 帧计数 > 0 |
+| B2 退出后最终输出 | 同上命令退出（registry 终态 / `backgroundTask:updated` 到达）→ 输出区末尾 = `line-30`（exit 边沿至少重拉一次呈现最终输出；含退出前最后一次写入） |
+| B3 观测订阅生命周期 | 打开运行中任务 bashTask tab → `outputChanged` 帧开始增长；关闭 drawer（`drawer-close`）→ 帧计数停止增长（输出文件继续增长也不再发帧）；重开再关两次后 runtime 日志 `outputWatch` 订阅计数归零（`subscribers=0`）；任务自然退出后 runtime 自动释放订阅（`reason=task-ended`） |
+| B4 运行中计时事件边沿 | 运行中命令的 `bash-task-meta-duration` 文本在两次输出到达之间递增（打开 / 切任务 / 两帧边沿重算 `now`，无独立 timer）；期间无 drawer 交互（drawer 不动） |
+| B5 无订阅零帧 | drawer 从未打开过运行中任务 → 该任务期间 `backgroundTask:outputChanged` 帧数 = 0（B 通道计数 + CDP 确认 renderer 未发 `backgroundTask.outputWatch`）；`backgroundTask:updated` 仍到达（既有行为不变） |
+| B6 输出文件丢失 | 运行中任务的输出日志文件被外部删除 → 下一次 `outputChanged` / `updated` 重拉后输出区显示 lost 态提示（`bash-task-output-unavailable`，既有「输出不可用」文案），不显示旧内容（`bash-task-output` 消失） |
+| C1 失焦补偿 | 窗口失焦（window blur 事件驱动）期间外部新建 / 改写文件 → 重新聚焦（window focus 事件）后树行新文件出现（展开态保持）、预览 `detail-content` 含新标记行、git 面板变更集 = `git status --porcelain`；B 通道聚焦后三面各重拉恰一次（`file.tree` 1 / `file.tree.expand(docs)` 1 / `file.read` 1 带 `ifNoneMatch` / `git.status` 1） |
+| C2 切走零重拉 / 切回一次重拉 | 两个 session A / B（两个临时仓库）：切到 B 后在 A 仓库外部改文件（runtime 已广播 A 的 `file:changed`）→ A 分区零重拉 RPC（按 `payload.sessionId = A` 过滤 `file.tree` / `file.tree.expand` / `file.read` / `git.status` 均 0）；切回 A 后 `git.status` 1 / `file.tree` 1 / `file.tree.expand(docs)` 1 且树行与磁盘一致、`docs` 仍展开 |
+| C3 drawer 关闭期间改动重开补偿 | 预览 tab 打开后关闭 drawer（`detail-pane` 卸载 → 期间该文件零 `file.read`）→ 外部改写该文件 → 重开 drawer（同 tab）：`detail-content` = 磁盘新内容、`detail-tab` data-path 不变 count=1；重开边沿恰一次 `file.read` 带 `ifNoneMatch`、回执全量新内容 + 新 etag（notModified 非真） |
+| X1 静态无 timer 扫描 | `node e2e/file-live/x1-static-no-timer.mjs`：扫描范围 = 任务根 diff 改动产品源文件等效全集（模块族目录级：runtime infra/system、services/background-task、renderer file-tree feature；并上 diff 内改动的产品单文件：组合根 index.ts、file/git service 与 handler、transport server*、fs/git executor、extension-protocol output-tail、shared file-changed/protocol、core file/background-task 域与 mock、renderer 四面消费组件/useBackgroundTasks 等，测试与 e2e 资产不扫）`setInterval(` / `setTimeout(`；允许清单仅四行（git-head-watcher 500ms debounce、useFileTree 200ms 过滤防抖、runtime/src/index.ts remote-config 启动延迟单次拉取、core mock sleep 助手），其余命中列文件与行 exit 1；pass 输出 `no-timer-ok` |
+| X2 帧形状进程内探针 | `node --import tsx e2e/file-live/x2-frame-shape.mjs`：临时目录驱动真实 CwdWatcher / OutputFileWatcher 收集帧样本——每帧含 `sessionId`、`file:changed` 无 content / text、`backgroundTask:outputChanged` 仅 `sessionId` + `taskId`；哨兵裸 `fs.watch(recursive)` 收到合成 `change:<根 basename>` 后让出一个 setImmediate 轮次断言 CwdWatcher 零帧，随后写真实文件恰一帧且不含根 basename；pass 输出 `frame-shape-ok` |
 
 ## 8. Playwright E2E 测试（已落地）
 
@@ -345,10 +416,11 @@ testid 以组件 template 内 data-testid 属性为准（下表均已核实有�
 | `detail-binary` | DetailPane.vue | 二进制文件 |
 | `detail-content` | DetailPane.vue | 内容区（恒显，加载完成后） |
 | `detail-truncated` | DetailPane.vue | 文件 >1MB 截断 |
+| `command-doc-content` | CommandDocPanel.vue | skill 文档正文（MarkdownRenderer；realtime-file-refresh F16 随枝新增，P6 断言锚） |
 | `drawer-tab-{key}` | DrawerPanel.vue | tab 栏按钮（终态 8 员：git/doc/detail/subagent/workflow/bashTask/plan/btw；terminal 迁底抽屉、browser 走浮层） |
 | `drawer-panel` / `drawer-close` | DrawerPanel.vue | 抽屉容器 / 关闭（`drawer-pin` 已随 docked 死状态删除，display-containers §6.6③） |
 
-> GitPanel 仅有 `git-inject-file` 一个 testid，git 状态内容查询仍靠内部元素文本；CommandDocPanel 无 testid。bashTask tab（后台命令详情）的完整 testid 清单见 [02-panels-sidebar.md](./02-panels-sidebar.md)。
+> GitPanel testid：`git-inject-file`（行内注入钮）、`git-file-scroll`（变更集滚动容器，行 = `li > span(statusBadge) + span(path)`）、`git-unavailable`（git 不可用 / cwd 变非仓库的错误态区块，realtime-file-refresh G5 断言锚）；其余内容查询靠内部元素文本（四态 pill / 行徽标）。CommandDocPanel 正文 testid = `command-doc-content`（其余沿用既有四态锚点 `command-doc-loading` / `command-doc-load-failed`）。bashTask tab（后台命令详情）的完整 testid 清单见 [02-panels-sidebar.md](./02-panels-sidebar.md)。
 
 ## 4. detail tab 数据流（useDetailPane）
 
@@ -1068,15 +1140,15 @@ mock 层的 Playwright E2E（`e2e/*.spec.ts`）无法覆盖本功能——mock �
 AI 把 bash 命令转后台执行后，任务落在 per-session registry.json。本功能提供用户可见可控面：
 
 - **列表**（现行 = composer 任务托盘的 bash 面板；原 = Sidebar plugins tab →「后台命令」L2 tab，已退役）：两桶筛选（运行中/已结束 + 计数，默认运行中；无「全部」桶）、两行式 item（状态 icon + 命令 + 耗时 / pid · exit）、running 行行内两段式终止（✕ → ✓）、点击行开 drawer；
-- **drawer 详情**（bashTask tab，第 8 tab）：命令全文（可复制）、元信息行（taskId · pid · 开始 · 时长 · exit · reason）、输出尾部（running 时 2s 跟随）、两段式终止按钮 + 回执分支 toast。
+- **drawer 详情**（bashTask tab，第 8 tab）：命令全文（可复制）、元信息行（taskId · pid · 开始 · 时长 · exit · reason）、输出尾部（事件驱动跟随：outputWatch 订阅 + outputChanged / updated 帧边沿重拉）、两段式终止按钮 + 回执分支 toast。
 
-数据链路：runtime `BackgroundTaskService` 直读 registry（拉取 RPC + 变更广播），renderer `useBackgroundTasks` per-session 分区。测试框架（vitest 用例）：drawer 侧 `packages/renderer/src/__tests__/components/background-task-detail-panel.test.ts`；列表侧原组件测试文件（background-task-list-view.test.ts，renderer 组件测试目录下）已随视图退役删除，现行列表/计数断言 = `packages/renderer/src/__tests__/panel/tray/`（tray-native-panel / useTrayCounts）。
+数据链路：runtime `BackgroundTaskService` 直读 registry（拉取 RPC + 变更广播）+ 输出观测订阅（`backgroundTask.outputWatch` / `outputUnwatch` → infra `OutputFileWatcher` fs.watch → `backgroundTask:outputChanged` 提示帧）；renderer `useBackgroundTasks` per-session 分区 + 模块级输出订阅 refCount。测试框架（vitest 用例，均在默认档执行）：drawer 侧 `packages/renderer/src/__tests__/components/background-task-detail-panel.test.ts` + 输出订阅/帧边沿 `packages/renderer/src/composables/features/sidebar/__tests__/use-background-task-output.test.ts`；runtime 侧 `packages/runtime/src/infra/system/file-watchers.test.ts` + `packages/runtime/test/background-task-output-watch.test.ts`；列表侧原组件测试文件（background-task-list-view.test.ts，renderer 组件测试目录下）已随视图退役删除，现行列表/计数断言 = `packages/renderer/src/__tests__/panel/tray/`（tray-native-panel / useTrayCounts）。
 
 ## §2 组件结构概述
 
 列表侧（**已退役，2026-09-16**）：原由 `PluginViewContainer.vue`（NATIVE_VIEWS 路由，viewId='background-tasks'）挂 `BackgroundTaskListView.vue`（容器 `background-task-list`），含全量空态、三桶筛选槽、两行式任务行与行内两段式终止、损坏/断连横幅。该路由表、视图组件与筛选分区 composable 均已删除；同一形态（两桶筛选槽 + 两行式 item + 行内两段式终止 + 可行动空态）现由 composer 任务托盘的 bash 面板承载（`packages/renderer/src/components/panel/tray/TrayNativePanel.vue`，testid `tray-bash-*` / `tray-panel-*`）：托盘为运行中/已结束两桶（无「全部」桶），面板内恒渲染筛选槽与单一空态（默认桶空 → 「查看已结束 (N)」显式切桶），无原「全量空态不渲染筛选条」分支（全量无记录时托盘条目整体不渲染，面板不可达）；分桶判据仍是同一 SSOT（`packages/renderer/src/lib/background-task-bucket.ts`）。
 
-Drawer 侧（现行）：`DrawerPanel.vue` tab 栏 bashTask 值（`drawer-tab-bashTask`，复用既有 `drawer-tab-{key}` 模板），`PanelContainer.vue` v-if 分支挂 `BackgroundTaskDetailPanel.vue`（容器 `bash-task-detail`）：命令全文 `bash-task-command` + 复制按钮 `bash-task-copy`、元信息行 `bash-task-meta`（状态色点 `bash-task-status-dot` + taskid/pid/started/duration/exit/reason 各 span）、输出区三态互斥（`bash-task-output` 有内容且 running 时 2s 跟随 / `bash-task-output-unavailable` 文件已清理 / `bash-task-output-empty` loaded 且空）、running 时的两段式终止按钮 `bash-task-kill`（`data-armed="true"` 为确认态）。
+Drawer 侧（现行）：`DrawerPanel.vue` tab 栏 bashTask 值（`drawer-tab-bashTask`，复用既有 `drawer-tab-{key}` 模板），`PanelContainer.vue` v-if 分支挂 `BackgroundTaskDetailPanel.vue`（容器 `bash-task-detail`）：命令全文 `bash-task-command` + 复制按钮 `bash-task-copy`、元信息行 `bash-task-meta`（状态色点 `bash-task-status-dot` + taskid/pid/started/duration/exit/reason 各 span）、输出区三态互斥（`bash-task-output` 有内容（outputChanged / updated 帧边沿重拉） / `bash-task-output-unavailable` 文件已清理（lost）/ `bash-task-output-empty` loaded 且空）、running 时的两段式终止按钮 `bash-task-kill`（`data-armed="true"` 为确认态）。
 
 ## §3 data-testid 清单
 
@@ -1115,14 +1187,15 @@ testid 以组件 template 内 data-testid 属性为准（drawer 表已核实有�
 | `bash-task-meta-taskid` / `-pid` / `-started` / `-duration` | 恒显（duration 文案随 running/终态切换） |
 | `bash-task-meta-exit` | 仅 exitCode 非 undefined |
 | `bash-task-meta-reason` | 仅终态（orphaned 或 exited+reason） |
-| `bash-task-output` | output 拉到且非空（running 时 2s 跟随） |
+| `bash-task-output` | output 拉到且非空（outputChanged / updated 帧边沿重拉） |
 | `bash-task-output-unavailable` | output 文件丢失/清理（lost） |
 | `bash-task-output-empty` | output loaded 但为空 |
 | `bash-task-kill` | 仅 running（killing/终态无按钮）；`data-armed="true"` = 确认态 |
 
 ### 测试注意
 
-- running 计时用 fake timers（列表 1s tick / drawer 输出跟随 2s interval；托盘 bash 面板行同款）；
+- running 计时：drawer 侧不建独立 timer（打开 / 切任务 / 两帧边沿重算 `now`）；列表/托盘 bash 面板行 1s tick 保持既有；
+- 输出跟随：事件驱动（订阅 RPC + 提示帧），drawer 输出跟随不再有 2s interval；单测用 fake timers 锁定「时间推进不触发拉取」；
 - 杀进程是 mock RPC，不会真杀——行内终止断言两段式状态机（testid 切换）而非进程消失；
 - i18n key：drawer 侧见 `packages/renderer/src/i18n/locales/{zh-CN,en-US}/panel.ts`（`panel.sideDrawer.bashTask*`）；列表/计数侧见 `tray.ts`（`panel.tray.*`，聚合器展开并入 panel 命名空间）——原 `sidebar.backgroundTaskList.*` 20 键（filter 3 + 直属字符串 9 + status 6 + 横幅 2）已随 L2 视图退役删除。文案断言用 override `t(key)` 注入而非依赖 locale 文件（组件测试既有形态）。
 
@@ -1131,7 +1204,7 @@ testid 以组件 template 内 data-testid 属性为准（drawer 表已核实有�
 - 设计文档：[background-task-sidebar-view.md](../architecture/background-task-sidebar-view.md)（终态 §3.1 / 筛选 D10 / kill 矩阵 D6 / 输出跟随 D7；含 2026-09-16 视图侧退役说明）+ [composer-task-tray.md](../design/composer-task-tray.md)（现行列表/计数入口）
 - DrawerPanel 宿主：bashTask tab 为第 8 tab（drawer 4 点接线见 background-task-sidebar-view.md D5）
 - 列表侧范式：composer 任务托盘 bash 面板（分桶槽/两行式 item/行内两段式终止；原 Agents tab 同构先例已随侧栏任务 tab 退役）
-- 组件测试：`packages/renderer/src/__tests__/components/background-task-detail-panel.test.ts`（16 用例）；列表/计数侧 = `packages/renderer/src/__tests__/panel/tray/`（原 background-task-list-view.test.ts 已随视图退役删除）
+- 组件测试：`packages/renderer/src/__tests__/components/background-task-detail-panel.test.ts`（默认档执行，25 用例）；列表/计数侧 = `packages/renderer/src/__tests__/panel/tray/`（原 background-task-list-view.test.ts 已随视图退役删除）
 
 ---
 

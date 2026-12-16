@@ -511,6 +511,8 @@ export { mandatoryExtensions }
 // 它们依赖 node:os / node:path，而本 barrel 被 renderer（浏览器）整包 import。
 // Node-only 消费方（main/runtime）从子路径 import：'@taiji/shared/paths'
 export * from './file-tree'
+// file:changed 失效提示帧载荷 DTO（realtime-file-refresh E1）：runtime 组合根构造、renderer 消费
+export * from './file-changed'
 // local-file:// 协议 URL 构造（浏览器安全纯函数；本体不进 paths.ts——见该模块 barrel 注释）
 export * from './local-file-url'
 export type { RecentWorkspaceRecord } from './workspace'
@@ -827,3 +829,5 @@ export {
 } from './fs-semantics'
 export { PI_VERSION, PI_PLATFORM_MATRIX, piBinaryName, piPackageName, extractPiDist } from './pi-distribution'
 export type { PiPlatform, PiArch, PiAssetAnchor, PiAssets } from './pi-distribution'
+// 日志内插值压平（runtime / renderer 同口径单源，P4-2 / P5-6）：用户可控字符串进 console 前必过
+export { sanitizeLogValue } from './log-sanitize'

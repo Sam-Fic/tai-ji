@@ -8032,26 +8032,6 @@
       "note": "F2 攻击轮 MF-5 交付：mock 型单测（事件面经 Object.defineProperty 注入假体），真盘面归 E2E-INTEG-31 持久化套件；装配链行为面（service 接线 / 对账 fold）归 E2E-RECORD-04 的 group-assembly-wiring / group-tracker-fs 资产。"
     },
     {
-      "id": "E2E-RECORD-06",
-      "summary": "readMaxConcurrent 归一逻辑规格（M4 直读，默认池 mock-fs）：合法值透传 + 每次调用现读无缓存 / 坏值回默认 6（sanitize 链真实执行）/ absent 回默认 / 坏 JSON 回默认；真读盘行为归 logger-quiet-suite 的 readGlobalConfig 集成面",
-      "scope": [
-        "packages/subagent-core/src/execution/assembly/config.ts"
-      ],
-      "layer": "L1",
-      "assets": [
-        {
-          "kind": "spec",
-          "ref": "packages/subagent-core/src/execution/__tests__/read-max-concurrent.test.ts"
-        }
-      ],
-      "trigger": "on-diff",
-      "serial": false,
-      "run": "pnpm --filter @zhushanwen/subagent-core exec vitest run src/execution/__tests__/read-max-concurrent.test.ts",
-      "owner": "packages/subagent-core",
-      "authority": "docs/TEST-STRATEGY.md",
-      "note": "F2 攻击轮 MF-6 交付：原 4 条真 FS 用例从 logger-quiet-suite 整文件连坐中拆出，node:fs 模块级 mock 化后回默认池（单测只留 mock 型）。"
-    },
-    {
       "id": "E2E-INTEG-88",
       "summary": "G1 组身份冷读路径端到端档：真 store 写点（register 事件帧）+ 索引落盘/重启命中 + identity-entry 头部 fold 补齐 + 冷复活全链（toNotifyRecord 静默 + tracker 交付边沿）——TAIJI_TEST_INTEGRATION 门控",
       "scope": [
@@ -8072,6 +8052,233 @@
       "owner": "packages/subagent-core",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 文件级门控（TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts）。触发条件 = scope 内读侧身份重建链（索引投影/索引命中/探测补齐/冷复活透传）任一 diff 命中。断言本质 = 组身份跨重启端到端（conformance MF-1）：真 FS 上走生产写点，不手搓缓存内部形态；serial=真 的理由 = 真实索引落盘轮询与共享 tmp 根布局。"
+    },
+    {
+      "id": "E2E-FILELIVE-01",
+      "summary": "file-live 域（realtime-file-refresh trunk + preview + gitpanel + bashtail 枝）：cwd 事件观测 → file:changed 失效提示帧 → 文件树展开中目录尾随重拉 + 打开中预览 tab / doc·plan 面板正文 / 图片预览失效重读 + git 面板变更集 / 树角标自动刷新与操作在途共存端到端真机验收 T1–T8 + P1–P7（preview 就地更新滚动保持 / diff 更新 / 删除错误态 / etag 未变短路 / 改名错误态 / doc·plan 面板正文 / 图片 ?v=etag 重载）+ G1–G5（git 面板自动反映 / 树角标刷新 / stage·commit 在途外部改动 / cwd 变非仓库 git-unavailable 降级）+ B1–B6（后台命令输出尾部事件驱动跟随 / 退出后最终输出 / outputWatch 订阅生命周期 / 运行中计时边沿重算 / 无订阅零帧 / 输出文件丢失 lost 态）+ compensate 枝 C1–C3（失焦补偿 / 切走零重拉切回一次重拉 / drawer 关闭期间改动重开补偿）与轻量 case X1（静态无 timer 扫描）/ X2（帧形状进程内探针），verify-taiji faux 实例 + CDP + 协议帧计数，零 token",
+      "scope": [
+        "e2e/file-live/**",
+        "packages/core/src/transport/api/domains/file.ts",
+        "packages/core/src/transport/mock/file.ts",
+        "packages/extension-protocol/src/output-tail.ts",
+        "packages/renderer/src/components/panel/CommandDocPanel.vue",
+        "packages/renderer/src/components/panel/DetailPane.vue",
+        "packages/renderer/src/components/panel/plan/PlanDocsPanel.vue",
+        "packages/renderer/src/components/panel/GitPanel.vue",
+        "packages/renderer/src/components/sidebar/FileView.vue",
+        "packages/renderer/src/components/workspace/PanelContainer.vue",
+        "packages/renderer/src/composables/features/file-tree/**",
+        "packages/renderer/src/stores/fileTree.ts",
+        "packages/runtime/src/index.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/infra/fs-executor.ts",
+        "packages/runtime/src/infra/git-executor.ts",
+        "packages/runtime/src/infra/system/cwd-watcher.ts",
+        "packages/runtime/src/services/file-service.ts",
+        "packages/runtime/src/services/git/git-state-service.ts",
+        "packages/runtime/src/services/session/session-service.ts",
+        "packages/runtime/src/transport/file-message-handler.ts",
+        "packages/runtime/src/transport/git-message-handler.ts",
+        "packages/runtime/src/transport/server-routes.ts",
+        "packages/runtime/src/transport/server.ts",
+        "packages/runtime/test/cwd-observe.test.ts",
+        "packages/runtime/test/git-file-bundle.test.ts",
+        "packages/runtime/src/services/git/git-state-service.test.ts",
+        "packages/shared/src/file-changed.ts",
+        "packages/shared/src/log-sanitize.ts",
+        "packages/shared/src/protocol.ts",
+        "packages/core/src/transport/api/domains/background-task.ts",
+        "packages/renderer/src/components/extension/BackgroundTaskDetailPanel.vue",
+        "packages/renderer/src/composables/features/sidebar/**",
+        "packages/runtime/src/infra/system/output-file-watcher.ts",
+        "packages/runtime/test/background-task-output-watch.test.ts",
+        "packages/runtime/src/infra/system/file-watchers.test.ts",
+        "packages/runtime/src/services/background-task/**",
+        "packages/runtime/src/transport/session-message-handler.ts",
+        "packages/runtime/test/file-live-fs.integration.test.ts"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/tree-new-file-appears.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/tree-delete-rename-reflects.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/tree-top-level-reflects.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/tree-state-stable-on-refresh.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/excluded-dirs-silent-git-index-dirty.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/storm-bounded-frames.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/trailing-reload-once.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/dir-deleted-error-state.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/cwd-observe.test.ts"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/preview-live-update-scroll-kept.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/diff-mode-live-update.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/preview-file-deleted-error.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/etag-not-modified.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/renamed-preview-error-state.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/doc-plan-panel-live-update.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/image-preview-reloads-on-change.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/git-panel-auto-reflect.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/tree-overlay-refresh.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/stage-inflight-external-change.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/commit-inflight-external-change.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/git-status-fail-degraded.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/output-tail-follows-growth.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/output-final-on-exit.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/output-watch-lifecycle.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/running-timer-advances.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/no-frames-when-drawer-closed.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/output-lost-state.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/background-task-output-watch.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/system/file-watchers.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/renderer/src/composables/features/sidebar/__tests__/use-background-task-output.test.ts"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/focus-compensation.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/switch-away-zero-reload.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/drawer-closed-compensation.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/x1-static-no-timer.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "e2e/file-live/x2-frame-shape.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/renderer/src/composables/features/file-tree/__tests__/visible-face-compensation.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真机验收资产：每 case 起独立 dev 实例（faux + CDP，自建临时 git 仓库），分钟级耗时与独占资源 dev-instance（同 worktree 同时只能跑一个实例），按改动范围触发、空载串行，不进 CI 固定环节——R2 登记"
+      },
+      "run": "node e2e/file-live/tree-new-file-appears.mjs --repo . --artifacts-dir .run/file-live-artifacts/tree-new-file-appears",
+      "owner": "packages/renderer/src/composables/features/file-tree/useFileTree.ts",
+      "authority": "docs/testing/02-panels-sidebar.md",
+      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件 = scope 各条 diff 命中时开发期空载串行执行（单 case 上限 600000ms，同枝 case 逐条串行：trunk T1–T8 八条 + preview 枝 P1–P7 七条 + gitpanel 枝 G1–G5 五条逐条串行；T9 = node scripts/test-related.mjs 轻量脚本自检，不属 e2e/file-live/ 看护目录不在 assets）；PR / merge / CI 门禁不跑。断言口径依据 docs/testing/02-panels-sidebar.md「实时刷新（file:changed）验收口径」小节：A 通道 file-tree-* / detail-* / command-doc-* / plan-docs-* / git-* DOM 与 scrollTop / tab 身份，B 通道协议客户端 file:changed 帧计数与形状 + CDP WS 帧计数（file.read 带 ifNoneMatch、回执 etag / notModified、git.diff / file.tree.expand / git.status 请求计数与 git.stage·git.commit 回执扣留），C 通道临时仓库 ls / git diff / git show / git status --porcelain 对照。剧本实体住 .agents/skills/verify-taiji/scenarios/rt-<slug>.mjs（workspace 级共享、未入 git，不能作为 asset ref——E2E-CHATLOG-01 同款登记形态）；仓内 e2e/file-live/<slug>.mjs 是 spawnSync 薄壳，.agents 缺失时 exit 127 明确报错、不静默跳过。runtime observeCwd 挂点单测（cwd-observe.test.ts）、file.read etag 读链单测（并入 packages/runtime/test/git-file-bundle.test.ts）与 git 面失效 / 在途共存单测（并入 packages/runtime/src/services/git/git-state-service.test.ts）是默认单测层的 mock 型用例，登记在此只为 watched root 防漏登记（E2E-RT-01 同款），diff 命中即随域单跑。bashtail 枝（F5 / F6）：B1–B6 六条真机薄壳（output-tail-follows-growth / output-final-on-exit / output-watch-lifecycle / running-timer-advances / no-frames-when-drawer-closed / output-lost-state）与 runtime 输出观测单测（OutputFileWatcher + BackgroundTaskService.outputWatch/exit 清理 + handler 两 RPC）登记；权威验收口径见 docs/testing/02-panels-sidebar.md「实时刷新（file:changed）验收口径」小节 B 行。compensate 枝（F8 / F9，C1–C3 真机 + X1 X2 轻量）：C1–C3 三条真机薄壳（focus-compensation / switch-away-zero-reload / drawer-closed-compensation）与 E17 统一补偿入口单测（visible-face-compensation.test.ts）登记；X1 静态无 timer 扫描（node e2e/file-live/x1-static-no-timer.mjs，扫描范围 = 模块族目录级 + 任务根 diff 改动产品源文件单文件级，允许清单仅四行：git-head-watcher 500ms debounce + useFileTree 200ms 过滤防抖 + runtime/src/index.ts remote-config 启动延迟 + core mock sleep 助手）与 X2 帧形状进程内探针（node --import tsx e2e/file-live/x2-frame-shape.mjs，驱动真实 CwdWatcher / OutputFileWatcher + 裸 fs.watch 哨兵验启动期合成事件丢弃）为轻量 case，不进 playwright CI job；权威验收口径见 docs/testing/02-panels-sidebar.md「实时刷新（file:changed）验收口径」小节 C / X 行。"
+    },
+    {
+      "id": "E2E-PIPE-39",
+      "summary": "related-test 派发脚本（scripts/test-related.mjs，tree-plant relatedTestCommand 执行体）：改动文件按包归属 → 逐包 cwd 跑 vitest related --run → 聚合退出码 + related-ok 末行；零用例 / fs-pool 门控文件 warning 可见化；纯函数单测锁定归属 / 分组 / 摘要解析",
+      "scope": [
+        "scripts/test-related.mjs",
+        "scripts/__tests__/test-related.test.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/test-related.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/test-related.test.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "npx vitest run scripts/__tests__/test-related.test.mjs",
+      "owner": "scripts/",
+      "authority": "scripts/test-related.mjs",
+      "note": "R2 态：测试基建（ADR-0190 白名单⑤⑦同族，非运行时机制），不进产品包 / runtime bundle；行为契约（包归属规则 / 聚合退出码 / related-ok 锚 / No test files found 与 integration-fs-pool 门控 warning）定稿于脚本头注释（authority = 脚本本体）。端到端真跑 vitest related 的自检 = realtime-file-refresh acceptance T9（node scripts/test-related.mjs <三文件> → exit 0 + related-ok + 门控 warning），按需手动触发、不进 CI 固定环节。"
     }
   ]
 }

@@ -78,6 +78,8 @@ function assembleWorkspaceHandlers(deps: AssembleRoutableHandlersDeps) {
         ...messaging,
         sessionService,
         gitService,
+        // realtime-file-refresh E4：git.status 成功路径把 cwd 带进观测（组合根注入，可选）
+        observeCwd: deps.optional.observeCwd,
         broadcastChangeSetInvalidated: (sessionId, reason) => {
           messageBus?.publish(sessionId, {
             type: 'message.changeSetInvalidated',
@@ -88,7 +90,7 @@ function assembleWorkspaceHandlers(deps: AssembleRoutableHandlersDeps) {
       })
       : undefined,
     fileMessageHandler: fileService
-      ? new FileMessageHandler({ ...messaging, fileService })
+      ? new FileMessageHandler({ ...messaging, fileService, observeCwd: deps.optional.observeCwd })
       : undefined,
     workspaceMessageHandler: workspace
       ? new WorkspaceMessageHandler({

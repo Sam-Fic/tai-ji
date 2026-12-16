@@ -1689,3 +1689,18 @@ pending 注册表（`pending:register` / `pending:unregister` session entries）
 **不采用**：通用 `LayeredProjection` 抽象（仅 chat 域一个真实消费者，过度设计）；极致档位 2A/2B/2C（inflight 独立通道 / 持久化前缀树 / per-block ref——打破单一下标空间或 virtua 数组契约，边际收益 <1%）；`SessionFoldState.persistentIds` 接线为确认路径 diff 基线（声明级缺口，功能正确，登记显式不做 card-03/4，重审触发 = T11 热点出现 `applyConfirmedEntry`）；时间窗 / 定时器类驻留治理（ADR-0190 禁令——全部事件驱动）。
 
 **依据**：设计包 design.md（目标清单 G1–G7 / 功能与用例删减表 F1–F22 / 实体删减表 E1–E22 / 开关与状态转移表 / 显式不做）；acceptance.md T1–T22（轻量 13 + 真机 10，含 T8 / T14 修订口径）；prune 轮 34 条对抗发现 + 10 条定向复审发现全部处置（42 fixed / 1 refuted / 1 registered，机器变异 42/42 杀死）。约束登记随 data-source-registry §4 ㉕（验收 seed 合成会话写点）同步。
+
+### ADR-0219 文件系统域的事件观测边界：OS fs 事件即原生订阅、零 timer 合帧、无周期兜底（2026-12-15 用户裁决 A / B / C / D，realtime-file-refresh）
+
+**裁决原文**：「taiji 左侧边栏 文件这一个tab下的文件内容，是实时更新的吗？我看好像不是，我更新了文件，但点开过的文件列表不会更新。」「另外，右侧drawer的信息，很多也不是实时更新的，比如文件预览、bash输出等。」「看看如何改成都是实时的。」范围确认时逐项裁决：**A 放行**（cwd 观测按「文件系统域 OS fs 事件即原生订阅」归类，ADR-0122 分则②不否决 fs.watch）；**B 放行**（后台命令输出日志文件的 fs.watch 同一归类）；**C 纯事件驱动**（不做 60s 周期兜底，无固定陈旧上界为用户接受）；**D 不触发**（未取周期兜底，轮询先例豁免语义无需裁决）；**E / F 纳入**（doc / plan 文档内容面与图片预览纳入实时范围）。
+
+**决策**：
+1. **ADR-0122 分则②的文件系统域边界**：「禁止用监视存储模拟实时（tail 日志、watch 数据目录、轮询表）」针对的是**进程自身写入的存储被当作实时状态源**（配置热生效 / 数据目录即真相）；对**权威源本就是磁盘或外部进程的域**（session cwd 内容、后台命令输出文件），OS fs 事件是该域的原生订阅通道，watch 只是订阅形态，与分则②不冲突。新鲜度裁决在读层（重拉既有 RPC / etag），事件降级为「该重读一次」的提示——乱序 / 重复 / 丢失全部无害（丢失由用户动作边沿补偿：窗口聚焦 / 可见性恢复 / drawer 打开 / 切 session，VS Code #126817 同款）。
+2. **零 timer 合帧**：runtime 侧按 IO 轮次合并（`setImmediate` 边界：同一事件循环轮次到达的事件天然同批，刷新即一帧），同路径去重，路径数超 1000 折叠为 `all:true`；renderer 侧重拉限频靠「1 跑 + 1 排」尾随队列（既有原语 `createInflightDedup({ trailing: true })`）。VS Code 的 75ms 聚合 / 500ms 攒批在 taiji 没有对应物——时间窗不是必需品（fact-check I-02 实测：200 文件写入 9 帧、checkout 200 文件 6–7 帧）。
+3. **ADR-0190 零复辟**：无周期重扫、无自动补挂定时器、无判死窗；watcher error 只拆该 cwd 的句柄并显式 warn，恢复归下一次 observe 边沿。周期兜底（S2）作为候选被用户裁决否决；若日后要求固定陈旧上界，须先在 ADR-0190 丁类白名单登记例外条目再实施。
+4. **排除集与 .git**：观测排除 `node_modules / dist / build / coverage / .next / .cache / .turbo` 七项首段（事件风暴与 EMFILE 前科），**不排除 `.git`**——纯索引操作（外部 `git add` / `git reset`）只写 `.git/index`，排除会让 git 面的暂存 / 未暂存拆分陈旧；只过滤 `.git` 内 `*.lock`。配套 runtime 自身 git 子进程注入 `GIT_OPTIONAL_LOCKS=0`（禁 status 机会性写回 index，切断自触发环）。
+5. **帧契约**：`file:changed` 只带 `{type, path}` 不带内容（ADR-0097 推 = 性能提示，允许丢失），必带 sessionId（规则 7）；`type` 沿用 fs.watch 词汇但**不作语义**（darwin 文件内容修改也报 `rename`），消费方一律按 path 裁决。
+
+**不采用**：周期兜底重扫与目录指纹（ADR-0190 丁类复辟 + 第二条真值路径）；`@parcel/watcher` 原生后端（新原生依赖，登记为升级路径，重审触发 = 丢事件率不可接受或风暴期 CPU 可感知）；chokidar（v4 无 fsevents 绑定，darwin 退化为轮询）；extension 侧 stdout tee 经 pi 事件上行（无零持久化通道，输出体量进 session jsonl 不可接受）。
+
+**依据**：设计包 design.md（方案对比 S1 / S2 / S3、子决策①②③、时间平抑红线回答、显式不做表）；fact-check.md（ARG-31 / ARG-40 / I-01 / I-02 / N-02 / N-04 / N-07 探针实证）；acceptance.md T1–T8 / X1 / X2。

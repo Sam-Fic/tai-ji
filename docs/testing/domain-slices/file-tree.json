@@ -1,6 +1,6 @@
 {
   "name": "file-tree",
-  "summary": "文件树（runtime file-service/file-error + transport/file-message-handler + renderer stores/fileTree、file-tree composables 与 workspace 组件；runtime 侧无专属测试，git-file-bundle 的 diff 节归 git 域）",
+  "summary": "文件树（runtime file-service/file-error + transport/file-message-handler + renderer stores/fileTree、file-tree composables 与 workspace 组件；runtime 侧无专属测试，git-file-bundle 的 diff 节归 git 域）；realtime-file-refresh：runtime CwdWatcher（infra/system/cwd-watcher）+ shared file-changed 帧 DTO + file/git handler 的 observeCwd 挂点测试 + renderer 实时失效 / 预览·文档面板失效重读 / git 面板与树角标失效刷新及在途共存单测 + runtime git 面失效链（git-state-service 失效/在途/gitUnavailableReason）单测归本域；bashtail 枝（输出尾部事件驱动跟随）：runtime OutputFileWatcher + BackgroundTaskService outputWatch 订阅表/exit 清理 + handler 两 RPC + renderer useBackgroundTasks 输出订阅 refCount / BackgroundTaskDetailPanel 事件驱动 re-tail 与计时边沿重算单测归本域",
   "layers": [
     "runtime",
     "renderer"
@@ -9,17 +9,47 @@
     "runtime": [
       "packages/runtime/src/services/file-service.ts",
       "packages/runtime/src/services/file-error.ts",
-      "packages/runtime/src/transport/file-message-handler.ts"
+      "packages/runtime/src/transport/file-message-handler.ts",
+      "packages/runtime/src/infra/system/output-file-watcher.ts",
+      "packages/runtime/src/services/background-task/background-task-service.ts",
+      "packages/runtime/src/transport/session-message-handler.ts"
     ],
     "renderer": [
       "packages/renderer/src/stores/fileTree.ts",
-      "packages/renderer/src/composables/features/file-tree/**"
+      "packages/renderer/src/composables/features/file-tree/**",
+      "packages/renderer/src/components/panel/DetailPane.vue",
+      "packages/renderer/src/components/panel/CommandDocPanel.vue",
+      "packages/renderer/src/components/panel/plan/PlanDocsPanel.vue",
+      "packages/renderer/src/components/panel/GitPanel.vue",
+      "packages/renderer/src/composables/features/sidebar/useBackgroundTasks.ts",
+      "packages/renderer/src/components/extension/BackgroundTaskDetailPanel.vue",
+      "packages/renderer/src/components/sidebar/FileView.vue",
+      "packages/renderer/src/components/workspace/PanelContainer.vue"
+    ],
+    "shared": [
+      "packages/shared/src/log-sanitize.ts",
+      "packages/shared/src/file-changed.ts",
+      "packages/shared/src/protocol.ts"
+    ],
+    "infra": [
+      "packages/runtime/src/infra/system/cwd-watcher.ts"
     ]
   },
   "tests": [
     "packages/renderer/src/__tests__/composables/queue-detail-bundle.test.ts",
     "packages/renderer/src/__tests__/composables/use-file-tree-bundle.test.ts",
-    "packages/renderer/src/__tests__/stores/fileTree-keyed-isolation.test.ts"
+    "packages/renderer/src/__tests__/stores/fileTree-keyed-isolation.test.ts",
+    "packages/runtime/test/cwd-observe.test.ts",
+    "packages/renderer/src/__tests__/composables/file-tree-live-invalidation.test.ts",
+    "packages/renderer/src/composables/features/file-tree/__tests__/detail-pane-live-reload.test.ts",
+    "packages/renderer/src/composables/features/file-tree/__tests__/git-panel-live-refresh.test.ts",
+    "packages/renderer/src/components/panel/__tests__/command-doc-live-reload.test.ts",
+    "packages/renderer/src/components/panel/plan/__tests__/plan-docs-live-reload.test.ts",
+    "packages/runtime/test/background-task-output-watch.test.ts",
+    "packages/renderer/src/composables/features/sidebar/__tests__/use-background-task-output.test.ts",
+    "packages/renderer/src/composables/features/file-tree/__tests__/visible-face-compensation.test.ts",
+    "packages/runtime/test/file-live-fs.integration.test.ts",
+    "packages/runtime/src/infra/system/file-watchers.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],
