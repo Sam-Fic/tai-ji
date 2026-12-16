@@ -625,6 +625,8 @@ WorkflowTab 步骤列表的数据源绑定从「workflow-record 全量快照（6
 
 **登记**：约束 C-build-06 表述随本裁决收窄——scope 由「嵌入式网页」收窄为「嵌入第三方远程网页」，理由（`X-Frame-Options` / CSP `frame-ancestors` 硬伤）仅对远程站成立，本地 HTML 由应用自有 `protocol.handle` 服务、不携带这些头（见 ADR-0054 理由边界修正补记），登记 `docs/constraints.json` C-build-06；未新增约束族（预览隔离由 sandbox + 文档 CSP 构造性保证，落在 C-build-06 的 review-electron-build 面内）。设计文档 chat-html-support（设计档案已随 .tmp 清理，不入库）；实施 = 8 单元（u-foundation / u1-prompt / u2-infra / u-artifacts / u3-detailpane / u4-card / u5-docs / u6-acceptance）。
 
+**现状批注（remote-host-parity 交付后）**：html 预览链已整体迁出本条承载的白名单制——html 预览准入 = runtime 带票据产物 HTTP 端点 + 会话树归属（桌面经 loopback 端点服务客户端缓存副本），`localFile:servable` 预检与 html 预览源码态的 `localFile:read` 消费接线已退役，`.html`/`.htm` 内容级 CSP 装饰随 `local-file://` 退出 html 链一并退役（产物文档 CSP 由端点响应头下发）。白名单制仅剩非 html 的 local-file 读取消费在役：`localFile:read` IPC 本体（DetailPane 非 html 源码读取）与协议 handler 非 html 消费（图片 / TTS 音频 / markdown 相对资源，F38 边界），3c/3d 的产物子树与 `.tmp/` 准入语义作为这些消费者的准入本体继续生效；本条 3b 的 html 预览场景不再适用。
+
 ### ADR-0119 html-preview 渲染形态 = 对话流内联容器（2026-10-04 用户裁决，chat-html-support v16）
 
 **决策**：`html-preview` fence 段在**对话流内直接渲染**（`HtmlPreviewInline.vue` 内联容器：头部条[文件名/大小/源码-预览切换/刷新/收起展开] + sandbox iframe 原位嵌入消息流）；原「预览卡片 → 点击 → DetailPane 渲染态」两级形态**退役**——DetailPane 对 `.html` 恢复基线源码高亮，相对链接不再承载预览。安全模型零变化：sandbox 权限侧、`local-file` 协议白名单、`localFile:servable` 预检、CSP `frame-src`、内容级 CSP 全部平移适用（机制规格从原 D4 抽屉渲染态整体平移到容器）。
