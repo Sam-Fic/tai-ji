@@ -18,6 +18,8 @@ import { computed, onMounted, onUnmounted, provide, watch } from 'vue'
  */
 
 import { useI18n } from 'vue-i18n'
+// 快照 mode 消费 helper（remote-host-parity E19/F5 模式分流判据；core 单一读口）
+import { isRemoteProxyMode } from '@taiji/core'
 import { Folder, GitFork, LoaderCircle, RefreshCw } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -33,6 +35,7 @@ import {
 } from '@taiji/ui'
 import Composer from '@/components/panel/Composer.vue'
 import { useNewTaskDeps } from '@/composables/features/new-task/useNewTaskDeps'
+import DirectoryBrowserDialog from './DirectoryBrowserDialog.vue'
 import { useLandingPresetDisplay } from './useLandingPresetDisplay'
 
 const props = withDefaults(
@@ -192,6 +195,14 @@ const isProjectOpen = computed({
 const isBranchModalOpen = computed(() => flow.state.value === 'branch-modal')
 
 /**
+ * 远程目录浏览器渲染绑定（remote-host-parity F1/F5）：state===dir-browser 时挂载
+ * DirectoryBrowserDialog（远程模式「打开文件夹」自绘替换；本地模式不挂载）。remoteLabel
+ * 同源读快照 mode 消费 helper——DirSelectPopover 动作项文案随模式切换（demo「浏览主机…」）。
+ */
+const isDirBrowserOpen = computed(() => flow.state.value === 'dir-browser')
+const isRemoteMode = computed(() => isRemoteProxyMode())
+
+/**
  * 创建 worktree modal 渲染绑定（W2 wave）：state===worktree-modal 时挂载 CreateWorktreeModal。
  * BranchSelectPopover Worktree tab 点「新建 worktree…」→ flow.openCreateWorktree → state=worktree-modal。
  */
@@ -202,6 +213,14 @@ const worktreeItems = computed(() => flow.worktreeItems?.value ?? [])
 
 function onSelectWorkspace(payload: { cwd: string }): void {
   flow.selectWorkspace(payload.cwd)
+}
+/**
+ * onDirBrowserConfirm —— 远程目录浏览器确认出口（remote-host-parity F1/F6）：
+ * flow.confirmDirBrowser 写 pendingCwd + 回 landing + 经分流入口 record（浏览器确认路径
+ * 远程态必记录）。对话框自身不关（overlay 归 flow 状态机收口，与 CreateWorktreeModal 同律）。
+ */
+function onDirBrowserConfirm(payload: { cwd: string }): void {
+  flow.confirmDirBrowser(payload.cwd)
 }
 /**
  * onSelectDefaultSession — 「默认会话」固定入口（用户裁决 2026-10-22）：选定 runtime 下发的
@@ -349,6 +368,7 @@ function onProjectSelect(payload: { projectId: string }): void {
             <PopoverContent side="top" :side-offset="10" :collision-padding="8" class="w-[320px] p-0">
               <DirSelectPopover
                 :current-cwd="currentCwd ?? null"
+                :remote="isRemoteMode"
                 @select="onSelectWorkspace"
                 @select-default="onSelectDefaultSession"
                 @open-dir-dialog="onOpenDirDialog"
@@ -415,6 +435,15 @@ function onProjectSelect(payload: { projectId: string }): void {
       @close="flow.closeOverlay()"
       @success="onWorktreeCreated"
       @use-existing="onWorktreeActivated"
+    />
+
+    <!-- 远程目录浏览器（remote-host-parity F1）：state=dir-browser 时挂载；确认 →
+         confirmDirBrowser（写 pendingCwd + record 分流），取消/Esc/点外 → closeOverlay 回 landing -->
+    <DirectoryBrowserDialog
+      v-if="isDirBrowserOpen"
+      :initial-path="flow.currentCwd.value ?? undefined"
+      @confirm="onDirBrowserConfirm"
+      @cancel="flow.closeOverlay()"
     />
     </div><!-- /v-show 内容态（display:contents 包裹） -->
   </div>

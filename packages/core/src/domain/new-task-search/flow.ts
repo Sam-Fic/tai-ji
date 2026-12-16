@@ -38,6 +38,10 @@ import {
 } from './flow-state'
 import { useNewTaskBranch, type NewTaskBranchController } from './branch'
 import { useNewTaskDirSelect } from './dir-select'
+import type {
+  ConnectionModePort,
+  WorkspaceStatePort,
+} from './ports'
 // D1 单一解析层（launch-config，U1）：submit 侧消费 resolveLaunchConfig 终值——
 // 显示侧（chip）与 create 入参同源，「显示 ≡ 生效」由构造成立
 import { ensureLaunchDataReady, resolveLaunchConfig } from './launch-config'
@@ -142,6 +146,68 @@ export type NewTaskFlowDepsWithLaunch = NewTaskFlowDeps & {
 }
 
 /**
+ * workspace.record 单一入口模式分流工厂（remote-host-parity F6/E17，T002 配套必改 1）。
+ *
+ * 三个记录调用点（dir-select.selectWorkspace / dir-select.confirmDirBrowser（远程浏览器确认）/
+ * flow.adoptWorktreeCwd）全部经返回的 recordPort 收口，分流在本层单点实现：
+ * - 本地模式：原样记录（行为不变）。
+ * - 远程代理模式：只记录「主机侧确认存在」的路径——markRemoteKnownCwd 登记集（目录浏览器
+ *   file.listDir 导航确认 = 主机可达；worktree.create 成功回执 = 主机已建）。其余来源
+ *   （最近列表选择——客户端 store 可能残留连接前的本地记录）远程态不回写，防客户端路径
+ *   写进远程最近工作区（DB5 客户端路径哨兵红线）。
+ *
+ * remoteKnownCwds 是「已知主机存在」事实集（add-only）；路径被误登记后即使主机侧已删，
+ * 后果只是多一条 recent 记录（session.create 对不存在 cwd 已改显式报错，无静默错目录）。
+ */
+function createRecordModeSplit(
+  base: WorkspaceStatePort,
+  connectionMode: ConnectionModePort,
+): { recordPort: WorkspaceStatePort; markRemoteKnownCwd: (cwd: string) => void } {
+  const remoteKnownCwds = new Set<string>()
+  return {
+    markRemoteKnownCwd(cwd: string): void {
+      remoteKnownCwds.add(cwd)
+    },
+    recordPort: {
+      record(cwd: string): Promise<void> {
+        if (!connectionMode.isRemoteProxy() || remoteKnownCwds.has(cwd)) {
+          return base.record(cwd)
+        }
+        return Promise.resolve()
+      },
+    },
+  }
+}
+
+/**
+ * 选目录子模块装配（F6/E17：workspaceState 经 record 模式分流包装后下发——三个记录调用点
+ * selectWorkspace / confirmDirBrowser（远程浏览器确认）/ adoptWorktreeCwd 全部收口于分流
+ * 单一入口；connectionMode 为 F5 模式分流判据源）。抽离目的 = useNewTaskFlow 主编排减行
+ * （max-lines-per-function），语义无拆分。
+ */
+function createDirSelectModule(
+  deps: NewTaskFlowDeps,
+  currentCwd: () => string | null,
+): {
+  dirSelect: ReturnType<typeof useNewTaskDirSelect>
+  workspaceStateSplit: WorkspaceStatePort
+  markRemoteKnownCwd: (cwd: string) => void
+} {
+  const split = createRecordModeSplit(deps.workspaceState, deps.connectionMode)
+  const dirSelect = useNewTaskDirSelect(
+    {
+      directoryPicker: deps.directoryPicker,
+      workspaceApi: deps.workspaceApi,
+      workspaceState: split.recordPort,
+      connectionMode: deps.connectionMode,
+      markRemoteKnownCwd: split.markRemoteKnownCwd,
+    },
+    currentCwd,
+  )
+  return { dirSelect, workspaceStateSplit: split.recordPort, markRemoteKnownCwd: split.markRemoteKnownCwd }
+}
+
+/**
  * submitFirstMessage 三态返回（E 拍板契约；send.ts NewTaskFlowShape 结构对齐）：
  * - 'handed-over'：交接完成（setActiveSession + loadPanel + pushChat + 发送），视图已切新 session。
  * - 'background'：创建中用户切走（post-create 状态复核命中）→ 后台投递，不碰视图/状态机；
@@ -178,7 +244,8 @@ function buildFallbackLaunchInput(): LaunchConfigInput {
  *   core 域单例基座，preset 档不可达）
  */
 export function useNewTaskFlow(deps: NewTaskFlowDepsWithLaunch) {
-  const { ports, gitApi, directoryPicker, workspaceApi, workspaceState } = deps
+  // directoryPicker/workspaceApi/workspaceState 经 createDirSelectModule（F6 分流装配）消费，不再本地解构
+  const { ports, gitApi } = deps
   const launchPort = ports.launchConfig
 
   const {
@@ -233,11 +300,9 @@ export function useNewTaskFlow(deps: NewTaskFlowDepsWithLaunch) {
     () => pendingModel.value,
   )
 
-  // 选目录子模块（需在 gitInfo 前创建：gitInfo landing 态 fallback 读 dirSelect.mode/worktreeItems）
-  const dirSelect = useNewTaskDirSelect(
-    { directoryPicker, workspaceApi, workspaceState },
-    () => currentCwd.value,
-  )
+  // 选目录子模块（需在 gitInfo 前创建：gitInfo landing 态 fallback 读 dirSelect.mode/worktreeItems；
+  // workspaceState 经 F6 record 模式分流包装，装配细节见 createDirSelectModule）
+  const { dirSelect, workspaceStateSplit, markRemoteKnownCwd } = createDirSelectModule(deps, () => currentCwd.value)
 
   /**
    * gitInfo（UC-7 chip 可见性 + openBranchPopover 检查派生）。
@@ -679,8 +744,11 @@ export function useNewTaskFlow(deps: NewTaskFlowDepsWithLaunch) {
     if (state.value !== 'worktree-modal') return
     if (cwd === currentCwd.value) return
     pendingCwd.value = cwd
-    // 热更新最近工作区列表（对齐 selectWorkspace：record 写 runtime，刷新回补 store）
-    void workspaceState.record(cwd)
+    // 热更新最近工作区列表（对齐 selectWorkspace：record 写 runtime，刷新回补 store）。
+    // F6 分流：路径来自远程 worktree.create 成功回执 = 主机已建，先登记再经单一入口
+    // record（远程态必记录）。
+    markRemoteKnownCwd(cwd)
+    void workspaceStateSplit.record(cwd)
   }
 
   // ── compose 子模块（分支 + 选目录）── 传 computed 值的 getter，解耦于父内部 ──
@@ -786,6 +854,7 @@ export function useNewTaskFlow(deps: NewTaskFlowDepsWithLaunch) {
     selectWorkspace: dirSelect.selectWorkspace,
     adoptWorktreeCwd,
     openDirDialog: dirSelect.openDirDialog,
+    confirmDirBrowser: dirSelect.confirmDirBrowser,
     selectBranch: branch.selectBranch,
     confirmDirtySwitch: branch.confirmDirtySwitch,
     openBranchModal: branch.openBranchModal,

@@ -20,7 +20,9 @@
     "packages/renderer/src/__tests__/composables/use-file-tree-bundle.test.ts",
     "packages/renderer/src/__tests__/composables/queue-detail-bundle.test.ts",
     "packages/runtime/test/file-listdir.test.ts",
-    "packages/runtime/test/file-listdir-real-io.test.ts"
+    "packages/runtime/test/file-listdir-real-io.test.ts",
+    "packages/runtime/test/file-readbinary.test.ts",
+    "packages/runtime/test/file-readbinary-real-io.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],

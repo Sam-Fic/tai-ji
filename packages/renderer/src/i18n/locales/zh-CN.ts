@@ -21,6 +21,7 @@ import find from './zh-CN/find'
 import subagent from './zh-CN/subagent'
 import archive from './zh-CN/archive'
 import piSetup from './zh-CN/piSetup'
+import dirBrowser from './zh-CN/dirBrowser'
 
 export default {
   common,
@@ -56,4 +57,5 @@ export default {
   pluginProvider,
   find,
   piSetup,
+  dirBrowser,
 }

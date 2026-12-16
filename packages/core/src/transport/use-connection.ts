@@ -32,7 +32,7 @@
  * 依赖方向：use-connection → ws-client + transport/api/pending + coordination/route-inbound
  *   + shared（快照类型）。
  */
-import { watch } from 'vue'
+import { ref, watch } from 'vue'
 import type { RuntimeTargetSnapshot, ServerMessage } from '@taiji/shared'
 import {
   connect,
@@ -222,6 +222,24 @@ let lastCredentials: ConnectCredentials | null = null
  * null = 期望未建立（首连拉取前 / 拉取为 null 的等待期）。teardown 复位。
  */
 let expectedSnapshot: RuntimeTargetSnapshot | null = null
+
+/**
+ * 当前连接目标是否远程代理（remote-host-parity E19：快照 mode 消费口，登记 #126）。
+ * 声明处注解：@data-owner #126（data-source-registry.md 主表——唯一写口 applyTargetSnapshot）。
+ */
+// @data-owner #126
+const remoteProxyActive = ref(false)
+
+/**
+ * 当前连接目标是否远程代理（remote-host-parity F1/F5 模式分流判据）。
+ *
+ * 判据 = 快照 `mode === 'remote-proxy'`（协议字段已存在，本 helper 只补消费读口）；
+ * local/移动 profile 形态恒 false——移动壳无「本机模式」，分流语义由移动壳自管。
+ * 远程连接建立走窗口重载（onTargetMigration），重载后首拉快照即装饰值，无需额外同步通道。
+ */
+export function isRemoteProxyMode(): boolean {
+  return remoteProxyActive.value
+}
 /**
  * auth 应答 runtimeId 连续不一致的停止阈值（§6.3：连续 2 次不一致停止自动重连，
  * 按连接失败呈现原因与重试入口——避免无报错的永久挂死）。
@@ -304,6 +322,7 @@ function applyTargetSnapshot(ipc: RuntimeIpcPorts, snapshot: RuntimeTargetSnapsh
     return false
   }
   expectedSnapshot = snapshot
+  remoteProxyActive.value = snapshot.mode === 'remote-proxy'
   disconnect()
   connectWs(localRuntimeUrl(snapshot.port), { auth: 'token', token: snapshot.token })
   return true
@@ -786,6 +805,7 @@ export function useConnection() {
     lastConnectedUrl = null
     lastCredentials = null
     expectedSnapshot = null
+    remoteProxyActive.value = false
     runtimeIdMismatchStreak = 0
   }
 

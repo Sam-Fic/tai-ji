@@ -815,6 +815,8 @@ export default {
     startConversation: 'Type a message to start',
     selectSession: 'Select a session from the left',
     taskFailed: 'Task creation failed: {error}',
+    // F7 (remote-host-parity): dedicated copy for session.create cwd_not_found (error carries the runtime message and target directory)
+    cwdNotFound: 'Selected directory does not exist on the host, session not created: {error}',
     sendFailed: 'Failed to send message: {error}',
     // ── U4 model/thinking switch failures (model-switch-live-provider-sync §3.4) ──
     // 4 new codes + 2 provider-aggregation codes (AGGREGATION_ROUTE_NOT_IN_SESSION /

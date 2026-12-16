@@ -1,13 +1,12 @@
 /**
- * W5: session-lifecycle create cwd 降级到 homedir 时不污染最近工作区列表。
+ * W5 → F7（remote-host-parity）演进：session-lifecycle create 的 workspace.record 调用面。
  *
- * 背景：用户选失效 cwd → create 内部 existsSync 降级 homedir（D-008）→
- * 旧代码无条件 record(sessionCwd)，把 homedir 写入「最近工作区」列表。
- * homedir 不是真实工作区，不该出现在列表里。
+ * [F7 重写] 原「create cwd 不存在时静默降级 homedir」已退役（T002 配套必改 2）——
+ * resolveCreateCwd 对显式路径不命中 existsSync 改抛 cwd_not_found（零创建、record 不触达）；
+ * 空串（E7 两空场景）仍落 homedir（宿主默认目录语义，record 参数为 homedir，
+ * workspace-service 层 homedir 过滤负责不入列表）。
  *
- * 修复：当 requestedCwd !== sessionCwd（降级发生）时跳过 record。
- *
- * Mock 策略：vi.mock('node:fs') 控制 existsSync 降级；其余依赖全注入 mock。
+ * Mock 策略：vi.mock('node:fs') 控制 existsSync；其余依赖全注入 mock。
  *
  * 运行：npx vitest run test/session-lifecycle-w5.test.ts
  */
@@ -98,20 +97,22 @@ describe('W5: session-lifecycle create record 调用（homedir 过滤归位 serv
     expect(recordFn).toHaveBeenCalledWith('/my/repo')
   })
 
-  it('cwd 降级到 homedir（existsSync=false）→ workspaceService.record 仍被调用，参数为 homedir（过滤由 service 层负责）', async () => {
-    fsMock.existsSync.mockReturnValue(false)
+  it('cwd 降级到 homedir（existsSync=false）→ record 仍被调用，参数为 homedir（过滤由 service 层负责）', async () => {
+    fsMock.existsSync.mockImplementation((p?: string) => p === homedir())
     const { lifecycle, recordFn } = makeMocks()
-    await lifecycle.create('/deleted/path', 'deleted')
-    // [方案A] lifecycle 无条件 record（传降级后的 homedir），service 层的 homedir 检查负责过滤
+    await lifecycle.create('', 'empty-select')
+    // [方案A] 空串（E7 两空场景）落 homedir，lifecycle record（service 层 homedir 检查负责过滤）
     expect(recordFn).toHaveBeenCalledTimes(1)
     expect(recordFn).toHaveBeenCalledWith(homedir())
   })
 
-  it('cwd 降级到 homedir → session.cwd 仍是 homedir（降级逻辑本身不变）', async () => {
+  it('显式 cwd 不存在（existsSync=false）→ cwd_not_found 零创建，record 不触达（F7）', async () => {
     fsMock.existsSync.mockReturnValue(false)
-    const { lifecycle } = makeMocks()
-    const summary = await lifecycle.create('/deleted/path', 'deleted')
-    expect(summary.cwd).toBe(homedir())
+    const { lifecycle, recordFn } = makeMocks()
+    await expect(lifecycle.create('/deleted/path', 'deleted')).rejects.toMatchObject({
+      code: 'cwd_not_found',
+    })
+    expect(recordFn).not.toHaveBeenCalled()
   })
 
   it('surface=btw 的 create → record 不被调用（W5 工作区历史判据切换，回归防护）', async () => {

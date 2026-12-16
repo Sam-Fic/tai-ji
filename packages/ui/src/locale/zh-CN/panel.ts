@@ -796,6 +796,8 @@ export default {
     startConversation: '输入消息开始对话',
     selectSession: '选择左侧会话开始',
     taskFailed: '任务创建失败：{error}',
+    // F7（remote-host-parity）：session.create 对不存在 cwd 显式报错的专属文案（error 含 runtime message 与目标目录）
+    cwdNotFound: '所选目录在主机上不存在，未创建会话：{error}',
     sendFailed: '消息发送失败：{error}',
     // ── U4 模型/档位切换失败（model-switch-live-provider-sync §3.4 错误规格表）──
     // 4 个新码 + provider-aggregation 2 码（AGGREGATION_ROUTE_NOT_IN_SESSION /

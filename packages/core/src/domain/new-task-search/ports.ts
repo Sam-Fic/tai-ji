@@ -149,6 +149,16 @@ export interface WorkspaceStatePort {
 }
 
 /**
+ * 连接模式端口（remote-host-parity E19/F5）：壳适配 core use-connection 的快照 mode
+ * 消费 helper（isRemoteProxyMode）。域层不 import transport（D4 包级分层），模式判据
+ * 经本端口注入；判据字段 = 既有协议 RuntimeTargetSnapshot.mode，零协议改动。
+ */
+export interface ConnectionModePort {
+  /** 当前连接目标是否远程代理（快照 mode === 'remote-proxy'） */
+  isRemoteProxy(): boolean
+}
+
+/**
  * tmpdir 图片迁移端口（retry/预建分支专用——session 已存在不调 createSessionFlow，
  * landing 态新贴的 needsMigrate image 段需迁移到 attachments/<sessionId>/）。
  * 签名对齐 SessionApiPort.migrateImage（C-W4-1）：{fromPath, sessionId, fileName} → {path}。
@@ -178,6 +188,8 @@ export interface NewTaskFlowDeps {
   directoryPicker: DirectoryPickerPort
   /** workspace/worktree 后端（dir-select 子编排器注入） */
   workspaceApi: WorkspaceApiPort
-  /** workspace store 状态（dir-select 子编排器注入） */
+  /** workspace store 状态（dir-select 子编排器注入；flow 内包一层 F6 record 模式分流后下发） */
   workspaceState: WorkspaceStatePort
+  /** 连接模式判据（remote-host-parity F5/F1 分流；壳适配 core use-connection isRemoteProxyMode） */
+  connectionMode: ConnectionModePort
 }

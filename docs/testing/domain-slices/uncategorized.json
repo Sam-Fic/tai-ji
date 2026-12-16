@@ -134,7 +134,10 @@
     "packages/ui/src/__tests__/wave3/happy-dom-54-blockworkflow-turnsummary-usecomposerdragdrop.test.ts",
     "packages/ui/src/__tests__/wave3/happy-dom-57-respawnnoticebar-sourceimportsection.test.ts",
     "packages/ui/src/__tests__/wave3/happy-dom-58-format-time-ago-truncatedhistorybar.test.ts",
-    "packages/ui/src/locale/__tests__/locale.test.ts"
+    "packages/ui/src/locale/__tests__/locale.test.ts",
+    "packages/mobile-renderer/src/features/__tests__/dir-browser-backfill.test.ts",
+    "packages/mobile-renderer/src/features/__tests__/dir-browser.test.ts",
+    "packages/mobile-renderer/src/features/__tests__/directory-browser-sheet.test.ts"
   ],
   "sharedBy": {
     "packages/renderer/src/__tests__/wave3/happy-dom-04-use-background-tasks-usesubagentmodel.test.ts": [

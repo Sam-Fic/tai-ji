@@ -211,9 +211,9 @@ describe('SessionLifecycle · F1/F2 失败路径', () => {
     setMigrationGate(Promise.resolve())
   })
 
-  // ── F1: cwd 不存在 → 降级 homedir + toast ─────────────────────────
-  describe('F1: cwd 不存在时降级 homedir + toast 通知用户', () => {
-    it('cwd 不存在时降级到 homedir，session.cwd 等于 homedir', async () => {
+  // ── F7 (remote-host-parity): cwd 不存在 → 显式 cwd_not_found 零创建（原 INV-7 静默降级已退役）
+  describe('F7: cwd 不存在时显式报错 cwd_not_found（零创建，不回退 homedir）', () => {
+    it('cwd 不存在时抛 cwd_not_found，不创建 session', async () => {
       const nonExistentCwd = '/tmp/non-existent-dir-taiji-test'
       // 模拟 cwd 不存在
       existsSyncMock.mockImplementation((path: string) => {
@@ -221,126 +221,69 @@ describe('SessionLifecycle · F1/F2 失败路径', () => {
         return true
       })
 
-      const summary = await env.lifecycle.create(nonExistentCwd, 'test-session')
+      await expect(env.lifecycle.create(nonExistentCwd, 'test-session')).rejects.toMatchObject({
+        code: 'cwd_not_found',
+        message: expect.stringContaining(nonExistentCwd),
+      })
+      // 零创建：无 spawn、无 Map 注册（sessionMap 在 makeEnv 闭包内，经 keys 断言等价观察点）
+      expect(env.pm.createSession).not.toHaveBeenCalled()
+    })
 
-      // session.cwd 应降级到 homedir
+    it('cwd 为空字符串时保持 homedir 兼容（E7 两空场景，非跨机回退拦截面）', async () => {
+      existsSyncMock.mockImplementation(() => true)
+
+      const summary = await env.lifecycle.create('', 'test-session')
       expect(summary.cwd).toBe(homedir())
-      // 应输出警告日志（前端据此判断是否 toast）
-      expect(consoleWarnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('create cwd does not exist'),
-      )
-      expect(consoleWarnSpy).toHaveBeenCalledWith(
-        expect.stringContaining(nonExistentCwd),
-      )
-      expect(consoleWarnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('falling back to home'),
-      )
     })
 
-    it('cwd 不存在时仍调用 pm.createSession 传入降级后的 cwd', async () => {
-      const nonExistentCwd = '/tmp/non-existent-dir-taiji-test-2'
+    it('cwd 存在时不抛错，保持原值', async () => {
+      const validCwd = '/tmp/valid-dir-taiji-test'
       existsSyncMock.mockImplementation((path: string) => {
-        if (path === nonExistentCwd) return false
-        return true
+        return path === validCwd || path === process.cwd()
       })
 
-      await env.lifecycle.create(nonExistentCwd, 'test-session')
-
-      // pm.createSession 应被调用，且 cwd 为 homedir
-      expect(env.pm.createSession).toHaveBeenCalledWith(
-        expect.any(String), // tempId
-        homedir(),           // 降级后的 cwd
-        expect.any(Object),  // options
-      )
-    })
-
-    it('cwd 不存在时注册进 Map 的 session.cwd 为降级后的 cwd', async () => {
-      const nonExistentCwd = '/tmp/non-existent-dir-taiji-test-3'
-      existsSyncMock.mockImplementation((path: string) => {
-        if (path === nonExistentCwd) return false
-        return true
-      })
-
-      await env.lifecycle.create(nonExistentCwd, 'test-session')
-
-      // S3 迁移：断言观察点从 svc.initializeManagedSession 传参（cwd 第 3 参）随迁为真
-      // registerSession 的注册结果（Map 记录字段），断言语义不变——cwd 降级后进入 session。
-      const ids = Array.from(env.lifecycle.keys())
-      expect(ids.length).toBe(1)
-      expect(env.lifecycle.get(ids[0]!)?.cwd).toBe(homedir())
+      const summary = await env.lifecycle.create(validCwd, 'test-session')
+      expect(summary.cwd).toBe(validCwd)
     })
   })
 
-  // ── F2: cwd 为空字符串/非法字符时 service 层拦截 + store 层兜底 ─────
-  describe('F2: cwd 为空字符串/非法字符时 service 层拦截 + store 层兜底', () => {
-    it('cwd 为空字符串时降级到 homedir', async () => {
+  // ── F2: cwd 空串/未指定/存在的宿主默认语义（E7 两空场景保持） ─────
+  describe('F2: cwd 空字符串/未指定时宿主默认目录语义保持', () => {
+    it('cwd 为空字符串时使用 homedir（E7 两空场景，专属 warn）', async () => {
       const emptyCwd = ''
-      // 空字符串的 existsSync 行为：在 Node.js 中 existsSync('') 返回 false
-      existsSyncMock.mockImplementation((path: string) => {
-        if (path === emptyCwd) return false
-        return true
-      })
+      existsSyncMock.mockImplementation(() => true)
 
       const summary = await env.lifecycle.create(emptyCwd, 'test-session')
 
-      // session.cwd 应降级到 homedir
+      // session.cwd 应为 homedir（宿主默认目录语义）
       expect(summary.cwd).toBe(homedir())
-      // 应输出警告日志
+      // 应输出空串场景专属警告
       expect(consoleWarnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('create cwd does not exist'),
+        expect.stringContaining('create cwd is empty'),
       )
     })
 
-    it('cwd 为 undefined 时使用 process.cwd()，若不存在则降级', async () => {
-      // 不传 cwd，使用默认值 process.cwd()
-      const originalCwd = process.cwd()
-      // 模拟 process.cwd() 返回的路径不存在
-      existsSyncMock.mockImplementation((path: string) => {
-        if (path === originalCwd) return false
-        return true
-      })
+    it('cwd 为 undefined 时使用 process.cwd()（内部入口缺省，存在则保持）', async () => {
+      existsSyncMock.mockImplementation(() => true)
 
       const summary = await env.lifecycle.create(undefined, 'test-session')
 
-      // session.cwd 应降级到 homedir
-      expect(summary.cwd).toBe(homedir())
-      // 应输出警告日志，包含原始 cwd
-      expect(consoleWarnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('create cwd does not exist'),
-      )
+      // session.cwd 应为 runtime 进程 cwd
+      expect(summary.cwd).toBe(process.cwd())
     })
 
-    it('cwd 存在时不降级，保持原值', async () => {
+    it('cwd 存在时保持原值，不输出降级警告', async () => {
       const validCwd = '/tmp/valid-dir-taiji-test'
-      existsSyncMock.mockImplementation((path: string) => {
-        if (path === validCwd) return true
-        return true
-      })
+      existsSyncMock.mockImplementation(() => true)
 
       const summary = await env.lifecycle.create(validCwd, 'test-session')
 
       // session.cwd 应保持原值
       expect(summary.cwd).toBe(validCwd)
-      // 不应输出降级警告
+      // 不应输出空串场景警告
       expect(consoleWarnSpy).not.toHaveBeenCalledWith(
-        expect.stringContaining('falling back to home'),
+        expect.stringContaining('create cwd is empty'),
       )
-    })
-
-    it('cwd 降级时 label 仍基于降级后的 cwd 的 basename', async () => {
-      const nonExistentCwd = '/tmp/non-existent-dir-for-label-test'
-      existsSyncMock.mockImplementation((path: string) => {
-        if (path === nonExistentCwd) return false
-        return true
-      })
-
-      // 不传 label，应使用 basename(cwd) 作为默认 label
-      const summary = await env.lifecycle.create(nonExistentCwd)
-
-      // label 应基于降级后 cwd 的 basename（homedir 的 basename）
-      // homedir() 通常返回 /Users/username 或 /home/username
-      const expectedLabel = homedir().split('/').pop() ?? 'home'
-      expect(summary.label).toBe(expectedLabel)
     })
   })
 })

@@ -12,7 +12,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { resetNewTaskFlow, useNewTaskFlowState, transition, useNewTaskFlowController, openOverlay, OVERLAY_STATES, ACTIVE_STATES, type NewTaskFlowState } from '../flow-state'
 import { useNewTaskBranch, type NewTaskBranchController } from '../branch'
-import { type GitApiPort, type DirectoryPickerPort, type WorkspaceApiPort, type WorkspaceStatePort, type NewTaskFlowDeps } from '../ports'
+import { type GitApiPort, type DirectoryPickerPort, type WorkspaceApiPort, type WorkspaceStatePort, type ConnectionModePort, type NewTaskFlowDeps } from '../ports'
 import { nextTick, computed, effectScope, ref, type ComputedRef, type Ref } from 'vue'
 import { useNewTaskDirSelect } from '../dir-select'
 import { type SessionSummary, type PiLaunchPreset, type ProviderId, type ProviderInfo, type Segment, BUILTIN_PRESET_IDS, type ThinkingLevel } from '@taiji/shared'
@@ -193,6 +193,8 @@ describe("dir-select", () => {
     directoryPicker: DirectoryPickerPort
     workspaceApi: WorkspaceApiPort
     workspaceState: WorkspaceStatePort
+    connectionMode: ConnectionModePort
+    markRemoteKnownCwd: (cwd: string) => void
   } {
     return {
       directoryPicker: {
@@ -205,6 +207,8 @@ describe("dir-select", () => {
       workspaceState: {
         record: vi.fn(),
       },
+      connectionMode: { isRemoteProxy: vi.fn().mockReturnValue(false) },
+      markRemoteKnownCwd: vi.fn(),
     }
   }
 
@@ -344,6 +348,7 @@ describe("flow-state", () => {
     'preset-popover': ['landing', 'cancelled'],
     'project-popover': ['landing', 'cancelled'],
     'dir-dialog': ['landing', 'dir-popover', 'cancelled'],
+    'dir-browser': ['landing', 'dir-popover', 'cancelled'],
     'branch-modal': ['landing', 'cancelled'],
     'worktree-modal': ['landing', 'cancelled'],
     completed: [],
@@ -543,6 +548,7 @@ describe("flow", () => {
       workspaceState: {
         record: vi.fn(),
       },
+      connectionMode: { isRemoteProxy: vi.fn().mockReturnValue(false) },
     }
     if (overrides) {
       // 浅合并 ports 子对象（测试覆盖个别方法；launchConfig 为 U2b 扩展端口，运行时随合并带入）
@@ -553,6 +559,7 @@ describe("flow", () => {
       if (overrides.directoryPicker) deps.directoryPicker = { ...deps.directoryPicker, ...overrides.directoryPicker }
       if (overrides.workspaceApi) deps.workspaceApi = { ...deps.workspaceApi, ...overrides.workspaceApi }
       if (overrides.workspaceState) deps.workspaceState = { ...deps.workspaceState, ...overrides.workspaceState }
+      if (overrides.connectionMode) deps.connectionMode = { ...deps.connectionMode, ...overrides.connectionMode }
     }
     return deps
   }
@@ -1683,6 +1690,7 @@ describe("launch-config-equivalence", () => {
         listWorktrees: vi.fn().mockResolvedValue({ items: [] }),
       },
       workspaceState: { record: vi.fn() },
+      connectionMode: { isRemoteProxy: vi.fn().mockReturnValue(false) },
     }
     const flow = useNewTaskFlow({
       ...deps,
