@@ -8328,6 +8328,33 @@
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#2-测试分层",
       "note": "runtime/test 资产族防漏门禁（--staged）对新增文件要求 rule 覆盖而登记；真机 EP1–EP5 五段由验收探针（运行目录 run/probes/ep-endpoint.mjs + 五薄壳）承接，仓内仓外双层"
+    },
+    {
+      "id": "E2E-FILE-13",
+      "summary": "file.readBinary / readBinaryIfChanged 契约测试（remote-host-parity F18/F19，IMG1/IMG2 仓内承接）：mock 型单测（归属根 cwd 树∪存储树域/错误映射/上限/IfChanged 短路/handler 分派）+ 集成门控真 IO（realpath 归一 /tmp 劈叉/存储树域实际路径/IfChanged 真实字节，零 token）",
+      "scope": [
+        "packages/runtime/src/services/file-service.ts",
+        "packages/runtime/src/transport/file-message-handler.ts",
+        "packages/runtime/test/file-readbinary.test.ts",
+        "packages/runtime/test/file-readbinary-real-io.test.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/file-readbinary.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/file-readbinary-real-io.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run test/file-readbinary.test.ts test/file-readbinary-real-io.test.ts",
+      "owner": "packages/runtime",
+      "authority": "docs/TEST-STRATEGY.md#2-测试分层",
+      "note": "runtime/test 资产族防漏门禁（--staged）对新增文件要求 rule 覆盖而登记；真机 IMG1/IMG2 由验收探针（运行目录 run/probes/img-readbinary-contract.mjs / img-ifchanged.mjs）承接，仓内仓外双层"
     }
   ]
 }

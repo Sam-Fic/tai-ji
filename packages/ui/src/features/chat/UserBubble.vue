@@ -117,6 +117,7 @@
           v-else-if="seg.type === 'image'"
           :path="seg.path"
           :display-name="seg.displayName"
+          :session-id="sessionId"
         />
         <!-- session 引用段（四符号 # session，U1）：chip 徽标显示 label（人可读标题），
              title 悬浮 sessionId。色系 --warn 金（与 composer mention-session chip 同源）。

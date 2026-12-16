@@ -16,7 +16,7 @@
     可信段（shiki/KaTeX/md-* 契约）以 nonce 哨兵摘出-回填绕过净化，用户 HTML 走 DOMPurify 两级
     白名单（class/style/data-* 构造性全剥）。故在此受控渲染点局部放开 taste-lint vue/no-v-html。仅此组件。
   -->
-  <div class="md-render select-text" :class="{ 'md-render--thinking': variant === 'thinking' }" @click="onClick">
+  <div ref="rootRef" class="md-render select-text" :class="{ 'md-render--thinking': variant === 'thinking' }" @click="onClick">
     <!-- v-for key：增量路径用段稳定键 segId（前缀段引用与 segId 跨帧不变 → DOM 复用，R-19）；
          streaming-fence 占位段例外——segId 每帧重分配，若 key 随帧变 → 占位 DOM 重建 →
          spinner 旋转动画每帧重启（W23 review Fix-2），故用固定哨兵 'sf'（见 segKey）；
@@ -84,7 +84,7 @@
  * - 代码块复制是 DOM 副作用（v-html 内），ui 内本地处理（base64 解码 data-code + is-copied class）
  * - mermaid 段走 <MermaidRenderer>（经 deps.renderMermaid 渲染 SVG）
  */
-import { ref, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 import type { FileNode } from '@taiji/shared'
 import type { MarkdownSegment } from './markdown-types'
 import { findByBasename } from '../../lib/file-basename'
@@ -118,6 +118,41 @@ const props = defineProps<{
 const deps = useChatViewDeps()
 // D-5 增量流式渲染状态机（content watch → rAF 节流 → 增量协议 → 渲染树，生命周期同组件实例）
 const { segments } = useMarkdownStreaming(props, deps)
+
+// ── 远程图片异步 hydrate（remote-host-parity E15/F18）──────────────
+// sanitize 同步 hook 只查解析器缓存表（env.imageSrcLookup 桥）：远程未缓存图先按直拼
+// URL 呈现（远程 403 破图）。本通道在每轮 segments 落 DOM 后扫描 img，经 deps.resolveImageSrc
+// 拉取（readBinary → 客户端 CAS 缓存）并就地补 src（DOM patch，不重渲染不换段容器）。
+// 缓存命中图短路（lookup 命中即 hook 已产出正确 URL）；并发拉取由解析器 in-flight 去重。
+const rootRef = ref<HTMLElement | null>(null)
+
+async function hydrateRemoteImages(): Promise<void> {
+  const root = rootRef.value
+  const sid = props.sessionId ?? undefined
+  const resolve = deps.resolveImageSrc
+  if (!root || !sid || !resolve) return
+  const images = root.querySelectorAll('img[src^="local-file:///"]')
+  for (const img of images) {
+    const raw = img.getAttribute('src') ?? ''
+    if (!raw.startsWith('local-file:///')) continue
+    let absPath: string
+    try {
+      absPath = decodeURIComponent(raw.slice('local-file:///'.length))
+    } catch {
+      continue // URL 解码失败（非本管线产出的路径形态）：跳过不动
+    }
+    if (deps.lookupImageSrc?.(sid, absPath) !== undefined) continue
+    const url = await resolve(sid, absPath)
+    // 段重渲染（流式帧）可能已换掉本 img：仅当仍挂着本次解析的旧 src 时补写
+    if (url && img.isConnected && img.getAttribute('src') === raw) {
+      img.setAttribute('src', url)
+    }
+  }
+}
+
+watch(segments, () => {
+  void nextTick().then(hydrateRemoteImages)
+}, { immediate: true })
 
 /**
  * v-for 段 key（W23 review Fix-2）：streaming-fence 占位段固定哨兵 'sf'——占位段的 segId

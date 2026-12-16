@@ -14,6 +14,9 @@
     "renderer": [
       "packages/renderer/src/stores/fileTree.ts",
       "packages/renderer/src/composables/features/file-tree/**"
+    ],
+    "shared": [
+      "packages/shared/src/file-binary.ts"
     ]
   },
   "tests": [

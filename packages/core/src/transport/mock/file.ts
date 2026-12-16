@@ -10,10 +10,19 @@
  * ignore 策略：与 real FileService 一致——始终返回 ignored 节点并标 ignored=true，
  * 前端全量显示（2026-10-15 裁决：showIgnored 过滤开关退役，跟踪态由文件名颜色区分）。
  */
-import type { DirListResult, FileNode } from '@taiji/shared'
+import type {
+  DirListResult,
+  FileNode,
+  FileReadBinaryIfChangedResult,
+  FileReadBinaryResult,
+} from '@taiji/shared'
 
 /** mock 延迟（与 mock/index TIMING.ack 一致量级；setMockTiming 单入口同步注入，默认值不变） */
 const TIMING = { ack: 40 }
+
+/** 哈希 hex 编排常量（16 进制基数 / 每字节 2 位；收敛防魔数告警）。 */
+const HEX_RADIX = 16
+const HEX_PAD_WIDTH = 2
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms))
@@ -120,4 +129,57 @@ export const file = {
       truncated: false,
     }
   },
+
+  /**
+   * 二进制字节读 mock（file.readBinary，与 real api/domains/file 同接口）：按 path 返回
+   * 固定 fixture 字节（稳定 sha256 供 IfChanged 短路 mock 自洽——同 path 哈希恒等）。
+   */
+  async readBinary(sessionId: string, path: string): Promise<FileReadBinaryResult> {
+    await sleep(TIMING.ack)
+    void sessionId
+    const bytes = new TextEncoder().encode(`mock-binary:${path}`)
+    return {
+      ok: true,
+      path,
+      sha256: await sha256Hex(bytes),
+      size: bytes.byteLength,
+      base64: bytesToBase64(bytes),
+    }
+  },
+
+  /** 哈希短路读 mock：同 path 哈希恒等 → 传入即短路（unchanged:true 无字节）。 */
+  async readBinaryIfChanged(
+    sessionId: string,
+    path: string,
+    sha256: string,
+  ): Promise<FileReadBinaryIfChangedResult> {
+    await sleep(TIMING.ack)
+    void sessionId
+    const bytes = new TextEncoder().encode(`mock-binary:${path}`)
+    const actual = await sha256Hex(bytes)
+    if (actual === sha256) return { ok: true, unchanged: true, sha256: actual }
+    return {
+      ok: true,
+      unchanged: false,
+      path,
+      sha256: actual,
+      size: bytes.byteLength,
+      base64: bytesToBase64(bytes),
+    }
+  },
+}
+
+/** mock 字节 base64（浏览器纯函数实现，无 Buffer）。 */
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  for (const b of bytes) binary += String.fromCharCode(b)
+  return btoa(binary)
+}
+
+/** mock 内容哈希（SubtleCrypto 异步；mock 链无同步 hash 依赖）。 */
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', bytes as unknown as ArrayBuffer)
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(HEX_RADIX).padStart(HEX_PAD_WIDTH, '0'))
+    .join('')
 }

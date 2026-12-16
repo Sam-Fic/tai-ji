@@ -9,7 +9,7 @@
  * 依赖方向：command（类型化原语，统一 pending.createCommandId + register + transport.send）。不 import events（file 无 server-push 订阅）。
  * 失败走 error envelope（routeInbound 对 type==='error' 走 pending.reject，code 透传到 Error.code）。
  */
-import type { DirListResult, FileNode } from '@taiji/shared'
+import type { DirListResult, FileNode, FileReadBinaryIfChangedResult, FileReadBinaryResult } from '@taiji/shared'
 import { command } from '../request'
 
 /**
@@ -56,4 +56,26 @@ export async function read(
  */
 export async function listDir(path: string): Promise<DirListResult> {
   return command('file.listDir', { path })
+}
+
+/**
+ * 二进制字节读（remote-host-parity F18，图片族/产物拉取共用字节通道）。
+ * @param sessionId 归属校验键（会话 cwd 树 ∪ 存储树域；越界 runtime 拒绝 out_of_scope）
+ * @param path 绝对路径、`~/...` 或相对 session cwd 的路径
+ * @returns sha256 对原始字节计算；base64 受 FILE_READ_BINARY_MAX_BYTES 上限约束
+ */
+export async function readBinary(sessionId: string, path: string): Promise<FileReadBinaryResult> {
+  return command('file.readBinary', { sessionId, path })
+}
+
+/**
+ * 哈希短路读（remote-host-parity F19）：内容未变 → unchanged:true 无字节返回。
+ * @param sha256 客户端已知的内容哈希（64 位小写 hex；非法 runtime 拒绝 invalid_hash）
+ */
+export async function readBinaryIfChanged(
+  sessionId: string,
+  path: string,
+  sha256: string,
+): Promise<FileReadBinaryIfChangedResult> {
+  return command('file.readBinaryIfChanged', { sessionId, path, sha256 })
 }

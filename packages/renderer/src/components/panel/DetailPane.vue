@@ -311,6 +311,7 @@ import { FileText, Loader2, AlertCircle, Image as ImageIcon, Copy, Check, Quote,
 import { Button } from '@/components/ui/button'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/hover-card'
 import { useDetailPane, type DetailViewMode } from '@/composables/features/file-tree/useDetailPane'
+import { useDetailImageSrc } from '@/composables/panel/use-detail-image-src'
 import { useCopy } from '@/composables/useCopy'
 import { composerInjectionStore } from '@/composables/panel/composer-injection-store'
 import { extToLang } from '@/composables/logic/file-type'
@@ -341,6 +342,8 @@ const { tabs, activePath, state, toggleView, activateTab, closeTab, saveScroll, 
 // [w6 T6] ui MarkdownRenderer 经 ChatViewDeps inject 消费壳层依赖。DetailPane 不在 MessageStream
 // provide 作用域内，需自行 provide（sessionId 可为 null，coalesce '' 后 renderMarkdown 无路径链接降级）。
 // provide 语句在下方 resourceBaseDir computed 声明之后（override 对象字面量即时求值，前置会 TDZ）。
+// [remote-host-parity E15] deps 引用保存于 resourceBaseDir 声明之后的 detailDeps（图片分支
+// 经 resolveImageSrc/lookupImageSrc 消费图片源解析器——远程拉取/本地直通）。
 
 /** tab 显示名（basename） */
 function tabName(path: string): string {
@@ -378,11 +381,9 @@ const resourceBaseDir = computed<string | undefined>(() => {
 // 矩阵 drawer 行「两通道同值」）：env 通道（sanitize hook img 相对 src 重写）不再用 session
 // cwd，与本组件传给 MarkdownRenderer 的 props 通道（④路点击）同用文件所在目录——修正
 // R-B 审查发现的「env=session cwd vs props=文件目录」双基准分裂（子目录文档相对 img 曾按
-// session cwd 错位解析）。
-provide(
-  ChatViewDepsKey,
-  useChatViewDeps(computed(() => props.sessionId ?? ''), { resourceBaseDir }),
-)
+// session cwd 错位解析）。deps 引用同时供本组件图片分支消费解析器（E15）。
+const detailDeps = useChatViewDeps(computed(() => props.sessionId ?? ''), { resourceBaseDir })
+provide(ChatViewDepsKey, detailDeps)
 
 /** shiki 语言名（code 类文件高亮用） */
 const lang = computed(() => extToLang(state.value.path ?? ''))
@@ -394,23 +395,26 @@ const lang = computed(() => extToLang(state.value.path ?? ''))
 const imageLoadFailed = ref(false)
 
 /**
- * 图片 URL：按路径类型解析为绝对路径后拼成 local-file:// 协议 URL。
- * - main.ts:142 的 protocol.handle('local-file') 拦截，白名单含 homedir()（cwd 通常在其下）
- * - encodeURIComponent 处理中文/空格路径（main.ts:143 decodeURIComponent 还原）
- * - 无 cwd 或加载失败 → null（模板走占位分支）
+ * 图片 URL（remote-host-parity E15 解析器单点）：解析器产出（本地直通/远程缓存副本 URL）
+ * 优先；解析器未装配或解析中 → 既有直拼回退（本地模式等价；远程解析完成前短暂 403 由
+ * onImageError 重拉路径承接）。无 cwd / 加载失败 → null（模板走占位分支）。
+ * 解析编排（watch + 重拉）在 useDetailImageSrc（本 SFC 近 max-lines 上限，抽离单点）。
  */
+const { resolvedUrl: resolvedImageUrl, onImageError } = useDetailImageSrc(
+  detailDeps,
+  computed(() => props.sessionId),
+  absolutePath,
+  imageLoadFailed,
+)
+
 const imageUrl = computed(() => {
   if (imageLoadFailed.value) return null
+  if (resolvedImageUrl.value) return resolvedImageUrl.value
   const cwd = sessionCwd(props.sessionId)
   if (!cwd || !state.value.path) return null
   const absPath = resolvePreviewPath(cwd, state.value.path).absolute
   return `local-file:///${encodeURIComponent(absPath)}`
 })
-
-/** img onerror：白名单 403 / 文件损坏 → 标记失败降级占位 */
-function onImageError(): void {
-  imageLoadFailed.value = true
-}
 
 // 切文件时重置图片失败标志（新文件应重新尝试加载）
 watch(

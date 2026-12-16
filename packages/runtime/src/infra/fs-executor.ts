@@ -73,4 +73,9 @@ export class FsExecutor implements IFileExecutor {
     return readFile(path, 'utf8')
   }
 
+  /** 读文件原始字节（file.readBinary 通道，remote-host-parity F18）。ENOENT/EACCES → reject 原样上抛。 */
+  async readFileBinary(path: string): Promise<Uint8Array> {
+    return readFile(path)
+  }
+
 }

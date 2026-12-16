@@ -35,11 +35,11 @@
            分支无构造方，随类型单源化收窄删除 -->
       <img
         v-if="!failedIds.has(item.id)"
-        :src="localFileUrl(item.path)"
+        :src="thumbSrc(item)"
         :alt="item.name"
         data-testid="context-chip-thumb"
         class="size-4 shrink-0 rounded-[3.5px] object-cover"
-        @error="markFailed(item.id)"
+        @error="onThumbError(item)"
       />
       <ImageIcon v-else class="size-3 shrink-0 text-neutral-dim" />
       <span class="min-w-0 truncate">{{ item.name }}</span>
@@ -56,15 +56,21 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Image as ImageIcon, X } from '@lucide/vue'
 import type { AttachedContextItem } from '@taiji/core/domain/composer'
 import { localFileUrl } from '@taiji/shared'
+import { lookupImageSrc, resolveImageSrc } from '@taiji/core/domain/chat'
 import { Button } from '@/components/ui/button'
 
-/** 单条已附上下文形状单源 = core AttachedContextItem（path = 图片磁盘路径，缩略图 src 源） */
-defineProps<{ items: AttachedContextItem[] }>()
+/**
+ * 单条已附上下文形状单源 = core AttachedContextItem（path = 图片磁盘路径，缩略图 src 源）。
+ * sessionId（remote-host-parity E15）：解析器分区键；远程模式 chip 图片（粘贴通路
+ * session.writeImage 落远程 attachments）经解析器拉取，本地模式直通；缺省（landing/旧
+ * 调用方）→ 既有 localFileUrl 直拼行为。
+ */
+const props = defineProps<{ items: AttachedContextItem[]; sessionId?: string | null }>()
 const emit = defineEmits<{ (e: 'remove', id: string): void }>()
 
 const { t } = useI18n()
@@ -77,6 +83,42 @@ function markFailed(id: string): void {
   const next = new Set(failedIds.value)
   next.add(id)
   failedIds.value = next
+}
+
+/** 已解析路径 → 显示 URL（解析器产出，reactive Map 驱动 img src 更新）。 */
+const resolvedSrcs = reactive(new Map<string, string>())
+
+/** 本地模式/解析器直通同值回退：未解析项先按直拼呈现（远程未拉取前短暂 403 →
+ *  onThumbError 重拉路径承接）。 */
+function thumbSrc(item: AttachedContextItem): string {
+  return resolvedSrcs.get(item.path) ?? lookupImageSrc(props.sessionId ?? undefined, item.path) ?? localFileUrl(item.path)
+}
+
+// 条目/会话变化 → 未解析项经解析器解析（本地直通/远程拉取缓存副本；in-flight 去重在 core）
+watch(
+  () => [props.items, props.sessionId] as const,
+  async ([items, sid]) => {
+    if (!sid) return
+    for (const item of items) {
+      if (resolvedSrcs.has(item.path)) continue
+      const url = await resolveImageSrc(sid, item.path)
+      if (url) resolvedSrcs.set(item.path, url)
+    }
+  },
+  { immediate: true },
+)
+
+/** img onerror：先重拉一次（F20），仍失败才置降级占位（解析中的瞬时 403 不误伤）。 */
+async function onThumbError(item: AttachedContextItem): Promise<void> {
+  const sid = props.sessionId
+  if (sid && !resolvedSrcs.has(item.path)) {
+    const url = await resolveImageSrc(sid, item.path, { repull: true })
+    if (url) {
+      resolvedSrcs.set(item.path, url)
+      return
+    }
+  }
+  markFailed(item.id)
 }
 
 /** 移除某条已附上下文：转发给父组件 emit('remove', id)，父组件定位 DOM 节点移除 */

@@ -151,6 +151,9 @@ const INTEGRATION_TESTS = [
   // file.listDir 真实 IO（remote-host-parity F4）：真 FsExecutor + 真磁盘（隐藏目录/chmod 000
   // 解除/2001 真文件截断/symlink 不 follow），整文件 describe.skipIf 门控（不入 UNGATED_CARRIERS）。
   'test/file-listdir-real-io.test.ts',
+  // file.readBinary 真实 IO（remote-host-parity F18/F19）：真 FsExecutor + 真磁盘（归属根
+  // realpath 归一 /tmp 劈叉、存储树域实际路径、IfChanged 真实字节），同款整文件门控。
+  'test/file-readbinary-real-io.test.ts',
 ] as const
 
 /**

@@ -58,4 +58,6 @@ export interface IFileExecutor {
   stat(path: string): Promise<{ type: 'dir' | 'file'; size: number; mtimeMs: number }>
   /** 读文件内容（utf-8）。 */
   readFile(path: string): Promise<string>
+  /** 读文件原始字节（file.readBinary 通道，F18）。ENOENT → reject（FileService 转 not_found）。 */
+  readFileBinary(path: string): Promise<Uint8Array>
 }

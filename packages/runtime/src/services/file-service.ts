@@ -28,7 +28,16 @@
  *   归一后判定语义 = 物理路径包含关系。expandDir 保持词法判定不变。
  */
 import { resolve as resolvePath, join, relative, isAbsolute } from 'node:path'
-import { LIST_DIR_MAX_ENTRIES, type DirListResult, type FileNode } from '@taiji/shared'
+import { createHash } from 'node:crypto'
+import {
+  FILE_READ_BINARY_MAX_BYTES,
+  LIST_DIR_MAX_ENTRIES,
+  type DirListResult,
+  type FileNode,
+  type FileReadBinaryIfChangedResult,
+  type FileReadBinaryResult,
+} from '@taiji/shared'
+import { getSessionStoreDir } from '@taiji/shared/paths'
 import type { IgnoreMatcher } from '../infra/fs/ignore-parser.js'
 import { compileIgnoreRules, matchPath } from '../infra/fs/ignore-parser.js'
 // [startup-readiness U4/D5] 纯读两级解析的第二级源：infra 会话定位单函数
@@ -116,6 +125,8 @@ export interface FileServiceOptions {
    * 允许无 session 读取（skill 文件预览）。装配时（index.ts）从 configService 算出传入。
    */
   allowedReadDirs?: string[]
+  /** 会话存储树根推导的数据目录（readBinary 归属校验第二支用；缺省 getDataDir()，测试注入 tmpdir） */
+  dataDir?: string
 }
 
 /** 文件大小截断阈值（1MB，readFile 用，AC-6.7）。导出供测试断言用。 */
@@ -456,6 +467,103 @@ export class FileService implements IFileService {
       path: absPath,
       entries: truncated ? entries.slice(0, LIST_DIR_MAX_ENTRIES) : entries,
       truncated,
+    }
+  }
+
+  // ── file.readBinary / file.readBinaryIfChanged（remote-host-parity F18/F19/E14）──
+
+  /**
+   * 二进制字节读（file.readBinary，F18）：归属校验 + 大小上限预检 + 字节读取 + sha256/base64。
+   * 归属根（F18 语义）= session cwd 树 ∪ 该 session 存储树域
+   * `<dataDir>/ext-sessions/<sessionId>/`——cwd 树覆盖 markdown 相对资源（resourceBaseDir =
+   * session cwd）与项目内图片；存储树域覆盖会话维度衍生文件（attachments / artifacts /
+   * image-cache 等远程 pi 写入面）。两支都不含 → out_of_scope（不读文件）。
+   *
+   * 上限预检在读取前（stat.size > FILE_READ_BINARY_MAX_BYTES → too_large）：不发超限帧、
+   * 不截断、连接存活（16 MiB WS 帧上限的结构性保护，常量扣除 JSON 信封余量）。
+   *
+   * @throws FileError('session_not_found' | 'btw_line_inactive' | 'out_of_scope' |
+   *   'not_found' | 'permission_denied' | 'is_dir' | 'too_large' | 'read_failed')
+   */
+  async readBinary(sessionId: string, path: string): Promise<FileReadBinaryResult> {
+    const { absPath, data } = await this.readBinaryBytes(sessionId, path)
+    return {
+      ok: true,
+      path: absPath,
+      sha256: createHash('sha256').update(data).digest('hex'),
+      size: data.byteLength,
+      base64: Buffer.from(data).toString('base64'),
+    }
+  }
+
+  /**
+   * 哈希短路读（file.readBinaryIfChanged，F19）：先读本地字节算哈希，与客户端已知哈希一致
+   * → unchanged:true 无字节返回（ETag/304 同构——省的是 WS base64 传输，本地读盘不可避免）。
+   * 哈希参数先验格式（64 位小写 hex），非法 → invalid_hash（读盘前拒绝，零 IO）。
+   */
+  async readBinaryIfChanged(sessionId: string, path: string, sha256: string): Promise<FileReadBinaryIfChangedResult> {
+    if (!/^[0-9a-f]{64}$/.test(sha256)) {
+      throw new FileError('invalid_hash', `sha256 参数非法（须 64 位小写 hex）: ${sha256}`)
+    }
+    const { absPath, data } = await this.readBinaryBytes(sessionId, path)
+    const hash = createHash('sha256').update(data).digest('hex')
+    if (hash === sha256) return { ok: true, unchanged: true, sha256: hash }
+    return {
+      ok: true,
+      unchanged: false,
+      path: absPath,
+      sha256: hash,
+      size: data.byteLength,
+      base64: Buffer.from(data).toString('base64'),
+    }
+  }
+
+  /** 归属校验 + 上限预检 + 字节读取（readBinary 与 IfChanged 共用编排）。 */
+  private async readBinaryBytes(
+    sessionId: string,
+    path: string,
+  ): Promise<{ absPath: string; data: Uint8Array }> {
+    const cwd = this.requireCwd(sessionId)
+    // 路径识别（与 readFile 同源）：~ 展开；相对路径按 session cwd resolve（markdown 相对
+    // 资源 resourceBaseDir = session cwd 的形态由此可达，R10）
+    const expandedPath = expandHome(path)
+    const resolvePath_ = isAbsolute(expandedPath) ? resolvePath(expandedPath) : resolvePath(cwd, expandedPath)
+    // 归属根判定：两侧 realpath 归一（同 readFile 先例——cwd 词法形态 vs 物理形态
+    // /private/tmp 劈叉）；存储树根不存在（会话树未建立）时 canonicalizePath 退词法路径继续判。
+    // 目标不存在（realpath ENOENT）→ canonicalizePath 退词法：此时目标无可穿越链接（不存在
+    // 的路径无法经由 symlink 指向树外，物理重定向只发生在真实存在的路径段上），词法包含
+    // 判定安全且必要——否则 macOS /tmp → /private/tmp 下 cwd 内不存在文件的 not_found
+    // 语义被 out_of_scope 抢先吞掉（真实 IO 集成测试实测）。目标真实存在时走 canonical
+    // 判定（symlink 逃逸拦截不受影响）。
+    const targetCanon = canonicalizePath(resolvePath_)
+    const canonicalized = targetCanon !== resolvePath_
+    const cwdCanon = canonicalizePath(cwd)
+    const sessionTreeLexical = join(getSessionStoreDir(this.opts.dataDir), sessionId)
+    const sessionTreeCanon = canonicalizePath(sessionTreeLexical)
+    const canonicallyUnder =
+      isUnderOrEqual(cwdCanon, targetCanon) || isUnderOrEqual(sessionTreeCanon, targetCanon)
+    const lexicallyUnder =
+      isUnderOrEqual(cwd, resolvePath_) || isUnderOrEqual(sessionTreeLexical, resolvePath_)
+    if (!canonicallyUnder && !(canonicalized === false && lexicallyUnder)) {
+      throw new FileError('out_of_scope', `目标不在会话归属根内（session cwd 树 ∪ 存储树域）: ${path}`)
+    }
+    const statResult = await this.callFs(() => this.opts.executor.stat(resolvePath_), 'stat')
+    if (statResult.type !== 'file') {
+      throw new FileError('is_dir', `目标是目录: ${path}`)
+    }
+    if (statResult.size > FILE_READ_BINARY_MAX_BYTES) {
+      throw new FileError('too_large', `文件超过字节读上限 ${FILE_READ_BINARY_MAX_BYTES}: ${path}`)
+    }
+    try {
+      const data = await this.opts.executor.readFileBinary(resolvePath_)
+      return { absPath: resolvePath_, data }
+    } catch (e) {
+      // stat 与 read 竞态窗口（文件被删/权限收紧）：分类映射与 callFs 同口径，未分类 → read_failed
+      const code = (e as { code?: string } | null)?.code
+      if (code === 'EACCES' || code === 'EPERM') throw new FileError('permission_denied')
+      if (code === 'ENOENT') throw new FileError('not_found')
+      const detail = e instanceof Error ? e.message : String(e)
+      throw new FileError('read_failed', `字节读取失败: ${detail}`)
     }
   }
 

@@ -45,6 +45,8 @@ export class FileMessageHandler {
     'file.search.cwd',
     'file.read',
     'file.listDir',
+    'file.readBinary',
+    'file.readBinaryIfChanged',
     'file.write.create',
     'file.write.rename',
     'file.write.delete',
@@ -68,6 +70,10 @@ export class FileMessageHandler {
         return this.handleRead(msg as Extract<ClientMessage, { type: 'file.read' }>, ws)
       case 'file.listDir':
         return this.handleListDir(msg as Extract<ClientMessage, { type: 'file.listDir' }>, ws)
+      case 'file.readBinary':
+        return this.handleReadBinary(msg as Extract<ClientMessage, { type: 'file.readBinary' }>, ws)
+      case 'file.readBinaryIfChanged':
+        return this.handleReadBinaryIfChanged(msg as Extract<ClientMessage, { type: 'file.readBinaryIfChanged' }>, ws)
       case 'file.write.create':
         return this.handleWriteCreate(msg as Extract<ClientMessage, { type: 'file.write.create' }>, ws)
       case 'file.write.rename':
@@ -151,6 +157,37 @@ export class FileMessageHandler {
     } catch (e) {
       // 无 sessionId 上下文，传空串 → sendFileError 省略 details（同 handleSearchCwd）
       return this.sendFileError(ws, msg.id, '', e)
+    }
+  }
+
+  /**
+   * file.readBinary（remote-host-parity F18）：二进制字节读，图片族/产物拉取共用字节通道。
+   * 归属校验/上限预检/字节读在 FileService.readBinary，本方法只做信封转换。
+   */
+  private async handleReadBinary(msg: Extract<ClientMessage, { type: 'file.readBinary' }>, ws: WsType): Promise<void> {
+    const { sessionId, path } = msg.payload
+    try {
+      const result = await this.ctx.fileService.readBinary(sessionId, path)
+      return this.ctx.reply(ws, msg.id, 'file.readBinary:result', result)
+    } catch (e) {
+      return this.sendFileError(ws, msg.id, sessionId, e)
+    }
+  }
+
+  /**
+   * file.readBinaryIfChanged（remote-host-parity F19）：哈希短路读。FileService 层已把
+   * 非法哈希（invalid_hash）与其他错误码统一分类，本方法只做信封转换。
+   */
+  private async handleReadBinaryIfChanged(
+    msg: Extract<ClientMessage, { type: 'file.readBinaryIfChanged' }>,
+    ws: WsType,
+  ): Promise<void> {
+    const { sessionId, path, sha256 } = msg.payload
+    try {
+      const result = await this.ctx.fileService.readBinaryIfChanged(sessionId, path, sha256)
+      return this.ctx.reply(ws, msg.id, 'file.readBinaryIfChanged:result', result)
+    } catch (e) {
+      return this.sendFileError(ws, msg.id, sessionId, e)
     }
   }
 

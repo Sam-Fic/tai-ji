@@ -72,29 +72,46 @@ export interface ChatViewDeps {
    *  （fallback undefined → ④路 preventDefault 无动作），renderer useChatViewDeps 运行时
    *  总 provide 真实实现 */
   sessionCwdOf?: (sessionId: string) => string | undefined
-  /** 产物文件 servable 预检（chat-html-support §6.3 D3「跨层依赖注入」+ §6.9 D9）：入参
-   *  绝对路径，出参形状 = 主进程 `localFile:servable` 通道（白名单 ∪ 存在 ∪ 非目录三个
-   *  谓词同源；reason ∈ not_found / is_dir / out_of_whitelist 即降级原因，servable=true
-   *  时 size 附字节数供 HtmlPreviewInline 头部条展示文件名与大小）。
-   *  optional，同 sessionCwdOf：未 provide（测试 mock 壳）时容器跳过预检、不显示大小，
-   *  预检 pending 期间显中性加载态（不设墙钟超时）；renderer useChatViewDeps 运行时总
-   *  provide 真实实现（内部经 electronAPI 走主进程 IPC）。 */
-  probeArtifact?: (absPath: string) => Promise<{
-    servable: boolean
-    reason?: 'not_found' | 'is_dir' | 'out_of_whitelist'
-    size?: number
-  }>
-  /** 产物文件源码读取（chat-html-support v16 §6.3「源码态」+ §6.9 D9 读取通道）：入参
-   *  绝对路径，出参 = 文件全文。消费方 = HtmlPreviewInline 源码态（容器头部切「源码」→
-   *  iframe 卸载、内容走 MarkdownRenderer 的 shiki fence 高亮通道）；通道 = 主进程
-   *  `localFile:read`（产物目录在 session cwd 外，runtime file.read 的 cwd 守门不可达，
-   *  与 servable 预检同一白名单谓词）。读取失败 reject，Error 携带结构化 reason 属性
-   *  （`err.reason` ∈ not_found / is_dir / out_of_whitelist / read_failed，与通道错误码
-   *  同源）——容器按原因显具体文案（复用 panel.detail.htmlReason* 词条），未携带（mock /
+  /**
+   * 图片源同步查询（remote-host-parity E15）：解析后的绝对路径 → 显示用 URL。本地模式/
+   * 缓存命中 → local-file:// URL；远程未缓存 → undefined（异步 hydrate 补齐）。消费方 =
+   * markdown-sanitize env 桥（壳层 renderMarkdown 装配）+ DetailPane 图片分支；未 provide
+   * （测试 mock 壳）→ 消费方回退既有直拼行为。
+   */
+  lookupImageSrc?: (sessionId: string | undefined, absPath: string) => string | undefined
+  /**
+   * 图片源解析（remote-host-parity E15/F18/F19）：远程路径 → file.readBinary/IfChanged →
+   * 客户端 CAS 缓存 → local-file:// URL；本地模式直通。opts.repull = F20 显示失败重拉
+   * （哈希短路/全量重读）。解析不可用（无 RPC/帽满/越界）→ undefined，消费方走降级形态。
+   * optional，同 lookupImageSrc：未 provide（测试 mock 壳）→ 消费方保持既有行为。
+   */
+  resolveImageSrc?: (
+    sessionId: string,
+    absPath: string,
+    opts?: { repull?: boolean },
+  ) => Promise<string | undefined>
+  /**
+   * [remote-host-parity E12/F11] 产物的可加载 URL（HtmlPreviewInline 预览态唯一数据面）：
+   * 桌面实现 = WS `file.readBinary` 拉产物 → IPC `artifact:cache-put` 原子落盘客户端
+   * html-cache → IPC `artifact:loopback-url` 取带票据 loopback URL（本地+远程统一，
+   * `local-file://` 已退出 html 预览链）；移动实现 = `artifact.ticket` + 同源 runtime 端点
+   * URL。revision 拼进 URL `?r=` 作重导航 cache-buster（刷新语义）。解析失败 reject，
+   * Error 携带结构化 reason 属性，容器按原因显可读错误态与重试。
+   *  optional，同 sessionCwdOf：未 provide（测试 mock 壳）→ 容器显式不可预览错误态，
+   *  不静默挂载空 iframe；renderer useChatViewDeps 运行时总 provide 真实实现。
+   */
+  artifactUrlOf?: (sessionId: string, absPath: string, revision: number) => Promise<string>
+  /** 产物文件源码读取（chat-html-support v16 §6.3「源码态」；remote-host-parity F14/E24
+   *  语义更新 = 票据通道读取）：入参 = (sessionId, 绝对路径)，出参 = 文件全文。消费方 =
+   *  HtmlPreviewInline 源码态（容器头部切「源码」→ iframe 卸载、内容走 MarkdownRenderer
+   *  的 shiki fence 高亮通道）；桌面实现 = WS `file.readBinary` → UTF-8 解码
+   *  （`localFile:read` 的 html 消费已退役），移动实现 = 同源端点 fetch。读取失败 reject，
+   *  Error 携带结构化 reason 属性（`err.reason` ∈ not_found / is_dir / out_of_scope /
+   *  too_large / read_failed / unavailable）——容器按原因显具体文案，未携带（mock /
    *  非契约实现）→ 固定占位文案，均附重试。
-   *  optional，同 probeArtifact：未 provide（测试 mock 壳）→「源码」按钮隐藏（容器只有
+   *  optional，同 artifactUrlOf：未 provide（测试 mock 壳）→「源码」按钮隐藏（容器只有
    *  预览态）；renderer useChatViewDeps 运行时总 provide 真实实现。 */
-  readArtifact?: (absPath: string) => Promise<{ content: string }>
+  readArtifact?: (sessionId: string, absPath: string) => Promise<{ content: string }>
   /** 查询某消息的朗读态（ai-voice-tts 设计 §5.1 按钮状态机数据范围，TurnSummary 朗读按钮消费；
    *  三态与 renderer useTtsPlayer 的 SpeakStatus 结构同形——ui 不 import renderer，形状各自声明）。
    *  optional，同 onSpeak：两字段成对 provide/缺席，未 provide 时朗读按钮不渲染 */

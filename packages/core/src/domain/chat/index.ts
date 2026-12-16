@@ -91,6 +91,34 @@ export {
   _resetImageCacheForTest,
   type ImageCacheWritePort,
 } from './image-cache'
+// [remote-host-parity E15] 图片源解析器（五处显示消费点统一单点；read/mode port 经
+// renderer main.ts bootstrap 注入，分层与 image-cache 同款）
+export {
+  disposeImageSourceForSession,
+  lookupImageSrc,
+  resolveImageSrc,
+  setImageSourceModeProbe,
+  setImageSourceReadPort,
+  _resetImageSourceForTest,
+  type ImageSourceModeProbe,
+  type ImageSourceReadOutcome,
+  type ImageSourceReadPort,
+} from './image-source-resolver'
+// [remote-host-parity E9/E12/F11] 桌面 html 预览编排单点（readBinary → cache-put →
+// loopback-url 三通道经 port 注入，分层与 image-source-resolver 同款）
+export {
+  decodeArtifactBase64Text,
+  disposeArtifactPreviewForSession,
+  readArtifactSource,
+  resolveArtifactPreviewUrl,
+  setArtifactPreviewPorts,
+  _resetArtifactPreviewForTest,
+  type ArtifactPreviewCachePutPort,
+  type ArtifactPreviewFailureReason,
+  type ArtifactPreviewLoopbackUrlPort,
+  type ArtifactPreviewReadPort,
+  type ArtifactPreviewResolution,
+} from './artifact-preview'
 export type { ChatApiPort, WriteSegmentsFn } from './api-port'
 // w20 apply-entry：chat 视图态 reducer（D5 单一 reducer 双路喂入——重放侧）。
 // 自包含纯函数模块（只依赖 @taiji/shared），供 runtime wire 层与 core store（W21）共用。

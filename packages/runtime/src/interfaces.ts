@@ -27,6 +27,8 @@ import type {
   GitStatusResult,
   FileNode,
   DirListResult,
+  FileReadBinaryIfChangedResult,
+  FileReadBinaryResult,
   SubagentRecord,
   SubagentSetModelReply,
   WorkflowRunRecord,
@@ -1044,6 +1046,12 @@ export interface IFileService {
   /** 单层目录列举（file.listDir，remote-host-parity F4）：session 无关任意主机路径，
    *  相对/空路径拒绝（invalid_path）；返回归一绝对路径 + entries（无文件内容）+ 截断标记。 */
   listDir(path: string): Promise<DirListResult>
+  /** 二进制字节读（file.readBinary，remote-host-parity F18）：归属根 = session cwd 树 ∪
+   *  该 session 存储树域（越界 out_of_scope）；超 FILE_READ_BINARY_MAX_BYTES → too_large。 */
+  readBinary(sessionId: string, path: string): Promise<FileReadBinaryResult>
+  /** 哈希短路读（file.readBinaryIfChanged，F19）：内容未变 → unchanged:true 无字节；
+   *  非法哈希参数 → invalid_hash；错误码同 readBinary。 */
+  readBinaryIfChanged(sessionId: string, path: string, sha256: string): Promise<FileReadBinaryIfChangedResult>
   readFile(sessionId: string, path: string): Promise<{ content: string; truncated: boolean }>
   readFileFromWhitelist(path: string): Promise<{ content: string; truncated: boolean }>
   createFile(sessionId: string, path: string, content: string): Promise<never>

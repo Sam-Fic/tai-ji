@@ -15,6 +15,10 @@ export type FileErrorCode =
   | 'not_found'
   | 'invalid_path' // file.listDir：相对/空路径拒绝（无 session 上下文，相对语义不成立）
   | 'not_a_directory' // file.listDir：目标存在但不是目录（stat 先行区分，readdir ENOTDIR 不再歧义）
+  | 'out_of_scope' // file.readBinary：目标不在会话归属根内（session cwd 树 ∪ 存储树域，F18）
+  | 'is_dir' // file.readBinary：目标是目录（二进制读只服务文件）
+  | 'too_large' // file.readBinary：超过 FILE_READ_BINARY_MAX_BYTES（显式失败，不发超限帧）
+  | 'invalid_hash' // file.readBinaryIfChanged：sha256 参数非 64 位小写 hex
   | 'read_failed'
   | 'not_implemented' // AC-14.4 file.write 骨架（#14 实现延后，handler 转 { implemented:false }）
 

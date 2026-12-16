@@ -59,6 +59,7 @@ import {
 import {
   extractMainSessionId,
   isSubagentVirtualId,
+  localFileUrl,
   type ImageCacheWriteImage,
 } from '@taiji/shared'
 
@@ -97,9 +98,10 @@ interface ImageItem {
 /** 渲染态列表（整体替换 + 元素原地终态写——ref 深响应驱动重渲染）。 */
 const items = ref<ImageItem[]>([])
 
-/** 与 ImageThumb 同协议：local-file:// + encodeURIComponent 路径（main protocol.handle 白名单含 cache/images）。 */
+/** 与 ImageThumb 同协议：URL 构造收敛 shared localFileUrl 单点（remote-host-parity E15 读侧
+ *  统一——本组件的 path 是 main 已落盘的客户端缓存路径（本地文件），不经解析器远程拉取）。 */
 function thumbSrc(path: string): string {
-  return 'local-file:///' + encodeURIComponent(path)
+  return localFileUrl(path)
 }
 
 /** img 加载失败（文件被清理/损坏）→ 降级 badge（磁盘层幂等重建靠下次 hydrate 编排）。 */
