@@ -1,6 +1,9 @@
 // src/orchestration/__tests__/execute-agent-call.test.ts
 //
 // U2: executeAgentCall 透传 stream 给 runner.run
+// no-ask-env-key.test.ts 已并入本文件（test-growth files 并簇，2026-12-16 fold）：
+// 跨包 env 键对拍（extension-protocol 规范名 ↔ pi-subagent-cli 写侧副本）挂在
+// 已 import pi-subagent-cli 的宿主，用例逐字保留。
 // [ADR-0122] 失败显式上报：单次执行、失败直接终态化（原 3 次指数退避重试矩阵已删）。
 
 import { describe, expect, it, vi } from "vitest";
@@ -12,7 +15,9 @@ import {
   isDeterministicSchemaFailureMsg,
   isStaleContextErrorMsg,
   STALE_CONTEXT_PATTERNS,
+  NO_ASK_ENV_VAR,
 } from "@zhushanwen/pi-subagent-cli";
+import { TAIJI_AGENT_NO_ASK } from "@zhushanwen/extension-protocol";
 import { executeAgentCall } from "../execute-agent-call.ts";
 import { AgentCall } from "../models/agent-call.ts";
 import { Budget } from "../models/budget.ts";
@@ -513,5 +518,21 @@ describe("D5-③: failureKind 分诊字段透传", () => {
 
     expect(runner.run).toHaveBeenCalledTimes(1);
     expect(findByStep(trace, 0)?.status).toBe("failed");
+  });
+});
+
+// ══════════════════ no-ask-env-key.test.ts 并入区（跨包 env 键对拍，2026-12-16 fold）══════════════════
+//
+// 键名两端：规范名（读侧）= extension-protocol no-ask.ts 的 TAIJI_AGENT_NO_ASK
+// （isNoAskActive 按它读孙进程快照）；写侧本地副本 = pi-subagent-cli constants.ts 的
+// NO_ASK_ENV_VAR（buildChildEnv 按它写 "1"；该包依赖面不含 extension-protocol，无法直引）。
+// 两侧各自是「本地单源」——等值无编译期约束，靠本用例钉住防静默漂移
+// （写侧写了读侧不认识的名 = 全托管在孙进程内静默失效，fail-open 方向的错误无报警面）。
+
+describe("no-ask 快照 env 键跨包对拍", () => {
+  it("extension-protocol 规范名 === pi-subagent-cli 写侧副本", () => {
+    expect(NO_ASK_ENV_VAR).toBe(TAIJI_AGENT_NO_ASK);
+    // 值本身也是契约（子进程 env 键名走 execve 继承，与源码标识符无关）
+    expect(TAIJI_AGENT_NO_ASK).toBe("TAIJI_AGENT_NO_ASK");
   });
 });
