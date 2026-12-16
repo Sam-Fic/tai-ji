@@ -41,6 +41,10 @@
     "packages/extension-protocol/src/background-task-process.test.ts",
     "packages/extension-protocol/src/background-task.test.ts",
     "packages/extension-protocol/src/store-paths-and-registry-primitives.test.ts",
+    "packages/mobile-renderer/src/features/__tests__/artifact-preview.test.ts",
+    "packages/mobile-renderer/src/features/__tests__/dir-browser-backfill.test.ts",
+    "packages/mobile-renderer/src/features/__tests__/dir-browser.test.ts",
+    "packages/mobile-renderer/src/features/__tests__/directory-browser-sheet.test.ts",
     "packages/renderer/src/__tests__/composables/composable-logic-bundle.test.ts",
     "packages/renderer/src/__tests__/composables/rd5-hardening.test.ts",
     "packages/renderer/src/__tests__/composables/use-composables-bundle.test.ts",
@@ -72,6 +76,7 @@
     "packages/renderer/src/__tests__/wave3/node-47-lib-use-chat-dispose.test.ts",
     "packages/renderer/src/__tests__/wave3/node-49-composer-density-use-fork-branch-notify.test.ts",
     "packages/renderer/src/composables/__tests__/composables-host-bundle.test.ts",
+    "packages/renderer/src/composables/features/settings/__tests__/use-quota-cookie-refresh-remote.test.ts",
     "packages/renderer/src/composables/features/sidebar/__tests__/use-sidebar-session-actions-remote.test.ts",
     "packages/renderer/src/composables/panel/__tests__/use-command-popover-trigger-remote.test.ts",
     "packages/renderer/src/composables/shell/__tests__/shell-host-bundle.test.ts",
@@ -137,10 +142,7 @@
     "packages/ui/src/__tests__/wave3/happy-dom-54-blockworkflow-turnsummary-usecomposerdragdrop.test.ts",
     "packages/ui/src/__tests__/wave3/happy-dom-57-respawnnoticebar-sourceimportsection.test.ts",
     "packages/ui/src/__tests__/wave3/happy-dom-58-format-time-ago-truncatedhistorybar.test.ts",
-    "packages/ui/src/locale/__tests__/locale.test.ts",
-    "packages/mobile-renderer/src/features/__tests__/dir-browser-backfill.test.ts",
-    "packages/mobile-renderer/src/features/__tests__/dir-browser.test.ts",
-    "packages/mobile-renderer/src/features/__tests__/directory-browser-sheet.test.ts"
+    "packages/ui/src/locale/__tests__/locale.test.ts"
   ],
   "sharedBy": {
     "packages/renderer/src/__tests__/wave3/happy-dom-04-use-background-tasks-usesubagentmodel.test.ts": [
