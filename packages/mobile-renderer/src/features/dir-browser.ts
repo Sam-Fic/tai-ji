@@ -140,6 +140,46 @@ const defaultDirBrowserDeps: DirBrowserDeps = {
 /** 最近 chip 上限（demo 两枚 + 主目录/默认 = 快捷行视觉容量；超出丢弃，非截断语义） */
 const RECENT_LIMIT = 2
 
+/** allSettled fulfilled 回包 → 默认目录 chip（rejected / 空串 = 该源降级，无 defaultDir chip）。 */
+function defaultDirChipOf(res: PromiseSettledResult<string>): DirQuickEntry | null {
+  return res.status === 'fulfilled' && res.value !== ''
+    ? { kind: 'defaultDir', label: '', path: res.value }
+    : null
+}
+
+/** allSettled fulfilled 回包取值（rejected → 空数组 = recent 源降级，无 recent chip）。 */
+function recentRecordsOf(res: PromiseSettledResult<{ cwd: string }[]>): { cwd: string }[] {
+  return res.status === 'fulfilled' ? res.value : []
+}
+
+/** recent 跳过判据：空路径 / 与 defaultDir 或已收集 recent 重复 / 上限已满。 */
+function isSkippableRecent(cwd: string, seen: Set<string>, collected: number): boolean {
+  return cwd === '' || seen.has(cwd) || collected >= RECENT_LIMIT
+}
+
+/**
+ * recent 去重收集（seen 由调用方预置 defaultDir 路径入列）。纯函数。
+ * 上限在去重后计数——先截断后去重会让重复路径吞名额。
+ */
+function collectRecentRows(records: { cwd: string }[], seen: Set<string>): DirQuickEntry[] {
+  const recents: DirQuickEntry[] = []
+  for (const r of records) {
+    if (isSkippableRecent(r.cwd, seen, recents.length)) continue
+    seen.add(r.cwd)
+    recents.push({ kind: 'recent', label: baseNameOf(r.cwd), path: r.cwd })
+  }
+  return recents
+}
+
+/** 两源结果 → quickRows（home 恒首）：defaultDir 与 recent 互斥去重 + recent 集内自去重。纯函数。 */
+function mergeQuickRows(defaultDir: DirQuickEntry | null, records: { cwd: string }[]): DirQuickEntry[] {
+  // 去重两步：① 默认会话目录路径的 recent 不重复入列；② recent 集内自去重。
+  const seen = new Set<string>(defaultDir !== null ? [defaultDir.path] : [])
+  const recents = collectRecentRows(records, seen)
+  const extras = defaultDir === null ? recents : [defaultDir, ...recents]
+  return [{ kind: 'home', label: '', path: '~' }, ...extras]
+}
+
 /** 导航状态机公开契约（createDirBrowserNav 工厂返回，组件消费；单实现工厂即设计形态） */
 export interface DirBrowserNav { // oe-exempt:20261216:framework:工厂返回契约，单实现工厂
   readonly phase: Ref<DirBrowserPhase>
@@ -220,24 +260,15 @@ export function createDirBrowserNav(deps: DirBrowserDeps = defaultDirBrowserDeps
     quickLoaded = true
     // 两源是独立数据源（runtime 两 RPC）：allSettled 允许部分降级——任一失败 = 对应
     // chip 静默隐藏，不拖累另一源；完成后一次替换 quickRows（避免中间态两次重排）。
-    Promise.allSettled([deps.defaultSessionDir(), deps.listRecent()]).then(([ddRes, recRes]) => {
-      const defaultDir: DirQuickEntry | null =
-        ddRes.status === 'fulfilled' && ddRes.value !== ''
-          ? { kind: 'defaultDir', label: '', path: ddRes.value }
-          : null
-      const records = recRes.status === 'fulfilled' ? recRes.value : []
-      // 去重两步：① 默认会话目录路径的 recent 不重复入列；② recent 集内自去重。
-      // 上限在去重后计数——先截断后去重会让重复路径吞名额。
-      const seen = new Set<string>(defaultDir !== null ? [defaultDir.path] : [])
-      const recents: DirQuickEntry[] = []
-      for (const r of records) {
-        if (r.cwd === '' || seen.has(r.cwd) || recents.length >= RECENT_LIMIT) continue
-        seen.add(r.cwd)
-        recents.push({ kind: 'recent', label: baseNameOf(r.cwd), path: r.cwd })
-      }
-      const extras = defaultDir === null ? recents : [defaultDir, ...recents]
-      quickRows.value = [{ kind: 'home', label: '', path: '~' }, ...extras]
-    })
+    Promise.allSettled([deps.defaultSessionDir(), deps.listRecent()]).then(applyQuickRows)
+  }
+
+  /** allSettled 回包 → quickRows 替换（部分降级：defaultDir/recent 任一 rejected = 对应 chip 静默隐藏）。 */
+  function applyQuickRows([
+    ddRes,
+    recRes,
+  ]: [PromiseSettledResult<string>, PromiseSettledResult<{ cwd: string }[]>]): void {
+    quickRows.value = mergeQuickRows(defaultDirChipOf(ddRes), recentRecordsOf(recRes))
   }
 
   function reset(): void {

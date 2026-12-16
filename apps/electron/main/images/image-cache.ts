@@ -106,12 +106,58 @@ function writeCacheFileAtomic(filePath: string, bytes: Buffer): void {
   }
 }
 
+/** payload 校验（运行时防御，IPC 侧值不可信）：data 非空字符串 + mimeType 为字符串（畸形 → invalid，调用方降级丢弃）。 */
+function isValidImagePayload(image: ImageCacheWriteImage): boolean {
+  return typeof image.data === 'string' && image.data !== '' && typeof image.mimeType === 'string'
+}
+
+/**
+ * 非常规形态判定（F-05-2）：缓存分区可被本机任意进程置入同名非常规文件（FIFO/socket/device）——
+ * readFileSync 的 open 对 FIFO 永久阻塞，而本链在 main 进程 IPC handler 内同步执行
+ * （阻塞的是整个 Electron main，非单请求）。lstatSync 不 follow 不 open 目标本体
+ * （对 FIFO 无害）；lstat 失败（探测与校验间隙被删等竞态）→ 视同非常规，走删后重拉
+ * （unlink 对 FIFO 有效）。
+ */
+function isRegularCacheFile(filePath: string): boolean {
+  try {
+    return lstatSync(filePath).isFile()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 显示前校验（remote-host-parity F20/R13）：文件名哈希只锚定「期望内容」，盘上文件
+ * 可能被并发写中断/外部进程截断/磁盘损坏——existsSync 命中不再无条件当 cached
+ * （现状缺陷：半写文件被当有效缓存永久复用）。内容 sha256 一致 → 盘上字节数（cached 命中）；
+ * 不符 / 读哈希失败（权限/IO 异常）→ null（按坏缓存处置，不静默复用未知内容）。
+ */
+function verifiedCacheSize(filePath: string, expectedHash: string): number | null {
+  try {
+    const actualHash = createHash('sha256').update(readFileSync(filePath)).digest('hex')
+    if (actualHash !== expectedHash) return null
+    return statSync(filePath).size
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 已落盘缓存探测（locateImageCacheTarget 的 cached 判定段，无副作用）：常规文件 +
+ * 内容 sha256 一致 → 盘上字节数；其余形态（非常规文件 / 内容不符 / 读异常 / 探测间隙
+ * 被删）→ null（调用方删后按未命中重拉）。
+ */
+function probeExistingCacheBytes(filePath: string, expectedHash: string): number | null {
+  if (!isRegularCacheFile(filePath)) return null
+  return verifiedCacheSize(filePath, expectedHash)
+}
+
 function locateImageCacheTarget(
   sessionId: string,
   image: ImageCacheWriteImage,
   dirs: ImageCacheDirs,
 ): { status: 'invalid' } | { filePath: string; existingBytes: number | null; incomingBytes: number } {
-  if (typeof image.data !== 'string' || image.data === '' || typeof image.mimeType !== 'string') {
+  if (!isValidImagePayload(image)) {
     return { status: 'invalid' }
   }
   // getImageCacheDir 内含 sessionId 穿越校验（throw）——异常向上传播为 invoke rejection，
@@ -122,31 +168,13 @@ function locateImageCacheTarget(
   const expectedBytes = Buffer.from(image.data, 'base64')
   const expectedHash = createHash('sha256').update(expectedBytes).digest('hex')
   if (existsSync(filePath)) {
-    // 形态前置（F-05-2）：缓存分区可被本机任意进程置入同名非常规文件（FIFO/socket/device）——
-    // readFileSync 的 open 对 FIFO 永久阻塞，而本链在 main 进程 IPC handler 内同步执行
-    // （阻塞的是整个 Electron main，非单请求）。lstatSync 不 follow 不 open 目标本体
-    // （对 FIFO 无害）；非常规形态按坏缓存同一出口处置：删后重拉（unlink 对 FIFO 有效）。
-    let regularFile = false
-    try {
-      regularFile = lstatSync(filePath).isFile()
-    } catch {
-      // lstat 失败（探测与校验间隙被删等竞态）→ 视同不存在，走下方 rm+重拉
+    const cachedBytes = probeExistingCacheBytes(filePath, expectedHash)
+    if (cachedBytes !== null) {
+      // 已落盘且内容一致（幂等命中）：cached 字节数 = 盘上真实字节，零新额度消耗
+      return { filePath, existingBytes: cachedBytes, incomingBytes: 0 }
     }
-    if (regularFile) {
-      // 显示前校验（remote-host-parity F20/R13）：文件名哈希只锚定「期望内容」，盘上文件
-      // 可能被并发写中断/外部进程截断/磁盘损坏——existsSync 命中不再无条件当 cached
-      // （现状缺陷：半写文件被当有效缓存永久复用）。内容 sha256 不符 → 删并按未命中
-      // 重拉（writeImagesNewestFirst 对该图重新走原子写路径，无半文件可见）。
-      try {
-        const actualHash = createHash('sha256').update(readFileSync(filePath)).digest('hex')
-        if (actualHash === expectedHash) {
-          // 已落盘且内容一致（幂等命中）：cached 字节数 = 盘上真实字节，零新额度消耗
-          return { filePath, existingBytes: statSync(filePath).size, incomingBytes: 0 }
-        }
-      } catch {
-        // 读/哈希失败（权限/IO 异常）一律按坏缓存处置：删后重拉，不静默复用未知内容
-      }
-    }
+    // 坏缓存统一出口（非常规形态 / 内容不符 / 读异常同一处置）：删后重拉——
+    // writeImagesNewestFirst 对该图重新走原子写路径，无半文件可见。
     rmSync(filePath, { force: true })
   }
   return { filePath, existingBytes: null, incomingBytes: expectedBytes.byteLength }
