@@ -1,7 +1,18 @@
 // src/__tests__/index.test.ts
 // Tests the factory + execute orchestration (FR-1/7/8/9/10/13) with mocked ctx/pi.
-import { getAskUserAnswer, getAskUserOther } from "@zhushanwen/extension-protocol";
-import { describe, expect, it } from "vitest";
+//
+// no-ask-intercept.test.ts 已并入本文件（test-growth files 并簇，main-line added test
+// file folded into theme host，2026-12-16）：no-ask 激活拦截（F7/E13）+ 非激活回落两个
+// describe 原样保留（getTool 经 overrides 注入 setActiveTools spy，断言等价）。
+import {
+	getAskUserAnswer,
+	getAskUserOther,
+	isNoAskActive,
+	NO_ASK_INTERCEPT_GUIDANCE,
+	NO_ASK_INTERCEPT_TEXT,
+	NO_ASK_SLOT_KEY,
+} from "@zhushanwen/extension-protocol";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import factory from "../index";
 import { mockTui, stubTheme } from "./fixtures";
@@ -88,6 +99,36 @@ const makeHeadlessCtx = () => ({
 	hasUI: false,
 	signal: undefined as AbortSignal | undefined,
 	ui: {},
+});
+
+// ── no-ask 拦截 helpers（no-ask-intercept.test.ts 并入，2026-12-16 fold）──────
+/** 注入 no-ask 谓词 slot（goal 扩展在生产挂闭包，测试直接置函数）。 */
+function setNoAsk(active: boolean): void {
+	Reflect.set(globalThis, NO_ASK_SLOT_KEY, () => active);
+}
+
+/** ui.custom spy 化的 TUI ctx：拦截缺失时会流入交互分支，custom 被调用即红灯证据。 */
+function makeTuiCtx() {
+	return {
+		mode: "tui" as const,
+		hasUI: true,
+		ui: { custom: vi.fn(() => Promise.resolve(null)) },
+	};
+}
+
+const validParams = {
+	questions: [
+		{
+			question: "Which DB?",
+			options: [{ label: "Postgres" }, { label: "SQLite" }],
+		},
+	],
+};
+
+const INTERCEPT_TEXT = `${NO_ASK_INTERCEPT_TEXT}\n${NO_ASK_INTERCEPT_GUIDANCE}`;
+
+afterEach(() => {
+	Reflect.deleteProperty(globalThis, NO_ASK_SLOT_KEY);
 });
 
 // ── Mock ctx builder ────────────────────────────────────
@@ -1024,5 +1065,81 @@ describe("protoAnswersToResult 解码视图等价锚（internal Question ≡ 旧
 		expect(getAskUserAnswer({ Tools: JSON.stringify(["B", "A"]) }, internal[1]!)).toEqual(["B", "A"]);
 		expect(getAskUserOther({ "Tools__other": "Custom" }, internal[1]!)).toBe("Custom");
 		expect(getAskUserAnswer({}, internal[0]!)).toBeUndefined();
+	});
+});
+
+// ══════════════════ no-ask-intercept.test.ts 并入区（F7/E13，2026-12-16 fold）══════════════════
+//
+// no-ask 全托管拦截 SDK 契约单测：execute 校验后的单点拦截——激活时固定文案
+// 正常返回（软拦截：非 throw / 非 error，不进工具报错审计），非激活回落原路径。
+
+// ── ① 激活：软拦截形状 ─────────────────────────────────
+
+describe("no-ask 激活拦截（F7/E13）", () => {
+	it("激活 → 固定文案正常返回，details 四字段软拦截形状，零交互挂起", async () => {
+		setNoAsk(true);
+		expect(isNoAskActive()).toBe(true);
+		const tool = getTool();
+		const ctx = makeTuiCtx();
+
+		const res = await tool.execute("tc0", validParams, undefined, undefined, ctx);
+
+		// 软拦截：正常返回（非 throw / 非 error 结果——不进工具报错审计）
+		expect(res.isError).toBeFalsy();
+		expect(res.content[0].text).toBe(INTERCEPT_TEXT);
+		expect(res.details).toEqual({
+			questions: [],
+			answers: {},
+			cancelled: false,
+			summary: NO_ASK_INTERCEPT_TEXT,
+		});
+		// 拦截在交互之前：ui.custom 不被触达（审批/表单不挂起）
+		expect(ctx.ui.custom).not.toHaveBeenCalled();
+	});
+
+	it("激活 + 非法参数仍走校验 throw（拦截点位于校验之后，不吞参数校验）", async () => {
+		setNoAsk(true);
+		const tool = getTool();
+
+		await expect(
+			tool.execute(
+				"tc0",
+				{
+					questions: [
+						{ question: "Same", options: [{ label: "A" }, { label: "B" }] },
+						{ question: "Same", options: [{ label: "C" }, { label: "D" }] },
+					],
+				},
+				undefined,
+				undefined,
+				makeTuiCtx(),
+			),
+		).rejects.toThrow("Duplicate");
+	});
+});
+
+// ── ② 非激活：零变化（回落原路径）──────────────────────
+
+describe("no-ask 非激活回落（fail-open）", () => {
+	it("slot 显式 false → 原 headless 分支照常 throw + disableAskUser 收尾", async () => {
+		setNoAsk(false);
+		const setActiveTools = vi.fn();
+		const tool = getTool({ setActiveTools });
+
+		await expect(
+			tool.execute("tc0", validParams, undefined, undefined, makeHeadlessCtx()),
+		).rejects.toThrow("interactive session");
+		// 原路径的禁用收尾未变（防 LLM 反复重试）
+		expect(setActiveTools).toHaveBeenCalledWith(["other_tool"]);
+	});
+
+	it("slot 缺席（goal 扩展被禁用）→ 同样 fail-open 走原路径", async () => {
+		// 不注入 slot：isNoAskActive 读缺席 slot 且无 SUBAGENT env → false
+		expect(isNoAskActive()).toBe(false);
+		const tool = getTool();
+
+		await expect(
+			tool.execute("tc0", validParams, undefined, undefined, makeHeadlessCtx()),
+		).rejects.toThrow("interactive session");
 	});
 });
