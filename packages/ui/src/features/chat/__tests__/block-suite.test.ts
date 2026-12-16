@@ -1626,4 +1626,9 @@ describe('PF-card07-5: useLiveToolDuration 缺时间戳 → 时长省略（空�
     expect(duration.value).toBe('2s')
     wrapper.unmount()
   })
+
+  it('终态 end < start（负耗时）→ 空串（不显示负值文本）', () => {
+    const { duration } = setup(makeToolCall({ startTime: 3000, endTime: 1000 }), false)
+    expect(duration.value).toBe('')
+  })
 })
