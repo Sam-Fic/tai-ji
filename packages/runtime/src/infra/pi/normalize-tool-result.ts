@@ -22,6 +22,12 @@ export interface NormalizedToolResult {
   details?: Record<string, unknown>
   /** 提取出的 image 块（来自 content-array 的 type==='image' 块，过滤空 data）。 */
   images?: Array<{ data: string; mimeType: string }>
+  /**
+   * pi 权威工具执行耗时（毫秒）。来源 = 显式第二参数（live 事件 tool_execution_end 顶层
+   * durationMs）或 raw 自带的 durationMs（历史 toolResult 消息体）；缺省 = pi 未提供
+   * （旧会话文件，或 pi 的 immediate / aborted / 截断路径）——透传不估算。
+   */
+  durationMs?: number
 }
 
 /** Strip ANSI escape sequences from text (pi RPC mode sends raw escape codes for themed output) */
@@ -42,7 +48,12 @@ export function stripAnsi(text: string): string {
  * - null/undefined → output=''
  * details：从 raw.details 提取（typeof==='object' && !Array.isArray）。
  */
-export function normalizePiToolResult(raw: unknown): NormalizedToolResult {
+/** durationMs 是外部宽形态数据：仅有限非负数采信，负值 / NaN 视为缺省（不钳值、不伪造）。 */
+function readDurationMs(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
+export function normalizePiToolResult(raw: unknown, durationMs?: unknown): NormalizedToolResult {
   let output: string
   let outputRaw: string | undefined
   let images: Array<{ data: string; mimeType: string }> | undefined
@@ -75,5 +86,15 @@ export function normalizePiToolResult(raw: unknown): NormalizedToolResult {
     if (d && typeof d === 'object' && !Array.isArray(d)) details = d as Record<string, unknown>
   }
 
-  return { output, outputRaw, details, images }
+  const rawDurationMs =
+    raw && typeof raw === 'object' ? readDurationMs((raw as Record<string, unknown>).durationMs) : undefined
+  const resolvedDurationMs = readDurationMs(durationMs) ?? rawDurationMs
+
+  return {
+    output,
+    outputRaw,
+    details,
+    images,
+    ...(resolvedDurationMs !== undefined && { durationMs: resolvedDurationMs }),
+  }
 }

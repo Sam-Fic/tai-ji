@@ -320,7 +320,7 @@ function handleToolExecutionEnd(event: PiToolExecutionEndEvent, _sid: string): P
   // pi 用 result 是规范字段名（pi 从不发 output，ADR-0037）。
   // 三态判定 + stripAnsi + images/details 提取统一委托 normalizePiToolResult（W1）。
   const raw = event.result
-  const { output, outputRaw, details, images } = normalizePiToolResult(raw)
+  const { output, outputRaw, details, images, durationMs } = normalizePiToolResult(raw, event.durationMs)
 
   const toolCallId = event.toolCallId
   const toolName = event.toolName
@@ -344,6 +344,7 @@ function handleToolExecutionEnd(event: PiToolExecutionEndEvent, _sid: string): P
       toolName,
       content,
       isError,
+      ...(durationMs !== undefined && { durationMs }),
       ...(details !== undefined && { details }),
       timestamp: tsMs,
     },

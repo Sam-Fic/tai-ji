@@ -283,6 +283,8 @@ function collectToolCallPart(
     toolName: part.name ?? '',
     input: part.arguments ?? {},
     status: 'completed',
+    // 起点初值 = assistant 消息 timestamp；toolResult 到达后由 fillHostToolCall /
+    // computeToolCallFill 按 pi 权威 durationMs 回推修正（缺 durationMs 时保留本估算）。
     startTime: body.timestamp ?? fallbackTs,
   })
   acc.contentBlocks.push({ type: 'toolCall', refId: tcId, contentIndex: index })
@@ -483,6 +485,36 @@ export function convertMessageBody(
 
 // ── toolResult 回填（迁移自 fillToolCallOutput，copy-on-write 化）──────────────
 
+/**
+ * [thinking-time-fix F3] toolResult body 派生的起止时刻（reload 与 live reducer 共用单源）。
+ * - endTime = toolResult.timestamp（既有口径不变）
+ * - startTime = toolResult.timestamp − durationMs（pi 权威执行耗时回推工具起点；工具耗时优先于
+ *   assistant 消息开始时刻的时间戳差值估算）
+ * durationMs 缺省（旧会话文件，或 pi 的 immediate / aborted / 截断路径）或非有限 / 负数时
+ * 不设 startTime —— 调用方保留 assistant 消息 timestamp 估算，不产 NaN、不产负耗时、不伪造新值。
+ */
+export function deriveToolResultTimes(body: PiMessageBody): { endTime?: number; startTime?: number } {
+  const endTime = typeof body.timestamp === 'number' ? body.timestamp : undefined
+  const startTime =
+    typeof body.timestamp === 'number' && Number.isFinite(body.timestamp)
+    && typeof body.durationMs === 'number' && Number.isFinite(body.durationMs) && body.durationMs >= 0
+      ? body.timestamp - body.durationMs
+      : undefined
+  return {
+    ...(endTime !== undefined && { endTime }),
+    ...(startTime !== undefined && { startTime }),
+  }
+}
+
+/** [thinking-time-fix F3] 把 toolResult 时间回填进 toolCall（endTime / startTime 缺省字段不覆写）。 */
+export function applyToolResultTimes(toolCall: ToolCall, endTime?: number, startTime?: number): ToolCall {
+  return {
+    ...toolCall,
+    ...(endTime !== undefined && { endTime }),
+    ...(startTime !== undefined && { startTime }),
+  }
+}
+
 /** 计算 toolResult 回填字段（不含 id 匹配；返回增量字段对象）。 */
 export function computeToolCallFill(body: PiMessageBody): {
   output: string
@@ -501,6 +533,12 @@ export function computeToolCallFill(body: PiMessageBody): {
    * reload 缺（live≠reload 漂移点），本字段让两通路经同一 fill 点同源回填（权威值 = pi 时刻）。
    */
   endTime?: number
+  /**
+   * [thinking-time-fix F3] 工具起点回推 = toolResult.timestamp − durationMs（pi 权威执行耗时）。
+   * 缺 durationMs（旧文件，或 pi 的 immediate / aborted / 截断路径）时不设字段——调用方保留
+   * assistant 消息 timestamp 估算（不标注、不伪造新值）。
+   */
+  startTime?: number
 } {
   // [D6-⑧] 累积态条目级截断：live（applyEntryFrame）与 reload（replayEntries）共用本点，
   // 同函数同阈值——D3 代价 C 根治（非六类工具大结果两路径形态一致）。
@@ -525,9 +563,8 @@ export function computeToolCallFill(body: PiMessageBody): {
     ...(diffStat !== undefined && { diffStat }),
     images: outputs.images,
     outputTruncated: outputs.output.truncated || (outputs.outputRaw?.truncated ?? false),
-    // [chat-flow-timestamp U1] endTime 回填源 = toolResult body.timestamp；缺失/非 number
-    // 不设字段（旧数据/畸形 body 无耗时语义——设计 §2.5 数据缺口语义「只显时刻不显耗时」）。
-    // typeof 运行时检查：pi JSONL 是外部宽形态数据（usageField 同款防御模式）。
-    ...(typeof body.timestamp === 'number' && { endTime: body.timestamp }),
+    // [thinking-time-fix F3] 起止时刻单源派生（endTime 既有口径不变；startTime = toolResult.
+    // timestamp − durationMs，缺 durationMs 不设字段，回退 assistant 消息 timestamp 估算）。
+    ...deriveToolResultTimes(body),
   }
 }

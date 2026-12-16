@@ -42,6 +42,14 @@ export interface PiMessageBody {
   toolName?: unknown
   isError?: unknown
   details?: unknown
+  /**
+   * toolResult role 专属：pi 权威工具执行耗时（毫秒，仅 tool.execute 的单调钟实测）。
+   * 为什么是这条：pi 是工具耗时的权威产生方，工具耗时优先于「assistant 消息开始时刻」的
+   * 时间戳差值估算——reload 链以 toolResult.timestamp − durationMs 回推工具起点。
+   * 可选：pi createToolResultMessage 条件展开写入（agent-loop.js:656-669），immediate /
+   * aborted / 截断路径与旧会话文件缺省 = 未知，不估算、不伪造。
+   */
+  durationMs?: number
   /** bashExecution role 专属 */
   command?: unknown
   output?: unknown
