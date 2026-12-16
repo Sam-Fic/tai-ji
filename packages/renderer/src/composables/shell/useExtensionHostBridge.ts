@@ -736,13 +736,13 @@ export function initExtensionHostBridge(app: App): void {
     }
     refreshHeaderActionDeclarations()
   }
-  bus.on('plugin-status-change', (e) => {
+  const stopE2StatusChange = bus.on('plugin-status-change', (e) => {
     // inactive=禁用 / crashed=崩溃 → 清理（E2）；loaded/active=装载/启用 → 静态表重放；
     // discovered 是发现态（未装载），不动作。
     if (e.status === 'inactive' || e.status === 'crashed') handlePluginGone(e.pluginId)
     else if (e.status === 'active' || e.status === 'loaded') handlePluginBack(e.pluginId)
   })
-  bus.on('plugin-crashed', (e) => handlePluginGone(e.pluginId))
+  const stopE2PluginCrashed = bus.on('plugin-crashed', (e) => handlePluginGone(e.pluginId))
 
   // action-bar 执行器（AP-3）：ui 侧 ACTION_EXECUTOR_KEY（跨包 symbol 同一实例），
   // 实现 = core CommandRegistry.execute 包装（结构兼容 ui 最小接口，无 ui→core 依赖边）。
@@ -868,6 +868,13 @@ export function initExtensionHostBridge(app: App): void {
       stopPluginUiSnapshotSync()
       stopUnregisteredMountPointWarn()
       stopNotifications()
+      // E2 触发链两订阅必须随装配回收：bus 是模块级单例，测试文件多用例各装配一次，
+      // 不退订则 handler 跨用例累积——陈旧闭包的 handlePluginBack 经快照重放向 core 单例
+      // contentSlotRegistry 复活声明（用例 pluginId 交错即触发「禁用清理被复活」）、
+      // handlePluginGone 误清当前装配刚灌入的声明；且 InternalEventBus emit 不吞错，
+      // 任一陈旧 handler 抛错直接炸当前用例。生产单次装配 dispose 恒不被调用，行为不变。
+      stopE2StatusChange()
+      stopE2PluginCrashed()
       bridge.dispose()
     },
   }

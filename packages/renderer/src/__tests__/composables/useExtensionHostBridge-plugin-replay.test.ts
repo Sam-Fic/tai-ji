@@ -181,12 +181,20 @@ describe('U12 清理与重放接线（W-C-9：快照重放 + 容器位清理）'
 
   it('U12-D：enabled=false 帧不灌入不注册（堵「禁用清理被 toggle 广播帧复活」）；重放信任 active 事件不看快照 enabled 位', () => {
     const contributions = initBridgeWithSubscription()
-    // 禁用插件的帧（真实形态：togglePlugin 广播全量列表，mapper 无条件透传 contributes）
+    // 同帧携带 enabled 伴随插件（probe-on）锚定订阅活性：若帧未被消费，「禁用帧不灌入」
+    // 断言会空转通过（「过滤生效的不注册」与「帧未到达的不注册」不可区分），失败被推迟到
+    // 后半段以「快照缺失跳过重放」的形式红——先证明帧确实到达且灌入通路工作，过滤断言
+    // 才有证明力（帧消费链全同步，同步断言即确定性等待，无需 poll/flush）
     dispatchGlobal(pluginsFrame([
+      pluginInfoOf('probe-on', {
+        views: [{ id: 'probe-on.panel', title: '启用面板', placement: 'drawer.tab' }],
+      }),
       pluginInfoOf('probe-off', {
         views: [{ id: 'probe-off.panel', title: '停用面板', placement: 'drawer.tab' }],
       }, false),
     ]))
+    // 锚断言：enabled 伴随插件灌入成功 = 帧已被订阅消费
+    expectPluginSlotEverywhere('probe-on.panel', 'drawer.tab', true)
     // 过滤生效：声明不进容器位注册表、不喂 bootstrap 订阅回调
     expectPluginSlotEverywhere('probe-off.panel', 'drawer.tab', false)
     expect(contributions.getContributions({ pluginId: 'probe-off' })).toEqual([])
