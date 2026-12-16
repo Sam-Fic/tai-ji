@@ -42,6 +42,57 @@ export const NODE_FS_OPS: HtmlCacheFsOps = {
 export type HtmlCacheInvalidReason = 'invalid_session' | 'invalid_path'
 
 /**
+ * relPath 形态防御（不含归属树判定）：非空字符串 + 非绝对形态 + 无 NUL/反斜杠。
+ * 绝对形态（resolve 会丢弃 root 直接返回 abs，containment 形同虚设）；反斜杠——
+ * rel 来自 artifactsRelPathOf——已归一为 `/` 分隔，出现 `\\` 即形态不符。
+ */
+function isWellFormedRelPath(relPath: string): boolean {
+  if (typeof relPath !== 'string' || relPath.length === 0) return false
+  return !(isAbsolute(relPath) || /^[A-Za-z]:/.test(relPath) || relPath.includes('\\') || relPath.includes('\u0000'))
+}
+
+/** 词法 containment（sep 边界防前缀混淆——`html-cache-x` 不是 `html-cache` 树内）。 */
+function isLexicallyContained(root: string, resolved: string): boolean {
+  return resolved === root || resolved.startsWith(root + sep)
+}
+
+/**
+ * realpath 逃逸检测：resolved 可能尚未存在（写路径先于文件创建），直接 realpath 整条
+ * 会因尾段 ENOENT 而失效——对「最深的已存在祖先」realpath 后重拼剩余段比对，symlink
+ * 中间段指向树外即拒（部分存在路径同样生效）。全链不存在（全新写路径）→ 词法
+ * containment 已兜，不误拒；域根尚不存在（首个产物写入前）同理。返回 true = 逃逸。
+ */
+function realpathEscapesRoot(root: string, resolved: string, fsOps: HtmlCacheFsOps): boolean {
+  let realRoot: string
+  try {
+    realRoot = fsOps.realpathSync(root)
+  } catch {
+    // 域根尚不存在（首个产物写入前）：无已有 symlink 段可逃逸，词法 containment 已兜
+    return false
+  }
+  let probe = resolved
+  let suffix = ''
+  for (;;) {
+    let real: string
+    try {
+      real = fsOps.realpathSync(probe)
+    } catch {
+      // probe 不存在：上移一层继续探（尾段 → 中间段逐层）
+      const parent = dirname(probe)
+      if (parent === probe) return false
+      suffix = suffix === '' ? basename(probe) : join(basename(probe), suffix)
+      probe = parent
+      continue
+    }
+    const realResolved = suffix === '' ? real : join(real, suffix)
+    if (realResolved !== realRoot && !realResolved.startsWith(realRoot + sep)) {
+      return true
+    }
+    return false
+  }
+}
+
+/**
  * relPath 归属校验（写路径与 loopback 端点共用的单点）。
  *
  * 返回 ok=true 时 absPath 是 html-cache 树内 canonical 路径（目标不必存在——写路径先于
@@ -54,48 +105,15 @@ export function resolveHtmlCachePath(
   fsOps: HtmlCacheFsOps = NODE_FS_OPS,
 ): { ok: true; absPath: string } | { ok: false; reason: HtmlCacheInvalidReason } {
   if (!isPiSessionId(sessionId)) return { ok: false, reason: 'invalid_session' }
-  if (typeof relPath !== 'string' || relPath.length === 0) return { ok: false, reason: 'invalid_path' }
-  // 明文相对路径防御：绝对形态（resolve 会丢弃 root 直接返回 abs，containment 形同虚设）、
-  // NUL 注入、反斜杠（rel 来自 artifactsRelPathOf——已归一为 `/` 分隔；出现 `\` 即形态不符）。
-  if (isAbsolute(relPath) || /^[A-Za-z]:/.test(relPath) || relPath.includes('\\') || relPath.includes('\0')) {
-    return { ok: false, reason: 'invalid_path' }
-  }
+  if (!isWellFormedRelPath(relPath)) return { ok: false, reason: 'invalid_path' }
   const root = getSessionHtmlCacheDir(sessionId, dataDir)
   // canonical resolve：消解 `.`/`..` 段后 containment（sep 边界防前缀混淆——`html-cache-x`
   // 不是 `html-cache` 树内）。
   const resolved = resolve(root, relPath)
-  if (resolved !== root && !resolved.startsWith(root + sep)) return { ok: false, reason: 'invalid_path' }
-  // realpath 逃逸检测：resolved 可能尚未存在（写路径先于文件创建），直接 realpath 整条
-  // 会因尾段 ENOENT 而失效——对「最深的已存在祖先」realpath 后重拼剩余段比对，symlink
-  // 中间段指向树外即拒（部分存在路径同样生效）。全链不存在（全新写路径）→ 词法
-  // containment 已兜，不误拒。
-  let realRoot: string
-  try {
-    realRoot = fsOps.realpathSync(root)
-  } catch {
-    // 域根尚不存在（首个产物写入前）：无已有 symlink 段可逃逸，词法 containment 已兜
-    return { ok: true, absPath: resolved }
-  }
-  let probe = resolved
-  let suffix = ''
-  for (;;) {
-    let real: string
-    try {
-      real = fsOps.realpathSync(probe)
-    } catch {
-      // probe 不存在：上移一层继续探（尾段 → 中间段逐层）
-      const parent = dirname(probe)
-      if (parent === probe) return { ok: true, absPath: resolved }
-      suffix = suffix === '' ? basename(probe) : join(basename(probe), suffix)
-      probe = parent
-      continue
-    }
-    const realResolved = suffix === '' ? real : join(real, suffix)
-    if (realResolved !== realRoot && !realResolved.startsWith(realRoot + sep)) {
-      return { ok: false, reason: 'invalid_path' }
-    }
-    break
-  }
+  if (!isLexicallyContained(root, resolved)) return { ok: false, reason: 'invalid_path' }
+  // realpath 逃逸检测（「最深已存在祖先 realpath + 后缀重拼」形态搬移至独立 helper，
+  // 校验链判定顺序不变：sid → rel 形态 → 词法 containment → realpath 逃逸）。
+  if (realpathEscapesRoot(root, resolved, fsOps)) return { ok: false, reason: 'invalid_path' }
   return { ok: true, absPath: resolved }
 }
 

@@ -27,7 +27,10 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { ARTIFACT_MAX_RESPONSE_BYTES } from '@taiji/shared'
 
-import type { ArtifactService } from '../services/artifact-service.js'
+import type { ArtifactService, OwnershipResolution } from '../services/artifact-service.js'
+
+/** 归属校验失败 reason（HTTP 侧统一映射 403/404，映射表见 respondOwnershipFailure）。 */
+type OwnershipFailureReason = Extract<OwnershipResolution, { ok: false }>['reason']
 
 const HTTP_OK = 200
 const HTTP_BAD_REQUEST = 400
@@ -186,6 +189,124 @@ function logAccess(method: string, sessionId: string, status: number): void {
   console.log(`[artifact] ${method} sid=${sessionId} status=${status}`)
 }
 
+/** 错误响应统一收口：sendError + 访问日志（各错误分支共用；票据不落盘——F9）。 */
+function respondError(res: ServerResponse, method: string, sessionId: string, status: number, title: string, detail: string): void {
+  sendError(res, status, title, detail)
+  logAccess(method, sessionId, status)
+}
+
+/** 非 GET 一律 405（Allow: GET）。返回 true = 请求已响应，调用方收口。 */
+function rejectNonGet(res: ServerResponse, method: string): boolean {
+  if (method === 'GET') return false
+  res.writeHead(HTTP_METHOD_NOT_ALLOWED, { ...baseHeaders('text/html; charset=utf-8'), Allow: 'GET' })
+  res.end(errorDoc(HTTP_METHOD_NOT_ALLOWED, '产物不可预览', '该端点仅支持 GET 请求。'))
+  logAccess(method, '-', HTTP_METHOD_NOT_ALLOWED)
+  return true
+}
+
+/** 剥 query（?r=<revision> cache-buster 等不参与鉴权与路径归属）。 */
+function stripUrlQuery(rawUrl: string): string {
+  const queryStart = rawUrl.indexOf('?')
+  return queryStart === -1 ? rawUrl : rawUrl.slice(0, queryStart)
+}
+
+/** 鉴权段（同一 403 拒绝面）：票据校验 + 会话存在性。返回 true = 已响应 403，调用方收口。 */
+function rejectInvalidTicketOrSession(
+  artifactService: ArtifactService,
+  res: ServerResponse,
+  method: string,
+  sessionId: string,
+  ticket: string,
+): boolean {
+  // 畸形 sid 在票表必 miss → 同一 403 拒绝面；sid 合法性 SSOT 在
+  // resolveOwnership 的 isPiSessionId，不在此重复判定。
+  if (!artifactService.validateTicket(ticket, sessionId).ok) {
+    respondError(res, method, sessionId, HTTP_FORBIDDEN, '产物不可预览', '预览票据无效、已过期或已撤销，请从会话内重新打开预览以获取新票据。')
+    return true
+  }
+  if (!artifactService.hasSession(sessionId)) {
+    respondError(res, method, sessionId, HTTP_FORBIDDEN, '产物不可预览', '没有访问该产物的权限（会话不存在）。')
+    return true
+  }
+  return false
+}
+
+/** 归属校验失败响应：404（树内不存在 / 目录缺 index）与 403（其余）两分支。 */
+function respondOwnershipFailure(res: ServerResponse, method: string, sessionId: string, reason: OwnershipFailureReason): void {
+  if (reason === 'not_found' || reason === 'index_missing') {
+    respondError(res, method, sessionId, HTTP_NOT_FOUND, '产物不存在', reason === 'index_missing'
+      ? '目录内没有 index.html，无法作为产物页面加载。'
+      : '该会话产物树内没有这个文件，可能已被移动或删除。')
+    return
+  }
+  respondError(res, method, sessionId, HTTP_FORBIDDEN, '产物不可预览', reason === 'bad_session_id'
+    ? '没有访问该产物的权限（会话标识无效）。'
+    : '请求路径超出该会话产物的允许范围。')
+}
+
+/** stat 预判失败响应：413 超限 / 404 树内竞态删除（与归属段同语义）。 */
+function respondStatFailure(res: ServerResponse, method: string, sessionId: string, reason: 'not_found' | 'too_large'): void {
+  if (reason === 'too_large') {
+    const limitMb = Math.floor(ARTIFACT_MAX_RESPONSE_BYTES / (1024 * 1024))
+    respondError(res, method, sessionId, HTTP_PAYLOAD_TOO_LARGE, '产物过大', `该产物超过单文件 ${limitMb} MB 上限，无法通过预览加载。`)
+    return
+  }
+  respondError(res, method, sessionId, HTTP_NOT_FOUND, '产物不存在', '该会话产物树内没有这个文件，可能已被移动或删除。')
+}
+
+/**
+ * 鉴权通过后的归属 + stat + 读取 + 200 响应段（恒完整响应本请求）。
+ *
+ * 归属校验唯一单点 = resolveOwnership（越界 / symlink 逃逸 / 编码注入统一 403；
+ * 目录 → index.html 映射在其内完成——absPath 恒为最终服务路径，最终服务路径全程
+ * 同一校验单点，树内 symlink index.html 不可借道穿透逃逸检测）。处理序（状态码语义
+ * 与 api.md 一致）：403 归属校验 → 404 树内不存在/目录缺 index → 413 大小预判 →
+ * 200 读字节响应。
+ */
+function serveAuthorizedArtifact(
+  artifactService: ArtifactService,
+  req: IncomingMessage,
+  res: ServerResponse,
+  method: string,
+  sessionId: string,
+  encodedRel: string,
+): void {
+  const ownership = artifactService.resolveOwnership(sessionId, encodedRel)
+  if (!ownership.ok) {
+    respondOwnershipFailure(res, method, sessionId, ownership.reason)
+    return
+  }
+  // stat：413 大小预判（读之前预判不截断；树内竞态删除 → 404，与归属段同语义）。
+  const stat = artifactService.statWithin(sessionId, ownership.absPath)
+  if (!stat.ok) {
+    respondStatFailure(res, method, sessionId, stat.reason)
+    return
+  }
+  // 读字节（内部错误 → 500，不泄露细节；413 已在读之前预判——不截断）。
+  const servePath = ownership.absPath
+  const bytes = artifactService.readArtifact(servePath)
+  if (bytes === null) {
+    respondError(res, method, sessionId, HTTP_INTERNAL_ERROR, '产物读取失败', '服务端读取产物内容时出错，请稍后重试。')
+    return
+  }
+  const headers = baseHeaders(extContentType(servePath))
+  headers['Content-Length'] = String(bytes.byteLength)
+  if (isHtmlPath(servePath)) headers['Content-Security-Policy'] = buildArtifactDocumentCsp(originFromHost(req))
+  res.writeHead(HTTP_OK, headers)
+  res.end(bytes)
+  logAccess(method, sessionId, HTTP_OK)
+}
+
+/** 500 兜底响应（sendError 失败时放弃本条响应；访问日志恒记）。 */
+function respondInternalError(res: ServerResponse, method: string, sessionId: string): void {
+  try {
+    sendError(res, HTTP_INTERNAL_ERROR, '产物读取失败', '服务端内部错误，请稍后重试。')
+  } catch {
+    // 响应已不可写（客户端断开）：放弃本条响应，不影响服务存活。
+  }
+  logAccess(method, sessionId, HTTP_INTERNAL_ERROR)
+}
+
 /**
  * 由 ArtifactService 构造产物端点 handler（ConnectionManager 分派注入；infra→services
  * 经 import type 接口依赖，实例由组合根传入）。
@@ -200,91 +321,19 @@ function logAccess(method: string, sessionId: string, status: number): void {
 export function createArtifactHttpHandler(artifactService: ArtifactService): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   return async (req, res) => {
     const method = req.method ?? 'GET'
-    if (method !== 'GET') {
-      res.writeHead(HTTP_METHOD_NOT_ALLOWED, { ...baseHeaders('text/html; charset=utf-8'), Allow: 'GET' })
-      res.end(errorDoc(HTTP_METHOD_NOT_ALLOWED, '产物不可预览', '该端点仅支持 GET 请求。'))
-      logAccess(method, '-', HTTP_METHOD_NOT_ALLOWED)
-      return
-    }
-    const rawUrl = req.url ?? ''
-    // 剥 query（?r=<revision> cache-buster 等不参与鉴权与路径归属）。
-    const queryStart = rawUrl.indexOf('?')
-    const pathname = queryStart === -1 ? rawUrl : rawUrl.slice(0, queryStart)
-    const parsed = parseArtifactRequest(pathname)
+    if (rejectNonGet(res, method)) return
+    const parsed = parseArtifactRequest(stripUrlQuery(req.url ?? ''))
     if (!parsed.ok) {
-      sendError(res, HTTP_BAD_REQUEST, '产物地址不完整', '请求缺少票据或目标路径段，请从会话内重新打开预览。')
-      logAccess(method, '-', HTTP_BAD_REQUEST)
+      respondError(res, method, '-', HTTP_BAD_REQUEST, '产物地址不完整', '请求缺少票据或目标路径段，请从会话内重新打开预览。')
       return
     }
     const { sessionId, ticket, encodedRel } = parsed
     try {
-      // 鉴权段：票据校验（畸形 sid 在票表必 miss → 同一 403 拒绝面；sid 合法性 SSOT 在
-      // resolveOwnership 的 isPiSessionId，不在此重复判定）。
-      const validation = artifactService.validateTicket(ticket, sessionId)
-      if (!validation.ok) {
-        sendError(res, HTTP_FORBIDDEN, '产物不可预览', '预览票据无效、已过期或已撤销，请从会话内重新打开预览以获取新票据。')
-        logAccess(method, sessionId, HTTP_FORBIDDEN)
-        return
-      }
-      if (!artifactService.hasSession(sessionId)) {
-        sendError(res, HTTP_FORBIDDEN, '产物不可预览', '没有访问该产物的权限（会话不存在）。')
-        logAccess(method, sessionId, HTTP_FORBIDDEN)
-        return
-      }
-      // 归属段：越界（.. / 编码注入 / 绝对路径）、symlink 逃逸、非 artifacts 域统一 403；
-      // 树内目标不存在（realpath/stat ENOENT）与目录形态缺 index.html（index_missing）
-      // → 404 可读错误文档。目录映射（含空 rel 段的根目录形态）在 resolveOwnership 内
-      // 完成，absPath 恒为最终服务路径（常规文件）。
-      const ownership = artifactService.resolveOwnership(sessionId, encodedRel)
-      if (!ownership.ok) {
-        if (ownership.reason === 'not_found' || ownership.reason === 'index_missing') {
-          sendError(res, HTTP_NOT_FOUND, '产物不存在', ownership.reason === 'index_missing'
-            ? '目录内没有 index.html，无法作为产物页面加载。'
-            : '该会话产物树内没有这个文件，可能已被移动或删除。')
-          logAccess(method, sessionId, HTTP_NOT_FOUND)
-          return
-        }
-        sendError(res, HTTP_FORBIDDEN, '产物不可预览', ownership.reason === 'bad_session_id'
-          ? '没有访问该产物的权限（会话标识无效）。'
-          : '请求路径超出该会话产物的允许范围。')
-        logAccess(method, sessionId, HTTP_FORBIDDEN)
-        return
-      }
-      // stat：413 大小预判（读之前预判不截断；树内竞态删除 → 404，与归属段同语义）。
-      const stat = artifactService.statWithin(sessionId, ownership.absPath)
-      if (!stat.ok) {
-        if (stat.reason === 'too_large') {
-          const limitMb = Math.floor(ARTIFACT_MAX_RESPONSE_BYTES / (1024 * 1024))
-          sendError(res, HTTP_PAYLOAD_TOO_LARGE, '产物过大', `该产物超过单文件 ${limitMb} MB 上限，无法通过预览加载。`)
-          logAccess(method, sessionId, HTTP_PAYLOAD_TOO_LARGE)
-          return
-        }
-        sendError(res, HTTP_NOT_FOUND, '产物不存在', '该会话产物树内没有这个文件，可能已被移动或删除。')
-        logAccess(method, sessionId, HTTP_NOT_FOUND)
-        return
-      }
-      // 读字节（内部错误 → 500，不泄露细节；413 已在读之前预判——不截断）。
-      const servePath = ownership.absPath
-      const bytes = artifactService.readArtifact(servePath)
-      if (bytes === null) {
-        sendError(res, HTTP_INTERNAL_ERROR, '产物读取失败', '服务端读取产物内容时出错，请稍后重试。')
-        logAccess(method, sessionId, HTTP_INTERNAL_ERROR)
-        return
-      }
-      const headers = baseHeaders(extContentType(servePath))
-      headers['Content-Length'] = String(bytes.byteLength)
-      if (isHtmlPath(servePath)) headers['Content-Security-Policy'] = buildArtifactDocumentCsp(originFromHost(req))
-      res.writeHead(HTTP_OK, headers)
-      res.end(bytes)
-      logAccess(method, sessionId, HTTP_OK)
+      if (rejectInvalidTicketOrSession(artifactService, res, method, sessionId, ticket)) return
+      serveAuthorizedArtifact(artifactService, req, res, method, sessionId, encodedRel)
     } catch {
       // 端点内部错误兜底：可读错误文档，不抛崩进程（挂点契约「端点内部错误回可读错误文档」）。
-      try {
-        sendError(res, HTTP_INTERNAL_ERROR, '产物读取失败', '服务端内部错误，请稍后重试。')
-      } catch {
-        // 响应已不可写（客户端断开）：放弃本条响应，不影响服务存活。
-      }
-      logAccess(method, sessionId, HTTP_INTERNAL_ERROR)
+      respondInternalError(res, method, sessionId)
     }
   }
 }

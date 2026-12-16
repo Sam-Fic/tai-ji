@@ -528,25 +528,7 @@ export class FileService implements IFileService {
     // 资源 resourceBaseDir = session cwd 的形态由此可达，R10）
     const expandedPath = expandHome(path)
     const resolvePath_ = isAbsolute(expandedPath) ? resolvePath(expandedPath) : resolvePath(cwd, expandedPath)
-    // 归属根判定：两侧 realpath 归一（同 readFile 先例——cwd 词法形态 vs 物理形态
-    // /private/tmp 劈叉）；存储树根不存在（会话树未建立）时 canonicalizePath 退词法路径继续判。
-    // 目标不存在（realpath ENOENT）→ canonicalizePath 退词法：此时目标无可穿越链接（不存在
-    // 的路径无法经由 symlink 指向树外，物理重定向只发生在真实存在的路径段上），词法包含
-    // 判定安全且必要——否则 macOS /tmp → /private/tmp 下 cwd 内不存在文件的 not_found
-    // 语义被 out_of_scope 抢先吞掉（真实 IO 集成测试实测）。目标真实存在时走 canonical
-    // 判定（symlink 逃逸拦截不受影响）。
-    const targetCanon = canonicalizePath(resolvePath_)
-    const canonicalized = targetCanon !== resolvePath_
-    const cwdCanon = canonicalizePath(cwd)
-    const sessionTreeLexical = join(getSessionStoreDir(this.opts.dataDir), sessionId)
-    const sessionTreeCanon = canonicalizePath(sessionTreeLexical)
-    const canonicallyUnder =
-      isUnderOrEqual(cwdCanon, targetCanon) || isUnderOrEqual(sessionTreeCanon, targetCanon)
-    const lexicallyUnder =
-      isUnderOrEqual(cwd, resolvePath_) || isUnderOrEqual(sessionTreeLexical, resolvePath_)
-    if (!canonicallyUnder && !(canonicalized === false && lexicallyUnder)) {
-      throw new FileError('out_of_scope', `目标不在会话归属根内（session cwd 树 ∪ 存储树域）: ${path}`)
-    }
+    this.assertWithinOwnershipRoots(sessionId, cwd, resolvePath_, path)
     const statResult = await this.callFs(() => this.opts.executor.stat(resolvePath_), 'stat')
     if (statResult.type !== 'file') {
       throw new FileError('is_dir', `目标是目录: ${path}`)
@@ -564,13 +546,42 @@ export class FileService implements IFileService {
       const data = await this.opts.executor.readFileBinary(resolvePath_)
       return { absPath: resolvePath_, data }
     } catch (e) {
-      // stat 与 read 竞态窗口（文件被删/权限收紧）：分类映射与 callFs 同口径，未分类 → read_failed
-      const code = (e as { code?: string } | null)?.code
-      if (code === 'EACCES' || code === 'EPERM') throw new FileError('permission_denied')
-      if (code === 'ENOENT') throw new FileError('not_found')
-      const detail = e instanceof Error ? e.message : String(e)
-      throw new FileError('read_failed', `字节读取失败: ${detail}`)
+      // stat 与 read 竞态窗口（文件被删/权限收紧）：分类映射与 callFs 同口径
+      throw this.readBinaryError(e, path)
     }
+  }
+
+  /**
+   * 归属根判定（readBinaryBytes 专用段）：两侧 realpath 归一（同 readFile 先例——cwd 词法形态 vs 物理形态
+   * /private/tmp 劈叉）；存储树根不存在（会话树未建立）时 canonicalizePath 退词法路径继续判。
+   * 目标不存在（realpath ENOENT）→ canonicalizePath 退词法：此时目标无可穿越链接（不存在
+   * 的路径无法经由 symlink 指向树外，物理重定向只发生在真实存在的路径段上），词法包含
+   * 判定安全且必要——否则 macOS /tmp → /private/tmp 下 cwd 内不存在文件的 not_found
+   * 语义被 out_of_scope 抢先吞掉（真实 IO 集成测试实测）。目标真实存在时走 canonical
+   * 判定（symlink 逃逸拦截不受影响）。
+   */
+  private assertWithinOwnershipRoots(sessionId: string, cwd: string, resolvedPath: string, path: string): void {
+    const targetCanon = canonicalizePath(resolvedPath)
+    const canonicalized = targetCanon !== resolvedPath
+    const cwdCanon = canonicalizePath(cwd)
+    const sessionTreeLexical = join(getSessionStoreDir(this.opts.dataDir), sessionId)
+    const sessionTreeCanon = canonicalizePath(sessionTreeLexical)
+    const canonicallyUnder =
+      isUnderOrEqual(cwdCanon, targetCanon) || isUnderOrEqual(sessionTreeCanon, targetCanon)
+    const lexicallyUnder =
+      isUnderOrEqual(cwd, resolvedPath) || isUnderOrEqual(sessionTreeLexical, resolvedPath)
+    if (!canonicallyUnder && !(canonicalized === false && lexicallyUnder)) {
+      throw new FileError('out_of_scope', `目标不在会话归属根内（session cwd 树 ∪ 存储树域）: ${path}`)
+    }
+  }
+
+  /** stat 与 read 竞态窗口（文件被删/权限收紧）的错误分类映射：与 callFs 同口径，未分类 → read_failed。 */
+  private readBinaryError(e: unknown, path: string): FileError {
+    const code = (e as { code?: string } | null)?.code
+    if (code === 'EACCES' || code === 'EPERM') return new FileError('permission_denied')
+    if (code === 'ENOENT') return new FileError('not_found')
+    const detail = e instanceof Error ? e.message : String(e)
+    return new FileError('read_failed', `字节读取失败: ${detail}`)
   }
 
   // ── file.write 骨架（#14，AC-14.2/14.4，G4 实现延后）──
