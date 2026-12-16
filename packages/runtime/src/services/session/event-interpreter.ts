@@ -85,6 +85,33 @@ import type {
 import { PI_EVENT } from '../../infra/pi/pi-protocol.js'
 
 /**
+ * [thinking-time-fix F1/E4] 出站时间戳盖章帧词表（协议契约见 @taiji/shared
+ * ServerMessageMapBase 各帧 timestamp 字段注释）：pi 事件不带时间，帧出站时刻是最接近
+ * 发生时刻的事实；时间由事实产生方（runtime）盖章一次，live 链所有消费者（core 两分区、
+ * 多窗口、InflightTracker 快照）读同一值，不再各自 Date.now()。词表外帧不盖（协议未登记
+ * 该字段，盖了也无消费方）。delta_batch 由拍批合并器自盖（它不经本 send，见
+ * delta-batch-coalescer.ts buildBatchFrame）——出站盖章仍是每帧族单点。
+ */
+const TIMESTAMPED_FRAME_TYPES = new Set<string>([
+  'message.message_start',
+  'message.thinking_start',
+  'message.thinking_end',
+  'message.thinking_delta',
+  'message.delta_batch',
+  'message.block_end',
+  'message.tool_call_start',
+  'message.tool_call_end',
+])
+
+/** 帧出站前写 payload.timestamp = Date.now()（唯一允许的盖章调用点；快照/重建路径禁仿造）。 */
+function stampOutboundTimestamp(frame: ServerMessage): void {
+  if (!TIMESTAMPED_FRAME_TYPES.has(frame.type)) return
+  const payload: unknown = frame.payload
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return
+  ;(payload as Record<string, unknown>)['timestamp'] = Date.now()
+}
+
+/**
  * occupancy 的 idle 初值（session-occupancy-send-closure D3）：registerSession 初始化与
  * updateSessionOccupancy 对「记录尚无 occupancy 字段」的兜底合并共用。
  */
@@ -693,6 +720,7 @@ export class EventInterpreter {
   }
 
   private send(frame: ServerMessage): void {
+    stampOutboundTimestamp(frame)
     this.opts.send(this.opts.beforeForward?.(frame) ?? frame)
   }
 
@@ -976,6 +1004,11 @@ export class EventInterpreter {
         // 参数是死参数（[HISTORICAL] dirty 漏报修复后输出只依赖 current），turn-start 采集
         // 是每 turn 一次的纯浪费（W18 前为 execSync 同步阻塞）。
         this.currentMessageId = ev.messageId
+        // [thinking-time-fix] 恢复 blockTracker 换代登记（T-b1 原行为，commit 7f85627a9 引入的
+        // reset 调用在历史 merge 中丢失）：messageId 未登记时 blockTracker.accumulate/close 恒
+        // 空转，message.block_end 记录帧（思考块闭合全量体，core live endTime 的唯一来源）在
+        // 生产从未产出。随 currentMessageId 同源换代。
+        this.blockTracker.reset(ev.messageId)
         this.turnGen += 1
         this.turnFinalizing = false
         // composer-gen-stats：LLM 请求窗口重锚起算 + 重锚清除不变量（注释详见 LlmWindowSampler.onTurnStart）。

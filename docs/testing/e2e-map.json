@@ -8033,7 +8033,7 @@
     },
     {
       "id": "E2E-RECORD-06",
-      "summary": "readMaxConcurrent 归一逻辑规格（M4 直读，默认池 mock-fs）：合法值透传 + 每次调用现读无缓存 / 坏值回默认 6（sanitize 链真实执行）/ absent 回默认 / 坏 JSON 回默认；真读盘行为归 logger-quiet-suite 的 readGlobalConfig 集成面",
+      "summary": "readMaxConcurrent 注入语义规格（M4 并发热生效，mock 型）：acquire 时点直读现取 / 值透传（注入函数返回值即生效配额）——归一逻辑承载面已并入 DefaultConcurrencyPool",
       "scope": [
         "packages/subagent-core/src/execution/assembly/config.ts"
       ],
@@ -8041,15 +8041,15 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/subagent-core/src/execution/__tests__/read-max-concurrent.test.ts"
+          "ref": "packages/subagent-core/src/execution/__tests__/concurrency-pool.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "pnpm --filter @zhushanwen/subagent-core exec vitest run src/execution/__tests__/read-max-concurrent.test.ts",
+      "run": "pnpm --filter @zhushanwen/subagent-core exec vitest run src/execution/__tests__/concurrency-pool.test.ts",
       "owner": "packages/subagent-core",
       "authority": "docs/TEST-STRATEGY.md",
-      "note": "F2 攻击轮 MF-6 交付：原 4 条真 FS 用例从 logger-quiet-suite 整文件连坐中拆出，node:fs 模块级 mock 化后回默认池（单测只留 mock 型）。"
+      "note": "F2 攻击轮 MF-6 交付：原 4 条真 FS 用例从 logger-quiet-suite 整文件连坐中拆出，node:fs 模块级 mock 化后回默认门禁。[2026-12-16 thinking-time-fix trunk 存量对账] read-max-concurrent.test.ts 在 merge 0f8dd12fb 中被误删（登记残留，validate-e2e-map 红）：readMaxConcurrent 归一逻辑已并入 DefaultConcurrencyPool（assembly/concurrency-pool.ts，注入式取值源），覆盖后继 = concurrency-pool.test.ts 的「M4 hot-reload readMaxConcurrent 注入」describe——本条目资产指向后继文件，登记与磁盘对齐。"
     },
     {
       "id": "E2E-INTEG-88",
@@ -8072,6 +8072,27 @@
       "owner": "packages/subagent-core",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 文件级门控（TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts）。触发条件 = scope 内读侧身份重建链（索引投影/索引命中/探测补齐/冷复活透传）任一 diff 命中。断言本质 = 组身份跨重启端到端（conformance MF-1）：真 FS 上走生产写点，不手搓缓存内部形态；serial=真 的理由 = 真实索引落盘轮询与共享 tmp 根布局。"
+    },
+    {
+      "id": "E2E-INFLIGHTTIME-01",
+      "summary": "过程块时间语义探针族（thinking-time-fix，R2 按改动范围）：切回计时连续 / 定稿 join / 缺值省略 / 禁伪造静态扫描——轻量探针进程内驱动真实模块秒级回归；真机段（inflight-time-switch / tool-duration-live）执行归验收窗口",
+      "scope": [
+        "scripts/acceptance/inflight-time/**",
+        "scripts/acceptance/inflight-time-switch.mjs"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "probe",
+          "ref": "scripts/acceptance/inflight-time-switch.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "node scripts/acceptance/inflight-time/no-forged-clock.mjs && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case runtime-stamp && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case materialize-continuity && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case missing-timestamp && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case tool-duration-reload && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case live-chain-frame-clock && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case finalize-join",
+      "owner": "packages/core",
+      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
+      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件 = scope 内探针/剧本自身 diff 命中。scope 先占位登记（trunk 交付）：后续枝在 scripts/acceptance/inflight-time/ 新增探针文件不触 pre-commit --staged 拦截；asset ref 磁盘必须存在（validate-e2e-map 强校验），故 assets 随枝同 commit 补齐——trunk 现仅真机探针 inflight-time-switch.mjs，轻量探针族（inflight-time/probe.mts 六例 / no-forged-clock.mjs / tool-duration-live.mjs）随 snapshot-timestamp、tool-duration-ms、clock-stamp-convergence 枝交付时逐文件增补 asset 条目，run 命令中尚未落地的探针在对应枝交付后可执行。选独立 rule 而非并入 E2E-ACCEPT-01：时间语义探针族有自己的 run 与 owner（packages/core，过程卡族 owner 为 packages/ui）。serial=真 的理由 = 真机段独占（faux 计时断言对 CPU 争用敏感，切回动作须赶在工具执行结束前完成）；轻量段秒级零 token。真机段执行归阶段 5 验收窗口空载串行，PR/merge/CI 门禁不跑（AGENTS.md e2e 执行准则）"
     }
   ]
 }

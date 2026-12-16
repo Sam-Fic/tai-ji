@@ -626,6 +626,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         pending: new Map(),
         localUser: new Map(),
         inflightMessages: new Map(),
+        finalizedThinkingTimes: new Map(),
         notices: new Map(),
         fileChanges: new Map(),
         dirtyFileChangeKeys: new Set(),
@@ -885,6 +886,11 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     const result = new Map<string, Message>()
     const keys = new Set<string>(inflight.openMessages?.map((message) => message.key) ?? [])
     for (const block of inflight.blocks) keys.add(block.key)
+    // [thinking-time-fix F1/E6] 快照在飞消息起点（message_start 帧出站盖章），随重建搬运；
+    // 旧 runtime 快照缺该字段时以 0 承载「未知」（Message.timestamp 类型必填）——turn 元信息
+    // 对 0 起点已有省略守卫（useTurnElapsed start===0 → '0s'、TurnMeta startedAt>0 才显时刻），
+    // 不回退当前时刻。
+    const timestampsByKey = new Map<string, number | undefined>(inflight.openMessages?.map((message) => [message.key, message.timestamp] as const))
     const toolsByHost = new Map<string, InflightSnapshot['tools']>()
     for (const tool of inflight.tools) {
       if (tool.hostKey === undefined) continue
@@ -897,13 +903,16 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         .filter((block) => block.key === key)
         .sort((a, b) => a.contentIndex - b.contentIndex)
       const text = blocks.filter((block) => block.type === 'text').map((block) => block.text).join('')
+      // [thinking-time-fix F1/E13] 起止只从快照搬运（runtime 帧出站盖章的唯一事实源），
+      // 不再 Date.now() 伪造；缺值省略（不产 0、不判进行中由「有 start 无 end」判定承载）。
       const thinking = blocks
         .filter((block) => block.type === 'thinking')
         .map((block) => ({
           id: `th-${key}-${block.contentIndex}`,
           content: block.text,
           collapsed: false,
-          startTime: Date.now(),
+          ...(block.startTime !== undefined ? { startTime: block.startTime } : {}),
+          ...(block.endTime !== undefined ? { endTime: block.endTime } : {}),
           contentIndex: block.contentIndex,
           ...(block.text === '' ? {} : { chunks: { chunks: [block.text], len: block.text.length } }),
         }))
@@ -912,7 +921,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         toolName: 'tool',
         input: {},
         status: 'running' as const,
-        startTime: Date.now(),
+        // [thinking-time-fix F1/E13] 同上只搬运；ToolCall.startTime 类型必填（可选化与守卫
+        // 归 snapshot-timestamp 枝 B3），旧 runtime 快照缺值以 0 承载「未知」，补齐守卫后改真省略。
+        startTime: tool.startTime ?? 0,
         ...(tool.outputTail === '' ? {} : { output: tool.outputTail }),
       }))
       result.set(key, {
@@ -920,7 +931,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         role: 'assistant',
         content: text,
         status: 'streaming',
-        timestamp: Date.now(),
+        timestamp: timestampsByKey.get(key) ?? 0,
         ...(text === '' ? {} : { textChunks: { chunks: [text], len: text.length } }),
         ...(thinking.length > 0 ? { thinking } : {}),
         ...(inflightTools.length > 0 ? { toolCalls: inflightTools } : {}),
@@ -1055,7 +1066,10 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         reportSnapshotInconsistency(`[chat] duplicate snapshot ordinal sid=${sessionId} ordinal=${message.ordinal}`)
         continue
       }
-      persistent.set(message.ordinal, { ...message })
+      // [thinking-time-fix F11/E21] 切回快照重建：runtime 文件重放产物无思考起止，按
+      // piEntryId（回退 id）查本进程定稿记录并入（序位对齐）；无记录留缺省不伪造。
+      const stored = joinFinalizedThinkingTimes({ ...message }, st.finalizedThinkingTimes.get(message.piEntryId ?? message.id))
+      persistent.set(message.ordinal, stored)
       if (message.piEntryId !== undefined && message.id !== message.piEntryId) {
         st.aliases.set(message.piEntryId, message.id)
       }
@@ -1332,12 +1346,22 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       })
       return callsChanged ? { ...overridden, toolCalls: nextCalls } : overridden
     })
+    // [thinking-time-fix F11/E21] 确认落持久层：applyEntry 重建的助手消息无思考起止，按
+    // entryId / live key 查本进程定稿记录并入（序位对齐）。无记录时 join 返回原引用，
+    // 下方 diff 写的引用恒等零写信号不受影响。
+    const finalizedTimes = st.finalizedThinkingTimes.get(entryId)
+      ?? (key !== undefined ? st.finalizedThinkingTimes.get(key) : undefined)
+    const derivedWithTimes = finalizedTimes === undefined
+      ? derived
+      : derived.map((message) => message.piEntryId === entryId || (key !== undefined && message.id === key)
+        ? joinFinalizedThinkingTimes(message, finalizedTimes)
+        : message)
     // [W1/E12] diff 只写变化项：applyEntry copy-on-write 已保证未变消息保留原引用，
     // 引用相同即零写零克隆；只有真实变化的槽位才落 st.persistent（baseDirty 驱动投影
     // 局部重算）。替代旧「全表 flatMap 累积态 + 全表克隆覆写」。旧条目定位走持久层 id
     // 索引（persistentIds：diff 键 → ordinal）——不再每次确认建 O(N) 哈希（card-03/4）。
     const assignedOrdinals = new Set<number>()
-    for (const message of derived) {
+    for (const message of derivedWithTimes) {
       const oldOrdinal = st.persistentIds.get(message.piEntryId ?? message.id)
       const old = oldOrdinal === undefined ? undefined : st.persistent.get(oldOrdinal)
       if (old !== undefined) {
@@ -1373,11 +1397,20 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     }
     recordClosedToolResult(st, rawEntry)
     const aliasKeyBefore = st.aliases.get(entryId)
+    // [thinking-time-fix F11] 直接确认形态（配对 message_end 带 ordinal，未经待确认层）登记：
+    // 在飞层随确认删除前登记 live 思考块起止——与 pendingEnd 登记同一事实的更晚到达点
+    //（尾读器配对赢落盘竞速时 message_end 直接带 ordinal，pendingEnd 不执行）。幂等：
+    // pendingEnd 已登记时同值覆写。
+    if (key !== undefined) recordFinalizedThinkingTimes(st, key, st.inflightMessages.get(key))
     const promotedBody = capturePromotedBody(st, key, aliasKeyBefore)
     const removedTemporary = removePendingAndInflight(st, key, entryId)
     // 键别名登记先于幂等早退（filelog F08）：序号已在持久层的重复确认也要登记 alias，
     // 否则后续快照改用 runtime alias 时同一 runtime 生命周期内消息 id 漂移。
     if (key !== undefined) st.aliases.set(entryId, key)
+    // [thinking-time-fix F11] 定稿记录键迁移：live key 记录对确认 entryId 别名可见（快照
+    // 重建按 piEntryId 查找）。同一数组引用，双键等价；无记录（直接确认）无操作。
+    const liveTimesRecord = key !== undefined ? st.finalizedThinkingTimes.get(key) : undefined
+    if (liveTimesRecord !== undefined && !st.finalizedThinkingTimes.has(entryId)) st.finalizedThinkingTimes.set(entryId, liveTimesRecord)
     if (st.persistent.has(ordinal)) {
       // [缺口⑥] 重复确认幂等命中：仅当确实移除了临时层（投影残余需要清理）才重投影；
       // 否则零分配 no-op（removePendingAndInflight 未删任何项 = 状态零变化）。
@@ -1439,6 +1472,43 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     return message === undefined ? undefined : { ...message, id: key, status: 'complete' }
   }
 
+  /** [thinking-time-fix F11/E21] 定稿记录登记：live 在飞消息的思考块起止按序位登记（任一块
+   *  带时刻才登记——空记录无 join 价值，不占表）。 */
+  function recordFinalizedThinkingTimes(st: SessionFoldState, key: string, liveMessage: Message | undefined): void {
+    if (liveMessage?.thinking === undefined) return
+    const times = liveMessage.thinking.map((block) => ({
+      ...(block.startTime !== undefined ? { startTime: block.startTime } : {}),
+      ...(block.endTime !== undefined ? { endTime: block.endTime } : {}),
+    }))
+    if (!times.some((t) => t.startTime !== undefined || t.endTime !== undefined)) return
+    st.finalizedThinkingTimes.set(key, times)
+  }
+
+  /**
+   * [thinking-time-fix F11/E21] 思考块起止 join（序位对齐，对齐 legacy finalized-rebuild 的
+   * join 语义）：重建路径产出的思考块无时间字段（pi ThinkingContent 无时间），按序位并入
+   * 本进程 live 期已盖章的起止；无记录 / 块数不齐时逐位缺省，不伪造。只并入思考块。
+   * 无记录或无变化时返回原引用——确认路径的 diff 写以引用恒等为零写信号，不得破坏。
+   */
+  function joinFinalizedThinkingTimes(message: Message, times: Array<{ startTime?: number; endTime?: number }> | undefined): Message {
+    if (times === undefined || message.thinking === undefined) return message
+    let changed = false
+    const thinking = message.thinking.map((block, index) => {
+      const recorded = times[index]
+      if (recorded === undefined) return block
+      const startTime = block.startTime ?? recorded.startTime
+      const endTime = block.endTime ?? recorded.endTime
+      if (startTime === block.startTime && endTime === block.endTime) return block
+      changed = true
+      return {
+        ...block,
+        ...(startTime !== undefined ? { startTime } : {}),
+        ...(endTime !== undefined ? { endTime } : {}),
+      }
+    })
+    return changed ? { ...message, thinking } : message
+  }
+
   function applyFileLogPendingEnd(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
     const entry = payload['entry']
     if (entry === undefined) return
@@ -1448,6 +1518,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         ? payload['messageId']
         : undefined
     if (key === undefined) return
+    // [thinking-time-fix F11] 删层前登记 live 思考块起止（定稿瞬间不再丢失）；无 live 层
+    //（直接定稿 / 他进程产出）无记录，后续重建留缺省。
+    recordFinalizedThinkingTimes(st, key, st.inflightMessages.get(key))
     const removedInflight = st.inflightMessages.delete(key)
     const message = messageFromEntry(entry as PiEntry, key)
     if (message === undefined) {
@@ -1455,13 +1528,15 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       if (removedInflight) rebuildFileLogProjection(sessionId, st)
       return
     }
+    // [thinking-time-fix F11] 定稿体并入 live 起止（序位对齐）：待确认层消息不再丢时刻。
+    const joinedMessage = joinFinalizedThinkingTimes(message, st.finalizedThinkingTimes.get(key))
     // [filelog M1] 规则 3 同 key 到达 = 该消息的权威定稿体已至，解除本地乐观气泡 masked
     //（morph 后排队投递的送达定稿经本路径重新可见）
     // [filelog m3] 写入前身份守卫：无 key 确认先到（同 entry 已在持久层尾部窗口 / 别名已
     // 指向该 key）→ 不写第二份待确认副本（其确认帧可能无 key 可删）
     // [缺口⑤] 去重早退不吞投影提交：本帧已删过 inflight（规则 3 交接原子性——在途层
     // 残余必须随本帧清理），即使待确认副本因身份守卫不写，投影仍要随删层更新。
-    if (pendingEndDuplicateByIdentity(st, key, message)) {
+    if (pendingEndDuplicateByIdentity(st, key, joinedMessage)) {
       if (removedInflight) rebuildFileLogProjection(sessionId, st)
       return
     }
@@ -1470,7 +1545,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       localEntry.masked = false
       st.pendingDirty = true // masked 翻转影响投影过滤
     }
-    st.pending.set(key, message)
+    st.pending.set(key, joinedMessage)
     st.pendingDirty = true
     rebuildFileLogProjection(sessionId, st)
   }
@@ -1812,8 +1887,17 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     const contentIndex = typeof payload['contentIndex'] === 'number' ? payload['contentIndex'] : 0
     const text = typeof payload['text'] === 'string' ? payload['text'] : ''
     if (payload['type'] === 'thinking') {
+      // [thinking-time-fix F1] 思考块 endTime = block_end 帧的出站盖章 timestamp（生产路径
+      // 唯一 live 写点：thinking_end 帧在 filelog 分区被丢弃，闭合以本帧为准）。帧缺
+      // timestamp（旧 runtime）留缺省，不回退当前时刻；已有 endTime 不覆写。
+      const endTime = typeof payload['timestamp'] === 'number' ? payload['timestamp'] : undefined
       const thinking = (message.thinking ?? []).map((block) => block.contentIndex === contentIndex
-        ? { ...block, content: text, chunks: { chunks: [text], len: text.length } }
+        ? {
+          ...block,
+          content: text,
+          chunks: { chunks: [text], len: text.length },
+          ...(endTime !== undefined && block.endTime === undefined ? { endTime } : {}),
+        }
         : block)
       st.inflightMessages.set(key, { ...message, thinking })
     } else {

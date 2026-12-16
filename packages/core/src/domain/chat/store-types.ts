@@ -66,6 +66,16 @@ export interface SessionFoldState {
    */
   localUser: Map<string, { masked: boolean }>
   inflightMessages: Map<string, Message>
+  /**
+   * [thinking-time-fix F11/E21] 本进程 live 期盖章的思考块起止记录（renderer 进程内
+   * per-session，随 fold 状态销毁，不落盘；重启后为空）。键 = live key 与确认 entryId
+   * 别名双登记（同一数组引用）；值 = 按思考块序位排列的起止（缺值 = live 期未观测到）。
+   * 消费方 = 三个重建点（applyFileLogPendingEnd 定稿 / applyConfirmedEntry 确认落持久层 /
+   * applyFileLogSnapshot 切回快照重建），按 piEntryId 或 key 查找、序位对齐并入；无记录
+   * （重启后重载、他进程产出）留缺省不伪造。只记思考块——工具块定稿后与 reload 链同源
+   * （durationMs 回推，归 tool-duration-ms 枝）。
+   */
+  finalizedThinkingTimes: Map<string, Array<{ startTime?: number; endTime?: number }>>
   notices: Map<string, NoticeRecord>
   fileChanges: Map<string, FileChangeRecord>
   /**
