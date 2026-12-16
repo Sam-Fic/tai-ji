@@ -44,9 +44,9 @@ exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > dev-merge-ga
     "agent-L1583-C50",
     "agent-L1641-C46",
     "agent-L1851-C46",
-    "agent-L2233-C50",
-    "agent-L2300-C50",
-    "agent-L2602-C46",
+    "agent-L2235-C50",
+    "agent-L2302-C50",
+    "agent-L2604-C46",
   ],
   "phases": [
     "质量门与 changeset 前置（gates，恒跑）",
