@@ -8,11 +8,14 @@
  * 的 stampOutboundTimestamp）；core 是纯搬运方。规则（验收任务书 B6 规格逐条落地）：
  *
  *   R1 重建/快照路径硬禁（无豁免）——以下位置出现 Date.now() 即红：
- *     ① store.ts 的 materializeInflightSnapshot 函数体（快照重建唯一入口）；
+ *     ① store.ts 的 materializeInflightSnapshot / applySnapshotInflightMessages /
+ *        mergeInflightToolsIntoPersistent 函数体（快照重建 + 在飞层物化/编排 + 在飞工具
+ *        尾窗合并写点——PF-card08-1 补登：切回快照面带「兼容回退」注释的伪造同样硬禁）；
  *     ② store.ts 的定稿重建链（applyFileLogPendingEnd / applyConfirmedEntry /
- *        applyFileLogSnapshot / recordFinalizedThinkingTimes / joinFinalizedThinkingTimes，
- *        F11 join 机制所在）；任务书「finalized-rebuild」指该 store 侧机制，
- *        effects/finalized-rebuild.ts 的过程块起止字段同样按本规则硬禁；
+ *        applyFileLogSnapshot / recordFinalizedThinkingTimes / joinFinalizedThinkingTimes /
+ *        applySnapshotPendingWithLocalBubbles / captureTemporaryToolCallTimes /
+ *        joinTemporaryToolCallTimes，F11 join 机制所在）；任务书「finalized-rebuild」指
+ *        该 store 侧机制，effects/finalized-rebuild.ts 的过程块起止字段同样按本规则硬禁；
  *     ③ apply-entry.ts / apply-entry-convert.ts 的任何代码行（文件头自声明重放纯函数
  *        「不读 Date.now / Math.random」，出现即时钟读取回潮）；
  *     ④ effects/finalized-rebuild.ts 内 Date.now() 赋给过程块起止字段（startTime / endTime）。
@@ -38,7 +41,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const CHAT_DIR = path.join(REPO_ROOT, 'packages/core/src/domain/chat')
 const FALLBACK_MARK = '兼容回退'
 
-/** store.ts 内 R1 硬禁函数（快照重建 + 定稿重建 join 链）。 */
+/** store.ts 内 R1 硬禁函数（快照重建 + 定稿重建 join 链；无豁免——带「兼容回退」注释也红）。 */
 const R1_STORE_FUNCTIONS = [
   'materializeInflightSnapshot',
   'applyFileLogPendingEnd',
@@ -46,6 +49,15 @@ const R1_STORE_FUNCTIONS = [
   'applyFileLogSnapshot',
   'recordFinalizedThinkingTimes',
   'joinFinalizedThinkingTimes',
+  // [PF-card08-1] 快照合并面漏登写点补齐：待确认层整体替换（F11 join 第 4 重建点所在）、
+  // 在飞层物化编排者、在飞工具尾窗合并（MF-B 运行中工具 startTime 写点）——三者均在
+  // 重建/快照路径，带「兼容回退」注释的 Date.now() 也必须红（R2 放行不适用于本名单）。
+  'applySnapshotPendingWithLocalBubbles',
+  'applySnapshotInflightMessages',
+  'mergeInflightToolsIntoPersistent',
+  // [PF-card03-1] 确认删层捕获/回填链（临时层工具帧戳起止 → 重建产物）：搬运方禁时钟。
+  'captureTemporaryToolCallTimes',
+  'joinTemporaryToolCallTimes',
 ]
 
 /**
@@ -246,6 +258,26 @@ function selfTest() {
     'function applyFileLogPendingEnd(sid, st, payload) {',
     '  const now = Date.now()',
     '  st.pending.set(sid, { timestamp: now })',
+    '}',
+  ], 'R1')
+  // [PF-card08-1] 快照合并面两个漏登写点的反例：带「兼容回退」注释的 Date.now() 在 R1
+  // 名单内同样必红（R2 注释放行不适用于重建/快照路径）。
+  expectRed('R1：mergeInflightToolsIntoPersistent 带兼容回退注释仍硬禁', 'packages/core/src/domain/chat/store.ts', [
+    'function mergeInflightToolsIntoPersistent(st, inflight) {',
+    '  // 缺戳回退接收时刻（兼容回退，非主路径）',
+    '  const startTime = tool.startTime ?? Date.now()',
+    '  return startTime',
+    '}',
+  ], 'R1')
+  expectRed('R1：applySnapshotInflightMessages 带兼容回退注释仍硬禁', 'packages/core/src/domain/chat/store.ts', [
+    'function applySnapshotInflightMessages(st, inflight, state) {',
+    '  // 兼容回退：快照缺戳时物化当前时刻',
+    '  st.inflightMessages = new Map([["k", { timestamp: Date.now() }]])',
+    '}',
+  ], 'R1')
+  expectRed('R1：切回快照待确认层替换（applySnapshotPendingWithLocalBubbles）内 Date.now()', 'packages/core/src/domain/chat/store.ts', [
+    'function applySnapshotPendingWithLocalBubbles(st, snapshot, persistent, instanceChanged) {',
+    '  st.pending = new Map([["k", { timestamp: Date.now() }]])',
     '}',
   ], 'R1')
   expectRed('R1：apply-entry.ts 任何代码行 Date.now()', 'packages/core/src/domain/chat/apply-entry.ts', [

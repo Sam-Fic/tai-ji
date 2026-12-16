@@ -4302,6 +4302,21 @@ export interface ServerMessageMapBase {
   // 契约登记的是 legacy 分区消费的真实 wire 形态。timestamp = 出站盖章（同约定）。
   'message.thinking_start': { sessionId: string; thinkingId?: string; contentIndex?: number; timestamp?: number }
   'message.thinking_end': { sessionId: string; timestamp?: number }
+  // message.thinking_delta：pi message_update thinking_delta 子事件直译帧（同一族此前只给
+  // thinking_start / thinking_end 立了契约，本帧此前无条目、走 ServerMessageMap 的 Record
+  // 占位——runtime 词表盖章与 core 消费早已在 wire 上存在，契约补齐后 tsc 才能拦「加字
+  // 段前漏登记」）。wire 生产形态：event-adapter 直译 { sessionId, delta, contentIndex? }
+  //，interpreter 块簿记追加 key（live key，块归属锚）与 from（块内绝对偏移，偏移幂等门
+  // 控锚，F-2026-11-30-1）。
+  // timestamp 出站盖章：为什么要有——pi 事件不带时间，帧出站时刻是最接近发生时刻的事实
+  //（盖章约定同 message_start 处总注释，单一盖章点写 payload.timestamp，消费方读同一值
+  // 不再各自 Date.now()）；为什么要可选——旧 runtime 无盖章，消费方按缺值省略，新 runtime
+  // 恒盖章（event-interpreter TIMESTAMPED_FRAME_TYPES 词表含本帧）。消费点：filelog 分区
+  // handleHintTextDelta（新建思考块起点取用序 = thinking_start 登记戳 → 本帧 timestamp →
+  // 兼容回退接收时刻，回退仅 live 层；快照/重建路径禁伪造）；legacy 分区 registry 同帧
+  // 走 readNumber(payload, 'timestamp')。delta_batch 合并帧另带同义 timestamp（拍尾 flush
+  // 时刻），见该帧条目。
+  'message.thinking_delta': { sessionId: string; delta: string; contentIndex?: number; key?: string; from?: number; timestamp?: number }
 
   // ── backgroundTask 域（docs/architecture/background-task-sidebar-view.md §3.3 D3，u-proto）──
   // 后台命令侧边栏：3 个 RPC 回执 + 1 个 session 级变更广播；全部必带 sessionId（架构规则 7）。

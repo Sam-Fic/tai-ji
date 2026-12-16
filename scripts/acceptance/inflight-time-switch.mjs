@@ -3,9 +3,10 @@
  * T1 真机探针（thinking-time-fix trunk）：在飞切回计时连续 + 定稿后切回时长保留。
  *
  * 场景（acceptance.md T1）：dev 实例会话 A 跑一回合（思考约 5 秒、bash sleep 12 秒）。
- * 在飞段：工具执行中（思考已闭合）读活动 chip 计时（agg-activity-duration，其 since =
- * 思考块 startTime——快照重建后同源连续）与 turn 计时得 v1，经 CDP 点侧栏切到会话 B
- * 再切回 A，读得 v2——v2 不小于 v1 且不是 0 秒。定稿段：回合定稿后展开回合读思考行时长
+ * 在飞段：工具执行中（思考已闭合）读活动 chip 计时（agg-activity-duration。活动 chip
+ * since = 当前活动的 startTime：思考流式中 = 思考块 startTime，工具运行中 = 工具
+ * tool_call_start 帧戳〔91bca8669 起点修准后的事实现状〕）与 turn 计时得 v1，经 CDP
+ * 点侧栏切到会话 B 再切回 A，读得 v2——v2 不小于 v1 且不是 0 秒。定稿段：回合定稿后展开回合读思考行时长
  * 得 v3（大于 0），再切到 B 切回 A 读得 v4——v4 等于 v3（同进程定稿后切回不消失、不归零）；
  * turn 元信息切回前后不跳变。另核 session.history reply 带 pathVersion（生产 filelog
  * 模式的构造性证据）。
@@ -70,14 +71,26 @@ const DOM_READER = () => {
 
 const readDurations = (page) => page.evaluate(DOM_READER)
 
+/** 页内用 chip 计时解析（与主进程 parseSeconds 同口径的子集：ms/s/min 三单位）。 */
+const CHIP_SEC_SOURCE = `((text) => {
+  const m = /^([\\d.]+)(ms|s|min)$/.exec(text ?? '')
+  if (!m) return null
+  const v = parseFloat(m[1])
+  return m[2] === 'ms' ? v / 1000 : m[2] === 'min' ? v * 60 : v
+})`
+
 /**
  * 在飞窗口等待（页内采样）：一轮 evaluate 内部每 150ms 检一次「思考已闭合 + 工具运行中 +
  * 活动 chip 计时在场」，命中即返回 v1 读数；超时返回全量采样序列供归因。绕开跨进程
  * evaluate 往返在工作态的不可预测延迟（round-trip 卡顿会让 150ms 轮询变成秒级）。
+ * 命中须 chip 计时 ≥1s：工具起点修准（91bca8669 帧戳化）后工具 chip 从 tool_call_start
+ * 真实起步，150ms 轮询命中恒落在 '0s' 起步帧——采样窗口语义 = 工具执行中段（真实已
+ * 计时），不是开跑瞬间；v1 断言（chip 可解析且 > 0）原样保留。
  */
 const waitForInflightWindow = (page, timeoutMs) =>
-  page.evaluate(async ({ readerSource, budget }) => {
+  page.evaluate(async ({ readerSource, chipSecSource, budget }) => {
     const reader = new Function(`return (${readerSource})`)()
+    const chipSec = new Function(`return (${chipSecSource})`)()
     const pause = (ms) => new Promise((r) => setTimeout(r, ms))
     const deadline = Date.now() + budget
     const series = []
@@ -87,13 +100,13 @@ const waitForInflightWindow = (page, timeoutMs) =>
       const s = reader()
       series.push(`t+${Math.round((Date.now() - t0) / 1000)}s rows=${s.thinkRowCount} toggle=${s.thinkHasToggle} tool=${s.hasToolRow ? (s.toolRunning ? 'run' : 'done') : 'none'} chip=${s.activityDuration || '-'} meta=${s.metaElapsed || '-'}`)
       if (s.thinkHasToggle && s.hasToolRow && s.toolRunning && s.activityDuration !== '') {
-        hit = s
-        break
+        const chip = chipSec(s.activityDuration)
+        if (chip !== null && chip >= 1) { hit = s; break }
       }
       await pause(150)
     }
     return { hit, series }
-  }, { readerSource: DOM_READER.toString(), budget: timeoutMs })
+  }, { readerSource: DOM_READER.toString(), chipSecSource: CHIP_SEC_SOURCE, budget: timeoutMs })
 
 /** "890ms" / "6s" / "1.2min" / "1m 05s" → 秒；不可解析返回 null。 */
 const parseSeconds = (text) => {

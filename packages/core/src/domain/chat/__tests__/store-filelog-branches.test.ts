@@ -230,6 +230,39 @@ describe('快照入口防御分支（applySnapshot 五规则）', () => {
     expect(restored?.thinking?.[0]).toMatchObject({ startTime: t + 10, endTime: t + 30 })
   })
 
+  it('message_end 已到（待确认形态）→ 切走切回快照：pending 段重建经定稿记录 join 保留思考起止（PF-card02-1）', () => {
+    const store = createChatStore()
+    const t = 1_700_000_900_000
+    store.applySnapshot(SID, snapshotOf({ watermark: 0 }))
+    // live：思考块带帧戳起止；message_end 无 ordinal（尾读器配对输给落盘竞速的待确认形态）
+    record(store, 'message.message_start', { key: 'k-pend', timestamp: t })
+    record(store, 'message.thinking_start', { contentIndex: 0, timestamp: t + 10 })
+    record(store, 'message.thinking_delta', { key: 'k-pend', contentIndex: 0, from: 0, delta: '思', timestamp: t + 20 })
+    record(store, 'message.block_end', { key: 'k-pend', contentIndex: 0, type: 'thinking', text: '思', timestamp: t + 30 })
+    const entry = {
+      type: 'message',
+      id: 'e-pend',
+      parentId: null,
+      timestamp: 't',
+      message: { role: 'assistant', content: [{ type: 'thinking', thinking: '思' }, { type: 'text', text: '答' }], timestamp: t + 40 },
+    }
+    record(store, 'message.message_end', { key: 'k-pend', entry })
+    // 待确认层消息已带 live 起止（pendingEnd join 已登记定稿记录，键 = live key）
+    expect(store.getMessages(SID).find((m) => m.id === 'k-pend')?.thinking?.[0])
+      .toMatchObject({ startTime: t + 10, endTime: t + 30 })
+    // 切走切回：快照 pending 段是文件重放产物（无起止；id = live key、piEntryId = entry.id，
+    // 同 tailReaderPendingMessages 形态）。定稿记录仍在（live key 键），替换点 join 后不丢。
+    const replayed = replayEntries([entry as PiEntry]).messages[0]!
+    expect(replayed.thinking?.[0]?.startTime).toBeUndefined()
+    store.applySnapshot(SID, snapshotOf({
+      pending: [{ ...replayed, id: 'k-pend', piEntryId: 'e-pend', status: 'complete' as const }],
+      pathVersion: { instance: 'cov', n: 2 },
+      watermark: 0,
+    }))
+    const restored = store.getMessages(SID).find((m) => m.id === 'k-pend')
+    expect(restored?.thinking?.[0]).toMatchObject({ startTime: t + 10, endTime: t + 30 })
+  })
+
   it('文件行先确认 + 无 live 层：早退补 alias 但不伪造起止（MF-A 反向：缺值省略）', () => {
     const store = createChatStore()
     store.applySnapshot(SID, snapshotOf({ watermark: 0 }))
@@ -493,6 +526,58 @@ describe('提示帧分支（delta / progress / block_end / 工具三宿主）', 
       entry: { type: 'toolCall', toolCallId: 'tc-mfb', toolName: 'bash', arguments: { command: 'sleep 8' }, messageId: 'k-host' },
     })
     expect(store.getMessages(SID).find((m) => m.id === 'k-host')?.toolCalls?.[0]?.startTime).toBe(startTs)
+  })
+
+  it('待确认形态工具帧戳：确认在 tool_call_end 前，帧戳起点保留 + tool_call_end 照常落终点（PF-card03-1 形态 a）', () => {
+    const store = createChatStore()
+    const t0 = 1_700_001_000_000
+    store.applySnapshot(SID, snapshotOf({ watermark: 0 }))
+    record(store, 'message.message_start', { key: 'k-tool', timestamp: t0 })
+    // message_end（无 ordinal）→ 宿主落待确认层，重建 toolCall 起点 = assistant timestamp（旧值）
+    record(store, 'message.message_end', { key: 'k-tool', entry: assistantToolEntry('e-tool', 'tc-a') })
+    expect(store.getMessages(SID).find((m) => m.id === 'k-tool')?.toolCalls?.[0]?.startTime).toBe(3)
+    // 工具开跑：帧戳覆写待确认宿主起点
+    record(store, 'message.tool_call_start', { hostKey: 'k-tool', entry: { type: 'toolCall', toolCallId: 'tc-a', toolName: 'bash', arguments: { command: 'ls' }, messageId: 'k-tool' }, timestamp: t0 + 6000 })
+    expect(store.getMessages(SID).find((m) => m.id === 'k-tool')?.toolCalls?.[0]?.startTime).toBe(t0 + 6000)
+    // 文件行确认（工具执行中）：重建起点 = assistant timestamp（旧值）不得覆盖帧戳（新值）。
+    // status 回 completed 为基线既有（文件重放默认），修复面只锁起止。
+    record(store, 'message.entry_appended', { ordinal: 1, entryId: 'e-tool', key: 'k-tool', entry: assistantToolEntry('e-tool', 'tc-a') })
+    expect(store.getMessages(SID).find((m) => m.piEntryId === 'e-tool')?.toolCalls?.[0])
+      .toMatchObject({ status: 'completed', startTime: t0 + 6000 })
+    // tool_call_end 照常落终点（确认后宿主在持久层）
+    record(store, 'message.tool_call_end', { hostKey: 'k-tool', entry: { type: 'message', id: 'x', parentId: null, timestamp: 't', message: { role: 'toolResult', toolCallId: 'tc-a', toolName: 'bash', content: [{ type: 'text', text: 'out' }], timestamp: t0 + 8000 } }, timestamp: t0 + 8000 })
+    expect(store.getMessages(SID).find((m) => m.piEntryId === 'e-tool')?.toolCalls?.[0])
+      .toMatchObject({ status: 'completed', startTime: t0 + 6000, endTime: t0 + 8000 })
+    // toolResult 文件行确认：durationMs 回推路径不变（值同源，无抖动）
+    record(store, 'message.entry_appended', {
+      ordinal: 2,
+      entryId: 'e-tool-tr',
+      entry: {
+        type: 'message', id: 'e-tool-tr', parentId: null, timestamp: 't',
+        message: { role: 'toolResult', toolCallId: 'tc-a', toolName: 'bash', content: [{ type: 'text', text: 'out' }], timestamp: t0 + 8000, durationMs: 2000 },
+      },
+    })
+    expect(store.getMessages(SID).find((m) => m.piEntryId === 'e-tool')?.toolCalls?.[0])
+      .toMatchObject({ startTime: t0 + 6000, endTime: t0 + 8000 })
+  })
+
+  it('待确认形态工具帧戳：确认在 tool_call_end 后，起止双保留；无 toolResult（pi immediate）不再永久偏大（PF-card03-1 形态 b）', () => {
+    const store = createChatStore()
+    const t0 = 1_700_001_100_000
+    store.applySnapshot(SID, snapshotOf({ watermark: 0 }))
+    record(store, 'message.message_start', { key: 'k-tool2', timestamp: t0 })
+    record(store, 'message.message_end', { key: 'k-tool2', entry: assistantToolEntry('e-tool2', 'tc-b') })
+    record(store, 'message.tool_call_start', { hostKey: 'k-tool2', entry: { type: 'toolCall', toolCallId: 'tc-b', toolName: 'bash', arguments: { command: 'ls' }, messageId: 'k-tool2' }, timestamp: t0 + 6000 })
+    record(store, 'message.tool_call_end', { hostKey: 'k-tool2', entry: { type: 'message', id: 'x', parentId: null, timestamp: 't', message: { role: 'toolResult', toolCallId: 'tc-b', toolName: 'bash', content: [{ type: 'text', text: 'out' }], timestamp: t0 + 8000 } }, timestamp: t0 + 8000 })
+    expect(store.getMessages(SID).find((m) => m.id === 'k-tool2')?.toolCalls?.[0])
+      .toMatchObject({ startTime: t0 + 6000, endTime: t0 + 8000 })
+    // 文件行确认（工具已结束）：重建起止双丢 → 捕获回填保留帧戳起止
+    record(store, 'message.entry_appended', { ordinal: 1, entryId: 'e-tool2', key: 'k-tool2', entry: assistantToolEntry('e-tool2', 'tc-b') })
+    const confirmed = store.getMessages(SID).find((m) => m.piEntryId === 'e-tool2')?.toolCalls?.[0]
+    expect(confirmed).toMatchObject({ status: 'completed', startTime: t0 + 6000, endTime: t0 + 8000 })
+    // pi immediate 准备路径：无 toolResult entry（无 durationMs 可回推），帧戳起点即最终起点
+    expect(confirmed?.startTime).toBe(t0 + 6000)
+    expect(confirmed?.startTime).not.toBe(3) // assistant timestamp（含整段 LLM 请求）不再永久偏大
   })
 
   it('message_start 清理重试横幅（auto_retry_start 写入后置空）', () => {

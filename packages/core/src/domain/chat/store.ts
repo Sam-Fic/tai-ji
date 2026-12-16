@@ -623,6 +623,14 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * thinking_start 帧不带消息 key（协议契约只登记 sessionId/contentIndex），同会话同时刻
    * 只有一条在飞 assistant 流，contentIndex 即块身份。生命周期：block_end(thinking) 删单
    * 条目、turn_complete 清全会话、disposeSession 与 LRU 驱逐随 foldStates 同点清理。
+   *
+   * [PF-card01-1 边界登记] 本表无「回合在飞 / 消息归属」门禁：turn_complete 之后到达的
+   * 迟到 thinking_start 仍会写登记（关闭后的可观察副作用），且若下一回合同 contentIndex
+   * 的块由 progress/delta 先建，会经 takeThinkingStartStamp 取到陈旧起点。当前 pi 事件序
+   * 下不可达——同块 thinking_start 恒先于首个 delta；下一回合的 thinking_start 覆写同
+   * contentIndex 条目，陈旧值不会存活到取用点。防御性登记，不引入时间判活门禁（ADR-0190
+   * 白名单外禁时间决策）：不可达形态若成为现实，修法是登记带消息 key 或在 message_start /
+   * applySnapshot 时清登记（事件驱动），而非按时刻丢弃。
    */
   const thinkingStartStamps = new Map<string, Map<number, number>>()
 
@@ -1174,6 +1182,17 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   ): void {
     const oldPending = st.pending
     st.pending = new Map((snapshot.pending ?? []).map((message) => [message.id, { ...message }]))
+    // [thinking-time-fix F11/PF-card02-1] 待确认层整体替换并入定稿记录（第 4 个重建点，
+    // 与持久层重建 buildSnapshotPersistentMap 同机制）：message_end 已到（pendingEnd 已登记）
+    // 而文件行确认帧未到的窗口内切走切回，快照 pending 段是文件重放产物（无思考起止），
+    // 不 join 会丢待确认消息的思考时长。键双查：piEntryId（确认路径已迁移）→ id（live key，
+    // pendingEnd 场景记录只有 live key 键）。无记录留缺省不伪造。
+    for (const [pendingKey, message] of st.pending) {
+      const times = st.finalizedThinkingTimes.get(message.piEntryId ?? message.id)
+        ?? st.finalizedThinkingTimes.get(message.id)
+      if (times === undefined) continue
+      st.pending.set(pendingKey, joinFinalizedThinkingTimes(message, times))
+    }
     st.pendingDirty = true // [E1] 待确认层整体替换 → 投影层标脏
     if (instanceChanged) {
       st.localUser.clear()
@@ -1354,6 +1373,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     ordinal: number,
     entryId: string,
     type: string | undefined,
+    temporaryToolTimes: Map<string, { startTime?: number; endTime?: number }>,
   ): void {
     // [W1/E12 确认路径增量] 基线从 sortedOrdinals 直接展开（免全排序）；累积态跨确认
     // 增量维护（applyEntry copy-on-write 不 mutate 传入容器，record/mark 均产新引用）。
@@ -1396,12 +1416,17 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       : derived.map((message) => message.piEntryId === entryId || (key !== undefined && message.id === key)
         ? joinFinalizedThinkingTimes(message, finalizedTimes)
         : message)
+    // [thinking-time-fix F11/PF-card03-1] 工具帧戳起止回填：applyEntry 重建的 toolCall 起点
+    // = assistant body.timestamp（更旧更粗），删层前捕获的帧戳（tool_call_start/end 盖章）
+    // 是更新的事实，按 callId 并入（帧戳优先）。无捕获时零分配返回原引用，diff 写零写信号
+    // 不受影响。
+    const derivedWithAllTimes = joinTemporaryToolCallTimes(derivedWithTimes, temporaryToolTimes)
     // [W1/E12] diff 只写变化项：applyEntry copy-on-write 已保证未变消息保留原引用，
     // 引用相同即零写零克隆；只有真实变化的槽位才落 st.persistent（baseDirty 驱动投影
     // 局部重算）。替代旧「全表 flatMap 累积态 + 全表克隆覆写」。旧条目定位走持久层 id
     // 索引（persistentIds：diff 键 → ordinal）——不再每次确认建 O(N) 哈希（card-03/4）。
     const assignedOrdinals = new Set<number>()
-    for (const message of derivedWithTimes) {
+    for (const message of derivedWithAllTimes) {
       const oldOrdinal = st.persistentIds.get(message.piEntryId ?? message.id)
       const old = oldOrdinal === undefined ? undefined : st.persistent.get(oldOrdinal)
       if (old !== undefined) {
@@ -1442,6 +1467,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     //（尾读器配对赢落盘竞速时 message_end 直接带 ordinal，pendingEnd 不执行）。幂等：
     // pendingEnd 已登记时同值覆写。
     if (key !== undefined) recordFinalizedThinkingTimes(st, key, st.inflightMessages.get(key))
+    // [thinking-time-fix F11/PF-card03-1] 删层前捕获临时层工具帧戳起止（同 capturePromotedBody
+    // 时点：删层后重建值会覆写，帧戳事实必须先离场）。
+    const temporaryToolTimes = captureTemporaryToolCallTimes(st, entryId, key, aliasKeyBefore)
     const promotedBody = capturePromotedBody(st, key, aliasKeyBefore)
     const removedTemporary = removePendingAndInflight(st, key, entryId)
     // 键别名登记先于幂等早退（filelog F08）：序号已在持久层的重复确认也要登记 alias，
@@ -1487,7 +1515,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       // 故 executingBash 的成对清点改挂确认路径；重复确认 / 窗口外行在上方已早退，重放
       // 历史确认不会误清正在执行的 spinner。
       if (isBashExecutionEntry(rawEntry)) clearExecutingBash(sessionId)
-      applyConfirmedEntry(sessionId, st, rawEntry, key, ordinal, entryId, type)
+      applyConfirmedEntry(sessionId, st, rawEntry, key, ordinal, entryId, type, temporaryToolTimes)
     } else if (promotedBody !== undefined) {
       // 超阈值行正文提升（filelog F03/R3）：确认帧无 entry 时以删层前捕获的临时层正文落持久层
       const promoted = {
@@ -1510,6 +1538,49 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   function messageFromEntry(entry: PiEntry, key: string): Message | undefined {
     const message = applyEntry(createInitialChatViewState(), entry).messages[0]
     return message === undefined ? undefined : { ...message, id: key, status: 'complete' }
+  }
+
+  /**
+   * [thinking-time-fix F11/PF-card03-1] 确认删层前捕获临时层副本的工具帧戳起止：pi 顺序
+   * message_end → tool_execution_start/end 时，tool_call_start/end 帧经 updatePendingToolCall
+   * 落在待确认宿主上，文件行确认（entry_appended）从 entry 重建宿主时这些帧戳不在 entry
+   * 里（assistant body 只带 timestamp）——不捕获即被重建值覆写（起点回退 assistant
+   * timestamp、终点丢失），「旧值覆盖新值」。捕获与 capturePromotedBody 同宿主序（key 层
+   * → alias 层），加 piEntryId 全表扫兜底（与 removePendingAndInflight 删层口径同构）。
+   * 只收至少一个时刻有值的 call（纯缺值副本无回填价值）。
+   */
+  function captureTemporaryToolCallTimes(
+    st: SessionFoldState,
+    entryId: string,
+    key: string | undefined,
+    aliasKeyBefore: string | undefined,
+  ): Map<string, { startTime?: number; endTime?: number }> {
+    const times = new Map<string, { startTime?: number; endTime?: number }>()
+    const collect = (message: Message | undefined): void => {
+      if (message?.toolCalls === undefined) return
+      for (const call of message.toolCalls) {
+        if (call.startTime === undefined && call.endTime === undefined) continue
+        times.set(call.id, {
+          ...(call.startTime !== undefined ? { startTime: call.startTime } : {}),
+          ...(call.endTime !== undefined ? { endTime: call.endTime } : {}),
+        })
+      }
+    }
+    if (key !== undefined) {
+      collect(st.pending.get(key))
+      collect(st.inflightMessages.get(key))
+    }
+    if (aliasKeyBefore !== undefined) {
+      collect(st.pending.get(aliasKeyBefore))
+      collect(st.inflightMessages.get(aliasKeyBefore))
+    }
+    for (const message of st.pending.values()) {
+      if (message.piEntryId === entryId) collect(message)
+    }
+    for (const message of st.inflightMessages.values()) {
+      if (message.piEntryId === entryId) collect(message)
+    }
+    return times
   }
 
   /** [thinking-time-fix F11/E21] 定稿记录登记：live 在飞消息的思考块起止按序位登记（任一块
@@ -1547,6 +1618,45 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       }
     })
     return changed ? { ...message, thinking } : message
+  }
+
+  /**
+   * [thinking-time-fix F11/PF-card03-1] 工具帧戳起止 join（确认重建产物 ← 临时层捕获）：
+   * 帧戳（tool_call_start/end 帧出站盖章）优先于重建值——assistant entry 重算的
+   * toolCall.startTime = body.timestamp（LLM 请求开始时刻，比真实执行起点早整段请求）,
+   * 帧戳是更准的事实，「旧值覆盖新值」的方向只能帧戳 → 重建；重建缺省（endTime 恒无）
+   * 时补缺。toolResult 文件行确认的 durationMs 回推（applyToolResultTimes）在本 join
+   * 之后照常执行（值同源，无抖动）；pi immediate 无 durationMs 时帧戳即最终起点，不再
+   * 永久停在 assistant timestamp。无捕获 / 无变化返回原数组引用——确认路径 diff 写以
+   * 引用恒等为零写信号，不得破坏。
+   */
+  function joinTemporaryToolCallTimes(
+    messages: Message[],
+    times: Map<string, { startTime?: number; endTime?: number }>,
+  ): Message[] {
+    if (times.size === 0) return messages
+    let changed = false
+    const next = messages.map((message) => {
+      if (message.toolCalls === undefined) return message
+      let callsChanged = false
+      const toolCalls = message.toolCalls.map((call) => {
+        const recorded = times.get(call.id)
+        if (recorded === undefined) return call
+        const startTime = recorded.startTime ?? call.startTime
+        const endTime = recorded.endTime ?? call.endTime
+        if (startTime === call.startTime && endTime === call.endTime) return call
+        callsChanged = true
+        return {
+          ...call,
+          ...(startTime !== undefined ? { startTime } : {}),
+          ...(endTime !== undefined ? { endTime } : {}),
+        }
+      })
+      if (!callsChanged) return message
+      changed = true
+      return { ...message, toolCalls }
+    })
+    return changed ? next : messages
   }
 
   function applyFileLogPendingEnd(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
