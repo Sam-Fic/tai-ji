@@ -39,11 +39,13 @@
  * SDK 无 i18n 能力、插件不推文案）；SESSION_NOT_ACTIVE = 无法判定 → 保持上次值
  * （首次缺省可点，失败由 E14 写路径兜底）；会话激活后重判。
  *
- * 写命令的 sessionId 来源：树内 action-bar 点击链（ViewHost onClick →
- * CommandRegistry.execute(commandId)）不携带会话上下文，插件以 onDidActivateSession
- * 维护焦点会话（渲染端焦点会话 = 最后一次 session.switch 成功会话；首屏 landing→
- * selectSession 亦经 switch）+ activate 时 sessions.list() 取 lastActiveAt 最大者
- * 兜底冷启动竞态（显式 list API，不用 getActive()——其语义是"正在生成的会话"）。
+ * 写命令的 sessionId 来源（写路径会话锚定）：壳层 useExtensionHostBridge 仅对
+ * scheduler-manager 命令注入 ViewHost scope 归属会话（execute ctx.viewSessionId →
+ * args.sessionId，不合入树内按钮 args，其它插件命令 args 不变）——浮层/快捷面板可
+ * 承载非焦点会话的面板，写归属必须跟随面板所属会话而非「最后激活会话」；模块级
+ * focusSessionId 写路径已淘汰（onDidActivateSession 只保留镜像挂点与读失败自愈）。
+ * 缺 / 非法 sessionId：树 notice 按 mirror 分区、无落点 → 宿主级通知拒绝；任务不在
+ * 归属 mirror 同样拒绝——写命令绝不「就近」落到其它会话（P0 误操作防线）。
  *
  * 生命周期：镜像挂点 = 会话首次需要徽标/列表时（ensureMirror 唯一入口；didCreate /
  * didActivate / 冷启动 list() 三来源汇聚于此）；会话销毁由 onDidDestroySession 拆订阅
@@ -296,12 +298,10 @@ interface SessionMirror {
 }
 
 // @data-owner #88 —— per-session 任务集镜像（数据唯一入口 = 任务库快照文件直读；权威源 =
-// 分片快照，刷新 = 首拉 / 周期轮询 / onDidActivateSession 补充拉取 / 写路径无该 id 时重拉，
+// 分片快照，刷新 = 首拉 / onDidActivateSession 读失败自愈 / 写路径无该 id 或受理后重拉，
 // 清理 = teardownMirror〔onDidDestroySession〕。resources/plugins 不在 @data-owner 全仓扫描根内，
 // 登记见 docs/architecture/data-source-registry.md #88）。
 const mirrors = new Map<string, SessionMirror>()
-/** 渲染端焦点会话（open 链无会话上下文，见头注；didActivate 维护 + list() 兜底） */
-let focusSessionId: string | null = null
 
 function teardownMirror(sessionId: string): void {
   const mirror = mirrors.get(sessionId)
@@ -460,7 +460,11 @@ interface WriteArgs {
   enabled?: boolean
 }
 
-/** action-bar args 收窄（runtime E6 已保证标量；这里只取域值，不信任多余字段） */
+/**
+ * action-bar args 收窄（runtime E6 已保证标量；这里只取域值，不信任多余字段）。
+ * 只收树内按钮自带的 id/enabled——sessionId 不由按钮携带，归属经 writeSessionIdOf
+ * 单独提取（壳层注入通道，见其注释）。
+ */
 function parseWriteArgs(args: unknown): WriteArgs | null {
   if (!args || typeof args !== 'object') return null
   const record = args as Record<string, unknown>
@@ -469,6 +473,18 @@ function parseWriteArgs(args: unknown): WriteArgs | null {
     id: record.id,
     ...(typeof record.enabled === 'boolean' ? { enabled: record.enabled } : {}),
   }
+}
+
+/**
+ * 写归属会话提取（唯一来源 = args.sessionId）：壳层 useExtensionHostBridge 仅对
+ * scheduler-manager 命令注入 ViewHost scope 归属会话（execute ctx.viewSessionId →
+ * 构造 { ...args, sessionId }，其它插件命令 args 逐字节不变）。缺失 / 非字符串 /
+ * 空串 → null（拒绝路径：宿主级通知，不发命令，见 handleWrite）。
+ */
+function writeSessionIdOf(args: unknown): string | null {
+  if (!args || typeof args !== 'object') return null
+  const sessionId = (args as Record<string, unknown>).sessionId
+  return typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : null
 }
 
 function subcommandFor(action: 'toggle' | 'run' | 'delete', enabled: boolean): ScheduleWriteSubcommand {
@@ -490,8 +506,19 @@ async function handleWrite(
   action: 'toggle' | 'run' | 'delete',
   args: unknown,
 ): Promise<void> {
-  const sessionId = focusSessionId
-  if (!sessionId) return
+  // 归属会话唯一来源 = args.sessionId（壳层注入的 ViewHost scope 会话）。缺/非法
+  // sessionId：树 notice 按 mirror 分区、无落点 → 宿主级通知（会话无关）+ 出声留
+  // 诊断；绝不就近落到其它会话或「最后激活会话」。不发命令。
+  const sessionId = writeSessionIdOf(args)
+  if (!sessionId) {
+    console.warn(`[scheduler-manager] ${action} rejected: args.sessionId missing or invalid`)
+    try {
+      await api.ui.notify('warn', '定时任务操作未生效：缺少会话归属 —— 请从任务面板重试')
+    } catch (e) {
+      console.warn('[scheduler-manager] ui.notify failed:', toMessage(e))
+    }
+    return
+  }
   const mirror = mirrors.get(sessionId)
   const parsed = parseWriteArgs(args)
   const fallbackSub = subcommandFor(action, parsed?.enabled === true)
@@ -499,10 +526,27 @@ async function handleWrite(
     await setNoticeAndPush(api, sessionId, `操作未生效：无效的任务标识（/schedule ${fallbackSub} <8位id>）`)
     return
   }
-  // E5：快照无该 id → TASK_NOT_FOUND，不发命令 + 重新拉取
-  if (!mirror || !mirror.tasks.some((t) => t.id === parsed.id)) {
+  // 归属校验（E5）：任务必须在该 sessionId 的 mirror——不属于归属会话或已不存在的
+  // 任务一律拒绝（不就近匹配其它 mirror），不发命令；重拉自愈与 notice 文案一致。
+  const task = mirror?.tasks.find((t) => t.id === parsed.id)
+  if (!task) {
     await setNoticeAndPush(api, sessionId, '任务已不存在，列表已刷新')
     scheduleRefresh(api, sessionId)
+    return
+  }
+  // 本地确定性事实拒绝①：停用任务立即执行必无效果——即时 notice，不发命令。
+  if (action === 'run' && !task.enabled) {
+    await setNoticeAndPush(api, sessionId, '任务已停用，立即执行未生效 —— 先恢复任务再执行')
+    return
+  }
+  // 本地确定性事实拒绝②：toggle 目标态等同当前态（面板与快照间的陈旧竞态）——
+  // 即时 notice，不发命令；快照收敛交给既有事件驱动重拉，不在此处补拉。
+  if (action === 'toggle' && (parsed.enabled === true) === task.enabled) {
+    await setNoticeAndPush(
+      api,
+      sessionId,
+      parsed.enabled === true ? '操作未生效：任务已是启用状态' : '操作未生效：任务已是停用状态',
+    )
     return
   }
   const sub = subcommandFor(action, parsed.enabled === true)
@@ -520,9 +564,10 @@ async function handleWrite(
       requireCommand: SCHEDULE_COMMAND_NAME,
     })
     if (receipt.accepted) {
-      // 写成功：旧失败 notice 必须清掉再推——不清则下一次刷新会把陈旧
-      // 「操作未生效」与已变更行一起重推（操作已生效却仍挂失败提示）。主动 push 让
-      // 清除立即可见（重复推送幂等）；数据不乐观更新，写后主动重拉一次收敛快照。
+      // 受理成功（accepted=受理≠送达，不即时判失败）：清旧 notice + 一次事件驱动
+      // 重拉收敛快照；不产成功 notice，写后快照仅由重拉与后续事件更新。旧失败
+      // notice 必须清掉再推——不清则下一次刷新会把陈旧「操作未生效」与已变更行
+      // 一起重推（操作已受理却仍挂失败提示）。主动 push 让清除立即可见（重复推送幂等）。
       await setNoticeAndPush(api, sessionId, null)
       scheduleRefresh(api, sessionId)
       return
@@ -550,10 +595,10 @@ export async function activate(context: PluginContext): Promise<void> {
   const { api } = context
   const sink = context.subscriptions
 
-  // 焦点会话追踪（写命令链 sessionId 唯一来源）+ 激活补充拉取（切换会话即时刷新）
+  // 激活镜像挂点（切换会话即时建镜/读失败自愈重拉；写归属不经焦点会话——见头注
+  // 「写命令的 sessionId 来源」）
   sink.push(
     api.sessions.onDidActivateSession((session) => {
-      focusSessionId = session.id
       const mirror = ensureMirror(api, session.id, sink)
       // 已存在镜像若停在读失败态，激活信号 = 新证据（会话刚被宿主触达），立即重拉自愈；
       // 新建镜像的首次拉取已由 ensureMirror 武装，此处不重复
@@ -588,17 +633,17 @@ export async function activate(context: PluginContext): Promise<void> {
     (args) => handleWrite(api, 'delete', args),
   )
 
-  // 冷启动兜底：插件激活晚于首屏 selectSession 时补焦点会话与徽标
-  // （显式 list API——设计 AP-4「主动 pull 用 list()/get(sessionId) 的显式会话」）
+  // 冷启动兜底：插件激活晚于首屏时补最近活跃会话的镜像挂点与徽标（写归属不依赖
+  // 此处——args.sessionId 注入，见头注；显式 list API——设计 AP-4「主动 pull 用
+  // list()/get(sessionId) 的显式会话」）
   try {
     const sessions = await api.sessions.list()
     if (sessions.length > 0) {
       const latest = sessions.reduce((a, b) => (b.lastActiveAt > a.lastActiveAt ? b : a))
-      focusSessionId = latest.id
       ensureMirror(api, latest.id, sink)
     }
   } catch (e) {
-    // best-effort 兜底失败：焦点会话由 onDidActivateSession 主通路补上，不中断插件激活
+    // best-effort 兜底失败：镜像由 onDidActivateSession / onDidCreateSession 主通路补上，不中断插件激活
     console.warn('[scheduler-manager] cold-start list() failed:', toMessage(e))
   }
 

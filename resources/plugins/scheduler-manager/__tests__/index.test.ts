@@ -4,12 +4,16 @@
  * 构建者白盒 + 使用者黑盒：经 plugin-sdk createMockAgentAPI mock 驱动 activate()
  * 与注册的 command handlers，覆盖：
  * ① handleWrite 回执分支矩阵（accepted/command-missing/其余（hook-blocked/error）
- *    + 无效 id + TASK_NOT_FOUND 自愈；accepted 后写后主动重拉）
+ *    + 无效 id + TASK_NOT_FOUND 自愈；accepted 后清 notice + 恰一次事件驱动重拉）
+ * ⑤ 写路径会话锚定与本地确定性拒绝（overlay 重构 F13）：缺/非法 sessionId 宿主级
+ *    通知、任务不在归属 mirror（notice 只落归属会话树 + 重拉自愈）、停用任务 run、
+ *    toggle 目标态等同当前态——均不发命令
  * ② 快照直读数据链（sessions.get 取 cwd → 任务库分片文件读取 → 镜像任务集）
  * ③ 读失败态（sessions.get 抛错 / cwd 缺失 → 失败提示，hidden 保持上次值）
  * ④ 生命周期拆镜（onDidDestroySession → teardownMirror 后不再有任何该会话的读取）
- * ⑥ onDidActivateSession 焦点切换（focusSessionId → 写命令链指向新会话 +
- *    ensureMirror 为新 sid 补挂 + 读失败态的激活时重新拉取自愈）
+ * ⑥ 写归属 = args.sessionId 跨会话锚定（同 id 任务分属两会话，命令落归属会话、
+ *    与激活顺序无关；focusSessionId 写路径已淘汰）+ ensureMirror 为新 sid 补挂 +
+ *    读失败态的激活时重新拉取自愈
  * ⑦ 展示层三态分支（已过期「即将触发」两态文案 / 上次成败标记 + 失败原因行 /
  *    成功标记且无原因行——经首次拉取推树断言）
  * ⑧ hidden 入口可见性（空清单 true / 有任务 false；读失败态保持上次值）
@@ -21,7 +25,7 @@
  * 走与插件同源的 extension-protocol store 模块——路径推导构造性一致），
  * sessions.get 提供会话 cwd；不再有 readEntries 游标/折叠/失效订阅链。
  *
- * 隔离：被测模块持有模块级状态（mirrors Map / focusSessionId），每条用例
+ * 隔离：被测模块持有模块级状态（mirrors Map），每条用例
  * vi.resetModules() 后动态 import 取 fresh 模块。刷新为事件触发的 async 链
  * （无 timer），用例经 flushRefresh 推微任务落地。
  *
@@ -138,6 +142,8 @@ interface Harness {
   createSession: (session: SessionInfo) => void
   /** views.update 收到的最新树（modal 内容断言入口） */
   lastTree: () => GuiComponent[]
+  /** views.update 按会话分区收到的最新树（跨会话 notice 隔离断言入口） */
+  lastTreeFor: (sessionId: string) => GuiComponent[]
 }
 
 /**
@@ -201,9 +207,11 @@ async function setup(opts: {
   )
 
   const trees: GuiComponent[][] = []
+  const treesBySession = new Map<string, GuiComponent[]>()
   api.views.update = vi.fn(
-    async (_viewId: string, tree: GuiComponent[], _opts: { sessionId: string }): Promise<void> => {
+    async (_viewId: string, tree: GuiComponent[], opts: { sessionId: string }): Promise<void> => {
       trees.push(tree)
+      treesBySession.set(opts.sessionId, tree)
     },
   )
   api.ui.updateHeaderAction = vi.fn(async () => ({ updated: true }))
@@ -245,6 +253,7 @@ async function setup(opts: {
     activateSession: (session: SessionInfo) => activateHandler?.(session),
     createSession: (session: SessionInfo) => createHandler?.(session),
     lastTree: () => trees[trees.length - 1] ?? [],
+    lastTreeFor: (sessionId: string) => treesBySession.get(sessionId) ?? [],
   }
 }
 
@@ -343,7 +352,7 @@ describe('doRefresh: 读失败态', () => {
     // 元信息查询失败注入 + 写路径触发重拉（E5：TASK_NOT_FOUND 分支 scheduleRefresh，
     // 重拉命中失败 → 失败提示覆盖原 notice 行）
     vi.mocked(h.api.sessions.get).mockRejectedValue(new Error('session store scan failed'))
-    await h.handlers.get('scheduler-manager.run')?.({ id: 'deadbeef' })
+    await h.handlers.get('scheduler-manager.run')?.({ id: 'deadbeef', sessionId: 's-1' })
     await flushRefresh()
 
     const lines = ansiLines(h.lastTree())
@@ -382,7 +391,7 @@ describe('handleWrite: 回执分支矩阵', () => {
     const h = await writeSetup({ accepted: false, reason: 'error' })
     await flushRefresh()
 
-    await h.handlers.get('scheduler-manager.toggle')?.({ id: TASK, enabled: false })
+    await h.handlers.get('scheduler-manager.toggle')?.({ id: TASK, enabled: false, sessionId: 's-1' })
 
     // 白名单子命令 + requireCommand 原子校验双断言
     expect(h.sendCalls).toEqual([
@@ -400,7 +409,7 @@ describe('handleWrite: 回执分支矩阵', () => {
     const h = await writeSetup({ accepted: false, reason: 'command-missing' })
     await flushRefresh()
 
-    await h.handlers.get('scheduler-manager.toggle')?.({ id: TASK, enabled: false })
+    await h.handlers.get('scheduler-manager.toggle')?.({ id: TASK, enabled: false, sessionId: 's-1' })
 
     expect(ansiLines(h.lastTree())).toContain(
       '命令不可用，操作未生效 —— 若持续失败，请到 设置 → 扩展检查 该会话的 scheduler 扩展',
@@ -411,19 +420,24 @@ describe('handleWrite: 回执分支矩阵', () => {
     const h = await writeSetup({ accepted: false, reason: 'hook-blocked' })
     await flushRefresh()
 
-    await h.handlers.get('scheduler-manager.toggle')?.({ id: TASK, enabled: false })
+    await h.handlers.get('scheduler-manager.toggle')?.({ id: TASK, enabled: false, sessionId: 's-1' })
 
     expect(ansiLines(h.lastTree())).toContain('操作未生效，请重试')
   })
 
-  it('accepted=true → 清除 notice（树无 ansi-text）', async () => {
+  it('accepted=true → 清除 notice（树无 ansi-text，无成功 notice）+ 恰一次事件驱动重拉', async () => {
     const h = await writeSetup({ accepted: true })
     await flushRefresh()
+    const getCallsBefore = h.getCalls.length
 
-    await h.handlers.get('scheduler-manager.run')?.({ id: TASK })
+    await h.handlers.get('scheduler-manager.run')?.({ id: TASK, sessionId: 's-1' })
 
     expect(h.sendCalls).toHaveLength(1)
+    // 不产成功 notice：旧 notice 清除后树内无任何 ansi-text（受理≠送达，不即时判失败）
     expect(ansiLines(h.lastTree())).toEqual([])
+    // 受理后恰好一次事件驱动重拉（scheduleRefresh；无 in-flight 可复用）
+    await flushRefresh()
+    expect(h.getCalls.length).toBe(getCallsBefore + 1)
   })
 
   it('sendMessage 抛错 → 错误提示携带手敲恢复动作', async () => {
@@ -431,7 +445,7 @@ describe('handleWrite: 回执分支矩阵', () => {
     const h = await setup({ sendMessageError: new Error('channel closed') })
     await flushRefresh()
 
-    await h.handlers.get('scheduler-manager.delete')?.({ id: TASK })
+    await h.handlers.get('scheduler-manager.delete')?.({ id: TASK, sessionId: 's-1' })
 
     expect(ansiLines(h.lastTree())).toEqual([
       `操作未生效：channel closed（可手敲 /schedule rm ${TASK} 重试）`,
@@ -442,7 +456,7 @@ describe('handleWrite: 回执分支矩阵', () => {
     const h = await writeSetup({ accepted: true })
     await flushRefresh()
 
-    await h.handlers.get('scheduler-manager.toggle')?.({ id: 'not-hex!' })
+    await h.handlers.get('scheduler-manager.toggle')?.({ id: 'not-hex!', sessionId: 's-1' })
 
     expect(h.sendCalls).toHaveLength(0)
     expect(ansiLines(h.lastTree())[0]).toContain('无效的任务标识')
@@ -453,7 +467,7 @@ describe('handleWrite: 回执分支矩阵', () => {
     const h = await setup({ sendMessageReceipt: { accepted: true } })
     await flushRefresh()
 
-    await h.handlers.get('scheduler-manager.run')?.({ id: 'deadbeef' })
+    await h.handlers.get('scheduler-manager.run')?.({ id: 'deadbeef', sessionId: 's-1' })
 
     expect(h.sendCalls).toHaveLength(0)
     expect(ansiLines(h.lastTree())).toContain('任务已不存在，列表已刷新')
@@ -481,34 +495,127 @@ describe('onDidDestroySession: 生命周期拆镜', () => {
   })
 })
 
-// ── ⑥ onDidActivateSession 焦点切换 + ensureMirror 补挂（MF-3-5）──────────────
+// ── ⑤ 写路径会话锚定与本地确定性拒绝（overlay 重构 F13）─────────────────
 
-describe('onDidActivateSession: 焦点切换 + ensureMirror 补挂', () => {
-  it('激活另一会话 → 焦点切换，写命令链与新会话镜像均指向新 sid', async () => {
+describe('handleWrite: 会话锚定与本地确定性拒绝', () => {
+  const TASK = 'aaaabbbb'
+
+  /** 注入 ui.notify 捕获（缺/非法 sessionId 的宿主级通知是唯一可观测落点） */
+  function captureNotify(h: Harness): Array<{ level: string; message: string }> {
+    const calls: Array<{ level: string; message: string }> = []
+    h.api.ui.notify = vi.fn(async (level: 'info' | 'warn' | 'error', message: string) => {
+      calls.push({ level, message })
+    })
+    return calls
+  }
+
+  it('缺 sessionId → 不发命令 + 宿主级 warn 通知（树 notice 无 mirror 落点）', async () => {
+    writeStore('s-1', SESSION_CWD, [makeTask(TASK, true)])
+    const h = await setup({})
+    await flushRefresh()
+    const notifyCalls = captureNotify(h)
+
+    await h.handlers.get('scheduler-manager.toggle')?.({ id: TASK, enabled: false })
+
+    expect(h.sendCalls).toHaveLength(0)
+    expect(notifyCalls).toEqual([
+      { level: 'warn', message: expect.stringContaining('缺少会话归属') },
+    ])
+  })
+
+  it('非法 sessionId（非字符串 / 空串）→ 不发命令 + 宿主级通知', async () => {
+    writeStore('s-1', SESSION_CWD, [makeTask(TASK, true)])
+    const h = await setup({})
+    await flushRefresh()
+    const notifyCalls = captureNotify(h)
+
+    await h.handlers.get('scheduler-manager.run')?.({ id: TASK, sessionId: 42 })
+    await h.handlers.get('scheduler-manager.delete')?.({ id: TASK, sessionId: '' })
+
+    expect(h.sendCalls).toHaveLength(0)
+    expect(notifyCalls).toHaveLength(2)
+    expect(notifyCalls.every((c) => c.level === 'warn')).toBe(true)
+  })
+
+  it('任务不在归属 mirror → 不发命令 + notice 只落归属会话树 + 重拉自愈', async () => {
     writeStore('s-1', SESSION_CWD, [makeTask('aaaa1111', true)])
-    writeStore('s-2', '/w/other', [makeTask('aaaa1111', true)])
-    const h = await setup({ sessions: [makeSession(), makeSession({ id: 's-2', label: 'other-session', cwd: '/w/other' })] })
+    const other = makeSession({ id: 's-2', label: 'other-session', cwd: '/w/other' })
+    const h = await setup({ sessions: [makeSession(), other] })
+    await flushRefresh()
+    // 归属会话 s-2 建镜（ViewHost 承载另一会话面板的形态）
+    h.activateSession(other)
+    await flushRefresh()
+    const getCallsBefore = h.getCalls.length
+
+    await h.handlers.get('scheduler-manager.delete')?.({ id: 'aaaa1111', sessionId: 's-2' })
+
+    expect(h.sendCalls).toHaveLength(0)
+    // notice 只落归属会话 s-2 的树，不污染 s-1
+    expect(ansiLines(h.lastTreeFor('s-2'))).toContain('任务已不存在，列表已刷新')
+    expect(ansiLines(h.lastTreeFor('s-1'))).not.toContain('任务已不存在')
+    // E5 自愈：归属会话重拉已触发
+    await flushRefresh()
+    expect(h.getCalls.length).toBe(getCallsBefore + 1)
+  })
+
+  it('停用任务 run → 不发命令 + 即时 notice', async () => {
+    writeStore('s-1', SESSION_CWD, [makeTask(TASK, false)])
+    const h = await setup({})
     await flushRefresh()
 
-    // 前置：冷启动兜底焦点 = s-1，写命令链指向 s-1
-    await h.handlers.get('scheduler-manager.toggle')?.({ id: 'aaaa1111', enabled: false })
+    await h.handlers.get('scheduler-manager.run')?.({ id: TASK, sessionId: 's-1' })
+
+    expect(h.sendCalls).toHaveLength(0)
+    expect(ansiLines(h.lastTree())).toContain('任务已停用，立即执行未生效 —— 先恢复任务再执行')
+  })
+
+  it('toggle 目标态等同当前态 → 不发命令 + 即时 notice（启用侧 / 停用侧）', async () => {
+    writeStore('s-1', SESSION_CWD, [makeTask('aaaa1111', true), makeTask('cccc2222', false)])
+    const h = await setup({})
+    await flushRefresh()
+
+    await h.handlers.get('scheduler-manager.toggle')?.({ id: 'aaaa1111', enabled: true, sessionId: 's-1' })
+    expect(h.sendCalls).toHaveLength(0)
+    expect(ansiLines(h.lastTree())).toContain('操作未生效：任务已是启用状态')
+
+    await h.handlers.get('scheduler-manager.toggle')?.({ id: 'cccc2222', enabled: false, sessionId: 's-1' })
+    expect(h.sendCalls).toHaveLength(0)
+    expect(ansiLines(h.lastTree())).toContain('操作未生效：任务已是停用状态')
+  })
+})
+
+// ── ⑥ 写归属 = args.sessionId 跨会话锚定 + ensureMirror 补挂（MF-3-5）──────────
+
+describe('onDidActivateSession: 写归属锚定 + ensureMirror 补挂', () => {
+  it('同 id 任务分属两会话：命令落 args.sessionId 会话，与激活顺序无关', async () => {
+    writeStore('s-1', SESSION_CWD, [makeTask('aaaa1111', true)])
+    writeStore('s-2', '/w/other', [makeTask('aaaa1111', true)])
+    const other = makeSession({ id: 's-2', label: 'other-session', cwd: '/w/other' })
+    const h = await setup({ sessions: [makeSession(), other] })
+    await flushRefresh()
+
+    // 归属 s-1 的写命令 → /schedule 落 s-1（白名单子命令 + requireCommand 原子校验）
+    await h.handlers.get('scheduler-manager.toggle')?.({ id: 'aaaa1111', enabled: false, sessionId: 's-1' })
     expect(h.sendCalls).toEqual([
       { sessionId: 's-1', role: 'user', content: '/schedule off aaaa1111', requireCommand: 'schedule' },
     ])
 
-    // 用户激活另一会话 s-2：焦点切换 + ensureMirror 为新 sid 补挂（立即首拉）
-    h.activateSession(makeSession({ id: 's-2', label: 'other-session', cwd: '/w/other' }))
+    // 激活 s-2（镜像挂点补建 + 读失败自愈通道保持）；写归属仍跟随 args.sessionId，
+    // 不随「最后激活会话」漂移（focusSessionId 写路径已淘汰）
+    h.activateSession(other)
     await flushRefresh()
 
-    // 补挂证明：s-2 的快照读取发生（新会话镜像首拉）
+    // 补挂证明：s-2 的快照读取发生（新会话镜像首拉），树 + 徽标推到 s-2
     expect(h.getCalls).toContain('s-2')
-    // 新会话树 + 徽标推到 s-2（快照 1 个启用任务）
     expect(lastHeaderAction(h.api)).toMatchObject({ sessionId: 's-2', badge: '1' })
-    expect(h.lastTree().filter((n) => n.type === 'action-bar')).toHaveLength(1)
+    expect(h.lastTreeFor('s-2').filter((n) => n.type === 'action-bar')).toHaveLength(1)
 
-    // 焦点已切换：写命令链指向 s-2
-    await h.handlers.get('scheduler-manager.toggle')?.({ id: 'aaaa1111', enabled: false })
+    await h.handlers.get('scheduler-manager.toggle')?.({ id: 'aaaa1111', enabled: false, sessionId: 's-2' })
     expect(h.sendCalls.at(-1)?.sessionId).toBe('s-2')
+    // 焦点刚落在 s-2，归属 s-1 的命令仍落 s-1（fixture 快照未被 mock 写路径改变，
+    // 两边任务均仍 enabled → 不触发同态拒绝）
+    await h.handlers.get('scheduler-manager.toggle')?.({ id: 'aaaa1111', enabled: false, sessionId: 's-1' })
+    expect(h.sendCalls.at(-1)?.sessionId).toBe('s-1')
   })
 
   it('读失败态后 didActivate：激活信号立即重拉成功，任务列表回归', async () => {
