@@ -1,5 +1,11 @@
 # @zhushanwen/pi-retry-rules
 
+## 0.2.5
+
+### Patch Changes
+
+- 31bf5fee3: chore: refresh dependency range (triggered by @zhushanwen/pi-llm-shared@0.13.2 → @zhushanwen/pi-llm-shared@1.0.0)
+
 ## 0.2.4
 
 ### Patch Changes

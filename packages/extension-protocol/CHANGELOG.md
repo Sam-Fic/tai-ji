@@ -1,5 +1,29 @@
 # @zhushanwen/extension-protocol
 
+## 1.0.0
+
+### Major Changes
+
+- 31bf5fee3: Background task protocol adds a runtime vocabulary and a string narrowing guard: `BACKGROUND_TASK_STATES` (single-source export of the four task states) and `isBackgroundTaskState` (unknown state strings narrow to false), so boundary consumers like the sleep-poll guard no longer hand-copy the state literals.
+
+- 31bf5fee3: Model and thinking-level resolution now follows one rule table across session creation, subagent dispatch, and the two new model-switch tools; two tools change visibility.
+
+  - Rule table: model + thinkingLevel → both applied (an unknown model fails before anything starts, an unsupported thinking level falls back to that model's highest available level); thinkingLevel alone → rejected (a level with no explicit model has no model to belong to; an agent `.md` frontmatter model counts as explicit); model alone → that model's highest available level; neither → inherit the calling session's model AND thinking level (session creation) or the main agent's current model and level (subagent dispatch).
+  - `create_managed_session` gains a `thinkingLevel` parameter and no longer falls back to the global default model when neither parameter is given — it inherits the calling session's model and thinking level.
+  - New tool `set_session_model` (session-manager): changes the model and thinking level of a session (the calling session by default). A session that is not running is activated first. The result carries the values read back from the engine.
+  - New tool `subagent_set_model` (subagent-workflow): changes a subagent record's or a whole workflow run's model and thinking depth. Running subagents switch the model immediately while the thinking level is recorded for the next run; the reply states which case applies.
+  - Exposure: `send_to_session`, `read_session_history` and `subagent_message` are now declared to the model on every request (no tool search needed), alongside the two new tools.
+
+- 31bf5fee3: readOutputTail 对非常规文件（FIFO / 设备 / 目录）前置 lstat 判定并拒绝读取，避免无写端 FIFO 上同步 open 永久阻塞调用方线程；非普通文件返回 undefined 并输出诊断日志。
+
+- 31bf5fee3: Workflow redesign wave: subagent group identity, member projection, and cross-package rename sweep.
+
+  - Subagent groups (M1-M4): `groupId` identity plumbing with a machine-checked registry, group projection with file delivery and bounded notify, retirement of the `subagent_batch` tool and its builtin script (breaking for workflows that call it — use session-manager dispatch instead), and hot-reloadable `maxConcurrent` at acquire time.
+  - Cross-package rename sweep (B1-B5): renamed types, wire/persisted identifiers, private methods, and generic word fields with dual-read on the wire; one-shot fork session notice via `before_agent_start` (U1); loud `record-created` journal write failure (U5).
+  - Workflow scripts move to the workflow2 static contract: single command registration, canvas topology from branch declarations, call-site skeleton parsing in `extension-protocol` (replacing the retired dialect analyzer family). Session-reader follows the new workflow/subagent journal layout.
+
+- 31bf5fee3: workflow 域契约换代：CONTRACTS 索引删除 7 个旧 workflow 域契约、新增 6 个 workflow2 域契约（journal 事件 / run 视图 / 派发参数等按新引擎形态重定义）；新增 `./workflow-canvas` 子出口（E31 共享画布派生：纯函数零 DOM，GUI/TUI 双呈现面共用）。`./aggregation` 与 `./provider-store-paths` 子入口补齐 dist 构建条目与 publishConfig.exports 登记——此前 npm 安装态解析这两个子入口会 ERR_PACKAGE_PATH_NOT_EXPORTED。
+
 ## 0.36.0
 
 ### Minor Changes

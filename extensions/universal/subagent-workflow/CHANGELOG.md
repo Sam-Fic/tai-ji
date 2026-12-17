@@ -1,5 +1,25 @@
 # @zhushanwen/pi-subagent-workflow
 
+## 11.0.0
+
+### Major Changes
+
+- 31bf5fee3: Model and thinking-level resolution now follows one rule table across session creation, subagent dispatch, and the two new model-switch tools; two tools change visibility.
+
+  - Rule table: model + thinkingLevel → both applied (an unknown model fails before anything starts, an unsupported thinking level falls back to that model's highest available level); thinkingLevel alone → rejected (a level with no explicit model has no model to belong to; an agent `.md` frontmatter model counts as explicit); model alone → that model's highest available level; neither → inherit the calling session's model AND thinking level (session creation) or the main agent's current model and level (subagent dispatch).
+  - `create_managed_session` gains a `thinkingLevel` parameter and no longer falls back to the global default model when neither parameter is given — it inherits the calling session's model and thinking level.
+  - New tool `set_session_model` (session-manager): changes the model and thinking level of a session (the calling session by default). A session that is not running is activated first. The result carries the values read back from the engine.
+  - New tool `subagent_set_model` (subagent-workflow): changes a subagent record's or a whole workflow run's model and thinking depth. Running subagents switch the model immediately while the thinking level is recorded for the next run; the reply states which case applies.
+  - Exposure: `send_to_session`, `read_session_history` and `subagent_message` are now declared to the model on every request (no tool search needed), alongside the two new tools.
+
+- 31bf5fee3: Workflow redesign wave: subagent group identity, member projection, and cross-package rename sweep.
+
+  - Subagent groups (M1-M4): `groupId` identity plumbing with a machine-checked registry, group projection with file delivery and bounded notify, retirement of the `subagent_batch` tool and its builtin script (breaking for workflows that call it — use session-manager dispatch instead), and hot-reloadable `maxConcurrent` at acquire time.
+  - Cross-package rename sweep (B1-B5): renamed types, wire/persisted identifiers, private methods, and generic word fields with dual-read on the wire; one-shot fork session notice via `before_agent_start` (U1); loud `record-created` journal write failure (U5).
+  - Workflow scripts move to the workflow2 static contract: single command registration, canvas topology from branch declarations, call-site skeleton parsing in `extension-protocol` (replacing the retired dialect analyzer family). Session-reader follows the new workflow/subagent journal layout.
+
+- 31bf5fee3: workflow 域重写为 workflow2 引擎：旧 LauncherDeps 编排域 48 个文件删除（workflow-events / jsonl-run-store / tool-workflow / tool-workflow-script / orchestration worker-message-pump 等），对模型面收敛为三个工具 workflow_run / subagent_batch / workflow_control 加 `/workflows` 命令；运行状态持久化改 journal 直写（`<sessionId>/workflow/runs/<runId>.jsonl` 单写者 + seq 链），session 替换/恢复非破坏语义与引擎装配 reload 幂等由锚点测试锁定。
+
 ## 10.9.0
 
 ### Minor Changes

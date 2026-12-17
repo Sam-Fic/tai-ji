@@ -1,5 +1,11 @@
 # @zhushanwen/pi-cache-probe
 
+## 0.3.9
+
+### Patch Changes
+
+- 31bf5fee3: chore: refresh dependency range (triggered by @zhushanwen/pi-ext-guards@0.5.1 → @zhushanwen/pi-ext-guards@0.6.0)
+
 ## 0.3.8
 
 ### Patch Changes
