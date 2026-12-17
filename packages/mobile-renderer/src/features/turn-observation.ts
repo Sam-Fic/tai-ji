@@ -111,6 +111,49 @@ interface WindowCountCache {
  * 计数语义与 turn-timer 的 countCompletedToolCalls + countTurnToolCalls 逐字段等价
  * （等价性由单测锚定）。
  */
+/** 未吸收段逐条现算（第一段——全窗口计数；语义与 turn-timer 全扫逐字段等价，
+ * 不因中段 unsettled 消息提前截断）。起点 = start + absorbed，初始累计 = 已吸收前缀值。 */
+function countUnabsorbedTail(
+  messages: readonly Message[],
+  from: number,
+  completed: number,
+  total: number,
+): { completed: number; total: number } {
+  for (let i = from; i < messages.length; i++) {
+    const m: Message | undefined = messages[i]
+    const calls = m?.toolCalls
+    if (calls !== undefined) {
+      total += calls.length
+      for (const call of calls) {
+        if (call.status !== 'running') completed++
+      }
+    }
+  }
+  return { completed, total }
+}
+
+/**
+ * 前缀吸收延伸（第二段）：从已吸收边界起连续并入 settled 且非末条的消息（末条永不
+ * 吸收：streaming assistant 逐帧换新引用；settled 中段之前的 unsettled 消息阻塞吸收，
+ * 该消息与其后留在每帧现算段，翻转为新引用后下帧并入）。吸收即推进前缀累计值。
+ */
+function extendAbsorbedPrefix(c: WindowCountCache, messages: readonly Message[], start: number): void {
+  while (start + c.absorbed < messages.length - 1) {
+    const m: Message | undefined = messages[start + c.absorbed]
+    const calls = m?.toolCalls
+    const settled = calls === undefined || !calls.some((call) => call.status === 'running')
+    if (!settled) break
+    if (calls !== undefined) {
+      c.absorbedTotal += calls.length
+      for (const call of calls) {
+        if (call.status !== 'running') c.absorbedCompleted++
+      }
+    }
+    c.lastAbsorbedRef = m ?? null
+    c.absorbed += 1
+  }
+}
+
 function createWindowCounter(): (
   p: TurnObservationPartition,
   messages: readonly Message[],
@@ -127,37 +170,8 @@ function createWindowCounter(): (
     if (!valid || c === undefined) {
       c = { turnStartIndex: p.turnStartIndex, absorbed: 0, absorbedCompleted: 0, absorbedTotal: 0, lastAbsorbedRef: null }
     }
-    // 第一段——全窗口计数：未吸收段逐条现算（语义与 turn-timer 全扫逐字段等价），
-    // 不因中段 unsettled 消息提前截断
-    let completed = c.absorbedCompleted
-    let total = c.absorbedTotal
-    for (let i = start + c.absorbed; i < messages.length; i++) {
-      const m: Message | undefined = messages[i]
-      const calls = m?.toolCalls
-      if (calls !== undefined) {
-        total += calls.length
-        for (const call of calls) {
-          if (call.status !== 'running') completed++
-        }
-      }
-    }
-    // 第二段——前缀吸收延伸：从已吸收边界起连续并入 settled 且非末条的消息（末条永不
-    // 吸收：streaming assistant 逐帧换新引用；settled 中段之前的 unsettled 消息阻塞吸收，
-    // 该消息与其后留在每帧现算段，翻转为新引用后下帧并入）。吸收即推进前缀累计值。
-    while (start + c.absorbed < messages.length - 1) {
-      const m: Message | undefined = messages[start + c.absorbed]
-      const calls = m?.toolCalls
-      const settled = calls === undefined || !calls.some((call) => call.status === 'running')
-      if (!settled) break
-      if (calls !== undefined) {
-        c.absorbedTotal += calls.length
-        for (const call of calls) {
-          if (call.status !== 'running') c.absorbedCompleted++
-        }
-      }
-      c.lastAbsorbedRef = m ?? null
-      c.absorbed += 1
-    }
+    const { completed, total } = countUnabsorbedTail(messages, start + c.absorbed, c.absorbedCompleted, c.absorbedTotal)
+    extendAbsorbedPrefix(c, messages, start)
     caches.set(p, c)
     return { completed, total }
   }

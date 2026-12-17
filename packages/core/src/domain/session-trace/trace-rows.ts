@@ -525,40 +525,11 @@ export function createTraceRowsDerivation(options: MapSessionTraceRowsOptions = 
     derive(input) {
       const prev = prevInput
       if (prev !== undefined && prevBoundary !== undefined) {
-        const prevLen = prev.lines.length
-        const strictAppend =
-          input.lines.length > prevLen &&
-          input.sessionEnd === prev.sessionEnd &&
-          isStrictTailAppend(prev.lines, input.lines)
-        const boundary = prevBoundary
-        if (strictAppend && input.leafId !== undefined && input.leafId !== '') {
-          const newPath = buildTraceSessionPath(buildEntriesForBoundary(input.lines), input.leafId)
-          if (isPurePathExtension(newPath, boundary)) {
-            const rows = prevRows.slice(0, prevLen) // 前缀 TraceRow 引用 100% 复用
-            // 尾段标志位：path 延伸段可进类型全进 context（无新 compaction 判据保证），
-            // 影子化集合不变（旧 path 上的影子化成员不因尾部追加增减）
-            const prevPathLen = boundary.path.length
-            const tailContextIds = new Set<string>()
-            for (let i = prevPathLen; i < newPath.length; i++) {
-              const e = newPath[i]
-              if (e !== undefined && e.id !== undefined && convertsToContextMessages(e)) tailContextIds.add(e.id)
-            }
-            const flags: TraceRowFlags = {
-              inContext: (id) => id !== undefined && id !== '' && (boundary.contextEntryIds.has(id) || tailContextIds.has(id)),
-              shadowed: (id) => id !== undefined && id !== '' && boundary.shadowedEntryIds.has(id),
-            }
-            for (let j = prevLen; j < input.lines.length; j++) {
-              const line = input.lines[j]
-              if (line === undefined) break
-              rows.push(buildJsonlRow(line, j + 1, flags, cache))
-            }
-            if (input.sessionEnd !== undefined) {
-              rows.push(buildSessionEndRow(input.sessionEnd, input.lines.length + 1))
-            }
-            prevInput = input
-            prevRows = rows
-            return rows
-          }
+        const appended = tryDeriveByAppend(input, prev, prevBoundary, prevRows, cache)
+        if (appended !== undefined) {
+          prevInput = input
+          prevRows = appended
+          return appended
         }
       }
       const mapped = mapRowsWithBoundary(input, cache)
@@ -567,6 +538,74 @@ export function createTraceRowsDerivation(options: MapSessionTraceRowsOptions = 
       prevBoundary = mapped.boundary
       return mapped.rows
     },
+  }
+}
+
+/**
+ * 快路径（严格尾部追加 + 纯 path 延伸）：命中返回增量行数组（前缀 TraceRow 引用复用），
+ * 任一判据不满足返回 undefined（调用方回退全量重算）。判据语义见工厂头注。
+ */
+function tryDeriveByAppend(
+  input: SessionTraceInput,
+  prev: SessionTraceInput,
+  boundary: TraceContextBoundary,
+  prevRows: TraceRow[],
+  cache: TraceRowSummaryCache | undefined,
+): TraceRow[] | undefined {
+  const prevLen = prev.lines.length
+  const strictAppend =
+    input.lines.length > prevLen &&
+    input.sessionEnd === prev.sessionEnd &&
+    isStrictTailAppend(prev.lines, input.lines)
+  if (strictAppend && input.leafId !== undefined && input.leafId !== '') {
+    const newPath = buildTraceSessionPath(buildEntriesForBoundary(input.lines), input.leafId)
+    if (isPurePathExtension(newPath, boundary)) {
+      return buildAppendedRows(input, prevLen, newPath, boundary, prevRows, cache)
+    }
+  }
+  return undefined
+}
+
+/** 增量尾段行装配：前缀引用复用 + 尾段标志位 + 新增行逐条转换 + 尾部 session_end。 */
+function buildAppendedRows(
+  input: SessionTraceInput,
+  prevLen: number,
+  newPath: TraceSessionEntry[],
+  boundary: TraceContextBoundary,
+  prevRows: TraceRow[],
+  cache: TraceRowSummaryCache | undefined,
+): TraceRow[] {
+  const rows = prevRows.slice(0, prevLen) // 前缀 TraceRow 引用 100% 复用
+  // 尾段标志位：path 延伸段可进类型全进 context（无新 compaction 判据保证），
+  // 影子化集合不变（旧 path 上的影子化成员不因尾部追加增减）
+  const tailContextIds = collectTailContextIds(newPath, boundary.path.length)
+  const flags = tailRowFlagsOf(boundary, tailContextIds)
+  for (let j = prevLen; j < input.lines.length; j++) {
+    const line = input.lines[j]
+    if (line === undefined) break
+    rows.push(buildJsonlRow(line, j + 1, flags, cache))
+  }
+  if (input.sessionEnd !== undefined) {
+    rows.push(buildSessionEndRow(input.sessionEnd, input.lines.length + 1))
+  }
+  return rows
+}
+
+/** path 延伸段可进类型收集（新 compaction 判据保证延伸段全进 context）。 */
+function collectTailContextIds(newPath: TraceSessionEntry[], from: number): Set<string> {
+  const tailContextIds = new Set<string>()
+  for (let i = from; i < newPath.length; i++) {
+    const e = newPath[i]
+    if (e !== undefined && e.id !== undefined && convertsToContextMessages(e)) tailContextIds.add(e.id)
+  }
+  return tailContextIds
+}
+
+/** 尾段标志位：context 判据 = 旧边界集合 ∪ 延伸段；shadowed 沿用旧边界集合。 */
+function tailRowFlagsOf(boundary: TraceContextBoundary, tailContextIds: ReadonlySet<string>): TraceRowFlags {
+  return {
+    inContext: (id) => id !== undefined && id !== '' && (boundary.contextEntryIds.has(id) || tailContextIds.has(id)),
+    shadowed: (id) => id !== undefined && id !== '' && boundary.shadowedEntryIds.has(id),
   }
 }
 

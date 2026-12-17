@@ -645,14 +645,7 @@ function zeroBackfillResult(): MinidumpBackfillResult {
 export function backfillMinidumpSummaries(opts: MinidumpBackfillOptions): MinidumpBackfillResult {
   const fs = opts.fs ?? realFs
   const logger = opts.logger
-  let dumpNames: string[]
-  try {
-    if (!fs.existsSync(opts.pendingDir)) return zeroBackfillResult()
-    dumpNames = fs.readdirSync(opts.pendingDir).filter((name) => name.endsWith('.dmp'))
-  } catch (err) {
-    logger?.warn(`[minidump-backfill] scan failed: ${messageOf(err)}`)
-    return zeroBackfillResult()
-  }
+  const dumpNames = scanPendingDumpNames(fs, opts.pendingDir, logger)
   if (dumpNames.length === 0) return zeroBackfillResult()
   const registry = readJournalDumpRegistry(fs, opts.journalPath)
   let skipped = 0
@@ -662,17 +655,7 @@ export function backfillMinidumpSummaries(opts: MinidumpBackfillOptions): Minidu
   for (const name of dumpNames) {
     if (registry.complete.has(name)) continue
     const fingerprint = dumpFingerprintOf(fs.statFile(join(opts.pendingDir, name)))
-    // R3 指纹门：file-only 行在册且指纹未变 → 跳过（含「注解真缺席的合法 dump」的
-    // 恒 1 行收敛）。指纹不可得（stat 失败）按可重试走——readable-but-unstatable 是
-    // 病态角落，退回旧行为，不因指纹基建故障扩大跳过面；无指纹的旧版 file-only 行
-    // 同样可重试一次，重写后携带指纹，下次启动即收敛。
-    if (
-      registry.fileOnlyFingerprints.has(name) &&
-      fingerprint !== undefined &&
-      fingerprint === registry.fileOnlyFingerprints.get(name)
-    ) {
-      continue
-    }
+    if (isFingerprintUnchangedEntry(name, registry, fingerprint)) continue
     let headBuf: Buffer
     try {
       headBuf = fs.readHead(join(opts.pendingDir, name), SCAN_WINDOW_BYTES)
@@ -693,49 +676,16 @@ export function backfillMinidumpSummaries(opts: MinidumpBackfillOptions): Minidu
       logger?.warn(`[minidump-backfill] ${name} 注解解析回退（${fallbackReason}）`)
     }
     const header = parseMinidumpHeaderFacts(headBuf)
-    // layer 判据（优先序从强到弱）：① ptype 注解（Crashpad 亲写）→ R7 五值映射；
-    // ② 主模块名（OS 加载事实）——只用于排除非本应用 dump（app 派生 Node 子进程
-    // node/fallow 无 ptype，不排除就伪记成 TaiJi renderer 崩溃）；③ 都读不到（含
-    // ModuleList RVA 越窗的大 dump / 非 minidump 文件）→ 归属未定不入账（R5：保守归
-    // renderer 的降级已删除，伪造归属比漏记更有害）。
-    let layer: MinidumpLayer
-    if (annotations.ptype !== undefined) {
-      layer = layerOfPtype(annotations.ptype)
-    } else if (header.primaryModuleName !== null) {
-      if (!isOwnPrimaryModule(header.primaryModuleName)) {
-        logger?.warn(
-          `[minidump-backfill] foreign dump skipped (primary module ${header.primaryModuleName}`
-            + `${header.processId !== null ? `, pid ${header.processId}` : ''}): ${name}`,
-        )
-        skippedForeign += 1
-        continue
-      }
-      layer = 'renderer'
-    } else {
-      logger?.warn(
-        `[minidump-backfill] unresolved dump skipped (layerBasis unknown`
-          + `${header.processId !== null ? `, pid ${header.processId}` : ''}): ${name}`,
-      )
+    const resolved = resolveDumpLayer(header, annotations, logger, name)
+    if (resolved.kind === 'foreign') {
+      skippedForeign += 1
+      continue
+    }
+    if (resolved.kind === 'unresolved') {
       unresolvedFiles.push(name)
       continue
     }
-    // reason 是归因原因闭集（登记 CRASH_JOURNAL_KNOWN_REASONS）：oom = V8 OOM 崩点注解
-    // 在场，minidump = 其余二进制崩溃。ptype 是进程类型维度，原值只进
-    // minidumpSummary.ptype（layer 已由其派生），不塞进 reason 污染归因统计。
-    const reason = annotations.v8OomLocation ? 'oom' : 'minidump'
-    // R3：file-only 摘要行携带 dump 指纹（重试门的事实源）；完整行不携带（永不重填，
-    // 指纹无消费方）。
-    const isFileOnlyRow = !isFullyAttributedSummary(annotations)
-    opts.journal.append({
-      layer,
-      event: 'crash',
-      reason,
-      minidumpSummary: {
-        file: name,
-        ...annotations,
-        ...(isFileOnlyRow && fingerprint !== undefined ? { dumpFingerprint: fingerprint } : {}),
-      },
-    })
+    appendCrashSummaryRow(opts.journal, name, resolved.layer, annotations, fingerprint)
     appendAttempts.push(name)
   }
   const baseResult = {
@@ -751,6 +701,103 @@ export function backfillMinidumpSummaries(opts: MinidumpBackfillOptions): Minidu
   const persisted = readJournalDumpFiles(fs, opts.journalPath)
   const appended = appendAttempts.filter((name) => persisted.has(name)).length
   return { appended, ...baseResult, failed: appendAttempts.length - appended }
+}
+
+/** pending 目录 .dmp 扫描：目录不存在 / 扫描失败返回空集（零抛错契约，扫描级失败 warn）。 */
+function scanPendingDumpNames(
+  fs: MinidumpBackfillFsOps,
+  pendingDir: string,
+  logger: MinidumpBackfillOptions['logger'],
+): string[] {
+  try {
+    if (!fs.existsSync(pendingDir)) return []
+    return fs.readdirSync(pendingDir).filter((name) => name.endsWith('.dmp'))
+  } catch (err) {
+    logger?.warn(`[minidump-backfill] scan failed: ${messageOf(err)}`)
+    return []
+  }
+}
+
+/**
+ * R3 指纹门：file-only 行在册且指纹未变 → 跳过（含「注解真缺席的合法 dump」的
+ * 恒 1 行收敛）。指纹不可得（stat 失败）按可重试走——readable-but-unstatable 是
+ * 病态角落，退回旧行为，不因指纹基建故障扩大跳过面；无指纹的旧版 file-only 行
+ * 同样可重试一次，重写后携带指纹，下次启动即收敛。
+ */
+function isFingerprintUnchangedEntry(
+  name: string,
+  registry: JournalDumpRegistry,
+  fingerprint: string | undefined,
+): boolean {
+  return (
+    registry.fileOnlyFingerprints.has(name) &&
+    fingerprint !== undefined &&
+    fingerprint === registry.fileOnlyFingerprints.get(name)
+  )
+}
+
+/** layer 裁决结果：resolved（可入账）/ foreign（非本应用，不入账）/ unresolved（归属未定，不入账）。 */
+type DumpLayerResolution =
+  | { kind: 'resolved'; layer: MinidumpLayer }
+  | { kind: 'foreign' }
+  | { kind: 'unresolved' }
+
+/**
+ * layer 判据（优先序从强到弱）：① ptype 注解（Crashpad 亲写）→ R7 五值映射；
+ * ② 主模块名（OS 加载事实）——只用于排除非本应用 dump（app 派生 Node 子进程
+ * node/fallow 无 ptype，不排除就伪记成 TaiJi renderer 崩溃）；③ 都读不到（含
+ * ModuleList RVA 越窗的大 dump / 非 minidump 文件）→ 归属未定不入账（R5：保守归
+ * renderer 的降级已删除，伪造归属比漏记更有害）。
+ */
+function resolveDumpLayer(
+  header: MinidumpHeaderFacts,
+  annotations: Omit<MinidumpSummary, 'file'>,
+  logger: MinidumpBackfillOptions['logger'],
+  name: string,
+): DumpLayerResolution {
+  if (annotations.ptype !== undefined) return { kind: 'resolved', layer: layerOfPtype(annotations.ptype) }
+  if (header.primaryModuleName === null) {
+    logger?.warn(
+      `[minidump-backfill] unresolved dump skipped (layerBasis unknown`
+        + `${header.processId !== null ? `, pid ${header.processId}` : ''}): ${name}`,
+    )
+    return { kind: 'unresolved' }
+  }
+  if (!isOwnPrimaryModule(header.primaryModuleName)) {
+    logger?.warn(
+      `[minidump-backfill] foreign dump skipped (primary module ${header.primaryModuleName}`
+        + `${header.processId !== null ? `, pid ${header.processId}` : ''}): ${name}`,
+    )
+    return { kind: 'foreign' }
+  }
+  return { kind: 'resolved', layer: 'renderer' }
+}
+
+/** `event=crash` 摘要行 append（reason 归因闭集 + R3 file-only 行指纹携带）。 */
+function appendCrashSummaryRow(
+  journal: CrashJournalWriter,
+  name: string,
+  layer: MinidumpLayer,
+  annotations: Omit<MinidumpSummary, 'file'>,
+  fingerprint: string | undefined,
+): void {
+  // reason 是归因原因闭集（登记 CRASH_JOURNAL_KNOWN_REASONS）：oom = V8 OOM 崩点注解
+  // 在场，minidump = 其余二进制崩溃。ptype 是进程类型维度，原值只进
+  // minidumpSummary.ptype（layer 已由其派生），不塞进 reason 污染归因统计。
+  const reason = annotations.v8OomLocation ? 'oom' : 'minidump'
+  // R3：file-only 摘要行携带 dump 指纹（重试门的事实源）；完整行不携带（永不重填，
+  // 指纹无消费方）。
+  const isFileOnlyRow = !isFullyAttributedSummary(annotations)
+  journal.append({
+    layer,
+    event: 'crash',
+    reason,
+    minidumpSummary: {
+      file: name,
+      ...annotations,
+      ...(isFileOnlyRow && fingerprint !== undefined ? { dumpFingerprint: fingerprint } : {}),
+    },
+  })
 }
 
 /**

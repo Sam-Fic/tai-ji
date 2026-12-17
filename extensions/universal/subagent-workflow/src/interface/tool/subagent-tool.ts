@@ -29,7 +29,12 @@ import type { Static } from "@earendil-works/pi-schema";
 
 import { getSubagentService } from "@zhushanwen/subagent-core";
 import { getModelConfigService } from "@zhushanwen/subagent-core";
-import type { ModelSwitchTarget, SubagentService, SubagentToolResult } from "@zhushanwen/subagent-core";
+import type {
+  ModelSwitchTarget,
+  RunSwitchAggregateResult,
+  SubagentService,
+  SubagentToolResult,
+} from "@zhushanwen/subagent-core";
 import {
   cancelHandler,
   closeHandler,
@@ -498,26 +503,11 @@ const executeSubagentMessage: SubagentMessageExecuteCb = async (
  */
 const executeSubagentSetModel: SubagentSetModelExecuteCb = async (_toolCallId, params) => {
   const service = assertServiceAvailable();
-  const recordId =
-    typeof params.subagentId === "string" && params.subagentId !== "" ? params.subagentId : undefined;
-  const runId = typeof params.runId === "string" && params.runId !== "" ? params.runId : undefined;
-  if ((recordId === undefined) === (runId === undefined)) {
-    throw new Error(
-      "subagent_set_model: exactly one of subagentId (chat subagent) or runId (workflow run) is required. " +
-        "Get ids from subagent_start / subagent_manage {\"action\":\"list\"} / workflow_control status.",
-    );
-  }
-
+  const { recordId, runId } = resolveSetModelTargetIds(params);
+  const modelService = requireModelConfigService();
   // 四象限前置裁决：模型必填（变量名即约束——档位单给无意义）；档位缺省或不可用 →
   // 该模型最高可用档。模型不存在 / 无凭据在此抛出（不产生任何写入）；core setModel
   // 编排内部还会用同一条裁决链再校验一次（预检与真写同源）。
-  const modelService = getModelConfigService();
-  if (!modelService) {
-    throw new Error(
-      "subagents model service not initialized (session_start assembly failed). " +
-        "Recovery: reload this session or restart pi to re-run initialization.",
-    );
-  }
   const resolved = modelService.resolveModel("", {
     model: params.model,
     thinkingLevel: params.thinkingLevel,
@@ -525,11 +515,7 @@ const executeSubagentSetModel: SubagentSetModelExecuteCb = async (_toolCallId, p
   const modelRef = `${resolved.model.provider}/${resolved.model.id}`;
   const thinkingLevel = resolved.thinkingLevel;
 
-  const target: ModelSwitchTarget = recordId !== undefined
-    ? { domain: "chat", record: service.chatActions.getRecordForAction(recordId) }
-    : { domain: "workflow-run", runId: runId as string };
-  const idLabel = recordId ?? (runId as string);
-
+  const { target, idLabel } = resolveSetModelTarget(service, recordId, runId);
   const reply = await service.setModel(
     target,
     { provider: resolved.model.provider, modelId: resolved.model.id },
@@ -544,21 +530,7 @@ const executeSubagentSetModel: SubagentSetModelExecuteCb = async (_toolCallId, p
   const thinkingSeg = thinkingLevel !== undefined ? ` · thinking ${thinkingLevel}` : "";
 
   if (reply.scope === "workflow-run") {
-    const summary = `${idLabel} model → ${modelRef}${thinkingSeg} — ${reply.aggregate.summary}`;
-    return {
-      content: [{
-        type: "text" as const,
-        text: `${summary}\nMembers: ${reply.aggregate.members.length}, failures: ${reply.aggregate.failures.length}`,
-      }],
-      details: {
-        action: "set-model" as const,
-        summary,
-        scope: "workflow-run" as const,
-        ...(runId !== undefined ? { runId } : {}),
-        model: modelRef,
-        ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
-      },
-    };
+    return renderWorkflowRunSetModelReply(idLabel, modelRef, thinkingSeg, thinkingLevel, reply.aggregate, runId);
   }
 
   const chat = reply.reply;
@@ -566,25 +538,120 @@ const executeSubagentSetModel: SubagentSetModelExecuteCb = async (_toolCallId, p
     throw new Error(`subagent_set_model: ${chat.message}`);
   }
   if (chat.kind === "recorded") {
-    // recorded：档位无回读源，如实标「已记录，下一回合生效」+ core 的 notice（原因）。
-    const summary = `${idLabel} model → ${modelRef}${thinkingSeg} (recorded, applies next run)`;
-    return {
-      content: [{ type: "text" as const, text: `${summary}\n${chat.notice}` }],
-      details: {
-        action: "set-model" as const,
-        summary,
-        scope: "recorded" as const,
-        ...(recordId !== undefined ? { subagentId: recordId } : {}),
-        model: modelRef,
-        ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
-      },
-    };
+    return renderRecordedSetModelReply(idLabel, modelRef, thinkingSeg, thinkingLevel, chat.notice, recordId);
   }
 
   // effective：模型已热切（读回值，pi 可能替换同族条目）；档位由 pi 切模型时联动重设，
   // 与解析值不一致时把两者分开报（记录值下一回合生效）。
   const effectiveRef = `${chat.effectiveModel.provider}/${chat.effectiveModel.modelId}`;
-  const liveThinking = chat.effectiveThinkingLevel;
+  return renderEffectiveSetModelReply(
+    idLabel,
+    thinkingLevel,
+    effectiveRef,
+    chat.effectiveThinkingLevel,
+    recordId,
+  );
+};
+
+/** subagent_set_model 目标 id 提取 + 恰好一个互斥裁决（空串视为缺省）。 */
+function resolveSetModelTargetIds(params: Static<typeof SubagentSetModelParams>): {
+  recordId: string | undefined;
+  runId: string | undefined;
+} {
+  const recordId =
+    typeof params.subagentId === "string" && params.subagentId !== "" ? params.subagentId : undefined;
+  const runId = typeof params.runId === "string" && params.runId !== "" ? params.runId : undefined;
+  if ((recordId === undefined) === (runId === undefined)) {
+    throw new Error(
+      "subagent_set_model: exactly one of subagentId (chat subagent) or runId (workflow run) is required. " +
+        "Get ids from subagent_start / subagent_manage {\"action\":\"list\"} / workflow_control status.",
+    );
+  }
+  return { recordId, runId };
+}
+
+/** modelService 缺席 fail-fast（root cause = session_start assembly 失败）。 */
+function requireModelConfigService(): NonNullable<ReturnType<typeof getModelConfigService>> {
+  const modelService = getModelConfigService();
+  if (!modelService) {
+    throw new Error(
+      "subagents model service not initialized (session_start assembly failed). " +
+        "Recovery: reload this session or restart pi to re-run initialization.",
+    );
+  }
+  return modelService;
+}
+
+/** 域分流目标构造：chat 记录（经 chatActions 校验可达）或 workflow-run id。 */
+function resolveSetModelTarget(
+  service: SubagentService,
+  recordId: string | undefined,
+  runId: string | undefined,
+): { target: ModelSwitchTarget; idLabel: string } {
+  const target: ModelSwitchTarget = recordId !== undefined
+    ? { domain: "chat", record: service.chatActions.getRecordForAction(recordId) }
+    : { domain: "workflow-run", runId: runId as string };
+  const idLabel = recordId ?? (runId as string);
+  return { target, idLabel };
+}
+
+/** workflow-run 聚合应答渲染（model = 解析值 ref）。 */
+function renderWorkflowRunSetModelReply(
+  idLabel: string,
+  modelRef: string,
+  thinkingSeg: string,
+  thinkingLevel: string | undefined,
+  aggregate: RunSwitchAggregateResult,
+  runId: string | undefined,
+): AgentToolResult<SubagentSetModelDetails> {
+  const summary = `${idLabel} model → ${modelRef}${thinkingSeg} — ${aggregate.summary}`;
+  return {
+    content: [{
+      type: "text" as const,
+      text: `${summary}\nMembers: ${aggregate.members.length}, failures: ${aggregate.failures.length}`,
+    }],
+    details: {
+      action: "set-model" as const,
+      summary,
+      scope: "workflow-run" as const,
+      ...(runId !== undefined ? { runId } : {}),
+      model: modelRef,
+      ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+    },
+  };
+}
+
+/** recorded 应答渲染：档位无回读源，如实标「已记录，下一回合生效」+ core 的 notice（原因）。 */
+function renderRecordedSetModelReply(
+  idLabel: string,
+  modelRef: string,
+  thinkingSeg: string,
+  thinkingLevel: string | undefined,
+  notice: string,
+  recordId: string | undefined,
+): AgentToolResult<SubagentSetModelDetails> {
+  const summary = `${idLabel} model → ${modelRef}${thinkingSeg} (recorded, applies next run)`;
+  return {
+    content: [{ type: "text" as const, text: `${summary}\n${notice}` }],
+    details: {
+      action: "set-model" as const,
+      summary,
+      scope: "recorded" as const,
+      ...(recordId !== undefined ? { subagentId: recordId } : {}),
+      model: modelRef,
+      ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+    },
+  };
+}
+
+/** effective 应答渲染（model = 热切读回值 ref）：档位读回与记录值不一致时分报两值。 */
+function renderEffectiveSetModelReply(
+  idLabel: string,
+  thinkingLevel: string | undefined,
+  effectiveRef: string,
+  liveThinking: string,
+  recordId: string | undefined,
+): AgentToolResult<SubagentSetModelDetails> {
   const sameThinking = thinkingLevel === undefined || thinkingLevel === liveThinking;
   const summary = sameThinking
     ? `${idLabel} model → ${effectiveRef}${thinkingLevel !== undefined ? ` · thinking ${liveThinking}` : ""} (effective now)`
@@ -600,4 +667,4 @@ const executeSubagentSetModel: SubagentSetModelExecuteCb = async (_toolCallId, p
       ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
     },
   };
-};
+}

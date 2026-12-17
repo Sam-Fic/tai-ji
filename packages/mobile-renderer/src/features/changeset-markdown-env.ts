@@ -95,29 +95,14 @@ export function createChangesetMarkdownEnv(messages: Ref<Message[]>): ComputedRe
     lastSeenLen = len
     lastSeenTail = tail
 
-    // 全扫：只提取带 fileChanges 的消息（单条提取走 msgPathsCache）
-    const sources: Message[] = []
-    const sourcePaths: (readonly string[])[] = []
-    for (const m of msgs) {
-      if (m.role !== 'assistant' || !m.fileChanges) continue
-      let paths = msgPathsCache.get(m)
-      if (paths === undefined) {
-        paths = m.fileChanges.map((c) => c.filePath)
-        msgPathsCache.set(m, paths)
-      }
-      sources.push(m)
-      sourcePaths.push(paths)
-    }
+    const { sources, sourcePaths } = scanChangesetSources(msgs, msgPathsCache)
 
     // 引用序列全等 ⇒ 单条路径全等 ⇒ 拼接与键必然不变：跳过排序与序列化，集合原样复用
     const sameSources =
       sources.length === lastSources.length && sources.every((m, i) => m === lastSources[i])
     if (!sameSources) {
       lastSources = sources
-      const flat: string[] = []
-      for (const paths of sourcePaths) {
-        for (const p of paths) flat.push(p)
-      }
+      const flat = flattenSourcePaths(sourcePaths)
       const key = memoKeyOf(flat)
       if (key !== lastKey) {
         lastFilePaths = new Set(flat)
@@ -127,4 +112,33 @@ export function createChangesetMarkdownEnv(messages: Ref<Message[]>): ComputedRe
     }
     return { filePaths: lastFilePaths, localFiles: lastLocalFiles }
   })
+}
+
+/** 全扫：只提取带 fileChanges 的消息（单条提取走 msgPathsCache——同一消息引用一次成算）。 */
+function scanChangesetSources(
+  msgs: readonly Message[],
+  cache: WeakMap<Message, readonly string[]>,
+): { sources: Message[]; sourcePaths: (readonly string[])[] } {
+  const sources: Message[] = []
+  const sourcePaths: (readonly string[])[] = []
+  for (const m of msgs) {
+    if (m.role !== 'assistant' || !m.fileChanges) continue
+    let paths = cache.get(m)
+    if (paths === undefined) {
+      paths = m.fileChanges.map((c) => c.filePath)
+      cache.set(m, paths)
+    }
+    sources.push(m)
+    sourcePaths.push(paths)
+  }
+  return { sources, sourcePaths }
+}
+
+/** 变更集条目 filePath 平铺（sourcePaths 按消息序拼接）。 */
+function flattenSourcePaths(sourcePaths: readonly (readonly string[])[]): string[] {
+  const flat: string[] = []
+  for (const paths of sourcePaths) {
+    for (const p of paths) flat.push(p)
+  }
+  return flat
 }

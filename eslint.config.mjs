@@ -421,6 +421,16 @@ export default [
       'max-lines': 'off',
     },
   },
+  // minidump-backfill：启动回填单管线（扫描/幂等门/layer 裁决/append 回读）+ minidump
+  // 二进制解析同文件。complexity-gate 修复（backfillMinidumpSummaries cy 21→编排层）把
+  // 幂等门/layer 裁决/append 行提为同文件 helper，折算 514 > 500 微超——按「微超即提额，
+  // 保留软上限告警」同型先例提额 520，超限即再暴露。
+  {
+    files: ['apps/electron/main/diagnostics/minidump-backfill.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 520, skipBlankLines: true, skipComments: true }],
+    },
+  },
   // [HISTORICAL] logger.ts 是 runtime 日志设施的唯一聚合点：主日志 / pi session tee（createPiSessionLog）
   // / pi-subagent 镜像 tee（createPiSubagentLog，pi-subagent-*）/ pi-crash 与 plugin-crash 写者
   // （共享 createPiStreamWriter 轮转，2026-09-11 u9 tee size 轮转）+ 内存水位打点与

@@ -72,20 +72,8 @@ export function handleHeapSampleReport(event: HeapSampleEventLike, payload: unkn
       webContentsId,
       trigger: payload.trigger,
       at: payload.at,
-      ...(payload.usedJSHeapSize !== undefined ? { usedJSHeapSize: payload.usedJSHeapSize } : {}),
-      ...(payload.jsHeapSizeLimit !== undefined ? { jsHeapSizeLimit: payload.jsHeapSizeLimit } : {}),
-      ...(payload.totalJSHeapSize !== undefined ? { totalJSHeapSize: payload.totalJSHeapSize } : {}),
-      ...(payload.activeSessionId ? { sessionId: payload.activeSessionId } : {}),
-      ...(payload.sessionCount !== undefined ? { sessionCount: payload.sessionCount } : {}),
-      ...(payload.partitionCount !== undefined ? { partitionCount: payload.partitionCount } : {}),
-      ...(payload.hydratedCount !== undefined ? { hydratedCount: payload.hydratedCount } : {}),
-      ...(payload.messageEntryCounts ? { messageEntryCounts: payload.messageEntryCounts } : {}),
-      ...(payload.mainPartitionCount !== undefined ? { mainPartitionCount: payload.mainPartitionCount } : {}),
-      ...(payload.virtualPartitionCount !== undefined ? { virtualPartitionCount: payload.virtualPartitionCount } : {}),
-      ...(payload.foldStateCount !== undefined ? { foldStateCount: payload.foldStateCount } : {}),
-      ...(payload.entryStateCount !== undefined ? { entryStateCount: payload.entryStateCount } : {}),
-      ...(payload.lruTrackedCount !== undefined ? { lruTrackedCount: payload.lruTrackedCount } : {}),
-      ...(payload.totalMessages !== undefined ? { totalMessages: payload.totalMessages } : {}),
+      ...buildHeapPrimaryLogFields(payload),
+      ...buildHeapDerivedCountLogFields(payload),
       ...(workingSetSizeKB !== undefined ? { workingSetSizeKB } : {}),
       ...(mainMemory.mainRssBytes !== undefined ? { mainRssBytes: mainMemory.mainRssBytes } : {}),
       ...(mainMemory.mainHeapUsedBytes !== undefined ? { mainHeapUsedBytes: mainMemory.mainHeapUsedBytes } : {}),
@@ -93,6 +81,32 @@ export function handleHeapSampleReport(event: HeapSampleEventLike, payload: unkn
   // eslint-disable-next-line taste/no-silent-catch -- 诊断通道自身故障不得外抛成 invoke rejection（对齐 renderer-log-handler 容错契约）
   } catch {
     // no-op
+  }
+}
+
+/** 堆水位主字段组（在场才写：undefined = 合法缺席，「不知道 ≠ 没打点」）。 */
+function buildHeapPrimaryLogFields(payload: RendererHeapSample): Record<string, unknown> {
+  return {
+    ...(payload.usedJSHeapSize !== undefined ? { usedJSHeapSize: payload.usedJSHeapSize } : {}),
+    ...(payload.jsHeapSizeLimit !== undefined ? { jsHeapSizeLimit: payload.jsHeapSizeLimit } : {}),
+    ...(payload.totalJSHeapSize !== undefined ? { totalJSHeapSize: payload.totalJSHeapSize } : {}),
+    ...(payload.activeSessionId ? { sessionId: payload.activeSessionId } : {}),
+    ...(payload.sessionCount !== undefined ? { sessionCount: payload.sessionCount } : {}),
+    ...(payload.partitionCount !== undefined ? { partitionCount: payload.partitionCount } : {}),
+    ...(payload.hydratedCount !== undefined ? { hydratedCount: payload.hydratedCount } : {}),
+    ...(payload.messageEntryCounts ? { messageEntryCounts: payload.messageEntryCounts } : {}),
+  }
+}
+
+/** F11/Stage 3 细分计数字段组（在场才写）。 */
+function buildHeapDerivedCountLogFields(payload: RendererHeapSample): Record<string, unknown> {
+  return {
+    ...(payload.mainPartitionCount !== undefined ? { mainPartitionCount: payload.mainPartitionCount } : {}),
+    ...(payload.virtualPartitionCount !== undefined ? { virtualPartitionCount: payload.virtualPartitionCount } : {}),
+    ...(payload.foldStateCount !== undefined ? { foldStateCount: payload.foldStateCount } : {}),
+    ...(payload.entryStateCount !== undefined ? { entryStateCount: payload.entryStateCount } : {}),
+    ...(payload.lruTrackedCount !== undefined ? { lruTrackedCount: payload.lruTrackedCount } : {}),
+    ...(payload.totalMessages !== undefined ? { totalMessages: payload.totalMessages } : {}),
   }
 }
 

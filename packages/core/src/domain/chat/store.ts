@@ -782,22 +782,48 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * 对外数据结构与 commitMessages 签名零改动。
    */
   function rebuildFileLogProjection(sessionId: string, st: SessionFoldState, mode: 'full' | 'incremental' = 'incremental'): void {
+    projectBaseLayer(st)
+    projectPendingLayer(st)
+    const next = [...st.projectedBase, ...st.projectedPending]
+    appendInflightLayer(st, next)
+    mergeNoticeProjections(sessionId, st, next)
+    // [0 变更早退] 与当前分区逐项引用比较——全同（重复确认 / 无变化帧）零 commitMessages。
+    const prev = messages.value.get(sessionId)?.value
+    if (prev !== undefined && sameMessageRefs(prev, next)) {
+      dispatchFileChangeRecords(sessionId, st, mode)
+      return
+    }
+    commitMessages(messages, sessionId, next)
+    dispatchFileChangeRecords(sessionId, st, mode)
+  }
+
+  /** base 层投影（脏位驱动）：sortedOrdinals 升序展开，每条经截断缓存（命中零 encode）。 */
+  function projectBaseLayer(st: SessionFoldState): void {
     if (st.baseDirty) {
       st.projectedBase = st.sortedOrdinals.map((ordinal) =>
         truncateToolOutputCached(st.persistent.get(ordinal)!, mainProjectedCache))
       st.baseDirty = false
     }
+  }
+
+  /** pending 层投影（脏位驱动）。[filelog M1] masked 本地项不出投影（正文留待确认层供超阈值正文提升 capturePromotedBody） */
+  function projectPendingLayer(st: SessionFoldState): void {
     if (st.pendingDirty) {
-      // [filelog M1] masked 本地项不出投影（正文留待确认层供超阈值正文提升 capturePromotedBody）
       st.projectedPending = [...st.pending]
         .filter(([key]) => st.localUser.get(key)?.masked !== true)
         .map(([, message]) => truncateToolOutputCached(message, mainProjectedCache))
       st.pendingDirty = false
     }
-    const next = [...st.projectedBase, ...st.projectedPending]
+  }
+
+  function appendInflightLayer(st: SessionFoldState, next: Message[]): void {
     for (const message of st.inflightMessages.values()) {
       next.push(truncateToolOutputCached(message, mainProjectedCache))
     }
+  }
+
+  /** notices 段：按 afterOrdinal 升序逐条并入投影（record 引用复用缓存 + 位置插入）。 */
+  function mergeNoticeProjections(sessionId: string, st: SessionFoldState, next: Message[]): void {
     const notices = [...st.notices.entries()]
       .sort((a, b) => a[1].afterOrdinal - b[1].afterOrdinal)
     for (const [key, notice] of notices) {
@@ -814,21 +840,18 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       if (cached === undefined || cached.record !== notice) {
         st.projectedNotices.set(key, { record: notice, message })
       }
-      let insertAt = 0
-      for (let index = 0; index < next.length; index += 1) {
-        const ordinal = next[index]!.ordinal
-        if (ordinal !== undefined && ordinal <= notice.afterOrdinal) insertAt = index + 1
-      }
-      next.splice(insertAt, 0, message)
+      next.splice(noticeInsertionIndex(next, notice.afterOrdinal), 0, message)
     }
-    // [0 变更早退] 与当前分区逐项引用比较——全同（重复确认 / 无变化帧）零 commitMessages。
-    const prev = messages.value.get(sessionId)?.value
-    if (prev !== undefined && sameMessageRefs(prev, next)) {
-      dispatchFileChangeRecords(sessionId, st, mode)
-      return
+  }
+
+  /** notice 插入位：投影数组中最后一个 ordinal ≤ notice.afterOrdinal 的消息之后。 */
+  function noticeInsertionIndex(next: Message[], afterOrdinal: number): number {
+    let insertAt = 0
+    for (let index = 0; index < next.length; index += 1) {
+      const ordinal = next[index]!.ordinal
+      if (ordinal !== undefined && ordinal <= afterOrdinal) insertAt = index + 1
     }
-    commitMessages(messages, sessionId, next)
-    dispatchFileChangeRecords(sessionId, st, mode)
+    return insertAt
   }
 
   function persistentTailMessages(st: SessionFoldState, limit: number): Message[] {
@@ -940,33 +963,15 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   }
 
   function applyFileLogPrepend(sessionId: string, st: SessionFoldState, snapshot: HistorySnapshot, window?: HistoryWindow): void {
-    const incoming = snapshot.pathVersion
-    if (incoming === undefined) {
-      console.warn('[chat] file-log prepend missing pathVersion', { sessionId })
-      return
-    }
-    if (st.pathVersion !== undefined && (st.pathVersion.instance !== incoming.instance || st.pathVersion.n !== incoming.n)) {
-      console.warn('[chat] stale file-log prepend rejected', { sessionId, pathVersion: incoming })
-      return
-    }
+    const incoming = prependIncomingPathVersion(sessionId, st, snapshot)
+    if (incoming === undefined) return
     // case A（已有 pathVersion 基线）：windowStart = 既有窗口首序号，页消息必然更低，
     // ordinal 边界排除挡住越界/迟到页；case B（fileLogMode 已置位、尚无快照基线）：页只
     // 覆盖最旧确认之前的更早历史，与确认层 ordinal 空间不相交，页首 ordinal == 页自带
     // windowStartOrdinal——按边界排除会把整页丢弃，只按已持有判重。
     const hasBaseline = st.pathVersion !== undefined
     const windowStart = hasBaseline ? st.windowStartOrdinal : snapshot.windowStartOrdinal ?? 0
-    const additions = new Map<number, Message>()
-    for (const message of snapshot.messages) {
-      if (message.ordinal === undefined) {
-        console.warn('[chat] file-log prepend message missing ordinal', { sessionId, id: message.id })
-        continue
-      }
-      if ((hasBaseline && message.ordinal >= windowStart) || st.persistent.has(message.ordinal)) continue
-      additions.set(message.ordinal, { ...message })
-    }
-    for (const [ordinal, message] of additions) st.persistent.set(ordinal, message)
-    // [E1 分层增量] 持久层键集/累积态随前插重建（冷路径全量，投影重算由脏位驱动）
-    for (const message of additions.values()) st.persistentIds.set(message.piEntryId ?? message.id, message.ordinal!)
+    mergePrependAdditions(sessionId, st, snapshot, hasBaseline, windowStart)
     rebuildSortedOrdinals(st)
     st.baseDirty = true
     rescanDerivedToolState(st)
@@ -979,6 +984,41 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     rebuildFileLogProjection(sessionId, st)
     if (window) setHistoryWindow(sessionId, window)
     lruTouch(sessionId)
+  }
+
+  /** prepend 基线校验：pathVersion 缺席 / 陈旧（instance 或 n 不匹配）拒收并告警，返回 undefined。 */
+  function prependIncomingPathVersion(sessionId: string, st: SessionFoldState, snapshot: HistorySnapshot): PathVersion | undefined {
+    const incoming = snapshot.pathVersion
+    if (incoming === undefined) {
+      console.warn('[chat] file-log prepend missing pathVersion', { sessionId })
+      return undefined
+    }
+    if (st.pathVersion !== undefined && (st.pathVersion.instance !== incoming.instance || st.pathVersion.n !== incoming.n)) {
+      console.warn('[chat] stale file-log prepend rejected', { sessionId, pathVersion: incoming })
+      return undefined
+    }
+    return incoming
+  }
+
+  /** 前插页收集与落层：判重收集 → 写入持久层 → 持久层键集同步（[E1 分层增量] 冷路径全量，投影重算由脏位驱动）。 */
+  function mergePrependAdditions(
+    sessionId: string,
+    st: SessionFoldState,
+    snapshot: HistorySnapshot,
+    hasBaseline: boolean,
+    windowStart: number,
+  ): void {
+    const additions = new Map<number, Message>()
+    for (const message of snapshot.messages) {
+      if (message.ordinal === undefined) {
+        console.warn('[chat] file-log prepend message missing ordinal', { sessionId, id: message.id })
+        continue
+      }
+      if ((hasBaseline && message.ordinal >= windowStart) || st.persistent.has(message.ordinal)) continue
+      additions.set(message.ordinal, { ...message })
+    }
+    for (const [ordinal, message] of additions) st.persistent.set(ordinal, message)
+    for (const message of additions.values()) st.persistentIds.set(message.piEntryId ?? message.id, message.ordinal!)
   }
 
   function reportSnapshotInconsistency(message: string): void {
@@ -1364,8 +1404,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     const identity = readConfirmationIdentity(payload)
     if (identity === undefined) return
     const { ordinal, entryId } = identity
-    const key = typeof payload['key'] === 'string' ? payload['key'] : undefined
-    const type = typeof payload['type'] === 'string' ? payload['type'] : undefined
+    const { key, type } = readConfirmationKeyAndType(payload)
     const rawEntry = payload['entry']
     if (hasMalformedMessageShape(rawEntry)) {
       console.warn('[chat] entry_appended with malformed message shape dropped', { sessionId, entryId, ordinal }) // PRUNE2-A2-5-SHAPE-GUARD
@@ -1378,11 +1417,43 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // 键别名登记先于幂等早退（filelog F08）：序号已在持久层的重复确认也要登记 alias，
     // 否则后续快照改用 runtime alias 时同一 runtime 生命周期内消息 id 漂移。
     if (key !== undefined) st.aliases.set(entryId, key)
+    if (isConfirmationDroppedOutsideLayer(sessionId, st, ordinal, entryId, type, removedTemporary)) return
+    if (ordinal <= st.watermark) {
+      console.debug('[chat] late-lower-ordinal backfill', {
+        sessionId,
+        ordinal,
+        entryId,
+        type,
+        windowStartOrdinal: st.windowStartOrdinal,
+        watermark: st.watermark,
+      })
+    }
+    applyConfirmedEntryPayload(sessionId, st, rawEntry, key, ordinal, entryId, type, promotedBody)
+    st.watermark = Math.max(st.watermark, ordinal)
+    settleConfirmation(sessionId, st)
+  }
+
+  /** 确认帧 key / type 字段读取（字符串守卫，非字符串归 undefined）。 */
+  function readConfirmationKeyAndType(payload: Record<string, unknown>): { key: string | undefined; type: string | undefined } {
+    const key = typeof payload['key'] === 'string' ? payload['key'] : undefined
+    const type = typeof payload['type'] === 'string' ? payload['type'] : undefined
+    return { key, type }
+  }
+
+  /** [缺口⑥] 两类不落层早退（重复确认幂等命中 / 窗口外 late-lower-ordinal）：确实删过临时层才提交投影清理。 */
+  function isConfirmationDroppedOutsideLayer(
+    sessionId: string,
+    st: SessionFoldState,
+    ordinal: number,
+    entryId: string,
+    type: string | undefined,
+    removedTemporary: boolean,
+  ): boolean {
     if (st.persistent.has(ordinal)) {
       // [缺口⑥] 重复确认幂等命中：仅当确实移除了临时层（投影残余需要清理）才重投影；
       // 否则零分配 no-op（removePendingAndInflight 未删任何项 = 状态零变化）。
       if (removedTemporary) settleConfirmation(sessionId, st)
-      return
+      return true
     }
     if (ordinal < st.windowStartOrdinal) {
       console.warn('[chat] late-lower-ordinal outside-window dropped', {
@@ -1395,18 +1466,22 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       })
       // 同缺口⑥：窗口外行只清待确认态——确实删过临时层才提交投影清理
       if (removedTemporary) settleConfirmation(sessionId, st)
-      return
+      return true
     }
-    if (ordinal <= st.watermark) {
-      console.debug('[chat] late-lower-ordinal backfill', {
-        sessionId,
-        ordinal,
-        entryId,
-        type,
-        windowStartOrdinal: st.windowStartOrdinal,
-        watermark: st.watermark,
-      })
-    }
+    return false
+  }
+
+  /** 落层双分支：带 entry 走确认入口（bash 执行态清除点挂此路径）；无 entry 走超阈值正文提升（filelog F03/R3）。 */
+  function applyConfirmedEntryPayload(
+    sessionId: string,
+    st: SessionFoldState,
+    rawEntry: unknown,
+    key: string | undefined,
+    ordinal: number,
+    entryId: string,
+    type: string | undefined,
+    promotedBody: Message | undefined,
+  ): void {
     if (rawEntry !== undefined) {
       // [dmg-r1-1] filelog 的 bash 执行态清除点：bashExecution entry 的确认即终态落地。
       // 该帧（message.bashResult）在本分区不派发 legacy effects（其 effect 会构造同一
@@ -1430,8 +1505,6 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       insertOrdinalSorted(st, ordinal)
       st.baseDirty = true
     }
-    st.watermark = Math.max(st.watermark, ordinal)
-    settleConfirmation(sessionId, st)
   }
 
   function messageFromEntry(entry: PiEntry, key: string): Message | undefined {
@@ -1675,67 +1748,97 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * joinBlockChunks 重建 content。全 no-op（偏移不匹配 / 已闭合 / 新建块 from > 0）
    * 返回 undefined（调用方零 commitMessages 早退）。
    */
+  /** [H1 批内单次 join] 批内 delta 累加器：chunks 只追加不物化，批尾对受影响块单次 join。 */
+  type DeltaBatchAccumulator = {
+    message: Message
+    textChunks: { chunks: string[]; len: number } | undefined
+    textTouched: boolean
+    thinking: NonNullable<Message['thinking']> | undefined
+    thinkingAcc: Map<number, { index: number; chunks: string[]; len: number }>
+    thinkingTouched: boolean
+  }
+
   function applyDeltaBatchToInflight(message: Message, deltas: Delta[]): Message | undefined {
-    let textChunks: { chunks: string[]; len: number } | undefined
-    let textTouched = false
-    let thinking: NonNullable<Message['thinking']> | undefined
-    const thinkingAcc = new Map<number, { index: number; chunks: string[]; len: number }>()
-    let thinkingTouched = false
+    const acc: DeltaBatchAccumulator = {
+      message,
+      textChunks: undefined,
+      textTouched: false,
+      thinking: undefined,
+      thinkingAcc: new Map(),
+      thinkingTouched: false,
+    }
     for (const delta of deltas) {
       if (delta.type === 'text') {
-        if (textChunks === undefined) {
-          textChunks = message.textChunks ?? {
-            chunks: message.content === '' ? [] : [message.content as string],
-            len: typeof message.content === 'string' ? message.content.length : 0,
-          }
-        }
-        if (textChunks.len !== delta.from) continue // 偏移不匹配：该条丢弃（与单条版同语义）
-        textChunks = { chunks: [...textChunks.chunks, delta.text], len: textChunks.len + delta.text.length }
-        textTouched = true
+        applyTextDeltaToBatch(acc, delta)
         continue
       }
-      const acc = thinkingAcc.get(delta.contentIndex)
-      if (acc !== undefined) {
-        if (acc.len !== delta.from) continue
-        acc.chunks.push(delta.text)
-        acc.len += delta.text.length
-        continue
-      }
-      if (thinking === undefined) thinking = [...(message.thinking ?? [])]
-      const index = thinking.findIndex((block) => block.contentIndex === delta.contentIndex)
-      if (index < 0) {
-        // [缺口③] 新建 thinking 块首帧 from === 0 门（与 text 分支对称）
-        if (delta.from !== 0) continue
-        const block = {
-          id: `th-${message.id}-${delta.contentIndex}`,
-          content: delta.text,
-          collapsed: false,
-          startTime: Date.now(),
-          contentIndex: delta.contentIndex,
-          chunks: { chunks: [delta.text], len: delta.text.length },
-        }
-        thinking.push(block)
-        thinkingAcc.set(delta.contentIndex, { index: thinking.length - 1, chunks: [delta.text], len: delta.text.length })
-        thinkingTouched = true
-        continue
-      }
-      const block = thinking[index]!
-      const chunks = block.chunks ?? { chunks: block.content === '' ? [] : [block.content], len: block.content.length }
-      if (chunks.len !== delta.from) continue
-      thinkingAcc.set(delta.contentIndex, { index, chunks: [...chunks.chunks, delta.text], len: chunks.len + delta.text.length })
-      thinkingTouched = true
+      applyThinkingDeltaToBatch(acc, delta)
     }
-    if (!textTouched && !thinkingTouched) return undefined
+    if (!acc.textTouched && !acc.thinkingTouched) return undefined
+    return materializeDeltaBatch(message, acc)
+  }
+
+  /** text 增量累积：懒初始化基线（偏移门 = 基线 len === delta.from），追加后不物化。 */
+  function applyTextDeltaToBatch(acc: DeltaBatchAccumulator, delta: Delta): void {
+    if (acc.textChunks === undefined) {
+      const message = acc.message
+      acc.textChunks = message.textChunks ?? {
+        chunks: message.content === '' ? [] : [message.content as string],
+        len: typeof message.content === 'string' ? message.content.length : 0,
+      }
+    }
+    if (acc.textChunks.len !== delta.from) return // 偏移不匹配：该条丢弃（与单条版同语义）
+    acc.textChunks = { chunks: [...acc.textChunks.chunks, delta.text], len: acc.textChunks.len + delta.text.length }
+    acc.textTouched = true
+  }
+
+  /** thinking 增量累积：既有块续写 / 新建块（首帧 from === 0 门）各自登记累加器。 */
+  function applyThinkingDeltaToBatch(acc: DeltaBatchAccumulator, delta: Delta): void {
+    const accEntry = acc.thinkingAcc.get(delta.contentIndex)
+    if (accEntry !== undefined) {
+      if (accEntry.len !== delta.from) return
+      accEntry.chunks.push(delta.text)
+      accEntry.len += delta.text.length
+      return
+    }
+    if (acc.thinking === undefined) acc.thinking = [...(acc.message.thinking ?? [])]
+    const thinking = acc.thinking
+    const index = thinking.findIndex((block) => block.contentIndex === delta.contentIndex)
+    if (index < 0) {
+      // [缺口③] 新建 thinking 块首帧 from === 0 门（与 text 分支对称）
+      if (delta.from !== 0) return
+      const block = {
+        id: `th-${acc.message.id}-${delta.contentIndex}`,
+        content: delta.text,
+        collapsed: false,
+        startTime: Date.now(),
+        contentIndex: delta.contentIndex,
+        chunks: { chunks: [delta.text], len: delta.text.length },
+      }
+      thinking.push(block)
+      acc.thinkingAcc.set(delta.contentIndex, { index: thinking.length - 1, chunks: [delta.text], len: delta.text.length })
+      acc.thinkingTouched = true
+      return
+    }
+    const block = thinking[index]!
+    const chunks = block.chunks ?? { chunks: block.content === '' ? [] : [block.content], len: block.content.length }
+    if (chunks.len !== delta.from) return
+    acc.thinkingAcc.set(delta.contentIndex, { index, chunks: [...chunks.chunks, delta.text], len: chunks.len + delta.text.length })
+    acc.thinkingTouched = true
+  }
+
+  /** 批尾物化：受影响块单次 joinBlockChunks 重建 content / thinking。 */
+  function materializeDeltaBatch(message: Message, acc: DeltaBatchAccumulator): Message | undefined {
     let result = message
-    if (textTouched) {
+    if (acc.textTouched) {
       // 批尾单次物化：joinBlockChunks 一次重建 content
-      result = { ...result, content: joinBlockChunks(textChunks!), textChunks: textChunks! }
+      result = { ...result, content: joinBlockChunks(acc.textChunks!), textChunks: acc.textChunks! }
     }
-    if (thinkingTouched) {
-      const arr = thinking!
-      for (const acc of thinkingAcc.values()) {
-        const blockChunks = { chunks: acc.chunks, len: acc.len }
-        arr[acc.index] = { ...arr[acc.index]!, content: joinBlockChunks(blockChunks), chunks: blockChunks }
+    if (acc.thinkingTouched) {
+      const arr = acc.thinking!
+      for (const accEntry of acc.thinkingAcc.values()) {
+        const blockChunks = { chunks: accEntry.chunks, len: accEntry.len }
+        arr[accEntry.index] = { ...arr[accEntry.index]!, content: joinBlockChunks(blockChunks), chunks: blockChunks }
       }
       result = { ...result, thinking: arr }
     }
