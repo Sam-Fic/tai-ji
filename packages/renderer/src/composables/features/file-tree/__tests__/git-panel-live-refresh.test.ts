@@ -395,3 +395,29 @@ describe('commit 回执跨会话（P1-3）', () => {
     expect(git.error.value).toBe('')
   })
 })
+
+// R1-4：pending / 写操作在途按 sessionId 分区（A 在途不锁 B 的按钮与 refresh）
+describe('pending / opInFlight 按 sessionId 分区（R1-4）', () => {
+  it('A 的 commit 在途 → 切到 B：B 的 pending 为 false 且 B 的 git.status 正常发起', async () => {
+    const { sidRef, git } = mountHost('s-a')
+    await settle()
+    git.commitMsg.value = 'fix: a'
+    await nextTick()
+
+    let rejectCommit: (e: Error) => void = () => {}
+    mockGitCommit.mockImplementation(() => new Promise((_resolve, reject) => { rejectCommit = reject }))
+    const pendingOp = git.commit()
+    await vi.waitFor(() => expect(mockGitCommit).toHaveBeenCalledTimes(1))
+    expect(git.pending.value).toBe(true)
+
+    mockGitStatus.mockClear()
+    sidRef.value = 's-b'
+    await settle()
+    expect(git.pending.value).toBe(false)
+    expect(mockGitStatus.mock.calls.some((c) => c[0] === 's-b')).toBe(true)
+
+    rejectCommit(new Error('hooks rejected'))
+    await expect(pendingOp).resolves.toBe(false)
+    await settle()
+  })
+})

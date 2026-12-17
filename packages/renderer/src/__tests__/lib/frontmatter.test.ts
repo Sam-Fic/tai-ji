@@ -63,6 +63,23 @@ describe('parseFrontmatter', () => {
     expect(r.body).toBe('body')
   })
 
+  it('合法 YAML 引号键（changeset `"@scope/pkg": minor`）：仍识别为 frontmatter 且键已剥引号（R1-6）', () => {
+    const r = parseFrontmatter('---\n"@zhushanwen/pi-base-tool-enhance": minor\n---\n\nchange body\n')
+    expect(r.frontmatter).toBe('---\n"@zhushanwen/pi-base-tool-enhance": minor\n---\n')
+    expect(r.entries).toEqual([{ key: '@zhushanwen/pi-base-tool-enhance', value: 'minor' }])
+    expect(r.body).toBe('\nchange body\n')
+  })
+
+  it('单引号键与含斜杠的裸键：均可解析（R1-6）', () => {
+    const r = parseFrontmatter("---\n'x': y\nscope/pkg: patch\n---\nbody")
+    expect(r.frontmatter).not.toBeNull()
+    expect(r.entries).toEqual([
+      { key: 'x', value: 'y' },
+      { key: 'scope/pkg', value: 'patch' },
+    ])
+    expect(r.body).toBe('body')
+  })
+
   it('首行像键值的 `---` 块（如 key: value 被误判为正文分隔线）仍按 frontmatter 解析', () => {
     const r = parseFrontmatter('---\na: b\n---\n\nparagraph\n\n---\n')
     expect(r.frontmatter).toBe('---\na: b\n---\n')

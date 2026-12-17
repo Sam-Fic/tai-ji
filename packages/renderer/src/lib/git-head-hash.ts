@@ -7,8 +7,12 @@
  *
  * 覆盖两类 .git 形态：
  * - 普通仓库：`.git` 目录，HEAD / refs / packed-refs 直接位于 `.git` 下；
- * - worktree / submodule：`.git` 是文本指针文件（`gitdir: <path>`）——HEAD 与独立 refs 从
- *   指针指向的 gitdir 读；commondir 文件在场时共享 refs / packed-refs 从 commondir 读。
+ * - submodule / 指针文件：`.git` 是文本指针文件（`gitdir: <path>`）——HEAD 与独立 refs 从
+ *   指针指向的 gitdir 读（cwd 内 gitdir 经 file.read 直读）；commondir 文件在场时共享
+ *   refs / packed-refs 从 commondir 读。
+ * 真实 runtime FileService.readFile 有 cwd 守门（cwd 外路径拒绝）：worktree 的 gitdir 通常
+ * 落在 cwd 之外（bare repo + worktree 布局），此类读取失败一律优雅降级返回 null（toast 回退
+ * 无 hash 文案），待 runtime 暴露 worktree gitdir 读取面后自然可用。
  */
 import * as fileApi from '@taiji/core/transport/api/domains/file'
 

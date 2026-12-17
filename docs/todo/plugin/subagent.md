@@ -384,8 +384,9 @@ subagent 是第 4 个；`drawerTab` 来源 `:386 useDrawerControl().activeTab`�
 - `useSubagentTabData.ts`（210 行）：`loadSubagentData`（拉历史 + 订阅流 + outcome 兜底 + task 气泡种入）、
   `stopSubagentStream`、`loadError`；`STREAM_SCOPE='drawer:subagent'`（`:67`）；
   deps 契约见 `:41-59`（`streamScope` 可选，overlay 用独立 token 防互停）。
-- `useSubagentDrawerTabs.ts`（70 行）：二级 tab 编排（`:43 openDrawerTab`、`:60 clearSubagentSelection`、
-  `:66 closeDrawerIfTabsEmpty`）。
+- `useSubagentDrawerTabs.ts`（87 行）：二级 tab 编排（`:47 openDrawerTab` 选中入口开 tab、`:53 activate`
+  点击激活、`:62 close` 关 tab——关最后二级 tab 时 `:70 clearSubagentSelection` 清 core 选中态并停流，
+  保留抽屉空态供「重新打开」（不再关空收敛）、`:79 reopenLastClosed` 空态恢复）。
 - `subagent-composer-lane.ts`（154 行）：`isSubagentComposerEligible`（`:50`）、
   `useSubagentComposerLane`（`:57`，发送 `:81 subagentAction('message')`、中止 `:97 cancelSubagent`）、
   `wireSubagentLaneTerminals`（`:136`）。
@@ -411,10 +412,10 @@ subagent 是第 4 个；`drawerTab` 来源 `:386 useDrawerControl().activeTab`�
 | L3-6 | `SubagentTab` 标题栏专属布局 | `SubagentTab.vue:80-150`（71 行） | 引擎 badge / stopReason / 模型切换 / 来源标注，四类专属元信息 |
 | L3-7 | `MessageStream` 挂载（对话流复用） | `SubagentTab.vue:212-217` | **不可替代资产**（见 §7.1 缺口 1） |
 | L3-8 | `Composer` subagent 车道挂载 | `SubagentTab.vue:224-226` + `subagent-composer-lane.ts:50,57,136` | 发送/中止分流到 `session.subagentAction` |
-| L3-9 | 二级 tab 条 + 关闭编排 | `SubagentTab.vue:26-62` + `useSubagentDrawerTabs.ts:43,60,66` | 多 subagent 并行、关空关抽屉 |
+| L3-9 | 二级 tab 条 + 关闭编排 | `SubagentTab.vue:26-62` + `useSubagentDrawerTabs.ts:47,65,70` | 多 subagent 并行、关最后二级 tab 保留抽屉空态（不再关空收敛） |
 | L3-10 | 五类状态提示条 | `SubagentTab.vue:156-205`（只读/coarse/降级/错误/outcome） | 非 pi 引擎降级语义专属 |
 | L3-11 | selection 分区写入 | `core/domain/drawer/selection/subagent.ts:23,53,62` + `drawer/coordination.ts:74-77` | `selectedSubagentId` per-session 分区 |
-| L3-12 | 数据编排三件套 | `useSubagentTabData.ts`(210) + `useSubagentDrawerTabs.ts`(70) + `useSubagentModel.ts`(368) | 虚拟 id 三段式管线 + 模型切换回执 |
+| L3-12 | 数据编排三件套 | `useSubagentTabData.ts`(210) + `useSubagentDrawerTabs.ts`(87) + `useSubagentModel.ts`(368) | 虚拟 id 三段式管线 + 模型切换回执 |
 
 ### 4.3 插件化改造方案（可行度：低，仅标题栏可迁）
 
@@ -495,7 +496,7 @@ OverlayContent = {kind:'browser'} | {kind:'workflow'} | {kind:'scheduler'} | {ki
 | 实时流 | 恒订阅（`STREAM_SCOPE='drawer:subagent'`） | 独立 scope；agentcall 快照只拉历史不订阅（`SubagentTab.vue:12-13` 注释） |
 | 容器 | 右抽屉（与 git/doc/detail 并列） | 浮层内右侧 fixed 抽屉（浮在 overlay 壳上，z+1） |
 | composer | 有（subagent 车道） | 无 |
-| 关闭联动 | 关空即关抽屉（`closeDrawerIfTabsEmpty`） | 随 overlay 开合消亡（`v-if` 构造性清 tab） |
+| 关闭联动 | 关最后二级 tab 保留抽屉空态（不再关空收敛；`useSubagentDrawerTabs.close` 清 core 选中态并停流，供空态「重新打开」恢复） | 随 overlay 开合消亡（`v-if` 构造性清 tab） |
 
 ### 5.2 固定点清单（6 处 / 1541 行）
 
@@ -582,7 +583,7 @@ OverlayContent = {kind:'browser'} | {kind:'workflow'} | {kind:'scheduler'} | {ki
 | L3 | `panel/SubagentTab.vue` | 522 |
 | L3 | `stores/subagent.ts` | 515 |
 | L3 | `composables/panel/useSubagentTabData.ts` | 210 |
-| L3 | `composables/panel/useSubagentDrawerTabs.ts` | 70 |
+| L3 | `composables/panel/useSubagentDrawerTabs.ts` | 87 |
 | L3 | `composables/features/subagent/useSubagentModel.ts` | 368 |
 | L3 | `composables/panel/subagent-composer-lane.ts` | 154 |
 | L3 | `packages/core/src/domain/drawer/types.ts` | 45 |

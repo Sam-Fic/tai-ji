@@ -134,7 +134,7 @@
            发送/中止经 session.subagentAction 通道分流；模型触发器/身份/耗时在 composer 内，
            见 Composer subagent 通道）。回显事实源 = SubagentTee entry 帧（含 user entry）。 -->
       <div v-if="composerVisible" :class="COMPOSER_BAND_CLASS" data-fs-scope="chat" data-testid="drawer-subagent-composer-band">
-        <Composer :key="activeTab" :session-id="activeTab" :show-btw="false" subagent />
+        <Composer :session-id="activeTab" :show-btw="false" subagent />
       </div>
       <!-- 只读行：不可续聊实例（引擎不支持 / agentcall 快照）不渲染 composer；已停止实例保留
            composer，发送时由 lane 拒绝并弹 err toast（该子代理已停止） -->

@@ -39,6 +39,28 @@ function stripQuotes(value: string): string {
   return value
 }
 
+/** 顶层 `key: value` 解析结果（key 已剥引号） */
+interface TopKeyLine { // oe-exempt:20261218:framework:frontmatter 内部行解析形状（同文件两消费点）
+  key: string
+  rest: string
+}
+
+/**
+ * YAML 顶层 `key: value` 行解析：支持裸键（含 @ / . - / 等合法 plain key 字符）与
+ * 单/双引号键（changeset 的 `"@scope/pkg": minor` 即此形态）。仅无前导缩进的行算顶层键。
+ */
+function parseTopKeyLine(line: string): TopKeyLine | null {
+  if (/^\s/.test(line)) return null
+  const quoted = line.match(/^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)')\s*:(?:\s(.*))?$/)
+  if (quoted) {
+    const raw = quoted[1] !== undefined ? quoted[1].replace(/\\"/g, '"') : (quoted[2] ?? '').replace(/''/g, "'")
+    return { key: raw, rest: quoted[3] ?? '' }
+  }
+  const plain = line.match(/^([A-Za-z0-9_][A-Za-z0-9_.\-/@]*)\s*:(?:\s(.*))?$/)
+  if (plain) return { key: plain[1], rest: plain[2] ?? '' }
+  return null
+}
+
 /** 解析 YAML frontmatter 顶层键值（缩进行视为上一键的续行/列表值） */
 function parseEntries(yaml: string): FrontmatterEntry[] {
   const entries: FrontmatterEntry[] = []
@@ -50,10 +72,9 @@ function parseEntries(yaml: string): FrontmatterEntry[] {
 
   for (const line of yaml.split(/\r?\n/)) {
     if (line.trim() === '' || /^\s*#/.test(line)) continue
-    const top = line.match(/^([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*:\s*(.*)$/)
-    // 仅顶层键（无前导缩进）；缩进行归入上一键的续行/列表值
-    if (top && !/^\s/.test(line)) {
-      const entry: FrontmatterEntry = { key: top[1], value: stripQuotes(top[2].trim()) }
+    const top = parseTopKeyLine(line)
+    if (top) {
+      const entry: FrontmatterEntry = { key: top.key, value: stripQuotes(top.rest.trim()) }
       entries.push(entry)
       current = entry
       continue
@@ -70,13 +91,14 @@ function parseEntries(yaml: string): FrontmatterEntry[] {
 }
 
 /**
- * `---` 块内容是否像 YAML frontmatter：首个非空行必须是顶层 `key:` 形态。
- * Markdown 分隔线包裹的正文（`---\n\n正文\n---`）首行不是键值，不得当 frontmatter 吞掉。
+ * `---` 块内容是否像 YAML frontmatter：首个非空行必须是顶层 `key:` 形态（含引号键与
+ * 含 @ / 的合法键）。Markdown 分隔线包裹的正文（`---\n\n正文\n---`）首行不是键值，
+ * 不得当 frontmatter 吞掉。
  */
 function looksLikeFrontmatter(yaml: string): boolean {
   const firstLine = yaml.split(/\r?\n/).find((line) => line.trim() !== '')
   if (firstLine === undefined) return false
-  return /^[A-Za-z0-9_][A-Za-z0-9_.-]*\s*:(\s|$)/.test(firstLine)
+  return parseTopKeyLine(firstLine) !== null
 }
 
 /**

@@ -563,6 +563,34 @@ describe('BackgroundTaskDetailPanel 两段式终止（G3/D10④）+ 分支④⑤
     wrapper.unmount()
   })
 
+  it('A 的 kill 在途切到 B 再切回 A：A 的终止钮保持 disabled，不得重复派发 kill（R1-1）', async () => {
+    const TASK_ID_2 = 'bt-20260906-d4e5f6'
+    partitionState.tasks = [makeEntry(), makeEntry({ taskId: TASK_ID_2, command: 'pnpm lint' })]
+    vi.mocked(backgroundTaskApi.kill).mockImplementation(() => new Promise(() => {}))
+    selectTask(TASK_ID)
+    const wrapper = mountDetail()
+    await flushPromises()
+    await wrapper.find('[data-testid="bash-task-kill"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="bash-task-kill"]').trigger('click')
+    await flushPromises()
+    expect(backgroundTaskApi.kill).toHaveBeenCalledTimes(1)
+
+    // A 的 kill RPC 仍在途：切到 B 再切回 A，A 的 killing 互斥应保持
+    selectTask(TASK_ID_2)
+    await flushPromises()
+    selectTask(TASK_ID)
+    await flushPromises()
+    const btnA = wrapper.find('[data-testid="bash-task-kill"]')
+    expect(btnA.attributes('disabled')).toBeDefined()
+    await btnA.trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="bash-task-kill"]').trigger('click')
+    await flushPromises()
+    expect(backgroundTaskApi.kill).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
   it('already-exited：info toast「任务已结束」（killResult reason → toast 文案 key）', async () => {
     partitionState.tasks = [makeEntry()]
     selectTask(TASK_ID)

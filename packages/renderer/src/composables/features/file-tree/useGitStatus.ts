@@ -32,10 +32,10 @@
  *
  * per-session 状态隔离（ADR-0049）：result/commitMsg/error 三个 per-session 状态
  * 收进 useSessionScopedState 分区。切 session 时分区天然隔离（新 sid 读到 init 默认值），
- * 不再依赖 watch 手动清空（watch 清理派反模式）。pending 是 transient UI guard（阻塞
- * 重复点击 / 操作串行），不按 session 分区。
+ * 不再依赖 watch 手动清空（watch 清理派反模式）。pending / 写操作在途也按 sessionId 分区
+ * （A 的在途操作不得锁住 B 的面板按钮与 refresh 拉取；每个 sid 独立单飞）。
  */
-import { ref, computed, watch, inject, provide, reactive, getCurrentScope, onScopeDispose, type InjectionKey, type Ref, type ComputedRef } from 'vue'
+import { computed, watch, inject, provide, reactive, getCurrentScope, onScopeDispose, type InjectionKey, type Ref, type ComputedRef } from 'vue'
 import { createInflightDedup } from '@taiji/core/foundation/create-inflight-dedup'
 import { git as gitApi } from '@/api'
 import { useSessionEvents } from '@/composables/features/chat/useSessionEvents'
@@ -61,7 +61,7 @@ export interface UseGitStatusReturn {
   result: Ref<GitStatusResult | null>
   state: ComputedRef<GitState>
   indicator: ComputedRef<GitIndicator>
-  pending: Ref<boolean>
+  pending: ComputedRef<boolean>
   error: Ref<string>
   commitMsg: Ref<string>
   canCommit: ComputedRef<boolean>
@@ -111,25 +111,25 @@ export function useGitStatus(sessionIdRef: Ref<string | null> | (() => string | 
     reactive<GitStatusPartition>({ result: null, commitMsg: '', error: '' }),
   )
 
-  // pending 是 transient UI guard（阻塞重复点击 / 操作串行），不按 session 分区——
-  // 它随组件实例生命周期，非 per-session 业务状态。由在途 status 拉取数与在途写操作数派生
-  // （跨 sid 并发的 status 拉取不会互相提前清掉 pending）。
-  const pending = ref(false)
-  let busyCount = 0
-  function syncPending(): void {
-    pending.value = busyCount > 0
+  // pending 按 sessionId 分区（Map sid → 在途计数）：由该 sid 的在途 status 拉取数与在途
+  // 写操作数派生。A 的写操作挂起时切到 B：B 的 pending=false（按钮不 disabled）且 refresh
+  // 正常发起（不被 A 的在途锁 deferred）。跨 sid 并发计数互不提前清零。
+  const busyBySid = reactive(new Map<string, number>())
+  const pending = computed<boolean>(() => {
+    const sid = getSessionId()
+    return sid !== null && (busyBySid.get(sid) ?? 0) > 0
+  })
+  function beginBusy(sid: string): void {
+    busyBySid.set(sid, (busyBySid.get(sid) ?? 0) + 1)
   }
-  function beginBusy(): void {
-    busyCount += 1
-    syncPending()
-  }
-  function endBusy(): void {
-    busyCount -= 1
-    syncPending()
+  function endBusy(sid: string): void {
+    const remaining = (busyBySid.get(sid) ?? 0) - 1
+    if (remaining > 0) busyBySid.set(sid, remaining)
+    else busyBySid.delete(sid)
   }
 
-  /** 写操作（stage/unstage/commit）在途标记：期间到达的失效登记到 deferredRefreshSids，不丢弃 */
-  let opInFlight = false
+  /** 写操作（stage/unstage/commit）在途 sid 集合：期间到达的失效登记到 deferredRefreshSids，不丢弃 */
+  const opInFlightSids = new Set<string>()
   const deferredRefreshSids = new Set<string>()
 
   /** 四态派生（优先级 conflict > dirty > staged > clean） */
@@ -204,14 +204,14 @@ export function useGitStatus(sessionIdRef: Ref<string | null> | (() => string | 
 
   /** status 拉取执行体（尾随队列复跑的就是本闭包；失败形态内聚，永不 reject） */
   async function fetchStatus(sid: string): Promise<void> {
-    beginBusy()
+    beginBusy(sid)
     try {
       const r = await gitApi.status(sid)
       applyStatus(sid, r)
     } catch (e) {
       applyError(sid, e)
     } finally {
-      endBusy()
+      endBusy(sid)
     }
   }
 
@@ -227,17 +227,17 @@ export function useGitStatus(sessionIdRef: Ref<string | null> | (() => string | 
   function refresh(): Promise<void> {
     const sid = getSessionId()
     if (!sid) return Promise.resolve()
-    if (opInFlight) {
+    if (opInFlightSids.has(sid)) {
       deferredRefreshSids.add(sid)
       return Promise.resolve()
     }
     return enqueueStatusRefresh(sid)
   }
 
-  /** 把写操作在途期间登记的失效边沿逐个经尾随队列补发（在途期间到达的失效不丢失） */
-  function drainDeferredRefreshSids(): void {
-    for (const sid of deferredRefreshSids) void enqueueStatusRefresh(sid)
-    deferredRefreshSids.clear()
+  /** 兑现指定 sid 写操作在途期间登记的失效边沿（在途期间到达的失效不丢失） */
+  function drainDeferredRefresh(sid: string): void {
+    if (!deferredRefreshSids.delete(sid)) return
+    void enqueueStatusRefresh(sid)
   }
 
   /**
@@ -249,26 +249,25 @@ export function useGitStatus(sessionIdRef: Ref<string | null> | (() => string | 
   async function runOp(fn: (sid: string) => Promise<void>): Promise<boolean> {
     const sid = getSessionId()
     if (!sid || pending.value) return false
-    beginBusy()
-    opInFlight = true
+    beginBusy(sid)
+    opInFlightSids.add(sid)
     scoped.updateFor(sid, (p) => { p.error = '' })
     try {
       await fn(sid)
-      opInFlight = false
+      opInFlightSids.delete(sid)
       // 写操作收尾重拉：读操作完成后的磁盘真值（在途期间落盘的外部改动同样可见）
       deferredRefreshSids.delete(sid)
       const postOp = enqueueStatusRefresh(sid)
-      drainDeferredRefreshSids()
       await postOp
       return true
     } catch (e) {
-      opInFlight = false
+      opInFlightSids.delete(sid)
       scoped.updateFor(sid, (p) => { p.error = e instanceof Error ? e.message : String(e) })
-      // 操作失败后仍要兑现操作在途期间到达的失效边沿
-      drainDeferredRefreshSids()
+      // 操作失败后仍要兑现该 sid 操作在途期间到达的失效边沿
+      drainDeferredRefresh(sid)
       return false
     } finally {
-      endBusy()
+      endBusy(sid)
     }
   }
 

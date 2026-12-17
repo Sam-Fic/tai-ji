@@ -50,7 +50,7 @@ check('frontmatter 解析抽取共用模块（剥离 --- 块 + YAML KV 解析）
   assert(/export function parseFrontmatter/.test(src), 'lib/frontmatter 缺 parseFrontmatter 导出')
   assert(/\^---\\r\?\\n/.test(src), 'parseFrontmatter 缺 --- 块剥离正则')
   assert(/export interface FrontmatterEntry/.test(src) && /entries:\s*FrontmatterEntry\[\]/.test(src), 'parseFrontmatter 未返回 kv 列表')
-  assert(/function parseEntries/.test(src) && /key:\s*top\[1\]/.test(src), '缺 YAML 键值解析（parseEntries）')
+  assert(/function parseEntries/.test(src) && /key:\s*top\.key/.test(src), '缺 YAML 键值解析（parseEntries）')
   assert(/looksLikeFrontmatter/.test(src), '缺 YAML frontmatter 首行形态判据（避免分隔线吞正文）')
   assert(/startsWith\(BOM\)/.test(src), 'parseFrontmatter 未剥 UTF-8 BOM')
   const doc = read(DOC)

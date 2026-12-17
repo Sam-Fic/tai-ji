@@ -24,7 +24,7 @@
  * [HISTORICAL] 两链的 staging 档（整框 accent 染色 / forkHint·handoffHint 换文案）已随 staging
  * banner 形态退役（demo 裁决：banner 图标染 accent 是模式在途的唯一染色点），见派生定义处。
  */
-import { computed, onMounted, reactive, type ComputedRef, type Ref } from 'vue'
+import { computed, onMounted, type ComputedRef, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowRightLeft, GitBranch } from '@lucide/vue'
 import type { ProviderId, Segment } from '@taiji/shared'
@@ -53,6 +53,7 @@ import { useSessionStore } from '@/stores/session'
 import { useSubagentComposerLane, wireSubagentLaneTerminals } from '@/composables/panel/subagent-composer-lane'
 import { useSessionLiveStateStore } from '@/stores/session-live-state'
 import { usePresetStore } from '@/stores/preset'
+import { createComposerDraftsFromStore } from '@/stores/composerDrafts'
 import { createSessionLiveStateSelector, getSettingsStore } from '@taiji/core'
 import { useQueueEditAnchor } from '@/composables/panel/useQueueEditAnchor'
 import { useRestoreToDraft } from '@/composables/panel/useRestoreToDraft'
@@ -66,7 +67,6 @@ import { supportedLevelsOf } from '@/composables/features/new-task/supported-lev
 import { useModel } from '@/composables/features/model/useModel'
 import { useHandoffActions } from '@/composables/features/fork-handoff/useHandoffActions'
 import { useSidebar } from '@/composables/features/sidebar/useSidebar'
-import { useSessionScopedState } from '@/composables/useSessionScopedState'
 import { useToast } from '@/composables/useToast'
 import { useComposerShortcutActions } from './composer-shortcut-actions'
 import { modelSwitchErrorMessage, modelSwitchToastKey } from './model-switch-toast'
@@ -738,29 +738,6 @@ export type { Segment }
  * 切回保真。空草稿归一单点在 saveDraft（空数组或只含空 text 段 → 存空数组 = 未保存语义），
  * 消费方以 getDraft 返回空数组判「无草稿」。
  */
-export function createComposerDrafts(sessionIdRef: ComputedRef<string | null>): DraftStore {
-  const draftsState = useSessionScopedState(sessionIdRef, () => reactive({ segments: [] as Segment[] }))
-  return {
-    getDraft: (sid: string) => {
-      let segments: Segment[] = []
-      draftsState.updateFor(sid, (s) => { segments = s.segments })
-      return segments
-    },
-    saveDraft: (sid: string, segments: Segment[]) => {
-      const normalized = isEmptyDraftSegments(segments) ? [] : segments
-      draftsState.updateFor(sid, (s) => { s.segments = normalized })
-    },
-    deleteDraft: (sid: string) => {
-      // cleanup 移除分区（triggerSessionCleanups 也会调，此处是发送成功后即时清理）
-      draftsState.cleanup(sid)
-    },
-  }
-}
-
-/**
- * 空草稿判定（U8）：空数组或只含空 text 段 = 无草稿（等价旧「getText() 为空串」语义）。
- * createComposerDrafts.saveDraft 归一单点消费。
- */
-function isEmptyDraftSegments(segments: Segment[]): boolean {
-  return segments.every((s) => s.type === 'text' && s.text === '')
+export function createComposerDrafts(): DraftStore {
+  return createComposerDraftsFromStore()
 }

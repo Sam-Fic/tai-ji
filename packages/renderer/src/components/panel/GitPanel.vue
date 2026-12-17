@@ -224,6 +224,12 @@ const commitError = ref('')
 watch(commitMsg, (value) => {
   if (value.trim()) commitError.value = ''
 })
+// GitPanel 实例跨会话复用（PanelContainer 无 session key）：结果分区切换即复位校验错误，
+// A 的空提交校验错误不得泄漏到 B（B 的 commitMsg 同为 '' 时 watch(commitMsg) 不触发）
+watch(
+  () => result.value?.sessionId ?? null,
+  () => { commitError.value = '' },
+)
 
 /** 提交按钮禁用条件：pending / 冲突 / 无已暂存 / 提交信息空白 */
 const commitDisabled = computed(

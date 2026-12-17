@@ -57,30 +57,37 @@ vi.mock('@/components/panel/detail-renderers/CodeBlock.vue', () => ({
 // 容器内 ui MarkdownRenderer 等经 deps inject 消费 mock（原 vi.mock 旧组件路径失效，改模板按名 stub）。
 vi.mock('@/composables/panel/useChatViewDeps', () => chatViewDepsModule())
 
-// GitPanel 重依赖
+// GitPanel 重依赖（fixture 单例：跨用例重置，R1-7 需驱动 result/commitMsg 切换）
+const gitPanelFixture = vi.hoisted(() => ({ current: null as null | Record<string, unknown> }))
 vi.mock('@/composables/features/file-tree/useGitStatus', () => ({
-  useGitStatusOrFail: () => ({
-    result: ref({
-      isRepo: true,
-      hasConflict: false,
-      branch: 'main',
-      files: [{ path: 'src/foo.ts', status: 'M' }],
-      stats: { add: 1, del: 0 },
-      staged: new Set(),
-      stagedCount: 0,
-      unstagedCount: 1,
-      ahead: 0,
-      behind: 0,
-    }),
-    state: ref('dirty'),
-    pending: ref(false),
-    error: ref(null),
-    commitMsg: ref(''),
-    refresh: vi.fn(),
-    stageAll: vi.fn(),
-    unstageAll: vi.fn(),
-    commit: vi.fn(),
-  }),
+  useGitStatusOrFail: () => {
+    if (!gitPanelFixture.current) {
+      gitPanelFixture.current = {
+        result: ref({
+          sessionId: 's1',
+          isRepo: true,
+          hasConflict: false,
+          branch: 'main',
+          files: [{ path: 'src/foo.ts', status: 'M' }],
+          stats: { add: 1, del: 0 },
+          staged: new Set(),
+          stagedCount: 0,
+          unstagedCount: 1,
+          ahead: 0,
+          behind: 0,
+        }),
+        state: ref('dirty'),
+        pending: ref(false),
+        error: ref(null),
+        commitMsg: ref(''),
+        refresh: vi.fn(),
+        stageAll: vi.fn(),
+        unstageAll: vi.fn(),
+        commit: vi.fn(),
+      }
+    }
+    return gitPanelFixture.current
+  },
 }))
 vi.mock('@/stores/fileTree', () => ({
   useFileTreeStore: () => ({ selectFile: vi.fn() }),
@@ -94,6 +101,7 @@ vi.mock('@/stores/session', () => ({
 
 beforeEach(() => {
   setActivePinia(createPinia())
+  gitPanelFixture.current = null
 })
 
 const SIMPLE = { template: '<div />' }
@@ -138,6 +146,20 @@ describe('W3: drawer 写入入口', () => {
     expect(emitted).toBeTruthy()
     expect(emitted![0][0]).toMatchObject({ path: 'src/foo.ts' })
     expect((emitted![0][0] as { lineNo: number }).lineNo).toBeTypeOf('number')
+  })
+
+  it('R1-7: 会话切换复位 commitError（A 空提交校验错误不泄漏到 B）', async () => {
+    const wrapper = mount(GitPanel)
+    await flushPromises()
+    await wrapper.find('[data-testid="git-commit-input"]').trigger('keydown.enter')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="git-commit-error"]').exists()).toBe(true)
+
+    const fixture = gitPanelFixture.current as { result: { value: Record<string, unknown> } }
+    fixture.result.value = { ...fixture.result.value, sessionId: 's2' }
+    await flushPromises()
+    expect(wrapper.find('[data-testid="git-commit-error"]').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('U12: GitPanel 文件名注入按钮注入 path-only（target=current）', async () => {

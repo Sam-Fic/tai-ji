@@ -14,7 +14,8 @@
       "packages/renderer/src/composables/features/command/**",
       "packages/renderer/src/lib/frontmatter.ts",
       "packages/renderer/src/lib/git-head-hash.ts",
-      "packages/renderer/src/lib/git-status-display.ts"
+      "packages/renderer/src/lib/git-status-display.ts",
+      "packages/renderer/src/stores/composerDrafts.ts"
     ],
     "runtime": [
       "packages/runtime/src/services/session/skill-notice-publisher.ts"

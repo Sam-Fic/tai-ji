@@ -215,7 +215,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Check, Copy, FileText, SquareTerminal, X } from '@lucide/vue'
 import { Button } from '@taiji/ui'
@@ -319,10 +319,19 @@ function scheduleOutputTail(sid: string, taskId: string): void {
   void outputTailDedup.run(activeTailKey, () => fetchOutput(sid, taskId))
 }
 
-// ── 两段式终止状态（声明先于下方 immediate watch 回调的复位引用）──
+// ── 两段式终止状态（按任务 id 分区：切走再切回同一任务时在途互斥/确认态仍在，迟到回执只清自己的键）──
 
-const killArmed = ref(false)
-const killing = ref(false)
+const killArmedTaskIds = reactive(new Set<string>())
+const killingTaskIds = reactive(new Set<string>())
+const currentTaskId = computed(() => selectedTaskId.value ?? null)
+const killArmed = computed(() => {
+  const tid = currentTaskId.value
+  return tid !== null && killArmedTaskIds.has(tid)
+})
+const killing = computed(() => {
+  const tid = currentTaskId.value
+  return tid !== null && killingTaskIds.has(tid)
+})
 
 /** 仅 running 可终止（killing 已发令不重复发；终态无按钮） */
 const canKill = computed(() => displayEntry.value?.state === 'running')
@@ -339,8 +348,6 @@ watch(selectedTaskId, () => {
   outputLoaded.value = false
   outputTruncated.value = false
   entrySnapshot.value = null
-  killArmed.value = false
-  killing.value = false
   now.value = Date.now()
   const tid = selectedTaskId.value
   const sid = displayEntry.value?.sessionId ?? focusedSid.value
@@ -502,25 +509,23 @@ function copyOutputFile(): void {
   if (value?.outputFile) copy(value.outputFile, 'outputFile')
 }
 
-/** 复位两段式终止反馈（仅当前仍查看该任务时；迟到回执不得清掉别的任务的 armed/killing） */
+/** 复位两段式终止反馈（按发起任务 id 定向清除：迟到回执不得清掉别的任务的 armed/killing） */
 function resetKillFeedback(taskId: string): void {
-  if (selectedTaskId.value !== taskId) return
-  killing.value = false
-  killArmed.value = false
+  killingTaskIds.delete(taskId)
+  killArmedTaskIds.delete(taskId)
 }
 
 async function onKillClick(): Promise<void> {
   const value = displayEntry.value
-  if (!value || killing.value) return
-  if (!killArmed.value) {
-    killArmed.value = true
+  if (!value || killingTaskIds.has(value.taskId)) return
+  const taskId = value.taskId
+  if (!killArmedTaskIds.has(taskId)) {
+    killArmedTaskIds.add(taskId)
     await nextTick()
     killBtnRef.value?.$el?.focus()
     return
   }
-  // 捕获发起时任务 id：回执落定可能已切到别的任务，只能复位自己的两段式状态
-  const taskId = value.taskId
-  killing.value = true
+  killingTaskIds.add(taskId)
   try {
     const reply = await backgroundTaskApi.kill(value.sessionId, taskId)
     // D6 分支④⑤ toast；killed = 发令成功 → info toast「已终止后台命令」（结束态展示以分区条目回执为准）

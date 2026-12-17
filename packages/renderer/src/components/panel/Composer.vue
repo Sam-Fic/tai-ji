@@ -306,7 +306,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch, type Ref } from 'vue'
+import { computed, nextTick, ref, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowUp, Clock, Square, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -340,6 +340,7 @@ import {
 } from '@/components/panel/tray/use-composer-bar-density'
 import { useComposerShell, createComposerDrafts, type ShellInputInstance } from '@/composables/panel/composer-shell'
 import { useComposerKeydown } from '@/composables/panel/composer-keydown'
+import { useComposerDraftSync } from '@/composables/panel/useComposerDraftSync'
 import { useCompositionGuard } from '@/composables/panel/composition-flag'
 import type { DraftStore } from '@taiji/dom-core/composer/input'
 import { provideComposerInputDeps } from '@/composables/panel/composer-input-deps'
@@ -458,7 +459,7 @@ const isSending = ref(false)
 // composer-box 容器 ref（拖拽落位 + 视觉）——先声明，再喂给 shell
 const composerBoxRef = ref<HTMLElement | null>(null)
 // FR4: per-session 草稿存储（ADR-0049 分区，工厂在 composer-shell）
-const drafts: DraftStore = createComposerDrafts(sessionIdRef)
+const drafts: DraftStore = createComposerDrafts()
 
 // ── W4 壳改写：core 模块 deps 组装 + 视觉派生集中在 composer-shell.ts（替代 14 个 useComposer* shim）──
 const shell = useComposerShell({
@@ -538,35 +539,19 @@ const { focusRingClass, onBoxFocusIn, onBoxFocusOut } = useComposerFocusRing(
   () => !!staging.activeStaging.value,
 )
 
-watch(
-  () => props.sessionId,
-  (newId, oldId) => {
-    if (oldId) {
-      // browsing 态输入区已被历史条目替换，用户真实输入（含 chips 结构）存在 history
-      // navState.savedSegments。browsing 判定与草稿读取都按旧 sid 显式取分区——watch 回调
-      // 触发时 sessionIdRef 已指向新 session，isBrowsing 只能读到新分区恒 false（R2-A6：
-      // 此前该分支恒死、存入的恒是历史条目文本，用户切回后草稿不可见、重新输入即永久丢失）。
-      // [U8 草稿 segments 化] 保存/恢复全链走 Segment[]（getSegments 快照 + restoreSegments
-      // 结构化回填）——纯文本形态会把 chips 序列化成标记污染文本，结构永久丢失。
-      drafts.saveDraft(oldId, isBrowsingFor(oldId) ? getSavedSegments(oldId) : (inputRef.value?.getSegments() ?? []))
-    }
-    // 切 session 退出活跃 staging 模式（fork/handoff），避免来源残留指向错误 session
-    staging.exit()
-    resetBrowsing()
-    if (newId) {
-      const saved = drafts.getDraft(newId)
-      if (saved.length > 0) {
-        // 恢复走 restoreSegmentsIntoInput 单点（text 重建 + 各类 chip 还原；与 D6 编辑预填、
-        // 发送失败恢复共用同一实现）——内含 draft 文本镜像同步
-        restoreSegments(saved)
-      } else {
-        // 空数组 = 未保存（saveDraft 已归一只含空 text 段的形态）→ 走清空分支
-        draft.value = ''
-        inputRef.value?.clear()
-      }
-    }
-  },
-)
+// per-session 草稿三边沿同步（切 session / 卸载保存 / 挂载回填；browsing 态取历史快照，
+// 恢复走 restoreSegmentsIntoInput 单点——含 draft 文本镜像同步）
+useComposerDraftSync({
+  sessionId: () => props.sessionId,
+  drafts,
+  inputRef: shellInputRef,
+  draft,
+  isBrowsingFor,
+  getSavedSegments,
+  restoreSegments,
+  exitStaging: () => staging.exit(),
+  resetBrowsing,
+})
 
 /** ComposerInput input 事件 → 维护 draft（纯文本，用于发送判断）+ 刷新 image chips + 已选 skill 集合 */
 function onInputChange(text: string): void {

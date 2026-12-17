@@ -11,7 +11,7 @@
  * 运行：cd packages/renderer && TAIJI_TEST_DOMAIN=panel npx vitest run src/__tests__/panel/composer-subagent-channel.test.ts
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { defineComponent, nextTick } from 'vue'
+import { defineComponent, h, nextTick } from 'vue'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import {
@@ -79,7 +79,7 @@ vi.mock('@/components/panel/HistoryAnchor.vue', () => ({ default: { template: '<
 vi.mock('@/components/panel/MessageStreamScroll.vue', () => ({ default: { template: '<div />' } }))
 
 // ── 子组件 stub（ModelSelectPopover / ModelPickerPanel / Popover 原语保持真实）──
-const { lastInputText, ComposerInputMock } = makeComposerInputMock()
+const { lastInputText, lastSetText, ComposerInputMock } = makeComposerInputMock()
 const SIMPLE = defineComponent({ name: 'SimpleStub', template: '<div />' })
 const { ModelSelectPopover: _realPopover, ...restChildStubs } = composerChildStubs
 const stubs = {
@@ -132,6 +132,8 @@ beforeEach(() => {
   setActivePinia(createPinia())
   resetComposerMountState(lastInputText)
   setModelMock.mockReset()
+  subagentModelTesting.resetSubagentModelDisplayForTests()
+  subagentModelTesting.resetSubagentModelSwitchInFlightForTests()
   subagentActionMock.mockReset().mockResolvedValue(undefined)
   getSettingsStore().models.value = MODELS
   usePanelStore().loadSession(ROOT_PANEL_ID, MAIN_SID)
@@ -334,5 +336,68 @@ describe('Composer subagent 通道：按子代理身份隔离切换在途态（P
 
     resolveSwitch({ kind: 'recorded' })
     await flushPromises()
+  })
+})
+
+
+/** 与 SubagentTab 同族的 keyed 宿主（模拟二次 tab 切换时的实例重挂） */
+const KeyedComposerHost = defineComponent({
+  name: 'KeyedComposerHost',
+  props: { sid: { type: String, required: true } },
+  setup(props) {
+    return () => h(Composer, { key: props.sid, sessionId: props.sid, showBtw: false, subagent: true })
+  },
+})
+
+describe('Composer 重挂（keyed 宿主）：草稿与在途切换态保真（R1-2 / R1-3）', () => {
+  it('A 输入草稿 → 切 B → 切回 A：重挂后草稿仍恢复（R1-2）', async () => {
+    lastSetText.value = null
+    const host = mount(KeyedComposerHost, { props: { sid: VID }, global: { stubs } })
+    await flushPromises()
+    host.findComponent(ComposerInputMock).vm.$emit('input', 'draft-in-A')
+    await nextTick()
+
+    await host.setProps({ sid: VID_2 })
+    await flushPromises()
+    await host.setProps({ sid: VID })
+    await flushPromises()
+
+    expect(lastSetText.value).toBe('draft-in-A')
+    host.unmount()
+  })
+
+  it('A 模型切换在途 → 切 B → 切回 A：仍显示切换中且不得重复派发 setModel（R1-3）', async () => {
+    useSubagentStore().applyRecords(MAIN_SID, [
+      baseRecord({ subagentId: SUB_ID, model: 'p/m1' }) as never,
+      baseRecord({ subagentId: SUB_ID_2, model: 'p/m2' }) as never,
+    ])
+    let resolveSwitch: (v: unknown) => void = () => {}
+    setModelMock.mockImplementation(() => new Promise((resolve) => { resolveSwitch = resolve }))
+    const host = mount(KeyedComposerHost, { props: { sid: VID }, global: { stubs } })
+    await flushPromises()
+    await host.find('[data-testid="subagent-model-trigger"]').trigger('click')
+    await flushPromises()
+    ;(document.body.querySelector('[data-testid="model-picker-item-glm-5.3-flash"]') as HTMLElement).click()
+    await flushPromises()
+    expect(setModelMock).toHaveBeenCalledTimes(1)
+
+    await host.setProps({ sid: VID_2 })
+    await flushPromises()
+    await host.setProps({ sid: VID })
+    await flushPromises()
+
+    const trigger = host.find('[data-testid="subagent-model-trigger"]')
+    expect(trigger.find('.animate-spin').exists()).toBe(true)
+    await trigger.trigger('click')
+    await flushPromises()
+    const row = document.body.querySelector('[data-testid="model-picker-item-glm-5.3-flash"]') as HTMLElement | null
+    if (row) {
+      row.click()
+      await flushPromises()
+    }
+    expect(setModelMock).toHaveBeenCalledTimes(1)
+    resolveSwitch({ kind: 'recorded' })
+    await flushPromises()
+    host.unmount()
   })
 })
