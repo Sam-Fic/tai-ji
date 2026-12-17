@@ -55,7 +55,8 @@ const DOM_READER = () => {
   const metas = Array.from(document.querySelectorAll('[data-testid^="turn-meta-"]'))
     .filter((el) => /^turn-meta-\d+$/.test(el.getAttribute('data-testid') ?? ''))
   const metaText = (metas[metas.length - 1]?.textContent ?? '').replace(/\s+/g, ' ').trim()
-  const em = /已工作\s*(.+?)(?:\s*·|$)/.exec(metaText)
+  // 工作态前缀「工作中」、完成态「已工作」（TurnMeta.vue §3.3.4），两态都取时长值
+  const em = /(?:已工作|工作中)\s*(.+?)(?:\s*·|$)/.exec(metaText)
   return {
     thinkDuration: (row?.querySelector('[data-testid="agg-thinking-duration"]')?.textContent ?? '').trim(),
     thinkHasToggle: !!row?.querySelector('[data-testid="agg-thinking-toggle"]'),
@@ -268,13 +269,16 @@ try {
   const v2bChipSec = parseSeconds(v2b.activityDuration)
   check('在飞切回：活动 chip 计时不回落', v2bChipSec !== null && v2ChipSec !== null && v2bChipSec >= v2ChipSec, `v2=${v2.activityDuration} → v2b=${v2b.activityDuration}`)
   check('在飞切回：工具行仍在（运行中或已带完成时长）', v2.hasToolRow && (v2.toolRunning || v2.toolDuration !== ''), `running=${v2.toolRunning} dur=${v2.toolDuration}`)
-  const v1Range = v1.metaText.replace(/已工作\s*\S+\s*·?\s*/, '').trim()
-  const v2Range = v2.metaText.replace(/已工作\s*\S+\s*·?\s*/, '').trim()
-  const v1MetaSec = parseSeconds(v1.metaElapsed)
-  const v2MetaSec = parseSeconds(v2.metaElapsed)
+  // F5 在飞断言：已工作计时不回落（数值比较，非文本比较——秒数在飞期持续递增属正确行为）；
+  // 时刻区间只比对起点（区间终点在飞期显示「（进行中）」、定稿后变具体时刻，均为产品正确形态）
+  const v1ElapsedSec = parseSeconds(v1.metaElapsed)
+  const v2ElapsedSec = parseSeconds(v2.metaElapsed)
+  const startTimeOf = (t) => /(\d{2}:\d{2}:\d{2})/.exec(t)?.[1] ?? ''
+  const v1Start = startTimeOf(v1.metaText)
+  const v2Start = startTimeOf(v2.metaText)
   check('在飞切回：turn 元信息在场（F5）', v2.metaText !== '', v2.metaText.slice(0, 60))
-  check('在飞切回：turn 元信息已工作计时不小于 v1（不归零）', v1MetaSec !== null && v2MetaSec !== null && v2MetaSec >= v1MetaSec, `v1=${v1.metaElapsed} → v2=${v2.metaElapsed}`)
-  check('在飞切回：turn 元信息时刻区间文本不变', v1Range !== '' && v1Range === v2Range, `v1="${v1Range}" → v2="${v2Range}"`)
+  check('在飞切回：turn 元信息已工作计时不小于 v1（不归零）', v2ElapsedSec !== null && (v1ElapsedSec === null || v2ElapsedSec >= v1ElapsedSec), `v1=${v1.metaElapsed} → v2=${v2.metaElapsed}`)
+  check('在飞切回：turn 元信息时刻区间起点不变', v1Start !== '' && v1Start === v2Start, `v1="${v1Start}" → v2="${v2Start}"`)
 
   // ── 定稿段：等回合终态 + 持久化确认（entry_appended assistant），展开后读数 ──
   const confirmed = await Promise.race([
