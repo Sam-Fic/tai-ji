@@ -96,11 +96,13 @@ const CHECKS = [
   {
     id: 'S7/命中区基准（demo-v2 对齐）',
     pass(shell) {
+      // px 直写形态：html 根字号 = --text-base（14px），rem 档位（h-12/h-9/h-8）实际
+      // 渲染 42/31.5/28px 与 demo 基准漂移——基准值必须 px 字面表达（T6 真机对账同源）
       return (
         has(shell, 'h-[54px]') && // .bar1 54px
-        has(shell, 'h-12') && // .bar2 48px
-        has(shell, 'h-9') && // .seg-btn 36px
-        has(shell, 'h-8') && // .l2-tab 32px
+        has(shell, 'h-[48px]') && // .bar2 48px
+        has(shell, 'h-[36px]') && // .seg-btn 36px
+        has(shell, 'h-[32px]') && // .l2-tab 32px
         has(shell, 'size-[34px]') // .icon-btn 34px
       )
     },

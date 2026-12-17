@@ -64,7 +64,7 @@
             type="button"
             role="tab"
             variant="ghost"
-            class="ov-seg-btn h-9 flex-none gap-[7px] rounded-[7px] px-4 text-[length:var(--text-sm)] font-medium text-neutral-mid hover:bg-transparent hover:text-neutral-fg"
+            class="ov-seg-btn h-[36px] flex-none gap-[7px] rounded-[7px] px-4 text-[length:var(--text-sm)] font-medium text-neutral-mid hover:bg-transparent hover:text-neutral-fg"
             :class="seg.l1 === l1 ? 'bg-surface-hover font-semibold text-neutral-fg hover:bg-surface-hover' : ''"
             :aria-selected="seg.l1 === l1"
             :aria-controls="`overlay-view-${seg.l1}`"
@@ -90,9 +90,10 @@
         </Button>
       </div>
 
-      <!-- L2 二级 tab 条（demo-v2 .bar2 48px）：固定列表 tab + 可关闭实例/详情 tab；
-           溢出横向滚动（滚动条隐藏类在 scoped），激活 tab 滚入视野 -->
-      <div class="flex h-12 flex-none items-center gap-3 border-b border-hairline pl-4 pr-3" data-testid="overlay-l2-bar">
+      <!-- L2 二级 tab 条（demo-v2 .bar2 48px；高度用 px 直写——html 根字号为 --text-base
+           14px，rem 档位（h-12 = 3rem）实际渲染 42px，与 demo 基准漂移）：固定列表 tab +
+           可关闭实例/详情 tab；溢出横向滚动（滚动条隐藏类在 scoped），激活 tab 滚入视野 -->
+      <div class="flex h-[48px] flex-none items-center gap-3 border-b border-hairline pl-4 pr-3" data-testid="overlay-l2-bar">
         <nav
           ref="l2NavRef"
           class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
@@ -106,7 +107,7 @@
             :id="`overlay-l2-tab-${tab.key}`"
             :key="tab.key"
             role="tab"
-            class="flex h-8 max-w-[260px] flex-none cursor-pointer items-center gap-[2px] rounded border border-transparent text-[length:var(--text-sm)] text-neutral-mid transition-[background-color,color,border-color] duration-[var(--duration-fast)] hover:bg-surface-hover hover:text-neutral-fg"
+            class="flex h-[32px] max-w-[260px] flex-none cursor-pointer items-center gap-[2px] rounded border border-transparent text-[length:var(--text-sm)] text-neutral-mid transition-[background-color,color,border-color] duration-[var(--duration-fast)] hover:bg-surface-hover hover:text-neutral-fg"
             :class="tab.key === activeL2Key ? 'border-[color:var(--border-strong)] bg-surface-hover text-neutral-fg' : ''"
             :aria-selected="tab.key === activeL2Key"
             :aria-controls="`overlay-view-${l1}`"

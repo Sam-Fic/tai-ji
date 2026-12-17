@@ -34,7 +34,7 @@ import {
   deriveCanvasOverlaySnapshot,
   _resetCanvasSyncForTest,
 } from './use-canvas-sync'
-import { _resetCanvasStoreForTest, isCanvasClosedByUser, type CanvasOverlaySnapshot } from '@/stores/canvas'
+import { _resetCanvasStoreForTest, isCanvasClosedByUser, isCanvasLayerClosedByUser, type CanvasOverlaySnapshot } from '@/stores/canvas'
 import {
   _resetOverlayForTest,
   closeOverlay,
@@ -301,6 +301,49 @@ describe('useCanvasSync（关闭打标 watch：落 overlay 归属会话分区）
     await flushPromises()
     expect(openCanvasMock).toHaveBeenCalledWith('cvs-1', SID)
     scope.stop()
+  })
+
+  it('canvas L1 关整层（激活固定列表 tab，无 canvas 锚）→ 打整层标记；后续新建画布不再唤起', async () => {
+    // 激活固定列表 tab：canvasId 为空——per-canvas 标记无锚，靠整层标记承接「关整层后
+    // 不再自动唤起」（B15 closedByUser 边界）
+    overlaySnap.value = { isOpen: true, kind: 'canvas', canvasId: null, sessionId: SID }
+    const scope = effectScope()
+    scope.run(() => useCanvasSync(ref(SID)))
+    await nextTick()
+    overlaySnap.value = { isOpen: false, kind: null, canvasId: null, sessionId: null }
+    await nextTick()
+    expect(isCanvasLayerClosedByUser(SID)).toBe(true)
+    commandMock.mockImplementation(async (_type, payload) => {
+      const p = payload as { canvasId?: string }
+      return p?.canvasId ? canvasState(p.canvasId) : listReply(['cvs-1'])
+    })
+    broadcast('cvs-new', 'CanvasCreated')
+    await flushPromises()
+    expect(openCanvasMock).not.toHaveBeenCalled()
+    scope.stop()
+  })
+
+  it('整层标记跨分区隔离：B 会话画布创建照常唤起（切会话不打标）', async () => {
+    overlaySnap.value = { isOpen: true, kind: 'canvas', canvasId: null, sessionId: SID }
+    const scope = effectScope()
+    scope.run(() => useCanvasSync(ref(SID)))
+    const scopeB = effectScope()
+    scopeB.run(() => useCanvasSync(ref(SID_B)))
+    await nextTick()
+    overlaySnap.value = { isOpen: false, kind: null, canvasId: null, sessionId: null }
+    await nextTick()
+    expect(isCanvasLayerClosedByUser(SID)).toBe(true)
+    expect(isCanvasLayerClosedByUser(SID_B)).toBe(false)
+    openCanvasMock.mockClear()
+    commandMock.mockImplementation(async (_type, payload) => {
+      const p = payload as { canvasId?: string }
+      return p?.canvasId ? canvasState(p.canvasId) : listReply(['cvs-1'])
+    })
+    broadcast('cvs-b', 'CanvasCreated', SID_B)
+    await flushPromises()
+    expect(openCanvasMock).toHaveBeenCalledWith('cvs-b', SID_B)
+    scope.stop()
+    scopeB.stop()
   })
 })
 

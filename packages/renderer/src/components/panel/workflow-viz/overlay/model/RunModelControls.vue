@@ -30,7 +30,7 @@
       <PopoverTrigger as-child>
         <Button
           variant="ghost"
-          class="h-7 gap-1 rounded-sm px-1.5 text-[length:var(--text-xs)] text-neutral-mid hover:text-neutral-fg"
+          class="h-[32px] gap-1 rounded-sm px-1.5 text-[length:var(--text-xs)] text-neutral-mid hover:text-neutral-fg"
           :disabled="terminal || modelSwitching"
           :title="terminal ? t('panel.workflowViz.modelTerminalTitle') : t('panel.modelSelect.switchModel')"
           data-testid="model-trigger"
@@ -75,7 +75,7 @@
       <PopoverTrigger as-child>
         <Button
           variant="ghost"
-          class="h-7 gap-1 rounded-sm px-1.5 text-[length:var(--text-2xs)] text-neutral-mid hover:text-neutral-fg"
+          class="h-[32px] gap-1 rounded-sm px-1.5 text-[length:var(--text-2xs)] text-neutral-mid hover:text-neutral-fg"
           :disabled="terminal || thinkingSwitching"
           :title="terminal ? t('panel.workflowViz.thinkingTerminalTitle') : t('panel.thinkingLevel.title')"
           data-testid="thinking-trigger"

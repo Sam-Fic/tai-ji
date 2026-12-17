@@ -246,6 +246,10 @@ initCrashJournal()
 const gotSingleInstanceLock = app.requestSingleInstanceLock()
 if (!gotSingleInstanceLock) {
   app.quit()
+  // 第二实例必须立即退出。app.quit() 是异步的——不截断的话后续启动块照常 spawn
+  // runtime，随 quit 完成被 supervisor 清理（runtime 静默死亡 + 孤儿资源；e2e 双段
+  // 构造必撞）。第二实例此刻无窗口无子进程，exit(0) 无资源需要走 quit 钩子清理
+  process.exit(0)
 }
 
 // ── run 目录运行态：marker + checkpoint 常量（D1 marker 行 / D3）──────────────

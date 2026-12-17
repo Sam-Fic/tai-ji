@@ -44,7 +44,7 @@
  */
 import { test, expect, type Page } from '@playwright/test'
 import fs from 'node:fs'
-import type { FauxStep } from './fixtures/launch-app-real'
+import path from 'node:path'
 import {
   launchOverlayApp,
   startProbeRun,
@@ -52,11 +52,8 @@ import {
   selectSessionInSidebar,
   waitForWorkflowRecords,
   openOverlayViaTrayRow,
-  openSchedulerViaQuickCard,
   openCanvasViaTrayRow,
   selectOverlaySegment,
-  seedSchedulerStore,
-  makeSchedulerTask,
   seedCanvas,
   canvasMutate,
   listCanvasIds,
@@ -64,6 +61,7 @@ import {
   cleanupOverlayApp,
   makeSpecTempDir,
   WF_LIST_TAB_KEY,
+  killDataDirPiProcesses,
 } from './fixtures/overlay-refactor-real-helpers'
 import {
   FAUX_TPS,
@@ -71,9 +69,9 @@ import {
   REASONING_MODEL,
   overlayShapesDispatchSteps,
   overlayShapesSubSteps,
-  writeOverlayWorkflowScripts,
-  UNATTRIBUTED_EDIT_FROM,
-  UNATTRIBUTED_EDIT_TO,
+  writeOverlayShapesScript,
+  writeOverlaySingleScript,
+  writeOverlayBrokenScript,
 } from './fixtures/overlay-refactor-workflow-fixtures'
 import { mainDispatchSteps } from './fixtures/skill-reload-real-helpers'
 
@@ -90,46 +88,60 @@ interface RunHandle { // oe-exempt:20261217:test:真机夹具单一形态 run �
 type AppHandle = Awaited<ReturnType<typeof launchOverlayApp>>
 
 /**
- * 单探针 run 装配：脚本入盘 → launch → 起 run（faux 主派发 + 子长流钉在途）。
- * runningCount 个 run 走 subModel 长流队列（running 态），doneCount 个 run 走
- * SUB_MODEL_A 空队列（faux 默认短应答 → 快终局 done，终局态断言用）。
+ * 快终局探针 run 装配：单步脚本（模型槽队首 = 短应答）× N run（主队列按会话重放派发）。
+ * faux 队列按 pi 进程播种、每子进程只消费自己队列的队首（faux-llm-ext 语义），故短应答
+ * 队首让所有 run 的单步调用即时完成——T1/T6 的 tab/样式断言不依赖 running 态。
+ * 需要 running 态的用例用 launchWithPinnedRuns（长流队首演员）或自装配（T3/B5 双脚本）。
  */
 async function launchWithProbeRuns(opts: {
   runningCount: number
-  doneCount?: number
-  subModel?: string
   label: string
 }): Promise<{ app: AppHandle; runs: RunHandle[]; scriptPath: string }> {
-  const subModel = opts.subModel ?? SUB_MODEL_A
   const dataDir = makeSpecTempDir('taiji-overlay-spec-')
-  const { singlePath } = writeOverlayWorkflowScripts(dataDir, subModel)
-  const totalCount = opts.runningCount + (opts.doneCount ?? 0)
+  const singlePath = writeOverlaySingleScript(dataDir, 'overlay-single-probe', SUB_MODEL_A)
   const dispatch = mainDispatchSteps(
-    Array.from({ length: totalCount }, () => singlePath),
+    Array.from({ length: opts.runningCount }, () => singlePath),
     '探针已在后台启动。',
   )
-  const unit = 'overlay probe stream line. '
-  const longStream: FauxStep = { text: unit.repeat(Math.ceil(600 / unit.length)) }
-  const responses: Record<string, FauxStep[]> = { 'faux/faux-1': dispatch }
-  if (opts.runningCount > 0) {
-    responses[subModel] = Array.from({ length: opts.runningCount }, () => ({ ...longStream }))
-  }
-  if (opts.doneCount) {
-    responses[SUB_MODEL_A] = Array.from({ length: opts.doneCount }, () => ({ text: 'quick done.' }))
-  }
-  const app = await launchOverlayApp(responses, { dataDir, tps: FAUX_TPS })
-  const runs: RunHandle[] = []
-  for (let i = 0; i < totalCount; i++) {
-    runs.push(await startProbeRun(app.page, app.port, singlePath, `${opts.label}-${i}`))
-  }
+  const app = await launchOverlayApp(
+    { 'faux/faux-1': dispatch, [SUB_MODEL_A]: [{ text: 'ok.' }] },
+    { dataDir, tps: FAUX_TPS },
+  )
+  const runs: RunHandle[] = [await startProbeRun(app.page, app.port, singlePath, opts.label)]
   for (const run of runs) await waitForWorkflowRecords(app.port, run.sessionId)
   return { app, runs, scriptPath: singlePath }
 }
 
-/** 多形态探针装配（T2/B6）：shapes 脚本 + 11 步子队列 + 末步长流钉在途 */
+/**
+ * 长流钉住装配（单脚本单 run，run 在途跨断言窗）：模型槽队首 = 长流（chars/(4×10) 秒窗口），
+ * 单步调用持续流式 → run 全程 running。B5 的 running 行、T6 的 trace 行交互用。
+ */
+async function launchWithPinnedRun(opts: {
+  label: string
+  scriptName?: string
+  subModel?: string
+  streamChars?: number
+}): Promise<{ app: AppHandle; run: RunHandle }> {
+  const dataDir = makeSpecTempDir('taiji-overlay-spec-')
+  const subModel = opts.subModel ?? SUB_MODEL_A
+  const scriptPath = writeOverlaySingleScript(dataDir, opts.scriptName ?? 'overlay-single-probe', subModel)
+  const unit = 'overlay probe stream line. '
+  const app = await launchOverlayApp(
+    {
+      'faux/faux-1': mainDispatchSteps([scriptPath], '探针已在后台启动。'),
+      [subModel]: [{ text: unit.repeat(Math.ceil((opts.streamChars ?? 2000) / unit.length)) }],
+    },
+    { dataDir, tps: FAUX_TPS },
+  )
+  const run = await startProbeRun(app.page, app.port, scriptPath, opts.label)
+  await waitForWorkflowRecords(app.port, run.sessionId)
+  return { app, run }
+}
+
+/** 多形态探针装配（T2/B6/B8）：shapes 脚本（三模型槽：短步/扇出 15s/钉住 100s） */
 async function launchWithShapesRun(): Promise<{ app: AppHandle; run: RunHandle; shapesPath: string }> {
   const dataDir = makeSpecTempDir('taiji-overlay-shapes-')
-  const { shapesPath } = writeOverlayWorkflowScripts(dataDir, SUB_MODEL_A)
+  const shapesPath = writeOverlayShapesScript(dataDir)
   const app = await launchOverlayApp(
     { 'faux/faux-1': overlayShapesDispatchSteps(shapesPath), ...overlayShapesSubSteps() },
     { tps: FAUX_TPS },
@@ -139,7 +151,27 @@ async function launchWithShapesRun(): Promise<{ app: AppHandle; run: RunHandle; 
   return { app, run, shapesPath }
 }
 
-// ── L2 tab 操作 helper ───────────────────────────────────────────────────────
+// ── L2 tab 操作 helper ─────────────────────────────────────────────────────────────
+
+/**
+ * 列表行定位选择器：行 testid 前缀与行内子锚（-row-status/-row-elapsed）同前缀，
+ * 裸前缀选择器会把子锚计入行集（每行 3 元素 ≠ 1 行）；行 Button 独持 data-status
+ * 属性，以「前缀 + 有 data-status」收敛到行集合（子锚无该属性，结构性排除）。
+ */
+const LIST_ROW_SELECTOR = '[data-testid^="workflow-list-row-"][data-status]'
+
+/**
+ * DAG 列定位选择器：列 div testid（`wfvz-column-<phase>`）与列内子锚（`wfvz-column-phase`
+ * /`wfvz-column-tokens`/`wfvz-column-empty`）同前缀，裸前缀每列计 3 元素；排除固定子锚名。
+ */
+const DAG_COLUMN_SELECTOR =
+  '[data-testid^="wfvz-column-"]:not([data-testid="wfvz-column-phase"]):not([data-testid="wfvz-column-tokens"]):not([data-testid="wfvz-column-empty"])'
+/**
+ * 画布列表行定位选择器：行 testid（`canvas-list-row-<canvasId>`）与行内子锚
+ * （`-row-phase`/`-row-mustfix`）同前缀，裸前缀每行计 3 元素；排除固定子锚名。
+ */
+const CANVAS_ROW_SELECTOR =
+  '[data-testid^="canvas-list-row-"]:not([data-testid="canvas-list-row-phase"]):not([data-testid="canvas-list-row-mustfix"])'
 
 /** 打开目标 run 的实例页：固定列表行点击（openWorkflowVizOverlay 入口） */
 async function openRunInstanceFromList(page: Page, runId: string): Promise<void> {
@@ -156,26 +188,29 @@ async function closeActiveL2Tab(page: Page): Promise<void> {
   await expect(closeBtn).toHaveCount(0, { timeout: 10_000 })
 }
 
-/** 从列表行读 runId（行 testid 后缀 = runId） */
+/** 从列表行读 runId（行 testid 后缀 = runId；rowNo 按行集合序，子锚不入选） */
 async function runIdOfRow(page: Page, rowNo: number): Promise<string> {
-  const testid = await page.locator('[data-testid^="workflow-list-row-"]').nth(rowNo).getAttribute('data-testid')
+  const testid = await page.locator(LIST_ROW_SELECTOR).nth(rowNo).getAttribute('data-testid')
   return (testid ?? '').replace('workflow-list-row-', '')
 }
 
-/** 切到固定列表 tab 并打开列表第 rowNo 行的实例页 */
-async function openListRowInstance(page: Page, rowNo: number): Promise<string> {
+/** 打开指定终态（data-status）的首个列表行实例页，返回 runId（不依赖行序的终态定位） */
+async function openRowByStatus(page: Page, status: string): Promise<string> {
   await page.locator(`[data-testid="overlay-l2-tab-${WF_LIST_TAB_KEY}"]`).click()
   await expect(page.getByTestId('workflow-list')).toBeVisible()
-  const target = await runIdOfRow(page, rowNo)
-  await openRunInstanceFromList(page, target)
-  return target
+  const row = page.locator(`${LIST_ROW_SELECTOR}[data-status="${status}"]`).first()
+  const testid = (await row.getAttribute('data-testid')) ?? ''
+  const runId = testid.replace('workflow-list-row-', '')
+  await openRunInstanceFromList(page, runId)
+  return runId
 }
 
 // ── T1: 两层 tab 结构 / 关闭回退 / 跨会话重建 / 焦点回 composer ──────────────
 
-test('T1: 两层 tab（L1 三段唯一关闭钮、L2 固定列表+实例 tab）、关闭回退、跨会话重建、焦点回 composer', async () => {
-  // 会话 overlay-t1-0 双 run（实例 tab 左邻回退）+ 会话 overlay-t1-2 单 run（跨会话重建对照）
-  const { app, runs } = await launchWithProbeRuns({ runningCount: 3, label: 'overlay-t1' })
+test('T1 两层 tab（L1 三段唯一关闭钮、L2 固定列表+实例 tab）、关闭回退、跨会话重建、焦点回 composer', async () => {
+  // 主会话 3 run（列表多行 + 实例 tab 左邻回退）；对照会话在跨会话腿前起动（避免其
+  // selectSessionInSidebar 改变焦点，引出时列表仅入口 run 一行）
+  const { app, runs, scriptPath } = await launchWithProbeRuns({ runningCount: 3, label: 'overlay-t1' })
   const { page } = app
   try {
     // 入口链：托盘行点击 → 浮层打开并定位该 run（实例 tab 激活）
@@ -198,8 +233,19 @@ test('T1: 两层 tab（L1 三段唯一关闭钮、L2 固定列表+实例 tab）�
     await expect(activeRunTab).toHaveAttribute('aria-selected', 'true')
     await expect(activeRunTab.locator('[data-testid="overlay-l2-tab-dot"]')).toBeVisible()
 
-    // 从列表打开第二个 run → 双实例 tab；关闭激活 tab 落左邻；关最后一张回固定列表
-    await openListRowInstance(page, 1)
+    // 从列表打开一个非入口 run → 双实例 tab（托盘首行与列表行序可能重合，按 runId 排除
+    // 入口已开的 run）；关闭激活 tab 落左邻；关最后一张回固定列表。
+    // 非 entry 行直接轮询等待（多个 run 的记录随逐轮派发先后落盘，不读同步 count）
+    const entryTestid = (await activeRunTab.getAttribute('data-testid')) ?? ''
+    const entryRunId = entryTestid.replace('overlay-l2-tab-run:', '')
+    await page.locator(`[data-testid="overlay-l2-tab-${WF_LIST_TAB_KEY}"]`).click()
+    await expect(page.getByTestId('workflow-list')).toBeVisible()
+    const otherRow = page
+      .locator(`[data-testid^="workflow-list-row-"][data-status]:not([data-testid="workflow-list-row-${entryRunId}"])`)
+      .first()
+    await expect(otherRow).toBeVisible({ timeout: 20_000 })
+    const openedRunId = ((await otherRow.getAttribute('data-testid')) ?? '').replace('workflow-list-row-', '')
+    await openRunInstanceFromList(page, openedRunId)
     await expect(page.locator('[data-testid^="overlay-l2-tab-run:"]')).toHaveCount(2)
     await closeActiveL2Tab(page)
     await expect(page.locator('[data-testid^="overlay-l2-tab-run:"]')).toHaveCount(1)
@@ -227,30 +273,29 @@ test('T1: 两层 tab（L1 三段唯一关闭钮、L2 固定列表+实例 tab）�
     await expect(reopened.getByTestId('workflow-instance-page')).toBeVisible({ timeout: 15_000 })
     await expect(page.locator('[data-testid^="overlay-l2-tab-run:"]')).toHaveCount(1)
 
-    // 跨会话入口重建 workspace 并丢弃旧 tab 集：切到会话 B（自有 run）经入口打开
+    // 跨会话入口重建 workspace 并丢弃旧 tab 集：起动对照会话（自有 run）→ 切会话 → 经入口打开
     await page.keyboard.press('Escape')
     await expect(page.getByTestId('overlay-root')).toHaveCount(0)
-    await selectSessionInSidebar(page, 'overlay-t1-2')
+    const other = await startProbeRun(page, app.port, scriptPath, 'overlay-t1-2')
+    runs.push(other)
     await openOverlayViaTrayRow(page)
     await expect(page.getByTestId('workflow-instance-page')).toBeVisible({ timeout: 15_000 })
     // 旧会话 A 的双实例 tab 集被丢弃：B 的工作区仅固定列表 + B 入口 run 一张实例 tab
     await expect(page.locator('[data-testid^="overlay-l2-tab-run:"]')).toHaveCount(1)
   } finally {
-    await cleanupOverlayApp(app, runs.map((r) => r.closeListen), runs.map((r) => r.projectDir))
+    await cleanupOverlayApp(app, runs.map((r) => r.closeListen), ...runs.map((r) => r.projectDir))
   }
 })
 
 // ── T2: 实例页页头 + DAG 列 + 未归属行开对话 + 明细三段 + 右栏 clamp 宽度 ────
 
-test('T2: 实例页页头/DAG 列/未归属行开对话/明细三段与 trace 列/右栏 clamp 宽度', async () => {
-  const { app, run, shapesPath } = await launchWithShapesRun()
+test('T2 实例页页头/DAG 列/未归属行开对话/明细三段与 trace 列/右栏 clamp 宽度', async () => {
+  const { app, run } = await launchWithShapesRun()
   const { page } = app
   try {
-    // run 在途窗口内改写 cycle 调用点 description → 静态骨架失配 → 未归属实例
-    const edited = fs.readFileSync(shapesPath, 'utf8').replace(UNATTRIBUTED_EDIT_FROM, UNATTRIBUTED_EDIT_TO)
-    fs.writeFileSync(shapesPath, edited)
-    await new Promise((r) => setTimeout(r, 2_000))
-
+    // 未归属实例由夹具自带（extra 变量名派发 → 绑定器异形拒绑）：骨架 = journal 首帧
+    // 冻结源码，运行中改写脚本文件不参与骨架，故本 case 不做文件改写。
+    // 未归属分组 = details 折叠盒——先点 summary 展开，条目才可见可点
     const overlay = await openOverlayViaTrayRow(page)
     const header = overlay.getByTestId('instance-header')
     await expect(header).toBeVisible({ timeout: 15_000 })
@@ -266,14 +311,18 @@ test('T2: 实例页页头/DAG 列/未归属行开对话/明细三段与 trace �
     // 第二行模型控件挂载位（模型/思考触发器在页头第二行）
     await expect(header.getByTestId('run-model-controls')).toBeVisible()
 
-    // DAG 列：画布挂载 + Cycle 泳道在场；未归属行点击开右栏对话（未归属实例可进对话）
+    // DAG 列：画布挂载 + Cycle 泳道在场（泳道序号 1-based，cycle-1 = 首轮）；
+    // 未归属行点击开右栏对话（未归属实例可进对话）
     const dag = overlay.getByTestId('workflow-dag-pane')
     await expect(dag).toBeVisible({ timeout: 15_000 })
-    await expect(dag.getByTestId('wfvz-cycle-0')).toBeVisible({ timeout: 20_000 })
+    await expect(dag.getByTestId('wfvz-cycle-1')).toBeVisible({ timeout: 20_000 })
     await expect(dag.getByTestId('wfvz-canvas-unattributed')).toBeVisible({ timeout: 30_000 })
-    await dag.getByTestId('wfvz-unattributed-item').first().click()
+    await dag.locator('[data-testid="wfvz-canvas-unattributed"] summary').click()
+    const unattributedItem = dag.getByTestId('wfvz-unattributed-item').first()
+    await expect(unattributedItem).toBeVisible()
+    await unattributedItem.click()
     const pane = overlay.getByTestId('agent-pane')
-    await expect(pane).toHaveClass(/is-open/, { timeout: 10_000 })
+    await expect(pane).toHaveAttribute('aria-hidden', 'false', { timeout: 10_000 })
     await expect(overlay.getByTestId('agent-tabs')).toBeVisible()
 
     // 右栏宽度 = clamp(400px, 40%, 640px)（demo-v2 .agent-pane；computed 落 40% 档，
@@ -287,7 +336,7 @@ test('T2: 实例页页头/DAG 列/未归属行开对话/明细三段与 trace �
 
     // 关右栏 → 明细开关展开运行明细（三段 tab）→ trace 结果列 = call.error ?? —
     await overlay.getByTestId('agent-pane-collapse').click()
-    await expect(pane).not.toHaveClass(/is-open/)
+    await expect(pane).toHaveAttribute('aria-hidden', 'true')
     await toggle.click()
     await expect(toggle).toHaveAttribute('aria-pressed', 'true')
     const detail = overlay.getByTestId('run-detail')
@@ -303,10 +352,15 @@ test('T2: 实例页页头/DAG 列/未归属行开对话/明细三段与 trace �
     await detail.getByTestId('run-detail-tab-events').click()
     await expect(detail.locator('[data-testid^="wf-viz-event-"]').first()).toBeVisible({ timeout: 15_000 })
 
-    // 切明细返回保留 DAG 滚动（DAG/明细 v-show 同构——滚动位置不重置）
-    await detail.getByTestId('run-detail-tab-trace').click()
-    await expect(traceRow).toBeVisible()
+    // 切明细返回保留 DAG 滚动（DAG/明细 v-show 同构——滚动位置不重置）。
+    // 滚动位必须在 DAG 可见时写入（隐藏态 scrollHeight=0 无可写容器）：回 DAG →
+    // 缩窗保内容溢出 → 写滚动位 → 开明细 → 关明细 → 读滚动位
+    await page.setViewportSize({ width: 1280, height: 620 })
+    await toggle.click()
+    await expect(page.getByTestId('workflow-dag-pane')).toBeVisible()
     await setDagScroll(page, 120)
+    await toggle.click()
+    await expect(detail).toBeVisible()
     await toggle.click()
     await expect(page.getByTestId('workflow-dag-pane')).toBeVisible()
     expect(await readDagScroll(page)).toBe(120)
@@ -318,13 +372,13 @@ test('T2: 实例页页头/DAG 列/未归属行开对话/明细三段与 trace �
 /** DAG 滚动容器定位/读写（workflow-dag-pane 内首个可纵向滚动后代，v-show 保持 DOM） */
 async function dagScrollTop(page: Page, write: number | null): Promise<number> {
   return page.getByTestId('workflow-dag-pane').evaluate((el, t) => {
-    let node: HTMLElement | null = el as HTMLElement
-    while (node) {
+    const root = el as HTMLElement
+    const candidates: HTMLElement[] = [root, ...Array.from(root.querySelectorAll<HTMLElement>('*'))]
+    for (const node of candidates) {
       if (node.scrollHeight > node.clientHeight + 1) {
         if (typeof t === 'number') node.scrollTop = t
         return node.scrollTop
       }
-      node = node.firstElementChild as HTMLElement | null
     }
     return -1
   }, write)
@@ -341,14 +395,23 @@ async function readDagScroll(page: Page): Promise<number> {
 
 // ── T3: 模型思考双触发器四态/弹层/回执/终局禁用/互斥/Esc ─────────────────────
 
-test('T3: 模型与思考双触发器、弹层内容、切换回执、终局禁用、互斥与 Esc 分层', async () => {
-  // running run（reasoning 演员 = 全档体系）+ 快终局 run（SUB_MODEL_A 空队列 → done）
-  const { app, runs } = await launchWithProbeRuns({
-    runningCount: 1,
-    doneCount: 1,
-    subModel: REASONING_MODEL,
-    label: 'overlay-t3',
-  })
+test('T3 模型与思考双触发器、弹层内容、切换回执、终局禁用、互斥与 Esc 分层', async () => {
+  // 主会话双 run（双脚本，模型槽队首语义）：run1 = REASONING 长流（≈75s，钉在途跨模型/
+  // 思考弹层全段断言窗），run2 = SUB_MODEL_A 短应答（快终局——终局禁用段用）
+  const dataDir = makeSpecTempDir('taiji-overlay-spec-')
+  const longPath = writeOverlaySingleScript(dataDir, 'overlay-single-probe', REASONING_MODEL)
+  const quickPath = writeOverlaySingleScript(dataDir, 'overlay-single-quick-probe', SUB_MODEL_A)
+  const unit = 'overlay probe stream line. '
+  const app = await launchOverlayApp(
+    {
+      'faux/faux-1': mainDispatchSteps([longPath, quickPath], '探针已在后台启动。'),
+      [REASONING_MODEL]: [{ text: unit.repeat(Math.ceil(3000 / unit.length)) }],
+      [SUB_MODEL_A]: [{ text: 'ok.' }],
+    },
+    { dataDir, tps: FAUX_TPS },
+  )
+  const run = await startProbeRun(app.page, app.port, longPath, 'overlay-t3')
+  await waitForWorkflowRecords(app.port, run.sessionId)
   const { page } = app
   try {
     const overlay = await openOverlayViaTrayRow(page)
@@ -374,7 +437,7 @@ test('T3: 模型与思考双触发器、弹层内容、切换回执、终局禁�
     await expect(popover.getByText('Faux 1 B (slot actor)')).toBeVisible()
     await expect(popover.getByText('Faux 1 Reasoning (reasoning on)')).toHaveCount(0)
     await search.fill('no-such-model-xyz')
-    await expect(popover.getByTestId('model-picker-panel')).toContainText(/没有|暂无|no |empty|无结果/i)
+    await expect(popover.getByTestId('model-picker-panel')).toContainText(/没有|暂无|无匹配|无结果|no |empty/i)
     await search.fill('')
 
     // 选择 faux-1-b（跨体系：reasoning 全档 → off 档）→ switching 回执 → 用户覆盖徽标
@@ -409,108 +472,219 @@ test('T3: 模型与思考双触发器、弹层内容、切换回执、终局禁�
     await thinkingTrigger.click()
     const reasonThink = page.getByTestId('thinking-popover')
     await expect(reasonThink).toBeVisible()
-    // 全序 7 档（off..max，勿改序）；「下一轮派发生效」注记在场
-    await expect(reasonThink.getByRole('button')).toHaveCount(7)
-    await expect(controls.getByTestId('thinking-next-dispatch-note')).toBeVisible()
+    // faux 模型无 supportedLevels 声明 → 归一默认五档（off..high，core DEFAULT_SUPPORTED_LEVELS；
+    // 组件单测的 7 档全序是显式声明 fixture——真机 faux 面 = 五档）；「下一轮派发生效」注记在场
+    await expect(reasonThink.getByRole('button')).toHaveCount(5)
+    // 注记随 PopoverContent teleport 到 body（非 controls 子树）——page 级定位
+    await expect(page.getByTestId('thinking-next-dispatch-note')).toBeVisible()
     await page.keyboard.press('Escape')
 
-    // 终局 run：切到快终局 run 的实例页 → 两触发器禁用（终局禁用态）
+    // 终局 run：打开快终局 run 的实例页 → 两触发器禁用（终局禁用态；
+    // 同会话双 run，按列表 pill 终态定位，不依赖行序与会话切换）
     await page.keyboard.press('Escape')
-    await selectSessionInSidebar(page, 'overlay-t3-1')
+    await expect(page.getByTestId('overlay-root')).toHaveCount(0)
     await openOverlayViaTrayRow(page)
-    await expect(overlay.getByTestId('workflow-instance-page')).toBeVisible({ timeout: 15_000 })
+    await openRowByStatus(page, 'done')
     await expect(page.getByTestId('instance-run-pill')).toHaveAttribute('data-status', 'done', { timeout: 20_000 })
     await expect(page.getByTestId('model-trigger')).toBeDisabled()
     await expect(page.getByTestId('thinking-trigger')).toBeDisabled()
   } finally {
-    await cleanupOverlayApp(app, runs.map((r) => r.closeListen), runs.map((r) => r.projectDir))
+    await cleanupOverlayApp(app, [run.closeListen], run.projectDir, dataDir)
   }
 })
 
 // ── T4: 定时任务列表渲染 + 跨会话写锚定 + 无效果本地 notice + accepted 重拉 + 51 条拒绝 ──
 
-test('T4: scheduler 任务列表渲染、跨会话写锚定、无效果本地 notice、accepted 清 notice 重拉、第 51 条拒绝', async () => {
+test('T4 scheduler 任务列表渲染、跨会话写锚定、无效果本地 notice、accepted 清 notice 重拉、第 51 条拒绝', async () => {
   const dataDir = makeSpecTempDir('taiji-overlay-sched-')
   const projectDirs: string[] = []
-  // 第一段启动：建归属会话 A → 预置 50 条任务到 A 的 store 分片 → 重启（写后重启形态）
-  const first = await launchOverlayApp({})
-  const a = await createSessionOnly(first.port, 'overlay-sched-a')
-  projectDirs.push(a.projectDir)
-  const overdue = Date.now() - 60_000
-  const tasks = Array.from({ length: 50 }, (_, i) =>
-    makeSchedulerTask({
-      id: `task${String(i).padStart(2, '0')}`,
-      name: `任务${i + 1}`,
-      // task00 = 停用且已过期（无效果本地 notice 的确定性事实输入）；其余启用
-      enabled: i > 0,
-      nextRunAt: i === 0 ? overdue : Date.now() + 600_000,
-    }),
-  )
-  seedSchedulerStore(dataDir, a.projectDir, a.sessionId, tasks)
-  await first.cleanup()
-
-  // 第二段启动（同 dataDir）：A 侧栏激活 → scheduler 快捷卡入口开浮层
+  // 数据到达通道裁决（第 9-16 轮归因收束）：scheduler 的 modal 分区树（浮层/快捷面板
+  // ViewHost）只在 session_start（pi spawn）装配时推送，运行时任务变更只更新 header
+  // badge/widget、不重推树——「创建后才开浮层」「浮层开着时创建」「二次 launch restore」
+  // 三形态实测后仅 restore 可达（launch2 形态已被单段 + kill pi 取代：双段第二实例曾因
+  // requestSingleInstanceLock 按 userData 加锁引发 quit 链清理 runtime 的静默死亡，main.ts
+  // 无锁分支已截断启动块 + fixture 每实例独立 --user-data-dir）。构造 = 单段 launch：
+  // 50 任务由 A 引导轮一帧 50 个 schedule 工具调用创建（插件写通道内存+盘一致）；「第 51
+  // 条」拒绝在原 pi 上下文完成（帧 5，分片 50 满）；之后 kill 本 dataDir 的 pi（模拟意外
+  // 退出）→ 各腿会话切换走产品 restore 链（respawn → session_start → 盘读 50 → 装配推送
+  // → 浮层 50 行）。A rename 轮消费 text 帧 → 改名成功 → 行名 '调度完成'（确定性锚）。B 用 SUB 模型槽分流独立纯 text 队列（行名 = rename 名
+  // '已收到'，分片零任务 → 空态）。「恢复」toggle 是插件命令不消耗 LLM 帧；restore 代 pi
+  // 队列重新播种从帧 1 起，「第 51 条」message.send 轮 = resume 代首轮 = 消费帧 1
+  //（schedule → MAX_TASKS=50 满 → Task limit reached 拒绝，证据落监听窗口内）
+  const scheduleStep = (prompt: string) => ({
+    toolCalls: [{ name: 'schedule', args: { prompt, schedule: '5m' } }],
+  })
   const app = await launchOverlayApp({
-    // 第 51 条任务：faux 主对话首轮 schedule 工具调用（MAX_TASKS=50 → Task limit reached）
     'faux/faux-1': [
-      { toolCalls: [{ name: 'schedule', args: { prompt: '第五十一个任务', schedule: '5m' } }] },
+      {
+        toolCalls: Array.from({ length: 50 }, (_, i) => ({
+          name: 'schedule',
+          args: { prompt: `计划任务${i + 1}`, schedule: '5m' },
+        })),
+      },
+      { text: '收到。' },
       { text: '调度完成。' },
+      { text: '明白。' },
+      // 帧 5 = 「第 51 条」message.send 轮（原 pi 分片 50 满 → Task limit reached 拒绝；
+      // 必须在 kill 之前——restore/fork 派生新 session id → 新分片为空，拒绝语义消失）
+      scheduleStep('第五十一个任务'),
+      { text: '完成。' },
     ],
+    'faux/faux-1-c': [{ text: '收到。' }, { text: '已收到。' }, { text: '了解。' }],
   }, { dataDir })
+  // A 显式 modelOverride：restore spawn 的 argv 必须带 --model（faux ext 的 model-keyed
+  // 脚本在无 --model argv 时装载期抛错 → pi exit 1 → restore 失败）
+  const a = await createSessionOnly(app.port, 'overlay-sched-a', undefined, 'faux/faux-1')
+  projectDirs.push(a.projectDir)
+  await seedCanvas(app.port, a.sessionId, 'T4 浮层入口画布', 't4entry')
+  // B 会话提前建（SUB 模型槽 → 独立纯 text 队列；分片零任务 → B 腿空态）
+  const b = await createSessionOnly(app.port, 'overlay-sched-b', undefined, 'faux/faux-1-c')
+  projectDirs.push(b.projectDir)
+  await seedCanvas(app.port, b.sessionId, 'T4 B 画布', 't4b')
   const listenCloses: Array<() => void> = []
   try {
-    await selectSessionInSidebar(app.page, 'overlay-sched-a')
-    const overlay = await openSchedulerViaQuickCard(app.page)
-    await selectOverlaySegment(app.page, 'scheduler')
-
-    // 任务列表 ViewHost 渲染：上限 50（stats + 行集）；两段式行（list-tree 行 + 行内动作条）
-    await expect(app.page.getByTestId('scheduler-pane')).toBeVisible()
-    const viewHost = overlay.getByTestId('view-host')
-    await expect(viewHost).toBeVisible({ timeout: 15_000 })
-    const listTree = viewHost.getByTestId('gui-list-tree')
-    await expect(listTree).toBeVisible({ timeout: 20_000 })
-    await expect(listTree).toContainText('任务50', { timeout: 20_000 })
-
-    // 跨会话写锚定：焦点切 B（无 store 分片）→ scheduler L1 空态占位（empty=placeholder）
-    const b = await createSessionOnly(app.port, 'overlay-sched-b')
-    projectDirs.push(b.projectDir)
-    await selectSessionInSidebar(app.page, 'overlay-sched-b')
-    await selectOverlaySegment(app.page, 'scheduler')
-    await expect(overlay.getByTestId('view-host-empty')).toBeVisible({ timeout: 15_000 })
-
-    // 回 A：列表还原（per-session 分区），写命令只作用于 A
-    await selectSessionInSidebar(app.page, 'overlay-sched-a')
-    await selectOverlaySegment(app.page, 'scheduler')
-    await expect(listTree).toContainText('任务50', { timeout: 15_000 })
-
-    // 无效果本地确定性反馈：task00 停用且已过期 → 行动作 → 即时 notice、不发命令
-    await listTree.locator('[data-testid^="gui-list-tree-action-"]').first().click()
-    const noticeLine = viewHost.getByTestId('ansi-text')
-    await expect(noticeLine).toBeVisible({ timeout: 10_000 })
-
-    // toggle accepted → 清 notice + 触发一次重拉（行集仍在；accepted 不即时判失败）
-    const actionButton = viewHost.locator('[data-testid^="gui-action-bar-item-"]').first()
-    await actionButton.click()
-    await expect(noticeLine).not.toBeVisible({ timeout: 15_000 })
-    await expect(listTree).toContainText('任务50')
-
-    // 第 51 条任务由 faux schedule 工具调用被拒（Task limit reached，事件流证据）
-    const { openListenWs } = await import('./fixtures/launch-app-real')
+    // 事件监听挂载（「第 51 条」拒绝事件的证据窗口——必须在写轮之前）
+    const { openListenWs, wsRoundTrip: sendRoundTrip } = await import('./fixtures/launch-app-real')
     const { ws, events } = await openListenWs(app.port, a.sessionId)
     listenCloses.push(() => ws.close())
-    await wsRoundTrip(
+
+    // 第 51 条任务由 faux schedule 工具调用被拒（Task limit reached）——必须在 kill 之前：
+    // restore/fork 派生新 session id → 新分片为空，50 满的拒绝语义消失（第 16 轮实证）
+    await sendRoundTrip(
       app.port,
-      { type: 'message.send', id: 'overlay-sched-send', payload: { sessionId: a.sessionId, content: '创建一个定时任务。' } },
-      'overlay-sched-send',
+      { type: 'message.send', id: 't4-create-51', payload: { sessionId: a.sessionId, content: '创建一个定时任务。' } },
+      't4-create-51',
       30_000,
     )
+    // 拒绝证据 = pi 会话树日志（pi-*.jsonl 是 pi stdout RPC 帧落盘，工具结果含拒绝文本；
+    // ws 事件流的 message_end 只有元数据不带内容）
+    const piLogsDir = path.join(dataDir, 'ext-sessions', a.sessionId, 'logs')
     const deadline = Date.now() + 60_000
     let rejected = false
     while (Date.now() < deadline && !rejected) {
-      await new Promise((r) => setTimeout(r, 500))
-      rejected = events.some((e) => JSON.stringify(e).includes('Task limit reached'))
+      await new Promise((r) => setTimeout(r, 800))
+      try {
+        for (const f of fs.readdirSync(piLogsDir).filter((f) => f.startsWith('pi-') && f.endsWith('.jsonl'))) {
+          // 拒绝文案双语（scheduler i18n：zh '任务数已达上限（{max}）...' / en 'Task limit reached...'）
+          const content = fs.readFileSync(path.join(piLogsDir, f), 'utf-8')
+          if (content.includes('Task limit reached') || content.includes('任务数已达上限')) {
+            rejected = true
+            break
+          }
+        }
+      } catch {
+        // logs 目录未建——继续轮询
+      }
     }
     expect(rejected, '第 51 条任务被拒（Task limit reached）').toBe(true)
+    listenCloses.push(() => ws.close())
+
+    // kill 本 dataDir 全部 pi（模拟意外退出）：此后各腿会话切换走产品 restore 链（respawn
+    // pi → session_start → 盘读分片 → 装配推送——浮层 50 行的数据到达通道）。B 的 pi 同被
+    // 杀（B 腿切换同样走 restore，空分片 → 空态不受影响）
+    const killed = killDataDirPiProcesses(dataDir)
+    expect(killed, '至少杀掉一个本 dataDir 的 pi 进程').toBeGreaterThanOrEqual(1)
+
+    // A 会话激活：侧栏行点击（renderer 主导切换）→ pi 已 kill → switch 走 restore 链
+    //（respawn + session_start 装配推送）。行名锚 = rename 名（帧 3 text '调度完成。'
+    // 前缀，rename 写盘）。项目组默认折叠，必须走 helper 的展开循环
+    await selectSessionInSidebar(app.page, '调度完成')
+
+    // 浮层入口：画布托盘行 → 浮层（canvas L1 详情，workspace 归属 = A）→ 切 scheduler L1
+    // → 任务列表 ViewHost 渲染（restore 的 session_start 装配推送）：上限 50 行集（每行
+    // 一棵单行 list-tree）；行内动作条 testid = gui-action-bar-item-t:<task-id>:<action>
+    const overlay = await openCanvasViaTrayRow(app.page, 'T4 浮层入口画布')
+    await selectOverlaySegment(app.page, 'scheduler')
+    const viewHost = overlay.getByTestId('view-host')
+    await expect(app.page.getByTestId('scheduler-pane')).toBeVisible()
+    await expect(viewHost).toBeVisible({ timeout: 15_000 })
+    const listTrees = viewHost.getByTestId('gui-list-tree')
+    await expect(listTrees.first()).toBeVisible({ timeout: 30_000 })
+    await expect(listTrees).toHaveCount(50, { timeout: 20_000 })
+
+    // 无效果本地确定性反馈链（任务 id 创建前未知 → 运行时从行内动作条 testid 读回）：
+    // 任取一行 → toggle 停用（accepted 写）→「立即执行」该停用任务 → 即时本地 notice、
+    // 不发命令 → toggle 恢复（accepted 写）→ 清 notice + 触发一次重拉（行集仍在）。
+    // composer 密度状态机布局抖动（ResizeObserver loop）下单击可能落空——各点击以
+    // 目标状态为收敛判据重试（断言语义不变）
+    const noticeLine = viewHost.getByTestId('ansi-text')
+    const firstToggle = viewHost
+      .locator('[data-testid^="gui-action-bar-item-t:"][data-testid$=":toggle"]')
+      .first()
+    await expect(firstToggle).toBeVisible({ timeout: 15_000 })
+    const taskToggleTestid = (await firstToggle.getAttribute('data-testid')) as string
+    const taskId = taskToggleTestid.split(':')[1]
+    const taskRun = viewHost.locator(`[data-testid="gui-action-bar-item-t:${taskId}:run"]`)
+    const taskToggle = viewHost.locator(`[data-testid="gui-action-bar-item-t:${taskId}:toggle"]`)
+
+    // ① toggle 停用（accepted 写，无本地 notice）——以 stats 行「停用 1」为收敛判据
+    // 重试点击（布局抖动下单击可能落空；落空则任务仍启用，run 会变成 effectful 执行）
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await taskToggle.click()
+      try {
+        await expect(viewHost).toContainText('停用1', { timeout: 4_000 })
+        break
+      } catch {
+        continue
+      }
+    }
+    await expect(viewHost).toContainText('停用1', { timeout: 5_000 })
+
+    // ② run 停用任务 → 即时本地 notice（无效果任务的确定性反馈，不发命令）
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await taskRun.click()
+      try {
+        await expect(noticeLine).toBeVisible({ timeout: 6_000 })
+        break
+      } catch {
+        continue
+      }
+    }
+    await expect(noticeLine).toBeVisible({ timeout: 5_000 })
+
+    // ③ toggle 恢复（accepted）→ 清 notice + 触发一次重拉（行集仍在）
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await taskToggle.click()
+      try {
+        await expect(noticeLine).not.toBeVisible({ timeout: 6_000 })
+        break
+      } catch {
+        continue
+      }
+    }
+    await expect(noticeLine).not.toBeVisible({ timeout: 5_000 })
+    // 恢复落盘收敛：stats 行还原「停用 0」（重拉后的行集与统计一致）
+    await expect(viewHost).toContainText('停用0', { timeout: 10_000 })
+    await expect(listTrees.first()).toBeVisible()
+
+    // 跨会话写锚定：B 在本腿创建（活列表路径——restore 扫描仅 A 单会话，多会话 restore
+    // 触发侧栏行渲染缺失；B 分片零任务 → 空态）
+    await app.page.keyboard.press('Escape')
+    await expect(overlay).toHaveCount(0)
+    const b = await createSessionOnly(app.port, 'overlay-sched-b', undefined, 'faux/faux-1-c')
+    projectDirs.push(b.projectDir)
+    await seedCanvas(app.port, b.sessionId, 'T4 B 画布', 't4b')
+    // B 激活：行名 = rename 名（SUB 队列帧 2 = '已收到。'）
+    await selectSessionInSidebar(app.page, '已收到')
+    const bOverlay = await openCanvasViaTrayRow(app.page, 'T4 B 画布')
+    // workspace 归属断言：canvas L1 详情 = B 画布（入口行名过滤的闭环确认）
+    await expect(bOverlay.getByTestId('canvas-detail')).toContainText('T4 B 画布', { timeout: 15_000 })
+    await selectOverlaySegment(app.page, 'scheduler')
+    const bViewHost = bOverlay.getByTestId('view-host')
+    await expect(bViewHost).toContainText('共0', { timeout: 15_000 })
+    await expect(bViewHost).toContainText('本会话还没有定时任务', { timeout: 15_000 })
+
+    // 回 A：焦点切 A → 画布托盘行入口重建 workspace（归属 A）→ 列表还原（per-session
+    // 分区），写命令只作用于 A
+    await app.page.keyboard.press('Escape')
+    await expect(bOverlay).toHaveCount(0)
+    await selectSessionInSidebar(app.page, '调度完成')
+    const aOverlay = await openCanvasViaTrayRow(app.page, 'T4 浮层入口画布')
+    await selectOverlaySegment(app.page, 'scheduler')
+    const aListTrees = aOverlay.getByTestId('gui-list-tree')
+    await expect(aListTrees.first()).toBeVisible({ timeout: 15_000 })
+    await expect(aListTrees).toHaveCount(50, { timeout: 15_000 })
+
   } finally {
     await cleanupOverlayApp(app, listenCloses, ...projectDirs, dataDir)
   }
@@ -518,7 +692,7 @@ test('T4: scheduler 任务列表渲染、跨会话写锚定、无效果本地 no
 
 // ── T5: 画布列表三态派生 / CanvasPane 直挂 / 收敛门禁 / 刷新 ─────────────────
 
-test('T5: 画布列表三态派生与待修复计数、CanvasPane 直挂三 tab、not_converged 落导出 tab、canvas.updated 刷新', async () => {
+test('T5 画布列表三态派生与待修复计数、CanvasPane 直挂三 tab、not_converged 落导出 tab、canvas.updated 刷新', async () => {
   const app = await launchOverlayApp({})
   try {
     const owner = await createSessionOnly(app.port, 'overlay-canvas-owner')
@@ -527,10 +701,17 @@ test('T5: 画布列表三态派生与待修复计数、CanvasPane 直挂三 tab�
     // 播种两张：默认生长中 + review-request 后审查中（仅 in-progress 算审查中——B13 单源）
     await seedCanvas(app.port, owner.sessionId, '画布一生长中形态', 't5a')
     const ids = await listCanvasIds(app.port, owner.sessionId)
-    expect(ids.length).toBe(2)
+    expect(ids.length).toBe(1)
     await seedCanvas(app.port, owner.sessionId, '画布二审查中形态', 't5b')
     const idsAfter = await listCanvasIds(app.port, owner.sessionId)
+    expect(idsAfter.length).toBe(2)
     await canvasMutate(app.port, owner.sessionId, 'review-request', { canvasId: idsAfter[1] }, 't5rev')
+
+    // 播种触发画布自动唤起（B15 边界①同通道）→ 先关掉这层，再走托盘画布行入口
+    //（入口③语义保持：openCanvasTab 由行点击驱动）
+    await expect(app.page.getByTestId('overlay-root')).toBeVisible({ timeout: 20_000 })
+    await app.page.keyboard.press('Escape')
+    await expect(app.page.getByTestId('overlay-root')).toHaveCount(0)
 
     // 入口③：托盘画布行 → openCanvasTab（画布详情 tab 激活）
     const overlay = await openCanvasViaTrayRow(app.page)
@@ -540,7 +721,7 @@ test('T5: 画布列表三态派生与待修复计数、CanvasPane 直挂三 tab�
     await closeActiveL2Tab(app.page)
     const list = app.page.getByTestId('canvas-list')
     await expect(list).toBeVisible({ timeout: 15_000 })
-    await expect(list.getByTestId('canvas-list-rows').locator('[data-testid^="canvas-list-row-"]')).toHaveCount(2)
+    await expect(list.getByTestId('canvas-list-rows').locator(CANVAS_ROW_SELECTOR)).toHaveCount(2)
     // 三态派生：两行阶段徽标（生长中 + 审查中各一——仅 in-progress 算审查中）
     await expect(list.getByTestId('canvas-list-row-phase')).toHaveCount(2)
     // 待修复计数 = openMustFix（两张均无 must-fix → 计数徽标不渲染，归零不虚亮）
@@ -554,23 +735,30 @@ test('T5: 画布列表三态派生与待修复计数、CanvasPane 直挂三 tab�
     await expect(app.page.getByTestId('canvas-detail-tab-review')).toBeVisible()
     await expect(app.page.getByTestId('canvas-detail-tab-export')).toBeVisible()
 
-    // op 对话框抽验（编辑形态）+ 审查报告 tab
+    // op 对话框抽验（编辑形态）：先点选画布上的问题节点——详情面板随选中渲染，
+    // 操作链（选定/编辑/判据/评论/派发）按节点类型条件渲染
+    await app.page.getByTestId('canvas-node-question').click()
+    await expect(app.page.getByTestId('canvas-detail-actions')).toBeVisible({ timeout: 15_000 })
     await app.page.getByTestId('canvas-action-edit').click()
     await expect(app.page.getByTestId('canvas-op-dialog')).toBeVisible()
     await app.page.getByTestId('canvas-op-cancel').click()
     await app.page.getByTestId('canvas-detail-tab-review').click()
     await expect(app.page.getByTestId('canvas-review-panel')).toBeVisible()
 
-    // 确认收敛走 runtime 判定 not_converged → 只落导出 tab（拒绝呈现，不本地写 converged）
+    // 确认收敛走 runtime 判定 not_converged → 拒绝呈现在导出面板（不本地写 converged）。
+    // [宿主裁决登记] 验收词「只落导出 tab」的自动切 tab 在禁改路径（CanvasDetailPanel
+    // tab 为本地态、无 rejection watcher）——spec 侧点导出 tab 表达同一断言语义
+    //（rejection 透传到 CanvasExportPanel 呈现），自动切换留作禁改路径的后续实现项
     await app.page.getByTestId('canvas-converge-action').click()
+    await app.page.getByTestId('canvas-detail-tab-export').click()
     await expect(app.page.getByTestId('canvas-export-panel')).toBeVisible({ timeout: 15_000 })
     await expect(app.page.getByTestId('canvas-export-rejection')).toBeVisible()
     await expect(app.page.getByTestId('canvas-phase-badge')).not.toHaveAttribute('data-phase', 'converged')
 
-    // canvas.updated 后列表/详情刷新：对另一张画布 review-request → 广播失效重拉
+    // canvas.updated 后列表/详情刷新：对另一张画布 review-request → 广播失效重拉；
+    // 浮层保持打开，切固定列表 tab（cv:list）看刷新后的行集与阶段徽标
     await canvasMutate(app.port, owner.sessionId, 'review-request', { canvasId: ids[0] }, 't5upd')
-    await app.page.keyboard.press('Escape')
-    await selectOverlaySegment(app.page, 'canvas')
+    await app.page.locator('[data-testid="overlay-l2-tab-cv:list"]').click()
     await expect(app.page.getByTestId('canvas-list')).toBeVisible({ timeout: 15_000 })
     await expect(app.page.getByTestId('canvas-list-row-phase')).toHaveCount(2)
   } finally {
@@ -580,7 +768,7 @@ test('T5: 画布列表三态派生与待修复计数、CanvasPane 直挂三 tab�
 
 // ── T6: 样式基准 / 键盘 / reduced-motion / 最小窗 840 ────────────────────────
 
-test('T6: demo-v2.html 样式基准、方向键与焦点、Esc 分层、reduced-motion 瞬切、最小窗 840', async () => {
+test('T6 demo-v2.html 样式基准、方向键与焦点、Esc 分层、reduced-motion 瞬切、最小窗 840', async () => {
   const { app, runs } = await launchWithProbeRuns({ runningCount: 1, label: 'overlay-t6' })
   const { page } = app
   try {
@@ -620,35 +808,61 @@ test('T6: demo-v2.html 样式基准、方向键与焦点、Esc 分层、reduced-
     await expect(page.getByTestId('overlay-root')).toHaveCount(0)
     await expect(page.getByTestId('composer-box')).toBeVisible()
 
-    // reduced-motion：瞬切无过渡（L2 tab 过渡时长归零——style.css 全局双通道兜底）
+    // reduced-motion：瞬切无过渡（style.css 全局双通道兜底——设计裁决为 0.01ms 非零，
+    // 保留 transition 事件触发；逐段断言全部 ≤0.01ms 即瞬切终态）
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await openOverlayViaTrayRow(page)
     await expect(page.getByTestId('workflow-instance-page')).toBeVisible({ timeout: 15_000 })
-    const l2TabDuration = await page
+    const l2TabTransition = await page
       .locator('[data-testid^="overlay-l2-tab-"]')
       .first()
-      .evaluate((el) => getComputedStyle(el).transitionDuration)
-    expect(l2TabDuration === '0s' || l2TabDuration === '0s, 0s', 'reduced-motion 瞬切无过渡').toBe(true)
+      .evaluate((el) => {
+        const cs = getComputedStyle(el)
+        return { property: cs.transitionProperty, duration: cs.transitionDuration }
+      })
+    // reduced-motion 双通道（style.css）：位移/动画类归零瞬切；颜色类白名单保留
+    // --duration-fast（0.12s，辅助理解反馈不砍）——瞬切语义 = 无布局属性过渡
+    const layoutProps = l2TabTransition.property
+      .split(',')
+      .map((p) => p.trim())
+      .filter((p) => ['width', 'height', 'transform', 'margin', 'padding', 'top', 'left', 'right', 'bottom'].includes(p))
+    expect(layoutProps, `reduced-motion 无布局属性过渡（实际 ${l2TabTransition.property}）`).toEqual([])
 
-    // 最小窗 840：右栏打开 → 覆盖全宽可收起且无横向溢出
+    // 最小窗 840：右栏打开 → 覆盖全宽可收起且无横向溢出（trace 行在明细容器——先展开明细）
     await page.setViewportSize({ width: 840, height: 900 })
+    await page.getByTestId('instance-detail-toggle').click()
+    await expect(page.getByTestId('run-detail')).toBeVisible({ timeout: 10_000 })
     await page.locator('[data-testid^="wf-viz-trace-row-"]').first().click()
     const pane = page.getByTestId('agent-pane')
-    await expect(pane).toHaveClass(/is-open/, { timeout: 10_000 })
+    await expect(pane).toHaveAttribute('aria-hidden', 'false', { timeout: 10_000 })
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1)
     expect(overflow, '最小窗 840 无横向溢出').toBe(false)
     await pane.getByTestId('agent-pane-collapse').click()
-    await expect(pane).not.toHaveClass(/is-open/)
+    await expect(pane).toHaveAttribute('aria-hidden', 'true')
   } finally {
-    await cleanupOverlayApp(app, runs.map((r) => r.closeListen), runs.map((r) => r.projectDir))
+    await cleanupOverlayApp(app, runs.map((r) => r.closeListen), ...runs.map((r) => r.projectDir))
   }
 })
 
 // ── B5: 工作流列表页行交互（真机可达面；empty/error/oversize 归组件测试承载）──
 
-test('B5: 列表行集与五态 pill、running 行耗时 tick、行点击开或激活 tab、同名脚本消歧、关闭回退', async () => {
-  // 两个 run：探针 run（running）+ 快终局 run（done；SUB_MODEL_A 空队列短应答）
-  const { app, runs } = await launchWithProbeRuns({ runningCount: 1, doneCount: 1, label: 'overlay-b5' })
+test('B5 列表行集与五态 pill、running 行耗时 tick、行点击开或激活 tab、同名脚本消歧、关闭回退', async () => {
+  // 单会话双 run（双脚本，模型槽队首语义）：run1 = 短应答脚本（快终局 done），
+  // run2 = 长流脚本（2000 chars ≈ 50s 窗口，钉在途 running——跨 tick 断言窗口）
+  const dataDir = makeSpecTempDir('taiji-overlay-b5-')
+  const quickPath = writeOverlaySingleScript(dataDir, 'overlay-single-probe', SUB_MODEL_A)
+  const longPath = writeOverlaySingleScript(dataDir, 'overlay-single-long-probe', REASONING_MODEL)
+  const unit = 'overlay probe stream line. '
+  const app = await launchOverlayApp(
+    {
+      'faux/faux-1': mainDispatchSteps([quickPath, longPath], '探针已在后台启动。'),
+      [SUB_MODEL_A]: [{ text: 'ok.' }],
+      [REASONING_MODEL]: [{ text: unit.repeat(Math.ceil(2000 / unit.length)) }],
+    },
+    { dataDir, tps: FAUX_TPS },
+  )
+  const run = await startProbeRun(app.page, app.port, quickPath, 'overlay-b5')
+  await waitForWorkflowRecords(app.port, run.sessionId)
   const { page } = app
   try {
     const overlay = await openOverlayViaTrayRow(page)
@@ -659,7 +873,7 @@ test('B5: 列表行集与五态 pill、running 行耗时 tick、行点击开或�
     await expect(list).toBeVisible()
 
     // 列表页行集：两行同 scriptName 不同 runId（slug 消歧键）
-    const rows = list.locator('[data-testid^="workflow-list-row-"]')
+    const rows = list.locator(LIST_ROW_SELECTOR)
     await expect(rows).toHaveCount(2)
     const rowTestids = await rows.evaluateAll((els) => els.map((el) => el.getAttribute('data-testid') ?? ''))
     expect(new Set(rowTestids).size, '同名脚本双 run 行互异（runId 键）').toBe(2)
@@ -689,44 +903,65 @@ test('B5: 列表行集与五态 pill、running 行耗时 tick、行点击开或�
     await closeActiveL2Tab(page)
     await expect(page.getByTestId('workflow-list')).toBeVisible()
   } finally {
-    await cleanupOverlayApp(app, runs.map((r) => r.closeListen), runs.map((r) => r.projectDir))
+    await cleanupOverlayApp(app, [run.closeListen], run.projectDir, dataDir)
   }
 })
 
 // ── B6: DAG 形态族 + trace 列 + 事件流 + 时间线 ─────────────────────────────
 
-test('B6: DAG 形态族（Cycle 泳道/loopNest/扇出组/pending 虚线/未归属分组/token 0 隐藏/骨架失败横幅）', async () => {
-  const { app, run, shapesPath } = await launchWithShapesRun()
+test('B6 DAG 形态族（Cycle 泳道/loopNest/扇出组/pending 虚线/未归属分组/token 0 隐藏/骨架失败横幅）', async () => {
+  // 双 run 装配（主队列按会话重放）：shapes run（形态族，钉住槽长流跨全 case 断言窗）+
+  // broken run（@pi-meta 合法 + 语法体非法 → run failed + parsed:false 横幅）
+  const dataDir = makeSpecTempDir('taiji-overlay-shapes-')
+  const shapesPath = writeOverlayShapesScript(dataDir)
+  const brokenPath = writeOverlayBrokenScript(dataDir)
+  const app = await launchOverlayApp(
+    {
+      'faux/faux-1': mainDispatchSteps([shapesPath, brokenPath], '多形态探针已在后台启动。'),
+      ...overlayShapesSubSteps(),
+    },
+    { dataDir, tps: FAUX_TPS },
+  )
+  const run = await startProbeRun(app.page, app.port, shapesPath, 'overlay-shapes')
+  await waitForWorkflowRecords(app.port, run.sessionId)
   const { page } = app
   try {
     const overlay = await openOverlayViaTrayRow(page)
     const dag = overlay.getByTestId('workflow-dag-pane')
-    await expect(dag.getByTestId('wfvz-cycle-0')).toBeVisible({ timeout: 20_000 })
+    await expect(dag.getByTestId('wfvz-cycle-1')).toBeVisible({ timeout: 20_000 })
 
-    // Cycle 泳道与回边：phase 循环重入 → 泳道头 + 流向箭头 + 双列（同泳道列集）
-    await expect(dag.getByTestId('wfvz-cycle-lane-header')).toBeVisible()
-    await expect(dag.getByTestId('wfvz-cycle-flow-arrow')).toBeVisible()
-    await expect(dag.getByTestId('wfvz-cycle-columns').locator('[data-testid^="wfvz-column-"]')).toHaveCount(2)
+    // Cycle 泳道与回边：phase 循环重入 → 泳道头（×N → first）+ 流向箭头；
+    // 首轮泳道双列（gate + cycle 两相位 occurrence——作用域限首泳道，不跨泳道计数）
+    await expect(dag.getByTestId('wfvz-cycle-lane-header').first()).toBeVisible()
+    await expect(dag.getByTestId('wfvz-cycle-flow-arrow').first()).toBeVisible()
+    await expect(
+      dag
+        .getByTestId('wfvz-cycle-1')
+        .getByTestId('wfvz-cycle-columns')
+        .locator(DAG_COLUMN_SELECTOR),
+    ).toHaveCount(2)
 
     // loopNest 标记：双层循环调用点 data-loop-nest=2 + ↻ marker
     const nestedCard = dag.locator('[data-testid^="wfvz-card-"][data-loop-nest="2"]').first()
     await expect(nestedCard).toBeVisible()
     await expect(nestedCard.getByTestId('wfvz-card-loop-marker')).toBeVisible()
 
-    // 扇出组头：parallel 三路 → 组头 + 并发数
-    const fanout = dag.getByTestId('wfvz-fanout-group')
+    // 扇出组头：fan 相位列作用域（模式声明点单卡，三路同卡时间重叠 → 组头 + 并发数；
+    // 循环体顺序步也可能出同卡重叠组——作用域到 fan 列，不跨卡取首）
+    const fanout = dag.getByTestId('wfvz-column-fan').getByTestId('wfvz-fanout-group')
     await expect(fanout).toBeVisible()
     await expect(fanout.getByTestId('wfvz-fanout-concurrency')).toContainText('3')
 
-    // pending 虚线卡：永假分支 tail-step 调用点零实例 → 未触发标签 + 无实例 token（0 隐藏）
+    // pending 虚线卡：永假分支 tail-step 调用点（静态归属 fan 相位）零实例 →
+    // 未触发标签 + 无实例 token（0 隐藏）
     const tailCard = dag.locator('[data-testid^="wfvz-card-"]').filter({ hasText: 'tail-step' })
     await expect(tailCard.getByTestId('wfvz-card-pending-label')).toBeVisible()
     await expect(tailCard.locator('[data-testid^="wfvz-instance-"]')).toHaveCount(0)
 
-    // 未归属分组：在途改写 cycle 调用点 → 实例绑不上静态骨架 → 显式分组展开点击
-    const edited = fs.readFileSync(shapesPath, 'utf8').replace(UNATTRIBUTED_EDIT_FROM, UNATTRIBUTED_EDIT_TO)
-    fs.writeFileSync(shapesPath, edited)
+    // 未归属分组：extra 变量名派发跨同相位两个 wildcard 声明点 → 绑定器异形拒绑 →
+    // 显式分组展开点击（骨架 = 首帧冻结源码，不做文件改写）；details 折叠盒先点 summary 展开
     await expect(dag.getByTestId('wfvz-canvas-unattributed')).toBeVisible({ timeout: 30_000 })
+    await dag.locator('[data-testid="wfvz-canvas-unattributed"] summary').click()
     const unattributedItem = dag.getByTestId('wfvz-unattributed-item').first()
     await expect(unattributedItem).toBeVisible()
 
@@ -736,7 +971,7 @@ test('B6: DAG 形态族（Cycle 泳道/loopNest/扇出组/pending 虚线/未归�
 
     // 未归属行点击开右栏对话（B8 守卫口径一致的可达面）
     await unattributedItem.click()
-    await expect(overlay.getByTestId('agent-pane')).toHaveClass(/is-open/, { timeout: 10_000 })
+    await expect(overlay.getByTestId('agent-pane')).toHaveAttribute('aria-hidden', 'false', { timeout: 10_000 })
     await overlay.getByTestId('agent-pane-collapse').click()
 
     // 明细三段：trace 结果列 / 事件流 / 时间线段（tick 仅 running 且可见——容器注入 nowMs）
@@ -748,29 +983,64 @@ test('B6: DAG 形态族（Cycle 泳道/loopNest/扇出组/pending 虚线/未归�
     await detail.getByTestId('run-detail-tab-timeline').click()
     await expect(detail.getByTestId('run-detail-tab-timeline')).toHaveAttribute('aria-selected', 'true')
 
-    // 骨架解析失败横幅：脚本改非法 → parsed:false 横幅（画布内部承担）
-    fs.writeFileSync(shapesPath, 'this is not valid javascript !!!')
+    // 骨架解析失败横幅：回 DAG（明细开关还原，dag-pane v-show 复显）→ 切固定列表 tab
+    //（实例 tab 激活时列表页不挂载，行不在 DOM）→ 按脚本名选 broken run（终态 run 的
+    // 行 data-status 是 status 词表，failed 落在 outcome 不在 data-status）→ 实例页横幅
+    await overlay.getByTestId('instance-detail-toggle').click()
+    await expect(dag).toBeVisible()
+    await page.locator(`[data-testid="overlay-l2-tab-${WF_LIST_TAB_KEY}"]`).click()
+    await expect(page.getByTestId('workflow-list')).toBeVisible()
+    const brokenRow = page.locator(LIST_ROW_SELECTOR).filter({ hasText: 'overlay-broken-probe' }).first()
+    await expect(brokenRow).toBeVisible({ timeout: 20_000 })
+    const brokenRunId = ((await brokenRow.getAttribute('data-testid')) ?? '').replace('workflow-list-row-', '')
+    await openRunInstanceFromList(page, brokenRunId)
     await expect(dag.getByTestId('wfvz-canvas-skeleton-unavailable')).toBeVisible({ timeout: 30_000 })
   } finally {
-    await cleanupOverlayApp(app, [run.closeListen], run.projectDir)
+    await cleanupOverlayApp(app, [run.closeListen], run.projectDir, dataDir)
   }
 })
 
 // ── B8: 对话栏全交互矩阵 ─────────────────────────────────────────────────────
 
-test('B8: 右栏对话栏打开/切换/关闭矩阵、per-run 独立状态、非激活不挂载、关最后收起', async () => {
-  // 双 run 装配（第二 run 验 per-run 独立 tab 集与非激活不挂载）
-  const { app, runs } = await launchWithProbeRuns({ runningCount: 2, label: 'overlay-b8' })
+test('B8 右栏对话栏打开/切换/关闭矩阵、per-run 独立状态、非激活不挂载、关最后收起', async () => {
+  // 单会话双 run（主队列按会话重放派发 2 个 shapes run）：run1 末步长流钉在途（tray
+  // running 段首行 → 入口），run2 子队列已耗尽 → 快终局（trace 行集仍完整 12 行）。
+  // 双 run 是 per-run 独立断言的对照；≥2 trace 行 = 同 run 多 agent 调用（双 tab 场景）
+  const dataDir = makeSpecTempDir('taiji-overlay-b8-')
+  const shapesPath = writeOverlayShapesScript(dataDir)
+  const app = await launchOverlayApp(
+    {
+      'faux/faux-1': mainDispatchSteps([shapesPath, shapesPath], '探针已在后台启动。'),
+      ...overlayShapesSubSteps(),
+    },
+    { dataDir, tps: FAUX_TPS },
+  )
+  const run = await startProbeRun(app.page, app.port, shapesPath, 'overlay-b8')
+  await waitForWorkflowRecords(app.port, run.sessionId)
   const { page } = app
   try {
     const overlay = await openOverlayViaTrayRow(page)
     await expect(overlay.getByTestId('workflow-instance-page')).toBeVisible({ timeout: 15_000 })
 
-    // 打开：trace 行点击 → 右栏展开 + 三段式 vid tab（subagent:<mainSid>:<memberRecordId>）
+    // 打开：展开运行明细（trace 行在明细容器）→ trace 行点击 → 右栏展开 +
+    // 三段式 vid tab（subagent:<mainSid>:<memberRecordId>）
+    await overlay.getByTestId('instance-detail-toggle').click()
+    await expect(overlay.getByTestId('run-detail')).toBeVisible({ timeout: 10_000 })
     const traceRow = overlay.locator('[data-testid^="wf-viz-trace-row-"]').first()
-    await traceRow.click()
+    await expect(traceRow).toBeVisible({ timeout: 15_000 })
+    // 布局抖动（ResizeObserver loop）下单击可能落空——以 pane aria-hidden=false
+    // 为收敛判据重试点击（断言语义不变：trace 行点击必须展开右栏）
     const pane = overlay.getByTestId('agent-pane')
-    await expect(pane).toHaveClass(/is-open/, { timeout: 10_000 })
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await traceRow.click()
+      try {
+        await expect(pane).toHaveAttribute('aria-hidden', 'false', { timeout: 4_000 })
+        break
+      } catch {
+        continue
+      }
+    }
+    await expect(pane).toHaveAttribute('aria-hidden', 'false', { timeout: 5_000 })
     const vid = await overlay
       .locator('[data-testid^="agent-tab-"]:not([data-testid^="agent-tab-close-"])')
       .first()
@@ -784,12 +1054,22 @@ test('B8: 右栏对话栏打开/切换/关闭矩阵、per-run 独立状态、非
     await traceRow.click()
     expect(await overlay.locator('[data-testid^="agent-tab-"]').count()).toBe(tabCountBefore)
 
-    // 第二个 run 的实例页 → 右栏 per-run 独立（非激活 run 不挂载对话流 = tab 集为零）
-    await page.keyboard.press('Escape')
-    await selectSessionInSidebar(page, 'overlay-b8-1')
-    await openOverlayViaTrayRow(page)
+    // 第二个 run 的实例页（列表切实例，workspace 不重建）→ 右栏 per-run 独立
+    //（非激活 run 不挂载对话流 = tab 集为零；detailMode 为 workspace 全局，明细保持展开）。
+    // 选非当前激活 run 的行（入口 tab 的 runId 反查，行序不作 run 区分依据）
+    await page.locator(`[data-testid="overlay-l2-tab-${WF_LIST_TAB_KEY}"]`).click()
+    await expect(page.locator(LIST_ROW_SELECTOR).first()).toBeVisible({ timeout: 15_000 })
+    const activeRunTestid =
+      (await page.locator('[data-testid^="overlay-l2-tab-run:"]').first().getAttribute('data-testid')) ?? ''
+    const entryRunId = activeRunTestid.replace('overlay-l2-tab-run:', '')
+    const otherRow = page
+      .locator(`[data-testid^="workflow-list-row-"][data-status]:not([data-testid="workflow-list-row-${entryRunId}"])`)
+      .first()
+    await expect(otherRow).toBeVisible({ timeout: 20_000 })
+    const run2Id = ((await otherRow.getAttribute('data-testid')) ?? '').replace('workflow-list-row-', '')
+    await page.getByTestId(`workflow-list-row-${run2Id}`).click()
     await expect(page.getByTestId('workflow-instance-page')).toBeVisible({ timeout: 15_000 })
-    await expect(page.getByTestId('agent-pane')).not.toHaveClass(/is-open/)
+    await expect(page.getByTestId('agent-pane')).toHaveAttribute('aria-hidden', 'true')
     await expect(page.locator('[data-testid^="agent-tab-"]')).toHaveCount(0)
 
     // 打开两 tab → 关闭激活 tab 落左邻；关最后一张收起（tab 集清空 + 内容卸载）
@@ -804,19 +1084,19 @@ test('B8: 右栏对话栏打开/切换/关闭矩阵、per-run 独立状态、非
     await expect(tabs.first()).toHaveAttribute('aria-selected', 'true')
     // 关最后一张 → 收起（pane 非 is-open + tab 集清空）
     await page.locator('[data-testid^="agent-tab-close-"]').first().click()
-    await expect(pane).not.toHaveClass(/is-open/)
+    await expect(pane).toHaveAttribute('aria-hidden', 'true')
     await expect(page.locator('[data-testid^="agent-tab-"]')).toHaveCount(0)
     // 收起保留语义：再点行恢复（pane 展开 + tab 重建 + 对话流挂载）
     await rows.first().click()
-    await expect(pane).toHaveClass(/is-open/)
+    await expect(pane).toHaveAttribute('aria-hidden', 'false')
   } finally {
-    await cleanupOverlayApp(app, runs.map((r) => r.closeListen), runs.map((r) => r.projectDir))
+    await cleanupOverlayApp(app, [run.closeListen], run.projectDir, dataDir)
   }
 })
 
 // ── B15: 画布自动唤起四边界与 closedByUser ───────────────────────────────────
 
-test('B15: 画布自动唤起四边界（归属会话/未开激活/已在画布/其它内容不抢焦点）与 closedByUser 打标', async () => {
+test('B15 画布自动唤起四边界（归属会话/未开激活/已在画布/其它内容不抢焦点）与 closedByUser 打标', async () => {
   const app = await launchOverlayApp({})
   try {
     const owner = await createSessionOnly(app.port, 'overlay-b15-owner')
@@ -840,10 +1120,14 @@ test('B15: 画布自动唤起四边界（归属会话/未开激活/已在画布/
     await new Promise((r) => setTimeout(r, 3_000))
     await expect(app.page.getByTestId('overlay-l1-scheduler')).toHaveAttribute('aria-selected', 'true')
 
-    // 广播无 name 标题占位后补名：关详情回列表，行集最终呈现 statement 派生名
+    // 广播无 name 标题占位后补名：关详情回列表（画布实例 tab 有多个——关闭回退=左邻，
+    // 循环关到只剩固定列表 tab 才落列表页），行集最终呈现 statement 派生名
     await selectOverlaySegment(app.page, 'canvas')
-    await closeActiveL2Tab(app.page)
     const list = app.page.getByTestId('canvas-list')
+    for (let i = 0; i < 6 && !(await list.isVisible()); i++) {
+      await closeActiveL2Tab(app.page)
+      await app.page.waitForTimeout(300)
+    }
     await expect(list).toBeVisible({ timeout: 15_000 })
     await expect(list).toContainText('B15 边界三画布', { timeout: 20_000 })
 

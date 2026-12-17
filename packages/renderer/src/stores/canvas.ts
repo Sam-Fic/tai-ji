@@ -53,7 +53,8 @@ export interface CanvasOverlaySnapshot { // oe-exempt:20261015:framework:画布�
  * 自动唤起四边界判定中的 ②③④（纯函数；边界①「仅创建触发 + 仅归属会话」=
  * use-canvas-sync 的 evType/会话分流结构性成立——非 CanvasCreated 或非本会话广播不进
  * 本判定）：
- * - ② 用户主动关闭过该画布 overlay（per-canvas 关闭标记）→ 不再自动唤起；
+ * - ② 用户主动关闭过画布 overlay → 不再自动唤起：两层标记任一命中即判关闭——
+ *   per-canvas（关该画布 tab）或整层（关浮层时 L1=canvas，覆盖后续新建画布）；
  * - ③ 当前有其他 overlay 打开（workflow / browser / scheduler）→ 不抢焦点（托盘徽标
  *   提示由列表刷新承载，非本函数职责）。
  * fail-safe：overlay 快照不可得（桥未装配，如测试未注册 / 装配缺失）→ 不唤起——唤起
@@ -64,9 +65,11 @@ export interface CanvasOverlaySnapshot { // oe-exempt:20261015:framework:画布�
  */
 export function shouldAutoOpenCanvas(input: {
   closedByUser: boolean
+  /** 整层关闭标记（关浮层时 L1=canvas——覆盖后续新建画布；缺省 false 兼容旧调用面） */
+  layerClosedByUser?: boolean
   overlay: CanvasOverlaySnapshot | null
 }): boolean {
-  if (input.closedByUser) return false
+  if (input.closedByUser || input.layerClosedByUser === true) return false
   if (input.overlay === null) return false
   if (input.overlay.isOpen && input.overlay.kind !== 'canvas') return false
   return true
@@ -96,6 +99,12 @@ interface CanvasSessionPartition { // oe-exempt:20261015:framework:画布域类�
    * 丢失标记的实际影响 = 仅当重启后又有新画布创建才会再唤起，设计已判定可接受）。
    */
   closedByUser: Set<string>
+  /**
+   * 整层关闭标记（内存态，会话级）：设计②「关整层后不再自动唤起」——关浮层时 L1=canvas
+   * 即打标（激活的是固定列表 tab 时无 per-canvas 锚，靠本标记覆盖），后续该会话新建画布
+   * 不再自动唤起；与其他会话分区隔离（切会话不打标）。不持久化，同 closedByUser 口径。
+   */
+  layerClosedByUser: boolean
 }
 
 function createPartition(): CanvasSessionPartition {
@@ -106,6 +115,7 @@ function createPartition(): CanvasSessionPartition {
     listLoaded: false,
     canvases: new Map<string, CanvasPartition>(),
     closedByUser: new Set<string>(),
+    layerClosedByUser: false,
   })
 }
 
@@ -257,9 +267,26 @@ export function markCanvasClosedByUser(targetSid: string | null, canvasId: strin
   p.closedByUser.add(canvasId)
 }
 
+/**
+ * 打整层关闭标记到指定会话分区（关浮层时 L1=canvas：该会话后续新建画布不再自动唤起；
+ * 幂等；targetSid 空 = 清空态无从打标）。与 per-canvas 标记同族（边界②的两层），
+ * 导出供 use-canvas-sync 的关闭打标 watch 消费。
+ */
+export function markCanvasLayerClosedByUser(targetSid: string | null): void {
+  if (!targetSid) return
+  const p = writablePartition(targetSid)
+  if (!p) return
+  p.layerClosedByUser = true
+}
+
 /** 关闭标记查询（指定分区；唤起判定的边界②输入——查 owner 分区而非实例分区）。 */
 export function isCanvasClosedByUser(targetSid: string | null, canvasId: string): boolean {
   return readPartition(targetSid)?.closedByUser.has(canvasId) ?? false
+}
+
+/** 整层关闭标记查询（指定分区；唤起判定边界②的整层输入——查 owner 分区）。 */
+export function isCanvasLayerClosedByUser(targetSid: string | null): boolean {
+  return readPartition(targetSid)?.layerClosedByUser ?? false
 }
 
 /**

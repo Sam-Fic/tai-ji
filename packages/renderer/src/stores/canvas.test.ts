@@ -24,7 +24,9 @@ import { triggerSessionCleanups } from '@taiji/core/foundation/use-session-scope
 import {
   _resetCanvasStoreForTest,
   isCanvasClosedByUser,
+  isCanvasLayerClosedByUser,
   markCanvasClosedByUser,
+  markCanvasLayerClosedByUser,
   refreshCanvasFor,
   shouldAutoOpenCanvas,
   useCanvasStore,
@@ -271,6 +273,20 @@ describe('canvas store（关闭标记，落指定会话分区）', () => {
     markCanvasClosedByUser(SID, 'cvs-1')
     expect(store.isClosedByUser('cvs-1')).toBe(true)
   })
+
+  it('markCanvasLayerClosedByUser 幂等打整层标记到目标分区；跨分区隔离（切会话不打标）', () => {
+    expect(isCanvasLayerClosedByUser(SID)).toBe(false)
+    markCanvasLayerClosedByUser(SID)
+    markCanvasLayerClosedByUser(SID)
+    expect(isCanvasLayerClosedByUser(SID)).toBe(true)
+    // 跨分区不可见（B 分区未打标）
+    expect(isCanvasLayerClosedByUser(SID_B)).toBe(false)
+  })
+
+  it('空 sid 整层打标 no-op（防御）', () => {
+    markCanvasLayerClosedByUser(null)
+    expect(isCanvasLayerClosedByUser(null)).toBe(false)
+  })
 })
 
 describe('shouldAutoOpenCanvas（自动唤起判定②③，①由 evType/会话分流结构性成立）', () => {
@@ -301,5 +317,11 @@ describe('shouldAutoOpenCanvas（自动唤起判定②③，①由 evType/会话
 
   it('fail-safe：桥未装配（overlay 快照 null）→ 不唤起', () => {
     expect(shouldAutoOpenCanvas({ closedByUser: false, overlay: null })).toBe(false)
+  })
+
+  it('边界②整层：关整层标记命中 → 不唤起（覆盖后续新建画布）', () => {
+    expect(
+      shouldAutoOpenCanvas({ closedByUser: false, layerClosedByUser: true, overlay: overlaySnap({}) }),
+    ).toBe(false)
   })
 })

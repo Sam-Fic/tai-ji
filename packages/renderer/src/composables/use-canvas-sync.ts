@@ -23,9 +23,10 @@
  *      边界判定见 shouldAutoOpenCanvas（①仅创建+归属会话触发 = 本分流结构性成立；
  *      ②关闭标记；③其他 overlay 打开不抢焦点）。不唤起时数据与清单照常刷新——托盘
  *      徽标提示即由清单承载。
- * 3. 关闭打标：overlay 开合态 watch——canvas 内容的浮层被关闭（isOpen true→false）时对
- *    该画布打用户关闭标记（markCanvasClosedByUser 落 overlay 归属会话分区；边界②的
- *    写入点；换内容不打标，设计只认「主动关闭」）。
+ * 3. 关闭打标：overlay 开合态 watch——canvas 内容的浮层被关闭（isOpen true→false）时
+ *    双层打标（落 overlay 归属会话分区；边界②的写入点；换内容不打标，设计只认「主动
+ *    关闭」）：per-canvas 标记（激活画布详情 tab 时）+ 整层标记（L1=canvas 恒打——
+ *    「关整层后不再自动唤起」覆盖激活固定列表 tab（无 canvas 锚）与后续新建画布）。
  * 4. 视图透出：返回本实例会话的 canvas store 视图（stores/canvas.ts useCanvasStore）。
  *
  * overlay 桥（装配缝）：唤起动作与开合态快照读取经 registerCanvasOverlayBridge 注入
@@ -56,7 +57,9 @@ import {
 import type { OverlayControlState, OverlayWorkspaceState } from '@taiji/core/domain/overlay'
 import {
   isCanvasClosedByUser,
+  isCanvasLayerClosedByUser,
   markCanvasClosedByUser,
+  markCanvasLayerClosedByUser,
   refreshCanvasFor,
   shouldAutoOpenCanvas,
   useCanvasStore,
@@ -163,11 +166,12 @@ function handleCanvasUpdated(payload: ServerMessageMap['canvas.updated']): void 
   }
 }
 
-/** 实例唤起判定（会话匹配 + 三边界；判定输入 = overlay 归属会话分区的关闭标记）。 */
+/** 实例唤起判定（会话匹配 + 三边界；判定输入 = overlay 归属会话分区的两层关闭标记）。 */
 function autoOpenListener(instanceSid: string, payload: ServerMessageMap['canvas.updated']): void {
   if (
     !shouldAutoOpenCanvas({
       closedByUser: isCanvasClosedByUser(payload.sessionId, payload.canvasId),
+      layerClosedByUser: isCanvasLayerClosedByUser(payload.sessionId),
       overlay: bridge?.snapshot() ?? null,
     })
   ) {
@@ -185,15 +189,17 @@ function ensureSubscribed(): void {
         onCrossSession((msg) => {
           if (msg.type === 'canvas.updated') handleCanvasUpdated(msg.payload as ServerMessageMap['canvas.updated'])
         }),
-        // 关闭打标（链路 3）：canvas 内容的浮层被关闭 → 打标记（落 overlay 归属会话分区）；
-        // 换内容（now 非 'closed'）不打标。快照读取器内读响应式源（生产 = core reactive
-        // 单例；测试 = ref），watch 依赖随读取建立。
+        // 关闭打标（链路 3）：canvas 内容的浮层被关闭 → 双层打标（落 overlay 归属会话
+        // 分区）：整层标记（L1=canvas 恒打——关整层后该会话不再自动唤起）+ per-canvas
+        // 标记（激活详情 tab 时）。换内容（now 非 'closed'）不打标。快照读取器内读响应式
+        // 源（生产 = core reactive 单例；测试 = ref），watch 依赖随读取建立。
         watch(overlaySnapshotKey, (now, prev) => {
           if (now !== 'closed' || !prev?.startsWith('canvas:')) return
           const rest = prev.slice('canvas:'.length)
           const sep = rest.lastIndexOf(':')
           const canvasId = sep >= 0 ? rest.slice(0, sep) : rest
           const ownerSid = sep >= 0 ? rest.slice(sep + 1) : ''
+          markCanvasLayerClosedByUser(ownerSid || null)
           if (canvasId) markCanvasClosedByUser(ownerSid || null, canvasId)
         }),
       ]

@@ -40,6 +40,13 @@ const ELECTRON_DIR = path.join(REPO_ROOT, 'apps', 'electron')
 const requireFromElectronDir = createRequire(path.join(ELECTRON_DIR, 'noop.js'))
 const ELECTRON_EXECUTABLE = requireFromElectronDir('electron') as string
 
+/**
+ * 宿主（runner）会话身份 env 剥离清单（childEnv 继承时消费，见 childEnv 构造处注释）：
+ * PI_SUBAGENT_* / TAIJI_SUBAGENT_* / PI_SESSION_* 前缀整族 + 宿主会话级单点名。
+ * 注意 TAIJI_AGENT_DATA_DIR 不在列——被下方显式赋值覆盖，且模板种子读取链不依赖它。
+ */
+const RUNNER_SESSION_ENV_RE = /^(?:PI_SUBAGENT_|TAIJI_SUBAGENT_|PI_SESSION_|PI_MODEL$|PI_PROVIDER$|PI_REASONING_LEVEL$|PI_CODING_AGENT|TAIJI_AGENT_SUBAGENT$|TAIJI_AGENT_ENGINE_ROOTS$|TAIJI_AGENT_PI_EXECUTABLE$|TAIJI_PI_HOLDER_SOCKET$|TAIJI_AGENT_PACKAGED$)/
+
 /** waitForRuntime 默认超时：pi 子进程 spawn 较慢，给 30s */
 const RUNTIME_START_TIMEOUT_MS = 30_000
 /** waitForRuntime 轮询 runtime.port 文件的间隔 */
@@ -233,7 +240,15 @@ export async function launchRealApp(opts: RealLaunchOptions = {}): Promise<{
   // `env -u ELECTRON_RUN_AS_NODE` 之外的第二道防线，直接裸跑 fixture 同样免疫。
   const childEnv: Record<string, string> = {}
   for (const [key, value] of Object.entries(process.env)) {
-    if (typeof value === 'string') childEnv[key] = value
+    if (typeof value !== 'string') continue
+    // 隔离红线：剥除宿主（runner）会话身份家族——本 fixture 被 coding-agent 子进程发起
+    // 时，PI_SUBAGENT_* / TAIJI_SUBAGENT_* / PI_SESSION_* 等宿主会话 env 会随
+    // process.env 原样继承进被测 app，被 spawn 的 pi 链据此登记 subagent 身份并裁剪
+    // 工具面（workflow_run / schedule 等编排工具不注册，faux 派发全灭）。被测 app 的
+    // 会话身份只来自本文件与 runtime 的显式注入（TAIJI_E2E / TAIJI_AGENT_DATA_DIR /
+    // faux 家族在下方显式赋值，晚于本剥离），宿主自己的会话环境不允许渗透。
+    if (RUNNER_SESSION_ENV_RE.test(key)) continue
+    childEnv[key] = value
   }
   Object.assign(childEnv, {
     // 不设 VITE_MOCK（renderer 已 real bundle）+ 不设 TAIJI_MOCK（启动 runtime）
@@ -247,7 +262,10 @@ export async function launchRealApp(opts: RealLaunchOptions = {}): Promise<{
     executablePath: ELECTRON_EXECUTABLE,
     cwd: ELECTRON_DIR,
     env: childEnv,
-    args: ['.'],
+    // 独立 userData：requestSingleInstanceLock 的锁按 userData 路径（共享 = 双段构造
+    // 的 launch2 是「第二实例」→ app.quit 后启动块照常 spawn runtime → quit 链清理
+    // = runtime 静默死亡）。每实例一个 userData 目录 = 锁互不干扰，生产单实例语义不变
+    args: ['.', `--user-data-dir=${path.join(dataDir, 'electron-user-data')}`],
   })
 
   const page = await app.firstWindow()

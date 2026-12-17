@@ -59,7 +59,12 @@ export function dispatchTreeInteraction(input: {
 }): boolean | void | Promise<boolean | void> {
   const commandId = input.commandId
   if (typeof commandId === 'string' && commandId !== '') {
-    const receipt = input.commandExecutor?.execute(commandId, input.args)
+    // ctx.viewSessionId 随命令分支透传（overlay 重构「定时任务挂点」节契约）：壳层
+    // executor 仅对 scheduler-manager 命令注入 args.sessionId（写归属会话锚定）——
+    // 缺 ctx 时插件 handleWrite 按「缺少会话归属」拒绝，写路径全断
+    const receipt = input.commandExecutor?.execute(commandId, input.args, {
+      viewSessionId: input.viewSessionId,
+    })
     if (receipt instanceof Promise) void receipt.catch(() => {})
     return receipt
   }
