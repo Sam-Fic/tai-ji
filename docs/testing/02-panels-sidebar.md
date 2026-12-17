@@ -1248,25 +1248,36 @@ ForkGroup（当前会话的「本会话的分支」折叠区）已整体退役�
 - 会话列表组件测试：`packages/renderer/src/__tests__/sidebar/`（含 fork-group.test.ts 的反向断言）
 - 托盘侧 counterpart testid 见 [01-chat-panel-composer.md §3.1](./01-chat-panel-composer.md)
 
-## §W workflow 可视化 overlay（workflow-viz）
+## §W workflow 可视化 overlay（workflow-viz）——两层 tab 工作区（overlay 重构终态）
 
-> 来源：workflow-visualization 设计（2026-10-02 交付）。全屏 overlay = 左 DAG 蓝图 + 右多级 tab 实况面板；入口 = 托盘 workflow 行（对话流 workflow block 入口已随 §7.4/U10 退役，drawer WorkflowTab 已删）。
+> 来源：workflow-visualization（2026-10-02）→ workflow-overlay-refine → **overlay 重构（2026-12）**。浮层信息架构 = 两层 tab：L1 三段（工作流 / 定时任务 / 画布，段集 = 注册表派生）+ 唯一关闭钮；L2 每 L1 固定列表 tab（不可关）+ 可关闭实例/详情 tab。关闭与回退规则（左邻→右邻→固定列表）单点在 core workspace（`packages/core/src/domain/overlay/workspace.ts`）；入口 = 托盘 workflow 行 / scheduler 快捷卡「打开面板」钮 / 托盘画布行 / 画布创建自动唤起。
 >
-> **真实进程层 e2e**：`e2e/tray-entry-real.spec.ts`（RE1 托盘 workflow widget 分桶挂载 + 行点击经容器导航执行器打开浮层并定位该 run / RE2 导航后面板收起联动（D11）/ RE3 无 workflow 数据会话的挂载回归；挂 E2E-REAL-01）。原 mock 层的托盘同步 spec 与 overlay spec 已随托盘件迁移（容器扩展点统一 §6.6 U9/U10：workflow 件从宿主 built-in 托盘改插件推 widget 树）删除——入口链在 mock 层结构性不可达（mock 推帧只走 session 通道，托盘 widget 区数据源经 ExtensionHost bridge 的 crossSession 订阅投递，mock 不进 route-inbound），断言整体迁真实进程层；overlay 内部行为（原 OV 层，依赖 mock 冻结演员表）的确定性半边由组件测试承担，迁移登记见 e2e-map.json E2E-MOCK-01 / E2E-REAL-01 的 note。
+> **真实进程层 e2e**：`e2e/overlay-refactor-real.spec.ts`（T1-T6 / B5 / B6 / B8 / B15 十 case，验收契约 = overlay-refactor 设计 acceptance.md 同编号行；挂 E2E-REAL-01，fixture 与播种 helper 同批登记）+ `e2e/tray-entry-real.spec.ts`（RE1 托盘行入口链 / RE2 面板收起联动 / RE3 挂载回归；锚已随两层 tab 迁移到 `overlay-root` / `instance-header` / `instance-run-pill`）。mock 层入口链结构性不可达（mock 不进 route-inbound），确定性半边由组件测试承担。
 >
-> **组件测试**：`packages/renderer/src/components/panel/workflow-viz/__tests__/`（gantt-segments 分段派生 fixture 单测含 rebuild/resume 代际样本断言、blueprint-match 匹配规则、panel 面板、workflow-store 缓存生命周期）。
+> **组件测试**：overlay 壳与页面 = `overlay/__tests__/workflow-viz-overlay-bundle.test.ts`；实例页族 = `overlay/run/__tests__/`（容器/页头/DAG/明细/右栏）；模型思考 = `overlay/model/__tests__/`；派生消费 = `src/__tests__/panel/workflow-viz-overlay-derivation.test.ts`；存活面板组件（trace 表/事件流/agent tab + store 缓存生命周期）= `workflow-viz/__tests__/workflow-viz-live-bundle.test.ts`（退役面板重写态）。
 
 **testid 清单**（锚 = 组件 template 内 data-testid 属性）：
 
 | 区域 | testid | 说明 |
 |---|---|---|
-| overlay 壳 | `wfvz-overlay` / `wfvz-overlay-header` / `wfvz-overlay-close` | 壳与两通道关闭（点遮罩/按钮；Esc 归编排器，display-containers §7.5） |
-| 浮层浏览器 | `browser-overlay-title` / `browser-pane` / `browser-vp` / `browser-create-error` / `browser-error` | BrowserPane 挂浮层壳（u-w2-browser-mount）：标题栏 URL / 面板 / 浮层视口 rect 同步观测目标 / 两类错误占位（创建失败 vs 页面加载失败） |
-| DAG 画布 | `wfvz-overlay-dag-pane` / `wfvz-overlay-dag-loading` / `wfvz-overlay-dag-fallback` / `wfvz-overlay-dag-error-code` | 画布三态互斥（就绪/降级/解析中） |
-| 节点 | `wfvz-dag-node-<id>` / `wfvz-dag-node-error` | 调用点主体框与节点级渲染边界占位。方案 C 三层结构：主体框恒高 44（标题 = 剥 `${…}` 段的静态段显示名，全动态名兜底原样保留 `${…}` + warn 高亮；亮底 surface-2 浮在分区暗底上）、状态不染主体（skipped 例外淡化虚线）；实例 = 主体框外独立边框小卡（`wfvz-dag-instance-<callId>` + `data-wfvz-instance` 点击钻取锚（agent 语义，等同 trace 行点击，画布事件委托）+ 测试观察锚；done/failed 状态染卡边框），0 实例虚线占位卡 `wfvz-dag-placeholder-<nodeId>`（「未触发 · 0 实例」，dot 与图例「未触发」条目同源 tone.ts 单源）；归属 = blueprint-attribution 重归属派生视图（调用点按实例运行时 phase 落回语义分区、分区按执行序、空 default 分区消隐、纯脚本分区 `data-script-only` 虚线专属语义——普通分区实线）；分区副标题 = `wfvz-dag-cluster-sub-<phase>`（「执行段 0N · n 调用点 / 纯脚本」） |
-| 未匹配分组 | `wfvz-overlay-unmatched` / `wfvz-overlay-unmatched-group-<phase>` / `wfvz-overlay-unmatched-item` | D2⑥ 指定分组（不静默丢弃） |
-| 实况面板 | `wf-viz-live-panel` / `wf-viz-trace-table` / `wf-viz-trace-row-<id>` / `wf-viz-trace-empty` | workflow tab 实例 trace |
-| 事件流 | 事件流子页（RunEventStream）含截断标注与错误二分形态 | record 原文（2KB 截断 + truncatedFields） |
-| Gantt | `wfvz-gantt`（`data-frozen` 标记停止冻结） | attempt 分段横条/phase 色带/游标 |
+| 壳根/面板 | `overlay-root` / `overlay-panel` | 浮层根（点遮罩关）与面板容器（role=dialog + 焦点陷阱） |
+| L1 一级段 | `overlay-l1-bar` / `overlay-l1-tablist` / `overlay-l1-{workflow\|scheduler\|canvas}` / `overlay-close` | bar1 54px；段钮 role=tab + aria-selected + roving tabindex（方向键/Home/End 焦点随迁）；唯一关闭钮 = tab 兄弟独立按钮 34px |
+| L2 二级 tab | `overlay-l2-bar` / `overlay-l2-tablist` / `overlay-l2-tab-<key>` / `overlay-l2-tab-close-<key>` / `overlay-l2-tab-dot` | bar2 48px；key = 固定列表 `wf:list` / `sch:list` / `cv:list`，实例 `run:<runId>`；slug 消歧标题（resolveRunTabTitle）+ 状态点；关闭钮独立可聚焦（canvas 关闭走 renderer 包装 closedByUser 打标） |
+| 视图容器 | `overlay-view-{workflow\|scheduler\|canvas}` | 三视图 body（v-show 常驻 id 锚供 aria-controls；内容按 L1 v-if 挂卸） |
+| workflow 列表页 | `workflow-list` / `workflow-list-{loading\|error\|empty\|oversize}` / `workflow-list-retry` / `workflow-list-rows` / `workflow-list-row-<runId>`（`data-status`）/ `workflow-list-row-status` / `workflow-list-row-elapsed` / `workflow-list-title` | WorkflowListPage 四态互斥；行 = 状态点 + scriptName + slug + 实例数/起始时间 + pill + 耗时（running 行 1s tick）；行点击 openWorkflowVizOverlay |
+| 实例页 | `workflow-instance-page` / `instance-header` / `instance-run-pill`（data-status）/ `instance-elapsed` / `instance-error-code` / `instance-legend` / `instance-detail-toggle`（aria-pressed） | 页头第一行（pill/elapsed/errorCode/五态图例/明细开关）+ 第二行模型控件挂载位；非激活 run 不挂载页 |
+| 模型/思考触发器 | `run-model-controls` / `model-trigger` / `model-trigger-badge` / `model-popover` / `thinking-trigger` / `thinking-popover` / `thinking-next-dispatch-note` | 页头第二行（RunModelControls）；模型弹层内部复用 ModelPickerPanel（model-picker-panel/search/list/group-title/route-badge/default-tag + `model-picker-item-<id>`）；终局 run 两触发器禁用 |
+| DAG 列 | `workflow-dag-pane` / `workflow-dag-{loading\|error\|error-code\|fallback}` / `wfvz-unattributed-item` | DAG 容器三态 + 错误五码 + 未归属实例行（事件委托点击开右栏对话） |
+| 双层画布 | `wfvz-canvas2` / `wfvz-cycle-<i>` / `wfvz-cycle-{lane-header\|converged\|flow-arrow\|tokens\|columns}` / `wfvz-column-<phase>`（`data-cycle`）/ `wfvz-card-<callSiteId>`（`data-loop-nest`）/ `wfvz-card-{title\|loop-marker\|pending-label}` / `wfvz-fanout-group` / `wfvz-fanout-concurrency` / `wfvz-instance-<stepIndex>` / `wfvz-instance-tokens` / `wfvz-canvas-{token-header\|tokens-total\|instance-count\|skeleton-unavailable\|unattributed\|empty}` / `wfvz-edges-layer` | Cycle 泳道/loopNest 标记/扇出组头/pending 虚线卡/未归属显式分组/三级 token 0 隐藏/骨架解析失败横幅 |
+| 运行明细 | `run-detail` / `run-detail-tab-{trace\|events\|timeline}` | 二级段（role=tab + aria-selected）；trace 结果列 = call.error ?? —、尝试 = attempts+1；时间线游标 tick 仅「明细可见 ∧ 时间线段 ∧ running」 |
+| trace 表 | `wf-viz-trace-table` / `wf-viz-trace-row-<id>` / `wf-viz-trace-status-<id>`（`data-status`）/ `wf-viz-trace-live-indicator` / `wf-viz-trace-empty` | RunTraceTable（panel/ 存活组件）：表头唯一旋转指示（两层形态），行点击守卫 toast（pending / 双缺失） |
+| 事件流 | `wf-viz-event-stream` / `wf-viz-events-{loading\|error\|retry\|oversize\|empty\|list}` / `wf-viz-event-<type>` / `wf-viz-event-truncated` | RunEventStream：错误二分（record_not_found 静态指引 / 通道错误重试）+ ✂ truncatedFields 标注 |
+| 右栏对话 | `agent-pane` / `agent-tabs` / `agent-tab-<vid>` / `agent-tab-close-<vid>` / `agent-pane-collapse` / `agent-meta` / `wf-viz-agent-{error\|retry\|waiting}` / `wf-viz-agent-tab` | AgentPane：收起 width 0 / 展开 clamp(400px, 40%, 640px)（仅内层 transform/opacity 入场，无宽度过渡）；vid = `subagent:<mainSid>:<memberRecordId>`；meta 条 = `agent-meta`（原 `wf-viz-agent-meta` 随抽屉退役改名迁移） |
+| scheduler 段 | `scheduler-pane` / `scheduler-pane-title` + ViewHost 原语（`view-host` / `view-host-empty` / `gui-list-tree` / `gui-list-tree-action-*` / `gui-ansi-text` / `gui-action-bar-item-*` / `gui-stats-line`） | SchedulerPane：ViewHost 承载插件树（empty=placeholder 空态占位；写命令经 scope sessionId 注入） |
+| canvas 列表 | `canvas-list` / `canvas-list-{loading\|error\|empty\|retry\|rows\|title}` / `canvas-list-row-<canvasId>` / `canvas-list-row-phase` / `canvas-list-row-mustfix` | CanvasListPage：三态派生（仅 in-progress 算审查中）+ 待修复计数（归零不虚亮） |
+| canvas 详情 | `canvas-detail` + CanvasPane 族（`canvas-pane` / `canvas-detail-tabs` / `canvas-detail-tab-{detail\|review\|export}` 等，全量见 testids-canvas.md） | CanvasDetailHost 直挂 CanvasPane（:key 重挂不保活） |
+| 浮层浏览器 | `browser-overlay-title` / `browser-pane` / `browser-vp` / `browser-create-error` / `browser-error` | BrowserPane 挂 OverlayShell（`wfvz-overlay` / `wfvz-overlay-panel` / `wfvz-overlay-plugin-pane`）——plugin 内容与浏览器仍走旧壳 |
 
-**坑位**：① mock 层 getWorkflowDag 恒 record_not_found 降级（断言承载 = 组件测试 `workflow-viz-overlay/overlay/__tests__/workflow-viz-overlay-bundle.test.ts` 的 DAG 降级用例；原 T3/OV4 两条 e2e 断言随 `workflow-sidebar-sync.spec.ts` / `workflow-viz-overlay.spec.ts` 删除退役，git 可追溯），勿改成功；② block 反查名字形态归一（路径/basename/带扩展名互通，workflow-viz-overlay.ts findRun）——主 agent 传路径是常态；③ e2e 像素对比层不覆盖 overlay（交互层不进 shell/composer 基线视口，视觉验证走 L4 截图）。
+**退役锚（零残留，B16 扫描把守）**：旧壳 header/L2 dock 族（`wfvz-overlay-{tabs,tab-runs,tab-scheduler,tab-canvas,slug,run-pill,elapsed,error-code,model-trigger,dag-pane,dag-loading,dag-fallback,dag-error-code,unmatched*}`）、旧 dock 面板族（`wf-viz-live-panel`、panel-tabs 三层 tab、`wfvz-gantt` 游标挂旧宿主、抽屉族 `wf-viz-agent-drawer-*`）已随两层 tab 重构退役——plugin/浏览器内容仍走 `wfvz-overlay`/`wfvz-overlay-panel`（OverlayShell），断言时先按内容 kind 选锚。
+
+**坑位**：① DAG 错误五码全族与列表 empty/error/oversize 态、trace 守卫 toast、模型弹层路由徽标由组件测试确定性承载（workflow-viz-overlay-bundle / workflow-dag-pane / run-model-thinking 单测）；真机 spec（overlay-refactor-real）承载集成面。② block 反查名字形态归一（路径/basename/带扩展名互通，workflow-viz-overlay.ts findRun）——主 agent 传路径是常态。③ e2e 像素对比层不覆盖 overlay（视觉验证走 L4 截图与 demo-v2.html 样式基准断言：bar1 54px / bar2 48px / seg-btn 36px / l2-tab 32px / trigger-text 32px / icon-btn 34px / agent-pane clamp(400px, 40%, 640px)）。

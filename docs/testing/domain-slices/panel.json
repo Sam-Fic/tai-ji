@@ -65,8 +65,11 @@
     "packages/renderer/src/components/panel/__tests__/ModelPickerPanel.route-hit.test.ts",
     "packages/renderer/src/components/panel/__tests__/Panel.dead-diagnostics-export.test.ts",
     "packages/renderer/src/components/panel/__tests__/Panel.test.ts",
-    "packages/renderer/src/components/panel/__tests__/model-picker-data.route-hit-projection.test.ts",    "packages/renderer/src/composables/panel/__tests__/composables-panel-mock-bundle.test.ts",
-    "packages/renderer/src/composables/panel/__tests__/use-load-more-history.test.ts"
+    "packages/renderer/src/components/panel/__tests__/model-picker-data.route-hit-projection.test.ts",
+    "packages/renderer/src/composables/panel/__tests__/composables-panel-mock-bundle.test.ts",
+    "packages/renderer/src/composables/panel/__tests__/use-load-more-history.test.ts",
+    "packages/renderer/src/components/panel/workflow-viz/overlay/model/__tests__/**",
+    "packages/renderer/src/components/panel/workflow-viz/overlay/run/__tests__/**"
   ],
   "sharedBy": {
     "packages/renderer/src/__tests__/composables/useCommandPopoverTrigger.session-subagent.test.ts": [
