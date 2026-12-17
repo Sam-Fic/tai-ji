@@ -1,10 +1,11 @@
 /**
  * useSubagentChannel —— drawer subagent 通道显示派生（drawer-restyle G9/F20 单源）。
  *
- * 模型切换入口与身份/耗时/诊断派生自 SubagentTab 头部迁入 composer 通道：
- * - 展示面（Composer 右簇）：身份（agent · engine）+ 耗时（记录落定事实，无计时器）+
- *   模型触发器（ModelSelectPopover 真组件，切换回执写状态禁乐观写）；
- * - 只读面（SubagentTab 只读行）：身份 + 引擎 + 诊断（停因词 / 轮收条失败分类 / 被接管）；
+ * 模型切换入口与身份/诊断派生自 SubagentTab 头部迁入通道（drawer-restyle G9/F20/F21）：
+ * - composer 通道（Composer 右簇）：仅模型触发器与来源 badge（SubagentChannelModel；
+ *   ModelSelectPopover 真组件，切换回执写状态禁乐观写）——不渲染任何指标/统计行
+ *   （T015 裁决③：维持改造前现状），身份由二级 tab 短名/ title 承载；
+ * - 只读行（SubagentTab 只读行，SubagentChannelStats）：身份 + 引擎 + 诊断（停因词 / 轮收条失败分类 / 被接管）；
  * - 停发门判据：isSubagentStopped（只读行 + lane 发送拒绝同源）。
  *
  * 两类虚拟 id（与 useSubagentHeaderMeta 同源）：三段式 chat 域 record / 两段式 agentcall
@@ -13,7 +14,6 @@
 import { computed, type ComputedRef, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { FailureCause, ProviderId, SubagentRecord } from '@taiji/shared'
-import { formatDuration } from '@taiji/ui'
 import { usePanelStore } from '@/stores/panel'
 import {
   useSubagentStore,
@@ -38,22 +38,17 @@ import { failureCauseLabel, failureCauseToneClass } from '@/lib/subagent-bucket'
 import { isSubagentStopped } from '@/composables/panel/subagent-composer-lane'
 import { DEFAULT_ENGINE_ID } from '@/constants/engine-icons'
 
-/** 秒 → 毫秒（elapsedSeconds 转 formatDuration 入参） */
-const MS_PER_SECOND = 1000
-
 export interface SubagentChannelDiagnostic { // oe-exempt:20261217:framework:通道展示派生形状（composable 单实现返回契约）
   text: string
   title: string
   toneClass: string
 }
 
-export interface SubagentChannelState { // oe-exempt:20261217:framework:composer 通道展示契约（Composer 单消费，派生单源）
+export interface SubagentChannelState { // oe-exempt:20261217:framework:通道展示契约（派生单源）
   /** 展示用短名（displayAgentName 口径） */
   agent: ComputedRef<string>
   /** 引擎名（缺省 pi） */
   engine: ComputedRef<string>
-  /** 记录耗时（落定事实 elapsedSeconds 或 startedAt/endedAt；无则 undefined） */
-  elapsed: ComputedRef<string | undefined>
   /** 可否切换模型（switchRecord 在场 = chat 域 record 或 agentcall 成员 record） */
   hasModelSwitch: ComputedRef<boolean>
   /** 模型显示态（四分支合成，与头部旧逻辑同源） */
@@ -149,17 +144,6 @@ export function useSubagentChannel(
 
   const agent = computed(() => subagentMeta.value?.agent ?? 'subagent')
   const engine = computed(() => subagentMeta.value?.engine || DEFAULT_ENGINE_ID)
-  const elapsed = computed<string | undefined>(() => {
-    const record = switchRecord.value
-    if (!record) return undefined
-    if (typeof record.elapsedSeconds === 'number' && Number.isFinite(record.elapsedSeconds)) {
-      return formatDuration(record.elapsedSeconds * MS_PER_SECOND)
-    }
-    if (typeof record.startedAt === 'number' && typeof record.endedAt === 'number') {
-      return formatDuration(Math.max(0, record.endedAt - record.startedAt))
-    }
-    return undefined
-  })
 
   const failure = computed<SubagentChannelDiagnostic | undefined>(() => {
     const cause: FailureCause | undefined = switchRecord.value?.lastRound?.failure
@@ -174,7 +158,6 @@ export function useSubagentChannel(
   return {
     agent,
     engine,
-    elapsed,
     hasModelSwitch: computed(() => switchRecord.value !== null),
     modelLabel: computed(() => modelDisplay.value.label),
     modelOverridden: computed(() => modelDisplay.value.overridden),

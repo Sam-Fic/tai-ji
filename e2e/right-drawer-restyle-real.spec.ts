@@ -1496,14 +1496,8 @@ test('T4 Trace 单 block 1 基定位与步进、工具调用面板步进/身份/
     await expect(subBand.getByTestId('composer-box')).toBeVisible()
     // 无 btw / 托盘 / 子代理 / 工作流按钮
     expect(await subBand.locator('[data-testid="composer-btw-button"], [data-testid="composer-tray"], [data-testid="tray-builtin-button"], [data-testid="tray-widget-button"]').count()).toBe(0)
-    // 身份并入统计行（不再有独立头部）
-    const statsText = await page.getByTestId('subagent-composer-stats').innerText()
-    expect(statsText).toContain('general-purpose')
-    expect(statsText).toContain('pi')
-    const elapsedCount = await page.getByTestId('subagent-composer-elapsed').count()
-    if (elapsedCount > 0) {
-      expect((await page.getByTestId('subagent-composer-elapsed').innerText()).trim()).toMatch(/\d+/)
-    }
+    // 无指标/统计行（T015 裁决③：维持改造前现状；身份由二级 tab 短名 + title `general-purpose · t4-worker` 承载）
+    expect(await subBand.locator('[data-testid="subagent-composer-stats"], [data-testid="subagent-composer-identity"], [data-testid="subagent-composer-elapsed"]').count(), '子代理 composer 无统计行').toBe(0)
     // 空输入发送禁用
     const subInput = subBand.locator('[data-testid="composer-box"] [contenteditable="true"]').first()
     const subSend = subBand.getByTestId('composer-send-btn')

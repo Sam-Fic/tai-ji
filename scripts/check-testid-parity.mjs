@@ -98,6 +98,11 @@ const KNOWN_DANGLING = {
   "detail-filename": "负向断言（T3 预览头不出现重复文件名）：旧 DetailPane 重复文件名元素已按 drawer-restyle G8/F15 删除，永不存在；退役条件 = 负向断言迁入静态探针",
   "trace-inspector-aggregate": "负向断言（T4 Trace 右侧不渲染条目/块列表聚合态）：旧聚合态 UI 已按 drawer-restyle G13/F26 删除，永不存在；退役条件 = 负向断言迁入静态探针",
   "trace-inspector-block-list": "负向断言（T4 Trace 右侧不渲染块列表）：旧块列表 UI 已按 drawer-restyle G13/F26 删除，永不存在；退役条件 = 负向断言迁入静态探针",
+  // drawer-restyle finish 目标攻击响应（T015 裁决③「维持现状（不新增统计行）」）：子代理 composer
+  // 身份/耗时统计行已按用户裁决移除，T4 负向断言其恒不存在。
+  "subagent-composer-stats": "负向断言（T4 子代理 composer 不新增统计行）：子代理统计行已按 T015 裁决③ 移除，永不存在；退役条件 = 负向断言迁入静态探针",
+  "subagent-composer-identity": "负向断言（T4 子代理 composer 不新增统计行身份锚点）：子代理统计行已按 T015 裁决③ 移除，永不存在；退役条件 = 负向断言迁入静态探针",
+  "subagent-composer-elapsed": "负向断言（T4 子代理 composer 不新增耗时统计行）：子代理统计行已按 T015 裁决③ 移除，永不存在；退役条件 = 负向断言迁入静态探针",
 };
 
 // ---------- 纯函数（scripts/__tests__/check-testid-parity.test.mjs 消费） ----------

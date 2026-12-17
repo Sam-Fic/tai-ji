@@ -2,7 +2,7 @@
 
 /**
  * Composer subagent 通道（drawer-restyle G9/F20/F21 + F18/F19）：
- * - 身份与耗时并入统计行（不新增 tokens/¥ 行）；屏蔽 btw / 托盘 / 插件入口（负向）；
+ * - 不渲染任何指标/统计行（T015 裁决③：维持改造前现状）；屏蔽 btw / 托盘 / 插件入口（负向）；
  * - 模型触发器在 composer 内，真实 ModelSelectPopover + PopoverTriggerButton + ModelPickerPanel
  *   （不 mock 模型弹层，点击触发 → 模型列表面板在场），标签四分支 / 来源标注 / 覆盖 badge /
  *   切模型后模型名与徽标同步（既有 subagent.setModel 回执通道）；
@@ -153,17 +153,25 @@ afterEach(() => {
 })
 
 describe('Composer subagent 通道：结构与屏蔽（F20/F21）', () => {
-  it('身份与耗时并入统计行（不新增 tokens/¥ 行）；屏蔽 btw / 托盘 / 插件入口（负向）；保留 + 与发送位', async () => {
+  it('子代理 composer 无指标/统计行（T015③）；屏蔽 btw / 托盘 / 插件入口（负向）；保留 + 与发送位', async () => {
     const wrapperEl = mountComposer()
     await flushPromises()
-    const stats = wrapperEl.find('[data-testid="subagent-composer-stats"]')
-    expect(stats.exists()).toBe(true)
-    expect(stats.text()).toContain('general-purpose · pi')
-    expect(wrapperEl.find('[data-testid="subagent-composer-elapsed"]').text()).toBe('12s')
-    expect(stats.text()).not.toContain('tokens')
-    expect(stats.text()).not.toContain('¥')
-    // 左簇只有 + 菜单；btw / 托盘 / 插件入口负向不渲染
+    // 无统计行/指标组（旧 bar 形态锚点与主通道指标槽均不得出现）
+    expect(wrapperEl.find('[data-testid="subagent-composer-stats"]').exists()).toBe(false)
+    expect(wrapperEl.find('[data-testid="subagent-composer-stats-aggregate"]').exists()).toBe(false)
+    expect(wrapperEl.find('[data-testid="subagent-composer-identity"]').exists()).toBe(false)
+    expect(wrapperEl.find('[data-testid="subagent-composer-elapsed"]').exists()).toBe(false)
+    expect(wrapperEl.find('[data-testid="drawer-subagent-readonly"]').exists()).toBe(false)
+    expect(wrapperEl.find('[data-testid="composer-metrics-aggregate"]').exists()).toBe(false)
+    // 指标槽位对 subagent 恒 absent（不占位）
+    expect(wrapperEl.find('[data-testid="composer-bar"]').attributes('data-slot-metrics')).toBe('absent')
+    expect(
+      wrapperEl.find('[data-composer-cluster="right"]').element.children.length,
+      '右簇仅模型触发器与发送位（指标槽不占位）',
+    ).toBe(2)
+    // 左簇只有 + 菜单；发送位保留；btw / 托盘 / 插件入口负向不渲染
     expect(wrapperEl.find('[data-testid="add-menu-stub"]').exists()).toBe(true)
+    expect(wrapperEl.find('.stop-btn, [data-testid="composer-send-btn"]').exists()).toBe(true)
     expect(wrapperEl.find('[data-testid="btw-stub"]').exists()).toBe(false)
     expect(wrapperEl.find('[data-testid="tray-stub"]').exists()).toBe(false)
     expect(wrapperEl.find('[data-testid="header-actions-stub"]').exists()).toBe(false)

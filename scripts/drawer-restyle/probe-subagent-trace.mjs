@@ -6,7 +6,7 @@
  * - SubagentTab：删除重复面板头（无 agent/slug/引擎徽标/头部模型触发器）、继续复用 MessageStream、
  *   空态「重新打开 <最近关闭的>」（最近关闭仅保留 1 个内存态，随 session store 分区清理）、
  *   只读行（无 composer）与只读/停止门控（isSubagentComposerEligible 含 stopped 拒绝）；
- * - Composer：subagent 通道扩展（身份+耗时进统计行、屏蔽 btw/托盘/插件入口、真实
+ * - Composer：subagent 通道扩展（无指标/统计行：T015 裁决③、屏蔽 btw/托盘/插件入口、真实
  *   ModelSelectPopover + PopoverTriggerButton 复用、单源 composer）；
  * - TraceInspector：单 block 模式（无条目列表/聚合态/返回按钮）、选中 entry 默认第 2 block
  *   （不足 2 个第 1 个）、显示与脚注 1 基（内部 key `<entryKey>#block-N` 保持 0 基）、
@@ -30,6 +30,13 @@ function read(rel) {
 
 function assert(cond, msg) {
   if (!cond) throw new Error(msg)
+}
+
+function stripComments(text) {
+  return text
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(?<![:\w])\/\/[^\n]*/g, '')
 }
 
 function check(name, fn) {
@@ -88,7 +95,7 @@ check('SubagentTab 最近关闭恢复仅 1 个内存态（F19）：空态按钮 
 
 check('只读行与停止发送 err toast 接线（F21）', () => {
   const tab = read(SUBAGENT_TAB)
-  assert(/SubagentChannelStats/.test(tab) && /variant="readonly"/.test(tab), 'SubagentTab 只读行未接 SubagentChannelStats readonly')
+  assert(/<SubagentChannelStats[^>]*:session-id="activeTab"/.test(tab), 'SubagentTab 只读行未接 SubagentChannelStats',)
   assert(/composerVisible/.test(tab) && /isSubagentComposerEligible/.test(tab), 'composerVisible 门控丢失')
   const lane = read(SUBAGENT_LANE)
   assert(/export function isSubagentStopped/.test(lane), '缺已停止实例判据 isSubagentStopped')
@@ -97,7 +104,7 @@ check('只读行与停止发送 err toast 接线（F21）', () => {
   assert(!/isSubagentComposerEligible[\s\S]{0,220}!isSubagentStopped/.test(lane), 'isSubagentComposerEligible 不应提前摘掉已停止实例 composer（err toast 无入口）')
   assert(/toastError\(tFn\('panel\.sideDrawer\.subagentStopped'\)\)/.test(lane), '向已停止实例发送未接 err toast')
   const stats = read(SUBAGENT_STATS)
-  assert(/variant === 'readonly'/.test(stats), 'SubagentChannelStats 缺只读行形态')
+  assert(/drawer-subagent-readonly/.test(stats), 'SubagentChannelStats 缺只读行锚点（drawer-subagent-readonly）')
   assert(/subagentReadonly/.test(stats), '只读行缺只读说明文案')
   const zh = read(ZH_SUBAGENT)
   const en = read(EN_SUBAGENT)
@@ -106,17 +113,24 @@ check('只读行与停止发送 err toast 接线（F21）', () => {
   assert(/subagentReopen:/.test(zh) && /subagentReopen:/.test(en), 'reopen 文案双侧缺失')
 })
 
-check('Composer subagent 通道（F20）：真实 ModelSelectPopover / PopoverTriggerButton、身份耗时进统计行、屏蔽 btw/托盘/插件', () => {
+check('Composer subagent 通道（F20/F31）：真实 ModelSelectPopover / PopoverTriggerButton、无指标/统计行（T015③）、屏蔽 btw/托盘/插件', () => {
   const c = read(COMPOSER)
   const sub = c + '\n' + read(SUBAGENT_MODEL) + '\n' + read(METRICS_SLOT)
+  const stats = read(SUBAGENT_STATS)
   assert(/useSubagentChannel/.test(c), 'Composer 未接 subagent 通道派生（useSubagentChannel）')
   assert(/channel\.hasModelSwitch/.test(sub), 'Composer 缺 subagent 模型开关分支')
   assert(/<ModelSelectPopover[\s\S]{0,400}channel\.hasModelSwitch/.test(sub), 'Composer subagent 通道未复用真实 ModelSelectPopover')
   assert(/<PopoverTriggerButton/.test(sub), 'Composer subagent 模型触发器未复用 PopoverTriggerButton')
   assert(/data-testid="subagent-model-trigger"/.test(sub), 'Composer 缺 subagent-model-trigger 锚点')
-  assert(/SubagentChannelStats/.test(sub), 'Composer 未挂 SubagentChannelStats（身份/耗时进统计行）')
-  assert(/subagent-composer-stats/.test(read(SUBAGENT_STATS)), '统计行缺 subagent-composer-stats 锚点')
-  assert(!/tokens|¥/.test(read(SUBAGENT_STATS)), '子代理统计行不应新增 tokens/¥ 行（F30/G15）')
+  // T015 裁决③：子代理 composer 不渲染任何指标/统计行（改造前现状）
+  assert(!/SubagentChannelStats/.test(sub), 'Composer 仍挂 SubagentChannelStats（子代理 composer 不应有指标/统计行）')
+  for (const anchor of ['subagent-composer-stats', 'subagent-composer-stats-aggregate', 'subagent-composer-stats-panel', 'subagent-composer-identity', 'subagent-composer-elapsed']) {
+    assert(!stats.includes(anchor), `SubagentChannelStats 仍含 composer 统计行锚点：${anchor}`)
+  }
+  assert(!/aggregated|PopoverTrigger|PopoverContent|elapsed/.test(stripComments(stats)), 'SubagentChannelStats 仍保留 bar 形态（aggregated/Popover/elapsed）')
+  assert(/drawer-subagent-readonly/.test(stats), 'SubagentChannelStats 缺只读行形态（F21 保留）')
+  assert(/props\.subagent\s*\?\s*'absent'/.test(c), 'Composer metricsSlot 对 subagent 未恒 absent（空槽不得占位）')
+  assert(!/tokens|¥/.test(stats), '子代理只读行不应新增 tokens/¥ 行（F30/G15）')
   // 屏蔽 btw / 托盘 / 插件入口：ComposerBtwButton / ComposerTray / HeaderActionsHost / ViewHost 位于 !subagent 分支
   assert(/v-if="showBtw && sessionId"/.test(c), 'ComposerBtwButton 条件变化（应保留主通道）')
   const leftBlock = c.slice(c.indexOf('data-composer-cluster="left"'), c.indexOf('<!-- 中簇'))
@@ -126,9 +140,6 @@ check('Composer subagent 通道（F20）：真实 ModelSelectPopover / PopoverTr
     const idx = leftBlock.indexOf(hidden)
     assert(idx > templateGuardIdx, `${hidden} 未落在 !subagent 门内（subagent 应负向不渲染）`)
   }
-  // 子代理统计行按密度同规则（聚合态走单图标入口）
-  const statsTagIdx = sub.indexOf('<SubagentChannelStats')
-  assert(statsTagIdx >= 0 && /aggregated/.test(sub.slice(statsTagIdx, statsTagIdx + 160)), 'subagent 统计行未接密度聚合形态')
   // 模型切换逻辑单源在 useSubagentChannel（复用既有 useSubagentModel 回执通道）
   const channel = read(SUBAGENT_CHANNEL)
   assert(/useSubagentModel\(\)/.test(channel) && /setSubagentModel/.test(channel), 'subagent 模型切换未复用既有 setSubagentModel 通道')

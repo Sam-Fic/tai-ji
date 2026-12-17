@@ -89,7 +89,6 @@
         "packages/renderer/src/__tests__/panel/preset-chip.test.ts",
         "packages/renderer/src/__tests__/panel/schedule-create-inline.test.ts",
         "packages/renderer/src/__tests__/panel/skill-notice-stream.test.ts",
-        "packages/renderer/src/__tests__/panel/subagent-channel-stats-identity.test.ts",
         "packages/renderer/src/__tests__/panel/turn-working.test.ts",
         "packages/renderer/src/components/panel/__tests__/Panel.test.ts",
         "packages/renderer/src/composables/panel/__tests__/composables-panel-mock-bundle.test.ts"

@@ -170,6 +170,12 @@ check('既有工具入口保留：+ 菜单 / btw / 托盘 / 插件 toolbar / 命
   assert(/<GenStatsTriggers/.test(metrics) && /<ContextCapacityPopover/.test(metrics), '既有指标组（TTFT/速度/缓存/容量环）丢失')
   assert(/<ComposerMetricsAggregate/.test(metrics), '指标聚合入口丢失')
   assert(!/tokens|¥|费用/.test(stripComments(metrics)) && !/tokens|¥|费用/.test(stripComments(subStats)), '不应新增 tokens/耗时/¥ 统计行（F30 裁定）')
+  // 子代理 composer 无指标/统计行（T015 裁决③）；SubagentChannelStats 仅保留 readonly 形态（F21）
+  assert(!/SubagentChannelStats/.test(metrics), 'ComposerMetricsSlot 仍挂 SubagentChannelStats（子代理不应有统计行）')
+  assert(!/subagent-composer-stats|subagent-composer-identity|subagent-composer-elapsed/.test(subStats), 'SubagentChannelStats 仍含 composer 统计行锚点')
+  assert(!/aggregated|PopoverTrigger|PopoverContent/.test(stripComments(subStats)), 'SubagentChannelStats 仍保留 bar 聚合形态')
+  assert(/drawer-subagent-readonly/.test(subStats), 'SubagentChannelStats 缺只读行形态（F21 保留）')
+  assert(/props\.subagent\s*\?\s*'absent'/.test(composer), 'Composer metricsSlot 对 subagent 未恒 absent（不占位）')
   // 子代理屏蔽 btw / 托盘 / 插件（左簇模板闸）
   const leftBlock = composer.slice(composer.indexOf('data-composer-cluster="left"'), composer.indexOf('<!-- 中簇'))
   const guardIdx = leftBlock.indexOf('<template v-if="!subagent">')

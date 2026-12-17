@@ -1,6 +1,6 @@
 <!--
   SubagentChannelDiagnostics —— subagent 通道诊断行（停因词 / 轮收条失败分类 / 被接管）。
-  消费面：SubagentChannelStats（composer 统计行与只读行）——数据源同源 useSubagentChannel。
+  消费面：SubagentChannelStats（只读行）——数据源同源 useSubagentChannel。
 -->
 <template>
   <span class="flex min-w-0 items-center gap-1.5 font-mono text-[length:var(--text-3xs)]">

@@ -132,7 +132,7 @@
         :data-fit="density.fitLevel"
         :data-anchor-protected="density.anchorProtected ? 'true' : undefined"
         :data-slot-left-cluster="density.slots.leftCluster"
-        :data-slot-metrics="density.slots.metrics"
+        :data-slot-metrics="metricsSlot"
         :data-slot-model-thinking="density.slots.modelThinking"
         class="composer-bar flex flex-nowrap items-center justify-end gap-0 px-2.5 pb-2.5 mt-1.5"
       >
@@ -195,7 +195,7 @@
 
         <!-- 右簇：指标 / 模型+思考 / 发送位（shrink-0，发送位右锚不漂移） -->
         <div data-composer-cluster="right" class="flex min-w-0 shrink-0 items-center gap-[4px]">
-          <ComposerMetricsSlot :session-id="sessionId" :subagent="subagent" :metrics-slot="density.slots.metrics" :current-model-id="currentModelId" />
+          <ComposerMetricsSlot :session-id="sessionId" :metrics-slot="metricsSlot" :current-model-id="currentModelId" />
           <!-- 序 3：模型 + 推理档位。展开 = 模型名**恒完整展示**（无 88/56px 截断态）+ 档位按钮
                （组容器 = demo 行 gap 4px 对齐位 EXPANDED_MODEL_THINKING_GROUP_CLASS）；
                aggregated = **单图标**聚合按钮（click 弹模型列表+思考档位，hover 行内即切换，D2），
@@ -355,9 +355,10 @@ const props = withDefaults(
     /**
      * subagent 通道形态（subagent-composer 2026-10-18）：drawer subagent 详情页挂载时传 true。
      * 消费面差异（发送/中止/占用分流在 composer-shell 通道层，本 prop 只管模板裁剪）：
-     * 左簇（托盘/插件 toolbar 对 subagent 无数据面）隐藏；右簇模型触发器与统计行改经
-     * SubagentChannelModel / SubagentChannelStats 渲染进 composer 右簇（单一模型入口在
-     * composer 内，不再有头部入口）；四符号触发浮层抑制（@/#/$ 文本按字面发送）。
+     * 左簇（托盘/插件 toolbar 对 subagent 无数据面）隐藏；右簇指标/统计槽位对 subagent 恒 absent
+     * （不渲染任何指标/统计行，T015 裁决③），模型触发器改经 SubagentChannelModel 渲染进
+     * composer 右簇（单一模型入口在 composer 内，不再有头部入口）；四符号触发浮层抑制
+     * （@/#/$ 文本按字面发送）。
      */
     subagent?: boolean
   }>(),
@@ -371,6 +372,10 @@ const subagentChannel = useSubagentChannel(computed(() => (props.subagent ? prop
 /** 底栏密度接线（D6 修订「三步聚合」）：ResizeObserver 实测溢出 → `density`（逐组形态 / fit 级 / 锚点
  * 保护）；判据与退化序全在 `composer-density.ts` + 本件测量回路，本处零 px 常量（容器 class 见接线件导出）。 */
 const { barRef: composerBarRef, density, onTrayItemsChange } = useComposerBarDensity(sessionIdRef)
+/** 底栏指标槽位：子代理通道不渲染任何指标/统计行（T015 裁决③），槽位恒 absent 不占位。 */
+const metricsSlot = computed<'expanded' | 'aggregated' | 'absent'>(() =>
+  props.subagent ? 'absent' : density.value.slots.metrics,
+)
 // 右簇组容器 / btw 左间距的档位条件值（r4 视觉对齐，判据与 demo 权威值见接线件注释）
 const { modelThinkingGroupClass, btwSpacingClass } = useComposerSpacingClasses(sessionIdRef, density)
 const chatStore = useChatStore()
