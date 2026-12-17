@@ -17,7 +17,6 @@
  *    list）撤销）——useSidebarCounts 节要真实 session store 的 applySnapshot（波 1 登记的
  *    互斥根因）。useDetailPane 节改在 beforeEach 给真实 store 实例的 list 赋 mockSessionList
  *    （pinia state 可直写，原「sessionCwd 查 cwd」语义不变，用例 push 注入路径不变）。
- *  - '@taiji/core/domain/drawer'（spread + closeDrawerIfTabsEmpty 覆写，useDetailPane 节）
  *    与 '@/api/domains/delivery' / '@/composables/useToast' / '@/stores/chat'
  *    （use-queue-rows 节三窄 mock）与 '@/lib/ipc' / '@/stores/panel'
  *    （useBrowserFocusSync 节两窄 mock）：各域互异，已核交叉链零消费
@@ -43,17 +42,6 @@ vi.mock('@/api', () => ({
   file: { read: (...args: unknown[]) => mockFileRead(...(args as [string, string?])) },
   git: { getDiff: (...args: unknown[]) => mockGitGetDiff(...(args as [string, string])) },
 }))
-// drawer 域 importOriginal 部分 mock（真模块 headless 零副作用，只覆写关空收敛通道）：
-// closeTab 的关空分支经 core closeDrawerIfTabsEmpty（规则单一落点），桩化后可断言
-// 「关空 → true / 非空 → false」的调用序列。
-vi.mock('@taiji/core/domain/drawer', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@taiji/core/domain/drawer')>()
-  return {
-    ...actual,
-    closeDrawerIfTabsEmpty: vi.fn(),
-  }
-})
-
 // ── use-queue-rows 节的 mock ──
 const deliveryMock = vi.hoisted(() => ({
   cancelDelivery: vi.fn(),
@@ -87,7 +75,6 @@ vi.mock('@/stores/panel', () => ({
 import { useDetailPane, __loadTokenKeyCountForTest } from '@/composables/features/file-tree/useDetailPane'
 import { useFileTreeStore } from '@/stores/fileTree'
 import { useSideDrawer, resetSideDrawer } from '@/composables/features/drawer/useSideDrawer'
-import { closeDrawerIfTabsEmpty } from '@taiji/core/domain/drawer'
 import { triggerSessionCleanups } from '@/composables/useSessionScopedState'
 import { useSessionStore } from '@/stores/session'
 // deliveryQueueEntries 谓词自 U20 下沉 core（行为不变断言同迁——原断言改引 core 导出，
@@ -445,7 +432,6 @@ describe('useDetailPane（useDetailPane 合并节）', () => {
       expect(activePath.value).toBeNull()
       expect(state.value.path).toBe('')
       expect(state.value.status).toBe('idle')
-      expect(closeDrawerIfTabsEmpty).not.toHaveBeenCalled()
     })
 
     it('S4 关闭非激活 tab：激活不变、选中态不动', async () => {

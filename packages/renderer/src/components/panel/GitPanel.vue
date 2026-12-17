@@ -296,8 +296,9 @@ async function onCommit(): Promise<void> {
   commitError.value = ''
   const count = r.stagedCount
   const sid = usePanelStore().focusedSessionId
-  await commit()
-  if (error.value) return
+  // 以操作返回结果判成败（不读跟随当前会话的 error.value：await 期间切会话会读到另一分区）
+  const committed = await commit()
+  if (!committed) return
   const hash = await readShortHeadHash(sid)
   toastInfo(
     hash

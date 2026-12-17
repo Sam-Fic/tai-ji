@@ -43,12 +43,20 @@ export interface SubagentComposerLane { // oe-exempt:20261018:framework:通道�
 
 /**
  * 已停止实例判据（G9/F21 停发门）：关闭终态遗留诊断 closedReason 有值，或停因词落在
- * 终停族（用户取消 / 中断 / 关闭）——已停止实例不可续聊，转只读行 + 发送被拒。
- * 正常收尾的 stop / completed 仍可续聊（idle 即续聊入口），不在此列。
+ * 终停族（用户取消 / 宿主中断 / 关闭）——已停止实例不可续聊，转只读行 + 发送被拒。
+ * 值域对齐 subagent-core 真实 SubagentStopReason：关闭族（SubagentClosedReason 6 可写值
+ * + disconnected 读侧兜底）与宿主中断族；正常收尾的 stop / error / completed 仍可续聊。
  */
-const STOPPED_STOP_REASONS = new Set([
+const STOPPED_STOP_REASONS: ReadonlySet<string> = new Set([
+  // 关闭族（SubagentClosedReason 7 值）
+  'parent-shutdown',
+  'parent-fork',
+  'parent-new',
+  'user-close',
   'cancelled',
-  'closed',
+  'gc',
+  'disconnected',
+  // 宿主中断族（回合被宿主打断）
   'interrupted',
   'interrupted-by-parent',
   'interrupted-by-restart',

@@ -444,11 +444,13 @@ const reasonText = computed(() => {
   return t(REASON_KEYS[value.reason])
 })
 
-/** 退出码文本（runtime 契约：signal 终止 exitCode=null → 显示 —；运行中缺省同样显示 —） */
+/** 退出码文本（runtime 契约：signal 终止 exitCode=null → 显示纯 —（不套 exit 模板）；
+ *  运行中缺省 undefined 同样显示 —（验收 T5 / 设计 G10 字面一致） */
 const exitCodeText = computed(() => {
   const value = displayEntry.value
   if (!value || value.exitCode === undefined) return '—'
-  return t('panel.sideDrawer.bashTaskExitCode', { code: value.exitCode ?? '—' })
+  if (value.exitCode === null) return '—'
+  return t('panel.sideDrawer.bashTaskExitCode', { code: value.exitCode })
 })
 
 /** 终止原因单元格（缺失显示 —） */
@@ -500,6 +502,13 @@ function copyOutputFile(): void {
   if (value?.outputFile) copy(value.outputFile, 'outputFile')
 }
 
+/** 复位两段式终止反馈（仅当前仍查看该任务时；迟到回执不得清掉别的任务的 armed/killing） */
+function resetKillFeedback(taskId: string): void {
+  if (selectedTaskId.value !== taskId) return
+  killing.value = false
+  killArmed.value = false
+}
+
 async function onKillClick(): Promise<void> {
   const value = displayEntry.value
   if (!value || killing.value) return
@@ -509,9 +518,11 @@ async function onKillClick(): Promise<void> {
     killBtnRef.value?.$el?.focus()
     return
   }
+  // 捕获发起时任务 id：回执落定可能已切到别的任务，只能复位自己的两段式状态
+  const taskId = value.taskId
   killing.value = true
   try {
-    const reply = await backgroundTaskApi.kill(value.sessionId, value.taskId)
+    const reply = await backgroundTaskApi.kill(value.sessionId, taskId)
     // D6 分支④⑤ toast；killed = 发令成功 → info toast「已终止后台命令」（结束态展示以分区条目回执为准）
     if (reply.reason === 'already-exited') {
       toast.info(t('panel.sideDrawer.bashTaskAlreadyExited'))
@@ -530,10 +541,9 @@ async function onKillClick(): Promise<void> {
   } catch (err) {
     // 传输层失败（WS 断开/超时，非 D6 矩阵回执）：设计未定义该分支文案，不 toast 造词；
     // 连接态由全局连接指示承载，复位两段式等用户重试
-    console.debug('[background-task-detail] kill rpc failed (transport)', value.taskId, err)
+    console.debug('[background-task-detail] kill rpc failed (transport)', taskId, err)
   } finally {
-    killing.value = false
-    killArmed.value = false
+    resetKillFeedback(taskId)
   }
 }
 </script>

@@ -62,6 +62,7 @@ check('DrawerPanel 含 role=tablist/tab/tabpanel + aria-selected/aria-controls +
   assert(/:aria-controls=/.test(src), '缺 aria-controls 绑定')
   assert(/:aria-label="activeTabMeta\.label"/.test(src), 'tabpanel 缺 aria-label（应为 activeTabMeta.label）')
   assert(/drawer-tabpanel-\$\{activeTabMeta\.key\}/.test(src), 'tabpanel id 未与 tab 的 aria-controls 对应')
+  assert(!/drawer-tabpanel-\$\{tab\.key\}/.test(src), '非激活 tab 的 aria-controls 悬空（DOM 只有激活 tabpanel）')
 })
 
 check('DrawerPanel roving tabindex + ArrowLeft/ArrowRight/Home/End/Enter/Space', () => {

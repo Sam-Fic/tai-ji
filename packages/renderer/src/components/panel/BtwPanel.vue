@@ -413,10 +413,8 @@ const btwItabItems = computed(() =>
   state.value.threads.map((thread) => ({ key: thread.id, title: thread.label, closable: false })),
 )
 function btwItemAttrs(item: { key: string }): Record<string, string> {
-  return {
-    'data-session-id': item.key,
-    'aria-pressed': item.key === selectedSessionId.value ? 'true' : 'false',
-  }
+  // role=tab 的选中态由 ItabStrip 的 aria-selected 承载，此处只注入会话标识
+  return { 'data-session-id': item.key }
 }
 
 /**
@@ -458,8 +456,10 @@ async function createThread(): Promise<void> {
   })
   try {
     const reply = await btw.create(captured)
-    const label = nextBtwLabel(state.value.threads)
+    // label 按发起时 captured 分区计算（await 期间切主会话，state 已跟随新 props）
+    let label = ''
     scoped.updateFor(captured, (s) => {
+      label = nextBtwLabel(s.threads)
       s.creating = false
       s.forkPills[reply.sessionId] = reply.forkState
       if (!s.threads.some((th) => th.id === reply.sessionId)) {
@@ -476,7 +476,7 @@ async function createThread(): Promise<void> {
       }
     })
     if (canWriteSelection(captured)) setBtwView(reply.sessionId)
-    toastInfo(t('btw.panel.createdToast', { label }))
+    if (label !== '') toastInfo(t('btw.panel.createdToast', { label }))
     await nextTick()
     composerRef.value?.focusInput?.()
   } catch (e) {

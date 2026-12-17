@@ -49,7 +49,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Bot } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -69,5 +69,7 @@ const props = withDefaults(
 const { t } = useI18n()
 const channel = useSubagentChannel(computed(() => props.sessionId))
 const open = ref(false)
+// 身份切换时聚合弹层开合随身份重置（实例级瞬态不跨子代理泄漏）
+watch(() => props.sessionId, () => { open.value = false })
 const identityLine = computed(() => `${channel.agent.value} · ${channel.engine.value}`)
 </script>

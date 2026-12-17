@@ -68,7 +68,7 @@ export interface UseGitStatusReturn {
   refresh: () => Promise<void>
   stageAll: () => Promise<void>
   unstageAll: () => Promise<void>
-  commit: () => Promise<void>
+  commit: () => Promise<boolean>
 }
 
 /** provide/inject key：PanelContainer 持有唯一实例（跟随 active panel 的 session）→ GitPanel 注入 */
@@ -246,9 +246,9 @@ export function useGitStatus(sessionIdRef: Ref<string | null> | (() => string | 
    * 在途期间到达的失效不丢失：操作成功时该 sid 的登记由收尾重拉本身满足（清队后再入队，避免
    * 被 drain 当作新失效重复补拉）；收尾重拉在途期间到达的新失效由尾随队列补拉一次。
    */
-  async function runOp(fn: (sid: string) => Promise<void>): Promise<void> {
+  async function runOp(fn: (sid: string) => Promise<void>): Promise<boolean> {
     const sid = getSessionId()
-    if (!sid || pending.value) return
+    if (!sid || pending.value) return false
     beginBusy()
     opInFlight = true
     scoped.updateFor(sid, (p) => { p.error = '' })
@@ -260,11 +260,13 @@ export function useGitStatus(sessionIdRef: Ref<string | null> | (() => string | 
       const postOp = enqueueStatusRefresh(sid)
       drainDeferredRefreshSids()
       await postOp
+      return true
     } catch (e) {
       opInFlight = false
       scoped.updateFor(sid, (p) => { p.error = e instanceof Error ? e.message : String(e) })
       // 操作失败后仍要兑现操作在途期间到达的失效边沿
       drainDeferredRefreshSids()
+      return false
     } finally {
       endBusy()
     }
@@ -278,12 +280,12 @@ export function useGitStatus(sessionIdRef: Ref<string | null> | (() => string | 
     await runOp((sid) => gitApi.unstage(sid))
   }
 
-  async function commit(): Promise<void> {
-    if (!canCommit.value) return
+  async function commit(): Promise<boolean> {
+    if (!canCommit.value) return false
     const sid = getSessionId()
-    if (!sid) return
+    if (!sid) return false
     const msg = scoped.current.value.commitMsg.trim()
-    await runOp(async (sid) => {
+    return await runOp(async (sid) => {
       await gitApi.commit(sid, msg)
       scoped.updateFor(sid, (p) => { p.commitMsg = '' })
     })

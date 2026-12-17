@@ -154,7 +154,7 @@
         <pre class="m-0 min-w-0 whitespace-pre-wrap break-all font-mono">{{ tool.error }}</pre>
       </div>
 
-      <!-- 结果块：bg-input 凹槽无 border，全展开 -->
+      <!-- 结果块：bg-input 凹槽 + hairline 边框圆角（文本 / diff 同形，G14/F27），全展开 -->
       <section v-if="body" class="mt-3">
         <div class="mb-1.5 flex items-center gap-2 text-[length:var(--text-2xs)] [font-weight:var(--fw-mid)] text-neutral-dim">
           <span>{{ body.label }}</span>
@@ -180,7 +180,7 @@
             >{{ t(mode === 'rendered' ? 'panel.message.aggDetailRendered' : 'panel.message.aggDetailSource') }}</Button>
           </div>
         </div>
-        <div class="overflow-hidden rounded-[var(--radius-sm)] bg-bg-input" :class="isDiffBody ? 'border border-hairline' : ''" data-testid="tool-call-detail-body">
+        <div class="overflow-hidden rounded-[var(--radius-sm)] border border-hairline bg-bg-input" data-testid="tool-call-detail-body">
           <GuiComponentRenderer v-if="guiComponent" :component="guiComponent" />
           <ToolDetailRenderer v-else-if="richRenderer" :tool="tool" :session-id="sessionId" />
           <MarkdownRenderer
@@ -450,12 +450,6 @@ const body = computed<Body | null>(() => {
       return tailBody(tc)
   }
 })
-
-/** 结果块边框分型（G14/F27）：diff（edit patch 富渲染）带 hairline 边框 + 圆角，
- *  文本（bash/read 等）保持 bg-input 凹槽无边框（文件预览卡内的 diff 才去外层边框）。 */
-const isDiffBody = computed(() =>
-  richRenderer.value && body.value !== null && tool.value?.toolName === 'edit',
-)
 
 /** 「渲染 / 源码」切换：换步骤即回「渲染」（状态随锚定步骤，不跨步骤记忆） */
 const mdMode = ref<'rendered' | 'source'>('rendered')

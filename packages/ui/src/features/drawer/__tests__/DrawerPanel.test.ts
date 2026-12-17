@@ -364,6 +364,10 @@ describe('DrawerPanel (drawer-restyle 一级栏形态与无障碍)', () => {
     expect(panel.exists()).toBe(true)
     expect(panel.attributes('id')).toBe('drawer-tabpanel-git')
     expect(panel.attributes('aria-label')).toBe('panel.sideDrawer.tabGit')
+    // 仅激活 tab 有 aria-controls（DOM 只有一个 tabpanel）：非激活 tab 不得悬空指向不存在的 id
+    for (const tab of tabs.slice(1)) {
+      expect(tab.attributes('aria-controls')).toBeUndefined()
+    }
   })
 
   it('关闭钮 28×28（--ctl-h-sm）且为 tablist 兄弟元素（不在 tab 内）', () => {

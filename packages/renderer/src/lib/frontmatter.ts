@@ -26,6 +26,8 @@ export interface ParsedFrontmatter { // oe-exempt:20261217:framework:frontmatter
 const MIN_QUOTED_LEN = 2
 /** YAML 列表项前缀 '- ' 长度 */
 const LIST_ITEM_PREFIX_LEN = 2
+/** UTF-8 BOM——首字符不剥则 `^---` 永不命中，frontmatter 整块泄漏进正文 */
+const BOM = '\uFEFF'
 
 /** 剥掉值两端的成对引号（YAML 单/双引号字符串常见形态） */
 function stripQuotes(value: string): string {
@@ -68,16 +70,29 @@ function parseEntries(yaml: string): FrontmatterEntry[] {
 }
 
 /**
+ * `---` 块内容是否像 YAML frontmatter：首个非空行必须是顶层 `key:` 形态。
+ * Markdown 分隔线包裹的正文（`---\n\n正文\n---`）首行不是键值，不得当 frontmatter 吞掉。
+ */
+function looksLikeFrontmatter(yaml: string): boolean {
+  const firstLine = yaml.split(/\r?\n/).find((line) => line.trim() !== '')
+  if (firstLine === undefined) return false
+  return /^[A-Za-z0-9_][A-Za-z0-9_.-]*\s*:(\s|$)/.test(firstLine)
+}
+
+/**
  * 解析 markdown/skill 文档开头的 frontmatter。
- * 正则锚定 `^---`，正文里的 `---` 不会误伤；无 frontmatter 原样返回 body。
+ * 先剥 UTF-8 BOM；`^---` 锚定首行，且仅当块内首内容行像 YAML 键值时才认定为
+ * frontmatter——正文分隔线 `---...---` 不吞正文。无 frontmatter 原样（去 BOM）返回 body。
  */
 export function parseFrontmatter(content: string): ParsedFrontmatter {
-  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/)
-  if (!match) return { frontmatter: null, body: content, entries: [] }
+  const normalized = content.startsWith(BOM) ? content.slice(BOM.length) : content
+  const match = normalized.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/)
+  if (!match) return { frontmatter: null, body: normalized, entries: [] }
+  if (!looksLikeFrontmatter(match[1])) return { frontmatter: null, body: normalized, entries: [] }
   const full = match[0]
   return {
     frontmatter: full,
-    body: content.slice(full.length),
+    body: normalized.slice(full.length),
     entries: parseEntries(match[1]),
   }
 }

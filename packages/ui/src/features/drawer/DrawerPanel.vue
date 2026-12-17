@@ -64,7 +64,7 @@
             role="tab"
             :id="`drawer-tab-${tab.key}`"
             :aria-selected="activeTabMeta.key === tab.key"
-            :aria-controls="`drawer-tabpanel-${tab.key}`"
+            :aria-controls="activeTabMeta.key === tab.key ? `drawer-tabpanel-${activeTabMeta.key}` : undefined"
             :tabindex="activeIndex === index ? 0 : -1"
             class="h-[36px] shrink-0 gap-1.5 rounded-[var(--radius)] px-2.5 py-0 text-[length:var(--text-sm)] font-normal"
             :class="

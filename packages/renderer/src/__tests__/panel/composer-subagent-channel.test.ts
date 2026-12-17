@@ -29,10 +29,13 @@ import { usePanelStore, ROOT_PANEL_ID } from '@/stores/panel'
 import { useSubagentStore, subagentVirtualId } from '@/stores/subagent'
 import { useWorkflowStore } from '@/stores/workflow'
 import Composer from '@/components/panel/Composer.vue'
+import { __testing as subagentModelTesting } from '@/composables/features/subagent/useSubagentModel'
 
 const MAIN_SID = 'sub-main-1'
 const SUB_ID = 'sa-1'
+const SUB_ID_2 = 'sa-2'
 const VID = subagentVirtualId(MAIN_SID, SUB_ID)
+const VID_2 = subagentVirtualId(MAIN_SID, SUB_ID_2)
 
 // ── subagent.setModel spy（既有 RPC 通道；测试按用例覆写回执）──
 const setModelMock = vi.hoisted(() => vi.fn())
@@ -298,5 +301,38 @@ describe('Composer subagent 通道：真实模型触发器（G9/F20/F31）', () 
     await flushPromises()
     expect(wrapper.find('[data-testid="subagent-model-trigger"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('p/call-model')
+  })
+})
+
+describe('Composer subagent 通道：按子代理身份隔离切换在途态（P1-1 / P3-13）', () => {
+  it('A 的模型切换在途不锁 B：切到 B 后无 spinner、标签正常、模型弹层可打开', async () => {
+    subagentModelTesting.resetSubagentModelDisplayForTests()
+    useSubagentStore().applyRecords(MAIN_SID, [
+      baseRecord({ subagentId: SUB_ID, model: 'p/m1' }) as never,
+      baseRecord({ subagentId: SUB_ID_2, model: 'p/m2' }) as never,
+    ])
+    let resolveSwitch: (v: unknown) => void = () => {}
+    setModelMock.mockImplementation(() => new Promise((resolve) => { resolveSwitch = resolve }))
+    const wrapperEl = mountComposer()
+    await flushPromises()
+
+    await wrapperEl.find('[data-testid="subagent-model-trigger"]').trigger('click')
+    await flushPromises()
+    ;(document.body.querySelector('[data-testid="model-picker-item-glm-5.3-flash"]') as HTMLElement).click()
+    await flushPromises()
+    expect(setModelMock).toHaveBeenCalledTimes(1)
+    expect(wrapperEl.find('[data-testid="subagent-composer-model-slot"] .animate-spin').exists()).toBe(true)
+
+    await wrapperEl.setProps({ sessionId: VID_2 })
+    await flushPromises()
+    expect(wrapperEl.find('[data-testid="subagent-composer-model-slot"] .animate-spin').exists()).toBe(false)
+    const triggerB = wrapperEl.find('[data-testid="subagent-model-trigger"]')
+    expect(triggerB.text()).toContain('p/m2')
+    await triggerB.trigger('click')
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="model-picker-panel"]')).not.toBeNull()
+
+    resolveSwitch({ kind: 'recorded' })
+    await flushPromises()
   })
 })

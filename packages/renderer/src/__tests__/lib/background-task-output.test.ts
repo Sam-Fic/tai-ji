@@ -9,9 +9,11 @@ import {
 } from '@/lib/background-task-output'
 
 describe('background-task-output', () => {
-  it('剥离线内/跨类 ANSI CSI 与 OSC 序列', () => {
+  it('剥离线内/跨类 ANSI CSI 与 OSC 序列（含 8-bit CSI \u009b / 8-bit OSC \u009d）', () => {
     expect(stripAnsiSequences('\u001b[32mok\u001b[0m')).toBe('ok')
     expect(stripAnsiSequences('a\u001b]0;title\u0007b')).toBe('ab')
+    expect(stripAnsiSequences('\u009b31mred\u009b0m')).toBe('red')
+    expect(stripAnsiSequences('a\u009d0;title\u0007b')).toBe('ab')
   })
 
   it('行分档：✓ success / FAIL·✗ danger / $ cmd / > dim / 汇总 sum / ^C·[ dim / 其余 plain', () => {
@@ -27,12 +29,17 @@ describe('background-task-output', () => {
     expect(classifyBackgroundTaskOutputLine('plain')).toBe('plain')
   })
 
-  it('逐行输出：先剥 ANSI 再按行分类，空文本仍产出一行空行', () => {
+  it('逐行输出：先剥 ANSI 再按行分类，末尾换行保留空行', () => {
     const lines = backgroundTaskOutputLines('\u001b[32m\u2713 a\u001b[0m\nFAIL b\n')
     expect(lines).toEqual([
       { text: '\u2713 a', tone: 'ok' },
       { text: 'FAIL b', tone: 'err' },
       { text: '', tone: 'plain' },
     ])
+  })
+
+  it('空输出返回零行（面板空态占位可达）；非空含末尾无换行末行保留', () => {
+    expect(backgroundTaskOutputLines('')).toEqual([])
+    expect(backgroundTaskOutputLines('ok\nlast-no-newline').map((l) => l.text)).toEqual(['ok', 'last-no-newline'])
   })
 })

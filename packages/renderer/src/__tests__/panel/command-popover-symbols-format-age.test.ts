@@ -1080,4 +1080,14 @@ describe('ModelPickerPanel hoverSelect（W3a 可选通道）', () => {
     expect(emitted).toBeTruthy()
     expect(emitted![0][0]).toEqual({ id: 'claude-4' })
   })
+
+  it('identityKey 变化：键盘高亮行（activeKey）重置（跨身份不残留旧焦点行）', async () => {
+    const wrapper = mountPanel({ identityKey: 'session-a' })
+    await wrapper.find('[data-testid="model-picker-panel"]').trigger('keydown', { key: 'ArrowDown' })
+    const row = wrapper.find('[data-testid="model-picker-item-claude-4"]')
+    expect(row.attributes('data-active')).toBe('true')
+
+    await wrapper.setProps({ identityKey: 'session-b' })
+    expect(wrapper.find('[data-testid="model-picker-item-claude-4"]').attributes('data-active')).toBeUndefined()
+  })
 })

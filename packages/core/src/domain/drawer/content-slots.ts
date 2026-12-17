@@ -108,8 +108,11 @@ export function builtinDefaultDrawerTab(): RightDrawerTab {
   return drawerTabViews().find((view) => view.source === 'builtin')?.key ?? 'git'
 }
 
-/** 旧 tab 位归一化（doc/detail 合并进 files）：分区残留旧值直接映射 files 再判命中 */
-function normalizeLegacyDrawerTab(tab: RightDrawerTab): RightDrawerTab {
+/**
+ * 旧 tab 位归一化（doc/detail 合并进 files）：分区残留旧值与旧入口统一映射 files。
+ * 单源：control 写入（coordination）与读侧生效判定（effectiveDrawerTab）共用。
+ */
+export function normalizeLegacyDrawerTab(tab: RightDrawerTab): RightDrawerTab {
   return tab === 'doc' || tab === 'detail' ? 'files' : tab
 }
 

@@ -372,3 +372,26 @@ describe('已删 session 的迟到回执（W19 Fix-1 迁移）', () => {
     expect(git.result.value).toBeNull()
   })
 })
+
+// P1-3：commit 成败以操作返回结果为准（不读跟随当前会话的 error.value）
+describe('commit 回执跨会话（P1-3）', () => {
+  it('A 的 commit 在途切到 B 后失败：commit() 返回 false，错误落 A 分区，B 分区不污染', async () => {
+    const { sidRef, git } = mountHost('s-a')
+    await settle()
+    git.commitMsg.value = 'fix: commit'
+    await nextTick()
+
+    let rejectCommit: (e: Error) => void = () => {}
+    mockGitCommit.mockImplementation(() => new Promise((_resolve, reject) => { rejectCommit = reject }))
+    const pending = git.commit()
+    await flushPromises()
+
+    sidRef.value = 's-b'
+    await settle()
+    rejectCommit(new Error('hooks rejected'))
+    await expect(pending).resolves.toBe(false)
+    // 失败只写发起分区；当前会话（B）错误态不被污染，调用方以返回值判成败
+    await nextTick()
+    expect(git.error.value).toBe('')
+  })
+})

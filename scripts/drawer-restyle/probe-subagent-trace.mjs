@@ -13,7 +13,7 @@
  *   步进首尾禁用、toolCall 跳工具调用面板（selectToolCall）；既有 trace-inspector 测试断言已迁移；
  * - ToolCallDetailPanel：初始选中 = 传入 toolCallId、phead 步进边界禁用 + 序号 + 复制摘要、
  *   身份条 16px 图标 / 14px 600 工具名 / 7px 状态点 / diffstat / 耗时、目标行 mono12、
- *   结果块 diff 带边框圆角、参数 details 折叠 JSON；保留既有行为。
+ *   结果块（文本 / diff）带 hairline 边框圆角、参数 details 折叠 JSON；保留既有行为。
  *
  * 运行：node scripts/drawer-restyle/probe-subagent-trace.mjs
  */
@@ -127,7 +127,8 @@ check('Composer subagent 通道（F20）：真实 ModelSelectPopover / PopoverTr
     assert(idx > templateGuardIdx, `${hidden} 未落在 !subagent 门内（subagent 应负向不渲染）`)
   }
   // 子代理统计行按密度同规则（聚合态走单图标入口）
-  assert(/aggregated/.test(sub.slice(sub.indexOf('SubagentChannelStats'), sub.indexOf('SubagentChannelStats') + 160)), 'subagent 统计行未接密度聚合形态')
+  const statsTagIdx = sub.indexOf('<SubagentChannelStats')
+  assert(statsTagIdx >= 0 && /aggregated/.test(sub.slice(statsTagIdx, statsTagIdx + 160)), 'subagent 统计行未接密度聚合形态')
   // 模型切换逻辑单源在 useSubagentChannel（复用既有 useSubagentModel 回执通道）
   const channel = read(SUBAGENT_CHANNEL)
   assert(/useSubagentModel\(\)/.test(channel) && /setSubagentModel/.test(channel), 'subagent 模型切换未复用既有 setSubagentModel 通道')
@@ -205,7 +206,8 @@ check('ToolCallDetailPanel 对齐（G14/F27）：初始选中=传入 toolCallId 
   assert(/size-\[7px\].*rounded-full/.test(src), '状态点应为 7px')
   assert(/tool-call-detail-diffstat/.test(src) && /tool-call-detail-duration/.test(src), '身份条缺 diffstat / 耗时')
   assert(/font-mono text-\[length:var\(--text-xs\)\]/.test(src), '目标行应为 mono 12')
-  assert(/isDiffBody \? 'border border-hairline'/.test(src), 'diff 结果块缺 hairline 边框')
+  assert(/overflow-hidden rounded-\[var\(--radius-sm\)\] border border-hairline bg-bg-input/.test(src), '结果块（文本/diff）缺 hairline 边框 + 圆角')
+  assert(!/isDiffBody/.test(src), '结果块边框不应按 diff/文本分型（G14/F27 文本同带边框圆角）')
   assert(/<details[\s\S]*tool-call-detail-params/.test(src), '参数 details 折叠缺失')
   assert(/tool-call-detail-md-toggle/.test(src), '既有 Markdown 切换被删（F36 回归保护）')
 })

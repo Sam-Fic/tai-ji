@@ -149,7 +149,7 @@ describe('ToolCallDetailPanel：头行与身份条', () => {
     expect(name?.classes()).toContain('text-[length:var(--text-base)]')
   })
 
-  it('结果块分型：diff（edit patch）带 hairline 边框 + 圆角；文本块仍为 bg-input 凹槽', async () => {
+  it('结果块（G14/F27）：diff（edit patch）与文本块均带 hairline 边框 + 圆角 + bg-input 凹槽', async () => {
     setFixture([{ toolCalls: [
       tc({ id: 'e1', toolName: 'edit', input: { path: '/tmp/a.ts' }, details: { patch: '--- a\n+++ b\n@@ -1 +1 @@\n-a\n+b' } }),
       tc({ id: 'b1', toolName: 'bash', input: { command: 'echo hi' }, output: 'hi' }),
@@ -160,11 +160,15 @@ describe('ToolCallDetailPanel：头行与身份条', () => {
     expect(diffBody.classes()).toContain('border')
     expect(diffBody.classes()).toContain('border-hairline')
     expect(diffBody.classes()).toContain('rounded-[var(--radius-sm)]')
+    expect(diffBody.classes()).toContain('bg-bg-input')
 
     setToolCallView('b1', ['e1', 'b1'])
     await flushPromises()
     const textBody = wrapper.find('[data-testid="tool-call-detail-body"]')
-    expect(textBody.classes()).not.toContain('border')
+    expect(textBody.classes()).toContain('border')
+    expect(textBody.classes()).toContain('border-hairline')
+    expect(textBody.classes()).toContain('rounded-[var(--radius-sm)]')
+    expect(textBody.classes()).toContain('bg-bg-input')
   })
 
   it('身份条：工具名 + 耗时 + ±统计降中性；完成后无状态词（异常优先）', async () => {

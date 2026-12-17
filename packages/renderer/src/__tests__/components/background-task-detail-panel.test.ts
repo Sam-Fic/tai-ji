@@ -206,7 +206,7 @@ describe('BackgroundTaskDetailPanel 元信息渲染（G2）', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="bash-task-meta-exit"]').text()).toBe(
-      'panel.sideDrawer.bashTaskExitCode(code=—)',
+      '—',
     )
     expect(wrapper.find('[data-testid="bash-task-meta-reason"]').text()).toBe(
       'panel.sideDrawer.bashTaskReasonKilled',
@@ -377,6 +377,17 @@ describe('BackgroundTaskDetailPanel 输出跟随（realtime-file-refresh E15：�
     wrapper.unmount()
   })
 
+  it('空输出（text=""）：渲染 bash-task-output-empty 占位，不渲染空白输出区', async () => {
+    partitionState.tasks = [makeEntry()]
+    selectTask(TASK_ID)
+    vi.mocked(backgroundTaskApi.output).mockResolvedValue(outputReply({ text: '' }))
+    const wrapper = mountDetail()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="bash-task-output"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="bash-task-output-empty"]').text()).toBe('panel.sideDrawer.bashTaskOutputEmpty')
+    wrapper.unmount()
+  })
+
   it('lost 态随帧边沿到达：outputChanged 重拉回 lost=true → 「输出不可用」文案，不保留旧内容（B6）', async () => {
     partitionState.tasks = [makeEntry()]
     selectTask(TASK_ID)
@@ -520,6 +531,38 @@ describe('BackgroundTaskDetailPanel 两段式终止（G3/D10④）+ 分支④⑤
     wrapper.unmount()
   })
 
+  it('A 的 kill 在途切到 B：A 迟到回执不清 B 的确认态（两段式状态按发起任务隔离）', async () => {
+    const TASK_ID_2 = 'bt-20260906-d4e5f6'
+    partitionState.tasks = [makeEntry(), makeEntry({ taskId: TASK_ID_2, command: 'pnpm lint' })]
+    let resolveKillA!: (value: unknown) => void
+    vi.mocked(backgroundTaskApi.kill).mockImplementation((_sid: string, taskId: string) =>
+      taskId === TASK_ID
+        ? new Promise((resolve) => { resolveKillA = resolve })
+        : Promise.resolve({ sessionId: SID, taskId: TASK_ID_2, killed: true, reason: 'killed' }),
+    )
+    selectTask(TASK_ID)
+    const wrapper = mountDetail()
+    await flushPromises()
+    await wrapper.find('[data-testid="bash-task-kill"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="bash-task-kill"]').trigger('click')
+    await flushPromises()
+    expect(backgroundTaskApi.kill).toHaveBeenCalledTimes(1)
+
+    // 切到 B 并进入确认态（armed）
+    selectTask(TASK_ID_2)
+    await flushPromises()
+    await wrapper.find('[data-testid="bash-task-kill"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="bash-task-kill"]').attributes('data-armed')).toBe('true')
+
+    // A 的 kill 回执迟到落定：B 的确认态不被清掉
+    resolveKillA({ sessionId: SID, taskId: TASK_ID, killed: true, reason: 'killed' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="bash-task-kill"]').attributes('data-armed')).toBe('true')
+    wrapper.unmount()
+  })
+
   it('already-exited：info toast「任务已结束」（killResult reason → toast 文案 key）', async () => {
     partitionState.tasks = [makeEntry()]
     selectTask(TASK_ID)
@@ -608,7 +651,7 @@ describe('BackgroundTaskDetailPanel 两段式终止（G3/D10④）+ 分支④⑤
     ]
     await flushPromises()
     expect(wrapper.find('[data-testid="bash-task-status-pill"]').text()).toBe('panel.sideDrawer.bashTaskStatusEnded')
-    expect(wrapper.find('[data-testid="bash-task-meta-exit"]').text()).toBe('panel.sideDrawer.bashTaskExitCode(code=—)')
+    expect(wrapper.find('[data-testid="bash-task-meta-exit"]').text()).toBe('—')
     expect(wrapper.find('[data-testid="bash-task-meta-reason"]').text()).toBe('panel.sideDrawer.bashTaskReasonKilled')
     expect(wrapper.find('[data-testid="bash-task-foot-text"]').text()).toBe(
       'panel.sideDrawer.bashTaskFootEnded(reason=panel.sideDrawer.bashTaskReasonKilled)',
@@ -639,7 +682,7 @@ describe('BackgroundTaskDetailPanel 两段式终止（G3/D10④）+ 分支④⑤
 
     expect(refreshTasks).toHaveBeenCalledWith(SID)
     expect(wrapper.find('[data-testid="bash-task-status-pill"]').text()).toBe('panel.sideDrawer.bashTaskStatusEnded')
-    expect(wrapper.find('[data-testid="bash-task-meta-exit"]').text()).toBe('panel.sideDrawer.bashTaskExitCode(code=—)')
+    expect(wrapper.find('[data-testid="bash-task-meta-exit"]').text()).toBe('—')
     expect(wrapper.find('[data-testid="bash-task-meta-reason"]').text()).toBe('panel.sideDrawer.bashTaskReasonKilled')
     expect(wrapper.find('[data-testid="bash-task-foot-text"]').text()).toBe(
       'panel.sideDrawer.bashTaskFootEnded(reason=panel.sideDrawer.bashTaskReasonKilled)',

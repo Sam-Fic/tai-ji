@@ -20,7 +20,7 @@ import { isVirtualKey, isVirtualKeyOf, _resetLruForTest, _lruSizeForTest } from 
 // [display-containers §6.6①] 选中态迁出后经 selection/（setBtwView）+ coordination（openSubagent 族）驱动。
 import { bindDrawerSessionId, useDrawerControl, getBoundSessionId, getDrawerControlState, _resetDrawerControlForTest } from '../control'
 import { bindViewedVidPanels, getViewedVids, setBtwView, selectedCommandName, detailFilePath, useBashTaskSelection, useSubagentSelection, isViewingBtwSession, useBtwViewKey, useViewedBtwSession, viewedBtwSessionFor, viewedSubagentVidFor } from '../selection'
-import { openDrawerTab, setDrawerTab, _resetDrawerForTest, openSubagent, closeDrawer, bindWorkflowOverlayOpener, bindWorkflowRunLookup, closeDrawerIfTabsEmpty, clearSubagentSelection, lookupWorkflowRun, selectBackgroundTask, selectToolCall, openWorkflow, toggleDrawer } from '../coordination'
+import { openDrawerTab, setDrawerTab, _resetDrawerForTest, openSubagent, closeDrawer, bindWorkflowOverlayOpener, bindWorkflowRunLookup, clearSubagentSelection, lookupWorkflowRun, selectBackgroundTask, selectToolCall, openWorkflow, toggleDrawer } from '../coordination'
 import { readSubagentSelectionFor, setSubagentView, clearSubagentView, clearSubagentViewFor, useSubagentSelection as useSubagentSelectionDeep, _resetSubagentSelectionForTest } from '../selection/subagent'
 import { type RightDrawerTab, type DrawerControlState, RIGHT_DRAWER_TAB_IDS, isKnownRightDrawerTab } from '../types'
 import { type BashTaskSelectionState, useBashTaskSelection as useBashTaskSelectionDeep, setBackgroundTaskView, _resetBashTaskSelectionForTest } from '../selection/bash-task'
@@ -662,28 +662,6 @@ describe("coordination", () => {
       expect(isOpen.value).toBe(false)
 
       closeDrawer()
-      expect(isOpen.value).toBe(false)
-    })
-  })
-
-  describe('二级 tab 关空收敛（closeDrawerIfTabsEmpty，规则单一落点）', () => {
-    it('empty=true 关当前分区抽屉；empty=false 不动开合', () => {
-      focusSession('A')
-      const { isOpen } = useDrawerControl()
-
-      openDrawerTab('detail')
-      expect(isOpen.value).toBe(true)
-
-      // 关闭动作后仍有剩余 → 不关抽屉
-      closeDrawerIfTabsEmpty(false)
-      expect(isOpen.value).toBe(true)
-
-      // 关闭动作后无剩余 → 整个抽屉关闭（不回空态停留）
-      closeDrawerIfTabsEmpty(true)
-      expect(isOpen.value).toBe(false)
-
-      // 抽屉已关时空参数 no-op（幂等，不自动打开）
-      closeDrawerIfTabsEmpty(false)
       expect(isOpen.value).toBe(false)
     })
   })

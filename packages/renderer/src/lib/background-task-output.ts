@@ -15,8 +15,8 @@ export interface BackgroundTaskOutputLine { // oe-exempt:20261217:framework:后�
   tone: BackgroundTaskOutputTone
 }
 
-/** ANSI 转义序列：CSI（ESC [）、OSC（ESC ]）与单字符 ESC 序列 */
-const ANSI_ESCAPE_RE = /[\u001b\u009b](?:\[[0-?]*[ -/]*[@-~]|][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g
+/** ANSI 转义序列：CSI（ESC [ 或 8-bit CSI U+009B）、OSC（ESC ] 或 8-bit OSC U+009D）与单字符 ESC 序列 */
+const ANSI_ESCAPE_RE = /\u001b(?:\[[0-?]*[ -/]*[@-~]|][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])|\u009b[0-?]*[ -/]*[@-~]|\u009d[^\u0007\u001b]*(?:\u0007|\u001b\\)/g
 
 /** 剥掉 ANSI 转义序列（展示行永远是纯文本） */
 export function stripAnsiSequences(input: string): string {
@@ -35,8 +35,9 @@ export function classifyBackgroundTaskOutputLine(line: string): BackgroundTaskOu
   return 'plain'
 }
 
-/** 原始输出文本 → 逐行展示模型（先整体剥 ANSI 再按行分类） */
+/** 原始输出文本 → 逐行展示模型（先整体剥 ANSI 再按行分类；空输出零行，让面板空态占位可达） */
 export function backgroundTaskOutputLines(raw: string): BackgroundTaskOutputLine[] {
+  if (raw === '') return []
   return stripAnsiSequences(raw)
     .split('\n')
     .map((line) => ({ text: line, tone: classifyBackgroundTaskOutputLine(line) }))

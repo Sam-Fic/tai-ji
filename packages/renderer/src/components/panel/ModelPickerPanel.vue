@@ -81,6 +81,11 @@ const props = withDefaults(defineProps<{
    * 默认关闭——不传时行为与改动前逐字节一致（其他三个模型选择面不受影响）。
    */
   hoverSelect?: boolean
+  /**
+   * 身份键（sessionId / 子代理虚拟 id）：变化时重置键盘焦点行（activeKey）。
+   * 弹层不随身份切换卸载时（消费方组件实例复用），旧身份的键盘高亮不得遗留到新身份。
+   */
+  identityKey?: string
 }>(), {
   modelValue: '',
   modelValueProviderId: undefined,
@@ -88,6 +93,7 @@ const props = withDefaults(defineProps<{
   hasCandidates: undefined,
   itemTestIdPrefix: 'model-picker-item',
   hoverSelect: false,
+  identityKey: undefined,
 })
 
 /** 行事件单 payload（id + 所属组 providerId——provider 归属单点随组上行；组无 providerId 时缺省） */
@@ -147,6 +153,10 @@ const flatModels = computed<FlatModelRow[]>(() => {
 const activeKey = ref<string | null>(null)
 
 watch(query, () => {
+  activeKey.value = null
+})
+
+watch(() => props.identityKey, () => {
   activeKey.value = null
 })
 

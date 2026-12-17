@@ -35,7 +35,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { JSDOM } from 'jsdom'
 import SubagentTab from '../SubagentTab.vue'
 import { useSubagentStore } from '@/stores/subagent'
-import { closeDrawerIfTabsEmpty, openSubagent, clearSubagentSelection } from '@taiji/core/domain/drawer'
+import { openSubagent, clearSubagentSelection } from '@taiji/core/domain/drawer'
 
 // ── 共享 fixture（三节各按 beforeEach 重播）──
 /** 降级位 fixture（chat store 读口闭包在测试内改值，computed 追踪） */
@@ -87,8 +87,6 @@ vi.mock('@taiji/core/domain/drawer', async (importOriginal) => {
     openSubagent: vi.fn((opts: { virtualId: string }) => {
       drawerState.selectedSubagentId.value = opts.virtualId
     }),
-    // 关空收敛桩：编排层 close() 无条件调用的抽屉关空通道（断言用例见「关空清选中态」）
-    closeDrawerIfTabsEmpty: vi.fn(),
   }
 })
 
@@ -460,8 +458,7 @@ describe('SubagentTab 二级 tab 编排（subagent-detail-tabs）', () => {
     expect(drawerState.selectedSubagentId.value).toBeNull()
     expect(drawerTabsFixture.tabs).toHaveLength(0)
     expect(stopStream).toHaveBeenCalled()
-    // 空态保留抽屉与二级 tab 条（G9/F19 重新打开入口需要空态可见），不触抽屉关空收敛
-    expect(closeDrawerIfTabsEmpty).not.toHaveBeenCalled()
+    // 空态保留抽屉与二级 tab 条（G9/F19 重新打开入口需要空态可见）
     // 同值重选：null → vid 有变化边沿，watch 重开 tab（同值 set 不触发 watch 的缺陷不再可达）
     await select('subagent:main-1:sa-1')
     expect([...drawerTabsFixture.tabs]).toEqual(['subagent:main-1:sa-1'])

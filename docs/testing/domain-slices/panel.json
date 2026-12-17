@@ -31,6 +31,9 @@
     "packages/renderer/src/__tests__/composables/useCommandPopoverTrigger.mutual-exclusion.test.ts",
     "packages/renderer/src/__tests__/composables/useCommandPopoverTrigger.session-subagent.test.ts",
     "packages/renderer/src/__tests__/composables/useCopy.test.ts",
+    "packages/renderer/src/__tests__/composables/subagent-composer-lane.test.ts",
+    "packages/renderer/src/__tests__/lib/frontmatter.test.ts",
+    "packages/renderer/src/__tests__/lib/git-head-hash.test.ts",
     "packages/renderer/src/__tests__/panel/BrowserPane.test.ts",
     "packages/renderer/src/__tests__/panel/command-popover-landing.test.ts",
     "packages/renderer/src/__tests__/panel/command-popover-symbols-format-age.test.ts",
@@ -50,6 +53,8 @@
     "packages/renderer/src/__tests__/panel/context-capacity-quota.test.ts",
     "packages/renderer/src/__tests__/panel/context-chips-bar.test.ts",
     "packages/renderer/src/__tests__/panel/fast-fork-e2e-journeys.test.ts",
+    "packages/renderer/src/__tests__/panel/files-panel-doc-key.test.ts",
+    "packages/renderer/src/__tests__/panel/frontmatter-block.test.ts",
     "packages/renderer/src/__tests__/panel/force-quit-draft-recovery-dom.test.ts",
     "packages/renderer/src/__tests__/panel/itab-strip.test.ts",
     "packages/renderer/src/__tests__/panel/landing-bash-integration.test.ts",
@@ -63,6 +68,7 @@
     "packages/renderer/src/__tests__/panel/schedule-create-inline.test.ts",
     "packages/renderer/src/__tests__/panel/session-active-state.test.ts",
     "packages/renderer/src/__tests__/panel/skill-notice-stream.test.ts",
+    "packages/renderer/src/__tests__/panel/subagent-channel-stats-identity.test.ts",
     "packages/renderer/src/__tests__/panel/tool-call-detail-panel.test.ts",
     "packages/renderer/src/__tests__/panel/turn-in-flight.test.ts",
     "packages/renderer/src/__tests__/panel/turn-working.test.ts",
@@ -72,7 +78,8 @@
     "packages/renderer/src/components/panel/__tests__/Panel.test.ts",
     "packages/renderer/src/components/panel/__tests__/model-picker-data.route-hit-projection.test.ts",
     "packages/renderer/src/composables/panel/__tests__/composables-panel-mock-bundle.test.ts",
-    "packages/renderer/src/composables/panel/__tests__/use-load-more-history.test.ts"
+    "packages/renderer/src/composables/panel/__tests__/use-load-more-history.test.ts",
+    "packages/renderer/src/__tests__/lib/git-status-display.test.ts"
   ],
   "sharedBy": {
     "packages/renderer/src/__tests__/composables/useCommandPopoverTrigger.session-subagent.test.ts": [

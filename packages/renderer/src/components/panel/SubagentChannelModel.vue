@@ -6,6 +6,7 @@
       v-if="channel.hasModelSwitch.value"
       :selected="channel.modelLabel.value ?? ''"
       :switching="channel.switching.value"
+      :identity-key="channel.identity.value ?? undefined"
       @select="channel.onModelSelect"
     >
       <template #trigger>

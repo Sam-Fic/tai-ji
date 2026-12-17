@@ -94,8 +94,8 @@ check('后台命令 2×3 kv-grid：进程 / 开始 / 时长 / 退出码 / 终止
   ]) {
     assert(src.includes(key), `kv-grid 缺标签键 ${key}`)
   }
-  assert(/exitCode === undefined\) return '—'/.test(src), '退出码缺失应显式占位 —')
-  assert(/exitCode \?\? '—'/.test(src), '退出码 null 应显示 —（runtime SIGKILL 契约）')
+  assert(/value\.exitCode === undefined\) return '—'/.test(src), '退出码缺失应显式占位 —')
+  assert(/value\.exitCode === null\) return '—'/.test(src), '退出码 null 应显示纯 —（runtime SIGKILL 契约）')
   assert(/reasonText\.value \|\| '—'/.test(src), '终止原因缺失应占位 —')
   assert(/bashTaskOutputTailOnly/.test(src) && /bashTaskOutputFull/.test(src), '输出范围两态（仅显示尾部 / 全量）缺失')
 })

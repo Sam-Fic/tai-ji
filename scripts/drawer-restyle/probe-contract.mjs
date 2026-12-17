@@ -140,23 +140,22 @@ check('FilesPanel 占位骨架存在并委托 CommandDocPanel / DetailPane', () 
 })
 
 // ── 3. core 归一化（coordination + content-slots）──────────────────────────
-check('coordination openDrawerTab / setDrawerTab 含 doc/detail → files 归一化且保留 subagent/toolCall 早返回', () => {
+check('coordination openDrawerTab / setDrawerTab 复用 content-slots 归一化单源且保留 subagent/toolCall 早返回', () => {
   const src = read('packages/core/src/domain/drawer/coordination.ts')
-  const norm = src.match(/function normalizeLegacyTab[\s\S]*?\n\}/)
-  assert(norm, 'normalizeLegacyTab 未找到')
-  assert(/tab === 'doc' \|\| tab === 'detail' \? 'files'/.test(norm[0]), '归一化规则不是 doc/detail → files')
+  assert(/from '\.\/content-slots'/.test(src) && /normalizeLegacyDrawerTab/.test(src), 'coordination 未复用 content-slots 归一化单源')
+  assert(!/tab === 'doc' \|\| tab === 'detail'/.test(src), 'coordination 仍自带归一化映射副本（应单源）')
   const openFn = src.match(/export function openDrawerTab[\s\S]*?\n\}/)
   assert(openFn, 'openDrawerTab 未找到')
-  assert(openFn[0].includes('normalizeLegacyTab('), 'openDrawerTab 未使用归一化')
+  assert(openFn[0].includes('normalizeLegacyDrawerTab('), 'openDrawerTab 未使用归一化')
   assert(openFn[0].includes("tab === 'subagent'") && openFn[0].includes('locateSubagentByRecordId'), 'openDrawerTab 缺 subagent 早返回分支')
   assert(openFn[0].includes("tab === 'toolCall'") && openFn[0].includes('selectToolCall'), 'openDrawerTab 缺 toolCall 早返回分支')
   assert(openFn[0].includes('selectedCommandName.value') && openFn[0].includes('detailFilePath.value'), 'openDrawerTab 未写瞬时参数')
   const setFn = src.match(/export function setDrawerTab[\s\S]*?\n\}/)
   assert(setFn, 'setDrawerTab 未找到')
-  assert(setFn[0].includes('normalizeLegacyTab('), 'setDrawerTab 未使用归一化')
+  assert(setFn[0].includes('normalizeLegacyDrawerTab('), 'setDrawerTab 未使用归一化')
 })
 
-check('content-slots effectiveDrawerTab 将旧 doc/detail 映射到 files', () => {
+check('content-slots effectiveDrawerTab 将旧 doc/detail 映射到 files（归一化单源）', () => {
   const src = read('packages/core/src/domain/drawer/content-slots.ts')
   const norm = src.match(/function normalizeLegacyDrawerTab[\s\S]*?\n\}/)
   assert(norm, 'normalizeLegacyDrawerTab 未找到')

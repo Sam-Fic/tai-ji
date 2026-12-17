@@ -42,6 +42,7 @@
         :model-value-provider-id="selectedProviderId"
         :default-model="defaultModel"
         :has-candidates="hasAnyModel"
+        :identity-key="identityKey"
         @update:model-value="onPickFromPanel"
       />
     </PopoverContent>
@@ -75,11 +76,17 @@ const props = withDefaults(defineProps<{
    * sessionId 等值后传入（本组件不感知 session）。
    */
   switching?: boolean
+  /**
+   * 身份键（sessionId 等）：透传 ModelPickerPanel，身份切换时重置键盘焦点行。
+   * 缺省（其他模型选择面）行为不变。
+   */
+  identityKey?: string
   // [HISTORICAL] `variant` prop 已删（W3b）：触发器恒为文本形态，图标态由 ModelThinkingAggregate 承担
 }>(), {
   selected: '',
   providerFilter: undefined,
   switching: false,
+  identityKey: undefined,
 })
 
 const { t } = useI18n()

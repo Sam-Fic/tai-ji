@@ -215,7 +215,7 @@
             />
             <template v-else>
               <!-- 模型（spec §2b：click 出模型切换 popover；U4 切换中 = 转圈 + 锁开合/点选） -->
-              <ModelSelectPopover :selected="currentModelId" :switching="isSwitching" @select="onModelSelect" />
+              <ModelSelectPopover :selected="currentModelId" :switching="isSwitching" :identity-key="sessionId ?? undefined" @select="onModelSelect" />
               <!-- 思考等级（spec §2c：click 出档位 popover；level 从 session 透传；reasoning 决定可用档集；U4 同上） -->
               <ThinkingLevelPopover :level="currentThinkingLevel" :level-map="currentThinkingLevelMap" :supported-levels="currentSupportedLevels" :switching="isSwitching" @select="onThinkingSelect" />
             </template>
@@ -353,8 +353,9 @@ const props = withDefaults(
     /**
      * subagent 通道形态（subagent-composer 2026-10-18）：drawer subagent 详情页挂载时传 true。
      * 消费面差异（发送/中止/占用分流在 composer-shell 通道层，本 prop 只管模板裁剪）：
-     * 左簇（托盘/插件 toolbar 对 subagent 无数据面）与右簇指标/模型档位（模型入口在
-     * SubagentTab 头部，单入口裁决）隐藏；四符号触发浮层抑制（@/#/$ 文本按字面发送）。
+     * 左簇（托盘/插件 toolbar 对 subagent 无数据面）隐藏；右簇模型触发器与统计行改经
+     * SubagentChannelModel / SubagentChannelStats 渲染进 composer 右簇（单一模型入口在
+     * composer 内，不再有头部入口）；四符号触发浮层抑制（@/#/$ 文本按字面发送）。
      */
     subagent?: boolean
   }>(),

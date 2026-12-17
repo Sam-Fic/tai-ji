@@ -25,7 +25,7 @@
       @close="onClose"
     >
       <template #default="{ item }">
-        <span class="max-w-32 truncate" :title="item.key === DOC_TAB_KEY ? docTitle : item.title">{{ itemLabel(item.key) }}</span>
+        <span class="max-w-32 truncate" :title="isDocKey(item.key) ? docTitle : item.title">{{ itemLabel(item.key) }}</span>
       </template>
     </ItabStrip>
 
@@ -58,8 +58,16 @@ interface FilesTabItem {
   closable?: boolean
 }
 
-/** doc 条目在二级 tab 条内的保留 key（与文件 path 不冲突） */
-const DOC_TAB_KEY = '@@drawer-doc'
+/**
+ * doc 条目在二级 tab 条内的保留 key：NUL 不是合法文件路径字符，真实文件路径不可能与之碰撞
+ * （旧值 '@@drawer-doc' 可被合法文件名命中，doc 分支会误吞同名文件页签）。
+ */
+const DOC_TAB_KEY = '\u0000doc'
+
+/** 二级 tab key 是否指向 doc 保留条目 */
+function isDocKey(key: string): boolean {
+  return key === DOC_TAB_KEY
+}
 
 const props = defineProps<{
   /** drawer 所属 panel 的 session（向 CommandDocPanel/DetailPane 透传） */
@@ -143,12 +151,12 @@ function tabName(path: string): string {
 }
 
 function itemLabel(key: string): string {
-  return key === DOC_TAB_KEY ? docTitle.value : tabName(key)
+  return isDocKey(key) ? docTitle.value : tabName(key)
 }
 
 /** 二级 tab 统一载体条目 attrs（保留 detail-tab / data-path / data-active 语义） */
 function filesItemAttrs(item: FilesTabItem): Record<string, string | undefined> {
-  if (item.key === DOC_TAB_KEY) {
+  if (isDocKey(item.key)) {
     return {
       'data-testid': 'doc-tab',
       'data-path': DOC_TAB_KEY,
@@ -162,7 +170,7 @@ function filesItemAttrs(item: FilesTabItem): Record<string, string | undefined> 
 }
 
 function onSelect(key: string): void {
-  if (key === DOC_TAB_KEY) {
+  if (isDocKey(key)) {
     activeEntry.value = 'doc'
     return
   }
@@ -171,7 +179,7 @@ function onSelect(key: string): void {
 }
 
 function onClose(key: string): void {
-  if (key === DOC_TAB_KEY) {
+  if (isDocKey(key)) {
     selectedCommandName.value = null
     if (activeEntry.value === 'doc') activeEntry.value = 'file'
     return

@@ -300,13 +300,13 @@ describe('BtwPanel 首屏冒烟与线列表（观察者 + 使用者）', () => {
     await settle(wrapper)
 
     const chip1 = wrapper.find('[data-testid="btw-thread-chip"][data-session-id="pi-1"]')
-    expect(chip1.attributes('aria-pressed')).toBe('false')
+    expect(chip1.attributes('aria-selected')).toBe('false')
     await chip1.trigger('click')
     await nextTick()
 
     expect(wrapper.find('[data-testid="btw-stream"]').attributes('session-id')).toBe('pi-1')
     expect(wrapper.find('[data-testid="btw-composer"]').attributes('session-id')).toBe('pi-1')
-    expect(chip1.attributes('aria-pressed')).toBe('true')
+    expect(chip1.attributes('aria-selected')).toBe('true')
     // ui-replica M5：chip 形态对齐 demo .itab 胶囊（选中 border + surface-hover 底 + fg；
     // 2026-10-14 全族迁移：旧 border-strong + bg-bg-elevated 浮层档退役，选中态 = solid hover tone）
     expect(chip1.classes()).toContain('border-border-strong')
@@ -573,6 +573,36 @@ describe('BtwPanel 线视图激活：状态层拉取 + 流订阅建立', () => {
     expect(wrapper.find('[data-testid="btw-stream"]').exists()).toBe(false)
     expect(ensureStreamSubscriptionSpy).not.toHaveBeenCalled()
     expect(refreshLiveStateSpy).not.toHaveBeenCalled()
+  })
+})
+
+// P1-2：createThread 回执后用发起时 captured 分区计算 label/toast（不跟随当前 props）
+describe('BtwPanel 跨主会话创建在途（P1-2：label 取 captured 分区）', () => {
+  it('create 在途切主会话 A→B：回执后 label 与 toast 取 A 的线序（btw-2 而非 btw-1）', async () => {
+    useToast().toasts.value = []
+    apiMock.list.mockImplementation(async (q: { mainSessionId?: string }) =>
+      q.mainSessionId === MAIN_A ? btwLineGroups({ id: 'a-1' }) : [],
+    )
+    let resolveCreate: (v: unknown) => void = () => {}
+    apiMock.create.mockImplementation(() => new Promise((resolve) => { resolveCreate = resolve }))
+
+    const wrapper = mountPanel(MAIN_A)
+    await settle(wrapper)
+    expect(wrapper.find('[data-testid="btw-thread-chip"][data-session-id="a-1"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="btw-new-thread"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.create).toHaveBeenCalledTimes(1)
+
+    // 在途期间切主会话 A→B（分区键先于 props 更新——生产同帧保证）
+    boundSid.value = MAIN_B
+    await wrapper.setProps({ sessionId: MAIN_B })
+    await settle(wrapper)
+
+    resolveCreate({ sessionId: 'new-1', mainSid: MAIN_A, forkState: 'none' })
+    await settle(wrapper)
+
+    expect(useToast().toasts.value.at(-1)?.message).toBe('已新建旁路线 btw-2')
   })
 })
 })

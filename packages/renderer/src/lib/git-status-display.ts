@@ -6,7 +6,10 @@
  */
 import type { GitFileStatus } from '@taiji/shared'
 
-export type GitFileStatusKind = GitFileStatus['status']
+type GitFileStatusKind = GitFileStatus['status']
+
+/** 不参与暂存判定的两类状态（未跟踪 / 冲突） */
+const UNSTAGED_KINDS: readonly GitFileStatusKind[] = ['untracked', 'unmerged']
 
 /** 状态字母（M/A/D/U/R/?） */
 export function gitStatusLetter(status: string | undefined): string {
@@ -51,7 +54,7 @@ export function gitStatusLetterClass(status: string | undefined): string {
 
 /** 文件是否处于已暂存态（porcelain X 列非空且非未跟踪/冲突） */
 export function isGitFileStaged(file: GitFileStatus): boolean {
-  if (file.status === 'untracked' || file.status === 'unmerged') return false
+  if (UNSTAGED_KINDS.includes(file.status)) return false
   const x = file.xyCode?.[0]
   return !!x && x !== ' ' && x !== '?'
 }

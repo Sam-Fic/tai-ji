@@ -10,7 +10,7 @@
  * 两类虚拟 id（与 useSubagentHeaderMeta 同源）：三段式 chat 域 record / 两段式 agentcall
  * 成员 record（经 call.memberRecordId 圈定；缺失 = 无切换入口，meta 槽纯显示）。
  */
-import { computed, ref, type ComputedRef, type Ref } from 'vue'
+import { computed, reactive, type ComputedRef, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { FailureCause, ProviderId, SubagentRecord } from '@taiji/shared'
 import { formatDuration } from '@taiji/ui'
@@ -56,8 +56,10 @@ export interface SubagentChannelState { // oe-exempt:20261217:framework:composer
   modelTitle: ComputedRef<string>
   modelSourceBadge: ComputedRef<string | undefined>
   modelSourceTitle: ComputedRef<string | undefined>
-  /** 切换中（ModelSelectPopover switching 门） */
-  switching: Ref<boolean>
+  /** 当前身份的切换在途（ModelSelectPopover switching 门；按 sessionId 分区，跨子代理不泄漏） */
+  switching: ComputedRef<boolean>
+  /** 当前通道身份（sessionId 原值；消费方按身份切换重置实例级瞬态展示态） */
+  identity: ComputedRef<string | null>
   onModelSelect: (payload: { modelId: string; provider: ProviderId }) => Promise<void>
   /** agentcall 无切换入口时的纯显示模型文本（call.model 降级槽） */
   modelMetaText: ComputedRef<string | undefined>
@@ -114,15 +116,21 @@ export function useSubagentChannel(
 
   const switchRecord = computed<SubagentRecord | null>(() => chatMeta.value ?? agentcallRecord.value)
 
-  const switching = ref(false)
+  /** 切换在途集合按子代理身份分区（ADR-0049：A 的 RPC 在途不得锁 B 的模型入口） */
+  const switchingByIdentity = reactive(new Set<string>())
+  const switching = computed<boolean>(() => {
+    const vid = activeTab.value
+    return vid !== null && switchingByIdentity.has(vid)
+  })
 
   const { modelDisplay, modelTriggerTitle, modelSourceBadge, modelSourceTitle } =
     useSubagentModelSourceBadge(computed(() => switchRecord.value), displayOf, t)
 
   async function onModelSelect(payload: { modelId: string; provider: ProviderId }): Promise<void> {
     const record = switchRecord.value
-    if (record === null || switching.value) return
-    switching.value = true
+    const vid = activeTab.value
+    if (record === null || vid === null || switchingByIdentity.has(vid)) return
+    switchingByIdentity.add(vid)
     try {
       await setSubagentModel({
         recordId: record.subagentId,
@@ -130,7 +138,7 @@ export function useSubagentChannel(
         modelId: payload.modelId,
       })
     } finally {
-      switching.value = false
+      switchingByIdentity.delete(vid)
     }
   }
 
@@ -169,6 +177,7 @@ export function useSubagentChannel(
     modelSourceBadge,
     modelSourceTitle,
     switching,
+    identity: computed(() => activeTab.value),
     onModelSelect,
     modelMetaText: computed(() => (switchRecord.value === null ? subagentMeta.value?.meta : undefined)),
     stopped: computed(() => isSubagentStopped(switchRecord.value)),

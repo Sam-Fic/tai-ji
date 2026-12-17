@@ -24,9 +24,9 @@
         class="h-6 w-6 rounded-[var(--radius-xs)] p-0 text-neutral-dim hover:text-neutral-fg"
         :title="t('panel.command.copyFrontmatter')"
         :aria-label="t('panel.command.copyFrontmatter')"
-        @click="copy(frontmatter, 'all')"
+        @click="copy(frontmatter, COPY_ALL_FEEDBACK_KEY)"
       >
-        <Check v-if="copied === 'all'" class="size-3.5 text-accent" />
+        <Check v-if="copied === COPY_ALL_FEEDBACK_KEY" class="size-3.5 text-accent" />
         <Copy v-else class="size-3.5" />
       </Button>
     </div>
@@ -48,9 +48,9 @@
           class="size-6 shrink-0 rounded-[var(--radius-xs)] p-0 text-neutral-dim hover:text-neutral-fg"
           :title="t('panel.command.copyField', { key: entry.key })"
           :aria-label="t('panel.command.copyField', { key: entry.key })"
-          @click="copy(`${entry.key}: ${entry.value}`, entry.key)"
+          @click="copy(rowCopyText(entry), rowFeedbackKey(index))"
         >
-          <Check v-if="copied === entry.key" class="size-3.5 text-accent" />
+          <Check v-if="copied === rowFeedbackKey(index)" class="size-3.5 text-accent" />
           <Copy v-else class="size-3.5" />
         </Button>
       </div>
@@ -65,10 +65,22 @@ import { Button } from '@/components/ui/button'
 import { useCopy } from '@/composables/useCopy'
 import type { FrontmatterEntry } from '@/lib/frontmatter'
 
+/** copy-all 回显键（NUL 前缀独立命名空间，不与任何行键撞） */
+const COPY_ALL_FEEDBACK_KEY = '\u0000all'
+
+/** 行复制回显键按索引隔离（同名 key 重复行各自独立回显） */
+function rowFeedbackKey(index: number): string {
+  return `\u0000row:${index}`
+}
+
+function rowCopyText(entry: FrontmatterEntry): string {
+  return `${entry.key}: ${entry.value}`
+}
+
 defineProps<{
   /** 完整 frontmatter 块（含围栏，复制整段用） */
   frontmatter: string
-  /** parseFrontmatter 产出的顶层键值列表 */
+  /** parseFrontmatter 产出的顶层键值列表（重复同名 key 按项序索引分隔） */
   entries: FrontmatterEntry[]
 }>()
 
