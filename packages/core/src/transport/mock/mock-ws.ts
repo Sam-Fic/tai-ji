@@ -89,12 +89,14 @@ function createMockWebSocket(_url: string): WebSocketLike {
         } else if (msg.type === 'session.subscribe') {
           // 订阅回包：与 real WS 同形（id 回声 + 空快照 reply）。E7 门控以本回包为
           // message.* 帧放行条件，缺席 = 已打开会话永久 light 档丢帧（见文件头）。
+          // 投递用 queueMicrotask 而非 setTimeout：ADR-0190 帧禁下产品 src 新增定时器
+          // 会被 frontend-incremental timer-watch-free 检查红灯；mock 桩无网络延迟语义。
           const reply: ServerMessage = {
             id: msg.id,
             type: 'session.subscribe',
             payload: emptySubscribeReply(),
           }
-          setTimeout(() => ws.onmessage?.({ data: JSON.stringify(reply) }), 10)
+          queueMicrotask(() => ws.onmessage?.({ data: JSON.stringify(reply) }))
         }
         // eslint-disable-next-line taste/no-silent-catch -- 非 JSON 消息解析失败，跳过
       } catch {

@@ -3910,10 +3910,10 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "pnpm -C packages/runtime exec vitest run test/acceptance/",
+      "run": "TAIJI_TEST_INTEGRATION=1 TAIJI_SKIP_REAL_PI=1 pnpm -C packages/runtime exec vitest run test/acceptance/",
       "owner": "packages/runtime/test/acceptance/",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R2 态：真实运行形态 = dev-flow D3 verify 剧本逐节点驱动（剧本在 ~/.agents/skill-data/dev-flow/<slug>/<name>.verify/，node 直跑、退出码判定）；本表 run 为同资产的仓内直跑形态（D3 首批 7 节点全 exit 0 实跑证据）。fixture 全部 mkdtemp 隔离（禁触真实数据目录）。补登原因（dmg-r1-4 同型）：验收测试目录落 packages/runtime/test/ 看护目录（看护根源头 E2E-INTEG-19），零登记被 e2e-map --staged 门禁拦截，随修复同批补登。"
+      "note": "R2 态：真实运行形态 = dev-flow D3 verify 剧本逐节点驱动（剧本在 ~/.agents/skill-data/dev-flow/<slug>/<name>.verify/，node 直跑、退出码判定）；本表 run 为同资产的仓内直跑形态（D3 首批 7 节点全 exit 0 实跑证据）。fixture 全部 mkdtemp 隔离（禁触真实数据目录）。补登原因（dmg-r1-4 同型）：验收测试目录落 packages/runtime/test/ 看护目录（看护根源头 E2E-INTEG-19），零登记被 e2e-map --staged 门禁拦截，随修复同批补登。两文件已入 fs 池门控登记（test-guard/integration-fs-pool.json），run 命令须带 TAIJI_TEST_INTEGRATION=1（门控关闭时文件不收集，2026-12-17 PR #98 CI E2E-PIPE-19 No test files found 修复；TAIJI_SKIP_REAL_PI=1 与其他 test job 同口径）。"
     },
     {
       "id": "E2E-BATCH-14",

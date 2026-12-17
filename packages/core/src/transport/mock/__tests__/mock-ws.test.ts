@@ -75,18 +75,19 @@ describe('createMockPlatform', () => {
     expect(ws.readyState).toBe(WS_READY_STATE.CLOSED)
   })
 
-  it('webSocket 桩：session.subscribe 回空快照 reply（id 回声；E7 门控放行条件）', () => {
+  it('webSocket 桩：session.subscribe 回空快照 reply（id 回声；E7 门控放行条件）', async () => {
     const { webSocket } = createMockPlatform()
     const ws = webSocket.create('ws://mock')
     const received: Array<Record<string, unknown>> = []
     ws.onopen = () => {}
     ws.onmessage = (ev: { data: unknown }): void => { received.push(JSON.parse(String(ev.data)) as Record<string, unknown>) }
     vi.advanceTimersByTime(200)
-    // 两次订阅各自回包（不同会话先后订阅）；payload 与 mock 域桩 emptySubscribeReply 同形
+    // 两次订阅各自回包（不同会话先后订阅）；回包经 queueMicrotask 投递（ADR-0190 帧禁，
+    // 产品 src 不新增定时器），微任务在 await 让出后 flush，不进 fake-timer 队列
     ws.send(JSON.stringify({ id: 'req-1', type: 'session.subscribe', payload: { sessionId: 's1' } }))
-    vi.advanceTimersByTime(10)
+    await Promise.resolve()
     ws.send(JSON.stringify({ id: 'req-2', type: 'session.subscribe', payload: { sessionId: 's2', includeSnapshot: false } }))
-    vi.advanceTimersByTime(10)
+    await Promise.resolve()
     expect(received).toHaveLength(2)
     expect(received[0]).toMatchObject({ id: 'req-1', type: 'session.subscribe' })
     expect(received[1]).toMatchObject({ id: 'req-2', type: 'session.subscribe' })
