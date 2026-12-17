@@ -2981,7 +2981,8 @@ export interface InflightBlock {
   type: 'text' | 'thinking'
   text: string
   /**
-   * 块开始时刻（毫秒 epoch）；来源 = thinking_start / 首个 delta 帧的出站盖章 timestamp。
+   * 块开始时刻（毫秒 epoch）；来源 = thinking_start 帧的出站盖章 timestamp（tracker 不从
+   * delta / batch 帧回退起点，delta 先到建槽时留缺省）。
    * 为什么是这条：快照是切回会话的唯一时间事实来源，时间由 runtime 在帧出站时盖章一次，
    * core 重建只搬运不重新盖章；缺省 = 未观测到起点或旧 runtime 快照（显式表达「未知」，
    * 不是 0——缺值由显示层省略，不伪造不归零）。
@@ -4233,12 +4234,14 @@ export interface ServerMessageMapBase {
   // 在飞占位提示帧。messageId = 旧字段名（interpreter currentMessageId，兼容期保留）；
   // key = runtime 分配的 live key a-<uuid>。顶层传输 seq 由总线出站层携带（仅供 ack/合并）。
   // ── timestamp 出站盖章约定（本表 message.* 各帧同口径，不逐条重复）──
-  // pi 事件不带时间，runtime 帧出站时刻是最接近发生时刻的事实；盖章点唯一（帧出站前统一
-  // 写 payload.timestamp， interpreter 合成帧与 delta_batch 合并帧同盖），live 链所有消费者
+  // pi 事件不带时间，runtime 帧出站时刻是最接近发生时刻的事实；每帧族单点（send 词表盖章
+  // + delta_batch 合并器 buildBatchFrame 共两处，帧出站前统一写 payload.timestamp），live 链所有消费者
   // （filelog / legacy 两分区、多窗口）读同一值，不再各自 Date.now()；快照在飞层起止
   // （InflightBlock.startTime/endTime、openMessages[].timestamp）同源于此。
   // 为什么可选：字段加于快照时间链路（F1），旧 runtime 帧无此字段，消费方按缺值省略；
-  // 新 runtime 恒盖章。消费方禁止把缺省回退为当前时刻（重建禁伪造）。
+  // 新 runtime 恒盖章。重建 / 快照路径的消费方禁止把缺省回退为当前时刻（live 缺戳兼容回退
+  // 是唯一例外，见各消费点）。例外登记：tool_call_end 帧戳 = hook / file_changes 链后出站
+  // 时刻（非事件到达时刻），终值以 toolResult 确认为准。
   'message.message_start': { sessionId: string; messageId?: string; key?: string; timestamp?: number }
   // ── W21 entry 形态实时 feed（data-source-governance P3.3）──
   // message.message_end：pi message_end 事件重构的 message entry（user/assistant/toolResult/custom
@@ -4309,9 +4312,11 @@ export interface ServerMessageMapBase {
   //，interpreter 块簿记追加 key（live key，块归属锚）与 from（块内绝对偏移，偏移幂等门
   // 控锚，F-2026-11-30-1）。
   // timestamp 出站盖章：为什么要有——pi 事件不带时间，帧出站时刻是最接近发生时刻的事实
-  //（盖章约定同 message_start 处总注释，单一盖章点写 payload.timestamp，消费方读同一值
+  //（盖章约定同 message_start 处总注释，帧族单点写 payload.timestamp，消费方读同一值
   // 不再各自 Date.now()）；为什么要可选——旧 runtime 无盖章，消费方按缺值省略，新 runtime
-  // 恒盖章（event-interpreter TIMESTAMPED_FRAME_TYPES 词表含本帧）。消费点：filelog 分区
+  // 恒盖章（event-interpreter TIMESTAMPED_FRAME_TYPES 词表含本帧）。本逐条帧非生产 wire
+  // 形态：生产恒折算进 delta_batch（delta-batch-bus isCoalescedDelta），本帧 timestamp 在
+  // 折算时丢弃；下述消费点仅在绕过合并的传输 / 测试路径可达。消费点：filelog 分区
   // handleHintTextDelta（新建思考块起点取用序 = thinking_start 登记戳 → 本帧 timestamp →
   // 兼容回退接收时刻，回退仅 live 层；快照/重建路径禁伪造）；legacy 分区 registry 同帧
   // 走 readNumber(payload, 'timestamp')。delta_batch 合并帧另带同义 timestamp（拍尾 flush

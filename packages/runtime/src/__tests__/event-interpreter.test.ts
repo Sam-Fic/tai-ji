@@ -2052,7 +2052,7 @@ describe('[M5] smart-context 落盘信号 → onCompactionContextEstimate', () =
 
 // ════════════════ 来源: thinking-time-fix E4（探针 B1 出站盖章断言搬迁，G3-M1）════════════════
 describe('[thinking-time-fix E4] 出站帧 timestamp 盖章（TIMESTAMPED_FRAME_TYPES 词表单点）', () => {
-  it('词表内帧（message.thinking_start）出站前写 payload.timestamp（runtime 单一盖章点，live 消费者同读一值）', () => {
+  it('词表内帧（message.thinking_start）出站前写 payload.timestamp（runtime 帧族盖章单点，live 消费者同读一值）', () => {
     const { interp, sent } = makeInterpreter()
     interp.interpret([{
       kind: 'message',

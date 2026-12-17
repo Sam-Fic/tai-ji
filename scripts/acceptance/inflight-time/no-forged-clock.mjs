@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * no-forged-clock —— 「单一盖章点」机器防线（thinking-time-fix B6 / design.md 非功能设计
- * 「单一盖章点机器防线」行）。
+ * no-forged-clock —— 「帧族盖章单点 + 重建禁伪造」机器防线（thinking-time-fix B6 / design.md 非功能设计
+ * 「时间盖章的机器防线」行）。
  *
  * 静态扫描 packages/core/src/domain/chat/ 的时间盖章面，锁住「重建、定稿与快照路径禁
  * Date.now() 伪造时间戳」全称句。时间事实唯一产生方 = runtime 帧出站盖章（event-interpreter
@@ -360,7 +360,7 @@ function main() {
 
   if (violations.length > 0) {
     for (const v of violations) console.error(`  FORGED-CLOCK ${v.relPath}:${v.line} [${v.rule}] ${v.message}`)
-    console.error(`NO-FORGED-CLOCK FAIL（${violations.length} 处违例，规则见 design.md「单一盖章点机器防线」）`)
+    console.error(`NO-FORGED-CLOCK FAIL（${violations.length} 处违例，规则见 design.md「时间盖章的机器防线」）`)
     process.exit(1)
   }
   console.log(`NO-FORGED-CLOCK PASS（扫描 ${scanFiles.length} 个文件，Date.now() 调用点 ${checked} 处：兼容回退放行 ${fallbackAllowed}、创建事实登记放行 ${registryAllowed}、R1 硬禁区 0；selfTestOk=${selfTestOk}）`)

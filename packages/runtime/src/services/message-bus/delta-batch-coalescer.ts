@@ -466,7 +466,8 @@ function buildBatchFrame(sessionId: string, deltas: readonly Delta[], progress: 
     payload: {
       sessionId,
       // [thinking-time-fix E4] 出站盖章（协议约定见 protocol.ts message_start 处）：合并帧不经
-      // interpreter.send，拍尾 flush 时刻即本帧族的出站盖章单点；tracker 快照消费同一值。
+      // interpreter.send，拍尾 flush 时刻即本帧族的出站盖章单点（批帧 timestamp 由 core
+      // filelog 链消费；tracker 不读批帧戳，见协议契约）。
       timestamp: Date.now(),
       ...(deltas.length > 0 ? { deltas } : {}),
       ...(progress.length > 0 ? { progress } : {}),

@@ -1625,9 +1625,10 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * 帧戳（tool_call_start/end 帧出站盖章）优先于重建值——assistant entry 重算的
    * toolCall.startTime = body.timestamp（LLM 请求开始时刻，比真实执行起点早整段请求）,
    * 帧戳是更准的事实，「旧值覆盖新值」的方向只能帧戳 → 重建；重建缺省（endTime 恒无）
-   * 时补缺。toolResult 文件行确认的 durationMs 回推（applyToolResultTimes）在本 join
-   * 之后照常执行（值同源，无抖动）；pi immediate 无 durationMs 时帧戳即最终起点，不再
-   * 永久停在 assistant timestamp。无捕获 / 无变化返回原数组引用——确认路径 diff 写以
+   * 时补缺。toolResult 文件行确认的 durationMs 回推经 fillHostToolCall/deriveToolResultTimes
+   * 在本 join 之前已写入重建产物；本 join 用捕获的帧戳覆盖（帧戳 = 真实执行起点，回推值 =
+   * body.timestamp − durationMs，异源不保证相等）；无捕获时回推值即最终值；pi immediate 无
+   * durationMs 时帧戳即最终起点，不再永久停在 assistant timestamp。无捕获 / 无变化返回原数组引用——确认路径 diff 写以
    * 引用恒等为零写信号，不得破坏。
    */
   function joinTemporaryToolCallTimes(

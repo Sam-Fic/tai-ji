@@ -460,7 +460,7 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
   'message.thinking_end': (ctx, sid, payload) => {
     // [chat-log T-a2] 块级门控：所属消息已定稿 → 晚到 end 丢弃（闭合标记由 block_end /
     // message_end 权威体承载）； endTime 写入即本块闭合标记（thinking_delta 据此门控）。
-    // payload 仅 {sessionId}（event-adapter thinking_end 不带额外字段）。
+    // payload 带 {sessionId, timestamp?}（F4 起本 handler 读帧出站盖章 timestamp，缺戳回退接收时刻）。
     updateAssistantBlock(ctx, sid, findLastAssistantIndex, (target) => target.textFinalized !== true, (m) => {
       const thinking = m.thinking
       if (!thinking || thinking.length === 0) return undefined // 空 thinking：不落盘（原 return 语义）

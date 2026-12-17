@@ -70,10 +70,13 @@ export interface SessionFoldState {
    * [thinking-time-fix F11/E21] 本进程 live 期盖章的思考块起止记录（renderer 进程内
    * per-session，随 fold 状态销毁，不落盘；重启后为空）。键 = live key 与确认 entryId
    * 别名双登记（同一数组引用）；值 = 按思考块序位排列的起止（缺值 = live 期未观测到）。
-   * 消费方 = 三个重建点（applyFileLogPendingEnd 定稿 / applyConfirmedEntry 确认落持久层 /
-   * applyFileLogSnapshot 切回快照重建），按 piEntryId 或 key 查找、序位对齐并入；无记录
-   * （重启后重载、他进程产出）留缺省不伪造。只记思考块——工具块定稿后与 reload 链同源
-   * （durationMs 回推，归 tool-duration-ms 枝）。
+   * 消费方 = 四个重建点 + 文件行先确认早退分支（applyFileLogPendingEnd 定稿 /
+   * applyConfirmedEntry 确认落持久层 / applyFileLogSnapshot 切回快照重建 /
+   * applySnapshotPendingWithLocalBubbles 待确认窗口切回快照；applyFileLogConfirmation 在
+   * entry 已先确认的早退分支同样并入），按 piEntryId 或 key 查找、序位对齐并入；无记录
+   * （重启后重载、他进程产出）留缺省不伪造。只记思考块——工具块起止另经确认删层前捕获的
+   * 临时层帧戳 join（captureTemporaryToolCallTimes/joinTemporaryToolCallTimes）并入，
+   * 不落本记录；缺 durationMs 时 live（帧戳）与 reload（assistant timestamp）异源。
    */
   finalizedThinkingTimes: Map<string, Array<{ startTime?: number; endTime?: number }>>
   notices: Map<string, NoticeRecord>

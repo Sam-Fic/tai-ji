@@ -103,7 +103,7 @@ const TIMESTAMPED_FRAME_TYPES = new Set<string>([
   'message.tool_call_end',
 ])
 
-/** 帧出站前写 payload.timestamp = Date.now()（唯一允许的盖章调用点；快照/重建路径禁仿造）。 */
+/** 帧出站前写 payload.timestamp = Date.now()（send 词表帧族的盖章单点，另一处 = delta_batch 合并器 buildBatchFrame；快照/重建路径禁仿造）。 */
 function stampOutboundTimestamp(frame: ServerMessage): void {
   if (!TIMESTAMPED_FRAME_TYPES.has(frame.type)) return
   const payload: unknown = frame.payload
