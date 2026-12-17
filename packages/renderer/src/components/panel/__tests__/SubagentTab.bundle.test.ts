@@ -330,7 +330,7 @@ describe('SubagentTab 无重复面板头（G9/F18/F20）', () => {
     const wrapper = mountTab()
     const tabName = wrapper.find('[data-testid="drawer-subagent-tab-label-0"]')
     expect(tabName.exists()).toBe(true)
-    expect(tabName.text()).toBe('worker · work')
+    expect(tabName.text()).toBe('work')
   })
 })
 
@@ -460,8 +460,8 @@ describe('SubagentTab 二级 tab 编排（subagent-detail-tabs）', () => {
     expect(drawerState.selectedSubagentId.value).toBeNull()
     expect(drawerTabsFixture.tabs).toHaveLength(0)
     expect(stopStream).toHaveBeenCalled()
-    // 关空收敛：最后一个二级 tab 关闭即关整个抽屉（规则单一落点 core closeDrawerIfTabsEmpty）
-    expect(closeDrawerIfTabsEmpty).toHaveBeenLastCalledWith(true)
+    // 空态保留抽屉与二级 tab 条（G9/F19 重新打开入口需要空态可见），不触抽屉关空收敛
+    expect(closeDrawerIfTabsEmpty).not.toHaveBeenCalled()
     // 同值重选：null → vid 有变化边沿，watch 重开 tab（同值 set 不触发 watch 的缺陷不再可达）
     await select('subagent:main-1:sa-1')
     expect([...drawerTabsFixture.tabs]).toEqual(['subagent:main-1:sa-1'])
@@ -508,11 +508,10 @@ describe('SubagentTab 二级 tab 编排（subagent-detail-tabs）', () => {
     expect(closeDrawerTabMock).not.toHaveBeenCalled()
     expect(drawerTabsFixture.tabs).toEqual(['subagent:main-1:sa-1', 'subagent:main-1:sa-2'])
     expect(drawerTabsFixture.active).toBe('subagent:main-1:sa-2')
-    // core 选中同步（openSubagent）与空态收敛编排（清选中/停流/关抽屉）同样被早退挡住
+    // core 选中同步（openSubagent）与空态收敛编排（清选中/停流）同样被早退挡住
     expect(openSubagent).not.toHaveBeenCalled()
     expect(clearSubagentSelection).not.toHaveBeenCalled()
     expect(stopStream).not.toHaveBeenCalled()
-    expect(closeDrawerIfTabsEmpty).not.toHaveBeenCalled()
   })
 
   it('短名化 + 悬停完整引用：record.agent 是 .md 绝对路径 → tab 显示短名，HoverCopy 携带完整 ref', async () => {
@@ -524,7 +523,7 @@ describe('SubagentTab 二级 tab 编排（subagent-detail-tabs）', () => {
     // tab 条显示短名（无重复面板头）
     const tabName = wrapper.find('[data-testid="drawer-subagent-tab-label-0"]')
     expect(tabName.exists()).toBe(true)
-    expect(tabName.text()).toBe('coder · work')
+    expect(tabName.text()).toBe('work')
     expect(wrapper.find('[data-testid="drawer-subagent-head-agent"]').exists()).toBe(false)
     // 悬停浮层正文 = 完整引用（挂载于 body，不需要真的悬停——HoverCopy 的 text prop 即数据源）
     expect(wrapper.findComponent({ name: 'HoverCopy' }).props('text')).toBe(agentRef)

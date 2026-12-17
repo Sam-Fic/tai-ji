@@ -143,7 +143,7 @@ describe('ToolCallDetailPanel：头行与身份条', () => {
     expect(wrapper.find('[data-testid="tool-call-detail-copy"]').exists()).toBe(true)
     const meta = wrapper.find('[data-testid="tool-call-detail-meta"]')
     const icon = meta.find('svg')
-    expect(icon.classes()).toContain('size-4')
+    expect(icon.classes()).toContain('size-[16px]')
     expect(meta.classes().join(' ')).toContain('gap-2')
     const name = meta.findAll('span').find((s) => s.text() === 'bash')
     expect(name?.classes()).toContain('text-[length:var(--text-base)]')

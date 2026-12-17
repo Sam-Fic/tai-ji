@@ -70,7 +70,7 @@ check('ItabStrip 视觉常量：条 44 / 项 30 / mono 12 / 圆角 6 / border+bg
   const required = [
     'h-[var(--itab-strip-h)]',
     'border-b border-hairline',
-    'px-2',
+    'px-[8px]',
     'h-[var(--itab-h)]',
     'rounded-[var(--radius-sm)]',
     'font-mono',
@@ -80,7 +80,7 @@ check('ItabStrip 视觉常量：条 44 / 项 30 / mono 12 / 圆角 6 / border+bg
     'border-border-strong',
     'bg-surface-hover',
     'text-neutral-fg',
-    'h-5 w-5',
+    'h-[20px] w-[20px]',
     'hover:bg-danger-soft',
     'hover:text-danger',
   ]

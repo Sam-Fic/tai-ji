@@ -50,10 +50,11 @@ type TestFrameEdge = { kind: 'updated' } | { kind: 'outputChanged'; taskId: stri
 const capturedEdgeHandlers: Array<(sid: string, edge: TestFrameEdge) => void> = []
 const acquireOutputWatch = vi.fn()
 const releaseOutputWatch = vi.fn()
+const refreshTasks = vi.fn().mockResolvedValue(undefined)
 vi.mock('@/composables/features/sidebar/useBackgroundTasks', () => ({
   useBackgroundTasks: () => ({
     current: computed(() => partitionState),
-    refresh: vi.fn().mockResolvedValue(undefined),
+    refresh: refreshTasks,
     onFrameEdge: (handler: (sid: string, edge: TestFrameEdge) => void) => {
       capturedEdgeHandlers.push(handler)
     },
@@ -514,6 +515,8 @@ describe('BackgroundTaskDetailPanel 两段式终止（G3/D10④）+ 分支④⑤
     await flushPromises()
     expect(backgroundTaskApi.kill).toHaveBeenCalledTimes(1)
     expect(backgroundTaskApi.kill).toHaveBeenCalledWith(SID, TASK_ID)
+    // 终止回执后按事实源同步最新状态（backgroundTask.list 拉取一次，非轮询）
+    expect(refreshTasks).toHaveBeenCalledWith(SID)
     wrapper.unmount()
   })
 
@@ -613,6 +616,35 @@ describe('BackgroundTaskDetailPanel 两段式终止（G3/D10④）+ 分支④⑤
     expect(wrapper.find('[data-testid="bash-task-kill"]').exists()).toBe(false)
     // 不向输出追写任何 ^C/追加行：仍是原输出文本
     expect(wrapper.find('[data-testid="bash-task-output"]').text()).toBe('tail-before-kill')
+    wrapper.unmount()
+  })
+
+  it('终止回执后以 backgroundTask.list 事实拉取收敛终态（无广播场景）：状态/退出码 —/原因/底部状态行/按钮消失', async () => {
+    partitionState.tasks = [makeEntry()]
+    selectTask(TASK_ID)
+    vi.mocked(backgroundTaskApi.output).mockResolvedValue(outputReply({ text: 'tail-before-kill' }))
+    vi.mocked(backgroundTaskApi.kill).mockResolvedValue({ sessionId: SID, taskId: TASK_ID, killed: true, reason: 'killed' })
+    // 模拟 runtime 未发 backgroundTask:updated 广播：refresh 拉取回执落分区即最新终态
+    refreshTasks.mockImplementationOnce(async () => {
+      partitionState.tasks = [
+        makeEntry({ state: 'exited', exitCode: null, reason: 'killed', endedAt: FIXED_NOW, durationMs: 37_000 }),
+      ]
+    })
+    const wrapper = mountDetail()
+    await flushPromises()
+    await wrapper.find('[data-testid="bash-task-kill"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="bash-task-kill"]').trigger('click')
+    await flushPromises()
+
+    expect(refreshTasks).toHaveBeenCalledWith(SID)
+    expect(wrapper.find('[data-testid="bash-task-status-pill"]').text()).toBe('panel.sideDrawer.bashTaskStatusEnded')
+    expect(wrapper.find('[data-testid="bash-task-meta-exit"]').text()).toBe('panel.sideDrawer.bashTaskExitCode(code=—)')
+    expect(wrapper.find('[data-testid="bash-task-meta-reason"]').text()).toBe('panel.sideDrawer.bashTaskReasonKilled')
+    expect(wrapper.find('[data-testid="bash-task-foot-text"]').text()).toBe(
+      'panel.sideDrawer.bashTaskFootEnded(reason=panel.sideDrawer.bashTaskReasonKilled)',
+    )
+    expect(wrapper.find('[data-testid="bash-task-kill"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

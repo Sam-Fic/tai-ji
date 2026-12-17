@@ -328,10 +328,10 @@ describe('DrawerPanel (drawer-restyle 一级栏形态与无障碍)', () => {
   it('图标+文案页签：36px 高 / 13px / 圆角 8px / 16px 图标 + 文案，栏高 40px + hairline + --panel-pad', () => {
     const wrapper = mount(DrawerPanel, { props: baseProps({ activeTab: 'git' }) })
     const gitTab = wrapper.find('[data-testid="drawer-tab-git"]')
-    expect(gitTab.classes()).toEqual(expect.arrayContaining(['h-9', 'rounded-[var(--radius)]', 'text-[length:var(--text-sm)]']))
+    expect(gitTab.classes()).toEqual(expect.arrayContaining(['h-[36px]', 'rounded-[var(--radius)]', 'text-[length:var(--text-sm)]']))
     expect(gitTab.classes()).toContain('bg-surface-2')
     expect(gitTab.classes()).toContain('font-semibold')
-    expect(gitTab.find('svg').classes()).toContain('size-4')
+    expect(gitTab.find('svg').classes()).toContain('size-[16px]')
     expect(gitTab.text()).toContain('panel.sideDrawer.tabGit')
     // 未选中项无选中底
     const filesTab = wrapper.find('[data-testid="drawer-tab-files"]')
@@ -366,10 +366,10 @@ describe('DrawerPanel (drawer-restyle 一级栏形态与无障碍)', () => {
     expect(panel.attributes('aria-label')).toBe('panel.sideDrawer.tabGit')
   })
 
-  it('关闭钮 28×28（h-7 w-7）且为 tablist 兄弟元素（不在 tab 内）', () => {
+  it('关闭钮 28×28（--ctl-h-sm）且为 tablist 兄弟元素（不在 tab 内）', () => {
     const wrapper = mount(DrawerPanel, { props: baseProps() })
     const close = wrapper.find('[data-testid="drawer-close"]')
-    expect(close.classes()).toEqual(expect.arrayContaining(['h-7', 'w-7']))
+    expect(close.classes()).toEqual(expect.arrayContaining(['size-[var(--ctl-h-sm)]']))
     expect(wrapper.find('[role="tab"] [data-testid="drawer-close"]').exists()).toBe(false)
     expect(wrapper.find('[role="tablist"] [data-testid="drawer-close"]').exists()).toBe(false)
     expect(close.element.parentElement?.querySelector('[role="tablist"]')).not.toBeNull()

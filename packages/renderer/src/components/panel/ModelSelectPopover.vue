@@ -132,6 +132,9 @@ function onPickFromPanel(payload: { id: string; providerId?: ProviderId }): void
 function onSelect(id: string, provider: ProviderId): void {
   // provider 参数实为 providerId（switch 标识用 id，pi set_model 按 id 查；group.provider 是 name 仅用于分组标题显示）
   open.value = false
+  // 点当前项仅关闭（spec §4.5）：与当前模型相同的行不触发切换（不进入 switching / 不发 RPC）
+  const current = splitCompositeModelId(selectedValue.value)
+  if (selectedValue.value !== '' && current.modelId === id && current.providerId === provider) return
   emit('select', { modelId: id, provider })
 }
 </script>

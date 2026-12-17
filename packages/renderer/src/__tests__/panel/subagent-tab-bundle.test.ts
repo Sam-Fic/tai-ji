@@ -896,15 +896,15 @@ describe('subagent composer 挂载门（chatCapable，subagent-composer 2026-10-
     wrapper.unmount()
   })
 
-  it('已停止实例（F21）：转只读行（不挂 composer 带）', async () => {
+  it('已停止实例（F21）：仍挂 composer 带（发送门在 lane.send 拒绝并弹 err toast「该子代理已停止」）', async () => {
     useSubagentStore().applyRecords(MAIN_SID, [
       makeRecord({ status: 'idle', chatCapable: true, stopReason: 'cancelled' }),
     ])
     openSubagent({ virtualId: VIRTUAL_ID })
     const wrapper = mountTab()
     await settle(wrapper)
-    expect(wrapper.find('[data-testid="drawer-subagent-composer-band"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="drawer-subagent-readonly-text"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="drawer-subagent-composer-band"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="drawer-subagent-readonly-text"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

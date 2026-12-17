@@ -105,7 +105,7 @@ describe('ItabStrip (关闭叉兄弟结构 + 视觉常量)', () => {
     expect(strip.className).toContain('h-[var(--itab-strip-h)]')
     expect(strip.className).toContain('border-b')
     expect(strip.className).toContain('border-hairline')
-    expect(strip.className).toContain('px-2')
+    expect(strip.className).toContain('px-[8px]')
     const tabs = wrapper.findAll('[role="tab"]')
     const active = tabs[0]!
     expect(active.classes()).toEqual(
@@ -124,6 +124,6 @@ describe('ItabStrip (关闭叉兄弟结构 + 视觉常量)', () => {
     expect(inactive.classes()).toEqual(expect.arrayContaining(['border-border', 'bg-bg-input', 'text-neutral-mid']))
     expect(inactive.classes()).not.toContain('bg-surface-hover')
     const close = wrapper.findAll('[data-testid="itab-close"]')[0]!
-    expect(close.classes()).toEqual(expect.arrayContaining(['h-5', 'w-5', 'hover:bg-danger-soft', 'hover:text-danger']))
+    expect(close.classes()).toEqual(expect.arrayContaining(['h-[20px]', 'w-[20px]', 'hover:bg-danger-soft', 'hover:text-danger']))
   })
 })

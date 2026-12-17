@@ -68,7 +68,7 @@ check('状态字母六态映射：M→warn / A→success / D→danger / U→dang
   const panel = read(GIT_PANEL)
   assert(/from '@\/lib\/git-status-display'/.test(panel), 'GitPanel 未消费共用状态展示映射')
   assert(/gitStatusLetter\(/.test(panel) && /gitStatusLetterClass\(/.test(panel), 'GitPanel 未调用状态字母/色调映射')
-  assert(/h-9|h-\[36px\]/.test(panel), 'GitPanel 文件行高应 36px（h-9 或 h-[36px]）')
+  assert(/h-\[36px\]/.test(panel), 'GitPanel 文件行高应 36px（h-[36px]）')
   assert(/git-file-staged/.test(panel) && /text-accent/.test(panel), 'GitPanel 缺已暂存 accent 小字')
   assert(/git-file-diffstat/.test(panel) && /\+{{ f\.additions/.test(panel) && /−{{ f\.deletions/.test(panel), 'GitPanel 缺 diffstat +N −M')
   assert(/git-inject-file/.test(panel), 'GitPanel 缺 hover 引用钮')
@@ -89,7 +89,7 @@ check('四态 pill：clean 中性 / unstaged warn / staged success / conflict da
 check('冲突态：hasConflict → 整面板 danger-soft + 左 2px 竖条 + commit disabled', () => {
   const panel = read(GIT_PANEL)
   assert(/result\.hasConflict\s*\?\s*'bg-danger-soft'\s*:\s*''/.test(panel), '冲突态整面板缺 bg-danger-soft')
-  assert(/w-0\.5\s+bg-danger/.test(panel) && /v-if="result\.hasConflict"/.test(panel), '冲突态缺左 2px 竖条（w-0.5 bg-danger）')
+  assert(/w-\[2px\]\s+bg-danger/.test(panel) && /v-if="result\.hasConflict"/.test(panel), '冲突态缺左 2px 竖条（w-[2px] bg-danger）')
   const commitDisabled = panel.match(/const commitDisabled[\s\S]*?\n\)/)
   assert(commitDisabled, 'commitDisabled 未找到')
   assert(/result\.value\?\.hasConflict\s*===\s*true/.test(commitDisabled[0]), 'commitDisabled 未绑定冲突')

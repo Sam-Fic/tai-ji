@@ -66,7 +66,7 @@
             :aria-selected="activeTabMeta.key === tab.key"
             :aria-controls="`drawer-tabpanel-${tab.key}`"
             :tabindex="activeIndex === index ? 0 : -1"
-            class="h-9 shrink-0 gap-1.5 rounded-[var(--radius)] px-2.5 py-0 text-[length:var(--text-sm)] font-normal"
+            class="h-[36px] shrink-0 gap-1.5 rounded-[var(--radius)] px-2.5 py-0 text-[length:var(--text-sm)] font-normal"
             :class="
               activeTabMeta.key === tab.key
                 ? 'bg-surface-2 font-semibold text-neutral-fg hover:bg-surface-2'
@@ -77,7 +77,7 @@
             @click="activateTab(tab.key)"
             @keydown="onTabKeydown($event, index)"
           >
-            <component :is="tab.icon" class="size-4 shrink-0" stroke-width="1.75" />
+            <component :is="tab.icon" class="size-[16px] shrink-0" stroke-width="1.75" />
             <span>{{ tab.label }}</span>
           </Button>
         </div>
@@ -89,7 +89,7 @@
              恒在容器右缘最右（2026-10-04 裁决）。12px 图标 stroke 1.8。 -->
         <Button
           variant="ghost"
-          class="h-7 w-7 shrink-0 rounded-[var(--radius-sm)] p-0 text-neutral-fg hover:text-neutral-fg"
+          class="size-[var(--ctl-h-sm)] shrink-0 rounded-[var(--radius-sm)] p-0 text-neutral-fg hover:text-neutral-fg"
           :title="t('panel.sideDrawer.close')"
           data-testid="drawer-close"
           @click="emit('close')"

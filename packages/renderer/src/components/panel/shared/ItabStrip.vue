@@ -13,7 +13,7 @@
 <template>
   <div
     :data-testid="stripTestId"
-    class="flex h-[var(--itab-strip-h)] shrink-0 items-center gap-1.5 border-b border-hairline px-2"
+    class="flex h-[var(--itab-strip-h)] shrink-0 items-center gap-1.5 border-b border-hairline px-[8px]"
   >
     <div
       ref="listRef"
@@ -48,7 +48,7 @@
           :data-testid="closeTestId"
           :title="closeTitle"
           :aria-label="closeTitle"
-          class="absolute right-1 top-1/2 h-5 w-5 -translate-y-1/2 rounded-[var(--radius-xs)] p-0 text-neutral-dim hover:bg-danger-soft hover:text-danger"
+          class="absolute right-1 top-1/2 h-[20px] w-[20px] -translate-y-1/2 rounded-[var(--radius-xs)] p-0 text-neutral-dim hover:bg-danger-soft hover:text-danger"
           @click.stop="emit('close', item.key)"
         >
           <X class="size-[11px]" stroke-width="1.8" />

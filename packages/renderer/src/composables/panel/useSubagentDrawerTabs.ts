@@ -8,7 +8,7 @@
  * 内容数据在 chatStore 按虚拟 id 分区——切 tab 不丢详情。
  */
 import { computed, watch, type ComputedRef, type Ref } from 'vue'
-import { clearSubagentSelection, closeDrawerIfTabsEmpty, openSubagent } from '@taiji/core/domain/drawer'
+import { clearSubagentSelection, openSubagent } from '@taiji/core/domain/drawer'
 import { useSubagentStore } from '@/stores/subagent'
 import { usePanelStore } from '@/stores/panel'
 
@@ -58,7 +58,7 @@ export function useSubagentDrawerTabs(deps: SubagentDrawerTabsDeps): {
     openSubagent({ virtualId: vid })
   }
 
-  /** tab 关闭；激活者关闭时 store 编排激活右邻/左邻，选中态同步（无剩余 = 停流 + 抽屉关空收敛）。 */
+  /** tab 关闭；激活者关闭时 store 编排激活右邻/左邻，选中态同步（无剩余 = 停流并留在空态，供「重新打开」恢复）。 */
   function close(vid: string): void {
     // 同 activate：空串 sid 早退，不触 store 分区与关空收敛编排。
     if (!focusedSid.value) return
@@ -72,8 +72,7 @@ export function useSubagentDrawerTabs(deps: SubagentDrawerTabsDeps): {
     } else {
       openSubagent({ virtualId: next })
     }
-    // 关空收敛：最后一个二级 tab 关闭即关整个抽屉（规则单一落点见 core closeDrawerIfTabsEmpty）
-    closeDrawerIfTabsEmpty(next === null)
+    // 不复用抽屉关空收敛：空态需保留 tab 条与「重新打开 <最近关闭的>」入口（G9/F19）
   }
 
   /** 空态「重新打开 <最近关闭的>」按钮：重开最近关闭的 1 个实例并激活（G9/F19）。 */

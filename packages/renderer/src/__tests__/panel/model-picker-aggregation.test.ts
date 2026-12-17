@@ -165,6 +165,75 @@ describe('选择器路由组渲染（真实挂载 ModelSelectPopover）', () => 
   })
 })
 
+describe('模型弹层键盘导航与当前项点击（G16/F31）', () => {
+  async function openSelectedPopover(): Promise<VueWrapper> {
+    const w = mount(ModelSelectPopover, { props: { selected: 'zhipu/glm-5.3' } })
+    wrapper = w
+    await flushPromises()
+    await w.find('button').trigger('click')
+    await flushPromises()
+    return w
+  }
+  function keydown(key: string): void {
+    const panel = document.body.querySelector('[data-testid="model-picker-panel"]')
+    expect(panel).not.toBeNull()
+    panel!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+  }
+  function activeRowId(): string | null {
+    const active = document.body.querySelector('[data-testid^="model-picker-item-"][data-active="true"]')
+    return active?.getAttribute('data-testid') ?? null
+  }
+
+  it('点当前项仅关闭：不触发 select（不进入 switching / 不发 RPC）', async () => {
+    const w = await openSelectedPopover()
+    const currentRow = document.body.querySelector('[data-testid="model-picker-item-glm-5.3"]') as HTMLElement
+    expect(currentRow).not.toBeNull()
+    currentRow.click()
+    await flushPromises()
+    expect(w.emitted('select')).toBeUndefined()
+    expect(document.body.querySelector('[data-testid="model-picker-panel"]')).toBeNull()
+  })
+
+  it('ArrowDown/ArrowUp/Home/End 移动高亮行，Enter 选当前高亮项（非当前模型）', async () => {
+    const w = await openSelectedPopover()
+    keydown('ArrowDown')
+    await flushPromises()
+    expect(activeRowId()).toBe('model-picker-item-glm-5.3')
+    keydown('ArrowDown')
+    await flushPromises()
+    expect(activeRowId()).toBe('model-picker-item-glm-5.3-flash')
+    keydown('ArrowUp')
+    await flushPromises()
+    expect(activeRowId()).toBe('model-picker-item-glm-5.3')
+    keydown('End')
+    await flushPromises()
+    expect(activeRowId()).toBe('model-picker-item-glm-route')
+    keydown('Home')
+    await flushPromises()
+    expect(activeRowId()).toBe('model-picker-item-glm-5.3')
+    keydown('ArrowDown')
+    await flushPromises()
+    keydown('Enter')
+    await flushPromises()
+    const emitted = w.emitted<[{ modelId: string; provider: string }]>('select')
+    expect(emitted?.[0]?.[0]).toEqual({ modelId: 'glm-5.3-flash', provider: 'zhipu' })
+  })
+
+  it('搜索过滤后 Enter 选第一项（无高亮态）', async () => {
+    const w = await openSelectedPopover()
+    const input = document.body.querySelector('[data-testid="model-picker-search"]') as HTMLInputElement
+    expect(input).not.toBeNull()
+    input.value = 'route'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    expect(bodyRowTestIds()).toEqual(['model-picker-item-glm-route'])
+    keydown('Enter')
+    await flushPromises()
+    const emitted = w.emitted<[{ modelId: string; provider: string }]>('select')
+    expect(emitted?.[0]?.[0]).toEqual({ modelId: 'glm-route', provider: 'aggregation' })
+  })
+})
+
 describe('零配置回归（V8 选择器半边）', () => {
   it('无路由条目：无路由组标题、无徽标、无分组残留——物理模型呈现零变化', async () => {
     getSettingsStore().models.value = [ZHIPU_GLM, ZHIPU_FLASH]

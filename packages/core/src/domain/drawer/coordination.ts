@@ -24,7 +24,7 @@ import { drawerControl, getBoundSessionId, getDrawerControlState, _resetDrawerCo
 import { setSubagentView, clearSubagentView, clearSubagentViewFor } from './selection/subagent'
 import { setBackgroundTaskView } from './selection/bash-task'
 import { setToolCallView } from './selection/tool-call'
-import { selectedCommandName, detailFilePath } from './selection/transient'
+import { selectedCommandName, detailFilePath, detailFileOpenTick } from './selection/transient'
 import { _resetSelectionForTest } from './selection'
 import type { RightDrawerTab, OpenDrawerOptions, OpenSubagentOptions } from './types'
 
@@ -43,7 +43,11 @@ function normalizeLegacyTab(tab: RightDrawerTab): RightDrawerTab {
  */
 export function openDrawerTab(tab?: RightDrawerTab, opts?: OpenDrawerOptions): void {
   if (opts?.commandName !== undefined) selectedCommandName.value = opts.commandName
-  if (opts?.filePath !== undefined) detailFilePath.value = opts.filePath
+  if (opts?.filePath !== undefined) {
+    detailFilePath.value = opts.filePath
+    // 请求序号自增（同路径重复打开时值不变，仅值 watch 不触发——序号让每次打开意图可见）
+    detailFileOpenTick.value += 1
+  }
   if (tab === 'subagent' && opts?.recordId !== undefined) {
     locateSubagentByRecordId(opts.recordId)
     return

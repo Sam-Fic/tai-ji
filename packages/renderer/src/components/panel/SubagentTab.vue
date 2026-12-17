@@ -43,7 +43,7 @@
         <!-- 名称：显示短名（tabLabel），悬停出完整 agent 引用 + 复制（HoverCopy 触发元素
              即本 span，as-child 零额外 DOM）；行点击/键盘激活仍归外层 tab。 -->
         <HoverCopy
-          :text="tabFullLabel(item.key) ?? tabLabel(item.key)"
+          :text="tabAgentRef(item.key) ?? tabLabel(item.key)"
           :label="t('panel.sideDrawer.subagentAgentRef')"
           :testid="`drawer-subagent-tab-name-${index}`"
         >
@@ -136,7 +136,8 @@
       <div v-if="composerVisible" :class="COMPOSER_BAND_CLASS" data-fs-scope="chat" data-testid="drawer-subagent-composer-band">
         <Composer :session-id="activeTab" :show-btw="false" subagent />
       </div>
-      <!-- 只读行：不可续聊实例（引擎不支持 / agentcall 快照 / 已停止）不渲染 composer -->
+      <!-- 只读行：不可续聊实例（引擎不支持 / agentcall 快照）不渲染 composer；已停止实例保留
+           composer，发送时由 lane 拒绝并弹 err toast（该子代理已停止） -->
       <SubagentChannelStats v-else :session-id="activeTab" variant="readonly" />
     </template>
   </div>
@@ -187,7 +188,7 @@ const { displayOf } = useSubagentModel()
 
 /** tab 文案派生视图（短名显示 + 完整 agent 引用悬停）——取数与显示口径
  *  单点在 useSubagentHeaderMeta（两类虚拟 id 各自的数据源差异在 composable 内收敛）。 */
-const { tabLabel, tabFullLabel } = useSubagentHeaderMeta({
+const { tabLabel, tabFullLabel, tabAgentRef } = useSubagentHeaderMeta({
   activeTab: () => activeTab.value ?? null,
   focusedSessionId: () => panelStore.focusedSessionId ?? null,
   recordsOf: (sid) => subagentStore.getRecordsBySession(sid),

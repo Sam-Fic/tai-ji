@@ -164,8 +164,12 @@ watch(
  */
 function emitModel(modelId: string, providerId?: ProviderId): void {
   if (props.switching) return // U4：切换中忽略 hover/click 触发
-  if (modelId === selectedBare.value || modelId === pendingModelBare.value) return // 同值不 emit（hover 天然去抖 + pending 幂等）
   const provider = providerId ?? resolveProviderId(modelId)
+  // 同当前模型（id + 归属 provider 双匹配）不 emit：点当前项仅关闭
+  if (
+    (modelId === selectedBare.value && provider === selectedProviderId.value)
+    || modelId === pendingModelBare.value
+  ) return
   if (!provider) return
   pendingModelBare.value = modelId
   emit('selectModel', { modelId, provider })

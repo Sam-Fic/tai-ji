@@ -133,7 +133,7 @@ check('三处模型触发器统一真实组件：ModelSelectPopover / ModelPicke
   assert(!/ModelPickerPanel|<ModelPickerPanel/.test(stripComments(subagentModel)), 'SubagentChannelModel 自造模型列表（应复用 ModelSelectPopover）')
 
   // 触发器规格：28px / rounded-xs / px-2 / 12px / 600 / chevron 9px
-  assert(/h-7 rounded-\[var\(--radius-xs\)\] px-2 text-\[length:var\(--text-xs\)\] text-neutral-fg font-semibold/.test(styles), '模型触发器规格漂移（28px/rounded-xs/px-2/12px/600）')
+  assert(/h-\[28px\] rounded-\[var\(--radius-xs\)\] px-2 text-\[length:var\(--text-xs\)\] text-neutral-fg font-semibold/.test(styles), '模型触发器规格漂移（h-[28px]/rounded-xs/px-2/12px/600）')
   assert(/size-\[9px\]/.test(trigger), '触发器 chevron 应为 9px')
   assert(/PopoverTriggerButton/.test(modelSelect), 'ModelSelectPopover 未走 PopoverTriggerButton')
 
@@ -148,6 +148,12 @@ check('三处模型触发器统一真实组件：ModelSelectPopover / ModelPicke
   assert(/hasAnyCandidate \? t\('panel\.modelSelect\.noMatch'\) : t\('panel\.modelSelect\.noModel'\)/.test(picker), '模型弹层两种空态文案缺失')
   assert(/LoaderCircle/.test(modelSelect) && /size-\[13px\]/.test(modelSelect), 'switching 回执中 LoaderCircle 13px 缺失')
   assert(/useSwitchingGatedPopoverOpen/.test(modelSelect), 'switching 回执门控缺失')
+  // 点当前项仅关闭（不触发切换/不进入 switching）+ 键盘导航（spec §4.5 / G16）
+  assert(/current\.modelId === id && current\.providerId === provider/.test(modelSelect), '模型弹层缺「点当前项仅关闭」同值守卫')
+  assert(/event\.key === 'ArrowDown'/.test(picker) && /event\.key === 'ArrowUp'/.test(picker), '模型弹层缺 ArrowUp/Down 键盘导航')
+  assert(/event\.key === 'Home'/.test(picker) && /event\.key === 'End'/.test(picker), '模型弹层缺 Home/End 键盘导航')
+  assert(/event\.key === 'Enter'/.test(picker), '模型弹层缺 Enter 选当前/首项')
+  assert(/data-active/.test(picker), '模型弹层缺键盘高亮行标记')
 })
 
 check('既有工具入口保留：+ 菜单 / btw / 托盘 / 插件 toolbar / 命令浮层；子代理屏蔽 btw·托盘·插件；无新增统计行', () => {

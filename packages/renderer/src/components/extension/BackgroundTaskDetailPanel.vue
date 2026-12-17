@@ -248,6 +248,7 @@ const { selectedBackgroundTaskId: selectedTaskId } = useBashTaskSelection()
  *  输出观测订阅（renderer 侧 refCount 收敛在 useBackgroundTasks 模块级记账）。 */
 const {
   current: partition,
+  refresh: refreshTasks,
   onFrameEdge,
   acquireOutputWatch,
   releaseOutputWatch,
@@ -521,6 +522,11 @@ async function onKillClick(): Promise<void> {
     } else if (reply.reason === 'registry-write-failed') {
       toast.warning(t('panel.sideDrawer.bashTaskWriteFailed'))
     }
+    // 终止回执后按事实源同步：kill RPC 只落 killing 意图，终态（exited/killed/exitCode=null）
+    // 由 extension exit-collector 写 registry；runtime 不保证对此拍发 backgroundTask:updated
+    // 广播（仅 pi 事件钩子 / 自写自检触发），面板须主动拉 backgroundTask.list 取最新真值
+    // （按需同步查询，事件边沿触发一次，非轮询——ADR-0097 拉为主）。
+    await refreshTasks(value.sessionId)
   } catch (err) {
     // 传输层失败（WS 断开/超时，非 D6 矩阵回执）：设计未定义该分支文案，不 toast 造词；
     // 连接态由全局连接指示承载，复位两段式等用户重试

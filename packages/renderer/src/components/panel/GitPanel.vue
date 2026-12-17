@@ -22,7 +22,7 @@
     <div
       v-if="result.hasConflict"
       data-testid="git-conflict-bar"
-      class="pointer-events-none absolute inset-y-0 left-0 w-0.5 bg-danger"
+      class="pointer-events-none absolute inset-y-0 left-0 w-[2px] bg-danger"
       aria-hidden="true"
     />
 
@@ -61,7 +61,7 @@
           v-for="f in result.files"
           :key="f.path"
           data-testid="git-file-row"
-          class="group/li flex h-9 cursor-pointer select-none items-center gap-2 rounded-[var(--radius-sm)] px-2 hover:bg-surface-hover"
+          class="group/li flex h-[36px] cursor-pointer select-none items-center gap-2 rounded-[var(--radius-sm)] px-2 hover:bg-surface-hover"
           :title="t('panel.git.viewDiff', { path: f.path })"
           @click="onFileClick(f.path)"
         >

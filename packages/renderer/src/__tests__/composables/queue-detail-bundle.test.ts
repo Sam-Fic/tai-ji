@@ -579,6 +579,34 @@ describe('useDetailPane（useDetailPane 合并节）', () => {
       expect(tabs.value.length).toBe(1) // 已开仅激活，不新增第二个 tab
       expect(drawer.detailFilePath.value).toBeNull()
     })
+
+    it('已展示 preview 的已开文件再次 forceDiff 打开（Git 行重复点击同文件）→ 切到差异并重载；同值 detailFilePath 经 tick 仍响应', async () => {
+      const sid = 's1'
+      const path = 'src/reopen.ts'
+      mockSessionList.push({ id: sid, cwd: '/proj' })
+      mockFileRead.mockResolvedValueOnce({ content: 'preview-content', truncated: false })
+      mockGitGetDiff.mockResolvedValueOnce({ patch: PATCH, binary: false })
+
+      const sessionId = ref<string | null>(sid)
+      const { state, tabs } = useDetailPaneScoped(sessionId)
+      const store = useFileTreeStore()
+      const drawer = useSideDrawer()
+
+      // 初次打开为原文预览（无 gitOverlay → preview）
+      store.selectFile(sid, path)
+      await vi.waitFor(() => expect(state.value.status).toBe('content'), { interval: 1 })
+      expect(state.value.viewMode).toBe('preview')
+      expect(state.value.content).toBe('preview-content')
+
+      // Git 行再次点击同一文件（forceDiff 打开已展示内容的实例；同值 detailFilePath 连写两次验证 tick）
+      drawer.open('files', { filePath: path })
+      drawer.open('files', { filePath: path })
+      await vi.waitFor(() => expect(state.value.viewMode).toBe('diff'), { interval: 1 })
+      expect(state.value.content).toBe(PATCH)
+      await vi.waitFor(() => expect(state.value.status).toBe('content'), { interval: 1 })
+      expect(tabs.value.length).toBe(1) // 不新增第二个 tab
+      expect(mockGitGetDiff).toHaveBeenCalled()
+    })
   })
 
   describe('useDetailPane loadTokens 记账清理（greptile PR #30 发现 4：无界累积修复）', () => {

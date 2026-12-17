@@ -77,7 +77,7 @@
       <div class="flex min-w-0 items-center gap-2" data-testid="tool-call-detail-meta">
         <component
           :is="headerIcon"
-          class="size-4 shrink-0 text-neutral-dim [stroke-width:1.6]"
+          class="size-[16px] shrink-0 text-neutral-dim [stroke-width:1.6]"
           aria-hidden="true"
         />
         <span class="shrink-0 text-[length:var(--text-base)] [font-weight:var(--fw-mid)] text-neutral-fg">{{ tool.toolName }}</span>
