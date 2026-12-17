@@ -259,23 +259,26 @@ export const useSubagentStore = defineStore('subagent', () => {
    * deleteSession 经 clearSession 精确释放。tab 序 = 打开序；激活者关闭时激活右邻/左邻
    * （DetailPane 多文件 tab 同款编排）。
    */
-  const drawerTabs = reactive(new Map<string, { tabs: string[]; active: string | null }>())
+  const drawerTabs = reactive(
+    new Map<string, { tabs: string[]; active: string | null; lastClosed: string | null }>(),
+  )
 
   /** 分区读取（惰性建默认空分区；响应式——组件 computed 直接消费）。 */
-  function drawerTabsOf(sessionId: string): { tabs: string[]; active: string | null } {
+  function drawerTabsOf(sessionId: string): { tabs: string[]; active: string | null; lastClosed: string | null } {
     let entry = drawerTabs.get(sessionId)
     if (entry === undefined) {
-      entry = { tabs: [], active: null }
+      entry = { tabs: [], active: null, lastClosed: null }
       drawerTabs.set(sessionId, entry)
     }
     return entry
   }
 
-  /** 打开 tab（已存在仅激活——选中态入口与 tab 点击共用，幂等）。 */
+  /** 打开 tab（已存在仅激活——选中态入口与 tab 点击共用，幂等）。重开后清最近关闭槽。 */
   function openDrawerTab(sessionId: string, virtualId: string): void {
     const entry = drawerTabsOf(sessionId)
     if (!entry.tabs.includes(virtualId)) entry.tabs.push(virtualId)
     entry.active = virtualId
+    if (entry.lastClosed === virtualId) entry.lastClosed = null
   }
 
   /** 切换激活 tab（仅已打开者有效）。 */
@@ -293,6 +296,8 @@ export const useSubagentStore = defineStore('subagent', () => {
     const idx = entry.tabs.indexOf(virtualId)
     if (idx === -1) return entry.active
     entry.tabs.splice(idx, 1)
+    // 恢复栈简化（G9/F19）：仅保留最近关闭的 1 个实例（会话内存态，不持久化、不跨重启）。
+    entry.lastClosed = virtualId
     if (entry.active === virtualId) {
       entry.active = entry.tabs[Math.min(idx, entry.tabs.length - 1)] ?? null
     }

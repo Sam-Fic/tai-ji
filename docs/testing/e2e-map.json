@@ -8316,6 +8316,10 @@
         {
           "kind": "probe",
           "ref": "scripts/drawer-restyle/probe-files-structure.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-subagent-trace.mjs"
         }
       ],
       "trigger": "on-diff",

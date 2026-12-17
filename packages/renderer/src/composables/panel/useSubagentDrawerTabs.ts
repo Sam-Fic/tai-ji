@@ -24,8 +24,10 @@ export interface SubagentDrawerTabsDeps { // oe-exempt:20261015:framework:tab �
 export function useSubagentDrawerTabs(deps: SubagentDrawerTabsDeps): {
   openTabs: ComputedRef<string[]>
   activeTab: ComputedRef<string | null>
+  lastClosedTab: ComputedRef<string | null>
   activate: (vid: string) => void
   close: (vid: string) => void
+  reopenLastClosed: () => void
 } {
   const panelStore = usePanelStore()
   const subagentStore = useSubagentStore()
@@ -35,6 +37,8 @@ export function useSubagentDrawerTabs(deps: SubagentDrawerTabsDeps): {
   const focusedSid = computed(() => panelStore.focusedSessionId ?? '')
   const openTabs = computed(() => subagentStore.drawerTabsOf(focusedSid.value).tabs)
   const activeTab = computed(() => subagentStore.drawerTabsOf(focusedSid.value).active)
+  /** 最近关闭的 1 个实例（G9/F19 恢复槽；会话内存态，随分区释放） */
+  const lastClosedTab = computed(() => subagentStore.drawerTabsOf(focusedSid.value).lastClosed ?? null)
 
   // 选中态入口 → 开 tab（幂等：已打开仅激活）。immediate：重开 drawer 时恢复既有 tab 集。
   watch(
@@ -72,5 +76,13 @@ export function useSubagentDrawerTabs(deps: SubagentDrawerTabsDeps): {
     closeDrawerIfTabsEmpty(next === null)
   }
 
-  return { openTabs, activeTab, activate, close }
+  /** 空态「重新打开 <最近关闭的>」按钮：重开最近关闭的 1 个实例并激活（G9/F19）。 */
+  function reopenLastClosed(): void {
+    const vid = lastClosedTab.value
+    if (!focusedSid.value || !vid) return
+    subagentStore.openDrawerTab(focusedSid.value, vid)
+    openSubagent({ virtualId: vid })
+  }
+
+  return { openTabs, activeTab, lastClosedTab, activate, close, reopenLastClosed }
 }

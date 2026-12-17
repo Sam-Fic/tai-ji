@@ -141,8 +141,11 @@
              use-composer-bar-density COMPOSER_BTW_BUTTON_DEGRADATION_ORDER）/ 任务托盘
              （左簇唯一聚合入口：aggregated 时单图标按钮承载托盘分段 + 插件 toolbar）/
              展开态插件 toolbar 挂载点 -->
-        <div v-if="!subagent" data-composer-cluster="left" class="flex min-w-0 shrink-0 items-center gap-[4px]">
+        <div data-composer-cluster="left" class="flex min-w-0 shrink-0 items-center gap-[4px]">
           <AddMenuPopover :show-command="sessionId !== null" @select="onAddSelect" />
+          <!-- subagent 通道（G9/F20）屏蔽 btw / 子代理 / 工作流 / 托盘 / 插件入口（负向不渲染）：
+               仅保留 `+` 菜单（附件 / 图片 / 斜杠命令）。 -->
+          <template v-if="!subagent">
           <!-- plugin headerAction 挂载点（demo 裁决落点 = composer 左簇、「+」之后；用户裁决
                2026-10-06）。显隐由 hidden 管线唯一裁决：无任务插件推 hidden=true → 列表构建层
                剔除，零 DOM 不渲染；无声明同样零 DOM。密度归属（demo composer-bar spec §2.1/§4.2
@@ -185,26 +188,14 @@
             :scope="{ kind: 'session', sessionId }"
             empty="hidden"
           />
+          </template>
         </div>
         <!-- 中簇：可压缩占位（宽度不足时只压它，两簇元素不因换行漂位） -->
         <span class="min-w-0 flex-1" />
 
         <!-- 右簇：指标 / 模型+思考 / 发送位（shrink-0，发送位右锚不漂移） -->
         <div data-composer-cluster="right" class="flex min-w-0 shrink-0 items-center gap-[4px]">
-          <!-- 序 1：指标（容量 + TTFT + 速度 + 缓存）。expanded（fit 0）= 纯文本触发器平铺
-               （TTFT / 速度 / 缓存 + 容量，各自 hover 浮层保留为再入路径，demo `.mtr-exp` 同款）；
-               aggregated（L1 起，右簇信息先让位）= **单图标**聚合按钮（hover 弹指标聚合页，
-               容量/TTFT/速度/缓存四卡全量）；absent = 锚点保护让位（不渲染）。landing（无 session）不渲染。 -->
-          <div
-            v-if="sessionId && !subagent && density.slots.metrics !== 'absent'"
-            :class="density.slots.metrics === 'aggregated' ? AGGREGATE_GROUP_CLASS : EXPANDED_GROUP_CLASS"
-          >
-            <ComposerMetricsAggregate v-if="density.slots.metrics === 'aggregated'" :session-id="sessionId" :model-id="currentModelId" />
-            <template v-else>
-              <GenStatsTriggers :session-id="sessionId" :model-id="currentModelId" />
-              <ContextCapacityPopover :session-id="sessionId" :model-id="currentModelId" />
-            </template>
-          </div>
+          <ComposerMetricsSlot :session-id="sessionId" :subagent="subagent" :metrics-slot="density.slots.metrics" :current-model-id="currentModelId" />
           <!-- 序 3：模型 + 推理档位。展开 = 模型名**恒完整展示**（无 88/56px 截断态）+ 档位按钮
                （组容器 = demo 行 gap 4px 对齐位 EXPANDED_MODEL_THINKING_GROUP_CLASS）；
                aggregated = **单图标**聚合按钮（click 弹模型列表+思考档位，hover 行内即切换，D2），
@@ -229,6 +220,7 @@
               <ThinkingLevelPopover :level="currentThinkingLevel" :level-map="currentThinkingLevelMap" :supported-levels="currentSupportedLevels" :switching="isSwitching" @select="onThinkingSelect" />
             </template>
           </div>
+          <SubagentChannelModel v-else :channel="subagentChannel" :model-thinking-group-class="modelThinkingGroupClass" :aggregated="density.slots.modelThinking === 'aggregated'" />
 
           <!-- 发送位（chat-flow-consistency D5 内容驱动双形态·序 0 不退化）。模板优先级链
              （spinner 最高——发送提交后回执未返回的瞬间压过一切形态，含 stop/queue 占用交叉格）：
@@ -327,10 +319,10 @@ import ComposerTray from './tray/ComposerTray.vue'
 import CommandPopover from './CommandPopover.vue'
 import ModelSelectPopover from './ModelSelectPopover.vue'
 import ThinkingLevelPopover from './ThinkingLevelPopover.vue'
-import ComposerMetricsAggregate from './ComposerMetricsAggregate.vue'
-import GenStatsTriggers from './GenStatsTriggers.vue'
-import ContextCapacityPopover from './ContextCapacityPopover.vue'
 import ModelThinkingAggregate from './ModelThinkingAggregate.vue'
+import ComposerMetricsSlot from './ComposerMetricsSlot.vue'
+import SubagentChannelModel from './SubagentChannelModel.vue'
+import { useSubagentChannel } from '@/composables/panel/useSubagentChannel'
 import ContextChipsBar from './ContextChipsBar.vue'
 import RetryIndicator from './RetryIndicator.vue'
 import QueueBubble from './QueueBubble.vue'
@@ -344,7 +336,7 @@ import { useQueueRows } from '@/composables/panel/useQueueRows'
 import { useComposerModeChip } from '@/composables/panel/useComposerModeChip'
 import { useComposerFocusRing } from '@/composables/panel/composer-focus-ring'
 import {
-  useComposerBarDensity, useComposerSpacingClasses, AGGREGATE_GROUP_CLASS, EXPANDED_GROUP_CLASS,
+  useComposerBarDensity, useComposerSpacingClasses,
 } from '@/components/panel/tray/use-composer-bar-density'
 import { useComposerShell, createComposerDrafts, type ShellInputInstance } from '@/composables/panel/composer-shell'
 import { useComposerKeydown } from '@/composables/panel/composer-keydown'
@@ -371,6 +363,8 @@ const props = withDefaults(
 
 const { t } = useI18n()
 const sessionIdRef = computed(() => props.sessionId)
+/** subagent 通道展示派生（G9/F20：仅 subagent 形态生效，主通道时入参 null 短路）。 */
+const subagentChannel = useSubagentChannel(computed(() => (props.subagent ? props.sessionId : null)))
 /** 底栏密度接线（D6 修订「三步聚合」）：ResizeObserver 实测溢出 → `density`（逐组形态 / fit 级 / 锚点
  * 保护）；判据与退化序全在 `composer-density.ts` + 本件测量回路，本处零 px 常量（容器 class 见接线件导出）。 */
 const { barRef: composerBarRef, density, onTrayItemsChange } = useComposerBarDensity(sessionIdRef)

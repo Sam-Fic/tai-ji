@@ -46,10 +46,12 @@
     "packages/renderer/src/__tests__/panel/composer-skill-trigger.test.ts",
     "packages/renderer/src/__tests__/panel/composer-slash-trigger.test.ts",
     "packages/renderer/src/__tests__/panel/composer-smoke.test.ts",
+    "packages/renderer/src/__tests__/panel/composer-subagent-channel.test.ts",
     "packages/renderer/src/__tests__/panel/context-capacity-quota.test.ts",
     "packages/renderer/src/__tests__/panel/context-chips-bar.test.ts",
     "packages/renderer/src/__tests__/panel/fast-fork-e2e-journeys.test.ts",
     "packages/renderer/src/__tests__/panel/force-quit-draft-recovery-dom.test.ts",
+    "packages/renderer/src/__tests__/panel/itab-strip.test.ts",
     "packages/renderer/src/__tests__/panel/landing-bash-integration.test.ts",
     "packages/renderer/src/__tests__/panel/model-picker-aggregation.test.ts",
     "packages/renderer/src/__tests__/panel/panel-container-drawer-mode.test.ts",
@@ -70,8 +72,7 @@
     "packages/renderer/src/components/panel/__tests__/Panel.test.ts",
     "packages/renderer/src/components/panel/__tests__/model-picker-data.route-hit-projection.test.ts",
     "packages/renderer/src/composables/panel/__tests__/composables-panel-mock-bundle.test.ts",
-    "packages/renderer/src/composables/panel/__tests__/use-load-more-history.test.ts",
-    "packages/renderer/src/__tests__/panel/itab-strip.test.ts"
+    "packages/renderer/src/composables/panel/__tests__/use-load-more-history.test.ts"
   ],
   "sharedBy": {
     "packages/renderer/src/__tests__/composables/useCommandPopoverTrigger.session-subagent.test.ts": [

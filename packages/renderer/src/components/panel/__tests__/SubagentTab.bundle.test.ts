@@ -46,7 +46,7 @@ const drawerState = {
   selectedSubagentId: ref<string | null>('subagent:main-1:sa-1'),
 }
 const panelFocusedSid = ref<string | null>('main-1')
-const drawerTabsFixture = reactive({ tabs: [] as string[], active: null as string | null })
+const drawerTabsFixture = reactive({ tabs: [] as string[], active: null as string | null, lastClosed: null as string | null })
 // 各节动态取数闭包（节内 fixture 变量被用例重赋值时工厂仍取到新值——闭包晚绑定）
 let recordsListDyn: () => Array<Record<string, unknown>> = () => []
 let workflowRecordsFixture: Array<Record<string, unknown>> = []
@@ -55,6 +55,7 @@ let workflowRecordsFixture: Array<Record<string, unknown>> = []
 const openDrawerTabMock = vi.fn((_sid: string, vid: string) => {
   if (!drawerTabsFixture.tabs.includes(vid)) drawerTabsFixture.tabs.push(vid)
   drawerTabsFixture.active = vid
+  if (drawerTabsFixture.lastClosed === vid) drawerTabsFixture.lastClosed = null
 })
 const activateDrawerTabMock = vi.fn((_sid: string, vid: string) => {
   if (drawerTabsFixture.tabs.includes(vid)) drawerTabsFixture.active = vid
@@ -63,6 +64,7 @@ const closeDrawerTabMock = vi.fn((_sid: string, vid: string) => {
   const idx = drawerTabsFixture.tabs.indexOf(vid)
   if (idx === -1) return drawerTabsFixture.active
   drawerTabsFixture.tabs.splice(idx, 1)
+  drawerTabsFixture.lastClosed = vid
   if (drawerTabsFixture.active === vid) {
     drawerTabsFixture.active = drawerTabsFixture.tabs[Math.min(idx, drawerTabsFixture.tabs.length - 1)] ?? null
   }
@@ -225,6 +227,7 @@ beforeEach(() => {
   recordsListDyn = () => [subagentRecordFixture]
   drawerTabsFixture.tabs = []
   drawerTabsFixture.active = null
+  drawerTabsFixture.lastClosed = null
   drawerState.selectedSubagentId.value = VIDEO_ID
   void JSDOM
 })
@@ -272,168 +275,63 @@ describe('SubagentTab live 流降级提示条（M3 D6）', () => {
 })
 })
 
-// ═══════════ 来源节：SubagentTab.model-label ═══════════
+// ═══════════ 来源节：SubagentTab 无重复面板头（drawer-restyle G9/F18/F20） ═══════════
 
-describe('SubagentTab.model-label', () => {
-let subagentRecordFixture: Record<string, unknown> = {}
-function baseRecord(): Record<string, unknown> {
-  return {
-    subagentId: 'sa-1',
-    sessionFile: '/sub/sa-1.jsonl',
-    agent: 'worker',
-    slug: 'work',
-    task: 't',
-    status: 'running',
-    model: 'p/stamped',
-    engine: undefined,
+describe('SubagentTab 无重复面板头（G9/F18/F20）', () => {
+  let record: Record<string, unknown> = {}
+  function baseRecord(): Record<string, unknown> {
+    return {
+      subagentId: 'sa-1',
+      sessionFile: '/sub/sa-1.jsonl',
+      agent: 'worker',
+      slug: 'work',
+      task: 't',
+      status: 'running',
+      model: 'p/stamped',
+      engine: undefined,
+    }
   }
-}
 
-function mountTab(): ReturnType<typeof mount> {
-  return mount(SubagentTab, {
-    global: {
-      stubs: { teleport: true },
-      config: { globalProperties: {} },
-    },
-  })
-}
+  function mountTab(): ReturnType<typeof mount> {
+    return mount(SubagentTab, {
+      global: {
+        stubs: { teleport: true },
+        config: { globalProperties: {} },
+      },
+    })
+  }
 
-beforeEach(() => {
-  subagentRecordFixture = baseRecord()
-  // 合并产物增补：共享 fixture 重播
-  panelFocusedSid.value = 'main-1'
-  degradedRef.value = false
-  recordsListDyn = () => [subagentRecordFixture]
-  drawerTabsFixture.tabs = []
-  drawerTabsFixture.active = null
-  drawerState.selectedSubagentId.value = 'subagent:main-1:sa-1'
-  // happy-dom 环境缺 window.matchMedia 等时 mount 可能告警，此处不需要真实 DOM 窗口
-  // （JSDOM import 仅为显式标注测试环境依赖，防 tree-shake 误删）。
-  void JSDOM
-})
-
-describe('SubagentTab 模型标签槽（标签读取规则四分支的 DOM 呈现）', () => {
-  it('分支④ 分叉态重载：载荷覆盖状态 + 最近生效值在场 → 标签显示最近生效值、不回退覆盖意图值，「用户覆盖中」badge 在场', () => {
-    subagentRecordFixture = {
-      ...baseRecord(),
-      modelOverride: { model: 'p/user-intent', thinkingLevel: 'high' },
-      recentEffectiveModel: { provider: 'p', modelId: 'recent-effective' },
-    }
-    const wrapper = mountTab()
-    const trigger = wrapper.find('[data-testid="subagent-model-trigger"]')
-    expect(trigger.exists()).toBe(true)
-    expect(trigger.text()).toContain('p/recent-effective')
-    expect(trigger.text()).not.toContain('p/user-intent')
-    expect(trigger.text()).not.toContain('p/stamped')
-    expect(wrapper.find('[data-testid="subagent-override-badge"]').exists()).toBe(true)
+  beforeEach(() => {
+    record = baseRecord()
+    panelFocusedSid.value = 'main-1'
+    degradedRef.value = false
+    recordsListDyn = () => [record]
+    drawerTabsFixture.tabs = []
+    drawerTabsFixture.active = null
+    drawerTabsFixture.lastClosed = null
+    drawerState.selectedSubagentId.value = 'subagent:main-1:sa-1'
+    void JSDOM
   })
 
-  it('[subagent-detail-model-info] 派发期来源标注：modelSource 在场 → badge 展示对应标注 + title 完整语义', () => {
-    subagentRecordFixture = { ...baseRecord(), modelSource: 'explicit' }
+  it('删除重复面板头：不渲染 agent / slug / 引擎徽标 / 头部模型触发器（模型入口归 Composer subagent 通道）', () => {
     const wrapper = mountTab()
-    const badge = wrapper.find('[data-testid="subagent-model-source-badge"]')
-    expect(badge.exists()).toBe(true)
-    // i18n mock 返回 key——键即文案锚（值域四分支各自键位见 locale 文件）
-    expect(badge.text()).toBe('panel.sideDrawer.subagentModelSource.explicit')
-    expect(badge.attributes('title')).toBe('panel.sideDrawer.subagentModelSourceTitle.explicit')
-  })
-
-  it('[subagent-detail-model-info] 存量 record（无 modelSource 字段）→ 来源标注不展示', () => {
-    const wrapper = mountTab()
+    expect(wrapper.find('[data-testid="drawer-subagent-head-agent"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="subagent-engine-badge"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="subagent-model-trigger"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="subagent-model-source-badge"]').exists()).toBe(false)
+    // 只读行承载身份（短名 · 引擎）
+    const readonly = wrapper.find('[data-testid="drawer-subagent-readonly-text"]')
+    expect(readonly.exists()).toBe(true)
+    expect(readonly.text()).toContain('worker')
+    expect(readonly.text()).toContain('pi')
   })
 
-  it('分支② 已记账态（仅覆盖状态在场，无生效值）→ 标签显示覆盖意图值 + badge', () => {
-    subagentRecordFixture = {
-      ...baseRecord(),
-      modelOverride: { model: 'p/user-intent' },
-    }
+  it('二次 tab 条短名仍在（tabLabel 口径不受头部删除影响）', () => {
     const wrapper = mountTab()
-    const trigger = wrapper.find('[data-testid="subagent-model-trigger"]')
-    expect(trigger.text()).toContain('p/user-intent')
-    expect(wrapper.find('[data-testid="subagent-override-badge"]').exists()).toBe(true)
+    const tabName = wrapper.find('[data-testid="drawer-subagent-tab-label-0"]')
+    expect(tabName.exists()).toBe(true)
+    expect(tabName.text()).toBe('worker · work')
   })
-
-  it('兜底：从未切换 → 标签显示盖章值、无 badge（现状语义不变）', () => {
-    const wrapper = mountTab()
-    const trigger = wrapper.find('[data-testid="subagent-model-trigger"]')
-    expect(trigger.text()).toContain('p/stamped')
-    expect(wrapper.find('[data-testid="subagent-override-badge"]').exists()).toBe(false)
-  })
-
-  it('agentcall 视图（workflow 成员详情）：call.memberRecordId 圈定成员 record → 有切换入口，标签走读取规则合成', () => {
-    drawerState.selectedSubagentId.value = 'agentcall:sa-wf-1'
-    // 成员键单源对齐锚：call.memberRecordId ≡ SubagentRecord.subagentId
-    subagentRecordFixture = { ...baseRecord(), subagentId: 'sa-wf-1', model: 'p/member-stamped' }
-    workflowRecordsFixture = [
-      {
-        runId: 'wf-1',
-        scriptName: 'flow',
-        status: 'running',
-        startedAt: '2026-10-06T00:00:00Z',
-        agentCalls: [
-          {
-            id: 0,
-            agent: 'worker',
-            status: 'running',
-            model: 'p/call-model',
-            sessionId: 'sa-wf-1',
-            memberRecordId: 'sa-wf-1',
-          },
-        ],
-      },
-    ]
-    const wrapper = mountTab()
-    // 切换入口在场（与 chat 域同 trigger testid），标签显示成员 record 盖章值
-    // （读取规则兜底分支——从未切换）；call.model 不再走 meta 槽双处显示
-    const trigger = wrapper.find('[data-testid="subagent-model-trigger"]')
-    expect(trigger.exists()).toBe(true)
-    expect(trigger.text()).toContain('p/member-stamped')
-    expect(wrapper.find('[data-testid="subagent-override-badge"]').exists()).toBe(false)
-  })
-
-  it('agentcall 视图降级：call 无 memberRecordId（成员 record 缺失）→ 无切换入口，标签走 meta 槽纯显示', () => {
-    drawerState.selectedSubagentId.value = 'agentcall:sa-wf-1'
-    workflowRecordsFixture = [
-      {
-        runId: 'wf-1',
-        scriptName: 'flow',
-        status: 'running',
-        startedAt: '2026-10-06T00:00:00Z',
-        agentCalls: [{ id: 0, agent: 'worker', status: 'running', model: 'p/call-model', sessionId: 'sa-wf-1' }],
-      },
-    ]
-    const wrapper = mountTab()
-    expect(wrapper.find('[data-testid="subagent-model-trigger"]').exists()).toBe(false)
-    expect(wrapper.text()).toContain('p/call-model')
-  })
-
-  it('agentcall 视图降级：memberRecordId 在场但 subagentStore 无对应 record → 无切换入口，meta 槽纯显示', () => {
-    drawerState.selectedSubagentId.value = 'agentcall:sa-wf-1'
-    // store fixture 默认 record.subagentId = 'sa-1'，与 memberRecordId 'sa-wf-1' 不命中
-    workflowRecordsFixture = [
-      {
-        runId: 'wf-1',
-        scriptName: 'flow',
-        status: 'running',
-        startedAt: '2026-10-06T00:00:00Z',
-        agentCalls: [
-          {
-            id: 0,
-            agent: 'worker',
-            status: 'running',
-            model: 'p/call-model',
-            sessionId: 'sa-wf-1',
-            memberRecordId: 'sa-wf-1',
-          },
-        ],
-      },
-    ]
-    const wrapper = mountTab()
-    expect(wrapper.find('[data-testid="subagent-model-trigger"]').exists()).toBe(false)
-    expect(wrapper.text()).toContain('p/call-model')
-  })
-})
 })
 
 // ═══════════ 来源节：SubagentTab.tabs ═══════════
@@ -470,6 +368,7 @@ beforeEach(() => {
   recordsListDyn = () => [subagentRecordFixture]
   drawerTabsFixture.tabs = []
   drawerTabsFixture.active = null
+  drawerTabsFixture.lastClosed = null
   drawerState.selectedSubagentId.value = null
   void JSDOM
 })
@@ -483,7 +382,10 @@ describe('SubagentTab 二级 tab 编排（subagent-detail-tabs）', () => {
     const tabs = wrapper.findAll('[data-testid="drawer-subagent-tab-item"]')
     expect(tabs).toHaveLength(1)
     expect(tabs[0]!.attributes('data-active')).toBe('true')
-    expect(tabs[0]!.find('[data-testid="drawer-subagent-tab-close"]').exists()).toBe(true)
+    // 关闭叉为 tab 兄弟元素（ItabStrip 统一载体；不嵌在 role=tab 内）
+    const closes = wrapper.findAll('[data-testid="drawer-subagent-tab-close"]')
+    expect(closes).toHaveLength(1)
+    expect(tabs[0]!.find('[data-testid="drawer-subagent-tab-close"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="message-stream-stub"]').exists()).toBe(true)
   })
 
@@ -520,16 +422,15 @@ describe('SubagentTab 二级 tab 编排（subagent-detail-tabs）', () => {
     await select('subagent:main-1:sa-2')
     await select('subagent:main-1:sa-3')
     // 关闭激活者（sa-2，中间）→ 激活右邻（sa-3）
+    await wrapper.findAll('[data-testid="drawer-subagent-tab-close"]')[1]!.trigger('click')
+    await nextTick()
+    await nextTick()
     let tabs = wrapper.findAll('[data-testid="drawer-subagent-tab-item"]')
-    await tabs[1]!.find('[data-testid="drawer-subagent-tab-close"]').trigger('click')
-    await nextTick()
-    await nextTick()
-    tabs = wrapper.findAll('[data-testid="drawer-subagent-tab-item"]')
     expect(tabs).toHaveLength(2)
     expect(tabs[1]!.attributes('data-active')).toBe('true')
     expect(drawerState.selectedSubagentId.value).toBe('subagent:main-1:sa-3')
     // 关闭非激活者（sa-1）→ 剩 sa-3 单 tab（条恒渲染，单条目仍可 × 关闭）
-    await tabs[0]!.find('[data-testid="drawer-subagent-tab-close"]').trigger('click')
+    await wrapper.findAll('[data-testid="drawer-subagent-tab-close"]')[0]!.trigger('click')
     await nextTick()
     await nextTick()
     expect(drawerTabsFixture.tabs).toEqual(['subagent:main-1:sa-3'])
@@ -614,18 +515,17 @@ describe('SubagentTab 二级 tab 编排（subagent-detail-tabs）', () => {
     expect(closeDrawerIfTabsEmpty).not.toHaveBeenCalled()
   })
 
-  it('短名化 + 悬停完整引用：record.agent 是 .md 绝对路径 → tab 与头部显示短名，HoverCopy 携带完整 ref', async () => {
+  it('短名化 + 悬停完整引用：record.agent 是 .md 绝对路径 → tab 显示短名，HoverCopy 携带完整 ref', async () => {
     const agentRef = '/Applications/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-subagent-workflow/agents/coder.md'
     recordsListDyn = () => [{ ...subagentRecordFixture, agent: agentRef }]
     const wrapper = mountTab()
     await select('subagent:main-1:sa-1')
 
-    // tab 条与标题栏都是短名
+    // tab 条显示短名（无重复面板头）
     const tabName = wrapper.find('[data-testid="drawer-subagent-tab-label-0"]')
     expect(tabName.exists()).toBe(true)
     expect(tabName.text()).toBe('coder · work')
-    const head = wrapper.find('[data-testid="drawer-subagent-head-agent"]')
-    expect(head.text()).toBe('coder')
+    expect(wrapper.find('[data-testid="drawer-subagent-head-agent"]').exists()).toBe(false)
     // 悬停浮层正文 = 完整引用（挂载于 body，不需要真的悬停——HoverCopy 的 text prop 即数据源）
     expect(wrapper.findComponent({ name: 'HoverCopy' }).props('text')).toBe(agentRef)
     // 长路径不进行内 DOM（窄 tab 不被挤爆）
@@ -655,7 +555,25 @@ describe('SubagentTab 二级 tab 编排（subagent-detail-tabs）', () => {
     await nextTick()
     await nextTick()
     await nextTick()
-    expect(wrapper.find('[data-testid="drawer-subagent-head-agent"]').text()).toBe('reviewer')
+    expect(wrapper.find('[data-testid="drawer-subagent-tab-label-0"]').text()).toBe('reviewer')
+  })
+
+  it('F19 最近关闭恢复：关闭最后一个 tab 后空态出现「重新打开 <最近关闭的>」，点击恢复并激活', async () => {
+    const wrapper = mountTab()
+    await select('subagent:main-1:sa-1')
+    closeViaStore('main-1', 'subagent:main-1:sa-1')
+    await nextTick()
+    await nextTick()
+    expect(wrapper.find('[data-testid="drawer-subagent-empty"]').exists()).toBe(true)
+    const reopen = wrapper.find('[data-testid="drawer-subagent-reopen"]')
+    expect(reopen.exists()).toBe(true)
+    await reopen.trigger('click')
+    await nextTick()
+    await nextTick()
+    expect(drawerTabsFixture.tabs).toEqual(['subagent:main-1:sa-1'])
+    expect(drawerTabsFixture.active).toBe('subagent:main-1:sa-1')
+    expect(drawerState.selectedSubagentId.value).toBe('subagent:main-1:sa-1')
+    expect(wrapper.find('[data-testid="message-stream-stub"]').exists()).toBe(true)
   })
 
   it('关空定向清除（N-1）：close 至空态时 clearSubagentSelection 以 focused sid 调用（键与 tab 分区同源）', async () => {

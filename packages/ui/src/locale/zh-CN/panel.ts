@@ -504,7 +504,6 @@ export default {
     subagentReadonly: '只读 · 子代理为后台任务，无输入区',
     subagentCoarseHint: '{engine} 引擎：运行中（该引擎不支持实时流，结束后可查看完整对话）',
     subagentNoOutcome: '（无结果记录）',
-    engineBadgeTitle: '执行引擎：{engine}',
     subagentStopReason: '上一轮为什么停（停因词，仅展示）',
     subagentLoadFailed: '加载失败',
     subagentRetry: '重试',
@@ -889,10 +888,11 @@ export default {
     // [RD-2#6] 损坏行无行号（协议/版本漂移防御）：不承诺行定位、不指引用户查不存在的行
     malformedLineUnknown: '无法解析的 entry（行号未知）',
     malformedHintUnknownLine: 'JSONL 存在损坏行（行号未知）',
-    inspectorBack: '返回',
     inspectorCopy: '复制',
     inspectorCopied: '已复制',
     inspectorSubtitle: '来自 Trace 视图 · 选中 entry 的完整详情',
+    // drawer-restyle G13/F26：脚注 1 基（与头部定位同基准）
+    inspectorBlockFootnote: '来源：session trace JSONL · 只读 · 第 {index} / {total} 个 block',
     inspectorRaw: '原始 entry JSON',
     // [RD-2#5] safeJson 检查文案：环形引用等不可序列化 / 超限截断
     rawJsonUnserializable: '（内容无法序列化展示）',
@@ -904,7 +904,7 @@ export default {
     usageInputTotal: '= 未缓存 + 命中 + 写入',
     usageReasoning: '含于 output',
     blockRedacted: '（thinking 已脱敏，原文不可见）',
-    jumpToolResult: '跳到对应 TOOL 行',
+    jumpToolResult: '查看该工具结果 →',
   },
   trayWidget: {
     // [RD-2#8] 第三方 widget meta.progress 数值非有限（NaN/Infinity）：不渲染进度条，显示无进度

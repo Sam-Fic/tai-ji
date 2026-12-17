@@ -518,7 +518,6 @@ export default {
     subagentReadonly: 'Read-only · subagent is a background task, no input area',
     subagentCoarseHint: '{engine} engine: running (this engine does not support live streaming; the full conversation will be available after completion)',
     subagentNoOutcome: '(no outcome recorded)',
-    engineBadgeTitle: 'Engine: {engine}',
     subagentStopReason: 'Why the last round stopped (display only)',
     subagentLoadFailed: 'Load failed',
     subagentRetry: 'Retry',
@@ -910,10 +909,11 @@ export default {
     // [RD-2#6] corrupted line without a line number (protocol/version drift defense): no line promise, no pointer to a nonexistent line
     malformedLineUnknown: 'Unparseable entry (line unknown)',
     malformedHintUnknownLine: 'JSONL contains a corrupted line (line number unknown)',
-    inspectorBack: 'Back',
     inspectorCopy: 'Copy',
     inspectorCopied: 'Copied',
     inspectorSubtitle: 'From Trace view · full detail of the selected entry',
+    // drawer-restyle G13/F26: 1-based footnote matching the header position
+    inspectorBlockFootnote: 'Source: session trace JSONL · read-only · block {index} / {total}',
     inspectorRaw: 'Raw entry JSON',
     // [RD-2#5] safeJson guard copy: unserializable (circular refs etc.) / over-limit truncation
     rawJsonUnserializable: '(content could not be serialized for display)',
@@ -925,7 +925,7 @@ export default {
     usageInputTotal: '= uncached + hit + write',
     usageReasoning: 'subset of output',
     blockRedacted: '(thinking redacted, original text unavailable)',
-    jumpToolResult: 'Jump to the paired TOOL row',
+    jumpToolResult: 'View tool result →',
   },
   trayWidget: {
     // [RD-2#8] third-party widget meta.progress with non-finite numbers (NaN/Infinity): no progress bar, show unavailable

@@ -42,16 +42,38 @@ export interface SubagentComposerLane { // oe-exempt:20261018:framework:通道�
 }
 
 /**
+ * 已停止实例判据（G9/F21 停发门）：关闭终态遗留诊断 closedReason 有值，或停因词落在
+ * 终停族（用户取消 / 中断 / 关闭）——已停止实例不可续聊，转只读行 + 发送被拒。
+ * 正常收尾的 stop / completed 仍可续聊（idle 即续聊入口），不在此列。
+ */
+const STOPPED_STOP_REASONS = new Set([
+  'cancelled',
+  'closed',
+  'interrupted',
+  'interrupted-by-parent',
+  'interrupted-by-restart',
+])
+
+export function isSubagentStopped(
+  record: { closedReason?: string; stopReason?: string } | null | undefined,
+): boolean {
+  if (!record) return false
+  if (typeof record.closedReason === 'string' && record.closedReason !== '') return true
+  return typeof record.stopReason === 'string' && STOPPED_STOP_REASONS.has(record.stopReason)
+}
+
+/**
  * SubagentTab composer 挂载门（chatCapable 判据单点，组件行数治理外移）：三段式虚拟 id
  * （chat 域 record，有实时流）∧ 引擎声明续聊能力（chatCapable——runtime 投影层按引擎
  * manifest conversation 能力位派生，与宿主 message 资格门同轴同源；undefined = 未刷新的
- * 旧帧按不支持处理）。agentcall 快照视图（两段式，D4 只读裁决）与不支持引擎返回 false。
+ * 旧帧按不支持处理）∧ 未停止。agentcall 快照视图（两段式，D4 只读裁决）、不支持引擎与
+ * 已停止实例返回 false（只读行）。
  */
 export function isSubagentComposerEligible(
   vid: string | null,
-  record: { chatCapable?: boolean } | null | undefined,
+  record: { chatCapable?: boolean; closedReason?: string; stopReason?: string } | null | undefined,
 ): boolean {
-  return vid !== null && isSubagentVirtualId(vid) && record?.chatCapable === true
+  return vid !== null && isSubagentVirtualId(vid) && record?.chatCapable === true && !isSubagentStopped(record)
 }
 
 export function useSubagentComposerLane(sessionIdRef: ComputedRef<string | null>): SubagentComposerLane {
@@ -77,6 +99,13 @@ export function useSubagentComposerLane(sessionIdRef: ComputedRef<string | null>
     const targetMain = mainSid.value
     const targetSub = subId.value
     if (targetMain === null || targetSub === null) return false
+    const record = subagentStore
+      .getRecordsBySession(targetMain)
+      .find((r) => r.subagentId === targetSub)
+    if (isSubagentStopped(record)) {
+      toastError(tFn('panel.sideDrawer.subagentStopped'))
+      return false
+    }
     try {
       await sessionApi.subagentAction(targetMain, 'message', {
         subagentId: targetSub,
