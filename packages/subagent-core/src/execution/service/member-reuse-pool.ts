@@ -40,8 +40,13 @@
 import { getLogger } from "../../core/logger.ts";
 // 事件载荷接口单源（D1 组 2 下沉：权威在 shared/run-event-contracts.ts，消费方按类型导入）。
 import type { WorkflowRunEvent } from "../../shared/run-event-contracts.ts";
+// wf2 事件形状（兼容读层：wf2 run 的绑定事实落在 step.started / step.settled）。
+import type { WorkflowRunEvent as Workflow2RunEvent } from "../../workflow2/domain/types.ts";
 
 const logger = getLogger("member-reuse-pool");
+
+/** 绑定折叠可消费的两种事件流形状（旧 record 流 ∪ wf2 journal 流，type 词表不相交）。 */
+export type MemberReuseScanEvent = WorkflowRunEvent | Workflow2RunEvent;
 
 /**
  * record 读注入点（[D6] 收窄：原 appendEvent 通道随 member-pool 词表成员删除——
@@ -49,8 +54,8 @@ const logger = getLogger("member-reuse-pool");
  * 生产装配在消费方（workflow-dispatch / terminal-actions 的 scanRunEvents 组装）。
  */
 export interface MemberReusePoolIo { // oe-exempt:20260927:framework:复用绑定 ports IO 契约（record 读侧）——生产实现经 terminal-actions 单源，测试 fake 为第二变体
-  /** 顺序扫描某 run 的全部事件（fold 重建的读通道）。 */
-  readonly scanEvents: (runId: string) => Promise<readonly WorkflowRunEvent[]>;
+  /** 顺序扫描某 run 的全部事件（fold 重建的读通道；wf2 兼容读层返回 wf2 事件形状）。 */
+  readonly scanEvents: (runId: string) => Promise<readonly MemberReuseScanEvent[]>;
 }
 
 // ── fold 重建（[D6]：record 事件流 → 绑定映射，纯函数）──────────
@@ -63,13 +68,30 @@ export interface MemberReusePoolIo { // oe-exempt:20260927:framework:复用绑�
  * 并行同名派发的防御机制侧，首个为准与原 register 语义一致）。重放幂等：同一事件序列
  * 重复 fold 产出一致。
  */
-export function foldMemberBindings(events: readonly WorkflowRunEvent[]): Map<string, string> {
+export function foldMemberBindings(events: readonly MemberReuseScanEvent[]): Map<string, string> {
   const pool = new Map<string, string>();
+  /** wf2 step.started 的 stepIndex → name（step.settled 只带 stepIndex，关联回名字）。 */
+  const stepNames = new Map<number, string>();
+  const bind = (name: string, memberRecordId: string | undefined): void => {
+    if (memberRecordId === undefined) return;
+    if (!pool.has(name)) pool.set(name, memberRecordId);
+  };
   for (const event of events) {
-    if (event.type !== "agent-started") continue;
-    if (event.memberRecordId === undefined) continue;
-    if (!pool.has(event.agentName)) {
-      pool.set(event.agentName, event.memberRecordId);
+    switch (event.type) {
+      case "agent-started":
+        bind(event.agentName, event.memberRecordId);
+        break;
+      case "step.started":
+        stepNames.set(event.stepIndex, event.name);
+        bind(event.name, event.memberRecordId);
+        break;
+      case "step.settled": {
+        const name = stepNames.get(event.stepIndex);
+        if (name !== undefined) bind(name, event.memberRecordId);
+        break;
+      }
+      default:
+        break;
     }
   }
   return pool;

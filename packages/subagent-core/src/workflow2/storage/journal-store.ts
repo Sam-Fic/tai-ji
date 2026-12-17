@@ -25,6 +25,8 @@ import { createHash } from "node:crypto";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { getSessionWorkflowRunsDir } from "@taiji/shared/session-store-paths";
 import { resolveSessionStoreBase } from "../../execution/assembly/store-base.ts";
+import { notifyJournalAppended } from "../../execution/persistence/journal-notify.ts";
+import { acquireLockSync } from "../../shared/file-lock.ts";
 import { NotRegularFileError, openRegularFileSync } from "../../shared/regular-file.ts";
 import { JournalCorruptedError, type WorkflowRunEvent } from "../domain/types.ts";
 import { Workflow2Error } from "../engine/errors.ts";
@@ -52,9 +54,21 @@ const SHA256_DISPLAY_CHARS = 16;
 
 // ── 路径推导（唯一入口；禁止在消费方手拼路径）────────────────────────────────
 
+/** runs 目录内的 run journal 路径（`<runsDir>/<runId>.jsonl`；路径拼装单点）。 */
+export function workflowRunJournalPathIn(runsDir: string, runId: string): string {
+  return join(runsDir, `${runId}.jsonl`);
+}
+
 /** run journal 文件绝对路径（`<dataDir>/ext-sessions/<rootSid>/workflow/runs/<runId>.jsonl`）。 */
 export function workflowRunJournalPath(rootSessionId: string, runId: string, dataDir?: string): string {
-  return join(getSessionWorkflowRunsDir(rootSessionId, resolveSessionStoreBase(dataDir)), `${runId}.jsonl`);
+  return workflowRunJournalPathIn(getSessionWorkflowRunsDir(rootSessionId, resolveSessionStoreBase(dataDir)), runId);
+}
+
+/** journal 文件名派生 runId（fileKey = basename 去掉 `.jsonl` 后缀）。 */
+function runIdOfJournalPath(journalPath: string): string {
+  const name = basename(journalPath);
+  const suffix = ".jsonl";
+  return name.endsWith(suffix) ? name.slice(0, -suffix.length) : name;
 }
 
 /** run journal 跨进程锁目录路径（瞬态；仅 resume 毫秒级临界区存在）。 */
@@ -134,6 +148,11 @@ export class JournalWriter {
         // 而不是一条裸 EACCES（tray/命令层无法从 fs 错误推导下一步）。
         throw storageFault(err, "workflow journal", this.filePath, "write");
       }
+      // [event-push-channel W-P1] run 域落盘提交点推送：fileKey = runId（journal 文件名
+      // `<runId>.jsonl` 派生），payload = 完整信封（seq/ts 已分配）。推送在落盘成功后、
+      // append 链内发起；监听者异常由 notifyJournalAppended 内吞，不反噬落盘主链
+      //（丢帧由消费方 seq 缺口补读收敛）。
+      notifyJournalAppended("run", runIdOfJournalPath(this.filePath), [envelope]);
       return envelope;
     });
     // 链条吸收失败（后续事件仍按序尝试；调用方经自身 run 得知失败）。
@@ -150,6 +169,71 @@ export class JournalWriter {
   close(): void {
     this.closed = true;
   }
+}
+
+// ── 非活跃 run 的安全追加写门（宿主直写记录事件：model.overridden 等）──────────
+
+/** 进程内 per-journal 追加队列（前一个失败不阻塞后一个；队列清空即出表）。 */
+const appendChains = new Map<string, Promise<void>>();
+
+function serializeJournalAppend<T>(journalPath: string, op: () => Promise<T>): Promise<T> {
+  const prev = appendChains.get(journalPath) ?? Promise.resolve();
+  const run = prev.then(op, op);
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  appendChains.set(journalPath, tail);
+  void tail.then(() => {
+    if (appendChains.get(journalPath) === tail) appendChains.delete(journalPath);
+  });
+  return run;
+}
+
+/**
+ * 非活跃 wf2 run journal 的安全事件追加（宿主侧 model.overridden 等记录事件直写入口）。
+ *
+ * 并发安全：① 同进程并发调用经 appendChains 按 journalPath 串行排队；② 跨进程经
+ * acquireLockSync 独占 `<journalPath>.lock` 目录锁（ELOCKED 单次失败，不等待不重试，
+ * 映射为 Workflow2Error lock_held）；③ 锁内严格重读 journal 后才用 events.length + 1
+ * 分配 seq——锁外读到的 seq 一律作废（两个并发写者读同一事件数会落出同 seq 双行 →
+ * journal 永久 stream_corrupted）。写前不创建缺首帧的 journal：文件缺失/损坏由严格读
+ * 抛出（零写入）。
+ *
+ * 约束：本入口与 engine.editJournal 同协议（非活跃 run 写门）。活跃 run 的权威写者
+ * 是引擎 runtime.writer，调用方须按 run 生命周期分流，不得对活跃运行中的 run 走本
+ * 入口（同 seq 双写风险）。
+ */
+export async function appendWorkflowJournalEvent(
+  journalPath: string,
+  event: PendingEvent,
+): Promise<WorkflowRunEvent> {
+  return serializeJournalAppend(journalPath, async () => {
+    let release: (() => void) | undefined;
+    try {
+      release = acquireLockSync(journalPath);
+    } catch (err) {
+      if (errCodeOf(err) === "ELOCKED") {
+        throw new Workflow2Error(
+          "lock_held",
+          `journal for ${runIdOfJournalPath(journalPath)} is locked by another process (${workflowRunLockPath(journalPath)}); retry after the holder finishes`,
+        );
+      }
+      throw err;
+    }
+    try {
+      // 锁内严格重读：events 经 seq 严格 +1 校验，末条 seq 即 max seq（空数组不可达——
+      // 严格读对空流硬拒）。下一 seq = max seq + 1。
+      const events = readJournalEvents(journalPath);
+      const lastSeq = events[events.length - 1]?.seq ?? 0;
+      const writer = new JournalWriter(journalPath, lastSeq + 1);
+      const envelope = await writer.append(event);
+      await writer.flush();
+      return envelope;
+    } finally {
+      release();
+    }
+  });
 }
 
 // ── 读取与自愈（读侧唯一入口；resume / status / 对账共用）────────────────────

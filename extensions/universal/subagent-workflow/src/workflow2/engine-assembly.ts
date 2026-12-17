@@ -104,6 +104,7 @@ export {
 	_resetWorkflow2AssemblyForTest,
 	getWorkflow2Assembly,
 	requireRootSessionId,
+	unbindRootSessionId,
 } from "./assembly-slot.ts";
 
 /** 本世代宿主钩子登记（factory 期由 setupWorkflow2Lifecycle 调用；reload 后由新世代覆盖）。 */

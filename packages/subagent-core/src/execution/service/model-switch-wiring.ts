@@ -11,7 +11,16 @@
 //     生产实装）——与派发链同一裁决单点与窗口实例解析。
 
 import type { SubagentRecordStore } from "../persistence/record-store.ts";
-import { findRunSettledEvent, scanRunEvents } from "../persistence/run-event-journal.ts";
+import {
+  findRunSettledEvent,
+  findWorkflow2RunSettledEvent,
+  resolveRunEventJournal,
+  scanRunJournal,
+  workflow2JournalPathFor,
+} from "../persistence/run-event-journal.ts";
+import type { ModelOverride } from "../domain/record-model.ts";
+import { isWorkflowRunId } from "../../workflow2/domain/ids.ts";
+import { appendWorkflowJournalEvent } from "../../workflow2/storage/journal-store.ts";
 import type { EnginePort } from "../engine/port.ts";
 import { resolveEngineRouteId } from "../engine/common/session-view-service.ts";
 import { resolveWorkflowWindowEnginePort } from "../engine/routing.ts";
@@ -36,13 +45,54 @@ export const MODEL_SWITCH_MEMBER_LIST_LIMIT = 500;
  * await（写入前拦截）。
  */
 export async function assertRunNotTerminalForSwitch(runId: string): Promise<void> {
-  const events = await scanRunEvents(runId);
-  const settled = findRunSettledEvent(events);
+  const scan = await scanRunJournal(runId);
+  if (scan.format === "wf2") {
+    const settled = findWorkflow2RunSettledEvent(scan.events);
+    if (settled === undefined) return;
+    throw new Error(
+      `workflow run 已终局（${settled.outcome ?? "settled"}），无后续步骤可应用模型覆盖，` +
+        `不可切换（runId=${runId}）`,
+    );
+  }
+  const settled = findRunSettledEvent(scan.events);
   if (settled === undefined) return;
   throw new Error(
     `workflow run 已终局（${settled.outcome ?? "settled"}），无后续步骤可应用模型覆盖，` +
       `不可切换（runId=${runId}）`,
   );
+}
+
+/**
+ * run 级模型覆盖持久化（setModel 步骤③写侧）：
+ * - wf2 runId（isWorkflowRunId）：旧 `.record.jsonl` journal 已退役——写 workflow2
+ *   journal 的 `model.overridden` 事件（安全追加写门：进程内串行 + 跨进程锁 + 锁内
+ *   重读分配 seq；活跃 run 的权威写者仍是引擎 runtime.writer，由引擎侧 setModel 承接）；
+ * - 旧 runId：既有 `.record.jsonl` journal `model-override` 事件（行为不变）。
+ */
+export async function persistRunOverrideForSwitch(runId: string, override: ModelOverride): Promise<void> {
+  if (isWorkflowRunId(runId)) {
+    const journalPath = workflow2JournalPathFor(runId);
+    if (journalPath === undefined) {
+      throw new Error(
+        `workflow2 journal path not resolvable for ${runId}: rootSessionId anchor unbound (before initSession). ` +
+          `Recovery: call setPiWorkflowRootSessionId(sid) at session_start, then retry setModel.`,
+      );
+    }
+    await appendWorkflowJournalEvent(journalPath, {
+      type: "model.overridden",
+      provider: override.ref.provider,
+      modelId: override.ref.modelId,
+      ...(override.thinkingLevel !== undefined ? { thinkingLevel: override.thinkingLevel } : {}),
+    });
+    return;
+  }
+  const { journal } = resolveRunEventJournal();
+  await journal.append(runId, {
+    type: "model-override",
+    model: { provider: override.ref.provider, modelId: override.ref.modelId },
+    ...(override.thinkingLevel !== undefined ? { thinkingLevel: override.thinkingLevel } : {}),
+    ts: override.setAt,
+  });
 }
 
 /**

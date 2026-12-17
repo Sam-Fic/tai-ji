@@ -7943,7 +7943,7 @@
     },
     {
       "id": "E2E-WF2-01",
-      "summary": "workflow 终态重写 trunk 真机探针（T1 workflow_run 端到端 + T2 batch/abort）：pi -ne --mode rpc + 进程内 mock LLM（零凭证零 token），判定单文件 journal 契约（9 事件 seq 因果序、run.logged 200 硬帽、零 toolCalls 内联、legacy .record.jsonl 拒读）、通知 WorkflowResultContract 全字段与 wf-done:<runId> 幂等键、workflow_control 控制面（/workflows 命令通道）与 collect_results、batch 部分成功 partially_succeeded、abort→terminal(cancelled) 在途步骤原子收敛、仅 3 workflow 工具注册与 /workflows 命令面可用",
+      "summary": "workflow 终态重写 trunk 真机探针（T1 workflow_run 端到端 + T2 并发 batch/abort）：pi -ne --mode rpc + 进程内 mock LLM（零凭证零 token），判定单文件 journal 契约（9 事件 seq 因果序、run.logged 200 硬帽、零 toolCalls 内联、legacy .record.jsonl 拒读）、通知 WorkflowResultContract 全字段与 wf-done:<runId> 幂等键、workflow_control 控制面（/workflows 命令通道）与 collect_results、并发 batch 部分成功 partially_succeeded、abort→terminal(cancelled) 在途步骤原子收敛、已退役工具 subagent_batch / workflow_script 调用 isError 与 /workflows /subagents /subagent-model 三命令注册可查",
       "scope": [
         "scripts/probes/workflow-redesign/**"
       ],

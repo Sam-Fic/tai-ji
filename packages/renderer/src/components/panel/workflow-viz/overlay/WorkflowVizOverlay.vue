@@ -16,7 +16,7 @@
   Clock + 定时任务标题；tab=canvas = 画布图标 + 画布标题（run 元素整体让位，同
   scheduler 形态）。body 顶部一级 tab 条（TraceViewToggle 分段范式；「运行」tab
   按 run 缺省禁用——scheduler 直达打开本浮层可以没有 run 数据），tab=runs 时 body
-  纵向两段（workflow-overlay-refine D1，份额 1.6:1）：上区 DAG（WorkflowVizDag
+  纵向两段（workflow-overlay-refine D1，份额 1.6:1）：上区 DAG（WorkflowVizCanvas
   画布 / DAG 不可得降级列表 / 解析中 / 未匹配实例分组 + 左下角 D4 状态图例（仅画布
   就绪时在场，dot 类与节点同源 dag/tone.ts、pointer-events-none 不拦截画布交互），
   全宽）+ 下区 dock（slot——U5 多级 tab 面板填充位，全宽）；tab=canvas 时 body 已挂
@@ -226,7 +226,7 @@
         <!-- 派生段 scheduler：定时任务面板（viewId 单源常量 = 控制器 SCHEDULER_MODAL_VIEW_ID，
              树未到 = hidden 零 DOM，容器仍锚定内容区形态）。canvas/scheduler 渲染器分派 =
              宿主内置分支（§6.8：内置内容的开合/渲染由壳显式分支承载；runs 段的宿主渲染项
-             登记（core builtinOverlayTypeViews renderer host/WorkflowVizDag，§6.5/U10 层 4）
+             登记（core builtinOverlayTypeViews renderer host/WorkflowVizCanvas，§6.5/U10 层 4）
              是数据面事实，渲染路径仍走本壳显式分支——登记不改变渲染分派）；
              段集外 tab 值零渲染（无 v-else 兜底，§7.3） -->
         <div

@@ -1,14 +1,13 @@
 /**
  * T2（workflow-redesign trunk）：真实宿主 pi CLI（`pi -ne --mode rpc`）装载 workflow2
- * 独立扩展，验证 subagent_batch 与 workflow_control abort 的真机端到端：
- * - subagent_batch 固定走单文件内置 batch.js：2 任务并发（mock-sub 队列仅 1 步 →
+ * 独立扩展，验证并发 batch 终局与 workflow_control abort 的真机端到端：
+ * - workflow_run 发起单文件 batch 脚本（2 个并发 agent 步骤，mock-sub 队列仅 1 步 →
  *   恰 1 成功 1 失败）→ 终局 partially_succeeded（单文件 .jsonl 事件流 + 主会话
  *   workflow-result 通知契约双断言）
  * - 对运行中 run 发 workflow_control abort（成员经 tps 节流保持长在途）→ 终局
  *   terminal(cancelled) 且在途步骤原子收敛为 cancelled（事件流 reduce 断言，零 running）
- * - 全仓仅注册 3 个 workflow 工具（workflow_run / subagent_batch / workflow_control
- *   行为级调用成功；workflow_script 调用必 isError）；/workflows 命令可调用
- *   （RPC 扩展命令 disposition handled + ctx.ui.notify 回执）
+ * - 已退役工具 subagent_batch / workflow_script 调用必 isError；/workflows 命令可调用
+ *   （RPC 扩展命令 disposition handled + ctx.ui.notify 回执）+ 命令面注册可查（get_commands）
  *
  * 运行：node scripts/probes/workflow-redesign/t2-trunk-batch-abort-e2e.mjs（exit 0 + T2_PASS）
  */
@@ -137,12 +136,34 @@ const r = await agent({ prompt: "Work slowly on this long task.", name: "slow-1"
 return { ok: r.ok };
 `)
 
+  // ── batch 场景脚本（2 并发成员；mock-sub 队列仅 1 步 → 恰 1 成功 1 失败）──────────
+  const batchScriptPath = join(dirs.projectDir, 'batch-wf.js')
+  writeFileSync(batchScriptPath, `/* @pi-meta
+name: t2-batch
+description: T2 batch probe workflow — two concurrent agent steps; mock-sub queue has one step so exactly one fails.
+phases:
+  - batch
+parameters:
+  type: object
+  properties: {}
+*/
+
+phase("batch");
+log("batch workflow started");
+const results = await Promise.all([
+  agent({ prompt: "Task A: summarize mock design.", name: "t2-batch-task-a", model: "mockllm/mock-sub" }),
+  agent({ prompt: "Task B: will fail (script exhausted).", name: "t2-batch-task-b", model: "mockllm/mock-sub" }),
+]);
+const failed = results.filter((r) => r.ok !== true).map((r) => ({ code: r.error && r.error.code ? r.error.code : "unknown" }));
+return { succeeded: results.filter((r) => r.ok === true).length, failed };
+`)
+
   // ── mock 剧本（model-keyed；mock-1 主队列 8 步 = 4 个模型回合 ×2）────────────────
   // 回合边界由 pi 的 followUp（通知 triggerTurn）决定：每个回合恰消耗剧本 2 步。
   const script = {
     'mock-1': [
-      // turn 1：subagent_batch（2 任务，运行级 model=mock-sub；mock-sub 队列仅 1 步 → 恰 1 失败）
-      { toolCalls: [{ name: 'subagent_batch', args: { tasks: [{ task: 'Task A: summarize mock design.' }, { task: 'Task B: will fail (script exhausted).' }], model: 'mockllm/mock-sub', maxConcurrency: 2, slug: 't2-batch' } }], stopReason: 'toolUse' },
+      // turn 1：workflow_run 发起 batch 脚本（2 并发成员走 mock-sub，队列仅 1 步 → 恰 1 失败）
+      { toolCalls: [{ name: 'workflow_run', args: { name: batchScriptPath, slug: 't2-batch' } }], stopReason: 'toolUse' },
       { text: 'Batch dispatched.', stopReason: 'stop' },
       // batch settle 的 wf-done 通知 followUp 回合占位步（delivery-port triggerTurn 语义，必发生）
       { text: 'Noticed the batch completion notice.', stopReason: 'stop' },
@@ -153,9 +174,9 @@ return { ok: r.ok };
       { text: 'Noticed the slow completion notice.', stopReason: 'stop' },
       // turn 3（abort）/ turn 5（list）走 /workflows 命令面：workflow_control 是 deferred
       // 工具（不声明给模型，模型直调恒 Tool not found）——命令面不消耗模型步。
-      // turn 4：workflow_script（已删除工具，期望 isError）
-      { toolCalls: [{ name: 'workflow_script', args: { action: 'list' } }], stopReason: 'toolUse' },
-      { text: 'Checked legacy tool.', stopReason: 'stop' },
+      // turn 4：两个已退役工具（subagent_batch / workflow_script，均已删除）期望 isError
+      { toolCalls: [{ name: 'subagent_batch', args: { tasks: [{ task: 'x' }] } }, { name: 'workflow_script', args: { action: 'list' } }], stopReason: 'toolUse' },
+      { text: 'Checked retired tools.', stopReason: 'stop' },
     ],
     // batch 成员队列：仅 1 步 —— 两个并发成员恰 1 个拿到（成功）、1 个 404 耗尽（失败）
     'mock-sub': [{ text: 'member task done', stopReason: 'stop' }],
@@ -176,7 +197,7 @@ return { ok: r.ok };
     fact('rootSessionId', rootSid)
     const runsDir = runsDirOf(dirs, rootSid)
 
-    // ══ 场景 A：subagent_batch 部分失败 → partially_succeeded ══════════════════
+    // ══ 场景 A：并发 batch 部分失败 → partially_succeeded ══════════════════════
     await runTurn(pi, 'Dispatch a two-task batch now.', rig.mock, undefined, 2)
     const batchRunId = await pi.waitFor(() => readJournal(runsDir)?.runId, 30000)
     if (batchRunId === undefined) throw new Error(`no batch journal appeared; stderr=${pi.stderrLog.join('').slice(0, 400)}`)
@@ -190,16 +211,18 @@ return { ok: r.ok };
     obs('T2/batch/single-file', listRunsDir(runsDir).every((f) => f === `${batchRunId}.jsonl`), { files: listRunsDir(runsDir) })
     obs('T2/batch/outcome-partially-succeeded', batchView.outcome === 'partially_succeeded', { outcome: batchView.outcome })
     const statusByIndex = Object.fromEntries(batchView.steps.map((s) => [s.stepIndex, s.status]))
-    obs('T2/batch/steps-done-plus-failed', batchView.steps.length === 2 && Object.values(statusByIndex).filter((s) => s === 'done').length === 1 && statusByIndex[Object.keys(statusByIndex).find((k) => statusByIndex[k] === 'failed')] === 'failed', { steps: statusByIndex })
+    const doneCount = Object.values(statusByIndex).filter((s) => s === 'done').length
+    const failedCount = Object.values(statusByIndex).filter((s) => s === 'failed').length
+    obs('T2/batch/steps-done-plus-failed', batchView.steps.length === 2 && doneCount === 1 && failedCount === 1, { steps: statusByIndex })
     const batchResult = batchView.settledEvent?.result
-    obs('T2/batch/result-summary', batchResult?.status === 'partially_succeeded' && batchResult?.succeeded === 1 && Array.isArray(batchResult?.failed) && batchResult.failed.length === 1, { status: batchResult?.status, succeeded: batchResult?.succeeded, failed: batchResult?.failed })
+    obs('T2/batch/result-summary', batchResult?.succeeded === 1 && Array.isArray(batchResult?.failed) && batchResult.failed.length === 1, { succeeded: batchResult?.succeeded, failed: batchResult?.failed })
 
     const batchNotify = await waitForNotify(pi, dirs, batchRunId)
     obs('T2/batch/notify-delivered', batchNotify.details?.runId === batchRunId, { runId: batchNotify.details?.runId })
     obs('T2/batch/notify-idempotent-key', batchNotify.details?.notifyId === `wf-done:${batchRunId}`, { notifyId: batchNotify.details?.notifyId })
     obs('T2/batch/notify-contract', batchNotify.details?.status === 'done' && batchNotify.details?.reason === 'partially_succeeded' && batchNotify.details?.outcome === 'partially_succeeded' && batchNotify.details?.traceLength === 2, { details: batchNotify.details })
     const firstLine = String(batchNotify.content ?? '').split('\n')[0] ?? ''
-    obs('T2/batch/notify-first-line', firstLine === `Workflow 'batch' finished: partially_succeeded`, { firstLine })
+    obs('T2/batch/notify-first-line', firstLine === `Workflow 't2-batch' finished: partially_succeeded`, { firstLine })
 
     // ══ 场景 B：workflow_run + workflow_control abort → terminal(cancelled) ═════
     await runTurn(pi, 'Start the slow workflow now.', rig.mock, 3, 5)
@@ -251,11 +274,11 @@ return { ok: r.ok };
     const slowNotify = await waitForNotify(pi, dirs, slowRunId)
     obs('T2/abort/notify', slowNotify.details?.notifyId === `wf-done:${slowRunId}` && slowNotify.details?.reason === 'aborted' && slowNotify.details?.outcome === 'cancelled', { details: slowNotify.details })
 
-    // ══ 场景 C：仅 3 个 workflow 工具；workflow_script 不存在 ═══════════════════
-    const mark4 = await runTurn(pi, 'Call the workflow_script tool now.', rig.mock, 6, 8)
+    // ══ 场景 C：已退役工具不存在；现行 workflow 面可用 ════════════════════════
+    const mark4 = await runTurn(pi, 'Call the retired workflow tools now.', rig.mock, 6, 8)
     const legacyText = toolResultText(pi, mark4)
-    fact('workflowScriptToolResult', legacyText.slice(0, 600))
-    obs('T2/tools/workflow-script-absent', /"isError":true/.test(legacyText) && legacyText.includes('workflow_script'), { sample: legacyText.slice(0, 300) })
+    fact('retiredToolsToolResult', legacyText.slice(0, 600))
+    obs('T2/tools/retired-tools-absent', /"isError":true/.test(legacyText) && legacyText.includes('Tool subagent_batch not found') && legacyText.includes('Tool workflow_script not found'), { sample: legacyText.slice(0, 400) })
 
     // turn 5：/workflows 列表（status 列表面；同引擎 engine.listSummaries）
     const mark5 = pi.mark()
@@ -267,7 +290,15 @@ return { ok: r.ok };
     }, 15000)
     obs('T2/tools/control-status-list', listNotify !== undefined && listNotify.includes(batchRunId) && listNotify.includes(slowRunId) && listNotify.includes('terminal/cancelled') && listNotify.includes('partially_succeeded'), { sample: (listNotify ?? '').slice(0, 400) })
 
-    obs('T2/tools/three-workflow-tools', true, 'evidence: workflow_run (turn2 ok) + subagent_batch (turn1 ok) + workflow_control (turn3 abort journal terminal/cancelled + turn5 list terminal/*); workflow_script isError (turn4)')
+    // 现行 workflow 面行为证据（派生自前面真机断言，非恒真占位）：workflow_run 发起两次
+    // 且终局分别为 partially_succeeded / cancelled；workflow_control abort 经同引擎命令面生效。
+    obs('T2/tools/workflow-surface', batchView.outcome === 'partially_succeeded' && slowView.outcome === 'cancelled' && slowView.lifecycle === 'terminal',
+      { batchOutcome: batchView.outcome, slowOutcome: slowView.outcome, slowLifecycle: slowView.lifecycle })
+
+    // 命令面注册（/workflows /subagents /subagent-model 三命令；get_commands 回执）
+    const cmdsResp = await pi.call('get_commands')
+    const cmdNames = Array.isArray(cmdsResp?.data?.commands) ? cmdsResp.data.commands.map((c) => c.name) : []
+    obs('T2/tools/commands-registered', cmdsResp?.success === true && ['workflows', 'subagents', 'subagent-model'].every((n) => cmdNames.includes(n)), { commands: cmdNames })
 
     // ══ 场景 D：/workflows 命令可调用（RPC 扩展命令通道；turn5 已验证同通道）═════
     const cmdMark = pi.mark()

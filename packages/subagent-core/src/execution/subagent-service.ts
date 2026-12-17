@@ -71,6 +71,7 @@ import { runModelSwitchAggregate } from "./service/run-model-switch-aggregate.ts
 import {
   assertRunNotTerminalForSwitch,
   listAcceptedMemberRunIdsForSwitch,
+  persistRunOverrideForSwitch,
   resolveMemberEnginePortForSwitch,
 } from "./service/model-switch-wiring.ts";
 // [R4] ExecutionMode / ForkDepthExceededError / DEFAULT_AGENT_NAME / WorktreeHandle 消费
@@ -117,8 +118,8 @@ import type { MemberReviveOutcome } from "./service/workflow-dispatch.ts";
 // persistence/run-event-journal.ts（同域读侧折叠原语），直连同址。
 import {
   latestModelOverride,
-  resolveRunEventJournal,
-  scanRunEvents,
+  latestWorkflow2ModelOverride,
+  scanRunJournal,
 } from "./persistence/run-event-journal.ts";
 // [H3/R4] 域 #6/#7/#12/#14/#15 聚合（run 域执行编排）+ [D-R4-1] 拆分的 workflow 族
 // 聚合（executeWorkflowAgent 派发链）+ [2026-09-13 design-code-sync] 拆出的 chat 域
@@ -557,8 +558,11 @@ export class SubagentService {
         // 负缓存只短路 journal 重扫：切换发生时 setModelOverride 写内存表在前，
         // getModelOverride 内存命中先于本函数，负缓存不遮蔽任何内存写。
         if (this.overrideRebuildNegativeCache.has(runId)) return undefined;
-        const events = await scanRunEvents(runId);
-        const folded = latestModelOverride(events);
+        const scan = await scanRunJournal(runId);
+        const folded =
+          scan.format === "wf2"
+            ? latestWorkflow2ModelOverride(scan.events)
+            : latestModelOverride(scan.events);
         if (folded === undefined) {
           // 空载登记（loadedRuns 形态）：后续派发不再重扫该 run 的 journal。
           this.overrideRebuildNegativeCache.add(runId);
@@ -1013,15 +1017,7 @@ export class SubagentService {
         // journal 单点 append（同实例 keyed 缓存 + seq 单调分配，W1 seq 契约；与
         // 转移事件的 seq 交错合法）。失败上抛 → setModel 报错应答（§7.5 覆盖持久化
         // 行：内存覆盖仍生效——内存写先于本调用）。
-        persistRunOverride: async (runId, override) => {
-          const { journal } = resolveRunEventJournal();
-          await journal.append(runId, {
-            type: "model-override",
-            model: { provider: override.ref.provider, modelId: override.ref.modelId },
-            ...(override.thinkingLevel !== undefined ? { thinkingLevel: override.thinkingLevel } : {}),
-            ts: override.setAt,
-          });
-        },
+        persistRunOverride: (runId, override) => persistRunOverrideForSwitch(runId, override),
       },
       target,
       model,

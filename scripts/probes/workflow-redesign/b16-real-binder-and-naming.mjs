@@ -9,7 +9,8 @@
 // ① RFL 9/9（主调/重试段游标、Fix 拼接模式、第二轮 occurrence 归零）且零未归属
 // ② 原生 .agents/workflows/{dev-merge-gates,pr-lifecycle,merge}.js 24/24 全绑定
 //    （dev 9 / pr 10 / merge 5，与 run/agent-writepoint-reconciliation-r3.md 对账），
-//    RFL 5 点 + batch 1 点合计 36/36
+//    RFL 5 点 + 并行多维审查 reviewer 调用点单点扇出 3 实例同 callSiteId（原 batch.js
+//    3/3 扇出断言随 batch.js 退役迁至现行生产者脚本）
 // ③ rescueOnce/dispatchReviewer/runAggregator/runFixGroups/main 零 phase 泄漏；
 //    dev 零 `main · 转发`、pr 零 `runCrFixOnce · 转发`；全集卡名零 `*` 零 L<行>:<列>
 // ④ failFastAgent 静态 callerPhases=[Review,Fix]，开跑前两列各一张待触发转发卡且零实例
@@ -106,7 +107,6 @@ function allTitlesOf(canvas) {
 }
 
 const RFL_PATH = join(repo, 'packages', 'subagent-core', 'workflows', 'review-fix-loop.js')
-const BATCH_PATH = join(repo, 'packages', 'subagent-core', 'workflows', 'batch.js')
 const WF_DIR = join(repo, '.agents', 'workflows')
 const AGENTS_PRESENT = existsSync(join(WF_DIR, 'dev-merge-gates.js'))
 
@@ -193,13 +193,7 @@ const AGENTS_PRESENT = existsSync(join(WF_DIR, 'dev-merge-gates.js'))
   obs('b16.rfl.zero-star-zero-lcol', titles.every((t) => !t.includes('*') && !/L\d+:\d+/.test(t)), `titles=${JSON.stringify(titles)}`)
 }
 
-// ── ② 原生技能流 24 写点全绑定（dev 9 / pr 10 / merge 5）+ batch 1 点 = 36/36 ──
-{
-  const batchSk = parseCallSiteSkeleton(readFileSync(BATCH_PATH, 'utf8'))
-  const batchBinder = createCallSiteBinder(batchSk)
-  const batchBound = [0, 1, 2].map((i) => batchBinder.bind({ phase: 'batch', phaseOccurrenceIndex: 0, stepName: `b12fan-task-${i}` }))
-  obs('b16.batch.3of3', JSON.stringify(batchBound) === JSON.stringify([1, 1, 1]), `bound=${JSON.stringify(batchBound)}`)
-}
+// ── ② 原生技能流 24 写点全绑定（dev 9 / pr 10 / merge 5）+ 单点扇出（pr 视角）──
 
 let agentsBoundOk = true
 let agentsDetail = {}
@@ -254,6 +248,15 @@ if (AGENTS_PRESENT) {
     agentsBoundOk = agentsBoundOk && ok
     agentsDetail.pr = { sites: sk.callSites.length, bound }
     obs('b16.pr.10of10', ok, `bound=${JSON.stringify(bound)} expected=${JSON.stringify(sk.callSites.map((s) => s.callSiteId))}`)
+    // 单点扇出（原 batch.js 3/3 形态的现行承接）：并行多维审查的多个维度名只命中同一
+    // pattern 调用点（reviewer-<dim>-a1-r1），3 个运行实例全绑到同一 callSiteId。
+    const reviewerSite = sk.callSites.find((s) => (s.patternSegments ?? [])[0] === 'reviewer-')
+    const reviewerBinds = reviewerSite === undefined
+      ? []
+      : ['reviewer-cr-a1-r1', 'reviewer-arch-a1-r1', 'reviewer-test-a1-r1'].map((stepName) =>
+          binder.bind({ phase: reviewerSite.phase ?? '', phaseOccurrenceIndex: 0, stepName }))
+    obs('b16.pr.fanout-single-site', reviewerSite !== undefined && JSON.stringify(reviewerBinds) === JSON.stringify([2, 2, 2]),
+      `site=${String(reviewerSite?.callSiteId)} binds=${JSON.stringify(reviewerBinds)}`)
     const fixPhase = sk.phases.find((p) => p.startsWith('分组并行修复'))
     const contentFixes = sk.callSites.filter((s) => (s.patternSegments ?? []).includes('commit-content-fix-r'))
     const cursor = [0, 1, 2].map((i) => binder.bind({ phase: fixPhase, phaseOccurrenceIndex: i < 2 ? 0 : 1, stepName: i < 2 ? `commit-content-fix-r1-a${i + 1}` : 'commit-content-fix-r2-a1' }))
@@ -324,7 +327,7 @@ if (AGENTS_PRESENT) {
 
 // ── ⑤ 首帧与磁盘原生产物调用点序一致（同源重解析逐 callSite 稳定）──
 {
-  const sources = [RFL_PATH, BATCH_PATH, ...(AGENTS_PRESENT ? ['dev-merge-gates.js', 'pr-lifecycle.js', 'merge.js'].map((f) => join(WF_DIR, f)) : [])]
+  const sources = [RFL_PATH, ...(AGENTS_PRESENT ? ['dev-merge-gates.js', 'pr-lifecycle.js', 'merge.js'].map((f) => join(WF_DIR, f)) : [])]
   let stable = true
   const detail = []
   for (const path of sources) {

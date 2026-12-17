@@ -1,6 +1,6 @@
 /**
  * B10（branch-templates-compat）：review-fix-loop 新沙箱实跑 + suggestion_ids 真校验闭环
- * + 通知首行脚本终局诚实披露 + _shared import 冲突 fail-fast。
+ * + 通知首行脚本终局诚实披露 + 本地 require 现有 helper 冲突 fail-fast。
  *
  * 真实宿主 pi CLI（pi -ne --mode rpc）+ mock LLM + mkdtemp 全隔离。断言面
  * （acceptance.md B10 + 任务书）：
@@ -16,7 +16,8 @@
  * ③ aggregator 缺台账（must_fix>0 无 must_fix_ids）→ 带因重试一次仍缺 → 脚本
  *   aggregator-failure 终局 → workflow-result 通知首行含 [script: terminated=aggregator-failure]
  *   与防偷懒收尾提示（非误导性裸 done），流程中止（无 fix 阶段步骤）；
- * ④ _shared import 冲突 → 沙箱静态检查 fail-fast 拒载（isError + 零 journal）。
+ * ④ 本地 require 现有 helper（review-fix-loop-utils.cjs）→ 沙箱静态检查 fail-fast 拒载
+ *    （isError + 零 journal）。
  *
  * 运行：node scripts/probes/workflow-redesign/b10-heavy-scripts-sandbox.mjs（exit 0 + B10_PASS）
  */
@@ -162,7 +163,7 @@ You review the target and return the structured verdict.
   // 场景① R1(clean 0/0)｜场景② R1(1+2) → agg(台账) → fixer → R2(对账 0/0) → agg2(空)｜场景③ R1(1MF) → agg(缺陷) → agg-retry(缺陷)
   const script = {
     'mock-1': [
-      // turn 1：poison 脚本（_shared 本地 require → 静态检查拒载）
+      // turn 1：poison 脚本（本地 require 现有 helper → 静态检查拒载）
       { toolCalls: [{ name: 'workflow_run', args: { name: '<<POISON>>', slug: 'b10-poison' } }], stopReason: 'toolUse' },
       { text: 'Poison rejected.', stopReason: 'stop' },
       // turn 2：RFL 零 issue
@@ -186,16 +187,19 @@ You review the target and return the structured verdict.
   }
 
   const poisonPath = join(dirs.projectDir, 'poison-wf.js')
+  // 现存 helper 作为被拒对象（_shared/agent-refs.cjs 已随 B13 退役）：静态检查的
+  // local require 禁令与目标文件是否存在无关，用真实存在的单文件契约外依赖作靶。
+  const poisonHelperPath = join(repo, 'packages', 'subagent-core', 'workflows', 'review-fix-loop-utils.cjs')
   writeFileSync(poisonPath, `/* @pi-meta
 name: poison-wf
-description: B10 negative probe — local _shared require must be rejected by the sandbox static check.
+description: B10 negative probe — local require of an existing helper must be rejected by the sandbox static check.
 phases: [work]
 parameters:
   type: object
   properties: {}
 */
 
-const refs = require("./_shared/agent-refs.cjs");
+const refs = require(${JSON.stringify(poisonHelperPath)});
 phase("work");
 return { refs: typeof refs };
 `)
@@ -225,7 +229,7 @@ return { refs: typeof refs };
       }
     }
 
-    // ══ 场景 ④：_shared import 冲突 → fail-fast 拒载 ══════════════════
+    // ══ 场景 ④：本地 require 现有 helper 冲突 → fail-fast 拒载 ═══════════
     const mark1 = await runTurn(pi, 'Run the poison workflow now.')
     const res1 = toolResults(pi, mark1)
     obs('B10/poison-rejected', /"isError":true/.test(res1) && /(local require|static check|sandbox)/i.test(res1), { hit: res1.slice(0, 260) })

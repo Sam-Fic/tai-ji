@@ -16,7 +16,7 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { assembleWorkflow2, bindWorkflow2Factory, getWorkflow2Assembly, requireRootSessionId } from "../engine-assembly.ts";
+import { assembleWorkflow2, bindRootSessionId, bindWorkflow2Factory, getWorkflow2Assembly, requireRootSessionId } from "../engine-assembly.ts";
 import { setupWorkflow2Lifecycle } from "../lifecycle.ts";
 
 /** 合法 pi session id 形态（resolvePiWorkflowRunsDir 过 isPiSessionId 同域校验）。 */
@@ -297,6 +297,10 @@ describe("session_shutdown / session_tree：全部 running 中断（单条失败
 		expect(interruptRun).toHaveBeenCalledTimes(2);
 		expect(interruptRun).toHaveBeenCalledWith(ROOT_SESSION_ID, SWEPT_RUN_ID, "shutdown", "session shutdown / tree navigation");
 		expect(interruptRun).toHaveBeenCalledWith(ROOT_SESSION_ID, DONE_RUN_ID, "shutdown", "session shutdown / tree navigation");
+		// 非 reload 关闭后 rootSessionId 解绑（stale 绑定不可读）；下方 session_tree 断言
+		// 前重绑以模拟 shutdown 未发生的同会话内边沿。
+		expect(() => requireRootSessionId()).toThrow();
+		bindRootSessionId(harness.ctx);
 
 		interruptRun.mockClear();
 		await fire(harness.handlers, "session_shutdown", { type: "session_shutdown", reason: "reload" }, harness.ctx);
