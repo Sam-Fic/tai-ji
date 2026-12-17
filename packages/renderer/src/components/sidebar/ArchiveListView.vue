@@ -153,13 +153,13 @@
           <div class="relative flex h-full w-[58px] shrink-0 items-center justify-end gap-[2px]">
             <span
               class="shrink-0 font-mono text-[length:var(--text-2xs)] leading-[1.55] text-neutral-dim"
-              :class="purgeConfirmingId === entry.sessionId ? 'opacity-0' : 'group-hover/row:opacity-0 group-focus-within/row:opacity-0'"
+              :class="purgeConfirmingId === entry.sessionId ? 'opacity-0' : 'group-hover/row:opacity-0 group-focus-visible/row:opacity-0'"
               :data-testid="`archive-row-time-${entry.sessionId}`"
             >{{ formatRelativeTime(Date.parse(entry.archivedAt)) }}</span>
             <!-- 悬停双钮（D10：恢复 accent / 彻底删除 danger 两段；覆盖右槽，名称构造性不受遮） -->
             <div
               class="absolute inset-0 justify-end gap-[2px]"
-              :class="purgeConfirmingId === entry.sessionId ? 'flex' : 'flex opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100'"
+              :class="purgeConfirmingId === entry.sessionId ? 'flex' : 'pointer-events-none flex opacity-0 group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-focus-visible/row:pointer-events-auto group-focus-visible/row:opacity-100'"
             >
               <Button
                 variant="ghost"

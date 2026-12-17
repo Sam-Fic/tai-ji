@@ -62,14 +62,15 @@
   </span>
 
   <!-- 右侧固定槽（用户裁决 2026-10-11）：定宽 58px = 悬停三钮（18px×3 + gap 2×2）宽，
-       点 + 时间右对齐常驻；悬停/聚焦时 meta 淡出、Actions 钮（默认 slot 注入，absolute
+       点 + 时间右对齐常驻；悬停/键盘 focus-visible 时 meta 淡出、Actions 钮（默认 slot 注入，absolute
        inset-0 覆盖本槽）淡入——显隐走 opacity，占位恒定零布局跳动；名称块在槽左缘截断，
-       钮构造性不遮名称。 -->
+       钮构造性不遮名称。焦点判据用 focus-visible 而非 focus-within：鼠标点击行后焦点落在行上，
+       focus-within 会令 meta 永久隐藏（focus-visible 只匹配键盘路径）。 -->
   <div class="relative flex h-full w-[58px] shrink-0 items-center justify-end gap-[8px]">
     <div
       class="flex items-center gap-[8px]"
       data-testid="session-meta"
-      :class="confirming ? 'opacity-0' : 'group-hover/item:opacity-0 group-focus-within/item:opacity-0'"
+      :class="confirming ? 'opacity-0' : 'group-hover/item:opacity-0 group-focus-visible/item:opacity-0'"
     >
       <!-- 7px 状态 icon（原名称左侧位右移至此）：unread(未读替换) / spinning(accent 空心环，静态) /
            hollow(空心圆) / waiting / error / done / stopped / dead / 空。未读为替换式：
