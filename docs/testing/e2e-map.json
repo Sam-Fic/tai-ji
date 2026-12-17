@@ -8382,6 +8382,27 @@
       "owner": "scripts/",
       "authority": "scripts/test-related.mjs",
       "note": "R2 态：测试基建（ADR-0190 白名单⑤⑦同族，非运行时机制），不进产品包 / runtime bundle；行为契约（包归属规则 / 聚合退出码 / related-ok 锚 / No test files found 与 integration-fs-pool 门控 warning）定稿于脚本头注释（authority = 脚本本体）。端到端真跑 vitest related 的自检 = realtime-file-refresh acceptance T9（node scripts/test-related.mjs <三文件> → exit 0 + related-ok + 门控 warning），按需手动触发、不进 CI 固定环节。"
+    },
+    {
+      "id": "E2E-BATCH-16",
+      "summary": "workflow 派发成员事实单元层：findRunningMembers 前置核实（绑定命中 + 内存 running 子集；idle / record 不可达 / 未命中排除）+ 同名成员 inFlight fail-fast（并行同名 / resume 重派双成因恢复指引）+ MF-6 record id 三出口透传（成功 / 池获取失败早退 / 引擎死亡 swallow）——L1 单测资产登记防漏",
+      "scope": [
+        "packages/subagent-core/src/execution/service/workflow-dispatch.ts",
+        "packages/subagent-core/src/execution/service/member-reuse-pool.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/workflow-dispatch-member-facts.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "cd packages/subagent-core && pnpm vitest run src/execution/__tests__/workflow-dispatch-member-facts.test.ts",
+      "owner": "packages/subagent-core",
+      "authority": "docs/TEST-STRATEGY.md",
+      "note": "R2 态（按改动范围触发）：pre-commit e2e-map --staged 防漏登记 + on-diff 消费。mock 型 harness（workflow-dispatch-pending-harness + registerMemberRecord 注入式 io），零 mkdtemp 零门控——纯单测池资产。触发条件 = workflow-dispatch 派发链 / 成员复用绑定池任一 diff。断言本质 = resume 前置核实只判内存存活态（磁盘 stale-running 不越权猜测）+ inFlight 同名唯一 fail-fast 零 spawn + record.id 随结果透传（journal step 帧 memberRecordId 数据源）。"
     }
   ]
 }
