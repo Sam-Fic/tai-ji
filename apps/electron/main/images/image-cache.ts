@@ -52,6 +52,11 @@ const GLOBAL_SOFT_CAP_MB = 512
 /** 孤儿目录龄阈值（天）：mtime 判定，活跃 session 目录 mtime 持续刷新。 */
 const ORPHAN_AGE_DAYS = 30
 
+/** 原子写 tmp 名随机后缀：base36 表示，去 "0." 前缀取 8 字符。 */
+const TMP_RANDOM_RADIX = 36
+const TMP_RANDOM_SLICE_START = 2
+const TMP_RANDOM_SLICE_END = 10
+
 /** 单 session 图片缓存 size 帽：64MB。 */
 export const IMAGE_CACHE_SESSION_MAX_BYTES = SESSION_CACHE_MAX_MB * BYTES_PER_MB
 
@@ -92,15 +97,16 @@ export interface ImageCacheDirs {
  * （调用方把单图失败降级 invalid，不阻断批内其他图）。
  */
 function writeCacheFileAtomic(filePath: string, bytes: Buffer): void {
-  const tmpPath = `${filePath}.${process.pid}-${Math.random().toString(36).slice(2, 10)}.tmp`
+  const tmpPath = `${filePath}.${process.pid}-${Math.random().toString(TMP_RANDOM_RADIX).slice(TMP_RANDOM_SLICE_START, TMP_RANDOM_SLICE_END)}.tmp`
   try {
     writeFileSync(tmpPath, bytes)
     renameSync(tmpPath, filePath)
   } catch (e) {
     try {
       rmSync(tmpPath, { force: true })
-    } catch {
-      // tmp 清理失败不掩盖原始写入错误（上抛的 e 是主因）
+    } catch (cleanupError) {
+      // 清理失败不掩盖原始写入错误（上抛的 e 是主因）——仅留痕降级。
+      console.warn('[image-cache] failed to remove tmp file after write error:', cleanupError)
     }
     throw e
   }

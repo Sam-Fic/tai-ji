@@ -32,6 +32,10 @@ export const REDACTED_MASK = "***REDACTED***";
 
 /** 长高熵串最小长度（与 findings F09-1 / base-tool-enhance 口径一致）。 */
 const LONG_TOKEN_MIN_LENGTH = 32;
+/** base64 长度取模单位。 */
+const BASE64_CHUNK_MODULUS = 4;
+/** 可解码 base64 显形的最小字符数（过短不判凭据）。 */
+const MIN_DECODED_CREDENTIAL_LENGTH = 8;
 
 /** 前缀型 token：前缀保留（类型可辨），值整体遮蔽。`sk-ant-` 必须先于 `sk-`。 */
 const PREFIX_TOKEN_SOURCE = "\\b(sk-ant-|sk-|github_pat_|gh[pousr]_|xox[baprs]-|glpat-|AIza|hf_|r8_|npm_|AKIA|ASIA)[A-Za-z0-9_-]{8,}";
@@ -85,27 +89,27 @@ const AUTH_SCHEME_WORDS = new Set(["bearer", "basic", "digest", "negotiate", "to
  * 只做「形态存在」判定，不做掩码替换。
  */
 const SECRET_FORM_PROBES: readonly RegExp[] = [
-	new RegExp(PREFIX_TOKEN_SOURCE),
-	new RegExp(MASKED_TOKEN_SOURCE),
-	new RegExp(BEARER_SOURCE, "i"),
-	new RegExp(ASSIGNMENT_SOURCE, "i"),
-	new RegExp(PEM_BLOCK_SOURCE),
+  new RegExp(PREFIX_TOKEN_SOURCE),
+  new RegExp(MASKED_TOKEN_SOURCE),
+  new RegExp(BEARER_SOURCE, "i"),
+  new RegExp(ASSIGNMENT_SOURCE, "i"),
+  new RegExp(PEM_BLOCK_SOURCE),
 ];
 
 /** 文本是否含任一凭据形态（base64 解码结果的判定入口）。 */
 function containsSecretForm(text: string): boolean {
-	return SECRET_FORM_PROBES.some((probe) => probe.test(text));
+  return SECRET_FORM_PROBES.some((probe) => probe.test(text));
 }
 
 /** 长串是否按密钥遮蔽：三字符类齐全才算高熵；纯 hex 不遮。 */
 function isHighEntropyLongToken(token: string): boolean {
-	if (PURE_HEX_PATTERN.test(token)) return false;
-	return /[A-Z]/.test(token) && /[a-z]/.test(token) && /[0-9]/.test(token);
+  if (PURE_HEX_PATTERN.test(token)) return false;
+  return /[A-Z]/.test(token) && /[a-z]/.test(token) && /[0-9]/.test(token);
 }
 
 /** PEM 块掩码：保留 BEGIN/END 骨架（便于识别类型），body 全遮。 */
 function maskPemBlock(label: string, end: string): string {
-	return `-----BEGIN ${label}PRIVATE KEY-----${REDACTED_MASK}${end}`;
+  return `-----BEGIN ${label}PRIVATE KEY-----${REDACTED_MASK}${end}`;
 }
 
 /**
@@ -115,16 +119,16 @@ function maskPemBlock(label: string, end: string): string {
  * 不当作被编码的凭据，避免把正常产物糊掉。
  */
 function maskIfEncodedSecret(token: string): string {
-	if (token.length % 4 !== 0) return token;
-	let decoded: string;
-	try {
-		decoded = Buffer.from(token, "base64").toString("utf8");
-	} catch {
-		return token;
-	}
-	if (decoded.length < 8) return token;
-	if (!/^[\x20-\x7e\s]+$/.test(decoded)) return token;
-	return containsSecretForm(decoded) ? REDACTED_MASK : token;
+  if (token.length % BASE64_CHUNK_MODULUS !== 0) return token;
+  let decoded: string;
+  try {
+    decoded = Buffer.from(token, "base64").toString("utf8");
+  } catch {
+    return token;
+  }
+  if (decoded.length < MIN_DECODED_CREDENTIAL_LENGTH) return token;
+  if (!/^[\x20-\x7e\s]+$/.test(decoded)) return token;
+  return containsSecretForm(decoded) ? REDACTED_MASK : token;
 }
 
 /**
@@ -133,13 +137,13 @@ function maskIfEncodedSecret(token: string): string {
  * 幂等：值已是掩码占位时原样返回（重复调用结果不变）。
  */
 function maskAssignment(match: string, keyWithDelimiter: string): string {
-	const value = match.slice(keyWithDelimiter.length);
-	if (NUMERIC_VALUE_PATTERN.test(value)) return match;
-	const quote = value.startsWith('"') ? '"' : value.startsWith("'") ? "'" : "";
-	const inner = quote === "" ? value : value.slice(1, -1);
-	if (inner === REDACTED_MASK) return match;
-	if (AUTH_SCHEME_WORDS.has(inner.toLowerCase())) return match;
-	return `${keyWithDelimiter}${quote}${REDACTED_MASK}${quote}`;
+  const value = match.slice(keyWithDelimiter.length);
+  if (NUMERIC_VALUE_PATTERN.test(value)) return match;
+  const quote = value.startsWith('"') ? '"' : value.startsWith("'") ? "'" : "";
+  const inner = quote === "" ? value : value.slice(1, -1);
+  if (inner === REDACTED_MASK) return match;
+  if (AUTH_SCHEME_WORDS.has(inner.toLowerCase())) return match;
+  return `${keyWithDelimiter}${quote}${REDACTED_MASK}${quote}`;
 }
 
 /**
@@ -147,37 +151,37 @@ function maskAssignment(match: string, keyWithDelimiter: string): string {
  * 纯函数、无状态、幂等（对已脱敏文本再跑一遍结果不变）。
  */
 export function redactSecrets(text: string): string {
-	if (text === "") return text;
-	let out = text;
-	// 已部分遮蔽的形态先处理：通用前缀规则不认 `*`，否则 `sk-****abcd` 会原样穿过。
-	// 幂等：已脱敏形态（`sk-***REDACTED***`）原样保留，不再叠一层掩码。
-	out = out.replace(MASKED_TOKEN_PATTERN, (match: string, prefix: string) => {
-		const visibleTail = match.slice(prefix.length).replace(/^\*+/, "");
-		return visibleTail.startsWith("REDACTED") ? match : `${prefix}${REDACTED_MASK}`;
-	});
-	out = out.replace(PEM_BLOCK_PATTERN, (_match, label: string, _body: string, end: string) => maskPemBlock(label, end));
-	out = out.replace(PREFIX_TOKEN_PATTERN, (_match, prefix: string) => `${prefix}${REDACTED_MASK}`);
-	out = out.replace(BEARER_PATTERN, `Bearer ${REDACTED_MASK}`);
-	out = out.replace(ASSIGNMENT_PATTERN, maskAssignment);
-	out = out.replace(BASE64_CANDIDATE_PATTERN, (token: string) => maskIfEncodedSecret(token));
-	out = out.replace(LONG_TOKEN_PATTERN, (token: string) => (isHighEntropyLongToken(token) ? REDACTED_MASK : token));
-	return out;
+  if (text === "") return text;
+  let out = text;
+  // 已部分遮蔽的形态先处理：通用前缀规则不认 `*`，否则 `sk-****abcd` 会原样穿过。
+  // 幂等：已脱敏形态（`sk-***REDACTED***`）原样保留，不再叠一层掩码。
+  out = out.replace(MASKED_TOKEN_PATTERN, (match: string, prefix: string) => {
+    const visibleTail = match.slice(prefix.length).replace(/^\*+/, "");
+    return visibleTail.startsWith("REDACTED") ? match : `${prefix}${REDACTED_MASK}`;
+  });
+  out = out.replace(PEM_BLOCK_PATTERN, (_match, label: string, _body: string, end: string) => maskPemBlock(label, end));
+  out = out.replace(PREFIX_TOKEN_PATTERN, (_match, prefix: string) => `${prefix}${REDACTED_MASK}`);
+  out = out.replace(BEARER_PATTERN, `Bearer ${REDACTED_MASK}`);
+  out = out.replace(ASSIGNMENT_PATTERN, maskAssignment);
+  out = out.replace(BASE64_CANDIDATE_PATTERN, (token: string) => maskIfEncodedSecret(token));
+  out = out.replace(LONG_TOKEN_PATTERN, (token: string) => (isHighEntropyLongToken(token) ? REDACTED_MASK : token));
+  return out;
 }
 
 /** 键名敏感判据（归一化后比对；`X-Api-Key` / `client_secret` / `apiKey` 同族）。 */
 const SENSITIVE_KEY_SUFFIXES: readonly string[] = [
-	"password",
-	"passwd",
-	"pwd",
-	"secret",
-	"token",
-	"apikey",
-	"accesskey",
-	"secretkey",
-	"privatekey",
-	"credential",
-	"authorization",
-	"cookie",
+  "password",
+  "passwd",
+  "pwd",
+  "secret",
+  "token",
+  "apikey",
+  "accesskey",
+  "secretkey",
+  "privatekey",
+  "credential",
+  "authorization",
+  "cookie",
 ];
 
 /** 递归深度上限：脚本结果可能很深，超过上限的子树按不可判定处理（整树遮蔽）。 */
@@ -185,47 +189,47 @@ const MAX_ECHO_DEPTH = 12;
 
 /** 键名是否指向凭据（宁可多遮：`skipToken` 这类键也会命中）。 */
 function isSensitiveKey(key: string): boolean {
-	const normalized = key.toLowerCase().replace(/[_-]/g, "");
-	return SENSITIVE_KEY_SUFFIXES.some((suffix) => normalized === suffix || normalized.endsWith(suffix));
+  const normalized = key.toLowerCase().replace(/[_-]/g, "");
+  return SENSITIVE_KEY_SUFFIXES.some((suffix) => normalized === suffix || normalized.endsWith(suffix));
 }
 
 /** 普通对象判据（自有原型或 null 原型；类实例/Date/Buffer 不深入改写形态）。 */
 function isPlainRecord(value: object): value is Record<string, unknown> {
-	const proto = Object.getPrototypeOf(value);
-	return proto === Object.prototype || proto === null;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
 }
 
 /** 记录级回显投影（`Record<string, unknown>` 形态的入参：脚本 args 等）。 */
 function redactEchoRecordEntries(record: Record<string, unknown>, depth: number, seen: WeakSet<object>): Record<string, unknown> {
-	const out: Record<string, unknown> = {};
-	for (const [key, entry] of Object.entries(record)) {
-		if (isSensitiveKey(key) && typeof entry !== "number" && typeof entry !== "boolean" && entry !== null) {
-			out[key] = REDACTED_MASK;
-			continue;
-		}
-		out[key] = walkEchoValue(entry, depth + 1, seen);
-	}
-	return out;
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(record)) {
+    if (isSensitiveKey(key) && typeof entry !== "number" && typeof entry !== "boolean" && entry !== null) {
+      out[key] = REDACTED_MASK;
+      continue;
+    }
+    out[key] = walkEchoValue(entry, depth + 1, seen);
+  }
+  return out;
 }
 
 function walkEchoValue(value: unknown, depth: number, seen: WeakSet<object>): unknown {
-	if (typeof value === "string") return redactSecrets(value);
-	if (typeof value !== "object" || value === null) return value;
-	if (depth >= MAX_ECHO_DEPTH) return REDACTED_MASK;
-	if (seen.has(value)) return REDACTED_MASK;
-	seen.add(value);
-	if (Array.isArray(value)) {
-		const out = value.map((entry) => walkEchoValue(entry, depth + 1, seen));
-		seen.delete(value);
-		return out;
-	}
-	if (!isPlainRecord(value)) {
-		seen.delete(value);
-		return value;
-	}
-	const out = redactEchoRecordEntries(value, depth, seen);
-	seen.delete(value);
-	return out;
+  if (typeof value === "string") return redactSecrets(value);
+  if (typeof value !== "object" || value === null) return value;
+  if (depth >= MAX_ECHO_DEPTH) return REDACTED_MASK;
+  if (seen.has(value)) return REDACTED_MASK;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    const out = value.map((entry) => walkEchoValue(entry, depth + 1, seen));
+    seen.delete(value);
+    return out;
+  }
+  if (!isPlainRecord(value)) {
+    seen.delete(value);
+    return value;
+  }
+  const out = redactEchoRecordEntries(value, depth, seen);
+  seen.delete(value);
+  return out;
 }
 
 /**
@@ -235,15 +239,15 @@ function walkEchoValue(value: unknown, depth: number, seen: WeakSet<object>): un
  * 序列化进 `details` / 通知正文 / status 文本。
  */
 export function redactForEcho(value: unknown): unknown {
-	return walkEchoValue(value, 0, new WeakSet<object>());
+  return walkEchoValue(value, 0, new WeakSet<object>());
 }
 
 /** 步骤信封回显投影（成功信封的 value/rawText、失败信封的 error.message）。 */
 function redactStepEnvelopeEcho(envelope: StepOutcomeEnvelope): StepOutcomeEnvelope {
-	if (!envelope.ok) {
-		return { ...envelope, error: { ...envelope.error, message: redactSecrets(envelope.error.message) } };
-	}
-	return { ...envelope, value: redactForEcho(envelope.value), rawText: redactSecrets(envelope.rawText) };
+  if (!envelope.ok) {
+    return { ...envelope, error: { ...envelope.error, message: redactSecrets(envelope.error.message) } };
+  }
+  return { ...envelope, value: redactForEcho(envelope.value), rawText: redactSecrets(envelope.rawText) };
 }
 
 /**
@@ -254,31 +258,31 @@ function redactStepEnvelopeEcho(envelope: StepOutcomeEnvelope): StepOutcomeEnvel
  * 通知 details）的实际载体，必须过滤；时间戳/计数/模型名等结构字段原样保留。
  */
 export function redactRunViewEcho(view: WorkflowRun): WorkflowRun {
-	const steps = new Map<number, Step>();
-	for (const [index, step] of view.steps) {
-		steps.set(index, {
-			...step,
-			...(step.result !== undefined ? { result: redactStepEnvelopeEcho(step.result) } : {}),
-			...(step.error !== undefined ? { error: redactSecrets(step.error) } : {}),
-		});
-	}
-	return {
-		...view,
-		spec: {
-			...view.spec,
-			args: redactEchoRecordEntries(view.spec.args, 0, new WeakSet<object>()),
-			scriptSource: redactSecrets(view.spec.scriptSource),
-		},
-		logs: view.logs.map((entry): RunLogEntry => ({ ...entry, message: redactSecrets(entry.message) })),
-		steps,
-		...(view.settlement !== undefined
-			? {
-				settlement: {
-					...view.settlement,
-					...(view.settlement.result !== undefined ? { result: redactForEcho(view.settlement.result) } : {}),
-					...(view.settlement.error !== undefined ? { error: redactSecrets(view.settlement.error) } : {}),
-				},
-			}
-			: {}),
-	};
+  const steps = new Map<number, Step>();
+  for (const [index, step] of view.steps) {
+    steps.set(index, {
+      ...step,
+      ...(step.result !== undefined ? { result: redactStepEnvelopeEcho(step.result) } : {}),
+      ...(step.error !== undefined ? { error: redactSecrets(step.error) } : {}),
+    });
+  }
+  return {
+    ...view,
+    spec: {
+      ...view.spec,
+      args: redactEchoRecordEntries(view.spec.args, 0, new WeakSet<object>()),
+      scriptSource: redactSecrets(view.spec.scriptSource),
+    },
+    logs: view.logs.map((entry): RunLogEntry => ({ ...entry, message: redactSecrets(entry.message) })),
+    steps,
+    ...(view.settlement !== undefined
+      ? {
+        settlement: {
+          ...view.settlement,
+          ...(view.settlement.result !== undefined ? { result: redactForEcho(view.settlement.result) } : {}),
+          ...(view.settlement.error !== undefined ? { error: redactSecrets(view.settlement.error) } : {}),
+        },
+      }
+      : {}),
+  };
 }

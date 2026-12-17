@@ -20,7 +20,7 @@
  *
  * 运行：node scripts/probes/workflow-redesign/b10-heavy-scripts-sandbox.mjs（exit 0 + B10_PASS）
  */
-import { writeFileSync, mkdirSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { writeFileSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { register } from 'node:module'
 import {
@@ -232,7 +232,7 @@ return { refs: typeof refs };
     obs('B10/poison-zero-journal', !existsSync(runsDir) || readdirSync(runsDir).length === 0, { files: existsSync(runsDir) ? readdirSync(runsDir) : [] })
 
     // ══ 场景 ①：0 issue → 零修复批次 clean 收敛 ═══════════════════════
-    const mark2 = await runTurn(pi, 'Start the clean review-fix-loop now.')
+    await runTurn(pi, 'Start the clean review-fix-loop now.')
     const cleanRunId = await pi.waitFor(() => readJournal(runsDir)?.runId, 30000)
     if (cleanRunId === undefined) throw new Error(`no clean journal appeared; stderr=${pi.stderrLog.join('').slice(0, 400)}`)
     fact('cleanRunId', cleanRunId)
@@ -246,7 +246,7 @@ return { refs: typeof refs };
     if (cleanRunDir) rflRunDirs.push(cleanRunDir)
 
     // ══ 场景 ②：2+1 issues 一批修复后 clean + suggestion_ids 真校验 ════
-    const mark3 = await runTurn(pi, 'Start the review-fix-loop with findings now.')
+    await runTurn(pi, 'Start the review-fix-loop with findings now.')
     const fixRunId = await pi.waitFor(() => {
       const files = existsSync(runsDir) ? readdirSync(runsDir).filter((f) => f.endsWith('.jsonl') && !f.endsWith('.record.jsonl') && f !== `${cleanRunId}.jsonl`) : []
       return files.length === 1 ? files[0].replace(/\.jsonl$/, '') : undefined
@@ -275,7 +275,7 @@ return { refs: typeof refs };
     }
 
     // ══ 场景 ③：aggregator 台账缺陷 → terminated 首行披露 + 流程中止 ═══
-    const mark4 = await runTurn(pi, 'Start the review-fix-loop with a ledger-defect aggregator now.')
+    await runTurn(pi, 'Start the review-fix-loop with a ledger-defect aggregator now.')
     const defectRunId = await pi.waitFor(() => {
       const files = existsSync(runsDir) ? readdirSync(runsDir).filter((f) => f.endsWith('.jsonl') && !f.endsWith('.record.jsonl') && f !== `${cleanRunId}.jsonl` && f !== `${fixRunId}.jsonl`) : []
       return files.length === 1 ? files[0].replace(/\.jsonl$/, '') : undefined

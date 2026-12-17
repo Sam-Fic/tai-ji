@@ -19,7 +19,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
-  registerTsHook, repo,
+  registerTsHook,
   makeFakePorts,
   journalPathOf, readEvents, waitForEvent,
   obs, fact, finish,
@@ -28,7 +28,7 @@ import { importProbeModules } from './b18-lib.mjs'
 
 registerTsHook()
 const M = await importProbeModules()
-const { Workflow2Engine, parseCallSiteSkeleton, reduce, deriveWorkflowCanvas, deriveCanvasEdges } = M
+const { Workflow2Engine, parseCallSiteSkeleton, deriveWorkflowCanvas, deriveCanvasEdges } = M
 
 /** 骨架 + 派生的纯静态快照（regions 数 + 声明边数 + 前向边数）。 */
 function staticShape(source) {

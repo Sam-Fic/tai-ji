@@ -13,10 +13,9 @@
  * 运行：node scripts/probes/workflow-redesign/b8-batch-max-concurrency.mjs（exit 0 + B8_PASS）
  */
 import { existsSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
 import {
   createRigDirs, spawnPi, waitReady, rootSessionId, runsDirOf,
-  readJournal, cleanup, obs, fact, finish, waitIdle,
+  cleanup, obs, fact, finish, waitIdle,
 } from './_lib.mjs'
 import { startRigWithTps, readJournalById, reduceRun } from './t2-lib.mjs'
 
@@ -178,7 +177,7 @@ try {
     fact('capped-notify-followup', cappedNotifyDone)
 
     // ══ 场景 ④：不传 maxConcurrency → 6 全并行 ══════════════════════
-    const mark4 = await runTurn(pi, 'Dispatch the open six-task batch now.', rig.mock, 7)
+    await runTurn(pi, 'Dispatch the open six-task batch now.', rig.mock, 7)
     const openRunId = await pi.waitFor(() => {
       const files = existsSync(runsDir) ? readdirSync(runsDir).filter((f) => f.endsWith('.jsonl') && !f.endsWith('.record.jsonl') && f !== `${cappedRunId}.jsonl`) : []
       return files.length === 1 ? files[0].replace(/\.jsonl$/, '') : undefined

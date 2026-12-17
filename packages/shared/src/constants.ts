@@ -146,7 +146,7 @@ export const RENAME_INSTRUCTION_MAX_LENGTH = 2000 as const
  * 超大目录（vendor/构建产物）无上界传输。SSOT 在 shared（E6 契约单源），runtime 截断
  * 与前端提示共用此值。
  */
-// eslint-disable-next-line no-magic-numbers -- remote-host-parity 设计标定上限，依据见上方 JSDoc
+ 
 export const LIST_DIR_MAX_ENTRIES: number = 2000
 
 /**

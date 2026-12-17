@@ -43,16 +43,23 @@ const STORAGE_DIR_MODE = 0o700;
 /** spill 完整性判据文件名后缀（`<spill 文件>.sha256`，内容 = 64 位 hex + `\n`）。 */
 export const SPILL_DIGEST_SUFFIX = ".sha256";
 
+/** 倒数第二行偏移（撕裂尾判定）。 */
+const PENULTIMATE_LINE_OFFSET = 2;
+/** spill 预览最大字符数。 */
+const SPILL_PREVIEW_MAX_CHARS = 200;
+/** sha256 摘要回显截断长度。 */
+const SHA256_DISPLAY_CHARS = 16;
+
 // ── 路径推导（唯一入口；禁止在消费方手拼路径）────────────────────────────────
 
 /** run journal 文件绝对路径（`<dataDir>/ext-sessions/<rootSid>/workflow/runs/<runId>.jsonl`）。 */
 export function workflowRunJournalPath(rootSessionId: string, runId: string, dataDir?: string): string {
-	return join(getSessionWorkflowRunsDir(rootSessionId, resolveSessionStoreBase(dataDir)), `${runId}.jsonl`);
+  return join(getSessionWorkflowRunsDir(rootSessionId, resolveSessionStoreBase(dataDir)), `${runId}.jsonl`);
 }
 
 /** run journal 跨进程锁目录路径（瞬态；仅 resume 毫秒级临界区存在）。 */
 export function workflowRunLockPath(journalPath: string): string {
-	return `${journalPath}.lock`;
+  return `${journalPath}.lock`;
 }
 
 // ── 事件构造（seq 由 writer 分配；调用方只提供载荷）─────────────────────────
@@ -69,25 +76,25 @@ type DistributiveOmit<T, K extends keyof never> = T extends unknown ? Omit<T, K>
  * appendFileSync（单行 + '\n'），await 仅保证调用方观察到的完成顺序 = 落盘顺序。
  */
 export class JournalWriter {
-	/** 已分配的最高 seq（下一事件 = seq + 1）。 */
-	private nextSeq: number;
-	private readonly filePath: string;
-	private chain: Promise<void> = Promise.resolve();
-	private closed = false;
+  /** 已分配的最高 seq（下一事件 = seq + 1）。 */
+  private nextSeq: number;
+  private readonly filePath: string;
+  private chain: Promise<void> = Promise.resolve();
+  private closed = false;
 
-	// 显式字段赋值而非 TS 参数属性：strip-only 运行时（裸 Node 加载轻量探针）不支持
-	// 参数属性变换，构造形态保持与本文件其余字段声明同风格。
-	constructor(filePath: string, nextSeq: number) {
-		this.filePath = filePath;
-		this.nextSeq = nextSeq;
-	}
+  // 显式字段赋值而非 TS 参数属性：strip-only 运行时（裸 Node 加载轻量探针）不支持
+  // 参数属性变换，构造形态保持与本文件其余字段声明同风格。
+  constructor(filePath: string, nextSeq: number) {
+    this.filePath = filePath;
+    this.nextSeq = nextSeq;
+  }
 
-	/** 当前下一 seq（分配在链式闭包内：排队中事件尚未消费 seq；失败已回退）。 */
-	get pendingSeq(): number {
-		return this.nextSeq;
-	}
+  /** 当前下一 seq（分配在链式闭包内：排队中事件尚未消费 seq；失败已回退）。 */
+  get pendingSeq(): number {
+    return this.nextSeq;
+  }
 
-	/**
+  /**
 	 * 追加一条事件（内部完成 seq/ts 分配、单行序列化、串行落盘）。
 	 * resolve 值 = 已落盘的完整信封（内存视图增量折叠与磁盘同源，禁止第二套 ts/seq）。
 	 *
@@ -96,53 +103,53 @@ export class JournalWriter {
 	 * stream_corrupted）。闭包外任何同步工作都会把「已分配未落盘」的 seq 泄漏进后续
 	 * 事件，并在载荷含 BigInt 等可结构化克隆但不可 JSON 序列化的值时同步 throw。
 	 */
-	append(event: PendingEvent): Promise<WorkflowRunEvent> {
-		if (this.closed) {
-			return Promise.reject(new Error(`journal writer closed: ${this.filePath}`));
-		}
-		const run = this.chain.then((): WorkflowRunEvent => {
-			const seq = this.nextSeq++;
-			const ts = Date.now();
-			const envelope = { v: ENVELOPE_VERSION, seq, ts, ...event } as WorkflowRunEvent;
-			let line: string;
-			try {
-				line = `${JSON.stringify(envelope)}\n`;
-			} catch (err) {
-				this.nextSeq = seq; // 未落盘即未消费：seq 回退，无断档。
-				throw new Workflow2Error(
-					"event_not_serializable",
-					storageFaultMessage(
-						`journal event payload is not JSON-serializable (${err instanceof Error ? err.message : String(err)})`,
-						"nothing was appended and the seq was returned to the writer",
-						"make the script return JSON-safe values (normalize BigInt / circular references before returning)",
-					),
-				);
-			}
-			try {
-				mkdirSync(dirname(this.filePath), { recursive: true, mode: STORAGE_DIR_MODE });
-				appendFileSync(this.filePath, line, { encoding: "utf8", mode: STORAGE_FILE_MODE });
-			} catch (err) {
-				this.nextSeq = seq; // 未落盘即未消费：seq 回退，无断档。
-				// 写面同样收敛成领域错误：调用方需要「现象/未做什么/恢复动作」，
-				// 而不是一条裸 EACCES（tray/命令层无法从 fs 错误推导下一步）。
-				throw storageFault(err, "workflow journal", this.filePath, "write");
-			}
-			return envelope;
-		});
-		// 链条吸收失败（后续事件仍按序尝试；调用方经自身 run 得知失败）。
-		this.chain = run.then(() => undefined, () => undefined);
-		return run;
-	}
+  append(event: PendingEvent): Promise<WorkflowRunEvent> {
+    if (this.closed) {
+      return Promise.reject(new Error(`journal writer closed: ${this.filePath}`));
+    }
+    const run = this.chain.then((): WorkflowRunEvent => {
+      const seq = this.nextSeq++;
+      const ts = Date.now();
+      const envelope = { v: ENVELOPE_VERSION, seq, ts, ...event } as WorkflowRunEvent;
+      let line: string;
+      try {
+        line = `${JSON.stringify(envelope)}\n`;
+      } catch (err) {
+        this.nextSeq = seq; // 未落盘即未消费：seq 回退，无断档。
+        throw new Workflow2Error(
+          "event_not_serializable",
+          storageFaultMessage(
+            `journal event payload is not JSON-serializable (${err instanceof Error ? err.message : String(err)})`,
+            "nothing was appended and the seq was returned to the writer",
+            "make the script return JSON-safe values (normalize BigInt / circular references before returning)",
+          ),
+        );
+      }
+      try {
+        mkdirSync(dirname(this.filePath), { recursive: true, mode: STORAGE_DIR_MODE });
+        appendFileSync(this.filePath, line, { encoding: "utf8", mode: STORAGE_FILE_MODE });
+      } catch (err) {
+        this.nextSeq = seq; // 未落盘即未消费：seq 回退，无断档。
+        // 写面同样收敛成领域错误：调用方需要「现象/未做什么/恢复动作」，
+        // 而不是一条裸 EACCES（tray/命令层无法从 fs 错误推导下一步）。
+        throw storageFault(err, "workflow journal", this.filePath, "write");
+      }
+      return envelope;
+    });
+    // 链条吸收失败（后续事件仍按序尝试；调用方经自身 run 得知失败）。
+    this.chain = run.then(() => undefined, () => undefined);
+    return run;
+  }
 
-	/** 等待全部在途写入完成（shutdown 收尾 / 测试断言前用）。 */
-	async flush(): Promise<void> {
-		await this.chain;
-	}
+  /** 等待全部在途写入完成（shutdown 收尾 / 测试断言前用）。 */
+  async flush(): Promise<void> {
+    await this.chain;
+  }
 
-	/** 关闭写入器（幂等；关闭后 append 拒绝）。 */
-	close(): void {
-		this.closed = true;
-	}
+  /** 关闭写入器（幂等；关闭后 append 拒绝）。 */
+  close(): void {
+    this.closed = true;
+  }
 }
 
 // ── 读取与自愈（读侧唯一入口；resume / status / 对账共用）────────────────────
@@ -154,10 +161,10 @@ export class JournalWriter {
  * @returns 全部有效事件（按 seq 升序）
  */
 export function readJournalEvents(filePath: string): WorkflowRunEvent[] {
-	const raw = readRegularFileText(filePath, "journal");
-	const lines = raw.split("\n");
-	healTornTail(filePath, raw, lines);
-	return parseJournalLines(lines, filePath);
+  const raw = readRegularFileText(filePath, "journal");
+  const lines = raw.split("\n");
+  healTornTail(filePath, raw, lines);
+  return parseJournalLines(lines, filePath);
 }
 
 /**
@@ -171,7 +178,7 @@ export function readJournalEvents(filePath: string): WorkflowRunEvent[] {
  * 使用，调用方归各自的结构化错误臂。
  */
 export function readJournalText(filePath: string): string {
-	return readRegularFileText(filePath, "journal");
+  return readRegularFileText(filePath, "journal");
 }
 
 /**
@@ -180,109 +187,109 @@ export function readJournalText(filePath: string): string {
  * 写侧不变量）。完整前缀零损失。
  */
 function healTornTail(filePath: string, raw: string, lines: string[]): void {
-	// 末段：split 后最后一段是末行之后的内容。文件以 \n 结尾时末段 = ""。
-	const lastSegment = lines[lines.length - 1];
-	const tornTail = lastSegment !== "";
-	if (!tornTail) return;
-	const candidate = lastSegment.trim();
-	let heal = false;
-	if (candidate === "") {
-		// 尾部空白（无换行结尾的空行）：截掉即可。
-		heal = true;
-	} else {
-		try {
-			JSON.parse(candidate);
-		} catch {
-			// 半行写入（SIGKILL）：截断到最后一个完整 \n。
-			heal = true;
-		}
-	}
-	if (heal) {
-		truncateToLastNewline(filePath, raw);
-		lines[lines.length - 1] = "";
-	} else {
-		normalizeMissingFinalNewline(filePath, raw);
-	}
+  // 末段：split 后最后一段是末行之后的内容。文件以 \n 结尾时末段 = ""。
+  const lastSegment = lines[lines.length - 1];
+  const tornTail = lastSegment !== "";
+  if (!tornTail) return;
+  const candidate = lastSegment.trim();
+  let heal = false;
+  if (candidate === "") {
+    // 尾部空白（无换行结尾的空行）：截掉即可。
+    heal = true;
+  } else {
+    try {
+      JSON.parse(candidate);
+    } catch {
+      // 半行写入（SIGKILL）：截断到最后一个完整 \n。
+      heal = true;
+    }
+  }
+  if (heal) {
+    truncateToLastNewline(filePath, raw);
+    lines[lines.length - 1] = "";
+  } else {
+    normalizeMissingFinalNewline(filePath, raw);
+  }
 }
 
 /** 逐行解析 + 流校验（seq 严格 +1、首帧 run.created、信封形态；中段损坏零写入硬拒）。 */
 function parseJournalLines(lines: readonly string[], filePath: string): WorkflowRunEvent[] {
-	const events: WorkflowRunEvent[] = [];
-	let prevSeq = 0;
-	for (let i = 0; i < lines.length; i++) {
-		const line = lines[i].trim();
-		if (line === "") continue;
-		const event = parseJournalLine(line, i, lines.length, lines[lines.length - 1] === "", filePath);
-		if (event.seq !== prevSeq + 1) {
-			throw new JournalCorruptedError(
-				storageFaultMessage(
-					`seq gap at line ${i + 1}: expected ${prevSeq + 1}, got ${event.seq}`,
-					"nothing was appended and the file was left untouched",
-					"restore a backup that has no gap; a seq gap means two writers interleaved or a line was removed, and appending further would make the stream permanently unreadable",
-				),
-			);
-		}
-		if (events.length === 0 && event.type !== "run.created") {
-			throw new JournalCorruptedError(
-				storageFaultMessage(
-					`first frame must be run.created, got ${event.type}`,
-					"nothing was appended and the file was left untouched",
-					"restore the journal from a backup; a stream without its first frame cannot be folded into a run",
-				),
-			);
-		}
-		prevSeq = event.seq;
-		events.push(event);
-	}
-	if (events.length === 0) {
-		throw new JournalCorruptedError(
-			storageFaultMessage(
-				`no valid events (missing first frame run.created): ${filePath}`,
-				"nothing was appended and the file was left untouched",
-				"restore the journal from a backup, or drop the file and accept that the run cannot be resumed",
-			),
-		);
-	}
-	return events;
+  const events: WorkflowRunEvent[] = [];
+  let prevSeq = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (line === "") continue;
+    const event = parseJournalLine(line, i, lines.length, lines[lines.length - 1] === "", filePath);
+    if (event.seq !== prevSeq + 1) {
+      throw new JournalCorruptedError(
+        storageFaultMessage(
+          `seq gap at line ${i + 1}: expected ${prevSeq + 1}, got ${event.seq}`,
+          "nothing was appended and the file was left untouched",
+          "restore a backup that has no gap; a seq gap means two writers interleaved or a line was removed, and appending further would make the stream permanently unreadable",
+        ),
+      );
+    }
+    if (events.length === 0 && event.type !== "run.created") {
+      throw new JournalCorruptedError(
+        storageFaultMessage(
+          `first frame must be run.created, got ${event.type}`,
+          "nothing was appended and the file was left untouched",
+          "restore the journal from a backup; a stream without its first frame cannot be folded into a run",
+        ),
+      );
+    }
+    prevSeq = event.seq;
+    events.push(event);
+  }
+  if (events.length === 0) {
+    throw new JournalCorruptedError(
+      storageFaultMessage(
+        `no valid events (missing first frame run.created): ${filePath}`,
+        "nothing was appended and the file was left untouched",
+        "restore the journal from a backup, or drop the file and accept that the run cannot be resumed",
+      ),
+    );
+  }
+  return events;
 }
 
 /** 单行解析：JSON.parse 失败按撕裂尾（最后一行）与中段损坏分诊；信封形态校验。 */
 function parseJournalLine(line: string, lineIdx: number, lineCount: number, lastLineEmpty: boolean, filePath: string): WorkflowRunEvent {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(line);
-	} catch (err) {
-		throw corruptedLineError(lineIdx, lineCount, lastLineEmpty, filePath, err);
-	}
-	const event = asWorkflowEvent(parsed);
-	if (event === undefined) {
-		throw new JournalCorruptedError(
-			storageFaultMessage(
-				`line ${lineIdx + 1} is not a v1 workflow event envelope`,
-				"nothing was appended and the file was left untouched",
-				"restore the journal from a backup; a foreign line means the file was rewritten by another producer",
-			),
-		);
-	}
-	return event;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch (err) {
+    throw corruptedLineError(lineIdx, lineCount, lastLineEmpty, filePath, err);
+  }
+  const event = asWorkflowEvent(parsed);
+  if (event === undefined) {
+    throw new JournalCorruptedError(
+      storageFaultMessage(
+        `line ${lineIdx + 1} is not a v1 workflow event envelope`,
+        "nothing was appended and the file was left untouched",
+        "restore the journal from a backup; a foreign line means the file was rewritten by another producer",
+      ),
+    );
+  }
+  return event;
 }
 
 /** JSON.parse 失败分诊：最后一行（含倒数第二行 + 末段空的形态）与中段损坏文案不同。 */
 function corruptedLineError(lineIdx: number, lineCount: number, lastLineEmpty: boolean, filePath: string, err: unknown): JournalCorruptedError {
-	const isLast = lineIdx === lineCount - 1 || (lineIdx === lineCount - 2 && lastLineEmpty);
-	if (isLast) {
-		// 不可达（撕裂尾已在上方自愈）；防御性归一为硬拒。
-		return new JournalCorruptedError(
-			storageFaultMessage(`torn tail parse failed: ${String(err)}`, "nothing was appended and the file was left untouched", `inspect the last bytes of ${filePath} (a half-written line from a killed writer); a complete event prefix can be recovered by truncating at the last newline`),
-		);
-	}
-	return new JournalCorruptedError(
-		storageFaultMessage(
-			`line ${lineIdx + 1} is not valid JSON (mid-stream corruption)`,
-			"the file was left byte-identical (no repair, no truncation, no append)",
-			`repair ${filePath} by hand or restore it from a backup; auto-repair is impossible because the missing events cannot be rebuilt`,
-		),
-	);
+  const isLast = lineIdx === lineCount - 1 || (lineIdx === lineCount - PENULTIMATE_LINE_OFFSET && lastLineEmpty);
+  if (isLast) {
+    // 不可达（撕裂尾已在上方自愈）；防御性归一为硬拒。
+    return new JournalCorruptedError(
+      storageFaultMessage(`torn tail parse failed: ${String(err)}`, "nothing was appended and the file was left untouched", `inspect the last bytes of ${filePath} (a half-written line from a killed writer); a complete event prefix can be recovered by truncating at the last newline`),
+    );
+  }
+  return new JournalCorruptedError(
+    storageFaultMessage(
+      `line ${lineIdx + 1} is not valid JSON (mid-stream corruption)`,
+      "the file was left byte-identical (no repair, no truncation, no append)",
+      `repair ${filePath} by hand or restore it from a backup; auto-repair is impossible because the missing events cannot be rebuilt`,
+    ),
+  );
 }
 
 // ── 读取前置与错误归一（存储读面唯一入口）─────────────────────────────────
@@ -291,18 +298,18 @@ function corruptedLineError(lineIdx: number, lineCount: number, lastLineEmpty: b
 type StorageFileRole = "journal" | "spill result";
 
 const ROLE_LABELS: Record<StorageFileRole, string> = {
-	journal: "workflow journal",
-	"spill result": "workflow spill result",
+  journal: "workflow journal",
+  "spill result": "workflow spill result",
 };
 
 /** 存储故障三段式文案（现象 / 未做什么 / 恢复动作）。 */
 function storageFaultMessage(what: string, notDone: string, recovery: string): string {
-	return `${what}; ${notDone}; Recovery: ${recovery}`;
+  return `${what}; ${notDone}; Recovery: ${recovery}`;
 }
 
 /** fs 错误 code 收窄（in 收窄，禁 as 断言）。 */
 function errCodeOf(err: unknown): string | undefined {
-	return err instanceof Error && "code" in err && typeof err.code === "string" ? err.code : undefined;
+  return err instanceof Error && "code" in err && typeof err.code === "string" ? err.code : undefined;
 }
 
 /**
@@ -316,29 +323,29 @@ function errCodeOf(err: unknown): string | undefined {
  * 不分局的原因：调用方能做的恢复动作相同（改权限 / 修挂载 / 换备份），细分 code 只增加词表。
  */
 function storageFault(err: unknown, role: string, filePath: string, operation: "read" | "write"): Error {
-	const code = errCodeOf(err) ?? "unknown";
-	const detail = err instanceof Error ? err.message : String(err);
-	const storageUnusable =
+  const code = errCodeOf(err) ?? "unknown";
+  const detail = err instanceof Error ? err.message : String(err);
+  const storageUnusable =
 		operation === "write" || code === "EACCES" || code === "EPERM" || code === "ENOSPC" || code === "EROFS" || code === "EIO";
-	if (storageUnusable) {
-		return new Workflow2Error(
-			"data_dir_unhealthy",
-			storageFaultMessage(
-				`${role} is not ${operation === "write" ? "writable" : "readable"} (${detail}): ${filePath}`,
-				operation === "write"
-					? "the event was not appended and nothing was deleted (the journal is byte-identical to before this attempt)"
-					: "nothing was read and nothing was modified",
-				`fix the permission bits on ${filePath} (or its parent directory, e.g. chmod u+rwx), free space, then retry; if the storage tree is mounted read-only, remount it read-write`,
-			),
-		);
-	}
-	return new JournalCorruptedError(
-		storageFaultMessage(
-			`${role} is unreadable (${detail}): ${filePath}`,
-			"nothing was read and nothing was modified",
-			"restore the file from a backup; a damaged journal cannot be rebuilt, so a new run is the only other path",
-		),
-	);
+  if (storageUnusable) {
+    return new Workflow2Error(
+      "data_dir_unhealthy",
+      storageFaultMessage(
+        `${role} is not ${operation === "write" ? "writable" : "readable"} (${detail}): ${filePath}`,
+        operation === "write"
+          ? "the event was not appended and nothing was deleted (the journal is byte-identical to before this attempt)"
+          : "nothing was read and nothing was modified",
+        `fix the permission bits on ${filePath} (or its parent directory, e.g. chmod u+rwx), free space, then retry; if the storage tree is mounted read-only, remount it read-write`,
+      ),
+    );
+  }
+  return new JournalCorruptedError(
+    storageFaultMessage(
+      `${role} is unreadable (${detail}): ${filePath}`,
+      "nothing was read and nothing was modified",
+      "restore the file from a backup; a damaged journal cannot be rebuilt, so a new run is the only other path",
+    ),
+  );
 }
 
 /**
@@ -354,92 +361,92 @@ function storageFault(err: unknown, role: string, filePath: string, operation: "
  *   （storageFault 分诊）。
  */
 function readRegularFileText(filePath: string, role: StorageFileRole): string {
-	const label = ROLE_LABELS[role];
-	let fd: number;
-	try {
-		fd = openRegularFileSync(filePath).fd;
-	} catch (err) {
-		if (err instanceof NotRegularFileError) {
-			throw new JournalCorruptedError(
-				storageFaultMessage(
-					`${label} path is not a regular file (${err.fileType}): ${filePath}`,
-					"nothing was read and nothing was modified (reading a FIFO/socket/device would block forever)",
-					`move the special file away and restore the real file from a backup; the ${role} cannot be served from a special file`,
-				),
-			);
-		}
-		const code = errCodeOf(err);
-		if (code === "ENOENT") {
-			throw new JournalCorruptedError(
-				storageFaultMessage(
-					`${label} file missing: ${filePath}`,
-					"nothing was read and nothing was written",
-					"restore the file from a backup; a missing journal cannot be rebuilt, so a new run is the only other path",
-				),
-			);
-		}
-		throw storageFault(err, label, filePath, "read");
-	}
-	try {
-		return readFileSync(fd, "utf8");
-	} catch (err) {
-		throw storageFault(err, label, filePath, "read");
-	} finally {
-		closeSync(fd);
-	}
+  const label = ROLE_LABELS[role];
+  let fd: number;
+  try {
+    fd = openRegularFileSync(filePath).fd;
+  } catch (err) {
+    if (err instanceof NotRegularFileError) {
+      throw new JournalCorruptedError(
+        storageFaultMessage(
+          `${label} path is not a regular file (${err.fileType}): ${filePath}`,
+          "nothing was read and nothing was modified (reading a FIFO/socket/device would block forever)",
+          `move the special file away and restore the real file from a backup; the ${role} cannot be served from a special file`,
+        ),
+      );
+    }
+    const code = errCodeOf(err);
+    if (code === "ENOENT") {
+      throw new JournalCorruptedError(
+        storageFaultMessage(
+          `${label} file missing: ${filePath}`,
+          "nothing was read and nothing was written",
+          "restore the file from a backup; a missing journal cannot be rebuilt, so a new run is the only other path",
+        ),
+      );
+    }
+    throw storageFault(err, label, filePath, "read");
+  }
+  try {
+    return readFileSync(fd, "utf8");
+  } catch (err) {
+    throw storageFault(err, label, filePath, "read");
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** 撕裂尾截断自愈：截到最后一个 \n（原地写，完整前缀零损失）。 */
 function truncateToLastNewline(filePath: string, raw: string): void {
-	const lastNewline = raw.lastIndexOf("\n");
-	const keepBytes = Buffer.byteLength(raw.slice(0, lastNewline + 1), "utf8");
-	const fd = openSync(filePath, "r+");
-	try {
-		ftruncateSync(fd, keepBytes);
-	} finally {
-		closeSync(fd);
-	}
+  const lastNewline = raw.lastIndexOf("\n");
+  const keepBytes = Buffer.byteLength(raw.slice(0, lastNewline + 1), "utf8");
+  const fd = openSync(filePath, "r+");
+  try {
+    ftruncateSync(fd, keepBytes);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** 完整 JSON 但缺 \n 的尾行：原地补 \n（写侧「追加恒从行首开始」不变量的恢复）。 */
 function normalizeMissingFinalNewline(filePath: string, raw: string): void {
-	const rawBytes = Buffer.byteLength(raw, "utf8");
-	const size = statSync(filePath).size;
-	if (size !== rawBytes) {
-		// 多字节字符边界（raw 按字符串读回与字节长度不一致的场景）：退回撕裂截断。
-		truncateToLastNewline(filePath, raw);
-		return;
-	}
-	const fd = openSync(filePath, "r+");
-	try {
-		ftruncateSync(fd, size);
-		appendFileSync(filePath, "\n", { encoding: "utf8" });
-	} finally {
-		closeSync(fd);
-	}
+  const rawBytes = Buffer.byteLength(raw, "utf8");
+  const size = statSync(filePath).size;
+  if (size !== rawBytes) {
+    // 多字节字符边界（raw 按字符串读回与字节长度不一致的场景）：退回撕裂截断。
+    truncateToLastNewline(filePath, raw);
+    return;
+  }
+  const fd = openSync(filePath, "r+");
+  try {
+    ftruncateSync(fd, size);
+    appendFileSync(filePath, "\n", { encoding: "utf8" });
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** 信封形态守卫（v/seq/ts/type 基本面；载荷形态交 reduce 校验）。 */
 function asWorkflowEvent(parsed: unknown): WorkflowRunEvent | undefined {
-	if (typeof parsed !== "object" || parsed === null) return undefined;
-	const record = parsed as Record<string, unknown>;
-	if (record.v !== ENVELOPE_VERSION) return undefined;
-	if (typeof record.seq !== "number" || !Number.isInteger(record.seq) || record.seq < 1) return undefined;
-	if (typeof record.ts !== "number") return undefined;
-	if (typeof record.type !== "string") return undefined;
-	return parsed as WorkflowRunEvent;
+  if (typeof parsed !== "object" || parsed === null) return undefined;
+  const record = parsed as Record<string, unknown>;
+  if (record.v !== ENVELOPE_VERSION) return undefined;
+  if (typeof record.seq !== "number" || !Number.isInteger(record.seq) || record.seq < 1) return undefined;
+  if (typeof record.ts !== "number") return undefined;
+  if (typeof record.type !== "string") return undefined;
+  return parsed as WorkflowRunEvent;
 }
 
 // ── 溢出（spill）─────────────────────────────────────────────────────────────
 
 /** 单 run 溢出文件名前缀（清扫按此前缀连带回收，含 resume 遗留的旧 part）。 */
 export function spillFileNamePrefix(runId: string): string {
-	return `wf-${runId}-`;
+  return `wf-${runId}-`;
 }
 
 /** 溢出文件名（`wf-<runId>-<part>.json`；part 由调用方按 run 内计数传入）。 */
 export function spillFilePath(artifactsDir: string, runId: string, part: number): string {
-	return join(artifactsDir, `${spillFileNamePrefix(runId)}${part}.json`);
+  return join(artifactsDir, `${spillFileNamePrefix(runId)}${part}.json`);
 }
 
 /**
@@ -451,53 +458,53 @@ export function spillFilePath(artifactsDir: string, runId: string, part: number)
  * 由调用方随同一事件落 journal（回放校验权威判据）；旁文件 .sha256 降级为诊断。
  */
 export function maybeSpill(
-	value: unknown,
-	artifactsDir: string,
-	runId: string,
-	part: number,
-	writeAtomic: (path: string, content: string) => void,
+  value: unknown,
+  artifactsDir: string,
+  runId: string,
+  part: number,
+  writeAtomic: (path: string, content: string) => void,
 ): { spillRef: string; preview: string; sha256: string } | undefined {
-	let serialized: string;
-	try {
-		serialized = JSON.stringify(value) ?? "";
-	} catch {
-		// 不可序列化（循环引用等）：内联降级为错误标记由调用方处理。
-		return undefined;
-	}
-	const bytes = Buffer.byteLength(serialized, "utf8");
-	if (bytes <= RESULT_SPILL_THRESHOLD_BYTES) return undefined;
-	const target = spillFilePath(artifactsDir, runId, part);
-	const content = `${serialized}\n`;
-	const sha256 = sha256Of(content);
-	mkdirSync(artifactsDir, { recursive: true, mode: STORAGE_DIR_MODE });
-	writeAtomic(target, content);
-	// 原子写原语的 tmp 文件按调用方 umask 落地（0o644），rename 后立即收紧到 0o600：
-	// 内容可含用户凭据，稳态不跟着 umask 放宽（窗口 = rename 到 chmod 之间）。
-	tightenFileMode(target);
-	writeAtomic(`${target}${SPILL_DIGEST_SUFFIX}`, `${sha256}\n`);
-	tightenFileMode(`${target}${SPILL_DIGEST_SUFFIX}`);
-	// preview 是回显面（journal/status 可见）：盘上原文保留作取证源，预览过脱敏。
-	return { spillRef: basename(target), preview: redactSecrets(serialized.slice(0, 200)), sha256 };
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(value) ?? "";
+  } catch {
+    // 不可序列化（循环引用等）：内联降级为错误标记由调用方处理。
+    return undefined;
+  }
+  const bytes = Buffer.byteLength(serialized, "utf8");
+  if (bytes <= RESULT_SPILL_THRESHOLD_BYTES) return undefined;
+  const target = spillFilePath(artifactsDir, runId, part);
+  const content = `${serialized}\n`;
+  const sha256 = sha256Of(content);
+  mkdirSync(artifactsDir, { recursive: true, mode: STORAGE_DIR_MODE });
+  writeAtomic(target, content);
+  // 原子写原语的 tmp 文件按调用方 umask 落地（0o644），rename 后立即收紧到 0o600：
+  // 内容可含用户凭据，稳态不跟着 umask 放宽（窗口 = rename 到 chmod 之间）。
+  tightenFileMode(target);
+  writeAtomic(`${target}${SPILL_DIGEST_SUFFIX}`, `${sha256}\n`);
+  tightenFileMode(`${target}${SPILL_DIGEST_SUFFIX}`);
+  // preview 是回显面（journal/status 可见）：盘上原文保留作取证源，预览过脱敏。
+  return { spillRef: basename(target), preview: redactSecrets(serialized.slice(0, SPILL_PREVIEW_MAX_CHARS)), sha256 };
 }
 
 // ── 溢出内容读取（回放依据唯一入口）─────────────────────────────────────
 
 /** 溢出文件完整性判据路径（`<spill 文件>.sha256`）。 */
 export function spillDigestPath(spillRef: string): string {
-	return `${spillRef}${SPILL_DIGEST_SUFFIX}`;
+  return `${spillRef}${SPILL_DIGEST_SUFFIX}`;
 }
 
 function sha256Of(content: string): string {
-	return createHash("sha256").update(content, "utf8").digest("hex");
+  return createHash("sha256").update(content, "utf8").digest("hex");
 }
 
 /** 权限收紧（尽力语义：失败不阻断写入，但不能静默——stderr 留一行痕迹）。 */
 function tightenFileMode(filePath: string): void {
-	try {
-		chmodSync(filePath, STORAGE_FILE_MODE);
-	} catch (err) {
-		process.stderr.write(`[journal-store] chmod 0o600 failed for ${filePath}: ${errCodeOf(err) ?? String(err)}\n`);
-	}
+  try {
+    chmodSync(filePath, STORAGE_FILE_MODE);
+  } catch (err) {
+    process.stderr.write(`[journal-store] chmod 0o600 failed for ${filePath}: ${errCodeOf(err) ?? String(err)}\n`);
+  }
 }
 
 /**
@@ -507,17 +514,17 @@ function tightenFileMode(filePath: string): void {
  * 解析归本函数单点，调用方不自己 join。
  */
 export function resolveSpillRef(spillRef: string, artifactsDir?: string): string {
-	if (isAbsolute(spillRef)) return spillRef;
-	if (artifactsDir === undefined) {
-		throw new JournalCorruptedError(
-			storageFaultMessage(
-				`relative spillRef cannot be resolved without the artifacts directory: ${spillRef}`,
-				"nothing was read",
-				"pass the run's artifacts directory (<dataDir>/ext-sessions/<rootSid>/artifacts) to resolve relative refs",
-			),
-		);
-	}
-	return join(artifactsDir, spillRef);
+  if (isAbsolute(spillRef)) return spillRef;
+  if (artifactsDir === undefined) {
+    throw new JournalCorruptedError(
+      storageFaultMessage(
+        `relative spillRef cannot be resolved without the artifacts directory: ${spillRef}`,
+        "nothing was read",
+        "pass the run's artifacts directory (<dataDir>/ext-sessions/<rootSid>/artifacts) to resolve relative refs",
+      ),
+    );
+  }
+  return join(artifactsDir, spillRef);
 }
 
 /** 溢出内容读取结果（value = 当初写盘的值；sha256 供调用方回写/比对）。 */
@@ -537,52 +544,52 @@ export type SpillReadResult = { value: unknown; sha256: string };
  * 前置检查同 journal：非普通文件直接报错（FIFO open 会永久阻塞）。
  */
 export function readSpillResult(spillRef: string, artifactsDir?: string, expectedSha256?: string): SpillReadResult {
-	const filePath = resolveSpillRef(spillRef, artifactsDir);
-	const raw = readRegularFileText(filePath, "spill result");
-	const actual = sha256Of(raw);
-	if (expectedSha256 !== undefined) {
-		if (expectedSha256 !== actual) {
-			throw new JournalCorruptedError(
-				storageFaultMessage(
-					`spill integrity mismatch for ${filePath}: journal recorded ${expectedSha256.slice(0, 16)}…, actual ${actual.slice(0, 16)}…`,
-					"nothing was replayed — a rewritten replay basis would silently change what the replayed script computes",
-					`restore the spill file from a backup taken together with its journal, or abort this run and start a new one`,
-				),
-			);
-		}
-	} else {
-		const digestPath = spillDigestPath(filePath);
-		if (!existsSync(digestPath)) {
-			throw new JournalCorruptedError(
-				storageFaultMessage(
-					`spill integrity record missing: ${digestPath}`,
-					"nothing was replayed and the spill file was left untouched (an unverifiable replay basis is never adopted silently)",
-					"restore the .sha256 file from the same backup as the spill file, or abort this run and start a new one",
-				),
-			);
-		}
-		const recorded = readRegularFileText(digestPath, "spill result").trim();
-		if (recorded !== actual) {
-			throw new JournalCorruptedError(
-				storageFaultMessage(
-					`spill integrity mismatch for ${filePath}: recorded ${recorded.slice(0, 16)}…, actual ${actual.slice(0, 16)}…`,
-					"nothing was replayed — a rewritten replay basis would silently change what the replayed script computes",
-					`restore the spill file and its .sha256 from a backup taken together, or abort this run and start a new one`,
-				),
-			);
-		}
-	}
-	let value: unknown;
-	try {
-		value = JSON.parse(raw);
-	} catch (err) {
-		throw new JournalCorruptedError(
-			storageFaultMessage(
-				`spill content is not valid JSON (${String(err)}): ${filePath}`,
-				"nothing was replayed and the file was left untouched",
-				"restore the spill file from a backup, or abort this run and start a new one",
-			),
-		);
-	}
-	return { value, sha256: actual };
+  const filePath = resolveSpillRef(spillRef, artifactsDir);
+  const raw = readRegularFileText(filePath, "spill result");
+  const actual = sha256Of(raw);
+  if (expectedSha256 !== undefined) {
+    if (expectedSha256 !== actual) {
+      throw new JournalCorruptedError(
+        storageFaultMessage(
+          `spill integrity mismatch for ${filePath}: journal recorded ${expectedSha256.slice(0, SHA256_DISPLAY_CHARS)}…, actual ${actual.slice(0, SHA256_DISPLAY_CHARS)}…`,
+          "nothing was replayed — a rewritten replay basis would silently change what the replayed script computes",
+          `restore the spill file from a backup taken together with its journal, or abort this run and start a new one`,
+        ),
+      );
+    }
+  } else {
+    const digestPath = spillDigestPath(filePath);
+    if (!existsSync(digestPath)) {
+      throw new JournalCorruptedError(
+        storageFaultMessage(
+          `spill integrity record missing: ${digestPath}`,
+          "nothing was replayed and the spill file was left untouched (an unverifiable replay basis is never adopted silently)",
+          "restore the .sha256 file from the same backup as the spill file, or abort this run and start a new one",
+        ),
+      );
+    }
+    const recorded = readRegularFileText(digestPath, "spill result").trim();
+    if (recorded !== actual) {
+      throw new JournalCorruptedError(
+        storageFaultMessage(
+          `spill integrity mismatch for ${filePath}: recorded ${recorded.slice(0, SHA256_DISPLAY_CHARS)}…, actual ${actual.slice(0, SHA256_DISPLAY_CHARS)}…`,
+          "nothing was replayed — a rewritten replay basis would silently change what the replayed script computes",
+          `restore the spill file and its .sha256 from a backup taken together, or abort this run and start a new one`,
+        ),
+      );
+    }
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch (err) {
+    throw new JournalCorruptedError(
+      storageFaultMessage(
+        `spill content is not valid JSON (${String(err)}): ${filePath}`,
+        "nothing was replayed and the file was left untouched",
+        "restore the spill file from a backup, or abort this run and start a new one",
+      ),
+    );
+  }
+  return { value, sha256: actual };
 }

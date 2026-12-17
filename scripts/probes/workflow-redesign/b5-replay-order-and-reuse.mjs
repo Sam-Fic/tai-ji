@@ -13,7 +13,6 @@
  * 运行：node scripts/probes/workflow-redesign/b5-replay-order-and-reuse.mjs
  * 通过判据：exit 0 且输出含 B5_PASS。
  */
-import { join } from 'node:path'
 import {
   registerTsHook, importEngine, createEngineRig, makeFakePorts, deferred,
   journalPathOf, readEvents, waitForEvent, waitForView,

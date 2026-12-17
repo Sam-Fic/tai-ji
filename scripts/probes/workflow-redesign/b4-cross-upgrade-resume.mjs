@@ -13,11 +13,11 @@
  * 运行：node scripts/probes/workflow-redesign/b4-cross-upgrade-resume.mjs
  * 通过判据：exit 0 且输出含 B4_PASS。
  */
-import { writeFileSync, readFileSync, existsSync, rmSync, unlinkSync } from 'node:fs'
+import { writeFileSync, readFileSync, existsSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   registerTsHook, importEngine, createEngineRig, makeFakePorts, deferred,
-  journalPathOf, readEvents, waitForEvent, waitForView, waitFor,
+  journalPathOf, readEvents, waitForEvent, waitForView,
   writeWorkflowScript, obs, fact, finish,
 } from './b37-lib.mjs'
 

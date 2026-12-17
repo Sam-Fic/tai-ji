@@ -129,25 +129,25 @@ export type WorkflowRunViewAlias = import("../domain/types.ts").WorkflowRun;
 
 /** 从派发结果组装统一信封（成功/失败恒信封，不抛异常）。 */
 export function envelopeOfDispatch(result: StepDispatchResult): StepOutcomeEnvelope {
-	const shared = {
-		...(result.sessionId !== undefined ? { sessionId: result.sessionId } : {}),
-		...(result.memberRecordId !== undefined ? { memberRecordId: result.memberRecordId } : {}),
-		...(result.sessionFile !== undefined ? { sessionFile: result.sessionFile } : {}),
-		...(result.toolCallCount !== undefined ? { toolCallCount: result.toolCallCount } : {}),
-		...(result.usage !== undefined ? { usage: result.usage } : {}),
-		durationMs: result.durationMs,
-	};
-	if (result.ok) {
-		return {
-			ok: true,
-			value: result.value,
-			rawText: result.rawText ?? "",
-			...shared,
-		};
-	}
-	return {
-		ok: false,
-		error: result.error ?? { code: "unknown", message: "step dispatch failed without error detail" },
-		...shared,
-	};
+  const shared = {
+    ...(result.sessionId !== undefined ? { sessionId: result.sessionId } : {}),
+    ...(result.memberRecordId !== undefined ? { memberRecordId: result.memberRecordId } : {}),
+    ...(result.sessionFile !== undefined ? { sessionFile: result.sessionFile } : {}),
+    ...(result.toolCallCount !== undefined ? { toolCallCount: result.toolCallCount } : {}),
+    ...(result.usage !== undefined ? { usage: result.usage } : {}),
+    durationMs: result.durationMs,
+  };
+  if (result.ok) {
+    return {
+      ok: true,
+      value: result.value,
+      rawText: result.rawText ?? "",
+      ...shared,
+    };
+  }
+  return {
+    ok: false,
+    error: result.error ?? { code: "unknown", message: "step dispatch failed without error detail" },
+    ...shared,
+  };
 }

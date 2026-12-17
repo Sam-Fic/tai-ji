@@ -577,7 +577,7 @@ export class FileService implements IFileService {
       return { absPath: resolvePath_, data }
     } catch (e) {
       // stat 与 read 竞态窗口（文件被删/权限收紧）：分类映射与 callFs 同口径
-      throw this.readBinaryError(e, path)
+      throw this.readBinaryError(e)
     }
   }
 
@@ -606,7 +606,7 @@ export class FileService implements IFileService {
   }
 
   /** stat 与 read 竞态窗口（文件被删/权限收紧）的错误分类映射：与 callFs 同口径，未分类 → read_failed。 */
-  private readBinaryError(e: unknown, path: string): FileError {
+  private readBinaryError(e: unknown): FileError {
     const code = (e as { code?: string } | null)?.code
     if (code === 'EACCES' || code === 'EPERM') return new FileError('permission_denied')
     if (code === 'ENOENT') return new FileError('not_found')

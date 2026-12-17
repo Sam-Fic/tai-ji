@@ -22,62 +22,62 @@ import type { WorkflowEventType } from "./types.ts";
 
 /** 状态词表：init（瞬态）+ 3 持久态。 */
 const WORKFLOW_RUN_STATES = {
-	init: {},
-	running: {},
-	interrupted: {},
-	terminal: { terminal: true },
+  init: {},
+  running: {},
+  interrupted: {},
+  terminal: { terminal: true },
 } as const;
 
 /** 事件词表 = 9 类领域事件（与事件流词表同源，无第二套词表）。 */
 const WORKFLOW_RUN_EVENTS: Record<WorkflowEventType, Record<string, never>> = {
-	"run.created": {},
-	"phase.entered": {},
-	"step.started": {},
-	"step.settled": {},
-	"run.logged": {},
-	"model.overridden": {},
-	"run.interrupted": {},
-	"run.resumed": {},
-	"run.settled": {},
+  "run.created": {},
+  "phase.entered": {},
+  "step.started": {},
+  "step.settled": {},
+  "run.logged": {},
+  "model.overridden": {},
+  "run.interrupted": {},
+  "run.resumed": {},
+  "run.settled": {},
 };
 
 export const WORKFLOW_RUN_MACHINE = defineStateMachine({
-	name: "WORKFLOW_RUN_MACHINE",
-	errorPolicy: "throw" as const,
-	states: WORKFLOW_RUN_STATES,
-	initial: "init",
-	events: WORKFLOW_RUN_EVENTS,
-	transitions: [
-		// 1. 首帧创建（startRun 的写盘动作即本转移的执行体）
-		{ from: "init", on: "run.created", to: "running" },
-		// 2. 运行态自环族
-		{ from: "running", on: "phase.entered", to: "running" },
-		{ from: "running", on: "step.started", to: "running" },
-		{ from: "running", on: "step.settled", to: "running" },
-		{ from: "running", on: "run.logged", to: "running" },
-		{ from: "running", on: "model.overridden", to: "running" },
-		// 3/4. 运行态出边
-		{ from: "running", on: "run.interrupted", to: "interrupted" },
-		{ from: "running", on: "run.settled", to: "terminal" },
-		// 5. 暂停态预置模型
-		{ from: "interrupted", on: "model.overridden", to: "interrupted" },
-		// 6. 暂停态续跑
-		{ from: "interrupted", on: "run.resumed", to: "running" },
-		// 7. 暂停态显式作废（guard 互斥行：非 cancelled 的 settled 表外拒止）
-		{
-			from: "interrupted",
-			on: "run.settled",
-			to: "terminal",
-			guard: (_ctx, event) => eventOutcomeOf(event) === "cancelled",
-		},
-		// terminal 无任何行 —— 任意事件表外，errorPolicy: 'throw' 抛 IllegalTransitionError
-	],
+  name: "WORKFLOW_RUN_MACHINE",
+  errorPolicy: "throw" as const,
+  states: WORKFLOW_RUN_STATES,
+  initial: "init",
+  events: WORKFLOW_RUN_EVENTS,
+  transitions: [
+    // 1. 首帧创建（startRun 的写盘动作即本转移的执行体）
+    { from: "init", on: "run.created", to: "running" },
+    // 2. 运行态自环族
+    { from: "running", on: "phase.entered", to: "running" },
+    { from: "running", on: "step.started", to: "running" },
+    { from: "running", on: "step.settled", to: "running" },
+    { from: "running", on: "run.logged", to: "running" },
+    { from: "running", on: "model.overridden", to: "running" },
+    // 3/4. 运行态出边
+    { from: "running", on: "run.interrupted", to: "interrupted" },
+    { from: "running", on: "run.settled", to: "terminal" },
+    // 5. 暂停态预置模型
+    { from: "interrupted", on: "model.overridden", to: "interrupted" },
+    // 6. 暂停态续跑
+    { from: "interrupted", on: "run.resumed", to: "running" },
+    // 7. 暂停态显式作废（guard 互斥行：非 cancelled 的 settled 表外拒止）
+    {
+      from: "interrupted",
+      on: "run.settled",
+      to: "terminal",
+      guard: (_ctx, event) => eventOutcomeOf(event) === "cancelled",
+    },
+    // terminal 无任何行 —— 任意事件表外，errorPolicy: 'throw' 抛 IllegalTransitionError
+  ],
 });
 
 /** 事件载荷 outcome 取值（guard 判据；纯事件名触发无载荷 → undefined → guard 落败）。 */
 function eventOutcomeOf(event: MachineEvent<WorkflowEventType>): unknown {
-	if (typeof event === "string") return undefined;
-	return (event as { outcome?: unknown }).outcome;
+  if (typeof event === "string") return undefined;
+  return (event as { outcome?: unknown }).outcome;
 }
 
 /** 折叠视图机器态词表（含 init 瞬态）。 */
@@ -88,6 +88,6 @@ export type MachineLifecycle = "init" | "running" | "interrupted" | "terminal";
  * 传播——领域错误类型与机器内核同类单源）。
  */
 export function transitionLifecycle(state: MachineLifecycle, event: { type: string; [key: string]: unknown }): MachineLifecycle {
-	const next = WORKFLOW_RUN_MACHINE.transition(state, event as MachineEvent<WorkflowEventType>);
-	return (next.state ?? state) as MachineLifecycle;
+  const next = WORKFLOW_RUN_MACHINE.transition(state, event as MachineEvent<WorkflowEventType>);
+  return (next.state ?? state) as MachineLifecycle;
 }

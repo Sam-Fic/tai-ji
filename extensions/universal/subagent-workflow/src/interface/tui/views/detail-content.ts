@@ -18,6 +18,10 @@ const DETAIL_LEN_PROBE_WIDTH = 9999;
 const RESULT_EXPAND_MAX_LINES = 200;
 /** 时长格式化（ms → "1.2s" / "3m4s" 形态的秒桶）。 */
 const MS_PER_SEC = 1000;
+const CENTISECONDS_PER_SEC = 10;
+const SECONDS_PER_MINUTE = 60;
+const JSON_INDENT_SPACES = 2;
+const MIN_DETAIL_WIDTH = 20;
 
 /** 详情快照（L2 进入时按 sessionFile 事实读一次的成员信息；组件侧注入）。 */
 export interface MemberSnapshot { // oe-exempt:20261214:framework:类型契约先行（ports/wire 形状接口，单实现常态——面板组件/纯模型/命令解析的单一定义面）
@@ -34,9 +38,9 @@ function statusTextOf(step: { status: "running" | "done" | "failed" | "cancelled
 export function formatDuration(ms: number | undefined): string {
 	if (ms === undefined || !Number.isFinite(ms) || ms < 0) return "-";
 	const secs = ms / MS_PER_SEC;
-	if (secs < 60) return `${Math.round(secs * 10) / 10}s`;
-	const minutes = Math.floor(secs / 60);
-	const rest = Math.round(secs - minutes * 60);
+	if (secs < SECONDS_PER_MINUTE) return `${Math.round(secs * CENTISECONDS_PER_SEC) / CENTISECONDS_PER_SEC}s`;
+	const minutes = Math.floor(secs / SECONDS_PER_MINUTE);
+	const rest = Math.round(secs - minutes * SECONDS_PER_MINUTE);
 	return `${minutes}m${rest}s`;
 }
 
@@ -73,7 +77,7 @@ export function resultSummaryLines(
 /** JSON 序列化防御（循环结构/BigInt 等 → undefined，回退 rawText）。 */
 function safeJson(value: unknown): string | undefined {
 	try {
-		const text = JSON.stringify(value, null, 2);
+		const text = JSON.stringify(value, null, JSON_INDENT_SPACES);
 		return text === undefined ? undefined : text;
 	} catch {
 		return undefined;
@@ -188,7 +192,7 @@ export function buildStepDetailLines(
 		memberSnapshot?: MemberSnapshot;
 	},
 ): string[] {
-	const width = Math.max(20, opts.width - BOX_BORDER_CHARS);
+	const width = Math.max(MIN_DETAIL_WIDTH, opts.width - BOX_BORDER_CHARS);
 	const cut = (text: string): string => (text.length > width ? `${text.slice(0, Math.max(1, width - 1))}…` : text);
 	return [
 		...detailHeaderLines(step, cut, opts.theme),

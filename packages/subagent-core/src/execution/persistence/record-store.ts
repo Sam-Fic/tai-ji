@@ -553,7 +553,7 @@ export class SubagentRecordStore {
       return Promise.resolve();
     }
     // 首帧路径：落盘成功后才入内存索引（失败原样抛出——调用方拿不到 promise
-//  resolve 即无内存登记；v2 条目 / 推送 / 缓存推进在 syncCreation 成功段内）。
+    //  resolve 即无内存登记；v2 条目 / 推送 / 缓存推进在 syncCreation 成功段内）。
     return face.syncCreation(record).then(() => {
       this.records.set(record.id, record);
       this.triggerRecordRetentionRound();

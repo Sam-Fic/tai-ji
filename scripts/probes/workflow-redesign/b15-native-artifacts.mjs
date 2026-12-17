@@ -375,9 +375,9 @@ return JSON.stringify(await driveInvalidBranch());
 /** ④ pr envReply 非文本失败标记在 .split() 前显式拒绝。 */
 async function prEnvReplyGuard() {
   const product = readFileSync(PRODUCTS["pr-lifecycle"], "utf8")
-  const { node: envReplyStmt, sf: prSf, src: prSrc } = findUniqueNode(
+  const { node: envReplyStmt } = findUniqueNode(
     product,
-    (node, sf, src) => ts.isVariableStatement(node) && node.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === "envReply"),
+    (node) => ts.isVariableStatement(node) && node.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === "envReply"),
     "pr envReply 声明语句",
   )
   const block = envReplyStmt.parent

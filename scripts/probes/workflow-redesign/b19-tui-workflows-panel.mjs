@@ -21,7 +21,7 @@
 //
 // 运行：node scripts/probes/workflow-redesign/b19-tui-workflows-panel.mjs（exit 0 + B19_PASS）
 import { spawn, spawnSync } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { constants as fsConstants } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -159,13 +159,6 @@ function printChar(ch) {
   emu.cc = Math.min(TERM_COLS - 1, emu.cc + 1)
 }
 
-function stripAnsi(s) {
-  return s
-    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
-    .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
-    .replace(/\x1b[()][0-9A-B]/g, '')
-    .replace(/[\x00-\x09\x0b-\x1a\x1c-\x1f\x7f]/g, '')
-}
 
 /** 当前可见屏文（终端模拟器行缓冲；行尾空白裁剪）。 */
 function screenText() {

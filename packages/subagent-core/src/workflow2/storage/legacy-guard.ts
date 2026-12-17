@@ -13,7 +13,7 @@ import { isWorkflowRunId } from "../domain/ids.ts";
 
 /** 旧格式 journal 文件路径（仅作存在性探测，永不读取内容）。 */
 export function legacyRecordPath(runsDir: string, runId: string): string {
-	return join(runsDir, `${runId}.record.jsonl`);
+  return join(runsDir, `${runId}.record.jsonl`);
 }
 
 /**
@@ -22,14 +22,14 @@ export function legacyRecordPath(runsDir: string, runId: string): string {
  * 调用方按缺失处理）。
  */
 export function assertNotLegacyRunOnly(runsDir: string, runId: string): void {
-	if (existsSync(join(runsDir, `${runId}.jsonl`))) return;
-	if (existsSync(legacyRecordPath(runsDir, runId))) {
-		throw new LegacyFormatError(
-			`run ${runId} exists only in the legacy .record.jsonl format. ` +
+  if (existsSync(join(runsDir, `${runId}.jsonl`))) return;
+  if (existsSync(legacyRecordPath(runsDir, runId))) {
+    throw new LegacyFormatError(
+      `run ${runId} exists only in the legacy .record.jsonl format. ` +
 				"New engine does not read legacy journals (upgrade裁决 2=A). " +
 				"Recovery: re-issue the workflow as a new run; the legacy file ages out with the 30-day terminal retention window.",
-		);
-	}
+    );
+  }
 }
 
 /**
@@ -37,19 +37,19 @@ export function assertNotLegacyRunOnly(runsDir: string, runId: string): void {
  * `*.record.jsonl` 与锁目录；返回新格式 runId 列表（升序）。
  */
 export function listNewFormatRunIds(runsDir: string): string[] {
-	let entries: string[];
-	try {
-		entries = readdirSync(runsDir);
-	} catch {
-		return [];
-	}
-	const ids: string[] = [];
-	for (const entry of entries) {
-		if (!entry.endsWith(".jsonl")) continue;
-		const runId = entry.slice(0, -".jsonl".length);
-		if (runId.endsWith(".record")) continue;
-		if (!isWorkflowRunId(runId)) continue;
-		ids.push(runId);
-	}
-	return ids.sort();
+  let entries: string[];
+  try {
+    entries = readdirSync(runsDir);
+  } catch {
+    return [];
+  }
+  const ids: string[] = [];
+  for (const entry of entries) {
+    if (!entry.endsWith(".jsonl")) continue;
+    const runId = entry.slice(0, -".jsonl".length);
+    if (runId.endsWith(".record")) continue;
+    if (!isWorkflowRunId(runId)) continue;
+    ids.push(runId);
+  }
+  return ids.sort();
 }

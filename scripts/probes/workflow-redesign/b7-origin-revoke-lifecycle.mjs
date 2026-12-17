@@ -38,25 +38,6 @@ function notifyEvents(pi, prefix) {
   return pi.lines.filter((l) => l.type === 'extension_ui_request' && l.method === 'notify' && typeof l.message === 'string' && l.message.startsWith(prefix))
 }
 
-/** 等待 helper 扩展出口 payload（条件轮询；返回解析后的 JSON 或原文）。 */
-async function waitForNotify(pi, prefix, parse = true, timeoutMs = 30000) {
-  const hit = await waitFor(() => {
-    const hits = notifyEvents(pi, prefix)
-    return hits.length > 0 ? hits[hits.length - 1].message : undefined
-  }, timeoutMs)
-  if (hit === undefined) return undefined
-  return parse ? JSON.parse(hit.slice(prefix.length).trim()) : hit
-}
-
-/** 组装探针 pi（扩展集可裁剪：无 BASE_TOOL_ENHANCE = delivery-port 未绑定形态）。 */
-async function spawnProbePi(dirs, script, { withDelivery = true } = {}) {
-  const mock = await startRig(dirs, script)
-  const extensions = [WORKFLOW2_EXT, PENDING_EXT, STRUCTURED_OUTPUT_EXT, PROBE_EXT]
-  if (withDelivery) extensions.splice(1, 0, BASE_TOOL_ENHANCE_EXT)
-  const pi = spawnCustom(dirs, extensions)
-  return { pi, mock }
-}
-
 /** 复刻 _lib.spawnPi 的 spawn 形态（扩展集参数化；env 同款消毒与锚定）。 */
 function spawnCustom(dirs, extensions) {
   const { spawn } = await_import_child_process()
@@ -245,16 +226,6 @@ function readJsonlSafe(path) {
   } catch {
     return undefined
   }
-}
-
-function countOccurrences(text, needle) {
-  let count = 0
-  let pos = 0
-  while ((pos = text.indexOf(needle, pos)) >= 0) {
-    count += 1
-    pos += needle.length
-  }
-  return count
 }
 
 /** session JSONL 逐行解析的 entry 级 customType 计数（嵌套 payload 不误计）。 */
@@ -532,7 +503,7 @@ async function reconcileAndSweep() {
     const d2Phase = await resumeSessionAndAssertSweep(dirs, d1Phase.sessionPath, d1Phase.runsDir, d1Phase.loopRunId)
     d2 = d2Phase.d2
     mock2 = d2Phase.mock2
-    await reconcileAndAssertRedelivery(d2, dirs, d1Phase.fastRunId, d1Phase.loopRunId)
+    await reconcileAndAssertRedelivery(d2, dirs, d1Phase.fastRunId)
 
     // ⑤ 幂等：第三个实例再进同一会话 → 不重复收编
     const d3Phase = await assertThirdInstanceSweepIdempotent(dirs, d1Phase.sessionPath, d1Phase.runsDir, d1Phase.loopRunId)
@@ -657,7 +628,7 @@ async function resumeSessionAndAssertSweep(dirs, sessionPath, runsDir, loopRunId
 }
 
 /** ③ 补投：reload 驱动 session_start 对账边沿 → 漏投补投 + 契约字段 + 幂等不重投。 */
-async function reconcileAndAssertRedelivery(d2, dirs, fastRunId, loopRunId) {
+async function reconcileAndAssertRedelivery(d2, dirs, fastRunId) {
   // ③ 补投：workflow2 对账边沿 = session_start / agent_settled / 切回（lifecycle
   // reconcileNotifies → 引擎 redeliverSettlement 链）。probe_reload 触发
   // session_start(reload) 驱动一次对账边沿，随后断言通知落盘与契约字段。

@@ -25,23 +25,23 @@ import { closeSync, constants as fsConstants, fstatSync, openSync } from "node:f
 
 /** 文件类型的人类可读描述（错误文案用）。 */
 function describeFileType(stats: ReturnType<typeof fstatSync>): string {
-	if (stats.isFIFO()) return "FIFO";
-	if (stats.isSocket()) return "socket";
-	if (stats.isDirectory()) return "directory";
-	if (stats.isCharacterDevice()) return "character device";
-	if (stats.isBlockDevice()) return "block device";
-	return "special file";
+  if (stats.isFIFO()) return "FIFO";
+  if (stats.isSocket()) return "socket";
+  if (stats.isDirectory()) return "directory";
+  if (stats.isCharacterDevice()) return "character device";
+  if (stats.isBlockDevice()) return "block device";
+  return "special file";
 }
 
 /** 路径不是常规文件（FIFO/socket/目录/设备——不可作为普通文件读取，读即挂死/报错）。 */
 export class NotRegularFileError extends Error {
-	readonly fileType: string;
+  readonly fileType: string;
 
-	constructor(fileType: string, filePath: string) {
-		super(`path is not a regular file (${fileType}): ${filePath}`);
-		this.name = "NotRegularFileError";
-		this.fileType = fileType;
-	}
+  constructor(fileType: string, filePath: string) {
+    super(`path is not a regular file (${fileType}): ${filePath}`);
+    this.name = "NotRegularFileError";
+    this.fileType = fileType;
+  }
 }
 
 /**
@@ -52,15 +52,15 @@ export class NotRegularFileError extends Error {
  * 上抛。
  */
 export function openRegularFileSync(filePath: string): { fd: number; size: number } {
-	const fd = openSync(filePath, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
-	try {
-		const stats = fstatSync(fd);
-		if (!stats.isFile()) {
-			throw new NotRegularFileError(describeFileType(stats), filePath);
-		}
-		return { fd, size: stats.size };
-	} catch (err) {
-		closeSync(fd);
-		throw err;
-	}
+  const fd = openSync(filePath, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+  try {
+    const stats = fstatSync(fd);
+    if (!stats.isFile()) {
+      throw new NotRegularFileError(describeFileType(stats), filePath);
+    }
+    return { fd, size: stats.size };
+  } catch (err) {
+    closeSync(fd);
+    throw err;
+  }
 }

@@ -22,9 +22,7 @@
 // （sweep 判据的 reason 派生单点内聚本文件——[cleanup-legacy] 自 shared
 // run-vocabulary 收编：DoneReason 词表已退役，reason 通道恒 string）。
 
-import { readFileSync, statSync, unlinkSync } from "node:fs";
-
-import { writeAtomicFileSync } from "../../shared/atomic-write.ts";
+import { readFileSync, statSync } from "node:fs";
 import { readdir, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 

@@ -28,11 +28,10 @@ import {
   JOURNAL_EVENT_TYPES, canvasInputOfJournal, siteRegionMap,
 } from './b18-lib.mjs'
 
-const LABEL = 'B18-DECLARED'
 registerTsHook()
 
 const M = await importProbeModules()
-const { Workflow2Engine, parseCallSiteSkeleton, reduce, readJournalEvents, deriveWorkflowCanvas, deriveCanvasEdges } = M
+const { Workflow2Engine, parseCallSiteSkeleton, reduce, deriveCanvasEdges } = M
 
 // ── IPC 词表静态断言（api.md §5：Worker↔Host 7 条；branch 原语零新消息）────────────
 {

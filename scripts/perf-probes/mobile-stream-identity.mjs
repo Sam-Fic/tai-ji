@@ -48,7 +48,6 @@
  * MOBILE_HISTORICAL_RERENDER_0；exit 0/1/3（3 = 拒绝弃测）。
  */
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import {
@@ -236,7 +235,7 @@ ${body}
 }
 
 function runSubprocessRoute (repoRoot, n, frames, timeoutMs) {
-  const { file, dir, helperFile } = writeSubprocessDriver(repoRoot, n, frames)
+  const { file, dir } = writeSubprocessDriver(repoRoot, n, frames)
   try {
     // cwd = packages/mobile-renderer：vite root / 插件解析（@vitejs/plugin-vue、happy-dom
     // 是该包 devDependencies）与 mobile tsconfig 路径别名同源

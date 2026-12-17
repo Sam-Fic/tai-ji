@@ -74,6 +74,7 @@ function removeRunArtifacts(dataDir: string, rootSessionId: string, runId: strin
       rmSync(join(artifactsDir, name), { force: true })
       removed.push(name)
     } catch (err) {
+      // best-effort：单产物删除失败不中断整轮清理（其余到期档照常回收）。
       console.warn(`[workflow-retention] failed to delete spill artifact ${name}: ${err instanceof Error ? err.message : String(err)}`)
     }
   }

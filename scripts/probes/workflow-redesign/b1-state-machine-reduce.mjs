@@ -162,7 +162,7 @@ function sampleEvent(next, type, prevSeq) {
     ['interrupted→running(run.resumed)', 'interrupted', { type: 'run.resumed', host: 'pid-1', replayCount: 0, redispatchCount: 0 }, 'running'],
     ['interrupted→terminal(run.settled cancelled)', 'interrupted', { type: 'run.settled', outcome: 'cancelled' }, 'terminal'],
   ]
-  const bad = positives.filter(([label, from, event, want]) => {
+  const bad = positives.filter(([, from, event, want]) => {
     try { return transitionLifecycle(from, event) !== want } catch { return true }
   })
   obs('b1.machine.positive-edges', bad.length === 0, bad.length === 0 ? `${positives.length} legal edges all reach expected state` : `failed edges: ${bad.map((b) => b[0]).join(', ')}`)

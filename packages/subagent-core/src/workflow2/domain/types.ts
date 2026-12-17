@@ -260,20 +260,20 @@ export type WorkflowRun = {
 
 /** 事件流损坏错误（中段损坏 / seq 断档 / 首帧缺失；code 恒 stream_corrupted）。 */
 export class JournalCorruptedError extends Error {
-	readonly code = "stream_corrupted";
-	constructor(message: string) {
-		super(`stream_corrupted: ${message}`);
-		this.name = "JournalCorruptedError";
-	}
+  readonly code = "stream_corrupted";
+  constructor(message: string) {
+    super(`stream_corrupted: ${message}`);
+    this.name = "JournalCorruptedError";
+  }
 }
 
 /** 旧格式拒读错误（仅存 .record.jsonl 的旧 run；一刀切不兼容，裁决 2=A）。 */
 export class LegacyFormatError extends Error {
-	readonly code = "legacy_format_unsupported";
-	constructor(message: string) {
-		super(`legacy_format_unsupported: ${message}`);
-		this.name = "LegacyFormatError";
-	}
+  readonly code = "legacy_format_unsupported";
+  constructor(message: string) {
+    super(`legacy_format_unsupported: ${message}`);
+    this.name = "LegacyFormatError";
+  }
 }
 
 /** 状态机表外转移错误（吸收态不可逆 / 暂停态受限出边）：词表与错误类型单源
@@ -282,8 +282,8 @@ export { IllegalTransitionError } from "@zhushanwen/state-machine";
 
 /** 事件谓词窄化 helper（判别联合按 type 收窄，禁 as 断言）。 */
 export function isEventType<E extends WorkflowEventType>(
-	event: WorkflowRunEvent,
-	type: E,
+  event: WorkflowRunEvent,
+  type: E,
 ): event is Extract<WorkflowRunEvent, { type: E }> {
-	return event.type === type;
+  return event.type === type;
 }

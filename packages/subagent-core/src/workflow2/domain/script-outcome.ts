@@ -21,11 +21,11 @@ const CLEAN_TERMINATED_VALUES = new Set(["clean", "completed", "converged", "ski
 
 /** 非正常 status 词表（api.md 原词）。 */
 const NON_CLEAN_STATUS_VALUES = new Set([
-	"failed",
-	"needs-human",
-	"needs-squash-approval",
-	"unconfirmed",
-	"error",
+  "failed",
+  "needs-human",
+  "needs-squash-approval",
+  "unconfirmed",
+  "error",
 ]);
 
 /** 脚本终局标签结构。 */
@@ -38,29 +38,29 @@ export type ScriptOutcomeTag = {
  * 判定脚本返回值是否携带非正常业务终局信号（纯函数；scriptResult 非对象 → 无标签）。
  */
 export function extractScriptOutcomeTag(scriptResult: unknown): ScriptOutcomeTag | undefined {
-	if (typeof scriptResult !== "object" || scriptResult === null) return undefined;
-	const record = scriptResult as Record<string, unknown>;
+  if (typeof scriptResult !== "object" || scriptResult === null) return undefined;
+  const record = scriptResult as Record<string, unknown>;
 
-	const terminated = record.terminated;
-	if (typeof terminated === "string" && terminated.length > 0 && !CLEAN_TERMINATED_VALUES.has(terminated)) {
-		return { kind: "non_clean", label: `terminated=${terminated}` };
-	}
+  const terminated = record.terminated;
+  if (typeof terminated === "string" && terminated.length > 0 && !CLEAN_TERMINATED_VALUES.has(terminated)) {
+    return { kind: "non_clean", label: `terminated=${terminated}` };
+  }
 
-	const status = record.status;
-	if (typeof status === "string" && NON_CLEAN_STATUS_VALUES.has(status)) {
-		return { kind: "non_clean", label: `status=${status}` };
-	}
+  const status = record.status;
+  if (typeof status === "string" && NON_CLEAN_STATUS_VALUES.has(status)) {
+    return { kind: "non_clean", label: `status=${status}` };
+  }
 
-	if (record.ok === false) {
-		return { kind: "non_clean", label: "ok=false" };
-	}
+  if (record.ok === false) {
+    return { kind: "non_clean", label: "ok=false" };
+  }
 
-	const clean = record.clean;
-	if (terminated === undefined && clean === false) {
-		return { kind: "non_clean", label: "clean=false" };
-	}
+  const clean = record.clean;
+  if (terminated === undefined && clean === false) {
+    return { kind: "non_clean", label: "clean=false" };
+  }
 
-	return undefined;
+  return undefined;
 }
 
 /**
@@ -68,13 +68,13 @@ export function extractScriptOutcomeTag(scriptResult: unknown): ScriptOutcomeTag
  * 正常完成 → `Workflow '<name>' finished: <outcome>`。
  */
 export function buildNotifyFirstLine(
-	workflowName: string,
-	outcome: WorkflowSettlementOutcome,
-	scriptResult: unknown,
+  workflowName: string,
+  outcome: WorkflowSettlementOutcome,
+  scriptResult: unknown,
 ): string {
-	const base = `Workflow '${workflowName}' finished: ${outcome}`;
-	const tag = extractScriptOutcomeTag(scriptResult);
-	return tag === undefined ? base : `${base} [script: ${tag.label}]`;
+  const base = `Workflow '${workflowName}' finished: ${outcome}`;
+  const tag = extractScriptOutcomeTag(scriptResult);
+  return tag === undefined ? base : `${base} [script: ${tag.label}]`;
 }
 
 /** 防偷懒收尾提醒（命中非正常标签时附加在通知 content 尾部）。 */
@@ -83,16 +83,16 @@ export const NON_CLEAN_REMINDER =
 
 /** 领域终局 → WorkflowResultProducerSchema.reason 词映射（唯一映射点）。 */
 export function outcomeToContractReason(outcome: WorkflowSettlementOutcome): "completed" | "partially_succeeded" | "failed" | "aborted" {
-	switch (outcome) {
-		case "done":
-			return "completed";
-		case "partially_succeeded":
-			return "partially_succeeded";
-		case "failed":
-			return "failed";
-		case "cancelled":
-			return "aborted";
-	}
+  switch (outcome) {
+    case "done":
+      return "completed";
+    case "partially_succeeded":
+      return "partially_succeeded";
+    case "failed":
+      return "failed";
+    case "cancelled":
+      return "aborted";
+  }
 }
 
 /** 步骤落定统计（批量终局判定输入）。 */
@@ -104,14 +104,14 @@ export type StepTally = {
 
 /** 按 I9/UC-31 判定批量终局：脚本显式 failed > 全失败 failed > 部分成功 > 全成功 done。 */
 export function computeRunOutcome(
-	tally: StepTally,
-	scriptResult: unknown,
+  tally: StepTally,
+  scriptResult: unknown,
 ): WorkflowSettlementOutcome {
-	if (typeof scriptResult === "object" && scriptResult !== null) {
-		const status = (scriptResult as Record<string, unknown>).status;
-		if (status === "failed") return "failed";
-	}
-	if (tally.done === 0 && tally.failed > 0) return "failed";
-	if (tally.failed > 0) return "partially_succeeded";
-	return "done";
+  if (typeof scriptResult === "object" && scriptResult !== null) {
+    const status = (scriptResult as Record<string, unknown>).status;
+    if (status === "failed") return "failed";
+  }
+  if (tally.done === 0 && tally.failed > 0) return "failed";
+  if (tally.failed > 0) return "partially_succeeded";
+  return "done";
 }

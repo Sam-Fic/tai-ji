@@ -27,13 +27,12 @@ import os from 'node:os'
 import path from 'node:path'
 
 import {
-  obs, finish, fact, sleep,
+  obs, finish, fact,
   createScriptDir, writeWorkflowScripts,
   makeScript, pushMain, fillMembers,
-  runsDirOf, readJournals, waitForJournal, waitFor,
-  findSessionJsonl, toolResultTexts, waitIdle,
-  pushPhase, mainModelOf, sessionModelRef, registerPhaseModels,
-  waitNotifyTurnDone, sessionLineCount,
+  runsDirOf, waitForJournal, waitFor,
+  findSessionJsonl, toolResultTexts,
+  pushPhase, sessionModelRef, registerPhaseModels,
   createProbeInstance,
 } from './b11-lib.mjs'
 
@@ -217,7 +216,6 @@ try {
     { text: 'slow dispatched', stopReason: 'stop' },
   ])
   fillMembers(script, 6)
-  const sinceSend2 = proto.events.length
   await proto.send(sid, 'run the b11 slow probe')
 
   fact('slow.wait-dir', { runsDir2, exists: fs.existsSync(runsDir2), sid })
@@ -310,7 +308,6 @@ try {
 
   // ── 阶段 3：viz-nonclean run（托盘副标题脚本终局标签；p3 session）──
   sid = await newPhaseSession(proto, 3)
-  const runsDir3 = runsDirOf(instance.dataDir ?? dataDir, sid)
   pushPhase(script, 3, [
     {
       text: 'run the nonclean probe',
@@ -367,8 +364,6 @@ try {
   // ── 阶段 4：session_read（LLM 工具直读 jsonl + legacy 显式不兼容；p4 session，跨读
   // 前面阶段的 run——session_read 的 session 参数直指各源 session）──
   sid = await newPhaseSession(proto, 4)
-  const runsDir4 = runsDirOf(instance.dataDir ?? dataDir, sid)
-  const sessionFileMain = findSessionJsonl(instance.dataDir ?? dataDir, batchSid)
   // session_read 是 deferred 工具（exposure: 'deferred'）——先 tool_search 激活再调用。
   // 三跳各自一回合；步骤 send 前一刻入队（空队列纪律：隐形请求打空队列 404 吸收）。
   pushPhase(script, 4, [

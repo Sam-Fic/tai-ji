@@ -10,15 +10,19 @@ import { randomBytes } from "node:crypto";
 
 /** runId 形态：wf2-<毫秒时戳>-<12 hex>。 */
 const RUN_ID_PATTERN = /^wf2-[0-9]{13}-[0-9a-f]{12}$/;
+/** 毫秒时戳补零到的位数。 */
+const RUN_ID_TIMESTAMP_DIGITS = 13;
+/** 随机段字节数（6 字节 → 12 hex）。 */
+const RUN_ID_RANDOM_BYTES = 6;
 
 /** 生成新格式 runId（唯一来源；持久化文件名 = `<runId>.jsonl`）。 */
 export function generateWorkflowRunId(now: () => number = Date.now): string {
-	const ts = String(now()).padStart(13, "0");
-	const rand = randomBytes(6).toString("hex");
-	return `wf2-${ts}-${rand}`;
+  const ts = String(now()).padStart(RUN_ID_TIMESTAMP_DIGITS, "0");
+  const rand = randomBytes(RUN_ID_RANDOM_BYTES).toString("hex");
+  return `wf2-${ts}-${rand}`;
 }
 
 /** runId 形态白名单（LLM 工具参数面 / 磁盘文件名拼装双防线的判定单点）。 */
 export function isWorkflowRunId(runId: string): boolean {
-	return RUN_ID_PATTERN.test(runId);
+  return RUN_ID_PATTERN.test(runId);
 }

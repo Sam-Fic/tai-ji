@@ -50,6 +50,9 @@ export interface ArtifactFsOps { // oe-exempt:20261216:framework:文件 IO 注�
   readFileSync(path: string): Buffer
 }
 
+/** 票据熵：32 字节 = 256 bit 随机（base64url 路径段安全）。 */
+const TICKET_ENTROPY_BYTES = 32
+
 const NODE_FS_OPS: ArtifactFsOps = {
   realpath: (path) => fs.realpathSync(path),
   statSync: (path) => fs.statSync(path),
@@ -134,7 +137,7 @@ export class ArtifactService {
     if (!this.sessionExists(sessionId)) throw new ArtifactTicketError('not_found', sessionId)
     const expiresAt = Date.now() + this.ttlMs
     // 高熵 ≥128bit：32 字节 = 256 bit 随机，base64url 字符集路径段安全（无 `/` `?` `#` `%`）。
-    const ticket = randomBytes(32).toString('base64url')
+    const ticket = randomBytes(TICKET_ENTROPY_BYTES).toString('base64url')
     this.revokeTicketByKey(connectionId, sessionId)
     this.tickets.set(ticket, { sessionId, expiresAt, connectionId })
     let set = this.ticketsByConnection.get(connectionId)

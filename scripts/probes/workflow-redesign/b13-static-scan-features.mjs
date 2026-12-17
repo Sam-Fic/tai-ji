@@ -19,7 +19,7 @@
 //   注释与文档中的历史叙述、测试名不构成违规（词表词允许出现在叙述性文本中）。
 // - 运行：node scripts/probes/workflow-redesign/b13-static-scan-features.mjs
 //   退出码 0 = B13_PASS；非 0 = 存在残留（明细见输出）。
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
 const repoRoot = resolve(import.meta.dirname, "..", "..", "..");

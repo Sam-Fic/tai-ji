@@ -44,7 +44,7 @@ const EXAMPLES_MAX_COUNT = 4;
  *
  * W2：>200 字符 → error。
  * W3：括号内容剥离（（…）/（…）与 (...)）后含换行/。；/'. ' 分句 → error。
- * 输出格式与 severity 约定与 checkMetaQuality 一致（error / line 1 / meta.<field> 前缀）。
+ * 输出格式与 severity 约定与 lintAgentMeta 一致（error / line 1 / meta.<field> 前缀）。
  */
 function checkMetaFieldQuality(field: string, value: string): LintFinding[] {
   const findings: LintFinding[] = [];
@@ -69,80 +69,6 @@ function checkMetaFieldQuality(field: string, value: string): LintFinding[] {
       message: `meta.${field} 非单句（含换行/分句标点）——§5.1 注入段要求一句话路由描述`,
       suggestion: "精简为单句，细节移入 when/notFor/usage",
     });
-  }
-  return findings;
-}
-
-/** 对象的 keys 全部收集进集合（非对象安全退化：不加任何 key）。 */
-function collectObjectKeys(src: unknown, out: Set<string>): void {
-  if (src === null || typeof src !== "object") return;
-  for (const k of Object.keys(src as Record<string, unknown>)) out.add(k);
-}
-
-/** patternProperties 的 `^word\\d+$` 形态提取 word 前缀作参数名（其余形态不加）。 */
-function collectPatternPropertyNames(pp: unknown, out: Set<string>): void {
-  if (pp === null || typeof pp !== "object") return;
-  for (const p of Object.keys(pp as Record<string, unknown>)) {
-    const m = p.match(/^\^([a-zA-Z]+)\\d\+\$$/);
-    if (m) out.add(m[1] as string);
-  }
-}
-
-/** W1 参数名集合 = parameters.properties keys + patternProperties 的 word 前缀。 */
-function collectDeclaredParamNames(parameters: unknown): Set<string> {
-  const paramNames = new Set<string>();
-  if (parameters === null || typeof parameters !== "object") return paramNames;
-  const params = parameters as Record<string, unknown>;
-  collectObjectKeys(params.properties, paramNames);
-  collectPatternPropertyNames(params.patternProperties, paramNames);
-  return paramNames;
-}
-
-/** W1：单字段内已声明参数名的 ':'/'=' 形态检查（文案见 finding）。 */
-function findParamNameFindings(
-  field: string,
-  value: string,
-  paramNames: ReadonlySet<string>,
-): LintFinding[] {
-  const findings: LintFinding[] = [];
-  // W1：已声明参数名的 ':'/'=' 形态（参数名转义防 RegExp 注入崩溃——exec-review F2；
-  // ':' 形态加 \\b 前缀防子串误报（subtask: 不命中 task——exec-review F6））
-  for (const name of paramNames) {
-    const nameEsc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    if (new RegExp(`\\b${nameEsc}:\\s`).test(value) || new RegExp(`\\b${nameEsc}=\\S`).test(value)) {
-      findings.push({
-        severity: "error",
-        line: 1,
-        message: `meta.${field} 包含已声明参数名 '${name}'（'${name}:' / '${name}=' 形态）——参数契约请 read 脚本文件的 @pi-meta parameters 查询，description/when/notFor 只放路由信息`,
-        suggestion: `从 meta.${field} 移除 '${name}: ...' / '${name}=...'，改在 parameters/usage 中声明`,
-      });
-    }
-  }
-  return findings;
-}
-
-/**
- * W1-W3：SSOT lint（m4）——保 §5.1 注入段 description 短单句、不含已声明参数名。
- * 仅对 parseResourceMeta 解析成功的 meta 执行（旧 const meta 格式不检查）。
- *
- * W1 参数名匹配（非形态匹配）：'note:'/'Example:'/'a=b' 等 prose 不误报（design-review
- * 探针实测形态匹配误报风险）；参数名集合 = meta.parameters.properties keys + patternProperties
- * 的 word 前缀（^word\\d+$ 转义形态）。检查侧 = description + when + notFor 三字段
- * （同进 §5.1 注入段）。W2/W3 抽到 checkMetaFieldQuality（lintAgentMeta 共用）。
- */
-function checkMetaQuality(meta: { description?: string; when?: string; notFor?: string; parameters?: Record<string, unknown> }): LintFinding[] {
-  const findings: LintFinding[] = [];
-  const paramNames = collectDeclaredParamNames(meta.parameters);
-
-  const fields: Array<[string, string]> = [
-    ["description", meta.description ?? ""],
-    ["when", meta.when ?? ""],
-    ["notFor", meta.notFor ?? ""],
-  ];
-  for (const [field, value] of fields) {
-    if (value.length === 0) continue;
-    findings.push(...findParamNameFindings(field, value, paramNames));
-    findings.push(...checkMetaFieldQuality(field, value));
   }
   return findings;
 }

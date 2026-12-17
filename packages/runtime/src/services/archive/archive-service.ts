@@ -92,7 +92,9 @@ async function mapWithConcurrency<T, R>(
       results[index] = await fn(items[index])
     }
   })
-  await Promise.all(workers)
+  const settled = await Promise.allSettled(workers)
+  const failure = settled.find((entry) => entry.status === 'rejected')
+  if (failure?.status === 'rejected') throw failure.reason
   return results
 }
 

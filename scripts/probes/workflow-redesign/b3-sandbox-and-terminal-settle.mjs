@@ -13,14 +13,13 @@
  * 运行：node scripts/probes/workflow-redesign/b3-sandbox-and-terminal-settle.mjs
  * 通过判据：exit 0 且输出含 B3_PASS。
  */
-import { writeFileSync, mkdtempSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { writeFileSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   registerTsHook, importEngine, createEngineRig, makeFakePorts, deferred,
   journalPathOf, readEvents, waitForEvent, waitForView, waitFor,
   writeWorkflowScript, obs, fact, finish,
-  createRigDirs, startRig, spawnPiBase, waitReady, rootSessionId, waitIdle, cleanup, readPiJournal,
+  createRigDirs, startRig, spawnPiBase, waitReady, rootSessionId, waitIdle, cleanup,
 } from './b37-lib.mjs'
 
 const LABEL = 'B3'

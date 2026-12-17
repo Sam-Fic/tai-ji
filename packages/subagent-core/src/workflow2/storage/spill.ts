@@ -33,28 +33,28 @@ const spillFilePrefix = (runId: string): string => `wf-${runId}-`;
  * 同一 spillRef（步骤 0 的持久化结果被静默换成步骤 2 的内容）。
  */
 export class SpillWriter {
-	private part: number;
-	private readonly artifactsDir: string;
-	private readonly runId: string;
+  private part: number;
+  private readonly artifactsDir: string;
+  private readonly runId: string;
 
-	// 显式字段赋值而非 TS 参数属性：strip-only 运行时（裸 Node 加载轻量探针）不支持
-	// 参数属性变换。
-	constructor(artifactsDir: string, runId: string, writtenPart = 0) {
-		this.artifactsDir = artifactsDir;
-		this.runId = runId;
-		this.part = writtenPart;
-	}
+  // 显式字段赋值而非 TS 参数属性：strip-only 运行时（裸 Node 加载轻量探针）不支持
+  // 参数属性变换。
+  constructor(artifactsDir: string, runId: string, writtenPart = 0) {
+    this.artifactsDir = artifactsDir;
+    this.runId = runId;
+    this.part = writtenPart;
+  }
 
-	/**
+  /**
 	 * 超阈值则溢出落盘并返回 { spillRef, preview, sha256 }；未超阈值返回 undefined（结果内联）。
 	 * sha256 必须随同一事件落 journal（回放校验权威判据；旁文件 .sha256 降级为诊断）。
 	 */
-	spillIfLarge(value: unknown): { spillRef: string; preview: string; sha256: string } | undefined {
-		this.part += 1;
-		return maybeSpill(value, this.artifactsDir, this.runId, this.part, (path, content) =>
-			writeAtomicFileSync(path, content, { encoding: "utf8" }),
-		);
-	}
+  spillIfLarge(value: unknown): { spillRef: string; preview: string; sha256: string } | undefined {
+    this.part += 1;
+    return maybeSpill(value, this.artifactsDir, this.runId, this.part, (path, content) =>
+      writeAtomicFileSync(path, content, { encoding: "utf8" }),
+    );
+  }
 }
 
 /**
@@ -62,11 +62,11 @@ export class SpillWriter {
  * 非本 run 命名形态 / 非正整 part → undefined（不猜）。
  */
 export function spilledPartOf(spillRef: string, runId: string): number | undefined {
-	const name = basename(spillRef);
-	const prefix = spillFilePrefix(runId);
-	if (!name.startsWith(prefix) || !name.endsWith(spillFileSuffix)) return undefined;
-	const part = Number(name.slice(prefix.length, name.length - spillFileSuffix.length));
-	return Number.isInteger(part) && part > 0 ? part : undefined;
+  const name = basename(spillRef);
+  const prefix = spillFilePrefix(runId);
+  if (!name.startsWith(prefix) || !name.endsWith(spillFileSuffix)) return undefined;
+  const part = Number(name.slice(prefix.length, name.length - spillFileSuffix.length));
+  return Number.isInteger(part) && part > 0 ? part : undefined;
 }
 
 /**
@@ -75,12 +75,12 @@ export function spilledPartOf(spillRef: string, runId: string): number | undefin
  * 续跑据此从 max+1 续写，绝不从 1 重开。
  */
 export function maxSpilledPart(runId: string, spillRefs: Iterable<string>): number {
-	let max = 0;
-	for (const ref of spillRefs) {
-		const part = spilledPartOf(ref, runId);
-		if (part !== undefined && part > max) max = part;
-	}
-	return max;
+  let max = 0;
+  for (const ref of spillRefs) {
+    const part = spilledPartOf(ref, runId);
+    if (part !== undefined && part > max) max = part;
+  }
+  return max;
 }
 
 export { spillFilePath };

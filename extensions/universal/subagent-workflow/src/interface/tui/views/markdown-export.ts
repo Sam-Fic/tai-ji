@@ -31,6 +31,8 @@ import { OUTPUT_TRUNCATE_BYTES } from "./view-constants.ts";
 
 /** 导出中单条日志/摘要的最大字节预算。 */
 const EXPORT_ITEM_TRUNCATE_BYTES = 2000;
+const JSON_INDENT_SPACES = 2;
+const ONE_LINE_MAX_CHARS = 400;
 
 /** 构建 trace Markdown 全文（纯函数；入参必须是（或将被再次脱敏的）折叠视图）。 */
 export function buildTraceMarkdown(rawView: WorkflowRun): string {
@@ -215,7 +217,7 @@ function resultText(step: Step): string {
 
 function safeJsonText(value: unknown): string | undefined {
 	try {
-		return JSON.stringify(value, null, 2) ?? undefined;
+		return JSON.stringify(value, null, JSON_INDENT_SPACES) ?? undefined;
 	} catch {
 		return undefined;
 	}
@@ -228,7 +230,7 @@ function safeText(value: unknown): string {
 
 function oneLine(text: string): string {
 	const flat = text.replace(/\s+/g, " ").trim();
-	return flat.length > 400 ? `${flat.slice(0, 399)}…` : flat;
+	return flat.length > ONE_LINE_MAX_CHARS ? `${flat.slice(0, ONE_LINE_MAX_CHARS - 1)}…` : flat;
 }
 
 function isoOf(ms: number | undefined): string {

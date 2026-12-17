@@ -43,6 +43,12 @@ const HTTP_INTERNAL_ERROR = 500
 const ARTIFACT_PATH_PREFIX = '/artifact/'
 /** 分派前缀（不含尾斜杠形态：/artifact 本身 404，/artifact/xxx 进端点）。 */
 const ARTIFACT_PREFIX_FOR_MATCH = '/artifact/'
+/** `/artifact/<sid>/<ticket>/<rel>` 解析的最小段数（sid + ticket）。 */
+const ARTIFACT_REQUEST_MIN_SEGMENTS = 2
+/** 字节换算（413 提示的 MB 上限展示）。 */
+const BYTES_PER_KIB = 1024
+const KIB_PER_MIB = 1024
+const BYTES_PER_MIB = BYTES_PER_KIB * KIB_PER_MIB
 
 /**
  * 产物子树扩展名 → Content-Type 映射（nosniff 生效前提下映射必须准确——映射外走
@@ -145,7 +151,7 @@ export function parseArtifactRequest(rawUrl: string): ArtifactRequestParse {
   const withoutQuery = pathname.slice(ARTIFACT_PATH_PREFIX.length)
   const segments = withoutQuery.split('/')
   // 段结构：[sid, ticket, ...rel]；缺 ticket 段（仅 /artifact/<sid>）→ 结构缺失 400。
-  if (segments.length < 2) return { ok: false, reason: 'malformed' }
+  if (segments.length < ARTIFACT_REQUEST_MIN_SEGMENTS) return { ok: false, reason: 'malformed' }
   const [sessionId, ticket, ...relParts] = segments
   if (sessionId.length === 0 || ticket.length === 0) {
     return { ok: false, reason: 'malformed' }
@@ -247,7 +253,7 @@ function respondOwnershipFailure(res: ServerResponse, method: string, sessionId:
 /** stat 预判失败响应：413 超限 / 404 树内竞态删除（与归属段同语义）。 */
 function respondStatFailure(res: ServerResponse, method: string, sessionId: string, reason: 'not_found' | 'too_large'): void {
   if (reason === 'too_large') {
-    const limitMb = Math.floor(ARTIFACT_MAX_RESPONSE_BYTES / (1024 * 1024))
+    const limitMb = Math.floor(ARTIFACT_MAX_RESPONSE_BYTES / BYTES_PER_MIB)
     respondError(res, method, sessionId, HTTP_PAYLOAD_TOO_LARGE, '产物过大', `该产物超过单文件 ${limitMb} MB 上限，无法通过预览加载。`)
     return
   }
@@ -301,8 +307,9 @@ function serveAuthorizedArtifact(
 function respondInternalError(res: ServerResponse, method: string, sessionId: string): void {
   try {
     sendError(res, HTTP_INTERNAL_ERROR, '产物读取失败', '服务端内部错误，请稍后重试。')
-  } catch {
-    // 响应已不可写（客户端断开）：放弃本条响应，不影响服务存活。
+  } catch (err) {
+    // 响应已不可写（客户端断开）——放弃本条响应，仅留痕，不影响服务存活。
+    console.warn('[artifact-http] failed to send internal error response:', err instanceof Error ? err.message : String(err))
   }
   logAccess(method, sessionId, HTTP_INTERNAL_ERROR)
 }

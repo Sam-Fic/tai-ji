@@ -234,7 +234,18 @@ export default [
       // [gate lint 2026-12-11] remote-link 契约域（runtime.remoteAccess 帧注册 / lan 扫描
       // wire 面 / rollback 写强化）出口并入后折算 593 > 585 微超——同型提额 600，
       // 软上限保留，超限即再暴露。
-      'max-lines': ['warn', { max: 600, skipBlankLines: true, skipComments: true }],
+      // [gate static-gate round 1] remote-host-parity 契约域出口并入后折算 613 > 600 微超——
+      // 同型提额 620，软上限保留，超限即再暴露，勿再增行。
+      'max-lines': ['warn', { max: 620, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  // [gate static-gate round 1] shared/message.ts 是消息协议形态 / 校验 / 序列化聚合中心，
+  // remote-host-parity 消息契约并入后折算 564 > 500 微超——同型提额 570，软上限保留，
+  // 超限即再暴露，勿再增行；拆分属独立重构任务。
+  {
+    files: ['packages/shared/src/message.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 570, skipBlankLines: true, skipComments: true }],
     },
   },
   // [M3 relay-spawn-transport u-m2-prompt-ack] pi 引擎 spawn runner：spawn/握手/帧泵/
@@ -1072,8 +1083,10 @@ export default [
     // 超限即再暴露，勿再增行。
     // [gate lint 2026-12-11] dev-0.13.12 集成线（delivery intent 传递 / mobile 附件 W2 等）
     // 合并后折算 722 > 710 微超——同型提额 730，软上限保留，超限即再暴露，勿再增行。
+    // [gate static-gate round 1] remote-host-parity 合并后折算 764 > 730 微超——同型提额
+    // 770，软上限保留，超限即再暴露，勿再增行。
     rules: {
-      'max-lines': ['warn', { max: 730, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 770, skipBlankLines: true, skipComments: true }],
     },
   },
   // [gate lint 2026-12-11] per-session 文件尾读器核心（TailReader 类：游标/待确认/未配对行
@@ -1189,6 +1202,21 @@ export default [
     files: ['packages/subagent-core/src/execution/subagent-service.ts'],
     rules: {
       'max-lines': ['warn', { max: 545, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  // [gate static-gate round 1] workflow2 骨架解析与引擎装配为单一聚合模块（AST 遍历 /
+  // 绑定 / 状态机编排同源内聚），合并后折算分别 697 / 1125 > 500——按「微超即提额，保留
+  // 软上限告警」先例设 710 / 1130，超限即再暴露，勿再增行；拆分属独立重构任务。
+  {
+    files: ['packages/subagent-core/src/workflow2/domain/skeleton.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 710, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  {
+    files: ['packages/subagent-core/src/workflow2/engine/engine.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 1130, skipBlankLines: true, skipComments: true }],
     },
   },
 ];

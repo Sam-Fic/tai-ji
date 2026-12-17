@@ -18,7 +18,7 @@
 // ⑤ 首帧与磁盘原生产物调用点序一致（同源重解析逐 callSite 稳定；无前导剥离）
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { register } from 'node:module'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -27,7 +27,7 @@ const repo = resolve(here, '..', '..', '..')
 // ── TS resolve 钩子（extensionless 相对 import 补 .ts；.js 规格映射到同名 .ts）────
 const HOOK_SRC = `
 import { existsSync } from 'node:fs';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 export async function resolve(specifier, context, nextResolve) {
   if ((specifier.startsWith('./') || specifier.startsWith('../'))) {
     const parentPath = context.parentURL ? fileURLToPath(context.parentURL) : undefined;
@@ -57,9 +57,6 @@ const results = []
 function obs(id, ok, detail) {
   results.push({ id, ok: !!ok, detail: typeof detail === 'string' ? detail : JSON.stringify(detail) })
   process.stdout.write(`OBS ${id} ${ok ? 'ok' : 'FAIL'} ${typeof detail === 'string' ? detail : JSON.stringify(detail)}\n`)
-}
-function fact(id, detail) {
-  process.stdout.write(`FACT ${id} ${typeof detail === 'string' ? detail : JSON.stringify(detail)}\n`)
 }
 function finish(label) {
   const failed = results.filter((r) => !r.ok)
@@ -227,7 +224,7 @@ if (AGENTS_PRESENT) {
     obs('b16.dev.9of9', ok, `bound=${JSON.stringify(bound)} expected=${JSON.stringify(sk.callSites.map((s) => s.callSiteId))}`)
     // 同名 literal ×2 段游标：changeset-draft 起草案在前、修复案在后
     const drafts = sk.callSites.filter((s) => s.matchKind === 'literal' && s.literalValue === 'dmg-changeset-draft')
-    const draftBinds = [0, 1].map((i) => binder.bind({ phase: gates, phaseOccurrenceIndex: 0, stepName: 'dmg-changeset-draft' }))
+    const draftBinds = [0, 1].map(() => binder.bind({ phase: gates, phaseOccurrenceIndex: 0, stepName: 'dmg-changeset-draft' }))
     obs('b16.dev.changeset-cursor', drafts.length === 2 && JSON.stringify(draftBinds) === JSON.stringify(drafts.map((s) => s.callSiteId)),
       `drafts=${JSON.stringify(drafts.map((s) => s.callSiteId))} binds=${JSON.stringify(draftBinds)}`)
     // 四阶段静态列全非空（gates / branch-review 审查修复循环 / 聚合裁决 / 修复执行）

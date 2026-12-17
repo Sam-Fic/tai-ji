@@ -304,6 +304,7 @@ function scheduleOrphanReapChain(deps: StartupBackgroundDeps): void {
           try {
             deps.onReapedSessions?.(reapResult.reapedSessionIds)
           } catch (e) {
+            // best-effort：终态编排回调失败不阻断收殓链（回调内部自隔离）。
             console.warn('[runtime] reaped-session terminal write failed (non-blocking):', e)
           }
         }

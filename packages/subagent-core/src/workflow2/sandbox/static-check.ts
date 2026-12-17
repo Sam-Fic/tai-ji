@@ -22,57 +22,59 @@ const REQUIRE_LITERAL = /\brequire\s*\(\s*(['"])([^'"]*)\1/g;
 const DYNAMIC_IMPORT = /\bimport\s*\(/g;
 /** process.getBuiltinModule 逃逸通道。 */
 const GET_BUILTIN_MODULE = /process\s*\.\s*getBuiltinModule\b/g;
+/** LF 字符码（换行计数）。 */
+const CHAR_CODE_LF = 10;
 
 /** 行号换算（1-based）。 */
 function lineAt(source: string, offset: number): number {
-	let line = 1;
-	for (let i = 0; i < offset; i++) {
-		if (source.charCodeAt(i) === 10) line++;
-	}
-	return line;
+  let line = 1;
+  for (let i = 0; i < offset; i++) {
+    if (source.charCodeAt(i) === CHAR_CODE_LF) line++;
+  }
+  return line;
 }
 
 /** 本地相对 / 绝对路径判定。 */
 function isLocalSpec(spec: string): boolean {
-	return spec.startsWith("./") || spec.startsWith("../") || spec.startsWith("/");
+  return spec.startsWith("./") || spec.startsWith("../") || spec.startsWith("/");
 }
 
 /**
  * 静态检查入口：返回全部违规项（空数组 = 通过）。纯文本扫描，零副作用零求值。
  */
 export function checkScriptStaticSafety(source: string): SandboxStaticViolation[] {
-	const violations: SandboxStaticViolation[] = [];
+  const violations: SandboxStaticViolation[] = [];
 
-	REQUIRE_LITERAL.lastIndex = 0;
-	let m: RegExpExecArray | null;
-	while ((m = REQUIRE_LITERAL.exec(source)) !== null) {
-		const spec = m[2];
-		if (isLocalSpec(spec)) {
-			violations.push({
-				ruleId: "local_require",
-				line: lineAt(source, m.index),
-				message: `local require("${spec}") is not allowed in single-file workflow scripts (sandbox_require_forbidden at runtime); inline the dependency instead`,
-			});
-		}
-	}
+  REQUIRE_LITERAL.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = REQUIRE_LITERAL.exec(source)) !== null) {
+    const spec = m[2];
+    if (isLocalSpec(spec)) {
+      violations.push({
+        ruleId: "local_require",
+        line: lineAt(source, m.index),
+        message: `local require("${spec}") is not allowed in single-file workflow scripts (sandbox_require_forbidden at runtime); inline the dependency instead`,
+      });
+    }
+  }
 
-	DYNAMIC_IMPORT.lastIndex = 0;
-	while ((m = DYNAMIC_IMPORT.exec(source)) !== null) {
-		violations.push({
-			ruleId: "dynamic_import",
-			line: lineAt(source, m.index),
-			message: "dynamic import() is not allowed in workflow scripts (sandbox forbids module loading escape)",
-		});
-	}
+  DYNAMIC_IMPORT.lastIndex = 0;
+  while ((m = DYNAMIC_IMPORT.exec(source)) !== null) {
+    violations.push({
+      ruleId: "dynamic_import",
+      line: lineAt(source, m.index),
+      message: "dynamic import() is not allowed in workflow scripts (sandbox forbids module loading escape)",
+    });
+  }
 
-	GET_BUILTIN_MODULE.lastIndex = 0;
-	while ((m = GET_BUILTIN_MODULE.exec(source)) !== null) {
-		violations.push({
-			ruleId: "get_builtin_module",
-			line: lineAt(source, m.index),
-			message: "process.getBuiltinModule is not allowed in workflow scripts (sandbox require escape channel)",
-		});
-	}
+  GET_BUILTIN_MODULE.lastIndex = 0;
+  while ((m = GET_BUILTIN_MODULE.exec(source)) !== null) {
+    violations.push({
+      ruleId: "get_builtin_module",
+      line: lineAt(source, m.index),
+      message: "process.getBuiltinModule is not allowed in workflow scripts (sandbox require escape channel)",
+    });
+  }
 
-	return violations;
+  return violations;
 }

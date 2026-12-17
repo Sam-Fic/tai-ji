@@ -177,7 +177,7 @@ return { ok: r.ok };
     const runsDir = runsDirOf(dirs, rootSid)
 
     // ══ 场景 A：subagent_batch 部分失败 → partially_succeeded ══════════════════
-    const mark1 = await runTurn(pi, 'Dispatch a two-task batch now.', rig.mock, undefined, 2)
+    await runTurn(pi, 'Dispatch a two-task batch now.', rig.mock, undefined, 2)
     const batchRunId = await pi.waitFor(() => readJournal(runsDir)?.runId, 30000)
     if (batchRunId === undefined) throw new Error(`no batch journal appeared; stderr=${pi.stderrLog.join('').slice(0, 400)}`)
     fact('batchRunId', batchRunId)
@@ -202,7 +202,7 @@ return { ok: r.ok };
     obs('T2/batch/notify-first-line', firstLine === `Workflow 'batch' finished: partially_succeeded`, { firstLine })
 
     // ══ 场景 B：workflow_run + workflow_control abort → terminal(cancelled) ═════
-    const mark2 = await runTurn(pi, 'Start the slow workflow now.', rig.mock, 3, 5)
+    await runTurn(pi, 'Start the slow workflow now.', rig.mock, 3, 5)
     const slowRunId = await pi.waitFor(() => {
       const files = listRunsDir(runsDir).filter((f) => f.endsWith('.jsonl') && f !== `${batchRunId}.jsonl`)
       return files.length === 1 ? files[0].replace(/\.jsonl$/, '') : undefined

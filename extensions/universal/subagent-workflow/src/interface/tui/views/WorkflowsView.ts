@@ -36,6 +36,7 @@ import {
 	clampPanelNav,
 	clampPanelScroll,
 	initialPanelNavState,
+	PANEL_DETAIL_LEVEL,
 	processPanelKey,
 	type PanelNavState,
 	type PanelNavShape,
@@ -80,7 +81,7 @@ export async function openWorkflowsRunPanel(input: {
 		activePanelView = null;
 	}
 	await input.ctx.ui.custom<void>((tui, theme, _keybindings, done) => {
-		const tuiLike = tui as unknown as TuiLike;
+		const tuiLike = tui as TuiLike;
 		const notify: NotifyFn = (message, type) => input.ctx.ui.notify(message, type);
 		const buffer = new JournalViewBuffer();
 		let current: WorkflowRun;
@@ -165,7 +166,7 @@ export async function openWorkflowsRunPanel(input: {
 
 		/** L2 进入（进层/切步骤）时按 sessionFile 事实读一次成员信息（不周期重读）。 */
 		function syncMemberSnapshot(navState: PanelNavState): void {
-			if (navState.level !== 2) return;
+			if (navState.level !== PANEL_DETAIL_LEVEL) return;
 			const step = currentStepOf(navState);
 			if (step === undefined || memberSnapshots.has(step.stepIndex)) return;
 			memberSnapshots.set(step.stepIndex, step.sessionFile !== undefined ? readMemberSnapshot(step.sessionFile) : undefined);
@@ -217,7 +218,7 @@ export async function openWorkflowsRunPanel(input: {
 			}
 			syncMemberSnapshot(state);
 			// L2 内部滚动收敛（render 路径 clamp 兜底；此处保证 offset 合法入缓存）。
-			if (state.level === 2) {
+			if (state.level === PANEL_DETAIL_LEVEL) {
 				const step = currentStepOf(state);
 				if (step !== undefined) {
 					const viewH = Math.max(MIN_BODY_LINES, panelBodyHeight(termRows(tuiLike)));
@@ -281,7 +282,9 @@ export function invokeAbortWithNotify(
 }
 
 /** 成员会话文件的尾部事实读（L2 进入时一次；64KB 尾窗 + 行计数 + 末行类型）。 */
-const MEMBER_SNAPSHOT_TAIL_BYTES = 64 * 1024;
+const BYTES_PER_KIB = 1024;
+const MEMBER_SNAPSHOT_TAIL_KIB = 64;
+const MEMBER_SNAPSHOT_TAIL_BYTES = MEMBER_SNAPSHOT_TAIL_KIB * BYTES_PER_KIB;
 
 function readMemberSnapshot(sessionFile: string): MemberSnapshot {
 	try {
@@ -314,8 +317,8 @@ function lastRowType(rows: string[]): string {
 	if (last === undefined) return "-";
 	try {
 		const parsed: unknown = JSON.parse(last);
-		if (typeof parsed === "object" && parsed !== null) {
-			const type = (parsed as { type?: unknown }).type;
+		if (typeof parsed === "object" && parsed !== null && "type" in parsed) {
+			const type = parsed.type;
 			if (typeof type === "string") return type;
 		}
 		return "(no type field)";

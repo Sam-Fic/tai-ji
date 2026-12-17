@@ -10,7 +10,7 @@
  *
  * 运行：node scripts/probes/workflow-redesign/t1-trunk-workflow-e2e.mjs（exit 0 + T1_PASS）
  */
-import { writeFileSync, mkdirSync, readdirSync, existsSync } from 'node:fs'
+import { writeFileSync, readdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   createRigDirs, startRig, spawnPi, waitReady, rootSessionId, runsDirOf, waitIdle,
@@ -194,7 +194,6 @@ return { topic: $ARGS.topic, summary: summary.value.summary, verified: verdict.o
 
     // 通知契约：session JSONL 内 workflow-result details 全字段 + 幂等键
     sessionText = sessionJsonlText(dirs)
-    const notifyMatch = sessionText.match(/\{[^{}]*"workflow-result"[^{}]*\}/) ?? []
     const hasNotifyEntry = sessionText.includes('"workflow-result"')
     const idempotentKey = sessionText.includes(`wf-done:${runId}`)
     const contractFields = ['runId', 'status', 'reason', 'traceLength', 'notifyId', 'outcome'].every((k) => sessionText.includes(`"${k}"`))

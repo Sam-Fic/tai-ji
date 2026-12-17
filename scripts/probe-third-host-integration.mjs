@@ -315,7 +315,6 @@ const wf2 = coreRequire(WF2_ENTRY);
  * （fold 停 running 的残留形态）。帧载荷对照 workflow2 barrel WorkflowRunEvent。 */
 async function seedPartCCrashFixture(runsDir, runId) {
   const writer = new wf2.JournalWriter(workflow2JournalPath(runsDir, runId), 1);
-  const createdTs = Date.now() - 60_000;
   await writer.append({
     type: "run.created",
     runId,

@@ -24,10 +24,13 @@ import { BOX_BORDER_CHARS, HEADER_FOOTER_LINES, MIN_BODY_LINES, SIDEBAR_WIDTH } 
 const SPLIT_HEADER_LINES = 2;
 /** overlay 居中计算的除数。 */
 const CENTER_DIVISOR = 2;
+/** 固定 body 高度比例（屏高 2/3）。 */
+const BODY_HEIGHT_NUMERATOR = 2;
+const BODY_HEIGHT_DENOMINATOR = 3;
 
 /** 固定 body 高度（与旧实现同口径：header/border/footer 预算 + 屏高 2/3）。 */
 export function panelBodyHeight(screenHeight: number): number {
-	return Math.max(MIN_BODY_LINES, Math.floor((screenHeight * 2) / 3) - HEADER_FOOTER_LINES);
+	return Math.max(MIN_BODY_LINES, Math.floor((screenHeight * BODY_HEIGHT_NUMERATOR) / BODY_HEIGHT_DENOMINATOR) - HEADER_FOOTER_LINES);
 }
 
 /** 计算滚动视口起始 index（选中项居中，顶/底贴边；与旧实现同算法）。 */

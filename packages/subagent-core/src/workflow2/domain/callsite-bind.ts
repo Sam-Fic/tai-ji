@@ -36,48 +36,48 @@ export interface CallSiteBinder { // oe-exempt:20261212:framework:引擎↔宿�
 
 /** 从骨架创建绑定器（骨架 parsed:false 时恒返回 undefined——未归属分组）。 */
 export function createCallSiteBinder(skeleton: CallSiteSkeleton | undefined): CallSiteBinder {
-	const agentSites = skeleton?.parsed === true ? skeleton.callSites.filter((s) => s.kind === "agent") : [];
-	// cursorKey → 已消费游标（同形多候选的段内轮转；新 phaseOccurrenceIndex 键自然归零）。
-	const shapeCursors = new Map<string, number>();
-	return {
-		bind({ phase, phaseOccurrenceIndex, stepName }): number | undefined {
-			if (agentSites.length === 0) return undefined;
-			// ① 阶段过滤（静态 null 也入候选——跨阶段转发点）。
-			const candidates = agentSites.filter((site) => site.phase === null || site.phase === phase);
-			// ② 模式分档匹配。
-			const tiered = candidates.map((site) => ({ site, tier: matchTier(site, stepName) })).filter((entry) => entry.tier !== NOT_MATCHED);
-			if (tiered.length === 0) return undefined;
-			// ③ 特异性优先（最高档），同档本段专属优先。
-			const bestTier = Math.min(...tiered.map((entry) => entry.tier));
-			const sameTier = tiered.filter((entry) => entry.tier === bestTier).map((entry) => entry.site);
-			const ownPhase = phase === undefined ? [] : sameTier.filter((site) => site.phase === phase);
-			const pool = ownPhase.length > 0 ? ownPhase : sameTier;
-			if (pool.length === 1) return (pool[0] as CallSite).callSiteId;
-			// ④/⑤ 同形轮转 vs 异形拒绑（shapeKey = phase + nameExpr；候选池已保源码序）。
-			const shapeKeys = new Set(pool.map((site) => shapeKeyOf(site)));
-			if (shapeKeys.size !== 1) return undefined;
-			const cursorKey = `${phaseOccurrenceIndex ?? -1}\u0000${shapeKeys.values().next().value as string}`;
-			const k = shapeCursors.get(cursorKey) ?? 0;
-			const target = (pool[k % pool.length] as CallSite).callSiteId;
-			shapeCursors.set(cursorKey, k + 1);
-			return target;
-		},
-	};
+  const agentSites = skeleton?.parsed === true ? skeleton.callSites.filter((s) => s.kind === "agent") : [];
+  // cursorKey → 已消费游标（同形多候选的段内轮转；新 phaseOccurrenceIndex 键自然归零）。
+  const shapeCursors = new Map<string, number>();
+  return {
+    bind({ phase, phaseOccurrenceIndex, stepName }): number | undefined {
+      if (agentSites.length === 0) return undefined;
+      // ① 阶段过滤（静态 null 也入候选——跨阶段转发点）。
+      const candidates = agentSites.filter((site) => site.phase === null || site.phase === phase);
+      // ② 模式分档匹配。
+      const tiered = candidates.map((site) => ({ site, tier: matchTier(site, stepName) })).filter((entry) => entry.tier !== NOT_MATCHED);
+      if (tiered.length === 0) return undefined;
+      // ③ 特异性优先（最高档），同档本段专属优先。
+      const bestTier = Math.min(...tiered.map((entry) => entry.tier));
+      const sameTier = tiered.filter((entry) => entry.tier === bestTier).map((entry) => entry.site);
+      const ownPhase = phase === undefined ? [] : sameTier.filter((site) => site.phase === phase);
+      const pool = ownPhase.length > 0 ? ownPhase : sameTier;
+      if (pool.length === 1) return (pool[0] as CallSite).callSiteId;
+      // ④/⑤ 同形轮转 vs 异形拒绑（shapeKey = phase + nameExpr；候选池已保源码序）。
+      const shapeKeys = new Set(pool.map((site) => shapeKeyOf(site)));
+      if (shapeKeys.size !== 1) return undefined;
+      const cursorKey = `${phaseOccurrenceIndex ?? -1}\u0000${shapeKeys.values().next().value as string}`;
+      const k = shapeCursors.get(cursorKey) ?? 0;
+      const target = (pool[k % pool.length] as CallSite).callSiteId;
+      shapeCursors.set(cursorKey, k + 1);
+      return target;
+    },
+  };
 }
 
 /** 同形键（phase + nameExpr 原文）：轮转分组判据（api.md §4.B 步骤④）。 */
 function shapeKeyOf(site: CallSite): string {
-	return `${site.phase ?? ""}\u0000${site.nameExpr}`;
+  return `${site.phase ?? ""}\u0000${site.nameExpr}`;
 }
 
 /** 名字实参命中档位：literal 精确 > pattern 结构 > wildcard 恒命中；不命中 NOT_MATCHED。 */
 function matchTier(site: CallSite, stepName: string): number {
-	if (site.matchKind === "literal") return site.literalValue === stepName ? TIER_LITERAL : NOT_MATCHED;
-	if (site.matchKind === "pattern") {
-		return site.patternSegments !== undefined && segmentsMatch(site.patternSegments, stepName) ? TIER_PATTERN : NOT_MATCHED;
-	}
-	// wildcard（含无名字实参形态 nameExpr === ""）：不透明通配恒命中。
-	return TIER_WILDCARD;
+  if (site.matchKind === "literal") return site.literalValue === stepName ? TIER_LITERAL : NOT_MATCHED;
+  if (site.matchKind === "pattern") {
+    return site.patternSegments !== undefined && segmentsMatch(site.patternSegments, stepName) ? TIER_PATTERN : NOT_MATCHED;
+  }
+  // wildcard（含无名字实参形态 nameExpr === ""）：不透明通配恒命中。
+  return TIER_WILDCARD;
 }
 
 /**
@@ -85,17 +85,17 @@ function matchTier(site: CallSite, stepName: string): number {
  * 空洞隐含在相邻段之间；段数组长度 1（无洞）按全等判定。
  */
 function segmentsMatch(segments: readonly string[], value: string): boolean {
-	if (segments.length === 1) return (segments[0] as string) === value;
-	const first = segments[0] as string;
-	const last = segments[segments.length - 1] as string;
-	if (!value.startsWith(first)) return false;
-	if (!value.endsWith(last)) return false;
-	if (value.length < first.length + last.length) return false;
-	let rest = value.slice(first.length, value.length - last.length);
-	for (const middle of segments.slice(1, -1)) {
-		const idx = rest.indexOf(middle);
-		if (idx < 0) return false;
-		rest = rest.slice(idx + middle.length);
-	}
-	return true;
+  if (segments.length === 1) return (segments[0] as string) === value;
+  const first = segments[0] as string;
+  const last = segments[segments.length - 1] as string;
+  if (!value.startsWith(first)) return false;
+  if (!value.endsWith(last)) return false;
+  if (value.length < first.length + last.length) return false;
+  let rest = value.slice(first.length, value.length - last.length);
+  for (const middle of segments.slice(1, -1)) {
+    const idx = rest.indexOf(middle);
+    if (idx < 0) return false;
+    rest = rest.slice(idx + middle.length);
+  }
+  return true;
 }

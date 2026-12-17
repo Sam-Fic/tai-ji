@@ -39,7 +39,6 @@ import type { ClaimLedger } from '../services/session/notify-claims.js'
 import { ExtensionTimeoutManager } from '../services/extension-timeout-manager.js'
 import type { PendingUIRequest, PendingUIRequestResolved } from '../services/extension-timeout-manager.js'
 import { ConnectionManager, type ConnectionManagerOptions, type ArtifactHttpHandler } from './connection-manager.js'
-import { ArtifactMessageHandler } from './artifact-message-handler.js'
 import type { ArtifactService } from '../services/artifact-service.js'
 import { ServerMessageBroker } from './message-broker.js'
 import { SettingsMessageHandler } from './settings-message-handler.js'
@@ -597,6 +596,7 @@ export class RuntimeServer implements IMessageBroker {
         try {
           this.summaryPublisher?.notifySessionChanged(sessionId, 'structural')
         } catch (e) {
+          // best-effort：摘要广播是推补充通道（ADR-0097），失败仅留痕，不阻断 create 结果。
           console.warn('[session-manager] notifySessionChanged failed:', toErrorMessage(e))
         }
       },

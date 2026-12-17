@@ -25,7 +25,8 @@ import type { ThemeLike } from "../format/format.ts";
  *  （`✓ group "<35>" — delivery #N — M member(s): ok A / failed B / cancelled C` ≈ 103 可视列）。 */
 const HEAD_MAX_WIDTH = 104;
 /** 头行固定段的可视宽度：图标 + 空格 + `group ""` 引号包裹（组名之外的全部非统计字符）。 */
-const HEAD_FIXED_WIDTH = 2 + 'group ""'.length;
+const HEAD_ICON_WIDTH = 2;
+const HEAD_FIXED_WIDTH = HEAD_ICON_WIDTH + 'group ""'.length;
 /** 正文行（文件路径）最大显示宽度。 */
 const BODY_MAX_WIDTH = 80;
 

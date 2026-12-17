@@ -42,25 +42,25 @@ const FORBIDDEN_MODULE_IDS = ["bun", "module", "node:module", "worker_threads", 
  * SyntaxError，语法闸在构建期拦下。
  */
 export const WORKER_SANDBOX_HOST_NAMES = [
-	"$ARGS",
-	"$CTX",
-	"agent",
-	"phase",
-	"log",
-	"signal",
-	"require",
-	"branch",
+  "$ARGS",
+  "$CTX",
+  "agent",
+  "phase",
+  "log",
+  "signal",
+  "require",
+  "branch",
 ] as const;
 
 /**
  * 生成 worker eval 源码。唯一拼接点——IPC 消息词表（7 条）与沙箱契约只在本文件出现。
  */
 export function buildWorkerScript(payload: WorkerDataPayload): string {
-	// scriptSource 以 JSON 注入（字符串字面量安全）；args/ctx 走 workerData 结构化通道。
-	const scriptSourceJson = JSON.stringify(payload.scriptSource);
-	const forbiddenJson = JSON.stringify(FORBIDDEN_MODULE_IDS);
+  // scriptSource 以 JSON 注入（字符串字面量安全）；args/ctx 走 workerData 结构化通道。
+  const scriptSourceJson = JSON.stringify(payload.scriptSource);
+  const forbiddenJson = JSON.stringify(FORBIDDEN_MODULE_IDS);
 
-	return `(() => {
+  return `(() => {
   const __worker = require("node:worker_threads");
   const __parentRequire = require;
   const __isBuiltin = require("node:module").isBuiltin;

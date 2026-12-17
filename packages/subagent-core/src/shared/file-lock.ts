@@ -51,15 +51,15 @@
  */
 
 import {
-	lstatSync,
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	readdirSync,
-	renameSync,
-	rmSync,
-	unlinkSync,
-	writeFileSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -72,22 +72,22 @@ export type LockRelease = () => Promise<void>;
 
 /** realpath:false 分支：仅字符串绝对化，不解析 symlink。 */
 function resolveTarget(filePath: string): string {
-	return resolve(filePath);
+  return resolve(filePath);
 }
 
 /** 锁目录路径：`<file>.lock`。 */
 function lockPathOf(target: string): string {
-	return `${target}.lock`;
+  return `${target}.lock`;
 }
 
 /** Node fs 错误 code 收窄（in 收窄，禁 as 断言）。 */
 function errCode(err: unknown): string | undefined {
-	return err instanceof Error && "code" in err && typeof err.code === "string" ? err.code : undefined;
+  return err instanceof Error && "code" in err && typeof err.code === "string" ? err.code : undefined;
 }
 
 /** 协议诊断落盘（stderr：接管/清残留失败只降级诊断，不改变获取结果语义）。 */
 function logProtocol(what: string, detail: unknown): void {
-	process.stderr.write(`[file-lock] ${what}: ${detail instanceof Error ? (errCode(detail) ?? detail.message) : String(detail)}\n`);
+  process.stderr.write(`[file-lock] ${what}: ${detail instanceof Error ? (errCode(detail) ?? detail.message) : String(detail)}\n`);
 }
 
 /** ELOCKED 错误（code 供调用方按冲突分诊；无自动重试——重试编排属消费方）。
@@ -96,14 +96,14 @@ function logProtocol(what: string, detail: unknown): void {
  * 就无法人工判定是「别的进程在跑」还是「残锁没人清」。
  */
 function elocked(target: string, lockfilePath: string, state: string): Error {
-	return Object.assign(
-		new Error(
-			`Lock file is already being held: ${lockfilePath} (${state}). ` +
+  return Object.assign(
+    new Error(
+      `Lock file is already being held: ${lockfilePath} (${state}). ` +
 				`This acquire did not take the lock. Recovery: wait for the owning process to release the lock; ` +
 				`if you know no process holds it, remove that directory by hand — recovery is not time-based.`,
-		),
-		{ code: "ELOCKED", file: target, lockPath: lockfilePath },
-	);
+    ),
+    { code: "ELOCKED", file: target, lockPath: lockfilePath },
+  );
 }
 
 // ── 属主记录（残锁恢复判据载体）────────────────────
@@ -146,26 +146,26 @@ type LockOwnerInfo = LockOwner & {
  * 全仓单源本实现（确定性事实判定，非时间窗）。
  */
 export function isPidAlive(pid: number): boolean {
-	if (!Number.isInteger(pid) || pid <= 0) return false;
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (err) {
-		return errCode(err) === "EPERM";
-	}
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return errCode(err) === "EPERM";
+  }
 }
 
 /** 读进程 start time（epoch 秒；undefined = 进程不存在 / ps 不可用 / 输出不可解析）。 */
 function readPidStartTimeSec(pid: number): number | undefined {
-	let result;
-	try {
-		result = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" });
-	} catch {
-		return undefined;
-	}
-	if (result.error || result.status !== 0 || !result.stdout) return undefined;
-	const ms = Date.parse(result.stdout.trim());
-	return Number.isNaN(ms) ? undefined : Math.floor(ms / MS_PER_SECOND);
+  let result;
+  try {
+    result = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" });
+  } catch {
+    return undefined;
+  }
+  if (result.error || result.status !== 0 || !result.stdout) return undefined;
+  const ms = Date.parse(result.stdout.trim());
+  return Number.isNaN(ms) ? undefined : Math.floor(ms / MS_PER_SECOND);
 }
 
 /**
@@ -174,48 +174,48 @@ function readPidStartTimeSec(pid: number): number | undefined {
  * 判活结果（保守：不确定死就不清理）。
  */
 function ownerIsDead(owner: LockOwner): boolean {
-	if (!isPidAlive(owner.pid)) return true;
-	if (owner.pidStartTimeSec === undefined) return false;
-	const actual = readPidStartTimeSec(owner.pid);
-	return actual !== undefined && actual !== owner.pidStartTimeSec;
+  if (!isPidAlive(owner.pid)) return true;
+  if (owner.pidStartTimeSec === undefined) return false;
+  const actual = readPidStartTimeSec(owner.pid);
+  return actual !== undefined && actual !== owner.pidStartTimeSec;
 }
 
 /** 读单个属主记录文件（接管回收名复用同一解析/校验面）。 */
 function readOwnerInfoAt(ownerFilePath: string): LockOwnerInfo | undefined {
-	let raw: string;
-	try {
-		raw = readFileSync(ownerFilePath, "utf8").trim();
-	} catch {
-		return undefined;
-	}
-	try {
-		const parsed: unknown = JSON.parse(raw);
-		if (typeof parsed !== "object" || parsed === null) return undefined;
-		const { pid, pidStartTimeSec, token } = parsed as Record<string, unknown>;
-		if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return undefined;
-		return {
-			pid,
-			...(typeof pidStartTimeSec === "number" && Number.isFinite(pidStartTimeSec)
-				? { pidStartTimeSec: Math.floor(pidStartTimeSec) }
-				: {}),
-			...(typeof token === "string" && token !== "" ? { token } : {}),
-		};
-	} catch {
-		return undefined;
-	}
+  let raw: string;
+  try {
+    raw = readFileSync(ownerFilePath, "utf8").trim();
+  } catch {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null) return undefined;
+    const { pid, pidStartTimeSec, token } = parsed as Record<string, unknown>;
+    if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return undefined;
+    return {
+      pid,
+      ...(typeof pidStartTimeSec === "number" && Number.isFinite(pidStartTimeSec)
+        ? { pidStartTimeSec: Math.floor(pidStartTimeSec) }
+        : {}),
+      ...(typeof token === "string" && token !== "" ? { token } : {}),
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 /** 读锁目录内属主记录；缺失/损坏/字段非法 → undefined（调用方保守不动）。 */
 function readOwnerInfo(lockfilePath: string): LockOwnerInfo | undefined {
-	return readOwnerInfoAt(join(lockfilePath, OWNER_FILE_NAME));
+  return readOwnerInfoAt(join(lockfilePath, OWNER_FILE_NAME));
 }
 
 /** 写属主记录到暂存目录（发布前完成；写失败必须放弃本次获取，见 acquireLockDir）。 */
 function writeOwnerRecord(stageDir: string, owner: LockOwnerInfo): void {
-	writeFileSync(join(stageDir, OWNER_FILE_NAME), `${JSON.stringify(owner)}\n`, {
-		encoding: "utf8",
-		mode: OWNER_FILE_MODE,
-	});
+  writeFileSync(join(stageDir, OWNER_FILE_NAME), `${JSON.stringify(owner)}\n`, {
+    encoding: "utf8",
+    mode: OWNER_FILE_MODE,
+  });
 }
 
 /** 锁目录内属主记录的状态（区分「缺失」与「损坏」：两者按可接管性分开处置）。 */
@@ -223,61 +223,61 @@ type OwnerRecordState = "missing" | "corrupt" | "present";
 
 /** 属主记录状态（missing = 从未写成功 → 可接管；corrupt = 写了但读不懂 → 保守不动）。 */
 function ownerRecordState(lockfilePath: string): OwnerRecordState {
-	try {
-		readFileSync(join(lockfilePath, OWNER_FILE_NAME), "utf8");
-	} catch (err) {
-		return errCode(err) === "ENOENT" ? "missing" : "corrupt";
-	}
-	return readOwnerInfo(lockfilePath) !== undefined ? "present" : "corrupt";
+  try {
+    readFileSync(join(lockfilePath, OWNER_FILE_NAME), "utf8");
+  } catch (err) {
+    return errCode(err) === "ENOENT" ? "missing" : "corrupt";
+  }
+  return readOwnerInfo(lockfilePath) !== undefined ? "present" : "corrupt";
 }
 
 /** 锁路径形态：absent / directory / foreign（非目录 = 别的锁实现的产物，本协议不动）。 */
 function lockPathKind(lockfilePath: string): "absent" | "directory" | "foreign" {
-	try {
-		return lstatSync(lockfilePath).isDirectory() ? "directory" : "foreign";
-	} catch (err) {
-		return errCode(err) === "ENOENT" ? "absent" : "foreign";
-	}
+  try {
+    return lstatSync(lockfilePath).isDirectory() ? "directory" : "foreign";
+  } catch (err) {
+    return errCode(err) === "ENOENT" ? "absent" : "foreign";
+  }
 }
 
 /** ELOCKED 文案里的现状描述（可操作：区分活着 / 损坏 / 外部锁实现 / 竞态消失）。 */
 function describeLockState(lockfilePath: string, kind: "absent" | "directory" | "foreign"): string {
-	if (kind === "foreign") return "path exists but is not a lock directory (foreign lock implementation); manual inspection required";
-	if (kind === "absent") return "the lock path disappeared during this acquire (concurrent release); retry the operation";
-	const state = ownerRecordState(lockfilePath);
-	if (state === "present") {
-		const owner = readOwnerInfo(lockfilePath);
-		if (owner !== undefined) return `owner pid ${owner.pid} is alive`;
-	}
-	if (state === "corrupt") return "owner record is unreadable (corrupt); manual inspection required";
-	return "no owner record and the directory holds content this protocol cannot prove dead; manual inspection required";
+  if (kind === "foreign") return "path exists but is not a lock directory (foreign lock implementation); manual inspection required";
+  if (kind === "absent") return "the lock path disappeared during this acquire (concurrent release); retry the operation";
+  const state = ownerRecordState(lockfilePath);
+  if (state === "present") {
+    const owner = readOwnerInfo(lockfilePath);
+    if (owner !== undefined) return `owner pid ${owner.pid} is alive`;
+  }
+  if (state === "corrupt") return "owner record is unreadable (corrupt); manual inspection required";
+  return "no owner record and the directory holds content this protocol cannot prove dead; manual inspection required";
 }
 
 // ── 暂存目录（发布前的完整锁目录）────────────────────
 
 /** 暂存目录名解析：名字里编码的属主身份（清扫判据，无需读目录内容）。 */
 function sideDirOwnerFromName(lockfilePath: string, entryName: string): LockOwner | undefined {
-	const base = basename(lockfilePath);
-	for (const marker of SIDE_DIR_MARKERS) {
-		const prefix = `${base}${marker}`;
-		if (!entryName.startsWith(prefix)) continue;
-		const match = /^(\d+)-([\dx]+)-/u.exec(entryName.slice(prefix.length));
-		if (match === null) return undefined;
-		const pid = Number(match[1]);
-		const startRaw = match[2];
-		return { pid, ...(startRaw !== START_UNKNOWN ? { pidStartTimeSec: Number(startRaw) } : {}) };
-	}
-	return undefined;
+  const base = basename(lockfilePath);
+  for (const marker of SIDE_DIR_MARKERS) {
+    const prefix = `${base}${marker}`;
+    if (!entryName.startsWith(prefix)) continue;
+    const match = /^(\d+)-([\dx]+)-/u.exec(entryName.slice(prefix.length));
+    if (match === null) return undefined;
+    const pid = Number(match[1]);
+    const startRaw = match[2];
+    return { pid, ...(startRaw !== START_UNKNOWN ? { pidStartTimeSec: Number(startRaw) } : {}) };
+  }
+  return undefined;
 }
 
 /** 接管回收名解析：名字里编码的是被搬走的属主身份。 */
 function reclaimOwnerFromName(entryName: string): LockOwner | undefined {
-	if (!entryName.startsWith(RECLAIM_MARKER)) return undefined;
-	const match = /^(\d+)-([\dx]+)-/u.exec(entryName.slice(RECLAIM_MARKER.length));
-	if (match === null) return undefined;
-	const pid = Number(match[1]);
-	const startRaw = match[2];
-	return { pid, ...(startRaw !== START_UNKNOWN ? { pidStartTimeSec: Number(startRaw) } : {}) };
+  if (!entryName.startsWith(RECLAIM_MARKER)) return undefined;
+  const match = /^(\d+)-([\dx]+)-/u.exec(entryName.slice(RECLAIM_MARKER.length));
+  if (match === null) return undefined;
+  const pid = Number(match[1]);
+  const startRaw = match[2];
+  return { pid, ...(startRaw !== START_UNKNOWN ? { pidStartTimeSec: Number(startRaw) } : {}) };
 }
 
 /**
@@ -285,48 +285,48 @@ function reclaimOwnerFromName(entryName: string): LockOwner | undefined {
  * 名字编码是给崩溃残留留判据——清扫只看名字即可判「属主已死」，不必依赖目录内容。
  */
 function createStagingDir(lockfilePath: string, pidStartTimeSec: number | undefined): string {
-	return mkdtempSync(`${lockfilePath}${STAGE_MARKER}${process.pid}-${pidStartTimeSec ?? START_UNKNOWN}-`);
+  return mkdtempSync(`${lockfilePath}${STAGE_MARKER}${process.pid}-${pidStartTimeSec ?? START_UNKNOWN}-`);
 }
 
 /** 扫除属主已死的旁侧目录残留（暂存 / 释放；活属主的暂存目录可能正在发布途中，忽略）。 */
 function sweepDeadSideDirs(lockfilePath: string): void {
-	const parent = dirname(lockfilePath);
-	let entries: string[];
-	try {
-		entries = readdirSync(parent);
-	} catch (err) {
-		if (errCode(err) !== "ENOENT") logProtocol(`side-dir sweep unreadable ${parent}`, err);
-		return;
-	}
-	for (const entry of entries) {
-		const owner = sideDirOwnerFromName(lockfilePath, entry);
-		if (owner === undefined || !ownerIsDead(owner)) continue;
-		try {
-			rmSync(join(parent, entry), { recursive: true, force: true });
-		} catch (err) {
-			logProtocol(`dead side-dir cleanup failed for ${entry}`, err);
-		}
-	}
+  const parent = dirname(lockfilePath);
+  let entries: string[];
+  try {
+    entries = readdirSync(parent);
+  } catch (err) {
+    if (errCode(err) !== "ENOENT") logProtocol(`side-dir sweep unreadable ${parent}`, err);
+    return;
+  }
+  for (const entry of entries) {
+    const owner = sideDirOwnerFromName(lockfilePath, entry);
+    if (owner === undefined || !ownerIsDead(owner)) continue;
+    try {
+      rmSync(join(parent, entry), { recursive: true, force: true });
+    } catch (err) {
+      logProtocol(`dead side-dir cleanup failed for ${entry}`, err);
+    }
+  }
 }
 
 /** 扫除锁目录内「属主已死」的接管回收残留（名字里的身份已死 = 崩溃接管的死记录）。 */
 function sweepDeadReclaimArtifacts(lockfilePath: string): void {
-	let entries: string[];
-	try {
-		entries = readdirSync(lockfilePath);
-	} catch (err) {
-		if (errCode(err) !== "ENOENT") logProtocol(`reclaim sweep unreadable ${lockfilePath}`, err);
-		return;
-	}
-	for (const entry of entries) {
-		const owner = reclaimOwnerFromName(entry);
-		if (owner === undefined || !ownerIsDead(owner)) continue;
-		try {
-			unlinkSync(join(lockfilePath, entry));
-		} catch (err) {
-			if (errCode(err) !== "ENOENT") logProtocol(`dead reclaim cleanup failed for ${entry}`, err);
-		}
-	}
+  let entries: string[];
+  try {
+    entries = readdirSync(lockfilePath);
+  } catch (err) {
+    if (errCode(err) !== "ENOENT") logProtocol(`reclaim sweep unreadable ${lockfilePath}`, err);
+    return;
+  }
+  for (const entry of entries) {
+    const owner = reclaimOwnerFromName(entry);
+    if (owner === undefined || !ownerIsDead(owner)) continue;
+    try {
+      unlinkSync(join(lockfilePath, entry));
+    } catch (err) {
+      if (errCode(err) !== "ENOENT") logProtocol(`dead reclaim cleanup failed for ${entry}`, err);
+    }
+  }
 }
 
 /**
@@ -334,28 +334,28 @@ function sweepDeadReclaimArtifacts(lockfilePath: string): void {
  * 目标非空 = 已被持有（ENOTEMPTY / EEXIST，POSIX 允许两种上报）。
  */
 function publishStagingDir(stageDir: string, lockfilePath: string): boolean {
-	try {
-		renameSync(stageDir, lockfilePath);
-		return true;
-	} catch (err) {
-		const code = errCode(err);
-		if (code === "ENOTEMPTY" || code === "EEXIST" || code === "ENOTDIR") return false;
-		throw err;
-	}
+  try {
+    renameSync(stageDir, lockfilePath);
+    return true;
+  } catch (err) {
+    const code = errCode(err);
+    if (code === "ENOTEMPTY" || code === "EEXIST" || code === "ENOTDIR") return false;
+    throw err;
+  }
 }
 
 // ── 残锁接管（身份绑定 CAS）────────────────────────
 
 /** 接管回收名：名字编码被搬走的属主身份（清扫判据同源）。 */
 function reclaimPathOf(lockfilePath: string, observed: LockOwner): string {
-	const start = observed.pidStartTimeSec ?? START_UNKNOWN;
-	const rand = randomBytes(RECLAIM_RANDOM_BYTES).toString("hex");
-	return join(lockfilePath, `${RECLAIM_MARKER}${observed.pid}-${start}-${rand}`);
+  const start = observed.pidStartTimeSec ?? START_UNKNOWN;
+  const rand = randomBytes(RECLAIM_RANDOM_BYTES).toString("hex");
+  return join(lockfilePath, `${RECLAIM_MARKER}${observed.pid}-${start}-${rand}`);
 }
 
 /** 两条属主记录的同一性（pid + start time；token 不参与——接管只认判死时看到的那份身份）。 */
 function isSameOwner(a: LockOwner, b: LockOwner): boolean {
-	return a.pid === b.pid && a.pidStartTimeSec === b.pidStartTimeSec;
+  return a.pid === b.pid && a.pidStartTimeSec === b.pidStartTimeSec;
 }
 
 /**
@@ -368,37 +368,37 @@ function isSameOwner(a: LockOwner, b: LockOwner): boolean {
  * 胜者删除回收记录让目录回空，由发布 rename（空目录原子替换）决出唯一持有者。
  */
 function tryTakeOverDeadOwner(lockfilePath: string, observed: LockOwnerInfo): boolean {
-	const ownerFile = join(lockfilePath, OWNER_FILE_NAME);
-	const reclaimFile = reclaimPathOf(lockfilePath, observed);
-	try {
-		renameSync(ownerFile, reclaimFile);
-	} catch (err) {
-		// ENOENT = 另一接管者已赢得 CAS / 属主已优雅释放 → 本进程落败（不等待，交调用方报冲突）
-		if (errCode(err) !== "ENOENT") logProtocol(`dead-owner takeover failed for ${lockfilePath}`, err);
-		return false;
-	}
-	const reclaimed = readOwnerInfoAt(reclaimFile);
-	if (reclaimed === undefined || !isSameOwner(reclaimed, observed)) {
-		try {
-			renameSync(reclaimFile, ownerFile);
-		} catch (err) {
-			logProtocol(`takeover rollback failed for ${lockfilePath}`, err);
-		}
-		return false;
-	}
-	try {
-		unlinkSync(reclaimFile);
-	} catch (err) {
-		if (errCode(err) !== "ENOENT") logProtocol(`takeover reclaim cleanup failed for ${lockfilePath}`, err);
-	}
-	sweepDeadReclaimArtifacts(lockfilePath);
-	return true;
+  const ownerFile = join(lockfilePath, OWNER_FILE_NAME);
+  const reclaimFile = reclaimPathOf(lockfilePath, observed);
+  try {
+    renameSync(ownerFile, reclaimFile);
+  } catch (err) {
+    // ENOENT = 另一接管者已赢得 CAS / 属主已优雅释放 → 本进程落败（不等待，交调用方报冲突）
+    if (errCode(err) !== "ENOENT") logProtocol(`dead-owner takeover failed for ${lockfilePath}`, err);
+    return false;
+  }
+  const reclaimed = readOwnerInfoAt(reclaimFile);
+  if (reclaimed === undefined || !isSameOwner(reclaimed, observed)) {
+    try {
+      renameSync(reclaimFile, ownerFile);
+    } catch (err) {
+      logProtocol(`takeover rollback failed for ${lockfilePath}`, err);
+    }
+    return false;
+  }
+  try {
+    unlinkSync(reclaimFile);
+  } catch (err) {
+    if (errCode(err) !== "ENOENT") logProtocol(`takeover reclaim cleanup failed for ${lockfilePath}`, err);
+  }
+  sweepDeadReclaimArtifacts(lockfilePath);
+  return true;
 }
 
 /** 发布后归属校验：锁目录里的记录 token 必须仍是本次获取（防跨版本补写 / 目录被替换）。 */
 function ownsPublishedLock(lockfilePath: string, token: string): boolean {
-	const owner = readOwnerInfo(lockfilePath);
-	return owner !== undefined && owner.token === token;
+  const owner = readOwnerInfo(lockfilePath);
+  return owner !== undefined && owner.token === token;
 }
 
 // ── graceful exit 兜底 ────────────────────────────
@@ -410,18 +410,18 @@ let exitHookInstalled = false;
 
 /** 进程退出点配对清理（模块级注册一次；单把失败不阻断其余——残留由属主死亡事实恢复）。 */
 function installExitHook(): void {
-	if (exitHookInstalled) return;
-	exitHookInstalled = true;
-	process.on("exit", () => {
-		for (const [lockfilePath, token] of activeLocks) {
-			try {
-				releaseOwnedLock(lockfilePath, token);
-			} catch (err) {
-				logProtocol(`exit-hook cleanup failed for ${lockfilePath}`, err);
-			}
-		}
-		activeLocks.clear();
-	});
+  if (exitHookInstalled) return;
+  exitHookInstalled = true;
+  process.on("exit", () => {
+    for (const [lockfilePath, token] of activeLocks) {
+      try {
+        releaseOwnedLock(lockfilePath, token);
+      } catch (err) {
+        logProtocol(`exit-hook cleanup failed for ${lockfilePath}`, err);
+      }
+    }
+    activeLocks.clear();
+  });
 }
 
 /**
@@ -436,23 +436,23 @@ function installExitHook(): void {
  * 搬走后的回收目录是独占路径，删除不会与任何人竞争。
  */
 function releaseOwnedLock(lockfilePath: string, token: string): void {
-	activeLocks.delete(lockfilePath);
-	const owner = readOwnerInfo(lockfilePath);
-	if (owner === undefined || owner.token !== token) return;
-	const start = owner.pidStartTimeSec ?? START_UNKNOWN;
-	const releasedDir = `${lockfilePath}${RELEASE_MARKER}${owner.pid}-${start}-${randomBytes(RECLAIM_RANDOM_BYTES).toString("hex")}`;
-	try {
-		renameSync(lockfilePath, releasedDir);
-	} catch (err) {
-		// ENOENT = 已被接管者搬走 / 已释放 → 无手可留
-		if (errCode(err) === "ENOENT") return;
-		throw err;
-	}
-	try {
-		rmSync(releasedDir, { recursive: true, force: true });
-	} catch (err) {
-		logProtocol(`released dir cleanup failed for ${releasedDir}`, err);
-	}
+  activeLocks.delete(lockfilePath);
+  const owner = readOwnerInfo(lockfilePath);
+  if (owner === undefined || owner.token !== token) return;
+  const start = owner.pidStartTimeSec ?? START_UNKNOWN;
+  const releasedDir = `${lockfilePath}${RELEASE_MARKER}${owner.pid}-${start}-${randomBytes(RECLAIM_RANDOM_BYTES).toString("hex")}`;
+  try {
+    renameSync(lockfilePath, releasedDir);
+  } catch (err) {
+    // ENOENT = 已被接管者搬走 / 已释放 → 无手可留
+    if (errCode(err) === "ENOENT") return;
+    throw err;
+  }
+  try {
+    rmSync(releasedDir, { recursive: true, force: true });
+  } catch (err) {
+    logProtocol(`released dir cleanup failed for ${releasedDir}`, err);
+  }
 }
 
 // ── 获取 ─────────────────────────────────────────
@@ -465,50 +465,50 @@ function releaseOwnedLock(lockfilePath: string, token: string): void {
  * 由发布 CAS 决出唯一胜者。
  */
 function acquireLockDir(target: string): { lockfilePath: string; token: string } {
-	const lockfilePath = lockPathOf(target);
-	mkdirSync(dirname(target), { recursive: true, mode: LOCK_DIR_MODE });
-	installExitHook();
-	const pidStartTimeSec = readPidStartTimeSec(process.pid);
-	sweepDeadSideDirs(lockfilePath);
+  const lockfilePath = lockPathOf(target);
+  mkdirSync(dirname(target), { recursive: true, mode: LOCK_DIR_MODE });
+  installExitHook();
+  const pidStartTimeSec = readPidStartTimeSec(process.pid);
+  sweepDeadSideDirs(lockfilePath);
 
-	const token = randomBytes(TOKEN_RANDOM_BYTES).toString("hex");
-	const stageDir = createStagingDir(lockfilePath, pidStartTimeSec);
-	try {
-		writeOwnerRecord(stageDir, {
-			pid: process.pid,
-			...(pidStartTimeSec !== undefined ? { pidStartTimeSec } : {}),
-			token,
-		});
-	} catch (err) {
-		// 记录写不进暂存目录就绝不发布：带空记录的锁目录正是 card-03-A4 的不可接管残锁。
-		rmSync(stageDir, { recursive: true, force: true });
-		throw err;
-	}
+  const token = randomBytes(TOKEN_RANDOM_BYTES).toString("hex");
+  const stageDir = createStagingDir(lockfilePath, pidStartTimeSec);
+  try {
+    writeOwnerRecord(stageDir, {
+      pid: process.pid,
+      ...(pidStartTimeSec !== undefined ? { pidStartTimeSec } : {}),
+      token,
+    });
+  } catch (err) {
+    // 记录写不进暂存目录就绝不发布：带空记录的锁目录正是 card-03-A4 的不可接管残锁。
+    rmSync(stageDir, { recursive: true, force: true });
+    throw err;
+  }
 
-	let held = publishStagingDir(stageDir, lockfilePath);
-	if (!held) {
-		const kind = lockPathKind(lockfilePath);
-		if (kind === "directory") {
-			const state = ownerRecordState(lockfilePath);
-			if (state === "present") {
-				const observed = readOwnerInfo(lockfilePath);
-				if (observed !== undefined && ownerIsDead(observed) && tryTakeOverDeadOwner(lockfilePath, observed)) {
-					held = publishStagingDir(stageDir, lockfilePath);
-				}
-			} else if (state === "missing") {
-				// 旧协议 mkdir→写记录窗口的残锁 / 接管中途崩溃：无人可证明持有，清死属主残留后发布
-				sweepDeadReclaimArtifacts(lockfilePath);
-				held = publishStagingDir(stageDir, lockfilePath);
-			}
-		}
-	}
-	if (held && !ownsPublishedLock(lockfilePath, token)) held = false;
-	if (!held) {
-		rmSync(stageDir, { recursive: true, force: true });
-		throw elocked(target, lockfilePath, describeLockState(lockfilePath, lockPathKind(lockfilePath)));
-	}
-	activeLocks.set(lockfilePath, token);
-	return { lockfilePath, token };
+  let held = publishStagingDir(stageDir, lockfilePath);
+  if (!held) {
+    const kind = lockPathKind(lockfilePath);
+    if (kind === "directory") {
+      const state = ownerRecordState(lockfilePath);
+      if (state === "present") {
+        const observed = readOwnerInfo(lockfilePath);
+        if (observed !== undefined && ownerIsDead(observed) && tryTakeOverDeadOwner(lockfilePath, observed)) {
+          held = publishStagingDir(stageDir, lockfilePath);
+        }
+      } else if (state === "missing") {
+        // 旧协议 mkdir→写记录窗口的残锁 / 接管中途崩溃：无人可证明持有，清死属主残留后发布
+        sweepDeadReclaimArtifacts(lockfilePath);
+        held = publishStagingDir(stageDir, lockfilePath);
+      }
+    }
+  }
+  if (held && !ownsPublishedLock(lockfilePath, token)) held = false;
+  if (!held) {
+    rmSync(stageDir, { recursive: true, force: true });
+    throw elocked(target, lockfilePath, describeLockState(lockfilePath, lockPathKind(lockfilePath)));
+  }
+  activeLocks.set(lockfilePath, token);
+  return { lockfilePath, token };
 }
 
 /**
@@ -517,22 +517,22 @@ function acquireLockDir(target: string): { lockfilePath: string; token: string }
  * 成功返回 release（幂等）；锁被活着的属主持有时抛 code:"ELOCKED"。
  */
 export function acquireLockSync(filePath: string): () => void {
-	const { lockfilePath, token } = acquireLockDir(resolveTarget(filePath));
-	let released = false;
-	return () => {
-		if (released) return;
-		released = true;
-		releaseOwnedLock(lockfilePath, token);
-	};
+  const { lockfilePath, token } = acquireLockDir(resolveTarget(filePath));
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    releaseOwnedLock(lockfilePath, token);
+  };
 }
 
 /** 单次获取跨进程锁（async 版）：成功返回 release（幂等）；ELOCKED 冲突即抛。 */
 export async function acquireLock(filePath: string): Promise<LockRelease> {
-	const { lockfilePath, token } = acquireLockDir(resolveTarget(filePath));
-	let released = false;
-	return async () => {
-		if (released) return;
-		released = true;
-		releaseOwnedLock(lockfilePath, token);
-	};
+  const { lockfilePath, token } = acquireLockDir(resolveTarget(filePath));
+  let released = false;
+  return async () => {
+    if (released) return;
+    released = true;
+    releaseOwnedLock(lockfilePath, token);
+  };
 }

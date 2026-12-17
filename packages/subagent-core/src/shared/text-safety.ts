@@ -24,5 +24,5 @@ const CONTROL_OR_WHITESPACE_RUN = /[\u0000-\u001f\u007f-\u009f]+/g;
  * 输入返回空串，调用方据空串判「无内容」而不是渲染空标签。
  */
 export function collapseToSingleLine(raw: string): string {
-	return raw.replace(CONTROL_OR_WHITESPACE_RUN, " ").trim();
+  return raw.replace(CONTROL_OR_WHITESPACE_RUN, " ").trim();
 }

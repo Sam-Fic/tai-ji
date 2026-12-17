@@ -350,11 +350,14 @@ function passthroughReturnExprOf(init: acorn.Node): acorn.Node | undefined {
   return (only as unknown as { argument?: acorn.Node | null }).argument ?? undefined;
 }
 
+/** 透明转发 shim 的参数个数（label, fn）。 */
+const PASSTHROUGH_SHIM_PARAMS = 2;
+
 function isBranchPassthroughShim(init: acorn.Node | null | undefined): boolean {
   if (init === undefined || init === null) return false;
   if (!FUNCTION_TYPES.has(init.type)) return false;
   const params = (init as unknown as { params?: acorn.Node[] }).params ?? [];
-  if (params.length !== 2) return false;
+  if (params.length !== PASSTHROUGH_SHIM_PARAMS) return false;
   if (!isIdentifierNamed(params[0], "label") || !isIdentifierNamed(params[1], "fn")) return false;
   const body = passthroughReturnExprOf(init);
   if (body?.type !== "CallExpression") return false;
@@ -404,7 +407,7 @@ function extractBranchRegions(records: readonly BranchCallRecord[], siteRanges: 
 
   const regions: BranchRegion[] = eligible.map((rec, index) => {
     const ownSites = siteRanges.filter((site) => regionOfSite.get(site.id) === rec).map((site) => site.id);
-    const arms = recognizeArms(rec, ownSites, siteRanges, regionOfSite);
+    const arms = recognizeArms(rec, ownSites, siteRanges);
     // 词法嵌套父 region：callback 体严格包含本声明调用的最小外层声明。
     let parent: EligibleBranchCall | undefined;
     for (const other of eligible) {
@@ -459,14 +462,13 @@ function staticLabelOf(labelNode: acorn.Node): string | undefined {
 }
 
 /**
- * 臂结构识别。ownSites = 本 region 最内层调用点（源码序）；siteRangeOf/regionOfSite
+ * 臂结构识别。ownSites = 本 region 最内层调用点（源码序）；siteRanges
  * 供臂范围收集（臂内点 = 词法落在本臂范围、且最内层归属为本 region 的点）。
  */
 function recognizeArms(
   rec: EligibleBranchCall,
   ownSites: number[],
   siteRanges: readonly SiteRange[],
-  regionOfSite: ReadonlyMap<number, EligibleBranchCall>,
 ): BranchArm[] {
   const sitesInRange = (start: number, end: number): number[] =>
     ownSites.filter((id) => {
@@ -881,12 +883,10 @@ function patternSegmentsOf(expr: acorn.Node): string[] | undefined {
   const segments: string[] = [];
   let current = "";
   let nonEmpty = false;
-  let holeCount = 0;
   for (const token of tokens) {
     if (token === null) {
       segments.push(current);
       current = "";
-      holeCount += 1;
     } else {
       current += token;
       if (token.length > 0) nonEmpty = true;

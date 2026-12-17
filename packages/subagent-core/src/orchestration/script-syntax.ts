@@ -13,12 +13,12 @@
  * 断言拦截——builder 宿主段增删形参时本清单必须同改。
  */
 export const WORKER_IIFE_HOST_DECLARED_NAMES = [
-	"$ARGS",
-	"$CTX",
-	"agent",
-	"phase",
-	"log",
-	"signal",
-	"require",
-	"branch",
+  "$ARGS",
+  "$CTX",
+  "agent",
+  "phase",
+  "log",
+  "signal",
+  "require",
+  "branch",
 ] as const;

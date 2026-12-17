@@ -33,7 +33,9 @@ export type PanelKeyAction =
 	| { kind: "export" }
 	| { kind: "scroll"; key: PanelScrollKey };
 
-export type PanelLevel = 0 | 1 | 2;
+/** 详情层（L2）数值：类型别名与跨模块层判定共用常量。 */
+export const PANEL_DETAIL_LEVEL = 2;
+export type PanelLevel = 0 | 1 | typeof PANEL_DETAIL_LEVEL;
 
 export interface PanelNavState { // oe-exempt:20261214:framework:类型契约先行（ports/wire 形状接口，单实现常态——面板组件/纯模型/命令解析的单一定义面）
 	level: PanelLevel;
@@ -150,7 +152,7 @@ function exitChainAction(data: string, state: PanelNavState, matchesKey: KeyMatc
 
 /** L2 滚动（键型识别；数值收敛由组件带真实 viewport/content 调 applyPanelScroll）。 */
 function scrollActionFor(data: string, state: PanelNavState, matchesKey: KeyMatcher): PanelKeyOutcome | undefined {
-	if (state.level !== 2) return undefined;
+	if (state.level !== PANEL_DETAIL_LEVEL) return undefined;
 	for (const key of ["pageUp", "pageDown", "home", "end"] as const) {
 		if (matchesKey(data, key)) {
 			return { state, action: { kind: "scroll", key } };
@@ -170,7 +172,7 @@ function movementActionFor(data: string, state: PanelNavState, shape: PanelNavSh
 	} else {
 		const steps = shape.stepCountOf(state.occIdx);
 		next.stepIdx = Math.min(steps - 1, Math.max(0, state.stepIdx + delta));
-		if (state.level === 2) {
+		if (state.level === PANEL_DETAIL_LEVEL) {
 			// 切步骤 → 详情重置（底部对齐语义在组件 render 钉底路径收敛）。
 			next.expanded = false;
 			next.scrollOffset = 0;

@@ -33,7 +33,7 @@ import {
   obs, finish, fact, sleep,
   createScriptDir,
   makeScript, pushMain, fillMembers,
-  runsDirOf, readJournals, waitForJournal, waitFor, waitIdle, findSessionJsonl,
+  runsDirOf, waitForJournal, waitIdle, findSessionJsonl,
   createProbeInstance,
 } from './b11-lib.mjs'
 
@@ -511,7 +511,6 @@ try {
   ])
   fillMembers(script, 4, MEMBER_TEXT)
   const runsDir = runsDirOf(instance.dataDir ?? dataDir, sid)
-  const sinceSend = proto.events.length
   await waitIdle(proto, sid)
   await proto.send(sid, 'run the b12 prerun probe')
 
@@ -960,7 +959,6 @@ try {
     { text: 'broken dispatched', stopReason: 'stop' },
     ...Array.from({ length: 6 }, (_, i) => ({ text: `idle4-${i}`, stopReason: 'stop' })),
   ])
-  const sinceBroken = proto.events.length
   await waitIdle(proto, sid)
   await proto.send(sid, 'run the b12 broken probe')
   const brokenWf = await waitRunSettled(proto, sid, (await waitRunByScript(proto, sid, 'viz-broken-flow', 60_000))?.runId ?? '', 90_000)

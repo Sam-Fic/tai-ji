@@ -26,20 +26,20 @@ export type Workflow2ErrorCode =
 
 /** 结构化错误（code 词表封闭；details 附恢复指引载荷）。 */
 export class Workflow2Error extends Error {
-	readonly code: Workflow2ErrorCode;
-	readonly details?: Record<string, unknown>;
+  readonly code: Workflow2ErrorCode;
+  readonly details?: Record<string, unknown>;
 
-	// 显式字段赋值而非 TS 参数属性：strip-only 运行时（裸 Node 加载轻量探针）不支持
-	// 参数属性变换。
-	constructor(code: Workflow2ErrorCode, message: string, details?: Record<string, unknown>) {
-		super(`[${code}] ${message}`);
-		this.code = code;
-		this.name = "Workflow2Error";
-		this.details = details;
-	}
+  // 显式字段赋值而非 TS 参数属性：strip-only 运行时（裸 Node 加载轻量探针）不支持
+  // 参数属性变换。
+  constructor(code: Workflow2ErrorCode, message: string, details?: Record<string, unknown>) {
+    super(`[${code}] ${message}`);
+    this.code = code;
+    this.name = "Workflow2Error";
+    this.details = details;
+  }
 }
 
 /** 错误是否为结构化 Workflow2Error（instanceof 跨模块加载形态的兜底判据）。 */
 export function isWorkflow2Error(err: unknown): err is Workflow2Error {
-	return err instanceof Workflow2Error || (err instanceof Error && "code" in err && err.name === "Workflow2Error");
+  return err instanceof Workflow2Error || (err instanceof Error && "code" in err && err.name === "Workflow2Error");
 }
