@@ -546,7 +546,7 @@ describe('L3 存储单源：extensions/ 读侧只读', () => {
     expect(rules(base(aliased + "atomicWrite(getProviderInstancesPath('/data'), '{}')\n"))).toEqual(['reader-path-escapes'])
   })
 
-  it('读侧出现在投喂单点包之外 = 第二投喂点', () => {
+  it('读侧出现在白名单实例桥包之外 = 第二注入点', () => {
     const outside = 'extensions/universal/todo/src/bridge.ts'
     const files = base().map(file => file.rel === FEED ? f(outside, file.text) : file)
     const { [FEED]: _feed, ...rest } = REG
@@ -627,7 +627,7 @@ describe('登记表与真实源码', () => {
     }
   })
 
-  it('投喂单点包前缀与 C-ext-32 注册白名单首项同串', () => {
+  it('白名单实例桥包前缀与 C-ext-32 注册白名单首项同串', () => {
     const hook = readFileSync(join(REPO_ROOT, '.githooks/check_register_allowlist.py'), 'utf-8')
     expect(hook).toContain(`"${EXTENSION_FEED_PACKAGE_PREFIX}"`)
   })

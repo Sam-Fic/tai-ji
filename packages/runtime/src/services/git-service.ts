@@ -117,7 +117,7 @@ export class GitService implements IGitService {
    * 返回形状与原「三命令串行 execSafe」实现逐段等价（GitStatusResult 全字段不变），
    * reply 形状零变化——renderer 无感。
    */
-  async getStatus(sessionId: string): Promise<GitStatusResult> {
+  async getStatus(sessionId: string, onCwdResolved?: (cwd: string) => void): Promise<GitStatusResult> {
     // [U4] resolveSessionCwd 两级解析直接抛可分型 GitError（session_not_found /
     // btw_line_inactive），getStatus 不持空 cwd 兜底分支——空串输入在上游被结构性
     // 排除：第一级 resolveSessionContext 对空串按未命中（file-service.ts），第二级
@@ -125,6 +125,7 @@ export class GitService implements IGitService {
     // （session-file-utils.ts）——磁盘命中的 cwd 恒非空，「解析成功但 cwd 为空串」
     // 不可达，无需兜底。
     const cwd = this.resolveSessionCwd(sessionId)
+    onCwdResolved?.(cwd)
     return this.opts.stateService.getStatus(sessionId, cwd)
   }
 

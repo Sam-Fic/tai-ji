@@ -18,6 +18,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { existsSync } from "node:fs";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -58,10 +60,8 @@ describe("notify customType 词表：值锚定（extension-protocol SSOT）", ()
 // ── 2. 生产写点形态锁：不得本地重定义/裸写字面量（镜像回潮即红） ────────────────
 
 describe("notify customType 词表：生产写点单源形态（防裸字面量回潮）", () => {
-  it("壳 workflow-notify.ts 不本地定义 WORKFLOW_RESULT_CUSTOM_TYPE（经 import 单源消费）", () => {
-    expect(readSource(PRODUCER_FILES.workflowNotify)).not.toMatch(
-      /const\s+WORKFLOW_RESULT_CUSTOM_TYPE\s*=/,
-    );
+  it("[cleanup-legacy] 壳 workflow-notify.ts 已退役（旧引擎通知生产面）——文件负存在断言", () => {
+    expect(existsSync(PRODUCER_FILES.workflowNotify)).toBe(false);
   });
 
   it("壳 interface/command/subagents.ts 不本地定义 SUBAGENT_DIRECTIVE_CUSTOM_TYPE（经 import 单源消费）", () => {

@@ -732,7 +732,7 @@ describe('session-manager send 通路受理清旧终态（session-manager-send-s
       sessionService: service,
       delivery,
       sendExtensionUiResponse: respond,
-      broadcastSessionList: () => {},
+      notifySessionChanged: () => {},
     })
     return { handler, respond }
   }

@@ -102,6 +102,24 @@ export interface RendererHeapSample {
   lruMaxSessions?: number
   /** 各 session 消息条目计数（超过上限时截断，见 RENDERER_HEAP_SAMPLE_COUNT_CAP）。 */
   messageEntryCounts?: Record<string, number>
+
+  // ── 细分计数（frontend-incremental F11/Stage 3 观测补强：支配者定位的读侧维度）──
+  // 优先经 core chat getDiagnosticsCounts() 读口取值（W2-G1 提供）；读口缺席/形态
+  // 不符时 renderer 降级实算前三字段。字段全可选——读口与降级都拿不到的维度省略
+  // （「不知道 ≠ 没打点」）。
+  /** 主会话分区数（非 subagent:/agentcall: 前缀的分区，≈ 主 LRU 占用）。 */
+  mainPartitionCount?: number
+  /** 虚拟分区数（subagent:/agentcall: 前缀，独立 LRU 上限约束）。 */
+  virtualPartitionCount?: number
+  /** fold 状态存量（core SessionFoldState Map，含未 hydrate 的状态残留观测）。 */
+  foldStateCount?: number
+  /** entry 状态存量（core entry 派生状态 Map）。 */
+  entryStateCount?: number
+  /** LRU 簿记跟踪的 sid 数（含虚拟分区，对照 mainPartitionCount/virtualPartitionCount）。 */
+  lruTrackedCount?: number
+  /** 各分区消息条目总数（全量分区统计；messageEntryCounts 受 CAP=16 截断，
+   *  仅当 partitionCount ≤ 16 时两者之和才可比——对账需先核 partitionCount）。 */
+  totalMessages?: number
 }
 
 // ── toolResult 图片落盘（IMAGE_CACHE_WRITE = 'image-cache:write' invoke 通道）
@@ -358,52 +376,71 @@ export interface BrowserFrameState {
   /** 当前缩放因子（setZoomFactor 后回推，useBrowserZoom 基准一致） */
   zoomFactor: number
 }
-// ── local-file 预检与源码读取（LOCAL_FILE_SERVABLE / LOCAL_FILE_READ invoke 通道）
-//    [chat-html-support §6.9 D9 / §6.4 D4 / §8.2 S3] ─────────────────────────────
+// ── local-file 源码读取（LOCAL_FILE_READ invoke 通道；同族 servable 预检已随白名单
+//    制退役，remote-host-parity F14/E23）[chat-html-support §6.9 D9 / §8.2 S3] ─────
 
 /**
- * local-file servable 预检失败原因（§6.4 D4 子决策①检查顺序的谓词三轴）：
- * - `out_of_whitelist`：白名单成员资格不通过（先行短路——不触文件系统）
- * - `not_found`：白名单内但文件不存在
- * - `is_dir`：白名单内但目标是目录（不可作文件服务）
+ * `localFile:read` 源码内容读取失败原因：白名单谓词三原因 + 读取本身失败
+ * （权限 / 解码等）。[remote-host-parity F14] 预检通道已退役，本枚举仅服务
+ * `LOCAL_FILE_READ`（DetailPane 等非 html 消费）。
  */
-export type LocalFileServableReason = 'not_found' | 'is_dir' | 'out_of_whitelist'
+export type LocalFileReadReason = 'not_found' | 'is_dir' | 'out_of_whitelist' | 'read_failed'
 
 /**
- * `localFile:servable` 预检结果（HtmlPreviewInline `probeArtifact?` 挂载前准入检查，
- * §6.9 D9 入/出参面 SSOT）。
+ * `localFile:read` 源码内容读取结果（DetailPane 产物源码读取）。
  *
- * 谓词 = 准入前缀成员资格（先行短路）→ 存在性 → 目录性，与 local-file 协议 handler
- * 复用主进程同一模块函数（越界路径不触 fs，不构成存在性探测通道）；通道准入前缀 =
- * 会话产物子树 `<dataDir>/ext-sessions/<sid>/artifacts/**`（读/预检通道收窄面，非协议 handler 全量白名单）：
- * - `servable: true`  → `size` 附文件字节数（HtmlPreviewInline 头部条显示文件名与大小）
- * - `servable: false` → `reason` 指明降级原因
- */
-export interface LocalFileServableResult {
-  servable: boolean
-  reason?: LocalFileServableReason
-  /** servable=true 时的文件字节数 */
-  size?: number
-}
-
-/**
- * `localFile:read` 源码内容读取失败原因：servable 三原因 + 读取本身失败
- * （权限 / 解码等，§8.2 S3 源码态）。
- */
-export type LocalFileReadReason = LocalFileServableReason | 'read_failed'
-
-/**
- * `localFile:read` 源码内容读取结果（§8.2 S3「切换『源码』看到 shiki 高亮」）。
- *
- * 谓词与 `LocalFileServableResult` / 协议 handler 同一白名单模块（越界不触 fs）；通道
- * 准入前缀 = 产物子树 `<dataDir>/ext-sessions/<sid>/artifacts/**`（读通道收窄面，非协议 handler 全量白名单
- * ——`<dataDir>` 整前缀含 pi agent 目录凭据）：
+ * 谓词与 local-file 协议 handler 同一白名单模块（越界不触 fs）；通道准入前缀 = 产物子树
+ * `<dataDir>/ext-sessions/<sid>/artifacts/**`（读通道收窄面）+ 会话项目 `.tmp/` 子树：
  * - `ok: true`  → `content` + `truncated`（超 1 MiB 截断，与 runtime `file.read` 同语义）
  * - `ok: false` → `reason` 指明失败原因
  */
 export type LocalFileReadResult =
   | { ok: true; content: string; truncated: boolean }
   | { ok: false; reason: LocalFileReadReason }
+
+// ── artifact:* 族（html 预览桌面缓存拉取链，remote-host-parity E9/E10/F11）──────────
+
+/**
+ * `artifact:cache-put` 请求 payload：WS `file.readBinary` 拉回的产物字节（base64）落盘
+ * 客户端会话树 html-cache 域。relPath = 产物相对会话 artifacts 树的相对路径
+ * （`artifactsRelPathOf` 推导，SSOT 同源），落盘路径 = `html-cache/<relPath>`。
+ */
+export interface ArtifactCachePutPayload {
+  /** 会话 id（html-cache 域分区；非法 id main 侧拒绝） */
+  sessionId: string
+  /** 产物相对 artifacts 树的相对路径（拒绝绝对形态 / `..` 段 / NUL） */
+  relPath: string
+  /** 产物字节（base64；解码后超过 FILE_READ_BINARY_MAX_BYTES 拒绝） */
+  base64: string
+}
+
+/** `artifact:cache-put` 失败原因。 */
+export type ArtifactCachePutFailureReason =
+  | 'invalid_session'
+  | 'invalid_path'
+  | 'too_large'
+  | 'write_failed'
+
+/** `artifact:cache-put` 结果（原子写失败不抛错，回结构化原因）。 */
+export type ArtifactCachePutResult =
+  | { ok: true; path: string }
+  | { ok: false; reason: ArtifactCachePutFailureReason }
+
+/**
+ * `artifact:loopback-url` 请求 payload：取该会话产物的带票据 loopback URL。relPath 语义
+ * 同 `ArtifactCachePutPayload.relPath`；revision 仅拼进 `?r=` 作 iframe 重导航 cache-buster，
+ * 不参与鉴权与路径归属。
+ */
+export interface ArtifactLoopbackUrlPayload {
+  sessionId: string
+  relPath: string
+  revision: number
+}
+
+/** `artifact:loopback-url` 结果；url 含 `<sid>/<loopback-ticket>/<rel>` 与 `?r=<revision>`。 */
+export type ArtifactLoopbackUrlResult =
+  | { ok: true; url: string }
+  | { ok: false; reason: ArtifactCachePutFailureReason | 'unavailable' }
 
 // ── cookie 登录态刷新（QUOTA_REFRESH_COOKIE = 'quota:refresh-cookie' invoke 通道）
 //    [quota cookie 刷新器] ──────────────────────────────────────────────────

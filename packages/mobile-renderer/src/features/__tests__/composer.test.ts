@@ -41,15 +41,18 @@ import {
   queueEditAnchorOf,
 } from '../../shell/app-runtime'
 
-const { sendMock, abortMock, editDeliveryMock, appendNoticeMock, chatIsActiveRef, fetchCommandsMock, sessionListRef, subagentRecordsValue, closeSheetMock } = vi.hoisted(() => ({
+const { sendMock, abortMock, editDeliveryMock, appendNoticeMock, chatIsActiveRef, fetchCommandsMock, sessionListRef, subagentRecordsValue, closeSheetMock, getGlobalSkillsMock, getProjectSkillsMock } = vi.hoisted(() => ({
   sendMock: vi.fn<(sid: string, segments: unknown[], options?: { clientUuid?: string }) => Promise<boolean>>(),
   abortMock: vi.fn<(sid: string) => Promise<void>>(),
-  // 候选数据源（G5 枝 3）：命令清单拉取 / 会话清单投影 / 运行中子代理分区——可控注入
+  // 候选数据源（G5 枝 3）：命令清单拉取 / 会话清单投影 / 子代理分区——可控注入
   fetchCommandsMock: vi.fn<(sid: string) => Promise<Array<{ name: string; description?: string; source: string }>>>(),
   sessionListRef: { value: [] as Array<{ id: string; label: string; cwd: string }> },
   subagentRecordsValue: { value: [] as Array<{ subagentId: string; slug: string; status: string }> },
   // Esc 分层断言（候选关态收浮层）：closeSheet spy 型 partial mock
   closeSheetMock: vi.fn<() => void>(),
+  // / 通道 registry 技能源（mobile-redesign §4 对齐桌面：core config 域 RPC，可控注入）
+  getGlobalSkillsMock: vi.fn<() => Promise<Array<{ id: string; name: string; description: string }>>>(),
+  getProjectSkillsMock: vi.fn<(cwd: string) => Promise<Array<{ id: string; name: string; description: string }>>>(),
   editDeliveryMock: vi.fn<
     (
       sid: string,
@@ -94,7 +97,7 @@ vi.mock('@taiji/core/transport/api/domains/chat', async (importOriginal) => {
   return { ...actual, appendNotice: appendNoticeMock }
 })
 
-// 运行中子代理分区（@ 候选数据源）：可控注入替身
+// 子代理分区（@ 候选数据源，mobile-redesign §4 = 全量 records）：可控注入替身
 vi.mock('../../shell/subagent-records', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../shell/subagent-records')>()
   return {
@@ -103,6 +106,18 @@ vi.mock('../../shell/subagent-records', async (importOriginal) => {
     // 透传真实实现——applySubagentRecords 写真实 store，读侧同源
     runningSubagentRecordsOf: (sid: string) =>
       sid === SID ? subagentRecordsValue.value : actual.runningSubagentRecordsOf(sid),
+    subagentRecordsOf: (sid: string) =>
+      sid === SID ? subagentRecordsValue.value : actual.subagentRecordsOf(sid),
+  }
+})
+
+// registry 技能 RPC（/ 通道技能候选源，桌面 config 域同源）：可控注入替身
+vi.mock('@taiji/core/transport/api/domains/config', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@taiji/core/transport/api/domains/config')>()
+  return {
+    ...actual,
+    getGlobalSkills: getGlobalSkillsMock,
+    getProjectSkills: getProjectSkillsMock,
   }
 })
 
@@ -163,6 +178,10 @@ beforeEach(() => {
   fetchCommandsMock.mockResolvedValue([])
   sessionListRef.value = []
   subagentRecordsValue.value = []
+  getGlobalSkillsMock.mockReset()
+  getGlobalSkillsMock.mockResolvedValue([])
+  getProjectSkillsMock.mockReset()
+  getProjectSkillsMock.mockResolvedValue([])
   // mockClear 非 mockReset：vi.mock 工厂里挂的「委托真实关浮层」实现必须存活——
   // dev 折叠段（document 级 Esc / 把手收起）断言 activeSheet 真实收起，纯 spy 不改 state
   closeSheetMock.mockClear()
@@ -626,16 +645,15 @@ describe('InputOverlay 紧凑态消费（P2-B 收尾）', () => {
     compactTesting.resetInputCompactForTest()
   })
 
-  it('默认非紧凑：面板无 input-region-compact，把手 h-5 档', () => {
+  it('默认非紧凑：面板无 input-region-compact', () => {
     const wrapper = mountComposer()
     const panel = wrapper.get('[data-testid="mobile-input-overlay-panel"]')
     expect(panel.classes()).not.toContain('input-region-compact')
     expect(panel.attributes('data-compact')).toBe('false')
-    expect(wrapper.get('[data-testid="mobile-input-overlay-handle"]').classes()).toContain('h-5')
     wrapper.unmount()
   })
 
-  it('compact=true：面板 data-compact/input-region-compact + 把手收窄 + 输入框容器 px 收窄', async () => {
+  it('compact=true：面板 data-compact/input-region-compact + 输入框容器 px 收窄', async () => {
     const wrapper = mountComposer()
     compactTesting.setInputCompactForTest(true)
     await nextTick()
@@ -643,10 +661,7 @@ describe('InputOverlay 紧凑态消费（P2-B 收尾）', () => {
     const panel = wrapper.get('[data-testid="mobile-input-overlay-panel"]')
     expect(panel.classes()).toContain('input-region-compact')
     expect(panel.attributes('data-compact')).toBe('true')
-    const handle = wrapper.get('[data-testid="mobile-input-overlay-handle"]')
-    expect(handle.classes()).toContain('h-3')
-    expect(handle.classes()).not.toContain('h-5')
-    // 输入框滚动容器（editor 圆角容器的父级）px-2 档（非紧凑 px-3）
+    // 中段滚动容器（editor 圆角容器的父级）px-2 档（非紧凑 px-3）
     const editorBox = wrapper.get('[data-testid="mobile-input-overlay-editor"]').element.parentElement
       ?.parentElement as HTMLElement
     expect(editorBox.className).toContain('px-2')
@@ -919,20 +934,27 @@ const ITEMS: CandidateItem[] = [
   { name: 'worker-a', kind: 'subagent' },
 ]
 
-describe('detectTrigger 触发判定（spec §9.2.5/§21.2）', () => {
-  it('/ 仅行首触发', () => {
+describe('detectTrigger 触发判定（caret 正则语义，与桌面 dom-core 四路检测同源）', () => {
+  it('/ 行首触发（含任意行的行首——\n 后行首对齐桌面 (?:^|\\n)）', () => {
     expect(detectTrigger('/')).toBe('/')
     expect(detectTrigger('/comp')).toBe('/')
-    expect(detectTrigger('hello /comp')).toBeNull() // 空格后 / 不触发（§21.2 本轮不实现）
+    expect(detectTrigger('hello /comp')).toBeNull() // 空格后 / 不触发
+    expect(detectTrigger('第一行\n/co')).toBe('/') // 换行后行首触发（桌面同语义）
+    expect(detectTrigger('第一行/co')).toBeNull() // 行中（非行首）不触发
   })
-  it('# @ 行首或空格后触发', () => {
+  it('# @ 行首或空白后触发（\s 含全角空格——桌面 (?:^|\\s) 同形）', () => {
     expect(detectTrigger('#sid')).toBe('#')
     expect(detectTrigger('看 @wor')).toBe('@')
     expect(detectTrigger('普通文本')).toBeNull()
+    // 触发符到光标必须非空白：空格隔断后不触发（\S* 段约束）
+    expect(detectTrigger('@ ')).toBeNull()
+    // chip spacer ZWSP 非 \s 边界（桌面同形）：chip 后直接敲 @ 不触发，空格后才触发
+    expect(detectTrigger('\u200b@r')).toBeNull()
+    expect(detectTrigger('\u200b @r')).toBe('@')
   })
 })
 
-describe('filterCandidates 过滤（触发符限定分组）', () => {
+describe('filterCandidates 过滤（触发符限定分组；pinned 固定项免 query）', () => {
   it('/ 命中命令与技能，# 命中会话，@ 命中子代理', () => {
     expect(filterCandidates(ITEMS, '/', '').map((i) => i.name)).toEqual(['compact', 'goal', 'plan-review'])
     expect(filterCandidates(ITEMS, '#', '').map((i) => i.name)).toEqual(['sid-1'])
@@ -940,6 +962,14 @@ describe('filterCandidates 过滤（触发符限定分组）', () => {
   })
   it('query 前缀过滤', () => {
     expect(filterCandidates(ITEMS, '/', 'co')).toEqual([ITEMS[0]])
+  })
+  it('pinned 固定项免 query 过滤恒保留（桌面固定尾项同口径），kind 归属照常限定', () => {
+    const pinned: CandidateItem = { name: '新建子代理…', kind: 'subagent', pinned: true }
+    const items: CandidateItem[] = [...ITEMS, pinned]
+    // query 非空仍保留（固定动作项不因输入消失）
+    expect(filterCandidates(items, '@', 'zzz')).toEqual([pinned])
+    // pinned 不跨通道泄漏（/ 通道不出现 @ 域固定项）
+    expect(filterCandidates(items, '/', '')).not.toContain(pinned)
   })
 })
 
@@ -1157,12 +1187,12 @@ describe('CandidatePanel 分组渲染', () => {
 })
 
 describe('CandidatePanel 高亮与交互', () => {
-  it('highlighted 索引行带激活底色类（全局 ↑↓ 序，分组展示下索引跨组对齐）', () => {
+  it('highlighted 索引行带激活底色类（全局 ↑↓ 序，分组展示下索引跨组对齐；mobile-redesign §4 高亮 = bg-surface-hover）', () => {
     const wrapper = mountPanel([COMMAND, SESSION], 1)
     const highlighted = wrapper.get('[data-testid="mobile-candidate-session-修复登录"]')
-    expect(highlighted.classes()).toContain('bg-bg-active')
+    expect(highlighted.classes()).toContain('bg-surface-hover')
     const normal = wrapper.get('[data-testid="mobile-candidate-command-compact_context"]')
-    expect(normal.classes()).not.toContain('bg-bg-active')
+    expect(normal.classes()).not.toContain('bg-surface-hover')
   })
 
   it('点击候选行 emit pick 并回传原 item 对象（键盘与点击同一路径的点击端）', async () => {
@@ -1353,11 +1383,10 @@ import { applySubagentRecords } from '../../shell/subagent-records'
 // InputOverlay 半屏输入浮层补测 —— 候选链（四源投影 + pick 收口）、快捷符注入、
 // Esc 收起（组件面板 + document 两层）、把手收起、合成附件入口、drawer 注入消费。
 //
-// 披露（缺陷移出单测层）：「@ 通道子代理候选的点击 pick」不做用例——产品缺陷
-// （pickCandidate 的 commit 在 chip onChanged 回声后执行，subagent 段序列化为空串 →
-// 触发符消失 → closed→committed 表外转移 throw，纯逻辑序列化问题非环境敏感），
-// 登记与修复方向见 docs/todo/input-overlay-subagent-pick-illegal-transition.md；
-// 修复后可恢复该用例（Enter 键盘 pick 已覆盖 commit 收口语义）。
+// 披露（缺陷修复后回填）：「@ 通道子代理候选的点击 pick」用例已恢复（原产品缺陷
+// closed→committed 表外转移 throw 的根因链与修复定案见
+// docs/todo/input-overlay-subagent-pick-illegal-transition.md；单 commit 点后回声恒落
+// committed 态不转移，throw 路径不可达）。
 //
 // 分工边界：发送幂等/草稿/锚定/中断全链由本文件前部 composer 段（同 mount 宿主）覆盖，
 // 本段只补其未触达的候选与壳层交互路径。mock 策略与 composer 段共享同一 mock：
@@ -1411,6 +1440,11 @@ beforeEach(() => {
     { name: 'new_task', description: '新建任务', source: 'command' },
     { name: 'skill:review-fix', description: '审查修复', source: 'skill' },
   ])
+  // registry 技能源（pi skill 项剔除后的承接源）：默认一条，供 / 通道投影断言
+  getGlobalSkillsMock.mockReset()
+  getGlobalSkillsMock.mockResolvedValue([{ id: 'g1', name: 'review-fix', description: '审查修复' }])
+  getProjectSkillsMock.mockReset()
+  getProjectSkillsMock.mockResolvedValue([])
   sessionListRef.value = [{ id: 'sid-a', label: '修复登录', cwd: '/repo' }]
   applySubagentRecords(OVERLAY_SID, [RUNNING_RECORD])
 })
@@ -1447,16 +1481,42 @@ describe('快捷符注入（S2-F15）', () => {
   })
 })
 
-describe('候选四源投影（G5 枝 3）', () => {
+describe('候选四源投影（G5 枝 3；mobile-redesign §4 重排）', () => {
   it('命令清单主动拉（broadcast 时序竞争规则的主动拉取模式）：挂载后 fetchSessionCommands 驱动 pendingCommands', async () => {
     const wrapper = mountOverlay()
     await flushPromises()
     expect(fetchCommandsMock).toHaveBeenCalledWith(OVERLAY_SID)
     await typeText(wrapper, '/')
     const panel = wrapper.get('[data-testid="mobile-overlay-candidates"]')
-    // 命令源（RPC 清单）+ 技能源（skill: 前缀剥离，bare 名展示）
+    // 命令源（RPC 清单）+ 技能源（registry globalSkills；pi skill 项已剔除——滞后快照，桌面同判）
     expect(panel.find('[data-testid="mobile-candidate-command-new_task"]').exists()).toBe(true)
     expect(panel.find('[data-testid="mobile-candidate-skill-review-fix"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('/ 通道技能源 = registry globalSkills ∪ projectSkills（name 去重 + `__` 内部名过滤；pi skill 项剔除）', async () => {
+    fetchCommandsMock.mockResolvedValue([
+      { name: 'new_task', description: '新建任务', source: 'command' },
+      { name: 'skill:review-fix', description: '审查修复', source: 'skill' },
+    ])
+    getGlobalSkillsMock.mockResolvedValue([
+      { id: 'g1', name: 'review-fix', description: '审查修复' },
+      { id: 'g2', name: '__taiji_internal', description: '内部' },
+    ])
+    sessionListRef.value = [{ id: OVERLAY_SID, label: '修复登录', cwd: '/repo' }]
+    getProjectSkillsMock.mockResolvedValue([{ id: 'p1', name: 'review-fix', description: '项目重复项' }])
+    const wrapper = mountOverlay()
+    await flushPromises()
+    // project 技能按会话 cwd 分区拉取（桌面 useProjectSkills 同参）
+    expect(getProjectSkillsMock).toHaveBeenCalledWith('/repo')
+    await typeText(wrapper, '/')
+    const panel = wrapper.get('[data-testid="mobile-overlay-candidates"]')
+    // pi skill 项不再进命令列（registry 源承接）；registry 去重后 review-fix 只一行
+    expect(panel.find('[data-testid="mobile-candidate-command-skill:review-fix"]').exists()).toBe(false)
+    expect(panel.findAll('[data-testid="mobile-candidate-skill-review-fix"]')).toHaveLength(1)
+    // `__` 内部名不进候选（桌面 internal-command-filter 同约定）
+    expect(panel.find('[data-testid="mobile-candidate-skill-__taiji_internal"]').exists()).toBe(false)
+    expect(panel.find('[data-testid="mobile-candidate-command-new_task"]').exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -1471,12 +1531,19 @@ describe('候选四源投影（G5 枝 3）', () => {
     wrapper.unmount()
   })
 
-  it('@ 通道投子代理源（subagent-records running 记录投影 slug）', async () => {
+  it('@ 通道投子代理源（mobile-redesign §4 全量 records 投影 slug + 固定「新建子代理…」尾项）', async () => {
     const wrapper = mountOverlay()
     await flushPromises()
     await typeText(wrapper, '@')
     const panel = wrapper.get('[data-testid="mobile-overlay-candidates"]')
     expect(panel.find('[data-testid="mobile-candidate-subagent-reviewer-1"]').exists()).toBe(true)
+    // 固定尾项（桌面 buildSubagentCandidates 同语义）：置灰不置灰由动作可达性裁决——
+    // 空串 subagentId chip 经发送链自动建子代理，动作真实存在 → 可点（非 disabled）
+    const newRow = panel.get('[data-testid="mobile-candidate-new-subagent"]')
+    expect(newRow.text()).toContain('新建子代理…')
+    expect((newRow.element as HTMLButtonElement).disabled).toBe(false)
+    // 分组头计数不含固定项（demo「子代理 · 1」）
+    expect(panel.find('p').text()).toContain('子代理 · 1')
     wrapper.unmount()
   })
 })
@@ -1521,9 +1588,69 @@ describe('候选选中（点击与 Enter 同一选中路径）', () => {
     expect(wrapper.find('[data-testid="mobile-overlay-candidates"]').exists()).toBe(false)
     wrapper.unmount()
   })
+
+  it('中间触发 pick：chip 落在剥离点原位、触发符后文本保留在 chip 后（UI-S2 caret-based 配套）', async () => {
+    const wrapper = mountOverlay()
+    await flushPromises()
+    // 中间触发形态（真实 caret）：首行前导文本 + 换行 + 行首触发 token，token 后有尾随文本；
+    // 光标折叠在 token 后（slash 行首限定 = 光标所在文本节点开头，故第二行行首触发）
+    const el = wrapper.get('[role="textbox"]').element as HTMLDivElement
+    el.innerHTML = 'ab<br>/ne cd'
+    const triggerNode = el.childNodes[2] as Text // 'ab' → br → '/ne cd'
+    expect(triggerNode.textContent).toBe('/ne cd')
+    const range = document.createRange()
+    range.setStart(triggerNode, 3) // 光标在 '/ne' 之后
+    range.collapse(true)
+    const sel = window.getSelection()
+    sel?.removeAllRanges()
+    sel?.addRange(range)
+    // input 事件驱动候选触发判定（caret-based：光标前片段 '/ne' → query 'ne'）
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(wrapper.find('[data-testid="mobile-overlay-candidates"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="mobile-candidate-command-new_task"]').trigger('click')
+    await nextTick()
+    // chip 在剥离点原位：前导 'ab' 在 chip 前；尾随 ' cd' 保留在 chip 后（spacer 与 br
+    // 之间的空文本节点是 DOM spec insertNode 末边界切分产物，跨引擎在处，不逐节点硬链）
+    const chip = el.querySelector('.slash-chip') as HTMLElement | null
+    expect(chip).not.toBeNull()
+    expect(chip?.dataset.chipName).toBe('new_task')
+    expect((chip?.previousSibling as Text | null)?.textContent).toBe('ab')
+    expect((chip?.nextSibling as Text | null)?.textContent).toBe('\u200B')
+    expect(el.querySelectorAll('br')).toHaveLength(1)
+    expect((el.lastChild as Text).textContent).toBe(' cd')
+    // 用户可见 DOM 整体断言：前导文本 + chip + 尾随文本（chip 序列化 '/new_task'）
+    expect(el.textContent).toBe('ab/new_task\u200B cd')
+    wrapper.unmount()
+  })
 })
 
-describe('Esc 收起（候选优先于浮层）', () => {
+// MF-3 回归锚：快捷符钮 aria-label 曾引用不存在的 locale key（mobile.overlay.* 路径错位），
+// vue-i18n 回退链全 miss → 读屏念字面 key（双侧同缺故对齐检查不拦，测试绿但缺陷在场）。
+describe('快捷符钮 aria-label（MF-3 死 key 回归锚）', () => {
+  it('三钮 aria-label 解析为真实文案（≠ 字面 key 形态、非 undefined）', async () => {
+    const wrapper = mountOverlay()
+    await flushPromises()
+    const cases = [
+      { testid: 'mobile-overlay-slash', deadKey: 'mobile.overlay.quickSlash', liveKey: 'mobile.quickSlash' },
+      { testid: 'mobile-overlay-hash', deadKey: 'mobile.overlay.quickHash', liveKey: 'mobile.quickHash' },
+      { testid: 'mobile-overlay-at', deadKey: 'mobile.overlay.quickAt', liveKey: 'mobile.quickAt' },
+    ] as const
+    for (const { testid, deadKey, liveKey } of cases) {
+      const label = wrapper.get(`[data-testid="${testid}"]`).attributes('aria-label')
+      expect(label).toBeDefined()
+      expect(label).not.toBe(deadKey)
+      expect(label).not.toContain('mobile.overlay.')
+      expect(label).toBe(tOf(liveKey))
+    }
+    // @ 钮消息编译成功（locale 值 '{'@'}' 转义生效——裸 '@' 是 vue-i18n linked 保留字，
+    // 编译失败真机回退 key 字面量）
+    expect(wrapper.get('[data-testid="mobile-overlay-at"]').attributes('aria-label')).toMatch(/^@/)
+    wrapper.unmount()
+  })
+})
+
+describe('Esc 收起（候选优先于浮层；mobile-redesign §4 收回入口三通道）', () => {
   it('候选 open 态 Esc = 关候选不关浮层（candidate.onKeydown 消费，preventDefault）', async () => {
     openSheet('inputOverlay')
     const wrapper = mountOverlay()
@@ -1547,10 +1674,23 @@ describe('Esc 收起（候选优先于浮层）', () => {
     wrapper.unmount()
   })
 
-  it('把手点击收起（拖拽把手语义）', async () => {
+  it('veil 轻遮罩点击收层（mobile-redesign §4：取代旧「点对话流 tap」双通道——遮罩在场时对话流不可直达）', async () => {
     openSheet('inputOverlay')
     const wrapper = mountOverlay()
-    await wrapper.get('[data-testid="mobile-input-overlay-handle"]').trigger('click')
+    await wrapper.get('[data-testid="mobile-overlay-veil"]').trigger('click')
+    await nextTick()
+    expect(activeSheet.value).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('dock-top 收起钮（44px chevron-down）点击收层；旧拖拽把手已删（无冗余收回入口）', async () => {
+    openSheet('inputOverlay')
+    const wrapper = mountOverlay()
+    const collapse = wrapper.get('[data-testid="mobile-overlay-collapse"]')
+    expect(collapse.attributes('aria-label')).toBe(tOf('mobile.composer.closeOverlay'))
+    expect(wrapper.find('[data-testid="mobile-input-overlay-handle"]').exists()).toBe(false)
+    await collapse.trigger('click')
+    await nextTick()
     expect(activeSheet.value).toBeNull()
     wrapper.unmount()
   })
@@ -1569,14 +1709,115 @@ describe('合成附件入口（r2-s3 G6）', () => {
   })
 })
 
+describe('dock 停靠几何与收回入口（mobile-redesign §4）', () => {
+  it('面板 = 壳根内 absolute 贴底（非 fixed 视口定位），无 45dvh 定高；Sheet 同款层级语言类在', () => {
+    const wrapper = mountOverlay()
+    const root = wrapper.get('[data-testid="mobile-input-overlay"]')
+    expect(root.classes()).toContain('absolute')
+    expect(root.classes()).toContain('inset-0')
+    expect(root.classes()).not.toContain('fixed')
+    const panel = wrapper.get('[data-testid="mobile-input-overlay-panel"]')
+    expect(panel.classes()).not.toContain('h-[45dvh]')
+    expect(panel.classes()).toContain('rounded-t-[var(--m-radius-sheet)]')
+    expect(panel.classes()).toContain('bg-bg-elevated')
+    // 高度随内容：编辑器盒 max-h 类在，限高走滚动中段而非面板定高
+    expect(panel.classes()).toContain('max-h-[var(--m-sheet-max)]')
+    wrapper.unmount()
+  })
+
+  it('veil 遮罩填面板上方（flex-1）+ 44px 收起钮 + 模型 chip 同行（dock-top）；编辑器单行起步（density=mobile）', () => {
+    const wrapper = mountOverlay()
+    const root = wrapper.get('[data-testid="mobile-input-overlay"]')
+    const veil = wrapper.get('[data-testid="mobile-overlay-veil"]')
+    expect(veil.classes()).toContain('flex-1')
+    expect(veil.element.parentElement).toBe(root.element)
+    const collapse = wrapper.get('[data-testid="mobile-overlay-collapse"]')
+    expect(collapse.classes()).toContain('size-11')
+    // 模型 chip 与收起钮同一行（同父 dock-top 行）
+    const modelChip = wrapper.get('[data-testid="mobile-overlay-model-chip"]')
+    expect(modelChip.element.parentElement).toBe(collapse.element.parentElement)
+    // 编辑器消费移动几何档（去掉外包第二层内距——内距在 ComposerInput 自身）
+    const editor = wrapper.get('[data-testid="mobile-input-overlay-editor"]')
+    expect(editor.classes().join(' ')).toContain('px-3')
+    expect(editor.classes()).toContain('text-[length:var(--m-text-body)]')
+    wrapper.unmount()
+  })
+
+  it('dock-top 模型 chip 点击 → model 槽（sheet-manager 单槽互斥不变：inputOverlay 被顶替）', async () => {
+    openSheet('inputOverlay')
+    const wrapper = mountOverlay()
+    await wrapper.get('[data-testid="mobile-overlay-model-chip"]').trigger('click')
+    await flushPromises()
+    expect(activeSheet.value).toBe('model')
+    wrapper.unmount()
+  })
+})
+
+describe('caret 触发检测（mobile-redesign §4：光标位置而非全文近似）', () => {
+  it('光标折叠在 @ token 中间 → 面板按光标前片段触发；光标移到 @ 之前 → 面板关', async () => {
+    const wrapper = mountOverlay()
+    await flushPromises()
+    const el = wrapper.get('[role="textbox"]').element as HTMLDivElement
+    el.innerHTML = 'hello @wor ld'
+    const textNode = el.firstChild as Text
+    const sel = window.getSelection()!
+    const range = document.createRange()
+    // 光标折叠在 '@wor' 之后（offset 10 = 'hello @wor'.length）：光标前片段命中 @ 通道
+    range.setStart(textNode, 10)
+    range.collapse(true)
+    sel.removeAllRanges()
+    sel.addRange(range)
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(wrapper.find('[data-testid="mobile-overlay-candidates"]').exists()).toBe(true)
+
+    // 光标回到 @ 之前（'hello'.length）：@ 不在光标前 → 触发符消失 → 面板关
+    range.setStart(textNode, 5)
+    range.collapse(true)
+    sel.removeAllRanges()
+    sel.addRange(range)
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(wrapper.find('[data-testid="mobile-overlay-candidates"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
+
+describe('发送收层（mobile-redesign §4：发送成功自动收层，失败保留可重试）', () => {
+  it('deliverNew 成功 → closeSheet 收层 + 输入/草稿清空', async () => {
+    const wrapper = mountComposer()
+    writeDraft(wrapper, '发送即收层')
+    await flushPromises()
+    await sendButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(sendMock).toHaveBeenCalledTimes(1)
+    expect(closeSheetMock).toHaveBeenCalledTimes(1)
+    expect(readDraft(wrapper)).toBe('')
+    wrapper.unmount()
+  })
+
+  it('deliverNew 失败（false）→ 不收层（错误行 + 回填可重试）', async () => {
+    sendMock.mockResolvedValueOnce(false)
+    const wrapper = mountComposer()
+    writeDraft(wrapper, '失败保留')
+    await flushPromises()
+    await sendButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(closeSheetMock).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="mobile-overlay-send-error"]').exists()).toBe(true)
+    expect(readDraft(wrapper)).toContain('失败保留')
+    wrapper.unmount()
+  })
+})
+
 // ── G5 候选面板 / G6 时机菜单 / 附件入口（组件级交互面补覆盖）──────────────
 
 describe('InputOverlay 候选面板交互（G5 §9.2.5：快捷符 / 键盘 / 选中 chip 通路）', () => {
-  it('/ 快捷符：面板开显示命令与技能候选（skill: 前缀剥离），点选技能 → skill chip 入草稿 + 面板关', async () => {
+  it('/ 快捷符：面板开显示命令与 registry 技能候选，点选技能 → skill chip 入草稿 + 面板关', async () => {
     fetchCommandsMock.mockResolvedValue([
       { name: 'compact', description: '压缩上下文', source: 'command' },
-      { name: 'skill:review', description: '评审代码', source: 'skill' },
     ])
+    getGlobalSkillsMock.mockResolvedValue([{ id: 'g1', name: 'review', description: '评审代码' }])
     const wrapper = mountComposer()
     await flushPromises()
 
@@ -1585,7 +1826,7 @@ describe('InputOverlay 候选面板交互（G5 §9.2.5：快捷符 / 键盘 / �
 
     expect(wrapper.find('[data-testid="mobile-overlay-candidates"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="mobile-candidate-command-compact"]').exists()).toBe(true)
-    // 技能名剥 skill: 前缀（S2-A2）后作候选名
+    // 技能源 = registry（mobile-redesign §4：pi skill 项滞后快照已剔除）
     const skillRow = wrapper.find('[data-testid="mobile-candidate-skill-review"]')
     expect(skillRow.exists()).toBe(true)
 
@@ -1616,7 +1857,7 @@ describe('InputOverlay 候选面板交互（G5 §9.2.5：快捷符 / 键盘 / �
     wrapper.unmount()
   })
 
-  it('@ 快捷符：运行中子代理候选点选 → subagent chip', async () => {
+  it('@ 快捷符：全量 records 子代理候选点选 → subagent chip', async () => {
     subagentRecordsValue.value = [{ subagentId: 'sa-9', slug: 'fix-bug', status: 'running' }]
     const wrapper = mountComposer()
     await flushPromises()
@@ -1630,6 +1871,23 @@ describe('InputOverlay 候选面板交互（G5 §9.2.5：快捷符 / 键盘 / �
     await flushPromises()
 
     expect(draftOf(SID)).toEqual([{ type: 'subagent', subagentId: 'sa-9', slug: 'fix-bug' }])
+    wrapper.unmount()
+  })
+
+  it('@ 通道子代理候选点击 pick：面板收起 + subagent chip 入编辑器 DOM（docs/todo 表外转移缺陷的恢复验证锚）', async () => {
+    const wrapper = mountOverlay()
+    await flushPromises()
+    await typeText(wrapper, '@')
+    expect(wrapper.find('[data-testid="mobile-overlay-candidates"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="mobile-candidate-subagent-reviewer-1"]').trigger('click')
+    await nextTick()
+
+    // 面板收起（committed 收口，用户可见）——subagent 段序列化为空串，回声不重开面板
+    expect(wrapper.find('[data-testid="mobile-overlay-candidates"]').exists()).toBe(false)
+    // chip 在编辑器 DOM（subagent 段 prompt 序列化为空串，文本断言不可见——dataset 是可靠观测点）
+    const chip = wrapper.get('[role="textbox"]').element.querySelector('[data-chip-type="subagent"]')
+    expect(chip?.getAttribute('data-chip-subagent-id')).toBe('sub-1')
     wrapper.unmount()
   })
 
@@ -1647,12 +1905,12 @@ describe('InputOverlay 候选面板交互（G5 §9.2.5：快捷符 / 键盘 / �
 
     // 默认高亮首条（alpha 带 active 底）
     const alpha = wrapper.get('[data-testid="mobile-candidate-command-alpha"]')
-    expect(alpha.classes()).toContain('bg-bg-active')
+    expect(alpha.classes()).toContain('bg-surface-hover')
 
     await panel.trigger('keydown', { key: 'ArrowDown' })
     await flushPromises()
-    expect(alpha.classes()).not.toContain('bg-bg-active')
-    expect(wrapper.get('[data-testid="mobile-candidate-command-beta"]').classes()).toContain('bg-bg-active')
+    expect(alpha.classes()).not.toContain('bg-surface-hover')
+    expect(wrapper.get('[data-testid="mobile-candidate-command-beta"]').classes()).toContain('bg-surface-hover')
 
     await panel.trigger('keydown', { key: 'Enter' })
     await flushPromises()
@@ -1674,9 +1932,9 @@ describe('InputOverlay 候选面板交互（G5 §9.2.5：快捷符 / 键盘 / �
 
     await panel.trigger('keydown', { key: 'Escape' })
     await flushPromises()
-    // 候选 dismissed：面板收起，浮层不收（handle 仍在场），closeSheet 未被调
+    // 候选 dismissed：面板收起，浮层不收（收起钮仍在场），closeSheet 未被调
     expect(wrapper.find('[data-testid="mobile-overlay-candidates"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="mobile-input-overlay-handle"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="mobile-overlay-collapse"]').exists()).toBe(true)
     expect(closeSheetMock).not.toHaveBeenCalled()
 
     // 候选关态再 Esc：收浮层（closeSheet 单点）
@@ -1755,10 +2013,22 @@ describe('CandidatePanel 候选面板渲染（G5 §9.2.5/§10.11）', () => {
     wrapper.unmount()
   })
 
-  it('高亮跟随 highlighted prop：命中行带 active 底，未命中行不带', () => {
+  it('高亮跟随 highlighted prop：命中行带 active 底（bg-surface-hover），未命中行不带', () => {
     const wrapper = mount(CandidatePanel, { props: { items, highlighted: 2 }, global: { plugins: [i18n] } })
-    expect(wrapper.get('[data-testid="mobile-candidate-session-修复登录"]').classes()).toContain('bg-bg-active')
-    expect(wrapper.get('[data-testid="mobile-candidate-command-compact"]').classes()).not.toContain('bg-bg-active')
+    expect(wrapper.get('[data-testid="mobile-candidate-session-修复登录"]').classes()).toContain('bg-surface-hover')
+    expect(wrapper.get('[data-testid="mobile-candidate-command-compact"]').classes()).not.toContain('bg-surface-hover')
+    wrapper.unmount()
+  })
+
+  it('pinned 固定项行（新建子代理）：专属 testid + accent 前景 + 上分隔线 + Plus 图标；分组头计数不含 pinned', () => {
+    const pinned: CandidateItem = { name: '新建子代理…', kind: 'subagent', pinned: true }
+    const wrapper = mount(CandidatePanel, { props: { items: [items[3], pinned], highlighted: 0 }, global: { plugins: [i18n] } })
+    const row = wrapper.get('[data-testid="mobile-candidate-new-subagent"]')
+    expect(row.classes()).toContain('text-accent')
+    expect(row.classes()).toContain('border-t')
+    expect(row.find('svg').exists()).toBe(true)
+    // 分组头计数不含 pinned（demo「子代理 · 1」= 记录数，固定项是动作非数据行）
+    expect(wrapper.find('p').text()).toContain('子代理 · 1')
     wrapper.unmount()
   })
 
@@ -1853,5 +2123,20 @@ describe('TimingMenu 投递时机菜单（G6 §10.12：本地弹出 / 单选 / �
     expect(wrapper.find('[data-testid="mobile-timing-menu"]').exists()).toBe(false)
     wrapper.unmount()
     clearQueueEditFor(SID)
+  })
+
+  it('compact 档（mobile-redesign §4 浮层 36px 发送位）：caret h-9；缺省档 44px 不变（仅视觉档，选时语义不变）', () => {
+    const defaultMount = mountTiming()
+    expect(defaultMount.get('[data-testid="mobile-timing-caret"]').classes()).toContain('size-11')
+    defaultMount.unmount()
+
+    const compactMount = mount(TimingMenu, {
+      props: { sessionId: SID, timing: 'steer' as const, setTiming: setTimingSpy, compact: true },
+      global: { plugins: [i18n] },
+    })
+    const caret = compactMount.get('[data-testid="mobile-timing-caret"]')
+    expect(caret.classes()).toContain('h-9')
+    expect(caret.classes()).not.toContain('size-11')
+    compactMount.unmount()
   })
 })

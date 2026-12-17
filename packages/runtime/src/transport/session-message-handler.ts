@@ -66,7 +66,7 @@ import { buildSessionSnapshotReply } from '../services/session/session-snapshot.
  */
 export type BackgroundTaskRpcPort = Pick<
   BackgroundTaskService,
-  'listTasks' | 'getOutputTail' | 'killTask' | 'markWatched'
+  'listTasks' | 'getOutputTail' | 'killTask' | 'markWatched' | 'outputWatch' | 'outputUnwatch'
 >
 
 /**
@@ -83,7 +83,7 @@ export const OUTPUT_TAIL_MAX_REQUEST_BYTES = 1_048_576
  */
 export type ArchiveRpcPort = Pick<
   ArchiveService,
-  'archive' | 'unarchive' | 'purgeArchive' | 'listArchiveEntries'
+  'archive' | 'unarchive' | 'purgeArchive' | 'purgeArchiveBatch' | 'listArchiveEntries'
 >
 
 /** Interface for server methods needed by this handler */
@@ -206,12 +206,30 @@ export interface SessionHandlerContext extends MessageHandlerContext {
    */
   archiveService?: ArchiveRpcPort
   nextPushId(): string
-  broadcastSessionList(): void
+  /** [E 程序 G2] 单会话摘要 upsert（create/restore/fork/rename/setProject/import 边沿；
+   * publisher diff 无变化零帧）。 */
+  notifySessionChanged(sessionId: string): void
+  /** [E 程序 G2] 单会话移除帧（delete 边沿；reason 封闭枚举 = wire SSOT）。 */
+  notifySessionRemoved(sessionId: string, reason: 'deleted' | 'deleteByCwd' | 'archived' | 'purged', archiveCount?: number): void
+  /** [E 程序 G2] 批量移除帧（deleteByCwd 边沿，按 result.deleted 清单）。 */
+  notifySessionsRemoved(sessionIds: readonly string[], reason: 'deleted' | 'deleteByCwd' | 'archived' | 'purged'): void
   /** 广播一条 ServerMessage 给所有连接（FR-12：fork 后广播 session.forkNotice）。 */
   broadcast(msg: ServerMessage): void
   /** 摘除 session 挂起 UI 请求并广播失效帧（P2-2 失效链；server.invalidatePendingUiRequests 薄委托） */
   invalidatePendingUiRequests(sessionId: string, reason: string): void
+  /**
+   * 挂起 UI 请求 requestId 只读集合（fix-mobile-ask-user）：session.subscribe 回放窗口按挂起表
+   * 判定 extension.dialog 帧去留的数据源——作答只摘 ExtensionTimeoutManager 挂起单表、不发
+   * 「已作答」帧，ring 历史请求帧原样重发会让已作答卡片复弹（单一事实源 = 挂起单表）。
+   * 薄委托 server 侧 getPendingRequests 只读快照派生 id 集（非破坏性）。可选成员（对齐
+   * backgroundTasks / chatLog 惯例——组合根保证注入；缺省仅出现在测试最小 mock 中，此时
+   * 回放视挂起集为空：无登记即无证据挂起，dialog 帧不回放）。
+   */
+  extensionPendingRequestIds?(sessionId: string): ReadonlySet<string>
 }
+
+/** 共享空集（回放 dialog 过滤的缺省挂起集——ctx 未注入查询时零分配）。 */
+const EMPTY_PENDING_DIALOG_IDS: ReadonlySet<string> = new Set<string>()
 
 /**
  * session/message case 路由表类型：每个消息 type 映射到对应 case 处理器，msg 参数按
@@ -274,6 +292,7 @@ function logChatLogResync(
     fileChanges?: number
     gap?: boolean
     prepend?: boolean
+    light?: boolean
   },
 ): void {
   console.info(`[chat-log] resync ${callsite}`, facts)
@@ -296,6 +315,7 @@ function subscribedWindow(
   fromOrdinal: number | undefined,
   chatLog: SessionChatLogPort | undefined,
   sessionId: string,
+  pendingDialogIds: ReadonlySet<string>,
 ): { snapshot: ServerMessage[]; gap: boolean; entries: ConfirmedEntry[] } {
   let gap = false
   let snapshot = initial
@@ -309,6 +329,20 @@ function subscribedWindow(
       snapshot = snapshot.filter(m => (m.seq ?? 0) > fromSeq)
     }
   }
+  // [fix-mobile-ask-user] extension.dialog 请求帧回放过滤（单一事实源 = 挂起单表）：
+  // 作答只摘挂起表（handleExtensionUiResponse → removeRequest）、不发「已作答」帧，ring 中的
+  // 请求帧永不清除——重载（无 fromSeq 全量回放）/ 增量回放原样重发已作答帧，经 core 回放
+  // 管线（route-inbound crossSession + companion-bridge 无条件 ingest）→ 已作答卡片复弹；
+  // 唯一纠偏通道 getPendingRequests 快照对账只在 connected/切会话边沿单次触发，与回放存在
+  // 时序竞争。回放窗口按当前挂起表判定：requestId 不在挂起集的 dialog 帧剔除（payload 缺
+  // requestId 的畸形帧同此判——无登记即无证据挂起）——与 seq 无关，fromSeq 增量/全量两模式
+  // 同样适用；活帧不受影响（publish 前已 registerRequest 登记，live 通路不经本函数）。
+  // 挂起集由调用方传入（纯函数，可测）。
+  snapshot = snapshot.filter((m) => {
+    if (m.type !== 'extension.dialog') return true
+    const requestId = (m.payload as { requestId?: unknown } | undefined)?.requestId
+    return typeof requestId === 'string' && pendingDialogIds.has(requestId)
+  })
   if (cut === undefined) return { snapshot, gap, entries: [] }
   snapshot = snapshot.filter((message) => !CHAT_FACT_FRAME_TYPES.has(message.type))
   const windowStart = cut.windowStartOrdinal ?? 0
@@ -593,6 +627,7 @@ export class SessionMessageHandler {
     'session.archive': (msg, ws) => this.handleSessionArchive(msg, ws),
     'session.unarchive': (msg, ws) => this.handleSessionUnarchive(msg, ws),
     'session.purgeArchive': (msg, ws) => this.handleSessionPurgeArchive(msg, ws),
+    'session.purgeArchiveBatch': (msg, ws) => this.handleSessionPurgeArchiveBatch(msg, ws),
     'config.archives': (msg, ws) => this.handleConfigArchives(msg, ws),
     'message.send': (msg, ws) => this.handleMessageSend(msg, ws),
     'message.abort': (msg, ws) => this.handleMessageAbort(msg, ws),
@@ -605,11 +640,14 @@ export class SessionMessageHandler {
     'delivery.resync': (msg, ws) => this.handleDeliveryResync(msg, ws),
     'delivery.peek': (msg, ws) => this.handleDeliveryPeek(msg, ws),
     'delivery.edit': (msg, ws) => this.handleDeliveryEdit(msg, ws),
-    // backgroundTask 域（background-task-sidebar D3，u-runtime-rpc）：后台命令拉取/详情/终止 3 RPC。
+    // backgroundTask 域（background-task-sidebar D3，u-runtime-rpc）：后台命令拉取/详情/终止 3 RPC
+    // + realtime-file-refresh E12 输出观测订阅 2 RPC（outputWatch / outputUnwatch）。
     // 变更广播不经此处（SessionService 组装的 onTasksChanged → bus.publish 单向推送）。
     'backgroundTask.list': (msg, ws) => this.handleBackgroundTaskList(msg, ws),
     'backgroundTask.output': (msg, ws) => this.handleBackgroundTaskOutput(msg, ws),
     'backgroundTask.kill': (msg, ws) => this.handleBackgroundTaskKill(msg, ws),
+    'backgroundTask.outputWatch': (msg, ws) => this.handleBackgroundTaskOutputWatch(msg, ws),
+    'backgroundTask.outputUnwatch': (msg, ws) => this.handleBackgroundTaskOutputUnwatch(msg, ws),
   }
 
   /**
@@ -724,14 +762,16 @@ export class SessionMessageHandler {
       clientUuid: msg.payload.clientUuid,
     })
     this.ctx.reply(ws, msg.id, 'session.created', { session })
-    this.ctx.broadcastSessionList()
+    // [E 程序触发点 #1] create 后单会话 upsert（旧整表广播已收敛到 publisher [过渡] 通道）。
+    this.ctx.notifySessionChanged(session.id)
   }
 
   private async handleSessionRestore(msg: Extract<ClientMessage, { type: 'session.restore' }>, ws: WsType): Promise<void> {
     try {
       const session = await this.ctx.sessionService.restoreSession(msg.payload.sessionId)
       this.ctx.reply(ws, msg.id, 'session.created', { session })
-      this.ctx.broadcastSessionList()
+      // [E 程序触发点 #2] restore 后单会话 upsert（dead 复活；旧整表广播同上收敛）。
+      this.ctx.notifySessionChanged(session.id)
     } catch (e) {
       const code = (e as Error & { code?: string }).code
       if (code === MODEL_NOT_CONFIGURED) {
@@ -768,7 +808,7 @@ export class SessionMessageHandler {
     )
     this.ctx.reply(ws, msg.id, 'session.created', { session })
     // [W2 FR-12] fork 成功后广播 session.forkNotice：通知 srcSession 所在 panel
-    // 在对话流插一条 ForkNotice 反馈行（spec §3）。广播在 reply + broadcastSessionList 之后，
+    // 在对话流插一条 ForkNotice 反馈行（spec §3）。帧发在 reply + 摘要 upsert 之后，
     // 确保新 session 已入列表 + reply 已发出（前端可据 newSessionId 跳转）。
     // [chat-log T-b2] fork 成功反馈行记录化（api.md 登记表 notice 行 / 对账表
     // ForkNotice 行）：发布从全局 broadcast 改为 bus.publish(srcSessionId)——提示行归属源
@@ -783,7 +823,8 @@ export class SessionMessageHandler {
       kind: 'fork',
       details: { newSessionId: session.id, branchName: label },
     }))
-    this.ctx.broadcastSessionList()
+    // [E 程序触发点 #3] fork 后新会话 upsert（src 不变化 → publisher diff 吸收零帧）。
+    this.ctx.notifySessionChanged(session.id)
   }
 
   private async handleSessionHandoff(msg: Extract<ClientMessage, { type: 'session.handoff' }>, ws: WsType): Promise<void> {
@@ -849,7 +890,8 @@ export class SessionMessageHandler {
     const delSid = msg.payload.sessionId
     await this.ctx.sessionService.delete(delSid)
     this.ctx.reply(ws, msg.id, 'session.deleted', { sessionId: delSid })
-    this.ctx.broadcastSessionList()
+    // [E 程序触发点 #4] 删除后 session.removed（reason='deleted'）。
+    this.ctx.notifySessionRemoved(delSid, 'deleted')
   }
 
   private async handleSessionDeleteByCwd(msg: Extract<ClientMessage, { type: 'session.deleteByCwd' }>, ws: WsType): Promise<void> {
@@ -864,7 +906,8 @@ export class SessionMessageHandler {
     }
     const result = await this.ctx.sessionService.deleteByCwd(cwd)
     this.ctx.reply(ws, msg.id, 'session.deletedByCwd', result)
-    this.ctx.broadcastSessionList()
+    // [E 程序触发点 #5] 按 result.deleted 清单批量 session.removed（失败项不在清单）。
+    this.ctx.notifySessionsRemoved(result.deleted, 'deleteByCwd')
   }
 
   private async handleConfigSessions(msg: Extract<ClientMessage, { type: 'config.sessions' }>, ws: WsType): Promise<void> {
@@ -883,7 +926,7 @@ export class SessionMessageHandler {
   // ── 归档域（session-archive 设计 D5，u-rpc-wiring）─────────────────────────
   //
   // handler 只做「payload 校验 → 委托 → reply」；搬移/压缩/校验/级联/在途任务表串行化全在
-  // ArchiveService（transport 编排与核心分离）。广播由 service 步骤内经 deps.broadcastSessionList
+  // ArchiveService（transport 编排与核心分离）。摘要增量帧由 service 步骤内经 deps.notifySessionRemoved / notifySessionChanged / notifyArchivesMeta
   // 自理（archive 步骤 5 / unarchive 步骤 7 / purge 步骤 7——角标随广播即时，D5 协议变更点），
   // handler 不重复广播（双发 = 同一状态两帧的消费者歧义）。领域错误（ArchiveError，code ∈
   // shared ARCHIVE_ERROR_CODES 六值闭集）转统一 error envelope（sessionId 随 envelope 携带，
@@ -993,6 +1036,30 @@ export class SessionMessageHandler {
       })
     } catch (e) {
       return this.reportArchiveFailure(ws, msg.id, 'session.purgeArchive', sessionId, e)
+    }
+  }
+
+  private async handleSessionPurgeArchiveBatch(msg: Extract<ClientMessage, { type: 'session.purgeArchiveBatch' }>, ws: WsType): Promise<void> {
+    // wire 预检：非空 string 数组（JSON 层可写任意形态，requireArchiveSessionId 同款防线）；
+    // 空数组合法（no-op reply——results 空 + 当前计数，调用方 renderer 已有 length===0 短路）。
+    const sessionIds = msg.payload.sessionIds
+    if (
+      !Array.isArray(sessionIds) ||
+      sessionIds.some((s) => typeof s !== 'string' || s === '')
+    ) {
+      return this.ctx.sendError(ws, 'invalid_payload', 'session.purgeArchiveBatch requires an array of non-empty "sessionIds" strings', msg.id)
+    }
+    const archive = this.requireArchiveService(ws, msg)
+    if (!archive) return
+    try {
+      // 去重（同 sessionId 双条目防呆：串行化队列 + 幂等门会正确吸收，去重免无谓队列）。
+      const reply = await archive.purgeArchiveBatch([...new Set(sessionIds)])
+      return this.ctx.reply(ws, msg.id, 'session.purgeArchiveBatch', reply)
+    } catch (e) {
+      // 整批级失败（per-entry 失败已在 service 逐条吸收，此分支只覆盖意外）：归一
+      // archive_failed，口径同 reportArchiveFailure（无单条 sessionId 可附，details 不带）。
+      console.error(`[runtime] session.purgeArchiveBatch failed (code=archive_failed):`, toErrorMessage(e))
+      return this.ctx.sendError(ws, 'archive_failed', toErrorMessage(e), msg.id)
     }
   }
 
@@ -1139,6 +1206,35 @@ export class SessionMessageHandler {
     })
   }
 
+  private async handleBackgroundTaskOutputWatch(msg: Extract<ClientMessage, { type: 'backgroundTask.outputWatch' }>, ws: WsType): Promise<void> {
+    // 输出文件观测订阅（realtime-file-refresh E12）：需求驱动——首个订阅使 runtime 对任务
+    // outputFile 挂 fs.watch（refCount 合并多订阅方）。reply watching = 本次调用后的观测态
+    // （条目不存在 / 已终态 / 不可挂载 → false，幂等不报错）。
+    const watchSid = msg.payload.sessionId
+    const port = this.requireBackgroundTasks(ws, msg, watchSid)
+    if (!port) return
+    const watching = port.outputWatch(watchSid, msg.payload.taskId)
+    return this.ctx.reply(ws, msg.id, 'backgroundTask.outputWatchResult', {
+      sessionId: watchSid,
+      taskId: msg.payload.taskId,
+      watching,
+    })
+  }
+
+  private async handleBackgroundTaskOutputUnwatch(msg: Extract<ClientMessage, { type: 'backgroundTask.outputUnwatch' }>, ws: WsType): Promise<void> {
+    // 退订输出观测（refCount −1，归零关闭 watcher；任务终态 / session 删除已自动清理时
+    // 幂等回 watching=false）。
+    const unwatchSid = msg.payload.sessionId
+    const port = this.requireBackgroundTasks(ws, msg, unwatchSid)
+    if (!port) return
+    const watching = port.outputUnwatch(unwatchSid, msg.payload.taskId)
+    return this.ctx.reply(ws, msg.id, 'backgroundTask.outputUnwatchResult', {
+      sessionId: unwatchSid,
+      taskId: msg.payload.taskId,
+      watching,
+    })
+  }
+
   private async handleSessionHistory(msg: Extract<ClientMessage, { type: 'session.history' }>, ws: WsType): Promise<void> {
     // u4b（crash-resilience §3.3 D4）：双预算窗口响应携带 truncated/loadedTurns/totalTurnsEstimate。
     // [u6] 游标翻页（D4 中期）：payload { cursor?, limitTurns?, maxBytes? } 透传 service——
@@ -1226,7 +1322,9 @@ export class SessionMessageHandler {
     // B2 subagent-stream-chunk §4.1：运行中 subagent 流状态拉取（renderer 失步/接入恢复
     // 数据源）。同步内存读（SubagentTee 三元组单次读出，构造性一致无锁）；无进行中流 =
     // found:false 合法回执（协议无独立错误码词表），透传不加工。
-    const { sessionId, recordId } = msg.payload
+    const { sessionId } = msg.payload
+    // [B4 wire recordId→subagentId 过渡] subagentId 新键权威、recordId 旧键读兼容
+    const recordId = msg.payload.subagentId ?? msg.payload.recordId
     return this.ctx.reply(ws, msg.id, 'session.getSubagentStreamState', this.ctx.sessionService.getSubagentStreamState(sessionId, recordId))
   }
 
@@ -1434,6 +1532,8 @@ export class SessionMessageHandler {
     const { sessionId, fromSeq, fromOrdinal } = msg.payload
     // [chat-log T-c] 触发路径（诊断日志 reason 字段）：同 session.history
     const reason = resyncReasonOf(msg.payload.reason)
+    // [E7 轻量订阅] false = 轻量订阅（只订状态/生命周期帧）；缺省 true = 完整快照订阅（向后兼容）。
+    const includeSnapshot = msg.payload.includeSnapshot !== false
     const bus = this.ctx.messageBus
     if (!bus) {
       // messageBus 未注入（理论不可达——组合根保证），防御性报错。
@@ -1445,6 +1545,32 @@ export class SessionMessageHandler {
     // 永不 dispose 的 reader 并登记总线订阅（已销毁会话被订阅一次即复活僵尸 reader）。
     if (this.ctx.sessionService.sessionExists?.(sessionId) === false) { // PRUNE4-RV7-SUBSCRIBE-GATE
       return this.ctx.sendError(ws, 'session_not_found', sessionNotFoundMessage(sessionId), msg.id, { sessionId })
+    }
+    // ── [E7 轻量订阅] includeSnapshot === false：跳过消息体与 entries 拉取装配 ──
+    // 存在性门已过（上方）。订阅登记（bus.subscribe + registerSubscriber）与
+    // stateSnapshot / lastSeq 照常交付；chatLog.snapshot（文件读装配）与 subscribedWindow
+    // 均跳过——reply.snapshot 恒 []，不携带 messages / entries / inflight / watermark /
+    // pathVersion / notices / fileChanges / pending 等消息体字段；同步段零 await 不变。
+    // delivery 域 sync 照发：队列区状态属 state topic，仍经 stateSnapshot 随本 reply 恢复。
+    if (!includeSnapshot) {
+      this.deliveryTopic.sync(sessionId)
+      const result = bus.subscribe(sessionId, ws as unknown as BusClient)
+      logChatLogResync('session.subscribe', {
+        reason,
+        sessionId,
+        watermark: 0,
+        inflight: 0,
+        inflightBlocks: 0,
+        inflightTools: 0,
+        light: true,
+      })
+      bus.registerSubscriber?.(sessionId, ws as unknown as BusClient, result.lastSeq)
+      return this.ctx.reply(ws, msg.id, 'session.subscribe', {
+        snapshot: [],
+        stateSnapshot: result.stateSnapshot,
+        lastSeq: result.lastSeq,
+        gap: false,
+      })
     }
     // ── 文件即日志：entries 直接读文件序号；ring 只回放非对话生命周期帧。──
     // [chat-log filelog R14/D-29] subscribe 不得解析超阈值行（tail tick / dump / subscribe /
@@ -1463,7 +1589,8 @@ export class SessionMessageHandler {
     // 帧装配失败不得拖垮订阅主链。已有内核运行时才发帧（无运行时 = 无队列事实可派生视图）。
     this.deliveryTopic.sync(sessionId)
     const result = bus.subscribe(sessionId, ws as unknown as BusClient)
-    const window = subscribedWindow(result.snapshot, fromSeq, cut, fromOrdinal, chatLog, sessionId)
+    const pendingDialogIds = this.ctx.extensionPendingRequestIds?.(sessionId) ?? EMPTY_PENDING_DIALOG_IDS
+    const window = subscribedWindow(result.snapshot, fromSeq, cut, fromOrdinal, chatLog, sessionId, pendingDialogIds)
     logChatLogResync('session.subscribe', subscribeDiagnostics(sessionId, reason, cut, window.entries, window.gap))
     // subscribe reply 携带 lastSeq 边界内的记录；该边界只初始化此连接的水位基线，不冒充
     // client.ack——引导位（ADR-0206 ③）下首条 ack 到达前的新批仍按滞后扣留。
@@ -1748,18 +1875,20 @@ export class SessionMessageHandler {
   private async handleSessionRename(msg: Extract<ClientMessage, { type: 'session.rename' }>, ws: WsType): Promise<void> {
     await this.ctx.sessionService.renameSession(msg.payload.sessionId, msg.payload.name)
     this.ctx.reply(ws, msg.id, 'session.renamed', { sessionId: msg.payload.sessionId, name: msg.payload.name })
-    this.ctx.broadcastSessionList()
+    // [E 程序触发点 #6] rename 后单会话 upsert（与 rename-fanout 双点由 publisher diff 吸收 ≤1 帧）。
+    this.ctx.notifySessionChanged(msg.payload.sessionId)
   }
 
   private async handleSessionSetProject(msg: Extract<ClientMessage, { type: 'session.setProject' }>, ws: WsType): Promise<void> {
     // D14 语义修正：手动归类（SessionItem「归入项目」菜单）。
-    // runtime 写 .project.json sidecar + 内存态同步，列表经 broadcastSessionList 全量刷新。
+    // runtime 写 .project.json sidecar + 内存态同步，列表经摘要增量 upsert 刷新。
     await this.ctx.sessionService.setProject(msg.payload.sessionId, msg.payload.projectId)
     this.ctx.reply(ws, msg.id, 'session.setProject', {
       sessionId: msg.payload.sessionId,
       projectId: msg.payload.projectId,
     })
-    this.ctx.broadcastSessionList()
+    // [E 程序触发点 #7] setProject 后单会话 upsert（projectId 字段变化 → diff 命中发帧）。
+    this.ctx.notifySessionChanged(msg.payload.sessionId)
   }
 
   private async handleSessionImportCandidates(msg: Extract<ClientMessage, { type: 'session.importCandidates' }>, ws: WsType): Promise<void> {
@@ -1822,10 +1951,9 @@ export class SessionMessageHandler {
     try {
       const result = await importSvc.importSession(msg.payload)
       this.ctx.reply(ws, msg.id, 'session.import', result)
-      // P-broadcast：导入成功后立即广播 session 列表（service 已 invalidateScanDirCache，
-      // 不等 1s TTL），侧边栏目标 project 分组即刻出现新会话；reply 先于广播
-      //（对齐 session.create / session.setProject 惯例）。
-      this.ctx.broadcastSessionList()
+      // [E 程序触发点 #8] 导入成功后单会话 upsert（service 已 invalidateScanDirCache，
+      // 不等 1s TTL）；reply 先于帧（对齐 session.create / session.setProject 惯例）。
+      this.ctx.notifySessionChanged(result.sessionId)
     } catch (e) {
       // errorCodeOf 检查式读取（同 importCandidates 分支）：非 string code 一律 undefined 走兜底
       const code = errorCodeOf(e)

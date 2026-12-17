@@ -31,6 +31,7 @@ import {
   isPiSessionId,
   getImageCacheDir,
   getSessionArtifactsDir,
+  getSessionHtmlCacheDir,
   getSessionPluginDataPath,
   getSessionCanvasesDir,
   getSessionBackgroundTasksDir,
@@ -116,6 +117,14 @@ describe('旧推导函数返回存储树新布局', () => {
 
   it('getImageCacheDir → <root>/<sid>/image-cache（域 3；原 <dataDir>/cache/images/<sid>）', () => {
     expect(getImageCacheDir(SID, DATA)).toBe(join(DATA, 'ext-sessions', SID, 'image-cache'))
+  })
+
+  it('getSessionHtmlCacheDir → <root>/<sid>/html-cache（remote-host-parity E9：桌面预览缓存域，断连回看）', () => {
+    expect(getSessionHtmlCacheDir(SID, DATA)).toBe(join(DATA, 'ext-sessions', SID, 'html-cache'))
+  })
+
+  it('getSessionHtmlCacheDir 非法 sid → throw（路径穿越载荷在推导层拒，assertPiSessionId 同域）', () => {
+    expect(() => getSessionHtmlCacheDir('../escape', DATA)).toThrow()
   })
 
   it('合法 sid 含 `.` / `_`（isPiSessionId 同域宽集；原窄集 /^[A-Za-z0-9_-]+$/ 会误拒，统一后放行）', () => {

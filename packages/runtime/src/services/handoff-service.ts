@@ -27,9 +27,9 @@
  * Promise reject 抛出。
  *
  * [HISTORICAL] BLOCKER 2 注释保留：runHandoff 创建新 session 后除广播
- * session.handoffComplete 外，还调 broadcastSessionList 作为 WS 重连恢复兜底
- * （session.handoffComplete 推送在断连窗口丢失时，renderer 重连的 sendInitialState
- * 用 sessionList 恢复侧栏）。
+ * session.handoffComplete 外的列表送达面——E 程序触发点 #11 起为双 upsert（src 的
+ * handedOffTo + new 入列表，publisher 增量通道）；断连窗口丢帧的侧栏恢复 = renderer
+ * 重连 sendInitialState 拉取快照（ADR-0097 拉为主）。
  */
 import type { IMessageBroker } from '../interfaces.js'
 import type { IMessageBus } from './message-bus/message-bus.js'
@@ -62,13 +62,11 @@ interface HandoffServiceOpts {
    */
   messageBus?: IMessageBus | null
   /**
-   * 广播 session 列表（与 session-message-handler 的 create/fork/delete/rename 一致）。
-   *
-   * BLOCKER 2：runHandoff 创建新 session 后只广播 session.handoffComplete，若 WS 在该
-   * 完成窗口断开重连，session.handoffComplete 推送丢失 → 侧栏永远收不到新 session。
-   * broadcastSessionList 是标准恢复机制（renderer 重连时 sendInitialState 也用它）。
+   * 摘要增量 upsert（E 程序触发点 #11，G2 方案 B）：handoff 后双 upsert —— src
+   * （handedOffTo 字段变化）+ new（新会话入列表）。帧丢失收敛 = WS 重连时
+   * sendInitialState 拉取快照（旧整表广播的恢复机制职责由拉取承接，ADR-0097）。
    */
-  broadcastSessionList: () => void
+  notifySessionChanged: (sessionId: string) => void
   /**
    * push id 生成器（与 broker 其他广播点一致，避免 Date.now() 碰撞）。
    */
@@ -315,7 +313,9 @@ export class HandoffService {
     // 隐式当路由字段（按 sessionId 走 dispatchSession 而非 dispatchGlobal），是「碰巧能工作」
     // 非设计：前端 useHandoffEffect 用 onGlobalType 订阅，本就走 global 通道。去掉 sessionId
     // 让 routeInbound 正确分流到 dispatchGlobal。
-    this.opts.broadcastSessionList()
+    // E 程序触发点 #11：双 upsert（src 的 handedOffTo + new 入列表）。
+    this.opts.notifySessionChanged(srcSessionId)
+    this.opts.notifySessionChanged(newId)
     this.opts.broker.broadcast({
       type: 'session.handoffComplete',
       id: this.opts.nextPushId(),

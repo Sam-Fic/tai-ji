@@ -37,6 +37,7 @@ export type NewTaskFlowState =
   | 'preset-popover'
   | 'project-popover'
   | 'dir-dialog'
+  | 'dir-browser'
   | 'branch-modal'
   | 'worktree-modal'
   | 'completed'
@@ -64,6 +65,7 @@ export const OVERLAY_STATES: ReadonlySet<NewTaskFlowState> = new Set([
   'preset-popover',
   'project-popover',
   'dir-dialog',
+  'dir-browser',
   'branch-modal',
   'worktree-modal',
 ])
@@ -81,6 +83,7 @@ export const ACTIVE_STATES: ReadonlySet<NewTaskFlowState> = new Set([
   'preset-popover',
   'project-popover',
   'dir-dialog',
+  'dir-browser',
   'branch-modal',
   'worktree-modal',
 ])
@@ -92,11 +95,14 @@ export const ACTIVE_STATES: ReadonlySet<NewTaskFlowState> = new Set([
 const ALLOWED: Record<NewTaskFlowState, NewTaskFlowState[]> = {
   idle: ['landing'],
   landing: ['dir-popover', 'branch-popover', 'preset-popover', 'project-popover', 'worktree-modal', 'completed', 'cancelled'],
-  'dir-popover': ['landing', 'dir-dialog', 'cancelled'],
+  'dir-popover': ['landing', 'dir-dialog', 'dir-browser', 'cancelled'],
   'branch-popover': ['landing', 'branch-modal', 'worktree-modal', 'cancelled'],
   'preset-popover': ['landing', 'cancelled'],
   'project-popover': ['landing', 'cancelled'],
   'dir-dialog': ['landing', 'dir-popover', 'cancelled'],
+  // dir-browser（remote-host-parity F1/F5）：远程模式自绘目录浏览器 overlay。出口 = 确认
+  // /取消归 landing；dir-popover → dir-browser 合法（「打开文件夹」动作项入口，与 dir-dialog 同源分流）。
+  'dir-browser': ['landing', 'dir-popover', 'cancelled'],
   'branch-modal': ['landing', 'cancelled'],
   'worktree-modal': ['landing', 'cancelled'],
   completed: [], // 终态，无出口（⌘N 再触发走 startFlow 内的销毁重建）

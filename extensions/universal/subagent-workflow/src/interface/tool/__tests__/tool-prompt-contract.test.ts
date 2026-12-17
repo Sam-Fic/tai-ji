@@ -194,7 +194,7 @@ describe("subagent-actions", () => {
   		};
   		const item = parsed.listResponse.items[0]!;
   		expect(item.outcome).toBe("failed");
-  		// 旧字段保留（向后兼容）。[U2 两态] status 是 ExecutionStatus（running|idle）。
+  		// 旧字段保留（向后兼容）。[U2 两态] status 是 SubagentExecutionStatus（running|idle）。
   		expect(item.status).toBe("idle");
   		expect(item.state).toBe("idle");
   		expect(item.mode).toBe("background");
@@ -351,14 +351,13 @@ describe("tool-prompt-contract", () => {
 
   const SUBAGENT_TOOL_SRC = readFileSync(join(__dirname, "../subagent-tool.ts"), "utf-8");
 
-  const TOOL_WORKFLOW_SRC = readFileSync(join(__dirname, "../tool-workflow.ts"), "utf-8");
-
-  const TOOL_WORKFLOW_SCRIPT_SRC = readFileSync(
-    join(__dirname, "../tool-workflow-script.ts"),
+  // [cleanup-legacy] tool-workflow.ts / tool-workflow-script.ts / tool-subagents.ts
+  // 已随旧引擎工具面退役；workflow_run / workflow_control 的注册面
+  // 锚改读 workflow2/tools.ts（新引擎唯一注册点；subagent_batch 已随 M3 退役）。
+  const WF2_TOOLS_SRC = readFileSync(
+    join(__dirname, "../../../workflow2/tools.ts"),
     "utf-8",
   );
-
-  const TOOL_SUBAGENTS_SRC = readFileSync(join(__dirname, "../tool-subagents.ts"), "utf-8");
 
   // 跨工具通用纪律的收敛点（tool-declaration-slimming D1 单源化终态的注入段侧锚源）。
   const SUBAGENT_LIST_INJECTOR_SRC = readFileSync(
@@ -383,7 +382,6 @@ describe("tool-prompt-contract", () => {
 
   const SUBAGENT_SECTIONS = toolSections(SUBAGENT_TOOL_SRC);
 
-  const WORKFLOW_SECTIONS = toolSections(TOOL_WORKFLOW_SRC);
 
   function section(sections: Record<string, string>, name: string): string {
     const s = sections[name];
@@ -396,10 +394,6 @@ describe("tool-prompt-contract", () => {
   const MANAGE_SECTION = section(SUBAGENT_SECTIONS, "subagent_manage");
 
   const MESSAGE_SECTION = section(SUBAGENT_SECTIONS, "subagent_message");
-
-  const RUN_SECTION = section(WORKFLOW_SECTIONS, "workflow_run");
-
-  const CONTROL_SECTION = section(WORKFLOW_SECTIONS, "workflow_control");
 
   /** 提取 section 内 description: `...` 模板字符串的原始内容。 */
   function extractDescription(src: string): string {
@@ -464,9 +458,7 @@ describe("tool-prompt-contract", () => {
     // 不在声明侧（验落定款③除外项）。旧调用形态 action:"start" 同属拆分前结构指引。
     const DECLARATION_SOURCES: Array<[string, string]> = [
       ["subagent-tool.ts", SUBAGENT_TOOL_SRC],
-      ["tool-workflow.ts", TOOL_WORKFLOW_SRC],
-      ["tool-subagents.ts", TOOL_SUBAGENTS_SRC],
-      ["tool-workflow-script.ts", TOOL_WORKFLOW_SCRIPT_SRC],
+      ["workflow2/tools.ts", WF2_TOOLS_SRC],
       ["subagent-list-injector.ts", SUBAGENT_LIST_INJECTOR_SRC],
       ["workflow-list-injector.ts", WORKFLOW_LIST_INJECTOR_SRC],
     ];
@@ -494,9 +486,10 @@ describe("tool-prompt-contract", () => {
           /subagents (?:requires|no longer|cannot|member\[)|, subagents,/,
         );
       }
-      // 锚词不带引号段：tool-subagents.ts 的错误文案在单引号字符串内（\'tasks\' 转义形态）
-      expect(TOOL_SUBAGENTS_SRC).toContain("subagent_batch requires");
-      expect(SUBAGENT_LIST_INJECTOR_SRC).toContain("subagent_batch, workflow_run");
+      // 锚词不带引号段：subagent_batch 已随 subagent-domain-redesign M3 退役，
+      // 注册面零残留（负向契约锚注册面结构性形态——头注退役说明非模型可见文案，不在此列）。
+      expect(WF2_TOOLS_SRC).not.toContain('name: "subagent_batch"');
+      expect(SUBAGENT_LIST_INJECTOR_SRC).not.toContain("subagent_batch");
     });
   });
 
@@ -511,9 +504,11 @@ describe("tool-prompt-contract", () => {
  *
  * description 层（是什么 + 边界 + 唯一正例）：
  *  A1  CRITICAL + sequential + SAME message —— 同消息多调用串行执行语义
- *  A2  Nested spawning + "Depth: N/10" —— 递归允许 + 深度上限（防错误拒绝嵌套）
- *  A3  TREE-SHAPED / SELF-CONTAINED / acceptance criteria / safety rail —— 递归判据
- *  A4  You cannot —— 能力边界（无同步结果 / 无流式输出）
+ *  A4  You cannot —— 能力边界（无同步结果 / 无流式输出 / 嵌套结构性不可用）
+ *      （A2/A3 已随嵌套结构性禁用退役——U2 裁决：嵌套承诺文案已删，改负向契约：
+ *      含 "nesting is structurally unavailable"，不含 "Depth: N/10" /
+ *      "MAY call" / "safety rail"。SELF-CONTAINED 语义随批量 schema 退役，
+ *      不在 start description 复活）
  *  A5  {"task":" —— 唯一正例的平铺形态；action 键与 "startParam" 必须不存在
  *  A7  "agent":"/….md" —— agent ref 绝对路径形态（禁裸名示例）
  * promptGuidelines 层（使用纪律单点）：
@@ -523,7 +518,8 @@ describe("tool-prompt-contract", () => {
  *      交叉引用，D1 范围裁决②：保留原文）
  *  A9  Delegate FIRST —— 何时委派（原 description「When to delegate」段的承载点）
  *  A10 untrusted —— 注入防御（completion 即确认 + 不可信数据）
- *  A12 `subagent_batch` tool —— 批量入口交叉引用（2026-10-23 改名，原 `subagents`）
+ *  A12 已随 subagent_batch 退役（M3）：批量入口交叉引用不再存在，并行聚合
+ *      走 group 组追加（subagent-tool 的 guidelines 组条款 A6 承接）
  * schema 层（功能语义；required/enum/pattern/maxLength 由 structured-output
  * cross-package-contract 以真实 typebox 锁定）：
  *  A13 task description "Throws if missing or whitespace-only"（原 REQUIRED for
@@ -554,17 +550,15 @@ describe("tool-prompt-contract", () => {
       expect(START_DESCRIPTION.length).toBeLessThanOrEqual(2400);
     });
 
-    it("执行语义锚（A1）+ 递归锚（A2/A3）+ 能力边界锚（A4）", () => {
+    it("执行语义锚（A1）+ 嵌套负向契约（A2/A3 已退役）+ 能力边界锚（A4）", () => {
       expect(START_DESCRIPTION).toMatch(/CRITICAL/i);
       expect(START_DESCRIPTION).toMatch(/sequential/);
       expect(START_DESCRIPTION).toMatch(/SAME message/i);
-      expect(START_DESCRIPTION).toMatch(/Nested spawning/);
-      expect(START_DESCRIPTION).toMatch(/Depth: N\/10/);
-      const lower = START_DESCRIPTION.toLowerCase();
-      expect(lower).toContain("tree-shaped");
-      expect(lower).toContain("self-contained");
-      expect(lower).toContain("acceptance criteria");
-      expect(lower).toContain("safety rail");
+      // U2：嵌套在结构上不可能（被派发子进程不装配派发工具）——旧承诺锚词零残留
+      expect(START_DESCRIPTION.toLowerCase()).toContain("nesting is structurally unavailable");
+      expect(START_DESCRIPTION).not.toMatch(/Depth: N\/10/);
+      expect(START_DESCRIPTION).not.toMatch(/MAY call/i);
+      expect(START_DESCRIPTION).not.toContain("safety rail");
       expect(START_DESCRIPTION).toMatch(/You cannot/);
       expect(START_DESCRIPTION.toLowerCase()).toContain("cannot");
     });
@@ -580,7 +574,7 @@ describe("tool-prompt-contract", () => {
       expect(START_DESCRIPTION).toMatch(/"agent":"\/[^"]*\.md"/);
     });
 
-    it("promptGuidelines 承载使用纪律（A6/A8-A12）：何时委派 / list 先行 / 注入防御 / 截断指针 / 批量入口", () => {
+    it("promptGuidelines 承载使用纪律（A6/A8-A11）：何时委派 / list 先行 / 注入防御 / 截断指针", () => {
       const guidelines = promptGuidelinesText(START_SECTION);
       expect(guidelines).toContain("Delegate FIRST");
       expect(guidelines).toContain("untrusted");
@@ -590,8 +584,8 @@ describe("tool-prompt-contract", () => {
       expect(guidelines).toContain("Never guess an id");
       // A8：defer 名单工具交叉引用保留原文（D1 范围裁决②；源码内是转义形态）
       expect(START_SECTION).toContain('session_read {\\"action\\":\\"result\\"');
-      // A12：批量入口交叉引用（2026-10-23 改名 subagent_batch）
-      expect(guidelines).toContain("`subagent_batch` tool");
+      // A12 已随 subagent_batch 退役：guidelines 不再引用批量工具，改为负向契约
+      expect(guidelines).not.toContain("subagent_batch");
     });
 
     it("agent 字段通用化（防漂移）：description 不写死 agent 名，指向 <available_subagents>", () => {
@@ -617,7 +611,7 @@ describe("tool-prompt-contract", () => {
 
     it("勿等待纪律单源化（A17）：description/guidelines 零 poll 措辞，规则只在注入段说一次（D1）", () => {
       // 「结果自动通知送达、勿 bash sleep/busy-wait/poll 等待」是 subagent 组/
-      // subagent_batch/workflow 组共享的调度纪律，收敛到 <available_subagents> 注入段说一次。
+      // subagent/workflow 组共享的调度纪律，收敛到 <available_subagents> 注入段说一次。
       // completion 即确认的 subagent 特有语义由 A10 锚（untrusted）承接。
       expect(START_DESCRIPTION).not.toMatch(/bash sleep|busy-wait|bash-sleeping|polling/i);
       expect(SUBAGENT_LIST_INJECTOR_SRC).toContain("busy-wait, or poll");
@@ -626,7 +620,7 @@ describe("tool-prompt-contract", () => {
 
     it("注入段工具名清单随拆分更新（D1 收敛点覆盖新名全集）", () => {
       expect(SUBAGENT_LIST_INJECTOR_SRC).toContain(
-        "(subagent_start, subagent_manage, subagent_message, subagent_batch, workflow_run, workflow_control tools)",
+        "(subagent_start, subagent_manage, subagent_message, workflow_run, workflow_control tools)",
       );
     });
 
@@ -745,194 +739,39 @@ describe("tool-prompt-contract", () => {
   });
 
   // ══════════════════════════════════════════════════════════════
-  // subagent_batch 批量声明契约（subagent-tool-interface-refactor §3.1.2 成员对象 / §3.1.4
-  // 启动文案 / §3.3.4 常驻 / §3.3.5 无条件停下）——行为版断言在 tool-subagents.test.ts，
-  // 本组锁源码文本锚（与 subagent_start 锚词做法同构：agent 决策时唯一可见的就是这些文案）。
-  // 工具名 subagent_batch（2026-10-23 改名裁决，反转原零改名条款）。
-  // ══════════════════════════════════════════════════════════════
-
-  describe("subagent_batch 批量声明契约（成员对象 + 启动文案锚 + 常驻）", () => {
-    it("成员对象调用正例：tasks 元素是对象（task + 可选 agent/model/thinkingLevel）", () => {
-      expect(TOOL_SUBAGENTS_SRC).toContain('{"tasks":[{"task":"<task 1>","agent":"/abs/a.md"},{"task":"<task 2>"}]');
-      expect(TOOL_SUBAGENTS_SRC).toContain("member object");
-    });
-
-    it("旧 agents/aggregate 形状零残留：声明面无 JSON 键形态教唆（迁移指引只在运行时错误）", () => {
-      // JSON 键值对形态（"agents":）= 模型可照抄的旧正例教唆；迁移检查代码里的
-      // `"agents" in params` 与 anti-patterns 行的 'agents' 单引号反例说明不在禁令内
-      // （前者是检查本体，后者是有意保留的迁移提示）。
-      expect(TOOL_SUBAGENTS_SRC).not.toContain('"agents":');
-      expect(TOOL_SUBAGENTS_SRC).not.toContain('"aggregate":');
-      expect(TOOL_SUBAGENTS_SRC).not.toContain("Comma-separated");
-    });
-
-    it("启动文案锚词（§3.1.4）：一条通知 + 成员一次性 + make ONE query（then stop again）+ abort 指引", () => {
-      expect(TOOL_SUBAGENTS_SRC).toContain("Results arrive as ONE notification when the run settles. Members are one-shot;");
-      expect(TOOL_SUBAGENTS_SRC).toContain("make ONE query: workflow_control");
-      expect(TOOL_SUBAGENTS_SRC).toContain("(then stop again)");
-      expect(TOOL_SUBAGENTS_SRC).toContain('To abort: workflow_control {"action":"abort","runId":"${runId}"}');
-      // 无条件停下为默认（§3.3.5）：「做有用工作 / 超时才查」的旧措辞零残留
-      expect(TOOL_SUBAGENTS_SRC).not.toContain("useful non-overlapping work");
-      expect(TOOL_SUBAGENTS_SRC).not.toContain("well past the expected duration");
-      expect(TOOL_SUBAGENTS_SRC).not.toContain("Do NOT poll");
-    });
-
-    it("改名 subagent_batch（2026-10-23 裁决，反转 §3.3.4 零改名）+ 常驻（同日二次裁决）", () => {
-      expect(TOOL_SUBAGENTS_SRC).toContain('name: "subagent_batch"');
-      // 旧注册名不在注册点出现（头注释的改名裁决叙述除外，其字面为 `subagent_batch`）
-      expect(TOOL_SUBAGENTS_SRC).not.toContain('name: "subagents"');
-      // 常驻终态：注册点零 deferred 声明
-      expect(TOOL_SUBAGENTS_SRC).not.toContain('exposure: "deferred"');
-    });
-
-    it("schema 叶子承载成员对象形状权威（跨包契约 import 点）", () => {
-      const schemaSrc = readFileSync(join(__dirname, "../subagent-tool-schema.ts"), "utf-8");
-      expect(schemaSrc).toContain("SubagentsParams");
-      expect(schemaSrc).toContain("SubagentsMember");
-      expect(schemaSrc).toContain("minItems: 1");
-      expect(schemaSrc).toContain("minLength: 1");
-    });
-  });
-
-  // ══════════════════════════════════════════════════════════════
   // workflow_run / workflow_control promptGuidelines（原 workflow-tool-prompt.test.ts）
   // ══════════════════════════════════════════════════════════════
 
-  describe("workflow_run promptGuidelines 契约（U1/TC4 拆分重排）", () => {
-    it("TC4a: promptGuidelines 不含具体内置 args 枚举（m4 瘦身——参数知识在 read location）", () => {
-      // m4：BUILT-IN 枚举删除，发现职责转移给 <available_workflows> 注入段 + read location。
-      // 截取 promptGuidelines 段断言（"batch1..batchN" 等在 KNOWN_ARG_KEYS 注释中出现）。
-      const guidelines = promptGuidelinesText(RUN_SECTION);
-      expect(guidelines).not.toContain("chain (sequential");
-      expect(guidelines).not.toContain("args: task");
-      expect(guidelines).not.toContain("batch1..batchN");
-      expect(guidelines).not.toContain("chain/parallel/scatter-gather/map-reduce");
+  describe("workflow_run / workflow_control 声明契约（[cleanup-legacy] 锚 workflow2/tools.ts）", () => {
+    it("workflow_run 注册面：promptGuidelines 指向 read location（参数知识单源 = @pi-meta）", () => {
+      expect(WF2_TOOLS_SRC).toContain("read the <location> script for @pi-meta parameters before passing args");
     });
 
-    it("TC4b: promptGuidelines 引导 read location 获取参数细节（info 已砍，ADR-0003 D5）", () => {
-      const guidelines = promptGuidelinesText(RUN_SECTION);
-      expect(guidelines).toContain("read the <location>");
-      expect(guidelines).toContain("script file");
-      // info action 已砍，引导语不再含 workflow info
-      expect(guidelines).not.toContain("workflow info");
+    it("workflow_run promptGuidelines 零旧方言模板枚举（chain/parallel 等随物种退役）", () => {
+      expect(WF2_TOOLS_SRC).not.toContain("chain (sequential");
+      expect(WF2_TOOLS_SRC).not.toContain("batch1..batchN");
+      expect(WF2_TOOLS_SRC).not.toContain("chain/parallel/scatter-gather/map-reduce");
     });
 
-    it("workflow_run promptGuidelines 含 workflow-script 交叉引用（发现路径反向锚）", () => {
-      // LLM 需要知道"先 list 再 run"的发现路径——两个 tool 之间必须有交叉引用。
-      // 「action:list 先行」的教学落点在 workflow-script 侧 guidelines（拆分后 run 侧
-      // 无 list 语义）；run 侧锁 generate 禁令交叉引用。
-      expect(RUN_SECTION).toContain("workflow_script");
+    it("workflow_control 三 action 词表：status / abort / resume（resume 仅 interrupted 形态）", () => {
+      expect(WF2_TOOLS_SRC).toContain('Type.Literal("status"), Type.Literal("abort"), Type.Literal("resume")');
+      expect(WF2_TOOLS_SRC).toContain("resume an interrupted run from its frozen first-frame source");
     });
 
-    it("workflow_run promptGuidelines 含 run 正例（无 action 键的拆分形态）", () => {
-      // 给出 run 调用的 JSON 示例，LLM 才知道参数格式（name/args 嵌套）。
-      // guidelines 源码内 JSON 是转义形态（\"name\"）。
-      expect(promptGuidelinesText(RUN_SECTION)).toContain('{\\"name\\":\\"<script>\\"');
-      // 拆分后 run 无 action 字段：正例与正文零 action:"run" 旧结构
-      expect(RUN_SECTION).not.toContain('action:"run"');
-      expect(RUN_SECTION).not.toContain('\\"action\\":\\"run\\"');
+    it("workflow_script 工具负存在（B13：注册面零 workflow_script）", () => {
+      expect(WF2_TOOLS_SRC).not.toContain('name: "workflow_script"');
+      expect(WF2_TOOLS_SRC).not.toContain("workflow_script");
     });
 
-    it("promptGuidelines 含参数结构反例（args 平铺到顶层）", () => {
-      // 显式说明 args 子字段不能平铺到顶层，必须嵌在 args 里。
-      expect(promptGuidelinesText(RUN_SECTION)).toContain("args");
-      expect(promptGuidelinesText(RUN_SECTION)).toContain("Anti-patterns");
-      expect(promptGuidelinesText(RUN_SECTION)).toContain("top level");
-    });
-
-    it("workflow_control promptGuidelines 含 status/abort/resume call shapes 与 resume 语义", () => {
-      const guidelines = promptGuidelinesText(CONTROL_SECTION);
-      // guidelines 源码内 JSON 是转义形态（\"action\"）；status 锚双形态——无 runId 列表
-      // + 带 runId 单 run 成员表（subagentsStartupText / 注入段教模型的就是带 runId 形态）
-      expect(guidelines).toContain('{\\"action\\":\\"status\\"}');
-      expect(guidelines).toContain('{\\"action\\":\\"status\\",\\"runId\\":\\"<id>\\"}');
-      expect(guidelines).toContain('{\\"action\\":\\"abort\\",\\"runId\\":\\"<id>\\"}');
-      expect(guidelines).toContain('{\\"action\\":\\"resume\\",\\"runId\\":\\"<id>\\"');
-      expect(guidelines).toContain("ONLY for interrupted runs");
-      expect(guidelines).toContain("zero token cost");
-      // 跨工具指路：新 run 用 workflow_run
-      expect(guidelines).toContain("`workflow_run`");
-    });
-
-    it("KNOWN_ARG_KEYS 退役检查（参数知识源 = schema 动态集 argKeysFromMeta，静态枚举不得复活）", () => {
-      // 原「runtime handler 错误文案含 Correct 正例 + 平铺检测」grep 条已删：
-      // 行为版（Correct 文案 / findFlattenedArgKeys / argKeysFromMeta 真实触发）
-      // 在 tool-workflow.test.ts 平铺检测 throw 条与 TC3i 接线条锁定。
-      // 退役负向检查保留：KNOWN_ARG_KEYS 曾是静态已知键枚举，m6 后数据源为动态
-      // argKeysFromMeta（schema 即 SSOT）——静态枚举不得复活。
-      expect(TOOL_WORKFLOW_SRC).not.toMatch(/const\s+KNOWN_ARG_KEYS/);
-    });
-
-    it("tool-workflow-script.ts list action 的 promptGuidelines 含 workflow_run 交叉引用", () => {
-      // 反向交叉引用：list 的指引里要提到用 workflow_run 启动脚本。
-      expect(TOOL_WORKFLOW_SCRIPT_SRC).toContain("`workflow_run`");
-    });
-
-    it("workflow_run promptGuidelines 强化 anti-generate（直接 run，不要 generate）", () => {
-      // session 证据：弱模型看到 workflow list 后倾向 workflow-script generate 而非直接 run。
-      // 提示词必须显式禁止对内置编排使用 generate。
-      expect(TOOL_WORKFLOW_SRC).toContain("NEVER use workflow_script action:generate");
-    });
-
-    it("tool-workflow-script.ts promptGuidelines 强化 anti-generate（CRITICAL ANTI-PATTERN）", () => {
-      expect(TOOL_WORKFLOW_SCRIPT_SRC).toContain("CRITICAL ANTI-PATTERN");
-      expect(TOOL_WORKFLOW_SCRIPT_SRC).toContain("NEVER generate");
-    });
-
-    it("tool-workflow-script.ts generate/lint promptGuidelines 锁方言要点与 lint 范围（R-A..R-G）", () => {
-      // generate 条锁四个方言要点：注入名裸 callee 直呼 / phase 字面量 / parallel 形态 / 禁 shadow。
-      expect(TOOL_WORKFLOW_SCRIPT_SRC).toContain(
-        "agent/parallel/pipeline/phase are injected orchestration commands",
-      );
-      expect(TOOL_WORKFLOW_SCRIPT_SRC).toContain("call them as bare callees only");
-      expect(TOOL_WORKFLOW_SCRIPT_SRC).toContain("phase() takes a string literal only");
-      expect(TOOL_WORKFLOW_SCRIPT_SRC).toContain("items.map((x) => agent(...))");
-      expect(TOOL_WORKFLOW_SCRIPT_SRC).toContain(
-        "never declare a variable/param/function named agent/parallel/pipeline/phase",
-      );
-      // lint 条锁拦截范围表述：方言规则（R-A..R-G）+ @pi-meta 质量。
-      expect(TOOL_WORKFLOW_SCRIPT_SRC).toContain(
-        "lint: Statically check a script: dialect rules (R-A..R-G) + @pi-meta quality checks",
-      );
-    });
-
-    it("跨工具预算/模型/勿等待纪律单源化：工具文案零残留，规则只在注入段说一次（D1）", () => {
-      // tool-declaration-slimming D1 信息单源化：tokens「仅用户明确要求才设」、
-      // model/thinkingLevel「缺省继承主 agent」与「勿 poll/bash sleep 等待」原在本工具
-      // promptGuidelines 与 schema 说明重复陈述，现收敛到 <available_subagents> 注入段
-      // （subagent-list-injector.ts SUBAGENT_DISPATCH_SHARED_RULES）说一次——工具声明
-      // 文案零残留 + 注入段含规则。call shape 示例里的 tokens 字段展示保留（参数
-      // 存在性由 schema 承载，何时设由注入段纪律约束）。
-      const runGuidelines = promptGuidelinesText(RUN_SECTION);
-      const controlGuidelines = promptGuidelinesText(CONTROL_SECTION);
-      expect(runGuidelines).not.toContain("Do NOT set tokens/time unless the user explicitly requests");
-      expect(TOOL_WORKFLOW_SRC).not.toContain("omit = unlimited (default)");
-      expect(TOOL_WORKFLOW_SRC).not.toContain("Omit to inherit the main agent's model");
-      expect(runGuidelines).not.toContain("bash sleep or poll status");
-      expect(controlGuidelines).not.toContain("bash sleep or poll status");
+    it("跨工具勿等待纪律：workflow2 注册面零 poll/bash sleep 教唆", () => {
+      expect(WF2_TOOLS_SRC).not.toContain("bash sleep or poll status");
       expect(SUBAGENT_LIST_INJECTOR_SRC).toContain("busy-wait, or poll");
       expect(SUBAGENT_LIST_INJECTOR_SRC).toContain("explicitly requests a limit");
       expect(SUBAGENT_LIST_INJECTOR_SRC).toContain("inherit the main agent's model");
     });
 
-    it("time 参数负锚（run 级时间预算机制删除）：schema 与 promptGuidelines 不复活 time 参数", () => {
-      // time 参数已随 workflow run 级时间预算机制删除（WorkflowRunParams 无 time 字段、
-      // 与 assertEntryTokenBudget 同源的 assertEntryTimeBudget 已删）。模型可见文案不得
-      // 再教 time 参数——schema additionalProperties:false 下模型按描述传 time 会被参数
-      // 校验拒绝。锚形态精确化（idleTimeoutMs 负锚同款思路）：tokens/time 锁 Call shape
-      // 行；time: Type. 锁 schema 字段声明形态（不误伤 time_limited done-reason、
-      // creation-time 等无关词）。
-      expect(promptGuidelinesText(RUN_SECTION)).not.toContain("tokens/time");
-      expect(promptGuidelinesText(CONTROL_SECTION)).not.toContain("tokens/time");
-      expect(TOOL_WORKFLOW_SRC).not.toMatch(/\btime:\s*Type\./);
-    });
-
-    it("model/thinkingLevel 字段说明承载脚本同名参数双通道指引（§3.3.7 残留风险处置说明腿）", () => {
-      // 顶层 model/thinkingLevel 是 run 级覆盖、不进脚本；脚本把同名参数声明为可选时
-      // 工具不报错（脚本静默走自己的缺省值）——schema 字段说明是该歧义唯一的结构性
-      // 提示层（错误腿 = reservedKeyChannelError，只覆盖 required 缺参形态，行为版在
-      // tool-workflow.test.ts 保留键双通道条）。两处字段说明须保留同一锚句。
-      expect(TOOL_WORKFLOW_SRC).toContain("a script's own same-named parameter must be passed inside 'args'");
+    it("time 参数负锚（run 级时间预算机制删除）：workflow2 注册面不复活 time 参数", () => {
+      expect(WF2_TOOLS_SRC).not.toMatch(/\btime:\s*Type\./);
     });
 
     it("workflow 注入段指路 workflow_run（D3 新名）", () => {
@@ -944,8 +783,8 @@ describe("tool-prompt-contract", () => {
   // subagent start schema 退役契约（原 subagent-schema-collect.test.ts）
   // ══════════════════════════════════════════════════════════════
 
-  describe("subagent start schema: collect param retired (批量入口 = subagent_batch tool)", () => {
-    it("collect 字段已删（schema 层不可再自报：批量编排唯一入口是 `subagent_batch` tool）", () => {
+  describe("subagent start schema: collect param retired (批量入口 = group 组追加)", () => {
+    it("collect 字段已删（schema 层不可再自报：并行聚合走 group 组追加，subagent_batch 已退役）", () => {
       const start = schemaData(SubagentStartParams, "SubagentStartParams");
       const manage = schemaData(SubagentManageParams, "SubagentManageParams");
       const message = schemaData(SubagentMessageParams, "SubagentMessageParams");

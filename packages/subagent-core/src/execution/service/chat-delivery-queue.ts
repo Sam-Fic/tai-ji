@@ -211,14 +211,14 @@ export class ChatDeliveryQueue {
 
   constructor(
     /** 承诺键 = record.id（磁盘文件名 = 可逆转义 + .jsonl）。 */
-    private readonly recordId: string,
+    private readonly subagentId: string,
     private readonly store: ChatDeliveryStorePort,
     deps: ChatDeliveryQueueDeps = {},
   ) {
     this.fs = deps.fs ?? nodeTailFs;
     this.log =
       deps.log ??
-      ((message, err) => logger.warn(`[subagents] ${message} (record ${recordId})`, err ?? ""));
+      ((message, err) => logger.warn(`[subagents] ${message} (record ${subagentId})`, err ?? ""));
   }
 
   /**

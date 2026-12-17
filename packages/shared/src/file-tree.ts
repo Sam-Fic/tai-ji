@@ -14,6 +14,29 @@
 export type FileNodeType = 'dir' | 'file'
 
 /**
+ * 单层目录条目 DTO（file.listDir，remote-host-parity F4）。
+ *
+ * 与 FileNode 的差异：无 path（调用方自带目录路径 + name 即可定位）、无 children（单层
+ * 列举不递归）、无 ignored（不做 gitignore 计算——目录浏览器展示原始文件系统视图）。
+ * size 仅 file 有意义（dir entry 由 executor 性能优化省略）；mtimeMs 预留（现 listDir
+ * 管线不采集，字段 optional 保持契约向前兼容）。
+ */
+export interface DirListEntry {
+  name: string
+  type: FileNodeType
+  size?: number
+  mtimeMs?: number
+}
+
+/** file.listDir reply DTO。path = 归一后的绝对路径（~ 已展开，供浏览器导航续传）；
+ *  truncated = 超过 LIST_DIR_MAX_ENTRIES 截断标记（截断事实必须来自 runtime）。 */
+export interface DirListResult {
+  path: string
+  entries: DirListEntry[]
+  truncated: boolean
+}
+
+/**
  * 文件树节点 DTO（D-012：树结构与 git 标注分离，FileNode 不含 gitStatus）。
  * children 仅 dir 有；type 限定 dir/file；ignored 由 FileService 对 .gitignore 命中节点始终填充。
  *

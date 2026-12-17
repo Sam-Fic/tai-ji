@@ -10,32 +10,9 @@
 // execution → orchestration 反向边。词汇本身是纯数据（无编排行为），下沉到 shared
 // 直接消边，零语义变更。
 //
-// 归位边界：本文件只放**词表与常量**；`DoneReason → RunOutcome` 映射、`RunErrorCode`
+// 归位边界：本文件只放**词表与常量**；`DoneReason → WorkflowSettlementOutcome` 映射、`RunErrorCode`
 // 判定谓词、事件 fold 等**行为**仍归 orchestration（它们要读 run 状态机语义）。
 import type { AgentFailureKind, EngineProtocolErrorCode } from "@zhushanwen/subagent-engine-sdk";
-
-/**
- * 终局原因词表（`DoneReason` 的 shared 侧镜像）。
- *
- * 为什么在这里重声明而不是 import：`DoneReason` 定义在 `orchestration/models/types.ts`
- * （编排层），shared 是更低层，import 它会把依赖方向倒置。两侧值级一致由
- * `src/shared/__tests__/run-vocabulary.test.ts` 的「DoneReason 三词表跨词表对拍」
- * 钉住（core ALL_DONE_REASONS ≡ shared WORKFLOW_DONE_REASON_ALL 值级对拍 + 镜像
- * 联合双向编译锚——runtime vocab-parity 测试族只对账 status/outcome 轴）。
- *
- * [subagent-observability §3.3.8] 增 partially_succeeded：run 终局吸收成员交付的
- * 独立档——存在失败且存在非失败成员（或无失败但部分交付）时 run 不折进 failed
- * （「一半成功」与全败不可分辨 = 故障 B 的反方向失真）。聚合派生归 u4
- * terminal-actions；词表通道本单元先行扩齐（core DoneReason / RunDoneReason /
- * shared WorkflowDoneReason 三份同批）。
- */
-export type RunDoneReason =
-  | "completed"
-  | "failed"
-  | "aborted"
-  | "budget_limited"
-  | "time_limited"
-  | "partially_succeeded";
 
 /**
  * run 终局形态词表（五值：done/failed/cancelled/time_limited/partially_succeeded——
@@ -79,11 +56,10 @@ export const ALL_RUN_OUTCOMES = [
   "done",
   "failed",
   "cancelled",
-  "time_limited",
   "partially_succeeded",
 ] as const;
 /** run 终局形态（run-settled 与 agent-settled 共用——agent 粒度的 cancelled = run 中止连带在途 agent 终止；call 级实际值域 = done/failed/cancelled 三值）。 */
-export type RunOutcome = (typeof ALL_RUN_OUTCOMES)[number];
+export type WorkflowSettlementOutcome = (typeof ALL_RUN_OUTCOMES)[number];
 /**
  * 终局/中断错误码：「怎么死的」（终局）与「为什么此刻被中断」（中断）的结构化编码。
  *
@@ -106,7 +82,7 @@ export type RunOutcome = (typeof ALL_RUN_OUTCOMES)[number];
  * （SDK error-codes.ts 透传侧，预算耗尽是宿主侧裁决非引擎上报，借用即伪造自
  * 报）；AgentFailureKind 是 agent 级失败分诊三态（预算耗尽不是 agent 失败形态）。
  *
- * [D2] time_limited 保留为历史帧解析成员：升格为 RunOutcome 独立值后，新写入方
+ * [D2] time_limited 保留为历史帧解析成员：升格为 WorkflowSettlementOutcome 独立值后，新写入方
  * 不再产出该 errorCode（超时终局直写 outcome=time_limited、无码），存量帧携带
  * 该值的解析按词表成员纪律放行（解析词表而非「现存写入方」登记，删值破坏历史
  * 帧解析——同 idle-evicted 纪律）。
@@ -132,7 +108,6 @@ export type RunErrorCode =
   | `engine_${string}`
   | AgentFailureKind
   | "budget_limited"
-  | "time_limited"
   | "interrupted_abandoned"
   | "startup-sweep"
   | "idle-evicted"
@@ -205,6 +180,21 @@ export const RUN_EVENTS_SUFFIX = ".record.jsonl";
 export const SLUG_MAX_LENGTH = 35;
 
 /**
+ * 组内成员数上限（[subagent-domain-redesign §6.1] 预置常量——消费方 = subagent_start
+ * `group` 参数的上限校验与第 21 个成员的 throw 文案）。
+ *
+ * 为什么是 20：组交付的合并文件按成员一节一行索引（通知索引行数需要上界——行数
+ * 随成员数线性增长，无上界则超组把通知索引与交付文件膨胀到不可读），成员数上界 =
+ * 索引行数上界。与已退役 batch 工具的 maxItems 同值（BATCH_MAX_TASKS = 20）——
+ * 同一「单次编排可管理成员数」的量级锚，不引入第二个数字。
+ *
+ * 与 SLUG_MAX_LENGTH 同文件同族（groupId 进文件名 → 值域同 SLUG 的字符集约束，
+ * 长度常量随 group 参数校验落位）；放在 core 的 run-vocabulary（不进
+ * @taiji/shared）：消费方只有 core 侧校验与回执文案，不跨包。
+ */
+export const GROUP_MAX_MEMBERS = 20;
+
+/**
  * [D1] run journal 事件词表（值权威在本文件）。run 事件载荷契约（信封 + 事件
  * 接口 + journal 接口形态）同居 shared 层：权威在 `shared/run-event-contracts.ts`，
  * journal 实装（`execution/persistence/run-event-journal.ts`）按类型同层导入；
@@ -215,7 +205,6 @@ export const RUN_EVENT_TYPES = [
   "run-created",
   "phase-started",
   "agent-started",
-  "agent-retrying",
   "agent-settled",
   "phase-settled",
   "run-interrupted",
@@ -226,39 +215,3 @@ export const RUN_EVENT_TYPES = [
 ] as const;
 export type RunEventType = (typeof RUN_EVENT_TYPES)[number];
 
-/**
- * (outcome, errorCode) → DoneReason 的联合判别单点（[W2 D5] 连带取值裁决：
- * 五处 reason 统一本派生源）。budget_limited 恢复同名细分（与帧生产侧
- * finalRunErrorCodeOf 恒等映射互逆——纯 outcome 反推会把预算终局静默折叠成
- * "failed"，通知串与条目 reason 细分丢失，不采用）；time_limited outcome 直返
- * 同名 DoneReason（[D2] 升格后双向恒等）；partially_succeeded 直返同名 DoneReason
- * （[subagent-observability §3.3.8]——折叠成 failed 即丢「部分成功」终局原因，
- * runtime 派生视图 reason 归值依赖本行）。DoneReason 无 interrupted 成员——
- * [D2] 后 interrupted 已移出 outcome，无该分支。
- */
-export function runSettledOutcomeToDoneReason(outcome: RunOutcome, errorCode?: RunErrorCode): RunDoneReason {
-  if (outcome === "failed" && errorCode === "budget_limited") {
-    return errorCode;
-  }
-  switch (outcome) {
-    case "done":
-      return "completed";
-    case "cancelled":
-      return "aborted";
-    case "time_limited":
-      return "time_limited";
-    case "partially_succeeded":
-      return "partially_succeeded";
-    case "failed":
-      return "failed";
-    default:
-      // 词表外防御（判定核单点收敛）：穷尽 switch 无兜底时词表外值漏出
-      // undefined，会击穿 RunSettlementEvidence.reason: string 契约（枚举 status /
-      // 注销 reason 等消费方直接透传）。运行时可达形态 = 历史 manifest 的
-      // outcome=interrupted 族（[D2] 前旧收编链物化，文件名未随 [D1] 迁移故磁盘
-      // 可达，经 findRunSettlementEvidence 的 as RunOutcome 强转读入）——统一
-      // 折叠 "failed" 诊断兜底容器（W2 D5 先例「interrupted → failed」：中断形态
-      // 报 completed 是完成语义误报），消费侧零处理。
-      return "failed";
-  }
-}

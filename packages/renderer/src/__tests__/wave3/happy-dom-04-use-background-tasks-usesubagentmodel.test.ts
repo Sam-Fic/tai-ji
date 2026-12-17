@@ -1053,7 +1053,7 @@ describe('resolveSubagentModelDisplay — 标签读取规则四分支', () => {
       stampedModel: 'p/stamped',
       modelOverride: 'p/intent',
       recentEffectiveModel: { provider: 'p', modelId: 'recent-effective' },
-      recordStatus: 'running',
+      rawAgentStatus: 'running',
     })
     expect(display.label).toBe('p/recent-effective')
     expect(display.overridden).toBe(true)
@@ -1067,7 +1067,7 @@ describe('resolveSubagentModelDisplay — 标签读取规则四分支', () => {
       stampedModel: 'p/stamped',
       modelOverride: 'p/intent',
       recentEffectiveModel: { provider: 'p', modelId: 'recent-effective' },
-      recordStatus: 'idle',
+      rawAgentStatus: 'idle',
     })
     expect(display.label).toBe('p/intent')
     expect(display.overridden).toBe(true)
@@ -1077,7 +1077,7 @@ describe('resolveSubagentModelDisplay — 标签读取规则四分支', () => {
     const display = resolveSubagentModelDisplay({
       stampedModel: 'p/stamped',
       recentEffectiveModel: { provider: 'p', modelId: 'recent-effective' },
-      recordStatus: 'idle',
+      rawAgentStatus: 'idle',
     })
     expect(display.label).toBe('p/stamped')
     expect(display.overridden).toBe(false)

@@ -8,7 +8,9 @@
  * 职责（§4.2，延迟 create 语义）：
  * - openDirPopover：landing→dir-popover（overlay 互斥：已开 branch-popover 先归 landing）。
  * - selectWorkspace：dir-popover 选已有 workspace（记 pendingCwd，不 create session）。
- * - openDirDialog：打开 OS 目录选择器（pickDirectory），选中记 pendingCwd；取消落回 dir-popover。
+ * - openDirDialog：按连接模式分流（remote-host-parity F5）——远程→自绘目录浏览器
+ *   （overlay 态 dir-browser，确认经 confirmDirBrowser 回流）；本地→pickDirectory 原样，
+ *   选中记 pendingCwd；取消落回 dir-popover。
  *
  * 不含：状态机定义/转换表（在 flow-state）、分支操作（在 branch）、
  * 发送/创建 session 编排（在 flow）。
@@ -19,6 +21,7 @@
 import { ref, watch } from 'vue'
 import { transition, openOverlay, useNewTaskFlowState } from './flow-state'
 import type {
+  ConnectionModePort,
   DirectoryPickerPort,
   WorkspaceApiPort,
   WorkspaceMode,
@@ -27,7 +30,8 @@ import type {
 } from './ports'
 
 /**
- * @param deps dir-select 的外部依赖端口集（DirectoryPicker/WorkspaceApi/WorkspaceState）
+ * @param deps dir-select 的外部依赖端口集（DirectoryPicker/WorkspaceApi/WorkspaceState
+ *   + ConnectionMode/F6 分流登记回调）
  * @param currentCwd 当前 flow 的 cwd（chip 回灌判定：cwd 未变则 noop 仅关 popover）
  */
 export function useNewTaskDirSelect(
@@ -35,19 +39,23 @@ export function useNewTaskDirSelect(
     directoryPicker: DirectoryPickerPort
     workspaceApi: WorkspaceApiPort
     workspaceState: WorkspaceStatePort
+    connectionMode: ConnectionModePort
+    /** 远程目录浏览器确认路径登记（F6 record 分流白名单源；flow 单一入口实现注入） */
+    markRemoteKnownCwd: (cwd: string) => void
   },
   currentCwd: () => string | null,
 ): {
   openDirPopover: () => void
   selectWorkspace: (cwd: string, opts?: { record?: boolean }) => Promise<void>
   openDirDialog: () => Promise<void>
+  confirmDirBrowser: (cwd: string) => void
   openWorktreeModal: () => void
   isBare: ReturnType<typeof ref<boolean>>
   mode: ReturnType<typeof ref<WorkspaceMode>>
   worktreeItems: ReturnType<typeof ref<WorktreeListReply['items']>>
 } {
-  const { directoryPicker, workspaceApi, workspaceState } = deps
-  const { pendingCwd } = useNewTaskFlowState()
+  const { directoryPicker, workspaceApi, workspaceState, connectionMode, markRemoteKnownCwd } = deps
+  const { state, pendingCwd } = useNewTaskFlowState()
 
   /**
    * isBare —— landing 态 bare workspace 检测结果（W2）。
@@ -136,13 +144,23 @@ export function useNewTaskDirSelect(
   }
 
   /**
-   * openDirDialog —— 打开 OS 目录选择器（§4.2）。
+   * openDirDialog —— 打开目录选择器（§4.2），按连接模式分流（remote-host-parity F5/F1）。
    *
-   * 延迟 create：选中目录只记 pendingCwd，不 create session（同 selectWorkspace 语义）。
-   * 选中→记 pendingCwd + landing；取消→落回 dir-popover（AC-5.3）。
+   * 远程代理目标（快照 mode === 'remote-proxy'）：远程主机无 GUI 弹不出 native dialog，
+   * 且 native dialog 构造上只能浏览客户端机器——改挂自绘 DirectoryBrowserDialog（overlay
+   * 态 dir-browser，renderer 按 flow state 挂载；数据源 file.listDir；确认经
+   * confirmDirBrowser 回流）。本地模式保持 pickDirectory 原样（体验最优路径不动）。
+   *
+   * 本地分支：延迟 create，选中目录只记 pendingCwd，不 create session（同 selectWorkspace
+   * 语义）。选中→记 pendingCwd + landing；取消→落回 dir-popover（AC-5.3）。
    * E5 IPC 招错→落回 dir-popover + 向上抛（调用方接 toast，AC-5.6）。
    */
   async function openDirDialog(): Promise<void> {
+    if (connectionMode.isRemoteProxy()) {
+      // 远程分支：自绘目录浏览器（overlay 直转——与 dir-dialog 同源入口，不经 openOverlay）
+      transition('dir-browser')
+      return
+    }
     transition('dir-dialog') // dir-popover→dir-dialog
     try {
       // defaultPath 候选 = 当前 cwd（chip 回灌值）。主进程 existsSync 检查：存在则定位到该目录，
@@ -165,10 +183,34 @@ export function useNewTaskDirSelect(
     }
   }
 
+  /**
+   * confirmDirBrowser —— 远程目录浏览器确认（remote-host-parity F1/F6，dir-browser 态出口）。
+   *
+   * 选中语义 = 当前所在目录（与 VS Code 打开文件夹一致，demo 基准）。延迟 create 同
+   * selectWorkspace：只记 pendingCwd + 回 landing。确认路径先登记 remoteKnownCwd（F6
+   * record 分流白名单——file.listDir 导航可达 = 主机确认存在），再经分流入口 record。
+   *
+   * 检查：仅 dir-browser 态生效（对话框仅在该态挂载，防御性）；同值 noop（关 overlay，
+   * 对齐 selectWorkspace）。
+   */
+  function confirmDirBrowser(cwd: string): void {
+    if (state.value !== 'dir-browser') return
+    if (cwd === currentCwd()) {
+      transition('landing') // 关浏览器（chip 已是当前值）
+      return
+    }
+    markRemoteKnownCwd(cwd)
+    pendingCwd.value = cwd
+    transition('landing') // dir-browser→landing（chip 回灌新 cwd）
+    // 热更新（同 selectWorkspace）：经 flow 单一分流入口，浏览器确认路径远程态必记录
+    void workspaceState.record(cwd)
+  }
+
   return {
     openDirPopover,
     selectWorkspace,
     openDirDialog,
+    confirmDirBrowser,
     openWorktreeModal,
     isBare,
     mode,

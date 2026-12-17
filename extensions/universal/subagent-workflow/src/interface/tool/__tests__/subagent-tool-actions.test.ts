@@ -102,14 +102,19 @@ afterEach(() => {
   resetServiceSlot();
 });
 
-describe("注册点：三工具名（D3 拆分终态）", () => {
-  it("registerSubagentTool 注册 subagent_start / subagent_manage / subagent_message 三工具", () => {
+describe("注册点：四工具名（D3 拆分终态 + 2026-12 set-model）", () => {
+  it("registerSubagentTool 注册 subagent_start / subagent_manage / subagent_message / subagent_set_model", () => {
     const names: string[] = [];
     const pi = mockExtensionApi({
       registerTool: (tool: unknown) => names.push((tool as { name: string }).name),
     });
     registerSubagentTool(pi);
-    expect(names.sort()).toEqual(["subagent_manage", "subagent_message", "subagent_start"]);
+    expect(names.sort()).toEqual([
+      "subagent_manage",
+      "subagent_message",
+      "subagent_set_model",
+      "subagent_start",
+    ]);
   });
 });
 

@@ -116,7 +116,6 @@ describe("BG3-02: registry write failure is surfaced to the model-visible result
 			cwd,
 			dataDir,
 			sessionId: SESSION_ID,
-			maxConcurrent: 8,
 		});
 
 		expect(result.ok).toBe(true);
@@ -220,7 +219,6 @@ describe("BG3-02: registry write failure is surfaced to the model-visible result
 			cwd,
 			dataDir,
 			sessionId: SESSION_ID,
-			maxConcurrent: 8,
 		});
 		expect(result.ok).toBe(true);
 		expect(getAllTasks().length).toBeGreaterThan(0);

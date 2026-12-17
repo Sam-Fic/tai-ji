@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "./integration-gate.local.ts";
 import { describe, expect, it, vi } from "vitest";
 
-import type { EngineRunResult, RunContext } from "../port-types.ts";
+import type { EngineRunResult, EngineRunContext } from "../port-types.ts";
 import { AppServerConnection } from "../connection.ts";
 import {
 } from "../constants.ts";
@@ -295,7 +295,7 @@ async function waitForMethod(stateFile: string, method: string, timeoutMs = 5000
   throw new Error(`流水 ${timeoutMs}ms 内未出现 ${method}——在途 turn 未建立`);
 }
 
-function makeDisposeCtx(overrides?: Partial<RunContext>): RunContext {
+function makeDisposeCtx(overrides?: Partial<EngineRunContext>): EngineRunContext {
   return { taskId: "sa-dispose", ...overrides };
 }
 

@@ -36,7 +36,7 @@ import type {
   SessionView,
 } from "../protocol/contract-types.ts";
 import type { UiRequest, UiRequestHandler, UiResponse } from "../ui-types.ts";
-import type { RunContextParams, RunParams } from "../protocol/methods.ts";
+import type { RunContextParams, EngineRunParams } from "../protocol/methods.ts";
 
 // ── 1. 自恰样板（每个契约类型一行；SDK 类型 ↔ 自身恒可赋值）──
 type _SelfAgentEvent = AssertMutuallyAssignable<AgentEvent, AgentEvent>;
@@ -49,7 +49,7 @@ type _SelfUiRequest = AssertMutuallyAssignable<UiRequest, UiRequest>;
 type _SelfUiResponse = AssertMutuallyAssignable<UiResponse, UiResponse>;
 type _SelfUiHandler = AssertMutuallyAssignable<UiRequestHandler, UiRequestHandler>;
 // AgentCallOpts 的引擎侧子集 ↔ run.params.task（协议消费方向一致）
-type _SelfAgentCallOpts = AssertMutuallyAssignable<AgentCallOpts, RunParams["task"]>;
+type _SelfAgentCallOpts = AssertMutuallyAssignable<AgentCallOpts, EngineRunParams["task"]>;
 
 // ── 3. 协议演进宪法机器锁（C3/C4/C2；权威源 docs/architecture/subagent-engine-protocolization.md
 //    §3.3「协议演进宪法」）。断言必须带 const 锚点消费——裸 type alias 结果为 never 时
@@ -64,7 +64,7 @@ type _AgentEventTypeNamesClosure = AssertMutuallyAssignable<
 // C4 task/ctx 双写禁令锁：keyof 交集与 never 双向可赋值恒 true（禁令绝对条款：
 // 同一语义不得在 task 与 ctx 各挂一份，取值源必须唯一）。边界：禁令钉 wire 类型
 // （本断言两端 = contract-types.ts AgentCallOpts × methods.ts RunContextParams）；
-// port-contract.ts 的 RunContext 进程内合回形态是宿主侧独立契约，不在此列。
+// port-contract.ts 的 EngineRunContext 进程内合回形态是宿主侧独立契约，不在此列。
 // 机器锁覆盖同名交集；异名同义双写由判据 4 成文 + CR 人判兜底。
 type _NoTaskCtxDualWrite = AssertMutuallyAssignable<
   keyof AgentCallOpts & keyof RunContextParams,

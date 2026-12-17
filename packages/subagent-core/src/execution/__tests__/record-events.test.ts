@@ -10,9 +10,9 @@
 //   |                       | parentRecordId?/depth/mode/startedAt)      |              |
 //   | record-bound          | sessionFile/engine/engineHandle/epoch      | spawn 回填（.record-binding 写点）|
 //   | record-execution-started  | round 序号/epoch                           | resumeRound / reopen 后续回合 |
-//   | record-execution-idle     | stopReason/回合统计(turns/tokens 快照)/      | 回合结束 markRoundIdle（.state 写点）|
+//   | record-execution-idle     | stopReason/回合统计(turns/tokens 快照)/      | 回合结束 settleRound（.state 写点）|
 //   |                       | result 摘要锚?                            |              |
-//   | record-settled        | stopReason/outcome/error?/endedAt/         | archive / markSettled / legacy 终态 |
+//   | record-settled        | stopReason/outcome/error?/endedAt/         | archive / settleSession / legacy 终态 |
 //   |                       | 统计终值/result 摘要锚                     |              |
 //   | record-reopened       | epoch 递增/round 归零                      | markReopened |
 // 恰好 6 类（下方词表钉住）；每事件行携带行级单调 seq（W2 通知去重键载体）+ ts。
@@ -21,7 +21,7 @@
 //
 // 整合来源（round 5-g 测试提速，主被测对象 = record 事件journal 持久层）：
 //   event-tail.test.ts（journal tail 续读原语）/ record-identity-fold.test.ts
-//   （RecordStore 身份换源折叠）/ record-store-rebuild-v-gate.test.ts（v2 条目版本门）。
+//   （SubagentRecordStore 身份换源折叠）/ record-store-rebuild-v-gate.test.ts（v2 条目版本门）。
 //   四件共享 record-events 的格式 SSOT，全簇零 mock。文件级 tmpdir hook 已下沉本段各 describe。
 
 import * as fs from "node:fs";
@@ -67,7 +67,7 @@ import type {
 } from "../persistence/record-entry.ts";
 import type { IdentityHeaderRecon, ReconstructedRecord } from "../persistence/session-reconstructor.ts";
 import { getSubagentRecordsDir, getSubagentSessionDir } from "../assembly/path-encoding.ts";
-import { RecordStore } from "../persistence/record-store.ts";
+import { SubagentRecordStore } from "../persistence/record-store.ts";
 import { RECORD_BINDING_SIDECAR_EXT } from "../persistence/state-marker.ts";
 
 let journalDir: string;
@@ -887,7 +887,7 @@ describe("[身份换源] 无 identity entry 子文件的身份域 = 事件流折
     // 负前提（本用例的全部意义）：「绑定路径不存在」——identity 只可能来自折叠。
     expect(fs.existsSync(`${file}${RECORD_BINDING_SIDECAR_EXT}`)).toBe(false);
 
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
     const records = store.collectRecords(10, "all", undefined, true);
 
     expect(records).toHaveLength(1);
@@ -923,7 +923,7 @@ describe("[身份换源] 无 identity entry 子文件的身份域 = 事件流折
   it("对照组：无事件文件也无绑定 → 不重建（证明重建确由折叠路径承载，不是别的兜底）", () => {
     writeIdentityLessChildSession(sessionsDir);
 
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
     expect(store.collectRecords(10, "all", undefined, true)).toEqual([]);
   });
 
@@ -931,7 +931,7 @@ describe("[身份换源] 无 identity entry 子文件的身份域 = 事件流折
     writeIdentityLessChildSession(sessionsDir);
     await seedCreatedFrame(recordsDir);
 
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
     expect(store.collectRecords(10, "all", undefined, true)).toEqual([]);
   });
 
@@ -939,7 +939,7 @@ describe("[身份换源] 无 identity entry 子文件的身份域 = 事件流折
     const file = writeIdentityLessChildSession(sessionsDir);
     seedCorruptCreatedFrame(recordsDir, file);
 
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
     expect(store.collectRecords(10, "all", undefined, true)).toEqual([]);
   });
 
@@ -948,7 +948,7 @@ describe("[身份换源] 无 identity entry 子文件的身份域 = 事件流折
     await seedCreatedFrame(recordsDir);
     await seedBoundFrame(recordsDir, file);
 
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
     expect(store.collectRecords(10, "all", undefined, true)).toHaveLength(1);
     expect(store.findLightById(RECORD_ID)?.id).toBe(RECORD_ID);
   });
@@ -1148,7 +1148,8 @@ describe("v2PairToRecord：v2 条目对 → record 派生视图", () => {
     expect(rec?.patchFile).toBeUndefined();
     expect(rec?.worktree).toBeUndefined();
     expect(rec?.round).toBeUndefined();
-    expect(rec?.batchFinalized).toBeUndefined();
+    // [B4 已删除字段] batchFinalized 派生视图已删——v2 无载体语义不变（键不再存在于视图）。
+    expect("batchFinalized" in (rec ?? {})).toBe(false);
     expect(rec?.closedReason).toBeUndefined();
   });
 

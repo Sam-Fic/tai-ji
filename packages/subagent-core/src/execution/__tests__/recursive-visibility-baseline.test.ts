@@ -8,7 +8,7 @@
 // 递归第二层 subagent 的 parentRecordId/depth 丢失（rootSessionId 是实例字段所以正确）。
 //
 // 修复：execCtxBaseline / forkDepthBaseline 实例字段（initSession 从 env 读取，
-// 与 sessionRootId 同机制），createRecordForMode / 嵌套护栏读 ALS store 失败时兜底。
+// 与 sessionRootId 同机制），createRegisteredRecord / 嵌套护栏读 ALS store 失败时兜底。
 // 本文件验证：
 //   1. 有 env（子进程身份）→ execute 创建的 record parentRecordId/depth 来自基线
 //   2. 无 env（根进程）→ parentRecordId undefined / depth 0（顶层）
@@ -51,9 +51,9 @@ import { makePi } from "./helpers/pi-mock.ts";
 import { clearEngines } from "../engine/registry.ts";
 import { ModelConfigService } from "../assembly/model-config-service.ts";
 import { ManifestStore } from "../persistence/manifest-store.ts";
-import { createRecord } from "../persistence/execution-record.ts";
+import { createSubagentSession } from "../persistence/execution-record.ts";
 import { getSubagentRecordsDir, getSubagentSessionDir } from "../assembly/path-encoding.ts";
-import type { RecordStore } from "../persistence/record-store.ts";
+import type { SubagentRecordStore } from "../persistence/record-store.ts";
 import { SubagentService } from "../subagent-service.ts";
 import type { WorktreeManager } from "../worktree/worktree-manager.js";
 
@@ -79,7 +79,7 @@ function registerHangingEngine(): FakePiEnginePort {
 
 // ── 辅助：service 构造 ──
 
-function setup(env: Record<string, string>): { service: SubagentService; store: RecordStore } {
+function setup(env: Record<string, string>): { service: SubagentService; store: SubagentRecordStore } {
   const agentDir = "/tmp/baseline-it";
   const modelService = new ModelConfigService({ agentDir, cwd: agentDir });
   modelService.initModel({
@@ -93,7 +93,7 @@ function setup(env: Record<string, string>): { service: SubagentService; store: 
     getMainSessionFile: () => "/mock/main-session.jsonl",
   });
   service.initSession({ pi: makePi(), sessionId: "baseline-it" });
-  const store = Reflect.get(service, "store") as RecordStore;
+  const store = Reflect.get(service, "store") as SubagentRecordStore;
   return { service, store };
 }
 
@@ -130,7 +130,7 @@ describe("进程级基线兜底（ALS 断裂修复，pi 事件回调模型）", 
     registerHangingEngine();
 
     // 不在 execCtxAls.run 内调用（模拟 ALS 断裂：事件回调上下文读不到 store）
-    const handle = await service.execute({ task: "child of parent", slug: "test", ctxModel });
+    const handle = await service.execute({ taskPrompt: "child of parent", slug: "test", ctxModel });
 
     const rec = store.collectRecords(10, "all", "root-main").find((r) => r.id === handle.subagentId);
     expect(rec).toBeDefined();
@@ -151,7 +151,7 @@ describe("进程级基线兜底（ALS 断裂修复，pi 事件回调模型）", 
     const { service, store } = setup({});
     registerHangingEngine();
 
-    const handle = await service.execute({ task: "top level", slug: "test", ctxModel });
+    const handle = await service.execute({ taskPrompt: "top level", slug: "test", ctxModel });
 
     const rec = store.collectRecords(10, "all", "baseline-it").find((r) => r.id === handle.subagentId);
     expect(rec).toBeDefined();
@@ -171,7 +171,7 @@ describe("进程级基线兜底（ALS 断裂修复，pi 事件回调模型）", 
     const execNesting = (Reflect.get(service, "baselines") as { execNesting: ExecCtxAls }).execNesting;
 
     const handle = await execNesting.run({ recordId: "sa-inline-parent", depth: 3 }, () =>
-      service.execute({ task: "inline nested", slug: "test", ctxModel }),
+      service.execute({ taskPrompt: "inline nested", slug: "test", ctxModel }),
     );
 
     const rec = store.collectRecords(10, "all", "root-main").find((r) => r.id === handle.subagentId);
@@ -196,7 +196,7 @@ describe("进程级基线兜底（ALS 断裂修复，pi 事件回调模型）", 
     expect((Reflect.get(service, "baselines") as { forkDepthBaseline: number }).forkDepthBaseline).toBe(1);
 
     // fork 请求照常派发（引擎侧承载深度传递）——不因基线读取抛错
-    await expect(service.execute({ task: "fork child", slug: "test", ctxModel, fork: true })).resolves.toBeDefined();
+    await expect(service.execute({ taskPrompt: "fork child", slug: "test", ctxModel, fork: true })).resolves.toBeDefined();
   });
 
   it("[嵌套护栏] 基线 depth 参与 execute 入口嵌套护栏（depth>MAX 拒绝）", async () => {
@@ -209,7 +209,7 @@ describe("进程级基线兜底（ALS 断裂修复，pi 事件回调模型）", 
     // MAX_FORK_DEPTH 至少 > 5 才不会被误拒；这里验证基线参与计数的方式是
     // 用直接深度断言——execute 不抛错说明 nestingDepth=6 未超限，护栏不误伤。
     // （MAX_FORK_DEPTH 具体值由 session-context-resolver 定义，这里不硬编码。）
-    await expect(service.execute({ task: "deep but allowed", slug: "test", ctxModel })).resolves.toBeDefined();
+    await expect(service.execute({ taskPrompt: "deep but allowed", slug: "test", ctxModel })).resolves.toBeDefined();
   });
 
   it("[MF-3 回归] 有 ENV_ROOT_SESSION_ID（worktree 子进程）：sessions 与 records 两套目录统一分区在 ROOT sid 树", () => {
@@ -362,11 +362,11 @@ describe("TC-3: PI_SUBAGENT_ROOT_SESSION_ID env 贯穿正确", () => {
 
     // execute 创建 record（模拟 B 内创建 C）
     const handle = await service.execute({
-      task: "nested task",
+      taskPrompt: "nested task",
       slug: "test",
       ctxModel,
     });
-    const store = Reflect.get(service, "store") as RecordStore;
+    const store = Reflect.get(service, "store") as SubagentRecordStore;
 
     // collectRecords 用 sessionRootId 过滤（子进程应看到 ROOT 整棵树）
     const records = store.collectRecords(100, "all", "root-main-session");
@@ -378,7 +378,7 @@ describe("TC-3: PI_SUBAGENT_ROOT_SESSION_ID env 贯穿正确", () => {
     expect(found!.depth).toBe(2); // 基线 depth=1 + 1 = 2
   });
 
-  it("TC-3e: 子进程 collectRecords 用 sessionRootId 过滤（能看到 ROOT 整棵树）", () => {
+  it("TC-3e: 子进程 collectRecords 用 sessionRootId 过滤（能看到 ROOT 整棵树）", async () => {
     process.env[ENV_ROOT_SESSION_ID] = "root-main-session";
     process.env[ENV_SELF_RECORD_ID] = "sa-parent";
     process.env[ENV_DEPTH] = "1";
@@ -386,19 +386,19 @@ describe("TC-3: PI_SUBAGENT_ROOT_SESSION_ID env 贯穿正确", () => {
     const service = setupService("child-session");
 
     // 手动注入一条 running record（避免需要真正 spawn）
-    const store = Reflect.get(service, "store") as RecordStore;
-    const recordC = createRecord("sa-c", {
+    const store = Reflect.get(service, "store") as SubagentRecordStore;
+    const recordC = createSubagentSession("sa-c", {
       agent: "worker",
       model: "test/model",
       mode: "background",
       slug: "t",
-      task: "deep nested",
+      taskPrompt: "deep nested",
       startedAt: Date.now(),
       rootSessionId: "root-main-session",
       parentRecordId: "sa-parent",
       depth: 2,
     });
-    store.register(recordC);
+    await store.register(recordC);
 
     // collectRecords（不带 filter）用 this.sessionRootId 过滤
     const viaService = service.queries.collectRecords(100);
@@ -453,11 +453,11 @@ function setupWorktree(): SetupResult {
  *
  * worktreeManager 与 store 都是 SubagentService 构造时 new 出的 private 字段——
  * 无外部注入入口，测试只能经 Reflect.get 访问。这里 cast 到生产导出类型
- * （RecordStore / WorktreeManager）而非内联匿名 shape，让测试与生产类型契约绑定：
+ * （SubagentRecordStore / WorktreeManager）而非内联匿名 shape，让测试与生产类型契约绑定：
  * 字段改名/签名变更时 tsc 立即报错（而非静默漂移）。
  */
-function getStore(service: SubagentService): RecordStore {
-  return Reflect.get(service, "store") as RecordStore;
+function getStore(service: SubagentService): SubagentRecordStore {
+  return Reflect.get(service, "store") as SubagentRecordStore;
 }
 
 describe("executeAndAwait worktree 失败收尾", () => {
@@ -476,7 +476,7 @@ describe("executeAndAwait worktree 失败收尾", () => {
       throw createErr;
     });
 
-    // spy store.archive：[U5] 失败轮 settle（markRoundIdle）不终态化——archive
+    // spy store.archive：[U5] 失败轮 settle（settleRound）不终态化——archive
     // 必须零调用（旧终态化退役）；失败收尾 = record 落 idle 等续聊（
     // [two-state-convergence U4/D3] 翻边后 idle 即 resumable）。
     const store = getStore(service);
@@ -488,7 +488,7 @@ describe("executeAndAwait worktree 失败收尾", () => {
 
     await expect(
       service.executeAndAwait({
-        task: "worktree create will fail",
+        taskPrompt: "worktree create will fail",
         slug: "worktree-create-fail",
         worktree: true,
         fork: true,
@@ -496,7 +496,7 @@ describe("executeAndAwait worktree 失败收尾", () => {
       }),
     ).rejects.toBe(createErr);
 
-    // [U5] 失败 settle 完整执行：archive 零调用 + lastError 落 record（markRoundIdle
+    // [U5] 失败 settle 完整执行：archive 零调用 + lastError 落 record（settleRound
     // 簿记⑨——失败原因可达）+ record 留内存（万物可续，可续聊；经 getMutable 断言
     // ——翻边后 record 落 idle，不再入 listRunningMutable 的 running 视图）。
     expect(archiveSpy).toHaveBeenCalledTimes(0);
@@ -505,7 +505,7 @@ describe("executeAndAwait worktree 失败收尾", () => {
     const failed = store.getMutable(failedId!);
     expect(failed).toBeDefined();
     expect(failed!.lastError).toBe("worktree create boom");
-    expect(failed!.status).toBe("idle");
+    expect(failed!.executionPhase).toBe("idle");
   });
 
   // ============================================================
@@ -530,7 +530,7 @@ describe("executeAndAwait worktree 失败收尾", () => {
     const cleanupSpy = vi.spyOn(worktreeManager, "cleanup").mockResolvedValue(undefined);
 
     const execP = service.executeAndAwait({
-      task: "guard test",
+      taskPrompt: "guard test",
       slug: "guard-test",
       worktree: true,
       fork: true,
@@ -571,7 +571,7 @@ describe("execute(worktree:true) 创建即置 hadWorktree", () => {
     vi.spyOn(worktreeManager, "create").mockResolvedValue(handle);
 
     const execHandle = await service.execute({
-      task: "hadWorktree flag on create",
+      taskPrompt: "hadWorktree flag on create",
       slug: "had-worktree",
       worktree: true,
       ctxModel,
@@ -579,7 +579,7 @@ describe("execute(worktree:true) 创建即置 hadWorktree", () => {
 
     const store = getStore(service);
     const rec = store.getMutable(execHandle.subagentId);
-    // [S5] 创建即置（close 收尾 markSettledOut 清句后，重建检查判据由本标志承载）
+    // [S5] 创建即置（close 收尾 settleOut 清句后，重建检查判据由本标志承载）
     expect(rec?.hadWorktree).toBe(true);
     expect(rec?.worktreeHandle).toBe(handle);
   });

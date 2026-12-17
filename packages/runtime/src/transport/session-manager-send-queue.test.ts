@@ -142,7 +142,7 @@ function makeHarness(overrides: {
     sessionService,
     delivery: registry,
     sendExtensionUiResponse,
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
     claims,
   })
   /** 触发 agent_settled 边沿（模拟组合根多播分发到本 session） */

@@ -1,14 +1,13 @@
 /**
- * tool-shared.ts — workflow / subagent_batch / workflow-script 三个 tool 的同粒度共享构件。
+ * tool-shared.ts — workflow_run / workflow_control 与 subagent 组 tool 的同粒度共享构件。
  *
  * 抽取边界（findings g11a-F1/F2/F3）：
  * - `assertNotAborted` / `optionSlugSuffix` / `renderTextResult`：三处逐字重复的
  *   入口前置与渲染片段（同粒度小函数）。
- * - `buildRunSpecFromScript`：RunSpec 组装字面量——RunSpec 是 core 启动契约，
  *   字面量漏改即静默丢字段。
- * - `withGuiAttach`：RPC 模式给 details 附加 `__gui__` 的唯一实现（四个 tool 的
+ * - `withGuiAttach`：RPC 模式给 details 附加 `__gui__` 的唯一实现（tool 的
  *   attach 点收敛于此，组件构造回调由调用方提供；isGuiCapable 门控非 RPC 模式
- *   零构造——容器扩展点统一 §7.4 workflow 层 2 恢复后 workflow / subagent_batch
+ *   零构造——容器扩展点统一 §7.4 workflow 层 2 恢复后 workflow 组
  *   同样消费本单点，撤销 D8「isWorkflow 块分支不构造」裁决）。
  * - `throwPrefixed`：catch 内 `<前缀>: <msg>` 重抛（pi 的 execute-throw 契约，
  *   toErrorMessage 规整单点）。
@@ -28,7 +27,6 @@ import { Text } from "@earendil-works/pi-tui";
 
 import type { GuiComponent, GuiContext, GuiRenderResult } from "@zhushanwen/extension-protocol";
 import { guiResult, isGuiCapable } from "@zhushanwen/extension-protocol";
-import type { RunSpec, WorkflowScript } from "@zhushanwen/subagent-core";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { renderTextFallback } from "../format/format.ts";
 
@@ -65,44 +63,6 @@ export function optionSlugSuffix(slug: unknown, theme: Theme): string {
 /** renderResult 统一形态：单 Text 元素（左上角原点），文本走 renderTextFallback。 */
 export function renderTextResult(result: RenderableToolResult): Text {
   return new Text(renderTextFallback(result), 0, 0);
-}
-
-/**
- * buildRunSpecFromScript 的调用方差异项（两个 tool 的取值域不同，用参数保留）：
- * - args：subagent_batch 由 handler 从顶层 tasks + 运行级 agent 组装；workflow 用 params.args
- * - slug：subagent_batch 可能是 handler 生成的 `<script>-<时间短码>`；workflow 用 params.slug
- * - budgetTokens：来自各 tool 的 tokens 字段
- */
-export interface RunSpecFromScriptOptions {
-  args: Record<string, unknown>;
-  budgetTokens?: number | undefined;
-  slug?: string | undefined;
-  model?: string | undefined;
-  thinkingLevel?: string | undefined;
-}
-
-/**
- * 从已解析脚本 + 归一化选项组装 RunSpec（core 启动契约的结构字面量单点）。
- *
- * 键序与两个 tool 原字面量逐字一致（parameters 从 script.meta 整对象透传——
- * chokepoint 校验用；漏拷即校验静默退化为「不校验」，m3 防过的坑）。
- */
-export function buildRunSpecFromScript(
-  script: WorkflowScript,
-  opts: RunSpecFromScriptOptions,
-): RunSpec {
-  return {
-    scriptSource: script.toExecutable(),
-    args: opts.args,
-    budgetTokens: opts.budgetTokens,
-    scriptName: script.name,
-    slug: opts.slug,
-    scriptPath: script.path,
-    description: script.meta.description,
-    parameters: script.meta.parameters,
-    model: opts.model,
-    thinkingLevel: opts.thinkingLevel,
-  };
 }
 
 /** withGuiAttach 的 details 约束：已声明 `__gui__?`（消费 attach 的 details union 均满足）。 */

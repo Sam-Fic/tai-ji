@@ -43,6 +43,11 @@
 import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 
+// html-cache 域目录名 SSOT（session 存储树域，remote-host-parity E9）：常量定义在
+// constants（与 ARTIFACT_MAX_RESPONSE_BYTES 同族），本模块只 import——方向 constants ←
+// paths 无环（constants 不回引本模块）。
+import { HTML_CACHE_DOMAIN } from './constants'
+
 // zcode 隔离会话库路径段单源（引擎写侧 / 宿主读侧的跨侧契约根，SDK 为已发布契约包、
 // 不依赖 shared，方向 private → 已发布，同 extension-protocol 先例）：账本入账读 zcode
 // 库时的路径段必须与引擎写侧同源，禁止本模块重写字面量。
@@ -533,6 +538,27 @@ export function getImageCacheDir(sessionId: string, dataDir?: string): string {
 export function getSessionArtifactsDir(sessionId: string, dataDir?: string): string {
   assertPiSessionId(sessionId)
   return join(getSessionStoreDir(dataDir), sessionId, 'artifacts')
+}
+
+/**
+ * 单 session 的 html 预览缓存目录（session 存储树域：`<root>/<sessionId>/html-cache`，
+ * remote-host-parity E9/F11）。
+ *
+ * 桌面缓存拉取链路（本地+远程统一）把产物字节落盘处：renderer 经 WS `file.readBinary`
+ * 拉产物 → IPC `artifact:cache-put`（main tmp+rename 原子写）→ main loopback 端点服务
+ * 缓存副本给 sandbox iframe。纯缓存语义（可随时丢弃、可幂等重建，缓存格式变更 = 整目录
+ * 丢弃重拉，无迁移脚本）；删会话随整树回收（ADR-0141），零新清理机制。
+ *
+ * 路径穿越防护与 getAttachmentsDir 同款（assertPiSessionId 同域校验）；目录名即
+ * sessionId，会话删除链整树遍历据此覆盖本域。
+ *
+ * @param sessionId 会话 id（子目录分区，须与 `isPiSessionId` 同域）
+ * @param dataDir   可选数据根目录（测试注入）；缺省读 getDataDir()
+ * @throws Error 当 sessionId 含路径分隔符、冒号、空串或首尾非字母数字
+ */
+export function getSessionHtmlCacheDir(sessionId: string, dataDir?: string): string {
+  assertPiSessionId(sessionId)
+  return join(getSessionStoreDir(dataDir), sessionId, HTML_CACHE_DOMAIN)
 }
 
 /**

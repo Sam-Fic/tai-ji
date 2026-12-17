@@ -42,7 +42,7 @@ import { isAbsolute, relative, resolve } from "node:path";
 // 包名 import 在 runtime 编译图可解析（先例：dialog-queue.ts 同式 import SDK barrel）。
 import { aggregateUsage } from "@zhushanwen/subagent-engine-sdk";
 import { getLogger } from "../../../core/logger.js";
-import { createRecord, updateFromEvent } from "../../persistence/execution-record.js";
+import { createSubagentSession, updateFromEvent } from "../../persistence/execution-record.js";
 import type { Turn } from "../../assembly/types.js";
 import { resolveEnginesRoot } from "../paths.js";
 import type { SessionView } from "../types.js";
@@ -81,7 +81,7 @@ const OUTCOME_PLACEHOLDER_TEXT = "(no outcome recorded)";
 // 引擎 id 提取（record 路由段）
 // ============================================================
 
-/** 引擎路由裁决的输入范围（record 快照与 RecordExecutionState 均结构满足）。 */
+/** 引擎路由裁决的输入范围（record 快照与 SubagentSession 均结构满足）。 */
 export interface EngineRouteSource {
   /** record.engine（'pi' | 'zcode' | ...；缺席 = pi 缺省）。 */
   engine?: unknown;
@@ -281,13 +281,13 @@ function replayEventsToHistory(
   record: SubagentRecordSnapshot,
 ): HistoryMessage[] | undefined {
   if (events.length === 0) return undefined;
-  // createRecord 参数取 journal-replay.ts eventsToSessionView 的同款中性占位——
+  // createSubagentSession 参数取 journal-replay.ts eventsToSessionView 的同款中性占位——
   // record 身份字段不参与映射（映射输入是外部 record 快照），只需 turns 累积容器
-  const replayRecord = createRecord("journal-replay", {
+  const replayRecord = createSubagentSession("journal-replay", {
     agent: "journal-replay",
     model: "",
     mode: "background",
-    task: "",
+    taskPrompt: "",
     slug: "",
     startedAt: 0,
   });

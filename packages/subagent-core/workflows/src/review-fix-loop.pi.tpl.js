@@ -50,6 +50,10 @@
 // ⚠️ lintScript 约束（本脚本已遵守）：含 agent() 编排入口，禁止 bare IIFE；
 //    agent() 调用顺序确定（批次按配置顺序稳定排序，callId 重放安全；批内 fan-out
 //    经 failFastAgent 包装后 Promise.all，map 序 = 派发序）。
+// ⚠️ workflow2 物种（workflow-redesign F2/F7）：新沙箱单文件契约——零本地 require
+//    （utils 经构建器 @@UTILS@@ 拼缝内联）、恒信封 agent()（{ok, value, error}，
+//    旧 returnMeta/{value,error} 信封契约退役）、7 字段 AgentStepOpts（name 身份键，
+//    旧 description/timeoutMs 退役）、$CTX 承接 runId/model/workspace。
 //
 // ⚠️ 与 main 的 4.0.0 版分叉（merge 时 add/add 冲突，刻意决策记录）：
 //    本版（feat-recursive-optimize）保留——纯函数拆到 review-fix-loop-utils.cjs（vitest 覆盖）、
@@ -78,7 +82,7 @@ parameters:
     maxFixAttempts: { type: integer, default: 2, minimum: 1 }
     convergeNewIssues: { type: integer, default: 1, minimum: 1 }
     convergeRounds: { type: integer, default: 2, minimum: 1 }
-    aggregatorModel: { type: string, description: cheaper model for the aggregate step (mechanical dedup/format work); route per global/project AGENTS.md, confirm with the owner before adding a new entry; defaults to the run model }
+    aggregatorModel: { type: string, description: "cheaper model for the aggregate step (mechanical dedup/format work); route per global/project AGENTS.md, confirm with the owner before adding a new entry; defaults to the run model" }
     reviewPrompt: { type: string }
     fixPrompt: { type: string }
     fallowScan: { type: boolean, default: false }
@@ -87,7 +91,7 @@ parameters:
   patternProperties:
     "^batch\\d+$":
       type: string
-      description: 任意 batchN 编号，至少一个；值为 agent .md 绝对路径（逗号分隔多 agent）
+      description: "任意 batchN 编号，至少一个；值为 agent .md 绝对路径（逗号分隔多 agent）"
   required: [targetType, target]
 usage: |
   ## 使用说明
@@ -104,92 +108,16 @@ function fail(msg) {
   throw new Error("review-fix-loop: " + msg);
 }
 
-// ── 可测纯函数模块 ────────────────────────────────────────────────
+// ── 可测纯函数模块（@@UTILS@@ 内联）───────────────────────
 // 参数校验（白名单，类型校验由 m3 args-validator schema 接管）/批次解析/聚合结果解析/审查指令构建
 // 的纯函数在 review-fix-loop-utils.cjs，
 // vitest 单测见 src/__tests__/review-fix-loop-utils.test.ts。
-// worker 运行时经 workerData.scriptPath 定位自身目录——内置 workflow 在 npm 包内，
-// process.cwd() 是用户项目目录，不能作为锚点；scriptPath 注入是 worker 契约的显式前提
-// （D1 加固），缺席即 fail-fast，不回退 cwd——消除从用户目录误加载/被植入同名
-// review-fix-loop-utils.cjs 的代码加载路径侧。
-// 校验先于 $ARGS 白名单执行；fail 为函数声明（提升可用），沿用同一失败输出协议。
-// 空串形态 = record 流为 scriptPath 载荷落地前的旧格式（resume 重建无锚可恢复），
-// 与缺席同拦——不回退 cwd 的安全语义不变。
-if (typeof workerData === "undefined" || !workerData || typeof workerData.scriptPath !== "string" || workerData.scriptPath === "") {
-  if (workerData && typeof workerData.scriptPath === "string") {
-    fail("core_module_load_failed: workerData.scriptPath 为空串（record 流为旧格式，无 scriptPath 载荷），无法定位 review-fix-loop-utils.cjs。" +
-      "恢复动作：重跑该 workflow——旧 run 不支持 resume 续跑。");
-  }
-  fail("core_module_load_failed: workerData.scriptPath 缺失，无法定位 review-fix-loop-utils.cjs。" +
-    "恢复动作：worker 宿主（WorkerHost）启动 worker 时必须经 workerData 注入 scriptPath" +
-    "（指向本脚本真实路径，注入点见 src/orchestration/worker-host.ts 的 workerData 组装处），" +
-    "禁止依赖 process.cwd() 巧合。");
-}
-
-const {
-  TARGET_TYPES,
-  VALID_ARG_KEYS,
-  parseBatches,
-  resolveBatchNames,
-  buildReviewInstruction,
-  lockReviewBase,
-  buildScopedRecheckPrompt,
-  wrapUntrusted,
-  buildFixPrompt,
-  buildR1ReviewPrompt,
-  buildR2ReviewPrompt,
-  buildAggregatorPrompt,
-  resolveReviewReportPath,
-  normalizeFixResult,
-  validateFixResult,
-  findIssueKey,
-  hasOpenResidue,
-  resolveIssueIdentity,
-  translateId,
-  translateReconSets,
-  reconcileIssues,
-  normalizeReviewResult,
-  normalizeGroupEntry,
-  reconcileGroups,
-  computeKnownRemaining,
-  checkConvergence,
-  findNeedsRedesign,
-  parseResult,
-  normalizeAggregatorResult,
-  detectLedgerDefect,
-  buildIssueEntry,
-  combineIssueEntries,
-  resolveRunRoot,
-  computeOrigin,
-  recordDormant,
-  dormantRevivalTitle,
-  filterActiveIds,
-  filterDormantFromRecon,
-  landScores,
-  countMissingFields,
-  backfillFixRegression,
-  applyCleanRoundBackfill,
-  resolveAggregatorModel,
-  resolveAgentDefs,
-  recordAgentClean,
-  recordAgentDirty,
-  shouldSkipAgent,
-  updateStuckState,
-  resolveBatchTerminated,
-  collectAffectedFiles,
-  planUnifiedCommit,
-  REVIEWER_BATCH,
-  planReviewerOrder,
-  parseDiffStats,
-  countLedgerCritical,
-  buildRoundReconciliation,
-  buildAggregatedDoc,
-  buildProblemsDoc,
-  buildRunManifest,
-  rotateRunJson,
-  buildFinalDoc,
-  computeFixAttemptsMax,
-} = require(require("path").dirname(workerData.scriptPath) + "/review-fix-loop-utils.cjs");
+// workflow2 新沙箱（workflow-redesign F2 单文件契约）：本地 require 被静态检查拒绝——
+// 纯函数模块经构建器 @@UTILS@@ 拼缝内联进产物（build-review-fix-loop.mjs 读同一
+// utils.cjs，vitest 直载同一实现，双消费零漂移）；模块作用域与脚本顶层合一，
+// 解构加载步骤消失。runId/model/workspace 改由沙箱只读 $CTX 承接（$ARGS 是
+// 纯业务入参，引擎不再注入 _runId 内部字段）。
+@@UTILS@@
 
 // ── 双平台单源机制段（review-fix-loop.shared.ts 经构建剥 TS 后拼入：CommitRepairReport 契约 /
 //    parsePorcelain / isValidRepairReport / wrapUntrustedText / buildRepairPrompt /
@@ -232,19 +160,30 @@ const SUGGESTION_LEDGER_RETRY_SUFFIX = "\n\n[RETRY] Your previous response faile
 // must_fix；确无 evidence 条目时须显式 must_fix:0（must_fix_ids 可为 [] 或保留降级行）。
 const MUST_FIX_LEDGER_RETRY_SUFFIX = "\n\n[RETRY] Your previous response failed validation: it reported must_fix > 0 but returned missing or too few `must_fix_ids` entries with adjudication=evidence (the must_fix number counts evidence rows only; downgraded/unverified rows stay in must_fix_ids but do not count). Re-output ONLY a valid response matching the required schema, with one `must_fix_ids` object for EVERY must-fix table row. If there are truly 0 evidence-backed must-fix entries, return must_fix: 0.";
 
-// fail-fast 批内包装（B1/B2）：结构化返回是必须满足的前提，agent() 失败 resolve 的
-// {value, error} 信封（worker-script-builder 归一化，B4）在此转为 reject——Promise.all
-// 在第一个失败处立即收敛，后续 chunk 不再派发（外层循环由 catch 的结构化终判 break）。
-// 同 chunk 在跑的调用不可从脚本侧取消（abortRun 只能由宿主发起，脚本侧无 RPC 入口），
-// 跑完后结果被丢弃。层次裁决：不用抛 WorkflowAbortedError 收敛——未捕获脚本错误走
-// handleScriptError 重试矩阵（整脚本重放），确定性失败会重复烧 token 且最终 failed
-// 终态丢失 review-failure/fix-failure 结构化语义；Promise.all 收敛 + 结构化终判
-// 保「终态语义清晰 + 不污染状态」（在跑的跑完丢弃是已接受取舍）。
-// failedLabel 供 catch 终判 message 定位失败 agent（reviewer=agent 名 / fixer=组名）。
+// workflow2 恒信封契约：agent() 恒 resolve StepOutcomeEnvelope（{ok, value, error:{code,message},
+// usage, durationMs, ...}）——失败以 ok:false 表达（不 reject，单步失败不炸脚本）。
+// fail-fast 批内包装（B1/B2）：ok:false 在此转 reject——Promise.all 在第一个失败处立即收敛，
+// 后续 chunk 不再派发（外层循环由 catch 的结构化终判 break）。同 chunk 在跑的调用不可从
+// 脚本侧取消（abortRun 只能由宿主发起，脚本侧无 RPC 入口），跑完后结果被丢弃。层次裁决：
+// 不用抛 WorkflowAbortedError 收敛——未捕获脚本错误走 handleScriptError 重试矩阵（整脚本
+// 重放），确定性失败会重复烧 token 且最终 failed 终态丢失 review-failure/fix-failure
+// 结构化语义；Promise.all 收敛 + 结构化终判保「终态语义清晰 + 不污染状态」（在跑的跑完
+// 丢弃是已接受取舍）。failedLabel 供 catch 终判 message 定位失败 agent（reviewer=agent 名 /
+// fixer=组名）。成功返回整信封（recordCall 消费 usage/durationMs/sessionId）。
+function envValue(raw) {
+  return raw && typeof raw === "object" && raw.ok === true ? raw.value : undefined;
+}
+
+function envelopeErrorMessage(raw) {
+  const err = raw && typeof raw === "object" ? raw.error : undefined;
+  if (err && typeof err === "object" && typeof err.message === "string" && err.message !== "") return err.message;
+  return err === undefined ? "step dispatch failed without error detail" : String(err);
+}
+
 function failFastAgent(call, failedLabel) {
   return agent(call).then((raw) => {
-    if (raw && typeof raw === "object" && raw.error) {
-      const err = new Error(String(raw.error));
+    if (!raw || typeof raw !== "object" || raw.ok !== true) {
+      const err = new Error(envelopeErrorMessage(raw));
       err.failedLabel = failedLabel;
       throw err;
     }
@@ -310,7 +249,7 @@ const FIX_DEF = FIX_AGENT_RAW ? resolveAgentDefs([FIX_AGENT_RAW])[0] : null;
 const maxFixAttempts = coerceInt($ARGS.maxFixAttempts, 2);
 const convergeNewIssues = coerceInt($ARGS.convergeNewIssues, 1);
 const convergeRounds = coerceInt($ARGS.convergeRounds, 2);
-const MODEL = $MODEL;
+const MODEL = $CTX.model;
 // rfl aggregator 降档（tier-1 6.4，T8）：聚合是机械去重/格式化工作，可降档到便宜
 // 模型。模型路由参考全局/项目 AGENTS.md（当前用户全局有条目：
 // xiaomi-token-plan-cn/mimo-v2.6-flash，thinking 开非 max）；无条目请先与主人确认
@@ -397,11 +336,60 @@ const reviewerSchema = {
   // R1 的合规输出 = 空数组（prompt 动态段明示）。
   // findings 不走 schema 返回（文件总线：审查结果与修复指南全部落在报告文档里，
   // aggregator 读文档消费；schema 只承载控制数据——计数/路径/对账）。
+  // 根级 additionalProperties:false（#01a2686c 同族严格化）：未知键即时拒止。
+  additionalProperties: false,
   required: ["report_file", "must_fix", "suggestion", "reconciliation"],
+};
+
+// ── 问题条目共享 schema（#01a2686c 修复单点）：must_fix_ids 与 suggestion_ids 的
+// items 同构同漂移面——同一常量对象两侧引用，构建器 --check 机检同源断言。
+const issueEntryItemSchema = {
+  oneOf: [
+    { type: "string" },
+    {
+      type: "object",
+      required: ["id"],
+      properties: {
+        id: { type: "string" },
+        // title（跨轮身份锚点）：buildAggregatorPrompt 已强制要求，schema 侧
+        // 补齐保证生成/校验不丢字段——缺失时 L1/L2 身份匹配静默退化为纯编号
+        //（编号撞车防护失效）。normalizeMustFixEntry 透传 title。
+        title: { type: "string", description: "One-line issue title (cross-round identity anchor)" },
+        // A5: severity 加 enum 约束生成侧（prompt 已列三值）；normalize 侧另有
+        // 枚举回退兜底（畸形值 → major），双层防御。
+        severity: { type: "string", enum: ["critical", "major", "minor"] },
+        files: { type: "array", items: { type: "string" }, description: "File paths cited by the issue (regression attribution)" },
+        evidence: { type: "string", description: "Cited evidence (files/lines/test results) from the sub-review" },
+        guidance: { type: "string", description: "One-line fix direction for the fixer (code wins on conflict)" },
+        adjudication: { type: "string", enum: ["evidence", "unverified", "downgraded"], description: "Evidence verdict; downgraded/unverified entries stay in this array but are filtered out of the fix queue" },
+        note: { type: "string", description: "Adjudication reason (required when adjudication is unverified/downgraded)" },
+        // W2 §5.3：来源申报（聚合分析链：合并率/延续率的数据源）——[] = 本轮新发现，
+        // 非空 = 上轮延续或多 reviewer 合并，元素 {round, ref}（round = 来源轮次，
+        // ref = 原问题 id 或来源 reviewer 报告锚点，与 zcode 镜像同构）。可选项
+        //（缺失不 fail，归一/序列化边界补缺省 []）。
+        sourceRefs: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              round: { type: "number", description: "Source round the entry continues from (fresh findings use [])" },
+              ref: { type: "string", description: "Original issue id (cross-round carryover) or the source reviewer's report anchor (multi-reviewer merge)" },
+            },
+            required: ["ref"],
+          },
+          description: "Upstream issue refs this entry was derived from; [] or omitted = fresh finding this round",
+        },
+      },
+    },
+  ],
 };
 
 const aggregatorSchema = {
   type: "object",
+  // 根级 additionalProperties:false（#01a2686c 修复）：引擎侧结构化校验 strict 的前提
+  // ——prompt 声明的每个字段（含 suggestion_ids）都必须在此有合法申报位，未知键
+  // 即时拒止（防 LLM 漂移键静默穿透 + 台账字段被丢弃的死锁形态）。
+  additionalProperties: false,
   properties: {
     report_file: { type: "string", description: "Absolute path to aggregated.md" },
     must_fix: { type: "number", description: "Total must-fix after dedup across all dimensions, counting adjudication=evidence entries only" },
@@ -414,6 +402,17 @@ const aggregatorSchema = {
       // origin 归因（files）、修复指引（guidance）、裁决落盘（adjudication+note）的数据源。
       // 降级条目（adjudication ∈ {downgraded, unverified}）保留在数组中，由主循环
       // filterActiveIds 过滤出修复队列（must_fix 计数由 aggregator 按非降级条目报）。
+      items: issueEntryItemSchema,
+      description: "Issue ids of the deduplicated must-fix list (MF-1..N), matching the first column of the markdown table",
+    },
+    // suggestion_ids（suggestion 台账，与 must_fix_ids 同构）：suggestion 不再只是数字/
+    // markdown 行——每条有稳定 id、进问题清单、进 fixer 文档、进 ES3 覆盖校验与 R2 对账。
+    // 必须声明在 aggregatorSchema 内：消费侧 detectLedgerDefect 核对数字与台账，
+    // suggestion>0 而缺失/条数不足 = 台账缺陷（带因重试一次，仍缺陷即 aggregator-failure）；
+    // 声明在 freshState() 只会成为无效状态字段，structured_output 不会因此透出该字段。
+    suggestion_ids: {
+      type: "array",
+      description: "Issue ids of the deduplicated suggestion-level (minor) list, same object shape as must_fix_ids; every suggestion row must appear here, never markdown-only",
       items: {
         oneOf: [
           { type: "string" },
@@ -422,39 +421,17 @@ const aggregatorSchema = {
             required: ["id"],
             properties: {
               id: { type: "string" },
-              // title（跨轮身份锚点）：buildAggregatorPrompt 已强制要求，schema 侧
-              // 补齐保证生成/校验不丢字段——缺失时 L1/L2 身份匹配静默退化为纯编号
-              //（编号撞车防护失效）。normalizeMustFixEntry 透传 title。
-              title: { type: "string", description: "One-line issue title (cross-round identity anchor)" },
-              // A5: severity 加 enum 约束生成侧（prompt 已列三值）；normalize 侧另有
-              // 枚举回退兜底（畸形值 → major），双层防御。
+              title: { type: "string", description: "One-line suggestion title (cross-round identity anchor)" },
               severity: { type: "string", enum: ["critical", "major", "minor"] },
-              files: { type: "array", items: { type: "string" }, description: "File paths cited by the issue (regression attribution)" },
-              evidence: { type: "string", description: "Cited evidence (files/lines/test results) from the sub-review" },
-              guidance: { type: "string", description: "One-line fix direction for the fixer (code wins on conflict)" },
-              adjudication: { type: "string", enum: ["evidence", "unverified", "downgraded"], description: "Evidence verdict; downgraded/unverified entries stay in this array but are filtered out of the fix queue" },
-              note: { type: "string", description: "Adjudication reason (required when adjudication is unverified/downgraded)" },
-              // W2 §5.3：来源申报（聚合分析链：合并率/延续率的数据源）——[] = 本轮新发现，
-              // 非空 = 上轮延续或多 reviewer 合并，元素 {round, ref}（round = 来源轮次，
-              // ref = 原问题 id 或来源 reviewer 报告锚点，与 zcode 镜像同构）。可选项
-              //（缺失不 fail，归一/序列化边界补缺省 []）。
-              sourceRefs: {
-                type: "array",
-                items: {
-                  type: "object",
-                  properties: {
-                    round: { type: "number", description: "Source round the entry continues from (fresh findings use [])" },
-                    ref: { type: "string", description: "Original issue id (cross-round carryover) or the source reviewer's report anchor (multi-reviewer merge)" },
-                  },
-                  required: ["ref"],
-                },
-                description: "Upstream issue refs this entry was derived from; [] or omitted = fresh finding this round",
-              },
+              files: { type: "array", items: { type: "string" } },
+              evidence: { type: "string" },
+              guidance: { type: "string", description: "One-line fix direction for the fixer" },
+              adjudication: { type: "string", enum: ["evidence", "unverified", "downgraded"] },
+              note: { type: "string" },
             },
           },
         ],
       },
-      description: "Issue ids of the deduplicated must-fix list (MF-1..N), matching the first column of the markdown table",
     },
     // 修复分组（并行 fix 派发计划）：optional——键缺失/空时 reconcileGroups 兜底
     // 全部活跃问题归一组（退化 = 旧单 fixer 行为）；issueIds 引用 must_fix_ids /
@@ -494,6 +471,14 @@ const aggregatorSchema = {
         },
       },
       description: "Optional per-round quality scores (may be omitted until the scoring rubric lands)",
+    },
+    // suggestion 台账申报位（#01a2686c 修复）：suggestion_ids 与 must_fix_ids 同构
+    // （共享 issueEntryItemSchema）——prompt 的 Required shape 已声明它，schema 缺位
+    // 时 strict 校验下台账整条数据链必死（suggestion>0 → aggregator-failure 死锁）。
+    suggestion_ids: {
+      type: "array",
+      items: issueEntryItemSchema,
+      description: "Issue ids of the deduplicated suggestion-level (minor) list, same object shape as must_fix_ids; every suggestion row must appear here, never markdown-only",
     },
   },
   required: ["report_file", "must_fix", "suggestion"],
@@ -543,6 +528,8 @@ const fixSchema = {
       },
     },
   },
+  // 根级 additionalProperties:false（#01a2686c 同族严格化）：未知键即时拒止。
+  additionalProperties: false,
   required: ["fixed_count"],
 };
 
@@ -552,7 +539,7 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 
-const RUN_ID = ($ARGS._runId && typeof $ARGS._runId === "string") ? $ARGS._runId : "run-" + Date.now();
+const RUN_ID = (typeof $CTX.runId === "string" && $CTX.runId !== "") ? $CTX.runId : "run-" + Date.now();
 // rfl 仪表（tier-1 §6.8/§7.5）：state 持久化迁出 $TMPDIR（系统清理即丢失）——
 // <skill-data>/review-fix-loop/rfl/<repo-slug>/<runId>/（skill-data 根 = ~/.agents/skill-data，
 // SKILL_DATA_DIR env 非空时作根替代）；$TMPDIR 仅作该根不可写时的降级。
@@ -626,7 +613,7 @@ validateAgentPaths(startupDefs);
 function freshState() {
   return {
     meta: {
-      runId: RUN_ID, workspace: $WORKSPACE || "", model: MODEL || "(default)",
+      runId: RUN_ID, workspace: $CTX.workspace || "", model: MODEL || "(default)",
       targetType, target, batches: BATCHES, startedAt: new Date().toISOString(),
     },
     agentStatus: {},
@@ -636,35 +623,6 @@ function freshState() {
     dormant: [],
     disputed: [],
     fixResults: [],
-    // suggestion_ids（suggestion 台账，与 must_fix_ids 同构）：suggestion 不再只是数字/
-    // markdown 行——每条有稳定 id、进问题清单、进 fixer 文档、进 ES3 覆盖校验与 R2 对账。
-    // 键可选，但消费侧 detectLedgerDefect 核对数字与台账：suggestion>0 而缺失/条数不足 =
-    // 台账缺陷（带因重试一次，仍缺陷即 aggregator-failure 终止）；仅 suggestion=0 时缺失
-    // 合法放行（「向后兼容旧输出」实际只兼容 suggestion=0 的旧输出）。
-    suggestion_ids: {
-      type: "array",
-      description: "Issue ids of the deduplicated suggestion-level (minor) list, same object shape as must_fix_ids; every suggestion row must appear here, never markdown-only",
-      items: {
-        oneOf: [
-          { type: "string" },
-          {
-            type: "object",
-            required: ["id"],
-            properties: {
-              id: { type: "string" },
-              title: { type: "string", description: "One-line suggestion title (cross-round identity anchor)" },
-              severity: { type: "string", enum: ["critical", "major", "minor"] },
-              files: { type: "array", items: { type: "string" } },
-              evidence: { type: "string" },
-              guidance: { type: "string", description: "One-line fix direction for the fixer" },
-              adjudication: { type: "string", enum: ["evidence", "unverified", "downgraded"] },
-              note: { type: "string" },
-            },
-          },
-        ],
-      },
-    },
-    issues: undefined,
     knownRemaining: [],
     convergeStreak: 0,
     lastModifiedFiles: [],
@@ -705,8 +663,8 @@ function saveState(state) {
 }
 
 // ── rfl 仪表（tier-1 §7.3）：calls[] 采集 + phaseTimings ───────────
-// 每次 agent() 调用记录资源与耗时；数据源 = returnMeta 透传的 usage/durationMs/
-// sessionId（引擎 T1 透传；旧引擎缺字段时 usage 键省略（undefined）、durationMs
+// 每次 agent() 调用记录资源与耗时；数据源 = 恒信封（StepOutcomeEnvelope）的 usage/durationMs/
+// sessionId（引擎透传；缺字段时 usage 键省略（undefined）、durationMs
 // 落 null——phase 级耗时由 phaseTimings 覆盖）。
 function recordCall(entry) {
   if (!Array.isArray(state.calls)) state.calls = [];
@@ -720,15 +678,15 @@ function normUsage(meta) {
     cacheRead: u.cacheRead ?? 0, cacheWrite: u.cacheWrite ?? 0, cost: u.cost ?? 0,
   };
 }
-// A10：引擎 T1 透传缺位（returnMeta 在但 usage 缺失 / durationMs 非数）只 WARN 一次
+// A10：引擎透传缺位（ok:true 信封缺 usage / durationMs 非数）只 WARN 一次
 //（逐调用都打会淹没日志）——提示引擎版本或透传链路问题，calls[] usage 已降级。
 let warnedTelemetryMissing = false;
 function warnTelemetryMissingOnce() {
   if (warnedTelemetryMissing) return;
   warnedTelemetryMissing = true;
-  log("WARN: returnMeta usage/durationMs missing — engine telemetry passthrough (T1) not active? calls[] usage degraded");
+  log("WARN: envelope usage/durationMs missing — engine telemetry passthrough not active? calls[] usage degraded");
 }
-// returnMeta 对象 → calls[] 条目（十字段，设计 §7.3）。
+// 恒信封对象 → calls[] 条目（十字段，设计 §7.3）。
 // A11（model 字段语义）：model = 请求时参数。agent-ref 调用的实际模型由主线程按
 // .md frontmatter 解析（resolveAgentOpts），此处可能记 "(default)" 而实际跑 frontmatter
 // 模型——引擎侧透传实际 model 是后续工作，消费侧（§6.4 降档归因）需知此局限。
@@ -738,10 +696,10 @@ function warnTelemetryMissingOnce() {
 function buildCallRecord({ batch, round, role, name, model, prompt, promptMode, meta }) {
   const promptStr = typeof prompt === "string" ? prompt : "";
   const metaObj = meta && typeof meta === "object" ? meta : undefined;
-  // W1：失败调用（returnMeta = {value, error}）天然无 usage/durationMs——排除
-  // error 分支，否则 agent 调用失败被误诊为「引擎透传未上线」并烧掉 once 名额。
+  // W1：失败调用（ok:false 信封）天然无 usage/durationMs——排除
+  // 失败分支，否则 agent 调用失败被误诊为「引擎透传未上线」并烧掉 once 名额。
   // 三个 recordCall 调用点（review/aggregator/fixer）共用本函数，一处修复全覆盖。
-  if (metaObj && !metaObj.error && (normUsage(metaObj) === undefined || typeof metaObj.durationMs !== "number")) {
+  if (metaObj && metaObj.ok === true && (normUsage(metaObj) === undefined || typeof metaObj.durationMs !== "number")) {
     warnTelemetryMissingOnce();
   }
   return {
@@ -895,12 +853,10 @@ function buildReviewCall(def, round, max, batchIndex, roundDir, scoped) {
   const base = {
     model: MODEL,
     schema: reviewerSchema,
-    description: def.name,
-    timeoutMs: 7_200_000, // 2h（2026-10-26 用户裁决：会话墙钟全部 >1h）
-    // returnMeta: true — 失败时 resolve
-    // {value, error}，raw.error 可检测（结构化终止可达）；成功时
-    // value = parsedOutput ?? content，parseResult 作用于 raw.value（MF-1）。
-    returnMeta: true,
+    // 新沙箱 7 字段 AgentStepOpts：name 是成员身份键（同 run 同名在途互斥）——
+    // 旧引擎的 description/timeoutMs/returnMeta 契约已随物种迁移退役（信封恒返，
+    // 失败以 ok:false 表达；任务级墙钟违 ADR-0190 已废除）。
+    name: def.name,
   };
 
   // S4：agentRef = 路径（非 fallow 的 def 必有 path）——systemPrompt/model 由主线程
@@ -1045,7 +1001,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
     for (let ci = 0; ci < calls.length; ci += REVIEWER_BATCH) {
       const chunk = calls.slice(ci, ci + REVIEWER_BATCH);
       log("  review batch " + (Math.floor(ci / REVIEWER_BATCH) + 1) + "/" + Math.ceil(calls.length / REVIEWER_BATCH)
-        + ": " + chunk.map((c) => c.description).join(", "));
+        + ": " + chunk.map((c) => c.name).join(", "));
       try {
         const part = await Promise.all(chunk.map((call, j) => failFastAgent(call, active[ci + j].name)));
         allRaw.push(...part);
@@ -1087,7 +1043,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
     const reconAll = new Set(); // M2: 所有 status 条目（含 fixed）的 prev_id 去重——reconcile 门控数据源
     for (let i = 0; i < allRaw.length; i++) {
       const raw = allRaw[i];
-      let parsed = normalizeReviewResult(raw.value);
+      let parsed = normalizeReviewResult(envValue(raw));
       if (!parsed) {
         // 解析失败 → 原位重试一次（对齐 dev-merge-gates 同源机制 2026-09-30）：回注失败
         // 说明重新派发同一 reviewer——报告通常已写盘，重试只需重出有效 schema JSON；
@@ -1096,7 +1052,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
         try {
           const retryCall = Object.assign({}, calls[i], {
             prompt: calls[i].prompt + REVIEWER_RETRY_SUFFIX,
-            description: calls[i].description + "-retry",
+            name: calls[i].name + "-retry",
           });
           const retryRaw = await failFastAgent(retryCall, active[i].name + "-retry");
           recordCall(buildCallRecord({
@@ -1106,7 +1062,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
             promptMode: scopedClean.has(active[i].name) ? "scoped" : "full",
             meta: retryRaw,
           }));
-          parsed = normalizeReviewResult(retryRaw.value);
+          parsed = normalizeReviewResult(envValue(retryRaw));
           if (parsed) log("retry succeeded for " + active[i].name);
         } catch (retryErr) {
           log("retry failed for " + active[i].name + ": " + (retryErr && retryErr.message ? retryErr.message : String(retryErr)));
@@ -1160,7 +1116,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
         state.batches.push({ index: batchIndex, name: BATCH_NAMES[batchIndex - 1], rounds: batchRounds });
         saveState(state);
         terminated = "review-failure";
-        finalMessage = "Batch " + batchIndex + " round " + round + ": 审查 agent 结果无效（缺 must_fix） " + active[i].name + " raw=" + JSON.stringify(raw.value).slice(0, 400) + REVIEWER_RECOVERY_HINT;
+        finalMessage = "Batch " + batchIndex + " round " + round + ": 审查 agent 结果无效（缺 must_fix） " + active[i].name + " raw=" + JSON.stringify(envValue(raw)).slice(0, 400) + REVIEWER_RECOVERY_HINT;
         batchIndex = BATCHES.length + 1; // 终止外层循环
         break;
       }
@@ -1254,9 +1210,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
       prompt: aggPrompt,
       model: AGG_MODEL,
       schema: aggregatorSchema,
-      description: "aggregate",
-      timeoutMs: 7_200_000, // 2h（2026-10-26 用户裁决：会话墙钟全部 >1h）
-      returnMeta: true,
+      name: "aggregate",
     });
     phaseTimings.aggregate = [aggT0, Date.now()];
     recordCall(buildCallRecord({
@@ -1264,8 +1218,8 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
       model: AGG_MODEL, prompt: aggPrompt, promptMode: null, meta: aggRaw,
     }));
 
-    // returnMeta 下 aggRaw = {value, error}；失败时 value 为空串、error 在 finalMessage 透出（MF-1）
-    let aggValue = aggRaw?.value ?? aggRaw;
+    // 恒信封契约：失败时 envValue 为 undefined（error 在信封 .error.message，finalMessage 透出 MF-1）
+    let aggValue = envValue(aggRaw);
     let agg = normalizeAggregatorResult(aggValue);
     // suggestion 台账完整性（消费前 fail-fast）：suggestion>0 必须配足 suggestion_ids，
     // 否则数字没有条目/owner/覆盖校验——线上事故形态（21 条只有数字）会让残留 suggestion
@@ -1298,15 +1252,13 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
         prompt: retryPrompt,
         model: AGG_MODEL,
         schema: aggregatorSchema,
-        description: "aggregate",
-        timeoutMs: 7_200_000, // 2h（2026-10-26 用户裁决：全部 >1h；S-4 原 20min 短墙钟经用户显式覆盖）
-        returnMeta: true,
+        name: "aggregate",
       });
       recordCall(buildCallRecord({
         batch: batchIndex, round, role: "aggregator", name: "aggregate",
         model: AGG_MODEL, prompt: retryPrompt, promptMode: null, meta: aggRaw,
       }));
-      aggValue = aggRaw?.value ?? aggRaw;
+      aggValue = envValue(aggRaw);
       agg = normalizeAggregatorResult(aggValue);
       ledgerDefect = (agg && typeof agg.must_fix === "number") ? detectLedgerDefect(agg) : null;
     }
@@ -1331,12 +1283,12 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
           + "）— 声称 " + ledgerDefect.reported + " 条"
           + (ledgerDefect.channel === "must-fix" ? "（adjudication=evidence 口径）" : "去重条目")
           + " 但只提供 " + ledgerDefect.provided + " 条台账（不允许只有数字或只写 markdown 表），条目无法分派与覆盖校验，继续执行会让残留条目静默消失"
-          + (aggRaw && typeof aggRaw === "object" && aggRaw.error ? " — " + aggRaw.error : "")
+          + (aggRaw && typeof aggRaw === "object" && aggRaw.ok === false ? " — " + envelopeErrorMessage(aggRaw) : "")
           + "。恢复动作：重跑 workflow；或换聚合模型 / 检查 aggregator 输出是否按 prompt 返回 "
           + (ledgerDefect.channel === "must-fix" ? "must_fix_ids（每条 must-fix 表行一个条目，must_fix 只计 evidence 行；确无 evidence 条目时显式返回 must_fix: 0）" : "suggestion_ids（每条去重 suggestion 一个条目；确实没有 suggestion 时显式返回 suggestion: 0 + suggestion_ids: []）");
       } else {
         finalMessage = "Batch " + batchIndex + " round " + round + ": aggregator 失败（重试后仍无效）"
-          + (aggRaw && typeof aggRaw === "object" && aggRaw.error ? " — " + aggRaw.error : "");
+          + (aggRaw && typeof aggRaw === "object" && aggRaw.ok === false ? " — " + envelopeErrorMessage(aggRaw) : "");
       }
       batchIndex = BATCHES.length + 1; // 终止外层循环
       break;
@@ -1355,7 +1307,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
     writeAnalysisJson(roundDir + "/aggregated.json", buildAggregatedDoc(agg, { round, batch: batchIndex }));
     // 最近一次聚合报告路径：all-clean 轮不聚合（round-1
     // 目录无 aggregated.md），残留 continue 后下轮对账段需回溯到最近存在的报告。
-    state.lastAggPath = (typeof agg.report_file === "string" && agg.report_file.trim()) || (roundDir + "/aggregated.md");
+    state.lastAggPath = (typeof agg?.report_file === "string" && agg.report_file.trim()) || (roundDir + "/aggregated.md");
     state.lastAggRound = round; // S-3：对账段标注报告轮号（与 fixResult 轮号可能不同轮）
 
     // rfl 打分落盘（tier-1 6.6，T7）：aggregator 顺手输出的弱信号 scores（reviewer
@@ -1793,7 +1745,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
       prompt: buildFixPrompt({
         header: "Fix round " + round + " (batch " + batchIndex + ", group " + g.id + "/" + fixGroups.length + ")",
         groupDocPath: fixerDocPath(g, gi + 1),
-        reportPath: typeof agg.report_file === "string" ? agg.report_file : "",
+        reportPath: typeof agg?.report_file === "string" ? agg.report_file : "",
         fixPrompt,
         commitInstr,
         caution: agg.fixes_caution && agg.fixes_caution.length ? agg.fixes_caution : [],
@@ -1802,10 +1754,8 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
       // S4：fixAgent = agentRef 路径（主线程按路径加载 + frontmatter model 传播）；
       // 未传保持现状（通用 subagent + 内联 fixPrompt）。
       model: MODEL,
-      description: ((FIX_DEF && FIX_DEF.name) || "fix") + "-" + g.id,
-      // fix 不设 timeoutMs = 不限时（execute-options-mapper: undefined/<=0 → 不设超时）。
-      // 带写操作（改项目代码）可能很久（大重构/多文件），不应被墙钟超时打断。
-      returnMeta: true,
+      name: ((FIX_DEF && FIX_DEF.name) || "fix") + "-" + g.id,
+      // 不限时（ADR-0190：任务级墙钟已废除；带写操作可能很久，挂死由用户手动停止收终）。
       ...(FIX_DEF && FIX_DEF.path ? { agent: FIX_DEF.path } : {}),
     }));
     // 分批并行（FIXER_CONCURRENCY 组一批，批间串行）；fixRaws 与 groupCalls 一一对应。
@@ -1815,9 +1765,9 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
     for (let fi = 0; fi < groupCalls.length; fi += FIXER_CONCURRENCY) {
       const chunk = groupCalls.slice(fi, fi + FIXER_CONCURRENCY);
       log("  fix batch " + (Math.floor(fi / FIXER_CONCURRENCY) + 1) + "/" + Math.ceil(groupCalls.length / FIXER_CONCURRENCY)
-        + ": " + chunk.map((c) => c.description).join(", "));
+        + ": " + chunk.map((c) => c.name).join(", "));
       try {
-        const part = await Promise.all(chunk.map((call) => failFastAgent(call, call.description)));
+        const part = await Promise.all(chunk.map((call) => failFastAgent(call, call.name)));
         fixRaws.push(...part);
       } catch (e) {
         // 结构化终止（MF-3）：与 review 路径同语义——结构化返回是必须满足的前提，
@@ -1839,26 +1789,26 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
     for (let i = 0; i < fixRaws.length; i++) {
       recordCall(buildCallRecord({
         batch: batchIndex, round, role: "fixer",
-        name: groupCalls[i].description, model: MODEL, prompt: groupCalls[i].prompt, promptMode: null, meta: fixRaws[i],
+        name: groupCalls[i].name, model: MODEL, prompt: groupCalls[i].prompt, promptMode: null, meta: fixRaws[i],
       }));
     }
 
-    // returnMeta 信封经 failFastAgent 过滤（error 形态已在上方 catch 终判），此处只对
+    // 失败信封经 failFastAgent 过滤（ok:false 已在上方 catch 终判），此处只对
     // value 做 parseResult；各组逐个检查后合并（单组时与旧单 fixer 行为等价）。
     const perGroupResults = [];
     for (let gi = 0; gi < fixRaws.length; gi++) {
       const raw = fixRaws[gi];
-      const fxOne = parseResult(raw.value);
+      const fxOne = parseResult(envValue(raw));
       const rOne = fxOne ? normalizeFixResult(fxOne) : null;
       if (!rOne) {
         // value 解析失败 → 终判（弱格式降级续跑已拆除——「改动以下轮重审为权威」的
         // 续跑形态不再存在，结构化返回失败即终止，由上游修环境后重跑）。
-        log("Fix agent result invalid (" + groupCalls[gi].description + "), stopping.");
+        log("Fix agent result invalid (" + groupCalls[gi].name + "), stopping.");
         batchRounds.push({ round, mustFix, suggestion, agents: agentRoundResults, modifiedFiles: [], phaseTimings, critical: roundCritical });
         state.batches.push({ index: batchIndex, name: BATCH_NAMES[batchIndex - 1], rounds: batchRounds });
         saveState(state);
         terminated = "fix-failure";
-        finalMessage = "Batch " + batchIndex + " round " + round + ": fix agent 结果无效 (" + groupCalls[gi].description + ")"
+        finalMessage = "Batch " + batchIndex + " round " + round + ": fix agent 结果无效 (" + groupCalls[gi].name + ")"
           + "；部分组改动可能已留在工作区（未提交），恢复动作：git status 检查后手动 add+commit 或重跑 workflow";
         batchIndex = BATCHES.length + 1;
         break;
@@ -1961,12 +1911,11 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
                 "失败命令：git " + commitPlan.addArgs.join(" ") + " && git " + commitPlan.commitArgs.join(" "),
                 "报错输出：" + errMsg.slice(0, 4000),
               ].join("\n"),
-              description: "commit-env-fix-b" + batchIndex + "-r" + round,
+              name: "commit-env-fix-b" + batchIndex + "-r" + round,
               model: MODEL,
-              timeoutMs: 7_200_000, // 2h（2026-10-26 用户裁决：agent 墙钟全部 >1h）
-              returnMeta: true,
             });
-            envNote = envRaw && typeof envRaw.value === "string" ? envRaw.value : "";
+            const envText = envValue(envRaw);
+            envNote = typeof envText === "string" ? envText : "";
             log("env-fix agent replied: " + envNote.slice(-200));
           } catch (envErr) {
             envNote = "env-fix agent failed: " + (envErr && envErr.message ? envErr.message : String(envErr));
@@ -2026,12 +1975,13 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
               askRepairAgent: (attemptNo, prompt) =>
                 agent({
                   prompt,
-                  description: "commit-content-fix-b" + batchIndex + "-r" + round + "-a" + attemptNo,
+                  name: "commit-content-fix-b" + batchIndex + "-r" + round + "-a" + attemptNo,
                   model: MODEL,
                   schema: commitRepairSchema,
-                  timeoutMs: 7_200_000, // 2h（2026-10-26 用户裁决：agent 墙钟全部 >1h）
-                  returnMeta: true,
-                }).then((raw) => (raw && !raw.error && raw.value !== undefined ? raw.value : undefined)),
+                }).then((raw) => {
+                  const v = envValue(raw);
+                  return v === undefined ? undefined : v;
+                }),
               log,
             });
             if (repairOutcome.outcome !== "repaired") {

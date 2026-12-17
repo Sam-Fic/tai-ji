@@ -26,11 +26,11 @@ import type { ExecuteOptions } from "../assembly/types.ts";
 /** 纯函数：ExecuteOptions（chat 域执行选项）→ 合流任务声明 AgentCallOpts。无副作用、幂等。 */
 export function executeOptionsToEngineTaskSpec(opts: ExecuteOptions): AgentCallOpts {
   return {
-    prompt: opts.task,
+    prompt: opts.taskPrompt,
     ...identityFields(opts),
     ...budgetFields(opts),
     ...deliveryFields(opts),
-    // 运行期字段（signal/ctxModel）不入声明——归 RunContext（port.ts 删字段去向）。
+    // 运行期字段（signal/ctxModel）不入声明——归 EngineRunContext（port.ts 删字段去向）。
   };
 }
 

@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { EngineSdkError, ENGINE_PROTOCOL_VERSION, type AgentEvent, type EngineCapabilities, type EngineHandleData, type InitializeParams, type ProbeReport, type SessionView, type UiRequest, type UiResponse } from '@zhushanwen/subagent-engine-sdk'
 import { PiEngine, type PiEngineDeps } from '../pi-engine.ts'
-import { type AgentCallOpts, type EngineHandle, type EnginePort, type EngineRunResult, type RunContext } from '../port-types.ts'
+import { type AgentCallOpts, type EngineHandle, type EnginePort, type EngineRunResult, type EngineRunContext } from '../port-types.ts'
 import { killAllActiveChildren, type SpawnRunCallbacks, type SpawnRunParams, type SpawnRunResult, assertSchemaEnforcementArmed, type SchemaArmingInput } from '../spawn-runner.ts'
 import { registerActiveChild, unregisterActiveChild } from '../active-children.ts'
 import { PI_ADAPTER_VERSION, PI_ENGINE_ID, SCHEMA_ENV_VAR } from '../constants.ts'
@@ -150,7 +150,7 @@ describe("pi-engine", () => {
   /** 测试宿主注入的权威 sessionDir（ctx.sessionDir 缺失即 fail-fast，直构 ctx 必带）。 */
   const HOST_SESSION_DIR = "/host/agent-dir/subagents/test-proj/sessions";
 
-  const baseCtx: RunContext = { taskId: "run-e1", sessionDir: HOST_SESSION_DIR };
+  const baseCtx: EngineRunContext = { taskId: "run-e1", sessionDir: HOST_SESSION_DIR };
 
   /** 驱动 fake executor 的标准回调序列并 resolve（askUser 可选触发）。 */
   async function settleRun(cap: Captured, result: SpawnRunResult, opts: { askUser?: boolean } = {}): Promise<void> {
@@ -431,7 +431,7 @@ describe("pi-engine", () => {
 
     it("ctx.sessionDir 缺失 → engine_not_found fail-fast（附宿主接线恢复指引），不进 spawn", async () => {
       const { engine, captured } = makeEngine();
-      const ctx: RunContext = { taskId: "run-sd-missing" };
+      const ctx: EngineRunContext = { taskId: "run-sd-missing" };
       await expect(engine.run(baseTask, ctx)).rejects.toMatchObject({
         code: "engine_not_found",
       });
@@ -796,7 +796,7 @@ describe("server", () => {
       id: "pi",
       capabilities: vi.fn((): EngineCapabilities => ({ ...CAPABILITIES })),
       probe: vi.fn(async (): Promise<ProbeReport> => ({ ...PROBE_REPORT })),
-      run: vi.fn(async (_task: AgentCallOpts, _ctx: RunContext): Promise<EngineRunResult> => {
+      run: vi.fn(async (_task: AgentCallOpts, _ctx: EngineRunContext): Promise<EngineRunResult> => {
         return { handle: { data: { ...HANDLE } }, outcome: { ...FAKE_OUTCOME } };
       }),
       read: vi.fn(async (): Promise<SessionView> => ({ ...SESSION_VIEW })),
@@ -1024,11 +1024,11 @@ describe("server", () => {
 
   // ── run 协议载荷还原 + 事件/反向通道 ──
 
-  describe("run：协议载荷 → 本地 AgentCallOpts/RunContext", () => {
+  describe("run：协议载荷 → 本地 AgentCallOpts/EngineRunContext", () => {
     it("全字段还原：ctx.model 合回 task、ctxModel 解析、streamMode、反向通道、事件 seq 单调、终态拆包", async () => {
-      let captured: { task: AgentCallOpts; ctx: RunContext } | undefined;
+      let captured: { task: AgentCallOpts; ctx: EngineRunContext } | undefined;
       const engine = makeEngine({
-        run: vi.fn(async (task: AgentCallOpts, ctx: RunContext): Promise<EngineRunResult> => {
+        run: vi.fn(async (task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult> => {
           captured = { task, ctx };
           ctx.onHandleReady?.({ sessionRef: HANDLE.sessionRef });
           ctx.onEvent?.({ type: "text_delta", delta: "你好" } satisfies AgentEvent);
@@ -1076,7 +1076,7 @@ describe("server", () => {
       expect(p2).toMatchObject({ runId: "run-1", seq: 2, event: { type: "message_end" } });
 
       // 本地全量 task 还原（ctx.model/cwd 合回；task 其余字段透传——含 [D1] wire
-      // task.schema 本体直通）+ RunContext 断言
+      // task.schema 本体直通）+ EngineRunContext 断言
       expect(captured?.task).toEqual({
         prompt: "做点什么",
         denyTools: ["bash"],
@@ -1122,7 +1122,7 @@ describe("server", () => {
       // host/handleReady 反向请求必须先于事件到达（§3.4 不变量 3 帧序证据）
       expect(sink.frames.indexOf(ready)).toBeLessThan(sink.frames.indexOf(ev1));
 
-      // 终态应答：进程内 {data} 包装拆掉（协议 RunResult.handle = EngineHandleData 本体）
+      // 终态应答：进程内 {data} 包装拆掉（协议 EngineRunWireResult.handle = EngineHandleData 本体）
       const resp = await sink.waitFor(
         (f) => f.id === 2 && (f.result !== undefined || f.error !== undefined),
         "run response",
@@ -1165,12 +1165,12 @@ describe("server", () => {
           `run#${i}`,
         );
         expect(resp.error, `ctxModel=${JSON.stringify(ref)} 不应报错`).toBeUndefined();
-        const ctx = (engine.run as Mock).mock.calls[i]?.[1] as RunContext;
+        const ctx = (engine.run as Mock).mock.calls[i]?.[1] as EngineRunContext;
         expect(ctx.ctxModel, `ctxModel=${JSON.stringify(ref)} 应归一为 undefined`).toBeUndefined();
       }
     });
 
-    it("[F6] ctx.sessionRootId 缺省 → 还原后的 RunContext 无该键（additive 语义，归属键缺省不注入）", async () => {
+    it("[F6] ctx.sessionRootId 缺省 → 还原后的 EngineRunContext 无该键（additive 语义，归属键缺省不注入）", async () => {
       const engine = makeEngine();
       const { server, sink } = makeServer(engine);
       await request(server, sink, 0, "initialize", INIT_PARAMS);
@@ -1179,15 +1179,15 @@ describe("server", () => {
         task: { prompt: "p" },
         ctx: { poolKey: "shared", cwd: "/w" },
       });
-      const ctx = (engine.run as Mock).mock.calls[0]?.[1] as RunContext;
+      const ctx = (engine.run as Mock).mock.calls[0]?.[1] as EngineRunContext;
       expect(ctx).not.toHaveProperty("sessionRootId");
     });
 
     it("cancel：活跃 run 的 signal 被 abort（reason 透传）；收尾后 cancel 幂等 ok；迟到事件 seq 回落 0", async () => {
-      let capturedCtx: RunContext | undefined;
+      let capturedCtx: EngineRunContext | undefined;
       let release!: (value: EngineRunResult) => void;
       const engine = makeEngine({
-        run: vi.fn((_task: AgentCallOpts, ctx: RunContext): Promise<EngineRunResult> => {
+        run: vi.fn((_task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult> => {
           capturedCtx = ctx;
           return new Promise<EngineRunResult>((resolve) => {
             release = resolve;
@@ -1231,7 +1231,7 @@ describe("server", () => {
     it("非 chat run：run 前绑定 askUser 等待体（host/askUser 载荷 {runId, request}），run 结束解绑", async () => {
       let release!: (value: EngineRunResult) => void;
       const engine = makeEngine({
-        run: vi.fn((_task: AgentCallOpts, _ctx: RunContext): Promise<EngineRunResult> =>
+        run: vi.fn((_task: AgentCallOpts, _ctx: EngineRunContext): Promise<EngineRunResult> =>
           new Promise<EngineRunResult>((resolve) => {
             release = resolve;
           })),
@@ -1265,7 +1265,7 @@ describe("server", () => {
     it("chat run：同走 per-run 绑定（[H1 U3] 每轮一进程，run 结束解绑）；recordId 锚定镜像帧", async () => {
       let release!: (value: EngineRunResult) => void;
       const engine = makeEngine({
-        run: vi.fn((_task: AgentCallOpts, _ctx: RunContext): Promise<EngineRunResult> =>
+        run: vi.fn((_task: AgentCallOpts, _ctx: EngineRunContext): Promise<EngineRunResult> =>
           new Promise<EngineRunResult>((resolve) => {
             release = resolve;
           })),
@@ -1288,7 +1288,7 @@ describe("server", () => {
       expect(handler).toBeTypeOf("function");
 
       // 会话形态轮 ctx.resume 透传（引擎读端锚定 recordId）
-      const ctx = (engine.run as Mock).mock.calls[0]![1] as RunContext;
+      const ctx = (engine.run as Mock).mock.calls[0]![1] as EngineRunContext;
       expect(ctx.resume).toEqual({ recordId: "rec-chat-9" });
 
       // run 期间 askUser 等待体可用（per-run 绑定与 one-shot 同构——chat 轮短命 run）

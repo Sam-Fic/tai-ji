@@ -83,8 +83,10 @@ export function buildAppQuery(windowId: string, sessionId?: string): URLSearchPa
  * crash.html 是 packages/renderer/public/ 下的静态文件（vite 拷入 renderer/dist，
  * electron-builder files 已含该目录，零打包白名单改动），各形态均经 loadFile 从
  * file: 静态文件加载（候选解析见 pickExistingCrashPageFile：prod/E2E 用产物、dev 用
- * 源文件）——dev 不走 vite http 伺服，因崩溃同拍向 http URL 发起 loadURL 会撞
- * Chromium 内部 CHECK（SIGTRAP 杀 main，2026-11-30 真机实测，file: 同拍安全）。
+ * 源文件）——dev 不走 vite http 伺服，因向 http URL 发起 loadURL 会撞 Chromium 内部
+ * CHECK（SIGTRAP 杀 main，2026-11-30 真机实测）；且崩溃同拍发起 file: 加载同样撞
+ * CHECK（Electron Framework + 0x20b9b14 三次同址，见 showStaticErrorPage 延拍说明），
+ * 错误页加载一律延拍一拍。
  * 页面与重试目标同属应用源，同源导航放行，重试链路成立。
  * logsDir / retryUrl 经 query 传入，页面 JS 从 location.search 读取（见 crash.html）。
  */
@@ -201,6 +203,13 @@ async function loadWindowContent(
  * http（用户点击时刻距崩溃已定性，无崩溃同拍竞态），均过 will-navigate 白名单。
  * did-navigate 监听确认导航成功后记日志 + 登记清单 recovered 行（用户手动重试是唯一
  * 恢复通道，无自动重试）。
+ *
+ * 加载延拍（fix-taiji-crash F3 / Stage 0）：本函数在 render-process-gone 同拍被调，
+ * 同拍向刚崩溃的 webContents 发起同源 file: 加载会撞 Electron 42.3.3 Chromium 内部
+ * CHECK（Electron Framework + 0x20b9b14，12-03/10/12 三次同址，main 连带崩溃应用全灭）。
+ * 因此取证（日志 + 登记清单 + 窗口按钮恢复）同步完成后，导航延拍至下一事件循环轮次
+ * （setImmediate——执行次序边界非定时器，ADR-0190）发起；延拍窗口内窗口被销毁则
+ * isDestroyed 守卫跳过，零外抛。
  */
 // 错误页态窗口集：renderer 已死、自绘 chrome 不可用——mac 恢复系统窗口按钮兜底
 // （branch-review must-fix：setWindowButtonVisibility(false) 后错误页失去全部窗口控制），
@@ -232,33 +241,40 @@ function showStaticErrorPage(
   const isE2E = process.env.TAIJI_E2E === '1'
   const query = buildErrorPageQuery(logsDir, retryUrl)
   const crashPageFile = pickExistingCrashPageFile(isE2E, isDev)
+  // 延拍窗口（setImmediate 回调）：只含导航发起这一件事。取证已在上文同步完成；
+  // isDestroyed 守卫覆盖「回调返回后、延拍执行前窗口被销毁」的竞态，安全跳过零外抛。
   if (crashPageFile) {
     // 静态文件形态（file: 源；与重试目标同属应用源，重试导航同源放行）。
-    // dev 也走 file:——崩溃同拍向 http URL 发起 loadURL 会撞 Chromium 内部 CHECK
-    // （SIGTRAP 杀 main，2026-11-30 真机实测 dev-only：file: 同拍安全、延迟 http 安全），
-    // 故 dev 不再从 vite dev server 伺服错误页。
-    void win
-      .loadFile(crashPageFile, { query })
-      .catch((err: unknown) => {
-        mainLogger.warn('[window] failed to load static error page file', {
-          windowId,
-          error: err instanceof Error ? err.message : String(err),
+    // dev 也走 file: 非 vite http——向 http URL 发起 loadURL 会撞 Chromium 内部 CHECK
+    // （SIGTRAP 杀 main，2026-11-30 真机实测）。
+    setImmediate(() => {
+      if (win.isDestroyed()) return
+      void win
+        .loadFile(crashPageFile, { query })
+        .catch((err: unknown) => {
+          mainLogger.warn('[window] failed to load static error page file', {
+            windowId,
+            error: err instanceof Error ? err.message : String(err),
+          })
         })
-      })
+    })
   } else {
     // 极端兑底（两个候选文件全缺失——常规检出不可达，prod 形态即产物损坏）：
-    // **不向 http URL 加载**——崩溃同拍 http loadURL 会撞 Chromium 内部 CHECK
-    // （SIGTRAP 杀 main，见上注），错误页链自身把 main 杀掉比白屏严重得多。
-    // 退化为一页纯文本 data: 提示（data: 同拍加载安全——本改造前的旧形态即 data:；
-    // 兑底场景无重试按钮，指引重启）。失败只 warn 留痕，无任何自动重试（ADR-0122）。
-    void win
-      .loadURL(CRASH_FALLBACK_DATA_URL)
-      .catch((err: unknown) => {
-        mainLogger.warn('[window] failed to load fallback data-url error page', {
-          windowId,
-          error: err instanceof Error ? err.message : String(err),
+    // **不向 http URL 加载**——向刚崩溃的窗口发起 http loadURL 会撞 Chromium 内部
+    // CHECK（SIGTRAP 杀 main，见上注），错误页链自身把 main 杀掉比白屏严重得多。
+    // 退化为一页纯文本 data: 提示（同样延拍；兑底场景无重试按钮，指引重启）。
+    // 失败只 warn 留痕，无任何自动重试（ADR-0122）。
+    setImmediate(() => {
+      if (win.isDestroyed()) return
+      void win
+        .loadURL(CRASH_FALLBACK_DATA_URL)
+        .catch((err: unknown) => {
+          mainLogger.warn('[window] failed to load fallback data-url error page', {
+            windowId,
+            error: err instanceof Error ? err.message : String(err),
+          })
         })
-      })
+    })
   }
 
   const onDidNavigate = (_e: unknown, url: string): void => {

@@ -54,6 +54,8 @@ import {
 } from "@zhushanwen/subagent-core";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 
+import { collapseToSingleLine } from "../workflow2/untrusted-text.ts";
+
 const logger = getLogger("injector");
 
 /** 清单条目最小契约：name（去重键 + 码点序排序键）+ path（<location> 注入，发现层填充）。 */
@@ -148,6 +150,12 @@ export function createResourceListInjector<TEntry extends ResourceListEntry>(
 	 * 「确实没有」，roots 清单供自救；invalids 随空态段具名呈现（D4-3——条目为零
 	 * 与存在损坏文件两个事实同段）；emptyGuide（若有）随空态段注入——纪律与
 	 * 清单在场与否无关。非空路径 format 输出原样缓存（invalids 缺省逐字节零变更）。
+	 *
+	 * 条目文本在这里过单行化：name/path/invalid 的 path·reason 全部源出磁盘文件名
+	 * 与错误消息（仓库内容 = 不可信输入），换行能造出顶格指令行。XML 实体转义不在此
+	 * 做——渲染层 core escapeXml 是转义单点，这再转一次会变成双重转义。agent 条目的
+	 * description 同属不可信文本，但它的字段归 assemble 委派方（core discoverAgents）
+	 * 持有，本工厂只看得到 name/path。
 	 */
 	function setCache(
 		result: ResourceDiscoveryResult<TEntry> | null,
@@ -158,7 +166,17 @@ export function createResourceListInjector<TEntry extends ResourceListEntry>(
 			injectionCache = null;
 			return;
 		}
-		const rendered = config.format(result.entries, result.invalids);
+		const rendered = config.format(
+			result.entries.map((entry) => ({
+				...entry,
+				name: collapseToSingleLine(entry.name),
+				path: collapseToSingleLine(entry.path),
+			})),
+			result.invalids.map((invalid) => ({
+				path: collapseToSingleLine(invalid.path),
+				reason: collapseToSingleLine(invalid.reason),
+			})),
+		);
 		injectionCache = rendered !== ""
 			? rendered
 			: formatEmptyResourceList(

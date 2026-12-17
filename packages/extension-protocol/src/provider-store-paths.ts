@@ -15,7 +15,7 @@
  *   - provider-instances.json：`<dataDir>/provider-instances.json`——provider 实例
  *     定义与凭据（同一内置 provider 多账号共存，provider-instances 设计）。写侧 =
  *     runtime ProviderInstancesStore（唯一写方，零 pi 文件写入不变量 R7/R8）；读侧 =
- *     provider-live-sync 扩展 catalog-bridge（工厂期注册实例 provider）。
+ *     provider-live-sync 扩展实例桥（工厂期注册实例 provider）。
  *   - remote-config/<domain>.json：`<dataDir>/remote-config/<domain>.json`——taiji 远程
  *     配置域缓存 envelope。写侧 = runtime remote-config-fetch（拉取器唯一写方）；读侧 =
  *     provider-live-sync 扩展（provider-model-metadata 域，附加段 provider 实例的模型源）。
@@ -88,7 +88,7 @@ export function getQuotaCachePath(dataDir: string): string {
  *
  * @param dataDir taiji 数据根目录（runtime 传 getDataDir()；pi 子树传
  *   dirname(getAgentDir())——托管形态 agentDir = `<dataDir>/agent`；读侧入口判
- *   TAIJI_AGENT_DATA_DIR 缺失即零文件访问零注册，catalog-bridge 同型门）
+ *   TAIJI_AGENT_DATA_DIR 缺失即零文件访问零注册，实例桥同型门）
  */
 export function getProviderInstancesPath(dataDir: string): string {
   return joinPath(dataDir, PROVIDER_INSTANCES_FILENAME)

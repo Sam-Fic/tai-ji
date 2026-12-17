@@ -131,8 +131,8 @@ function makeController(initial: Map<string, Message[]> = new Map()) {
 describe('createChangeSetController — changeSetStatuses / get / set + key 编码', () => {
   it('初始 changeSetStatuses 为空 Map，getChangeSetStatus 返回 undefined', () => {
     const { controller } = makeController()
-    expect(controller.changeSetStatuses.value).toBeInstanceOf(Map)
-    expect(controller.changeSetStatuses.value.size).toBe(0)
+    expect(typeof controller.changeSetStatuses.get).toBe('function') // [W3] KeyedShallowMap 容器
+    expect(controller.changeSetStatuses.size).toBe(0)
     expect(controller.getChangeSetStatus('s1', 'm1')).toBeUndefined()
   })
 
@@ -140,7 +140,7 @@ describe('createChangeSetController — changeSetStatuses / get / set + key 编�
     const { controller } = makeController()
     controller.setChangeSetStatus('s1', 'm1', 'ready')
     expect(controller.getChangeSetStatus('s1', 'm1')).toBe('ready')
-    expect(controller.changeSetStatuses.value.size).toBe(1)
+    expect(controller.changeSetStatuses.size).toBe(1)
   })
 
   it('key 编码 `${sessionId}:${messageId}`：同 messageId 不同 session 各自独立', () => {
@@ -150,18 +150,17 @@ describe('createChangeSetController — changeSetStatuses / get / set + key 编�
 
     expect(controller.getChangeSetStatus('s1', 'm1')).toBe('ready')
     expect(controller.getChangeSetStatus('s2', 'm1')).toBe('resolved')
-    expect(controller.changeSetStatuses.value.size).toBe(2)
+    expect(controller.changeSetStatuses.size).toBe(2)
     // 内部 key 形态校验
-    expect([...controller.changeSetStatuses.value.keys()]).toEqual(['s1:m1', 's2:m1'])
+    expect([...controller.changeSetStatuses.keys()]).toEqual(['s1:m1', 's2:m1'])
   })
 
-  it('setChangeSetStatus 不可变写：整体替换 changeSetStatuses.value', () => {
+  it('setChangeSetStatus 单键写：容器引用恒定（KeyedShallowMap），仅该 key 槽位推进', () => {
     const { controller } = makeController()
     controller.setChangeSetStatus('s1', 'm1', 'ready')
-    const before = controller.changeSetStatuses.value
+    const before = controller.changeSetStatuses
     controller.setChangeSetStatus('s1', 'm1', 'resolved')
-    const after = controller.changeSetStatuses.value
-    expect(after).not.toBe(before) // 新 Map 引用
+    expect(controller.changeSetStatuses).toBe(before) // [W3] 容器引用恒定（单键隔离容器）
     expect(controller.getChangeSetStatus('s1', 'm1')).toBe('resolved')
   })
 })
@@ -207,7 +206,7 @@ describe('createChangeSetController — applyFileChanges messageId 命中/未命
     controller.applyFileChanges('ghost', 'm1', [fc('a.ts')], 'accumulating', false)
     expect(messages.value.has('ghost')).toBe(false)
     // changeSetStatus 也不应记录（early return 在记 status 之前）
-    expect(controller.changeSetStatuses.value.size).toBe(0)
+    expect(controller.changeSetStatuses.size).toBe(0)
   })
 
   it('messageId 未命中 fallback 时 status key 仍用传入的 messageId（按源码实际行为锁定）', () => {
@@ -215,7 +214,7 @@ describe('createChangeSetController — applyFileChanges messageId 命中/未命
     controller.applyFileChanges('s1', 'mFallback', [fc('a.ts')], 'ready', true)
     // status 记在传入的 messageId key 上（与 fileChanges 落地的 message.id 可能不一致——源码设计）
     expect(controller.getChangeSetStatus('s1', 'mFallback')).toBe('ready')
-    expect([...controller.changeSetStatuses.value.keys()]).toEqual(['s1:mFallback'])
+    expect([...controller.changeSetStatuses.keys()]).toEqual(['s1:mFallback'])
   })
 })
 
@@ -273,7 +272,7 @@ describe('createChangeSetController — applyFileChanges isFullSet 全集替换 
     const { controller } = makeController(new Map([['s1', [assistantMsg('m1')]]]))
     controller.applyFileChanges('s1', 'm1', [fc('a.ts')], 'ready', true)
     expect(controller.getChangeSetStatus('s1', 'm1')).toBe('ready')
-    expect([...controller.changeSetStatuses.value.keys()]).toEqual(['s1:m1'])
+    expect([...controller.changeSetStatuses.keys()]).toEqual(['s1:m1'])
   })
 })
 
@@ -358,7 +357,7 @@ describe('createChangeSetController — applyFileChanges 单向检查（W18 纵�
     const { controller } = makeController(new Map([['s1', [assistantMsg('m1')]]]))
     controller.applyFileChanges('s1', 'm1', [fc('a.ts')], 'accumulating', false)
     expect(controller.getChangeSetStatus('s1', 'm1')).toBe('accumulating')
-    expect(controller.changeSetStatuses.value.size).toBe(1)
+    expect(controller.changeSetStatuses.size).toBe(1)
   })
 })
 
@@ -414,14 +413,13 @@ describe('createChangeSetController — markChangeSetsSuperseded resolved 豁免
     expect(controller.getChangeSetStatus('s11', 'm1')).toBe('ready') // 不受影响
   })
 
-  it('无匹配 changeSet：引用稳定（changed=false 不替换）', () => {
+  it('无匹配 changeSet：零键变化（s2 条目原值保持）', () => {
     const { controller } = makeController()
     controller.setChangeSetStatus('s2', 'm1', 'ready') // 不在 s1
-    const before = controller.changeSetStatuses.value
 
     controller.markChangeSetsSuperseded('s1') // s1 无 changeSet
 
-    expect(controller.changeSetStatuses.value).toBe(before) // 引用未变
-    expect(controller.getChangeSetStatus('s2', 'm1')).toBe('ready')
+    expect(controller.getChangeSetStatus('s2', 'm1')).toBe('ready') // 原值保持
+    expect(controller.changeSetStatuses.size).toBe(1)
   })
 })

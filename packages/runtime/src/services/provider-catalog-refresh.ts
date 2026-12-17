@@ -210,7 +210,7 @@ function newerEntry(a?: OverlayEntry, b?: OverlayEntry): OverlayEntry | undefine
 }
 
 /**
- * overlay 对某 provider 的数据状态（D5 三态语义）。
+ * overlay 对某 provider 的数据状态（D5 三态语义，**展示侧 / base provider 路径判据**）。
  *
  * 旧 getCatalogOverlayModels 把四种情况（无条目/文件损坏/staleness 过滤/空 models）
  * 全折叠成 []，导致「从未见过」与「见过但过期」不可区分——后者是远程的明确否定信号
@@ -218,28 +218,95 @@ function newerEntry(a?: OverlayEntry, b?: OverlayEntry): OverlayEntry | undefine
  * 三态正是要把这个歧义拆开：
  *
  * - fresh（见过且新鲜）：lastModified 晚于快照 catalogGeneratedAt（或旧格式无
- *   lastModified 字段，不过滤）→ models 参与「快照 ⊕ overlay」合并，参与默认模型
- *   合法性判定，overlay-only 模型合法
+ *   lastModified 字段，不过滤——展示侧 legacy 口径）→ models 参与「快照 ⊕ overlay」
+ *   合并，参与默认模型合法性判定，overlay-only 模型合法
  * - expired（见过但过期）：staleness 过滤（lastModified <= catalogGeneratedAt，
  *   含 404/501 落盘的 lastModified:0）→ 该条目按快照裁定，快照没有则视为无效，
  *   允许 auto-fix 修复
  * - never-seen（从未见过）：own 缓存与 pi store 均无该 provider 条目（或文件损坏）
  *   → pass-through：不改写用户 settings，原值直传 pi 由执行侧自行判定
+ *
+ * 执行侧（同 id 实例的可执行集）用的是并列的 ExecutableOverlayState：两处必须分开，
+ * 「缺 lastModified 视为 fresh」只是展示侧的 legacy 口径，pi 对这类条目恒不并入。
  */
 export type CatalogOverlayState =
   | { state: 'fresh'; models: OverlayModel[] }
   | { state: 'expired' }
   | { state: 'never-seen' }
 
-/** 取某 provider 的 overlay 三态（判定依据见 CatalogOverlayState 注释）。 */
-export function getCatalogOverlayState(providerId: string): CatalogOverlayState {
-  const { own, pi } = loadOverlay()
-  const entry = newerEntry(own.entries[providerId], pi.entries[providerId])
+/**
+ * overlay 对某 provider 在 **pi 执行侧**的数据状态（执行侧判据，与展示侧 CatalogOverlayState
+ * 分开——每处差异都有 pi 实装依据，混用会把 pi 未注册的模型当成可执行）：
+ *
+ * - fresh：条目 lastModified 晚于快照 catalogGeneratedAt → models 并入 pi 可执行集。
+ * - stale：条目存在（pi 落过盘）但不并入，两种原因判据不同、后果相同：
+ *   `missing-last-modified` = pi 自己的恢复相位 `isNewer` 对 undefined 恒 false
+ *   （dist/core/remote-catalog-provider.js:50-52），`remoteModels` 据此把该条目的 overlay
+ *   模型全部过滤掉（:53-55）；:96-98 注释明示这类条目「saved by an older pi, or after a
+ *   failed first request」会在下次刷新被重取。`older-than-snapshot` = lastModified 不晚于
+ *   catalogGeneratedAt（含 404/501 落盘的 0）。
+ * - unavailable：无从判定——pi store 文件缺失 / 损坏 / 无该 provider 条目。调用方必须
+ *   pass-through（不判失效、不改写 settings，交 pi 执行侧显式报错），与 base 路径的
+ *   never-seen 门同语义（data-source-registry #70）。
+ */
+export type ExecutableOverlayState =
+  | { state: 'fresh'; models: OverlayModel[] }
+  | { state: 'stale'; reason: 'missing-last-modified' | 'older-than-snapshot' }
+  | { state: 'unavailable'; cause: 'never-seen' | 'corrupt' }
+
+/**
+ * overlay 条目 → 展示侧三态（own 缓存与 pi store「新者胜」后的合并视图判据）。
+ * 执行侧另有 piOverlayStateOf（pi 自己的 isNewer 语义），两者不共用。
+ */
+function overlayStateOf(entry: OverlayEntry | undefined): CatalogOverlayState {
   if (!entry || !Array.isArray(entry.models)) return { state: 'never-seen' }
   // staleness 保护：远程条目不比内置 catalog 数据新 → 内置已覆盖，忽略（对齐 pi remoteModels）
   const generatedAt = getCatalogGeneratedAt()
   if (entry.lastModified !== undefined && entry.lastModified <= generatedAt) return { state: 'expired' }
   return { state: 'fresh', models: entry.models }
+}
+
+/** 取某 provider 的 overlay 三态（判定依据见 CatalogOverlayState 注释）：双缓存新者胜。 */
+export function getCatalogOverlayState(providerId: string): CatalogOverlayState {
+  const { own, pi } = loadOverlay()
+  return overlayStateOf(newerEntry(own.entries[providerId], pi.entries[providerId]))
+}
+
+/**
+ * overlay 条目 → pi 执行侧状态（判据对齐 pi 实装，逐条见 ExecutableOverlayState 注释）：
+ * 缺 lastModified 与 lastModified 不晚于快照时刻都不并入；条目缺失 / 文件损坏 = 无从判定。
+ */
+function piOverlayStateOf(entry: OverlayEntry | undefined): ExecutableOverlayState {
+  if (!entry || !Array.isArray(entry.models)) return { state: 'unavailable', cause: 'never-seen' }
+  if (entry.lastModified === undefined) return { state: 'stale', reason: 'missing-last-modified' }
+  if (entry.lastModified <= getCatalogGeneratedAt()) return { state: 'stale', reason: 'older-than-snapshot' }
+  return { state: 'fresh', models: entry.models }
+}
+
+/**
+ * 取某 provider 在 **pi 执行侧**的 overlay 状态：只看 pi binary 自己落盘的
+ * `<piAgentDir>/models-store.json`，不看本模块的自刷缓存（`provider-catalog-overlay.json`）。
+ *
+ * 为什么需要这条与 getCatalogOverlayState 并列的通道：两份源各自独立刷新，自刷缓存可以
+ * 领先 pi store（进 Provider 页触发 config.refreshProviderCatalogs 落盘时，pi 进程尚未刷新）
+ * ——而 pi 进程从不读自刷缓存（pi dist 里 `provider-catalog-overlay` 零命中）。用双缓存合并
+ * 视图代理同 id 实例的继承集会把它算进可执行集：默认模型裁定放行 → pi `set_model` 报
+ * `Model not found`，且 `__taiji_refresh_models__` 走 `allowNetwork:false` 救不回来（只有 pi
+ * 自己的目录刷新能把该条目带进 store）。
+ *
+ * 取数面限于**实例路径**：base provider 的默认模型裁定沿用合并视图（data-source-registry
+ * #70 的既有裁决——自刷缓存领先时同一失效形态，判据与恢复路径同上；收窄或放开该范围属 #70
+ * 的登记面，改动须同步该登记）。
+ *
+ * 自刷缓存领先时的恢复路径：pi 下一次目录刷新（RPC 启动后台刷新 / 重开会话）追上 store，
+ * taiji 侧无需动作——领先窗口内该条目只是「taiji 合并视图可见、pi 侧暂不可执行」。
+ */
+export function getPiVisibleOverlayState(providerId: string): ExecutableOverlayState {
+  const { pi } = loadOverlay()
+  // 文件损坏 = 整体不可读（parseCacheFile 折叠成空 entries），必须与「无该 provider 条目」
+  // 分型上报：两者都让调用方 pass-through，但恢复动作不同（重开 pi / 等 pi 刷新）。
+  if (pi.corrupt) return { state: 'unavailable', cause: 'corrupt' }
+  return piOverlayStateOf(pi.entries[providerId])
 }
 
 /**

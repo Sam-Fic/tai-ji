@@ -26,7 +26,7 @@ import {
   extractSessionIdFromFilename,
   type RecordManifest,
 } from '../discovery/subagents.js'
-import { resolveWorkflows } from '../discovery/workflows.js'
+import { resolveWorkflows, resolveWorkflow2Runs, workflow2RunsDirOf } from '../discovery/workflows.js'
 import type { SessionRef, WorkflowRef } from './family.js'
 
 // ============================================================
@@ -180,6 +180,8 @@ interface BuildContext {
   related: RecordManifest[]
   parentOf: Map<string, string | undefined>
   visitedRecord: Set<string>
+  /** [B11④] workflow2 runs 目录推导根（taiji dataDir；独立 pi 树缺席 = 空发现）。 */
+  agentDir: string
   /**
    * 已作为树节点（main/subagent/workflow-call）展开的 sessionFile 集合。
    *
@@ -266,14 +268,19 @@ async function attachWorkflowChildren(ctx: BuildContext, node: ExecutionTreeNode
     return
   }
 
-  // resolveWorkflows 需 sessionIdToPath（node.sessionId → sessionFile）
+  // resolveWorkflows 需 sessionIdToPath（node.sessionId → sessionFile）；[B11④] workflow2
+  // journal 直扫发现并联（runId 去重，workflow2 优先——调用链入边同源合并）。
   const sessionIdToPath = new Map<string, string>([[node.sessionId, node.sessionFile]])
   const pathToRef = new Map<string, SessionRef>()
+  const runsDir = workflow2RunsDirOf(ctx.agentDir, node.sessionId)
   let workflows: WorkflowRef[]
   try {
-    workflows = await resolveWorkflows(node.sessionId, sessionIdToPath, pathToRef)
+    const wf2Runs = await resolveWorkflow2Runs(runsDir, pathToRef)
+    const legacyRuns = await resolveWorkflows(node.sessionId, sessionIdToPath, pathToRef)
+    const seenIds = new Set(wf2Runs.map((w) => w.runId))
+    workflows = [...wf2Runs, ...legacyRuns.filter((w) => !seenIds.has(w.runId))]
   } catch {
-    workflows = [] // resolveWorkflows 容错（ES4），异常时不中断树
+    workflows = [] // 容错（ES4），异常时不中断树
   }
 
   // MF-1 跨集合去重：收集本节点已有的 subagent 直接子节点 sessionFile。call session 在新机制下
@@ -407,6 +414,7 @@ export async function buildExecutionTree(
     truncated: false,
     totalNodes: 1, // 含 root
     maxDepth: 0,
+    agentDir,
   }
 
   // root 节点：subagent root → 携带 manifest 元数据的 subagent 节点（MF-2）；否则 main 节点

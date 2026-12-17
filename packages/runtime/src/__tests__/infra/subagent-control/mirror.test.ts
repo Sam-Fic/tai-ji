@@ -314,7 +314,8 @@ describe('SubagentMirrorHub：seq 空洞 → degraded（显式标注，不静默
     const degradedFrames = published.filter((p) => p.msg.type === 'session.subagentStreamDegraded')
     expect(degradedFrames).toHaveLength(1)
     expect(degradedFrames[0].sid).toBe(MAIN_SID)
-    expect(degradedFrames[0].msg.payload).toEqual({ sessionId: MAIN_SID, recordId: REC })
+    // [B4 wire recordId→subagentId 过渡] 双键同值：subagentId 新权威键 + recordId 旧键同写
+    expect(degradedFrames[0].msg.payload).toEqual({ sessionId: MAIN_SID, subagentId: REC, recordId: REC })
 
     // 幂等：降级后到达的后续帧不重发（markDegraded 早退，rec.degraded 已置）
     hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 3, piLine({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'y' } })), 'utf8'))

@@ -1,11 +1,11 @@
 // src/port-types.ts
 //
-// EnginePort / RunContext / EngineRunResult 的引擎包契约范围——re-export shim
+// EnginePort / EngineRunContext / EngineRunResult 的引擎包契约范围——re-export shim
 // （S4 簇 1 收编：W5 迁移承接的本地镜像七符号 + server.ts 的 parseCtxModel 单源
 // 收编 SDK port-contract；本包 import 点零改写）。
 //
 // 原头注「本地镜像而非 SDK 契约」的理由已随收编消解：这是 W5/W7 双轨积累后的
-// 收编——RunContext 含 AbortSignal/回调/EngineStream 非序列化成员，SDK 侧收主
+// 收编——EngineRunContext 含 AbortSignal/回调/EngineStream 非序列化成员，SDK 侧收主
 // barrel 而非 protocol/ 子入口（protocol/ 是 semver 收窄的跨进程可序列化部分，
 // 跨进程侧经 server.ts 帧映射）。字段与 core src/execution/engine/port.ts 的
 // 漂移风险由 W10 conformance 套件继续覆盖（core 侧宿主契约不收编）。
@@ -19,7 +19,7 @@ export type {
   EngineAgentCallOpts as AgentCallOpts,
   EngineCtxModel,
   EngineStream,
-  RunContext,
+  EngineRunContext,
   EngineHandle,
   EngineRunResult,
   EnginePort,

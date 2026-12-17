@@ -193,13 +193,13 @@ export const HIDDEN_ALLOWLIST = new Map([
   ['packages/runtime/src/services/plugin-service/api/ui-api.ts:192', '插件 ui.updateHeaderAction hidden 透传（原 193，注释清理 -1）'],
   ['packages/runtime/src/services/plugin-service/api/ui-api.ts:228', '插件 ui.updateHeaderAction 方法签名 hidden 形参（跨行断言的声明行；原 229，注释清理 -1）'],
   ['packages/runtime/src/services/plugin-service/api/ui-api.ts:249', '插件 ui.updateHeaderAction 实现签名 hidden 形参（346→352 两次分支合并行号漂移同号收口；原 250，注释清理 -1）'],
-  ['packages/shared/src/protocol.ts:933', '协议 plugin headerAction 条目 hidden 字段声明（HeaderActionUpdatePayload；611→624 随 fix-chat-flow-order、624→642 随插件化分支合并加字段漂移、642→703 随 connection-datasync-ssot 协议新增类型漂移、703→712 随启动线 u-m0 协议 readiness/sessionsRecovery 四消息类型登记漂移、712→716 随 feat-compaction-closure ClientMessageType 加 setSmartContextAutoCompactThresholdRatio 与 session.compactBackground（含注释）漂移、716→720 随 composer-tray-protocol U1 views.update 载荷 placement/meta 处理代码上移漂移、720→738 随 provider-aggregation u-foundation 协议三路由 wire 帧插入漂移、738→845 随 ClientMessageType 运行时清单 CLIENT_MESSAGE_TYPES 插入（plugin.listVersions 路由对账门禁）漂移、845→846 随断言类型 export 修复注释行插入漂移、846→853 随 quota-call-refresh config.quotaCallRefresh 帧与 get/set RPC 条目插入漂移、853→858 随 edit-resend session.editAndResend 协议七处登记插入漂移、858→887 随 provider-instances 四 RPC wire 帧与 ClientMessageType 条目插入（864）叠 remote-link M1 RuntimeTargetSnapshot 可选字段（mode/hostInfo/linkStatus 含注释）插入漂移、887→893 随 chat-log T-a1 ClientMessageType 域加 client.ack（类型 + 注释）漂移、893→897 随 chat-log T-b1 ServerMessageType / ServerMessageMap 补 message.bind（类型 + 载荷 + 注释）与 session.logDump reply 字段漂移、897→901 随 chat-log T-b2 notice.append（ClientMessageMap 请求 + ServerMessageMap reply + ClientMessageType / ServerMessageType 清单）字段漂移、901→907 随 chat-log perf-batch body.subscribe（ClientMessageType / ClientMessageMap 请求 + ServerMessageType / ServerMessageMap reply + 清单）与 text_delta / thinking_delta 偏移锚字段注释漂移、907→921 随 feat-mobile-optimize 移动端视觉 parity 协议新增与 import 并集漂移、921→925 随并入 feat-session-manager（v13.1 E 档 session.revokeMessage/editAndResend 三处 @deprecated 注释〔V-12〕插入）漂移、925→933 随 desktop-remote-connect M2 runtime.remoteAccess 控制帧六处登记（类型/清单/映射/注释）漂移）'],  // document.hidden（浏览器 API）
+  ['packages/shared/src/protocol.ts:956', '协议 plugin headerAction 条目 hidden 字段声明（HeaderActionUpdatePayload；611→624 随 fix-chat-flow-order、624→642 随插件化分支合并加字段漂移、642→703 随 connection-datasync-ssot 协议新增类型漂移、703→712 随启动线 u-m0 协议 readiness/sessionsRecovery 四消息类型登记漂移、712→716 随 feat-compaction-closure ClientMessageType 加 setSmartContextAutoCompactThresholdRatio 与 session.compactBackground（含注释）漂移、716→720 随 composer-tray-protocol U1 views.update 载荷 placement/meta 处理代码上移漂移、720→738 随 provider-aggregation u-foundation 协议三路由 wire 帧插入漂移、738→845 随 ClientMessageType 运行时清单 CLIENT_MESSAGE_TYPES 插入（plugin.listVersions 路由对账门禁）漂移、845→846 随断言类型 export 修复注释行插入漂移、846→853 随 quota-call-refresh config.quotaCallRefresh 帧与 get/set RPC 条目插入漂移、853→858 随 edit-resend session.editAndResend 协议七处登记插入漂移、858→887 随 provider-instances 四 RPC wire 帧与 ClientMessageType 条目插入（864）叠 remote-link M1 RuntimeTargetSnapshot 可选字段（mode/hostInfo/linkStatus 含注释）插入漂移、887→893 随 chat-log T-a1 ClientMessageType 域加 client.ack（类型 + 注释）漂移、893→897 随 chat-log T-b1 ServerMessageType / ServerMessageMap 补 message.bind（类型 + 载荷 + 注释）与 session.logDump reply 字段漂移、897→901 随 chat-log T-b2 notice.append（ClientMessageMap 请求 + ServerMessageMap reply + ClientMessageType / ServerMessageType 清单）字段漂移、901→907 随 chat-log perf-batch body.subscribe（ClientMessageType / ClientMessageMap 请求 + ServerMessageType / ServerMessageMap reply + 清单）与 text_delta / thinking_delta 偏移锚字段注释漂移、907→921 随 feat-mobile-optimize 移动端视觉 parity 协议新增与 import 并集漂移、921→925 随并入 feat-session-manager（v13.1 E 档 session.revokeMessage/editAndResend 三处 @deprecated 注释〔V-12〕插入）漂移、925→933 随 desktop-remote-connect M2 runtime.remoteAccess 控制帧六处登记（类型/清单/映射/注释）漂移、（dev 线）933→934 随 realtime-file-refresh import FileChangedPayload 一行漂移、934→938 随 realtime-file-refresh bashtail 枝 backgroundTask.outputWatch/outputUnwatch RPC 与 backgroundTask:outputChanged 帧四处协议登记插入漂移、938→941 随并入 dev-0.13.13 双侧协议新增叠加漂移、（feat 线）933→941 随 remote-host-parity file.listDir 协议七处登记（类型/清单/映射/reply 三表 + DirListResult import，含注释）漂移、941→948 随 remote-host-parity file.readBinary / readBinaryIfChanged 协议登记漂移（file-binary import + ClientMessageType 域双条目含注释，+7）、948→956 随合并收口双侧协议段共存叠加漂移（+8））'],  // document.hidden（浏览器 API）
   ['packages/renderer/src/composables/features/settings/use-app-update-autocheck.ts:169', 'document.hidden（浏览器 API：页面可见性；166→169 随 fix-update-autocheck 恢复 ADR-0190 例外调度轴（v0.12.8 恢复版较被删前版本 runAutoCheck 注释段 +3 行）漂移，同号收口）'],
   ['packages/mobile-renderer/src/features/RunBand.vue:23', 'document.hidden（浏览器 API：页面可见性——r2-s2 T10 脉冲收敛 gate，reduced-motion 同族呈现收敛；非会话语义；22→23 随 mobile 债务 W4 openRunSettings 载荷收缩插行漂移）'],
   ['packages/mobile-renderer/src/features/RunBand.vue:25', 'document.hidden（浏览器 API：页面可见性事件同步，T10 同上；24→25 同上漂移）'],
   ['packages/ui/src/features/chat/composables/useTurnElapsed.ts:123', 'document.hidden（浏览器 API：页面可见性，计时器暂停判据）'],
   ['packages/renderer/src/boot/hidden-animation-pause.ts:46', 'document.hidden（浏览器 API：页面可见性，窗口后台化/失焦动画暂停判据；19→32 随 2026-11 [perf:animation] shouldPause 加 !document.hasFocus() 判定（失焦但可见时动画照跑，实测与风扇一致）：+13 行 = 文件头注释扩写 +10 / shouldPause 提取 +2 / 新增 blur+focus 监听 +1；32→46 随同批分支审查 S1 安装幂等改造（shouldPause/sync 提到模块作用域 + uninstall 导出）再漂 +14，同号收口）'],
-  ['packages/ui/src/features/chat/composables/useProcessAggregate.ts:318', 'document.hidden（浏览器 API：页面可见性，过程卡活动计时器暂停 / 恢复补算判据；309→318 随过程卡行锚点常量块（AGG_ROW_ANCHOR/AGG_ROW_SELECTOR，import 后 +9 行）漂移，同号收口）'],
+  ['packages/ui/src/features/chat/composables/useProcessAggregate.ts:349', 'document.hidden（浏览器 API：页面可见性，过程卡活动计时器暂停 / 恢复补算判据；309→318 随过程卡行锚点常量块（AGG_ROW_ANCHOR/AGG_ROW_SELECTOR，import 后 +9 行）漂移、318→349 随 [ro-raf 2026-12-15] useTapeScroll 的 RO 回调 rAF 调度块（syncAfterResize/scheduleRoSync + attach 改造，+31 行）漂移，同号收口）'],
   // canvas 布局 opts.hidden（节点显隐回调）
   ['packages/renderer/src/components/canvas/CanvasGraph.vue:249', 'canvas 布局 opts.hidden（节点显隐回调注入）'],
   ['packages/renderer/src/components/canvas/canvas-display.ts:229', 'canvas 布局 opts.hidden 形参声明'],
@@ -269,7 +269,7 @@ export const SURFACE_SAME_NAME_EXCLUDE = new Map([
  * IManagedSessionView → SessionSummary 的透传，非读取点）。
  */
 export const SURFACE_PASSTHROUGH_EXCLUDE = new Set([
-  'packages/runtime/src/services/session/session-summary.ts:38',
+  'packages/runtime/src/services/session/session-summary.ts:61',
 ])
 
 /**
@@ -300,9 +300,11 @@ export const SURFACE_READ_POINTS = new Map([
   // 1184→1217 随 metrics 复杂度重构漂移（handleSend 拆 resolveSourceLabel/buildCrossSendDetails/
   // armNotifyClaim/sendDispatchFailureResult 提取，handleList 拆 listScanEntries/mergeArchiveEntries/
   // filterBySearch，提取体插入同一文件前段）；1217→672 / 827→356 随 max-lines 拆分漂移
-  // （notify bridge 与 query helpers 提取至同目录独立文件）
-  ['packages/runtime/src/transport/session-manager-handler.ts:356', 'btw-address-gate'],
-  ['packages/runtime/src/transport/session-manager-handler.ts:672', 'btw-address-gate'],
+  // （notify bridge 与 query helpers 提取至同目录独立文件）；356→365 / 672→686 随 2026-12
+  // setModel 路由登记与 handleSetModel 编排（+9 / +14 行）漂移；365→366 / 686→687 随
+  // fix-mobile-ask-user 并入（E 程序摘要 notify 钩子插入）漂移，同号收口
+  ['packages/runtime/src/transport/session-manager-handler.ts:366', 'btw-address-gate'],
+  ['packages/runtime/src/transport/session-manager-handler.ts:687', 'btw-address-gate'],
   // 用途②：抑制类只读判别（W4b 收编后判别器 = session.list {surface:'btw'} 拉取缓存，
   // 入口 = btw-line-membership 模块；原 session.surfaces 派生表已按协议收缩删除）
   ['packages/renderer/src/composables/effects/useCompletionNotify.ts:59', 'suppression'],

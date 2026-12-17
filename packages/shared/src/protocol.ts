@@ -17,7 +17,9 @@ import type { Segment } from './segments'
 // 形状与「回合进行中」判定集合 SSOT 在 ./session-occupancy
 import type { SessionTurnPhase } from './session-occupancy'
 import type { PiEntry, PiMessageEntry, PiToolCallEntryForm } from './pi-entry'
-import type { FileNode } from './file-tree'
+import type { DirListResult, FileNode } from './file-tree'
+import type { FileChangedPayload } from './file-changed'
+import type { FileReadBinaryIfChangedResult, FileReadBinaryResult } from './file-binary'
 // 领域 DTO 已下沉到各自领域文件（E2 架构候选）：protocol.ts 仅保留 type→payload 映射 SSOT，
 // 领域形状（ExtensionInfo / GitStatusResult / PluginInfo …）按领域就近归属。
 import type { ExtensionInfo, RecommendedExtension, ExtensionInteractMethod, ExtensionUpgradeResult } from './extension'
@@ -42,7 +44,7 @@ import type {
 // ./quota-call-refresh，本文件仅登记 type→payload 映射
 import type { QuotaCallRefreshConfig } from './quota-call-refresh'
 import type { SubagentRecord } from './subagent'
-import type { WorkflowDag, WorkflowDagFinding, WorkflowRunEventEntry, WorkflowRunRecord } from './workflow'
+import type { WorkflowDag, WorkflowRunEventEntry, WorkflowRunRecord } from './workflow'
 import type { PiLaunchPreset, PresetUsageEntry, ThinkingLevel } from './pi-preset'
 import type { SourceDetectResult } from './migration'
 import type {
@@ -61,6 +63,8 @@ import type {
   SessionUnarchiveReply,
   SessionPurgeArchiveRequest,
   SessionPurgeArchiveReply,
+  SessionPurgeArchiveBatchRequest,
+  SessionPurgeArchiveBatchReply,
   ConfigArchivesReply,
 } from './archive'
 // codemode 域：payload/reply 形状 SSOT 在 ./codemode（codemode 设计 D1/A1，本文件仅登记
@@ -275,7 +279,7 @@ export type ClientMessageType =
   // 的归档态版本）；config.archives 拉归档列表（拉为主——打开归档视图时调用）。命名避开
   // session.restore（已承载「重开 dead session 重新 spawn pi」语义）。reply 与 request 同名
   //（payload 消费型，session.getSubagentStreamState 同模式）。
-  | 'session.archive' | 'session.unarchive' | 'session.purgeArchive' | 'config.archives'
+  | 'session.archive' | 'session.unarchive' | 'session.purgeArchive' | 'session.purgeArchiveBatch' | 'config.archives'
   | 'message.send' | 'message.abort'
   // delivery.*（投递所有权内核 D5，ADR-0046 配对）：renderer 统一提交/单条撤销/全量回收回草稿/
   // 断连重报四 RPC。submit 后内核永不拒绝（排队取代拒绝）。
@@ -351,7 +355,19 @@ export type ClientMessageType =
   // 裁决 = ①调用防陈旧，家族切换时消费侧调用）。reply pong ack。
   | 'plugin.ui.clearMount'
   | 'file.read'
+  // file.listDir：单层目录列举 RPC（remote-host-parity F4，远程目录浏览器唯一合规数据源；
+  // 任意绝对路径/~/...，相对路径拒绝，不返回文件内容）。session 无关（跨会话）。
+  | 'file.listDir'
+  // file.readBinary / file.readBinaryIfChanged：二进制字节读 RPC（remote-host-parity
+  // F18/F19/E14，图片族 + 桌面产物拉取共用一条字节通道）。归属根 = session cwd 树 ∪ 该
+  // session 存储树域（越界 out_of_scope）；字节上限 FILE_READ_BINARY_MAX_BYTES（超限
+  // too_large 不发超限帧）；IfChanged 哈希短路（unchanged 无 bytes，非法哈希 invalid_hash）。
+  | 'file.readBinary'
+  | 'file.readBinaryIfChanged'
   | 'file.tree' | 'file.tree.expand' | 'file.search' | 'file.search.cwd'
+  // artifact.ticket（remote-host-parity F9）：产物端点票据签发 RPC——经已鉴权 WS 签发，
+  // 绑定 sessionId；票据校验/撤销/轮换语义见 runtime ArtifactService。reply 同名（payload 消费型）。
+  | 'artifact.ticket'
   | 'git.diff'
   | 'file.write.create' | 'file.write.rename' | 'file.write.delete'
   | 'git.status' | 'git.stage' | 'git.unstage' | 'git.commit' | 'git.checkout' | 'git.checkoutCwd' | 'git.createBranch'
@@ -455,8 +471,11 @@ export type ClientMessageType =
   | 'aggregation.getRouteView' | 'aggregation.saveRoute' | 'aggregation.deleteRoute'
   // backgroundTask 域（docs/architecture/background-task-sidebar-view.md §3.3 D3，u-proto）：后台命令
   // 侧边栏的拉取/操作 RPC——list 拉全量并隐式把 session 加入 runtime watched 集合（D8③）；
-  // output 按字节窗口 tail 输出尾部；kill 走 D6 分支矩阵。回执/广播登记见 ServerMessageType。
+  // output 按字节窗口 tail 输出尾部；kill 走 D6 分支矩阵；outputWatch / outputUnwatch 为
+  // realtime-file-refresh E12 需求驱动订阅（打开 bashTask tab 订阅、关闭/终态退订）。回执/广播
+  // 登记见 ServerMessageType。
   | 'backgroundTask.list' | 'backgroundTask.output' | 'backgroundTask.kill'
+  | 'backgroundTask.outputWatch' | 'backgroundTask.outputUnwatch'
   // btw.*（btw-question 设计 D6，M2-a 协议根节点；W4b 线枚举帧退役）：btw 旁路线 2 个
   // 控制帧——create（建线 + fork 主会话当前进度）/ remove（关线销毁，单线级联）。
   // ack 必回（ReplyPayloadMap 两帧全登记）。发送复用 message.send（sessionId = btw 线
@@ -513,10 +532,13 @@ export type ClientMessageType =
 // 互锁：类型加成员而清单漏 → 下方完备性断言编译错（错误信息列缺失成员名）；
 // 清单写错名 → satisfies 编译错。两处同文件相邻，改类型时同屏维护清单。
 export const CLIENT_MESSAGE_TYPES = [
+  // ── artifact 域 ──
+  'artifact.ticket',
   // ── aggregation 域 ──
   'aggregation.deleteRoute', 'aggregation.getRouteView', 'aggregation.saveRoute',
   // ── backgroundTask 域 ──
   'backgroundTask.kill', 'backgroundTask.list', 'backgroundTask.output',
+  'backgroundTask.outputUnwatch', 'backgroundTask.outputWatch',
   // ── btw 域 ──
   'btw.create', 'btw.remove',
   // ── canvas 域 ──
@@ -554,8 +576,8 @@ export const CLIENT_MESSAGE_TYPES = [
   'extension.setAutoUpgrade', 'extension.toggle', 'extension.ui_response', 'extension.uninstall',
   'extension.upgrade',
   // ── file 域 ──
-  'file.read', 'file.search', 'file.search.cwd', 'file.tree', 'file.tree.expand', 'file.write.create',
-  'file.write.delete', 'file.write.rename',
+  'file.listDir', 'file.read', 'file.readBinary', 'file.readBinaryIfChanged', 'file.search', 'file.search.cwd',
+  'file.tree', 'file.tree.expand', 'file.write.create', 'file.write.delete', 'file.write.rename',
   // ── git 域 ──
   'git.checkout', 'git.checkoutCwd', 'git.commit', 'git.createBranch', 'git.diff', 'git.stage', 'git.status',
   'git.unstage',
@@ -595,6 +617,7 @@ export const CLIENT_MESSAGE_TYPES = [
   'session.migrateImage',
   'notice.append',
   'session.purgeArchive',
+  'session.purgeArchiveBatch',
   'session.rename',
   'body.subscribe',
   'session.removeAttachment',
@@ -1299,9 +1322,14 @@ export interface ClientMessageMap {
   // subagent 列表/对话流读取（runtime 直读主 session JSONL + subagent JSONL，不依赖扩展）
   'session.getSubagents': { sessionId: string }
   'session.getSubagentHistory': { sessionId: string; subagentId: string }
-  // session.getSubagentStreamState（B2 subagent-stream-chunk §4.1）：recordId 定位目标
+  // session.getSubagentStreamState（B2 subagent-stream-chunk §4.1）：subagentId 定位目标
   // subagent record；reply 与 request 同名（payload 消费型，形状见 ServerMessageMapBase）。
-  'session.getSubagentStreamState': { sessionId: string; recordId: string }
+  // [B4 wire recordId→subagentId 两步走②] subagentId = 新权威键，recordId = 旧键读兼容：
+  // 双方同写两键（同值同源），读侧 subagentId ?? recordId（旧载荷只带 recordId 合法）。
+  // 为什么过渡：wire 键改名 = 协议格式变更，dev HMR 新 renderer / 新旧 runtime 版本错配
+  // 窗口内旧帧旧请求必须可读；双键双读构造性消除窗口失配。退役条件 = 协议版本升位
+  // （单独 commit，排双键观测通过之后），届时 recordId 转可删。
+  'session.getSubagentStreamState': { sessionId: string; subagentId: string; recordId?: string }
   // plan 模式（plan 模式重设计 D1-⑥/D5）：getPlanState 状态首次拉取，reply 复用 session.planState
   // 广播 payload（同 session.getSubagents → session.subagents 复用形态）；abortPlan 为 PlanModeBar
   // 退出命令（确认 Popover 后），
@@ -1351,7 +1379,10 @@ export interface ClientMessageMap {
   // （若 ring 内已淘汰 fromSeq 之前的消息则返回全量 snapshot + reply 标记 gap=true）。
   // reply 'session.subscribe' { snapshot: ServerMessage[]; lastSeq: number; gap?: boolean }。
   // [chat-log T-c] reason：同 session.history（重连 / runtime 重启 / seq 回拉的路径标注）。
-  'session.subscribe': { sessionId: string; fromOrdinal?: number; fromSeq?: number; reason?: ResyncReason }
+  // includeSnapshot（E7 轻量订阅）：false = 轻量订阅——仅订阅状态/生命周期帧（reply 只带
+  // stateSnapshot/lastSeq），不拉消息快照与 entries；缺省 true = 完整快照订阅（向后兼容，
+  // 既有客户端零改动）。
+  'session.subscribe': { sessionId: string; fromOrdinal?: number; fromSeq?: number; reason?: ResyncReason; includeSnapshot?: boolean }
   // session.unsubscribe（runtime-message-bus wave:runtime-wiring 补登记，对应 IF7 契约）：
   // renderer 切走 session 时调用（可选），触发 bus.unsubscribe 减少不活跃 session 的 live push 开销。
   // 不调也安全——ws 断开时 ConnectionManager.onClose → bus.unsubscribeAll 兜底。
@@ -1384,6 +1415,8 @@ export interface ClientMessageMap {
   'session.archive': SessionArchiveRequest
   'session.unarchive': SessionUnarchiveRequest
   'session.purgeArchive': SessionPurgeArchiveRequest
+  // session.purgeArchiveBatch：批量彻底删除（单次扫描定位 + 有限并发 + 广播合并；请求形状 SSOT = ./archive）。
+  'session.purgeArchiveBatch': SessionPurgeArchiveBatchRequest
   // config.archives：归档列表拉取（无参数——列表 = 归档目录扫描全量派生，D9 不变量 3）。
   'config.archives': Record<string, never>
   // message.send：images 是 Cmd+V 富呈现通路的图片数据（base64，不含 data: 前缀）。
@@ -1520,9 +1553,11 @@ export interface ClientMessageMap {
   'model.list': Record<string, never>
   'model.switch': { sessionId: string; provider: ProviderId; modelId: string }
   // subagent.setModel 请求（subagent-model-switch §7.1 wire 契约，U1 消费）：
-  // recordId = chat 域 subagent 会话目标（chat 应答两型）；runId = workflow run 级全切目标
+  // subagentId = chat 域 subagent 会话目标（chat 应答两型）；runId = workflow run 级全切目标
   // （聚合应答三组件）。两键互斥按目标二选一；provider/modelId 平铺照 model.switch 形态。
-  'subagent.setModel': { recordId?: string; runId?: string; provider: ProviderId; modelId: string; thinkingLevel?: string }
+  // [B4 wire recordId→subagentId 过渡] recordId = subagentId 旧键读兼容（同写两键同值，
+  // 读侧 subagentId ?? recordId；二选一判定对两键取合后进行，过渡注释见 session.getSubagentStreamState）。
+  'subagent.setModel': { subagentId?: string; recordId?: string; runId?: string; provider: ProviderId; modelId: string; thinkingLevel?: string }
   'session.setThinkingLevel': { sessionId: string; level: string }
   // [退役待删 R2-D] 三条目已死（无发送方无 handler，见 ClientMessageType 段退役注释），
   // payload 形状仅为协议登记完整性保留，勿据此实现消费方。
@@ -1581,7 +1616,20 @@ export interface ClientMessageMap {
   'plugin.cancelInstall': { pluginId: string }
   // plugin.listVersions：版本下拉数据源（packageName = npm 包名，scoped 形态原样）。
   'plugin.listVersions': { packageName: string }
-  'file.read': { path: string; sessionId?: string }
+  /** file.listDir：单层目录列举（远程目录浏览器数据源）。绝对路径或 `~/...`；相对/空路径拒绝
+   *  （invalid_path）；与 session 无关（跨会话，任意主机路径列举）。 */
+  'file.listDir': { path: string }
+  /** file.readBinary：二进制字节读（F18）。归属校验需 sessionId（会话 cwd 树 ∪ 存储树域）；
+   *  相对路径按 session cwd resolve，`~` 展开；超 FILE_READ_BINARY_MAX_BYTES → too_large。 */
+  'file.readBinary': { path: string; sessionId: string }
+  /** file.readBinaryIfChanged：哈希短路读（F19）。sha256 = 64 位小写 hex（内容未变 →
+   *  unchanged:true 无字节返回；非法哈希 → invalid_hash）。 */
+  'file.readBinaryIfChanged': { path: string; sessionId: string; sha256: string }
+  // artifact.ticket：产物端点票据签发请求（sessionId 过 isPiSessionId + 会话存在校验）
+  'artifact.ticket': { sessionId: string }
+  // ifNoneMatch（realtime-file-refresh E5）：上次回执的 etag，读层新鲜度判据（VS Code
+  // FILE_NOT_MODIFIED_SINCE 同款）——失效重拉 / 补偿刷新把「未变文件」从 ≤1MB 读降为一次 stat。
+  'file.read': { path: string; sessionId?: string; ifNoneMatch?: string }
   'file.tree': { sessionId: string }
   'file.tree.expand': { sessionId: string; path: string }
   /** file.search：composer $ 文件候选，全量递归当前 cwd（受 ignore 过滤 + 深度上限 8 + DoS 上限 5000）*/
@@ -1819,6 +1867,11 @@ export interface ClientMessageMap {
   'backgroundTask.output': { sessionId: string; taskId: string; maxBytes?: number }
   // kill：终止任务（D6 分支矩阵；reason 回执语义见 BackgroundTaskKillReason）。
   'backgroundTask.kill': { sessionId: string; taskId: string }
+  // outputWatch / outputUnwatch（realtime-file-refresh E12）：输出文件观测的需求驱动订阅——
+  // runtime 按 (sessionId, taskId) refCount（首个订阅挂 fs.watch，归零 / 任务终态 / session
+  // 删除关闭；无订阅者零观测零帧）。条目不存在或已终态 → reply watching=false（幂等，不报错）。
+  'backgroundTask.outputWatch': { sessionId: string; taskId: string }
+  'backgroundTask.outputUnwatch': { sessionId: string; taskId: string }
   // ── btw.*（btw-question D6 控制帧，M2-a；W4b 线枚举帧退役后剩 create/remove 两帧）──
   // ack 必回：两帧在 ReplyPayloadMap 全登记（create payload 消费型、remove ack 型）；
   // 失败走统一 error envelope（错误契约 D10）。线枚举（原 btw.list { mainSid }）已随
@@ -1957,6 +2010,13 @@ export const MESSAGE_BLOCKED_CODE: MessageBlockedCode = 'message_blocked'
 
 export type ServerMessageType =
   | 'session.created' | 'session.deleted' | 'session.deletedByCwd' | 'config.sessions' | 'session.history' | 'session.switched'
+  // session.summary / session.removed（E 程序「会话摘要投影 + 增量通道」G2，方案 B）：
+  // 按会话增量 upsert / remove（last-value、幂等）。**不经 message-bus**（无 seq、
+  // 无 ring、无 stateSnapshot 回放——design F11 删除裁定：重连收敛只靠 config.sessions
+  // 拉取快照；runtime 侧 TOPIC_TABLE 注释同源，机器检查 scripts/check-summary-channel.mjs）。
+  // 帧经 broker 全局通道广播（与 config.sessions 同通路），payload 顶层 sessionId
+  // 供 route-inbound sid 路由 + 跨会话消费面（core 分发骨架为 Phase 2 branch-client）。
+  | 'session.summary' | 'session.removed'
   | 'session.compacting' | 'session.compacted' | 'session.compactBackground' | 'session.renamed' | 'session.forkNotice' | 'session.skillNotice' | 'session.handoffStarted' | 'session.handoffComplete' | 'session.handoffAborted' | 'session.setProject'
   // session.occupancy（session-occupancy-send-closure P3）：占用四维快照（turn/compacting/
   // bash/handingOff）广播（state topic，
@@ -2121,7 +2181,12 @@ export type ServerMessageType =
   // （request = 发起记录，reply = 记录身份三件套 {seq, epoch, key}）。
   | 'notice.append'
   // session 归档域 reply（与 request 同名，payload 消费型——session.getSubagentStreamState 同模式）
-  | 'session.archive' | 'session.unarchive' | 'session.purgeArchive' | 'config.archives'
+  | 'session.archive' | 'session.unarchive' | 'session.purgeArchive' | 'session.purgeArchiveBatch' | 'config.archives'
+  // config.archivesMeta（E 程序 OQ-2 采纳裁定）：归档角标小帧（≈40B，全局通道，payload
+  // 无 sessionId）。承载整表广播退役后桌面归档视图「压缩中」标注的即时性——runtime 在
+  // 归档压缩开始/结束边沿发布（archive-service）；不经 message-bus（同 session.summary
+  // 族的 F11 裁定）。
+  | 'config.archivesMeta'
   | 'session.exited'
   // D7（u8-pi-respawn）：pi 崩溃自动恢复结果推送（payload 见
   // ServerMessageMapBase 两行注释）。
@@ -2183,6 +2248,10 @@ export type ServerMessageType =
   | 'message.changeSetInvalidated'
   | 'message.customStart'
   | 'file.read:result'
+  | 'file.listDir:result'
+  | 'file.readBinary:result'
+  | 'file.readBinaryIfChanged:result'
+  | 'artifact.ticket:result'
   | 'file.tree:result' | 'file.tree.expand:result' | 'file.search:result' | 'file.search.cwd:result'
   | 'git.diff:result'
   | 'file.write.create:result' | 'file.write.rename:result' | 'file.write.delete:result'
@@ -2257,7 +2326,21 @@ export type ServerMessageType =
   // 对齐 extension:widgetGui），payload 单对象必带 sessionId（架构规则 7），
   // 经 IMessageBus.publish(sessionId, msg) session 级定向推。
   | 'backgroundTask.tasks' | 'backgroundTask.outputResult' | 'backgroundTask.killResult'
+  | 'backgroundTask.outputWatchResult' | 'backgroundTask.outputUnwatchResult'
   | 'backgroundTask:updated'
+  // backgroundTask:outputChanged（realtime-file-refresh E13）：被订阅任务的输出日志文件本
+  // IO 轮次有写入的提示帧（Server→Client 冒号 camelCase 同族；payload 单对象 {sessionId, taskId}
+  // 不带输出内容——拉为主 ADR-0097，允许丢失）。只在 ≥1 订阅者时发布（无订阅者零帧）。未入
+  // TOPIC_TABLE → topicOf fallback 'stream'（入 ring 占 seq，幂等提示帧重放无害）。exit 边沿
+  // 仍以 backgroundTask:updated 为准（updated 到达也 re-tail，保证退出后最终输出）。
+  | 'backgroundTask:outputChanged'
+  // file:changed（realtime-file-refresh 设计实体 E1）：session cwd 内容失效提示帧（Server→Client
+  // 冒号 camelCase 同族；payload 单对象必带 sessionId，经 IMessageBus.publish(sessionId, msg)
+  // 定向推）。只带 type / path 不带内容（ADR-0097 推 = 性能提示，允许丢失）；type 沿用 fs.watch
+  // 词汇但仅作提示不作语义（darwin 文件内容修改也报 rename），消费方一律按 path 裁决。
+  // all:true = 本轮路径数超上限折叠为全量失效提示（changes 为空数组，不省略）。未入 TOPIC_TABLE →
+  // topicOf fallback 'stream'（入 ring 占 seq、断连可回放，幂等提示帧重放无害）。
+  | 'file:changed'
   // readiness 域（startup-readiness-and-current-state 设计 §7.1/D1，u-m0 M0 契约期定形，
   // 实装随 M2）：readiness = 拉取 RPC reply（与 ClientMessageType 的 'runtime.readiness'
   // request 同名——payload 消费型同名模式），同时是初始推送 readiness 段的帧型
@@ -2698,17 +2781,16 @@ export type SessionEditAndResendReply =
  * session.getWorkflowDag 的错误码闭集（workflow-visualization 设计 §3.1-5 全枚举，
  * 字面量逐字对齐；改码须先改设计再同步此处与 workflow-viz-protocol.test.ts 锚定集）。
  * 值语义：
- * - parse_failed：脚本含解析器不支持的语法（解析器 fail-fast，不产半个错误 DAG）；
- * - unsupported：脚本过 acorn 解析但方言 lint 有 error 级违规（静态结构事实不可得，
- *   不产半个 DAG；reply 附 findings 摘要供降级展示）；
- * - no_script_source：旧格式 run（run-created 帧无 scriptSource——record 单源收敛前）；
- * - record_not_found：record 文件不存在或已被清理（v1 run / 过保留期——点击列表中
- *   这类 run 打开 overlay 即触发，非边角）；
+ * - legacy_format_unsupported：预留给 wf2- 形态 id 但仅存旧 `.record.jsonl` 的合成形态
+ *   （真实旧 run id 不匹配 wf2 id 词表，runtime 读侧路由 record_not_found；工具 / 命令
+ *   侧则先经 isWorkflowRunId 词表判 invalid_params；静态指引无重试）；
+ * - no_script_source：journal 首帧无冻结 scriptSource（解析器写前冻结缺失）；
+ * - record_not_found：journal 文件不存在或已被清理（点击列表中这类 run 打开 overlay
+ *   即触发，非边角）；
  * - path_rejected：路径白名单拒绝（防御性返回）。
  */
 export type WorkflowDagErrorCode =
-  | 'parse_failed'
-  | 'unsupported'
+  | 'legacy_format_unsupported'
   | 'no_script_source'
   | 'record_not_found'
   | 'path_rejected'
@@ -2717,11 +2799,10 @@ export type WorkflowDagErrorCode =
  * session.getWorkflowDag 的 reply（workflow-visualization 设计 §3.1-5）。
  *
  * 成功形态：{ sessionId, runId, dag }——DAG JSON（WorkflowDag，runtime 按 runId 内存缓存、
- * 仅缓存成功结果，失败不缓存故 parse_failed 可重试）。
- * 错误形态：{ sessionId, runId, code, message, findings? }——五码闭集（见 WorkflowDagErrorCode）。错误臂
+ * 仅缓存成功结果）。
+ * 错误形态：{ sessionId, runId, code, message }——四码闭集（见 WorkflowDagErrorCode）。错误臂
  * 不走统一 error envelope——它们是设计内领域回执（renderer 按码分流降级形态：
- * parse_failed 给重试解析入口；unsupported 展示方言 lint findings 摘要（仅该码携带
- * findings，可可选字段——其余码不带）；no_script_source / record_not_found 静态指引、无重试
+ * legacy_format_unsupported / no_script_source / record_not_found 静态指引、无重试
  * 按钮），判别字段 code。RPC 通道错误（service 抛错走 server 中央 catch）另走
  * error envelope；两通道在 renderer 侧经同一错误适配函数归一为「DAG 不可得 + 原因码」。
  * 两臂恒带 sessionId——C-comm-05 会话隔离（runtime→前端消息必须带 sessionId，
@@ -2729,15 +2810,18 @@ export type WorkflowDagErrorCode =
  */
 export type WorkflowDagReply =
   | { sessionId: string; runId: string; dag: WorkflowDag }
-  | { sessionId: string; runId: string; code: WorkflowDagErrorCode; message: string; findings?: WorkflowDagFinding[] }
+  | { sessionId: string; runId: string; code: WorkflowDagErrorCode; message: string }
 
 /**
  * session.getWorkflowRunEvents 的错误码闭集（workflow-visualization 设计 §3.1-2
- * 降级路径「事件流 RPC 失败错误二分」的结构化半边）：record_not_found → 静态指引
- * 「该 run 无事件流记录（旧格式或已清理）」；暂时性失败走 RPC 通道错误 error
+ * 降级路径「事件流 RPC 失败错误二分」的结构化半边）：legacy_format_unsupported →
+ * 预留给 wf2- 形态 id 但仅存旧 `.record.jsonl` 的合成形态（真实旧 run id 路由
+ * record_not_found——runtime 读侧；工具/命令侧先经 id 词表判 invalid_params）静态指引；
+ * record_not_found → 静态指引
+ * 「该 run 无事件流记录（已清理）」；暂时性失败走 RPC 通道错误 error
  * envelope → 子页错误 + 重试按钮——两形态在 renderer 侧归一。
  */
-export type WorkflowRunEventsErrorCode = 'record_not_found'
+export type WorkflowRunEventsErrorCode = 'record_not_found' | 'legacy_format_unsupported'
 
 /**
  * session.getWorkflowRunEvents 的 reply（workflow-visualization 设计 §3.1-4 D4）。
@@ -3194,6 +3278,21 @@ export interface ServerMessageMapBase {
   // 变更点）= 归档目录条目数（侧栏归档入口角标数据源），reply 与广播帧均携带；可选字段
   //（旧 runtime / mock 缺省 = 无归档数据，消费方按 0 隐藏角标）。
   'config.sessions': { groups: SessionGroup[]; archiveCount?: number }
+  // session.summary（E 程序方案 B）：按会话增量 upsert（last-value、幂等；无 seq、无 ring、
+  // 无 stateSnapshot 回放——design F11 删除裁定，重连收敛只靠 config.sessions 拉取快照）。
+  // payload.sessionId 顶层在场（路由规则 #7 + 跨会话消费面分流）；session 为完整
+  // SessionSummary（非字段级 delta——单帧 ~1KB，delta 无收益）。archiveCount?：仅归档
+  // 域边沿携带（unarchive upsert，桌面角标消费，F14 等价保证）；非归档边沿恒缺省。
+  // **字段封闭性约束**：summary 若未来引入无界载荷（如内嵌摘要文本），必须先登记
+  // outbound-frame-registry LARGE_FIELD_REGISTRY（广播通道 × 连接数放大面）。
+  'session.summary': { sessionId: string; session: SessionSummary; archiveCount?: number }
+  // session.removed（同上族）：按会话移除（删除 / 归档 / purge / deleteByCwd 出列表）。
+  // reason 封闭枚举；archiveCount? 仅 archived/purged 边沿携带（桌面归档角标同源）。
+  'session.removed': { sessionId: string; reason: 'deleted' | 'deleteByCwd' | 'archived' | 'purged'; archiveCount?: number }
+  // config.archivesMeta（OQ-2）：归档角标小帧（全局通道）。archiveCount 与 config.sessions
+  // 帧同源同语义（listArchiveEntries 过滤 .restoring 后长度）；压缩开始/结束边沿发布，
+  // 桌面归档视图消费（Phase 2 branch-client 接线）。
+  'config.archivesMeta': { archiveCount: number }
   /** config.systemPrompt：reply + broadcast + 初始推送三用。corrupted=true 表示磁盘配置损坏已回退默认（SR5）。 */
   'config.systemPrompt': { config: SystemPromptConfig; corrupted?: boolean }
   // config.uiLocaleSet：config.setUiLocale 的 ack 型 reply（无读回字段——写盘失败走错误信封）。
@@ -3444,6 +3543,9 @@ export interface ServerMessageMapBase {
   'session.archive': SessionArchiveReply
   'session.unarchive': SessionUnarchiveReply
   'session.purgeArchive': SessionPurgeArchiveReply
+  // session.purgeArchiveBatch：批量彻底删除 reply——per-entry 结果逐条承载（失败不中断整批），
+  // archiveCount 为整批收尾后的单次扫描计数（替代逐条 removed 帧的逐次重扫角标口径）。
+  'session.purgeArchiveBatch': SessionPurgeArchiveBatchReply
   'config.archives': ConfigArchivesReply
   // session.subagents：当前 session 派生的 subagent 列表。
   // [W1 读路径换源] 数据源 = runtime 每会话内存派生视图（pi entry 游标 + record 事件文件 journal tail
@@ -3511,11 +3613,12 @@ export interface ServerMessageMapBase {
   }
   // session.subagentStreamDegraded（DC-8，subagent-control-delivery-residue）：raw mirror
   // seq 空洞 → runtime 停止 live 发布时的一次性广播信号（非 last-value 快照，幂等消费）。
-  // sessionId 是主 session id（bus 路由键 + 帧归属），recordId 即 subagentId（tee 帧口径）。
+  // sessionId 是主 session id（bus 路由键 + 帧归属），subagentId 即 subagent record 键（tee 帧口径；
+  // [B4 wire recordId→subagentId 过渡] recordId = 旧键读兼容，同写两键同值）。
   // 消费端（useSubagentTabData 恒订阅 handler）应用到与 session.getSubagentStreamState 拉取
   // 响应同一 per-(virtualId, recordId) 降级位——拉取响应的 degraded 字段仍是该位权威来源
   //（推送只是「drawer 已打开且无后续 chunk」场景的即时性补强，缺席丢失由接入拉取兜底）。
-  'session.subagentStreamDegraded': { sessionId: string; recordId: string }
+  'session.subagentStreamDegraded': { sessionId: string; subagentId: string; recordId?: string }
   // session.workflows：当前 session 派生的 workflow 列表。
   // [W1 读路径换源] 数据源 = runtime 每会话内存派生视图（pi entry 游标 + run journal（workflow/runs/
   //   目录）tail 双增量源喂入）——主 session JSONL 全文重读退役；条目源自 workflow-record v2
@@ -3598,19 +3701,21 @@ export interface ServerMessageMapBase {
   // subagent.stream_delta：running subagent 的逐字 streaming（路径 A-1）。
   // pi 扩展层合并 text_delta 后经 ctx.ui.setWidget("subagent-stream-<recordId>", lines) 转发，
   // runtime EventAdapter 捕获后转为此 WS 帧。lines 是累积全文（split('\n')），undefined = 终态清除。
+  // [B4 wire recordId→subagentId 过渡] subagentId 新键 + recordId 旧键同写（同值，读侧 ?? 兼容；
+  // 过渡注释见 session.getSubagentStreamState）。
   // B2 起 R 路径（chunk 化，§4.2）不再经此通道发内容，仅收尾清除帧经此发送；清除帧 additive
   // 携带 msgSeq（= 被清除消息的序号，供消费端封口水位，§4.1），内容帧不再出现。
-  'subagent.stream_delta': { sessionId: string; recordId: string; lines: string[] | undefined; msgSeq?: number }
+  'subagent.stream_delta': { sessionId: string; subagentId: string; recordId?: string; lines: string[] | undefined; msgSeq?: number }
   // subagent.stream_chunk（B2 subagent-stream-chunk §4.1）：running subagent 的增量内容推送，
   // 唯一的内容推送通道。transient 主题（与 subagent.stream_delta 同族：不分配 seq、不入 ring、
   // 不写快照，直传订阅者，断连即丢，无回放；topic 登记在 runtime message-bus TOPIC_TABLE）。
-  // delta 是真增量片段（非累积全文），消费端按 (recordId, msgSeq, deltaSeq) 双序号拼合：
+  // delta 是真增量片段（非累积全文），消费端按 (subagentId, msgSeq, deltaSeq) 双序号拼合：
   // - msgSeq = per-record assistant 消息序号（表达消息边界，现协议靠全量覆盖隐式表达）；
   //   产生端从 1 开始（首条 assistant 消息 = 1，message_start 递进），消费端状态机初始 0；
   // - deltaSeq = per-message 从 0 递增。
   // 失步（deltaSeq 跳号）与接入（晚订阅/刷新）恢复走 session.getSubagentStreamState 拉取；
   // 定稿仍由 subagent.stream_delta 的清除消息（lines: undefined）+ entry 权威链收敛。
-  'subagent.stream_chunk': { sessionId: string; recordId: string; msgSeq: number; deltaSeq: number; delta: string }
+  'subagent.stream_chunk': { sessionId: string; subagentId: string; recordId?: string; msgSeq: number; deltaSeq: number; delta: string }
   // session.getSubagentStreamState：session.getSubagentStreamState RPC 的 reply（与 request
   // 同名——session.subscribe 模式）。运行中 subagent 流状态的只读快照（SubagentTee 既有内存
   // 状态的派生视图，不新增保留状态）：
@@ -4015,9 +4120,23 @@ export interface ServerMessageMapBase {
   // requests 元素是 runtime PendingUIRequest（runtime 专有类型，未下沉 shared），
   // 用 unknown[] 保持 shared 依赖最小化（与 extension.ui_request 的 askUserQuestions:unknown[] 先例一致）。
   'extension.pendingRequests': { sessionId: string; requests: unknown[] }
+  // file.listDir:result：单层目录列举 reply（remote-host-parity F4）。path = 归一后绝对路径
+  // （~ 已展开，浏览器导航续传用）；entries 无任何文件内容字段（只有名字/类型/大小）。
+  'file.listDir:result': DirListResult
+  // file.readBinary:result：二进制字节读 reply（remote-host-parity F18）。sha256 对原始字节
+  // 计算（口径见 file-binary.ts 头注）；base64 受 FILE_READ_BINARY_MAX_BYTES 上限约束。
+  'file.readBinary:result': FileReadBinaryResult
+  // file.readBinaryIfChanged:result：哈希短路读 reply（F19）。unchanged:true 时无字节字段。
+  'file.readBinaryIfChanged:result': FileReadBinaryIfChangedResult
+  // artifact.ticket:result：产物端点票据签发回执（remote-host-parity F9）。ticket 为高熵
+  // base64url（≥128 bit，路径段安全字符）；expiresAt 为绝对过期时刻（epoch ms，客户端据此自判剩余窗）。
+  'artifact.ticket:result': { ticket: string; expiresAt: number }
   // file.read:result：file.read reply（file-message-handler.ts:86 reply { content, truncated, path }，runtime 不发 sessionId）。
   // sessionId optional 对齐前端 file.ts:47 register（无 sessionId）+ rpc-type-pairing.test U1（带 sessionId 样本）。
-  'file.read:result': { sessionId?: string; content: string; truncated: boolean; path: string }
+  // etag / notModified（realtime-file-refresh E5）：etag = `${mtimeMs}-${size}`（双判据，fact-check I-08）；
+  // notModified=true 时 content 为空串、etag 等于请求值——旧 runtime（无 etag 字段）混合版本期两字段缺省，
+  // 消费方按 undefined 处理（字段缺失 = 无值纪律）。
+  'file.read:result': { sessionId?: string; content: string; truncated: boolean; path: string; etag?: string; notModified?: boolean }
   // config.scannedSkills：scanSkills reply（settings-message-handler.ts:69 reply { skills, success: true }）。
   // skills 是扫描发现结果，形状为 ScannedSkillInfo（含 sourceType/alreadyImported），非已加载的 SkillInfo。
   'config.scannedSkills': { skills: ScannedSkillInfo[]; success: boolean }
@@ -4219,12 +4338,22 @@ export interface ServerMessageMapBase {
   'backgroundTask.outputResult': { sessionId: string; taskId: string; text: string; truncated: boolean; lost: boolean }
   // backgroundTask.kill 的 reply（D6 分支矩阵回执；reason 语义见 BackgroundTaskKillReason）。
   'backgroundTask.killResult': { sessionId: string; taskId: string; killed: boolean; reason: BackgroundTaskKillReason }
+  // backgroundTask.outputWatch / outputUnwatch 的 reply：watching = 本次调用后的观测态
+  // （false = 无订阅 / 条目不存在 / 已终态 / 输出文件不可挂载）。
+  'backgroundTask.outputWatchResult': { sessionId: string; taskId: string; watching: boolean }
+  'backgroundTask.outputUnwatchResult': { sessionId: string; taskId: string; watching: boolean }
+  // backgroundTask:outputChanged：被订阅任务输出文件写入的 session 级提示帧（realtime-file-refresh
+  // E13）。只带 sessionId + taskId，不带内容；与 backgroundTask:updated 并列（exit 边沿以后者为准）。
+  'backgroundTask:outputChanged': { sessionId: string; taskId: string }
   // backgroundTask:updated：registry 变更的 session 级广播（Server→Client 冒号 camelCase，
   // 命名规则同族；经 IMessageBus.publish(sessionId, msg) 定向推）。
   // 广播只做增量刷新、不做唯一真相——renderer 切换/激活 session 后仍须主动 list 拉取
   //（架构约定「runtime broadcast 时序竞争」C6：拉取兜底是唯一真相入口）。
   // corrupted 语义与 backgroundTask.tasks 同源（损坏空表标记，S7）；缺省/false = 正常拍。
   'backgroundTask:updated': { sessionId: string; tasks: BackgroundTaskRegistryEntry[]; corrupted?: boolean }
+  // file:changed：session cwd 内容失效提示（realtime-file-refresh E1；形状 = FileChangedPayload）。
+  // changes 为空且 all=true 表示路径集超 FILE_CHANGED_PATH_LIMIT 折叠；消费方对全部可见面重拉。
+  'file:changed': FileChangedPayload
 
   // ── readiness 域（startup-readiness-and-current-state 设计 §7.1/D1，u-m0 M0 契约期）──
   // readiness：拉取 RPC reply + 初始推送 readiness 段共用帧型（sendInitialState 批内
@@ -4446,6 +4575,10 @@ export interface ReplyPayloadMap {
   'extension.installDir': ServerMessageMap['extension.discovered']
   'extension.installGit': ServerMessageMap['extension.discovered']
   'extension.recommended': ServerMessageMap['extension.recommended']
+  'file.listDir': ServerMessageMap['file.listDir:result']
+  'file.readBinary': ServerMessageMap['file.readBinary:result']
+  'file.readBinaryIfChanged': ServerMessageMap['file.readBinaryIfChanged:result']
+  'artifact.ticket': ServerMessageMap['artifact.ticket:result']
   'file.read': ServerMessageMap['file.read:result']
   'file.search': ServerMessageMap['file.search:result']
   'file.search.cwd': ServerMessageMap['file.search.cwd:result']
@@ -4519,6 +4652,7 @@ export interface ReplyPayloadMap {
   'session.archive': ServerMessageMap['session.archive']
   'session.unarchive': ServerMessageMap['session.unarchive']
   'session.purgeArchive': ServerMessageMap['session.purgeArchive']
+  'session.purgeArchiveBatch': ServerMessageMap['session.purgeArchiveBatch']
   'config.archives': ServerMessageMap['config.archives']
   // plugin.* RPC reply 映射（plugin-message-handler.ts 全部发 reply）：
   //  - plugin.list / toggle / uninstall / install → reply 'config.plugins' { plugins }（前端读 plugins 列表刷新 UI）
@@ -4774,6 +4908,8 @@ export interface ReplyPayloadMap {
   'backgroundTask.list': ServerMessageMap['backgroundTask.tasks']
   'backgroundTask.output': ServerMessageMap['backgroundTask.outputResult']
   'backgroundTask.kill': ServerMessageMap['backgroundTask.killResult']
+  'backgroundTask.outputWatch': ServerMessageMap['backgroundTask.outputWatchResult']
+  'backgroundTask.outputUnwatch': ServerMessageMap['backgroundTask.outputUnwatchResult']
   // ── delivery 域（投递所有权内核 D5，u-contracts 契约先行；行为实现归 u1/u2/u3a）──
   // 四 RPC 全部 payload 消费型，reply 与 request 同名（backgroundTask 域同款模式）。
   // 同步失败走 error envelope（内核 FIFO 无界接受，正常路径无拒绝 reply 态——D5）。

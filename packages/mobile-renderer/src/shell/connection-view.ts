@@ -6,7 +6,10 @@
 //     正交的变化原因（四态随时迁移，锚点只进不退），故不并入五态 enum：瞬时断连
 //     （connected → connecting）保持 connected 布局挂载（composer 草稿不丢，BM5）
 //   - tokenSubmit：token 提交反馈态（submitting / error）
+//   - retryConnection：重试编排骨架（failed 页 shell-failed-retry 与 token 提交共用）
+//   - retryInFlight：重试编排进行中标志（防连点）
 //   - submitRemoteToken：token 重试入口（TokenInputView 提交路径）
+//   - failedHintI18nKey：failed 页提示行文案分流（按 failed 迁移沿快照的 WS 关闭码）
 //
 // 三输入信号的转移优先级（显式收尾于此，一处可读）：
 //   ① core getState（watch）：connected 覆盖一切（退出 token-input / failed，置
@@ -28,7 +31,10 @@
 
 import { computed, ref, watch } from 'vue'
 import {
+  WS_CLOSE_GOING_AWAY,
+  WS_CLOSE_POLICY_VIOLATION,
   disconnect,
+  getLastCloseCode,
   getState,
   initConnection,
   onGoingAway,
@@ -86,6 +92,28 @@ export const connectionBannerI18nKey = computed(() =>
   runtimeRestarting.value ? 'mobile.restarting' : 'mobile.reconnecting',
 )
 
+/**
+ * failed 迁移沿快照的 WS 关闭码（ws-client lastCloseCode 只读面）：进入 failed 那一刻的
+ * 关闭事实，不受后续状态迁移 / 重连清零影响。1001/1008 之外的形态（1006 网络断、mock
+ * 桩无事件）走通用文案分支。
+ *
+ * taste:allow-no-data-owner W24-EX-B（模块级单例 UI 瞬态）：failed 页 close code 快照（文案分流依据）
+ */
+const failedCloseCode = ref<number | null>(null)
+
+/**
+ * failed 页提示行文案 key 派生视图（ConnectScreen failed 分支消费）：按快照关闭码分流——
+ * 1001 = runtime 计划内关停（桌面端正在重启，稍候重试；与断线条 restarting 同语义，
+ * 但 failed 态无自动重连，文案须指向手动重试而非「即将恢复」）；1008 = runtime 拒绝
+ * 连接的策略性关闭（主机已关闭远程访问 / 凭据失效）；其余维持通用指引。
+ * key 的权威源 = src/locales/ 双侧文件，双侧对齐由 __tests__/mobile-locale.test.ts 检查。
+ */
+export const failedHintI18nKey = computed(() => {
+  if (failedCloseCode.value === WS_CLOSE_GOING_AWAY) return 'mobile.failedRestarting'
+  if (failedCloseCode.value === WS_CLOSE_POLICY_VIOLATION) return 'mobile.failedHostClosed'
+  return 'mobile.connectionFailedHint'
+})
+
 /** setup 注入的凭据控制器（submitRemoteToken / auth 成功处置的操作面） */
 let profileController: ConnectionCredentialController | null = null
 
@@ -106,18 +134,22 @@ export function setupConnectionView(controller: ConnectionCredentialController):
   // auth 结果 → UI 态（D4 处置接线）：connected = 验身成功（落 storage / 抹地址栏的时机，
   // 同时收尾 token 提交 submitting + 复位重启提示态——服务回来了）；token-input 由
   // notifyAuthRejected / notifyTokenInputRequired 侧写入，不被中间连接态覆盖（重试连接
-  // 期间保持输入视图，auth 结果落地时切换）；failed = 重连预算用尽（终态，UI 落可行动
-  // 指引），token-input 优先级高于 failed。
+  // 期间保持输入视图，auth 结果落地时切换）；failed = 连接异常关闭终态（UI 落可行动
+  // 指引：重试按钮 + 按关闭码分流的提示行），token-input 优先级高于 failed。
   watch(getState(), (s) => {
     if (s === 'connected') {
       hasConnectedOnce.value = true
       shellConnectionState.value = 'connected'
       tokenSubmit.value.submitting = false
       runtimeRestarting.value = false
+      failedCloseCode.value = null
       void controller.handleAuthSuccess()
       return
     }
     if (shellConnectionState.value === 'token-input') return
+    // failed 迁移沿快照关闭事实（ws-client onclose 先记 lastCloseCode 再置态，watch
+    // 读到的必是本次关闭的码；连接发起时 ws-client 已清零，无陈旧码泄漏）
+    if (s === 'failed') failedCloseCode.value = getLastCloseCode()
     shellConnectionState.value = s === 'failed' ? 'failed' : 'connecting'
   })
 }
@@ -144,10 +176,43 @@ export function notifyAuthRejected(): void {
 }
 
 /**
+ * failed 页重试编排进行中标志（shell-failed-retry 防连点）：置位窗口 = 编排提交
+ * （disconnect + initConnection）期间——initConnection 内部 connect 前有 profile.resolve
+ * 异步段，期间 core 态仍 failed、failed 视图仍在场，无标志则连点会并发多轮拆连重连。
+ *
+ * taste:allow-no-data-owner W24-EX-B（模块级单例 UI 瞬态）：failed 页重试编排进行中标志
+ */
+export const retryInFlight = ref(false)
+
+/**
+ * 重试编排骨架（failed 页 shell-failed-retry 与 token 提交共用）：显式解除 ws-client
+ * 重连抑制位（拒绝后的重试 = 交还重连责任）→ 清理当前连接残态（auth 拒绝路径的 socket
+ * 已 close；disconnect 兜底清理「连接中 / 握手超时窗口内提交」的残态——connect 幂等
+ * 检查会被 OPEN/CONNECTING 拦截，先断开保证重试必达）→ 重走连接编排（再次经 profile
+ * 解析取得连接目标与凭据）。失败向调用方传播（token 提交路径转错误反馈；重试按钮路径
+ * 由点击侧 catch 落日志，failed 视图保持可再点）。
+ */
+export async function retryConnection(): Promise<void> {
+  if (!profileController) {
+    console.warn('[connection-view] retryConnection before setup — ignored (run bootstrap() first)')
+    return
+  }
+  if (retryInFlight.value) return
+  retryInFlight.value = true
+  try {
+    resetAuthRejectionSuppression()
+    disconnect()
+    await initConnection()
+  } finally {
+    retryInFlight.value = false
+  }
+}
+
+/**
  * token 重试路径（TokenInputView 提交 → 本入口，D8 reset 入口的壳侧形态）：
- * 采纳手输凭据（语义同 query 来源——验身成功才落 storage，失败不动既有 storage）→ 显式解除
- * ws-client 重连抑制位 → 清理当前连接残态 → 重走连接编排（initialised=true 走 use-connection
- * 重连路径，再次经 profile 解析时手输凭据被优先采纳）。
+ * 采纳手输凭据（语义同 query 来源——验身成功才落 storage，失败不动既有 storage）→
+ * 复用重试编排骨架 retryConnection（reset 抑制位 → disconnect → 重走连接编排，手输
+ * 凭据在再次 profile 解析时被优先采纳）。submitting/error 反馈态由本函数维护。
  */
 export async function submitRemoteToken(token: string): Promise<void> {
   if (!profileController) {
@@ -157,11 +222,7 @@ export async function submitRemoteToken(token: string): Promise<void> {
   tokenSubmit.value = { submitting: true, error: null }
   try {
     profileController.adoptManualToken(token)
-    resetAuthRejectionSuppression()
-    // auth 拒绝路径的 socket 已 close；此处 disconnect 兜底清理「连接中 / 握手超时窗口内提交」
-    // 的残态（connect 幂等检查会被 OPEN/CONNECTING 拦截，先断开保证重试必达）
-    disconnect()
-    await initConnection()
+    await retryConnection()
     // 编排提交成功；submitting 不在此清——auth 结果（connected / 拒绝）异步落地时收尾，
     // 避免「提交中」与「验身中」两个阶段闪烁
   } catch (e) {

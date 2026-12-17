@@ -21,7 +21,11 @@ import type {
   BackgroundTaskKillReason,
   BackgroundTaskRegistryEntry,
   BtwForkState,
+  ServerMessageType,
 } from '../src/protocol'
+import { FILE_CHANGED_PATH_LIMIT } from '../src/file-changed'
+import type { FileChangedPayload } from '../src/file-changed'
+import { sanitizeLogValue } from '../src/log-sanitize'
 
 // ── 编译期类型断言辅助 ─────────────────────────────────────────
 // 如果类型不存在于映射中，条件类型求值为 never → 赋值失败 → tsc 报错。
@@ -217,6 +221,15 @@ type _Assert_Reply_bgList = AssertHasKey<ReplyPayloadMap, 'backgroundTask.list'>
 type _Assert_Reply_bgOutput = AssertHasKey<ReplyPayloadMap, 'backgroundTask.output'>
 type _Assert_Reply_bgKill = AssertHasKey<ReplyPayloadMap, 'backgroundTask.kill'>
 
+// realtime-file-refresh E12/E13：订阅 RPC 两件 + 提示帧（联合 / 载荷 / ReplyPayloadMap 三处登记）
+type _Assert_Client_bgOutputWatch = AssertHasKey<ClientMessageMap, 'backgroundTask.outputWatch'>
+type _Assert_Client_bgOutputUnwatch = AssertHasKey<ClientMessageMap, 'backgroundTask.outputUnwatch'>
+type _Assert_Server_bgOutputWatchResult = AssertHasKey<ServerMessageMapBase, 'backgroundTask.outputWatchResult'>
+type _Assert_Server_bgOutputUnwatchResult = AssertHasKey<ServerMessageMapBase, 'backgroundTask.outputUnwatchResult'>
+type _Assert_Server_bgOutputChanged = AssertHasKey<ServerMessageMapBase, 'backgroundTask:outputChanged'>
+type _Assert_Reply_bgOutputWatch = AssertHasKey<ReplyPayloadMap, 'backgroundTask.outputWatch'>
+type _Assert_Reply_bgOutputUnwatch = AssertHasKey<ReplyPayloadMap, 'backgroundTask.outputUnwatch'>
+
 /** 运行态条目样例（必填 8 字段；断言共享）。 */
 const runningEntry: BackgroundTaskRegistryEntry = {
   taskId: 'bt-1',
@@ -245,6 +258,13 @@ describe('backgroundTask RPC 请求 payload 形状（D3）', () => {
   it('kill 请求必带 sessionId/taskId', () => {
     const payload: ClientMessageMap['backgroundTask.kill'] = { sessionId: 'sess-1', taskId: 'bt-1' }
     expect(payload.taskId).toBe('bt-1')
+  })
+
+  it('outputWatch / outputUnwatch 请求必带 sessionId/taskId（需求驱动订阅，E12）', () => {
+    const watch: ClientMessageMap['backgroundTask.outputWatch'] = { sessionId: 'sess-1', taskId: 'bt-1' }
+    const unwatch: ClientMessageMap['backgroundTask.outputUnwatch'] = { sessionId: 'sess-1', taskId: 'bt-1' }
+    expect(watch).toEqual({ sessionId: 'sess-1', taskId: 'bt-1' })
+    expect(unwatch).toEqual({ sessionId: 'sess-1', taskId: 'bt-1' })
   })
 })
 
@@ -301,6 +321,26 @@ describe('backgroundTask 回执/广播 payload 形状（D3）', () => {
       corrupted: true,
     }
     expect(corruptBroadcast.corrupted).toBe(true)
+  })
+
+  it('outputWatch / outputUnwatch 回执：watching 表示本次调用后的订阅态', () => {
+    const watching: ServerMessageMapBase['backgroundTask.outputWatchResult'] = {
+      sessionId: 'sess-1', taskId: 'bt-1', watching: true,
+    }
+    const notWatching: ServerMessageMapBase['backgroundTask.outputUnwatchResult'] = {
+      sessionId: 'sess-1', taskId: 'bt-1', watching: false,
+    }
+    expect(watching.watching).toBe(true)
+    expect(notWatching.watching).toBe(false)
+  })
+
+  it('backgroundTask:outputChanged 提示帧：只带 sessionId + taskId，不带输出内容（ADR-0097）', () => {
+    const type: ServerMessageType = 'backgroundTask:outputChanged'
+    expect(type).toBe('backgroundTask:outputChanged')
+    const frame: ServerMessageMapBase['backgroundTask:outputChanged'] = { sessionId: 'sess-1', taskId: 'bt-1' }
+    expect(Object.keys(frame).sort()).toEqual(['sessionId', 'taskId'])
+    expect('text' in frame).toBe(false)
+    expect('content' in frame).toBe(false)
   })
 })
 
@@ -464,5 +504,55 @@ describe('btw.* 2 帧登记完整性（D6，M2-a；W4b 线枚举帧退役）', (
     expect(_no_btw_send).toBe(false)
     expect(_no_btw_close).toBe(false)
     expect(_no_btw_list).toBe(false)
+  })
+})
+
+// ── file:changed（realtime-file-refresh 设计实体 E1）：cwd 内容失效提示帧 ──────────────
+// ServerMessageType 联合 + ServerMessageMapBase 载荷双重登记（漏任一处：联合缺 = 构造点 tsc 报错；
+// 载荷缺 = 退化为 Record<string, unknown> 失去契约校验，D5 收益丢失）。
+type _Assert_Server_fileChanged = AssertHasKey<ServerMessageMapBase, 'file:changed'>
+
+describe('file:changed 失效提示帧契约（realtime-file-refresh E1）', () => {
+  it('帧型登记：ServerMessageType 联合 + ServerMessageMapBase 载荷同在', () => {
+    const type: ServerMessageType = 'file:changed'
+    expect(type).toBe('file:changed')
+    const frame: ServerMessageMapBase['file:changed'] = {
+      sessionId: 'sess-1',
+      changes: [{ type: 'rename', path: 'src/new.ts' }],
+    }
+    expect(frame.changes[0]?.path).toBe('src/new.ts')
+  })
+
+  it('载荷只带 type / path 不带内容（ADR-0097）；type 词汇 = fs.watch 两值', () => {
+    const frame: FileChangedPayload = {
+      sessionId: 'sess-1',
+      changes: [
+        { type: 'rename', path: 'a.ts' },
+        { type: 'change', path: 'b.ts' },
+      ],
+    }
+    expect(Object.keys(frame).sort()).toEqual(['changes', 'sessionId'])
+    for (const c of frame.changes) expect(Object.keys(c).sort()).toEqual(['path', 'type'])
+    expect(new Set(frame.changes.map((c) => c.type))).toEqual(new Set(['rename', 'change']))
+  })
+
+  it('all:true 折叠形态：changes 为空 + reason=overflow；上限常量 1000', () => {
+    const folded: FileChangedPayload = { sessionId: 'sess-1', changes: [], all: true, reason: 'overflow' }
+    expect(folded.all).toBe(true)
+    expect(folded.changes).toEqual([])
+    expect(FILE_CHANGED_PATH_LIMIT).toBe(1000)
+  })
+})
+
+// ════════════════ 来源: __tests__/log-sanitize.test.ts（test-growth 并簇）════════════════
+
+// sanitizeLogValue 本体单测（prune-attacks card04 P4-2 / wave3 P5-6 单源）：换行 /
+// C0 控制字符（含 U+2028/U+2029 行分隔符）→ 空格，一条日志恒占一行。与 file:changed
+// 帧同一条注入防线（帧内 path 经 runtime 侧同源压平后入日志），单源实体
+// packages/shared/src/log-sanitize.ts，runtime / renderer 同口径消费。
+describe('sanitizeLogValue：换行 / 控制字符压平', () => {
+  it('\\r \\n \\u2028 \\u2029 与 C0 控制字符 → 空格；普通字符保留', () => {
+    expect(sanitizeLogValue('a\nb\rc\u2028d\u2029e\u0000f')).toBe('a b c d e f')
+    expect(sanitizeLogValue('/repo/path with space/a.ts')).toBe('/repo/path with space/a.ts')
   })
 })

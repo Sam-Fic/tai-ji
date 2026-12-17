@@ -145,15 +145,26 @@ describe("chat-lru-btw", () => {
 
     it('主驱逐不动 btw 派生键（阈值路径）', () => {
       const h = makeHarness({ 's-main': ['agentcall:acs-main'] })
+      // fake timers 固定 touch 时序（Date.now() 同毫秒全等会让升序排序退化为插入序，
+      // 「s-main 最旧」的前置不成立——时序确定性是本用例的判定基础）
+      vi.useFakeTimers()
       try {
-        // btw 分区与线派生键在场（不 touch：非候选，只作为「不得被联动清」的在场面）
+        vi.setSystemTime(1_000)
+        // btw 分区与线派生键在场。btw 分区 touch 过且比 s-main 新（普通候选但非最旧）——
+        // [缺陷 A 修复后] 未 touch 分区也会参与阈值淘汰（lastAccessed 0 最旧），本用例
+        // 验证的是「主驱逐不联动清 btw」（D5），故 btw 分区须排除「自身作为最旧候选被
+        // 阈值驱逐」的干扰：时序固定为 f 组 1s < btw 2s，s-main 0.5s 唯一最旧。
+        vi.setSystemTime(2_000)
         h.store.setMessages('pi-line-1', [msgOf('b1', '旁路线回复')])
+        h.store.touchLru('pi-line-1')
         h.store.setMessages('subagent:pi-line-1:c1', [msgOf('sa-btw', '线名下子任务')])
         h.store.setMessages('agentcall:acs-btw', [msgOf('ac-btw', '线名下运行')])
 
-        // 9 个普通候选（s-main 最旧）→ 阈值驱逐恰好 1 个
-        const sids = ['s-main', ...Array.from({ length: 8 }, (_, i) => `f${i}`)]
+        // 8 个普通候选（s-main 最旧）+ btw 分区（touch 最新，普通候选）= 9 > 阈值 8
+        // → 阈值驱逐恰好 1 个 = s-main（btw 分区自身不被阈值逐、也不被主驱逐联动清）
+        const sids = ['s-main', ...Array.from({ length: 7 }, (_, i) => `f${i}`)]
         for (const sid of sids) {
+          vi.setSystemTime(sid === 's-main' ? 500 : 1_000)
           h.store.setMessages(sid, [msgOf(sid, `content-${sid}`)])
           h.store.touchLru(sid)
         }
@@ -166,6 +177,7 @@ describe("chat-lru-btw", () => {
         expect(h.store.getMessages('agentcall:acs-btw')).toEqual([msgOf('ac-btw', '线名下运行')])
         expect(h.callbackCalls).toEqual(['s-main'])
       } finally {
+        vi.useRealTimers()
         h.dispose()
       }
     })

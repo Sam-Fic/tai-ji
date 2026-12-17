@@ -1,5 +1,11 @@
 # API 文档（交付物自身的对外接口）
 
+> **[HISTORICAL 2026-12-13]** 本文件「挂点」节指向 `extensions/universal/provider-live-sync/src/catalog-bridge.ts`
+> 的行锚已失效（该模块随目录投喂删除，见 ADR-0154 SUPERSEDED 注记）：现行注册点 = 同包 `instances-bridge.ts`，
+> 「工厂期注册 + session_start 对账」的结论不变，但 pi 内置实例的模型源已改为 pi 内置快照（`getBuiltinModels`），
+> 不再叠加目录投喂并集；`touched` / `rebuildAfterInstanceWithdrawal` 原位重灌机制随目录投喂一并删除
+> （注册面变化改由本桥的注册面指纹差集 unregister + register 承担）。其余各节（RPC 面 / 存储契约 / 删除链）未受该删除影响。
+
 <!-- 与外部接口核实表（fact-check.md）无冲突：这里写「我们提供什么」，那里写「宿主给我们的东西长什么样、依据在哪」。
      不适用的类目保留小节标题并在其下写「不适用：理由」——不要为凑标题编造内容。 -->
 
@@ -101,10 +107,10 @@ provider 列表下发协议扩展（ packages/shared/src/protocol.ts:2692 `confi
 ## 配置
 
 不新增 settings.json 键。实例默认模型沿用既有 `defaultModel`（settings.json）——前提 = 实例 id 进入
-findValidDefaultModel 有效性判定源（ packages/runtime/src/infra/pi/pi-provider-store.ts:530 主函数；
-:581-593 getDefaultModel auto-fix 写回面；:422 是 adjudicateOverrideDefault 注释行——簇核实 F-1 建议 3 修正），
-接入形态定稿：主函数取 models.providers 判定处（:556）叠加实例模型集查询（实例在册 → 按实例模型集裁定，
-同 catalogOnly 副路径形态），不另起第二 auto-fix 链；否则用户选实例模型为默认会被静默改写进 settings.json
+findValidDefaultModel 有效性判定源（ packages/runtime/src/infra/pi/pi-provider-store.ts:567 主函数 findValidDefaultModel；
+:629-641 getDefaultModel auto-fix 写回面（updateSettingsFields :632 + console.warn :638）；:391 adjudicateOverrideDefault（簇核实 F-1 建议 3 修正锚点）），
+接入形态定稿：主函数取 models.providers 判定处（:603）叠加实例模型集查询（实例在册 → 按实例模型集裁定 :595-598，
+同 catalogOnly 副路径形态；实例清单读取 :535、兜底候选循环 :553-559），不另起第二 auto-fix 链；否则用户选实例模型为默认会被静默改写进 settings.json
 （T5 防回归面）。停用 / 删除承载默认的实例 → 显式重选（setEnabled 与删除链步骤 6 共用
 pickEnabledDefaultModel，实例清单作为候选源注入：启用的兄弟实例进候选、有凭据者优先、被停用的实例不进
 候选），结果写回 settings.json 并随 `config.defaults` 广播；无候选时不改写 settings.json。
@@ -112,11 +118,49 @@ pickEnabledDefaultModel，实例清单作为候选源注入：启用的兄弟实
 兄弟实例作候选。enabledModels 沿用既有 pattern 机制（`<id>/*`， packages/runtime/src/infra/pi/ packages/runtime/src/infra/pi/pi-enabled-models.ts:42-49、
 pattern 在 :46，上游 F1）。
 
-实例模型集的 runtime 读侧取数单点 = `getBaseVisibleModels(instanceOf)`（packages/runtime/src/services/
-provider-catalog.ts）：base 当前可见集——编译期快照 ⊕ 目录投喂 overlay；附加段 provider = 模板 ⊕ 远程元数据。
-设置页实例行与模型选择器（`listProviders` 实例行）、默认模型有效性裁定（`adjudicateInstanceDefault`）、
-zcode 镜像的附加段模型源三处取同一函数，与 pi 侧实例的 refreshModels 钩子取同一集合（G8：实例模型集 =
-base 模型集，三视图不分叉）。实例自带 `models` override 时整表覆盖该集合（存在即覆盖）。
+实例模型集的 runtime 读侧取数单点 = `resolveInstanceExecutableModels(instance)`（packages/runtime/src/services/
+provider-catalog.ts；展示侧数组投影 = `getInstanceVisibleModels`），按 pi 侧实例桥的**注册形态分型**：
+
+| 形态 | pi 侧注册 | 可执行集（判「pi 能不能跑」的唯一取数源） |
+|---|---|---|
+| 同 id 实例（id === instanceOf，首实例常态） | 省略 `models` = 真继承 | 内置目录 ⊕ pi.dev 目录 ⊕ models.json（provider-composer applyExtension 的 `!config.models` 分支）→ runtime 取快照 ⊕ **pi 自己落盘的 `<piAgentDir>/models-store.json` overlay**（`getPiVisibleOverlayState`） |
+| 后缀实例（id !== instanceOf） | 显式携带内置快照（`getBuiltinModels`） | 编译期快照（`builtin-providers.json`，与 pi-ai 内置目录同源）→ runtime 取 `getBaseDefinitionModels` |
+| 附加段 provider（taijiExtra） | 同 id / 后缀同形，一律显式携带 | 模板 ⊕ 远程元数据（同 id 与后缀一致；实例行取 `getBaseDefinitionModels` 附加段分支） |
+
+所以「不并入 pi.dev 目录 overlay」只对**后缀实例**成立（后缀实例在 pi 里没有同 id base 定义可继承，把 overlay 模型算进实例集
+等于让用户把 pi 侧未注册的模型选成实例默认，切模型当场 `Model not found`）；同 id 实例相反，少报 overlay 模型会让它在选择器
+消失，并把用户设的合法默认模型判失效改写 settings.json。
+
+但同 id 实例的 overlay 取数**只认 pi 自己落盘的那份**（`<piAgentDir>/models-store.json`）：taiji 自刷缓存
+（`<dataDir>/provider-catalog-overlay.json`）pi 进程从不读，两份源各自刷新、自刷缓存可以领先（进 Provider 页触发
+`config.refreshProviderCatalogs` 而 pi 尚未刷新）；按领先条目放行默认模型，pi `set_model` 会报 `Model not found`，且
+`__taiji_refresh_models__` 走 `allowNetwork:false` 救不回来。领先窗口内的判定 = pi 暂不可执行（base 行的展示合并视图
+仍含该模型；同 id 实例行按可执行集展示，与 pi 一致——选择器上不会出现切不过去的模型）；恢复路径 = pi 下一次目录刷新
+（RPC 启动后台刷新 / 重开会话）把条目写进 store，taiji 侧无需动作。
+
+pi store **不可用**（文件缺失 / 损坏 / 无该 base 条目）时判定材料为空，runtime 按 pass-through 处置：不判默认模型失效、
+不改写 settings.json，原值直传 pi 由执行侧报错（与 base provider 的 never-seen 态同语义）——「pi 还没刷新过目录」不等于
+「用户选的模型不存在」。另一处口径差异：缺 `lastModified` 的 store 条目 pi 自己的 `isNewer` 恒不并入（dist/core/
+remote-catalog-provider.js:50-52 / :53-55），runtime 同判（不并入可执行集）——展示侧合并视图「缺时刻视为 fresh」的 legacy
+口径不沿用到执行侧。
+
+同 id 形态的登记差额（有意不补，显式 debt）：runtime 可执行集不含 models.json（该文件读侧在
+infra 层，services 不 value import infra），pi 侧同 id 继承会并进 models.json 模型。两处可见后果：① **默认模型**——默认
+指向 models.json 独有条目时判失效并 auto-fix 改写 settings.json（用户需重选）；② **列表可见性**——同 id 实例行取代 base 行
+（provider-config-helper 用实例行顶掉同 id 的 catalog / custom 行），实例行模型集不含 models.json → 该 provider 一旦有同 id
+实例，其 models.json 自定义模型在设置页与模型选择器**整体消失**（后缀实例不影响 base 行；本分支「models.json custom
+models stay switchable」在该场景的残留）。差额在目录投喂删除前同样存在（旧口径 = 合并视图，从未含 models.json），不是本分支
+引入的回归；并列修复方向 = 把 models.json 模型源注入 services 层（两处一并消除）。
+
+设置页实例行与模型选择器（`listProviders` 实例行）、默认模型有效性裁定（`adjudicateInstanceDefault`）两处取同一取数单点（G8：
+视图不分叉；实例行经 `getInstanceVisibleModels` 展示投影，裁定侧读 `resolveInstanceExecutableModels` 的状态）；zcode 镜像的附加段模型源另有取数（`getTaijiExtraModels`，模板 ⊕ 远程元数据）——zcode 是另一引擎，
+不受 pi 注册集约束。与 pi 侧实例桥的注册清单同一集合（同指**对话模型集**——runtime 不建模 pi 的图像 / 分类器操作模型；
+跨端一致性断言 = extensions/universal/provider-live-sync/src/__tests__/instances-bridge-pi-runtime.test.ts）。
+实例自带 `models` override 时整表覆盖该集合（存在即覆盖）；override 条目按 id 在 base **定义集**里折叠（内置快照 / 模板 ⊕ 远程元数据）
+——条目是模型选择，端点与协议只能从定义折叠，查不到 id 就丢弃并 warn（taiji 两侧自建策略：runtime `resolveInstanceModels`
+与 pi 侧实例桥 `foldOverrideEntries`）。pi 自身对 `config.models` 逐条物化、**不按定义集过滤、不告警**（provider-composer.js:189-196
+applyExtension → :132-152 extensionModelFromDefinition 只从 defaults 借 api / baseUrl，组不出时整个 provider 组合抛错；语义登记 PS-116）。
+overlay 独有 id 因此在两侧同样选不到；全部丢弃视同缺省（回到上表的继承集）。
 
 ## 存储
 
@@ -201,17 +245,18 @@ models 非数组视同缺省；类型错不在宽容范围。开头的 UTF-8 BOM
 
 ## 挂点
 
-pi 扩展挂点（并入 provider-live-sync catalog-bridge 单点，C-ext-32；失败路径全部对齐其 R1-R7 fail-safe 形态，
- extensions/universal/provider-live-sync/src/catalog-bridge.ts:28-41）：
+pi 扩展挂点（provider-live-sync 包内单点，C-ext-32 包粒度白名单；失败路径全部对齐 R1-R7 fail-safe 形态，
+ extensions/universal/provider-live-sync/src/instances-bridge.ts:101-114（头注释「fail-safe（全部降级不抛错）」段）。装配 = 工厂体调 `injectProviderInstances`，
+session_start 里对账与零网络刷新串联（ extensions/universal/provider-live-sync/src/index.ts:138-152）：
 
 | 挂点 | 职责边界（含降级行为） |
 |---|---|
-| 工厂期（扩展工厂函数体内，pi pending 队列 flush 于 --model 解析前，上游 F3） | 同步读 provider-instances.json → 逐实例 registerProvider(id, 注册配置 + apiKey 注入)：pi 内置实例两路力学（C1-1 D5 补核，commit 3a28c074f）——同 id 首实例省略 models 与 refreshModels（结构继承 base 动态定义），后缀实例显式携带 base 当前可见集（目录投喂 fresh 并集 ⊕ 内置快照退化）⊕ 内置目录的图像 / 分类器模型 + base 的 classify / generateImages 委托（按模型 api，凭据仍按实例 id 解析）+ refreshModels 钩子跟随；附加段实例显式模型清单（模板快照⊕远程元数据）+ refreshModels 钩子；`!` 前缀（command 形态）凭据读侧拒绝——该实例不注册 + error 日志含恢复动作（开关表 R12，不执行 shell）；单条失败捕获跳过（R4 形态，开关表 R5；失败两态分断言——结构错注册期同步抛、不入注册集；凭据缺失组合错不抛、实例以 base 形态在册，C1-3）。工厂期注册是**暂定的**：pi 加载期的 registerProvider 只入 pending 队列不校验，桥此时只记「已排队」，成败到 session_start 对账才可见；文件损坏 → 全部实例跳过 + warn（R2 形态变体：不静默清空、不抛错阻断扩展加载，fail 信号走 logger error 落 appendEntry） |
-| session_start 注册对账（reconcile，catalog-bridge 既有机制） | 先对工厂期排队的实例做 bind 后的确认注册（registerProvider 此时同步校验；flush 期结构错的实例在此重试，确认失败即从已注册集剔除并撤销、error 日志含 pi 原文与恢复动作），再对「未注册的 enabled 实例」补注册——覆盖工厂期读失败的恢复路径（文件修复后无需重装扩展）；同 id 首实例被撤销 / 重建时通知目录投喂桥原位重灌其共享注册项上的清单（目录对账自身的已注册集仍记着该 id、会跳过）；同点触发零网络刷新（既有 provider-live-sync 加载时同步）；文件损坏 / 不可读时期望集为空——差集语义撤销全部已注册实例并记 error（工厂期对损坏文件跳过注册，对账不保留上一份注册集）：与 runtime 读侧同一裁决（R6：损坏 = 实例整体不可见），修复后下次会话加载重灌 |
-| refreshModels 钩子（pi 注册表 refresh 时由 pi 调用，非轮询） | 附加段实例与 pi 内置后缀实例携带（后缀实例经钩子动态跟随 base 当前可见集，含图像 / 分类器模型）；pi 内置同 id 首实例结构继承 base 定义随 base 刷新，无需自身钩子（K2 采纳 C1-1，D5 补核两路力学，commit 3a28c074f）；pi 注册表刷新时重算模板快照⊕远程元数据合并集（mtime 短路，G8 动态跟随）；不构成新增实例的检测通道（新实例仍走下次会话加载，K1/R11）；读失败返回 undefined 保留当前注入（R7 形态） |
+| 工厂期（扩展工厂函数体内，pi pending 队列 flush 于 --model 解析前，上游 F3） | 同步读 provider-instances.json → 逐实例 registerProvider(id, 注册配置 + apiKey 注入)：pi 内置实例两路力学（C1-1 D5 补核，commit 3a28c074f）——同 id 首实例省略 models 与 refreshModels（结构继承 base 动态定义），后缀实例显式携带 pi 内置快照的 base 对话模型集（`getBuiltinModels(baseId)`，零 IO 零网络）⊕ 内置目录的图像 / 分类器模型 + base 的 classify / generateImages 委托（按模型 api，凭据仍按实例 id 解析）+ refreshModels 钩子跟随；附加段实例显式模型清单（模板快照⊕远程元数据）+ refreshModels 钩子；`!` 前缀（command 形态）凭据读侧拒绝——该实例不注册 + error 日志含恢复动作（开关表 R12，不执行 shell）；单条失败捕获跳过（R4 形态，开关表 R5；失败两态分断言——结构错注册期同步抛、不入注册集；凭据缺失组合错不抛、实例以 base 形态在册，C1-3）。工厂期注册是**暂定的**：pi 加载期的 registerProvider 只入 pending 队列不校验，桥此时只记「已排队」，成败到 session_start 对账才可见；文件损坏 → 全部实例跳过 + warn（R2 形态变体：不静默清空、不抛错阻断扩展加载，fail 信号走 logger error 落 appendEntry） |
+| session_start 注册对账（reconcile，本桥自有机制：已注册 id → 注册面指纹的差集） | 先对工厂期排队的实例做 bind 后的确认注册（registerProvider 此时同步校验；flush 期结构错的实例在此重试，确认失败即从已注册集剔除并撤销、error 日志含 pi 原文与恢复动作），再对「未注册的 enabled 实例」补注册——覆盖工厂期读失败的恢复路径（文件修复后无需重装扩展）；注册面指纹变化（字段删改 / 同 id 首实例定义变化）→ 先 unregister 再 register 重灌——registerProvider 的 merge 是 defined-over-undefined，撤不掉旧字段，重建是唯一能表达「字段删除」的注册动作（ extensions/universal/provider-live-sync/src/instances-bridge.ts:880-892（`reconcileTo` 的指纹变化 → unregister + register 重灌段））；对账后同点触发零网络刷新（`syncModelSnapshot`， extensions/universal/provider-live-sync/src/index.ts:143-146）；文件损坏 / 不可读时期望集为空——差集语义撤销全部已注册实例并记 error（工厂期对损坏文件跳过注册，对账不保留上一份注册集）：与 runtime 读侧同一裁决（R6：损坏 = 实例整体不可见），修复后下次会话加载重灌 |
+| refreshModels 钩子（pi 注册表 refresh 时由 pi 调用，非轮询） | 附加段实例与 pi 内置后缀实例携带（后缀实例的钩子重发注册期清单——进程内常量，零 IO 零网络，无 falsy 分支、永不返回 undefined；base 定义变化等下一次 session_start 对账才重算，锚点 extensions/universal/provider-live-sync/src/instances-bridge.ts:437-448 `makeBaseModelsHook`；清单含图像 / 分类器模型）；pi 内置同 id 首实例结构继承 base 定义随 base 刷新，无需自身钩子（K2 采纳 C1-1，D5 补核两路力学，commit 3a28c074f）；附加段钩子重算模板快照⊕远程元数据合并集（mtime 短路），域缓存降级时返回 undefined 保留当前注入（R7 形态）；不构成新增实例的检测通道（新实例仍走下次会话加载，K1/R11） |
 
 路径推导与 fail-safe：读侧入口判 `TAIJI_AGENT_DATA_DIR`（R1 形态：无该变量 = 原生 pi 用户 → 零文件访问、
-零注册， extensions/universal/provider-live-sync/src/catalog-bridge.ts:29 同型）；同步读 API（工厂期同步工厂体内约束，catalog-bridge 同款，头注释
+零注册， extensions/universal/provider-live-sync/src/instances-bridge.ts:943-944（`injectProviderInstances` 入口的 R1 门）同型）；同步读 API（工厂期同步工厂体内约束，instances-bridge 同款，头注释
 「文件读取用同步 API」段）；读前以 lstat 判常规文件——非常规文件（FIFO / 目录 / socket / 设备 / symlink）
 按不可读跳过并记 warn（带路径与形态原因），不进入同步读：FIFO 的同步读会挂起 pi 主线程，会话起不来。
 

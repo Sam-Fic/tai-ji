@@ -14,7 +14,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AppServerConnection } from "../connection.ts";
-import type { RunContext } from "../port-types.ts";
+import type { EngineRunContext } from "../port-types.ts";
 import { SessionChannel } from "../session-channel.ts";
 import { ZcodeEngine, type ZcodeEngineDeps } from "../zcode-engine.ts";
 
@@ -83,7 +83,7 @@ interface AbortChainPrivates {  // oe-exempt:20261105:test:mock 夹具契约面�
   shutdownRuntimeAndDisposeChannel: (rt: RuntimeStub) => Promise<void>;
   classifyAppServerTurnFailure: (
     err: unknown,
-    ctx: RunContext,
+    ctx: EngineRunContext,
     args: {
       rt: RuntimeStub;
       turn: Promise<unknown>;
@@ -94,7 +94,7 @@ interface AbortChainPrivates {  // oe-exempt:20261105:test:mock 夹具契约面�
   ) => Promise<{ kind: string; abortMessage?: string }>;
   finalizeOutcome: (
     task: { worktree?: unknown },
-    ctx: RunContext,
+    ctx: EngineRunContext,
     final: { kind: "aborted"; output: { exitCode: number | null; stdoutText: string; stderrTail: string }; abortMessage?: string },
     usageAcc: { input: number; output: number; cacheRead: number; cacheWrite: number; has: boolean },
     startedAt: number,
@@ -110,8 +110,8 @@ function priv(engine: ZcodeEngine): AbortChainPrivates {
   return engine as unknown as AbortChainPrivates;
 }
 
-function makeCtx(signal?: AbortSignal): RunContext {
-  return { taskId: "sa-mock", ...(signal ? { signal } : {}) } as RunContext;
+function makeCtx(signal?: AbortSignal): EngineRunContext {
+  return { taskId: "sa-mock", ...(signal ? { signal } : {}) } as EngineRunContext;
 }
 
 // ── 用例 ──────────────────────────────────────────────────────────────────
@@ -281,7 +281,7 @@ describe("zcode-engine abort 链 mock 双轨（默认档）", () => {
   it("finalizeOutcome：aborted 分支 → applyAbortedOutcome（exitCode=null + error 事件 + 中止合成文案）", () => {
     const engine = makeEngine();
     const events: AgentEvent[] = [];
-    const ctx = { taskId: "sa-mock", onEvent: (e: AgentEvent) => events.push(e) } as RunContext;
+    const ctx = { taskId: "sa-mock", onEvent: (e: AgentEvent) => events.push(e) } as EngineRunContext;
     const outcome = priv(engine).finalizeOutcome(
       {},
       ctx,
@@ -299,7 +299,7 @@ describe("zcode-engine abort 链 mock 双轨（默认档）", () => {
   it("finalizeOutcome：aborted 携 abortMessage → 透传原样（不拼 stdout 尾）", () => {
     const engine = makeEngine();
     const events: AgentEvent[] = [];
-    const ctx = { taskId: "sa-mock", onEvent: (e: AgentEvent) => events.push(e) } as RunContext;
+    const ctx = { taskId: "sa-mock", onEvent: (e: AgentEvent) => events.push(e) } as EngineRunContext;
     const outcome = priv(engine).finalizeOutcome(
       {},
       ctx,

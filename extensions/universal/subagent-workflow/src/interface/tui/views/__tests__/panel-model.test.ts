@@ -1,0 +1,163 @@
+/**
+ * panel-model 单测：折叠视图 → 共享画布派生的面板模型装配 + seq 去重缓冲。
+ *
+ * 事件夹具走共享 reduce()（与引擎同一折叠实现，不手工捏视图）；骨架直调共享
+ * parseCallSiteSkeleton（禁手填坐标）。断言面：
+ * - 批量同卡分组（同 callSiteId 多实例 → 一卡 ×N，双卡分裂 bug 的构造性消除）
+ * - 同名主调/重试不窜列（异 callSiteId 各自一卡一实例）
+ * - helper 转发点跨 caller phase 列各一张卡（E25；实例按 I10 强归属落列）
+ * - 未归属实例显式虚拟分组（零伪造静态卡）
+ * - JournalViewBuffer：订阅先于读的 seq 去重（api.md 数据通道第 1-3 条）
+ */
+import { describe, expect, it } from "vitest";
+
+import { reduce, type WorkflowRunEvent } from "@zhushanwen/subagent-core/workflow2";
+
+import { buildPanelModel, JournalViewBuffer, parsePanelSkeleton, seqOrderedLogs } from "../panel-model.ts";
+
+/** 夹具脚本：helper 转发（源码 1 个调用点，运行 2 实例）+ 同名主调/重试对（RFL 同形段模式的最小化身）。 */
+const SCRIPT_SOURCE = `
+async function forwardOnce() {
+  return await agent({ prompt: "fwd", name: "forward-step" });
+}
+phase("Review");
+const a = await agent({ prompt: "agg round", name: "aggregate" });
+const b = await agent({ prompt: "agg retry", name: "aggregate" });
+const h = await forwardOnce();
+phase("Fix");
+const h2 = await forwardOnce();
+`;
+
+const T0 = 1_000;
+/** 事件夹具：4 步（agg a/b + forward×2）+ 1 个未归属步；Review→Fix 两 occurrence。 */
+function fixtureEvents(): WorkflowRunEvent[] {
+	const base = { v: 1 as const, ts: T0 };
+	return [
+		{
+			...base,
+			seq: 1,
+			type: "run.created",
+			runId: "wf2-1000-abc",
+			rootSessionId: "root-1",
+			workflowName: "panel-fixture",
+			displayScriptPath: "/display-only/panel-fixture.js",
+			scriptSource: SCRIPT_SOURCE,
+			args: {},
+		},
+		{ ...base, seq: 2, type: "phase.entered", occurrenceIndex: 0, phase: "Review" },
+		{ ...base, seq: 3, type: "step.started", stepIndex: 0, attempt: 1, name: "aggregate", phaseOccurrenceIndex: 0, phase: "Review", callSiteId: 2, inputHash: "h0", reuse: false },
+		{ ...base, seq: 4, type: "step.settled", stepIndex: 0, attempt: 1, outcome: "done", durationMs: 100, usage: { input: 10, output: 5, totalTokens: 15 }, result: { ok: true, value: "agg-a ok", rawText: "agg-a ok", durationMs: 100 } },
+		{ ...base, seq: 5, type: "step.started", stepIndex: 1, attempt: 1, name: "aggregate", phaseOccurrenceIndex: 0, phase: "Review", callSiteId: 3, inputHash: "h1", reuse: false },
+		{ ...base, seq: 6, type: "step.settled", stepIndex: 1, attempt: 1, outcome: "done", durationMs: 120, usage: { input: 11, output: 6, totalTokens: 17 }, result: { ok: true, value: "agg-b ok", rawText: "agg-b ok", durationMs: 120 } },
+		{ ...base, seq: 7, type: "step.started", stepIndex: 2, attempt: 1, name: "forward-step", phaseOccurrenceIndex: 0, phase: "Review", callSiteId: 1, inputHash: "h2", reuse: false },
+		{ ...base, seq: 8, type: "step.settled", stepIndex: 2, attempt: 1, outcome: "done", durationMs: 80, usage: { input: 4, output: 2, totalTokens: 6 }, result: { ok: true, value: "fwd-review ok", rawText: "fwd-review ok", durationMs: 80 } },
+		{ ...base, seq: 9, type: "phase.entered", occurrenceIndex: 1, phase: "Fix" },
+		{ ...base, seq: 10, type: "step.started", stepIndex: 3, attempt: 1, name: "forward-step", phaseOccurrenceIndex: 1, phase: "Fix", callSiteId: 1, inputHash: "h3", reuse: false },
+		{ ...base, seq: 11, type: "step.settled", stepIndex: 3, attempt: 1, outcome: "done", durationMs: 90, usage: { input: 5, output: 3, totalTokens: 8 }, result: { ok: true, value: "fwd-fix ok", rawText: "fwd-fix ok", durationMs: 90 } },
+		{ ...base, seq: 12, type: "run.logged", level: "log", message: "mid-run diagnostic", phaseOccurrenceIndex: 1, phase: "Fix" },
+		{ ...base, seq: 13, type: "step.started", stepIndex: 4, attempt: 1, name: "opaque-step", inputHash: "h4", reuse: false },
+		{ ...base, seq: 14, type: "run.settled", outcome: "done" },
+	];
+}
+
+describe("buildPanelModel", () => {
+	const events = fixtureEvents();
+	const view = reduce(events);
+	const skeleton = parsePanelSkeleton(view);
+	const model = buildPanelModel(view, skeleton);
+
+	it("骨架来自首帧源码：3 个 agent 调用点 + callerPhases 采集", () => {
+		expect(skeleton.parsed).toBe(true);
+		expect(skeleton.callSites).toHaveLength(3);
+		const forwardSite = skeleton.callSites.find((site) => site.literalValue === "forward-step");
+		expect(forwardSite?.phase).toBeNull();
+		expect(forwardSite?.callerPhases).toEqual(["Review", "Fix"]);
+	});
+
+	it("Review/Fix 两列（同 cycle）；未归属实例成显式虚拟分组", () => {
+		expect(model.occurrences.map((occ) => occ.phase)).toEqual(["Review", "Fix", "(unattributed)"]);
+		expect(model.occurrences[0]?.cycle).toBe(1);
+		expect(model.occurrences[1]?.cycle).toBe(1);
+		expect(model.unattributedStepIndices).toEqual([4]);
+	});
+
+	it("同名主调/重试各一卡一实例（同列同名塌缩消双卡）；转发点跨两列各一张卡（E25）", () => {
+		const review = model.occurrences[0];
+		expect(review).toBeDefined();
+		const cards = review?.cards ?? [];
+		// 共享派生对同列同名静态点做塌缩消歧（首个保留可读名，后续追加 callSiteId）——
+		// 旧「双卡分裂」bug 的构造性消除落在共享派生，TUI 与 GUI 同源。
+		const aggCards = cards.filter((card) => card.title === "aggregate" || card.title === "aggregate #3");
+		expect(aggCards.map((card) => card.title).sort()).toEqual(["aggregate", "aggregate #3"].sort());
+		expect(aggCards.map((card) => card.instances.map((instance) => instance.stepIndex)).sort((a, b) => (a[0] ?? 0) - (b[0] ?? 0))).toEqual([[0], [1]]);
+		const fwdCards = cards.filter((card) => card.title === "forward-step");
+		expect(fwdCards).toHaveLength(1);
+		expect(fwdCards[0]?.instances.map((instance) => instance.stepIndex)).toEqual([2]);
+
+		const fix = model.occurrences[1];
+		const fixCards = fix?.cards ?? [];
+		const fixFwd = fixCards.filter((card) => card.title === "forward-step");
+		expect(fixFwd).toHaveLength(1);
+		expect(fixFwd[0]?.instances.map((instance) => instance.stepIndex)).toEqual([3]);
+		expect(fixCards.some((card) => card.title === "aggregate")).toBe(false);
+	});
+
+	it("未归属虚拟列只列实例、零静态卡；token 三级合计正确", () => {
+		const unattributed = model.occurrences[2];
+		expect(unattributed?.cards).toHaveLength(0);
+		expect(unattributed?.stepIndices).toEqual([4]);
+		expect(model.totalTokens).toBe(46);
+		expect(model.stepCount).toBe(5);
+		expect(model.settledCount).toBe(5);
+	});
+
+	it("run.settled 已收敛：零 running 残留（终局僵尸 bug 的折叠侧消除）", () => {
+		for (const step of model.stepByIndex.values()) {
+			expect(step.status).not.toBe("running");
+		}
+	});
+});
+
+describe("JournalViewBuffer（订阅先于读的 seq 去重）", () => {
+	const viewOf = (seq: number) => reduce(fixtureEvents().filter((event) => event.seq <= seq));
+
+	it("订阅与读取之间到达的事件：seq 较新的视图胜出", () => {
+		const buffer = new JournalViewBuffer();
+		buffer.offer({ event: { seq: 6, type: "step.settled" } as never, view: viewOf(6) });
+		const baseline = buffer.takeBaseline(viewOf(4));
+		expect(baseline.seq).toBe(6);
+		expect(buffer.drain()).toBeUndefined();
+	});
+
+	it("基线更新时缓冲中旧事件不回灌", () => {
+		const buffer = new JournalViewBuffer();
+		buffer.offer({ event: { seq: 3, type: "step.started" } as never, view: viewOf(3) });
+		const baseline = buffer.takeBaseline(viewOf(5));
+		expect(baseline.seq).toBe(5);
+		expect(buffer.drain()).toBeUndefined();
+	});
+
+	it("后续提交取最新；重复/陈旧 seq 去重", () => {
+		const buffer = new JournalViewBuffer();
+		const baseline = buffer.takeBaseline(viewOf(4));
+		expect(baseline.seq).toBe(4);
+		buffer.offer({ event: { seq: 5, type: "step.settled" } as never, view: viewOf(5) });
+		buffer.offer({ event: { seq: 5, type: "step.settled" } as never, view: viewOf(5) });
+		buffer.offer({ event: { seq: 7, type: "run.logged" } as never, view: viewOf(7) });
+		const drained = buffer.drain();
+		expect(drained?.seq).toBe(7);
+		expect(buffer.drain()).toBeUndefined();
+		// 已应用 seq 之后的迟到事件被丢弃。
+		buffer.offer({ event: { seq: 4, type: "step.started" } as never, view: viewOf(4) });
+		expect(buffer.drain()).toBeUndefined();
+	});
+});
+
+describe("seqOrderedLogs", () => {
+	it("日志按 seq 升序（导出「按 seq 混排」的顺序保证）", () => {
+		const view = reduce(fixtureEvents());
+		const seqs = seqOrderedLogs(view).map((entry) => entry.seq);
+		expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+		expect(seqs).toContain(12);
+	});
+});

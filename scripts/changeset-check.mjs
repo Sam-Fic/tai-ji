@@ -115,13 +115,28 @@ export function renderLines({ status, changed, missing, unversionable = [] }) {
   if (status === 'skip') return ['↷ skip（找不到 main 分支，无法对比）']
   if (status === 'fail') {
     // 阻断态（退出码 1，pr-pre-merge.sh 置 FAIL）：恢复动作与 pre-commit 消费方
-    // .githooks/check_changeset_packages.mjs 同义——无效声明的修法是删声明，不是再跑 pnpm changeset。
+    // .githooks/check_changeset_packages.mjs 同义——无效声明的修法是删声明/更正包名，不是再跑 pnpm changeset。
     // 本脚本跑在 PR / dev-merge 门禁，changeset 文件通常已提交，删文件用 git rm（非 restore）。
+    // 幽灵名（missing 标记，scanUnversionable 填充）与不可版本化包分开呈报：修法不同——
+    // 前者核对实际包名后更正，后者删声明。
+    const ghosts = unversionable.filter((d) => d.missing)
+    const skipped = unversionable.filter((d) => !d.missing)
     return [
-      `✗ ${unversionable.length} 个 changeset 声明了不可版本化的包（private/config.ignore，声明永不生效）：`,
-      ...unversionable.map((d) => `  - ${d.file}: '${d.name}': ${d.bumpType}`),
-      '该包不发 npm（private 或 config.ignore 清单内），版本语义由 Electron 发布线承载，不经 changesets：',
-      '从该 changeset 的 frontmatter 删除对应行，或删除整个 changeset 文件（git rm .changeset/<文件>），然后重跑本检查',
+      ...(ghosts.length > 0
+        ? [
+            `✗ ${ghosts.length} 个 changeset 声明了 workspace 不存在的包（幽灵名：实际包名 typo 或已删包），声明永不生效：`,
+            ...ghosts.map((d) => `  - ${d.file}: '${d.name}': ${d.bumpType}`),
+            '核对实际包名后更正 frontmatter；若该包已被删除则移除该声明行，然后重跑本检查',
+          ]
+        : []),
+      ...(skipped.length > 0
+        ? [
+            `✗ ${skipped.length} 个 changeset 声明了不可版本化的包（private/config.ignore，声明永不生效）：`,
+            ...skipped.map((d) => `  - ${d.file}: '${d.name}': ${d.bumpType}`),
+            '该包不发 npm（private 或 config.ignore 清单内），版本语义由 Electron 发布线承载，不经 changesets：',
+            '从该 changeset 的 frontmatter 删除对应行，或删除整个 changeset 文件（git rm .changeset/<文件>），然后重跑本检查',
+          ]
+        : []),
     ]
   }
   if (status === 'pass' && changed.length === 0) return ['✓ 无发布包 src/ 改动，跳过 changeset 检查']
@@ -152,7 +167,9 @@ export function scanUnversionable(root, registry) {
   for (const { file, text } of texts) {
     for (const d of parseChangesetFrontmatter(text)) {
       if (findUnversionable([d.name], registry).length > 0) {
-        out.push({ file, name: d.name, bumpType: d.bumpType })
+        // missing 仅标幽灵名（registry 缺名）：已知不可版本化包不带该字段，JSON 消费方
+        // 按字段存在性区分，旧结构（file/name/bumpType）向后兼容
+        out.push({ file, name: d.name, bumpType: d.bumpType, ...(registry.byName.has(d.name) ? {} : { missing: true }) })
       }
     }
   }

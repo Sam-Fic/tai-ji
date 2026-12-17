@@ -2,6 +2,10 @@
 //
 // 实现 core P0 已导出的 PlatformPort 接口（kind/storage/webSocket 三字段），kind='mobile'。
 // 对接 core/src/platform/port.ts 的 providePlatform/getPlatform 注入点。
+// 另含页面事件恢复端口实装（createPageEventsPort，F 连接失败恢复）：bfcache 恢复 /
+// 网络恢复两个事件驱动重连入口的 DOM 事实源 + navigator.onLine 同步事实查询（离线
+// 守卫输入）——core 零 window / navigator 直读（headless 约束），经 bootstrap 的
+// ConnectionPorts.pageEvents 注入消费。
 //
 // real 实装（替换 pre-P0 stub）：
 //   - storage：localStorage 桥接（KVStorage 异步签名按契约保持——localStorage 为同步 API，
@@ -109,5 +113,34 @@ export function createMobilePlatformAdapter(): PlatformPort {
     kind: 'mobile',
     storage: new LocalStorageKV(),
     webSocket: new MobileWebSocketFactory(),
+  }
+}
+
+// PageEventsPort —— 页面事件恢复端口（F 连接失败恢复；结构兼容 core ConnectionPorts['pageEvents']）。
+// 三个事实源的 DOM 实装单点：
+// - isOnline：navigator.onLine 同步事实查询（离线守卫输入；false = 不发起注定失败的重连）
+// - onPersistedPageShow：window 'pageshow' 监听，persisted=true（bfcache 恢复）才回调——
+//   persisted 过滤在壳层完成，core 不感知 PageTransitionEvent 类型
+// - onOnline：window 'online' 监听（网络恢复事件）原样透传
+export interface PageEventsPort {
+  isOnline(): boolean
+  onPersistedPageShow(handler: () => void): () => void
+  onOnline(handler: () => void): () => void
+}
+
+export function createPageEventsPort(): PageEventsPort {
+  return {
+    isOnline: () => navigator.onLine,
+    onPersistedPageShow(handler: () => void): () => void {
+      const listener = (event: PageTransitionEvent): void => {
+        if (event.persisted) handler()
+      }
+      window.addEventListener('pageshow', listener)
+      return () => window.removeEventListener('pageshow', listener)
+    },
+    onOnline(handler: () => void): () => void {
+      window.addEventListener('online', handler)
+      return () => window.removeEventListener('online', handler)
+    },
   }
 }

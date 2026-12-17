@@ -64,6 +64,14 @@ export interface MarkdownEnv {
   localFiles?: Set<string>
   /** 相对资源（img src / 正文链接 href）解析基准目录（绝对路径）；无则不做相对资源解析 */
   resourceBaseDir?: string
+  /**
+   * 图片源同步查询（remote-host-parity E15，img 相对 src 重写 hook 消费）：传入解析后的
+   * 绝对路径，返回显示用 URL。远程模式缓存命中 → 客户端缓存副本的 local-file:// URL；
+   * 本地模式 → 直通同形态 URL；远程未缓存 → undefined（hook 回退直拼，异步 hydrate
+   * 通道补齐——MarkdownRenderer 渲染后经 deps.resolveImageSrc 拉取并就地补 src）。
+   * 壳层装配：renderer useChatViewDeps 绑定 core 图片源解析器（per-session 缓存表）。
+   */
+  imageSrcLookup?: (absPath: string) => string | undefined
   /** 代码块复制按钮 title 文案（宿主壳注入的 i18n 文案，如 zh「复制」/ en「Copy」） */
   copyLabel?: string
 }

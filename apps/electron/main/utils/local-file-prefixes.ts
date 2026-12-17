@@ -49,19 +49,28 @@ import { expandLocalFilePath } from './path.js'
 import type {
   LocalFileReadReason,
   LocalFileReadResult,
-  LocalFileServableReason,
-  LocalFileServableResult,
 } from '@taiji/shared'
 
-// local-file 两条 IPC 通道的 payload 类型定义 SSOT = `@taiji/shared`
+// local-file 读通道 payload 类型定义 SSOT = `@taiji/shared`
 // （packages/shared/src/ipc-payloads.ts，C-comm-22 唯一类型源）；此处 re-export 保持
-// gateway/local-file-handlers 与单测的既有消费方（本地探测结果 LocalFileProbeResult
-// 仍在本模块扩展）。
+// gateway/local-file-handlers 与单测的既有消费方。同族 servable 预检 IPC 载荷类型
+// （LocalFileServableReason/Result）已随通道退役（remote-host-parity F14/E23）——探测
+// 形状收玫为本模块本地声明（下方 LocalFileProbeShape，仅 main 内部谓词出参消费）。
 export type {
   LocalFileReadReason,
   LocalFileReadResult,
-  LocalFileServableReason,
-  LocalFileServableResult,
+}
+
+/**
+ * local-file 白名单谓词的出参形状（协议 handler + read IPC 同源；[remote-host-parity
+ * F14/E23] `localFile:servable` 预检 IPC 已退役，本形状不再是 IPC 载荷——仅 main 内部
+ * 谓词消费）。
+ */
+export interface LocalFileProbeShape {
+  servable: boolean
+  reason?: 'not_found' | 'is_dir' | 'out_of_whitelist'
+  /** servable=true 时的文件字节数 */
+  size?: number
 }
 
 /** computeLocalFilePrefixes 入参（全部环境参数显式注入，便于单测） */
@@ -122,21 +131,59 @@ export function computeLocalFilePrefixes(opts: LocalFilePrefixOptions): string[]
 }
 
 /**
- * 校验路径是否在允许的前缀目录内（防目录穿越）。
- * 用于 local-file:// 协议 handler 与 local-file 两条 IPC 通道的准入判定。
+ * 校验路径是否在允许的前缀目录内（防目录穿越 + 符号链接外逃）。
+ * 用于 local-file:// 协议 handler 与 local-file 三条 IPC 通道的准入判定。
  *
  * 两次匹配：resolved.startsWith(prefix) 或精确等于（resolved + sep === prefix）。
  *
+ * **符号链接复核（纵深）**：词法命中后再按真实路径复核——白名单目录内一个指向
+ * 白名单外的符号链接不得把读取面/打开面带出白名单（`.tmp` 域的 S-6 复核同立场）。
+ * 真实路径先与词法前缀集比对；不中时再与前缀自身的真实形态比对（前缀本身可能是
+ * 符号链接：macOS `os.tmpdir()` 的 `/var` → `/private/var`、用户内容目录挂载在别的
+ * 卷）——两种形态都中才算合法。目标不存在（ENOENT——尚未创建的合法路径）回落
+ * 词法判定，不比复核前更紧，存在性检查后续自然接住。
+ *
+ * 检查顺序是安全性质：词法越界路径不触 fs（不构成任意路径的存在性探测通道）。
+ *
  * @param filePath 待校验路径
  * @param allowedPrefixes 允许的根目录列表（调用方负责追加 path.sep 后缀）
+ * @param fs 符号链接解析切面（缺省 node:fs；单测注入桩）
  * @returns true=在白名单内 / false=越界
  */
-export function isPathInAllowedPrefixes(filePath: string, allowedPrefixes: readonly string[]): boolean {
-  const sep = path.sep
+export function isPathInAllowedPrefixes(
+  filePath: string,
+  allowedPrefixes: readonly string[],
+  fs: Pick<SessionTmpDirFs, 'realpathSync'> = {},
+): boolean {
   const resolved = path.resolve(filePath)
-  // 前缀匹配（allowedPrefixes 已带 trailing sep）+ 精确匹配（resolved 本身就是允许目录）
-  return allowedPrefixes.some(p => resolved.startsWith(p))
-    || allowedPrefixes.some(p => resolved + sep === p)
+  if (!matchesAnyPrefix(resolved, allowedPrefixes)) return false
+  try {
+    const realpath = fs.realpathSync ?? defaultRealpath
+    const real = realpath(resolved)
+    if (matchesAnyPrefix(real, allowedPrefixes)) return true
+    // 前缀自身是符号链接的形态：真实路径落在前缀的真实根下同样合法
+    return allowedPrefixes.some((prefix) => {
+      try {
+        return matchesAnyPrefix(real, [withTrailingSep(realpath(prefix))])
+      } catch {
+        return false
+      }
+    })
+  } catch {
+    // 目标尚不存在 / 不可解析：词法已命中，后续存在性检查报 not_found
+    return true
+  }
+}
+
+/** 词法前缀命中（带 trailing sep 防 /Users/foo 匹配 /Users/foobar；目录自身精确匹配） */
+function matchesAnyPrefix(resolvedPath: string, allowedPrefixes: readonly string[]): boolean {
+  const sep = path.sep
+  return allowedPrefixes.some(p => resolvedPath.startsWith(p))
+    || allowedPrefixes.some(p => resolvedPath + sep === p)
+}
+
+function withTrailingSep(prefix: string): string {
+  return prefix.endsWith(path.sep) ? prefix : prefix + path.sep
 }
 
 // ── 会话项目 `.tmp/` 子树准入（2026-10-15 ADR-0118 决策②代价修订 3d）──────────────────
@@ -195,13 +242,17 @@ export function collectSessionTmpEncodeCwdDirs(
  *
  * resolvedPath 必须已 path.resolve 规范化（谓词入口职责）——`..` 穿越已在 resolve 层
  * 折叠，对拍基于最终形态：`<cwd>/.tmp/../../other` 折叠后脱离 `.tmp` 前缀，不误放行。
- * Windows 形态：path.sep 为 `\` 时按同长斜杠归一副本找边界，原形态与归一形态双候选
- * 对拍（pi 在 win 上编码的是原生 `\` 路径，候选须复现两种形态）。
+ * Windows 形态：path.sep 为 `\` 时按同长斜杠归一副本找边界，边界切片取原生形态
+ * （两个形态逐字符等长，索引可直映射；encodeCwd 对 / \ : 归一并存）。
  *
  * 词法命中后做 `realpathSync` 复核（S-6）：`.tmp/` 准入只按词法形态判定时，模型可控
- * 符号链接可让 `.tmp/` 下路径指向任意文件经预览通道读出——真实路径（符号链接全部
- * 解析后）必须仍落在某会话项目的 `.tmp/` 子树内；目标不存在（ENOENT——尚未创建的
- * 合法路径）等异常回落词法判定（不比复核前更紧，后续存在性检查自然接住）。
+ * 符号链接可让 `.tmp/` 下路径指向任意文件经预览通道读出。复核按**同一会话 cwd 的真实
+ * 形态**比对——真实目标必须仍在 realpath(匹配 cwd) + `/.tmp` 下：
+ *   - 阻止 `.tmp` 内符号链接外逃；
+ *   - 同时不误拒符号链接父目录的 cwd（macOS `/var` → `/private/var`：词法 cwd 与会话
+ *     目录名一致，真实路径按真实 cwd 复核后仍属于同一 .tmp 域）。
+ * 目标或 cwd 不存在（ENOENT——尚未创建的合法路径 / 已删除的项目）等异常回落词法判定
+ * （不比复核前更紧，后续存在性检查自然接住）。
  */
 export function isPathUnderSessionTmp(
   resolvedPath: string,
@@ -209,19 +260,42 @@ export function isPathUnderSessionTmp(
   fs: Pick<SessionTmpDirFs, 'realpathSync'> = {},
 ): boolean {
   if (encodeCwdDirs.size === 0) return false
-  if (!matchesSessionTmpLexically(resolvedPath, encodeCwdDirs)) return false
-  // 只对词法白名单域内的路径触 fs（越界路径在上一行已短路），与「越界不触 fs」
-  // 的探测通道性质不冲突
+  const lexicalCwds = collectSessionTmpCwds(resolvedPath, encodeCwdDirs)
+  const realpath = fs.realpathSync ?? defaultRealpath
+  let realTarget: string
   try {
-    const realpath = fs.realpathSync ?? defaultRealpath
-    return matchesSessionTmpLexically(realpath(resolvedPath), encodeCwdDirs)
+    realTarget = realpath(resolvedPath)
   } catch {
-    return true
+    // 目标尚不存在：词法命中则按词法放行（存在性检查后续接住）
+    return lexicalCwds.length > 0
   }
+  for (const cwd of lexicalCwds) {
+    let realCwd: string
+    try {
+      realCwd = realpath(cwd)
+    } catch {
+      return true
+    }
+    if (isUnderSessionTmpRoot(realTarget, realCwd)) return true
+  }
+  if (lexicalCwds.length > 0) return false
+  // 会话目录名可能按真实 cwd 编码（实测 macOS /var 形态：宿主 getcwd 已解符号链接）：
+  // 词法候选为空时按真实目标反推候选 cwd 再对拍
+  return collectSessionTmpCwds(realTarget, encodeCwdDirs)
+    .some(cwd => isUnderSessionTmpRoot(realTarget, cwd))
 }
 
-/** 词法对拍（realpath 复核前后复用同一判定；见 isPathUnderSessionTmp 注释） */
-function matchesSessionTmpLexically(resolvedPath: string, encodeCwdDirs: ReadonlySet<string>): boolean {
+/** 真实目标是否在同一 cwd 的 `.tmp` 子树内（目录自身形态也命中，供 is_dir 判定） */
+function isUnderSessionTmpRoot(target: string, cwd: string): boolean {
+  const tmpRoot = path.join(cwd, SESSION_PROJECT_TMP_SEGMENT)
+  return target === tmpRoot || target.startsWith(tmpRoot + path.sep)
+}
+
+/** 词法对拍并返回命中的 cwd 候选（原生形态；realpath 复核按同一 cwd 的真实形态比对） */
+function collectSessionTmpCwds(
+  resolvedPath: string,
+  encodeCwdDirs: ReadonlySet<string>,
+): string[] {
   const sep = path.sep
   const normalized = resolvedPath.split(sep).join('/')
   const marker = `/${SESSION_PROJECT_TMP_SEGMENT}`
@@ -238,24 +312,20 @@ function matchesSessionTmpLexically(resolvedPath: string, encodeCwdDirs: Readonl
     const i = normalized.indexOf(`${marker}/`, from)
     if (i === -1) break
     addCandidate(resolvedPath.slice(0, i))
-    addCandidate(normalized.slice(0, i))
     from = i + 1
   }
   // 目录自身形态 <cwd>/.tmp：让它进入白名单域拿到准确的 is_dir reason（而非 out_of_whitelist）
   if (normalized.endsWith(marker)) {
     addCandidate(resolvedPath.slice(0, resolvedPath.length - marker.length))
-    addCandidate(normalized.slice(0, normalized.length - marker.length))
   }
-  for (const candidate of candidates) {
-    if (encodeCwdDirs.has(encodeCwd(candidate))) return true
-  }
-  return false
+  return [...candidates].filter(c => encodeCwdDirs.has(encodeCwd(c)))
 }
 
 /**
- * localFile:servable / localFile:read 两条 IPC 通道的准入前缀（读/预检通道单独收窄）。
+ * localFile:servable / localFile:read / localFile:open-in-browser 三条 IPC 通道的准入前缀
+ * （读/预检/打开通道单独收窄）。
  *
- * 两条 IPC 的消费域 = session 存储树内产物子树 `<dataDir>/ext-sessions/<sessionId>/artifacts/`
+ * 三条 IPC 的消费域 = session 存储树内产物子树 `<dataDir>/ext-sessions/<sessionId>/artifacts/`
  * （HtmlPreviewInline 挂载前 size 预检 + 源码态读取、useDetailPane 抽屉产物源码读取——全部
  * 调用链只消费产物路径）。与渲染范围协议 handler 的全量白名单（computeLocalFilePrefixes）分离：
  * 通道入参含模型消息文本承载的路径载荷（html-preview fence），全量白名单含 `<dataDir>` 整前缀
@@ -290,13 +360,14 @@ export function computeLocalFileReadPrefixes(
     .map(p => (p.endsWith(sep) ? p : p + sep))
 }
 
-// ── local-file servable 预检谓词（chat-html-support §6.4 D4 子决策 / §6.9 D9）──────
-// 内联预览容器 HtmlPreviewInline（经 deps probeArtifact?）挂载前经 `localFile:servable` IPC
-// 预检（v16 唯一渲染范围）；协议 handler 与预检必须复用本模块的同一谓词——边缘路径（.. 穿越 /
+// ── local-file servable 预检谓词（chat-html-support §6.4 D4 子决策）──────
+// 协议 handler 与 read IPC 复用本模块的同一谓词——边缘路径（.. 穿越 /
 // // 冗余斜杠 / %2e2e 编码遍历 / 含 % # 空格的文件名）上两份平行实现必然分叉。
+// [remote-host-parity F14/E23] 原 `localFile:servable` 预检 IPC 入口已随白名单制退役，
+// 谓词本体保留（协议 handler / read IPC 仍消费）。
 
-/** 内部探测结果：比 IPC 出参多带规范化后的绝对路径（协议 handler 的 net.fetch 需要） */
-export interface LocalFileProbeResult extends LocalFileServableResult {
+/** 内部探测结果：比谓词形状多带规范化后的绝对路径（协议 handler 的 net.fetch 需要） */
+export interface LocalFileProbeResult extends LocalFileProbeShape {
   /** 规范化后的绝对路径；out_of_whitelist 短路返回空串（未进入文件系统面） */
   resolvedPath: string
 }
@@ -367,8 +438,10 @@ export function buildLocalFileFetchUrl(resolvedPath: string): string {
 /**
  * servable 谓词：白名单成员资格（先行短路）→ 存在性 → 目录性。
  *
- * **检查顺序是安全性质**：越界路径一律返回 out_of_whitelist 且不触 fs——否则
- * 「越界不存在」与「越界存在」的响应差异会成为任意路径的存在性探测通道。
+ * **检查顺序是安全性质**：词法越界路径（不含 `.tmp` 边界）一律返回 out_of_whitelist 且不触
+ * stat/realpath——否则「越界不存在」与「越界存在」的响应差异会成为任意路径的存在性探测
+ * 通道。含 `.tmp` 边界的路径需 realpath 核对会话目录名（会话目录名可能按真实 cwd 编码），
+ * 响应仍统一为 out_of_whitelist。
  *
  * @param rawPath 绝对路径或 `~` 形态路径（IPC 入参）
  * @param allowedPrefixes computeLocalFilePrefixes 产出（已带 trailing path.sep）
@@ -382,10 +455,10 @@ export function probeLocalFileServable(
   sessionTmpDirs?: ReadonlySet<string>,
 ): LocalFileProbeResult {
   const resolvedPath = resolveLocalFilePath(rawPath)
-  // 检查顺序是安全性质：静态前缀集与会话项目 .tmp 对拍都属白名单域（纯字符串/目录名集
-  // 运算，不触被验路径的 fs）——两关都过不去才短路 out_of_whitelist，越界路径依旧不触 fs，
-  // 不构成任意路径的存在性探测通道
-  if (!isPathInAllowedPrefixes(resolvedPath, allowedPrefixes)
+  // 检查顺序是安全性质：静态前缀集与会话项目 .tmp 对拍都属白名单域（字符串运算 +
+  // 白名单内路径的符号链接复核；词法越界路径不触 fs）——两关都过不去才短路
+  // out_of_whitelist，不构成任意路径的存在性探测通道
+  if (!isPathInAllowedPrefixes(resolvedPath, allowedPrefixes, fs)
     && !(sessionTmpDirs && isPathUnderSessionTmp(resolvedPath, sessionTmpDirs, fs))) {
     return { servable: false, reason: 'out_of_whitelist', resolvedPath: '' }
   }
@@ -459,8 +532,9 @@ function defaultReadFile(filePath: string): Uint8Array {
 /**
  * 读白名单内文件内容（源码态通道）。
  *
- * 谓词与 servable 预检 / 协议 handler 同源（probeLocalFileServable）——越界路径一律
- * `out_of_whitelist` 且不触 fs（检查顺序是安全性质，不构成存在性探测通道）。准入域由
+ * 谓词与 servable 预检 / 协议 handler 同源（probeLocalFileServable）——词法越界路径
+ * 一律 `out_of_whitelist` 且不触 stat/realpath（检查顺序是安全性质，不构成存在性探测通道）。
+ * 准入域由
  * 调用方传入的前缀集裁决：IPC 读通道传 computeLocalFileReadPrefixes 的产物子树（收窄范围），
  * 协议 handler 面如需全文读取才传 computeLocalFilePrefixes 全量白名单。
  *
@@ -489,3 +563,4 @@ export function readLocalFileContent(
     return { ok: false, reason: 'read_failed' }
   }
 }
+

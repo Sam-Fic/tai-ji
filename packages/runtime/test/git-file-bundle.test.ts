@@ -951,7 +951,8 @@ describe('FileMessageHandler — file.read 分流 + file.write 骨架（U07 覆�
     await handler.handleFileMessage(buildMsg('file.read', { sessionId: 's1', path: 'x/a.ts' }), WS)
 
     expect(readFile).toHaveBeenCalledTimes(1)
-    expect(readFile).toHaveBeenCalledWith('s1', 'x/a.ts')
+    // E5：handler 恒透传 ifNoneMatch（缺省 undefined 形态）——file-read-etag.test.ts 同款契约
+    expect(readFile).toHaveBeenCalledWith('s1', 'x/a.ts', undefined)
     expect(replies).toHaveLength(1)
     expect(replies[0]).toEqual({
       id: 'm1',
@@ -967,7 +968,8 @@ describe('FileMessageHandler — file.read 分流 + file.write 骨架（U07 覆�
     await handler.handleFileMessage(buildMsg('file.read', { path: 'skills/x/SKILL.md' }), WS)
 
     expect(readFileFromWhitelist).toHaveBeenCalledTimes(1)
-    expect(readFileFromWhitelist).toHaveBeenCalledWith('skills/x/SKILL.md')
+    // E5：handler 恒透传 ifNoneMatch（缺省 undefined 形态）——file-read-etag.test.ts 同款契约
+    expect(readFileFromWhitelist).toHaveBeenCalledWith('skills/x/SKILL.md', undefined)
     expect(replies).toHaveLength(1)
     expect(replies[0]?.payload).toEqual({ content: 'skill body', truncated: false, path: 'skills/x/SKILL.md' })
   })
@@ -1349,7 +1351,7 @@ describe('file-service-real', () => {
       writeFileSync(insideFile, 'inside content')
 
       const result = await service.readFile('s1', 'inside.md')
-      expect(result).toEqual({ content: 'inside content', truncated: false })
+      expect(result).toEqual({ content: 'inside content', truncated: false, etag: expect.any(String) })
     })
 
     it('E2: cwd 外绝对路径 → FileError(out_of_cwd)', async () => {
@@ -1417,13 +1419,13 @@ describe('file-service-real', () => {
     it('S1: cwd 用别名形态、目标用物理形态（A1 同构）→ 读取成功', async () => {
       writeFileSync(join(realDir, 'plan.md'), 'plan content')
       const result = await makeService(linkDir).readFile('s1', join(realDir, 'plan.md'))
-      expect(result).toEqual({ content: 'plan content', truncated: false })
+      expect(result).toEqual({ content: 'plan content', truncated: false, etag: expect.any(String) })
     })
 
     it('S2: 反向——cwd 用物理形态、目标用别名形态 → 读取成功', async () => {
       writeFileSync(join(realDir, 'plan.md'), 'plan content')
       const result = await makeService(realDir).readFile('s1', join(linkDir, 'plan.md'))
-      expect(result).toEqual({ content: 'plan content', truncated: false })
+      expect(result).toEqual({ content: 'plan content', truncated: false, etag: expect.any(String) })
     })
 
     it('S3: symlink cwd 下目标真在 cwd 外 → 仍 out_of_cwd', async () => {
@@ -1479,7 +1481,8 @@ describe('file-service-real', () => {
     it('W1: 白名单目录用别名形态、目标用物理形态 → 读取成功', async () => {
       writeFileSync(join(realDir, 'SKILL.md'), 'skill body')
       const result = await makeWhitelistService([linkDir]).readFileFromWhitelist(join(realDir, 'SKILL.md'))
-      expect(result).toEqual({ content: 'skill body', truncated: false })
+      // E5：读层恒带 etag = `${mtimeMs}-${size}`（真 fs 下值动态，形状断言）
+      expect(result).toEqual({ content: 'skill body', truncated: false, etag: expect.any(String) })
     })
 
     it('W2: 白名单外路径 → 仍 out_of_cwd', async () => {
@@ -2472,3 +2475,138 @@ function fakeFsExecutor(workDir: string): IFileExecutor {
 }
 
 });
+
+// ════════════════ 来源: file-read-etag.test.ts ════════════════
+
+describe('file-read-etag', () => {
+  // E5 读链 etag 单测（realtime-file-refresh E5，preview 枝）。mock 型（fake executor，无真实
+  // IO）：FileService.readFile / readFileFromWhitelist 的 etag 计算与 notModified 短路 +
+  // FileMessageHandler 的 ifNoneMatch 透传与回执字段。etag = `${mtimeMs}-${size}` 双判据
+  // （fact-check I-08 / ARG-24 VS Code 同款）。顶层重名标识符按 bundle 惯例加 etag 前缀。
+  const etagExecutor = { listDir: vi.fn(), stat: vi.fn(), readFile: vi.fn() }
+  const etagSessionService = { getSummary: vi.fn() }
+  const ETAG_ALLOWED = ['/home/user/.agents/skills']
+
+  function etagSvc(): FileService {
+    return new FileService({
+      sessionService: etagSessionService as unknown as FileServiceOptions['sessionService'],
+      executor: etagExecutor as unknown as IFileExecutor,
+      allowedReadDirs: ETAG_ALLOWED,
+    })
+  }
+
+  function makeEtagHandler(serviceOver: Record<string, ReturnType<typeof vi.fn>> = {}) {
+    const replies: Array<{ id: string; type: string; payload: Record<string, unknown> }> = []
+    const errors: Array<{ id: string; type: string; code: string }> = []
+    const handler = new FileMessageHandler({
+      fileService: serviceOver as unknown as FileService,
+      reply: (_ws: unknown, id: string | undefined, type: string, payload: unknown) => {
+        replies.push({ id: id ?? '', type, payload: payload as Record<string, unknown> })
+      },
+      sendError: (_ws: unknown, code: string, _message: string, id: string | undefined) => {
+        errors.push({ id: id ?? '', type: 'error', code })
+      },
+    } as unknown as ConstructorParameters<typeof FileMessageHandler>[0])
+    return { replies, errors, handler }
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    etagSessionService.getSummary.mockReturnValue({ cwd: '/repo' })
+  })
+
+  describe('FileService.readFile etag（E5）', () => {
+    it('无 ifNoneMatch → 全量 content + etag = `${mtimeMs}-${size}`（形状向后兼容）', async () => {
+      etagExecutor.stat.mockResolvedValueOnce({ type: 'file', size: 100, mtimeMs: 1234.5 })
+      etagExecutor.readFile.mockResolvedValueOnce('file content')
+      const result = await etagSvc().readFile('s1', 'docs/a.md')
+      expect(result).toEqual({ content: 'file content', truncated: false, etag: '1234.5-100' })
+      expect(etagExecutor.readFile).toHaveBeenCalledTimes(1)
+    })
+
+    it('ifNoneMatch 命中 etag → notModified=true + content 空串 + etag 等于请求值，不执行 readFile（零成本）', async () => {
+      etagExecutor.stat.mockResolvedValueOnce({ type: 'file', size: 100, mtimeMs: 1234.5 })
+      const result = await etagSvc().readFile('s1', 'docs/a.md', '1234.5-100')
+      expect(result).toEqual({ content: '', truncated: false, etag: '1234.5-100', notModified: true })
+      expect(etagExecutor.readFile).not.toHaveBeenCalled()
+    })
+
+    it('ifNoneMatch 未命中（mtime 变）→ 全量 content + 新 etag', async () => {
+      etagExecutor.stat.mockResolvedValueOnce({ type: 'file', size: 100, mtimeMs: 9999 })
+      etagExecutor.readFile.mockResolvedValueOnce('new content')
+      const result = await etagSvc().readFile('s1', 'docs/a.md', '1234.5-100')
+      expect(result).toEqual({ content: 'new content', truncated: false, etag: '9999-100' })
+    })
+
+    it('ifNoneMatch 未命中（size 变）→ 全量 content + 新 etag（双判据之 size）', async () => {
+      etagExecutor.stat.mockResolvedValueOnce({ type: 'file', size: 200, mtimeMs: 1234.5 })
+      etagExecutor.readFile.mockResolvedValueOnce('grew')
+      const result = await etagSvc().readFile('s1', 'docs/a.md', '1234.5-100')
+      expect(result).toEqual({ content: 'grew', truncated: false, etag: '1234.5-200' })
+    })
+  })
+
+  describe('FileService.readFileFromWhitelist etag（E5 白名单路径）', () => {
+    it('无 ifNoneMatch → 全量 content + etag', async () => {
+      etagExecutor.stat.mockResolvedValueOnce({ type: 'file', size: 50, mtimeMs: 42 })
+      etagExecutor.readFile.mockResolvedValueOnce('skill body')
+      const result = await etagSvc().readFileFromWhitelist('/home/user/.agents/skills/demo/SKILL.md')
+      expect(result).toEqual({ content: 'skill body', truncated: false, etag: '42-50' })
+    })
+
+    it('ifNoneMatch 命中 → notModified 短路，不执行 readFile', async () => {
+      etagExecutor.stat.mockResolvedValueOnce({ type: 'file', size: 50, mtimeMs: 42 })
+      const result = await etagSvc().readFileFromWhitelist('/home/user/.agents/skills/demo/SKILL.md', '42-50')
+      expect(result).toEqual({ content: '', truncated: false, etag: '42-50', notModified: true })
+      expect(etagExecutor.readFile).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('FileMessageHandler — file.read etag 透传', () => {
+    it('带 ifNoneMatch 透传给 service；notModified 回执透传 etag / notModified', async () => {
+      const readFile = vi.fn().mockResolvedValue({ content: '', truncated: false, etag: '1-2', notModified: true })
+      const { replies, handler } = makeEtagHandler({ readFile })
+      await handler.handleFileMessage(buildMsg('file.read', { sessionId: 's1', path: 'x/a.ts', ifNoneMatch: '1-2' }), WS)
+      expect(readFile).toHaveBeenCalledWith('s1', 'x/a.ts', '1-2')
+      expect(replies[0]?.payload).toMatchObject({ content: '', path: 'x/a.ts', etag: '1-2', notModified: true })
+    })
+
+    it('不带 ifNoneMatch → 恒透传 undefined（缺省形态兼容旧 renderer，消费方按可选字段处理）', async () => {
+      const readFile = vi.fn().mockResolvedValue({ content: 'hello', truncated: false, etag: '3-4' })
+      const { replies, handler } = makeEtagHandler({ readFile })
+      await handler.handleFileMessage(buildMsg('file.read', { sessionId: 's1', path: 'x/a.ts' }), WS)
+      expect(readFile).toHaveBeenCalledWith('s1', 'x/a.ts', undefined)
+      expect(replies[0]?.payload).toMatchObject({ content: 'hello', path: 'x/a.ts', etag: '3-4' })
+    })
+
+    it('白名单路（无 sessionId）同样透传 ifNoneMatch 与 etag 回执', async () => {
+      const readFileFromWhitelist = vi.fn().mockResolvedValue({ content: '', truncated: false, etag: '5-6', notModified: true })
+      const { replies, handler } = makeEtagHandler({ readFileFromWhitelist })
+      await handler.handleFileMessage(buildMsg('file.read', { path: '/home/user/.agents/skills/demo/SKILL.md', ifNoneMatch: '5-6' }), WS)
+      expect(readFileFromWhitelist).toHaveBeenCalledWith('/home/user/.agents/skills/demo/SKILL.md', '5-6')
+      expect(replies[0]?.payload).toMatchObject({ notModified: true, etag: '5-6' })
+    })
+  })
+})
+
+// ════════════════ 来源: non-regular-file-guard.test.ts ════════════════
+
+describe('非常规文件读取前置拒绝（P2-3）', () => {
+  it('FsExecutor.readFile 对非普通文件（/dev/null）立即拒绝（ENOTREG），不进入 open', async () => {
+    if (process.platform === 'win32') return
+    const localExecutor = new FsExecutor()
+    // 无守卫时 fs/promises readFile('/dev/null') 成功返回 ''（不拒绝）→ 本断言失败
+    await expect(localExecutor.readFile('/dev/null')).rejects.toMatchObject({ code: 'ENOTREG' })
+  })
+
+  it('FileService.readFile 把 ENOTREG 映射为 FileError(read_failed)（显式失败，不挂起）', async () => {
+    if (process.platform === 'win32') return
+    const guardSvc = new FileService({
+      executor: new FsExecutor(),
+      sessionService: { getSummary: (id: string) => ({ id, cwd: '/dev' }) },
+    } as unknown as ConstructorParameters<typeof FileService>[0])
+    const err = await guardSvc.readFile('s1', 'null').catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(FileError)
+    expect((err as FileError).code).toBe('read_failed')
+  })
+})

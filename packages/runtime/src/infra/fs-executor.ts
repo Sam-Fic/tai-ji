@@ -15,7 +15,7 @@
  * - 性能：dir entry 不取 size（undefined），file entry 取 size（listDir 内批量 readdir 后逐个 stat）；
  *   withSize=false 时非 symlink 的 file entry 免 stat（D7-3，searchFiles 快路径）。
  */
-import { readdir, stat, readFile } from 'node:fs/promises'
+import { lstat, readdir, stat, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { IFileExecutor, FsEntry, ListDirOptions } from '../services/ports/file-executor.js'
 
@@ -68,9 +68,27 @@ export class FsExecutor implements IFileExecutor {
     return { type: s.isDirectory() ? 'dir' : 'file', size: s.size, mtimeMs: s.mtimeMs }
   }
 
-  /** 读文件内容（utf-8）。ENOENT → reject（FileService 转 not_found）；EACCES → reject。 */
+  /** 读文件内容（utf-8）。ENOENT → reject（FileService 转 not_found）；EACCES → reject。
+   *  读前 lstat 非常规文件前置拒绝（prune-attacks card05 P2-3）：FIFO 无写端时 readFile
+   *  打开会占死 libuv 线程池线程（预览/失效重读全挂起）；symlink 按指向判定（指向常规
+   *  文件照常可读）。拒绝码 ENOTREG 由 FileService callFs 映射 FileError('read_failed')。 */
   async readFile(path: string): Promise<string> {
+    const entry = await lstat(path)
+    const target = entry.isSymbolicLink() ? await stat(path) : entry
+    if (!target.isFile()) {
+      throw Object.assign(new Error(`not a regular file: ${path}`), { code: 'ENOTREG' })
+    }
     return readFile(path, 'utf8')
   }
 
+  /** 读文件原始字节（file.readBinary 通道，remote-host-parity F18）。ENOENT/EACCES → reject 原样上抛。 */
+  async readFileBinary(path: string): Promise<Uint8Array> {
+    return readFile(path)
+  }
+
+  /** 读前形态门（F-05-1，见 port 注释）：follow-symlink stat 后判 isFile。 */
+  async isRegularFile(path: string): Promise<boolean> {
+    const s = await stat(path)
+    return s.isFile()
+  }
 }

@@ -6,19 +6,31 @@
  *
  * D4（设计 pi-evolution-consistency-and-project-switcher）：「有效模型」此前有两个
  * 独立定义——展示视图 listProviders 内联合并（快照 ⊕ overlay），校验视图
- * pi-provider-store 只查快照索引，两处必然漂移（失败模式 A 的根因）。现合并逻辑
- * 收拢到本模块 getMergedCatalogModels 单点，展示与校验都从它取合并视图。
+ * pi-provider-store 只查快照索引，两处必然漂移（失败模式 A 的根因）。现「快照 ⊕ overlay」
+ * 合并原语收拢到本模块 mergeSnapshotWithOverlay 单点：展示合并视图（getMergedCatalogModels）
+ * 与实例可执行集（resolveInstanceExecutableModels 同 id 分支）只各自声明 overlay 取数源与
+ * 返回形态，合并规则不再两份。
+ *
+ * 实例的「pi 可执行集」另有一条 pi 可见源取数（resolveInstanceExecutableModels 的同 id 分支）：
+ * 判「同 id 实例能不能跑这个模型」只能看 pi 自己落盘的 models-store.json，不能拿合并视图代理
+ * ——两份源各自刷新，taiji 自刷缓存可以领先（pi 进程不读它），按领先条目放行会让 pi
+ * set_model 报 Model not found；pi 落盘物不可用（缺失 / 损坏 / 无该条目）时判「无从判定」
+ * 走 pass-through，不改写 settings。base provider 路径仍用合并视图（data-source-registry
+ * #70 的既有裁决，不在本收窄范围）。取数单点 = resolveInstanceExecutableModels（
+ * getInstanceVisibleModels 是它的展示投影，说明见其头注释）。
  */
 import builtinData from '../generated/builtin-providers.json'
 import { collectConfigValueEnvNames, isCommandConfigValue } from '@zhushanwen/pi-rpc'
 import type { BuiltinProviderTemplate, ProviderInstance } from '@taiji/shared'
 import {
   getCatalogOverlayState,
+  getPiVisibleOverlayState,
   isTaijiExtraProvider,
   getTaijiExtraTemplateModels,
   getTaijiExtraProviderEnvVars,
   type OverlayModel,
   type CatalogOverlayState,
+  type ExecutableOverlayState,
 } from './provider-catalog-refresh.js'
 import {
   applyProviderModelMetadata,
@@ -126,11 +138,12 @@ export function readInstanceModelOverride(
 // 默认模型裁定 / zcode 镜像 / pi 注册面同一判定链）：
 // - 条目 id 必须能在 base 当前定义里解析到，解析到的条目以 base 完整定义为底折叠——只带
 //   {id} 的选择在四个视图里是同一个完整模型（name / reasoning / input / cost 等不丢）；
-// - 解析不到的条目丢弃并告警，全部丢弃视同缺省（继承 base 当前可见集）；
+// - 解析不到的条目丢弃并告警，全部丢弃视同缺省（继承 base 当前可执行集）；
 // - 条目不是带非空字符串 id 的对象 = 该实例的 override 畸形，按单实例隔离（不出行、不作
 //   默认候选、不进镜像），其余实例与 base 行不受影响。
 // 为什么必须只有一个解析函数：各读方各判各的会分叉——runtime 把任意 id 当有效模型展示，
-// pi 侧因 api / baseUrl 无从折叠而丢弃并回落继承（设置页显示 1 个模型、pi 注册另一组）。
+// 而实例桥先按定义折叠、查不到即丢弃（pi 注册面在 api / baseUrl 折叠不出时整个 provider
+// 组合抛错，桥的丢弃是不让单条坏选择毒化注册的前置防线），设置页会显示 1 个模型、pi 侧注册另一组。
 
 /** override 条目的最小形态判据（与 pi 侧实例桥 isModelOverrideEntry 同一判据）：带非空字符串 id 的对象；返回其 id，畸形返回 undefined。 */
 function modelOverrideEntryId(entry: unknown): string | undefined {
@@ -184,9 +197,9 @@ function quotedForLog(value: string): string {
 }
 
 /**
- * 实例模型集的解析结果。inherit = 继承 base 当前可见集（override 缺省，或选择集里没有能
- * 解析到的条目）；selection = 整表覆盖该实例模型集（顺序 = 选择顺序）；malformed = override
- * 含畸形条目，该实例按单实例隔离。
+ * 实例模型集的解析结果。inherit = 继承「传到 inheritModels 的那个集合」（override 缺省，
+ * 或选择集里没有能解析到的条目）；selection = 整表覆盖该实例模型集（顺序 = 选择顺序）；
+ * malformed = override 含畸形条目，该实例按单实例隔离。
  */
 export type InstanceModelResolution<T extends { id: string }> =
   | { state: 'inherit'; models: T[] }
@@ -195,15 +208,36 @@ export type InstanceModelResolution<T extends { id: string }> =
 
 /**
  * 实例模型集解析（纯函数）：override 条目按 id 在 baseModels 里解析并折叠。
- * baseModels = base 当前可见集（调用方取数：pi 内置 = getBaseVisibleModels 合并视图，附加段 =
- * 模板 ⊕ 远程元数据；zcode 镜像传自己的映射模型源形态）。
+ *
+ * 两个集合角色不同（pi 侧两种力学各吃一套），且**都必填**：
+ * - `baseModels`（折叠集）= **base 定义集（不含 overlay 与 models.json）**：pi 对 config.models
+ *   逐条物化、**不按定义集过滤、不告警**（dist/core/provider-composer.js:189-196 applyExtension
+ *   → :132-152 extensionModelFromDefinition 只从 defaults 借 api / baseUrl，组不出时整个
+ *   provider 组合抛错）。「条目 id 查不到就丢弃 + warn」是 taiji 两侧自建的折叠策略（runtime
+ *   本函数与 pi 侧实例桥 foldOverrideEntries，extensions/universal/provider-live-sync/src/
+ *   instances-bridge.ts:655-687）——条目是模型选择，端点与协议只能从定义折叠；pi 侧注册语义
+ *   登记 PS-116（带 models 时整体替换 extension 模型集）。同 id 实例虽然真继承时能看到 pi.dev
+ *   独有模型，override 里也选不到它们（taiji 两侧同样丢）。
+ * - `inheritModels` = override 缺省 / 全部丢弃时实例在 pi 执行侧**真继承**到的可执行集：
+ *   同 id 实例 = base 组合定义（内置 ⊕ pi.dev ⊕ models.json）→ 调用方传
+ *   resolveInstanceExecutableModels(instance) 的 resolved 分支；后缀实例与附加段 = 折叠集
+ *   本身（pi 侧显式携带同一清单，「全部丢弃视同缺省」在两侧指向同一个集合），调用方传同一
+ *   数组。
+ *
+ * 为什么 `inheritModels` 不给缺省值 = baseModels：缺省会让「继承集 = 折叠集」与「继承集 ≠
+ * 折叠集」在调用点不可区分——新增的 pi 侧消费方按两参调用就静默回到「同 id 实例继承集取
+ * 定义集」的旧口径（overlay 模型静默消失，无红灯）；而 zcode 镜像这类「折叠集 = 继承集」
+ * 的调用点恰好需要相反取数。差异由调用点的引擎语义决定，类型系统区分不了引擎，只能强制
+ * 显式声明（zcode 侧传同一数组并注明同源）。附加段 / zcode 镜像的折叠集与继承集同源
+ * （模板 ⊕ 远程元数据 / 镜像自己的映射源形态）。
  */
 export function resolveInstanceModels<T extends { id: string }>(
   instance: Pick<ProviderInstance, 'id' | 'instanceOf' | 'models'>,
   baseModels: readonly T[],
+  inheritModels: readonly T[],
 ): InstanceModelResolution<T> {
   const entries = readInstanceModelOverride(instance)
-  if (entries === undefined) return { state: 'inherit', models: [...baseModels] }
+  if (entries === undefined) return { state: 'inherit', models: [...inheritModels] }
   const baseById = new Map(baseModels.map(model => [model.id, model]))
   const selected: Array<T & { enabled?: boolean }> = []
   const dropped: string[] = []
@@ -226,13 +260,14 @@ export function resolveInstanceModels<T extends { id: string }>(
   if (dropped.length > 0) {
     console.warn(
       `[provider-catalog] 实例 ${quotedForLog(instance.id)}（base ${quotedForLog(instance.instanceOf)}）的 models override 丢弃 `
-      + `${dropped.length} of ${entries.length} 个条目（id 不在 base 当前可见模型集内，必填字段无从折叠）: `
+      + `${dropped.length} of ${entries.length} 个条目（id 不在 base 定义集内——内置快照 / 模板 ⊕ 远程元数据，`
+      + '不含 pi.dev 目录 overlay 与 models.json；必填字段无从折叠）: '
       + dropped.map(quotedForLog).join(', '),
     )
   }
   return selected.length > 0
     ? { state: 'selection', models: selected }
-    : { state: 'inherit', models: [...baseModels] }
+    : { state: 'inherit', models: [...inheritModels] }
 }
 
 // ── 实例凭据引用名（pi 子进程出站 env 的按名放行名单）─────────────────────
@@ -315,8 +350,30 @@ export type MergedCatalogView = {
 }
 
 /**
- * 取 provider X 的「快照 ⊕ overlay」合并视图（D4 单点，listProviders 与
- * pi-provider-store 的默认模型有效性判定都从它取，不再各自拼接）。
+ * 「快照 ⊕ overlay」合并原语（单点）：快照打底，**仅 fresh 态**并入 overlay（同 id 覆盖 /
+ * 新 id 追加，对齐 pi mergeModels）；expired / stale / unavailable 时返回纯快照——态 2 的
+ * 「按快照裁定」由此构造性成立。
+ *
+ * 两条取数通道（展示合并视图 / 实例可执行集）只各自声明 overlay 取数源与返回形态，合并
+ * 规则共用本函数：各写一份会在单侧改动时静默漂移（展示集与可执行集给出不同模型列表）。
+ */
+function mergeSnapshotWithOverlay(
+  snapshot: readonly CatalogModel[],
+  overlayState: CatalogOverlayState | ExecutableOverlayState,
+): CatalogModel[] {
+  const merged = new Map<string, CatalogModel>(snapshot.map(m => [m.id, m]))
+  if (overlayState.state === 'fresh') {
+    for (const m of overlayState.models) merged.set(m.id, overlayToCatalogModel(m))
+  }
+  return [...merged.values()]
+}
+
+/**
+ * 取 provider X 的「快照 ⊕ overlay」合并视图（D4 单点，listProviders 展示与 base provider
+ * 的有效性校验都从它取，不再各自拼接）。
+ *
+ * 不是「pi 可执行集」：overlay 取数含 taiji 自刷缓存（可领先 pi store），同 id 实例的继承 /
+ * 有效性集走 resolveInstanceExecutableModels（pi 可见源）。
  *
  * 返回 undefined = provider 不在快照内（非 catalog provider；D6 维持快照门禁，
  * 快照外 provider 不构成合并视图）。纯同步只读，overlay 读侧自带 mtime 缓存 +
@@ -326,38 +383,156 @@ export function getMergedCatalogModels(providerId: string): MergedCatalogView | 
   const snapshot = snapshotModelsById.get(providerId)
   if (!snapshot) return undefined
   const overlayState = getCatalogOverlayState(providerId)
-  const merged = new Map<string, CatalogModel>(snapshot.map(m => [m.id, m]))
-  // 仅 fresh 态并入 overlay；expired（staleness 过滤 / 404/501 lastModified:0）与
-  // never-seen 时 models == 纯快照——态 2 的「按快照裁定」由此构造性成立
-  if (overlayState.state === 'fresh') {
-    for (const m of overlayState.models) {
-      merged.set(m.id, overlayToCatalogModel(m))
-    }
-  }
-  return { models: [...merged.values()], overlayState }
+  return { models: mergeSnapshotWithOverlay(snapshot, overlayState), overlayState }
 }
 
-// ── 实例模型集的跟随源（G8：实例模型清单跟随上游动态）──────────────────────
+// ── 实例的 pi 执行侧可执行集（G8：实例模型清单跟随 base，按注册形态分型）────────
 
 /**
- * base 的当前可见模型集——实例缺省模型集的跟随源，runtime 读侧的取数单点（消费方 =
- * 设置页实例行 / model.list（provider-config-helper buildInstanceProviderInfo）与默认模型
- * 有效性裁定（pi-provider-store adjudicateInstanceDefault）；zcode 镜像的附加段供数同源）。
- * 按 base 分型取数，与另两个视图同一集合：
- * - pi 内置 base：合并视图（快照 ⊕ fresh overlay）——pi 侧是目录投喂 fresh 并集（同 id
- *   实例继承、后缀实例显式携带，instances-bridge currentBaseModels），zcode 镜像取同一个
- *   getMergedCatalogModels；
+ * base **定义集**（pi 侧显式注册时携带 / override 折叠的基准清单，**不含 pi.dev overlay 与
+ * models.json**）——后缀实例与附加段实例的供数点，同时是实例 override 的折叠基准。
+ *
+ * 名字里的「定义」= taiji 两侧折叠策略的基准：override 条目是模型选择，端点与协议只能从
+ * 定义折叠，查不到 id 就丢弃（runtime resolveInstanceModels 与 pi 侧实例桥 foldOverrideEntries
+ * 同一策略）。pi 自身不对 config.models 做定义集过滤（dist/core/provider-composer.js:189-196
+ * applyExtension 逐条物化）。后缀 / 附加段实例在 pi 里没有 base 定义可继承，注册时显式
+ * 携带这份清单（instances-bridge `currentBaseModels` = getBuiltinModels，语义登记 PS-116）。
+ *
+ * - pi 内置 base：编译期快照（builtin-providers.json，与 pi-ai 内置目录同源）。不能把
+ *   overlay / models.json 的模型算进来：多算一个就等于让用户把 pi 侧未注册的模型选成实例
+ *   默认，切模型当场 `Model not found`。
  * - 附加段 base（taijiExtra）：模板快照 ⊕ 远程元数据补丁——pi 侧实例桥的显式清单
- *   （taiji-extra-models）、zcode 镜像 getTaijiExtraModels 的同一集合。域缓存缺失 / 损坏
- *   = 纯模板（loadRemoteConfig fail-safe）。
- * 为什么必须只有一个取数点：此前 runtime 侧三处取编译期快照、另两个视图取当前可见集，
- * 目录投喂带来 base 的新模型后说法不一——设置页实例行与模型选择器缺该模型、默认模型
- * 指向它时被 auto-fix 改写，而 pi 侧实例已经能用它（展示可见 ≠ 执行可用）。读侧每次现取，
- * 目录刷新后的下一次列表读取即跟上，不需要运行中检测通道（K1/R11 不变）。
+ *   （taiji-extra-models）的同一集合。域缓存缺失 / 损坏 = 纯模板（loadRemoteConfig fail-safe）。
+ *
+ * 消费方清单（三处，语义两用，均按「定义集」而非可见集读）：
+ * - 折叠集：provider-config-helper buildInstanceProviderInfo、pi-provider-store
+ *   adjudicateInstanceDefault（resolveInstanceModels 的 baseModels 入参）；
+ * - 供数：resolveInstanceExecutableModels 的后缀 / 附加段分支、zcode-provider-sync-wiring
+ *   defaultTaijiExtraModels（附加段可见集本身 = 定义集，二者相等）。
+ * 可见集另有其义：pi 内置 base 的实例可执行集 = pi 可见源合并（快照 ⊕ pi models-store
+ * overlay，见 resolveInstanceExecutableModels）；本函数只给定义层。把两者当同一集合会让
+ * pi.dev 目录独有模型在选择器消失、并把用户设的合法默认模型判失效改写 settings.json
+ * （2026-12-13 回归的根因）。
+ *
+ * 只读契约：返回数组每次都是新副本（快照是模块级常量，外泄引用会让任一消费方的 sort / push
+ * 污染全进程共享数据且无红灯）；元素对象仍是快照条目本体，视作只读——需要改写时自行浅拷贝。
  */
-export function getBaseVisibleModels(baseId: string): CatalogModel[] {
+export function getBaseDefinitionModels(baseId: string): CatalogModel[] {
   if (isTaijiExtraProvider(baseId)) return taijiExtraVisibleModels(baseId)
-  return getMergedCatalogModels(baseId)?.models ?? []
+  return [...(snapshotModelsById.get(baseId) ?? [])]
+}
+
+/** 实例可执行集「无从判定」的三种成因（恢复动作不同：等 pi 刷新 / 修 store 文件 / 修 instanceOf）。 */
+export type InstanceExecutableUnknownCause =
+  | 'pi-store-never-seen'
+  | 'pi-store-corrupt'
+  | 'provider-not-in-snapshot'
+
+/**
+ * 实例在 pi 执行侧的可执行模型集解析结果。
+ * - resolved：判定材料齐备（同 id = 快照 ⊕ pi store overlay；后缀 / 附加段 = 定义集）
+ * - unknown：同 id 实例而 pi 落盘物不可用 / base 不在快照 → 无从判定，调用方必须 pass-through
+ *   （不判失效、不改写 settings），不得用空数组冒充「没有可执行模型」
+ */
+export type InstanceExecutableResolution =
+  | { state: 'resolved'; models: CatalogModel[] }
+  | { state: 'unknown'; cause: InstanceExecutableUnknownCause }
+
+/**
+ * pi 执行侧可执行集取数（内置 base 专用）：快照 ⊕ **pi store** overlay。
+ *
+ * 与 getMergedCatalogModels 的差别只有 overlay 取数源与失败形态：这里只认 pi binary 自己落盘的
+ * models-store.json（getPiVisibleOverlayState），不认 taiji 自刷缓存
+ * （provider-catalog-overlay.json，pi 进程从不读它）。原因 = 两份源各自刷新，自刷缓存
+ * 可以领先 pi store；把领先条目算进可执行集会让同 id 实例的默认模型裁定放行，而 pi 侧
+ * `set_model` 报 `Model not found`（且 `__taiji_refresh_models__` 走 allowNetwork:false
+ * 救不回来——只有 pi 自己的目录刷新能把条目带进 store）。展示侧的 base 行（无同 id 实例时）
+ * 仍用 getMergedCatalogModels，多展示一个 pi 尚未追上的模型是可接受的瞬态（pi 下一次目录
+ * 刷新 / 重开会话即追上）；同 id 实例行按本函数取数，选择器上不会出现切不过去的模型。
+ *
+ * 收窄为实例路径：base provider 自身（非实例 id）的默认模型裁定仍走合并视图，
+ * data-source-registry #70 已登记该裁决与失效形态（自刷缓存领先时同样会放行 pi 暂不可执行的
+ * 模型）；改动取数面须同步该登记。
+ *
+ * unavailable = pi store 缺失 / 损坏 / 无该 provider 条目：**无从判定**，调用方必须
+ * pass-through（与 base 路径的 never-seen 门同语义）。pi 没刷新过目录 ≠ 用户选的模型不存在。
+ */
+function getPiExecutableCatalogModels(providerId: string): InstanceExecutableResolution {
+  const snapshot = snapshotModelsById.get(providerId)
+  if (!snapshot) return { state: 'unknown', cause: 'provider-not-in-snapshot' }
+  const overlayState = getPiVisibleOverlayState(providerId)
+  if (overlayState.state === 'unavailable') {
+    return {
+      state: 'unknown',
+      cause: overlayState.cause === 'corrupt' ? 'pi-store-corrupt' : 'pi-store-never-seen',
+    }
+  }
+  return { state: 'resolved', models: mergeSnapshotWithOverlay(snapshot, overlayState) }
+}
+
+/**
+ * 实例在 pi 执行侧的**可执行模型集解析单点**——实例缺省模型集的跟随源，同时是判「该实例
+ * 能不能跑这个模型」的唯一取数点（消费方 = 设置页实例行 model.list，经 getInstanceVisibleModels
+ * 投影；与默认模型有效性裁定 pi-provider-store adjudicateInstanceDefault，后者消费本函数的
+ * 状态：unknown 走 pass-through）。
+ *
+ * 按 pi 侧实例桥的注册形态分型（pi 实装锚点：dist/core/provider-composer.js:189-196
+ * applyExtension——:192-193 的 `!config.models` 分支原样返回，:195 带 models 时按定义整体
+ * 替换；base 在 dist/core/model-runtime.js:88-95 逐个套 withRemoteCatalog；语义登记 = PS-116
+ * 〔docs/pi-semantics.json〕）：
+ *
+ * - **同 id 实例**（id === instanceOf，首实例常态）：pi 侧注册省略 models = 真继承，组合
+ *   结果 = 内置目录 ⊕ pi.dev 目录 ⊕ models.json。故 runtime 取快照 ⊕ **pi store** overlay
+ *   （getPiExecutableCatalogModels）——overlay 只认 pi 自己落盘的 models-store.json
+ *   （getPiVisibleOverlayState），不认 taiji 自刷缓存：后者 pi 不读、可以领先，算进可执行集
+ *   就会把 pi 侧还没注册的模型判成合法默认（放行即 `set_model` 报 `Model not found`，
+ *   allowNetwork:false 的按需刷新救不回来）。staleness 与 pi 同源（缺 lastModified 的条目
+ *   pi 恒不并入）。pi store 不可用时返回 unknown——**不是空集**：空集会被调用方当成
+ *   「实例没有可执行模型」并触发默认模型重选，正是 never-seen 门要挡的静默改写。
+ * - **后缀实例**（id !== instanceOf）：pi 里没有同 id base 定义可继承，桥显式携带内置快照
+ *   （instances-bridge currentBaseModels = getBuiltinModels）→ 取 getBaseDefinitionModels 同一
+ *   份快照；多报一个模型就等于让用户把 pi 未注册的模型选成实例默认（切模型 Model not found）。
+ * - **附加段实例**（instanceOf 是 taijiExtra 快照成员）：同 id 与后缀同形（pi 里无 base 定义
+ *   可继承，桥一律显式携带清单）→ 模板快照 ⊕ 远程元数据，同 getBaseDefinitionModels 附加段分支。
+ *
+ * 登记差额（同 id 形态，有意不补）：pi 的 applyModelsJson 还会把 models.json 里该 base 的
+ * 模型并进继承集，本函数不含 models.json（models.json 读侧在 infra 层，services 层不 value
+ * import infra）。两处可见后果 + 恢复路径：
+ * - 默认模型：默认指向 models.json 独有条目时 adjudicateInstanceDefault 判失效并 auto-fix
+ *   （改写 settings.json，用户需重选该模型）；
+ * - 列表可见性：同 id 实例行取代 base 行（provider-config-helper `result.filter(p =>
+ *   !instanceIds.has(p.id))`），实例行模型集不含 models.json → 该 provider 一旦有同 id 实例，
+ *   其 models.json 自定义模型在设置页与模型选择器整体消失（后缀实例不影响 base 行）。
+ * 该差额在目录投喂删除前同样存在（旧口径 = 合并视图，从未含 models.json），不是本分支引入的
+ * 回归。并列修复方向（显式 debt）：把 models.json 模型源注入 services 层，两处一并消除。
+ *
+ * 跨端一致性断言（后缀形态推导集 ⊆ pi 侧注册集；同 id 形态 = pi 真可见集）在
+ * extensions/universal/provider-live-sync/src/__tests__/instances-bridge-pi-runtime.test.ts。
+ * 为什么必须只有一个取数点：runtime 侧几处各取各的会在同一份实例配置上给出不同可见模型
+ * （设置页列出 A、默认模型裁定认 B、zcode 镜像又一套）。
+ */
+export function resolveInstanceExecutableModels(
+  instance: { readonly id: string; readonly instanceOf: string },
+): InstanceExecutableResolution {
+  if (isTaijiExtraProvider(instance.instanceOf) || instance.id !== instance.instanceOf) {
+    return { state: 'resolved', models: getBaseDefinitionModels(instance.instanceOf) }
+  }
+  return getPiExecutableCatalogModels(instance.instanceOf)
+}
+
+/**
+ * 实例可见模型集的**展示投影**：resolveInstanceExecutableModels 的数组化形态。
+ *
+ * unknown（pi store 缺失 / 损坏 / base 不在快照）时按 base 定义集兜底展示——展示不写回用户
+ * 配置，宁可少报一个领先窗口内的模型，也不把「未知」当已注册。需要判「pi 能不能跑」或要
+ * 触发 auto-fix 的调用方必须读 resolveInstanceExecutableModels 的状态，不能拿本函数的空数组
+ * 当「无模型」证据。
+ */
+export function getInstanceVisibleModels(
+  instance: { readonly id: string; readonly instanceOf: string },
+): CatalogModel[] {
+  const resolution = resolveInstanceExecutableModels(instance)
+  return resolution.state === 'resolved' ? resolution.models : getBaseDefinitionModels(instance.instanceOf)
 }
 
 /** 附加段 base：模板 ⊕ 远程补丁 → 快照模型同形（补丁追加的新模型只要求给 id，缺省字段按 looseModelToCatalogModel 补齐）；空 id 条目剔除。 */

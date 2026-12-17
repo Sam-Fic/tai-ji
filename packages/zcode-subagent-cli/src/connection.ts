@@ -187,7 +187,7 @@ export interface AppServerConnectionOptions {
   reverseHandlers?: Readonly<Record<string, (params: unknown) => unknown>>;
   /**
    * [R4] 每代进程 spawn 成功后的同步回调。pidfile 机制删除后引擎侧不再传——现为
-   * 测试专有的代级观测范围（采集 spawn 时序 / 子进程句柄）。与 RunContext.onChildSpawned
+   * 测试专有的代级观测范围（采集 spawn 时序 / 子进程句柄）。与 EngineRunContext.onChildSpawned
    * 无关：常驻进程不进宿主 spawnedChildren（D6——其生命周期归引擎 dispose）。
    * 不抛保证：回调异常吞掉记 warn，不影响帧泵。
    */

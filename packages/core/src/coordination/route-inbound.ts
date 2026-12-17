@@ -40,6 +40,7 @@ import type { PiEntry, PiToolCallEntryForm, ServerMessage, ServerMessageMap, Sub
 import {
   seqGate,
   subscribeSession,
+  getSubscriptionState,
   setSubscriptionPorts,
   setWatermarkAckPort,
   reportAppliedWatermark,
@@ -101,11 +102,13 @@ export interface TransportPorts {
     sessionId: string,
     fromSeq?: number,
     reason?: ResyncReason,
+    opts?: { includeSnapshot?: boolean },
   ): Promise<ServerMessageMap['session.subscribe']>
   subscribeByOrdinal?(
     sessionId: string,
     fromOrdinal?: number,
     reason?: ResyncReason,
+    opts?: { includeSnapshot?: boolean },
   ): Promise<ServerMessageMap['session.subscribe']>
 }
 
@@ -230,7 +233,16 @@ function applySeqGap(sid: string, msg: ServerMessage): boolean {
   if (gate.reconcileFromSeq !== undefined) {
     // gap detected：回拉缺失段（fromSeq = reconcileFromSeq，排他下界覆盖全部缺失段）。
     // 当前消息仍 dispatch（gate 已返回 dispatch + 写入去重簿记）。
-    void subscribeSession(sid, gate.reconcileFromSeq)
+    //
+    // [prune P-01-1 / F-06-3] light 会话必须保持档位：不带 opts 时 requestedFull=true →
+    // ① 状态条目的 snapshotMode:'light' 被抹成 full（此后 message.* 不再轻量早退，
+    // ② reply 带 messages/pathVersion → replay 出 session.snapshot 把未打开会话全量
+    // hydrate 并建分区（T8「冷启 20 会话 partitionCount ≤ 1」被一次 gap 破功）。
+    // 轻量会话缺失的 seq 本来就是它主动丢弃的内容帧，带 includeSnapshot:false 时
+    // runtime reply 为空快照，reconcile 只推进基线不回内容——这正是要的形态。
+    const lightOpts =
+      getSubscriptionState(sid)?.snapshotMode === 'light' ? { includeSnapshot: false } : undefined
+    void subscribeSession(sid, gate.reconcileFromSeq, undefined, lightOpts)
   }
   return true
 }
@@ -441,6 +453,16 @@ export const ROUTE_TABLE: Record<string, RouteTableEntry> = {
   // sessionId——按 payload 形状进 session 通道，漏声明则模块级单订阅
   // （use-canvas-sync onCrossSession）永收不到：托盘计数不刷新 / 创建后自动唤起死亡。
   'canvas.updated': { crossSession: true },
+  // ── E 程序增量通道（会话摘要投影 + 增量通道，design §路由与消费）──
+  // session.summary / session.removed 帧均带顶层 sessionId 走 sid 分支：seqGate 无 seq
+  // 放行（error 条目同款；broker 全局通道帧不占 bus seq 空间）→ dispatchSession（未订阅
+  // 会话空 handler 集 no-op，零成本）→ crossSession 分发到全局单例消费面（ADR-0060 消费
+  // 面登记：desktop session-api-port 列表接线（store upsert/remove）、mobile sessions-runtime
+  // 未读基线、desktop useArchiveView archiveCount）。帧不出现在 onGlobalType('config.sessions')
+  // 消费者面前；TOPIC_TABLE / STATE_TYPE_KEY_MAP 零登记（check-summary-channel.mjs 防线），
+  // 重连收敛只靠 config.sessions 拉取快照（ADR-0097）。
+  'session.summary': { crossSession: true },
+  'session.removed': { crossSession: true },
 }
 
 // ── configureRouteInbound（IF4） ───────────────────────────────────
@@ -468,17 +490,26 @@ export const ROUTE_TABLE: Record<string, RouteTableEntry> = {
 const defaultPorts: TransportPorts = {
   pending: pendingApi,
   events: eventsApi,
-  subscribe: (sessionId, fromSeq, reason) =>
+  subscribe: (sessionId, fromSeq, reason, opts) =>
     import('../transport/api/domains/session').then((m) => {
       // [chat-log conflation-ack] 同一动态 import 顺带装配回水位端口（client.ack 的发送实现）——
       // 复用既有 import 而非新增一个：静态值使用会把 ws-client 拉进本模块静态图，破坏 renderer
       // api 层测试的 mock 拦截（[HISTORICAL] D9）。装配点选在首次 subscribe（连接建立后、任何
       // 记录流之前）；端口未就绪时回报 no-op，下一次水位前进补报（自愈，不猜不等）。
       setWatermarkAckPort((sid, watermark) => { m.ackWatermark(sid, watermark) })
-      return m.subscribe(sessionId, fromSeq, reason)
+      // opts 必须透传：light 档位（includeSnapshot:false）只经本参数到达 wire——
+      // 在此丢弃会让 runtime 按缺省 full 处理（T8 冷启 20 会话建满空分区）。
+      // opts 未传时保持 3 参调用（缺省路径 wire 字节不变的既有契约）。
+      return opts === undefined
+        ? m.subscribe(sessionId, fromSeq, reason)
+        : m.subscribe(sessionId, fromSeq, reason, opts)
     }),
-  subscribeByOrdinal: (sessionId, fromOrdinal, reason) =>
-    import('../transport/api/domains/session').then((m) => m.subscribeByOrdinal(sessionId, fromOrdinal, reason)),
+  subscribeByOrdinal: (sessionId, fromOrdinal, reason, opts) =>
+    import('../transport/api/domains/session').then((m) =>
+      opts === undefined
+        ? m.subscribeByOrdinal(sessionId, fromOrdinal, reason)
+        : m.subscribeByOrdinal(sessionId, fromOrdinal, reason, opts),
+    ),
 }
 
 /**

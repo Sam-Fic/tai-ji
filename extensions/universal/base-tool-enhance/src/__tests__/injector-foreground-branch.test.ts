@@ -789,39 +789,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)("registerConvertedTask (断言 #11)"
 		});
 	});
 
-	it("pool full: converted registration is NOT rejected and occupies the pool (countActiveTasks)", () => {
-		// 塞满默认池（maxConcurrentBackground 默认 8）——转后台登记不过并发门：
-		// 拒绝登记 = 标记行已打印而任务不存在 + 孤儿进程（设计 §5 部件 2 并发池关系）
-		const poolFillers: BackgroundTask[] = [];
-		for (let i = 0; i < 8; i++) {
-			const filler: BackgroundTask = {
-				taskId: `bt-1700000000-pool${String(i).padStart(2, "0")}`,
-				pid: 4000000 + i,
-				command: `sleep ${i}`,
-				outputFile: join(TASKS_DIR, `pool-${i}.log`),
-				registryPath: getRegistryPath(DATA_DIR, SESSION_ID),
-				startedAt: 1000 + i,
-				state: "running",
-				ownerPiPid: process.pid,
-				sessionId: SESSION_ID,
-			};
-			registerSpawnedTask(filler);
-			poolFillers.push(filler);
-		}
-		expect(countActiveTasks()).toBe(8);
-
-		const { task } = registerConvertedTask({
-			taskId: "bt-1700000000-poolov",
-			pid: 4242424,
-			command: "echo overflow",
-			dataDir: DATA_DIR,
-			sessionId: SESSION_ID,
-		});
-
-		expect(getTask(task.taskId)?.state).toBe("running");
-		expect(countActiveTasks()).toBe(9); // 登记进表即为 running、占用池
-	});
-
 	it("backgroundTimeoutSeconds wiring: armBackgroundTimeout timer armed on the converted task", () => {
 		vi.useFakeTimers();
 		const { task } = registerConvertedTask({

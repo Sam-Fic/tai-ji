@@ -40,9 +40,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
 
-import { RecordStore } from "@zhushanwen/subagent-core";
+import { SubagentRecordStore } from "@zhushanwen/subagent-core";
 import { INDEX_FILENAME } from "@zhushanwen/subagent-core/execution/persistence/sessions-index.ts";
-import type { SubagentRecord } from "@zhushanwen/subagent-core";
+import type { SubagentRecordView } from "@zhushanwen/subagent-core";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 
 /** 冷启动预算（设计目标 1：2.7s → ≤300ms）。 */
@@ -138,8 +138,8 @@ function parseArgs(argv: readonly string[]): { ok: true; value: ParsedArgs } | {
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-/** 五元组派生视图：断言 A1/A4 的比较形态（顺序敏感——排序由 RecordStore 决定，确定性输入下稳定）。 */
-function projectRecords(records: readonly SubagentRecord[]): string[] {
+/** 五元组派生视图：断言 A1/A4 的比较形态（顺序敏感——排序由 SubagentRecordStore 决定，确定性输入下稳定）。 */
+function projectRecords(records: readonly SubagentRecordView[]): string[] {
 	return records.map((r) => [r.id, r.agent, r.task, r.rootSessionId ?? "", r.status].join("\u0001"));
 }
 
@@ -202,7 +202,7 @@ function rmIndexArtifacts(encDir: string): void {
 
 /**
  * 等待 fire-and-forget 索引落盘完成：索引存在且连续两个观察窗（150ms）无 tmp 残留。
- * RecordStore 的写决策在 collectRecords 同步段，扫描返回后只可能有已 dispatch 的写。
+ * SubagentRecordStore 的写决策在 collectRecords 同步段，扫描返回后只可能有已 dispatch 的写。
  */
 async function waitIndexSettle(encDir: string, timeoutMs: number): Promise<void> {
 	const stable = (): boolean => fs.existsSync(path.join(encDir, INDEX_FILENAME)) && listIndexTmp(encDir).length === 0;
@@ -270,7 +270,7 @@ function writeGtFile(p: string, sessionsDir: string, fiveTuple: readonly string[
 	fs.writeFileSync(p, content, "utf-8");
 }
 
-/** 单轮扫描：新 RecordStore（模拟新进程冷启动）→ 计时 collectRecords → dispose。 */
+/** 单轮扫描：新 SubagentRecordStore（模拟新进程冷启动）→ 计时 collectRecords → dispose。 */
 interface ScanResult {
 	ms: number;
 	fiveTuple: string[];
@@ -278,7 +278,7 @@ interface ScanResult {
 }
 
 function runColdScan(sessionsDir: string, limit: number): ScanResult {
-	const store = new RecordStore(() => sessionsDir);
+	const store = new SubagentRecordStore(() => sessionsDir);
 	try {
 		const t0 = performance.now();
 		const records = store.collectRecords(limit, "all");

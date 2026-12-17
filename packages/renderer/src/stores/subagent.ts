@@ -71,20 +71,26 @@ interface StreamFrameContext {
   chatFinalizeStream: FinalizeStreamFn
 }
 
+// 下方三个 apply*Frame 导出仅供 wire recordId→subagentId 双键读兼容单测（B4）——
+// 纯分派函数无 store 依赖；非公开 API，生产消费方唯一 = createStreamFrameHandler。
+
 /** R 路径增量 chunk 帧（唯一内容推送通道）→ chunkOps.applyChunk（core 状态机管线：边界
  *  推进 / 顺序追加 / 失步入缓冲 + 拉取）。分派语义权威 = subscribeStream 头注释。 */
-function applyChunkFrame(msg: StreamFrame, ctx: StreamFrameContext): void {
+export function applyChunkFrame(msg: StreamFrame, ctx: StreamFrameContext): void {
   if (ctx.chunkOps === undefined) return // chunk 通道未接线（旧调用方兼容窗口）：忽略
-  const payload = msg.payload as { recordId?: string; msgSeq?: number; deltaSeq?: number; delta?: string }
-  if (payload.recordId !== ctx.recordId) return
+  // [B4 wire recordId→subagentId 过渡] subagentId 新键权威、recordId 旧键读兼容（同写期）
+  const payload = msg.payload as { subagentId?: string; recordId?: string; msgSeq?: number; deltaSeq?: number; delta?: string }
+  const subagentId = payload.subagentId ?? payload.recordId
+  if (subagentId !== ctx.recordId) return
   ctx.chunkOps.applyChunk(ctx.virtualId, ctx.recordId, payload.msgSeq ?? 0, payload.deltaSeq ?? 0, payload.delta ?? '')
 }
 
 /** stream_delta 帧：清除帧（lines === undefined）= 单条 assistant 定稿——先置定稿水位再
  *  收尾 streaming 实体（订阅保留）；W 路径全量形态（余留）→ 全文替换原样。 */
-function applyDeltaFrame(msg: StreamFrame, ctx: StreamFrameContext): void {
-  const payload = msg.payload as { recordId?: string; lines?: string[] | undefined; msgSeq?: number }
-  if (payload.recordId !== ctx.recordId) return
+export function applyDeltaFrame(msg: StreamFrame, ctx: StreamFrameContext): void {
+  const payload = msg.payload as { subagentId?: string; recordId?: string; lines?: string[] | undefined; msgSeq?: number }
+  // [B4 wire recordId→subagentId 过渡] subagentId 新键权威、recordId 旧键读兼容（同写期）
+  if ((payload.subagentId ?? payload.recordId) !== ctx.recordId) return
 
   if (payload.lines === undefined) {
     // 清除帧 = 单条 assistant 定稿：R 路径携带 additive msgSeq → 先置定稿水位
@@ -104,10 +110,11 @@ function applyDeltaFrame(msg: StreamFrame, ctx: StreamFrameContext): void {
 /** session.subagentStreamDegraded 帧（DC-8）：runtime markDegraded 的一次性推送——按
  *  recordId 过滤后写 per-(virtualId, recordId) 降级位（chunkOps.markDegraded → core 状态机
  *  与拉取响应 degraded 字段同一位）。chunkOps 未接线时忽略（与 chunk 帧同款兼容形态）。 */
-function applyDegradedFrame(msg: StreamFrame, ctx: StreamFrameContext): void {
+export function applyDegradedFrame(msg: StreamFrame, ctx: StreamFrameContext): void {
   if (ctx.chunkOps === undefined) return
-  const payload = msg.payload as { recordId?: string }
-  if (payload.recordId !== ctx.recordId) return
+  const payload = msg.payload as { subagentId?: string; recordId?: string }
+  // [B4 wire recordId→subagentId 过渡] subagentId 新键权威、recordId 旧键读兼容（同写期）
+  if ((payload.subagentId ?? payload.recordId) !== ctx.recordId) return
   ctx.chunkOps.markDegraded(ctx.virtualId, ctx.recordId)
 }
 
@@ -305,7 +312,7 @@ export const useSubagentStore = defineStore('subagent', () => {
    * [two-state-convergence D2] 宽松口径（仅 `status==='running'`），与占用判据
    * isRunningProjection 的分工是刻意设计、非重复：SubagentTab 依赖它决定是否订阅
    * 实时增量流——resumable 续轮瞬间仍有真实流活动，收紧会断数据通路。写侧翻边
-   * （Phase 2 markRoundIdle 落 idle）后本口径与占用判据天然合流，保留订阅语义。
+   * （Phase 2 settleRound 落 idle）后本口径与占用判据天然合流，保留订阅语义。
    */
   function isRunning(mainSessionId: string, subagentId: string): boolean {
     return getRecordsBySession(mainSessionId).find((s) => s.subagentId === subagentId)?.status === 'running'

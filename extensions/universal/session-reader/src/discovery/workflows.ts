@@ -1,7 +1,9 @@
-import { readFile } from 'node:fs/promises'
-import { basename } from 'node:path'
+import { constants as fsConstants } from 'node:fs'
+import { open as openFile, readFile, readdir, type FileHandle } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import { parseSessionContent, type Entry } from '@zhushanwen/session-core'
 import type { SessionRef, WorkflowRef } from '../core/family.js'
+import { resolveStoreWorkflowRunsDir } from './roots.js'
 import { extractSessionIdFromFilename } from './subagents.js'
 
 // ============================================================
@@ -13,7 +15,7 @@ import { extractSessionIdFromFilename } from './subagents.js'
 //   ∧ runId/recordPath 均非空 string）是唯一发现通道——recordPath 锚点语义 = record
 //   流路径（[D16③]），指向 <runId>.record.jsonl（[D1] record 单源事件流），发现链读
 //   record 流行自提 calls——sessionFile 取 agent-settled 帧 result 全文携带的
-//   sessionFile（[D1] 载荷表：result 全文入事件，AgentResult 自带 sessionFile 字段
+//   sessionFile（[D1] 载荷表：result 全文入事件，SubagentSessionResult 自带 sessionFile 字段
 //   ——家族链数据源同 record 流，无第二承载位）；旧后缀锚点（.events.jsonl 形态）=
 //   历史实体（[D1] 历史数据处置：旧两件不读）→ calls=[] 仅 run 存在性兜底。
 //   历史格式条目（v1 全量快照 / workflow-state-link 指针）不识别、静默从发现链消失
@@ -88,14 +90,16 @@ function sessionRefFromPath(path: string, pathToRef: Map<string, SessionRef>): S
 /**
  * `workflow-record` custom entry 的 customType 值。
  *
- * 磁盘 JSONL 协议字符串（跨侧契约）：写侧单源 = subagent-core
- * workflow-record-entry.ts 的 WORKFLOW_RECORD_CUSTOM_TYPE。reader 生产依赖范围不引
- * subagent-core（同 entry-anchor.ts 的协议字面量模式），两侧漂移由 workflow.test.ts
- * 的跨包断言检查。
+ * 磁盘 JSONL 协议字符串（跨侧契约）：历史写侧单源 = subagent-core
+ * workflow-record-entry.ts（该族已随 E28 读臂拆除退役，协议字面量冻结）——reader
+ * 生产依赖范围不引 subagent-core（包架构裁决），本地持有字面量；新格式读面
+ * （workflow/runs/*.jsonl）不再消费 v2 注册条目，本字面量仅服务存量盘上条目的
+ * v1 兼容发现分流。
  */
 const WORKFLOW_RECORD_CUSTOM_TYPE = 'workflow-record'
 
-/** v2 条目 data 的认识版本（写侧 WORKFLOW_RECORD_ENTRY_VERSION 同值，W1 起 = 2）。 */
+/** v2 条目 data 的认识版本（历史写侧 WORKFLOW_RECORD_ENTRY_VERSION 同值，W1 起 = 2；
+ * 写侧单源已随 E28 拆除，字面量冻结）。 */
 const WORKFLOW_RECORD_ENTRY_V2 = 2
 
 /**
@@ -237,5 +241,112 @@ export async function resolveWorkflows(
       calls: sessionFiles.map((sf) => sessionRefFromPath(sf, pathToRef)),
     })
   }
+  return workflows
+}
+
+// ============================================================
+// [B11④] workflow2 journal 发现链（`<runId>.jsonl` 新格式；旧 .record.jsonl 显式报不兼容）
+// ============================================================
+
+/** workflow2 journal 文件名尾段（写侧 `<runId>.jsonl`；与旧 `.record.jsonl` 按后缀天然隔离）。 */
+const WORKFLOW2_JOURNAL_SUFFIX = '.jsonl'
+
+/** workflow2 journal 路径判定（新格式 `<runId>.jsonl`；旧 `.record.jsonl` 排除）。 */
+export function isWorkflow2JournalPath(path: string): boolean {
+  return path.endsWith(WORKFLOW2_JOURNAL_SUFFIX) && !path.endsWith(RUN_RECORD_STREAM_SUFFIX)
+}
+
+/**
+ * journal 只读前置（镜像 core 存储层读前置契约——subagent-core
+ * shared/regular-file.ts 的 openRegularFileSync 同式：O_NONBLOCK open + 同 fd
+ * fstat 确认常规文件再读）。
+ *
+ * 为什么：runs 目录出现同名 FIFO/socket 时 readFile 会永久阻塞（FIFO 无写端
+ * open 即挂起），ADR-0190 无看门狗；本包生产依赖不引 subagent-core（包架构
+ * 裁决），故本地镜像同式前置，一致性靠本注释锚定 + core 侧对拍 FIFO 测试。
+ * 非常规文件 / 读失败 → undefined（calls=[] 的 run 存在性兕底，与流被清理同
+ * 语义）。
+ */
+async function readJournalFileGuarded(journalPath: string): Promise<string | undefined> {
+  let fh: FileHandle
+  try {
+    fh = await openFile(journalPath, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK)
+  } catch {
+    return undefined
+  }
+  try {
+    const stats = await fh.stat()
+    if (!stats.isFile()) return undefined
+    return await fh.readFile('utf8')
+  } catch {
+    return undefined
+  } finally {
+    await fh.close()
+  }
+}
+
+/**
+ * workflow2 runs 目录推导（taiji 宿主布局：`<dataDir>/ext-sessions/<sid>/workflow/runs/`）。
+ * 路径公式单点 = roots.ts resolveStoreWorkflowRunsDir（存储树根段 + sessionId 词表校验
+ * 同源；对拍机检锚点 check-artifact-dir-formula-sync.mjs 域 9 只盯 roots.ts，本文件
+ * 不得手拼第二实现）。独立 pi 无该树 → 目录缺席 = 空，发现链静默退旧通道。
+ */
+export function workflow2RunsDirOf(agentDir: string, sessionId: string): string {
+  return resolveStoreWorkflowRunsDir(agentDir, sessionId)
+}
+
+/**
+ * [B11④] workflow2 journal → calls 的 sessionFile：逐行宽容解析，`step.settled` 帧
+ * 取信封两臂同形的 sessionFile（api.md step.settled 契约——执行树跳转指针的
+ * 唯一承载位）。成员复用续写多帧同 stepIndex 时首见生效（与 fold 后到覆盖不同——
+ * 家族树只需一条入边，首条 = 首派成员）。
+ */
+export function extractWorkflow2SessionFiles(content: string): string[] {
+  const byIndex = new Map<number, string>()
+  for (const line of content.split('\n')) {
+    const trimmed = line.trim()
+    if (trimmed === '') continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      continue // 坏行跳过
+    }
+    if (typeof parsed !== 'object' || parsed === null) continue
+    const rec = parsed as Record<string, unknown>
+    if (rec.type !== 'step.settled' || typeof rec.stepIndex !== 'number') continue
+    const sessionFile: unknown = rec.sessionFile
+    if (typeof sessionFile !== 'string' || sessionFile === '') continue
+    if (!byIndex.has(rec.stepIndex)) byIndex.set(rec.stepIndex, sessionFile)
+  }
+  return [...byIndex.entries()].sort((a, b) => a[0] - b[0]).map(([, sf]) => sf)
+}
+
+/**
+ * [B11④] workflow2 runs 目录扫描（发现链第二通道）：`<runId>.jsonl`（排除
+ * `*.record.jsonl`——裁决 2=A 列表不混入旧格式）逐文件读流提 calls。读失败 =
+ * calls=[]（run 存在性兜底，与旧通道同语义）。目录缺席（独立 pi / 无 run 会话）= 空集。
+ */
+export async function resolveWorkflow2Runs(runsDir: string, pathToRef: Map<string, SessionRef>): Promise<WorkflowRef[]> {
+  let names: string[]
+  try {
+    names = await readdir(runsDir)
+  } catch {
+    return [] // 目录缺席（独立 pi / 无 workflow run 的会话）= 空集
+  }
+  const workflows: WorkflowRef[] = []
+  for (const name of names.filter((n) => isWorkflow2JournalPath(n))) {
+    const runId = name.slice(0, -WORKFLOW2_JOURNAL_SUFFIX.length)
+    const journalPath = join(runsDir, name)
+    const content = await readJournalFileGuarded(journalPath)
+    const sessionFiles = content === undefined ? [] : extractWorkflow2SessionFiles(content)
+    workflows.push({
+      runId,
+      stateFile: journalPath,
+      calls: sessionFiles.map((sf) => sessionRefFromPath(sf, pathToRef)),
+    })
+  }
+  // runId 倒序（与引擎 listSummaries 同序——最新 run 在前）
+  workflows.sort((a, b) => b.runId.localeCompare(a.runId))
   return workflows
 }

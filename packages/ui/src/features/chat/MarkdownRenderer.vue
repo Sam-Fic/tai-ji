@@ -16,7 +16,7 @@
     可信段（shiki/KaTeX/md-* 契约）以 nonce 哨兵摘出-回填绕过净化，用户 HTML 走 DOMPurify 两级
     白名单（class/style/data-* 构造性全剥）。故在此受控渲染点局部放开 taste-lint vue/no-v-html。仅此组件。
   -->
-  <div class="md-render select-text" :class="{ 'md-render--thinking': variant === 'thinking' }" @click="onClick">
+  <div ref="rootRef" class="md-render select-text" :class="{ 'md-render--thinking': variant === 'thinking' }" @click="onClick">
     <!-- v-for key：增量路径用段稳定键 segId（前缀段引用与 segId 跨帧不变 → DOM 复用，R-19）；
          streaming-fence 占位段例外——segId 每帧重分配，若 key 随帧变 → 占位 DOM 重建 →
          spinner 旋转动画每帧重启（W23 review Fix-2），故用固定哨兵 'sf'（见 segKey）；
@@ -84,7 +84,7 @@
  * - 代码块复制是 DOM 副作用（v-html 内），ui 内本地处理（base64 解码 data-code + is-copied class）
  * - mermaid 段走 <MermaidRenderer>（经 deps.renderMermaid 渲染 SVG）
  */
-import { ref, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 import type { FileNode } from '@taiji/shared'
 import type { MarkdownSegment } from './markdown-types'
 import { findByBasename } from '../../lib/file-basename'
@@ -118,6 +118,64 @@ const props = defineProps<{
 const deps = useChatViewDeps()
 // D-5 增量流式渲染状态机（content watch → rAF 节流 → 增量协议 → 渲染树，生命周期同组件实例）
 const { segments } = useMarkdownStreaming(props, deps)
+
+// ── 远程图片异步 hydrate（remote-host-parity E15/F18 + F-08-1）──────────────
+// sanitize 同步 hook 只查解析器缓存表（env.imageSrcLookup 桥）：远程未缓存图两形态——
+// ① 旧形态 local-file:// 直拼（本地模式或旧缓存命中产物），② F-08-1 后远程未命中
+// data-remote-src 占位（不产 src：客户端 local-file 白名单字符串命中即静默错位）。
+// 本通道在每轮 segments 落 DOM 后扫两类 img，经 deps.resolveImageSrc 拉取
+// （readBinary → 客户端 CAS 缓存）并就地补 src；拉取失败置 data-remote-failed 显式占位
+// （无 src 不可见 = 静默丢图，违反 UI 跟随事实）。缓存命中图短路（lookup 命中即 hook
+// 已产出正确 URL）；并发拉取由解析器 in-flight 去重。
+const rootRef = ref<HTMLElement | null>(null)
+
+/** 从单个 img 读远程待拉路径：data-remote-src 优先（F-08-1 占位），旧直拼 src 兜底解码。 */
+function remotePathOf(img: Element): string | null {
+  const marked = img.getAttribute('data-remote-src')
+  if (marked !== null) {
+    try {
+      return decodeURIComponent(marked)
+    } catch {
+      return null // URL 解码失败（非本管线产出的形态）：跳过不动
+    }
+  }
+  const raw = img.getAttribute('src') ?? ''
+  if (!raw.startsWith('local-file:///')) return null
+  try {
+    return decodeURIComponent(raw.slice('local-file:///'.length))
+  } catch {
+    return null
+  }
+}
+
+async function hydrateRemoteImages(): Promise<void> {
+  const root = rootRef.value
+  const sid = props.sessionId ?? undefined
+  const resolve = deps.resolveImageSrc
+  if (!root || !sid || !resolve) return
+  const images = root.querySelectorAll('img[src^="local-file:///"], img[data-remote-src]')
+  for (const img of images) {
+    const absPath = remotePathOf(img)
+    if (absPath === null) continue
+    if (deps.lookupImageSrc?.(sid, absPath) !== undefined) continue
+    const url = await resolve(sid, absPath)
+    // 段重渲染（流式帧）可能已换掉本 img：仅当标记/旧 src 仍挂着本次解析的目标时补写
+    if (!img.isConnected) continue
+    if (url) {
+      img.setAttribute('src', url)
+      img.removeAttribute('data-remote-src')
+      img.removeAttribute('data-remote-failed')
+    } else if (img.getAttribute('data-remote-src') !== null) {
+      // F-08-1 显式失败态：拉取失败不静默消失（占位框 + alt 由 data-remote-failed CSS 呈现）
+      img.removeAttribute('data-remote-src')
+      img.setAttribute('data-remote-failed', '1')
+    }
+  }
+}
+
+watch(segments, () => {
+  void nextTick().then(hydrateRemoteImages)
+}, { immediate: true })
 
 /**
  * v-for 段 key（W23 review Fix-2）：streaming-fence 占位段固定哨兵 'sf'——占位段的 segId
@@ -365,6 +423,24 @@ function onClick(e: MouseEvent): void {
   max-width: 100%;
   height: auto;
   margin: 0.6em 0;
+}
+
+/* 远程图片 hydrate 失败占位（F-08-1）：无 src 的 img 零尺寸不可见 = 静默丢图；
+   显式占位框 + alt 文本（与 ImageThumb 降级 badge 同语义：用户可见的失败态） */
+.md-render :deep(img[data-remote-failed]) {
+  display: inline-block;
+  min-width: 120px;
+  min-height: 36px;
+  margin: 0.6em 0;
+  padding: 4px 8px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+}
+.md-render :deep(img[data-remote-failed])::before {
+  content: attr(alt);
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  color: var(--neutral-mid);
 }
 
 /* 链接正蓝（M3c demo 复刻：--link-c 职能分色，wave1 六主题挂值；demo 对话流域无 a 定制

@@ -254,23 +254,23 @@ describe("[U5 / §3.2.5] worktree 续聊重建三失败形态（WorktreeManager.
 });
 
 // ============================================================
-// [U5] close 归档编排（RecordLifecycle.archiveRecord 单点）
+// [U5] close 归档编排（RecordLifecycle.archiveSubagent 单点）
 // ============================================================
 
 import * as path from "node:path";
 import { RecordLifecycle, type RecordLifecycleDeps } from "../service/record-lifecycle.ts";
-import { createRecord } from "../persistence/execution-record.ts";
+import { createSubagentSession } from "../persistence/execution-record.ts";
 import { getSubagentSessionDir } from "../assembly/path-encoding.ts";
-import type { RecordExecutionState } from "../domain/record-model.ts";
+import type { SubagentSession } from "../domain/record-model.ts";
 import type { WorktreeManager as WorktreeManagerType } from "../worktree/worktree-manager.ts";
 
-function makeIntentRecord(id: string, overrides: Partial<RecordExecutionState> = {}): RecordExecutionState {
-  const r = createRecord(id, {
+function makeIntentRecord(id: string, overrides: Partial<SubagentSession> = {}): SubagentSession {
+  const r = createSubagentSession(id, {
     agent: "general-purpose",
     model: "test/model",
     thinkingLevel: undefined,
     mode: "background",
-    task: "u5 intent task",
+    taskPrompt: "u5 intent task",
     slug: "u5",
     startedAt: 1000,
     rootSessionId: "root-session",
@@ -289,9 +289,9 @@ function makeLifecycleDeps(overrides: Partial<RecordLifecycleDeps> = {}): {
     assertReady: () => {},
     getStore: () =>
       ({
-        markSettledOut: (_rec: RecordExecutionState) => true,
-        markSettled: (rec: RecordExecutionState) => {
-          rec.status = "idle";
+        settleOut: (_rec: SubagentSession) => true,
+        settleSession: (rec: SubagentSession) => {
+          rec.executionPhase = "idle";
           return true;
         },
       }) as unknown as ReturnType<RecordLifecycleDeps["getStore"]>,
@@ -324,13 +324,13 @@ function makeLifecycleDeps(overrides: Partial<RecordLifecycleDeps> = {}): {
 }
 
 describe("[U5 / §3.2.5 close 行] 收尾写入 journal 记录编排：worktree 回收 + patch 前移 + `.alive` 面 + pending 注销补发", () => {
-  it("archiveRecord：collectPatch 前移（written 回填 patchFile）→ worktree cleanup → markSettledOut → 注销（reason=completed）→ notifyClosed", async () => {
+  it("archiveSubagent：collectPatch 前移（written 回填 patchFile）→ worktree cleanup → settleOut → 注销（reason=completed）→ notifyClosed", async () => {
     const { deps, calls } = makeLifecycleDeps();
     const lifecycle = new RecordLifecycle(deps);
     const handle = Object.freeze({ path: "/tmp/wt", branch: "pi-sub-arch", baseCommit: "abc", mainCwd: "/repo" });
     const record = makeIntentRecord("sa-archive-1", { worktreeHandle: handle });
 
-    await lifecycle.archiveRecord(record, "test");
+    await lifecycle.archiveSubagent(record, "test");
 
     // patch 前移：patch 落 sessionsDir/<branch>.patch（written 回填 record.patchFile）。
     // [session-store-layout-inversion] 生产落点 = getSubagentSessionDir(record.rootSessionId)
@@ -343,22 +343,22 @@ describe("[U5 / §3.2.5 close 行] 收尾写入 journal 记录编排：worktree 
     expect(record.patchFile).toBe(expectedPatchFile);
     // worktree 立即回收
     expect(calls.cleanupHandles).toEqual(["pi-sub-arch"]);
-    // 收尾写入 journal 记录委托达点（markSettledOut stub 被调——worktreeHandle 清句由真实原语承担）
-    expect(record.status).toBe("running"); // 收尾写入 journal 记录不动占用位
+    // 收尾写入 journal 记录委托达点（settleOut stub 被调——worktreeHandle 清句由真实原语承担）
+    expect(record.executionPhase).toBe("running"); // 收尾写入 journal 记录不动占用位
     // 收尾点补发注销（承接原 emitUnregister 语义——reason=completed）
     expect(calls.unregistered).toEqual([{ id: "sa-archive-1", reason: "completed" }]);
   });
 
-  it("archiveIdleRecord（idle record close）：kill 链记录 + markSettledOut（不终态化——status 保持）", async () => {
+  it("archiveIdleRecord（idle record close）：kill 链记录 + settleOut（不终态化——status 保持）", async () => {
     killChildSpy.mockClear();
     const { deps } = makeLifecycleDeps();
     const lifecycle = new RecordLifecycle(deps);
-    const record = makeIntentRecord("sa-archive-idle", { status: "idle" });
+    const record = makeIntentRecord("sa-archive-idle", { executionPhase: "idle" });
 
     await lifecycle.archiveIdleRecord(record);
 
     expect(killChildSpy).toHaveBeenCalledWith("sa-archive-idle", "archiveIdleRecord");
-    expect(record.status).toBe("idle");
+    expect(record.executionPhase).toBe("idle");
     // 不终态化：closedReason 恒 undefined（新 settle 语义——收尾写入 journal 记录不写死因）
     expect(record.closedReason).toBeUndefined();
   });
@@ -373,24 +373,24 @@ describe("v13.1 D1 close 分流：忙时拒绝 / 立即归档（无挂起机制�
     const { RecordLifecycle } = await import("../service/record-lifecycle.ts");
     const { deps } = makeLifecycleDeps();
     const lifecycle = new RecordLifecycle({ ...deps, hasActiveContinuationRound: () => true });
-    const record = makeIntentRecord("sa-busy-close", { status: "running" });
+    const record = makeIntentRecord("sa-busy-close", { executionPhase: "running" });
 
     const outcome = await lifecycle.closeSubagent(record, false);
 
     expect(outcome).toEqual({ closed: false, running: true, hint: "wait for execution to settle, or force:true" });
-    expect(record.status).toBe("running"); // 未归档
+    expect(record.executionPhase).toBe("running"); // 未归档
   });
 
   it("D1c：running 但无在途执行 + force:false → 立即归档（archived + notifyClosed）", async () => {
     const { RecordLifecycle } = await import("../service/record-lifecycle.ts");
     const { deps, calls } = makeLifecycleDeps();
     const lifecycle = new RecordLifecycle({ ...deps, hasActiveContinuationRound: () => false });
-    const record = makeIntentRecord("sa-idle-close", { status: "running" });
+    const record = makeIntentRecord("sa-idle-close", { executionPhase: "running" });
 
     const outcome = await lifecycle.closeSubagent(record, false);
 
     expect(outcome).toEqual({ closed: true });
-    // 归档判据 = markSettledOut 写点 + 注销补发（mock store 不翻 status——真实原语
+    // 归档判据 = settleOut 写点 + 注销补发（mock store 不翻 status——真实原语
     // 的翻边/占用位语义由 record-store 族用例覆盖）
     expect(calls.unregistered.some((u) => u.id === "sa-idle-close" && u.reason === "completed")).toBe(true);
   });
@@ -401,7 +401,7 @@ describe("v13.1 D1 close 分流：忙时拒绝 / 立即归档（无挂起机制�
     // [AB-01] 计数键 = 目标会话 id（record.sessionFile 派生）：pi 会话文件名
     // `<时间戳>_<sessionId>.jsonl` 形态；端口按键分型同时锁「无 sessionFile 不回落」。
     const record = makeIntentRecord("sa-force-close", {
-      status: "running",
+      executionPhase: "running",
       sessionFile: "/tmp/fake-sessions/2026-12-10T00-00-00-000Z_sess-force-1.jsonl",
     });
     const consultedKeys: string[] = [];
@@ -419,14 +419,14 @@ describe("v13.1 D1 close 分流：忙时拒绝 / 立即归档（无挂起机制�
     expect(outcome).toEqual({ closed: true, pending: 1 });
     expect(consultedKeys).toEqual(["sess-force-1"]); // 键 = sessionId 派生，非 record.id
     // cancel 语义的领域信号（mock store 只翻 status；stopReason 写点由真实原语用例覆盖）
-    expect(record.status).toBe("idle");
-    expect(record.lastAbandonedRound).toEqual({ epoch: record.epoch ?? 0, round: record.round ?? 0 });
+    expect(record.executionPhase).toBe("idle");
+    expect(record.lastAbandonedRound).toEqual({ reopenGeneration: record.reopenGeneration ?? 0, round: record.roundIndex ?? 0 });
   });
 
   it("D1a 附（AB-01）：无 sessionFile 的 record 省略 pending（不回落 record.id 查询）", async () => {
     const { RecordLifecycle } = await import("../service/record-lifecycle.ts");
     const { deps } = makeLifecycleDeps();
-    const record = makeIntentRecord("sa-force-close-nokey", { status: "running" });
+    const record = makeIntentRecord("sa-force-close-nokey", { executionPhase: "running" });
     const consultedKeys: string[] = [];
     const lifecycle = new RecordLifecycle({
       ...deps,
@@ -451,15 +451,15 @@ describe("v13.1 D1 close 分流：忙时拒绝 / 立即归档（无挂起机制�
 // ============================================================
 
 describe("[U5 / §3.2.2 事件表] 已收尾会话 + message → revive 翻 running（复活路径不回归）", () => {
-  it("markSettledOut 收尾后 message 到达 → status 翻 running + 新回合派发（reviveOrThrow 承接）", async () => {
-    const { RecordStore } = await import("../persistence/record-store.ts");
-    const store = new RecordStore(() => "/tmp/u5-reactivate", undefined, {});
-    const record = makeIntentRecord("sa-reactivate", { status: "idle" });
-    store.register(record);
+  it("settleOut 收尾后 message 到达 → status 翻 running + 新回合派发（reviveOrThrow 承接）", async () => {
+    const { SubagentRecordStore } = await import("../persistence/record-store.ts");
+    const store = new SubagentRecordStore(() => "/tmp/u5-reactivate", undefined, {});
+    const record = makeIntentRecord("sa-reactivate", { executionPhase: "idle" });
+    await store.register(record);
 
     // close 收尾写入 journal 记录（record 留内存 idle——占用位不动）
-    expect(store.markSettledOut(record)).toBe(true);
-    expect(record.status).toBe("idle");
+    expect(store.settleOut(record)).toBe(true);
+    expect(record.executionPhase).toBe("idle");
     expect(store.getMutable("sa-reactivate")).toBe(record); // 收尾 ≠ 内存回收
 
     // message 复活：onMessage → status !== running → reviveOrThrow 翻 running。
@@ -473,7 +473,7 @@ describe("[U5 / §3.2.2 事件表] 已收尾会话 + message → revive 翻 runn
       engineSupportsConversation: () => true,
       reviveClosedRecord: vi.fn(),
       reopenRecord: () => true,
-      markRoundStarted: vi.fn(),
+      startRound: vi.fn(),
       rebuildWorktree: async () => ({ kind: "rebuilt", handle }),
       notifyWorktreeConflict: vi.fn(),
       // [subagent-message-steer] 插播通道 mock（本文件用例不走 busy 受理路径）。
@@ -483,19 +483,19 @@ describe("[U5 / §3.2.2 事件表] 已收尾会话 + message → revive 翻 runn
     const { ConversationContinuation } = await import("../assembly/conversation-continuation.ts");
     const cont = new ConversationContinuation(record, host);
     cont.onMessage("revive after close");
-    await vi.waitFor(() => expect(record.status).toBe("running"), { interval: 1 });
+    await vi.waitFor(() => expect(record.executionPhase).toBe("running"), { interval: 1 });
     expect(host.reviveClosedRecord).toHaveBeenCalled();
     store.dispose();
   });
 
-  it("[S5] markSettledOut 清 worktreeHandle + 置 hadWorktree（重建检查第三条判据承接）+ 幂等", async () => {
-    const { RecordStore } = await import("../persistence/record-store.ts");
-    const store = new RecordStore(() => "/tmp/u5-markarch-hw", undefined, {});
+  it("[S5] settleOut 清 worktreeHandle + 置 hadWorktree（重建检查第三条判据承接）+ 幂等", async () => {
+    const { SubagentRecordStore } = await import("../persistence/record-store.ts");
+    const store = new SubagentRecordStore(() => "/tmp/u5-markarch-hw", undefined, {});
     const handle = Object.freeze({ path: "/tmp/wt-ma", branch: "pi-sub-sa-ma-hw", baseCommit: "abc", mainCwd: "/repo" });
     const record = makeIntentRecord("sa-markarch-hw", { worktreeHandle: handle });
-    store.register(record);
+    await store.register(record);
 
-    expect(store.markSettledOut(record)).toBe(true);
+    expect(store.settleOut(record)).toBe(true);
 
     // 清句：handle 指向已删目录（调用方已回收 worktree），残留会让 Continuation
     // 重建检查（!record.worktreeHandle）永不触发——S5 三层缺口之二。
@@ -503,12 +503,12 @@ describe("[U5 / §3.2.2 事件表] 已收尾会话 + message → revive 翻 runn
     // hadWorktree 兜底：entry/binding 的 worktree 派生视图与重建检查第一条判据由本标志承载
     expect(record.hadWorktree).toBe(true);
     // 幂等：重复收尾（handle 已清）零影响
-    expect(store.markSettledOut(record)).toBe(true);
+    expect(store.settleOut(record)).toBe(true);
     expect(record.hadWorktree).toBe(true);
     // 无 worktree record：零影响（hadWorktree 不被误置）
     const bare = makeIntentRecord("sa-markarch-bare");
-    store.register(bare);
-    store.markSettledOut(bare);
+    await store.register(bare);
+    store.settleOut(bare);
     expect(bare.hadWorktree).toBeUndefined();
     store.dispose();
   });
@@ -525,8 +525,8 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
    * gate=false 用例经第三参注入。
    */
   function makeTestRig(
-    record: RecordExecutionState,
-    rebuildImpl: (rec: RecordExecutionState) => Promise<WorktreeRebuildOutcome>,
+    record: SubagentSession,
+    rebuildImpl: (rec: SubagentSession) => Promise<WorktreeRebuildOutcome>,
     gateAllows = true,
   ) {
     const calls = {
@@ -545,7 +545,7 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
       engineSupportsConversation: () => gateAllows,
       reviveClosedRecord: vi.fn(),
       reopenRecord: () => true,
-      markRoundStarted: vi.fn(),
+      startRound: vi.fn(),
       rebuildWorktree: rebuildImpl,
       notifyWorktreeConflict: (recordId: string, patchFile: string) => {
         calls.conflicts.push({ recordId, patchFile });
@@ -596,8 +596,8 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
     const { host, calls } = makeTestRig(record, async () => ({ kind: "degrade-reopen", reason: "branch gone" }));
     const { ConversationContinuation } = await import("../assembly/conversation-continuation.ts");
     const cont = new ConversationContinuation(record, host);
-    const epochBefore = record.epoch ?? 0;
-    const roundBefore = record.round ?? 0;
+    const epochBefore = record.reopenGeneration ?? 0;
+    const roundBefore = record.roundIndex ?? 0;
 
     cont.onMessage("continue after loss");
 
@@ -607,8 +607,8 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
     expect(calls.dispatched[0]!.task).toContain("Session reopened");
     expect(calls.dispatched[0]!.task).toContain("u5 intent task");
     // 不推进世代（markReopened CAS 仅收 idle——record 已 running；U4 偏差同族登记）
-    expect(record.epoch ?? 0).toBe(epochBefore);
-    expect(record.round ?? 0).toBe(roundBefore);
+    expect(record.reopenGeneration ?? 0).toBe(epochBefore);
+    expect(record.roundIndex ?? 0).toBe(roundBefore);
   });
 
   it("形态③ IO 错：rebuild throw → 失败回合末分流（响亮——onRoundRejected 独立载荷）", async () => {
@@ -632,7 +632,7 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
     // [modeless 波1] fixture 行为锁定：makeTestRig 族的 record 恒 running（回合之间直派），
     // message 资格 gate（conversation 位）不在该路径——gate=false 也照常派发，
     // 防将来 gate 被挪进 dispatch 路径时本族 mock 形态静默变语义。
-    const record = makeIntentRecord("sa-gate-skip", { status: "running" });
+    const record = makeIntentRecord("sa-gate-skip", { executionPhase: "running" });
     const { host, calls } = makeTestRig(record, async () => ({ kind: "degrade-reopen", reason: "n/a" }), false);
     const { ConversationContinuation } = await import("../assembly/conversation-continuation.ts");
     const cont = new ConversationContinuation(record, host);
@@ -642,21 +642,21 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
     await vi.waitFor(() => expect(calls.dispatched).toHaveLength(1), { interval: 1 });
     expect(calls.dispatched[0]!.task).toBe("running dispatch bypasses gate");
     expect(calls.notified).toEqual([]); // gate=false 不产生失败通知（gate 未参与 running 直派）
-    expect(record.status).toBe("running");
+    expect(record.executionPhase).toBe("running");
   });
 
   it("[§4 在途门] 重建 await 窗口内 cancel 抢先收尾 → 本回合作废，不走回合开始簿记（不把已收尾 record 翻回 running）", async () => {
     const handle = Object.freeze({ path: "/tmp/wt-race", branch: "pi-sub-sa-wt-race", baseCommit: "abc", mainCwd: "/repo" });
     const record = makeIntentRecord("sa-wt-race", { hadWorktree: true, worktreeHandle: undefined });
     const { host, calls } = makeTestRig(record, async () => {
-      // 窗口内 cancel 抢先收尾（markSettledOut 语义：status → idle，有意不写 endedAt
+      // 窗口内 cancel 抢先收尾（settleOut 语义：status → idle，有意不写 endedAt
       // ——正是回合结束原语 endedAt 门与回合开始原语 status 判据都拦不住的形态）。
-      record.status = "idle";
+      record.executionPhase = "idle";
       record.stopReason = "interrupted";
       return { kind: "rebuilt", handle };
     });
     const roundStarts: string[] = [];
-    host.markRoundStarted = (rec) => {
+    host.startRound = (rec) => {
       roundStarts.push(rec.id);
     };
     const { ConversationContinuation } = await import("../assembly/conversation-continuation.ts");
@@ -669,7 +669,7 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
     });
     expect(roundStarts).toEqual([]); // 回合开始簿记不发生
     expect(calls.dispatched).toEqual([]); // 本回合作废（不派发）
-    expect(record.status).toBe("idle"); // 内存态与磁盘收尾一致——不被翻回 running
+    expect(record.executionPhase).toBe("idle"); // 内存态与磁盘收尾一致——不被翻回 running
     // handle 回填发生在 await 之内（真实重建产物，留用无害）——本回合废弃不回滚句柄。
     expect(record.worktreeHandle).toBe(handle);
   });

@@ -123,6 +123,13 @@ export interface QuotaCookieRefreshView {
    * false = 按钮不渲染（非 cookie 类 / 不在册如 opendesign / 类型草稿已切换）。
    */
   available: boolean
+  /**
+   * 远程模式禁用（remote-host-parity F30/MS6）：刷新执行体写**客户端** dataDir 的
+   * secrets，远程 fetcher 读**主机** secrets——刷了也读不到。true = 按钮禁用并提示
+   * （文案键 remoteMode.quotaCookieRefresh），入口仍渲染（区别于 available=false 的
+   * 不渲染：提示要先解释为什么不可用）。本地模式恒 false。
+   */
+  remoteDisabled: boolean
   /** 刷新执行中（可达 15s~120s，登录页停留等用户完成 SSO）；按钮禁用 + 进行中文案 */
   running: boolean
   /** 最近一次结果：null = 从未触发 / 'ok' = cookie 已写入并重查 / 'fail' = 失败 */

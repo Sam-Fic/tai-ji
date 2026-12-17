@@ -296,7 +296,11 @@ describe('skillPaths passing chain', () => {
       // pi-config-bridge.getSkillPaths() returns these paths directly
       mockSkillPaths.push(skillDirA, skillDirB)
 
-      // These paths must "exist" on filesystem for validation
+      // These paths must "exist" on filesystem for validation.
+      // cwd 必须登记：F7（remote-host-parity）后 resolveCreateCwd 对不存在的显式 cwd
+      // 抛 cwd_not_found 零创建（原 INV-7 静默降级 homedir 已退役）——本文件 node:fs
+      // 为完全替换式 mock，真实 mkdtempSync 目录对 existsSync 不可见，登记 = 建目录语义。
+      existingPaths.add(path.normalize('/project'))
       existingPaths.add(path.normalize(skillDirA))
       existingPaths.add(path.normalize(skillDirB))
 
@@ -314,6 +318,8 @@ describe('skillPaths passing chain', () => {
     it('no --skill args when no skill paths configured', async () => {
       const service = await createSessionService()
 
+      // cwd 必须登记（F7 cwd_not_found 校验，语义同上）
+      existingPaths.add(path.normalize('/empty-project'))
       // No skill paths configured
       try {
         await service.create('/empty-project')

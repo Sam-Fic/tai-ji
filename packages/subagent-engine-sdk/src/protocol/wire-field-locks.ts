@@ -18,7 +18,7 @@
 //     `ctx.schemaEnv ?? task.schemaEnv`，锚点
 //     `packages/subagent-core/src/execution/engine/client/remote-engine.ts:382`
 //     （该处 task = core 全量 AgentCallOpts，含 schemaEnv，见
-//      packages/subagent-core/src/orchestration/models/types.ts；双源在 core→wire 派生
+//      packages/subagent-core/src/execution/engine/client（AgentCallOpts 定义处）；双源在 core→wire 派生
 //      过程中，不体现为 wire 键集交集）。
 //   - H1b 收敛（remote-engine.ts:382 双源消灭）后本断言无需摘除：断言只钉 wire 键集，
 //     收敛后恒绿；届时仅需回看本注释是否过期。

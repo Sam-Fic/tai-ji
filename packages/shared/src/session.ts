@@ -127,6 +127,23 @@ export interface SessionSummary {
    * 用于 session-manager list 按 parentAgentSessionId 过滤子 session。
    */
   parentAgentSessionId?: string
+  /**
+   * 后台运行中 subagent 计数（E 程序摘要投影 G1，session.subagents 帧同源派生视图：
+   * isSubagentRecordRunning 判据命中数）。optional 兼容旧消费方；磁盘扫描条目缺省
+   * （注册表不在册 = 无后台工作），读侧按 0 处理（isSessionListRunning 谓词单源）。
+   */
+  runningSubagents?: number
+  /**
+   * 后台运行中 workflow 计数（同上，session.workflowUpdate 帧同源派生视图：
+   * isWorkflowRecordRunning 判据命中数，interrupted 暂停态不计）。
+   */
+  runningWorkflows?: number
+  /**
+   * 挂起待答 UI 请求数（G4：修后台会话权限待答不亮；事实源 = runtime 挂起单表
+   * ExtensionTimeoutManager，extension dialog 族帧同源；plugin 审批两张独立表不并入——
+   * 信任审批 ≠ 交互表单，语义异类）。读侧按 0 处理（hasPendingUiAsk 谓词单源）。
+   */
+  pendingUiRequests?: number
 }
 
 export interface SessionGroup {

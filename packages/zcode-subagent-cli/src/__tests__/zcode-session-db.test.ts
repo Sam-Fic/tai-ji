@@ -25,7 +25,7 @@ import { resolveEngineDataDir, resolvePoolDir, SHARED_POOL_KEY, TAIJI_DATA_DIR_E
 // env 注入探针，同 e2e-map E2E-INTEG-39 资产）迁入集成门控 TAIJI_TEST_INTEGRATION——门控关闭时 skip，CI 或按
 // 改动范围触发时真跑。路径契约 / 池 GC 结构 / 集合成员判定等纯逻辑 describe 留无门控默认档。
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "./integration-gate.local.ts";
-import type { AgentCallOpts, EngineRunResult, RunContext } from "../port-types.ts";
+import type { AgentCallOpts, EngineRunResult, EngineRunContext } from "../port-types.ts";
 import { readZcodeSessionView } from "../reader.ts";
 import { hostZcodeDbPath, zcodeDbPathAllowlist, zcodeSessionDbPath } from "../db-path.ts";
 import { ZCODE_APPSERVER_GOLDEN } from "../golden-sample.ts";
@@ -467,7 +467,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     return { prompt: "做点什么", description: "s", model: `${PROVIDER}/m1`, ...overrides };
   }
 
-  function makeCtx(overrides?: Partial<RunContext>): RunContext {
+  function makeCtx(overrides?: Partial<EngineRunContext>): EngineRunContext {
     return { taskId: "sa-status", ...overrides };
   }
 
@@ -893,7 +893,7 @@ describe("bin e2e 协议往返（TAIJI_TEST_INTEGRATION 门控：来源合并节
           // ④ run 终态应答
           const runResp = await engine.waitFor((f) => f.kind === "response" && f.id === 2);
           expect(runResp.error).toBeUndefined();
-          // 协议 RunResult.handle = EngineHandleData 本体（进程内 {data} 包装只在
+          // 协议 EngineRunWireResult.handle = EngineHandleData 本体（进程内 {data} 包装只在
           // EnginePort 面存在——与 RemoteEngine 的 `handle: { data: result.handle }` 对端互证）
           const runResult = runResp.result as {
             handle: { sessionRef: Record<string, string> };

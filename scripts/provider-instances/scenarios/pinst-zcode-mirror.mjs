@@ -38,7 +38,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { addEnabledPatterns, instancesFilePath, readJsonIfExists, seedInstancesFile } from '../lib/pinst-common.mjs'
 
 const require = createRequire(import.meta.url)
-/** anthropic 编译期快照模型集（实例模型清单 = base 当前模型集，G8）。 */
+/** anthropic 编译期定义集（后缀实例模型清单 = getBaseDefinitionModels，G8）。 */
 const ANTHROPIC_SNAPSHOT_MODELS = (() => {
   const data = require('../../../packages/runtime/src/generated/builtin-providers.json')
   return (data.providers ?? []).find((p) => p.id === 'anthropic')?.models?.map((m) => m.id) ?? []
@@ -151,7 +151,7 @@ function assertSuffixRuleShape(ev, suffixRule) {
     expected: RENAMED,
     actual: String(suffixRule?.providerName),
   })
-  ev.assert('C: anthropic-2 模型清单 = anthropic 编译期快照集（G8：实例模型集 = base 模型集）',
+  ev.assert('C: anthropic-2 模型清单 = anthropic 编译期定义集（G8：后缀实例模型集 = 定义集）',
     JSON.stringify(suffixRule?.config?.personalModelIds) === JSON.stringify(ANTHROPIC_SNAPSHOT_MODELS)
       && JSON.stringify(suffixRule?.config?.modelOrder) === JSON.stringify(ANTHROPIC_SNAPSHOT_MODELS), {
     channel: 'C',

@@ -43,9 +43,16 @@ const toastMocks = vi.hoisted(() => ({
 }))
 vi.mock('@/composables/useToast', () => ({ useToast: () => toastMocks }))
 
-vi.mock('@/lib/ipc', () => ({ pickDirectory: vi.fn() }))
+const ipcMocks = vi.hoisted(() => ({ pickDirectory: vi.fn() }))
+vi.mock('@/lib/ipc', () => ({ pickDirectory: ipcMocks.pickDirectory }))
 
 import { useImportSession, IMPORT_SEARCH_DEBOUNCE_MS } from '@/composables/features/sidebar/useImportSession'
+// ── F-06-1 分流判据注入点（原 use-import-session-dir-split.test.ts 的 mock 面追加）──
+const modeMocks = vi.hoisted(() => ({ remote: false }))
+vi.mock('@/lib/remote-mode-handling', () => ({
+  remoteHandlingActive: () => modeMocks.remote,
+}))
+
 import type { ImportCandidate, ImportCandidateDir } from '@taiji/shared'
 
 /** 候选/目录 fixture（字段契约 = shared 类型） */
@@ -159,6 +166,114 @@ describe('useImportSession close() 清扫描结果（G4/u10）', () => {
 
     expect(apiMocks.importCandidates).toHaveBeenCalledTimes(1) // 无第二次查询
     expect(t.counts()).toBe('0/0/0')
+    t.wrapper.unmount()
+  })
+})
+
+// ======== 来源：use-import-session-dir-split.test.ts（remote-host-parity F24/F-06-1
+// chooseRootDir 连接模式分流——同一 composable 的分流面随 close() 面归并同文件）========
+function mountDirSplitComposable() {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  let instance: ReturnType<typeof useImportSession> | undefined
+  const Comp = defineComponent({
+    setup() {
+      const s = useImportSession()
+      instance = s
+      const rootShown = computed(() => s.rootDir.value ?? '')
+      return { rootShown }
+    },
+    template: '<div data-testid="root">{{ rootShown }}</div>',
+  })
+  const wrapper = mount(Comp, { global: { plugins: [pinia] } })
+  return { wrapper, s: instance! }
+}
+
+describe('useImportSession chooseRootDir 连接模式分流（F-06-1）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    modeMocks.remote = false
+    apiMocks.importCandidates.mockResolvedValue({ items: [], dirs: [], total: 0 })
+  })
+
+  it('本地模式：pickDirectory 选中 → rootDir 切根并重拉候选（行为不变侧）', async () => {
+    ipcMocks.pickDirectory.mockResolvedValue({ canceled: false, path: '/local/scan-root' })
+    const t = mountDirSplitComposable()
+    t.s.selectSource('pi')
+    await flushPromises()
+    const callsBefore = apiMocks.importCandidates.mock.calls.length
+
+    await t.s.chooseRootDir()
+    await flushPromises()
+
+    expect(ipcMocks.pickDirectory).toHaveBeenCalledTimes(1)
+    expect(t.s.rootDir.value).toBe('/local/scan-root')
+    expect(t.s.dirBrowserOpen.value).toBe(false)
+    expect(apiMocks.importCandidates.mock.calls.length).toBeGreaterThan(callsBefore)
+    t.wrapper.unmount()
+  })
+
+  it('本地模式：picker 取消 → 无任何操作', async () => {
+    ipcMocks.pickDirectory.mockResolvedValue({ canceled: true, path: null })
+    const t = mountDirSplitComposable()
+    t.s.selectSource('pi')
+    await flushPromises()
+
+    await t.s.chooseRootDir()
+    await flushPromises()
+
+    expect(t.s.rootDir.value).toBeNull()
+    expect(t.s.dirBrowserOpen.value).toBe(false)
+    t.wrapper.unmount()
+  })
+
+  it('远程模式：chooseRootDir 不弹客户端 picker，打开自绘浏览器开关态', async () => {
+    modeMocks.remote = true
+    const t = mountDirSplitComposable()
+    t.s.selectSource('pi')
+    await flushPromises()
+
+    await t.s.chooseRootDir()
+    await flushPromises()
+
+    expect(ipcMocks.pickDirectory).not.toHaveBeenCalled()
+    expect(t.s.dirBrowserOpen.value).toBe(true)
+    expect(t.s.rootDir.value).toBeNull()
+    t.wrapper.unmount()
+  })
+
+  it('远程模式：confirmRootDir 回流 → 关浏览器 + rootDir 切根 + 重拉候选', async () => {
+    modeMocks.remote = true
+    const t = mountDirSplitComposable()
+    t.s.selectSource('pi')
+    await flushPromises()
+    await t.s.chooseRootDir()
+    expect(t.s.dirBrowserOpen.value).toBe(true)
+    const callsBefore = apiMocks.importCandidates.mock.calls.length
+
+    t.s.confirmRootDir({ cwd: '/remote-host/projects' })
+    await flushPromises()
+
+    expect(t.s.dirBrowserOpen.value).toBe(false)
+    expect(t.s.rootDir.value).toBe('/remote-host/projects')
+    expect(apiMocks.importCandidates.mock.calls.length).toBeGreaterThan(callsBefore)
+    // 切根后过滤态重置（目录过滤/选中/错误态回初始）
+    expect(t.s.selectedDir.value).toBe('')
+    t.wrapper.unmount()
+  })
+
+  it('远程模式：cancelRootDir 仅关浏览器，rootDir 不变', async () => {
+    modeMocks.remote = true
+    const t = mountDirSplitComposable()
+    t.s.selectSource('pi')
+    await flushPromises()
+    await t.s.chooseRootDir()
+
+    t.s.cancelRootDir()
+    await flushPromises()
+
+    expect(t.s.dirBrowserOpen.value).toBe(false)
+    expect(t.s.rootDir.value).toBeNull()
     t.wrapper.unmount()
   })
 })

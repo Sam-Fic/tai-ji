@@ -7,7 +7,11 @@
  *
  * 覆盖（验收：详情落盘 + 崩溃登记清单 + 一次崩溃即静态错误页 + 手动重试日志）：
  * - 详情落盘：main-logger（mock）收到含 windowId/reason/exitCode/detectedAt 的结构化 meta
- * - 显式失败：首次崩溃即 data:text/html 静态错误页（文案 + logsDir 注入断言）+ 登记清单行
+ * - 显式失败：首次崩溃即 crash.html 静态错误页（logsDir/retryUrl 注入断言）+ 登记清单行
+ * - 加载延拍（fix-taiji-crash F3 / Stage 0）：render-process-gone 回调返回当下，取证
+ *   （mainLogger.error/warn + 登记清单 crash/error-page-entered）已同步落盘而
+ *   loadFile/loadURL 未发起；下一事件循环轮次（setImmediate 出队）才发起加载；
+ *   延拍窗口内窗口被销毁则加载安全跳过零抛错（isDestroyed 守卫）
  * - 重试导航回应用源记日志；destroyed 窗口只落盘不加载；clean-exit 不进错误页
  *
  * electron mock 捕获 BrowserWindow 实例（logs/__tests__/renderer-log-handler.test.ts 与
@@ -213,6 +217,12 @@ function crash(win: FakeBrowserWindow, reason = 'oom', exitCode = -1): void {
   win.webContents.emit('render-process-gone', {}, { reason, exitCode })
 }
 
+/** 等生产侧延拍的错误页加载回调出队：本 promise 的 setImmediate 排在生产回调之后，
+ * resolve 时生产回调必已执行（执行次序边界，非定时等待，ADR-0190 同族语义）。 */
+function flushErrorPageDeferredLoad(): Promise<void> {
+  return new Promise<void>((resolve) => setImmediate(resolve))
+}
+
 /** 静态错误页的 loadFile 调用（path + query；fix-renderer-crash-recovery F1 形态）。 */
 interface CrashPageCall {
   filePath: string
@@ -259,6 +269,8 @@ describe('window-factory render-process-gone：详情落盘', () => {
     const win = await createProdWindow(factory, 'win-dead')
     win.isDestroyed.mockReturnValue(true)
     crash(win)
+    // 延拍出队后仍无加载（destroyed 早退连 setImmediate 都未排程；防回归到同步加载形态）
+    await flushErrorPageDeferredLoad()
     expect(mainLoggerStubs.error).toHaveBeenCalledTimes(1)
     // 初始加载（createWindow 时）之外不得有加载；错误页 loadFile 也未发生
     expect(win.loadFile).toHaveBeenCalledTimes(1)
@@ -325,6 +337,7 @@ describe('window-factory render-process-gone：详情落盘', () => {
     )
     vi.unstubAllGlobals()
     crash(win, 'crashed', 11)
+    await flushErrorPageDeferredLoad()
     // dev 候选首选 = monorepo 源文件（appPath 相对推导：/fake/app/root → /fake/packages/…）
     const pages = crashPageCalls(win)
     expect(pages).toHaveLength(1)
@@ -351,6 +364,7 @@ describe('window-factory render-process-gone：一次崩溃即显式失败（ADR
     const factory = (await loadFactory()) as unknown as FactoryModule
     const win = await createProdWindow(factory, 'win-fail')
     crash(win, 'oom')
+    await flushErrorPageDeferredLoad()
     // 错误页 = 构建产物内静态文件 crash.html（prod 候选），logsDir/retryUrl 经 query 传入
     const pages = crashPageCalls(win)
     expect(pages).toHaveLength(1)
@@ -383,11 +397,59 @@ describe('window-factory render-process-gone：一次崩溃即显式失败（ADR
     expect(mainLoggerStubs.warn).toHaveBeenCalled()
   })
 
+  it('延拍契约：回调返回当下取证已同步落盘而 loadFile/loadURL 未发起；setImmediate 出队后 loadFile 才发起', async () => {
+    const factory = (await loadFactory()) as unknown as FactoryModule
+    const win = await createProdWindow(factory, 'win-defer')
+    crash(win, 'oom')
+    // ── 同拍（render-process-gone 回调返回当下，未 flush）──
+    // 取证同步落盘：详情 error + 错误页进入 warn
+    expect(mainLoggerStubs.error).toHaveBeenCalledTimes(1)
+    expect(mainLoggerStubs.warn).toHaveBeenCalledTimes(1)
+    // 登记清单两行同步：crash + error-page-entered
+    expect(crashJournalAppend).toHaveBeenCalledTimes(2)
+    expect(crashJournalAppend).toHaveBeenNthCalledWith(2, {
+      layer: 'renderer',
+      event: 'error-page-entered',
+      sessionId: null,
+      reason: null,
+    })
+    // 加载尚未发起：loadFile 仅 createWindow 初始加载一次（crash.html 加载为 0），loadURL 零调用
+    expect(win.loadFile).toHaveBeenCalledTimes(1)
+    expect(crashPageCalls(win)).toHaveLength(0)
+    expect(win.loadURL).not.toHaveBeenCalled()
+    // ── 下一事件循环轮次（setImmediate 出队后）──
+    await flushErrorPageDeferredLoad()
+    const pages = crashPageCalls(win)
+    expect(pages).toHaveLength(1)
+    expect(pages[0].filePath).toBe(CRASH_PAGE_PATH)
+    expect(pages[0].query.logsDir).toBe(`${FAKE_DATA_DIR}/logs`)
+    expect(pages[0].query.retryUrl).toBe(`file://${APP_INDEX_HTML}?windowId=win-defer`)
+    expect(win.loadURL).not.toHaveBeenCalled()
+  })
+
+  it('延拍窗口内窗口被销毁：loadFile/loadURL 安全跳过零抛错（取证行已同步落盘）', async () => {
+    const factory = (await loadFactory()) as unknown as FactoryModule
+    const win = await createProdWindow(factory, 'win-defer-dead')
+    crash(win, 'oom')
+    // 同拍取证已落盘（销毁发生在延拍执行前，不回退取证义务）
+    expect(crashJournalAppend).toHaveBeenCalledTimes(2)
+    expect(mainLoggerStubs.warn).toHaveBeenCalledTimes(1)
+    expect(win.loadFile).toHaveBeenCalledTimes(1) // 仅 createWindow 初始加载
+    // 窗口在 render-process-gone 之后、setImmediate 执行之前被销毁
+    win.isDestroyed.mockReturnValue(true)
+    await flushErrorPageDeferredLoad()
+    // 加载被 isDestroyed 守卫安全跳过；无未处理拒绝（用例零抛错完成即证明）
+    expect(crashPageCalls(win)).toHaveLength(0)
+    expect(win.loadURL).not.toHaveBeenCalled()
+    expect(win.loadFile).toHaveBeenCalledTimes(1)
+  })
+
   it('再次崩溃仍直接展示错误页（每次崩溃独立显式上报，无熔断状态）', async () => {
     const factory = (await loadFactory()) as unknown as FactoryModule
     const win = await createProdWindow(factory, 'win-again')
     crash(win)
     crash(win)
+    await flushErrorPageDeferredLoad()
     expect(crashPageCalls(win)).toHaveLength(2)
   })
 
@@ -395,7 +457,8 @@ describe('window-factory render-process-gone：一次崩溃即显式失败（ADR
     const factory = (await loadFactory()) as unknown as FactoryModule
     const win = await createProdWindow(factory, 'win-clean')
     crash(win, 'clean-exit', 0)
-    // 早退：无详情落盘、无登记清单行、无错误页（prod 形态全程无 loadURL）
+    // 早退：无详情落盘、无登记清单行、无错误页（prod 形态全程无 loadURL；延拍出队亦无加载）
+    await flushErrorPageDeferredLoad()
     expect(mainLoggerStubs.error).not.toHaveBeenCalled()
     expect(crashJournalAppend).not.toHaveBeenCalled()
     expect(win.loadURL).not.toHaveBeenCalled()
@@ -406,6 +469,7 @@ describe('window-factory render-process-gone：一次崩溃即显式失败（ADR
     const factory = (await loadFactory()) as unknown as FactoryModule
     const win = await createProdWindow(factory, 'win-retry')
     crash(win)
+    await flushErrorPageDeferredLoad()
     expect(crashPageCalls(win)).toHaveLength(1)
     const baselineJournalCalls = crashJournalAppend.mock.calls.length
     // 错误页自身的程序化加载（file: 形态 crash.html）不是重试导航，不记 recovered

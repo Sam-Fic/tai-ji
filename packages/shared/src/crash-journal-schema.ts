@@ -29,6 +29,15 @@ import type { RendererHeapSample } from './ipc-payloads.js'
 export type CrashJournalLayer = 'pi' | 'runtime' | 'renderer' | 'main' | 'plugin-worker'
 
 /**
+ * minidump 启动回填 crash 行的 layer 词表（5 值，与 CrashJournalLayer 并行的进程类型维度）：
+ * layer 由 Crashpad ptype 注解派生——browser→main / renderer→renderer / gpu-process→gpu /
+ * utility→utility / 其他（ppapi / crasher 等）→unknown。不并入 CrashJournalLayer：那是
+ * D1 设计 layer 行的封闭五值（有逐字一致性测试钉死），minidump 行的 layer 语义是「崩溃
+ * 进程类型」而非「事件产生层」，扩值会篡改设计行契约。
+ */
+export type MinidumpLayer = 'main' | 'renderer' | 'gpu' | 'utility' | 'unknown'
+
+/**
  * 事件名（封闭枚举：设计 D1 schema event 行 23 值 + 实装扩展 frame-unserializable
  * / signal-forensics，共 25 值；设计行内顺序保持逐字一致，扩展值随 frame-truncated
  * 同族紧随其位）。
@@ -125,6 +134,10 @@ export const CRASH_JOURNAL_KNOWN_REASONS = [
   'destroy-chain-step-failed',
   // checkpoint 持续写失败达连续阈值（runtime-checkpoint.ts，code-harden RT-4#6）
   'checkpoint-write-failed',
+  // minidump 启动回填（diagnostics/minidump-backfill.ts）：二进制 dump 无 V8 OOM 崩点注解
+  // 时的归因值——「这是一次 minidump 形态的崩溃，具体崩点在 dump 本体」。进程类型（ptype）
+  // 不是 reason 维度：它进 minidumpSummary.ptype，layer 由其派生。
+  'minidump',
 ] as const satisfies readonly CrashJournalReason[]
 
 /**
@@ -149,6 +162,46 @@ export interface CrashJournalSystemReport {
 }
 
 /**
+ * minidump 自动归因摘要（frontend-incremental F11/Stage 3 启动回填）：main 启动时扫描
+ * crash-dumps/pending 下新增 .dmp 的 Crashpad 注解（ptype / pid / v8-oom-location /
+ * v8-oom-stack），回填到 crashes/main.jsonl 的 crash 行。解析失败只 warn 不阻断启动。
+ *
+ * 字段全可空（「不知道 ≠ 没打点」）：注解缺席 / 解析失败各自省略，仅有 file 的摘要
+ * 也是合法事件——回填行存在的意义是把「这个 dump 是谁、为何崩」从人工开二进制提为
+ * 条目清单可读行。
+ *
+ * type 别名（非 interface）：单实现纯数据形态，避免 oe-assert 单实现接口筛查。
+ */
+export type MinidumpSummary = {
+  /** .dmp 文件名（pending 目录内文件名，不含路径——目录由 crashDumps 配置动态推导）。 */
+  file: string
+  /** Crashpad ptype 注解（进程类型：renderer / browser / gpu-process…，≤64 字符）；注解缺席省略。 */
+  ptype?: string
+  /** 崩溃进程 OS pid（Crashpad pid 注解）；缺席 / 非正整数省略。 */
+  pid?: number
+  /** Blink V8 OOM handler 写入的崩点描述（v8-oom-location crash key，≤512 字符）；缺席省略。 */
+  v8OomLocation?: string
+  /** v8-oom-stack 注解头部截断（≤240 字符，栈摘要取证，完整栈在 dump 本体）；缺席省略。 */
+  v8OomStackHead?: string
+  /**
+   * layer 归属词表登记位（当前值域只有 'unknown'）：ptype 注解与主模块名（含 Minidump
+   * 头部事实整体）都不可读、layer 归属无法判定的 dump 不入账（skippedUnresolved，不产
+   * crash 行——保守归 renderer 的降级已删除，伪造归属比漏记更有害），'unknown' 只出现在
+   * 回执与 warn 日志，不落 journal 行。消费方规则：journal 行 minidumpSummary.layerBasis
+   * 非空（含历史行的 'fallback'）→ 该行 layer 一律不当作权威归因。ptype 在场或本应用
+   * 主模块可读的入账行不携带本字段。
+   */
+  layerBasis?: 'unknown'
+  /**
+   * dump 文件指纹（size+mtimeMs，`"<size>:<mtimeMs>"` 形态，只做等值比较不解析）：仅
+   * file-only 摘要行携带。file-only 行允许重试（P-02-1 半成品 dump 语义），但重试以
+   * dump 文件实际变化为前提——指纹不变说明文件内容未变，解析是纯函数、重试必然产出
+   * 同形行，跳过（防「注解永远缺席的合法 dump」每次启动 +1 行无上界）。
+   */
+  dumpFingerprint?: string
+}
+
+/**
  * 条目清单事件（schema JSON 块字段集，14 个顶层字段全部可缺省可 null）+ 登记的扩展字段。
  * JSONL 每行一个本对象；字段语义见设计 D1 schema JSON 块与写入点矩阵。
  *
@@ -160,7 +213,13 @@ export interface CrashJournalSystemReport {
 export interface CrashJournalEvent {
   /** 事件时刻（ISO 8601 UTC，如 2026-09-12T02:57:03Z）。 */
   ts?: string | null
-  layer?: CrashJournalLayer | null
+  /**
+   * 事件产生层（D1 设计 layer 行五值 = CrashJournalLayer）。唯一例外：minidump 启动
+   * 回填的 crash 行 layer 由 Crashpad ptype 派生，词表 = MinidumpLayer（main / renderer
+   * / gpu / utility / unknown，见 MinidumpSummary 注）——gpu/utility/unknown 三值只在
+   * minidump 回填行出现，其余事件恒属 CrashJournalLayer。
+   */
+  layer?: CrashJournalLayer | MinidumpLayer | null
   event?: CrashJournalEventName | null
   sessionId?: string | null
   reason?: CrashJournalReason | null
@@ -221,6 +280,13 @@ export interface CrashJournalEvent {
   systemReport?: CrashJournalSystemReport | null
   /** [renderer crash] 崩溃前最近一拍 renderer 堆采样（diagnostics:heap-sample 事件边界采样）；从未上报 null。 */
   lastHeapSample?: RendererHeapSample | null
+  /**
+   * [crash] minidump 自动归因摘要（启动回填 minidump-backfill.ts：扫描
+   * crash-dumps/pending 新增 .dmp 的 Crashpad 注解，幂等跳过已回填文件）。字段缺席 =
+   * 对应注解未采到；仅 file 的摘要（注解全部缺席）也是合法行——dump 本体仍是归因
+   * 权威，摘要行把「这是谁」提为条目清单可读。
+   */
+  minidumpSummary?: MinidumpSummary | null
 }
 
 /** 条目清单文件角色：main writer 写 main.jsonl，runtime writer 写 runtime.jsonl（D1 双文件）。 */
@@ -295,3 +361,18 @@ type _EventCoversAll = [CrashJournalEventName] extends [(typeof CRASH_JOURNAL_EV
 
 /** 编译锁消费点（导出以通过 noUnusedLocals；值恒 true 无运行期语义，类型承重）。 */
 export const CRASH_JOURNAL_ENUM_COVERAGE_LOCK: [_LayerCoversAll, _EventCoversAll] = [true, true]
+
+export const MINIDUMP_LAYERS = [
+  'main',
+  'renderer',
+  'gpu',
+  'utility',
+  'unknown',
+] as const satisfies readonly MinidumpLayer[]
+
+type _MinidumpLayerCoversAll = [MinidumpLayer] extends [(typeof MINIDUMP_LAYERS)[number]]
+  ? true
+  : ['MinidumpLayer 扩值须同步 MINIDUMP_LAYERS 元组']
+
+/** MinidumpLayer 编译锁消费点（独立于设计行锁：值域不同源，不并入 CRASH_JOURNAL_ENUM_COVERAGE_LOCK）。 */
+export const MINIDUMP_LAYER_ENUM_COVERAGE_LOCK: _MinidumpLayerCoversAll = true

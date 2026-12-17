@@ -11,7 +11,7 @@
  * 三条规则（设计 D2）：
  * - R1 状态映射：record 两态（running|idle）× stopReason → 步骤四态
  *   （pending|running|completed|failed），词表显式转换禁止直拷（两态进四态消费方，
- *   renderer 聚合 switch 落 default 的确定性事故）。StopReason 全枚举逐行见
+ *   renderer 聚合 switch 落 default 的确定性事故）。SubagentStopReason 全枚举逐行见
  *   mapStepStatusFromRecord。
  * - R2 一键多 record 收敛：候选集有 running 取之（多条 running 取 startedAt 最新——
  *   rebuildRuntime 瞬态窗口 tiebreak）；全终态取 startedAt 最新（终态取最后 attempt）。
@@ -51,7 +51,7 @@ const INTERRUPTED_STOP_REASONS: readonly string[] = NEW_STOP_REASONS.filter(
 )
 
 /**
- * [R1] 兜底通用异常文案（stopReason ∈ legacy ClosedReason 家族剩余 / disconnected /
+ * [R1] 兜底通用异常文案（stopReason ∈ legacy SubagentClosedReason 家族剩余 / disconnected /
  * reopened / 引擎原值 stop / error / aborted / 缺失——现行写侧 invariant 下 settle 必带
  * stopReason，缺失是真异常形态）。缺省显示成功会让异常静默隐形；文案携带 stopReason
  * 原文供排障归因。
@@ -64,7 +64,7 @@ function genericStopText(stopReason: string | undefined): string {
 
 /**
  * [R1] 状态映射矩阵：record (status, stopReason) → 步骤行 (status, error)。
- * StopReason 全枚举 16 值逐行（= CLOSED_REASONS 六值 + disconnected 读侧兜底 + 中断族
+ * SubagentStopReason 全枚举 16 值逐行（= CLOSED_REASONS 六值 + disconnected 读侧兜底 + 中断族
  * 三值 + reopened + 引擎原值三值 stop / error / aborted + 迁移期旧值 completed / failed，
  * 见 subagent-core execution/domain/record-types.ts）：
  *
@@ -81,9 +81,9 @@ function genericStopText(stopReason: string | undefined): string {
  * | idle         | 缺失（真异常形态）                                    | failed + 通用文案 |
  *
  * gc 是双语义值按 error 分叉：写侧 D7 例外族（subagent-core run-orchestration.ts
- * settleOneShotOutcome / record-lifecycle.ts finalizeFailed）workflow origin 成功与失败
+ * settleOneShotRound / record-lifecycle.ts finalizeFailed）workflow origin 成功与失败
  * settle 均写 closed/"gc"，成败由 error 区分（成功 result.error 空、失败恒带错误文本）；
- * 与 outcome 权威派生 deriveOutcome 的 error-truthy 判定同构（历史 gc 写入点恒带
+ * 与 outcome 权威派生 deriveSettlementOutcome 的 error-truthy 判定同构（历史 gc 写入点恒带
  * 非空 error——旧监督器放弃支已随 924ace33f 监督器整机清退删除——落 failed 分支
  * 不受影响）。
  *
@@ -107,9 +107,9 @@ export function mapStepStatusFromRecord(record: Pick<SubagentRecord, 'status' | 
   if (reason === 'failed') return { status: 'failed', error: record.error }
   if (reason === 'gc') {
     // 双语义值按 error 分叉（写侧依据 = D7 例外族，subagent-core run-orchestration.ts
-    // settleOneShotOutcome：workflow origin 成功/失败 settle 均写 closed/"gc"，error
+    // settleOneShotRound：workflow origin 成功/失败 settle 均写 closed/"gc"，error
     // 区分——成功 result.error 空、失败恒带错误文本）。truthy 判定与写侧 outcome 权威
-    // 派生 deriveOutcome 同构（空串不构成失败）；error 空判 completed，否则 failed。
+    // 派生 deriveSettlementOutcome 同构（空串不构成失败）；error 空判 completed，否则 failed。
     if (record.error) return { status: 'failed', error: record.error }
     return { status: 'done', error: undefined }
   }

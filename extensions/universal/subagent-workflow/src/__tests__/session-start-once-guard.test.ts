@@ -50,7 +50,6 @@ const {
   mockStartGcTimer,
   mockRecoverManifestTmpFiles,
   mockRebuildIndexes,
-  mockRecoverCrashedRuns,
   mockInitSession,
   mockInitModel,
 } = vi.hoisted(() => {
@@ -65,8 +64,6 @@ const {
     mockRecoverManifestTmpFiles: vi.fn(async () => ({ deleted: 0, recovered: 0 })),
     // ⑫ [U4c/G1] boot 全量索引重建
     mockRebuildIndexes: vi.fn(() => 0),
-    // ⑪ 崩溃 run 恢复（onRunRecovered 由用例注入行为，emit 断言经真实 pi.events 链路）
-    mockRecoverCrashedRuns: vi.fn(),
     // ④ 通知账本 bind（防误伤：每 session_start 执行）
     // ⑥ service.initSession（防误伤：每 session_start 执行）
     mockInitSession: vi.fn(),
@@ -101,13 +98,6 @@ vi.mock("@zhushanwen/subagent-core/execution/persistence/engine-journal-gc.ts", 
 // [④ 通知账本 bind 随波 2 账本退役] session_start 的账本装配/恢复钩子已删除——
 // 投递归 pi-delivery-port 恒装配于 base-tool-enhance（unified-delivery §3.7）。
 
-// ⑪ lifecycle：仅替换 recoverCrashedRuns，其余导出（scheduleTimeBudget/
-// terminateRunningRuns 等）经 importOriginal 保留真实实现。
-vi.mock("@zhushanwen/subagent-core/orchestration/lifecycle.ts", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@zhushanwen/subagent-core/orchestration/lifecycle.ts")>();
-  return { ...actual, recoverCrashedRuns: mockRecoverCrashedRuns };
-});
-
 // ⑨⑥ SubagentService mock：方法全部挂 hoisted spy（跨实例聚合计数）。
 // [H3/R6 连带] SubagentService 类仍从壳导出（壳 mock 保留）；单例访问器族外移
 // service/service-bootstrap.ts，经 importOriginal 只替换 get/set（同 session-lifecycle）。
@@ -134,21 +124,10 @@ vi.mock("@zhushanwen/subagent-core/execution/assembly/model-config-service.ts", 
   ModelConfigService: class {
     initModel = mockInitModel;
     // session_start 的 lastEngine 基线读取经本方法（构造性同源）
-    reloadGlobalConfig = vi.fn(() => ({ status: "absent", config: { version: 1, maxConcurrent: 6 } }));
+    reloadGlobalConfig = vi.fn(() => ({ status: "absent", config: { version: 1 } }));
   },
   getModelConfigService: () => null,
   setModelConfigService: vi.fn(),
-}));
-
-// JsonlRunStore mock：recoverCrashedRuns 已替换，loadAll 不会被触发；防御性补齐
-// dispose/flushPendingSaves（session_shutdown handler 会调 state.store.dispose()）。
-vi.mock("../jsonl-run-store.ts", () => ({
-  JsonlRunStore: class {
-    loadAll = vi.fn(async () => []);
-    save = vi.fn(async () => {});
-    dispose = vi.fn(async () => {});
-    flushPendingSaves = vi.fn(async () => {});
-  },
 }));
 
 // interface 层 mock：避免触发真实 pi.registerTool（pi 是 Proxy）。
@@ -161,15 +140,8 @@ vi.mock("../interface/command/subagents.ts", () => ({
 vi.mock("../interface/gui/bg-notify-render.ts", () => ({
   renderBgNotifyMessage: vi.fn(),
 }));
-vi.mock("../interface/tool/tool-workflow.ts", () => ({
-  registerWorkflowTool: vi.fn(),
-}));
-vi.mock("../interface/tool/tool-workflow-script.ts", () => ({
-  registerWorkflowScriptTool: vi.fn(),
-}));
-vi.mock("../interface/command/commands.ts", () => ({
-  registerWorkflowsCommand: vi.fn(),
-}));
+// [cleanup-legacy] 旧引擎编排模块（tool-workflow / tool-workflow-script /
+// command/commands 注册器）已退役删除，对应死 vi.mock 一并移除。
 
 // ── import 被测工厂（静态 import——检查 Map 经 _resetOncePerProcessForTest 重置，
 //    免付每用例 resetModules 全图重建） ──
@@ -177,7 +149,6 @@ vi.mock("../interface/command/commands.ts", () => ({
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 // [W2/V4 D6] 直落断言消费的 status 映射单点（与生产直落同一函数）
-import { mapReasonToStatus } from "@zhushanwen/extension-protocol";
 
 import { IDENTITY_CUSTOM_TYPE } from "@zhushanwen/subagent-core/execution/persistence/session-reconstructor.ts";
 
@@ -284,19 +255,8 @@ function createMockCtx(): Record<string, unknown> {
 // ── tests ──
 
 describe("session_start 双派发幂等检查（oncePerProcess，u-audit-fix）", () => {
-  it("双派发下五项跨 session 副作用操作各执行 1 次（recoverCrashedRuns 已移出检查，B1）", async () => {
-    // ⑪ 模拟恢复一个 run：onRunRecovered 回调 → [W2/V4 D6] pi.appendEntry 直落
-    //（真实链路观察点——注销不经 emit）
-    mockRecoverCrashedRuns.mockImplementation(async (
-      _store: unknown,
-      _runs: unknown,
-      _reason: string,
-      opts?: { onRunRecovered?: (payload: unknown) => void },
-    ) => {
-      opts?.onRunRecovered?.({ id: "wf-recover-1", reason: "failed" });
-    });
-
-    const { pi, appendEntryCalls, getSessionStartHandler } = createMockPi();
+  it("双派发下四项跨 session 副作用操作各执行 1 次（[cleanup-legacy] recoverCrashedRuns 随旧引擎退役，启动收编归 workflow2 startupSweep）", async () => {
+    const { pi, getSessionStartHandler } = createMockPi();
     subagentsExtension(pi);
     // factory 体内有一次无检查的 syncEnginesFile（U7b，模块加载期兜底，u-audit 范围外）
     // ——清计数后只观察 handler 双派发窗口。
@@ -308,26 +268,13 @@ describe("session_start 双派发幂等检查（oncePerProcess，u-audit-fix）"
     await handler!({ type: "session_start", reason: "startup" }, ctx);
     await handler!({ type: "session_start", reason: "resume" }, ctx);
 
-    // 探针 a：handler 体执行 2 次（防误伤项证明双派发真实发生，见下一用例的 ×2 断言）
-    // + 五项包装操作各执行 1 次
+    // 四项 oncePerProcess 包装操作各执行 1 次（防误伤项证明双派发真实发生——
+    // initSession ×2 见下一用例）
     expect(mockSyncEnginesFile).toHaveBeenCalledTimes(1);
     expect(mockStartGcTimer).toHaveBeenCalledTimes(1);
     expect(mockRecoverManifestTmpFiles).toHaveBeenCalledTimes(1);
     expect(mockRebuildIndexes).toHaveBeenCalledTimes(1);
     expect(mockScan).toHaveBeenCalledTimes(1);
-    // [B1] recoverCrashedRuns 不再挂进程级检查：每 session_start 各跑一次（×2）——
-    // 双派发是幂等空转（第二次 loadAll 全终态）。mock 恒回调故 unregister = 2；
-    // 真实幂等语义（第二次直落 0 条）由 session-lifecycle-merged.test.ts 的 B1 用例锁定。
-    expect(mockRecoverCrashedRuns).toHaveBeenCalledTimes(2);
-    expect(mockRecoverCrashedRuns.mock.calls[0]?.[2]).toBe("Process killed (kill-9 or crash recovery)");
-    // [W2/V4 D6] 注销直落 appendEntry：每派发恰一条（reason/status 与生产同构）
-    const unregister = appendEntryCalls.filter((c) => c.customType === "pending:unregister");
-    expect(unregister).toHaveLength(2);
-    expect(unregister[0]!.data).toEqual({
-      id: "wf-recover-1",
-      reason: "failed",
-      status: mapReasonToStatus("failed"),
-    });
   });
 
   it("防误伤（子进程形态）：③identity appendEntry 每 session_start 执行（双派发 ×2）且不装配派发件", async () => {

@@ -1,14 +1,24 @@
 /**
- * toolResult 图片落盘编排测试（crash-resilience §3.3 D6-⑨ / u7-memory-governance，core 侧）。
+ * 会话存储树 port 编排测试三合一（crash-resilience §3.3 D6-⑨ / u7-memory-governance +
+ * remote-host-parity E15/F18/F19 图片源 + E9/E12/F11 产物预览，core 侧；同族编排按主题归并同文件）。
  *
- * 覆盖（落盘执行方 main 侧生命周期在 apps/electron/main/images/__tests__/，此处测编排层）：
+ * ① toolResult 图片落盘编排（落盘执行方 main 侧生命周期在 apps/electron/main/images/__tests__/，
+ *    此处测编排层）：
  * - persistImagesNewestFirst：消息序（旧→新）输入反转为新→旧交 port（设计 v8 顺序契约）
  * - 内容 hash 记账读口（getCachedImagePath）+ quota-full session 标记（isSessionImageCacheFull）
  * - requestImageWrite：单图写 + in-flight 去重（同内容并发共享同一 Promise）+ 帽满快速失败
  * - port 缺省（headless/mock 宿主）编排 no-op
  * - port 异常消化（fire-and-forget 契约：编排失败不 reject）
+ * ② 图片源解析器（E15/F18/F19，IMG4 驱动层承接；read port / mode probe / 写 port 全注入 mock）：
+ * - 本地模式直通：lookup/resolve 恒 localFileUrl（不触 read port）
+ * - 远程模式：未缓存全量读 → IMAGE_CACHE_WRITE 落盘记账 → 缓存 URL；缓存命中零 RPC；
+ *   in-flight 去重；IfChanged 接线（F19）repull unchanged 短路；失败降级 undefined；dispose 分区
+ * ③ 产物预览编排（E9/E12/F11，HP 静态驱动层；read / cachePut / loopbackUrl 三 port 全注入 mock）：
+ * - rel 推导先行短路（HP5 静态面）；成功链三段顺序；各环节失败逐段短路；port 缺位 unavailable；
+ *   in-flight 去重；readArtifactSource 解码；dispose 清理
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { localFileUrl } from '@taiji/shared'
 import type { ImageCacheWriteImage, ImageCacheWriteResult } from '@taiji/shared'
 import {
   collectImagesFromMessages,
@@ -21,6 +31,23 @@ import {
   _resetImageCacheForTest,
   type ImageCacheWritePort,
 } from '../image-cache'
+import {
+  disposeImageSourceForSession,
+  lookupImageSrc,
+  resolveImageSrc,
+  setImageSourceModeProbe,
+  setImageSourceReadPort,
+  _resetImageSourceForTest,
+  type ImageSourceReadOutcome,
+  type ImageSourceReadPort,
+} from '../image-source-resolver'
+import {
+  disposeArtifactPreviewForSession,
+  readArtifactSource,
+  resolveArtifactPreviewUrl,
+  setArtifactPreviewPorts,
+  _resetArtifactPreviewForTest,
+} from '../artifact-preview'
 import type { Message } from '@taiji/shared'
 
 function img(data: string): ImageCacheWriteImage {
@@ -54,11 +81,57 @@ function makeRecordingPort(script: Array<'ok' | 'quota'> = []): { port: ImageCac
 
 beforeEach(() => {
   _resetImageCacheForTest()
+  _resetImageSourceForTest()
+  _resetArtifactPreviewForTest()
 })
 
 afterEach(() => {
   _resetImageCacheForTest()
+  _resetImageSourceForTest()
+  _resetArtifactPreviewForTest()
 })
+
+// ── ②/③ 共享 fixture（image-source-resolver 与 artifact-preview 同 SID 形态，单一声明）──
+const SID = '11111111-2222-3333-4444-555555555555'
+const PATH = '/remote/proj/assets/photo.png'
+const SHA = 'ab'.repeat(32)
+const BASE64 = 'aW1hZ2UtYnl0ZXM='
+const ABS = `/data/ext-sessions/${SID}/artifacts/report.html`
+const URL_OF = (r: number) => `http://127.0.0.1:45651/artifact/${SID}/tk/report.html?r=${r}`
+
+function fullOutcome(sha = SHA, base64 = BASE64): ImageSourceReadOutcome {
+  return { unchanged: false, sha256: sha, base64, size: 12 }
+}
+
+/** 标准装配：远程模式 + 全量读 mock + 写通道直通车（首路径）。 */
+function setupRemote(opts?: { read?: ReturnType<typeof vi.fn>; cachedPath?: string | null }) {
+  setImageSourceModeProbe(() => true)
+  setImageSourceReadPort(
+    (opts?.read ??
+      vi.fn().mockImplementation(async (_sid: string, _path: string) => fullOutcome())) as unknown as ImageSourceReadPort,
+  )
+  setImageCacheWritePort(
+    (opts?.cachedPath === null
+      ? () => Promise.resolve(undefined)
+      : vi.fn().mockResolvedValue({
+          results: [{ status: 'written', path: opts?.cachedPath ?? '/local/cache/ab.png', bytes: 12 }],
+          quotaFull: false,
+        })) as unknown as ImageCacheWritePort,
+  )
+}
+
+/** 产物预览三 port 装配（默认全成功链）。 */
+function setup(opts?: {
+  read?: ReturnType<typeof vi.fn>
+  cachePut?: ReturnType<typeof vi.fn>
+  loopbackUrl?: ReturnType<typeof vi.fn>
+}) {
+  setArtifactPreviewPorts({
+    read: (opts?.read ?? vi.fn().mockResolvedValue({ ok: true, base64: 'PGh0bWw+', sha256: 'a'.repeat(64), size: 6 })) as never,
+    cachePut: (opts?.cachePut ?? vi.fn().mockResolvedValue({ ok: true, path: '/cache/report.html' })) as never,
+    loopbackUrl: (opts?.loopbackUrl ?? vi.fn().mockImplementation((_p: unknown) => Promise.resolve({ ok: true, url: URL_OF(1) }))) as never,
+  })
+}
 
 describe('collectImagesFromMessages', () => {
   it('按消息序收集 toolCalls.images，跳过空 data 与 user 消息 images', () => {
@@ -202,5 +275,267 @@ describe('会话生命周期失效（MF-10：帽满标记与路径记账挂 sess
     await persistImagesNewestFirst('s12', [shared])
     expect(calls).toHaveLength(2)
     expect(getCachedImagePath(shared)).toBe('/cache/s12/re-write.png')
+  })
+})
+
+// ======== 来源：image-source-resolver.test.ts（E15/F18/F19/F20 图片源解析，IMG4 驱动层）========
+describe('lookupImageSrc 本地直通（E15 本地分支保持）', () => {
+  it('mode probe 未注入（缺省本地）→ 恒 localFileUrl，不触 read port', () => {
+    const read = vi.fn()
+    setImageSourceReadPort(read as unknown as ImageSourceReadPort)
+    expect(lookupImageSrc(SID, PATH)).toBe(localFileUrl(PATH))
+    void resolveImageSrc(SID, PATH)
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('远程模式缓存命中 → 缓存副本 URL；未命中 → undefined', async () => {
+    setupRemote()
+    expect(lookupImageSrc(SID, PATH)).toBeUndefined()
+    const url = await resolveImageSrc(SID, PATH)
+    expect(url).toBe(localFileUrl('/local/cache/ab.png'))
+    expect(lookupImageSrc(SID, PATH)).toBe(localFileUrl('/local/cache/ab.png'))
+  })
+})
+
+describe('resolveImageSrc 远程拉取（F18）', () => {
+  it('未缓存 → 全量读 + IMAGE_CACHE_WRITE + 记账返回缓存 URL', async () => {
+    const read = vi.fn().mockResolvedValue(fullOutcome())
+    const write = vi.fn().mockResolvedValue({
+      results: [{ status: 'written', path: '/local/cache/ab.png', bytes: 12 }],
+      quotaFull: false,
+    })
+    setImageSourceModeProbe(() => true)
+    setImageSourceReadPort(read as unknown as ImageSourceReadPort)
+    setImageCacheWritePort(write as unknown as ImageCacheWritePort)
+    const url = await resolveImageSrc(SID, PATH)
+    expect(url).toBe(localFileUrl('/local/cache/ab.png'))
+    expect(read).toHaveBeenCalledWith(SID, PATH, undefined)
+    expect(write).toHaveBeenCalledWith(SID, [{ data: BASE64, mimeType: 'image/png' }])
+  })
+
+  it('缓存命中零 RPC；无 sessionId → undefined；无 read port → undefined', async () => {
+    setupRemote()
+    await resolveImageSrc(SID, PATH)
+    const read = vi.fn()
+    setImageSourceReadPort(read as unknown as ImageSourceReadPort)
+    await expect(resolveImageSrc(SID, PATH)).resolves.toBe(localFileUrl('/local/cache/ab.png'))
+    expect(read).not.toHaveBeenCalled()
+    await expect(resolveImageSrc(undefined, PATH)).resolves.toBeUndefined()
+    _resetImageSourceForTest()
+    setImageSourceModeProbe(() => true)
+    await expect(resolveImageSrc(SID, PATH)).resolves.toBeUndefined()
+  })
+
+  it('in-flight 去重：并发同图共享一次拉取', async () => {
+    let resolveRead!: (o: ImageSourceReadOutcome) => void
+    const read = vi.fn().mockImplementation(
+      () => new Promise<ImageSourceReadOutcome>((res) => { resolveRead = res }),
+    )
+    setImageSourceModeProbe(() => true)
+    setImageSourceReadPort(read as unknown as ImageSourceReadPort)
+    setImageCacheWritePort(
+      vi.fn().mockResolvedValue({
+        results: [{ status: 'written', path: '/local/cache/ab.png', bytes: 12 }],
+        quotaFull: false,
+      }) as unknown as ImageCacheWritePort,
+    )
+    const p1 = resolveImageSrc(SID, PATH)
+    const p2 = resolveImageSrc(SID, PATH)
+    resolveRead(fullOutcome())
+    expect(await p1).toBe(await p2)
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it('RPC reject / 写通道缺位（帽满 web）→ undefined 降级', async () => {
+    setupRemote({ read: vi.fn().mockRejectedValue(new Error('out_of_scope')) as unknown as ReturnType<typeof vi.fn>, cachedPath: null })
+    await expect(resolveImageSrc(SID, PATH)).resolves.toBeUndefined()
+    _resetImageSourceForTest()
+    _resetImageCacheForTest()
+    setupRemote({ cachedPath: null })
+    await expect(resolveImageSrc(SID, PATH)).resolves.toBeUndefined()
+  })
+})
+
+describe('resolveImageSrc repull（F19/F20）', () => {
+  it('repull 持已知哈希 → unchanged:true 短路返回既有 URL（零字节零落盘）', async () => {
+    setupRemote()
+    const first = await resolveImageSrc(SID, PATH)
+    const read = vi.fn().mockResolvedValue({ unchanged: true, sha256: SHA })
+    setImageSourceReadPort(read as unknown as ImageSourceReadPort)
+    const write = vi.fn()
+    setImageCacheWritePort(write as unknown as ImageCacheWritePort)
+    const url = await resolveImageSrc(SID, PATH, { repull: true })
+    expect(url).toBe(first)
+    expect(read).toHaveBeenCalledWith(SID, PATH, SHA)
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it('repull 内容已变 → 新字节落盘 → 新 URL 记账', async () => {
+    setupRemote()
+    await resolveImageSrc(SID, PATH)
+    const NEW_SHA = 'cd'.repeat(32)
+    const NEW_B64 = 'bmV3LWJ5dGVz'
+    const read = vi.fn().mockResolvedValue({ unchanged: false, sha256: NEW_SHA, base64: NEW_B64, size: 9 })
+    const write = vi.fn().mockResolvedValue({
+      results: [{ status: 'written', path: '/local/cache/cd.png', bytes: 9 }],
+      quotaFull: false,
+    })
+    setImageSourceReadPort(read as unknown as ImageSourceReadPort)
+    setImageCacheWritePort(write as unknown as ImageCacheWritePort)
+    const url = await resolveImageSrc(SID, PATH, { repull: true })
+    expect(url).toBe(localFileUrl('/local/cache/cd.png'))
+    expect(write).toHaveBeenCalledWith(SID, [{ data: NEW_B64, mimeType: 'image/png' }])
+    expect(lookupImageSrc(SID, PATH)).toBe(localFileUrl('/local/cache/cd.png'))
+  })
+})
+
+describe('dispose per-session 分区', () => {
+  it('dispose 后该 session 记账清空（重查触发重新拉取），他 session 不受影响', async () => {
+    setupRemote()
+    const sidB = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+    await resolveImageSrc(SID, PATH)
+    await resolveImageSrc(sidB, PATH)
+    disposeImageSourceForSession(SID)
+    expect(lookupImageSrc(SID, PATH)).toBeUndefined()
+    expect(lookupImageSrc(sidB, PATH)).toBe(localFileUrl('/local/cache/ab.png'))
+  })
+})
+
+// ======== 来源：artifact-preview.test.ts（E9/E12/F11 产物预览编排，HP 静态驱动层）========
+describe('rel 推导先行短路（会话外路径零 RPC，HP5 静态面）', () => {
+  it('路径不含该会话 artifacts 标记段 → out_of_scope，read/cachePut/loopbackUrl 全不触', async () => {
+    const read = vi.fn()
+    const cachePut = vi.fn()
+    const loopbackUrl = vi.fn()
+    setup({ read, cachePut, loopbackUrl })
+    const r = await resolveArtifactPreviewUrl(SID, '/tmp/elsewhere/report.html', 1)
+    expect(r).toEqual({ ok: false, reason: 'out_of_scope' })
+    expect(read).not.toHaveBeenCalled()
+    expect(cachePut).not.toHaveBeenCalled()
+    expect(loopbackUrl).not.toHaveBeenCalled()
+  })
+
+  it('会话 A 的标记段与请求 session 不匹配 → out_of_scope（跨会话路径不在该会话树内）', async () => {
+    setup()
+    const r = await resolveArtifactPreviewUrl(SID, '/data/ext-sessions/other-sid/artifacts/x.html', 1)
+    expect(r).toEqual({ ok: false, reason: 'out_of_scope' })
+  })
+
+  it('Windows 反斜杠形态归一后仍可推导 rel', async () => {
+    const loopbackUrl = vi.fn().mockResolvedValue({ ok: true, url: 'http://127.0.0.1:1/x' })
+    setup({ loopbackUrl })
+    const r = await resolveArtifactPreviewUrl(SID, `C:\\data\\ext-sessions\\${SID}\\artifacts\\sub\\x.html`, 1)
+    expect(r.ok).toBe(true)
+    expect(loopbackUrl).toHaveBeenCalledWith(expect.objectContaining({ relPath: 'sub/x.html' }))
+  })
+})
+
+describe('成功链（readBinary → cache-put → loopback-url）', () => {
+  it('三段顺序执行，relPath/revision 正确透传', async () => {
+    const read = vi.fn().mockResolvedValue({ ok: true, base64: 'PGh0bWw+', sha256: 'a'.repeat(64), size: 6 })
+    const cachePut = vi.fn().mockResolvedValue({ ok: true, path: '/cache/report.html' })
+    const loopbackUrl = vi.fn().mockResolvedValue({ ok: true, url: URL_OF(7) })
+    setup({ read, cachePut, loopbackUrl })
+    const r = await resolveArtifactPreviewUrl(SID, ABS, 7)
+    expect(r).toEqual({ ok: true, url: URL_OF(7) })
+    expect(read).toHaveBeenCalledWith(SID, ABS)
+    expect(cachePut).toHaveBeenCalledWith({ sessionId: SID, relPath: 'report.html', base64: 'PGh0bWw+' })
+    expect(loopbackUrl).toHaveBeenCalledWith({ sessionId: SID, relPath: 'report.html', revision: 7 })
+  })
+})
+
+describe('各环节失败逐段短路', () => {
+  it('read 失败 → 错误码透传，cachePut 不触', async () => {
+    const read = vi.fn().mockRejectedValue(Object.assign(new Error('too large'), { code: 'too_large' }))
+    const cachePut = vi.fn()
+    setup({ read, cachePut })
+    const r = await resolveArtifactPreviewUrl(SID, ABS, 1)
+    expect(r).toEqual({ ok: false, reason: 'too_large' })
+    expect(cachePut).not.toHaveBeenCalled()
+  })
+
+  it('cache-put 失败 → write_failed 透传，loopbackUrl 不触', async () => {
+    const cachePut = vi.fn().mockResolvedValue({ ok: false, reason: 'write_failed' })
+    const loopbackUrl = vi.fn()
+    setup({ cachePut, loopbackUrl })
+    const r = await resolveArtifactPreviewUrl(SID, ABS, 1)
+    expect(r).toEqual({ ok: false, reason: 'write_failed' })
+    expect(loopbackUrl).not.toHaveBeenCalled()
+  })
+
+  it('loopback-url 失败 → unavailable 透传', async () => {
+    const loopbackUrl = vi.fn().mockResolvedValue({ ok: false, reason: 'unavailable' })
+    setup({ loopbackUrl })
+    const r = await resolveArtifactPreviewUrl(SID, ABS, 1)
+    expect(r).toEqual({ ok: false, reason: 'unavailable' })
+  })
+
+  it('port 注入缺位 → unavailable（容器显式不可预览错误态的编排侧语义）', async () => {
+    // 不 setup：无 port 注入
+    const r = await resolveArtifactPreviewUrl(SID, ABS, 1)
+    expect(r).toEqual({ ok: false, reason: 'unavailable' })
+  })
+
+  it('sessionId 空串 → invalid_session（装配直调防线）', async () => {
+    setup()
+    const r = await resolveArtifactPreviewUrl('', ABS, 1)
+    expect(r).toEqual({ ok: false, reason: 'invalid_session' })
+  })
+})
+
+describe('in-flight 去重与 dispose', () => {
+  it('同 (session, path, revision) 并发共享一次编排', async () => {
+    const loopbackUrl = vi.fn().mockImplementation(() => new Promise((r) => setTimeout(() => r({ ok: true, url: URL_OF(1) }), 5)))
+    setup({ loopbackUrl })
+    const [a, b] = await Promise.all([
+      resolveArtifactPreviewUrl(SID, ABS, 1),
+      resolveArtifactPreviewUrl(SID, ABS, 1),
+    ])
+    expect(loopbackUrl).toHaveBeenCalledTimes(1)
+    expect(a).toEqual(b)
+  })
+
+  it('不同 revision 不共享（刷新语义：新 revision = 新编排）', async () => {
+    const loopbackUrl = vi.fn().mockResolvedValue({ ok: true, url: URL_OF(1) })
+    setup({ loopbackUrl })
+    await resolveArtifactPreviewUrl(SID, ABS, 1)
+    await resolveArtifactPreviewUrl(SID, ABS, 2)
+    expect(loopbackUrl).toHaveBeenCalledTimes(2)
+  })
+
+  it('dispose 清 per-session in-flight（挂起编排不再被后续同键请求共享）', async () => {
+    let release: (v: { ok: true; url: string }) => void = () => {}
+    const loopbackUrl = vi.fn()
+      // Once 队列按注册序消费：第1次挂起（dispose 目标）、后续立即 resolve
+      .mockImplementationOnce(() => new Promise((r) => { release = r }))
+      .mockResolvedValue({ ok: true, url: URL_OF(1) })
+    setup({ loopbackUrl })
+    const first = resolveArtifactPreviewUrl(SID, ABS, 1)
+    // 宏任务让出：等编排推进到 loopbackUrl 挂起（release 闭包已赋值）再 dispose
+    await new Promise((r) => setTimeout(r, 0))
+    disposeArtifactPreviewForSession(SID)
+    release({ ok: true, url: URL_OF(1) })
+    await first
+    await resolveArtifactPreviewUrl(SID, ABS, 1)
+    expect(loopbackUrl).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('readArtifactSource（源码态票据通道）', () => {
+  it('成功 → base64 解码 UTF-8 文本（含多字节中文）', async () => {
+    const text = '<html>中文</html>'
+    const bytes = new TextEncoder().encode(text)
+    let binary = ''
+    for (const b of bytes) binary += String.fromCharCode(b)
+    const read = vi.fn().mockResolvedValue({ ok: true, base64: btoa(binary), sha256: 'a'.repeat(64), size: bytes.byteLength })
+    setup({ read })
+    const r = await readArtifactSource(SID, ABS)
+    expect(r).toEqual({ content: text })
+  })
+
+  it('read 失败 → reject 附结构化 reason', async () => {
+    const read = vi.fn().mockRejectedValue(Object.assign(new Error('not found'), { code: 'not_found' }))
+    setup({ read })
+    await expect(readArtifactSource(SID, ABS)).rejects.toMatchObject({ reason: 'not_found' })
   })
 })

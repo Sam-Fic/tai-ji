@@ -57,10 +57,10 @@ export interface WorktreeCapability { // oe-exempt:20261209:wip:设计 v13.1「w
 export interface WorktreeCapabilityDeps { // oe-exempt:20261209:wip:适配器注入面（WorktreeManager 子集 + 路径/事实推导注入）——单实现随波 3 接线复核，接线时若调用方只直传 manager 则收窄
   /** 现有 WorktreeManager（本波不改其内部实现）。 */
   manager: {
-    reconstruct(repoPath: string, recordId: string, patchFile?: string): Promise<WorktreeRebuildOutcome>
+    reconstruct(repoPath: string, subagentId: string, patchFile?: string): Promise<WorktreeRebuildOutcome>
     collectPatch(handle: WorktreeHandle, patchFile: string): Promise<{ written: boolean }>
     cleanup(handle: WorktreeHandle, opts?: { keepBranch?: boolean }): Promise<void>
-    create?(mainCwd: string, recordId: string): Promise<WorktreeHandle>
+    create?(mainCwd: string, subagentId: string): Promise<WorktreeHandle>
   }
   /** 主仓库根目录（repo 锚点；现状 = 宿主进程 cwd，S5 修复后不从注册表反查）。 */
   mainCwd: () => string

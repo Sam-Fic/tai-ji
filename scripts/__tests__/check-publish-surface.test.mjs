@@ -19,6 +19,8 @@ import {
   checkSelfContained,
   checkReverseCoverage,
   checkDependencyClosure,
+  checkExportsKeyCoverage,
+  exportsKeyCovers,
   runGuard,
 } from '../check-publish-surface.mjs'
 
@@ -436,6 +438,44 @@ describe('checkDependencyClosure（检查项 4：workspace 依赖发布闭包）
     } finally {
       rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
+  })
+})
+
+describe('checkExportsKeyCoverage（检查项 5：顶层 exports 键集 ⊆ publishConfig.exports 键集）', () => {
+  it('publishConfig.exports 缺席 → 绿（无替换发生，不参与检查）', () => {
+    expect(checkExportsKeyCoverage({ '.': {}, './a': {} }, undefined)).toEqual([])
+  })
+  it('缺键子入口 → 红（定性含整体替换与 ERR_PACKAGE_PATH_NOT_EXPORTED）', () => {
+    const problems = checkExportsKeyCoverage(
+      { '.': {}, './workflow2': {}, './workflows/*': {} },
+      { '.': {}, './workflows/*': {} },
+    )
+    expect(problems.length).toBe(1)
+    expect(problems[0]).toContain('"./workflow2" 未被 publishConfig.exports 覆盖')
+    expect(problems[0]).toContain('ERR_PACKAGE_PATH_NOT_EXPORTED')
+  })
+  it('全覆盖 → 绿；通配键 ./workflows/* 与发布面同形即覆盖', () => {
+    const top = { '.': {}, './engine/paths': {}, './workflow2': {}, './workflows/*': {} }
+    expect(checkExportsKeyCoverage(top, { ...top })).toEqual([])
+  })
+  describe('exportsKeyCovers（单星通配覆盖判定）', () => {
+    it('精确键：相等即覆盖，否则非模式不覆盖', () => {
+      expect(exportsKeyCovers('./a', './a')).toBe(true)
+      expect(exportsKeyCovers('./a', './b')).toBe(false)
+    })
+    it('根导出 "." 只认精确匹配（模式只匹配 ./ 子路径）', () => {
+      expect(exportsKeyCovers('./*', '.')).toBe(false)
+      expect(exportsKeyCovers('.', '.')).toBe(true)
+    })
+    it('模式覆盖精确说明符（* 含斜杠语义）', () => {
+      expect(exportsKeyCovers('./workflows/*', './workflows/x.js')).toBe(true)
+      expect(exportsKeyCovers('./workflows/*', './workflows/x/y.js')).toBe(true)
+      expect(exportsKeyCovers('./workflows/*', './engine/paths')).toBe(false)
+    })
+    it('模式覆盖更窄模式（子集方向）', () => {
+      expect(exportsKeyCovers('./*', './workflows/*')).toBe(true)
+      expect(exportsKeyCovers('./workflows/*/*', './workflows/*')).toBe(false)
+    })
   })
 })
 

@@ -331,6 +331,7 @@ export default {
     noticeFoldedWorkflow: 'Handled Workflow',
     noticeFoldedManagedSession: 'Handled managed sessions',
     noticeFoldedQuotaWatch: 'Handled quota watches',
+    noticeFoldedSubagentGroup: 'Handled subagent groups',
     // Folded-row failure tag (warn pill, scannable without expanding)
     noticeFoldFailedTag: '{count} failed',
     // Type words (explanation-card header / expanded detail-row type column)
@@ -339,12 +340,14 @@ export default {
     noticeTypeWorkflow: 'Workflow',
     noticeTypeManagedSession: 'Managed session',
     noticeTypeQuotaWatch: 'Quota watch',
+    noticeTypeSubagentGroup: 'Subagent group',
     // Explanation-card description (§3.5: one-line meaning + per-type tally)
     noticeTypeDescBash: 'Background command: a shell command started in the background before your confirmation; it arrives as a notification when done and folds into this summary when the round settles.',
     noticeTypeDescSubagent: 'Background subagent: an independently running subagent task that reports its result when finished.',
     noticeTypeDescWorkflow: 'Background workflow: a multi-step orchestrated run that reports its overall result when finished.',
     noticeTypeDescManagedSession: 'Managed sub-session: a sub-session supervised by the main session whose terminal state arrives as a notification.',
     noticeTypeDescQuotaWatch: 'Quota watch: a background watch waiting for a provider quota window to renew; it arrives as a notification when the wait ends or fails.',
+    noticeTypeDescSubagentGroup: 'Subagent group delivery: all group members settled, results merged into an artifact file; the notification carries the file pointer and a per-member index.',
     // Explanation-card per-type tally (failure K appended only when K > 0)
     noticeTypeSummaryOk: '{total} total · {ok} succeeded',
     noticeTypeSummaryFail: '{failed} failed',
@@ -638,16 +641,33 @@ export default {
     refresh: 'Refresh',
     expand: 'Expand',
     collapse: 'Collapse',
-    checking: 'Checking…',
+    // Fullscreen preview (Dialog iframe fills the viewport)
+    fullscreen: 'Fullscreen preview',
+    fullscreenTitle: 'HTML fullscreen preview',
+    fullscreenDesc: 'View the HTML file fullscreen.',
+    closeFullscreen: 'Close fullscreen preview',
+    // URL resolution in flight (artifactUrlOf chain: readBinary → cache put → loopback URL)
+    loading: 'Loading preview…',
     // Source-mode read failure (deps.readArtifact reject → error placeholder + retry)
     sourceLoadFailed: 'Failed to load source',
+    // Preview load failure (fallback for unmapped reasons: channel unavailable / write failed / network)
+    loadFailed: 'Failed to load preview',
     // 路径非法：fence 内容 trim 后为空或含换行（单条路径语义）
     invalidPath: 'Invalid path',
     // 无法解析路径：相对路径 + resourceBaseDir / session cwd 皆缺（不静默猜基准）
     unresolvedPath: 'Cannot resolve path',
     notFound: 'File not found',
     isDir: 'Path is a directory',
-    outOfWhitelist: 'Not previewable (outside the preview whitelist)',
+    // 产物边界（白名单退役后的统一准入 = 票据 + 会话树归属）：会话外路径
+    outOfScope: 'Not previewable (outside this session artifacts)',
+    // 无法定位所属会话（sessionId 缺失，归属通道不可用）
+    noSession: 'Cannot resolve the owning session',
+    // 产物超过单文件大小上限（端点/通道显式拒绝）
+    tooLarge: 'Artifact too large to preview',
+    // 权限不足（主机侧 EACCES/EPERM 拒绝读取）
+    permissionDenied: 'Permission denied',
+    // 目标是非常规文件（FIFO/socket/device，不支持字节读）
+    unsupportedFile: 'Not a regular file — cannot read',
   },
   modelSelect: {
     noModel: 'No models available. Import credentials or configure a provider in Settings first.',
@@ -798,8 +818,8 @@ export default {
     copyFilePath: 'Copy path',
     injectFileRef: 'Add file reference to composer',
     injectToNew: 'Reference in new chat',
-    // [chat-html-support §6.9 D9] Artifact-dir source read (allowlist channel) real-failure reasons (error copy before falling back to the cwd channel;
-    // out_of_whitelist excluded — that reason falls back to the cwd channel; the preview-allowlist notice lives in the inline container's panel.htmlPreview)
+    // [chat-html-support §6.9 D9] DetailPane artifact source read (localFile:read allowlist channel) real-failure reasons (error copy before falling back to the cwd channel;
+    // out_of_whitelist excluded — that reason falls back to the cwd channel; the html preview chain has left the allowlist channel, preview-side reasons live in the inline container's panel.htmlPreview)
     htmlReasonNotFound: 'File not found',
     htmlReasonIsDir: 'Target is a directory',
   },
@@ -815,6 +835,8 @@ export default {
     startConversation: 'Type a message to start',
     selectSession: 'Select a session from the left',
     taskFailed: 'Task creation failed: {error}',
+    // F7 (remote-host-parity): dedicated copy for session.create cwd_not_found (error carries the runtime message and target directory)
+    cwdNotFound: 'Selected directory does not exist on the host, session not created: {error}',
     sendFailed: 'Failed to send message: {error}',
     // ── U4 model/thinking switch failures (model-switch-live-provider-sync §3.4) ──
     // 4 new codes + 2 provider-aggregation codes (AGGREGATION_ROUTE_NOT_IN_SESSION /

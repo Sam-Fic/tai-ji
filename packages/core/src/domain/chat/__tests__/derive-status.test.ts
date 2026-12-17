@@ -133,3 +133,38 @@ describe('deriveStatus 与相位集口径对账（同一输入下 waiting 判定
     // pendingSend 并存同被 compacting 压制（isActive=true 的 pending 档不外显）
   })
 })
+
+describe('deriveStatus occupancy 生成档覆盖（E3，T13 双分支：G7「点开运行中会话先错后对」修复）', () => {
+  function makeMsg(over: Partial<Message> = {}): Message {
+    return { id: 'a1', role: 'assistant', content: '', status: 'complete', timestamp: 0, ...over }
+  }
+  /** 最小 chat store 替身（回放历史恒终态形态——点开运行中会话的 replay 输入） */
+  function makeChat(messages: Message[]) {
+    return { getMessages: () => messages, isGenerating: () => false }
+  }
+
+  it('occupancy turn=generating 时终态被压制（回放历史恒终态 → 页头即时 streaming、折叠门不折）', () => {
+    const replayedDone = [makeMsg()]
+    expect(deriveStatus('s1', makeChat(replayedDone), false, false, false, 'done', false, 'generating')).toBe('streaming')
+    expect(isTurnInFlightStatus(deriveStatus('s1', makeChat(replayedDone), false, false, false, 'done', false, 'generating'))).toBe(true)
+  })
+
+  it('occupancy turn=dispatching（prompt 已发 message_start 未到、无消息）→ streaming（空窗同样压制终态兜底）', () => {
+    expect(deriveStatus('s1', makeChat([]), false, false, false, 'done', false, 'dispatching')).toBe('streaming')
+  })
+
+  it('occupancy turn=idle 时终态照旧（occupancy 缺席/空档不改变既有派生）', () => {
+    expect(deriveStatus('s1', makeChat([makeMsg()]), false, false, false, 'done', false, 'idle')).toBe('done')
+    expect(deriveStatus('s1', makeChat([makeMsg()]), false)).toBe('done')
+  })
+
+  it('occupancy settling 不算生成档（pi post-run 收尾期，终态照旧——deriveSessionListStatus 同口径）', () => {
+    expect(deriveStatus('s1', makeChat([makeMsg()]), false, false, false, 'done', false, 'settling')).toBe('done')
+  })
+
+  it('瞬态分支优先级不变：waiting/retrying/compacting 在 occupancy 生成档下仍按各自分支判', () => {
+    const runningTool = [makeMsg({ toolCalls: [{ id: 'tc1', toolName: 'bash', input: {}, status: 'running', startTime: 0 }] })]
+    expect(deriveStatus('s1', makeChat(runningTool), false, false, false, 'done', false, 'generating')).toBe('waiting')
+    expect(deriveStatus('s1', makeChat([makeMsg()]), true, true, false, 'done', false, 'generating')).toBe('compacting')
+  })
+})

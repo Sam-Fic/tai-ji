@@ -49,7 +49,7 @@
 //   不做心跳保活、探活与自动退避重连。[漂移] 原稿「指数退避 1s/×2/30s 帽 + 60s 时长上限」
 //   已整体删除；[漂移] 原稿「visibilitychange 触发立即重连 + 重置退避计数」保留在
 //   transport/use-connection.ts（切回 visible 且未连接时用最近 url 主动重连，用户在场信号
-//   驱动；无退避计数可言），由 use-connection-visibility.test.ts 锁定；in-flight subscribe
+//   驱动；无退避计数可言），由 use-connection-queue-drop.test.ts（visibility 段） 锁定；in-flight subscribe
 //   簿记随连接关闭清理（事件驱动，无 TTL）。
 //
 // ── 协议演进纪律 ──
@@ -394,7 +394,7 @@ describe('ws-client 不变量 ⑤ 断连恢复策略（onclose → failed 终态
   // [已保留] visibilitychange 切回 visible 触发重连已实现于 transport/use-connection.ts
   //（headless 化经 visibility 端口，非本文件职责）：切回 visible 且未连接时用最近 url
   //（lastConnectedUrl）主动重连；hidden 不触发、已 connected 不触发。
-  // 由 use-connection-visibility.test.ts 锁定（无退避计数——自动重连已删）。
+  // 由 use-connection-queue-drop.test.ts（visibility 段） 锁定（无退避计数——自动重连已删）。
 })
 
 describe('ws-client 不变量 ⑥ pre-auth 发送队列', () => {

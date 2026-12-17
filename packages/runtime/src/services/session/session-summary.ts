@@ -10,16 +10,36 @@
  * SessionSummary 删除（状态归状态层 live-state，列表只承载导航），原 tokenCount 的
  * usage 实例快照派生读点（getReplicatedStates 形参）随之退役。
  */
-import type { SessionStatus, SessionSummary } from '@taiji/shared'
+import type { SessionSummary } from '@taiji/shared'
+import { deriveSessionListStatus, type SessionListOutcome } from '@taiji/shared'
 import type { IGitInfoReader } from '../ports/git-info.js'
-import { isGeneratingTurn } from './types.js'
 import type { IManagedSessionView } from './types.js'
 import type { ManagedSession } from './session-internal.js'
 import { detectBareWorkspaceCached } from '../worktree/workspace-detector.js'
 
+/**
+ * 摘要投影扩展输入（E 程序 G1/G4/M2）：注册表路径 build 的补充事实源，全部 optional
+ * ——缺省字段不进 wire（磁盘扫描条目 / 未注入消费方行为不变）。status 合成统一下沉
+ * shared deriveSessionListStatus（投影层与扫描层同式，消除 session-summary.ts 与
+ * session-scanner.ts 的同式双写）。
+ */
+export interface SessionSummaryProjectionExtras {
+  /** sidecar 终态尾读（注册表路径补齐回合终态投影；缺省不读 = 旧投影行为）。 */
+  outcome?: SessionListOutcome
+  /** M2 dead 簿记：pi 进程退出且未 restore（SessionService 退出簿记为事实源）。 */
+  exited?: boolean
+  /** 后台 subagent 运行计数（session.subagents 帧同源派生视图）。 */
+  runningSubagents?: number
+  /** 后台 workflow 运行计数（session.workflowUpdate 帧同源派生视图）。 */
+  runningWorkflows?: number
+  /** 挂起待答 UI 请求计数（ExtensionTimeoutManager 挂起单表只读快照）。 */
+  pendingUiRequests?: number
+}
+
 export function buildSessionSummary(
   s: IManagedSessionView,
   gitInfoReader: IGitInfoReader,
+  extras?: SessionSummaryProjectionExtras,
 ): SessionSummary {
   const git = gitInfoReader.readGitInfo(s.cwd)
   return {
@@ -30,7 +50,10 @@ export function buildSessionSummary(
     isBareWorkspace: detectBareWorkspaceCached(s.cwd),
     // [chat-flow-consistency D1] active 判定读口迁移：isGenerating ≡ isGeneratingTurn(turn)
     //（dispatching+generating 两段；settling 不算 active——收尾中的回合侧栏已可视为结束前夜）。
-    status: isGeneratingTurn(s.occupancy?.turn) ? ('active' as SessionStatus) : ('idle' as SessionStatus),
+    // E 程序 G1/M2：合成单源下沉 shared deriveSessionListStatus——occupancy 非生成中时
+    // 如实报 sidecar 终态（done/error/stopped）；pi 退出未 restore 报 dead（M2）；
+    // 终态缺席囘 idle（旧投影行为不变，extras 缺省即不传 outcome/exited）。
+    status: deriveSessionListStatus(s.occupancy?.turn, extras?.outcome, extras?.exited),
     lastActiveAt: s.lastActiveAt,
     // W3 surface 落地：注册表 surface 透传到 SessionSummary（active 路径记录恒有值——
     // registerSession 缺省 'sidebar'；btw 线显式 'btw'）。磁盘扫描路径的缺省在
@@ -53,5 +76,10 @@ export function buildSessionSummary(
     // active session 走本路径（scanned 路径被 activeFilePaths 排除），漏透传 = 过滤失效。
     spawnSource: (s as ManagedSession).spawnSource,
     parentAgentSessionId: (s as ManagedSession).parentAgentSessionId,
+    // E 程序 G1/G4：后台工作计数 + 待答计数（可选字段——extras 未携的维度不进 wire，
+    // 读侧谓词按 0 处理；publisher/快照路径恒携全三维，列表行信号在重连快照后即正确）。
+    ...(extras?.runningSubagents !== undefined ? { runningSubagents: extras.runningSubagents } : {}),
+    ...(extras?.runningWorkflows !== undefined ? { runningWorkflows: extras.runningWorkflows } : {}),
+    ...(extras?.pendingUiRequests !== undefined ? { pendingUiRequests: extras.pendingUiRequests } : {}),
   }
 }

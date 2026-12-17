@@ -3,7 +3,7 @@
     "name": "taiji e2e 资产登记表（SSOT）",
     "description": "全部 e2e 资产与其触发范围的机器可读登记：「改了哪个域 → 跑哪些 e2e」的对账依据。summary 仅导航；资产内容与执行口径的权威源是 authority 指向的文档与 asset 本体。收录以磁盘实际为准（脚本/目录改名或增删时同 commit 更新本表）。",
     "fields": {
-      "id": "E2E-<域>-<两位序号>，域取现有测试域：ELECTRON（electron-smoke P0 子集）/ VISUAL（像素 diff）/ MOCK（行为 mock 层 mock 全量）/ REAL（真实 app 启动层）/ EQUIV（等价性双轨）/ MODELS（models.json sanitize 真机层）/ RENAME（rename-session e2e）/ SCHED（scheduler 真实环境实测）/ BATCH（subagent_batch 批量编排真机链）/ SKILLRELOAD（skill-reload 演化残留：断连恢复等真实 app 层，原 reload 非破坏层已随编排退役删除）/ BTW（btw 旁路提问双进程并发不变量真实进程层） / ZCODE（zcode 引擎会话库域）/ PROP（集成线传播检查）/ MODELREF（extensions 资产模型引用漂移检查）/ RECORD（record 持久化写侧唯一入口检查）/ THIRDHOST（subagent-core 第三宿主 barrel 契约探针）/ PIPE（工程门与检查脚本组：review-pipeline 质量门脚本、pre-commit 检查检测单测、思考档位差分探针、select-affected-e2e 对账脚本、npm 发布范围一致性检查）/ RESUME（workflow run 断点续跑场景族：resume/record 链路确定性场景 + 真机门段拆分）/ SESSMGR（session-manager 域：cw 剧本族 mock 探针层 + 真 pi 全链路真机冒烟轨 + managed session 死亡通知真机层） / REMOTE（远程访问域：手机浏览器 LAN 直连真机/仿真验收） / TERMINAL（终端多实例真实 app 层：切换条多实例 / 实例级生命周期 / 编号不复用 / 世代重置与对账） / MCP（MCP 服务器管理域真机子集） / BTASK（bash 后台任务域：完成通知入账全链真机层） / DELIVERY（统一消息投递域：文本投递路径磁盘 outbox 崩溃恢复，mock 单测层 + kill -9 runtime 真实进程层双层口径；真机 collect 挂起收取链） / CTRL（subagent control 通道集成组：server × 真实引擎 × 假 pi） / NETPROXY（LLM 网络代理分流域：mock 代理/SOCKS5 工具自测 + 分流前提漂移探针 + extension 三连） / ARCHIVE（session 归档域：归档/恢复/彻底删除 mock 层行为用例） / INTEG（集成测试门控组：真进程 / 真实 IO 用例，门控 = TAIJI_TEST_INTEGRATION，本地默认跳过、CI 或按改动范围启用；id 序号按包顺序分配） / UPDATER（升级脚本 E2E 档：真 hdiutil 小容量卷 × 真 ditto 的磁盘满组合行为，门控 = TAIJI_E2E_UPDATER，CI 不跑、按改动范围触发或手动跑） / EXECCT（执行域 M0 契约层契约测试：身份契约（identity）+ 状态词表与转移契约（status）L1 单测） / PERF（真机性能测量工具族：CPU profile / GPU trace / TTFT 探针与离线复算、归档对账门禁） / BTE（base-tool-enhance bash 后台 subagent 语义一致域真机探针：D14 静默降级退役后的 subagent×主进程 parity，模型驱动真机链） / CHATLOG（chat-log 域：会话日志折叠 / 快照锚派生 / 记录投影的实机验收 case T1 切回零重复与 T2 断连重连 + runtime 重启，faux 演员零 token）",
+      "id": "E2E-<域>-<两位序号>，域取现有测试域：ELECTRON（electron-smoke P0 子集）/ VISUAL（像素 diff）/ MOCK（行为 mock 层 mock 全量）/ REAL（真实 app 启动层）/ EQUIV（等价性双轨）/ MODELS（models.json sanitize 真机层）/ RENAME（rename-session e2e）/ SCHED（scheduler 真实环境实测）/ BATCH（批窗口/chat revive/zcode 共享生命周期真机链 + 轮收条单测对账；subagent_batch 批量编排链已随 M3 退役删除）/ SKILLRELOAD（skill-reload 演化残留：断连恢复等真实 app 层，原 reload 非破坏层已随编排退役删除）/ BTW（btw 旁路提问双进程并发不变量真实进程层） / ZCODE（zcode 引擎会话库域）/ PROP（集成线传播检查）/ MODELREF（extensions 资产模型引用漂移检查）/ RECORD（record 持久化写侧唯一入口检查）/ THIRDHOST（subagent-core 第三宿主 barrel 契约探针）/ PIPE（工程门与检查脚本组：review-pipeline 质量门脚本、pre-commit 检查检测单测、思考档位差分探针、select-affected-e2e 对账脚本、npm 发布范围一致性检查）/ RESUME（workflow run 断点续跑场景族：resume/record 链路确定性场景 + 真机门段拆分）/ SESSMGR（session-manager 域：cw 剧本族 mock 探针层 + 真 pi 全链路真机冒烟轨 + managed session 死亡通知真机层） / REMOTE（远程访问域：手机浏览器 LAN 直连真机/仿真验收） / TERMINAL（终端多实例真实 app 层：切换条多实例 / 实例级生命周期 / 编号不复用 / 世代重置与对账） / MCP（MCP 服务器管理域真机子集） / BTASK（bash 后台任务域：完成通知入账全链真机层） / DELIVERY（统一消息投递域：文本投递路径磁盘 outbox 崩溃恢复，mock 单测层 + kill -9 runtime 真实进程层双层口径；真机 collect 挂起收取链） / CTRL（subagent control 通道集成组：server × 真实引擎 × 假 pi） / NETPROXY（LLM 网络代理分流域：mock 代理/SOCKS5 工具自测 + 分流前提漂移探针 + extension 三连） / ARCHIVE（session 归档域：归档/恢复/彻底删除 mock 层行为用例） / INTEG（集成测试门控组：真进程 / 真实 IO 用例，门控 = TAIJI_TEST_INTEGRATION，本地默认跳过、CI 或按改动范围启用；id 序号按包顺序分配） / UPDATER（升级脚本 E2E 档：真 hdiutil 小容量卷 × 真 ditto 的磁盘满组合行为，门控 = TAIJI_E2E_UPDATER，CI 不跑、按改动范围触发或手动跑） / EXECCT（执行域 M0 契约层契约测试：身份契约（identity）+ 状态词表与转移契约（status）L1 单测） / PERF（真机性能测量工具族：CPU profile / GPU trace / TTFT 探针与离线复算、归档对账门禁） / BTE（base-tool-enhance bash 后台 subagent 语义一致域真机探针：D14 静默降级退役后的 subagent×主进程 parity，模型驱动真机链） / CHATLOG（chat-log 域：会话日志折叠 / 快照锚派生 / 记录投影的实机验收 case T1 切回零重复与 T2 断连重连 + runtime 重启，faux 演员零 token） / SESSUM（session-summary-channel E 程序「会话摘要投影 + 增量通道」真机验收族：T14 移动壳列表四态点亮 + T15 断连重连 close code 分流扩展段 + T16 帧度量探针）",
       "summary": "一句话摘要（仅导航）",
       "scope": "代码 glob 数组（触发范围）。只支持两种形态：<prefix>/** 前缀通配与精确路径（与 scripts/select-constraints.mjs 同款零依赖匹配语义：prefix/** → startsWith，精确路径 → 全等）",
       "layer": "L1 = 零 token mock/smoke（CI 固定环节）| L2 = 真实进程非真实 LLM（真实 app/pi 进程、mock 构建或 mock 数据）| L2.5 = faux（真实进程 + faux LLM 演员，凭证无关零 token）| L3 = 真实 LLM",
@@ -698,199 +698,6 @@
       "note": "spawn 真实 pi 进程族，按 e2e 执行准则空载串行。任务库唯一持久化通道 = <PI_CODING_AGENT_DIR>/scheduler/<root>/<cwd segments>/<sessionId>.json（v2 快照，全量原子替换写，无 tmp 残留）。S1-S30 断言范围：写入（路径/schemaVersion/任务字段/无 tmp 残留/无 v1 legacy 文件）+ 恢复（resume 同分片直接读取 / 损坏改名 .corrupt-<ts> 后空集启动 / 既有快照 + cron 失效停用 / --no-session 分片键归一 'no-session' 跨重启恢复）+ 隔离（不同 sessionId 分片互不可见、fork 新分片）+ 会话流只承载会话事实（负向断言无 pi-scheduler:task 条目，dispatch 注入 pi-scheduler:dispatched 出现）。S18/S19/S20/S21 保留命令表单 / notify 语义，落盘断言改快照（S19 负向：取消后无快照写入）；ack 合成轮与 event sourcing entry 折叠已随任务库分离退役，S22/S23 相应删除。"
     },
     {
-      "id": "E2E-BATCH-01",
-      "summary": "S1 批量基本链：subagent_batch 双任务并行 → 一条 notifyDone 收齐（pi CLI 真机，真 LLM）",
-      "scope": [
-        "extensions/universal/subagent-workflow/src/**",
-        "packages/subagent-core/workflows/fan-out.js",
-        "packages/subagent-core/src/orchestration/**",
-        "packages/subagent-core/src/execution/service/**",
-        "packages/subagent-core/workflows/batch.js",
-        "packages/subagent-core/workflows/_shared/batch-collect.cjs"
-      ],
-      "layer": "L3",
-      "assets": [
-        {
-          "kind": "harness",
-          "ref": "extensions/universal/subagent-workflow/src/interface/tool/tool-subagents.ts"
-        },
-        {
-          "kind": "script",
-          "ref": "packages/subagent-core/workflows/fan-out.js"
-        },
-        {
-          "kind": "spec",
-          "ref": "e2e/batch-s1-basic-chain.spec.ts"
-        },
-        {
-          "kind": "harness",
-          "ref": "e2e/fixtures/batch-real-helpers.ts"
-        },
-        {
-          "kind": "script",
-          "ref": "packages/subagent-core/workflows/batch.js"
-        },
-        {
-          "kind": "script",
-          "ref": "packages/subagent-core/workflows/_shared/batch-collect.cjs"
-        }
-      ],
-      "trigger": "on-diff",
-      "serial": true,
-      "run": "前置：VITE_E2E=true pnpm run build:e2e（real renderer bundle，不带 VITE_MOCK）。执行：TAIJI_PI_LIVE=1 pnpm test:e2e --project=electron e2e/batch-s1-basic-chain.spec.ts（双凭证门 = env + 本机 provider 凭证，缺一 skip 不 fail；空载串行）。历史验收剧本（W1 batch-rerun.sh）已随 .tmp 清理（.tmp 不入 git），主命令即执行口径",
-      "owner": "extensions/universal/subagent-workflow",
-      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "剧本重建完成（2026-09-26 W1 介质归位触发义务收敛）：spec 落 git 跟踪路径防丢失复发；断言口径 = 原始场景 S1 通知收齐 + W1 新介质锚（journal 首帧/恰一 run-settled/seq 递增、v2 条目各恰两/实体、journal 胜出、死字节零命中、wf-done 幂等键）。 R2 态：触发范围 = subagent-workflow shell / batch 模板 / core 执行链（orchestration + execution/service）改动。asset 锚 = 被验能力本体（非验证剧本——validate 强校验 asset 磁盘存在，剧本未落建前以能力本体登记，落建后同 commit 回填）。验收敛径（设计 S1）：一条 notifyDone，status=ok 且 results.length=2、summary 计数正确、Agent Trace 2 条均 ok； 真机已过：status=ok/results=2/taskIndex 0,1/计数正确/wf-done 登记。"
-    },
-    {
-      "id": "E2E-BATCH-02",
-      "summary": "S2 三审真实负载：真实 LLM 三路并行审查收齐（人工验收形态，R3 归档）",
-      "scope": [
-        "extensions/universal/subagent-workflow/src/interface/tool/tool-subagents.ts"
-      ],
-      "layer": "L3",
-      "assets": [
-        {
-          "kind": "harness",
-          "ref": "extensions/universal/subagent-workflow/src/interface/tool/tool-subagents.ts"
-        }
-      ],
-      "trigger": "on-pi-bump",
-      "serial": true,
-      "run": "（人工验收，无脚本化命令——prompt 模型对本仓任一 tech-design 走 subagent_batch 三路审查，父会话保持 idle 观察）",
-      "owner": "extensions/universal/subagent-workflow",
-      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R3 人工验收形态归档：依赖真实模型智能，无法脚本化，不进机器对账执行侧；on-pi-bump 表达重验时机信号（模型智能依赖范围，与 E2E-RENAME-02 同理），pi bump 后按需人工复跑。通过标准按 G2 口径：三份报告落盘 + notifyDone 一次收齐三路 summary；成员失败时 run 收敛 partial 且通知照达即本设计职责内通过（成员存活为观察项，归范围外编排线）"
-    },
-    {
-      "id": "E2E-BATCH-03",
-      "summary": "S3 部分失败 + 反向断言：坏 agent 路径 partial / subagent_message 域边界拒绝 / 非法成员 agent（非 ^/ 绝对路径）工具入口拒绝",
-      "scope": [
-        "extensions/universal/subagent-workflow/src/**",
-        "packages/subagent-core/workflows/fan-out.js",
-        "packages/subagent-core/src/execution/assembly/subagent-actions-core.ts",
-        "packages/subagent-core/workflows/batch.js",
-        "packages/subagent-core/workflows/_shared/batch-collect.cjs"
-      ],
-      "layer": "L3",
-      "assets": [
-        {
-          "kind": "script",
-          "ref": "packages/subagent-core/workflows/fan-out.js"
-        },
-        {
-          "kind": "harness",
-          "ref": "packages/subagent-core/src/execution/assembly/subagent-actions-core.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "e2e/batch-s3-partial-failfast.spec.ts"
-        },
-        {
-          "kind": "harness",
-          "ref": "e2e/fixtures/batch-real-helpers.ts"
-        },
-        {
-          "kind": "script",
-          "ref": "packages/subagent-core/workflows/batch.js"
-        },
-        {
-          "kind": "script",
-          "ref": "packages/subagent-core/workflows/_shared/batch-collect.cjs"
-        }
-      ],
-      "trigger": "on-diff",
-      "serial": true,
-      "run": "前置：VITE_E2E=true pnpm run build:e2e（real renderer bundle，不带 VITE_MOCK）。执行：TAIJI_PI_LIVE=1 pnpm test:e2e --project=electron e2e/batch-s3-partial-failfast.spec.ts（双凭证门 = env + 本机 provider 凭证，缺一 skip 不 fail；空载串行）。历史验收剧本（W1 batch-rerun.sh）已随 .tmp 清理（.tmp 不入 git），主命令即执行口径",
-      "owner": "extensions/universal/subagent-workflow",
-      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "剧本重建完成（2026-09-26 W1 介质归位触发义务收敛）：S3 部分失败 + 反向断言三用例；mock 层单测已随 u4/u5 记录在案（见下方既有 note），真机层验端到端行为。 R2 态，触发条件同 E2E-BATCH-01。mock 层单测已随 u4/u5 记录在案（partial 语义、subagent_message 批量成员拒绝文案 = workflow-origin 域边界拒绝 + list inspect 指引——core 侧恢复新句（指称批量工具 subagent_batch；断言锁定于 subagent-actions-core.test.ts，真机断言锚 = e2e/batch-s3-partial-failfast.spec.ts 的 REJECT_REDIPATCH_SNIPPET 常量——恢复句原文不在此硬编码，防引文与断言措辞脱钩）；④冷复活绕过检查为双缺陷：①origin/parentRunId 透传缺失 ②冷查兜底全扫吃 origin 展示过滤（原 A3 通过系 list 预热索引的无关副作用），两修复均有红绿回归用例；非法成员 agent（非 ^/ 绝对路径）入口拒绝 = subagent_batch 工具 schema 成员对象 pattern 校验）——真机层验「模型能按恢复指引只重派失败条」的端到端行为（设计 S3）；S3c 真机形态（subagent-tool-interface-refactor §4.3）：非法成员 agent 在 subagent_batch 工具入口被拒——零 run journal、零成员派发（调用发起以 session JSONL 中非法路径字面为证据；断言锚 session JSONL 中的非法路径字面，不锚拒绝文案，文案措辞可演化）"
-    },
-    {
-      "id": "E2E-BATCH-04",
-      "summary": "S4 中途停止：派发后 workflow abort → run 终态 cancelled + 通知到达 + 无孤儿（成员任务子进程 + 引擎宿主薄壳）",
-      "scope": [
-        "extensions/universal/subagent-workflow/src/**",
-        "packages/subagent-core/workflows/fan-out.js",
-        "packages/subagent-core/src/orchestration/**",
-        "packages/subagent-core/src/execution/service/**",
-        "packages/subagent-core/workflows/batch.js",
-        "packages/subagent-core/workflows/_shared/batch-collect.cjs"
-      ],
-      "layer": "L3",
-      "assets": [
-        {
-          "kind": "harness",
-          "ref": "extensions/universal/subagent-workflow/src/interface/tool/tool-subagents.ts"
-        },
-        {
-          "kind": "script",
-          "ref": "packages/subagent-core/workflows/fan-out.js"
-        },
-        {
-          "kind": "spec",
-          "ref": "e2e/batch-s4-abort-no-orphan.spec.ts"
-        },
-        {
-          "kind": "script",
-          "ref": "scripts/count-engine-shell-processes.mjs"
-        },
-        {
-          "kind": "harness",
-          "ref": "e2e/fixtures/batch-real-helpers.ts"
-        },
-        {
-          "kind": "script",
-          "ref": "packages/subagent-core/workflows/batch.js"
-        },
-        {
-          "kind": "script",
-          "ref": "packages/subagent-core/workflows/_shared/batch-collect.cjs"
-        }
-      ],
-      "trigger": "on-diff",
-      "serial": true,
-      "run": "前置：VITE_E2E=true pnpm run build:e2e（real renderer bundle，不带 VITE_MOCK）。执行：TAIJI_PI_LIVE=1 pnpm test:e2e --project=electron e2e/batch-s4-abort-no-orphan.spec.ts（双凭证门 = env + 本机 provider 凭证，缺一 skip 不 fail；空载串行）。历史验收剧本（W1 batch-rerun.sh）已随 .tmp 清理（.tmp 不入 git），主命令即执行口径",
-      "owner": "extensions/universal/subagent-workflow",
-      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "剧本重建完成（2026-09-26 W1 介质归位触发义务收敛）：S4 中途停止 → cancelled + 通知照达 + 无孤儿成员任务子进程；W1 新介质锚 = 收编幂等与死字节断言。 R2 态，触发条件同 E2E-BATCH-01。abort 走 workflow tool 既有 action（runId 同体系，subagent_batch 侧无独立实现侧），成员任务子进程 ps 核对为通过条件之一（设计 S4）。断言锚（双特征集）：① 成员保活 sleep 进程；② 引擎宿主 pi-subagent-cli 薄壳——pi-workflow-run-resource-model per-window 形态下薄壳随派发窗口生灭（run 收尾 dispose），abort 收敛后计数回落基线（2026-09-27 断言升级，原「连接级常驻不数孤儿」裁决随形态切换退役，git 可追溯），计数复用 count-engine-shell-processes.mjs（特征串权威单源，基线差分吸收 zcode 常驻单例与测试进程 cmdline 噪声）。真机已过（2026-09-27 D3 A2 升级断言形态）：TAIJI_PI_LIVE=1 空载串行绿（2.6m）——run-settled(cancelled) 恰 1 + 通知照达 + 成员保活进程与引擎宿主薄壳均进行中观测到并回落基线（升级断言特征集首跑命中零校准）；真机首跑暴露 workflow 成员 pi 派发未携窗口键（engine_window_scoped 拒答），修复 = routeWorkflowEngine 的 piEngine 注入携带 parentRunId（e51bfed9c），回归锁 = workflow-agent-dispatch 窗口键断言。"
-    },
-    {
-      "id": "E2E-BATCH-08",
-      "summary": "V8 同名续写同一子代理：pi workflow 同名 agent() 两次调用 → 同一成员 record 多轮 + session 文件同 id 历史连续（成员复用通道 mock 锁）",
-      "scope": [
-        "packages/subagent-core/src/orchestration/**",
-        "packages/subagent-core/src/execution/service/workflow-dispatch.ts",
-        "packages/subagent-core/src/execution/__tests__/logger-quiet-suite.test.ts",
-        "packages/subagent-core/src/execution/__tests__/conversation-continuation.test.ts",
-        "packages/subagent-core/workflows/fan-out.js",
-        "packages/subagent-core/workflows/batch.js",
-        "packages/subagent-core/workflows/_shared/batch-collect.cjs",
-        "packages/subagent-core/src/__tests__/batch-script.test.ts"
-      ],
-      "layer": "L1",
-      "assets": [
-        {
-          "kind": "script",
-          "ref": "packages/subagent-core/workflows/fan-out.js"
-        },
-        {
-          "kind": "script",
-          "ref": "packages/subagent-core/workflows/batch.js"
-        },
-        {
-          "kind": "script",
-          "ref": "packages/subagent-core/workflows/_shared/batch-collect.cjs"
-        }
-      ],
-      "trigger": "on-diff",
-      "serial": false,
-      "run": "cd packages/subagent-core && TAIJI_TEST_INTEGRATION=1 npx vitest run src/execution/__tests__/logger-quiet-suite.test.ts src/execution/__tests__/conversation-continuation.test.ts",
-      "owner": "packages/subagent-core",
-      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "pi-workflow-run-resource-model §4.1 V8 登记行（2026-09-27 U6）：通过标准 = 同一 record id 多轮、session 文件同 id 历史连续、callId 核对每条独立结果照旧（复用键 = name，对齐 zcode 平台语义；续聊 = revive 拉起，决策 7）。当前登记 = 成员复用通道的 mock 锁（复用池命中/未命中/跨 round 连续 + revive 续写链）+ 能力本体 fan-out（同名 agent() 剧本载体，asset 锚 = 被验能力本体先例同 E2E-BATCH-01）；真机复核已完成（2026-09-27 D3 A8，E2E-BATCH-11 spec 承载：member-pool register 恰 1 + v2 条目对 + ask ×2 completed；多轮介质证据 = member-pool 单 register 帧结构性证明第二调用未新建 record——workflow 成员 revive 续轮不经 chat 域 continuation，无 record-round-started 帧，为已知实现语义）。"
-    },
-    {
       "id": "E2E-BATCH-05",
       "summary": "S5 collect 退役回归：存量调用无批副作用（pi 静默放行）+ 存量 batchFinalized entry 旧 session 可读",
       "scope": [
@@ -907,6 +714,10 @@
         {
           "kind": "harness",
           "ref": "packages/subagent-core/src/execution/persistence/record-store-rebuild.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/event-tail-fifo.test.ts"
         }
       ],
       "trigger": "on-diff",
@@ -915,31 +726,6 @@
       "owner": "packages/subagent-core",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "R2 态：触发范围 = collect 退役相关面（schema 退役留痕 / 存量 entry 读侧容忍派生视图 / session-reader 反查）改动。真机确认项 = pi 静默放行结论（typebox 无 additionalProperties——S5 期门实测：未知字段静默放行且不剥离，退役后语义等价原 async 缺省路径，迁移说明见 docs/CONTEXT.md fan-out 词条）；读侧容忍已有 mock 层检查（batch-finalized / rebuild-indexes / permanent-session-legacy-compat 改造后用例断言「存量 entry 可读」），真机层验旧 session 打开渲染不炸； 静默放行分支真机验证完成（u4 typebox 证据链一致）。"
-    },
-    {
-      "id": "E2E-BATCH-06",
-      "summary": "S7 断连重放：成员引擎进程断连 → 通知 at-least-once 可达 + 幂等键去重不双投递（R2 已激活并执行 PASS 2026-09-17 A6）",
-      "scope": [
-        "extensions/universal/subagent-workflow/src/workflow-notify.ts",
-        "packages/subagent-core/src/execution/notify/**"
-      ],
-      "layer": "L2.5",
-      "assets": [
-        {
-          "kind": "harness",
-          "ref": "extensions/universal/subagent-workflow/src/workflow-notify.ts"
-        },
-        {
-          "kind": "harness",
-          "ref": "extensions/shared/delivery-port/src/delivery-port.ts"
-        }
-      ],
-      "trigger": "on-diff",
-      "serial": true,
-      "run": "（已执行 PASS 2026-09-17 A6）dev 环境：GUI 批量派发 → kill 成员引擎进程（PID 精确）→ control 通道生命周期收敛（engine_closed + 按进程组终止）→ 断言会话文件 ledger/ack/送达各恰 1 条（原始证据文档 = session jsonl + runtime log）",
-      "owner": "extensions/universal/subagent-workflow",
-      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R2 已激活：A6 已执行 PASS 2026-09-17——dev 环境注入（kill 成员引擎进程 → control 通道 kill-on-disconnect 收敛）下 run 收敛 done(failed)、通知照达恰一条、ledger wf-done: 登记/ack 逐条处理完毕各恰一条（原始证据文档 = 会话文件 + runtime log）。统一投递重构（2026-10-17）后断连窗口的 at-least-once 重放载体 = DeliveryPort 的投递日志差集重放（session_start 扫 outbox − delivered − ack），幂等键 notifyId 判重不变；原 NotifyLedger 账本基建随账本退役删除（u9 mock 层断言由 port 四步对位测试承接）。"
     },
     {
       "id": "E2E-MODELS-02",
@@ -1251,7 +1037,27 @@
       "run": "node scripts/check-record-write-surface.mjs",
       "owner": "packages/subagent-core",
       "authority": "docs/adr/decisions.md",
-      "note": "R1 态（CI invariants 固定环节 + pre-commit 按路径触发双接线——SSOT = ci.yml invariants 步与 install-hooks.sh RECORD_WRITE_SURFACE 段，触发范围 packages/subagent-core/src、extensions/**/src、脚本自身；单测 scripts/__tests__/check-record-write-surface.test.mjs 同在 CI vitest 层）。设计基线 = ADR-0094（W1 介质归位：journal 唯一事实源 + 注册/终态两条 v2 条目 + 物化派生视图；写侧检查断言随写点收敛更新为 R1-R7——新写点白名单 = 事件文件双写者（record-events/run-events）+ 三 run 条目宿主（pump/lifecycle/壳 jsonl-run-store）+ store 家族（record-store/rounds face），拒绝对象 = v1 快照派生视图构造器（回潮）与载荷形态、eventLog/displayItems 死字节、.events 白名单外直写）；历史基线 = subagent-record-persistence-consolidation §3.3 D7（写侧 9 处收敛 RecordStore 唯一写入口）。grep 门是文本级兜底，模块边界一级拦截 = eslint no-restricted-imports（eslint.config.mjs subagent-core 块）——本表登记脚本资产的 coverage 与最小触发范围，路径级触发范围由 pre-commit/CI 承担"
+      "note": "R1 态（CI invariants 固定环节 + pre-commit 按路径触发双接线——SSOT = ci.yml invariants 步与 install-hooks.sh RECORD_WRITE_SURFACE 段，触发范围 packages/subagent-core/src、extensions/**/src、脚本自身；单测 scripts/__tests__/check-record-write-surface.test.mjs 同在 CI vitest 层）。设计基线 = ADR-0094（W1 介质归位：journal 唯一事实源 + 注册/终态两条 v2 条目 + 物化派生视图；写侧检查断言随写点收敛更新为 R1-R7——新写点白名单 = 事件文件双写者（record-events/run-events）+ 三 run 条目宿主（pump/lifecycle/壳 jsonl-run-store）+ store 家族（record-store/rounds face），拒绝对象 = v1 快照派生视图构造器（回潮）与载荷形态、eventLog/displayItems 死字节、.events 白名单外直写）；历史基线 = subagent-record-persistence-consolidation §3.3 D7（写侧 9 处收敛 SubagentRecordStore 唯一写入口）。grep 门是文本级兜底，模块边界一级拦截 = eslint no-restricted-imports（eslint.config.mjs subagent-core 块）——本表登记脚本资产的 coverage 与最小触发范围，路径级触发范围由 pre-commit/CI 承担"
+    },
+    {
+      "id": "E2E-RECORD-02",
+      "summary": "B0 改名冻结白名单检查（subagent/workflow 域 22 条不可改名项逐条验证冻结名字仍在锚点：customType/事件名/sidecar 扩展名/manifest 键/工具名/engine wire 字段/env 键/读容忍字段；登记表即文档 = 脚本内 FROZEN_ITEMS）",
+      "scope": [
+        "scripts/check-rename-freeze.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/check-rename-freeze.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/check-rename-freeze.mjs",
+      "owner": "packages/subagent-core",
+      "authority": "docs/adr/decisions.md",
+      "note": "R1 态（CI invariants 固定环节 + pre-commit 按路径双接线——SSOT = ci.yml invariants 步与 install-hooks.sh RENAME_FREEZE 段，触发范围 = 冻结锚点所在包（subagent-core/shared/extension-protocol/subagent-engine-sdk/runtime session 服务层/session-reader/subagent-workflow）+ 脚本自身）。后续改名批次（B1+）一律以本检查为护栏：动到冻结名字或锚点漂移未登记即红；锚点文件重构移动时更新 FROZEN_ITEMS 锚点路径（名字字面量不得动）。清单源起 = 改名执行清单 §B0 / recon-naming §D（.tmp 工作产物不入 git，登记表自接管为现行 SSOT）"
     },
     {
       "id": "E2E-PIPE-32",
@@ -1488,80 +1294,6 @@
       "note": "npm-publish-surface-guard D2 机器检查（约束 C-proc-11）：真实运行形态 = ci.yml Invariants（Build dist packages 段之后）+ release-npm.yml/-dev publish 前硬拦截，本地跑需先构建 9 个供检查消费的 dist 包（subagent-core 另需 build:bundle 产 dist.bundle/）；本表 run = 零依赖 fixture 单测锁定侧（36 用例，纯函数 + rootDir 注入，不依赖真实仓库 dist 产物）。PUBLISHED_REGISTRY_PACKAGES 维护纪律：新包首发完成后登记（漏登只产生假红，禁预登未发布包），发布窗口核对命令见脚本头注释"
     },
     {
-      "id": "E2E-BATCH-10",
-      "summary": "WL 窗口生命周期：双 workflow 并发（长短成员）——短收尾不杀长窗口（V3）+ 长正常完成后薄壳回落基线（V1）",
-      "scope": [
-        "packages/subagent-core/src/execution/engine/**",
-        "packages/subagent-core/src/execution/service/workflow-dispatch.ts",
-        "packages/pi-subagent-cli/src/**",
-        "extensions/universal/base-tool-enhance/**"
-      ],
-      "layer": "L3",
-      "assets": [
-        {
-          "kind": "spec",
-          "ref": "e2e/batch-window-lifecycle.spec.ts"
-        },
-        {
-          "kind": "harness",
-          "ref": "e2e/fixtures/batch-real-helpers.ts"
-        }
-      ],
-      "trigger": "on-diff",
-      "serial": true,
-      "run": "前置：VITE_E2E=true pnpm run build:e2e（real renderer bundle，不带 VITE_MOCK）。执行（双凭证门 = TAIJI_PI_LIVE=1 + 本机 provider 凭证，缺一 skip 不 fail；空载串行）：TAIJI_PI_LIVE=1 pnpm test:e2e --project=electron e2e/batch-window-lifecycle.spec.ts",
-      "owner": "packages/subagent-core",
-      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "pi-workflow-run-resource-model D3 验收 A1/A3（场景 V1/V3）落建（2026-09-27 D3 真机首跑 3.0m 绿：短收尾后长成员/薄壳仍存活、long completed 后成员与薄壳回落基线；abort 路径同型断言见 E2E-BATCH-04）。断言 原始证据文档 = ps 进程表（count-engine-shell-processes.mjs 特征并集，基线差分）+ journal run-settled 帧。"
-    },
-    {
-      "id": "E2E-BATCH-11",
-      "summary": "WRR 窗口复用与自愈：kill 注入薄壳后第二条 agent() respawn（V6）+ 同名 agent() 复用同一成员（V8）",
-      "scope": [
-        "packages/subagent-core/src/execution/engine/**",
-        "packages/subagent-core/src/execution/service/workflow-dispatch.ts",
-        "packages/pi-subagent-cli/src/**",
-        "packages/subagent-core/src/execution/service/member-reuse-pool.ts",
-        "packages/subagent-core/workflows/fan-out.js",
-        "extensions/universal/base-tool-enhance/**",
-        "packages/subagent-core/workflows/batch.js",
-        "packages/subagent-core/workflows/_shared/batch-collect.cjs"
-      ],
-      "layer": "L3",
-      "assets": [
-        {
-          "kind": "spec",
-          "ref": "e2e/batch-window-reuse-recovery.spec.ts"
-        },
-        {
-          "kind": "script",
-          "ref": "e2e/fixtures/wl-seq-two.js"
-        },
-        {
-          "kind": "script",
-          "ref": "e2e/fixtures/wl-name-reuse.js"
-        },
-        {
-          "kind": "harness",
-          "ref": "e2e/fixtures/batch-real-helpers.ts"
-        },
-        {
-          "kind": "script",
-          "ref": "packages/subagent-core/workflows/batch.js"
-        },
-        {
-          "kind": "script",
-          "ref": "packages/subagent-core/workflows/_shared/batch-collect.cjs"
-        }
-      ],
-      "trigger": "on-diff",
-      "serial": true,
-      "run": "前置：VITE_E2E=true pnpm run build:e2e（real renderer bundle，不带 VITE_MOCK）。执行（双凭证门 = TAIJI_PI_LIVE=1 + 本机 provider 凭证，缺一 skip 不 fail；空载串行）：TAIJI_PI_LIVE=1 pnpm test:e2e --project=electron e2e/batch-window-reuse-recovery.spec.ts",
-      "owner": "packages/subagent-core",
-      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "pi-workflow-run-resource-model D3 验收 A6/A8（场景 V6/V8）落建。断言口径（workflow-run-resume-revision 词表后）：A6 kill→respawn→r2 done→run done（errorCode 断言口径 = failureKind 值域，engine_crashed 为 run 级词表值不适用 agent 级）；A8 同名复用承载于 agent-started 载荷 memberRecordId（绑定恰 1 条携带 = 复用命中，member-pool 词表成员已删、绑定消解进 agent-started 帧字段）+ v2 条目对 + record-created 恰 1——同 record 多轮的介质证据；workflow 成员 revive 续轮不经 chat 域 continuation，无 record-round-started 帧，为已知实现语义。run journal 介质 = record 流（<runId>.record.jsonl 单源后缀）。自定义模板经 workflow tool run action 绝对路径派发。"
-    },
-    {
       "id": "E2E-BATCH-12",
       "summary": "CR chat 轮 revive：idle 后薄壳退出（V5①）+ revive 冷续写新薄壳 ≤5s 历史完整（V5②③④）",
       "scope": [
@@ -1685,200 +1417,6 @@
       "owner": "extensions",
       "authority": "docs/extensions/subagents/engine-development-guide.md",
       "note": "引擎协议范围演进的映射一致门：指南与源码词表任一侧变更时跑（exit 0 + 逐面 OK 行），更新触发义务见根 AGENTS.md 主题索引；红灯按脚本输出的 ✗ 明细同 commit 更新指南或回退源码误改。U3（subagent-model-switch）引入 setModel 方法/三型错误码/能力位扩位时登记本 rule——脚本既有但此前未入 coverage 登记处"
-    },
-    {
-      "id": "E2E-RESUME-01",
-      "summary": "workflow run 断点续跑确定性场景族（scenario-01…25 无门段：主链回放 / 拒绝族 / 三档恢复 / 预算 / 重建保真 / D14 args 校验）+ record-mode 夹具族 + 壳层与 core 侧 resume 单测（进程内真 resumeRun + faux runner，零 token；含内置模板 scriptPath 检查探针族 review-fix-loop-scriptpath-failfast——空串形态 = 旧 record 流 resume）",
-      "scope": [
-        "extensions/universal/subagent-workflow/src/**",
-        "packages/subagent-core/src/orchestration/**",
-        "packages/subagent-core/workflows/**"
-      ],
-      "layer": "L1",
-      "assets": [
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario-01-main-chain-resume.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario-02-script-drift-rejection.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario-04-resume-reentrancy.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario-05-parallel-wave.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario-probes.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/session-lifecycle-merged.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario-10-nondeterministic-resume.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario-11-pipeline-value-dep.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario-merged.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario-13-schema-hash-stability.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario-14-trace-fidelity.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario-15-inprocess-double-resume.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/session-lifecycle-merged.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario-22-three-tier-recovery.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario-merged.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/interface/tool/__tests__/tool-workflow.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario-probes.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/record-mode/record-integrity.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/record-mode/template-resume.test.ts"
-        },
-        {
-          "kind": "harness",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/record-mode/helpers.ts"
-        },
-        {
-          "kind": "harness",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/record-mode/scenario-kit.ts"
-        },
-        {
-          "kind": "harness",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/record-mode/driver-resume.ts"
-        },
-        {
-          "kind": "harness",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/record-mode/driver-session-reader.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/interface/tool/__tests__/tool-workflow-resume.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/commands.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/subagent-core/src/orchestration/__tests__/resume-orchestration.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/subagent-core/src/orchestration/__tests__/resume-replay-validation.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/subagent-core/src/orchestration/__tests__/review-fix-loop-scriptpath-failfast.test.ts"
-        }
-      ],
-      "trigger": "on-diff",
-      "serial": false,
-      "run": "cd extensions/universal/subagent-workflow && TAIJI_TEST_INTEGRATION=1 npx vitest run src/__tests__/scenario- src/__tests__/record-mode/ src/interface/tool/__tests__/tool-workflow-resume.test.ts src/interface/command/__tests__/commands-resume.test.ts && cd ../../../packages/subagent-core && TAIJI_TEST_INTEGRATION=1 npx vitest run src/orchestration/__tests__/resume-orchestration.test.ts src/orchestration/__tests__/resume-replay-validation.test.ts src/orchestration/__tests__/resume-tier-budget.test.ts src/orchestration/__tests__/review-fix-loop-scriptpath-failfast.test.ts",
-      "owner": "extensions/universal/subagent-workflow",
-      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R2 态（来源设计 workflow-run-resume-revision §4 e2e 影响面「场景 1-25 新族」行——设计档案在 .tmp 不入库，authority 回退 TEST-STRATEGY 三态锚点，E2E-MODELREF-01 同款先例；登记零实现依赖复审 F3 的校验由 u4b 完成收尾）。触发范围 = resume/record 链路（壳 interface/jsonl-run-store + core orchestration/resume-run/run-events）改动时按改动范围跑。分层形态：进程内真 resumeRun + 真 WorkerHost + 真 record IO，LLM 层 = faux runner（AgentRunner 协议替身，派发捕获 + 行为队列），崩溃前置态经生产 journal 写入器 seed——写侧载荷完整：dispatchRunCreated 写 scriptSource 全文、dispatchAgentSettled 写 result 全文（全文写入随 terminal-actions 闭环，真跑 runWorkflow 产生的流与夹具构造的流同构可换，夹具构造形态是可控性选择——scenario-kit.ts 头注现行措辞）。场景 24（D14 args 不一致拒绝）驱动壳层入口 actionResume（D14 校验唯一所在层），其余场景直驱 core resumeScenarioRun。scenario-22/25 各含环境门段（节点级默认 skip），门段触发范围拆分至 E2E-RESUME-02/03（同 asset 重复引用，E2E-EQUIV-01/02 拆分先例）；record-mode 单 spec（损坏拒绝/重建保真合并件 record-integrity.test.ts）与夹具四件（helpers/scenario-kit/driver-resume/driver-session-reader）随族登记——driver-* 为 tsx 子进程 driver（D16 ③ 跨包断言载体）。core 三件 = resumeRun 编排原语 / replay 校验增强 / 恢复计划计数与预算算式。[ADR-0099] 修订：resume 只复用已提交结果（档 1 补收通道删除，恢复链不读取子代理会话文件），原 E2E-RESUME-02（真实会话文件档位门段）随之退役——scenario-22 现锁「已提交调用零 token 回放 + 未完成调用真实重派 + 不合成补收帧」；interface 两件 = workflow tool resume action（D14 单元层）+ /workflows 命令 resume verb 契约"
-    },
-    {
-      "id": "E2E-RESUME-02",
-      "summary": "场景 22 三档恢复真机冒烟段（TAIJI_PI_LIVE 门）：真实 pi 会话文件侧的档位判定 + 档 1 补收零派发 + 档 2 原会话续写表面不变",
-      "scope": [
-        "extensions/universal/subagent-workflow/src/__tests__/scenario-22-three-tier-recovery.test.ts",
-        "packages/subagent-core/src/orchestration/resume-run.ts"
-      ],
-      "layer": "L2.5",
-      "assets": [
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario-22-three-tier-recovery.test.ts"
-        }
-      ],
-      "trigger": "on-diff",
-      "serial": true,
-      "run": "cd extensions/universal/subagent-workflow && TAIJI_PI_LIVE=1 TAIJI_PI_LIVE_SESSION_DIR=<D3 剧本采集的真实会话文件目录> npx vitest run src/__tests__/scenario-22-three-tier-recovery.test.ts（env 缺省时门段 skip 不 fail，节点级只跑确定性段）",
-      "owner": "extensions/universal/subagent-workflow",
-      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "E2E-RESUME-01 同资产（scenario-22）的门段触发范围拆分（trigger 单值纪律）。设计 §4 场景 22 行：「档位判据依赖真实 pi 会话文件语义，本场景必须 TAIJI_PI_LIVE 真机冒烟执行」。门段输入 = D3 剧本采集的真实 pi 会话文件（TAIJI_PI_LIVE_SESSION_DIR 指向，tier1.jsonl 完整回复 / tier2.jsonl 悬空 prompt），resume 链仍为 faux runner——真实面在档位判据的文件语义与 pi 侧续写表面（不新建会话文件、原会话续写追加），非真实 LLM 轮，layer 记 L2.5。编排侧确定性断言（三档判定替身形态）归 E2E-RESUME-01 常规跑"
-    },
-    {
-      "id": "E2E-RESUME-03",
-      "summary": "场景 25 中断 run 宿主派生视图真机段（TAIJI_E2E_HOST_PROJECTION_CDP 门）：dev app GUI workflow 列表「已中断（可续跑）」+ resume 后恢复 running 呈现",
-      "scope": [
-        "extensions/universal/subagent-workflow/src/__tests__/scenario-probes.test.ts",
-        "packages/shared/src/workflow.ts",
-        "packages/runtime/src/services/session/events-projection.ts",
-        "packages/renderer/src/components/panel/tray/tray-tone.ts"
-      ],
-      "layer": "L2",
-      "assets": [
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario-probes.test.ts"
-        }
-      ],
-      "trigger": "on-diff",
-      "serial": true,
-      "run": "前置：TAIJI_DEV_BACKGROUND=1 pnpm dev（AGENTS.md 前端调试规约）+ node apps/electron/scripts/dev-instance.mjs --print 取本实例 CDP 端口，剧本在窗口内构造 interrupted run。执行：cd extensions/universal/subagent-workflow && TAIJI_TEST_INTEGRATION=1 TAIJI_E2E_HOST_PROJECTION_CDP=<cdp-port> npx vitest run src/__tests__/scenario-probes.test.ts（env 缺省时门段 skip 不 fail）",
-      "owner": "extensions/universal/subagent-workflow",
-      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "E2E-RESUME-01 同资产（scenario-25）的门段触发范围拆分。设计 §4 场景 25 行：真机 dev app 环境断 GUI workflow 列表；断言范围 = 列表文案字面量「已中断（可续跑）」（非「运行中」）+ resume 后恢复 running 呈现——色调已由 state-tone-lock L1 锁死，托盘桶归类（interrupted 计 ended 桶）不进真机断言（D2 宿主派生视图④登记不覆盖理由）。scope = 文案标签单源链（shared WORKFLOW_RUN_OUTCOME_LABELS → events-projection 派生 → tray-tone 消费）+ spec 自身。数据范围断言（中断形态条目契约 / 概览链三态 / session-reader 家族链）归 E2E-RESUME-01 常规跑，无门"
     },
     {
       "id": "E2E-SESSMGR-01",
@@ -2987,57 +2525,6 @@
       "note": "R2 态（统一投递波 4 / A13 依赖此登记）：真 pi + 真 runtime 进程——kill -9 runtime（pi 存活）→ 重启 → runStartupReattach 恢复链（reattach-delivery-trigger 包装 → reconcile('pi-restored') → outbox 重放）→ 断言未送达消息重新入队、已送达消息不重投（transcript 裸标记判重）；与 E2E-DELIVERY-01 mock 层构成双层口径（设计 §6 波 4 增补）。A13 验收已执行（runlog 含截图 s0-s10 与 summary.jsonl，已随 .tmp 清理不入 git，验收时点证据 git 提交可追溯；观察项 = respawn 后旧 session 队列区派生视图失效，登记 docs/todo/unified-delivery-residuals.md #3）。assets 以被验能力本体登记（真机脚本未落建——validate 强校验 asset 磁盘存在，落建后同 commit 回填 run 与 spec asset，先例 E2E-BTASK-01）。执行口径：空载串行（AGENTS.md e2e 执行准则），真机执行归 u5b committed 后（impl-plan A13/A15 同轮）"
     },
     {
-      "id": "E2E-DELIVERY-03",
-      "summary": "真机 collect 链路验收 S1-S9（核心收取/超时恢复 push/已完成快照/kill -9 崩溃恢复/并发串行/abort/push 管线态/managed 合批/非 bash 域收取）——执行归 D3 collect 验收节点",
-      "scope": [
-        "extensions/shared/delivery-port/src/**",
-        "extensions/universal/pending-notifications/src/**",
-        "extensions/universal/base-tool-enhance/src/background/notify.ts",
-        "extensions/universal/base-tool-enhance/src/background/pending-reconcile.ts",
-        "packages/subagent-core/src/execution/notify/**",
-        "extensions/universal/subagent-workflow/src/workflow-notify.ts",
-        "extensions/universal/session-manager/src/notify-delivery.ts",
-        "extensions/universal/session-manager/src/watch-coordinator.ts"
-      ],
-      "layer": "L3",
-      "assets": [
-        {
-          "kind": "harness",
-          "ref": "extensions/shared/delivery-port/src/delivery-port.ts"
-        },
-        {
-          "kind": "harness",
-          "ref": "extensions/universal/pending-notifications/src/index.ts"
-        },
-        {
-          "kind": "harness",
-          "ref": "extensions/universal/base-tool-enhance/src/background/notify.ts"
-        },
-        {
-          "kind": "harness",
-          "ref": "extensions/universal/base-tool-enhance/src/background/pending-reconcile.ts"
-        },
-        {
-          "kind": "harness",
-          "ref": "packages/subagent-core/src/execution/notify/notifier.ts"
-        },
-        {
-          "kind": "harness",
-          "ref": "extensions/universal/subagent-workflow/src/workflow-notify.ts"
-        },
-        {
-          "kind": "harness",
-          "ref": "extensions/universal/session-manager/src/notify-delivery.ts"
-        }
-      ],
-      "trigger": "on-diff",
-      "serial": true,
-      "run": "（D3 collect 验收节点执行 S1-S9：真机 pi + 真实后台任务（S8 需 taiji runtime managed 环境），开发期按改动范围空载串行；真机脚本未落建——能力本体锚登记态，脚本落建后同 commit 回填 run 与 spec asset，先例 E2E-BTASK-01）",
-      "owner": "extensions/shared/delivery-port",
-      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R2 态（来源设计 result-collect §4 e2e 影响面评估表「新增真机 collect 链路 rule」行；设计档案在 .tmp 不入库，authority 回退 TEST-STRATEGY 三态锚点，E2E-RESUME-01 同款先例）。触发条件（必填）：改挂起/收取端口（delivery-port src）、collect_results 工具（pending-notifications src）或四生产方 collectKey 申报链（bash notify + pending-reconcile 对账补投 / subagent notifier 世代首个通知 / workflow workflow-notify runId / managed notify-delivery 批键集 + watch-coordinator lifetime 债权注册）任一时，S1-S9 由 D3 collect 验收节点执行（inspect 形态，场景-验收项对账 = impl-plan acceptancePlan A1-A9；空载串行跨套件不并发——AGENTS.md e2e 执行准则）。场景面：S1 核心收取（含 reload 反向防线）/ S2 超时恢复 push / S3 已完成快照 / S4 kill -9 崩溃恢复（差集重放零丢失）/ S5 并发 collect 串行 / S6 abort 正常返回 / S7 push 管线态 / S8 managed 合批收取 / S9 非 bash 域收取（subagent 首轮 + workflow runId）。中断形态族（session 替换/重放作用域/dispose 在途等待器 warn/终局写失败降级）无真机场景，由端口 handle 级单测承载（A10，归 u-p-port）；工具范围单测（lifetime 排除/跨 session 残留反向/errors 组装/第四态返回形态）归 u-p-tool（A11）——两者 L1 单测不占本组。assets 以被验能力本体登记（真机脚本未落建——validate 强校验 asset 磁盘存在，落建后同 commit 回填，先例 E2E-BTASK-01）。与既有 rule 重叠口径：BTASK-01 / SESSMGR-03 / BATCH-06 等既有触发范围各自的既有断言范围不变，本 rule 只补 collect 挂起收取面（多 rule 命中同一 diff 时按各自 run 执行）。D3 验收已执行（五场景 4 pass + crash degraded（S4a 断言 4 归因 taiji runtime 收殓器——裸 pi 环境结构性不含）；runlog 已随 .tmp 清理不入 git，验收时点证据 git 提交可追溯）。"
-    },
-    {
       "id": "E2E-NETPROXY-01",
       "summary": "LLM 网络代理域：mock 代理 / 最小 SOCKS5 服务自测（CONNECT 记录 + 隧道桥接 + gzip/SSE mock 端点 + RFC 1928/1929 认证）+ 分流前提漂移探针 + network-proxy extension 测试三连",
       "scope": [
@@ -3266,7 +2753,7 @@
     },
     {
       "id": "E2E-REGALLOW-01",
-      "summary": "模型可见性投喂单点调用点白名单检查脚本组（约束 C-ext-32）：extensions/ 下 registerProvider|registerNativeProvider|registerVirtualModel 调用点只许出现在 provider-live-sync（目录投喂写入单点；scheduler 的 ack 合成轮已随任务库分离退役，包内无注册表注入调用点）——防新开常驻注入点绕过单点制造第二写入方",
+      "summary": "注册表注入调用点白名单检查（约束 C-ext-32）：extensions/ 下 registerProvider|registerNativeProvider|registerVirtualModel 调用点只允许 provider-live-sync（实例桥，读 provider-instances.json）与 provider-aggregation（路由虚拟模型）——防白名单外新开常驻注入点制造第二写入方",
       "scope": [
         ".githooks/check_register_allowlist.py"
       ],
@@ -4286,92 +3773,6 @@
       "note": "R2 态 + 用例级门控（文件留 main 默认组，快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）（整文件 5 条均为门控用例；注册点清单的细粒度断言已分散在各专测——工具名/命令/handler 注册有独立单测承载，本组只锁组合根接线完整性）。触发条件 = 包 src 任一 diff 命中。断言本质 = factory 全图装载与注册点全集（进程内重副作用：信号钩子 / 用户 pi 目录读取 / 引擎登记，不占单测层）；serial=真 的理由 = 全扩展模块图 import 装载成本 + 门控内 beforeAll 30s 装载预算。CI test-extensions job 已带 env=1。"
     },
     {
-      "id": "E2E-INTEG-46",
-      "summary": "review-fix-loop 真链层：worker 线程消息协议全链锚点 + autoCommit 真 git 统一 commit 两形态（真 worker + 真 tmp git 仓，TAIJI_TEST_INTEGRATION 门控）",
-      "scope": [
-        "packages/subagent-core/src/orchestration/**",
-        "packages/subagent-core/workflows/review-fix-loop.js",
-        "packages/subagent-core/workflows/review-fix-loop-utils.cjs",
-        "extensions/universal/subagent-workflow/src/jsonl-run-store.ts"
-      ],
-      "layer": "L2",
-      "assets": [
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/workflows-e2e.test.ts"
-        }
-      ],
-      "trigger": "on-diff",
-      "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/pi-subagent-workflow exec vitest run src/__tests__/workflows-e2e.test.ts",
-      "owner": "extensions/universal/subagent-workflow",
-      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
-      "note": "R2 态 + 用例级门控（文件留 main 默认组，快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）。触发条件 = 编排链（orchestration / rfl workflow 脚本 / jsonl-run-store）任一 diff 命中。断言本质 = 真实 worker 线程消息协议与真 git 集成的 commit 收敛 / index.lock 争用失败路径（28 条编排/对账用例已 faux worker 化留默认组，断言逐字保留）；serial=真 的理由 = 真线程 + 真 git 子进程。CI test-extensions job 已带 env=1。"
-    },
-    {
-      "id": "E2E-INTEG-47",
-      "summary": "场景 9 真互斥层：双宿主并发 resume 恰一个进入（proper-lockfile 跨进程真互斥，真 tsx 双子进程，TAIJI_TEST_INTEGRATION 门控）",
-      "scope": [
-        "packages/subagent-core/src/orchestration/resume-run.ts",
-        "extensions/universal/subagent-workflow/src/__tests__/record-mode/**"
-      ],
-      "layer": "L2",
-      "assets": [
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario.test.ts"
-        }
-      ],
-      "trigger": "on-diff",
-      "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/pi-subagent-workflow exec vitest run src/__tests__/scenario.test.ts",
-      "owner": "extensions/universal/subagent-workflow",
-      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
-      "note": "R2 态 + 用例级门控（文件留 main 默认组，快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）。触发条件 = resume 编排（resume-run / record-mode 场景 kit）diff 命中。断言本质 = proper-lockfile 跨进程真互斥的恰一进入 + 终局无交错（锁协议语义已注入锁桩确定性化留默认组）；serial=真 的理由 = 真双子进程 mkdir 锁竞争，真跑 ~21s。CI test-extensions job 已带 env=1。"
-    },
-    {
-      "id": "E2E-INTEG-48",
-      "summary": "场景 6 记录重建保真探针：跨包 session-reader 实装对拍（tsx 子进程，TAIJI_TEST_INTEGRATION 门控）",
-      "scope": [
-        "extensions/universal/subagent-workflow/src/__tests__/record-mode/**",
-        "extensions/universal/session-reader/src/**"
-      ],
-      "layer": "L2",
-      "assets": [
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario-probes.test.ts"
-        }
-      ],
-      "trigger": "on-diff",
-      "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/pi-subagent-workflow exec vitest run src/__tests__/scenario-probes.test.ts",
-      "owner": "extensions/universal/subagent-workflow",
-      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
-      "note": "R2 态 + 用例级门控（文件留 main 默认组，快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）（门控落在探针消费用例上——runSessionReaderProbe 是 tsx 子进程形态，kit 本体保持真跑不变）。触发条件 = 场景 kit 或被对拍的 session-reader 实装 diff 命中。断言本质 = 记录重建保真（跨包实装对拍，进程内不可替代——driver 顶层 process.exit 无法安全 import）；serial=真 的理由 = 每次 spawn tsx 编译子进程。CI test-extensions job 已带 env=1。（场景 6 探针已随同目录合并并入载体 scenario-probes.test.ts，场景 25 探针同载体，见 E2E-INTEG-49。）"
-    },
-    {
-      "id": "E2E-INTEG-49",
-      "summary": "场景 25 宿主派生视图探针（host projection）：跨包 session-reader 实装对拍（tsx 子进程，TAIJI_TEST_INTEGRATION 门控）",
-      "scope": [
-        "extensions/universal/subagent-workflow/src/__tests__/record-mode/**",
-        "extensions/universal/session-reader/src/**"
-      ],
-      "layer": "L2",
-      "assets": [
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/scenario-probes.test.ts"
-        }
-      ],
-      "trigger": "on-diff",
-      "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/pi-subagent-workflow exec vitest run src/__tests__/scenario-probes.test.ts",
-      "owner": "extensions/universal/subagent-workflow",
-      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
-      "note": "R2 态 + 用例级门控（文件留 main 默认组，快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）（门控落在探针消费用例上，同 E2E-INTEG-48 形态；v2 注册条目锚点纯逻辑用例留默认组）。触发条件 = 场景 kit 或被对拍的 session-reader 实装 diff 命中。断言本质 = 宿主派生视图（host projection）链路实装对拍；serial=真 的理由同场景 6 探针（tsx 子进程）。CI test-extensions job 已带 env=1。（场景 25 探针已随同目录合并并入载体 scenario-probes.test.ts，与场景 6 探针同文件不同 describe，E2E-INTEG-48/49 共用载体。）"
-    },
-    {
       "id": "E2E-INTEG-50",
       "summary": "base-tool-enhance 真进程核心层：short task 全链 / bash_kill 真杀链 / timeout 真杀链 / 进程退出收殓 / 真实时钟自然完成不补杀（TAIJI_TEST_INTEGRATION 门控）",
       "scope": [
@@ -4509,10 +3910,10 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "pnpm -C packages/runtime exec vitest run test/acceptance/",
+      "run": "TAIJI_TEST_INTEGRATION=1 TAIJI_SKIP_REAL_PI=1 pnpm -C packages/runtime exec vitest run test/acceptance/",
       "owner": "packages/runtime/test/acceptance/",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R2 态：真实运行形态 = dev-flow D3 verify 剧本逐节点驱动（剧本在 ~/.agents/skill-data/dev-flow/<slug>/<name>.verify/，node 直跑、退出码判定）；本表 run 为同资产的仓内直跑形态（D3 首批 7 节点全 exit 0 实跑证据）。fixture 全部 mkdtemp 隔离（禁触真实数据目录）。补登原因（dmg-r1-4 同型）：验收测试目录落 packages/runtime/test/ 看护目录（看护根源头 E2E-INTEG-19），零登记被 e2e-map --staged 门禁拦截，随修复同批补登。"
+      "note": "R2 态：真实运行形态 = dev-flow D3 verify 剧本逐节点驱动（剧本在 ~/.agents/skill-data/dev-flow/<slug>/<name>.verify/，node 直跑、退出码判定）；本表 run 为同资产的仓内直跑形态（D3 首批 7 节点全 exit 0 实跑证据）。fixture 全部 mkdtemp 隔离（禁触真实数据目录）。补登原因（dmg-r1-4 同型）：验收测试目录落 packages/runtime/test/ 看护目录（看护根源头 E2E-INTEG-19），零登记被 e2e-map --staged 门禁拦截，随修复同批补登。两文件已入 fs 池门控登记（test-guard/integration-fs-pool.json），run 命令须带 TAIJI_TEST_INTEGRATION=1（门控关闭时文件不收集，2026-12-17 PR #98 CI E2E-PIPE-19 No test files found 修复；TAIJI_SKIP_REAL_PI=1 与其他 test job 同口径）。"
     },
     {
       "id": "E2E-BATCH-14",
@@ -4534,8 +3935,29 @@
       "owner": "packages/subagent-core"
     },
     {
+      "id": "E2E-MODELRES-01",
+      "summary": "模型/档位四象限解析单元层：create_managed_session / subagent 派发 / set-model 共用一张规则表（模型+档位按指定、档位不可用→该模型最高可用档、仅档位→报错、仅模型→最高档、都不给→继承会话模型与档位）——L1 单测资产登记防漏",
+      "scope": [
+        "packages/subagent-core/src/execution/assembly/model-resolver.ts",
+        "packages/subagent-core/src/execution/assembly/model-config-service.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/model-config-service.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
+      "serial": false,
+      "run": "cd packages/subagent-core && TAIJI_TEST_INTEGRATION=1 pnpm vitest run src/execution/__tests__/model-config-service.test.ts",
+      "owner": "packages/subagent-core",
+      "note": "ADR-0218（2026-12 用户裁决）的四象限规则表是跨三入口的单一语义源，实现落在 model-resolver.ts / model-config-service.ts（ctxThinking 缓存）。L1 单测锁规则八行 + pi getSupportedThinkingLevels 同义档位集（原独立文件 model-resolver-quadrants.test.ts 经 test-growth 文件数门并簇入本宿主，用例零改动）；L3 真机面（子会话实际模型/档位）由 E2E-EQUIV 族与 verify-taiji 剧本承接，本 rule 只防单测资产漏登记。"
+    },
+    {
       "id": "E2E-BATCH-15",
-      "summary": "list 轮收条 wire 形状对拍单元层：core SubagentListLastRound ⊇ shared SubagentLastRound 键集 + 已登记偏差清单（stderrTeePath/swept）——形状漂移静态防线（subagent-observability D5 sync 交付，L1 单测资产登记防漏）",
+      "summary": "list 轮收条 wire 形状对拍单元层：core SubagentLastRoundView ⊇ shared SubagentLastRound 键集 + 已登记偏差清单（stderrTeePath；swept 已随 B4 退役删除）——形状漂移静态防线（subagent-observability D5 sync 交付，L1 单测资产登记防漏）",
       "scope": [
         "packages/subagent-core/src/execution/assembly/**"
       ],
@@ -5783,81 +5205,6 @@
       "note": "R2 态（按改动范围触发）：u-foundation 三红灯与准入检查的防回归面——检查本体被改坏（对账语义退化/豁免登记失守）时本条红。消费口径 = on-diff × L1（CI 执行消费者 = ci.yml e2e-on-diff job / scripts/run-affected-e2e-ci.mjs），CI 可执行性按本表 ci 字段登记。日常 CI 承载 = ci.yml invariants（testid-parity / shared-admission 步骤）与 typecheck（coverage 对账步骤）+ scripts-guards 测试步骤（四测试文件已列举）；select-affected-e2e.mjs 的 --json 出口改动由既有 E2E-PIPE-04 / E2E-ZCODE-01 族资产测试覆盖其纯函数（toJsonPayload 用例在 select-affected-e2e.test.mjs，该文件已在 E2E-PIPE-04 登记）。typecheck 覆盖检查跑两遍 vue-tsc 属重检查——重检查为检查器防回归所需（检查器本体改动时验证其仍工作），与 CI typecheck job 常驻步骤同体检重复可接受。"
     },
     {
-      "id": "E2E-S2DIFF-01",
-      "summary": "S2 主 session JSONL 条目 diff 白名单工具（subagent-workflow-capability-architecture u-m0 交付资产）：白名单运行时直读 packages/shared 基线清单单源、工具侧零内嵌副本；A2 两时点与 M3-5 判据直接消费（u-m3 波次零工具构建）",
-      "scope": [
-        "scripts/s2-session-entry-diff.mjs",
-        "packages/shared/src/execution/main-session-entry-baseline.json",
-        "packages/shared/src/execution/__tests__/s2-diff-tool.test.ts"
-      ],
-      "layer": "L1",
-      "assets": [
-        {
-          "kind": "script",
-          "ref": "scripts/s2-session-entry-diff.mjs"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/shared/src/execution/__tests__/s2-diff-tool.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/shared/src/execution/__tests__/baseline.test.ts"
-        }
-      ],
-      "trigger": "on-diff",
-      "serial": false,
-      "run": "node scripts/s2-session-entry-diff.mjs --self-check && cd packages/shared && TAIJI_TEST_INTEGRATION=1 npx vitest run src/execution/__tests__/s2-diff-tool.test.ts src/execution/__tests__/baseline.test.ts",
-      "owner": "scripts",
-      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R2 态（按改动范围触发）：u-m0 交付的 S2 diff 白名单工具防回归面——工具本体或基线清单单源被改坏时本条红（--self-check 覆盖清单读取/增量算法/unknown 判定；s2-diff-tool.test.ts 覆盖黑盒 spawn 与判定语义，其 X1 豁免登记见 .githooks/check-test-extremes.mjs——进程语义即被测对象；baseline.test.ts 锁清单内容语义——设计点名写点登记与各规则 verdict/allowIn，防单条写点删除或 verdict 翻转静默漂移）。真机消费方 = verify-taiji A2 剧本两时点（M3 波次首验），剧本侧届时引用本登记。"
-    },
-    {
-      "id": "E2E-SCHED2SRC-01",
-      "summary": "scheduler 小域任务契约与 U6 双源导入映射（subagent-workflow-capability-architecture u-m0 交付资产）：任务 schema 单源（直引 extension-protocol 主出口）+ v2 快照判形 re-export + JSONL 历史条目源 schema 按 git 历史冻结形态复立 + 字段映射双向键集锁定（S13 存量定时任务导入验收的对账依据）",
-      "scope": [
-        "packages/shared/src/execution/scheduler.ts",
-        "packages/shared/src/execution/__tests__/scheduler.test.ts"
-      ],
-      "layer": "L1",
-      "assets": [
-        {
-          "kind": "spec",
-          "ref": "packages/shared/src/execution/__tests__/scheduler.test.ts"
-        }
-      ],
-      "trigger": "on-diff",
-      "serial": false,
-      "run": "cd packages/shared && npx vitest run src/execution/__tests__/scheduler.test.ts",
-      "owner": "packages/shared",
-      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R2 态（按改动范围触发）：u-m0 交付的 scheduler 小域契约防回归面——契约本体、映射裁决或词表被改坏时本条红（词表锁定 = §6.10 第 5 项「直接继承现行词表」裁决的可执行载体）。消费方：u-m1 小域数据结构随权威落地、u-m5 存量导入器（双源：v2 快照分片 + plan B 前会话 JSONL pi-scheduler: 历史条目）、S13 双源验收。"
-    },
-    {
-      "id": "E2E-EXECCT-01",
-      "summary": "执行域 M0 契约层契约测试（M0-1 词表锁定 + M0-5 身份契约）：封闭词表逐项锁定与状态机转移表 + stepKey 生成规则 / 未匹配组 / resume 拒绝码；改执行契约域任一文件即触发",
-      "scope": [
-        "packages/shared/src/execution/**"
-      ],
-      "layer": "L1",
-      "assets": [
-        {
-          "kind": "spec",
-          "ref": "packages/shared/src/execution/__tests__/identity.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/shared/src/execution/__tests__/status.test.ts"
-        }
-      ],
-      "trigger": "on-diff",
-      "serial": false,
-      "run": "cd packages/shared && npx vitest run src/execution/__tests__/identity.test.ts src/execution/__tests__/status.test.ts",
-      "owner": "packages/shared",
-      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R2 态（按改动范围触发）：M0 契约层（identity.ts / status.ts / snapshot.ts 等）是 u-m1/u-m5 实现波次的单一权威，契约测试即契约语义的可执行载体——词表扩值 / 转移表改动 / stepKey 规则或未匹配容错改动必须同批更新测试与设计，否则本条红。scope 用域前缀通配（契约测试锁整个执行契约域，代价为 L1 秒级单测）。2026-10-31 branch-review 修复同批登记（此前两测试文件漏登，select-affected-e2e --check 门禁报缺）。"
-    },
-    {
       "id": "E2E-INTEG-70",
       "summary": "session-manager full e2e real LLM 层：真实凭证全链（archive/delete/人身约束，REAL_PI_READY 门控、开发机手动，不进 CI 集成组——凭证相关保持手动）",
       "scope": [
@@ -6492,7 +5839,7 @@
     },
     {
       "id": "E2E-PINST-02",
-      "summary": "provider-instances 阴性静态扫描（acceptance branch pi-files-hygiene L1-L3：L1 runtime 生产代码的 models.json 写入入口不出现在处理实例数据的函数里 / L2 auth.json 凭据写入入口不出现在处理实例数据的函数里 / L3 provider-instances.json 路径引用者全部登记角色、写方恰好一个、组合根只把路径喂给写方构造器、extensions/ 读侧零变更调用且位于投喂单点包 provider-live-sync；TypeScript 语法级 AST 判定，直跑 node，零进程零 token；触发条件 = 扫描对象（runtime 生产代码 / provider-live-sync src / 路径公式模块）或脚本自身 diff）",
+      "summary": "provider-instances 阴性静态扫描（acceptance branch pi-files-hygiene L1-L3：L1 runtime 生产代码的 models.json 写入入口不出现在处理实例数据的函数里 / L2 auth.json 凭据写入入口不出现在处理实例数据的函数里 / L3 provider-instances.json 路径引用者全部登记角色、写方恰好一个、组合根只把路径喂给写方构造器、extensions/ 读侧零变更调用且位于注册表注入调用点白名单的实例桥包 provider-live-sync；TypeScript 语法级 AST 判定，直跑 node，零进程零 token；触发条件 = 扫描对象（runtime 生产代码 / provider-live-sync src / 路径公式模块）或脚本自身 diff）",
       "scope": [
         "packages/runtime/src/**",
         "extensions/universal/provider-live-sync/src/**",
@@ -6863,6 +6210,7 @@
         "scripts/test-growth-snapshot.json",
         "scripts/__tests__/test-growth-gate.test.mjs",
         "scripts/test-file-patterns.mjs",
+        "scripts/__tests__/test-file-patterns.test.mjs",
         "scripts/integration-fs-pool-scan.mjs",
         "scripts/__tests__/integration-fs-pool-scan.test.mjs",
         "scripts/test-budgets.json"
@@ -6886,6 +6234,10 @@
           "ref": "scripts/test-file-patterns.mjs"
         },
         {
+          "kind": "spec",
+          "ref": "scripts/__tests__/test-file-patterns.test.mjs"
+        },
+        {
           "kind": "script",
           "ref": "scripts/integration-fs-pool-scan.mjs"
         },
@@ -6896,10 +6248,10 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "pnpm exec vitest run scripts/__tests__/test-growth-gate.test.mjs scripts/__tests__/integration-fs-pool-scan.test.mjs",
+      "run": "pnpm exec vitest run scripts/__tests__/test-growth-gate.test.mjs scripts/__tests__/integration-fs-pool-scan.test.mjs scripts/__tests__/test-file-patterns.test.mjs",
       "owner": "scripts/",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R2 态（测试耗时防劣化 2026-12-03）：三资产同批交（脚本 + 快照 JSON + 单测），任一变更触发本门单测。增长快照门判定 = 触达包默认档实测（files / cpuSeconds 进程树 CPU，负载无关）与 scripts/test-growth-snapshot.json 已提交快照之差，超阈值红；快照放宽须带 reason accept 并在 _meta.updates 留痕（防静默放宽）。快照 JSON 与 ci.yml「Test - scripts guards」登记见 scripts/test-suites.mjs SUITES（单一登记处）。 scripts/test-file-patterns.mjs = 全仓测试文件正则单一常量（extremes/blind-wait/runner 同源引用，fs 池脚本后续批次接入）。 scripts/integration-fs-pool-scan.mjs = fs 池闭包判据唯一同源实现（本体 mkdtemp 或一阶本地 import 命中即入池），gen 与 check 同源引用。"
+      "note": "R2 态（测试耗时防劣化 2026-12-03）：三资产同批交（脚本 + 快照 JSON + 单测），任一变更触发本门单测。增长快照门判定 = 触达包默认档实测（files / cpuSeconds 进程树 CPU，负载无关）与 scripts/test-growth-snapshot.json 已提交快照之差，超阈值红；快照放宽须带 reason accept 并在 _meta.updates 留痕（防静默放宽）。快照 JSON 与 ci.yml「Test - scripts guards」登记见 scripts/test-suites.mjs SUITES（单一登记处）。 scripts/test-file-patterns.mjs = 全仓测试文件正则单一常量（extremes/blind-wait/runner 同源引用，fs 池脚本后续批次接入）。 scripts/integration-fs-pool-scan.mjs = fs 池闭包判据唯一同源实现（本体 mkdtemp 或一阶本地 import 命中即入池），gen 与 check 同源引用。 scripts/__tests__/test-file-patterns.test.mjs = TEST_FILE_RE 单源 ↔ install-hooks.sh 4 处 shell 镜像对账回归（逐字一致 + 近似变体禁令 + 覆盖语义锁定，真仓只读断言零 fixture），随 branch-review dmg-r2-5 同批补登。"
     },
     {
       "id": "E2E-INTEG-80",
@@ -7122,26 +6474,6 @@
       "note": "2026-12-03 真端口/真进程/真 fs 门控批次（单测只留 mock 型裁决）；整文件迁入 INTEGRATION_TESTS（vitest.config.ts 同 commit）；文件内全部 describe 已包 skipIf，不进 INTEGRATION_UNGATED_CARRIERS；门开 --project integration 14 全绿。"
     },
     {
-      "id": "E2E-INTEG-88",
-      "summary": "rebuild-sample-fixture 样本采集器（真 Worker 线程 + 200ms 定时器余量）",
-      "scope": [
-        "packages/subagent-core/src/orchestration/__tests__/rebuild-sample-fixture.test.ts"
-      ],
-      "layer": "L2",
-      "assets": [
-        {
-          "kind": "spec",
-          "ref": "packages/subagent-core/src/orchestration/__tests__/rebuild-sample-fixture.test.ts"
-        }
-      ],
-      "trigger": "on-diff",
-      "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/subagent-core exec vitest run src/orchestration/__tests__/rebuild-sample-fixture.test.ts",
-      "owner": "packages/subagent-core",
-      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
-      "note": "2026-12-03 真端口/真进程/真 fs 门控批次（单测只留 mock 型裁决）；门关全 skip、门开 1 全绿。"
-    },
-    {
       "id": "E2E-INTEG-89",
       "summary": "review-fix-loop-build 构建产物新鲜度（读构建目录与 ~/.zcode）",
       "scope": [
@@ -7280,31 +6612,6 @@
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "R2 态（2026-12-03 rpc-client 族合并）：三源 spawn 参数断言同构骨架统一单工厂，JUnit 守恒 28=28；无真进程/真 IO，属默认单测层——本规则仅为防漏登记（watched root 覆盖），diff 命中即单跑 bundle。"
-    },
-    {
-      "id": "E2E-BATCH-16",
-      "summary": "workflow 派发/复活登记单元层（notify-once 派发侧参数锁，L1 单测资产登记防漏）：出生侧 executeWorkflowAgent 注册 record 后 notifyHost.emitPendingRegister(record.id, record.agent, parentRunId) 三参齐——collectRootId = parentRunId（run 键归属）；复活侧（NotifyHost 载荷 reviveEpoch 单条申报 / 同名续写命中绑定表 → 语义级 emitPendingReviveRegister 携复活 record 补发 / resumeRun 接管携 reviveEpoch + OR-4 围栏）已并入同文件（test-growth 棘轮并簇）。默认档 mock 型单测（WorkflowDispatch 直构 + journal 替身，零落盘）；fs 集成池内的行为守护主体 = workflow-dispatch-override.test.ts（默认档覆盖率测量不可见，本 rule 补默认档触达）；mock harness 单点 = helpers/workflow-dispatch-pending-harness.ts（duplication 去重的抽取产物，改动即守卫面同受影响）",
-      "scope": [
-        "packages/subagent-core/src/execution/service/workflow-dispatch.ts",
-        "packages/subagent-core/src/orchestration/__tests__/workflow-dispatch-pending-register.test.ts",
-        "packages/subagent-core/src/execution/__tests__/helpers/workflow-dispatch-pending-harness.ts"
-      ],
-      "layer": "L1",
-      "assets": [
-        {
-          "kind": "spec",
-          "ref": "packages/subagent-core/src/orchestration/__tests__/workflow-dispatch-pending-register.test.ts"
-        },
-        {
-          "kind": "harness",
-          "ref": "packages/subagent-core/src/execution/__tests__/helpers/workflow-dispatch-pending-harness.ts"
-        }
-      ],
-      "trigger": "on-diff",
-      "authority": "docs/TEST-STRATEGY.md#subagent-轮收条事实化与债权结清",
-      "serial": false,
-      "run": "cd packages/subagent-core && pnpm vitest run src/orchestration/__tests__/workflow-dispatch-pending-register.test.ts",
-      "owner": "packages/subagent-core"
     },
     {
       "id": "E2E-UISLIM-01",
@@ -7897,7 +7204,7 @@
       },
       "run": "env -u TAIJI_AGENT_SUBAGENT node e2e/chat-log/tail-read-budget.mjs --repo . --baseline docs/chat-log-filelog/baseline/resync-before.json --artifacts-dir .run/tree-plant/chat-log-filelog/exec/filelog-runtime-f-n1",
       "owner": "packages/runtime/src/services/session",
-      "authority": "docs/chat-log-filelog/acceptance.md",
+      "authority": "docs/TROUBLESHOOTING.md",
       "note": "R2 态；资源 app-instance，与其它 chat-log 真机串行。运行须 env -u TAIJI_AGENT_SUBAGENT。基线在尾读代码改动前以同场景、同 faux 脚本采集 24 次 history RTT；改造后要求 oversize 拍存在、确认帧无 entry、尾读采样 p99 < 2ms、history p95 ≤ 基线 p95 × 1.5。采样只覆盖 runtime 文件侧，不包含 WS 出站与 renderer 渲染；含图断言取 history 图片投影与工具详情 image/png，不推断行内像素。剧本实体在 .agents（未入 git），仓内文件是薄壳。"
     },
     {
@@ -8041,6 +7348,33 @@
       "note": "R1 轻量探针簇，零 Electron、零 token。覆盖采样舍入边界、U1 live/reload user key 摘要队列、F-S4 四入口诊断字段与无正文、F-C5 生产 push/leaf 读取策略、cursor reply→core prepend 集成、F-R4 pi 语义。F-N1 真机预算归 E2E-CHATLOG-13。"
     },
     {
+      "id": "E2E-CHATLOG-16",
+      "summary": "chat-log LRU 驱逐后重入完整恢复与统一 replaySubscribeReply（验收 T9，缺口①/W7）：被主会话 LRU（LRU_MAX_SESSIONS=8）驱逐的会话切回后从文件尾完整恢复、无重复无丢；首订与重连走同一回放函数（reply 携带 messages/pathVersion/entries/stateSnapshot 统一形态，轻量订阅 reply 不带 messages 段）",
+      "scope": [
+        "packages/core/src/domain/chat/lru.ts",
+        "packages/core/src/domain/chat/store.ts",
+        "packages/core/src/coordination/subscription-state.ts",
+        "e2e/chat-log/lru-rehydrate-and-subscribe.e2e.mjs"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/chat-log/lru-rehydrate-and-subscribe.e2e.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真 Electron + faux 装配 + GUI 在场（驱逐需灌 10+ 填充会话），CI 无图形会话；R2 按改动范围触发"
+      },
+      "run": "前置：dev 实例 faux 装配（verify-taiji §1.1；响应脚本步数 ≥ rounds + fill-sessions × fill-rounds）且 GUI 在场。执行：env -u TAIJI_AGENT_SUBAGENT node e2e/chat-log/lru-rehydrate-and-subscribe.e2e.mjs --repo .（--instance-name <n> 走 verify-taiji 隔离实例；exit 3 = 前置缺失弃测）",
+      "owner": "packages/core/src/domain/chat",
+      "authority": "docs/TROUBLESHOOTING.md",
+      "note": "R2 态 + 真机；资源 app-instance，与其它 chat-log 真机串行。观测两层事实各答一半断言：① renderer store 真值 = heap-sample 日志行 meta.messageEntryCounts[sid]（事件边界采样，探针以 session.switch RPC + 侧栏真实点击制造边界，逐步以新行 meta 为判据，非时间等待）；② runtime 文件真值 = 探针自持 WS 的 session.subscribe reply 逐 id 比对（驱逐前首订 vs 驱逐后新连接重订），两次 reply 相等 + 均携带 messages/pathVersion 段 = 无重复无丢 + 统一回放形态旁证（MessageStream virtua 虚拟化，DOM 计数不可用）。判据输出 REHYDRATE_OK；exit 0/1（断言失败）/2（用法错误）/3（拒绝弃测）。实例解析经 harness resolveProbeInstance 单源：缺省 dev-instance.mjs --print 派生、--data-dir+--cdp-port 成对覆盖、--instance-name 走 verify-taiji 隔离实例派生（P-08-2）。"
+    },
+    {
       "id": "E2E-SCRIPTS-01",
       "summary": "scan-what-comments 注释清理候选扫描器：what 型注释启发式圈选（why/协议/事故/约束/工具消费标记保留词表豁免），判定权在人工；脚本本体纯函数无外部副作用",
       "scope": [
@@ -8111,12 +7445,14 @@
     },
     {
       "id": "E2E-WFDIALECT-01",
-      "summary": "workflow 脚本方言 lint 门禁（阶段 1 D-L）：pre-commit staged 检查（install-hooks 2g+ 段）+ CI invariants + checker 黑盒单测——acorn 封闭方言规则 R-A..R-G（注入名只许裸 callee / phase 实参字面量等）拦 LLM 生成与手工写入的越方言脚本，parseWorkflowDag 独立对拍 parse_failed；被看护对象 = subagent-core workflows 产物与 _shared 内核",
+      "summary": "workflow2 脚本静态契约门禁（workflow-redesign 现行形态）：pre-commit 检查（.githooks/check-workflow-scripts.mjs，install-hooks 2g+ 段 staged 触发）+ CI invariants + checker 黑盒单测——parseCallSiteSkeleton 骨架解析（零否决权：parsed:false 允许但必须携带具名 parseError，抛异常即解析器内部错误红）+ 零本地 require 闭包红线（workflow2 模板自包含单文件，相对路径 require 一律红）；被看护对象 = subagent-core workflows 产物（batch.js / review-fix-loop.js）与 .agents/workflows 共享产物",
       "scope": [
         ".githooks/check-workflow-scripts.mjs",
         ".githooks/install-hooks.sh",
         "scripts/__tests__/check-workflow-scripts.test.mjs",
-        "packages/subagent-core/workflows/**"
+        "packages/subagent-core/workflows/**",
+        "packages/subagent-core/src/workflow2/domain/skeleton.ts",
+        "packages/subagent-core/src/workflow2/sandbox/static-check.ts"
       ],
       "layer": "L1",
       "assets": [
@@ -8133,8 +7469,8 @@
       "serial": false,
       "run": "node .githooks/check-workflow-scripts.mjs",
       "owner": "workflow-dag-redesign",
-      "authority": "docs/TEST-STRATEGY.md#测试分层与mock判据（方言规则本体代码单源 = packages/subagent-core/src/shared/script-analysis.ts 的 WORKFLOW_DIALECT_RULES）",
-      "note": "判定唯一源 = .githooks/check-workflow-scripts.mjs（扫描 11 个 pi 产物全规则 + _shared/*.cjs 方言段；parseWorkflowDag 独立对拍仅拦 parse_failed，unsupported 待阶段 2 后纳管）；generate/run 两处进程内门禁不经本对账（script-generate 闸 4c + lifecycle WorkflowScriptLintError，红灯用例在各自包测试）"
+      "authority": "docs/TEST-STRATEGY.md#测试分层与mock判据（静态契约本体代码单源 = packages/subagent-core/src/workflow2/domain/skeleton.ts 的 parseCallSiteSkeleton 与 workflow2/sandbox/static-check.ts）",
+      "note": "判定唯一源 = .githooks/check-workflow-scripts.mjs（扫 packages/subagent-core/workflows/*.js + .agents/workflows/*.js：骨架解析不抛 + 零相对路径 require）；进程内同族门禁 = workflow2 派发/resume 前置 static-check（workflow2/sandbox/static-check.ts：本地 require / 动态 import / process.getBuiltinModule 同步拒绝），红灯用例在 core 包测试，不经本对账"
     },
     {
       "id": "E2E-INTEG-97",
@@ -8171,7 +7507,7 @@
       "run": "TAIJI_TEST_INTEGRATION=1 TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime test -- src/__tests__/equivalence/uds-delivery-e2e'.test.ts'",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R2 触发条件（可判定）：改投递内核（packages/session-delivery/src）、runtime 投递适配层（session-delivery-registry / notify-claims 注入锚 / session-manager-handler 受理回执 / 组合根 onDispatchAccepted 接线）、或 subagent-core record 状态投影/结果重建（record-status-projection / record-events / execution-record）任一时重跑。轻量探针 p-uds-delivery.mjs 与本 spec 同 rule：探针=进程内真内核 + 真磁盘行（T4/T6/T8/T9/T10/T11/D3/D4/D6/D8/D9/D10 + B1/B2 目录改名与行型兼容 + D2 真 RecordStore 写点逐点核对 status 投影/不一致报红 + D5 多轮执行后 rebuildResult 与父会话 settled entry result 逐字相等 + 波 6 R1-R5：R1/R2 pending 层真 registry 真磁盘行驱动、R3/R4/R5 真 RevokeOrchestrator + pi 树内存仿真），spec=真 pi 进程（T1/T2/T3/T5/T7/D7/D1a-D1d/R1-R5，R3 用 host-internals 扩展提供 __taiji_nav__ 真导航、R4 用无扩展裸 pi 验证能力声明制）。serial=true：spawn 真实 pi 进程（faux LLM，凭证无关、零 token），按 e2e 执行准则空载串行；门控 = TAIJI_TEST_INTEGRATION（SSOT = test-guard/integration-gate.ts）+ faux 层 FAUX_PI_READY（只判 pi binary）。design 波 1 trunk 验收（unified-delivery-semantics，验收基准 docs/acceptance.md T1-T3/T5/T7/D7）。（id 原 E2E-UDS-01：E2E-INTEG-* 前缀 = check-slow-tests 门控资产豁免集的识别前缀，非规范族名随本修复归位。）"
+      "note": "R2 触发条件（可判定）：改投递内核（packages/session-delivery/src）、runtime 投递适配层（session-delivery-registry / notify-claims 注入锚 / session-manager-handler 受理回执 / 组合根 onDispatchAccepted 接线）、或 subagent-core record 状态投影/结果重建（record-status-projection / record-events / execution-record）任一时重跑。轻量探针 p-uds-delivery.mjs 与本 spec 同 rule：探针=进程内真内核 + 真磁盘行（T4/T6/T8/T9/T10/T11/D3/D4/D6/D8/D9/D10 + B1/B2 目录改名与行型兼容 + D2 真 SubagentRecordStore 写点逐点核对 status 投影/不一致报红 + D5 多轮执行后 rebuildResult 与父会话 settled entry result 逐字相等 + 波 6 R1-R5：R1/R2 pending 层真 registry 真磁盘行驱动、R3/R4/R5 真 RevokeOrchestrator + pi 树内存仿真），spec=真 pi 进程（T1/T2/T3/T5/T7/D7/D1a-D1d/R1-R5，R3 用 host-internals 扩展提供 __taiji_nav__ 真导航、R4 用无扩展裸 pi 验证能力声明制）。serial=true：spawn 真实 pi 进程（faux LLM，凭证无关、零 token），按 e2e 执行准则空载串行；门控 = TAIJI_TEST_INTEGRATION（SSOT = test-guard/integration-gate.ts）+ faux 层 FAUX_PI_READY（只判 pi binary）。design 波 1 trunk 验收（unified-delivery-semantics，验收基准 docs/acceptance.md T1-T3/T5/T7/D7）。（id 原 E2E-UDS-01：E2E-INTEG-* 前缀 = check-slow-tests 门控资产豁免集的识别前缀，非规范族名随本修复归位。）"
     },
     {
       "id": "E2E-UDS-02",
@@ -8262,6 +7598,811 @@
       "owner": "scripts/",
       "authority": "docs/adr/decisions.md",
       "note": "2026-12-11 通道 2 批次登记（防漏登记门禁）：全仓 1701 测试文件干跑零误报；白名单盲测实证（解除豁免即双红）；挂载点 = .githooks/install-hooks.sh pre-commit 0.9 段；根因 = 37516c62e（coverage 饿死），修复 = 5acfa83f5"
+    },
+    {
+      "id": "E2E-FILE-11",
+      "summary": "file.listDir 契约测试（remote-host-parity F4，LD1–LD4 仓内承接）：mock 型单测（路径归一/错误映射/截断/handler 分派）+ 集成门控真 IO（隐藏目录/chmod 000 解除/2001 真文件截断/symlink 不 follow，零 token）",
+      "scope": [
+        "packages/runtime/src/services/file-service.ts",
+        "packages/runtime/src/transport/file-message-handler.ts",
+        "packages/runtime/test/file-listdir.test.ts",
+        "packages/runtime/test/file-listdir-real-io.test.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/file-listdir.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/file-listdir-real-io.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run test/file-listdir.test.ts test/file-listdir-real-io.test.ts",
+      "owner": "packages/runtime",
+      "authority": "docs/TEST-STRATEGY.md#2-测试分层",
+      "note": "runtime/test 资产族防漏门禁（--staged）对新增文件要求 rule 覆盖而登记；真机 LD1–LD4 四段由验收探针（运行目录 run/probes/ld-listdir-contract.mjs）承接，仓内仓外双层"
+    },
+    {
+      "id": "E2E-FILE-12",
+      "summary": "artifact 产物端点契约测试（remote-host-parity F8/F9/F10，EP1–EP5 仓内承接）：票据生命周期单测（签发/短TTL注入过期/轮换/连接撤销/重启失效）、归属校验纯逻辑（穿越/编码注入/绝对路径/containment）、端点状态码矩阵（mock fs 进程内驱动：200响应头CSP/403/404/405/413/500/日志剥票据）+ 集成门控 symlink 真实 tmpdir（树外逃逸/树内自引用/dataDir symlink 链）",
+      "scope": [
+        "packages/runtime/src/services/artifact-service.ts",
+        "packages/runtime/src/infra/artifact-http.ts",
+        "packages/runtime/src/transport/artifact-message-handler.ts",
+        "packages/runtime/src/transport/connection-manager.ts",
+        "packages/runtime/test/artifact-ticket.test.ts",
+        "packages/runtime/test/artifact-ownership.test.ts",
+        "packages/runtime/test/artifact-http.test.ts",
+        "packages/runtime/test/artifact-ownership-fs.test.ts",
+        "packages/runtime/test/artifact-message-handler.test.ts",
+        "packages/runtime/test/server-artifact-wiring.test.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/artifact-ticket.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/artifact-ownership.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/artifact-http.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/artifact-ownership-fs.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/artifact-message-handler.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/server-artifact-wiring.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run test/artifact-ticket.test.ts test/artifact-ownership.test.ts test/artifact-http.test.ts test/artifact-ownership-fs.test.ts test/artifact-message-handler.test.ts test/server-artifact-wiring.test.ts",
+      "owner": "packages/runtime",
+      "authority": "docs/TEST-STRATEGY.md#2-测试分层",
+      "note": "runtime/test 资产族防漏门禁（--staged）对新增文件要求 rule 覆盖而登记；真机 EP1–EP5 五段由验收探针（运行目录 run/probes/ep-endpoint.mjs + 五薄壳）承接，仓内仓外双层"
+    },
+    {
+      "id": "E2E-FILE-13",
+      "summary": "file.readBinary / readBinaryIfChanged 契约测试（remote-host-parity F18/F19，IMG1/IMG2 仓内承接）：mock 型单测（归属根 cwd 树∪存储树域/错误映射/上限/IfChanged 短路/handler 分派）+ 集成门控真 IO（realpath 归一 /tmp 劈叉/存储树域实际路径/IfChanged 真实字节，零 token）",
+      "scope": [
+        "packages/runtime/src/services/file-service.ts",
+        "packages/runtime/src/transport/file-message-handler.ts",
+        "packages/runtime/test/file-readbinary.test.ts",
+        "packages/runtime/test/file-readbinary-real-io.test.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/file-readbinary.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/file-readbinary-real-io.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run test/file-readbinary.test.ts test/file-readbinary-real-io.test.ts",
+      "owner": "packages/runtime",
+      "authority": "docs/TEST-STRATEGY.md#2-测试分层",
+      "note": "runtime/test 资产族防漏门禁（--staged）对新增文件要求 rule 覆盖而登记；真机 IMG1/IMG2 由验收探针（运行目录 run/probes/img-readbinary-contract.mjs / img-ifchanged.mjs）承接，仓内仓外双层"
+    },
+    {
+      "id": "E2E-DIAG-07",
+      "summary": "堆采样细分计数与 minidump 自动归因回填（frontend-incremental T17）：heap-sample 含 workingSetSizeKB 与分区计数；启动回填 .dmp 注解到 crashes/main.jsonl",
+      "scope": [
+        "apps/electron/main/diagnostics/**",
+        "packages/shared/src/crash-journal-schema.ts",
+        "packages/renderer/src/boot/heap-observer.ts",
+        "e2e/diagnostics/synthetic-minidump.mjs",
+        "e2e/diagnostics/__tests__/synthetic-minidump.selftest.mjs",
+        "scripts/perf-probes/lib/harness-guards.selftest.mjs",
+        "scripts/perf-probes/lib/vitest-lock.sh"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/diagnostics/heap-sample-and-minidump-backfill.e2e.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/diagnostics/synthetic-minidump.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/diagnostics/__tests__/synthetic-minidump.selftest.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/perf-probes/lib/harness-guards.selftest.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/perf-probes/lib/vitest-lock.sh"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "前置：dev 实例在跑（TAIJI_DEV_BACKGROUND=1 pnpm dev）。执行：node e2e/diagnostics/heap-sample-and-minidump-backfill.e2e.mjs --repo .（回填段以 tsx 子进程直驱真实 backfillMinidumpSummaries，对 mkdtemp 隔离的 pendingDir+journal（零实例 journal 写入）；exit 3 = 前置缺失弃测；夹具自检：node e2e/diagnostics/__tests__/synthetic-minidump.selftest.mjs（零实例依赖，形态 A 字节结构 + 真实解析器契约层往返）",
+      "owner": "apps/electron/main/diagnostics",
+      "authority": "docs/TROUBLESHOOTING.md",
+      "note": "R2 态 + 真机；断言口径 = heap-sample 行字段在场 + 假 .dmp 注解往返逐字段一致。 harness 值域守卫与隔离实例解析的锁定自检（P-08-2/P-08-3）与变异锁定包装器随本 rule 看护。"
+    },
+    {
+      "id": "E2E-CRASHREC-05",
+      "summary": "renderer 连续崩溃 5 次 main 存活与错误页恢复（frontend-incremental T20）：main PID 不变、file: crash.html 可见、点重试恢复、零 ptype=browser minidump",
+      "scope": [
+        "apps/electron/main/window/window-factory.ts",
+        "apps/electron/main/diagnostics/**"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/crash-recovery/prod-renderer-crash-main-survives.e2e.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "前置：dev 实例在跑；严格口径为打包产物或 dev 的 file: 加载形态（探针打 T20_FORM=file-prod），dev http 下降级执行（打 degraded）。执行：node e2e/crash-recovery/prod-renderer-crash-main-survives.e2e.mjs --repo .（exit 3 = 无法定位 preload 隔离世界注入崩溃，弃测）",
+      "owner": "apps/electron/main/window",
+      "authority": "docs/TROUBLESHOOTING.md",
+      "note": "R2 态 + 真机独占；崩溃注入 = preload 隔离世界 process.crash()（仓内无诊断 RPC）。"
+    },
+    {
+      "id": "E2E-FINCR-01",
+      "summary": "frontend-incremental 静态不变式扫描（T10/T16/T18）：runtime 对 agent/sessions 零写点 + 本次改动零定时器/fs.watch + store 无缓存 truncate 零残留 + 删除清单 7 项零生产命中 + ADR 断言",
+      "scope": [
+        "scripts/probes/frontend-incremental-adr-check.mjs",
+        "scripts/probes/frontend-incremental-deletions-check.mjs",
+        "scripts/probes/frontend-incremental-invariants.mjs",
+        "scripts/probes/no-uncached-truncate-in-store.mjs",
+        "packages/core/src/domain/chat/store.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/probes/frontend-incremental-adr-check.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/probes/frontend-incremental-deletions-check.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/probes/frontend-incremental-invariants.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/probes/no-uncached-truncate-in-store.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "node scripts/probes/frontend-incremental-invariants.mjs && node scripts/probes/no-uncached-truncate-in-store.mjs && node scripts/probes/frontend-incremental-deletions-check.mjs && node scripts/probes/frontend-incremental-adr-check.mjs",
+      "owner": "scripts/probes",
+      "authority": "docs/testing/perf-probes.md",
+      "note": "R2 态（触发条件 = 4 个静态探针本体或被扫描的 store.ts diff）。零实例依赖（纯源码扫描 + tsx 直驱），扫描器改动即重跑；断言口径见各脚本头注释（INVARIANTS_OK / CLEAN / DELETIONS_VERIFIED / ADR 标记串）。"
+    },
+    {
+      "id": "E2E-GATESCOPE-01",
+      "summary": "门依赖表 + 路径→门影响图 SSOT（gate-scope-map.mjs：多规则并集 / 映射外回退全量 / 纯文档零门 / test-guard 与锁文件三条审计补入边）的纯函数契约锁",
+      "scope": [
+        "scripts/gate-scope-map.mjs",
+        "scripts/__tests__/gate-scope-map.test.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/gate-scope-map.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/gate-scope-map.test.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/gate-scope-map.mjs --failed typecheck --from-sha HEAD",
+      "owner": "scripts",
+      "authority": "docs/design/high-time-consume-tasks-optimization-and-guardrails.md",
+      "note": "R1 态：CI vitest 层（scripts-guards 族 SCRIPTS_GUARD_FILES 登记）随 PR 跑；本条登记脚本资产与最小触发范围。消费方 = dev-merge-gates / pr-lifecycle 修复循环的 --only 定向复跑集（P1-1 ②）与 G1-2 ⑥ 契约锁。"
+    },
+    {
+      "id": "E2E-WFBASE-01",
+      "summary": "workflow 共享源 CLI 调用参数契约锁（dev-merge-gates / pr-lifecycle 对 changeset-check / quality-gates / pr-pre-merge 的全部调用点显式传 --base，base 必填校验先于首个门调用）",
+      "scope": [
+        "scripts/__tests__/workflow-cli-base-contract.test.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/workflow-cli-base-contract.test.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "pnpm exec vitest run scripts/__tests__/workflow-cli-base-contract.test.mjs",
+      "owner": "scripts",
+      "authority": "docs/design/high-time-consume-tasks-optimization-and-guardrails.md",
+      "note": "R1 态：读 worktree 内 .agents symlink 指向的共享实体，CI 读 refs/skills-snapshot 物化副本，两侧都缺时 skipIf 出声不红。防漏传 --base 吃进整条集成分支（443 笔 / 2h12m 事故）。"
+    },
+    {
+      "id": "E2E-RECEIPTS-01",
+      "summary": "G2-2 原子门禁凭证协议单源（gate-receipts.mjs：write/check 六要素短路判定 + 各门输入清单常量表 + receipt-env-keys.json 键集）的契约锁与 CLI 往返（集成组）",
+      "scope": [
+        "scripts/gate-receipts.mjs",
+        "scripts/__tests__/gate-receipts.test.mjs",
+        "test-guard/receipt-env-keys.json"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/gate-receipts.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/gate-receipts.test.mjs"
+        },
+        {
+          "kind": "harness",
+          "ref": "test-guard/receipt-env-keys.json"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/gate-receipts.mjs --help",
+      "owner": "scripts",
+      "authority": "docs/design/high-time-consume-tasks-optimization-and-guardrails.md",
+      "note": "R1 态：CI vitest 层（scripts-guards 族 SCRIPTS_GUARD_FILES 登记）随 PR 跑。契约锁：六要素任一不等必 miss、短路不付指纹、1970 年 producedAt 仍命中、脏树必 miss、L0 命令非零不读收据；消费方 = quality-gates.mjs / pr-pre-merge.sh / coverage-gate.py / metrics-gate.py / test-growth-gate.mjs 写侧与读侧。"
+    },
+    {
+      "id": "E2E-PIPE-38",
+      "summary": "E 程序静态防线脚本组：check-summary-channel（① bus 误入——session.summary/removed/config.archivesMeta 零 TOPIC_TABLE/STATE_TYPE_KEY_MAP 登记、零 bus.publish 调用点，F11/E5；② config.sessions 广播面——broadcastSessionList 与 broker 携 config.sessions 调用点 ⊆ 白名单〔拉取快照组装点 + publisher 过渡 legacy 通道〕，M1 扩展裁定）+ check-session-predicate-single-source（G8/M3 列表行谓词字面跨包副本拦截，白名单附理由与退役条件〔mobile 存量副本 Phase 2 退役〕）；两脚本内联剥离 walker 收编 scripts/lib/strip-comments.mjs 单源（复杂度重构），等价性由 strip-comments.test.mjs 对拍原实现逐字节锁定",
+      "scope": [
+        "scripts/check-summary-channel.mjs",
+        "scripts/check-session-predicate-single-source.mjs",
+        "scripts/lib/strip-comments.mjs",
+        "scripts/__tests__/strip-comments.test.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/check-summary-channel.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/check-session-predicate-single-source.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/lib/strip-comments.mjs"
+        },
+        {
+          "kind": "harness",
+          "ref": "scripts/__tests__/strip-comments.test.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/check-summary-channel.mjs && node scripts/check-session-predicate-single-source.mjs",
+      "owner": "packages/runtime",
+      "authority": "packages/runtime/src/services/session/session-summary-publisher.ts",
+      "note": "R1 态（pre-commit 按路径接线——SSOT = install-hooks.sh SUMMARY_CHANNEL / PREDICATE_SS 两段，触发范围 packages/runtime/src、packages/shared/src、任意包 .ts、脚本自身）。规则本体在代码单源：message-bus.ts TOPIC_TABLE 头注释（F11）、shared/protocol.ts 帧注释、session-list-predicates.ts 模块头注释；本组脚本只把违例变红。"
+    },
+    {
+      "id": "E2E-SESSUM-01",
+      "summary": "session-summary-channel E 程序真机验收族：T14 移动壳列表四态点亮（subagent/workflow 运行计数 + form 挂起待答 + done/stopped/error 终态翻转，列表页全程观察 + session.summary upsert 帧取证）；T15 扩展段（offline→online / SIGTERM 1001 / SIGKILL 1006 / token 轮换 1008 close code 分流文案 + shell-failed-retry 点击恢复 + 预算耗尽落连接页）；T16 度量探针（20 会话负载单边沿帧数/字节数 + 整表对照 + 列表首读请求数）",
+      "scope": [
+        "packages/runtime/src/services/session/**",
+        "packages/core/src/domain/session/**",
+        "packages/core/src/domain/chat/derive-status.ts",
+        "packages/shared/src/session-list-predicates.ts",
+        "packages/shared/src/session.ts",
+        "packages/mobile-renderer/src/**",
+        "scripts/probes/session-summary-channel/**"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/session-summary-channel/measure-edge-frames.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真 Electron 窗口 + 真 pi 子进程 + 移动壳 Playwright iPhone 仿真 + 按 worktree 名派生的端口段：需桌面环境；mock-http 通道零 token 但装配库依赖 .agents symlink（workspace 级共享实体不入库）——归 R2 按改动范围触发，PR / merge / CI 门禁不跑"
+      },
+      "run": "node .agents/skills/verify-taiji/scripts/run.mjs scenarios/mobile-session-summary-list.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/<worktree>/sessum-t14 --json && node .agents/skills/verify-taiji/scripts/run.mjs scenarios/mobile-disconnect-reconnect.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/<worktree>/sessum-t15 --json && node scripts/probes/session-summary-channel/measure-edge-frames.mjs --out .run/t16-edge-frames-report.json",
+      "owner": "packages/runtime/src/services/session/session-summary-publisher.ts",
+      "authority": "packages/runtime/src/services/session/session-summary-publisher.ts",
+      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件 = scope 七条 glob（runtime session services / core session+derive-status / shared 谓词与 SessionSummary 契约 / mobile-renderer 整包 / 探针族自身）diff 命中时开发期空载串行执行 run；PR / merge / CI 门禁不跑（ci.skipReason 登记）。资源 = app-instance 独占（serial：三资产共用一类真机资源，同 worktree 同时只能跑一个实例，三命令串行）。case 语义与判据契约 = acceptance.md（~/.agents/skill-data/tech-design/taiji/session-summary-channel/docs/acceptance.md T14/T15/T16 行；不入库，wire 契约锚 = publisher 源码头注释与 shared session-list-predicates.ts）。剧本实体住 .agents/skills/verify-taiji/scenarios/mobile-session-summary-list.mjs 与 mobile-disconnect-reconnect.mjs（workspace 级共享、未入 git，不能作为 asset ref——E2E-PLUGINPROBE-01 同款登记形态）；仓内探针 measure-edge-frames.mjs 自包含（依赖 .agents 的 verify-taiji 装配库，RF-6 先例；exit 0=PASS / 1=哨兵失败 / 2=装配异常，结构化 JSON 报告经 --out 落盘）。T14 断言组：行 pill「运行中/待回答」点亮（deriveStatus working/waiting 优先级）+ config.sessions reply 计数字段（runningSubagents/runningWorkflows/pendingUiRequests，G1/G4）+ 三种终态翻转（不再需要点开即正确）+ upsert 帧字节 ≤1.2KB。T15 断言组：close code 分流三态（1001→restarting / 1006→reconnecting / 1008→failedHostClosed 或凭据重摄先行落 token-input——真机事实分支，failed 分支单测背书 connect-screen.test.ts）+ shell-failed-retry 点击恢复 + 预算耗尽落连接页。T16 判据：每边沿帧数 ≤3（O(1)）、单帧 ≤1229B、列表首读整表帧 ≤2、边沿窗口整表推送 = 0（F11 过渡广播退役）。前置：pnpm --filter @taiji/mobile-renderer build（壳静态托管 dist）；subagent/workflow 孙进程只有 mock-http 零 token 通道（faux 不可达）。"
+    },
+    {
+      "id": "E2E-WF2-01",
+      "summary": "workflow 终态重写 trunk 真机探针（T1 workflow_run 端到端 + T2 batch/abort）：pi -ne --mode rpc + 进程内 mock LLM（零凭证零 token），判定单文件 journal 契约（9 事件 seq 因果序、run.logged 200 硬帽、零 toolCalls 内联、legacy .record.jsonl 拒读）、通知 WorkflowResultContract 全字段与 wf-done:<runId> 幂等键、workflow_control 控制面（/workflows 命令通道）与 collect_results、batch 部分成功 partially_succeeded、abort→terminal(cancelled) 在途步骤原子收敛、仅 3 workflow 工具注册与 /workflows 命令面可用",
+      "scope": [
+        "scripts/probes/workflow-redesign/**"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/workflow-redesign/t1-trunk-workflow-e2e.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/workflow-redesign/t2-trunk-batch-abort-e2e.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/probes/workflow-redesign/_lib.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/probes/workflow-redesign/t2-lib.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "node scripts/probes/workflow-redesign/t1-trunk-workflow-e2e.mjs && node scripts/probes/workflow-redesign/t2-trunk-batch-abort-e2e.mjs",
+      "owner": "packages/subagent-core",
+      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
+      "note": "tree-plant workflow-redesign 运行的 trunk case 承接体（验收行原文 = 该运行 docs/acceptance.md T1/T2，运行目录在 ~/.tree-plant 不入仓）；mock LLM 零凭证零 token，mkdtemp 自建自清；空载串行（共享资源键 pi-probe）；探针 verdict 标记 T1_PASS/T2_PASS；R2 形态：改 workflow2/extension workflow2/探针本体时按本 rule 触发，tree-plant trunk 门禁另独立复跑同 case"
+    },
+    {
+      "id": "E2E-INTEG-98",
+      "summary": "B4 wire recordId→subagentId 双键过渡回归（SubagentTee 双键同写一致性 + subagent.setModel 读兼容，mock 层单测）",
+      "scope": [
+        "packages/runtime/test/subagent-wire-dualkey.test.ts",
+        "packages/shared/src/protocol.ts",
+        "packages/runtime/src/transport/subagent-message-handler.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/subagent-wire-dualkey.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "pnpm --filter @taiji/runtime exec vitest run test/subagent-wire-dualkey.test.ts",
+      "owner": "packages/runtime",
+      "authority": "docs/TEST-STRATEGY.md",
+      "note": "B4 wire 双键过渡的回归锁（写侧双键同值 + 旧载荷只带 recordId 读侧可读）；mock 层零门控，rename-execution-plan §B4/§3.3。"
+    },
+    {
+      "id": "E2E-INTEG-99",
+      "summary": "U5 record-created 首帧写失败响亮化回归：register reject + 内存零登记 + 零 v2 条目 + 冷路径零写入 + 派发链零 spawn 零 pending（TAIJI_TEST_INTEGRATION 门控）",
+      "scope": [
+        "packages/subagent-core/src/execution/persistence/record-store.ts",
+        "packages/subagent-core/src/execution/persistence/record-store-rounds.ts",
+        "packages/subagent-core/src/execution/service/record-access.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/record-created-write-failure.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/subagent-core exec vitest run src/execution/__tests__/record-created-write-failure.test.ts",
+      "owner": "packages/subagent-core",
+      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
+      "note": "R2 态 + 集成池登记（mkdtemp 真 fs，test-guard/integration-fs-pool.json；本地默认不收集，TAIJI_TEST_INTEGRATION=1 真跑）。触发条件 = U5 三步写点（syncCreation 直写 / register promise / createRegisteredRecord async）或其冷路径契约任一 diff。断言本质 = 失败注入（占位文件 ENOTDIR）下的响亮 reject 与零副作用（内存/pending/引擎/v2 条目）+ 修复后重试收敛 + 冷路径同步可见性。serial=真 的理由 = 真磁盘写链共享 tmp 目录族。 设计依据 = subagent 领域重设计 §6.7（U5 落地裁决）。"
+    },
+    {
+      "id": "E2E-RECORD-03",
+      "summary": "subagent 组身份（groupId）契约检查（M1 additive 落位）：登记表机器检查（四处声明域 + 单源管线透传位白名单 / G2 单值可选 string 声明形态 / G1 record-created 帧写点唯一）+ 全链路透传单测（identity→record-created 帧→fold→manifest→读模型逐环带出；无组路径全链 undefined；旧帧无键 fixture 解析不报错；GROUP_MAX_MEMBERS 锁 20）",
+      "scope": [
+        "scripts/check-subagent-group-contract.mjs",
+        "packages/subagent-core/src/execution/__tests__/record-group-identity.test.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/check-subagent-group-contract.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/record-group-identity.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/check-subagent-group-contract.mjs && pnpm --filter @zhushanwen/subagent-core exec vitest run src/execution/__tests__/record-group-identity.test.ts",
+      "owner": "packages/subagent-core",
+      "authority": "docs/TEST-STRATEGY.md",
+      "note": "R2 态（按改动范围触发）：pre-commit e2e-map --staged 防漏登记 + on-diff 消费。M1 契约 = 字段存在但零消费——登记表外出现即红；M2 接组行为时扩登记表（DECLARATION_SITES/PLUMBING_SITES）与 rule scope，评审面收敛到登记 diff。设计源起 = subagent 域重设计 plan §5.1/§7（.tmp 工作产物不入 git，本登记表 + 脚本登记表为其现行 SSOT 承载）。"
+    },
+    {
+      "id": "E2E-RECORD-04",
+      "summary": "subagent 组投影 + 交付（M2 行为）：due 判定表驱动（全 idle 才交付/续聊重新 due/skip 三态/restart 与 cancel 不跳）+ 事实指纹幂等键稳定与判重 + 交付文件行范围索引与正文一致 + 有界通知 ≤4KB 无任务原文 + session_start 对账补投不重投（崩溃即空闲）+ G3 origin×group 互斥 throw + 20 上限 + 成员静默漏斗 + pending 组级路由 + list {group} 过滤语义（MF-4：组查询全成员含已落定、截断前过滤）+ 装配链接线与 store 边沿时序对账（F2 批拆分后的默认池/门控池两侧资产）",
+      "scope": [
+        "packages/subagent-core/src/execution/domain/group-types.ts",
+        "packages/subagent-core/src/execution/persistence/group-result-file.ts",
+        "packages/subagent-core/src/execution/notify/group-tracker.ts",
+        "packages/subagent-core/src/execution/notify/group-delivery.ts",
+        "packages/subagent-core/src/execution/notify/group-assembly.ts",
+        "packages/subagent-core/src/execution/assembly/session-artifacts-dir.ts",
+        "packages/subagent-core/src/execution/notify/notify-host.ts",
+        "packages/subagent-core/src/execution/persistence/record-store.ts",
+        "packages/subagent-core/src/execution/service/record-access.ts",
+        "packages/subagent-core/src/execution/service/run-orchestration.ts",
+        "packages/subagent-core/src/execution/service/session-baselines.ts",
+        "packages/subagent-core/src/execution/subagent-service.ts",
+        "packages/subagent-core/src/execution/assembly/subagent-actions-core.ts",
+        "packages/subagent-core/src/execution/__tests__/group-domain.test.ts",
+        "packages/subagent-core/src/execution/__tests__/group-tracker.test.ts",
+        "packages/subagent-core/src/execution/__tests__/group-delivery.test.ts",
+        "packages/subagent-core/src/execution/__tests__/group-behavior.test.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/group-domain.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/group-tracker.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/group-delivery.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/group-behavior.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/group-delivery-pure.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/group-tracker-fs.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/group-assembly-wiring.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/list-handler-group-filter.test.ts"
+        },
+        {
+          "kind": "harness",
+          "ref": "packages/subagent-core/src/execution/__tests__/group-delivery-fixtures.ts"
+        },
+        {
+          "kind": "harness",
+          "ref": "packages/subagent-core/src/execution/__tests__/group-tracker-fixtures.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/check-subagent-group-contract.mjs && TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/subagent-core exec vitest run src/execution/__tests__/group-domain.test.ts src/execution/__tests__/group-tracker.test.ts src/execution/__tests__/group-tracker-fs.test.ts src/execution/__tests__/group-delivery.test.ts src/execution/__tests__/group-delivery-pure.test.ts src/execution/__tests__/group-behavior.test.ts src/execution/__tests__/group-assembly-wiring.test.ts src/execution/__tests__/list-handler-group-filter.test.ts",
+      "owner": "packages/subagent-core",
+      "authority": "docs/TEST-STRATEGY.md",
+      "note": "R2 态（按改动范围触发）：pre-commit e2e-map --staged 防漏登记 + on-diff 消费。M2 行为批（组投影 + 文件交付 + 有界通知 + 对账补投）；真 FS 用例（mkdtemp 交付写读 / fold 重建）在 integration-fs-pool 门控内，run 命令带 TAIJI_TEST_INTEGRATION=1 真跑（validate 门禁要求）。设计源起 = subagent 域重设计 plan §6.1-§6.3（.tmp 工作产物不入 git，本登记 + check-subagent-group-contract.mjs 登记表为现行 SSOT 承载）。 [F2 批] MF-6 拆分后纯逻辑侧（group-delivery-pure / group-tracker 纯文件 / 共享 fixtures）回默认池、真 FS 侧（group-tracker-fs）留门控；MF-4 list {group} 语义与 MF-5 装配链结构断言（group-assembly-wiring）入本登记。"
+    },
+    {
+      "id": "E2E-RECORD-05",
+      "summary": "store 六原语组边沿发射规格（MF-5，默认池）：六原语（register/round-started/round-idle/settled/settled-out/archived）逐个驱动观察者 spy 断言边沿参数与时序——round-idle 在 rec.result 写后、register 入索引后才发射（首帧 .then 内，事件面假体手动放行）、冷路径零发射、首帧失败 reject 零发射；删任一 emitMemberEdge 行即红",
+      "scope": [
+        "packages/subagent-core/src/execution/persistence/record-store.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/record-store-group-edges.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "pnpm --filter @zhushanwen/subagent-core exec vitest run src/execution/__tests__/record-store-group-edges.test.ts",
+      "owner": "packages/subagent-core",
+      "authority": "docs/TEST-STRATEGY.md",
+      "note": "F2 攻击轮 MF-5 交付：mock 型单测（事件面经 Object.defineProperty 注入假体），真盘面归 E2E-INTEG-31 持久化套件；装配链行为面（service 接线 / 对账 fold）归 E2E-RECORD-04 的 group-assembly-wiring / group-tracker-fs 资产。"
+    },
+    {
+      "id": "E2E-INTEG-88",
+      "summary": "G1 组身份冷读路径端到端档：真 store 写点（register 事件帧）+ 索引落盘/重启命中 + identity-entry 头部 fold 补齐 + 冷复活全链（toNotifyRecord 静默 + tracker 交付边沿）——TAIJI_TEST_INTEGRATION 门控",
+      "scope": [
+        "packages/subagent-core/src/execution/persistence/record-store.ts",
+        "packages/subagent-core/src/execution/persistence/sessions-index.ts",
+        "packages/subagent-core/src/execution/assembly/cold-lookup.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/record-group-identity-coldread.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/subagent-core exec vitest run src/execution/__tests__/record-group-identity-coldread.test.ts",
+      "owner": "packages/subagent-core",
+      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
+      "note": "R2 态 + 文件级门控（TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts）。触发条件 = scope 内读侧身份重建链（索引投影/索引命中/探测补齐/冷复活透传）任一 diff 命中。断言本质 = 组身份跨重启端到端（conformance MF-1）：真 FS 上走生产写点，不手搓缓存内部形态；serial=真 的理由 = 真实索引落盘轮询与共享 tmp 根布局。"
+    },
+    {
+      "id": "E2E-FILELIVE-01",
+      "summary": "file-live 域（realtime-file-refresh trunk + preview + gitpanel + bashtail 枝）：cwd 事件观测 → file:changed 失效提示帧 → 文件树展开中目录尾随重拉 + 打开中预览 tab / doc·plan 面板正文 / 图片预览失效重读 + git 面板变更集 / 树角标自动刷新与操作在途共存端到端真机验收 T1–T8 + P1–P7（preview 就地更新滚动保持 / diff 更新 / 删除错误态 / etag 未变短路 / 改名错误态 / doc·plan 面板正文 / 图片 ?v=etag 重载）+ G1–G5（git 面板自动反映 / 树角标刷新 / stage·commit 在途外部改动 / cwd 变非仓库 git-unavailable 降级）+ B1–B6（后台命令输出尾部事件驱动跟随 / 退出后最终输出 / outputWatch 订阅生命周期 / 运行中计时边沿重算 / 无订阅零帧 / 输出文件丢失 lost 态）+ compensate 枝 C1–C3（失焦补偿 / 切走零重拉切回一次重拉 / drawer 关闭期间改动重开补偿）与轻量 case X1（静态无 timer 扫描）/ X2（帧形状进程内探针），verify-taiji faux 实例 + CDP + 协议帧计数，零 token",
+      "scope": [
+        "e2e/file-live/**",
+        "packages/core/src/transport/api/domains/file.ts",
+        "packages/core/src/transport/mock/file.ts",
+        "packages/extension-protocol/src/output-tail.ts",
+        "packages/renderer/src/components/panel/CommandDocPanel.vue",
+        "packages/renderer/src/components/panel/DetailPane.vue",
+        "packages/renderer/src/components/panel/plan/PlanDocsPanel.vue",
+        "packages/renderer/src/components/panel/GitPanel.vue",
+        "packages/renderer/src/components/sidebar/FileView.vue",
+        "packages/renderer/src/components/workspace/PanelContainer.vue",
+        "packages/renderer/src/composables/features/file-tree/**",
+        "packages/renderer/src/stores/fileTree.ts",
+        "packages/runtime/src/index.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/infra/fs-executor.ts",
+        "packages/runtime/src/infra/git-executor.ts",
+        "packages/runtime/src/infra/system/cwd-watcher.ts",
+        "packages/runtime/src/services/file-service.ts",
+        "packages/runtime/src/services/git/git-state-service.ts",
+        "packages/runtime/src/services/session/session-service.ts",
+        "packages/runtime/src/transport/file-message-handler.ts",
+        "packages/runtime/src/transport/git-message-handler.ts",
+        "packages/runtime/src/transport/server-routes.ts",
+        "packages/runtime/src/transport/server.ts",
+        "packages/runtime/test/cwd-observe.test.ts",
+        "packages/runtime/test/git-file-bundle.test.ts",
+        "packages/runtime/src/services/git/git-state-service.test.ts",
+        "packages/shared/src/file-changed.ts",
+        "packages/shared/src/log-sanitize.ts",
+        "packages/shared/src/protocol.ts",
+        "packages/core/src/transport/api/domains/background-task.ts",
+        "packages/renderer/src/components/extension/BackgroundTaskDetailPanel.vue",
+        "packages/renderer/src/composables/features/sidebar/**",
+        "packages/runtime/src/infra/system/output-file-watcher.ts",
+        "packages/runtime/test/background-task-output-watch.test.ts",
+        "packages/runtime/src/infra/system/file-watchers.test.ts",
+        "packages/runtime/src/services/background-task/**",
+        "packages/runtime/src/transport/session-message-handler.ts",
+        "packages/runtime/test/file-live-fs.integration.test.ts"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/tree-new-file-appears.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/tree-delete-rename-reflects.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/tree-top-level-reflects.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/tree-state-stable-on-refresh.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/excluded-dirs-silent-git-index-dirty.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/storm-bounded-frames.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/trailing-reload-once.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/dir-deleted-error-state.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/cwd-observe.test.ts"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/preview-live-update-scroll-kept.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/diff-mode-live-update.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/preview-file-deleted-error.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/etag-not-modified.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/renamed-preview-error-state.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/doc-plan-panel-live-update.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/image-preview-reloads-on-change.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/git-panel-auto-reflect.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/tree-overlay-refresh.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/stage-inflight-external-change.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/commit-inflight-external-change.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/git-status-fail-degraded.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/output-tail-follows-growth.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/output-final-on-exit.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/output-watch-lifecycle.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/running-timer-advances.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/no-frames-when-drawer-closed.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/output-lost-state.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/background-task-output-watch.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/system/file-watchers.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/renderer/src/composables/features/sidebar/__tests__/use-background-task-output.test.ts"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/focus-compensation.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/switch-away-zero-reload.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/drawer-closed-compensation.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/x1-static-no-timer.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "e2e/file-live/x2-frame-shape.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/renderer/src/composables/features/file-tree/__tests__/visible-face-compensation.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真机验收资产：每 case 起独立 dev 实例（faux + CDP，自建临时 git 仓库），分钟级耗时与独占资源 dev-instance（同 worktree 同时只能跑一个实例），按改动范围触发、空载串行，不进 CI 固定环节——R2 登记"
+      },
+      "run": "node e2e/file-live/tree-new-file-appears.mjs --repo . --artifacts-dir .run/file-live-artifacts/tree-new-file-appears",
+      "owner": "packages/renderer/src/composables/features/file-tree/useFileTree.ts",
+      "authority": "docs/testing/02-panels-sidebar.md",
+      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件 = scope 各条 diff 命中时开发期空载串行执行（单 case 上限 600000ms，同枝 case 逐条串行：trunk T1–T8 八条 + preview 枝 P1–P7 七条 + gitpanel 枝 G1–G5 五条逐条串行；T9 = node scripts/test-related.mjs 轻量脚本自检，不属 e2e/file-live/ 看护目录不在 assets）；PR / merge / CI 门禁不跑。断言口径依据 docs/testing/02-panels-sidebar.md「实时刷新（file:changed）验收口径」小节：A 通道 file-tree-* / detail-* / command-doc-* / plan-docs-* / git-* DOM 与 scrollTop / tab 身份，B 通道协议客户端 file:changed 帧计数与形状 + CDP WS 帧计数（file.read 带 ifNoneMatch、回执 etag / notModified、git.diff / file.tree.expand / git.status 请求计数与 git.stage·git.commit 回执扣留），C 通道临时仓库 ls / git diff / git show / git status --porcelain 对照。剧本实体住 .agents/skills/verify-taiji/scenarios/rt-<slug>.mjs（workspace 级共享、未入 git，不能作为 asset ref——E2E-CHATLOG-01 同款登记形态）；仓内 e2e/file-live/<slug>.mjs 是 spawnSync 薄壳，.agents 缺失时 exit 127 明确报错、不静默跳过。runtime observeCwd 挂点单测（cwd-observe.test.ts）、file.read etag 读链单测（并入 packages/runtime/test/git-file-bundle.test.ts）与 git 面失效 / 在途共存单测（并入 packages/runtime/src/services/git/git-state-service.test.ts）是默认单测层的 mock 型用例，登记在此只为 watched root 防漏登记（E2E-RT-01 同款），diff 命中即随域单跑。bashtail 枝（F5 / F6）：B1–B6 六条真机薄壳（output-tail-follows-growth / output-final-on-exit / output-watch-lifecycle / running-timer-advances / no-frames-when-drawer-closed / output-lost-state）与 runtime 输出观测单测（OutputFileWatcher + BackgroundTaskService.outputWatch/exit 清理 + handler 两 RPC）登记；权威验收口径见 docs/testing/02-panels-sidebar.md「实时刷新（file:changed）验收口径」小节 B 行。compensate 枝（F8 / F9，C1–C3 真机 + X1 X2 轻量）：C1–C3 三条真机薄壳（focus-compensation / switch-away-zero-reload / drawer-closed-compensation）与 E17 统一补偿入口单测（visible-face-compensation.test.ts）登记；X1 静态无 timer 扫描（node e2e/file-live/x1-static-no-timer.mjs，扫描范围 = 模块族目录级 + 任务根 diff 改动产品源文件单文件级，允许清单仅四行：git-head-watcher 500ms debounce + useFileTree 200ms 过滤防抖 + runtime/src/index.ts remote-config 启动延迟 + core mock sleep 助手）与 X2 帧形状进程内探针（node --import tsx e2e/file-live/x2-frame-shape.mjs，驱动真实 CwdWatcher / OutputFileWatcher + 裸 fs.watch 哨兵验启动期合成事件丢弃）为轻量 case，不进 playwright CI job；权威验收口径见 docs/testing/02-panels-sidebar.md「实时刷新（file:changed）验收口径」小节 C / X 行。"
+    },
+    {
+      "id": "E2E-PIPE-39",
+      "summary": "related-test 派发脚本（scripts/test-related.mjs，tree-plant relatedTestCommand 执行体）：改动文件按包归属 → 逐包 cwd 跑 vitest related --run → 聚合退出码 + related-ok 末行；零用例 / fs-pool 门控文件 warning 可见化；纯函数单测锁定归属 / 分组 / 摘要解析",
+      "scope": [
+        "scripts/test-related.mjs",
+        "scripts/__tests__/test-related.test.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/test-related.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/test-related.test.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "npx vitest run scripts/__tests__/test-related.test.mjs",
+      "owner": "scripts/",
+      "authority": "scripts/test-related.mjs",
+      "note": "R2 态：测试基建（ADR-0190 白名单⑤⑦同族，非运行时机制），不进产品包 / runtime bundle；行为契约（包归属规则 / 聚合退出码 / related-ok 锚 / No test files found 与 integration-fs-pool 门控 warning）定稿于脚本头注释（authority = 脚本本体）。端到端真跑 vitest related 的自检 = realtime-file-refresh acceptance T9（node scripts/test-related.mjs <三文件> → exit 0 + related-ok + 门控 warning），按需手动触发、不进 CI 固定环节。"
+    },
+    {
+      "id": "E2E-BATCH-16",
+      "summary": "workflow 派发成员事实单元层：findRunningMembers 前置核实（绑定命中 + 内存 running 子集；idle / record 不可达 / 未命中排除）+ 同名成员 inFlight fail-fast（并行同名 / resume 重派双成因恢复指引）+ MF-6 record id 三出口透传（成功 / 池获取失败早退 / 引擎死亡 swallow）——L1 单测资产登记防漏",
+      "scope": [
+        "packages/subagent-core/src/execution/service/workflow-dispatch.ts",
+        "packages/subagent-core/src/execution/service/member-reuse-pool.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/workflow-dispatch-member-facts.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "cd packages/subagent-core && pnpm vitest run src/execution/__tests__/workflow-dispatch-member-facts.test.ts",
+      "owner": "packages/subagent-core",
+      "authority": "docs/TEST-STRATEGY.md",
+      "note": "R2 态（按改动范围触发）：pre-commit e2e-map --staged 防漏登记 + on-diff 消费。mock 型 harness（workflow-dispatch-pending-harness + registerMemberRecord 注入式 io），零 mkdtemp 零门控——纯单测池资产。触发条件 = workflow-dispatch 派发链 / 成员复用绑定池任一 diff。断言本质 = resume 前置核实只判内存存活态（磁盘 stale-running 不越权猜测）+ inFlight 同名唯一 fail-fast 零 spawn + record.id 随结果透传（journal step 帧 memberRecordId 数据源）。"
     }
   ]
 }

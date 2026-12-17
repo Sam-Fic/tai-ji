@@ -8,7 +8,7 @@
  * 注：ServerMessage(id) → pending.resolve 的回灌由 features 层 dispatcher 串联（Wave 3）。
  *      mock 模式下不走本域（api/index 切到 mock 门面）。
  */
-import type { SessionSummary, SessionGroup, SessionSurface, SubagentRecord, WorkflowRunRecord, Message, BatchDeleteResult, ServerMessageMap, ThinkingLevel, ImportCandidatesRequest, ImportCandidatesReply, ImportRequest, ImportReply, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SubagentEngineDefaultModelMutationReply, ArchiveSummary, SessionArchiveReply, ResyncReason } from '@taiji/shared'
+import type { SessionSummary, SessionGroup, SessionSurface, SubagentRecord, WorkflowRunRecord, Message, BatchDeleteResult, ServerMessageMap, ThinkingLevel, ImportCandidatesRequest, ImportCandidatesReply, ImportRequest, ImportReply, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SubagentEngineDefaultModelMutationReply, ArchiveSummary, SessionArchiveReply, SessionPurgeArchiveBatchReply, ResyncReason } from '@taiji/shared'
 import { PI_THINKING_LEVELS } from '@taiji/shared'
 import { command } from '../request'
 import { send } from '../../ws-client'
@@ -230,6 +230,16 @@ export function purgeArchive(sessionId: string): Promise<{ sessionId: string; ke
   return command('session.purgeArchive', { sessionId })
 }
 
+/**
+ * 批量彻底删除归档 session（runtime 侧单次扫描定位 + 有限并发 + 广播合并，替代前端
+ * 逐条串行循环）。reply.results 与入参等长等序（重复 id 经 transport 入口去重）：'purged' 含 archive_not_found 幂等达成；
+ * 'failed' 逐条承载 errorCode/errorMessage 不中断整批；archiveCount = 整批收尾后的单次
+ * 扫描计数（角标一次收敛）。
+ */
+export function purgeArchiveBatch(sessionIds: string[]): Promise<SessionPurgeArchiveBatchReply> {
+  return command('session.purgeArchiveBatch', { sessionIds })
+}
+
 /** 拉取归档列表（config.archives；拉为主——打开归档视图时调用，列表 = 归档目录扫描派生） */
 export async function listArchives(): Promise<ArchiveSummary[]> {
   const reply = await command('config.archives', {})
@@ -283,7 +293,12 @@ export function getSubagentStreamState(
   sessionId: string,
   recordId: string,
 ): Promise<ServerMessageMap['session.getSubagentStreamState']> {
-  return command('session.getSubagentStreamState', { sessionId, recordId })
+  return command('session.getSubagentStreamState', {
+    sessionId,
+    // [B4 wire recordId→subagentId 过渡] subagentId 新键 + recordId 旧键同写（同值，旧 runtime 读兼容）
+    subagentId: recordId,
+    recordId,
+  })
 }
 
 /**
@@ -470,8 +485,14 @@ export async function subscribe(
   sessionId: string,
   fromSeq?: number,
   reason?: ResyncReason,
+  opts?: { includeSnapshot?: boolean },
 ): Promise<ServerMessageMap['session.subscribe']> {
-  return command('session.subscribe', { sessionId, fromSeq, reason })
+  return command('session.subscribe', {
+    sessionId,
+    fromSeq,
+    reason,
+    ...(opts?.includeSnapshot !== undefined ? { includeSnapshot: opts.includeSnapshot } : {}),
+  })
 }
 
 /** 以文件序号水位订阅；对话事实按 ordinal 回放。 */
@@ -479,8 +500,14 @@ export async function subscribeByOrdinal(
   sessionId: string,
   fromOrdinal?: number,
   reason?: ResyncReason,
+  opts?: { includeSnapshot?: boolean },
 ): Promise<ServerMessageMap['session.subscribe']> {
-  return command('session.subscribe', { sessionId, fromOrdinal, reason })
+  return command('session.subscribe', {
+    sessionId,
+    fromOrdinal,
+    reason,
+    ...(opts?.includeSnapshot !== undefined ? { includeSnapshot: opts.includeSnapshot } : {}),
+  })
 }
 
 /**

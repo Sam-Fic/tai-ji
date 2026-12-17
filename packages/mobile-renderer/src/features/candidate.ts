@@ -1,13 +1,16 @@
 /**
  * candidate —— `/` 候选状态机（G5，spec §9.2.5/§10.11）。
  *
- * 触发判定（纯函数）：`/` 仅行首触发（空格后不触发——spec §21.2 本轮不实现）；
- * `#` `@` 在行首或空格后触发。
+ * 触发判定（纯函数）：`/` 行首（任意行）触发；`#` `@` 行首或空白后触发。检测输入 =
+ * 光标前文本（caret-based，ComposerInput getTextBeforeCursor → dom-core
+ * textBeforeCursorFromEl；无光标程序化写入由宿主回退全文）——正则语义与桌面 dom-core
+ * 四路触发检测同源，光标在文本中间时检测不再错位。
  * 状态机：closed → open（输入触发符）→ committed（选中回填 token）/ dismissed（Esc）
  * → closed。
  * token 形态（D2 修订）：选中命令/技能 → 输入框插入名称文字；发送时按首字符序列化
  * （`/name` 命令 / `taiji-skill:name` 技能）——badge 纯文字满足 spec 验收字面。
- * 候选数据 = runtime session.getCommands 真实清单 + 会话 + 子代理（动态来源，壳层零写死枚举）。
+ * 候选数据 = runtime session.getCommands 真实清单 + registry 技能 + 会话 + 子代理全量
+ * 记录 + 固定「新建子代理」项（动态来源，壳层零写死枚举）。
  */
 import { computed, ref } from 'vue'
 
@@ -19,25 +22,46 @@ export interface CandidateItem { // oe-exempt:20261207:wip:数据形态接口（
   description?: string
   /** session/subagent 类的稳定 id（session chip 的 sessionId / subagent chip 的 subagentId） */
   id?: string
+  /**
+   * 合成固定项（如「新建子代理…」，桌面 CommandPopover 固定尾项同语义）：query 过滤免疫
+   * （过滤后固定追加，桌面 buildSubagentCandidates 同口径）；行渲染走 pinned 分支
+   * （accent 前景 + 上分隔线 + Plus 图标）。
+   */
+  pinned?: boolean
 }
 
 export type CandidateState = 'closed' | 'open' | 'committed' | 'dismissed'
 
 /**
- * 触发判定：光标处文本是否开启候选、何种符号。
- * 返回 null = 不触发；否则返回触发符号（'/' | '#' | '@'）。
- * `/` 行首（query 起点 0）；`#` `@` 行首或空格后。
+ * 触发判定（光标前片段 → 触发符 + query）：正则语义与桌面 dom-core 四路触发检测同源
+ * （input-dom.ts）：`/` 行首（任意行：段首或 \n 后，桌面 detectSlashTriggerFromEl 的
+ * (?:^|\n)\/ 同形）；`#` `@` 行首或空白后（桌面 (?:^|\s) 同形，含全角空格/NBSP）。
+ * 触发符到光标必须非空白（\S*），自然文本中的 #/@ 不误触发。检测与 query 剥离同源
+ * （同一 pattern 的捕获组即 query，S2-A1 剥符语义回归锚）。
  */
-export function detectTrigger(textUpToCursor: string): '/' | '#' | '@' | null {
-  const lastSpace = Math.max(textUpToCursor.lastIndexOf(' '), textUpToCursor.lastIndexOf('\n'))
-  const tokenStart = lastSpace + 1
-  const first = textUpToCursor[tokenStart]
-  if (first === '/') {
-    // `/` 仅行首（tokenStart === 0）
-    return tokenStart === 0 ? '/' : null
+interface TriggerMatch {
+  trigger: '/' | '#' | '@'
+  query: string
+}
+
+/** 触发 pattern 表（序 = 桌面 onInput 五路检测 slash 先序同位；表即判定序） */
+const TRIGGER_PATTERNS: ReadonlyArray<{ sym: '/' | '#' | '@'; re: RegExp }> = [
+  { sym: '/', re: /(?:^|\n)\/(\S*)$/ },
+  { sym: '#', re: /(?:^|\s)#(\S*)$/ },
+  { sym: '@', re: /(?:^|\s)@(\S*)$/ },
+]
+
+function matchTrigger(textUpToCursor: string): TriggerMatch | null {
+  for (const { sym, re } of TRIGGER_PATTERNS) {
+    const m = re.exec(textUpToCursor)
+    if (m) return { trigger: sym, query: m[1] ?? '' }
   }
-  if (first === '#' || first === '@') return first
   return null
+}
+
+/** 触发符号判定（纯函数入口；query 同源见 matchTrigger） */
+export function detectTrigger(textUpToCursor: string): '/' | '#' | '@' | null {
+  return matchTrigger(textUpToCursor)?.trigger ?? null
 }
 
 function matchesTrigger(kind: CandidateKind, trigger: string): boolean {
@@ -46,11 +70,13 @@ function matchesTrigger(kind: CandidateKind, trigger: string): boolean {
   return kind === 'subagent'
 }
 
-/** 按触发符与输入过滤候选（前缀匹配；空 query = 全量） */
+/** 按触发符与输入过滤候选（前缀匹配；空 query = 全量；pinned 固定项免 query 过滤——
+ *  kind 归属照常限定，桌面 buildSubagentCandidates「过滤后固定尾项」同口径） */
 export function filterCandidates(items: CandidateItem[], trigger: string, query: string): CandidateItem[] {
   const q = query.toLowerCase()
   return items.filter((it) => {
     if (!matchesTrigger(it.kind, trigger)) return false
+    if (it.pinned) return true
     return q === '' || it.name.toLowerCase().startsWith(q)
   })
 }
@@ -90,22 +116,22 @@ export function useCandidate(itemsRef: { value: CandidateItem[] }) {
 
   /** 输入变化驱动（浮层 onInputChange 调用）：按光标前文本判定开/关/刷新 */
   function onInputChanged(textUpToCursor: string): void {
-    const detected = detectTrigger(textUpToCursor)
+    const detected = matchTrigger(textUpToCursor)
     if (detected === null) {
       if (state.value === 'open') transitionTo('closed')
       return
     }
-    const lastSpace = Math.max(textUpToCursor.lastIndexOf(' '), textUpToCursor.lastIndexOf('\n'))
-    if (state.value !== 'open' || trigger.value !== detected) {
+    if (state.value !== 'open' || trigger.value !== detected.trigger) {
       transitionTo('open')
-      trigger.value = detected
-      query.value = ''
+      trigger.value = detected.trigger
+      query.value = detected.query
       highlighted.value = 0
     } else {
-      // query 剥触发符（S2-A1）：编辑器文本里 token = 触发符 + 输入（'/co'）——过滤
-      // 面向候选名（'compact' 前缀匹配），query 必须只含输入段；含触发符时 startsWith
-      // 恒 miss → 输入第二字符起候选恒空（2026-12-07 s2 修剪 A1 实跑实证）。
-      query.value = textUpToCursor.slice(lastSpace + 1 + detected.length)
+      // query 与检测同源（同一 pattern 捕获组，S2-A1 剥符语义回归锚）：编辑器文本里
+      // token = 触发符 + 输入（'/co'）——过滤面向候选名（'compact' 前缀匹配），query
+      // 必须只含输入段；含触发符时 startsWith 恒 miss → 输入第二字符起候选恒空
+      //（2026-12-07 s2 修剪 A1 实跑实证）。
+      query.value = detected.query
       if (highlighted.value >= filtered.value.length) highlighted.value = 0
     }
   }

@@ -33,7 +33,7 @@ import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { createPinia, setActivePinia } from 'pinia'
-import { getDeliveryProjectionRef } from '@taiji/core'
+import { replaceDeliveryProjection, resetDeliveryProjectionForTest } from '@taiji/core'
 import type { DeliveryFrameEntry } from '@taiji/core'
 import zhPanel from '@taiji/ui/locale/zh-CN/panel'
 import enPanel from '@taiji/ui/locale/en-US/panel'
@@ -43,13 +43,11 @@ const apiMock = vi.hoisted(() => ({
   streamSubscribe: vi.fn(() => () => {}),
 }))
 
-/** 投递派生视图注入助手：副文案 count 口径测试直接写 core 派生视图 ref（帧消费链路由 core useChat 的
- *  session.delivery handler 承担，本组件只读派生视图——单源化后已无本地队列 mock 面）。 */
+/** 投递派生视图注入助手：副文案 count 口径测试直接写 core 派生视图（帧消费链路由 core useChat 的
+ *  session.delivery handler 承担，本组件只读派生视图——单源化后已无本地队列 mock 面）。
+ *  W3 单键隔离迁移后写口 = replaceDeliveryProjection（KeyedShallowMap 单键写，读口 value 引用恒定）。 */
 function setProjection(sid: string, entries: DeliveryFrameEntry[]): void {
-  const ref = getDeliveryProjectionRef()
-  const next = new Map(ref.value)
-  next.set(sid, entries)
-  ref.value = next
+  replaceDeliveryProjection(sid, entries)
 }
 
 vi.mock('@/api', () => ({ project: { load: vi.fn().mockResolvedValue({ projects: [], activeProjectId: '' }) },
@@ -108,8 +106,8 @@ async function mountStrip(opts: {
 beforeEach(() => {
   setActivePinia(createPinia())
   resetForkNoticeFeed()
-  // 派生视图是模块级 ref（跨用例共享），逐用例显式重置（新 Map = 无条目）
-  getDeliveryProjectionRef().value = new Map()
+  // 派生视图是模块级 KeyedShallowMap 单例（跨用例共享），逐用例显式重置（清空全部分区）
+  resetDeliveryProjectionForTest()
 })
 
 

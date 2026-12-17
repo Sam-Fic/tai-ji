@@ -389,7 +389,7 @@ describe('mapReasonToStatus（reason→status 落盘契约权威单点，D10）'
   })
 
   it('三组词表外字面量显式映射（§3.3.6：不再直落 default）', () => {
-    // markRoundIdle 轮终注销字面量（历史口径显式化——新写入方退役该字面量）
+    // settleRound 轮终注销字面量（历史口径显式化——新写入方退役该字面量）
     expect(mapReasonToStatus('running')).toBe('completed')
     // doFinalize 编排性收尾
     expect(mapReasonToStatus('closed')).toBe('cancelled')
@@ -402,6 +402,16 @@ describe('mapReasonToStatus（reason→status 落盘契约权威单点，D10）'
     expect(mapReasonToStatus('user-close')).toBe('cancelled')
     // gc 通用终态无专属语义 → unknown（诚实缺省）
     expect(mapReasonToStatus('gc')).toBe('unknown')
+  })
+
+  it('workflow2 终局注销族逐项映射（engine 恒发 workflow:<WorkflowSettlementOutcome>，不得落 unknown）', () => {
+    // 四个值缺一即静默落 unknown：已完成的工作流在托盘/pending 侧被读成「不可判读」。
+    expect(mapReasonToStatus('workflow:done')).toBe('completed')
+    // partially_succeeded = 跑到自身终局且有部分交付 → completed（失败细节由终局
+    // 通知 details.outcome 承担，不把整轮误报成 failed）
+    expect(mapReasonToStatus('workflow:partially_succeeded')).toBe('completed')
+    expect(mapReasonToStatus('workflow:failed')).toBe('failed')
+    expect(mapReasonToStatus('workflow:cancelled')).toBe('cancelled')
   })
 })
 
@@ -441,7 +451,7 @@ describe('SettlementReason 结清枚举（subagent-observability §3.3.6 新权�
   })
 
   it('三组词表外字面量的结清解析（§3.3.6 处置语义）', () => {
-    // markRoundIdle "running"：轮终注销簿记不载成败事实 → no_result（无事实可依）
+    // settleRound "running"：轮终注销簿记不载成败事实 → no_result（无事实可依）
     expect(resolveSettlementReason('running')).toBe('no_result')
     // doFinalize "closed"：编排性收尾 → cancelled
     expect(resolveSettlementReason('closed')).toBe('cancelled')
@@ -457,6 +467,13 @@ describe('SettlementReason 结清枚举（subagent-observability §3.3.6 新权�
   it('词表外 reason 结清解析回填 unknown（fail-visible）', () => {
     expect(resolveSettlementReason('some-future-reason')).toBe('unknown')
     expect(resolveSettlementReason('')).toBe('unknown')
+  })
+
+  it('workflow2 终局注销族的结清解析（与 status 通道同语义）', () => {
+    expect(resolveSettlementReason('workflow:done')).toBe('completed')
+    expect(resolveSettlementReason('workflow:partially_succeeded')).toBe('completed')
+    expect(resolveSettlementReason('workflow:failed')).toBe('failed')
+    expect(resolveSettlementReason('workflow:cancelled')).toBe('cancelled')
   })
 
   it('两通道键集对拍：结清解析表键集 = legacy reason 键集 ∪ 结清五值同名键（结构性防漏登记）', () => {

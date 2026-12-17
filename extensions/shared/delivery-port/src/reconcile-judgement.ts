@@ -3,17 +3,16 @@
 // 对账补投判据的共享纯函数层（completion-signal-delivery D2 三重事实判据骨架 +
 // 投递日志幂等键提取）——无 I/O、无 pi 依赖。原角色载体 = base-tool-enhance
 // background/notify-reconcile-judgement.ts（u1 抽出的「跨域共享语义落点」）；
-// 判据链曾以「域侧同构落位 + 真值表测试逐行对拍」形态在 bash / session-manager /
-// subagent-workflow 三域各持物理副本（subagent-core 受 core ← extensions 依赖
-// 方向红线不能反向共享，第四域仍为同构落位——见 execution/notify/notify-reconcile.ts
-// 文件头），本文件是四域判据链收编进三方共同依赖包后的单源：骨架真值组合与幂等键
+// 判据链曾以「域侧同构落位 + 真值表测试逐行对拍」形态在 bash / session-manager
+// 两域各持物理副本（subagent-core 受 core ← extensions 依赖方向红线不能反向共享，
+// 第三域仍为同构落位——见 execution/notify/notify-reconcile.ts
+// 文件头），本文件是多域判据链收编进三方共同依赖包后的单源：骨架真值组合与幂等键
 // 提取各只此一份，域侧只留「域事实 → 布尔」映射，真值表测试随迁本包单点锁定
 // （reconcile-judgement.test.ts），域侧逐行对拍的人工同步义务退役。
 //
 // 域侧消费形态（调用方判定好的事实布尔进骨架；骨架零 I/O）：bash 域 =
 // pending-reconcile.ts registryFacts（registry 条目）；session-manager 域 =
-// notify-reconcile.ts 预检 + reconcileOneManagedCandidate；workflow 域 =
-// workflow-notify-reconcile.ts reconcileOneCandidate；subagent-core 域 = 世代
+// notify-reconcile.ts 预检 + reconcileOneManagedCandidate；subagent-core 域 = 世代
 // 匹配变体（本包不可达，同构锚定）。排除位语义随域参数化（「主路径不发者排除」
 // 原理，D5 裁决同源），判据演化不产生第二套真值组合。
 
@@ -28,7 +27,7 @@ import {
 } from "./journal.ts";
 
 /** 三重事实判据的输入（调用方在域内完成事实源映射后传入；骨架零 I/O）。 */
-export interface ReconcileNotifyFacts { // oe-exempt:20261102:framework:port 契约层判据输入形状，域侧以对象字面量消费、无 implements 变体（四域判据链已收编本包单源）
+export interface ReconcileNotifyFacts { // oe-exempt:20261102:framework:port 契约层判据输入形状，域侧以对象字面量消费、无 implements 变体（多域判据链已收编本包单源）
 	/** 事实一：任务/记录已终态（域事实源判定——bash 域 = registry 终态枚举成员）。 */
 	isTerminal: boolean;
 	/**

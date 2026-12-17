@@ -1647,7 +1647,9 @@ describe('E. purgeArchive 挂点（tombstone 同段次序、cascade 之前；LRU
         rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
       },
       invalidateScanCache: () => {},
-      broadcastSessionList: () => {},
+      notifySessionRemoved: () => {},
+      notifySessionChanged: () => {},
+      notifyArchivesMeta: () => {},
       getSessionSummary: () => undefined,
       warn: () => {},
     }, {

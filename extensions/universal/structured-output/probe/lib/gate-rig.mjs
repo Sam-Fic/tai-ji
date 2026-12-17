@@ -148,7 +148,6 @@ export async function assembleGateRig({ schemaJson, notifyUnavailable = false })
 		slotQuery: getActiveBackgroundTaskQuery,
 		spawnTask: (opts) =>
 			spawnBackgroundTask({
-				maxConcurrent: 8,
 				...opts,
 			}),
 		clearTaskStore: clearTaskStoreForTest,

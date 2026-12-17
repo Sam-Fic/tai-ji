@@ -10,13 +10,14 @@ import { nextTick, ref } from 'vue';
 // ======================================================================
 
 // vi.hoisted：mock 工厂被 hoist 到 import 前，工厂内引用的变量须经 vi.hoisted 创建
-const { mockGetState, mockDisconnect, mockInitConnection, mockResetSuppression, mockOnGoingAway } =
+const { mockGetState, mockDisconnect, mockInitConnection, mockResetSuppression, mockOnGoingAway, mockGetLastCloseCode } =
   vi.hoisted(() => ({
     mockGetState: vi.fn(),
     mockDisconnect: vi.fn(),
     mockInitConnection: vi.fn(),
     mockResetSuppression: vi.fn(),
     mockOnGoingAway: vi.fn(),
+    mockGetLastCloseCode: vi.fn((): number | null => null),
   }))
 
 // 簇内并集 mock（connection-view 连接编排出口 + new-task 创建流出口同表覆写；
@@ -30,12 +31,14 @@ vi.mock('@taiji/core', async (importOriginal) => {
     initConnection: mockInitConnection,
     resetAuthRejectionSuppression: mockResetSuppression,
     onGoingAway: mockOnGoingAway,
+    // failed 页提示行分流的关闭事实读取面（failed 迁移沿快照消费）
+    getLastCloseCode: mockGetLastCloseCode,
     createSessionFlow: mockCreateSessionFlow,
     createUseChat: (deps: UseChatDeps) => ({ ...actual.createUseChat(deps), send: mockSend }),
   }
 })
 
-import { connectionBannerI18nKey, hasConnectedOnce, notifyAuthRejected, notifyTokenInputRequired, runtimeRestarting, setupConnectionView, shellConnectionState, submitRemoteToken, tokenSubmit, } from '../shell/connection-view';
+import { connectionBannerI18nKey, failedHintI18nKey, hasConnectedOnce, notifyAuthRejected, notifyTokenInputRequired, retryConnection, retryInFlight, runtimeRestarting, setupConnectionView, shellConnectionState, submitRemoteToken, tokenSubmit, } from '../shell/connection-view';
 // 本地可写连接态（readonly 形态差异不影响 watch：两者都按 .value 替换触发）
 const coreState = ref<ConnectionState>('disconnected')
 mockGetState.mockImplementation(() => coreState)
@@ -190,6 +193,90 @@ describe('submitRemoteToken 提交编排（TokenInputView 提交路径，含 cat
     await submitRemoteToken('tok-retry')
     // 编排提交成功 ≠ 提交中收尾：auth 结果（connected / 拒绝）异步落地时才收尾
     expect(tokenSubmit.value).toEqual({ submitting: true, error: null })
+  })
+})
+
+describe('retryConnection 编排（shell-failed-retry 与 submitRemoteToken 共用骨架）', () => {
+  beforeEach(() => {
+    retryInFlight.value = false
+    mockResetSuppression.mockClear()
+    mockDisconnect.mockClear()
+    mockInitConnection.mockReset()
+    mockInitConnection.mockResolvedValue(undefined)
+  })
+
+  it('编排序：抑制位复位 → disconnect → initConnection；完成归位 retryInFlight=false', async () => {
+    const order: string[] = []
+    mockResetSuppression.mockImplementation(() => {
+      order.push('reset')
+    })
+    mockDisconnect.mockImplementation(() => {
+      order.push('disconnect')
+    })
+    mockInitConnection.mockImplementation(async () => {
+      order.push('init')
+    })
+
+    await retryConnection()
+
+    expect(order).toEqual(['reset', 'disconnect', 'init'])
+    expect(retryInFlight.value).toBe(false)
+  })
+
+  it('防连点：编排进行中（initConnection 未决）重复调用 no-op，initConnection 只调一次', async () => {
+    let resolveInit!: () => void
+    mockInitConnection.mockImplementation(
+      () => new Promise<void>((resolve) => {
+        resolveInit = resolve
+      }),
+    )
+
+    const first = retryConnection()
+    expect(retryInFlight.value).toBe(true)
+    await retryConnection() // in-flight → no-op
+
+    resolveInit()
+    await first
+    expect(mockInitConnection).toHaveBeenCalledTimes(1)
+    expect(retryInFlight.value).toBe(false)
+  })
+
+  it('initConnection 抛错：向调用方传播（token 路径转 error / 按钮路径 catch），retryInFlight 复位', async () => {
+    mockInitConnection.mockRejectedValueOnce(new Error('resolve failed'))
+    await expect(retryConnection()).rejects.toThrow('resolve failed')
+    expect(retryInFlight.value).toBe(false)
+  })
+})
+
+describe('failed 页提示行分流（failedHintI18nKey，close code 迁移沿快照）', () => {
+  beforeEach(() => {
+    coreState.value = 'disconnected'
+    mockGetLastCloseCode.mockReset()
+    mockGetLastCloseCode.mockReturnValue(null)
+  })
+
+  it('无关闭事实（网络断 1006 / mock 桩无事件）：failed → 通用指引文案', async () => {
+    await toCoreState('failed')
+    expect(failedHintI18nKey.value).toBe('mobile.connectionFailedHint')
+  })
+
+  it('1001（计划内关停）→ restarting 语义文案；connected 归位后再 failed 重新快照', async () => {
+    mockGetLastCloseCode.mockReturnValue(1001)
+    await toCoreState('failed')
+    expect(failedHintI18nKey.value).toBe('mobile.failedRestarting')
+
+    // connected 收尾清快照；再次 failed 时按当时模块事实重新快照（生产侧 connect 已清零，
+    // mock 保持 1001 模拟「又一次 1001 关闭」）
+    await toCoreState('connected')
+    mockGetLastCloseCode.mockReturnValue(null)
+    await toCoreState('failed')
+    expect(failedHintI18nKey.value).toBe('mobile.connectionFailedHint')
+  })
+
+  it('1008（策略性关闭：主机关闭远程访问 / 凭据失效）→ 专用文案', async () => {
+    mockGetLastCloseCode.mockReturnValue(1008)
+    await toCoreState('failed')
+    expect(failedHintI18nKey.value).toBe('mobile.failedHostClosed')
   })
 })
 

@@ -757,8 +757,9 @@ describe('zcode 镜像纳入实例（G10 / zcode-mirror 枝：按 id 1:1，实�
     // 编排层解析判定（与 pi 桥同一单点）：畸形条目（非对象 / id 缺失）= malformed，该实例不进镜像；查无 id 丢弃 → 全部丢弃视同缺省
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      expect(resolveInstanceModels(inst('anthropic-2', 'anthropic', { models: [{ name: 'no id' }] }), BASE_MODELS).state).toBe('malformed')
-      expect(resolveInstanceModels(inst('anthropic-2', 'anthropic', { models: [{ id: 'ghost' }] }), BASE_MODELS)).toEqual({
+      // 第三参（继承集）必传：镜像场景折叠集 = 继承集 = 同一 base 清单（resolveInstanceModels 无缺省）
+      expect(resolveInstanceModels(inst('anthropic-2', 'anthropic', { models: [{ name: 'no id' }] }), BASE_MODELS, BASE_MODELS).state).toBe('malformed')
+      expect(resolveInstanceModels(inst('anthropic-2', 'anthropic', { models: [{ id: 'ghost' }] }), BASE_MODELS, BASE_MODELS)).toEqual({
         state: 'inherit',
         models: [...BASE_MODELS],
       })

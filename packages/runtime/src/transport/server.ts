@@ -38,7 +38,8 @@ import type { MessageManageService } from '../services/session/message-manage-se
 import type { ClaimLedger } from '../services/session/notify-claims.js'
 import { ExtensionTimeoutManager } from '../services/extension-timeout-manager.js'
 import type { PendingUIRequest, PendingUIRequestResolved } from '../services/extension-timeout-manager.js'
-import { ConnectionManager, type ConnectionManagerOptions } from './connection-manager.js'
+import { ConnectionManager, type ConnectionManagerOptions, type ArtifactHttpHandler } from './connection-manager.js'
+import type { ArtifactService } from '../services/artifact-service.js'
 import { ServerMessageBroker } from './message-broker.js'
 import { SettingsMessageHandler } from './settings-message-handler.js'
 import { SessionMessageHandler } from './session-message-handler.js'
@@ -73,6 +74,7 @@ import type { QuotaService } from '../services/quota-service.js'
 // type-only：实例由组合根构造（deps 注入 quotaService/configService/sessionService），
 // 经 setServices optional 注入两处 ctx 钩子触发点（①routes 保存/删除 ②绑定路由）。
 import type { AggregationQuotaRefresher } from '../services/aggregation-quota-refresher.js'
+import type { SessionSummaryPublisher, SessionRemoveReason } from '../services/session/session-summary-publisher.js'
 import type { TtsService } from '../services/tts-service.js'
 import type { IProviderCredentialResolver } from '../services/ports/provider-credential-resolver.js'
 import type { IModelConnectionTester } from '../services/ports/model-connection-tester.js'
@@ -98,6 +100,13 @@ export interface RuntimeServerOptionalServices {
   plugin?: IPluginService
   git?: GitService
   file?: FileService
+  /**
+   * cwd 观测挂点（realtime-file-refresh 设计实体 E4）：file.tree / file.tree.expand / file.read /
+   * git.status 的 handler 把 service 解析出的 cwd 经回调交给本挂点（幂等；组合根直接调 observe，
+   * 同一次 RPC 不再二次定位 session→cwd）。可选：缺省 = 不观测（存量测试装配零变化）。watcher 是读路径旁路，
+   * 挂点内部不抛（构造失败在 CwdWatcher 内 warn 收窄）。
+   */
+  observeCwd?: (sessionId: string, cwd: string) => void
   workspace?: WorkspaceService
   appInfo?: { appVersion: string; piVersion: string }
   skillRegistry?: SkillRegistry
@@ -114,6 +123,13 @@ export interface RuntimeServerOptionalServices {
   aggregationQuotaRefresher?: AggregationQuotaRefresher
   /** 语音合成朗读编排服务（ai-voice-tts 设计 §7.4）：tts.getConfig/configure/speak/getCapabilities 路由依赖。可选：未注入时该批 case 落 unknown_type。 */
   tts?: TtsService
+  /**
+   * 产物归属服务（remote-host-parity E2/E4）：ArtifactService 单实例——三消费面共用：
+   * ① ArtifactMessageHandler（artifact.ticket RPC 签发）；② server onDisconnect 的
+   * 连接撤销；③ 组合根 createArtifactHttpHandler 的端点鉴权/归属校验。可选（存量测试
+   * 装配缺省 = artifact.ticket 落 unknown_type、端点不注入）。
+   */
+  artifact?: ArtifactService
   handoff?: HandoffService
   preset?: PresetService
   auth?: IAuthService
@@ -153,6 +169,13 @@ export interface RuntimeServerOptionalServices {
    * 可选：未注入时四 case 报 archive_unsupported（组合根恒注入；缺省服务存量测试装配）。
    */
   archive?: ArchiveService
+  /**
+   * 摘要投影与增量发布单点（E 程序 G2 方案 B）：session.message-handler 触发点
+   * （create/restore/fork/delete/deleteByCwd/rename/setProject/import）、session-manager
+   * 受理、pendingUi 四口（N2）的 upsert/removed 出口。可选：未注入时各边沿 no-op
+   * （测试装配零变化；组合根恒注入）。
+   */
+  summaryPublisher?: SessionSummaryPublisher
   /**
    * message_manage 能力层（v13.1 E 档，组合根 createMessageManageService 构造后注入）：
    * SessionManagerHandler manage action 的执行体。可选 = 停用象限（缺席时 manage
@@ -222,6 +245,8 @@ export class RuntimeServer implements IMessageBroker {
    * （archiveCount 角标）、sessionHandler ctx（三 RPC）、sessionManagerHandler（archive action
    * 执行体，session-manager-archive-delete U3）。 */
   private archiveService?: ArchiveService
+  /** 摘要投影与增量发布单点（E 程序；setServices 注入，各边沿闭包动态读）。 */
+  private summaryPublisher?: SessionSummaryPublisher
   /**
    * MessageBus 单例（wave:runtime-wiring）：注入到 SessionMessageHandler ctx，
    * 供 session.subscribe/unsubscribe RPC 注册/取消订阅。ws 断开时 onDisconnect 回调调
@@ -240,6 +265,12 @@ export class RuntimeServer implements IMessageBroker {
   private sessionManagerHandler!: SessionManagerHandler
   /** problem-solve-canvas U3：canvas transport handler（CanvasService 由 canvas-assembly 构造并被 handler 持有）。 */
   private canvasHandler!: CanvasMessageHandler
+  /** 产物归属服务（remote-host-parity E2）：optional.artifact 注入（见 RuntimeServerOptionalServices.artifact）。 */
+  private artifactService?: ArtifactService
+  /** 产物端点票据的 ws→连接标识映射（WeakMap：随连接对象消亡，无需显式删）。 */
+  private readonly artifactConnectionIds = new WeakMap<WsType, string>()
+  /** 产物端点连接标识序号（artifactConnectionIdOf 的分配器）。 */
+  private artifactConnectionSeq = 0
 
   /**
    * D1: 中央分发表。此前是 55 行 switch，每个 case 纯转发、零逻辑。
@@ -267,7 +298,13 @@ export class RuntimeServer implements IMessageBroker {
       onConnect: (ws) => this.broker.sendInitialState(ws),
       onMessage: (msg, ws) => this.handleMessage(msg, ws),
       sendError: (ws, code, message, id, details) => this.broker.sendError(ws, code, message, id, details),
-      onDisconnect: (ws) => this.messageBus?.unsubscribeAll(ws as unknown as import('../services/message-bus/types.js').BusClient),
+      onDisconnect: (ws) => {
+        // 产物票据撤销（remote-host-parity E4）：WS 断开即撤销该连接签发的全部票据——
+        // ConnectionManager 的 handleClose（authed 分支）→ 本回调，是连接生命周期的
+        // 单点收口；票据签发必在 authed 之后，撤销覆盖完整。
+        if (this.artifactService) this.artifactService.revokeConnection(this.artifactConnectionIdOf(ws))
+        this.messageBus?.unsubscribeAll(ws as unknown as import('../services/message-bus/types.js').BusClient)
+      },
     }, authToken, cmOptions)
   }
 
@@ -296,13 +333,14 @@ export class RuntimeServer implements IMessageBroker {
   private assignServices(session: ISessionService, config: IConfigService, model: IModelService, optional: RuntimeServerOptionalServices): void {
     // genStats（composer-gen-stats D4）：恢复路径 RPC 路由依赖（sessionHandler ctx 读
     // this.genStatsService）；其余可选服务由 assembleOptionalHandlers 按域自行解构。
-    const { extension, plugin, git, file, skillRegistry, handoff, importService, genStats, zcodeProviderMirrorSync, archive } = optional
+    const { extension, plugin, git, file, skillRegistry, handoff, importService, genStats, zcodeProviderMirrorSync, archive, summaryPublisher, artifact } = optional
     this.zcodeProviderMirrorSync = zcodeProviderMirrorSync
     this.gitService = git
     this.fileService = file
     this.handoffService = handoff
     this.genStatsService = genStats
     this.archiveService = archive
+    this.summaryPublisher = summaryPublisher
     this.sessionService = session
     // D6a（integrity-hardening §3.6）：挂起 UI 请求的汇聚清理。extensionTimeoutMgr 的
     // per-session 残留（pendingRequests / session 跟踪）此前只在
@@ -330,6 +368,7 @@ export class RuntimeServer implements IMessageBroker {
     this.modelService = model
     this.skillRegistry = skillRegistry
     this.importService = importService
+    this.artifactService = artifact
     if (extension) this.extensionService = extension
     if (plugin) this.pluginService = plugin
     //（wave:perf-w09 接口收敛）plugin.setMessageBus 的 wire 已归位组合根（index.ts，
@@ -450,10 +489,28 @@ export class RuntimeServer implements IMessageBroker {
       // wave:runtime-wiring：注入 MessageBus 供 session.subscribe/unsubscribe RPC 用。
       messageBus: this.messageBus,
       nextPushId: () => this.broker.nextPushId(),
-      broadcastSessionList: () => this.broker.broadcastSessionList(),
+      // [E 程序 G2] 触发点边沿改走摘要增量通道（publisher 单点投影 + 逐字段 diff 无变化
+      // 不发；旧 config.sessions 整表广播面已随 Phase 2 双壳消费就绪退役）。
+      notifySessionChanged: (sessionId: string) => {
+        this.summaryPublisher?.notifySessionChanged(sessionId, 'structural')
+      },
+      notifySessionRemoved: (sessionId: string, reason: SessionRemoveReason, archiveCount?: number) => {
+        this.summaryPublisher?.notifySessionRemoved(sessionId, reason, archiveCount)
+      },
+      notifySessionsRemoved: (sessionIds: readonly string[], reason: SessionRemoveReason) => {
+        this.summaryPublisher?.notifySessionsRemoved(sessionIds, reason)
+      },
       broadcast: (msg) => this.broker.broadcast(msg),
       invalidatePendingUiRequests: (sid: string, reason: string) => {
         this.invalidatePendingUiRequests(sid, reason)
+      },
+      // 挂起 UI 请求 requestId 快照（fix-mobile-ask-user）：session.subscribe 回放的 extension.dialog
+      // 帧过滤数据源（薄委托 getPendingRequests 非破坏性只读，同 getPendingUiRequests 形态）——
+      // 作答只摘挂起表不发已作答帧，回放按挂起表判定 dialog 帧去留（单一事实源）。
+      extensionPendingRequestIds: (sid: string) => {
+        const ids = new Set<string>()
+        for (const req of this.extensionTimeoutMgr.getPendingRequests(sid)) ids.add(req.requestId)
+        return ids
       },
     })
     this.routableHandlers = assembleRoutableHandlers({
@@ -464,12 +521,40 @@ export class RuntimeServer implements IMessageBroker {
       pluginService: this.pluginService,
       gitService: this.gitService,
       fileService: this.fileService,
+      // 产物域（remote-host-parity E5）：ArtifactService 实例与 ws 连接标识分配器透传
+      // assembleFeatureHandlers（ArtifactMessageHandler 装配依赖）。
+      artifactService: this.artifactService,
+      artifactConnectionId: (ws) => this.artifactConnectionIdOf(ws),
       messageBus: this.messageBus,
       extensionTimeoutMgr: this.extensionTimeoutMgr,
+      clearExtensionTimeout: (requestId) => this.clearExtensionTimeout(requestId),
       nextPushId: () => this.broker.nextPushId(),
       broadcast: (msg) => this.broker.broadcast(msg),
       broadcastProviderList: () => this.broker.broadcastProviderList(),
     })
+  }
+
+  /**
+   * ws → 稳定连接标识（remote-host-parity E4）：ArtifactMessageHandler 签发时绑定 +
+   * onDisconnect 撤销时索引，两侧同 key。WeakMap get-or-create：首次见该 ws 分配序号 id。
+   */
+  private artifactConnectionIdOf(ws: WsType): string {
+    let id = this.artifactConnectionIds.get(ws)
+    if (id === undefined) {
+      this.artifactConnectionSeq += 1
+      id = `artifact-conn-${this.artifactConnectionSeq}`
+      this.artifactConnectionIds.set(ws, id)
+    }
+    return id
+  }
+
+  /**
+   * 组合根回填产物端点 handler（remote-host-parity E3）：ArtifactService 构造后调用
+   *（sessionService 依赖在 RuntimeServer 构造期不可得，注入走 setter；server.start 前
+   * 回填完成，无请求处理窗口）。透传 ConnectionManager.setArtifactHandler。
+   */
+  setArtifactHttpHandler(handler: ArtifactHttpHandler): void {
+    this.conn.setArtifactHandler(handler)
   }
 
   /** SessionManagerHandler：agent-managed session 请求处理（select 通道 + SESSION_MANAGER_MARKER）。 */
@@ -504,8 +589,16 @@ export class RuntimeServer implements IMessageBroker {
         // `?.` 缺失分支（client 不在）显式归 false 计入 respond 失败（watch 回执 → orphaned）。
         return this.sessionService.getRpcClient(sessionId)?.sendExtensionUiResponse(requestId, response, method) ?? false
       },
-      broadcastSessionList: () => {
-        this.broker.broadcastSessionList()
+      // [E 程序触发点 #9] agent-managed create 的摘要增量 upsert（publisher diff 无变化零帧；
+      // 旧整表广播面已随 Phase 2 双壳消费就绪退役）。失败不阻断 create
+      // 结果（推补充通道 best-effort，ADR-0097）。
+      notifySessionChanged: (sessionId: string) => {
+        try {
+          this.summaryPublisher?.notifySessionChanged(sessionId, 'structural')
+        } catch (e) {
+          // best-effort：摘要广播是推补充通道（ADR-0097），失败仅留痕，不阻断 create 结果。
+          console.warn('[session-manager] notifySessionChanged failed:', toErrorMessage(e))
+        }
       },
       // notify-once U3：债权状态机透传（缺席 = 停用象限，见 SessionManagerHandlerOptions.claims）
       claims,
@@ -543,11 +636,6 @@ export class RuntimeServer implements IMessageBroker {
   sendError(ws: WsType, code: string, message: string, id?: string, details?: ErrorDetails): void {
     this.broker.sendError(ws, code, message, id, details)
   }
-  /**
-   * fast-handoff（BLOCKER 2 / WARNING nextPushId）：暴露 broker 的 broadcast helper / push id 生成器，
-   * 供 index.ts 注入到 HandoffService（与 session-message-handler 的 create/fork/delete/rename 一致）。
-   */
-  broadcastSessionList(): void { this.broker.broadcastSessionList() }
   /** remote-config 域 1（provider 模型合并写盘）变化广播，组合根启动拉取消费。 */
   broadcastProviderList(): void { this.broker.broadcastProviderList() }
   /**
@@ -630,6 +718,12 @@ export class RuntimeServer implements IMessageBroker {
   }
 
   // ── Extension UI request lifecycle delegation ─────────────────────
+  //
+  // [E 程序 N2] 挂起表四写口尾部挂摘要增量 upsert（pendingUiRequests 计数边沿——修后台
+  // 会话权限待答不亮，G4）：registerRequest(0→1) / removeRequest(→0) / clearForSession(→0)
+  // / invalidatePendingForSession(→0)。publisher 内建逐字段 diff：计数不变的边沿零帧；
+  // per-notify 异常隔离在 publisher 内，不影响挂起表本体语义。publisher 未注入（测试装
+  // 配）= no-op。
 
   registerExtensionTimeout(sessionId: string, requestId: string, method: string, payload: Record<string, unknown>): void {
     // 挂起单表登记（D-B2-2：session 跟踪 + pending 缓存合一 entry，一次登记）：
@@ -637,14 +731,20 @@ export class RuntimeServer implements IMessageBroker {
     // clearExtensionTimeoutsForSession 统一清理；缓存的 pending 请求在 session 重新
     // 激活时推送
     this.extensionTimeoutMgr.registerRequest(sessionId, requestId, method, payload)
+    this.summaryPublisher?.notifySessionChanged(sessionId, 'pending-ui')
   }
 
   clearExtensionTimeout(requestId: string): void {
-    this.extensionTimeoutMgr.removeRequest(requestId)
+    const removed = this.extensionTimeoutMgr.removeRequest(requestId)
+    // N2 respond 口：摘除命中才发（miss = 幂等重复应答，计数未变）。
+    if (removed !== undefined) {
+      this.summaryPublisher?.notifySessionChanged(removed.sessionId, 'pending-ui')
+    }
   }
 
   clearExtensionTimeoutsForSession(sessionId: string): void {
     this.extensionTimeoutMgr.clearForSession(sessionId)
+    this.summaryPublisher?.notifySessionChanged(sessionId, 'pending-ui')
   }
 
   /**
@@ -683,6 +783,11 @@ export class RuntimeServer implements IMessageBroker {
           `[server] extension:requestsInvalidated not delivered: sessionId=${sessionId} invalidated=${invalidated.length} reason=${reason} — message bus not wired, invalidation frame dropped (expected always-injected by composition root; investigate wiring order)`,
         )
       }
+    }
+    // [E 程序 N2 第四口] 失效边沿的摘要增量 upsert（挂起表已清 → 计数回落 0；空清单
+    // 不发——publisher diff 也恒空，显式跳过省一次 build）。
+    if (invalidated.length > 0) {
+      this.summaryPublisher?.notifySessionChanged(sessionId, 'pending-ui')
     }
     return invalidated
   }

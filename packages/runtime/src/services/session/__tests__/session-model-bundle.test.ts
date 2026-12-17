@@ -17,7 +17,7 @@ import { isModelInRegistry, providerHasCredential } from '../session-model-guard
 import type { SessionReplicatedStates } from '../session-state-projection.js';
 import type { IManagedSessionView, ScannedSession } from '../types.js';
 import { type ProviderId, type SessionSummary, PRESET_FALLBACK_ENV_KEYS } from '@taiji/shared';
-import { RECORD_EVENTS_SUFFIX, RUN_EVENTS_SUFFIX, getSubagentRecordsDir, recordEventsPath } from '@zhushanwen/subagent-core';
+import { RECORD_EVENTS_SUFFIX, getSubagentRecordsDir, recordEventsPath } from '@zhushanwen/subagent-core';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -689,10 +689,10 @@ function overrideEvent(seq: number, provider: string, modelId: string, thinkingL
 }
 
 
-/** run journal 写入口（行 = run 事件帧；parser 逐行独立，无头行形态）。 */
+/** run journal 写入口（行 = workflow2 事件帧；parser 逐行独立，无头行形态；<runId>.jsonl 新格式单源）。 */
 function writeRunJournal(runsDir: string, runId: string, lines: Array<Record<string, unknown>>): string {
   mkdirSync(runsDir, { recursive: true })
-  const filePath = join(runsDir, `${runId}${RUN_EVENTS_SUFFIX}`)
+  const filePath = join(runsDir, `${runId}.jsonl`)
   writeFileSync(filePath, lines.map((l) => JSON.stringify(l)).join('\n') + '\n')
   return filePath
 }
@@ -771,13 +771,21 @@ describe('getRecordOverride — chat 域记录覆盖查询', () => {
   })
 })
 describe('getRunOverride — run 域 journal 覆盖查询', () => {
-  it('journal 覆盖帧在场 → wire 状态（session 存储树 runs 目录布局）', () => {
+  it('journal 覆盖帧在场 → wire 状态（session 存储树 runs 目录布局，workflow2 model.overridden 帧）', () => {
     const runsDir = runRunsDir(tmpDir, 'main-1')
     writeRunJournal(runsDir, 'run-1', [
-      { type: 'model-override', seq: 2, ts: 10, model: { provider: 'p-run', modelId: 'm-run' }, thinkingLevel: 'low' },
+      { v: 1, type: 'model.overridden', seq: 2, ts: 10, provider: 'p-run', modelId: 'm-run', thinkingLevel: 'low' },
     ])
     const query = makeQuery()
     expect(query.getRunOverride('main-1', 'run-1')).toEqual({ model: 'p-run/m-run', thinkingLevel: 'low' })
+  })
+
+  it('仅存旧格式 .record.jsonl 的 run → undefined（[裁决 2=A] 旧格式一刀切：不再回落读旧记录）', () => {
+    const runsDir = runRunsDir(tmpDir, 'main-1')
+    mkdirSync(runsDir, { recursive: true })
+    writeFileSync(join(runsDir, 'run-legacy.record.jsonl'), `${JSON.stringify({ type: 'model-override', seq: 2, ts: 10, model: { provider: 'p-old', modelId: 'm-old' } })}\n`)
+    const query = makeQuery()
+    expect(query.getRunOverride('main-1', 'run-legacy')).toBeUndefined()
   })
 
   it('无覆盖帧 / journal 不存在 → undefined（ENOENT = 合法缺省，静默不 warn）', () => {
@@ -823,15 +831,15 @@ describe('getRunOverride — run 域 journal 覆盖查询', () => {
   it('覆盖帧早于 256KB 尾读窗口起点（尾部被 worker-log 堆积淹没）→ undefined（miss = 按无覆盖显示、不虚报、无报错）', () => {
     const runsDir = runRunsDir(tmpDir, 'main-1')
     mkdirSync(runsDir, { recursive: true })
-    const journalPath = join(runsDir, `run-1${RUN_EVENTS_SUFFIX}`)
-    // 覆盖帧在文件头 + worker-log 堆积 >256KB 在后：尾读窗口（OVERRIDE_TAIL_WINDOW_KB）
+    const journalPath = join(runsDir, 'run-1.jsonl')
+    // 覆盖帧在文件头 + run.logged 堆积 >256KB 在后：尾读窗口（OVERRIDE_TAIL_WINDOW_KB）
     // 起点落在堆积段内、覆盖帧出窗 → 窗口内无命中（代码注释登记的 miss 语义）。
-    const head = `${JSON.stringify({ type: 'model-override', seq: 2, ts: 10, model: { provider: 'p-run', modelId: 'm-run' } })}\n`
+    const head = `${JSON.stringify({ type: 'model.overridden', seq: 2, ts: 10, provider: 'p-run', modelId: 'm-run' })}\n`
     const fillerLines: string[] = []
     let fillerBytes = 0
     let seq = 3
     while (fillerBytes <= 256 * 1024) {
-      const line = JSON.stringify({ type: 'worker-log', seq, ts: 11, entry: { level: 'warn', message: 'x'.repeat(200) } })
+      const line = JSON.stringify({ v: 1, type: 'run.logged', seq, ts: 11, message: 'x'.repeat(200) })
       fillerLines.push(line)
       fillerBytes += line.length + 1
       seq += 1
@@ -847,15 +855,17 @@ describe('getRunOverride — run 域 journal 覆盖查询', () => {
     }
   })
 
-  it('record 事件文件后缀与 run journal 后缀互不混用（RECORD_EVENTS_SUFFIX ≠ RUN_EVENTS_SUFFIX）', () => {
+  it('record 事件文件后缀与 workflow2 journal 后缀互不混用（RECORD_EVENTS_SUFFIX ≠ .jsonl）', () => {
     expect(RECORD_EVENTS_SUFFIX).toBe('.events')
-    expect(RUN_EVENTS_SUFFIX).toBe('.record.jsonl')
+    // RUN_EVENTS_SUFFIX barrel 兼容导出已随 E28 拆除——run 域唯一读面 = workflow2 `.jsonl`
+    //（model-override-query 直拼字面量；旧 `.record.jsonl` 一刀切不读）。
+    expect('.jsonl').not.toBe(RECORD_EVENTS_SUFFIX)
   })
 })
 describe('两域目录派生（[session-store-layout-inversion D2/D3] 分区键 = sessionId）', () => {
   it('run journal 落 session 存储树 runs 目录（不经会话文件路径反推）', () => {
     writeRunJournal(runRunsDir(tmpDir, 'main-2'), 'run-9', [
-      { type: 'model-override', seq: 1, ts: 5, model: { provider: 'p-run', modelId: 'm-run' } },
+      { v: 1, type: 'model.overridden', seq: 1, ts: 5, provider: 'p-run', modelId: 'm-run' },
     ])
     const query = makeQuery()
     expect(query.getRunOverride('main-2', 'run-9')).toEqual({ model: 'p-run/m-run' })
@@ -863,7 +873,7 @@ describe('两域目录派生（[session-store-layout-inversion D2/D3] 分区键 
 
   it('窄口第三参（resolved 定位锚）对 run 域不再影响落点（布局反转后无定位必需项）', () => {
     writeRunJournal(runRunsDir(tmpDir, 'main-3'), 'run-1', [
-      { type: 'model-override', seq: 1, ts: 5, model: { provider: 'p-run', modelId: 'm-run' } },
+      { v: 1, type: 'model.overridden', seq: 1, ts: 5, provider: 'p-run', modelId: 'm-run' },
     ])
     const query = makeQuery()
     // 传入空锚 / 传入会话文件路径锚：结果一致（目录由 sid 派生，与锚无关）

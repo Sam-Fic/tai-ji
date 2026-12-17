@@ -22,6 +22,7 @@ import { useChat } from '@/composables/features/chat/useChat'
 import { session as sessionApi } from '@/api'
 import { delivery } from '@/api/domains/delivery'
 import { exportSessionJsonl } from '@/api/domains/session-export'
+import { guardRemoteHandling } from '@/lib/remote-mode-handling'
 import { composerInjectionStore } from '@/composables/panel/composer-injection-store'
 import { useSearchModalDeps } from '@/composables/features/search/useSearchModalDeps'
 import { useSideDrawer } from '@/composables/features/drawer/useSideDrawer'
@@ -345,6 +346,9 @@ export function useSidebarSessionActions(options: UseSidebarSessionActionsOption
    * （用户取消对话框 = 导出未发生，与 DiagnosticsExportAction 同口径）。
    */
   async function onExportSessionJsonl(payload: { sessionId: string; sessionFile?: string; suggestedName?: string }): Promise<void> {
+    // 远程模式显式处置（F25/MS1）：源路径三树校验与 copyFile 都在客户端 main 执行，
+    // 远程会话文件不在客户端磁盘 → 必然 EPATH 不可读错误。守卫先于 IPC，给可读提示。
+    if (guardRemoteHandling('exportLocalOnly', (k) => toastError(t(k)))) return
     const res = await exportSessionJsonl(payload)
     if (res.status === 'exported') {
       toastInfo(t('sidebar.exportJsonlSuccess', { path: res.path }))

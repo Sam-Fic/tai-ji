@@ -46,7 +46,7 @@ import {
 } from '../lib/pinst-common.mjs'
 
 const require = createRequire(import.meta.url)
-/** anthropic 编译期快照：实例模型集 = base 当前可见集（读侧每次现取）；反向步模型 id 源。 */
+/** anthropic 编译期定义集：后缀实例行模型集 = 本快照（永不并入 overlay），同 id 实例行 = 本快照 ⊕ pi store overlay；反向步模型 id 源。 */
 const SNAPSHOT = (() => {
   const data = require('../../../packages/runtime/src/generated/builtin-providers.json')
   const provider = (data.providers ?? []).find((p) => p.id === 'anthropic')

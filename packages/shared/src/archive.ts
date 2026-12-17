@@ -420,6 +420,54 @@ export interface SessionPurgeArchiveReply { // oe-exempt:20261020:framework:SDK 
   keptSubagentsDir?: string
 }
 
+// ── 批量彻底删除（purge-archive-batch）─────────────────────────────────
+//
+// 为什么加批量 RPC（推翻「前端串行循环即承载批量语义」的原决策）：批量入口逐条
+// session.purgeArchive 时，每条 purge 前后各做一次无缓存归档根全扫（开头定位簿记 +
+// 结尾 removed 帧角标），批量 N 条 = O(N·M) 次同步文件读；批量 RPC 在 runtime 侧
+// 一次扫描定位全部簿记、收尾单次计数 + 单次批量广播调用（publisher 逐 session 发 removed
+// 帧，同携一次扫描的计数），扫描降到 O(N+M)。逐条
+// 幂等与 per-session 串行化语义原样保留（本 RPC 不改单条删除的任何行为）。
+
+/** 批量内单条删除结果（per-entry 口径；失败不中断整批，错误逐条承载）。 */
+export interface SessionPurgeBatchEntryResult { // oe-exempt:20261020:framework:SDK 契约接口——跨进程/跨包协议载体，接口先立、单实现常态
+  sessionId: string
+  /**
+   * - 'purged'：干净删除（含 archive_not_found 幂等达成——簿记已不存在，目标已达成，
+   *   与前端原串行循环「not-found 计成功不入失败」口径一致）。
+   * - 'purged_kept'：删除完成但触发 keep-all 保守分支（keptSubagentsDir 携带，
+   *   与单条 reply 同语义）。
+   * - 'failed'：本条失败（errorCode/errorMessage 携带），其余条目不受影响。
+   */
+  outcome: 'purged' | 'purged_kept' | 'failed'
+  /** outcome='purged_kept' 时携带：保守保留的 subagents 目录绝对路径。 */
+  keptSubagentsDir?: string
+  /**
+   * outcome='failed' 时携带：领域码（ARCHIVE_ERROR_CODES 词表）或 'archive_failed'
+   * （transport 归一兜底码，与单条 RPC error envelope 同口径）。错误文案分流消费方
+   * （renderer archiveErrorKey）按 code 查映射表，message 作回退参数。
+   */
+  errorCode?: ArchiveErrorCode | 'archive_failed'
+  /** outcome='failed' 时携带：原始错误消息（回退文案参数）。 */
+  errorMessage?: string
+}
+
+/** session.purgeArchiveBatch 请求（批量彻底删除；sessionIds 顺序即 results 顺序，重复 id 经 transport 入口去重）。 */
+export interface SessionPurgeArchiveBatchRequest { // oe-exempt:20261020:framework:SDK 契约接口——跨进程/跨包协议载体，接口先立、单实现常态
+  sessionIds: string[]
+}
+
+/**
+ * session.purgeArchiveBatch reply。
+ *
+ * results：与去重后的 sessionIds 等长等序（重复 id 在 transport 入口收敛为单条目）；archiveCount：整批收尾后的归档计数（单次
+ * 扫描派生，随 removed 广播帧携带——角标一次收敛，替代逐条帧各自重扫的口径）。
+ */
+export interface SessionPurgeArchiveBatchReply { // oe-exempt:20261020:framework:SDK 契约接口——跨进程/跨包协议载体，接口先立、单实现常态
+  results: SessionPurgeBatchEntryResult[]
+  archiveCount: number
+}
+
 /** config.archives 响应（归档列表拉取，拉为主——打开归档视图时调用，D5）。 */
 export interface ConfigArchivesReply { // oe-exempt:20261020:framework:SDK 契约接口——跨进程/跨包协议载体，接口先立、单实现常态
   archives: ArchiveSummary[]

@@ -1285,9 +1285,10 @@ describe('EventInterpreter · handle 三段分发锚定（W3 复杂度债务偿�
 
     interpreter.interpret([{ kind: 'subagent-stream', sessionId: 'virt-1', recordId: 'rec-1', lines: ['a', 'b'] }])
 
+    // [B4 wire recordId→subagentId 过渡] 双键契约：subagentId 新键 + recordId 旧键同写同值。
     expect(sent).toEqual([{
       type: 'subagent.stream_delta',
-      payload: { sessionId: 'virt-1', recordId: 'rec-1', lines: ['a', 'b'] },
+      payload: { sessionId: 'virt-1', subagentId: 'rec-1', recordId: 'rec-1', lines: ['a', 'b'] },
     }])
   })
 
@@ -1808,11 +1809,13 @@ describe('EventInterpreter · W3 onTurnUsage / onTurnFinalize 回调', () => {
 describe('EventInterpreter · workflow 事件 → 派生缓存失效（W18 直写退役）', () => {
   let sent: ServerMessage[]
   let invalidations: Array<{ sessionId: string; customType: string }>
+  let journalReconciles: string[]
   let send: (msg: ServerMessage) => void
 
   beforeEach(() => {
     sent = []
     invalidations = []
+    journalReconciles = []
     send = (msg) => { sent.push(msg) }
   })
 
@@ -1820,6 +1823,9 @@ describe('EventInterpreter · workflow 事件 → 派生缓存失效（W18 直�
     return new EventInterpreter(sessionId, {
       send,
       onRecordEntriesInvalidated: (sid, customType) => { invalidations.push({ sessionId: sid, customType }) },
+      // [E28 收口] workflow 域边沿（tool-call-end / workflow-result）换 journal 收敛边沿：
+      // workflow2 不写主会话 workflow-record 条目，失效信号退役，改触发一次事件源核对。
+      onWorkflowJournalReconcile: (sid) => { journalReconciles.push(sid) },
     })
   }
 
@@ -1864,21 +1870,23 @@ describe('EventInterpreter · workflow 事件 → 派生缓存失效（W18 直�
   }
 
   // ── U1：workflow tool-call-end → 失效回调 ──────────────────────
-  it('U1: workflow tool-call-end → 失效 workflow-record，不产 session.workflowUpdate 帧（直写退役）', () => {
+  it('U1: workflow tool-call-end → journal 收敛边沿（E28 后不再失效 workflow-record），不产 session.workflowUpdate 帧', () => {
     const interpreter = makeInterpreter('sid-wf')
 
     interpreter.interpret([
       workflowEnd({ action: 'run', runId: 'wf-test-001', status: 'running', name: 'deploy-flow' }),
     ])
 
-    expect(invalidations).toEqual([{ sessionId: 'sid-wf', customType: 'workflow-record' }])
+    // [B11① 尾帧收敛边沿] 工具结束 = journal 可能已有新帧的事实边沿 → 事件源核对一次
+    expect(journalReconciles).toEqual(['sid-wf'])
+    expect(invalidations).toEqual([])
     expect(findWorkflowUpdate()).toBeUndefined()
     // 通用 tool_call_end WS 帧照常产出
     expect(sent.some((m) => m.type === 'message.tool_call_end')).toBe(true)
   })
 
   // ── U2：workflow-result customStart → 失效回调 + 帧照发 ────────
-  it('U2: workflow-result customStart → 失效 + customStart 帧转发前端（完成 turn 注入渲染不受影响）', () => {
+  it('U2: workflow-result customStart → journal 收敛边沿 + customStart 帧转发前端（完成 turn 注入渲染不受影响）', () => {
     const interpreter = makeInterpreter('sid-wf')
 
     interpreter.interpret([
@@ -1891,7 +1899,9 @@ describe('EventInterpreter · workflow 事件 → 派生缓存失效（W18 直�
       }),
     ])
 
-    expect(invalidations).toEqual([{ sessionId: 'sid-wf', customType: 'workflow-record' }])
+    // [B11① 尾帧收敛边沿] 终局通知到达 = journal 已有终局帧的确定性事实 → 事件源核对一次
+    expect(journalReconciles).toEqual(['sid-wf'])
+    expect(invalidations).toEqual([])
     const frames = sent.filter((m) => m.type === 'message.customStart')
     expect(frames).toHaveLength(1)
     expect((frames[0]!.payload as { customType?: string }).customType).toBe('workflow-result')
@@ -1956,7 +1966,7 @@ describe('EventInterpreter · workflow 事件 → 派生缓存失效（W18 直�
       expect(invalidations).toHaveLength(0)
     })
 
-    it('带 customType 的 text_delta 回落完整检查路径：workflow-result 失效生效', () => {
+    it('带 customType 的 text_delta 回落完整检查路径：workflow-result journal 收敛边沿生效', () => {
       const interpreter = makeInterpreter('sid-wf')
 
       // 模拟未来新增「带 customType 的 delta 产出点」：护栏必须使其绕开快速路径，
@@ -1965,10 +1975,11 @@ describe('EventInterpreter · workflow 事件 → 派生缓存失效（W18 直�
         textDelta({ customType: 'workflow-result', details: { runId: 'wf-guard-1', status: 'done', reason: 'completed' } }),
       ])
 
-      // delta 本身仍被转发（完整路径的 message 分支同样 send）+ 失效被触发
+      // delta 本身仍被转发（完整路径的 message 分支同样 send）+ journal 收敛边沿被触发
       expect(sent).toHaveLength(1)
       expect(sent[0]!.type).toBe('message.text_delta')
-      expect(invalidations).toEqual([{ sessionId: 'sid-wf', customType: 'workflow-record' }])
+      expect(journalReconciles).toEqual(['sid-wf'])
+      expect(invalidations).toEqual([])
     })
   })
 })

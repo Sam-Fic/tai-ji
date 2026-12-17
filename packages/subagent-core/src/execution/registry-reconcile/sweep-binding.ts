@@ -16,7 +16,7 @@ import { findRunSettlementEvidence, type RunSettlementEvidence } from "../persis
 import { resolvePiWorkflowRunsDir } from "../assembly/workflow-state-root.ts";
 import type { SettlementReason } from "../../shared/run-vocabulary.ts";
 import type { PiLike } from "../notify/notify-host.ts";
-import type { RecordStore } from "../persistence/record-store.ts";
+import type { SubagentRecordStore } from "../persistence/record-store.ts";
 import { runReconcileSweep, type SupervisedRecordState } from "./reconcile-sweep.ts";
 
 /**
@@ -42,14 +42,15 @@ export function settlementEvidenceToRunState(state: RunSettlementEvidence): Supe
 /**
  * [subagent-observability §3.3.4/§3.3.6 失联结清判定位] 轮收条停因 → 失联结清态
  * （reconcile-sweep 直通族的「在途被重启打断 → lost」事实判定位，走查补）：轮收条
- * 已写且停因 = 宿主重启打断族（interrupted-by-restart——u3 失联清点的轮收条补写值，
- * 也是崩溃重建单规则的无收条回落值）→ 该 record 的在途轮被宿主重启打断，其 pending
+ * 已写且停因 = 宿主重启打断族（interrupted-by-restart——崩溃重建单规则的无收条
+ * 回落值；「失联清点轮收条补写」历史写点已退役，停因值由重建单规则承载）→
+ * 该 record 的在途轮被宿主重启打断，其 pending
  * 债未经轮终发射点②结清 → 补结清为 lost（失联）。正常轮终（completed/failed——
  * 结清已随轮终发射点②完成）与其余形态归 active 不动。
  * 返回 undefined = 非失联形态（调用方回落既有分流）。
  *
  * 注：结清值 lost 的类型防线 = 返回值显式 SettlementReason 词表（shared/run-vocabulary
- * ALL_SETTLEMENT_REASONS 封闭五值）——"lost" 是结清枚举成员而非 ClosedReason 词表成员，
+ * ALL_SETTLEMENT_REASONS 封闭五值）——"lost" 是结清枚举成员而非 SubagentClosedReason 词表成员，
  * 词表归属在类型层表达，拼错值编译期报错。经 settlementReasonToPendingReason 直通为
  * 注销 reason，历史六值通道 mapReasonToStatus 对 lost 落 unknown（fail-visible 如实），
  * 新权威通道 resolveSettlementReason("lost") 原样解析（双通道以新写入方为权威，§3.3.6）。
@@ -64,7 +65,7 @@ function lostSettlementOf(
 
 /** 绑定侧（SubagentService 供给；全部惰性——见文件头注）。 */
 export interface ReconcileSweepBinding { // oe-exempt:20260928:framework:sweep 依赖注入范围 ports 契约先立——生产实现经 SubagentService 单点装配，测试 fake 为第二变体
-  getStore(): RecordStore;
+  getStore(): SubagentRecordStore;
   getPi(): PiLike | null;
   /** 主 session 文件（sweep 差集输入源；未 flush/未知时 undefined = 空跑）。 */
   getMainSessionFile(): string | undefined;
@@ -76,7 +77,7 @@ export interface ReconcileSweepBinding { // oe-exempt:20260928:framework:sweep �
  * 注册对账 sweep（发射点枚举⑤）：对「本 session register entry × 对应
  * record/run ∈ 终态集 ∪ 已离场/不存在」差集补发 unregister——appendEntry 权威落盘
  * （唯一写路径，不经 emit——写法论证见 reconcile-sweep.ts 头注）。[F2] 判据按类型
- * 分流：subagent 走 RecordStore，workflow/畸形走共享判定核（findRunSettlementEvidence——[W2/V1 D6] 判据源改接 journal/manifest 终态证据），
+ * 分流：subagent 走 SubagentRecordStore，workflow/畸形走共享判定核（findRunSettlementEvidence——[W2/V1 D6] 判据源改接 journal/manifest 终态证据），
  * bash 无收尾通道保守跳过（显式偏差 impl-plan §5）。触发点 = initSession（session
  * reattach / session_start 时机，根进程 only——与孤儿恢复同一单扫描者判据，
  * isChildProcess 由调用方传）。与 registry rebuild 的先后时序不作保证，残余窗口由
@@ -100,7 +101,7 @@ export function runPendingReconcileSweepForService(binding: ReconcileSweepBindin
       lookupRecordState: (id) => {
         // [W2/V3 D5 桥接判据收敛] 旧「closed 终态」读判定 ⟺ isLegacyClosedSettled（唯一
         // 权威谓词）。[two-state-convergence U4] 轮终翻边 idle（无 closedReason）归 active
-        // ——sweep 对账面行为不变（轮终注销已随 markRoundIdle 簿记⑧发射，不在册）。
+        // ——sweep 对账面行为不变（轮终注销已随 settleRound 簿记⑧发射，不在册）。
         const memory = binding.getStore().getMutable(id);
         if (memory !== undefined) {
           if (isLegacyClosedSettled(memory)) {

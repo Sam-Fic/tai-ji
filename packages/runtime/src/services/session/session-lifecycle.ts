@@ -46,7 +46,7 @@ import type { PresetResolution } from '../preset-service.js'
 import type { IConfigStore } from '../ports/config.js'
 import type { ISessionStore } from '../ports/session.js'
 import type { WorkspaceService } from '../workspace/workspace-service.js'
-import { toErrorMessage, errorCodeOf, errorWithCode, MODEL_NOT_CONFIGURED, SESSION_NOT_FOUND } from '../../utils/errors.js'
+import { toErrorMessage, errorCodeOf, errorWithCode, MODEL_NOT_CONFIGURED, SESSION_NOT_FOUND, CWD_NOT_FOUND } from '../../utils/errors.js'
 // DR-1（card-03-2 收口）：deleteByCwd 聚合删除的逐项窗口守卫（同一单例事实源，见守卫模块文件头）。
 import { sessionMutationGuard } from './session-mutation-guard.js'
 import { createForkedSessionFile, resolveEntryIdByTimestamp } from './session-fork.js'
@@ -235,16 +235,26 @@ interface EffectiveMetaOverride {
 }
 
 /**
- * create 入口 cwd 存在性解析（INV-7）：cwd 可能已被删除（worktree 清理/手动删目录），
- * 降级 homedir（与 restoreSession 对称）。前端 useNewTaskFlow 通过比对「请求 cwd」vs
- * 「reply session.cwd」判断是否 fallback 并 toast。
+ * create 入口 cwd 存在性解析（remote-host-parity F7/E18 重写原 INV-7 静默降级）：
+ * - 未指定（undefined）= 内部入口缺省 → runtime 进程 cwd（原行为保持）；
+ * - 空串 = landing 未选目录且无 defaultCwd 的 E7 两空场景 → homedir（宿主默认目录语义，
+ *   前端 onCwdFallback 专属文案承接，非跨机回退拦截面）；
+ * - 显式路径不命中 existsSync → 结构化错误 cwd_not_found，零创建、不回退 homedir——
+ *   跨机同名巧合时静默建到无关目录比显式报错更糟（T002 配套必改 2；DB6）。
  */
 function resolveCreateCwd(cwd: string | undefined): string {
-  const requestedCwd = cwd ?? process.cwd()
-  return existsSync(requestedCwd) ? requestedCwd : (() => {
-    console.warn(`[session-lifecycle] create cwd does not exist: ${requestedCwd}, falling back to home`)
+  if (cwd === '') {
+    console.warn('[session-lifecycle] create cwd is empty (no dir selected, no defaultCwd), using home')
     return homedir()
-  })()
+  }
+  const requestedCwd = cwd ?? process.cwd()
+  if (!existsSync(requestedCwd)) {
+    throw errorWithCode(
+      `Working directory does not exist on this host: ${requestedCwd}. Select an existing directory on the host and try again.`,
+      CWD_NOT_FOUND,
+    )
+  }
+  return requestedCwd
 }
 
 /**

@@ -22,6 +22,7 @@
         :dirs="dirs"
         :disabled="false"
         :save-error="saveError"
+        :scan-hostname="scanHostname"
         @update-dirs="onUpdateDirs"
       />
     </div>
@@ -111,9 +112,21 @@ import { GroupCard, LoadPaths, SETTINGS_CHOOSE_DIRECTORY_KEY } from '@taiji/ui/f
 import type { SkillInfo, AgentInfo, SkillDirConfig } from '@taiji/shared'
 import { getSettingsTransport } from '@taiji/core'
 import { chooseDirectory, getDataDir } from '@/api/domains/settings'
+import { useRemoteLinkStore } from '@/stores/remote-link'
+import { remoteHandlingActive } from '@/lib/remote-mode-handling'
 
 // v2 §3 目录选择 dialog：LoadPaths 经 inject 调 chooseDirectory（lib/ipc 封装，preload 复用 pick-directory handler）
 provide(SETTINGS_CHOOSE_DIRECTORY_KEY, chooseDirectory)
+
+/**
+ * 迁移导入扫描目标主机名（remote-host-parity F31/MS7）：detectSources 在 runtime 进程执行
+ * = 连接目标主机，远程模式下导入入口必须标注扫的是哪台机（hostInfo 由 main 经握手学得）；
+ * 本地模式传空 → LoadPaths/SourceImportSection 呈「扫描本机」文案。
+ */
+const remoteLink = useRemoteLinkStore()
+const scanHostname = computed(() =>
+  remoteHandlingActive() ? (remoteLink.status.hostInfo?.hostname ?? '') : '',
+)
 
 /**
  * 资源类型。用 kind 单 prop 内部 switch（而非 props 爆炸）：

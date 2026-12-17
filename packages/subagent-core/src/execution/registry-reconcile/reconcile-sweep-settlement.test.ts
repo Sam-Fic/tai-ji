@@ -310,17 +310,10 @@ describe("[U1 判定核抽取] findRunSettlementEvidence 直测（矩阵逐分�
     return logSpy.mock.calls.filter((c) => c[0] === "warn").map((c) => String(c[2]));
   }
 
-  it("journal run-settled 帧 → terminal，reason 联合派生全词表（done/cancelled/failed±细分/time_limited 直判——[D2]）", async () => {
+  it("journal run-settled 帧 → terminal，reason 联合派生全词表（done/cancelled/failed±细分——[D2]）", async () => {
     await writeSettledJournal("wf-core-done", "done");
     await writeSettledJournal("wf-core-cancel", "cancelled");
     await writeSettledJournal("wf-core-budget", "failed", "budget_limited");
-    // [D2] time_limited 直判：outcome 帧形态（runSettledOutcomeToDoneReason 双向恒等）
-    await createRunEventJournal(stateDirOf()).append("wf-core-time", {
-      type: "run-settled",
-      outcome: "time_limited",
-      artifactsDir: stateDirOf(),
-      ts: 2000,
-    });
     await writeSettledJournal("wf-core-failed", "failed");
     await writeSettledJournal("wf-core-interrupted", "failed", "idle-evicted");
 
@@ -335,10 +328,6 @@ describe("[U1 判定核抽取] findRunSettlementEvidence 直测（矩阵逐分�
     expect(findRunSettlementEvidence(stateDirOf(), "wf-core-budget")).toEqual({
       kind: "terminal",
       reason: "budget_limited",
-    });
-    expect(findRunSettlementEvidence(stateDirOf(), "wf-core-time")).toEqual({
-      kind: "terminal",
-      reason: "time_limited",
     });
     expect(findRunSettlementEvidence(stateDirOf(), "wf-core-failed")).toEqual({
       kind: "terminal",
@@ -414,8 +403,8 @@ describe("[U1 判定核抽取] findRunSettlementEvidence 直测（矩阵逐分�
       "utf8",
     );
     fs.writeFileSync(
-      path.join(stateDirOf(), "wf-core-manifest-timed.json"),
-      JSON.stringify({ outcome: "failed", errorCode: "time_limited" }),
+      path.join(stateDirOf(), "wf-core-manifest-failed.json"),
+      JSON.stringify({ outcome: "failed" }),
       "utf8",
     );
 
@@ -423,10 +412,7 @@ describe("[U1 判定核抽取] findRunSettlementEvidence 直测（矩阵逐分�
       kind: "terminal",
       reason: "aborted",
     });
-    // [D2] failed && errorCode=time_limited 的历史 manifest 形态：派生折叠 failed
-    //（time_limited 升格后 runSettledOutcomeToDoneReason 仅对 outcome=time_limited
-    // 直判，failed+time_limited 码组合不再特判）
-    expect(findRunSettlementEvidence(stateDirOf(), "wf-core-manifest-timed")).toEqual({
+    expect(findRunSettlementEvidence(stateDirOf(), "wf-core-manifest-failed")).toEqual({
       kind: "terminal",
       reason: "failed",
     });

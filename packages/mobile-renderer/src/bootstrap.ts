@@ -9,8 +9,8 @@
 //   3. createConnectionProfilePort（凭据派生 D4 三分支，onTokenInputRequired 接线到
 //      connection-view 信号入口）+ setupConnectionView（连接视图状态机装配：controller
 //      注入 + 转移 watch 建立）
-//   4. setConnectionPorts(mobile ports) —— 壳层端口注入（visibility/env/connectionProfile/
-//      onAuthRejected），远程形态（无 ipc）走 use-connection 的 profile 分支
+//   4. setConnectionPorts(mobile ports) —— 壳层端口注入（visibility/pageEvents/env/
+//      connectionProfile/onAuthRejected），远程形态（无 ipc）走 use-connection 的 profile 分支
 //   5. initConnection() → restoreSessions() —— core transport/coordination 序列
 //      （resolve = 编排已提交，非 connected——core bootstrap D2 裁决②同语义）
 //   6. setupRouteHistory() —— 壳层 popstate 返回接管装配（§6.7；挂载后调用）
@@ -32,7 +32,7 @@ import { initConnection, providePlatform, restoreSessions, setConnectionPorts } 
 import App from './App.vue'
 import { applySubagentRecords } from './shell/subagent-records'
 import { createConnectionProfilePort } from './platform/connection-profile'
-import { createMobilePlatformAdapter } from './platform/mobile-platform-adapter'
+import { createMobilePlatformAdapter, createPageEventsPort } from './platform/mobile-platform-adapter'
 import {
   notifyAuthRejected,
   notifyTokenInputRequired,
@@ -156,6 +156,10 @@ export async function bootstrap(): Promise<void> {
         return () => document.removeEventListener('visibilitychange', handler)
       },
     },
+    // F 连接失败恢复：bfcache 恢复（pageshow persisted）/ 网络恢复（online）两个事件驱动
+    // 重连入口 + navigator.onLine 离线守卫（同步事实查询）。DOM 实装在 platform adapter
+    //（createPageEventsPort），core 侧与 visibility 共用同一前台恢复检查链。
+    pageEvents: createPageEventsPort(),
     // mobile 壳无 mock 形态（mock 是桌面 dev 装配形态）；isDev 仅本地 fallback 端口派生消费，
     // 远程 profile 分支不触——恒 false。
     env: { isMock: false, isDev: false },

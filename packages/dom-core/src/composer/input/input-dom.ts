@@ -38,6 +38,21 @@ function matchTriggerBeforeCursor(
   el: HTMLDivElement | null,
   pattern: RegExp,
 ): { query: string } | null {
+  const beforeCursor = textBeforeCursorFromEl(el)
+  if (beforeCursor === null) return null
+  const m = pattern.exec(beforeCursor)
+  return m ? { query: m[1] } : null
+}
+
+/**
+ * 光标前文本（caret-based 触发检测的共享前置）：选区折叠 + 光标在 el 内 + 文本节点时，
+ * 返回光标所在文本节点内光标前片段；无光标形态（程序化写入 / 选区未折叠 / 焦点不在
+ * 本编辑器）返回 null——调用方语境区分「不可判定」与「明确不命中」（消费方自选回退：
+ * 桌面 detectSlashTrigger 回退 startsWith，移动壳候选机回退全文近似）。
+ * 注意语义边界：只取光标所在文本节点（chip 子树内文字不在内——光标经 mousedown
+ * 原子化挡在 chip 外），与桌面四路触发检测同语义。
+ */
+export function textBeforeCursorFromEl(el: HTMLDivElement | null): string | null {
   if (!el) return null
   const sel = window.getSelection()
   if (!sel || !sel.isCollapsed || sel.rangeCount === 0) return null
@@ -45,9 +60,7 @@ function matchTriggerBeforeCursor(
   if (!node || !el.contains(node)) return null
   const offset = sel.anchorOffset
   if (node.nodeType !== Node.TEXT_NODE) return null
-  const beforeCursor = (node.textContent ?? '').slice(0, offset)
-  const m = pattern.exec(beforeCursor)
-  return m ? { query: m[1] } : null
+  return (node.textContent ?? '').slice(0, offset)
 }
 
 /** # 触发检测（现行语义：文件引用，行为不变——符号语义切换由后续 wave 在 UI 层做绑定） */

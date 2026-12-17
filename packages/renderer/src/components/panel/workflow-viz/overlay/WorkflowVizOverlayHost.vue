@@ -6,7 +6,7 @@
   「overlay 容器」的落点：
 
   - 数据源：开合/当前内容读 core/domain/overlay（SSOT，u-w1-core 迁移——workflow-viz-overlay
-    的 overlayOpen/overlayCurrent 已退役）；DAG 解析态（overlayDag/overlayDagError）与
+    的 overlayOpen/overlayCurrent 已退役）；骨架解析态（overlaySkeleton/overlayDagError）与
     一级 tab 展示态（overlayTab，scheduler 整合 2026-10-06）留
     renderer 控制器 workflow-viz-overlay.ts；本容器壳承载 workflow / scheduler / canvas
     三类内容（「是否打开」判定按注册表派生 kind 集合，core/domain/overlay 的
@@ -37,22 +37,17 @@
     <WorkflowVizOverlay
       :open="isOverlayShellOpen"
       :run="runRecord"
-      :dag="displayDag"
       :dag-error="overlayDagError"
+      :skeleton="overlaySkeleton"
       :tab="overlayTab"
       :scheduler-session-id="overlaySessionId"
-      :node-states="nodeStates"
-      :active-phase="activePhase"
       :elapsed-ms="elapsedMs"
-      :unmatched="unmatchedInstances"
-      :instances-by-node="display?.instancesByNode"
       :model-display="runModelDisplay"
       :model-switching="modelSwitching"
       @close="closeWorkflowVizOverlay"
-      @select="onSelect"
-      @retry-dag="retryDagParse"
       @update:tab="setOverlayTab"
       @select-model="onSelectModel"
+      @open-agent="openAgentCall"
     >
       <WorkflowLivePanel
         v-if="panelInput"
@@ -114,7 +109,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { WorkflowDag, WorkflowRunRecord } from '@taiji/shared'
+import type { WorkflowAgentCall, WorkflowRunRecord } from '@taiji/shared'
 import WorkflowVizOverlay from './WorkflowVizOverlay.vue'
 import WorkflowVizOverlayGuard from './WorkflowVizOverlayGuard.vue'
 import OverlayShell from './OverlayShell.vue'
@@ -124,21 +119,14 @@ import WorkflowLivePanel from '../panel/WorkflowLivePanel.vue'
 import AgentStreamDrawer from '../panel/AgentStreamDrawer.vue'
 import AgentStreamDrawerGuard from '../panel/AgentStreamDrawerGuard.vue'
 import WorkflowVizGantt from '../gantt/WorkflowVizGantt.vue'
-import { matchInstancesToNodes } from '../blueprint-match'
-import { deriveDisplayDag, displayKeyOf, replicatedNodeIds } from '../blueprint-attribution'
-import type { WorkflowInstanceMatchResult } from '../blueprint-match'
-import { deriveNodeStatus } from '../gantt-segments'
-import type { WorkflowVizDagNodeStatus } from '../dag/types'
-import type { WorkflowVizDagClickPayload } from '../dag/types'
 import { useOverlayControl } from '@taiji/core/domain/overlay'
 import type { OverlayKind } from '@taiji/core/domain/overlay'
 import { deriveOverlayHostedKinds } from '@taiji/core/domain/overlay'
 import {
   closeWorkflowVizOverlay,
-  overlayDag,
   overlayDagError,
+  overlaySkeleton,
   overlayTab,
-  retryDagParse,
   setOverlayTab,
 } from './workflow-viz-overlay'
 import { useWorkflowStore, deriveWorkflowRunElapsedMs } from '@/stores/workflow'
@@ -223,61 +211,7 @@ const panelInput = computed<{ sessionId: string; runId: string; run: WorkflowRun
   return cur !== null && run !== null ? { sessionId: cur.sessionId, runId: cur.runId, run } : null
 })
 
-// ── 派生输入（容器单处派生，壳/面板均消费已派生 props）────────────────────────
-
-/** D2 匹配单源（byNode + 派生节点 + 未匹配列表一次派生；节点七态 / 未匹配分组 / 点击钻取共用）。 */
-const matchResult = computed<WorkflowInstanceMatchResult | null>(() => {
-  const dag = overlayDag.value
-  const run = runRecord.value
-  if (dag === null || run === null) return null
-  return matchInstancesToNodes(dag, run.agentCalls)
-})
-
-/**
- * 展示 DAG 派生单处（阶段 3 渲染事实化）：静态声明定骨架（分区序不重排）+ tier0 挂接
- * 实例 + multi/dynamic 节点按 possiblePhases 分区复制。画布/图例/点击语义消费本视图；
- * DAG 未就绪时 null = 壳出解析中/降级形态。匹配数据未就绪（matchResult null）时仍
- * 产出——零实例静态落位不依赖实例流。
- */
-const display = computed(() => {
-  const dag = overlayDag.value
-  if (dag === null) return null
-  return deriveDisplayDag(dag, matchResult.value ?? undefined)
-})
-
-const displayDag = computed<WorkflowDag | null>(() => display.value?.dag ?? null)
-
-/**
- * 节点七态映射（展示键派生——复制节点按分区副本各自七态：分区零实例副本在终局后
- * skipped、有实例副本按本分区实例派生；DAG 未就绪时 undefined = 画布解析中）。
- */
-const nodeStates = computed<Record<string, WorkflowVizDagNodeStatus> | undefined>(() => {
-  const dag = display.value?.dag
-  const run = runRecord.value
-  if (dag === null || dag === undefined || run === null) return undefined
-  const replicated = replicatedNodeIds(dag)
-  const out: Record<string, WorkflowVizDagNodeStatus> = {}
-  for (const node of dag.nodes) {
-    const key = displayKeyOf(node, replicated)
-    if (key in out) continue
-    out[key] = deriveNodeStatus({ runStatus: run.status, calls: display.value?.instancesByNode.get(key) ?? [] })
-  }
-  return out
-})
-
-/** 未匹配实例（D2⑥：仅 legacy record 可能非空——tier0 路径未命中一律落派生节点）。 */
-const unmatchedInstances = computed(() => matchResult.value?.unmatched ?? [])
-
-/** 当前 phase 分区（运行中最后一个未收束 phase——phases 折叠单行快照，§3.1-2④ 口径）。 */
-const activePhase = computed<string | null>(() => {
-  const run = runRecord.value
-  if (run === null || run.status !== 'running') return null
-  const phases = run.phases ?? []
-  for (let i = phases.length - 1; i >= 0; i--) {
-    if (phases[i].settledAt === undefined) return phases[i].phase
-  }
-  return null
-})
+// ── 派生输入（容器单处派生，壳/面板均消费已派生 props）────────────────
 
 // 已用时长 tick（仅 workflow 内容 open 态运行——scheduler 内容无 run 数据无需时长；
 // 内容切走（browser 换入 / scheduler 换入）或关闭即停，不留常驻定时器。[U4 修复] kind
@@ -330,7 +264,7 @@ const runModelDisplay = computed<{ label?: string; overridden: boolean } | undef
     stampedModel: authoritative.model,
     modelOverride: authoritative.modelOverride?.model,
     recentEffectiveModel: authoritative.recentEffectiveModel,
-    recordStatus: authoritative.status,
+    rawAgentStatus: authoritative.status,
   })
   // 盖章值是引擎原生 ref 的模型段拼写（runtime 增强只反翻 provider 段），触发器文本与
   // 下拉选中态同源，统一按清单行归一到 pi 行原生 id（canonicalize 对已是 pi 拼写的
@@ -360,22 +294,14 @@ async function onSelectModel(payload: { modelId: string; provider: ProviderId })
 
 // ── 事件接线 ─────────────────────────────────────────────────────────────────
 
-/** DAG 点击（[2026-11-08] 图上钻取恢复，推翻 [2026-10-19] 收编）：agent 语义 =
- *  实例小卡/有实例调用点点击（run.agentCalls 反查 call——画布只传 callId 不复制投影）
- *  → AgentStreamDrawer.openAgent（已开 tab 仅激活——「再点切回」）；phase 语义 =
- *  零实例节点/分区点击 → 开 phase tab。不可开的 call（pending / sessionId 缺失）
- *  不再静默——toast 反馈（RunTraceTable 行点击守卫同款文案），杜绝「点了没反应」。 */
-function onSelect(payload: WorkflowVizDagClickPayload): void {
-  if (payload.semantic === 'agent') {
-    const call = runRecord.value?.agentCalls.find((c) => c.id === payload.callId)
-    if (call !== undefined) {
-      if (call.status === 'pending') toastInfo(t('panel.workflowViz.agentCallPendingHint'))
-      else if (!call.sessionId) toastInfo(t('panel.workflowViz.agentCallNoSessionHint'))
-      else agentDrawerRef.value?.openAgent(call)
-    }
-    return
-  }
-  panelRef.value?.openPhaseTab(payload.phase)
+/**
+ * 实例钻取单点（[B12] 双层画布 open-agent 事件）：pending / sessionId 缺失 toast
+ * 反馈不静默；其余接 AgentStreamDrawer.openAgent。
+ */
+function openAgentCall(call: WorkflowAgentCall): void {
+  if (call.status === 'pending') toastInfo(t('panel.workflowViz.agentCallPendingHint'))
+  else if (!call.sessionId && !call.memberRecordId) toastInfo(t('panel.workflowViz.agentCallNoSessionHint'))
+  else agentDrawerRef.value?.openAgent(call)
 }
 
 /** D10 回落动作序列（[2026-10-19] drawer workflow tab 删除，回落载体不再存在）：

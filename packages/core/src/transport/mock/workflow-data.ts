@@ -8,10 +8,12 @@
  * （workflow 详情视图 = workflow-viz overlay）。
  *
  * [D8] workflow-overlay-refine §3.3 演员清单（SSOT = .tmp/dev-flow/ui-redesign-combined.runlog/
- * u-wf-mock.md 冻结清单）：既有 done（wf-mock-001）之外 10 个演员定义 = 6 类边界态
- * （running / pending / failed / retrying / interrupted / stopped-time-limited）+
- * parse_failed 降级回执 + 空节点 DAG + 2 形态（单 phase 7+ agent / calls-DAG 错位）。
- * interrupted 与 stopped-time-limited 共用事件基座（sharedStopBase），仅终局行不同。
+ * u-wf-mock.md 冻结清单）：既有 done（wf-mock-001）之外 10 个演员定义 = 5 类边界态
+ * （running / pending / failed / retrying / interrupted）+ DAG 错误臂降级回执 + 空节点
+ * DAG + 2 形态（单 phase 7+ agent / calls-DAG 错位）。
+ * （stopped-time-limited 演员已随 time_limited 词表收口退役——ADR-0190 后墙钟超时
+ * 终局不再存在；parse_failed 演员改为 dag-error 演员，承载 legacy_format_unsupported
+ * 错误臂降级断言——workflow2 骨架零否决权后 parse_failed/unsupported 码已退役。）
  * runId 命名 wf-mock-<语义>（u-wf-e2e 按冻结清单 runId 写断言）；sessionId 沿用
  * sess-agent-mock-N 递增；各演员独立日期锚（2026-07-11 起 1h 步进）互不干扰；
  * argsSummary 恒 JSON 串形态（实锤：引擎写侧 summarizeRunArgs = JSON.stringify(args)，
@@ -20,8 +22,9 @@
  * 通道契约（D8 定稿②③）：getWorkflowRunEvents / getWorkflowDag 按 runId 查本文件
  * 预置表返回——DAG 一律**预置成品**（fixtureDagByRun 成功臂 / fixtureDagErrors 错误臂），
  * mock 内不跑 DAG 解析器（解析器属产品路径，mock 复刻它是第二套解析实现）。
- * 预置 DAG 的 id/字段形态与解析器产物同构（节点 agent-L<行>-N<seq 全局递增> /
- * 边 edge-<i> / matchPattern ^字面$ 或 ^字面.*$，workflow-dag-parser.ts）。
+ * 预置 DAG 的 id/字段形态与骨架派生视图产物同构（节点 agent-L<行>-N<seq 全局递增> /
+ * 边 edge-<i> / matchPattern ^字面$ 或 ^字面.*$，runtime workflow2-events-entry
+ * workflow2SkeletonToDag——解析器方言族已随 E28 拆除）。
  */
 import type { SubagentRecord, WorkflowDag, WorkflowDagErrorCode, WorkflowDagNode, WorkflowRunEventEntry, WorkflowRunRecord } from '@taiji/shared'
 
@@ -124,30 +127,11 @@ export const fixtureWorkflows: WorkflowRunRecord[] = [
     stateFilePath: '/data/wf-mock-interrupted.jsonl',
   },
   {
-    // [D8] 边界态 stopped-time-limited（基座 A 变体 2）：run-settled outcome=time_limited
-    // 且存在在途 call（走查 E-4：stopTone failed 档的数据载体）
-    runId: 'wf-mock-stopped-time-limited',
-    scriptName: 'migrate-flow',
-    slug: 'time-limited',
-    status: 'done',
-    reason: 'time_limited',
-    outcome: 'time_limited',
-    startedAt: '2026-07-11T14:00:00Z',
-    completedAt: '2026-07-11T14:00:40Z',
-    usedTokens: 4000,
-    totalCallCount: 1,
-    agentCalls: [
-      // 在途 call 无 settled 行——run 终局后派生视图保持 running（stopped-time-limited 语义）
-      { id: 0, agent: 'migrator-W1', status: 'running', phase: 'Migrate', sessionId: 'sess-agent-mock-7', startedAt: '2026-07-11T14:00:02Z' },
-    ],
-    stateFilePath: '/data/wf-mock-stopped-time-limited.jsonl',
-  },
-  {
-    // [D8] parse_failed 降级回执演员：run 本身正常（事件流成功回执），仅 DAG 通道
-    // 返回预置 parse_failed 错误臂——V5① / OV4 降级断言（原因码透出 + 重试钮）唯一数据源
-    runId: 'wf-mock-parse-failed',
+    // [D8] DAG 错误臂降级回执演员：run 本身正常（事件流成功回执），仅 DAG 通道
+    // 返回预置 legacy_format_unsupported 错误臂——降级断言（原因码透出）唯一数据源
+    runId: 'wf-mock-dag-error',
     scriptName: 'broken-flow',
-    slug: 'parse-failed',
+    slug: 'dag-error',
     status: 'done',
     reason: 'completed',
     startedAt: '2026-07-11T15:00:00Z',
@@ -157,7 +141,7 @@ export const fixtureWorkflows: WorkflowRunRecord[] = [
     agentCalls: [
       { id: 0, agent: 'worker-W1', status: 'done', phase: 'Do', sessionId: 'sess-agent-mock-8', startedAt: '2026-07-11T15:00:02Z', completedAt: '2026-07-11T15:00:32Z', durationMs: 30000 },
     ],
-    stateFilePath: '/data/wf-mock-parse-failed.jsonl',
+    stateFilePath: '/data/wf-mock-dag-error.jsonl',
   },
   {
     // [D8] 空节点 DAG 演员：纯门禁脚本零 agent 调用点——E3 空 DAG 占位（居中摘要）载体
@@ -288,9 +272,8 @@ const wfRetryingEvents: WorkflowRunEventEntry[] = [
 ]
 
 /**
- * interrupted / stopped-time-limited 共用事件基座（[D8] 演员基座共用：同一序列、
- * 仅调用方追加的终局行不同——run-interrupted（neutral 停止档）vs run-settled
- * outcome=time_limited（failed 停止档，在途 call 保持无 settled））。
+ * interrupted 事件基座（[D8] 演员基座共用形态：同一序列；stopped-time-limited 演员
+ * 已随 time_limited 词表收口退役，基座仅余 interrupted 消费者）。
  */
 const sharedStopBase = (runId: string, t0: string): WorkflowRunEventEntry[] => [
   { type: 'run-created', ts: at(t0), seq: 1, runId, workflowName: 'migrate-flow', argsSummary: '{"db":"main"}' },
@@ -304,20 +287,14 @@ const wfInterruptedEvents: WorkflowRunEventEntry[] = [
   { type: 'run-interrupted', ts: plus(at('2026-07-11T13:00:00Z'), 40), seq: 4, reason: 'host shutdown' },
 ]
 
-/** wf-mock-stopped-time-limited 事件行集（基座 A + run-settled time_limited，在途 call 无 settled）。 */
-const wfStoppedTimeLimitedEvents: WorkflowRunEventEntry[] = [
-  ...sharedStopBase('wf-mock-stopped-time-limited', '2026-07-11T14:00:00Z'),
-  { type: 'run-settled', ts: plus(at('2026-07-11T14:00:00Z'), 40), seq: 4, outcome: 'time_limited', artifactsDir: '/data/artifacts/wf-mock-stopped-time-limited' },
-]
-
-/** wf-mock-parse-failed 事件行集（run 本身正常——仅 DAG 通道预置 parse_failed 错误臂）。 */
-const wfParseFailedEvents: WorkflowRunEventEntry[] = [
-  { type: 'run-created', ts: at('2026-07-11T15:00:00Z'), seq: 1, runId: 'wf-mock-parse-failed', workflowName: 'broken-flow', argsSummary: '{"step":1}' },
+/** wf-mock-dag-error 事件行集（run 本身正常——仅 DAG 通道预置 legacy_format_unsupported 错误臂）。 */
+const wfDagErrorEvents: WorkflowRunEventEntry[] = [
+  { type: 'run-created', ts: at('2026-07-11T15:00:00Z'), seq: 1, runId: 'wf-mock-dag-error', workflowName: 'broken-flow', argsSummary: '{"step":1}' },
   { type: 'phase-started', ts: plus(at('2026-07-11T15:00:00Z'), 1), seq: 2, phase: 'Do' },
   { type: 'agent-started', ts: plus(at('2026-07-11T15:00:00Z'), 2), seq: 3, taskIndex: 0, agentName: 'worker-W1', attempt: 1, phase: 'Do' },
   { type: 'agent-settled', ts: plus(at('2026-07-11T15:00:00Z'), 32), seq: 4, taskIndex: 0, attempt: 1, outcome: 'done', durationMs: 30_000 },
   { type: 'phase-settled', ts: plus(at('2026-07-11T15:00:00Z'), 33), seq: 5, phase: 'Do' },
-  { type: 'run-settled', ts: at('2026-07-11T15:00:35Z'), seq: 6, outcome: 'done', artifactsDir: '/data/artifacts/wf-mock-parse-failed' },
+  { type: 'run-settled', ts: at('2026-07-11T15:00:35Z'), seq: 6, outcome: 'done', artifactsDir: '/data/artifacts/wf-mock-dag-error' },
 ]
 
 /** wf-mock-empty-dag 事件行集（纯门禁脚本：无任何 agent 行，创建即终局）。 */
@@ -372,15 +349,14 @@ export const fixtureRunEventsByRun: Record<string, WorkflowRunEventEntry[]> = {
   'wf-mock-failed': wfFailedEvents,
   'wf-mock-retrying': wfRetryingEvents,
   'wf-mock-interrupted': wfInterruptedEvents,
-  'wf-mock-stopped-time-limited': wfStoppedTimeLimitedEvents,
-  'wf-mock-parse-failed': wfParseFailedEvents,
+  'wf-mock-dag-error': wfDagErrorEvents,
   'wf-mock-empty-dag': wfEmptyDagEvents,
   'wf-mock-wide-phase': wfWidePhaseEvents,
   'wf-mock-mismatched-calls': wfMismatchedEvents,
 }
 
 // ── 预置成品 DAG fixture（getWorkflowDag 按 runId 查表；[D8 定稿②] mock 内不跑解析器）──
-// 字段形态与解析器产物同构（workflow-dag-parser.ts）：节点 id agent-L<行>-N<seq 全局
+// 字段形态与骨架派生视图产物同构（workflow2-events-entry）：节点 id agent-L<行>-N<seq 全局
 // 递增>、边 id edge-<i>、字面 agent 名 matchPattern = ^<名>$（正则字面量转义后锚定）。
 
 /** 字面 agent 名调用点节点构造（id/matchPattern 按解析器惯例派生，消逐节点重复）。 */
@@ -414,7 +390,7 @@ const singleNodeDag = (line: number, name: string, phase: string): WorkflowDag =
   loops: [],
 })
 
-/** interrupted / stopped-time-limited 共用蓝图（[D8] 基座共用：同一调用点结构）。 */
+/** interrupted 事件基座蓝图（[D8] 基座共用：同一调用点结构）。 */
 const stopBaseDag: WorkflowDag = singleNodeDag(3, 'migrator-W1', 'Migrate')
 
 /** wf-mock-pending 蓝图（两 phase 顺序两节点，全部未挂接 → 节点 pending）。 */
@@ -466,7 +442,7 @@ const wfMismatchedDag: WorkflowDag = {
 
 /**
  * 预置成品 DAG（runId → WorkflowDag；getWorkflowDag 成功臂查此表）。十演员中除
- * parse-failed（错误臂）外全部在列；interrupted 与 stopped-time-limited 共用蓝图。
+ * dag-error（错误臂）外全部在列。
  */
 export const fixtureDagByRun: Record<string, WorkflowDag> = {
   'wf-mock-001': wfMock001Dag,
@@ -475,7 +451,6 @@ export const fixtureDagByRun: Record<string, WorkflowDag> = {
   'wf-mock-failed': singleNodeDag(3, 'shipper-W1', 'Ship'),
   'wf-mock-retrying': singleNodeDag(3, 'healer-W1', 'Heal'),
   'wf-mock-interrupted': stopBaseDag,
-  'wf-mock-stopped-time-limited': stopBaseDag,
   'wf-mock-empty-dag': wfEmptyDagDag,
   'wf-mock-wide-phase': wfWidePhaseDag,
   'wf-mock-mismatched-calls': wfMismatchedDag,
@@ -483,10 +458,10 @@ export const fixtureDagByRun: Record<string, WorkflowDag> = {
 
 /**
  * 预置 DAG 错误回执（runId → 错误臂载荷；getWorkflowDag 错误臂查此表）。[D8 定稿③]
- * 仅 parse_failed 演员在列——wf-mock-001 接通 DAG 后，降级断言（原因码透出 + 重试钮）
+ * 仅 dag-error 演员在列——wf-mock-001 接通 DAG 后，降级断言（原因码透出）
  * 的唯一数据源；其余错误码（no_script_source / record_not_found / path_rejected）走
  * 未登记 runId 的 record_not_found 负例与组件测试覆盖，mock 不另造数据。
  */
 export const fixtureDagErrors: Record<string, { code: WorkflowDagErrorCode; message: string }> = {
-  'wf-mock-parse-failed': { code: 'parse_failed', message: 'Unexpected token (3:5)' },
+  'wf-mock-dag-error': { code: 'legacy_format_unsupported', message: 'legacy run (.record.jsonl) is no longer readable' },
 }

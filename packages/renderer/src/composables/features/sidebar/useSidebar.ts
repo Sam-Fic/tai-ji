@@ -453,7 +453,7 @@ export function useSidebar() {
 
   /**
    * 归入项目（D14 语义修正 2026-08-04）：RPC 写归属 sidecar + 乐观更新 pinia store。
-   * projectId 空串 = 归回默认项目（runtime 删除绑定）。广播 config.sessions 全量覆盖，幂等。
+   * projectId 空串 = 归回默认项目（runtime 删除绑定）。权威确认经列表快照/增量帧回流，幂等。
    * 乐观更新写 pinia store（SessionList 数据源）；raw sessionStore 由广播统一刷新。
    */
   async function assignSessionToProject(sessionId: string, projectId: string): Promise<void> {

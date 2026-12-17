@@ -12,9 +12,9 @@
  *
  * 运行：cd packages/core && npx vitest run src/transport/__tests__/use-connection-mode-dispatch.test.ts
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, beforeAll, vi } from 'vitest'
 import { ref } from 'vue'
-import type { ServerMessage } from '@taiji/shared'
+import type { RuntimeTargetSnapshot, ServerMessage } from '@taiji/shared'
 import type { ConnectionState } from '../ws-client'
 import {
   useConnection,
@@ -23,7 +23,7 @@ import {
   type ConnectionProfilePort,
   type ResolvedConnectionProfile,
 } from '../use-connection'
-import { connect, getState, setWaitingRuntime } from '../ws-client'
+import { connect, disconnect, getState, setWaitingRuntime } from '../ws-client'
 
 // ── ws-client mock：捕获 connect/disconnect 调用 + 可控连接状态 ref（token-refresh 测试同款）──
 const mockStateRef = ref<ConnectionState>('disconnected')
@@ -51,7 +51,7 @@ vi.mock('../ws-client', () => ({
   resetAuthRejectionSuppression: vi.fn(),
 }))
 
-// ── 其余端口 mock（use-connection-token-refresh.test.ts 同款；D3 后三件套直连真实模块，
+// ── 其余端口 mock（原 token-refresh 用例面同款，现已并入本文件；D3 后三件套直连真实模块，
 // 本文件只断言分支选择与连接目标，三件套零断言依赖）──
 
 interface PortsSpec {
@@ -236,3 +236,126 @@ describe('远程 profile 分支（U0.2 骨架，U1.3 移动壳消费点）', () 
     expect(connect).toHaveBeenCalledTimes(2)
   })
 })
+
+// ======== 来源：use-connection-token-refresh.test.ts（connection-datasync-ssot §6.2 快照凭据编排） ========
+// 并入理由：同 mock 面（../ws-client 单处 vi.mock、零三件套模块 mock），同「快照即目标」收敛点；
+// it 层名与断言语义零改动。
+describe('快照凭据连接编排（connection-datasync-ssot §6.2）', () => {
+  /** 被测 IPC 桩：快照拉取可编程返回值；onRuntimePort 回调被捕获供测试触发 */
+  const getRuntimeTargetSnapshot = vi.fn<() => Promise<RuntimeTargetSnapshot | null | undefined>>()
+  let snapshotCb: ((snapshot: RuntimeTargetSnapshot) => void) | null = null
+
+  function snap(seq: number, port: number, token: string, runtimeId = `rt-${seq}`): RuntimeTargetSnapshot {
+    return { seq, runtimeId, port, token }
+  }
+
+  function makeSnapshotPorts(): ConnectionPorts {
+    return {
+      ipc: {
+        getRuntimeTargetSnapshot,
+        onRuntimePort: vi.fn((cb: (snapshot: RuntimeTargetSnapshot) => void) => {
+          snapshotCb = cb
+          return () => {
+            snapshotCb = null
+          }
+        }),
+        onRuntimeRestarting: vi.fn().mockReturnValue(() => {}),
+        onRuntimeFailed: vi.fn().mockReturnValue(() => {}),
+        onRuntimeError: () => () => {},
+        getRuntimeStartError: async () => null,
+        restartRuntime: vi.fn().mockResolvedValue(undefined),
+      },
+      visibility: {
+        isVisible: () => true,
+        onVisibilityChange: () => () => {},
+      },
+      env: { isMock: false, isDev: false },
+      effects: {},
+      t: vi.fn((key: string) => `[${key}]`),
+      onRuntimeUnavailable: vi.fn(),
+    }
+  }
+
+  beforeAll(() => {
+    setConnectionPorts(makeSnapshotPorts())
+  })
+
+  beforeEach(() => {
+    // 复位上一条用例遗留的单例装配（teardown 拆全部监听 + initialised=false + 清簿记与
+    // 期望快照，使本用例的 init 走首连装配路径；teardown 会触发一次 mocked disconnect，
+    // 故先复位再 clearAllMocks——断言计数不被上一条用例或复位动作污染）
+    useConnection().teardown()
+    vi.clearAllMocks()
+    getRuntimeTargetSnapshot.mockReset()
+    snapshotCb = null
+  })
+
+  /** 每条用例自含装配：init 走首连路径（teardown 已复位 initialised），onRuntimePort 监听由本用例安装 */
+  async function initConnection(): Promise<void> {
+    await useConnection().init()
+  }
+
+  it('TC-S1: init 拉取快照非 null → connect(url, {auth:"token", token: 快照 token})', async () => {
+    getRuntimeTargetSnapshot.mockResolvedValue(snap(1, 4000, 'token-1'))
+    await initConnection()
+    // dispatcher 已安装（init 副作用，不与快照编排耦合）
+    expect(inboundHandler).not.toBeNull()
+    expect(vi.mocked(connect)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(connect)).toHaveBeenCalledWith('ws://localhost:4000', { auth: 'token', token: 'token-1' })
+  })
+
+  it('TC-S2: init 拉取快照 null → setWaitingRuntime（不发起连接，权威目标未确认不连接）', async () => {
+    getRuntimeTargetSnapshot.mockResolvedValue(null)
+    await initConnection()
+    expect(vi.mocked(connect)).not.toHaveBeenCalled()
+    expect(vi.mocked(setWaitingRuntime)).toHaveBeenCalledTimes(1)
+    // 快照推送到达（拉取兜底 + 广播两路之一）→ 立即连接
+    snapshotCb!(snap(1, 4000, 'token-push'))
+    expect(vi.mocked(connect)).toHaveBeenCalledWith('ws://localhost:4000', { auth: 'token', token: 'token-push' })
+  })
+
+  it('TC-S3: 快照拉取抛错 → 同样落等待态（推送监听已装，广播到达即恢复）', async () => {
+    getRuntimeTargetSnapshot.mockRejectedValue(new Error('ipc gone'))
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await initConnection()
+    // warn 分支可见（排查依据），不连接、不抛出
+    expect(warnSpy).toHaveBeenCalled()
+    expect(vi.mocked(connect)).not.toHaveBeenCalled()
+    expect(vi.mocked(setWaitingRuntime)).toHaveBeenCalledTimes(1)
+    warnSpy.mockRestore()
+  })
+
+  it('TC-S4: onRuntimePort 推更高 seq 快照 → disconnect + connect(新 url, 新 token)（断旧连新携新凭据）', async () => {
+    getRuntimeTargetSnapshot.mockResolvedValue(snap(1, 4000, 'token-1'))
+    await initConnection()
+    // 首连推进（期望未建立 → 任何快照都推进）也经 disconnect+connect 统一入口，计数基准清零
+    vi.mocked(connect).mockClear()
+    vi.mocked(disconnect).mockClear()
+    // runtime 重启 = 新 spawn = seq+1 + 新 runtimeId + 新 token
+    snapshotCb!(snap(2, 4500, 'token-2'))
+    // 旧连接先断开（断旧连新），再以新快照凭据连接
+    expect(vi.mocked(disconnect)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(connect)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(connect)).toHaveBeenCalledWith('ws://localhost:4500', { auth: 'token', token: 'token-2' })
+  })
+
+  it('TC-S5: onRuntimePort 推同 seq 快照（幂等重播）→ 不动作（不拆连）', async () => {
+    getRuntimeTargetSnapshot.mockResolvedValue(snap(1, 4000, 'token-1'))
+    await initConnection()
+    vi.mocked(connect).mockClear()
+    vi.mocked(disconnect).mockClear()
+    snapshotCb!(snap(1, 4000, 'token-1'))
+    expect(vi.mocked(disconnect)).not.toHaveBeenCalled()
+    expect(vi.mocked(connect)).not.toHaveBeenCalled()
+  })
+
+  it('TC-S6: onRuntimePort 推更低 seq 快照（拉取响应晚于推送的旧代）→ 丢弃，不回退目标', async () => {
+    getRuntimeTargetSnapshot.mockResolvedValue(snap(2, 4500, 'token-2'))
+    await initConnection()
+    vi.mocked(connect).mockClear()
+    vi.mocked(disconnect).mockClear()
+    snapshotCb!(snap(1, 4000, 'token-1'))
+    expect(vi.mocked(disconnect)).not.toHaveBeenCalled()
+    expect(vi.mocked(connect)).not.toHaveBeenCalled()
+  })
+});

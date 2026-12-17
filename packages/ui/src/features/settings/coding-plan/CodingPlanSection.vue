@@ -97,13 +97,19 @@
         <div v-if="view.cookieRefresh.available" class="mt-1.5 flex items-center gap-2" data-testid="quota-cookie-refresh">
           <Button
             class="h-6 gap-1 px-2 text-[length:var(--text-2xs)]"
-            :disabled="view.cookieRefresh.running"
+            :disabled="view.cookieRefresh.running || view.cookieRefresh.remoteDisabled"
+            :title="view.cookieRefresh.remoteDisabled ? t('remoteMode.quotaCookieRefresh') : undefined"
             data-testid="quota-cookie-refresh-btn"
             @click="refreshCookie()"
           >
             <Loader2 v-if="view.cookieRefresh.running" class="animate-spin" />
             {{ cookieRefreshButtonText }}
           </Button>
+          <span
+            v-if="view.cookieRefresh.remoteDisabled && !view.cookieRefresh.running"
+            class="text-[length:var(--text-3xs)] text-warn"
+            data-testid="quota-cookie-refresh-remote-hint"
+          >{{ t('remoteMode.quotaCookieRefresh') }}</span>
           <span
             v-if="cookieRefreshStatusText"
             class="text-[length:var(--text-3xs)]"

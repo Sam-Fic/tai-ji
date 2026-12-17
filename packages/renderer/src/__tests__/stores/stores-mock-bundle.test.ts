@@ -1759,180 +1759,23 @@ describe('fileTreeStore T2.6/T2.7/T2.8/T2.9 git overlay', () => {
 describe('fileTreeStore T4.6 invalidate graceful', () => {
   beforeEach(() => setActivePinia(createPinia()))
 
-  it('invalidate loaded → invalidated（不报错）', () => {
+  it('invalidate loaded → invalidated（不报错；E8 父目录链：变更路径 src/a.ts 的父目录 src 被标）', () => {
     const store = useFileTreeStore()
     store.setNodeState('s1', 'src', { status: 'loaded' })
-    store.invalidate('s1', ['src'])
+    store.invalidate('s1', ['src/a.ts'])
     expect(store.getNodeState('s1', 'src').status).toBe('invalidated')
   })
 
-  it('invalidate 未 loaded 的节点不变（只标 loaded→invalidated）', () => {
+  it('invalidate loading 的目录不变（只标 loaded→invalidated）', () => {
     const store = useFileTreeStore()
     store.setNodeState('s1', 'src', { status: 'loading' })
-    store.invalidate('s1', ['src'])
+    store.invalidate('s1', ['src/a.ts'])
     expect(store.getNodeState('s1', 'src').status).toBe('loading')
   })
 
   it('invalidate 不存在的 session graceful（不报错）', () => {
     const store = useFileTreeStore()
     expect(() => store.invalidate('nope', ['any'])).not.toThrow()
-  })
-})
-
-describe('fileTreeStore W2 getDirChangeCount（目录改动文件数徽章）', () => {
-  beforeEach(() => setActivePinia(createPinia()))
-
-  it('统计 dirPath 子树内改动文件数（path 以 dirPath/ 开头）', () => {
-    const store = useFileTreeStore()
-    store.setGitOverlay('s1', [
-      { path: 'src/a.ts', xyCode: ' M', status: 'modified' },
-      { path: 'src/b.ts', xyCode: 'A ', status: 'added' },
-      { path: 'README.md', xyCode: 'M ', status: 'modified' },
-    ])
-    // dirPath='src' → 'src/a.ts' + 'src/b.ts' = 2
-    expect(store.getDirChangeCount('s1', 'src')).toBe(2)
-  })
-
-  it('空 overlay / 不存在的 session → 0', () => {
-    const store = useFileTreeStore()
-    expect(store.getDirChangeCount('s1', 'src')).toBe(0)
-  })
-
-  it('嵌套子树也算（前缀匹配 dirPath/，含深层路径）', () => {
-    const store = useFileTreeStore()
-    store.setGitOverlay('s1', [
-      { path: 'src/a.ts', xyCode: ' M', status: 'modified' },
-      { path: 'src/utils/c.ts', xyCode: ' M', status: 'modified' },
-      { path: 'README.md', xyCode: 'M ', status: 'modified' },
-    ])
-    // dirPath='src' → 'src/a.ts' + 'src/utils/c.ts' = 2（深层也匹配 'src/' 前缀）
-    expect(store.getDirChangeCount('s1', 'src')).toBe(2)
-  })
-
-  it('兄弟同名前缀不误算（只算精确 dirPath/ 前缀，不算 src-other/）', () => {
-    const store = useFileTreeStore()
-    store.setGitOverlay('s1', [
-      { path: 'src/a.ts', xyCode: ' M', status: 'modified' },
-      { path: 'src-other/b.ts', xyCode: ' M', status: 'modified' },
-    ])
-    // 'src-other/b.ts' 不应算进 'src/' 前缀（兄弟目录，非子树）
-    expect(store.getDirChangeCount('s1', 'src')).toBe(1)
-  })
-
-  it('无改动 → 0（dirPath 子树下无匹配条目）', () => {
-    const store = useFileTreeStore()
-    store.setGitOverlay('s1', [
-      { path: 'README.md', xyCode: 'M ', status: 'modified' },
-    ])
-    expect(store.getDirChangeCount('s1', 'src')).toBe(0)
-  })
-})
-
-describe('fileTreeStore W15/D-7.1 徽章预聚合', () => {
-  beforeEach(() => setActivePinia(createPinia()))
-
-  /**
-   * reference 实现 = 旧算法（setGitOverlay 前 per-row O(n) 前缀扫描），
-   * 用于行为等价断言：预聚合后各目录计数与旧算法一致。
-   */
-  function legacyDirChangeCount(paths: string[], dirPath: string): number {
-    const prefix = `${dirPath}/`
-    return paths.filter((p) => p.startsWith(prefix)).length
-  }
-
-  it('行为等价：同 overlay 下各目录计数与旧前缀扫描算法一致', () => {
-    const store = useFileTreeStore()
-    const paths = [
-      'src/a.ts',
-      'src/b.ts',
-      'src/utils/c.ts',
-      'src/utils/deep/d.ts',
-      'src-other/e.ts',
-      'README.md',
-      'docs/legacy/x.md',
-      // [W15 审查] git status porcelain 默认把 untracked 目录折叠为带尾斜杠一条（'newdir/'），
-      // 两种算法都应把目录自身计入 newdir（legacy：startsWith('newdir/') 命中自身；
-      // 预聚合：首个 '/' 前缀即 'newdir'），父链无额外影响。
-      'newdir/',
-    ]
-    store.setGitOverlay('s1', paths.map((p) => ({ path: p, xyCode: ' M', status: 'modified' })))
-
-    // 覆盖：命中目录 / 嵌套目录 / 深层链 / 兄弟前缀 / 根（''）/ 无命中目录 / 文件路径入参 / 尾斜杠目录
-    const dirs = [
-      '',
-      'src',
-      'src/utils',
-      'src/utils/deep',
-      'src-other',
-      'docs',
-      'docs/legacy',
-      'nonexistent',
-      'README.md',
-      'newdir',
-    ]
-    for (const dir of dirs) {
-      expect(store.getDirChangeCount('s1', dir)).toBe(legacyDirChangeCount(paths, dir))
-    }
-  })
-
-  it('O(1) 读取：getDirChangeCount 不触发 overlay 遍历（keys spy 零调用）', () => {
-    const store = useFileTreeStore()
-    store.setGitOverlay('s1', [
-      { path: 'src/a.ts', xyCode: ' M', status: 'modified' },
-      { path: 'src/utils/b.ts', xyCode: ' M', status: 'modified' },
-    ])
-
-    // spy 预聚合完成后 overlay Map 的迭代入口——O(1) 路径不应触发任何遍历
-    const overlayMap = store.gitOverlay.get('s1')!
-    const keysSpy = vi.spyOn(overlayMap, 'keys')
-    const valuesSpy = vi.spyOn(overlayMap, 'values')
-    const entriesSpy = vi.spyOn(overlayMap, 'entries')
-    const forEachSpy = vi.spyOn(overlayMap, 'forEach')
-
-    // 多次行级读取（模拟多个目录行渲染）
-    for (let i = 0; i < 10; i++) {
-      store.getDirChangeCount('s1', 'src')
-      store.getDirChangeCount('s1', 'src/utils')
-    }
-    expect(store.getDirChangeCount('s1', 'src')).toBe(2)
-
-    expect(keysSpy).not.toHaveBeenCalled()
-    expect(valuesSpy).not.toHaveBeenCalled()
-    expect(entriesSpy).not.toHaveBeenCalled()
-    expect(forEachSpy).not.toHaveBeenCalled()
-  })
-
-  it('setGitOverlay 覆盖更新 → 预聚合重建（新计数替换旧计数）', () => {
-    const store = useFileTreeStore()
-    store.setGitOverlay('s1', [
-      { path: 'src/a.ts', xyCode: ' M', status: 'modified' },
-      { path: 'src/b.ts', xyCode: ' M', status: 'modified' },
-    ])
-    expect(store.getDirChangeCount('s1', 'src')).toBe(2)
-
-    // overlay 被新状态覆盖（如 ready 回写 / 重新拉取），计数跟随重建而非累加
-    store.setGitOverlay('s1', [{ path: 'lib/c.ts', xyCode: ' M', status: 'modified' }])
-    expect(store.getDirChangeCount('s1', 'src')).toBe(0)
-    expect(store.getDirChangeCount('s1', 'lib')).toBe(1)
-  })
-
-  it('clearSession 清理预聚合分桶', () => {
-    const store = useFileTreeStore()
-    store.setGitOverlay('s1', [{ path: 'src/a.ts', xyCode: ' M', status: 'modified' }])
-    expect(store.getDirChangeCount('s1', 'src')).toBe(1)
-    store.clearSession('s1')
-    expect(store.getDirChangeCount('s1', 'src')).toBe(0)
-  })
-
-  it('预聚合 per-session 分桶互不串扰', () => {
-    const store = useFileTreeStore()
-    store.setGitOverlay('s1', [{ path: 'src/a.ts', xyCode: ' M', status: 'modified' }])
-    store.setGitOverlay('s2', [
-      { path: 'src/a.ts', xyCode: ' M', status: 'modified' },
-      { path: 'src/b.ts', xyCode: ' M', status: 'modified' },
-    ])
-    expect(store.getDirChangeCount('s1', 'src')).toBe(1)
-    expect(store.getDirChangeCount('s2', 'src')).toBe(2)
   })
 })
 

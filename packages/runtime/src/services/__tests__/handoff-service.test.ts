@@ -135,7 +135,7 @@ function makeMessage(role: 'user' | 'assistant', content: string): Message {
 
 describe('HandoffService', () => {
   let broker: ReturnType<typeof createMockBroker>
-  let broadcastSessionList: () => void
+  let notifySessionChanged: (sessionId: string) => void
   let nextPushId: () => string
   let srcClient: MockClient
   let newClient: MockClient
@@ -144,7 +144,7 @@ describe('HandoffService', () => {
 
   beforeEach(() => {
     broker = createMockBroker()
-    broadcastSessionList = vi.fn()
+    notifySessionChanged = vi.fn()
     nextPushId = vi.fn(() => 'push-123')
     srcClient = createMockClient()
     newClient = createMockClient()
@@ -154,7 +154,7 @@ describe('HandoffService', () => {
       srcClient,
       newClient,
     })
-    service = new HandoffService({ sessionService, broker, broadcastSessionList, nextPushId })
+    service = new HandoffService({ sessionService, broker, notifySessionChanged, nextPushId })
   })
 
   it('TC1: runHandoff 主路径 — agent_end 提取 doc，新建 session 注入 wrapWithXmlTag(doc)，广播无 doc/reply', async () => {
@@ -184,7 +184,7 @@ describe('HandoffService', () => {
     expect(injectedPrompt).toContain('</handoff_document>')
     expect(injectedPrompt).toContain('Immediately execute the next incomplete item')
     // 广播
-    expect(broadcastSessionList).toHaveBeenCalled()
+    expect(notifySessionChanged).toHaveBeenCalled()
     expect(broker.broadcast).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'session.handoffComplete',
@@ -874,7 +874,7 @@ function createMockBroker(): IMessageBroker {
 describe('Handoff + MessageBus integration (BLOCKER-1)', () => {
   let bus: MessageBus
   let broker: IMessageBroker
-  let broadcastSessionList: () => void
+  let notifySessionChanged: (sessionId: string) => void
   let nextPushId: () => string
   let srcClient: MockClient
   let newClient: MockClient
@@ -887,7 +887,7 @@ describe('Handoff + MessageBus integration (BLOCKER-1)', () => {
   beforeEach(() => {
     bus = new MessageBus()
     broker = createMockBroker()
-    broadcastSessionList = vi.fn()
+    notifySessionChanged = vi.fn()
     nextPushId = vi.fn(() => 'push-123')
     srcClient = createMockClient()
     newClient = createMockClient()
@@ -898,7 +898,7 @@ describe('Handoff + MessageBus integration (BLOCKER-1)', () => {
       newClient,
       bus,
     })
-    service = new HandoffService({ sessionService, broker, broadcastSessionList, nextPushId })
+    service = new HandoffService({ sessionService, broker, notifySessionChanged, nextPushId })
   })
 
   /**

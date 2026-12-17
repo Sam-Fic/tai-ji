@@ -21,12 +21,10 @@ import { getProcessStartTimeSec, killProcessTree, pidStartMatchesRegistered } fr
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
-import { truncateCommand } from "./command-display.ts";
 import { attachExitCollector } from "./exit-collector.ts";
 import { emitPendingRegister } from "./notify.ts";
-import { redactSecrets } from "./redact.ts";
 import { getRegistryPath, taskToRegistryEntry, writeRegistryEntry } from "./registry.ts";
-import { countActiveTasks, markKillingIntent, oldestActiveTask, registerSpawnedTask } from "./task-store.ts";
+import { markKillingIntent, registerSpawnedTask } from "./task-store.ts";
 import type { BackgroundTask } from "./types.ts";
 
 /** task_id 随机段熵源字节数（crypto 大数采样，8 字节 = 64 bit）。 */
@@ -35,13 +33,6 @@ const TASK_ID_ENTROPY_BYTES = 8;
 const MS_PER_SECOND = 1000;
 
 const logger = getLogger("base-tool-enhance");
-
-/**
- * 并发上限默认值（D10）。M4：取值来源已配置化——bash-tool execute 每次读
- * maxConcurrentBackground 配置经 opts.maxConcurrent 传入；本常量仅在调用方未传时
- * 兜底（与 config.ts DEFAULT_BASE_TOOL_ENHANCE_CONFIG.maxConcurrentBackground 同源）。
- */
-export const DEFAULT_MAX_CONCURRENT_BACKGROUND = 8;
 
 /**
  * task_id 随机段长度（base36 小写）。6 字符 ≈ 31 bit 熵：同毫秒内数百次 spawn 的
@@ -95,8 +86,6 @@ export interface SpawnBackgroundOptions {
 	sessionId: string;
 	/** LLM 显式 timeout（秒）；undefined 时若配置默认存在由调用侧注入（M4）。 */
 	timeoutSec?: number;
-	/** 并发上限（M4：bash-tool 从 maxConcurrentBackground 配置传入；缺省走默认常量）。 */
-	maxConcurrent?: number;
 }
 
 export type SpawnBackgroundResult =
@@ -116,29 +105,7 @@ function shellForPlatform(): { shell: string; args: string[] } {
  * 立即返回，不等待命令退出（turn 不被占用，G1）。
  */
 export function spawnBackgroundTask(opts: SpawnBackgroundOptions): SpawnBackgroundResult {
-	const maxConcurrent = opts.maxConcurrent ?? DEFAULT_MAX_CONCURRENT_BACKGROUND;
-	if (countActiveTasks() >= maxConcurrent) {
-		const oldest = oldestActiveTask();
-		if (oldest === undefined) {
-			// 防御缺口补上：上限已满但找不出最老活跃任务 = maxConcurrent <= 0 且 0 活跃
-			// ——同样拒绝，否则上限静默失效。config normalize 保证 >= 1，此处兜底
-			// 绕过配置直传非法值的调用方（错误指向配置键，可操作）
-			return {
-				ok: false,
-				error:
-					`Background task concurrency limit configuration invalid (maxConcurrent=${maxConcurrent}, must be >= 1). ` +
-				"Fix maxConcurrentBackground in the base-tool-enhance config.",
-			};
-		}
-		const cmd = redactSecrets(truncateCommand(oldest.command));
-		return {
-			ok: false,
-			error:
-				`Background task limit reached (max ${maxConcurrent} concurrent). ` +
-				`Oldest task: ${oldest.taskId} (${cmd}). ` +
-				`Kill it with bash_kill {task_id:"${oldest.taskId}"} or wait for it to finish.`,
-		};
-	}
+	// 并发上限已按用户裁决删除（maxConcurrentBackground 配置参数不再存在；后台 bash 不限制并发）
 
 	// cwd 校验对齐 pi 内置文案（bash.js createLocalBashOperations）
 	try {

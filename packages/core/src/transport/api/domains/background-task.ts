@@ -2,9 +2,13 @@
  * BackgroundTask 域 —— 后台命令侧边栏的拉取/操作 RPC（docs/architecture/background-task-sidebar-view.md
  * §3.3 D3，u-proto 单元）。
  *
- * 三个封装：list（拉全量 + 隐式加入 runtime watched 集合）/ output（tail 输出尾部）/ kill（终止）。
- * 状态变更刷新走 Server→Client 广播 backgroundTask:updated——本 domain 只封装 RPC 面，广播订阅归
- * 消费侧 composable（经 events 通道、模块级单 listener，AGENTS 规则 2），不在此处封装。
+ * 五个封装：list（拉全量 + 隐式加入 runtime watched 集合）/ output（tail 输出尾部）/ kill（终止）/
+ * outputWatch / outputUnwatch（realtime-file-refresh E12 输出文件观测的需求驱动订阅，按
+ * (sessionId, taskId) refCount，关闭 / 终态退订）。
+ * 状态变更刷新走 Server→Client 广播 backgroundTask:updated（registry 变更，含 exit 边沿）；
+ * outputWatch 订阅期的输出增长提示走 backgroundTask:outputChanged（只提示不携带内容，
+ * 消费方自行 re-tail backgroundTask.output）——本 domain 只封装 RPC 面，广播订阅归
+ * 消费侧 composable（经 events 通道、模块级 refCount 单 listener，AGENTS 规则 2），不在此处封装。
  *
  * 任务条目形状直接用 @zhushanwen/extension-protocol 的 BackgroundTaskRegistryEntry（D9 数据契约
  * 零新造，与 bash_output 工具范围的 snake_case 契约互不相干）。shared protocol.ts 侧是结构镜像
@@ -79,4 +83,24 @@ export function kill(
   taskId: string,
 ): Promise<ServerMessageMap['backgroundTask.killResult']> {
   return command('backgroundTask.kill', { sessionId, taskId })
+}
+
+/**
+ * 订阅任务输出文件观测（realtime-file-refresh E12）：首个订阅者使 runtime 对该任务的
+ * outputFile 挂 fs.watch，输出写入时推 backgroundTask:outputChanged 提示帧。
+ * 任务不存在 / 已终态 / 输出文件不可挂载 → reply watching=false（幂等，不报错）。
+ */
+export function outputWatch(
+  sessionId: string,
+  taskId: string,
+): Promise<ServerMessageMap['backgroundTask.outputWatchResult']> {
+  return command('backgroundTask.outputWatch', { sessionId, taskId })
+}
+
+/** 退订任务输出文件观测（refCount 归零或任务终态 / session 删除 → runtime 关闭 watcher）。 */
+export function outputUnwatch(
+  sessionId: string,
+  taskId: string,
+): Promise<ServerMessageMap['backgroundTask.outputUnwatchResult']> {
+  return command('backgroundTask.outputUnwatch', { sessionId, taskId })
 }

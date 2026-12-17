@@ -33,7 +33,7 @@ vi.mock("../persistence/alive-store.ts", () => ({
 }));
 
 import { ModelConfigService } from "../assembly/model-config-service.ts";
-import type { RecordStore } from "../persistence/record-store.ts";
+import type { SubagentRecordStore } from "../persistence/record-store.ts";
 import { SubagentService } from "../subagent-service.ts";
 import { ResurrectDeniedError } from "../domain/record-types.ts";
 import { makePi } from "./helpers/pi-mock.ts";
@@ -42,12 +42,12 @@ function makeTmpAgentDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "svc-multiproc-"));
 }
 
-function setup(): { agentDir: string; service: SubagentService; store: RecordStore } {
+function setup(): { agentDir: string; service: SubagentService; store: SubagentRecordStore } {
   const agentDir = makeTmpAgentDir();
   const modelService = new ModelConfigService({ agentDir, cwd: agentDir });
   const service = new SubagentService({ cwd: agentDir, modelService });
   service.initSession({ pi: makePi(), sessionId: "root-session" });
-  const store = (service as unknown as { store: RecordStore }).store;
+  const store = (service as unknown as { store: SubagentRecordStore }).store;
   return { agentDir, service, store };
 }
 
@@ -62,7 +62,7 @@ describe("T5① child process skips orphan recovery scan", () => {
   } => {
     const modelService = new ModelConfigService({ agentDir, cwd: agentDir });
     const svc = new SubagentService({ cwd: agentDir, modelService });
-    const store = (svc as unknown as { store: RecordStore }).store;
+    const store = (svc as unknown as { store: SubagentRecordStore }).store;
     const recover = vi.spyOn(store, "recoverOrphanRecords").mockImplementation(() => {});
     const entryOnly = vi.spyOn(store, "recoverEntryOnlyOrphans").mockImplementation(() => {});
     return { service: svc, recover, entryOnly };
@@ -98,7 +98,7 @@ describe("T5① child process skips orphan recovery scan", () => {
 describe("T5③ cold-lookup running candidate foreign-instance guard", () => {
   let agentDir: string;
   let service: SubagentService;
-  let store: RecordStore;
+  let store: SubagentRecordStore;
 
   beforeEach(() => {
     // 身份 env 剥离：initSession 会把 PI_SUBAGENT_ROOT_SESSION_ID 读作 sessionRootId 基线

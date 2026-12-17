@@ -12,8 +12,13 @@
  * [display-containers W3 §7.1] 展示链两个全局点一并 per-session 化：selectedPaths（选中态，
  * 消除跨会话串线）与 detailTabs（detail 多文件 tab 分区，切回恢复文件详情）——见下方各字段注释。
  *
- * [W15/D-7.1] dirChangeCounts 是 gitOverlay 的预聚合派生（sid → dirPath → count，随 setGitOverlay
- * 一次构建）——非独立权威源，getDirChangeCount 行级读取 O(1)。
+ * [frontend-incremental C2/E15] per-session 分区 Map 全部 keyed 写（响应式 Map 的 keyed
+ * set/delete 只触发本 sid key，零整 Map 替换）——会话 A 展开目录/刷新 tree/更新 gitOverlay
+ * 时会话 B 的派生 computed 重算 0 次。
+ *
+ * [frontend-incremental E5/缺陷 D] LRU 驱逐联动：registerSessionEviction 释放可重建分桶
+ * （tree + 只读 detailTabs 内容缓存）；expandedPaths/selectedPaths/nodeStates/gitOverlay
+ * 是廉价 UI 状态，驱逐保留（与 deleteSession 的 clearSession 全量释放区分）。
  *
  * [W28/D-7.2] projectVisibleRows 是唯一「树 → 可见行」派生视图生成点（纯函数，SSOT 仍是 tree）：
  * FileView 用 computed 包裹它，FileTreeRow 改纯行组件收 VisibleRow——树形递归渲染改为
@@ -27,8 +32,9 @@
  */
 import { ref, reactive, type Ref } from 'vue'
 import { defineStore } from 'pinia'
+import { registerSessionEviction } from '@taiji/core'
 import type { FileNode, GitFileStatus } from '@taiji/shared'
-import { findNodeByPath, nodeMatchesFilter } from '@/composables/logic/file-tree-utils'
+import { findNodeByPath, findNodePath, nodeMatchesFilter } from '@/composables/logic/file-tree-utils'
 import { detectFileKind, type FileKind } from '@/composables/logic/file-type'
 
 /** 节点加载态（②§5 状态机：5 态） */
@@ -94,6 +100,14 @@ export interface DetailTabState { // oe-exempt:20261003:framework:类型契约�
   forceDiff: boolean
   /** keep-alive 滚动锚点：滚动即存、切 tab 恢复（S4「切 tab 不丢滚动位置」） */
   scrollTop: number
+  /**
+   * 上次 file.read 回执的 etag（`${mtimeMs}-${size}`，realtime-file-refresh E5/E6 合并形态）。
+   * 失效重拉 / 补偿刷新带 ifNoneMatch 短路「未变文件」（P4）；DetailPane imageUrl 追加
+   * `?v=<etag>` 驱动图片重载（F17，P-05 处置①）。null = 无 etag（旧 runtime / cwd 外产物
+   * 文件的 localFile:read 通道回执无 mtime/size——fact-check N-21，该路径重开 tab 取新）。
+   * 内存字段不落盘，随 tab 分区生命周期。
+   */
+  etag: string | null
 }
 
 /** per-session detail 展示分区（打开的 tab 列表（开序）+ 当前激活） */
@@ -120,6 +134,7 @@ function createDetailTab(path: string, forceDiff: boolean): DetailTabState {
     kind: detectFileKind(path),
     forceDiff,
     scrollTop: 0,
+    etag: null,
   })
 }
 
@@ -186,6 +201,52 @@ export function visibleRowKey(row: VisibleRow): string {
 }
 
 /**
+ * 变更路径 → 受影响目录（父目录）：目录项增删改名只影响**父目录**的子项列表，故
+ * `a/b.ts` → `a`、`a/b`（目录）→ `a`、顶层 `x.ts` → `''`。与 FileNode.path 同基（'/' 分隔、
+ * 无前导斜杠）。
+ */
+export function parentDirPath(path: string): string {
+  const i = path.lastIndexOf('/')
+  return i === -1 ? '' : path.slice(0, i)
+}
+
+/** 收集树内全部带 children 的目录（path → children），供根刷新时原位搬回。 */
+function collectLoadedChildren(nodes: FileNode[], into: Map<string, FileNode[]>): void {
+  for (const node of nodes) {
+    if (node.type !== 'dir' || node.children === undefined) continue
+    into.set(node.path, node.children)
+    collectLoadedChildren(node.children, into)
+  }
+}
+
+/**
+ * 把收集到的 children 按 path 搬回新树对应目录（新树中已不存在的目录自然丢弃）。
+ * 新鲜优先：file.tree 回执对每个顶层目录已预载一级 children（FileService.listTree），
+ * 新节点自带 children 时保留新鲜值、不得被旧树覆盖——只有新节点自身未带 children
+ * （二级及更深目录，回执不携带）才从旧树搬回；其后仍递归进 children 为更深的已加载
+ * 目录（旧树里的二级展开目录）找回旧 children。
+ */
+function reattachLoadedChildren(nodes: FileNode[], from: Map<string, FileNode[]>): void {
+  for (const node of nodes) {
+    if (node.type !== 'dir') continue
+    if (node.children === undefined) {
+      const children = from.get(node.path)
+      if (children !== undefined) node.children = children
+    }
+    if (node.children) reattachLoadedChildren(node.children, from)
+  }
+}
+
+/** 遍历树内全部目录节点 path（含顶层目录自身）。 */
+function walkDirs(nodes: FileNode[], visit: (dirPath: string) => void): void {
+  for (const node of nodes) {
+    if (node.type !== 'dir') continue
+    visit(node.path)
+    if (node.children) walkDirs(node.children, visit)
+  }
+}
+
+/**
  * [W28/D-7.2] 唯一「树 → 可见行」派生视图生成点（纯函数，零副作用）。
  *
  * 语义 = 旧递归渲染（FileView.visibleNodes 顶层裁 + FileTreeRow 递归子行）的逐行等价：
@@ -199,8 +260,8 @@ export function visibleRowKey(row: VisibleRow): string {
  * 展开/折叠/过滤/overlay 变化各触发一次全量重新派生（O(可见行)，懒加载下是「已加载」子集）。
  * [W28 审查 Fix-2] gitOverlay 走 per-session getter 传参（与 getExpanded
  * 同款分桶）：computed 只追踪本 sid 分桶 key，异 sid overlay 回写（split mode 多面板
- * git.status）不触发本 sid 重新派生——依赖 store 侧 setGitOverlay/rebuildDirChangeCounts
- * 用响应式 Map 的 keyed set（不再整体替换外层 ref）。
+ * git.status）不触发本 sid 重新派生——依赖 store 侧 setGitOverlay 用响应式 Map 的 keyed
+ * set（零整 Map 替换，C2/E15）。
  *
  * @param getTree 取 session 树（computed 内读 store.getTree 触发响应式）
  * @param getExpanded 取 session 展开态 Set
@@ -324,14 +385,6 @@ export const useFileTreeStore = defineStore('fileTree', () => {
   /** git 标注 overlay（D-012 树/标注分离 + D-021 per-session）：sessionId → path → GitFileStatus */
   const gitOverlay: Ref<SessionPathMap<GitFileStatus>> = ref(new Map())
   /**
-   * [W15/D-7.1] 目录改动数预聚合：sessionId → dirPath → count。
-   * 随 setGitOverlay 一次 O(n) 构建（n=改动文件数），行级读取 O(1)——
-   * 消除旧 getDirChangeCount 的 per-directory-row O(n) 前缀扫描（D 个目录行 × N 个改动文件 = O(D×N)）。
-   * [2026-10-10 徽标退役] 目录徽标已按 demo 改向改显可见子项数（VisibleRow.childCount），
-   * 本预聚合机制暂无 UI 消费方（机制去留待登记裁决）。
-   */
-  const dirChangeCounts: Ref<Map<string, Map<string, number>>> = ref(new Map())
-  /**
    * [2026-10-15 退役] showIgnored 开关已随「文件树全量显示」裁决删除：ignored 节点始终
    * 显示，跟踪态改由文件名颜色区分（FileTreeRow fnameColorClass）。
    */
@@ -349,6 +402,26 @@ export const useFileTreeStore = defineStore('fileTree', () => {
   const detailTabs: Ref<Map<string, DetailTabsPartition>> = ref(new Map())
   /** 过滤关键词（#4 文件名过滤） */
   const filterText = ref('')
+
+  /**
+   * [prune-adversarial P-01-4] 已驱逐会话标记（驱逐登记 / 重开解除的单一事实源，模块
+   * store 内维护——stores 间禁 import，拿不到 chat store 的 messages 分区读口，同
+   * useFileChangeInvalidation 的 chat.messages.has 判据不可用）：驱逐回调登记 sid，在途
+   * loadTree / expandNode 的迟到回写（useFileTree.ts await 后守卫）据此拦截——否则 await
+   * 窗口内驱逐删掉 tree/detailTabs 后，setTree 无条件重建分桶复活树；而该 sid 的 chat
+   * messages 分区已删，evictIfNeeded 候选集（迭代 messages keys）不再含它，复活的分桶
+   * 再无驱逐点，永久驻留到 deleteSession。重开恢复（loadTree 入口 clearEvictedMark）解除。
+   * 非响应式：守卫读在 await 后命令式执行，不参与渲染派生（ADR-0049 响应式容器契约不及）。
+   */
+  const evictedSids = new Set<string>()
+
+  /**
+   * [prune-adversarial wave2 P1-1] 已删除会话标记（clearSession 登记，loadTree 重开解除）：
+   * 与 LRU 驱逐标记分轨——clearSession 清驱逐标记（既有语义），在途 loadTree / expandNode /
+   * 目录重拉的迟到回写守卫需另判「会话已删」：否则 setNodeState 的 ensure 分支会为已删
+   * sid 重建 nodeStates 分桶（复活且无驱逐点，永久驻留）。
+   */
+  const deletedSids = new Set<string>()
 
   // ── Getters（per-session 读，默认参数便于 composable 调用）──
 
@@ -379,49 +452,6 @@ export const useFileTreeStore = defineStore('fileTree', () => {
    */
   function getGitOverlay(sessionId: string): Map<string, GitFileStatus> | undefined {
     return gitOverlay.value.get(sessionId)
-  }
-
-  /**
-   * [W28 审查 Fix-2] 取 session 的目录改动数预聚合分桶（无则 undefined）。
-   * 同 getGitOverlay 的细粒度分桶语义。
-   */
-  function getDirChangeCounts(sessionId: string): Map<string, number> | undefined {
-    return dirChangeCounts.value.get(sessionId)
-  }
-
-  /**
-   * [W15/D-7.1] 预聚合目录改动数——随 setGitOverlay 一次 O(n) 构建（n=改动文件数）。
-   * 语义与旧 per-row 前缀扫描（path.startsWith(`${dirPath}/`)) 等价：
-   * 对每个改动文件 path 'a/b/c.ts'，其所有非空祖先目录（'a'、'a/b'）计数 +1；
-   * 根目录（dirPath=''，旧算法 prefix='/' 不匹配相对路径）不计数。
-   * [W28 审查 Fix-2] 用响应式 Map 的 keyed set（不整体替换外层 ref）——派生视图 computed
-   * 只追踪本 sid 分桶 key，异 sid 更新不触发重新派生（E7-a 细粒度分桶的前提）。
-   */
-  function rebuildDirChangeCounts(sessionId: string): void {
-    const overlay = gitOverlay.value.get(sessionId)
-    const counts = new Map<string, number>()
-    if (overlay) {
-      for (const path of overlay.keys()) {
-        let idx = path.indexOf('/')
-        while (idx !== -1) {
-          const dir = path.slice(0, idx)
-          // 空 dir（path 以 '/' 开头）防御性跳过，保持与旧前缀语义一致
-          if (dir) counts.set(dir, (counts.get(dir) ?? 0) + 1)
-          idx = path.indexOf('/', idx + 1)
-        }
-      }
-    }
-    // keyed set：仅本 sid 的响应式触发（dirChangeCounts 是 ref(新 Map()) 深响应式代理）
-    dirChangeCounts.value.set(sessionId, counts)
-  }
-
-  /**
-   * [W2/W15] 统计目录子树内改动文件数（用于目录行的改动数徽章）。
-   * [W15/D-7.1] 改读预聚合 Map（O(1)）——精确前缀语义（'src/'，兄弟目录 'src-other/' 不误算）
-   * 由 rebuildDirChangeCounts 的祖先目录派生保证。空 overlay / session 不存在 → 0。
-   */
-  function getDirChangeCount(sessionId: string, dirPath: string): number {
-    return dirChangeCounts.value.get(sessionId)?.get(dirPath) ?? 0
   }
 
   /** 当前选中文件节点（per-session 查找：selectedPaths 按 session 分桶，tree 同步分桶） */
@@ -471,11 +501,9 @@ export const useFileTreeStore = defineStore('fileTree', () => {
 
   // ── Actions ──
 
-  /** 设置 session 的文件树（首加载或刷新） */
+  /** 设置 session 的文件树（首加载或刷新；keyed set 只触发本 sid 读者，C2/E15） */
   function setTree(sessionId: string, nodes: FileNode[]): void {
     tree.value.set(sessionId, nodes)
-    // 触发响应式（Map.set 不自动触发，需重新赋值或用 reactive——这里用 new Map 替换触发）
-    tree.value = new Map(tree.value)
   }
 
   /**
@@ -494,14 +522,11 @@ export const useFileTreeStore = defineStore('fileTree', () => {
     state: NodeState,
     children?: FileNode[],
   ): void {
-    // 1. 更新 nodeStates（per-session 分桶）
-    let sessionStates = nodeStates.value.get(sessionId)
-    if (!sessionStates) {
-      sessionStates = new Map()
-      nodeStates.value.set(sessionId, sessionStates)
+    // 1. 更新 nodeStates（per-session 分桶；keyed set 只触发本 sid 读者，C2/E15）
+    if (!nodeStates.value.has(sessionId)) {
+      nodeStates.value.set(sessionId, new Map())
     }
-    sessionStates.set(path, state)
-    nodeStates.value = new Map(nodeStates.value)
+    nodeStates.value.get(sessionId)!.set(path, state)
 
     // 2. loaded 态时 merge children 进 tree（原子同 step，消除双源不一致）
     if (state.status === 'loaded' && children) {
@@ -516,33 +541,52 @@ export const useFileTreeStore = defineStore('fileTree', () => {
   function mergeChildren(sessionId: string, path: string, children: FileNode[]): void {
     if (path === '') {
       tree.value.set(sessionId, children)
-      tree.value = new Map(tree.value)
       return
     }
     const nodes = tree.value.get(sessionId)
     if (!nodes) return
     const target = findNodeByPath(nodes, path)
     if (target && target.type === 'dir') {
+      // 深响应式树内的属性赋值：仅触发本 sid 树内该节点的读者（C2/E15 零整表替换）
       target.children = children
-      tree.value = new Map(tree.value) // 触发响应式
     }
   }
 
-  /** 记录展开路径（D-019 rehydrate） */
-  function addExpanded(sessionId: string, path: string): void {
-    let set = expandedPaths.value.get(sessionId)
-    if (!set) {
-      set = new Set()
-      expandedPaths.value.set(sessionId, set)
+  /**
+   * 顶层根的原位刷新（realtime-file-refresh E8 / F12：顶层增删改名后重拉 file.tree，保展开态）。
+   * 直接 setTree 会丢掉已展开目录懒加载来的 children（file.tree 只带一级子）——展开中的目录会
+   * 变成「展开但无子行」。故把旧树中已加载的 children 按 path 搬进新树（原位替换语义同
+   * mergeChildren）——新鲜优先：新 nodes 已自带的 children（file.tree 对顶层目录预载的一级
+   * 子）保留不覆盖，只对回执未带 children 的目录搬回旧值；顶层列表本身的变化由新 nodes 反映；
+   * 已不在树中的展开路径 graceful 移除
+   * （D-019 rehydrate 同款）。被搬入的 children 若自身也陈旧，由同一轮失效帧对该目录的
+   * 重拉（all:true 对全部展开目录重拉 / 子路径事件的父目录重拉）覆盖。
+   */
+  function mergeRootTree(sessionId: string, nodes: FileNode[]): void {
+    const previous = tree.value.get(sessionId)
+    if (previous) {
+      const loadedChildren = new Map<string, FileNode[]>()
+      collectLoadedChildren(previous, loadedChildren)
+      reattachLoadedChildren(nodes, loadedChildren)
     }
-    set.add(path)
-    expandedPaths.value = new Map(expandedPaths.value)
+    tree.value.set(sessionId, nodes)
+    // graceful 移除已删路径的展开态（T1.7 同款）
+    for (const path of getExpanded(sessionId)) {
+      if (!findNodePath(nodes, path)) removeExpanded(sessionId, path)
+    }
+  }
+
+  /** 记录展开路径（D-019 rehydrate；keyed set 只触发本 sid 读者，C2/E15） */
+  function addExpanded(sessionId: string, path: string): void {
+    if (!expandedPaths.value.has(sessionId)) {
+      expandedPaths.value.set(sessionId, new Set())
+    }
+    expandedPaths.value.get(sessionId)!.add(path)
   }
 
   /** 移除展开路径（折叠） */
   function removeExpanded(sessionId: string, path: string): void {
     expandedPaths.value.get(sessionId)?.delete(path)
-    expandedPaths.value = new Map(expandedPaths.value)
   }
 
   /**
@@ -563,11 +607,9 @@ export const useFileTreeStore = defineStore('fileTree', () => {
     if (!sessionId) return
     if (path === null) {
       selectedPaths.value.delete(sessionId)
-      selectedPaths.value = new Map(selectedPaths.value)
       return
     }
     selectedPaths.value.set(sessionId, path)
-    selectedPaths.value = new Map(selectedPaths.value)
     openDetailTab(sessionId, path)
   }
 
@@ -618,7 +660,6 @@ export const useFileTreeStore = defineStore('fileTree', () => {
     }
     if (getSelectedPath(sessionId) === path) {
       selectedPaths.value.delete(sessionId)
-      selectedPaths.value = new Map(selectedPaths.value)
     }
   }
 
@@ -638,12 +679,10 @@ export const useFileTreeStore = defineStore('fileTree', () => {
     for (const s of statuses) {
       map.set(s.path, s)
     }
-    // [W28 审查 Fix-2] keyed set 替代整体替换外层 ref：gitOverlay 是 ref(深响应式 Map)，
-    // set(sid) 只触发本 sid key 的追踪者——派生视图 computed（经 getGitOverlay(sid) 读本分桶）
-    // 不被异 sid 回写触发（split mode 多面板 git.status 互不干扰，E7-a 细粒度分桶前提）。
+    // [W28 审查 Fix-2] keyed set 替代整体替换外层 ref：set(sid) 只触发本 sid key 的追踪者——
+    // 派生视图 computed（经 getGitOverlay(sid) 读本分桶）不被异 sid 回写触发（split mode
+    // 多面板 git.status 互不干扰，E7-a 细粒度分桶前提；C2/E15 零整表替换）。
     gitOverlay.value.set(sessionId, map)
-    // [W15/D-7.1] 同步预聚合目录改动数（后续 loadTree 之外的 setGitOverlay 调用点天然携带新计数）
-    rebuildDirChangeCounts(sessionId)
   }
 
   /** 设置过滤关键词（#4） */
@@ -652,38 +691,133 @@ export const useFileTreeStore = defineStore('fileTree', () => {
   }
 
   /**
-   * [K-9] 跨 store 失效接口——标相关节点 loaded→invalidated（D-017）。
-   * 供 composable 派发（useFileTree.invalidateOnFileChanges watch chat store 后调此），
-   * store 不自行监听（stores 间禁止 import）。
+   * [K-9] 跨 store 失效接口——标相关目录节点 loaded→invalidated（D-017；realtime-file-refresh E8
+   * 扩展为父目录链语义）。
+   *
+   * 失效范围 = 每条变更路径的**父目录**（目录项增删改名只影响父目录的子项列表：文件 `a/b.ts`
+   * → `a`；目录 `a/b` → `a`；顶层 `x.ts` → `''` 顶层根）**∪ 该路径自身（仅当它是展开中的目录）**：
+   * 目录路径上的 rename 事件是歧义的（条目变化 / 元数据变化 / 子项事件被 FSEvents 合并到目录——
+   * darwin 实测 `chmod 000 dir` 与刚建的子文件合并只报 `rename dir`），对展开中目录多拉一次自身
+   * （一次 RPC）让「目录自身不可读」能落 error 占位（T8）；未展开目录不拉。
+   * 去重后返回受影响目录列表供调用方决定哪些立即重拉（展开中的目录）。无 nodeState 记录的目录也登记
+   * invalidated：首加载的一级子目录自带 children 但无记录，不登记则下一次展开会按「unloaded 且有
+   * children」复用陈旧列表。loading / error 态不动（在途加载自带新结果；error 态的重试归用户交互或
+   * 下一次失效）。供 composable 派发（useFileTree.applyInvalidation），store 不自行监听（stores 间禁止 import）。
+   *
+   * @returns 受影响的目录路径（去重，含 '' 表示顶层根）
    */
-  function invalidate(sessionId: string, paths: string[]): void {
-    const sessionStates = nodeStates.value.get(sessionId)
-    if (!sessionStates) return
-    for (const p of paths) {
-      const current = sessionStates.get(p)
-      if (current?.status === 'loaded') {
-        sessionStates.set(p, { status: 'invalidated' })
+  function invalidate(sessionId: string, paths: string[]): string[] {
+    const sessionStates = ensureNodeStates(sessionId)
+    const expanded = expandedPaths.value.get(sessionId)
+    const affected: string[] = []
+    const mark = (dir: string): void => {
+      if (affected.includes(dir)) return
+      affected.push(dir)
+      const current = sessionStates.get(dir)
+      if (current === undefined || current.status === 'loaded' || current.status === 'invalidated') {
+        sessionStates.set(dir, { status: 'invalidated' })
       }
     }
-    nodeStates.value = new Map(nodeStates.value)
+    for (const p of paths) {
+      mark(parentDirPath(p))
+      if (expanded?.has(p)) mark(p)
+    }
+    return affected
   }
 
-  /** 清理 session 的所有状态（session 删除时；detail tab 实例含大 diff 内容，随分区精确释放） */
+  /**
+   * 全量失效（realtime-file-refresh：`file:changed{all:true}` 路径集超上限折叠）：树内全部目录
+   * 节点标 invalidated（含无记录的一级子目录，理由同 invalidate），调用方随后对顶层根与
+   * 展开中目录重拉；未展开目录在下次展开时按 invalidated 分支重发请求。
+   */
+  function invalidateAllDirs(sessionId: string): void {
+    const sessionStates = ensureNodeStates(sessionId)
+    const nodes = tree.value.get(sessionId)
+    if (!nodes) return
+    walkDirs(nodes, (dir) => {
+      const current = sessionStates.get(dir)
+      if (current === undefined || current.status === 'loaded' || current.status === 'invalidated') {
+        sessionStates.set(dir, { status: 'invalidated' })
+      }
+    })
+  }
+
+  /** 该 session 全部仍在树中的展开目录路径（失效帧 all:true 的重拉目标；已删路径的陈旧展开记录不进） */
+  function liveExpandedDirs(sessionId: string): string[] {
+    const nodes = tree.value.get(sessionId)
+    const out: string[] = []
+    if (!nodes) return out
+    for (const path of getExpanded(sessionId)) {
+      if (findNodePath(nodes, path)) out.push(path)
+    }
+    return out
+  }
+
+  function ensureNodeStates(sessionId: string): PathMap<NodeState> {
+    let sessionStates = nodeStates.value.get(sessionId)
+    if (!sessionStates) {
+      sessionStates = new Map()
+      nodeStates.value.set(sessionId, sessionStates)
+    }
+    return sessionStates
+  }
+
+  /**
+   * [E5/缺陷 D] LRU 驱逐释放可重建分桶（triggerSessionEvictions 逐主 sid 调）：
+   * tree（可重拉重建）+ detailTabs（只读文件内容缓存，重开重拉）随驱逐释放；
+   * expandedPaths/selectedPaths/nodeStates/gitOverlay 是廉价 UI/元状态，驱逐保留
+   * （用户切回时展开态/选中态不丢；树重拉后 nodeStates 根节点随 loadTree 重置）。
+   * 与 clearSession（deleteSession 永久销毁全量释放）分层。
+   *
+   * 注册在 store setup 内：Pinia setup 每 Pinia 实例只跑一次，生产无重复注册；
+   * 测试/HMR 反复建实例会向模块级 registry 塞废弃闭包，$unregisterEviction 供卸载
+   * Pinia 时反注册（与 turn-expansion $unregisterCleanup 同款，ADR-0049 cleanup 机制对称）。
+   */
+  let unregisterEviction: (() => void) | null = registerSessionEviction((sid) => {
+    tree.value.delete(sid)
+    detailTabs.value.delete(sid)
+    evictedSids.add(sid) // [prune-adversarial P-01-4] 迟到回写守卫标记，见集合注释
+  })
+
+  /** 清理 session 的所有状态（session 删除时；keyed delete 只通知本 sid 读者，detail tab 实例含大 diff 内容随分区精确释放） */
   function clearSession(sessionId: string): void {
     tree.value.delete(sessionId)
     expandedPaths.value.delete(sessionId)
     nodeStates.value.delete(sessionId)
     gitOverlay.value.delete(sessionId)
-    dirChangeCounts.value.delete(sessionId)
     selectedPaths.value.delete(sessionId)
     detailTabs.value.delete(sessionId)
-    tree.value = new Map(tree.value)
-    expandedPaths.value = new Map(expandedPaths.value)
-    nodeStates.value = new Map(nodeStates.value)
-    gitOverlay.value = new Map(gitOverlay.value)
-    dirChangeCounts.value = new Map(dirChangeCounts.value)
-    selectedPaths.value = new Map(selectedPaths.value)
-    detailTabs.value = new Map(detailTabs.value)
+    evictedSids.delete(sessionId) // [prune-adversarial P-01-4] 永久销毁后标记无意义，防集合残留
+    deletedSids.add(sessionId) // [prune-adversarial wave2 P1-1] 迟到回写守卫（会话已删，loadTree 重开解除）
+  }
+
+  /**
+   * [prune-adversarial P-01-4] 该会话是否处于已驱逐（未重开）状态。
+   * 消费方 = useFileTree.loadTree / expandNode 的 await 后迟到回写守卫。
+   */
+  function isSessionEvicted(sessionId: string): boolean {
+    return evictedSids.has(sessionId)
+  }
+
+  /**
+   * [prune-adversarial P-01-4] 解除驱逐标记（重开恢复：loadTree 入口调用——用户主动重新
+   * 拉树即分区重新驻留意图，后续回写放行）。未登记键 delete 幂等 no-op。
+   */
+  function clearEvictedMark(sessionId: string): void {
+    evictedSids.delete(sessionId)
+  }
+
+  /**
+   * [prune-adversarial wave2 P1-1] 该会话是否已被删除（未重开）。
+   * 消费方 = useFileTree 的 await 后迟到回写守卫（与驱逐守卫并列）。
+   */
+  function isSessionDeleted(sessionId: string): boolean {
+    return deletedSids.has(sessionId)
+  }
+
+  /** [prune-adversarial wave2 P1-1] 重开恢复解除删除标记（loadTree 入口调用）。 */
+  function clearDeletedMark(sessionId: string): void {
+    deletedSids.delete(sessionId)
   }
 
   return {
@@ -692,8 +826,6 @@ export const useFileTreeStore = defineStore('fileTree', () => {
     expandedPaths,
     nodeStates,
     gitOverlay,
-    // [W28/D-7.2] dirChangeCounts 暴露（派生视图 computed 的依赖源；9 文档「派生函数 + dirChangeCounts 暴露」）
-    dirChangeCounts,
     selectedPaths,
     detailTabs,
     filterText,
@@ -708,12 +840,11 @@ export const useFileTreeStore = defineStore('fileTree', () => {
     getNodeState,
     getGitStatus,
     getGitOverlay,
-    getDirChangeCounts,
-    getDirChangeCount,
     // actions
     setTree,
     setNodeState,
     mergeChildren,
+    mergeRootTree,
     addExpanded,
     removeExpanded,
     selectFile,
@@ -724,6 +855,17 @@ export const useFileTreeStore = defineStore('fileTree', () => {
     setGitOverlay,
     setFilter,
     invalidate,
+    invalidateAllDirs,
+    liveExpandedDirs,
     clearSession,
+    isSessionEvicted,
+    clearEvictedMark,
+    isSessionDeleted,
+    clearDeletedMark,
+    /** 反注册驱逐回调（测试/HMR/卸载 Pinia 实例时调，避免模块级 registry 累积废弃闭包） */
+    $unregisterEviction: () => {
+      unregisterEviction?.()
+      unregisterEviction = null
+    },
   }
 })

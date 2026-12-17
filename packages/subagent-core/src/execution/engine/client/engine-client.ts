@@ -182,7 +182,7 @@ export class EngineClient {
   /** 引擎通道（每代引擎连接一份实例；open/close 生命周期 = 单通道，u-m3-local）。 */
   private transport: EngineTransport | undefined;
   /**
-   * 本次连接绑定的根 session id（run 路径 = RunContext.sessionRootId 权威值；
+   * 本次连接绑定的根 session id（run 路径 = EngineRunContext.sessionRootId 权威值；
    * 未注入 = undefined，由 runtime transport 以 control env 回落）。启动期连接前
    * 由 ensureConnected({rootSessionId}) 写入，engine_open 据此携带归属键。
    */
@@ -401,7 +401,7 @@ export class EngineClient {
    * 排查后重启宿主承接。[HISTORICAL] 原退避 1s/2s/4s × 3 次自动重建已删。
    * 版本协商越界 → engine_protocol_mismatch + 直接标记不可用。
    *
-   * [B-U-1 根会话权威] bind.rootSessionId 可选：run 路径传 RunContext.sessionRootId
+   * [B-U-1 根会话权威] bind.rootSessionId 可选：run 路径传 EngineRunContext.sessionRootId
    * （engine_open 归属键权威源；probe 路径传 service 层权威根——DC-12：probe 与
    * run 命中同一 (socket, root) 共享连接，消双连接 + 3s close grace）。连接已按
    * env 回落的旧根打开（如探针先于 run）且当前无在途 run 时，换代重连让新的权威根
@@ -549,7 +549,7 @@ export class EngineClient {
       args: [...this.opts.args],
       cwd: this.opts.cwd ?? process.cwd(),
       envPrefixes: [...(this.opts.envPrefixes ?? [])],
-      // runtime 归属键：run 路径传 RunContext.sessionRootId（权威源）；未注入
+      // runtime 归属键：run 路径传 EngineRunContext.sessionRootId（权威源）；未注入
       // （探针 / standalone）传空串占位，由 runtime transport 以 control env 回落。
       // local 实现忽略（types.ts rootSessionId 注）。
       rootSessionId: this.requestedRootSessionId ?? "",
@@ -629,8 +629,8 @@ export class EngineClient {
     pending.resolve(frame.result);
   }
 
-  private onEventNotification(runId: string, event: unknown): void {
-    this.runRoutes.get(runId)?.onEvent?.(event);
+  private onEventNotification(subagentId: string, event: unknown): void {
+    this.runRoutes.get(subagentId)?.onEvent?.(event);
   }
 
   /** 帧④入口（路由实现见 reverse-router.ts——超时域二分的 core 侧语义所在）。 */
@@ -673,18 +673,19 @@ export class EngineClient {
   }
 
   /** 注册 run 作用域反向通知路由；返回注销函数。 */
-  registerRunRoute(runId: string, route: RunRoute): () => void {
-    this.runRoutes.set(runId, route);
+  registerRunRoute(subagentId: string, route: RunRoute): () => void {
+    this.runRoutes.set(subagentId, route);
     return () => {
-      if (this.runRoutes.get(runId) === route) {
-        this.runRoutes.delete(runId);
+      if (this.runRoutes.get(subagentId) === route) {
+        this.runRoutes.delete(subagentId);
       }
     };
   }
 
   /** cancel 受理帧；终态收敛由调用方（RemoteEngine）等 run 应答。 */
-  async cancelRun(runId: string, reason: string): Promise<void> {
-    await this.request("cancel", { runId, reason });
+  async cancelRun(subagentId: string, reason: string): Promise<void> {
+    // wire 帧键 runId 冻结（B0-13b）；值 = record id（subagentId 局部名）。
+    await this.request("cancel", { runId: subagentId, reason });
   }
 
   /**

@@ -10,7 +10,7 @@
 //   - resolveMemberEnginePortForSwitch：成员到引擎的转发（U5 ResolveMemberEnginePort
 //     生产实装）——与派发链同一裁决单点与窗口实例解析。
 
-import type { RecordStore } from "../persistence/record-store.ts";
+import type { SubagentRecordStore } from "../persistence/record-store.ts";
 import { findRunSettledEvent, scanRunEvents } from "../persistence/run-event-journal.ts";
 import type { EnginePort } from "../engine/port.ts";
 import { resolveEngineRouteId } from "../engine/common/session-view-service.ts";
@@ -54,7 +54,7 @@ export async function assertRunNotTerminalForSwitch(runId: string): Promise<void
  * 一致（sessionRootId → sessionId → undefined 兜底，会话隔离红线）。
  */
 export function listAcceptedMemberRunIdsForSwitch(
-  store: Pick<RecordStore, "collectRecordsByParentRunId">,
+  store: Pick<SubagentRecordStore, "collectRecordsByParentRunId">,
   rootSessionFilter: string | undefined,
   runId: string,
 ): string[] {
@@ -84,7 +84,7 @@ export function listAcceptedMemberRunIdsForSwitch(
  * setModel 永不被聚合调用（预检分支先行）。
  */
 export function resolveMemberEnginePortForSwitch(
-  store: Pick<RecordStore, "getMutable" | "findLightById" | "findByIdManifestFallback">,
+  store: Pick<SubagentRecordStore, "getMutable" | "findLightById" | "findByIdManifestFallback">,
   resolveChatEnginePort: (windowKey?: string) => EnginePort,
   memberRunId: string,
 ): SetModelCapableEnginePort {

@@ -12,11 +12,11 @@
 // EngineHandle 留守本地：SDK 无此类型（协议范围用裸 data 载荷），宿主侧句柄包装接口
 // 是 core 域概念。
 //
-// AgentResult 消歧（设计 §2.1/§3.3.5）：仓内有两个同名 AgentResult——
-//   ① orchestration 层 workflow 消费的那份（orchestration/models/types.ts，主字段
-//      content/parsedOutput/usage/error）——SDK AgentOutcome 锚定这份；
-//   ② execution 层的同名类型（execution/types.ts，主字段 text/turns/sessionId/toolCalls）
-//      ——record 内部派生视图，保持原名不动。
+// orchestration 结果类型消歧（设计 §2.1/§3.3.5）：仓内曾有两个同名 AgentResult，B3 改名后已分名——
+//   ① orchestration 层 workflow 消费的那份（shared/agent-call-types.ts，主字段
+//      content/parsedOutput/usage/error，barrel 名 `AgentResult`）——SDK AgentOutcome 锚定这份；
+//   ② execution 层会话结果（domain/record-model.ts，主字段 text/turns/sessionId/toolCalls）
+//      ——改名为 `SubagentSessionResult`，record 内部派生视图。
 // 引擎层终态命名 AgentOutcome，与两者不同名，消除「同名不同义」。
 
 import type { EngineHandleData } from "@zhushanwen/subagent-engine-sdk";

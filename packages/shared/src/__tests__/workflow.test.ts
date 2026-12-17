@@ -19,15 +19,12 @@ import {
 } from '../workflow'
 
 describe('WORKFLOW_RUN_OUTCOME_ALL（[W2 D5] 词表全集常量）', () => {
-  it('五成员与预期全表一致（扩缩值时本用例红——强制显式重审）', () => {
-    // [D2] 四值 done/failed/cancelled/time_limited + [subagent-observability §3.3.8]
-    // partially_succeeded（run 终局吸收成员交付的独立档）
+  it('四成员与预期全表一致（扩缩值时本用例红——强制显式重审；time_limited 已随词表收口退役——ADR-0190 后墙钟超时终局不存在）', () => {
     expect([...WORKFLOW_RUN_OUTCOME_ALL].sort()).toEqual([
       'cancelled',
       'done',
       'failed',
       'partially_succeeded',
-      'time_limited',
     ])
   })
 
@@ -37,14 +34,13 @@ describe('WORKFLOW_RUN_OUTCOME_ALL（[W2 D5] 词表全集常量）', () => {
 })
 
 describe('WORKFLOW_DONE_REASON_ALL（[subagent-observability §3.3.8] done 终态原因对账锚）', () => {
-  it('六成员与预期全表一致（联合扩值漏改元组由 COVERAGE_LOCK 编译红）', () => {
+  it('五成员与预期全表一致（联合扩值漏改元组由 COVERAGE_LOCK 编译红；time_limited 已随词表收口退役）', () => {
     expect([...WORKFLOW_DONE_REASON_ALL].sort()).toEqual([
       'aborted',
       'budget_limited',
       'completed',
       'failed',
       'partially_succeeded',
-      'time_limited',
     ])
   })
 
@@ -54,18 +50,16 @@ describe('WORKFLOW_DONE_REASON_ALL（[subagent-observability §3.3.8] done 终�
 })
 
 describe('WORKFLOW_RUN_OUTCOME_LABELS（[W2 D8] 状态中文显示名单源词表）', () => {
-  it('五条显示名（[D2] 四值 + [§3.3.8] partially_succeeded）', () => {
+  it('四条显示名（done/failed/cancelled + [§3.3.8] partially_succeeded；time_limited 已随词表收口退役）', () => {
     expect(WORKFLOW_RUN_OUTCOME_LABELS.done).toBe('成功')
     expect(WORKFLOW_RUN_OUTCOME_LABELS.failed).toBe('失败')
     expect(WORKFLOW_RUN_OUTCOME_LABELS.cancelled).toBe('已取消')
-    expect(WORKFLOW_RUN_OUTCOME_LABELS.time_limited).toBe('已超时')
     expect(WORKFLOW_RUN_OUTCOME_LABELS.partially_succeeded).toBe('部分成功')
   })
 
-  it('「已取消」（用户主动）与「已超时」（预算超时）是两个不同值（禁混用的词表前提）；中断语义已移出 outcome 入 status 三态', () => {
-    expect(WORKFLOW_RUN_OUTCOME_LABELS.cancelled).not.toBe(WORKFLOW_RUN_OUTCOME_LABELS.time_limited)
-    // [D2] 中断非 outcome——status 三态 'interrupted' 的显示归 WorkflowRunStatus 面
+  it('中断语义已移出 outcome 入 status 三态；time_limited 不在词表（ADR-0190 后墙钟超时终局不存在）', () => {
     expect(WORKFLOW_RUN_OUTCOME_ALL).not.toContain('interrupted')
+    expect(WORKFLOW_RUN_OUTCOME_ALL).not.toContain('time_limited')
   })
 
   it('显示名覆盖与词表全集键数一致（Record 键型穷尽，扩值漏配编译红）', () => {

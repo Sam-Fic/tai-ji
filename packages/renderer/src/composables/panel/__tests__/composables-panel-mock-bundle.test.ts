@@ -32,7 +32,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { computed, defineComponent, h, nextTick, ref } from 'vue'
 import { mount, flushPromises, enableAutoUnmount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { getDeliveryProjectionRef } from '@taiji/core'
+import { replaceDeliveryProjection, resetDeliveryProjectionForTest } from '@taiji/core'
 import { composerApiModule, composerChatStoreModule, composerFlowModule } from '@/__tests__/helpers/composer-mount'
 import { useQueueEditAnchor, type QueueEditAnchorDeps } from '@/composables/panel/useQueueEditAnchor'
 import { useComposerShell, type ComposerShellParams, type ComposerShellReturn } from '@/composables/panel/composer-shell'
@@ -452,6 +452,15 @@ function entry(clientUuid: string): DeliveryFrameEntry {
   return { clientUuid, preview: `p-${clientUuid}`, state: 'queued', lane: 'queued' }
 }
 
+/** 写投递派生视图（帧到达模拟）。[W3 单键隔离迁移] 写路径 = replaceDeliveryProjection
+ *  单键 set（真实 KeyedShallowMap 槽位 shallowRef 推进）；旧 ref.value 整表替换写法在
+ *  稳定视图对象上只换属性引用、不触任何响应式源，挂载后的写入不再唤醒 watch/computed
+ *  （离场自动清锚定等帧驱动用例依赖挂载后二次写帧）。 */
+function setDeliveryProjection(entries: Iterable<[string, DeliveryFrameEntry[]]>): void {
+  resetDeliveryProjectionForTest()
+  for (const [sid, list] of entries) replaceDeliveryProjection(sid, list)
+}
+
 /** 宿主装配：deps 各 ref 暴露给测试驱动（sid / draft / subagent 开关可控）。
  *  形状经 mountHost 返回值推导（测试文件内不再声明单实现接口）。 */
 const liveWrappers: VueWrapper[] = []
@@ -482,9 +491,8 @@ function mountHost(initialSid: string | null = 's1') {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  // 派生视图单例隔离：置空 Map（resetDeliveryProjectionForTest 未过 barrel 导出，
-  // 置空 ref 与其对本 composable 可见状态等价）
-  getDeliveryProjectionRef().value = new Map()
+  // 派生视图单例隔离（resetDeliveryProjectionForTest 过 barrel 导出，W3 起唯一合法清空口）
+  resetDeliveryProjectionForTest()
 })
 
 describe('beginQueueEntryEdit · 编辑入口三裁决接线（Q4）', () => {
@@ -501,7 +509,7 @@ describe('beginQueueEntryEdit · 编辑入口三裁决接线（Q4）', () => {
       content: 'queued text',
       segments: [{ type: 'text', text: 'queued text' }],
     })
-    getDeliveryProjectionRef().value = new Map([['s1', [entry('u-1')]]])
+    setDeliveryProjection([['s1', [entry('u-1')]]])
     const host = mountHost()
     host.api.beginQueueEntryEdit('u-1')
     expect(host.api.editingQueueClientUuid.value).toBe('u-1')
@@ -515,7 +523,7 @@ describe('beginQueueEntryEdit · 编辑入口三裁决接线（Q4）', () => {
 
   it('同行再点 already-editing-same：幂等 no-op，peek 不重发', async () => {
     deliveryMock.peekDelivery.mockResolvedValue({ clientUuid: 'u-1', found: true, content: 'x' })
-    getDeliveryProjectionRef().value = new Map([['s1', [entry('u-1')]]])
+    setDeliveryProjection([['s1', [entry('u-1')]]])
     const host = mountHost()
     host.api.beginQueueEntryEdit('u-1')
     await nextTick()
@@ -526,7 +534,7 @@ describe('beginQueueEntryEdit · 编辑入口三裁决接线（Q4）', () => {
   })
 
   it('编辑 A 中点 B → conflict：toast 拦截，锚定保持 A，不 peek B', () => {
-    getDeliveryProjectionRef().value = new Map([['s1', [entry('u-1'), entry('u-2')]]])
+    setDeliveryProjection([['s1', [entry('u-1'), entry('u-2')]]])
     const host = mountHost()
     host.api.beginQueueEntryEdit('u-1')
     host.api.beginQueueEntryEdit('u-2')
@@ -539,7 +547,7 @@ describe('beginQueueEntryEdit · 编辑入口三裁决接线（Q4）', () => {
 
   it('peek found=false → 清锚定 + gone toast（条目已不在内核活跃集）', async () => {
     deliveryMock.peekDelivery.mockResolvedValue({ clientUuid: 'u-1', found: false })
-    getDeliveryProjectionRef().value = new Map([['s1', [entry('u-1')]]])
+    setDeliveryProjection([['s1', [entry('u-1')]]])
     const host = mountHost()
     host.api.beginQueueEntryEdit('u-1')
     await nextTick()
@@ -550,7 +558,7 @@ describe('beginQueueEntryEdit · 编辑入口三裁决接线（Q4）', () => {
 
   it('peek content 空白 → 同 gone 口径（清锚定 + toast）', async () => {
     deliveryMock.peekDelivery.mockResolvedValue({ clientUuid: 'u-1', found: true, content: '  ' })
-    getDeliveryProjectionRef().value = new Map([['s1', [entry('u-1')]]])
+    setDeliveryProjection([['s1', [entry('u-1')]]])
     const host = mountHost()
     host.api.beginQueueEntryEdit('u-1')
     await nextTick()
@@ -561,7 +569,7 @@ describe('beginQueueEntryEdit · 编辑入口三裁决接线（Q4）', () => {
 
   it('peek reject → 清锚定 + peekFailed toast（错误不外抛）', async () => {
     deliveryMock.peekDelivery.mockRejectedValue(new Error('rpc boom'))
-    getDeliveryProjectionRef().value = new Map([['s1', [entry('u-1')]]])
+    setDeliveryProjection([['s1', [entry('u-1')]]])
     const host = mountHost()
     host.api.beginQueueEntryEdit('u-1')
     await nextTick()
@@ -578,7 +586,7 @@ describe('beginQueueEntryEdit · 编辑入口三裁决接线（Q4）', () => {
         resolvePeek = res
       }),
     )
-    getDeliveryProjectionRef().value = new Map([['s1', [entry('u-1')]]])
+    setDeliveryProjection([['s1', [entry('u-1')]]])
     const host = mountHost()
     host.api.beginQueueEntryEdit('u-1')
     host.api.abandonQueueEdit()
@@ -592,7 +600,7 @@ describe('beginQueueEntryEdit · 编辑入口三裁决接线（Q4）', () => {
 
 describe('abandonQueueEdit · 放弃编辑', () => {
   it('解除锚定（草稿文本保留由壳层语义，锚定归 null）', () => {
-    getDeliveryProjectionRef().value = new Map([['s1', [entry('u-1')]]])
+    setDeliveryProjection([['s1', [entry('u-1')]]])
     const host = mountHost()
     host.api.beginQueueEntryEdit('u-1')
     expect(host.api.editingQueueClientUuid.value).toBe('u-1')
@@ -621,11 +629,11 @@ describe('sendWithQueueEdit · 发送分流（D6）', () => {
   })
 
   it('锚定已离场：顺手解除锚定 + 透传 laneSend（活性窄缝兜底同步点）', async () => {
-    getDeliveryProjectionRef().value = new Map([['s1', [entry('u-1')]]])
+    setDeliveryProjection([['s1', [entry('u-1')]]])
     const host = mountHost()
     host.api.beginQueueEntryEdit('u-1')
     // 锚定后条目离场（delivered 被谓词滤除）
-    getDeliveryProjectionRef().value = new Map()
+    setDeliveryProjection([])
     const segments: Segment[] = [{ type: 'text', text: 'hi' }]
     await host.api.sendWithQueueEdit('s1', segments)
     expect(host.api.editingQueueClientUuid.value).toBeNull()
@@ -635,7 +643,7 @@ describe('sendWithQueueEdit · 发送分流（D6）', () => {
 
   it('锚定活 → delivery.edit 原位替换：edited=true 直接收尾（无 laneSend、锚定解除）', async () => {
     deliveryMock.editDelivery.mockResolvedValue({ clientUuid: 'u-1', edited: true })
-    getDeliveryProjectionRef().value = new Map([['s1', [entry('u-1')]]])
+    setDeliveryProjection([['s1', [entry('u-1')]]])
     const host = mountHost()
     host.api.beginQueueEntryEdit('u-1')
     const segments: Segment[] = [{ type: 'text', text: 'edited' }]
@@ -648,7 +656,7 @@ describe('sendWithQueueEdit · 发送分流（D6）', () => {
 
   it('edited=false 四值降级：toast 分型 + 内容按普通新消息发出（不丢）', async () => {
     deliveryMock.editDelivery.mockResolvedValue({ clientUuid: 'u-1', edited: false, reason: 'cancelled' })
-    getDeliveryProjectionRef().value = new Map([['s1', [entry('u-1')]]])
+    setDeliveryProjection([['s1', [entry('u-1')]]])
     const host = mountHost()
     host.api.beginQueueEntryEdit('u-1')
     const segments: Segment[] = [{ type: 'text', text: 'still here' }]
@@ -660,21 +668,21 @@ describe('sendWithQueueEdit · 发送分流（D6）', () => {
 
 describe('watch 帧驱动 · 离场自动解除与清空草稿边沿（Q3/Q4）', () => {
   it('锚定条目离场（帧更新滤除）→ 自动清锚定，不发 toast', async () => {
-    getDeliveryProjectionRef().value = new Map([['s1', [entry('u-1')]]])
+    setDeliveryProjection([['s1', [entry('u-1')]]])
     const host = mountHost()
     host.api.beginQueueEntryEdit('u-1')
     expect(host.api.editingQueueClientUuid.value).toBe('u-1')
     // 先 flush 一次：begin（锚定 null→'u-1'）与离场帧若在同一同步块，watcher job 去重合并、
     // 边沿回调不触发（Vue watch 语义；生产两事件恒跨任务）——先落定 'u-1' 边沿再模拟离场帧
     await nextTick()
-    getDeliveryProjectionRef().value = new Map([['s1', [entry('u-9')]]])
+    setDeliveryProjection([['s1', [entry('u-9')]]])
     await nextTick()
     expect(host.api.editingQueueClientUuid.value).toBeNull()
     expect(toastMock.info).not.toHaveBeenCalled()
   })
 
   it('同会话清空草稿边沿（有内容 → 空）→ 清锚定', async () => {
-    getDeliveryProjectionRef().value = new Map([['s1', [entry('u-1')]]])
+    setDeliveryProjection([['s1', [entry('u-1')]]])
     const host = mountHost()
     host.api.beginQueueEntryEdit('u-1')
     host.draft.value = 'typing'
@@ -686,7 +694,7 @@ describe('watch 帧驱动 · 离场自动解除与清空草稿边沿（Q3/Q4）'
   })
 
   it('跨会话切换不清源分区锚定（Q4 穷举 3：切走留在分区、切回恢复）', async () => {
-    getDeliveryProjectionRef().value = new Map([['s1', [entry('u-1')]], ['s2', []]])
+    setDeliveryProjection([['s1', [entry('u-1')]], ['s2', []]])
     const host = mountHost()
     host.api.beginQueueEntryEdit('u-1')
     host.draft.value = 'kept'

@@ -21,8 +21,7 @@ pi install npm:@zhushanwen/pi-base-tool-enhance
   "forceBackgroundPatterns": [],          // 用户正则，追加到内置白名单后
   "disableBuiltinForcePatterns": false,   // true = 关闭内置 force-test/force-longrun 两组
   "foregroundTimeoutSeconds": null,       // null = 不注入（pi 原生不限时）
-  "backgroundTimeoutSeconds": null,       // null = 不注入
-  "maxConcurrentBackground": 8
+  "backgroundTimeoutSeconds": null        // null = 不注入
 }
 ```
 

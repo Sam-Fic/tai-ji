@@ -117,6 +117,7 @@
           v-else-if="seg.type === 'image'"
           :path="seg.path"
           :display-name="seg.displayName"
+          :session-id="sessionId"
         />
         <!-- session 引用段（四符号 # session，U1）：chip 徽标显示 label（人可读标题），
              title 悬浮 sessionId。色系 --warn 金（与 composer mention-session chip 同源）。
@@ -212,7 +213,7 @@ import { ArrowRight, Check, Copy, FileText, Pencil, Undo2 } from '@lucide/vue'
 import { Button } from '../../primitives/button'
 import { Textarea } from '../../primitives/textarea'
 import type { Message, Segment } from '@taiji/shared'
-import { isAgentCallVirtualId, isSubagentVirtualId, normalizeContent, needsBoundarySpace, normalizeSegmentOrder, segmentsToText, textToSegments } from '@taiji/shared'
+import { isSubagentVirtualId, normalizeContent, needsBoundarySpace, normalizeSegmentOrder, segmentsToText, textToSegments } from '@taiji/shared'
 import { rebuildSegmentsWithEditedText } from '../../lib/segment-rebuild'
 import { useCopy } from './composables/useCopy'
 import { formatClock } from './format-utils'
@@ -243,12 +244,13 @@ const chatViewDeps = useChatViewDeps()
 const { editAndResend, openDrawer, onFileClick, isPendingSend } = chatViewDeps
 
 /**
- * vid 视图判定（subagent 三段式 / agentcall 两段式，谓词 SSOT 在 shared）：vid 只是前端
+ * vid 视图判定（subagent 三段式，谓词 SSOT 在 shared；[cleanup-legacy] agentcall
+ * 两段式残留分支已随 E23 联动拆除——全仓零活跃入口构造 agentcall:）：vid 只是前端
  * 路由 key，对话流为只读快照——编辑重发 / 撤回是动作类 RPC，会被 vid 门拒绝
  * （shared vid-rpc-gate），入口裁剪在本组件单点完成（MessageStream 传 vid 无需上游各自判）。
  */
 const isVidView = computed(
-  () => isSubagentVirtualId(props.sessionId) || isAgentCallVirtualId(props.sessionId),
+  () => isSubagentVirtualId(props.sessionId),
 )
 
 /** 密度档（§6.2）：setup 期一次 inject */

@@ -103,6 +103,59 @@ export function __clearSessionCleanupRegistryForTest(): void {
 }
 
 /**
+ * 模块级 LRU 驱逐清理注册表（与上方 sessionCleanupRegistry 同型，语义分层）。
+ * 本文件整体在 require-data-owner-annotation 的 EXEMPT_FILES 内（ADR-0049 原语本体），
+ * 无需 @data-owner 注解，与 sessionCleanupRegistry 同一豁免依据。
+ *
+ * 与 cleanup 的区别：cleanup 对应 deleteSession 永久销毁（分区可整体丢弃）；
+ * 驱逐对应 LRU 驻留边界回收**可重建缓存**（TurnRenderCache / fileTree tree /
+ * chunk 分区等，下次访问重算即可）——不可重建簿记（inflightCounts / submitSeqs）
+ * 刻意不挂本注册表，驱逐不得误伤它们。
+ */
+const sessionEvictionRegistry = new Set<(sid: string) => void>()
+
+/**
+ * 注册 session LRU 驱逐时的可重建缓存清理回调。
+ * 返回反注册函数（调则从注册表移除该 fn）。
+ *
+ * @param fn 接收 sid，执行该 session 可重建缓存的清理逻辑
+ * @returns 反注册函数（由注册者显式调）
+ */
+export function registerSessionEviction(fn: (sid: string) => void): () => void {
+  sessionEvictionRegistry.add(fn)
+  return () => {
+    sessionEvictionRegistry.delete(fn)
+  }
+}
+
+/**
+ * 触发指定 session 的所有驱逐清理（evictLruWithUnsubscribe / evictIfNeeded 逐主 sid 调用）。
+ * 单回调异常 catch + warn 不阻断其余（驱逐不应因一个回调失败而部分泄漏可重建缓存）。
+ *
+ * @param sid 被驱逐的 session id
+ */
+export function triggerSessionEvictions(sid: string): void {
+  // 复制一份遍历，防 fn 内部触发 register/unregister 改变 Set 大小导致迭代异常（同 triggerSessionCleanups）
+  for (const fn of [...sessionEvictionRegistry]) {
+    try {
+      fn(sid)
+    } catch (e) {
+      // 降级策略（best-effort 驱逐）：单个回调失败不阻断其余回调（驱逐不应因一个
+      // 可重建缓存清理异常而部分泄漏）。记录日志便于诊断，不重抛。
+      console.warn('[useSessionScopedState] session eviction cleanup failed for sid=', sid, e)
+    }
+  }
+}
+
+/**
+ * 测试专用：清空 sessionEvictionRegistry。生产代码禁止调用。
+ * 用途：vitest 用例间隔离，防上例注册残留污染下例（同 __clearSessionCleanupRegistryForTest）。
+ */
+export function __clearSessionEvictionRegistryForTest(): void {
+  sessionEvictionRegistry.clear()
+}
+
+/**
  * per-session 状态隔离工厂。
  *
  * @param sid 响应式 session id（Ref<string|null>），null 表示无活跃 session

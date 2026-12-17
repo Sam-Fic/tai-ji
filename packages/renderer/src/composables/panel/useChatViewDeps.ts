@@ -59,7 +59,13 @@ import {
 } from '@taiji/ui/features/chat/markdown-incremental'
 import { renderMermaid } from '@taiji/ui/features/chat/mermaid'
 import { collectBasenames, collectFilePaths } from '@/lib/file-basename'
-import { localFileRead, localFileServable } from '@/lib/ipc'
+import {
+  lookupImageSrc as coreLookupImageSrc,
+  readArtifactSource,
+  resolveArtifactPreviewUrl,
+  resolveImageSrc as coreResolveImageSrc,
+  type ArtifactPreviewFailureReason,
+} from '@taiji/core/domain/chat'
 
 /** Set 内容等价（大小 + 逐成员），白名单去重赋值的判等基础 */
 function setsEqual(a: Set<string>, b: Set<string>): boolean {
@@ -260,25 +266,47 @@ export function useChatViewDeps(
     // resourceBaseDir env 装配共用 sessionCwdOf 单一实现；override 存在时 env 与 deps
     // 字段取值不同是有意的——override 只覆盖 env 通道，deps 恒按 id 查 session cwd）
     sessionCwdOf,
-    /** 产物 servable 预检（chat-html-support §6.3 D3「跨层依赖注入」/ §6.9 D9）：HtmlPreviewInline
-     *  挂载前经此调主进程 localFile:servable 判定（白名单 ∪ 存在 ∪ 非目录，与协议 handler
-     *  同谓词）。electronAPI 消费收敛在 lib/ipc（唯一适配点）；无 IPC（web/mock）时 reject，
-     *  容器按「预检不可用」跳过预检直接挂载（不阻塞预览入口，真实服务判定在协议 handler）。 */
-    probeArtifact: (absPath: string) => localFileServable(absPath),
-    /** 产物源码读取（chat-html-support v16 §6.3「源码态」/ §6.9 D9 localFile:read 通道）：
-     *  HtmlPreviewInline 切「源码」后经此读产物文件全文（产物目录在 session cwd 外，runtime
-     *  file.read 的 cwd 守门不可达）。lib/ipc 的结构化失败原因（not_found / is_dir /
-     *  out_of_whitelist / read_failed）以 err.reason 结构化属性附于 reject 的 Error（message
-     *  保留供 console 诊断）——容器按原因显具体文案（复用 panel.detail.htmlReason* 词条，
-     *  not_found「产物已被保留期回收」等真实原因用户侧可见）；无 IPC（web/mock）同样 reject
-     *  （无 reason 属性 → 容器 fallback 固定占位文案）。 */
-    readArtifact: async (absPath: string) => {
-      const result = await localFileRead(absPath)
-      if (!result.ok) {
-        throw Object.assign(new Error(`localFileRead failed: ${result.reason}`), { reason: result.reason })
+    /** 产物可加载 URL（remote-host-parity E12/F11）：HtmlPreviewInline 预览态唯一数据面。
+     *  本地+远程统一链路 = core resolveArtifactPreviewUrl 单点（WS readBinary 拉产物 →
+     *  artifact:cache-put 原子落盘 html-cache → artifact:loopback-url 取带票据 loopback
+     *  URL；白名单制已退役，准入 = 票据 + 会话树归属）。electronAPI 消费收敛在 lib/ipc
+     *  （唯一适配点）；无 IPC（web/mock）→ core 回 unavailable，本装配转 reject（容器显
+     *  示不可预览错误态，不静默挂载空 iframe）。 */
+    artifactUrlOf: async (sid: string, absPath: string, revision: number) => {
+      const realSid = realSidOf(sid)
+      if (realSid === undefined) {
+        // vid 门未解析出真实会话（装配层直调防线）：归属通道不可用
+        throw Object.assign(new Error('artifactUrlOf failed: invalid_session'), { reason: 'invalid_session' })
       }
-      return { content: result.content }
+      const result = await resolveArtifactPreviewUrl(realSid, absPath, revision)
+      if (!result.ok) {
+        throw Object.assign(new Error(`artifactUrlOf failed: ${result.reason}`), { reason: result.reason satisfies ArtifactPreviewFailureReason })
+      }
+      return result.url
     },
+    /** 产物源码读取（chat-html-support v16 §6.3「源码态」；remote-host-parity F14/E24
+     *  语义更新 = 票据通道）：HtmlPreviewInline 切「源码」后经 core readArtifactSource
+     *  读产物文件全文（WS file.readBinary → UTF-8 解码；localFile:read 的 html 消费已退
+     *  役——DetailPane 等非 html 消费保留既有通道）。core 的结构化失败原因（not_found /
+     *  is_dir / out_of_scope / too_large / read_failed / unavailable）以 err.reason 结构化
+     *  属性附于 reject 的 Error（message 保留供 console 诊断）——容器按原因显具体文案；
+     *  无 IPC（web/mock）同样 reject（容器 fallback 固定占位文案）。 */
+    readArtifact: async (sid: string, absPath: string) => {
+      const realSid = realSidOf(sid)
+      if (realSid === undefined) {
+        throw Object.assign(new Error('readArtifact failed: invalid_session'), { reason: 'invalid_session' })
+      }
+      return readArtifactSource(realSid, absPath)
+    },
+
+    // [remote-host-parity E15] 图片源解析器接线：per-session 分区在 core 单点（ADR-0049 同
+    // 族 Map 分区），本装配器只做 vid 归一 + 转发。lookupImageSrc 供 markdown env 桥
+    // （sanitize 同步 hook）与 DetailPane 同步查询；resolveImageSrc 供 MarkdownRenderer
+    // 异步 hydrate 与组件重拉（F20）。
+    lookupImageSrc: (sid: string | undefined, absPath: string): string | undefined =>
+      coreLookupImageSrc(sid === undefined ? undefined : realSidOf(sid), absPath),
+    resolveImageSrc: async (sid: string, absPath: string, opts?: { repull?: boolean }) =>
+      coreResolveImageSrc(realSidOf(sid), absPath, opts),
 
     // ── 操作回调 ──
     toggleExpand: (turnKey: string): void => turnExpansion.toggle(turnKey),
@@ -359,6 +387,11 @@ export function useChatViewDeps(
         localFiles: localFiles.value,
         resourceBaseDir: resourceBaseDir.value,
         copyLabel: t('composable.copyLabel'),
+        // [remote-host-parity E15] 图片源同步查询桥（markdown-sanitize img 重写 hook 消费）：
+        // 绑定本装配器 session（vid 归一后查 core 缓存表）；env 函数引用每次重建（env 是
+        // 每次调用新建对象，无引用稳定性约束——增量签名只比较 filePaths/localFiles 引用与
+        // resourceBaseDir/copyLabel 值，函数字段不参与签名）
+        imageSrcLookup: (absPath: string) => coreLookupImageSrc(realSidOf(sessionId.value), absPath),
       })
     },
     /** D-5 增量渲染（W22 协议 / W23 消费）：前缀段引用恒等缓存 + tail 段每帧重建 + streaming-fence
@@ -393,6 +426,8 @@ export function useChatViewDeps(
           localFiles: localFiles.value,
           resourceBaseDir: resourceBaseDir.value,
           copyLabel: t('composable.copyLabel'),
+          // [remote-host-parity E15] 与全量路径同款图片源同步查询桥（增量轴 env 同构）
+          imageSrcLookup: (absPath: string) => coreLookupImageSrc(realSidOf(sessionId.value), absPath),
         },
         opts,
       )

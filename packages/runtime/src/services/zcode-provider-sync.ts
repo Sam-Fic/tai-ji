@@ -424,10 +424,14 @@ export function mapPiProvidersToZcodeRules(input: ProviderMappingInput): Provide
 // runtime ProviderInstancesStore 唯一写方，零 pi models.json / auth.json 写入）。镜像按 id 1:1
 // 纳入实例（开放点 5 已裁决：包含）：实例不是 models.json 条目，映射输入取不到 cfg——本节把
 // 实例条目合成为一份 ProviderConfigView，喂给与 models.json 条目完全相同的判定链（D2 ①-⑥
-// 不新增分支）。合成语义取 api.md 存储 schema 的实例字段语义，与 pi 侧注册面
-// （extensions/universal/provider-live-sync instances-bridge 注册计划）逐字段对齐：
-//   - 模型集经 resolveInstanceModels 单点解析（与设置页实例行、默认模型裁定、pi 侧实例桥
-//     同一判定链）：缺省 = base（instanceOf）当前模型集（G8 动态跟随）；实例自带 models 是
+// 不新增分支）。合成语义取 api.md 存储 schema 的实例字段语义，字段判定与 pi 侧注册面
+// （extensions/universal/provider-live-sync instances-bridge 注册计划）同源（模型集的取数源
+// 差异见下一条）：
+//   - 模型集经 resolveInstanceModels 单点解析（与设置页实例行、默认模型裁定同一判定链）：
+//     缺省 = base（instanceOf）在镜像取数源里的模型集（pi 内置 = catalog 合并视图——zcode 是
+//     另一引擎，模型清单只需是该 provider 的真实模型；pi 执行侧的实例注册集按形态分型，
+//     同 id 实例 = 继承 base 组合定义（同样含 overlay）、后缀实例 = 内置快照，口径与理由见
+//     provider-catalog getInstanceVisibleModels 注释）；实例自带 models 是
 //     模型选择——条目按 id 在 base 当前模型集里解析并折叠，解析不到的条目丢弃，全部丢弃
 //     视同缺省；含畸形条目（非对象 / id 不是非空字符串）的实例不进镜像（pi 侧同样跳过注册）；
 //   - 端点不随实例变（2026-12-04 设计修订：实例不携带端点覆盖，端点永远随 provider 定义）
@@ -465,8 +469,11 @@ export function readCatalogProviderEntry(providerId: string): CatalogProviderEnt
 }
 
 /**
- * 实例的 base 当前定义视图（编排层按实例家族供数）：pi 内置 base = getMergedCatalogModels
- * 合并视图（快照 ⊕ overlay）；附加段 base = getTaijiExtraModels（模板快照 ⊕ 远程元数据）。
+ * 实例的 base 当前定义视图（编排层按实例家族供数，zcode 镜像取数源）：pi 内置 base =
+ * getMergedCatalogModels 合并视图（快照 ⊕ overlay，zcode 引擎自己的模型清单）；附加段 base
+ * = getTaijiExtraModels（模板快照 ⊕ 远程元数据）。这是**另一引擎的取数源**，不受 pi 注册集
+ * 约束（pi 执行侧实例集按形态分型：同 id = 继承 base 组合定义、后缀 = 内置快照，见
+ * provider-catalog getInstanceVisibleModels 注释）；zcode 引擎对所有实例都吃合并视图。
  */
 export interface InstanceBaseView { // oe-exempt:20261203:framework:实例→候选视图纯函数的入参形状（依赖注入载体，单实现常态）
   /** 该实例的模型清单（编排层经 resolveInstanceModels 解析：继承 = base 当前模型集；选择集 = 按 id 解析折叠的条目）。 */
@@ -775,12 +782,13 @@ async function resolveCredentialsForSync(
 
 /**
  * 实例源候选视图步（G10）：provider-instances.json 每条实例 → 合成 ProviderConfigView（见
- * 「实例源」段）。base 模型清单按实例家族取数——pi 内置 = catalog 合并视图单点；附加段 =
- * getTaijiExtraModels（模板快照 ⊕ 远程元数据；未注入退化为合并视图 = 纯快照模板）。同一
- * base 的多实例共用一次取数（附加段源读域缓存，按 baseId 本次运行内去重——无跨运行状态）。
- * 实例 models override 经 resolveInstanceModels 单点解析（与设置页实例行、默认模型裁定、
- * pi 侧实例桥同一判定链）：含畸形条目的实例不进镜像（pi 侧同样跳过注册），该 id 的
- * models.json 条目照常进候选——两个视图同一结论。
+ * 「实例源」段）。base 模型清单按实例家族取数——pi 内置 = catalog 合并视图单点（zcode 引擎的
+ * 模型清单，不受 pi 注册集约束）；附加段 = getTaijiExtraModels（模板快照 ⊕ 远程元数据；
+ * 未注入退化为合并视图 = 纯快照模板）。同一 base 的多实例共用一次取数（附加段源读域缓存，
+ * 按 baseId 本次运行内去重——无跨运行状态）。
+ * 实例 models override 经 resolveInstanceModels 单点解析（与设置页实例行、默认模型裁定同一
+ * 判定链）：含畸形条目的实例不进镜像（pi 侧同样跳过注册），该 id 的 models.json 条目照常进
+ * 候选——两个视图同一结论。
  * 文件损坏 / 缺失由 store 读侧收敛为空清单（fail-visible 归 config.providers 帧
  * instancesCorrupted，不在镜像面重复告警）。
  */
@@ -795,7 +803,9 @@ function instanceProviderConfigViews(deps: ZcodeProviderSyncDeps, warn: (message
       baseModels = isTaijiExtraProvider(baseId) ? deps.getTaijiExtraModels?.(baseId) ?? merged : merged
       baseModelsByBaseId.set(baseId, baseModels)
     }
-    const resolved = resolveInstanceModels(instance, baseModels)
+    // zcode 是另一引擎：镜像的模型清单不受 pi 注册集约束，折叠集与继承集同源（都取本层
+    // 算好的 base 清单）——两个入参必须显式传同一数组（resolveInstanceModels 第三参无缺省）
+    const resolved = resolveInstanceModels(instance, baseModels, baseModels)
     if (resolved.state === 'malformed') {
       warn(`[zcode-provider-sync] 实例 ${JSON.stringify(instance.id)} 的 models override 含畸形条目，不进镜像（pi 侧实例桥同样跳过注册）`)
       continue

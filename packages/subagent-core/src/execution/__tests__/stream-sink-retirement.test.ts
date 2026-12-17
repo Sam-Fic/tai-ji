@@ -169,7 +169,7 @@ async function waitForSpawnCall(): Promise<void> {
 }
 
 async function executeBackground(service: SubagentService): Promise<void> {
-  await service.execute({ task: "retire test", slug: "test", ctxModel });
+  await service.execute({ taskPrompt: "retire test", slug: "test", ctxModel });
   await waitForSpawnCall();
   // 推进 detached runSpawn 收尾（FakeChild close），防句柄悬挂干扰后续用例
   lastSpawnedChild().emit("close", 0);
@@ -241,7 +241,7 @@ describe("退役步骤 2 接线层：kickOffChatRound 透传 mode/sink 给工厂
     clearEngines();
     registerFakePiEngine();
     const service = setupService(mode);
-    await service.execute({ task: "retire test", slug: "test", ctxModel });
+    await service.execute({ taskPrompt: "retire test", slug: "test", ctxModel });
     await vi.waitFor(() => expect(mockCreateStream).toHaveBeenCalledTimes(1), { interval: 1 });
     const [recordId, sinkArg, modeArg] = mockCreateStream.mock.calls[0]!;
     expect(typeof recordId).toBe("string");

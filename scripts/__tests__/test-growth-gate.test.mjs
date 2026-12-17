@@ -29,6 +29,7 @@ import {
   runGrowthGate,
   runCalibration,
   runSnapshotCheck,
+  buildReceiptWriteOpts,
 } from '../test-growth-gate.mjs'
 
 const NOW = 1_000_000
@@ -1117,5 +1118,31 @@ describe('F5\' 防泄漏：运行时输出与用法错误不含可复制 accept 
     expect(usageMsg).not.toContain('--accept')
     expect(usageMsg).toContain('--calibrate')
     expect(usageMsg).toContain('--check-snapshot')
+  })
+})
+
+describe('buildReceiptWriteOpts：G2-2 写侧「PASS 才写收据」', () => {
+  it('门判定 PASS（exit 0 + status=PASS + baseRef）→ 产出 test-growth / gate 模式收据参数，带上比较基线锚', () => {
+    const opts = buildReceiptWriteOpts(gateArgs(), 'PASS', 0, 'main', 12.3)
+    expect(opts).toEqual({ gate: 'test-growth', mode: 'gate', baseRef: 'main', wallSeconds: 12.3 })
+  })
+
+  it('SKIP（status=SKIP，exit 0）不写——exit 0 是 PASS/SKIP 共用语义，凭证只认 PASS 判定', () => {
+    expect(buildReceiptWriteOpts(gateArgs(), 'SKIP', 0, undefined, 0)).toBeNull()
+  })
+
+  it('FAIL（status=FAIL，exit 1）不写——失败永不复用', () => {
+    expect(buildReceiptWriteOpts(gateArgs(), 'FAIL', 1, 'main', 0)).toBeNull()
+  })
+
+  it('--calibrate / --check-snapshot 非门判定，即使 status=PASS 也不写', () => {
+    expect(buildReceiptWriteOpts(calArgs(), 'PASS', 0, 'main', 0)).toBeNull()
+    expect(buildReceiptWriteOpts(gateArgs({ checkSnapshot: true }), 'PASS', 0, 'main', 0)).toBeNull()
+  })
+
+  it('缺比较基线锚（baseRef 空）不写——收据的 merge-base 锚是复用判定的必要字段', () => {
+    expect(buildReceiptWriteOpts(gateArgs(), 'PASS', 0, undefined, 0)).toBeNull()
+    expect(buildReceiptWriteOpts(gateArgs(), 'PASS', 0, null, 0)).toBeNull()
+    expect(buildReceiptWriteOpts(gateArgs(), 'PASS', 0, '', 0)).toBeNull()
   })
 })

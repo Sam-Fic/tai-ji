@@ -899,18 +899,18 @@ function rebuildTailFromLastTurn(
 
 /** miss 形态判定（尾部快路径资格，O(n) 指针比较零分配——ADR-0039 不可变替换下
  *  引用相等 = 内容相等）：
- *  ① 同长度仅末条替换（streaming 合帧 commit）——比前 n-1 项（n=0 退化全量）；
- *  ② 尾部 append（新消息追加）——比前 oldLen 项（含首次 oldLen=0）。 */
-function isTailAppendOrReplace(old: Message[] | null, sourceMessages: Message[]): boolean {
-  const oldLen = old !== null ? old.length : 0
+ *  [E19 放宽] 变更允许落在末位 turn 起始下标（cache.turnStartOffsets[lastTurnIdx]，
+ *  即 rebuildTailFromLastTurn 的重跑起点）及之后的任意区间——同轮确认（inflight 同位
+ *  换体）、追加 toolResult、inflight 替换等多条尾部变更同帧命中尾部快路径而非
+ *  fullRescan。无缓存 turn 时起点 = 0（整段重跑，与 fullRescan 同语义）；变更侵入
+ *  起点之前或源数组缩到起点之前（末位 turn 之前的 turn 需要重建）回落全量重扫。 */
+function isTailAppendOrReplace(old: Message[] | null, sourceMessages: Message[], cache?: TurnRenderCache): boolean {
+  if (old === null) return false
   const n = sourceMessages.length
-  const sameLen = n === oldLen
-  const prefixLen = sameLen ? n - 1 : oldLen
-  return (
-    old !== null &&
-    (sameLen ? n > 0 : n > oldLen) &&
-    (prefixLen <= 0 || refsEqualUpTo(old, sourceMessages, prefixLen))
-  )
+  const lastTurnIdx = cache !== undefined ? cache.turnObjects.length - 1 : -1
+  const from = lastTurnIdx >= 0 ? cache!.turnStartOffsets[lastTurnIdx]! : 0
+  if (n < from) return false
+  return refsEqualUpTo(old, sourceMessages, from)
 }
 
 /** ③ 全量重扫（低频形态兜底，行为与历史版本逐字一致）：分组规则 v2 消费全量数组，
@@ -951,8 +951,9 @@ function fullRescan(
 /**
  * toRenderItemsIncremental（增量版，D-4，08 §3.3.1 perf W21；三条路径演进见 rebuildTailFromLastTurn）：
  * - 快路径：源数组引用未变 → 零重算（仅按 forceWorking 重驱动末位 isStreaming）
- * - miss 形态判定（isTailAppendOrReplace，逐项引用比较 O(n) 零分配）：
- *   ① 同长度仅末条替换（streaming 合帧 commit）/ ② 尾部 append → 尾部快路径
+ * - miss 形态判定（isTailAppendOrReplace，逐项引用比较 O(n) 零分配）：[E19 放宽]
+ *   变更落在末位 turn 起始下标及之后的任意区间（同轮确认/追加 toolResult/inflight
+ *   替换等多条尾部变更同帧命中）→ 尾部快路径
  *   （rebuildTailFromLastTurn：从末位 turn 起始下标重跑子数组，其余部分引用恒等复用）
  * - ③ 其余形态（前插/中删/引用全变等低频）→ 全量重扫（fullRescan，分组规则 v2 消费
  *   全量数组）。
@@ -977,7 +978,7 @@ export function toRenderItemsIncremental(
   if (cache.lastSourceRef === sourceMessages) {
     return redriveLastTurnStreaming(cache, forceWorking, turnInFlight)
   }
-  if (isTailAppendOrReplace(cache.lastSourceRef, sourceMessages)) {
+  if (isTailAppendOrReplace(cache.lastSourceRef, sourceMessages, cache)) {
     return rebuildTailFromLastTurn(cache, sourceMessages, forceWorking, turnInFlight)
   }
   return fullRescan(cache, sourceMessages, forceWorking, turnInFlight)}

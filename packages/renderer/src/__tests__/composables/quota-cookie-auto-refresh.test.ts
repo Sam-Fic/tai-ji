@@ -21,7 +21,7 @@
  *
  * 运行：cd packages/renderer && npx vitest run src/__tests__/composables/quota-cookie-auto-refresh.test.ts
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { ref } from 'vue'
@@ -60,6 +60,7 @@ vi.mock('@/i18n', () => ({
 }))
 
 import { useQuotaQuery } from '@/composables/features/model/useQuotaQuery'
+import { createCookieRefreshController } from '@/composables/features/settings/useQuotaConfigureCookieRefresh'
 import { useQuotaStore } from '@/stores/quota'
 
 /** 成功额度行 fixture（重查后写入 store 的数据）。 */
@@ -295,4 +296,65 @@ describe('useQuotaQuery unauthorized 自动续期', () => {
     // 有门禁则停留主链的 unauthorized 展示
     expect(store.getEntry('mimo-reject-late')?.error).toBe('panel.context.quotaFailUnauthorized')
   })
+})
+
+// ======== 来源：use-quota-cookie-refresh-remote.test.ts（MS6/F30 远程禁用面——同一
+// cookie 刷新控制器的远程分流面归并同文件；@/lib/remote-mode-handling seam mock 随迁）========
+const remoteSeam = vi.hoisted(() => ({ remote: false }))
+vi.mock('@/lib/remote-mode-handling', () => ({
+  guardRemoteHandling: (kind: string, notify: (key: string) => void) => {
+    if (!remoteSeam.remote) return false
+    notify(`remoteMode.${kind}`)
+    return true
+  },
+  remoteHandlingActive: () => remoteSeam.remote,
+}))
+describe('MS6（F30）：远程 quota cookie 刷新禁用（原 use-quota-cookie-refresh-remote）', () => {
+/** 标准 inputs（cookie 形态 + fetcher 在册 + 类型未变更 → available true） */
+function buildInputs() {
+  return {
+    t: (key: string, _params?: Record<string, unknown>) => key,
+    providerId: () => 'prov-1',
+    fetcherId: () => 'mimo',
+    savedFetcher: () => 'mimo',
+    isCookieAuth: () => true,
+    saveCookie: vi.fn(async () => ({ ok: true })),
+    onRefreshed: vi.fn(async () => {}),
+  }
+}
+
+beforeEach(() => {
+  remoteSeam.remote = false
+  ipcRefresh.refreshQuotaCookie.mockReset()
+  ipcRefresh.refreshQuotaCookie.mockResolvedValue({ ok: true, cookie: 'session=abc' })
+})
+
+afterEach(() => {
+  remoteSeam.remote = false
+})
+
+describe('MS6（F30）：远程 quota cookie 刷新禁用', () => {
+  it('远程模式：view.remoteDisabled true，refreshCookie 零 IPC（main 刷新器不启动）', async () => {
+    remoteSeam.remote = true
+    const inputs = buildInputs()
+    const ctrl = createCookieRefreshController(inputs)
+    expect(ctrl.view.value.remoteDisabled).toBe(true)
+    // available 独立于远程禁用：入口仍渲染（提示要先解释为什么不可用）
+    expect(ctrl.view.value.available).toBe(true)
+    await ctrl.refreshCookie()
+    expect(ipcRefresh.refreshQuotaCookie).not.toHaveBeenCalled()
+    expect(inputs.saveCookie).not.toHaveBeenCalled()
+  })
+
+  it('本地模式：remoteDisabled false，refreshCookie 正常 IPC → 落盘 → 成功态（行为不变）', async () => {
+    const inputs = buildInputs()
+    const ctrl = createCookieRefreshController(inputs)
+    expect(ctrl.view.value.remoteDisabled).toBe(false)
+    await ctrl.refreshCookie()
+    expect(ipcRefresh.refreshQuotaCookie).toHaveBeenCalledWith({ fetcherId: 'mimo', providerId: 'prov-1' })
+    expect(inputs.saveCookie).toHaveBeenCalledWith('prov-1', 'session=abc')
+    expect(inputs.onRefreshed).toHaveBeenCalledTimes(1)
+    expect(ctrl.view.value.result).toBe('ok')
+  })
+})
 })

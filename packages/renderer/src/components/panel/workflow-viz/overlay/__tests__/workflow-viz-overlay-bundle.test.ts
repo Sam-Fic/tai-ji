@@ -40,10 +40,9 @@ import {
   openCanvasTab,
   openSchedulerTab,
   openWorkflowVizOverlay,
-  overlayDag,
   overlayDagError,
+  overlaySkeleton,
   overlayTab,
-  retryDagParse,
 } from '../workflow-viz-overlay'
 import { VIEW_HOST_SOURCE_KEY, type ViewCacheEntry, type ViewHostSource } from '@taiji/ui/extension-host'
 import { getOverlayFocusTrapPanel, registerOverlayFocusTrapPanel } from '@/composables/features/app/key-orchestrator'
@@ -51,8 +50,7 @@ import { bindDrawerSessionId, bindWorkflowOverlayOpener, openWorkflow, useDrawer
 import { closeOverlay, getOverlayControlState, openBrowser } from '@taiji/core/domain/overlay'
 import { useWorkflowStore } from '@/stores/workflow'
 import { usePanelStore } from '@/stores/panel'
-import type { WorkflowAgentCall, WorkflowDag, WorkflowRunRecord } from '@taiji/shared'
-import type { WorkflowUnmatchedInstance } from '../../blueprint-match'
+import type { WorkflowAgentCall, WorkflowRunRecord } from '@taiji/shared'
 import type { WorkflowVizDagLoadError } from '../types'
 
 // ── core SSOT 读出派生视图（u-w1-core 迁移：开合态唯一权威 = core/domain/overlay）────
@@ -197,6 +195,10 @@ vi.mock('../WorkflowVizOverlayGuard.vue', async (importOriginal) => {
 })
 
 // ═══════════ 来源节：overlay-shell ═══════════
+
+// 骨架通道 mock 形态：runtime readDag2 成功臂恒带 skeleton（dag 为兼容 wire，测试不消费）
+const SAMPLE_DAG_REPLY = { nodes: [], edges: [], phases: [], parallelGroups: [], loops: [] }
+const SAMPLE_SKELETON = { parsed: true, callSites: [], phases: [], declaredPhases: [] }
 
 describe('overlay-shell', () => {
 function mountShell(props: Record<string, unknown> = {}, slots?: Record<string, unknown>): VueWrapper {
@@ -360,29 +362,12 @@ function run(partial: Partial<WorkflowRunRecord> = {}): WorkflowRunRecord {
   }
 }
 
-const SAMPLE_DAG: WorkflowDag = {
-  phases: [{ name: 'gate', order: 0 }],
-  nodes: [{
-    id: 'n1',
-    kind: 'agent',
-    templateName: 'preflight',
-    // 锚定正则（解析器恒产 ^…$ 形态；空串 = 全匹配退化形态，tier 2 名称族回落会把
-    // 任意实例误挂到本节点）
-    matchPattern: '^preflight$',
-    phase: 'gate',
-    line: 3,
-  }],
-  edges: [],
-  parallelGroups: [],
-  loops: [],
-}
-
 function mountOverlay(props: Record<string, unknown> = {}, errorHandler?: (err: unknown) => void): VueWrapper {
-  return mount(WorkflowVizOverlay, {
+    return mount(WorkflowVizOverlay, {
     props: {
       open: true,
       run: run(),
-      dag: null,
+      skeleton: null,
       dagError: null,
       ...props,
     },
@@ -500,7 +485,7 @@ describe('WorkflowVizOverlay 壳（黑盒 DOM）', () => {
     const host = document.createElement('div')
     document.body.appendChild(host)
     const wrapper = mount(WorkflowVizOverlay, {
-      props: { open: true, run: run(), dag: SAMPLE_DAG, nodeStates: { n1: 'done' }, dagError: null },
+      props: { open: true, run: run(), skeleton: SAMPLE_SKELETON, dagError: null },
       attachTo: host,
     })
     try {
@@ -554,27 +539,13 @@ describe('WorkflowVizOverlay 壳（黑盒 DOM）', () => {
     expect(second.emitted('close')).toBeUndefined()
   })
 
-  it('DAG 就绪：画布渲染；画布点击 select 透传（壳转发；[2026-11-08] 图上钻取恢复——零实例节点 = phase、有实例节点 = agent 末位）', async () => {
-    const wrapper = mountOverlay({ dag: SAMPLE_DAG, nodeStates: { n1: 'pending' } })
-    expect(wrapper.find('[data-testid="wfvz-dag-svg"]').exists()).toBe(true)
-    // pending 节点（零实例）点击 → 壳转发 select（phase 语义）
-    await wrapper.find('[data-testid="wfvz-dag-node-n1"]').trigger('pointerdown')
-    await wrapper.find('[data-testid="wfvz-dag-node-n1"]').trigger('pointerup')
-    expect(wrapper.emitted('select')?.[0]?.[0]).toEqual({ semantic: 'phase', phase: 'gate' })
-
-    // 有实例节点点击 → agent 语义（末位实例——宿主接 AgentStreamDrawer.openAgent）
-    const done = mountOverlay({
-      dag: SAMPLE_DAG,
-      nodeStates: { n1: 'done' },
-      instancesByNode: new Map([['n1', [{ id: 3, agent: 'gate-a', status: 'done', sessionId: 's1' }]]]),
-    })
-    await done.find('[data-testid="wfvz-dag-node-n1"]').trigger('pointerdown')
-    await done.find('[data-testid="wfvz-dag-node-n1"]').trigger('pointerup')
-    expect(done.emitted('select')?.[0]?.[0]).toEqual({ semantic: 'agent', callId: 3 })
+  it('骨架就绪：双层画布渲染（canvas2 分支；open-agent 上抛）', async () => {
+    const wrapper = mountOverlay({ skeleton: SAMPLE_SKELETON })
+    expect(wrapper.findComponent({ name: 'WorkflowVizCanvas' }).exists()).toBe(true)
   })
 
   it('body 纵向两段（D1 观察者形态）：上区 DAG flex-[1.6] + 下区 dock flex-1，无左右分栏中缝', () => {
-    const wrapper = mountOverlay({ dag: SAMPLE_DAG, nodeStates: { n1: 'done' } })
+    const wrapper = mountOverlay({ skeleton: SAMPLE_SKELETON })
     const dagPane = wrapper.find('[data-testid="wfvz-overlay-dag-pane"]')
     const livePane = wrapper.find('[data-testid="wfvz-overlay-live-pane"]')
     // 纵向份额：上区 1.6 / 下区 1（flex-[1.6] 发射为 flex:1.6 1.6 0%）
@@ -599,80 +570,13 @@ describe('WorkflowVizOverlay 壳（黑盒 DOM）', () => {
   })
 })
 
-describe('WorkflowVizOverlay 未匹配实例分组（D2⑥ 展示侧，黑盒 DOM）', () => {
-  const unmatched: WorkflowUnmatchedInstance[] = [
-    { call: { id: 0, agent: 'orphan-agent', phase: 'gate', status: 'done' }, hitCount: 0, ambiguous: false },
-    { call: { id: 1, agent: 'reviewer-x', phase: 'review', status: 'running' }, hitCount: 2, ambiguous: true },
-  ]
-
-  it('DAG 就绪 + 未匹配非空：分组可见——phase 组标题 + agent 名 + 歧义/零命中标注随行', () => {
-    const wrapper = mountOverlay({ dag: SAMPLE_DAG, unmatched })
-    expect(wrapper.find('[data-testid="wfvz-overlay-unmatched"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="wfvz-overlay-unmatched-group-gate"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="wfvz-overlay-unmatched-group-review"]').exists()).toBe(true)
-    const items = wrapper.findAll('[data-testid="wfvz-overlay-unmatched-item"]')
-    expect(items).toHaveLength(2)
-    expect(items[0].attributes('data-ambiguous')).toBe('false')
-    expect(items[0].text()).toContain('orphan-agent')
-    expect(items[0].text()).toContain('未命中任何调用点')
-    expect(items[1].attributes('data-ambiguous')).toBe('true')
-    expect(items[1].attributes('data-hit-count')).toBe('2')
-    expect(items[1].text()).toContain('reviewer-x')
-    expect(items[1].text()).toContain('歧义（命中 2 个调用点）')
-  })
-
-  it('未匹配空/缺省：分组零渲染 + 三态互斥（画布就绪时解析中占位不渲染）', () => {
-    const empty = mountOverlay({ dag: SAMPLE_DAG, unmatched: [] })
-    expect(empty.find('[data-testid="wfvz-overlay-unmatched"]').exists()).toBe(false)
-    const absent = mountOverlay({ dag: SAMPLE_DAG })
-    expect(absent.find('[data-testid="wfvz-overlay-unmatched"]').exists()).toBe(false)
-    // U7 回归断言：dag 就绪 + 无未匹配实例时，上区不得同时渲染「解析中」占位
-    expect(empty.find('[data-testid="wfvz-overlay-dag-loading"]').exists()).toBe(false)
-    expect(absent.find('[data-testid="wfvz-overlay-dag-loading"]').exists()).toBe(false)
-  })
-
-  it('phase 缺失实例归「未归属 phase」组（不猜缺省分区名）', () => {
-    const wrapper = mountOverlay({ dag: SAMPLE_DAG, unmatched: [
-      { call: { id: 2, agent: 'no-phase-agent', status: 'pending' }, hitCount: 0, ambiguous: false },
-    ] })
-    const group = wrapper.find('[data-testid="wfvz-overlay-unmatched-group-unknown"]')
-    expect(group.exists()).toBe(true)
-    expect(group.text()).toContain('未归属 phase')
-    expect(group.text()).toContain('no-phase-agent')
-  })
-
-  it('DAG 不可得时不渲染未匹配分组（分组属 DAG 就绪分支的展示侧）', () => {
-    const wrapper = mountOverlay({ dagError: { code: 'parse_failed', message: 'bad' }, unmatched })
-    expect(wrapper.find('[data-testid="wfvz-overlay-unmatched"]').exists()).toBe(false)
-  })
-})
-
-describe('WorkflowVizOverlay DAG 不可得降级（黑盒 DOM）', () => {
-  it('record_not_found：静态指引文案 + 原因码可见、无重试按钮（重试恒同）', () => {
+describe('WorkflowVizOverlay 骨架不可得降级（黑盒 DOM）', () => {
+  it('record_not_found：静态指引文案 + 原因码可见', () => {
     const dagError: WorkflowVizDagLoadError = { code: 'record_not_found', message: 'no record' }
     const wrapper = mountOverlay({ dagError })
     expect(wrapper.find('[data-testid="wfvz-overlay-dag-fallback"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="wfvz-overlay-dag-error"]').text()).toContain('无运行记录')
     expect(wrapper.find('[data-testid="wfvz-overlay-dag-error-code"]').text()).toBe('record_not_found')
-    expect(wrapper.find('[data-testid="wfvz-overlay-dag-retry"]').exists()).toBe(false)
-  })
-
-  it('parse_failed：降级列表 + 「重试解析」入口（点击上抛 retry-dag）', async () => {
-    const dagError: WorkflowVizDagLoadError = { code: 'parse_failed', message: 'unsupported syntax' }
-    const wrapper = mountOverlay({ dagError, run: run({ agentCalls: [
-      { id: 0, agent: 'reviewer-biz', phase: 'review', status: 'done' },
-      { id: 1, agent: 'preflight', status: 'done' },
-    ] }) })
-    expect(wrapper.find('[data-testid="wfvz-overlay-dag-error"]').text()).toContain('DAG 解析失败')
-    // 降级列表按 phase 分组渲染（有显式 phase 显示分组 header）
-    expect(wrapper.find('[data-testid="wfvz-overlay-dag-fallback-group-review"]').exists()).toBe(true)
-    const calls = wrapper.findAll('[data-testid="wfvz-overlay-dag-fallback-call"]')
-    expect(calls).toHaveLength(2)
-    // 重试入口
-    const retry = wrapper.find('[data-testid="wfvz-overlay-dag-retry"]')
-    expect(retry.exists()).toBe(true)
-    await retry.trigger('click')
-    expect(wrapper.emitted('retry-dag')).toHaveLength(1)
   })
 
   it('channel（RPC 通道错误归一形态）：通用获取失败文案', () => {
@@ -680,40 +584,14 @@ describe('WorkflowVizOverlay DAG 不可得降级（黑盒 DOM）', () => {
     expect(wrapper.find('[data-testid="wfvz-overlay-dag-error"]').text()).toContain('获取 workflow 结构失败')
   })
 
-  it('unsupported 态（阶段 3 V3-5）：不渲染空图——方言 findings 摘要列表（ruleId/行号/归因）+ 降级实例列表仍在', () => {
-    const dagError: WorkflowVizDagLoadError = {
-      code: 'unsupported',
-      message: 'dialect violation',
-      findings: [
-        { ruleId: 'R-A', severity: 'error', line: 12, message: 'agent 只能作为调用指令使用' },
-        { ruleId: 'R-G', severity: 'warning', line: 30, message: '第一个实参不是字面量/模板/变量名' },
-      ],
-    }
-    const wrapper = mountOverlay({ dagError, run: run({ agentCalls: [
-      { id: 0, agent: 'reviewer-biz', phase: 'review', status: 'done' },
-    ] }) })
-    // 画布不渲染（不渲染空图）；unsupported 专属容器在场
-    expect(wrapper.find('[data-testid="wfvz-dag-svg"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="wfvz-overlay-unsupported"]').exists()).toBe(true)
-    // 主文案 = 封闭方言归因；无重试入口（unsupported 随脚本内容可变，重开即重拉）
-    expect(wrapper.find('[data-testid="wfvz-overlay-dag-error"]').text()).toContain('封闭方言')
-    expect(wrapper.find('[data-testid="wfvz-overlay-dag-retry"]').exists()).toBe(false)
-    // findings 逐条：ruleId + 行号 + 归因 + severity 分档（观察锚 data-severity）
-    const findings = wrapper.findAll('[data-testid="wfvz-overlay-unsupported-finding"]')
-    expect(findings).toHaveLength(2)
-    expect(findings[0]?.text()).toContain('R-A')
-    expect(findings[0]?.text()).toContain('L12')
-    expect(findings[0]?.text()).toContain('agent 只能作为调用指令使用')
-    expect(findings[0]?.attributes('data-severity')).toBe('error')
-    expect(findings[1]?.attributes('data-severity')).toBe('warning')
-    // 事实派生的实例列表仍降级展示（设计 §3.1-5：事实列表不随结构不可得丢失）
-    expect(wrapper.find('[data-testid="wfvz-overlay-dag-fallback-call"]').exists()).toBe(true)
+  it('skeleton 与 dagError 均缺省：解析中占位（加载态）', () => {
+    const wrapper = mountOverlay({})
+    expect(wrapper.find('[data-testid="wfvz-overlay-dag-loading"]').exists()).toBe(true)
   })
 
-  it('unsupported 无 findings（防御形态）：容器在场、列表零渲染，不挂整壳', () => {
-    const wrapper = mountOverlay({ dagError: { code: 'unsupported', message: 'dialect violation' } })
-    expect(wrapper.find('[data-testid="wfvz-overlay-unsupported"]').exists()).toBe(true)
-    expect(wrapper.findAll('[data-testid="wfvz-overlay-unsupported-finding"]')).toHaveLength(0)
+  it('骨架解析失败（parsed:false）：零否决权——双层画布仍挂载（纯运行态视图）', () => {
+    const wrapper = mountOverlay({ skeleton: { parsed: false, callSites: [], phases: [], declaredPhases: [], parseError: 'dynamic source' } })
+    expect(wrapper.findComponent({ name: 'WorkflowVizCanvas' }).exists()).toBe(true)
   })
 })
 
@@ -737,7 +615,7 @@ describe('WorkflowVizOverlay 一级 tab（scheduler 整合 2026-10-06，黑盒 D
   }
 
   it('缺省 tab=runs：tab 条两 tab 可见且 runs 选中（aria-selected），runs body 在场、scheduler pane 不渲染', () => {
-    const wrapper = mountOverlay({ dag: SAMPLE_DAG })
+    const wrapper = mountOverlay({ skeleton: SAMPLE_SKELETON })
     expect(wrapper.find('[data-testid="wfvz-overlay-tabs"]').exists()).toBe(true)
     const runsTab = wrapper.find('[data-testid="wfvz-overlay-tab-runs"]')
     const schedulerTab = wrapper.find('[data-testid="wfvz-overlay-tab-scheduler"]')
@@ -751,7 +629,7 @@ describe('WorkflowVizOverlay 一级 tab（scheduler 整合 2026-10-06，黑盒 D
 
   it('tab=scheduler：scheduler pane 在场且 ViewHost 渲染插件树（用户可见文本），runs body 卸载；header 换定时任务标题（run 元素让位）', () => {
     const wrapper = mount(WorkflowVizOverlay, {
-      props: { open: true, run: run(), dag: SAMPLE_DAG, dagError: null, tab: 'scheduler', schedulerSessionId: 's1' },
+      props: { open: true, run: run(), skeleton: SAMPLE_SKELETON, dagError: null, tab: 'scheduler', schedulerSessionId: 's1' },
       global: { provide: { [VIEW_HOST_SOURCE_KEY as symbol]: makeSchedulerSource(schedulerEntry()) } },
     })
     const pane = wrapper.find('[data-testid="wfvz-overlay-scheduler-pane"]')
@@ -785,7 +663,7 @@ describe('WorkflowVizOverlay 一级 tab（scheduler 整合 2026-10-06，黑盒 D
   })
 
   it('run 在场：两 tab 均可点，点 scheduler 上抛 update:tab（tab SSOT 在控制器，壳只上抛）', async () => {
-    const wrapper = mountOverlay({ dag: SAMPLE_DAG })
+    const wrapper = mountOverlay({ skeleton: SAMPLE_SKELETON })
     await wrapper.find('[data-testid="wfvz-overlay-tab-scheduler"]').trigger('click')
     expect(wrapper.emitted('update:tab')?.[0]).toEqual(['scheduler'])
     const runsTab = wrapper.find('[data-testid="wfvz-overlay-tab-runs"]')
@@ -797,7 +675,7 @@ describe('WorkflowVizOverlay 一级 tab（scheduler 整合 2026-10-06，黑盒 D
 
 describe('WorkflowVizOverlay canvas tab（problem-solve-canvas §3.1(3)，黑盒 DOM）', () => {
   it('tab 条三段齐备：canvas 段在场且缺省未选中（runs 选中）', () => {
-    const wrapper = mountOverlay({ dag: SAMPLE_DAG })
+    const wrapper = mountOverlay({ skeleton: SAMPLE_SKELETON })
     const canvasTab = wrapper.find('[data-testid="wfvz-overlay-tab-canvas"]')
     expect(canvasTab.exists()).toBe(true)
     expect(canvasTab.attributes('aria-selected')).toBe('false')
@@ -805,7 +683,7 @@ describe('WorkflowVizOverlay canvas tab（problem-solve-canvas §3.1(3)，黑盒
   })
 
   it('tab=canvas：canvas pane 空 wrapper 在场（shell 路径未置 core 开合态、canvasId 缺席 CanvasPane 不挂载），runs body（DAG 区 + live dock）与 scheduler pane 均卸载；header 换画布标题（run 六元素让位）', () => {
-    const wrapper = mountOverlay({ dag: SAMPLE_DAG, tab: 'canvas' })
+    const wrapper = mountOverlay({ skeleton: SAMPLE_SKELETON, tab: 'canvas' })
     expect(wrapper.find('[data-testid="wfvz-overlay-canvas-pane"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="wfvz-overlay-dag-pane"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="wfvz-overlay-live-pane"]').exists()).toBe(false)
@@ -909,23 +787,6 @@ function makeRun(runId: string, slug: string | undefined, overrides: Partial<Wor
   }
 }
 
-const SAMPLE_DAG: WorkflowDag = {
-  phases: [{ name: 'gate', order: 0 }],
-  nodes: [{
-    id: 'n1',
-    kind: 'agent',
-    templateName: 'preflight',
-    // 锚定正则（解析器恒产 ^…$ 形态；空串 = 全匹配退化形态，tier 2 名称族回落会把
-    // 任意实例误挂到本节点）
-    matchPattern: '^preflight$',
-    phase: 'gate',
-    line: 3,
-  }],
-  edges: [],
-  parallelGroups: [],
-  loops: [],
-}
-
 /** 当前测试分区键（bindDrawerSessionId 的 renderer 装配等价物） */
 let sidRef: Ref<string | null>
 
@@ -949,11 +810,11 @@ beforeEach(async () => {
   // controller/SSOT 状态复位（overlay 开合态经 core closeOverlay——关浮层复位不变量；
   // DAG 缓存模块级 ref 直写，装配绑定在 import 时已发生，本文件用例共用该绑定）
   closeOverlay()
-  overlayDag.value = null
+  overlaySkeleton.value = null
   overlayDagError.value = null
   panelThrowBox.value = false
   guardMounts.instances.length = 0
-  mockGetDag.mockResolvedValue({ runId: 'x', dag: SAMPLE_DAG })
+  mockGetDag.mockResolvedValue({ runId: 'x', dag: SAMPLE_DAG_REPLY, skeleton: SAMPLE_SKELETON })
   focusPanel(SID)
 })
 
@@ -1035,16 +896,16 @@ describe('opener 反查（D1 调用点：托盘 runId 直开 + block (name, slug
   })
 })
 
-describe('DAG 通道（§3.1-5 两路错误归一 + 在途丢弃 + 重试）', () => {
-  it('打开即拉 DAG；成功臂写入 overlayDag', async () => {
+describe('骨架通道（两路错误归一 + 在途丢弃）', () => {
+  it('打开即拉骨架；成功臂写入 overlaySkeleton', async () => {
     await seedRecords([makeRun('wf-1', 's1')])
-    mockGetDag.mockResolvedValue({ runId: 'wf-1', dag: SAMPLE_DAG })
+    mockGetDag.mockResolvedValue({ runId: 'wf-1', dag: SAMPLE_DAG_REPLY, skeleton: SAMPLE_SKELETON })
 
     openWorkflowVizOverlay(SID, 'wf-1')
     await flushPromises()
 
     expect(mockGetDag).toHaveBeenCalledWith(SID, 'wf-1')
-    expect(overlayDag.value).toEqual(SAMPLE_DAG)
+    expect(overlaySkeleton.value).toEqual(SAMPLE_SKELETON)
     expect(overlayDagError.value).toBeNull()
   })
 
@@ -1055,7 +916,7 @@ describe('DAG 通道（§3.1-5 两路错误归一 + 在途丢弃 + 重试）', (
     openWorkflowVizOverlay(SID, 'wf-1')
     await flushPromises()
 
-    expect(overlayDag.value).toBeNull()
+    expect(overlaySkeleton.value).toBeNull()
     expect(overlayDagError.value?.code).toBe('record_not_found')
   })
 
@@ -1072,36 +933,20 @@ describe('DAG 通道（§3.1-5 两路错误归一 + 在途丢弃 + 重试）', (
 
   it('切换 run / 关闭后返回的旧结果在途丢弃（不写入新活跃组合）', async () => {
     await seedRecords([makeRun('wf-1', 's1'), makeRun('wf-2', 's2')])
-    // wf-1 的 DAG 挂起不 settle；期间切到 wf-2 并完成
-    let resolveFirst: (v: { runId: string; dag: WorkflowDag }) => void = () => {}
+    // wf-1 的骨架挂起不 settle；期间切到 wf-2 并完成
+    let resolveFirst: (v: { runId: string; dag: unknown }) => void = () => {}
     mockGetDag.mockImplementationOnce(() => new Promise((res) => { resolveFirst = res }))
-    mockGetDag.mockResolvedValueOnce({ runId: 'wf-2', dag: SAMPLE_DAG })
+    mockGetDag.mockResolvedValueOnce({ runId: 'wf-2', dag: SAMPLE_DAG_REPLY, skeleton: SAMPLE_SKELETON })
 
     openWorkflowVizOverlay(SID, 'wf-1')
     openWorkflowVizOverlay(SID, 'wf-2')
     await flushPromises()
-    resolveFirst({ runId: 'wf-1', dag: SAMPLE_DAG })
+    resolveFirst({ runId: 'wf-1', dag: SAMPLE_DAG_REPLY })
     await flushPromises()
 
     // 旧拉取 settle 时活跃组合已是 wf-2 → 丢弃，不覆盖 wf-2 的结果
     expect(currentRun()?.runId).toBe('wf-2')
     expect(mockGetDag).toHaveBeenCalledTimes(2)
-  })
-
-  it('retryDagParse：parse_failed 后重试重新拉取当前 run', async () => {
-    await seedRecords([makeRun('wf-1', 's1')])
-    mockGetDag.mockResolvedValueOnce({ runId: 'wf-1', code: 'parse_failed', message: 'bad syntax' })
-
-    openWorkflowVizOverlay(SID, 'wf-1')
-    await flushPromises()
-    expect(overlayDagError.value?.code).toBe('parse_failed')
-
-    mockGetDag.mockResolvedValueOnce({ runId: 'wf-1', dag: SAMPLE_DAG })
-    retryDagParse()
-    await flushPromises()
-
-    expect(overlayDag.value).toEqual(SAMPLE_DAG)
-    expect(overlayDagError.value).toBeNull()
   })
 })
 
@@ -1135,22 +980,6 @@ describe('Host 容器（黑盒 DOM + D10 回落）', () => {
   it('关闭态 DOM 零痕迹（壳 v-if 不渲染——像素对比层基线安全）', () => {
     const wrapper = mount(WorkflowVizOverlayHost)
     expect(wrapper.find('[data-testid="wfvz-overlay"]').exists()).toBe(false)
-    wrapper.unmount()
-  })
-
-  it('零命中实例在上区未匹配分组可见（D2⑥ 不静默丢弃——真实匹配链派生，S3 对账出口）', async () => {
-    // phase 'elsewhere' 不在 DAG 分区 → 零命中进 unmatched（Host 派生经 matchInstancesToNodes）
-    await seedRecords([makeRun('wf-1', 's1', { agentCalls: [
-      { id: 0, agent: 'stray-agent', phase: 'elsewhere', status: 'done' },
-    ] })])
-    const wrapper = mount(WorkflowVizOverlayHost)
-
-    openWorkflowVizOverlay(SID, 'wf-1')
-    await flushPromises()
-
-    const group = wrapper.find('[data-testid="wfvz-overlay-unmatched-group-elsewhere"]')
-    expect(group.exists()).toBe(true)
-    expect(group.text()).toContain('stray-agent')
     wrapper.unmount()
   })
 
@@ -1221,19 +1050,8 @@ describe('Host 容器（黑盒 DOM + D10 回落）', () => {
 // ── agent 钻取守卫（[2026-12-05] 3070a15f7：不可开的 call 点击不再静默——toast 反馈，
 // 可开 call 走 agentDrawerRef.openAgent，callId 反查缺失防御 no-op）────────────────
 
-describe('Host agent 钻取守卫（DAG agent 点击三分支 + call 缺失防御）', () => {
-  /** 命中 SAMPLE_DAG n1 节点的 call（phase 'gate' + agent 'preflight' 命中 phase/regex 双判据）。 */
-  function makeGateCall(overrides: Partial<WorkflowAgentCall> & { id: number }): WorkflowAgentCall {
-    return {
-      agent: 'preflight',
-      phase: 'gate',
-      status: 'done',
-      startedAt: '2026-10-02T00:00:01Z',
-      ...overrides,
-    }
-  }
-
-  /** 种一个单 call 的 run + 挂 Host + 打开 overlay（DAG 经 beforeEach 默认 mock 就绪）。 */
+describe('Host agent 钻取守卫（canvas2 open-agent 事件 + call 缺失防御）', () => {
+  /** 种一个单 call 的 run + 挂 Host + 打开 overlay。 */
   async function mountHostWithCall(call: WorkflowAgentCall): Promise<VueWrapper> {
     await seedRecords([makeRun('wf-1', 's1', { agentCalls: [call] })])
     const wrapper = mount(WorkflowVizOverlayHost)
@@ -1242,49 +1060,39 @@ describe('Host agent 钻取守卫（DAG agent 点击三分支 + call 缺失防�
     return wrapper
   }
 
-  /** 图上钻取的真实触发链：节点 pointerdown/up → WorkflowVizDag emit select（agent 语义，末位实例）。 */
-  async function clickNodeN1(wrapper: VueWrapper): Promise<void> {
-    await wrapper.find('[data-testid="wfvz-dag-node-n1"]').trigger('pointerdown')
-    await wrapper.find('[data-testid="wfvz-dag-node-n1"]').trigger('pointerup')
+  /** 真实触发链：双层画布实例点击 → 壳 open-agent 事件上抛（Host 守卫分支承接）。 */
+  async function emitOpenAgent(wrapper: VueWrapper, call: WorkflowAgentCall): Promise<void> {
+    const overlay = wrapper.findComponent(WorkflowVizOverlay)
+    overlay.vm.$emit('open-agent', call)
     await flushPromises()
   }
 
-  it('pending call 点击 → toast 常态提示，不开 drawer（3070a15f7 静默 no-op 改守卫反馈）', async () => {
-    const wrapper = await mountHostWithCall(makeGateCall({ id: 0, status: 'pending' }))
-    await clickNodeN1(wrapper)
+  it('pending call → toast 常态提示，不开 drawer（3070a15f7 静默 no-op 改守卫反馈）', async () => {
+    const wrapper = await mountHostWithCall({ id: 0, agent: 'preflight', phase: 'gate', status: 'pending', startedAt: '2026-10-02T00:00:01Z' })
+    await emitOpenAgent(wrapper, { id: 0, agent: 'preflight', phase: 'gate', status: 'pending', startedAt: '2026-10-02T00:00:01Z' })
     expect(toastInfoMock).toHaveBeenCalledTimes(1)
     expect(toastInfoMock).toHaveBeenCalledWith('该步骤尚未开始，暂无对话可看')
     expect(openAgentMock).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
-  it('无 sessionId call 点击 → toast 反馈，不开 drawer（成员复用行存量形态：done 但无关联对话）', async () => {
-    const wrapper = await mountHostWithCall(makeGateCall({ id: 0 }))
-    await clickNodeN1(wrapper)
+  it('无 sessionId call → toast 反馈，不开 drawer（成员复用行存量形态：done 但无关联对话）', async () => {
+    const wrapper = await mountHostWithCall({ id: 0, agent: 'preflight', phase: 'gate', status: 'done', startedAt: '2026-10-02T00:00:01Z' })
+    await emitOpenAgent(wrapper, { id: 0, agent: 'preflight', phase: 'gate', status: 'done', startedAt: '2026-10-02T00:00:01Z' })
     expect(toastInfoMock).toHaveBeenCalledTimes(1)
     expect(toastInfoMock).toHaveBeenCalledWith('该成员暂无可查看的对话记录')
     expect(openAgentMock).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
-  it('可开 call 点击 → agentDrawerRef.openAgent 接线（call 对象透传，无 toast）', async () => {
-    const wrapper = await mountHostWithCall(makeGateCall({ id: 0, sessionId: 'acs-0', memberRecordId: 'rec-0' }))
-    await clickNodeN1(wrapper)
+  it('可开 call → agentDrawerRef.openAgent 接线（call 对象透传，无 toast）', async () => {
+    const wrapper = await mountHostWithCall({ id: 0, agent: 'preflight', phase: 'gate', status: 'done', startedAt: '2026-10-02T00:00:01Z', sessionId: 'acs-0', memberRecordId: 'rec-0' })
+    await emitOpenAgent(wrapper, { id: 0, agent: 'preflight', phase: 'gate', status: 'done', startedAt: '2026-10-02T00:00:01Z', sessionId: 'acs-0', memberRecordId: 'rec-0' })
     expect(openAgentMock).toHaveBeenCalledTimes(1)
     expect(openAgentMock).toHaveBeenCalledWith(
       expect.objectContaining({ id: 0, agent: 'preflight', sessionId: 'acs-0' }),
     )
     expect(toastInfoMock).not.toHaveBeenCalled()
-    wrapper.unmount()
-  })
-
-  it('callId 反查缺失（record 刷新竞态防御）→ no-op：不 toast 不开 drawer', async () => {
-    const wrapper = await mountHostWithCall(makeGateCall({ id: 0, sessionId: 'acs-0' }))
-    const overlay = wrapper.findComponent(WorkflowVizOverlay)
-    overlay.vm.$emit('select', { semantic: 'agent', callId: 999 })
-    await flushPromises()
-    expect(toastInfoMock).not.toHaveBeenCalled()
-    expect(openAgentMock).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 })

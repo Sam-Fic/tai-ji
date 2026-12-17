@@ -63,6 +63,179 @@ export function assertModelAvailable(
 		`create_managed_session: model "${model}" is not an available model. `
 		+ `The value must equal an available "provider/modelId" exactly (case-sensitive). `
 		+ `Available models (${refs.length}): ${shown}${refs.length > MODEL_LIST_LIMIT ? ", …" : ""}. `
-		+ `Omit "model" to create the session with the default model.`,
+		+ `Omit "model" to inherit the caller's model.`,
 	)
+}
+
+// ============================================================
+// 思考档位（四象限规则，2026-12 用户裁决）
+// ============================================================
+
+/**
+ * 合法档位全集（升序）——与 pi 的 VALID_THINKING_LEVELS 同值：
+ * `@earendil-works/pi-coding-agent/dist/cli/args.js`（--thinking 校验）与
+ * `@earendil-works/pi-ai/dist/models.js` 的 EXTENDED_THINKING_LEVELS 三处一致。
+ * 同值由 model-param.test.ts 对拍锁定（改任一侧即红）。
+ */
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const
+
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number]
+
+/** 档位判定所需的模型窄口（pi Model 的结构子集；测试可传对象字面量）。 */
+export interface ThinkingCapableModel {
+	readonly reasoning: boolean
+	/** pi Model.thinkingLevelMap 的结构窄口：键 = 档位，值 = provider 映射串 / null（显式不支持）。 */
+	readonly thinkingLevelMap?: object
+}
+
+/** 可用目录条目（provider/id 双字段是 wire 契约形状——provider id 自身可含 `/`）。 */
+export interface AvailableModel extends ThinkingCapableModel {
+	readonly provider: string
+	readonly id: string
+}
+
+function thinkingMapOf(model: ThinkingCapableModel): Record<string, string | null> | undefined {
+	// pi 的 ThinkingLevelMap 是 Partial<Record<ModelThinkingLevel, string|null>>，与索引签名
+	// 结构不直接兼容；读取只需按键取值，此处窄化一次（形状由 pi 类型保证）。
+	return model.thinkingLevelMap as Record<string, string | null> | undefined
+}
+
+/**
+ * 模型支持的档位集合（升序）。语义逐字镜像 pi 的 `getSupportedThinkingLevels`
+ * （`@earendil-works/pi-ai/dist/models.js`）：
+ *
+ *   - 非 reasoning → `["off"]`
+ *   - reasoning 无 map → `off..high`（`xhigh` / `max` 必须由 map 显式声明）
+ *   - 有 map → off..high 仅被显式 null 排除；xhigh/max 仅被显式非 undefined 启用
+ *
+ * 为什么照抄而不统一成 `map[lvl] != null`：pi 对两段值域的缺席语义相反，统一判定会
+ * 让「最高可用档」与引擎实际生效值劈叉。
+ */
+export function availableThinkingLevels(model: ThinkingCapableModel): readonly string[] {
+	if (!model.reasoning) return ["off"]
+	const map = thinkingMapOf(model)
+	if (!map) return ["off", "minimal", "low", "medium", "high"]
+	return THINKING_LEVELS.filter((level) => {
+		const mapped = map[level]
+		if (mapped === null) return false
+		if (level === "xhigh" || level === "max") return mapped !== undefined
+		return true
+	})
+}
+
+/** 模型最高可用档（恒有值：非 reasoning → "off"）。 */
+export function maxThinkingForModel(model: ThinkingCapableModel): ThinkingLevel {
+	const levels = availableThinkingLevels(model)
+	return (levels[levels.length - 1] ?? "off") as ThinkingLevel
+}
+
+/**
+ * 显式档位裁决：可用即原样，不可用（含非法枚举串）→ 该模型最高可用档。
+ *
+ * 与模型错误的分界：模型不存在 / 无凭据一律拒绝；档位不可用只钳制——同模型内换档
+ * 不构成「用 X 实际用 Y」，且一次调用只提交一个模型选择（2026-12 四象限裁决）。
+ */
+export function resolveRequestedThinking(
+	model: ThinkingCapableModel,
+	requested: string,
+): ThinkingLevel {
+	const levels = availableThinkingLevels(model)
+	return (levels.includes(requested) ? requested : maxThinkingForModel(model)) as ThinkingLevel
+}
+
+/** 从可用目录按 "provider/id" 全等取条目（provider id 可含 `/`，不做字符串切片）。 */
+export function findAvailableModel(
+	ref: string,
+	source: { getAvailable(): readonly AvailableModel[] } | undefined,
+): AvailableModel | undefined {
+	try {
+		return (source?.getAvailable() ?? []).find((m) => `${m.provider}/${m.id}` === ref)
+	} catch {
+		// 目录读取失败 = 无法判定（与 assertModelAvailable 同款 fail-open）
+		return undefined
+	}
+}
+
+/** create / set_session_model 共用的启动参数解析结果。 */
+export interface ModelLaunch {
+	model?: string
+	thinkingLevel?: ThinkingLevel
+}
+
+/**
+ * create 的模型 / 档位解析（四象限 A 形态）：
+ *
+ *   1. model + thinking → 按指定；档位不可用 → 该模型最高可用档
+ *   2. 仅 thinking     → 报错（推断不出它属于哪个模型）
+ *   3. 仅 model        → 该模型最高可用档
+ *   4. 都不给          → 继承发起会话的 model + thinking
+ *
+ * `ctxModel/ctxThinking` = 发起会话的当前模型与档位（pi ExtensionContext 的实时值）。
+ * 目录不可得时（fail-open）：无法判定档位则透传请求值 / 完全不带，交给 pi 二层钳制。
+ */
+export function resolveCreateLaunch(input: {
+	model?: string
+	thinkingLevel?: string
+	ctxModel?: AvailableModel
+	ctxThinking?: string
+}, available: readonly AvailableModel[]): ModelLaunch {
+	if (input.model === undefined) {
+		if (input.thinkingLevel !== undefined) {
+			throw new Error(
+				`create_managed_session: thinkingLevel "${input.thinkingLevel}" requires an explicit model. `
+				+ `Pass model together with thinkingLevel, or omit both to inherit the caller's model and thinking level.`,
+			)
+		}
+		if (input.ctxModel === undefined) {
+			// 无模型上下文（裸跑）→ 保持既有全局默认落点，不虚构继承值
+			return {}
+		}
+		const inherited = `${input.ctxModel.provider}/${input.ctxModel.id}`
+		return {
+			model: inherited,
+			...(input.ctxThinking !== undefined
+				? { thinkingLevel: resolveRequestedThinking(input.ctxModel, input.ctxThinking) }
+				: {}),
+		}
+	}
+
+	const info = available.find((m) => `${m.provider}/${m.id}` === input.model)
+	if (info === undefined) {
+		// 目录不可得（validate 已 fail-open）→ 档位无法判定：请求值透传，缺省不带
+		return {
+			model: input.model,
+			...(input.thinkingLevel !== undefined ? { thinkingLevel: input.thinkingLevel as ThinkingLevel } : {}),
+		}
+	}
+	return {
+		model: input.model,
+		thinkingLevel: input.thinkingLevel !== undefined
+			? resolveRequestedThinking(info, input.thinkingLevel)
+			: maxThinkingForModel(info),
+	}
+}
+
+/**
+ * set_session_model 的解析（四象限 C 形态）：model 必填（"仅 thinking" 无目标），
+ * 档位缺省 → 新模型最高可用档；显式档位不可用 → 钳到最高可用档。
+ */
+export function resolveSwitchLaunch(input: {
+	model: string
+	thinkingLevel?: string
+}, available: readonly AvailableModel[]): { provider: string; id: string; thinkingLevel: string } {
+	const info = available.find((m) => `${m.provider}/${m.id}` === input.model)
+	if (info === undefined) {
+		// validate 阶段已按同一目录全等校验；走到这里 = 目录在两次读取间变化（fail-open 形态）
+		throw new Error(
+			`set_session_model: model "${input.model}" is not an available model. `
+			+ `Omit nothing and retry with an exact "provider/modelId" entry.`,
+		)
+	}
+	return {
+		provider: info.provider,
+		id: info.id,
+		thinkingLevel: input.thinkingLevel !== undefined
+			? resolveRequestedThinking(info, input.thinkingLevel)
+			: maxThinkingForModel(info),
+	}
 }

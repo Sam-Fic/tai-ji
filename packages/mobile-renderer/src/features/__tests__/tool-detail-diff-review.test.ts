@@ -56,6 +56,8 @@ vi.mock('../../shell/app-runtime', async () => {
       getChangeSetStatus: () => undefined,
       // P3-5 空态门槛信号：本 fake 未 hydrate（hydrate 语义不在本文件用例射程）
       isHydrated: () => false,
+      // [W1-G5 M1] renderItems 增量接线的 turnInFlight 相位源：本 fake 用例无流式会话，恒 false
+      isGenerating: () => false,
     },
     sessionList: sessionsRef,
     createTurnExpansion: () => ({ isExpanded: () => false, toggle: () => {} }),

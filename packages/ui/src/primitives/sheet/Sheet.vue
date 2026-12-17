@@ -12,7 +12,9 @@
  *   遮罩 220ms 淡入（--m-motion-enter）；
  * - 拖拽关闭：下拉 >96px 或速度 >0.6px/ms（带 24px 位移门槛防误触轻扫），松手
  *   不达阈值回弹；
- * - 最大高度 90%（--m-sheet-max）；有底栏时底栏固定、内容区滚动；无底栏时滚动体
+ * - 最大高度 90%（--m-sheet-max）；bottom 与 max-height 同步消费壳级
+ *   --shell-keyboard-inset（缺省 0px）——iOS 键盘弹起时面板抬到键盘上方且最大高收窄
+ *   （变量由移动壳 use-visual-viewport 事件驱动写入，桌面零写入零影响）；有底栏时底栏固定、内容区滚动；无底栏时滚动体
  *   自带底部安全区（--sheet-safe-bottom 缺省回退 env(safe-area-inset-bottom)）；
  * - 层级 --z-sheet（遮罩）/ +1（面板）。
  *
@@ -97,9 +99,13 @@ function onPointerUp(): void {
   <DialogRoot :open="props.open" @update:open="emit('update:open', $event)">
     <DialogPortal>
       <DialogOverlay class="sheet-overlay fixed inset-[var(--sheet-safe-top,0px)_0_0_0] bg-[var(--m-scrim)]" />
+      <!-- bottom / max-height 消费壳级 --shell-keyboard-inset（缺省 0px）：iOS 键盘弹起时
+           面板抬到键盘上方且最大高同步收窄，Sheet 内表单文本输入不被键盘遮挡。变量由
+           移动壳 use-visual-viewport 事件驱动写入；桌面 renderer 不写该变量（也不消费
+           Sheet 原语），回退形态与旧几何逐字节等价。 -->
       <DialogContent
         :class="cn(
-          'sheet-content fixed bottom-0 left-0 right-0 flex max-h-[var(--m-sheet-max)] min-h-[148px] flex-col rounded-t-[var(--m-radius-sheet)] bg-bg-elevated shadow-[var(--shadow-3)] transition-transform duration-[var(--duration-fast)] ease-linear will-change-transform',
+          'sheet-content fixed bottom-[var(--shell-keyboard-inset,0px)] left-0 right-0 flex max-h-[calc(var(--m-sheet-max)-var(--shell-keyboard-inset,0px))] min-h-[148px] flex-col rounded-t-[var(--m-radius-sheet)] bg-bg-elevated shadow-[var(--shadow-3)] transition-transform duration-[var(--duration-fast)] ease-linear will-change-transform',
           props.class,
         )"
         :style="sheetStyle"

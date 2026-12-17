@@ -89,6 +89,42 @@ describe('getCatalogOverlayModels 读侧', () => {
   })
 })
 
+describe('getPiVisibleOverlayState 读侧（pi 执行侧可见源 = 只认 models-store.json）', () => {
+  it('自刷缓存领先（own lastModified 更新）→ pi 可见源仍取 pi store 条目，不跟随 own', async () => {
+    writeOwnCache({ zai: { models: [{ id: 'from-own' }], checkedAt: 1, lastModified: GENERATED_AT + 2000 } })
+    writePiStore({ zai: { models: [{ id: 'from-pi' }], checkedAt: 1, lastModified: GENERATED_AT + 1000 } })
+    const mod = await loadFresh()
+    const state = mod.getPiVisibleOverlayState('zai')
+    expect(state.state).toBe('fresh')
+    expect(state.state === 'fresh' ? state.models.map(m => m.id) : []).toEqual(['from-pi'])
+  })
+
+  it('own-only 条目（pi 从未落盘）→ unavailable/never-seen：不计入 pi 可执行集，合并视图（展示）仍可见', async () => {
+    writeOwnCache({ zai: { models: [{ id: 'from-own' }], checkedAt: 1, lastModified: GENERATED_AT + 2000 } })
+    const mod = await loadFresh()
+    expect(mod.getPiVisibleOverlayState('zai')).toEqual({ state: 'unavailable', cause: 'never-seen' })
+    expect(mod.getCatalogOverlayModels('zai').map(m => m.id)).toEqual(['from-own'])
+  })
+
+  it('pi store 条目过期 → stale/older-than-snapshot（不并入可执行集）', async () => {
+    writePiStore({ zai: { models: [{ id: 'stale' }], checkedAt: 1, lastModified: GENERATED_AT } })
+    const mod = await loadFresh()
+    expect(mod.getPiVisibleOverlayState('zai')).toEqual({ state: 'stale', reason: 'older-than-snapshot' })
+  })
+
+  it('pi store 条目缺 lastModified（旧版 pi 落盘）→ stale/missing-last-modified：pi 的 isNewer 对 undefined 恒 false，不并入', async () => {
+    writePiStore({ zai: { models: [{ id: 'no-lm' }], checkedAt: 1 } })
+    const mod = await loadFresh()
+    expect(mod.getPiVisibleOverlayState('zai')).toEqual({ state: 'stale', reason: 'missing-last-modified' })
+  })
+
+  it('pi store 损坏（pi 就地写半写窗口）→ unavailable/corrupt：与「无条目」分型上报，两者均交调用方 pass-through', async () => {
+    writeFileSync(join(dataDir, 'agent', 'models-store.json'), '{broken json')
+    const mod = await loadFresh()
+    expect(mod.getPiVisibleOverlayState('zai')).toEqual({ state: 'unavailable', cause: 'corrupt' })
+  })
+})
+
 describe('refreshProviderCatalogs 刷侧', () => {
   it('taiji 附加段 provider（taijiExtra 标记）→ 不发远程请求、不落否定信号（G-extra 守卫）', async () => {
     writeOwnCache({ opendesign: { models: [{ id: 'deepseek-v4.1-flash' }], checkedAt: 1, lastModified: GENERATED_AT + 1000 } })

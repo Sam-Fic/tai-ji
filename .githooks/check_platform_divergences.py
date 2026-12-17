@@ -127,6 +127,10 @@ PLATFORM_SITE_ALLOWLIST = {
         "平台 chrome mock 基建（三态 detectPlatform + 能力派生）",
     ("packages/shared/src/fs-semantics.ts", "platform-literal"):
         "文件系统事实按平台派生（升级换装/文件锁/fd 继承），唯一纯函数选择点",
+    ("packages/runtime/src/infra/system/cwd-watcher.ts", "process-platform"):
+        "fs.watch filename 分隔符约定（分歧登记 8.6，os-convention）：normalizeWatchRelPath 缺省平台源，收敛在单一纯函数入口（可注入 platform 单测）",
+    ("packages/runtime/src/infra/system/cwd-watcher.ts", "platform-literal"):
+        "fs.watch filename 分隔符约定（分歧登记 8.6）：仅 win32 归一反斜杠，POSIX 文件名字符保真",
     # （runtime infra/subagent-control/endpoint/* 副本已删——IPC 地址契约收进 shared 子路径单源，
     #  允许清单由下两行 packages/shared/src/ipc-endpoint.ts 承接）
     ("packages/shared/src/ipc-endpoint.ts", "process-platform"):

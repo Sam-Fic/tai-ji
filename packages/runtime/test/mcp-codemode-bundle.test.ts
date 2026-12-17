@@ -2956,7 +2956,9 @@ describe('SessionLifecycle — 写入时机 record', () => {
       } as ConstructorParameters<typeof SessionLifecycle>[5],
     )
 
-    await expect(lifecycle.create('/test')).rejects.toThrow('pi spawn failed')
+    // F7（remote-host-parity）：不存在 cwd 先于 spawn 被 resolveCreateCwd 拒（cwd_not_found），
+    // 零创建、workspace record 不触达
+    await expect(lifecycle.create('/test')).rejects.toMatchObject({ code: 'cwd_not_found' })
     expect(workspaceRecord).not.toHaveBeenCalled()
   })
 })

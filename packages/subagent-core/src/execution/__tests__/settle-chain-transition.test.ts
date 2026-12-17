@@ -5,7 +5,7 @@
 // 锁四面（验落定款 c：settle 链改调 transition 后直写通道删除）：
 // 1. settleWorkflowRecord 收尾单点：CAS 通过 → exec.finalizeRecord 调用（closedReason
 //    透传）；CAS 拒绝（竞态抢先收尾）→ 静默跳过（现状检查语义）。
-// 2. settleOneShotOutcome（RunOrchestration）workflow origin 分支：成功/aborted →
+// 2. settleOneShotRound（RunOrchestration）workflow origin 分支：成功/aborted →
 //    record 终态化（idle + closedReason gc/cancelled）经收尾单点。
 // 3. finalizeFailed / finalizeAborted（RecordLifecycle）workflow origin 分支：失败/
 //    取消 → 同一收尾单点（静默吞失败路径的间接接入面）。
@@ -41,7 +41,7 @@ vi.mock("../persistence/finalize-record.ts", () => ({
   doFinalizeRecord: vi.fn(async () => {}),
 }));
 
-import { createRecord, settleWorkflowRecord, trySettleLegacyClosed } from "../persistence/execution-record.ts";
+import { createSubagentSession, settleWorkflowRecord, trySettleLegacyClosed } from "../persistence/execution-record.ts";
 import {
   SUBAGENT_RECORD_CUSTOM_TYPE,
   SUBAGENT_RECORD_ENTRY_KINDS,
@@ -54,8 +54,8 @@ import {
 import { buildCreatedEventPayload, toRegisteredEntryData, toSettledEntryData } from "../persistence/record-entry-write.ts";
 import {
   assertStatusProjection,
-  checkStatusProjection,
-  deriveStatusFromEvents,
+  checkSubagentStatusProjection,
+  deriveSubagentStatusFromEvents,
 } from "../domain/record-status-projection.ts";
 import { foldRecordEvents, type RecordEvent } from "../persistence/record-events.ts";
 import * as rebuildModule from "../persistence/record-store-rebuild.ts";
@@ -66,8 +66,8 @@ import type { ResolvedIdentity } from "../service/record-access.ts";
 import { createNotifyHost, type NotifyHost, type PiLike } from "../notify/notify-host.ts";
 import type { BgNotifyRecord } from "../notify/notifier.ts";
 import { mapToWorkflowAgentResult } from "../assembly/agent-result-mapper.ts";
-import type { AgentResult, RecordExecutionState } from "../domain/record-model.ts";
-import type { AgentUsageTotal, ExecuteOptions, SubagentRecord, ToolCall } from "../assembly/types.ts";
+import type { SubagentSessionResult, SubagentSession } from "../domain/record-model.ts";
+import type { AgentUsageTotal, ExecuteOptions, SubagentRecordView, ToolCall } from "../assembly/types.ts";
 import { registerFakePiEngine, type FakePiEnginePort } from "./helpers/fake-engine-port.ts";
 import { makePi } from "./helpers/pi-mock.ts";
 import { clearEngines } from "../engine/registry.ts";
@@ -75,11 +75,11 @@ import { clearEngines } from "../engine/registry.ts";
 // ── helpers ──────────────────────────────────────────────────
 
 /** workflow origin 的 running record（真实两态机——CAS/终态断言全真）。 */
-function makeWorkflowRecord(id: string): RecordExecutionState {
-  return createRecord(id, {
+function makeWorkflowRecord(id: string): SubagentSession {
+  return createSubagentSession(id, {
     agent: "reviewer",
     mode: "background",
-    task: "review it",
+    taskPrompt: "review it",
     slug: "reviewer",
     startedAt: Date.now(),
     origin: "workflow",
@@ -87,7 +87,7 @@ function makeWorkflowRecord(id: string): RecordExecutionState {
   });
 }
 
-const successResult: AgentResult = {
+const successResult: SubagentSessionResult = {
   text: "done",
   turns: 1,
   durationMs: 10,
@@ -111,7 +111,7 @@ describe("settleWorkflowRecord（D7 例外族收尾单点）", () => {
 
     expect(finalizeRecord).toHaveBeenCalledTimes(1);
     expect(finalizeRecord).toHaveBeenCalledWith(successResult, "gc");
-    expect(record.status).toBe("idle");
+    expect(record.executionPhase).toBe("idle");
     expect(record.closedReason).toBe("gc");
   });
 
@@ -127,9 +127,9 @@ describe("settleWorkflowRecord（D7 例外族收尾单点）", () => {
   });
 });
 
-// ── 2. settleOneShotOutcome（RunOrchestration workflow origin 分支） ──
+// ── 2. settleOneShotRound（RunOrchestration workflow origin 分支） ──
 
-describe("settleOneShotOutcome 经收尾单点（workflow origin）", () => {
+describe("settleOneShotRound 经收尾单点（workflow origin）", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
@@ -146,9 +146,9 @@ describe("settleOneShotOutcome 经收尾单点（workflow origin）", () => {
     const { orchestration, finalizeRecord } = makeOrchestration();
     const record = makeWorkflowRecord("sa-so-1");
 
-    await orchestration.settleOneShotOutcome(record, successResult, false);
+    await orchestration.settleOneShotRound(record, successResult, false);
 
-    expect(record.status).toBe("idle");
+    expect(record.executionPhase).toBe("idle");
     expect(record.closedReason).toBe("gc");
     expect(finalizeRecord).toHaveBeenCalledWith(record, expect.objectContaining({ success: true }), "closed", "gc");
   });
@@ -157,9 +157,9 @@ describe("settleOneShotOutcome 经收尾单点（workflow origin）", () => {
     const { orchestration, finalizeRecord } = makeOrchestration();
     const record = makeWorkflowRecord("sa-so-2");
 
-    await orchestration.settleOneShotOutcome(record, successResult, true);
+    await orchestration.settleOneShotRound(record, successResult, true);
 
-    expect(record.status).toBe("idle");
+    expect(record.executionPhase).toBe("idle");
     expect(record.closedReason).toBe("cancelled");
     expect(finalizeRecord).toHaveBeenCalledWith(record, successResult, "closed", "cancelled");
   });
@@ -167,11 +167,11 @@ describe("settleOneShotOutcome 经收尾单点（workflow origin）", () => {
   it("失败（success=false）→ closedReason=gc（原三分支等价：失败与成功同 gc）", async () => {
     const { orchestration, finalizeRecord } = makeOrchestration();
     const record = makeWorkflowRecord("sa-so-3");
-    const failedResult: AgentResult = { ...successResult, success: false, error: "boom" };
+    const failedResult: SubagentSessionResult = { ...successResult, success: false, error: "boom" };
 
-    await orchestration.settleOneShotOutcome(record, failedResult, false);
+    await orchestration.settleOneShotRound(record, failedResult, false);
 
-    expect(record.status).toBe("idle");
+    expect(record.executionPhase).toBe("idle");
     expect(record.closedReason).toBe("gc");
     expect(finalizeRecord).toHaveBeenCalledWith(record, failedResult, "closed", "gc");
   });
@@ -188,7 +188,7 @@ describe("finalizeFailed / finalizeAborted 经收尾单点（workflow origin）"
     const lifecycle = new RecordLifecycle({
       getWorktreeManager: () => ({}),
       getModelService: () => ({}),
-      getStore: () => ({ markRoundIdle: vi.fn() }),
+      getStore: () => ({ settleRound: vi.fn() }),
       getNotifyHost: () => ({}),
       getPi: () => null,
       getSessionsDir: () => os.tmpdir(),
@@ -204,7 +204,7 @@ describe("finalizeFailed / finalizeAborted 经收尾单点（workflow origin）"
 
     expect(result.success).toBe(false);
     expect(result.error).toContain("engine crashed");
-    expect(record.status).toBe("idle");
+    expect(record.executionPhase).toBe("idle");
     expect(record.closedReason).toBe("gc");
   });
 
@@ -215,16 +215,16 @@ describe("finalizeFailed / finalizeAborted 经收尾单点（workflow origin）"
     const result = await lifecycle.finalizeAborted(record);
 
     expect(result.success).toBe(false);
-    expect(record.status).toBe("idle");
+    expect(record.executionPhase).toBe("idle");
     expect(record.closedReason).toBe("cancelled");
   });
 
   it("非 workflow origin 不终态化（既有 U5 语义：失败回合落 idle 等续聊，D7 零外溢）", async () => {
     const lifecycle = makeLifecycle();
-    const record = createRecord("sa-ff-2", {
+    const record = createSubagentSession("sa-ff-2", {
       agent: "a",
       mode: "background",
-      task: "t",
+      taskPrompt: "t",
       slug: "a",
       startedAt: Date.now(),
     });
@@ -232,7 +232,7 @@ describe("finalizeFailed / finalizeAborted 经收尾单点（workflow origin）"
     const result = await lifecycle.finalizeFailed(record, new Error("x"));
 
     expect(result.success).toBe(false);
-    expect(record.status).toBe("running"); // 走 markRoundIdle 分支（running 保持）
+    expect(record.executionPhase).toBe("running"); // 走 settleRound 分支（running 保持）
   });
 });
 
@@ -252,7 +252,7 @@ describe("直写通道删除断言（grep 等价的机器检查）", () => {
   it("run-orchestration.ts 无 workflow origin 直写对（trySettleLegacyClosed + finalizeRecord 内联）", () => {
     const source = readService("run-orchestration.ts");
     expect(source).not.toContain("trySettleLegacyClosed(record");
-    // settleOneShotOutcome 改调收尾单点
+    // settleOneShotRound 改调收尾单点
     expect(source).toContain("settleWorkflowRecord(record, result, aborted ? \"cancelled\" : \"gc\"");
   });
 
@@ -272,13 +272,13 @@ describe("直写通道删除断言（grep 等价的机器检查）", () => {
 });
 // 来源段：agent-result-mapper.test.ts
 //
-// T3.14 (NFR-兼容性): AgentResult 映射字段对齐 —— D-A10 纯函数单测
+// T3.14 (NFR-兼容性): SubagentSessionResult 映射字段对齐 —— D-A10 纯函数单测
 // T3.1  (正常): executeAndAwait 返回 content → 间接覆盖（subagent-service.test.ts 集成验证）
 //
 // 测试范围: mapToWorkflowAgentResult 所有字段映射分支（success/error/usage/toolCalls）
 
 describe("mapToWorkflowAgentResult (D-A10)", () => {
-  const minimalResult: AgentResult = {
+  const minimalResult: SubagentSessionResult = {
     text: "Hello",
     turns: 3,
     durationMs: 1200,
@@ -302,8 +302,8 @@ describe("mapToWorkflowAgentResult (D-A10)", () => {
 
   // ── sessionFile 透传（方案 A：让 workflow 继承 subagent 的 session jsonl 路径）──
 
-  it("映射 sessionFile: subagents AgentResult.sessionFile → workflow AgentResult.sessionFile 透传", () => {
-    const r: AgentResult = {
+  it("映射 sessionFile: subagents SubagentSessionResult.sessionFile → workflow SubagentSessionResult.sessionFile 透传", () => {
+    const r: SubagentSessionResult = {
       ...minimalResult,
       sessionFile: "/abs/path/.pi/agent/subagents/enc/sessions/2026-07-15T10-00-00-000Z_session-123.jsonl",
     };
@@ -311,15 +311,15 @@ describe("mapToWorkflowAgentResult (D-A10)", () => {
     expect(result.sessionFile).toBe("/abs/path/.pi/agent/subagents/enc/sessions/2026-07-15T10-00-00-000Z_session-123.jsonl");
   });
 
-  it("映射 sessionFile: 无 sessionFile → workflow AgentResult.sessionFile undefined（窗口期/未回填）", () => {
-    const r: AgentResult = { ...minimalResult, sessionFile: undefined };
+  it("映射 sessionFile: 无 sessionFile → workflow SubagentSessionResult.sessionFile undefined（窗口期/未回填）", () => {
+    const r: SubagentSessionResult = { ...minimalResult, sessionFile: undefined };
     const result = mapToWorkflowAgentResult(r);
     expect(result.sessionFile).toBeUndefined();
   });
 
   it("映射 parsedOutput 透传（structured-output 契约 BC-8）", () => {
     const parsedData = { score: 0.95, label: "positive" };
-    const r: AgentResult = { ...minimalResult, parsedOutput: parsedData };
+    const r: SubagentSessionResult = { ...minimalResult, parsedOutput: parsedData };
     const result = mapToWorkflowAgentResult(r);
     expect(result.parsedOutput).toEqual(parsedData);
   });
@@ -328,7 +328,7 @@ describe("mapToWorkflowAgentResult (D-A10)", () => {
 
   it("failureKind 三态逐值透传（stale_context / schema_deterministic / unknown）", () => {
     for (const kind of ["stale_context", "schema_deterministic", "unknown"] as const) {
-      const r: AgentResult = { ...minimalResult, success: false, error: "boom", failureKind: kind };
+      const r: SubagentSessionResult = { ...minimalResult, success: false, error: "boom", failureKind: kind };
       const result = mapToWorkflowAgentResult(r);
       expect(result.failureKind).toBe(kind);
     }
@@ -343,7 +343,7 @@ describe("mapToWorkflowAgentResult (D-A10)", () => {
   // ── T3.14: 失败路径 ──
 
   it("映射失败: success=false 且 error → 填入 error 字段", () => {
-    const r: AgentResult = { ...minimalResult, success: false, error: "timeout" };
+    const r: SubagentSessionResult = { ...minimalResult, success: false, error: "timeout" };
     const result = mapToWorkflowAgentResult(r);
     expect(result.error).toBe("timeout");
     expect(result.content).toBe("Hello"); // content 仍保留（可能有部分输出）
@@ -353,7 +353,7 @@ describe("mapToWorkflowAgentResult (D-A10)", () => {
     // H4: session-runner.ts abort 时 success=false, error=undefined。
     // 旧代码 error=undefined → executeAgentCall 误判 completed。
     // 修复后应 synthesize fallback error。
-    const r: AgentResult = { ...minimalResult, success: false };
+    const r: SubagentSessionResult = { ...minimalResult, success: false };
     const result = mapToWorkflowAgentResult(r);
     expect(result.error).toBeDefined();
     expect(typeof result.error).toBe("string");
@@ -361,7 +361,7 @@ describe("mapToWorkflowAgentResult (D-A10)", () => {
   });
 
   it("映射成功: success=true 且 error 存在 → error=undefined（不误填）", () => {
-    const r: AgentResult = { ...minimalResult, success: true, error: "stale" };
+    const r: SubagentSessionResult = { ...minimalResult, success: true, error: "stale" };
     const result = mapToWorkflowAgentResult(r);
     expect(result.error).toBeUndefined();
   });
@@ -377,7 +377,7 @@ describe("mapToWorkflowAgentResult (D-A10)", () => {
       total: 1800,
       cost: 0.005,
     };
-    const r: AgentResult = { ...minimalResult, usage };
+    const r: SubagentSessionResult = { ...minimalResult, usage };
     const result = mapToWorkflowAgentResult(r);
     expect(result.usage).toEqual({
       input: 1000,
@@ -386,7 +386,7 @@ describe("mapToWorkflowAgentResult (D-A10)", () => {
       cacheWrite: 100,
       cost: 0.005,
       contextTokens: 1800, // total → contextTokens
-      turns: 3, // 来自 AgentResult.turns
+      turns: 3, // 来自 SubagentSessionResult.turns
     });
   });
 
@@ -402,7 +402,7 @@ describe("mapToWorkflowAgentResult (D-A10)", () => {
       { toolName: "read", args: { path: "/a.txt" } },
       { toolName: "bash", args: { command: "ls" }, result: { content: ["ok"] }, isError: false },
     ];
-    const r: AgentResult = { ...minimalResult, toolCalls: calls };
+    const r: SubagentSessionResult = { ...minimalResult, toolCalls: calls };
     const result = mapToWorkflowAgentResult(r);
     expect(result.toolCalls).toBeDefined();
     expect(result.toolCalls!).toHaveLength(2);
@@ -412,7 +412,7 @@ describe("mapToWorkflowAgentResult (D-A10)", () => {
 
   it("映射 toolCalls: args=undefined → input=''", () => {
     const calls: ToolCall[] = [{ toolName: "list" }];
-    const r: AgentResult = { ...minimalResult, toolCalls: calls };
+    const r: SubagentSessionResult = { ...minimalResult, toolCalls: calls };
     const result = mapToWorkflowAgentResult(r);
     expect(result.toolCalls![0].input).toBe("");
   });
@@ -420,13 +420,13 @@ describe("mapToWorkflowAgentResult (D-A10)", () => {
   it("映射 toolCalls: 长 args 截断（>500 chars）", () => {
     const longStr = "x".repeat(600);
     const calls: ToolCall[] = [{ toolName: "write", args: { content: longStr } }];
-    const r: AgentResult = { ...minimalResult, toolCalls: calls };
+    const r: SubagentSessionResult = { ...minimalResult, toolCalls: calls };
     const result = mapToWorkflowAgentResult(r);
     expect(result.toolCalls![0].input.length).toBeLessThanOrEqual(503); // 500 + "..."
   });
 
   it("映射 toolCalls: 无 toolCalls → undefined", () => {
-    const r = { ...minimalResult, toolCalls: undefined } as unknown as AgentResult;
+    const r = { ...minimalResult, toolCalls: undefined } as unknown as SubagentSessionResult;
     const result = mapToWorkflowAgentResult(r);
     expect(result.toolCalls).toBeUndefined();
   });
@@ -434,7 +434,7 @@ describe("mapToWorkflowAgentResult (D-A10)", () => {
 // 来源段：notify-host-ended-at.test.ts
 //
 // [U8 / 设计 §3.3 D5 耗时来源] toNotifyRecord 的 endedAt 物化域单测：
-//   1. running 回合结束（生产 markRoundIdle 收尾形态：status="idle" ∧ 无 closedReason）→
+//   1. running 回合结束（生产 settleRound 收尾形态：status="idle" ∧ 无 closedReason）→
 //      载荷含 number 型 endedAt（物化前恒 undefined——bg-notify 边界行的耗时恒不显）；
 //   2. ~~批成员（batchMember=true，closed 载荷形态）~~ [collect 退役 merge] 用例随
 //      批机制删除（toNotifyRecord 收窄单参）；
@@ -450,19 +450,19 @@ describe("mapToWorkflowAgentResult (D-A10)", () => {
 //
 // 时钟：vi.useFakeTimers({ toFake: ["Date"] })——只 fake Date，不碰真实定时器
 //（本族零 timer 依赖；notifier 构造点无定时器武装）。
-// 数据范围：createRecord 真工厂 + 真 NotifyHost（不 mock 映射内部），内存断言即真实对象。
+// 数据范围：createSubagentSession 真工厂 + 真 NotifyHost（不 mock 映射内部），内存断言即真实对象。
 
 /** 冻结时钟（派生时刻断言基准）。 */
 const FROZEN_NOW = 1788189209000;
 const AN_HOUR_MS = 60 * 60 * 1000;
 
-/** 构造 RecordExecutionState（createRecord 真工厂，over 覆盖到目标形态）。 */
-function makeEndedAtRecord(id: string, over: Partial<RecordExecutionState> = {}): RecordExecutionState {
-  const base = createRecord(id, {
+/** 构造 SubagentSession（createSubagentSession 真工厂，over 覆盖到目标形态）。 */
+function makeEndedAtRecord(id: string, over: Partial<SubagentSession> = {}): SubagentSession {
+  const base = createSubagentSession(id, {
     agent: "worker",
     model: "prov/m1",
     mode: "background",
-    task: "t",
+    taskPrompt: "t",
     slug: "ended-at",
     startedAt: 1000,
     rootSessionId: "root-A",
@@ -490,8 +490,8 @@ describe("[U8] 物化域 = running 回合结束 + 批成员", () => {
   });
   it("running 回合结束载荷物化 endedAt = 派生时刻", () => {
     const host = makeHost();
-    const record = makeEndedAtRecord("sa-round-idle", { status: "idle" });
-    // 生产形态前提：markRoundIdle 不写内存 endedAt（「终态冻结信号」）——载荷缺值即本单元根因。
+    const record = makeEndedAtRecord("sa-round-idle", { executionPhase: "idle" });
+    // 生产形态前提：settleRound 不写内存 endedAt（「终态冻结信号」）——载荷缺值即本单元根因。
     expect(record.endedAt).toBeUndefined();
 
     const notify = host.toNotifyRecord(record);
@@ -504,7 +504,7 @@ describe("[U8] 物化域 = running 回合结束 + 批成员", () => {
 
   it("物化域内快照已有 endedAt 优先透传（不覆写为派生时刻）", () => {
     const host = makeHost();
-    const roundTerminal = makeEndedAtRecord("sa-has-ended", { status: "idle", endedAt: 4242 });
+    const roundTerminal = makeEndedAtRecord("sa-has-ended", { executionPhase: "idle", endedAt: 4242 });
     expect(host.toNotifyRecord(roundTerminal)!.endedAt).toBe(4242);
   });
 });
@@ -521,9 +521,9 @@ describe("[U8] 域外分支不合成新值（原值透传）", () => {
   });
   it("legacyClosed 无原值 → 不补；有原值 → 透传", () => {
     const host = makeHost();
-    const legacy = makeEndedAtRecord("sa-legacy", { status: "idle", closedReason: "gc" });
+    const legacy = makeEndedAtRecord("sa-legacy", { executionPhase: "idle", closedReason: "gc" });
     const legacyWithHistory = makeEndedAtRecord("sa-legacy-hist", {
-      status: "idle",
+      executionPhase: "idle",
       closedReason: "gc",
       endedAt: 777,
     });
@@ -547,7 +547,7 @@ describe("[U8] 派生边界一次完成 + record 内存零触碰", () => {
   });
   it("返回对象固定：时钟推进不追涨，新派生视图才取新时钟", () => {
     const host = makeHost();
-    const notify = host.toNotifyRecord(makeEndedAtRecord("sa-fixed", { status: "idle" }));
+    const notify = host.toNotifyRecord(makeEndedAtRecord("sa-fixed", { executionPhase: "idle" }));
     expect(notify!.endedAt).toBe(FROZEN_NOW);
 
     vi.setSystemTime(FROZEN_NOW + AN_HOUR_MS);
@@ -555,15 +555,15 @@ describe("[U8] 派生边界一次完成 + record 内存零触碰", () => {
     // 物化 = 边界一次求值（非 getter / 延迟计算）——已返回对象不随读取时刻增长。
     expect(notify!.endedAt).toBe(FROZEN_NOW);
     // 每次派生视图独立物化：新派生视图取当时时钟。
-    expect(host.toNotifyRecord(makeEndedAtRecord("sa-fixed-2", { status: "idle" }))!.endedAt).toBe(
+    expect(host.toNotifyRecord(makeEndedAtRecord("sa-fixed-2", { executionPhase: "idle" }))!.endedAt).toBe(
       FROZEN_NOW + AN_HOUR_MS,
     );
   });
 
   it("endedAt 不写回 record 内存（「终态冻结信号」不变量）", () => {
     const host = makeHost();
-    const roundTerminal = makeEndedAtRecord("sa-mem", { status: "idle" });
-    const legacy = makeEndedAtRecord("sa-mem-legacy", { status: "idle", closedReason: "gc" });
+    const roundTerminal = makeEndedAtRecord("sa-mem", { executionPhase: "idle" });
+    const legacy = makeEndedAtRecord("sa-mem-legacy", { executionPhase: "idle", closedReason: "gc" });
 
     host.toNotifyRecord(roundTerminal);
     host.toNotifyRecord(legacy);
@@ -587,7 +587,7 @@ describe("[U8] 收尾提示投递链复用同一映射（notifyClosed）", () =>
     const pi = makePi();
     const host = makeHost(pi);
 
-    host.notifyClosed(makeEndedAtRecord("sa-close", { status: "idle" }));
+    host.notifyClosed(makeEndedAtRecord("sa-close", { executionPhase: "idle" }));
 
     expect(pi.sendMessage).toHaveBeenCalledTimes(1);
     const details = pi.sendMessage.mock.calls[0]![0].details as BgNotifyRecord;
@@ -612,8 +612,8 @@ describe("[U8] 收尾提示投递链复用同一映射（notifyClosed）", () =>
 //   future-v         = v 有值但不是 2（含已删的 v1 全量快照形态与类型漂移）
 //   unknown-kind     = v=2 但 kind 不在 ["registered","settled"]
 
-/** 最小合法 SubagentRecord（缺省 = tool 来源、未收尾）。 */
-function makeRecord(over: Partial<SubagentRecord> = {}): SubagentRecord {
+/** 最小合法 SubagentRecordView（缺省 = tool 来源、未收尾）。 */
+function makeRecord(over: Partial<SubagentRecordView> = {}): SubagentRecordView {
   return {
     id: "sa-1",
     agent: "/home/u/agents/worker.md",
@@ -634,7 +634,7 @@ function makeRecord(over: Partial<SubagentRecord> = {}): SubagentRecord {
     displayItems: [],
     sessionFile: "sess-1.jsonl",
     ...over,
-  } as SubagentRecord;
+  } as SubagentRecordView;
 }
 
 /** entry data 的 JSONL 形态字符串（appendEntry 落盘即此产物）。 */
@@ -735,7 +735,7 @@ describe("v2 条目载荷形态", () => {
 
 // ── 测试播种辅助（helpers/v2-record-entry.ts）────────────────────────────
 
-describe("v2 播种辅助：SubagentRecord → 现行主 session 条目族", () => {
+describe("v2 播种辅助：SubagentRecordView → 现行主 session 条目族", () => {
   it("注册播种：身份域派生视图 + 可选字段缺省不落键", () => {
     const entry = v2RegisteredEntry(
       makeRecord({ origin: "workflow", parentRunId: "wf-1", stepIndex: 0, depth: 1 }),
@@ -891,7 +891,7 @@ describe("modelSource 写侧：注册/终态条目与 created 帧同域派生视
     const entry = toRegisteredEntryData({
       id: "sa-1",
       agent: "worker",
-      task: "t",
+      taskPrompt: "t",
       slug: "worker",
       depth: 0,
       startedAt: 1000,
@@ -904,7 +904,7 @@ describe("modelSource 写侧：注册/终态条目与 created 帧同域派生视
     const noSource = toRegisteredEntryData({
       id: "sa-2",
       agent: "worker",
-      task: "t",
+      taskPrompt: "t",
       slug: "worker",
       depth: 0,
       startedAt: 1000,
@@ -948,14 +948,14 @@ describe("modelSource 写侧：注册/终态条目与 created 帧同域派生视
       startedAt: 1000,
       id: "sa-1",
       agent: "worker",
-      task: "t",
+      taskPrompt: "t",
       slug: "worker",
       origin: "tool",
       rootSessionId: "root",
       depth: 0,
       mode: "background",
       modelSource: "frontmatter",
-    } as unknown as RecordExecutionState);
+    } as unknown as SubagentSession);
     expect((payload as Record<string, unknown>).modelSource).toBe("frontmatter");
   });
 });
@@ -973,7 +973,7 @@ describe("modelSource 写侧：注册/终态条目与 created 帧同域派生视
 // 注入），engine 走 registerFakePiEngine 替身（record.id 无窗口状态 → 解析回落
 // registry 单例路径，run 捕获在 fake.runs）。
 
-const failResult: AgentResult = {
+const failResult: SubagentSessionResult = {
   text: "",
   turns: 0,
   durationMs: 1,
@@ -982,7 +982,7 @@ const failResult: AgentResult = {
   toolCalls: [],
 };
 
-const wdSuccessResult: AgentResult = {
+const wdSuccessResult: SubagentSessionResult = {
   text: "done",
   turns: 1,
   durationMs: 10,
@@ -993,11 +993,11 @@ const wdSuccessResult: AgentResult = {
 
 /** origin=tool 的 record（executeAndAwait 的 record 形态；modeless 后域模型唯一
  *  ExecutionMode="background"——runAndFinalize 恒走池槽路径，getPool 由 stub 承载）。 */
-function makeToolRecord(id: string): RecordExecutionState {
-  return createRecord(id, {
+function makeToolRecord(id: string): SubagentSession {
+  return createSubagentSession(id, {
     agent: "reviewer",
     mode: "background",
-    task: "review it",
+    taskPrompt: "review it",
     slug: "reviewer",
     startedAt: Date.now(),
     origin: "tool",
@@ -1012,15 +1012,15 @@ const identity: ResolvedIdentity = {
 
 /** RunOrchestration 直构（仅注入被测路径消费的 deps——其余 cast 绕过完整装配）。
  *  deps 类型走字面量推断（单实现场景不起具名接口）。 */
-function makeOrchestration(result: AgentResult) {
+function makeOrchestration(result: SubagentSessionResult) {
   const deps = {
     disposeWindowEngine: vi.fn(),
     finalizeFailed: vi.fn(async () => result),
     finalizeRecord: vi.fn(async () => {}),
     // runCtx 构造消费（sessionRootId 缺省不入 wire）
     getSessionRootId: vi.fn(() => null),
-    // origin=tool 的 settleOneShotOutcome 簿记（record.status=running 时走 markRoundIdle）
-    getStore: vi.fn(() => ({ markRoundIdle: vi.fn(), markSettled: vi.fn() })),
+    // origin=tool 的 settleOneShotRound 簿记（record.status=running 时走 settleRound）
+    getStore: vi.fn(() => ({ settleRound: vi.fn(), settleSession: vi.fn() })),
     // [subagent-observability §3.3.7② one-shot 通道放行（u4 并行接线）] 回合应答通知经
     // getNotifyHost().notifyComplete——本文件断言面是窗口收尾配对，替身 no-op 即可。
     getNotifyHost: vi.fn(() => ({ notifyComplete: vi.fn() })),
@@ -1047,7 +1047,7 @@ describe("runAndFinalize one-shot 窗口收尾（D3-A4 失败路径）", () => {
     const runErr = new Error("engine run boom");
     const pending = orchestration.runAndFinalize(
       record,
-      { task: "review it", slug: "reviewer" } as ExecuteOptions,
+      { taskPrompt: "review it", slug: "reviewer" } as ExecuteOptions,
       identity,
       undefined,
       0,
@@ -1075,7 +1075,7 @@ describe("runAndFinalize one-shot 窗口收尾（D3-A4 失败路径）", () => {
 
     const pending = orchestration.runAndFinalize(
       record,
-      { task: "review it", slug: "reviewer" } as ExecuteOptions,
+      { taskPrompt: "review it", slug: "reviewer" } as ExecuteOptions,
       identity,
       undefined,
       0,
@@ -1169,12 +1169,12 @@ function lifecycle(): RecordEvent[] {
   ];
 }
 
-describe("deriveStatusFromEvents：状态承载帧决定投影", () => {
+describe("deriveSubagentStatusFromEvents：状态承载帧决定投影", () => {
   it("逐点派生：created=running / round-started=running / round-idle=idle / settled=idle / reopened=idle", () => {
     const events = lifecycle();
     const expected = ["running", "running", "idle", "running", "idle", "idle", "idle"];
     for (let i = 0; i < events.length; i += 1) {
-      expect(deriveStatusFromEvents(events.slice(0, i + 1))).toBe(expected[i]);
+      expect(deriveSubagentStatusFromEvents(events.slice(0, i + 1))).toBe(expected[i]);
     }
   });
 
@@ -1193,36 +1193,36 @@ describe("deriveStatusFromEvents：状态承载帧决定投影", () => {
         epoch: 0,
       },
     ];
-    expect(deriveStatusFromEvents(withAccounting)).toBe("running");
+    expect(deriveSubagentStatusFromEvents(withAccounting)).toBe("running");
   });
 
-  it("空流 = 出生 running（createRecord 同源）；全坏行/残文件形态同语义", () => {
-    expect(deriveStatusFromEvents([])).toBe("running");
+  it("空流 = 出生 running（createSubagentSession 同源）；全坏行/残文件形态同语义", () => {
+    expect(deriveSubagentStatusFromEvents([])).toBe("running");
   });
 
   it("增量 fold 续接投影：以既有 state 为初值，续读记录帧后仍保持 idle", () => {
     const throughIdle = lifecycle().slice(0, 3);
     const initial = foldRecordEvents(throughIdle);
     expect(initial.status).toBe("idle");
-    expect(deriveStatusFromEvents([modelOverride(4)], initial)).toBe("idle");
+    expect(deriveSubagentStatusFromEvents([modelOverride(4)], initial)).toBe("idle");
   });
 });
 
-describe("checkStatusProjection / assertStatusProjection：正常相等、不一致报红", () => {
+describe("checkSubagentStatusProjection / assertStatusProjection：正常相等、不一致报红", () => {
   const throughSecondRoundStarted = lifecycle().slice(0, 4);
 
   it("正常数据相等（真实写点的缓存值 == 事件流派生值）", () => {
-    const idleVerdict = checkStatusProjection({ id: "sa-d2", status: "idle" }, lifecycle().slice(0, 3));
+    const idleVerdict = checkSubagentStatusProjection({ id: "sa-d2", status: "idle" }, lifecycle().slice(0, 3));
     expect(idleVerdict).toEqual({ ok: true, actual: "idle", expected: "idle", lastEventType: "record-execution-idle" });
 
-    const runningVerdict = checkStatusProjection({ status: "running" }, throughSecondRoundStarted);
+    const runningVerdict = checkSubagentStatusProjection({ status: "running" }, throughSecondRoundStarted);
     expect(runningVerdict.ok).toBe(true);
     expect(runningVerdict.expected).toBe("running");
     expect(runningVerdict.lastEventType).toBe("record-execution-started");
   });
 
   it("构造不一致（events 说 idle、record 说 running）→ 报红，不静默通过", () => {
-    const verdict = checkStatusProjection({ id: "sa-d2", status: "running" }, lifecycle().slice(0, 3));
+    const verdict = checkSubagentStatusProjection({ id: "sa-d2", status: "running" }, lifecycle().slice(0, 3));
     expect(verdict.ok).toBe(false);
     expect(verdict.actual).toBe("running");
     expect(verdict.expected).toBe("idle");
@@ -1230,13 +1230,13 @@ describe("checkStatusProjection / assertStatusProjection：正常相等、不一
   });
 
   it("构造反向不一致（events 说 running、record 说 idle）→ 报红", () => {
-    const verdict = checkStatusProjection({ id: "sa-d2", status: "idle" }, throughSecondRoundStarted);
+    const verdict = checkSubagentStatusProjection({ id: "sa-d2", status: "idle" }, throughSecondRoundStarted);
     expect(verdict.ok).toBe(false);
     expect(verdict.expected).toBe("running");
   });
 
   it("空事件流 + record idle → 报红（出生即 running）", () => {
-    expect(checkStatusProjection({ status: "idle" }, []).ok).toBe(false);
+    expect(checkSubagentStatusProjection({ status: "idle" }, []).ok).toBe(false);
   });
 
   it("assertStatusProjection：一致放行，不一致抛错（报红带恢复动作）", () => {
@@ -1287,17 +1287,17 @@ describe("跨域对拍：v2 条目定界与事件流投影边界语义等价（�
 
   it("有终局：fold idle ⟺ 条目定界 idle（同数据同值）", () => {
     const events = [...lifecycle(), settled(4)];
-    expect(deriveStatusFromEvents(events)).toBe("idle");
+    expect(deriveSubagentStatusFromEvents(events)).toBe("idle");
     const content = [entryLine(registered), entryLine(settledData)].join("\n") + "\n";
     expect(entryStatus(content)).toBe("idle");
-    expect(entryStatus(content)).toBe(deriveStatusFromEvents(events));
+    expect(entryStatus(content)).toBe(deriveSubagentStatusFromEvents(events));
   });
 
   it("无终局（在途）：fold running ⟺ 条目定界 running（同数据同值）", () => {
     const events = [created(), roundStarted(2, 1)];
-    expect(deriveStatusFromEvents(events)).toBe("running");
+    expect(deriveSubagentStatusFromEvents(events)).toBe("running");
     const content = entryLine(registered) + "\n";
     expect(entryStatus(content)).toBe("running");
-    expect(entryStatus(content)).toBe(deriveStatusFromEvents(events));
+    expect(entryStatus(content)).toBe(deriveSubagentStatusFromEvents(events));
   });
 });

@@ -7,7 +7,7 @@
 //   - src/domain/chat/__tests__/lru.test.ts（25 用例，skip 0）
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { evictIfNeeded, evictSessionWithVirtual, touchLru, _resetLruForTest, LRU_MAX_SESSIONS, type LruEvictDeps, isVirtualKey, isVirtualKeyOf, disposeLruEntry, getLruMaxSessions, makeLruEvictDeps, setLruMaxSessions, _lruSizeForTest } from '../lru'
+import { evictIfNeeded, evictSessionWithVirtual, touchLru, _resetLruForTest, LRU_MAX_SESSIONS, type LruEvictDeps, isVirtualKey, isVirtualKeyOf, disposeLruEntry, getLruMaxSessions, makeLruEvictDeps, setLruMaxSessions, _lruSizeForTest, evictVirtualPartitionsIfNeeded, LRU_MAX_VIRTUAL_PARTITIONS, isEvictedVirtualKey, clearEvictedVirtualKey } from '../lru'
 import { type ShallowRef, shallowRef } from 'vue'
 
 /** 覆盖删除/写/改三类能力的 fs 函数名单（驱逐路径若碰盘必然命中其中之一）。 */
@@ -202,15 +202,21 @@ describe("lru", () => {
       expect(messages.value.has(virtual)).toBe(false) // 虚拟 key 联动驱逐
     })
 
-    it('无访问记录（未 touchLru）的 session 不参与驱逐候选', () => {
-      // s_no_record 在 messages 但没 touchLru → 不算候选，不会被驱逐，也不占阈值名额
+    it('无访问记录（未 touchLru）的 session 按最旧候选参与淘汰（缺陷 A 修复）', () => {
+      // [frontend-incremental 缺陷 A] 未 touch 分区不再逃逸阈值：无记录 = lastAccessed 0
+      // = 最旧候选，升序排序后恒排淘汰区首位（旧形态 skip 让「写入但从未 touch」的分区
+      // 永久驻留）。9 个候选 > 阈值 8 → 驱逐恰好 1 个 = 未 touch 的最旧分区。
       const sids = Array.from({ length: LRU_MAX_SESSIONS }, (_, i) => `s${i}`)
       sids.forEach(touchLru)
       sids.push('s_no_record') // 有 messages 无 access 记录
       const { deps, messages } = makeDeps(sids)
       evictIfNeeded(deps)
-      // 未记录的不被驱逐（无法判断新旧）
-      expect(messages.value.has('s_no_record')).toBe(true)
+      // 未记录的按最旧候选被驱逐（升序 0 最小）；已 touch 的保留
+      expect(messages.value.has('s_no_record')).toBe(false)
+      for (const sid of sids) {
+        if (sid === 's_no_record') continue
+        expect(messages.value.has(sid)).toBe(true)
+      }
     })
   })
 
@@ -334,19 +340,22 @@ describe("lru", () => {
   })
 
   describe('disposeLruEntry', () => {
-    it('清理指定 session 的访问记录（不影响 messages）', () => {
+    it('清理指定 session 的访问记录（不影响 messages 本体）', () => {
       touchLru('s1')
       disposeLruEntry('s1')
       // disposeLruEntry 只清 sessionLastAccessed，不动 messages（messages 由 store 管）
-      // 验证方式：s1 清掉后，后续 evictIfNeeded 不再把它当候选
+      expect(_lruSizeForTest()).toBe(0)
+      // [缺陷 A 修复后] 记录已清 = lastAccessed 0 = 最旧候选：后续阈值驱逐会把它逐掉
+      //（「不影响 messages」的语义边界 = 本函数自身不做删除，驱逐是 evictIfNeeded 的决策）
       const messages: ShallowRef<Map<string, unknown>> = shallowRef(new Map<string, unknown>([['s1', {}], ...Array.from({ length: LRU_MAX_SESSIONS }, (_, i) => [`f${i}`, {}] as [string, unknown])]))
       const hydrated = shallowRef(new Set<string>())
       // 其他 session 都 touch，s1 已 dispose 无记录
       for (let i = 0; i < LRU_MAX_SESSIONS; i++) touchLru(`f${i}`)
       const deps = makeLruEvictDeps(messages, hydrated, () => false, () => {}, () => {})
       evictIfNeeded(deps)
-      // s1 无记录不被驱逐（dispose 已清）
-      expect(messages.value.has('s1')).toBe(true)
+      // 9 候选 > 8：s1（无记录 = 0 最旧）被驱逐
+      expect(messages.value.has('s1')).toBe(false)
+      for (let i = 0; i < LRU_MAX_SESSIONS; i++) expect(messages.value.has(`f${i}`)).toBe(true)
     })
   })
 
@@ -509,5 +518,90 @@ describe("lru", () => {
       setLruMaxSessions(4)
       expect(getLruMaxSessions()).toBe(4)
     })
+  })
+});
+
+// ======== prune-adversarial P-01-3/P-02-2：虚拟分区驱逐的 chunk 清理回调 + 驱逐登记 ========
+describe('lru 虚拟分区驱逐不粘（P-01-3/P-02-2 纯函数层）', () => {
+  beforeEach(() => {
+    _resetLruForTest()
+  })
+
+  /** 构造带 chunk 清理 spy 的 deps（虚拟分区候选集，非候选主键混入验证驱逐面收敛）。 */
+  function makeVidDeps(vids: string[]): { deps: LruEvictDeps; messages: Map<string, unknown>; cleared: string[] } {
+    const messages = new Map<string, unknown>(vids.map((vid) => [vid, { value: [] }]))
+    const cleared: string[] = []
+    return {
+      messages,
+      cleared,
+      deps: {
+        messagesValue: () => messages,
+        hydratedValue: () => new Set<string>(),
+        isExempt: () => false,
+        deleteMessageKey: (sid) => {
+          messages.delete(sid)
+        },
+        deleteHydrated: () => undefined,
+        agentCallEvictionsOf: () => [],
+        viewedVids: () => new Set(),
+        clearSubagentChunkState: (vid) => {
+          cleared.push(vid)
+        },
+      },
+    }
+  }
+
+  it('P-01-3：evictVirtualPartitionsIfNeeded 逐驱逐 vid 调 clearSubagentChunkState（缺省装配 no-op 不抛）', () => {
+    const vids = Array.from({ length: LRU_MAX_VIRTUAL_PARTITIONS + 1 }, (_, i) => `subagent:m:v${i}`)
+    const { deps, messages, cleared } = makeVidDeps(vids)
+    vids.forEach((vid, i) => {
+      touchLru(vid)
+      // 拉开 recency（i 越大越新）
+      for (let k = 0; k < i; k++) touchLru(vid)
+    })
+    evictVirtualPartitionsIfNeeded(deps)
+    // 最旧 v0 被驱逐且 chunk 清理回调同步命中该 vid
+    expect(messages.has('subagent:m:v0')).toBe(false)
+    expect(cleared).toEqual(['subagent:m:v0'])
+    // 未装配回调（core 单测 / 无 renderer 装配）也不抛错
+    const bare = makeVidDeps(vids.map((v) => `${v}x`))
+    delete (bare.deps as Partial<LruEvictDeps>).clearSubagentChunkState
+    expect(() => evictVirtualPartitionsIfNeeded(bare.deps as LruEvictDeps)).not.toThrow()
+  })
+
+  it('P-02-2：驱逐同步登记 evictedVirtualVids（isEvictedVirtualKey 命中）；clearEvictedVirtualKey 解除', () => {
+    const vid = 'subagent:m:evict-me'
+    const fill = Array.from({ length: LRU_MAX_VIRTUAL_PARTITIONS }, (_, i) => `subagent:m:fill${i}`)
+    const { deps, messages } = makeVidDeps([vid, ...fill])
+    // vid 最早 touch（最旧候选），fill 系列更新（未 touch = 0 最旧，故必须显式 touch 且晚于 vid）
+    touchLru(vid)
+    for (const f of fill) touchLru(f)
+    expect(isEvictedVirtualKey(vid)).toBe(false)
+    evictVirtualPartitionsIfNeeded(deps)
+    // candidates 13 > 12 → 驱逐最旧 = vid
+    expect(messages.has(vid)).toBe(false)
+    expect(isEvictedVirtualKey(vid)).toBe(true)
+    clearEvictedVirtualKey(vid)
+    expect(isEvictedVirtualKey(vid)).toBe(false)
+    // _resetLruForTest 清登记（用例间隔离）
+    const { deps: deps2, messages: messages2 } = makeVidDeps([vid, ...fill])
+    touchLru(vid)
+    for (const f of fill) touchLru(f)
+    evictVirtualPartitionsIfNeeded(deps2)
+    expect(messages2.has(vid)).toBe(false)
+    expect(isEvictedVirtualKey(vid)).toBe(true)
+    _resetLruForTest()
+    expect(isEvictedVirtualKey(vid)).toBe(false)
+  })
+
+  it('P-02-2：主会话驱逐联动（evictSessionWithVirtual）同样登记 subagent 前缀键', () => {
+    const main = 's-main'
+    const vid = `subagent:${main}:child`
+    const { deps, messages } = makeVidDeps([main, vid])
+    touchLru(main)
+    touchLru(vid)
+    evictSessionWithVirtual(main, deps)
+    expect(messages.has(vid)).toBe(false)
+    expect(isEvictedVirtualKey(vid)).toBe(true)
   })
 });
