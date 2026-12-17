@@ -13,6 +13,8 @@
     重命名/删除仍归 ghost 层）。
   -->
   <!-- 右键菜单用 reka ContextMenu 原语（光标定位原语级支持，PanelContainer 同为直接引 reka-ui 先例）。 -->
+  <!-- @update:open 向上发射（menuOpenChange）：SessionItem 据此在菜单打开时收掉 hover 详情卡
+       （modal 层打开期间 body pointer-events:none，行上 pointerleave 不可靠）。 -->
   <ContextMenuRoot @update:open="onMenuOpenChange">
     <ContextMenuTrigger as-child>
       <slot />
@@ -205,6 +207,8 @@ const emit = defineEmits<{
    *  侧 IPC 请求体（源路径三树校验 + 保存对话框 + copyFile 都在 main）。IPC 调用与
    *  toast 反馈由上层接线（Sidebar → useSidebarSessionActions）。 */
   exportJsonl: [payload: SessionJsonlExportPayload]
+  /** 菜单开合广播：父组件据此收掉 hover 详情卡（modal 层打开期间 pointerleave 不可靠） */
+  menuOpenChange: [open: boolean]
 }>()
 
 const { t } = useI18n()
@@ -251,6 +255,7 @@ const menuOpen = ref(false)
 /** 菜单关闭重置两个确认态，避免下次打开残留确认样式。 */
 function onMenuOpenChange(open: boolean): void {
   menuOpen.value = open
+  emit('menuOpenChange', open)
   if (!open) {
     confirmingStop.value = false
     confirmingQuit.value = false
