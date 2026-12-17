@@ -52,18 +52,23 @@ export class ExtensionTimeoutManager {
 
   /**
    * 应答清理单点：按 requestId 从挂起单表摘除 entry（session 跟踪与 pending 缓存一体
-   * 摘除）。requestId 全局唯一，命中即 break；幂等。
+   * 摘除）。requestId 全局唯一，命中即 break；幂等。返回被摘 entry（E 程序 N2：
+   * server.clearExtensionTimeout 摘除后按 entry.sessionId 发摘要增量 upsert；miss =
+   * undefined）。
    *
    * ui_response 应答点共用本原语——双表时代「一个请求两次清理、两处对账」随单表消失
    * （D-B2-2：旧公开方法按职责收敛为本原语，超时机制已删，方法名不再残留超时语义）。
    */
-  removeRequest(requestId: string): void {
+  removeRequest(requestId: string): PendingUIRequest | undefined {
     for (const [sid, sessionCache] of this.requests) {
-      if (sessionCache.delete(requestId)) {
+      const entry = sessionCache.get(requestId)
+      if (entry !== undefined) {
+        sessionCache.delete(requestId)
         if (sessionCache.size === 0) this.requests.delete(sid)
-        break
+        return entry
       }
     }
+    return undefined
   }
 
   /**

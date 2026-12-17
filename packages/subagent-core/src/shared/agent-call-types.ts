@@ -10,7 +10,6 @@
  * （agent-event / agent-stream）。
  *
  * 核心内容：
- * - DoneReason（completed/failed/aborted/budget_limited/time_limited/partially_succeeded）
  *   （run 生命周期两态机词表已随 [D6(a)] 退役——生命周期判定唯一走
  *   六态机 dispatchRunTrigger 链与终局记录注册表，聚合不持状态机词表）
  * - AgentCallOpts / AgentResult（单次 agent 调用的输入/输出，宿主侧 SSOT）
@@ -33,55 +32,6 @@ import type {
 import type { AgentEvent } from "./agent-event.ts";
 import type { AgentStreamSink } from "./agent-stream.ts";
 
-// ── 终局原因 ─────────────────────────────────────────────────
-
-/**
- * 终态原因。done 时必有（WorkflowRun 不变式）。
- *
- * [D6(a)] 原 run 两态机词表（running | done + 转移表）已整体退役：
- * run 生命周期判定唯一走六态机 dispatchRunTrigger 链（terminal-actions）与
- * 进程内终局记录注册表（isRunSettled / settledRecordOf），聚合快照不再携带
- * 状态机词表。
- */
-export type DoneReason =
-  | "completed"
-  | "failed"
-  | "aborted"
-  | "budget_limited"
-  | "time_limited"
-  | "partially_succeeded";
-
-export const ALL_DONE_REASONS: readonly DoneReason[] = [
-  "completed",
-  "failed",
-  "aborted",
-  "budget_limited",
-  "time_limited",
-  "partially_succeeded",
-] as const;
-
-/**
- * DoneReason 的终止性判定（非正常完成）：通知/文案消费方区分「任务完成」与
- * 「run 因异常收尾」（budget/time 耗尽或 abort 不是任务完成，模型可能把 done
- * 当成功汇报——防偷懒收尾指令只对终止性 reason 追加）。
- *
- * 穷举 switch 无 default：DoneReason 新增成员时 tsc 强制在此显式归类，
- * 消费方（壳 workflow-notify）不再持有本地词表镜像。
- * [subagent-observability §3.3.8] partially_succeeded 归终止性（部分成功仍含
- * 失败成员——模型把它当全成汇报即吞失败，终止性提示适用）。
- */
-export function isTerminalDoneReason(reason: DoneReason): boolean {
-  switch (reason) {
-    case "completed":
-      return false;
-    case "failed":
-    case "aborted":
-    case "budget_limited":
-    case "time_limited":
-    case "partially_succeeded":
-      return true;
-  }
-}
 
 // ── Agent 调用 ────────────────────────────────────────────────
 
@@ -127,13 +77,19 @@ export interface AgentCallOpts { // oe-exempt:20261023:framework:调用契约接
   schema?: Record<string, unknown>;
  /**
  * Model to use (e.g. "router-openai/glm-5.1").
- * When omitted, pi's default model is used.
+ * Resolution order (top wins): this field > agent .md frontmatter model > the main agent's
+ * current model (2026-12 four-quadrant rule). An explicit model that does not exist throws —
+ * never silently substituted.
  */
   model?: string;
  /**
  * Thinking level override (e.g. "high", "medium", "low").
- * M2: Added to align with subagent path's ExecuteOptions.thinkingLevel.
- * When omitted, agent .md frontmatter thinkingLevel is used (via resolveIdentity/getAgentConfig).
+ * Rules (2026-12, same table as `subagent_start` / session create):
+ *   - with a model (this call or agent frontmatter) → that level, or the model's highest
+ *     available level when the level is not supported;
+ *   - without any explicit model source → rejected (a level alone has no model to belong to);
+ *   - model only (no thinking) → the model's highest available level;
+ *   - neither → the main agent's current thinking level.
  */
   thinkingLevel?: string;
  /** Scene name passed through to the worker for model-selection hints. */
@@ -249,8 +205,7 @@ export type {
 /**
  * 单次 agent 调用的结果（统一形态）。
  *
- * Engine 直接消费 SubprocessAgentRunner 返回值；callCache replay 时 worker
- * 取 parsedOutput ?? content（见 worker-script-builder.ts 消息处理）。
+ * Engine 直接消费 SubprocessAgentRunner 返回值；worker 取 parsedOutput ?? content。
  */
 export interface AgentResult { // oe-exempt:20261023:framework:执行结果载荷契约接口（自 orchestration/models 搬迁，单实现常态）
   content: string;
@@ -321,6 +276,15 @@ export interface AgentResult { // oe-exempt:20261023:framework:执行结果载�
  */
   sessionFile?: string;
  /**
+ * [conformance MF-6] 本调用的 subagent record id（§7 M2 顺带项，修 RW §2.1 断链）：
+ * workflow2 引擎把它经 StepDispatchResult.memberRecordId 写进 journal step 帧，
+ * GUI 成员详情入口（SubagentTab / AgentTabContent / WorkflowVizOverlayHost）据此定位
+ * record——此前 AgentResult 不携带 record id，写点恒缺席。由 dispatch 链生产点从
+ * record.id 透传（非引擎协议字段，纯宿主侧载荷）；缺省 undefined = 旧调用方/失败
+ * 早退形态（零迁移）。
+ */
+  subagentId?: string;
+ /**
  * Absolute path of the git worktree used for filesystem isolation (set when
  * worktree isolation is active). Injected by executeAndAwait from record.worktreeHandle.path.
  *
@@ -382,7 +346,7 @@ export interface ExecutionTraceNode { // oe-exempt:20261023:framework:追踪节�
   sessionFile?: string;
 }
 
-// [H2 W3] `live?: RecordExecutionState` 字段已删除（设计 subagent-workflow-record-
+// [H2 W3] `live?: SubagentSession` 字段已删除（设计 subagent-workflow-record-
 // unification.md D2：trace node 的 live 字段删除，只保留 result 终态摘要）。运行期
 // 实时进度改由 views 经 store 查询 collectRecordsByParentRunId(parentRunId) 订阅
 // 真实 record（origin:"workflow"），不再经 pump 旁路 progress record 挂载。

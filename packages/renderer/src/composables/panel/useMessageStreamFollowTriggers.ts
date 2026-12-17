@@ -63,8 +63,26 @@
  */
 import { onMounted, onScopeDispose, ref, watch } from 'vue'
 import type { ComputedRef, Ref } from 'vue'
-import { normalizeContent } from '@taiji/shared'
+import { normalizeContent, type Message } from '@taiji/shared'
 import type { RenderItem } from '@/composables/logic/messageTurns'
+
+/**
+ * streaming turn 本帧的内容观察长度（streaming perf H3）：倒序定位末条 status==='streaming'
+ * 的 assistant——流式 delta 只落在活跃末条消息上，历史 assistant 已定稿（ADR-0039 不可变
+ * 更新）内容恒定，不再逐条 normalizeContent（巨轮数百条 assistant 的每帧全量求和是热路径）；
+ * turn 内无 streaming assistant（流止迁移帧）回落末条 assistant，覆盖 isStreaming 翻 false
+ * 前定稿内容的最后变化。对触发语义等价：观察对象只对「内容还能变化的项」建立依赖，定稿项
+ * 长度恒定，对流式增长的触发判定零贡献。
+ */
+export function streamingTurnActiveContentLength(turn: { assistants: Message[] }): number {
+  const assistants = turn.assistants
+  for (let i = assistants.length - 1; i >= 0; i -= 1) {
+    const assistant = assistants[i]
+    if (assistant?.status === 'streaming') return normalizeContent(assistant.content).length
+  }
+  const last = assistants[assistants.length - 1]
+  return last === undefined ? 0 : normalizeContent(last.content).length
+}
 
 /** wrap RO 触发支的 debounce 窗口值（尾沿：每次投递重置计时器，到期才触发 follow）。
  *  初值 250ms（真机验收节点校准：流式间隙超窗即兜底盲区源变化，窗口过大只增加盲区跟随
@@ -274,22 +292,22 @@ export function useMessageStreamFollowTriggers(deps: MessageStreamFollowTriggerD
     if (cur > prev) deps.followToBottomForce()
   })
 
-  // 流式跟随主触发（数据信号通路）：观察对象 = 全部 streaming 回合的文本总长（逐 turn
-  // assistants 归一化求和）。content 是 string | Segment[]：.length 对 string 是字符数、
-  // 对 Segment[] 是元素数，语义不一致；用 normalizeContent 统一取纯文本长度，类型安全且对
-  // token 级追加仍敏感。观察对象锚 isStreaming 回合后，getter 值变化 ⟹ 存在流式回合文本
-  // 增长（非流式内容变化不改变总长），回调无需再查 streaming 标志；bash 双工作态窗口内
-  // 退居非末位的 streaming 回合增长同样覆盖。时机走 followFromRo 双 rAF（外层 rAF 晚于
-  // Vue 微任务队列，DOM patch 已完成；第二帧 rAF 时 virtua 测量缓存已更新——与 RO 路径
-  // P-timing 落点等价），同帧多次触发由外层句柄 cancel 合并。
+  // 流式跟随主触发（数据信号通路）：观察对象 = 全部 streaming 回合的活跃 assistant 文本
+  // 总长（逐 turn 只取末条 streaming assistant，见 streamingTurnActiveContentLength；历史
+  // assistant 已定稿内容恒定，不参与观察——巨轮每帧全量 normalizeContent 是热路径 H3）。
+  // content 是 string | Segment[]：.length 对 string 是字符数、对 Segment[] 是元素数，
+  // 语义不一致；用 normalizeContent 统一取纯文本长度，类型安全且对 token 级追加仍敏感。
+  // 观察对象锚 isStreaming 回合后，getter 值变化 ⟹ 存在流式回合文本增长（非流式内容变化
+  // 不改变总长），回调无需再查 streaming 标志；bash 双工作态窗口内退居非末位的 streaming
+  // 回合增长同样覆盖（逐 streaming turn 求和，不短路末位）。时机走 followFromRo 双 rAF
+  // （外层 rAF 晚于 Vue 微任务队列，DOM patch 已完成；第二帧 rAF 时 virtua 测量缓存已更新
+  // ——与 RO 路径 P-timing 落点等价），同帧多次触发由外层句柄 cancel 合并。
   watch(
     () => {
       let total = 0
       for (const item of deps.renderItems.value) {
         if (item.kind !== 'turn' || !item.turn.isStreaming) continue
-        for (const assistant of item.turn.assistants) {
-          total += normalizeContent(assistant.content).length
-        }
+        total += streamingTurnActiveContentLength(item.turn)
       }
       return total
     },

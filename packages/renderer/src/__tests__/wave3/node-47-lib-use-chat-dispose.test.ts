@@ -11,6 +11,7 @@ import { useChatStore } from '@/stores/chat';
 import { textToSegments, type FileNode, SUBAGENT_STATUS_ALL, type FailureCause, type SubagentLastRound, type SubagentRecord, type SubagentStatus } from '@taiji/shared';
 import { isActiveBackgroundTaskState, isTerminalBackgroundTaskState } from '@zhushanwen/extension-protocol';
 import { createPinia, setActivePinia } from 'pinia';
+import { nextTick, watchEffect } from 'vue';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 // wave3 簇 [renderer/node] 2 文件
@@ -502,6 +503,34 @@ describe('createPartitionedRecords — record 表四件套', () => {
     p.apply('s1', [])
     expect(p.get('s1')).toEqual([])
   })
+
+  it('[frontend-incremental W2] 单键隔离：会话 A apply/clear 不触发会话 B 订阅者重算（keyed 写，非整 Map 替换）', async () => {
+    const p = createPartitionedRecords<{ id: string }>()
+    const viewB = p.recordsOf('B')
+    let runs = 0
+    const stop = watchEffect(() => {
+      void viewB.value
+      runs += 1
+    })
+    expect(runs).toBe(1) // 初始求值恰 1 次
+
+    // A 的写入对 B 订阅者 0 次重算（W2 验收锚：整 Map 替换基线此处必然 +1）
+    p.apply('A', [{ id: 'a1' }])
+    await nextTick()
+    expect(runs).toBe(1)
+
+    // B 自身写入 → 恰 1 次重算（隔离不是断路：本 key 读者仍响应）
+    p.apply('B', [{ id: 'b1' }])
+    await nextTick()
+    expect(runs).toBe(2)
+    expect(viewB.value).toEqual([{ id: 'b1' }])
+
+    // A 的 clear 同样不连坐 B
+    p.clear('A')
+    await nextTick()
+    expect(runs).toBe(2)
+    stop()
+  })
 })
 
 describe('createPartitionedLoadState — 加载态三件套（待裁决项 1 收敛）', () => {
@@ -731,7 +760,7 @@ describe('[P1 门] 形态 × 判据矩阵全量（8 现实形态，two-state-con
       occupied: true,
     },
     {
-      // 形态 2：R4 MF-A 第 2+ 轮在途型（轮始清点扩字段后的应有形态——markRoundStarted
+      // 形态 2：R4 MF-A 第 2+ 轮在途型（轮始清点扩字段后的应有形态——startRound
       // 已清上轮 stopReason，record 与首轮在途同形）。若清点失效（stale stopReason
       // 残留）本谓词将误排除——该失效由 subagent-core 轮始清点测试检查，
       // 本行钉住「扩字段后第 2+ 轮在途不误排除」的renderer侧终态。
@@ -768,7 +797,7 @@ describe('[P1 门] 形态 × 判据矩阵全量（8 现实形态，two-state-con
       occupied: false,
     },
     {
-      // 形态 7：§3.4 第 7 行 中断收尾（markSettled idle + interrupted 族）
+      // 形态 7：§3.4 第 7 行 中断收尾（settleSession idle + interrupted 族）
       name: "7 中断收尾（idle + stopReason='interrupted'）",
       rec: makeRecord('idle', { stopReason: 'interrupted' }),
       occupied: false,

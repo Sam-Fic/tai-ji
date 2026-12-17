@@ -17,7 +17,7 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { registerFakePiEngine, type FakePiEnginePort } from '@zhushanwen/subagent-core/testing/execution/__tests__/helpers/fake-engine-port.ts'
 import { clearEngines, registerEngine } from '@zhushanwen/subagent-core/execution/engine/registry.ts'
-import { ModelConfigService, RecordStore, SubagentService, buildEngineModelsPromptAppend, buildSubagentEngineSection, formatModelList, getModelConfigService, setModelConfigService, type EnginePort, type ModelEntry, closeHandler, forkFromHandler, messageHandler, type GlobalConfigReadResult } from '@zhushanwen/subagent-core'
+import { ModelConfigService, SubagentRecordStore, SubagentService, buildEngineModelsPromptAppend, buildSubagentEngineSection, formatModelList, getModelConfigService, setModelConfigService, type EnginePort, type ModelEntry, closeHandler, forkFromHandler, messageHandler, type GlobalConfigReadResult } from '@zhushanwen/subagent-core'
 import { type ModelInfo, type ModelRegistryLike } from '@zhushanwen/subagent-core/execution/assembly/model-resolver.ts'
 import { resetCoreForTests } from '@zhushanwen/subagent-core/core/host-services.ts'
 import { type EnginePort as EnginePortDeep } from '@zhushanwen/subagent-core/execution/engine/port.ts'
@@ -63,7 +63,7 @@ describe("conversation-wiring", () => {
 
   /** 暴露私有 store 的接口（测试专用 cast）。 */
   interface ServiceInternals { // oe-exempt:20261027:test:测试夹具接口（合并产物内多节共用的 mock 形状契约）
-    store: RecordStore;
+    store: SubagentRecordStore;
   }
 
 
@@ -213,11 +213,14 @@ describe("injector-chain-order", () => {
   /** D7 约束主体：必须恒为注入链尾的 injector setup 函数名。 */
   const CHAIN_TAIL_INJECTOR = "setupEngineAwarenessInjector";
 
-  /** index.ts 注入链全序（注册序 = 段序的唯一表达面，D7）。 */
+  /** index.ts 注入链全序（注册序 = 段序的唯一表达面，D7）。
+   *  fork-notice（U1）不碰 systemPrompt（返回值只含 message/undefined），段序无 cache
+   *  前缀敏感；engine-awareness 仍恒链尾。 */
   const EXPECTED_CHAIN_ORDER = [
     "setupSubagentListInjector",
     "setupWorkflowListInjector",
     "setupModelListInjector",
+    "setupForkNoticeInjector",
     "setupEngineAwarenessInjector",
   ];
 
@@ -829,7 +832,7 @@ describe("engine-awareness", () => {
   function okRead(defaultEngine: string | undefined): GlobalConfigReadResult {
   	return {
   		status: "ok",
-  		config: { version: 1, maxConcurrent: 6, ...(defaultEngine !== undefined ? { defaultEngine } : {}) },
+  		config: { version: 1, ...(defaultEngine !== undefined ? { defaultEngine } : {}) },
   	};
   }
 
@@ -942,7 +945,7 @@ describe("engine-awareness", () => {
   	});
 
   	it("ENOENT（absent）= 合法缺省 pi：正常触发变更（D5 态 2）", () => {
-  		const read: GlobalConfigReadResult = { status: "absent", config: { version: 1, maxConcurrent: 6 } };
+  		const read: GlobalConfigReadResult = { status: "absent", config: { version: 1 } };
   		const { deps, calls, sent, applied } = makeDeps({
   			readConfig: () => read,
   			getLastEngine: () => "zcode",

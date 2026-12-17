@@ -57,8 +57,8 @@ export class SubagentStream {
   private hasFlushed = false;
   private disposed = false;
 
-  constructor(recordId: string, sink: StreamSink) {
-    this.widgetKey = `subagent-stream-${recordId}`;
+  constructor(subagentId: string, sink: StreamSink) {
+    this.widgetKey = `subagent-stream-${subagentId}`;
     this.sink = sink;
   }
 
@@ -122,12 +122,12 @@ export class SubagentStream {
  * 确定，测试可注入，函数保持纯判定。
  */
 export function createBackgroundStream(
-  recordId: string,
+  subagentId: string,
   sink: StreamSink | null,
   mode: ExtensionMode | undefined,
   env: NodeJS.ProcessEnv | Record<string, string | undefined>,
 ): SubagentStream | undefined {
   if (sink === null) return undefined;
   if (usesRuntimeTransport(env) && resolveHostMode(mode) === "gui") return undefined;
-  return new SubagentStream(recordId, sink);
+  return new SubagentStream(subagentId, sink);
 }

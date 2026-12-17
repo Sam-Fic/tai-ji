@@ -17,7 +17,7 @@ import type {
 } from '@taiji/shared'
 import { AGGREGATION_PROVIDER_ID, AGGREGATION_PROVIDER_ID_RESERVED, PI_THINKING_LEVELS } from '@taiji/shared'
 import { annotateDanglingMembers, collectOrphanAggregationRefs } from '@taiji/shared'
-import { isCatalogProvider, deriveEnabled, getBaseVisibleModels, getMergedCatalogModels, isTaijiExtraProvider, getTaijiExtraTemplateModels, getTaijiExtraProviderEnvVars, hasUsableInstanceApiKey, isUsableCredentialValue, resolveInstanceModels } from './provider-catalog.js'
+import { isCatalogProvider, deriveEnabled, getBaseDefinitionModels, getInstanceVisibleModels, getMergedCatalogModels, isTaijiExtraProvider, getTaijiExtraTemplateModels, getTaijiExtraProviderEnvVars, hasUsableInstanceApiKey, isUsableCredentialValue, resolveInstanceModels } from './provider-catalog.js'
 // coding-plan 额度显示自动开启（新增即默认同意）：判定 + 落盘与导入路径（provider-importer）共用
 import { autoEnableQuotaDisplayOnCreate, isPlaintextCredential, resolveCreateMatchIdentity } from './quota-auto-enable.js'
 // U6①：模型项 id 谓词（写侧与启动清洗侧共享单点，分层说明见该模块 JSDoc）
@@ -454,21 +454,31 @@ function buildCatalogProviderInfo(
  * 实例源单条 ProviderInfo 装配（provider-instances 设计，簇 1 消费点 #1）。
  *
  * 模型集经 resolveInstanceModels 单点解析（与默认模型裁定、zcode 镜像、pi 侧实例桥同一
- * 判定链）：显式 models override 是模型选择——条目按 id 在 base 当前可见集里解析并折叠，
- * 解析不到的条目丢弃，全部丢弃视同缺省；缺省 = instanceOf 的 base 当前可见集（G8：实例
- * 模型集 = base 模型集），取数单点 getBaseVisibleModels（pi 内置 = 快照 ⊕ fresh overlay，
- * 附加段 = 模板 ⊕ 远程元数据）。读侧每次现取，目录投喂新增的模型在下一次列表读取即出现
- * 在实例行与模型选择器。
+ * 判定链）：显式 models override 是模型选择——条目按 id 在 base **定义集**里解析并折叠
+ * （条目是模型选择，端点与协议只能从定义折叠；taiji 两侧同一策略：runtime
+ * resolveInstanceModels 与 pi 侧实例桥 foldOverrideEntries 都按 id 丢弃并 warn。pi 对
+ * config.models 逐条物化、不按定义集过滤、不告警——见 provider-composer.js:189-196），
+ * 解析不到的条目丢弃，全部丢弃视同缺省；缺省 = 该实例在 pi 执行侧的可执行集（G8），
+ * 取数单点 getInstanceVisibleModels 按实例注册形态分型——**同 id 实例**（id === instanceOf）
+ * 在 pi 里省略 models = 真继承 base 组合定义（内置目录 ⊕ pi.dev 目录 ⊕ models.json），故取
+ * 快照 ⊕ **pi 自己落盘的 models-store overlay**（不认 taiji 自刷缓存：后者 pi 不读、可领先，
+ * 按领先条目放行会让 set_model 报 Model not found）；**后缀实例**在 pi 里没有 base 定义可继承，桥显式携带
+ * 内置快照，故取纯快照；**附加段**（taijiExtra）同 id / 后缀同形 = 模板 ⊕ 远程元数据。
+ * 后缀实例口径必须两侧同一：runtime 多报一个模型（overlay / models.json 的模型）就等于
+ * 让用户把 pi 侧未注册的模型选成实例默认，切模型当场 `Model not found`（显示 ≠ 生效）；
+ * 同 id 实例反过来——少报 pi 可执行的 overlay 模型会让它在选择器消失、把用户设的合法默认
+ * 模型判失效改写 settings.json。base provider 自身的模型集走合并视图（pi 经
+ * withRemoteCatalog 在 base 上合并 pi.dev 目录）。
  * override 含畸形条目（非对象 / id 不是非空字符串）→ 返回 undefined：该实例按单实例隔离
  * （pi 侧实例桥同样跳过注册。实装锚点：extensions/universal/provider-live-sync/src/
- * instances-bridge.ts:646-651 foldOverrideEntries——override 条目缺非空字符串 id 即
+ * instances-bridge.ts:655 foldOverrideEntries——override 条目缺非空字符串 id 即
  * skippedPlan warn 整实例不注册；实例桥变更时随实装版重验），其余实例与 base 行照常——
  * 一条坏条目不打穿整张列表。
  * 凭据判定 = credentialIdSet（resolver 第三源接入后实例 id 自动入集，与 catalog 同型）
  * ∪ 实例 apiKey 直判（实例凭据唯一落点，构造性不依赖 resolver 注入）；直判用「可用凭据」
  * 同一判据（hasUsableInstanceApiKey：空白串与 command 形态不算凭据——pi 侧实例桥对
  * command 形态读侧拒绝不注册，这里若仍报已配置，显示与 pi 实际行为背离。实装锚点：
- * extensions/universal/provider-live-sync/src/instances-bridge.ts:585-599
+ * extensions/universal/provider-live-sync/src/instances-bridge.ts:602
  * entryLevelRejection——command 凭据 isCommandCredential 命中即 skippedPlan error
  * 不注册；实例桥变更时随实装版重验）。
  * enabled 合成：实例 enabled 字段（R1 注册层过滤语义）∧ enabledModels 白名单派生（DM3）
@@ -486,7 +496,9 @@ function buildInstanceProviderInfo(
   const builtinP = builtinProvidersById.get(instance.instanceOf)
   const hasApiKey = hasUsableInstanceApiKey(instance.apiKey)
   const apiKeySet = credentialIdSet.has(instance.id) || hasApiKey
-  const resolved = resolveInstanceModels(instance, getBaseVisibleModels(instance.instanceOf))
+  // 两个入参分属两个集合（见 provider-catalog resolveInstanceModels）：折叠集 = base 定义集，
+  // 继承集 = 实例在 pi 执行侧的真可执行集（getInstanceVisibleModels，同 id 形态不取定义集）
+  const resolved = resolveInstanceModels(instance, getBaseDefinitionModels(instance.instanceOf), getInstanceVisibleModels(instance))
   if (resolved.state === 'malformed') return undefined
   return {
     id: instance.id as ProviderId,
@@ -648,6 +660,10 @@ export function listProviders(
   // 按损坏 fail-visible 处理（不会到达这里）；对任意 reader 的防御 = Map 后写覆盖，目录
   // 仍单行。被隔离的实例（override 含畸形条目）不出行：其 id 的 catalog/custom 行照常
   // 呈现——pi 侧该实例同样未注册，models.json 定义照常加载，两个视图同一结论。
+  // 顶掉 base 行的可见后果（登记差额，见 provider-catalog getInstanceVisibleModels 注释与
+  // api.md「配置」差额段）：实例行模型集不含 models.json → 该 provider 一旦有同 id 实例，
+  // 其 models.json 自定义模型在设置页与选择器整体不可见（后缀实例不影响 base 行）；修复
+  // 方向 = 把 models.json 模型源注入 services 层，与默认模型 auto-fix 差额一并消除。
   const instances = instancesReader?.listSync() ?? []
   const instanceById = new Map<string, ProviderInstance>()
   for (const instance of instances) instanceById.set(instance.id, instance)

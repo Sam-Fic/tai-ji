@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, vi } from "vitest";
 
-import type { AgentCallOpts, RunContext } from "../port-types.ts";
+import type { AgentCallOpts, EngineRunContext } from "../port-types.ts";
 import { ZCODE_APPSERVER_GOLDEN } from "../golden-sample.ts";
 import { ZcodeEngine, type ZcodeEngineDeps } from "../zcode-engine.ts";
 
@@ -158,7 +158,7 @@ export function makeTask(overrides?: Partial<AgentCallOpts>): AgentCallOpts {
   return { prompt: "做点什么", description: "s", model: `${PROVIDER}/m1`, ...overrides };
 }
 
-export function makeCtx(overrides?: Partial<RunContext>): RunContext {
+export function makeCtx(overrides?: Partial<EngineRunContext>): EngineRunContext {
   return { taskId: "sa-appserver", ...overrides };
 }
 

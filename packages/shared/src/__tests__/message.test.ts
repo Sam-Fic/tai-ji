@@ -30,6 +30,7 @@ import {
   parseManagedSessionNotify,
   parseQuotaWatchFinishedNotify,
   parseRespawnNoticeVariant,
+  parseSubagentGroupNotifyDetails,
   parseSubagentDirective,
   parseWorkflowResultNotify,
   resolveNoticeDisplay,
@@ -40,9 +41,9 @@ import { buildNoticeFrame, nextNoticeKey } from '../chat-notice'
 import type { Message } from '../message'
 
 describe('COMPLETE_NOTIFY_CUSTOM_TYPES SSOT', () => {
-  it('四成员精确锁定（notify-once D9 渲染接入点①：managed-session-notify 追加——少员 = 通知被 Turn 渲染层静默吞掉，多员 = 误藏正常消息；第四成员 quota-watch:finished = provider-aggregation 守望唤醒，contracts/quota-watch__finished isCompleteNotify 登记，2026-12-07 quota-watch trunk）', () => {
+  it('五成员精确锁定（notify-once D9 渲染接入点①：managed-session-notify 追加——少员 = 通知被 Turn 渲染层静默吞掉，多员 = 误藏正常消息；第四成员 quota-watch:finished = provider-aggregation 守望唤醒，contracts/quota-watch__finished isCompleteNotify 登记，2026-12-07 quota-watch trunk；第五成员 subagent-group-notify = 组交付通知，subagent-domain-redesign M2，通知带文件指针不回显任务原文）', () => {
     expect(COMPLETE_NOTIFY_CUSTOM_TYPES).toEqual(
-      new Set(['subagent-bg-notify', 'workflow-result', 'managed-session-notify', 'quota-watch:finished']),
+      new Set(['subagent-bg-notify', 'subagent-group-notify', 'workflow-result', 'managed-session-notify', 'quota-watch:finished']),
     )
   })
 })
@@ -679,5 +680,75 @@ describe('parseCrossSessionSendDetails（跨会话 agent 文本 details 防御�
   it('必需 string 字段非法（空串 / 非串）→ null', () => {
     expect(parseCrossSessionSendDetails(baseCrossSendDetails({ targetSessionId: '' }))).toBeNull()
     expect(parseCrossSessionSendDetails(baseCrossSendDetails({ sourceSessionId: 7 }))).toBeNull()
+  })
+})
+
+describe('parseSubagentGroupNotifyDetails（subagent-group-notify 组交付 details 防御性解析，契约 = subagent-group-notify）', () => {
+  const member = (over: Record<string, unknown> = {}) => ({
+    index: 0, subagentId: 'sa-1', slug: 'worker', agent: 'worker', status: 'ok',
+    epoch: 0, round: 1, chars: 120, lineStart: 3, lineEnd: 9, ...over,
+  })
+  const base = {
+    groupId: 'grp-1', delivery: 2, dispatcher: '', resultFile: '/data/artifacts/subagent-group-grp-1-2.md',
+    notifyId: 'group-done:grp-1:abc', members: [member()],
+  }
+
+  it('合法输入 → 逐字段镜像（成员可选段 sessionFile / error / stopReason 在场才落键）', () => {
+    expect(parseSubagentGroupNotifyDetails({
+      ...base,
+      dispatcher: 'root',
+      members: [
+        member({ index: 0, sessionFile: '/data/s1.jsonl' }),
+        member({ index: 1, subagentId: 'sa-2', status: 'failed', error: 'boom', stopReason: 'error', sessionFile: '/data/s2.jsonl' }),
+        member({ index: 2, subagentId: 'sa-3', status: 'cancelled', stopReason: 'interrupted-by-parent' }),
+      ],
+    })).toEqual({
+      groupId: 'grp-1', delivery: 2, dispatcher: 'root', resultFile: base.resultFile, notifyId: base.notifyId,
+      members: [
+        { index: 0, subagentId: 'sa-1', slug: 'worker', agent: 'worker', status: 'ok', epoch: 0, round: 1, chars: 120, lineStart: 3, lineEnd: 9, sessionFile: '/data/s1.jsonl' },
+        { index: 1, subagentId: 'sa-2', slug: 'worker', agent: 'worker', status: 'failed', epoch: 0, round: 1, chars: 120, lineStart: 3, lineEnd: 9, sessionFile: '/data/s2.jsonl', error: 'boom', stopReason: 'error' },
+        { index: 2, subagentId: 'sa-3', slug: 'worker', agent: 'worker', status: 'cancelled', epoch: 0, round: 1, chars: 120, lineStart: 3, lineEnd: 9, stopReason: 'interrupted-by-parent' },
+      ],
+    })
+    // 无可选段的成员不造键
+    const plain = parseSubagentGroupNotifyDetails(base)?.members[0]
+    expect(plain).not.toHaveProperty('sessionFile')
+    expect(plain).not.toHaveProperty('error')
+    expect(plain).not.toHaveProperty('stopReason')
+  })
+
+  it('顶层未知键投影时剥离不拒帧；成员内未知键（additionalProperties:false）→ 整帧 null', () => {
+    const parsed = parseSubagentGroupNotifyDetails({ ...base, extra: 'x' })
+    expect(parsed).toEqual(expect.objectContaining({ groupId: 'grp-1' }))
+    expect(parsed).not.toHaveProperty('extra')
+    expect(parseSubagentGroupNotifyDetails({ ...base, members: [member({ bogus: 1 })] })).toBeNull()
+  })
+
+  it('帧级必需段缺失 / 空串 / 类型异常 → null', () => {
+    expect(parseSubagentGroupNotifyDetails({ ...base, groupId: '' })).toBeNull()
+    expect(parseSubagentGroupNotifyDetails({ ...base, resultFile: '' })).toBeNull()
+    expect(parseSubagentGroupNotifyDetails({ ...base, notifyId: '' })).toBeNull()
+    expect(parseSubagentGroupNotifyDetails({ ...base, delivery: 0 })).toBeNull()
+    expect(parseSubagentGroupNotifyDetails({ ...base, delivery: '2' })).toBeNull()
+    expect(parseSubagentGroupNotifyDetails({ ...base, members: [] })).toBeNull()
+    expect(parseSubagentGroupNotifyDetails({ ...base, members: 'nope' })).toBeNull()
+    expect(parseSubagentGroupNotifyDetails({ ...base, members: [member(), { index: 1, subagentId: 'sa-2' }] })).toBeNull()
+  })
+
+  it('成员必需段缺失 / 类型异常 / status 词表外 → 整帧 null', () => {
+    expect(parseSubagentGroupNotifyDetails({ ...base, members: [member({ status: 'done' })] })).toBeNull()
+    expect(parseSubagentGroupNotifyDetails({ ...base, members: [member({ subagentId: '' })] })).toBeNull()
+    expect(parseSubagentGroupNotifyDetails({ ...base, members: [member({ epoch: undefined })] })).toBeNull()
+    expect(parseSubagentGroupNotifyDetails({ ...base, members: [member({ chars: 'many' })] })).toBeNull()
+    expect(parseSubagentGroupNotifyDetails({ ...base, members: [member({ lineEnd: null })] })).toBeNull()
+    expect(parseSubagentGroupNotifyDetails({ ...base, members: ['nope'] })).toBeNull()
+    expect(parseSubagentGroupNotifyDetails({ ...base, members: [[member()]] })).toBeNull()
+  })
+
+  it('details 非 record（null / 原始类型 / 数组）→ null（契约 accept 拒收，防御不崩溃）', () => {
+    expect(parseSubagentGroupNotifyDetails(null)).toBeNull()
+    expect(parseSubagentGroupNotifyDetails('nope')).toBeNull()
+    expect(parseSubagentGroupNotifyDetails(42)).toBeNull()
+    expect(parseSubagentGroupNotifyDetails([base])).toBeNull()
   })
 })

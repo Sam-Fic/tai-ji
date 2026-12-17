@@ -35,5 +35,9 @@ export async function setModel(params: {
   /** 可选 thinking 档位（用户显式选择时携带；缺省 = 引擎按新模型缺省裁决）。 */
   thinkingLevel?: string
 }): Promise<SubagentSetModelReply> {
-  return command('subagent.setModel', params)
+  return command('subagent.setModel', {
+    ...params,
+    // [B4 wire recordId→subagentId 过渡] recordId 参数同名旧键 + subagentId 新键同写（同值）
+    ...(params.recordId !== undefined ? { subagentId: params.recordId } : {}),
+  })
 }

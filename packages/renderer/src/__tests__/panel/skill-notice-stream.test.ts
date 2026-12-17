@@ -118,6 +118,7 @@ vi.mock('@/composables/features/file-tree/useDetailPane', async () => {
       closeTab: mockCloseTab,
       saveScroll: mockSaveScroll,
       sessionCwd: () => cwdHolder.value,
+      setupLiveInvalidation: vi.fn(),
     }),
     __fixture: { state, cwdHolder, tabs, activePath },
   }

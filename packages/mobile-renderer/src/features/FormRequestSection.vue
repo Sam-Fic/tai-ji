@@ -2,17 +2,24 @@
 // FormRequestSection —— FormSheet 的 form 类请求节（form 帧 / legacy askUser / scheduleCreate
 // 归一帧的自包含呈现与作答节；remote-use-mobile-v2 §6.5 FormSheet 泛化承接的 form 半）。
 //
-// 逻辑与形态自 v1 MobileFormCard form 节整体迁移（该组件随 Sheet 化退役呈现，题型渲染/
-// Submit 门/编码契约零变化）：堆叠单列 choice / text / schedule 回显三类问题（触控形态；
-// 桌面 FormOverlay 是 tab 逐题形态——真差异；编码契约单点在 @taiji/ui/form-protocol 双壳共享）。
-// legacy scheduleCreate draft 源包装为单 schedule 题直挂（桌面 FormOverlay.draftQuestion 同式），
-// submit 回传扁平 ScheduleFormResult JSON；questions 源 submit 回传 FormAnswers JSON envelope。
+// 一题一屏 stepper（呈现按 mobile-redesign-demo §1 方案侧，语义对齐桌面 FormOverlay：
+// states 壳持编辑态 + activeIdx 导航，切题不丢已输入）：分段进度条（段数 = 题数）+
+// kicker「问题 n / N」+ 题型标签替代旧「Sheet 标题 + head 首题全文」双标题；底部操作条
+// 常驻（sticky）。schedule 题维持只读回显形态（不可构造 → 未答 → 仅可取消）。
+// 编码契约单点在 @taiji/ui/form-protocol 双壳共享（桌面 tab 逐题 / 移动一题一屏——呈现
+// 真差异，编码/判定零副本）。
 //
-// Submit 门与桌面同语义（allAnswered）；schedule 回显不可构造（无 initial / prompt 空 /
-// once cron 非法）→ 该题未答 → 仅可取消（请求方得 cancelled 应答，不无限等待）。
-// 取消按钮按 allowCancel 显隐（协议缺省 true）。提交禁用的第二输入 = suspended prop
-// （§6.23 restart 提交挂起：对账完成前 FormSheet 全节禁答）。
-import { computed, reactive, watch } from 'vue'
+// legacy scheduleCreate draft 源包装为单 schedule 题直挂（桌面 FormOverlay.draftQuestion
+// 同式），submit 回传扁平 ScheduleFormResult JSON；questions 源 submit 回传 FormAnswers
+// JSON envelope。
+//
+// 交互语义（对齐桌面 FormOverlay / ChoiceQuestion）：
+// - 单选点选普通选项自动前进下一题（无人工延迟；Other 选中不前进，聚焦卡内输入框）；
+//   多选 / 文本题手动「下一题」；非末题按钮门 = 当前题已答，末题 = allAnswered。
+// - 选项 Enter / Space 切换（IME 组合输入不拦截）；Tab 在问题间循环导航（多问时）。
+// - Submit 门 allAnswered；取消按 allowCancel 显隐；提交禁用第二输入 = suspended prop
+//   （§6.23 restart 提交挂起：对账完成前全节禁答）。
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button, Input, Textarea } from '@taiji/ui'
 import type { ExtensionUIRequest } from '@taiji/core/transport/api/domains/extension'
@@ -29,6 +36,8 @@ import {
   scheduleEchoResult,
   type QuestionState,
 } from '@taiji/ui/form-protocol'
+import QuestionOption from './QuestionOption.vue'
+import { useChoiceAnswer } from './use-choice-answer'
 
 const props = defineProps<{
   /** 队首 form 类请求（undefined = 该节不渲染） */
@@ -76,7 +85,7 @@ const questions = computed<FormQuestion[]>(() => {
 })
 
 const isDraftMount = computed(() => props.request !== undefined && legacyDraft.value !== null)
-/** draft 源包装为单 schedule 题（question 留空——标题由 head 按 schedule 类型本地化承担） */
+/** draft 源包装为单 schedule 题（question 留空——题干按 schedule 类型本地化承担） */
 const draftQuestion = computed<ScheduleQuestion | null>(() =>
   legacyDraft.value ? { type: 'schedule', question: '', initial: legacyDraft.value } : null,
 )
@@ -90,15 +99,7 @@ const questionsList = computed<FormQuestion[]>(() =>
 const showCancelOnly = computed(() => props.request !== undefined && !isDraftMount.value && questions.value.length === 0)
 const allowCancel = computed(() => props.request?.allowCancel !== false)
 
-/** 表头标题：schedule 题（含 draft 直挂）= 本地化「新建定时任务」；其余 = 首题问题文本 */
-const headTitle = computed(() => {
-  if (showCancelOnly.value) return t('mobile.formCard.emptyForm')
-  const first = questionsList.value[0]
-  if (!first) return ''
-  return first.type === 'schedule' ? t('extensionUI.scheduleCreateFormTitle') : first.question
-})
-
-// ── choice/text 答案状态（节内持有；问题集变化按 key 保留已输入）────────────────
+// ── choice/text 答案状态（壳持有；问题集变化按 key 保留已输入）────────────────
 
 const states = reactive<Record<string, QuestionState>>({})
 
@@ -108,6 +109,79 @@ watch(questionsList, (qs) => {
     const key = questionKey(q)
     if (states[key] === undefined) states[key] = initialQuestionState()
   }
+}, { immediate: true })
+
+// ── stepper 导航（桌面 FormOverlay activeIdx 同语义）─────────────────────────
+
+const activeIdx = ref(0)
+const currentQuestion = computed(() => questionsList.value[activeIdx.value])
+const isLastQuestion = computed(() => activeIdx.value >= questionsList.value.length - 1)
+
+/** 新请求（requestId 变化）→ 回到首题 + 清空答案状态（桌面 FormOverlay 每请求新实例
+ *  语义——FormSheet 常驻挂载组件实例跨请求存活，questionKey 相同的残留答案必须清，
+ *  防 agent 重发修正版表单时用户直接提交非预期答案）。清空后就地重建（同一同步段内
+ *  完成，无渲染拍间隙——后续 watch 与渲染读到的 states 恒为新请求的初始态）。 */
+watch(() => props.request?.requestId, () => {
+  activeIdx.value = 0
+  for (const key of Object.keys(states)) delete states[key]
+  for (const q of questionsList.value) {
+    if (q.type === 'schedule') continue
+    states[questionKey(q)] = initialQuestionState()
+  }
+})
+
+function advanceToNext(): void {
+  if (!isLastQuestion.value) activeIdx.value++
+}
+
+function goPrev(): void {
+  if (activeIdx.value > 0) activeIdx.value--
+}
+
+/** 问题集收缩时导航位钳制（新请求经 requestId watch 归零，见上） */
+watch(questionsList, (qs) => {
+  if (activeIdx.value >= qs.length) activeIdx.value = Math.max(0, qs.length - 1)
+})
+
+/** 题干：schedule 题留空（draft 直挂）→ 本地化「新建定时任务」；其余 = 问题文本 */
+const currentStem = computed(() => {
+  const q = currentQuestion.value
+  if (!q) return ''
+  if (q.type === 'schedule' && !q.question) return t('extensionUI.scheduleCreateFormTitle')
+  return q.question
+})
+
+/** 题型标签（kicker 右侧）：单选 / 多选 / 文本 / 定时任务 */
+const typeLabel = computed(() => {
+  const q = currentQuestion.value
+  if (!q) return ''
+  if (q.type === 'schedule') return t('mobile.formCard.typeSchedule')
+  if (q.type === 'text' || (q.type === 'choice' && q.options.length === 0)) return t('mobile.formCard.typeText')
+  return q.multi ? t('mobile.formCard.typeMulti') : t('mobile.formCard.typeChoice')
+})
+
+/** 进度段状态：当前段 on（实心 accent），已答段 done（55% accent），未答段 idle */
+function segmentClass(q: FormQuestion, i: number): string {
+  if (i === activeIdx.value) return 'bg-accent'
+  return questionAnswered(q)
+    ? 'bg-[color-mix(in_oklch,var(--accent)_55%,transparent)]'
+    : 'bg-surface-hover'
+}
+
+// ── context 引用块折叠（demo §1 方案侧：4 行钳制 + 展开背景切换）────────────
+
+const contextEl = ref<HTMLElement | null>(null)
+const ctxExpanded = ref(false)
+const ctxClamped = ref(false)
+/** 溢出判定容差（demo 同值）：scrollHeight 超出可视高 2px 内不算溢出 */
+const CTX_CLAMP_TOLERANCE_PX = 2
+
+watch([activeIdx, () => currentQuestion.value?.context], async () => {
+  ctxExpanded.value = false
+  ctxClamped.value = false
+  await nextTick()
+  const el = contextEl.value
+  ctxClamped.value = el !== null && el.scrollHeight > el.clientHeight + CTX_CLAMP_TOLERANCE_PX
 }, { immediate: true })
 
 // ── schedule 回显呈现（问题源 schedule 题 + legacy draft 源共用）────────────────
@@ -125,25 +199,36 @@ function scheduleText(draft: ScheduleDraft): string {
   return draft.schedule
 }
 
-// ── Submit 门（桌面 FormOverlay.allAnswered 同语义）─────────────────────────
+// ── 已答判定 + Submit 门（桌面 FormOverlay.allAnswered 同语义）───────────────
 
-const allAnswered = computed(() =>
-  questionsList.value.every((q) =>
-    isQuestionAnswered(q, states[questionKey(q)], q.type === 'schedule' && isScheduleEchoReady(q)),
-  ),
-)
+/** 单题已答判定（共享判定 + schedule 回显可构造性折算） */
+function questionAnswered(q: FormQuestion): boolean {
+  return isQuestionAnswered(q, states[questionKey(q)], q.type === 'schedule' && isScheduleEchoReady(q))
+}
 
-/** 未答题数（禁用态 tooltip 文案，桌面 unansweredHint 同消费） */
-const unansweredCount = computed(() =>
-  questionsList.value.filter((q) => !isQuestionAnswered(q, states[questionKey(q)], q.type === 'schedule' && isScheduleEchoReady(q))).length,
-)
+const allAnswered = computed(() => questionsList.value.every(questionAnswered))
+const isCurrentAnswered = computed(() => currentQuestion.value !== undefined && questionAnswered(currentQuestion.value))
+/** 未答题数（禁用态 tooltip + 底部 caption 共用） */
+const unansweredCount = computed(() => questionsList.value.filter((q) => !questionAnswered(q)).length)
 
-/** 主按钮文案：含 schedule（draft 源或 schedule 题）=「创建任务」，否则通用「提交」 */
+/** 主按钮文案：含 schedule（draft 源或 schedule 题）=「创建任务」，否则「提交回答」 */
 const submitLabel = computed(() =>
   questionsList.value.some((q) => q.type === 'schedule')
     ? t('extensionUI.scheduleCreateSubmit')
-    : t('common.submit'),
+    : t('mobile.formCard.submitAnswers'),
 )
+
+/** 辅助提示（demo a-hint）：单选非末题 = 点选即前进说明；多选 = 手动前进指引（按末题/非末题
+ *  带出主按钮动作词）；文本 / schedule / 单选末题不呈现 */
+const hintText = computed(() => {
+  const q = currentQuestion.value
+  if (!q || q.type === 'schedule') return ''
+  if (q.type === 'text' || (q.type === 'choice' && q.options.length === 0)) return ''
+  if (q.multi) {
+    return t('mobile.formCard.hintMultiChoose', { action: isLastQuestion.value ? submitLabel.value : t('common.next') })
+  }
+  return isLastQuestion.value ? '' : t('mobile.formCard.hintAdvance')
+})
 
 /** Submit：按挂载源构造应答形状（不可构造 = 门未过，按钮已禁用，此处再兜一道） */
 function onSubmit(): void {
@@ -170,192 +255,230 @@ function onCancel(): void {
   if (req && !props.suspended) emit('cancel', { requestId: req.requestId })
 }
 
-// ── choice 选项交互（单选互斥 / 多选 toggle / Other 合成选项卡；桌面 ChoiceQuestion 同语义）──
+// ── choice 作答交互（单选互斥 / 多选 toggle / Other 卡内展开；桌面 ChoiceQuestion 同语义）──
 
-function isOptionSelected(q: FormQuestion, label: string): boolean {
-  return q.type === 'choice' && (states[questionKey(q)]?.selectedValues.includes(label) ?? false)
-}
+const { isOptionSelected, toggleOption, showOtherTab, showOtherInput, otherInputComp } = useChoiceAnswer(
+  states,
+  advanceToNext,
+)
 
-function toggleOption(q: FormQuestion, label: string): void {
-  if (q.type !== 'choice') return
-  const key = questionKey(q)
-  const st = states[key]
-  if (!st) return
-  if (q.multi) {
-    const selected = st.selectedValues.includes(label)
-      ? st.selectedValues.filter((v) => v !== label)
-      : [...st.selectedValues, label]
-    states[key] = {
-      selectedValues: selected,
-      // 取消 Other 选中时清其文本；普通选项与 Other 文本多选场景可并存
-      otherText: label === OTHER_VALUE && !selected.includes(OTHER_VALUE) ? '' : st.otherText,
-    }
-    return
+/** Other 输入框 Enter（IME 组合输入不拦截）：非末题前进下一题；末题全答则提交（桌面
+ *  FormOverlay.onOtherEnter 同语义） */
+function onOtherEnter(e: KeyboardEvent): void {
+  if (e.isComposing) return
+  if (!isLastQuestion.value) {
+    advanceToNext()
+  } else if (allAnswered.value) {
+    onSubmit()
   }
-  const deselect = st.selectedValues[0] === label
-  // 选普通选项清 Other 文本（互斥）；Other 选中保留其文本（展开输入框）
-  const otherText = !deselect && label !== OTHER_VALUE ? '' : st.otherText
-  states[key] = { selectedValues: deselect ? [] : [label], otherText }
 }
 
-/** Other 合成选项卡显隐（对齐桌面 ChoiceQuestion.showOther：有 options 且 allowOther !== false；
- *  无 options 退化 choice 不合成，自由文本走 Textarea 分支） */
-function showOtherTab(q: FormQuestion): boolean {
-  return q.type === 'choice' && q.options.length > 0 && q.allowOther !== false
-}
-
-/** Other 输入框显隐（绑定 Other 选中态——选中占位符即展开） */
-function showOtherInput(q: FormQuestion): boolean {
-  return showOtherTab(q) && isOptionSelected(q, OTHER_VALUE)
+/** Tab 在问题间循环导航（多问时生效；IME 组合输入中的 Tab 是候选词操作，不拦截——
+ *  桌面 FormOverlay:181-190 同守护） */
+function onTabKey(e: KeyboardEvent): void {
+  if (e.isComposing) return
+  const total = questionsList.value.length
+  if (total <= 1) return
+  e.preventDefault()
+  activeIdx.value = e.shiftKey
+    ? (activeIdx.value - 1 + total) % total
+    : (activeIdx.value + 1) % total
 }
 </script>
 
 <template>
   <div
     v-if="request"
-    class="flex flex-col gap-2"
+    class="flex flex-col"
     data-testid="form-sheet-form-section"
+    @keydown.tab="onTabKey"
   >
-    <!-- head：脉冲点 + 标题（schedule 类 = 新建定时任务；questions 源 = 首题问题文本） -->
-    <div class="flex items-center gap-2" data-testid="form-sheet-form-head">
-      <span class="size-1.5 shrink-0 animate-pulse rounded-full bg-accent motion-reduce:animate-none" />
-      <span class="min-w-0 flex-1 text-[length:var(--m-text-sub)] font-medium text-neutral-fg" data-testid="form-sheet-form-title">
-        {{ headTitle }}
-      </span>
-    </div>
-
     <!-- cancel-only：空问题集 / draft 检查失败（不静默吞帧，请求方可得取消应答） -->
-    <p v-if="showCancelOnly" class="text-[length:var(--m-text-sub)] leading-1.5 text-neutral-mid" data-testid="form-sheet-form-empty">
+    <p v-if="showCancelOnly" class="pb-1 pt-1 text-[length:var(--m-text-sub)] text-neutral-mid" data-testid="form-sheet-form-empty">
       {{ t('mobile.formCard.emptyForm') }}
     </p>
 
-    <!-- 题目堆叠（单列触控形态；schedule 题渲染草稿回显摘要） -->
+    <!-- 一题一屏 stepper：分段进度条 + kicker（问题 n / N · 题型标签） -->
     <template v-else>
+      <div v-if="questionsList.length > 1" class="flex gap-1 pt-1.5" data-testid="form-sheet-progress">
+        <span
+          v-for="(q, i) in questionsList"
+          :key="questionKey(q)"
+          class="h-[3px] flex-1 rounded-full transition-colors"
+          :class="segmentClass(q, i)"
+          :data-testid="`form-sheet-progress-seg-${i}`"
+        />
+      </div>
+      <div class="flex items-baseline justify-between gap-2 pb-1 pt-2.5" data-testid="form-sheet-kicker">
+        <span class="text-[length:var(--m-text-cap)] tracking-wide text-neutral-mid">
+          {{ t('mobile.formCard.questionProgress', { current: activeIdx + 1, total: questionsList.length }) }}
+        </span>
+        <span class="text-[length:var(--m-text-cap)] tracking-wide text-neutral-mid" data-testid="form-sheet-question-type">
+          {{ typeLabel }}
+        </span>
+      </div>
+
+      <!-- 活跃题（一次只渲染一道；schedule 题渲染只读回显摘要） -->
       <div
-        v-for="(q, i) in questionsList"
-        :key="questionKey(q)"
-        class="flex flex-col gap-1.5"
-        :data-testid="`form-sheet-question-${i}`"
+        v-if="currentQuestion"
+        class="flex flex-col"
+        :data-testid="`form-sheet-question-${activeIdx}`"
       >
         <p
-          v-if="q.context"
-          class="rounded bg-surface-hover px-2.5 py-1.5 text-[length:var(--m-text-sub)] leading-1.5 text-neutral-mid"
-          data-testid="form-sheet-context"
-        >
-          {{ q.context }}
-        </p>
-        <p
-          v-if="questionsList.length > 1 && q.type !== 'schedule'"
-          class="text-[length:var(--m-text-sub)] font-medium text-neutral-fg"
+          class="pb-2 pt-1 text-[length:var(--m-text-body)] font-medium leading-[var(--m-leading-tight)] text-neutral-fg"
           data-testid="form-sheet-question-text"
         >
-          {{ q.question }}
+          {{ currentStem }}
         </p>
 
-        <!-- choice：选项卡片（multi=复选 / 单选互斥）+ Other 卡片 -->
-        <template v-if="q.type === 'choice' && q.options.length > 0">
-          <div
-            v-for="opt in q.options"
+        <!-- context：左侧 2px 强调线引用块（4 行钳制 + 展开切换，demo §1 方案侧） -->
+        <template v-if="currentQuestion.context">
+          <p
+            ref="contextEl"
+            class="mb-2.5 rounded-r-sm border-l-2 border-accent bg-surface py-1.5 pl-3 pr-2.5 text-[length:var(--m-text-sub)] leading-[1.5] text-neutral-mid"
+            :class="ctxExpanded ? '' : 'line-clamp-4'"
+            data-testid="form-sheet-context"
+          >
+            {{ currentQuestion.context }}
+          </p>
+          <Button
+            v-if="ctxClamped"
+            variant="ghost"
+            class="-mt-2 h-auto justify-start gap-0 px-0 pb-1.5 pt-0 text-[length:var(--m-text-cap)] text-accent"
+            data-testid="form-sheet-context-toggle"
+            @click="ctxExpanded = !ctxExpanded"
+          >
+            {{ ctxExpanded ? t('mobile.formCard.contextCollapse') : t('mobile.formCard.contextExpand') }}
+          </Button>
+        </template>
+
+        <!-- choice：选项卡片（multi=复选 / 单选互斥）+ Other 卡片（选中在卡内展开输入框） -->
+        <div v-if="currentQuestion.type === 'choice' && currentQuestion.options.length > 0" class="flex flex-col gap-2">
+          <QuestionOption
+            v-for="opt in currentQuestion.options"
             :key="opt.label"
+            :multi="currentQuestion.multi"
+            :label="opt.label"
+            :description="opt.description"
+            :selected="isOptionSelected(currentQuestion, opt.label)"
+            :role="currentQuestion.multi ? 'checkbox' : 'radio'"
             :data-testid="`form-sheet-option-${opt.label}`"
-            role="checkbox"
-            :aria-checked="isOptionSelected(q, opt.label)"
-            :tabindex="0"
-            class="flex min-h-[var(--m-tap)] cursor-pointer items-start gap-2 rounded px-2.5 py-2 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            :class="isOptionSelected(q, opt.label) ? 'bg-accent-soft' : 'bg-surface-2'"
-            @click="toggleOption(q, opt.label)"
-          >
-            <span
-              class="mt-0.5 size-4 shrink-0 border-2 transition-colors"
-              :class="[q.multi ? 'rounded-sm' : 'rounded-full', isOptionSelected(q, opt.label) ? 'border-accent bg-accent' : 'border-border-strong']"
-            />
-            <span class="min-w-0 flex-1 text-[length:var(--m-text-sub)] leading-1.5 text-neutral-fg">{{ opt.label }}</span>
-            <span v-if="opt.description" class="text-[length:var(--m-text-sub)] leading-1.5 text-neutral-mid">{{ opt.description }}</span>
-          </div>
-          <!-- Other 合成选项卡（allowOther !== false 时合成于选项末尾；桌面 ChoiceQuestion
-               同语义：toggle 交互与普通选项同构，选中后展开输入框） -->
-          <div
-            v-if="showOtherTab(q)"
+            @toggle="toggleOption(currentQuestion, opt.label)"
+          />
+          <QuestionOption
+            v-if="showOtherTab(currentQuestion)"
+            :multi="currentQuestion.multi"
+            :label="t('extensionUI.other')"
+            :selected="isOptionSelected(currentQuestion, OTHER_VALUE)"
+            :role="currentQuestion.multi ? 'checkbox' : 'radio'"
             :data-testid="`form-sheet-option-${OTHER_VALUE}`"
-            role="checkbox"
-            :aria-checked="isOptionSelected(q, OTHER_VALUE)"
-            :tabindex="0"
-            class="flex min-h-[var(--m-tap)] cursor-pointer items-start gap-2 rounded px-2.5 py-2 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            :class="isOptionSelected(q, OTHER_VALUE) ? 'bg-accent-soft' : 'bg-surface-2'"
-            @click="toggleOption(q, OTHER_VALUE)"
+            @toggle="toggleOption(currentQuestion, OTHER_VALUE)"
           >
-            <span
-              class="mt-0.5 size-4 shrink-0 border-2 transition-colors"
-              :class="[q.multi ? 'rounded-sm' : 'rounded-full', isOptionSelected(q, OTHER_VALUE) ? 'border-accent bg-accent' : 'border-border-strong']"
-            />
-            <span class="min-w-0 flex-1 text-[length:var(--m-text-sub)] leading-1.5 text-neutral-fg">{{ t('extensionUI.other') }}</span>
-          </div>
-          <div v-if="showOtherInput(q)" class="px-0.5">
             <Input
-              v-model="states[questionKey(q)].otherText"
+              v-if="showOtherInput(currentQuestion)"
+              ref="otherInputComp"
+              v-model="states[questionKey(currentQuestion)].otherText"
+              class="col-span-2 mt-2.5"
               :placeholder="t('extensionUI.inputPlaceholder')"
               data-testid="form-sheet-other-input"
+              @click.stop
+              @keydown.enter.stop="onOtherEnter"
+              @keydown.space.stop
             />
-          </div>
-        </template>
+          </QuestionOption>
+        </div>
 
         <!-- text / 空 options 退化 choice：自由文本 -->
         <Textarea
-          v-else-if="q.type === 'text' || q.type === 'choice'"
-          v-model="states[questionKey(q)].otherText"
-          rows="3"
+          v-else-if="currentQuestion.type === 'text' || currentQuestion.type === 'choice'"
+          v-model="states[questionKey(currentQuestion)].otherText"
+          rows="4"
           :placeholder="t('extensionUI.inputPlaceholder')"
-          :data-testid="`form-sheet-text-input-${i}`"
+          :data-testid="`form-sheet-text-input-${activeIdx}`"
         />
 
         <!-- schedule：草稿回显摘要 + 确认门（预填即确认语义；编辑回桌面） -->
         <div v-else class="flex flex-col gap-1.5" data-testid="form-sheet-schedule">
-          <template v-if="q.initial">
-            <div class="flex flex-col gap-1 rounded bg-surface-2 px-2.5 py-2 text-[length:var(--m-text-sub)] leading-1.6 text-neutral-mid" data-testid="form-sheet-schedule-summary">
+          <template v-if="currentQuestion.initial">
+            <div class="flex flex-col gap-1 rounded bg-surface-2 px-2.5 py-2 text-[length:var(--m-text-sub)] leading-[1.6] text-neutral-mid" data-testid="form-sheet-schedule-summary">
               <div class="flex gap-2">
-                <span class="shrink-0 text-neutral-mid">{{ q.initial.kind === 'once' ? t('extensionUI.scheduleCreateKindOnce') : t('extensionUI.scheduleCreateKindRecurring') }}</span>
-                <span class="min-w-0 break-all font-mono">{{ scheduleText(q.initial) }}</span>
+                <span class="shrink-0 text-neutral-mid">{{ currentQuestion.initial.kind === 'once' ? t('extensionUI.scheduleCreateKindOnce') : t('extensionUI.scheduleCreateKindRecurring') }}</span>
+                <span class="min-w-0 break-all font-mono">{{ scheduleText(currentQuestion.initial) }}</span>
               </div>
-              <p class="break-words text-neutral-fg">{{ q.initial.prompt }}</p>
-              <p v-if="q.initial.name" class="text-neutral-mid">{{ q.initial.name }}</p>
+              <p class="break-words text-neutral-fg">{{ currentQuestion.initial.prompt }}</p>
+              <p v-if="currentQuestion.initial.name" class="text-neutral-mid">{{ currentQuestion.initial.name }}</p>
             </div>
-            <p class="text-[length:var(--m-text-sub)] leading-1.5 text-neutral-mid">{{ t('mobile.formCard.scheduleEchoNote') }}</p>
+            <p class="text-[length:var(--m-text-sub)] leading-[1.5] text-neutral-mid">{{ t('mobile.formCard.scheduleEchoNote') }}</p>
             <p
-              v-if="!isScheduleEchoReady(q)"
-              class="text-[length:var(--m-text-sub)] leading-1.5 text-warn"
+              v-if="!isScheduleEchoReady(currentQuestion)"
+              class="text-[length:var(--m-text-sub)] leading-[1.5] text-warn"
               data-testid="form-sheet-schedule-not-ready"
             >
               {{ t('mobile.formCard.scheduleNotReady') }}
             </p>
           </template>
-          <p v-else class="text-[length:var(--m-text-sub)] leading-1.5 text-warn" data-testid="form-sheet-schedule-not-ready">
+          <p v-else class="text-[length:var(--m-text-sub)] leading-[1.5] text-warn" data-testid="form-sheet-schedule-not-ready">
             {{ t('mobile.formCard.scheduleNotReady') }}
           </p>
         </div>
+
+        <!-- 交互提示（demo a-hint）：单选自动前进 / 多选手动前进指引 -->
+        <p v-if="hintText" class="pb-1 pt-2.5 text-[length:var(--m-text-cap)] text-neutral-dim" data-testid="form-sheet-hint">
+          {{ hintText }}
+        </p>
       </div>
     </template>
 
-    <!-- actions：取消 + 提交（Submit 门禁用态带未答题数提示；§6.23 挂起期双禁） -->
-    <div class="flex items-center justify-end gap-2 pt-1">
-      <Button
-        v-if="allowCancel"
-        variant="ghost"
-        data-testid="form-sheet-form-cancel"
-        :disabled="suspended"
-        @click="onCancel"
-      >
-        {{ t('common.cancel') }}
-      </Button>
-      <Button
-        v-if="!showCancelOnly"
-        variant="default"
-        data-testid="form-sheet-form-submit"
-        :disabled="suspended || !allAnswered"
-        :title="allAnswered ? submitLabel : t('extensionUI.unansweredHint', { count: unansweredCount })"
-        @click="onSubmit"
-      >
-        {{ submitLabel }}
-      </Button>
+    <!-- 底部操作条（常驻 sticky）：取消（左文字钮）+ 上一题 + 全宽主按钮 + 答题进度 caption；
+         cancel-only 节仅余取消钮 -->
+    <div
+      class="sticky bottom-0 z-10 -mx-[var(--m-gutter)] -mb-[calc(16px+var(--sheet-safe-bottom,env(safe-area-inset-bottom,0px)))] mt-2 flex flex-col gap-1 border-t bg-bg-elevated px-[var(--m-gutter)] pb-[calc(12px+var(--sheet-safe-bottom,env(safe-area-inset-bottom,0px)))] pt-3"
+    >
+      <div class="flex items-center gap-2">
+        <Button
+          v-if="allowCancel"
+          variant="ghost"
+          class="min-h-11 shrink-0 px-2 text-accent"
+          data-testid="form-sheet-form-cancel"
+          :disabled="suspended"
+          @click="onCancel"
+        >
+          {{ t('common.cancel') }}
+        </Button>
+        <Button
+          v-if="activeIdx > 0"
+          variant="ghost"
+          class="min-h-11 shrink-0 px-2 text-accent"
+          data-testid="form-sheet-prev"
+          @click="goPrev"
+        >
+          {{ t('mobile.formCard.prevQuestion') }}
+        </Button>
+        <Button
+          v-if="!isLastQuestion"
+          variant="default"
+          class="min-h-11 min-w-0 flex-1"
+          data-testid="form-sheet-next"
+          :disabled="!isCurrentAnswered"
+          @click="advanceToNext"
+        >
+          {{ t('common.next') }}
+        </Button>
+        <Button
+          v-else
+          variant="default"
+          class="min-h-11 min-w-0 flex-1"
+          data-testid="form-sheet-form-submit"
+          :disabled="suspended || !allAnswered"
+          :title="allAnswered ? submitLabel : t('extensionUI.unansweredHint', { count: unansweredCount })"
+          @click="onSubmit"
+        >
+          {{ submitLabel }}
+        </Button>
+      </div>
+      <p v-if="!showCancelOnly" class="text-center text-[length:var(--m-text-cap)] text-neutral-dim" data-testid="form-sheet-answer-status">
+        {{ allAnswered ? t('mobile.formCard.allAnswered') : t('extensionUI.unansweredHint', { count: unansweredCount }) }}
+      </p>
     </div>
   </div>
 </template>

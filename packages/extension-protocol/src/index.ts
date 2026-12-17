@@ -91,7 +91,7 @@ export type {
   TaskKind,
   TaskStatus,
   ScheduledTask,
-  ExecutionRecord,
+  SchedulerExecutionRecord,
   SchedulerStoreFile,
 } from './extensions/scheduler/types'
 export {
@@ -187,6 +187,7 @@ export type {
   SessionManagerArchiveParams,
   SessionManagerWatchParams,
   SessionManagerManageParams,
+  SessionManagerSetModelParams,
   SessionManagerCreateResult,
   SessionManagerSendResult,
   SessionManagerHistoryResult,
@@ -196,6 +197,7 @@ export type {
   SessionManagerAbortResult,
   SessionManagerDeleteResult,
   SessionManagerArchiveResult,
+  SessionManagerSetModelResult,
   SessionManagerErrorResult,
   SessionManagerWatchReason,
   SessionManagerWatchRespondPayload,
@@ -212,6 +214,7 @@ export {
   isSessionManagerNotifyId,
   isSessionManagerWatchParams,
   isSessionManagerManageParams,
+  isSessionManagerSetModelParams,
   isSessionManagerWatchRespondPayload,
 } from './extensions/session-manager/types'
 export { SESSION_MANAGER_MARKER, SESSION_MANAGER_ACTIONS } from './extensions/session-manager/marker'
@@ -244,6 +247,8 @@ export {
 export {
   WORKFLOW_RESULT_CUSTOM_TYPE,
   SUBAGENT_BG_NOTIFY_CUSTOM_TYPE,
+  SUBAGENT_GROUP_NOTIFY_CUSTOM_TYPE,
+  SUBAGENT_FORK_NOTICE_CUSTOM_TYPE,
   SUBAGENT_DIRECTIVE_CUSTOM_TYPE,
 } from './extensions/subagent-notify/custom-types'
 
@@ -315,7 +320,8 @@ export { SUBAGENTS_ENGINES_FILENAME } from './extensions/subagent-engine/contrac
 
 // ── ./extensions/subagent-projection：subagent 投影判据单点（占用谓词 / 失败轮 / 失败分类
 //    展示词——插件侧托盘 widget（subagent-workflow interface/gui/tray-widget.ts）与宿主
-//    renderer（lib/subagent-bucket.ts re-export）同源消费；入参取两侧 SubagentRecord 形状
+//    renderer（lib/subagent-bucket.ts re-export）同源消费；入参取两侧 record 形状（shared
+//    `SubagentRecord` / core `SubagentRecordView`）
 //    子集，本包不 import 两侧词表）──
 export type { SubagentProjectionRecord, SubagentFailureLike } from './extensions/subagent-projection/predicates'
 export {
@@ -473,9 +479,11 @@ export {
   BASE_TOOL_ENHANCE_DIRNAME,
   BACKGROUND_TASK_ID_PREFIX,
   BACKGROUND_TASK_REGISTRY_VERSION,
+  BACKGROUND_TASK_STATES,
   MAX_TERMINAL_REGISTRY_ENTRIES,
   isActiveBackgroundTaskState,
   isTerminalBackgroundTaskState,
+  isBackgroundTaskState,
   isBackgroundTaskRegistryEntry,
 } from './background-task'
 

@@ -23,9 +23,9 @@ import type { Component } from "@earendil-works/pi-tui";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 
 import { displayAgentName } from "@zhushanwen/subagent-core";
-import { deriveOutcome } from "@zhushanwen/subagent-core";
+import { deriveSettlementOutcome } from "@zhushanwen/subagent-core";
 import { CLOSED_REASONS } from "@zhushanwen/subagent-core";
-import type { ClosedReason } from "@zhushanwen/subagent-core";
+import type { SubagentClosedReason } from "@zhushanwen/subagent-core";
 import {
   firstLineSanitized,
   shortId,
@@ -50,11 +50,11 @@ const BORDER_CHARS = 2;
 const MIN_BORDER_WIDTH = BORDER_CHARS + INNER_PAD_TOTAL + 1;
 
 /**
- * record 域轮终 outcome 子集（[W2 D5] 单源 RunOutcome 收窄别名——interrupted 只由
+ * record 域轮终 outcome 子集（[W2 D5] 单源 WorkflowSettlementOutcome 收窄别名——interrupted 只由
  * run 收编/回收路径写入，record 轮终构造性不可达）。本文件原经 core 的
- * ExecutionOutcome 消费同值联合；[D2]（workflow-run-resume-revision）RunOutcome
+ * SubagentOutcome 消费同值联合；[D2]（workflow-run-resume-revision）WorkflowSettlementOutcome
  * 词表重构后 Exclude 派生失效（interrupted 已移出），本域改独立实体字面量、与
- * core execution/assembly/types.ts 的 ExecutionOutcome 三值同构（record 域终局
+ * core execution/assembly/types.ts 的 SubagentOutcome 三值同构（record 域终局
  * 形态不含 run 级 time_limited）。
  */
 type RecordOutcome = "completed" | "failed" | "cancelled";
@@ -68,8 +68,8 @@ interface BgNotifyRecord {
   /** v4 B-1: closed（终态，含 cancelled）或 running（对话模式轮次完成，旧 idle）。 */
   status: "running" | "closed";
   /** L2 关闭原因子枚举（内部诊断 + outcome 兜底派生输入；经 toClosedReason 防御性收窄）。 */
-  closedReason?: ClosedReason;
-  /** 终态三态对外语义（U3 C-outcome）。缺失（升级前旧消息重放）时按 deriveOutcome 兜底。 */
+  closedReason?: SubagentClosedReason;
+  /** 终态三态对外语义（U3 C-outcome）。缺失（升级前旧消息重放）时按 deriveSettlementOutcome 兜底。 */
   outcome?: RecordOutcome;
   agent: string;
   model?: string;
@@ -119,8 +119,10 @@ export function renderBgNotifyMessage(
  * 它是全局重置会清除背景色（背景框内省略号后失去背景的根因）。
  * 本组件在施加背景前，把行内全局 reset 替换为只重置前景/粗体/斜体/下划线
  * 的精确 reset（不含背景 `\x1b[49m`），确保背景不断裂。
+ *
+ * 导出面：组交付通知渲染器（group-notify-render.ts）同族复用同一背景框。
  */
-class BorderedBgBox implements Component {
+export class BorderedBgBox implements Component {
   private lines: string[];
   private t: ThemeLike;
   private cache: { width: number; lines: string[] } | undefined;
@@ -274,10 +276,10 @@ function closedBodyLines(record: BgNotifyRecord, outcome: RecordOutcome, t: Them
  */
 function renderRecordLines(record: BgNotifyRecord, t: ThemeLike): string[] {
   // U3 C-outcome：verb 与正文分流只读 outcome——单一权威派生（升级前旧消息重放等
-  // details 缺 outcome 的存量形态经 deriveOutcome(closedReason, error) 兜底，非同构
+  // details 缺 outcome 的存量形态经 deriveSettlementOutcome(closedReason, error) 兜底，非同构
   // 重写）。判定先于 patchFile：failed 分支不展示 patch/result（失败轮也会写
-  // patchFile，历史 bug 存档见 deriveOutcome 注释）。
-  const outcome = record.outcome ?? deriveOutcome(record.closedReason, record.error);
+  // patchFile，历史 bug 存档见 deriveSettlementOutcome 注释）。
+  const outcome = record.outcome ?? deriveSettlementOutcome(record.closedReason, record.error);
   const head = recordHeadLine(record, outcome, t);
   switch (record.status) {
     case "closed":
@@ -290,10 +292,10 @@ function renderRecordLines(record: BgNotifyRecord, t: ThemeLike): string[] {
 }
 
 /**
- * details.closedReason 防御性收窄：任意字符串 → ClosedReason | undefined。
- * 旧数据/外部构造的非法值按缺失处理，交由 deriveOutcome 兜底（消费方不崩溃）。
+ * details.closedReason 防御性收窄：任意字符串 → SubagentClosedReason | undefined。
+ * 旧数据/外部构造的非法值按缺失处理，交由 deriveSettlementOutcome 兜底（消费方不崩溃）。
  */
-function toClosedReason(value: unknown): ClosedReason | undefined {
+function toClosedReason(value: unknown): SubagentClosedReason | undefined {
   return CLOSED_REASONS.find((reason) => reason === value);
 }
 

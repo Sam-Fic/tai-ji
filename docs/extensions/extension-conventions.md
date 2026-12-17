@@ -194,14 +194,13 @@ event handler（如 `tool_execution_end`）中向 LLM 注入提示词/通知消�
 - **检查**：`check_subagent_channels.py` 拦截白名单外的 `"--model"` 字面量（pre-commit + CI，行级豁免须给职责定性注释）；全等裁决不通过时 start 同步期拒单并给纠错候选
 - **约束登记**：[docs/constraints.json](../constraints.json) C-ext-19；能力档位同理由 C-pi-12 禁本地推断（只消费注册表下发的 supportedLevels）
 
-## 模型可见性投喂单点 [MANDATORY]
+## 注册表注入白名单 [MANDATORY]
 
-扩展需要模型一律查 pi 注册表（pi 进程内的模型视图唯一事实源）；**查不到 = 投喂缺口，报给 provider-live-sync 补数据来源**（改其投喂模块输入），**禁止自行注入或静默降级扩大化**。
+扩展需要模型一律查 pi 注册表（pi 进程内的模型视图唯一事实源）；**查不到 = 配置缺口，指引用户写 `models.json`**（pi 自己会把 `models.json` 叠在内置 provider 定义上），**禁止自行注入或静默降级扩大化**。
 
-- **已知例外**：用户在 `models.json` 里给某个 catalog provider 手写的自定义模型，在该 provider 被目录投喂注入后从视图中被挤出（extension 层是映射替换语义，注入集就是该 provider 的最终可见集合）。该场景同样表现为「查不到模型」，但根因是注入集映射替换挤出用户配置、不是目录缓存缺数据——「补数据来源」对它无效。已接受边界（2026-10-20 用户裁决不立项修法；删掉手写条目即恢复），不按投喂缺口上报
-
-- **原因**：taiji 侧目录缓存 → pi 注册表常驻条目的写入单点 = provider-live-sync 包（`extensions/universal/provider-live-sync/`，投喂模块 `src/catalog-bridge.ts`）。注册表是事实源，全部消费方（`--model` 解析 / rpc `set_model` / rename / smart-context / permission 分类器 / scheduler / subagent 模型校验 / provider 对账）零改动即自动受益——扩展自行注入等于绕过单点、制造第二写入方，两侧数据各自演化后「展示可见 ≠ 执行可用」在该子集反向复现；静默降级扩大化则把投喂缺口转成用户侧无提示的能力失效
-- **检查**：`check_register_allowlist.py` 拦截白名单外的 `registerProvider`/`registerNativeProvider`/`registerVirtualModel` 调用点（pre-commit，包粒度白名单常量见脚本、测试目录排除；scheduler 的 ack 合成轮已随任务库分离退役，包内无注册表注入调用点）
+- **原因**：pi 的 extension 层是**映射替换**语义（`provider-composer.js` 的 `applyExtension` 走 `config.models.map`）——一旦注册带 `models`，该清单就是 provider 的最终可见集合，`models.json` 的同名 provider 自定义模型被整体挤出。2026-12-13 前的「目录投喂」正是这个形态：taiji 目录缓存经 provider-live-sync 注入补投上游新模型，代价是用户给内置 provider 手写的自定义模型在运行中会话里切不过去（刷新重读 models.json 后仍被替换，`Model not found`）。该通道已删除——pi 自身的内置 provider 由 `withRemoteCatalog` 合并 pi.dev 目录（RPC 模式启动后台刷新并落盘 `models-store.json`），补投是重复实现
+- **现行白名单**（`registerProvider` / `registerNativeProvider` / `registerVirtualModel` 调用点）：provider-live-sync 的实例桥（注册 taiji 的 provider 实例：凭据 / 实例 id / 模型启停）与 provider-aggregation 的路由虚拟模型（`aggregation` 命名空间执行入口，非可见性投喂）
+- **检查**：`check_register_allowlist.py` 拦截白名单外的注入调用点（pre-commit，包粒度白名单常量见脚本、测试目录排除）
 - **消费侧静默失败的基本盘**：扩展域解析失败统一 warn 日志，且 taiji 托管环境恒落盘（`TAIJI_AGENT_EXT_LOG=1`）——查不到模型时留痕可查，不靠 UI 提示
 - **约束登记**：[docs/constraints.json](../constraints.json) C-ext-32
 
@@ -263,7 +262,7 @@ event handler（如 `tool_execution_end`）中向 LLM 注入提示词/通知消�
 
 ### 配置路径约定 [强制]
 
-所有扩展的磁盘配置文件统一放 `<agentDir>/config/<extension简名>-ext-config.json`。
+扩展的磁盘配置文件有两个合法配置面：**用户全局**（默认）放 `<agentDir>/config/<extension简名>-ext-config.json`；**项目级**（按需启用）放 `<项目根>/configs/`，见本节末「项目级配置」。
 
 - **命名 = `<extension简名>-ext-config.json`**（从 extension 名直接推导）：`permission-ext-config.json` / `scheduler-ext-config.json` / `rename-session-ext-config.json`
   - 后缀 `-ext-config` 与 config skill 名 `<简名>-ext-config` 对齐：skill（SKILL.md 指导文档）与它指导的配置文件（.json 数据）同名配对，agent 按 skill 名即可定位到配置文件，反之亦然
@@ -271,6 +270,12 @@ event handler（如 `tool_execution_end`）中向 LLM 注入提示词/通知消�
 - `<agentDir>` = pi 的 `getAgentDir()`（`PI_CODING_AGENT_DIR` 覆盖，默认 `~/.pi/agent`；taiji 隔离环境 `~/.taiji/agent`）
 - shared 库（如 quota-providers）的领域数据文件（providers.json / secrets.json / quota-cache.json）也放 `config/`，可用领域名（非包名）
 - 目录形态的配置（如 plan-templates/）不在此约定内
+
+**项目级配置（第二配置面，按需启用）**：语义随项目分发、由项目作者（非扩展安装者）维护的配置放项目面，路径形态 `<项目根>/configs/<extension简名>-ext-config.json`。项目根 = 从命令 cwd 向上定位的首个含 `pnpm-workspace.yaml` 或 `.git` 的祖先目录（`.git` 为文件（bare worktree 形态）或目录均算）。先例：`configs/base-tool-enhance.json`（base-tool-enhance 项目级 force-background 白名单；该先例文件名取包简名，无 `-ext-config` 后缀，后续扩展按标准形态命名）。约束：
+
+- **追加-only 信任边界 [强制]**：项目级文件只允许承载安全追加的数据条目（如白名单模式数组），禁止任何开关键——加载器不得从项目文件读开关，项目文件不得关闭内置行为或放宽限制；全部开关仍由用户全局配置唯一裁决
+- **与用户全局面的分工**：用户全局面持全部开关与个人偏好；项目面只承载「该项目特有、随仓库分发」的数据条目；两文件并存时的合并语义由各扩展定义并写入其 config skill（base-tool-enhance 合并序 = 内置 → 项目级 → 用户全局）
+- 项目面文件缺失 = 合法常态（可选配置，静默跳过）；项目文件损坏只降级项目面自身，不得波及用户全局配置的读取
 
 **历史路径迁移（session_start 运行时迁移，过渡性——一个 major 后去除）**：
 
@@ -340,13 +345,13 @@ event handler（如 `tool_execution_end`）中向 LLM 注入提示词/通知消�
 
 ### 跨包隐式契约：permission 旧名展开表 ↔ subagent-workflow 工具注册名 [强制]
 
-`permission` 扩展的旧工具名迁移表 `LEGACY_TOOL_NAME_EXPANSION`（extensions/universal/permission/src/rules/legacy-tool-names.ts）硬编码展开 `subagent` → `subagent_start`/`subagent_manage`/`subagent_message`、`workflow` → `workflow_run`/`workflow_control`、`subagents` → `subagent_batch`（2026-10-23 批量工具改名）——展开目标名与 subagent-workflow 的工具注册名互为跨包隐式契约，两包间无 import 依赖，漂移不产生任何编译/加载报错。
+`permission` 扩展的旧工具名迁移表 `LEGACY_TOOL_NAME_EXPANSION`（extensions/universal/permission/src/rules/legacy-tool-names.ts）硬编码展开 `subagent` → `subagent_start`/`subagent_manage`/`subagent_message`、`workflow` → `workflow_run`/`workflow_control`、`subagents` → `subagent_batch`（2026-10-23 批量工具改名；`subagent_batch` 本身已随 M3 退役——存量展开目标不再有对应注册名，失配形态同下文漂移警示，新迁移表条目须指向在役工具名）——展开目标名与 subagent-workflow 的工具注册名互为跨包隐式契约，两包间无 import 依赖，漂移不产生任何编译/加载报错。
 
 **因此 subagent-workflow 工具再拆分/改名时必须同步该展开表**：用户权限规则按工具名精确匹配并持久化落盘，展开表与注册名失配时失配后果 = 旧名 deny 规则静默退化成 ask/AI 分类（无报错）。同步 = 被拆/改名的现行注册名进旧名 key、拆分/改名后的新注册名进展开目标。
 
 ### 跨包隐式契约：subagent-core 恢复指引字符串 ↔ subagent-workflow 工具注册名 [强制]
 
-`packages/subagent-core` 的 message 域边界拒绝文案（`src/execution/assembly/subagent-actions-core.ts` 的 messageHandler workflow-origin 分支）与嵌套连带关闭 warn 文案（`src/execution/service/record-lifecycle.ts` 的 disposeAllRecords）以字面量指名 subagent-workflow 的工具注册名（现行：`subagent_manage action:'list' includeWorkflow:true` 查询 + `subagent_batch` 批量重派）——模型在收到拒绝后按该指引调用工具，指名的注册名与 subagent-workflow 的实际注册名互为跨包隐式契约，两包间无 import 依赖，漂移不产生任何编译/加载报错，失配后果 = 模型按指引调用不存在的工具（恢复路径断裂）。恢复指引字符串另被单元测试（`subagent-actions-core.test.ts` 逐字 toContain）与 e2e 断言（`e2e/batch-s3-partial-failfast.spec.ts` 的 `REJECT_REDIPATCH_SNIPPET`，逐字消费生产文案）双重联锁。
+`packages/subagent-core` 的 message 域边界拒绝文案（`src/execution/assembly/subagent-actions-core.ts` 的 messageHandler workflow-origin 分支）与嵌套连带关闭 warn 文案（`src/execution/service/record-lifecycle.ts` 的 disposeAllRecords）以字面量指名 subagent-workflow 的工具注册名（现行：`subagent_manage action:'list' includeWorkflow:true` 查询 + `workflow_run` 重跑指引；原 `subagent_batch` 批量重派已随该工具退役改写，M3）——模型在收到拒绝后按该指引调用工具，指名的注册名与 subagent-workflow 的实际注册名互为跨包隐式契约，两包间无 import 依赖，漂移不产生任何编译/加载报错，失配后果 = 模型按指引调用不存在的工具（恢复路径断裂）。恢复指引字符串被单元测试（`subagent-actions-core.test.ts` 逐字 toContain）联锁。
 
 **因此 subagent-workflow 批量/管理工具再拆分/改名时必须同批同步四处**：① subagent-actions-core.ts 生产文案；② record-lifecycle.ts 运行时文案；③ subagent-actions-core.test.ts 逐字断言；④ e2e REJECT_REDIPATCH_SNIPPET 常量及同文件引用该文案的注释（断言消费生产文案，须逐字对齐）。
 

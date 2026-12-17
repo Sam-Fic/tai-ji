@@ -107,7 +107,7 @@ interface Fixture {  // oe-exempt:20261020:wip:归档域测试 fixture 形态类
 const cleanupDirs_m2: string[] = []
 
 
-function makeFixture_m2(): Fixture {
+function makeFixture_m2(opts?: { failTrashFor?: string }): Fixture {
   const root = mkdtempSync(join(tmpdir(), 'taiji-archive-svc-'))
   cleanupDirs_m2.push(root)
   const dataDir = root
@@ -146,6 +146,11 @@ function makeFixture_m2(): Fixture {
     clearRemovedSessionData: (sid) => { calls.push(`tombstone:${sid}`) },
     unbindCanvas: (sid) => { calls.push(`unbind:${sid}`) },
     trash: async (path) => {
+      // 可选失败注入（per-entry 失败吸收用例）：命中标记路径即抛（G4 语义——目标保留原地）。
+      if (opts?.failTrashFor !== undefined && path.includes(opts.failTrashFor)) {
+        calls.push(`trash-fail:${path}`)
+        throw new Error(`移入废纸篓失败（测试注入）: ${path}`)
+      }
       calls.push(`trash:${path}`)
       trashed.push(path)
       // fake 通道语义对齐真实废纸篓：原位置不再存在（供「处置完成」断言）。
@@ -157,7 +162,11 @@ function makeFixture_m2(): Fixture {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     },
     invalidateScanCache: () => { calls.push('invalidateScan') },
-    broadcastSessionList: () => { calls.push('broadcast') },
+    // E 程序触发点 #12-#15：摘要增量边沿（removed/upsert/archivesMeta；fake 记调用序）。
+    notifySessionRemoved: (sessionId, reason, archiveCount) => { calls.push(`removed:${reason}:${archiveCount ?? '-'}`) },
+    notifySessionsRemoved: (sessionIds, reason, archiveCount) => { calls.push(`removedBatch:${sessionIds.length}:${reason}:${archiveCount ?? '-'}`) },
+    notifySessionChanged: (sessionId, meta) => { calls.push(`upsert:${meta?.archiveCount ?? '-'}`) },
+    notifyArchivesMeta: () => { calls.push('archivesMeta') },
     // 读回链真实化（生产接线语义，index.ts 组装根同构）：活跃 summaries Map 优先
     // （模拟 sessionService.getSummary 的 lifecycle Map 读取），miss 走持久化扫描侧
     // 构造（扫 sessions/ 树按 header.id 定位 + 名称尾读）——恢复态（非活跃）session
@@ -573,8 +582,16 @@ describe('ArchiveService.archive', () => {
     expect(ledger.originalFile).toBe(`2026-10-20T00-00-00-000Z_${sid}.jsonl`)
     expect(ledger.rawBytes).toBe(originalContent.byteLength)
     // scanned 分支编排：无 suppress/detach；btw 级联停止（活跃/非活跃共用，D8——
-    // 不停止则线进程继续写留置域）+ 收殓 + 缓存失效 + 广播。
-    expect(f.calls).toEqual([`btw:${sid}`, `reap:${sid}`, 'invalidateScan', 'broadcast'])
+    // 不停止则线进程继续写留置域）+ 收殓 + 缓存失效 + 摘要 removed（archiveCount=1，
+    // 簿记在档即计数）+ 压缩开始边沿 archivesMeta 小帧（OQ-2，写在主文件在场的
+    // queueCompressionIfMain 内）。
+    expect(f.calls).toEqual([
+      `btw:${sid}`,
+      `reap:${sid}`,
+      'invalidateScan',
+      'removed:archived:1',
+      'archivesMeta',
+    ])
   })
 
   it('活跃 session：杀 pi 前置五步复刻 delete 分支（archive 处置登记先于 detach/destroy）', async () => {
@@ -666,9 +683,9 @@ describe('ArchiveService.archive', () => {
     expect(ledger.rawBytes).toBe(0)
     expect(ledger.cwd).toBe(CWD_A)
     expect(existsSync(join(unitDir, `${fileName}.preset.json`))).toBe(true)
-    // 活跃退场照常（teardown 不因空归档跳过）+ 成功侧广播。
+    // 活跃退场照常（teardown 不因空归档跳过）+ 成功侧摘要 removed。
     expect(f.calls).toContain(`destroy:${sid}`)
-    expect(f.calls).toContain('broadcast')
+    expect(f.calls).toContain('removed:archived:1')
     // 压缩任务不派发：短暂让渡后无 .zst、无压缩域 warn、簿记保持 staging 稳定态。
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(existsSync(join(unitDir, `${fileName}.zst`))).toBe(false)
@@ -758,9 +775,9 @@ describe('后台压缩任务', () => {
     })
     // 明文已删。
     expect(existsSync(plain)).toBe(false)
-    // 压缩完成通知（D11「后台任务完成事件刷新」的事件源）：archive 步骤 5 广播 +
-    // 压缩终态写入后广播各一次（staging→archived 的 renderer 刷新由收帧侧拉取承载）。
-    expect(f.calls.filter((c) => c === 'broadcast')).toHaveLength(2)
+    // 压缩完成通知（OQ-2）：archive removed + 压缩开始/结束各一次 archivesMeta
+    // （staging→archived 的「压缩中」标注刷新由收帧侧承载）。
+    expect(f.calls.filter((c) => c === 'archivesMeta')).toHaveLength(2)
   })
 })
 // ── unarchive（恢复）─────────────────────────────────────────────────────────
@@ -797,7 +814,7 @@ describe('ArchiveService.unarchive', () => {
     expect(existsSync(join(unitDir, `2026-10-20T00-00-00-000Z_${sid}.jsonl.archive.json`))).toBe(false)
     expect(existsSync(join(unitDir, `2026-10-20T00-00-00-000Z_${sid}.jsonl.zst`))).toBe(false)
     expect(existsSync(join(unitDir, 'assets', sid, 'attachments'))).toBe(false)
-    expect(f.calls.slice(-2)).toEqual(['invalidateScan', 'broadcast'])
+    expect(f.calls.slice(-2)).toEqual(['invalidateScan', 'upsert:0'])
   })
 
   it('staging 态恢复：明文直接回原位（无压缩体可校验）', async () => {
@@ -973,6 +990,81 @@ describe('ArchiveService.purgeArchive', () => {
     // subagents 整域保守保留（宁保留不误删）+ reply 保守保留说明字段（失败显式上报）。
     expect(existsSync(keptFile)).toBe(true)
     expect(reply.keptSubagentsDir).toBe(join(f.storeRoot, sid, 'subagents'))
+  })
+})
+// ── purgeArchiveBatch（批量彻底删除）──────────────────────────────────────
+
+describe('ArchiveService.purgeArchiveBatch', () => {
+  it('正常链 + 幂等吸收：混合 [ok, ok, ghost] 全部 purged，单次 removedBatch 广播 + 单次计数', async () => {
+    const f = makeFixture_m2()
+    const sid1 = 'sess-bbbb01'
+    const sid2 = 'sess-cccc02'
+    for (const sid of [sid1, sid2]) {
+      const mainPath = f.writeMainFile(sid, CWD_A)
+      f.registerScanned(sid, CWD_A, mainPath)
+      await archiveAndCompress(f, sid)
+      mkdirSync(join(f.storeRoot, sid, 'subagents', 'sessions'), { recursive: true })
+      writeFileSync(join(f.storeRoot, sid, 'subagents', 'sessions', 'sub-1.jsonl'), '{}')
+    }
+
+    const reply = await f.service.purgeArchiveBatch([sid1, sid2, 'sess-ghost13'])
+
+    // results 与入参等长等序；ghost（无簿记）幂等达成同计 'purged'。
+    expect(reply.results).toEqual([
+      { sessionId: sid1, outcome: 'purged' },
+      { sessionId: sid2, outcome: 'purged' },
+      { sessionId: 'sess-ghost13', outcome: 'purged' },
+    ])
+    // 整批收尾后单次计数（两单元已删 → 0）。
+    expect(reply.archiveCount).toBe(0)
+    // 广播合并：成功集合单次 removedBatch 广播调用（publisher 内部逐 session 发帧，
+    // 同携一次扫描的计数；不在逐条 notifySessionRemoved 形态）。
+    expect(f.calls.filter((c) => c.startsWith('removedBatch:'))).toEqual(['removedBatch:2:purged:0'])
+    // 无逐条 purged removed 帧（removed:archived:* 是前置 archiveAndCompress 的归档边沿，不在本断言面）。
+    expect(f.calls.filter((c) => c.startsWith('removed:purged:'))).toEqual([])
+    // 逐条删除链真实发生：两单元簿记消失、残树整树软删。
+    for (const sid of [sid1, sid2]) {
+      expect(existsSync(join(f.archiveRoot, ENC_A, `2026-10-20T00-00-00-000Z_${sid}.jsonl.archive.json`))).toBe(false)
+      expect(f.treeTrashed).toContain(join(f.storeRoot, sid))
+    }
+  })
+
+  it('逐条失败吸收：ok + trash 失败 → 后者记 failed 携 archive_failed，广播只含真实删除集合', async () => {
+    // trash 失败注入锚定 disposeArchiveUnit 的压缩体处置（文件名唯一，不误伤 cascade 链）。
+    const f = makeFixture_m2({ failTrashFor: `2026-10-20T00-00-00-000Z_sess-eeee04.jsonl.zst` })
+    const sidOk = 'sess-dddd03'
+    const sidBad = 'sess-eeee04'
+    for (const sid of [sidOk, sidBad]) {
+      const mainPath = f.writeMainFile(sid, CWD_A)
+      f.registerScanned(sid, CWD_A, mainPath)
+      await archiveAndCompress(f, sid)
+    }
+
+    const reply = await f.service.purgeArchiveBatch([sidOk, sidBad])
+
+    // 失败逐条承载不中断整批（trash 抛普通 Error → 归一 archive_failed，与单条 RPC
+    // error envelope 同口径）；成功条目照常完成。
+    expect(reply.results).toEqual([
+      { sessionId: sidOk, outcome: 'purged' },
+      { sessionId: sidBad, outcome: 'failed', errorCode: 'archive_failed', errorMessage: expect.any(String) },
+    ])
+    expect(reply.archiveCount).toBe(1) // 失败条目仍在场
+    // 失败条目簿记仍在场（G4：目标保留原地，待人工处置/重试）。
+    expect(existsSync(join(f.archiveRoot, ENC_A, `2026-10-20T00-00-00-000Z_${sidBad}.jsonl.archive.json`))).toBe(true)
+    expect(f.calls.filter((c) => c.startsWith('removedBatch:'))).toEqual(['removedBatch:1:purged:1'])
+  })
+
+  it('单条路径行为不变：purgeArchive 仍逐帧携带当次计数（removed:purged:<count>）', async () => {
+    const f = makeFixture_m2()
+    const sid = 'sess-ffff05'
+    const mainPath = f.writeMainFile(sid, CWD_A)
+    f.registerScanned(sid, CWD_A, mainPath)
+    await archiveAndCompress(f, sid)
+
+    await f.service.purgeArchive(sid)
+
+    expect(f.calls).toContain('removed:purged:0')
+    expect(f.calls.filter((c) => c.startsWith('removedBatch:'))).toEqual([])
   })
 })
 // ── per-session 三操作串行化（在途任务表）───────────────────────────────────

@@ -13,7 +13,7 @@
 // customType 与既有 `subagent-identity`（session 文件首行身份 entry）同族命名
 //（连字符风格）；custom entry 由 pi 写进 session JSONL，不进 LLM context。
 
-import type { ExecutionOutcome, RecordOrigin, StopReason } from "../domain/record-types.ts";
+import type { SubagentOutcome, SubagentOrigin, SubagentStopReason } from "../domain/record-types.ts";
 import type { SubagentModelSource } from "../domain/record-model.ts";
 
 /** 自描述 record entry 的 customType。写点字面量与本常量的等值由
@@ -52,7 +52,7 @@ export interface SubagentRecordRegisteredEntryData {
   agent: string;
   task: string;
   slug: string;
-  origin: RecordOrigin;
+  origin: SubagentOrigin;
   /** origin="workflow" 时所属 run id（tool 来源缺省）。 */
   parentRunId?: string;
   /** origin="workflow" 时在 run 内的步骤索引（tool 来源缺省）。 */
@@ -82,8 +82,8 @@ export interface SubagentRecordSettledEntryData {
   id: string;
   /** 占用两态（永久会话模型）：终态收敛为 idle + stopReason 表达「为什么停」。 */
   status: "idle";
-  stopReason: StopReason;
-  outcome?: ExecutionOutcome;
+  stopReason: SubagentStopReason;
+  outcome?: SubagentOutcome;
   error?: string;
   endedAt: number;
   /** 统计终值（record-settled 事件同源）。 */
@@ -109,7 +109,7 @@ export type SubagentRecordEntryV2 =
   | SubagentRecordRegisteredEntryData
   | SubagentRecordSettledEntryData;
 
-/** entry 分类判别联合（判别键 = ok；与 workflow-record-entry 的同构裁决见 classify 注释）。 */
+/** entry 分类判别联合（判别键 = ok；与已拆除的 workflow-record-entry（E28）曾有的同构裁决见 classify 注释）。 */
 export type SubagentRecordEntryClassification =
   /** 当前版本 v2，kind 已过词表判定（形状校验归消费方解码层）。 */
   | { ok: true; entry: SubagentRecordEntryV2 }
@@ -118,7 +118,8 @@ export type SubagentRecordEntryClassification =
 /**
  * entry data → 分类（纯函数，无 IO 无日志；判定与策略分离，日志策略留消费方）。
  *
- * 分支语义（对齐 workflow-record-entry.classifyWorkflowRecordEntryData 同构裁决）：
+ * 分支语义（对齐 workflow-record-entry.classifyWorkflowRecordEntryData 的同构裁决——
+ * 该族已随 E28 拆除，此处保留历史判据溯源）：
  * - wrong-type：data 非对象（截断/半写）；
  * - missing-v：对象但 v 缺失（写点恒定写 v，缺失即形态损坏）；
  * - future-v：v 有值但不是当前版本（含类型漂移与已删的 v1 全量快照形态——旧形态

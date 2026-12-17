@@ -189,3 +189,103 @@ describe('T5: runtime 重连清理 ask-user pending（clearAllPending）', () =>
     teardown()
   })
 })
+
+// ======== 来源：use-connection-runtime-start-error.test.ts（RD-3#2 runtime 启动失败真因消费） ========
+// 并入理由：同 mock 面（../ws-client 单处 vi.mock，构造方式同款）+ 同 no-op dispatcher 注入；
+// 真因 message 的显示与落登记在壳层 App.vue（renderer 测试承载），本段只锁 core 状态转移。
+// it 层名与断言语义零改动。
+describe('RD-3#2：runtime 启动失败真因消费（状态转移）', () => {
+  let pullResult: string | null = null
+  /** 快照桩返回值（null = runtime 未启动 → 等待态；有值 → 连接） */
+  let snapshotResult: import('@taiji/shared').RuntimeTargetSnapshot | null = null
+
+  function makeRuntimeStartPorts(): ConnectionPorts {
+    return {
+      ipc: {
+        getRuntimeTargetSnapshot: vi.fn(async () => snapshotResult),
+        onRuntimePort: vi.fn(() => () => {}),
+        onRuntimeRestarting: vi.fn(() => () => {}),
+        onRuntimeFailed: vi.fn(() => () => {}),
+        onRuntimeError: (cb: (error: { message: string }) => void) => {
+          errorCb = cb
+          return () => {
+            errorCb = null
+          }
+        },
+        getRuntimeStartError: async () => pullResult,
+        restartRuntime: vi.fn().mockResolvedValue(undefined),
+      },
+      visibility: {
+        isVisible: () => true,
+        onVisibilityChange: () => () => {},
+      },
+      env: { isMock: false, isDev: false },
+      effects: {},
+      t: (key: string) => `[${key}]`,
+      onRuntimeUnavailable: vi.fn(),
+    }
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockStateRef = ref('disconnected')
+    errorCb = null
+    pullResult = null
+    snapshotResult = null
+    const ports = makeRuntimeStartPorts()
+    setConnectionPorts(ports)
+    // dispatcher 预装 no-op（对齐 clear-pending：route-inbound defaultPorts 不参与）
+    ensureDispatcher(ports, () => {})
+  })
+
+  it('推送到达（disconnected）→ setFailed 短路徒劳自动重连', async () => {
+    const { init, teardown } = useConnection()
+    await init()
+    expect(errorCb).not.toBeNull()
+
+    errorCb!({ message: 'Runtime binary not found' })
+    expect(mockStateRef.value).toBe('failed')
+    teardown()
+  })
+
+  it('推送到达但已 connected → 不置态（waitForHealth 超时但 runtime 存活的误伤防护）', async () => {
+    const { init, teardown } = useConnection()
+    await init()
+    expect(errorCb).not.toBeNull()
+
+    mockStateRef.value = 'connected'
+    errorCb!({ message: 'waitForHealth timeout' })
+    expect(mockStateRef.value).toBe('connected')
+    teardown()
+  })
+
+  it('init 拉取有失败记录（boot 竞态丢推送）→ setFailed 短路且不发起连接', async () => {
+    pullResult = 'EADDRINUSE: port 3310 already occupied'
+    const { init, teardown } = useConnection()
+    await init()
+
+    expect(mockStateRef.value).toBe('failed')
+    // 短路 = 不再对 fallback 端口发起徒劳 WS 连接（main 不会自动重试，重连必不可能成功）
+    expect(mockConnect).not.toHaveBeenCalled()
+    teardown()
+  })
+
+  it('init 拉取无记录 → 正常快照拉取 + 连接（不短路）', async () => {
+    snapshotResult = { seq: 1, runtimeId: 'rt-1', port: 4000, token: 'tok-1' }
+    const { init, teardown } = useConnection()
+    await init()
+
+    expect(mockStateRef.value).not.toBe('failed')
+    expect(mockConnect).toHaveBeenCalledWith('ws://localhost:4000', { auth: 'token', token: 'tok-1' })
+    teardown()
+  })
+
+  it('teardown 卸载 onRuntimeError 监听（与安装配对，重挂可再次安装）', async () => {
+    const { init, teardown } = useConnection()
+    await init()
+    expect(errorCb).not.toBeNull()
+
+    teardown()
+    expect(errorCb).toBeNull()
+  })
+});

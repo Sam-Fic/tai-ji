@@ -48,7 +48,7 @@ import type {
   ProbeReport,
   SessionView,
 } from "../types.ts";
-import type { EnginePort, EngineRunResult, RunContext } from "../port.ts";
+import type { EnginePort, EngineRunResult, EngineRunContext } from "../port.ts";
 import type { AgentOutcome } from "@zhushanwen/subagent-engine-sdk";
 import type { AgentCallOpts } from "../../../shared/agent-call-types.ts";
 
@@ -92,7 +92,7 @@ class FakeWindowEnginePort implements EnginePort {
   async probe(): Promise<ProbeReport> {
     return { ok: true, engineVersion: "fake-1", checks: [{ name: "invocation", ok: true }] };
   }
-  run(_task: Parameters<EnginePort["run"]>[0], _ctx: RunContext): Promise<EngineRunResult> {
+  run(_task: Parameters<EnginePort["run"]>[0], _ctx: EngineRunContext): Promise<EngineRunResult> {
     const outcome: AgentOutcome = { content: "", engineId: this.id };
     return Promise.resolve({
       handle: { data: { v: 1, engineId: this.id, sessionRef: {}, adapterVersion: "fake" } },
@@ -383,7 +383,7 @@ function makeFakeEngine(id: string, probeOk: boolean): EnginePort {
               error: { code: "engine_probe_failed", recovery: "reinstall the engine binary and retry the probe" },
             } satisfies ProbeReport,
       ),
-    run: (_t: AgentCallOpts, _c: RunContext) => Promise.reject(new Error("fake: run not implemented")),
+    run: (_t: AgentCallOpts, _c: EngineRunContext) => Promise.reject(new Error("fake: run not implemented")),
     read: (_h: Parameters<EnginePort["read"]>[0]): Promise<SessionView> =>
       Promise.resolve({ engineId: id, turns: [], source: "outcome-only" }),
   };

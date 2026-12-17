@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>远程目录浏览器 · DirectoryBrowserDialog demo</title>
+<style>
+  /* ── 太极纯灰 · 暗色族 tokens（对齐 style.css :root）── */
+  :root {
+    --bg-stage: #111114;
+    --bg: #242428;
+    --bg-elevated: #323236;
+    --bg-input: #1d1d20;
+    --bg-card: #2d2d30;
+    --border: rgba(255,255,255,0.07);
+    --border-strong: rgba(255,255,255,0.13);
+    --neutral-fg: #e6e6e6;
+    --neutral-fg-2: #d2d2d2;
+    --neutral-mid: #949494;
+    --neutral-faint: #525257;
+    --accent: #7fb89c;
+    --accent-hover: #92c7ae;
+    --accent-fg: #152019;
+    --accent-soft: rgba(127,184,156,0.10);
+    --danger: #bf6b6b;
+    --danger-text: #d9a0a0;
+    --shadow-2: 0 8px 24px rgba(0,0,0,0.4);
+    --radius-xs: 4px; --radius-sm: 6px; --radius: 8px; --radius-card: 12px;
+    --font: -apple-system, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html,body { height:100%; }
+  body {
+    font-family: var(--font); background: var(--bg-stage); color: var(--neutral-fg);
+    font-size: 14px; line-height: 1.5; overflow: hidden;
+  }
+  button { font-family: inherit; border:none; background:none; color:inherit; cursor:pointer; }
+  input { font-family: inherit; }
+  ::-webkit-scrollbar { width:8px; height:8px; }
+  ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius:4px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+
+  /* ── 页面骨架：模拟 landing 场景 ── */
+  .page { height:100%; display:flex; flex-direction:column; align-items:center; padding-top:36px; gap:14px; }
+  .demo-hint { font-size:12px; color:var(--neutral-mid); display:flex; gap:14px; align-items:center; }
+  .demo-hint b { color: var(--neutral-fg-2); font-weight:500; }
+  .demo-hint .kbd {
+    font-family:var(--mono); font-size:11px; color:var(--neutral-fg-2);
+    background:var(--bg-card); border:1px solid var(--border-strong); border-radius:4px; padding:1px 6px;
+  }
+
+  /* landing 卡片 + composer 轮廓（营造真实场景） */
+  .landing-card {
+    width: 620px; background: var(--bg); border:1px solid var(--border);
+    border-radius: var(--radius-card); padding: 18px 18px 16px; box-shadow: var(--shadow-2);
+  }
+  .meta-row { display:flex; align-items:center; gap:8px; margin-bottom:14px; }
+  .composer {
+    background: var(--bg-input); border:1px solid var(--border); border-radius: var(--radius);
+    padding: 12px 14px; color: var(--neutral-faint); font-size:13px;
+  }
+
+  /* 目录 chip（PopoverTrigger） */
+  .chip {
+    display:inline-flex; align-items:center; gap:6px; font-size:12px;
+    color: var(--neutral-fg-2); background: var(--bg-card);
+    border:1px solid var(--border-strong); border-radius: 999px; padding: 4px 10px;
+    transition: background .15s;
+  }
+  .chip:hover { background: var(--bg-elevated); }
+  .chip .host-badge {
+    display:inline-flex; align-items:center; gap:4px; font-size:10.5px; color:var(--accent);
+    background: var(--accent-soft); border-radius:999px; padding:1px 7px;
+  }
+  .chip .host-badge::before { content:""; width:5px; height:5px; border-radius:50%; background:var(--accent); }
+  .chip svg { width:13px; height:13px; stroke: var(--neutral-mid); }
+  .chip.selected svg { stroke: var(--accent); }
+  .chip.selected { border-color: rgba(127,184,156,0.4); }
+
+  /* ── Popover（现有 DirSelectPopover 简化还原）── */
+  .popover {
+    position:absolute; z-index:50; width:320px; background:var(--bg);
+    border:1px solid var(--border); border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-2); padding:6px; display:none;
+  }
+  .popover.open { display:block; }
+  .pop-search {
+    width:100%; background:var(--bg-input); border:1px solid var(--border);
+    border-radius:var(--radius-sm); padding:6px 10px; font-size:12.5px; color:var(--neutral-fg);
+    outline:none; margin-bottom:4px;
+  }
+  .pop-search:focus { border-color: var(--border-strong); }
+  .pop-label { font-size:10.5px; color:var(--neutral-faint); padding:6px 8px 3px; }
+  .pop-item {
+    display:flex; align-items:center; gap:8px; width:100%; text-align:left;
+    padding:7px 8px; border-radius:var(--radius-xs); font-size:12.5px; color:var(--neutral-fg-2);
+  }
+  .pop-item:hover { background: var(--bg-card); }
+  .pop-item svg { width:14px; height:14px; stroke:var(--neutral-mid); flex:none; }
+  .pop-item .sub { color:var(--neutral-faint); font-size:11px; margin-left:auto; font-family:var(--mono); }
+  .pop-action {
+    display:flex; align-items:center; gap:8px; width:100%; text-align:left;
+    padding:8px; border-radius:var(--radius-xs); font-size:12.5px; color:var(--neutral-fg);
+    border-top:1px solid var(--border); margin-top:4px; border-radius:0 0 var(--radius-xs) var(--radius-xs);
+  }
+  .pop-action:hover { background: var(--bg-card); }
+  .pop-action svg { width:14px; height:14px; stroke:var(--neutral-mid); }
+  .pop-action .arrow { margin-left:auto; }
+
+  /* ── 对话框 overlay ── */
+  .overlay {
+    position:fixed; inset:0; z-index:100; background: rgba(0,0,0,0.45);
+    display:none; align-items:center; justify-content:center;
+  }
+  .overlay.open { display:flex; }
+  .dialog {
+    width: 600px; background: var(--bg); border:1px solid var(--border);
+    border-radius: var(--radius-card); box-shadow: var(--shadow-2);
+    display:flex; flex-direction:column; overflow:hidden;
+    animation: pop-in .16s ease-out;
+  }
+  @keyframes pop-in { from { transform: scale(.97) translateY(6px); opacity:0; } to { transform:none; opacity:1; } }
+
+  .dlg-head {
+    display:flex; align-items:center; gap:10px; padding:14px 16px 12px;
+    border-bottom:1px solid var(--border);
+  }
+  .dlg-head svg.title-ic { width:16px; height:16px; stroke:var(--neutral-mid); }
+  .dlg-title { font-size:14px; font-weight:600; color:var(--neutral-fg); }
+  .dlg-host {
+    display:inline-flex; align-items:center; gap:5px; font-size:11px; color:var(--accent);
+    background:var(--accent-soft); border-radius:999px; padding:2px 9px; font-family:var(--mono);
+  }
+  .dlg-host::before { content:""; width:5px; height:5px; border-radius:50%; background:var(--accent); }
+  .dlg-close { margin-left:auto; padding:4px; border-radius:var(--radius-xs); display:flex; }
+  .dlg-close:hover { background:var(--bg-card); }
+  .dlg-close svg { width:15px; height:15px; stroke:var(--neutral-mid); }
+
+  /* 面包屑 */
+  .crumbs { display:flex; align-items:center; gap:2px; padding:10px 16px 8px; flex-wrap:wrap; font-size:12px; }
+  .crumb {
+    padding:3px 7px; border-radius:var(--radius-xs); color:var(--neutral-mid); font-family:var(--mono); font-size:11.5px;
+  }
+  .crumb:hover { background:var(--bg-card); color:var(--neutral-fg); }
+  .crumb.current { color:var(--neutral-fg); font-weight:600; }
+  .crumb.current:hover { background:none; }
+  .crumb-sep { color:var(--neutral-faint); font-size:11px; padding:0 1px; }
+
+  /* 快捷行 */
+  .quick-row { display:flex; gap:6px; padding:0 16px 10px; flex-wrap:wrap; }
+  .quick-chip {
+    display:inline-flex; align-items:center; gap:5px; font-size:11.5px; color:var(--neutral-fg-2);
+    background:var(--bg-card); border:1px solid var(--border); border-radius:999px; padding:3px 10px;
+  }
+  .quick-chip:hover { border-color:var(--border-strong); background:var(--bg-elevated); }
+  .quick-chip svg { width:12px; height:12px; stroke:var(--neutral-mid); }
+  .quick-chip.recent svg { stroke: var(--accent); }
+
+  /* 路径输入 */
+  .path-row { display:flex; align-items:center; gap:8px; padding:0 16px 10px; }
+  .up-btn {
+    flex:none; display:flex; align-items:center; justify-content:center; padding:5px;
+    border:1px solid var(--border); border-radius:var(--radius-sm); background:var(--bg-card);
+  }
+  .up-btn:hover:not(:disabled) { background:var(--bg-elevated); border-color:var(--border-strong); }
+  .up-btn:disabled { opacity:.35; cursor:default; }
+  .up-btn svg { width:14px; height:14px; stroke:var(--neutral-mid); }
+  .path-host {
+    flex:none; font-family:var(--mono); font-size:11px; color:var(--neutral-mid);
+    background:var(--bg-input); border:1px solid var(--border); border-radius:var(--radius-sm); padding:5px 9px;
+  }
+  .path-input {
+    flex:1; background:var(--bg-input); border:1px solid var(--border); border-radius:var(--radius-sm);
+    padding:5px 10px; font-size:12px; font-family:var(--mono); color:var(--neutral-fg); outline:none;
+  }
+  .path-input:focus { border-color: var(--accent); }
+
+  /* 目录列表 */
+  .list-wrap {
+    margin: 0 10px; border:1px solid var(--border); border-radius:var(--radius-sm);
+    background: var(--bg-input); height: 300px; overflow-y:auto; position:relative;
+  }
+  .dir-row {
+    display:flex; align-items:center; gap:9px; width:100%; text-align:left;
+    padding:7px 12px; font-size:12.5px; color:var(--neutral-fg-2);
+  }
+  .dir-row:hover { background: var(--bg-card); }
+  .dir-row svg { width:15px; height:15px; flex:none; }
+  .dir-row .ic-dir { stroke: var(--accent); fill:none; }
+  .dir-row.hidden-item { color: var(--neutral-mid); }
+  .dir-row.hidden-item .name { font-family:var(--mono); font-size:12px; }
+  .dir-row.locked .ic-dir { stroke: var(--neutral-faint); }
+  .dir-row .name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .dir-row .mtime { margin-left:auto; flex:none; font-size:10.5px; color:var(--neutral-faint); font-family:var(--mono); }
+  .dir-row .go-arrow { flex:none; opacity:0; }
+  .dir-row:hover .go-arrow { opacity:1; }
+  .go-arrow svg { width:13px; height:13px; stroke:var(--neutral-mid); }
+  .list-empty { padding:40px 0; text-align:center; color:var(--neutral-faint); font-size:12px; }
+
+  /* 骨架加载 */
+  .skeleton { padding:6px 12px; }
+  .sk-row { display:flex; align-items:center; gap:9px; padding:7px 0; }
+  .sk-ic, .sk-line { background: linear-gradient(90deg, var(--bg-card) 25%, var(--bg-elevated) 50%, var(--bg-card) 75%); background-size:200% 100%; animation: shimmer 1.1s infinite; border-radius:4px; }
+  .sk-ic { width:15px; height:15px; }
+  .sk-line { height:11px; }
+  @keyframes shimmer { from { background-position:200% 0; } to { background-position:-200% 0; } }
+
+  /* 错误条 */
+  .err-bar {
+    display:flex; align-items:center; gap:8px; margin:8px 16px 0; padding:8px 12px;
+    background: rgba(191,107,107,0.10); border:1px solid rgba(191,107,107,0.35);
+    border-radius:var(--radius-sm); font-size:12px; color:var(--danger-text);
+  }
+  .err-bar svg { width:14px; height:14px; stroke:var(--danger); flex:none; }
+  .err-bar button { margin-left:auto; font-size:11.5px; color:var(--danger-text); text-decoration:underline; }
+
+  /* 底部栏 */
+  .dlg-foot { display:flex; align-items:center; gap:10px; padding:12px 16px 14px; border-top:1px solid var(--border); margin-top:10px; }
+  .sel-label { font-size:11px; color:var(--neutral-mid); flex:none; }
+  .sel-path {
+    flex:1; font-family:var(--mono); font-size:11.5px; color:var(--accent);
+    background:var(--accent-soft); border:1px solid rgba(127,184,156,0.25);
+    border-radius:var(--radius-sm); padding:5px 10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+  .btn { border-radius:var(--radius); font-size:12.5px; padding:6px 14px; transition: background .15s; flex:none; }
+  .btn-ghost { color:var(--neutral-fg-2); }
+  .btn-ghost:hover { background:var(--bg-card); }
+  .btn-primary { background:var(--accent); color:var(--accent-fg); font-weight:600; }
+  .btn-primary:hover { background:var(--accent-hover); }
+
+  /* toast */
+  .toast {
+    position:fixed; left:50%; bottom:34px; transform:translateX(-50%) translateY(20px);
+    background:var(--bg-elevated); border:1px solid var(--border-strong); border-radius:var(--radius);
+    padding:9px 16px; font-size:12.5px; color:var(--neutral-fg); box-shadow:var(--shadow-2);
+    opacity:0; pointer-events:none; transition: all .25s ease; z-index:200;
+    display:flex; align-items:center; gap:8px;
+  }
+  .toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
+  .toast svg { width:14px; height:14px; stroke:var(--accent); }
+
+  /* 底部设计注记 */
+  .notes {
+    position:fixed; right:16px; bottom:16px; width:264px; z-index:10;
+    background:var(--bg-card); border:1px solid var(--border); border-radius:var(--radius-sm);
+    font-size:11px; color:var(--neutral-mid); overflow:hidden;
+  }
+  .notes summary { padding:8px 12px; cursor:pointer; color:var(--neutral-fg-2); font-size:11.5px; user-select:none; }
+  .notes ul { padding:2px 12px 10px 26px; display:flex; flex-direction:column; gap:4px; }
+  .notes code { font-family:var(--mono); font-size:10.5px; color:var(--accent); background:var(--bg-input); padding:0 4px; border-radius:3px; }
+</style>
+</head>
+<body>
+
+<div class="page">
+  <div class="demo-hint">
+    <span><b>交互流</b>：点击目录 chip → 最近列表面板 → 点「打开文件夹」→ 弹出<b>主机目录浏览器</b>（远程模式，不再弹客户端 Finder）</span>
+    <span class="kbd">Esc 关闭</span>
+  </div>
+
+  <div class="landing-card" style="position:relative">
+    <div class="meta-row">
+      <button class="chip" id="dirChip" data-testid="chip-directory">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+        <span id="chipLabel">最近 · tai-ji</span>
+        <span class="host-badge">dev-box-01</span>
+      </button>
+    </div>
+    <div class="composer">描述你的任务…（composer 轮廓，仅示意）</div>
+
+    <!-- DirSelectPopover 简化还原 -->
+    <div class="popover" id="dirPopover" data-testid="dir-select-popover" style="top:66px; left:18px;">
+      <input class="pop-search" placeholder="搜索最近工作区…" />
+      <div class="pop-label">已固定</div>
+      <button class="pop-item">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+        tai-ji<span class="sub">projects</span>
+      </button>
+      <div class="pop-label">最近</div>
+      <button class="pop-item" data-cwd="/home/zhushanwen/projects/zsw-skills">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+        zsw-skills<span class="sub">projects</span>
+      </button>
+      <button class="pop-item" data-cwd="/home/zhushanwen/projects/useful-dev-tools">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+        useful-dev-tools<span class="sub">projects</span>
+      </button>
+      <button class="pop-action" id="openBrowserBtn" data-testid="open-folder-action">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="m16 13 3-3-3-3"/><path d="M4 16v-3a2 2 0 0 1 2-2h13"/></svg>
+        打开文件夹（浏览主机…）
+        <svg class="arrow" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:13px;stroke:var(--neutral-faint)"><path d="m9 18 6-6-6-6"/></svg>
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- 远程目录浏览器对话框 -->
+<div class="overlay" id="browserOverlay" data-testid="directory-browser">
+  <div class="dialog" role="dialog" aria-label="浏览主机目录">
+    <div class="dlg-head">
+      <svg class="title-ic" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="m16 13 3-3-3-3"/><path d="M4 16v-3a2 2 0 0 1 2-2h13"/></svg>
+      <span class="dlg-title">浏览主机目录</span>
+      <span class="dlg-host" data-testid="browser-host">dev-box-01</span>
+      <button class="dlg-close" id="dlgClose">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+
+    <div class="crumbs" id="crumbs"></div>
+
+    <div class="quick-row">
+      <button class="quick-chip" data-jump="/home/zhushanwen">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        主目录
+      </button>
+      <button class="quick-chip" data-jump="/srv/taiji-workspaces">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+        默认会话目录
+      </button>
+      <button class="quick-chip recent" data-jump="/home/zhushanwen/projects/tai-ji">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+        tai-ji
+      </button>
+    </div>
+
+    <div class="path-row">
+      <button class="up-btn" id="upBtn" title="返回上级（向上）" data-testid="dir-up">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>
+      </button>
+      <span class="path-host">dev-box-01:</span>
+      <input class="path-input" id="pathInput" spellcheck="false" placeholder="输入绝对路径，回车跳转" />
+    </div>
+
+    <div id="errSlot"></div>
+
+    <div class="list-wrap" id="listWrap"></div>
+
+    <div class="dlg-foot">
+      <span class="sel-label">将打开</span>
+      <span class="sel-path" id="selPath" data-testid="selected-path">/home/zhushanwen/projects</span>
+      <button class="btn btn-ghost" id="btnCancel">取消</button>
+      <button class="btn btn-primary" id="btnConfirm" data-testid="confirm-dir">选择此目录</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast">
+  <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.801 10A10 10 0 1 1 17 3.335"/><path d="m9 11 3 3L22 4"/></svg>
+  <span id="toastText"></span>
+</div>
+
+<details class="notes">
+  <summary>设计注记（对应真实实现）</summary>
+  <ul>
+    <li>协议面：<code>file.listDir { path }</code>，runtime 复用 <code>fs-executor.listDir</code></li>
+    <li>分流判据：快照 <code>mode === 'remote-proxy'</code></li>
+    <li>快捷来源：远程 home / <code>workspace.defaultSessionDir</code> / <code>workspace.listRecent</code></li>
+    <li>点淡色行 = 隐藏目录（.git 等）；/root 演示无权限错误态</li>
+    <li>选中即「当前所在目录」，与 VS Code 打开文件夹语义一致</li>
+  </ul>
+</details>
+
+<script>
+// ── 模拟远程主机文件树（file.listDir 的 mock）──
+const TREE = {
+  '/': ['home','opt','etc','srv','var','tmp'],
+  '/home': ['zhushanwen'],
+  '/home/zhushanwen': ['projects','documents','downloads','.ssh','.config'],
+  '/home/zhushanwen/projects': ['tai-ji','zsw-skills','useful-dev-tools','archived'],
+  '/home/zhushanwen/projects/tai-ji': ['packages','apps','extensions','docs','scripts','.git','node_modules'],
+  '/home/zhushanwen/projects/zsw-skills': ['skills','agents','.git'],
+  '/home/zhushanwen/projects/useful-dev-tools': ['claude-code-tool','.git'],
+  '/home/zhushanwen/projects/archived': [],
+  '/srv': ['taiji-workspaces'],
+  '/srv/taiji-workspaces': ['main','dev-0.13.12'],
+  '/opt': ['homebrew'],
+  '/etc': ['nginx','systemd'],
+  '/var': ['log'],
+  '/tmp': [],
+  '/root': null, // 无权限 → 错误态
+  '/home/zhushanwen/documents': ['screenshots'],
+  '/home/zhushanwen/downloads': [],
+  '/home/zhushanwen/.ssh': null, // 锁定不可读
+}
+const HIDDEN = new Set(['.git','.ssh','.config','node_modules'])
+const LOCKED = new Set(['.ssh'])
+const MTIME = () => {
+  const d = new Date(Date.now() - Math.random()*90*86400e3)
+  return `${d.getMonth()+1}/${String(d.getDate()).padStart(2,'0')}`
+}
+
+const $ = id => document.getElementById(id)
+let current = '/home/zhushanwen/projects'
+let popoverOpen = false
+
+// chip / popover 开合
+$('dirChip').addEventListener('click', e => {
+  e.stopPropagation()
+  popoverOpen = !popoverOpen
+  $('dirPopover').classList.toggle('open', popoverOpen)
+})
+document.addEventListener('click', e => {
+  if (popoverOpen && !e.target.closest('#dirPopover') && !e.target.closest('#dirChip')) {
+    popoverOpen = false; $('dirPopover').classList.remove('open')
+  }
+})
+document.querySelectorAll('.pop-item[data-cwd]').forEach(b => b.addEventListener('click', () => {
+  selectDir(b.dataset.cwd, false)
+}))
+
+// 打开浏览器对话框
+$('openBrowserBtn').addEventListener('click', () => {
+  popoverOpen = false; $('dirPopover').classList.remove('open')
+  $('browserOverlay').classList.add('open')
+  navigate(current)
+})
+$('dlgClose').addEventListener('click', closeBrowser)
+$('btnCancel').addEventListener('click', closeBrowser)
+$('browserOverlay').addEventListener('click', e => { if (e.target === $('browserOverlay')) closeBrowser() })
+function closeBrowser(){ $('browserOverlay').classList.remove('open') }
+
+// 快捷跳转
+document.querySelectorAll('.quick-chip').forEach(b => b.addEventListener('click', () => navigate(b.dataset.jump)))
+
+// 路径输入跳转（支持 ~ 展开，模拟 runtime expandHome）
+$('pathInput').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return
+  let p = $('pathInput').value.trim()
+  if (p.startsWith('~')) p = '/home/zhushanwen' + p.slice(1)
+  if (p && !p.startsWith('/')) p = current.replace(/\/$/,'') + '/' + p
+  navigate(p || '/')
+})
+
+// 向上按钮：返回上级，根目录禁用
+$('upBtn').addEventListener('click', () => { if (current !== '/') navigate(parentOf(current)) })
+
+// 导航 + 渲染
+function navigate(path) {
+  renderLoading()
+  $('errSlot').innerHTML = ''
+  setTimeout(() => { // 模拟远程 RPC 往返
+    const entries = TREE[path]
+    if (entries === null) { renderError(path); return }
+    if (entries === undefined) { renderError(path, '目录不存在'); return }
+    current = path
+    $('upBtn').disabled = current === '/'
+    $('pathInput').value = path
+    $('selPath').textContent = path
+    renderCrumbs(path)
+    renderList(path, entries)
+  }, 180)
+}
+
+function renderLoading() {
+  $('listWrap').innerHTML = `<div class="skeleton">${Array.from({length:7},() =>
+    `<div class="sk-row"><div class="sk-ic"></div><div class="sk-line" style="width:${60+Math.random()*30}%"></div></div>`).join('')}</div>`
+}
+
+function renderCrumbs(path) {
+  const parts = path.split('/').filter(Boolean)
+  let html = `<button class="crumb" data-p="/">/</button>`
+  let acc = ''
+  parts.forEach((seg,i) => {
+    acc += '/' + seg
+    const isLast = i === parts.length - 1
+    html += `<span class="crumb-sep">›</span><button class="crumb${isLast?' current':''}" data-p="${acc}">${seg}</button>`
+  })
+  $('crumbs').innerHTML = html
+  $('crumbs').querySelectorAll('.crumb').forEach(b => b.addEventListener('click', () => navigate(b.dataset.p)))
+}
+
+function renderList(path, entries) {
+  if (!entries.length) { $('listWrap').innerHTML = `<div class="list-empty">空目录</div>`; return }
+  const sorted = [...entries].sort((a,b) => (HIDDEN.has(a)?1:0)-(HIDDEN.has(b)?1:0) || a.localeCompare(b))
+  $('listWrap').innerHTML = sorted.map(name => {
+    const hidden = HIDDEN.has(name), locked = LOCKED.has(name)
+    return `<button class="dir-row${hidden?' hidden-item':''}${locked?' locked':''}" data-n="${name}" data-testid="dir-row">
+      <svg class="ic-dir" viewBox="0 0 24 24" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+      <span class="name">${name}</span>
+      <span class="mtime">${hidden ? '' : MTIME()}</span>
+      <span class="go-arrow"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></span>
+    </button>`
+  }).join('')
+  $('listWrap').querySelectorAll('.dir-row').forEach(b => b.addEventListener('click', () => {
+    navigate((path === '/' ? '' : path) + '/' + b.dataset.n)
+  }))
+}
+
+function renderError(path, msg) {
+  const text = msg || '权限不足，无法读取该目录'
+  $('errSlot').innerHTML = `<div class="err-bar" data-testid="dir-error">
+    <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>
+    <span>${path} — ${text}</span>
+    <button id="errBack">返回上级</button>
+  </div>`
+  $('listWrap').innerHTML = `<div class="list-empty"></div>`
+  $('selPath').textContent = '—'
+  $('errBack').addEventListener('click', () => navigate(parentOf(path)))
+}
+
+function parentOf(p) {
+  const parts = p.split('/').filter(Boolean)
+  parts.pop()
+  return '/' + parts.join('/')
+}
+
+// 确认选择
+$('btnConfirm').addEventListener('click', () => {
+  selectDir(current, true)
+  closeBrowser()
+})
+function selectDir(cwd, fromBrowser) {
+  $('chipLabel').textContent = cwd.split('/').filter(Boolean).pop() || '/'
+  $('dirChip').classList.add('selected')
+  showToast(fromBrowser ? `已选择主机目录 ${cwd}` : `已选择 ${cwd}`)
+}
+let toastTimer
+function showToast(text) {
+  $('toastText').textContent = text
+  $('toast').classList.add('show')
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => $('toast').classList.remove('show'), 2400)
+}
+
+// Esc 关闭
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    if ($('browserOverlay').classList.contains('open')) closeBrowser()
+    else if (popoverOpen) { popoverOpen = false; $('dirPopover').classList.remove('open') }
+  }
+})
+</script>
+</body>
+</html>

@@ -9,8 +9,8 @@
  *   - 宿主侧：packages/renderer lib/subagent-bucket.ts（badge 计数 / streaming 判定
  *     / SubagentTab 失败展示），经 re-export 同源消费。
  *
- * 入参类型 = 两侧 SubagentRecord 的共持形状子集（@taiji/shared 与
- * @zhushanwen/subagent-core 各持一份 record 类型，本包零运行时依赖、不 import 任何
+ * 入参类型 = 两侧 record 类型的共持形状子集（@taiji/shared `SubagentRecord` 与
+ * @zhushanwen/subagent-core `SubagentRecordView` 各持一份，本包零运行时依赖、不 import 任何
  * 一侧词表）；status/stopReason 词表纪律（扩值评估、编译锁）仍归两侧 record 类型
  * 所在包，本模块只锚判据逻辑本体。
  */
@@ -25,8 +25,8 @@ export interface SubagentFailureLike { // oe-exempt:20261029:framework:SDK 判�
   kind: string
 }
 
-/** 三判据消费的最小字段面（两侧 SubagentRecord 形状子集；字段语义见判据注释）。 */
-export interface SubagentProjectionRecord { // oe-exempt:20261029:framework:SDK 判据入参契约——两侧 SubagentRecord 形状子集（零运行时依赖、不 import 两侧词表），消费方结构类型匹配、永不 implements
+/** 三判据消费的最小字段面（两侧 record 形状子集；字段语义见判据注释）。 */
+export interface SubagentProjectionRecord { // oe-exempt:20261029:framework:SDK 判据入参契约——两侧 record 形状子集（零运行时依赖、不 import 两侧词表），消费方结构类型匹配、永不 implements
   status: string
   stopReason?: string
   lastRound?: { failure?: SubagentFailureLike }
@@ -34,7 +34,7 @@ export interface SubagentProjectionRecord { // oe-exempt:20261029:framework:SDK 
 
 /**
  * 占用谓词（「正在跑」严格口径）：running 且无轮收条停因（「轮收条已写 = 本轮不在途」
- * 的等价信号——轮始清点族在翻 running 时清 stopReason，markRoundIdle 轮终写入停因，
+ * 的等价信号——轮始清点族在翻 running 时清 stopReason，settleRound 轮终写入停因，
  * 信号由 stopReason 字段承载）。带停因的 running（轮收条残留）不算占用。
  */
 export function isRunningProjection(record: SubagentProjectionRecord): boolean {

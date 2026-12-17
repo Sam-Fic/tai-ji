@@ -1215,7 +1215,9 @@ function mockContext(sessionService: unknown): SessionHandlerContext {
     reply: vi.fn(),
     sessionService: sessionService as ISessionService,
     nextPushId: vi.fn(() => 'push-1'),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
     broadcast: vi.fn(),
     invalidatePendingUiRequests: vi.fn(),
   }

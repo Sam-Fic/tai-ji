@@ -39,7 +39,9 @@
       "packages/extension-protocol/src/pending-entries.ts",
       "packages/extension-protocol/src/system-notices/**",
       "packages/extension-protocol/src/extensions/no-ask.ts",
-      "packages/extension-protocol/src/extensions/no-ask-git.ts"
+      "packages/extension-protocol/src/extensions/no-ask-git.ts",
+      "packages/extension-protocol/src/workflow-canvas/**",
+      "packages/extension-protocol/src/workflow-canvas-entry.ts"
     ],
     "core": [
       "packages/core/src/foundation/**",
@@ -112,13 +114,14 @@
     "packages/core/src/transport/mock/**",
     "packages/core/src/utils/__tests__/**",
     "packages/dom-core/src/**",
-    "packages/extension-protocol/src/core/**",
     "packages/extension-protocol/src/contracts/**",
+    "packages/extension-protocol/src/core/**",
     "packages/extension-protocol/src/extensions/ui-form/ui-form.test.ts",
     "packages/extension-protocol/src/helpers.test.ts",
     "packages/extension-protocol/src/integration-fs-bundle.test.ts",
     "packages/extension-protocol/src/pending-entries.test.ts",
     "packages/extension-protocol/src/system-notices/**",
+    "packages/extension-protocol/src/workflow-canvas/derive.test.ts",
     "packages/pi-rpc/src/__tests__/**",
     "packages/runtime/src/__tests__/crash-forensics-logger.test.ts",
     "packages/runtime/src/__tests__/infra/pi/entry-tree-builder.test.ts",
@@ -150,6 +153,7 @@
     "packages/shared/src/__tests__/crash-journal-schema.test.ts",
     "packages/shared/src/__tests__/display-name.test.ts",
     "packages/shared/src/__tests__/extension.test.ts",
+    "packages/shared/src/__tests__/ipc-endpoint.test.ts",
     "packages/shared/src/__tests__/log-keep-days.test.ts",
     "packages/shared/src/__tests__/paths.test.ts",
     "packages/shared/src/__tests__/pi-default-prompt.test.ts",
@@ -170,9 +174,7 @@
     "packages/ui/src/primitives/__tests__/skeleton.test.ts",
     "packages/ui/src/primitives/__tests__/status-dot.test.ts",
     "packages/ui/src/primitives/__tests__/status-pill.test.ts",
-    "packages/ui/src/primitives/popover/__tests__/PopoverContent.test.ts",
-    "packages/shared/src/__tests__/ipc-endpoint.test.ts",
-    "packages/extension-protocol/src/extensions/no-ask.test.ts"
+    "packages/ui/src/primitives/popover/__tests__/PopoverContent.test.ts"
   ],
   "sharedBy": {
     "packages/runtime/src/__tests__/rpc-client-bundle.test.ts": [
@@ -191,6 +193,12 @@
     "packages/runtime/test/rpc-client-args-bundle.test.ts": [
       "preset",
       "settings"
+    ],
+    "packages/core/src/transport/api/__tests__/errors.test.ts": [
+      "plugin",
+      "settings",
+      "worktree",
+      "uncategorized"
     ]
   },
   "contracts": [

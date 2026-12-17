@@ -6,9 +6,9 @@
 // 字段级扩展登记（接上文纪律——先改设计文档再扩接口）：
 //   - [R1 已实施 2026-08-30] EnginePort.dispose?()——引擎停机路径。权威源：
 //     docs/architecture/zcode-engine-appserver-resident.md §3.3 D6 / §3.4 不变量 4。
-//   - [R4 已实施 2026-08-30] RunContext.onHandleReady——运行中句柄回填通道
+//   - [R4 已实施 2026-08-30] EngineRunContext.onHandleReady——运行中句柄回填通道
 //     （同设计 §3.4 不变量 3：sessionRef 在 create 应答后经本回调送达编排层）。
-//     [池抽象降级 2026-09-13] 原 RunContext.poolKey 字段与 onPoolResolved 回调已删
+//     [池抽象降级 2026-09-13] 原 EngineRunContext.poolKey 字段与 onPoolResolved 回调已删
 //     （两引擎无池化实现，journal 固定落 engines/<id>/shared/，历史头部叙述见 git）。
 //   - [u-h2 已实施 2026-09-05] EnginePort.validateModel?()——派发同步期 model 校验侧
 //     （设计定案 D2-2）。
@@ -16,7 +16,7 @@
 //     快照侧自交付起 runtime 进程内零接线（引擎池活在 pi 进程），四段零调用链连同
 //     zcode 实现一并删除；引擎宿主迁入 runtime 侧时按 git 历史恢复。原设计权威源：
 //     docs/architecture/crash-forensics-and-watchdog.md §3.3 D5（zcode 侧注记）。
-//   - [已删除 2026-09-23 oe-audit] RunContext.onChildSpawned?——ChildProcess 全句柄注册
+//   - [已删除 2026-09-23 oe-audit] EngineRunContext.onChildSpawned?——ChildProcess 全句柄注册
 //     钩子零生产调用（引擎注册表只装 cli descriptor，RemoteEngine 不经协议传进程句柄；
 //     引擎侧唯一数据消费者只读 pid/killed 窄载荷），三处宿主侧死注册一并删除。生命周期
 //     谓词自 W6 起读协议镜像（childSpawned/childStateChanged，EngineClient）。
@@ -26,7 +26,7 @@
 //
 // 三个能力侧（D1；[H1 U6] interact 面已随 chat 域退役删除——续聊统一为新 run + resume）：
 //   run        —— 主语义：一次性 fire-to-completion 任务执行（会话形态续聊回合同走 run，
-//                 resume 锚点经 RunContext.resume 携带）；
+//                 resume 锚点经 EngineRunContext.resume 携带）；
 //   read       —— session 历史读取（D6 三级降级链）；
 //   probe      —— 探针（D7：二进制存在/版本解析/干跑校验）。
 // capabilities() 同步无副作用——「调用前拒绝」（D11 处置三级）的判据。
@@ -52,7 +52,7 @@ import type {
 } from "./types.ts";
 
 // ============================================================
-// RunContext（run 的运行期上下文）
+// EngineRunContext（run 的运行期上下文）
 // ============================================================
 
 /**
@@ -63,8 +63,8 @@ import type {
  * 常驻进程友好（D1）：onEvent 回调式（而非迭代器式）+ AbortSignal——引擎内部换常驻
  * server 实现（未来 driver host）时接口不动。
  */
-export interface RunContext {
-  /** = record.id（bg-N-xxx / run-N）——journal 文件名。 */
+export interface EngineRunContext {
+  /** = record.id（`sa-<uuid>`，生产源 record-access.ts 的 sa-${crypto.randomUUID()}）——journal 文件名。 */
   taskId: string;
   /** abort 分级入口（D1：引擎原生中断 → 公共杀链兜底）。 */
   signal?: AbortSignal;
@@ -133,7 +133,7 @@ export interface RunContext {
    */
   onHandleReady?: (partial: Pick<EngineHandleData, "sessionRef">) => void;
   /**
-   * [W3 v1.x → H1 U6 终态] 会话形态参数（协议 run.params.resume 的 RunContext
+   * [W3 v1.x → H1 U6 终态] 会话形态参数（协议 run.params.resume 的 EngineRunContext
    * 承载位，键已随 U6 键切换从 `chat` 泛化为 `resume`）：
    *   - recordId：core 预建 record 的关联键（引擎据此上报 childSpawned/childStateChanged
    *     的 record 键形态与 handle 锚定）——会话形态回合（message 续聊回合，task.conversation
@@ -195,7 +195,7 @@ export interface EnginePort {
   /** D1 主语义：fire-to-completion。[D6 合流] task = AgentCallOpts（单一任务形状，
    *  原 AgentTaskSpec 已并入——字段裁定见 orchestration/models/types.ts）。会话形态
    *  续聊回合同走本方法（resume 锚点经 ctx.resume 携带，[H1 U6] interact 面退役）。 */
-  run(task: AgentCallOpts, ctx: RunContext): Promise<EngineRunResult>;
+  run(task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult>;
 
   /** D6 三级降级链：①引擎原生读取 → ②宿主 event journal（P2）→ ③outcome-only。 */
   read(handle: EngineHandle): Promise<SessionView>;
@@ -369,7 +369,7 @@ export function identityEnvelopeOf(record: {
   slug: string;
   startedAt: number;
   mode: ExecutionMode;
-}): RunContext["identity"] {
+}): EngineRunContext["identity"] {
   return {
     ...(record.slug !== "" ? { slug: record.slug } : {}),
     startedAt: record.startedAt,

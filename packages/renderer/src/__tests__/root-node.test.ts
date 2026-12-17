@@ -483,18 +483,17 @@ import { WORKFLOW_RUN_OUTCOME_LABELS } from '@taiji/shared'
 
 const sorted = (values: readonly string[]): string[] => [...values].sort()
 
-describe('中文显示名词表单源（[W2 D8] WORKFLOW_RUN_OUTCOME_LABELS 消费接线）', () => {
-  it('逐值显示名断言（[D2] 后：成功/失败/已取消/已超时/部分成功——shared 常量为唯一权威，消费方零翻译）', () => {
+describe('中文显示名词表单源（WORKFLOW_RUN_OUTCOME_LABELS 消费接线）', () => {
+  it('逐值显示名断言（四值终态词表：成功/失败/已取消/部分成功——shared 常量为唯一权威，消费方零翻译）', () => {
     expect(WORKFLOW_RUN_OUTCOME_LABELS.done).toBe('成功')
     expect(WORKFLOW_RUN_OUTCOME_LABELS.failed).toBe('失败')
     expect(WORKFLOW_RUN_OUTCOME_LABELS.cancelled).toBe('已取消')
-    expect(WORKFLOW_RUN_OUTCOME_LABELS.time_limited).toBe('已超时')
     expect(WORKFLOW_RUN_OUTCOME_LABELS.partially_succeeded).toBe('部分成功')
   })
 
-  it('「已取消」（主动）与「已超时」（预算超时）禁混用锚：显示名两两互异（[subagent-observability §3.3.8] 扩第五值后同锚）', () => {
+  it('显示名两两互异（[subagent-observability §3.3.8] 同锚，四值终态）', () => {
     const labels = Object.values(WORKFLOW_RUN_OUTCOME_LABELS)
-    expect(sorted(labels)).toEqual(sorted(['成功', '失败', '已取消', '已超时', '部分成功']))
+    expect(sorted(labels)).toEqual(sorted(['成功', '失败', '已取消', '部分成功']))
     expect(new Set(labels).size).toBe(labels.length)
   })
 })
@@ -710,12 +709,13 @@ describe('FG5 chat store 块类型扩展', () => {
     expect(store.getMessages('s1')).toHaveLength(2)
   })
 
-  it('hydrate 深拷贝：外部突变不污染 store', () => {
+  it('hydrate 引用透传：分区消息与传入历史引用恒等（H1/C1 无冗余克隆）', () => {
     const store = useChatStore()
     const history = [userMsg('u1', '原内容')]
     store.hydrate('s1', history)
-    history[0].content = '改了'
-    expect(store.getMessages('s1')[0].content).toBe('原内容')
+    // 消息对象引用透传（缓存截断未改写）：切换/重入时历史消息引用不变，virtua 行级复用成立。
+    // 生产侧所有消息变更是 copy-on-write 新对象（reducer 契约），不存在原地 mutate 形态。
+    expect(store.getMessages('s1')[0]).toBe(history[0])
   })
 
   it('applyMessageEvent 处理 thinking 块（start + delta）', () => {

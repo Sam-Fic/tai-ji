@@ -26,10 +26,12 @@ import {
   REASON_FALLBACK_ERROR_TEXT,
   type MessagesRef,
 } from './mutations'
+import { isEvictedVirtualKey } from './lru'
 import { findLastAssistantIndex } from './chunk-processor'
 import type { FinalizeReason } from './store-types'
 import type { SessionOccupancyState } from './store'
 import { createInflightDedup } from '../../foundation/create-inflight-dedup'
+import { registerSessionEviction } from '../../foundation/use-session-scoped-state'
 import { randomUuid } from '../../utils/random-uuid'
 
 /**
@@ -145,6 +147,18 @@ interface SubagentChunkPartitionState {
   sealedMsgSeq: number
   /** [M3 D6] live 流降级标注（reply.degraded 透传）：true = 镜像已停止发布，内容以落盘为准 */
   degraded: boolean
+  /**
+   * [F17] 未物化增量链表（ADR-0205 同款 textChunks 思想的分区内部形态）：O(1) 追加，
+   * 批尾 flushPendingChunkAppend 单次 join 物化。
+   *
+   * 非空窗口按构造只存在于 buffer 回放循环的同步续体内：正常 chunk 路径逐条即时物化
+   * （对外可见性契约：messages ref 每 chunk 同步提交——store-merged.test.ts 在
+   * applySubagentStreamChunk 同步返回后断言 content，物化点不得移出本次调用）；只有
+   * 回放批内才攒批到循环尾统一物化，K 条回放 chunk 的「K 次数组浅拷 + K 次字符串
+   * 拼接 + K 次分区 ref 提交」收敛为 ≤ 1 次（边界推进提交照旧发生）。攒批中的增量
+   * 落在入 batch 时已确定的目标消息上（回放内边界推进前先 flush），语义与逐条等价。
+   */
+  pendingTextChunks: string[] | undefined
 }
 
 /** 工厂依赖注入接口：全部 refs + setter + helpers 由 store 装配，本模块不直连外部状态。
@@ -214,7 +228,20 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
     commitMessages(messages, virtualId, next)
   }
 
+  /**
+   * [prune-adversarial P-02-2] 已被 LRU 驱逐的虚拟分区不再经 chunk 通道静默重建：
+   * 三条驱逐路径（独立上限 evictVirtualPartitionsIfNeeded / 主会话 subagent 前缀联动 /
+   * agentcall 回调联动）删除分区时同步登记 evictedVirtualVids（lru.ts 单一事实源），
+   * 全部分区创建入口（本函数与 applySubagentStreamChunk / applySubagentStreamState /
+   * sealSubagentStream / markSubagentStreamDegraded）统一以 isEvictedVirtualKey 直调
+   * 拦截。缺拦截时驱动逐出后 messages 分区已删，下一条 chunk 到达 getOrCreate 以空
+   * 数组重建分区 + upsert 复活 messages（文本头段丢失），驱逐-复活可无限循环。丢弃后
+   * 流式内容按既有重开恢复链路（access 拉取 applySubagentEntries 灌流 + 失步拉取全量
+   * 回放）恢复，不靠 chunk 增量拼半截；重开灌流（applySubagentEntries / setMessages）
+   * 经 clearEvictedVirtualKey 解除登记，恢复正常写入。
+   */
   function applySubagentStreamDelta(virtualId: string, lines: string[]): void {
+    if (isEvictedVirtualKey(virtualId)) return // [P-02-2] 全量帧通道同拦：upsert 会以新 assistant 复活已驱逐分区
     const fullText = lines.join('\n')
     upsertStreamingAssistantText(virtualId, () => fullText)
   }
@@ -268,7 +295,7 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
   const pullDedup = createInflightDedup<SubagentStreamStateSnapshot>()
 
   function createChunkPartition(): SubagentChunkPartitionState {
-    return { msgSeq: 0, expectedDeltaSeq: 0, buffer: [], sealedMsgSeq: 0, degraded: false }
+    return { msgSeq: 0, expectedDeltaSeq: 0, buffer: [], sealedMsgSeq: 0, degraded: false, pendingTextChunks: undefined }
   }
 
   /** 写分区 degraded 位（仅翻转时 bump 版本——读口依赖此版本建立响应式追踪）。 */
@@ -332,13 +359,27 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
   }
 
   /**
+   * [F17] 攒批增量的批尾物化：pending 链表非空时单次 join 后走同一 appendSubagentStreamText
+   * 提交（单次数组浅拷 + 单次字符串物化 + 单次分区 ref 提交）。空 pending 是零成本 no-op。
+   */
+  function flushPendingChunkAppend(virtualId: string, state: SubagentChunkPartitionState): void {
+    const pending = state.pendingTextChunks
+    if (pending === undefined || pending.length === 0) return
+    state.pendingTextChunks = undefined
+    appendSubagentStreamText(virtualId, pending.join(''))
+  }
+
+  /**
    * chunk 处理（chunk 入口与 buffer 回放共用的单一管线，§4.3 优先序，先边界后序号）：
    * 1. msgSeq 边界推进（> 当前）：重置 expectedDeltaSeq = 0、丢弃旧 buffer、开新 streaming
    *    消息（旧消息已随 message_end 经 entry 权威定稿，缓冲残留不再有意义）；跨多条消息的
-   *    前向跳号同理——中间消息的全文由 entry 链承载，无需逐条推进。
+   *    前向跳号同理——中间消息的全文由 entry 链承载，无需逐条推进。边界推进前先物化攒批
+   *    中归属旧消息的增量（批内先至 chunk 已入旧消息实体）。
    *    msgSeq < 当前 → 陈旧 chunk 丢弃（理由见方法尾注）。
-   * 2. deltaSeq == expected → 追加，expected++。
-   * 3. deltaSeq > expected → 失步：入 buffer，发起拉取（同 record 在途去重由 pullDedup 承接）。
+   * 2. deltaSeq == expected → 追加，expected++。[F17] batchAppend（回放批）时 O(1) 入
+   *    pending 链表，批尾统一物化；非批路径逐条即时物化（同步可见性契约，见分区注释）。
+   * 3. deltaSeq > expected → 失步：先物化已攒增量（失步 chunk 不上屏语义不变），入 buffer，
+   *    发起拉取（同 record 在途去重由 pullDedup 承接）。
    * 4. deltaSeq < expected → 已含于最近一次拉取结果，丢弃。
    *
    * [msgSeq < 当前丢弃的理由]（设计 §4.3 第 1 步同文登记）与拉取响应分支 1/2 的陈旧
@@ -347,10 +388,11 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
    * 设计不变量「单条 WS 连接内广播有序」（§4.3）下正常 chunk 流只出现前向序号，该分支
    * 不改变任何可达形态的行为。
    */
-  function processSubagentStreamChunk(virtualId: string, recordId: string, state: SubagentChunkPartitionState, chunk: SubagentStreamChunk): void {
+  function processSubagentStreamChunk(virtualId: string, recordId: string, state: SubagentChunkPartitionState, chunk: SubagentStreamChunk, batchAppend = false): void {
     // 1. 消息边界（先边界后序号）
     if (chunk.msgSeq < state.msgSeq) return // 陈旧 chunk（含回放中的旧消息残留），丢弃
     if (chunk.msgSeq > state.msgSeq) {
+      flushPendingChunkAppend(virtualId, state) // 攒批内归属旧消息的增量先落旧实体
       state.msgSeq = chunk.msgSeq
       state.expectedDeltaSeq = 0
       state.buffer = [] // 丢弃旧 buffer（旧消息已定稿，残留无意义）
@@ -359,11 +401,17 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
     // 2. == expected → 追加
     if (chunk.deltaSeq === state.expectedDeltaSeq) {
       state.expectedDeltaSeq++
+      if (batchAppend) {
+        // [F17] 回放攒批：O(1) 入链表，批尾 flushPendingChunkAppend 统一物化
+        ;(state.pendingTextChunks ??= []).push(chunk.delta)
+        return
+      }
       appendSubagentStreamText(virtualId, chunk.delta)
       return
     }
     // 3. > expected → 失步：入 buffer，发起拉取（在途去重在 requestSubagentStreamState 内）
     if (chunk.deltaSeq > state.expectedDeltaSeq) {
+      flushPendingChunkAppend(virtualId, state) // 失步 chunk 不上屏；已攒增量先物化
       state.buffer.push(chunk)
       requestSubagentStreamState(virtualId, recordId)
       return
@@ -419,6 +467,7 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
    * <= 水位丢弃」。
    */
   function applySubagentStreamState(virtualId: string, recordId: string, response: SubagentStreamStateSnapshot): void {
+    if (isEvictedVirtualKey(virtualId)) return // [P-02-2] 已驱逐分区不复活（含在途拉取驱逐后才 settle 的迟到响应，内部 applySubagentStreamDelta / 回放均不可达）
     const state = getOrCreateChunkPartition(virtualId, recordId)
     // 0. degraded（M3 D6）先于按序判定透传：reply 是 tee 当前状态的全量快照，非累计事件；
     //    found=false 的降级回执（协议形态 msgSeq=0）会走分支 1 早退，故必须先采集。
@@ -432,14 +481,19 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
     if (!response.found) return
     // 4. 判定通过：全量替换 + 状态重置 + buffer 按序回放（在途槽已由 factory settle 清，
     //    回放再触发的拉取自行 run 新槽）
+    //    [F17] 替换前 flush（按构造恒空——pending 非空窗口只在回放循环同步续体内，本函数
+    //    不重入；零成本 no-op，作状态一致性护栏）+ 回放批走 batchAppend 攒批，循环尾统一
+    //    物化：K 条回放 chunk 的提交次数收敛为 ≤ 1 次（边界推进提交照旧）。
+    flushPendingChunkAppend(virtualId, state)
     applySubagentStreamDelta(virtualId, response.lines)
     state.msgSeq = response.msgSeq
     state.expectedDeltaSeq = response.lastDeltaSeq + 1
     const replay = state.buffer
     state.buffer = []
     for (const chunk of replay) {
-      processSubagentStreamChunk(virtualId, recordId, state, chunk)
+      processSubagentStreamChunk(virtualId, recordId, state, chunk, true)
     }
+    flushPendingChunkAppend(virtualId, state) // [F17] 批尾统一物化（单次 join + 单次提交）
   }
 
   /**
@@ -450,6 +504,7 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
    * （§4.3，否则每条 record 流式启动都多一次稳态冗余 RPC）。
    */
   function applySubagentStreamChunk(virtualId: string, recordId: string, msgSeq: number, deltaSeq: number, delta: string): void {
+    if (isEvictedVirtualKey(virtualId)) return // [P-02-2] 已驱逐分区不复活，见 applySubagentStreamDelta 处机制说明
     const state = getOrCreateChunkPartition(virtualId, recordId)
     processSubagentStreamChunk(virtualId, recordId, state, { msgSeq, deltaSeq, delta })
   }
@@ -461,6 +516,7 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
    * 记账。W 路径清除消息不带 msgSeq、不进本状态机（§4.1，renderer 分派侧保证）。
    */
   function sealSubagentStream(virtualId: string, recordId: string, msgSeq: number): void {
+    if (isEvictedVirtualKey(virtualId)) return // [P-02-2] 已驱逐分区不因晚到清除帧重建（水位随重开拉取/清除帧重建）
     const state = getOrCreateChunkPartition(virtualId, recordId)
     if (msgSeq > state.sealedMsgSeq) state.sealedMsgSeq = msgSeq
   }
@@ -473,6 +529,7 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
    * 分区不存在时创建（只置位不动消息实体）。
    */
   function markSubagentStreamDegraded(virtualId: string, recordId: string): void {
+    if (isEvictedVirtualKey(virtualId)) return // [P-02-2] 已驱逐分区不因降级广播重建（真值随重开拉取响应恢复）
     setPartitionDegraded(getOrCreateChunkPartition(virtualId, recordId), true)
   }
 
@@ -509,6 +566,16 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
     }
     if (cleared) degradedVersion.value += 1 // 降级读口响应式刷新（分区删除也是 degraded 位变化）
   }
+
+  /**
+   * [F17/E5 接线] 主会话 LRU 驱逐自动清理：注册 foundation triggerSessionEvictions(sid)
+   * 驱逐回调——LRU 阈值驱逐路径触发时，归属该主会话的 subagent chunk 分区内存（含
+   * pendingTextChunks 攒批链表）随之清除（可重建型簿记，重进由 chunk 重建）。回调自身
+   * 幂等（无分区键 no-op），与 evictSessionWithVirtual 显式路径 / session 销毁 cleanup
+   * 双重调用安全。注册在 factory 创建点：每 store 实例注册自己的回调，闭包各自持有
+   * 自己的分区表；测试隔离经 foundation __clearSessionEvictionRegistryForTest。
+   */
+  registerSessionEviction(clearSubagentChunkStateForSession)
 
   /**
    * subagent 流降级读口（M3 D6 前端落点，组件/composable 消费）：true = 该 record 的 live

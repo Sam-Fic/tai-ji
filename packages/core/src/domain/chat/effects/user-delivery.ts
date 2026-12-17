@@ -20,13 +20,14 @@
  * 双清理点 + 测试 reset 钩子按 ADR-0049 分区纪律对齐。登记条目 = 登记表主表 #6
  * （deliveryEntriesBySession 声明处 @data-owner #6）。
  */
-import { ref } from 'vue'
 import { textToSegments, MSG_ID_TAG_RE } from '@taiji/shared'
 import type { PiMessageEntry, Segment } from '@taiji/shared'
 import type { MessageEffectContext } from '../effect-types'
 import type { DeliveryFrameEntry } from '../api-port'
 import { DEFER_FLUSH_MARKER_RE_GLOBAL } from '../apply-entry-convert'
 import { isDevMode } from '../../../platform/dev-mode'
+// [W3 单键隔离迁移] per-session 派生视图容器（单键 track/写，A 会话帧零触发 B 会话派生）
+import { createKeyedShallowMap } from '../../../foundation/keyed-shallow-map'
 
 /**
  * [u3b 契约桥] 回执标记提取：SSOT = @taiji/shared 的 MSG_ID_TAG_RE（投递身份标记正则，
@@ -46,10 +47,13 @@ const MSG_ID_TAG_RE_GLOBAL = new RegExp(MSG_ID_TAG_RE.source, `${MSG_ID_TAG_RE.f
 
 // ── session.delivery 帧派生视图（D7 队列区单一数据源）──────────────────────────────
 
-/** per-session 内核条目快照派生视图（state topic last-value 语义：每帧整体替换）。 */
+/** per-session 内核条目快照派生视图（state topic last-value 语义：每帧整体替换）。
+ *  [W3 单键隔离迁移] KeyedShallowMap：A 会话 delivery 帧只推进 A 槽位（Object.is 同值
+ *  no-op），订阅 B 会话分区的 computed/watch 零重算；对外读口经 getDeliveryProjectionRef
+ *  的稳定视图（.value.get(sid) 形态不变，get 内部单键 track）。 */
 // @data-owner #6 —— 主表 #6 renderer 消费副本：队列区渲染（useQueueRows / QueueBubble）
 // 与撤回/气泡三态路由（findDeliveryEntry）直接消费的数据源，自 §4 ⑧ W24-EX-C 豁免转正向注解
-const deliveryEntriesBySession = ref<Map<string, DeliveryFrameEntry[]>>(new Map())
+const deliveryEntriesBySession = createKeyedShallowMap<DeliveryFrameEntry[]>()
 
 /** steer/queued 条目 morph 时捕获的乐观气泡 segments（sid → clientUuid → 快照）。
  *  非响应式核心记账：送达回执时一次性消费（按原段入流），消费即删。无 TTL
@@ -62,12 +66,14 @@ interface MorphSegmentsSnapshot {
 // 消费，无 GUI 直接消费方；登记于登记表 §4 ⑧ W24-EX-C 条目，队列条目本体归主表 #6 派生视图/内核）
 const morphSegmentsBySession = new Map<string, Map<string, MorphSegmentsSnapshot>>()
 
-/** 消费 session.delivery 帧：派生视图整体替换（空条目集删键，不积累空形态——对齐 retryStates 惯例）。 */
+/** 消费 session.delivery 帧：派生视图整体替换（空条目集删键，不积累空形态——对齐 retryStates 惯例；
+ *  [W3] 单键写，同值 no-op）。 */
 export function replaceDeliveryProjection(sid: string, entries: DeliveryFrameEntry[]): void {
-  const next = new Map(deliveryEntriesBySession.value)
-  if (entries.length === 0) next.delete(sid)
-  else next.set(sid, [...entries])
-  deliveryEntriesBySession.value = next
+  if (entries.length === 0) {
+    deliveryEntriesBySession.delete(sid)
+    return
+  }
+  deliveryEntriesBySession.set(sid, [...entries])
 }
 
 /**
@@ -75,30 +81,38 @@ export function replaceDeliveryProjection(sid: string, entries: DeliveryFrameEnt
  * undefined）。调用方（UserBubble 三态路由 / useChat.revokeMessage 双态路由）共用本谓词，
  * 禁再各自内联 `find(e => e.clientUuid === id)`——判定式漂移会让 UI 展示与执行分派分叉。
  * 返回条目对象非布尔：执行侧（revokeMessage）可细分 state（`state !== 'delivered'` = 在途）。
+ * [W3] 单键读：只 track 该 sid 槽位。
  */
 export function findDeliveryEntry(sid: string, clientUuid: string): DeliveryFrameEntry | undefined {
-  return deliveryEntriesBySession.value.get(sid)?.find((e) => e.clientUuid === clientUuid)
+  return deliveryEntriesBySession.get(sid)?.find((e) => e.clientUuid === clientUuid)
 }
 
-/** 派生视图 ref（u3c QueueBubble 单源化 reactive 消费口；模块级单例，测试 reset 见下方钩子）。 */
-export function getDeliveryProjectionRef(): typeof deliveryEntriesBySession {
-  return deliveryEntriesBySession
+/**
+ * 派生视图读口（u3c QueueBubble 单源化 reactive 消费口；模块级单例，测试 reset 见下方钩子）。
+ *
+ * [W3 单键隔离迁移] 返回**稳定视图对象**（shape 与旧 `Ref<Map>` 调用形态兼容）：
+ * `view.value` 恒为同一 KeyedShallowMap 实例（引用恒定），`.value.get(sid)` 内部转 keyed
+ * 单键读——消费方 `projection.value.get(sid) ?? []` 形态零改动，且响应式依赖收敛到该 sid
+ * 槽位：A 会话 delivery 帧更新零触发 B 会话的队列区 computed 重算（旧整 Map 替换的连坐
+ * 失效消除）。size/keys()/has() 仍可经 .value 使用（键集响应式语义同 KeyedShallowMap）。
+ */
+export function getDeliveryProjectionRef(): { readonly value: typeof deliveryEntriesBySession } {
+  return deliveryProjectionView
 }
+
+/** getDeliveryProjectionRef 的稳定视图载体（模块级单例，value 引用恒定）。 */
+const deliveryProjectionView = { value: deliveryEntriesBySession } as const
 
 /** 清指定 session 派生视图与 morph 段（disposeSession 编排 + delivery.drain 全量回收共用）。 */
 export function clearDeliveryProjection(sid: string): void {
-  if (deliveryEntriesBySession.value.has(sid)) {
-    const next = new Map(deliveryEntriesBySession.value)
-    next.delete(sid)
-    deliveryEntriesBySession.value = next
-  }
+  deliveryEntriesBySession.delete(sid)
   morphSegmentsBySession.delete(sid)
   shownDirectMarkerIds.delete(sid)
 }
 
 /** 重置全部派生视图状态（仅供测试隔离；生产禁调——生产清理走 clearDeliveryProjection）。 */
 export function resetDeliveryProjectionForTest(): void {
-  deliveryEntriesBySession.value = new Map()
+  deliveryEntriesBySession.clear()
   morphSegmentsBySession.clear()
   shownDirectMarkerIds.clear()
 }
@@ -122,12 +136,11 @@ export function captureMorphSegments(sid: string, clientUuid: string, segments: 
  * 幂等：已 delivered 条目返回 undefined（重复回执不二次入流）。
  */
 function consumeDeliveryReceipt(sid: string, clientUuid: string): Segment[] | undefined {
-  const entries = deliveryEntriesBySession.value.get(sid)
+  const entries = deliveryEntriesBySession.get(sid)
   const hit = entries?.find((e) => e.clientUuid === clientUuid && e.state !== 'delivered')
-  if (hit) {
-    const next = new Map(deliveryEntriesBySession.value)
-    next.set(sid, entries!.map((e) => (e.clientUuid === clientUuid ? { ...e, state: 'delivered' as const } : e)))
-    deliveryEntriesBySession.value = next
+  if (entries !== undefined && hit) {
+    // [W3] 单键 set（该 sid 槽位推进，其他会话订阅者零失效）
+    deliveryEntriesBySession.set(sid, entries.map((e) => (e.clientUuid === clientUuid ? { ...e, state: 'delivered' as const } : e)))
   }
   const partition = morphSegmentsBySession.get(sid)
   const snapshot = partition?.get(clientUuid)
@@ -331,7 +344,7 @@ export function confirmKernelDeliveryOnMessageEnd(
   // 双形态匹配（契约桥见 MSG_ID_TAG_RE 注释）：裸 uuid（期望形态）/ u-<uuid> 原文。
   // 同帧重复标记按已消费集合拒重（consumeDeliveryReceipt 出新对象不 mutate，局部 entries
   // 引用的 state 判定不随消费更新，由 consumedIds 兜住同 id 双扣）。
-  const entries = deliveryEntriesBySession.value.get(sid) ?? []
+  const entries = deliveryEntriesBySession.get(sid) ?? []
   const consumedIds = new Set<string>()
   const hits: { hit: DeliveryFrameEntry; segments: Segment[] | undefined; foreign: boolean }[] = []
   for (const marker of markers) {

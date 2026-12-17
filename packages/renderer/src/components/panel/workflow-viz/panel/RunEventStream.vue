@@ -1,30 +1,32 @@
 <template>
   <!--
-  RunEventStream —— workflow tab 事件流子页（设计 §3.1-2：record 事件原文，类型着色，
-  大字段按 D4 截断规则显示 + truncatedFields 标注；错误二分 = record_not_found 静态指引
-  无重试 vs 暂时错误重试按钮；oversize 降级 = record 文件超 32MB 读取上限、events 恒空
-  + oversize 标志的第三态，RT-4#8「不可用 ≠ 无数据」同款分形）。数据源 = workflowStore
-  事件流缓存（与 Gantt 子页共享同一份拉取，§3.1-2）；刷新链 = workflowUpdate 信号
-  （store 内聚合 force 重新拉取），本组件零订阅。
+  RunEventStream —— workflow tab 事件流子页（设计 §3.1-2：journal 事件原文，类型着色，
+  大字段按 D4 截断规则显示 + truncatedFields 标注；错误二分 = 结构化领域回执
+  （record_not_found / legacy_format_unsupported）静态指引无重试 vs 暂时错误重试按钮；
+  oversize 降级 = journal 文件超 32MB 读取上限、events 恒空 + oversize 标志的第三态，
+  RT-4#8「不可用 ≠ 无数据」同款分形）。数据源 = workflowStore 事件流缓存（与 Gantt
+  子页共享同一份拉取，§3.1-2）；刷新链 = workflowUpdate 信号（store 内聚合 force
+  重新拉取），本组件零订阅。
   -->
   <div class="flex min-w-0 flex-1 flex-col overflow-hidden" data-testid="wf-viz-event-stream">
     <div v-if="entry?.status === 'loading'" class="flex flex-1 items-center justify-center" data-testid="wf-viz-events-loading">
       <Loader2 class="size-5 animate-spin text-neutral-dim opacity-60" />
     </div>
-    <!-- 错误二分（§3.1-2 降级路径）：record_not_found = 静态指引无重试；通道错误 = 重试按钮 -->
+    <!-- 错误二分（§3.1-2 降级路径）：结构化领域回执（record_not_found /
+         legacy_format_unsupported）= 静态指引无重试；通道错误 = 重试按钮 -->
     <div v-else-if="entry?.status === 'error'" class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center" data-testid="wf-viz-events-error">
       <AlertCircle class="size-6 text-danger opacity-60" />
       <p class="text-[length:var(--text-xs)] text-neutral-fg">
-        {{ entry.errorCode === 'record_not_found' ? t('panel.workflowViz.eventsNotFound') : t('panel.workflowViz.eventsLoadFailed') }}
+        {{ entry.errorCode === 'record_not_found' ? t('panel.workflowViz.eventsNotFound') : entry.errorCode === 'legacy_format_unsupported' ? t('panel.workflowViz.eventsLegacy') : t('panel.workflowViz.eventsLoadFailed') }}
       </p>
       <p class="max-w-[420px] text-[length:var(--text-2xs)] leading-relaxed text-neutral-dim">
-        {{ entry.errorCode === 'record_not_found' ? t('panel.workflowViz.eventsNotFoundHint') : entry.errorMessage }}
+        {{ entry.errorCode === 'record_not_found' ? t('panel.workflowViz.eventsNotFoundHint') : entry.errorCode === 'legacy_format_unsupported' ? t('panel.workflowViz.eventsLegacyHint') : entry.errorMessage }}
       </p>
-      <!-- 重试按钮仅在通道错误形态出现（record_not_found 重试结果恒同——对齐托盘
+      <!-- 重试按钮仅在通道错误形态出现（结构化领域回执重试结果恒同——对齐托盘
            「不可重试给指引」分形语言）；点击后 status 翻 loading → 分支切走按钮消失
            （构造性防重复点击），store 层在途合并双保险 -->
       <Button
-        v-if="entry.errorCode !== 'record_not_found'"
+        v-if="entry.errorCode !== 'record_not_found' && entry.errorCode !== 'legacy_format_unsupported'"
         variant="ghost"
         size="sm"
         data-testid="wf-viz-events-retry"

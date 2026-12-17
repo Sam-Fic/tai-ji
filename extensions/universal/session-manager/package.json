@@ -1,6 +1,6 @@
 {
   "name": "@zhushanwen/pi-session-manager",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Pi extension for agent-managed sessions — create, message, monitor, abort, archive, and delete child sessions via ctx.ui.select channel.",
   "type": "module",
   "main": "index.ts",
@@ -42,7 +42,8 @@
   "devDependencies": {
     "@types/node": "^24.0.0",
     "@vitest/coverage-v8": "^4.1.9",
-    "vitest": "^4.1.8"
+    "vitest": "^4.1.8",
+    "@earendil-works/pi-ai": "^1.8.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",

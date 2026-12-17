@@ -2,8 +2,7 @@
   BackgroundTaskDetailPanel —— drawer bashTask tab：后台命令详情（G2/G3 交互闭环）。
 
   设计：docs/architecture/background-task-sidebar-view.md §3.1 终态（drawer 形态与失败路径）
-  + §3.3 D5（drawer 接线第 8 tab）/ D7（输出 = 按需 tail RPC + running 2s 跟随）/ D6（kill 回执
-  分支④⑤ toast）。u-drawer 单元。
+  + §3.3 D5（drawer 接线第 8 tab）/ D6（kill 回执分支④⑤ toast）。u-drawer 单元。
 
   数据范围（不自持 listener，AGENTS 规则 2）：
   - 控制态：selectedBackgroundTaskId 经 core useBashTaskSelection()（selection/bash-task.ts，
@@ -12,12 +11,15 @@
   - 任务条目：useBackgroundTasks 分区只读（分区状态根由 u-renderer-store 持有；本组件不拉
     list、不挂广播——广播刷新由 store 编排）；条目从分区消失（registry LRU 淘汰/损坏自愈清表）
     时用最后已知快照兜底渲染元信息（避免 drawer 内容空白）；输出跟随仅以分区条目为据——
-    条目消失即停轮询（D6 #13：快照冻结只兜元信息渲染，对已消失条目继续发 output RPC 属
-    无效空转）；
-  - 输出：backgroundTask.output 按需 tail（D7：打开/切任务拉一次；running 且 drawer 打开时
-    每 2s 重新拉取。drawer 关闭 = DrawerPanel aside v-if 收起 = 本组件卸载，与组件卸载同一停止
-    机制；任务终态由 store 分区条目 state 驱动跟随启停）；truncated=true 时输出区顶部提示
-    「仅显示尾部」（D5 协议字段消费）+ 元信息区展示 outputFile 全量输出文件路径（可复制）；
+    条目消失即停（D6 #13：快照冻结只兜元信息渲染，对已消失条目继续发 output RPC 属无效空转）；
+  - 输出：backgroundTask.output 按需 tail（D7）；realtime-file-refresh E15 起改为事件驱动——
+    挂载且条目为活动态（running / killing）→ 经 useBackgroundTasks 发 outputWatch 订阅 RPC
+    （renderer 侧 refCount），收到 backgroundTask:outputChanged / updated 帧边沿 → 尾随重拉
+    output（1 跑 + 1 排，零 timer）；卸载 / 切任务 / 条目转终态 → outputUnwatch；exit 边沿
+    至少重拉一次呈现最终输出；running 计时 now 在两帧与挂载 / 切任务边沿重算（F6，无独立
+    timer——ADR-0190 丁类零复辟）；truncated=true 时输出区顶部提示「仅显示尾部」+ 元信息区
+    展示 outputFile 全量输出文件路径（可复制）；输出文件被删 → 重拉回 lost=true 显示「输出
+    不可用」态（既有文案，不保留旧内容）；
   - 终止：两段式（第一次点击进入确认态，再点才发 backgroundTask.kill，D10④ drawer 内同款）；
     仅 running 渲染按钮（killing 已发令不重复发；终态无按钮，S6）。回执 already-exited /
     identity-unverifiable（分支④）/ registry-write-failed（分支⑤）→ toast 文案经 i18n key
@@ -94,7 +96,7 @@
       </Button>
     </div>
 
-    <!-- 输出尾部（等宽滚动块，running 时 2s 跟随；lost = 输出文件已清理/丢失，§3.1 失败路径）。 -->
+    <!-- 输出尾部（等宽滚动块，事件驱动跟随：outputChanged / updated 帧边沿重拉；lost = 输出文件已清理/丢失，§3.1 失败路径）。 -->
     <div class="min-h-0 flex-1 overflow-auto px-3 pb-2">
       <div class="h-2" aria-hidden="true"></div>
       <div
@@ -146,12 +148,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Check, Copy, FileText, SquareTerminal, X } from '@lucide/vue'
 import { Button } from '@taiji/ui'
 import { isActiveBackgroundTaskState } from '@zhushanwen/extension-protocol'
 import { useBashTaskSelection } from '@taiji/core/domain/drawer'
+import { createInflightDedup } from '@taiji/core/foundation/create-inflight-dedup'
 import { usePanelStore } from '@/stores/panel'
 import { useBackgroundTasks } from '@/composables/features/sidebar/useBackgroundTasks'
 import { backgroundTaskStatusIcon } from '@/lib/background-task-bucket'
@@ -173,8 +176,14 @@ const focusedSid = computed(() => panelStore.focusedSessionId)
 // §6.6① 五字段迁出后的落点；写入方 = 列表 item 点击，D5④）
 const { selectedBackgroundTaskId: selectedTaskId } = useBashTaskSelection()
 
-/** 任务分区只读（状态根由 useBackgroundTasks 持有；本组件零 listener） */
-const { current: partition } = useBackgroundTasks(focusedSid)
+/** 任务分区只读（状态根由 useBackgroundTasks 持有；本组件零 listener） + 帧边沿订阅 +
+ *  输出观测订阅（renderer 侧 refCount 收敛在 useBackgroundTasks 模块级记账）。 */
+const {
+  current: partition,
+  onFrameEdge,
+  acquireOutputWatch,
+  releaseOutputWatch,
+} = useBackgroundTasks(focusedSid)
 
 const entry = computed<BackgroundTaskEntry | null>(() => {
   const tid = selectedTaskId.value
@@ -196,29 +205,47 @@ const outputLost = ref(false)
 const outputLoaded = ref(false)
 /** D5：回执 truncated 字段（超出字节窗口，默认 32KB）——输出区顶部条件提示 */
 const outputTruncated = ref(false)
-/** running 计时基准（打开/切任务拉取时刻定格，零 timer；终态用 durationMs 固定值） */
+/** running 计时基准（打开 / 切任务 / 两帧到达边沿重算，零 timer；终态用 durationMs 固定值） */
 const now = ref(Date.now())
+
+/**
+ * 输出尾部重拉队列（1 跑 + 1 排，零 timer）：模块级共享（多面板实例 / 任务切换共用 key 空间），
+ * 内部组装既有原语 createInflightDedup({ trailing: true })（C-data-18 禁手写同构队列）。
+ * 在途期间到达的新帧边沿由原语登记补拉标记，settle 后自动再跑一轮（不丢尾随更新）。
+ * @data-owner #25（后台命令任务列表：输出尾部消费——尾随重拉队列）
+ */
+const outputTailDedup = createInflightDedup<void>({ trailing: true })
+
+/** 队列 key = session + taskId（输出尾部面内唯一） */
+function outputTailKey(sid: string, taskId: string): string {
+  return `${sid}\u0000${taskId}`
+}
 
 /** 迟到响应检查：切任务后旧任务的 output reply 不得写进新任务视图 */
 let fetchSeq = 0
+/** 当前选中任务的队列 key（切任务 / 卸载时清理旧条目） */
+let activeTailKey: string | null = null
 
-async function fetchOutput(): Promise<void> {
-  const tid = selectedTaskId.value
-  if (!tid) return
-  const sid = displayEntry.value?.sessionId ?? focusedSid.value
-  if (!sid) return
+/** 单次 output tail 拉取：只对仍是当前视图任务的回执落盘（seq 守卫），失败 keep last。 */
+async function fetchOutput(sid: string, taskId: string): Promise<void> {
   const seq = ++fetchSeq
   try {
-    const reply = await backgroundTaskApi.output(sid, tid)
-    if (seq !== fetchSeq) return
+    const reply = await backgroundTaskApi.output(sid, taskId)
+    if (seq !== fetchSeq || selectedTaskId.value !== taskId) return
     outputLost.value = reply.lost
     outputText.value = reply.text
     outputTruncated.value = reply.truncated
     outputLoaded.value = true
   } catch (err) {
     // 拉取失败保留上次内容不降级（断连窗口 C6 由拉取兜底自愈）；debug 级防刷屏
-    console.debug('[background-task-detail] output fetch failed, keep last', tid, err)
+    console.debug('[background-task-detail] output fetch failed, keep last', taskId, err)
   }
+}
+
+/** 排一次尾随重拉（同 key 在途期间多次触发合并为 settle 后一次补拉，零 timer）。 */
+function scheduleOutputTail(sid: string, taskId: string): void {
+  activeTailKey = outputTailKey(sid, taskId)
+  void outputTailDedup.run(activeTailKey, () => fetchOutput(sid, taskId))
 }
 
 // ── 两段式终止状态（声明先于下方 immediate watch 回调的复位引用）──
@@ -229,12 +256,13 @@ const killing = ref(false)
 /** 仅 running 可终止（killing 已发令不重复发；终态无按钮） */
 const canKill = computed(() => displayEntry.value?.state === 'running')
 
-// 无轮询（ADR-0190 丁类退役）：打开/切任务时拉取一次，运行中不自动刷新——
-// 重开 drawer 或切任务再拉；running 计时定格在拉取时刻。
-
 // 切任务：重置全部视图状态 + 首次拉取（immediate 覆盖挂载首次拉取，D7「打开/切任务时拉一次」）
 watch(selectedTaskId, () => {
   fetchSeq += 1
+  if (activeTailKey) {
+    outputTailDedup.delete(activeTailKey)
+    activeTailKey = null
+  }
   outputText.value = ''
   outputLost.value = false
   outputLoaded.value = false
@@ -243,8 +271,65 @@ watch(selectedTaskId, () => {
   killArmed.value = false
   killing.value = false
   now.value = Date.now()
-  void fetchOutput()
+  const tid = selectedTaskId.value
+  const sid = displayEntry.value?.sessionId ?? focusedSid.value
+  if (tid && sid) scheduleOutputTail(sid, tid)
 }, { immediate: true })
+
+// ── 帧边沿驱动（realtime-file-refresh E15 / F5 F6）──
+// outputChanged（命中选中任务）与 updated（registry 变更，含 exit 边沿）到达 →
+// 计时 now 重算 + 尾随重拉 output（1 跑 + 1 排，零 timer）。
+onFrameEdge((sid, edge) => {
+  const tid = selectedTaskId.value
+  if (!tid) return
+  const currentSid = displayEntry.value?.sessionId ?? focusedSid.value
+  if (sid !== currentSid) return
+  if (edge.kind === 'outputChanged' && edge.taskId !== tid) return
+  now.value = Date.now()
+  scheduleOutputTail(sid, tid)
+})
+
+// ── 输出文件观测订阅（E12 / E15）：活动态任务挂 outputWatch，卸载 / 切任务 / 终态退订 ──
+
+/** 当前应持有观测的任务（null = 无任务 / 终态 / 无 sid）；以分区条目为据（条目消失即停，快照只兜元信息） */
+const outputWatchTarget = computed<{ sid: string; taskId: string } | null>(() => {
+  const value = entry.value
+  if (!value || !isActiveBackgroundTaskState(value.state)) return null
+  const sid = value.sessionId ?? focusedSid.value
+  if (!sid) return null
+  return { sid, taskId: value.taskId }
+})
+
+/** 本实例当前已 acquire 的观测目标（释放配对用） */
+let watchedTarget: { sid: string; taskId: string } | null = null
+
+watch(outputWatchTarget, (next, prev) => {
+  if (watchedTarget && (!next || watchedTarget.sid !== next.sid || watchedTarget.taskId !== next.taskId)) {
+    releaseOutputWatch(watchedTarget.sid, watchedTarget.taskId)
+    watchedTarget = null
+  }
+  if (next && !watchedTarget) {
+    acquireOutputWatch(next.sid, next.taskId)
+    watchedTarget = next
+  }
+  // exit 边沿：活动态 → 终态（仍选中该任务）——至少重拉一次呈现最终输出（B2）
+  const old = prev ?? watchedTarget
+  const value = entry.value
+  if (old && !next && value && value.taskId === old.taskId && old.taskId === selectedTaskId.value && !isActiveBackgroundTaskState(value.state)) {
+    scheduleOutputTail(old.sid, old.taskId)
+  }
+}, { immediate: true })
+
+onBeforeUnmount(() => {
+  if (watchedTarget) {
+    releaseOutputWatch(watchedTarget.sid, watchedTarget.taskId)
+    watchedTarget = null
+  }
+  if (activeTailKey) {
+    outputTailDedup.delete(activeTailKey)
+    activeTailKey = null
+  }
+})
 
 // ── 元信息派生（状态色点与列表 icon 同源 bucket SSOT，D10① 禁二次判定）──
 

@@ -1,6 +1,6 @@
 {
   "name": "@taiji/electron",
-  "version": "0.13.12",
+  "version": "0.13.13",
   "private": true,
   "description": "AI Agent Desktop Workstation",
   "author": {
@@ -14,7 +14,7 @@
     "dev": "node scripts/dev-instance.mjs",
     "dev:mock": "node scripts/dev-instance.mjs --mock",
     "dev:vite": "pnpm --filter @taiji/frontend run dev",
-    "dev:electron": "pnpm run build:main && pnpm run build:preload && node scripts/dev-electron.mjs .",
+    "dev:electron": "pnpm run build:main && pnpm run build:holder && pnpm run build:preload && node scripts/dev-electron.mjs .",
     "generate:ico": "node scripts/generate-ico.mjs",
     "build:runtime": "pnpm --filter @zhushanwen/subagent-core run build && pnpm --filter @taiji/runtime run build",
     "build:main": "vite build --config vite.config.main.ts",

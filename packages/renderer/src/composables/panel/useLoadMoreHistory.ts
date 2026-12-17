@@ -36,7 +36,7 @@
  *
  * @param sessionId 当前 session id getter
  */
-import { computed, nextTick, reactive, watch, type ComputedRef, type Ref } from 'vue'
+import { computed, getCurrentInstance, nextTick, onMounted, reactive, watch, type ComputedRef, type Ref } from 'vue'
 import { useChat } from '@/composables/features/chat/useChat'
 import { useChatStore } from '@/stores/chat'
 import { useSessionScopedState } from '@/composables/useSessionScopedState'
@@ -80,7 +80,16 @@ interface LoadMorePartition {
 
 export function useLoadMoreHistory(
   sessionId: () => string,
-  /** 列表项数 getter（顶部条占位判据：无条目时条不渲染，占位归 0） */
+  /**
+   * 列表项数 getter（顶部条占位判据：无条目时条不渲染，占位归 0）。
+   * 前置条件①：getter 必须读响应式数据源（如 store 数组 length）——isPrepend 复位 watch
+   * 以 getter 读数变化为复位触发源，非响应式 getter 下长度变化不复位，静默退化回
+   * finally-only 复位。
+   * 前置条件②：getter 不得引用 setup 期「本调用点之后才声明的绑定」——isPrepend 复位
+   * watch 创建即求值 getter，组件内经 onMounted 延迟注册规避 TDZ（MessageStream 的 getter
+   * 闭包引用后置声明的 streamItems）；组件外（无当前实例）同步直接注册，后置声明绑定会
+   * 即时命中 TDZ。
+   */
   itemCount?: () => number,
 ): {
   /** 加载中状态（disabled / spinner / 文案切换驱动） */
@@ -153,6 +162,38 @@ export function useLoadMoreHistory(
       })
     },
   )
+
+  // [shift-window 2026-12-15] isPrepend 误真窗口收窄：手动翻页把 isPrepend 置 true 后
+  // 直到 finally（await loadMoreHistory + nextTick 完成）才复位——慢网翻页期间窗口是「整段
+  // await」，任何尾部 append（用户发送 / system/bash notice / streaming 开新回合）都被 virtua
+  // 当成当前插处理（case 5 shift 分支按插入项估算高度 scrollBy 补偿），视口瞬跳一个估算高度。
+  // 修法 = 长度变化后一拍复位：置位后首次长度变化（无论前插那批数据还是 await 期间尾部
+  // append）即安排 nextTick 复位，与 virtua 消费 length change 的时序兼容（watcher flush 在
+  // 渲染帧，nextTick 在其后）；连续翻页时第二页置位重新走同一路径，各自复位。finally 复位
+  // 保留作兑底（加载失败长度不变时也复位）。两路复位幂等。
+  // [注册时机] 组件内走 onMounted 延迟注册：watch 创建即求值 getter，MessageStream 的
+  // itemCount 闭包引用后置声明的 streamItems（声明序在本调用点之后）——setup 同步段注册
+  // 会命中 TDZ（ReferenceError）；mounted 后 streamItems 必已初始化，且 isPrepend 只在挂载
+  // 后的翻页交互中为 true，语义等价。组件外（无当前实例：测试宿主 / 非 setup 上下文）直接
+  // 注册，保住「任意响应式上下文可调」契约（直接 onMounted 会在 dev 下 Vue warn 且丢失注册）。
+  const registerIsPrependResetWatch = (): void => {
+    watch(
+      () => [itemCount?.() ?? 0, isPrepend.value] as const,
+      ([count, prep], [prevCount]) => {
+        if (!prep || count === prevCount) return
+        const sid = sessionId()
+        void nextTick().then(() => {
+          state.updateFor(sid, (s) => {
+            // finally 已收敛（loadingMore=false）时 isPrepend 已被复位，不重复写
+            if (!s.loadingMore) return
+            s.isPrepend = false
+          })
+        })
+      },
+    )
+  }
+  if (getCurrentInstance()) onMounted(registerIsPrependResetWatch)
+  else registerIsPrependResetWatch()
 
   async function handleLoadMore(): Promise<void> {
     if (loadingMore.value || !showLoadMore.value) return

@@ -1,5 +1,11 @@
 # @zhushanwen/pi-network-proxy
 
+## 0.3.7
+
+### Patch Changes
+
+- 31bf5fee3: chore: refresh dependency range (triggered by @zhushanwen/pi-ext-guards@0.5.1 → @zhushanwen/pi-ext-guards@0.6.0, @zhushanwen/pi-llm-shared@0.13.2 → @zhushanwen/pi-llm-shared@1.0.0)
+
 ## 0.3.6
 
 ### Patch Changes

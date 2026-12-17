@@ -97,7 +97,7 @@
         </div>
         <slot name="meta-row" />
         <!-- 已附上下文 chip 行（§2f）。W4：从 segments 派生 image chips，× 删除定位 DOM 节点移除 -->
-        <ContextChipsBar :items="attachedItems" @remove="onRemoveContextChip" />
+        <ContextChipsBar :items="attachedItems" :session-id="sessionId" @remove="onRemoveContextChip" />
         <!-- 输入区：ui 包 ComposerInput（contenteditable 富文本，draft §1/§2e，支持 slash chip 与 @/# mention 内联）。
              deps（pasteImage/renderIcon/t）经 ComposerInputDeps inject token 注入（ADR-0058）。 -->
         <ComposerInput

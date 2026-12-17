@@ -320,10 +320,10 @@ export class ServerMessageBroker implements IMessageBroker {
   }
 
   // ── Broadcast helpers ──────────────────────────────────────────
-
-  broadcastSessionList(): void {
-    this.broadcast(this.buildSessionListMsg())
-  }
+  // [E 程序 Phase 2] broadcastSessionList（整表广播）已退役删除：列表更新面 =
+  // SessionSummaryPublisher 增量帧（session.summary / session.removed），config.sessions
+  // 帧面收敛为拉取快照职责（sendInitialState 连接首推 + reply），buildSessionListMsg
+  // builder 为拉取路径共用保留。
   /**
    * 广播 app.info（D8-2，06 §3.3）：piVersion 惰性探测的补发入口。
    * sendInitialState 首推后，组合根（index.ts）在 getPiVersion 完成时 mutate services.appInfo

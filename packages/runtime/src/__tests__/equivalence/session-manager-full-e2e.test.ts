@@ -269,7 +269,7 @@ function openMarkerChain(): MarkerChain {
       responds.push({ requestId, value })
       return true
     },
-    broadcastSessionList: () => {},
+    notifySessionChanged: () => {},
   })
   let handling: Promise<void> = Promise.resolve()
   const interpreter = new EventInterpreter(PARENT_SESSION_ID, {
@@ -794,7 +794,7 @@ async function runRealToolChain(options: RealChainOptions): Promise<RealToolChai
         fx.writeLine(JSON.stringify(payload))
         return true
       },
-      broadcastSessionList: () => {},
+      notifySessionChanged: () => {},
     })
     unsubscribeDisposition = subscribeSessionDeathDisposition((sessionId, disposition) => {
       if (disposition === 'archive') {
@@ -1246,7 +1246,7 @@ async function openSfiChain(options: SfiChainOptions): Promise<SfiChain> {
         initiatorFx.writeLine(JSON.stringify(payload))
         return true
       },
-      broadcastSessionList: () => {},
+      notifySessionChanged: () => {},
     })
 
     // 真 marker 链：发起方 stdout 的 extension_ui_request → translate → interpreter → handler

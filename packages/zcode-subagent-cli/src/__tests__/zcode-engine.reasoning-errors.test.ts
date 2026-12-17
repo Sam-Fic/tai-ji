@@ -18,7 +18,7 @@ import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "./inte
 import { describe, expect, it } from "vitest";
 
 import type { AgentEvent } from "@zhushanwen/subagent-engine-sdk";
-import type { RunContext } from "../port-types.ts";
+import type { EngineRunContext } from "../port-types.ts";
 import { ZCODE_APPSERVER_GOLDEN } from "../golden-sample.ts";
 import { ZcodeEngine, type ZcodeEngineDeps } from "../zcode-engine.ts";
 import {
@@ -249,7 +249,7 @@ function recvFrames(stateFile: string, method: string): Array<{ id: number; para
     );
 }
 
-function makeDegradeCtx(overrides?: Partial<RunContext>): RunContext {
+function makeDegradeCtx(overrides?: Partial<EngineRunContext>): EngineRunContext {
   return { taskId: "sa-degrade", ...overrides };
 }
 

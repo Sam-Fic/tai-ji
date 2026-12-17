@@ -1,7 +1,7 @@
 // apps/electron/preload/preload.ts
 import { contextBridge, ipcRenderer } from 'electron'
-import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, CompatibleRestartCapability, PiGuidance, RendererLogPayload, ImageCacheWritePayload, ImageCacheWriteResult, DebugRunLogRetentionResult, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableResult, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RendererHeapSample, RemoteLinkStatus, RemoteLinkFailureKind, RemoteHostView } from '@taiji/shared'
-import { RENDERER_LOG, IMAGE_CACHE_WRITE, DEBUG_RUN_LOG_RETENTION, DIAGNOSTICS_EXPORT_BUNDLE, DIAGNOSTICS_HEAP_SAMPLE, SESSION_EXPORT_JSONL, LOCAL_FILE_SERVABLE, LOCAL_FILE_READ, QUOTA_REFRESH_COOKIE,
+import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, CompatibleRestartCapability, PiGuidance, RendererLogPayload, ImageCacheWritePayload, ImageCacheWriteResult, DebugRunLogRetentionResult, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileReadResult, ArtifactCachePutPayload, ArtifactCachePutResult, ArtifactLoopbackUrlPayload, ArtifactLoopbackUrlResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RendererHeapSample, RemoteLinkStatus, RemoteLinkFailureKind, RemoteHostView } from '@taiji/shared'
+import { RENDERER_LOG, IMAGE_CACHE_WRITE, DEBUG_RUN_LOG_RETENTION, DIAGNOSTICS_EXPORT_BUNDLE, DIAGNOSTICS_HEAP_SAMPLE, SESSION_EXPORT_JSONL, LOCAL_FILE_READ, ARTIFACT_CACHE_PUT, ARTIFACT_LOOPBACK_URL, QUOTA_REFRESH_COOKIE,
   RUNTIME_PORT, RUNTIME_ERROR, RUNTIME_RESTARTING, RUNTIME_FAILED, GET_RUNTIME_TARGET_SNAPSHOT, GET_RUNTIME_START_ERROR, RUNTIME_RESTART,
   RL_GET_STATUS, RL_STATUS_UPDATED, RL_CONNECT, RL_DISCONNECT, RL_RESTART_RUNTIME, RL_DISCOVER, RL_DISCOVER_RESULT, RL_HOSTS_LIST, RL_HOSTS_SAVE, RL_HOSTS_REMOVE,
   CREATE_WINDOW, GET_WINDOWS, FOCUS_WINDOW, WINDOW_LIST_UPDATED, WINDOW_MINIMIZE, WINDOW_TOGGLE_MAXIMIZE, WINDOW_TOGGLE_FULLSCREEN, WINDOW_IS_FULLSCREEN, WINDOW_CLOSE, FULLSCREEN_CHANGED, TERMINAL_FOCUS_CHANGED,
@@ -12,9 +12,10 @@ import { RENDERER_LOG, IMAGE_CACHE_WRITE, DEBUG_RUN_LOG_RETENTION, DIAGNOSTICS_E
   GET_REMOTE_ACCESS_INFO, ROTATE_REMOTE_ACCESS_TOKEN, SET_REMOTE_ACCESS_ENABLED,
   SOUND_LIST, SOUND_PLAY, READ_FONT_BYTES } from '@taiji/shared'
 
-// local-file 预检 / 源码读取的 payload 类型（LocalFileServableResult / LocalFileReadResult）
-// 定义 SSOT = `packages/shared/src/ipc-payloads.ts`（C-comm-22 唯一类型源），本文件只 import
-// 用于 ElectronAPI 方法签名——从前在此处另立一份副本会与 main / renderer 侧静默漂移。
+// local-file 源码读取与 artifact:* 缓存拉取链的 payload 类型（LocalFileReadResult /
+// ArtifactCachePut* / ArtifactLoopbackUrl*）定义 SSOT = `packages/shared/src/ipc-payloads.ts`
+// （C-comm-22 唯一类型源），本文件只 import 用于 ElectronAPI 方法签名——从前在此处另立
+// 一份副本会与 main / renderer 侧静默漂移。
 
 export interface ElectronAPI { // oe-exempt:20261003:framework:类型契约先行——容器/编排/注册表契约层，D1 下游单元即为消费方
   /**
@@ -76,24 +77,28 @@ export interface ElectronAPI { // oe-exempt:20261003:framework:类型契约先�
    *  shell.showItemInFolder，返回是否放行） */
   revealInFolder(filePath: string): Promise<boolean>
   /**
-   * 预检绝对路径是否可服务（chat-html-support §6.9 D9）：内联预览容器 HtmlPreviewInline
-   * （经 deps `probeArtifact?`）挂载前预检（v16 唯一渲染进程侧，ADR-0119）。谓词 = 准入前缀
-   * 成员资格（先行短路）→ 存在性 → 目录性，与 main 的 local-file 协议 handler 同一模块
-   * 函数；准入前缀 = 会话产物子树 `<dataDir>/ext-sessions/<sid>/artifacts/**`（读/预检
-   * 通道收窄范围，非协议
-   * handler 全量白名单——通道入参含模型消息文本路径载荷）。入参 = 明文绝对路径（% 解码
-   * 由 URL 入口承担，IPC 不重复解码）。
-   */
-  localFileServable(absPath: string): Promise<LocalFileServableResult>
-  /**
-   * 读产物子树内文件内容（chat-html-support §8.2 S3「切换『源码』看到 shiki 高亮」）：
-   * 消费方 = 内联容器源码态（deps `readArtifact`）与 DetailPane 变更集/文件树产物源码读取
-   * （useDetailPane `loadPreviewContent`）——产物目录在 session cwd 外，runtime file.read
-   * 的 cwd 守门不可达。谓词与 `localFileServable` 同一模块函数，准入前缀同为产物子树
-   * `<dataDir>/ext-sessions/<sid>/artifacts/**`（收窄范围），越界返回 `out_of_whitelist`（不触 fs），消费方
-   * 回落既有 cwd 通道。
+   * 读产物子树内文件内容（chat-html-support §8.2 S3）：DetailPane 变更集/文件树产物源码
+   * 读取（useDetailPane `loadPreviewContent`）——产物目录在 session cwd 外，runtime
+   * file.read 的 cwd 守门不可达。[remote-host-parity F14/E24] html 预览源码态的消费已
+   * 退役（改走票据通道 readBinary），本通道本体保留给非 html 消费。谓词与 local-file
+   * 协议 handler 同一模块函数，准入前缀同为产物子树
+   * `<dataDir>/ext-sessions/<sid>/artifacts/**`（收窄范围），越界返回 `out_of_whitelist`
+   * （不触 fs），消费方回落既有 cwd 通道。
    */
   localFileRead(absPath: string): Promise<LocalFileReadResult>
+  /**
+   * [remote-host-parity E9/F11] 产物字节原子写入客户端会话树 html-cache 域：renderer 经
+   * WS `file.readBinary` 拉到产物字节后委托 main 落盘
+   * `<dataDir>/ext-sessions/<sid>/html-cache/<artifacts-rel-path>`（tmp+rename 原子替换，
+   * relPath 归属校验越界拒）。写入失败回结构化 reason，不抛错。
+   */
+  artifactCachePut(payload: ArtifactCachePutPayload): Promise<ArtifactCachePutResult>
+  /**
+   * [remote-host-parity E10/F11] 取带本地票据的 loopback 预览 URL：sandbox iframe 以它
+   * 加载 html-cache 缓存副本。票据由 main 进程内存签发（应用生命周期，绑定 sessionId，
+   * 不落盘不进日志）；loopback 端点未就绪回 `unavailable`。
+   */
+  artifactLoopbackUrl(payload: ArtifactLoopbackUrlPayload): Promise<ArtifactLoopbackUrlResult>
   /** 监听 macOS 全屏状态变化 */
   onFullscreenChanged(callback: (payload: { isFullscreen: boolean }) => void): () => void
   // ── 窗口控制（三平台自绘红黄绿点击，ADR-0200）─────────────────
@@ -405,11 +410,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   readFontBytes: (path: string) => ipcRenderer.invoke(READ_FONT_BYTES, { path }),
   openExternal: (url: string) => ipcRenderer.invoke(OPEN_EXTERNAL, url),
   revealInFolder: (filePath: string) => ipcRenderer.invoke(REVEAL_IN_FOLDER, filePath),
-  // 通道名 SSOT = @taiji/shared 的 LOCAL_FILE_SERVABLE / LOCAL_FILE_READ
-  // （packages/shared/src/ipc-channels.ts）；main 侧 gateway/local-file-handlers 同 import
-  // ——两侧禁止字面量分叉
-  localFileServable: (absPath: string) => ipcRenderer.invoke(LOCAL_FILE_SERVABLE, absPath),
+  // 通道名 SSOT = @taiji/shared 的 LOCAL_FILE_READ / ARTIFACT_CACHE_PUT / ARTIFACT_LOOPBACK_URL
+  // （packages/shared/src/ipc-channels.ts）；main 侧 gateway/local-file-handlers 与
+  // artifact/html-cache-ipc 同 import——两侧禁止字面量分叉。同族 localFileServable 已随
+  // html 预览白名单制退役删除（remote-host-parity F14/E23）。
   localFileRead: (absPath: string) => ipcRenderer.invoke(LOCAL_FILE_READ, absPath),
+  artifactCachePut: (payload: ArtifactCachePutPayload) => ipcRenderer.invoke(ARTIFACT_CACHE_PUT, payload),
+  artifactLoopbackUrl: (payload: ArtifactLoopbackUrlPayload) => ipcRenderer.invoke(ARTIFACT_LOOPBACK_URL, payload),
   onFullscreenChanged: (callback: (payload: { isFullscreen: boolean }) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, payload: { isFullscreen: boolean }) => callback(payload)
     ipcRenderer.on(FULLSCREEN_CHANGED, handler)

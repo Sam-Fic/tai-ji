@@ -4,7 +4,14 @@ import { createPinia } from 'pinia'
 // （@taiji/ui/features/chat/markdown）模块内 import，桌面壳 import 渲染链即构造性获得。
 import i18n from './i18n'
 import App from './App.vue'
-import { provideDevMode, setImageCacheWritePort } from '@taiji/core'
+import {
+  isRemoteProxyMode,
+  provideDevMode,
+  setArtifactPreviewPorts,
+  setImageCacheWritePort,
+  setImageSourceModeProbe,
+  setImageSourceReadPort,
+} from '@taiji/core'
 import { getOverlayControlState } from '@taiji/core/domain/overlay'
 import { resolvePlatform } from './platform/resolve-platform'
 import { initExtensionHostBridge, getExtensionBus } from './composables/shell/useExtensionHostBridge'
@@ -15,7 +22,7 @@ import { installHiddenAnimationPause } from './boot/hidden-animation-pause'
 import { installHeapObserver } from './boot/heap-observer'
 import { registerCanvasOverlayBridge } from './composables/use-canvas-sync'
 import { openCanvasTab } from './components/panel/workflow-viz/overlay/workflow-viz-overlay'
-import { getImageCacheWritePort } from './lib/ipc'
+import { getArtifactCachePutPort, getArtifactLoopbackUrlPort, getArtifactPreviewReadPort, getImageCacheWritePort, getImageSourceReadPort } from './lib/ipc'
 import { registerVidOwnerResolver } from '@taiji/shared'
 import { useWorkflowStore } from './stores/workflow'
 import './styles/bundled-fonts'
@@ -39,6 +46,23 @@ resolvePlatform()
 // reconcile 发生前（hydrate 在连接建立 + session 切入后才跑，bootstrap 期注入必然先行）；
 // web/mock 无 port → core 缺省 no-op（组件降级形态）。
 setImageCacheWritePort(getImageCacheWritePort())
+
+// [remote-host-parity E15/F18] 图片源解析器装配：读通道（file.readBinary/IfChanged WS RPC）
+// + 远程模式判据（E19 快照 mode 读口，桌面目录浏览器枝消费口复用）。必须在任何显示消费点
+// 解析前注入（bootstrap 期先行于对话流挂载）；web/mock 无 mode 判据注入 → 恒本地（解析器
+// 直通，行为同改造前）。
+setImageSourceReadPort(getImageSourceReadPort())
+setImageSourceModeProbe(isRemoteProxyMode)
+
+// [remote-host-parity E9/E10/F11] html 预览桌面缓存拉取链装配：readBinary（WS RPC，web/
+// mock 同可用）+ cache-put / loopback-url（electronAPI 消费收敛 lib/ipc）。必须在任何
+// 预览容器解析前注入（bootstrap 期先行于对话流挂载）；web/mock 无 IPC port → core 回
+// unavailable，容器显式不可预览错误态（不静默挂载空 iframe）。
+setArtifactPreviewPorts({
+  read: getArtifactPreviewReadPort(),
+  cachePut: getArtifactCachePutPort(),
+  loopbackUrl: getArtifactLoopbackUrlPort(),
+})
 
 // canvas 自动唤起桥装配（problem-solve-canvas §3.1(3)，u-canvas-store）：store/sync 不
 // import overlay 模块，唤起动作与开合态读取经本注入缝接线——openCanvasTab（core 换内容

@@ -41,7 +41,7 @@ import type {
   SteerParams,
   SteerResult,
 } from "../types.ts";
-import { staticModelListOf, type EngineModelSelectorInput, type EnginePort, type EngineRunResult, type RunContext } from "../port.ts";
+import { staticModelListOf, type EngineModelSelectorInput, type EnginePort, type EngineRunResult, type EngineRunContext } from "../port.ts";
 import type { EngineClient, RunRoute } from "./engine-client.ts";
 import { matchCatalogEntry, translateByTable } from "./manifest-lookup.ts";
 import { remoteListModelsFace } from "./list-models-face.ts";
@@ -275,8 +275,8 @@ export class RemoteEngine implements EnginePort {
    * reject。childSpawned/childStateChanged 镜像归 EngineClient（协议形态无
    * ChildProcess 实例，ctx.onChildSpawned 不调用——W6 起生命周期谓词读镜像）。
    */
-  async run(task: AgentCallOpts, ctx: RunContext): Promise<EngineRunResult> {
-    // [B-U-1] 根会话权威 = per-run ctx（RunContext.sessionRootId）→ engine_open
+  async run(task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult> {
+    // [B-U-1] 根会话权威 = per-run ctx（EngineRunContext.sessionRootId）→ engine_open
     // 归属键；不能依赖 control env 的 spawn 期 temp id（create 路径 rekey 不更新
     // 已 spawn 的 pi env，会致 live 流/流状态拉取双失效，且遮蔽嵌套身份根）。
     // [S-10] recordId = record 锚（续聊回合沿用原 record）→ launch.recordId（channel
@@ -301,21 +301,23 @@ export class RemoteEngine implements EnginePort {
       assertGateCapabilitiesMatched(this.id, this.opts.manifest.capabilities, answeredCaps);
     }
 
-    const runId = ctx.taskId;
-    const runParams = buildRunParams(task, ctx, runId);
+    // [B5 泛词消歧 A8] wire 寻址键 = record id（sa-*）：局部名 subagentId 与
+    // wire 字面量 runId 区隔（键位镜像一致性——wire 帧键冻结 B0-13b）。
+    const subagentId = ctx.taskId;
+    const runParams = buildRunParams(task, ctx, subagentId);
 
     const route = buildRunRouteHandlers(ctx);
-    const unregister = this.opts.client.registerRunRoute(runId, route);
+    const unregister = this.opts.client.registerRunRoute(subagentId, route);
 
     // abort 分级：cancel 帧发出即返回受理结果；run 终态收敛由 run 应答本身承载
     //（引擎正常停回合返回 / 引擎死亡经退出链以 engine_crashed reject——由下方 catch
     // 合成 abort 终态）。进程回收归资源归属链——per-window 引擎随窗口收尾 dispose
     //（薄壳死 = 孙进程同进程组连带收割），shared-service 引擎 stall 出声不杀
     //（dispose 对其是宿主停机/引擎退役语义，ADR-0047 静默 ≠ 卡死）。
-    const abort = wireAbortSignal(this.opts.client, runId, ctx);
+    const abort = wireAbortSignal(this.opts.client, subagentId, ctx);
 
     try {
-      // wire 载荷收窄（帧 result unknown → 协议 RunResult 形态）；SDK → core 结构
+      // wire 载荷收窄（帧 result unknown → 协议 EngineRunWireResult 形态）；SDK → core 结构
       // 兼容由 implements EnginePort 在 typecheck 期互证。
       const wireResult = (await this.opts.client.request("run", runParams)) as {
         handle: SdkEngineHandleData;
@@ -337,7 +339,7 @@ export class RemoteEngine implements EnginePort {
         // conversation-continuation.ts dispatchRoundAsync handlers）。
         return {
           handle: { data: this.synthesizeHandle() },
-          outcome: abortedRunOutcome(this.id, runId, err),
+          outcome: abortedRunOutcome(this.id, subagentId, err),
         };
       }
       if (isTransientRunFailure(err)) {
@@ -418,6 +420,7 @@ function isTransientRunFailure(err: unknown): boolean {
 
 /** run 帧 wire 载荷（EngineClient.request("run") 入参形态）。 */
 interface WireRunParams {
+  /** wire 帧键 runId 冻结（B0-13b）；值 = record id。 */
   runId: string;
   task: SdkAgentCallOpts;
   ctx: {
@@ -433,7 +436,7 @@ interface WireRunParams {
      * 宿主未实现端口 = undefined 不上 wire）。 */
     extensionPaths?: string[];
   };
-  resume?: NonNullable<RunContext["resume"]>;
+  resume?: NonNullable<EngineRunContext["resume"]>;
 }
 
 // pi 壳宿主进程内贯穿的 env（子进程身份贯穿，session-baselines 同 env 同值）：
@@ -475,18 +478,18 @@ function hostExtensionPaths(): { extensionPaths: string[] } | undefined {
 }
 
 /**
- * run 帧 wire 载荷构建。协议 ctx 承载（RunContext 字段映射表）：cwd 取任务声明值
+ * run 帧 wire 载荷构建。协议 ctx 承载（EngineRunContext 字段映射表）：cwd 取任务声明值
  * （有值才上 wire——缺省不上，引擎侧回退自身进程 cwd；worktree 隔离路径由
  * taskSpecWithModel 合流后必有值）；ctxModel 映射 canonical 词形（provider/id，
  * ModelInfo 字段裁决）。
- * [H1 U6] 会话形态参数直传（RunContext.resume → run.params.resume；结构由
- * RunContext.resume 注释与 SDK RunResumeParams 的 implements 互证承载）。一次性回合
+ * [H1 U6] 会话形态参数直传（EngineRunContext.resume → run.params.resume；结构由
+ * EngineRunContext.resume 注释与 SDK RunResumeParams 的 implements 互证承载）。一次性回合
  * ctx.resume === undefined → wire 上不出现该键（协议 additive 语义）。
  */
-function buildRunParams(task: AgentCallOpts, ctx: RunContext, runId: string): WireRunParams {
+function buildRunParams(task: AgentCallOpts, ctx: EngineRunContext, subagentId: string): WireRunParams {
   const ctxModelRef = ctx.ctxModel ? `${ctx.ctxModel.provider}/${ctx.ctxModel.id}` : undefined;
   return {
-    runId,
+    runId: subagentId,
     task: toSdkTaskSubset(task),
     ctx: {
       // cwd 有值才上 wire（additive，与 sessionRootId 同写法）——引擎侧 task.cwd
@@ -521,9 +524,9 @@ function buildRunParams(task: AgentCallOpts, ctx: RunContext, runId: string): Wi
 }
 
 /** run 作用域事件路由（event / streamDelta / handleReady）。 */
-function buildRunRouteHandlers(ctx: RunContext): RunRoute {
+function buildRunRouteHandlers(ctx: EngineRunContext): RunRoute {
   return {
-    onEvent: (event) => ctx.onEvent?.(event as Parameters<NonNullable<RunContext["onEvent"]>>[0]),
+    onEvent: (event) => ctx.onEvent?.(event as Parameters<NonNullable<EngineRunContext["onEvent"]>>[0]),
     onStreamDelta: (delta) => ctx.stream?.onDelta(delta),
     onHandleReady: (partial) => ctx.onHandleReady?.(partial),
   };
@@ -563,14 +566,14 @@ interface AbortWiring {
  */
 function wireAbortSignal(
   client: EngineClient,
-  runId: string,
-  ctx: RunContext,
+  subagentId: string,
+  ctx: EngineRunContext,
 ): AbortWiring {
   let cancelSent = false;
   const onAbort = (): void => {
     if (cancelSent) return;
     cancelSent = true;
-    void client.cancelRun(runId, "abort").catch(() => {
+    void client.cancelRun(subagentId, "abort").catch(() => {
       // 受理失败：引擎死亡场景由退出链统一收口（run 请求 reject → catch 合成 abort
       // 终态）；引擎存活但不受理的形态由协议 error 帧原样 reject，同路径收口。
     });
@@ -588,10 +591,10 @@ function wireAbortSignal(
 }
 
 /** abort 期合成 outcome（exitCode null = 被信号杀死，回收链判据）。 */
-function abortedRunOutcome(engineId: string, runId: string, err: unknown): SdkAgentOutcome {
+function abortedRunOutcome(engineId: string, subagentId: string, err: unknown): SdkAgentOutcome {
   return {
     content: "",
-    error: `engine_run_failed: run ${runId} aborted before terminal answer${
+    error: `engine_run_failed: run ${subagentId} aborted before terminal answer${
       err instanceof Error ? ` (${err.message})` : ""
     }`,
     exitCode: null,

@@ -36,7 +36,7 @@ import {
   removeAliveMarker,
   writeAliveMarker,
 } from "../persistence/alive-store.ts";
-import type { AliveMarker } from "../domain/record-types.ts";
+import type { AliveClaim } from "../domain/record-types.ts";
 
 function makeTmpDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "alive-store-test-"));
@@ -68,7 +68,7 @@ describe("alive-store", () => {
   it("write → read round-trip", () => {
     tmpDir = makeTmpDir();
     const sessionFile = path.join(tmpDir, "session.jsonl");
-    const marker: AliveMarker = { pid: 12345, id: "bg-1-abc", startedAt: Date.now() };
+    const marker: AliveClaim = { pid: 12345, id: "bg-1-abc", startedAt: Date.now() };
 
     writeAliveMarker(sessionFile, marker);
     const result = readAliveMarker(sessionFile);
@@ -111,7 +111,7 @@ describe("alive-store", () => {
   it("removeAliveMarker removes existing sidecar", () => {
     tmpDir = makeTmpDir();
     const sessionFile = path.join(tmpDir, "session.jsonl");
-    const marker: AliveMarker = { pid: 1, id: "x", startedAt: 0 };
+    const marker: AliveClaim = { pid: 1, id: "x", startedAt: 0 };
 
     writeAliveMarker(sessionFile, marker);
     expect(fs.existsSync(`${sessionFile}.alive`)).toBe(true);
@@ -195,7 +195,7 @@ describe("alive-store", () => {
     it("异进程 pid 活 → 拦截（返回 marker，在持声明）", () => {
       tmpDir = makeTmpDir();
       const sessionFile = path.join(tmpDir, "session.jsonl");
-      const marker: AliveMarker = { pid: FOREIGN_LIVE_PID, id: "bg-1", startedAt: Date.now() };
+      const marker: AliveClaim = { pid: FOREIGN_LIVE_PID, id: "bg-1", startedAt: Date.now() };
       writeAliveMarker(sessionFile, marker);
 
       expect(findForeignLiveInstance(sessionFile)).toEqual(marker);
@@ -213,7 +213,7 @@ describe("alive-store", () => {
     it("软超时不再参与判定：异进程 pid 活 + startedAt 超 1h 仍拦截（防御不随 idle 时长衰减）", () => {
       tmpDir = makeTmpDir();
       const sessionFile = path.join(tmpDir, "session.jsonl");
-      const stale: AliveMarker = {
+      const stale: AliveClaim = {
         pid: FOREIGN_LIVE_PID,
         id: "bg-1",
         startedAt: Date.now() - 2 * 3_600_000, // 2h 前——旧三判据形态下会超软超时放行

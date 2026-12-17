@@ -51,7 +51,7 @@
       "surfaces": [
         {
           "surface": "pre-commit",
-          "anchor": "2. 前端 vue-tsc 类型检查"
+          "anchor": "2. 前端类型检查（按包路由"
         },
         {
           "surface": "premerge",
@@ -648,6 +648,24 @@
         }
       ]
     },
+    "invariants::Rename freeze whitelist guard (B0)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-rename-freeze.mjs"
+        }
+      ]
+    },
+    "invariants::Subagent group identity contract guard (M1)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-subagent-group-contract.mjs"
+        }
+      ]
+    },
     "invariants::Unsafe stream writes guard": {
       "kind": "local",
       "surfaces": [
@@ -795,6 +813,10 @@
     },
     "invariants::Aggregate invariants results": {
       "kind": "aggregate"
+    },
+    "e2e-on-diff::Materialize .agents from skills snapshot": {
+      "kind": "infra",
+      "reason": ".agents 实体脱离 git 跟踪，CI 从 skills-snapshot ref 物化（本地 worktree 经 symlink 直达实体）；E2E-WFBASE-01 等消费共享产物 rule 依赖本物化"
     },
     "e2e-on-diff::Validate e2e-map (ci field contract)": {
       "kind": "local",

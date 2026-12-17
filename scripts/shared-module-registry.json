@@ -30,12 +30,16 @@
       "purpose": "agent/workflow 引用显示名（basename 短名）——GUI 侧单点实现（D-收敛：tray 行、workflow 块标题行共用，替代各自内联的 split/replace 私有拷贝，消除 tray 侧只切 `/` 不切 `\\` 的分叉）。"
     },
     {
-      "file": "execution/",
-      "purpose": "执行域共享契约（M0：事件外层/快照/结果/通知/命令协议 + 身份与预算单源 + 告警形状；含主 session JSONL 条目类型基线清单数据文件——S2 diff 白名单唯一载体，运行时直读）。"
-    },
-    {
       "file": "extension.ts",
       "purpose": "Extension 领域 DTO（runtime ↔ renderer 流转的扩展相关 payload：ExtensionInfo / UI 交互 / 安装流 / 状态推送 + 内置/必装判定纯函数）。"
+    },
+    {
+      "file": "file-binary.ts",
+      "purpose": "file.readBinary / file.readBinaryIfChanged 领域 DTO（remote-host-parity F18/F19/E14）：runtime ↔ core/renderer 共享的二进制字节读 reply 契约（sha256 内容哈希 + base64 载荷 + IfChanged 短路形态），图片族与产物拉取共用字节通道的类型 SSOT。"
+    },
+    {
+      "file": "file-changed.ts",
+      "purpose": "shared/file-changed.ts — `file:changed` 失效提示帧载荷 DTO（realtime-file-refresh 设计实体 E1）：runtime CwdWatcher 合帧 → 组合根按 session 发布，renderer 文件树 / 预览 / git 面消费；只带 type / path 不带内容（ADR-0097），type 仅提示不作语义。"
     },
     {
       "file": "file-tree.ts",
@@ -84,6 +88,10 @@
     {
       "file": "local-file-url.ts",
       "purpose": "local-file:// 协议 URL 构造（renderer img src 唯一构造点，浏览器安全纯函数）。"
+    },
+    {
+      "file": "log-sanitize.ts",
+      "purpose": "日志内插值压平单源（用户可控字符串进 console 前压平换行/控制字符，runtime 与 renderer 同口径共用，防日志行伪造）。"
     },
     {
       "file": "mandatory-extensions.json",
@@ -170,12 +178,12 @@
       "purpose": "Client→Runtime WS 协议消息类型 SSOT（消息枚举与 type→payload 映射的唯一权威源，runtime ↔ renderer 双侧共享）。"
     },
     {
-      "file": "provider-store-paths.ts",
-      "purpose": "provider 域跨进程落盘文件（providers.json / quota-cache.json）路径纯公式：runtime 写侧（pi-paths / provider-extras-store / quota-cache）与 pi 子树读侧（subagent-core scoped-models、provider-aggregation 扩展）同源消费的单一权威公式——「同一函数」即一致性本体，零 node 内置 import（拼接为 joinPath 纯计算，session-store-paths 先例同域）。"
-    },
-    {
       "file": "provider-label.ts",
       "purpose": "Provider 渠道标签纯投影（provider-instance-identity K3）：同名消歧标签单点产出，设置页行名 / 路由页标签位 / 选择器分组标题共用，禁各消费点自拼 `name (id)` 串防跨表面漂移。"
+    },
+    {
+      "file": "provider-store-paths.ts",
+      "purpose": "provider 域跨进程落盘文件（providers.json / quota-cache.json）路径纯公式：runtime 写侧（pi-paths / provider-extras-store / quota-cache）与 pi 子树读侧（subagent-core scoped-models、provider-aggregation 扩展）同源消费的单一权威公式——「同一函数」即一致性本体，零 node 内置 import（拼接为 joinPath 纯计算，session-store-paths 先例同域）。"
     },
     {
       "file": "provider.ts",
@@ -188,10 +196,6 @@
     {
       "file": "quota-presets.ts",
       "purpose": "Coding Plan 额度查询 — Provider 预设配置。"
-    },
-    {
-      "file": "record-guards.ts",
-      "purpose": "通用 record 形状守卫单点（isRecord / isPlainRecord / isOptionalField 纯 unknown 收窄，零领域语义）：quota-fetchers wire 解析、runtime remote-config guard 与 subagent-control 帧解析、MCP 配置读侧跨层共用——曾驻留配额域包致无关域反向依赖并各自复制本地副本（dmg-r1-3），收编 shared 后经 @taiji/shared/record-guards 子路径发布。"
     },
     {
       "file": "quota-refresh-targets.ts",
@@ -208,6 +212,10 @@
     {
       "file": "recommended-extensions.json",
       "purpose": "数据清单（机器可读 SSOT）"
+    },
+    {
+      "file": "record-guards.ts",
+      "purpose": "通用 record 形状守卫单点（isRecord / isPlainRecord / isOptionalField 纯 unknown 收窄，零领域语义）：quota-fetchers wire 解析、runtime remote-config guard 与 subagent-control 帧解析、MCP 配置读侧跨层共用——曾驻留配额域包致无关域反向依赖并各自复制本地副本（dmg-r1-3），收编 shared 后经 @taiji/shared/record-guards 子路径发布。"
     },
     {
       "file": "remote-access.ts",
@@ -232,6 +240,10 @@
     {
       "file": "segments.ts",
       "purpose": "Segment —— user message content 的结构化模型（ADR-0043）。"
+    },
+    {
+      "file": "session-list-predicates.ts",
+      "purpose": "会话列表行谓词单源（E 程序 G8/M3）：deriveSessionListStatus（registry/scanner 双路径同源合成 + M2 dead 分支）/ isSessionListRunning / hasPendingUiAsk / isWorkflowRecordRunning 为本体，isSubagentRecordRunning 经 re-export extension-protocol isRunningProjection 承接（M3 方向修正：extension-protocol 禁依赖 private 包 @taiji/shared）。runtime publisher、core、双壳共同 import 防副本漂移；副本拦截 = scripts/check-session-predicate-single-source.mjs。"
     },
     {
       "file": "session-occupancy.ts",
@@ -286,12 +298,12 @@
       "purpose": "自动升级相关共享类型（前端 + main + preload 三方共享）。"
     },
     {
-      "file": "usage-stats.ts",
-      "purpose": "用量统计共享类型（W1 数据层）"
-    },
-    {
       "file": "usage-ledger.ts",
       "purpose": "用量账本共享契约（usage-ledger 设计「账本存储格式」记录格式表 +「入账源清单」+ api.md 分析 RPC 字段表）：账本行五型 schema、行版本/记录类型/来源/引擎词表、UsageAnalysisFilter/Result 与分位口径常量——runtime 入账与聚合、renderer 分析区块的单一权威形状（压缩字段名两侧各写一份即静默读空列），且是 B8「原始记录不出 runtime / 行无 sid」静态断言的检查对象。"
+    },
+    {
+      "file": "usage-stats.ts",
+      "purpose": "用量统计共享类型（W1 数据层）"
     },
     {
       "file": "vid-rpc-gate.ts",

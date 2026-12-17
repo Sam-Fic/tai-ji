@@ -7,8 +7,9 @@
  *
  * 依赖方向：无下游（读全局 window.electronAPI，类型经 declare global 自动可用）
  */
-import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, CompatibleRestartCapability, PiGuidance, RendererLogPayload, RendererHeapSample, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableReason, LocalFileServableResult, LocalFileReadReason, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RemoteLinkStatus, RemoteHostView, RemoteLinkFailureKind, DiscoveredHost, RemoteDiscoverResult } from '@taiji/shared'
-import type { ImageCacheWritePort } from '@taiji/core'
+import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, CompatibleRestartCapability, PiGuidance, RendererLogPayload, RendererHeapSample, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileReadReason, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RemoteLinkStatus, RemoteHostView, RemoteLinkFailureKind, DiscoveredHost, RemoteDiscoverResult } from '@taiji/shared'
+import type { ArtifactPreviewCachePutPort, ArtifactPreviewLoopbackUrlPort, ArtifactPreviewReadPort, ImageCacheWritePort, ImageSourceReadPort } from '@taiji/core'
+import * as fileApi from '@taiji/core/transport/api/domains/file'
 
 /** preload 注入的 electronAPI（web/mock / node 测试环境为 undefined——后者连
  * window 全局都没有，裸标识符直接 ReferenceError，故按环境检查取值） */
@@ -613,41 +614,85 @@ export function getImageCacheWritePort(): ImageCacheWritePort | undefined {
   return invoke ? (sessionId, images) => invoke({ sessionId, images }) : undefined
 }
 
+// ── 图片源解析读 port（remote-host-parity E15/F18）────────
+
+/**
+ * 图片源读通道：core 图片源解析器（image-source-resolver）经 file.readBinary /
+ * readBinaryIfChanged RPC 拉取远程图片字节。通道本体是 core transport command（WS），
+ * 不依赖 electronAPI——web/mock 同样可用（mock domain 提供同接口实现）。knownSha256
+ * 缺省 = 全量读；传入 = IfChanged 短路读（内容未变无字节）。失败 reject 由解析器 catch
+ * 降级（undefined → 消费方回退形态）。
+ */
+export function getImageSourceReadPort(): ImageSourceReadPort {
+  return async (sessionId, path, knownSha256) => {
+    if (knownSha256 !== undefined) {
+      const reply = await fileApi.readBinaryIfChanged(sessionId, path, knownSha256)
+      return reply.unchanged
+        ? { unchanged: true, sha256: reply.sha256 }
+        : { unchanged: false, sha256: reply.sha256, base64: reply.base64, size: reply.size }
+    }
+    const reply = await fileApi.readBinary(sessionId, path)
+    return { unchanged: false, sha256: reply.sha256, base64: reply.base64, size: reply.size }
+  }
+}
+
 // ── 产物可服务性预检（chat-html-support §6.9 D9，u3-detailpane）────────
 
-// local-file 两条通道的 payload 类型不在此另立副本：定义 SSOT = `@taiji/shared`
+// local-file 源码读取通道的 payload 类型不在此另立副本：定义 SSOT = `@taiji/shared`
 // （packages/shared/src/ipc-payloads.ts，C-comm-22 唯一类型源）；re-export 保持渲染域既有
-// 消费方（useDetailPane 等自 `@/lib/ipc` 取用）。
+// 消费方（useDetailPane 自 `@/lib/ipc` 取用）。同族 localFileServable 已随 html 预览
+// 白名单制退役删除（remote-host-parity F14/E23）。
 export type {
   LocalFileReadReason,
   LocalFileReadResult,
-  LocalFileServableReason,
-  LocalFileServableResult,
+
 }
 
 /**
- * 预检绝对路径是否可经 local-file 协议服务（渲染态挂载前准入检查）。
+ * 读白名单内文件内容（DetailPane 「源码」态；remote-host-parity F14/E24 后仅非 html 消费）。
  *
- * 谓词与协议 handler 同源（白名单成员资格 → 存在性 → 目录性，main 侧单一实现）。
- * 无 IPC（web/mock / 旧 preload 未暴露该通道）→ reject：调用方（渲染态）转
- * 「预览服务不可用」占位 + 重试（不静默空白）。
- */
-export function localFileServable(absPath: string): Promise<LocalFileServableResult> {
-  if (!api?.localFileServable) return Promise.reject(new Error('localFileServable unavailable'))
-  return api.localFileServable(absPath)
-}
-
-/**
- * 读白名单内文件内容（DetailPane 「源码」态）。
- *
- * 产物目录 `<dataDir>/ext-sessions/<sessionId>/artifacts/` 在 session cwd 外（设计 §6.7 D7），runtime
- * `file.read` 的 cwd 守门不可达——源码内容经本条与 servable 预检同一白名单谓词的主进程
- * 通道读取。无 IPC（web/mock / 旧 preload 未暴露该通道）→ reject：调用方（源码态）
- * 回落既有 `file.read` cwd 通道（不静默空白）。
+ * 产物目录 `<dataDir>/ext-sessions/<sessionId>/artifacts/` 在 session cwd 外，runtime
+ * `file.read` 的 cwd 守门不可达——源码内容经本白名单谓词的主进程通道读取。无 IPC（web/mock /
+ * 旧 preload 未暴露该通道）→ reject：调用方（DetailPane）回落既有 `file.read` cwd 通道
+ * （不静默空白）。
  */
 export function localFileRead(absPath: string): Promise<LocalFileReadResult> {
   if (!api?.localFileRead) return Promise.reject(new Error('localFileRead unavailable'))
   return api.localFileRead(absPath)
+}
+
+// ── html 预览桌面缓存拉取链 port（remote-host-parity E9/E10/F11，MF-7 装配点）────────
+
+/**
+ * 产物全量字节读通道（core artifact-preview 编排层消费）：file.readBinary 全量读形态
+ * （无 IfChanged 短路——产物预览每次刷新重拉，revision 驱动；与图片族 read port 的
+ * IfChanged 双形态分开注入，避免短路语义误用）。失败 reject（Error.code ∈
+ * FileBinaryErrorCode，core 编排层 catch 提取转结构化 reason）。
+ */
+export function getArtifactPreviewReadPort(): ArtifactPreviewReadPort {
+  return async (sessionId, path) => {
+    const reply = await fileApi.readBinary(sessionId, path)
+    return { ok: true, base64: reply.base64, sha256: reply.sha256, size: reply.size }
+  }
+}
+
+/**
+ * 产物字节原子写通道（core artifact-preview 编排层的 main 侧调用路径）：electronAPI 消费
+ * 收敛本文件（C-build-05 单点）。web/mock（无 preload 或旧 preload 未暴露该方法）返回
+ * undefined → core 缺省 unavailable，容器显式不可预览错误态（不静默空白）。
+ */
+export function getArtifactCachePutPort(): ArtifactPreviewCachePutPort | undefined {
+  const invoke = api?.artifactCachePut
+  return invoke ? (payload) => invoke(payload) : undefined
+}
+
+/**
+ * loopback 预览 URL 签发通道（core artifact-preview 编排层消费）：electronAPI 消费收敛
+ * 本文件。web/mock 同上返回 undefined。
+ */
+export function getArtifactLoopbackUrlPort(): ArtifactPreviewLoopbackUrlPort | undefined {
+  const invoke = api?.artifactLoopbackUrl
+  return invoke ? (payload) => invoke(payload) : undefined
 }
 
 // ── quota cookie 登录态刷新（quota:refresh-cookie invoke 通道）────────

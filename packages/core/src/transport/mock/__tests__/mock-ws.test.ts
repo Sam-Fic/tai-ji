@@ -65,7 +65,7 @@ describe('createMockPlatform', () => {
     ws.send(JSON.stringify({ type: 'ping', payload: {} }))
     vi.advanceTimersByTime(10)
     expect(received.map((d) => (JSON.parse(d) as { type: string }).type)).toEqual(['pong'])
-    // 非 JSON / 非 ping 消息静默忽略
+    // 非 JSON / 非 ping 非订阅消息静默忽略
     ws.send('not-json')
     ws.send(JSON.stringify({ type: 'message.send', payload: {} }))
     vi.advanceTimersByTime(100)
@@ -73,5 +73,29 @@ describe('createMockPlatform', () => {
     ws.close()
     expect(closed).toBe(true)
     expect(ws.readyState).toBe(WS_READY_STATE.CLOSED)
+  })
+
+  it('webSocket 桩：session.subscribe 回空快照 reply（id 回声；E7 门控放行条件）', async () => {
+    const { webSocket } = createMockPlatform()
+    const ws = webSocket.create('ws://mock')
+    const received: Array<Record<string, unknown>> = []
+    ws.onopen = () => {}
+    ws.onmessage = (ev: { data: unknown }): void => { received.push(JSON.parse(String(ev.data)) as Record<string, unknown>) }
+    vi.advanceTimersByTime(200)
+    // 两次订阅各自回包（不同会话先后订阅）；回包经 queueMicrotask 投递（ADR-0190 帧禁，
+    // 产品 src 不新增定时器），微任务在 await 让出后 flush，不进 fake-timer 队列
+    ws.send(JSON.stringify({ id: 'req-1', type: 'session.subscribe', payload: { sessionId: 's1' } }))
+    await Promise.resolve()
+    ws.send(JSON.stringify({ id: 'req-2', type: 'session.subscribe', payload: { sessionId: 's2', includeSnapshot: false } }))
+    await Promise.resolve()
+    expect(received).toHaveLength(2)
+    expect(received[0]).toMatchObject({ id: 'req-1', type: 'session.subscribe' })
+    expect(received[1]).toMatchObject({ id: 'req-2', type: 'session.subscribe' })
+    for (const reply of received) {
+      const payload = reply.payload as Record<string, unknown>
+      expect(payload).toMatchObject({ lastSeq: 0, watermark: 0, snapshot: [], stateSnapshot: [], entries: [], pending: [], notices: [], fileChanges: [] })
+      expect(payload.inflight).toMatchObject({ state: 'known-empty' })
+    }
+    ws.close()
   })
 })

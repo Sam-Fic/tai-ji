@@ -89,6 +89,97 @@ export interface TurnObservationSnapshot {
 }
 
 /**
+ * 窗口工具计数增量缓存条目（M4）：[turnStartIndex, 尾) 窗口拆「已吸收前缀 + 尾部现算」。
+ * absorbed 段 = 窗口头部连续的 settled 消息（无 running toolCall——ADR-0039 引用恒等下
+ * 其工具计数终生不变，前缀累计一次成算）；流式末条可能逐帧换新引用 / 追加 toolCalls，
+ * 永不吸收，每帧只现算未吸收段（通常仅末条 1 条）。前缀有效性锚 = 已吸收段末位引用：
+ * 换引用（重建/截断/锚点推进）即全量重计，不依赖时间窗（ADR-0122 事实驱动）。
+ */
+interface WindowCountCache {
+  turnStartIndex: number
+  /** 已吸收消息数（窗口内 [start, start+absorbed) 段进前缀累计） */
+  absorbed: number
+  absorbedCompleted: number
+  absorbedTotal: number
+  /** 已吸收段末位消息引用（前缀有效性锚） */
+  lastAbsorbedRef: Message | null
+}
+
+/**
+ * 窗口计数器工厂（M4 增量缓存宿主）：WeakMap（键 = 观察分区对象）收在闭包内，不新增
+ * 模块级可变容器；条目生命周期 = 分区对象生命周期（分区移除即随 GC 释放，无清理挂点）。
+ * 计数语义与 turn-timer 的 countCompletedToolCalls + countTurnToolCalls 逐字段等价
+ * （等价性由单测锚定）。
+ */
+/** 未吸收段逐条现算（第一段——全窗口计数；语义与 turn-timer 全扫逐字段等价，
+ * 不因中段 unsettled 消息提前截断）。起点 = start + absorbed，初始累计 = 已吸收前缀值。 */
+function countUnabsorbedTail(
+  messages: readonly Message[],
+  from: number,
+  completed: number,
+  total: number,
+): { completed: number; total: number } {
+  for (let i = from; i < messages.length; i++) {
+    const m: Message | undefined = messages[i]
+    const calls = m?.toolCalls
+    if (calls !== undefined) {
+      total += calls.length
+      for (const call of calls) {
+        if (call.status !== 'running') completed++
+      }
+    }
+  }
+  return { completed, total }
+}
+
+/**
+ * 前缀吸收延伸（第二段）：从已吸收边界起连续并入 settled 且非末条的消息（末条永不
+ * 吸收：streaming assistant 逐帧换新引用；settled 中段之前的 unsettled 消息阻塞吸收，
+ * 该消息与其后留在每帧现算段，翻转为新引用后下帧并入）。吸收即推进前缀累计值。
+ */
+function extendAbsorbedPrefix(c: WindowCountCache, messages: readonly Message[], start: number): void {
+  while (start + c.absorbed < messages.length - 1) {
+    const m: Message | undefined = messages[start + c.absorbed]
+    const calls = m?.toolCalls
+    const settled = calls === undefined || !calls.some((call) => call.status === 'running')
+    if (!settled) break
+    if (calls !== undefined) {
+      c.absorbedTotal += calls.length
+      for (const call of calls) {
+        if (call.status !== 'running') c.absorbedCompleted++
+      }
+    }
+    c.lastAbsorbedRef = m ?? null
+    c.absorbed += 1
+  }
+}
+
+function createWindowCounter(): (
+  p: TurnObservationPartition,
+  messages: readonly Message[],
+) => { completed: number; total: number } {
+  const caches = new WeakMap<TurnObservationPartition, WindowCountCache>()
+  return (p, messages) => {
+    const start = Math.max(0, p.turnStartIndex)
+    let c = caches.get(p)
+    const valid =
+      c !== undefined &&
+      c.turnStartIndex === p.turnStartIndex &&
+      start + c.absorbed <= messages.length &&
+      (c.absorbed === 0 || messages[start + c.absorbed - 1] === c.lastAbsorbedRef)
+    if (!valid || c === undefined) {
+      c = { turnStartIndex: p.turnStartIndex, absorbed: 0, absorbedCompleted: 0, absorbedTotal: 0, lastAbsorbedRef: null }
+    }
+    const { completed, total } = countUnabsorbedTail(messages, start + c.absorbed, c.absorbedCompleted, c.absorbedTotal)
+    extendAbsorbedPrefix(c, messages, start)
+    caches.set(p, c)
+    return { completed, total }
+  }
+}
+
+const windowCounter = createWindowCounter()
+
+/**
  * 观察数值只读读口（任意 sid 现查，零副作用）：
  * - 分区存在且观察中 → 实时派生（消息流 chatStore 同源，工具帧推进即跟随）；
  * - 分区存在且回合已结束 → 下降沿定格值（「已结束」态呈现最终轮次/步数）；
@@ -102,10 +193,13 @@ export function turnObservationOf(sessionId: string): TurnObservationSnapshot | 
   if (!p) return null
   if (p.observedStartAt !== null) {
     const messages = chatStore.getMessages(sessionId)
+    // M4 增量计数：流式 delta 帧只重算未吸收段（通常仅末条 streaming assistant），
+    // 不重扫已定稿历史 assistant（语义与全扫等价，等价性由单测锚定）
+    const counts = windowCounter(p, messages)
     return {
       observedRound: p.observedRound,
-      completedSteps: countCompletedToolCalls(messages, p.turnStartIndex),
-      totalSteps: countTurnToolCalls(messages, p.turnStartIndex),
+      completedSteps: counts.completed,
+      totalSteps: counts.total,
       observedStartAt: p.observedStartAt,
       endedDurationMs: null,
     }

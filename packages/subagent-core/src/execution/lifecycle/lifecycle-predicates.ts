@@ -26,6 +26,6 @@ import { hasLiveProcessHandleCore } from "../engine/host/spawned-children.ts";
  * 回合末进程随 agent_settled 回收 / 被 kill 后镜像项置死或移除 = 无活进程
  * （等待续聊态 / 跨重启重建同理）。
  */
-export function hasLiveProcessHandle(recordId: string): boolean {
-  return hasLiveProcessHandleCore(recordId);
+export function hasLiveProcessHandle(subagentId: string): boolean {
+  return hasLiveProcessHandleCore(subagentId);
 }

@@ -1053,7 +1053,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     return { engine, client, cleanup: () => client.dispose() };
   }
 
-  /** RunContext 构造（回调收集器）。 */
+  /** EngineRunContext 构造（回调收集器）。 */
   function makeCtx(overrides: Partial<Parameters<RemoteEngine["run"]>[1]> = {}) {
     const events: unknown[] = [];
     return {
@@ -1370,7 +1370,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       await bare.cleanup();
     });
 
-    it("handleReady → RunContext 回调（运行中句柄回填；[池抽象降级] poolResolved 通道已退役）", async () => {
+    it("handleReady → EngineRunContext 回调（运行中句柄回填；[池抽象降级] poolResolved 通道已退役）", async () => {
       const readies: Array<{ sessionRef: Record<string, string> }> = [];
       const { engine, cleanup } = makeEngine(undefined, {
         args: [
@@ -3697,7 +3697,7 @@ describe("reverse-router-slot-read", () => {
     _resetHostUiRequestEndpointForTest();
   });
 
-  interface RunOutcome {
+  interface WorkflowSettlementOutcome {
     events: Array<{ type: string; message?: string }>;
   }
 
@@ -3706,7 +3706,7 @@ describe("reverse-router-slot-read", () => {
     client: EngineClient,
     runId: string,
     request: { method: string; id: string },
-  ): Promise<RunOutcome> {
+  ): Promise<WorkflowSettlementOutcome> {
     const events: Array<{ type: string; message?: string }> = [];
     const unregister = client.registerRunRoute(runId, {
       onEvent: (e) => {
@@ -3726,7 +3726,7 @@ describe("reverse-router-slot-read", () => {
     return { events };
   }
 
-  function askUserEcho(outcome: RunOutcome): string | undefined {
+  function askUserEcho(outcome: WorkflowSettlementOutcome): string | undefined {
     return outcome.events
       .find((e) => e.message?.startsWith("askUser-result:"))
       ?.message;

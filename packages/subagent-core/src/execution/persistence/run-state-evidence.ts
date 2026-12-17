@@ -19,12 +19,10 @@
 // run 事件词表与载荷契约经 shared 层单源消费（run-vocabulary / run-event-contracts；
 // 本文件只做候选枚举与成对裁剪，不定义后缀词表；fold 终态 = W1 D5 清理资格判据）；
 // reason 派生单点在 orchestration/terminal-actions
-// （runSettledOutcomeToDoneReason——sweep 判据的 reason 派生单点，
-// 帧/manifest (outcome, errorCode) → DoneReason 五处统一派生）。
+// （sweep 判据的 reason 派生单点内聚本文件——[cleanup-legacy] 自 shared
+// run-vocabulary 收编：DoneReason 词表已退役，reason 通道恒 string）。
 
-import { readFileSync, statSync, unlinkSync } from "node:fs";
-
-import { writeAtomicFileSync } from "../../shared/atomic-write.ts";
+import { readFileSync, statSync } from "node:fs";
 import { readdir, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -37,10 +35,9 @@ import {
   foldRecordEvents,
   RECORD_EVENTS_SUFFIX,
 } from "./record-events.ts";
-import { RUN_EVENTS_SUFFIX, type RunErrorCode, type RunOutcome } from "../../shared/run-vocabulary.ts";
+import { RUN_EVENTS_SUFFIX, type RunErrorCode, type WorkflowSettlementOutcome } from "../../shared/run-vocabulary.ts";
 import { createRunEventJournal } from "./run-event-journal.ts";
 import type { WorkflowRunEvent } from "../../shared/run-event-contracts.ts";
-import { runSettledOutcomeToDoneReason } from "../../shared/run-vocabulary.ts";
 
 const logger = getLogger("run-state-evidence");
 
@@ -224,7 +221,7 @@ async function deleteRunFootprint(
  * 统一维护轮（runRetentionMaintenanceRound）与直接调用方共用同一实装。
  *
  * [D1 后射程（workflow-run-resume-revision 裁决点 7）] pi 壳域 run 的唯一磁盘清理
- * 通道 = 对账清理（reapOrphanRuns：引用判据 + 宽限窗 + 全部件删除）——本函数的
+ * 通道 = 保留期维护回合（prune 终局足迹）——本函数的
  * 保留窗是无引用判据的盲删除，对本域 run 启用即绕过引用保护（裁决点 7 明文废弃
  * 方向）。判据换源 record 流后本函数的现行形态因此保持**结构性不触新格式 run**：
  * 候选锚定 state 快照族（新格式无快照件——不进候选），journal 后缀 filter 排除
@@ -485,7 +482,7 @@ export async function runRetentionMaintenanceRound(
 
 /**
  * run 终局证据三态（判定核 {@link findRunSettlementEvidence} 的返回形状；
- * terminal 携带 reason——经 runSettledOutcomeToDoneReason 联合派生的 DoneReason）。
+ * terminal 携带 reason——经 settledOutcomeToReason 联合派生）。
  */
 export type RunSettlementEvidence =
   | { kind: "running" }
@@ -506,7 +503,7 @@ export type RunSettlementEvidence =
  *   ——run 从未写入或已被保留期清理，注册是死亡窗口残留）；
  * - journal 尾向存在 run-settled 帧（append-only 单写者：帧在盘 = 终局已记录，
  *   行级独立 JSON 不受早先坏行影响）→ terminal + reason（帧 (outcome, errorCode)
- *   经 runSettledOutcomeToDoneReason 联合派生——[W2 D5] sweep 补注销 reason 统一
+ *   经 settledOutcomeToReason 联合派生——[W2 D5] sweep 补注销 reason 统一
  *   派生源第三处；budget_limited/time_limited 细分保留）；
  * - journal 无帧但 manifest 在盘（record 流缺场 + manifest 残局——现行写侧下
  *   record 流不被保留期裁剪（prune 候选排除，裁决点 7）、对账清理五件全删不留
@@ -572,14 +569,39 @@ function readManifestSettlement(
     const errorCode = (parsed as { errorCode?: unknown }).errorCode;
     if (typeof outcome === "string") {
       return {
-        reason: runSettledOutcomeToDoneReason(
-          outcome as RunOutcome,
+        reason: settledOutcomeToReason(
+          outcome as WorkflowSettlementOutcome,
           typeof errorCode === "string" ? (errorCode as RunErrorCode) : undefined,
         ),
       };
     }
   }
   return undefined;
+}
+
+/**
+ * (outcome, errorCode) → reason 的联合判别单点（[cleanup-legacy] 内联：唯一消费方
+ * = 本文件的 sweep 判据与 manifest 证据面）。budget_limited 恢复同名细分；
+ * partially_succeeded 直返（折叠成 failed 即丢「部分成功」终局原因）。
+ */
+function settledOutcomeToReason(outcome: WorkflowSettlementOutcome, errorCode?: RunErrorCode): string {
+  if (outcome === "failed" && errorCode === "budget_limited") {
+    return errorCode;
+  }
+  switch (outcome) {
+    case "done":
+      return "completed";
+    case "cancelled":
+      return "aborted";
+    case "partially_succeeded":
+      return "partially_succeeded";
+    case "failed":
+      return "failed";
+    default:
+      // 词表外防御：穷尽 switch 无兜底时词表外值漏出 undefined 会击穿 reason: string
+      // 契约——保守折叠 "failed"（可诊断，不产假成功）。
+      return "failed";
+  }
 }
 
 export function findRunSettlementEvidence(stateDir: string, runId: string): RunSettlementEvidence {
@@ -596,7 +618,7 @@ export function findRunSettlementEvidence(stateDir: string, runId: string): RunS
   if (journal.kind === "frame") {
     return {
       kind: "terminal",
-      reason: runSettledOutcomeToDoneReason(journal.settled.outcome, journal.settled.errorCode),
+      reason: settledOutcomeToReason(journal.settled.outcome, journal.settled.errorCode),
     };
   }
   // journal 无帧：manifest 终局条目（残局防御——现行写侧下 record 流不被保留期
@@ -618,332 +640,3 @@ export function findRunSettlementEvidence(stateDir: string, runId: string): RunS
   return { kind: "running" };
 }
 
-
-// ── 裁决点 7：孤儿 run 对账清理（无主 run 的唯一磁盘清理通道）──────────
-//
-// 语义（用户裁决 2026-09-28，workflow-run-resume-revision 裁决点 7）：run 数据
-// 生命周期跟随 session 归属——任一存活 session 的注册引用指向该 runId 则保留；
-// 全部引用 session 已删 → 清理三件（record 流 + manifest 派生缓存 + 历史遗留
-// 旧双源文件——旧两件按 [D1] 处置不读不写不主动删，「无引用回收时顺带删除是
-// 既有清理通道的自然结果，非新增删除动作」；顺带删同 runId `.resume.lock`）。
-//
-// 实现落点：维护轮族扩展（本文件——prune/maintenance 同族，[D9] abandon 移除后
-// 无主 run 的唯一磁盘清理通道），复用三触发点（新 run 首写 / record 首写 /
-// session_start 兜底——经壳侧 session-lifecycle 装配）；存活 session 引用集采集
-// = 壳侧注入点（collectAliveRunReferences，core 不 import pi SDK）；不复用
-// createPiHostRunEnumeration（run 维度枚举 ≠ session 维度引用集采集，且维护轮
-// 不应依赖 pi 布局的 agentDir 活源）。
-//
-// 引用集形态 = v2 注册条目单代（用户 2026-10-30 裁决无 v1/link 存量数据——壳侧
-// 注入点只解析 v2，v1 全量快照 / pre-W17 link 指针条目按不存在处理，与壳
-// jsonl-run-store loadAll 的 v2-only 发现域两侧语义一致）。
-
-/** 对账清理的宿主注入依赖（引用集采集面 + 日志）。 */
-export interface OrphanRunReapDeps { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
-  /**
-   * 存活 session 引用集采集（壳侧注入点——全池 session 文件流式扫描，秒级～
-   * 十秒级）：返回「全部存活 session 的注册引用并集」runId 集合。调用一次，
-   * 结果复用于本轮全部判定（宽限窗判定不做增量）。
-   */
-  collectAliveRunReferences: () => Promise<ReadonlySet<string>>;
-  /** warn 通道（登记 IO 失败留证；清理是旁路维护，失败不抛）。 */
-  warn: (msg: string) => void;
-  /** debug 通道（登记/删除过程记录）。 */
-  debug: (msg: string) => void;
-  /** error → 可读字符串。 */
-  toMsg: (err: unknown) => string;
-}
-
-/** 对账清理可调项。 */
-export interface OrphanRunReapOptions { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
-  /**
-   * 宽限窗（ms）：删除条件 = 登记距今 ≥ 宽限窗 ∧ 三件最大 mtime 距扫描 ≥ 宽限窗
-   * （与门防活跃误删）∧ 当轮仍无引用。缺省 {@link resolveOrphanRunGraceWindowMs}
-   * （7 天，env 可调 / 测试调零）。
-   */
-  graceWindowMs?: number;
-  /** 时钟注入（epoch ms）；缺省 Date.now——宽限窗判定的确定性测试通道。 */
-  now?: number;
-}
-
-/** 宽限窗缺省值 = 7 天（裁决点 7「删除安全（首版宽限）」——首判无主后仍留观察期）。 */
-const DEFAULT_ORPHAN_RUN_GRACE_WINDOW_MS = 604_800_000;
-
-/** 宽限窗 env 通道（测试期调零用；TAIJI_ 前缀理由对齐 STATE_TTL_MS_ENV——pi 进程内读的配置 env）。 */
-export const ORPHAN_RUN_GRACE_WINDOW_MS_ENV = "TAIJI_WORKFLOW_ORPHAN_RUN_GRACE_WINDOW_MS";
-
-/** 解析宽限窗；env 未设/空 → 缺省 7 天；显式 0/正数 → env 值（调零 = 测试即删通道）。 */
-function resolveOrphanRunGraceWindowMs(): number {
-  const raw = process.env[ORPHAN_RUN_GRACE_WINDOW_MS_ENV];
-  if (raw === undefined || raw === "") return DEFAULT_ORPHAN_RUN_GRACE_WINDOW_MS;
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_ORPHAN_RUN_GRACE_WINDOW_MS;
-  return parsed;
-}
-
-/** 首判无主登记状态文件名（<stateDir>/orphan-run-reap.json——原子写，损坏按空重登记）。 */
-const ORPHAN_REAP_REGISTRY_FILE = "orphan-run-reap.json";
-
-/** 登记状态：runId → 首判无主时刻（epoch ms）。并发丢更新显式接受不设锁（低频维护轮 + 宁保留方向）。 */
-type OrphanReapRegistry = Record<string, number>;
-
-/**
- * 读登记状态（损坏按空重登记——宁保留方向：登记丢失只会延后删除，不会提前）。
- *
- * ENOENT 静默返回空表（首轮无登记的正常空态——不存在 ≠ 损坏）；其余读失败 /
- * 损坏 JSON / 非登记表结构 warn 留证后按空表返回——持续损坏 = 宽限窗反复重起
- * 的循环，无 warn 则该循环不可见（观测范围）。
- */
-function readOrphanReapRegistry(
-  stateDir: string,
-  deps: Pick<OrphanRunReapDeps, "warn" | "toMsg">,
-): OrphanReapRegistry {
-  const fullPath = join(stateDir, ORPHAN_REAP_REGISTRY_FILE);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(fullPath, "utf8"));
-  } catch (err) {
-    if (isEnoentError(err)) return {}; // 首轮无登记——正常空态，静默
-    warnCorruptOrphanReapRegistry(fullPath, deps.warn, deps.toMsg(err));
-    return {};
-  }
-  if (typeof parsed !== "object" || parsed === null) {
-    // 合法 JSON 但非登记表结构（原始值/数组）——后果与损坏 JSON 同路（空表重
-    // 登记 + 宽限窗重起），同走 warn 观测范围
-    warnCorruptOrphanReapRegistry(
-      fullPath,
-      deps.warn,
-      `unexpected registry shape (parsed ${Array.isArray(parsed) ? "array" : typeof parsed})`,
-    );
-    return {};
-  }
-  const out: OrphanReapRegistry = {};
-  for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-    if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
-  }
-  return out;
-}
-
-/** 损坏登记的观测范围 warn（单点文案：文件路径 + 空重登记语义 + 恢复指引）。 */
-function warnCorruptOrphanReapRegistry(
-  fullPath: string,
-  warn: (msg: string) => void,
-  detail: string,
-): void {
-  warn(
-    `orphan reap: registry read failed or corrupted, re-registering from empty ` +
-      `(registered runs restart their grace windows — keep-not-delete; deletion is deferred, never advanced): ` +
-      `${fullPath}: ${detail}. If this recurs, check disk and filesystem health; the file is safe to ` +
-      `delete — the next reconcile round rebuilds it.`,
-  );
-}
-
-/** 三件（record 流 + manifest + 旧双源）+ .resume.lock 的存在性探测（mtime 取最大——与门输入）。 */
-function runFootprintMaxMtime(stateDir: string, runId: string): { exists: boolean; maxMtime: number } {
-  const candidates = [
-    `${runId}${RUN_EVENTS_SUFFIX}`,
-    `${runId}.json`,
-    `${runId}.jsonl`, // 历史遗留旧 state 快照（[D1] 不读不写不主动删——无主回收顺带删）
-    `${runId}.events.jsonl`, // 历史遗留旧 journal（同上）
-    `${runId}.resume.lock`, // 顺带删（裁决点 7：孤儿 run 清理顺带清残锁）
-  ];
-  let exists = false;
-  let maxMtime = 0;
-  for (const name of candidates) {
-    try {
-      const st = statSync(join(stateDir, name));
-      exists = true;
-      if (st.mtimeMs > maxMtime) maxMtime = st.mtimeMs;
-    } catch {
-      // 不存在（ENOENT 属探测控制流）——继续探测其余件
-      continue;
-    }
-  }
-  return { exists, maxMtime };
-}
-
-/** 成对删 run 磁盘足迹（三件 + 残锁，存在才删——ENOENT 静默）。 */
-function deleteOrphanRunFootprint(stateDir: string, runId: string): number {
-  const names = [
-    `${runId}${RUN_EVENTS_SUFFIX}`,
-    `${runId}.json`,
-    `${runId}.jsonl`,
-    `${runId}.events.jsonl`,
-    `${runId}.resume.lock`,
-  ];
-  let deleted = 0;
-  for (const name of names) {
-    try {
-      unlinkSync(join(stateDir, name));
-      deleted += 1;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-    }
-  }
-  return deleted;
-}
-
-/** 对账清理执行结果（宿主日志/健康检查侧用）。 */
-export interface OrphanRunReapResult { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
-  /** 扫描的 run 候选数（record 流 + 旧 journal 文件族并集的 runId 数）。 */
-  scanned: number;
-  /** 存活引用保护跳过数。 */
-  skippedReferenced: number;
-  /** 宽限窗未到跳过数（新登记或早于窗）。 */
-  skippedGraceWindow: number;
-  /** 本次删除的 run 数。 */
-  reaped: number;
-}
-
-/**
- * 裁决点 7 对账清理：无主 run 的唯一磁盘清理通道（维护轮族扩展，幂等可重入）。
- *
- * 判定链（每轮全量）：
- * 1. 枚举 stateDir 的 runId 候选（record 流后缀 + 旧 journal 后缀的文件族并集——
- *    含历史遗留形态；manifest 单独在场不成候选：无 record 流与旧 journal 的孤儿
- *    manifest 是终局派生视图残留，prune 资格链已覆盖）；
- * 2. 引用集解析（collectAliveRunReferences 注入——壳侧全池 session 文件扫描，
- *    v2 注册条目单代，解析形态归壳侧注入点）；
- * 3. 引用命中 → 跳过（保护——任一存活 session 引用即保留）；引用未命中 → 登记
- *    首判无主时刻（幂等：已登记保持首判时刻，宽限锚不随重扫漂移——「不采用锚
- *    mtime」的裁决：引用 session 删除前已创建数周的存量 run，首轮判无主即删
- *    的话宽限保护为零）；
- * 4. 删除条件（与门）：登记距今 ≥ 宽限窗 ∧ 三件最大 mtime 距扫描 ≥ 宽限窗 ∧
- *    当轮仍无引用 → 删三件 + 残锁 + 清登记条目。
- *
- * 失败处置：单 run 判定/删除失败按「不可判定 → 跳过」降级（宁保留不误删——
- * 误删活跃 run 是不可恢复事故方向），warn 留证；登记 IO 失败整轮降级跳过
- * （无登记不删——防宽限锚丢失后首轮即删）。
- */
-/** [reapOrphanRuns 拆分] 候选枚举（record 流 + 旧 journal 文件族并集，去前缀得 runId 集）。 */
-function collectOrphanCandidateRunIds(names: readonly string[]): Set<string> {
-  const runIds = new Set<string>();
-  for (const name of names) {
-    for (const suffix of [RUN_EVENTS_SUFFIX, ".events.jsonl"]) {
-      if (name.endsWith(suffix)) {
-        runIds.add(name.slice(0, -suffix.length));
-        break;
-      }
-    }
-  }
-  return runIds;
-}
-
-/**
- * [reapOrphanRuns 拆分] 单 run 收编判定与删除（异常上抛交调用方降级——宁保留）。
- * 返回值 = 登记表是否被本次触碰（引用清登记 / 首判登记 / 删除清登记）。
- */
-function reapSingleOrphanRun(
-  stateDir: string,
-  runId: string,
-  ctx: {
-    referenced: ReadonlySet<string>;
-    registry: OrphanReapRegistry;
-    now: number;
-    graceWindowMs: number;
-  },
-  deps: OrphanRunReapDeps,
-  result: OrphanRunReapResult,
-): boolean {
-  if (ctx.referenced.has(runId)) {
-    // 引用保护命中——清登记（引用恢复的 run 不再处于无主观察期）
-    const hadEntry = ctx.registry[runId] !== undefined;
-    if (hadEntry) delete ctx.registry[runId];
-    result.skippedReferenced += 1;
-    return hadEntry;
-  }
-  // 无主判定（登记锚 = 首判时刻，非 mtime）
-  let registryDirty = false;
-  const firstSeen = ctx.registry[runId] ?? ctx.now;
-  if (ctx.registry[runId] === undefined) {
-    ctx.registry[runId] = ctx.now;
-    registryDirty = true;
-  }
-  const footprint = runFootprintMaxMtime(stateDir, runId);
-  if (!footprint.exists) return registryDirty; // 候选文件在本轮扫描后被并发清走
-  // 与门：首判距 now ≥ 窗 ∧ 三件最大 mtime 距 now ≥ 窗
-  if (ctx.now - firstSeen < ctx.graceWindowMs || ctx.now - footprint.maxMtime < ctx.graceWindowMs) {
-    result.skippedGraceWindow += 1;
-    return registryDirty;
-  }
-  // 删除（三件 + 残锁 + 登记条目）
-  const deleted = deleteOrphanRunFootprint(stateDir, runId);
-  delete ctx.registry[runId];
-  result.reaped += 1;
-  deps.debug(
-    `orphan reap: removed ${deleted} file(s) for unreferenced run ${runId} (grace window ${ctx.graceWindowMs}ms elapsed)`,
-  );
-  return true;
-}
-
-export async function reapOrphanRuns(
-  input: { stateDir?: string },
-  deps: OrphanRunReapDeps,
-  options: OrphanRunReapOptions = {},
-): Promise<OrphanRunReapResult> {
-  const result: OrphanRunReapResult = {
-    scanned: 0,
-    skippedReferenced: 0,
-    skippedGraceWindow: 0,
-    reaped: 0,
-  };
-  if (input.stateDir === undefined) return result;
-  const stateDir = input.stateDir;
-  const now = options.now ?? Date.now();
-  const graceWindowMs = options.graceWindowMs ?? resolveOrphanRunGraceWindowMs();
-
-  // 候选枚举（record 流 + 旧 journal 文件族并集）
-  let names: string[];
-  try {
-    names = await readdir(stateDir);
-  } catch (err) {
-    if (!isEnoentError(err)) {
-      deps.warn(`orphan reap: readdir ${stateDir} failed: ${deps.toMsg(err)}`);
-    }
-    return result; // ENOENT = 从未落盘，正常空态
-  }
-  const runIds = collectOrphanCandidateRunIds(names);
-  result.scanned = runIds.size;
-
-  // 引用集采集（壳侧注入点——解析形态归注入实现，v2-only）
-  let referenced: ReadonlySet<string>;
-  try {
-    referenced = await deps.collectAliveRunReferences();
-  } catch (err) {
-    // 采集失败 = 引用状态不可知 → 整轮跳过（宁保留）
-    deps.warn(`orphan reap: alive reference collection failed, round skipped: ${deps.toMsg(err)}`);
-    return result;
-  }
-
-  // 登记状态读（IO 失败整轮降级——无登记不删，防宽限锚丢失后首轮即删）
-  let registry: OrphanReapRegistry;
-  try {
-    registry = readOrphanReapRegistry(stateDir, deps);
-  } catch (err) {
-    deps.warn(`orphan reap: registry read failed, round skipped: ${deps.toMsg(err)}`);
-    return result;
-  }
-  let registryDirty = false;
-
-  for (const runId of runIds) {
-    try {
-      registryDirty = reapSingleOrphanRun(stateDir, runId, { referenced, registry, now, graceWindowMs }, deps, result) || registryDirty;
-    } catch (err) {
-      // 单 run 失败不中断整轮（宁保留）
-      result.skippedGraceWindow += 1;
-      deps.warn(`orphan reap: skipped run ${runId}: ${deps.toMsg(err)}`);
-    }
-  }
-
-  // 登记落盘（原子写——shared writeAtomicFileSync 单源：统一 tmp 约定可被
-  // listStaleTmpFiles/cleanupStaleTmpFiles 识别清扫、失败路径尽力清理残留 tmp；
-  // 有变更才写）
-  if (registryDirty) {
-    try {
-      writeAtomicFileSync(join(stateDir, ORPHAN_REAP_REGISTRY_FILE), JSON.stringify(registry));
-    } catch (err) {
-      deps.warn(`orphan reap: registry write failed (re-registration next round): ${deps.toMsg(err)}`);
-    }
-  }
-  return result;
-}

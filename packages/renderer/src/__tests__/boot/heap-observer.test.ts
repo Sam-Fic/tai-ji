@@ -49,6 +49,8 @@ vi.mock('@/stores/session', () => ({
 /** chat store 桩：hydrated 整体替换式 ref + messages Map + getMessages（getter 模拟 pinia unwrap）。 */
 const hydrated = ref<Set<string>>(new Set())
 const messagesMap = new Map<string, { value: unknown[] }>()
+/** getDiagnosticsCounts 读口注入点（undefined = 旧 stub 形态，降级实算）；beforeEach 复位。 */
+let getDiagnosticsCountsImpl: (() => unknown) | undefined
 vi.mock('@/stores/chat', () => ({
   useChatStore: () => ({
     get hydrated() {
@@ -58,6 +60,7 @@ vi.mock('@/stores/chat', () => ({
       return messagesMap
     },
     getMessages: (sid: string) => messagesMap.get(sid)?.value ?? [],
+    ...(getDiagnosticsCountsImpl ? { getDiagnosticsCounts: getDiagnosticsCountsImpl } : {}),
   }),
 }))
 
@@ -103,6 +106,7 @@ describe('heap-observer', () => {
     messagesMap.clear()
     messagesMap.set('sid-1', { value: new Array(12) })
     messagesMap.set('sid-2', { value: new Array(3) })
+    getDiagnosticsCountsImpl = undefined
   })
 
   afterEach(() => {
@@ -171,6 +175,69 @@ describe('heap-observer', () => {
     // 画像整段省略（session.store 抛错即中断画像组装——字段原则：不知道省略）
     expect(payload?.sessionCount).toBeUndefined()
     expect(payload?.partitionCount).toBeUndefined()
+  })
+
+  it('细分计数降级实算（旧 stub 无 getDiagnosticsCounts）：主/虚拟分区与消息总数，其余省略', async () => {
+    messagesMap.set('subagent:abc', { value: new Array(5) })
+    messagesMap.set('agentcall:def', { value: new Array(2) })
+    const { buildHeapSample } = await loadObserver()
+    const payload = buildHeapSample('window-focus')
+    expect(payload.mainPartitionCount).toBe(2) // sid-1 / sid-2
+    expect(payload.virtualPartitionCount).toBe(2) // subagent: / agentcall: 前缀
+    expect(payload.totalMessages).toBe(22) // 12 + 3 + 5 + 2
+    expect(payload.foldStateCount).toBeUndefined()
+    expect(payload.entryStateCount).toBeUndefined()
+    expect(payload.lruTrackedCount).toBeUndefined()
+  })
+
+  it('细分计数主路径（getDiagnosticsCounts 返回合法形态）：6 字段全透传，不走降级实算', async () => {
+    messagesMap.set('subagent:abc', { value: new Array(5) }) // 若走降级 totalMessages 会含这 5 条
+    getDiagnosticsCountsImpl = () => ({
+      mainPartitionCount: 1,
+      virtualPartitionCount: 0,
+      foldStateCount: 4,
+      entryStateCount: 7,
+      lruTrackedCount: 9,
+      totalMessages: 15,
+    })
+    const { buildHeapSample } = await loadObserver()
+    const payload = buildHeapSample('session-switch')
+    expect(payload.mainPartitionCount).toBe(1)
+    expect(payload.virtualPartitionCount).toBe(0)
+    expect(payload.foldStateCount).toBe(4)
+    expect(payload.entryStateCount).toBe(7)
+    expect(payload.lruTrackedCount).toBe(9)
+    expect(payload.totalMessages).toBe(15) // 读口值优先，不与降级实算混算
+  })
+
+  it('细分计数畸形形态（字段缺失 / 非有限数 / 读口抛错）：零抛错降级实算', async () => {
+    const { buildHeapSample } = await loadObserver()
+    // 字段缺失（部分字段不齐 = 形态不符）
+    getDiagnosticsCountsImpl = () => ({ mainPartitionCount: 5 })
+    let payload = buildHeapSample('window-focus')
+    expect(payload.mainPartitionCount).toBe(2) // 降级实算值，非透传 5
+    expect(payload.totalMessages).toBe(15)
+    // 非有限数（NaN/Infinity 均拒收）
+    getDiagnosticsCountsImpl = () => ({
+      mainPartitionCount: 1,
+      virtualPartitionCount: 2,
+      foldStateCount: 3,
+      entryStateCount: 4,
+      lruTrackedCount: 5,
+      totalMessages: Number.NaN,
+    })
+    payload = buildHeapSample('window-focus')
+    expect(payload.mainPartitionCount).toBe(2)
+    expect(payload.totalMessages).toBe(15)
+    // 读口抛错
+    getDiagnosticsCountsImpl = () => {
+      throw new Error('diagnostics boom')
+    }
+    expect(() => {
+      payload = buildHeapSample('window-focus')
+    }).not.toThrow()
+    expect(payload?.mainPartitionCount).toBe(2)
+    expect(payload?.totalMessages).toBe(15)
   })
 
   it('installHeapObserver 幂等：重复安装不重复挂 focus 监听', async () => {

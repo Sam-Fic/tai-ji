@@ -1,6 +1,5 @@
 /**
- * subagent-workflow tool 结果的公共类型（workflow_run / workflow_control / subagent_batch /
- * workflow-script 四个 tool 共用）。
+ * subagent-workflow tool 结果的公共类型（workflow_run / workflow_control 两 tool 共用）。
  *
  * 此前两文件各自 `export interface ToolResult`（同目录同名异形，`details` 必填/可空
  * 也不同），且各自声明了一份「一次 run 启动回执」的近似形状。本模块把公共底座单点化：
@@ -21,8 +20,8 @@ export interface ToolTextContent {
 /**
  * 一次 run 启动回执的公共字段（两侧 details 各自扩展工具特有字段与判别式）。
  *
- * `status` 取并集：`subagent_batch` 只有一个动作、启动即返回，收窄为 `"running"`；
- * workflow_run 的 actionRun 另有 `not_found` / `invalid_args` 两态。
+ * `status` 取并集：启动即返回的形态收窄为 `"running"`；workflow_run 的 actionRun 另有
+ * `not_found` / `invalid_args` 两态。
  */
 export interface RunStartDetails {
   runId: string;

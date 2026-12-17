@@ -226,6 +226,176 @@ describe("DefaultConcurrencyPool", () => {
   });
 
   // ============================================================
+  // M4 并发热生效：readMaxConcurrent 注入（acquire 时点直读，无定时器/轮询/watcher）
+  // ============================================================
+  //
+  // 注入后 pool.maxConcurrent getter 是唯一取值源（acquire 回退与调用方
+  // effectiveMaxConcurrentFor 公式同源）；未注入 = 构造值（上方既有用例即缺省
+  // 形态，零改动）。边界：调小不杀在跑、入队 effective 定格、release 不复查
+  // （T-A2 契约）在注入形态下逐点保持。
+  describe("M4 hot-reload readMaxConcurrent 注入", () => {
+    it("M4-H1: 改注入值后下次 acquire 生效；已入队条目 effective 入队时定格（不因调大自动唤醒）", async () => {
+      let current = 2;
+      const pool = createConcurrencyPool({ maxConcurrent: 6, readMaxConcurrent: () => current });
+      await pool.acquire(0);
+      await pool.acquire(0);
+      expect(pool.active).toBe(2);
+
+      // 入队时 effective=2 → 排队
+      let queuedAcquired = false;
+      const queued = pool.acquire(0).then(() => {
+        queuedAcquired = true;
+      });
+      await flushMicrotasks();
+      expect(queuedAcquired).toBe(false);
+
+      // 改配额 2→3：新 acquire 立即放行（热生效，无需重启）；已入队条目不受影响
+      current = 3;
+      expect(pool.maxConcurrent).toBe(3);
+      await pool.acquire(0);
+      expect(pool.active).toBe(3);
+      await flushMicrotasks();
+      expect(queuedAcquired).toBe(false);
+
+      // release → 排队条目放行（T-A2：release 不复查 effective）
+      pool.release();
+      await flushMicrotasks();
+      expect(queuedAcquired).toBe(true);
+      expect(pool.active).toBe(3);
+
+      pool.release();
+      pool.release();
+      pool.release();
+      await flushMicrotasks();
+      expect(pool.active).toBe(0);
+      await Promise.allSettled([queued]);
+    });
+
+    it("M4-H2: 调小配额不杀在跑任务（持有者不受影响，仅后续 acquire 按新值排队）", async () => {
+      let current = 6;
+      const pool = createConcurrencyPool({ maxConcurrent: 6, readMaxConcurrent: () => current });
+      await pool.acquire(0);
+      await pool.acquire(0);
+      await pool.acquire(0);
+      expect(pool.active).toBe(3);
+
+      // 调小 6→1：新值对取值源立即可见；在跑 3 个持有者不受任何影响
+      current = 1;
+      expect(pool.maxConcurrent).toBe(1);
+      expect(pool.active).toBe(3);
+
+      // 后续 acquire 按新值排队
+      let fourthAcquired = false;
+      const fourth = pool.acquire(0).then(() => {
+        fourthAcquired = true;
+      });
+      await flushMicrotasks();
+      expect(fourthAcquired).toBe(false);
+
+      // 归还链路正常（持有者逐个释放，active 递减）
+      pool.release();
+      await flushMicrotasks();
+      expect(fourthAcquired).toBe(true); // 槽位转移给出队条目（active 不变）
+      expect(pool.active).toBe(3);
+      pool.release();
+      pool.release();
+      pool.release();
+      await flushMicrotasks();
+      expect(pool.active).toBe(0);
+      await Promise.allSettled([fourth]);
+    });
+
+    it("M4-H3: 未注入 = 构造值；注入时每次现取；注入返 0 clamp 到 1（C3 不变量对任意注入源成立）", () => {
+      const plain = createConcurrencyPool({ maxConcurrent: 6 });
+      expect(plain.maxConcurrent).toBe(6);
+
+      let current = 4;
+      const injected = createConcurrencyPool({ maxConcurrent: 6, readMaxConcurrent: () => current });
+      expect(injected.maxConcurrent).toBe(4);
+      current = 9;
+      expect(injected.maxConcurrent).toBe(9);
+      current = 0;
+      expect(injected.maxConcurrent).toBe(1);
+      current = -2;
+      expect(injected.maxConcurrent).toBe(1);
+    });
+
+    it("M4-H4: depth 分层公式（max(1, maxConcurrent - depth)）在新取值源下仍正确", async () => {
+      let current = 2;
+      const pool = createConcurrencyPool({ maxConcurrent: 6, readMaxConcurrent: () => current });
+      // run-orchestration.effectiveMaxConcurrentFor 的唯一公式逐字镜像：
+      // 消费点读 pool.maxConcurrent（getter），公式代码未变——验证它吃到现值。
+      const effectiveFor = (depth: number): number => Math.max(1, pool.maxConcurrent - depth);
+
+      // v=2, depth=1 → effective 1：放行 1 个，第 2 个排队
+      await pool.acquire(0, effectiveFor(1));
+      let secondAcquired = false;
+      const second = pool.acquire(0, effectiveFor(1)).then(() => {
+        secondAcquired = true;
+      });
+      await flushMicrotasks();
+      expect(pool.active).toBe(1);
+      expect(secondAcquired).toBe(false);
+
+      // 改 v=4：depth=1 → effective 3，新 acquire 放行（公式吃到新值）
+      current = 4;
+      await pool.acquire(0, effectiveFor(1));
+      expect(pool.active).toBe(2);
+
+      // depth=3 → max(1, 4-3)=1 下限保底（active 2 >= 1 → 排队）
+      let deepAcquired = false;
+      const deep = pool.acquire(0, effectiveFor(3)).then(() => {
+        deepAcquired = true;
+      });
+      await flushMicrotasks();
+      expect(deepAcquired).toBe(false);
+
+      pool.release(); // second 获槽（同 priority FIFO，seq 最小）
+      await flushMicrotasks();
+      expect(secondAcquired).toBe(true);
+      pool.release(); // deep 获槽
+      await flushMicrotasks();
+      expect(deepAcquired).toBe(true);
+
+      pool.release();
+      pool.release();
+      await flushMicrotasks();
+      expect(pool.active).toBe(0);
+      await Promise.allSettled([second, deep]);
+    });
+
+    it("M4-H5: release 不复查 effective 的 T-A2 契约在注入形态下逐点保持（调小后 release 仍授予已入队条目）", async () => {
+      let current = 5;
+      const pool = createConcurrencyPool({ maxConcurrent: 5, readMaxConcurrent: () => current });
+      await pool.acquire(0, 3);
+      await pool.acquire(0, 3);
+      await pool.acquire(0, 3);
+      expect(pool.active).toBe(3);
+
+      let blockedAcquired = false;
+      const blocked = pool.acquire(0, 3).then(() => {
+        blockedAcquired = true;
+      });
+      await flushMicrotasks();
+      expect(blockedAcquired).toBe(false);
+
+      // 注入调小到 1 后 release：授予不复查条目 effective（入队时定格 3），仍获槽
+      current = 1;
+      pool.release();
+      await flushMicrotasks();
+      expect(blockedAcquired).toBe(true);
+      expect(pool.active).toBe(3); // 槽位转移，active 不变
+
+      pool.release();
+      pool.release();
+      pool.release();
+      await flushMicrotasks();
+      expect(pool.active).toBe(0);
+      await Promise.allSettled([blocked]);
+    });
+  });
+
+  // ============================================================
   // H2: acquire 支持 AbortSignal — abort 时排队条目 reject
   // ============================================================
   describe("H2 abort support for acquire", () => {

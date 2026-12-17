@@ -9,6 +9,11 @@ export * from './coordination'
 export * from './transport/ws-client'
 export * from './transport/use-connection'
 export * from './transport/connection-edge-sync'
+export * from './foundation/keyed-shallow-map'
+// use-session-scoped-state 整模块不经 barrel 导出（composable 本体走 package.json 子路径引入）；
+// 仅 W1-G2 新增的 LRU 驱逐注册表按点名重导出（与 registerSessionCleanup 的既有导出风格对齐——
+// 后者同样只走子路径，未进 barrel）
+export { registerSessionEviction, triggerSessionEvictions } from './foundation/use-session-scoped-state'
 export * from './domain/chat'
 export * from './domain/session'
 export * from './domain/new-task-search'

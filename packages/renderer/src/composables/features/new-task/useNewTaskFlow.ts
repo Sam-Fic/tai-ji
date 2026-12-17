@@ -31,7 +31,7 @@
  * 与测试 import 路径不变即获得 core 版）。
  */
 import { session as sessionApi, git as gitApi, workspace as workspaceApi } from '@/api'
-import { createSessionFlow, getSettingsStore, useNewTaskFlow as useCoreNewTaskFlow } from '@taiji/core'
+import { createSessionFlow, getSettingsStore, isRemoteProxyMode, useNewTaskFlow as useCoreNewTaskFlow } from '@taiji/core'
 import type { CreateSessionFlowCtx, LaunchConfigPort } from '@taiji/core'
 import { lookup as lookupRememberedLevel, lookupLastUsedModel } from '@taiji/core/domain/composer'
 import { useSessionStore } from '@/stores/session'
@@ -130,11 +130,10 @@ export function useNewTaskFlow() {
             store: session as unknown as CreateSessionFlowCtx['store'],
             api: buildSessionApiPort(),
             defaultCwd: workspaceStore.defaultCwd ?? '',
-            // INV-7 cwd 降级比对：runtime create 内部可能降级 homedir，比对不一致 toast 通知。
-            // E7（D10）两空分支：reqCwd 空串 = landing 未选目录且无 defaultCwd（create('') 落
-            // 主目录，非「目录不存在」），用专属文案；非空 = 既有 INV-7 降级文案（行为不变）。
-            onCwdFallback: (reqCwd) =>
-              toastError(reqCwd ? t('composable.dirNotExist', { dir: reqCwd }) : t('composable.cwdFallbackToHome')),
+            // INV-7 cwd 降级比对（F7 重写后仅剩空串场景）：runtime 对显式路径不存在已改抛
+            // cwd_not_found（零创建，经任务失败 toast 呈现），不再静默降级 homedir；
+            // 降级回调只剩 E7 两空分支（'' = 未选目录且无 defaultCwd → 主目录），专属文案承接。
+            onCwdFallback: () => toastError(t('composable.cwdFallbackToHome')),
           }
           // D14 语义修正（2026-08-04）：归属 project 经 input 透传——创建时归属当前
           // activeProject（与 cwd 无关，project 可跨目录）。默认项目不传（undefined = 未归类，
@@ -209,6 +208,11 @@ export function useNewTaskFlow() {
     },
     workspaceState: {
       record: (cwd) => workspaceStore.record(cwd),
+    },
+    // remote-host-parity E19/F5：连接模式判据端口（快照 mode === 'remote-proxy'，core 单一读口）。
+    // dir-select openDirDialog 分流 + flow record 分流均经此端口消费，协议字段零改动。
+    connectionMode: {
+      isRemoteProxy: () => isRemoteProxyMode(),
     },
   })
   return cachedFlow

@@ -382,6 +382,13 @@
 - **判定**：接受。轮询的 stat 扫描只可能迟到、不可能丢失：watch 范围 = scan 范围（少量 skill 小目录），单轮 readdir+stat 开销可忽略；检测延迟上界 = interval + DEBOUNCE_MS ≈ 1.8s，远小于真实 skill 变更的感知粒度；stat 不占 fd，不重蹈 2026-07-22 EMFILE 事故。平台判定收敛在 `WATCH_OPTIONS` 单点（全局 + 项目级 watcher 的唯一配置出口），挂载方不判断平台。契约回归检查 = `packages/runtime/test/skill-registry-watcher-real.test.ts`（W5a/W5b「新建子目录必触发 rescan」）。
 - **退役条件**：chokidar 恢复 native fsevents 绑定或 libuv fs.watch 修复负载下「新建子目录」事件丢失，届时 darwin 恢复原生事件，删除本条与对应白名单条目。
 
+### 8.6 fs.watch filename 分隔符约定（os-convention）
+
+- **差异**：Windows 的 `fs.watch` 回调 `filename` 用反斜杠（`src\lib\a.ts`）分隔；POSIX（darwin / linux）用斜杠，且 `\` 是合法文件名字符——`a\b.txt` 是真实存在的单层文件名。
+- **根因**：OS 路径分隔符约定不同（Windows `\`；POSIX `/`）。
+- **判定**：`CwdWatcher` 的 `normalizeWatchRelPath(filename, platform = process.platform)` 仅在 win32 把反斜杠归一为 `/`；POSIX 保持原字符不进改写（否则 `a\b.txt` 被压平成不存在的 `a/b.txt`，树父目录计算与预览 tab 路径比对失配——prune-attacks card04 P4-1）。平台分支收敛在该单一纯函数入口（可注入 platform 单测三平台）。
+- **退役条件**：`fs.watch` 跨平台 filename 语义统一（上游变更）或不再以 `filename` 字符串作路径（改由消费方各自解析）时删除本条与白名单条目。
+
 ---
 
 ## 九、产品范围边界（非缺陷）

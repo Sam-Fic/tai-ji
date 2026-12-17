@@ -26,11 +26,15 @@ import {
   clearSubscription,
   invalidateSubscription,
   resetSubscriptionStates,
+  getSubscriptionState,
+  isSubscribeReplaying,
 } from '../../coordination/subscription-state'
 import type { ChatStoreInstance } from './store'
 import { historyWindowFromReply, snapshotMetaFromReply } from './truncated-window'
 import { isVirtualKey } from './lru'
 import { disposeImageCacheForSession } from './image-cache'
+import { disposeImageSourceForSession } from './image-source-resolver'
+import { disposeArtifactPreviewForSession } from './artifact-preview'
 import { toErrorMessage } from '../../utils/error-message'
 import { issueMessageClientUuid } from './message-client-uuid'
 import type { EnsureStreamSubDeps, SessionLiveStateLike, SessionStoreLike, UseChatDeps } from './use-chat-types'
@@ -1035,6 +1039,14 @@ function handleSessionFrame(
 ): void {
   switch (msg.type) {
     case 'session.snapshot': {
+      // [prune P-01-2] light 档位不接收快照帧：E7 语义是「只订状态/生命周期帧，不拉消息
+      // 快照与 entries」——但 runtime tail-reader 的 pushSnapshot 是 transient 广播，不区分
+      // 订阅档位，若照常应用会（① 冷会话被全量 hydrate 建分区（T8 失守），② applyFileLogSnapshot
+      // 末尾 lruTouch 把冷会话刷成最新 recency，反而驱逐真实使用中的会话）。
+      // 放行判据 = 订阅 reply 的同步回放窗（light→full 升级的落库通道必须放行）。
+      if (getSubscriptionState(sid)?.snapshotMode === 'light' && !isSubscribeReplaying()) {
+        break
+      }
       chat.applyMessageEvent(sid, msg)
       break
     }
@@ -1099,8 +1111,25 @@ export function ensureStreamSubscription(
   chat: ChatStoreInstance,
   sessionStore: SessionStoreLike,
   deps: EnsureStreamSubDeps,
+  opts?: { includeSnapshot?: boolean },
 ): void {
-  if (streamSubscriptions.has(sid)) return
+  const includeSnapshot = opts?.includeSnapshot !== false
+  if (streamSubscriptions.has(sid)) {
+    // [E7 轻量→完整升级] 已订阅会话的完整请求且当前档位为 light（未打开会话的轻量
+    // 订阅）→ 重新走 subscribe 完成 light→full 升级（subscription-state 幂等检查对
+    // light 档位的完整请求放行，发真实 RPC 拉消息快照）；轻量请求 / 已 full / 历史
+    // 无档位条目 = no-op。events.on handler 不重复注册（streamSubscriptions 守卫）。
+    if (includeSnapshot && getSubscriptionState(sid)?.snapshotMode === 'light') {
+      const fromOrdinal = chat.getFileLogWatermark(sid)
+      const upgrade = fromOrdinal === undefined
+        ? subscribeSession(sid)
+        : subscribeSessionFromOrdinal(sid, fromOrdinal)
+      void upgrade.catch((e) =>
+        console.warn(`[useChat] subscribe upgrade failed for session ${sid}:`, e),
+      )
+    }
+    return
+  }
   // wave:renderer-subscribe：升级为 subscribe + reconcile（DM4/IF8）。
   // 在 events 订阅之外，额外调 subscribeSession 建立 MessageBus 订阅：RPC 拉 snapshot 回放历史
   // （reconcile）+ 记 lastSeenSeq（routeInbound gap 检测基线）。两者职责分工：
@@ -1109,15 +1138,23 @@ export function ensureStreamSubscription(
   // fire-and-forget（不 await）：ensureStreamSubscription 是同步函数（被 send/sendBash 等同步路径
   // 调用），不能改 async（破坏调用链签名）。subscribeSession 内部 catch 失败 console.warn，
   // 不标记 subscribed（下次可重试）。subscribe RPC 失败属连接级故障，WS 重连后重新建立。
+  // [E7] opts?.includeSnapshot === false（未打开会话轻量订阅：只订状态/生命周期帧，
+  // 不拉消息快照与 entries）透传第 4/5 参；缺省行为与历史完全一致（opts 未传保持
+  // 3 参/4 参调用，wire 字节不变）。
   const fromOrdinal = chat.getFileLogWatermark(sid)
+  const lightOpts = opts !== undefined && !includeSnapshot ? { includeSnapshot: false } : undefined
   const subscription = fromOrdinal === undefined
-    ? subscribeSession(sid)
-    : subscribeSessionFromOrdinal(sid, fromOrdinal, undefined, () =>
-      deps.chatApi.getHistory(sid, { reason: 'reconnect' }).then((reply) => {
-        // [filelog M2-a] 元数据归一单源（原整 reply 透传混入窗口/消息字段，快照面只认 9 个元数据字段）
-        chat.reconcileHistory(sid, reply.messages, historyWindowFromReply(reply), snapshotMetaFromReply(reply))
-      }),
-    )
+    ? (lightOpts !== undefined
+      ? subscribeSession(sid, undefined, undefined, lightOpts)
+      : subscribeSession(sid))
+    : (lightOpts !== undefined
+      ? subscribeSessionFromOrdinal(sid, fromOrdinal, undefined, undefined, lightOpts)
+      : subscribeSessionFromOrdinal(sid, fromOrdinal, undefined, () =>
+        deps.chatApi.getHistory(sid, { reason: 'reconnect' }).then((reply) => {
+          // [filelog M2-a] 元数据归一单源（原整 reply 透传混入窗口/消息字段，快照面只认 9 个元数据字段）
+          chat.reconcileHistory(sid, reply.messages, historyWindowFromReply(reply), snapshotMetaFromReply(reply))
+        }),
+      ))
   void subscription.catch((e) =>
     console.warn(`[useChat] subscribe failed for session ${sid}:`, e),
   )
@@ -1139,6 +1176,25 @@ export function ensureStreamSubscription(
     // 链路（→ effects registry）抛错不得沿订阅回调逆传炸掉本 handler（否则后续流式帧
     // 全部丢失），仅 warn 记录后半执行帧，后续帧正常处理。
     if (msg.type.startsWith('message.')) {
+      // [E7 轻量订阅补完] light 档位：message.* 内容帧不入 store（不建分区、不推进消息面）。
+      // 根因：实装只透传了 includeSnapshot:false（不拉快照），但 events handler 仍对
+      // message.* 无条件 applyRecord——未打开会话被 pi spawn/落盘确认帧写入 0 消息空分区
+      // （真机 T8：冷启 20 会话 partitionCount=22）。读口 = subscription-state 的
+      // snapshotMode 档位（唯一订阅档位事实源；undefined 缺省 ≡ full，full 路径零改动）。
+      // session.* 状态/生命周期帧在下方 handleSessionFrame 照常处理（侧栏状态可见性是
+      // light 订阅的存在目的）；订阅回放的 session.snapshot 快照帧（light→full 升级的
+      // 落库通道，bypassesSeqGate）也走该 case，不受本早退拦截。升级语义：light 期间
+      // store 水位不推进 → 升级走 subscribeSession 全量快照整体替换（getFileLogWatermark
+      // undefined），内容不丢。bashResult 观测计数不保留：light 会话从未打开（发送须
+      // full，打开即升级且不可降级），无 sendBash 来源，计数无消费场景。
+      if (getSubscriptionState(sid)?.snapshotMode === 'light') {
+        // respawn 恢复窗口收尾保留（生命周期性质，只清导航 dead 态，不写消息分区）：
+        // crash 后用户切走的会话仍能经 message_start 收尾恢复态（对齐下方 full 路径 gate）。
+        if (msg.type === 'message.message_start') {
+          consumeRespawnWindowOnTurnStart(sid, chat, sessionStore)
+        }
+        return
+      }
       // [消息投递可靠性 A-bash] bashResult 终态帧观测计数（sendBash 的 toast 抑制提示，
       // 不参与投递判定——判定看 RPC 回执）：同步递增先于合帧 dispatch，渲染节拍不影响提示可用性。
       if (msg.type === 'message.bashResult') {
@@ -1965,6 +2021,11 @@ export function createUseChat(deps: UseChatDeps) {
     // （标记是 main 回执派生缓存非权威，清后由 main 重判；deleteSession / LRU 驱逐 /
     // fork 回滚 / stream-sync 移除全部经本函数收敛，单点接线）。
     disposeImageCacheForSession(sessionId)
+    // [remote-host-parity E15] 图片源解析记账同点清理（远程路径 → 缓存 URL 的 per-session
+    // Map 分区；deleteSession / LRU 驱逐 / fork 回滚全部经本函数收敛，单点接线）
+    disposeImageSourceForSession(sessionId)
+    // [remote-host-parity E12] html 预览解析 in-flight 同点清理（per-session 分区，同上收敛点）
+    disposeArtifactPreviewForSession(sessionId)
   }
 
   return {
@@ -2050,8 +2111,10 @@ function readPartitionKeys(chat: ChatStoreInstance): Set<string> {
  *
  * 「谁被驱逐」的观测 = 驱逐前后分区 keys 差集：evictIfNeeded 是同步函数（阈值判定 +
  * 逐个删除全同步），单线程同步执行内无并发窗口，差集即被驱逐集合（含联动驱逐的派生键）。
- * 派生键（subagent:/agentcall: 前缀）无订阅簿记（ensureStreamSubscription 只以真实 sid
- * 调用），跳过——簿记失效是 no-op，退订是纯冗余 RPC。
+ * [缺陷 A 修复确认] 未 touch 主分区（无 sessionLastAccessed 记录）现按 lastAccessed=0
+ * 最旧候选参与淘汰——差集自动覆盖这类分区（驱逐发生 → before 有、after 无），退订与
+ * 停发 RPC 对它们同样生效，无需本函数额外判定。派生键（subagent:/agentcall: 前缀）无订阅
+ * 簿记（ensureStreamSubscription 只以真实 sid 调用），跳过——簿记失效是 no-op，退订是纯冗余 RPC。
  *
  * 与 disposeSession（删除路径）的分工：disposeSession 走 clearSubscription 全清（session
  * 永久消失）；本入口走 invalidateStreamSubscription（session 仍存在，重切时订阅须可重建）。

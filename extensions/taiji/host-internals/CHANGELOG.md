@@ -1,5 +1,11 @@
 # @zhushanwen/pi-host-internals
 
+## 1.7.1
+
+### Patch Changes
+
+- 31bf5fee3: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@0.36.0 → @zhushanwen/extension-protocol@1.0.0)
+
 ## 1.7.0
 
 ### Minor Changes

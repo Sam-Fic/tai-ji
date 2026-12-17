@@ -45,43 +45,5 @@ describe("M6: worktree cleanup not gated by patchOk", () => {
 
 // ── M9: store.save has .catch (not fire-and-forget) ──────────
 
-describe("M9: store.save not fire-and-forget in dispatchAgentCall", () => {
-  // [D15] finalizeRun 迁 terminal-actions（终局编排单一入口）——pump 薄化为消息路由/重试矩阵
-  const src = readSrc(join("src", "orchestration", "terminal-actions.ts"));
-
-  it("no bare `void deps.store.save` without .catch", () => {
-    // 查找所有 void deps.store.save(run) 的出现
-    const bareSave = /void\s+deps\.store\.save\(run\)\s*;(?!\s*\.catch)/g;
-    const matches = [...src.matchAll(bareSave)];
-    // 修复后不应有裸 void store.save（应有 .catch 或 await）
-    expect(matches.length).toBe(0);
-  });
-});
-
 // ── M12: budget-done coda 经 finalizeRun 单写点（错误分离语义不变） ──
 
-describe("M12: budget-done separates transition and onRunDone error handling", () => {
-  // [D15] finalizeRun 迁 terminal-actions（终局编排单一入口）——pump 薄化为消息路由/重试矩阵。
-  // budget-done 触发块留在 pump（dispatchAgentCall 内），coda 本体在 terminal-actions——跨两文件锚定。
-  const pumpSrc = readSrc(join("src", "orchestration", "worker-message-pump.ts"));
-  const src = readSrc(join("src", "orchestration", "terminal-actions.ts"));
-
-  it("budget-done branch delegates to finalizeRun (D5-② single coda write point)", () => {
-    // 找到 budget isExceeded 块（pump 侧触发点）
-    const budgetMatch = pumpSrc.match(/budget\.isExceeded\(\)[\s\S]*?\}\s*\}\s*\)/);
-    expect(budgetMatch).toBeTruthy();
-    const budgetBlock = budgetMatch![0];
-    // coda 收敛后：budget-done 分支只调 finalizeRun（transition/save/unregister/onRunDone
-    // 四步不再内联复制）
-    expect(budgetBlock).toContain("finalizeRun(run, deps, \"budget_limited\"");
-  });
-
-  it("finalizeRun body separates transition and onRunDone error handling (>= 2 catch)", () => {
-    // finalizeRun 函数体：transition 的 try/catch 与 unregister/onRunDone 的 try/catch
-    // 分离（M12 语义锚定不变，随 coda 收敛转移至单写点内）
-    const fnMatch = src.match(/export async function finalizeRun\([\s\S]*?\n\}/);
-    expect(fnMatch, "finalizeRun 函数定义应存在").toBeTruthy();
-    const catchCount = (fnMatch![0].match(/\bcatch\b/g) || []).length;
-    expect(catchCount).toBeGreaterThanOrEqual(2);
-  });
-});

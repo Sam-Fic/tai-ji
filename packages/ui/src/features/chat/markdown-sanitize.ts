@@ -20,6 +20,7 @@
  * 接住，转义全文为纯文本返回 + console.error 出声——渲染不中断，出声优于静默丢内容。
  */
 import DOMPurify from 'dompurify'
+import { isRemoteProxyMode } from '@taiji/core'
 
 /**
  * 信任槽键：模块内 Symbol。不进 MarkdownEnv 公开类型（既有字段全是「调用方输入」，
@@ -133,11 +134,17 @@ const SANITIZE_CONFIG = {
 // 才补」会被用户显式 _self/_parent/_top 绕过（同窗导航面正是要消灭的对象，安全优先于
 // 排版意图）；统一走 setWindowOpenHandler（http(s) 经 openExternal 开浏览器，其余 deny 惰性）。
 // markdown 语法链接（link_open 规则）注入的 target 恒 _blank，不会被覆盖。
-// img 重写（D4）：src 为相对路径且 resourceBaseDir 存在 → resolve 成绝对路径 → local-file://
-// 协议 URL（复用 DetailPane 现有拼法语义）。绝对路径/带协议 URL/data URI 不动（协议 URL
-// 交给 URI 白名单与 CSP）。hook 无调用级参数通道（DOMPurify 3.4.11 _parseConfig 只解构
-// 已知键，自定义键不进 CONFIG），resourceBaseDir 经下方模块级变量传递——sanitize 同步
-// 执行，set/clear 夹住单次调用即无交错。
+// img 重写（D4 + remote-host-parity E15 + F-08-1）：src 为相对路径且 resourceBaseDir 存在 →
+// resolve 成绝对路径 → 经 imageSrcLookup 桥（远程模式缓存命中 → 客户端缓存副本 URL；本地
+// 模式 → 直通同形态 URL）；未命中/桥缺位时按连接模式分流——本地回退 toLocalFileUrl 直拼
+// （既有行为）；远程不产 src，改挂 data-remote-src 占位标记（跨机错位守卫 F-08-1：远程
+// 主机路径若与客户端 local-file 白名单字符串重合——双机同布局仓库最现实——直拼会静默
+// 返回客户端字节而非 403 破图）。远程拉取由 MarkdownRenderer hydrateRemoteImages 经
+// data-remote-src 发现并补 src；拉取失败置 data-remote-failed 显式占位（不静默消失）。
+// 绝对路径/带协议 URL/data URI 不动（协议 URL 交给 URI 白名单与 CSP）。hook 无调用级
+// 参数通道（DOMPurify 3.4.11 _parseConfig 只解构已知键，自定义键不进 CONFIG），
+// resourceBaseDir 与 imageSrcLookup 经下方模块级变量传递——sanitize 同步执行，set/clear
+// 夹住单次调用即无交错。
 DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   if (node.tagName === 'A' && node.getAttribute('target') !== '_blank') {
     node.setAttribute('target', '_blank')
@@ -148,7 +155,18 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
     // 与 ④路 href 判定同三条排除（# 锚点 / // 协议相对 / scheme），另排除绝对路径
     // （img 的根相对 src 依赖 http origin 解析，前端无 origin——绝对/根相对一律不动，D4）
     if (src && currentResourceBaseDir && isRelativeResourcePath(src) && !src.startsWith('/')) {
-      node.setAttribute('src', toLocalFileUrl(resolveResourcePath(currentResourceBaseDir, src)))
+      const absPath = resolveResourcePath(currentResourceBaseDir, src)
+      const resolved = currentImageSrcLookup?.(absPath)
+      if (resolved !== undefined) {
+        node.setAttribute('src', resolved)
+      } else if (isRemoteProxyMode()) {
+        // F-08-1：远程未命中不产 local-file src（客户端白名单字符串命中即静默错位），
+        // 占位标记交 hydrate 通道（data-* 在 hook 内 setAttribute 不受 ALLOW_DATA_ATTR
+        // 白名单约束——属性循环先于 afterSanitizeAttributes hook，先例 target/rel）
+        node.setAttribute('data-remote-src', encodeURIComponent(absPath))
+      } else {
+        node.setAttribute('src', toLocalFileUrl(absPath))
+      }
     }
   }
 })
@@ -168,6 +186,12 @@ const SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i
  * 夹住单次调用即无交错面。
  */
 let currentResourceBaseDir: string | undefined
+
+/**
+ * 当前 sanitize 调用的图片源同步查询桥（E15）。set/clear 生命周期同 currentResourceBaseDir
+ * （sanitizeAndRestore 入口 set / finally clear）。
+ */
+let currentImageSrcLookup: ((absPath: string) => string | undefined) | undefined
 
 /**
  * 相对资源路径判定（img src 重写与 ④路 href 分流共用标准，D4）：
@@ -232,7 +256,9 @@ export function sanitizeAndRestore(html: string, env: unknown): string {
   const trust = (env as TrustCarrier)[TRUST_SLOT]
   // img 重写 hook 的调用级参数桥接（finally clear：异常路径也不残留到下一次调用）。
   // 结构化类型取值：本模块被 markdown.ts import，反向 import MarkdownEnv 会成循环依赖
-  currentResourceBaseDir = (env as { resourceBaseDir?: string }).resourceBaseDir
+  const envView = env as { resourceBaseDir?: string; imageSrcLookup?: (absPath: string) => string | undefined }
+  currentResourceBaseDir = envView.resourceBaseDir
+  currentImageSrcLookup = envView.imageSrcLookup
   try {
     const sanitized = DOMPurify.sanitize(html, SANITIZE_CONFIG)
     if (!trust || trust.store.length === 0) return sanitized
@@ -260,5 +286,6 @@ export function sanitizeAndRestore(html: string, env: unknown): string {
     return restored
   } finally {
     currentResourceBaseDir = undefined
+    currentImageSrcLookup = undefined
   }
 }

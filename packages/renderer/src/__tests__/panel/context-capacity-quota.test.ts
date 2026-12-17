@@ -94,6 +94,7 @@ vi.mock('@/composables/features/file-tree/useDetailPane', () => ({
     closeTab: vi.fn(),
     saveScroll: vi.fn(),
     sessionCwd: () => '/cwd',
+    setupLiveInvalidation: vi.fn(),
   }),
 }))
 vi.mock('@/composables/useCopy', () => ({

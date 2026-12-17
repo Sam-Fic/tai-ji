@@ -1,6 +1,6 @@
 // src/__tests__/record-store-index.test.ts
 //
-// [perf L-1] sessions-index.json（RecordStore 冷扫描索引）的模块级 + 集成级行为测试。
+// [perf L-1] sessions-index.json（SubagentRecordStore 冷扫描索引）的模块级 + 集成级行为测试。
 //
 // 覆盖（S1TC1-15）：
 //   S1TC1  C1  索引命中零探测（chmod 000 后新实例首扫仍返回全部记录）
@@ -42,7 +42,7 @@ import {
   INTEGRATION_TESTS_ENABLED,
   INTEGRATION_TESTS_SKIP_REASON,
 } from "../../../../test-guard/integration-gate.ts";
-import { RecordStore } from "../execution/persistence/record-store";
+import { SubagentRecordStore } from "../execution/persistence/record-store";
 import { INDEX_FILENAME, INDEX_VERSION, loadIndex, saveIndex } from "../execution/persistence/sessions-index";
 import type { SessionsIndexEntry, SessionsIndexNegativeEntry } from "../execution/persistence/sessions-index";
 
@@ -92,7 +92,7 @@ async function flushIndexWrite(): Promise<void> {
 }
 
 // ============================================================
-// 模块级（不经 RecordStore）
+// 模块级（不经 SubagentRecordStore）
 // ============================================================
 
 describe("sessions-index 模块（S1TC10-12）", () => {
@@ -229,10 +229,10 @@ describe("sessions-index 模块（S1TC10-12）", () => {
 });
 
 // ============================================================
-// 集成级（经 RecordStore）
+// 集成级（经 SubagentRecordStore）
 // ============================================================
 
-describe("RecordStore 索引接入 [perf L-1]（S1TC1-9/13/15）", () => {
+describe("SubagentRecordStore 索引接入 [perf L-1]（S1TC1-9/13/15）", () => {
   let rootDir: string;
   let sessionsDir: string;
   let encDir: string;
@@ -331,7 +331,7 @@ describe("RecordStore 索引接入 [perf L-1]（S1TC1-9/13/15）", () => {
 
   /** collectRecords 全量扫描断言面：两 fixture 记录恰被收齐（id 升序）。 */
   function expectCollectedBothRecords(): void {
-    const store = new RecordStore(() => sessionsDir);
+    const store = new SubagentRecordStore(() => sessionsDir);
     const records = store.collectRecords(100, "all", "root-1");
     expect(records.map((r) => r.id).sort()).toEqual(["sa-1", "sa-2"]);
   }
@@ -377,7 +377,7 @@ describe("RecordStore 索引接入 [perf L-1]（S1TC1-9/13/15）", () => {
         writeSession({ name: "b.jsonl", id: "sa-2", assistantTexts: ["r2"] });
         writeJunk("junk.jsonl");
 
-        const storeA = new RecordStore(() => sessionsDir);
+        const storeA = new SubagentRecordStore(() => sessionsDir);
         const recordsA = storeA.collectRecords(100, "all", "root-1");
         await vi.waitFor(() => {
           if (!fs.existsSync(indexPath)) throw new Error("sessions-index not written yet");
@@ -400,18 +400,18 @@ describe("RecordStore 索引接入 [perf L-1]（S1TC1-9/13/15）", () => {
     },
   );
 
-  chmodProbeIt("S1TC1: 索引命中零探测——chmod 000 后新 RecordStore 首次 collectRecords 仍返回全部记录", async () => {
+  chmodProbeIt("S1TC1: 索引命中零探测——chmod 000 后新 SubagentRecordStore 首次 collectRecords 仍返回全部记录", async () => {
     const f1 = writeSession({ name: "a.jsonl", id: "sa-1", assistantTexts: ["r1"] });
     writeSession({ name: "b.jsonl", id: "sa-2", assistantTexts: ["r2"] });
 
-    const storeA = new RecordStore(() => sessionsDir);
+    const storeA = new SubagentRecordStore(() => sessionsDir);
     storeA.collectRecords(100, "all", "root-1");
     expect(fs.existsSync(indexPath)).toBe(true); // 写本体在同步栈内完成
 
     // 去读权限：statSync 仍可用（戳 mtimeMs/size 不变 → 索引条目仍命中），readFileSync/
     // openSync 失败——若实现退化回读文件，readIdentityHeader 捕获异常返回 undefined → sa-1 消失。
     fs.chmodSync(f1, 0o000);
-    const storeB = new RecordStore(() => sessionsDir);
+    const storeB = new SubagentRecordStore(() => sessionsDir);
     const records = storeB.collectRecords(100, "all", "root-1");
     expect(records.map((r) => r.id).sort()).toEqual(["sa-1", "sa-2"]);
     const sa1 = records.find((r) => r.id === "sa-1");
@@ -427,7 +427,7 @@ describe("RecordStore 索引接入 [perf L-1]（S1TC1-9/13/15）", () => {
     const fA = writeTailIdentitySession("a.jsonl", "sa-1", "initial");
     writeSession({ name: "b.jsonl", id: "sa-2", assistantTexts: ["r2"] });
 
-    const storeA = new RecordStore(() => sessionsDir);
+    const storeA = new SubagentRecordStore(() => sessionsDir);
     storeA.collectRecords(100, "all", "root-1");
     expect(fs.existsSync(indexPath)).toBe(true);
 
@@ -444,7 +444,7 @@ describe("RecordStore 索引接入 [perf L-1]（S1TC1-9/13/15）", () => {
     fs.chmodSync(path.join(sessionsDir, "b.jsonl"), 0o000);
 
     const bBefore = loadIndex(encDir).entries.get("b.jsonl");
-    const storeB = new RecordStore(() => sessionsDir);
+    const storeB = new SubagentRecordStore(() => sessionsDir);
     const records = storeB.collectRecords(100, "all", "root-1");
     expect(records.find((r) => r.id === "sa-1")?.task).toBe("resumed"); // a 重探测取尾部 identity
     expect(records.map((r) => r.id).sort()).toEqual(["sa-1", "sa-2"]); // b 索引命中仍在
@@ -463,7 +463,7 @@ describe("RecordStore 索引接入 [perf L-1]（S1TC1-9/13/15）", () => {
     fs.writeFileSync(indexPath, JSON.stringify({ version: 999, pid: 1, entries: {} }));
     const before = { content: fs.readFileSync(indexPath, "utf-8"), mtimeMs: fs.statSync(indexPath).mtimeMs };
 
-    const store = new RecordStore(() => sessionsDir);
+    const store = new SubagentRecordStore(() => sessionsDir);
     const records = store.collectRecords(100, "all", "root-1");
     expect(records.map((r) => r.id).sort()).toEqual(["sa-1", "sa-2"]); // 空索引全量探测，结果正确
     await flushIndexWrite();
@@ -488,14 +488,14 @@ describe("RecordStore 索引接入 [perf L-1]（S1TC1-9/13/15）", () => {
     writeSession({ name: "a.jsonl", id: "sa-1", assistantTexts: ["r1"] });
     writeJunk("junk.jsonl");
 
-    const storeA = new RecordStore(() => sessionsDir);
+    const storeA = new SubagentRecordStore(() => sessionsDir);
     storeA.collectRecords(100, "all", "root-1");
 
     const negEntry = loadIndex(encDir).entries.get("junk.jsonl");
     expect(negEntry).toEqual({ negative: true, mtimeMs: expect.any(Number), size: expect.any(Number) }); // 负缓存持久化
 
     const before = fs.statSync(indexPath).mtimeMs;
-    const storeB = new RecordStore(() => sessionsDir);
+    const storeB = new SubagentRecordStore(() => sessionsDir);
     const records = storeB.collectRecords(100, "all", "root-1");
     expect(records.map((r) => r.id)).toEqual(["sa-1"]); // junk 无 identity 本就不产记录；a 命中在
     await flushIndexWrite();
@@ -507,7 +507,7 @@ describe("RecordStore 索引接入 [perf L-1]（S1TC1-9/13/15）", () => {
   it("S1TC6: 索引落 dirname(sessionsDir) 且写后 L0 快路径不失效", async () => {
     writeSession({ name: "a.jsonl", id: "sa-1", assistantTexts: ["r1"] });
     writeSession({ name: "b.jsonl", id: "sa-2", assistantTexts: ["r2"] });
-    const store = new RecordStore(() => sessionsDir); // 不挂 manifestStore：排除 listAllSync 的 readdir 干扰
+    const store = new SubagentRecordStore(() => sessionsDir); // 不挂 manifestStore：排除 listAllSync 的 readdir 干扰
 
     const first = store.collectRecords(100, "all", "root-1");
 
@@ -534,7 +534,7 @@ describe("RecordStore 索引接入 [perf L-1]（S1TC1-9/13/15）", () => {
     const fb = writeSession({ name: "b.jsonl", id: "sa-2", assistantTexts: ["r2"] });
     const fj = writeJunk("junk.jsonl");
 
-    const storeA = new RecordStore(() => sessionsDir);
+    const storeA = new SubagentRecordStore(() => sessionsDir);
     const recordsA = storeA.collectRecords(100, "all", "root-1");
 
     fs.chmodSync(fa, 0o000);
@@ -542,7 +542,7 @@ describe("RecordStore 索引接入 [perf L-1]（S1TC1-9/13/15）", () => {
     fs.chmodSync(fj, 0o000);
     const before = fs.statSync(indexPath).mtimeMs;
 
-    const storeB = new RecordStore(() => sessionsDir);
+    const storeB = new SubagentRecordStore(() => sessionsDir);
     const recordsB = storeB.collectRecords(100, "all", "root-1");
     const project = (rs: typeof recordsA) =>
       rs.map((r) => `${r.id}|${r.agent}|${r.task}|${r.startedAt}|${r.rootSessionId}|${r.status}`).sort();
@@ -553,13 +553,13 @@ describe("RecordStore 索引接入 [perf L-1]（S1TC1-9/13/15）", () => {
   });
 
   it("S1TC9: 节流——60s 最小间隔窗内不写、过窗后 dirty 才写", async () => {
-    // 仅 fake Date（setTimeout/轮询走真实时钟不冲突）；RecordStore 节流判定与
+    // 仅 fake Date（setTimeout/轮询走真实时钟不冲突）；SubagentRecordStore 节流判定与
     // lastIndexWriteAt 全走 Date.now()（先例 worktree-pid-registration.integration.test.ts）。
     vi.useFakeTimers({ toFake: ["Date"] });
     const T0 = Date.now();
     vi.setSystemTime(T0);
     try {
-      const store = new RecordStore(() => sessionsDir);
+      const store = new SubagentRecordStore(() => sessionsDir);
 
       // 第一段：首扫必写（lastIndexWriteAt=0 过节流窗），索引含 a
       writeSession({ name: "a.jsonl", id: "sa-1", assistantTexts: ["r1"] });
@@ -591,7 +591,7 @@ describe("RecordStore 索引接入 [perf L-1]（S1TC1-9/13/15）", () => {
   chmodProbeIt("S1TC13: dispose→revive 后重扫惰性重载索引命中（/resume /fork 高频路径）", async () => {
     const fa = writeSession({ name: "a.jsonl", id: "sa-1", assistantTexts: ["r1"] });
     const fb = writeSession({ name: "b.jsonl", id: "sa-2", assistantTexts: ["r2"] });
-    const store = new RecordStore(() => sessionsDir);
+    const store = new SubagentRecordStore(() => sessionsDir);
     store.collectRecords(100, "all", "root-1");
     expect(fs.existsSync(indexPath)).toBe(true);
 
@@ -607,7 +607,7 @@ describe("RecordStore 索引接入 [perf L-1]（S1TC1-9/13/15）", () => {
   chmodProbeIt("S1TC15: [R4/D6-③] 存量索引空串归一回归——索引直查路径 model:\"\" 条目产出 model undefined 的 record", async () => {
     const f1 = writeSession({ name: "a.jsonl", id: "sa-1", assistantTexts: ["r1"] });
 
-    const storeA = new RecordStore(() => sessionsDir);
+    const storeA = new SubagentRecordStore(() => sessionsDir);
     storeA.collectRecords(100, "all", "root-1");
     expect(fs.existsSync(indexPath)).toBe(true);
 
@@ -624,7 +624,7 @@ describe("RecordStore 索引接入 [perf L-1]（S1TC1-9/13/15）", () => {
     // sa-1 消失，下方 toBeDefined 即失败（S1TC1 同款检查手法）
     fs.chmodSync(f1, 0o000);
     try {
-      const storeB = new RecordStore(() => sessionsDir);
+      const storeB = new SubagentRecordStore(() => sessionsDir);
       const light = storeB.collectRecords(100, "all", "root-1").find((r) => r.id === "sa-1");
       expect(light).toBeDefined();
       expect(light?.model).toBeUndefined(); // 空串归一为缺席，非 ""

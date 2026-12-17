@@ -944,20 +944,16 @@ describe('SessionService · lifecycle', () => {
       expect(mocks.refreshAllMock).toHaveBeenCalledTimes(1)
     })
 
-    // INV-7: create 收到不存在的 cwd → 降级 homedir（与 restoreSession fallback 对称）
-    it('falls back to homedir when requested cwd does not exist (INV-7)', async () => {
+    // F7 (remote-host-parity): create 收到不存在的 cwd → 显式 cwd_not_found 零创建（原 INV-7
+    // 静默降级 homedir 已退役；existsSync 真实，路径保证不存在）
+    it('throws cwd_not_found when requested cwd does not exist (F7, zero creation)', async () => {
       const nonexistentCwd = '/tmp/taiji-test-cwd-nonexistent-' + Date.now()
-      const summary = await setup.service.create(nonexistentCwd, 'label')
-      // createSession 收到 homedir 而非不存在的路径（existsSync 真实，路径保证不存在）
-      expect(setup.pm.createSession).toHaveBeenCalledWith(
-        expect.any(String),
-        homedir(),
-        expect.any(Object),
-      )
-      // 返回的 summary.cwd 也是 homedir（前端据此比对发现 fallback 并 toast）
-      expect(summary.cwd).toBe(homedir())
-      // workspaceService.record 记录的是 fallback 后的 homedir
-      expect(vi.mocked(setup.pm.createSession).mock.calls[0][1]).not.toContain('nonexistent')
+      await expect(setup.service.create(nonexistentCwd, 'label')).rejects.toMatchObject({
+        code: 'cwd_not_found',
+        message: expect.stringContaining(nonexistentCwd),
+      })
+      // 零创建：无 spawn
+      expect(setup.pm.createSession).not.toHaveBeenCalled()
     })
   })
 
@@ -1969,14 +1965,22 @@ describe('SessionService · onSessionExit callback', () => {
     expect(typeof vi.mocked(setup.pm.onSessionExit).mock.calls[0][0]).toBe('function')
   })
 
-  it('on exit: removes session, broadcasts list + session.exited', async () => {
+  it('on exit: removes session, list 帧经摘要 publisher + session.exited', async () => {
+    // E 程序 M1/M2：退出收敛的列表刷新已从 config.sessions 整表广播改为摘要增量帧
+    // （notifySessionChanged 'terminal'，dead 簿记 upsert）——fixture 注入 spy publisher
+    // 钉住新通道（publisher 未注入 = no-op，无帧可断言）。
+    const notifySessionChanged = vi.fn()
+    setup.service.setSummaryPublisher({
+      notifySessionChanged,
+    } as unknown as Parameters<SessionService['setSummaryPublisher']>[0])
     const { id } = await setup.seedSession()
     setup.triggerExit(id, 1)
     // session 已移除
     expect(setup.service.getSummary(id)).toBeUndefined()
-    // 广播 config.sessions（刷新列表，D1 重命名 session.list → config.sessions）
-    const listMsg = findBroadcast(setup, 'config.sessions')
-    expect(listMsg).toBeDefined()
+    // 列表刷新 = publisher 增量帧（dead 语义：removed 帧会抹行，破坏置灰/重开入口）
+    expect(notifySessionChanged).toHaveBeenCalledWith(id, 'terminal')
+    // 不再广播 config.sessions 整表（E 程序 M1/M2 后 publisher 单点 [过渡] 通道）
+    expect(findBroadcast(setup, 'config.sessions')).toBeUndefined()
     // 广播 session.exited（含 exit code），不再用 message.error（消除双广播 + 语义分离）
     const exitedMsg = findBroadcast(setup, 'session.exited')
     expect(exitedMsg?.payload).toMatchObject({ sessionId: id, code: 1 })

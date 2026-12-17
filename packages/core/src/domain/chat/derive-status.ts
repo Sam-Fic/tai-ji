@@ -21,7 +21,7 @@
  * - Message.status 'error' → error
  * - Message.isInterrupted → stopped（用户 abort / 进程退出）
  */
-import type { Message, SessionStatus } from '@taiji/shared'
+import type { Message, SessionStatus, SessionTurnPhase } from '@taiji/shared'
 import type { RetryState } from './store-types'
 
 /** SessionStatus 前端派生状态：9 态扩展版（方案 C 优化版 v3 + working 后台任务态）
@@ -131,6 +131,17 @@ function terminalStatusOfLastMessage(last: Message): DerivedStatus {
 }
 
 /**
+ * occupancy 生成档判定（E3，「点开运行中会话先显示已完成」修复的输入判据）：
+ * turn ∈ {dispatching, generating} = 回合在飞事实（runtime occupancy 状态机权威，订阅
+ * reply stateSnapshot 已带回放）。settling 不算——它是 pi post-run 收尾期，对齐
+ * deriveSessionListStatus（shared session-list-predicates）同口径；判据字面与彼处
+ * 双写是有意隔离（页头 9 态派生层 ≠ 列表行谓词层，F13 分层边界，两处各自冻结）。
+ */
+function isOccupancyTurnGenerating(turn: SessionTurnPhase | undefined): boolean {
+  return turn === 'dispatching' || turn === 'generating'
+}
+
+/**
  * 派生 session 9 态。
  *
  * [W1] isActive 作为 UI 层 SSOT：消除提交后到 message_start 之间空窗期的状态不一致。
@@ -152,6 +163,11 @@ function terminalStatusOfLastMessage(last: Message): DerivedStatus {
  *   running，故需独立于 toolCall 的 waiting 判定；优先级最高（agent 阻塞等用户输入）。
  *   判定键 = form 键（新 form 帧原生携带、legacy askUser/scheduleCreate 帧经归一层
  *   附加后统一命中），权威口径见 renderer stores/extension-ui.ts hasPendingBlockingOverlay。
+ * @param occupancyTurn occupancy 派生视图 turn 维（E3，session.occupancy 帧驱动；缺省
+ *   undefined = 无记录 = 全 idle）。生成档（dispatching/generating）时 terminal 判定
+ *   让位于回合在飞事实（返 streaming 相位）——消除「点开运行中会话先显示已完成（回放
+ *   恒终态）、等 message_start 回放才自愈」的先错后对窗（G7/T13）。瞬态分支
+ *  （waiting/retrying/compacting/streaming/working/pending）优先级不变，仅终态兑底被压制。
  */
 export function deriveStatus(
   sessionId: string,
@@ -161,6 +177,7 @@ export function deriveStatus(
   hasBackgroundWork = false,
   metaStatus?: SessionStatus,
   hasFormOverlayPending = false,
+  occupancyTurn?: SessionTurnPhase,
 ): DerivedStatus {
   const msgs = chat.getMessages(sessionId)
   const last = msgs[msgs.length - 1]
@@ -187,6 +204,11 @@ export function deriveStatus(
 
   // 已提交、等待 pi 确认（pendingSend 空窗期）
   if (isActive) return 'pending'
+
+  // [E3 occupancy 生成档覆盖] 终态判定让位于回合在飞事实：occupancy 生成档时回放恒终态
+  // 的历史流不代表回合已落成（页头即时 streaming、折叠门 TURN_IN_FLIGHT 不折——
+  // useTurnInFlight 经派生自动受益）。
+  if (isOccupancyTurnGenerating(occupancyTurn)) return 'streaming'
 
   if (!last) return terminalStatusWithoutMessages(metaStatus)
   return terminalStatusOfLastMessage(last)

@@ -1,6 +1,6 @@
 // src/execution/domain/__tests__/record-types.test.ts
 //
-// [subagent-observability u-foundation] StopReason 停因词表枚举完整性测试锚
+// [subagent-observability u-foundation] SubagentStopReason 停因词表枚举完整性测试锚
 // （设计 §3.3.3 轮收条事实化 + §3.4「NEW_STOP_REASONS/ROUND_TERMINAL_STOP_REASONS
 // 常量锚与枚举完整性测试同批」——三词表锚之一的 record-types 同位）。
 //
@@ -28,7 +28,7 @@ import {
 } from "../record-types.ts";
 import { isValidStopReason } from "../record-model.ts";
 
-describe("StopReason 枚举完整性（subagent-observability §3.3.3 轮收条事实化词表）", () => {
+describe("SubagentStopReason 枚举完整性（subagent-observability §3.3.3 轮收条事实化词表）", () => {
   it("全枚举 = 归档族 7 值（6 写值 + disconnected 读侧兜底）+ 宿主中断/重开 4 值 + 引擎原值 3 值 + 迁移期旧值 2 值 = 16 无重复", () => {
     expect(STOP_REASONS).toHaveLength(16);
     expect(new Set(STOP_REASONS).size).toBe(STOP_REASONS.length);
@@ -54,7 +54,7 @@ describe("StopReason 枚举完整性（subagent-observability §3.3.3 轮收条�
 
   it("ROUND_TERMINAL_STOP_REASONS = 引擎原值三态 stop/error/aborted（停因只存事实——推断值退出轮终写入值域）", () => {
     expect([...ROUND_TERMINAL_STOP_REASONS]).toEqual(["stop", "error", "aborted"]);
-    // 引擎原值是 markRoundIdle 的写入词表（u3 接线后唯一轮终写入方），推断值不在内。
+    // 引擎原值是 settleRound 的写入词表（u3 接线后唯一轮终写入方），推断值不在内。
     expect(ROUND_TERMINAL_STOP_REASONS).not.toContain("completed");
     expect(ROUND_TERMINAL_STOP_REASONS).not.toContain("failed");
   });

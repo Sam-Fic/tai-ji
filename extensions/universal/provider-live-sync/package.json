@@ -1,6 +1,6 @@
 {
   "name": "@zhushanwen/pi-provider-live-sync",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Keep the running pi process's model snapshot in sync with on-disk provider/model/credential config changes.",
   "type": "module",
   "main": "index.ts",
@@ -30,8 +30,7 @@
   ],
   "dependencies": {
     "@zhushanwen/extension-protocol": "workspace:*",
-    "@zhushanwen/pi-extension-logger": "workspace:*",
-    "@zhushanwen/pi-llm-shared": "workspace:*"
+    "@zhushanwen/pi-extension-logger": "workspace:*"
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "1.8.0",

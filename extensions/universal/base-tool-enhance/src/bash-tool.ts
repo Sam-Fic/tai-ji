@@ -51,6 +51,7 @@ import { attachExitWatch } from "./background/exit-watch.ts";
 import { emitPendingRegister } from "./background/notify.ts";
 import {
 	getRegistryPath,
+	readRegistry,
 	REGISTRY_WRITE_FAILED_TAG,
 	resolveTaijiDataDir,
 	taskToRegistryEntry,
@@ -62,10 +63,23 @@ import {
 	resolveBackgroundTimeoutSec,
 	spawnBackgroundTask,
 } from "./background/spawn-background.ts";
-import { registerSpawnedTask } from "./background/task-store.ts";
-import type { BackgroundTask } from "./background/types.ts";
+import { getAllTasks, getActiveTasks, registerSpawnedTask } from "./background/task-store.ts";
+import { isTerminalState, type BackgroundTask } from "./background/types.ts";
 import { loadBaseToolEnhanceConfig, type BaseToolEnhanceConfig } from "./config.ts";
-import { compileForcePatterns, describeForceMatch, matchForceBackground } from "./force-patterns.ts";
+import {
+	compileForcePatterns,
+	describeForceMatch,
+	matchForceBackground,
+	type ForcePatternMatch,
+} from "./force-patterns.ts";
+import {
+	isLossyTruncatingPipe,
+	reapAgedTaskLogs,
+	retainedLogNote,
+	shouldRetainForegroundLog,
+} from "./background/log-retention.ts";
+import { buildSleepPollRejection, hasWaitableActiveWork, isSleepPollingPattern } from "./background/sleep-poll-guard.ts";
+import { loadProjectForcePatterns } from "./project-config.ts";
 
 const logger = getLogger("base-tool-enhance");
 
@@ -98,6 +112,10 @@ const enhancedBashSchema = Type.Object({
  *  4. 自动通知契约（统一话术 "DO NOT bash sleep"）：任务完成 steer 自动唤醒新
  *     turn（notify.ts），LLM 文案必须传达「不要 sleep 空等」——实测大量 agent
  *     启动后台任务后跑 bash sleep 轮询空等，机制在而契约不在所致
+ *  5. 白名单命中两例外（G3-1 ②）：内置 test 条目单文件运行（无 --coverage/--watch）
+ *     留前台；白名单命令携带截断管道（| grep/rg/tail/head 且同链无 tee）零执行拒收——
+ *     指引去管道重跑、完成后检索 Output file（语义源 = isSingleFileTestRun /
+ *     isLossyTruncatingPipe 与 truncatingPipeRefusedReply，文案描述必须随行为同步）
  *
  * bash_output / bash_kill 工具由 M2 单元注册，description 先行提及（D2 要求）。
  */
@@ -110,7 +128,7 @@ const ENHANCED_BASH_DESCRIPTION = [
 	"Completion is auto-notified: when the task finishes, a steer message with its output tail wakes your next turn — DO NOT bash sleep (e.g. run `sleep 30` in another bash call) or busy-wait while it runs. Do useful non-overlapping work, otherwise just stop and let the notification arrive.",
 	"bash_output {task_id} is for on-demand progress checks only (omit task_id to list known background tasks); never use it as a wait loop. Terminate a task with bash_kill {task_id}.",
 	"",
-	"Commands matching the force-background whitelist (test suites, dev servers, watch jobs and similar long-running commands) are automatically routed to background even when background was not requested; the result carries a task_id and completion auto-notifies — the same DO NOT bash sleep rule applies.",
+	"Commands matching the force-background whitelist (test suites, dev servers, watch jobs and similar long-running commands) are automatically routed to background even when background was not requested; the result carries a task_id and completion auto-notifies — the same DO NOT bash sleep rule applies. Two exceptions: a built-in test entry that only runs a single test file (no --coverage/--watch) stays in the foreground; and a whitelisted command with a lossy truncating pipe (`| grep` / `| rg` / `| tail` / `| head` without `tee` in the same chain) is refused before execution — rerun it without the pipe, then grep/tail the returned Output file instead of re-running the command.",
 	"",
 	"Idle-to-background: when you give NO timeout (explicit or configured default) and the command is not whitelisted, the command runs under an idle monitor — if it produces no output for 600s (configurable), the tool call returns early with a [TAIJI-FG-BG] marker while the command keeps running (its output keeps going to a log file). That marker is NOT completion: there is no exit code yet. Read the captured output in the marker result first, then decide: keep waiting (the completion notification will arrive automatically — DO NOT bash sleep or busy-wait), check progress with bash_output, or terminate with bash_kill. A command that streams output continuously (monitors, tail -f style logs, while loops) never trips the idle threshold — pass an explicit timeout (it then runs natively and is killed at the deadline) or set background: true for such commands.",
 ].join("\n");
@@ -133,7 +151,6 @@ function startBackgroundAndReply(
 		dataDir: resolveTaijiDataDir(),
 		sessionId: ctx.sessionManager.getSessionId(),
 		timeoutSec,
-		maxConcurrent: config.maxConcurrentBackground,
 	});
 	if (!spawned.ok) {
 		throw new Error(spawned.error);
@@ -168,6 +185,22 @@ function startBackgroundAndReply(
 }
 
 /**
+ * 白名单命令尾随截断管道的拒绝回执（零执行返错）：文案给一步可执行的替代——去掉
+ * 管道原样重跑，完成后检索返回的 Output file，不得为「换个过滤条件」重跑整条命令。
+ */
+function truncatingPipeRefusedReply(forceMatch: ForcePatternMatch) {
+	const text =
+		`Refused: commands matching force-background whitelist ${describeForceMatch(forceMatch)} always run in the background with their complete output persisted to the task log. ` +
+		"A trailing output-truncating pipe (| grep / | rg / | tail / | head) would leave that log with only the filtered fragment, forcing a full re-run later. " +
+		"Re-run the same command WITHOUT the pipe; the result returns a task_id and an Output file — grep/tail that file after completion instead of re-running the command.";
+	return {
+		content: [{ type: "text" as const, text }],
+		details: undefined as undefined,
+		isError: true as const,
+	};
+}
+
+/**
  * 白名单强制后台分支（D3/M4，execute 复杂度拆出）：判定在 execute 内部、不改写
  * input——permission 审批的永远是原始 command/background/timeout（P1 探针结论的
  * 前提）。命中 → 强制走 background，无视 background:false/缺省；D13：忽略 LLM 显式
@@ -181,9 +214,19 @@ function forcedBackgroundReply(
 ): ReturnType<typeof startBackgroundAndReply> | undefined {
 	const forceMatch = matchForceBackground(
 		args.command,
-		compileForcePatterns(config.forceBackgroundPatterns, config.disableBuiltinForcePatterns),
+		compileForcePatterns(
+			config.forceBackgroundPatterns,
+			config.disableBuiltinForcePatterns,
+			loadProjectForcePatterns(ctx.cwd),
+		),
 	);
 	if (forceMatch === undefined) return undefined;
+	// G3-1 ②：命中白名单的命令恒以后台全量落盘形态执行；尾随截断管道（| grep / | rg /
+	// | tail / | head 且无 tee）会让后台日志只剩过滤后的片段，agent 事后检索只能重跑整条重命令
+	// （高耗时任务复发的直接形态）。不改写命令串（permission 审批的永远是原串，改写
+	// 内部管道还会破坏引号 / 子 shell / 退出码语义），直接拒绝并给一步可执行的替代。
+	// 判据排除 `||`（控制符不是管道，拒绝它等于误拒合法命令）
+	if (isLossyTruncatingPipe(args.command)) return truncatingPipeRefusedReply(forceMatch);
 	const timeoutSec = resolveBackgroundTimeoutSec(
 		undefined,
 		config.backgroundTimeoutSeconds ?? undefined,
@@ -224,6 +267,9 @@ async function runWrappedForegroundExecute(
 ) {
 	const dataDir = resolveTaijiDataDir();
 	const sessionId = ctx.sessionManager.getSessionId();
+	// G3-1 ②：建新前台日志前按龄清理残留（ADR-0190 白名单 ③；事件驱动，无定时器）。
+	// 契约不抛（单文件错误入 errors 并 warn），不影响前台执行链
+	reapStaleTaskLogs(dataDir, sessionId);
 	const plan = prepareForegroundWrap(args.command, dataDir, sessionId, idleSec);
 	try {
 		const result = await delegate.execute(
@@ -243,8 +289,12 @@ async function runWrappedForegroundExecute(
 			dataDir,
 			sessionId,
 			config.backgroundTimeoutSeconds ?? undefined,
+			{ retainTruncatedOutputLog: true },
 		);
 		if (settled === undefined) return result;
+		// G3-1 ② B2 保留：日志 = 官方管道透传输出的未截断副本（管道前片段未捕获），
+		// pi 结果截断时附注路径供模型检索日志而不是重跑命令（dmg-r1-1 如实口径）
+		if ("retainedLogPath" in settled) return appendTextToResult(result, retainedLogNote(settled.retainedLogPath));
 		let out = result;
 		// B5 补标记：wrapper 未写转换标记（异常死亡未及打印标记行）时由本层补齐；B3
 		// 已写 → 透传不动（登记后结果文本透传原则：标记行已在输出内，模型直接可读）。
@@ -264,7 +314,8 @@ async function runWrappedForegroundExecute(
 		}
 		// 非 abort 的官方 execute 抛错（spawn 失败等形态——命令进程死活未定，
 		// 判活收尾仍需执行）→ 收尾判定照走（抛错路径无 stdout 判据，恒按状态文件
-		// pid/converted 判定），官方式错误原样上抛（不吞不改写）
+		// pid/converted 判定），官方式错误原样上抛（不吞不改写）。不保留截断日志：
+		// 抛错路径无回执可附注路径，留下的是无人消费的孤儿文件
 		settleConvertedCommand(
 			plan,
 			dataDir,
@@ -464,10 +515,8 @@ export function parseStateFile(statePath: string): { pid?: number; converted?: b
  * 由 exit-watch.ts 的 pid 守望承载（attachExitWatch，部件 5）。
  * 超时启用接线（矩阵 C2）：backgroundTimeoutSeconds 经 armBackgroundTimeout（自
  * spawn-background.ts 导出）挂 task.timeoutTimer——漏接则转后台任务不受后台超时约束。
- * 并发池关系（设计 §5 部件 2）：**不过并发门**（池满不拒——命令已存活，拒绝登记 =
- * 标记行已打印而任务不存在 + 孤儿进程；spawn 侧 maxConcurrentBackground 上限语义 =
- * spawn 准入控制，非表容量硬限）。登记进表即为 running 条目、计入 countActiveTasks、
- * 占用池（挤占形态 = 池满时显式后台 spawn 被拒，错误文案含 bash_kill 指引可处置）。
+ * 并发语义：**无并发上限**（用户裁决：删除 maxConcurrentBackground，后台 bash 不限制
+ * 并发）——登记进表即为 running 条目、计入 countActiveTasks，从不拒绝。
  */
 export function registerConvertedTask(opts: {
 	taskId: string;
@@ -540,8 +589,14 @@ export function registerConvertedTask(opts: {
  * task-store 在任务终态化时整目录回收（finalizeTask → releaseTaskStateDir）——三条终态
  * 入口（exit 边沿 / 守望 / 进程退出收殓）全覆盖，无定时器无保留期。
  */
-export function cleanupWrapFiles(files: Pick<WrapFiles, "cmdShPath" | "logFile" | "stateDir">): void {
-	for (const path of [files.cmdShPath, files.logFile]) {
+export function cleanupWrapFiles(
+	files: Pick<WrapFiles, "cmdShPath" | "logFile" | "stateDir">,
+	opts?: { retainLog?: boolean },
+): void {
+	// retainLog = B2 截断保留（G3-1 ②）：cmd.sh 与状态目录照删，只豁免日志——完整输出
+	// 只存在于该文件，删除会迫使 agent 重跑整条命令。缺省不保留，user-bash-interceptor
+	// 复用点零影响
+	for (const path of [files.cmdShPath, ...(opts?.retainLog === true ? [] : [files.logFile])]) {
 		try {
 			rmSync(path, { force: true });
 		} catch (err) {
@@ -564,7 +619,10 @@ export function cleanupWrapFiles(files: Pick<WrapFiles, "cmdShPath" | "logFile" 
  * 死亡形态收口；矩阵 B4「用户中止」不经此——调用方 catch 分支 abort 前置跳过判活）：
  *  - 状态文件可读且 pid 活 → 登记为后台任务（返回条目，调用方按需补标记行）
  *  - 判死且无转换标记（converted 非 true）→ 不登记零感知 + 删除本次三文件（B2 正常
- *    完成：输出已经官方管道完整透传，无登记条目则文件无消费方）
+ *    完成：输出已经官方管道完整透传，无登记条目则文件无消费方）；G3-1 ② 例外：命令
+ *    含截断管道且未 tee 落盘（shouldRetainForegroundLog）且调用方声明会附注路径
+ *    （retainTruncatedOutputLog）→ 保留 <taskId>.log 并返回 retainedLogPath，其余两件
+ *    照删
  *  - 判死但有转换标记（收尾窗口死亡形态）→ 照常登记：标记在 = 承诺在（"It will notify on
  *    completion"）= 必登记——无登记无守望则通知永不到来，且三文件清理会让标记行引用
  *    的日志路径落空。登记后 attachExitWatch 首轮（≤2s）ESRCH 收尾、通知兑现，退出码
@@ -577,16 +635,24 @@ export function cleanupWrapFiles(files: Pick<WrapFiles, "cmdShPath" | "logFile" 
  * 「登记后不重复补标记」逻辑形成同一判据双向闭合：标记在 = 承诺在 = 必登记；登记成功
  * 且标记未写 = 必补标记（B5）。
  */
+type SettleRegistered = { task: BackgroundTask; wrapperMarkerPrinted: boolean; registryWriteError?: string };
+/** 收尾判定结果：登记为后台任务 / B2 保留了截断日志（无登记条目，调用方附注路径）/ undefined。 */
+type SettleOutcome = SettleRegistered | { retainedLogPath: string };
+
 function settleConvertedCommand(
 	plan: ForegroundWrapPlan,
 	dataDir: string,
 	sessionId: string,
 	backgroundTimeoutSec: number | undefined,
-): { task: BackgroundTask; wrapperMarkerPrinted: boolean; registryWriteError?: string } | undefined {
+	opts?: { retainTruncatedOutputLog?: boolean },
+): SettleOutcome | undefined {
 	const { pid, converted } = parseStateFile(plan.statePath);
 	if (pid === undefined || (!isPidAlive(pid) && converted !== true)) {
-		cleanupWrapFiles(plan);
-		return undefined;
+		// B2 保留仅限「状态文件可读 + pid 已死 + 无转换标记」形态——状态文件不可读
+		// （pid undefined）的毫秒窗死亡形态无有效日志可留，照旧全清
+		const retainLog = pid !== undefined && opts?.retainTruncatedOutputLog === true && shouldRetainForegroundLog(plan.command);
+		cleanupWrapFiles(plan, { retainLog });
+		return retainLog ? { retainedLogPath: plan.logFile } : undefined;
 	}
 	const { task, registryWriteError } = registerConvertedTask({
 		taskId: plan.taskId,
@@ -644,6 +710,41 @@ function buildRegistryWriteFailNote(error: string): string {
  * converted 位（带外通道，见 parseStateFile；D4-2 该文件路径对命令不可推导）；标记行
  * 文本仍由 wrapper 打印给模型读（三方协议的可读面），但不再是任何判定的输入。
  */
+
+/**
+ * 残留日志按龄清理（G3-1 ②）：活跃（非终态）任务的 outputFile 快照作保护集，交
+ * reapAgedTaskLogs 删超龄 .log。两个事件边沿调用：每次建新前台日志前（本文件
+ * runWrappedForegroundExecute）与 session_start（index.ts）——无定时器无轮询，时间只经
+ * Date.now() 作保留期窗口起点进入（ADR-0190 白名单 ③「残留文件/日志按龄清理」）。
+ * 导出供 index.ts 复用同一构造（保护集口径单点）。
+ */
+export function reapStaleTaskLogs(dataDir: string, sessionId: string): void {
+	const registryPath = getRegistryPath(dataDir, sessionId);
+	const activeOutputFiles = new Set(
+		getAllTasks().filter((task) => !isTerminalState(task.state)).map((task) => task.outputFile),
+	);
+	// 跨进程保护：本进程内存表只含本进程 spawn 的条目，同 session 目录还有其他 pi 进程
+	// （桌面端附着进程）的 running 条目——不并入则它们静默超 7 天的日志会被本进程误删。
+	// readRegistry 对 EACCES / 被置换为 FIFO 或目录等形态显式上抛（协议登记的攻击面）：
+	// 保护集立不起来就不删，warn 后跳过本次清理，维持本函数「不抛」契约
+	let registryEntries;
+	try {
+		registryEntries = readRegistry(registryPath);
+	} catch (err) {
+		logger.warn(`Stale task log cleanup skipped: background task registry unreadable: ${toErrorMessage(err)}`);
+		return;
+	}
+	for (const entry of registryEntries.values()) {
+		if (!isTerminalState(entry.state)) activeOutputFiles.add(entry.outputFile);
+	}
+	const { errors } = reapAgedTaskLogs(dirname(registryPath), {
+		now: Date.now(),
+		activeOutputFiles,
+	});
+	for (const { path, error } of errors) {
+		logger.warn(`Stale task log cleanup failed for ${path}: ${error}`);
+	}
+}
 
 /**
  * 构建 bash override 的 ToolDefinition。
@@ -706,6 +807,25 @@ export function createBashOverrideToolDefinition() {
 			// 在 subagent 与主进程同语义（subagent-bash-bg 裁决：D14 全量降级退役，
 			// 事实记录见 background/subagent-guard.ts 文件头）
 			const config = loadBaseToolEnhanceConfig();
+
+			// G3-1 ③：sleep 盲等轮询反模式硬拦截（工具入参反模式，零定时器零判死）。必须
+			// 先于 forcedBackgroundReply：轮询循环体可能含 tail -f 等白名单片段，先白名单会
+			// 把轮询循环本体转成后台任务（自指轮询）。拒绝发生在任何执行之前，permission
+			// 审批原串不变式不受影响；无可等待活跃工作时放行，继续后续分支
+			if (isSleepPollingPattern(args.command)) {
+				const work = hasWaitableActiveWork({
+					tasks: getActiveTasks(),
+					entries: ctx.sessionManager.getEntries?.() ?? [],
+					currentSessionId: ctx.sessionManager.getSessionId(),
+				});
+				if (work.waitable) {
+					return {
+						content: [{ type: "text" as const, text: buildSleepPollRejection(work.taskIds) }],
+						details: undefined as undefined,
+						isError: true as const,
+					};
+				}
+			}
 
 			// 白名单强制后台（D3/M4）：判定在 execute 内部、不改写 input——permission
 			// 审批的永远是原始 command/background/timeout（P1 探针结论的前提）。命中 →

@@ -13,8 +13,12 @@
  *   - 流式未在显式 timeout 内完成     → exit 3（超时值是用户显式传入参数，非探针自设墙钟；
  *                                        且超时只弃测，绝不杀任何进程）
  *   - PASS/FAIL 只在测量有效后判定    → exit 0/1
+ *
+ * 实例解析单源：--repo 派生（resolveDevInstance，含 dataDir 值域守卫）与 verify-taiji
+ * 隔离实例派生（resolveIsolatedInstance / resolveProbeInstance，P-08-2）都在本文件。
  */
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
 import { spawnSync } from 'node:child_process'
@@ -40,6 +44,198 @@ export function parseFlags (argv = process.argv.slice(2)) {
 /** 去掉 /g 旗标：正则在本文件内被反复 .test，带 g 会因 lastIndex 产生状态性漏匹配。 */
 function stateless (regex) {
   return regex.global ? new RegExp(regex.source, regex.flags.replace(/g/g, '')) : regex
+}
+
+// ── 探针 dataDir 值域守卫（P-08-3）─────────────────────────────────────
+/**
+ * 探针 --data-dir 值域守卫（纯函数，判定与报错同地，供测试与 resolveDevInstance 共用）。
+ *
+ * 白名单（对齐官方 dev-instance.mjs resolveCustomDataDir 的树内约束 + 探针合成产物例外）：
+ *  - dev 数据树内（~/.taiji-dev/ 前缀，homedir 动态推导），且 ≠ instances 目录本体——
+ *    保留目录是既有实例布局的祖先，不可作实例数据目录（--fresh 类整树删除语义）；
+ *  - mkdtemp 类临时目录内（os.tmpdir() 前缀）——T17 回填等合成产物目录。
+ *
+ * 其余一律 throw（三段式：传入值 / 为何拒 / 下一步）。典型违规 = --data-dir ~/.taiji
+ * （真实数据目录）：探针会在 prod 会话树内写 pi session JSONL / 崩溃取证行，实测可达
+ * （seed-large-session --data-dir ~/.taiji），必须结构性拒绝。
+ *
+ * @returns {string} 归一化后的绝对路径（'~' 前缀展开为 homedir）
+ */
+export function assertProbeDataDirAllowed (p) {
+  const raw = String(p ?? '')
+  const expanded = raw.startsWith('~') ? path.join(os.homedir(), raw.slice(1)) : raw
+  const resolved = path.resolve(expanded)
+  const devRoot = path.join(os.homedir(), '.taiji-dev')
+  const instancesDir = path.join(devRoot, 'instances')
+  const tmpRoot = os.tmpdir()
+  const inDevTree = resolved.startsWith(devRoot + path.sep) && resolved !== instancesDir
+  const inTmpTree = resolved.startsWith(tmpRoot + path.sep)
+  if (!inDevTree && !inTmpTree) {
+    throw new Error(
+      `[probe-harness] --data-dir 值域违规：${resolved}\n` +
+      `  现象→原因：该路径不在探针白名单值域（dev 数据树 ${devRoot}/ 内，或临时目录 ${tmpRoot}/ 内）。` +
+      `官方 dev-instance.mjs 同口径拒绝树外目录（fs-guard 白名单按 dev 树前缀放行，树外写入绕过测试防线）；` +
+      `尤其禁止指向真实数据目录 ~/.taiji——探针写入会污染真实会话与崩溃取证。\n` +
+      `  下一步：改用 --data-dir <${devRoot}/instances/<worktree>> 或 verify-taiji 隔离实例目录，` +
+      `或去掉 --data-dir（与 --cdp-port 一起）走 dev-instance.mjs --print 派生。`,
+    )
+  }
+  return resolved
+}
+
+// ── 实例派生（--repo → dataDir / cdpPort）──────────────────────────────────
+/**
+ * 经 apps/electron/scripts/dev-instance.mjs --print 解析本 worktree 实例的 dataDir /
+ * CDP 端口（探针族不自带端口表：端口按 worktree hash 派生，硬编码即连错实例——
+ * docs/testing/render-sampling.md 已知坑「CDP 端口禁硬编码」）。--print 对未启动的
+ * 实例也返回派生值（探测/doctor 依赖），实例是否真在运行由调用方连接结果判定
+ * （connectRuntime / connectRendererCdp 失败 → exit 3 拒绝纪律）。
+ *
+ * 显式覆盖（P-08-3 收紧）：--data-dir / --cdp-port 必须成对传入——只传其一 = 把显式
+ * 目录与 --print 派生端口拼成「不存在的实例」（两者按同一实例的派生参数绑定，各取一半
+ * 是两个实例的参数拼盘）；dataDir 过 assertProbeDataDirAllowed 值域守卫。
+ */
+/** 显式覆盖参数的值类型 / 成对校验（原 resolveDevInstance 前三个守卫，判定顺序与文案不动）。 */
+function assertInstanceOverrides (dataDir, cdpPort) {
+  if (dataDir !== undefined && typeof dataDir !== 'string') {
+    throw new Error('[probe-harness] --data-dir 需要路径值（--data-dir <dir>，裸旗标无值按用法错误拒测）')
+  }
+  if (cdpPort !== undefined && typeof cdpPort !== 'string') {
+    throw new Error('[probe-harness] --cdp-port 需要端口值（--cdp-port <port>，裸旗标无值按用法错误拒测）')
+  }
+  if ((dataDir !== undefined) !== (cdpPort !== undefined)) {
+    throw new Error(
+      '[probe-harness] --data-dir 与 --cdp-port 必须成对传入（现只传其一）——' +
+      '数据目录与 CDP 端口由同一实例的派生参数绑定，各取一半 = 两个实例的参数拼盘，连接必错位。\n' +
+      '  下一步：两者都传（隔离/自定义实例），或都不传（dev-instance.mjs --print 派生默认实例）。',
+    )
+  }
+}
+
+/** 显式覆盖分支：端口正整数校验 + dataDir 值域守卫。 */
+function resolveExplicitInstance (dataDir, cdpPort) {
+  const port = Number(cdpPort)
+  if (!Number.isInteger(port) || port <= 0) {
+    throw new Error(`[probe-harness] --cdp-port 须为正整数端口：${JSON.stringify(cdpPort)}`)
+  }
+  return { dataDir: assertProbeDataDirAllowed(dataDir), cdpPort: port }
+}
+
+/** 派生分支：经 dev-instance.mjs --print 解析 dataDir / CDP 端口。 */
+function resolveDerivedInstance (root) {
+  const r = spawnSync('node', [path.join(root, 'apps/electron/scripts/dev-instance.mjs'), '--print'], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 120_000,
+  })
+  if (r.status !== 0 || !r.stdout) {
+    throw new Error(`dev-instance.mjs --print 失败（exit=${r.status}）：${(r.stderr || '').slice(-400)}`)
+  }
+  const dir = /数据目录:\s*(\S+)/.exec(r.stdout)?.[1]
+  const derivedPort = Number(/CDP:\s*http:\/\/localhost:(\d+)/.exec(r.stdout)?.[1])
+  if (!dir || !Number.isFinite(derivedPort) || derivedPort <= 0) {
+    throw new Error('--print 输出解析失败（数据目录 / CDP 行缺失）——装配器输出形态漂移，拒测')
+  }
+  return { dataDir: dir, cdpPort: derivedPort }
+}
+
+export function resolveDevInstance (repoRoot, { dataDir, cdpPort } = {}) {
+  const root = path.resolve(repoRoot)
+  assertInstanceOverrides(dataDir, cdpPort)
+  if (dataDir !== undefined && cdpPort !== undefined) return resolveExplicitInstance(dataDir, cdpPort)
+  return resolveDerivedInstance(root)
+}
+
+// ── 隔离实例派生（P-08-2：verify-taiji --name <name> 实例）──────────────────
+/**
+ * 按 verify-taiji 隔离实例名解析实例参数（resolveDevInstance 的隔离实例入口）。
+ *
+ * verify-taiji（run.mjs）以 --name <name> 起的隔离实例：dataDir = ~/.taiji-dev/verify-<runId>
+ * （不经默认实例的 worktree hash 派生），CDP 端口按实例名 hash 派生（dev-instance-lib.mjs
+ * deriveParams(name) 公式）——与默认实例端口段互不相干（默认探针 CDP 9244 vs 隔离实例如
+ * --name iso1 → 9368），沿用 --print 派生必连错实例。实例名 ↔ dataDir ↔ cdpPort 的持久
+ * 关联在 launch 时落盘 <dataDir>/verify-instance.json（instance.mjs launch 段），本函数
+ * 以它为单一事实源扫描还原；记录 pid 用 kill(pid, 0) 事实查询过滤已死记录（同步存活
+ * 查询，非时间推测）。端口派生公式不在本文件复刻——读记录（launch 时由同一公式产出）
+ * 避免公式漂移双源。
+ *
+ * @param {string} repoRoot worktree 根（同名记录多条时优先匹配记录的 repo 字段）
+ * @param {{ name: string }} opts verify-taiji --name 的实例名（必填）
+ * @returns {{ dataDir: string, cdpPort: number }}
+ */
+export function resolveIsolatedInstance (repoRoot, { name } = {}) {
+  if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) {
+    throw new Error(`[probe-harness] --instance-name 需要合法实例名（verify-taiji --name 的值，如 iso1）：${JSON.stringify(name)}`)
+  }
+  const devRoot = path.join(os.homedir(), '.taiji-dev')
+  let dirs = []
+  try { dirs = fs.readdirSync(devRoot).filter((d) => d.startsWith('verify-')) } catch { /* dev 树不存在 */ }
+  const candidates = []
+  for (const d of dirs) {
+    const dir = path.join(devRoot, d)
+    let meta
+    try { meta = JSON.parse(fs.readFileSync(path.join(dir, 'verify-instance.json'), 'utf8')) } catch { continue }
+    if (meta?.instanceName !== name) continue
+    candidates.push({ dir, meta })
+  }
+  if (candidates.length === 0) {
+    throw new Error(
+      `[probe-harness] 未找到实例名 ${name} 的 verify-taiji 隔离实例记录（~/.taiji-dev/verify-*/verify-instance.json 无 instanceName=${name}）。\n` +
+      `  现象→原因：--instance-name 只解析 verify-taiji 已 launch 过的隔离实例，无记录 = 实例从未启动或名字不符。\n` +
+      `  下一步：先经 verify-taiji --name ${name} 起实例，或去掉 --instance-name 走默认实例派生。`,
+    )
+  }
+  const alive = candidates.filter(({ meta }) => {
+    const pid = Number(meta.pid)
+    if (!Number.isInteger(pid) || pid <= 0) return false
+    try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' }
+  })
+  if (alive.length === 0) {
+    throw new Error(
+      `[probe-harness] 实例名 ${name} 的隔离实例记录在册（${candidates.map((c) => c.dir).join(', ')}）但记录 pid 均不在运行。\n` +
+      `  现象→原因：launch 记录是持久文件，pid 存活以 kill(pid, 0) 事实查询判定，全死 = 实例已收尾。\n` +
+      `  下一步：重新 verify-taiji --name ${name} 起实例，或去掉 --instance-name 走默认实例派生。`,
+    )
+  }
+  let hit = alive
+  const repoResolved = path.resolve(repoRoot)
+  const sameRepo = hit.filter(({ meta }) => typeof meta.repo === 'string' && path.resolve(meta.repo) === repoResolved)
+  if (sameRepo.length > 0) hit = sameRepo
+  if (hit.length > 1) {
+    throw new Error(
+      `[probe-harness] 实例名 ${name} 命中多个在跑隔离实例（${hit.map((c) => `${c.dir}(cdp=${c.meta.cdpPort})`).join(', ')}）——无法唯一解析。\n` +
+      `  下一步：收掉多余实例，或改用 --data-dir <dir> --cdp-port <port> 成对直指目标实例。`,
+    )
+  }
+  const { dir, meta } = hit[0]
+  const cdpPort = Number(meta.cdpPort)
+  if (!Number.isInteger(cdpPort) || cdpPort <= 0) {
+    throw new Error(`[probe-harness] 隔离实例记录 cdpPort 非法（${JSON.stringify(meta.cdpPort)}）：${dir}——记录损坏，重起实例`)
+  }
+  return { dataDir: dir, cdpPort }
+}
+
+/**
+ * 探针 CLI 实例解析统一入口：--instance-name 走 verify-taiji 隔离实例派生
+ * （resolveIsolatedInstance），否则走 --repo 派生（resolveDevInstance，行为向后兼容）。
+ */
+export function resolveProbeInstance (repoRoot, { instanceName, dataDir, cdpPort } = {}) {
+  if (instanceName !== undefined) {
+    if (typeof instanceName !== 'string') {
+      throw new Error('[probe-harness] --instance-name 需要实例名值（--instance-name <name>）')
+    }
+    return resolveIsolatedInstance(repoRoot, { name: instanceName })
+  }
+  return resolveDevInstance(repoRoot, { dataDir, cdpPort })
+}
+
+/** CDP Runtime.evaluate（returnByValue + awaitPromise；页面侧注入 / 读数统一入口）。 */
+export async function evaluatePage (cdp, expression) {
+  const r = await cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+  if (r.exceptionDetails) {
+    throw new Error(`page evaluate failed: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`)
+  }
+  return r.result?.value
 }
 
 // ── runtime WS 协议（照搬 perf-derivatives.mjs connectRuntime）────────────────
@@ -81,6 +277,35 @@ export async function connectRuntime (dataDir) {
     ws.addEventListener('error', () => reject(new Error('runtime ws error')))
     setTimeout(() => reject(new Error('runtime ws open timeout')), 10000)
   })
+}
+
+/**
+ * conflation-ack 泵（chat-log conflation-ack 枝）：订阅后周期性回 `client.ack` 水位。
+ *
+ * 为什么需要：runtime 出站层的 DeltaBatchCoalescer 按 ack 事实判定消费方滞后——从未 ack 的
+ * 连接（含探针）一律扣留 message.delta_batch（引导位，ADR-0206 ③），首条 ack 到达即放行。
+ * renderer 生产客户端逐帧回水位；探针不 ack 则窗内永远看不到 delta 帧（T7/T11 的帧数判据
+ * 全部落空）。本函数在订阅 reply 的 lastSeq 基础上跟踪后续帶 seq 帧的最大值并周期回报。
+ *
+ * 返回 stop()；探针收尾调用，不调也安全（ws 关闭后 send 抛错被吞）。
+ */
+export function startAckPump (rt, sid, intervalMs = 200) {
+  let maxSeq = 0
+  const sendAck = () => {
+    try { rt.ws.send(JSON.stringify({ type: 'client.ack', payload: { sessionId: sid, watermark: maxSeq } })) } catch { /* ws 已关 */ }
+  }
+  const track = () => {
+    for (const f of rt.events) {
+      const s = f?.seq
+      if (typeof s === 'number' && s > maxSeq) maxSeq = s
+    }
+  }
+  const timer = setInterval(() => { track(); sendAck() }, intervalMs)
+  return {
+    /** 订阅 reply 到手后调用：把基线推到 subscribe 快照边界 */
+    baseline (lastSeq) { if (Number.isFinite(lastSeq) && lastSeq > maxSeq) maxSeq = lastSeq; sendAck() },
+    stop () { clearInterval(timer) },
+  }
 }
 
 // ── renderer CDP（连接单源；perf-derivatives 等采集探针共用）──────────────
@@ -153,9 +378,50 @@ export async function collectConsoleMessages (cdp) {
 // [data-session-id] 仍指旧 session）。若 GUI 不在目标 session，目标 session 的流式不渲染
 // 进任何可见窗 ⇒ 族成本 0 ⇒ 与「优化生效」产出同一行 RESULT PASS。
 // 判据 = DOM 事实，不靠时间推测。
+/** 磁盘预置会话（seed-* 脚本直写 session JSONL）不经 runtime 广播，侧栏 session.list 不含它——
+ *  经 GUI「新建任务」同源通道 session.create 触发 broadcastSessionList 刷新，让预置会话进侧栏，
+ *  随后删除脉冲会话。[HISTORICAL] 曾改为不删：删除刚创建的会话会让 runtime 收到孤儿
+ *  HOLDER_INSTANCE_NOT_FOUND error 帧并整体关机——该 holder 缺陷已修
+ *  （docs/todo/holder-orphan-error-frame-runtime-suicide.md，commit 1659cbb26：实例级 error 帧
+ *  不升级 fatal），不删的代价是每次探针跑都留一个占位会话（finish 终裁实测堆到 129 个）。
+ *  返回是否成功发了脉冲（不判刷新结果）。 */
+export async function refreshSessionListViaBump (rt, cwd, tag = 'refresh') {
+  let bumpId = ''
+  try {
+    const bump = await rt.call('session.create', { cwd, label: `${tag}-${Date.now().toString(36)}`, clientUuid: `${tag}-${Math.random().toString(36).slice(2)}` }, 60_000)
+    bumpId = bump?.session?.id ?? bump?.sessionId ?? ''
+  } catch { return false }
+  await sleep(1500)
+  if (bumpId) { try { await rt.call('session.delete', { sessionId: bumpId }, 30_000) } catch { /* best-effort */ } }
+  return true
+}
+
+/** 实例静默门：等 renderer 无任何进行中的回合（chat store 任一分区 isGenerating / pendingSend 非空）
+ *  再继续。串行验收（tree-plant finish）下前序 case 留下仍在跑的 pi 回合：后台 delta 到达让
+ *  heap 快照锯齿（T19 假阳 9–16 MiB/循环）、composer 提交落在 pi reload 窗口（T8 布簿观察不到）。
+ *  事件驱动（轮询 DOM/store 事实），预算内未静默返回 false 由调用方弃测（不判死、不杀进程）。 */
+export async function waitInstanceQuiet (cdp, budgetMs) {
+  const deadline = Date.now() + budgetMs
+  for (;;) {
+    const busy = await cdp.send('Runtime.evaluate', {
+      expression: `(() => { const app = document.querySelector('#app')?.__vue_app__; const chat = app?.config?.globalProperties?.$pinia?._s?.get('chat'); if (!chat || typeof chat.isGenerating !== 'function') return 'nostore'; let n = 0; for (const sid of chat.messages.keys()) { if (chat.isGenerating(sid)) n += 1 } const pending = chat.pendingSend; return n + (pending ? pending.size : 0) })()`,
+      returnByValue: true,
+    }).then((r) => r.result?.value).catch(() => 'nostore')
+    if (busy === 0) return true
+    if (Date.now() > deadline) return false
+    await sleep(400)
+  }
+}
+
 export async function ensureGuiOnSession (cdp, sid) {
+  // 活跃会话判据 = 侧栏激活行（active 态绑定 text-neutral-fg）的 data-session-id。
+  // [HISTORICAL] 原全局 [data-session-id] 首元素在 tray/btw 面板态会残留旧 sid（误判），
+  // 同 ensureGuiOnSessionViaLabel 的修复口径。
   const guiSid = () => cdp.send('Runtime.evaluate', {
-    expression: `document.querySelector('[data-session-id]')?.getAttribute('data-session-id') || ''`,
+    expression: `(() => {
+      const row = document.querySelector('.session-item.text-neutral-fg[data-session-id]')
+      return row ? row.getAttribute('data-session-id') : ''
+    })()`,
     returnByValue: true,
   }).then((r) => String(r.result?.value ?? ''))
   // 轮询而非单次断言：session.switch 的 renderer 生效 + 首帧渲染是异步的，冷启动 GUI
@@ -522,13 +788,24 @@ export async function ensureGuiOnSessionViaLabel (cdp, sid, label, { timeoutMs =
     const r = await cdp.send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true })
     return r.result?.value
   }
-  const sidMatch = () => ev(`document.querySelector('[data-session-id]')?.getAttribute('data-session-id') || ''`)
+  // 活跃会话判据（三级事实，全部 DOM）：
+  // ① 侧栏激活行（active 态绑定 text-neutral-fg，CSS hover 伪类不写 classList）+
+  // ② panel 卡头 label === 期望 label。
+  // [HISTORICAL] 原 ① 用全局 [data-session-id] === sid：该属性在会话行与 tray/btw 面板
+  // 均存在，面板态残留旧 sid 会在「已正确切换」时误判未切（2026-12-13 T7 实测）——改为
+  // 只认侧栏激活行的行内属性，面板残留不再干扰。
+  const sidMatch = () => ev(`(() => {
+    const row = document.querySelector('.session-item.text-neutral-fg[data-session-id]')
+    return row ? row.getAttribute('data-session-id') : ''
+  })()`)
   const labelMatch = () => ev(`(document.querySelector('[data-testid="panel-session-label"]')?.textContent || '').trim()`)
 
   const deadline = Date.now() + timeoutMs
   for (;;) {
-    if ((await sidMatch()) === sid) { console.log(`[probe] GUI on target session via data-session-id: ${sid}`); return true }
-    if (label && (await labelMatch()) === label) { console.log(`[probe] GUI on target session via panel-session-label: "${label}"`); return true }
+    if ((await sidMatch()) === sid) { console.log(`[probe] GUI on target session via sidebar active row: ${sid}`); return true }
+    // panel-session-label 不作「已在目标」判据：标题是乐观更新，且 seed 幂等重跑后同 label 可能有
+    // 多个会话（旧 sid 仍在 runtime 内存侧栏）——按 label 判会把「停在旧会话」误判为目标已到场
+    // （2026-12-14 finish 终裁 T11 实测：label 匹配但 MessageStream 仍是旧会话，窗内零渲染变更）
     if (Date.now() > deadline) break
     await sleep(400)
   }
@@ -543,17 +820,31 @@ export async function ensureGuiOnSessionViaLabel (cdp, sid, label, { timeoutMs =
   await sleep(600)
   const clicked = await ev(`(() => {
     const rows = [...document.querySelectorAll('.session-item')];
+    const wantSid = ${JSON.stringify(sid ?? '')};
     const want = ${JSON.stringify(label ?? '')};
-    const hit = rows.find((r) => (r.getAttribute('aria-label') || '').includes(want));
-    if (hit) { hit.click(); return true }
+    // 优先 data-session-id 精确行（会话行现役携带该属性；rename-session 会改写 aria-label），
+    // label 包含匹配只作兑底
+    const hit = rows.find((r) => wantSid && r.getAttribute('data-session-id') === wantSid)
+      ?? rows.find((r) => (r.getAttribute('aria-label') || '').includes(want));
+    if (hit) {
+      // 完整指针序列而非 hit.click()：应用侧切换门需要 pointerdown（HTMLElement.click() 只派发
+      // 单一 click，2026-12-14 dev 真机实测不触发切换——T19 探针同款修复）
+      const b = hit.getBoundingClientRect()
+      const o = { bubbles: true, cancelable: true, clientX: b.x + b.width / 2, clientY: b.y + b.height / 2, view: window, button: 0 }
+      hit.dispatchEvent(new PointerEvent('pointerdown', o))
+      hit.dispatchEvent(new MouseEvent('mousedown', o))
+      hit.dispatchEvent(new PointerEvent('pointerup', o))
+      hit.dispatchEvent(new MouseEvent('mouseup', o))
+      hit.dispatchEvent(new MouseEvent('click', o))
+      return true
+    }
     return rows.length;
   })()`)
   console.log(`[probe] sidebar click -> ${clicked}`)
 
   const deadline2 = Date.now() + timeoutMs
   for (;;) {
-    if ((await sidMatch()) === sid) { console.log(`[probe] GUI on target session via data-session-id: ${sid}`); return true }
-    if (label && (await labelMatch()) === label) { console.log(`[probe] GUI on target session via panel-session-label: "${label}"`); return true }
+    if ((await sidMatch()) === sid) { console.log(`[probe] GUI on target session via sidebar active row: ${sid}`); return true }
     if (Date.now() > deadline2) break
     await sleep(400)
   }

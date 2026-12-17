@@ -10,7 +10,7 @@
  * 调用点实测 2 方法,见 session-internal.ts)。
  */
 import { basename } from 'node:path'
-import type { SessionSummary, SessionGroup, SessionStatus } from '@taiji/shared'
+import { deriveSessionListStatus, type SessionSummary, type SessionGroup } from '@taiji/shared'
 import type { IScannerSessionOps } from './session-internal.js'
 import type { ISessionStore } from '../ports/session.js'
 import type { IGitInfoReader } from '../ports/git-info.js'
@@ -26,6 +26,16 @@ export class SessionScanner {
 
   listPersistedSessions(): SessionGroup[] {
     return this.listGrouped()
+  }
+
+  /**
+   * 单会话磁盘路径 summary 构造（E 程序：SessionSummaryPublisher scanned 路径读口——
+   * 收割/冷会话 upsert 用）。注册表在册的会话不走本读口（publisher 优先注册表路径）。
+   * 查无条目（延迟落盘窗口 / 磁盘竞态）返回 undefined，publisher 静默跳过。
+   */
+  summaryOf(sessionId: string): SessionSummary | undefined {
+    const scanned = this.sessionStore.scanSessions().find(s => s.id === sessionId)
+    return scanned !== undefined ? this.scannedToSummary(scanned) : undefined
   }
 
   private listGrouped(): SessionGroup[] {
@@ -87,7 +97,11 @@ export class SessionScanner {
       gitIsWorktree: git?.isWorktree,
       // R1：复用 WorkspaceDetector 检测 .bare workspace（带缓存）
       isBareWorkspace: detectBareWorkspaceCached(s.cwd),
-      status: (outcome ?? 'idle') as SessionStatus,
+      // E 程序 G1/M2：status 合成单源 shared deriveSessionListStatus（与注册表路径
+      // buildSessionSummary 同式，消除同式双写）——outcome 如实透出（终态侧车读在
+      // scanPiSessions 已提取）；本进程内 pi 退出未 restore 的会话报 dead（M2，
+      // svc.isSessionExited 簿记，缺席 = 恒 false 行为同旧）。
+      status: deriveSessionListStatus(undefined, outcome ?? undefined, this.svc.isSessionExited?.(s.id)),
       lastActiveAt: s.lastModified,
       // W3 surface 落地：磁盘条目显式缺省 'sidebar'（磁盘路径只见得到主会话——
       // 线目录不在扫描范围，E-13）。W5 两处过滤点切 surface === 'sidebar' 正向谓词，

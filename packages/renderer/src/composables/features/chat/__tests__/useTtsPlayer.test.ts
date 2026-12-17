@@ -29,6 +29,17 @@ vi.mock('@taiji/core/transport/api/domains/tts', () => ttsMocks)
 const i18nMocks = vi.hoisted(() => ({ t: vi.fn((key: string, _params?: Record<string, unknown>) => key) }))
 vi.mock('@/i18n', () => ({ default: { global: { t: i18nMocks.t } } }))
 
+// ── mock：远程模式守卫 seam（F26/MS2；flag 驱动两态，键映射由 seam 自身单测锁定）──
+const remoteSeam = vi.hoisted(() => ({ remote: false }))
+vi.mock('@/lib/remote-mode-handling', () => ({
+  guardRemoteHandling: (kind: string, notify: (key: string) => void) => {
+    if (!remoteSeam.remote) return false
+    notify(`remoteMode.${kind}`)
+    return true
+  },
+  remoteHandlingActive: () => remoteSeam.remote,
+}))
+
 // ── Audio 桩：唯一实例经模块内懒构造，桩以「构造即登记」方式收集实例 ─────────
 interface AudioStub {
   src: string
@@ -335,5 +346,46 @@ describe('useTtsPlayer — 错误码 → toast key（验收 4：§5.4 逐码映�
     speakResolves()
     ttsMocks.speak.mockRejectedValueOnce('plain string failure')
     await speakAndExpectToast(['panel.message.speakFailed'])
+  })
+})
+
+describe('远程模式守卫（F26/MS2）：朗读入口禁用语义', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    ttsMocks.speak.mockReset()
+    installAudioStub()
+    __resetTtsPlayerForTest()
+    useToast().toasts.value = []
+  })
+
+  afterEach(() => {
+    remoteSeam.remote = false
+    vi.useRealTimers()
+  })
+
+  it('远程模式：speak 零 RPC + toast 提示键，任务态不离开 idle（入口禁用 + 提示）', async () => {
+    remoteSeam.remote = true
+    player().speak('s1', 'm1', 'hello remote')
+    await flush()
+    expect(ttsMocks.speak).not.toHaveBeenCalled()
+    expect(toastMessages()).toEqual(['remoteMode.speakDisabled'])
+    expect(player().speakStateOf('m1')).toBe('idle')
+  })
+
+  it('远程模式：守卫先于本地拦截（判空文本同样被远程处置短路，提示不变）', async () => {
+    remoteSeam.remote = true
+    player().speak('s1', 'm1', '   ')
+    await flush()
+    expect(ttsMocks.speak).not.toHaveBeenCalled()
+    expect(toastMessages()).toEqual(['remoteMode.speakDisabled'])
+  })
+
+  it('本地模式：守卫放行，speak 正常发起 RPC（行为不变）', async () => {
+    remoteSeam.remote = false
+    speakResolves()
+    player().speak('s1', 'm1', 'hello local')
+    await flush()
+    expect(ttsMocks.speak).toHaveBeenCalledTimes(1)
+    expect(toastMessages()).toEqual([])
   })
 })

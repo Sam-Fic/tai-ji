@@ -163,6 +163,61 @@ describe('deriveNotifySummary · quota-watch:finished 分支', () => {
   })
 })
 
+describe('deriveNotifySummary · subagent-group-notify 分支（subagent-domain-redesign §6.2 M2）', () => {
+  const member = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+    index: 0, subagentId: 'sa-1', slug: 'worker', agent: 'worker', status: 'ok',
+    epoch: 0, round: 1, chars: 10, lineStart: 1, lineEnd: 2, ...over,
+  })
+  const groupMsg = (details: Record<string, unknown> | null, id = 'g1'): Message =>
+    systemMsg({ id, customType: 'subagent-group-notify', content: '', ...(details !== null ? { details } : {}) })
+  const details = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+    groupId: 'grp-1', delivery: 1, dispatcher: '', resultFile: '/d/subagent-group-grp-1-1.md', notifyId: 'group-done:grp-1:abc',
+    members: [member()], ...over,
+  })
+
+  it('按成员展开：count = 成员数，ok→success / failed→failed / cancelled→neutral；无时间字段不计耗时', () => {
+    const summary = deriveNotifySummary([
+      groupMsg(details({ members: [member(), member({ index: 1, subagentId: 'sa-2', status: 'failed' }), member({ index: 2, subagentId: 'sa-3', status: 'cancelled' })] })),
+    ])
+    expect(summary).toEqual({ count: 3, failedCount: 1, neutralCount: 1, outcomes: ['success', 'failed', 'neutral'] })
+  })
+
+  it('失败成员不被首成员成败冒充（去重键 = notifyId:subagentId，成员之间互不吞计）', () => {
+    // 首成员 ok、次成员 failed：若按 notifyId 单键去重会折叠成「1 成功」——事实是 1 成功 1 失败
+    const summary = deriveNotifySummary([
+      groupMsg(details({ members: [member(), member({ index: 1, subagentId: 'sa-2', status: 'failed', error: 'boom' })] })),
+    ])
+    expect(summary).toMatchObject({ count: 2, failedCount: 1, neutralCount: 0, outcomes: ['success', 'failed'] })
+  })
+
+  it('同次交付重复投递（同 notifyId、同成员）→ 按成员去重计 1；不同交付（notifyId 不同）逐次计', () => {
+    const summary = deriveNotifySummary([
+      groupMsg(details(), 'g-a'),
+      groupMsg(details(), 'g-b'), // 重放
+      groupMsg(details({ delivery: 2, notifyId: 'group-done:grp-1:def' }), 'g-c'),
+    ])
+    expect(summary).toMatchObject({ count: 2, failedCount: 0, neutralCount: 0 })
+  })
+
+  it('details 解析失败（非对象 / notifyId 空串 / 成员为空 / 成员必需段缺失）→ unparsed 降级（neutralCount+1，零 record）', () => {
+    const summary = deriveNotifySummary([
+      groupMsg(null, 'g-a'),
+      groupMsg(details({ notifyId: '' }), 'g-b'),
+      groupMsg(details({ members: [] }), 'g-c'),
+      groupMsg(details({ members: [{ index: 0, subagentId: 'sa-1' }] }), 'g-d'),
+    ])
+    expect(summary).toMatchObject({ count: 0, failedCount: 0, neutralCount: 4, outcomes: [] })
+  })
+
+  it('与其他完成通知形态混合聚合：组交付记录序 = 首见序，与 bg-notify 共用去重与计数', () => {
+    const summary = deriveNotifySummary([
+      systemMsg({ id: 'n1', customType: 'subagent-bg-notify', details: { id: 'sa-x', status: 'done', agent: 'a', startedAt: 0, endedAt: 5 } }),
+      groupMsg(details({ members: [member(), member({ index: 1, subagentId: 'sa-2', status: 'failed' })] })),
+    ])
+    expect(summary).toMatchObject({ count: 3, failedCount: 1, neutralCount: 0, outcomes: ['success', 'success', 'failed'] })
+  })
+})
+
 // ── deriveFoldedNoticeRows · 收纳明细行
 // settle 后 TurnMeta 展开区逐条明细行的数据派生：三通道 + 托管会话的载荷 → 行视图单点。
 
@@ -347,5 +402,46 @@ describe('deriveFoldedNoticeRows · 收纳明细行', () => {
       }),
     ])
     expect(rows.map((r) => r.id)).toEqual(['sa-1', 't2'])
+  })
+})
+
+describe('deriveFoldedNoticeRows · subagent-group-notify 明细行', () => {
+  const member = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+    index: 0, subagentId: 'sa-1', slug: 'worker', agent: 'worker', status: 'ok',
+    epoch: 0, round: 1, chars: 10, lineStart: 1, lineEnd: 2, ...over,
+  })
+  const details = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+    groupId: 'grp-1', delivery: 3, dispatcher: '', resultFile: '/d/subagent-group-grp-1-3.md', notifyId: 'group-done:grp-1:abc',
+    members: [member()], ...over,
+  })
+  const groupMsg = (d: Record<string, unknown> | null, id: string, content = ''): Message =>
+    systemMsg({ id, customType: 'subagent-group-notify', content, ...(d !== null ? { details: d } : {}) })
+
+  it('一次交付一行：summary = #交付序号 组 id；悬停全文 = 通知原文 content；id = groupId；无时长字段', () => {
+    const rows = deriveFoldedNoticeRows([groupMsg(details(), 'g1', '[0] worker ok')])
+    expect(rows).toEqual([{
+      type: 'subagent-group', summary: '#3 grp-1', fullText: '[0] worker ok', outcome: 'success', id: 'grp-1',
+    }])
+    expect(rows[0]!.durationMs).toBeUndefined()
+  })
+
+  it('聚合成败：任一成员 failed → failed；无 failed 但有 cancelled → neutral；其余 success', () => {
+    const rows = deriveFoldedNoticeRows([
+      groupMsg(details({ members: [member(), member({ index: 1, subagentId: 'sa-2', status: 'cancelled' })] }), 'g1'),
+      groupMsg(details({ members: [member(), member({ index: 1, subagentId: 'sa-2', status: 'failed', error: 'boom' })] }), 'g2'),
+    ])
+    expect(rows.map((r) => r.outcome)).toEqual(['neutral', 'failed'])
+  })
+
+  it('content 缺席或非串 → 悬停全文回退交付文件路径；解析失败（details 缺身份）→ 跳过不产行', () => {
+    const rows = deriveFoldedNoticeRows([
+      groupMsg(details(), 'g1'),
+      groupMsg({ ...details(), members: [{ index: 0, subagentId: 'sa-1' }] }, 'g-bad'),
+      groupMsg(details(), 'g2', 42 as unknown as string),
+    ])
+    expect(rows.map((r) => [r.id, r.fullText])).toEqual([
+      ['grp-1', '/d/subagent-group-grp-1-3.md'],
+      ['grp-1', '/d/subagent-group-grp-1-3.md'],
+    ])
   })
 })

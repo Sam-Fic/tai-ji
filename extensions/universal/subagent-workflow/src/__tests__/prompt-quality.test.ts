@@ -58,49 +58,6 @@ describe("SKILL.md 示例不含 review-${file}/${round} 模式", () => {
 
 // ── notifyDone 终止性错误收尾 ──────────────────────────────────
 
-describe("notifyDone 终止性原因追加防偷懒收尾", () => {
-  const helpersSrc = readSrc("src/workflow-notify.ts");
-
-  it("终止性判定消费 core 谓词（词表已收编 isTerminalDoneReason，非本地 Set）", () => {
-    // 原本地 TERMINAL_REASONS Set 镜像已删（其幽灵成员 circular 不在 core 词表）；
-    // 判定单源 = core isTerminalDoneReason（穷举 switch，词表演化 tsc 强制归类）
-    expect(helpersSrc).toContain("isTerminalDoneReason");
-    expect(helpersSrc).not.toContain("TERMINAL_REASONS");
-  });
-
-  it("含防偷懒收尾指令（NOT task completion）", () => {
-    expect(helpersSrc).toContain("NOT task completion");
-  });
-
-  it("含收尾三步骤关键词（DONE / NOT DONE / next step）", () => {
-    expect(helpersSrc).toContain("DONE");
-    expect(helpersSrc).toContain("NOT DONE");
-    expect(helpersSrc).toContain("next step");
-  });
-});
-
-// ── not-found 错误含退路指引 ───────────────────────────────────
-// 注：cancel not-found 的 includeFinished 指引原条已删——core
-// subagent-actions-core not-found 文案已逐字含更强指引（action:'list' with
-// includeFinished:true + includeWorkflow 扩展），壳侧 toContain 弱锚无增量。
-
-describe("not-found 错误含退路指引", () => {
-  const toolWorkflowSrc = readSrc("src/interface/tool/tool-workflow.ts");
-  const toolWorkflowScriptSrc = readSrc("src/interface/tool/tool-workflow-script.ts");
-
-  it("tool-workflow.ts: not-found 错误含 action:status 指引", () => {
-    // abort 的 not-found 错误应有 action:status 指引（pause/resume 已随一次性生命周期移除）
-    const matches = toolWorkflowSrc.match(/action:status/g) ?? [];
-    // 至少 1 处（lifecycle not-found 错误）
-    expect(matches.length).toBeGreaterThanOrEqual(1);
-  });
-
-  it("tool-workflow-script.ts: lint not-found 含可用列表", () => {
-    // loadAll + filter available + suggestions
-    expect(toolWorkflowScriptSrc).toMatch(/Available:/);
-  });
-});
-
 // ── agent .md frontmatter 键白名单 + agents 目录全量枚举 ────────
 
 describe("agent .md frontmatter 键白名单 + agents 目录全量枚举", () => {
@@ -243,27 +200,6 @@ describe("debugger 假设驱动 + 临时日志恢复", () => {
 
   it("不改业务代码（修复归 coder）", () => {
     expect(dbg).toContain("修复动作归 coder");
-  });
-});
-
-// ── workflow-script tool description + anti-pattern ──────────
-
-describe("workflow-script tool description + anti-pattern", () => {
-  const src = readSrc(join("src", "interface", "tool", "tool-workflow-script.ts"));
-
-  it("description 含 discovery 优先提示", () => {
-    expect(src).toContain("Before generating");
-    expect(src).toContain("action:list");
-  });
-
-  it("promptGuidelines 含 ANTI-PATTERN 条目", () => {
-    expect(src).toContain("ANTI-PATTERN");
-  });
-
-  it("anti-pattern 保留字样但不点名内置 workflow（m4：发现靠注入段，防硬编码）", () => {
-    expect(src).toContain("ANTI-PATTERN");
-    expect(src).toContain("NEVER generate");
-    expect(src).not.toContain("chain/parallel/scatter-gather/map-reduce");
   });
 });
 

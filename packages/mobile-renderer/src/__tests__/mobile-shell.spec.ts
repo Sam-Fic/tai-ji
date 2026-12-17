@@ -252,7 +252,7 @@ describe('BM5: 断线重连中保持路由布局 + 壳顶部断线条', () => {
     expect(wrapper.find('[data-testid="connect-screen"]').exists()).toBe(false)
   })
 
-  it('failed 重连预算用尽：路由回验身页全屏接管（shell-failed 在场，无断线条/无目的域/无 bottom-nav）', async () => {
+  it('failed 连接异常关闭终态：路由回验身页全屏接管（shell-failed + 重试按钮在场，无断线条/无目的域/无 bottom-nav）', async () => {
     shellConnectionState.value = 'failed'
     hasConnectedOnce.value = true
     sessionStore.setActiveId('sid-bm5-failed')
@@ -263,6 +263,9 @@ describe('BM5: 断线重连中保持路由布局 + 壳顶部断线条', () => {
     // failed 全屏容器独立 testid（不复用首连分支的 shell-boot-skeleton）：负向断言防「failed 态
     // 误渲染连接中视图」回归
     expect(wrapper.find('[data-testid="shell-failed-screen"]').exists()).toBe(true)
+    // F 连接失败恢复：failed 全屏必须给可行动恢复入口（重试按钮）+ 提示行分流容器
+    expect(wrapper.find('[data-testid="shell-failed-retry"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="shell-failed-hint"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="shell-boot-skeleton"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="shell-reconnecting-banner"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="screen-sessions"]').exists()).toBe(false)

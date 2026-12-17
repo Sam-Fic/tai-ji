@@ -215,4 +215,10 @@ export interface IScannerSessionOps {
   getActiveSummaries(): SessionSummary[]
   /** 当前活跃会话占用的 session 文件路径集合（去重用）。 */
   getActiveFilePaths(): Set<string>
+  /**
+   * E 程序 M2：pi 进程退出且未 restore 的簿记查询（dead 投影事实源）。磁盘扫描条目在
+   * 本进程内退出过 → scannedToSummary 报 dead（快照与增量帧同源一致）。可选成员：
+   * 测试 fake 不实现 = 恒 false（无 dead 投影，行为同旧）。
+   */
+  isSessionExited?(sessionId: string): boolean
 }

@@ -52,7 +52,7 @@ import {
   segmentItems,
   trayWidgetMocks,
 } from "../../../__tests__/tray-widget-test-fixtures.ts";
-import type { SubagentRecord } from "@zhushanwen/subagent-core";
+import type { SubagentRecordView } from "@zhushanwen/subagent-core";
 import {
   SUBAGENT_TRAY_VIEW_ID,
   buildSubagentTrayWidget,
@@ -61,7 +61,7 @@ import {
 
 /** subagent 托盘 widget 构造（中文文案 locale 固定）。推送器路径的 locale 由推送时读取
  *  决定（en-US 缺省），其标题断言按该口径单独断言。 */
-function buildWidget(records: readonly SubagentRecord[]): ReturnType<typeof buildSubagentTrayWidget> {
+function buildWidget(records: readonly SubagentRecordView[]): ReturnType<typeof buildSubagentTrayWidget> {
   return buildSubagentTrayWidget(records, TRAY_TEST_LOCALE);
 }
 
@@ -333,7 +333,7 @@ describe("createSubagentTrayWidgetPusher 推送器", () => {
     return { mode: "rpc", hasUI: true, sessionManager: { getSessionId: () => "s-1" } };
   }
 
-  function wireService(records: SubagentRecord[]) {
+  function wireService(records: SubagentRecordView[]) {
     const listeners = new Set<() => void>();
     const collect = vi.fn(() => records);
     const onChange = vi.fn((listener: () => void) => {

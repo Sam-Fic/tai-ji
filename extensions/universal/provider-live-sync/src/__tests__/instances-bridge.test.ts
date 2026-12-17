@@ -7,10 +7,10 @@
  * 远程元数据」清单（域缓存文件真读）/ 显式 override 透传 / oauth 与未知 base 跳过）→
  * session_start 对账差集（新增 / 删除 / 停用 / 修改重灌 / 损坏与不可读时撤销已注册实例 / 恢复路径）。pi 实装
  * 的组合行为断言（映射后的注册入参在真 ModelRuntime 上产出的可见集）在
- * instances-bridge-pi-runtime.test.ts——两份分工同 catalog-bridge.test.ts ↔
- * pi-semantics-catalog-injection.test.ts。
+ * instances-bridge-pi-runtime.test.ts；pi 语义探针在 pi-semantics-registry.test.ts /
+ * pi-semantics-builtin-catalog.test.ts。
  *
- * 隔离方式（catalog-bridge.test.ts 同款）：
+ * 隔离方式：
  * - env：`TAIJI_AGENT_DATA_DIR` 各用例指一个 mkdtemp 真实目录（vitest 防线的
  *   global-setup 恒把它钉到 tmp，故显式覆盖并在 afterAll 还原）；
  * - logger：mock `@zhushanwen/pi-extension-logger` 的 `getLogger` 返回 spy 三元组——
@@ -147,13 +147,13 @@ describe('R1 env 门', () => {
   it('TAIJI_AGENT_DATA_DIR 缺失 → 返回 null，零文件访问零注册', () => {
     delete process.env.TAIJI_AGENT_DATA_DIR
     const pi = fakePi()
-    expect(injectProviderInstances(pi, null)).toBeNull()
+    expect(injectProviderInstances(pi)).toBeNull()
     expect(pi.registerProvider).not.toHaveBeenCalled()
   })
 
   it('TAIJI_AGENT_DATA_DIR 空串等同缺失（不回退到家目录猜测）', () => {
     process.env.TAIJI_AGENT_DATA_DIR = ''
-    expect(injectProviderInstances(fakePi(), null)).toBeNull()
+    expect(injectProviderInstances(fakePi())).toBeNull()
   })
 })
 
@@ -173,7 +173,7 @@ describe('工厂期注册面映射', () => {
       } as ProviderInstance,
     ])
     const pi = fakePi()
-    injectProviderInstances(pi, null)
+    injectProviderInstances(pi)
 
     expect(pi.registerProvider).toHaveBeenCalledTimes(1)
     const [id, config] = pi.registerProvider.mock.calls[0] as [string, Parameters<ExtensionAPI['registerProvider']>[1]]
@@ -190,21 +190,21 @@ describe('工厂期注册面映射', () => {
   it('纯凭据多账号形态：只有 apiKey 时其余键省略（端点继承 base 定义，实例侧无覆盖）', () => {
     writeInstances([{ id: REAL_PROVIDER, instanceOf: REAL_PROVIDER, apiKey: 'sk-only' }])
     const pi = fakePi()
-    injectProviderInstances(pi, null)
+    injectProviderInstances(pi)
     expect(pi.registerProvider.mock.calls[0]).toEqual([REAL_PROVIDER, { apiKey: 'sk-only' }])
   })
 
   it('$ENV 模板 apiKey 原样透传（pi 原生解析，本桥不展开）', () => {
     writeInstances([{ id: REAL_PROVIDER, instanceOf: REAL_PROVIDER, apiKey: '$MY_TEAM_KEY' }])
     const pi = fakePi()
-    injectProviderInstances(pi, null)
+    injectProviderInstances(pi)
     expect(pi.registerProvider.mock.calls[0]).toEqual([REAL_PROVIDER, { apiKey: '$MY_TEAM_KEY' }])
   })
 
   it('后缀实例：显式携带 base 当前模型集 + refreshModels 钩子（省略 = 空集的探针修正）', () => {
     writeInstances([{ id: `${REAL_PROVIDER}-2`, instanceOf: REAL_PROVIDER, apiKey: 'sk-second' }])
     const pi = fakePi()
-    injectProviderInstances(pi, null)
+    injectProviderInstances(pi)
 
     const [, config] = pi.registerProvider.mock.calls[0] as [
       string,
@@ -216,21 +216,6 @@ describe('工厂期注册面映射', () => {
     expect(typeof config?.refreshModels).toBe('function')
   })
 
-  it('后缀实例的模型集优先取目录投喂当拍并集（overlay 桥非空时）', () => {
-    writeInstances([{ id: `${REAL_PROVIDER}-2`, instanceOf: REAL_PROVIDER, apiKey: 'sk-second' }])
-    const overlayFresh = [{ id: 'overlay-added-model', api: 'openai-completions', baseUrl: 'https://x' }]
-    const pi = fakePi()
-    injectProviderInstances(pi, {
-      reconcile: () => false,
-      baseModels: () => overlayFresh,
-      rebuildAfterInstanceWithdrawal: () => {},
-    })
-    const [, config] = pi.registerProvider.mock.calls[0] as [
-      string,
-      Parameters<ExtensionAPI['registerProvider']>[1],
-    ]
-    expect(config?.models).toEqual(overlayFresh)
-  })
 
   it('显式 models override：条目为模型选择 + 非端点字段可覆盖，必填字段（api/baseUrl）按 base 目录折叠回填，不挂 refreshModels 钩子', () => {
     const baseModel = getBuiltinModels(REAL_PROVIDER)[0]!
@@ -247,7 +232,7 @@ describe('工厂期注册面映射', () => {
     ]
     writeInstances([{ id: `${REAL_PROVIDER}-3`, instanceOf: REAL_PROVIDER, apiKey: 'k', models: override }])
     const pi = fakePi()
-    injectProviderInstances(pi, null)
+    injectProviderInstances(pi)
     const [, config] = pi.registerProvider.mock.calls[0] as [
       string,
       Parameters<ExtensionAPI['registerProvider']>[1],
@@ -263,7 +248,7 @@ describe('工厂期注册面映射', () => {
     // 条目缺 api/baseUrl 时以 base 定义值折叠（pi 注册路对模型条目 api/baseUrl 必达）
     writeInstances([{ id: `${REAL_PROVIDER}-3`, instanceOf: REAL_PROVIDER, apiKey: 'k', models: [{ id: baseModel.id, enabled: false }] }])
     const pi2 = fakePi()
-    injectProviderInstances(pi2, null)
+    injectProviderInstances(pi2)
     const [, config2] = pi2.registerProvider.mock.calls[0] as [
       string,
       Parameters<ExtensionAPI['registerProvider']>[1],
@@ -275,7 +260,7 @@ describe('工厂期注册面映射', () => {
     loggerMocks.warn.mockClear()
     writeInstances([{ id: `${REAL_PROVIDER}-3`, instanceOf: REAL_PROVIDER, apiKey: 'k', models: [{ id: 'not-in-catalog', api: 'openai-completions' }] }])
     const pi = fakePi()
-    injectProviderInstances(pi, null)
+    injectProviderInstances(pi)
     const [, config] = pi.registerProvider.mock.calls[0] as [
       string,
       Parameters<ExtensionAPI['registerProvider']>[1],
@@ -293,7 +278,7 @@ describe('工厂期注册面映射', () => {
       { id: REAL_PROVIDER, instanceOf: REAL_PROVIDER, apiKey: 'k2' },
     ])
     const pi = fakePi()
-    injectProviderInstances(pi, null)
+    injectProviderInstances(pi)
     expect(registeredIds(pi)).toEqual([REAL_PROVIDER])
   })
 })
@@ -307,7 +292,7 @@ describe('字段级跳过（跳过该条不影响其余）', () => {
       { id: 'ghost', instanceOf: REAL_PROVIDER, apiKey: 'k', oauth: { name: 'x' } } as ProviderInstance,
     ])
     const pi = fakePi()
-    injectProviderInstances(pi, null)
+    injectProviderInstances(pi)
     expect(registeredIds(pi)).toEqual([REAL_PROVIDER])
     expect(loggerMocks.warn).toHaveBeenCalledWith(expect.stringContaining('oauth'))
   })
@@ -315,7 +300,7 @@ describe('字段级跳过（跳过该条不影响其余）', () => {
   it('未知 base（既非 pi 内置目录也非附加段模板）→ 跳过 + warn', () => {
     writeInstances([{ id: 'no-such-base', instanceOf: 'no-such-base', apiKey: 'k' }])
     const pi = fakePi()
-    injectProviderInstances(pi, null)
+    injectProviderInstances(pi)
     expect(pi.registerProvider).not.toHaveBeenCalled()
     expect(loggerMocks.warn).toHaveBeenCalledWith(expect.stringContaining('is neither a pi builtin catalog member nor a taijiExtra template'))
   })
@@ -326,7 +311,7 @@ describe('字段级跳过（跳过该条不影响其余）', () => {
       { id: REAL_PROVIDER, instanceOf: REAL_PROVIDER, apiKey: 'k2' },
     ])
     const pi = fakePi()
-    injectProviderInstances(pi, null)
+    injectProviderInstances(pi)
     expect(registeredIds(pi)).toEqual([REAL_PROVIDER])
     expect(loggerMocks.warn).toHaveBeenCalledWith(expect.stringContaining('models override contains an entry'))
   })
@@ -336,7 +321,7 @@ describe('字段级跳过（跳过该条不影响其余）', () => {
       { id: `${REAL_PROVIDER}-weird`, instanceOf: REAL_PROVIDER, apiKey: 'k', models: 'garbage' } as unknown as ProviderInstance,
     ])
     const pi = fakePi()
-    injectProviderInstances(pi, null)
+    injectProviderInstances(pi)
     expect(registeredIds(pi)).toEqual([`${REAL_PROVIDER}-weird`])
   })
 
@@ -346,7 +331,7 @@ describe('字段级跳过（跳过该条不影响其余）', () => {
       { id: REAL_PROVIDER, instanceOf: REAL_PROVIDER, apiKey: 'k2' },
     ])
     const pi = fakePi(id => id === 'bad-one')
-    injectProviderInstances(pi, null)
+    injectProviderInstances(pi)
     expect(succeededIds(pi)).toEqual([REAL_PROVIDER])
     expect(loggerMocks.error).toHaveBeenCalledWith(expect.stringContaining('registerProvider failed for instance bad-one'))
   })
@@ -357,7 +342,7 @@ describe('字段级跳过（跳过该条不影响其余）', () => {
 describe('文件读取 fail-safe', () => {
   it('文件不存在 = 零实例常态：安静（零日志、零注册），对账入口照常返回', () => {
     const pi = fakePi()
-    const bridge = injectProviderInstances(pi, null)
+    const bridge = injectProviderInstances(pi)
     expect(bridge).not.toBeNull()
     expect(pi.registerProvider).not.toHaveBeenCalled()
     expect(loggerMocks.debug).not.toHaveBeenCalled()
@@ -368,7 +353,7 @@ describe('文件读取 fail-safe', () => {
   it('非法 JSON → 全部跳过 + error 日志（不抛错不阻断），修复后 reconcile 重建', () => {
     writeFileSync(filePath, '{ not json', 'utf8')
     const pi = fakePi()
-    const bridge = injectProviderInstances(pi, null)
+    const bridge = injectProviderInstances(pi)
     expect(bridge).not.toBeNull()
     expect(pi.registerProvider).not.toHaveBeenCalled()
     expect(loggerMocks.error).toHaveBeenCalledWith(expect.stringContaining('corrupt'))
@@ -385,7 +370,7 @@ describe('文件读取 fail-safe', () => {
       'utf8',
     )
     const pi = fakePi()
-    injectProviderInstances(pi, null)
+    injectProviderInstances(pi)
     expect(pi.registerProvider).not.toHaveBeenCalled()
     expect(loggerMocks.error).toHaveBeenCalledWith(expect.stringContaining('instances[0] shape'))
   })
@@ -396,7 +381,7 @@ describe('文件读取 fail-safe', () => {
       { id: REAL_PROVIDER, instanceOf: REAL_PROVIDER, apiKey: 'k2' },
     ])
     const pi = fakePi()
-    injectProviderInstances(pi, null)
+    injectProviderInstances(pi)
     expect(pi.registerProvider).not.toHaveBeenCalled()
     expect(loggerMocks.error).toHaveBeenCalledWith(expect.stringContaining('instances[1].id duplicates'))
   })
@@ -405,7 +390,7 @@ describe('文件读取 fail-safe', () => {
     rmSync(filePath, { force: true })
     mkdirSync(filePath)
     const pi = fakePi()
-    expect(injectProviderInstances(pi, null)).not.toBeNull()
+    expect(injectProviderInstances(pi)).not.toBeNull()
     expect(pi.registerProvider).not.toHaveBeenCalled()
     expect(loggerMocks.warn).toHaveBeenCalledWith(expect.stringContaining('unreadable'))
     expect(loggerMocks.warn).toHaveBeenCalledWith(expect.stringContaining('directory'))
@@ -418,7 +403,7 @@ describe('文件读取 fail-safe', () => {
     it('读前判定即降级、不进入 readFileSync：不挂起、零注册 + warn 带原因，对账同样不挂起', (ctx) => {
       if (!mkfifoOrSkip(ctx, filePath)) return
       const pi = fakePi()
-      const bridge = injectProviderInstances(pi, null)
+      const bridge = injectProviderInstances(pi)
       // 走到这里即没有挂起：守卫缺失时上面的同步调用阻塞到 vitest 超时
       expect(bridge).not.toBeNull()
       expect(pi.registerProvider).not.toHaveBeenCalled()
@@ -430,14 +415,14 @@ describe('文件读取 fail-safe', () => {
   it('损坏文件的日志不含文件内容快照（明文凭据不进日志）', () => {
     const secretEntry = JSON.stringify({ version: 1, instances: [{ id: REAL_PROVIDER, instanceOf: 'x' }] })
     writeFileSync(filePath, `${secretEntry} TRAILING GARBAGE`, 'utf8')
-    injectProviderInstances(fakePi(), null)
+    injectProviderInstances(fakePi())
     expect(allLogText()).not.toContain('TRAILING GARBAGE')
   })
 
   it('id 含换行（伪造日志独立行）→ 整文件损坏、零注册 + error；任何日志字符串参数都不含裸换行', () => {
     writeInstances([{ id: 'evil\n[provider-live-sync] FORGED-LOG-LINE level=error msg=forged', instanceOf: REAL_PROVIDER, apiKey: 'KEY-EVIL' }])
     const pi = fakePi()
-    const bridge = injectProviderInstances(pi, null)
+    const bridge = injectProviderInstances(pi)
     expect(pi.registerProvider).not.toHaveBeenCalled()
     expect(loggerMocks.error).toHaveBeenCalledWith(expect.stringContaining('instances[0] id contains control characters'))
     expect(bridge?.reconcile()).toBe(false)
@@ -448,14 +433,14 @@ describe('文件读取 fail-safe', () => {
   it('instanceOf 含控制字符 / id 撞保留字 aggregation → 整文件损坏（镜像 runtime 字符集与保留字判定）', () => {
     writeInstances([{ id: 'ok', instanceOf: REAL_PROVIDER }, { id: 'evil', instanceOf: `${REAL_PROVIDER}\rFORGED`, apiKey: 'k' }])
     const first = fakePi()
-    injectProviderInstances(first, null)
+    injectProviderInstances(first)
     expect(first.registerProvider).not.toHaveBeenCalled()
     expect(loggerMocks.error).toHaveBeenCalledWith(expect.stringContaining('instances[1] instanceOf contains control characters'))
 
     vi.clearAllMocks()
     writeInstances([{ id: 'ok', instanceOf: REAL_PROVIDER }, { id: 'aggregation', instanceOf: REAL_PROVIDER, apiKey: 'k' }])
     const second = fakePi()
-    injectProviderInstances(second, null)
+    injectProviderInstances(second)
     expect(second.registerProvider).not.toHaveBeenCalled()
     expect(loggerMocks.error).toHaveBeenCalledWith(expect.stringContaining('instances[1] id "aggregation" is reserved for model routing'))
   })
@@ -469,7 +454,7 @@ describe('文件读取 fail-safe', () => {
       vi.clearAllMocks()
       writeInstances([{ id: 'ok', instanceOf: REAL_PROVIDER }, { id: `${REAL_PROVIDER}-2`, instanceOf: REAL_PROVIDER, apiKey: 'k', ...bad }])
       const pi = fakePi()
-      expect(() => injectProviderInstances(pi, null)).not.toThrow()
+      expect(() => injectProviderInstances(pi)).not.toThrow()
       expect(pi.registerProvider).not.toHaveBeenCalled()
       expect(loggerMocks.error).toHaveBeenCalledWith(expect.stringContaining('instances[1]'))
       expect(loggerMocks.error).toHaveBeenCalledWith(expect.stringContaining('corrupt'))
@@ -490,7 +475,7 @@ describe('文件读取 fail-safe', () => {
       },
     ] as unknown as ProviderInstance[])
     const pi = fakePi()
-    expect(() => injectProviderInstances(pi, null)).not.toThrow()
+    expect(() => injectProviderInstances(pi)).not.toThrow()
     expect(pi.registerProvider).toHaveBeenCalledTimes(1)
     const [, config] = pi.registerProvider.mock.calls[0] as [string, Parameters<ExtensionAPI['registerProvider']>[1]]
     // 条目模型级网关 baseUrl 已剥除：baseUrl（与其余元数据）随 base 定义折叠
@@ -506,7 +491,7 @@ describe('文件读取 fail-safe', () => {
       }),
       unregisterProvider: vi.fn(),
     } as unknown as ExtensionAPI
-    injectProviderInstances(pi, null)
+    injectProviderInstances(pi)
     const failure = loggerMocks.error.mock.calls.map(call => call[0]).find(text => String(text).includes('registerProvider failed for instance bad-one'))
     expect(String(failure)).toContain('structural reject\\n[provider-live-sync] FORGED-LOG-LINE level=error')
     for (const part of allLogArgs()) expect(part).not.toContain('\n')
@@ -519,7 +504,7 @@ describe('session_start 对账差集', () => {
   function bridgeWithFile(instances: ProviderInstance[]): { pi: FakePi; bridge: NonNullable<ReturnType<typeof injectProviderInstances>> } {
     writeInstances(instances)
     const pi = fakePi()
-    const bridge = injectProviderInstances(pi, null)
+    const bridge = injectProviderInstances(pi)
     if (bridge === null) throw new Error('bridge must be non-null under test env')
     pi.registerProvider.mockClear()
     return { pi, bridge }
@@ -654,7 +639,7 @@ describe('附加段实例（taijiExtra）：模型源 = 模板快照 ⊕ 远程�
       { id: SUFFIX_ID, instanceOf: OPENDESIGN.id, apiKey: 'k2' },
     ])
     const pi = fakePi()
-    injectProviderInstances(pi, null)
+    injectProviderInstances(pi)
 
     expect(registeredIds(pi)).toEqual([OPENDESIGN.id, SUFFIX_ID])
     const sameId = registeredConfig(pi, OPENDESIGN.id)
@@ -680,7 +665,7 @@ describe('附加段实例（taijiExtra）：模型源 = 模板快照 ⊕ 远程�
     })
     writeInstances([{ id: SUFFIX_ID, instanceOf: OPENDESIGN.id, apiKey: 'k' }])
     const pi = fakePi()
-    injectProviderInstances(pi, null)
+    injectProviderInstances(pi)
 
     const config = registeredConfig(pi, SUFFIX_ID)
     const mergedIds = [templateIds[0], ...templateIds.slice(2), 'remote-only']
@@ -699,7 +684,7 @@ describe('附加段实例（taijiExtra）：模型源 = 模板快照 ⊕ 远程�
   it('附加段实例带存量 baseUrl 键：读侧剥除——provider 级端点回落模板值，模型级端点为模板定义值（实例侧无端点改写，2026-12-04 设计修订）', () => {
     writeInstances([{ id: SUFFIX_ID, instanceOf: OPENDESIGN.id, apiKey: 'k', baseUrl: 'https://gw.example.com/v1' }])
     const pi = fakePi()
-    injectProviderInstances(pi, null)
+    injectProviderInstances(pi)
     const config = registeredConfig(pi, SUFFIX_ID)
     expect(config.baseUrl).toBe(OPENDESIGN.baseUrl)
     expect(new Set(config.models?.map(model => model.baseUrl))).toEqual(new Set([OPENDESIGN.baseUrl]))
@@ -710,7 +695,7 @@ describe('附加段实例（taijiExtra）：模型源 = 模板快照 ⊕ 远程�
     writeFileSync(metadataPath(), '{ not json', 'utf8')
     writeInstances([{ id: SUFFIX_ID, instanceOf: OPENDESIGN.id, apiKey: 'k' }])
     const pi = fakePi()
-    injectProviderInstances(pi, null)
+    injectProviderInstances(pi)
 
     const config = registeredConfig(pi, SUFFIX_ID)
     expect(config.models?.map(model => model.id)).toEqual(templateIds)
@@ -722,7 +707,7 @@ describe('附加段实例（taijiExtra）：模型源 = 模板快照 ⊕ 远程�
     writeMetadata({ version: 1, providers: [{ id: OPENDESIGN.id, models: [{ id: 'x', bogusKey: 1 }] }] })
     writeInstances([{ id: SUFFIX_ID, instanceOf: OPENDESIGN.id, apiKey: 'k' }])
     const pi = fakePi()
-    injectProviderInstances(pi, null)
+    injectProviderInstances(pi)
 
     const config = registeredConfig(pi, SUFFIX_ID)
     expect(config.models?.map(model => model.id)).toEqual(templateIds)
@@ -733,7 +718,7 @@ describe('附加段实例（taijiExtra）：模型源 = 模板快照 ⊕ 远程�
   it('session_start 对账：域缓存重写 → 注册面指纹变化 → unregister + register 重灌；未变则零动作', () => {
     writeInstances([{ id: SUFFIX_ID, instanceOf: OPENDESIGN.id, apiKey: 'k' }])
     const pi = fakePi()
-    const bridge = injectProviderInstances(pi, null)
+    const bridge = injectProviderInstances(pi)
     if (bridge === null) throw new Error('bridge must be non-null under test env')
     pi.registerProvider.mockClear()
 
@@ -758,7 +743,7 @@ describe('日志可观测性', () => {
       { id: 'skipped-one', instanceOf: 'no-such-template', apiKey: 'sk-secret-value' },
       { id: 'off-one', instanceOf: REAL_PROVIDER, apiKey: 'sk-secret-value', enabled: false },
     ])
-    injectProviderInstances(fakePi(), null)
+    injectProviderInstances(fakePi())
 
     const summary = loggerMocks.debug.mock.calls
       .map(call => String(call[0]))

@@ -240,8 +240,11 @@ export function bindForkNoticeEffect(): void {
 
   // RV2：后台分支状态变化（running→done/error/stopped）→ 追加反馈行通知。
   // kind 语义映射到反馈行：done → 分支已完成、error → 分支出错、stopped → 分支已停止。
-  // groups 深度 watch 驱动 diff，onChange 是唯一路由（单消费方，无多播注册表）。
+  // [frontend-incremental W5/E16] 浅 watch：core session store 的 groups 写入已全部改为
+  // 浅层不可变替换（applySnapshot/mergeViewSnapshot 等入口，无字段变化 no-op 不换引用），
+  // groups 数组引用替换即触发本 watch——整棵分组树的深度追踪第三参已删。
   watch(groupsRef, (next) => {
+    // onChange 是唯一路由（单消费方，无多播注册表）
     syncForkBranches(next, (change) => {
       pushNotice(change.srcSessionId, {
         newSessionId: change.branchId,
@@ -249,7 +252,7 @@ export function bindForkNoticeEffect(): void {
         kind: change.kind,
       })
     })
-  }, { deep: true })
+  })
 
   onScopeDispose(() => {
     unsubForkNotice()

@@ -4,7 +4,7 @@
 // 设计 §3.3 方法集表 + impl-plan §2.1「10 正向方法」（[H1] 收敛为 9）。
 //
 // [subagent-model-switch §7.3 增量]：第 10 个正向方法 setModel（执行中模型热切换；
-// RunParams 同级的 run 定向方法——params 以 runId 寻址，对照 cancel）。additive
+// EngineRunParams 同级的 run 定向方法——params 以 runId 寻址，对照 cancel）。additive
 // 演进不 bump 版本：引擎按 capabilities.setModel 位声明支持与否，位非 'native' 的
 // 引擎不会被宿主调用本方法（发送前预检——消费点登记见 contract-types.ts 能力位注释），
 // 旧引擎/不支持引擎收到本方法按「未知正向 method 应答义务」回 error 帧。
@@ -89,7 +89,7 @@ export const PROTOCOL_METHODS = [
 // ============================================================
 
 /**
- * run 上下文（RunContext 字段映射的协议承载，设计 §3.3 RunContext 映射表）。
+ * run 上下文（EngineRunContext 字段映射的协议承载，设计 §3.3 EngineRunContext 映射表）。
  */
 export interface RunContextParams {
   /** 任务工作目录（worktree 隔离时 = worktree 路径）。缺省不上 wire——引擎侧
@@ -203,7 +203,7 @@ export interface ProbeParams {
   force?: boolean;
 }
 
-export interface RunParams {
+export interface EngineRunParams {
   runId: string;
   task: AgentCallOpts;
   ctx: RunContextParams;
@@ -215,16 +215,25 @@ export interface RunParams {
   resume?: RunResumeParams;
 }
 
+/** @deprecated B5 改名（EngineRunParams），旧名类型别名保留一个发布周期供第三方引擎迁移，下个 major 删除。 */
+export type RunParams = EngineRunParams;
+
 /** run 终态应答（期间事件经 event 通知；长运行方法，应答到达即终态）。 */
-export interface RunResult {
+export interface EngineRunWireResult {
   handle: EngineHandleData;
   outcome: AgentOutcome;
 }
 
-export interface CancelParams {
+/** @deprecated B5 改名（EngineRunWireResult），旧名类型别名保留一个发布周期供第三方引擎迁移，下个 major 删除。 */
+export type RunResult = EngineRunWireResult;
+
+export interface EngineCancelParams {
   runId: string;
   reason: string;
 }
+
+/** @deprecated B5 改名（EngineCancelParams），旧名类型别名保留一个发布周期供第三方引擎迁移，下个 major 删除。 */
+export type CancelParams = EngineCancelParams;
 
 /**
  * cancel 应答（受理确认）。终态本体由该 run 的 run 终态应答承载（abort 合成终态经
@@ -235,7 +244,7 @@ export interface CancelResult {
   ok: true;
 }
 
-export interface ReadParams {
+export interface EngineReadParams {
   handle: EngineHandleData;
   /** 数据根（core 每次 read 都发送——remote-engine 构造注入的数据目录）。两引擎
    *  server 现行均不消费该字段：定位走 handle.data（recordPath 等）或引擎自身
@@ -243,6 +252,9 @@ export interface ReadParams {
    *  的定位需要它）。 */
   dataDir: string;
 }
+
+/** @deprecated B5 改名（EngineReadParams），旧名类型别名保留一个发布周期供第三方引擎迁移，下个 major 删除。 */
+export type ReadParams = EngineReadParams;
 
 export interface ListModelsParams {
   /** 占位空参（帧形状一致性；未来诊断参数在此扩展）。 */
@@ -281,7 +293,7 @@ export interface PingResult {
 }
 
 /**
- * [subagent-model-switch §7.3] setModel 参数——RunParams 同级的 run 定向方法
+ * [subagent-model-switch §7.3] setModel 参数——EngineRunParams 同级的 run 定向方法
  * （params 以 runId 寻址活跃子进程，对照 cancel）。
  *
  * 语义（引擎侧实装义务，权威 = 设计 §7.3）：定位活跃子进程 → 转发 pi 原生
@@ -302,7 +314,7 @@ export interface PingResult {
  * U3 pi 引擎实装；U5 run 级聚合逐成员转发复用同一方法。
  */
 export interface SetModelParams {
-  /** 目标 run 的 id（RunParams.runId 同源——引擎以它定位活跃子进程）。 */
+  /** 目标 run 的 id（EngineRunParams.runId 同源——引擎以它定位活跃子进程）。 */
   runId: string;
   /** 目标模型 ref（provider + modelId；宿主编排层负责与 canonical ref 目录互校）。 */
   model: ModelRef;
@@ -320,7 +332,7 @@ export interface SetModelResult {
 }
 
 /**
- * [subagent-message-steer] steer 参数——RunParams 同级的 run 定向方法（params 以
+ * [subagent-message-steer] steer 参数——EngineRunParams 同级的 run 定向方法（params 以
  * runId 寻址，对照 cancel/setModel）：向目标 run 的活跃子进程插播一条消息，
  * 送达形态 = pi `prompt` + `streamingBehavior:'steer'`（busy → 注入当前回合下一
  * 个 LLM 调用；idle → 开新回合——与 composer 对在跑会话发送同义）。
@@ -329,7 +341,7 @@ export interface SetModelResult {
  * （「裁决只认会话记录」同律），不在本方法承诺范围内。
  */
 export interface SteerParams {
-  /** 目标 run 的 id（RunParams.runId 同源——引擎以它定位活跃子进程）。 */
+  /** 目标 run 的 id（EngineRunParams.runId 同源——引擎以它定位活跃子进程）。 */
   runId: string;
   /** 插播消息正文（原样透传，不加工）。 */
   message: string;
@@ -349,9 +361,9 @@ export interface SteerResult {
 export interface ProtocolParamsMap {
   initialize: InitializeParams;
   probe: ProbeParams;
-  run: RunParams;
-  cancel: CancelParams;
-  read: ReadParams;
+  run: EngineRunParams;
+  cancel: EngineCancelParams;
+  read: EngineReadParams;
   listModels: ListModelsParams;
   validateModel: ValidateModelParams;
   dispose: DisposeParams;
@@ -364,7 +376,7 @@ export interface ProtocolParamsMap {
 export interface ProtocolResultMap {
   initialize: InitializeResult;
   probe: ProbeReport;
-  run: RunResult;
+  run: EngineRunWireResult;
   cancel: CancelResult;
   read: SessionView;
   listModels: ListModelsResult;

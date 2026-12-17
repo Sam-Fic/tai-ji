@@ -82,6 +82,14 @@ export function useStreamingPin(options: UseStreamingPinOptions): {
   })
 
   /**
+   * 上次输出缓存（composable 闭包内，per-instance，非模块级可变状态；streaming perf H5）：
+   * pinnedIndexes 是 <Virtualizer :keepMounted> 的 prop 数据源，每帧重算返回新数组会让
+   * prop 引用每帧变化 → virtua 内部 new Set + 排序重跑。逐项比较长度与每个元素，全部相等
+   * 时返回旧数组引用（prop 引用不变 → virtua 跳过）；任一元素变化才采纳新数组。
+   */
+  let lastPinnedIndexes: number[] = []
+
+  /**
    * virtua 多项固定挂载：聚合需恒在窗口内的项下标。
    * - 全部 streaming turn 下标（streamingTurnIdxs，双工作态并存期可为多项）
    * - editing turn 身份反查 idx（editingTurnKey 为 turnStableId，非 null 时对当前 items 反查）
@@ -111,7 +119,13 @@ export function useStreamingPin(options: UseStreamingPinOptions): {
     // 即有界），此过滤兜未来新增固定挂载来源违反纪律的同类错误（含 streamingTurnIdxs 路径的
     // 理论越界）——virtua 对越界索引无防御，越界/负值一律不出门（E3：极端时序最多少钉一项，防崩不治病）。
     const len = items.value.length
-    return idxs.filter((idx) => idx >= 0 && idx < len)
+    const next = idxs.filter((idx) => idx >= 0 && idx < len)
+    // H5 引用稳定：逐项相等时严格返回旧数组引用（lastPinnedIndexes 缓存，见上方注释）。
+    if (lastPinnedIndexes.length === next.length && lastPinnedIndexes.every((idx, i) => idx === next[i])) {
+      return lastPinnedIndexes
+    }
+    lastPinnedIndexes = next
+    return next
   })
 
   return { pinnedIndexes }

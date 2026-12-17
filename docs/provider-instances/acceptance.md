@@ -1,5 +1,11 @@
 # 实机验收 case
 
+> **[HISTORICAL 2026-12-13]** 本表与同目录 design.md / fact-check.md / api.md 同期登记于目录投喂时代：那三份文档里
+> 指向 `extensions/universal/provider-live-sync/src/catalog-bridge.ts` 的行锚已失效（该模块随目录投喂删除，见 ADR-0154
+> SUPERSEDED 注记）——实例注册点是同包 `instances-bridge.ts`，实例模型源改为 pi 内置快照（`getBuiltinModels`，后缀实例）
+> / 同 id 实例继承 base 组合定义，不再叠加目录投喂并集。本表的 case 命令 / 判据 / 探针路径未受该删除影响；受影响的只有
+> 「覆盖对账」里按旧口径写的单元层用例名与取数说明，已按现行断言重写（见 G8 段）。
+
 每条 case 在真实宿主/真实进程上执行，或按「形态」列登记的轻量形态执行；mock 内部实现一律不行
 （root gate 按单测 runner 名精确匹配拒绝 runner 形态——黑名单不做子串匹配，mock 语义禁止由修剪 card-07 对账与真机判定承担）。
 预期判据用分号分隔：`exit:0`（缺省）、`contains:子串`、`not-contains:子串`。
@@ -68,9 +74,18 @@ scenario 文件 `scripts/provider-instances/scenarios/pinst-*.mjs` 与探针 `sc
 - G1「不同 api key 共存」的凭据生效面：T2 / T3 断言的是存储面（凭据字段各自独立）与可见性面（model.list 含实例模型），不触达「pi 最终用哪把 key」。凭据级断言落在单元层——`extensions/universal/provider-live-sync/src/__tests__/instances-bridge-pi-runtime.test.ts`「G1 多账号共存」用例（真桥读盘 × 真 ModelRuntime：同 base 两个实例 id 各解析出自己的 key、请求出线各带各的 key、改其中一个实例的 key 不串到另一个、auth.json 零写入）。
 - fact-check 对账接口：上游 F1-F8/R-a-R-f 的 case 覆盖映射由 D1b 建档 fact-check.md 时逐行补「覆盖 case」列（本表已按编号预留：F7→T5、R-a→T4、R-b→T7、R-c→T6、R-e→B2、开放点 1→T3、开放点 5→B3、开放点 3→B4）。D2 定稿：case 断言与核实事实无矛盾（T2「模型集 = base 模型集」在 K2 采纳 C1-1 简化后语义不变、构造性成立），本表 case 行零改动；C1-8 负向护栏（实例行 kind='instance' 不入 catalog 刷新集）为增强建议，登记于 fact-check 论据表，D3 实装 scenario 时对齐。
 - 三视图同集合与两侧同判（单元层回归，真机 case 语义不变；下列防线只在单元层能确定性构造交错）：
-  G8——`packages/runtime/src/services/__tests__/provider-instance-read-side.test.ts`「实例模型集跟随 base 当前可见集」
-  与 `packages/runtime/src/infra/pi/__tests__/default-model-instance-override.test.ts`「实例默认模型裁定跟随 base 当前可见集」
-  （runtime 实例行 / 默认模型裁定与 pi 注册面取同一 `getBaseVisibleModels`，目录投喂新增模型当轮可见）；
+  G8——`packages/runtime/src/services/__tests__/provider-instance-read-side.test.ts` 的「实例可见模型集」describe
+  与 `packages/runtime/src/infra/pi/__tests__/default-model-instance-override.test.ts` 的「pi.dev 目录 overlay 独有模型」describe
+  （后缀实例口径：pi 侧后缀实例没有 base 可继承，只注册内置快照）
+  （runtime 取数单点 = `resolveInstanceExecutableModels`，口径对齐 pi 侧实例注册集；展示侧 = `getInstanceVisibleModels` 数组投影，
+  unknown 时回落 base 定义集（空数组不可当「无模型」证据）；默认模型裁定读前者的 resolution 状态。按 pi 注册形态分型三行口径：
+  后缀实例 = 内置快照（`getBaseDefinitionModels` 的 pi 内置 base 分支）；附加段实例 = 模板快照 ⊕ 远程元数据（`taijiExtraVisibleModels`；
+  pi 内置目录 `getBuiltinModels` 里没有该 provider，桥侧清单只能由 taiji 模板显式携带）；同 id 实例 = 继承 base 组合定义（pi 侧 = 内置 ⊕ pi.dev 目录 ⊕
+  `models.json`，runtime 取 pi 可见源合并视图 = 内置快照 ⊕ pi models-store overlay（不认 taiji 自刷缓存——后者 pi 不读、可领先，
+  算进可执行集会让默认模型裁定放行而 `set_model` 报 `Model not found`），与展示侧 `getMergedCatalogModels`（另含自刷缓存 overlay）不同源；
+  `models.json` 独有条目为代码注释登记的差额）。
+  附加段同 id 与后缀同形（pi 里无 base 定义可继承，桥一律显式携带清单），故「同 id = 合并视图」不是普适结论；
+  「三视图同集合」按该分型理解，不与 base 行的展示视图混同）；
   R6——`extensions/universal/provider-live-sync/src/__tests__/instances-bridge-invariants.test.ts`「损坏判定对拍」
   （runtime store ↔ pi 桥逐 fixture 同判，含 BOM 开头的合法文件）与同目录 `instances-bridge-pi-runtime.test.ts`
   「损坏态收敛」（对账读到损坏 / 不可读 → pi 注册面撤销实例，修复后重灌）；

@@ -24,6 +24,8 @@ const mockGetFileCandidates = vi.fn()
 vi.mock('@/api', () => ({ composer: { getFileCandidates: (...args: unknown[]) => mockGetFileCandidates(...args) } }))
 
 import { useCommandPopoverTrigger } from '@/composables/panel/useCommandPopoverTrigger'
+import { useToast } from '@/composables/useToast'
+import type { ShellInputInstance } from '@/composables/panel/composer-shell'
 import { useFileSearch } from '@/composables/features/search/useFileSearch'
 import * as core from '@taiji/core'
 import {
@@ -308,4 +310,101 @@ describe('useMessageBusSubscription', () => {
       expect(resetSubscriptionStates).toBe(core.resetSubscriptionStates)
     })
   })
+})
+
+// ======== 来源：use-command-popover-trigger-remote.test.ts（MS3/F27 远程附件/图片选择
+// 引导——同一 composable 的远程分流面归并同文件。@taiji/core 与 useCommandStore 用真实
+// 模块（本文件零 core mock 约束；useSearchModal 默认关闭态与原 mock isOpen=false 等价），
+// pickFile 统一宿主 pickFileMock）========
+const remoteSeam = vi.hoisted(() => ({ remote: false }))
+vi.mock('@/lib/remote-mode-handling', () => ({
+  guardRemoteHandling: (kind: string, notify: (key: string) => void) => {
+    if (!remoteSeam.remote) return false
+    notify(`remoteMode.${kind}`)
+    return true
+  },
+  remoteHandlingActive: () => remoteSeam.remote,
+}))
+
+describe('useCommandPopoverTrigger 远程附件/图片选择引导（MS3/F27）', () => {
+/** ShellInputInstance 形状桩（本测只断言 focus/insert* 调用面） */
+function buildInputRef() {
+  const instance = {
+    focus: vi.fn(),
+    insertImageBadge: vi.fn(),
+    insertFileChip: vi.fn(),
+    saveSelection: vi.fn(),
+  }
+  return { instance, inputRef: ref(instance as unknown as ShellInputInstance) }
+}
+
+function buildTrigger() {
+  const { instance, inputRef } = buildInputRef()
+  const trigger = useCommandPopoverTrigger(inputRef, ref('s-1'))
+  return { instance, trigger }
+}
+
+function toastMessages(): string[] {
+  return useToast().toasts.value.map((toast) => toast.message)
+}
+
+beforeEach(() => {
+  remoteSeam.remote = false
+  pickFileMock.mockReset()
+  pickFileMock.mockResolvedValue({ canceled: true, path: null })
+  useToast().toasts.value = []
+})
+
+afterEach(() => {
+  remoteSeam.remote = false
+})
+
+describe('MS3（F27）：远程附件/图片选择引导', () => {
+  it('远程模式 attach：不发 pickFile、不插 file chip，toast 呈粘贴/拖拽引导', async () => {
+    remoteSeam.remote = true
+    const { instance, trigger } = buildTrigger()
+    await trigger.onAddSelect('attach')
+    expect(pickFileMock).not.toHaveBeenCalled()
+    expect(instance.insertFileChip).not.toHaveBeenCalled()
+    expect(instance.insertImageBadge).not.toHaveBeenCalled()
+    expect(toastMessages()).toEqual(['请使用粘贴/拖拽添加附件（内容将上传到主机）'])
+  })
+
+  it('远程模式 image：不发 pickFile、不插 image chip（裸路径不入消息）', async () => {
+    remoteSeam.remote = true
+    const { instance, trigger } = buildTrigger()
+    await trigger.onAddSelect('image')
+    expect(pickFileMock).not.toHaveBeenCalled()
+    expect(instance.insertImageBadge).not.toHaveBeenCalled()
+    expect(toastMessages()).toEqual(['请使用粘贴/拖拽添加附件（内容将上传到主机）'])
+  })
+
+  it('本地模式 attach：pickFile 正常发起，取消路径静默（行为不变）', async () => {
+    const { instance, trigger } = buildTrigger()
+    await trigger.onAddSelect('attach')
+    expect(pickFileMock).toHaveBeenCalledTimes(1)
+    expect(instance.insertFileChip).not.toHaveBeenCalled()
+    expect(toastMessages()).toEqual([])
+  })
+
+  it('本地模式 image 命中路径：insertImageBadge（needsMigrate=false）不变', async () => {
+    pickFileMock.mockResolvedValue({ canceled: false, path: '/Users/local/pic.png' })
+    const { instance, trigger } = buildTrigger()
+    await trigger.onAddSelect('image')
+    expect(pickFileMock).toHaveBeenCalledTimes(1)
+    expect(instance.insertImageBadge).toHaveBeenCalledWith('/Users/local/pic.png', 'pic.png', 'pic.png', false)
+    expect(toastMessages()).toEqual([])
+  })
+
+  it('远程模式 slash 路：守卫不覆盖 slash（命令浮层不受影响）', async () => {
+    remoteSeam.remote = true
+    const { instance, trigger } = buildTrigger()
+    await trigger.onAddSelect('slash')
+    expect(pickFileMock).not.toHaveBeenCalled()
+    expect(instance.saveSelection).toHaveBeenCalled()
+    expect(trigger.cmdOpen.value).toBe(true)
+    expect(trigger.cmdType.value).toBe('slash')
+    expect(toastMessages()).toEqual([])
+  })
+})
 })

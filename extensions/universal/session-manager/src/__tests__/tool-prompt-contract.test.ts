@@ -7,12 +7,12 @@
  * 防约束文案被无意改掉 = 约束静默消失）。
  *
  * 两段门控（impl-plan §2 u-contract-test 行）：
- * 1. 结构断言段：始终生效（随两终局工具注册在场即绿）——8 工具注册全集、
+ * 1. 结构断言段：始终生效（随两终局工具注册在场即绿）——9 工具注册全集、
  *    delete_session 的 USER-INITIATED ONLY 双锚词（description + promptSnippet）、
  *    其余 7 工具两处零该锚词（防约束文案复制稀释）、delete/archive exposure=deferred。
  * 2. 文案断言段：挂 u-copy-rewrite 的 commit 门——COPY_READY = 六个现有工具
  *    description 均含 "## Example"；copy 落地前整段 skip，落地后自动生效。
- *    内容：8 工具 description 含 Example 段、含 sessionId 参数的 6 工具其
+ *    内容：9 工具 description 含 Example 段、含 sessionId 参数的 6 工具其
  *    sessionId 字段说明含 list_sessions 来源句式、description 零 "times out"
  *    （P0 漂移词禁入）、环境行统一短语 "hangs forever" 在场。
  *
@@ -88,6 +88,7 @@ const ALL_TOOL_NAMES = [
 	"abort_session",
 	"delete_session",
 	"archive_session",
+	"set_session_model",
 ] as const;
 
 /** 含 sessionId 参数的 6 工具（id 来源句式断言范围——create 无 id 参数、list 无参数）。 */
@@ -95,6 +96,7 @@ const SESSION_ID_TOOLS = [
 	"send_to_session",
 	"read_session_history",
 	"get_session_status",
+	"set_session_model",
 	"abort_session",
 	"delete_session",
 	"archive_session",
@@ -115,7 +117,7 @@ const LEGACY_SIX = [
 // ══════════════════════════════════════════════════════════════
 
 describe("结构断言段：注册全集与 delete 人身约束双锚词", () => {
-	it("8 工具全部注册，名字集合精确匹配（漏注册/多注册/改名即红）", () => {
+	it("9 工具全部注册，名字集合精确匹配（漏注册/多注册/改名即红）", () => {
 		expect(registered).toHaveLength(ALL_TOOL_NAMES.length);
 		expect(new Set(registered.map((t) => t.name))).toEqual(new Set(ALL_TOOL_NAMES));
 	});
@@ -160,7 +162,7 @@ describe("结构断言段：注册全集与 delete 人身约束双锚词", () =>
 		);
 	});
 
-	it("8 工具 description 与 promptSnippet 零 next user message 旧词残留", () => {
+	it("9 工具 description 与 promptSnippet 零 next user message 旧词残留", () => {
 		for (const name of ALL_TOOL_NAMES) {
 			expect(description(name), `${name} description 残留 next user message`).not.toContain(
 				"next user message",
@@ -187,8 +189,8 @@ describe("结构断言段：注册全集与 delete 人身约束双锚词", () =>
 
 const COPY_READY = LEGACY_SIX.every((name) => description(name).includes("## Example"));
 
-describe.skipIf(!COPY_READY)("文案断言段：8 工具文案契约（u-copy-rewrite 落地后自动生效）", () => {
-	it("8 工具 description 均含 ## Example 段", () => {
+describe.skipIf(!COPY_READY)("文案断言段：9 工具文案契约（u-copy-rewrite 落地后自动生效）", () => {
+	it("9 工具 description 均含 ## Example 段", () => {
 		for (const name of ALL_TOOL_NAMES) {
 			expect(description(name), `${name} description 缺 ## Example 段`).toContain("## Example");
 		}
@@ -205,13 +207,13 @@ describe.skipIf(!COPY_READY)("文案断言段：8 工具文案契约（u-copy-re
 		}
 	});
 
-	it("8 工具 description 零 times out（P0 漂移词禁入）", () => {
+	it("9 工具 description 零 times out（P0 漂移词禁入）", () => {
 		for (const name of ALL_TOOL_NAMES) {
 			expect(description(name), `${name} description 残留 times out`).not.toContain("times out");
 		}
 	});
 
-	it("环境行统一短语 hangs forever 在场（8 工具）", () => {
+	it("环境行统一短语 hangs forever 在场（9 工具）", () => {
 		for (const name of ALL_TOOL_NAMES) {
 			expect(description(name), `${name} description 缺 hangs forever 环境行`).toContain(
 				"hangs forever",

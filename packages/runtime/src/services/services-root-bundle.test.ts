@@ -652,7 +652,9 @@ describe('reapOrphanPiProcesses（编排；清单一律注入，与 fs 隔离）
       signal,
       readSpawnMarkers: () => [...MARKERS],
     })
-    expect(res).toEqual({ scanned: 1, reaped: [], failed: [], unsupported: false })
+    // ReapOrphanResult 现含 reapedSessionIds（E10 收割 stopped 定位链：marker 条目反查
+    // sessionId；本用例零孤儿 → 恒空数组）
+    expect(res).toEqual({ scanned: 1, reaped: [], failed: [], unsupported: false, reapedSessionIds: [] })
     expect(signal).not.toHaveBeenCalled()
   })
 })

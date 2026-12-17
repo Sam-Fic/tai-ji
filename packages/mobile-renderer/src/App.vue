@@ -289,9 +289,10 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
 <template>
   <!-- 壳根吃顶部 + 横向 + 底部 safe-area（r2-s1 IA 骨架：底部导航删除后无贴底 chrome，
        底部 inset 由壳根统一避让——各屏内容自然让开 Home indicator，无双倍扣除）；
-       高度走 --shell-viewport-h（visualViewport 接管，§6.16——静态满屏高在 iOS 不可靠） -->
+       高度走 --shell-viewport-h（visualViewport 接管，§6.16——静态满屏高在 iOS 不可靠）；
+       relative = 停靠式浮层（InputOverlay absolute inset-0）的定位祖先（壳根内贴底） -->
   <div
-    class="mobile-shell flex flex-col bg-bg pt-[var(--safe-area-top)] pr-[var(--safe-area-right)] pb-[var(--safe-area-bottom)] pl-[var(--safe-area-left)]"
+    class="mobile-shell relative flex flex-col bg-bg pt-[var(--safe-area-top)] pr-[var(--safe-area-right)] pb-[var(--safe-area-bottom)] pl-[var(--safe-area-left)]"
     data-testid="mobile-shell"
     :style="{ height: 'var(--shell-viewport-h, 100dvh)' }"
   >

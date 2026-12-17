@@ -222,6 +222,42 @@ describe('holder startup disposition', () => {
   })
 })
 
+describe('holder orphan frame policy', () => {
+  /** 复现链锁定：runtime 的 HolderChildProcess 对 kill/stdin/relabel/resume/ack/checkpoint 一律
+   *  fire-and-forget，删除会话后 pi 已退出（实例表已删）但收尾帧仍在路上——controller 若回 error
+   *  帧，runtime 侧无 waiter 配对，会当连接级 fatal 关掉整个 runtime（docs/todo/holder-orphan-
+   *  error-frame-runtime-suicide.md）。单向帧对已回收实例必须静默丢弃。 */
+  it('drops one-way frames for a reclaimed instance instead of answering with an error frame', () => {
+    const dir = temp()
+    const pidFile = new PidFileWriter(join(dir, 'run', 'pi-holder.json'))
+    const controller = new HolderController({ holderPid: 123, socketPath: join(dir, 'holder.sock'), appVersion: '1',
+      piBinarySha256: 'a'.repeat(64), maxBufferedBytes: 1024, tree, pidFile })
+    controller.initialize()
+    const frames: unknown[] = []
+    const connection = { send: (frame: unknown) => frames.push(frame) }
+    for (const frame of [
+      { type: 'ack', instanceId: 999, offset: 10 },
+      { type: 'checkpoint', instanceId: 999, offset: 10 },
+      { type: 'stdin', instanceId: 999, data: 'x' },
+      { type: 'kill', instanceId: 999 },
+      { type: 'relabel', instanceId: 999, sessionId: 'sid' },
+      { type: 'resume', instanceId: 999 },
+    ] as const) controller.handle(connection, frame)
+    expect(frames).toEqual([])
+  })
+
+  it('still answers request-response frames (attach) with a rejection instead of dropping them', () => {
+    const dir = temp()
+    const pidFile = new PidFileWriter(join(dir, 'run', 'pi-holder.json'))
+    const controller = new HolderController({ holderPid: 123, socketPath: join(dir, 'holder.sock'), appVersion: '1',
+      piBinarySha256: 'a'.repeat(64), maxBufferedBytes: 1024, tree, pidFile })
+    controller.initialize()
+    const frames: { type?: string }[] = []
+    controller.handle({ send: (frame: { type?: string }) => frames.push(frame) }, { type: 'attach', appVersion: '2', piBinarySha256: 'a'.repeat(64), mainPid: 456 })
+    expect(frames[0]?.type).toBe('attach-rejected')
+  })
+})
+
 describe('holder state machine', () => {
   it('ferry EOF without a lifeline shuts down and removes the pid file', () => {
     const dir = temp()

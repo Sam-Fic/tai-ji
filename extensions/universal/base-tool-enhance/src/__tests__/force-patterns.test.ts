@@ -23,7 +23,7 @@ describe("内置 force-test 组命中样例（迁自 unified-hooks test-timeout-
 		["bun test", "npm test"],
 		["npm run test:unit", "npm run test"],
 		["pnpm --filter @x/y run test", "npm run test"],
-		["npx vitest run src/foo.test.ts", "vitest"],
+		["npx vitest run", "vitest"],
 		["npx jest --silent", "jest"],
 		["npx mocha test/", "mocha"],
 		["npx playwright test", "e2e runner"],
@@ -142,6 +142,69 @@ describe("内置 force-longrun 组命中样例（M4 定稿清单）", () => {
 			expect(match(command, DEFAULT_PATTERNS)).toBeUndefined();
 		});
 	}
+
+	// G3-1 必选后置谓词：显式传入具体测试文件且无 --coverage/--watch 的运行留在前台
+	// （秒级即退，强制后台只会让 agent 多等一轮通知）；全量套仍命中见上表
+	it("单文件测试运行不命中（npx vitest run src/foo.test.ts）", () => {
+		expect(match("npx vitest run src/foo.test.ts", DEFAULT_PATTERNS)).toBeUndefined();
+		expect(match("pnpm --filter @x/y exec vitest run --pool=threads src/foo.test.ts", DEFAULT_PATTERNS)).toBeUndefined();
+	});
+
+	// 谓词只看命中所在语句段：全量套件不得因复合命令其他段出现 .test. 文件而豁免
+	it.each([
+		"npx vitest run && cat src/foo.test.ts",
+		"npx vitest run; echo src/foo.test.ts",
+		"cat src/foo.test.ts && npx vitest run",
+	])("复合命令中测试文件不在命中段内 → 仍命中（%s）", (command) => {
+		expect(match(command, DEFAULT_PATTERNS)).toBeDefined();
+	});
+
+	// 同型段复扫：同一 pattern 首命中段单文件放行时，后段的同型全量段仍须命中
+	// （exec 只取首命中会漏判后段，整体留前台全量跑——高耗时形态恰在此处）
+	it.each([
+		"npx vitest run src/a.test.ts && npx vitest run",
+		"npx vitest run src/a.test.ts && npx vitest run --coverage",
+		"npm test src/a.test.ts && npm test",
+	])("首段单文件、后段同型全量 → 后段命中（%s）", (command) => {
+		const result = match(command, DEFAULT_PATTERNS);
+		expect(result).toBeDefined();
+		expect(result?.source).toBe("builtin-test");
+	});
+
+	// 复扫不放宽放行：全部同型段均单文件才留在前台
+	it("复合命令中全部同型段均单文件 → 留在前台", () => {
+		expect(match("npx vitest run src/a.test.ts && npx vitest run src/b.test.ts", DEFAULT_PATTERNS)).toBeUndefined();
+	});
+
+	// flag 契约：复扫正则与首命中同 flags、仅追加 g——非 global flag（如 i）在复扫段
+	// 丢失时首命中段带 flag 放行、复扫段无 flag，同型段判定口径劈叉（i 条目下后段
+	// 大写形态只有带 i 才能被复扫发现）
+	it("非 global flag 条目复扫保持原 flags（后段仅 i 命中形态仍判命中）", () => {
+		const flagged: ForcePattern = {
+			re: new RegExp("(npx\\s+vitest\\b)", "i"),
+			source: "builtin-test",
+			name: "vitest",
+		};
+		expect(match("NPX vitest run src/a.test.ts && NPX vitest run", [flagged])).toBeDefined();
+	});
+
+	// 已含 g 的条目传播时去重，不因重复 flag 构造抛 SyntaxError
+	it("已含 g flag 条目复扫去重不抛错", () => {
+		const flagged: ForcePattern = {
+			re: new RegExp("(npx\\s+vitest\\b)", "g"),
+			source: "builtin-test",
+			name: "vitest",
+		};
+		expect(match("npx vitest run src/a.test.ts && npx vitest run", [flagged])).toBeDefined();
+	});
+
+	it("单文件段内带管道 tee 仍留在前台", () => {
+		expect(match("npx vitest run src/foo.test.ts | tee out.log", DEFAULT_PATTERNS)).toBeUndefined();
+	});
+
+	it("glob 形态不是具体单文件（展开可为全量套）→ 仍转后台", () => {
+		expect(match("npx vitest run src/*.test.ts", DEFAULT_PATTERNS)).toBeDefined();
+	});
 });
 
 describe("锚定语义（命令位置锚定，防参数文本误伤——强制四例）", () => {

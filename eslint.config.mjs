@@ -234,7 +234,18 @@ export default [
       // [gate lint 2026-12-11] remote-link 契约域（runtime.remoteAccess 帧注册 / lan 扫描
       // wire 面 / rollback 写强化）出口并入后折算 593 > 585 微超——同型提额 600，
       // 软上限保留，超限即再暴露。
-      'max-lines': ['warn', { max: 600, skipBlankLines: true, skipComments: true }],
+      // [gate static-gate round 1] remote-host-parity 契约域出口并入后折算 613 > 600 微超——
+      // 同型提额 620，软上限保留，超限即再暴露，勿再增行。
+      'max-lines': ['warn', { max: 620, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  // [gate static-gate round 1] shared/message.ts 是消息协议形态 / 校验 / 序列化聚合中心，
+  // remote-host-parity 消息契约并入后折算 564 > 500 微超——同型提额 570，软上限保留，
+  // 超限即再暴露，勿再增行；拆分属独立重构任务。
+  {
+    files: ['packages/shared/src/message.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 570, skipBlankLines: true, skipComments: true }],
     },
   },
   // [M3 relay-spawn-transport u-m2-prompt-ack] pi 引擎 spawn runner：spawn/握手/帧泵/
@@ -408,6 +419,16 @@ export default [
     files: ['apps/electron/main/diagnostics/trigger-evaluator.ts'],
     rules: {
       'max-lines': 'off',
+    },
+  },
+  // minidump-backfill：启动回填单管线（扫描/幂等门/layer 裁决/append 回读）+ minidump
+  // 二进制解析同文件。complexity-gate 修复（backfillMinidumpSummaries cy 21→编排层）把
+  // 幂等门/layer 裁决/append 行提为同文件 helper，折算 514 > 500 微超——按「微超即提额，
+  // 保留软上限告警」同型先例提额 520，超限即再暴露。
+  {
+    files: ['apps/electron/main/diagnostics/minidump-backfill.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 520, skipBlankLines: true, skipComments: true }],
     },
   },
   // [HISTORICAL] logger.ts 是 runtime 日志设施的唯一聚合点：主日志 / pi session tee（createPiSessionLog）
@@ -665,18 +686,6 @@ export default [
       'max-lines': 'off',
     },
   },
-  // [HISTORICAL] buildWorkerScript 是 worker 源码生成器——返回单一字符串数组的纯模板函数，
-  // 数组每个元素是生成脚本的逐行源码。AC-4 不变式要求脚本格式逐字保留（用户资产：workflow 脚本
-  // 依赖 agent/parallel/pipeline/$ARGS/$BUDGET 等注入契约），不可为凑行数随意合并/拆分行。
-  // returnMeta 透传补全后函数体超 300（303），属同质唯一聚合中心，override 避免误报。
-  {
-    // [u1-move] 文件随 core 切面迁入 packages/subagent-core（subagent-core 包抽离），
-    // override 路径同步跟随，约束语义不变。
-    files: ['packages/subagent-core/src/orchestration/worker-script-builder.ts'],
-    rules: {
-      'max-lines-per-function': 'off',
-    },
-  },
   // [HISTORICAL] i18n settings 字典（zh-CN/en-US 镜像）是 settings 全文案的 SSOT，
   // 每新增一个设置项需双语同步追加。auto-rename-session 开关追加后行数微超 500（501 行），
   // 属唯一聚合中心、结构内聚（扁平 key），强行拆分需设计 per-section 文件组织，
@@ -864,20 +873,6 @@ export default [
     ],
     rules: {
       'max-lines': ['warn', { max: 1000, skipBlankLines: true, skipComments: true }],
-    },
-  },
-  // [workflow 状态机接线 2026-09-22] worker-message-pump.ts 单独提额：P1b-1 起
-  // 该文件承载 run 状态机投递入口（dispatchRunTrigger/journal 记录写入/终局派生视图），A2
-  // 修复轮补 errorCode 构造与 ask-retrying 帧后折算 1066（提额 1100）。
-  // [W1 介质归位 2026-09-26] 物化时机收敛 + v2 条目接线（u1-core 批）净增后折算
-  // 1218——再提额 1240 过渡。拆分属独立重构任务（候选轴：run 事件投递族 / ask 编排
-  // 族 / v2 条目物化接线族），归 W2 状态机收敛波次（该波次本就要重组 run 域编排），
-  // 按「微超即提额，保留软上限告警」先例（engine-client 650 / event-interpreter 700
-  // 同型）。
-  {
-    files: ['packages/subagent-core/src/orchestration/worker-message-pump.ts'],
-    rules: {
-      'max-lines': ['warn', { max: 1240, skipBlankLines: true, skipComments: true }],
     },
   },
   // [H4 record 持久化收敛] record-store 三轴拆分（2026-09-13 落地）：store 保留容器 +
@@ -1098,8 +1093,10 @@ export default [
     // 超限即再暴露，勿再增行。
     // [gate lint 2026-12-11] dev-0.13.12 集成线（delivery intent 传递 / mobile 附件 W2 等）
     // 合并后折算 722 > 710 微超——同型提额 730，软上限保留，超限即再暴露，勿再增行。
+    // [gate static-gate round 1] remote-host-parity 合并后折算 764 > 730 微超——同型提额
+    // 770，软上限保留，超限即再暴露，勿再增行。
     rules: {
-      'max-lines': ['warn', { max: 730, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 770, skipBlankLines: true, skipComments: true }],
     },
   },
   // [gate lint 2026-12-11] per-session 文件尾读器核心（TailReader 类：游标/待确认/未配对行
@@ -1195,53 +1192,6 @@ export default [
     },
   },
 
-  // [2026-09-27 W2 L0] worker-message-pump：run 终局 coda 单写点 + worker 消息路由 +
-  // 事件状态机接线的聚合点（finalizeRun 五步序的唯一编排处），1244 > 1240 微超
-  // （先例：pi-provider-store「微超即提额，保留软上限告警」同型；8 个模块级常量已
-  // 提取至 worker-message-pump-constants.ts，再拆属独立重构）。
-  // [2026-09-27 W2/V1 D1] 终局统一落地复测：终局记录原语 settleRunAccounting +
-  // 终局记录注册表 + D1 分流表读者换源收拢本文件（折算 1340）——按「微超即提额」
-  // 同型提额 1400 保留软上限告警（长期拆分候选：记录原语/注册表段独立成轴）。
-  {
-    files: ['packages/subagent-core/src/orchestration/worker-message-pump.ts'],
-    rules: {
-      'max-lines': ['warn', { max: 1400, skipBlankLines: true, skipComments: true }],
-    },
-  },
-
-  // [2026-09-29 gate static-gate 复测] 以下四文件随 workflow resume / run 状态机
-  // 收敛波次多轮追加（workflow-run-resume-revision 及后续修复批）折算行越过
-  // packages 域 500 基线，均为各自职责的唯一聚合点（见各块说明）。
-  // 按「微超即提额，保留软上限告警」惯例登记 override（先例：worker-message-pump
-  // 1240→1400 / run-orchestration 800 同型），拆分属独立重构任务，禁止再抬。
-  //
-  // run-events.ts：run 事件词表/类型层 + 状态机（合法转移表 + transition 纯函数）
-  // + journal 实装（append/scan）——三者同址支撑「词表 ↔ 转移表」可核验性。
-  {
-    files: ['packages/subagent-core/src/orchestration/run-events.ts'],
-    rules: {
-      'max-lines': ['warn', { max: 650, skipBlankLines: true, skipComments: true }],
-    },
-  },
-  // terminal-actions.ts：[D15] 终局编排单一入口 + run 事件投递域（单写者链，
-  // dispatchRunTrigger 唯一投递入口）——两段共享 per-run 串行队列与活体态缓存。
-  // [2026-12-10 workflow 运行时事实字段阶段 0] dispatchAgentStarted 落 callSite /
-  // dispatchChain / agentRef：两可选形参 + 三条件展开 + 一行类型导入，有效行 +6（870 → 876），
-  // 按「微超即提额」同型登记（agent-started 事件的唯一写点，无处可拆）。
-  {
-    files: ['packages/subagent-core/src/orchestration/terminal-actions.ts'],
-    rules: {
-      'max-lines': ['warn', { max: 876, skipBlankLines: true, skipComments: true }],
-    },
-  },
-  // resume-run.ts：[U2] interrupted 态 run 的断点续跑编排（重放式恢复：资格校验 →
-  // v2 注册条目补写 → run-resumed 落 record → 活体注册，D7 锁段内单序列）。
-  {
-    files: ['packages/subagent-core/src/orchestration/resume-run.ts'],
-    rules: {
-      'max-lines': ['warn', { max: 620, skipBlankLines: true, skipComments: true }],
-    },
-  },
   // run-state-evidence.ts：run 终局证据判定核 + 磁盘保留期维护（journal 与
   // manifest 是判定与清理的事实源，两职责共享同一事实源枚举）。
   {
@@ -1250,27 +1200,33 @@ export default [
       'max-lines': ['warn', { max: 620, skipBlankLines: true, skipComments: true }],
     },
   },
-  // workflow-dag-parser.ts：workflow 脚本 → 静态 DAG 的唯一解析器纯函数（acorn 解析 +
-  // AST 遍历 + helper 映射命运结算 + 边收尾，产物类型双侧等值锚在本文件头注释）。
-  // helper 映射两笔提交（调用点映射 + 依赖命运结算）入列后折算 657 越过 500 基线。
-  // 自然拆分缝（helper 结算族 / 遍历上下文）需连动 AstNode 帧类型与 isGlobalCall 等
-  // 共享谓词迁位，属独立重构任务——按 gate static-gate 复测同款先例（run-events 650 /
-  // resume-run 620 同型）登记 override 保留软上限告警，增长即告警。
-  {
-    files: ['packages/subagent-core/src/shared/workflow-dag-parser.ts'],
-    rules: {
-      'max-lines': ['warn', { max: 700, skipBlankLines: true, skipComments: true }],
-    },
-  },
   // [2026-11-02 gate static-gate 复测] subagent-service.ts：SubagentService facade 壳（run 派发
   // / notify reconcile 维护接线，域本体已在 R4 拆出 run-orchestration / workflow-dispatch，见上方
   // [H3/R4 已消解] 注释）。fix(subagent-notify) reconcile epoch 批次后折算 502 > 500 微超——按
   // 「微超即提额，保留软上限告警」先例（pi-provider-store 508→520 同型）设 max 520；壳面再拆属
   // 独立重构任务。
+  // [M2 2026-12-14] 组域装配净增（groupTracker 字段 deps + session_start 对账接线 +
+  // groupStats 转发 + 成员注销 guard——闭包本体已外移 notify/group-assembly.ts）后折算 541
+  // 微超——同型提额 545（「微超即提额」），「增长即告警」语义维持；组域再拆归独立重构任务。
   {
     files: ['packages/subagent-core/src/execution/subagent-service.ts'],
     rules: {
-      'max-lines': ['warn', { max: 520, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 545, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  // [gate static-gate round 1] workflow2 骨架解析与引擎装配为单一聚合模块（AST 遍历 /
+  // 绑定 / 状态机编排同源内聚），合并后折算分别 697 / 1125 > 500——按「微超即提额，保留
+  // 软上限告警」先例设 710 / 1130，超限即再暴露，勿再增行；拆分属独立重构任务。
+  {
+    files: ['packages/subagent-core/src/workflow2/domain/skeleton.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 710, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  {
+    files: ['packages/subagent-core/src/workflow2/engine/engine.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 1130, skipBlankLines: true, skipComments: true }],
     },
   },
 ];

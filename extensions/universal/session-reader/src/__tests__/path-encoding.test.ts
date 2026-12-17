@@ -21,16 +21,15 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { handleSessionRead } from '../tool-handler.js'
 // barrel 符号走包根；ManifestStore / ModelRegistryLike / path-encoding 函数未进 barrel
 // （D3 判定不进），按 subagent-workflow 测试同款包名 .ts 深路径消费，vitest alias 解析。
-import { ModelConfigService, RecordStore, SUBAGENT_RECORD_CUSTOM_TYPE, SUBAGENT_RECORD_ENTRY_VERSION, SubagentService, type SubagentRecord } from '@zhushanwen/subagent-core'
+import { ModelConfigService, SubagentRecordStore, SUBAGENT_RECORD_CUSTOM_TYPE, SUBAGENT_RECORD_ENTRY_VERSION, SubagentService, type SubagentRecordView } from '@zhushanwen/subagent-core'
 import { ManifestStore } from '@zhushanwen/subagent-core/execution/persistence/manifest-store.ts'
 import { type ModelRegistryLike } from '@zhushanwen/subagent-core/execution/assembly/model-resolver.ts'
 import { getSubagentRecordsDir, getSubagentSessionDir } from '@zhushanwen/subagent-core/execution/assembly/path-encoding.ts'
 // barrel 外符号按包名 .ts 深路径消费（vitest alias 重写，同 cross-package 先例）
-import { createRecord } from '@zhushanwen/subagent-core/execution/persistence/execution-record.ts'
+import { createSubagentSession } from '@zhushanwen/subagent-core/execution/persistence/execution-record.ts'
 import { listRecordManifests, type RecordManifest } from '../discovery/subagents.js'
 import { findZcodeEntryAnchor, type ZcodeAnchor } from '../discovery/entry-anchor.js'
 import { readZcodeManifest, listZcodeManifests } from '../discovery/zcode-manifest.js'
-import { WORKFLOW_RECORD_CUSTOM_TYPE, WORKFLOW_RECORD_ENTRY_VERSION } from '@zhushanwen/subagent-core'
 import { parseRunSnapshot, renderWorkflowOverview } from '../core/workflow.js'
 import { extractRecordStreamSessionFiles, readRunSnapshot, resolveWorkflows, RUN_RECORD_STREAM_SUFFIX } from '../discovery/workflows.js'
 
@@ -45,7 +44,7 @@ describe("cross-package-subagent-core", () => {
  * 的跨包契约保持不变。
  *
  * 与 result.test.ts 的分工：result.test.ts 的 fixture **手工预写** manifest；本文件
- * manifest 内容必须来自派生视图代码路径——subagent-core 侧真实驱动（真实 RecordStore
+ * manifest 内容必须来自派生视图代码路径——subagent-core 侧真实驱动（真实 SubagentRecordStore
  * 落盘 register/轮终 entry → initSession 内 orphan 覆写真实跑 → rebuildIndexes
  * derivedManifestRecord 派生视图真写 records/<sa-id>.json），session-reader 侧零 mock
  * 读同一 tmpdir 断言反查闭环。
@@ -95,9 +94,9 @@ describe("cross-package-subagent-core", () => {
   }
 }
 
-/** 种子成员 record（真实 RecordStore.reportSubagentRecord 入参——序列化/落盘/扫描
+/** 种子成员 record（真实 SubagentRecordStore.reportSubagentRecord 入参——序列化/落盘/扫描
  *  三层真实；字段形状同 subagent-core sync-collect-recovery.test.ts memberRecord）。 */
-function memberRecord(overrides: Partial<SubagentRecord> & { id: string }): SubagentRecord {
+function memberRecord(overrides: Partial<SubagentRecordView> & { id: string }): SubagentRecordView {
   return {
     agent: '/agents/worker.md',
     task: 'cross-package task',
@@ -162,11 +161,11 @@ describe('跨包集成：subagent-core 重建 manifest → session-reader result
     fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   })
 
-  /** 真实 RecordStore（写文件 pi：种子经真实 register 通路 + v2 条目构造器
+  /** 真实 SubagentRecordStore（写文件 pi：种子经真实 register 通路 + v2 条目构造器
    *  （toRegisteredEntryData，[v1 兼容层删除] v1 快照写点 toSubagentRecordEntry 已删）
    *  落主文件）。[u-subagent dir 晚绑定] store/manifest 构造 = 目录取值函数。 */
-  function makeSeedStore(): RecordStore {
-    return new RecordStore(
+  function makeSeedStore(): SubagentRecordStore {
+    return new SubagentRecordStore(
       () => getSubagentSessionDir(ROOT_SESSION, dataDir),
       new ManifestStore(() => getSubagentRecordsDir(ROOT_SESSION, dataDir)),
       makeWritingPi(mainFile),
@@ -247,7 +246,7 @@ describe('跨包集成：subagent-core 重建 manifest → session-reader result
   function seedRoundTerminalEntries(m: MemberSeed, childFile: string): void {
     // 登记 §3.3：v1 快照写点已删——经写入型 pi 落 v2 条目族（注册 + 终态）。
     const pi = makeWritingPi(mainFile)
-    const seed = (record: SubagentRecord): void => {
+    const seed = (record: SubagentRecordView): void => {
       for (const entry of v2Entries(record)) pi.appendEntry(SUBAGENT_RECORD_CUSTOM_TYPE, entry)
     }
     seed(memberRecord({ id: m.id, sessionFile: childFile, model: m.model }))
@@ -255,7 +254,7 @@ describe('跨包集成：subagent-core 重建 manifest → session-reader result
   }
 
   /** record → v2 条目族（注册恒在场；非 running 再补终态条）。 */
-  function v2Entries(record: SubagentRecord): Array<Record<string, unknown>> {
+  function v2Entries(record: SubagentRecordView): Array<Record<string, unknown>> {
     const registered = {
       v: 2, kind: 'registered', id: record.id, agent: record.agent, task: record.task, slug: record.slug,
       origin: record.origin ?? 'tool', rootSessionId: record.rootSessionId, depth: record.depth,
@@ -443,17 +442,17 @@ describe("rebuild-manifest-dual-write", () => {
 
     it('S5③: manifest 删除 → rebuildIndexes 重建 → identity 派生视图字段集前后一致（双写字段在场）', async () => {
       // ── 初始 manifest：subagent-core 终态写侧（markFinalized）真实产出 ──
-      const record = createRecord('sa-dw', {
+      const record = createSubagentSession('sa-dw', {
         agent: 'worker',
         model: 'prov/m1',
         mode: 'background',
-        task: 'dual write task',
+        // [B5 泛词消歧] 派发 prompt 字段 = taskPrompt（持久化键 `task` 的写点映射位）
+        taskPrompt: 'dual write task',
         slug: 'dual',
         startedAt: 1000,
         rootSessionId: ROOT_SESSION,
         parentRecordId: 'sa-parent',
         depth: 1,
-        chatMode: false,
         controller: new AbortController(),
       })
       Object.assign(record, {
@@ -462,8 +461,8 @@ describe("rebuild-manifest-dual-write", () => {
         closedReason: 'gc' as const,
         endedAt: 2000,
       })
-      // [u-subagent dir 晚绑定] RecordStore 构造 = 目录取值函数（非目录字符串）
-      const writer = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir)
+      // [u-subagent dir 晚绑定] SubagentRecordStore 构造 = 目录取值函数（非目录字符串）
+      const writer = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir)
       expect(writer.markFinalized(record, 'gc')).toBe(true)
       writer.dispose()
 
@@ -482,7 +481,7 @@ describe("rebuild-manifest-dual-write", () => {
       for (const f of fs.readdirSync(recordsDir)) fs.rmSync(path.join(recordsDir, f))
       expect((await listRecordManifests(agentDir)).filter((m) => m.id === 'sa-dw')).toHaveLength(0)
 
-      const rebuilder = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir)
+      const rebuilder = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir)
       expect(rebuilder.rebuildIndexes()).toBe(1)
       rebuilder.dispose()
 
@@ -503,7 +502,7 @@ describe("rebuild-manifest-dual-write", () => {
     it('惰性通道：查询结果（collectRecords）补建的 manifest 同样可被本包读取派生视图', async () => {
       // 不经终态写侧（无 manifest 初始形态）：磁盘 record 只有 identity + 无 sidecar
       // → 查询触发惰性补建。
-      const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir)
+      const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir)
       expect(store.collectRecords(10).map((r) => r.id)).toContain('sa-dw')
       store.dispose()
 
@@ -1439,21 +1438,12 @@ describe('parseRunSnapshot', () => {
     expect(step.durationMs).toBe(9)
   })
 
-  it('TC-w5-parse-old：OLD 格式 (无 v) 尽力解析为 legacy overview，step status 推测', () => {
-    const overview = parseRunSnapshot(OLD_SNAPSHOT_FIXTURE, 'wf-old-link', '/abs/wf-old.jsonl')
-    expect(overview).not.toBeNull()
-    expect(overview!.version).toBe('legacy')
-    expect(overview!.status).toBe('running') // 顶层 status
-    expect(overview!.script).toBe('workflow-wf-skip-ok') // name 映射
-    expect(overview!.startedAt).toBe('2026-01-01T00:00:00Z')
-    expect(overview!.budget.usedTokens).toBe(0)
-    expect(overview!.budget.usedCost).toBe(0)
-    // steps
-    expect(overview!.steps).toHaveLength(1)
-    const step = overview!.steps[0]
-    expect(step.index).toBe(0) // callCache 顺序索引
-    expect(step.status).toBe('pending') // content='' 空串不算完成标志 → pending
-    expect(step.sessionFile).toBeUndefined() // OLD 未持久化
+  it('TC-w5-parse-old：OLD 格式 (无 v，callCache 双轨) 显式不兼容 → null（[cleanup-legacy] 旧 record 快照随旧引擎退役，B11④）', () => {
+    // 旧格式解码包被整体删除：workflow_read 对存量 OLD 快照不再尽力解析（返回 null，
+    // 调用方按 ES-wf-snapshot-unparseable 跳过），防止旧引擎读臂回潮。
+    expect(parseRunSnapshot(OLD_SNAPSHOT_FIXTURE, 'wf-old-link', '/abs/wf-old.jsonl')).toBeNull()
+    // 带 v 但值在认识集合外（wf-run-v3 及之后）同样不解析
+    expect(parseRunSnapshot({ ...OLD_SNAPSHOT_FIXTURE, v: 'wf-run-v3' }, 'r', 's')).toBeNull()
   })
 
   it('TC-w5-parse-corrupt-nonobject：非对象输入（null/undefined/string/number/array）返回 null', () => {
@@ -1807,10 +1797,11 @@ describe('resolveWorkflows（v2 注册条目单档发现链）', () => {
     expect(workflows).toEqual([])
   })
 
-  it('跨包契约检查：发现链判别的本地字面量 === subagent-core 写侧单源（[D1] record 后缀）', () => {
-    // 源码本地持有磁盘协议字符串与版本/尾段（生产依赖范围不引 subagent-core），锚定两侧同值
-    expect(WORKFLOW_RECORD_CUSTOM_TYPE).toBe('workflow-record')
-    expect(WORKFLOW_RECORD_ENTRY_VERSION).toBe(2)
+  it('跨包契约检查：发现链尾段常量 = 冻结 wire 协议字符串（[D1] record 后缀）', () => {
+    // 源码本地持有磁盘协议字符串（生产依赖范围不引 subagent-core）。历史写侧单源
+    // （workflow-record-entry）已随 E28 拆除——字面量冻结为 wire 协议，原跨包漂移
+    // 断言随之退役；本断言保留 RUN_RECORD_STREAM_SUFFIX 导出锚（防无意改动存量
+    // 条目/文件名的后缀判别面）。
     expect(RUN_RECORD_STREAM_SUFFIX).toBe('.record.jsonl')
   })
 })
@@ -1847,19 +1838,14 @@ describe('readRunSnapshot + parseRunSnapshot 磁盘回路（fixture）', () => {
     expect(overview!.steps[0].sessionId).toBeTruthy()
   })
 
-  it('TC-w5-disk-old-guard：OLD 快照落盘读回，尽力解析为 legacy overview', async () => {
+  it('TC-w5-disk-old-guard：OLD 快照落盘读回（读取层仍通），类型化按旧格式一刀切返回 null', async () => {
     tmpDir = await mkdtemp(join(tmpdir(), 'wf-disk-old-'))
     const wfPath = join(tmpDir, 'wf-old.jsonl')
     await writeFile(wfPath, JSON.stringify(OLD_SNAPSHOT_FIXTURE) + '\n')
 
+    // readRunSnapshot 是与格式无关的原始快照读取层（返 unknown）；格式判定归 parseRunSnapshot
     const snap = await readRunSnapshot(wfPath)
     expect(snap).not.toBeUndefined()
-    const overview = parseRunSnapshot(snap, 'wf-skip-ok', wfPath)
-    expect(overview).not.toBeNull()
-    expect(overview!.version).toBe('legacy')
-    expect(overview!.status).toBe('running')
-    expect(overview!.script).toBe('workflow-wf-skip-ok') // name 映射
-    // OLD callCache value 无 sessionFile → step 无跳转入口
-    expect(overview!.steps[0].sessionFile).toBeUndefined()
+    expect(parseRunSnapshot(snap, 'wf-skip-ok', wfPath)).toBeNull()
   })
 })

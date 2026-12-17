@@ -102,7 +102,7 @@ describe("并发池（D-030~D-032 回归锁）", () => {
     const pool = Reflect.get(service, "pool") as { acquire: ReturnType<typeof vi.fn>; release: ReturnType<typeof vi.fn> };
     const acquireSpy = vi.spyOn(pool, "acquire");
 
-    const execPromise = service.execute({ task: "bg in pool", slug: "test", ctxModel });
+    const execPromise = service.execute({ taskPrompt: "bg in pool", slug: "test", ctxModel });
     // detached kickOffChatRound → acquire。等替身 run 到位再驱动应答。
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
     fake.runs[0]!.settle({ content: "ok" });

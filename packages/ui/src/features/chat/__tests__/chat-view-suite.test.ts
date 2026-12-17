@@ -150,21 +150,32 @@ describe('W4TC3: UserBubble 展示态', () => {
   })
 })
 
-// ── [vid-view-readonly] vid 视图（subagent/agentcall 快照）动作入口裁剪 ──
+// ── [vid-view-readonly] vid 视图（subagent 快照）动作入口裁剪 ──
 // vid 只做前端路由 key，编辑重发 / 撤回是动作类 RPC，会被 shared vid RPC 门拒绝——入口裁剪
 // 在 UserBubble 单点完成（isVidView 谓词 import 自 shared）；复制是本地动作保留。
+// [cleanup-legacy] E23/A15 裁决：agentcall 两段式通道构造全仓清零（B14-06 负向组），
+// UserBubble 的 agentcall 特判分支随之拆除——agentcall vid 不再有只读裁剪终态，
+// 动作防御下沉 shared vid-rpc-gate（见下方对位条目）。
 // 编辑按钮无专属 testid，按 title 定位（vitest.setup 的 t mock 返回 key 本身）。
 describe('[vid-view-readonly] UserBubble vid 视图动作裁剪', () => {
-  it.each([
-    ['subagent 三段式 vid', 'subagent:main-1:sub-1'],
-    ['agentcall 两段式 vid', 'agentcall:acs-1'],
-  ])('%s → 编辑/撤回按钮不渲染，仅剩复制', (_label, vid) => {
-    const wrapper = mountBubble({ sessionId: vid, canEdit: true, isSessionEditable: false })
+  it('subagent 三段式 vid → 编辑/撤回按钮不渲染，仅剩复制', () => {
+    const wrapper = mountBubble({ sessionId: 'subagent:main-1:sub-1', canEdit: true, isSessionEditable: false })
     const actions = wrapper.find('[data-testid="user-bubble-actions"]')
     expect(actions.exists()).toBe(true)
     expect(actions.find('button[title="panel.message.editReplace"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="msg-revoke-button"]').exists()).toBe(false)
     expect(actions.findAll('button')).toHaveLength(1) // 仅复制
+  })
+
+  it('agentcall 两段式 vid 不再特判（E23 通道退役：分支拆除终态，按钮渲染与真实 id 同径）', () => {
+    // 锁拆除终态：UserBubble 零 agentcall 分支（B14-06 锁零活跃构造点，分支不可回潮）；
+    // 动作类 RPC 防御由 shared vid-rpc-gate 承担（入口不再重复判）。
+    const wrapper = mountBubble({ sessionId: 'agentcall:acs-1', canEdit: true, isSessionEditable: false })
+    const actions = wrapper.find('[data-testid="user-bubble-actions"]')
+    expect(actions.exists()).toBe(true)
+    expect(actions.find('button[title="panel.message.editReplace"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="msg-revoke-button"]').exists()).toBe(true)
+    expect(actions.findAll('button')).toHaveLength(3)
   })
 
   it('真实 id（canEdit=true 非活跃）→ 三按钮照常渲染（对照）', () => {
@@ -974,7 +985,7 @@ describe('[U5] UserBubble 撤回单入口（D6）', () => {
 /** i18n stub：返回键名本身，断言「走了哪个键」不依赖真实词表 */
 const t = (key: string, _named?: Record<string, unknown>): string => key
 
-const TYPES: FoldedNoticeType[] = ['bash', 'subagent', 'workflow', 'managed', 'quota-watch']
+const TYPES: FoldedNoticeType[] = ['bash', 'subagent', 'workflow', 'managed', 'quota-watch', 'subagent-group']
 
 /** 最小合法 FoldedNoticeRow：显式传 outcome / exitCode / endReason 的用例按参数覆盖 */
 function row(overrides: Partial<FoldedNoticeRow> = {}): FoldedNoticeRow {
@@ -999,45 +1010,49 @@ describe('FOLDED_TYPE_ICON', () => {
       workflow: FOLDED_TYPE_ICON.workflow,
       managed: FOLDED_TYPE_ICON.managed,
       'quota-watch': FOLDED_TYPE_ICON['quota-watch'],
+      'subagent-group': FOLDED_TYPE_ICON['subagent-group'],
     }
     // 逐成员与源表同引用（表是唯一映射点，断言守住每个键不被误改/误删）
     expect(FOLDED_TYPE_ICON).toEqual(expected)
-    // 图标组件五类型互不相同（bash 终端 / subagent 机器人 / workflow 流程 / managed 层叠 /
-    // quota-watch 沙漏）
-    expect(new Set(Object.values(FOLDED_TYPE_ICON)).size).toBe(5)
+    // 图标组件六类型互不相同（bash 终端 / subagent 机器人 / workflow 流程 / managed 层叠 /
+    // quota-watch 沙漏 / subagent-group 方框组）
+    expect(new Set(Object.values(FOLDED_TYPE_ICON)).size).toBe(6)
   })
 })
 
 describe('FOLDED_TYPE_LABEL_KEY', () => {
-  it('五类型键集合完备且成员值正确', () => {
+  it('六类型键集合完备且成员值正确', () => {
     expect(Object.keys(FOLDED_TYPE_LABEL_KEY).sort()).toEqual([...TYPES].sort())
     expect(FOLDED_TYPE_LABEL_KEY.bash).toBe('panel.message.noticeFoldedBash')
     expect(FOLDED_TYPE_LABEL_KEY.subagent).toBe('panel.message.noticeFoldedSubagent')
     expect(FOLDED_TYPE_LABEL_KEY.workflow).toBe('panel.message.noticeFoldedWorkflow')
     expect(FOLDED_TYPE_LABEL_KEY.managed).toBe('panel.message.noticeFoldedManagedSession')
     expect(FOLDED_TYPE_LABEL_KEY['quota-watch']).toBe('panel.message.noticeFoldedQuotaWatch')
+    expect(FOLDED_TYPE_LABEL_KEY['subagent-group']).toBe('panel.message.noticeFoldedSubagentGroup')
   })
 })
 
 describe('FOLDED_TYPE_WORD_KEY', () => {
-  it('五类型键集合完备且成员值正确', () => {
+  it('六类型键集合完备且成员值正确', () => {
     expect(Object.keys(FOLDED_TYPE_WORD_KEY).sort()).toEqual([...TYPES].sort())
     expect(FOLDED_TYPE_WORD_KEY.bash).toBe('panel.message.noticeTypeBash')
     expect(FOLDED_TYPE_WORD_KEY.subagent).toBe('panel.message.noticeTypeSubagent')
     expect(FOLDED_TYPE_WORD_KEY.workflow).toBe('panel.message.noticeTypeWorkflow')
     expect(FOLDED_TYPE_WORD_KEY.managed).toBe('panel.message.noticeTypeManagedSession')
     expect(FOLDED_TYPE_WORD_KEY['quota-watch']).toBe('panel.message.noticeTypeQuotaWatch')
+    expect(FOLDED_TYPE_WORD_KEY['subagent-group']).toBe('panel.message.noticeTypeSubagentGroup')
   })
 })
 
 describe('FOLDED_TYPE_DESC_KEY', () => {
-  it('五类型键集合完备且成员值正确', () => {
+  it('六类型键集合完备且成员值正确', () => {
     expect(Object.keys(FOLDED_TYPE_DESC_KEY).sort()).toEqual([...TYPES].sort())
     expect(FOLDED_TYPE_DESC_KEY.bash).toBe('panel.message.noticeTypeDescBash')
     expect(FOLDED_TYPE_DESC_KEY.subagent).toBe('panel.message.noticeTypeDescSubagent')
     expect(FOLDED_TYPE_DESC_KEY.workflow).toBe('panel.message.noticeTypeDescWorkflow')
     expect(FOLDED_TYPE_DESC_KEY.managed).toBe('panel.message.noticeTypeDescManagedSession')
     expect(FOLDED_TYPE_DESC_KEY['quota-watch']).toBe('panel.message.noticeTypeDescQuotaWatch')
+    expect(FOLDED_TYPE_DESC_KEY['subagent-group']).toBe('panel.message.noticeTypeDescSubagentGroup')
   })
 })
 

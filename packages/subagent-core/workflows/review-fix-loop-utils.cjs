@@ -1,10 +1,12 @@
-// review-fix-loop-utils.cjs — review-fix-loop.js 的可测纯函数模块
+// review-fix-loop-utils.cjs — review-fix-loop 的可测纯函数模块（双消费单源）
 //
-// workflow 编排逻辑的纯函数抽到独立 .cjs，
-// 供 vitest 单测直接 require（packages/subagent-core/src/__tests__/review-fix-loop-utils.test.ts）
-// 与 worker 运行时共用（review-fix-loop.js 经 workerData.scriptPath 定位本文件）。
+// workflow 编排逻辑的纯函数抽到独立 .cjs，供 vitest 单测直接 require
+//（packages/subagent-core/src/__tests__/review-fix-loop-utils.test.ts）与 pi 产物
+// 共用：workflow2 新沙箱为单文件契约（禁本地 require），产物侧由构建器经 @@UTILS@@
+// 拼缝把本文件（剥 module.exports/"use strict"/模块级 path）内联进
+// review-fix-loop.js——两侧同一实现，零漂移。
 //
-// 本文件不依赖 workflow 全局（$ARGS/agent/parallel/phase/log），所有需要报错的函数
+// 本文件不依赖 workflow 全局（$ARGS/$CTX/agent/phase/log），所有需要报错的函数
 // 通过 fail(msg) 回调注入（调用方抛 "review-fix-loop: <msg>"，与 workflow 内 fail() 一致）。
 "use strict";
 

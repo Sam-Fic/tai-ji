@@ -46,6 +46,14 @@ vi.mock('shiki/core', () => ({
   ),
 }))
 
+// F-08-1 远程分流 seam：默认 false（本地直拼，既有用例零感知）；远程用例置 true 后复位。
+// importOriginal 保留 @taiji/core 其余成员（MarkdownRenderer/Turn 消费链其它运行时导出）。
+const coreSeam = vi.hoisted(() => ({ remote: false }))
+vi.mock('@taiji/core', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  isRemoteProxyMode: () => coreSeam.remote,
+}))
+
 describe('markdown', () => {
 // ── 来源：markdown.test.ts ──
 /**
@@ -967,7 +975,12 @@ describe('markdown-sanitize', () => {
 /** fresh 渲染：resetModules 后重 mock shiki，拿干净的 markdown 模块（cachedMarkdown 独立） */
 async function freshRender(
   content: string,
-  env?: { filePaths?: Set<string>; localFiles?: Set<string>; resourceBaseDir?: string },
+  env?: {
+    filePaths?: Set<string>
+    localFiles?: Set<string>
+    resourceBaseDir?: string
+    imageSrcLookup?: (absPath: string) => string | undefined
+  },
 ): Promise<string> {
   vi.resetModules()
   vi.doMock('shiki/core', () => ({
@@ -1247,6 +1260,35 @@ describe('img 相对 src 重写（afterSanitizeAttributes hook，D4 U3：resourc
   it('`../` 穿越按 POSIX resolve 出 base（真收尾在 local-file 白名单 403 裂图——错误规格表）', async () => {
     const html = await freshRender('![](../outside.png)\n', { resourceBaseDir: BASE })
     expect(html).toContain(`src="local-file:///${encodeURIComponent('/home/demo/outside.png')}"`)
+  })
+
+  it('远程模式 lookup 未命中：不产 local-file src，挂 data-remote-src 占位（F-08-1 跨机错位守卫）', async () => {
+    // 远程主机路径若与客户端 local-file 白名单字符串重合（双机同布局仓库），直拼会静默
+    // 返回客户端字节；守卫后占位标记交 hydrate 通道拉取，拉取失败走 data-remote-failed 显式占位
+    coreSeam.remote = true
+    try {
+      const html = await freshRender('![](docs/foo.png)\n', { resourceBaseDir: BASE })
+      const abs = `${BASE}/docs/foo.png`
+      expect(html).not.toContain('local-file://')
+      expect(html).toContain(`data-remote-src="${encodeURIComponent(abs)}"`)
+      expect(html).toContain('<img')
+    } finally {
+      coreSeam.remote = false
+    }
+  })
+
+  it('远程模式 lookup 命中：缓存副本 URL 直出（占位不介入）', async () => {
+    coreSeam.remote = true
+    try {
+      const html = await freshRender('![](docs/foo.png)\n', {
+        resourceBaseDir: BASE,
+        imageSrcLookup: (p) => `local-file:///cache/${encodeURIComponent(p)}`,
+      })
+      expect(html).toContain(`src="local-file:///cache/${encodeURIComponent(`${BASE}/docs/foo.png`)}"`)
+      expect(html).not.toContain('data-remote-src')
+    } finally {
+      coreSeam.remote = false
+    }
   })
 })
 

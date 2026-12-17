@@ -13,7 +13,7 @@
  * 回调 `onLog('debug', event, detail)` 上报，调用方不适配则静默。
  */
 
-import { openSync, readSync, closeSync, statSync } from 'node:fs'
+import { lstatSync, openSync, readSync, closeSync, statSync } from 'node:fs'
 
 /** output-tail 日志回调（落盘/console 通道由调用方适配注入；close debug 可选）。 */
 export type OutputTailLogFn = (level: 'warn' | 'debug', event: string, detail?: unknown) => void
@@ -51,6 +51,14 @@ export function readOutputTail(
       `readOutputTail: maxLines must be a positive integer, got ${maxLines} (outputFile: ${outputFile})`,
     )
   }
+  // 非常规文件前置拒绝（prune-attacks card05 P2-3）：FIFO 无写端时 open O_RDONLY 同步永久
+  // 阻塞（调用方在 runtime 主线程上，整进程事件循环冻结）；目录/设备/symlink 同拒（lstat
+  // 不跟随，保守方向同 readRegistry 先例）。按「输出不可用」返回 undefined 交调用方落 lost 态。
+  try {
+    if (!lstatSync(outputFile).isFile()) return refuseNonRegularOutput(outputFile, onLog)
+  } catch {
+    return undefined
+  }
   let size: number
   try {
     size = statSync(outputFile).size
@@ -86,6 +94,12 @@ export function readOutputTail(
       }
     }
   }
+}
+
+/** 非常规输出文件拒绝：按「输出不可用」返回 undefined + warn 日志（调用方落 lost 态）。 */
+function refuseNonRegularOutput(outputFile: string, onLog?: OutputTailLogFn): undefined {
+  onLog?.('warn', 'output tail refused: non-regular output file', { outputFile })
+  return undefined
 }
 
 /** 窗口文本 → 行裁剪与截断标记（从读路径拆出，读窗口与行窗口两级逻辑各自可测）。 */

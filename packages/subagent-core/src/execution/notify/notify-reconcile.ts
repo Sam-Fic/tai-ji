@@ -13,9 +13,9 @@
 //   - 回合结束收尾 idle（永久会话两态模型的现行收尾位，canvas reviewer 等 one-shot 成员
 //     的完成形态）：idle ∧ closedReason 无值 ∧ 停因非宿主中断/重开族（NEW_STOP_
 //     REASONS 排除——取消回合不产生完成通知，重启打断/编排性关闭/reopen 同理，主路径
-//     不发者排除与 V10 成因位同原理）。markRoundIdle 是该形态唯一写点（成功/失败回合
+//     不发者排除与 V10 成因位同原理）。settleRound 是该形态唯一写点（成功/失败回合
 //     统一落 idle + 引擎停因），补投补的是该回合完成信号（payload 按终态形态构造、
-//     outcome 经 deriveOutcome 单一权威派生——失败回合如实落 failed 文案，不谎报）。
+//     outcome 经 deriveSettlementOutcome 单一权威派生——失败回合如实落 failed 文案，不谎报）。
 //   送达痕迹判定分形态 + 世代匹配（F1-13 结论 A：epoch 透传后三通道全按世代判定，
 //   旧世代在册条目不阻断新世代查询）：
 //     - legacy closed 形态查裸键（notifyId/deliveryId——同 record 的回合条目不得
@@ -76,7 +76,7 @@ import {
   recordEventsPath,
   type RecordEvent,
 } from "../persistence/record-events.ts";
-import type { ClosedReason, ExecutionStatus, RecordOrigin, StopReason } from "../domain/record-types.ts";
+import type { SubagentClosedReason, SubagentExecutionStatus, SubagentOrigin, SubagentStopReason } from "../domain/record-types.ts";
 import { NEW_STOP_REASONS } from "../domain/record-types.ts";
 import { buildNotifyId, type BgNotifyRecord } from "./notifier.ts";
 
@@ -96,11 +96,11 @@ const logger = getLogger("subagents");
 export const NOTIFY_RECONCILE_SCAN_LIMIT = 10_000;
 
 /**
- * 对账侧 record 事实的结构子集（queries.collectRecords 返回的 SubagentRecord 天然
+ * 对账侧 record 事实的结构子集（queries.collectRecords 返回的 SubagentRecordView 天然
  * 满足；deps 注入形态使编排与 store 形态解耦，单测可造轻量替身）。
  *
  * epoch 字段由生产装配点补齐（resolveReconcileRecordEpoch：内存源 getMutable 直读，
- * 磁盘重建源读 record 事件流 fold）——SubagentRecord 公开面不携带该字段（notify 域
+ * 磁盘重建源读 record 事件流 fold）——SubagentRecordView 公开面不携带该字段（notify 域
  * 自有投影类型承载，不扩散到 list 读模型）。前版「无 epoch 字段、键恒裸 id」的边界
  * 论证（「epoch>0 的 legacy closed 被 workflow origin 排除位封住」）只覆盖 legacy
  * closed 形态；A4 扩位新增的回合结束收尾 idle 形态在 reopen 过的 record（epoch>0）上
@@ -119,29 +119,29 @@ export interface ReconcileNotifyRecord { // oe-exempt:20261101:wip:共享判据�
   readonly sessionFile?: string;
   readonly patchFile?: string;
   /** 终态判定（isReconcileCandidateRecord 的状态位输入）。 */
-  readonly status: ExecutionStatus;
-  readonly closedReason?: ClosedReason;
+  readonly status: SubagentExecutionStatus;
+  readonly closedReason?: SubagentClosedReason;
   /**
    * 回合收尾停因（isReconcileCandidateRecord 的中断/重开族排除位输入；queries.
    * collectRecords 快照直读——内存源 recordToSubagent / 磁盘重建 projectFoldToLight
    * 均投影）。undefined = 被接管回合（promptDisposition=handled，无停因事实）或旧数据
    * ——非中断族，不排除。
    */
-  readonly stopReason?: StopReason;
+  readonly stopReason?: SubagentStopReason;
   /**
-   * 回合落定事实快照（结构子集 = SubagentListLastRound 的 result 位）。磁盘重建源
+   * 回合落定事实快照（结构子集 = SubagentLastRoundView 的 result 位）。磁盘重建源
    * （重启后对账的主形态）不恢复顶层 result（fold 投影把回合结束 result 放在落定帧
    * lastRound.result——record-store-rebuild lastRoundFromFold），本位是其读侧通道。
    */
   readonly lastRound?: { result?: string };
-  readonly origin?: RecordOrigin;
+  readonly origin?: SubagentOrigin;
   /** 收尾通知的回合统计文案输入（notifyClosed 同款——round 置 undefined 后回合数改经此进文案）。 */
   readonly round?: number;
   /**
    * 世代（reopen 防撞维度，§3.2.3）：补投幂等键 `id[:epoch]` 构造与送达痕迹 /
    * 投递日志判据的世代匹配输入。undefined/0 = 世代 0（裸 id 旧格式，磁盘零迁移）。
    *
-   * 数据源（生产装配 resolveReconcileRecordEpoch 单点提取）：内存源 RecordExecutionState.
+   * 数据源（生产装配 resolveReconcileRecordEpoch 单点提取）：内存源 SubagentSession.
    * epoch 直读；磁盘重建源读 `.events` 事件流 fold（record-bound / record-execution-started
    * / record-reopened 三类帧携带 epoch，事件流是唯一事实源）。主 session entry 源与
    * manifest 源不携带该字段——两源只补「扫描缺员的 zcode record」与「重建失败
@@ -204,13 +204,13 @@ export function isReconcileNotifyCandidate(facts: ReconcileNotifyFacts): boolean
 /**
  * 域侧排除位（D5 两排除位的单一落点）：
  *   成因位（全 origin）closedReason="cancelled" → 排除；origin="workflow" → 整体排除。
- * 其余 ClosedReason 成员（parent-shutdown / parent-fork / parent-new / user-close /
+ * 其余 SubagentClosedReason 成员（parent-shutdown / parent-fork / parent-new / user-close /
  * gc / disconnected）主路径均有现行终态通知产生路径（notifyClosed 收尾提示文案族），
  * 不在排除位内。
  */
 export function isExcludedReconcileRecord(record: {
-  closedReason?: ClosedReason;
-  origin?: RecordOrigin;
+  closedReason?: SubagentClosedReason;
+  origin?: SubagentOrigin;
 }): boolean {
   return record.closedReason === "cancelled" || record.origin === "workflow";
 }
@@ -235,9 +235,9 @@ export function isExcludedReconcileRecord(record: {
  * 骨架消费方式一致。
  */
 export function isReconcileCandidateRecord(record: {
-  status: ExecutionStatus;
-  closedReason?: ClosedReason;
-  stopReason?: StopReason;
+  status: SubagentExecutionStatus;
+  closedReason?: SubagentClosedReason;
+  stopReason?: SubagentStopReason;
 }): boolean {
   if (record.status !== "idle") return false;
   if (isLegacyClosedSettled(record)) return true;
@@ -466,7 +466,7 @@ export function readSessionEntriesFromFile(sessionFile: string | undefined): unk
  * 单 record 世代提取（生产装配点 listReconcileRecords 的逐条映射用——ReconcileNotifyRecord.
  * epoch 的唯一填充通道，F1-13 结论 A）。
  *
- * 提取序：内存源优先（store.getMutable 返回的 RecordExecutionState.epoch 直读——运行时
+ * 提取序：内存源优先（store.getMutable 返回的 SubagentSession.epoch 直读——运行时
  * 权威值，零 fs 成本）；磁盘重建源读 `.events` 事件流 fold（record-bound /
  * record-execution-started / record-reopened 三类帧携带 epoch，行解析与 fold 语义单源
  * 复用 record-events 导出原语——RecordEventsWriteFace.foldOf 的同义装载组合）。
@@ -544,13 +544,13 @@ function buildReconcileFacts(
 /**
  * 补投 payload 构造（复杂度拆出——终判循环体的 payload 组装）= notifyClosed 同款
  * closed 终态形态（D6①：补投的是该 record 的完成信号——legacy closed 形态即主路径
- * 本要发的那条通知；回合结束收尾形态为该回合完成信号的终态载体，outcome 经 deriveOutcome
+ * 本要发的那条通知；回合结束收尾形态为该回合完成信号的终态载体，outcome 经 deriveSettlementOutcome
  * 单一权威派生，失败回合如实落 failed 文案）：round 置 undefined（与回合通知键区分，
  * 终态不被判重吞）、回合数改经 totalRounds 进文案、epoch 透传（payload.epoch 经
  * notifier notify 再次构造 notifyId——与判据键同源，且送达条目 details 携带世代供
  * 后续对账边沿按世代判定；缺失会使本回合补投条目退化为裸 id 旧格式，下一边沿判据查
  * `id:epoch` 不命中 → 重复补投）；content 构造由主路径 notify() 内部完成
- *（deriveOutcome 单一权威兜底——补投不自行派生第二套文案）。
+ *（deriveSettlementOutcome 单一权威兜底——补投不自行派生第二套文案）。
  */
 function buildReconcileRedeliverPayload(record: ReconcileNotifyRecord): BgNotifyRecord {
   return {
@@ -624,7 +624,7 @@ export async function runNotifyReconcileMaintenance(deps: {
       deps.submitNotify(buildReconcileRedeliverPayload(record));
       result.redelivered.push(record.id);
       logger.debug("notify reconcile redelivered terminal notification via delivery port", {
-        detail: { reason: deps.reason, recordId: record.id, notifyId },
+        detail: { reason: deps.reason, subagentId: record.id, notifyId },
       });
     }
   } catch (err) {

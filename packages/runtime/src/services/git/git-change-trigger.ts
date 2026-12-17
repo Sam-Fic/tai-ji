@@ -18,8 +18,9 @@
  *
  * 节流（第二重有界）：leading 首变立即放行，2s 窗口只合并后续连发（窗口到点收尾执行一次，
  * 连发不延长窗口）——git switch 后徽章 2s 判据可达（首变不受窗口延迟）。
- * 「重扫 + 广播」由 deps.pushSessionList 一体承载（生产 = server.broadcastSessionList，
- * 内部即 listPersistedSessions——sessionMetaCache 命中态成本 = stat 一轮 + 门面同步内存读）。
+ * 「重扫 + 全表 diff flush」由 deps.flushSessionSummaries 一体承载（E 程序触发点 #10：
+ * 生产 = SessionSummaryPublisher.flushAll——逐会话 diff 无变化零帧；O(N) 读源
+ * listPersistedSessions，sessionMetaCache 命中态成本 = stat 一轮 + 门面同步内存读）。
  *
  * 🔒 三层架构：services 编排；观测器访问经结构化窄接口 GitObservationPort（GitStateService
  * 结构满足），广播经函数注入（组合根闭包），不 import infra / transport。
@@ -40,8 +41,12 @@ export interface GitObservationPort {
 
 export interface GitChangeTriggerDeps {
   observations: GitObservationPort
-  /** 重扫 session 列表并经既有 config.sessions 通道广播（生产 = server.broadcastSessionList）。 */
-  pushSessionList(): void
+  /**
+   * git 边沿摘要全表 diff flush（E 程序触发点 #10 + F12 简化裁定：git 边沿低频，
+   * O(N) 读 + 逐会话 diff，无变化零帧；不做逐会话精确定位）。生产 =
+   * SessionSummaryPublisher.flushAll。
+   */
+  flushSessionSummaries(): void
   /** 测试可注入短节流窗口（默认 2s）。 */
   throttleWindowMs?: number
 }
@@ -51,7 +56,7 @@ export type GitRefreshSource = 'watch' | 'fallback'
 
 export class GitChangeTrigger {
   private readonly observations: GitObservationPort
-  private readonly pushSessionList: () => void
+  private readonly flushSessionSummaries: () => void
   private readonly throttleWindowMs: number
   /** 上次放行时刻（leading 语义的窗口起点）。 */
   private lastPushAt = Number.NEGATIVE_INFINITY
@@ -69,7 +74,7 @@ export class GitChangeTrigger {
 
   constructor(deps: GitChangeTriggerDeps) {
     this.observations = deps.observations
-    this.pushSessionList = deps.pushSessionList
+    this.flushSessionSummaries = deps.flushSessionSummaries
     this.throttleWindowMs = deps.throttleWindowMs ?? BRANCH_PUSH_THROTTLE_MS
   }
 
@@ -82,7 +87,7 @@ export class GitChangeTrigger {
     for (const cwd of cwds) {
       if (this.refreshOne(cwd, source)) changed = true
     }
-    if (changed) this.requestPush()
+    if (changed) this.requestFlush()
   }
 
   /** dispose：撤销未放行的窗口收尾 timer（runtime shutdown 收尾）。 */
@@ -131,7 +136,7 @@ export class GitChangeTrigger {
    * 后续变化只在无 timer 时排一个「剩余窗口时长」的收尾 timer——到点合并执行一次，
    * 后续连发不重置不延长窗口。
    */
-  private requestPush(): void {
+  private requestFlush(): void {
     const remaining = this.throttleWindowMs - (Date.now() - this.lastPushAt)
     if (remaining <= 0) {
       this.fire()
@@ -148,7 +153,7 @@ export class GitChangeTrigger {
 
   private fire(): void {
     this.lastPushAt = Date.now()
-    this.pushSessionList()
+    this.flushSessionSummaries()
   }
 }
 

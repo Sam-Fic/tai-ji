@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workflow 分支拓扑 · 四方案对比</title>
+<style>
+:root{--bg:#242428;--surface:#18181b;--fg:#e6e6e6;--muted:#949494;--accent:#7fb89c;--success:#78a87e;--warn:#b79c54;--danger:#bf6b6b;--r:8px;--rl:12px}
+html,body,div,span,p,a,table,td,tr,h1,h2,h3,section,header,main,nav,button{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--fg)}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;padding:28px 34px 64px;min-width:1120px}
+button{font:inherit}
+.page{max-width:1380px;margin:0 auto}
+h1{font-size:22px;margin:0 0 8px}
+.sub{color:var(--muted);font-size:13px;line-height:1.75;margin:0 0 18px}
+.sub b{color:var(--accent)}
+.panel{background:var(--surface);border-radius:var(--rl);padding:16px 20px;margin:0 0 18px}
+.toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;position:sticky;top:0;z-index:20;background:var(--bg);padding:10px 0}
+.toolbar-label{color:var(--muted);font-size:12px;margin-right:4px}
+.tab,.stage,.case-link{border:1px solid rgba(148,148,148,.3);background:var(--surface);color:var(--fg);border-radius:7px;padding:7px 11px;cursor:pointer;text-decoration:none;font-size:12px}
+.tab:hover,.stage:hover,.case-link:hover{border-color:rgba(127,184,156,.55);color:var(--accent)}
+.tab.active,.stage.active{color:var(--accent);border-color:rgba(127,184,156,.65);background:rgba(127,184,156,.09)}
+.stage{margin-left:auto}
+.case-nav{display:flex;gap:7px;flex-wrap:wrap;margin-top:8px}
+.summary-title{color:var(--accent);font-weight:600;font-size:14px;margin:0 0 8px}
+.summary-text{font-size:12.5px;line-height:1.75;margin:0;color:var(--fg)}
+.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:12px}
+.metric{border:1px solid rgba(148,148,148,.18);border-radius:var(--r);padding:9px 11px}
+.metric-k{color:var(--muted);font-size:10.5px;margin-bottom:4px}
+.metric-v{font-size:12px;line-height:1.5}
+.legend{display:flex;gap:16px;align-items:center;flex-wrap:wrap;font-size:11.5px;color:var(--muted)}
+.legend-item{display:flex;align-items:center;gap:7px}
+.line-sample{width:38px;border-top:2px solid var(--accent)}
+.line-sample.candidate{border-top-color:var(--muted);border-top-style:dashed}
+.line-sample.inferred{border-top-color:var(--accent);border-top-style:dashed}
+.line-sample.structure{border-top-color:#6f6f74;border-top-style:dotted}
+.compare{width:100%;border-collapse:collapse;font-size:11.5px}
+.compare td,.compare th{border:1px solid rgba(148,148,148,.18);padding:7px 9px;text-align:left;vertical-align:top;line-height:1.5}
+.compare th{color:var(--accent);font-weight:600}
+.compare td:first-child{color:var(--muted);white-space:nowrap}
+.case{background:var(--surface);border-radius:var(--rl);padding:18px 20px;margin:0 0 22px;scroll-margin-top:118px}
+.case-head{display:flex;align-items:baseline;gap:10px;margin-bottom:5px}
+.case-no{color:var(--accent);font-size:13px;font-weight:600}
+.case h2{font-size:16px;margin:0}
+.case-source{color:var(--muted);font-size:12px;margin:0 0 12px;line-height:1.6}
+.case-limit{color:var(--warn);font-size:11.5px;margin:10px 0 0;line-height:1.6}
+.canvas{position:relative;overflow-x:auto;background:var(--bg);border-radius:var(--r);padding:14px}
+.topo{position:relative;margin:0 auto}
+.topo-svg{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
+.node{position:absolute;background:var(--surface);border:1px solid rgba(148,148,154,.24);border-radius:var(--r);padding:7px 9px;display:flex;flex-direction:column;gap:3px;min-width:0}
+.node.pending{border-color:rgba(148,148,154,.24);background:#1b1b1f}
+.node.done{border-color:rgba(120,168,126,.48)}
+.node.failed{border-color:rgba(191,107,107,.55)}
+.node.running{border-color:rgba(127,184,156,.65)}
+.node-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.node-title{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.node-status{font-size:9.5px;color:var(--success);border:1px solid rgba(120,168,126,.45);border-radius:5px;padding:0 5px;white-space:nowrap}
+.node-status.pending{color:var(--muted);border-color:rgba(148,148,148,.35)}
+.node-status.failed{color:var(--danger);border-color:rgba(191,107,107,.5)}
+.node-status.running{color:var(--accent);border-color:rgba(127,184,156,.5)}
+.node-meta,.node-phase{font-size:10px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.node-phase{color:var(--accent)}
+.lane{position:absolute;left:0;right:0;border-top:1px solid rgba(148,148,148,.16)}
+.lane-label{position:absolute;left:8px;top:-17px;color:var(--accent);font-size:10.5px;font-weight:600}
+.edge{fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.edge.observed,.edge.declared{stroke:var(--accent)}
+.edge.candidate{stroke:var(--muted);stroke-dasharray:5 4}
+.edge.inferred{stroke:var(--accent);stroke-dasharray:6 4}
+.edge.structure{stroke:#6f6f74;stroke-dasharray:2 4}
+.edge-label{font-size:10px;fill:var(--muted)}
+.edge-label.inferred{fill:var(--accent)}
+.junction{fill:var(--accent)}
+.junction.candidate{fill:var(--muted)}
+.case-foot{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.tag{font-size:10.5px;border:1px solid rgba(148,148,148,.28);border-radius:6px;padding:2px 7px;color:var(--muted)}
+.tag.good{color:var(--accent);border-color:rgba(127,184,156,.4)}
+.tag.warn{color:var(--warn);border-color:rgba(183,156,84,.45)}
+.note{font-size:11.5px;color:var(--muted);line-height:1.65;margin-top:10px}
+.note b{color:var(--fg)}
+.footer{color:var(--muted);font-size:11.5px;line-height:1.7;margin-top:24px}
+</style>
+</head>
+<body>
+<div class="page">
+<header>
+  <h1>Workflow 分支拓扑 · 四方案对比</h1>
+  <p class="sub">同一组五个 case、同一组节点与实例状态，只切换拓扑来源。先看<b>开跑前</b>，再切到<b>运行后</b>。灰色候选表示静态可能路径，绿色虚线表示运行推断，绿色实线表示声明或已有实例支撑的路径。所有方案都保留人类可读名称，不显示源码坐标或不可懂占位符。</p>
+</header>
+<div class="toolbar" id="scheme-tabs"><span class="toolbar-label">方案</span></div>
+<div class="toolbar"><span class="toolbar-label">阶段</span><div id="stage-tabs" style="display:contents"></div><button class="stage" id="stage-toggle">切换到运行后</button></div>
+<nav class="case-nav" id="case-nav"></nav>
+<section class="panel" id="scheme-summary"></section>
+<section class="panel">
+  <h3 class="summary-title">真实脚本静态命中基线（只读探针）</h3>
+  <p class="summary-text">RFL、dev-merge-gates、pr-lifecycle、merge 四份真实脚本的严格限域静态命中为 0 / 0 / 0 / 0。Case 37、38、50 使用真实脚本的并发、helper 或跨轮形态，静态方案必须显示「静态不可识别 → 回退」。Case 42、43 是合成顶层 if/else 简单脚本正例，只用于演示静态候选与未走臂，不代表真实重型脚本获得静态命中。</p>
+</section>
+<section class="panel">
+  <div class="legend">
+    <span class="legend-item"><span class="line-sample"></span>声明 / 已走</span>
+    <span class="legend-item"><span class="line-sample candidate"></span>静态 / 声明候选，未证明执行</span>
+    <span class="legend-item"><span class="line-sample inferred"></span>运行推断，不等于 await 证明</span>
+    <span class="legend-item"><span class="line-sample structure"></span>线性结构回退</span>
+  </div>
+</section>
+<main id="cases"></main>
+<section class="panel">
+  <h3 class="summary-title">选型时必须同时读的代价</h3>
+  <table class="compare">
+    <tr><th>方案</th><th>开跑前</th><th>运行后</th><th>架构与迁移成本</th><th>不能隐瞒的限制</th></tr>
+    <tr><td>(i) 限域静态</td><td>识别区即出完整分叉</td><td>实例只负责高亮，不补静态盲区</td><td>只扩骨架与派生层，无执行引擎改动</td><td>四份真实重型脚本严格限域命中全为 0；37/38/50 只能回退</td></tr>
+    <tr><td>(ii) 运行推断</td><td>只能保留现有线性骨架</td><td>可补并发、汇流与跨泳道边</td><td>无新事件，只增折叠 seq 与纯推断函数</td><td>时序不是 await 证明，未走臂不可见，顺序启动可能呈链</td></tr>
+    <tr><td>(iii) 显式原语</td><td>完整且精确</td><td>完整且精确</td><td>沙箱、两类 journal 事件、IPC、reduce、zcode 与脚本迁移</td><td>视觉最好但成本最高；并发上下文还需验证 Bun 等价性</td></tr>
+    <tr><td>(iv) 混合</td><td>静态候选 + 盲区线性回退</td><td>静态高亮 + 推断补边</td><td>不改执行语义，不增 journal 事件</td><td>必须永久区分候选与推断，不能把所有边都画成确定事实</td></tr>
+  </table>
+</section>
+<p class="footer">宿主推荐方案 (iv)，待用户审看本页后在四个方案中定案。本页不提供虚假的统一答案：显式原语确实最精确，纯静态确实最省运行成本，纯动态确实最少改源码；混合方案的推荐依据是本次同时要求低开销、开跑前有图和真实资产可补盲。几何风格沿用现有画布 demo 的轴对齐折线、三档端口、泳道与汇流表达。</p>
+</div>
+<script>
+const SCHEMES = [
+  {id:'static',tab:'(i) 限域静态',title:'方案 (i) · 受限静态分叉识别',text:'只识别 phase 函数体顶层 if/else 的直接 agent 派发臂与紧邻汇合点。开跑前最完整，但 helper、循环内层和跨 occurrence 关系会漏报。',engine:'执行引擎：不改',cost:'成本：一次 acorn 遍历，线性区域与边',pre:'识别区显示候选分支，盲区回退线性结构',post:'有实例的静态臂变实线，未走臂仍保留候选'},
+  {id:'runtime',tab:'(ii) 运行推断',title:'方案 (ii) · 运行态实例流推断',text:'仅根据 journal 的 started/settled 顺序、phase occurrence 与 callSiteId 推断前沿边。零额外静态分析，但不能把时序当成 await 证明。',engine:'执行引擎：不改，仅折叠事件 seq',cost:'成本：每事件处理当前已定前沿',pre:'零事件时没有推断图，只能显示原线性结构',post:'显示实际可推断路径，未走臂没有运行边'},
+  {id:'declared',tab:'(iii) 显式原语',title:'方案 (iii) · 脚本显式 branch 声明',text:'脚本作者声明分支作用域，引擎记录进入与退出。五个 case 都最精确，但需要沙箱、journal、IPC、zcode 与脚本迁移。',engine:'执行引擎：改，且需双平台对等实现',cost:'成本：每区域两条事件，加并发上下文',pre:'声明图完整，候选与汇合都准确',post:'实际臂精确，不依赖时序猜测'},
+  {id:'hybrid',tab:'(iv) 混合 · 宿主推荐',title:'方案 (iv) · 静态候选 + 实例高亮 + 动态补边',text:'识别区用静态候选，I10 绑定实例高亮已走臂，静态盲区由 journal 推断补边。无新执行事件，也不要求迁移脚本。',engine:'执行引擎：不改',cost:'成本：一次 AST + 前沿增量',pre:'识别区先画候选，case 50 等盲区诚实回退',post:'跨泳道等盲区得到补边，推断始终以虚线区分'}
+]
+const N = (id,title,x,y,phase,cycle,status,meta) => ({id,title,x,y,w:156,h:66,phase,cycle,status,meta})
+const E = (from,to,fromPort,toPort,via,label) => ({from,to,fromPort:fromPort||'mid',toPort:toPort||'mid',via:via||0,label:label||''})
+const CASES = [
+  {
+    id:'37',title:'并发扇出：Review 计划点后两路审查',source:'真实 RFL failFastAgent 组展开：Promise.all 并发扇出，非 if/else；严格限域静态命中 0',
+    width:700,height:320,
+    nodes:[N('plan','review-plan',90,82,'Review · Cycle 1',1,'done','计划与范围已就绪'),N('business','business-logic',430,48,'Review · Cycle 1',1,'done','业务审查实例'),N('test','test-architecture',430,174,'Review · Cycle 1',1,'done','测试审查实例')],
+    activeNodeIds:['plan','business','test'],
+    staticEdges:[],
+    declaredEdges:[E('plan','business','upper','upper',340,'并发声明一'),E('plan','test','lower','lower',360,'并发声明二')],
+    fallbackEdges:[E('plan','business','mid','mid',0,'结构顺序'),E('business','test','mid','mid',520,'结构顺序')],
+    runtimeEdges:[E('plan','business','upper','upper',340,'并发前驱'),E('plan','test','lower','lower',360,'并发前驱')],
+    limit:'静态不可识别 → 回退线性骨架：这是 Promise.all 并发扇出，不是 if/else。混合运行后以绿色虚线推断两路；顺序启动仍可能退化为链。'
+  },
+  {
+    id:'38',title:'并发扇出后汇聚：两个 reviewer 进入聚合裁决',source:'真实 dev-merge-gates 组展开：Promise.all 并发扇出 / 扇入，非 if/else；严格限域静态命中 0',
+    width:700,height:320,
+    nodes:[N('code','reviewer-code-r1',90,48,'branch-review · Cycle 1',1,'done','代码维度已落定'),N('test','reviewer-test-r1',90,174,'branch-review · Cycle 1',1,'done','测试维度已落定'),N('aggregate','dmg-aggregator-r1',430,110,'聚合裁决 · Cycle 1',1,'done','等待两路后发起')],
+    activeNodeIds:['code','test','aggregate'],
+    staticEdges:[],
+    declaredEdges:[E('code','aggregate','mid','upper',340,'代码维声明'),E('test','aggregate','mid','lower',360,'测试维声明')],
+    fallbackEdges:[E('code','test','mid','mid',230,'结构顺序'),E('test','aggregate','mid','mid',520,'结构顺序')],
+    runtimeEdges:[E('code','aggregate','mid','upper',340,'共同落定前沿'),E('test','aggregate','mid','lower',360,'共同落定前沿')],
+    limit:'静态不可识别 → 回退线性骨架：这是并发组展开，不是 if/else。运行推断能看见共同落定前沿，但独立晚启动与真正 join 在 journal 上可能同形。'
+  },
+  {
+    id:'42',title:'简单脚本菱形：质量门单臂执行后进入审查',source:'合成顶层 if/else 简单脚本静态正例：quality-gates → 修复 / changeset → branch-review；不冒充真实脚本命中',
+    width:960,height:360,
+    nodes:[N('gate','quality-gates',60,112,'gates · Cycle 1',1,'done','质量门结果'),N('fix','dmg-smoke-fix-r1',350,48,'gates · Cycle 1',1,'done','失败路径 · R1'),N('changeset','changeset-draft',350,194,'gates · Cycle 1',1,'done','门通过后的另一臂'),N('review','branch-review',680,112,'branch-review · Cycle 1',1,'done','共同后继')],
+    activeNodeIds:['gate','fix','review'],
+    staticEdges:[E('gate','fix','upper','upper',250,'门失败'),E('gate','changeset','lower','lower',270,'门通过'),E('fix','review','mid','upper',570,'修复完成'),E('changeset','review','mid','lower',590,'前置完成')],
+    declaredEdges:[E('gate','fix','upper','upper',250,'门失败声明'),E('gate','changeset','lower','lower',270,'门通过声明'),E('fix','review','mid','upper',570,'修复完成声明'),E('changeset','review','mid','lower',590,'前置完成声明')],
+    fallbackEdges:[E('gate','fix','mid','mid',0,'结构顺序'),E('fix','changeset','mid','mid',510,'结构顺序'),E('changeset','review','mid','mid',0,'结构顺序')],
+    runtimeEdges:[E('gate','fix','upper','upper',250,'失败臂已走'),E('fix','review','mid','upper',570,'失败臂汇聚')],
+    limit:'理想简单脚本用于验证静态候选：本次只走修复臂，changeset 两臂边保持灰色虚线候选、节点标未执行；纯动态无法恢复该未走臂。'
+  },
+  {
+    id:'43',title:'简单脚本连续菱形：聚合重试与环境修复路径',source:'合成顶层 if/else 简单脚本静态正例：两个连续菱形；不声明任何真实重型脚本静态命中',
+    width:1260,height:390,
+    nodes:[N('aggregate','aggregate',40,122,'Aggregate · Cycle 1',1,'done','首次聚合'),N('retry','aggregate-retry',280,48,'Aggregate · Cycle 1',1,'done','无效返回路径'),N('valid','aggregate-valid',280,210,'Aggregate · Cycle 1',1,'done','未走的有效返回臂'),N('fix','fix-dispatch',520,122,'Fix · Cycle 1',1,'done','第一汇聚与第二分叉'),N('env','commit-env-fix',760,48,'Fix · Cycle 1',1,'done','环境恢复'),N('content','commit-content-fix',760,210,'Fix · Cycle 1',1,'done','未走的内容补修臂'),N('verify','verify-build',1040,122,'Fix · Cycle 1',1,'done','最终汇聚')],
+    activeNodeIds:['aggregate','retry','fix','env','verify'],
+    staticEdges:[E('aggregate','retry','upper','upper',190,'校验失败'),E('aggregate','valid','lower','lower',210,'校验通过'),E('retry','fix','mid','upper',440,'重试后汇聚'),E('valid','fix','mid','lower',460,'直接汇聚'),E('fix','env','upper','upper',690,'环境问题'),E('fix','content','lower','lower',710,'内容问题'),E('env','verify','mid','upper',930,'环境恢复完成'),E('content','verify','mid','lower',950,'内容修复完成')],
+    declaredEdges:[E('aggregate','retry','upper','upper',190,'校验失败声明'),E('aggregate','valid','lower','lower',210,'校验通过声明'),E('retry','fix','mid','upper',440,'重试汇聚声明'),E('valid','fix','mid','lower',460,'直接汇聚声明'),E('fix','env','upper','upper',690,'环境问题声明'),E('fix','content','lower','lower',710,'内容问题声明'),E('env','verify','mid','upper',930,'环境汇聚声明'),E('content','verify','mid','lower',950,'内容汇聚声明')],
+    fallbackEdges:[E('aggregate','retry','mid','mid',0,'结构顺序'),E('retry','valid','mid','mid',420,'结构顺序'),E('valid','fix','mid','mid',0,'结构顺序'),E('fix','env','mid','mid',0,'结构顺序'),E('env','content','mid','mid',900,'结构顺序'),E('content','verify','mid','mid',0,'结构顺序')],
+    runtimeEdges:[E('aggregate','retry','upper','upper',190,'重试已走'),E('retry','fix','mid','upper',440,'重试汇聚'),E('fix','env','upper','upper',690,'环境路径已走'),E('env','verify','mid','upper',930,'环境汇聚')],
+    limit:'理想简单脚本用于验证连续候选区域：本次只走重试与环境两臂，其余四条边保留灰色候选；fix-dispatch 复用同一卡，实例仍先由 I10 绑定。'
+  },
+  {
+    id:'50',title:'两个 Cycle 的三个前驱跨泳道汇聚',source:'真实 RFL 多轮 helper / 跨 occurrence 形态：严格限域静态命中 0，不虚构跨轮静态边',
+    width:820,height:540,
+    nodes:[N('r1','reviewer-1',70,64,'Review · Cycle 1',1,'done','第一轮审查一'),N('r2','reviewer-2',70,176,'Review · Cycle 1',1,'done','第一轮审查二'),N('retry','aggregate-retry',70,360,'Aggregate · Cycle 2',2,'done','第二轮重试'),N('merge','final-fix',480,198,'Fix · 跨轮汇聚',2,'done','最终修复提交')],
+    activeNodeIds:['r1','r2','retry','merge'],
+    staticEdges:[],
+    declaredEdges:[E('r1','merge','mid','upper',350,'第一轮前驱声明一'),E('r2','merge','mid','mid',370,'第一轮前驱声明二'),E('retry','merge','mid','lower',330,'跨轮前驱声明三')],
+    fallbackEdges:[E('r1','r2','mid','mid',210,'结构顺序'),E('r2','retry','mid','mid',260,'跨轮结构'),E('retry','merge','mid','mid',0,'结构顺序')],
+    runtimeEdges:[E('r1','merge','mid','upper',350,'跨轮推断一'),E('r2','merge','mid','mid',370,'跨轮推断二'),E('retry','merge','mid','lower',330,'跨轮推断三')],
+    limit:'静态不可识别 → 回退线性骨架：三个跨泳道前驱都超出限域静态区域；混合运行后补三条绿色虚线，显式声明才能开跑前即精确画出。'
+  }
+]
+let activeScheme = 'hybrid'
+let activeStage = 'pre'
+const svgNS = 'http://www.w3.org/2000/svg'
+const byId = id => document.getElementById(id)
+const schemeOf = () => SCHEMES.find(s => s.id === activeScheme)
+const pairKey = e => e.from + '→' + e.to
+const portOffset = (height,port) => port === 'upper' ? Math.round(height / 4) : port === 'lower' ? height - Math.round(height / 4) : Math.round(height / 2)
+function make(tag,className,text){const el=document.createElement(tag);if(className)el.className=className;if(text!==undefined)el.textContent=text;return el}
+function makeSvg(tag,attrs){const el=document.createElementNS(svgNS,tag);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));return el}
+function withKind(edges,kind){return edges.map(e => ({...e,kind}))}
+function edgesFor(c){
+  const runtimePairs = new Set(c.runtimeEdges.map(pairKey))
+  const declaredEdges = c.declaredEdges || c.staticEdges
+  if(activeScheme === 'runtime') return activeStage === 'pre' ? withKind(c.fallbackEdges,'structure') : withKind(c.runtimeEdges,'inferred')
+  if(activeScheme === 'declared'){
+    return declaredEdges.map(e => ({...e,kind:activeStage === 'post' && runtimePairs.has(pairKey(e)) ? 'declared' : 'candidate'}))
+  }
+  const base = c.staticEdges.map(e => ({...e,kind:activeStage === 'post' && runtimePairs.has(pairKey(e)) ? 'observed' : 'candidate'}))
+  const structure = c.staticEdges.length > 0 ? (c.staticFallback || []) : c.fallbackEdges
+  if(activeScheme === 'static' || activeStage === 'pre') return base.concat(withKind(structure,'structure'))
+  if(c.staticEdges.length === 0) return withKind(c.runtimeEdges,'inferred')
+  const existing = new Set(base.map(pairKey))
+  const extras = c.runtimeEdges.filter(e => !existing.has(pairKey(e)))
+  return base.concat(withKind(structure,'structure'),withKind(extras,'inferred'))
+}
+function pathFor(e,nodes){
+  const a = nodes.find(n => n.id === e.from)
+  const b = nodes.find(n => n.id === e.to)
+  const sameColumn = a.x === b.x
+  const sx = a.x + a.w
+  const tx = sameColumn ? b.x + b.w : b.x
+  const sy = a.y + portOffset(a.h,e.fromPort)
+  const ty = b.y + portOffset(b.h,e.toPort)
+  const via = e.via || Math.round((sx + tx) / 2)
+  return {d:'M' + sx + ',' + sy + ' H' + via + ' V' + ty + ' H' + tx,via,sy,ty}
+}
+function renderCase(c){
+  const section = make('section','case')
+  section.id = 'case-' + c.id
+  const head = make('div','case-head')
+  head.append(make('span','case-no','CASE ' + c.id),make('h2','',c.title))
+  section.append(head,make('p','case-source',c.source))
+  const scroll = make('div','canvas')
+  const topo = make('div','topo')
+  topo.style.width = c.width + 'px'
+  topo.style.height = c.height + 'px'
+  const svg = makeSvg('svg',{class:'topo-svg',width:c.width,height:c.height,viewBox:'0 0 ' + c.width + ' ' + c.height})
+  const edges = edgesFor(c)
+  for(const edge of edges){
+    const p = pathFor(edge,c.nodes)
+    svg.append(makeSvg('path',{d:p.d,class:'edge ' + edge.kind}))
+    if(edge.label){
+      const dot = makeSvg('circle',{cx:p.via,cy:p.sy,r:3.2,class:'junction ' + edge.kind})
+      svg.append(dot)
+      const text = makeSvg('text',{x:p.via + 7,y:Math.max(14,p.sy - 8),class:'edge-label ' + edge.kind})
+      text.textContent = edge.label
+      svg.append(text)
+    }
+  }
+  topo.append(svg)
+  if(c.id === '50'){
+    for(const lane of [{y:30,label:'Cycle 1'},{y:320,label:'Cycle 2'}]){
+      const line = make('div','lane')
+      line.style.top = lane.y + 'px'
+      const label = make('span','lane-label',lane.label)
+      line.append(label)
+      topo.append(line)
+    }
+  }
+  const activeNodes = new Set(c.activeNodeIds || c.nodes.map(n => n.id))
+  for(const n of c.nodes){
+    const executed = activeStage === 'post' && activeNodes.has(n.id)
+    const status = executed ? n.status : 'pending'
+    const statusText = status === 'pending' ? (activeStage === 'pre' ? '待触发' : '未执行') : status === 'done' ? '完成' : status === 'failed' ? '失败' : '运行中'
+    const meta = status === 'pending' ? (activeStage === 'pre' ? '静态骨架 · 待触发' : '未执行 · 本次无实例') : n.meta
+    const card = make('div','node ' + status)
+    card.style.left = n.x + 'px'
+    card.style.top = n.y + 'px'
+    card.style.width = n.w + 'px'
+    card.style.height = n.h + 'px'
+    const head = make('div','node-head')
+    head.append(make('span','node-title',n.title),make('span','node-status ' + status,statusText))
+    card.append(head,make('span','node-phase',n.phase),make('span','node-meta',meta))
+    topo.append(card)
+  }
+  scroll.append(topo)
+  section.append(scroll)
+  section.append(make('p','case-limit',c.limit))
+  const tags = make('div','case-foot')
+  const kinds = new Set(edges.map(e => e.kind))
+  if(kinds.has('observed')) tags.append(make('span','tag good','含已走边'))
+  if(kinds.has('declared')) tags.append(make('span','tag good','显式声明'))
+  if(kinds.has('candidate')) tags.append(make('span','tag','含未走候选'))
+  if(kinds.has('inferred')) tags.append(make('span','tag warn','含运行推断'))
+  if(kinds.has('structure')) tags.append(make('span','tag warn','含线性回退'))
+  section.append(tags)
+  return section
+}
+function renderSummary(){
+  const s = schemeOf()
+  const root = byId('scheme-summary')
+  root.replaceChildren()
+  root.append(make('h2','summary-title',s.title),make('p','summary-text',s.text))
+  const metrics = make('div','metrics')
+  for(const [k,v] of [['架构',s.engine],['性能',s.cost],['开跑前',s.pre],['运行后',s.post]]){
+    const item = make('div','metric')
+    item.append(make('div','metric-k',k),make('div','metric-v',v))
+    metrics.append(item)
+  }
+  root.append(metrics)
+}
+function render(){
+  document.querySelectorAll('.tab').forEach(btn => btn.classList.toggle('active',btn.dataset.scheme === activeScheme))
+  byId('stage-toggle').textContent = activeStage === 'pre' ? '切换到运行后' : '切换到开跑前'
+  byId('stage-toggle').classList.toggle('active',activeStage === 'post')
+  renderSummary()
+  const root = byId('cases')
+  root.replaceChildren(...CASES.map(renderCase))
+}
+function init(){
+  const tabs = byId('scheme-tabs')
+  for(const s of SCHEMES){
+    const btn = make('button','tab',s.tab)
+    btn.dataset.scheme = s.id
+    btn.addEventListener('click',() => {activeScheme = s.id;render()})
+    tabs.append(btn)
+  }
+  const nav = byId('case-nav')
+  for(const c of CASES){
+    const link = make('a','case-link','CASE ' + c.id)
+    link.href = '#case-' + c.id
+    nav.append(link)
+  }
+  byId('stage-toggle').addEventListener('click',() => {activeStage = activeStage === 'pre' ? 'post' : 'pre';render()})
+  render()
+}
+init()
+</script>
+</body>
+</html>

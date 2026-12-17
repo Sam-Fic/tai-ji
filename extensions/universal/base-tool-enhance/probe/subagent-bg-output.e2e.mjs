@@ -53,7 +53,6 @@ try {
 		dataDir: root.dataDir,
 		sessionId: SESSION_ID,
 		timeoutSec: undefined,
-		maxConcurrent: 8,
 	});
 	if (!task.ok) throw new Error(`spawnBackgroundTask failed: ${task.error}`);
 	const { taskId, pid } = task.task;

@@ -21,6 +21,8 @@ import find from './en-US/find'
 import subagent from './en-US/subagent'
 import archive from './en-US/archive'
 import piSetup from './en-US/piSetup'
+import dirBrowser from './en-US/dirBrowser'
+import remoteMode from './en-US/remoteMode'
 
 export default {
   common,
@@ -55,4 +57,6 @@ export default {
   pluginProvider,
   find,
   piSetup,
+  dirBrowser,
+  remoteMode,
 }

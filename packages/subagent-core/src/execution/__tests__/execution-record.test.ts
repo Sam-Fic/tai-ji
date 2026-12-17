@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   completeLegacyClosed,
   computeElapsedSeconds,
-  createRecord,
+  createSubagentSession,
   extractLabelFromArgs,
   getAllToolCalls,
   getCurrentActivity,
@@ -14,15 +14,15 @@ import {
   isLegacyClosedSettled,
   markReconstructedStatus,
   resurrectClosed,
-  deriveOutcome,
-  projectOutcome,
+  deriveSettlementOutcome,
+  projectSettlementOutcome,
   project,
   snapshot,
   trySettleLegacyClosed,
   updateFromEvent,
 } from "../persistence/execution-record.ts";
-import type { AgentResult, RecordExecutionState } from "../domain/record-model.ts";
-import type { SubagentRecord, Turn } from "../assembly/types.ts";
+import type { SubagentSessionResult, SubagentSession } from "../domain/record-model.ts";
+import type { SubagentRecordView, Turn } from "../assembly/types.ts";
 // [v1 兼容层删除] v1 全量快照写点（toSubagentRecordEntry）已整体删除——现行主 session
 // 条目契约 = 「注册 + 终态两条小条目」（record-entry.ts v2），终局域（engine/engineHandle）
 // 的条目载体 = 终态条目，测试播种经 helpers/v2-record-entry.ts。
@@ -36,7 +36,7 @@ function emptyTurn(): Turn {
   return { text: "", thinking: "", toolCalls: [], usageDelta: undefined, closed: false, closedTs: undefined };
 }
 
-function makeRecord(over: Partial<RecordExecutionState> = {}): RecordExecutionState {
+function makeRecord(over: Partial<SubagentSession> = {}): SubagentSession {
   return {
     id: "test-1",
     agent: "worker",
@@ -47,9 +47,9 @@ function makeRecord(over: Partial<RecordExecutionState> = {}): RecordExecutionSt
     depth: 0,
     thinkingLevel: undefined,
     mode: "background",
-    task: "test task",
+    taskPrompt: "test task",
     startedAt: 1000,
-    status: "running",
+    executionPhase: "running",
     turns: [emptyTurn()],
     turnCount: 0,
     totalTokens: 0,
@@ -63,7 +63,7 @@ function makeRecord(over: Partial<RecordExecutionState> = {}): RecordExecutionSt
   };
 }
 
-const SAMPLE_RESULT: AgentResult = {
+const SAMPLE_RESULT: SubagentSessionResult = {
   text: "done",
   turns: 1,
   durationMs: 500,
@@ -73,17 +73,17 @@ const SAMPLE_RESULT: AgentResult = {
 };
 
 // ============================================================
-// createRecord
+// createSubagentSession
 // ============================================================
-describe("createRecord", () => {
+describe("createSubagentSession", () => {
   it("creates a record with identity fields frozen and defaults", () => {
-    const r = createRecord("r1", {
+    const r = createSubagentSession("r1", {
       agent: "reviewer",
       model: "m1",
       thinkingLevel: "high",
       mode: "background",
       slug: "t",
-      task: "review PR",
+      taskPrompt: "review PR",
       startedAt: 2000,
     });
     expect(r.id).toBe("r1");
@@ -91,11 +91,11 @@ describe("createRecord", () => {
     expect(r.model).toBe("m1");
     expect(r.thinkingLevel).toBe("high");
     expect(r.mode).toBe("background");
-    expect(r.task).toBe("review PR");
+    expect(r.taskPrompt).toBe("review PR");
     expect(r.startedAt).toBe(2000);
 
     // defaults——turns[] 初始化为 [空 turn]，turnCount=0
-    expect(r.status).toBe("running");
+    expect(r.executionPhase).toBe("running");
     expect(r.turns).toHaveLength(1);
     expect(r.turns[0]).toMatchObject({ text: "", thinking: "", toolCalls: [], closed: false });
     expect(r.turnCount).toBe(0);
@@ -109,22 +109,22 @@ describe("createRecord", () => {
 
   it("stores controller when provided (background)", () => {
     const controller = new AbortController();
-    const r = createRecord("r1", {
-      agent: "w", model: "m", mode: "background", slug: "t", task: "t", startedAt: 0, controller,
+    const r = createSubagentSession("r1", {
+      agent: "w", model: "m", mode: "background", slug: "t", taskPrompt: "t", startedAt: 0, controller,
     });
     expect(r.controller).toBe(controller);
   });
 
   it("stores rootSessionId when provided", () => {
-    const r = createRecord("r1", {
-      agent: "w", model: "m", mode: "background", slug: "t", task: "t", startedAt: 0, rootSessionId: "sess-A",
+    const r = createSubagentSession("r1", {
+      agent: "w", model: "m", mode: "background", slug: "t", taskPrompt: "t", startedAt: 0, rootSessionId: "sess-A",
     });
     expect(r.rootSessionId).toBe("sess-A");
   });
 
   it("defaults rootSessionId to undefined when omitted", () => {
-    const r = createRecord("r1", {
-      agent: "w", model: "m", mode: "background", slug: "t", task: "t", startedAt: 0,
+    const r = createSubagentSession("r1", {
+      agent: "w", model: "m", mode: "background", slug: "t", taskPrompt: "t", startedAt: 0,
     });
     expect(r.rootSessionId).toBeUndefined();
   });
@@ -515,7 +515,7 @@ describe("getEventLog", () => {
 // ============================================================
 describe("getCurrentActivity", () => {
   it("returns undefined when status is not running", () => {
-    const r = makeRecord({ status: "idle" });
+    const r = makeRecord({ executionPhase: "idle" });
     expect(getCurrentActivity(r)).toBeUndefined();
   });
 
@@ -692,88 +692,90 @@ describe("getTotalUsage", () => {
 // ============================================================
 describe("trySettleLegacyClosed", () => {
   it("returns true and sets status when settling from running", () => {
-    const r = makeRecord({ status: "running" });
+    const r = makeRecord({ executionPhase: "running" });
     expect(trySettleLegacyClosed(r)).toBe(true);
-    expect(r.status).toBe("idle");
+    expect(r.executionPhase).toBe("idle");
   });
 
   it("returns false when already legacy-closed settled", () => {
-    const r = makeRecord({ status: "idle" });
+    const r = makeRecord({ executionPhase: "idle" });
     expect(trySettleLegacyClosed(r)).toBe(false);
-    expect(r.status).toBe("idle");
+    expect(r.executionPhase).toBe("idle");
   });
 
   it("returns false when already legacy-closed settled (cancelled reason)", () => {
-    const r = makeRecord({ status: "idle", closedReason: "cancelled" });
+    const r = makeRecord({ executionPhase: "idle", closedReason: "cancelled" });
     expect(trySettleLegacyClosed(r)).toBe(false);
   });
 
   it("returns false when already legacy-closed settled (gc reason)", () => {
-    const r = makeRecord({ status: "idle", closedReason: "gc" });
+    const r = makeRecord({ executionPhase: "idle", closedReason: "gc" });
     expect(trySettleLegacyClosed(r)).toBe(false);
   });
 
   it("first settle wins in concurrent race (running → legacy closed is one-way)", () => {
-    const r = makeRecord({ status: "running" });
+    const r = makeRecord({ executionPhase: "running" });
     expect(trySettleLegacyClosed(r)).toBe(true);
     expect(trySettleLegacyClosed(r)).toBe(false);
-    expect(r.status).toBe("idle");
+    expect(r.executionPhase).toBe("idle");
   });
 
   it("legacy closed 收尾写入 closedReason（显式值与缺省 gc）", () => {
-    const explicit = makeRecord({ status: "running" });
+    const explicit = makeRecord({ executionPhase: "running" });
     expect(trySettleLegacyClosed(explicit, "cancelled")).toBe(true);
-    expect(explicit.status).toBe("idle");
+    expect(explicit.executionPhase).toBe("idle");
     expect(explicit.closedReason).toBe("cancelled");
 
-    const defaulted = makeRecord({ status: "running" });
+    const defaulted = makeRecord({ executionPhase: "running" });
     expect(trySettleLegacyClosed(defaulted)).toBe(true);
     expect(defaulted.closedReason).toBe("gc");
   });
 
   it("CAS 拒绝后 closedReason 不被覆盖（首次终态 reason 保持）", () => {
-    const r = makeRecord({ status: "running" });
+    const r = makeRecord({ executionPhase: "running" });
     trySettleLegacyClosed(r, "cancelled");
     expect(trySettleLegacyClosed(r, "gc")).toBe(false);
-    expect(r.status).toBe("idle");
+    expect(r.executionPhase).toBe("idle");
     expect(r.closedReason).toBe("cancelled");
   });
 
   it("running 入态时 resurrectClosed 防御性 no-op（终态回边仅限 closed）", () => {
-    const r = makeRecord({ status: "running" });
+    const r = makeRecord({ executionPhase: "running" });
     expect(resurrectClosed(r)).toBe(false);
-    expect(r.status).toBe("running");
+    expect(r.executionPhase).toBe("running");
   });
 });
 
 describe("markReconstructedStatus", () => {
+  // [B5 泛词消歧] 本原语消费 rebuild 侧 view 词汇（SubagentRecordView.status 冻结键），
+  // fixtures 用 view 形状而非内存 record。
   it("directly sets status without CAS check", () => {
-    const r = makeRecord({ status: "running" });
+    const r = { status: "running" as const };
     markReconstructedStatus(r, "idle");
     expect(r.status).toBe("idle");
   });
 
   it("can overwrite terminal status (bypass CAS)", () => {
     // 重建场景：旧 record 可能已有终态，重建时需要直接覆盖
-    const r = makeRecord({ status: "idle" });
+    const r = { status: "idle" as const };
     markReconstructedStatus(r, "idle");
     expect(r.status).toBe("idle");
   });
 
   it("can overwrite running status", () => {
-    const r = makeRecord({ status: "running" });
+    const r = { status: "running" as const };
     markReconstructedStatus(r, "idle");
     expect(r.status).toBe("idle");
   });
 
   it("can set closed on running record", () => {
-    const r = makeRecord({ status: "running" });
+    const r = { status: "running" as const };
     markReconstructedStatus(r, "idle");
     expect(r.status).toBe("idle");
   });
 
   it("can re-set closed on closed record (reconstruction override)", () => {
-    const r = makeRecord({ status: "idle" });
+    const r = { status: "idle" as const };
     markReconstructedStatus(r, "idle");
     expect(r.status).toBe("idle");
   });
@@ -785,9 +787,9 @@ describe("markReconstructedStatus", () => {
 describe("completeLegacyClosed", () => {
   it("writes outcome fields without resetting turnCount/totalTokens", () => {
     const r = makeRecord({ turnCount: 5, totalTokens: 42 });
-    r.status = "idle";
+    r.executionPhase = "idle";
     completeLegacyClosed(r, SAMPLE_RESULT);
-    expect(r.status).toBe("idle");
+    expect(r.executionPhase).toBe("idle");
     expect(r.endedAt).toBeTypeOf("number");
     expect(r.agentResult).toBe(SAMPLE_RESULT);
     expect(r.result).toBe("done");
@@ -798,8 +800,8 @@ describe("completeLegacyClosed", () => {
 
   it("stores error from result", () => {
     const r = makeRecord();
-    r.status = "idle";
-    const failedResult: AgentResult = { ...SAMPLE_RESULT, success: false, error: "oops" };
+    r.executionPhase = "idle";
+    const failedResult: SubagentSessionResult = { ...SAMPLE_RESULT, success: false, error: "oops" };
     completeLegacyClosed(r, failedResult);
     expect(r.error).toBe("oops");
   });
@@ -808,48 +810,48 @@ describe("completeLegacyClosed", () => {
 
   it("[U3] 唯一写入点冻结 outcome：completed / failed / cancelled", () => {
     const ok = makeRecord();
-    ok.status = "idle";
+    ok.executionPhase = "idle";
     completeLegacyClosed(ok, SAMPLE_RESULT, "gc");
-    expect(ok.outcome).toBe("completed");
+    expect(ok.settlementOutcome).toBe("completed");
     expect(ok.closedReason).toBe("gc");
 
     const failed = makeRecord();
-    failed.status = "idle";
-    const failedResult: AgentResult = { ...SAMPLE_RESULT, success: false, error: "oops" };
+    failed.executionPhase = "idle";
+    const failedResult: SubagentSessionResult = { ...SAMPLE_RESULT, success: false, error: "oops" };
     completeLegacyClosed(failed, failedResult, "gc");
-    expect(failed.outcome).toBe("failed");
+    expect(failed.settlementOutcome).toBe("failed");
 
     // 取消优先于 error（abort 合成 result 可能携带 error，取消语义优先）
     const cancelled = makeRecord();
-    cancelled.status = "idle";
+    cancelled.executionPhase = "idle";
     completeLegacyClosed(
       cancelled,
       { ...SAMPLE_RESULT, success: false, error: "aborted by user" },
       "cancelled",
     );
-    expect(cancelled.outcome).toBe("cancelled");
+    expect(cancelled.settlementOutcome).toBe("cancelled");
   });
 
   it("[U3][D6 显式取舍] parent-shutdown 合成关闭（error='closed due to ...'）→ outcome 'failed'", () => {
     // disposeAllRecords 合成 result 恒写 success:false + error:"closed due to ${reason}"
     // ——语义为「父进程关闭时子 agent 未完成即失败」，选定行为而非疏漏。
     const r = makeRecord();
-    r.status = "idle";
+    r.executionPhase = "idle";
     completeLegacyClosed(
       r,
       { ...SAMPLE_RESULT, success: false, error: "closed due to parent-shutdown" },
       "parent-shutdown",
     );
-    expect(r.outcome).toBe("failed");
+    expect(r.settlementOutcome).toBe("failed");
   });
 
   it("[U3] patchFile 语义不变：completeLegacyClosed 不触碰 patchFile/result，仅新增 outcome", () => {
     const r = makeRecord({ patchFile: "/tmp/patches/sa-x.patch" });
-    r.status = "idle";
+    r.executionPhase = "idle";
     completeLegacyClosed(r, SAMPLE_RESULT, "gc");
     expect(r.patchFile).toBe("/tmp/patches/sa-x.patch");
     expect(r.result).toBe("done");
-    expect(r.outcome).toBe("completed");
+    expect(r.settlementOutcome).toBe("completed");
   });
 });
 
@@ -859,80 +861,80 @@ describe("completeLegacyClosed", () => {
 describe("isLegacyClosedSettled（桥接判据单一谓词）", () => {
   it("命中：idle ∧ closedReason 有值（旧 closed 终态遗留——D7 例外族/v1 数据）", () => {
     const r = makeRecord({ closedReason: "gc" });
-    r.status = "idle";
+    r.executionPhase = "idle";
     expect(isLegacyClosedSettled(r)).toBe(true);
     expect(isLegacyClosedSettled({ status: "idle", closedReason: "cancelled" })).toBe(true);
   });
 
-  it("不命中：running（活跃）/ 回合之间 idle 无 closedReason（markSettled 新侧语义——非终态）", () => {
+  it("不命中：running（活跃）/ 回合之间 idle 无 closedReason（settleSession 新侧语义——非终态）", () => {
     expect(isLegacyClosedSettled(makeRecord())).toBe(false);
     const roundIdle = makeRecord();
-    roundIdle.status = "idle";
+    roundIdle.executionPhase = "idle";
     roundIdle.closedReason = undefined;
     expect(isLegacyClosedSettled(roundIdle)).toBe(false);
   });
 
-  it("结构子集入参：SubagentRecord（磁盘派生视图）与 entry 快照形态同式判定（9 处读点统一消费）", () => {
+  it("结构子集入参：SubagentRecordView（磁盘派生视图）与 entry 快照形态同式判定（9 处读点统一消费）", () => {
     const disk = { status: "idle" as const, closedReason: "user-close" as const };
     expect(isLegacyClosedSettled(disk)).toBe(true);
     expect(isLegacyClosedSettled({ status: "running" as const, closedReason: undefined })).toBe(false);
   });
 
-  it("与 projectOutcome 联动：谓词不命中 → outcome 不派生（undefined）", () => {
+  it("与 projectSettlementOutcome 联动：谓词不命中 → outcome 不派生（undefined）", () => {
     const roundIdle = makeRecord();
-    roundIdle.status = "idle";
+    roundIdle.executionPhase = "idle";
     roundIdle.closedReason = undefined;
-    expect(projectOutcome(roundIdle)).toBeUndefined();
+    expect(projectSettlementOutcome(roundIdle)).toBeUndefined();
   });
 });
 
 // ============================================================
-// deriveOutcome / projectOutcome（U3 C-outcome 单一权威派生）
+// deriveSettlementOutcome / projectSettlementOutcome（U3 C-outcome 单一权威派生）
 // ============================================================
-describe("deriveOutcome（单一权威终态派生）", () => {
+describe("deriveSettlementOutcome（单一权威终态派生）", () => {
   it("completed：closed + 无 error（gc / user-close 正常完成）", () => {
-    expect(deriveOutcome("gc", undefined)).toBe("completed");
-    expect(deriveOutcome("user-close", undefined)).toBe("completed");
+    expect(deriveSettlementOutcome("gc", undefined)).toBe("completed");
+    expect(deriveSettlementOutcome("user-close", undefined)).toBe("completed");
   });
 
   it("failed：closed + error 非空（gc 失败）", () => {
-    expect(deriveOutcome("gc", "spawn EPIPE")).toBe("failed");
+    expect(deriveSettlementOutcome("gc", "spawn EPIPE")).toBe("failed");
   });
 
   it("failed：parent-shutdown/parent-fork/parent-new 合成关闭（D6 显式取舍，勿改 cancelled）", () => {
-    expect(deriveOutcome("parent-shutdown", "closed due to parent-shutdown")).toBe("failed");
-    expect(deriveOutcome("parent-fork", "closed due to parent-fork")).toBe("failed");
-    expect(deriveOutcome("parent-new", "closed due to parent-new")).toBe("failed");
+    expect(deriveSettlementOutcome("parent-shutdown", "closed due to parent-shutdown")).toBe("failed");
+    expect(deriveSettlementOutcome("parent-fork", "closed due to parent-fork")).toBe("failed");
+    expect(deriveSettlementOutcome("parent-new", "closed due to parent-new")).toBe("failed");
   });
 
   it("cancelled：取消优先于 error（abort 合成 result 可能带 error）", () => {
-    expect(deriveOutcome("cancelled", undefined)).toBe("cancelled");
-    expect(deriveOutcome("cancelled", "aborted by user")).toBe("cancelled");
+    expect(deriveSettlementOutcome("cancelled", undefined)).toBe("cancelled");
+    expect(deriveSettlementOutcome("cancelled", "aborted by user")).toBe("cancelled");
   });
 
   it("空串 error 不构成 failed（与旧三处同构的 `record.error &&` truthy 判定逐字对齐）", () => {
-    expect(deriveOutcome("gc", "")).toBe("completed");
+    expect(deriveSettlementOutcome("gc", "")).toBe("completed");
   });
 });
 
-describe("projectOutcome（派生视图唯一出口）", () => {
+describe("projectSettlementOutcome（派生视图唯一出口）", () => {
   it("running → undefined（终态语义不适用活跃态；即使误带 outcome 也拦截）", () => {
-    expect(projectOutcome({ status: "running" })).toBeUndefined();
-    expect(projectOutcome({ status: "running", outcome: "completed" })).toBeUndefined();
+    expect(projectSettlementOutcome({ status: "running" })).toBeUndefined();
+    expect(projectSettlementOutcome({ status: "running", outcome: "completed" })).toBeUndefined();
   });
 
   it("closed + 一等 outcome → 直读透传", () => {
-    expect(projectOutcome({ status: "idle", closedReason: "gc", outcome: "failed" })).toBe("failed");
-    expect(projectOutcome({ status: "idle", closedReason: "gc", outcome: "cancelled" })).toBe("cancelled");
+    expect(projectSettlementOutcome({ status: "idle", closedReason: "gc", outcome: "failed" })).toBe("failed");
+    expect(projectSettlementOutcome({ status: "idle", closedReason: "gc", outcome: "cancelled" })).toBe("cancelled");
   });
 
-  it("closed + 无 outcome（存量/重建 record）→ deriveOutcome(closedReason, error) 兜底", () => {
-    expect(projectOutcome({ status: "idle", closedReason: "gc", error: "boom" })).toBe("failed");
-    expect(projectOutcome({ status: "idle", closedReason: "cancelled" })).toBe("cancelled");
-    expect(projectOutcome({ status: "idle", closedReason: "gc" })).toBe("completed");
+  it("closed + 无 outcome（存量/重建 record）→ deriveSettlementOutcome(closedReason, error) 兜底", () => {
+    expect(projectSettlementOutcome({ status: "idle", closedReason: "gc", error: "boom" })).toBe("failed");
+    expect(projectSettlementOutcome({ status: "idle", closedReason: "cancelled" })).toBe("cancelled");
+    expect(projectSettlementOutcome({ status: "idle", closedReason: "gc" })).toBe("completed");
     // 连 closedReason/error 都缺失的最旧存量：兜底为 completed（与旧 closedReason??'gc'
     // 兜底显示语义一致）
-    expect(projectOutcome({ status: "idle", closedReason: "gc" })).toBe("completed");
+    expect(projectSettlementOutcome({ status: "idle", closedReason: "gc" })).toBe("completed");
   });
 });
 
@@ -964,7 +966,7 @@ describe("projections", () => {
     });
 
     it("currentActivity is undefined when status is not running", () => {
-      const r = makeRecord({ status: "idle" });
+      const r = makeRecord({ executionPhase: "idle" });
       expect(project(r).currentActivity).toBeUndefined();
     });
 
@@ -977,11 +979,11 @@ describe("projections", () => {
     });
 
     it("[U3] project 派生视图携带 outcome：一等字段直读 / 存量兜底 / running undefined", () => {
-      const done = makeRecord({ status: "idle", outcome: "completed", closedReason: "gc" });
+      const done = makeRecord({ executionPhase: "idle", settlementOutcome: "completed", closedReason: "gc" });
       expect(project(done).outcome).toBe("completed");
-      const legacy = makeRecord({ status: "idle", closedReason: "gc", error: "boom" });
+      const legacy = makeRecord({ executionPhase: "idle", closedReason: "gc", error: "boom" });
       expect(project(legacy).outcome).toBe("failed");
-      expect(project(makeRecord({ status: "running" })).outcome).toBeUndefined();
+      expect(project(makeRecord({ executionPhase: "running" })).outcome).toBeUndefined();
     });
 
     it("sessionFile is undefined when record.sessionFile unset", () => {
@@ -1019,7 +1021,7 @@ describe("projections", () => {
 
   describe("snapshot", () => {
     it("returns a readonly snapshot with identity + status fields", () => {
-      const r = makeRecord({ turnCount: 2, status: "idle", endedAt: 5000, result: "ok" });
+      const r = makeRecord({ turnCount: 2, executionPhase: "idle", endedAt: 5000, result: "ok" });
       const s = snapshot(r);
       expect(s.id).toBe("test-1");
       expect(s.agent).toBe("worker");
@@ -1130,10 +1132,10 @@ describe("computeElapsedSeconds", () => {
 // 索引弹尾必须与旧实现「倒序全扫找最后一个 running 同名」语义等价：
 // 同名并发 toolCall 的 tool_end 交错到达时按 LIFO 配对，配对结果写回正确槽位。
 describe("tool_end running index [perf]", () => {
-  const start = (record: RecordExecutionState, name: string, args: Record<string, unknown> = {}) =>
+  const start = (record: SubagentSession, name: string, args: Record<string, unknown> = {}) =>
     updateFromEvent(record, { type: "tool_start", toolName: name, args });
 
-  const end = (record: RecordExecutionState, name: string, result: string) =>
+  const end = (record: SubagentSession, name: string, result: string) =>
     updateFromEvent(record, { type: "tool_end", toolName: name, result: { content: [result] }, isError: false });
 
   it("同名并发两个 toolCall：tool_end LIFO 配对，结果写回各自槽位", () => {
@@ -1179,13 +1181,13 @@ describe("tool_end running index [perf]", () => {
 // P4 引擎留痕字段（engine，D9①）
 // ============================================================
 
-describe("createRecord 引擎留痕字段（P4）", () => {
+describe("createSubagentSession 引擎留痕字段（P4）", () => {
   it("identity 带 engine 时进 record，JSON 序列化保留（持久化语义）", () => {
-    const record = createRecord("sa-engine-1", {
+    const record = createSubagentSession("sa-engine-1", {
       agent: "reviewer",
       model: "p/m",
       mode: "background",
-      task: "t",
+      taskPrompt: "t",
       slug: "s",
       startedAt: 1,
       engine: "pi",
@@ -1196,11 +1198,11 @@ describe("createRecord 引擎留痕字段（P4）", () => {
   });
 
   it("不传时 engine 缺省（存量 record 消费方零影响——序列化后无键产生）", () => {
-    const record = createRecord("sa-engine-2", {
+    const record = createSubagentSession("sa-engine-2", {
       agent: "worker",
       model: "p/m",
       mode: "background",
-      task: "t",
+      taskPrompt: "t",
       slug: "s",
       startedAt: 1,
     });
@@ -1209,8 +1211,8 @@ describe("createRecord 引擎留痕字段（P4）", () => {
     expect("engine" in serialized).toBe(false);
   });
 
-  it("SubagentRecord → v2 终态条目派生视图保留 engine（record-entry 持久化链）", () => {
-    const base: SubagentRecord = {
+  it("SubagentRecordView → v2 终态条目派生视图保留 engine（record-entry 持久化链）", () => {
+    const base: SubagentRecordView = {
       id: "sa-engine-3",
       agent: "reviewer",
       task: "t",
@@ -1252,8 +1254,8 @@ describe("addUsage 分支语义（message_end 累积路径）", () => {
 // ============================================================
 // U1 engine 字段 entry 往返（engineHandle 贯通；v2 终态条目载体）
 // ============================================================
-describe("SubagentRecord ↔ subagent-record v2 终态条目往返（U1 engineHandle）", () => {
-  const base: SubagentRecord = {
+describe("SubagentRecordView ↔ subagent-record v2 终态条目往返（U1 engineHandle）", () => {
+  const base: SubagentRecordView = {
     id: "sa-engine-4",
     agent: "reviewer",
     task: "t",

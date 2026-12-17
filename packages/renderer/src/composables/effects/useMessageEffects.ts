@@ -31,6 +31,7 @@ import { handleCompletion } from '@/composables/effects/useCompletionNotify'
 import { consumeForcedExit } from '@/composables/effects/forced-exit-marks'
 import { configureChatNoticeText, createLifecycleEffects } from '@taiji/core'
 import type { LifecycleEffects, InboundEffects } from '@taiji/core'
+import { getViewedVids } from '@taiji/core/domain/drawer'
 import { subagentVirtualId } from '@taiji/shared'
 import type { PiEntry, PiToolCallEntryForm, ServerMessageMap, SubagentRecord } from '@taiji/shared'
 import { ensureStreamSubscription } from '@/composables/features/chat/useChat'
@@ -209,8 +210,15 @@ function handleSubagents(sessionId: string, subagents: SubagentRecord[]): void {
  * virtualId 经 shared 工厂构造（INVAR-1.1），写入 chatStore 虚拟分区（store 不互 import：
  * 本层是既有跨 store 协调层，同 handleSessionExited 先例）。
  *
+ * [frontend-incremental F9/缺陷 B 懒建虚拟分区门] 仅「drawer 正在查看该子代理」
+ * （getViewedVids 成员，panel 枚举豁免源）或「分区已存在」（查看中关闭后再到达的帧继续
+ * 灌流）才调 applySubagentEntries 灌消息体；后台未开 drawer 不建分区不灌消息体——
+ * 旧形态后台子代理的 entry 帧把全部分区（12-10 实测 p=159）无界灌驻内存。
+ * 驱逐/上限封顶归 chat LRU（core evictIfNeeded），本门只保证「不必要不建」。
+ *
  * [quota-call-refresh §G2] 并行调 monitor 引擎路径计数入口：归属 = 帧 `model`（孙进程
- * 自报生效模型，禁归因到主 agent 当前模型——裁决③），计数与阈值判定全在 monitor 内部。
+ * 自报生效模型，禁归因到主 agent 当前模型——裁决③），计数与阈值判定全在 monitor 内部；
+ * 恒调用不受懒建门影响（quota 计数与消息分区无关）。
  */
 function handleSubagentEntries(
   sessionId: string,
@@ -222,7 +230,12 @@ function handleSubagentEntries(
   // W4a 键统一：帧 sessionId（bus 路由键）对 btw 线就是 pi 真实会话 id——旧「vid 先
   // extract 再入键」翻译层删除，直接传参（设计 §3.3.6 迁移表；工厂对冒号中段 fail-fast，
   // pi id 恒过）。
-  useChatStore().applySubagentEntries(subagentVirtualId(sessionId, subagentId), entries)
+  const chat = useChatStore()
+  const vid = subagentVirtualId(sessionId, subagentId)
+  // 懒建门（F9/缺陷 B）：查看中或分区已存在才灌；quota 计数恒调
+  if (getViewedVids().has(vid) || chat.messages.has(vid)) {
+    chat.applySubagentEntries(vid, entries)
+  }
   monitor.recordEngineCall(sessionId, subagentId, model, entries)
 }
 

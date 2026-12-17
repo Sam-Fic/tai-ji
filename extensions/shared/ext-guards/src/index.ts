@@ -12,7 +12,7 @@
 // extension 引入即用，防线不再散落各包内联。
 
 /** 一次执行的结果记录：只缓存成功结果；失败（同步抛错 / Promise rejection）不缓存，下次调用可重试。 */
-interface ExecutionRecord {
+interface GuardExecutionRecord {
 	readonly value: unknown;
 }
 
@@ -20,7 +20,7 @@ interface ExecutionRecord {
 // 二调持久——pi extension 缓存按 cwd 失效时 factory 重跑，但 jiti/Node 模块缓存同图
 // 共享、模块 top-level 不重执行（handler 累积注册正是同一机制的另一面），故 Map 在
 // 二调之间存活，去重成立。
-const executions = new Map<string, ExecutionRecord>();
+const executions = new Map<string, GuardExecutionRecord>();
 
 /**
  * 进程内按 key 去重地执行 fn：同一 key 至多执行一次**成功**，后续调用重放首次成功结果。

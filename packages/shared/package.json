@@ -34,10 +34,6 @@
       "types": "./src/paths.ts",
       "import": "./src/paths.ts"
     },
-    "./execution": {
-      "types": "./src/execution/index.ts",
-      "import": "./src/execution/index.ts"
-    },
     "./session-store-paths": {
       "types": "./src/session-store-paths.ts",
       "import": "./src/session-store-paths.ts"
@@ -61,10 +57,6 @@
     "./plugin-capability-map": {
       "types": "./src/plugin-capability-map.ts",
       "import": "./src/plugin-capability-map.ts"
-    },
-    "./workflow-dag": {
-      "types": "./src/workflow-dag.ts",
-      "import": "./src/workflow-dag.ts"
     },
     "./tailwind-preset": {
       "types": "./src/tailwind-preset.ts",

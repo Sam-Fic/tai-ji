@@ -195,10 +195,12 @@ describe('truncateToolOutputBatchCached（产物复用，applySubagentEntries �
     const cache = new WeakMap<Message, Message>()
 
     const first = truncateToolOutputBatchCached([bigMsg, smallMsg], cache)
-    // 基线对照：同输入走既有 truncateToolOutputBatch(浅拷贝 map) 链路
+    // 基线对照：同输入走既有 truncateToolOutputBatch(浅拷贝 map) 链路（截断产物逐值一致）
     const baseline = truncateToolOutputBatch([bigMsg, smallMsg].map((m) => ({ ...m })))
     expect(first.map((m) => m.toolCalls![0]!.output)).toEqual(baseline.map((m) => m.toolCalls![0]!.output))
-    expect(first[1]).not.toBe(smallMsg) // 未命中消息仍是浅拷贝新对象（形态对齐既有链路）
+    // [frontend-incremental E17 修订] 无需截断的消息直接返回原引用（去除无条件浅拷贝）——
+    // 引用恒等链路（TurnRenderCache / streamViewItems / virtua 短路）的构造性前提
+    expect(first[1]).toBe(smallMsg)
     expect(first[0]!.toolCalls![0]!.output!.endsWith(TRUNCATION_MARKER)).toBe(true)
 
     // 二次派生视图（同引用输入 = reducer 未变更的历史消息）：复用产物，逐值且逐引用一致

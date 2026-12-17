@@ -18,7 +18,7 @@ import * as path from "node:path";
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "./integration-gate.local.ts";
 import { describe, expect, it, vi } from "vitest";
 
-import type { AgentCallOpts, EngineRunResult, RunContext } from "../port-types.ts";
+import type { AgentCallOpts, EngineRunResult, EngineRunContext } from "../port-types.ts";
 import { ZCODE_APPSERVER_GOLDEN } from "../golden-sample.ts";
 import { extractResumeHistory, extractResumeTotalTokens, type ResumedHistoryTurn } from "../session-channel.ts";
 import { buildResumeInjectionSegment, buildResumeUnavailableNoticeSegment } from "../zcode-engine.ts";
@@ -130,7 +130,7 @@ function makeResumeTask(): AgentCallOpts {
   return { prompt: "我刚才告诉你的暗号是什么？", description: "s", model: `${PROVIDER}/m1`, cwd: path.join(tmpRootDir(), "ws") };
 }
 
-function resumeCtx(): RunContext {
+function resumeCtx(): EngineRunContext {
   return {
     taskId: "sa-resume",
     resume: {
@@ -143,7 +143,7 @@ function resumeCtx(): RunContext {
 }
 
 /** 指定 dbPath 的锚（白名单检查用例：非集合内路径 → 非法 zcode 锚）。 */
-function resumeCtxWithDbPath(dbPath: string): RunContext {
+function resumeCtxWithDbPath(dbPath: string): EngineRunContext {
   return {
     taskId: "sa-resume",
     resume: {
@@ -383,7 +383,7 @@ function createCount(stateFile: string): number {
   return sentMethods(stateFile).filter((m) => m === "session/create").length;
 }
 
-function makeRetryCtx(overrides?: Partial<RunContext>): RunContext {
+function makeRetryCtx(overrides?: Partial<EngineRunContext>): EngineRunContext {
   return { taskId: "sa-retry", ...overrides };
 }
 

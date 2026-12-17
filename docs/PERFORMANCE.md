@@ -17,7 +17,7 @@
 | 7 | chat messages 必须 shallowRef + 不可变替换（新对象 → 新数组 → Map.set），禁止 mutate 字段、禁止改回 reactive 深解包 | 深响应式代理曾致 70-500MB 内存压力；这是性能决策不是风格偏好——WeakMap 引用恒等 memo（§3）也依赖它成立 | taste-lint / CR checklist；ADR-0039 / ADR-0041 | chat store.ts + mutations.ts 写 helper 单点 |
 | 8 | per-session 状态必须走 `useSessionScopedState` Map 分区 + `updateFor(capturedSid)`；禁止实例级 session 状态与 watch(sessionId) 手动清空 | watch 清理派脆弱（切 session 忘清空 = 泄漏）；结构性消除切换竞态 | taste-lint `no-instance-level-session-state`（error 级）+ census 快照门禁（`scripts/check-session-scoped-state-census.mjs`）；ADR-0049 | use-session-scoped-state.ts |
 | 9 | 动画 keyframes 只在全局 style.css 定义一次，组件经 animation-name 引用；组件私有动画必须带前缀 | scoped 内定义会被编译器哈希改名而失效；防重复定义 | `scripts/check-animation-source-guards.mjs`（keyframes 存在性）+ `check_css_tokens.py` 全局动画原语白名单 | style.css 动画 keyframes SSOT 注记 |
-| 10 | 消息流渲染载体 = virtua `<Virtualizer>`；virtua 是唯一 scrollTop owner，禁止直操作 `el.scrollTop` | 视口外轮次根本不挂载；自研虚拟滚动方案已反转废弃（ADR-0045） | MessageStream wire 测试 + `_virtua-mock-helper.ts`；STANDARDS §3.2 | MessageStream.vue 载体注记 |
+| 10 | 消息流渲染载体 = virtua `<Virtualizer>`；滚动跟随唯一入口 = useVirtuaFollow，其内允许 DOM 真值直写回底与 1px 自愈位移（白名单 = `scripts/check-scroll-follow.mjs` 检查 3）；白名单外禁止直操作 `el.scrollTop` | 视口外轮次根本不挂载；自研虚拟滚动方案已反转废弃（ADR-0045，被 virtua 取代）；外部 scrollTop 写由 virtua scroll 监听吸收，单一 owner 由唯一入口承载 | `scripts/check-scroll-follow.mjs`（检查 1/2/3）；MessageStream wire 测试 + `_virtua-mock-helper.ts`；STANDARDS §3.2 | MessageStream.vue 载体注记 |
 
 ## §2 动画与 GPU 规则（裁决明确，防线为静态断言抽查）
 
@@ -26,8 +26,8 @@
 | 1 | backdrop-filter 是成本放大器：全屏 / 大面 blur 退役；EdgeFade 降为单层 4px 全高（`gpu-decision.md` §3.3 单层无条件裁决，取代早期「两层 + 条件触发」方案）；新 UI 头行禁渐变 / 模糊 / backdrop 底 | 干净环境 blur 占 GPU 主线程 ~26%；叠加动画 / 滚动时每帧合成重做 N 次 backdrop 采样 |
 | 2 | 动画只动可合成属性（transform / opacity）；box-shadow 脉冲、height 过渡等不可合成动画禁用；确需保留的不可合成动画必须 `steps()` 量化（先例：text-sweep steps(6)） | box-shadow 每帧重绘；字形扫光无法提层，60fps → steps(8) 掉 2/3 是唯一低风险手段 |
 | 3 | 状态点脉动用 `pulse-dot`（opacity，可合成）；`pulse-accent`（box-shadow 扩散涟漪）已退役并从 keyframes SSOT 删除（2026-11，消费方归零） | box-shadow 逐帧重绘；opacity 由合成器承担 |
-| 4 | 滚动跟随禁止恒等 scroll 写：距底 ≤1px 跳过 `scrollToIndex`（判据只读 virtua store 属性，零 DOM 几何读） | 已贴底时目标被 clamp 成恒等写仍走 Blink scroll 更新路径；真机流式窗 3018 次写 85.7% 属此类，守卫后 DOM 写 −83% |
-| 5 | scroll / IO 回调零几何读：离顶判定走贴顶哨兵 IntersectionObserver，禁止在 scroll 回调读 `scrollTop` 等几何量 | DOM 刚被写脏时读几何触发强制同步布局（EdgeFade.sync 0.546s → 归零） |
+| 4 | 滚动跟随禁止恒等 scroll 写：主路径（scrollEl 注入）按 DOM gap = `scrollHeight − scrollTop − clientHeight` ≤1px 跳过；兑底路径（scrollEl 未注入）按 virtua store 属性判据（含 endOffset + S 残留补偿） | 已贴底时目标被 clamp 成恒等写仍走 Blink scroll 更新路径；真机流式窗 3018 次写 85.7% 属此类，守卫后 DOM 写 −83%；真实底部判据需要 DOM 真值（virtua 缓存有 S 残留/估算偏差/占位冻结三类失真） |
+| 5 | scroll / IO 回调零几何读——例外：useVirtuaFollow 白名单内的回底判据与自愈（读 scrollHeight/scrollTop 写入，真实底部判据需要 DOM 真值；真机实测无强制布局回归）；离顶判定等其余判据保持零几何读（离顶判定仍走贴顶哨兵 IntersectionObserver） | DOM 刚被写脏时读几何触发强制同步布局（EdgeFade.sync 0.546s → 归零） |
 | 6 | wheel / touch 监听必须 passive（`@wheel.passive`） | 滚动路径不让浏览器等待 preventDefault 判定 |
 | 7 | 减少动效双通道同语义：OS `prefers-reduced-motion` + 应用内开关（`<html data-reduce-motion>`，SSOT = SystemSettings.reduceMotion），均为「瞬切终态」 | 「跑长任务时风扇狂转」是性能诉求，OS 通道覆盖不了应用内降级口；两块声明逐字同步有守卫 |
 

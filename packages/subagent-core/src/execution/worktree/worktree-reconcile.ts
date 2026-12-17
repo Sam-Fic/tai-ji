@@ -33,7 +33,7 @@ const logger = getLogger("subagents");
 /** tmpdir 下的 worktree 根目录（与 create() 的路径拼装同源）。 */
 const WORKTREE_TMP_ROOT = "pi-subagents";
 
-/** 分支名前缀（create() 生成 `pi-sub-<recordId>`）。 */
+/** 分支名前缀（create() 生成 `pi-sub-<subagentId>`）。 */
 const BRANCH_PREFIX = "pi-sub-";
 
 /**
@@ -53,7 +53,7 @@ export const RECONCILE_SKIP_ESCALATION_CYCLES = 4;
 interface PhysicalWorktree {
   /** encodeCwd(mainCwd) 段名（checkout 路径中间层）。 */
   readonly enc: string;
-  /** 分支名（checkout 目录名，= pi-sub-<recordId>）。 */
+  /** 分支名（checkout 目录名，= pi-sub-<subagentId>）。 */
   readonly branch: string;
   /** checkout 绝对路径。 */
   readonly checkout: string;

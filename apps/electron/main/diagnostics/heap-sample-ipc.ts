@@ -16,7 +16,7 @@
  * payload，运行时再校验，类型不作信任依据；日志通道自身故障不得放大为 main 崩溃
  * 或 invoke rejection 风暴）。注册范式 = logs/log-retention-ipc.ts（幂等 registered 标志）。
  */
-import { ipcMain } from 'electron'
+import { app, ipcMain, webContents } from 'electron'
 import type { IpcMainInvokeEvent } from 'electron'
 import type { RendererHeapSample } from '@taiji/shared'
 import { DIAGNOSTICS_HEAP_SAMPLE } from '@taiji/shared'
@@ -49,10 +49,16 @@ export function registerHeapSampleHandler(): void {
 /**
  * 处理一拍堆采样：校验 → 登记（registry）→ mainLogger 落盘。任何输入/环境异常不外抛。
  *
- * @param event invoke 事件（webContents id 取 event.sender.id 权威值，不信任自报）
+ * main 侧同步追加观测维度（frontend-incremental F11/Stage 3）：renderer OS PID 对应的
+ * workingSetSizeKB（app.getAppMetrics 匹配）与 main 自身 process.memoryUsage()
+ * （mainRssBytes / mainHeapUsedBytes）——`performance.memory` 的 20 分钟缓存/桶化读数
+ * 由此与真实水位对拍。读取失败静默省略（守零抛错契约）。
+ *
+ * @param event invoke 事件（webContents id 取 event.sender.id 权威值，不信任自报；
+ *              OS pid 经 event.sender.getOSProcessId 主通道，webContents.fromId 同名读口兑底）
  * @param payload renderer 上报（不可信输入，运行时再校验）
  */
-export function handleHeapSampleReport(event: { sender?: { id?: unknown } } | undefined, payload: unknown): void {
+export function handleHeapSampleReport(event: HeapSampleEventLike, payload: unknown): void {
   try {
     if (!isHeapSamplePayload(payload)) return
     const webContentsId = typeof event?.sender?.id === 'number' ? event.sender.id : -1
@@ -60,22 +66,121 @@ export function handleHeapSampleReport(event: { sender?: { id?: unknown } } | un
       noteRendererHeapSample(webContentsId, payload)
       if (payload.activeSessionId) noteRendererSessionId(webContentsId, payload.activeSessionId)
     }
+    const workingSetSizeKB = readRendererWorkingSetKB(event)
+    const mainMemory = readMainMemoryFields()
     mainLogger.info('[heap-sample] renderer heap snapshot at event boundary', {
       webContentsId,
       trigger: payload.trigger,
       at: payload.at,
-      ...(payload.usedJSHeapSize !== undefined ? { usedJSHeapSize: payload.usedJSHeapSize } : {}),
-      ...(payload.jsHeapSizeLimit !== undefined ? { jsHeapSizeLimit: payload.jsHeapSizeLimit } : {}),
-      ...(payload.totalJSHeapSize !== undefined ? { totalJSHeapSize: payload.totalJSHeapSize } : {}),
-      ...(payload.activeSessionId ? { sessionId: payload.activeSessionId } : {}),
-      ...(payload.sessionCount !== undefined ? { sessionCount: payload.sessionCount } : {}),
-      ...(payload.partitionCount !== undefined ? { partitionCount: payload.partitionCount } : {}),
-      ...(payload.hydratedCount !== undefined ? { hydratedCount: payload.hydratedCount } : {}),
-      ...(payload.messageEntryCounts ? { messageEntryCounts: payload.messageEntryCounts } : {}),
+      ...buildHeapPrimaryLogFields(payload),
+      ...buildHeapDerivedCountLogFields(payload),
+      ...(workingSetSizeKB !== undefined ? { workingSetSizeKB } : {}),
+      ...(mainMemory.mainRssBytes !== undefined ? { mainRssBytes: mainMemory.mainRssBytes } : {}),
+      ...(mainMemory.mainHeapUsedBytes !== undefined ? { mainHeapUsedBytes: mainMemory.mainHeapUsedBytes } : {}),
     })
   // eslint-disable-next-line taste/no-silent-catch -- 诊断通道自身故障不得外抛成 invoke rejection（对齐 renderer-log-handler 容错契约）
   } catch {
     // no-op
+  }
+}
+
+/** 堆水位主字段组（在场才写：undefined = 合法缺席，「不知道 ≠ 没打点」）。 */
+function buildHeapPrimaryLogFields(payload: RendererHeapSample): Record<string, unknown> {
+  return {
+    ...(payload.usedJSHeapSize !== undefined ? { usedJSHeapSize: payload.usedJSHeapSize } : {}),
+    ...(payload.jsHeapSizeLimit !== undefined ? { jsHeapSizeLimit: payload.jsHeapSizeLimit } : {}),
+    ...(payload.totalJSHeapSize !== undefined ? { totalJSHeapSize: payload.totalJSHeapSize } : {}),
+    ...(payload.activeSessionId ? { sessionId: payload.activeSessionId } : {}),
+    ...(payload.sessionCount !== undefined ? { sessionCount: payload.sessionCount } : {}),
+    ...(payload.partitionCount !== undefined ? { partitionCount: payload.partitionCount } : {}),
+    ...(payload.hydratedCount !== undefined ? { hydratedCount: payload.hydratedCount } : {}),
+    ...(payload.messageEntryCounts ? { messageEntryCounts: payload.messageEntryCounts } : {}),
+  }
+}
+
+/** F11/Stage 3 细分计数字段组（在场才写）。 */
+function buildHeapDerivedCountLogFields(payload: RendererHeapSample): Record<string, unknown> {
+  return {
+    ...(payload.mainPartitionCount !== undefined ? { mainPartitionCount: payload.mainPartitionCount } : {}),
+    ...(payload.virtualPartitionCount !== undefined ? { virtualPartitionCount: payload.virtualPartitionCount } : {}),
+    ...(payload.foldStateCount !== undefined ? { foldStateCount: payload.foldStateCount } : {}),
+    ...(payload.entryStateCount !== undefined ? { entryStateCount: payload.entryStateCount } : {}),
+    ...(payload.lruTrackedCount !== undefined ? { lruTrackedCount: payload.lruTrackedCount } : {}),
+    ...(payload.totalMessages !== undefined ? { totalMessages: payload.totalMessages } : {}),
+  }
+}
+
+// ── main 侧观测维度采集（F11/Stage 3）──────────────────────────────────
+// 全部字段级 try/catch + 在场才写：app/AppMetrics/process.memoryUsage 任一缺席或
+// 失败只影响对应字段（「不知道 ≠ 没打点」），不反灌诊断通道。
+
+/** invoke 事件结构面（IpcMainInvokeEvent 的子集；WebContents 的 getOSProcessId 读口）。 */
+type HeapSampleSenderLike = {
+  id?: unknown
+  getOSProcessId?: unknown
+}
+
+export type HeapSampleEventLike = { sender?: HeapSampleSenderLike } | undefined
+
+function isOsPid(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0
+}
+
+/** renderer OS pid：event.sender.getOSProcessId 主通道；webContents.fromId 同名读口兑底（缺席/失败 undefined）。 */
+function readSenderOsPid(event: HeapSampleEventLike): number | undefined {
+  const viaSender = event?.sender?.getOSProcessId
+  if (typeof viaSender === 'function') {
+    const pid = (viaSender as () => unknown).call(event?.sender) as unknown
+    if (isOsPid(pid)) return pid
+  }
+  try {
+    const id = event?.sender?.id
+    if (typeof id === 'number' && id >= 0 && typeof webContents?.fromId === 'function') {
+      const wc: unknown = webContents.fromId(id)
+      const viaWc = (wc as { getOSProcessId?: unknown } | undefined)?.getOSProcessId
+      if (typeof viaWc === 'function') {
+        const pid = (viaWc as () => unknown).call(wc) as unknown
+        if (isOsPid(pid)) return pid
+      }
+    }
+  } catch {
+    return undefined
+  }
+  return undefined
+}
+
+/**
+ * renderer 进程真实工作集（KB）：app.getAppMetrics() 按 renderer OS pid 匹配
+ * memory.workingSetSize。app / AppMetrics / pid 任一缺席或不匹配静默省略。
+ */
+function readRendererWorkingSetKB(event: HeapSampleEventLike): number | undefined {
+  try {
+    const pid = readSenderOsPid(event)
+    if (pid === undefined) return undefined
+    const metrics: unknown = typeof app?.getAppMetrics === 'function' ? app.getAppMetrics() : undefined
+    if (!Array.isArray(metrics)) return undefined
+    for (const entry of metrics) {
+      if (typeof entry !== 'object' || entry === null) continue
+      const metric = entry as { pid?: unknown; memory?: unknown }
+      if (metric.pid !== pid) continue
+      const memory = metric.memory as { workingSetSize?: unknown } | undefined
+      if (memory && typeof memory.workingSetSize === 'number' && Number.isFinite(memory.workingSetSize)) {
+        return memory.workingSetSize
+      }
+    }
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** main 自身内存水位（bytes）；process.memoryUsage 失败整段省略。 */
+function readMainMemoryFields(): { mainRssBytes?: number; mainHeapUsedBytes?: number } {
+  try {
+    const mem = process.memoryUsage()
+    return { mainRssBytes: mem.rss, mainHeapUsedBytes: mem.heapUsed }
+  } catch {
+    return {}
   }
 }
 
@@ -118,6 +223,19 @@ function isHeapSamplePayload(v: unknown): v is RendererHeapSample {
   if (!allFiniteNumbersWhenPresent(p, ['usedJSHeapSize', 'totalJSHeapSize', 'jsHeapSizeLimit'])) return false
   if (p.activeSessionId !== undefined && !isNonEmptyStringWithin(p.activeSessionId, MAX_STRING_FIELD_LENGTH)) return false
   if (!allFiniteNumbersWhenPresent(p, ['sessionCount', 'partitionCount', 'hydratedCount', 'lruMaxSessions'])) return false
+  // 细分计数（F11/Stage 3）：字段若在场必须是有限数值（undefined = 合法缺席）
+  if (
+    !allFiniteNumbersWhenPresent(p, [
+      'mainPartitionCount',
+      'virtualPartitionCount',
+      'foldStateCount',
+      'entryStateCount',
+      'lruTrackedCount',
+      'totalMessages',
+    ])
+  ) {
+    return false
+  }
   if (p.messageEntryCounts !== undefined && !isValidCountEntries(p.messageEntryCounts)) return false
   return true
 }

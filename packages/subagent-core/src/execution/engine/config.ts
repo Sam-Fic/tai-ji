@@ -8,8 +8,8 @@
 //   - `config` 经 initialize.engineConfig 透传（引擎不实现消费即死键，不校验内容）；
 //   - `enabled: false` → 该引擎不装载（A12⑤：不进清单 + 派发报错含恢复指引）。
 //
-// 与 execution/config.ts 的关系：那边是全局配置的 sanitize 权威（maxConcurrent /
-// defaultEngine），其
+// 与 execution/config.ts 的关系：那边是全局配置的 sanitize 权威（version /
+// defaultEngine / engineDefaults），其
 // SubagentsGlobalConfig 类型不含
 // engines 键（sanitize 未知键忽略）。本模块只取 engines 段并逐条目校验——独立解析
 // 避免 execution/config.ts 类型范围为发现器扩键（发现器消费 raw 形态，字段级容错在本

@@ -78,7 +78,7 @@ function makeMockOptions(overrides: Partial<SessionManagerHandlerOptions> = {}):
     sessionService: makeMockSessionService(),
     delivery: makeMockDelivery(),
     sendExtensionUiResponse: vi.fn(() => true),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
     claims,
     ...overrides,
     // claims 覆盖后仍登记同一实例（above spread 不重复登记）

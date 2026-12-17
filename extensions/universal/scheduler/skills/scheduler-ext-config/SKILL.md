@@ -133,7 +133,7 @@ dispatch 行为（`dispatchTask`，scheduler-steer-direct-dispatch 直投模型�
 - `enabled`：是否启用。
 - `createdAt` / `nextRunAt` / `expiresAt?`：时间戳（ms）。
 - `runCount` / `lastRunAt?` / `lastStatus?`（`success`|`failed`）/ `lastError?`：执行统计。
-- `history`：最近 20 条 `ExecutionRecord`（`{at, status}`）。
+- `history`：最近 20 条 `SchedulerExecutionRecord`（`{at, status}`）。
 - `pending?`：运行时标记「到期待 dispatch」，快照写入口统一剥离（与 `enabled` 正交）。
 
 快照文件里的任务即上述字段的全量（`pending` 被剥离）。

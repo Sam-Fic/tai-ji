@@ -7,25 +7,42 @@
  * 点须同步更新），故由 Panel.vue 持有唯一实例，经 provide/inject（GIT_STATUS_KEY）
  * 共享给 GitPanel——避免双实例的 stale 隐患（stage/unstage 仅刷新自己实例）。
  *
- * 数据源：api git.status（real 走 transport，mock 走 fixture）。刷新时机（G-R2-04）：
- * 进入 session + agent_end 后 + stage/unstage/commit 操作后手动刷（非轮询）。
- * 非 git 仓库（isRepo=false）→ result.isRepo=false，调用方据此自隐藏。
+ * 数据源：api git.status（real 走 transport，mock 走 fixture）。
+ * 刷新时机（realtime-file-refresh gitpanel 枝 E10 / E11 / E16 / F7）：
+ * - 进入 session（watch sid 立即）+ message.complete（agent_end 既有确定性信号）+
+ *   `file:changed` 帧（runtime CwdWatcher 的 OS fs 事件，含 `.git` 内非 `*.lock` 路径——外部
+ *   git add 只写 `.git/index` 也能反映到变更集）+ stage/unstage/commit 操作收尾。
+ * - 全部经模块级尾随重拉队列（createInflightDedup({ trailing: true })）：1 跑 + 1 排、零 timer；
+ *   在途期间到达的失效合并为一次尾随补拉（不丢失）。
+ * - 写操作（stage/unstage/commit）在途期间到达的失效登记延后（不发起竞争 status 请求，不丢弃）；
+ *   操作成功时该 sid 的登记由操作收尾重拉本身满足（读操作完成后的磁盘真值，含在途期间的外部改动）；
+ *   收尾重拉在途期间到达的新失效再由队列补拉一次（B 通道计数 = 操作收尾 + ≤ 1）。
+ * - 成功回执同步回写树行角标（fileTreeStore.setGitOverlay）——E11 退役 useFileChangeInvalidation
+ *   的 300ms debounce 后，git 面板与树角标的 overlay 刷新并入同一入口。
+ * - 非 git 仓库（isRepo=false 且无 reason）→ 调用方据此自隐藏（空态）；曾为仓库的 cwd 丢 `.git` →
+ *   runtime 回 gitUnavailableReason（not_a_repo）→ GitPanel 显示 git-unavailable 错误态，树角标
+ *   保持旧值并 warn（G5）。
  *
  * 四态派生（优先级 conflict > dirty > staged > clean）与原 GitZone 一致。
  *
- * 订阅收尾（R2）：message.complete 订阅经 useSessionEvents（与 SideDrawer/CommandPopover/
- * ContextCapacityCard 同收尾），不再直接 import @/api/events。依赖方向：shared 类型 + api(git)
- * + useSessionEvents。与 useChat/useSidebar 同属 features 层，但比它们轻——不触碰 stores，纯 per-session 数据 ref。
+ * 订阅收尾（R2）：message.complete / file:changed 订阅经 useSessionEvents（与 SideDrawer/
+ * CommandPopover/ContextCapacityCard 同收尾），不再直接 import @/api/events。依赖方向：shared
+ * 类型 + api(git) + useSessionEvents + fileTreeStore（overlay 角标回写）+ core
+ * createInflightDedup。与 useChat/useSidebar 同属 features 层。
  *
  * per-session 状态隔离（ADR-0049）：result/commitMsg/error 三个 per-session 状态
  * 收进 useSessionScopedState 分区。切 session 时分区天然隔离（新 sid 读到 init 默认值），
  * 不再依赖 watch 手动清空（watch 清理派反模式）。pending 是 transient UI guard（阻塞
- * 重复点击），不按 session 分区。
+ * 重复点击 / 操作串行），不按 session 分区。
  */
-import { ref, computed, watch, inject, provide, reactive, type InjectionKey, type Ref, type ComputedRef } from 'vue'
+import { ref, computed, watch, inject, provide, reactive, getCurrentScope, onScopeDispose, type InjectionKey, type Ref, type ComputedRef } from 'vue'
+import { createInflightDedup } from '@taiji/core/foundation/create-inflight-dedup'
 import { git as gitApi } from '@/api'
 import { useSessionEvents } from '@/composables/features/chat/useSessionEvents'
 import { useSessionScopedState } from '@/composables/useSessionScopedState'
+import { useFileTreeStore } from '@/stores/fileTree'
+import { refreshVisibleFaces, registerVisibleFace } from './refresh-visible-faces'
+import { sanitizeLogValue } from '@taiji/shared'
 import type { GitStatusResult } from '@taiji/shared'
 
 /** git 四态（优先级 conflict > dirty > staged > clean） */
@@ -64,8 +81,20 @@ interface GitStatusPartition {
   error: string
 }
 
+/** 尾随重拉队列资源 key：面名 + sessionId（git 面每 session 单一资源） */
+function gitReloadKey(sessionId: string): string {
+  return `git\u0000${sessionId}`
+}
+
 /**
- * @param sessionIdRef session 标识（ref 或 getter），变化时重置并重订阅 message.complete
+ * git 面尾随重拉队列（模块级，split mode 多面板共享）：同 key 在途期间的新失效不丢弃——
+ * settle 后自动再跑一轮（1 跑 + 1 排、零 timer，仓约束 C-data-18 禁手写同构队列）。
+ * @data-owner #61（文件树面板域：gitOverlay 分桶与 git 面板 result 分区的失效重拉写入口）
+ */
+const gitStatusReload = createInflightDedup<void>({ trailing: true })
+
+/**
+ * @param sessionIdRef session 标识（ref 或 getter），变化时重置并重订阅 message.complete / file:changed
  */
 export function useGitStatus(sessionIdRef: Ref<string | null> | (() => string | null)): UseGitStatusReturn {
   const getSessionId = typeof sessionIdRef === 'function' ? sessionIdRef : () => sessionIdRef.value
@@ -74,15 +103,34 @@ export function useGitStatus(sessionIdRef: Ref<string | null> | (() => string | 
   // useSessionScopedState 要求 Ref<string|null>；getter 模式经 computed 归一。
   const sidRef = computed(() => getSessionId())
 
+  const fileTreeStore = useFileTreeStore()
+
   // per-session 分区（ADR-0049：Map 分区范式，替代 watch 清理派）。
   // init 惰性初始化：每个新 sid 首次访问时创建 reactive 容器。
   const scoped = useSessionScopedState<GitStatusPartition>(sidRef, () =>
     reactive<GitStatusPartition>({ result: null, commitMsg: '', error: '' }),
   )
 
-  // pending 是 transient UI guard（阻塞重复点击），不按 session 分区——
-  // 它随组件实例生命周期，非 per-session 业务状态。
+  // pending 是 transient UI guard（阻塞重复点击 / 操作串行），不按 session 分区——
+  // 它随组件实例生命周期，非 per-session 业务状态。由在途 status 拉取数与在途写操作数派生
+  // （跨 sid 并发的 status 拉取不会互相提前清掉 pending）。
   const pending = ref(false)
+  let busyCount = 0
+  function syncPending(): void {
+    pending.value = busyCount > 0
+  }
+  function beginBusy(): void {
+    busyCount += 1
+    syncPending()
+  }
+  function endBusy(): void {
+    busyCount -= 1
+    syncPending()
+  }
+
+  /** 写操作（stage/unstage/commit）在途标记：期间到达的失效登记到 deferredRefreshSids，不丢弃 */
+  let opInFlight = false
+  const deferredRefreshSids = new Set<string>()
 
   /** 四态派生（优先级 conflict > dirty > staged > clean） */
   const state = computed<GitState>(() => {
@@ -132,40 +180,93 @@ export function useGitStatus(sessionIdRef: Ref<string | null> | (() => string | 
     },
   }) as unknown as Ref<string>
 
-  async function refresh(): Promise<void> {
-    const sid = getSessionId()
-    if (!sid || pending.value) return
-    pending.value = true
-    // ADR-0049 checklist #3：写入捕获 sid 分区（与 runOp 同范式）——await 期间用户可能切
-    // session，读实时 sid 会把 A 的 git 状态写进 B 分区且被 pending 检查挡住新拉取
-    scoped.updateFor(sid, (p) => { p.error = '' })
-    try {
-      const r = await gitApi.status(sid)
-      scoped.updateFor(sid, (p) => { p.result = r })
-    } catch (e) {
-      scoped.updateFor(sid, (p) => { p.error = e instanceof Error ? e.message : String(e) })
-    } finally {
-      pending.value = false
+  /**
+   * status 成功回写：per-session result 分区 + 树行 git 角标（同源）。
+   * 已删 session 的迟到回执不写 overlay（updateFor 自身拦分区复活，此处同批拦 overlay 分桶复活）。
+   */
+  function applyStatus(sid: string, r: GitStatusResult): void {
+    if (scoped.isDeleted(sid)) return
+    scoped.updateFor(sid, (p) => { p.result = r; p.error = '' })
+    if (r.isRepo) {
+      // F2 / E10：git 面板与树角标同一入口刷新（E11 退役 300ms debounce 后并入本队列）
+      fileTreeStore.setGitOverlay(sid, r.files)
+    } else if (r.gitUnavailableReason) {
+      // G5：git 不可用 / cwd 变非仓库——面板显示 git-unavailable，角标保持旧值并留痕
+      console.warn(`[useGitStatus] git 不可用，角标保持旧值: sid=${sanitizeLogValue(sid)} (${sanitizeLogValue(r.gitUnavailableReason)})`)
     }
   }
 
+  /** status 失败降级：error 进分区，旧 result 与 overlay 保持（不写 overlay，不打断 renderer） */
+  function applyError(sid: string, e: unknown): void {
+    scoped.updateFor(sid, (p) => { p.error = e instanceof Error ? e.message : String(e) })
+    console.warn(`[useGitStatus] git.status 刷新失败，角标保持旧值: sid=${sanitizeLogValue(sid)}`, e)
+  }
+
+  /** status 拉取执行体（尾随队列复跑的就是本闭包；失败形态内聚，永不 reject） */
+  async function fetchStatus(sid: string): Promise<void> {
+    beginBusy()
+    try {
+      const r = await gitApi.status(sid)
+      applyStatus(sid, r)
+    } catch (e) {
+      applyError(sid, e)
+    } finally {
+      endBusy()
+    }
+  }
+
+  /** 经尾随队列发起一次 status 重拉：同 key 在途 → 原语登记补拉标记（多次合并为一次，零 timer） */
+  function enqueueStatusRefresh(sid: string): Promise<void> {
+    return gitStatusReload.run(gitReloadKey(sid), () => fetchStatus(sid)).promise
+  }
+
   /**
-   * 统一操作包装：pending guard + 错误回显 + 成功后刷新 status。
+   * 刷新入口（E10）：常态经尾随队列（在途期间的失效合并为一次尾随补拉，不丢失）。
+   * 写操作在途 → 仅登记该 sid 的失效边沿（不发起竞争 status 请求），操作收尾时兑现。
+   */
+  function refresh(): Promise<void> {
+    const sid = getSessionId()
+    if (!sid) return Promise.resolve()
+    if (opInFlight) {
+      deferredRefreshSids.add(sid)
+      return Promise.resolve()
+    }
+    return enqueueStatusRefresh(sid)
+  }
+
+  /** 把写操作在途期间登记的失效边沿逐个经尾随队列补发（在途期间到达的失效不丢失） */
+  function drainDeferredRefreshSids(): void {
+    for (const sid of deferredRefreshSids) void enqueueStatusRefresh(sid)
+    deferredRefreshSids.clear()
+  }
+
+  /**
+   * 统一操作包装：pending guard + 错误回显 + 成功后重拉 status（写操作收尾重拉）。
    * 操作期间 sid 快照捕获——异步完成前用户可能切 session，结果写入操作发起时的分区。
+   * 在途期间到达的失效不丢失：操作成功时该 sid 的登记由收尾重拉本身满足（清队后再入队，避免
+   * 被 drain 当作新失效重复补拉）；收尾重拉在途期间到达的新失效由尾随队列补拉一次。
    */
   async function runOp(fn: (sid: string) => Promise<void>): Promise<void> {
     const sid = getSessionId()
     if (!sid || pending.value) return
-    pending.value = true
+    beginBusy()
+    opInFlight = true
     scoped.updateFor(sid, (p) => { p.error = '' })
     try {
       await fn(sid)
-      const r = await gitApi.status(sid)
-      scoped.updateFor(sid, (p) => { p.result = r })
+      opInFlight = false
+      // 写操作收尾重拉：读操作完成后的磁盘真值（在途期间落盘的外部改动同样可见）
+      deferredRefreshSids.delete(sid)
+      const postOp = enqueueStatusRefresh(sid)
+      drainDeferredRefreshSids()
+      await postOp
     } catch (e) {
+      opInFlight = false
       scoped.updateFor(sid, (p) => { p.error = e instanceof Error ? e.message : String(e) })
+      // 操作失败后仍要兑现操作在途期间到达的失效边沿
+      drainDeferredRefreshSids()
     } finally {
-      pending.value = false
+      endBusy()
     }
   }
 
@@ -188,12 +289,26 @@ export function useGitStatus(sessionIdRef: Ref<string | null> | (() => string | 
     })
   }
 
-  // 切换 session 时刷新——分区天然隔离（新 sid 读到 init 默认值：result=null/commitMsg=''/
-  // error=''），不需要手动清空。watch immediate 保持首挂载时拉取。
+  // 补偿边沿统一入口可见面注册（realtime-file-refresh E17 / F8 / F9）：git 面（面板 + 树角标
+  // overlay）在 useGitStatus 实例存续期间始终是当前聚焦 session 的可见面；sid 由 getSid 解析，
+  // 刷新按 sid 校验（非当前 session 不刷——单面板下实例只服务 focusedSessionId）。
+  if (getCurrentScope()) {
+    const unregisterFace = registerVisibleFace({
+      getSid: () => getSessionId(),
+      refresh: (sid) => {
+        if (sid === getSessionId()) void refresh()
+      },
+    })
+    onScopeDispose(unregisterFace)
+  }
+
+  // 切换 session / 首挂载边沿（补偿边沿统一入口，E17）：经 refreshVisibleFaces 重拉当前可见面
+  // （本面注册在案，git.status 经同一尾随队列刷新一次；树 / 预览面若有可见消费者同批刷新）。
+  // 分区天然隔离（新 sid 读到 init 默认值：result=null/commitMsg=''/error=''），不需要手动清空。
   watch(
     sidRef,
-    () => {
-      refresh()
+    (sid) => {
+      if (sid) refreshVisibleFaces(sid)
     },
     { immediate: true },
   )
@@ -204,6 +319,10 @@ export function useGitStatus(sessionIdRef: Ref<string | null> | (() => string | 
   // () => activePanelSessionId.value）用本地 computed 归一为 useSessionEvents 所需的 Ref。
   const onMessage = useSessionEvents(sidRef)
   onMessage('message.complete', () => void refresh())
+  // realtime-file-refresh E16 / E10：runtime `file:changed` 帧（cwd 内容的 OS fs 事件，含纯索引
+  // 操作写的 .git/index 等 `.git` 内非 lock 路径）→ 经同一尾随队列重拉 git.status（面板 + 树角标
+  // 同步刷新）。帧畸形/无关路径不影响：git 面按「任意帧 = 该跑一次 git status 的提示」消费。
+  onMessage('file:changed', () => void refresh())
 
   return {
     result,
@@ -234,4 +353,9 @@ export function useGitStatusOrFail(): UseGitStatusReturn {
     throw new Error('useGitStatusOrFail: GIT_STATUS_KEY 未注入——GitPanel 必须挂在 PanelContainer 之下')
   }
   return git
+}
+
+/** 测试专用：清空 git 面尾随重拉队列（跨用例滞留防护；生产代码禁止调用）。 */
+export function __resetGitStatusReloadForTest(): void {
+  gitStatusReload.clear()
 }

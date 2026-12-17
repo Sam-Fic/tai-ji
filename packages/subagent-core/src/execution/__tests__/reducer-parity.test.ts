@@ -6,12 +6,12 @@
 // 唯一实现在 SDK journal-replay.ts（core 薄委托），「两实现漂移」这一失效模式已构造性
 // 消除，对拍对象随之转为两条调用路径的等价性：
 //
-//   ① live 路径   = createRecord（core 活体容器）+ updateFromEvent 逐事件累积
+//   ① live 路径   = createSubagentSession（core 活体容器）+ updateFromEvent 逐事件累积
 //   ② fold 路径   = createReplayRecord（SDK 重放容器）+ SDK updateFromEvent 逐事件 fold
 //   ③ 端到端投影  = eventsToSessionView（journal 重放出口）≡ live record 经
 //                   toReplayedTurn / aggregateUsage 的同一投影
 //
-// ①② 逐字段等价锁「容器形状无关」（RecordExecutionState ⊇ ReplayRecordView 可互换）；
+// ①② 逐字段等价锁「容器形状无关」（SubagentSession ⊇ ReplayRecordView 可互换）；
 // ③ 锁 journal 重放出口与内存单源的派生一致（rebuild/冷读链的行为前提）。
 //
 // 覆盖口径：文本/思考增量、toolCall 配对（含 tool_end 无 start 的幽灵兜底）、isError
@@ -29,9 +29,9 @@ import {
 } from "@zhushanwen/subagent-engine-sdk";
 import type { ReplayRecordView } from "@zhushanwen/subagent-engine-sdk";
 
-import type { RecordExecutionState } from "../domain/record-model.ts";
+import type { SubagentSession } from "../domain/record-model.ts";
 import type { AgentEvent, AgentUsage, Turn } from "../assembly/types.ts";
-import { createRecord, getFullText, rebuildResult, updateFromEvent } from "../persistence/execution-record.ts";
+import { createSubagentSession, getFullText, rebuildResult, updateFromEvent } from "../persistence/execution-record.ts";
 import { settledEntrySourceOf, toSettledEntryData } from "../persistence/record-entry-write.ts";
 
 // 两侧 reducer 都以 Date.now() 给 toolCall / ErrorFact 打墙钟戳（事件载荷不带 ts）——
@@ -46,12 +46,12 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function makeCore(): RecordExecutionState {
-  return createRecord("sa-parity", {
+function makeCore(): SubagentSession {
+  return createSubagentSession("sa-parity", {
     agent: "reviewer",
     mode: "background",
     slug: "parity",
-    task: "parity check",
+    taskPrompt: "parity check",
     startedAt: 1000,
   });
 }
@@ -61,7 +61,7 @@ function makeFoldView(): ReplayRecordView {
 }
 
 /** 双跑同一事件序列（live 容器 × fold 容器），返回两侧实例供逐字段比对。 */
-function runBoth(events: readonly AgentEvent[]): { core: RecordExecutionState; fold: ReplayRecordView } {
+function runBoth(events: readonly AgentEvent[]): { core: SubagentSession; fold: ReplayRecordView } {
   const core = makeCore();
   const fold = makeFoldView();
   for (const event of events) {
@@ -72,7 +72,7 @@ function runBoth(events: readonly AgentEvent[]): { core: RecordExecutionState; f
 }
 
 /** 断言 live 与 fold 的状态侧等价（turns 全文 + 计数 + usage + 失败事实族）。 */
-function expectSameState(core: RecordExecutionState, fold: ReplayRecordView): void {
+function expectSameState(core: SubagentSession, fold: ReplayRecordView): void {
   expect(fold.turns).toEqual(core.turns);
   expect(fold.turnCount).toBe(core.turnCount);
   expect(fold.totalTokens).toBe(core.totalTokens);
@@ -81,7 +81,7 @@ function expectSameState(core: RecordExecutionState, fold: ReplayRecordView): vo
 }
 
 /** 端到端：eventsToSessionView（journal fold 出口）≡ live record 的同一投影。 */
-function expectFoldProjectionParity(events: readonly AgentEvent[], core: RecordExecutionState): void {
+function expectFoldProjectionParity(events: readonly AgentEvent[], core: SubagentSession): void {
   const view = eventsToSessionView(events, "pi", "sess-parity");
   expect(view.source).toBe("journal");
   expect(view.turns).toEqual(core.turns.map(toReplayedTurn));
@@ -212,10 +212,10 @@ function turn(text: string): Turn {
 }
 
 function makeRebuildRecord(turns: Turn[]) {
-  const record = createRecord("sa-d5", {
+  const record = createSubagentSession("sa-d5", {
     agent: "worker",
     mode: "background",
-    task: "multi round result",
+    taskPrompt: "multi round result",
     slug: "worker",
     startedAt: 1_780_000_000_000,
   });
@@ -252,7 +252,7 @@ describe("rebuildResult：全部执行文本按序拼接", () => {
 describe("D5 断言：重建值与父会话 settled entry 的 result 逐字相等", () => {
   it("多回合执行后：终态条目 result（写侧构造器） === rebuildResult(record)", () => {
     const record = makeRebuildRecord([turn("round 1 answer"), turn("round 2 answer"), turn("round 3 answer")]);
-    // 回合结束物化规则（markRoundIdle）：rec.result = outcome.content，其中
+    // 回合结束物化规则（settleRound）：rec.result = outcome.content，其中
     // outcome.content = getFullText(record)（pi-subagent-cli collectOutcome）。
     record.result = getFullText(record);
 

@@ -4,17 +4,18 @@
  * 明细行状态词派生都在此一处，渲染组件零第二份映射。数据行来自 core
  * deriveFoldedNoticeRows（载荷解析聚合轴 SSOT），本模块只做「行 → 文案/图标」。
  */
-import { Bot, Hourglass, Layers, SquareTerminal, Workflow } from '@lucide/vue'
+import { Bot, Boxes, Hourglass, Layers, SquareTerminal, Workflow } from '@lucide/vue'
 import type { Component } from 'vue'
 import type { FoldedNoticeRow, FoldedNoticeType } from '@taiji/core/domain/chat'
 
-/** 类型 → 图标（bash 与 SystemNotice 结构化行同款终端图标；quota-watch 沙漏 = 等待窗口翻新） */
+/** 类型 → 图标（bash 与 SystemNotice 结构化行同款终端图标；subagent-group 方框组 = 成员集合交付；quota-watch 沙漏 = 等待窗口翻新） */
 export const FOLDED_TYPE_ICON: Record<FoldedNoticeType, Component> = {
   bash: SquareTerminal,
   subagent: Bot,
   workflow: Workflow,
   managed: Layers,
   'quota-watch': Hourglass,
+  'subagent-group': Boxes,
 }
 
 /** 类型 → 折叠标签词键（整短语键：zh「已处理后台任务」/ en「Handled background tasks」各成段） */
@@ -24,6 +25,7 @@ export const FOLDED_TYPE_LABEL_KEY: Record<FoldedNoticeType, string> = {
   workflow: 'panel.message.noticeFoldedWorkflow',
   managed: 'panel.message.noticeFoldedManagedSession',
   'quota-watch': 'panel.message.noticeFoldedQuotaWatch',
+  'subagent-group': 'panel.message.noticeFoldedSubagentGroup',
 }
 
 /** 类型 → 解释卡词头类型词键 / 词义键（展开明细行类型列同用词头键） */
@@ -33,6 +35,7 @@ export const FOLDED_TYPE_WORD_KEY: Record<FoldedNoticeType, string> = {
   workflow: 'panel.message.noticeTypeWorkflow',
   managed: 'panel.message.noticeTypeManagedSession',
   'quota-watch': 'panel.message.noticeTypeQuotaWatch',
+  'subagent-group': 'panel.message.noticeTypeSubagentGroup',
 }
 
 export const FOLDED_TYPE_DESC_KEY: Record<FoldedNoticeType, string> = {
@@ -41,6 +44,7 @@ export const FOLDED_TYPE_DESC_KEY: Record<FoldedNoticeType, string> = {
   workflow: 'panel.message.noticeTypeDescWorkflow',
   managed: 'panel.message.noticeTypeDescManagedSession',
   'quota-watch': 'panel.message.noticeTypeDescQuotaWatch',
+  'subagent-group': 'panel.message.noticeTypeDescSubagentGroup',
 }
 
 /** vue-i18n t 的结构化最小类型（useI18n().t 满足；named 参数按 i18n 显式命名形参传递） */

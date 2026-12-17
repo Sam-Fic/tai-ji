@@ -26,8 +26,6 @@ import { warnOnce } from '../../utils/warn-once.js'
 import { BYTES_PER_MB, READ_PRECHECK_MAX_BYTES } from '@taiji/shared'
 import {
   SUBAGENT_RECORD_CUSTOM_TYPE,
-  WORKFLOW_RECORD_CUSTOM_TYPE,
-  WORKFLOW_STATE_LINK_CUSTOM_TYPE,
 } from '@zhushanwen/subagent-core'
 import { PLAN_STATE_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 
@@ -101,8 +99,6 @@ export function extractRecordsFromSessionFile<T>(
  */
 const RECORD_FAMILY_LINE_HINTS: readonly string[] = [
   SUBAGENT_RECORD_CUSTOM_TYPE, // v1 快照 + v2 注册/终态条目
-  WORKFLOW_RECORD_CUSTOM_TYPE, // 同上（两族）
-  WORKFLOW_STATE_LINK_CUSTOM_TYPE, // legacy workflow 指针
   PLAN_STATE_CUSTOM_TYPE, // [U5 plan 冷路径归一 D6] plan-state 条目——续读链是 getPlanState
   // 冷启动 plan 派生的唯一喂数通道（读路径归一，全文解析已退役）；漏掉它 = plan 冷启动
   // 派生永远为空（「线索取宽：漏命中有害」的本族成员）

@@ -26,8 +26,8 @@ import type {
 } from '@taiji/shared'
 
 // ── agent-settled outcome → 段收束态映射 ─────────────────────────────────────
-// agent-settled.outcome 协议值域 = done/failed/cancelled（time_limited 为 run 级、
-// shared/workflow.ts 注释明示）；time_limited 分支是值域外防御兜底，落失败色系——
+// agent-settled.outcome 协议值域 = done/failed/cancelled（run 级聚合形态经
+// partially_succeeded 防御臂 fail-visible）；default 臂为值域外防御兜底，落失败色系——
 // 不猜新语义，注释声明兜底性质。[subagent-observability §3.3.8] partially_succeeded
 // 是 run 级聚合形态（call 级实际值域三值，core run-vocabulary 注释明示）——到达即
 // 数据异常，fail-visible 抛出不静默渲染成败任一档。
@@ -36,12 +36,14 @@ function outcomeToSegmentState(outcome: WorkflowRunOutcome): WorkflowGanttSegmen
     case 'done':
       return 'done'
     case 'failed':
-    case 'time_limited':
       return 'failed'
     case 'cancelled':
       return 'cancelled'
     case 'partially_succeeded':
       throw new Error(`unreachable outcome: ${outcome} (run-level aggregate never appears on agent-settled frames)`)
+    default:
+      // 值域外防御兜底（退役词形态）：不猜新语义，落失败色系
+      return 'failed'
   }
 }
 
@@ -378,6 +380,36 @@ export function deriveWorkflowGanttSegments(events: readonly WorkflowRunEventEnt
   const { bands, agentPhasesWithEvents } = derivePhaseBands(events)
   const phaseCards = derivePhaseCards(bands, agentPhasesWithEvents)
   return { attemptSegments, phaseBands: bands, phaseCards }
+}
+
+/** 记忆化派生器（[W6]）：同事件流引用重复派生直接返回上次结果（引用恒等）。 */
+export interface MemoizedGanttSegments {
+  derive(events: readonly WorkflowRunEventEntry[]): WorkflowGanttSegments
+}
+
+/**
+ * [W6] Gantt 分段派生记忆化工厂（frontend-incremental-impl Stage 3）。
+ *
+ * workflow-viz 多个 tab（WorkflowTabContent / PhaseTabContent）各自全量跑
+ * deriveWorkflowGanttSegments（N_wf_events ≈ 200–2000）：事件流数组未被替换而 computed
+ * 因其它依赖重算时（nowMs tick / 子页切换），同引用重跑属纯浪费。本工厂闭包持
+ * lastEvents/lastResult（调用方实例独占，非模块级可变量——packages/renderer/src 下模块级
+ * new WeakMap 会被 taste/require-data-owner-annotation 拦截），events 数组引用全等时
+ * 直接返回上次结果对象（引用恒等范式：结果只读消费，同引用 ⇒ 同内容）；引用变化
+ * （事件流 diff 拉取替换数组）即重算。undefine→[] 的新建空数组每次 miss，空输入派生
+ * 本身为 O(1) 容器构造，无成本问题。单测与两组件共用同一工厂。
+ */
+export function createMemoizedGanttSegments(): MemoizedGanttSegments {
+  let lastEvents: readonly WorkflowRunEventEntry[] | undefined
+  let lastResult: WorkflowGanttSegments | undefined
+  return {
+    derive(events) {
+      if (events === lastEvents && lastResult !== undefined) return lastResult
+      lastEvents = events
+      lastResult = deriveWorkflowGanttSegments(events)
+      return lastResult
+    },
+  }
 }
 
 // ── §3.3-D9：节点/行状态派生（trace 表与 DAG 共用同一函数——S2 构造性一致）────

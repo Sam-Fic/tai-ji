@@ -32,7 +32,7 @@ import { basename } from "node:path";
 import { getLogger, toErrorMessage } from "@zhushanwen/subagent-engine-sdk";
 
 import { writeAtomicFileSync } from "../../shared/atomic-write.ts";
-import type { RecordExecutionState } from "../domain/record-model.ts";
+import type { SubagentSession } from "../domain/record-model.ts";
 
 const logger = getLogger("subagents");
 
@@ -64,7 +64,7 @@ export function sessionIdOfPiSessionFile(sessionFile: string): string | undefine
  * @returns true = 已落盘或已确认在场（调用方可停试）；false = 本次跳过（JSONL 延迟
  *          写入窗口 / 父 session id 未回填——调用方在后续 transition 重试）
  */
-export function writeSubagentRoleBinding(record: RecordExecutionState, parentSessionId: string | undefined): boolean {
+export function writeSubagentRoleBinding(record: SubagentSession, parentSessionId: string | undefined): boolean {
   const sessionFile = record.sessionFile;
   // zcode record 无 sessionFile（隔离库锚）；pi spawn 窗口 sessionFile 未回填同样跳过。
   if (sessionFile === undefined || parentSessionId === undefined || parentSessionId === "") return false;
@@ -136,7 +136,7 @@ export function writeSubagentRoleBinding(record: RecordExecutionState, parentSes
  * 推导视图诚实未知）。
  */
 export function parentAgentSessionIdOf(
-  record: RecordExecutionState,
+  record: SubagentSession,
   resolveRecordSessionFile: (id: string) => string | undefined,
 ): string | undefined {
   if (record.parentRecordId !== undefined) {

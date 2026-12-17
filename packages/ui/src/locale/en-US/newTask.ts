@@ -29,6 +29,7 @@ export default {
     searchPlaceholder: 'Search workspaces',
     noRecent: 'No recent workspaces · Select a local directory to start',
     openFolder: 'Open folder',
+    openFolderRemote: 'Open folder (browse host…)',
     createWorktree: 'New worktree…',
     remoteConnect: 'Remote connect',
     existingWorktrees: 'Existing worktrees',

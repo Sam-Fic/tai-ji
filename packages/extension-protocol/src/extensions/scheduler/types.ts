@@ -61,11 +61,11 @@ export type ScheduledTask = {
   lastRunAt?: number
   lastStatus?: TaskStatus
   lastError?: string                // 最近一次失败原因（cron 失效 / 投递拒收）
-  history: ExecutionRecord[]        // 最近 HISTORY_LIMIT 条
+  history: SchedulerExecutionRecord[]        // 最近 HISTORY_LIMIT 条
   pending?: boolean                 // 运行时标记：到期待 dispatch（快照写入口统一剥离，不持久化；勿与 TaskStatus 混淆）
 }
 
-export type ExecutionRecord = {
+export type SchedulerExecutionRecord = {
   at: number
   status: TaskStatus
 }

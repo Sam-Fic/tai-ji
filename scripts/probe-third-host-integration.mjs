@@ -11,7 +11,7 @@
 // 覆盖场景：
 //   S5① 列 agents        —— discoverAgents（tmp fixture agentDir）
 //   S5② run workflow      —— normalizeWorkflowRef + loadWorkflowScriptByPath
-//                             （内置 chain.js，断言 @pi-meta parameters 参数解析）
+//                             （内置 review-fix-loop.js，断言 @pi-meta parameters 参数解析）
 //   S5③ 崩溃恢复          —— recoverCrashedRuns（kill -9 模拟：createRunEventJournal
 //                             落 run-created + agent-started 帧构造 running 残留 →
 //                             宿主 record fold loadAll → recover 中断收编，断言
@@ -243,29 +243,30 @@ async function partA() {
 
 // ══════════════════════════════════════════════════════════════
 // Part B — S5② normalizeWorkflowRef + WorkflowScript / loadWorkflowScriptByPath
-//          （内置 chain.js，带参数解析）
+//          （内置 review-fix-loop.js，带参数解析；[cleanup-legacy] 原 chain.js
+//           已随旧方言模板退役，改用 workflow2 物种保留模板承载同一契约面）
 // ══════════════════════════════════════════════════════════════
 
 async function partB() {
   section("Part B · S5② workflow 契约范围（normalizeWorkflowRef + loadWorkflowScriptByPath）");
 
   // 内置 workflow 名经 knownNames 宿主注入（内置名不 core 硬编码——wave1 裁决）。
-  const ref = core.normalizeWorkflowRef("chain", { knownNames: ["chain", "map-reduce", "parallel"] });
+  const ref = core.normalizeWorkflowRef("review-fix-loop", { knownNames: ["review-fix-loop", "batch"] });
   check(
-    "S5② normalizeWorkflowRef('chain', knownNames) → {kind:'name', name:'chain'}",
-    ref.kind === "name" && ref.name === "chain",
+    "S5② normalizeWorkflowRef('review-fix-loop', knownNames) → {kind:'name', name:'review-fix-loop'}",
+    ref.kind === "name" && ref.name === "review-fix-loop",
     JSON.stringify(ref),
   );
 
   // 名 → 路径解析后按路径加载（第三宿主装配形态：own 清单拼 location 绝对路径）。
-  const chainPath = join(repoRoot, "packages", "subagent-core", "workflows", "chain.js");
+  const chainPath = join(repoRoot, "packages", "subagent-core", "workflows", "review-fix-loop.js");
   const script = await core.loadWorkflowScriptByPath(chainPath);
-  check("S5② loadWorkflowScriptByPath(chain.js) 非 undefined", !!script, "undefined");
+  check("S5② loadWorkflowScriptByPath(review-fix-loop.js) 非 undefined", !!script, "undefined");
   if (!script) return;
 
   check(
-    "S5② WorkflowScript: name === 'chain' 且 available",
-    script.name === "chain" && script.available === true,
+    "S5② WorkflowScript: name === 'review-fix-loop' 且 available",
+    script.name === "review-fix-loop" && script.available === true,
     `name=${script.name} available=${script.available}`,
   );
   const parameters = script.meta?.parameters;
@@ -276,20 +277,16 @@ async function partB() {
   );
   const required = Array.isArray(parameters?.required) ? parameters.required : [];
   check(
-    "S5② parameters.required 含 'task'（带参数解析）",
-    required.includes("task"),
+    "S5② parameters.required 含 'targetType'/'target'（带参数解析）",
+    required.includes("targetType") && required.includes("target"),
     JSON.stringify(required),
   );
-  const lint = script.validate();
+  // [cleanup-legacy] validate 实体方法已随方言 lint 退役——可执行面锚 = toExecutable
+  const exe = typeof script.toExecutable === "function" ? script.toExecutable() : undefined;
   check(
-    "S5② WorkflowScript.validate() 无 error 级 finding",
-    !lint.findings.some((f) => f.severity === "error"),
-    JSON.stringify(lint.findings?.slice(0, 3)),
-  );
-  check(
-    "S5② toExecutable() 返回可执行源",
-    typeof script.toExecutable() === "string" && script.toExecutable().length > 0,
-    String(script.toExecutable()?.length),
+    "S5② WorkflowScript.toExecutable() 返回可执行源",
+    typeof exe === "string" && exe.length > 0,
+    typeof exe,
   );
 }
 
@@ -299,249 +296,118 @@ async function partB() {
 // interrupted）→ status running，中断态经 meta.interruptedAt 表达——聚合 status
 // 词表保持两态）──────────────────────────────────────────────
 
-async function rebuildRunsFromRecordDir(runsDir, journal) {
-  const runs = [];
-  for (const file of readdirSync(runsDir)) {
-    if (!file.endsWith(core.RUN_EVENTS_SUFFIX)) continue;
-    const id = file.slice(0, -core.RUN_EVENTS_SUFFIX.length);
-    const events = await journal.scan(id);
-    runs.push(rebuildSingleRunFromRecord(id, file, events, runsDir));
-  }
-  return runs;
+/* [cleanup-legacy] Part C 改写：S5③ 崩溃恢复面从旧引擎 recoverCrashedRuns /
+ * WorkflowRun 聚合（已退役）改写为 workflow2 单文件 journal 语义——崩溃残留
+ * （running journal 无 settled 尾）经 readJournalEvents + reduce 折叠为 running，
+ * 中断收编（run.interrupted 帧）后折叠收敛 terminal(cancelled)。fold 判定语义
+ * （running ≠ 终局、中断 ≠ 失败可 resume）与磁盘证据（追加语义、零覆盖）保持
+ * 同一断言面。消费面 = @zhushanwen/subagent-core/workflow2 子出口（barrel 纪律
+ * 同款：子出口亦为发布面 exports，无深路径）。 */
+const WF2_ENTRY = join(repoRoot, "packages", "subagent-core", "dist", "workflow2", "index.cjs");
+if (!existsSync(WF2_ENTRY)) {
+  console.error(`[probe] dist/workflow2/index.cjs 不存在：${WF2_ENTRY}`);
+  console.error("[probe] 恢复动作：cd packages/subagent-core && pnpm build");
+  process.exit(2);
 }
+const wf2 = coreRequire(WF2_ENTRY);
 
-function rebuildSingleRunFromRecord(id, file, events, runsDir) {
-  const fold = core.foldRunEventCheckpoint(events, () => {});
-  const createdEvent = events.find((e) => e.type === "run-created");
-  const done = fold.state.lifecycle === "terminal";
-  const reason =
-    fold.runSettled !== undefined
-      ? core.runSettledOutcomeToDoneReason(fold.runSettled.outcome, fold.runSettled.errorCode)
-      : done
-        ? "completed" // run-settled 帧缺失的 terminal 残形态：I2（done ⟹ reason）保守归因
-        : undefined;
-  return new core.WorkflowRun(
-    id,
-    {
-      scriptSource: createdEvent?.scriptSource ?? "",
-      args: createdEvent?.args ?? {},
-      scriptName: createdEvent?.workflowName ?? id,
-      scriptPath: join(runsDir, file),
-    },
-    {
-      status: done ? "done" : "running",
-      ...(reason !== undefined ? { reason } : {}),
-      budget: { usedTokens: 0, usedCost: 0, totalCallCount: 0 },
-      calls: new Map(),
-      trace: [],
-      errorLogs: [],
-    },
-    {
-      startedAt: new Date(createdEvent?.ts ?? 0).toISOString(),
-      ...(fold.interrupted !== undefined
-        ? { interruptedAt: new Date(fold.interrupted.ts).toISOString() }
-        : {}),
-    },
-  );
-}
-
-
-/** [partC 拆分] kill -9 崩溃残留落盘：run-created + agent-started 两帧、无 settled 尾
- * （fold 停 running 的残留形态）。帧载荷对照 dist/index.d.ts RunCreatedEvent /
- * AgentStartedEvent（seq 由 journal 单写者分配，调用方不传）。返回 record 流绝对路径。 */
-async function seedPartCCrashFixture(journal, runsDir, runId) {
-  const scriptSource = "log('probe: crashed before recovery');";
-  const args = { task: "probe" };
-  const createdTs = Date.now() - 60_000;
-  await journal.append(runId, {
-    type: "run-created",
+/** [partC 拆分] kill -9 崩溃残留落盘：run.created + step.started 两帧、无 settled 尾
+ * （fold 停 running 的残留形态）。帧载荷对照 workflow2 barrel WorkflowRunEvent。 */
+async function seedPartCCrashFixture(runsDir, runId) {
+  const writer = new wf2.JournalWriter(workflow2JournalPath(runsDir, runId), 1);
+  await writer.append({
+    type: "run.created",
     runId,
+    rootSessionId: "probe-root",
     workflowName: "probe-crash",
-    argsSummary: JSON.stringify(args),
-    args,
-    scriptSource,
-    ts: createdTs,
+    displayScriptPath: join(runsDir, `${runId}.js`),
+    scriptSource: "log('probe: crashed');",
+    args: { task: "probe" },
   });
-  await journal.append(runId, {
-    type: "agent-started",
-    taskIndex: 0,
-    agentName: "t-sink",
+  await writer.append({
+    type: "step.started",
+    stepIndex: 0,
     attempt: 1,
-    ts: createdTs + 10,
+    name: "t-sink",
+    inputHash: "probe-seed",
+    reuse: false,
   });
-  return join(runsDir, `${runId}${core.RUN_EVENTS_SUFFIX}`);
+  return workflow2JournalPath(runsDir, runId);
 }
 
-// ══════════════════════════════════════════════════════════════
-// Part C — S5③ recoverCrashedRuns 崩溃恢复（kill -9 模拟 + hooks 回调）
-// ══════════════════════════════════════════════════════════════
-
-
-
-/** [partC 拆分] D15 收编落盘证据：record 流追加恰 1 条 run-interrupted 帧
- * （errorCode=crashed、reason 透传恢复原因）；2 前置帧 + 1 中断帧 = 3——append
- * 追加语义，无覆盖改写；收编零文件覆盖。 */
-async function verifyPartCJournalAppendEvidence(journal, runsDir, runId) {
-  // D15 收编落盘证据：record 流追加恰 1 条 run-interrupted 帧（errorCode=crashed、
-  // reason 透传恢复原因）；2 前置帧 + 1 中断帧 = 3——append 追加语义，无覆盖改写。
-  const afterEvents = await journal.scan(runId);
-  const interruptedFrames = afterEvents.filter((e) => e.type === "run-interrupted");
-  check(
-    "S5③ run-interrupted 帧恰 1 条落盘（errorCode=crashed）",
-    interruptedFrames.length === 1 && interruptedFrames[0].errorCode === "crashed",
-    JSON.stringify(interruptedFrames),
-  );
-  check(
-    "S5③ 中断帧 reason 透传恢复原因",
-    interruptedFrames.length === 1 &&
-      typeof interruptedFrames[0].reason === "string" &&
-      interruptedFrames[0].reason.includes("SIGKILL"),
-    JSON.stringify(interruptedFrames[0]?.reason),
-  );
-  check(
-    "S5③ record 流恰 3 帧（追加语义，无覆盖改写）",
-    afterEvents.length === 3,
-    String(afterEvents.length),
-  );
-  check(
-    "S5③ 收编零文件覆盖: runsDir 恰 1 个文件（record 流——无快照/manifest 派生落盘）",
-    readdirSync(runsDir).length === 1 &&
-      readdirSync(runsDir)[0] === `${runId}${core.RUN_EVENTS_SUFFIX}`,
-    JSON.stringify(readdirSync(runsDir)),
-  );
+/** journal 绝对路径（workflow2 布局：workflow/runs/<runId>.jsonl）。 */
+function workflow2JournalPath(runsDir, runId) {
+  return join(runsDir, `${runId}.jsonl`);
 }
 
-/** [partC 拆分] 收编后断言段：interrupted 暂停态派生视图 / hooks 计数 / run-interrupted
- * 落盘证据（追加语义、零覆盖）——D15 中断收编语义（崩溃 ≠ 失败，可 resume）。 */
-async function verifyPartCRecoveryOutcome(journal, runsDir, runId, runs, recovery, recoveredPayloads) {
-  const recovered = runs.get(runId);
-  // D15 中断收编：running 遗留 → interrupted 暂停态（非终局——崩溃 ≠ 失败，
-  // 可 resume）。聚合上 meta.interruptedAt 置位，runSummary 呈现 'interrupted'。
-  check(
-    "S5③ recoverCrashedRuns: run 进 runs Map 且转 interrupted 暂停态（meta.interruptedAt 置位）",
-    !!recovered && typeof recovered.meta.interruptedAt === "string",
-    JSON.stringify(recovered && { interruptedAt: recovered.meta.interruptedAt }),
-  );
-  check(
-    "S5③ runSummary 呈现 status=interrupted（不显示僵尸「运行中」）",
-    !!recovered && core.runSummary(recovered).status === "interrupted",
-    JSON.stringify(recovered ? core.runSummary(recovered) : null),
-  );
-  check(
-    "S5③ isRunSettled=false（interrupted 非终局——D2 语义反转面）",
-    !!recovered && core.isRunSettled(recovered) === false,
-    String(recovered ? core.isRunSettled(recovered) : "no-run"),
-  );
-  check(
-    "S5③ state.error 携带恢复 reason（收编链诊断范围）",
-    !!recovered &&
-      typeof recovered.state.error === "string" &&
-      recovered.state.error.includes("SIGKILL"),
-    JSON.stringify(recovered?.state?.error),
-  );
-  check(
-    "S5③ 计数结果 {loaded:1, recovered:1}",
-    recovery.loaded === 1 && recovery.recovered === 1,
-    JSON.stringify(recovery),
-  );
-  check(
-    "S5③ hooks.onRunRecovered 恰被调一次，payload {id, reason:'interrupted'}",
-    recoveredPayloads.length === 1 &&
-      recoveredPayloads[0].id === runId &&
-      recoveredPayloads[0].reason === "interrupted",
-    JSON.stringify(recoveredPayloads),
-  );
-
-  await verifyPartCJournalAppendEvidence(journal, runsDir, runId);
+/** journal 折叠（读侧共用 engine 严格读；corrupted 即探针自身写面 bug，显式失败）。 */
+function foldJournal(journalPath) {
+  try {
+    return wf2.reduce(wf2.readJournalEvents(journalPath));
+  } catch (err) {
+    throw new Error(`probe journal fold failed (writer side bug): ${err.message ?? err}`);
+  }
 }
 
 async function partC() {
-  section("Part C · S5③ recoverCrashedRuns（kill -9 崩溃恢复装配 · D1 record 单源 + D15 中断收编）");
+  section("Part C · S5③ workflow2 journal 崩溃收敛（kill -9 残留 running → 中断收编 terminal(cancelled)）");
 
-  // kill -9 模拟（D1 record 单源后）：崩溃残留 = journal 目录的 record 流——
-  // run-created + agent-started 两帧、无 settled 尾 → fold 停 running。「重启后」
-  // 新宿主仅凭 barrel 完成 record fold loadAll → recover（D15 中断收编语义）。
-  const runsDir = join(fixtureRoot, "pi-agent", "workflow-state");
-  const journal = core.createRunEventJournal(runsDir);
+  const runsDir = join(fixtureRoot, "pi-agent", "workflow", "runs");
+  mkdirSync(runsDir, { recursive: true });
 
-  const runId = "probe-crash-run-1";
-  const recordPath = await seedPartCCrashFixture(journal, runsDir, runId);
+  const runId = "wf2-probe-crash-run-1";
+  const journalPath = await seedPartCCrashFixture(runsDir, runId);
   check(
-    "S5③ 前置: record 流已落盘恰 2 帧（run-created + agent-started，模拟 kill -9 残留）",
-    existsSync(recordPath) && readFileSync(recordPath, "utf8").trim().split("\n").length === 2,
-    recordPath,
+    "S5③ 前置: journal 已落盘恰 2 帧（run.created + agent.started，模拟 kill -9 残留）",
+    existsSync(journalPath) && readFileSync(journalPath, "utf8").trim().split("\n").length === 2,
+    journalPath,
   );
 
-  // 第三宿主最小 RunStore 内存双（RunStore port 三方法，D1 后形态）：
-  // - loadAll = 逐 record 流 foldRunEventCheckpoint 重建聚合（派生视图语义锚定壳
-  //   foldRecordStreamToRun：lifecycle terminal → status done + DoneReason；
-  //   其余（含 interrupted）→ status running，中断态经 meta.interruptedAt 表达
-  //   ——聚合 status 词表保持两态）；
-  // - save = 显式 no-op（D1 快照删除后 port 写侧契约即 no-op——收编不覆盖任何
-  //   文件，中断帧由收编链经 journal append 落盘）；
-  // - stateFilePath = record 流绝对路径。
-  const store = {
-    async save() {},
-    stateFilePath(id) {
-      return join(runsDir, `${id}${core.RUN_EVENTS_SUFFIX}`);
-    },
-    async loadAll() {
-      return rebuildRunsFromRecordDir(runsDir, journal);
-    },
-  };
-
-  // 重新加载：record fold loadAll 见残留 running 聚合（无 settled 尾 → running）。
-  const hydrated = await store.loadAll();
+  // 崩溃残留折叠：无 settled 尾 → running（非终局——崩溃 ≠ 失败，可 resume）。
+  const crashedView = foldJournal(journalPath);
   check(
-    "S5③ record fold loadAll: 恰重建 1 个 running run（无 settled 尾）",
-    hydrated.length === 1 && hydrated[0].runId === runId && hydrated[0].state.status === "running",
-    JSON.stringify(hydrated.map((r) => ({ id: r.runId, status: r.state.status }))),
+    "S5③ fold 崩溃残留 → lifecycle=running（无 settled 尾保守活跃）",
+    crashedView.lifecycle === "running",
+    JSON.stringify({ lifecycle: crashedView.lifecycle }),
   );
 
-  // 崩溃恢复三步装配（loadAll → 中断收编 → evict），hooks 回调注入样例。
-  const recoveredPayloads = [];
-  const runs = new Map();
-  const recovery = await core.recoverCrashedRuns(
-    store,
-    runs,
-    "probe: process killed by SIGKILL (kill -9)",
-    {
-      onRunRecovered: (payload) => recoveredPayloads.push(payload),
-    },
-  );
-
-  await verifyPartCRecoveryOutcome(journal, runsDir, runId, runs, recovery, recoveredPayloads);
-
-  // 幂等（D15 收编幂等两道：三面证据前置 + 表外转移 fail-fast 让位）：已收编
-  // run 重跑 recover 零二次转换——recovered 计数 0、run-interrupted 帧不增。
-  // onRunRecovered 的触发条件是「running 遗留候选」而非「本路径完成转换」，
-  // 二次重跑回调可再现——幂等证据锚定帧与计数，不锚回调次数。
-  const secondPayloads = [];
-  const secondRuns = new Map();
-  const secondRecovery = await core.recoverCrashedRuns(store, secondRuns, "probe: idempotent rerun", {
-    onRunRecovered: (p) => secondPayloads.push(p),
+  // 中断收编：startup sweep 语义（run.interrupted(startup_sweep)）幂等补写后收敛。
+  const writer = new wf2.JournalWriter(journalPath, 3);
+  await writer.append({
+    type: "run.interrupted",
+    cause: "startup_sweep",
+    reason: "probe: process killed by SIGKILL (kill -9)",
   });
-  const secondFrames = (await journal.scan(runId)).filter((e) => e.type === "run-interrupted");
+  const interruptedView = foldJournal(journalPath);
   check(
-    "S5③ 幂等: 已收编 run 重跑 recover 零二次转换（recovered=0）",
-    secondRecovery.recovered === 0 && secondRecovery.loaded === 1,
-    JSON.stringify(secondRecovery),
+    "S5③ run.interrupted 收编后 fold → interrupted 暂停态（崩溃 ≠ 失败——非终局，可 resume）",
+    interruptedView.lifecycle === "interrupted",
+    JSON.stringify({ lifecycle: interruptedView.lifecycle }),
   );
+
+  // 磁盘证据：追加语义、零覆盖——runsDir 恰 1 个文件（单文件 journal）。
   check(
-    "S5③ 幂等: run-interrupted 帧仍恰 1 条（无二次落盘）",
-    secondFrames.length === 1,
-    String(secondFrames.length),
+    "S5③ 收编零文件覆盖: runsDir 恰 1 个文件（真单文件 journal——无快照/manifest/.log 派生落盘）",
+    readdirSync(runsDir).length === 1 && readdirSync(runsDir)[0] === `${runId}.jsonl`,
+    JSON.stringify(readdirSync(runsDir)),
   );
+
+  // 幂等（结构性保证 = 状态机拒止）：重复收编帧落盘后，fold 在 interrupted 态拒
+  // 二次 run.interrupted（表外转移 fail-fast）——重复收编不可能二次改写状态。
+  const secondWriter = new wf2.JournalWriter(journalPath, 4);
+  await secondWriter.append({ type: "run.interrupted", cause: "startup_sweep", reason: "probe: idempotent rerun" });
+  let rejected = false;
+  try {
+    foldJournal(journalPath);
+  } catch (err) {
+    rejected = String(err?.message ?? err).includes("非法状态转移");
+  }
   check(
-    "S5③ 幂等: 二次重新加载聚合仍携带中断标记（派生视图 interrupted 保持）",
-    typeof secondRuns.get(runId)?.meta.interruptedAt === "string",
-    JSON.stringify(secondRuns.get(runId)?.meta.interruptedAt),
+    "S5③ 幂等: interrupted 态拒二次 run.interrupted（WORKFLOW_RUN_MACHINE 表外转移 fail-fast）",
+    rejected === true,
+    String(rejected),
   );
 }
-
-// ══════════════════════════════════════════════════════════════
-// Part E — S6a 原子写确定性场景（半截目标 + 残留 tmp × 3 组布局形态）
-// ══════════════════════════════════════════════════════════════
 
 function half(content) {
   // 手工半截文件：写入截断在 JSON 中途的内容（模拟写进程死于 write 中途的

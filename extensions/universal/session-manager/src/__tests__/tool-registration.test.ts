@@ -1,4 +1,4 @@
-// tool-registration.test.ts — U5-A1: 8 tools registered with correct name/description/parameters + SESSION_MANAGER_MARKER import
+// tool-registration.test.ts — U5-A1: 9 tools registered with correct name/description/parameters + SESSION_MANAGER_MARKER import
 
 import { describe, it, expect, vi } from "vitest";
 import { SESSION_MANAGER_MARKER } from "@zhushanwen/extension-protocol";
@@ -27,13 +27,14 @@ const EXPECTED_TOOL_NAMES = [
 	"abort_session",
 	"delete_session",
 	"archive_session",
+	"set_session_model",
 ] as const;
 
 describe("U5-A1 tool-registration", () => {
-	it("registers exactly 8 tools", () => {
+	it("registers exactly 9 tools", () => {
 		const { pi, registered } = createMockPi();
 		registerExtension(pi as never);
-		expect(registered).toHaveLength(8);
+		expect(registered).toHaveLength(9);
 	});
 
 	it.each(EXPECTED_TOOL_NAMES)('registers tool "%s"', (name) => {

@@ -7,7 +7,7 @@ import { buildFamilyIndex, resolveFamily } from '../core/family.js'
 import { listZcodeManifests } from './zcode-manifest.js'
 import { resolveSessionRoots, resolveSessionStoreRoot, resolveStoreSubagentRecordsDir, listSessionStorePartitions, type SessionFileMeta } from './roots.js'
 import { parseSessionHeader, readSessionHeaderFirstLine } from './session-header.js'
-import { resolveWorkflows } from './workflows.js'
+import { resolveWorkflows, resolveWorkflow2Runs, workflow2RunsDirOf } from './workflows.js'
 
 /**
  * [M2 discovery] 从文件系统构建某 session 的完整家族（IO 适配层）。
@@ -66,7 +66,11 @@ export async function buildFamilyFromFs(sessionId: string, agentDir: string): Pr
 
   // ---- 6. workflows（enrichRefs 回填已删除，ext-simplify-04 U4/E2：fileName/cwd 占位
   //      零文本读者，family 路径维持 core 层占位空串；富字段的消费者 = formatFamilyText 展示）----
-  family.workflows = await resolveWorkflows(sessionId, scan.sessionIdToPath, scan.pathToRef)
+  // [B11④] workflow2 journal 发现 ∪ 旧注册条目通道，runId 去重（workflow2 优先）。
+  const wf2Runs = await resolveWorkflow2Runs(workflow2RunsDirOf(agentDir, sessionId), scan.pathToRef)
+  const legacyWfRuns = await resolveWorkflows(sessionId, scan.sessionIdToPath, scan.pathToRef)
+  const seenWfIds = new Set(wf2Runs.map((w) => w.runId))
+  family.workflows = [...wf2Runs, ...legacyWfRuns.filter((w) => !seenWfIds.has(w.runId))]
 
   return family
 }

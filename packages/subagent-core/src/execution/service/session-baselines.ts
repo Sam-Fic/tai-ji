@@ -133,9 +133,9 @@ export interface SessionBaselinesDeps {
   readonly readAssertState: () => { pi: PiLike | null; disposed: boolean; piGeneration: number };
   /** session 复活：壳 `_disposed` 置 false（dispose 的逆操作，/resume /fork /new 后）。 */
   readonly reviveDisposed: () => void;
-  /** RecordStore 窄门面（setPi 同步注入 + revive；store 为 #1 留壳共享依赖）。
+  /** SubagentRecordStore 窄门面（setPi 同步注入 + revive；store 为 #1 留壳共享依赖）。
    *  [§1.4 (a)] setPi 参数含 null：invalidatePiBinding 作废时同步清空 store 的句柄快照
-   *  （RecordStore.setPi 本就接受 null——RecordStorePi 联合含 null）。 */
+   *  （SubagentRecordStore.setPi 本就接受 null——RecordStorePi 联合含 null）。 */
   readonly getStore: () => { setPi(pi: PiLike | null): void; revive(): void };
   /** NotifyHost 窄门面（revive；通知侧 #1 留壳）。 */
   readonly getNotifyHost: () => { revive(): void };
@@ -143,6 +143,12 @@ export interface SessionBaselinesDeps {
   readonly recoverOrphans: () => void;
   /** [跨域编排回调] 注册对账 sweep（#14 registry-reconcile/sweep-binding 模块函数，壳装配）。 */
   readonly runPendingReconcileSweep: () => void;
+  /**
+   * [subagent-domain-redesign §6.3 M2 跨域编排回调] 组对账（session_start 旁挂一次——
+   * crash 后从事件流 fold 重建本派发者各组 → 同一 due 判定 → 补投不重投）。排在
+   * runPendingReconcileSweep 之后（冷复活/孤儿恢复已收敛，fold 为权威重建源）。
+   */
+  readonly runGroupSessionReconcile?: () => void;
 }
 
 /** 构造期静态初值（进程级；与晚绑定 deps 分离——语义不同轴）。 */
@@ -203,7 +209,7 @@ export class SessionBaselines {
   /** 所属根 session ID（record 归属过滤用）。根进程 = sessionId（自己是 root）；
    *  子进程 = env PI_SUBAGENT_ROOT_SESSION_ID 贯穿的真 ROOT（initSession 读取）。
    *  与 sessionId 正交：sessionId 是本进程 pi session（事件路由等），sessionRootId 是所属根
-   *  （collectRecords filter 用，与 createRecordForMode 的 rootSessionId 盖章同源——子进程
+   *  （collectRecords filter 用，与 createRegisteredRecord 的 rootSessionId 盖章同源——子进程
    *  因此看到整棵 ROOT 树）。现行机制见 docs/architecture/subagent-identity-and-recursive-visibility.md（决策 3：rootSessionId 取环境优先）。 */
   private _sessionRootId: string | null = null;
 
@@ -275,7 +281,7 @@ export class SessionBaselines {
   get execNesting(): ExecutionNestingContext { return this._execNesting; }
 
   /**
-   * [F6] 当前根 session id 的只读访问——引擎接线方（SAR 等）构造 RunContext 注入
+   * [F6] 当前根 session id 的只读访问——引擎接线方（SAR 等）构造 EngineRunContext 注入
    * `ctx.sessionRootId`（pi 引擎 engine_open 归属键权威源）。initSession 后有值
    * （根进程 = 本 session id；嵌套 = env 贯穿的真 ROOT）。壳保留同名公共方法转发（D3+
    * 壳终态永久保留范围）。
@@ -298,8 +304,8 @@ export class SessionBaselines {
     this._piGeneration += 1;
     this._pi = init.pi;
     this._piUsable = true;
-    // 同步注入 pi 到 RecordStore（构造时 pi 为 null，session_start 后才有真实 handle）。
-    // RecordStore 跳过损坏 manifest 时调 appendEntry 上报用户可见——若不重新注入，
+    // 同步注入 pi 到 SubagentRecordStore（构造时 pi 为 null，session_start 后才有真实 handle）。
+    // SubagentRecordStore 跳过损坏 manifest 时调 appendEntry 上报用户可见——若不重新注入，
     // 上报通道永远是 no-op，事故排查依然静默。
     this.deps.getStore().setPi(this._pi);
     this._sessionId = init.sessionId;
@@ -346,6 +352,9 @@ export class SessionBaselines {
     // idle 等 revive（[U5/D4 MF-1]：磁盘重建单规则恒 idle）；sweep 再对终态 record
     // 补发注销落盘——「注销经对账 sweep 保证落盘」的编排点）。
     this.deps.runPendingReconcileSweep();
+    // [M2] 组对账（§6.3 唯一非边沿入口，revive 链内旁挂一次）：fold 重建 + 同一 due
+    // 判定 → 幂等键判重补投。排尾——冷复活/孤儿恢复/sweep 已收敛，fold 为权威重建源。
+    this.deps.runGroupSessionReconcile?.();
   }
 
   /**
@@ -367,7 +376,7 @@ export class SessionBaselines {
 
   /**
    * [递归可见性] exec 上下文基线：子进程读 env PI_SUBAGENT_SELF_RECORD_ID / DEPTH
-   * 建立身份基线后，createRecordForMode 读嵌套上下文自动正确（孙挂到子名下）。
+   * 建立身份基线后，createRegisteredRecord 读嵌套上下文自动正确（孙挂到子名下）。
    * enterWith 贯穿整个 session 生命周期（与 forkDepthAls 同构，决策 4）。
    */
   private initExecContextBaseline(envRoot: string | undefined, sessionId: string): void {
@@ -376,7 +385,7 @@ export class SessionBaselines {
       const envNestingDepth = Number.parseInt(process.env[ENV_DEPTH] ?? "0", 10);
       const nestingDepth = Number.isNaN(envNestingDepth) ? 0 : envNestingDepth;
       // [ALS 断裂修复] 基线兜底：enterWith 在 pi 事件回调模型下不可靠（机制注释见
-      // common/nesting-guard.ts ExecutionNestingContext），基线是 createRecordForMode /
+      // common/nesting-guard.ts ExecutionNestingContext），基线是 createRegisteredRecord /
       // 护栏读 ALS store 失败时的权威回退。
       this._execNesting.setBaseline({ recordId: envSelfRecord, depth: nestingDepth });
       this._execNesting.enterWith({ recordId: envSelfRecord, depth: nestingDepth });
@@ -400,7 +409,7 @@ export class SessionBaselines {
   }
 
   /**
-   * [§1.4 (a)] 显式作废 pi 句柄绑定（可用性旗标翻假 + 同步作废 RecordStore 的句柄快照）。
+   * [§1.4 (a)] 显式作废 pi 句柄绑定（可用性旗标翻假 + 同步作废 SubagentRecordStore 的句柄快照）。
    *
    * 两个调用点（语义都是「pi 会话替换已发生或即将发生，旧句柄不再可信」）：
    *   - dispose（quit/new/resume/fork 的 session_shutdown 链）：壳 dispose 编排末尾调用；
@@ -415,7 +424,7 @@ export class SessionBaselines {
     if (this._pi === null) return; // 从未注入：无可作废（headless / 纯内存测试形态）
     if (!this._piUsable) return; // 已作废：幂等（不重复留痕）
     this._piUsable = false;
-    // RecordStore 持有句柄快照（initSession setPi 注入），不随 getter 走——作废时同步
+    // SubagentRecordStore 持有句柄快照（initSession setPi 注入），不随 getter 走——作废时同步
     // 置空，其 7 处 `pi?.appendEntry?.` 条目写点与 getter 消费方同规则降级跳过。
     this.deps.getStore().setPi(null);
     logger.debug(`[subagents] pi binding invalidated: ${reason} — reads return null until next initSession`);

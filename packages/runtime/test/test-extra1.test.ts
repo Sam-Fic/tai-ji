@@ -557,7 +557,10 @@ describe('G4/u-h4: trash 失败错误链路端到端（throw 必达调用方，�
       sendError: vi.fn(),
       sessionService: { delete: lifecycle.delete.bind(lifecycle) },
       nextPushId: vi.fn().mockReturnValue('p1'),
-      broadcastSessionList: vi.fn(),
+      // 摘要增量通知 spy（ctx 现行必选成员；曾残留已退役的 broadcastSessionList: vi.fn() 死重）
+      notifySessionChanged: vi.fn(),
+      notifySessionRemoved: vi.fn(),
+      notifySessionsRemoved: vi.fn(),
     }
     const handler = new SessionMessageHandler(ctx as unknown as ConstructorParameters<typeof SessionMessageHandler>[0])
     const msg = { type: 'session.delete', id: 'm1', payload: { sessionId: 's-trash-1' } } as unknown as ClientMessage

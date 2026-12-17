@@ -98,17 +98,21 @@ export interface ResolvedModel {
  *
  *   ╔═══════════════════════════════════════════════════════════════╗
 //   ║  优先级（高→低）:                                              ║
-//   ║    1. paramOverride.model      （调用方显式指定，tool 参数）     ║
-//   ║    2. agentConfig.model        （agent .md frontmatter）        ║
-//   ║    3. ctxModel                 （主 agent 当前模型，直接透传）   ║
+//   ║    0. userOverride.model   （用户覆盖记账，最高）                ║
+//   ║    1. paramOverride.model  （调用方显式指定，tool 参数）         ║
+//   ║    2. agentConfig.model    （agent .md frontmatter）            ║
+//   ║    3. ctxModel             （主 agent 当前模型，直接透传）       ║
 //   ║                                                                ║
-//   ║  1/2 级查 registry + auth 校验；3 级无需 lookup（主 agent 在用  ║
-//   ║  说明 auth OK）。thinkingLevel 无显式指定时兜底「模型最高可用档」║
-//   ║  （maxThinkingForModel，含 "max" 时用 max）——不落回 pi 默认      ║
-//   ║  medium，subagent 任务需要最大推理深度。                          ║
+//   ║  档位规则（2026-12 用户裁决；三处入口同一张表）：                ║
+//   ║    model + thinking → 按指定；该模型不可用 → 最高可用档          ║
+//   ║    仅 thinking       → 失败（无显式模型来源时）                 ║
+//   ║    仅 model          → 该模型最高可用档                        ║
+//   ║    都不给            → 主 agent 模型 + 主 agent 当前档位        ║
 //   ║                                                                ║
-//   ║  显式指定（model 或 thinkingLevel）但不可用 → 抛错（不静默降级到主 agent ║
-//   ║  或最高档——用户明确要求了某个目标，降级会造成「以为用了 X 实际用 Y」）  ║
+//   ║  「显式模型来源」= paramOverride.model ∪ agentConfig.model ∪    ║
+//   ║  userOverride.model。任一在场，thinking 单独给出即合法。         ║
+//   ║  模型不存在 / 无凭据一律抛错（绝不静默换模型）；档位不可用只钳    ║
+//   ║  到同一模型的最高可用档——同模型内换档不构成「用 X 实际用 Y」。   ║
 //   ╚════════════════════════════════════════════════════════════════╝
  *
  * @param agentConfig     agent .md 解析结果（查 model override + thinkingLevel）
@@ -122,8 +126,14 @@ export interface ResolvedModel {
  *                        缺席时现行三层原样。档位候选链（覆盖路径）：
  *                        paramOverride.thinkingLevel > userOverride.thinkingLevel >
  *                        覆盖串内联后缀 > agentConfig.thinkingLevel > frontmatter
- *                        串内联 > 最高档兜底（§6.2 记账形状——显式候选档位对新
- *                        模型不可用即抛错，不静默降级）。
+ *                        串内联 > 最高档兜底（§6.2 记账形状）。
+ * @param ctxThinking     主 agent 当前档位（session_start 注入 / thinking_level_select
+ *                        刷新）。只在「模型来自 ctxModel 且档位无显式请求」时取用；
+ *                        经同一档位裁决钳制，模型能力表外收敛到最高档。
+ *
+ * 档位不可用的裁决（2026-12 用户裁决，替换原「显式指定即抛错」零宽容）：
+ * 钳到**同一模型的最高可用档**并留 warning。同模型内换档不构成「用 X 实际用 Y」；
+ * 模型本身的错误（不存在 / 无凭据）仍一律抛错，不降级。
  */
 /** 取第一个已定义的值（档位优先级展开用；undefined 视为「未指定」）。 */
 function firstDefined<T>(...values: readonly (T | undefined)[]): T | undefined {
@@ -146,80 +156,160 @@ export function resolveModel(
   ctxModel?: ModelInfo,
   userOverride?: { model: string; thinkingLevel?: string },
   scopedAllowList?: readonly string[],
+  ctxThinking?: string,
 ): ResolvedModel {
-  // 0. [subagent-model-switch 第 0 层] 用户覆盖记账（最高优先级——用户覆盖赢，
-  // 优先于调用参数与 agent frontmatter 显式指定的模型，裁决记录「覆盖优先级」行）。
-  // 覆盖在场 → 直接 lookup 解析覆盖值返回，三层整体不触达（不变量 4 的机器核对点）。
-  // 覆盖值经同一裁决链（assertCanonicalModelRef 全等 + auth + 档位裁决）——不能把
-  // 用户带进一个注定启动失败的模型（不变量 3）。
+  assertExplicitModelPresent(agentConfig, paramOverride, userOverride);
   if (userOverride !== undefined) {
-    return lookupAndResolve(
-      userOverride.model,
-      firstDefined(
-        paramOverride?.thinkingLevel,
-        userOverride.thinkingLevel,
-        parseModelSelector(userOverride.model).thinkingLevel,
-        agentConfig?.thinkingLevel,
-        inlineThinkingOfAgentConfig(agentConfig),
-      ),
-      modelRegistry,
-      "userOverride",
-      scopedAllowList,
-    );
+    return resolveUserOverrideLayer(agentConfig, modelRegistry, paramOverride, userOverride, scopedAllowList);
   }
-
-  // 1. paramOverride。显式指定但 lookup/auth 失败 → 直接抛错，
-  // 不降级到下层（避免「以为用了 X 实际用 Y」的静默错误）。
-  // 档位候选按优先级：调用参数自带字段 > 模型串内联后缀 > frontmatter 字段 >
-  // frontmatter 模型串后缀——越靠近「这一次调用」越权威；同层内字段比内联后缀权威。
   if (paramOverride?.model) {
-    return lookupAndResolve(
-      paramOverride.model,
-      firstDefined(
-        paramOverride.thinkingLevel,
-        parseModelSelector(paramOverride.model).thinkingLevel,
-        agentConfig?.thinkingLevel,
-        inlineThinkingOfAgentConfig(agentConfig),
-      ),
-      modelRegistry,
-      "paramOverride",
-      scopedAllowList,
-    );
+    return resolveParamOverrideLayer(paramOverride.model, paramOverride.thinkingLevel, agentConfig, modelRegistry, scopedAllowList);
   }
-
-  // 2. agentConfig.model（agent 作者指定）。同样显式 → 失败即抛错。
-  // thinkingLevel 仍按同一优先级取值（paramOverride.thinkingLevel 最高）——调用方显式
-  // 指定档位不因「model 来自 agentConfig」被丢弃（与 1/3 级同序，避免显式目标静默失效）。
   if (agentConfig?.model) {
-    return lookupAndResolve(
-      agentConfig.model,
-      firstDefined(
-        paramOverride?.thinkingLevel,
-        agentConfig.thinkingLevel,
-        parseModelSelector(agentConfig.model).thinkingLevel,
-      ),
-      modelRegistry,
-      "agentConfig",
-      scopedAllowList,
+    return resolveAgentConfigLayer(agentConfig.model, agentConfig.thinkingLevel, paramOverride?.thinkingLevel, modelRegistry, scopedAllowList);
+  }
+  if (ctxModel) {
+    return resolveCtxModelLayer(ctxModel, modelRegistry, agentConfig, paramOverride, ctxThinking);
+  }
+  throwNoAvailableModel(modelRegistry);
+}
+
+/**
+ * 四象限「仅 thinking 失败」守卫：thinking 是模型的从属属性，没有任何显式模型
+ * 来源时无法判定该档位属于哪个模型——退回调用方自纠，而不是套在继承模型上猜
+ * （2026-12 用户裁决）。“显式来源”含 batch run 级参数合并后的 paramOverride，
+ * 以及 agent .md frontmatter（agent 作者的显式声明）。
+ */
+function assertExplicitModelPresent(
+  agentConfig: AgentConfig | undefined,
+  paramOverride?: { model?: string; thinkingLevel?: string },
+  userOverride?: { model: string; thinkingLevel?: string },
+): void {
+  if (
+    paramOverride?.thinkingLevel !== undefined
+    && paramOverride.model === undefined
+    && agentConfig?.model === undefined
+    && userOverride === undefined
+  ) {
+    throw new Error(
+      `thinkingLevel "${paramOverride.thinkingLevel}" requires an explicit model. ` +
+        `Pass model together with thinkingLevel (an agent .md frontmatter model also counts), ` +
+        `or omit thinkingLevel to inherit the caller's model and thinking level.`,
     );
   }
+}
 
-  // 3. 主 agent model（直接透传）。无显式 thinking → 兜底最高可用档。
-  // [U1 D2 豁免口径] ctxModel 是运行时已验证的 ModelInfo 对象，豁免 registry 存在性
-  // 复查与 auth 校验；但孪生检查同等适用（registry 含大小写孪生时拒绝放行，modelRefFromVerified）。
-  if (ctxModel) {
-    modelRefFromVerified(ctxModel, modelRegistry);
-    return {
-      model: ctxModel,
-      thinkingLevel: firstDefined(
-        paramOverride?.thinkingLevel,
-        agentConfig?.thinkingLevel,
-        inlineThinkingOfAgentConfig(agentConfig),
-      ) ?? maxThinkingForModel(ctxModel),
-    };
-  }
+/**
+ * 0. [subagent-model-switch 第 0 层] 用户覆盖记账（最高优先级——用户覆盖赢，
+ * 优先于调用参数与 agent frontmatter 显式指定的模型，裁决记录「覆盖优先级」行）。
+ * 覆盖在场 → 直接 lookup 解析覆盖值返回，三层整体不触达（不变量 4 的机器核对点）。
+ * 覆盖值经同一裁决链（assertCanonicalModelRef 全等 + auth + 档位裁决）——不能把
+ * 用户带进一个注定启动失败的模型（不变量 3）。
+ */
+function resolveUserOverrideLayer(
+  agentConfig: AgentConfig | undefined,
+  modelRegistry: ModelRegistryLike,
+  paramOverride: { model?: string; thinkingLevel?: string } | undefined,
+  userOverride: { model: string; thinkingLevel?: string },
+  scopedAllowList?: readonly string[],
+): ResolvedModel {
+  return lookupAndResolve(
+    userOverride.model,
+    firstDefined(
+      paramOverride?.thinkingLevel,
+      userOverride.thinkingLevel,
+      parseModelSelector(userOverride.model).thinkingLevel,
+      agentConfig?.thinkingLevel,
+      inlineThinkingOfAgentConfig(agentConfig),
+    ),
+    modelRegistry,
+    "userOverride",
+    scopedAllowList,
+  );
+}
 
-  // 全部不可用 → 列出可用模型辅助调试
+/**
+ * 1. paramOverride。显式指定但 lookup/auth 失败 → 直接抛错，
+ * 不降级到下层（避免「以为用了 X 实际用 Y」的静默错误）。
+ * 档位候选按优先级：调用参数自带字段 > 模型串内联后缀 > frontmatter 字段 >
+ * frontmatter 模型串后缀——越靠近「这一次调用」越权威；同层内字段比内联后缀权威。
+ */
+function resolveParamOverrideLayer(
+  paramModel: string,
+  paramThinkingLevel: string | undefined,
+  agentConfig: AgentConfig | undefined,
+  modelRegistry: ModelRegistryLike,
+  scopedAllowList?: readonly string[],
+): ResolvedModel {
+  return lookupAndResolve(
+    paramModel,
+    firstDefined(
+      paramThinkingLevel,
+      parseModelSelector(paramModel).thinkingLevel,
+      agentConfig?.thinkingLevel,
+      inlineThinkingOfAgentConfig(agentConfig),
+    ),
+    modelRegistry,
+    "paramOverride",
+    scopedAllowList,
+  );
+}
+
+/**
+ * 2. agentConfig.model（agent 作者指定）。同样显式 → 失败即抛错。
+ * thinkingLevel 仍按同一优先级取值（paramOverride.thinkingLevel 最高）——调用方显式
+ * 指定档位不因「model 来自 agentConfig」被丢弃（与 1/3 级同序，避免显式目标静默失效）。
+ */
+function resolveAgentConfigLayer(
+  agentModel: string,
+  agentThinkingLevel: string | undefined,
+  paramThinkingLevel: string | undefined,
+  modelRegistry: ModelRegistryLike,
+  scopedAllowList?: readonly string[],
+): ResolvedModel {
+  return lookupAndResolve(
+    agentModel,
+    firstDefined(
+      paramThinkingLevel,
+      agentThinkingLevel,
+      parseModelSelector(agentModel).thinkingLevel,
+    ),
+    modelRegistry,
+    "agentConfig",
+    scopedAllowList,
+  );
+}
+
+/**
+ * 3. 主 agent model（直接透传）。档位优先级：显式字段 > 模型串内联后缀 > 主 agent
+ * 当前档位 > 该模型最高可用档（2026-12 四象限：都不指定 = 继承模型 + 档位）。
+ * [U1 D2 豁免口径] ctxModel 是运行时已验证的 ModelInfo 对象，豁免 registry 存在性
+ * 复查与 auth 校验；但孪生检查同等适用（registry 含大小写孪生时拒绝放行，modelRefFromVerified）。
+ */
+function resolveCtxModelLayer(
+  ctxModel: ModelInfo,
+  modelRegistry: ModelRegistryLike,
+  agentConfig: AgentConfig | undefined,
+  paramOverride: { model?: string; thinkingLevel?: string } | undefined,
+  ctxThinking?: string,
+): ResolvedModel {
+  modelRefFromVerified(ctxModel, modelRegistry);
+  const requested = firstDefined(
+    paramOverride?.thinkingLevel,
+    agentConfig?.thinkingLevel,
+    inlineThinkingOfAgentConfig(agentConfig),
+    ctxThinking,
+  );
+  return {
+    model: ctxModel,
+    thinkingLevel: requested === undefined
+      ? maxThinkingForModel(ctxModel)
+      : resolveThinkingLevel(ctxModel, requested),
+  };
+}
+
+/** 全部不可用 → 列出可用模型辅助调试。 */
+function throwNoAvailableModel(modelRegistry: ModelRegistryLike): never {
   const available = modelRegistry.getAvailable().map((m) => `${m.provider}/${m.id}`);
   throw new Error(
     `No available model. Main agent has no active model, and no override was resolved.` +
@@ -230,15 +320,15 @@ export function resolveModel(
 }
 
 /**
- * lookup + auth 校验 + thinkingLevel 裁决。显式指定但不可用 → 抛错（不降级）。
+ * lookup + auth 校验 + thinkingLevel 裁决。模型不可用 → 抛错（不降级）；档位不可用
+ * → 钳到同一模型的最高可用档（2026-12 四象限裁决）。
  *
  * [U1 D1] 模型串裁决经 assertCanonicalModelRef 单一入口（strip 后缀 → provider 精确 →
  * 全等匹配 → 孪生检查；未命中同步抛错并附问句式纠错候选）。放行即与 registry 条目全等。
  *
- * 错误信息区分三类失败（避免误导排查方向）：
+ * 错误信息区分两类模型失败（避免误导排查方向）：
  *   - model 非全等（不存在/大小写不符/孪生歧义）→ assertCanonicalModelRef 的问句式报错
  *   - model 全等命中但 auth 未配置 → 提示在 models.json 配置鉴权
- *   - thinkingLevel 显式指定但该模型不可用 → 列出该模型可用档位 + 换档/换模型指引
  *
  * 档位来源二态：调用方独立字段（paramOverride/agentConfig.thinkingLevel）与模型串内联
  * 后缀（`provider/id:level`）——两者都在调用点展开成同一个「显式请求」，缺省推导只在
@@ -273,78 +363,83 @@ function lookupAndResolve(
   }
   return {
     model,
-    // 显式请求（paramOverride / agentConfig.thinkingLevel）经裁决：不可用即抛错；
-    // 未请求 → 缺省最高可用档（不落 pi 默认 medium）。
+    // 显式请求（paramOverride / agentConfig.thinkingLevel）经裁决：不可用 → 同一模型
+    // 最高可用档；未请求 → 直接缺省最高可用档（不落 pi 默认 medium）。
     thinkingLevel: resolveThinkingLevel(model, requestedThinking),
   };
 }
 
 /**
- * subagent 默认 thinking：模型最高可用档。
+ * subagent 缺省 thinking：模型最高可用档。语义与 pi 的 getSupportedThinkingLevels
+ * 对齐（node_modules/@earendil-works/pi-ai/dist/models.js）：
  *
- *   - thinkingLevelMap 配置了级别 → map 中最高档（模型显式配置 "max" 时即 max）
- *   - reasoning 但无 map → "xhigh"（pi 合法最高档；"max" 非 pi 合法值——
- *     spawn 侧 model:"max" 后缀会被 pi 判为非法 thinking 后缀导致 model 解析失败，
- *     故无 map 时不能直接用 "max"）
- *   - 非 reasoning 模型 → undefined（不支持 thinking）
+ *   - 非 reasoning → "off"（pi 对非 reasoning 模型的支持集恒为 ["off"]）
+ *   - reasoning 无 map → "high"（xhigh/max 必须由 map 显式声明）
+ *   - reasoning 有 map → map 中非 null 的最高档（可能含 xhigh / max）
  */
 function maxThinkingForModel(
   model: { reasoning: boolean; thinkingLevelMap?: Record<string, unknown> },
-): string | undefined {
+): string {
   const levels = availableThinkingLevels(model);
-  if (levels.length > 0) return levels[levels.length - 1];
-  return model.reasoning ? "xhigh" : undefined;
+  return levels[levels.length - 1] ?? "off";
 }
 
 /**
  * thinkingLevel 裁决（显式请求 / 缺省推导两态分治）：
  *
- *   - requestedExplicit 有值（调用方 paramOverride 或 agent .md frontmatter 显式指定）
- *     → 模型可用档位不含该值即抛错：显式指定了目标就不允许静默换档（否则调用方以为
- *     跑了 X 档、实际跑 Y 档）；模型无 thinkingLevelMap（档位信息缺席、无法判定）时
- *     按 reasoning 透传，可用性由引擎/pi 侧校验；
+ *   - requestedExplicit 有值（调用方 paramOverride / agent .md frontmatter / 继承档位）
+ *     → 模型可用档位含该值则原样采纳；不包含（含非法枚举串，例如 "turbo"）→ **该模型
+ *     最高可用档** + warning 留痕（2026-12 四象限裁决：同模型内换档不构成
+ *     「用 X 实际用 Y」，且一次调用只提交一个模型选择）；
  *   - requestedExplicit 缺省 → 收敛到模型最高可用档（见 maxThinkingForModel），
  *     并留 debug 痕迹（缺省推导结果可追溯，不静默）。
- *
- *   model.reasoning === false → undefined（不支持 thinking）。
  */
 function resolveThinkingLevel(
   model: { id?: string; reasoning: boolean; thinkingLevelMap?: Record<string, unknown> },
   requestedExplicit: string | undefined,
-): string | undefined {
+): string {
   const levels = availableThinkingLevels(model);
   if (requestedExplicit === undefined) {
     const derived = maxThinkingForModel(model);
     logger.debug(
       `[model-resolver] no explicit thinkingLevel for model '${model.id ?? "(unknown)"}' — ` +
-        `derived highest available level '${derived ?? "(none)"}'`,
+        `derived highest available level '${derived}'`,
     );
     return derived;
   }
-  // 无档位信息（无 thinkingLevelMap）：无法判定可用性，按 reasoning 透传。
-  if (levels.length === 0) return model.reasoning ? requestedExplicit : undefined;
   if (levels.includes(requestedExplicit)) return requestedExplicit;
-  throw new Error(
-    `thinkingLevel "${requestedExplicit}" is not available for model ` +
-      `"${model.id ?? "(unknown)"}". Available levels for this model: ${levels.join(", ")}. ` +
-      `Recovery: request one of the available levels, or switch to a model whose ` +
-      `thinkingLevelMap includes "${requestedExplicit}" — the host never silently ` +
-      `substitutes a different level for an explicitly requested one.`,
+  const fallback = maxThinkingForModel(model);
+  logger.warn(
+    `[model-resolver] thinkingLevel '${requestedExplicit}' is not available for model ` +
+      `'${model.id ?? "(unknown)"}' (available: ${levels.join(", ")}) — ` +
+      `using the highest available level '${fallback}'`,
   );
+  return fallback;
 }
 
 /**
- * 列出 model 实际支持的 thinking level（升序）。
+ * 列出 model 实际支持的 thinking level（升序）。与 pi 的 getSupportedThinkingLevels
+ * 逐字同义（node_modules/@earendil-works/pi-ai/dist/models.js）：
  *
- *   - model.reasoning === false → [] （不支持 thinking）
- *   - 无 thinkingLevelMap → [] （无级别信息，调用方按需透传）
- *   - 有 map → THINKING_ORDER 中 map[lvl] != null 的子集（保留升序）
+ *   - model.reasoning === false → ["off"]（pi 对非 reasoning 模型的支持集）
+ *   - 无 thinkingLevelMap → off..high（xhigh / max 必须由 map 显式声明）
+ *   - 有 map → THINKING_ORDER 中 map[lvl] !== null 的子集；xhigh / max 额外要求
+ *     map[lvl] !== undefined（缺席即不支持）
+ *
+ * 为什么不用「map[lvl] != null」统一判定：pi 对 off..high 只把显式 null 当不支持，
+ * 缺席视为支持；对 xhigh/max 反过来（缺席即不支持）。两套语义不同，照抄 pi 才能
+ * 保证「最高可用档」与引擎实际生效值一致。
  */
 export function availableThinkingLevels(
   model: { reasoning: boolean; thinkingLevelMap?: Record<string, unknown> },
 ): readonly string[] {
-  if (!model.reasoning) return [];
+  if (!model.reasoning) return ["off"];
   const map = model.thinkingLevelMap;
-  if (!map) return [];
-  return THINKING_ORDER.filter((lvl) => map[lvl] != null);
+  if (!map) return ["off", "minimal", "low", "medium", "high"];
+  return THINKING_ORDER.filter((lvl) => {
+    const mapped = map[lvl];
+    if (mapped === null) return false;
+    if (lvl === "xhigh" || lvl === "max") return mapped !== undefined;
+    return true;
+  });
 }

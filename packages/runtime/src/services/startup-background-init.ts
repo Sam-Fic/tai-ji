@@ -30,6 +30,7 @@ import { getSessionsDir, getPiAgentDir } from '../infra/pi/pi-paths.js'
 import { cleanupAgedBackupResidue } from '../utils/json-store.js'
 import { join } from 'node:path'
 import { getDataDir } from '@taiji/shared/paths'
+import type { SpawnMarkerEntry } from '../infra/pi/spawn-markers.js'
 import { ensureAutoRenameDefault } from './rename-session-config.js'
 import { ensureDeclaredStartupConfigs } from './extension-startup-config.js'
 import { reapOrphanPiProcesses } from './reap-orphan-pi.js'
@@ -68,6 +69,18 @@ export interface StartupBackgroundDeps {
    * readSpawnMarkerList(getDataDir()) 闭包；null = 清单缺失/坏 → reap 侧 fail-safe 跳过。
    */
   readSpawnMarkers: () => string[] | null
+  /**
+   * spawn 清单条目视图（E 程序 N3/E10）：组合根注入 readSpawnMarkerEntries(getDataDir())
+   * 闭包——reap 定位链按孤儿 argv 值反查 sessionId。可选；未注入 = reapedSessionIds 恒空。
+   */
+  readSpawnMarkerEntries?: () => SpawnMarkerEntry[] | null
+  /**
+   * E 程序 N3（G5）：收割成功批的 sessionId 终态编排回调（组合根注入：
+   * persistSessionEnd(stopped,'orphan-reaped')（第一终态优先）+ SessionSummaryPublisher
+   * upsert）。收割命中 pid 而定位链不可得（清单旧形态/未注入）不进本回调——宁漏不误写。
+   * 可选；缺省 = 不写终态（行为同旧）。
+   */
+  onReapedSessions?: (sessionIds: readonly string[]) => void
   /**
    * spawn 清单 tmp 残片清扫（加固轮，D6c port 纪律同 readSpawnMarkers）：组合根注入
    * infra/spawn-markers 的 sweepStaleSpawnMarkerTmpFiles(getDataDir()) 闭包，返回清理数。
@@ -280,8 +293,22 @@ function scheduleOrphanReapChain(deps: StartupBackgroundDeps): void {
       dataDir: getDataDir(),
       ownPid: process.pid,
       readSpawnMarkers: deps.readSpawnMarkers,
+      readSpawnMarkerEntries: deps.readSpawnMarkerEntries,
       trigger: 'startup-sweep',
     })
+      .then((reapResult) => {
+        // E 程序 N3（G5）：收割成功批按定位链得 sessionId → 终态编排回调
+        // （persistSessionEnd(stopped,'orphan-reaped') + 摘要 upsert，组合根实现）。
+        // 先于后台任务收殓链（终态落盘不依赖其完成；回调内部自隔离不阻断链）。
+        if (reapResult.reapedSessionIds.length > 0) {
+          try {
+            deps.onReapedSessions?.(reapResult.reapedSessionIds)
+          } catch (e) {
+            // best-effort：终态编排回调失败不阻断收殓链（回调内部自隔离）。
+            console.warn('[runtime] reaped-session terminal write failed (non-blocking):', e)
+          }
+        }
+      })
       .catch((e) => {
         console.warn('[runtime] orphan pi reap failed unexpectedly:', e)
       })

@@ -33,6 +33,10 @@
  *    皆无 → 红：publish 替换 workspace:* 为 ^<version> 后 registry E404，
  *    依赖方 tarball 装不上（npm install 阶段，晚于检查项 1-3）。
  *    零网络 fail-closed；外部依赖（ajv 等）registry 存在性零网络不可验，不纳入。
+ * 5. exports 键集 ⊆ publishConfig.exports 键集（workflow-redesign 收尾批新增）：
+ *    npm publish 时 publishConfig.exports 整体替换顶层 exports——替换面缺键的
+ *    子入口在 npm 安装态 ERR_PACKAGE_PATH_NOT_EXPORTED（subagent-core ./workflow2
+ *    事故形态）；通配键按 Node exports 模式语义兼容。
  *
  * 体积估算 warning（不红，设计 D7 机器回显）：files 条目磁盘求和超 5MB 输出
  * warning，提示触发 D7 重审——重审触发不靠发布者人眼看 npm pack 输出。
@@ -58,6 +62,8 @@ export {
   checkSelfContained,
   checkReverseCoverage,
   checkDependencyClosure,
+  checkExportsKeyCoverage,
+  exportsKeyCovers,
   estimateFilesSize,
   runGuard,
 }
@@ -537,6 +543,57 @@ function checkDependencyClosure(pkgDir, workspaceByName, pendingPkgs, publishedP
   return problems
 }
 
+// ---------- 检查项 5：exports 键集 ⊆ publishConfig.exports 键集（publish 整体替换漏同步） ----------
+
+/**
+ * 单星通配覆盖判定：key（顶层 exports 键，精确说明符或模式）的说明符匹配域是否为
+ * pattern（publishConfig 键）匹配域的子集。Node exports 模式语义：模式只含单个
+ * `*`，`*` 匹配任意串（含空串与斜杠）；根导出 "." 只认精确匹配（模式只匹配 ./
+ * 子路径）。误红方向 = 安全（提示补条目），漏绿方向已被「前缀/后缀包含」判定封住。
+ */
+function exportsKeyCovers(pattern, key) {
+  if (pattern === key) return true
+  const star = pattern.indexOf('*')
+  if (star === -1) return false
+  if (key === '.') return false
+  const prefix = pattern.slice(0, star)
+  const suffix = pattern.slice(star + 1)
+  const keyStar = key.indexOf('*')
+  const keyPrefix = keyStar === -1 ? key : key.slice(0, keyStar)
+  const keySuffix = keyStar === -1 ? '' : key.slice(keyStar + 1)
+  return (
+    key.startsWith(prefix) &&
+    key.endsWith(suffix) &&
+    keyPrefix.length + keySuffix.length >= prefix.length + suffix.length
+  )
+}
+
+/**
+ * 检查项 5：npm publish 时 publishConfig.exports 整体替换顶层 exports（npm docs
+ * 语义，双形包的 npm 面载体）——替换面键集必须覆盖顶层声明的全部子入口，否则该
+ * 子入口在 npm 安装态 ERR_PACKAGE_PATH_NOT_EXPORTED（subagent-core ./workflow2 与
+ * extension-protocol ./aggregation 两例同型事故的机器防线）。通配键按
+ * exportsKeyCovers 语义兼容（./workflows/* 与发布面同形即覆盖）。publishConfig
+ * 无 exports 键 = 无替换发生（顶层 exports 原样发布），不参与本检查。
+ */
+function checkExportsKeyCoverage(topExports, pubExports) {
+  const problems = []
+  if (!pubExports || typeof pubExports !== 'object') return problems
+  const top = topExports && typeof topExports === 'object' ? topExports : {}
+  const pubKeys = Object.keys(pubExports)
+  for (const key of Object.keys(top)) {
+    if (pubKeys.some((pub) => exportsKeyCovers(pub, key))) continue
+    problems.push(
+      [
+        `顶层 exports 子入口 "${key}" 未被 publishConfig.exports 覆盖`,
+        `  ——npm publish 时 publishConfig.exports 整体替换 exports，缺键子入口在 npm 安装态 ERR_PACKAGE_PATH_NOT_EXPORTED`,
+        `  修复：在 publishConfig.exports 补同名条目（形态随包双形约定：dist ESM/CJS + types），或从顶层 exports 一并删除`,
+      ].join('\n'),
+    )
+  }
+  return problems
+}
+
 // ---------- 体积估算（设计 D7 机器回显，不红） ----------
 
 /** files 条目磁盘求和（目录递归 / glob 匹配 / 精确文件；幽灵条目自然跳过） */
@@ -578,9 +635,11 @@ function runGuard(rootDir) {
   for (const pkg of guarded) {
     const label = `✗ ${pkg.name}: `
     const pkgRel = relative(rootDir, pkg.dir)
+    const pkgJson = JSON.parse(readFileSync(join(pkg.dir, 'package.json'), 'utf8'))
     for (const p of checkGhostEntries(pkg.dir, pkg.files, pkg.name)) failures.push(label + p)
     for (const p of checkReverseCoverage(pkg.dir, pkg.files)) failures.push(label + p)
     for (const p of checkDependencyClosure(pkg.dir, workspaceByName, pendingPkgs)) failures.push(label + p)
+    for (const p of checkExportsKeyCoverage(pkgJson.exports, pkgJson.publishConfig?.exports)) failures.push(label + p)
     const bundleDir = join(pkg.dir, 'dist.bundle')
     if (existsSync(bundleDir) && statSync(bundleDir).isDirectory()) {
       const { problems, notices: probeNotices } = checkSelfContained(
@@ -613,7 +672,7 @@ function main() {
     )
     process.exit(1)
   }
-  console.log(`✓ 发布范围一致（${guarded.length} 个 dist 发布包：幽灵条目 / 产物目录反向覆盖 / 自包含探针 / workspace 依赖发布闭包 全绿）`)
+  console.log(`✓ 发布范围一致（${guarded.length} 个 dist 发布包：幽灵条目 / 产物目录反向覆盖 / 自包含探针 / workspace 依赖发布闭包 / exports 键集覆盖 全绿）`)
   process.exit(0)
 }
 

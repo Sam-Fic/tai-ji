@@ -91,6 +91,9 @@ function makeHandler(opts: HandlerOpts = {}) {
     sessionService: { getRpcClient: opts.getRpcClient ?? vi.fn().mockReturnValue(undefined) },
     extensionService: opts.extensionService,
     extensionTimeoutMgr,
+    // N2 respond 口（extension-message-handler ctx 现行必选成员）：镜像 server-routes 装配——
+    // 薄委托 timeoutMgr.removeRequest（fixture 无 summaryPublisher，省略 notify 分支）
+    clearExtensionTimeout: (requestId: string) => { extensionTimeoutMgr.removeRequest(requestId) },
   }
   const handler = new ExtensionMessageHandler(ctx as unknown as ConstructorParameters<typeof ExtensionMessageHandler>[0])
   return { ctx, cap, handler, extensionTimeoutMgr }

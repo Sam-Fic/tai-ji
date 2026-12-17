@@ -28,6 +28,12 @@ import { sendHandlerError } from './handler-utils.js'
 /** File handler 的上下文（extends 共享发消息契约 + 领域依赖） */
 export interface FileHandlerContext extends MessageHandlerContext {
   fileService: IFileService
+  /**
+   * cwd 观测挂点（realtime-file-refresh E4）：service 解析 cwd 成功后经回调回传（file.tree /
+   * file.tree.expand / file.read 带 sessionId 路），handler 立即调 `observeCwd(sessionId, cwd)`——
+   * 幂等，且在真实 IO 之前。可选：缺省 = 不观测（存量测试装配零变化）。
+   */
+  observeCwd?: (sessionId: string, cwd: string) => void
 }
 
 export class FileMessageHandler {
@@ -44,6 +50,9 @@ export class FileMessageHandler {
     'file.search',
     'file.search.cwd',
     'file.read',
+    'file.listDir',
+    'file.readBinary',
+    'file.readBinaryIfChanged',
     'file.write.create',
     'file.write.rename',
     'file.write.delete',
@@ -65,6 +74,12 @@ export class FileMessageHandler {
         return this.handleSearchCwd(msg as Extract<ClientMessage, { type: 'file.search.cwd' }>, ws)
       case 'file.read':
         return this.handleRead(msg as Extract<ClientMessage, { type: 'file.read' }>, ws)
+      case 'file.listDir':
+        return this.handleListDir(msg as Extract<ClientMessage, { type: 'file.listDir' }>, ws)
+      case 'file.readBinary':
+        return this.handleReadBinary(msg as Extract<ClientMessage, { type: 'file.readBinary' }>, ws)
+      case 'file.readBinaryIfChanged':
+        return this.handleReadBinaryIfChanged(msg as Extract<ClientMessage, { type: 'file.readBinaryIfChanged' }>, ws)
       case 'file.write.create':
         return this.handleWriteCreate(msg as Extract<ClientMessage, { type: 'file.write.create' }>, ws)
       case 'file.write.rename':
@@ -76,8 +91,12 @@ export class FileMessageHandler {
 
   private async handleTree(msg: Extract<ClientMessage, { type: 'file.tree' }>, ws: WsType): Promise<void> {
     const { sessionId } = msg.payload
+    const observe = this.ctx.observeCwd
     try {
-      const tree = await this.ctx.fileService.listTree(sessionId)
+      // 挂点由 service 解析 cwd 后回传：同一次 RPC 只解析一次 session→cwd（冷读态单次全扫）
+      const tree = observe
+        ? await this.ctx.fileService.listTree(sessionId, (cwd) => observe(sessionId, cwd))
+        : await this.ctx.fileService.listTree(sessionId)
       return this.ctx.reply(ws, msg.id, 'file.tree:result', { sessionId, tree })
     } catch (e) {
       return this.sendFileError(ws, msg.id, sessionId, e)
@@ -86,8 +105,11 @@ export class FileMessageHandler {
 
   private async handleTreeExpand(msg: Extract<ClientMessage, { type: 'file.tree.expand' }>, ws: WsType): Promise<void> {
     const { sessionId, path } = msg.payload
+    const observe = this.ctx.observeCwd
     try {
-      const children = await this.ctx.fileService.expandDir(sessionId, path)
+      const children = observe
+        ? await this.ctx.fileService.expandDir(sessionId, path, (cwd) => observe(sessionId, cwd))
+        : await this.ctx.fileService.expandDir(sessionId, path)
       return this.ctx.reply(ws, msg.id, 'file.tree.expand:result', { sessionId, children })
     } catch (e) {
       return this.sendFileError(ws, msg.id, sessionId, e)
@@ -124,14 +146,72 @@ export class FileMessageHandler {
   private async handleRead(msg: Extract<ClientMessage, { type: 'file.read' }>, ws: WsType): Promise<void> {
     // file.read 分流（#7 BC-3 扩展）：有 sessionId → readFile(sessionId, path) cwd 守门（文件树预览）；
     // 无 sessionId → readFileFromWhitelist（BC-3 三目录白名单：skill 文件预览，向后兼容）。
-    const { path, sessionId } = msg.payload
+    // realtime-file-refresh E5：ifNoneMatch 透传 + 回执 etag / notModified 透传（字段缺省形态
+    // 兼容旧 renderer——不传 ifNoneMatch 时两字段照带，消费方按可选字段处理）。
+    const { path, sessionId, ifNoneMatch } = msg.payload
+    const observe = sessionId ? this.ctx.observeCwd : undefined
     try {
       const result = sessionId
-        ? await this.ctx.fileService.readFile(sessionId, path)
-        : await this.ctx.fileService.readFileFromWhitelist(path)
-      return this.ctx.reply(ws, msg.id, 'file.read:result', { content: result.content, truncated: result.truncated, path })
+        ? observe
+          ? await this.ctx.fileService.readFile(sessionId, path, ifNoneMatch, (cwd) => observe(sessionId, cwd))
+          : await this.ctx.fileService.readFile(sessionId, path, ifNoneMatch)
+        : await this.ctx.fileService.readFileFromWhitelist(path, ifNoneMatch)
+      return this.ctx.reply(ws, msg.id, 'file.read:result', {
+        content: result.content,
+        truncated: result.truncated,
+        path,
+        etag: result.etag,
+        notModified: result.notModified,
+      })
     } catch (e) {
       return this.sendFileError(ws, msg.id, sessionId ?? '', e)
+    }
+  }
+
+  /**
+   * file.listDir（remote-host-parity F4）：单层目录列举，目录浏览器数据源。session 无关
+   * （reply 契约无 sessionId 字段，与 file.search.cwd 同形态）；路径归一/错误映射/截断在
+   * FileService.listDir，本方法只做信封转换。
+   */
+  private async handleListDir(msg: Extract<ClientMessage, { type: 'file.listDir' }>, ws: WsType): Promise<void> {
+    const { path } = msg.payload
+    try {
+      const result = await this.ctx.fileService.listDir(path)
+      return this.ctx.reply(ws, msg.id, 'file.listDir:result', result)
+    } catch (e) {
+      // 无 sessionId 上下文，传空串 → sendFileError 省略 details（同 handleSearchCwd）
+      return this.sendFileError(ws, msg.id, '', e)
+    }
+  }
+
+  /**
+   * file.readBinary（remote-host-parity F18）：二进制字节读，图片族/产物拉取共用字节通道。
+   * 归属校验/上限预检/字节读在 FileService.readBinary，本方法只做信封转换。
+   */
+  private async handleReadBinary(msg: Extract<ClientMessage, { type: 'file.readBinary' }>, ws: WsType): Promise<void> {
+    const { sessionId, path } = msg.payload
+    try {
+      const result = await this.ctx.fileService.readBinary(sessionId, path)
+      return this.ctx.reply(ws, msg.id, 'file.readBinary:result', result)
+    } catch (e) {
+      return this.sendFileError(ws, msg.id, sessionId, e)
+    }
+  }
+
+  /**
+   * file.readBinaryIfChanged（remote-host-parity F19）：哈希短路读。FileService 层已把
+   * 非法哈希（invalid_hash）与其他错误码统一分类，本方法只做信封转换。
+   */
+  private async handleReadBinaryIfChanged(
+    msg: Extract<ClientMessage, { type: 'file.readBinaryIfChanged' }>,
+    ws: WsType,
+  ): Promise<void> {
+    const { sessionId, path, sha256 } = msg.payload
+    try {
+      const result = await this.ctx.fileService.readBinaryIfChanged(sessionId, path, sha256)
+      return this.ctx.reply(ws, msg.id, 'file.readBinaryIfChanged:result', result)
+    } catch (e) {
+      return this.sendFileError(ws, msg.id, sessionId, e)
     }
   }
 

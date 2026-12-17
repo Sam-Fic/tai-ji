@@ -92,7 +92,7 @@ function onError(sessionId: string, errorText: string) {
 
 ### 3.2 自动滚动
 
-对话流渲染载体是 virtua `Virtualizer` 虚拟滚动：**单一 scrollTop owner**——滚动测量/窗口化/视口锚定补偿全交 virtua，跟随态由 stickToBottom 脱离信号集 + 收敛抑制窗管理（权威定义 INVAR-M4-2′ = `packages/renderer/src/composables/panel/useVirtuaFollow.ts` 文件头注释）。**直接操作 `el.scrollTop` 会破坏 virtua 所有权，禁止**；非对话流的自写滚动列表才用「数据变化后 `scrollTop = scrollHeight`」的常规范式。
+对话流渲染载体是 virtua `Virtualizer` 虚拟滚动：virtua 仍是唯一的 scrollTop 状态 owner，但滚动跟随的**唯一入口 = `useVirtuaFollow`**（脱离信号集 + 收敛抑制窗 + 回底原语，权威定义 INVAR-M4-2′ = `packages/renderer/src/composables/panel/useVirtuaFollow.ts` 文件头注释）。其回底主路径 = **DOM 真值直写回底**（`el.scrollTo({ top: scrollHeight })`，原生平滑，免疫 virtua 测量缓存失真）+ 贴底态 S 记账残留的事件驱动自愈（1px 真实位移触发 scroll-end 冲销）；外部 scrollTop 写入由 virtua 自身的 scroll 监听吸收（virtua 感知为普通滚动事件），「单一 owner」由「唯一入口 useVirtuaFollow」承载。白名单外（跟随链路其余文件）**禁止直操作 `el.scrollTop` / `el.scrollTo`**（机器防线 = `scripts/check-scroll-follow.mjs` 检查 3）；非对话流的自写滚动列表仍用「数据变化后 `scrollTop = scrollHeight`」的常规范式。
 
 ### 3.3 Streaming message 生命周期
 

@@ -59,7 +59,8 @@
           v-if="malformedLine !== null"
           variant="ghost"
           size="sm"
-          :disabled="revealPath === null"
+          :disabled="revealPath === null || remoteRevealBlocked"
+          :title="remoteRevealBlocked ? t('remoteMode.revealDisabled') : undefined"
           class="h-5 gap-1 px-1.5 text-[length:var(--text-2xs)] text-neutral-dim"
           data-testid="trace-malformed-reveal"
           @click="onRevealFolder"
@@ -197,6 +198,7 @@ import { jumpToParentSession } from '@/composables/features/trace/useTraceJump'
 import { useToast } from '@/composables/useToast'
 import { useCopy } from '@/composables/useCopy'
 import { revealInFolder } from '@/lib/ipc'
+import { remoteHandlingActive, guardRemoteHandling } from '@/lib/remote-mode-handling'
 import {
   BLOCK_BADGE_CLASS,
   blockBadgeLabel,
@@ -341,11 +343,17 @@ async function onJumpParent(): Promise<void> {
 /** reveal 数据源：分区快照透传的 session JSONL 绝对路径（未知 → 按钮置灰）。 */
 const revealPath = computed<string | null>(() => partition.value.filePath || null)
 
+/** 远程模式禁用 reveal（F32/MS8）：shell.showItemInFolder 在客户端 Finder 执行，远程路径
+ *  必然静默 no-op。computed 包裹建立对 core remoteProxyActive ref 的响应式依赖。 */
+const remoteRevealBlocked = computed(() => remoteHandlingActive())
+
 /** 打开 JSONL 所在目录（§3.1 损坏行恢复指引）：Electron reveal-in-folder IPC →
  *  shell.showItemInFolder。main 校验绝对路径；web/mock 无 IPC 时 no-op。 */
 function onRevealFolder(): void {
   const p = revealPath.value
   if (p === null) return
+  // 远程模式显式处置（F32/MS8）：守卫先于 reveal IPC（按钮已禁用，此处兜程序化触发）
+  if (guardRemoteHandling('revealDisabled', (k) => toastError(t(k)))) return
   void revealInFolder(p).catch((e: unknown) => {
     toastError(t('panel.trace.malformedRevealFailed'))
     console.error('[trace] reveal-in-folder failed:', e)

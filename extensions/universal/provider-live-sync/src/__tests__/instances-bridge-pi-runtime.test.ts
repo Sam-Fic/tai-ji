@@ -6,15 +6,19 @@
  * - **后缀实例**（桥映射显式携带 base 集）→ pi 可见集 = base 内置集；同文件一并钉死
  *   「后缀 id models 省略 = 空集」的实装探针事实（2026-12-02 实测）——它是桥显式携带
  *   base 集这一映射修正的依据，pi 升级若改变该语义，此处先红（对照
- *   pi-semantics-catalog-injection.test.ts 的探针角色）；
+ *   pi-semantics-registry.test.ts 的探针角色）；
  * - **附加段实例**（instanceOf = taijiExtra 模板，pi 内置目录无此 provider）→ 可见集 =
  *   桥显式携带的「模板快照 ⊕ 远程元数据」清单；远程追加的残缺模型与 pi models.json 路
  *   对同一定义组合结果逐项一致；refreshModels 钩子在真 refresh 上更新可见集。
  * - **显式携带的完整性**（修剪轮 provider-instances-r2）：后缀实例携带 base 的 classify /
  *   generateImages 与图像 / 分类器模型；端点随 provider 定义（2026-12-04 设计修订：实例
  *   不携带端点覆盖，存量端点键读侧剥除，显式清单条目自带 base 定义端点）；同 id 首实例
- *   撤销 / 重建时目录投喂桥经 touched 原位重灌共享注册项上的清单；工厂期排队在对账期
- *   确认（flush 期结构校验失败可重试）。
+ *   撤销 / 重建时重灌共享注册项上的清单（同一注册 id 先 unregister 再 register 表达字段
+ *   删除）；工厂期排队在对账期确认（flush 期结构校验失败可重试）。
+ * - **跨端一致性**：runtime 侧取数单点 resolveInstanceExecutableModels（默认模型裁定的
+ *   pass-through 状态读它；展示投影 = getInstanceVisibleModels，本测试经投影取值，
+ *   unknown 时投影回落 base 定义集）推导出的实例可见集——后缀形态 ⊆ 本桥注册集；同 id 形态
+ *   （本桥省略 models = 真继承）= pi 侧真可见集（双向相等）——两侧口径同改才能同时绿。
  *
  * runtime 装配与断言助手复用 pi-runtime-testkit（每用例独立 runtime：内存 ModelsStore
  * + 不发起网络刷新 + tmp 凭据路径）。
@@ -28,13 +32,14 @@ import type { ExtensionAPI, ProviderConfig } from '@earendil-works/pi-coding-age
 import {
   getBuiltinClassifierModels,
   getBuiltinImageModels,
-  getBuiltinModelDataGeneratedAt,
   getBuiltinModels,
 } from '@earendil-works/pi-ai/providers/all'
 import type { ProviderInstance } from '../instances-bridge.ts'
-import { injectCatalogOverlay } from '../catalog-bridge.ts'
 
 import { injectProviderInstances, toRegistrationPlan } from '../instances-bridge.ts'
+// 跨包源码消费仅限测试（无依赖声明，与 instances-bridge-invariants.test.ts 导入 runtime
+// ProviderInstancesStore 同款先例）：跨端一致性断言需要直接对拍两侧的取数单点。
+import { getInstanceVisibleModels } from '../../../../../packages/runtime/src/services/provider-catalog.ts'
 import { TAIJI_EXTRA_TEMPLATES } from '../taiji-extra-templates.ts'
 import { memoryTaijiExtraSource } from './taiji-extra-testkit.ts'
 import { expectVisibleIds } from './pi-runtime-testkit.ts'
@@ -59,9 +64,9 @@ type RegistrationPlan = Extract<ReturnType<typeof toRegistrationPlan>, { status:
 
 function planOrFail(
   instance: ProviderInstance,
-  taijiExtra: Parameters<typeof toRegistrationPlan>[2] = null,
+  taijiExtra: Parameters<typeof toRegistrationPlan>[1] = null,
 ): RegistrationPlan {
-  const result = toRegistrationPlan(instance, null, taijiExtra)
+  const result = toRegistrationPlan(instance, taijiExtra)
   if (result.status !== 'ok') throw new Error(`expected a registration plan, got skip: ${result.reason}`)
   return result.plan
 }
@@ -70,6 +75,14 @@ describe('同 id 实例（models 省略 = 真继承）', () => {
   it('注册 {apiKey} → 可见集 = base 内置集', async () => {
     const rt = await newRuntime()
     const plan = planOrFail({ id: BASE, instanceOf: BASE, apiKey: 'sk-test' })
+    expect(plan.config.models).toBeUndefined()
+    rt.registerProvider(BASE, plan.config)
+    expectVisibleIds(rt, BASE, baseModelIds())
+  })
+
+  it('override 条目全部查无 → 视同缺省（省略 models = 真继承，含 pi.dev 目录 overlay）', async () => {
+    const rt = await newRuntime()
+    const plan = planOrFail({ id: BASE, instanceOf: BASE, apiKey: 'sk-test', models: [{ id: 'ghost-model' }] })
     expect(plan.config.models).toBeUndefined()
     rt.registerProvider(BASE, plan.config)
     expectVisibleIds(rt, BASE, baseModelIds())
@@ -119,6 +132,68 @@ describe('后缀实例（桥显式携带 base 集）', () => {
     expectVisibleIds(rt, suffixed, baseModelIds())
     rt.unregisterProvider(suffixed)
     expect([...rt.providerIds()]).not.toContain(suffixed)
+  })
+
+  it('跨端一致性（后缀）：runtime 实例可见集 ⊆ 本桥注册集（多报 = pi 未注册模型，切模型 Model not found）', () => {
+    // 后缀形态 pi 侧注册的就是这份显式清单（plan.config.models），故“多报”是唯一可错方向；
+    // pi 侧不存在可扩集的路径（withRemoteCatalog 只作用于内置 provider，后缀 id 不在其中）。
+    const suffixId = `${BASE}-xend`
+    const plan = planOrFail({ id: suffixId, instanceOf: BASE, apiKey: 'sk-test' })
+    const registeredIds = new Set(plan.config.models?.map((model) => model.id))
+    const runtimeIds = getInstanceVisibleModels({ id: suffixId, instanceOf: BASE })
+      .map((model) => model.id)
+    expect(runtimeIds.length).toBeGreaterThan(0)
+    expect(runtimeIds.filter((id) => !registeredIds.has(id))).toEqual([])
+  })
+
+  it('跨端一致性（同 id）：runtime 可见集 = pi 侧真继承集（双向相等）', async () => {
+    // 同 id 形态本桥省略 models（真继承），故比较对象必须取 pi 实际可见集（rt.getModels），
+    // 不能取 plan.config.models（undefined）。双向断言：多报 = pi 不支持；少报 = 用户在选择器里
+    // 看不到 pi 真能跑的模型（本分支 2026-12-13 回归）。
+    const rt = await newRuntime()
+    const plan = planOrFail({ id: BASE, instanceOf: BASE, apiKey: 'sk-test' })
+    expect(plan.config.models).toBeUndefined()
+    rt.registerProvider(BASE, plan.config)
+    const piVisibleIds = rt.getModels(BASE).map((model) => model.id)
+    const runtimeIds = getInstanceVisibleModels({ id: BASE, instanceOf: BASE })
+      .map((model) => model.id)
+    expect(runtimeIds.length).toBeGreaterThan(0)
+    expect(runtimeIds).toEqual(piVisibleIds)
+  })
+
+  it('同 id 实证：pi.dev 目录 overlay 独有模型随「省略 models 的真继承」进 pi 可见集', async () => {
+    // pi 给每个内置 provider 套 withRemoteCatalog，同 id 省略 models 时 applyExtension 原样
+    // 返回 applyModelsJson(getAllProviderModels(base)) → overlay 模型同样可执行。runtime 侧
+    // 同 id 分支取数同源于 pi 自己落盘的 models-store（快照 ⊕ pi 可见 overlay，见 provider-catalog
+    // getPiVisibleOverlayState）的依据就是这条实装事实，不取 taiji 自刷缓存；pi 升级若改语义此处先红。
+    const overlayOnly = 'pi-dev-overlay-only-model'
+    const rt = await ModelRuntime.create({
+      modelsPath: null,
+      refreshOnCreate: false,
+      authPath: join(authDir, 'auth.json'),
+      modelsStore: {
+        read: async (providerId: string) => providerId !== BASE ? undefined : {
+          models: [{
+            id: overlayOnly, name: 'Overlay Only', provider: BASE, api: 'anthropic-messages',
+            baseUrl: 'https://api.minimaxi.com/anthropic', reasoning: false, input: ['text'],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200000, maxTokens: 8192,
+          }],
+          lastModified: Date.now() + 86_400_000,
+          checkedAt: Date.now(),
+          etag: '"overlay-etag"',
+        },
+        write: async () => {},
+        delete: async () => {},
+      },
+    })
+    // 从 ModelsStore 恢复 overlay（allowNetwork:false → 零网络，只读已落盘目录）
+    await rt.refresh({ allowNetwork: false })
+    const plan = planOrFail({ id: BASE, instanceOf: BASE, apiKey: 'sk-test' })
+    expect(plan.config.models).toBeUndefined()
+    rt.registerProvider(BASE, plan.config)
+    const piVisibleIds = rt.getModels(BASE).map((model) => model.id)
+    expect(piVisibleIds).toContain(overlayOnly)
+    for (const id of baseModelIds()) expect(piVisibleIds).toContain(id)
   })
 })
 
@@ -476,7 +551,7 @@ describe('工厂期排队与对账确认（pi pending 队列 flush 语义，真 
     writeFileSync(modelsPath, JSON.stringify({ providers: { [`${BASE}-3`]: {} } }), 'utf8')
     const rt = await ModelRuntime.create({ modelsPath, refreshOnCreate: false, authPath: join(dataDir, 'auth.json') })
     const h = pendingQueueRuntime(rt)
-    const bridge = injectProviderInstances(h.pi, null)
+    const bridge = injectProviderInstances(h.pi)
     if (bridge === null) throw new Error('instances bridge must be non-null under test env')
 
     // 装配链 flush：-3 组合期被 pi 拒绝，-2 入表；桥此时仍把两条记作排队
@@ -508,35 +583,25 @@ describe('工厂期排队与对账确认（pi pending 队列 flush 语义，真 
   })
 })
 
-describe('同 id 首实例 + 目录投喂 fresh：共享注册项上的清单原位重灌（真桥 × 真 ModelRuntime；端点随 provider 定义，2026-12-04 设计修订）', () => {
+describe('同 id 首实例：凭据覆写进入共享注册项，模型集由 pi 自身提供（真桥 × 真 ModelRuntime；端点随 provider 定义）', () => {
   const env = useBridgeEnv()
-  const FRESH_AT = (getBuiltinModelDataGeneratedAt() ?? 0) + 60_000
   const endpointsOf = (rt: ModelRuntime, providerId: string) => [...new Set(rt.getModels(providerId).map((m) => m.baseUrl))]
   const baseEndpoints = () => [...new Set(getBuiltinModels(BASE).map((m) => m.baseUrl))]
-  /** 目录投喂 fresh 且无增量模型（注入集 = 内置基线，条条自带 base 端点）。 */
-  const writeOverlayCache = (dataDir: string) =>
-    writeFileSync(
-      join(dataDir, 'provider-catalog-overlay.json'),
-      JSON.stringify({ version: 1, entries: { [BASE]: { models: [], checkedAt: FRESH_AT, lastModified: FRESH_AT } } }),
-      'utf8',
-    )
   const writeInstance = (dataDir: string, instances: Array<Record<string, unknown>>) =>
     writeFileSync(join(dataDir, 'provider-instances.json'), JSON.stringify({ version: 1, instances }), 'utf8')
 
   async function start(dataDir: string) {
     const rt = await newRuntime()
     const h = pendingQueueRuntime(rt)
-    // index.ts 的工厂期顺序：目录投喂先于实例
-    const overlayBridge = injectCatalogOverlay(h.pi)
-    const instancesBridge = injectProviderInstances(h.pi, overlayBridge)
-    if (overlayBridge === null || instancesBridge === null) throw new Error('bridges must be non-null under test env')
+    // index.ts 的工厂期顺序：实例注册是工厂期唯一注册职责（目录投喂已删除）
+    const instancesBridge = injectProviderInstances(h.pi)
+    if (instancesBridge === null) throw new Error('bridge must be non-null under test env')
     expect(h.flush()).toEqual([])
-    return { rt, overlayBridge, instancesBridge }
+    return { rt, instancesBridge }
   }
 
-  it('同 id 首实例（凭据覆写）与目录投喂清单并存：端点 = base 定义端点（存量 baseUrl 键剥除，实例侧无改写）', async () => {
+  it('同 id 首实例（凭据覆写）：模型集随 pi 内置定义、端点 = base 定义端点（存量 baseUrl 键剥除）', async () => {
     const dataDir = env.dataDir()
-    writeOverlayCache(dataDir)
     writeInstance(dataDir, [{ id: BASE, instanceOf: BASE, apiKey: 'K', baseUrl: 'https://gw.example.invalid/v1' }])
     const { rt } = await start(dataDir)
 
@@ -544,15 +609,13 @@ describe('同 id 首实例 + 目录投喂 fresh：共享注册项上的清单原
     expectVisibleIds(rt, BASE, baseModelIds())
     expect(rt.getRegisteredProviderConfig(BASE)).toMatchObject({ apiKey: 'K' })
     expect(rt.getRegisteredProviderConfig(BASE)?.baseUrl).toBeUndefined()
-    expect(typeof rt.getRegisteredProviderConfig(BASE)?.refreshModels).toBe('function')
-    // pi 自身的注册表刷新：目录投喂钩子重读缓存，端点保持 base 定义值
+    // pi 自身的注册表刷新：同 id 形态无 refreshModels 钩子可挂，模型集与端点保持 base 定义值
     await rt.refresh({ allowNetwork: false })
     expect(endpointsOf(rt, BASE)).toEqual(baseEndpoints())
   })
 
-  it('对账：同 id 实例重建后目录投喂清单原位重灌（凭据随实例更新、端点保持 base 定义值）；实例移除后定义回到 pi 内置', async () => {
+  it('对账：同 id 实例重建后凭据更新（端点保持 base 定义值）；实例移除后定义回到 pi 内置', async () => {
     const dataDir = env.dataDir()
-    writeOverlayCache(dataDir)
     writeInstance(dataDir, [{ id: BASE, instanceOf: BASE, apiKey: 'K' }])
     const { rt, instancesBridge } = await start(dataDir)
 
@@ -560,13 +623,12 @@ describe('同 id 首实例 + 目录投喂 fresh：共享注册项上的清单原
     expect(instancesBridge.reconcile()).toBe(true)
     expect(endpointsOf(rt, BASE)).toEqual(baseEndpoints())
 
-    // 改 key：实例侧 unregister 清掉共享注册项，目录投喂桥经 touched 原位重灌
+    // 改 key：实例侧 unregister + 重注册（模型集由 pi 内置定义提供）
     writeInstance(dataDir, [{ id: BASE, instanceOf: BASE, apiKey: 'K2' }])
     expect(instancesBridge.reconcile()).toBe(true)
     expect(endpointsOf(rt, BASE)).toEqual(baseEndpoints())
     expectVisibleIds(rt, BASE, baseModelIds())
     expect(rt.getRegisteredProviderConfig(BASE)).toMatchObject({ apiKey: 'K2' })
-    expect(typeof rt.getRegisteredProviderConfig(BASE)?.refreshModels).toBe('function')
 
     // 移除实例：定义回到 pi 内置（无注册面配置、端点为 base 定义值）
     writeInstance(dataDir, [])
@@ -598,7 +660,7 @@ describe('G1 多账号共存：同 base 两实例凭据在生效面互异（真�
     const authPath = join(dataDir, 'auth.json')
     const rt = await ModelRuntime.create({ modelsPath: null, refreshOnCreate: false, authPath })
     const h = pendingQueueRuntime(rt)
-    const bridge = injectProviderInstances(h.pi, null)
+    const bridge = injectProviderInstances(h.pi)
     if (bridge === null) throw new Error('instances bridge must be non-null under test env')
     expect(h.flush()).toEqual([])
     expect(bridge.reconcile()).toBe(true)
@@ -682,7 +744,7 @@ describe('损坏态收敛：对账拍文件损坏 / 不可读 → pi 注册面�
     writeInstances('sk-before-corrupt')
     const rt = await newRuntime()
     const h = pendingQueueRuntime(rt)
-    const bridge = injectProviderInstances(h.pi, null)
+    const bridge = injectProviderInstances(h.pi)
     if (bridge === null) throw new Error('instances bridge must be non-null under test env')
     expect(h.flush()).toEqual([])
     expect(bridge.reconcile()).toBe(true)
@@ -725,7 +787,7 @@ describe('损坏态收敛：对账拍文件损坏 / 不可读 → pi 注册面�
     writeFileSync(instanceFile(), '{truncated', 'utf8')
     const rt = await newRuntime()
     const h = pendingQueueRuntime(rt)
-    const bridge = injectProviderInstances(h.pi, null)
+    const bridge = injectProviderInstances(h.pi)
     if (bridge === null) throw new Error('instances bridge must be non-null under test env')
     expect(h.flush()).toEqual([])
     expect(h.calls).toEqual([])

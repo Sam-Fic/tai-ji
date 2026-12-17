@@ -13,7 +13,7 @@
  *     （sessionFile 同一路径且含两轮任务文本——冷续写读同一 session 文件）。
  *
  * agent 定义播种：agentDir/agents/wl-chat-worker.md（resource-discovery user 级源）。
- * 执行侧约定与 batch-window-lifecycle.spec.ts 同款（双凭证门 skip、空载串行、失败
+ * 执行侧约定同本域真机 spec 惯例（双凭证门 skip、空载串行、失败
  * writeDiag 归因禁盲重试）。
  */
 import { test, expect } from '@playwright/test'
@@ -195,7 +195,7 @@ test('CR (batch real): chat 轮 idle 薄壳退出（V5①）+ revive 冷续写�
     const warmReply = await wsRoundTrip(port, {
       type: 'message.send',
       id: 'cr-warm',
-      // 工具调用型 prompt（与 batch-window-lifecycle 的 dispatch 同型——真机已验证
+      // 工具调用型 prompt（真机已验证
       // 该形态的完整事件链；纯文本轮曾观察 LLM 零响应，规避之）
       payload: { sessionId: sid, content: 'First run `echo ready` using the bash tool, wait for it to finish, then reply with only the word READY. [CR-WARM-7776]' },
     }, 'cr-warm', 30_000)

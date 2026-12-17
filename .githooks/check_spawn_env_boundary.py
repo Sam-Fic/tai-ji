@@ -302,6 +302,20 @@ EXEMPT_CALLSITES = [
     # --- packages/subagent-core/src（W11 收尾批加入 SCAN_ROOTS；以下均为永久类，
     # 非迁移期临时豁免——迁移期临时条目已随 engines/zcode 删除清零） ---
     (
+        "shared/file-lock.ts",
+        'spawnSync("ps"',
+        "中立目录锁属主记录的 pid start time 只读探测（算法移植自 extensions/shared/"
+        "file-lock/src/lock-core.ts：属主死亡判定的确定性事实源），数组参数不经 "
+        "shell，仅读进程表，无 env 传播意图（与 engine/client/pid-file.ts ps 探测"
+        "先例同构；零依赖约束禁引 @taiji/shared 构建器）",
+    ),
+    (
+        "workflow2/sandbox/worker-host.ts",
+        "new Worker(this.source",
+        "node:worker_threads 的 Worker 是同进程线程而非 OS 子进程，不存在 env 出站"
+        "边界（与 orchestration/worker-host.ts new Worker 先例同构）",
+    ),
+    (
         "engine/client/pid-file.ts",
         'spawnSync("ps"',
         "引擎 pidfile 清扫的 pid cmdline/start time 只读探测（R9-3/R9-3b：pid 复用"

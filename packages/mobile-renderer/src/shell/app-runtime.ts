@@ -37,7 +37,7 @@ import * as chatApi from '@taiji/core/transport/api/domains/chat'
 import * as sessionApi from '@taiji/core/transport/api/domains/session'
 import * as modelApi from '@taiji/core/transport/api/domains/model'
 import * as projectApi from '@taiji/core/transport/api/domains/project'
-import { command, onGlobalType } from '@taiji/core/transport/api'
+import { command, onCrossSession, onGlobalType } from '@taiji/core/transport/api'
 import { registerSessionCleanup } from '@taiji/core/foundation/use-session-scoped-state'
 import { createComposerInjectionStore } from '@taiji/core/domain/composer/context'
 // 队列编辑锚定判定（chat-flow-consistency D6：单锚定不变式 core 下沉，桌面 composer-shell 同源）
@@ -48,7 +48,7 @@ import { clearQueueEdit, startQueueEdit, type QueueEditAnchorPartition, type Que
 // 拖进每个测试文件的模块图（dev-merge 质量门 CPU 棘轮 2026-12-08：顶层 import 装载开销排查项）。
 import { historyWindowFromReply, snapshotMetaFromReply } from '@taiji/core/domain/chat/truncated-window'
 import { showErrorBar } from './error-bar'
-import type { DeliveryCancelReply, DeliveryEditReply, DeliveryPeekReply, DeliveryResyncReply, ModelInfo, NoticeRecord, ProjectStoreState, ProviderId, Segment, SessionSummary, SubagentRecord } from '@taiji/shared'
+import type { DeliveryCancelReply, DeliveryEditReply, DeliveryPeekReply, DeliveryResyncReply, ModelInfo, NoticeRecord, ProjectStoreState, ProviderId, Segment, ServerMessageMap, SessionSummary, SubagentRecord } from '@taiji/shared'
 import { normalizeContent } from '@taiji/shared'
 import { i18n } from '../i18n'
 
@@ -107,6 +107,17 @@ const sessionApiPort: SessionApiPort = {
   migrateImage: (p) => sessionApi.migrateImage(p),
   onConfigSessions: (handler) =>
     onGlobalType('config.sessions', (msg) => handler(msg.payload.groups)),
+  // [E 程序 branch-client] 增量帧订阅（ADR-0060 crossSession 通道收窄；core 端口可选成员，
+  // desktop session-api-port.ts 同构适配）：core bindSessionListBroadcast 订阅后喂
+  // store.applySummaryUpsert / applySessionRemoved。
+  onSessionUpsert: (handler) =>
+    onCrossSession((msg) => {
+      if (msg.type === 'session.summary') handler(msg.payload as ServerMessageMap['session.summary'])
+    }),
+  onSessionRemoved: (handler) =>
+    onCrossSession((msg) => {
+      if (msg.type === 'session.removed') handler(msg.payload as ServerMessageMap['session.removed'])
+    }),
   // [W2 权威拉取与冷读] session.getState 直发（对齐桌面 api/session-api-port.ts:51-54：
   // 不经 session 域代理，经 command 原语直发）。移动壳缺此成员时 core use-session 的
   // refreshLiveState 首行门控 `if (!liveState || !getState) return` 恒命中，三时机拉取
@@ -548,7 +559,7 @@ export function selectSession(id: string): Promise<void> {
 
 /**
  * 重命名 session（remote-use A4/U12）：core renameSession（rename RPC + applySnapshot
- * 乐观更新，权威经 config.sessions 广播回流）。
+ * 乐观更新，权威经列表快照 / 增量 upsert 帧回流）。
  */
 export function renameSession(id: string, label: string): Promise<void> {
   return useSessionInstance.renameSession(id, label)

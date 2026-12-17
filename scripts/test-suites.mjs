@@ -85,6 +85,9 @@ const SCRIPTS_GUARD_FILES = [
   'scripts/__tests__/check-ci-gate-parity.test.mjs',
   // 全仓单测入口 runner 纯函数单测（CPU 预算判定改造 2026-12-05：time 报告双格式 / ps 子树求和 / 预算棘轮；ci.yml scripts guards run 行需同步追加本文件）
   'scripts/__tests__/run-unit-tests.test.mjs',
+  'scripts/__tests__/gate-scope-map.test.mjs',
+  'scripts/__tests__/gate-receipts.test.mjs',
+  'scripts/__tests__/workflow-cli-base-contract.test.mjs',
   // pi 分发锚解析单测（npmjs 权威优先 + 镜像回退 + 重试词表；ci.yml scripts guards run 行需同步追加本文件）
   'scripts/__tests__/registry-anchor.test.mjs',
   // 一行安装脚本单测（install.sh / install.ps1 的离线工具模式：清单解析、最新版解析、sha256 校验；
@@ -96,6 +99,14 @@ const SCRIPTS_GUARD_FILES = [
   // 宿主剥离键词表三方对账检查单测（branch-review G2：登记表 ↔ gate/env-purity 两消费字面量；
   // tmpdir fixture × spawnSync 直测检查本体 + 真仓恒绿断言；ci.yml scripts guards run 行需同步追加本文件）
   'scripts/__tests__/check-host-strip-env-keys-sync.test.mjs',
+  // TEST_FILE_RE 单源 ↔ install-hooks.sh shell 镜像机器对账单测（branch-review G2：4 处手抄镜像
+  // 零对账，演进静默劈叉；真仓文件逐字断言，零 fixture；ci.yml scripts guards run 行需同步追加本文件）
+  'scripts/__tests__/test-file-patterns.test.mjs',
+  // strip-comments walker 逐字节等价锁单测（scripts/lib/strip-comments.mjs 单源收编；ci.yml scripts guards run 行需同步追加本文件）
+  'scripts/__tests__/strip-comments.test.mjs',
+  // test-related 派发脚本纯函数单测（realtime-file-refresh 线交付：路径→包归属/分组/fs-pool 读取/输出摘要；
+  // ci.yml scripts guards run 行需同步追加本文件）
+  'scripts/__tests__/test-related.test.mjs',
 ]
 
 /**

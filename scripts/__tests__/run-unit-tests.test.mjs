@@ -4,6 +4,11 @@
  * 基线棘轮 / worker cap 归一（NF-09）。不 spawn 子进程、不写真文件（mock 型逻辑，单测层判据）。
  */
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const REPO_ROOT = join(fileURLToPath(new URL('.', import.meta.url)), '..', '..')
 import {
   CPU_BUDGET_FACTOR,
   CPU_BUDGET_SECONDS,
@@ -17,6 +22,7 @@ import {
   resolveWorkerCap,
   effectiveWorkerCap,
   parseSnapshotWalls,
+  planLptOrder,
 } from '../run-unit-tests.mjs'
 
 describe('parseCpuTime', () => {
@@ -213,5 +219,48 @@ describe('parseSnapshotWalls（LPT 成本单位归一）', () => {
     const { walls, secondsPerFile } = parseSnapshotWalls({ packages: { bad: 'x', ok: { wallSeconds: { median: 3 }, files: 6 } } })
     expect(walls).toEqual({ ok: 3 })
     expect(secondsPerFile).toBeCloseTo(3 / 6)
+  })
+
+  it('快照 v3 读 cpuSeconds.median（进程树 CPU），wallSeconds 旧形态仍兼容', () => {
+    const { walls } = parseSnapshotWalls({
+      packages: {
+        v3: { cpuSeconds: { median: 146.54, range: 2 }, files: 153 },
+        legacy: { wallSeconds: { median: 9, range: 1 }, files: 10 },
+        both: { cpuSeconds: { median: 7, range: 0 }, wallSeconds: { median: 99 }, files: 1 }, // v3 字段优先
+      },
+    })
+    expect(walls).toEqual({ v3: 146.54, legacy: 9, both: 7 })
+  })
+})
+
+// 快照消费契约锁（G1-2 ①）：直接读仓库里真实的 scripts/test-growth-snapshot.json 喂导出的纯函数，
+// 断言解析出全部包且独占首包判定为真。曾读已删的 wallSeconds 字段 → 解析恒空 → 全仓退纯文件数档
+// → headExclusive 恒假 → renderer 被混在 5 车道里（实测 72.9s vs 独跑 24s）；快照再升版改字段名时
+// 本测试当天即红，不再静默退化数周。
+describe('快照消费契约锁（真实 test-growth-snapshot.json × planLptOrder）', () => {
+  const snapshot = JSON.parse(readFileSync(join(REPO_ROOT, 'scripts', 'test-growth-snapshot.json'), 'utf8'))
+
+  it('快照 v3 全部包都能被 parseSnapshotWalls 解析（零包丢失）', () => {
+    expect(snapshot._meta.schemaVersion).toBe(3)
+    const { walls } = parseSnapshotWalls(snapshot)
+    expect(Object.keys(walls).sort()).toEqual(Object.keys(snapshot.packages).sort())
+  })
+
+  it('全仓 LPT 计划：headExclusive === true 且首包 = packages/renderer（CPU 饱和型重包独占）', () => {
+    const { walls } = parseSnapshotWalls(snapshot)
+    const { runnable, headExclusive } = planLptOrder(Object.keys(snapshot.packages).map((dir) => ({ dir })), (p) => walls[p.dir])
+    expect(headExclusive).toBe(true)
+    expect(runnable[0].dir).toBe('packages/renderer')
+    // 1.8× 判据的数据依据：renderer CPU 是次包的 2 倍以上
+    expect(runnable[0].cost).toBeGreaterThanOrEqual(1.8 * runnable[1].cost)
+  })
+
+  it('planLptOrder 纯函数面：少于 2 包不独占；首包不足 1.8× 不独占；成本降序', () => {
+    expect(planLptOrder([{ dir: 'a' }], () => 5).headExclusive).toBe(false)
+    expect(planLptOrder([], () => 5).headExclusive).toBe(false)
+    const r = planLptOrder([{ dir: 'a' }, { dir: 'b' }, { dir: 'c' }], (p) => ({ a: 10, b: 9, c: 1 })[p.dir])
+    expect(r.runnable.map((p) => p.dir)).toEqual(['a', 'b', 'c'])
+    expect(r.headExclusive).toBe(false)
+    expect(r.head).toBeNull()
   })
 })

@@ -18,11 +18,11 @@ function makeTree({ shimExports = "", consumer = "" } = {}) {
   mkdirSync(join(core, "execution/domain"), { recursive: true });
   mkdirSync(join(core, "execution/assembly"), { recursive: true });
   writeFileSync(join(core, "execution/domain/record-types.ts"),
-    'export type ExecutionStatus = "running" | "idle";\nexport const CLOSED_REASONS: readonly string[] = [];\n');
+    'export type SubagentExecutionStatus = "running" | "idle";\nexport const CLOSED_REASONS: readonly string[] = [];\n');
   writeFileSync(join(core, "execution/domain/record-model.ts"),
     'export type ExecutionRecord = { readonly id: string };\n');
   writeFileSync(join(core, "execution/assembly/types.ts"),
-    `import type { ExecutionStatus } from "../domain/record-types.ts";\n${shimExports}export type Other = { s?: ExecutionStatus };\n`);
+    `import type { SubagentExecutionStatus } from "../domain/record-types.ts";\n${shimExports}export type Other = { s?: SubagentExecutionStatus };\n`);
   if (consumer) writeFileSync(join(core, "consumer.ts"), consumer);
   return root;
 }
@@ -48,9 +48,9 @@ describe("check-domain-type-path", () => {
   });
 
   it("assembly 复活 re-export → 拦（路径双源）", () => {
-    const r = run(makeTree({ shimExports: 'export type { ExecutionStatus } from "../domain/record-types.ts";\n' }));
+    const r = run(makeTree({ shimExports: 'export type { SubagentExecutionStatus } from "../domain/record-types.ts";\n' }));
     expect(r.code).toBe(1);
-    expect(r.out).toContain("重新导出领域名 ExecutionStatus");
+    expect(r.out).toContain("重新导出领域名 SubagentExecutionStatus");
   });
 
   it("消费者绕道 assembly 取领域名 → 拦", () => {

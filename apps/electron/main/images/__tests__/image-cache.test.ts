@@ -23,7 +23,9 @@
  * - 路径穿越防护：非法 sessionId 向上抛（IPC 壳层兜底降级，不落盘）
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { execSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { getImageCacheDir, getSessionStoreDir } from '@taiji/shared/paths'
@@ -140,6 +142,28 @@ describe('写入与幂等', () => {
     expect(r.results[0]!.status).toBe('invalid')
     expect(r.results[1]!.status).toBe('written')
     expect(r.quotaFull).toBe(false)
+  })
+
+  it('缓存分区同名 FIFO：形态前置拦截，删后重拉 written（F-05-2，不 readFileSync 阻塞）', () => {
+    // 攻击形态：本机任意进程在 cache 分区置入 <sha256>.<ext> 同名 FIFO——readFileSync 的
+    // open 会永久阻塞 main 进程。修复后 lstatSync 非常规形态按坏缓存同出口处置（rm+重拉），
+    // 用例若回潮阻塞会直接挂到超时红。
+    const sid = 's-fifo'
+    const pngBytes = Buffer.from([0x0a, 0x0b, 0x0c])
+    const data = pngBytes.toString('base64')
+    // 文件名哈希 = sha256(base64 字符串本体)（locateImageCacheTarget 源码口径，非解码字节）
+    const hash = createHash('sha256').update(data).digest('hex')
+    const fifoPath = join(cacheDirOf(sid), `${hash}.png`)
+    mkdirSync(cacheDirOf(sid), { recursive: true })
+    execSync(`mkfifo ${JSON.stringify(fifoPath)}`)
+    expect(existsSync(fifoPath)).toBe(true)
+
+    const r = writeImagesNewestFirst(sid, [img(data)], { dataDir: root, sessionsDir })
+    expect(r.results[0]!.status).toBe('written')
+    expect(r.results[0]!.path).toBe(fifoPath)
+    // FIFO 已被替换为常规文件且内容正确（unlink 对 FIFO 有效，rename 落常规文件）
+    expect(statSync(fifoPath).isFile()).toBe(true)
+    expect(readFileSyncBytes(fifoPath)).toEqual(pngBytes)
   })
 })
 

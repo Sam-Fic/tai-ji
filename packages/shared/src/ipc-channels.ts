@@ -9,13 +9,15 @@
  * 命名惯例（对齐 preload.ts 既有 electronAPI 两式并存）：
  * - 单动作扁平 kebab-case：'renderer-log'（同 'runtime-port' / 'open-external' / 'reveal-in-folder'）
  * - 领域通道族 `domain:action` 冒号式：'image-cache:write'（同 'browser:create' / 'update:check' / 'sound:list'）
- *   领域前缀内层同用 kebab-case（image-cache / debug / diagnostics）；例外 = `localFile:` 族
- *   （`localFile:servable` / `localFile:read`，均为设计/ADR 逐字记录值）
+ *   领域前缀内层同用 kebab-case（image-cache / debug / diagnostics / artifact）；例外 = `localFile:` 族
+ *   （`localFile:read`，设计/ADR 逐字记录值；同族 `localFile:servable` 预检通道已随 html 预览
+ *   白名单制退役删除，remote-host-parity F14/E23）
  *   ——该族字面量已由设计 §6.9 D9 / ADR-0118 第 3 条与 renderer 侧 lib/ipc、preload/index.d.ts
  *   注释逐字记录为契约，改 kebab 会与设计/ADR 记录漂移，故保持设计字面量，此处只做 SSOT 收敛。
  *
  * 消费方：u2-renderer-errors（RENDERER_LOG）· u7-memory-governance（IMAGE_CACHE_WRITE）·
- * chat-html-support u2-infra（LOCAL_FILE_SERVABLE / LOCAL_FILE_READ）。
+ * remote-host-parity（ARTIFACT_CACHE_PUT / ARTIFACT_LOOPBACK_URL 桌面缓存拉取链）·
+ * chat-html-support u2-infra（LOCAL_FILE_READ，非 html 消费：DetailPane）。
  */
 
 /**
@@ -96,34 +98,45 @@ export const DIAGNOSTICS_HEAP_SAMPLE = 'diagnostics:heap-sample' as const
 export const SESSION_EXPORT_JSONL = 'session:export-jsonl' as const
 
 /**
- * local-file servable 预检通道 [chat-html-support §6.9 D9，ADR-0118 第 3 条]。
+ * local-file 源码内容读取通道 [chat-html-support §8.2 S3；remote-host-parity F14 后仅非
+ * html 消费]。
  *
- * invoke 通道：renderer（内联预览容器 HtmlPreviewInline 经 deps `probeArtifact?` 挂载前
- * 预检——v16 唯一渲染面）传绝对路径，main 侧返回 `{ servable, reason?, size? }`（reason ∈
- * `not_found` / `is_dir` / `out_of_whitelist`）——谓词与 `protocol.handle('local-file')` 复用同一规范化管线模块
- * （准入前缀成员资格先行短路 → 存在性 → 目录性；越界不触 fs，杜绝存在性探测通道）；
- * 通道准入前缀 = 会话产物子树 `<dataDir>/ext-sessions/<sid>/artifacts/**`（按现存会话
- * 枚举——读/预检通道收窄面，非协议 handler 全量白名单——通道入参含模型消息文本路径载荷，
- * 见 computeLocalFileReadPrefixes）。
- * 通道名 `localFile:servable` 为设计/ADR 逐字记录值（见文件头命名惯例注），不随 kebab 惯例改名。
- */
-export const LOCAL_FILE_SERVABLE = 'localFile:servable' as const
-
-/**
- * local-file 源码内容读取通道 [chat-html-support §8.2 S3「切换『源码』看到 shiki 高亮」]。
- *
- * invoke 通道：内联容器源码态（deps readArtifact）与 DetailPane 变更集/文件树产物源码读取
- * （useDetailPane loadPreviewContent）传绝对路径，main 侧返回
- * `{ ok: true, content, truncated }` 或 `{ ok: false, reason }`（reason ∈ servable 三原因 +
- * `read_failed`）——谓词与 `LOCAL_FILE_SERVABLE` / 协议 handler 复用同一白名单模块
- * （准入前缀成员资格先行短路 → 存在性 → 目录性；越界不触 fs）；通道准入前缀 = 产物子树
- * `<dataDir>/ext-sessions/<sid>/artifacts/**`（按现存会话枚举——读通道收窄面，非协议
- * handler 全量白名单——`<dataDir>` 整前缀含 pi agent 目录凭据，文本读取面限定在实际消费域）。
- * 为何需要独立通道：产物目录 `<dataDir>/ext-sessions/<sessionId>/artifacts/` 在 session cwd 外（§6.7 D7），
- * runtime `file.read` 的 cwd 守门对主要产物路径不可达，源码态需与 servable 同源的读取面。
- * 通道名沿用 `localFile:` 族前缀（与 `LOCAL_FILE_SERVABLE` 同一族，见文件头命名惯例注）。
+ * invoke 通道：DetailPane 变更集/文件树产物源码读取（useDetailPane loadPreviewContent）传
+ * 绝对路径，main 侧返回 `{ ok: true, content, truncated }` 或 `{ ok: false, reason }`
+ * （reason ∈ servable 三原因 + `read_failed`）——谓词与 `protocol.handle('local-file')` 复用
+ * 同一白名单模块（准入前缀成员资格先行短路 → 存在性 → 目录性；越界不触 fs）；通道准入
+ * 前缀 = 产物子树 `<dataDir>/ext-sessions/<sid>/artifacts/**`（按现存会话枚举）+ 会话项目
+ * `.tmp/` 子树（读通道收窄面，非协议 handler 全量白名单——`<dataDir>` 整前缀含 pi agent
+ * 目录凭据，文本读取面限定在实际消费域）。
+ * [remote-host-parity F14/E24] html 预览源码态的消费接线已退役（改票据通道 readBinary），
+ * 本通道本体保留：唯一剩余消费者 = DetailPane（非 html 预览）。
+ * 通道名沿用 `localFile:` 族前缀（设计/ADR 逐字记录值，见文件头命名惯例注）。
  */
 export const LOCAL_FILE_READ = 'localFile:read' as const
+
+// ── artifact:* 族（html 预览桌面缓存拉取链，remote-host-parity E9/E10/F11）────────
+
+/**
+ * 客户端 html 预览缓存写入通道（remote-host-parity E9/F11/F20）。
+ *
+ * invoke 通道：renderer 经 WS `file.readBinary` 拉到产物字节（base64）后，委托 main 原子
+ * 落盘 `<client dataDir>/ext-sessions/<sid>/html-cache/<artifacts-rel-path>`（session 存储
+ * 树 html-cache 域，路径推导 SSOT = `getSessionHtmlCacheDir`；同目录 tmp 文件 + rename
+ * 原子替换，写中断/并发写无半文件可见）。relPath 必须归属该会话 html-cache 树内（main
+ * 侧 canonical resolve + containment 校验，越界拒）。纯缓存语义：可随时丢弃、可幂等重建；
+ * 删会话随整树回收。选冒号式 `artifact:*`：对齐 'image-cache:*' 领域族惯例。
+ */
+export const ARTIFACT_CACHE_PUT = 'artifact:cache-put' as const
+
+/**
+ * 客户端 loopback 预览 URL 签发通道（remote-host-parity E10/F11）。
+ *
+ * invoke 通道：renderer 缓存落盘后经此取带本地票据的 loopback URL（`http://127.0.0.1:<port>/
+ * artifact/<sid>/<loopback-ticket>/<rel>?r=<revision>`），sandbox iframe 以它加载缓存副本。
+ * 票据由 main 进程内存签发（应用生命周期，绑定 sessionId；不落盘不进日志，main 重启即失效
+ * 由 renderer 重取）。loopback 端点本体 = main 进程 127.0.0.1 临时端口 HTTP server，仅回环。
+ */
+export const ARTIFACT_LOOPBACK_URL = 'artifact:loopback-url' as const
 
 // ── font:* 族（用户导入字体文件字节读取）────────────────────────────────────
 

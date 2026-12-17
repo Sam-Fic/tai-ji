@@ -8,7 +8,7 @@
 // 9 正向方法逐个映射到 EnginePort（本地 port-types 镜像）成员；run 期间事件经
 // `event` 通知（runId + 单调 seq）外发，onHandleReady/stream 经 host/* 反向请求上抛
 //（[池抽象降级] host/poolResolved 通道已随 poolKey 协议范围退役删除）。run.params.task 是 SDK AgentCallOpts 引擎侧子集——model/
-// cwd/model 从 run.params.ctx 还原进本地 AgentCallOpts/RunContext
+// cwd/model 从 run.params.ctx 还原进本地 AgentCallOpts/EngineRunContext
 // （与 core RemoteEngine.toSdkTaskSubset 的映射互为镜像）。
 //
 // 反向请求客户端：帧④ {id:"rev-N", method:"host/*", params} 必须应答；每个请求
@@ -28,15 +28,15 @@ import {
   type InitializeParams,
   type InitializeResult,
   type ProbeReport,
-  type ReadParams,
+  type EngineReadParams,
   type ReverseResponseResult,
-  type RunParams,
+  type EngineRunParams,
   type SessionView,
 } from "@zhushanwen/subagent-engine-sdk";
 
 import { ZCODE_ADAPTER_VERSION } from "./constants.ts";
 import { createDefaultZcodeEngine } from "./registration.ts";
-import { parseCtxModel, type EnginePort, type EngineStream, type EngineCtxModel, type RunContext } from "./port-types.ts";
+import { parseCtxModel, type EnginePort, type EngineStream, type EngineCtxModel, type EngineRunContext } from "./port-types.ts";
 import { toErrorMessage } from "./error-message.ts";
 import {
   assembleFullTask,
@@ -111,9 +111,9 @@ export class EngineProtocolServer {
   private readonly methodHandlers: Record<string, (params: unknown) => unknown> = {
     initialize: (p) => this.initialize(p as InitializeParams),
     probe: (p) => this.engine.probe(probeParamsOf(p)) as Promise<ProbeReport>,
-    run: (p) => this.run(p as RunParams),
+    run: (p) => this.run(p as EngineRunParams),
     cancel: (p) => this.cancel(p as { runId: string; reason: string }),
-    read: (p) => this.read(p as ReadParams),
+    read: (p) => this.read(p as EngineReadParams),
     listModels: () => ({ models: this.engine.listModels?.() ?? null }),
     validateModel: (p) => this.validateModel(p as { modelRef?: string }),
     dispose: async () => {
@@ -136,9 +136,9 @@ export class EngineProtocolServer {
     return result;
   }
 
-  // ── run：协议载荷 → 本地 AgentCallOpts/RunContext；事件 → 通知/host 通道 ──
+  // ── run：协议载荷 → 本地 AgentCallOpts/EngineRunContext；事件 → 通知/host 通道 ──
 
-  private async run(params: RunParams): Promise<{ handle: EngineHandleData; outcome: unknown }> {
+  private async run(params: EngineRunParams): Promise<{ handle: EngineHandleData; outcome: unknown }> {
     if (!this.initialized) throw notInitializedError();
     const { runId, task, ctx } = params;
     const controller = new AbortController();
@@ -158,7 +158,7 @@ export class EngineProtocolServer {
       }
       : undefined;
 
-    const runCtx: RunContext = {
+    const runCtx: EngineRunContext = {
       taskId: runId,
       signal: controller.signal,
       onEvent: (event: AgentEvent) => this.emitEvent(runId, event),
@@ -175,7 +175,7 @@ export class EngineProtocolServer {
 
     try {
       const r = await this.engine.run(fullTask, runCtx);
-      // 协议 RunResult.handle = EngineHandleData 本体（进程内 {data} 包装拆掉——
+      // 协议 EngineRunWireResult.handle = EngineHandleData 本体（进程内 {data} 包装拆掉——
       // 对端 RemoteEngine `handle: { data: result.handle }` 互证）
       return { handle: r.handle.data, outcome: r.outcome };
     } finally {
@@ -189,7 +189,7 @@ export class EngineProtocolServer {
     return { ok: true };
   }
 
-  private read(params: ReadParams): Promise<SessionView> {
+  private read(params: EngineReadParams): Promise<SessionView> {
     return this.engine.read({ data: params.handle });
   }
 

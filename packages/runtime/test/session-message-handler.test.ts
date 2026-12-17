@@ -40,7 +40,9 @@ function makeHandler(sessionOverrides: Record<string, ReturnType<typeof vi.fn>> 
     }),
     sessionService,
     nextPushId: vi.fn().mockReturnValue('p1'),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
   }
   const handler = new SessionMessageHandler(ctx as unknown as ConstructorParameters<typeof SessionMessageHandler>[0])
   return { ctx, cap, handler }
@@ -196,7 +198,7 @@ describe('SessionMessageHandler — error envelope 回归', () => {
   // ——挂起 UI 请求清理已汇聚到 onSessionDestroyed 回调（见 server-destroyed-converged-cleanup.test.ts）。
   // 本 describe 锁定路由行为（deleteByCwd 调用 / reply / broadcast / invalid_payload 检查）。
   describe('session.deleteByCwd', () => {
-    it('W1TC4 正常 deleteByCwd + reply + broadcastSessionList（清理经 onSessionDestroyed 汇聚点，不经 handler）', async () => {
+    it('W1TC4 正常 deleteByCwd + reply + notifySessionsRemoved（清理经 onSessionDestroyed 汇聚点，不经 handler）', async () => {
       const { cap, handler, ctx } = makeHandler({
         deleteByCwd: vi.fn().mockResolvedValue({ cwd: '/p', deleted: ['s1', 's3'], failed: [] }),
       })
@@ -211,8 +213,9 @@ describe('SessionMessageHandler — error envelope 回归', () => {
         type: 'session.deletedByCwd',
         payload: { cwd: '/p', deleted: ['s1', 's3'], failed: [] },
       })
-      // broadcastSessionList 1 次
-      expect(ctx.broadcastSessionList).toHaveBeenCalledTimes(1)
+      // notifySessionsRemoved 1 次（按 deleted 清单）
+      expect(ctx.notifySessionsRemoved).toHaveBeenCalledTimes(1)
+      expect(ctx.notifySessionsRemoved).toHaveBeenCalledWith(['s1', 's3'], 'deleteByCwd')
     })
 
     it('W1TC5 部分失败 → reply 含 failed 数组（清理语义同上，经汇聚点）', async () => {
@@ -230,7 +233,7 @@ describe('SessionMessageHandler — error envelope 回归', () => {
         deleted: ['s1'],
         failed: [{ sessionId: 's2', error: 'EPERM' }],
       })
-      expect(ctx.broadcastSessionList).toHaveBeenCalledTimes(1)
+      expect(ctx.notifySessionsRemoved).toHaveBeenCalledTimes(1)
     })
 
     it('W1TC6 空 cwd → sendError invalid_payload（不调 deleteByCwd）', async () => {
@@ -283,7 +286,9 @@ function makeBashHandler(sessionOverrides: Record<string, ReturnType<typeof vi.f
     }),
     sessionService,
     nextPushId: vi.fn().mockReturnValue('p1'),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
   }
   const handler = new SessionMessageHandler(ctx as unknown as ConstructorParameters<typeof SessionMessageHandler>[0])
   return { ctx, cap, handler }
@@ -462,7 +467,9 @@ function makeHandoffHandler(opts: MakeHandlerOpts = {}) {
     sessionService,
     handoffService: opts.handoffService,
     nextPushId: vi.fn().mockReturnValue('push-1'),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
   }
   const handler = new SessionMessageHandler(ctx as unknown as ConstructorParameters<typeof SessionMessageHandler>[0])
   return { ctx, cap, handler }
@@ -617,7 +624,9 @@ function makeImageHandler(sessionOverrides: Record<string, ReturnType<typeof vi.
     }),
     sessionService,
     nextPushId: vi.fn().mockReturnValue('p1'),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
   }
   const handler = new SessionMessageHandler(ctx as unknown as ConstructorParameters<typeof SessionMessageHandler>[0])
   return { ctx, cap, handler }
@@ -988,7 +997,9 @@ function makeDispatchHandler(overrides: Record<string, ReturnType<typeof vi.fn>>
     }),
     sessionService,
     nextPushId: vi.fn().mockReturnValue('push-1'),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
     invalidatePendingUiRequests: vi.fn(),
     ...ctxExtras,
   }
@@ -1033,7 +1044,7 @@ describe('SessionMessageHandler 分发路由（W1 表驱动重构回归锚定）
       expect(cap.replies).toHaveLength(0)
     })
 
-    it('成功 → reply session.created 后 broadcastSessionList（顺序锚定）', async () => {
+    it('成功 → reply session.created 后 notifySessionChanged（顺序锚定）', async () => {
       const order: string[] = []
       const { ctx, cap, handler } = makeDispatchHandler({
         restoreSession: vi.fn().mockImplementation(async () => {
@@ -1041,11 +1052,11 @@ describe('SessionMessageHandler 分发路由（W1 表驱动重构回归锚定）
           return { id: 's1' }
         }),
       })
-      ;(ctx.broadcastSessionList as ReturnType<typeof vi.fn>).mockImplementation(() => { order.push('broadcastSessionList') })
+      ;(ctx.notifySessionChanged as ReturnType<typeof vi.fn>).mockImplementation(() => { order.push('notifySessionChanged') })
       await handler.handleSessionMessage(msg('session.restore', { sessionId: 's1' }), WS)
       expect(cap.replies[0]).toMatchObject({ id: 'm1', type: 'session.created', payload: { session: { id: 's1' } } })
-      expect(ctx.broadcastSessionList).toHaveBeenCalledOnce()
-      expect(order).toEqual(['restoreSession', 'broadcastSessionList'])
+      expect(ctx.notifySessionChanged).toHaveBeenCalledOnce()
+      expect(order).toEqual(['restoreSession', 'notifySessionChanged'])
       expect(cap.errors).toHaveLength(0)
     })
   })
@@ -1181,17 +1192,17 @@ describe('SessionMessageHandler 分发路由（W1 表驱动重构回归锚定）
       expect(cap.replies[0]).toMatchObject({ type: 'context.update', payload: { sessionId: 's1', tokens: 100 } })
     })
 
-    it('session.rename → renameSession + reply session.renamed + broadcastSessionList（顺序锚定）', async () => {
+    it('session.rename → renameSession + reply session.renamed + notifySessionChanged（顺序锚定）', async () => {
       const order: string[] = []
       const { ctx, cap, handler } = makeDispatchHandler({
         renameSession: vi.fn().mockImplementation(async () => { order.push('renameSession') }),
       })
-      ;(ctx.broadcastSessionList as ReturnType<typeof vi.fn>).mockImplementation(() => { order.push('broadcastSessionList') })
+      ;(ctx.notifySessionChanged as ReturnType<typeof vi.fn>).mockImplementation(() => { order.push('notifySessionChanged') })
       await handler.handleSessionMessage(msg('session.rename', { sessionId: 's1', name: 'new-name' }), WS)
       expect(ctx.sessionService.renameSession).toHaveBeenCalledWith('s1', 'new-name')
       expect(cap.replies[0]).toMatchObject({ id: 'm1', type: 'session.renamed', payload: { sessionId: 's1', name: 'new-name' } })
-      expect(ctx.broadcastSessionList).toHaveBeenCalledOnce()
-      expect(order).toEqual(['renameSession', 'broadcastSessionList'])
+      expect(ctx.notifySessionChanged).toHaveBeenCalledOnce()
+      expect(order).toEqual(['renameSession', 'notifySessionChanged'])
     })
   })
 
@@ -1207,7 +1218,7 @@ describe('SessionMessageHandler 分发路由（W1 表驱动重构回归锚定）
       message: expect.stringContaining('session.nonexistent'),
     })
     expect(ctx.broadcast).not.toHaveBeenCalled()
-    expect(ctx.broadcastSessionList).not.toHaveBeenCalled()
+    expect(ctx.notifySessionChanged).not.toHaveBeenCalled()
   })
 
   it('落空信封透传 payload.sessionId（session 隔离裁决：错误可归属）', async () => {
@@ -1256,7 +1267,9 @@ function makeErrCodeHandler(createImpl: ReturnType<typeof vi.fn>, forkImpl?: Ret
     }),
     sessionService,
     nextPushId: vi.fn().mockReturnValue('p1'),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
   }
   const handler = new SessionMessageHandler(ctx as unknown as ConstructorParameters<typeof SessionMessageHandler>[0])
   return { ctx, cap, handler }
@@ -1424,5 +1437,31 @@ describe('SessionMessageHandler —— chat-log 三入口路由', () => {
       type: 'body.subscribe',
       payload: { sessionId: 's1', key: 'k-1', contentIndex: 2, type: 'thinking', from: 0, text: 'body-text', closed: false },
     })
+  })
+})
+
+// ══════════ B4 wire recordId→subagentId 双键过渡：读侧兼容（旧载荷只带 recordId）══════════
+describe('session.getSubagentStreamState — wire 双键读兼容（B4）', () => {
+  function makeStreamStateHandler() {
+    const getSubagentStreamState = vi.fn().mockReturnValue({ found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [] })
+    return { ...makeHandler({ getSubagentStreamState }), getSubagentStreamState }
+  }
+
+  it('旧载荷只带 recordId → 读侧兼容（旧 renderer 版本错配窗口内可读，§3.3 wire 历史回归）', async () => {
+    const { handler, getSubagentStreamState } = makeStreamStateHandler()
+    await handler.handleSessionMessage(msg('session.getSubagentStreamState', { sessionId: 's1', recordId: 'sa-old' }), WS)
+    expect(getSubagentStreamState).toHaveBeenCalledWith('s1', 'sa-old')
+  })
+
+  it('新载荷只带 subagentId → 新键权威直读', async () => {
+    const { handler, getSubagentStreamState } = makeStreamStateHandler()
+    await handler.handleSessionMessage(msg('session.getSubagentStreamState', { sessionId: 's1', subagentId: 'sa-new' }), WS)
+    expect(getSubagentStreamState).toHaveBeenCalledWith('s1', 'sa-new')
+  })
+
+  it('过渡期双键同值 → 取合后同值透传', async () => {
+    const { handler, getSubagentStreamState } = makeStreamStateHandler()
+    await handler.handleSessionMessage(msg('session.getSubagentStreamState', { sessionId: 's1', subagentId: 'sa-both', recordId: 'sa-both' }), WS)
+    expect(getSubagentStreamState).toHaveBeenCalledWith('s1', 'sa-both')
   })
 })
