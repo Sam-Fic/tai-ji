@@ -26,6 +26,7 @@ import {
 import { getSettingsStore } from '@taiji/core'
 import type { ProviderId } from '@taiji/shared'
 import { usePanelStore, ROOT_PANEL_ID } from '@/stores/panel'
+import { useComposerDraftsStore } from '@/stores/composerDrafts'
 import { useSubagentStore, subagentVirtualId } from '@/stores/subagent'
 import { useWorkflowStore } from '@/stores/workflow'
 import Composer from '@/components/panel/Composer.vue'
@@ -340,7 +341,12 @@ describe('Composer subagent 通道：按子代理身份隔离切换在途态（P
 })
 
 
-/** 与 SubagentTab 同族的 keyed 宿主（模拟二次 tab 切换时的实例重挂） */
+/**
+ * 强制重建宿主（`key` 随 sid 变化 → Composer 销毁重建，非生产形态）：草稿分区挂 Pinia
+ * store（composerDrafts）后跨实例重建仍保真。仓内 <Composer> 挂载点（SubagentTab / Panel /
+ * BtwPanel / Landing）均不传 `:key`，生产形态是同一实例切 props.sessionId（见下方「非 keyed
+ * 复用宿主」describe，覆盖 R2-1 发送在途态按会话身份隔离）。
+ */
 const KeyedComposerHost = defineComponent({
   name: 'KeyedComposerHost',
   props: { sid: { type: String, required: true } },
@@ -349,7 +355,7 @@ const KeyedComposerHost = defineComponent({
   },
 })
 
-describe('Composer 重挂（keyed 宿主）：草稿与在途切换态保真（R1-2 / R1-3）', () => {
+describe('Composer 强制重建（key 随 sid 变化，非生产形态）：草稿与在途切换态保真（R1-2 / R1-3）', () => {
   it('A 输入草稿 → 切 B → 切回 A：重挂后草稿仍恢复（R1-2）', async () => {
     lastSetText.value = null
     const host = mount(KeyedComposerHost, { props: { sid: VID }, global: { stubs } })
@@ -399,5 +405,111 @@ describe('Composer 重挂（keyed 宿主）：草稿与在途切换态保真（R
     resolveSwitch({ kind: 'recorded' })
     await flushPromises()
     host.unmount()
+  })
+})
+
+/**
+ * 非 keyed 复用宿主（与 SubagentTab 同形：同一 Composer 实例只切 props.sessionId）——
+ * 发送在途态按会话身份分区（R2-1）：A 的发送在途不锁 B，A 的失败回滚写 A 的草稿分区。
+ */
+describe('Composer 非 keyed 复用：发送在途态按会话身份隔离（R2-1）', () => {
+  function mountComposerWithRecords(records: Record<string, unknown>[]): ReturnType<typeof mount> {
+    usePanelStore().loadSession(ROOT_PANEL_ID, MAIN_SID)
+    useSubagentStore().applyRecords(MAIN_SID, records.map((r) => r as never))
+    wrapper = mount(Composer, {
+      props: { sessionId: VID, subagent: true, showBtw: false },
+      global: { stubs },
+    })
+    return wrapper
+  }
+
+  it('A 发送在途 → 切 B（B 空闲）：B 输入区不 disabled、无 spinner、发送位不被占用', async () => {
+    subagentActionMock.mockImplementation(() => new Promise(() => {}))
+    const wrapperEl = mountComposerWithRecords([
+      baseRecord({ subagentId: SUB_ID, status: 'running' }),
+      baseRecord({ subagentId: SUB_ID_2, status: 'idle' }),
+    ])
+    await flushPromises()
+    wrapperEl.findComponent(ComposerInputMock).vm.$emit('input', 'msg-from-A')
+    await nextTick()
+    wrapperEl.findComponent(ComposerInputMock).vm.$emit('keydown', new KeyboardEvent('keydown', { key: 'Enter' }))
+    await flushPromises()
+    expect(subagentActionMock).toHaveBeenCalledTimes(1)
+
+    await wrapperEl.setProps({ sessionId: VID_2 })
+    await flushPromises()
+    expect(wrapperEl.find('[data-testid="composer-input"]').attributes('disabled')).toBeUndefined()
+    expect(wrapperEl.find('.animate-loader-spin').exists()).toBe(false)
+    expect(wrapperEl.find('[data-testid="composer-send-btn"]').exists()).toBe(true)
+
+    // sendBusy 不拦截 B：B 输入后仍可派发（A 的在途态不共享）
+    wrapperEl.findComponent(ComposerInputMock).vm.$emit('input', 'msg-from-B')
+    await nextTick()
+    wrapperEl.findComponent(ComposerInputMock).vm.$emit('keydown', new KeyboardEvent('keydown', { key: 'Enter' }))
+    await flushPromises()
+    expect(subagentActionMock).toHaveBeenCalledTimes(2)
+    expect(subagentActionMock).toHaveBeenLastCalledWith(MAIN_SID, 'message', { subagentId: SUB_ID_2, text: 'msg-from-B' })
+  })
+
+  it('A 发送失败落定在 B：不把 A 的草稿写进 B 输入区，切回 A 由草稿分区恢复', async () => {
+    let rejectSend: (e: Error) => void = () => {}
+    subagentActionMock.mockImplementation(() => new Promise((_res, rej) => { rejectSend = rej }))
+    const wrapperEl = mountComposerWithRecords([
+      baseRecord({ subagentId: SUB_ID, status: 'running' }),
+      baseRecord({ subagentId: SUB_ID_2, status: 'idle' }),
+    ])
+    await flushPromises()
+    wrapperEl.findComponent(ComposerInputMock).vm.$emit('input', 'msg-from-A')
+    await nextTick()
+    wrapperEl.findComponent(ComposerInputMock).vm.$emit('keydown', new KeyboardEvent('keydown', { key: 'Enter' }))
+    await flushPromises()
+    expect(subagentActionMock).toHaveBeenCalledTimes(1)
+
+    await wrapperEl.setProps({ sessionId: VID_2 })
+    await flushPromises()
+    lastSetText.value = null
+    rejectSend(new Error('rpc failed'))
+    await flushPromises()
+    // 失败回滚不得触碰当前会话（B）的输入区
+    expect(lastSetText.value).toBeNull()
+    // 发起会话（A）的草稿分区写入失败消息（由草稿分区恢复，不依赖输入区）
+    expect(useComposerDraftsStore().getDraft(VID)).toEqual([{ type: 'text', text: 'msg-from-A' }])
+    // 发起会话（A）的草稿分区保留失败消息，切回 A 时恢复
+    await wrapperEl.setProps({ sessionId: VID })
+    await flushPromises()
+    expect(lastSetText.value).toBe('msg-from-A')
+  })
+
+  it('A 发送挂起期间切走再切回：A 的 spinner/disabled 按身份保持（回执落定前不误解锁）', async () => {
+    let resolveSend: () => void = () => {}
+    subagentActionMock.mockImplementation(() => new Promise<void>((resolve) => { resolveSend = resolve }))
+    const wrapperEl = mountComposerWithRecords([baseRecord({ subagentId: SUB_ID, status: 'idle' })])
+    await flushPromises()
+    wrapperEl.findComponent(ComposerInputMock).vm.$emit('input', 'msg-from-A')
+    await nextTick()
+    wrapperEl.findComponent(ComposerInputMock).vm.$emit('keydown', new KeyboardEvent('keydown', { key: 'Enter' }))
+    await flushPromises()
+
+    await wrapperEl.setProps({ sessionId: VID_2 })
+    await flushPromises()
+    await wrapperEl.setProps({ sessionId: VID })
+    await flushPromises()
+    expect(wrapperEl.find('.animate-loader-spin').exists()).toBe(true)
+
+    resolveSend()
+    await flushPromises()
+    expect(wrapperEl.find('.animate-loader-spin').exists()).toBe(false)
+  })
+})
+
+describe('composerDrafts store：清空草稿后同会话仍可保存（R2-1 失败回滚写分区的前置）', () => {
+  it('deleteDraft（发送清草稿）后 saveDraft / getDraft 仍生效', () => {
+    const drafts = useComposerDraftsStore()
+    drafts.saveDraft(VID, [{ type: 'text', text: 'before-send' }])
+    expect(drafts.getDraft(VID)).toEqual([{ type: 'text', text: 'before-send' }])
+    drafts.deleteDraft(VID)
+    expect(drafts.getDraft(VID)).toEqual([])
+    drafts.saveDraft(VID, [{ type: 'text', text: 'after-send' }])
+    expect(drafts.getDraft(VID)).toEqual([{ type: 'text', text: 'after-send' }])
   })
 })

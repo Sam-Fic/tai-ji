@@ -28,7 +28,7 @@ function setup(over: Partial<{ hasInput: boolean; followUpReturn: boolean }> = {
   const spies = {
     getSegments: vi.fn((): Segment[] => SEGMENTS),
     clearInput: vi.fn(() => {}),
-    restoreSegments: vi.fn((_segments: Segment[]) => {}),
+    restoreSegments: vi.fn((_segments: Segment[], _sessionId: string | null) => {}),
     followUp: vi.fn(async (_sid: string, _segments: Segment[]) => ctrl.followUpReturn),
     abort: vi.fn(async (_sid: string) => {}),
   }
@@ -59,7 +59,28 @@ describe('onFollowUp — 失败信号消费契约', () => {
     expect(spies.followUp).toHaveBeenCalledTimes(1)
     expect(spies.clearInput).toHaveBeenCalledTimes(1)
     // 快照 segments 完整回滚（text + chips——restoreSegments 恢复输入文本并重插 chip）
-    expect(spies.restoreSegments).toHaveBeenCalledWith(SEGMENTS)
+    expect(spies.restoreSegments).toHaveBeenCalledWith(SEGMENTS, 's1')
+  })
+
+  it('followUp 在途期间切换会话：失败回滚写发起时捕获的 sessionId，不写切换后的当前会话（R2-1）', async () => {
+    const sidRef = ref<string | null>('s1')
+    let switchSid: () => void = () => {}
+    const restore = vi.fn((_segments: Segment[], _sessionId: string | null) => {})
+    const submit = useComposerSubmit({
+      hasInput: computed(() => true),
+      inputRef: ref({ getSegments: vi.fn((): Segment[] => SEGMENTS) }),
+      sessionIdRef: computed(() => sidRef.value),
+      clearInput: vi.fn(() => {}),
+      restoreSegments: restore,
+      followUp: vi.fn(async () => {
+        switchSid()
+        return false
+      }),
+      abort: vi.fn(async (_sid: string) => {}),
+    })
+    switchSid = () => { sidRef.value = 's2' }
+    await submit.onFollowUp()
+    expect(restore).toHaveBeenCalledWith(SEGMENTS, 's1')
   })
 
   it('segments 先快照后 clearInput（清空 DOM 前提取，同 onSend 快照范式）', async () => {

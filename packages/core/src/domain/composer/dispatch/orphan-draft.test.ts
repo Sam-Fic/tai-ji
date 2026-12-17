@@ -7,8 +7,9 @@
 //   - src/domain/composer/orphan-draft.test.ts（5 用例，skip 0）
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, type Ref } from 'vue'
 import { useComposerSend, type ComposerSendDeps } from './send'
+import type { ComposerSendingPort } from '../types'
 import { type BashCommandExtract, type StagingAction } from '../types'
 import { type Segment } from '@taiji/shared'
 import { stashOrphanedDraft, takeOrphanedDraft, __resetOrphanedDraftForTesting } from '../orphan-draft'
@@ -38,7 +39,7 @@ describe("send", () => {
   interface Spies { // oe-exempt:20261027:test:测试夹具接口（合并产物内多节共用的 mock 形状契约）
     stagingSend: Spy<(text: string) => Promise<boolean>>
     clearInput: Spy<() => void>
-    restoreSegments: Spy<(segments: Segment[]) => void>
+    restoreSegments: Spy<(segments: Segment[], sessionId: string | null) => void>
     submitFirstMessage: Spy<ComposerSendDeps['flow']['submitFirstMessage']>
     send: Spy<(sessionId: string, segments: Segment[]) => Promise<boolean>>
     compactBackground: Spy<(sessionId: string, customInstructions?: string) => Promise<boolean>>
@@ -51,7 +52,7 @@ describe("send", () => {
 
   const SEGMENTS: Segment[] = [{ type: 'text', text: 'hello' }] as unknown as Segment[]
 
-  function setup(initial?: Partial<DepsControl>): { deps: ComposerSendDeps; spies: Spies; ctrl: DepsControl } {
+  function setup(initial?: Partial<DepsControl>): { deps: ComposerSendDeps; spies: Spies; ctrl: DepsControl; sidRef: Ref<string | null>; sendingFlag: Ref<boolean> } {
     const ctrl: DepsControl = {
       canSend: true,
       hasInput: true,
@@ -77,7 +78,7 @@ describe("send", () => {
         ctrl.draft = ''
         spies.getSegments.mockReturnValue([])
       }),
-      restoreSegments: vi.fn((_segments: Segment[]) => {}),
+      restoreSegments: vi.fn((_segments: Segment[], _sessionId: string | null) => {}),
       submitFirstMessage: vi.fn(async () => {}) as unknown as Spies['submitFirstMessage'],
       // 默认 resolve true = 契约成功路径（useChat 失败信号契约：false = RPC 失败已 toast）
       send: vi.fn(async (_sessionId: string, _segments: Segment[]) => true),
@@ -88,7 +89,13 @@ describe("send", () => {
       getSegments: vi.fn((): Segment[] => SEGMENTS),
       focus: vi.fn(() => {}),
     }
-    const isSending = ref(false)
+    // 发送在途态端口（按会话身份分区）：captured sid 断言见 set 的调用参数
+    const sendingFlag = ref(false)
+    const sending: ComposerSendingPort = {
+      current: computed(() => sendingFlag.value),
+      set: vi.fn((_sessionId: string | null, value: boolean) => { sendingFlag.value = value }),
+    }
+    const sidRef = ref<string | null>(ctrl.sessionId)
     const deps: ComposerSendDeps = {
       staging: {
         hasActiveStaging: computed(() => ctrl.hasActiveStaging),
@@ -108,7 +115,7 @@ describe("send", () => {
           return ctrl.inputAlive ? { getSegments: spies.getSegments, focus: spies.focus } : null
         },
       } as unknown as ComposerSendDeps['inputRef'],
-      sessionIdRef: computed(() => ctrl.sessionId),
+      sessionIdRef: computed(() => sidRef.value),
       variantRef: computed(() => ctrl.variant),
       composerBash: {
         extractBashCommand: spies.extractBashCommand,
@@ -116,7 +123,7 @@ describe("send", () => {
       },
       clearInput: spies.clearInput,
       restoreSegments: spies.restoreSegments,
-      isSending,
+      sending,
       flow: { submitFirstMessage: spies.submitFirstMessage },
       localThinkingLevel: ref(ctrl.localThinkingLevel),
       send: spies.send,
@@ -124,7 +131,7 @@ describe("send", () => {
       toastError: spies.toastError,
       t: ((k: string) => k) as ComposerSendDeps['t'],
     }
-    return { deps, spies, ctrl }
+    return { deps, spies, ctrl, sidRef, sendingFlag }
   }
 
   describe('useComposerSend.onSend', () => {
@@ -164,8 +171,8 @@ describe("send", () => {
     it('②b staging 活跃 + isSending=true（双发锁）→ 拦截，不调 staging.send', async () => {
       // isSending 是 staging 发送唯一忙锁：fork/handoff 发送自身置位期间禁止重入。
       // 真实链路 isSending=true → canSend 必为 false（canSend=hasInput∧¬isSending），mock 同组合。
-      const { deps, spies } = setup({ canSend: false, hasActiveStaging: true, stagingSendReturn: true })
-      ;(deps.isSending as unknown as { value: boolean }).value = true
+      const { deps, spies, sendingFlag } = setup({ canSend: false, hasActiveStaging: true, stagingSendReturn: true })
+      sendingFlag.value = true
       await useComposerSend(deps).onSend()
       expect(spies.stagingSend).not.toHaveBeenCalled()
       expect(spies.send).not.toHaveBeenCalled()
@@ -321,7 +328,7 @@ describe("send", () => {
       const { deps, spies } = setup({ variant: 'panel', draft: 'hello' })
       spies.send.mockRejectedValueOnce(new Error('boom'))
       await useComposerSend(deps).onSend()
-      expect(spies.restoreSegments).toHaveBeenCalledWith(SEGMENTS)
+      expect(spies.restoreSegments).toHaveBeenCalledWith(SEGMENTS, 's1')
       expect(spies.toastError).toHaveBeenCalledWith('panel.panel.sendFailed')
     })
 
@@ -333,9 +340,24 @@ describe("send", () => {
       spies.send.mockResolvedValueOnce(false)
       await useComposerSend(deps).onSend()
       expect(spies.send).toHaveBeenCalledTimes(1)
-      expect(spies.restoreSegments).toHaveBeenCalledWith(SEGMENTS)
+      expect(spies.restoreSegments).toHaveBeenCalledWith(SEGMENTS, 's1')
       expect(spies.toastError).not.toHaveBeenCalled()
-      expect(deps.isSending.value).toBe(false)
+      expect(deps.sending.current.value).toBe(false)
+    })
+
+    it('⑪d [R2-1] send 在途期间切换会话：在途态与失败回滚都落发起时捕获的 sessionId（不写当前会话）', async () => {
+      const { deps, spies, sidRef, sendingFlag } = setup({ variant: 'panel', draft: 'hello' })
+      spies.send.mockImplementationOnce(async () => {
+        sidRef.value = 's2'
+        return false
+      })
+      await useComposerSend(deps).onSend()
+      expect(spies.restoreSegments).toHaveBeenCalledWith(SEGMENTS, 's1')
+      expect(deps.sending.set).toHaveBeenCalledWith('s1', true)
+      expect(deps.sending.set).toHaveBeenLastCalledWith('s1', false)
+      expect(deps.sending.set).not.toHaveBeenCalledWith('s2', true)
+      expect(deps.sending.set).not.toHaveBeenCalledWith('s2', false)
+      expect(sendingFlag.value).toBe(false)
     })
 
     it('⑪c [R2-A5] send 契约成功（true）→ 不恢复草稿', async () => {
@@ -357,7 +379,7 @@ describe("send", () => {
       // clearInput 后输入区为空（fixture 真实语义）→ 检查放行恢复
       expect(spies.restoreSegments).toHaveBeenCalledTimes(1)
       expect(spies.toastError).not.toHaveBeenCalled()
-      expect(deps.isSending.value).toBe(false)
+      expect(deps.sending.current.value).toBe(false)
     })
 
     it('⑨e [compaction-input-unlock] compact RPC 期间不置 isSending（压缩期 composer 可输入）', async () => {
@@ -369,12 +391,12 @@ describe("send", () => {
       spies.getSegments.mockReturnValue([{ type: 'slash', name: 'compact' }])
       let sendingDuringRpc: boolean | undefined
       spies.compactBackground.mockImplementationOnce(async () => {
-        sendingDuringRpc = deps.isSending.value
+        sendingDuringRpc = deps.sending.current.value
         return true
       })
       await useComposerSend(deps).onSend()
       expect(sendingDuringRpc).toBe(false)
-      expect(deps.isSending.value).toBe(false)
+      expect(deps.sending.current.value).toBe(false)
     })
 
     it('⑨f [compaction-input-unlock] compact 失败但压缩期用户已输入新文本 → 不恢复（防覆盖用户输入）', async () => {
@@ -419,7 +441,7 @@ describe("send", () => {
       const { deps, spies } = setup({ variant: 'landing' })
       spies.submitFirstMessage.mockRejectedValueOnce(new Error('landing fail'))
       await useComposerSend(deps).onSend()
-      expect(spies.restoreSegments).toHaveBeenCalledWith(SEGMENTS)
+      expect(spies.restoreSegments).toHaveBeenCalledWith(SEGMENTS, 's1')
       // [robustness P1] 焦点拉回延到 nextTick（v-show 翻回可见后的渲染 flush，display:none 内
       // focus() 会静默失败）——待一拍后断言；调用序 restore → focus
       await nextTick()
@@ -456,7 +478,7 @@ describe("send", () => {
       spies.submitFirstMessage.mockRejectedValueOnce(new Error('landing fail'))
       await useComposerSend(deps).onSend()
       // 有活实例照常恢复 + 焦点拉回（⑫ 同形态）
-      expect(spies.restoreSegments).toHaveBeenCalledWith(SEGMENTS)
+      expect(spies.restoreSegments).toHaveBeenCalledWith(SEGMENTS, 's1')
       await nextTick()
       expect(spies.focus).toHaveBeenCalledTimes(1)
       // [C] 镜像竞态保底：即使 restore 写进了活实例，槽也同步暂存——堵「catch 后卸载」半边
@@ -472,7 +494,7 @@ describe("send", () => {
       await useComposerSend(deps).onSend()
       expect(spies.submitFirstMessage).toHaveBeenCalledTimes(1)
       // 草稿归还（clearInput 已清 DOM）+ 焦点拉回（nextTick 形态同 catch）
-      expect(spies.restoreSegments).toHaveBeenCalledWith(SEGMENTS)
+      expect(spies.restoreSegments).toHaveBeenCalledWith(SEGMENTS, 's1')
       await nextTick()
       expect(spies.focus).toHaveBeenCalledTimes(1)
       // 无 toast：用户主动取消（「创建失败」是误导性误报）
@@ -519,7 +541,7 @@ describe("send", () => {
       expect(takeOrphanedDraft()).toEqual(SEGMENTS)
       spies.submitFirstMessage.mockResolvedValueOnce('abandoned')
       await useComposerSend(deps).onSend()
-      expect(spies.restoreSegments).toHaveBeenCalledWith(SEGMENTS)
+      expect(spies.restoreSegments).toHaveBeenCalledWith(SEGMENTS, 's1')
       expect(takeOrphanedDraft()).toBeNull()
     })
 

@@ -5,6 +5,8 @@
  * 状态挂 Pinia store（组件实例之外、createPinia 测试隔离天然复位），分区容器仍走
  * useSessionScopedState（session 删除 cleanup 与迟到写拦截同源）。
  * 空草稿归一单点在 saveDraft（空数组或只含空 text 段 → 存空数组 = 未保存语义）。
+ * deleteDraft（发送后清草稿）是清空分区而非销毁会话分区：分区生命周期归 session 删除
+ * 的工厂 cleanup，清空后同 sid 仍可继续保存草稿。
  */
 import { defineStore } from 'pinia'
 import { reactive, ref } from 'vue'
@@ -40,7 +42,10 @@ export const useComposerDraftsStore = defineStore('composerDrafts', () => {
   }
 
   const deleteDraft = (sid: string): void => {
-    draftsState.cleanup(sid)
+    // 清空 = 写空分区（不调工厂 cleanup：cleanup 记入 deletedSids 拦截该 sid 的后续
+    // updateFor——发送 clearInput 清草稿后，同会话的新草稿保存 / 失败回滚写分区会被
+    // 静默丢弃。session 删除的分区释放由工厂自动注册的 cleanup 承接）
+    draftsState.updateFor(sid, (s) => { s.segments = [] })
   }
 
   return { getDraft, saveDraft, deleteDraft }

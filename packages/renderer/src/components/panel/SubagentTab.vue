@@ -130,9 +130,9 @@
       />
 
       <!-- composer 带（subagent-composer 2026-10-18）：与主面板同一 band 壳
-           （COMPOSER_BAND_CLASS 单源，几何关系一致）+ 同一 Composer（subagent 通道形态：
-           发送/中止经 session.subagentAction 通道分流；模型触发器/身份/耗时在 composer 内，
-           见 Composer subagent 通道）。回显事实源 = SubagentTee entry 帧（含 user entry）。 -->
+           （COMPOSER_BAND_CLASS 单源）+ 同一 Composer（subagent 通道形态：发送/中止经
+           session.subagentAction 分流；模型/身份/耗时在 composer 内）。无 :key——跨二级 tab
+           复用按 props.sessionId 切身份；回显事实源 = SubagentTee entry 帧（含 user entry）。 -->
       <div v-if="composerVisible" :class="COMPOSER_BAND_CLASS" data-fs-scope="chat" data-testid="drawer-subagent-composer-band">
         <Composer :session-id="activeTab" :show-btw="false" subagent />
       </div>

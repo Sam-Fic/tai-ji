@@ -40,6 +40,7 @@ import {
   useComposerSubmit,
   useComposerSend,
   takeOrphanedDraft,
+  type ComposerSendingPort,
 } from '@taiji/core/domain/composer'
 // input 域 3 个 composable 已迁 @taiji/dom-core（ADR-0058）：history/dragdrop/restore
 import {
@@ -133,8 +134,9 @@ export interface ComposerShellParams {
   composerBoxRef: Ref<HTMLElement | null>
   /** draft ref（纯文本，发送判断 + 失败恢复） */
   draft: Ref<string>
-  /** 发送中标志位（普通 send / landing 首发 / staging 发送共用） */
-  isSending: Ref<boolean>
+  /** 发送在途态端口（按会话身份分区：读当前会话；写发起时捕获的 sessionId）——普通 send /
+   *  landing 首发 / staging 发送 / bash 共用 */
+  sending: ComposerSendingPort
   /** per-session 草稿存储窄接口（ADR-0049：经 useSessionScopedState 分区，不暴露 Map 引用） */
   drafts: DraftStore
   /** session 是否活跃（流式/派发）—— canSend/visual 检查 */
@@ -264,11 +266,42 @@ function createSendPhaseDerived(deps: {
 }
 
 /**
+ * 失败回滚工厂：按发起时捕获的会话身份落盘（R2-1）。captured 仍是当前会话 → 直接写
+ * 输入区（用户所见一致）；已切到别的会话 → 只写 captured 会话的草稿分区，绝不触碰当前
+ * 会话输入区 / draft（防 A 的失败消息串进 B 的输入框，切回 A 时由草稿分区恢复）。
+ * captured 为 null（landing 无会话分区）且已不在 landing 时无分区可写，静默跳过。
+ */
+function createCapturedDraftRestore(deps: {
+  sessionIdRef: ComputedRef<string | null>
+  drafts: DraftStore
+  restoreSegments: (segments: Segment[]) => void
+  restoreInput: (text: string) => void
+}) {
+  return {
+    /** core deps 形态（参数序 = (segments/text, sessionId)） */
+    restoreSegments: (segments: Segment[], sessionId: string | null): void => {
+      if (sessionId === deps.sessionIdRef.value) {
+        deps.restoreSegments(segments)
+        return
+      }
+      if (sessionId !== null) deps.drafts.saveDraft(sessionId, segments)
+    },
+    restoreInput: (text: string, sessionId: string | null): void => {
+      if (sessionId === deps.sessionIdRef.value) {
+        deps.restoreInput(text)
+        return
+      }
+      if (sessionId !== null) deps.drafts.saveDraft(sessionId, [{ type: 'text', text }])
+    },
+  }
+}
+
+/**
  * @param params Composer.vue 组件局部状态（ref/Map 真源）
  * @returns core 模块组装结果 + 派生状态（Composer.vue 解构消费）
  */
 export function useComposerShell(params: ComposerShellParams) {
-  const { sessionIdRef, variantRef, inputRef, composerBoxRef, draft, isSending, drafts, isActive, cmdOpen } = params
+  const { sessionIdRef, variantRef, inputRef, composerBoxRef, draft, sending, drafts, isActive, cmdOpen } = params
   const { t } = useI18n()
   const chatStore = useChatStore()
   const sessionStore = useSessionStore()
@@ -371,6 +404,8 @@ export function useComposerShell(params: ComposerShellParams) {
     sessionId: sessionIdRef,
   })
 
+  const capturedRestore = createCapturedDraftRestore({ sessionIdRef, drafts, restoreSegments, restoreInput })
+
   // ── 输入历史导航（↑/↓ shell 风格，core input/history）──
   // [U8 草稿 segments 化] 进 browsing 快照走 getSegments、退回恢复走 restoreSegments
   // （restoreSegmentsIntoInput 单点）——setText 回填历史条目经 replaceChildren 清掉
@@ -416,7 +451,7 @@ export function useComposerShell(params: ComposerShellParams) {
   // [robustness P2/③b] orphan 草稿取回：上次 landing 首发失败且 Composer 已卸载（create 飞行
   // 中切 session 等）时 sendLandingFirstMessage catch 只能把草稿暂存 orphan 槽；下次 landing
   // composer 挂载时取回恢复（text + 全类 chip，image 段含 needsMigrate 标志）。仅 landing
-  // （sid null）消费——session composer 草稿走 drafts store（Composer.vue watch(sessionId)）。
+  // （sid null）消费——session composer 草稿走 drafts store（三边沿同步在 useComposerDraftSync）。
   // onMounted 时机 = 子组件 ComposerInput 已挂载、inputRef 就绪（chip 插入需要活实例）。
   onMounted(() => {
     if (sessionIdRef.value) return
@@ -427,9 +462,9 @@ export function useComposerShell(params: ComposerShellParams) {
   // ── Fork 提问模式（core dispatch/fork-mode）──
   const fork = useComposerForkMode(sessionIdRef, {
     inputRef,
-    setSending: (value: boolean) => { isSending.value = value },
+    setSending: (sessionId, value) => { sending.set(sessionId, value) },
     clearInput,
-    restoreInput,
+    restoreInput: capturedRestore.restoreInput,
     enterStagingMode,
     exitStagingMode,
     getStagingConfig,
@@ -445,9 +480,9 @@ export function useComposerShell(params: ComposerShellParams) {
   // ── Handoff 模式（core dispatch/handoff-mode；互斥：进 handoff 前退出 fork）──
   const handoff = useComposerHandoffMode(sessionIdRef, {
     inputRef,
-    setSending: (value: boolean) => { isSending.value = value },
+    setSending: (sessionId, value) => { sending.set(sessionId, value) },
     clearInput,
-    restoreInput,
+    restoreInput: capturedRestore.restoreInput,
     exitForkMode: fork.exitForkMode,
     handoff: (srcSessionId, reply, staging) => handoffAction(srcSessionId, reply, staging),
     abortHandoff: (sessionId) => abortHandoffAction(sessionId),
@@ -488,10 +523,10 @@ export function useComposerShell(params: ComposerShellParams) {
   const composerBash = useComposerBash({
     draft,
     clearInput,
-    isSending,
+    sending,
     sessionId: () => sessionIdRef.value,
     sendBash: laneSendBash,
-    restoreInput,
+    restoreInput: capturedRestore.restoreInput,
   })
   const isBashMode = computed(() => !isSubagentLane.value && composerBash.isBashMode.value)
 
@@ -503,7 +538,7 @@ export function useComposerShell(params: ComposerShellParams) {
     inputRef,
     sessionIdRef,
     clearInput,
-    restoreSegments,
+    restoreSegments: capturedRestore.restoreSegments,
     followUp: laneFollowUp,
     abort: laneAbort,
   })
@@ -516,13 +551,13 @@ export function useComposerShell(params: ComposerShellParams) {
    * （占用即拦截），随 D1「renderer 只提交不判定」退役（u3b 收 core send.ts 的 canSend 语义，
    * 壳层派生同批收窄归 u3c）。
    * 仅约束普通 send；staging 发送不受本检查拦（fork-ask 对源只读，streaming 中合法）。 */
-  const canSend = computed(() => hasInput.value && !isSending.value)
+  const canSend = computed(() => hasInput.value && !sending.current.value)
   /** 可提交：staging 活跃时只看本地双发锁（isSending）——streaming 中 fork 提交合法，
    *  handoff 的 streaming 拦截在入口（enterHandoffMode）+ 兜底（handleHandoffSend）。
    *  非 staging 态维持 canSend（hasInput ∧ ¬isSending）。 */
   const canSubmit = computed(() => {
     const active = staging.activeStaging.value
-    if (active) return (hasInput.value || active.allowsEmptySend) && !isSending.value
+    if (active) return (hasInput.value || active.allowsEmptySend) && !sending.current.value
     return canSend.value
   })
 
@@ -543,7 +578,7 @@ export function useComposerShell(params: ComposerShellParams) {
         : hasInput.value
           ? 'shadow-[0_0_0_2px_color-mix(in_oklch,var(--surface-hover)_25%,transparent)]'
           : '',
-    isSending.value && 'opacity-[0.55]',
+    sending.current.value && 'opacity-[0.55]',
   ])
   /** placeholder 链：subagent 通道专用文案 > bash > steerHint > inputHint。
    *  [HISTORICAL] staging 换文案档（forkHint/handoffHint）已随 staging banner 退役
@@ -582,8 +617,8 @@ export function useComposerShell(params: ComposerShellParams) {
     variantRef,
     composerBash: { extractBashCommand: composerBash.extractBashCommand, trySendBash: composerBash.trySendBash },
     clearInput,
-    restoreSegments,
-    isSending,
+    restoreSegments: capturedRestore.restoreSegments,
+    sending,
     flow,
     localThinkingLevel,
     // [D6] 锚定编辑分流包装：锚定活 → delivery.edit 原位替换；无锚定/离场透传 laneSend 普通发送

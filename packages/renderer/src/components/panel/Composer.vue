@@ -342,6 +342,7 @@ import { useComposerShell, createComposerDrafts, type ShellInputInstance } from 
 import { useComposerKeydown } from '@/composables/panel/composer-keydown'
 import { useComposerDraftSync } from '@/composables/panel/useComposerDraftSync'
 import { useCompositionGuard } from '@/composables/panel/composition-flag'
+import { createComposerSendingPort } from '@/stores/composerSendInFlight'
 import type { DraftStore } from '@taiji/dom-core/composer/input'
 import { provideComposerInputDeps } from '@/composables/panel/composer-input-deps'
 
@@ -450,7 +451,11 @@ const popoverQuery = computed(() => {
  */
 const selectedSkillNames = ref<string[]>([])
 
-const isSending = ref(false)
+// [R2-1] 发送在途态按会话身份分区（Pinia store）：宿主不 keyed 重挂复用同一 Composer 实例
+// 切 props.sessionId 时，A 的发送在途不得锁 B（disabled / spinner / sendBusy），A 的回执
+// 落定复位发起身份。模板 disabled/spinner 读 sending.current（当前会话身份）。
+const sending = createComposerSendingPort(() => props.sessionId)
+const isSending = sending.current
 // [u6b] 本地 isCompacting computed 已退役：压缩维度唯一读口 = shell sendButtonState /
 // sendButtonStopTarget（effectivePhase 派生；压缩期无输入按钮 = stop，title 分型见
 // sendButtonStopTarget——仅 turn 非生成中的压缩（idle /compact、settling+overflow）标
@@ -468,7 +473,7 @@ const shell = useComposerShell({
   inputRef: shellInputRef,
   composerBoxRef,
   draft,
-  isSending,
+  sending,
   drafts,
   isActive,
   cmdOpen,

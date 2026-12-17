@@ -48,12 +48,13 @@ export interface StagingModeDeps {
    * 意图注释见各包装层 ForkDeps/HandoffDeps.inputRef）。
    */
   inputRef: Ref<Pick<ComposerInputInstance, 'focus'> | null>
-  /** 发送中标志位 setter（发送期间置 true，结束复位） */
-  setSending: (value: boolean) => void
+  /** 发送在途态 setter（发送启动时捕获发起身份置 true，finally 复位同一身份——
+   *  回执落定时会话可能已切换，写当前身份会误清别的会话） */
+  setSending: (sessionId: string | null, value: boolean) => void
   /** 发送成功后清空输入区（DOM + draft + 持久化草稿） */
   clearInput: () => void
-  /** 发送失败时恢复草稿到输入区 */
-  restoreInput: (text: string) => void
+  /** 发送失败时恢复草稿到发起会话草稿分区（sessionId 取发起时捕获值） */
+  restoreInput: (text: string, sessionId: string | null) => void
   /** Staging Mode（ADR-0056）：进入暂存态（快照模型/thinking） */
   enterStagingMode: () => void
   /** Staging Mode：退出暂存态（清空快照，恢复常规态） */
@@ -200,8 +201,8 @@ export function createStagingMode<S extends StagingModeSource>(
   }
 
   /**
-   * 模式发送：clearInput → setSending(true) → sendAction（透传 staging 快照配置），
-   * 成功或失败后退出模式回普通态；失败 restoreInput 保草稿 + toast。
+   * 模式发送：clearInput → setSending(发起身份, true) → sendAction（透传 staging 快照配置），
+   * 成功或失败后退出模式回普通态；失败 restoreInput(原 text, 发起身份) 保草稿 + toast。
    * @param text 当前 draft（sendAction 归一化后作 fork 首条 user / handoff reply 备注）
    * @returns true 表示已消费（onSend 开头短路，不走普通 send 流程）；非活跃返回 false
    */
@@ -209,18 +210,20 @@ export function createStagingMode<S extends StagingModeSource>(
     if (!mode.value || !source.value) return false
     const current = source.value
     if (config.beforeSend?.(text, current)) return true
+    // 发起身份在清输入前捕获（回执落定时会话可能已切换，在途态与回滚都写回它）
+    const composerSessionId = sessionId.value
     deps.clearInput()
-    deps.setSending(true)
+    deps.setSending(composerSessionId, true)
     try {
       // Staging Mode（ADR-0056）：透传暂存的模型/thinking 配置给新 session
       const staging = deps.getStagingConfig()
       await config.sendAction(current, text, staging)
     } catch (e) {
-      deps.restoreInput(text)
+      deps.restoreInput(text, composerSessionId)
       const msg = toErrorMessage(e)
       deps.toastError(deps.t(config.sendFailedKey, { error: msg }))
     } finally {
-      deps.setSending(false)
+      deps.setSending(composerSessionId, false)
       // 失败时也退出模式（fork/handoff 泛化前的共同设计选择）：用户丢失 staging context
       // （model override chip 消失），但保持行为一致——避免残留在错误 staging 态，可重新进入。
       exit()
