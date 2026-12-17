@@ -79,6 +79,7 @@ import { SEARCH_MOCK, SEARCH_RECENTS, SEARCH_SUGGESTED_COUNT, type SearchItem } 
 import type { Section } from '../../domain/new-task-search/types'
 import { runSendStream, type Timing } from './run-send-stream'
 import { makeMockSubscription, type GlobalHandler } from './subscription'
+import { emptySubscribeReply } from './subscribe-reply'
 import * as events from '../api/events'
 // [W17] 检测 real ws-client 是否已 connected（mock 与 real 同进程时打 warn，防 events 总线污染）
 import * as wsClient from '../ws-client'
@@ -1005,22 +1006,12 @@ const sessionImpl = {
    */
   async subscribe(_sessionId: string, _fromSeq?: number, _reason?: import('@taiji/shared').ResyncReason, _opts?: { includeSnapshot?: boolean }): Promise<ServerMessageMap['session.subscribe']> {
     await sleep(TIMING.ack)
-    return { snapshot: [], stateSnapshot: [], lastSeq: 0, entries: [], watermark: 0, inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] }, pending: [], notices: [], fileChanges: [] }
+    return emptySubscribeReply()
   },
 
   async subscribeByOrdinal(_sessionId: string, _fromOrdinal?: number, _reason?: import('@taiji/shared').ResyncReason, _opts?: { includeSnapshot?: boolean }): Promise<ServerMessageMap['session.subscribe']> {
     await sleep(TIMING.ack)
-    return {
-      snapshot: [],
-      stateSnapshot: [],
-      lastSeq: 0,
-      entries: [],
-      watermark: 0,
-      inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
-      pending: [],
-      notices: [],
-      fileChanges: [],
-    }
+    return emptySubscribeReply()
   },
 
   /** Mock unsubscribe（对称 subscribe，ack 型 stub resolve 即可） */

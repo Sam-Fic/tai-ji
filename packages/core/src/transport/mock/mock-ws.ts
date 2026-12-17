@@ -4,19 +4,22 @@
  *
  * 重建最小版：只模拟连接状态机（connecting → connected），
  * 不灌业务数据（连接骨架不需要 session/chat 数据）。
- * WebSocketLike 桩只处理 ping → pong（维持心跳语义）。
+ * WebSocketLike 桩处理 ping → pong（心跳语义）+ session.subscribe → 空快照回包
+ * （[E7 轻量订阅] renderer 的 message.* 帧门控以 subscribe reply 到达为放行条件，
+ * 订阅请求无回包 = 已打开会话帧全被门控丢弃，2026-12-17 修复）。
  *
  * 后续加业务功能时，在此扩展 mock 数据响应（参考 git 历史的 mock/data.ts）。
  *
  * 依赖方向：renderer 的 resolve-platform 在 VITE_MOCK 时 providePlatform(
  * createMockPlatform(globalThis.localStorage))；core ws-client 经
  * platform.webSocket.create(url) 拿桩（回调以 WebSocketLike 事件注入）。
- * mock-ws 不 import ws-client（避免循环依赖）。
+ * mock-ws 不 import ws-client、也不经 mock/index.ts 间接引到它（避免循环依赖）。
  */
 import type { ClientMessage, ServerMessage } from '@taiji/shared'
 // 相对路径直达定义处（platform/port.ts）：经 '@taiji/core' barrel 回引会成环，ESM 序隐患
 import type { PlatformPort, WebSocketLike, KVStorage } from '../../platform/port'
 import { WS_READY_STATE } from '../../platform/port'
+import { emptySubscribeReply } from './subscribe-reply'
 
 // ── createMockPlatform（platform 注入层 mock）──────────────────────────
 
@@ -83,6 +86,15 @@ function createMockWebSocket(_url: string): WebSocketLike {
         if (msg.type === 'ping') {
           const pong: ServerMessage = { type: 'pong', payload: {} }
           setTimeout(() => ws.onmessage?.({ data: JSON.stringify(pong) }), 10)
+        } else if (msg.type === 'session.subscribe') {
+          // 订阅回包：与 real WS 同形（id 回声 + 空快照 reply）。E7 门控以本回包为
+          // message.* 帧放行条件，缺席 = 已打开会话永久 light 档丢帧（见文件头）。
+          const reply: ServerMessage = {
+            id: msg.id,
+            type: 'session.subscribe',
+            payload: emptySubscribeReply(),
+          }
+          setTimeout(() => ws.onmessage?.({ data: JSON.stringify(reply) }), 10)
         }
         // eslint-disable-next-line taste/no-silent-catch -- 非 JSON 消息解析失败，跳过
       } catch {
