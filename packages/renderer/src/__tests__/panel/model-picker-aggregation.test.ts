@@ -22,11 +22,13 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { defineComponent, h, provide, ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { getSettingsStore } from '@taiji/core'
 import type { ModelInfo, ProviderId } from '@taiji/shared'
 import ModelSelectPopover from '@/components/panel/ModelSelectPopover.vue'
 import { useModelPickerData } from '@/components/panel/model-picker-data'
+import { DRAWER_TAB_SWITCH_KEY } from '@/components/panel/model-popover-close'
 
 // 物理模型两条（同 provider）+ 路由条目一条（聚合 provider——id/providerName 对齐 U3
 // 注入形态：providerId = 保留 id、providerName = 固定中文、aggregation 标记由
@@ -171,5 +173,26 @@ describe('零配置回归（V8 选择器半边）', () => {
     expect(bodyGroupTitles()).toEqual(['Zhipu'])
     expect(document.body.querySelectorAll('[data-testid="model-picker-route-badge"]').length).toBe(0)
     expect(bodyRowTestIds()).toEqual(['model-picker-item-glm-5.3', 'model-picker-item-glm-5.3-flash'])
+  })
+})
+
+describe('切一级 tab 收起模型弹层（drawer-restyle F7）', () => {
+  it('抽屉 tab 切换信号递增 → 已打开的模型弹层关闭（事件驱动单入口）', async () => {
+    const tick = ref(0)
+    const Harness = defineComponent({
+      setup() {
+        provide(DRAWER_TAB_SWITCH_KEY, tick)
+        return () => h(ModelSelectPopover)
+      },
+    })
+    const w = mount(Harness)
+    wrapper = w
+    await flushPromises()
+    await w.find('button').trigger('click')
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="model-picker-list"]')).not.toBeNull()
+    tick.value += 1
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="model-picker-list"]')).toBeNull()
   })
 })

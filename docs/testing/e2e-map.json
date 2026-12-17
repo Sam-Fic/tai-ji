@@ -8292,6 +8292,22 @@
         {
           "kind": "probe",
           "ref": "scripts/drawer-restyle/probe-contract.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-tokens.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-a11y-static.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-itab.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-shell-unchanged.mjs"
         }
       ],
       "trigger": "on-diff",

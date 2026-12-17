@@ -47,7 +47,7 @@
  */
 import { describe, it, expect, beforeAll, beforeEach, vi, afterEach } from 'vitest'
 import { mount, enableAutoUnmount } from '@vue/test-utils'
-import { defineComponent, ref, computed, nextTick, reactive, type Component } from 'vue'
+import { defineComponent, ref, computed, nextTick, reactive, h, provide, inject, type Component } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { usePanelStore, ROOT_PANEL_ID } from '@/stores/panel'
 import {
@@ -67,6 +67,7 @@ import { contentSlotRegistry, type ContentSlotDeclaration } from '@taiji/core/ex
 // 派生视图，satisfies Record 双向防漂移），本文件的「注册表契约」用例是唯一全量断言处。其余
 // 用例只断言被测 tab 自身按钮，不再各留子集循环。
 import { L1_DRAWER_TABS } from '../helpers/drawer-tabs'
+import { DRAWER_TAB_SWITCH_KEY } from '@/components/panel/model-popover-close'
 
 // ── mock 壳层依赖（PanelContainer setup 阶段执行，避免真实 WS/session 副作用）──
 vi.mock('@/composables/features/file-tree/useGitStatus', () => ({
@@ -803,6 +804,29 @@ describe('PanelContainer btw tab 接线（btw-question D7 M3-a）', () => {
   })
 })
 
+// 一级 tab 切换 → 收起已打开的模型弹层（drawer-restyle F7/E27）：单入口事件驱动（无时间窗）。
+describe('drawer tab 切换收起模型弹层（drawer-restyle F7）', () => {
+  it('切 tab 时抽屉切换信号版本递增（PanelContainer provide 单一入口）', async () => {
+    const panel = usePanelStore()
+    panel.loadSession(ROOT_PANEL_ID, 's-model-close')
+    openDrawerTab('git')
+    const TickProbe = defineComponent({
+      name: 'Panel',
+      props: { panelId: String, sessionId: { type: String, default: null } },
+      setup() {
+        const tick = inject(DRAWER_TAB_SWITCH_KEY, null)
+        return () => h('div', { 'data-testid': 'panel', 'data-tick': tick ? String(tick.value) : 'missing' })
+      },
+    })
+    const wrapper = await mountContainer({ Panel: TickProbe })
+    await nextTick()
+    expect(wrapper.find('[data-testid="panel"]').attributes('data-tick')).toBe('0')
+    setDrawerTab('files')
+    await nextTick()
+    expect(wrapper.find('[data-testid="panel"]').attributes('data-tick')).toBe('1')
+  })
+})
+
 // ── 抽屉改派生视图（容器扩展点统一 U6）─────────────────────────────────────
 // 标签条数据源 = 注册表派生视图（drawerTabViews）；内容分派 = 生效 tab 的 renderer.kind
 //（host 内置组件表 / view ViewHost）；§11.1-1 三条行为断言（ADR-0049 per-session 分区范式
@@ -811,9 +835,9 @@ describe('抽屉改派生视图（容器扩展点统一 U6）', () => {
   /** 生效 tab = 内置默认项的用户可见断言单源：git 内容面板在场 + git tab 高亮 + 探针 tab 未高亮 */
   function expectGitTabActive(wrapper: Awaited<ReturnType<typeof mountContainer>>): void {
     expect(wrapper.find('[data-testid="git-panel"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="drawer-tab-git"]').classes()).toContain('bg-surface-hover')
+    expect(wrapper.find('[data-testid="drawer-tab-git"]').classes()).toContain('bg-surface-2')
     const probeTab = wrapper.find(`[data-testid="drawer-tab-${PROBE_TAB_ID}"]`)
-    if (probeTab.exists()) expect(probeTab.classes()).not.toContain('bg-surface-hover')
+    if (probeTab.exists()) expect(probeTab.classes()).not.toContain('bg-surface-2')
   }
 
   it('插件声明 drawer.tab → 标签条派生出新 tab（排内置 8 项之后，§6.16 未声明 order 排后）', async () => {

@@ -49,7 +49,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, inject, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { LoaderCircle } from '@lucide/vue'
 import { Popover, PopoverContent, PopoverTriggerButton } from '@/components/ui/popover'
@@ -57,6 +57,7 @@ import { splitCompositeModelId, type ProviderId } from '@taiji/shared'
 import { getSettingsStore } from '@taiji/core'
 import ModelPickerPanel from './ModelPickerPanel.vue'
 import { useSwitchingGatedPopoverOpen } from './popover-open-gate'
+import { DRAWER_TAB_SWITCH_KEY } from './model-popover-close'
 import { resolveProviderIdFromGroups, useModelPickerData } from './model-picker-data'
 
 const emit = defineEmits<{
@@ -85,6 +86,13 @@ const { t } = useI18n()
 const settingsStore = getSettingsStore()
 // U4：切换中禁止开合（门禁在 useSwitchingGatedPopoverOpen，与 ThinkingLevelPopover 共用）
 const { open, canOpen } = useSwitchingGatedPopoverOpen(() => props.switching)
+// 一级 tab 切换时收起弹层（drawer-restyle F7）：消费 PanelContainer provide 的切换信号
+const drawerTabSwitchTick = inject(DRAWER_TAB_SWITCH_KEY, null)
+if (drawerTabSwitchTick !== null) {
+  watch(drawerTabSwitchTick, () => {
+    open.value = false
+  })
+}
 
 // 数据范围（分组 / enabled 过滤 / pickerGroups / 反查）在 model-picker-data——
 // 顶层绑定名保持 groups（既有测试经 vm.groups 断言分组形状，语义不漂移）。

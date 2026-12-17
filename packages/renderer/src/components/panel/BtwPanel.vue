@@ -81,60 +81,46 @@
     </div>
 
     <!-- 有线：chip 行（线列表）+ 当前线会话区。
-         chip 行形态对齐 demo .itabs（实例 tab 条共用范式）：底部 hairline 分隔 +
-         可横滚 scrollbar 隐藏；chip = itab 胶囊（border + bg-input + mono 2xs；
-         选中 border-strong + elevated + fg，非激活 hover 提亮）。real 线无关闭动作
-         （demo itab 关闭叉无对应功能），不渲染叉。
-         右簇固定「新建提问」钮（r5 结构对齐 demo 无头行形态后的入口承载；
-         在滚动区外恒在可视区，TerminalInstanceBar 同款左右簇范式）。 -->
+         drawer-restyle F8：接入统一二级 tab 载体 ItabStrip（条 44 + 底 hairline + 横滚；
+         chip 项高 30 / mono 12 / 圆角 6 / border + bg-input；选中 surface-hover + border-strong +
+         neutral-fg；pending 待处理点 6px warn 在项内）；右簇固定「新建提问」钮 28px
+         （在滚动区外恒在可视区）。real 线无关闭动作，不渲染关闭叉。 -->
     <template v-else-if="state.threads.length > 0">
-      <div
-        class="flex shrink-0 items-center gap-0.5 border-b border-hairline py-1 pl-1 pr-[2px]"
-        data-testid="btw-thread-bar"
+      <ItabStrip
+        :items="btwItabItems"
+        :active-key="selectedSessionId"
+        :tablist-label="t('btw.panel.threadsTitle')"
+        strip-test-id="btw-thread-bar"
+        list-test-id="btw-thread-list"
+        item-test-id="btw-thread-chip"
+        :item-attrs="btwItemAttrs"
+        @select="selectThread"
       >
-        <div
-          class="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-          data-testid="btw-thread-list"
-        >
+        <template #default="{ item }">
+          <!-- badge 待处理态 per-line 挂点（D8 终态机驱动；聚合范围 = composer btw 按钮 Σ） -->
+          <span
+            v-if="isBtwPending(item.key)"
+            class="size-1.5 shrink-0 rounded-full bg-warn"
+            data-testid="btw-thread-pending"
+            :title="t('btw.interaction.pendingLabel')"
+          />
+          <!-- 标签截断对齐 demo .itab-lbl 口径：max-w 128px 省略 + title 显全名（spec §3.4）。
+               W4b label 重定义（§3.4.3）：chip 标签 = 线 label（`btw-<序号>` 可区分形态）。 -->
+          <span class="min-w-0 max-w-[128px] truncate" :title="item.title">{{ item.title }}</span>
+        </template>
+        <template #right>
           <Button
-            v-for="thread in state.threads"
-            :key="thread.id"
             variant="ghost"
-            class="h-6 shrink-0 rounded-sm border px-2 font-mono text-[length:var(--text-2xs)] duration-[var(--duration-fast)] ease-[var(--ease-out)]"
-            :class="
-              thread.id === selectedSessionId
-                ? 'border-border bg-surface-hover text-neutral-fg hover:bg-surface-hover'
-                : 'border-border bg-bg-input text-neutral-mid hover:bg-surface-hover hover:text-neutral-fg'
-            "
-            :aria-pressed="thread.id === selectedSessionId"
-            data-testid="btw-thread-chip"
-            :data-session-id="thread.id"
-            @click="selectThread(thread.id)"
+            class="h-7 shrink-0 gap-1 rounded px-1.5 text-[length:var(--text-2xs)]"
+            :disabled="!sessionId || state.creating"
+            data-testid="btw-new-thread"
+            @click="createThread"
           >
-            <!-- badge 待处理态 per-line 挂点（D8 终态机驱动；聚合范围 = composer btw 按钮 Σ） -->
-            <span
-              v-if="isBtwPending(thread.id)"
-              class="size-1.5 shrink-0 rounded-full bg-warn"
-              data-testid="btw-thread-pending"
-              :title="t('btw.interaction.pendingLabel')"
-            />
-            <!-- 标签截断对齐 demo .itab-lbl 口径：max-w 128px 省略 + Button title 显全名（spec §3.4）。
-                 W4b label 重定义（§3.4.3）：chip 标签 = 线 label（`btw-<序号>` 可区分形态，
-                 runtime/mock 两侧同口径合成；旧形态 = 截断显示 pi 真实 id）。 -->
-            <span class="min-w-0 max-w-[128px] truncate" :title="thread.label">{{ thread.label }}</span>
+            <Plus class="size-3" />
+            <span>{{ state.creating ? t('btw.panel.creating') : t('btw.panel.newThread') }}</span>
           </Button>
-        </div>
-        <Button
-          variant="ghost"
-          class="h-6 shrink-0 gap-1 rounded px-1.5 text-[length:var(--text-2xs)]"
-          :disabled="!sessionId || state.creating"
-          data-testid="btw-new-thread"
-          @click="createThread"
-        >
-          <Plus class="size-3" />
-          <span>{{ state.creating ? t('btw.panel.creating') : t('btw.panel.newThread') }}</span>
-        </Button>
-      </div>
+        </template>
+      </ItabStrip>
 
       <div class="flex min-h-0 flex-1 flex-col">
         <!-- fork pill：创建期一次性口径（D3——三态文案，进程内记录不回填） -->
@@ -276,6 +262,7 @@ import { setBtwView, useBtwSelection, getBoundSessionId } from '@taiji/core/doma
 import type { ServerMessageMap, SessionSummary } from '@taiji/shared'
 import MessageStream from '@/components/panel/MessageStream.vue'
 import Composer from '@/components/panel/Composer.vue'
+import ItabStrip from '@/components/panel/shared/ItabStrip.vue'
 import { COMPOSER_BAND_CLASS } from '@/components/panel/composer-band'
 
 // btw.create 的 forkState 走 indexed-access（shared 包出口选择性 re-export 未挂具名——
@@ -414,6 +401,17 @@ function canWriteSelection(captured: string): boolean {
 
 function selectThread(sessionId: string): void {
   setBtwView(sessionId)
+}
+
+/** 二级 tab 统一载体条目（key = 线 session id；旁路线无关闭叉） */
+const btwItabItems = computed(() =>
+  state.value.threads.map((thread) => ({ key: thread.id, title: thread.label, closable: false })),
+)
+function btwItemAttrs(item: { key: string }): Record<string, string> {
+  return {
+    'data-session-id': item.key,
+    'aria-pressed': item.key === selectedSessionId.value ? 'true' : 'false',
+  }
 }
 
 /**

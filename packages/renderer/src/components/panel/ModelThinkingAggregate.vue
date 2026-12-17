@@ -80,7 +80,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Boxes, Check } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -88,6 +88,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { splitCompositeModelId, type ProviderId } from '@taiji/shared'
 import ModelPickerPanel from './ModelPickerPanel.vue'
 import { useModelPickerData } from './model-picker-data'
+import { DRAWER_TAB_SWITCH_KEY } from './model-popover-close'
 import {
   currentThinkingLevelKey,
   availableThinkingLevelOptions,
@@ -119,6 +120,13 @@ const props = defineProps<{
 
 const { t } = useI18n()
 const open = ref(false)
+// 一级 tab 切换时收起弹层（drawer-restyle F7）：与 ModelSelectPopover 共用同一切换信号
+const drawerTabSwitchTick = inject(DRAWER_TAB_SWITCH_KEY, null)
+if (drawerTabSwitchTick !== null) {
+  watch(drawerTabSwitchTick, () => {
+    open.value = false
+  })
+}
 
 // ── 模型侧（与 ModelSelectPopover 同源数据范围；聚合页不限定 provider）──
 const { pickerGroups, hasAnyModel, defaultModel, resolveProviderId } = useModelPickerData()

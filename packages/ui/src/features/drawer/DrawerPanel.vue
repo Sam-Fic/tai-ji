@@ -42,41 +42,54 @@
       :aria-label="t('panel.sideDrawer.title')"
       data-testid="drawer-panel"
     >
-      <!-- L1 tab 栏：drawer 内部子区。三卡化（2026-10-04）后 aside 与 main 同为 surface 卡片，
-           「aside 深底 bg 色差分隔」的前提消失，L1 选中态回归 DESIGN §3.4 标准 tab 型
-           （bg-elevated + neutral-fg）。ui-replica M5 对齐 demo（drawers.css .l1bar）：
-           栏底补 hairline 分隔线（E1：顶部固定 chrome 与内容区有边界，与底抽屉实例条同构）；
-           tab 列可横滚 + 12px 双侧渐隐 mask（G5：scrollbar 隐藏时裁切内容唯一的可视提示，
-           窄抽屉下 8 个 tab 可滚动触达不丢失）。mask 颜色段仅取 alpha 语义
+      <!-- L1 tab 栏（drawer-restyle G2/G3/F3-F6）：栏高 40px 对齐主窗口 PanelHeader 的
+           h-[40px] border-b border-hairline（36px 页签上下各 2px），左右内边距消费 --panel-pad。
+           一级 tab = 图标+文案页签（36px / 13px / 圆角 8px；选中 --surface-2 + 600，未选
+           --neutral-mid；图标 16px 描边 1.75）；roving tabindex + ArrowLeft/Right 循环 +
+           Home/End + Enter/Space 激活（移动即激活）；tabpanel 用 aria-label 不接 labelledby。
+           tab 列可横滚 + 12px 双侧渐隐 mask；关闭钮 28×28 为 tablist 兄弟元素（不嵌在 tab 内），
+           unread badge 经 header-extra slot 挂载保留。mask 颜色段仅取 alpha 语义
            （rgba(0,0,0,1)=不透明显示），非颜色令牌消费，不随主题变化，故用 rgba 形式。 -->
-      <div class="flex items-center gap-1 border-b border-hairline px-2 py-1.5">
+      <div class="flex h-[40px] shrink-0 items-center gap-1 border-b border-hairline px-[var(--panel-pad)]">
         <div
-          class="flex flex-1 gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [mask-image:linear-gradient(90deg,transparent,rgba(0,0,0,1)_12px,rgba(0,0,0,1)_calc(100%_-_12px),transparent)]"
+          ref="tablistRef"
+          role="tablist"
+          :aria-label="t('panel.sideDrawer.title')"
+          class="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [mask-image:linear-gradient(90deg,transparent,rgba(0,0,0,1)_12px,rgba(0,0,0,1)_calc(100%_-_12px),transparent)]"
         >
           <Button
-            v-for="tab in tabs"
+            v-for="(tab, index) in tabs"
             :key="tab.key"
             variant="ghost"
-            class="size-[30px] shrink-0 justify-center rounded-sm p-0"
-            :class="activeTab === tab.key ? 'bg-surface-hover text-neutral-fg hover:bg-surface-hover' : 'text-neutral-mid hover:text-neutral-fg'"
+            role="tab"
+            :id="`drawer-tab-${tab.key}`"
+            :aria-selected="activeTabMeta.key === tab.key"
+            :aria-controls="`drawer-tabpanel-${tab.key}`"
+            :tabindex="activeIndex === index ? 0 : -1"
+            class="h-9 shrink-0 gap-1.5 rounded-[var(--radius)] px-2.5 py-0 text-[length:var(--text-sm)] font-normal"
+            :class="
+              activeTabMeta.key === tab.key
+                ? 'bg-surface-2 font-semibold text-neutral-fg hover:bg-surface-2'
+                : 'text-neutral-mid hover:bg-surface-hover hover:text-neutral-fg'
+            "
             :title="tab.label"
             :data-testid="`drawer-tab-${tab.key}`"
-            @click="emit('set-tab', tab.key)"
+            @click="activateTab(tab.key)"
+            @keydown="onTabKeydown($event, index)"
           >
-            <component :is="tab.icon" class="size-3.5" stroke-width="1.8" />
+            <component :is="tab.icon" class="size-4 shrink-0" stroke-width="1.75" />
+            <span>{{ tab.label }}</span>
           </Button>
         </div>
 
         <!-- header-extra：壳层注入点（W4）——unread badge 等桌面形态壳状态经此挂载（C3：壳层职责）。
              可选具名 slot，无默认内容；ui 容器零 chatStore 感知（D3 纯净性）。 -->
         <slot name="header-extra" />
-        <!-- 容器级关闭控件统一放右簇最右（2026-10-04 裁决：关闭语义控件恒在容器右缘最右，
-             与底抽屉收起按钮、终端 tab 关闭叉同一侧性）。demo .dclose：28×28 + 12px 图标
-             stroke 1.8；字色对齐 demo 运行时渲染口径（r5 探针实测 computed rgb(236,236,236)
-             = --fg，静态 drawers.css 的 --neutral-mid 声明被后序规则覆盖，以渲染权威为准）。 -->
+        <!-- 容器级关闭钮：28×28（--ctl-h-sm / h-7 w-7），tablist 兄弟元素（不嵌在 tab 内）；
+             恒在容器右缘最右（2026-10-04 裁决）。12px 图标 stroke 1.8。 -->
         <Button
           variant="ghost"
-          class="size-7 shrink-0 rounded-sm p-0 text-neutral-fg hover:text-neutral-fg"
+          class="h-7 w-7 shrink-0 rounded-[var(--radius-sm)] p-0 text-neutral-fg hover:text-neutral-fg"
           :title="t('panel.sideDrawer.close')"
           data-testid="drawer-close"
           @click="emit('close')"
@@ -85,11 +98,15 @@
         </Button>
       </div>
 
-      <!-- 内容区：壳按 tab 经默认 slot 注入桌面独占面板（Git/Doc/Detail 等）；
-           slot 无有效内容时（v-if chain 全 false / 跨端不传 slot）回退空态占位（activeTabMeta 驱动）。
-           用 hasDesktopPanelContent() 而非 `<slot>` fallback：父组件提供 slot 函数但运行时为空时，
-           Vue 的 slot fallback 不生效，需显式判断渲染结果。 -->
-      <div class="min-h-0 flex-1 overflow-auto" data-testid="drawer-content">
+      <!-- 内容区：shell 按 tab 经默认 slot 注入桌面独占面板；tabpanel 用 aria-label 标识
+           （不接 aria-labelledby），id 与当前选中 tab 的 aria-controls 配对。 -->
+      <div
+        :id="`drawer-tabpanel-${activeTabMeta.key}`"
+        role="tabpanel"
+        :aria-label="activeTabMeta.label"
+        class="min-h-0 flex-1 overflow-auto"
+        data-testid="drawer-content"
+      >
         <!-- [HISTORICAL] 内容区曾用 <Transition mode="out-in">做 tab 切换淡入（4f8399cac），
              2026-08 移除：Vue 3.5.39 下 Transition out-in leave 完成后 enter 不触发（调度 bug），
              内容区永久空白死锁（dev app 实测 8/8 复现）。同构踩坑已 3 处
@@ -197,6 +214,38 @@ const tabs = computed<TabMeta[]>(() =>
 )
 
 const activeTabMeta = computed<TabMeta>(() => tabs.value.find((tab) => tab.key === props.activeTab) ?? tabs.value[0])
+
+// ── L1 键盘 / ARIA（drawer-restyle F5）：roving tabindex + 方向键循环 + Home/End + Enter/Space。
+// 激活跟随焦点（spec §3.1）：方向键/Home/End 在 emit set-tab 的同时把真实焦点移到目标 tab。
+const tablistRef = ref<HTMLElement | null>(null)
+const activeIndex = computed(() => {
+  const index = tabs.value.findIndex((tab) => tab.key === activeTabMeta.value.key)
+  return index >= 0 ? index : 0
+})
+
+function activateTab(key: RightDrawerTab): void {
+  emit('set-tab', key)
+}
+
+function onTabKeydown(event: KeyboardEvent, index: number): void {
+  const count = tabs.value.length
+  if (count === 0) return
+  let next = -1
+  if (event.key === 'ArrowRight') next = (index + 1) % count
+  else if (event.key === 'ArrowLeft') next = (index - 1 + count) % count
+  else if (event.key === 'Home') next = 0
+  else if (event.key === 'End') next = count - 1
+  else if (event.key === 'Enter' || event.key === ' ') next = index
+  else return
+  event.preventDefault()
+  const target = tabs.value[next]
+  if (target === undefined) return
+  activateTab(target.key)
+  if (next !== index) {
+    const el = tablistRef.value?.querySelectorAll<HTMLElement>('[role="tab"]')[next]
+    el?.focus()
+  }
+}
 
 // ── 面板方向滑入（demo drawers.css 裁决 10B，spec §3.3）────────────────────
 // 目标 tab 在当前 tab 右侧 → 新面板自右 10px 滑入（from-r），反之自左（from-l）。

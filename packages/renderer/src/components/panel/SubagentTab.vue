@@ -18,55 +18,36 @@
 -->
 <template>
   <div class="flex h-full min-h-0 flex-col" data-testid="drawer-subagent-tab">
-    <!-- 二级 tab 条（subagent-detail-tabs 2026-10-15）：多 subagent 详情并行保留——
+    <!-- 二级 tab 条（subagent-detail-tabs 2026-10-15 + drawer-restyle F8）：多 subagent 详情并行保留——
          打开序排列，激活者高亮；× 关闭（激活者关闭时激活右邻/左邻，store 编排）。
-         视觉范式 = DetailPane 实例 tab 条同款（display-containers §6.3）。
+         drawer-restyle F8：接入统一二级 tab 载体 ItabStrip（条 44 / 项 30 / mono 12 / 圆角 6 /
+         关闭叉 20 与键盘激活同源）。
          恒渲染（2026-10-17 用户裁决）：单 tab/空态不隐藏——tab 区域位置稳定，
          开第一个 tab / 关最后一个 tab 不产生布局跳变。 -->
-    <div
-      class="flex shrink-0 items-center gap-0.5 overflow-x-auto border-b border-hairline px-1 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      data-testid="drawer-subagent-tab-strip"
-      role="tablist"
+    <ItabStrip
+      :items="subagentItabItems"
+      :active-key="activeTab"
+      :tablist-label="t('panel.sideDrawer.tabSubagent')"
+      strip-test-id="drawer-subagent-tab-strip"
+      item-test-id="drawer-subagent-tab-item"
+      close-test-id="drawer-subagent-tab-close"
+      :close-title="t('panel.sideDrawer.close')"
+      :item-attrs="subagentItemAttrs"
+      @select="onTabActivate"
+      @close="onTabClose"
     >
-      <div
-        v-for="(tabVid, tabIdx) in openTabs"
-        :key="tabVid"
-        data-testid="drawer-subagent-tab-item"
-        :data-vid="tabVid"
-        :data-active="tabVid === activeTab ? 'true' : 'false'"
-        role="tab"
-        tabindex="0"
-        :aria-selected="tabVid === activeTab"
-        class="flex shrink-0 cursor-pointer select-none items-center gap-0.5 rounded-sm border py-0.5 pl-1.5 pr-[3px] font-mono text-[length:var(--text-2xs)] transition-colors duration-[var(--duration-fast)] ease-[var(--ease-out)]"
-        :class="
-          tabVid === activeTab
-            ? 'border-border bg-surface-hover text-neutral-fg'
-            : 'border-border bg-bg-input text-neutral-mid hover:bg-surface-hover hover:text-neutral-fg'
-        "
-        @click="onTabActivate(tabVid)"
-        @keydown.enter.prevent="onTabActivate(tabVid)"
-        @keydown.space.prevent="onTabActivate(tabVid)"
-      >
+      <template #default="{ item, index }">
         <!-- 名称：显示短名（tabLabel），悬停出完整 agent 引用 + 复制（HoverCopy 触发元素
-             即本 span，as-child 零额外 DOM）；行点击/键盘激活仍归外层 tab div。 -->
+             即本 span，as-child 零额外 DOM）；行点击/键盘激活仍归外层 tab。 -->
         <HoverCopy
-          :text="tabFullLabel(tabVid) ?? tabLabel(tabVid)"
+          :text="tabFullLabel(item.key) ?? tabLabel(item.key)"
           :label="t('panel.sideDrawer.subagentAgentRef')"
-          :testid="`drawer-subagent-tab-name-${tabIdx}`"
+          :testid="`drawer-subagent-tab-name-${index}`"
         >
-          <span class="max-w-36 truncate" :data-testid="`drawer-subagent-tab-label-${tabIdx}`">{{ tabLabel(tabVid) }}</span>
+          <span class="max-w-36 truncate" :data-testid="`drawer-subagent-tab-label-${index}`">{{ tabLabel(item.key) }}</span>
         </HoverCopy>
-        <Button
-          variant="ghost"
-          data-testid="drawer-subagent-tab-close"
-          class="size-5 shrink-0 rounded-[var(--radius-xs)] p-0 text-neutral-dim hover:bg-danger-soft hover:text-danger"
-          :title="t('panel.sideDrawer.close')"
-          @click.stop="onTabClose(tabVid)"
-        >
-          <X class="size-[11px]" stroke-width="1.8" />
-        </Button>
-      </div>
-    </div>
+      </template>
+    </ItabStrip>
 
     <!-- 空态：无打开的 subagent tab（activeTab === null；demo .empty 文字形态） -->
     <div
@@ -263,7 +244,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AlertCircle, Bot, ChevronDown, Clock, TriangleAlert, X } from '@lucide/vue'
+import { AlertCircle, Bot, ChevronDown, Clock, TriangleAlert } from '@lucide/vue'
 import { Button, HoverCopy } from '@taiji/ui'
 import { useSubagentSelection } from '@taiji/core/domain/drawer'
 import { usePanelStore } from '@/stores/panel'
@@ -282,6 +263,7 @@ import {
 import type { ProviderId, SubagentRecord } from '@taiji/shared'
 import MessageStream from './MessageStream.vue'
 import Composer from './Composer.vue'
+import ItabStrip from './shared/ItabStrip.vue'
 import { COMPOSER_BAND_CLASS } from './composer-band'
 import { isSubagentComposerEligible } from '@/composables/panel/subagent-composer-lane'
 import { failureCauseLabel, failureCauseToneClass } from '@/lib/subagent-bucket'
@@ -416,6 +398,17 @@ const { openTabs, activeTab, activate: onTabActivate, close: onTabClose } = useS
   labelOf: tabLabel,
   stopStream: () => stopSubagentStream(),
 })
+
+/** 二级 tab 统一载体条目（key = 子代理虚拟 id；可关闭项由 ItabStrip 渲染 20×20 关闭叉） */
+const subagentItabItems = computed(() =>
+  openTabs.value.map((vid) => ({ key: vid, title: tabFullLabel(vid) ?? tabLabel(vid), closable: true })),
+)
+function subagentItemAttrs(item: { key: string }): Record<string, string> {
+  return {
+    'data-vid': item.key,
+    'data-active': item.key === activeTab.value ? 'true' : 'false',
+  }
+}
 
 /**
  * 运行中 coarse 提示可见性（U4 D7）：非 pi 引擎 + 任务真在跑（窄口径同

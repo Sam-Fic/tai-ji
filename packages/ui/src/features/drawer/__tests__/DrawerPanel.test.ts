@@ -119,10 +119,11 @@ describe('DrawerPanel (tab 交互)', () => {
     expect(wrapper.find('[data-testid="drawer-close"]').exists()).toBe(true)
   })
 
-  it('activeTab 高亮：当前 tab 应用选中样式（bg-surface-hover solid hover tone）', () => {
+  it('activeTab 高亮：当前 tab 应用选中样式（--surface-2 底 + 600 字重；drawer-restyle G2/F3）', () => {
     const wrapper = mount(DrawerPanel, { props: baseProps({ activeTab: 'git' }) })
     const gitTab = wrapper.find('[data-testid="drawer-tab-git"]')
-    expect(gitTab.classes()).toContain('bg-surface-hover')
+    expect(gitTab.classes()).toContain('bg-surface-2')
+    expect(gitTab.classes()).toContain('font-semibold')
   })
 })
 
@@ -208,9 +209,9 @@ describe('DrawerPanel (bashTask tab，background-task-sidebar-view D5②)', () =
     expect(wrapper.emitted('set-tab')).toEqual([['bashTask']])
   })
 
-  it('activeTab=bashTask：应用选中样式（bg-surface-hover solid hover tone）', () => {
+  it('activeTab=bashTask：应用选中样式（--surface-2 底）', () => {
     const wrapper = mount(DrawerPanel, { props: baseProps({ activeTab: 'bashTask' }) })
-    expect(wrapper.find('[data-testid="drawer-tab-bashTask"]').classes()).toContain('bg-surface-hover')
+    expect(wrapper.find('[data-testid="drawer-tab-bashTask"]').classes()).toContain('bg-surface-2')
   })
 
   it('bashTask 无内容面板 slot：空态 fallback 渲染 i18n key（t mock 返回 key，断言 key 引用）', () => {
@@ -254,9 +255,9 @@ describe('DrawerPanel (plan tab，plan 模式重设计 u1-drawer-tab)', () => {
     expect(wrapper.emitted('set-tab')).toEqual([['plan']])
   })
 
-  it('activeTab=plan：应用选中样式（bg-surface-hover solid hover tone）', () => {
+  it('activeTab=plan：应用选中样式（--surface-2 底）', () => {
     const wrapper = mount(DrawerPanel, { props: baseProps({ activeTab: 'plan' }) })
-    expect(wrapper.find('[data-testid="drawer-tab-plan"]').classes()).toContain('bg-surface-hover')
+    expect(wrapper.find('[data-testid="drawer-tab-plan"]').classes()).toContain('bg-surface-2')
   })
 
   it('plan 无内容面板 slot：空态 fallback 渲染 plan 域 i18n key（t mock 返回 key，断言 key 引用）', () => {
@@ -299,9 +300,9 @@ describe('DrawerPanel (btw tab，btw-question D7 M3-a)', () => {
     expect(wrapper.emitted('set-tab')).toEqual([['btw']])
   })
 
-  it('activeTab=btw：应用选中样式（bg-surface-hover solid hover tone，§3.4 标准 tab 型——三卡化后 L1 例外前提消失）', () => {
+  it('activeTab=btw：应用选中样式（--surface-2 底）', () => {
     const wrapper = mount(DrawerPanel, { props: baseProps({ activeTab: 'btw' }) })
-    expect(wrapper.find('[data-testid="drawer-tab-btw"]').classes()).toContain('bg-surface-hover')
+    expect(wrapper.find('[data-testid="drawer-tab-btw"]').classes()).toContain('bg-surface-2')
   })
 
   it('btw 无内容面板 slot：空态 fallback 渲染 btw 域 i18n key（t mock 返回 key，断言 key 引用）', () => {
@@ -319,5 +320,75 @@ describe('DrawerPanel (btw tab，btw-question D7 M3-a)', () => {
     })
     expect(wrapper.find('[data-testid="btw-panel-stub"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="drawer-widget-empty"]').exists()).toBe(false)
+  })
+})
+
+// drawer-restyle G2/G3/F3-F6：一级栏形态、分割线对齐（40px 栏高）、关闭钮兄弟结构、ARIA/键盘。
+describe('DrawerPanel (drawer-restyle 一级栏形态与无障碍)', () => {
+  it('图标+文案页签：36px 高 / 13px / 圆角 8px / 16px 图标 + 文案，栏高 40px + hairline + --panel-pad', () => {
+    const wrapper = mount(DrawerPanel, { props: baseProps({ activeTab: 'git' }) })
+    const gitTab = wrapper.find('[data-testid="drawer-tab-git"]')
+    expect(gitTab.classes()).toEqual(expect.arrayContaining(['h-9', 'rounded-[var(--radius)]', 'text-[length:var(--text-sm)]']))
+    expect(gitTab.classes()).toContain('bg-surface-2')
+    expect(gitTab.classes()).toContain('font-semibold')
+    expect(gitTab.find('svg').classes()).toContain('size-4')
+    expect(gitTab.text()).toContain('panel.sideDrawer.tabGit')
+    // 未选中项无选中底
+    const filesTab = wrapper.find('[data-testid="drawer-tab-files"]')
+    expect(filesTab.classes()).not.toContain('bg-surface-2')
+    expect(filesTab.classes()).toContain('text-neutral-mid')
+    // 栏高 40px 与 PanelHeader 对齐（h-[40px] border-b border-hairline）
+    const tablist = wrapper.find('[role="tablist"]')
+    const bar = tablist.element.parentElement as HTMLElement
+    expect(bar.className).toContain('h-[40px]')
+    expect(bar.className).toContain('border-b')
+    expect(bar.className).toContain('border-hairline')
+    expect(bar.className).toContain('px-[var(--panel-pad)]')
+  })
+
+  it('ARIA：tablist/tab/tabpanel + aria-selected/aria-controls/roving tabindex + tabpanel aria-label', () => {
+    const wrapper = mount(DrawerPanel, { props: baseProps({ activeTab: 'git' }) })
+    const tablist = wrapper.find('[role="tablist"]')
+    expect(tablist.exists()).toBe(true)
+    expect(tablist.attributes('aria-label')).toBe('panel.sideDrawer.title')
+    const tabs = wrapper.findAll('[role="tab"]')
+    expect(tabs).toHaveLength(8)
+    const gitTab = wrapper.find('[data-testid="drawer-tab-git"]')
+    expect(gitTab.attributes('aria-selected')).toBe('true')
+    expect(gitTab.attributes('tabindex')).toBe('0')
+    expect(gitTab.attributes('aria-controls')).toBe('drawer-tabpanel-git')
+    const filesTab = wrapper.find('[data-testid="drawer-tab-files"]')
+    expect(filesTab.attributes('aria-selected')).toBe('false')
+    expect(filesTab.attributes('tabindex')).toBe('-1')
+    const panel = wrapper.find('[role="tabpanel"]')
+    expect(panel.exists()).toBe(true)
+    expect(panel.attributes('id')).toBe('drawer-tabpanel-git')
+    expect(panel.attributes('aria-label')).toBe('panel.sideDrawer.tabGit')
+  })
+
+  it('关闭钮 28×28（h-7 w-7）且为 tablist 兄弟元素（不在 tab 内）', () => {
+    const wrapper = mount(DrawerPanel, { props: baseProps() })
+    const close = wrapper.find('[data-testid="drawer-close"]')
+    expect(close.classes()).toEqual(expect.arrayContaining(['h-7', 'w-7']))
+    expect(wrapper.find('[role="tab"] [data-testid="drawer-close"]').exists()).toBe(false)
+    expect(wrapper.find('[role="tablist"] [data-testid="drawer-close"]').exists()).toBe(false)
+    expect(close.element.parentElement?.querySelector('[role="tablist"]')).not.toBeNull()
+  })
+
+  it('键盘：ArrowLeft/ArrowRight 首尾循环、Home/End、Enter/Space 激活（emit set-tab）', async () => {
+    const wrapper = mount(DrawerPanel, { props: baseProps({ activeTab: 'git' }) })
+    const gitTab = wrapper.find('[data-testid="drawer-tab-git"]')
+    await gitTab.trigger('keydown', { key: 'ArrowRight' })
+    expect(wrapper.emitted('set-tab')?.at(-1)).toEqual(['files'])
+    await gitTab.trigger('keydown', { key: 'ArrowLeft' })
+    expect(wrapper.emitted('set-tab')?.at(-1)).toEqual(['toolCall'])
+    await gitTab.trigger('keydown', { key: 'End' })
+    expect(wrapper.emitted('set-tab')?.at(-1)).toEqual(['toolCall'])
+    await gitTab.trigger('keydown', { key: 'Home' })
+    expect(wrapper.emitted('set-tab')?.at(-1)).toEqual(['git'])
+    await gitTab.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('set-tab')?.at(-1)).toEqual(['git'])
+    await gitTab.trigger('keydown', { key: ' ' })
+    expect(wrapper.emitted('set-tab')?.at(-1)).toEqual(['git'])
   })
 })

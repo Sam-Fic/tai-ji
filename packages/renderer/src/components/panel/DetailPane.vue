@@ -19,49 +19,25 @@
     <!-- 实例层 tab 条（§6.3：文档式，做在 detail 面板内顶部；类型层容器 tab 在 DrawerPanel）。
          点击切换（keep-alive：实例内容/模式态/滚动锚点原样保持）；× 关闭（激活者关闭时
          激活右邻/左邻）；不设打开上限（§6.3，内存锚点 §11-9）。
-         tab 范式随实例 tab 条统一（三卡化 2026-10-04）+ ui-replica M5 对齐 demo .itab：
-         非激活 bg-input+border、激活 bg-elevated+border-strong；非激活 hover 提亮（surface-hover 底）；
-         关闭叉常驻命中 20px（hover 染 danger）、r-xs 圆角、11px 叉。
-         键盘可达（demo D2）：div[role=tab] 不能依赖 button 原生 Space——tabindex + Enter/Space
-         双支持与 click 同通道。 -->
-    <div
+         drawer-restyle F8：接入统一二级 tab 载体 ItabStrip（条 44 / 项 30 / mono 12 / 圆角 6 /
+         关闭叉 20 与键盘激活同源）；per-tab 状态与关闭邻项编排不变。 -->
+    <ItabStrip
       v-if="tabs.length > 0"
-      class="flex shrink-0 items-center gap-0.5 overflow-x-auto border-b border-hairline px-1 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      data-testid="detail-tab-strip"
-      role="tablist"
+      :items="itabItems"
+      :active-key="activePath"
+      :tablist-label="t('panel.sideDrawer.tabFiles')"
+      strip-test-id="detail-tab-strip"
+      item-test-id="detail-tab"
+      close-test-id="detail-tab-close"
+      :close-title="t('panel.sideDrawer.close')"
+      :item-attrs="detailItemAttrs"
+      @select="activateTab"
+      @close="closeTab"
     >
-      <div
-        v-for="tab in tabs"
-        :key="tab.path"
-        data-testid="detail-tab"
-        :data-path="tab.path"
-        :data-active="tab.path === activePath ? 'true' : 'false'"
-        role="tab"
-        tabindex="0"
-        :aria-selected="tab.path === activePath"
-        class="flex shrink-0 cursor-pointer select-none items-center gap-0.5 rounded-sm border py-0.5 pl-1.5 pr-[3px] font-mono text-[length:var(--text-2xs)] transition-colors duration-[var(--duration-fast)] ease-[var(--ease-out)]"
-        :class="
-          tab.path === activePath
-            ? 'border-border bg-surface-hover text-neutral-fg'
-            : 'border-border bg-bg-input text-neutral-mid hover:bg-surface-hover hover:text-neutral-fg'
-        "
-        :title="tab.path"
-        @click="activateTab(tab.path)"
-        @keydown.enter.prevent="activateTab(tab.path)"
-        @keydown.space.prevent="activateTab(tab.path)"
-      >
-        <span class="max-w-32 truncate">{{ tabName(tab.path) }}</span>
-        <Button
-          variant="ghost"
-          data-testid="detail-tab-close"
-          class="size-5 shrink-0 rounded-[var(--radius-xs)] p-0 text-neutral-dim hover:bg-danger-soft hover:text-danger"
-          :title="t('panel.sideDrawer.close')"
-          @click.stop="closeTab(tab.path)"
-        >
-          <X class="size-[11px]" stroke-width="1.8" />
-        </Button>
-      </div>
-    </div>
+      <template #default="{ item }">
+        <span class="max-w-32 truncate">{{ tabName(item.key) }}</span>
+      </template>
+    </ItabStrip>
 
     <!-- header：文件名（hover 显绝对路径 + 复制文件名）+ 复制绝对路径按钮 + view toggle。
          对齐 demo .fhead：无底部分隔线（与 tab 条靠 spacing 分段），左右内缩 14px
@@ -307,7 +283,7 @@
 <script setup lang="ts">
 import { computed, nextTick, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { FileText, Loader2, AlertCircle, Image as ImageIcon, Copy, Check, Quote, X } from '@lucide/vue'
+import { FileText, Loader2, AlertCircle, Image as ImageIcon, Copy, Check, Quote } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/hover-card'
 import { useDetailPane, type DetailViewMode } from '@/composables/features/file-tree/useDetailPane'
@@ -317,6 +293,7 @@ import { extToLang } from '@/composables/logic/file-type'
 import { resolvePreviewPath } from '@/lib/path-utils'
 import { MarkdownRenderer, ChatViewDepsKey } from '@taiji/ui'
 import CodeBlock from '@/components/panel/detail-renderers/CodeBlock.vue'
+import ItabStrip from './shared/ItabStrip.vue'
 import { DiffView } from '@taiji/ui/features/chat/diff-view'
 import { useChatViewDeps } from '@/composables/panel/useChatViewDeps'
 
@@ -351,6 +328,17 @@ setupLiveInvalidation()
 function tabName(path: string): string {
   const parts = path.split('/')
   return parts[parts.length - 1] ?? path
+}
+
+/** 二级 tab 统一载体条目（key = 文件 path；可关闭项由 ItabStrip 渲染 20×20 关闭叉） */
+const itabItems = computed(() =>
+  tabs.value.map((tab) => ({ key: tab.path, title: tab.path, closable: true })),
+)
+function detailItemAttrs(item: { key: string }): Record<string, string> {
+  return {
+    'data-path': item.key,
+    'data-active': item.key === activePath.value ? 'true' : 'false',
+  }
 }
 
 /** 文件名（basename，从 state.path 取） */

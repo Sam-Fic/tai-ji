@@ -280,10 +280,10 @@ describe('A44 drawer inspector 联动（trace 一级 tab：自动打开切 tab /
     expect(wrapper.find('[data-testid="drawer-panel"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="trace-inspector"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="git-panel"]').exists()).toBe(false)
-    // trace 是正式一级 tab：按钮存在且高亮（选中态样式 bg-surface-hover）
+    // trace 是正式一级 tab：按钮存在且高亮（选中态样式 bg-surface-2）
     const traceTab = wrapper.find('[data-testid="drawer-tab-trace"]')
     expect(traceTab.exists()).toBe(true)
-    expect(traceTab.classes()).toContain('bg-surface-hover')
+    expect(traceTab.classes()).toContain('bg-surface-2')
 
     // 返回 → selectedKey 清除 → trace tab 空态 fallback（drawer-widget-empty）
     await wrapper.find('[data-testid="trace-inspector-back"]').trigger('click')
