@@ -1,8 +1,9 @@
 // workflow2-commands-lifecycle-bundle.test.ts — /workflows 与 /subagent-model 命令面 + workflow2 生命周期挂点（bundle 合并）。
 //
 // test-growth 文件数棘轮（用户裁决「减量不 accept」）：原 commands-workflows-handler /
-// commands-subagent-model-switch / lifecycle-shutdown-sweep 三文件合并为本文件，用例全集
-// 不变。域间隔离靠独立 sid 常量（WF_SID / MS_SID / LC_SID）与独立 tmp 子树。
+// commands-subagent-model-switch / lifecycle-shutdown-sweep 三文件合并为本文件；12-16 扩展的
+// commands-completion-order（/workflows 二级补全排序 + RPC/TUI 命令面补支）再并入本文件，
+// 用例全集不变。域间隔离靠独立 sid 常量（WF_SID / MS_SID / LC_SID / CO_SID）与独立 tmp 子树。
 //
 // ── 域 B1（commands-workflows-handler）：/workflows 命令 handler 全分支（mock 型单测）──
 // 被测单元 = workflow2/commands.ts 注册的 "workflows" 命令：handler（RPC 共享命令面
@@ -21,6 +22,14 @@
 // reload 保活早退 / 非 reload 全量中断（单条失败继续）；session_tree 同款收尾；
 // agent_settled：通知对账（受理成功才入进程内去重窗）。引擎边界经装配槽注入 fake，
 // journal 布景走真磁盘（TAIJI_AGENT_DATA_DIR tmp 树）。
+//
+// ── 域 B4（commands-completion-order）：/workflows 二级补全排序与命令面补支 ──
+// api.md 声明：二级补全按 running → interrupted → terminal 分组、组内 createdAt 倒序（引擎
+// listSummaries 只承诺 runId 倒序，生命周期分组由命令层补）。覆盖：一级/二级补全排序与边界
+// （resume <prefix> / 引擎异常 null / 非动词前缀 null）；RPC 共享命令面（pause 指路 / 空参列表 /
+// abort·resume 用法与引擎拒绝 / 未知子命令）；TUI 面板通道（空参 / 单 run 直开 / 多 run select /
+// 单 token 解析 / 面板打开失败兜底）。引擎边界经装配槽注入 fake（与域 B1 同一 harness；
+// 原文件的 vi.mock engine-assembly 与 B1-B3 的真实模块图不兼容，故改用槽注入，用例与断言不变）。
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -47,6 +56,7 @@ const WF_SID = "04d59cc2-af1f-4a8b-b2d4-88f3e1b5c022";
 const MS_SID = "05e60dd3-b02a-4b9c-a3e5-9904f2c6d133";
 const LC_SID = "07a82ff5-d24c-4dbe-bc07-bb26b4e8f355";
 const LC_OTHER_SID = "07a82ff5-d24c-4dbe-bc07-bb26b4e8f356";
+const CO_SID = "01a26ff7-7cba-77c1-b1f8-8fcf7d103167";
 const RUN_ID = "wf2-1797174961944-a1b2c3d4e5f6";
 
 /** global-setup 钉好的测试数据根（C-proc-26 白名单内，测试可写）。 */
@@ -90,7 +100,7 @@ type WorkflowCommandsHarness = {
 
 type Completion = { value: string; label: string; description: string };
 
-function captureWorkflowCommands(engine: Record<string, unknown>): WorkflowCommandsHarness {
+function captureWorkflowCommands(engine: Record<string, unknown>, rootSessionId: string = WF_SID): WorkflowCommandsHarness {
 	const commands = new Map<string, (args: string, ctx: ExtensionCommandContext) => Promise<void>>();
 	let completions: ((prefix: string) => Completion[] | null) | undefined;
 	const pi = {
@@ -101,7 +111,7 @@ function captureWorkflowCommands(engine: Record<string, unknown>): WorkflowComma
 			}
 		},
 	} as unknown as ExtensionAPI;
-	processSlot().assembly = { engine: engine as never, rootSessionId: WF_SID };
+	processSlot().assembly = { engine: engine as never, rootSessionId };
 	registerWorkflow2Commands(pi);
 	return { commands, completions };
 }
@@ -828,5 +838,270 @@ describe("agent_settled — 通知对账", () => {
 		const runId = uniqueRunId();
 		seedJournal(runId, [createdEvent(runId)]);
 		expect(statSync(resolvePiWorkflowRunsDir(LC_SID)).isDirectory()).toBe(true);
+	});
+});
+
+// ═══ 域 B4 helpers：/workflows 二级补全与命令面补支（原 commands-completion-order.test.ts）═══
+
+type CoCompletion = { value: string; label: string; description: string };
+
+/** 捕获 /workflows 的 getArgumentCompletions（假 pi 只留补全消费面）。 */
+function coCompletions(engine: Record<string, unknown>): (prefix: string) => CoCompletion[] | null {
+	const { completions } = captureWorkflowCommands(engine, CO_SID);
+	if (completions === undefined) throw new Error("/workflows getArgumentCompletions not registered");
+	return completions;
+}
+
+type CoHandler = (args: string, ctx: ExtensionCommandContext) => Promise<void>;
+
+function coHandler(engine: Record<string, unknown>): CoHandler {
+	const { commands } = captureWorkflowCommands(engine, CO_SID);
+	const handler = commands.get("workflows");
+	if (handler === undefined) throw new Error("/workflows handler not registered");
+	return handler;
+}
+
+type CoNotify = { text: string; type: string };
+
+function coRpcCtx(): { ctx: ExtensionCommandContext; notifies: CoNotify[] } {
+	const notifies: CoNotify[] = [];
+	const ctx = {
+		mode: "rpc",
+		ui: { notify: (text: string, type: string) => notifies.push({ text, type }) },
+		sessionManager: { getSessionId: () => CO_SID },
+	} as unknown as ExtensionCommandContext;
+	return { ctx, notifies };
+}
+
+function coTuiCtx(select?: (title: string, entries: string[]) => Promise<string | undefined>): { ctx: ExtensionCommandContext; notifies: CoNotify[] } {
+	const notifies: CoNotify[] = [];
+	const ctx = {
+		mode: "tui",
+		ui: { notify: (text: string, type: string) => notifies.push({ text, type }), ...(select ? { select } : {}) },
+		sessionManager: { getSessionId: () => CO_SID },
+	} as unknown as ExtensionCommandContext;
+	return { ctx, notifies };
+}
+
+const row = (over: Record<string, unknown> = {}) => ({
+	runId: "wf2-1797174961944-bb57f5fb0c5c",
+	lifecycle: "running",
+	name: "review-fix-loop",
+	usage: { totalTokens: 321 },
+	...over,
+});
+
+// ═══ 域 B4 用例：/workflows 二级补全排序（原 commands-completion-order.test.ts）═══
+describe("/workflows 二级补全排序", () => {
+	it("running → interrupted → terminal 分组，组内 createdAt（runId 内嵌时间戳）倒序", () => {
+		const listSummaries = vi.fn(() => [
+			{ runId: "wf2-1797174960000-oldterminal", lifecycle: "terminal", name: "old-terminal" },
+			{ runId: "wf2-1797174962000-interrupted", lifecycle: "interrupted", name: "mid" },
+			{ runId: "wf2-1797174961000-running", lifecycle: "running", name: "live" },
+			{ runId: "wf2-1797174963000-newterminal", lifecycle: "terminal", name: "new-terminal" },
+		]);
+
+		const completions = coCompletions(wfFakeEngine({ listSummaries }))("abort ");
+		expect(completions).not.toBeNull();
+		expect(completions!.map((c) => c.value)).toEqual([
+			"abort wf2-1797174961000-running",
+			"abort wf2-1797174962000-interrupted",
+			"abort wf2-1797174963000-newterminal",
+			"abort wf2-1797174960000-oldterminal",
+		]);
+	});
+
+	it("一级补全仍是 abort / resume（无前缀时才提供）", () => {
+		const completions = coCompletions(wfFakeEngine());
+		expect(completions("")?.map((c) => c.value)).toEqual(["abort ", "resume "]);
+	});
+});
+
+// ── /workflows 命令面：RPC 共享命令面 + TUI 面板通道（api.md 命令契约）──────────
+
+describe("/workflows RPC 共享命令面", () => {
+	it("pause 已废弃：指路 abort/resume，不触碰引擎", async () => {
+		const engine = wfFakeEngine();
+		const { ctx, notifies } = coRpcCtx();
+		await coHandler(engine)("pause wf2-1797174961944-bb57f5fb0c5c", ctx);
+		expect(notifies).toHaveLength(1);
+		expect(notifies[0]!.text).toContain("/workflows pause is removed");
+		expect(engine.abortRun).not.toHaveBeenCalled();
+	});
+
+	it("空参：零 run 提示 / 多 run 列表行（lifecycle/outcome、tokens、script 标签）+ 用法尾注", async () => {
+		const listSummaries = vi.fn();
+		const engine = wfFakeEngine({ listSummaries });
+		const handler = coHandler(engine);
+		let { ctx, notifies } = coRpcCtx();
+		listSummaries.mockReturnValueOnce([]);
+		await handler("", ctx);
+		expect(notifies[0]!.text).toBe("No workflow runs in this session yet. Start one with workflow_run.");
+
+		({ ctx, notifies } = coRpcCtx());
+		listSummaries.mockReturnValueOnce([
+			row(),
+			row({ runId: "wf2-1797174962000-aaaaaaaaaaaa", lifecycle: "terminal", outcome: "failed", scriptOutcomeTag: "status=error" }),
+		]);
+		await handler("   ", ctx);
+		expect(notifies[0]!.text).toContain("Workflow runs (2):");
+		expect(notifies[0]!.text).toContain("wf2-1797174961944-bb57f5fb0c5c [running] review-fix-loop tokens=321");
+		expect(notifies[0]!.text).toContain("wf2-1797174962000-aaaaaaaaaaaa [terminal/failed] review-fix-loop tokens=321 script:status=error");
+		expect(notifies[0]!.text).toContain("Use /workflows abort <runId> or /workflows resume <runId> [model].");
+	});
+
+	it("abort：缺 runId / 非 wf2 id → usage；成功 → cancelled 文案 + 引擎入参；引擎拒绝 → 错误原文", async () => {
+		const abortRun = vi.fn(async (..._args: unknown[]) => {});
+		const engine = wfFakeEngine({ abortRun });
+		const handler = coHandler(engine);
+		let { ctx, notifies } = coRpcCtx();
+		await handler("abort", ctx);
+		expect(notifies[0]!.text).toContain("Usage: /workflows abort <runId>");
+		({ ctx, notifies } = coRpcCtx());
+		await handler("abort not-a-wf2", ctx);
+		expect(notifies[0]!.text).toContain("run ids look like wf2-<ts>-<rand>");
+
+		({ ctx, notifies } = coRpcCtx());
+		await handler("abort wf2-1797174961944-bb57f5fb0c5c", ctx);
+		expect(notifies[0]!.text).toBe("Run wf2-1797174961944-bb57f5fb0c5c settled as cancelled (in-flight steps converged).");
+		expect(abortRun).toHaveBeenCalledWith(CO_SID, "wf2-1797174961944-bb57f5fb0c5c", "aborted via /workflows abort");
+
+		abortRun.mockImplementationOnce(async () => {
+			throw new Workflow2Error("run_not_active", "already terminal");
+		});
+		({ ctx, notifies } = coRpcCtx());
+		await handler("abort wf2-1797174961944-bb57f5fb0c5c", ctx);
+		expect(notifies[0]!.text).toBe("[run_not_active] already terminal");
+	});
+
+	it("resume：缺 runId → usage；成功（可选 model 透传）→ 文案 + 引擎入参；引擎拒绝 → 错误原文", async () => {
+		const resumeRun = vi.fn(async (..._args: unknown[]) => {});
+		const engine = wfFakeEngine({ resumeRun });
+		const handler = coHandler(engine);
+		let { ctx, notifies } = coRpcCtx();
+		await handler("resume", ctx);
+		expect(notifies[0]!.text).toContain("Usage: /workflows resume <runId> [model]");
+
+		({ ctx, notifies } = coRpcCtx());
+		await handler("resume wf2-1797174961944-bb57f5fb0c5c p/m2", ctx);
+		expect(notifies[0]!.text).toContain("resumed (settled steps replay from cache, the frontier re-dispatches)");
+		expect(resumeRun).toHaveBeenCalledWith({ rootSessionId: CO_SID, runId: "wf2-1797174961944-bb57f5fb0c5c", model: "p/m2" });
+
+		resumeRun.mockImplementationOnce(async () => {
+			throw new Error("journal corrupted");
+		});
+		({ ctx, notifies } = coRpcCtx());
+		await handler("resume wf2-1797174961944-bb57f5fb0c5c", ctx);
+		expect(notifies[0]!.text).toBe("journal corrupted");
+	});
+
+	it("未知子命令 → usage", async () => {
+		const { ctx, notifies } = coRpcCtx();
+		await coHandler(wfFakeEngine())("frobnicate", ctx);
+		expect(notifies[0]!.text).toContain('Unknown subcommand "frobnicate"');
+	});
+});
+
+describe("/workflows 补全边界", () => {
+	it("resume <prefix> 二级补全同样按 lifecycle 分组；引擎异常 → null；非动词前缀 → null", () => {
+		const listSummaries = vi.fn();
+		const completions = coCompletions(wfFakeEngine({ listSummaries }));
+		listSummaries.mockReturnValueOnce([row({ runId: "wf2-1797174962000-b", lifecycle: "interrupted" }), row({ runId: "wf2-1797174961000-a" })]);
+		expect(completions("resume ")!.map((c) => c.value)).toEqual(["resume wf2-1797174961000-a", "resume wf2-1797174962000-b"]);
+
+		listSummaries.mockImplementationOnce(() => {
+			throw new Error("engine not assembled");
+		});
+		expect(completions("abort ")).toBeNull();
+		listSummaries.mockReturnValue([]);
+
+		expect(completions("res")).toEqual([expect.objectContaining({ value: "resume " })]);
+		expect(completions("ab")).toEqual([expect.objectContaining({ value: "abort " })]);
+		expect(completions("wf2-1797")).toBeNull();
+	});
+});
+
+describe("/workflows TUI 面板通道", () => {
+	it("空参：零 run 提示不打开；恰 1 run 直开；多 run 经 select 选择后打开（取消/无效选择不打开）", async () => {
+		const listSummaries = vi.fn();
+		const handler = coHandler(wfFakeEngine({ listSummaries }));
+		let { ctx, notifies } = coTuiCtx();
+		listSummaries.mockReturnValueOnce([]);
+		await handler("", ctx);
+		expect(notifies[0]!.text).toContain("No workflow runs in this session yet");
+		expect(openWorkflowsRunPanel).not.toHaveBeenCalled();
+
+		({ ctx, notifies } = coTuiCtx());
+		listSummaries.mockReturnValueOnce([row()]);
+		await handler("", ctx);
+		expect(openWorkflowsRunPanel).toHaveBeenCalledTimes(1);
+		expect(openWorkflowsRunPanel).toHaveBeenCalledWith(expect.objectContaining({ runId: "wf2-1797174961944-bb57f5fb0c5c", rootSessionId: CO_SID, engine: expect.objectContaining({ listSummaries }), subscribeJournal: expect.any(Function), ctx }));
+
+		openWorkflowsRunPanel.mockClear();
+		const older = row({ runId: "wf2-1797174961000-aaaaaaaaaaaa", lifecycle: "terminal", outcome: "done", usage: { totalTokens: 10 } });
+		listSummaries.mockReturnValue([row(), older]);
+		({ ctx, notifies } = coTuiCtx(async (title, entries) => {
+			expect(title).toBe("Select workflow:");
+			expect(entries[1]).toBe("review-fix-loop [terminal/done] · 10 tok · (wf2-17971749)");
+			return entries[1]!;
+		}));
+		await handler("", ctx);
+		expect(openWorkflowsRunPanel).toHaveBeenCalledWith(expect.objectContaining({ runId: "wf2-1797174961000-aaaaaaaaaaaa" }));
+
+		openWorkflowsRunPanel.mockClear();
+		({ ctx } = coTuiCtx(async () => undefined));
+		await handler("", ctx);
+		expect(openWorkflowsRunPanel).not.toHaveBeenCalled();
+		({ ctx } = coTuiCtx(async () => "not-an-entry"));
+		await handler("", ctx);
+		expect(openWorkflowsRunPanel).not.toHaveBeenCalled();
+	});
+
+	it("单 token：精确 / 唯一前缀直开；歧义只报候选；零匹配只提示", async () => {
+		const a = row({ runId: "wf2-1797174961000-aaaaaaaaaaaa" });
+		const b = row({ runId: "wf2-1797174962000-bbbbbbbbbbbb", name: "second" });
+		const listSummaries = vi.fn(() => [b, a]);
+		const handler = coHandler(wfFakeEngine({ listSummaries }));
+
+		let { ctx, notifies } = coTuiCtx();
+		await handler("wf2-1797174962000-bbbbbbbbbbbb", ctx);
+		expect(openWorkflowsRunPanel).toHaveBeenCalledWith(expect.objectContaining({ runId: b.runId }));
+
+		({ ctx } = coTuiCtx());
+		await handler("wf2-1797174961000", ctx);
+		expect(openWorkflowsRunPanel).toHaveBeenCalledWith(expect.objectContaining({ runId: a.runId }));
+
+		({ ctx, notifies } = coTuiCtx());
+		await handler("wf2-179717496", ctx);
+		expect(openWorkflowsRunPanel).toHaveBeenCalledTimes(2);
+		expect(notifies[0]!.text).toContain("is ambiguous — 2 runs share this prefix");
+		expect(notifies[0]!.text).toContain("(candidates: wf2-17971749, wf2-17971749). Use the full runId.");
+		expect(notifies[0]!.type).toBe("warning");
+
+		({ ctx, notifies } = coTuiCtx());
+		await handler("wf2-9999999999999-zzzzzzzzzzzz", ctx);
+		expect(notifies[0]!.text).toBe("No workflow run matches 'wf2-9999999999999-zzzzzzzzzzzz'.");
+	});
+
+	it("面板打开失败（journal 不可读）→ 可操作 error notify，不冒泡炸命令通道", async () => {
+		const listSummaries = vi.fn(() => [row()]);
+		openWorkflowsRunPanel.mockImplementationOnce(async () => {
+			throw new Workflow2Error("journal_corrupted", "stream_corrupted: seq gap");
+		});
+		const { ctx, notifies } = coTuiCtx();
+		await coHandler(wfFakeEngine({ listSummaries }))("wf2-1797174961944-bb57f5fb0c5c", ctx);
+		expect(notifies[0]!.text).toBe("Cannot open workflow panel for wf2-1797174961944-bb57f5fb0c5c: [journal_corrupted] stream_corrupted: seq gap");
+		expect(notifies[0]!.type).toBe("error");
+	});
+
+	it("TUI 下 abort/resume 动词不走面板，落共享命令面", async () => {
+		const abortRun = vi.fn(async (..._args: unknown[]) => {});
+		const listSummaries = vi.fn(() => [row()]);
+		const handler = coHandler(wfFakeEngine({ listSummaries, abortRun }));
+		const { ctx, notifies } = coTuiCtx();
+		await handler("abort wf2-1797174961944-bb57f5fb0c5c", ctx);
+		expect(openWorkflowsRunPanel).not.toHaveBeenCalled();
+		expect(abortRun).toHaveBeenCalledWith(CO_SID, "wf2-1797174961944-bb57f5fb0c5c", "aborted via /workflows abort");
+		expect(notifies[0]!.text).toContain("settled as cancelled");
 	});
 });
