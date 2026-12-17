@@ -46,8 +46,15 @@ export interface PiMessageBody {
    * toolResult role 专属：pi 权威工具执行耗时（毫秒，仅 tool.execute 的单调钟实测）。
    * 为什么是这条：pi 是工具耗时的权威产生方，工具耗时优先于「assistant 消息开始时刻」的
    * 时间戳差值估算——reload 链以 toolResult.timestamp − durationMs 回推工具起点。
-   * 可选：pi createToolResultMessage 条件展开写入（agent-loop.js:656-669），immediate /
-   * aborted / 截断路径与旧会话文件缺省 = 未知，不估算、不伪造。
+   * 工具起止时间事实优先级（跨进程契约单点声明，store.ts joinTemporaryToolCallTimes 与
+   * apply-entry-convert.ts deriveToolResultTimes 均引用本声明）：live 期 runtime 帧出站戳
+   * （tool_call_start/end 帧 timestamp）> pi durationMs 回推（toolResult.timestamp −
+   * durationMs）> assistant 消息 timestamp 估算兜底；确认 join 在帧戳在场时以帧戳覆盖回推
+   * 值（同源于实测，帧戳是 live 期最近事实），reload 无帧戳时用回推值。
+   * 可选：pi createToolResultMessage 条件展开写入（实装锚点
+   * node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js:656-669；immediate /
+   * aborted / 截断路径缺省锚点 :392-398 / :424-431 / :435-443 / :348-366，均已核实无 durationMs），
+   * 旧会话文件同样缺省 = 未知，不估算、不伪造。
    */
   durationMs?: number
   /** bashExecution role 专属 */

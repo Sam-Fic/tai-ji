@@ -92,6 +92,7 @@
     "packages/mobile-renderer/src/__tests__/mobile-package-and-delivery.test.ts",
     "packages/mobile-renderer/src/__tests__/mobile-shell-integration.test.ts",
     "packages/mobile-renderer/src/__tests__/turn-expansion-reactive.test.ts",
+    "packages/mobile-renderer/src/features/__tests__/tool-duration-label.test.ts",
     "packages/mobile-renderer/src/shell/__tests__/app-runtime.test.ts",
     "packages/mobile-renderer/src/views/__tests__/component-render.test.ts",
     "packages/renderer/src/__tests__/composables/useAppUpdate.test.ts",

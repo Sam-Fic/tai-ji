@@ -4234,7 +4234,7 @@ export interface ServerMessageMapBase {
   // 在飞占位提示帧。messageId = 旧字段名（interpreter currentMessageId，兼容期保留）；
   // key = runtime 分配的 live key a-<uuid>。顶层传输 seq 由总线出站层携带（仅供 ack/合并）。
   // ── timestamp 出站盖章约定（本表 message.* 各帧同口径，不逐条重复）──
-  // pi 事件不带时间，runtime 帧出站时刻是最接近发生时刻的事实；每帧族单点（send 词表盖章
+  // pi 事件不带时间（实装锚点 node_modules/@earendil-works/pi-ai/dist/types.d.ts:625-653——thinking_start/delta/end 等子事件无 timestamp 字段），runtime 帧出站时刻是最接近发生时刻的事实；每帧族单点（send 词表盖章
   // + delta_batch 合并器 buildBatchFrame 共两处，帧出站前统一写 payload.timestamp），live 链所有消费者
   // （filelog / legacy 两分区、多窗口）读同一值，不再各自 Date.now()；快照在飞层起止
   // （InflightBlock.startTime/endTime、openMessages[].timestamp）同源于此。
@@ -4311,7 +4311,7 @@ export interface ServerMessageMapBase {
   // 段前漏登记」）。wire 生产形态：event-adapter 直译 { sessionId, delta, contentIndex? }
   //，interpreter 块簿记追加 key（live key，块归属锚）与 from（块内绝对偏移，偏移幂等门
   // 控锚，F-2026-11-30-1）。
-  // timestamp 出站盖章：为什么要有——pi 事件不带时间，帧出站时刻是最接近发生时刻的事实
+  // timestamp 出站盖章：为什么要有——pi 事件不带时间（锚点同 message_start 总注：node_modules/@earendil-works/pi-ai/dist/types.d.ts:625-653），帧出站时刻是最接近发生时刻的事实
   //（盖章约定同 message_start 处总注释，帧族单点写 payload.timestamp，消费方读同一值
   // 不再各自 Date.now()）；为什么要可选——旧 runtime 无盖章，消费方按缺值省略，新 runtime
   // 恒盖章（event-interpreter TIMESTAMPED_FRAME_TYPES 词表含本帧）。本逐条帧非生产 wire

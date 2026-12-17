@@ -214,7 +214,7 @@ function handleMessageUpdate(event: PiMessageUpdateEvent, sid: string): PiTransl
       // 块闭合与起止事实由 block_end 中间事件承载；delta 通道已无 mode 开关，帧退役归独立
       // 枝裁决，不随 U9 删除）。
       // chat-log T-b1 追加 block-end 中间事件：思考块闭合全量体 → message.block_end 记录帧
-      //（pi thinking_end 自 1.8.0 起带 contentIndex，但本帧历史 wire 形态只发 sessionId，
+      //（pi thinking_end 自 1.8.0 起带 contentIndex——实装锚点 node_modules/@earendil-works/pi-ai/dist/types.d.ts:639-643；但本帧历史 wire 形态只发 sessionId，
       // 契约不追认——interpreter 按 FIFO 取本回合最早未闭合的思考块）。
       return [
         { kind: 'message', message: { type: 'message.thinking_end', payload: { sessionId: sid } } },

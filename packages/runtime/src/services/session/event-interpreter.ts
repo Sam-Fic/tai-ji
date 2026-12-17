@@ -86,7 +86,7 @@ import { PI_EVENT } from '../../infra/pi/pi-protocol.js'
 
 /**
  * [thinking-time-fix F1/E4] 出站时间戳盖章帧词表（协议契约见 @taiji/shared
- * ServerMessageMapBase 各帧 timestamp 字段注释）：pi 事件不带时间，帧出站时刻是最接近
+ * ServerMessageMapBase 各帧 timestamp 字段注释）：pi 事件不带时间（实装锚点 node_modules/@earendil-works/pi-ai/dist/types.d.ts:625-653），帧出站时刻是最接近
  * 发生时刻的事实；时间由事实产生方（runtime）盖章一次，live 链所有消费者（core 两分区、
  * 多窗口、InflightTracker 快照）读同一值，不再各自 Date.now()。词表外帧不盖（协议未登记
  * 该字段，盖了也无消费方）。delta_batch 由拍批合并器自盖（它不经本 send，见

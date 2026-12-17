@@ -488,9 +488,11 @@ export function convertMessageBody(
 /**
  * [thinking-time-fix F3] toolResult body 派生的起止时刻（reload 与 live reducer 共用单源）。
  * - endTime = toolResult.timestamp（既有口径不变）
- * - startTime = toolResult.timestamp − durationMs（pi 权威执行耗时回推工具起点；工具耗时优先于
- *   assistant 消息开始时刻的时间戳差值估算）
- * durationMs 缺省（旧会话文件，或 pi 的 immediate / aborted / 截断路径）或非有限 / 负数时
+ * - startTime = toolResult.timestamp − durationMs（pi 权威执行耗时回推工具起点；工具起止事实
+ *   优先级单点声明见 packages/shared/src/pi-entry.ts durationMs 注释：帧戳 > 回推 > assistant
+ *   消息 timestamp 估算）
+ * durationMs 缺省（旧会话文件，或 pi 的 immediate / aborted / 截断路径——锚点见 pi-entry.ts
+ * durationMs 注释）或非有限 / 负数时
  * 不设 startTime —— 调用方保留 assistant 消息 timestamp 估算，不产 NaN、不产负耗时、不伪造新值。
  */
 export function deriveToolResultTimes(body: PiMessageBody): { endTime?: number; startTime?: number } {
