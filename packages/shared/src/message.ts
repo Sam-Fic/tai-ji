@@ -409,7 +409,14 @@ export interface ToolCall {
    */
   images?: Array<{ data: string; mimeType: string }>
   status: ToolCallStatus
-  startTime: number
+  /**
+   * 工具开始执行的毫秒时间戳（由后端 tool_call_start 事件或会话记录提供）。可选的原因：
+   * 旧形态快照、重启后重载等路径无任何时间事实——缺值显式表达「未知」，重建路径禁伪造
+   * 填当前时刻（伪造会让切回前后计时跳变）；消费点对缺值按时长位省略处理（不显示 0、不产
+   * NaN、不判进行中）。
+   */
+  startTime?: number
+  /** 工具结束的毫秒时间戳（由后端 tool_call_end 事件提供）。缺值 = 结束时刻未知。 */
   endTime?: number
 }
 

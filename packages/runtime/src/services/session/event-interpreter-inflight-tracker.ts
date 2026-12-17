@@ -24,10 +24,33 @@ interface InflightRecord { // oe-exempt:20261201:framework:尾读器与旧日志
  */
 export const MESSAGE_START_KIND = 'message_start'
 
+/**
+ * [thinking-time-fix F1/E5] 在飞块：全量体 + live 盖章的起止时刻。
+ * startTime = thinking_start 帧出站盖章；endTime = block_end 帧出站盖章（interpreter 合成）。
+ * 缺值 = 对应帧未观测到（observe 的 switch 无 thinking_end case，endTime 只能经 block_end
+ * 记录路径写）或旧 runtime 帧，保持缺省不伪造。
+ */
+interface OpenBlock {
+  type: 'text' | 'thinking'
+  text: string
+  startTime?: number
+  endTime?: number
+}
+/** 在飞消息：message_start 盖章起点 + 块槽位（起点随快照搬运，turn 耗时与行尾时钟不跳变）。 */
+interface OpenMessage {
+  timestamp?: number
+  slots: Map<number, OpenBlock>
+}
+
+/** 帧出站盖章时刻提取（无字段/非数值 = 旧 runtime 帧，返回 undefined，不回退当前时刻）。 */
+function stampOf(payload: Record<string, unknown>): number | undefined {
+  return typeof payload['timestamp'] === 'number' ? payload['timestamp'] : undefined
+}
+
 /** W 时刻在途块与运行中工具尾窗；只存最后一值，不存日志副本。 */
 export class InflightTracker {
-  private readonly openMessages = new Map<string, Map<number, { type: 'text' | 'thinking'; text: string }>>()
-  private readonly openTools = new Map<string, { outputTail: string; hostKey: string | undefined }>()
+  private readonly openMessages = new Map<string, OpenMessage>()
+  private readonly openTools = new Map<string, { outputTail: string; hostKey: string | undefined; startTime?: number }>()
   private readonly closedBlocks = new Set<string>()
   private readonly finalizedKeys = new Set<string>()
   private currentKey: string | undefined
@@ -72,11 +95,15 @@ export class InflightTracker {
     const type = item['type'] === 'thinking' ? 'thinking' : 'text'
     const message = this.openMessages.get(key)
     if (message === undefined) return
-    const previous = message.get(slot)
+    const previous = message.slots.get(slot)
     const text = typeof item['text'] === 'string' ? item['text'] : ''
     const from = typeof item['from'] === 'number' ? item['from'] : previous?.text.length ?? 0
     if (from !== (previous?.text.length ?? 0)) return
-    message.set(slot, { type, text: (previous?.text ?? '') + text })
+    message.slots.set(slot, {
+      type,
+      text: (previous?.text ?? '') + text,
+      ...(previous?.startTime !== undefined ? { startTime: previous.startTime } : {}),
+    })
   }
 
   private observeDelta(payload: Record<string, unknown>, type: 'text' | 'thinking'): void {
@@ -85,13 +112,17 @@ export class InflightTracker {
     const slot = typeof payload['contentIndex'] === 'number' ? payload['contentIndex'] : 0
     const message = this.openMessages.get(key)
     if (message === undefined) return
-    const previous = message.get(slot)
+    const previous = message.slots.get(slot)
     const delta = typeof payload['delta'] === 'string' ? payload['delta'] : ''
     // 偏移幂等门（与 applyRawDelta 同形，F-2026-11-30-1）：from 与块当前长度不符的增量
     // 丢弃（重复/乱序 delta 直拼会叠写错乱；当前产出点不可达，防御保留）。
     const from = typeof payload['from'] === 'number' ? payload['from'] : previous?.text.length ?? 0
     if (from !== (previous?.text.length ?? 0)) return
-    message.set(slot, { type, text: previous === undefined ? delta : previous.text + delta })
+    message.slots.set(slot, {
+      type,
+      text: previous === undefined ? delta : previous.text + delta,
+      ...(previous?.startTime !== undefined ? { startTime: previous.startTime } : {}),
+    })
   }
 
   private observeThinkingStart(payload: Record<string, unknown>): void {
@@ -100,7 +131,12 @@ export class InflightTracker {
     const message = this.openMessages.get(key)
     if (message === undefined) return
     const slot = typeof payload['contentIndex'] === 'number' ? payload['contentIndex'] : 0
-    if (!message.has(slot)) message.set(slot, { type: 'thinking', text: '' })
+    if (!message.slots.has(slot)) {
+      // [thinking-time-fix E5] startTime = thinking_start 帧的出站盖章时刻（单一盖章源）。
+      // 块已存在（delta 先到）时不回填：起点事实只来自 thinking_start 帧，缺帧即缺值。
+      const stamp = stampOf(payload)
+      message.slots.set(slot, { type: 'thinking', text: '', ...(stamp !== undefined ? { startTime: stamp } : {}) })
+    }
   }
 
   private observeToolCallUpdate(payload: Record<string, unknown>): void {
@@ -110,6 +146,7 @@ export class InflightTracker {
     this.openTools.set(toolCallId, {
       outputTail: typeof payload['output'] === 'string' ? payload['output'] : '',
       hostKey: previous?.hostKey,
+      ...(previous?.startTime !== undefined ? { startTime: previous.startTime } : {}),
     })
   }
 
@@ -117,7 +154,7 @@ export class InflightTracker {
     const payload = record.payload as Record<string, unknown> | undefined
     switch (record.kind) {
       case MESSAGE_START_KIND:
-        this.applyMessageStart(record)
+        this.applyMessageStart(record, payload)
         return
       case 'block_end':
         this.applyBlockEnd(record, payload)
@@ -139,10 +176,11 @@ export class InflightTracker {
     }
   }
 
-  private applyMessageStart(record: InflightRecord): void {
+  private applyMessageStart(record: InflightRecord, payload: Record<string, unknown> | undefined): void {
     if (record.key === '') return
     this.currentKey = record.key
-    this.openMessages.set(record.key, new Map())
+    const stamp = payload === undefined ? undefined : stampOf(payload)
+    this.openMessages.set(record.key, { timestamp: stamp, slots: new Map() })
   }
 
   private applyBlockEnd(record: InflightRecord, payload: Record<string, unknown> | undefined): void {
@@ -150,7 +188,18 @@ export class InflightTracker {
     if (message === undefined || payload === undefined) return
     const slot = typeof payload['contentIndex'] === 'number' ? payload['contentIndex'] : 0
     const type = payload['type'] === 'thinking' ? 'thinking' : 'text'
-    message.set(slot, { type, text: typeof payload['text'] === 'string' ? payload['text'] : '' })
+    const previous = message.slots.get(slot)
+    // [thinking-time-fix E5] endTime = block_end 帧的出站盖章时刻；startTime 保留先到事实
+    //（thinking_start 盖章）。已有 endTime 不覆写（重复闭合以首条为准，无重复盖章面）。
+    const stamp = stampOf(payload)
+    const startTime = previous?.startTime
+    const endTime = stamp !== undefined && previous?.endTime === undefined ? stamp : previous?.endTime
+    message.slots.set(slot, {
+      type,
+      text: typeof payload['text'] === 'string' ? payload['text'] : '',
+      ...(startTime !== undefined ? { startTime } : {}),
+      ...(endTime !== undefined ? { endTime } : {}),
+    })
     this.closedBlocks.add(`${record.key}:${slot}`)
   }
 
@@ -167,9 +216,13 @@ export class InflightTracker {
   private applyToolCallStart(record: InflightRecord, payload: Record<string, unknown> | undefined): void {
     if (record.key === '') return
     const hostKey = payload?.['hostKey']
+    // [thinking-time-fix E5] startTime = tool_call_start 帧的出站盖章时刻（快照运行中工具
+    // 的唯一时间事实；结束的工具不入快照，endTime 由持久层 entry 链承载）。
+    const stamp = payload === undefined ? undefined : stampOf(payload)
     this.openTools.set(record.key, {
       outputTail: '',
       hostKey: typeof hostKey === 'string' && hostKey !== '' ? hostKey : undefined,
+      ...(stamp !== undefined ? { startTime: stamp } : {}),
     })
   }
 
@@ -195,10 +248,17 @@ export class InflightTracker {
   snapshot(): InflightSnapshot {
     const blocks: InflightSnapshot['blocks'] = []
     for (const [key, message] of this.openMessages) {
-      const slots = [...message.keys()].sort((a, b) => a - b)
+      const slots = [...message.slots.keys()].sort((a, b) => a - b)
       for (const slot of slots) {
-        const block = message.get(slot)!
-        blocks.push({ key, contentIndex: slot, type: block.type, text: block.text })
+        const block = message.slots.get(slot)!
+        blocks.push({
+          key,
+          contentIndex: slot,
+          type: block.type,
+          text: block.text,
+          ...(block.startTime !== undefined ? { startTime: block.startTime } : {}),
+          ...(block.endTime !== undefined ? { endTime: block.endTime } : {}),
+        })
       }
     }
     const tools: InflightSnapshot['tools'] = [...this.openTools.entries()].map(([toolCallId, tool]) => ({
@@ -206,8 +266,13 @@ export class InflightTracker {
       toolCallId,
       outputTail: tool.outputTail,
       ...(tool.hostKey !== undefined ? { hostKey: tool.hostKey } : {}),
+      ...(tool.startTime !== undefined ? { startTime: tool.startTime } : {}),
     }))
-    const openMessages = [...this.openMessages.keys()].map((key) => ({ key, role: 'assistant' }))
+    const openMessages = [...this.openMessages.entries()].map(([key, message]) => ({
+      key,
+      role: 'assistant',
+      ...(message.timestamp !== undefined ? { timestamp: message.timestamp } : {}),
+    }))
     return {
       state: openMessages.length > 0 || tools.length > 0 ? 'known-present' : 'known-empty',
       openMessages,
@@ -219,7 +284,7 @@ export class InflightTracker {
   blockText(key: string, contentIndex: number): { type: 'text' | 'thinking'; text: string; closed: boolean } | undefined {
     const message = this.openMessages.get(key)
     if (message === undefined) return undefined
-    const block = message.get(contentIndex)
+    const block = message.slots.get(contentIndex)
     if (block === undefined) return undefined
     const closed = this.closedBlocks.has(`${key}:${contentIndex}`) || this.finalizedKeys.has(key)
     return { type: block.type, text: block.text, closed }

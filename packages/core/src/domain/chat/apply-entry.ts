@@ -71,7 +71,7 @@ import type {
   ToolCall,
 } from '@taiji/shared'
 import { resolveNoticeDisplay } from '@taiji/shared'
-import { computeToolCallFill, convertMessageBody } from './apply-entry-convert'
+import { applyToolResultTimes, computeToolCallFill, convertMessageBody, deriveToolResultTimes } from './apply-entry-convert'
 import { isLooseRecord, toMs } from './apply-entry-utils'
 import type { PiToolResultBody } from './apply-entry-utils'
 
@@ -421,8 +421,12 @@ function fillHostToolCall(host: Message, matched: ToolCall, body: PiMessageBody)
     ...(fill.images !== undefined && { images: fill.images }),
     // [chat-flow-timestamp U1] endTime 权威回填（= toolResult body.timestamp，缺失不设字段）：
     // live（tool_call_end/message_end 帧经 commitToolResultMessage）与 reload（replayEntries）
-    // 两通路共用本函数，同源覆盖 live overlay 的 Date.now() 即时值（设计 §2.1）。
+    // 两通路共用本函数，回填覆盖 live 层先行写入的时刻（F4 起 live 写的是帧出站盖章
+    // timestamp，不再是 Date.now() 即时值；旧 runtime 无帧戳时 live 写的是接收时刻）。
     ...(fill.endTime !== undefined && { endTime: fill.endTime }),
+    // [thinking-time-fix F3] 工具起点回推 = toolResult.timestamp − durationMs（pi 权威耗时）；
+    // durationMs 缺省时 fill.startTime 缺省，保留 matched.startTime（assistant 消息 timestamp）。
+    ...(fill.startTime !== undefined && { startTime: fill.startTime }),
   }
   // matched 恒取自 host.toolCalls（调用点配对保证）；undefined 分支不可达，防御保引用
   const tcs = host.toolCalls
@@ -629,13 +633,14 @@ function commitToolResultMessage(c: ChatStateCollector, body: PiMessageBody): vo
   if (typeof body.toolCallId === 'string' && c.hasDeliveredToolResult(body.toolCallId)) {
     const anchor = c.peekLastAssistantWithToolCalls()
     const matched = anchor?.message.toolCalls?.find((t) => t.id === body.toolCallId)
-    if (anchor !== undefined && matched !== undefined && typeof body.timestamp === 'number') {
+    if (anchor !== undefined && matched !== undefined) {
+      const { endTime, startTime } = deriveToolResultTimes(body)
       const tcs = anchor.message.toolCalls
-      if (tcs !== undefined) {
-        c.replaceMessageAt(anchor.index, {
-          ...anchor.message,
-          toolCalls: tcs.map((t) => (t === matched ? { ...matched, endTime: body.timestamp } : t)),
-        })
+      if (tcs !== undefined && (endTime !== undefined || startTime !== undefined)) {
+        // [thinking-time-fix F3] last-wins 同放行 startTime：后到的 message_end toolResult
+        // 才携带 pi 权威 durationMs（首条 tool_call_end 可能是客户端时钟）；缺省时保留首条版本。
+        const toolCalls = tcs.map((t) => (t === matched ? applyToolResultTimes(t, endTime, startTime) : t))
+        c.replaceMessageAt(anchor.index, { ...anchor.message, toolCalls })
       }
     }
     return

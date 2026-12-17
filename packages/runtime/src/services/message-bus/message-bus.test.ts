@@ -26,7 +26,7 @@
  * - ES2：unsubscribe / unsubscribeAll 对未订阅 ws no-op（幂等）。
  * - ES4：publish 时单个 ws.send 抛错——不影响其它 ws 与 publish。
  */
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { ServerMessage } from '@taiji/shared'
 import { MessageBus, topicOf } from './message-bus.js'
 import { DeltaBatchBusAdapter } from './delta-batch-bus.js'
@@ -1238,6 +1238,106 @@ describe('DeltaBatchCoalescer 同拍合并', () => {
     await drainCoalescer()
     expect(rec.broadcast).toEqual(['message.delta_batch'])
     expect(rec.selective).toEqual([])
+  })
+})
+
+// ═══ [thinking-time-fix PF-card07-4] delta_batch 出站盖章（buildBatchFrame 单点）═══
+//
+// 合并帧不经 interpreter.send（拍尾 flush 后 host.broadcast / sendTo 直发），
+// interpreter 的 stampOutboundTimestamp 够不到它——盖章唯一落点是 buildBatchFrame
+// （协议契约 = protocol.ts 'message.delta_batch' 的 timestamp 注释：拍尾 flush 时刻，
+// 词表帧族 TIMESTAMPED_FRAME_TYPES 同口径；消费方读同一值，不回退当前时刻）。
+// 断言三条出站路径（legacy broadcast / per-client sendTo / ack 扣留放行）都带有限数
+// timestamp 且值 = 出站拍尾时刻；摘掉盖章行即全红。
+
+describe('DeltaBatchCoalescer 出站盖章（PF-card07-4）', () => {
+  /** 记帧本体的宿主（不复用 makeConflationHost：其 primeLegacy 会预置 warmup 帧） */
+  function frameCapturingHost(subscribers: object[] = []) {
+    const frames: ServerMessage[] = []
+    const host = {
+      broadcast: (_sid: string, frame: ServerMessage) => { frames.push(frame) },
+      sendTo: (_sid: string, _client: object, frame: ServerMessage) => { frames.push(frame) },
+      broadcastSelective: (_sid: string, pick: (client: object) => ServerMessage) => { frames.push(pick(subscribers[0]!)) },
+      observe: () => {},
+      subscribersOf: () => subscribers,
+      seqOf: () => 0,
+    }
+    return { host, frames }
+  }
+
+  const stampOf = (frame: ServerMessage): unknown => (frame.payload as { timestamp?: unknown }).timestamp
+
+  function expectFiniteStamp(frame: ServerMessage): void {
+    expect(typeof stampOf(frame)).toBe('number')
+    expect(Number.isFinite(stampOf(frame))).toBe(true)
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('legacy broadcast：拍尾 flush 时刻盖章（非首条 delta 时刻）', async () => {
+    const { host, frames } = frameCapturingHost()
+    const c = new DeltaBatchCoalescer(host)
+    vi.setSystemTime(1000)
+    c.offer('s1', coalescerTextDelta('a-1', 0, 'x'))
+    // 首条 delta 之后、拍尾 flush 之前推进时钟：盖章锚 flush 拍尾，不锚首条 delta
+    vi.setSystemTime(1500)
+    await drainCoalescer()
+    expect(frames).toHaveLength(1)
+    expect(frames[0]!.type).toBe('message.delta_batch')
+    expectFiniteStamp(frames[0]!)
+    expect(stampOf(frames[0]!)).toBe(1500)
+  })
+
+  it('per-client sendTo：定向帧同盖（frameFor 组帧路径）', async () => {
+    const ws = { id: 'ws-stamp' }
+    const { host, frames } = frameCapturingHost([ws])
+    const c = new DeltaBatchCoalescer(host)
+    c.registerSubscriber('s1', ws, 0)
+    c.acknowledge('s1', 0, ws)
+    vi.setSystemTime(2000)
+    c.offer('s1', coalescerTextDelta('a-1', 0, 'y'))
+    await drainCoalescer()
+    expect(frames).toHaveLength(1)
+    expect(frames[0]!.type).toBe('message.delta_batch')
+    expectFiniteStamp(frames[0]!)
+    expect(stampOf(frames[0]!)).toBe(2000)
+  })
+
+  it('ack 扣留批放行：放行出站同样盖章（releaseIfAcknowledged → 同一 buildBatchFrame）', async () => {
+    const ws = { id: 'ws-held' }
+    const { host, frames } = frameCapturingHost([ws])
+    const c = new DeltaBatchCoalescer(host)
+    // 从未实际 ack 的连接按引导位扣留：flush 不出站
+    c.registerSubscriber('s1', ws, 0)
+    c.offer('s1', coalescerTextDelta('a-1', 0, 'held'))
+    await drainCoalescer()
+    expect(frames).toHaveLength(0)
+    // 首条 ack 到达即放行：放行帧在放行时刻盖章
+    vi.setSystemTime(3000)
+    c.acknowledge('s1', 0, ws)
+    expect(frames).toHaveLength(1)
+    expect(frames[0]!.type).toBe('message.delta_batch')
+    expectFiniteStamp(frames[0]!)
+    expect(stampOf(frames[0]!)).toBe(3000)
+  })
+
+  it('相邻两拍各自盖章：时间推进后下一拍不沿用上一拍值', async () => {
+    const { host, frames } = frameCapturingHost()
+    const c = new DeltaBatchCoalescer(host)
+    vi.setSystemTime(1000)
+    c.offer('s1', coalescerTextDelta('a-1', 0, 'p1'))
+    await drainCoalescer()
+    vi.setSystemTime(7000)
+    c.offer('s1', coalescerTextDelta('a-1', 2, 'p2'))
+    await drainCoalescer()
+    expect(frames).toHaveLength(2)
+    expect(stampOf(frames[0]!)).toBe(1000)
+    expect(stampOf(frames[1]!)).toBe(7000)
   })
 })
 
