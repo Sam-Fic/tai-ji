@@ -437,18 +437,15 @@ describe('useDetailPane（useDetailPane 合并节）', () => {
       await nextTick()
       expect(activePath.value).toBe('a.txt')
 
-      // 关最后一个 → 空态 + 抽屉关空收敛（前两次关非最后为 false，最后一次 true——
-      // 规则单一落点 core closeDrawerIfTabsEmpty）
+      // 关最后一个 → 空态（drawer-restyle F14/T3：保留抽屉进入空态「未打开文件」，
+      // 不再关抽屉；空态由 FilesPanel/DetailPane 的 detail-empty 承接）
       closeTab('a.txt')
       await nextTick()
       expect(tabs.value.length).toBe(0)
       expect(activePath.value).toBeNull()
       expect(state.value.path).toBe('')
       expect(state.value.status).toBe('idle')
-      expect(closeDrawerIfTabsEmpty).toHaveBeenCalledTimes(3)
-      expect(closeDrawerIfTabsEmpty).toHaveBeenNthCalledWith(1, false)
-      expect(closeDrawerIfTabsEmpty).toHaveBeenNthCalledWith(2, false)
-      expect(closeDrawerIfTabsEmpty).toHaveBeenNthCalledWith(3, true)
+      expect(closeDrawerIfTabsEmpty).not.toHaveBeenCalled()
     })
 
     it('S4 关闭非激活 tab：激活不变、选中态不动', async () => {

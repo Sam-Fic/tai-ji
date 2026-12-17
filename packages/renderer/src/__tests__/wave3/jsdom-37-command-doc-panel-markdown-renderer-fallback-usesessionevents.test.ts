@@ -295,9 +295,19 @@ describe('CommandDocPanel', () => {
     // 正文保留
     expect(wrapper.text()).toContain('正文内容')
     expect(wrapper.text()).toContain('Fix Skill')
-    // frontmatter 元数据不泄漏成正文（name:/description: 不再被当段落渲染）
-    expect(wrapper.text()).not.toContain('name: fix')
-    expect(wrapper.text()).not.toContain('description: 修 bug')
+    // frontmatter 元数据不泄漏成正文（围栏不进 Markdown 正文）——改用共用 FrontmatterBlock 特别展示 KV
+    const md = wrapper.find('.md-stub')
+    expect(md.exists()).toBe(true)
+    expect(md.text()).toContain('正文内容')
+    expect(md.text()).not.toContain('name: fix')
+    expect(md.text()).not.toContain('description: 修 bug')
+    expect(wrapper.find('[data-testid="fm-block"]').exists()).toBe(true)
+    const fmRows = wrapper.findAll('[data-testid="fm-row"]')
+    expect(fmRows.length).toBe(2)
+    expect(fmRows[0]!.text()).toContain('name')
+    expect(fmRows[0]!.text()).toContain('fix')
+    expect(wrapper.find('[data-testid="fm-copy-all"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="fm-row-copy"]').length).toBe(2)
     wrapper.unmount()
   })
 })

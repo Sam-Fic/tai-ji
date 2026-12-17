@@ -1,0 +1,83 @@
+/**
+ * frontmatter 解析共用件（drawer-restyle F16/E7）。
+ *
+ * CommandDocPanel（SKILL.md 文档条目）与 DetailPane（文件 Markdown 预览）同源消费：
+ * - 剥掉文件开头的 `--- ... ---` YAML 块（frontmatter 围栏不进入 Markdown 正文渲染）；
+ * - 解析顶层键值对列表供 FrontmatterBlock 逐行展示/复制（仅顶层 `key: value` + 缩进续行/列表
+ *   值——frontmatter 是简单元数据块，不引入完整 YAML 解析器）。
+ */
+
+export interface FrontmatterEntry { // oe-exempt:20261217:framework:frontmatter 共用类型契约，CommandDocPanel 与 FilesPanel 同源消费
+  key: string
+  /** 值（多行续行/列表项以换行拼接；引号已剥离） */
+  value: string
+}
+
+export interface ParsedFrontmatter { // oe-exempt:20261217:framework:frontmatter 共用类型契约，CommandDocPanel 与 FilesPanel 同源消费
+  /** 完整 `--- ... ---` 块（含围栏，复制整段用）；无 frontmatter 为 null */
+  frontmatter: string | null
+  /** 剥掉 frontmatter 后的正文 */
+  body: string
+  /** 顶层键值对列表（渲染 kv-grid 用；无 frontmatter 为空数组） */
+  entries: FrontmatterEntry[]
+}
+
+/** 成对引号最短长度（开引号 + 闭引号） */
+const MIN_QUOTED_LEN = 2
+/** YAML 列表项前缀 '- ' 长度 */
+const LIST_ITEM_PREFIX_LEN = 2
+
+/** 剥掉值两端的成对引号（YAML 单/双引号字符串常见形态） */
+function stripQuotes(value: string): string {
+  if (value.length >= MIN_QUOTED_LEN) {
+    const first = value[0]
+    const last = value[value.length - 1]
+    if ((first === '"' || first === "'") && last === first) return value.slice(1, -1)
+  }
+  return value
+}
+
+/** 解析 YAML frontmatter 顶层键值（缩进行视为上一键的续行/列表值） */
+function parseEntries(yaml: string): FrontmatterEntry[] {
+  const entries: FrontmatterEntry[] = []
+  let current: FrontmatterEntry | null = null
+
+  const appendValue = (entry: FrontmatterEntry, text: string): void => {
+    entry.value = entry.value ? `${entry.value}\n${text}` : text
+  }
+
+  for (const line of yaml.split(/\r?\n/)) {
+    if (line.trim() === '' || /^\s*#/.test(line)) continue
+    const top = line.match(/^([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*:\s*(.*)$/)
+    // 仅顶层键（无前导缩进）；缩进行归入上一键的续行/列表值
+    if (top && !/^\s/.test(line)) {
+      const entry: FrontmatterEntry = { key: top[1], value: stripQuotes(top[2].trim()) }
+      entries.push(entry)
+      current = entry
+      continue
+    }
+    if (!current || !/^\s/.test(line)) continue
+    const trimmed = line.trim()
+    if (trimmed.startsWith('- ')) {
+      appendValue(current, stripQuotes(trimmed.slice(LIST_ITEM_PREFIX_LEN).trim()))
+    } else {
+      appendValue(current, trimmed)
+    }
+  }
+  return entries
+}
+
+/**
+ * 解析 markdown/skill 文档开头的 frontmatter。
+ * 正则锚定 `^---`，正文里的 `---` 不会误伤；无 frontmatter 原样返回 body。
+ */
+export function parseFrontmatter(content: string): ParsedFrontmatter {
+  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/)
+  if (!match) return { frontmatter: null, body: content, entries: [] }
+  const full = match[0]
+  return {
+    frontmatter: full,
+    body: content.slice(full.length),
+    entries: parseEntries(match[1]),
+  }
+}

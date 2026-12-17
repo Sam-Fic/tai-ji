@@ -174,7 +174,7 @@ v6 审查发现「被选中」出现三种视觉语言，统一为二分：
 - **异常优先**：只异常态（running/waiting/error）出现视觉元素；最常见态（done）不占任何视觉
 - **一态一手段**：同一状态只用一种视觉手段（dead 已用 `opacity:0.5` 表达，不再加 badge）
 
-SessionList 列表行遵循本条（左未读圆点 + 右异常态 badge，done 无 badge），具体 badge 矩阵见 §5.6A。ForkGroup 分支行不显示状态（§3.5.4）。非列表主行场景（GitPanel 行级状态等）仍用 §5.6B 的 7px 圆点范式。
+SessionList 列表行遵循本条（左未读圆点 + 右异常态 badge，done 无 badge），具体 badge 矩阵见 §5.6A。ForkGroup 分支行不显示状态（§3.5.4）。非列表主行状态点等场景用 §5.6B 的 7px 圆点范式；GitPanel 行级状态按 §5.6B 的三色状态字母条款（M=warn / A=success / D=danger / U=danger+bold / R=info / ?=neutral-mid）。
 
 #### 3.5.3 视觉对齐看「内容外缘」，不看「容器外缘」
 
@@ -610,7 +610,7 @@ pin:        不设（2026-10-04 用户裁决全链移除）
 
 hover 时右侧整单元（badge/耗时）`visibility:hidden` 让位 ghost 操作，`label` 位置稳定不跳。
 
-**B. 非列表主行（GitPanel 行级状态等）—— 7px 圆点**
+**B. 非列表主行状态点 —— 7px 圆点**
 
 - `7px; border-radius: 999px` + 语义色：done=`--success`(90% opacity) / running=`--accent` / waiting=`--warn` / error=`--danger`
 
@@ -621,8 +621,10 @@ hover 时右侧整单元（badge/耗时）`visibility:hidden` 让位 ghost 操�
 **通用（全场景）**：
 - **工具失败**（exit≠0）：图标统一 `--neutral-ico`（不染 danger；失败信号 = 状态点 / 失败 badge / 提示条），行尾加 mono `exit N` 中性标签（`bg-bg-elevated` 胶囊）——限定有 exit 数据的面（composer `!` bash 的 BashOutputBlock；pi tool call 的 ToolCall 无 exit 字段，不造数，2026-11-28）
 - **彩色边界**：保留 = 真 failure danger / 待行动 accent / git 语义色（降极小圆点）；降中性 = workflow done / GoalCard badge / ±stats / 目录改动数。**workflow DAG 画布节点不在本降中性清单**——画布是过程主视图，done = success 绿供进展扫读（「哪些绿了、哪个还在跑」），列表 badge 场景「done 是多数派稳态故降中性」的逻辑不适用于画布（workflow-overlay-refine D9 裁决）
-- **GitPanel 行级 badge 中性化**：M/A/D 统一 `neutral-dim`，仅 U（冲突）染 `danger + font-weight 700`
-  > **场景区分**：GitPanel 行级 badge 因信息密度高需中性化降噪；**ChangeSetCard 文件 badge 保留彩色**（M=info / A=success / D=danger），因对话流场景信息密度低，彩色辅助辨识收益大于降噪收益。两条不矛盾，是同一原则在不同信息密度场景的取舍。
+- **GitPanel 行级状态字母（三色语义）**：`M` = `--warn` / `A` = `--success` / `D` = `--danger` / `U`（冲突）= `--danger` + `font-weight:700`（bold）/ `R` = `--info` / `?` = `--neutral-mid`（行高 36px、已暂存 accent 小字、diffstat `+N −M`、hover 引用钮）。
+  - **Git 四态 pill**：clean = 中性（`--surface-hover` / `--neutral-mid`，不再用 success 色调）；unstaged（dirty）= `--warn-soft` / `--warn` 软底；staged = `--success-soft` / `--success` 软底；conflict = `--danger-soft` / `--danger` 软底。
+  - **Git 冲突态**：`hasConflict` 为真时整面板 `--danger-soft` 底 + 左侧 2px `--danger` 竖条 + commit 按钮禁用（冲突解除后恢复可用）。
+  - **场景区分**：`ChangeSetCard` 文件 badge 保留彩色（`M=info / A=success / D=danger`），对话流场景与 GitPanel 三色语义同族但 M 色调不同（GitPanel M=warn / ChangeSetCard M=info）。
 
 ### 5.7 图标 scale（§5.3）
 
@@ -757,7 +759,7 @@ demo 用 `@keyframes shimmer`（1.4s ease-in-out infinite，linear-gradient 扫�
 - **Session hover 详情卡（demo .sess-pop 权威）**：SessionItem 自承载，两模式同样生效——行 hover/focus **立即开**（mouseenter/focusin 同步，无延迟定时），Teleport body + `fixed` 全局浮层（`--z-hovercard` 梯队，固定宽 232px，`bg-bg + border + radius-lg + shadow-2`，2026-10-13 方案 A 全族迁移后随 HoverCardContent 原语默认类），不被侧栏滚动容器裁剪；字段 = 分支 + fork 血缘（有则渲染，GitBranch icon）+ 完整目录 + 末行相对时间 meta（行首 13px 图标 + mono 12px 值），**无消息数**（SessionSummary 无该字段，零新数据通道约束）；定位 = 行右缘外 8px + 视口右缘 clamp（卡体进入即关）
 - **3 tab**（sessions/files/plugins；plugins 为第 3 枚，Puzzle icon，plugin view 收敛于此）
 - 组标题去 uppercase；ForkGroup 去 border 改缩进，分支行单行（序号 pill + 标题 + 时间，不显示状态，§3.5.4）；FileTree 缩进 10px gap 4px
-- SessionList 状态信号见 §5.6A（左未读点 + 右异常 badge）；非列表行场景（GitPanel 等）用 §5.6B 的 7px 圆点
+- SessionList 状态信号见 §5.6A（左未读点 + 右异常 badge）；非列表行状态点场景用 §5.6B 的 7px 圆点（GitPanel 行级状态用 §5.6B 三色状态字母条款）
 - **Brand 区**（顶部）：TaijiLogo 28px 旋转（8s，reduced-motion 停，currentColor 适配主题）+ 产品名(base 600) + 版本号(2xs mid) + 可升级按钮（accent + 7px danger 红点角标）
 - **NavItem**：primary(accent 实色 32px) / ghost(透明) 双层级 + `<kbd>` 快捷键标签（`border-strong` 例外保留，物理按键语义）
 - **UserArea**（footer 钉底）：`margin-top:auto` + 20px accent 纯色头像（去装饰渐变）+ 用户名 + 设置齿轮(24px)

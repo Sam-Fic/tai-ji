@@ -37,7 +37,6 @@ import { computed, getCurrentScope, onScopeDispose, watch, watchEffect, type Ref
 import { useFileTreeStore, type DetailTabState, type DetailViewMode } from '@/stores/fileTree'
 import { useSessionStore } from '@/stores/session'
 import { useSideDrawer } from '@/composables/features/drawer/useSideDrawer'
-import { closeDrawerIfTabsEmpty } from '@taiji/core/domain/drawer'
 import { createInflightDedup } from '@taiji/core/foundation/create-inflight-dedup'
 import { sanitizeLogValue } from '@taiji/shared'
 import { registerSessionCleanup } from '@/composables/useSessionScopedState'
@@ -475,7 +474,11 @@ export function useDetailPane(sessionId: Ref<string | null>) {
     store.activateDetailTab(sid, path)
   }
 
-  /** 关闭 tab（激活者关闭时激活右邻/左邻；关闭选中文件同步清选中态防复活） */
+  /**
+   * 关闭 tab（激活者关闭时激活右邻/左邻；关闭选中文件同步清选中态防复活）。
+   * 全关后保留抽屉并进入空态「未打开文件 / 在 Git 面板点击文件，或从对话里的链接打开预览」
+   * （drawer-restyle F14/T3；空态由 FilesPanel/DetailPane 的 detail-empty 承接）。
+   */
   function closeTab(path: string): void {
     const sid = sessionId.value
     if (!sid) return
@@ -484,8 +487,6 @@ export function useDetailPane(sessionId: Ref<string | null>) {
     // 加载的 stale 判据随即成立——迟到回写本就被 updateDetailTab 的分区/tab 缺席 no-op
     // 检查拦住，双防线语义一致。
     loadTokens.delete(loadKey(sid, path))
-    // 关空收敛：最后一个二级 tab 关闭即关整个抽屉（规则单一落点见 core closeDrawerIfTabsEmpty）
-    closeDrawerIfTabsEmpty(store.getDetailTabs(sid).length === 0)
   }
 
   /**

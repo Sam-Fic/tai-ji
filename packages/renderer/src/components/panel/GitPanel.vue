@@ -1,35 +1,38 @@
 <!--
-  GitPanel —— SideDrawer git tab 内容（panel/spec.md：git 移入抽屉后唯一全量状态 UI）。
-
-  原为 Panel 底部 zone ⑤（GitZone.vue，FR-12 常驻底部）。spec 统一为「git 进抽屉」后：
-  - 入口（打开抽屉 git tab）+ 脏状态点 → PanelHeader 右侧 git 图标按钮
-  - 全量状态（分支/pill/stats/文件列表/暂存/提交）→ 本组件（抽屉内 340px）
-
-  数据来源：inject(GIT_STATUS_KEY)（Panel.vue 持有唯一实例）。PanelHeader 的脏状态点
-  与本组件的 stage/unstage/commit 共享同一份数据——抽屉内 stage 后 header 点同步更新。
-  非 git 仓库（isRepo=false）→ 整块不渲染（SideDrawer 此 tab 走空态）。
-
-  commit 操作适配 340px 紧凑宽度：Input 独占一行，Stage/Unstage/Commit 一行（避免溢出）。
-  commit message 用本地 ui 原语（components/ui）Input（§6.3 点1，禁止原生 input）。
+  GitPanel —— SideDrawer git tab 内容（drawer-restyle F10/F11/F12/F13/G6/G7）。
+  - 变更文件卡：行高 36px、三色状态字母（M=warn / A=success / D=danger / U=danger+bold /
+    R=info / ?=neutral-mid，单一映射源 lib/git-status-display）、已暂存 accent 小字、diffstat、
+    hover 引用钮、点击行切 files 面板并打开该文件差异；空态「工作区干净，新的修改会出现在这里」。
+  - 四态 pill：clean 中性 / unstaged(dirty) warn 软底 / staged success 软底 / conflict danger 软底。
+  - 冲突态（hasConflict）：整面板 danger-soft + 左 2px 竖条 + commit 禁用（解除后恢复）。
+  - 提交区：整批 stageAll/unstageAll/commit（复用 useGitStatus），disabled 条件绑定未暂存数 /
+    已暂存数 / 提交信息空白 / 冲突；提交成功 toast + 清空输入；提交信息空白给错误行。
+  - 分支只读列表：消费 GitStatusResult.branches，当前分支 chip「当前」+ 其余分支只读行
+    （不提供切换、不做同步状态）。
+  数据来源：inject(GIT_STATUS_KEY)（PanelContainer 持有唯一实例）。
 -->
 <template>
-  <!-- 冲突态 danger 左竖条（原 FR-12 item 2，draft-companion-zones §2）。
-       ui-replica M5：面板内边距对齐 demo .panel（12px = p-3）。 -->
+  <!-- 冲突态整面板 danger-soft + 左 2px 竖条 -->
   <section
     v-if="result?.isRepo"
+    data-testid="git-panel"
     class="relative flex h-full flex-col gap-1.5 overflow-hidden p-3 text-[length:var(--text-xs)]"
     :class="result.hasConflict ? 'bg-danger-soft' : ''"
   >
     <div
       v-if="result.hasConflict"
+      data-testid="git-conflict-bar"
       class="pointer-events-none absolute inset-y-0 left-0 w-0.5 bg-danger"
       aria-hidden="true"
     />
+
     <!-- 头部：分支 + 四态 pill + stats -->
     <div class="flex items-center gap-2">
       <GitBranch class="size-3 shrink-0 text-neutral-dim" />
       <span class="truncate font-mono text-[length:var(--text-2xs)] text-neutral-dim">{{ result.branch ?? 'detached' }}</span>
       <span
+        data-testid="git-state-pill"
+        :data-state="state"
         class="ml-auto rounded-sm px-1.5 py-0.5 text-[length:var(--text-3xs)] font-medium"
         :class="pillClass"
       >{{ pillLabel }}</span>
@@ -48,48 +51,100 @@
       </Button>
     </div>
 
-    <!-- 错误提示（操作失败 inline 回显） -->
-    <p v-if="error" class="rounded-sm bg-danger-soft px-2 py-1 text-[length:var(--text-2xs)] text-danger">{{ error }}</p>
+    <!-- 操作错误 inline 回显 -->
+    <p v-if="error" data-testid="git-error" class="rounded-sm bg-danger-soft px-2 py-1 text-[length:var(--text-2xs)] text-danger">{{ error }}</p>
 
-    <!-- 文件列表（点击跳转 detail tab 查看 diff：selectFile 选中 + 注入 detail tab + drawer 切 detail）。
-         行形态对齐 demo .frow：padding 6px 8px、路径 mono 2xs neutral-fg；行真实可点（跳 detail）
-         故保留 hover 反馈，hover 底用 demo hover 词汇 surface-hover。 -->
+    <!-- 变更文件卡：行高 36px；状态字母三色；已暂存小字；diffstat；hover 引用钮；点击行跳 files 面板看差异 -->
     <div v-if="result.files.length" class="flex min-h-0 flex-1 flex-col overflow-y-auto" data-testid="git-file-scroll">
       <ul class="flex flex-col gap-0.5">
-      <li
-        v-for="f in result.files"
-        :key="f.path"
-        class="group/li flex cursor-pointer select-none items-center gap-2 rounded-sm px-2 py-1.5 hover:bg-surface-hover"
-        :title="t('panel.git.viewDiff', { path: f.path })"
-        @click="onFileClick(f.path)"
-      >
-        <span
-          class="w-4 shrink-0 text-center font-mono text-[length:var(--text-3xs)] font-semibold"
-          :class="statusBadgeClass(f.status)"
-        >{{ statusBadge(f.status) }}</span>
-        <span class="min-w-0 flex-1 truncate font-mono text-[length:var(--text-2xs)] text-neutral-fg">{{ f.path }}</span>
-        <Button
-          variant="ghost"
-          data-testid="git-inject-file"
-          class="size-5 shrink-0 rounded-sm p-0 opacity-0 transition-opacity hover:text-accent group-hover/li:opacity-100"
-          :title="t('panel.detail.injectFileRef')"
-          @click.stop="onInjectFileRef(f.path)"
+        <li
+          v-for="f in result.files"
+          :key="f.path"
+          data-testid="git-file-row"
+          class="group/li flex h-9 cursor-pointer select-none items-center gap-2 rounded-[var(--radius-sm)] px-2 hover:bg-surface-hover"
+          :title="t('panel.git.viewDiff', { path: f.path })"
+          @click="onFileClick(f.path)"
         >
-          <Quote class="size-3" />
-        </Button>
-      </li>
-    </ul>
+          <span
+            data-testid="git-file-status"
+            class="w-4 shrink-0 text-center font-mono text-[length:var(--text-3xs)]"
+            :class="statusBadgeClass(f.status)"
+          >{{ statusBadge(f.status) }}</span>
+          <span class="min-w-0 flex-1 truncate font-mono text-[length:var(--text-2xs)] text-neutral-fg">{{ f.path }}</span>
+          <span
+            v-if="isStaged(f)"
+            data-testid="git-file-staged"
+            class="shrink-0 text-[length:var(--text-3xs)] text-accent"
+          >{{ t('panel.git.stagedTag') }}</span>
+          <span
+            v-if="hasDiffstat(f)"
+            data-testid="git-file-diffstat"
+            class="flex shrink-0 items-center gap-1 font-mono text-[length:var(--text-3xs)]"
+          >
+            <span class="text-success">+{{ f.additions ?? 0 }}</span>
+            <span class="text-danger">−{{ f.deletions ?? 0 }}</span>
+          </span>
+          <Button
+            variant="ghost"
+            data-testid="git-inject-file"
+            class="size-5 shrink-0 rounded-sm p-0 opacity-0 transition-opacity hover:text-accent focus-visible:opacity-100 group-hover/li:opacity-100"
+            :title="t('panel.detail.injectFileRef')"
+            @click.stop="onInjectFileRef(f.path)"
+          >
+            <Quote class="size-3" />
+          </Button>
+        </li>
+      </ul>
+    </div>
+    <!-- 空态：工作区干净 -->
+    <div
+      v-else
+      data-testid="git-empty"
+      class="flex min-h-[72px] flex-1 flex-col items-center justify-center gap-1 rounded-[var(--radius-sm)] bg-surface-hover px-3 py-4 text-center"
+    >
+      <p class="text-[length:var(--text-xs)] text-neutral-mid">{{ t('panel.git.emptyClean') }}</p>
     </div>
 
-    <!-- 操作区（适配 340px 紧凑宽度：Input 独占一行，按钮一行） -->
-    <div class="flex flex-col gap-1.5">
+    <!-- 分支只读列表：当前分支 chip「当前」+ 其余分支只读行（无切换、无同步状态） -->
+    <div v-if="branchRows.length > 0" data-testid="git-branch-list" class="flex shrink-0 flex-col gap-1 border-t border-hairline pt-1.5">
+      <div class="flex items-center gap-1.5 text-[length:var(--text-3xs)] uppercase tracking-[0.08em] text-neutral-dim">
+        <GitBranch class="size-3 shrink-0" />
+        <span>{{ t('panel.git.branches') }}</span>
+      </div>
+      <ul class="flex max-h-24 flex-col gap-0.5 overflow-y-auto">
+        <li
+          v-for="b in branchRows"
+          :key="b"
+          data-testid="git-branch-row"
+          class="flex h-7 select-none items-center gap-2 rounded-[var(--radius-sm)] px-2 font-mono text-[length:var(--text-2xs)]"
+          :class="b === result.branch ? 'text-neutral-fg' : 'text-neutral-mid'"
+        >
+          <span class="min-w-0 flex-1 truncate">{{ b }}</span>
+          <span
+            v-if="b === result.branch"
+            data-testid="git-branch-current"
+            class="shrink-0 rounded-sm bg-surface-hover px-1.5 py-0.5 text-[length:var(--text-3xs)] text-neutral-mid"
+          >{{ t('panel.git.currentBranch') }}</span>
+        </li>
+      </ul>
+    </div>
+
+    <!-- 提交区（340px 紧凑宽度：Input 独占一行，按钮一行） -->
+    <div class="flex shrink-0 flex-col gap-1.5">
       <Input
         v-model="commitMsg"
+        data-testid="git-commit-input"
         class="h-7 text-[length:var(--text-2xs)]"
-          :placeholder="t('panel.git.commitPlaceholder')"
+        :placeholder="t('panel.git.commitPlaceholder')"
         :disabled="pending"
         @keydown.enter="onCommit"
       />
+      <p
+        v-if="commitError"
+        data-testid="git-commit-error"
+        role="alert"
+        class="text-[length:var(--text-2xs)] text-danger"
+      >{{ commitError }}</p>
       <div class="flex items-center gap-1.5">
         <Button
           variant="ghost"
@@ -107,7 +162,7 @@
         >{{ t('panel.git.unstage') }}</Button>
         <Button
           class="h-7 flex-1 shrink-0 rounded-sm px-2 text-[length:var(--text-2xs)]"
-          :disabled="!canCommit"
+          :disabled="commitDisabled"
           :title="result.hasConflict ? t('panel.git.conflictBlock') : t('panel.git.commitStaged')"
           @click="onCommit"
         >{{ t('panel.git.commit') }}</Button>
@@ -115,8 +170,7 @@
     </div>
   </section>
 
-  <!-- git 不可用（RT-8#5）：探测失败（未装 git/超时）≠ 非 git 仓库——显示真因而非误导用户
-       按「非仓库」方向自救。真非仓库不进本分支（无 gitUnavailableReason，走 SideDrawer 空态）。 -->
+  <!-- git 不可用（RT-8#5）：探测失败（未装 git/超时）≠ 非 git 仓库——显示真因而非误导用户 -->
   <section
     v-else-if="result?.gitUnavailableReason"
     data-testid="git-unavailable"
@@ -137,7 +191,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { GitBranch, RefreshCw, Quote, CircleAlert } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -148,34 +202,47 @@ import { useSideDrawer } from '@/composables/features/drawer/useSideDrawer'
 import { useSessionStore } from '@/stores/session'
 import { usePanelStore } from '@/stores/panel'
 import { composerInjectionStore } from '@/composables/panel/composer-injection-store'
+import { useToast } from '@/composables/useToast'
+import { gitStatusLetter, gitStatusLetterClass, isGitFileStaged } from '@/lib/git-status-display'
+import { readShortHeadHash } from '@/lib/git-head-hash'
 import type { GitFileStatus } from '@taiji/shared'
 
 const { t } = useI18n()
+const { info: toastInfo } = useToast()
 
 /** 注入 Panel 提供的唯一 git 状态实例（缺失即装配错误） */
-const {
-  result,
-  state,
-  pending,
-  error,
-  commitMsg,
-  canCommit,
-  refresh,
-  stageAll,
-  unstageAll,
-  commit,
-} = useGitStatusOrFail()
+const { result, state, pending, error, commitMsg, refresh, stageAll, unstageAll, commit } =
+  useGitStatusOrFail()
 
 const fileTreeStore = useFileTreeStore()
 const drawer = useSideDrawer()
 const sessionStore = useSessionStore()
 const composerInjection = composerInjectionStore
 
-/**
- * FR-6: 注入文件引用到 composer（无行范围，target=current）。
- * GitPanel 无 sessionId prop（git 状态全局），取活跃 session id 作为注入目标。
- * @click.stop 阻止冒泡到 li 的 onFileClick（跳 detail），使注入与跳转互不干扰。
- */
+/** 提交信息空白校验错误行（提交被拒时给出原因） */
+const commitError = ref('')
+watch(commitMsg, (value) => {
+  if (value.trim()) commitError.value = ''
+})
+
+/** 提交按钮禁用条件：pending / 冲突 / 无已暂存 / 提交信息空白 */
+const commitDisabled = computed(
+  () =>
+    pending.value === true ||
+    result.value?.hasConflict === true ||
+    (result.value?.stagedCount ?? 0) === 0 ||
+    commitMsg.value.trim().length === 0,
+)
+
+/** 分支只读列表（当前分支不在 branches 中时也补入作为当前行） */
+const branchRows = computed<string[]>(() => {
+  const list = result.value?.branches ?? []
+  const current = result.value?.branch
+  if (current && !list.includes(current)) return [current, ...list]
+  return list
+})
+
+/** FR-6: 注入文件引用到 composer（无行范围，target=current） */
 function onInjectFileRef(path: string): void {
   composerInjection.requestInjection({
     target: 'current',
@@ -185,39 +252,32 @@ function onInjectFileRef(path: string): void {
 }
 
 /**
- * 点击文件项 → 跳 detail tab 查看 diff（复刻 FileView.onSelectRow 模式）。
- * - selectFile 设 store.selectedPaths[sessionId] 并同步注入 detail tab（W3 注入语义）
- * - drawer.open('detail') 打开抽屉切 detail tab
- *
- * 注入目标会话 = focusedSessionId（drawer 分区键同源——DetailPane 的 sessionId 即它，
- * 注入分区与展示分区必然同区）。
- *
- * 数据一致性：result.files 与 fileTreeStore.gitOverlay 均来自 git.status RPC（同源），
- * 故 DetailPane 的 getGitStatus(sid, path) 能命中该文件记录 → viewMode='diff'。
- * 边界：session 文件树未加载时 gitOverlay 为空，此时 DetailPane 会走 preview 模式（无 diff），
- * 属可接受的降级（正常流程文件树已加载）。
+ * 点击文件项 → 切 files 面板并打开该文件差异。
+ * selectFile 设 store.selectedPaths + 同步注入 detail tab；drawer.open('files', { filePath })
+ * 写 detailFilePath → useDetailPane 按 cwd 内 forceDiff 打开该文件差异（旧 doc/detail 入口归一为 files）。
  */
 function onFileClick(path: string): void {
-  fileTreeStore.selectFile(usePanelStore().focusedSessionId, path)
-  drawer.open('detail')
+  const sid = usePanelStore().focusedSessionId
+  fileTreeStore.selectFile(sid, path)
+  drawer.open('files', { filePath: path })
 }
 
-const pillLabel = computed(
-  () => {
-    const map: Record<GitState, string> = {
-      clean: t('panel.git.pillClean'),
-      staged: t('panel.git.pillStaged'),
-      dirty: t('panel.git.pillDirty'),
-      conflict: t('panel.git.pillConflict'),
-    }
-    return map[state.value as GitState]
-  },
-)
+const pillLabel = computed(() => {
+  const map: Record<GitState, string> = {
+    clean: t('panel.git.pillClean'),
+    staged: t('panel.git.pillStaged'),
+    dirty: t('panel.git.pillDirty'),
+    conflict: t('panel.git.pillConflict'),
+  }
+  return map[state.value as GitState]
+})
+
+/** 四态 pill：clean 中性（非 success 色调）/ unstaged warn 软底 / staged success 软底 / conflict danger 软底 */
 const pillClass = computed(
   () =>
     (
       {
-        clean: 'bg-success-soft text-success',
+        clean: 'bg-surface-hover text-neutral-mid',
         staged: 'bg-success-soft text-success',
         dirty: 'bg-warn-soft text-warn',
         conflict: 'bg-danger-soft text-danger',
@@ -225,27 +285,40 @@ const pillClass = computed(
     )[state.value],
 )
 
-function onCommit(): void {
-  void commit()
+async function onCommit(): Promise<void> {
+  const r = result.value
+  if (!r || r.hasConflict) return
+  if (!commitMsg.value.trim()) {
+    commitError.value = t('panel.git.commitMessageRequired')
+    return
+  }
+  if (r.stagedCount === 0) return
+  commitError.value = ''
+  const count = r.stagedCount
+  const sid = usePanelStore().focusedSessionId
+  await commit()
+  if (error.value) return
+  const hash = await readShortHeadHash(sid)
+  toastInfo(
+    hash
+      ? t('panel.git.commitSuccessWithHash', { count, hash })
+      : t('panel.git.commitSuccess', { count }),
+  )
 }
 
 function statusBadge(status: GitFileStatus['status']): string {
-  return ({ added: 'A', modified: 'M', deleted: 'D', unmerged: 'U', renamed: 'R', untracked: '?' })[status]
+  return gitStatusLetter(status)
 }
 
 function statusBadgeClass(status: GitFileStatus['status']): string {
-  // §5.6B：行级 badge 中性化降噪（信息密度高场景）。
-  // M/A/D/R 统一 neutral-dim，仅 U（冲突）染 danger + font-weight 700 突出真异常。
-  // 注意：与 ChangeSetCard 文件 badge（保留彩色）不矛盾——那是低信息密度对话流场景。
-  return (
-    {
-      added: 'text-neutral-dim',
-      modified: 'text-neutral-dim',
-      deleted: 'text-neutral-dim',
-      unmerged: 'text-danger font-bold',
-      renamed: 'text-neutral-dim',
-      untracked: 'text-neutral-dim',
-    } satisfies Record<GitFileStatus['status'], string>
-  )[status]
+  return gitStatusLetterClass(status)
+}
+
+function isStaged(f: GitFileStatus): boolean {
+  return isGitFileStaged(f)
+}
+
+function hasDiffstat(f: GitFileStatus): boolean {
+  return f.additions !== undefined || f.deletions !== undefined
 }
 </script>

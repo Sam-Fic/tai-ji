@@ -1,5 +1,5 @@
 import { chatViewDepsModule } from '@/__tests__/helpers/chat-stream-mount';
-import DetailPane from '@/components/panel/DetailPane.vue';
+import FilesPanel from '@/components/panel/FilesPanel.vue';
 import GitPanel from '@/components/panel/GitPanel.vue';
 import ModelSelectPopover from '@/components/panel/ModelSelectPopover.vue';
 import { DiffView } from '@taiji/ui/features/chat/diff-view';
@@ -48,7 +48,7 @@ vi.mock('@/composables/useCopy', () => ({
 // mobile-v3 P0 枝 3：DiffView 已迁 @taiji/ui/features/chat/diff-view（内部 import 相对路径，
 // 不再经本 shim；DetailPane/ReadFileCode 的 extToLang 仍走 shim——mock 对它们继续生效）
 vi.mock('@/composables/logic/file-type', () => ({ extToLang: () => 'ts' }))
-vi.mock('@/lib/path-utils', () => ({ resolvePreviewPath: () => ({ absolute: '/cwd/src/foo.ts' }) }))
+vi.mock('@/lib/path-utils', () => ({ resolvePreviewPath: () => ({ absolute: '/cwd/src/foo.ts', relative: 'src/foo.ts' }) }))
 vi.mock('@/components/panel/detail-renderers/CodeBlock.vue', () => ({
   default: { template: '<div />' },
 }))
@@ -100,7 +100,7 @@ const SIMPLE = { template: '<div />' }
 
 describe('W3: drawer 写入入口', () => {
   it('U10: DetailPane header 按钮注入 path（无行范围 target=current）', async () => {
-    const wrapper = mount(DetailPane, {
+    const wrapper = mount(FilesPanel, {
       props: { sessionId: 's1' },
       global: {
         stubs: {
@@ -109,6 +109,8 @@ describe('W3: drawer 写入入口', () => {
         },
       },
     })
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="detail-pane-content"]').exists()).toBe(true), { interval: 1 })
     const store = composerInjectionStore
     const btn = wrapper.find('[data-testid="detail-inject-file"]')
     expect(btn.exists()).toBe(true)

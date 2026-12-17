@@ -40,7 +40,7 @@ const ITAB = 'packages/renderer/src/components/panel/shared/ItabStrip.vue'
 
 check('ItabStrip 存在且被 4 个二级面板共同使用（文件/子代理/计划产物/旁路提问）', () => {
   const panels = [
-    'packages/renderer/src/components/panel/DetailPane.vue',
+    'packages/renderer/src/components/panel/FilesPanel.vue',
     'packages/renderer/src/components/panel/SubagentTab.vue',
     'packages/renderer/src/components/panel/plan/PlanDocsPanel.vue',
     'packages/renderer/src/components/panel/BtwPanel.vue',
@@ -105,9 +105,9 @@ check('计划 tab 带 vN + 5px 修订点；旁路 tab 带 6px pending 点', () =
 })
 
 check('可关闭项在文件 / 子代理面板启用（closable: true）', () => {
-  const detail = read('packages/renderer/src/components/panel/DetailPane.vue')
+  const files = read('packages/renderer/src/components/panel/FilesPanel.vue')
   const subagent = read('packages/renderer/src/components/panel/SubagentTab.vue')
-  assert(/closable:\s*true/.test(detail), 'DetailPane 文件 tab 应为可关闭项')
+  assert(/closable:\s*true/.test(files), 'FilesPanel 文件 tab 应为可关闭项')
   assert(/closable:\s*true/.test(subagent), 'SubagentTab 子代理 tab 应为可关闭项')
 })
 

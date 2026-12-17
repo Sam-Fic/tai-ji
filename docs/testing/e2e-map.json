@@ -8308,6 +8308,14 @@
         {
           "kind": "probe",
           "ref": "scripts/drawer-restyle/probe-shell-unchanged.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-git-static.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-files-structure.mjs"
         }
       ],
       "trigger": "on-diff",
