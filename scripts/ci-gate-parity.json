@@ -814,6 +814,10 @@
     "invariants::Aggregate invariants results": {
       "kind": "aggregate"
     },
+    "e2e-on-diff::Materialize .agents from skills snapshot": {
+      "kind": "infra",
+      "reason": ".agents 实体脱离 git 跟踪，CI 从 skills-snapshot ref 物化（本地 worktree 经 symlink 直达实体）；E2E-WFBASE-01 等消费共享产物 rule 依赖本物化"
+    },
     "e2e-on-diff::Validate e2e-map (ci field contract)": {
       "kind": "local",
       "surfaces": [

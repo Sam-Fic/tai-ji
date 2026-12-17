@@ -9,7 +9,7 @@
  * refs/skills-snapshot 副本。两侧都没有该文件（如只在仓内跑且 .agents 缺失）→ SKIP 出声不红。
  */
 import { describe, expect, it } from 'vitest'
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..')
@@ -28,7 +28,21 @@ const MENTIONS = {
 }
 const mentions = (window, script) => MENTIONS[script].some((m) => window.includes(m))
 
-const available = existsSync(join(SRC_DIR, 'dev-merge-gates.shared.ts')) && existsSync(join(SRC_DIR, 'pr-lifecycle.shared.ts'))
+/** 判定与读取同源：内容在模块加载时一次性读出（try-read），available 即「两份都读到」。
+ *  此前的 existsSync 判定 + describe body 二次 readFileSync 存在 TOCTOU 形态缺陷——
+ *  判定与消费之间文件消失时以 Failed Suites 形态炸（无 it 结论、CI 归因困难）。 */
+const srcCache = Object.fromEntries(
+  Object.keys(FILES).map((file) => {
+    let text
+    try {
+      text = readFileSync(join(SRC_DIR, file), 'utf8')
+    } catch {
+      text = undefined
+    }
+    return [file, text]
+  }),
+)
+const available = Object.values(srcCache).every((t) => t !== undefined)
 
 describe.skipIf(!available)('G1-2 ③ workflow 共享源 CLI 调用参数契约锁', () => {
   it('存在性（.agents 实体在场；CI 由 refs/skills-snapshot 物化）', () => {
@@ -37,7 +51,7 @@ describe.skipIf(!available)('G1-2 ③ workflow 共享源 CLI 调用参数契约�
 
   for (const [file, scripts] of Object.entries(FILES)) {
     describe(file, () => {
-      const src = readFileSync(join(SRC_DIR, file), 'utf8')
+      const src = srcCache[file]
 
       it('base 缺省必填校验在场（入口参数校验层，先于任何门脚本调用）', () => {
         const checkAt = src.indexOf('参数 base 必填')

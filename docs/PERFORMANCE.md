@@ -17,7 +17,7 @@
 | 7 | chat messages 必须 shallowRef + 不可变替换（新对象 → 新数组 → Map.set），禁止 mutate 字段、禁止改回 reactive 深解包 | 深响应式代理曾致 70-500MB 内存压力；这是性能决策不是风格偏好——WeakMap 引用恒等 memo（§3）也依赖它成立 | taste-lint / CR checklist；ADR-0039 / ADR-0041 | chat store.ts + mutations.ts 写 helper 单点 |
 | 8 | per-session 状态必须走 `useSessionScopedState` Map 分区 + `updateFor(capturedSid)`；禁止实例级 session 状态与 watch(sessionId) 手动清空 | watch 清理派脆弱（切 session 忘清空 = 泄漏）；结构性消除切换竞态 | taste-lint `no-instance-level-session-state`（error 级）+ census 快照门禁（`scripts/check-session-scoped-state-census.mjs`）；ADR-0049 | use-session-scoped-state.ts |
 | 9 | 动画 keyframes 只在全局 style.css 定义一次，组件经 animation-name 引用；组件私有动画必须带前缀 | scoped 内定义会被编译器哈希改名而失效；防重复定义 | `scripts/check-animation-source-guards.mjs`（keyframes 存在性）+ `check_css_tokens.py` 全局动画原语白名单 | style.css 动画 keyframes SSOT 注记 |
-| 10 | 消息流渲染载体 = virtua `<Virtualizer>`；滚动跟随唯一入口 = useVirtuaFollow，其内允许 DOM 真值直写回底与 1px 自愈位移（白名单 = `scripts/check-scroll-follow.mjs` 检查 3）；白名单外禁止直操作 `el.scrollTop` | 视口外轮次根本不挂载；自研虚拟滚动方案已反转废弃（ADR-0045）；外部 scrollTop 写由 virtua scroll 监听吸收，单一 owner 由唯一入口承载 | `scripts/check-scroll-follow.mjs`（检查 1/2/3）；MessageStream wire 测试 + `_virtua-mock-helper.ts`；STANDARDS §3.2 | MessageStream.vue 载体注记 |
+| 10 | 消息流渲染载体 = virtua `<Virtualizer>`；滚动跟随唯一入口 = useVirtuaFollow，其内允许 DOM 真值直写回底与 1px 自愈位移（白名单 = `scripts/check-scroll-follow.mjs` 检查 3）；白名单外禁止直操作 `el.scrollTop` | 视口外轮次根本不挂载；自研虚拟滚动方案已反转废弃（ADR-0045，被 virtua 取代）；外部 scrollTop 写由 virtua scroll 监听吸收，单一 owner 由唯一入口承载 | `scripts/check-scroll-follow.mjs`（检查 1/2/3）；MessageStream wire 测试 + `_virtua-mock-helper.ts`；STANDARDS §3.2 | MessageStream.vue 载体注记 |
 
 ## §2 动画与 GPU 规则（裁决明确，防线为静态断言抽查）
 

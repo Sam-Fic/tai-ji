@@ -104,6 +104,9 @@ const SCRIPTS_GUARD_FILES = [
   'scripts/__tests__/test-file-patterns.test.mjs',
   // strip-comments walker 逐字节等价锁单测（scripts/lib/strip-comments.mjs 单源收编；ci.yml scripts guards run 行需同步追加本文件）
   'scripts/__tests__/strip-comments.test.mjs',
+  // test-related 派发脚本纯函数单测（realtime-file-refresh 线交付：路径→包归属/分组/fs-pool 读取/输出摘要；
+  // ci.yml scripts guards run 行需同步追加本文件）
+  'scripts/__tests__/test-related.test.mjs',
 ]
 
 /**

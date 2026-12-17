@@ -1349,7 +1349,8 @@ beforeEach(() => {
       ctxModel,
     );
     expect(r.model).toBe(ctxModel);
-    expect(r.thinkingLevel).toBeUndefined();
+    // 缺省推导 = 模型最高可用档；ctxModel 非 reasoning → pi 支持集恒 ["off"]
+    expect(r.thinkingLevel).toBe("off");
   });
 
   it("L3: ctxModel used even when registry is empty (no lookup needed)", () => {
@@ -1439,12 +1440,13 @@ beforeEach(() => {
       id: "limited-model",
       provider: "lp",
       reasoning: true,
-      thinkingLevelMap: { low: 1, medium: 2 }, // pi 语义：off..medium 支持，xhigh 需显式声明
+      thinkingLevelMap: { low: 1, medium: 2 }, // pi 语义：off..high 缺席即支持，仅显式 null 排除；xhigh/max 需显式声明
     });
     const reg = makeRegistry([m]);
     const r = resolveModel(undefined, reg, { model: "lp/limited-model", thinkingLevel: "xhigh" });
-    // 2026-12 四象限：档位不可用 → 该模型最高可用档（同模型内换档；模型本身错误仍抛错），并留 warn
-    expect(r.thinkingLevel).toBe("medium");
+    // 2026-12 四象限：档位不可用 → 该模型最高可用档（同模型内换档；模型本身错误仍抛错），并留 warn。
+    // xhigh 不可用（map 未声明），但 high 缺席即支持 → 最高可用档 = high
+    expect(r.thinkingLevel).toBe("high");
     expect(loggerMock.warn).toHaveBeenCalledWith(expect.stringContaining("not available for model"));
   });
 
@@ -1462,7 +1464,7 @@ beforeEach(() => {
       undefined,
       ctxModel,
     );
-    expect(r.thinkingLevel).toBe("medium");
+    expect(r.thinkingLevel).toBe("high");
   });
 
   it("paramOverride.thinkingLevel（无 model）+ agentConfig.model → 显式档位不被丢弃，按该模型裁决", () => {
@@ -1491,18 +1493,21 @@ beforeEach(() => {
     expect(ok.thinkingLevel).toBe("low");
   });
 
-  it("override path: returns undefined when model.reasoning === false", () => {
+  it("override path: non-reasoning model → clamped to off (pi support set is [off])", () => {
     const m = makeModel({ id: "non-reasoning", provider: "nr", reasoning: false });
     const reg = makeRegistry([m]);
     const r = resolveModel(undefined, reg, { model: "nr/non-reasoning", thinkingLevel: "high" });
-    expect(r.thinkingLevel).toBeUndefined();
+    // 非 reasoning 模型可用集恒 ["off"]：显式请求档位不可用 → 钳到 off（2026-12 统一裁决，不返回 undefined）
+    expect(r.thinkingLevel).toBe("off");
+    expect(loggerMock.warn).toHaveBeenCalledWith(expect.stringContaining("not available for model"));
   });
 
-  it("ctxModel path: thinkingLevel from paramOverride.thinkingLevel (pass-through, no clamp)", () => {
+  it("ctxModel path: bare paramOverride.thinkingLevel (no explicit model source) → throw（四象限守卫）", () => {
     const reg = makeRegistry([]);
-    const r = resolveModel(undefined, reg, { thinkingLevel: "high" }, ctxModel);
-    // ctxModel reasoning=false，但 ctxModel 路径不 clamp（主 agent model 直接透传）
-    expect(r.thinkingLevel).toBe("high");
+    // 仅 thinking 失败守卫：ctxModel 不算显式模型来源（无法判定该档位属于哪个模型）→ 退回调用方自纠
+    expect(() =>
+      resolveModel(undefined, reg, { thinkingLevel: "high" }, ctxModel),
+    ).toThrowError(/requires an explicit model/);
   });
 
   it("ctxModel path: thinkingLevel from agentConfig.thinkingLevel when no paramOverride", () => {
@@ -1513,14 +1518,15 @@ beforeEach(() => {
       undefined,
       ctxModel,
     );
-    expect(r.thinkingLevel).toBe("medium");
+    // ctxModel reasoning=false → medium 不在可用集 → 钳到 off
+    expect(r.thinkingLevel).toBe("off");
   });
 
-  it("ctxModel path: thinkingLevel undefined when no override and ctxModel non-reasoning", () => {
+  it("ctxModel path: no override + ctxModel non-reasoning → defaults to off", () => {
     const reg = makeRegistry([]);
-    // ctxModel（makeModel 默认 reasoning=false）无 override → 非 reasoning 不支持 thinking
+    // ctxModel（makeModel 默认 reasoning=false）无 override → 缺省推导 = 最高可用档 = off
     const r = resolveModel(undefined, reg, undefined, ctxModel);
-    expect(r.thinkingLevel).toBeUndefined();
+    expect(r.thinkingLevel).toBe("off");
   });
 
   // ── 默认 thinking 兜底：无显式指定时用「模型最高可用档」（不落 pi 默认 medium）──
@@ -1539,12 +1545,12 @@ beforeEach(() => {
     expect(r.thinkingLevel).toBe("max");
   });
 
-  it("ctxModel path: no override + reasoning model without map → xhigh (pi-legal ceiling)", () => {
+  it("ctxModel path: no override + reasoning model without map → high (xhigh/max need explicit map)", () => {
     const reg = makeRegistry([]);
-    // 无 map 时不能用 "max"——pi 侧 model:"max" 后缀非法会导致 model 解析失败
+    // pi 语义：reasoning 无 map → off..high 缺席即支持；xhigh/max 必须由 map 显式声明
     const m = makeModel({ id: "r-nomap", provider: "rm", reasoning: true });
     const r = resolveModel(undefined, reg, undefined, m);
-    expect(r.thinkingLevel).toBe("xhigh");
+    expect(r.thinkingLevel).toBe("high");
   });
 
   it("override path: no thinkingLevel param → defaults to model's highest mapped level", () => {
@@ -1568,8 +1574,8 @@ beforeEach(() => {
     });
     const reg = makeRegistry([m]);
     const r = resolveModel(undefined, reg, { model: "dl/default-limited" });
-    // 缺省（未显式请求档位）→ 收敛到最高可用档，不抛错
-    expect(r.thinkingLevel).toBe("medium");
+    // 缺省（未显式请求档位）→ 收敛到最高可用档（map={low,medium} 的可用集含 high——缺席即支持），不抛错
+    expect(r.thinkingLevel).toBe("high");
     // 缺省推导留痕（可追溯「为什么跑这个档」）
     expect(loggerMock.debug).toHaveBeenCalledWith(
       expect.stringContaining("no explicit thinkingLevel for model 'default-limited'"),
