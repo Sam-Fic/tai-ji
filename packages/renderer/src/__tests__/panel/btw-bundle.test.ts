@@ -69,9 +69,18 @@ vi.mock('@/components/panel/MessageStream.vue', async () => {
   const { defineComponent: dc, h: hs } = await import('vue')
   return { default: dc({ name: 'MessageStream', setup: () => () => hs('div') }) }
 })
+const composerFocusSpy = vi.hoisted(() => vi.fn())
 vi.mock('@/components/panel/Composer.vue', async () => {
   const { defineComponent: dc, h: hs } = await import('vue')
-  return { default: dc({ name: 'Composer', setup: () => () => hs('div') }) }
+  return {
+    default: dc({
+      name: 'Composer',
+      setup(_props, { expose }) {
+        expose({ focusInput: composerFocusSpy })
+        return () => hs('div')
+      },
+    }),
+  }
 })
 
 // ── [btw-panel 节单侧] [W2 缺陷修复] 线视图激活的两个入口 mock（断言锚点）────────
@@ -193,8 +202,30 @@ describe('BtwPanel 首屏冒烟与线列表（观察者 + 使用者）', () => {
     expect(empty.exists()).toBe(true)
     expect(empty.text()).toContain('还没有旁路线') // 说明句（空态三要素之一）
     expect(wrapper.find('[data-testid="btw-new-thread"]').exists()).toBe(false) // 头行已删：空态下无线列表右簇钮
+    expect(empty.text()).toContain('点「新建提问」') // 空态指引（标题 + 说明两行）
     expect(empty.find('[data-testid="btw-empty-new"]').exists()).toBe(true) // Primary 入口
     expect(wrapper.find('[data-testid="btw-thread-list"]').exists()).toBe(false) // 无线不渲染列表
+    expect(wrapper.find('[data-testid="btw-composer"]').exists()).toBe(false) // 无线程空态隐藏 composer（负向）
+  })
+
+  it('新建线程：追加并激活、聚焦输入框、toast「已新建旁路线 btw-N」', async () => {
+    apiMock.list.mockResolvedValue(btwLineGroups({ id: 'pi-1' }, { id: 'pi-2' }))
+    apiMock.create.mockResolvedValue({ sessionId: 'pi-9', mainSid: MAIN_A, forkState: 'full' })
+    const wrapper = mountPanel(MAIN_A)
+    await settle(wrapper)
+    composerFocusSpy.mockClear()
+
+    await wrapper.find('[data-testid="btw-new-thread"]').trigger('click')
+    await settle(wrapper)
+
+    const chip = wrapper.find('[data-testid="btw-thread-chip"][data-session-id="pi-9"]')
+    expect(chip.exists()).toBe(true)
+    expect(chip.text()).toContain('btw-3')
+    expect(chip.attributes('aria-selected')).toBe('true')
+    expect(wrapper.find('[data-testid="btw-stream"]').attributes('session-id')).toBe('pi-9')
+    expect(composerFocusSpy).toHaveBeenCalledTimes(1)
+    const { toasts } = useToast()
+    expect(toasts.value.at(-1)?.message).toBe('已新建旁路线 btw-3')
   })
 
   it('线列表渲染 chip + 右簇新建钮恒在可视区 + 自动选中最新线 + MessageStream/Composer 装配侧（D7②）', async () => {
@@ -304,6 +335,7 @@ describe('BtwPanel 新建线与 fork pill 三态（D3 口径）', () => {
     const pill = wrapper.find('[data-testid="btw-fork-pill"]')
     expect(pill.exists()).toBe(true)
     expect(pill.text()).toContain(copy)
+    expect(pill.find('span').classes()).toEqual(expect.arrayContaining(['rounded-full', 'bg-surface-hover']))
     // 新线入列表 + 会话区切到新线（create reply 即选中与 pill 的唯一数据源）
     expect(wrapper.find('[data-testid="btw-thread-chip"][data-session-id="pi-9"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="btw-stream"]').attributes('session-id')).toBe('pi-9')

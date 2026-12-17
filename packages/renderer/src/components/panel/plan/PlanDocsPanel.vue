@@ -1,3 +1,4 @@
+<!-- split-justified: 计划产物面板域（二级文档 tab + meta 行 + 划选评论 + file.read 加载与失效重读编排，同一文档展示上下文） -->
 <template>
   <!--
     计划产物文档面板（plan 模式重设计 u1-docs-panel，设计 §3.1 步骤 3-5 / G2 后半 + G3；
@@ -85,31 +86,37 @@
         />
       </template>
     </ItabStrip>
-    <!-- meta 行（demo doc-meta 形态）：来源技能 / 版本 / 路径；修订中提示 -->
+    <!-- meta 行（替代原 phead，不重复文件名 / 版本标题）：来源 chip accent + 绝对路径（mono 12 截断）+ 修订中 chip warn + 复制路径钮 -->
     <div
       v-if="selectedDoc"
       data-testid="plan-docs-meta"
-      class="flex shrink-0 flex-wrap items-center gap-2 px-4 pt-2.5"
+      class="flex shrink-0 items-center gap-2 overflow-hidden whitespace-nowrap px-[var(--panel-pad)] pb-1 pt-2 font-mono text-[length:var(--text-xs)] text-neutral-mid"
     >
       <span
         v-if="!selectedDoc.degraded && selectedDoc.sourceSkill"
         data-testid="plan-docs-meta-skill"
-        class="rounded-full bg-info-soft px-2 py-0.5 font-mono text-[length:var(--text-3xs)] text-info"
+        class="inline-flex shrink-0 items-center rounded-full bg-accent-soft px-2 py-0.5 font-mono text-[length:var(--text-2xs)] text-accent"
       >{{ t('plan.docs.sourceLabel') }} · {{ selectedDoc.sourceSkill }}</span>
       <span
-        v-if="!selectedDoc.degraded"
-        data-testid="plan-docs-meta-version"
-        class="rounded-full bg-surface-hover px-2 py-0.5 font-mono text-[length:var(--text-3xs)] text-neutral-mid"
-      >v{{ selectedDoc.version }}</span>
-      <span
-        class="min-w-0 truncate font-mono text-[length:var(--text-3xs)] text-neutral-dim"
+        data-testid="plan-docs-meta-path"
+        class="min-w-0 flex-1 truncate font-mono text-[length:var(--text-xs)]"
         :title="selectedDoc.absPath"
       >{{ selectedDoc.absPath }}</span>
       <span
         v-if="revising"
         data-testid="plan-docs-meta-revising"
-        class="rounded-full bg-warn-soft px-2 py-0.5 text-[length:var(--text-3xs)] text-warn"
+        class="inline-flex shrink-0 items-center rounded-full bg-warn-soft px-2 py-0.5 text-[length:var(--text-2xs)] text-warn"
       >{{ t('plan.docs.revisingBadge') }}</span>
+      <Button
+        variant="ghost"
+        data-testid="plan-docs-meta-copy-path"
+        class="h-[var(--ctl-h-sm)] w-[var(--ctl-h-sm)] shrink-0 rounded-[var(--radius-sm)] p-0"
+        :title="t('plan.docs.copyPath')"
+        @click="copyPath"
+      >
+        <Check v-if="copied === 'path'" class="size-3.5 text-accent" />
+        <Copy v-else class="size-3.5 text-neutral-dim" />
+      </Button>
     </div>
     <!-- 正文滚动区（划选评论目标 = 文档内容区 docContentEl；草稿列表区在其外，
          划选草稿引文不触发评论浮条——D13⑪） -->
@@ -213,7 +220,7 @@
  */
 import { computed, nextTick, onMounted, onScopeDispose, provide, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { FileText, Loader2, X } from '@lucide/vue'
+import { Check, Copy, FileText, Loader2, X } from '@lucide/vue'
 import { Button, MarkdownRenderer, ChatViewDepsKey } from '@taiji/ui'
 import type { PlanDocMeta } from '@taiji/shared'
 import { useChatViewDeps } from '@/composables/panel/useChatViewDeps'
@@ -223,6 +230,7 @@ import { useChatStore } from '@/stores/chat'
 import { usePlanStore, resolvePlanLifecycleState } from '@/stores/plan-store'
 import { useSessionStore } from '@/stores/session'
 import { usePlanState } from '@/composables/use-plan-sync'
+import { useCopy } from '@/composables/useCopy'
 import { useSessionEvents } from '@/composables/features/chat/useSessionEvents'
 import { registerVisibleFace } from '@/composables/features/file-tree/refresh-visible-faces'
 import { resolvePreviewPath } from '@/lib/path-utils'
@@ -235,6 +243,7 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
+const { copied, copy } = useCopy()
 
 // MarkdownRenderer 经 ChatViewDepsKey inject 壳层依赖；面板在 DrawerPanel 作用域内
 // （MessageStream provide 之外），须自行 provide——CommandDocPanel:143 同范式
@@ -313,6 +322,12 @@ const selectedDoc = computed<DocTabItem | null>(
 )
 /** 二级 tab 统一载体条目（key = absPath；计划文档无关闭叉） */
 const planItabItems = computed(() => docItems.value.map((doc) => ({ key: doc.absPath, title: doc.fileName, closable: false })))
+
+/** 复制当前文档绝对路径（meta 行复制钮，复用 useCopy 反馈态） */
+function copyPath(): void {
+  const doc = selectedDoc.value
+  if (doc) copy(doc.absPath, 'path')
+}
 
 // ── 正文加载（file.read + E2 占位）──
 /** 文档内容区容器 = 划选评论目标（D13⑪：草稿列表区不在 target 内，划选引文不弹浮条） */

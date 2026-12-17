@@ -20,7 +20,8 @@ export default {
     newThread: '新建提问',
     creating: '正在创建…',
     // 线列表空态（空态三要素的说明句；入口 = 新建提问按钮）
-    emptyList: '还没有旁路线。点「新建提问」，带着主对话当前进度开问。',
+    emptyList: '点「新建提问」，带着主对话当前进度开问。',
+    createdToast: '已新建旁路线 {label}',
     // 内联错误条（P2 降级：可见失败 + 可重试，不拖垮面板）
     loadFailed: '线列表加载失败',
     createFailed: '创建旁路线失败',

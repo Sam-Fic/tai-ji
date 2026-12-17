@@ -155,6 +155,36 @@ describe('PlanDocsPanel L2 文档 tab 渲染', () => {
     expect(wrapper.find('[data-testid="plan-docs-meta-skill"]').exists()).toBe(false)
   })
 
+  it('meta 行（F24）：来源 chip accent + 绝对路径截断（title 全路径）+ 修订中 chip warn + 复制路径钮 28px；切 tab 重渲染 meta', async () => {
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
+    const wrapper = await mountPanel(viewOf({ state: 'revising' }))
+    const meta = wrapper.find('[data-testid="plan-docs-meta"]')
+    expect(meta.exists()).toBe(true)
+    const skill = wrapper.find('[data-testid="plan-docs-meta-skill"]')
+    expect(skill.text()).toContain('来源 · tech-design')
+    expect(skill.classes()).toEqual(expect.arrayContaining(['bg-accent-soft', 'text-accent']))
+    const pathEl = wrapper.find('[data-testid="plan-docs-meta-path"]')
+    expect(pathEl.text()).toBe(DOCS[0]!.absPath)
+    expect(pathEl.attributes('title')).toBe(DOCS[0]!.absPath)
+    expect(pathEl.classes()).toEqual(expect.arrayContaining(['truncate', 'font-mono']))
+    expect(wrapper.find('[data-testid="plan-docs-meta-revising"]').classes()).toEqual(
+      expect.arrayContaining(['bg-warn-soft', 'text-warn']),
+    )
+    const copyBtn = wrapper.find('[data-testid="plan-docs-meta-copy-path"]')
+    expect(copyBtn.classes()).toEqual(expect.arrayContaining(['h-[var(--ctl-h-sm)]', 'w-[var(--ctl-h-sm)]']))
+    await copyBtn.trigger('click')
+    expect(writeText).toHaveBeenCalledWith(DOCS[0]!.absPath)
+
+    // 切 tab：meta 行同步新文档
+    const tabs = wrapper.findAll('[data-testid="plan-docs-tab"]')
+    await tabs[1]!.trigger('click')
+    await flushAsync()
+    expect(wrapper.find('[data-testid="plan-docs-meta-path"]').text()).toBe(DOCS[1]!.absPath)
+    expect(wrapper.find('[data-testid="plan-docs-meta-skill"]').text()).toContain('dev-flow')
+    writeText.mockRestore()
+    wrapper.unmount()
+  })
+
   it('超长 fileName ellipsis 截断（demo 形态）：fileName span 带 truncate（text-ellipsis）类', async () => {
     const wrapper = await mountPanel(viewOf())
     const fn = wrapper.find('[data-testid="plan-docs-tab"] span')

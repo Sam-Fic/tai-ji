@@ -74,6 +74,7 @@ export default {
     // Docs panel (plan-mode redesign u1-docs-panel: L2 doc tabs + meta + body)
     sourceLabel: 'Source',
     revisingBadge: 'Revising',
+    copyPath: 'Copy document path',
     // E2: registered doc file missing (file.read failed) → error placeholder + re-produce hint, entry kept
     notFound: 'Document not found or deleted',
     notFoundHint: 'The file may have been moved or deleted. Ask the agent to re-produce it, or mention it in the conversation',

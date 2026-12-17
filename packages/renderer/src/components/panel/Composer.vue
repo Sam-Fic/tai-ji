@@ -641,4 +641,7 @@ async function onSendClick(): Promise<void> {
 // 共享装配器（user-bubble-edit-composer）：底部 composer 与消息流内用户气泡编辑框
 // （简化版 composer）复用同一 ComposerInput，deps 实现单点在此，防两份 renderIcon 漂移。
 provideComposerInputDeps()
+
+/** 外部编排入口（如 BtwPanel 新建线程后聚焦输入框）经模板 ref 调用 */
+defineExpose({ focusInput: () => inputRef.value?.focus() })
 </script>

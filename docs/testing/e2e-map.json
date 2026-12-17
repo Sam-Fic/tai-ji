@@ -8320,6 +8320,14 @@
         {
           "kind": "probe",
           "ref": "scripts/drawer-restyle/probe-subagent-trace.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-task-panels.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-composer-static.mjs"
         }
       ],
       "trigger": "on-diff",

@@ -1,3 +1,4 @@
+<!-- split-justified: 后台命令面板单一语义域（phead/kv/输出终端卡展示 + 事件驱动输出 tail + 两段式终止，同一任务详情上下文） -->
 <!--
   BackgroundTaskDetailPanel —— drawer bashTask tab：后台命令详情（G2/G3 交互闭环）。
 
@@ -27,128 +28,194 @@
 -->
 <template>
   <div v-if="displayEntry" class="flex h-full min-h-0 flex-col" data-testid="bash-task-detail">
-    <!-- 命令全文（可复制，§3.1 终态「命令全文（可复制）」） -->
-    <div class="flex shrink-0 items-start gap-1.5 border-b border-hairline px-3 py-2">
-      <SquareTerminal class="mt-0.5 size-3.5 shrink-0 text-neutral-dim" />
-      <code
-        class="min-w-0 flex-1 break-all font-mono text-xs text-neutral-fg"
-        data-testid="bash-task-command"
-      >{{ displayEntry.command }}</code>
-      <Button
-        variant="ghost"
-        size="icon"
-        class="size-6 shrink-0 text-neutral-dim hover:text-neutral-fg"
-        :title="copied === 'command' ? t('panel.sideDrawer.bashTaskCopied') : t('panel.sideDrawer.bashTaskCopyCommand')"
-        data-testid="bash-task-copy"
-        @click="copyCommand"
-      >
-        <Check v-if="copied === 'command'" class="size-3" />
-        <Copy v-else class="size-3" />
-      </Button>
-    </div>
-
-    <!-- 元信息行：taskId · pid · 开始 · 已运行/时长 · exit · reason（色点与列表 icon 同源 SSOT） -->
+    <!-- phead：状态 pill（运行中 accent 软底 + 脉冲点 / 已结束 surface-hover + 灰点）+ 任务 ID（mono 12）。
+         不重复「后台命令」标题（一级/二级 tab 已展示）。 -->
     <div
-      class="flex shrink-0 items-center gap-1.5 border-b border-hairline px-3 py-1.5 font-mono text-[length:var(--text-3xs)] text-neutral-dim"
-      data-testid="bash-task-meta"
+      class="flex h-[var(--panel-head-h)] shrink-0 items-center gap-2 border-b border-hairline px-[var(--panel-pad)]"
+      data-testid="bash-task-phead"
     >
+      <SquareTerminal class="size-4 shrink-0 text-neutral-dim" :stroke-width="1.6" />
       <span
-        class="size-1.5 shrink-0 rounded-full"
-        :class="statusDotClass"
-        data-testid="bash-task-status-dot"
-      />
-      <span class="min-w-0 truncate" data-testid="bash-task-meta-taskid">{{ displayEntry.taskId }}</span>
-      <span class="shrink-0" data-testid="bash-task-meta-pid">pid {{ displayEntry.pid }}</span>
-      <span class="shrink-0" data-testid="bash-task-meta-started">
-        {{ t('panel.sideDrawer.bashTaskStartedAt', { time: formatClock(displayEntry.startedAt) }) }}
+        class="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2 text-[length:var(--text-xs)] [font-weight:var(--fw-mid)]"
+        :class="isRunning ? 'bg-accent-soft text-accent' : 'bg-surface-hover text-neutral-mid'"
+        data-testid="bash-task-status-pill"
+      >
+        <span
+          class="size-1.5 shrink-0 rounded-full"
+          :class="isRunning ? 'animate-pulse-dot bg-accent' : 'bg-neutral-dim'"
+          data-testid="bash-task-status-dot"
+        />
+        {{ isRunning ? t('panel.sideDrawer.bashTaskStatusRunning') : t('panel.sideDrawer.bashTaskStatusEnded') }}
       </span>
-      <span class="shrink-0" data-testid="bash-task-meta-duration">{{ durationText }}</span>
       <span
-        v-if="displayEntry.exitCode !== undefined"
-        class="shrink-0"
-        data-testid="bash-task-meta-exit"
-      >{{ t('panel.sideDrawer.bashTaskExitCode', { code: displayEntry.exitCode ?? '—' }) }}</span>
-      <span v-if="reasonText" class="shrink-0" data-testid="bash-task-meta-reason">{{ reasonText }}</span>
+        class="min-w-0 truncate font-mono text-[length:var(--text-xs)] text-neutral-mid"
+        data-testid="bash-task-meta-taskid"
+      >{{ displayEntry.taskId }}</span>
     </div>
 
-    <!-- 全量输出文件路径（D5：截断时的全量输出口；条目契约 outputFile，可复制） -->
+    <!-- panel body：命令卡 / 2×3 元信息格 / 输出终端卡 / 底部状态行 -->
     <div
-      v-if="displayEntry?.outputFile"
-      class="flex shrink-0 items-center gap-1.5 border-b border-hairline px-3 py-1 font-mono text-[length:var(--text-3xs)] text-neutral-dim"
-      data-testid="bash-task-output-file-row"
+      class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-[var(--panel-pad)] py-[var(--panel-pad)]"
+      data-testid="bash-task-body"
     >
-      <FileText class="size-3 shrink-0" />
-      <span
-        class="min-w-0 flex-1 truncate"
-        :title="displayEntry.outputFile"
-        data-testid="bash-task-output-file"
-      >{{ displayEntry.outputFile }}</span>
-      <Button
-        variant="ghost"
-        size="icon"
-        class="size-5 shrink-0 text-neutral-dim hover:text-neutral-fg"
-        :title="copied === 'outputFile' ? t('panel.sideDrawer.bashTaskCopied') : t('panel.sideDrawer.bashTaskCopyOutputFile')"
-        data-testid="bash-task-copy-output-file"
-        @click="copyOutputFile"
-      >
-        <Check v-if="copied === 'outputFile'" class="size-3" />
-        <Copy v-else class="size-3" />
-      </Button>
-    </div>
-
-    <!-- 输出尾部（等宽滚动块，事件驱动跟随：outputChanged / updated 帧边沿重拉；lost = 输出文件已清理/丢失，§3.1 失败路径）。 -->
-    <div class="min-h-0 flex-1 overflow-auto px-3 pb-2">
-      <div class="h-2" aria-hidden="true"></div>
+      <!-- 命令卡：「命令」标题 + 复制按钮 + 等宽命令全文 -->
       <div
-        v-if="outputLost"
-        class="text-[length:var(--text-2xs)] text-neutral-dim"
-        data-testid="bash-task-output-unavailable"
-      >{{ t('panel.sideDrawer.bashTaskOutputUnavailable') }}</div>
-      <template v-else>
-        <!-- D5：协议 truncated 字段消费——超出字节窗口（默认 32KB）时提示仅显示尾部 -->
-        <div
-          v-if="outputTruncated"
-          class="pb-1 text-[length:var(--text-2xs)] text-neutral-dim"
-          data-testid="bash-task-output-truncated"
-        >{{ t('panel.sideDrawer.bashTaskOutputTruncated') }}</div>
-        <pre
-          v-if="outputText"
-          class="whitespace-pre-wrap break-all font-mono text-[length:var(--text-3xs)] leading-4 text-neutral-mid"
-          data-testid="bash-task-output"
-        >{{ outputText }}</pre>
-        <div
-          v-else-if="outputLoaded"
-          class="text-[length:var(--text-2xs)] text-neutral-dim"
-          data-testid="bash-task-output-empty"
-        >{{ t('panel.sideDrawer.bashTaskOutputEmpty') }}</div>
-      </template>
-    </div>
-
-    <!-- 两段式终止（仅 running；killing 已发令不重复发，终态无按钮——S6） -->
-    <div
-      v-if="canKill"
-      class="flex shrink-0 items-center justify-end border-t border-hairline px-3 py-2"
-    >
-      <Button
-        variant="ghost"
-        size="dense"
-        class="h-6 px-2 text-[length:var(--text-2xs)]"
-        :class="killArmed ? 'text-danger' : 'text-neutral-mid'"
-        :disabled="killing"
-        :data-armed="killArmed ? 'true' : undefined"
-        data-testid="bash-task-kill"
-        @click="onKillClick"
+        class="overflow-hidden rounded-[var(--radius)] border border-border bg-surface"
+        data-testid="bash-task-command-card"
       >
-        <Check v-if="killArmed" class="size-3" />
-        <X v-else class="size-3" />
-        {{ killArmed ? t('panel.sideDrawer.bashTaskKillConfirm') : t('panel.sideDrawer.bashTaskKill') }}
-      </Button>
+        <div class="flex min-h-[34px] items-center gap-2 border-b border-hairline pl-3 pr-1.5 text-[length:var(--text-xs)] text-neutral-mid">
+          <span class="shrink-0 [font-weight:var(--fw-mid)]">{{ t('panel.sideDrawer.bashTaskCommandTitle') }}</span>
+          <span class="flex-1" />
+          <Button
+            variant="ghost"
+            size="icon"
+            class="size-7 shrink-0 rounded-[var(--radius-sm)] p-0 text-neutral-dim hover:text-neutral-fg"
+            :title="copied === 'command' ? t('panel.sideDrawer.bashTaskCopied') : t('panel.sideDrawer.bashTaskCopyCommand')"
+            data-testid="bash-task-copy"
+            @click="copyCommand"
+          >
+            <Check v-if="copied === 'command'" class="size-3" />
+            <Copy v-else class="size-3" />
+          </Button>
+        </div>
+        <pre
+          class="m-0 whitespace-pre-wrap break-all px-3.5 py-3 font-mono text-[length:var(--text-xs)] leading-[1.7] text-neutral-fg"
+          data-testid="bash-task-command"
+        >{{ displayEntry.command }}</pre>
+      </div>
+
+      <!-- 2×3 kv-grid：进程 / 开始 / 时长 / 退出码 / 终止原因 / 输出范围 -->
+      <div
+        class="grid grid-cols-2 gap-px overflow-hidden rounded-[var(--radius)] border border-border bg-border"
+        data-testid="bash-task-kv-grid"
+      >
+        <div class="flex min-w-0 flex-col gap-0.5 bg-surface px-3 py-2">
+          <span class="text-[length:var(--text-xs)] text-neutral-mid">{{ t('panel.sideDrawer.bashTaskKVProcess') }}</span>
+          <span class="min-w-0 truncate font-mono text-[length:var(--text-xs)] text-neutral-fg" data-testid="bash-task-meta-pid">pid {{ displayEntry.pid }}</span>
+        </div>
+        <div class="flex min-w-0 flex-col gap-0.5 bg-surface px-3 py-2">
+          <span class="text-[length:var(--text-xs)] text-neutral-mid">{{ t('panel.sideDrawer.bashTaskKVStarted') }}</span>
+          <span class="min-w-0 truncate font-mono text-[length:var(--text-xs)] text-neutral-fg" data-testid="bash-task-meta-started">{{ formatClock(displayEntry.startedAt) }}</span>
+        </div>
+        <div class="flex min-w-0 flex-col gap-0.5 bg-surface px-3 py-2">
+          <span class="text-[length:var(--text-xs)] text-neutral-mid">{{ t('panel.sideDrawer.bashTaskKVDuration') }}</span>
+          <span class="min-w-0 truncate font-mono text-[length:var(--text-xs)] text-neutral-fg" data-testid="bash-task-meta-duration">{{ durationText }}</span>
+        </div>
+        <div class="flex min-w-0 flex-col gap-0.5 bg-surface px-3 py-2">
+          <span class="text-[length:var(--text-xs)] text-neutral-mid">{{ t('panel.sideDrawer.bashTaskKVExit') }}</span>
+          <span class="min-w-0 truncate font-mono text-[length:var(--text-xs)] text-neutral-fg" data-testid="bash-task-meta-exit">{{ exitCodeText }}</span>
+        </div>
+        <div class="flex min-w-0 flex-col gap-0.5 bg-surface px-3 py-2">
+          <span class="text-[length:var(--text-xs)] text-neutral-mid">{{ t('panel.sideDrawer.bashTaskKVReason') }}</span>
+          <span class="min-w-0 truncate font-mono text-[length:var(--text-xs)] text-neutral-fg" data-testid="bash-task-meta-reason">{{ reasonCellText }}</span>
+        </div>
+        <div class="flex min-w-0 flex-col gap-0.5 bg-surface px-3 py-2">
+          <span class="text-[length:var(--text-xs)] text-neutral-mid">{{ t('panel.sideDrawer.bashTaskKVOutput') }}</span>
+          <span class="min-w-0 truncate font-mono text-[length:var(--text-xs)] text-neutral-fg" data-testid="bash-task-output-scope">{{ outputScopeText }}</span>
+        </div>
+      </div>
+
+      <!-- 输出终端卡：卡头 + 截断提示 + 文件路径行 + 逐行着色输出（按文本节点渲染，剥 ANSI）；背景 --bg-stage -->
+      <div
+        class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--radius)] border border-border bg-[var(--bg-stage)]"
+        data-testid="bash-task-output-card"
+      >
+        <div class="flex min-h-[34px] items-center gap-2 border-b border-hairline bg-bg-input pl-3 pr-1.5 text-[length:var(--text-xs)] text-neutral-mid">
+          <span class="shrink-0 [font-weight:var(--fw-mid)]">{{ t('panel.sideDrawer.bashTaskOutputTitle') }}</span>
+          <span
+            v-if="outputTruncated"
+            class="min-w-0 truncate text-[length:var(--text-2xs)] text-neutral-dim"
+            data-testid="bash-task-output-truncated"
+          >{{ t('panel.sideDrawer.bashTaskOutputTruncated') }}</span>
+        </div>
+        <div
+          v-if="displayEntry?.outputFile"
+          class="flex items-center gap-2 border-b border-hairline py-1 pl-3 pr-1.5 font-mono text-[length:var(--text-xs)] text-neutral-mid"
+          data-testid="bash-task-output-file-row"
+        >
+          <FileText class="size-3 shrink-0" />
+          <span
+            class="min-w-0 flex-1 truncate"
+            :title="displayEntry.outputFile"
+            data-testid="bash-task-output-file"
+          >{{ displayEntry.outputFile }}</span>
+          <Button
+            variant="ghost"
+            size="icon"
+            class="size-7 shrink-0 rounded-[var(--radius-sm)] p-0 text-neutral-dim hover:text-neutral-fg"
+            :title="copied === 'outputFile' ? t('panel.sideDrawer.bashTaskCopied') : t('panel.sideDrawer.bashTaskCopyOutputFile')"
+            data-testid="bash-task-copy-output-file"
+            @click="copyOutputFile"
+          >
+            <Check v-if="copied === 'outputFile'" class="size-3" />
+            <Copy v-else class="size-3" />
+          </Button>
+        </div>
+        <!-- 输出尾部（事件驱动跟随：outputChanged / updated 帧边沿重拉；lost = 输出文件已清理/丢失） -->
+        <div class="min-h-0 flex-1 overflow-auto" data-testid="bash-task-output-scroll">
+          <div
+            v-if="outputLost"
+            class="px-3.5 py-3 text-[length:var(--text-2xs)] text-neutral-dim"
+            data-testid="bash-task-output-unavailable"
+          >{{ t('panel.sideDrawer.bashTaskOutputUnavailable') }}</div>
+          <template v-else>
+            <div
+              v-if="outputLines.length > 0"
+              class="overflow-x-auto px-3.5 py-3 font-mono text-[length:var(--text-xs)] leading-[1.75]"
+              data-testid="bash-task-output"
+              :aria-label="t('panel.sideDrawer.bashTaskOutputTitle')"
+            >
+              <div
+                v-for="(line, index) in outputLines"
+                :key="index"
+                class="min-h-[1.75em] whitespace-pre-wrap break-all"
+                :class="OUTPUT_LINE_TONE_CLASS[line.tone]"
+                data-testid="bash-task-output-line"
+              >{{ line.text || ' ' }}</div>
+            </div>
+            <div
+              v-else-if="outputLoaded"
+              class="px-3.5 py-3 text-[length:var(--text-2xs)] text-neutral-dim"
+              data-testid="bash-task-output-empty"
+            >{{ t('panel.sideDrawer.bashTaskOutputEmpty') }}</div>
+          </template>
+        </div>
+      </div>
+
+      <!-- 底部状态行：运行中（提示 + 两段式终止）/ 已结束（任务已结束 · 终止原因 + 耗时，按钮消失） -->
+      <div class="flex shrink-0 items-center justify-between gap-2" data-testid="bash-task-foot">
+        <span
+          class="min-w-0 truncate text-[length:var(--text-2xs)] text-neutral-dim"
+          data-testid="bash-task-foot-text"
+        >{{ footText }}</span>
+        <span
+          v-if="!isRunning"
+          class="shrink-0 font-mono text-[length:var(--text-2xs)] text-neutral-dim"
+          data-testid="bash-task-foot-duration"
+        >{{ durationText }}</span>
+        <Button
+          v-if="canKill"
+          ref="killBtnRef"
+          variant="ghost"
+          size="dense"
+          class="h-[var(--ctl-h-sm)] shrink-0 gap-1 rounded-[var(--radius-sm)] px-2 text-[length:var(--text-xs)]"
+          :class="killArmed ? 'border border-danger-soft bg-danger-soft text-danger' : 'text-neutral-mid'"
+          :disabled="killing"
+          :data-armed="killArmed ? 'true' : undefined"
+          data-testid="bash-task-kill"
+          @click="onKillClick"
+        >
+          <Check v-if="killArmed" class="size-3" />
+          <X v-else class="size-3" />
+          {{ killArmed ? t('panel.sideDrawer.bashTaskKillConfirm') : t('panel.sideDrawer.bashTaskKill') }}
+        </Button>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Check, Copy, FileText, SquareTerminal, X } from '@lucide/vue'
 import { Button } from '@taiji/ui'
@@ -157,8 +224,9 @@ import { useBashTaskSelection } from '@taiji/core/domain/drawer'
 import { createInflightDedup } from '@taiji/core/foundation/create-inflight-dedup'
 import { usePanelStore } from '@/stores/panel'
 import { useBackgroundTasks } from '@/composables/features/sidebar/useBackgroundTasks'
-import { backgroundTaskStatusIcon } from '@/lib/background-task-bucket'
 import type { BackgroundTaskEntry } from '@/lib/background-task-bucket'
+import { backgroundTaskOutputLines } from '@/lib/background-task-output'
+import type { BackgroundTaskOutputTone } from '@/lib/background-task-output'
 import { formatClockDuration } from '@/lib/duration-format'
 import * as backgroundTaskApi from '@taiji/core/transport/api/domains/background-task'
 import { useToast } from '@/composables/useToast'
@@ -201,6 +269,8 @@ const displayEntry = computed<BackgroundTaskEntry | null>(() => entry.value ?? e
 // ── 输出尾部（D7）──
 
 const outputText = ref('')
+/** 输出逐行展示（剥 ANSI + 按行分档；模板按文本节点渲染，不经 innerHTML） */
+const outputLines = computed(() => backgroundTaskOutputLines(outputText.value))
 const outputLost = ref(false)
 const outputLoaded = ref(false)
 /** D5：回执 truncated 字段（超出字节窗口，默认 32KB）——输出区顶部条件提示 */
@@ -331,23 +401,22 @@ onBeforeUnmount(() => {
   }
 })
 
-// ── 元信息派生（状态色点与列表 icon 同源 bucket SSOT，D10① 禁二次判定）──
+// ── 元信息派生（状态 / 时长 / 退出码 / 终止原因 / 输出范围）──
 
-/** tone → 色点 class（字面量映射：Tailwind JIT 静态扫描，禁模板字符串拼接 class） */
-const TONE_DOT_CLASS = {
-  accent: 'bg-accent',
-  warn: 'bg-warn',
-  info: 'bg-info',
-  dim: 'bg-neutral-dim',
-  success: 'bg-success',
-  danger: 'bg-danger',
-} as const
+/** 输出行 tone → 着色 class（字面量映射：Tailwind JIT 静态扫描，禁模板字符串拼接 class） */
+const OUTPUT_LINE_TONE_CLASS: Record<BackgroundTaskOutputTone, string> = {
+  plain: 'text-neutral-fg-2',
+  ok: 'text-success',
+  err: 'text-danger',
+  cmd: 'text-accent',
+  dim: 'text-neutral-dim',
+  sum: 'text-neutral-fg [font-weight:var(--fw-mid)]',
+}
 
-const statusDotClass = computed(() => {
-  const value = displayEntry.value
-  if (!value) return ''
-  return TONE_DOT_CLASS[backgroundTaskStatusIcon(value).tone]
-})
+/** 运行中（含 killing 活跃瞬态）：phead 状态 pill 与时长语义分界 */
+const isRunning = computed(
+  () => displayEntry.value !== null && isActiveBackgroundTaskState(displayEntry.value.state),
+)
 
 const REASON_KEYS = {
   natural: 'panel.sideDrawer.bashTaskReasonNatural',
@@ -360,11 +429,9 @@ const REASON_KEYS = {
 const durationText = computed(() => {
   const value = displayEntry.value
   if (!value) return ''
-  if (isActiveBackgroundTaskState(value.state)) {
-    return t('panel.sideDrawer.bashTaskRunningFor', { duration: formatClockDuration(now.value - value.startedAt, { padHours: true }) })
-  }
+  if (isRunning.value) return formatClockDuration(now.value - value.startedAt, { padHours: true })
   const ms = value.durationMs ?? (value.endedAt !== undefined ? value.endedAt - value.startedAt : 0)
-  return t('panel.sideDrawer.bashTaskDuration', { duration: formatClockDuration(ms, { padHours: true }) })
+  return formatClockDuration(ms, { padHours: true })
 })
 
 /** reason 文案（仅终态；orphaned 契约缺省 reason，按状态单独承载） */
@@ -374,6 +441,36 @@ const reasonText = computed(() => {
   if (value.state === 'orphaned') return t(REASON_KEYS.orphaned)
   if (value.state !== 'exited' || value.reason === undefined) return ''
   return t(REASON_KEYS[value.reason])
+})
+
+/** 退出码文本（runtime 契约：signal 终止 exitCode=null → 显示 —；运行中缺省同样显示 —） */
+const exitCodeText = computed(() => {
+  const value = displayEntry.value
+  if (!value || value.exitCode === undefined) return '—'
+  return t('panel.sideDrawer.bashTaskExitCode', { code: value.exitCode ?? '—' })
+})
+
+/** 终止原因单元格（缺失显示 —） */
+const reasonCellText = computed(() => reasonText.value || '—')
+
+/** 输出范围（截断回执 → 仅显示尾部，否则全量） */
+const outputScopeText = computed(() =>
+  outputTruncated.value
+    ? t('panel.sideDrawer.bashTaskOutputTailOnly')
+    : t('panel.sideDrawer.bashTaskOutputFull'),
+)
+
+/** 底部状态行文本：运行中提示 / 已结束「任务已结束 · 终止原因」 */
+const footText = computed(() => {
+  const value = displayEntry.value
+  if (!value) return ''
+  if (isRunning.value) {
+    return killArmed.value
+      ? t('panel.sideDrawer.bashTaskFootConfirmHint')
+      : t('panel.sideDrawer.bashTaskFootFollow')
+  }
+  const reason = reasonText.value || t('panel.sideDrawer.bashTaskReasonNatural')
+  return t('panel.sideDrawer.bashTaskFootEnded', { reason })
 })
 
 /** 时分秒补零宽度（HH:MM:SS 定宽） */
@@ -387,6 +484,9 @@ function formatClock(ts: number): string {
 }
 
 // ── 两段式终止（D10④ drawer 内同款：第一次点击确认态，再点发 kill）──
+
+/** 终止确认按钮引用（首点 armed 后聚焦确认按钮） */
+const killBtnRef = ref<{ $el?: HTMLElement } | null>(null)
 
 function copyCommand(): void {
   const value = displayEntry.value
@@ -404,15 +504,18 @@ async function onKillClick(): Promise<void> {
   if (!value || killing.value) return
   if (!killArmed.value) {
     killArmed.value = true
+    await nextTick()
+    killBtnRef.value?.$el?.focus()
     return
   }
   killing.value = true
   try {
     const reply = await backgroundTaskApi.kill(value.sessionId, value.taskId)
-    // D6 分支④⑤ toast（文案 key 由 u-i18n-docs 落地）；killed = 发令成功，列表经 killing
-    // 即时广播翻转，设计未定义成功文案，不造词
+    // D6 分支④⑤ toast；killed = 发令成功 → info toast「已终止后台命令」（结束态展示以分区条目回执为准）
     if (reply.reason === 'already-exited') {
       toast.info(t('panel.sideDrawer.bashTaskAlreadyExited'))
+    } else if (reply.killed) {
+      toast.info(t('panel.sideDrawer.bashTaskKilledToast'))
     } else if (reply.reason === 'identity-unverifiable') {
       toast.warning(t('panel.sideDrawer.bashTaskIdentityUnverifiable'))
     } else if (reply.reason === 'registry-write-failed') {

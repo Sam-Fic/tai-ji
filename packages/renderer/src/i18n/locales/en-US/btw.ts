@@ -21,7 +21,8 @@ export default {
     newThread: 'New question',
     creating: 'Creating…',
     // thread-list empty state (explanation line of the empty-state triad; entry = New question)
-    emptyList: 'No side threads yet. "New question" forks the current main-conversation progress.',
+    emptyList: 'Click "New question" to ask alongside the current main-conversation progress.',
+    createdToast: 'Created side thread {label}',
     // inline error strips (P2 degradation: visible failure + retry, never drags down the panel)
     loadFailed: 'Failed to load thread list',
     createFailed: 'Failed to create a side thread',
