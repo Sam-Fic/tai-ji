@@ -123,6 +123,52 @@ async function expandAndRead() {
   return readToolRow(page)
 }
 
+const PARSE_FAILED = Symbol('parse-failed')
+
+/** 解析 WS 帧（JSON）；解析失败返回 PARSE_FAILED（与既有 catch-return 同口径）。 */
+function parseFrame(data) {
+  try {
+    return JSON.parse(data.toString())
+  } catch {
+    return PARSE_FAILED
+  }
+}
+
+/** 助手持久化确认两形态：entry_appended（无配对直传）与配对后的 message_end+ordinal
+ *（尾读器把 live message_end 与文件行配对后回填 ordinal/entryId/entry）。 */
+function isConfirmedAssistantFrame(m, sessionId) {
+  const isEntryAppended = m.type === 'message.entry_appended'
+  const isPairedEnd = m.type === 'message.message_end' && typeof m.payload?.ordinal === 'number'
+  if (!isEntryAppended && !isPairedEnd) return false
+  return m.payload?.sessionId === sessionId && m.payload?.entry?.message?.role === 'assistant'
+}
+
+/**
+ * toolResult 消息体（tool_call_end 实时帧与 message_end/entry_appended 均为 entry 形态）：
+ * 断言 runtime 透传链在 live 帧上携带数值型 durationMs（pi 权威耗时）。
+ * tool_call_end 的候选即 payload.entry.message，两种形态归结为同一判定。
+ */
+function toolResultBodyOf(m) {
+  const body = m.payload?.entry?.message
+  return body?.role === 'toolResult' ? body : undefined
+}
+
+/** 单帧处理：类型计数 / 回合终态 / 持久化确认 / toolResult 体收集；返回是否已收齐终态。 */
+function handleStreamFrame(m, ctx) {
+  if (m?.type) ctx.frameCounts[m.type] = (ctx.frameCounts[m.type] ?? 0) + 1
+  if (ctx.state.ended === null && m.type === 'message.complete' && m.payload?.sessionId === ctx.sessionId) {
+    ctx.state.ended = m
+  }
+  if (ctx.state.assistantConfirmed === null && isConfirmedAssistantFrame(m, ctx.sessionId)) {
+    ctx.state.assistantConfirmed = m
+  }
+  const toolBody = toolResultBodyOf(m)
+  if (toolBody !== undefined) {
+    ctx.toolResultBodies.push(toolBody)
+  }
+  return ctx.state.ended !== null && ctx.state.assistantConfirmed !== null
+}
+
 try {
   // ── 会话 B（第二会话，切走目标）──────────────────────────────────────────
   const bId = `bdl-${Date.now()}`
@@ -132,44 +178,17 @@ try {
   await page.locator(`.session-item[data-session-id="${sessionB}"]`).waitFor({ state: 'visible', timeout: 20_000 })
 
   // ── 回合终态 / 持久化确认 / toolResult 帧监听（发送前挂载；带类型计数供归因）──
-  let ended = null
-  let assistantConfirmed = null
+  const streamState = { ended: null, assistantConfirmed: null }
   const toolResultBodies = []
   const frameCounts = {}
+  const streamCtx = { sessionId, frameCounts, toolResultBodies, state: streamState }
   const donePromise = new Promise((resolve) => {
     const onMessage = (data) => {
-      let m
-      try {
-        m = JSON.parse(data.toString())
-      } catch {
-        return
-      }
-      if (m?.type) frameCounts[m.type] = (frameCounts[m.type] ?? 0) + 1
-      if (!ended && m.type === 'message.complete' && m.payload?.sessionId === sessionId) {
-        ended = m
-      }
-      // 助手持久化确认两形态：entry_appended（无配对直传）与配对后的 message_end+ordinal
-      const confirmedAssistantEntry =
-        (m.type === 'message.entry_appended' || (m.type === 'message.message_end' && typeof m.payload?.ordinal === 'number'))
-        && m.payload?.sessionId === sessionId
-        && m.payload?.entry?.message?.role === 'assistant'
-      if (!assistantConfirmed && confirmedAssistantEntry) {
-        assistantConfirmed = m
-      }
-      // toolResult 消息体（tool_call_end 实时帧与 message_end/entry_appended 均为 entry 形态）：
-      // 断言 runtime 透传链在 live 帧上携带数值型 durationMs（pi 权威耗时）
-      const body = m.payload?.entry?.message
-      if (m.type === 'message.tool_call_end' || body?.role === 'toolResult') {
-        const viaToolCallEnd = m.type === 'message.tool_call_end' ? m.payload?.entry?.message : undefined
-        const candidate = body?.role === 'toolResult' ? body : viaToolCallEnd
-        if (candidate?.role === 'toolResult') {
-          toolResultBodies.push(candidate)
-        }
-      }
-      if (ended && assistantConfirmed) {
-        ws.off('message', onMessage)
-        resolve({ ended, assistantConfirmed })
-      }
+      const m = parseFrame(data)
+      if (m === PARSE_FAILED) return
+      if (!handleStreamFrame(m, streamCtx)) return
+      ws.off('message', onMessage)
+      resolve({ ended: streamState.ended, assistantConfirmed: streamState.assistantConfirmed })
     }
     ws.on('message', onMessage)
   })

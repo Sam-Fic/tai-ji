@@ -181,6 +181,38 @@ async function expandAndRead() {
   return readDurations(page)
 }
 
+const PARSE_FAILED = Symbol('parse-failed')
+
+/** 解析 WS 帧（JSON）；解析失败返回 PARSE_FAILED（与既有 catch-return 同口径）。 */
+function parseFrame(data) {
+  try {
+    return JSON.parse(data.toString())
+  } catch {
+    return PARSE_FAILED
+  }
+}
+
+/** 助手持久化确认两形态：entry_appended（无配对直传）与配对后的 message_end+ordinal
+ *（尾读器把 live message_end 与文件行配对后回填 ordinal/entryId/entry）。 */
+function isConfirmedAssistantFrame(m, sessionId) {
+  const isEntryAppended = m.type === 'message.entry_appended'
+  const isPairedEnd = m.type === 'message.message_end' && typeof m.payload?.ordinal === 'number'
+  if (!isEntryAppended && !isPairedEnd) return false
+  return m.payload?.sessionId === sessionId && m.payload?.entry?.message?.role === 'assistant'
+}
+
+/** 单帧处理：类型计数 / 回合终态 / 持久化确认；返回是否已收齐终态。 */
+function handleStreamFrame(m, ctx) {
+  if (m?.type) ctx.frameCounts[m.type] = (ctx.frameCounts[m.type] ?? 0) + 1
+  if (ctx.state.ended === null && m.type === 'message.complete' && m.payload?.sessionId === ctx.sessionId) {
+    ctx.state.ended = m
+  }
+  if (ctx.state.assistantConfirmed === null && isConfirmedAssistantFrame(m, ctx.sessionId)) {
+    ctx.state.assistantConfirmed = m
+  }
+  return ctx.state.ended !== null && ctx.state.assistantConfirmed !== null
+}
+
 try {
   // ── 会话 B（第二会话，切走目标）──────────────────────────────────────────
   const bId = `bsw-${Date.now()}`
@@ -190,34 +222,16 @@ try {
   await page.locator(`.session-item[data-session-id="${sessionB}"]`).waitFor({ state: 'visible', timeout: 20_000 })
 
   // ── 回合终态 / 持久化确认帧监听（发送前挂载；带类型计数供归因）───────────
-  let ended = null
-  let assistantConfirmed = null
+  const streamState = { ended: null, assistantConfirmed: null }
   const frameCounts = {}
+  const streamCtx = { sessionId, frameCounts, state: streamState }
   const donePromise = new Promise((resolve) => {
     const onMessage = (data) => {
-      let m
-      try {
-        m = JSON.parse(data.toString())
-      } catch {
-        return
-      }
-      if (m?.type) frameCounts[m.type] = (frameCounts[m.type] ?? 0) + 1
-      if (!ended && m.type === 'message.complete' && m.payload?.sessionId === sessionId) {
-        ended = m
-      }
-      // 助手持久化确认两形态：entry_appended（无配对直传）与配对后的 message_end+ordinal
-      //（尾读器把 live message_end 与文件行配对后回填 ordinal/entryId/entry）。
-      const confirmedAssistantEntry =
-        (m.type === 'message.entry_appended' || (m.type === 'message.message_end' && typeof m.payload?.ordinal === 'number'))
-        && m.payload?.sessionId === sessionId
-        && m.payload?.entry?.message?.role === 'assistant'
-      if (!assistantConfirmed && confirmedAssistantEntry) {
-        assistantConfirmed = m
-      }
-      if (ended && assistantConfirmed) {
-        ws.off('message', onMessage)
-        resolve({ ended, assistantConfirmed })
-      }
+      const m = parseFrame(data)
+      if (m === PARSE_FAILED) return
+      if (!handleStreamFrame(m, streamCtx)) return
+      ws.off('message', onMessage)
+      resolve({ ended: streamState.ended, assistantConfirmed: streamState.assistantConfirmed })
     }
     ws.on('message', onMessage)
   })

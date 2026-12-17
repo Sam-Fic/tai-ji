@@ -107,6 +107,35 @@ function finiteNonNegativeElapsed(startTime: number | undefined, endTime: number
   )
 }
 
+type ToolCallView = NonNullable<ReturnType<typeof toolCallOf>>
+
+/** 工具块耗时口径：起止齐备且差 = 权威 durationMs。 */
+function hasDurationMs(tc: ToolCallView | undefined, durationMs: number): boolean {
+  return (
+    typeof tc?.startTime === 'number' &&
+    typeof tc?.endTime === 'number' &&
+    tc.endTime - tc.startTime === durationMs
+  )
+}
+
+/** 首块思考的起止 / 正文（无思考块返回 undefined）。 */
+function firstThinkingStart(message: Message | undefined): number | undefined {
+  return message?.thinking?.[0]?.startTime
+}
+
+function firstThinkingEnd(message: Message | undefined): number | undefined {
+  return message?.thinking?.[0]?.endTime
+}
+
+function firstThinkingContent(message: Message | undefined): string | undefined {
+  return message?.thinking?.[0]?.content
+}
+
+/** 按 id 定位消息内工具块（不存在返回 undefined）。 */
+function toolCallIn(message: Message | undefined, toolCallId: string): ToolCallView | undefined {
+  return message?.toolCalls?.find((tool) => tool.id === toolCallId)
+}
+
 const failures: string[] = []
 
 function check(label: string, ok: boolean, detail?: string): void {
@@ -120,58 +149,45 @@ function check(label: string, ok: boolean, detail?: string): void {
 
 // ── B4：reload 链工具起点（durationMs 回推 / 缺省回退）──────────────────────────────
 
-function caseToolDurationReload(): void {
-  const assistantTs = 1_700_000_000_000
-  const durationMs = 1500
-
-  // fixture 1：新会话带 durationMs 的 toolResult（pi createToolResultMessage 条件写入）
-  const withDurationEnd = assistantTs + 6000
-  const withDuration = replayEntries([
-    assistantEntry('e-a-duration', ['tc-duration'], assistantTs),
-    toolResultEntry('e-tr-duration', 'tc-duration', withDurationEnd, durationMs),
-  ])
-  const tcDuration = toolCallOf(withDuration, 'tc-duration')
-  check('带 durationMs：toolCall 已回填', tcDuration !== undefined)
+/** B4 fixture 1：带 durationMs 的 toolResult 按 timestamp − durationMs 回推起点。 */
+function checkDurationFixture(tc: ToolCallView | undefined, assistantTs: number, durationMs: number, withDurationEnd: number): void {
+  check('带 durationMs：toolCall 已回填', tc !== undefined)
   check(
     '带 durationMs：startTime = toolResult.timestamp − durationMs',
-    tcDuration?.startTime === withDurationEnd - durationMs,
-    `startTime=${String(tcDuration?.startTime)} expected=${withDurationEnd - durationMs}`,
+    tc?.startTime === withDurationEnd - durationMs,
+    `startTime=${String(tc?.startTime)} expected=${withDurationEnd - durationMs}`,
   )
   check(
     '带 durationMs：startTime ≠ assistant 消息 timestamp',
-    tcDuration?.startTime !== assistantTs,
-    `startTime=${String(tcDuration?.startTime)} assistantTs=${assistantTs}`,
+    tc?.startTime !== assistantTs,
+    `startTime=${String(tc?.startTime)} assistantTs=${assistantTs}`,
   )
   check(
     '带 durationMs：startTime 不早于 assistant 消息 timestamp',
-    typeof tcDuration?.startTime === 'number' && tcDuration.startTime >= assistantTs,
-    `startTime=${String(tcDuration?.startTime)} assistantTs=${assistantTs}`,
+    typeof tc?.startTime === 'number' && tc.startTime >= assistantTs,
+    `startTime=${String(tc?.startTime)} assistantTs=${assistantTs}`,
   )
-  check('带 durationMs：endTime = toolResult.timestamp', tcDuration?.endTime === withDurationEnd)
+  check('带 durationMs：endTime = toolResult.timestamp', tc?.endTime === withDurationEnd)
   check(
     '带 durationMs：工具耗时 = durationMs（不产负耗时）',
-    typeof tcDuration?.startTime === 'number' &&
-      typeof tcDuration?.endTime === 'number' &&
-      tcDuration.endTime - tcDuration.startTime === durationMs,
+    hasDurationMs(tc, durationMs),
   )
+}
 
-  // fixture 2：旧会话文件（toolResult 无 durationMs）
-  const legacyEnd = assistantTs + 4000
-  const legacy = replayEntries([
-    assistantEntry('e-a-legacy', ['tc-legacy'], assistantTs),
-    toolResultEntry('e-tr-legacy', 'tc-legacy', legacyEnd),
-  ])
-  const tcLegacy = toolCallOf(legacy, 'tc-legacy')
-  check('旧文件缺 durationMs：startTime 沿用 assistant 消息 timestamp', tcLegacy?.startTime === assistantTs, `startTime=${String(tcLegacy?.startTime)}`)
-  check('旧文件缺 durationMs：endTime 仍为 toolResult.timestamp', tcLegacy?.endTime === legacyEnd)
+/** B4 fixture 2：旧会话文件（toolResult 无 durationMs）沿用 assistant 消息 timestamp。 */
+function checkLegacyFixture(tc: ToolCallView | undefined, assistantTs: number, legacyEnd: number, durationMs: number): void {
+  check('旧文件缺 durationMs：startTime 沿用 assistant 消息 timestamp', tc?.startTime === assistantTs, `startTime=${String(tc?.startTime)}`)
+  check('旧文件缺 durationMs：endTime 仍为 toolResult.timestamp', tc?.endTime === legacyEnd)
   check(
     '旧文件缺 durationMs：不产 NaN、不产负耗时',
-    finiteNonNegativeElapsed(tcLegacy?.startTime, tcLegacy?.endTime),
-    `startTime=${String(tcLegacy?.startTime)} endTime=${String(tcLegacy?.endTime)}`,
+    finiteNonNegativeElapsed(tc?.startTime, tc?.endTime),
+    `startTime=${String(tc?.startTime)} endTime=${String(tc?.endTime)}`,
   )
-  check('旧文件缺 durationMs：不伪造 durationMs 派生值', tcLegacy?.startTime !== legacyEnd - durationMs)
+  check('旧文件缺 durationMs：不伪造 durationMs 派生值', tc?.startTime !== legacyEnd - durationMs)
+}
 
-  // fixture 3：新会话缺 durationMs 形态（pi 的 immediate / aborted / 截断路径不写该字段）
+/** B4 fixture 3：新会话缺 durationMs 形态（pi 的 immediate / aborted / 截断路径不写该字段）。 */
+function checkMissingDurationFixture(assistantTs: number): void {
   const missingModes = ['immediate', 'aborted', 'truncated'] as const
   const missingEntries: PiEntry[] = [
     assistantEntry('e-a-missing', missingModes.map((mode) => `tc-${mode}`), assistantTs),
@@ -195,30 +211,43 @@ function caseToolDurationReload(): void {
   }
 }
 
+function caseToolDurationReload(): void {
+  const assistantTs = 1_700_000_000_000
+  const durationMs = 1500
+
+  // fixture 1：新会话带 durationMs 的 toolResult（pi createToolResultMessage 条件写入）
+  const withDurationEnd = assistantTs + 6000
+  const withDuration = replayEntries([
+    assistantEntry('e-a-duration', ['tc-duration'], assistantTs),
+    toolResultEntry('e-tr-duration', 'tc-duration', withDurationEnd, durationMs),
+  ])
+  checkDurationFixture(toolCallOf(withDuration, 'tc-duration'), assistantTs, durationMs, withDurationEnd)
+
+  // fixture 2：旧会话文件（toolResult 无 durationMs）
+  const legacyEnd = assistantTs + 4000
+  const legacy = replayEntries([
+    assistantEntry('e-a-legacy', ['tc-legacy'], assistantTs),
+    toolResultEntry('e-tr-legacy', 'tc-legacy', legacyEnd),
+  ])
+  checkLegacyFixture(toolCallOf(legacy, 'tc-legacy'), assistantTs, legacyEnd, durationMs)
+
+  // fixture 3：新会话缺 durationMs 形态（pi 的 immediate / aborted / 截断路径不写该字段）
+  checkMissingDurationFixture(assistantTs)
+}
+
 // ── B5 轻量段：live 双帧 last-wins（tool_call_end → message_end toolResult）──────────────
 
-function caseToolDurationLive(): void {
-  const assistantTs = 1_700_000_100_000
-  const clientEndTs = assistantTs + 4600
-  const piEndTs = assistantTs + 4500
-  const piDurationMs = 1500
-  const clientDurationMs = 1600
+/** live 双帧回放：assistant 先落地，再按序 apply toolResult 帧，返回工具块视图。 */
+function liveToolAfter(assistant: PiEntry, deliveries: PiEntry[]): ToolCallView | undefined {
+  let live = applyEntry(createInitialChatViewState(), assistant)
+  for (const delivery of deliveries) {
+    live = applyEntry(live, delivery)
+  }
+  return toolCallOf(live, 'tc-live')
+}
 
-  // live 首帧：tool_call_end（客户端时钟 + 事件 durationMs，可能略偏）
-  const assistant = assistantEntry('e-a-live', ['tc-live'], assistantTs)
-  const firstDelivery = toolResultEntry('e-tr-client', 'tc-live', clientEndTs, clientDurationMs)
-  const secondDelivery = toolResultEntry('e-tr-pi', 'tc-live', piEndTs, piDurationMs)
-
-  let live = applyEntry(createInitialChatViewState(), assistant as PiEntry)
-  live = applyEntry(live, firstDelivery as PiEntry)
-  const afterFirst = toolCallOf(live, 'tc-live')
-  check(
-    '首条 tool_call_end：startTime 按该帧 timestamp − durationMs 回推',
-    afterFirst?.startTime === clientEndTs - clientDurationMs,
-    `startTime=${String(afterFirst?.startTime)}`,
-  )
-  live = applyEntry(live, secondDelivery as PiEntry)
-  const afterSecond = toolCallOf(live, 'tc-live')
+/** 后到 message_end toolResult：startTime / endTime / 耗时 last-wins 断言组。 */
+function checkPiLastWins(afterSecond: ToolCallView | undefined, piEndTs: number, piDurationMs: number): void {
   check(
     '后到 message_end toolResult：startTime 取 pi 权威 timestamp − durationMs（last-wins）',
     afterSecond?.startTime === piEndTs - piDurationMs,
@@ -236,36 +265,65 @@ function caseToolDurationLive(): void {
     typeof liveStart === 'number' && typeof liveEnd === 'number' && liveEnd - liveStart === piDurationMs,
     `startTime=${String(liveStart)} endTime=${String(liveEnd)}`,
   )
+}
 
-  // live ≡ reload：同一 assistant + pi toolResult 走 replayEntries 得同一起止
-  const reloaded = replayEntries([assistant, secondDelivery])
-  const reloadedTc = toolCallOf(reloaded, 'tc-live')
+/** live 双帧结果 ≡ reload 回放（startTime / endTime 同值）。 */
+function checkLiveEqualsReload(afterSecond: ToolCallView | undefined, reloadedTc: ToolCallView | undefined): void {
   check(
     'live 双帧后 ≡ reload 回放（startTime / endTime 同值）',
     reloadedTc?.startTime === afterSecond?.startTime && reloadedTc?.endTime === afterSecond?.endTime,
     `live=${String(afterSecond?.startTime)}/${String(afterSecond?.endTime)} reload=${String(reloadedTc?.startTime)}/${String(reloadedTc?.endTime)}`,
   )
+}
 
-  // durationMs 缺省回归：后到帧缺 durationMs 时保留首条 startTime（行为不变），仅 endTime last-wins
-  const secondNoDuration = toolResultEntry('e-tr-pi-nodur', 'tc-live', piEndTs + 100)
-  let liveMissing = applyEntry(createInitialChatViewState(), assistant as PiEntry)
-  liveMissing = applyEntry(liveMissing, firstDelivery as PiEntry)
-  liveMissing = applyEntry(liveMissing, secondNoDuration as PiEntry)
-  const afterMissing = toolCallOf(liveMissing, 'tc-live')
+/** durationMs 缺省回归：保留首条 startTime，仅 endTime last-wins，耗时有限非负。 */
+function checkMissingDurationLastWins(afterMissing: ToolCallView | undefined, expectedStart: number, expectedEnd: number): void {
   check(
     '后到帧缺 durationMs：startTime 保留首条版本（不覆写、不产 NaN）',
-    afterMissing?.startTime === clientEndTs - clientDurationMs,
+    afterMissing?.startTime === expectedStart,
     `startTime=${String(afterMissing?.startTime)}`,
   )
   check(
     '后到帧缺 durationMs：endTime 仍按 last-wins 取后到帧 timestamp',
-    afterMissing?.endTime === piEndTs + 100,
+    afterMissing?.endTime === expectedEnd,
     `endTime=${String(afterMissing?.endTime)}`,
   )
   check(
     '后到帧缺 durationMs：耗时有限非负',
     finiteNonNegativeElapsed(afterMissing?.startTime, afterMissing?.endTime),
   )
+}
+
+function caseToolDurationLive(): void {
+  const assistantTs = 1_700_000_100_000
+  const clientEndTs = assistantTs + 4600
+  const piEndTs = assistantTs + 4500
+  const piDurationMs = 1500
+  const clientDurationMs = 1600
+
+  // live 首帧：tool_call_end（客户端时钟 + 事件 durationMs，可能略偏）
+  const assistant = assistantEntry('e-a-live', ['tc-live'], assistantTs)
+  const firstDelivery = toolResultEntry('e-tr-client', 'tc-live', clientEndTs, clientDurationMs)
+  const secondDelivery = toolResultEntry('e-tr-pi', 'tc-live', piEndTs, piDurationMs)
+
+  const afterFirst = liveToolAfter(assistant, [firstDelivery])
+  check(
+    '首条 tool_call_end：startTime 按该帧 timestamp − durationMs 回推',
+    afterFirst?.startTime === clientEndTs - clientDurationMs,
+    `startTime=${String(afterFirst?.startTime)}`,
+  )
+  const afterSecond = liveToolAfter(assistant, [firstDelivery, secondDelivery])
+  checkPiLastWins(afterSecond, piEndTs, piDurationMs)
+
+  // live ≡ reload：同一 assistant + pi toolResult 走 replayEntries 得同一起止
+  const reloaded = replayEntries([assistant, secondDelivery])
+  const reloadedTc = toolCallOf(reloaded, 'tc-live')
+  checkLiveEqualsReload(afterSecond, reloadedTc)
+
+  // durationMs 缺省回归：后到帧缺 durationMs 时保留首条 startTime（行为不变），仅 endTime last-wins
+  const secondNoDuration = toolResultEntry('e-tr-pi-nodur', 'tc-live', piEndTs + 100)
+  const afterMissing = liveToolAfter(assistant, [firstDelivery, secondNoDuration])
+  checkMissingDurationLastWins(afterMissing, clientEndTs - clientDurationMs, piEndTs + 100)
 }
 
 // ── 共用驱动（S2 案例：core store filelog 生产路径 / runtime 翻译层）────────────────────
@@ -473,6 +531,21 @@ function caseMaterializeContinuity(): void {
 
 // ── B3：missing-timestamp（旧形态快照缺值省略）───────────────────────────────────────
 
+/** 桌面聚合侧（trace-window 切段计数）：构造单消息并按段返回 totalDurationMs。 */
+function aggSegDurationOf(base: number, thinking: Array<Record<string, unknown>>, toolCalls: Array<Record<string, unknown>>): number {
+  const msg = {
+    id: 'm-agg', role: 'assistant', content: '', status: 'streaming', timestamp: base,
+    ...(thinking.length > 0 ? { thinking } : {}),
+    ...(toolCalls.length > 0 ? { toolCalls } : {}),
+    contentBlocks: [
+      ...thinking.map((th) => ({ type: 'thinking', refId: th.id })),
+      ...toolCalls.map((tc) => ({ type: 'toolCall', refId: tc.id })),
+    ],
+  } as unknown as Message
+  const segs = splitProcessSegments(flattenTurnBlocks([msg]))
+  return segs[0]?.counts.totalDurationMs ?? Number.NaN
+}
+
 function caseMissingTimestamp(): void {
   const sid = 'probe-b3'
   const fake = 2_000_000_000_000
@@ -492,11 +565,10 @@ function caseMissingTimestamp(): void {
     } as HistorySnapshot)
   })
   const old = messageById(store, sid, 'k-old')
-  const oldThinking = old?.thinking?.[0]
-  check('B3 旧快照思考块 startTime / endTime 均缺省', oldThinking?.startTime === undefined && oldThinking?.endTime === undefined,
-    `startTime=${String(oldThinking?.startTime)} endTime=${String(oldThinking?.endTime)}`)
+  check('B3 旧快照思考块 startTime / endTime 均缺省', firstThinkingStart(old) === undefined && firstThinkingEnd(old) === undefined,
+    `startTime=${String(firstThinkingStart(old))} endTime=${String(firstThinkingEnd(old))}`)
   check('B3 缺值不判进行中（isThinkingStreaming=false）', isThinkingStreaming({ startTime: undefined, endTime: undefined }) === false)
-  const oldTool = old?.toolCalls?.find((t) => t.id === 'tc-old')
+  const oldTool = toolCallIn(old, 'tc-old')
   check('B3 旧快照工具块无 endTime', oldTool?.endTime === undefined)
   check('B3 旧快照工具 startTime 缺省（真省略不产 0 哨兵，F1/E13 缺值省略口径）', oldTool?.startTime === undefined,
     `startTime=${String(oldTool?.startTime)} fake=${fake}`)
@@ -526,24 +598,11 @@ function caseMissingTimestamp(): void {
 
   // 桌面聚合侧（trace-window 切段计数）：缺值块时长贡献省略——思考/工具同一条口径，任一
   // 时刻缺失按 0 贡献（不 NaN、不巨值），双值齐备才计入（时长位省略的聚合面锚点）
-  const aggSegDurationOf = (thinking: Array<Record<string, unknown>>, toolCalls: Array<Record<string, unknown>>): number => {
-    const msg = {
-      id: 'm-agg', role: 'assistant', content: '', status: 'streaming', timestamp: base,
-      ...(thinking.length > 0 ? { thinking } : {}),
-      ...(toolCalls.length > 0 ? { toolCalls } : {}),
-      contentBlocks: [
-        ...thinking.map((th) => ({ type: 'thinking', refId: th.id })),
-        ...toolCalls.map((tc) => ({ type: 'toolCall', refId: tc.id })),
-      ],
-    } as unknown as Message
-    const segs = splitProcessSegments(flattenTurnBlocks([msg]))
-    return segs[0]?.counts.totalDurationMs ?? Number.NaN
-  }
   check('B3 桌面聚合缺值省略：缺起止思考/工具块 totalDurationMs 贡献 0（时长位空，非 NaN / 非巨值）',
-    aggSegDurationOf([{ id: 'th-agg0', content: '', collapsed: false }], [{ id: 'tc-agg0', toolName: 'read', input: {}, status: 'running' }]) === 0,
-    `totalDurationMs=${String(aggSegDurationOf([{ id: 'th-agg0', content: '', collapsed: false }], [{ id: 'tc-agg0', toolName: 'read', input: {}, status: 'running' }]))}`)
+    aggSegDurationOf(base, [{ id: 'th-agg0', content: '', collapsed: false }], [{ id: 'tc-agg0', toolName: 'read', input: {}, status: 'running' }]) === 0,
+    `totalDurationMs=${String(aggSegDurationOf(base, [{ id: 'th-agg0', content: '', collapsed: false }], [{ id: 'tc-agg0', toolName: 'read', input: {}, status: 'running' }]))}`)
   check('B3 桌面聚合正向对照：双值齐备块计入 totalDurationMs（守卫非空转）',
-    aggSegDurationOf([{ id: 'th-agg1', content: '', collapsed: false, startTime: base + 100, endTime: base + 600 }], []) === 500)
+    aggSegDurationOf(base, [{ id: 'th-agg1', content: '', collapsed: false, startTime: base + 100, endTime: base + 600 }], []) === 500)
 
   // 反向：带时间戳快照 → 时长位产出 end − start 文本
   const sid2 = 'probe-b3-stamped'
@@ -564,7 +623,7 @@ function caseMissingTimestamp(): void {
     },
   } as HistorySnapshot)
   const stamped = messageById(store, sid2, 'k-new')
-  check('B3 带戳思考块起止搬运', stamped?.thinking?.[0]?.startTime === b1 && stamped?.thinking?.[0]?.endTime === b2)
+  check('B3 带戳思考块起止搬运', firstThinkingStart(stamped) === b1 && firstThinkingEnd(stamped) === b2)
   check('B3 带戳时长位产出 end − start 文本（思考 formatDuration 4s / 工具 label 2.5s）',
     formatDuration(b2 - b1) === '4s' && toolDurationLabel({ startTime: b3, endTime: b3 + 2500 }) === '2.5s')
   check('B3 有 start 无 end 判进行中（反向守卫仍有效）', isThinkingStreaming({ startTime: b1 }) === true)
@@ -691,22 +750,22 @@ function caseFinalizeJoin(): void {
     applyFrame(store, sid, 'message.message_end', { sessionId: sid, key: 'k1', entry: liveEntry })
   })
   const pending = messageById(store, sid, 'k1')
-  check('B8 待确认层思考块 startTime = live 登记值（不随定稿消失）', pending?.thinking?.[0]?.startTime === t + 10,
-    `startTime=${String(pending?.thinking?.[0]?.startTime)} 期望 ${t + 10}`)
-  check('B8 待确认层思考块 endTime = block_end live 值', pending?.thinking?.[0]?.endTime === t + 30)
-  check('B8 待确认层正文来自 entry 权威体', pending?.content === 'answer' && pending?.thinking?.[0]?.content === 'deep thought')
+  check('B8 待确认层思考块 startTime = live 登记值（不随定稿消失）', firstThinkingStart(pending) === t + 10,
+    `startTime=${String(firstThinkingStart(pending))} 期望 ${t + 10}`)
+  check('B8 待确认层思考块 endTime = block_end live 值', firstThinkingEnd(pending) === t + 30)
+  check('B8 待确认层正文来自 entry 权威体', pending?.content === 'answer' && firstThinkingContent(pending) === 'deep thought')
 
   // 确认落持久层：entryId 别名迁移 + join
   withFakeNow(fake, () => {
     applyFrame(store, sid, 'message.entry_appended', { sessionId: sid, ordinal: 0, entryId, key: 'k1', type: 'message', entry: liveEntry })
   })
   const confirmed = messageById(store, sid, 'k1')
-  check('B8 持久层消息仍带 live 起止（确认路径 join）', confirmed?.thinking?.[0]?.startTime === t + 10 && confirmed?.thinking?.[0]?.endTime === t + 30,
-    `start=${String(confirmed?.thinking?.[0]?.startTime)} end=${String(confirmed?.thinking?.[0]?.endTime)}`)
+  check('B8 持久层消息仍带 live 起止（确认路径 join）', firstThinkingStart(confirmed) === t + 10 && firstThinkingEnd(confirmed) === t + 30,
+    `start=${String(firstThinkingStart(confirmed))} end=${String(firstThinkingEnd(confirmed))}`)
 
   // 切回快照（runtime 形态：messages 为 replayEntries 产物无起止，inflight known-empty）整体替换
   const replayed = replayEntries([liveEntry as PiEntry]).messages[0]
-  check('B8 前置：重放产物思考块无起止（无时间事实可搬运）', replayed?.thinking?.[0]?.startTime === undefined && replayed?.thinking?.[0]?.endTime === undefined)
+  check('B8 前置：重放产物思考块无起止（无时间事实可搬运）', firstThinkingStart(replayed) === undefined && firstThinkingEnd(replayed) === undefined)
   withFakeNow(fake, () => {
     store.applySnapshot(sid, {
       // filelog 快照 messages 必带 ordinal（契约：缺序号的持久层消息被丢弃）；
@@ -719,8 +778,8 @@ function caseFinalizeJoin(): void {
     } as HistorySnapshot)
   })
   const restored = messageById(store, sid, entryId)
-  check('B8 切回快照重建后 join 保留（同进程定稿后切回时长连续）', restored?.thinking?.[0]?.startTime === t + 10 && restored?.thinking?.[0]?.endTime === t + 30,
-    `start=${String(restored?.thinking?.[0]?.startTime)} end=${String(restored?.thinking?.[0]?.endTime)} fake=${fake}`)
+  check('B8 切回快照重建后 join 保留（同进程定稿后切回时长连续）', firstThinkingStart(restored) === t + 10 && firstThinkingEnd(restored) === t + 30,
+    `start=${String(firstThinkingStart(restored))} end=${String(firstThinkingEnd(restored))} fake=${fake}`)
 
   // 反向：无 live 记录的消息（直接重放文件）仍无起止，不伪造
   const sid2 = 'probe-b8-nolive'
@@ -733,8 +792,8 @@ function caseFinalizeJoin(): void {
   } as HistorySnapshot)
   const noLive = messageById(store, sid2, entryId)
   check('B8 无 live 记录：重放消息思考块无起止（不伪造当前时刻）',
-    noLive?.thinking?.[0]?.startTime === undefined && noLive?.thinking?.[0]?.endTime === undefined,
-    `start=${String(noLive?.thinking?.[0]?.startTime)} end=${String(noLive?.thinking?.[0]?.endTime)}`)
+    firstThinkingStart(noLive) === undefined && firstThinkingEnd(noLive) === undefined,
+    `start=${String(firstThinkingStart(noLive))} end=${String(firstThinkingEnd(noLive))}`)
 }
 
 const CASE_RUNNERS: Record<string, () => void | Promise<void>> = {

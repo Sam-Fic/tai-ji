@@ -177,6 +177,46 @@ function functionBodyRange(lines, fnName) {
   return null
 }
 
+/** 收集 store.ts 内 R1 硬禁函数的行区间（非 store.ts 或定位失败不产区间）。 */
+function collectR1Ranges(lines, fileName) {
+  const ranges = []
+  if (fileName !== 'store.ts') return ranges
+  for (const fn of R1_STORE_FUNCTIONS) {
+    const range = functionBodyRange(lines, fn)
+    if (range !== null) ranges.push({ fn, ...range })
+  }
+  return ranges
+}
+
+/** R1 硬禁判定（无豁免）：命中返回违例，未命中返回 null。 */
+function r1ViolationAt(idx, code, zone, isApplyEntry, isFinalizedRebuild) {
+  if (isApplyEntry) {
+    return { line: idx + 1, rule: 'R1', message: '重放纯函数（apply-entry*）出现 Date.now()——文件头契约「不读 Date.now」被破坏，重放路径禁时钟读取' }
+  }
+  if (zone !== undefined) {
+    return { line: idx + 1, rule: 'R1', message: `重建/快照路径硬禁：${zone.fn} 函数体内出现 Date.now()（搬运方禁伪造，缺值留缺省），无豁免` }
+  }
+  if (isFinalizedRebuild && /\b(startTime|endTime)\s*:/.test(code)) {
+    return { line: idx + 1, rule: 'R1', message: '定稿重建（finalized-rebuild）给过程块起止字段（startTime/endTime）写 Date.now()——join 只搬运 live 事实，禁时钟伪造，无豁免' }
+  }
+  return null
+}
+
+/** R2 live 路径判定：返回放行类目（registry / fallback）与所在站点名（未识别为 null）。 */
+function r2DecisionAt(lines, idx, raw, fileName) {
+  const site = siteOf(lines, idx)
+  const siteName = site === null ? null : site.name
+  if (site !== null && ALLOWED_STAMP_SITES.has(`${fileName}::${site.name}`)) {
+    return { allowed: 'registry', siteName }
+  }
+  const docText = site === null ? '' : commentBlockAbove(lines, site.line - 1).join('\n')
+  const nearText = [raw, lines[idx - 1] ?? '', ...commentBlockAbove(lines, idx - 1), docText].join('\n')
+  if (nearText.includes(FALLBACK_MARK)) {
+    return { allowed: 'fallback', siteName }
+  }
+  return { allowed: null, siteName }
+}
+
 /**
  * 单文件扫描（self-test 也走同一入口）：返回违例数组 [{ line, rule, message }] 与放行计数。
  */
@@ -187,13 +227,7 @@ function scanFile(relPath, content) {
   const fileName = path.basename(relPath)
   const isApplyEntry = fileName === 'apply-entry.ts' || fileName === 'apply-entry-convert.ts'
   const isFinalizedRebuild = fileName === 'finalized-rebuild.ts'
-  const r1Ranges = []
-  if (fileName === 'store.ts') {
-    for (const fn of R1_STORE_FUNCTIONS) {
-      const range = functionBodyRange(lines, fn)
-      if (range !== null) r1Ranges.push({ fn, ...range })
-    }
-  }
+  const r1Ranges = collectR1Ranges(lines, fileName)
   for (let idx = 0; idx < lines.length; idx++) {
     const raw = lines[idx]
     if (isCommentLine(raw)) continue
@@ -201,34 +235,25 @@ function scanFile(relPath, content) {
     if (calls.length === 0) continue
     stats.checked += 1
     const zone = r1Ranges.find((r) => idx >= r.start && idx <= r.end)
-    if (isApplyEntry) {
-      violations.push({ line: idx + 1, rule: 'R1', message: '重放纯函数（apply-entry*）出现 Date.now()——文件头契约「不读 Date.now」被破坏，重放路径禁时钟读取' })
-      continue
-    }
-    if (zone !== undefined) {
-      violations.push({ line: idx + 1, rule: 'R1', message: `重建/快照路径硬禁：${zone.fn} 函数体内出现 Date.now()（搬运方禁伪造，缺值留缺省），无豁免` })
-      continue
-    }
-    if (isFinalizedRebuild && /\b(startTime|endTime)\s*:/.test(code)) {
-      violations.push({ line: idx + 1, rule: 'R1', message: '定稿重建（finalized-rebuild）给过程块起止字段（startTime/endTime）写 Date.now()——join 只搬运 live 事实，禁时钟伪造，无豁免' })
+    const r1 = r1ViolationAt(idx, code, zone, isApplyEntry, isFinalizedRebuild)
+    if (r1 !== null) {
+      violations.push(r1)
       continue
     }
     // R2：live 路径
-    const site = siteOf(lines, idx)
-    if (site !== null && ALLOWED_STAMP_SITES.has(`${fileName}::${site.name}`)) {
+    const decision = r2DecisionAt(lines, idx, raw, fileName)
+    if (decision.allowed === 'registry') {
       stats.registryAllowed += 1
       continue
     }
-    const docText = site === null ? '' : commentBlockAbove(lines, site.line - 1).join('\n')
-    const nearText = [raw, lines[idx - 1] ?? '', ...commentBlockAbove(lines, idx - 1), docText].join('\n')
-    if (nearText.includes(FALLBACK_MARK)) {
+    if (decision.allowed === 'fallback') {
       stats.fallbackAllowed += 1
       continue
     }
     violations.push({
       line: idx + 1,
       rule: 'R2',
-      message: `live 路径 Date.now() 盖章缺「兼容回退」注释且不在放行登记表（site=${site === null ? '未识别' : site.name}）——帧戳优先、缺戳回退接收时刻的形态必须带注释，新建实体时刻放行须登记 ALLOWED_STAMP_SITES`,
+      message: `live 路径 Date.now() 盖章缺「兼容回退」注释且不在放行登记表（site=${decision.siteName === null ? '未识别' : decision.siteName}）——帧戳优先、缺戳回退接收时刻的形态必须带注释，新建实体时刻放行须登记 ALLOWED_STAMP_SITES`,
     })
   }
   return { violations, stats }
