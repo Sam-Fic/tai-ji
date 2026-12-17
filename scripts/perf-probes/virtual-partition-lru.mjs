@@ -183,7 +183,6 @@ async function ensureTrayRows (cdp, deadline) {
   }
 }
 
-/** 点开 slug 对应托盘行 → 等新 subagent 分区键出现（惰性创建 = GUI 事实）→ 返回 vid。 */
 /** 点「进行中 N」分段（live 记录段；widget 双段 tab-bar 的另一半）。 */
 const SELECT_RUNNING_TAB = `(() => {
   const tabs = [...document.querySelectorAll('[data-testid="gui-tab-bar"] .tab-bar__tab')]
@@ -284,7 +283,9 @@ function armLiveDispatchFixture (dataDir) {
   }
 }
 
-async function main () {
+// ── 阶段 helpers（main 只做编排；各段驱动口径注释随代码搬进对应 helper） ──────────
+
+function parseProbeFlags () {
   const flags = parseFlags()
   if (flags.help || flags.h) { usage(); process.exit(0) }
   const repo = String(flags.repo ?? '')
@@ -294,76 +295,75 @@ async function main () {
   const timeoutMs = Number(flags.timeout ?? 240_000)
   const startedAt = Date.now()
   const remaining = () => Math.max(1000, timeoutMs - (Date.now() - startedAt))
+  return { flags, repo, minSubagents, openCount, startedAt, remaining }
+}
 
-  let inst
-  try { inst = resolveDevInstance(repo, { dataDir: flags['data-dir'], cdpPort: flags['cdp-port'] }) }
+function resolveProbeInstance (repo, flags) {
+  try { return resolveDevInstance(repo, { dataDir: flags['data-dir'], cdpPort: flags['cdp-port'] }) }
   catch (e) { reject(`实例参数派生失败：${e.message}`) }
+}
 
-  // 夹具：mock LLM + 实例配置文件改写（收尾恢复）
-  let fixture = null
-  let mock = null
+/** 夹具：起本地 mock LLM + 实例配置文件改写（models.json / faux 剧本，收尾经 restore 恢复）。 */
+async function armLiveFixture (dataDir) {
   try {
-    mock = await createMockLlm({ script: { 'mock-sub-a': [{ text: 'T14_LIVE_CANARY_OK', stopReason: 'stop', delayMs: 20_000 }] }, name: 't14' })
-    fixture = armLiveDispatchFixture(inst.dataDir)
+    const mock = await createMockLlm({ script: { 'mock-sub-a': [{ text: 'T14_LIVE_CANARY_OK', stopReason: 'stop', delayMs: 20_000 }] }, name: 't14' })
+    const fixture = armLiveDispatchFixture(dataDir)
     fixture.prepare(mock.baseUrl)
+    return { mock, fixture }
   } catch (e) {
     reject(`live-dispatch 夹具装配失败（models.json / faux 剧本不可写？）：${e.message}`)
   }
-  const restoreFixture = () => {
-    try { fixture?.restore() } catch { /* 恢复失败不掩盖主判据 */ }
-    void mock?.close?.()
-  }
-  process.on('exit', restoreFixture)
+}
 
+async function connectAndSettle (inst, remaining) {
   const rt = await connectRuntime(inst.dataDir).catch((e) => reject(`runtime ws 连接失败：${e.message}`))
   const cdp = await connectRendererCdp(inst.cdpPort).catch((e) => reject(`renderer CDP 连接失败：${e.message}`))
   console.log('[probe] connected runtime + renderer CDP')
   // 串行验收：前序 case 的 pi 回合可能仍在跑，composer 提交会落在 pi reload 窗口（布簿观察不到）——先等实例静默
   if (!(await waitInstanceQuiet(cdp, Math.min(90_000, remaining())))) reject('实例未在预算内静默（仍有流式/pending 回合）——弃测')
+  return { rt, cdp }
+}
 
-  // 目标 session 定位 + GUI 在场
-  let sid = flags.sid ? String(flags.sid) : ''
-  let label = ''
-  // --label：按会话标题定位 sid（seed-subagent-session 产出的会话每次 id 不同，验收命令不能写死 sid；
-  // GUI 活跃会话可能是上一个 case 留下的，不能当定位依据——2026-12-14 finish 终裁实测）
-  const wantLabel = flags.label ? String(flags.label) : ''
-  if (!sid && wantLabel) {
-    let list
-    try { list = await rt.call('session.list', {}, remaining()) } catch (e) { reject(`session.list 失败：${e.message}`) }
-    for (const g of (list?.groups ?? [])) {
-      for (const s of (g?.sessions ?? g?.items ?? [])) {
-        if (String(s?.label ?? s?.name ?? '') === wantLabel) { sid = s.id; label = wantLabel; break }
-      }
-      if (sid) break
-    }
-    if (!sid) reject(`--label "${wantLabel}" 无匹配会话——前置缺失：会话未按 seed-subagent-session.mjs --label ${wantLabel} 预置`)
+/** session.list 拉取 + 展平（groups → sessions/items 形态兼容），失败按拒测退出。 */
+async function listAllSessions (rt, remaining) {
+  let list
+  try { list = await rt.call('session.list', {}, remaining()) } catch (e) { reject(`session.list 失败：${e.message}`) }
+  const out = []
+  for (const g of (list?.groups ?? [])) {
+    for (const s of (g?.sessions ?? g?.items ?? [])) out.push(s)
   }
-  if (!sid) {
-    const activeLabel = await evaluatePage(cdp, `(document.querySelector('[data-testid="panel-session-label"]')?.textContent || '').trim()`)
-    let list
-    try { list = await rt.call('session.list', {}, remaining()) } catch (e) { reject(`session.list 失败：${e.message}`) }
-    for (const g of (list?.groups ?? [])) {
-      for (const s of (g?.sessions ?? g?.items ?? [])) {
-        const l = String(s?.label ?? s?.name ?? '')
-        if (l && l === activeLabel) { sid = s.id; label = l; break }
-      }
-      if (sid) break
-    }
-    if (!sid) reject('无法定位当前活跃会话——用 --sid 显式指定')
+  return out
+}
+
+/** --label：按会话标题定位 sid（seed-subagent-session 产出的会话每次 id 不同，验收命令不能写死 sid）。 */
+async function findSidByLabel (rt, wantLabel, remaining) {
+  for (const s of await listAllSessions(rt, remaining)) {
+    if (String(s?.label ?? s?.name ?? '') === wantLabel) return s.id
   }
-  if (!label) {
-    // --sid 显式指定时从 session.list 反查真实 label：panel 现值可能是上一个会话的残留
-    // （或新建任务占位），拿它当期望 label 会在 ensureGuiOnSessionViaLabel 误判已切换。
-    let list
-    try { list = await rt.call('session.list', {}, remaining()) } catch (e) { reject(`session.list 失败：${e.message}`) }
-    for (const g of (list?.groups ?? [])) {
-      for (const s of (g?.sessions ?? g?.items ?? [])) {
-        if (s?.id === sid) { label = String(s?.label ?? s?.name ?? ''); break }
-      }
-      if (label) break
-    }
-    if (!label) reject(`--sid ${sid} 不在 session.list 中——前置缺失`)
+  reject(`--label "${wantLabel}" 无匹配会话——前置缺失：会话未按 seed-subagent-session.mjs --label ${wantLabel} 预置`)
+}
+
+/** 缺省定位：GUI 活跃 label（GUI 活跃会话可能是上一个 case 留下的，不能当 --label 定位依据）。 */
+async function findSessionByActiveLabel (rt, cdp, remaining) {
+  const activeLabel = await evaluatePage(cdp, `(document.querySelector('[data-testid="panel-session-label"]')?.textContent || '').trim()`)
+  for (const s of await listAllSessions(rt, remaining)) {
+    const l = String(s?.label ?? s?.name ?? '')
+    if (l && l === activeLabel) return { sid: s.id, label: l }
   }
+  reject('无法定位当前活跃会话——用 --sid 显式指定')
+}
+
+/** --sid 显式指定时从 session.list 反查真实 label：panel 现值可能是上一个会话的残留
+ * （或新建任务占位），拿它当期望 label 会在 ensureGuiOnSessionViaLabel 误判已切换。 */
+async function findSessionLabelById (rt, sid, remaining) {
+  for (const s of await listAllSessions(rt, remaining)) {
+    if (s?.id === sid) return String(s?.label ?? s?.name ?? '')
+  }
+  reject(`--sid ${sid} 不在 session.list 中——前置缺失`)
+}
+
+/** GUI 在场校验；侧栏无目标行时经一次真实 create+delete 触发 session.list 广播刷新后重试。 */
+async function ensureGuiOnTarget (rt, cdp, sid, label, repo, remaining) {
   if (!(await ensureGuiOnSessionViaLabel(cdp, sid, label, { timeoutMs: Math.min(25_000, remaining()) }))) {
     // 磁盘预置的会话不经 session.create → runtime 不广播 session.list，renderer 侧栏仍是
     // 启动时那批（实测：runtime session.list 已含目标，DOM 只有旧行）。用一次真实的
@@ -374,14 +374,41 @@ async function main () {
       reject(`GUI 未在目标 session ${sid}（label="${label}"）`)
     }
   }
-  await evaluatePage(cdp, `window.__probeSid = ${JSON.stringify(sid)}; true`)
+}
 
+/** 目标 session 定位：--sid / --label / 活跃 label 三路 + label 反查 + GUI 在场。 */
+async function resolveTargetSession (rt, cdp, flags, repo, remaining) {
+  // 目标 session 定位 + GUI 在场
+  let sid = flags.sid ? String(flags.sid) : ''
+  let label = ''
+  const wantLabel = flags.label ? String(flags.label) : ''
+  if (!sid && wantLabel) {
+    sid = await findSidByLabel(rt, wantLabel, remaining)
+    label = wantLabel
+  }
+  if (!sid) {
+    const found = await findSessionByActiveLabel(rt, cdp, remaining)
+    sid = found.sid
+    label = found.label
+  }
+  if (!label) {
+    label = await findSessionLabelById(rt, sid, remaining)
+  }
+  await ensureGuiOnTarget(rt, cdp, sid, label, repo, remaining)
+  await evaluatePage(cdp, `window.__probeSid = ${JSON.stringify(sid)}; true`)
+  return { sid, label }
+}
+
+async function grabChatStore (cdp) {
   const grabbed = await evaluatePage(cdp, GRAB_CHAT_STORE)
   if (!grabbed || !grabbed.hasDiagnostics) {
     reject(`pinia chat store 注入失败（${JSON.stringify(grabbed)}）——拒测`)
   }
+  return grabbed
+}
 
-  // ① 前置：目标会话 subagent 记录核对（收束记录 ≥ n；运行中记录会受豁免/流式态干扰）
+/** ① 前置：目标会话 subagent 记录核对（收束记录 ≥ n；运行中记录会受豁免/流式态干扰）。 */
+async function checkTerminalRecords (rt, sid, minSubagents) {
   let subReply
   try { subReply = await rt.call('session.getSubagents', { sessionId: sid }, 30_000) }
   catch (e) { reject(`session.subagents RPC 失败：${e.message}`) }
@@ -391,8 +418,11 @@ async function main () {
   if (terminal.length < minSubagents) {
     reject(`收束 subagent 记录不足：${terminal.length} < ${minSubagents}——前置缺失：会话未按 seed-subagent-session.mjs 预置`)
   }
+}
 
-  // ② 预热一回合：spawn pi（session_start 推托盘 widget + 记录从子会话 identity 重建）。
+/** ② 预热一回合：spawn pi（session_start 推托盘 widget + 记录从子会话 identity 重建），
+ *    并轮询等托盘 subagent widget 出现。 */
+async function warmupTrayWidget (rt, cdp, sid, label, remaining) {
   //    先 forceQuit：哑会话若已有 pi 在跑，faux 队列游标位置不可知；重启后队列必从
   //    step0（预热文本）/ step1（派发 live subagent）开始，剧本消费位置可判定。
   try { await rt.call('session.forceQuit', { sessionId: sid }, 20_000) } catch { /* 未运行属正常 */ }
@@ -408,19 +438,19 @@ async function main () {
     reject(`预热后 GUI 未回到目标 session ${sid}（label="${label}"）`)
   }
   let widget = await evaluatePage(cdp, HAS_TRAY_WIDGET)
-  {
-    const deadline = Date.now() + Math.min(20_000, remaining())
-    while (Date.now() < deadline) {
-      widget = await evaluatePage(cdp, HAS_TRAY_WIDGET)
-      if (widget?.hasWidget) break
-      await sleep(500)
-    }
+  const widgetDeadline = Date.now() + Math.min(20_000, remaining())
+  while (Date.now() < widgetDeadline) {
+    widget = await evaluatePage(cdp, HAS_TRAY_WIDGET)
+    if (widget?.hasWidget) break
+    await sleep(500)
   }
   if (!widget?.hasWidget) reject(`托盘 subagent widget 未出现（viewIds=${JSON.stringify(widget?.ids ?? [])}）——扩展推树前置缺失`)
+}
 
-  // ③ 抽屉记录反查前置：行点击的 hostAction 经 core openDrawerTab → boundSubagentRecordLookup
-  //    读 renderer subagent store；store 分区为空时导航落默认空 tab（不写选中态、不建分区）。
-  //    正常态由 sidebar 切换触发 loadSubagents；此处显式补一次并校验（幂等读）。
+/** ③ 抽屉记录反查前置：行点击的 hostAction 经 core openDrawerTab → boundSubagentRecordLookup
+ *    读 renderer subagent store；store 分区为空时导航落默认空 tab（不写选中态、不建分区）。
+ *    正常态由 sidebar 切换触发 loadSubagents；此处显式补一次并校验（幂等读）。 */
+async function ensureSubagentStoreReady (cdp, sid, minSubagents) {
   const storeCount = await evaluatePage(cdp, `(async () => {
     const sub = window.__probePinia?._s?.get('subagent')
     if (!sub) return -1
@@ -433,17 +463,20 @@ async function main () {
     reject(`renderer subagent store 记录不足：${storeCount} < ${minSubagents}——抽屉 recordId 反查前置缺失`)
   }
   console.log(`[probe] renderer subagent store records=${storeCount}, tray widget ready`)
+}
 
-  const baseline = await readSnapshot(cdp)
-  if (!baseline) reject('chat store 读数丢失')
-
+/** 基线判定：目标会话 drawer 从未打开 → virtualPartitionCount === 0。 */
+function judgeVirtualBaseline (baseline) {
   let ok = true
   if (baseline.virtualPartitionCount === 0) console.log('VIRTUAL_BG_0')
   else { console.log(`VIRTUAL_BG_FAIL virtualPartitionCount=${baseline.virtualPartitionCount} keys=${baseline.subKeys.slice(0, 3).join(',')}（实例非干净态：drawer 曾被打开）`); ok = false }
+  return ok
+}
 
-  // ④ 依次点开 n 个（托盘行真实点击）。slug 形态由种子会话固定（t14-sub-<i>），
-  //    从最新（序号最大）向下取，与托盘排序一致。drawer 保持打开（下一点开切换二级 tab），
-  //    最后一行即查看态豁免对象。
+/** ④ 依次点开 n 个（托盘行真实点击）。slug 形态由种子会话固定（t14-sub-<i>），
+ *    从最新（序号最大）向下取，与托盘排序一致。drawer 保持打开（下一点开切换二级 tab），
+ *    最后一行即查看态豁免对象。 */
+async function openTraySubagents (cdp, baseline, openCount, minSubagents, remaining) {
   const knownKeys = new Set(baseline.subKeys)
   const rowVids = [] // [{slug, key}]
   const deadline = Date.now() + remaining()
@@ -460,19 +493,24 @@ async function main () {
   }
   const openedSnap = await readSnapshot(cdp)
   console.log(`[probe] opened ${rowVids.length} partitions; virtualPartitionCount=${openedSnap?.virtualPartitionCount}`)
+  return { knownKeys, rowVids, lastViewed }
+}
 
-  // ⑤ 压力段：派发一个 live subagent（mock-http 孙进程）产生真实 entry 帧 →
-  //    applySubagentEntries → touchVirtualPartitionForLru → 超界驱逐。这是设计 E6
-  //    指定的自动路径（entry/stream 写入），历史抽屉的 setMessages 不在 touch 点内。
+/** ⑤ 压力段：派发一个 live subagent（mock-http 孙进程）产生真实 entry 帧 →
+ *    applySubagentEntries → touchVirtualPartitionForLru → 超界驱逐。这是设计 E6
+ *    指定的自动路径（entry/stream 写入），历史抽屉的 setMessages 不在 touch 点内。
+ *    返回压力段结束时的查看态 vid。 */
+async function dispatchLiveSubagent (rt, cdp, mock, sid, knownKeys, lastViewed, remaining) {
   const mockBefore = mock.requests.length
   const dispatchSubmit = rt.call('delivery.submit', { sessionId: sid, content: 't14 dispatch live subagent', clientUuid: `u-${randomUUID()}` }, 30_000)
     .catch((e) => { throw new Error(`live 派发回合提交失败：${e.message}`) })
   // 孙进程启动 + mock 延迟窗（delayMs）内把它自己的抽屉打开：fetchAndInject 建分区后，
   // 后续 entry/chunk 帧才被 handleSubagentEntries 接收并触发 LRU touch。
   const liveKey = await openRunningSubagentViaTray(cdp, 't14-live-entry', knownKeys, Date.now() + Math.min(30_000, remaining()))
+  let viewed = lastViewed
   if (liveKey) {
     knownKeys.add(liveKey)
-    lastViewed = liveKey
+    viewed = liveKey
     console.log(`[probe] live subagent drawer opened -> ${liveKey}`)
   } else {
     console.log('[probe] live 记录抽屉未在进行中段打开（窗口错过）——无 entry touch，上限断言将按实测判定')
@@ -482,36 +520,41 @@ async function main () {
     reject('live 派发回合未在预算内收尾——弃测')
   }
   // entry 帧到达 + 驱逐是异步的：轮询「非查看态分区 ≤ 上限」或预算耗尽（条件轮询，非判死）。
-  {
-    const evictDeadline = Date.now() + Math.min(20_000, remaining())
-    for (;;) {
-      const snap = await readSnapshot(cdp)
-      const total = snap?.virtualPartitionCount ?? -1
-      const exempt = snap?.activeDrawerVid === lastViewed ? 1 : 0
-      if (total >= 0 && total - exempt <= LRU_MAX_VIRTUAL_PARTITIONS) break
-      if (Date.now() > evictDeadline) break
-      await sleep(400)
-    }
+  const evictDeadline = Date.now() + Math.min(20_000, remaining())
+  for (;;) {
+    const snap = await readSnapshot(cdp)
+    const total = snap?.virtualPartitionCount ?? -1
+    const exempt = snap?.activeDrawerVid === viewed ? 1 : 0
+    if (total >= 0 && total - exempt <= LRU_MAX_VIRTUAL_PARTITIONS) break
+    if (Date.now() > evictDeadline) break
+    await sleep(400)
   }
   console.log(`[probe] live subagent mock requests=${mock.requests.length - mockBefore}`)
+  return viewed
+}
 
-  // ⑥ 查看中豁免 + 上限（同一刻取数 = 驱逐后 + 活跃 viewed 态）：
-  //    预算判定 = 非查看态分区 ≤ 12（viewed 豁免恒占 1 个槽位，与 T8 主分区预算
-  //    裁决同口径：mainPartitionCount − 豁免常驻 ≤ 8）。
-  if (lastViewed) {
+/** ⑥ 查看中豁免 + 上限（同一刻取数 = 驱逐后 + 活跃 viewed 态）：
+ *    预算判定 = 非查看态分区 ≤ 12（viewed 豁免恒占 1 个槽位，与 T8 主分区预算
+ *    裁决同口径：mainPartitionCount − 豁免常驻 ≤ 8）。 */
+async function judgeViewedExemptAndBudget (cdp, viewed) {
+  let ok = true
+  if (viewed) {
     const viewedSnap = await readSnapshot(cdp)
     const total = viewedSnap?.virtualPartitionCount ?? -1
-    const exempt = viewedSnap?.activeDrawerVid === lastViewed ? 1 : 0
+    const exempt = viewedSnap?.activeDrawerVid === viewed ? 1 : 0
     const evictable = total >= 0 ? total - exempt : -1
-    if (viewedSnap?.subKeys.includes(lastViewed)) {
-      console.log(`VIEWED_EXEMPT ${lastViewed}`)
-    } else { console.log(`VIEWED_EXEMPT_FAIL viewed partition evicted while open: ${lastViewed}`); ok = false }
+    if (viewedSnap?.subKeys.includes(viewed)) {
+      console.log(`VIEWED_EXEMPT ${viewed}`)
+    } else { console.log(`VIEWED_EXEMPT_FAIL viewed partition evicted while open: ${viewed}`); ok = false }
     if (evictable >= 0 && evictable <= LRU_MAX_VIRTUAL_PARTITIONS) {
       console.log(`VIRTUAL_LE_12 virtual=${total} evictable=${evictable} viewed=${exempt}`)
     } else { console.log(`VIRTUAL_LE_FAIL virtual=${total} evictable=${evictable} > ${LRU_MAX_VIRTUAL_PARTITIONS}`); ok = false }
   } else { console.log('VIEWED_EXEMPT_FAIL no viewed vid'); ok = false }
+  return ok
+}
 
-  // ⑦ 重开恢复：关 drawer → 找被逐 vid → 经托盘行重开 → 分区重现 + 消息拉回
+/** ⑦ 重开恢复：关 drawer → 找被逐 vid → 经托盘行重开 → 分区重现 + 消息拉回。 */
+async function verifyReopenRestore (cdp, rowVids, remaining) {
   await evaluatePage(cdp, `(() => { const b = document.querySelector('[data-testid="drawer-close"]'); if (b) b.click(); return true })()`).catch(() => {})
   await sleep(800)
   const closedSnap = await readSnapshot(cdp)
@@ -523,16 +566,44 @@ async function main () {
   const reopened = await openSubagentViaTray(cdp, evictedEntry.slug, new Set(closedSnap.subKeys), Date.now() + Math.min(60_000, remaining()))
   if (!reopened) reject(`重开 ${evictedEntry.slug} 未触发分区重建——恢复链未生效`)
   let restoredMsgs = -1
-  {
-    const restoreDeadline = Date.now() + Math.min(45_000, remaining())
-    while (Date.now() < restoreDeadline) {
-      restoredMsgs = await evaluatePage(cdp, `window.__probeReads.messagesOf(${JSON.stringify(reopened)})`)
-      if ((restoredMsgs ?? 0) > 0) break
-      await sleep(500)
-    }
+  const restoreDeadline = Date.now() + Math.min(45_000, remaining())
+  while (Date.now() < restoreDeadline) {
+    restoredMsgs = await evaluatePage(cdp, `window.__probeReads.messagesOf(${JSON.stringify(reopened)})`)
+    if ((restoredMsgs ?? 0) > 0) break
+    await sleep(500)
   }
   if ((restoredMsgs ?? 0) > 0) console.log(`REOPEN_RESTORED key=${reopened} messages=${restoredMsgs}`)
-  else { console.log(`REOPEN_RESTORED_FAIL key=${reopened} recreated but messages=0（自动拉取未发生）`); ok = false }
+  else { console.log(`REOPEN_RESTORED_FAIL key=${reopened} recreated but messages=0（自动拉取未发生）`); return false }
+  return true
+}
+
+async function main () {
+  const { flags, repo, minSubagents, openCount, startedAt, remaining } = parseProbeFlags()
+  const inst = resolveProbeInstance(repo, flags)
+
+  // 夹具：mock LLM + 实例配置文件改写（收尾恢复）
+  const { mock, fixture } = await armLiveFixture(inst.dataDir)
+  const restoreFixture = () => {
+    try { fixture?.restore() } catch { /* 恢复失败不掩盖主判据 */ }
+    void mock?.close?.()
+  }
+  process.on('exit', restoreFixture)
+
+  const { rt, cdp } = await connectAndSettle(inst, remaining)
+  const { sid, label } = await resolveTargetSession(rt, cdp, flags, repo, remaining)
+  await grabChatStore(cdp)
+  await checkTerminalRecords(rt, sid, minSubagents)
+  await warmupTrayWidget(rt, cdp, sid, label, remaining)
+  await ensureSubagentStoreReady(cdp, sid, minSubagents)
+
+  const baseline = await readSnapshot(cdp)
+  if (!baseline) reject('chat store 读数丢失')
+  let ok = judgeVirtualBaseline(baseline)
+
+  const { knownKeys, rowVids, lastViewed } = await openTraySubagents(cdp, baseline, openCount, minSubagents, remaining)
+  const viewed = await dispatchLiveSubagent(rt, cdp, mock, sid, knownKeys, lastViewed, remaining)
+  if (!(await judgeViewedExemptAndBudget(cdp, viewed))) ok = false
+  if (!(await verifyReopenRestore(cdp, rowVids, remaining))) ok = false
 
   cdp.close()
   rt.ws.close()

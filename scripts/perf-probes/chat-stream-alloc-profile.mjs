@@ -115,7 +115,9 @@ const READ_COUNTER = `(() => {
 /** self-time 热点匹配：只按函数名（dev renderer 函数名经 vite --minify false 保留）。 */
 const HOTSPOT_RE = /(truncateToolOutput|rebuildFileLogProjection)/
 
-async function main () {
+// ── 阶段 helpers（main 只做编排；各段驱动口径注释随代码搬进对应 helper） ──────────
+
+function parseProbeFlags () {
   const flags = parseFlags()
   if (flags.help || flags.h) { usage(); process.exit(0) }
   const repo = String(flags.repo ?? '')
@@ -127,51 +129,71 @@ async function main () {
   const timeoutMs = Number(flags.timeout ?? 240_000)
   const startedAt = Date.now()
   const remaining = () => Math.max(1000, timeoutMs - (Date.now() - startedAt))
+  return { flags, repo, minMessages, windowMs, topN, maxKbPerFrame, timeoutMs, startedAt, remaining }
+}
 
-  let inst
-  try { inst = resolveDevInstance(repo, { dataDir: flags['data-dir'], cdpPort: flags['cdp-port'] }) }
+function resolveProbeInstance (repo, flags) {
+  try { return resolveDevInstance(repo, { dataDir: flags['data-dir'], cdpPort: flags['cdp-port'] }) }
   catch (e) { reject(`实例参数派生失败：${e.message}`) }
+}
 
-  const rt = await connectRuntime(inst.dataDir).catch((e) => reject(`runtime ws 连接失败：${e.message}`))
+/** session.list 拉取 + 展平（groups → sessions/items 形态兼容），失败按拒测退出。 */
+async function listAllSessions (rt, remaining) {
+  let list
+  try { list = await rt.call('session.list', {}, remaining()) } catch (e) { reject(`session.list 失败：${e.message}`) }
+  const out = []
+  for (const g of (list?.groups ?? [])) {
+    for (const s of (g?.sessions ?? g?.items ?? [])) out.push(s)
+  }
+  return out
+}
+
+/** 逐个核对消息数，返回首个达标会话（预算耗尽即停；无达标返回 null）。 */
+async function pickSessionByMessageCount (rt, sessions, minMessages, startedAt, timeoutMs) {
+  for (const s of sessions) {
+    if (Date.now() - startedAt > timeoutMs) break
+    let cnt = -1
+    try {
+      const r = await rt.call('session.getMessageCount', { sessionId: s.id }, 15_000)
+      cnt = Number(r?.count ?? r?.messageCount ?? r ?? -1)
+    } catch { continue }
+    if (cnt >= minMessages) return { id: s.id, label: String(s.label ?? s.name ?? '') }
+  }
+  return null
+}
+
+/** 目标 session：--sid 显式指定，缺省自动选取消息数达标会话。 */
+async function selectTargetSession (rt, flags, repo, minMessages, remaining, startedAt, timeoutMs) {
   // 先刷新侧栏再选 sid：seed-large-session 磁盘预置的会话未经 runtime 广播不在 session.list，
   // 幂等重跑后旧 seed 会话文件已删——先选 sid 会落到旧会话（count 读不到 → 「无达标会话」弃测）
   await refreshSessionListViaBump(rt, path.resolve(repo), 't11-refresh')
   let sid = flags.sid ? String(flags.sid) : ''
   let label = ''
   if (!sid) {
-    let list
-    try { list = await rt.call('session.list', {}, remaining()) } catch (e) { reject(`session.list 失败：${e.message}`) }
-    const sessions = []
-    for (const g of (list?.groups ?? [])) {
-      for (const s of (g?.sessions ?? g?.items ?? [])) {
-        if (s && typeof s.id === 'string') sessions.push({ id: s.id, label: String(s.label ?? s.name ?? '') })
-      }
-    }
-    for (const s of sessions) {
-      if (Date.now() - startedAt > timeoutMs) break
-      let cnt = -1
-      try {
-        const r = await rt.call('session.getMessageCount', { sessionId: s.id }, 15_000)
-        cnt = Number(r?.count ?? r?.messageCount ?? r ?? -1)
-      } catch { continue }
-      if (cnt >= minMessages) { sid = s.id; label = s.label; break }
-    }
-    if (!sid) reject(`无消息数 ≥ ${minMessages} 的会话——前置缺失`)
+    const sessions = await listAllSessions(rt, remaining)
+    const hit = await pickSessionByMessageCount(rt, sessions, minMessages, startedAt, timeoutMs)
+    if (!hit) reject(`无消息数 ≥ ${minMessages} 的会话——前置缺失`)
+    sid = hit.id
+    label = hit.label
   }
   console.log(`[probe] target session: ${sid}`)
+  return { sid, label }
+}
 
-  const cdp = await connectRendererCdp(inst.cdpPort).catch((e) => reject(`renderer CDP 连接失败：${e.message}`))
-  console.log('[probe] connected runtime + renderer CDP')
-
+/** GUI 在场校验：label 优先，缺失/失败回退 data-session-id 判据；全部失败 → exit 3。 */
+async function ensureGuiTarget (cdp, sid, label, remaining) {
   const guiOk = label
     ? await ensureGuiOnSessionViaLabel(cdp, sid, label, { timeoutMs: Math.min(25_000, remaining()) })
     : false
   if (!guiOk) {
     try { await ensureGuiOnSession(cdp, sid) } catch { reject(`GUI 未切到目标 session ${sid}`) }
   }
+}
 
-  // 计数器：历史轮至少 1 个（虚拟列表只挂视口行）；切回 label 早于历史回填——轮询等挂载
-  // + 节流向上滚动（T7 同款），预算内未挂载才拒测。
+/** 装计数器：历史轮至少 1 个（虚拟列表只挂视口行）；切回 label 早于历史回填——轮询等挂载
+ * + 节流向上滚动（T7 同款），预算内未挂载才拒测。同时核对 performance.memory 可用并
+ * 返回窗前堆水位（分配速率差分的基点）。 */
+async function installRenderCounter (cdp, remaining) {
   const SCROLL_UP = `(() => {
     const sc = document.querySelector('.message-stream')
     if (!sc) return false
@@ -179,29 +201,30 @@ async function main () {
     return true
   })()`
   let installed = null
-  {
-    const mountDeadline = Date.now() + Math.min(60_000, remaining())
-    let lastScrollAt = 0
-    for (;;) {
-      installed = await evaluatePage(cdp, INSTALL_COUNTER).catch((e) => reject(`计数器注入失败：${e.message}`))
-      if (installed && installed.historicalCount >= 1) break
-      if (installed && installed.totalTurns >= 1 && Date.now() - lastScrollAt > 2000) {
-        await evaluatePage(cdp, SCROLL_UP).catch(() => {})
-        lastScrollAt = Date.now()
-        await new Promise((r) => setTimeout(r, 600))
-      }
-      if (Date.now() > mountDeadline) {
-        reject(`消息流未挂载历史轮（mounted=${installed?.totalTurns ?? 0}）——先滚动消息流让历史轮次挂载`)
-      }
-      await new Promise((r) => setTimeout(r, 500))
+  const mountDeadline = Date.now() + Math.min(60_000, remaining())
+  let lastScrollAt = 0
+  for (;;) {
+    installed = await evaluatePage(cdp, INSTALL_COUNTER).catch((e) => reject(`计数器注入失败：${e.message}`))
+    if (installed && installed.historicalCount >= 1) break
+    if (installed && installed.totalTurns >= 1 && Date.now() - lastScrollAt > 2000) {
+      await evaluatePage(cdp, SCROLL_UP).catch(() => {})
+      lastScrollAt = Date.now()
+      await new Promise((r) => setTimeout(r, 600))
     }
+    if (Date.now() > mountDeadline) {
+      reject(`消息流未挂载历史轮（mounted=${installed?.totalTurns ?? 0}）——先滚动消息流让历史轮次挂载`)
+    }
+    await new Promise((r) => setTimeout(r, 500))
   }
   if (!installed.hasMemoryApi) reject('performance.memory 不可用（非 Chromium 渲染进程？）——分配速率测量无效')
-  const heapBefore = installed.heapUsed
+  return { installed, heapBefore: installed.heapUsed }
+}
 
-  // 三通道同运行采集：CPU profile + 历史 mutation 计数 + 堆水位差分（先订阅再提交——
-  // delta_batch 帧只在订阅后到达；订阅后启动 ack 泵：出站合并器按 ack 事实放行 delta 批，
-  // 不 ack 则引导位扣留，帧数判据全落空）
+/** 三通道同运行采集：CPU profile + 历史 mutation 计数 + 堆水位差分（先订阅再提交——
+ * delta_batch 帧只在订阅后到达；订阅后启动 ack 泵：出站合并器按 ack 事实放行 delta 批，
+ * 不 ack 则引导位扣留，帧数判据全落空）。窗至少盖到 submit 后 windowMs（对齐 harness
+ * captureStreamingProfile 的窗口径）。 */
+async function captureStreamingWindow (rt, cdp, sid, windowMs, remaining, timeoutMs) {
   let subReply = null
   try { subReply = await rt.call('session.subscribe', { sessionId: sid }, 30_000) }
   catch { /* 订阅失败仍继续，帧数不足会在下方拒绝 */ }
@@ -214,47 +237,65 @@ async function main () {
     await rt.call('delivery.submit', { sessionId: sid, content: '请继续输出一段较长的说明文本', clientUuid: `u-${crypto.randomUUID()}` }, 30_000)
   } catch (e) { reject(`delivery.submit 失败：${e.message}`) }
   const sendWall = Date.now()
-
   const end = await waitForSessionComplete(rt, sid, remaining())
   if (!end) reject(`流式未在 --timeout=${timeoutMs}ms 内完成——弃测（不杀任何进程）`)
-  // 窗至少盖到 submit 后 windowMs（对齐 harness captureStreamingProfile 的窗口径）
   const windowRemain = sendWall + windowMs - Date.now()
   if (windowRemain > 0) await new Promise((r) => setTimeout(r, windowRemain))
   const profile = await stopProfiler(cdp)
+  return { profile, ackPump, eventsAtStart, sendWall, profilerStartWall }
+}
 
+/** 读计数器并收场（stop ack 泵、关句柄）；读数缺失/零变更 = 测量无效。 */
+async function readCountsAndClose (rt, cdp, ackPump) {
   const counts = await evaluatePage(cdp, READ_COUNTER)
   ackPump.stop()
   cdp.close()
   rt.ws.close()
-
   if (!counts) reject('计数器读数丢失（页面在窗内被刷新/崩溃）——测量无效')
   if (counts.totalMutations === 0) reject('MutationObserver 窗内零变更——流式未触达渲染层，测量无效')
+  return counts
+}
 
+/** 窗内 delta_batch 帧数（分配速率分母）；过少 = faux 前置不足，分配速率无意义。 */
+function countDeltaFrames (rt, sid, eventsAtStart) {
   const frames = rt.events.slice(eventsAtStart)
     .filter((f) => f.type === 'message.delta_batch' && f.payload?.sessionId === sid).length
   if (frames < 10) reject(`窗内 delta_batch 帧数过少（${frames}）——faux 前置不足，分配速率无意义`)
+  return frames
+}
 
-  // CPU profile 有效性双门（harness windowStats 同款阈值）
+/** CPU profile 有效性双门（harness windowStats 同款阈值）；返回窗的相对秒区间供热点归因。 */
+function assertProfilerWindow (profile, sendWall, profilerStartWall, windowMs) {
   const relFromS = (sendWall - profilerStartWall) / 1000
   const relToS = relFromS + windowMs / 1000
   const { sampledS, nonIdleRatio } = windowStats(profile, relFromS, relToS)
   if (sampledS < (windowMs / 1000) * 0.5 || nonIdleRatio < 0.02) {
     reject(`测量无效：sampled=${sampledS.toFixed(1)}s nonIdle=${(nonIdleRatio * 100).toFixed(1)}%——窗内无渲染活动或采样不足`)
   }
+  return { sampledS, nonIdleRatio, relFromS, relToS }
+}
 
-  // ① self-time 排名（全部帧 → 降序取前 N）
+/** ① self-time 排名（全部帧 → 降序取前 N）并打印明细；返回排名内的热点命中。 */
+function rankHotspots (profile, relFromS, relToS, topN) {
   const selfAll = [...selfTimeByLabel(profile, relFromS, relToS, /.*/).entries()].sort((a, b) => b[1] - a[1])
   const top = selfAll.slice(0, topN)
   const hotspotHits = top.filter(([l]) => HOTSPOT_RE.test(l))
   console.log('[probe] self-time top:')
   for (const [l, s] of top) console.log(`  ${(s).toFixed(3)}s  ${l}`)
+  return hotspotHits
+}
 
-  // ② 每帧堆分配速率
+/** ② 每帧堆分配速率（performance.memory 差分 / delta_batch 帧数）。 */
+function computeAllocRate (counts, heapBefore, frames) {
   const heapDeltaKb = counts.heapUsed !== null && heapBefore !== null
     ? (counts.heapUsed - heapBefore) / 1024
     : null
   const kbPerFrame = heapDeltaKb !== null ? heapDeltaKb / frames : null
+  return { heapDeltaKb, kbPerFrame }
+}
 
+/** 三断言判定（热点退出 / 分配速率 / 历史零重渲染），全绿返回 true。 */
+function judgeAllocResults (hotspotHits, kbPerFrame, heapDeltaKb, frames, maxKbPerFrame, counts) {
   let ok = true
   if (hotspotHits.length === 0) console.log('HOTSPOT_EXITED')
   else { console.log(`HOTSPOT_PRESENT: ${hotspotHits.map(([l]) => l).join(' | ')}`); ok = false }
@@ -268,6 +309,26 @@ async function main () {
 
   if (counts.histMutations === 0) console.log('HISTORICAL_TURN_RERENDER_0')
   else { console.log(`HISTORICAL_TURN_RERENDER_FAIL historical=${counts.histMutations}`); ok = false }
+  return ok
+}
+
+async function main () {
+  const { flags, repo, minMessages, windowMs, topN, maxKbPerFrame, timeoutMs, startedAt, remaining } = parseProbeFlags()
+  const inst = resolveProbeInstance(repo, flags)
+  const rt = await connectRuntime(inst.dataDir).catch((e) => reject(`runtime ws 连接失败：${e.message}`))
+  const { sid, label } = await selectTargetSession(rt, flags, repo, minMessages, remaining, startedAt, timeoutMs)
+  const cdp = await connectRendererCdp(inst.cdpPort).catch((e) => reject(`renderer CDP 连接失败：${e.message}`))
+  console.log('[probe] connected runtime + renderer CDP')
+  await ensureGuiTarget(cdp, sid, label, remaining)
+  const { heapBefore } = await installRenderCounter(cdp, remaining)
+
+  const capture = await captureStreamingWindow(rt, cdp, sid, windowMs, remaining, timeoutMs)
+  const counts = await readCountsAndClose(rt, cdp, capture.ackPump)
+  const frames = countDeltaFrames(rt, sid, capture.eventsAtStart)
+  const { sampledS, nonIdleRatio, relFromS, relToS } = assertProfilerWindow(capture.profile, capture.sendWall, capture.profilerStartWall, windowMs)
+  const hotspotHits = rankHotspots(capture.profile, relFromS, relToS, topN)
+  const { heapDeltaKb, kbPerFrame } = computeAllocRate(counts, heapBefore, frames)
+  const ok = judgeAllocResults(hotspotHits, kbPerFrame, heapDeltaKb, frames, maxKbPerFrame, counts)
 
   if (!ok) process.exit(1)
   console.log(`ALLOC_DROP_PASS frames=${frames} sampled=${sampledS.toFixed(1)}s nonIdle=${(nonIdleRatio * 100).toFixed(1)}% elapsed=${((Date.now() - startedAt) / 1000).toFixed(1)}s`)

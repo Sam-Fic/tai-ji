@@ -139,7 +139,9 @@ const READ_COUNTER = `(() => {
 
 const STOP_COUNTER = `(() => { window.__probeRenderCount?.observer?.disconnect(); return true })()`
 
-async function main () {
+// ── 阶段 helpers（main 只做编排；各段驱动口径注释随代码搬进对应 helper） ──────────
+
+function parseProbeFlags () {
   const flags = parseFlags()
   if (flags.help || flags.h) { usage(); process.exit(0) }
   const repo = String(flags.repo ?? '')
@@ -150,56 +152,73 @@ async function main () {
   const timeoutMs = Number(flags.timeout ?? 180_000)
   const startedAt = Date.now()
   const remaining = () => Math.max(1000, timeoutMs - (Date.now() - startedAt))
+  return { flags, repo, minMessages, minFrames, wantSkillNotice, timeoutMs, startedAt, remaining }
+}
 
-  let inst
-  try { inst = resolveDevInstance(repo, { dataDir: flags['data-dir'], cdpPort: flags['cdp-port'] }) }
+function resolveProbeInstance (repo, flags) {
+  try { return resolveDevInstance(repo, { dataDir: flags['data-dir'], cdpPort: flags['cdp-port'] }) }
   catch (e) { reject(`实例参数派生失败：${e.message}`) }
+}
 
-  // 目标 session：显式 sid 或按消息数自动选取
-  const rt = await connectRuntime(inst.dataDir).catch((e) => reject(`runtime ws 连接失败：${e.message}`))
+/** session.list 拉取 + 展平（groups → sessions/items 形态兼容），失败按拒测退出。 */
+async function listAllSessions (rt, remaining) {
+  let list
+  try { list = await rt.call('session.list', {}, remaining()) } catch (e) { reject(`session.list 失败：${e.message}`) }
+  const out = []
+  for (const g of (list?.groups ?? [])) {
+    for (const s of (g?.sessions ?? g?.items ?? [])) out.push(s)
+  }
+  return out
+}
+
+/** 逐个核对消息数，返回首个达标会话（预算耗尽即停；无达标返回 null）。 */
+async function pickSessionByMessageCount (rt, sessions, minMessages, startedAt, timeoutMs) {
+  for (const s of sessions) {
+    if (Date.now() - startedAt > timeoutMs) break
+    let cnt = -1
+    try {
+      const r = await rt.call('session.getMessageCount', { sessionId: s.id }, 15_000)
+      cnt = Number(r?.count ?? r?.messageCount ?? r ?? -1)
+    } catch { continue }
+    if (cnt >= minMessages) return { id: s.id, label: String(s.label ?? s.name ?? '') }
+  }
+  return null
+}
+
+/** 目标 session：--sid 显式指定，缺省自动选取消息数达标会话。 */
+async function selectTargetSession (rt, flags, repo, minMessages, remaining, startedAt, timeoutMs) {
   // 先刷新侧栏再选 sid：seed-large-session 磁盘预置的会话未经 runtime 广播不在 session.list，
   // 幂等重跑后旧 seed 会话文件已删——先选 sid 会落到旧会话（count 读不到 → 「无达标会话」弃测）
   await refreshSessionListViaBump(rt, path.resolve(repo), 't7-refresh')
   let sid = flags.sid ? String(flags.sid) : ''
   let label = ''
   if (!sid) {
-    let list
-    try { list = await rt.call('session.list', {}, remaining()) } catch (e) { reject(`session.list 失败：${e.message}`) }
-    const sessions = []
-    for (const g of (list?.groups ?? [])) {
-      for (const s of (g?.sessions ?? g?.items ?? [])) {
-        if (s && typeof s.id === 'string') sessions.push({ id: s.id, label: String(s.label ?? s.name ?? '') })
-      }
-    }
+    const sessions = await listAllSessions(rt, remaining)
     if (sessions.length === 0) reject('session.list 回包无会话条目（groups 形态漂移或实例空）——拒测')
-    for (const s of sessions) {
-      if (Date.now() - startedAt > timeoutMs) break
-      let cnt = -1
-      try {
-        const r = await rt.call('session.getMessageCount', { sessionId: s.id }, 15_000)
-        cnt = Number(r?.count ?? r?.messageCount ?? r ?? -1)
-      } catch { continue }
-      if (cnt >= minMessages) { sid = s.id; label = s.label; break }
-    }
-    if (!sid) reject(`无消息数 ≥ ${minMessages} 的会话——前置缺失：调用方先用 seed-faux 大 fixture / 既有会话预备`)
+    const hit = await pickSessionByMessageCount(rt, sessions, minMessages, startedAt, timeoutMs)
+    if (!hit) reject(`无消息数 ≥ ${minMessages} 的会话——前置缺失：调用方先用 seed-faux 大 fixture / 既有会话预备`)
+    sid = hit.id
+    label = hit.label
   }
   console.log(`[probe] target session: ${sid}`)
+  return { sid, label }
+}
 
-  const cdp = await connectRendererCdp(inst.cdpPort).catch((e) => reject(`renderer CDP 连接失败：${e.message}`))
-  console.log('[probe] connected runtime + renderer CDP')
-
-  // GUI 在场校验（label 优先，回退 data-session-id 判据；全部失败 → exit 3）
+/** GUI 在场校验：label 优先，缺失/失败回退 data-session-id 判据；全部失败 → exit 3。 */
+async function ensureGuiTarget (cdp, sid, label, remaining) {
   const guiOk = label
     ? await ensureGuiOnSessionViaLabel(cdp, sid, label, { timeoutMs: Math.min(25_000, remaining()) })
     : false
   if (!guiOk) {
     try { await ensureGuiOnSession(cdp, sid) } catch { reject(`GUI 未切到目标 session ${sid}`) }
   }
+}
 
-  // 装计数器：历史轮至少 1 个（虚拟列表只挂视口行——全部行都卸载时测不到历史轮）。
-  // 切换 label 生效（乐观标题）早于历史回填渲染：此处轮询等 turn 节点挂载（DOM 事实），
-  // 预算内未挂载才拒测（历史拉取失败 / 空会话属前置缺失）。
-  // 首次挂载后视口常只含末轮（虚拟化只留视口行）：向上滚动一屏让历史轮次挂载再计数。
+/** 装计数器：历史轮至少 1 个（虚拟列表只挂视口行——全部行都卸载时测不到历史轮）。
+ * 切换 label 生效（乐观标题）早于历史回填渲染：此处轮询等 turn 节点挂载（DOM 事实），
+ * 预算内未挂载才拒测（历史拉取失败 / 空会话属前置缺失）。
+ * 首次挂载后视口常只含末轮（虚拟化只留视口行）：向上滚动一屏让历史轮次挂载再计数。 */
+async function installRenderCounter (cdp, remaining) {
   const SCROLL_UP = `(() => {
     const sc = document.querySelector('.message-stream')
     if (!sc) return false
@@ -207,37 +226,37 @@ async function main () {
     return true
   })()`
   let installed = null
-  {
-    const mountDeadline = Date.now() + Math.min(60_000, remaining())
-    let lastScrollAt = 0
-    for (;;) {
-      installed = await evaluatePage(cdp, INSTALL_COUNTER).catch((e) => reject(`计数器注入失败：${e.message}`))
-      if (installed && installed.historicalCount >= 1) break
-      // 历史回填完成前视口只有末轮：节流重复向上滚动（每次回填完成滚动位会重置到底部，
-      // 单次滚动会被后续回填复位覆盖——直到 historical ≥ 1 为止）。
-      if (installed && installed.totalTurns >= 1 && Date.now() - lastScrollAt > 2000) {
-        await evaluatePage(cdp, SCROLL_UP).catch(() => {})
-        lastScrollAt = Date.now()
-        // virtua 挂载新滚入行是异步的：等一个挂载拍再重装计数器
-        await new Promise((r) => setTimeout(r, 600))
-      }
-      if (Date.now() > mountDeadline) {
-        reject(`消息流未挂载历史轮（mounted=${installed?.totalTurns ?? 0}）——先滚动消息流让历史轮次挂载，或核对会话确有历史消息`)
-      }
-      await new Promise((r) => setTimeout(r, 500))
+  const mountDeadline = Date.now() + Math.min(60_000, remaining())
+  let lastScrollAt = 0
+  for (;;) {
+    installed = await evaluatePage(cdp, INSTALL_COUNTER).catch((e) => reject(`计数器注入失败：${e.message}`))
+    if (installed && installed.historicalCount >= 1) break
+    // 历史回填完成前视口只有末轮：节流重复向上滚动（每次回填完成滚动位会重置到底部，
+    // 单次滚动会被后续回填复位覆盖——直到 historical ≥ 1 为止）。
+    if (installed && installed.totalTurns >= 1 && Date.now() - lastScrollAt > 2000) {
+      await evaluatePage(cdp, SCROLL_UP).catch(() => {})
+      lastScrollAt = Date.now()
+      // virtua 挂载新滚入行是异步的：等一个挂载拍再重装计数器
+      await new Promise((r) => setTimeout(r, 600))
     }
+    if (Date.now() > mountDeadline) {
+      reject(`消息流未挂载历史轮（mounted=${installed?.totalTurns ?? 0}）——先滚动消息流让历史轮次挂载，或核对会话确有历史消息`)
+    }
+    await new Promise((r) => setTimeout(r, 500))
   }
-  console.log(`[probe] counter installed: turns=${installed.totalTurns} historical=${installed.historicalCount}`)
+  return installed
+}
 
-  // 流式窗：订阅（delta 帧只在订阅后到达）→ 提交 prompt（faux LLM 出帧）→ 等 message.complete
-  // 订阅后启动 ack 泵：出站合并器按 ack 事实放行 delta 批（引导位），不 ack 则窗内零 delta 帧。
+/** 流式窗：订阅（delta 帧只在订阅后到达）→ 提交 prompt（faux LLM 出帧）→ 等 message.complete。
+ * 订阅后启动 ack 泵：出站合并器按 ack 事实放行 delta 批（引导位），不 ack 则窗内零 delta 帧。
+ * 首个 delta_batch 帧到达即标流式窗起点（页面侧清掉首帧前的记录）。 */
+async function runStreamingWindow (rt, cdp, sid, wantSkillNotice, remaining, timeoutMs) {
   let subReply = null
   try { subReply = await rt.call('session.subscribe', { sessionId: sid }, 30_000) }
   catch { /* 订阅失败仍继续，帧数不足会在下方拒绝 */ }
   const ackPump = startAckPump(rt, sid)
   ackPump.baseline(subReply?.lastSeq)
   const eventsAtStart = rt.events.length
-  // 首个 delta_batch 帧到达即标流式窗起点（页面侧清掉首帧前的记录）
   let streamMarked = false
   const markTimer = setInterval(() => {
     if (streamMarked) return
@@ -258,8 +277,11 @@ async function main () {
   if (!end) reject(`流式未在 --timeout=${timeoutMs}ms 内完成——弃测（不杀任何进程）`)
   clearInterval(markTimer)
   if (!streamMarked) reject('窗内零 delta_batch 帧——流式窗起点未建立')
+  return { ackPump, eventsAtStart }
+}
 
-  // 窗内帧数与 skill notice 帧核对（只认提交后到达的帧）
+/** 窗内帧数与 skill notice 帧核对（只认提交后到达的帧）；帧数不足 / notice 缺失 = 测量无效。 */
+function assertWindowFrames (rt, sid, eventsAtStart, minFrames, wantSkillNotice) {
   const windowFrames = rt.events.slice(eventsAtStart)
     .filter((f) => f.type === 'message.delta_batch' && f.payload?.sessionId === sid)
   const noticeFrames = rt.events.slice(eventsAtStart)
@@ -270,23 +292,50 @@ async function main () {
   if (wantSkillNotice && noticeFrames.length === 0) {
     reject('--skill-notice 已声明但窗内零 session.skillNotice 帧——skill 注入前置未装配，拒测')
   }
+  return { windowFrames, noticeFrames }
+}
 
+/** 读计数器并收场（STOP_COUNTER 断开 observer、stop ack 泵、关句柄）；读数缺失/零变更 = 测量无效。 */
+async function readCountsAndClose (rt, cdp, ackPump, windowFrames, noticeFrames) {
   const counts = await evaluatePage(cdp, READ_COUNTER)
   await evaluatePage(cdp, STOP_COUNTER).catch(() => {})
   ackPump.stop()
   cdp.close()
   rt.ws.close()
-
   if (!counts) reject('计数器读数丢失（页面在窗内被刷新/崩溃）——测量无效')
   if (counts.totalMutations === 0) reject(`MutationObserver 窗内零变更——流式未触达渲染层，测量无效（帧=${windowFrames.length}）`)
   console.log(`[probe] mutations total=${counts.totalMutations} historical=${counts.histMutations} trackedTurns=${counts.tracked} remounts=${counts.remounts.length} legitUnmounts=${counts.missing.length}`)
   console.log(`[probe] frames=${windowFrames.length} skillNotice=${noticeFrames.length}`)
+  return counts
+}
 
+/** 双断言判定：历史轮零重渲染 + pinned DOM 引用稳定，全绿返回 true。 */
+function judgeRenderResults (counts) {
   let ok = true
   if (counts.histMutations === 0) console.log('HISTORICAL_TURN_RERENDER_0')
   else { console.log(`HISTORICAL_TURN_RERENDER_FAIL historical=${counts.histMutations} samples=${JSON.stringify(counts.histSamples ?? [])} missing=${counts.missing.length} classes=${JSON.stringify(counts.classSamples ?? [])}`); ok = false }
   if (counts.remounts.length === 0) console.log('PINNED_INDEXES_STABLE')
   else { console.log(`PINNED_INDEXES_UNSTABLE remounts=${counts.remounts.join(',')}`); ok = false }
+  return ok
+}
+
+async function main () {
+  const { flags, repo, minMessages, minFrames, wantSkillNotice, timeoutMs, startedAt, remaining } = parseProbeFlags()
+  const inst = resolveProbeInstance(repo, flags)
+  // 目标 session：显式 sid 或按消息数自动选取
+  const rt = await connectRuntime(inst.dataDir).catch((e) => reject(`runtime ws 连接失败：${e.message}`))
+  const { sid, label } = await selectTargetSession(rt, flags, repo, minMessages, remaining, startedAt, timeoutMs)
+  const cdp = await connectRendererCdp(inst.cdpPort).catch((e) => reject(`renderer CDP 连接失败：${e.message}`))
+  console.log('[probe] connected runtime + renderer CDP')
+  await ensureGuiTarget(cdp, sid, label, remaining)
+  const installed = await installRenderCounter(cdp, remaining)
+  console.log(`[probe] counter installed: turns=${installed.totalTurns} historical=${installed.historicalCount}`)
+
+  const { ackPump, eventsAtStart } = await runStreamingWindow(rt, cdp, sid, wantSkillNotice, remaining, timeoutMs)
+  const { windowFrames, noticeFrames } = assertWindowFrames(rt, sid, eventsAtStart, minFrames, wantSkillNotice)
+  const counts = await readCountsAndClose(rt, cdp, ackPump, windowFrames, noticeFrames)
+  const ok = judgeRenderResults(counts)
+
   if (!ok) process.exit(1)
   console.log(`RESULT message-stream-render-count PASS frames=${windowFrames.length} elapsed=${((Date.now() - startedAt) / 1000).toFixed(1)}s`)
   // 显式退出：同 chat-stream-alloc-profile（wall 180s vs elapsed 40s）
