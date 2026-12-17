@@ -2,8 +2,10 @@
 /**
  * overlay 重构 · B14 静态扫描（acceptance.md B14 行）：画布列表/详情承载与 CanvasPane 保护对账。
  *
- * 覆盖（相对仓库根 grep 源码 + git diff 判据，输出精确含 canvas-static-ok）：
- *  1. CanvasPane 族七文件未改（git diff HEAD 为空——「不重画不删内部」保护）
+ * 覆盖（相对仓库根 grep 源码，输出精确含 canvas-static-ok）：
+ *  1a-1d. 画布图/详情结构保持（原「七文件 git diff 为空」按 F30 用户裁决改核结构锚——
+ *         CanvasPane 编排 / CanvasGraph transform 视口与缩放 / 详情三 tab 与三面板 /
+ *         审查五态与导出门禁能力不删；字号与内部 tab a11y 补齐由 T6 覆盖）
  *  2. 详情直接异步挂载且 :key=canvasId 重挂不保活（CanvasDetailHost；无 KeepAlive）
  *  3. 9 类 GUI op 且无 grow（canvas-ops.ts CanvasOpKind 词表：协议 grow 仅 agent 可发）
  *  4. overlay 自建 useCanvasSync（CanvasListPage 首拉 + 广播刷新，不新建通道）
@@ -18,7 +20,6 @@
  * 运行：node scripts/overlay-refactor/check-canvas-static.mjs（exit 0 + 末行 canvas-static-ok）。
  */
 import { readFileSync } from 'node:fs'
-import { execSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
@@ -28,24 +29,101 @@ const read = (rel) => readFileSync(join(ROOT, rel), 'utf8')
 const has = (text, needle) => text.includes(needle)
 
 const OVERLAY_DIR = 'packages/renderer/src/components/panel/workflow-viz/overlay'
-const CANVAS_PANE_FAMILY = [
-  'packages/renderer/src/components/canvas/CanvasPane.vue',
-  'packages/renderer/src/components/canvas/CanvasGraph.vue',
-  'packages/renderer/src/components/canvas/CanvasDetailPanel.vue',
-  'packages/renderer/src/components/canvas/CanvasReviewPanel.vue',
-  'packages/renderer/src/components/canvas/CanvasExportPanel.vue',
-  'packages/renderer/src/components/canvas/CanvasOpDialog.vue',
-  'packages/renderer/src/components/canvas/canvas-ops.ts',
-]
 
 const CHECKS = [
   {
-    id: 'B14-1/CanvasPane 族七文件未改',
-    pass() {
-      const diff = execSync(`git diff HEAD -- ${CANVAS_PANE_FAMILY.join(' ')}`, { cwd: ROOT, encoding: 'utf8' })
-      return diff.trim() === ''
+    id: 'B14-1a/CanvasPane 编排结构保持',
+    files: ['packages/renderer/src/components/canvas/CanvasPane.vue'],
+    pass(text) {
+      // 编排能力不删：头部工具条（标题/阶段/绑定徽标）+ 画布图 + 详情三面板 + 9 类 op
+      // 对话框单实例 + 审查/收敛/导出动作 + canvasId 重挂与错误重试（F15 不重画边界；
+      // 字号/tab a11y 按 F30 裁决补齐，由 T6 真机覆盖）
+      return (
+        has(text, 'data-testid="canvas-pane-header"') &&
+        has(text, 'data-testid="canvas-pane-title"') &&
+        has(text, 'data-testid="canvas-phase-badge"') &&
+        has(text, 'CanvasBindingBadge') &&
+        has(text, '<CanvasGraph') &&
+        has(text, '<CanvasDetailPanel') &&
+        has(text, '<CanvasOpDialog') &&
+        has(text, "action: 'review-request'") &&
+        has(text, "action: 'converge-check'") &&
+        has(text, "action: 'export'") &&
+        has(text, 'canvas-pane-retry') &&
+        /watch\(\s*\(\) => props\.canvasId/.test(text)
+      )
     },
-    failReason: 'CanvasPane 内部组件族出现改动（design F15/F30：「不重画不删内部」——内部字号与三 tab a11y 豁免保持）',
+    failReason: 'CanvasPane 编排结构漂移（画布图 + 详情面板 + 9 类 op 单实例 + 审查/收敛/导出入口 + canvasId 重挂/错误重试必须保持——F15 不重画不删内部；字号与 tab a11y 按 F30 裁决由 T6 覆盖）',
+  },
+  {
+    id: 'B14-1b/CanvasGraph transform 视口与缩放保持',
+    files: ['packages/renderer/src/components/canvas/CanvasGraph.vue'],
+    pass(text) {
+      // 视口能力不删：transform 平移缩放视口 + SVG 边层 + 节点卡树 + 约束带 + 缩放控制
+      return (
+        has(text, 'canvas-viewport') &&
+        has(text, 'canvas-plane') &&
+        /transform: `translate\(\$\{tx\}px, \$\{ty\}px\) scale\(\$\{k\}\)`/.test(text) &&
+        has(text, 'canvas-edges-svg') &&
+        has(text, '<CanvasNodeCard') &&
+        has(text, 'canvas-constraint-band') &&
+        has(text, 'canvas-zoom-in') &&
+        has(text, 'canvas-zoom-out') &&
+        has(text, 'canvas-fit-view')
+      )
+    },
+    failReason: 'CanvasGraph 视口结构漂移（transform 平移缩放视口 / SVG 边层 / 节点卡 / 约束带 / 缩放控制必须保持——F15 不重画画布图）',
+  },
+  {
+    id: 'B14-1c/详情三 tab 与三面板组件保持',
+    files: ['packages/renderer/src/components/canvas/CanvasDetailPanel.vue'],
+    pass(text) {
+      // 三 tab + 三面板组件 + 审查徽标计数不删（tab a11y 属性按 F30 裁决补齐，不在此拦）
+      return (
+        has(text, 'canvas-detail-tab-detail') &&
+        has(text, 'canvas-detail-tab-review') &&
+        has(text, 'canvas-detail-tab-export') &&
+        has(text, '<CanvasNodeDetail') &&
+        has(text, '<CanvasReviewPanel') &&
+        has(text, '<CanvasExportPanel') &&
+        has(text, 'canvas-review-tab-count') &&
+        has(text, 'openMustFixOf')
+      )
+    },
+    failReason: 'CanvasDetailPanel 三 tab / 三面板结构漂移（节点详情/审查/导出三 tab 与面板组件、审查徽标计数必须保持——F15 不重画详情结构）',
+  },
+  {
+    id: 'B14-1d/审查五态与导出门禁结构保持',
+    files: [
+      'packages/renderer/src/components/canvas/CanvasReviewPanel.vue',
+      'packages/renderer/src/components/canvas/CanvasExportPanel.vue',
+    ],
+    pass(text, rel) {
+      if (rel.endsWith('CanvasReviewPanel.vue')) {
+        // 审查报告五状态 + 条目处置 + 定位不删
+        return (
+          has(text, "'in-progress'") &&
+          has(text, 'converged') &&
+          has(text, "'max-rounds'") &&
+          has(text, 'escalated') &&
+          has(text, 'stuck') &&
+          has(text, 'canvas-review-status') &&
+          has(text, 'canvas-review-entry-counts') &&
+          has(text, "kind: 'resolve'")
+        )
+      }
+      // 导出三门禁 + 阻断清单 + rejection 呈现 + 双目标 + 执行清单不删
+      return (
+        has(text, 'canvas-export-gates') &&
+        has(text, 'canvas-export-blockers') &&
+        has(text, 'canvas-export-rejection') &&
+        has(text, 'canvas-export-unlocked') &&
+        has(text, "target: 'planning-doc'") &&
+        has(text, "'requirement-card'") &&
+        has(text, 'canvas-execution-leaf')
+      )
+    },
+    failReason: '审查/导出面板结构漂移（审查五态/处置/定位与导出三门禁/阻断/rejection/双目标/执行清单必须保持——F15 不重画）',
   },
   {
     id: 'B14-2/:key=canvasId 重挂不保活',

@@ -19,7 +19,7 @@
     <header class="flex flex-none items-center gap-2 border-b border-hairline px-3 py-2" data-testid="canvas-pane-header">
       <h2 class="min-w-0 truncate text-[length:var(--text-sm)] font-semibold text-neutral-fg" data-testid="canvas-pane-title">{{ title }}</h2>
       <span
-        class="inline-flex flex-none items-center gap-1.5 rounded-full border px-2 py-px font-mono text-[length:var(--text-3xs)] font-semibold"
+        class="inline-flex flex-none items-center gap-1.5 rounded-full border px-2 py-px font-mono text-[length:var(--text-xs)] font-semibold"
         :class="phaseClass"
         data-testid="canvas-phase-badge"
         :data-phase="phase"
@@ -30,21 +30,21 @@
       <CanvasBindingBadge :count="activeBindingCount" />
       <span
         v-if="state?.direction"
-        class="inline-flex flex-none items-center rounded-full bg-neutral-dim/40 px-2 py-px font-mono text-[length:var(--text-3xs)] font-semibold text-neutral-mid"
+        class="inline-flex flex-none items-center rounded-full bg-neutral-dim/40 px-2 py-px font-mono text-[length:var(--text-xs)] font-semibold text-neutral-mid"
         :title="state.direction.reason"
         data-testid="canvas-direction-badge"
       >{{ t(state.direction.direction === 'top-down' ? 'panel.canvas.directionTopDown' : 'panel.canvas.directionBottomUp') }}</span>
       <span class="flex-1" />
-      <Button variant="ghost" size="sm" class="h-7 text-[length:var(--text-2xs)] text-neutral-mid" data-testid="canvas-direction-action" @click="openOp('decide-direction')">
+      <Button variant="ghost" size="sm" class="h-7 text-[length:var(--text-sm)] text-neutral-mid" data-testid="canvas-direction-action" @click="openOp('decide-direction')">
         {{ t('panel.canvas.op.directionAction') }}
       </Button>
-      <Button variant="secondary" size="sm" class="h-7 text-[length:var(--text-2xs)]" :disabled="mutating" data-testid="canvas-review-action" @click="requestReview">
+      <Button variant="secondary" size="sm" class="h-7 text-[length:var(--text-sm)]" :disabled="mutating" data-testid="canvas-review-action" @click="requestReview">
         {{ t('panel.canvas.reviewRequest') }}
       </Button>
       <Button
         variant="default"
         size="sm"
-        class="h-7 text-[length:var(--text-2xs)]"
+        class="h-7 text-[length:var(--text-sm)]"
         :disabled="mutating || state?.converged === true"
         data-testid="canvas-converge-action"
         @click="converge"
@@ -68,7 +68,7 @@
     </div>
     <div v-else-if="loadError" class="flex flex-1 flex-col items-center justify-center gap-2" data-testid="canvas-pane-error">
       <p class="text-[length:var(--text-xs)] text-danger">{{ t('panel.canvas.loadFailed') }}</p>
-      <p class="max-w-md break-all text-center font-mono text-[length:var(--text-3xs)] text-neutral-dim">{{ loadError }}</p>
+      <p class="max-w-md break-all text-center font-mono text-[length:var(--text-xs)] text-neutral-dim">{{ loadError }}</p>
       <Button variant="secondary" size="sm" data-testid="canvas-pane-retry" @click="reload">{{ t('panel.canvas.retry') }}</Button>
     </div>
     <div v-else class="flex flex-1 items-center justify-center" data-testid="canvas-pane-loading">

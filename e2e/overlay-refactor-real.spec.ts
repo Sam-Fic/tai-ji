@@ -768,7 +768,7 @@ test('T5 画布列表三态派生与待修复计数、CanvasPane 直挂三 tab�
 
 // ── T6: 样式基准 / 键盘 / reduced-motion / 最小窗 840 ────────────────────────
 
-test('T6 demo-v2.html 样式基准、方向键与焦点、Esc 分层、reduced-motion 瞬切、最小窗 840', async () => {
+test('T6 demo-v2.html 样式基准、方向键与焦点、CanvasPane 内部三 tab 键盘 roving 与字号、Esc 分层、reduced-motion 瞬切、最小窗 840', async () => {
   const { app, runs } = await launchWithProbeRuns({ runningCount: 1, label: 'overlay-t6' })
   const { page } = app
   try {
@@ -802,6 +802,70 @@ test('T6 demo-v2.html 样式基准、方向键与焦点、Esc 分层、reduced-m
     await page.keyboard.press('End')
     await expect(page.locator('[data-testid^="overlay-l2-tab-run:"]')).toHaveAttribute('aria-selected', 'true', { timeout: 5_000 })
     await expect(page.getByTestId('overlay-close')).toBeVisible()
+
+    // CanvasPane 内部三 tab（F30 用户裁决补齐，同浮层 tab 契约）：先播种一张画布
+    //（overlay 开在 workflow L1 → shouldAutoOpenCanvas 边界③不自动唤起，不干扰上文断言），
+    // 经 L1 canvas 段 → 列表行进入详情
+    await seedCanvas(app.port, runs[0].sessionId, 'T6 内部三 tab 键盘与字号', 't6a')
+    await selectOverlaySegment(page, 'canvas')
+    const canvasList = page.getByTestId('canvas-list')
+    await expect(canvasList).toBeVisible({ timeout: 15_000 })
+    await canvasList.locator(CANVAS_ROW_SELECTOR).first().click()
+    await expect(page.getByTestId('canvas-pane')).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByTestId('canvas-detail-tabs')).toBeVisible()
+
+    // 内部字号（G2 口径）：CanvasPane 根内不出现 10–11px 计算字号——正文/tab/列表 13px、
+    // 元数据/徽标/小注 12px 起（间距/图形尺寸不在扫描面，只扫 font-size）
+    const smallFonts = await page.getByTestId('canvas-pane').evaluate((root) => {
+      const bad: string[] = []
+      for (const el of Array.from(root.querySelectorAll('*'))) {
+        const fs = getComputedStyle(el).fontSize
+        if (fs === '10px' || fs === '11px') {
+          bad.push(`${el.tagName.toLowerCase()}[data-testid=${el.getAttribute('data-testid') ?? ''}] ${fs}`)
+        }
+      }
+      return bad
+    })
+    expect(smallFonts, `CanvasPane 内不得出现 10–11px 计算字号（G2：正文/tab 13px、元数据 12px）: ${smallFonts.join('; ')}`).toEqual([])
+
+    // tab 语义：role=tab + aria-selected + aria-controls ↔ tabpanel id/role/aria-labelledby 双向闭合
+    const detailTab = page.getByTestId('canvas-detail-tab-detail')
+    const reviewTab = page.getByTestId('canvas-detail-tab-review')
+    const exportTab = page.getByTestId('canvas-detail-tab-export')
+    const tabPanelPairs = [
+      [detailTab, 'canvas-detail-tab-detail', 'canvas-detail-panel-detail'],
+      [reviewTab, 'canvas-detail-tab-review', 'canvas-detail-panel-review'],
+      [exportTab, 'canvas-detail-tab-export', 'canvas-detail-panel-export'],
+    ] as const
+    for (const [tab, tabId, panelId] of tabPanelPairs) {
+      await expect(tab).toHaveAttribute('role', 'tab')
+      await expect(tab).toHaveAttribute('id', tabId)
+      await expect(tab).toHaveAttribute('aria-controls', panelId)
+      const panel = page.locator(`[id="${panelId}"]`)
+      await expect(panel).toHaveAttribute('role', 'tabpanel')
+      await expect(panel).toHaveAttribute('aria-labelledby', tabId)
+    }
+    // roving tabindex：激活位 0 其余 -1（初始激活详情 tab）
+    await expect(detailTab).toHaveAttribute('aria-selected', 'true')
+    await expect(detailTab).toHaveAttribute('tabindex', '0')
+    await expect(reviewTab).toHaveAttribute('tabindex', '-1')
+    await expect(exportTab).toHaveAttribute('tabindex', '-1')
+
+    // 键盘 roving：方向键循环 + Home/End，焦点跟随激活位（焦点与 aria-selected 同步收敛）
+    await detailTab.focus()
+    await page.keyboard.press('ArrowRight')
+    await expect(reviewTab).toHaveAttribute('aria-selected', 'true', { timeout: 5_000 })
+    expect(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? '')).toBe('canvas-detail-tab-review')
+    await expect(reviewTab).toHaveAttribute('tabindex', '0')
+    await page.keyboard.press('ArrowRight')
+    await expect(exportTab).toHaveAttribute('aria-selected', 'true', { timeout: 5_000 })
+    expect(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? '')).toBe('canvas-detail-tab-export')
+    await page.keyboard.press('Home')
+    await expect(detailTab).toHaveAttribute('aria-selected', 'true', { timeout: 5_000 })
+    await page.keyboard.press('End')
+    await expect(exportTab).toHaveAttribute('aria-selected', 'true', { timeout: 5_000 })
+    await expect(exportTab).toHaveAttribute('tabindex', '0')
+    await expect(detailTab).toHaveAttribute('tabindex', '-1')
 
     // Esc 分层（浮层级）：无弹层在场 → Esc 直接关浮层 + 焦点回 composer
     await page.keyboard.press('Escape')
