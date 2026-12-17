@@ -30,10 +30,16 @@ import type { RightDrawerTab, OpenDrawerOptions, OpenSubagentOptions } from './t
 
 // ── 模块级公开 API（C2）──
 
+/** 旧 tab 位归一化单点（doc/detail 已合并进统一 files 面板，旧入口与旧 activeTab 直达 files） */
+function normalizeLegacyTab(tab: RightDrawerTab): RightDrawerTab {
+  return tab === 'doc' || tab === 'detail' ? 'files' : tab
+}
+
 /**
- * 打开抽屉，可指定初始 tab + Doc tab 的选中命令 / Detail tab 的文件路径 / subagent tab
+ * 打开抽屉，可指定初始 tab + files tab 的选中命令 / 文件路径 / subagent tab
  * 的记录定位（D3）。
  * 瞬时参数写入当前会话分区（selection/transient.ts；undefined 字段不写——缺省不覆盖已有值）。
+ * 旧 doc/detail tab 位归一为 files 后再落控制态。
  */
 export function openDrawerTab(tab?: RightDrawerTab, opts?: OpenDrawerOptions): void {
   if (opts?.commandName !== undefined) selectedCommandName.value = opts.commandName
@@ -46,7 +52,7 @@ export function openDrawerTab(tab?: RightDrawerTab, opts?: OpenDrawerOptions): v
     selectToolCall(opts.toolCallId, opts.toolCallSiblingIds)
     return
   }
-  drawerControl.open(tab)
+  drawerControl.open(tab === undefined ? undefined : normalizeLegacyTab(tab))
 }
 
 /**
@@ -94,9 +100,9 @@ export function toggleDrawer(tab?: RightDrawerTab): void {
   else openDrawerTab(tab)
 }
 
-/** 切换 tab（抽屉关闭时仅改 activeTab，不自动打开） */
+/** 切换 tab（抽屉关闭时仅改 activeTab，不自动打开）；旧 doc/detail 归一为 files */
 export function setDrawerTab(tab: RightDrawerTab): void {
-  drawerControl.setTab(tab)
+  drawerControl.setTab(normalizeLegacyTab(tab))
 }
 
 /**

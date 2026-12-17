@@ -88,8 +88,8 @@ describe('GitPanel en-US locale 显示英文按钮 + 状态 pill', () => {
 
   it('SideDrawer tab label 走 i18n key', async () => {
     await setLocale('en-US')
-    // tabTerminal / tabBrowser / tabGit / tabDoc / tabDetail / tabTrace key 存在且非空
-    for (const k of ['tabTerminal', 'tabBrowser', 'tabGit', 'tabDoc', 'tabDetail', 'tabTrace']) {
+    // tabTerminal / tabBrowser / tabGit / tabFiles / tabTrace key 存在且非空
+    for (const k of ['tabTerminal', 'tabBrowser', 'tabGit', 'tabFiles', 'tabTrace']) {
       const label = i18n.global.t(`panel.sideDrawer.${k}`)
       expect(label).toBeTruthy()
       expect(label).not.toBe(`panel.sideDrawer.${k}`)

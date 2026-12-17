@@ -1,7 +1,7 @@
 /**
  * 容器注册表单测 —— display-containers u-foundation（§7.2 条目文本逐字锚 + 载入序列对账）。
  *
- * 三视角：构建者白盒（条目六字段形状/单一事实源引用同一对象）、使用者黑盒（tab 数 9/1/4、
+ * 三视角：构建者白盒（条目六字段形状/单一事实源引用同一对象）、使用者黑盒（tab 数 8/1/4、
  * 显示序、条目文本——DrawerPanel L1 图标条的用户可见派生视图）、观察者形态（注册表纯数据形态）。
  * core 为 headless node 环境（vitest.config 零 DOM），用户可见断言落在 tab 数/顺序/文本等
  * 可见派生视图锚上；DOM 渲染断言归 ui 层 DrawerPanel 接线单元（E2E-MOCK-02 对账）。
@@ -20,8 +20,7 @@ import type { ContainerRegistryEntry } from '../registry'
 // ── 设计 §7.2「条目文本」块逐字锚（独立硬编码对账——registry.ts 的 text 单方改写即红）──
 const DESIGN_RIGHT_TEXTS = [
   'git（变更集）',
-  'doc（命令文档）',
-  'detail（文件详情）',
+  'files（文件）',
   'subagent（子代理）',
   'bashTask（后台命令）',
   'plan（计划文档）',
@@ -36,8 +35,8 @@ const DESIGN_OVERLAY_TEXTS = ['browser（网页）', 'workflow（工作流图）
 /** OverlayContent 判别联合 4 成员的 kind 序（注册表 content 序的独立对账锚） */
 const OVERLAY_CONTENT_KINDS = ['browser', 'workflow', 'scheduler', 'canvas']
 
-// ── 右抽屉 L1 显示序锚（终态 9 条：workflow 2026-10-19 删除 + trace 一级 tab 追加 + toolCall 2026-11-28 追加）──
-const RIGHT_EXPECTED_CONTENTS = ['git', 'doc', 'detail', 'subagent', 'bashTask', 'plan', 'btw', 'trace', 'toolCall']
+// ── 右抽屉 L1 显示序锚（终态 8 条：doc/detail 合并为 files；workflow 走浮层；trace/toolCall 在列）──
+const RIGHT_EXPECTED_CONTENTS = ['git', 'files', 'subagent', 'bashTask', 'plan', 'btw', 'trace', 'toolCall']
 
 function texts(entries: readonly ContainerRegistryEntry[]): string[] {
   return entries.map((entry) => entry.text)
@@ -47,8 +46,8 @@ function contents(entries: readonly ContainerRegistryEntry[]): string[] {
   return entries.map((entry) => entry.content)
 }
 
-describe('注册表条目文本与设计 §7.2 逐字一致（右 9 / 底 1 / 浮 4）', () => {
-  it('右抽屉 9 条目文本逐字一致', () => {
+describe('注册表条目文本与设计 §7.2 逐字一致（右 8 / 底 1 / 浮 4）', () => {
+  it('右抽屉 8 条目文本逐字一致', () => {
     expect(texts(RIGHT_DRAWER_REGISTRY)).toEqual(DESIGN_RIGHT_TEXTS)
   })
 
@@ -57,8 +56,8 @@ describe('注册表条目文本与设计 §7.2 逐字一致（右 9 / 底 1 / �
     expect(texts(OVERLAY_REGISTRY)).toEqual(DESIGN_OVERLAY_TEXTS)
   })
 
-  it('容器条目数 = 右 9 / 底 1 / 浮 4（用户可见 L1 图标数锚）', () => {
-    expect(RIGHT_DRAWER_REGISTRY).toHaveLength(9)
+  it('容器条目数 = 右 8 / 底 1 / 浮 4（用户可见 L1 图标数锚）', () => {
+    expect(RIGHT_DRAWER_REGISTRY).toHaveLength(8)
     expect(BOTTOM_DRAWER_REGISTRY).toHaveLength(1)
     expect(OVERLAY_REGISTRY).toHaveLength(4)
   })
@@ -75,8 +74,11 @@ describe('注册表条目文本与设计 §7.2 逐字一致（右 9 / 底 1 / �
 })
 
 describe('右抽屉 L1 载入序列（u-w2-browser-mount：browser 走浮层，载入序列退役达终态 8/1/2）', () => {
-  it('DrawerPanel 数据源 = RIGHT_DRAWER_REGISTRY：9 条、终态显示序（用户可见 L1 图标锚）', () => {
+  it('DrawerPanel 数据源 = RIGHT_DRAWER_REGISTRY：8 条、终态显示序（用户可见 L1 图标锚）', () => {
     expect(contents(RIGHT_DRAWER_REGISTRY)).toEqual(RIGHT_EXPECTED_CONTENTS)
+    expect(contents(RIGHT_DRAWER_REGISTRY)).toContain('files')
+    expect(contents(RIGHT_DRAWER_REGISTRY)).not.toContain('doc')
+    expect(contents(RIGHT_DRAWER_REGISTRY)).not.toContain('detail')
   })
 
   it('迁移源侧清空：右抽屉无 terminal/browser（terminal 迁底抽屉、browser 走浮层，§7.6）', () => {

@@ -8279,6 +8279,27 @@
       "owner": "scripts/",
       "authority": "scripts/test-related.mjs",
       "note": "R2 态：测试基建（ADR-0190 白名单⑤⑦同族，非运行时机制），不进产品包 / runtime bundle；行为契约（包归属规则 / 聚合退出码 / related-ok 锚 / No test files found 与 integration-fs-pool 门控 warning）定稿于脚本头注释（authority = 脚本本体）。端到端真跑 vitest related 的自检 = realtime-file-refresh acceptance T9（node scripts/test-related.mjs <三文件> → exit 0 + related-ok + 门控 warning），按需手动触发、不进 CI 固定环节。"
+    },
+    {
+      "id": "E2E-DRAWER-01",
+      "summary": "右侧抽屉重构（drawer-restyle）：一级 tab 合并 9→8（files）、二级 tab 统一范式、Git/文件/子代理/Trace/工具调用/后台命令/计划/旁路面板与 Composer 对齐；静态探针 + 真机 e2e",
+      "scope": [
+        "scripts/drawer-restyle/**",
+        "e2e/right-drawer-restyle-real.spec.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-contract.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "node scripts/drawer-restyle/probe-contract.mjs",
+      "owner": "scripts/drawer-restyle",
+      "authority": "docs/DESIGN.md",
+      "note": "B1 契约探针；其余 B 探针与 T1-T6 真机 spec 随各枝补齐并登记 assets。"
     }
   ]
 }

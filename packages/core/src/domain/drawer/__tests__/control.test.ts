@@ -657,8 +657,8 @@ describe("coordination", () => {
       toggleDrawer() // 开 → 关
       expect(isOpen.value).toBe(false)
 
-      setDrawerTab('doc') // 抽屉关闭时仅改 activeTab
-      expect(activeTab.value).toBe('doc')
+      setDrawerTab('doc') // 抽屉关闭时仅改 activeTab；旧 doc 归一化为 files
+      expect(activeTab.value).toBe('files')
       expect(isOpen.value).toBe(false)
 
       closeDrawer()
@@ -1175,8 +1175,8 @@ describe("types", () => {
   // string 上恒真、失效退役；成员集合校验改由运行时已知值常量 RIGHT_DRAWER_TAB_IDS +
   // isKnownRightDrawerTab 承接（下方运行期断言）。
 
-  // §7.1 终态 9 员逐字成员序（与 RIGHT_DRAWER_TAB_IDS / RIGHT_DRAWER_REGISTRY 对账）
-  const rightDrawerTabs: RightDrawerTab[] = ['git', 'doc', 'detail', 'subagent', 'bashTask', 'plan', 'btw', 'trace', 'toolCall']
+  // §7.1 终态 8 员逐字成员序（与 RIGHT_DRAWER_TAB_IDS / RIGHT_DRAWER_REGISTRY 对账；doc/detail 合并为 files）
+  const rightDrawerTabs: RightDrawerTab[] = ['git', 'files', 'subagent', 'bashTask', 'plan', 'btw', 'trace', 'toolCall']
 
   // 控制态 activeTab 类型锚（去枚举后 activeTab: string = RightDrawerTab，恒真锚保留作形态记录）
   type ControlTabIsRightDrawer = DrawerControlState['activeTab'] extends RightDrawerTab ? true : false
@@ -1193,9 +1193,9 @@ describe("types", () => {
         : true
   const controlStateSlimAnchor: ParasiteFieldsRemoved = true
 
-  describe('drawer types：右抽屉 9 tab 已知值（display-containers §7.1 + 容器类型去枚举）', () => {
-    it('RightDrawerTab 已知值 = §7.1 终态 9 员（RIGHT_DRAWER_TAB_IDS 逐字对账）', () => {
-      expect([...RIGHT_DRAWER_TAB_IDS]).toEqual(['git', 'doc', 'detail', 'subagent', 'bashTask', 'plan', 'btw', 'trace', 'toolCall'])
+  describe('drawer types：右抽屉 8 tab 已知值（display-containers §7.1 + 容器类型去枚举）', () => {
+    it('RightDrawerTab 已知值 = §7.1 终态 8 员（RIGHT_DRAWER_TAB_IDS 逐字对账）', () => {
+      expect([...RIGHT_DRAWER_TAB_IDS]).toEqual(['git', 'files', 'subagent', 'bashTask', 'plan', 'btw', 'trace', 'toolCall'])
       expect(rightDrawerTabs).toEqual([...RIGHT_DRAWER_TAB_IDS])
     })
 

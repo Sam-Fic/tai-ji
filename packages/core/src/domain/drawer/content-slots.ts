@@ -108,10 +108,16 @@ export function builtinDefaultDrawerTab(): RightDrawerTab {
   return drawerTabViews().find((view) => view.source === 'builtin')?.key ?? 'git'
 }
 
+/** 旧 tab 位归一化（doc/detail 合并进 files）：分区残留旧值直接映射 files 再判命中 */
+function normalizeLegacyDrawerTab(tab: RightDrawerTab): RightDrawerTab {
+  return tab === 'doc' || tab === 'detail' ? 'files' : tab
+}
+
 /**
- * 生效 tab 位：分区值命中派生视图则原样；未命中（插件 tab 卸载/禁用/崩溃）→ 回退内置
- * 默认项。纯派生不回写分区（见文件头注「失效回退」）。
+ * 生效 tab 位：旧 doc/detail 映射为 files；分区值命中派生视图则原样；未命中（插件 tab
+ * 卸载/禁用/崩溃）→ 回退内置默认项。纯派生不回写分区（见文件头注「失效回退」）。
  */
 export function effectiveDrawerTab(partitionTab: RightDrawerTab): RightDrawerTab {
-  return findDrawerTabView(partitionTab) !== undefined ? partitionTab : builtinDefaultDrawerTab()
+  const normalized = normalizeLegacyDrawerTab(partitionTab)
+  return findDrawerTabView(normalized) !== undefined ? normalized : builtinDefaultDrawerTab()
 }

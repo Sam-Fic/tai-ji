@@ -184,8 +184,10 @@ export const HOST_COMPONENT_WHITELIST = [
   'MessageStream',
   'WorkflowVizDag',
   'WorkflowVizGantt',
-  // 右抽屉内置 tab 内容组件（git/doc/detail/subagent/bashTask/plan/btw/trace/toolCall）
+  // 右抽屉内置 tab 内容组件（git/files/subagent/bashTask/plan/btw/trace/toolCall；
+  // CommandDocPanel/DetailPane 保留为白名单成员——FilesPanel 内部委托两者，插件声明兼容）
   'GitPanel',
+  'FilesPanel',
   'CommandDocPanel',
   'DetailPane',
   'SubagentTab',
@@ -202,8 +204,8 @@ export type HostComponentName = (typeof HOST_COMPONENT_WHITELIST)[number]
  * 白名单的「创造侧」，不经白名单校验——白名单约束的是插件声明）。 */
 const BUILTIN_DRAWER_HOST_COMPONENTS: Record<string, HostComponentName> = {
   git: 'GitPanel',
-  doc: 'CommandDocPanel',
-  detail: 'DetailPane',
+  // doc/detail 旧 entry 已合并进 files（归一化见 core domain drawer coordination/content-slots）
+  files: 'FilesPanel',
   subagent: 'SubagentTab',
   bashTask: 'BackgroundTaskDetailPanel',
   plan: 'PlanDocsPanel',
