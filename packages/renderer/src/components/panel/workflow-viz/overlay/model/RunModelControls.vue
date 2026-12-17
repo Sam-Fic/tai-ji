@@ -45,7 +45,7 @@
           <!-- 「用户覆盖中」badge（覆盖意图已受理——态 2，不可省） -->
           <span
             v-if="modelDisplay.overridden"
-            class="shrink-0 rounded-sm border border-[color-mix(in_oklch,var(--accent)_40%,transparent)] px-1 text-[length:var(--text-3xs)] text-accent"
+            class="shrink-0 rounded-sm border border-[color-mix(in_oklch,var(--accent)_40%,transparent)] px-1 text-[length:var(--text-xs)] text-accent"
             data-testid="model-trigger-badge"
           >{{ t('panel.sideDrawer.subagentOverrideBadge') }}</span>
           <ChevronDown class="size-3 shrink-0 opacity-60" />
@@ -75,7 +75,7 @@
       <PopoverTrigger as-child>
         <Button
           variant="ghost"
-          class="h-[32px] gap-1 rounded-sm px-1.5 text-[length:var(--text-2xs)] text-neutral-mid hover:text-neutral-fg"
+          class="h-[32px] gap-1 rounded-sm px-1.5 text-[length:var(--text-sm)] text-neutral-mid hover:text-neutral-fg"
           :disabled="terminal || thinkingSwitching"
           :title="terminal ? t('panel.workflowViz.thinkingTerminalTitle') : t('panel.thinkingLevel.title')"
           data-testid="thinking-trigger"
@@ -95,7 +95,7 @@
         data-testid="thinking-popover"
       >
         <!-- head（demo .pop-head：mono 小写字距标） -->
-        <div class="px-2 pb-[4px] pt-[6px] font-mono text-[length:var(--text-3xs)] uppercase tracking-[0.08em] text-neutral-dim">
+        <div class="px-2 pb-[4px] pt-[6px] font-mono text-[length:var(--text-xs)] uppercase tracking-[0.08em] text-neutral-dim">
           <span>{{ t('panel.thinkingLevel.title') }}</span>
         </div>
         <!-- 可用档位列表（supportedLevels 归一；只渲染可用档，不灰显不可用档） -->
@@ -116,7 +116,7 @@
         </Button>
         <!-- 生效时机脚注（spec §4.8 必须写明，禁止误导）：run 级只进 override，不向在跑成员转发 -->
         <div
-          class="px-2 pb-1 pt-[4px] text-[length:var(--text-3xs)] text-neutral-dim"
+          class="px-2 pb-1 pt-[4px] text-[length:var(--text-xs)] text-neutral-dim"
           data-testid="thinking-next-dispatch-note"
         >{{ t('panel.workflowViz.thinkingNextDispatchNote') }}</div>
       </PopoverContent>

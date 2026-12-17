@@ -13,34 +13,52 @@
  *   缺失回退最高可用档）；
  * - on/off 体系 high 显示「开」（getDisplayLabel + isOnOffMap，i18n 以显式 t 注入）；
  * - 切模型档位同步语义：同体系保留当前档（不可用回落）与跨体系重置 highestAvailableLevel
- *   （原语组合验证——生效实装在宿主 override 解析链 subagent-core model-switch
- *   resolveModel / consultOverrideAtTaskSpec，下一轮派发消费）；
+ *   （真源驱动——直接导入 run-model-thinking.ts 导出的 thinkingLevelForModelSwitch 纯函数，
+ *   与 RunModelControls selectModel 切换载荷同源；宿主 override 解析链消费载荷携带的
+ *   thinkingLevel）;
  * - resolveSubagentThinkingLevel：回执档位优先、盖章值兜底。
  *
  * 导入说明（最小依赖 stub）：useSubagentModel.ts 依赖 '@/api'（transport 门面）与
  * '@/composables/useToast'（toast UI），thinking-levels shim 依赖 '@/i18n'（全局 i18n
  * 实例）——三者均为展示/通道装配，与被验证纯函数无关，经 module.registerHooks 以
- * data: URL 最小 stub 替换后导入；其余依赖（vue / vue-i18n / @taiji/shared / @taiji/core）
+ * data: URL 最小 stub 替换后导入；其余 '@/xxx' 别名重写为 renderer src 真实文件路径
+ * （与 vitest '@' alias 同映射——run-model-thinking 的导入链经真实模块图，探针驱动
+ * 与宿主同源）；其余依赖（vue / vue-i18n / @taiji/shared / @taiji/core / pinia）
  * 走真实模块。不触 store / WS / 真实 fs / 网络。
  */
 import { registerHooks } from 'node:module'
+import { pathToFileURL } from 'node:url'
 
 // ── 最小依赖 stub（先于任何被测模块导入注册）────────────────────────────────
 
 const STUB_SOURCES = {
-  // useSubagentModel 的 transport 门面（本探针只调纯函数，不触 RPC）
-  '@/api': 'export const subagent = { setModel: async () => undefined };',
+  // useSubagentModel / model-picker-data 的 transport 门面（本探针只调纯函数，不触 RPC）
+  '@/api': 'export const subagent = { setModel: async () => undefined };\nexport const session = {};\nexport const config = { getRouteView: async () => ({ cards: [] }), onRouteView() {} };',
   // useSubagentModel 的 toast UI（失败 toast 在探针内不可达）
   '@/composables/useToast': 'export function useToast() { return { error() {}, info() {} } }',
   // thinking-levels shim 的全局 i18n 实例（getDisplayLabel 的 t 由探针显式注入，实例不消费）
   '@/i18n': 'export default { global: { t: (key) => key } };',
+  // model-picker-data 的路由求值依赖（barrel 链含 .vue，node 不可导入；探针只调纯派生
+  // 函数，不触路由命中端点求值，签名桩即可）
+  '@taiji/ui/features/settings': 'export function evaluateRouteAt() { return null };\nexport function nowFromClock() { return 0 };',
 }
+
+const RENDERER_SRC = new URL('../../packages/renderer/src/', import.meta.url).pathname
 
 registerHooks({
   resolve(spec, context, next) {
     if (spec in STUB_SOURCES) {
       return {
         url: 'data:text/javascript;base64,' + Buffer.from(STUB_SOURCES[spec]).toString('base64'),
+        format: 'module',
+        shortCircuit: true,
+      }
+    }
+    // stub 之外的 '@/xxx' 别名重写为 renderer src 真实文件（node 不认 vite '@' alias；
+    // 被 run-model-thinking 导入链引用的别名全部是 .ts 文件）
+    if (spec.startsWith('@/')) {
+      return {
+        url: pathToFileURL(RENDERER_SRC + spec.slice(2) + '.ts').href,
         format: 'module',
         shortCircuit: true,
       }
@@ -56,11 +74,12 @@ const {
   normalizeSupportedLevels,
   resolveThinkingValue,
   currentThinkingLevelKey,
-  isSameThinkingScheme,
-  highestAvailableLevel,
   isOnOffMap,
   getDisplayLabel,
 } = await import('../../packages/renderer/src/components/panel/thinking-levels.ts')
+const { thinkingLevelForModelSwitch } = await import(
+  '../../packages/renderer/src/components/panel/workflow-viz/overlay/model/run-model-thinking.ts'
+)
 
 const failures = []
 
@@ -144,29 +163,25 @@ check('非 on/off（三键）判定', isOnOffMap({ off: 'off', low: 'low', high:
 check('on/off 体系 high 显示「开」', getDisplayLabel('high', ON_OFF_MAP, t), '开')
 check('非 on/off 体系 high 显示「高」', getDisplayLabel('high', MAP, t), '高')
 
-// ── ⑤ 切模型档位同步语义（原语组合）────────────────────────────────────────
+// ── ⑤ 切模型档位同步语义（真源驱动：run-model-thinking.thinkingLevelForModelSwitch）───
 
-// 组合裁决（与宿主 override 解析链 resolveModel 同语义）：同体系保留当前档（当前档
-// 不在目标集 → 回落最高可用档）；跨体系重置最高可用档。
-function levelAfterSwitch(currentKey, fromLevels, toLevels) {
-  const to = normalizeSupportedLevels(toLevels)
-  if (isSameThinkingScheme(fromLevels, toLevels) && currentKey !== undefined && to.includes(currentKey)) {
-    return currentKey
-  }
-  return highestAvailableLevel(toLevels)
-}
+// 切换载荷裁决真源（selectModel 消费同一导出——宿主 override 解析链直接吃随载荷携带的
+// thinkingLevel）：同体系保留当前档（当前档不在目标集 → 回落最高可用档）；跨体系重置
+// 最高可用档；档位无事实回落最高可用档。
 
 const FIVE = ['off', 'minimal', 'low', 'medium', 'high']
 
 // 同体系：五档 → 五档，保留当前档
-check('同体系保留当前档（medium）', levelAfterSwitch('medium', FIVE, FIVE), 'medium')
+check('同体系保留当前档（medium）', thinkingLevelForModelSwitch(FIVE, 'medium', FIVE), 'medium')
 // 同体系（显式同集异序输入）：归一后等集 → 保留
-check('同体系保留（乱序输入）', levelAfterSwitch('low', ['high', 'off', 'low', 'medium', 'minimal'], FIVE), 'low')
-// 不可用回落：当前档不在目标集（同谓词不成立 → 回落）
-check('当前档不可用回落最高可用档', levelAfterSwitch('medium', FIVE, ['off', 'low', 'high']), 'high')
+check('同体系保留（乱序输入）', thinkingLevelForModelSwitch(['high', 'off', 'low', 'medium', 'minimal'], 'low', FIVE), 'low')
+// 当前档不在目标集（max 不在归一五档）→ 回落最高可用档
+check('当前档不可用回落最高可用档', thinkingLevelForModelSwitch(FIVE, 'max', FIVE), 'high')
 // 跨体系：7 档 → 5 档 → 重置最高可用档（不是「回落到中」）
-check('跨体系重置最高可用档', levelAfterSwitch('max', SEVEN, FIVE), 'high')
-check('跨体系重置（5→7）最高 xhigh', levelAfterSwitch('high', FIVE, SEVEN), 'max')
+check('跨体系重置最高可用档', thinkingLevelForModelSwitch(SEVEN, 'max', FIVE), 'high')
+check('跨体系重置（5→7）最高 xhigh', thinkingLevelForModelSwitch(FIVE, 'high', SEVEN), 'max')
+// 无档位事实（undefined）→ 最高可用档
+check('档位事实缺失回落最高可用档', thinkingLevelForModelSwitch(FIVE, undefined, FIVE), 'high')
 
 // ── ⑥ resolveSubagentThinkingLevel（回执优先 / 盖章兜底）─────────────────────
 

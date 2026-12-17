@@ -23,8 +23,15 @@
     <div class="ov-scheduler-body mt-[18px] flex min-h-0 flex-1 flex-col">
       <!-- empty="placeholder"（design G9：树未到 = 占位提示而非 hidden 零 DOM——
            列表视图需要可感知的空态） -->
+      <!-- :key="sessionId"（P-A1 写路径会话锚定）：ViewHost setup 期
+           provide(VIEW_SCOPE_SESSION_KEY, scope.sessionId) 是纯值非响应式（ViewHost.vue
+           「provide 值是纯值非 ref——scope prop 挂载后不变」），跨会话重建 workspace 时本
+           组件不重挂，provide 仍持旧会话 id → 树内动作的 ctx.viewSessionId 锚在旧会话，
+           写路径会话锚定失效。session 变必须重挂：key 换新强制重挂，provide 随新实例
+           重新求值（重挂即换注入源，非响应式补偿）；重挂同时经 onMounted(refresh) 补拉。 -->
       <ViewHost
         ref="viewHostRef"
+        :key="sessionId"
         :view-id="SCHEDULER_MODAL_VIEW_ID"
         :scope="{ kind: 'session', sessionId }"
         empty="placeholder"
@@ -47,8 +54,9 @@ const props = defineProps<{
 const { t } = useI18n()
 
 // 壳层显式补拉（ViewHost expose refreshView——overlay 重构新增入口）：挂载即补拉一次；
-// 会话变化（跨会话重建 workspace）再补拉一次（ViewHost scope prop 随 props 更新，
-// 分区键换新分区——旧分区自举补拉不会自动触发，显式通道兜住）。
+// 会话变化（跨会话重建 workspace）再补拉一次。会话锚定本体由 :key=sessionId 重挂承接
+// （P-A1——provide 纯值随新实例重新求值），watch 补拉腿覆盖「key 通道以外的 scope 分区
+// 换新」语义（design G9：切任务列表显式补拉），两条通道幂等（refreshView 幂等 RPC）。
 const viewHostRef = ref<InstanceType<typeof ViewHost> | null>(null)
 
 function refresh(): void {

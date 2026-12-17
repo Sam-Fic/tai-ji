@@ -2,9 +2,9 @@
  * overlay 重构真实进程层装配与播种 helper（tests-docs 枝，F19）。
  *
  * 职责（acceptance.md 底部隔离纪律）：真实 app 装配（launchRealApp 临时 dataDir +
- * faux LLM）、scheduler store 预置（写后重启形态）、canvas 播种（WS canvas.mutate
- * 既有通道）、浮层入口 helper（托盘行 / scheduler 快捷卡 / 画布托盘行）。本文件零
- * 产品代码改动，既有 fixtures 只读复用（launch-app-real / skill-reload-real-helpers）。
+ * faux LLM）、canvas 播种（WS canvas.mutate 既有通道）、浮层入口 helper（托盘行 /
+ * 画布托盘行）。本文件零产品代码改动，既有 fixtures 只读复用（launch-app-real /
+ * skill-reload-real-helpers）。
  */
 import { expect, type Page, type Locator } from '@playwright/test'
 import { execSync } from 'node:child_process'
@@ -25,8 +25,6 @@ export { makeTempDir }
 
 /** core overlay workspace 固定列表 tab 键（core 单源字面镜像；漂移由 bundle 单测对账） */
 export const WF_LIST_TAB_KEY = 'wf:list'
-/** run 实例 tab 键（`run:<runId>`，core openRunTab 键式） */
-export const runTabKey = (runId: string): string => `run:${runId}`
 
 /** 装配返回句柄（cleanup 由调用方 finally 消费） */
 export interface OverlayAppHandle { // oe-exempt:20261217:test:真机夹具装配句柄视图（launch 装配单实现，非待扩展接口）
@@ -199,18 +197,6 @@ export function killDataDirPiProcesses(dataDir: string): number {
   }
 }
 
-/** 逐轮展开侧栏收起的项目组头（开合独立记忆持久化；展开是切换式，每轮重查收起锚点） */
-export async function expandSidebarGroups(page: Page, targetVisible: () => Promise<boolean>): Promise<void> {
-  for (let round = 0; round < 8 && !(await targetVisible()); round++) {
-    const anchors = page.locator(
-      '[data-testid="default-project-anchor"][aria-expanded="false"], [data-testid="project-group-toggle"][aria-expanded="false"]',
-    )
-    if ((await anchors.count()) === 0) break
-    await anchors.first().click().catch(() => {})
-    await page.waitForTimeout(400)
-  }
-}
-
 export async function selectSessionInSidebar(page: Page, label: string): Promise<void> {
   const connBanner = page.getByText(/连接中/)
   await connBanner.waitFor({ state: 'hidden', timeout: 45_000 }).catch(() => {})
@@ -265,7 +251,7 @@ export async function waitForWorkflowRecords(port: number, sessionId: string): P
   throw new Error(`workflow store 60s 内未可读到 run（sessionId=${sessionId}）`)
 }
 
-// ── 浮层入口（三通道） ───────────────────────────────────────────────────────
+// ── 浮层入口（两通道） ─────────────────────────────────────────────────────
 
 /** 入口①：托盘 workflow 行点击 → 容器导航执行器 → 浮层定位该 run（实例 tab 激活） */
 export async function openOverlayViaTrayRow(page: Page): Promise<Locator> {
@@ -280,29 +266,7 @@ export async function openOverlayViaTrayRow(page: Page): Promise<Locator> {
   return overlay
 }
 
-/** 入口②：scheduler 快捷卡 →「打开定时任务面板」→ openSchedulerTab（无 workflow 数据可达） */
-export async function openSchedulerViaQuickCard(page: Page): Promise<Locator> {
-  // 入口按钮 = 快捷卡锚点 span 内层的 header-action 按钮（testid 稳定：
-  // header-action-scheduler-manager-open，badge = 启用任务数）。点击 = toggle pin
-  // （面板常驻开，后续 hover 无关）；composer 密度状态机在会话切换后有布局抖动，
-  // force 跳过 actionability，重试至面板出现
-  const entryButton = page
-    .locator('[data-testid="scheduler-quick-anchor"] [data-testid="header-action-scheduler-manager-open"], [data-testid="header-action-scheduler-manager-open"]')
-    .first()
-  await expect(entryButton).toBeVisible({ timeout: 45_000 })
-  const panel = page.getByTestId('scheduler-quick-panel')
-  for (let attempt = 0; attempt < 4 && !(await panel.isVisible().catch(() => false)); attempt++) {
-    await entryButton.click({ force: true }).catch(() => {})
-    await panel.waitFor({ state: 'visible', timeout: 2_500 }).catch(() => {})
-  }
-  await expect(panel).toBeVisible({ timeout: 10_000 })
-  await panel.getByTestId('scheduler-quick-open-overlay').click()
-  const overlay = page.getByTestId('overlay-root')
-  await expect(overlay).toBeVisible({ timeout: 15_000 })
-  return overlay
-}
-
-/** 入口③：托盘画布面板行点击 → openCanvasTab（画布归属会话上下文）；面板键 = builtinKey
+/** 入口②：托盘画布面板行点击 → openCanvasTab（画布归属会话上下文）；面板键 = builtinKey
  *  词典（ComposerTray `native:<kind>`）非 `builtin:` 前缀，与外壳 data-panel-key 接口一致。
  *  expectedName：画布名过滤——焦点切换后托盘清单异步重拉，行过滤等待目标画布的行出现，
  *  杜绝点到上一会话的陈旧行（workspace 归属跟着行走）。 */
@@ -337,55 +301,6 @@ export async function selectOverlaySegment(
 ): Promise<void> {
   await page.getByTestId(`overlay-l1-${l1}`).click()
   await expect(page.getByTestId(`overlay-l1-${l1}`)).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 })
-}
-
-// ── scheduler store 预置（写后重启形态） ─────────────────────────────────────
-
-/**
- * scheduler 任务库分片路径推导（镜像 @zhushanwen/extension-protocol/scheduler-store
- * schedulerStoreFilePath 公式：`<agentDir>/scheduler/<root>/<segments>/<sessionId>.json`；
- * root = path.root 剥非字母数字转 -（空回 'root'），segments = 逐级目录。公式同源性由
- * 包内单测与 scripts 守卫承载，e2e 不 import workspace 包（相对导入纪律）。
- */
-export function schedulerStoreFilePathFor(agentDir: string, cwd: string, sessionId: string): string {
-  if (!/^[A-Za-z0-9_-]+$/.test(sessionId)) throw new Error(`invalid sessionId: ${sessionId}`)
-  // realpath：runtime 的 session.create 会解析符号链接（os.tmpdir 的 /var → /private/var），
-  // session.list / sessions.get 回读的 cwd 恒为 realpath 形态——scheduler-manager 插件镜像
-  // 按回读 cwd 推导分片路径，种子必须落在同一（解析后）路径，否则镜像读到 missing = 空任务集
-  const resolved = fs.realpathSync(path.resolve(cwd))
-  const parsed = path.parse(resolved)
-  const segments = resolved.slice(parsed.root.length).split(path.sep).filter(Boolean)
-  const root = parsed.root.replaceAll(/[^a-zA-Z0-9]+/g, '-').replaceAll(/^-+|-+$/g, '').toLowerCase() || 'root'
-  return path.join(agentDir, 'scheduler', root, ...segments, `${sessionId}.json`)
-}
-
-/** 预置任务工厂（ScheduledTask 快照形态，字段契约 = extension-protocol scheduler types） */
-export function makeSchedulerTask(overrides: Partial<Record<string, unknown>> & { id: string; name: string }): Record<string, unknown> {
-  const now = Date.now()
-  return {
-    prompt: 'seeded task prompt',
-    kind: 'recurring',
-    schedule: { mode: 'interval', intervalMs: 60_000 },
-    enabled: true,
-    createdAt: now,
-    nextRunAt: now + 60_000,
-    runCount: 0,
-    history: [],
-    ...overrides,
-  }
-}
-
-/** 写 scheduler store 分片（预置后需重启 app 才被扩展镜像读入——写后重启形态） */
-export function seedSchedulerStore(
-  dataDir: string,
-  cwd: string,
-  sessionId: string,
-  tasks: Array<Record<string, unknown>>,
-): string {
-  const filePath = schedulerStoreFilePathFor(path.join(dataDir, 'agent'), cwd, sessionId)
-  fs.mkdirSync(path.dirname(filePath), { recursive: true })
-  fs.writeFileSync(filePath, JSON.stringify({ schemaVersion: 2, tasks }, null, 2))
-  return filePath
 }
 
 // ── canvas 播种（WS canvas.mutate 既有通道） ────────────────────────────────

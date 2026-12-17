@@ -7,7 +7,8 @@
  *  2. roving tabindex（激活位 tabindex=0 其余 -1 的动态绑定）+ 方向键/Home/End keydown handler
  *  3. 关闭钮为 L1 tab 兄弟独立可聚焦按钮（overlay-close 在 tablist nav 之外）
  *  4. aria-pressed（运行明细开关，E 实装 InstanceHeader）
- *  5. 新增 chrome 无 text-3xs / text-2xs（新壳 + overlay/pages/ 四组件；CanvasPane 内部豁免）
+ *  5. 新增 chrome 无 text-3xs / text-2xs（新壳 + overlay/ 下 pages/model/run 组件；
+ *     CanvasPane 内部豁免）
  *  6. 动效仅 transform/opacity：壳与 pages 的 transition 声明不含 width/height/box-shadow/
  *     margin/padding 等布局属性（reduced-motion 由 style.css 全局双通道兜底）
  *  7. 命中区基准（demo-v2.html 对照，参数可选）：bar1 54px / bar2 48px / seg-btn 36px /
@@ -15,11 +16,13 @@
  *  8. i18n 双语文案键存在（新 chrome key 双侧 locale 齐备）
  *
  * 运行：node scripts/overlay-refactor/check-shell-static.mjs [demo-v2.html]
- *   demo-v2.html 为可选样式基准（运行目录 docs/ 下，路径作为 argv[2] 传入）；
- *   文件存在则解析其尺寸基准与本壳命中区对照，缺失跳过对照（其余判据不受影响）。
+ *   demo-v2.html 为可选样式基准（路径作为 argv[2] 传入）：传入且存在 → 解析其尺寸
+ *   基准与本壳命中区对照（S9）；传入但不存在 → fail-visible 报错退出（exit 1，不
+ *   静默跳过——显式传入的基准缺失是调用方参数错误）；无参 → 不做 S9 对照（输出
+ *   提示，其余判据照常）。
  * exit 0 + 末行 shell-static-ok = 全绿；任一判据缺失 exit 1 逐条列出。
  */
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync, existsSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
@@ -32,6 +35,14 @@ const PAGES = [
   `${OVERLAY_DIR}/pages/CanvasListPage.vue`,
   `${OVERLAY_DIR}/pages/CanvasDetailHost.vue`,
 ]
+
+/** overlay 新增 chrome 子目录（model/run）顶层 .vue 清单（S5 判据面；__tests__ 子目录非组件不扫）。 */
+const overlayChromeVues = (dir) =>
+  readdirSync(join(ROOT, dir), { withFileTypes: true })
+    .filter((e) => e.isFile() && e.name.endsWith('.vue'))
+    .map((e) => `${dir}/${e.name}`)
+const MODEL_VUES = overlayChromeVues(`${OVERLAY_DIR}/model`)
+const RUN_VUES = overlayChromeVues(`${OVERLAY_DIR}/run`)
 
 const read = (p) => readFileSync(p, 'utf8')
 const has = (text, needle) => text.includes(needle)
@@ -77,7 +88,7 @@ const CHECKS = [
   },
   {
     id: 'S5/新增 chrome 无 text-3xs 与 2xs',
-    files: [SHELL, ...PAGES],
+    files: [SHELL, ...PAGES, ...MODEL_VUES, ...RUN_VUES],
     pass(text) {
       return !has(text, 'text-3xs') && !has(text, 'text-2xs')
     },
@@ -146,23 +157,25 @@ const CHECKS = [
 
 let demoChecks = []
 const demoPath = process.argv[2]
-if (demoPath !== undefined) {
+if (demoPath === undefined) {
+  console.log('[info] 未传 demo 样式基准——S9 对照不做（其余判据照常；启用对照传入 demo-v2.html 路径）')
+} else {
   const resolved = existsSync(demoPath) ? demoPath : join(process.cwd(), demoPath)
-  if (existsSync(resolved)) {
-    const demo = read(resolved)
-    const rule = (re) => re.test(demo)
-    demoChecks = [
-      { id: 'S9a/demo .bar1 54px', ok: rule(/\.bar1\s*\{[^}]*height:\s*54px/) },
-      { id: 'S9b/demo .bar2 48px', ok: rule(/\.bar2\s*\{[^}]*height:\s*48px/) },
-      { id: 'S9c/demo .seg-btn 36px', ok: rule(/\.seg-btn\s*\{[^}]*height:\s*36px/) },
-      { id: 'S9d/demo .l2-tab 32px', ok: rule(/\.l2-tab\s*\{[^}]*height:\s*32px/) },
-      { id: 'S9e/demo .icon-btn 34px', ok: rule(/\.icon-btn\s*\{[^}]*width:\s*34px/) },
-      { id: 'S9f/demo .agent-pane clamp', ok: rule(/\.agent-pane[^{]*\{[^}]*width:\s*clamp\(400px,\s*40%,\s*640px\)/) },
-      { id: 'S9g/demo reduced-motion 双通道', ok: rule(/data-reduce-motion/) && rule(/prefers-reduced-motion/) },
-    ]
-  } else {
-    console.log(`[skip] 样式基准 ${demoPath} 不存在——S9 对照跳过（其余判据不受影响）`)
+  if (!existsSync(resolved)) {
+    console.error(`[FAIL] demo 样式基准不存在：${demoPath}（已尝试 ${resolved}）——显式传入的基准缺失是调用方参数错误，不做静默跳过`)
+    process.exit(1)
   }
+  const demo = read(resolved)
+  const rule = (re) => re.test(demo)
+  demoChecks = [
+    { id: 'S9a/demo .bar1 54px', ok: rule(/\.bar1\s*\{[^}]*height:\s*54px/) },
+    { id: 'S9b/demo .bar2 48px', ok: rule(/\.bar2\s*\{[^}]*height:\s*48px/) },
+    { id: 'S9c/demo .seg-btn 36px', ok: rule(/\.seg-btn\s*\{[^}]*height:\s*36px/) },
+    { id: 'S9d/demo .l2-tab 32px', ok: rule(/\.l2-tab\s*\{[^}]*height:\s*32px/) },
+    { id: 'S9e/demo .icon-btn 34px', ok: rule(/\.icon-btn\s*\{[^}]*width:\s*34px/) },
+    { id: 'S9f/demo .agent-pane clamp', ok: rule(/\.agent-pane[^{]*\{[^}]*width:\s*clamp\(400px,\s*40%,\s*640px\)/) },
+    { id: 'S9g/demo reduced-motion 双通道', ok: rule(/data-reduce-motion/) && rule(/prefers-reduced-motion/) },
+  ]
 }
 
 // ── 执行 ─────────────────────────────────────────────────────────────────────────

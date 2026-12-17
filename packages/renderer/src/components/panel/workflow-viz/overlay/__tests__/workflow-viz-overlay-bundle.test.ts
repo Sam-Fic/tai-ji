@@ -10,8 +10,9 @@
  *  - run/WorkflowInstancePage.vue：stub（实例页容器树含 InstanceHeader/AgentPane/
  *    RunDetailContainer 对话流链路，bundle 只关心壳↔容器挂载门控与 props 契约；
  *    容器自身行为归 run/__tests__ 六文件）。
- *  - '@/components/canvas/CanvasPane.vue'：stub（画布主体拉 canvas RPC，bundle 只关心
- *    CanvasDetailHost 挂载位与 :key 重挂契约）。
+ *  - '@/components/canvas/CanvasPane.vue' + pages/canvas-pane-async：两级 stub（画布
+ *    主体拉 canvas RPC，bundle 只关心 CanvasDetailHost 挂载位与 :key 重挂契约；中间模块
+ *    断开 VTU 对模块 proxy 的探测链，本体 re-export 源拦死动态 import 竞速窗口）。
  *  - '@/composables/use-canvas-sync'：useCanvasSync stub store + closeCanvasTab spy
  *    （L2 canvas tab 关闭打标包装的接线断言；列表行为经 B14 静态 + 真机 e2e）。
  *  - '@/api' + session domain：getWorkflows/getWorkflowDag mock（列表首拉 + 骨架通道）。
@@ -19,7 +20,7 @@
  *  - BrowserOverlay / useToast（opener 反查兜底）/ Guard guardMounts（kind 门控观测）。
  *  - vue-i18n：vitest-i18n-setup 全局注入 zh-CN locale——文案断言用真实中文词。
  *
- * 运行：cd packages/renderer && npx vitest run src/components/panel/workflow-viz/overlay/__tests__/workflow-viz-overlay-bundle.test.ts（TAIJI_SKIP_REAL_PI=1；本文件登记在 domain-map.json subagent 域，默认档被排除）
+ * 运行：cd packages/renderer && TAIJI_TEST_DOMAIN=1 npx vitest run src/components/panel/workflow-viz/overlay/__tests__/workflow-viz-overlay-bundle.test.ts（TAIJI_SKIP_REAL_PI=1；本文件登记在 domain-map.json subagent 域，默认档被排除——单文件直跑也必须带 TAIJI_TEST_DOMAIN=1，否则命中域排除清单报 No test files found）
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
@@ -117,6 +118,20 @@ vi.mock('../run/WorkflowInstancePage.vue', () => ({
 
 // ── mock：CanvasPane（画布主体 stub——CanvasDetailHost 挂载位与 :key 重挂断言边界）──
 
+// 防线终点：拦本体 re-export 源。CanvasDetailHost 经 defineAsyncComponent 动态
+// import('./canvas-pane-async') 取件，动态 import 的 mock 拦截存在解析竞速窗口（竞速
+// 失败 = 真实 CanvasPane 挂载，其 setup 即 loadCanvas 拉 canvas RPC，mock 型层不可达）；
+// 本体的静态 import 通道无竞速——无论中间模块是否被拦，re-export 解析到的都是 stub。
+vi.mock('@/components/canvas/CanvasPane.vue', () => ({
+  default: defineComponent({
+    name: 'CanvasPaneStub',
+    props: { canvasId: { type: String, required: true }, sessionId: { type: String, required: true } },
+    setup(props: { canvasId: string }) {
+      return () => h('div', { 'data-testid': 'canvas-pane-stub', 'data-canvas-id': props.canvasId })
+    },
+  }),
+}))
+
 vi.mock('../pages/canvas-pane-async', () => ({
   // 具名 re-export 中间模块的 stub（CanvasDetailHost loader 经此取组件——普通对象
   // 断开 VTU 对模块 proxy 的 __isTeleport 等探测链）；画布主体行为归真机 e2e
@@ -159,6 +174,9 @@ vi.mock('@/composables/use-canvas-sync', async () => {
     canvasOf: () => null,
     loadErrorOf: () => null,
     isClosedByUser: () => false,
+    // 形状对齐真实 CanvasStore 接口（stores/canvas.ts loadCanvas）：纵深防御——任何
+    // 残余挂载路径触达真实组件族时调用点 no-op，不产生 unhandled rejection（exit 1）。
+    loadCanvas: vi.fn(async () => {}),
   })
   return { useCanvasSync: store, closeCanvasTab: closeCanvasTabMock }
 })

@@ -10,7 +10,7 @@
  *  3. 9 类 GUI op 且无 grow（canvas-ops.ts CanvasOpKind 词表：协议 grow 仅 agent 可发）
  *  4. overlay 自建 useCanvasSync（CanvasListPage 首拉 + 广播刷新，不新建通道）
  *  5. store 补 listLoaded/listLoading（canvas store 列表三态标志在册）
- *  6. openCanvasTab 两参幂等（renderer 入口两参 + core 转移幂等已存在激活仅激活）
+ *  6. openCanvasTab 入口幂等（renderer 入口三参带可选 title + core 转移幂等已存在激活仅激活）
  *  7. closedByUser 关单画布 tab 经 renderer 包装打标（use-canvas-sync closeCanvasTab 包装）
  *  8. 不做删除裁剪（壳/pages 无画布 tab 差集自动清理路径——唯一移除 = 会话删除整树回收）
  *  9. CanvasPane 错误路径在册（canvas_not_found 重试 / 刷新失败保留旧视图）
@@ -167,15 +167,15 @@ const CHECKS = [
     failReason: 'canvas store 缺列表三态标志（listLoaded/listLoading/listError——首失败 = error 而非 empty）',
   },
   {
-    id: 'B14-6/openCanvasTab 两参幂等',
+    id: 'B14-6/openCanvasTab 入口幂等（三参可选 title）',
     files: [`${OVERLAY_DIR}/workflow-viz-overlay.ts`, 'packages/core/src/domain/overlay/workspace.ts'],
     pass(text, rel) {
       if (rel.endsWith('workflow-viz-overlay.ts')) {
-        return /export function openCanvasTab\(canvasId: string, sessionId: string\)/.test(text) && has(text, 'openOverlayWorkspace(sessionId, { kind: \'canvas\', canvasId })')
+        return /export function openCanvasTab\(canvasId: string, sessionId: string, title\?: string\)/.test(text) && has(text, 'openOverlayWorkspace(sessionId, { kind: \'canvas\', canvasId, title })')
       }
       return has(text, 'export function openCanvasTab(canvasId: string, title?: string)') && has(text, 'seg.tabs.some((tab) => tab.key === key)')
     },
-    failReason: 'openCanvasTab 入口非两参 / core 转移幂等（已存在仅激活）漂移',
+    failReason: 'openCanvasTab 入口非三参（带可选 title） / core 转移幂等（已存在仅激活）漂移',
   },
   {
     id: 'B14-7/closedByUser 单 tab 打标包装',

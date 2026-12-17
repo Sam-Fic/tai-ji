@@ -73,8 +73,13 @@ export function runDagStateOf(sessionId: string, runId: string): WorkflowRunDagS
 export function loadRunDag(sessionId: string, runId: string): void {
   if (!sessionId || !runId) return
   if (runDagCache.has(runDagCacheKey(sessionId, runId))) return
-  runDagCache.set(runDagCacheKey(sessionId, runId), { status: 'loading', skeleton: null, error: null })
-  void loadDag(sessionId, runId)
+  // 创建的 loading 条目对象随拉取下传（P-B2 条目身份）：settle 判据锚定对象身份而非仅
+  // tab 在场——关浮层清缓存后立刻重开同 run（ABA）时旧在途响应不得覆盖新条目。
+  // 条目创建即 reactive 化：runDagCache 是 reactive Map，get 返回响应式代理——创建时
+  // 代理化使 get 身份恒等（Vue 代理幂等），身份比较不被 Map 包装层破坏。
+  const entry = reactive<WorkflowRunDagState>({ status: 'loading', skeleton: null, error: null })
+  runDagCache.set(runDagCacheKey(sessionId, runId), entry)
+  void loadDag(sessionId, runId, entry)
 }
 
 /** 在途丢弃判据：该 (sessionId, runId) 仍在 workspace workflow tab 集（跨会话重建后
@@ -88,23 +93,26 @@ function runTabStillOpen(sessionId: string, runId: string): boolean {
 /**
  * DAG 拉取执行体。错误二分归一（overlay/types.ts WorkflowVizDagLoadError）：
  * 结构化领域回执 code 透传（legacy_format_unsupported/no_script_source/record_not_found/
- * path_rejected）；RPC 通道错误（reject）归一为 'channel'。settle 写入前判在途丢弃
- * （runTabStillOpen——写缓存而非单槽，切走后返回的旧结果只进缓存、不污染当前视图）；
- * 丢弃路同步撤 loading 占位条目（discardStaleLoad）——残留会让重开同 run 时
- * loadRunDag 误判「条目在场」跳过重拉，骨架永久停在 loading（store 事件流侧
- * discardStaleRunEvents 的对称机制）。
+ * path_rejected）；RPC 通道错误（reject）归一为 'channel'。settle 写入前双判据：
+ * ① 条目身份（runDagCache.get(key) !== entry = 迟到——关浮层清缓存后重开同 run 的 ABA
+ *   旧响应、条目被撤/换后的残余 settle；直接 return，不写不删——不覆盖新数据、不误删
+ *   新条目）；② 在途丢弃（runTabStillOpen——写缓存而非单槽，切走后返回的旧结果只进
+ *   缓存、不污染当前视图）；丢弃路同步撤 loading 占位条目（discardStaleLoad，同样锚定
+ *   条目身份）——残留会让重开同 run 时 loadRunDag 误判「条目在场」跳过重拉，骨架永久
+ *   停在 loading（store 事件流侧 discardStaleRunEvents 的对称机制）。
  */
-function discardStaleLoad(key: string): void {
-  const entry = runDagCache.get(key)
-  if (entry !== undefined && entry.status === 'loading') runDagCache.delete(key)
+function discardStaleLoad(key: string, entry: WorkflowRunDagState): void {
+  if (runDagCache.get(key) !== entry) return
+  if (entry.status === 'loading') runDagCache.delete(key)
 }
 
-async function loadDag(sessionId: string, runId: string): Promise<void> {
+async function loadDag(sessionId: string, runId: string, entry: WorkflowRunDagState): Promise<void> {
   const key = runDagCacheKey(sessionId, runId)
   try {
     const reply = await sessionApi.getWorkflowDag(sessionId, runId)
+    if (runDagCache.get(key) !== entry) return
     if (!runTabStillOpen(sessionId, runId)) {
-      discardStaleLoad(key)
+      discardStaleLoad(key, entry)
       return
     }
     if ('dag' in reply) {
@@ -116,8 +124,9 @@ async function loadDag(sessionId: string, runId: string): Promise<void> {
       runDagCache.set(key, { status: 'error', skeleton: null, error: { code: reply.code, message: reply.message } })
     }
   } catch (e) {
+    if (runDagCache.get(key) !== entry) return
     if (!runTabStillOpen(sessionId, runId)) {
-      discardStaleLoad(key)
+      discardStaleLoad(key, entry)
       return
     }
     const msg = e instanceof Error ? e.message : String(e)
@@ -182,11 +191,13 @@ export function openSchedulerTab(sessionId: string): void {
  * 打开浮层画布详情 tab（canvas 直达入口，problem-solve-canvas §3.1(3)）：core 写
  * workspace（L1=canvas，画布详情 tab，已存在则激活/不存在新建——两参幂等）+ 开浮层。
  * 画布按归属会话隔离（session-store-layout-inversion D4）：消费方 = 托盘列表行点击
- * （u-tray-entry 接线）与创建后自动唤起（use-canvas-sync，仅归属会话唤起）。
+ * （u-tray-entry 接线）、overlay 列表行点击与创建后自动唤起（use-canvas-sync，仅归属
+ * 会话唤起）。title 可选（design F16 占位后补名）：列表行点击传实名，自动唤起广播无
+ * name 省略 → 短 id 占位，清单到达后经 use-canvas-sync 的 syncCanvasTabTitles 补名收敛。
  */
-export function openCanvasTab(canvasId: string, sessionId: string): void {
+export function openCanvasTab(canvasId: string, sessionId: string, title?: string): void {
   if (!canvasId || !sessionId) return
-  openOverlayWorkspace(sessionId, { kind: 'canvas', canvasId })
+  openOverlayWorkspace(sessionId, { kind: 'canvas', canvasId, title })
 }
 
 /** 关闭 overlay（三通道统一出口）：core closeOverlay 同步清空 workspace（关闭卸载清空

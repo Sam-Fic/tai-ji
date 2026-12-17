@@ -19,6 +19,7 @@ import {
   removeRunTab,
   openCanvasTab,
   closeCanvasTab,
+  syncCanvasTabTitles,
   setDetailMode,
   setDetailTab,
   openAgentTab,
@@ -264,6 +265,43 @@ describe('openCanvasTab / closeCanvasTab（画布详情 tab：幂等 + 标题占
     openCanvasTab('  ')
     expect(getWorkspaceState().l1).toBe('workflow')
     expect(getWorkspaceState().l2.canvas.tabs).toHaveLength(2)
+  })
+})
+
+describe('syncCanvasTabTitles（画布 tab 批量补名：列表到达通道，不动 L1/activeKey）', () => {
+  it('打开带 title 落标题；列表到达回补占位 tab 实名；同名不重写；空 title 不覆盖已有名', () => {
+    openCanvasTab('c1', '画布一')
+    openCanvasTab('c2') // 无 title → 短 id 占位
+    syncCanvasTabTitles([
+      { canvasId: 'c1', title: '画布一' }, // 与现值同 → 不重写（引用内值不变）
+      { canvasId: 'c2', title: '需求论证' }, // 占位 → 补实名
+      { canvasId: 'c3', title: '不在集内' }, // tab 不在集 → no-op（不新建）
+    ])
+    const titles = getWorkspaceState().l2.canvas.tabs.map((t) => (isCanvasDetailTab(t) ? t.title : t.key))
+    expect(titles).toEqual([CANVAS_LIST_TAB_KEY, '画布一', '需求论证'])
+  })
+
+  it('补名不改 L1 与 activeKey（openCanvasTab 会切 L1/激活抢焦点，补名通道不得）', () => {
+    openCanvasTab('c1')
+    openCanvasTab('c2')
+    switchL1('workflow')
+    openRunTab('r1')
+    syncCanvasTabTitles([{ canvasId: 'c1', title: '画布一' }])
+    expect(getWorkspaceState().l1).toBe('workflow')
+    expect(getWorkspaceState().l2.workflow.activeKey).toBe(runTabKey('r1'))
+    expect(getWorkspaceState().l2.canvas.activeKey).toBe(canvasTabKey('c2')) // canvas 段激活也不动
+    const patched = getWorkspaceState().l2.canvas.tabs[1]
+    expect(isCanvasDetailTab(patched) ? patched.title : '').toBe('画布一')
+  })
+
+  it('空清单 / 跨会话清单（tab 不在集）/ 清空态：结构性 no-op', () => {
+    openCanvasTab('c1')
+    syncCanvasTabTitles([])
+    expect(getWorkspaceState().l2.canvas.tabs).toHaveLength(2)
+    // 跨会话重建（旧 tab 集丢弃）后收到旧会话清单 → 无命中 tab，不新建不报错
+    resetWorkspace('sess-b')
+    syncCanvasTabTitles([{ canvasId: 'c1', title: '旧会话画布' }])
+    expect(getWorkspaceState().l2.canvas.tabs).toEqual([{ key: CANVAS_LIST_TAB_KEY }])
   })
 })
 

@@ -43,7 +43,7 @@ export const REASONING_MODEL = 'faux/faux-1-reasoning'
  * 点）派发：同相位两个 wildcard 候选 shapeKey 互异 → 绑定器⑤异形拒绑 → 未归属显式
  * 分组（确定性，不依赖文件改写）。
  */
-export function overlayShapesScriptSource(models: { short: string; fan: string; pin: string }): string {
+function overlayShapesScriptSource(models: { short: string; fan: string; pin: string }): string {
   const short = JSON.stringify(models.short)
   const fan = JSON.stringify(models.fan)
   const pin = JSON.stringify(models.pin)
@@ -108,10 +108,10 @@ export function overlaySingleScriptSource(subModel: string): string {
 }
 
 /** 骨架解析失败探针脚本名（B6 横幅段；@pi-meta 合法 + 语法体非法 → parsed:false） */
-export const OVERLAY_BROKEN_SCRIPT = 'overlay-broken-probe'
+const OVERLAY_BROKEN_SCRIPT = 'overlay-broken-probe'
 
 /** 非法语法体脚本源码（静态安全检查通过——无 require/import；Worker 构造期 SyntaxError → run failed） */
-export function overlayBrokenScriptSource(): string {
+function overlayBrokenScriptSource(): string {
   return [
     '/* @pi-meta',
     `name: ${OVERLAY_BROKEN_SCRIPT}`,
@@ -140,9 +140,9 @@ export function writeOverlayBrokenScript(dataDir: string): string {
  * - SHAPES_PIN_MODEL（钉住槽）：队首长流（pinChars ≈ 100s），extra 两步把 run 钉在
  *   在途态跨过断言窗。
  */
-export const SHAPES_FAN_MODEL = 'faux/faux-1-c'
+const SHAPES_FAN_MODEL = 'faux/faux-1-c'
 /** 钉住槽演员（复用 reasoning 演员——全档体系，同时供 T3 思考全档段复用） */
-export const SHAPES_PIN_MODEL = 'faux/faux-1-reasoning'
+const SHAPES_PIN_MODEL = 'faux/faux-1-reasoning'
 
 export function overlayShapesSubSteps(pinChars = 4000, fanChars = 600): Record<string, FauxStep[]> {
   return {

@@ -20,10 +20,14 @@
  *   写入——失败保持旧值由「禁乐观写」构造性成立，请求值从不进显示链）；
  * - 模型弹层与思考弹层互斥（打开一个即关另一个）；切 run 显式关闭两弹层（切 tab /
  *   关浮层 = 本组件卸载，弹层随壳消亡）；
- * - 思考切换携 thinkingLevel 调 setSubagentModel（wire 已有字段，shared protocol
- *   'subagent.setModel'）；「同体系保留 / 跨体系重置最高档」由宿主侧 override 解析链
- *   （model-switch resolveModel + consultOverrideAtTaskSpec）在下一轮派发消费——前端
- *   展示链只在回执后按新模型 supportedLevels 重派选项，不本地裁决档位同步。
+ * - 模型/思考切换均携 thinkingLevel 调 setSubagentModel（wire 已有字段，shared protocol
+ *   'subagent.setModel'）：切模型的档位同步在前端按 thinkingLevelForModelSwitch 裁决后
+ *   随载荷下发（同体系保留当前档、同体系不可用/跨体系/无档位事实回落最高可用档——
+ *   G8/F11；仅传 model 时宿主 override 解析链会取新模型最高档而非保留当前档，实测
+ *   medium 被顶成 high，故必须随载荷传）；展示链回执后按新模型 supportedLevels 重派选项。
+ * - 单飞锁与 RPC 的 runId 在切换动作入口捕获（input.runId() 是 getter，切 run tab 时
+ *   组件实例复用、getter 跟随新 props——await 期间切 run 若重读 getter，旧 run 的
+ *   finally 会解开新 run 的锁且旧 run 永久锁死）。
  */
 import { computed, ref, watch } from 'vue'
 import { getSettingsStore } from '@taiji/core'
@@ -54,6 +58,8 @@ import { canonicalizeModelRef, useModelPickerData } from '@/components/panel/mod
 import {
   availableThinkingLevelOptions,
   currentThinkingLevelKey,
+  highestAvailableLevel,
+  isSameThinkingScheme,
   resolveThinkingValue,
 } from '@/components/panel/thinking-levels'
 import { useWorkflowStore } from '@/stores/workflow'
@@ -158,6 +164,31 @@ export function thinkingLevelMapOf(
   const [providerId, modelName] = modelRef.split('/')
   const provider = providers.find((p) => p.id === providerId)
   return provider?.models.find((m) => m.id === modelName)?.thinkingLevelMap
+}
+
+/**
+ * 切模型档位同步裁决（G8/F11，验收 B10 断言真源）：返回切换后应携带的 UI 档位 key。
+ *
+ * 语义：同体系（isSameThinkingScheme——归一后等集）且当前档在目标模型可用档内 → 保留
+ * 当前档；同体系但当前档不可用 / 跨体系 / 当前档无事实（undefined）→ 目标模型最高可用档
+ * （highestAvailableLevel）。宿主 override 解析链对仅 model 的 userOverride 取的是新模型
+ * 最高档而非保留当前档（实测 high 顶掉 medium），故档位同步必须在前端裁决并随
+ * setSubagentModel 载荷传 thinkingLevel。
+ *
+ * @param prevSupported 当前模型 supportedLevels（undefined = 归一默认五档）
+ * @param prevLevelKey 当前档 UI key（undefined = 无任何档位事实——回落最高可用档）
+ * @param nextSupported 目标模型 supportedLevels（undefined = 归一默认五档）
+ */
+export function thinkingLevelForModelSwitch(
+  prevSupported: string[] | undefined,
+  prevLevelKey: ThinkingLevel | undefined,
+  nextSupported: string[] | undefined,
+): ThinkingLevel {
+  const keepable =
+    prevLevelKey !== undefined &&
+    isSameThinkingScheme(prevSupported, nextSupported) &&
+    availableThinkingLevelOptions(nextSupported).some((opt) => opt.level === prevLevelKey)
+  return keepable ? prevLevelKey : highestAvailableLevel(nextSupported)
 }
 
 // ── composable（RunModelControls 唯一消费面）────────────────────────────────
@@ -278,9 +309,9 @@ export function useRunModelThinking(input: RunModelThinkingInput) {
 
   /**
    * 模型选择（ModelPickerPanel update:model-value 直通）：同当前模型 → 仅关弹层；
-   * 否则关弹层 + 置单飞锁 + setSubagentModel（不带 thinkingLevel——纯模型切换的档位
-   * 同步由宿主 override 解析链在下一轮派发裁决）。失败 = setSubagentModel 返回
-   * undefined + toast（composable 内），显示态未动 → 标签保持旧值。
+   * 否则关弹层 + 置单飞锁 + setSubagentModel 携 thinkingLevel（thinkingLevelForModelSwitch
+   * 前端裁决档位同步——同体系保留当前档/回落最高可用档，随载荷下发，G8/F11）。失败 =
+   * setSubagentModel 返回 undefined + toast（composable 内），显示态未动 → 标签保持旧值。
    */
   async function selectModel(payload: { id: string; providerId?: ProviderId }): Promise<void> {
     modelOpenBase.value = false
@@ -290,11 +321,26 @@ export function useRunModelThinking(input: RunModelThinkingInput) {
     if (provider === undefined) return
     if (currentModelRef.value === `${provider}/${payload.id}`) return
     if (modelSwitching.value) return
-    beginModelSwitch(input.runId())
+    // getter 反映当前 props（组件实例复用切 run 时跟随新 run）——锁与 RPC 全程用入口
+    // 捕获值，await 期间 props 变化不串 run（旧实现 finally 重读 getter 解错锁）
+    const runId = input.runId()
+    const targetRef = `${provider}/${payload.id}`
+    const nextLevelMap = thinkingLevelMapOf(targetRef, settingsStore.providers.value)
+    const nextKey = thinkingLevelForModelSwitch(
+      supportedLevels.value,
+      thinking.value.key,
+      supportedLevelsOf(targetRef, settingsStore.providers.value),
+    )
+    beginModelSwitch(runId)
     try {
-      await setSubagentModel({ runId: input.runId(), provider, modelId: payload.id })
+      await setSubagentModel({
+        runId,
+        provider,
+        modelId: payload.id,
+        thinkingLevel: resolveThinkingValue(nextKey, nextLevelMap),
+      })
     } finally {
-      endModelSwitch(input.runId())
+      endModelSwitch(runId)
     }
   }
 
@@ -312,10 +358,12 @@ export function useRunModelThinking(input: RunModelThinkingInput) {
     if (providerId === undefined) return
     if (opt.level === thinking.value.key) return
     if (thinkingSwitching.value) return
-    beginThinkingSwitch(input.runId())
+    // 同 selectModel：锁与 RPC 全程用入口捕获值，await 期间切 run 不串锁
+    const runId = input.runId()
+    beginThinkingSwitch(runId)
     try {
       await setSubagentModel({
-        runId: input.runId(),
+        runId,
         // 拆段来源是 buildModelRef 拼的复合串（provider 段本为品牌化 ProviderId），
         // 反查回填按边界提升口径 `as ProviderId`（shared/provider.ts 头注同款）
         provider: providerId as ProviderId,
@@ -323,7 +371,7 @@ export function useRunModelThinking(input: RunModelThinkingInput) {
         thinkingLevel: resolveThinkingValue(opt.level, levelMap.value),
       })
     } finally {
-      endThinkingSwitch(input.runId())
+      endThinkingSwitch(runId)
     }
   }
 

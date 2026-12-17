@@ -90,8 +90,18 @@ expectHas(vue, '思考弹层头部「思考等级」标题', 'panel.thinkingLeve
 // ── ⑥ setSubagentModel 携 thinkingLevel + 回执写显示无乐观写 ─────────────────
 
 expectHas(ts, '切换 RPC（setSubagentModel）', 'setSubagentModel(')
-// 思考切换路径必须携 thinkingLevel（wire 字段；纯模型切换不带——档位同步归宿主 override
-// 解析链，不在此重复）。定位 selectThinking 函数体内切片，避免误伤仅模型分支。
+// 切换载荷必须携 thinkingLevel（wire 字段）：思考选择直传所选档；模型切换由
+// thinkingLevelForModelSwitch 前端裁决档位同步（同体系保留/回落最高可用档）——仅传
+// model 时宿主 override 解析链取新模型最高档而非保留当前档，载荷缺字段即缺陷重现。
+// 各自定位函数体切片，避免误伤另一分支。
+const modelFnIdx = ts.indexOf('async function selectModel')
+const modelFnSlice = modelFnIdx === -1 ? '' : ts.slice(modelFnIdx, modelFnIdx + 1200)
+if (!modelFnSlice.includes('thinkingLevel:')) {
+  failures.push(`${tsPath} selectModel 未携 thinkingLevel 字段（G8/F11 档位同步随载荷下发）`)
+}
+if (!modelFnSlice.includes('thinkingLevelForModelSwitch(')) {
+  failures.push(`${tsPath} selectModel 的档位同步未走 thinkingLevelForModelSwitch 单源`)
+}
 const thinkFnIdx = ts.indexOf('async function selectThinking')
 const thinkFnSlice = thinkFnIdx === -1 ? '' : ts.slice(thinkFnIdx, thinkFnIdx + 900)
 if (!thinkFnSlice.includes('thinkingLevel:')) {
@@ -100,6 +110,7 @@ if (!thinkFnSlice.includes('thinkingLevel:')) {
 if (!thinkFnSlice.includes('resolveThinkingValue(')) {
   failures.push(`${tsPath} selectThinking 的 thinkingLevel 未经 resolveThinkingValue 映射`)
 }
+expectHas(ts, '切模型档位同步真源（thinkingLevelForModelSwitch 导出）', 'export function thinkingLevelForModelSwitch(', tsPath)
 
 // 无乐观写：显示态字段一律 computed 派生（回执态写入单点在 useSubagentModel 注册表）；
 // 选择路径出现任何显示态赋值即红（正则排除 === / !== 比较，只命中真赋值）。

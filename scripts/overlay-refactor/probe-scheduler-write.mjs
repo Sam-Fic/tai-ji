@@ -13,7 +13,9 @@
  * - toggle 目标态等同当前态 / 停用任务 run：本地确定性事实即时 notice，不发命令；
  * - args 校验：无效任务 id 拒发；三命令命令串白名单（on|off|rm|run + 8位 hex id）
  *   + requireCommand='schedule' 原子校验；
- * - accepted=true：清旧 notice + 恰一次事件驱动重拉；不产成功 notice，不即时判失败；
+ * - accepted=true：清旧 notice + 写前重读与恰一次事件驱动重拉；不产成功 notice，
+ *   不即时判失败；
+ * - 写前重读真值（P-05-1）：写路径先读任务库当前状态再判定（读取计数含此次重读）；
  * - 读失败整树替换单条提示（保持不变项回归锚）。
  *
  * 边界外（壳层职责，本探针跳过）：「非 scheduler-manager 命令 args 逐字节不变」
@@ -230,7 +232,8 @@ checkThat(
   '不含归属拒绝 notice',
 )
 await flush()
-check('归属拒绝：A 侧重拉自愈恰一次', h.getCalls.length - getCallsBefore, 1)
+// 写前重读（P-05-1）一次 + TASK_NOT_FOUND 重拉自愈一次 = 两次读取
+check('归属拒绝：A 侧写前重读 + 重拉自愈各一次', h.getCalls.length - getCallsBefore, 2)
 
 // ④ 缺/非法 sessionId：不发命令 + 宿主级 warn 通知（树 notice 无 mirror 落点）
 const notifyBefore = h.notifyCalls.length
@@ -295,7 +298,8 @@ check(
   [{ sessionId: SESSION_A, role: 'user', content: `/schedule run ${TASK_ENABLED}`, requireCommand: 'schedule' }],
 )
 await flush()
-check('accepted：恰一次事件驱动重拉', h.getCalls.length - acceptedCallsBefore, 1)
+// 写前重读（P-05-1）一次 + 受理后事件驱动重拉一次 = 两次读取
+check('accepted：写前重读 + 恰一次事件驱动重拉', h.getCalls.length - acceptedCallsBefore, 2)
 check('accepted：树无任何 ansi-text（旧 notice 清除，无成功 notice）', ansiLines(h.treeOf(SESSION_A)), [])
 
 // ⑧ 读失败整树替换单条提示（保持不变项回归锚）：refresh 命中元信息查询失败

@@ -39,7 +39,7 @@
         variant="ghost"
         class="ov-row min-h-14 w-full justify-start gap-[14px] rounded-none border-b border-hairline px-2 py-3 text-left font-normal normal-case hover:rounded-none"
         :data-testid="`canvas-list-row-${entry.canvasId}`"
-        @click="open(entry.canvasId)"
+        @click="open(entry)"
       >
         <span class="flex min-w-0 flex-1 flex-col gap-1">
           <span class="min-w-0 truncate text-[length:var(--text-sm)] font-semibold text-neutral-fg">{{ entry.name !== '' ? entry.name : entry.canvasId }}</span>
@@ -97,7 +97,9 @@ function phaseTagClass(entry: CanvasListEntry): string {
   return 'text-neutral-mid'
 }
 
-function open(canvasId: string): void {
-  openCanvasTab(canvasId, props.sessionId)
+/** 行点击打开（P-04-1）：透传画布名作 tab 标题（spec §4.1 tab 标题 = 画布名；
+ *  空名兜底 canvasId——与行展示逻辑同一规则） */
+function open(entry: CanvasListEntry): void {
+  openCanvasTab(entry.canvasId, props.sessionId, entry.name !== '' ? entry.name : entry.canvasId)
 }
 </script>

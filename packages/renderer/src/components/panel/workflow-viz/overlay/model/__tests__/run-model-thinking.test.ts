@@ -15,20 +15,49 @@
  *
  * 运行：cd packages/renderer && npx vitest run src/components/panel/workflow-viz/overlay/model/__tests__/run-model-thinking.test.ts
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { ref, nextTick } from 'vue'
+import { createPinia, setActivePinia } from 'pinia'
 import { useI18n } from 'vue-i18n'
-import type { ModelInfo, ProviderInfo, WorkflowAgentCall, WorkflowRunRecord } from '@taiji/shared'
+import type { ModelInfo, ProviderId, ProviderInfo, WorkflowAgentCall, WorkflowRunRecord } from '@taiji/shared'
+import { createSettingsStore, getSettingsStore, provideSettingsStore } from '@taiji/core'
+import {
+  beginModelSwitch,
+  beginThinkingSwitch,
+  getWorkspaceState,
+  resetWorkspace,
+} from '@taiji/core/domain/overlay'
 import type { SubagentModelDisplayState } from '@/composables/features/subagent/useSubagentModel'
+import { __testing as subagentModelTesting } from '@/composables/features/subagent/useSubagentModel'
+import { useWorkflowStore } from '@/stores/workflow'
 import {
   authoritativeCallOf,
   memberRunIdOf,
   runModelDisplayOf,
   runThinkingStateOf,
+  thinkingLevelForModelSwitch,
   thinkingLevelMapOf,
+  useRunModelThinking,
 } from '../run-model-thinking'
-import { getDisplayLabel } from '@/components/panel/thinking-levels'
+import { availableThinkingLevelOptions, getDisplayLabel } from '@/components/panel/thinking-levels'
 
 // ── 测试素材 ─────────────────────────────────────────────────────────────────
+
+/** setModel spy（vi.hoisted——vi.mock 工厂内引用；载荷断言与挂起控制直驱）。 */
+const { setModelMock, sessionWorkflows } = vi.hoisted(() => ({
+  setModelMock: vi.fn(),
+  sessionWorkflows: [] as unknown[],
+}))
+
+// transport 门面 mock（G8/F11 / P-B3 composable 级测试；纯函数测试不经此链）：
+// - subagent.setModel → spy（捕获 selectModel/selectThinking 载荷 + 手动挂起控制）
+// - session.getWorkflows → 返回 sessionWorkflows（loadWorkflows 写分区的注入点）
+// - config → model-picker-data 的 ensureRouteViewWired 依赖（中性桩）
+vi.mock('@/api', () => ({
+  subagent: { setModel: setModelMock },
+  session: { getWorkflows: async () => ({ workflows: sessionWorkflows, found: true }) },
+  config: { getRouteView: async () => ({ cards: [] }), onRouteView: () => {} },
+}))
 
 /** 最小 run 记录（仅本测消费的字段实装，其余字段与本测无关）。 */
 function runOf(
@@ -259,5 +288,217 @@ describe('getDisplayLabel on/off 体系', () => {
   it('非 on/off 体系 high 显示「高」', () => {
     expect(getDisplayLabel('high', { off: 'off', low: 'low', high: 'xhigh' }, t)).toBe('高')
     expect(getDisplayLabel('high', undefined, t)).toBe('高')
+  })
+})
+
+// ── 切模型档位同步裁决（thinkingLevelForModelSwitch，G8/F11 / 验收 B10 真源）───
+
+describe('thinkingLevelForModelSwitch', () => {
+  const FIVE = ['off', 'minimal', 'low', 'medium', 'high']
+  const SEVEN = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+
+  it('同体系保留当前档', () => {
+    expect(thinkingLevelForModelSwitch(FIVE, 'medium', FIVE)).toBe('medium')
+  })
+
+  it('同体系（归一后等集的异序输入）保留', () => {
+    expect(thinkingLevelForModelSwitch(['high', 'off', 'low', 'medium', 'minimal'], 'low', FIVE)).toBe('low')
+  })
+
+  it('同体系但当前档不在目标可用集 → 回落最高可用档', () => {
+    // 当前档 'max' 不在归一五档（与目标等集）——显示态漂移自愈路径
+    expect(thinkingLevelForModelSwitch(FIVE, 'max', FIVE)).toBe('high')
+  })
+
+  it('跨体系重置最高可用档（7→5 取 high、5→7 取 max）', () => {
+    expect(thinkingLevelForModelSwitch(SEVEN, 'max', FIVE)).toBe('high')
+    expect(thinkingLevelForModelSwitch(FIVE, 'high', SEVEN)).toBe('max')
+  })
+
+  it('当前档无事实（undefined）→ 目标最高可用档', () => {
+    expect(thinkingLevelForModelSwitch(FIVE, undefined, FIVE)).toBe('high')
+  })
+
+  it('目标 supportedLevels 缺失 → 归一默认五档参与判定', () => {
+    // 同体系（默认五档等集）保留可用档
+    expect(thinkingLevelForModelSwitch(FIVE, 'medium', undefined)).toBe('medium')
+    // 7 档 → 缺省（默认五档）跨体系重置
+    expect(thinkingLevelForModelSwitch(SEVEN, 'max', undefined)).toBe('high')
+  })
+})
+
+// ── composable 编排（selectModel / selectThinking 载荷与单飞锁）──────────────
+
+/** providers fixture：model-a/b 7 档体系（max→xhigh 映射）、model-c 5 档、model-d 无能力表。 */
+const SEVEN_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+const FIVE_LEVELS = ['off', 'minimal', 'low', 'medium', 'high']
+const SEVEN_MAP = {
+  off: 'off',
+  minimal: 'minimal',
+  low: 'low',
+  medium: 'medium',
+  high: 'high',
+  xhigh: 'xhigh',
+  max: 'xhigh',
+}
+const FIVE_MAP = { off: 'off', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high' }
+
+const providersFixture = [
+  {
+    id: 'provider-a',
+    name: 'Provider A',
+    enabled: true,
+    models: [
+      { id: 'model-a', supportedLevels: SEVEN_LEVELS, thinkingLevelMap: SEVEN_MAP },
+      { id: 'model-b', supportedLevels: SEVEN_LEVELS, thinkingLevelMap: SEVEN_MAP },
+      { id: 'model-c', supportedLevels: FIVE_LEVELS, thinkingLevelMap: FIVE_MAP },
+      { id: 'model-d', thinkingLevelMap: undefined },
+    ],
+  },
+] as unknown as ProviderInfo[]
+
+const modelsFixture = [
+  { id: 'model-a', name: 'Model A', providerId: 'provider-a' },
+  { id: 'model-b', name: 'Model B', providerId: 'provider-a' },
+  { id: 'model-c', name: 'Model C', providerId: 'provider-a' },
+  { id: 'model-d', name: 'Model D', providerId: 'provider-a' },
+] as ModelInfo[]
+
+/** 手动挂起门（selectModel/selectThinking 的 await 控制点）。 */
+function deferred(): { promise: Promise<unknown>; resolve: (v: unknown) => void } {
+  let resolve!: (v: unknown) => void
+  const promise = new Promise<unknown>((r) => {
+    resolve = r
+  })
+  return { promise, resolve }
+}
+
+/** composable 级用例装配：pinia + 独立 settingsStore + providers/models 注入 + 锁清场。 */
+function setupHarness(): void {
+  setActivePinia(createPinia())
+  provideSettingsStore(createSettingsStore())
+  const settings = getSettingsStore()
+  settings.providers.value = providersFixture
+  settings.models.value = modelsFixture
+  resetWorkspace('')
+  subagentModelTesting.resetSubagentModelDisplayForTests()
+  setModelMock.mockReset()
+  setModelMock.mockResolvedValue({ members: [], failures: [] })
+}
+
+describe('selectModel 载荷（G8/F11 档位同步随载荷下发）', () => {
+  beforeEach(setupHarness)
+
+  function runWithOverride(model: string, thinkingLevel: string): WorkflowRunRecord {
+    return runOf([{ id: 0, agent: 'a', status: 'running', model, modelOverride: { model, thinkingLevel } }])
+  }
+
+  it('同体系切模型保留当前档并随载荷映射（max → xhigh）', async () => {
+    const ctrl = useRunModelThinking({ runId: () => 'wf-1', sessionId: () => 'sess-1' })
+    // 权威成员盖章档 max（当前 7 档体系）——同 model-b（同 7 档体系）应保留 max 档
+    sessionWorkflows.length = 0
+    sessionWorkflows.push(runWithOverride('provider-a/model-a', 'max'))
+    await useWorkflowStore().loadWorkflows('sess-1')
+
+    await ctrl.selectModel({ id: 'model-b', providerId: 'provider-a' as ProviderId })
+
+    expect(setModelMock).toHaveBeenCalledTimes(1)
+    expect(setModelMock.mock.calls[0]?.[0]).toEqual({
+      runId: 'wf-1',
+      provider: 'provider-a',
+      modelId: 'model-b',
+      thinkingLevel: 'xhigh',
+    })
+  })
+
+  it('跨体系切模型重置目标最高可用档（7 档 max → 5 档 high）', async () => {
+    const ctrl = useRunModelThinking({ runId: () => 'wf-1', sessionId: () => 'sess-1' })
+    sessionWorkflows.length = 0
+    sessionWorkflows.push(runWithOverride('provider-a/model-a', 'max'))
+    await useWorkflowStore().loadWorkflows('sess-1')
+
+    await ctrl.selectModel({ id: 'model-c', providerId: 'provider-a' as ProviderId })
+
+    expect(setModelMock.mock.calls[0]?.[0]).toMatchObject({
+      runId: 'wf-1',
+      provider: 'provider-a',
+      modelId: 'model-c',
+      thinkingLevel: 'high',
+    })
+  })
+
+  it('能力表缺失的目标模型按默认五档裁决（跨体系 → high）', async () => {
+    const ctrl = useRunModelThinking({ runId: () => 'wf-1', sessionId: () => 'sess-1' })
+    sessionWorkflows.length = 0
+    sessionWorkflows.push(runWithOverride('provider-a/model-a', 'max'))
+    await useWorkflowStore().loadWorkflows('sess-1')
+
+    await ctrl.selectModel({ id: 'model-d', providerId: 'provider-a' as ProviderId })
+
+    expect(setModelMock.mock.calls[0]?.[0]).toMatchObject({
+      modelId: 'model-d',
+      thinkingLevel: 'high',
+    })
+  })
+})
+
+describe('单飞锁 runId 捕获（P-B3：await 期间切 run 不串锁）', () => {
+  beforeEach(setupHarness)
+
+  it('selectModel：run-1 挂起时切 run-2 再发切换，run-1 回执只解 run-1 锁', async () => {
+    const currentRunId = ref('wf-1')
+    const ctrl = useRunModelThinking({ runId: () => currentRunId.value, sessionId: () => 'sess-1' })
+    const gate = deferred()
+    setModelMock.mockImplementationOnce(() => gate.promise)
+
+    const switching = ctrl.selectModel({ id: 'model-b', providerId: 'provider-a' as ProviderId })
+    await nextTick()
+
+    // 挂起中用户切到 run-2 tab（组件实例复用，getter 跟随新 props）并在 run-2 发起切换
+    currentRunId.value = 'wf-2'
+    beginModelSwitch('wf-2')
+    expect(getWorkspaceState().modelSwitchingByRun['wf-1']).toBe(true)
+
+    gate.resolve({ members: [], failures: [] })
+    await switching
+
+    // run-1 的 finally 只解 run-1；run-2 的在途锁不被误解（旧实现重读 getter 会解错锁，
+    // 同时 run-1 永久锁死）
+    expect(getWorkspaceState().modelSwitchingByRun['wf-1']).toBe(false)
+    expect(getWorkspaceState().modelSwitchingByRun['wf-2']).toBe(true)
+    // RPC 目标 runId 也是入口捕获值，不随 props 漂移
+    expect(setModelMock.mock.calls[0]?.[0]).toMatchObject({ runId: 'wf-1' })
+  })
+
+  it('selectThinking：同场景锁与载荷钉在原 run', async () => {
+    sessionWorkflows.length = 0
+    sessionWorkflows.push(runOf([{ id: 0, agent: 'a', status: 'running', model: 'provider-a/model-a' }]))
+    await useWorkflowStore().loadWorkflows('sess-1')
+
+    const currentRunId = ref('wf-1')
+    const ctrl = useRunModelThinking({ runId: () => currentRunId.value, sessionId: () => 'sess-1' })
+    const gate = deferred()
+    setModelMock.mockImplementationOnce(() => gate.promise)
+    const opt = availableThinkingLevelOptions(SEVEN_LEVELS).find((o) => o.level === 'medium')
+    if (opt === undefined) throw new Error('fixture 缺 medium 档')
+
+    const switching = ctrl.selectThinking(opt)
+    await nextTick()
+
+    currentRunId.value = 'wf-2'
+    beginThinkingSwitch('wf-2')
+    expect(getWorkspaceState().thinkingSwitchingByRun['wf-1']).toBe(true)
+
+    gate.resolve({ members: [], failures: [] })
+    await switching
+
+    expect(getWorkspaceState().thinkingSwitchingByRun['wf-1']).toBe(false)
+    expect(getWorkspaceState().thinkingSwitchingByRun['wf-2']).toBe(true)
+    expect(setModelMock.mock.calls[0]?.[0]).toMatchObject({
+      runId: 'wf-1',
+      provider: 'provider-a',
+      modelId: 'model-a',
+      thinkingLevel: 'medium',
+    })
   })
 })

@@ -17,7 +17,7 @@
  * L2 tab 键词表（spec-v2 §6.1）：固定列表 tab = 'wf:list' / 'sch:list' / 'cv:list'
  * （每段恰一个、恒居首位、不可关闭）；run 实例 tab = `run:<runId>`；画布详情 tab =
  * `canvas:<canvasId>`（title 可先占位后补名——自动唤起广播无 name 用短 id 占位，
- * 列表/get 返回后经 openCanvasTab 幂等调用补名）。键词表与窄化谓词是消费者单源
+ * 列表到达后经 syncCanvasTabTitles 批量回补，不动 L1/activeKey）。键词表与窄化谓词是消费者单源
  * （Host 的 activeRunId、main.ts 画布桥的激活画布 tab 均经本模块派生函数读取）。
  */
 import { reactive } from 'vue'
@@ -145,8 +145,9 @@ export function resolveRunTabTitle(
 
 // ── 状态机构造与单例 ───────────────────────────────────────────────
 
-/** 初始工作区（指定会话；三段 L2 各持固定列表 tab 且激活固定 tab） */
-export function createWorkspaceState(sessionId: string): OverlayWorkspaceState {
+/** 初始工作区（指定会话；三段 L2 各持固定列表 tab 且激活固定 tab）。模块内私有——
+ *  唯一入口是 resetWorkspace（单例就地重建），仓内无外部创建面。 */
+function createWorkspaceState(sessionId: string): OverlayWorkspaceState {
   return {
     sessionId,
     l1: 'workflow',
@@ -307,6 +308,26 @@ export function openCanvasTab(canvasId: string, title?: string): void {
  *  固定 tab 关闭拒绝统一由 closeTab（原始键通道）承担） */
 export function closeCanvasTab(canvasId: string): void {
   closeInSegment(workspaceState.l2.canvas, canvasTabKey(canvasId))
+}
+
+/**
+ * 画布 tab 批量补名（design F16「占位后补名」的列表到达通道）：自动唤起广播无 name 时
+ * openCanvasTab 以短 id 占位，清单（canvas.list）到达后经本转移回补实名。
+ *
+ * 只更新**已存在**画布详情 tab 的 title（新名非空且与现值不同才写），不改 l1 与
+ * activeKey——补名不得抢焦点（openCanvasTab 会切 L1/激活 tab，不能用作补名通道）。
+ * 条目不在当前 workspace tab 集 = no-op：canvasId 全局唯一且 tab 只属归属会话，
+ * 跨会话清单 / 空清单 / 清空态调用结构性安全。
+ */
+export function syncCanvasTabTitles(entries: readonly { canvasId: string; title: string }[]): void {
+  for (const { canvasId, title } of entries) {
+    const existing = workspaceState.l2.canvas.tabs.find(
+      (tab) => isCanvasDetailTab(tab) && tab.canvasId === canvasId,
+    )
+    if (existing === undefined || !isCanvasDetailTab(existing)) continue
+    if (!isNotBlank(title) || existing.title === title) continue
+    existing.title = title
+  }
 }
 
 /** 激活 runId 读取（消费者单源）：l1=workflow 且激活 L2 为 run 实例 tab 时返回 runId，否则 null */

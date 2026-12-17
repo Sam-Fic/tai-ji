@@ -46,11 +46,27 @@ import {
   resetWorkspace,
   switchL2,
   CANVAS_LIST_TAB_KEY,
+  canvasTabKey,
+  isCanvasDetailTab,
 } from '@taiji/core/domain/overlay'
+import { openCanvasTab as openRendererCanvasTab } from '@/components/panel/workflow-viz/overlay/workflow-viz-overlay'
 
 vi.mock('@taiji/core/transport/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@taiji/core/transport/api')>()
   return { ...actual, command: vi.fn() }
+})
+
+// renderer openCanvasTab（补名用例的入口真实源）依赖 session 域 RPC——mock 替身
+// （bundle 同款两段 mock：域模块替身 + '@/api' 透传替换 session 键）。
+vi.mock('@taiji/core/transport/api/domains/session', () => ({
+  getWorkflows: vi.fn(),
+  getWorkflowRunEvents: vi.fn(),
+  getWorkflowDag: vi.fn(),
+}))
+vi.mock('@/api', async (importActual) => {
+  const actual = await importActual<typeof import('@/api')>()
+  const session = await import('@taiji/core/transport/api/domains/session')
+  return { ...actual, session }
 })
 
 const commandMock = vi.mocked(await import('@taiji/core/transport/api').then((m) => m.command))
@@ -345,6 +361,18 @@ describe('useCanvasSync（关闭打标 watch：落 overlay 归属会话分区）
     scope.stop()
     scopeB.stop()
   })
+
+  it('closeOverlay 后同 tick 同步读标记已置位（P-A3 flush sync：状态变化即打标，同 tick 派发的 CanvasCreated 不再唤起）', async () => {
+    const scope = effectScope()
+    scope.run(() => useCanvasSync(ref(SID)))
+    overlaySnap.value = { isOpen: true, kind: 'canvas', canvasId: 'cvs-1', sessionId: SID }
+    // 开→关同 tick 同步完成（不经 nextTick/flushPromises——flush sync 契约的锚点：
+    // 默认 pre flush 下本断言失败，同 tick 的 CanvasCreated 会被放行误唤起）
+    overlaySnap.value = { isOpen: false, kind: null, canvasId: null, sessionId: null }
+    expect(isCanvasClosedByUser(SID, 'cvs-1')).toBe(true)
+    expect(isCanvasLayerClosedByUser(SID)).toBe(true)
+    scope.stop()
+  })
 })
 
 describe('useCanvasSync（订阅生命周期 refCount）', () => {
@@ -475,5 +503,74 @@ describe('closeCanvasTab（关单画布 tab 的 renderer 包装：core 转移 + 
     resetWorkspace('')
     closeCanvasTab('cvs-1')
     expect(isCanvasClosedByUser(SID, 'cvs-1')).toBe(false)
+  })
+})
+
+describe('画布 tab 补名通道（P-04-1：清单到达 → core syncCanvasTabTitles）', () => {
+  beforeEach(() => {
+    _resetCanvasSyncForTest()
+    _resetCanvasStoreForTest()
+    _resetOverlayForTest()
+    commandMock.mockReset()
+    openCanvasMock.mockReset()
+    overlaySnap.value = { isOpen: false, kind: null, canvasId: null, sessionId: null }
+    setupBridge()
+    commandMock.mockResolvedValue(listReply([]))
+  })
+
+  it('renderer openCanvasTab 三参透传：打开带 title 落实名 tab（列表行点击路径）', () => {
+    openRendererCanvasTab('cvs-1', SID, '画布甲')
+    const tab = getWorkspaceState().l2.canvas.tabs[1]
+    expect(tab && isCanvasDetailTab(tab) ? tab.title : '').toBe('画布甲')
+  })
+
+  it('列表到达补名：自动唤起占位 tab（两参无 name → 短 id 占位）由清单回补实名，L1/activeKey 不动', async () => {
+    const scope = effectScope()
+    let store!: Awaited<ReturnType<typeof useCanvasSync>>
+    scope.run(() => {
+      store = useCanvasSync(ref(SID))
+    })
+    await flushPromises()
+    openRendererCanvasTab('cvs-abcdef-xyz', SID) // 自动唤起路径：桥 openCanvas 两参（无 name）
+    const detailTabs = () => getWorkspaceState().l2.canvas.tabs.filter((t) => isCanvasDetailTab(t))
+    expect(detailTabs()[0]?.title).toBe('cvs-abcd')
+    // 清单到达（实名）→ 占位 tab 补名；激活与 tab 集不变（补名不抢焦点）
+    commandMock.mockResolvedValue({
+      canvases: [
+        { canvasId: 'cvs-abcdef-xyz', ownerSessionId: SID, name: '需求论证画布', statement: 's', converged: false, openMustFix: 0, reviewStatus: null },
+      ],
+    })
+    await store.listCanvases()
+    await flushPromises()
+    expect(detailTabs()[0]?.title).toBe('需求论证画布')
+    expect(getWorkspaceState().l2.canvas.tabs).toHaveLength(2)
+    expect(getWorkspaceState().l2.canvas.activeKey).toBe(canvasTabKey('cvs-abcdef-xyz'))
+    scope.stop()
+  })
+
+  it('空清单 / 别会话清单：占位 tab 不被误改（syncCanvasTabTitles 只命中已存在 tab）', async () => {
+    const scope = effectScope()
+    let store!: Awaited<ReturnType<typeof useCanvasSync>>
+    scope.run(() => {
+      store = useCanvasSync(ref(SID))
+    })
+    await flushPromises()
+    openRendererCanvasTab('cvs-1', SID)
+    // 空清单到达 → 占位保留
+    await store.listCanvases()
+    await flushPromises()
+    const detailTabs = () => getWorkspaceState().l2.canvas.tabs.filter((t) => isCanvasDetailTab(t))
+    expect(detailTabs()[0]?.title).toBe('cvs-1')
+    // 别会话清单到达（canvasId 不重叠）→ 不新建不误改
+    commandMock.mockResolvedValue({
+      canvases: [
+        { canvasId: 'cvs-other', ownerSessionId: SID_B, name: '别会话画布', statement: 's', converged: false, openMustFix: 0, reviewStatus: null },
+      ],
+    })
+    await store.listCanvases()
+    await flushPromises()
+    expect(getWorkspaceState().l2.canvas.tabs).toHaveLength(2)
+    expect(detailTabs()[0]?.title).toBe('cvs-1')
+    scope.stop()
   })
 })

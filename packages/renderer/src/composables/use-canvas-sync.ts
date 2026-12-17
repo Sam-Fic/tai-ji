@@ -53,6 +53,7 @@ import {
   closeCanvasTab as closeWorkspaceCanvasTab,
   getWorkspaceState,
   isCanvasDetailTab,
+  syncCanvasTabTitles,
 } from '@taiji/core/domain/overlay'
 import type { OverlayControlState, OverlayWorkspaceState } from '@taiji/core/domain/overlay'
 import {
@@ -193,6 +194,10 @@ function ensureSubscribed(): void {
         // 分区）：整层标记（L1=canvas 恒打——关整层后该会话不再自动唤起）+ per-canvas
         // 标记（激活详情 tab 时）。换内容（now 非 'closed'）不打标。快照读取器内读响应式
         // 源（生产 = core reactive 单例；测试 = ref），watch 依赖随读取建立。
+        // flush: 'sync'（P-A3）：closeOverlay() 同步改 core reactive 态，打标必须同步
+        // 落——默认 pre flush 下 closeOverlay() 后同 tick 同步读 isCanvasClosedByUser 恒
+        // false、同 tick 派发的 CanvasCreated 仍被 shouldAutoOpenCanvas 放行（关闭后立遭
+        // 新画布广播的竞态窗口）。状态变化即打标，不引入计时器。
         watch(overlaySnapshotKey, (now, prev) => {
           if (now !== 'closed' || !prev?.startsWith('canvas:')) return
           const rest = prev.slice('canvas:'.length)
@@ -201,7 +206,7 @@ function ensureSubscribed(): void {
           const ownerSid = sep >= 0 ? rest.slice(sep + 1) : ''
           markCanvasLayerClosedByUser(ownerSid || null)
           if (canvasId) markCanvasClosedByUser(ownerSid || null, canvasId)
-        }),
+        }, { flush: 'sync' }),
       ]
       return () => {
         for (const u of unsubs) u()
@@ -246,6 +251,18 @@ export function useCanvasSync(sidRef: Ref<string | null | undefined>): CanvasSto
   // 发生——重启后静默数据的「切到该会话」场景两腿都不触发（L4 复验 F2 实证）。
   // listCanvases 调用时点读 sidRef 当前值，null 由其内部兜底跳过。
   watch(sidRef, () => void store.listCanvases())
+  // 画布 tab 补名通道（P-04-1 / design F16「占位后补名」）：清单到达时把实名回补给已
+  // 存在的画布详情 tab——自动唤起路径 openCanvas 无 name → 短 id 占位，列表刷新后由此
+  // 收敛。core syncCanvasTabTitles 只改已存在 tab 的 title 且不动 L1/activeKey：托盘与
+  // overlay 两个消费面都经此通道，空清单 / 别会话清单（canvasId 不在当前 tab 集）结构性
+  // no-op，跨会话安全。immediate：挂载时 store 已有缓存清单也补一轮。
+  watch(
+    () => store.list.value,
+    (entries) => {
+      syncCanvasTabTitles(entries.map((e) => ({ canvasId: e.canvasId, title: e.name !== '' ? e.name : e.canvasId })))
+    },
+    { immediate: true },
+  )
   return store
 }
 
