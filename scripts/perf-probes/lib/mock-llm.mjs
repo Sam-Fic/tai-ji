@@ -39,6 +39,62 @@ function planFrames (step, { id, model }) {
   return out
 }
 
+/** 坏 JSON 按空 body 处理（body 保持 {}，与原 try/catch 语义一致）。 */
+function parseRequestBody (raw) {
+  try { return raw ? JSON.parse(raw) : {} } catch { return {} }
+}
+
+function sendJson (res, status, error) {
+  res.writeHead(status, { 'content-type': 'application/json' })
+  res.end(JSON.stringify({ error }))
+}
+
+function resolveScriptQueue (script, name, model) {
+  return Array.isArray(script) ? script : (script?.[model] ?? script?.[`${name}/${model}`])
+}
+
+function stepDelayMs (step) {
+  return Number.isFinite(step.delayMs) && step.delayMs > 0 ? step.delayMs : 0
+}
+
+function sendStreamFrames (res, frames, delayMs) {
+  if (delayMs > 0) {
+    for (const frame of frames.slice(0, -2)) res.write(frame)
+    setTimeout(() => {
+      res.write(frames[frames.length - 2])
+      res.write(frames[frames.length - 1])
+      res.end()
+    }, delayMs)
+  } else {
+    for (const frame of frames) res.write(frame)
+    res.end()
+  }
+}
+
+/** /chat/completions 请求处理：剧本查找 → 耗尽检查 → SSE 帧发送（错误文案/状态码逐字保留）。 */
+function serveCompletion ({ res, raw, script, name, cursors, requests }) {
+  const body = parseRequestBody(raw)
+  const model = typeof body.model === 'string' ? body.model : ''
+  const queue = resolveScriptQueue(script, name, model)
+  if (!Array.isArray(queue)) {
+    sendJson(res, 404, { type: 'mock_llm_no_script', message: `mock-llm: 模型 "${model}" 无剧本`, available: Array.isArray(script) ? '<array>' : Object.keys(script ?? {}) })
+    return
+  }
+  const cursor = cursors.get(model) ?? 0
+  if (cursor >= queue.length) {
+    sendJson(res, 429, { type: 'mock_llm_script_exhausted', message: `mock-llm: 模型 "${model}" 剧本耗尽 ${cursor}/${queue.length}`, model })
+    return
+  }
+  cursors.set(model, cursor + 1)
+  const step = queue[cursor] ?? {}
+  requests.push({ model, at: Date.now(), stepIndex: cursor, messageCount: Array.isArray(body.messages) ? body.messages.length : 0 })
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' })
+  const frames = planFrames(step, { id: `chatcmpl-mock-${Date.now().toString(36)}-${cursor}`, model })
+  // delayMs：把响应拖住一段时间（验收探针需要「孙进程仍在跑」的窗口去打开它的抽屉——
+  // 抽屉未打开时 handleSubagentEntries 的懒建门会丢弃 entry 帧，见 useMessageEffects）。
+  sendStreamFrames(res, frames, stepDelayMs(step))
+}
+
 /**
  * 起 mock 服务。script = model-keyed 对象（探针只需子代理演员一条队列）。
  * 返回 { port, baseUrl, requests, close }；requests 留档「孙进程真的打到 mock」的铁证。
@@ -50,48 +106,12 @@ export async function createMockLlm ({ script = {}, name = 'perf-mock', port = 0
   const server = http.createServer((req, res) => {
     const url = req.url ?? ''
     if (!url.includes('/chat/completions')) {
-      res.writeHead(404, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ error: { type: 'not_found', message: `mock-llm: 未知路径 ${url}` } }))
+      sendJson(res, 404, { type: 'not_found', message: `mock-llm: 未知路径 ${url}` })
       return
     }
     let raw = ''
     req.on('data', (c) => { raw += c })
-    req.on('end', () => {
-      let body = {}
-      try { body = raw ? JSON.parse(raw) : {} } catch { /* 坏 JSON 按空 body 处理 */ }
-      const model = typeof body.model === 'string' ? body.model : ''
-      const queue = Array.isArray(script) ? script : (script?.[model] ?? script?.[`${name}/${model}`])
-      if (!Array.isArray(queue)) {
-        res.writeHead(404, { 'content-type': 'application/json' })
-        res.end(JSON.stringify({ error: { type: 'mock_llm_no_script', message: `mock-llm: 模型 "${model}" 无剧本`, available: Array.isArray(script) ? '<array>' : Object.keys(script ?? {}) } }))
-        return
-      }
-      const cursor = cursors.get(model) ?? 0
-      if (cursor >= queue.length) {
-        res.writeHead(429, { 'content-type': 'application/json' })
-        res.end(JSON.stringify({ error: { type: 'mock_llm_script_exhausted', message: `mock-llm: 模型 "${model}" 剧本耗尽 ${cursor}/${queue.length}`, model } }))
-        return
-      }
-      cursors.set(model, cursor + 1)
-      const step = queue[cursor] ?? {}
-      requests.push({ model, at: Date.now(), stepIndex: cursor, messageCount: Array.isArray(body.messages) ? body.messages.length : 0 })
-      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' })
-      const frames = planFrames(step, { id: `chatcmpl-mock-${Date.now().toString(36)}-${cursor}`, model })
-      // delayMs：把响应拖住一段时间（验收探针需要「孙进程仍在跑」的窗口去打开它的抽屉——
-      // 抽屉未打开时 handleSubagentEntries 的懒建门会丢弃 entry 帧，见 useMessageEffects）。
-      const delayMs = Number.isFinite(step.delayMs) && step.delayMs > 0 ? step.delayMs : 0
-      if (delayMs > 0) {
-        for (const frame of frames.slice(0, -2)) res.write(frame)
-        setTimeout(() => {
-          res.write(frames[frames.length - 2])
-          res.write(frames[frames.length - 1])
-          res.end()
-        }, delayMs)
-      } else {
-        for (const frame of frames) res.write(frame)
-        res.end()
-      }
-    })
+    req.on('end', () => { serveCompletion({ res, raw, script, name, cursors, requests }) })
     req.on('error', () => { /* 客户端提前断开：忽略 */ })
   })
   server.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)) })

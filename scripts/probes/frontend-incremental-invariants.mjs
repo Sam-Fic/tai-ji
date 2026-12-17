@@ -376,11 +376,8 @@ function registeredFixtureFiles() {
   return files
 }
 
-function scanSessionsSurface(collected) {
-  console.log('SESSIONS_SCAN_SCOPE=structural(code 内 join/resolve 参数中 agent 与 sessions 同现) ∪ lexical(会话目录符号与会话路径字面量) ∪ json(仅路径构造语法)')
-  console.log(`SESSIONS_SCAN_POSITIVE_CONTROL=${sessionsScanSelfTest()}`)
-
-  const registry = registeredFixtureFiles()
+/** 命中收集器：同一 file:lineNo 只记一次（首个 via 胜）。 */
+function createHitReporter() {
   const hits = []
   const reported = new Set()
   const report = (line, via) => {
@@ -389,10 +386,27 @@ function scanSessionsSurface(collected) {
     reported.add(key)
     hits.push({ file: line.file, lineNo: line.lineNo, text: line.text, via })
   }
+  return { hits, report }
+}
 
+function scanJsonLines(collected, report) {
   for (const line of collected.json) {
     if (sessionsJsonHit(line.text)) report(line, 'json-path-construction')
   }
+}
+
+/** 跨行书写的 join：续拼到括号闭合（上限 CONTINUATION_MAX_LINES 行）。 */
+function mergeContinuation(code, start, line) {
+  let merged = line.code
+  for (let extra = 1; extra <= CONTINUATION_MAX_LINES && hasUnclosedCall(merged); extra += 1) {
+    const next = code[start + extra]
+    if (next === undefined || next.file !== line.file) break
+    merged += ' ' + next.code
+  }
+  return merged
+}
+
+function scanCodeLines(collected, report) {
   for (let i = 0; i < collected.code.length; i += 1) {
     const line = collected.code[i]
     if (sessionsCodeHit(line.code)) {
@@ -400,19 +414,13 @@ function scanSessionsSurface(collected) {
       continue
     }
     if (hasUnclosedCall(line.code)) {
-      // 跨行书写的 join：续拼到括号闭合（上限 CONTINUATION_MAX_LINES 行）
-      let merged = line.code
-      for (let extra = 1; extra <= CONTINUATION_MAX_LINES && hasUnclosedCall(merged); extra += 1) {
-        const next = collected.code[i + extra]
-        if (next === undefined || next.file !== line.file) break
-        merged += ' ' + next.code
-      }
+      const merged = mergeContinuation(collected.code, i, line)
       if (sessionsPathConstruction(merged)) report(line, 'code-sessions-surface-continuation')
     }
   }
+}
 
-  const registered = hits.filter((hit) => registry.has(hit.file))
-  const violations = hits.filter((hit) => !registry.has(hit.file))
+function logScanCounts(collected) {
   const commented = collected.code.filter((line) => line.code.trim() !== line.text.trim()).length
   console.log(
     `SESSIONS_SCAN_LINES code=${collected.code.length}(comment-stripped=${commented}) json=${collected.json.length} ` +
@@ -421,20 +429,40 @@ function scanSessionsSurface(collected) {
   if (collected.stats.skippedUntracked.length > 0) {
     console.log(`SESSIONS_SCAN_UNTRACKED_SKIPPED ${collected.stats.skippedUntracked.join(', ')}`)
   }
-  if (hits.length > 0) {
-    console.log(`SESSIONS_SCAN_REGISTRY=${registry.size === 0 ? 'UNREADABLE(fail-closed)' : '.githooks/check_pi_direct_write.py ALLOWLIST'} registered-hit(s)=${registered.length}`)
-    for (const hit of registered) {
-      console.log(`  · registered fixture ${hit.file}:${hit.lineNo} [${hit.via}] ${hit.text.trim().slice(0, 100)}`)
-    }
-  }
+}
 
-  if (violations.length > 0) {
-    console.error(`SESSIONS_SURFACE_TOUCHED ${violations.length} unregistered added code line(s):`)
-    for (const hit of violations.slice(0, 10)) {
-      console.error(`  - ${hit.file}:${hit.lineNo} [${hit.via}] ${hit.text.trim().slice(0, 120)}`)
-    }
-    return false
+function logRegisteredHits(hits, registry, registered) {
+  if (hits.length === 0) return
+  console.log(`SESSIONS_SCAN_REGISTRY=${registry.size === 0 ? 'UNREADABLE(fail-closed)' : '.githooks/check_pi_direct_write.py ALLOWLIST'} registered-hit(s)=${registered.length}`)
+  for (const hit of registered) {
+    console.log(`  · registered fixture ${hit.file}:${hit.lineNo} [${hit.via}] ${hit.text.trim().slice(0, 100)}`)
   }
+}
+
+/** 有违规时输出前 10 条并返回 true（调用方据此返回 false）。 */
+function reportViolations(violations) {
+  if (violations.length === 0) return false
+  console.error(`SESSIONS_SURFACE_TOUCHED ${violations.length} unregistered added code line(s):`)
+  for (const hit of violations.slice(0, 10)) {
+    console.error(`  - ${hit.file}:${hit.lineNo} [${hit.via}] ${hit.text.trim().slice(0, 120)}`)
+  }
+  return true
+}
+
+function scanSessionsSurface(collected) {
+  console.log('SESSIONS_SCAN_SCOPE=structural(code 内 join/resolve 参数中 agent 与 sessions 同现) ∪ lexical(会话目录符号与会话路径字面量) ∪ json(仅路径构造语法)')
+  console.log(`SESSIONS_SCAN_POSITIVE_CONTROL=${sessionsScanSelfTest()}`)
+
+  const registry = registeredFixtureFiles()
+  const { hits, report } = createHitReporter()
+  scanJsonLines(collected, report)
+  scanCodeLines(collected, report)
+
+  const registered = hits.filter((hit) => registry.has(hit.file))
+  const violations = hits.filter((hit) => !registry.has(hit.file))
+  logScanCounts(collected)
+  logRegisteredHits(hits, registry, registered)
+  if (reportViolations(violations)) return false
   console.log(`SESSIONS_SURFACE_UNTOUCHED (0 unregistered hit(s), ${registered.length} registered fixture line(s))`)
   return true
 }

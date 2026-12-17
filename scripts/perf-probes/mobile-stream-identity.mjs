@@ -283,35 +283,50 @@ function judge (out, n) {
   return { ok, line: results.join('\n') }
 }
 
-async function main () {
+function parseCliOptions () {
   const flags = parseFlags()
   if (flags.help || flags.h) { usage(); process.exit(0) }
   const repo = String(flags.repo ?? '')
   if (!repo) { usage(); process.exit(2) }
-  const n = Number(flags.messages ?? 600)
-  const frames = Number(flags.frames ?? 100)
-  const timeoutMs = Number(flags.timeout ?? 180_000)
-  const startedAt = Date.now()
-
-  // CDP 路由仅在页面目标本身就是 mobile shell 时使用（桌面壳无 mobile 窗口——常规降级）
-  let out = null
-  let route = 'tsx-subprocess'
-  if (flags['cdp-port'] || flags['data-dir']) {
-    try {
-      const inst = resolveDevInstance(repo, { dataDir: flags['data-dir'], cdpPort: flags['cdp-port'] })
-      const cdp = await connectRendererCdp(inst.cdpPort)
-      const url = await evaluatePage(cdp, 'location.href')
-      if (String(url).includes('/mobile')) {
-        out = await evaluatePage(cdp, cdpDriverSource(repo, n, frames))
-        route = 'cdp'
-      } else {
-        console.log(`[probe] CDP 页面非 mobile shell（${String(url).slice(0, 60)}）——桌面壳无 mobile 窗口，走子进程纯函数直驱`)
-      }
-      cdp.close()
-    } catch (e) {
-      console.log(`[probe] CDP 路由不可用（${e.message}）——走子进程纯函数直驱`)
-    }
+  return {
+    flags,
+    repo,
+    n: Number(flags.messages ?? 600),
+    frames: Number(flags.frames ?? 100),
+    timeoutMs: Number(flags.timeout ?? 180_000),
+    startedAt: Date.now(),
   }
+}
+
+/** CDP 路由（仅页面目标本身就是 mobile shell 时）：显式传了实例参数才尝试；
+ *  不可用/非 mobile shell 时返回 out=null，由调用方走 tsx 子进程路由。 */
+async function tryCdpRoute ({ repo, flags, n, frames }) {
+  if (!flags['cdp-port'] && !flags['data-dir']) return { out: null, route: 'tsx-subprocess' }
+  try {
+    const inst = resolveDevInstance(repo, { dataDir: flags['data-dir'], cdpPort: flags['cdp-port'] })
+    const cdp = await connectRendererCdp(inst.cdpPort)
+    const url = await evaluatePage(cdp, 'location.href')
+    let out = null
+    let route = 'tsx-subprocess'
+    if (String(url).includes('/mobile')) {
+      out = await evaluatePage(cdp, cdpDriverSource(repo, n, frames))
+      route = 'cdp'
+    } else {
+      console.log(`[probe] CDP 页面非 mobile shell（${String(url).slice(0, 60)}）——桌面壳无 mobile 窗口，走子进程纯函数直驱`)
+    }
+    cdp.close()
+    return { out, route }
+  } catch (e) {
+    console.log(`[probe] CDP 路由不可用（${e.message}）——走子进程纯函数直驱`)
+    return { out: null, route: 'tsx-subprocess' }
+  }
+}
+
+async function main () {
+  const { flags, repo, n, frames, timeoutMs, startedAt } = parseCliOptions()
+  const cdpRoute = await tryCdpRoute({ repo, flags, n, frames })
+  let out = cdpRoute.out
+  const route = cdpRoute.route
 
   if (!out) {
     console.log('[probe] route: tsx subprocess（vite ssrLoadModule + happy-dom headless mount，口径见头注释）')

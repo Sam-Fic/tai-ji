@@ -334,7 +334,6 @@ describe("background branch routing (M2)", () => {
 			dataDir: "/tmp/bte-fake-agent-dir",
 			sessionId: "sess-1",
 			timeoutSec: 60,
-			maxConcurrent: 8,
 		});
 
 		const text = result.content[0]?.type === "text" ? result.content[0].text : "";

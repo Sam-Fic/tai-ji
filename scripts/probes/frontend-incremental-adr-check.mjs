@@ -126,6 +126,62 @@ function parseDecisions(text) {
   return entries
 }
 
+/** 引用 id → 出现文件（同文件去重，保持首次出现顺序）。 */
+function collectHoldersById(refs) {
+  const holdersById = new Map()
+  for (const ref of refs) {
+    const holders = holdersById.get(ref.id) ?? []
+    if (!holders.includes(ref.file)) holders.push(ref.file)
+    holdersById.set(ref.id, holders)
+  }
+  return holdersById
+}
+
+/** 单条引用 id 的判定：不在册 / SUPERSEDED（历史性提及例外）/ 在册合法。 */
+function checkHeldAdrRef(id, { decisions, refs, holdersById, violations }) {
+  const entry = decisions.get(id)
+  if (entry === undefined) {
+    violations.push(`${id} 引用于新增行 ${holdersById.get(id)?.join(', ')} —— decisions.md 不在册`)
+    return
+  }
+  if (entry.superseded) {
+    const historical = refs.filter((ref) => ref.id === id && HISTORICAL_CONTEXT.test(ref.lineText))
+    if (historical.length === refs.filter((ref) => ref.id === id).length) {
+      console.log(`ADR_OK ${id}（历史性提及，非现行依赖）: ${holdersById.get(id)?.join(', ')}`)
+      return
+    }
+    violations.push(`${id} 引用于新增行 ${holdersById.get(id)?.join(', ')} —— 条目已 SUPERSEDED 且存在非历史语境引用`)
+    return
+  }
+  console.log(`ADR_OK ${id} (${holdersById.get(id)?.length} file(s))`)
+}
+
+/** ADR-0069 检查：翻案条款登记锚在册（G3 锚 decisions.md:298）；本次改动新增行若引用它
+ *  （翻案声明面），条目必须已带修订注记——未引用时在册即可。 */
+function checkAdr0069(decisions, refs, violations) {
+  const entry0069 = decisions.get('ADR-0069')
+  const refs0069 = refs.filter((ref) => ref.id === 'ADR-0069')
+  if (entry0069 === undefined) {
+    violations.push('ADR-0069 翻案条款登记锚缺失（decisions.md 无该条目，G3 要求在册）')
+    return
+  }
+  if (refs0069.length > 0 && !entry0069.amended && !entry0069.superseded) {
+    violations.push(
+      `ADR-0069 被本次改动新增行引用（${[...new Set(refs0069.map((ref) => ref.file))].join(', ')}）但条目无 [AMENDED]/[SUPERSEDED] 修订注记 —— 翻案未登记`,
+    )
+    return
+  }
+  console.log(`ADR_OK ADR-0069 在册（翻案条款登记锚），本次改动新增行引用 ${refs0069.length === 0 ? '无（零翻案声明面）' : refs0069.length + ' 处'}`)
+}
+
+/** 有违规时逐条输出并 exit(1)。 */
+function exitOnViolations(violations) {
+  if (violations.length === 0) return
+  console.error(`ADR_CHECK_FAIL ${violations.length} violation(s):`)
+  for (const v of violations) console.error(`  - ${v}`)
+  process.exit(1)
+}
+
 function main() {
   const decisionsText = readFileSync(decisionsPath, 'utf8')
   const decisions = parseDecisions(decisionsText)
@@ -133,53 +189,14 @@ function main() {
   /** @type {Array<{ id: string, file: string, lineText: string }>} 本次改动新增行的 ADR 引用 */
   const refs = addedLineRefs()
   /** @type {Map<string, string[]>} 引用 id → 出现文件 */
-  const holdersById = new Map()
-  for (const ref of refs) {
-    const holders = holdersById.get(ref.id) ?? []
-    if (!holders.includes(ref.file)) holders.push(ref.file)
-    holdersById.set(ref.id, holders)
-  }
+  const holdersById = collectHoldersById(refs)
 
   /** @type {string[]} */
   const violations = []
-  const ordered = [...holdersById.keys()].sort()
-  for (const id of ordered) {
-    const entry = decisions.get(id)
-    if (entry === undefined) {
-      violations.push(`${id} 引用于新增行 ${holdersById.get(id)?.join(', ')} —— decisions.md 不在册`)
-      continue
-    }
-    if (entry.superseded) {
-      const historical = refs.filter((ref) => ref.id === id && HISTORICAL_CONTEXT.test(ref.lineText))
-      if (historical.length === refs.filter((ref) => ref.id === id).length) {
-        console.log(`ADR_OK ${id}（历史性提及，非现行依赖）: ${holdersById.get(id)?.join(', ')}`)
-        continue
-      }
-      violations.push(`${id} 引用于新增行 ${holdersById.get(id)?.join(', ')} —— 条目已 SUPERSEDED 且存在非历史语境引用`)
-      continue
-    }
-    console.log(`ADR_OK ${id} (${holdersById.get(id)?.length} file(s))`)
-  }
-
-  // ADR-0069 检查：翻案条款登记锚在册（G3 锚 decisions.md:298）；本次改动新增行若引用它
-  // （翻案声明面），条目必须已带修订注记——未引用时在册即可。
-  const entry0069 = decisions.get('ADR-0069')
-  const refs0069 = refs.filter((ref) => ref.id === 'ADR-0069')
-  if (entry0069 === undefined) {
-    violations.push('ADR-0069 翻案条款登记锚缺失（decisions.md 无该条目，G3 要求在册）')
-  } else if (refs0069.length > 0 && !entry0069.amended && !entry0069.superseded) {
-    violations.push(
-      `ADR-0069 被本次改动新增行引用（${[...new Set(refs0069.map((ref) => ref.file))].join(', ')}）但条目无 [AMENDED]/[SUPERSEDED] 修订注记 —— 翻案未登记`,
-    )
-  } else {
-    console.log(`ADR_OK ADR-0069 在册（翻案条款登记锚），本次改动新增行引用 ${refs0069.length === 0 ? '无（零翻案声明面）' : refs0069.length + ' 处'}`)
-  }
-
-  if (violations.length > 0) {
-    console.error(`ADR_CHECK_FAIL ${violations.length} violation(s):`)
-    for (const v of violations) console.error(`  - ${v}`)
-    process.exit(1)
-  }
+  const ctx = { decisions, refs, holdersById, violations }
+  for (const id of [...holdersById.keys()].sort()) checkHeldAdrRef(id, ctx)
+  checkAdr0069(decisions, refs, violations)
+  exitOnViolations(violations)
   console.log(`scanned ${refs.length} added-line ADR ref(s), ${holdersById.size} distinct id(s)`)
   console.log('ADR_CHECK_OK')
 }

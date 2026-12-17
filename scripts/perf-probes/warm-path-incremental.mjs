@@ -204,54 +204,69 @@ function runSubprocessRoute (repoRoot, traceRows, turnAssistants, timeoutMs) {
   }
 }
 
-function judgeSegment (name, res) {
-  if (!res) return { ok: false, line: `${name.toUpperCase()}_FAIL missing` }
-  if (name === 'trace') {
-    if (res.trace?.prefixIdentity && res.trace?.equivalent) return { ok: true, line: `TRACE_APPEND_INCREMENTAL rows=${res.trace.rows} prefixReused=${res.trace.reused}/${res.trace.prefixRows}` }
-    return { ok: false, line: `TRACE_APPEND_FAIL ${JSON.stringify(res.trace ?? res.errors)}` }
-  }
-  if (name === 'gantt') {
-    if (res.gantt?.memoHit && res.gantt?.recomputedOnNewRef && res.gantt?.equivalent) return { ok: true, line: 'GANTT_MEMO_HIT' }
-    return { ok: false, line: `GANTT_MEMO_FAIL ${JSON.stringify(res.gantt ?? res.errors)}` }
-  }
+function judgeTraceSegment (res) {
+  if (res.trace?.prefixIdentity && res.trace?.equivalent) return { ok: true, line: `TRACE_APPEND_INCREMENTAL rows=${res.trace.rows} prefixReused=${res.trace.reused}/${res.trace.prefixRows}` }
+  return { ok: false, line: `TRACE_APPEND_FAIL ${JSON.stringify(res.trace ?? res.errors)}` }
+}
+
+function judgeGanttSegment (res) {
+  if (res.gantt?.memoHit && res.gantt?.recomputedOnNewRef && res.gantt?.equivalent) return { ok: true, line: 'GANTT_MEMO_HIT' }
+  return { ok: false, line: `GANTT_MEMO_FAIL ${JSON.stringify(res.gantt ?? res.errors)}` }
+}
+
+function judgeGiantSegment (res) {
   if (res.giant?.prefixReused && res.giant?.equivalent) return { ok: true, line: `GIANT_TURN_PREFIX_REUSE prefixBlocks=${res.giant.prefixBlocks}` }
   return { ok: false, line: `GIANT_TURN_FAIL ${JSON.stringify(res.giant ?? res.errors)}` }
 }
 
-async function main () {
+function judgeSegment (name, res) {
+  if (!res) return { ok: false, line: `${name.toUpperCase()}_FAIL missing` }
+  if (name === 'trace') return judgeTraceSegment(res)
+  if (name === 'gantt') return judgeGanttSegment(res)
+  return judgeGiantSegment(res)
+}
+
+function parseCliOptions () {
   const flags = parseFlags()
   if (flags.help || flags.h) { usage(); process.exit(0) }
   const repo = String(flags.repo ?? '')
   if (!repo) { usage(); process.exit(2) }
-  const traceRows = Number(flags['trace-rows'] ?? 5000)
-  const turnAssistants = Number(flags['turn-assistants'] ?? 297)
-  const timeoutMs = Number(flags.timeout ?? 240_000)
-  const offline = flags.offline === true
-  const startedAt = Date.now()
-
-  let inst = null
-  let cdp = null
-  if (!offline) {
-    try {
-      inst = resolveDevInstance(repo, { dataDir: flags['data-dir'], cdpPort: flags['cdp-port'] })
-      cdp = await connectRendererCdp(inst.cdpPort)
-      console.log('[probe] CDP route available')
-    } catch (e) {
-      console.log(`[probe] CDP 路由不可用（${e.message}）——三段全部降级 tsx 子进程直驱`)
-      cdp = null
-    }
+  return {
+    flags,
+    repo,
+    traceRows: Number(flags['trace-rows'] ?? 5000),
+    turnAssistants: Number(flags['turn-assistants'] ?? 297),
+    timeoutMs: Number(flags.timeout ?? 240_000),
+    offline: flags.offline === true,
+    startedAt: Date.now(),
   }
+}
 
-  // CDP 路由一次拿到三段；失败段（import 被拒 / 模块图漂移）逐段降级 tsx 子进程
-  let cdpResult = null
-  if (cdp) {
-    const source = buildDriverSource({ traceRows, turnAssistants, prologue: cdpPrologue(repo) }) + cdpEpilogue()
-    cdpResult = await evaluatePage(cdp, source).catch((e) => ({
-      trace: null, gantt: null, giant: null, errors: [`cdp route: ${e.message}`],
-    }))
-    cdp.close()
+/** CDP 路由连接：不可用时打印降级行并返回 null（三段全部降级 tsx 子进程直驱）。 */
+async function connectCdpRoute (repo, flags) {
+  try {
+    const inst = resolveDevInstance(repo, { dataDir: flags['data-dir'], cdpPort: flags['cdp-port'] })
+    const cdp = await connectRendererCdp(inst.cdpPort)
+    console.log('[probe] CDP route available')
+    return cdp
+  } catch (e) {
+    console.log(`[probe] CDP 路由不可用（${e.message}）——三段全部降级 tsx 子进程直驱`)
+    return null
   }
+}
 
+/** CDP 路由一次拿到三段；evaluate 失败时合成 errors 结果（与各段缺失同形）。 */
+async function runCdpRoute (repo, cdp, traceRows, turnAssistants) {
+  const source = buildDriverSource({ traceRows, turnAssistants, prologue: cdpPrologue(repo) }) + cdpEpilogue()
+  const result = await evaluatePage(cdp, source).catch((e) => ({
+    trace: null, gantt: null, giant: null, errors: [`cdp route: ${e.message}`],
+  }))
+  cdp.close()
+  return result
+}
+
+/** 逐段取分：CDP 结果有该段即用，否则降级 tsx 子进程直驱。 */
+function collectSegments ({ cdpResult, repo, traceRows, turnAssistants, timeoutMs, startedAt }) {
   const segments = {}
   for (const name of ['trace', 'gantt', 'giant']) {
     if (cdpResult && cdpResult[name]) {
@@ -262,14 +277,26 @@ async function main () {
     const sub = runSubprocessRoute(repo, traceRows, turnAssistants, Math.max(30_000, timeoutMs - (Date.now() - startedAt)))
     segments[name] = { res: sub, route: 'tsx' }
   }
+  return segments
+}
 
+/** 输出逐段判定行；任一段失败返回 false。 */
+function reportJudgement (segments) {
   let ok = true
   const judge = { trace: judgeSegment('trace', segments.trace.res), gantt: judgeSegment('gantt', segments.gantt.res), giant: judgeSegment('giant', segments.giant.res) }
   for (const [name, j] of Object.entries(judge)) {
     console.log(`${j.line} [route=${segments[name].route}]`)
     if (!j.ok) ok = false
   }
-  if (!ok) process.exit(1)
+  return ok
+}
+
+async function main () {
+  const { flags, repo, traceRows, turnAssistants, timeoutMs, offline, startedAt } = parseCliOptions()
+  const cdp = offline ? null : await connectCdpRoute(repo, flags)
+  const cdpResult = cdp ? await runCdpRoute(repo, cdp, traceRows, turnAssistants) : null
+  const segments = collectSegments({ cdpResult, repo, traceRows, turnAssistants, timeoutMs, startedAt })
+  if (!reportJudgement(segments)) process.exit(1)
   console.log(`RESULT warm-path-incremental PASS rows=${traceRows} assistants=${turnAssistants} elapsed=${((Date.now() - startedAt) / 1000).toFixed(1)}s`)
 }
 

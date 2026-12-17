@@ -95,8 +95,8 @@ export function assertProbeDataDirAllowed (p) {
  * 目录与 --print 派生端口拼成「不存在的实例」（两者按同一实例的派生参数绑定，各取一半
  * 是两个实例的参数拼盘）；dataDir 过 assertProbeDataDirAllowed 值域守卫。
  */
-export function resolveDevInstance (repoRoot, { dataDir, cdpPort } = {}) {
-  const root = path.resolve(repoRoot)
+/** 显式覆盖参数的值类型 / 成对校验（原 resolveDevInstance 前三个守卫，判定顺序与文案不动）。 */
+function assertInstanceOverrides (dataDir, cdpPort) {
   if (dataDir !== undefined && typeof dataDir !== 'string') {
     throw new Error('[probe-harness] --data-dir 需要路径值（--data-dir <dir>，裸旗标无值按用法错误拒测）')
   }
@@ -110,13 +110,19 @@ export function resolveDevInstance (repoRoot, { dataDir, cdpPort } = {}) {
       '  下一步：两者都传（隔离/自定义实例），或都不传（dev-instance.mjs --print 派生默认实例）。',
     )
   }
-  if (dataDir !== undefined && cdpPort !== undefined) {
-    const port = Number(cdpPort)
-    if (!Number.isInteger(port) || port <= 0) {
-      throw new Error(`[probe-harness] --cdp-port 须为正整数端口：${JSON.stringify(cdpPort)}`)
-    }
-    return { dataDir: assertProbeDataDirAllowed(dataDir), cdpPort: port }
+}
+
+/** 显式覆盖分支：端口正整数校验 + dataDir 值域守卫。 */
+function resolveExplicitInstance (dataDir, cdpPort) {
+  const port = Number(cdpPort)
+  if (!Number.isInteger(port) || port <= 0) {
+    throw new Error(`[probe-harness] --cdp-port 须为正整数端口：${JSON.stringify(cdpPort)}`)
   }
+  return { dataDir: assertProbeDataDirAllowed(dataDir), cdpPort: port }
+}
+
+/** 派生分支：经 dev-instance.mjs --print 解析 dataDir / CDP 端口。 */
+function resolveDerivedInstance (root) {
   const r = spawnSync('node', [path.join(root, 'apps/electron/scripts/dev-instance.mjs'), '--print'], {
     cwd: root,
     encoding: 'utf8',
@@ -131,6 +137,13 @@ export function resolveDevInstance (repoRoot, { dataDir, cdpPort } = {}) {
     throw new Error('--print 输出解析失败（数据目录 / CDP 行缺失）——装配器输出形态漂移，拒测')
   }
   return { dataDir: dir, cdpPort: derivedPort }
+}
+
+export function resolveDevInstance (repoRoot, { dataDir, cdpPort } = {}) {
+  const root = path.resolve(repoRoot)
+  assertInstanceOverrides(dataDir, cdpPort)
+  if (dataDir !== undefined && cdpPort !== undefined) return resolveExplicitInstance(dataDir, cdpPort)
+  return resolveDerivedInstance(root)
 }
 
 // ── 隔离实例派生（P-08-2：verify-taiji --name <name> 实例）──────────────────

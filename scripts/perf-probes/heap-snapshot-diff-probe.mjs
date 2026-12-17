@@ -97,10 +97,8 @@ function resolveInstance () {
 }
 
 // ── 一拍快照（collectGarbage → JSHeapUsedSize → takeHeapSnapshot + 聚类解析）──
-/** 快照 JSON 解析：nodes 平铺数组按 meta.node_fields 步进读 type/name/selfSize，
- *  selfSize 按类名（strings[nameIdx]）聚合。返回 Map<类名, {count, selfSize}>。 */
-function clusterByClassName (snapshotText) {
-  const snap = JSON.parse(snapshotText)
+/** 快照 meta 校验 + 字段步进参数派生（结构/字段缺失按原文案抛错，判定顺序与聚合循环一致）。 */
+function snapshotLayout (snap) {
   const meta = snap?.snapshot?.meta
   const nodes = snap?.nodes
   const strings = snap?.strings
@@ -108,7 +106,6 @@ function clusterByClassName (snapshotText) {
     throw new Error('快照结构缺 nodes/node_fields/strings')
   }
   const fields = meta.node_fields
-  const stride = fields.length
   const typeNames = Array.isArray(meta.node_types?.[0]) ? meta.node_types[0] : null
   const iType = fields.indexOf('type')
   const iName = fields.indexOf('name')
@@ -116,16 +113,29 @@ function clusterByClassName (snapshotText) {
   // 「meta 缺字段」拒测（2026-12-13 T19 实测）。
   const iSelf = fields.indexOf('self_size') >= 0 ? fields.indexOf('self_size') : fields.indexOf('selfSize')
   if (iType < 0 || iName < 0 || iSelf < 0) throw new Error('快照 meta 缺 type/name/selfSize 字段')
+  return { nodes, strings, stride: fields.length, typeNames, iType, iName, iSelf }
+}
+
+/** 单节点聚类名（hidden 型返回 null = 无归因价值，跳过聚合）。 */
+function nodeClassName (layout, offset) {
+  const { nodes, strings, typeNames, iType, iName } = layout
+  const typeName = typeNames ? typeNames[nodes[offset + iType]] : String(nodes[offset + iType])
+  if (typeName === 'hidden') return null // GC 内部槽，无归因价值
+  if (typeName === 'string') return '(string)'
+  const raw = strings[nodes[offset + iName]]
+  return (typeof raw === 'string' && raw.length > 0) ? raw : `(type:${typeName})`
+}
+
+/** 快照 JSON 解析：nodes 平铺数组按 meta.node_fields 步进读 type/name/selfSize，
+ *  selfSize 按类名（strings[nameIdx]）聚合。返回 Map<类名, {count, selfSize}>。 */
+function clusterByClassName (snapshotText) {
+  const snap = JSON.parse(snapshotText)
+  const layout = snapshotLayout(snap)
+  const { nodes, stride, iSelf } = layout
   const clusters = new Map()
   for (let i = 0; i < nodes.length; i += stride) {
-    const typeName = typeNames ? typeNames[nodes[i + iType]] : String(nodes[i + iType])
-    if (typeName === 'hidden') continue // GC 内部槽，无归因价值
-    let name
-    if (typeName === 'string') name = '(string)'
-    else {
-      const raw = strings[nodes[i + iName]]
-      name = (typeof raw === 'string' && raw.length > 0) ? raw : `(type:${typeName})`
-    }
+    const name = nodeClassName(layout, i)
+    if (name === null) continue
     const self = nodes[i + iSelf] || 0
     const cur = clusters.get(name)
     if (cur) { cur.count += 1; cur.selfSize += self } else clusters.set(name, { count: 1, selfSize: self })
