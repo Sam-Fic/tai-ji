@@ -20,7 +20,7 @@ import { defineComponent, h, ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { bindDrawerSessionId, _resetDrawerForTest } from '@taiji/core/domain/drawer'
 import { OVERLAY_REGISTRY } from '@taiji/core/domain/drawer'
-import { openOverlayContent, closeOverlay, getOverlayControlState } from '@taiji/core/domain/overlay'
+import { openOverlayContent, closeOverlay, getOverlayControlState, openOverlayWorkspace, getWorkspaceState } from '@taiji/core/domain/overlay'
 import WorkflowVizOverlay from '../../components/panel/workflow-viz/overlay/WorkflowVizOverlay.vue'
 import WorkflowVizOverlayHost from '../../components/panel/workflow-viz/overlay/WorkflowVizOverlayHost.vue'
 import {
@@ -30,7 +30,7 @@ import {
 import { closeWorkflowVizOverlayForSession } from '../../components/panel/workflow-viz/overlay/workflow-viz-overlay'
 import { useWorkflowStore } from '@/stores/workflow'
 import { usePanelStore } from '@/stores/panel'
-import type { WorkflowDag, WorkflowRunRecord } from '@taiji/shared'
+import type { WorkflowRunRecord } from '@taiji/shared'
 
 // ── mock：RPC 域 + @/api 门面回指（host 测试同款——setupFiles 真连 ws 防线）─────────
 
@@ -85,11 +85,8 @@ vi.mock('@/components/ui/popover', async (importOriginal) => {
 vi.mock('@/components/panel/BrowserOverlay.vue', () => ({
   default: { name: 'BrowserOverlayStub', template: '<div />' },
 }))
-vi.mock('../../components/panel/workflow-viz/panel/WorkflowLivePanel.vue', () => ({
-  default: { name: 'WorkflowLivePanelStub', props: ['sessionId', 'run', 'ganttComponent'], template: '<div data-testid="wf-live-panel-stub" />' },
-}))
-vi.mock('../../components/panel/workflow-viz/panel/AgentStreamDrawer.vue', () => ({
-  default: { name: 'AgentStreamDrawerStub', props: ['sessionId', 'run'], template: '<div />' },
+vi.mock('../../components/panel/workflow-viz/overlay/run/WorkflowInstancePage.vue', () => ({
+  default: { name: 'WorkflowInstancePageStub', props: ['sessionId', 'runId'], template: '<div data-testid="workflow-instance-page-stub" />' },
 }))
 vi.mock('@/composables/features/subagent/useSubagentModel', () => ({
   useSubagentModel: () => ({ setSubagentModel: vi.fn().mockResolvedValue(undefined), memberDisplayOf: () => undefined }),
@@ -142,9 +139,9 @@ describe('标签条分段派生（§7.3 浮层标签条行：内置内容视图 
     expect(runs?.labelKey).toBe('panel.workflowViz.overlayTitle')
   })
 
-  it('§6.15 openableWithoutData：workflow 段显式 false（既有禁用规则的数据驱动形态），scheduler/canvas 为 true', () => {
+  it('§6.15 openableWithoutData（overlay 重构）：workflow 段改 true（有列表页，空数据可开），scheduler/canvas 为 true', () => {
     const segments = deriveOverlayTabSegments()
-    expect(segments.find((s) => s.value === 'runs')?.openableWithoutData).toBe(false)
+    expect(segments.find((s) => s.value === 'runs')?.openableWithoutData).toBe(true)
     expect(segments.find((s) => s.value === 'scheduler')?.openableWithoutData).toBe(true)
     expect(segments.find((s) => s.value === 'canvas')?.openableWithoutData).toBe(true)
   })
@@ -163,74 +160,70 @@ describe('标签条分段派生（§7.3 浮层标签条行：内置内容视图 
 // ── 使用者（黑盒 DOM）：壳消费派生 ────────────────────────────────────────────
 
 describe('壳标签条渲染消费派生段（黑盒 DOM）', () => {
-  const SAMPLE_DAG: WorkflowDag = {
-    phases: [{ name: 'gate', order: 0 }],
-    nodes: [{ id: 'n1', kind: 'agent', templateName: 'preflight', matchPattern: '', phase: 'gate', line: 3 }],
-    edges: [],
-    parallelGroups: [],
-    loops: [],
+  function mountOverlay() {
+    return mount(WorkflowVizOverlay, { props: { open: true, sessionId: SID } })
   }
 
-  function mountOverlay(props: Record<string, unknown> = {}) {
-    return mount(WorkflowVizOverlay, { props: { open: true, run: null, dag: null, dagError: null, ...props } })
-  }
-
-  it('标签条三段由派生段集渲染：runs 选中、scheduler/canvas 未选中（aria-selected 形态）', () => {
-    const wrapper = mountOverlay({ dag: SAMPLE_DAG })
-    expect(wrapper.find('[data-testid="wfvz-overlay-tabs"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="wfvz-overlay-tab-runs"]').attributes('aria-selected')).toBe('true')
-    expect(wrapper.find('[data-testid="wfvz-overlay-tab-scheduler"]').attributes('aria-selected')).toBe('false')
-    expect(wrapper.find('[data-testid="wfvz-overlay-tab-canvas"]').attributes('aria-selected')).toBe('false')
+  it('标签条三段由派生段集渲染：workflow 选中、scheduler/canvas 未选中（aria-selected 形态）', () => {
+    const wrapper = mountOverlay()
+    expect(wrapper.find('[data-testid="overlay-l1-tablist"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="overlay-l1-workflow"]').attributes('aria-selected')).toBe('true')
+    expect(wrapper.find('[data-testid="overlay-l1-scheduler"]').attributes('aria-selected')).toBe('false')
+    expect(wrapper.find('[data-testid="overlay-l1-canvas"]').attributes('aria-selected')).toBe('false')
     wrapper.unmount()
   })
 
-  it('§6.15 数据驱动禁用：无 run 时 runs 段灰置且点击不上抛（openableWithoutData=false + 无数据）', async () => {
-    const wrapper = mountOverlay({ run: null })
-    const runsTab = wrapper.find('[data-testid="wfvz-overlay-tab-runs"]')
-    expect(runsTab.attributes('disabled')).toBeDefined()
-    await runsTab.trigger('click')
-    expect(wrapper.emitted('update:tab')).toBeUndefined()
+  it('§6.15 数据驱动放行（overlay 重构）：无 run 时 workflow 段不灰置（列表页形态），点击切换 L1（core workspace 转移）', async () => {
+    const wrapper = mountOverlay()
+    const workflowTab = wrapper.find('[data-testid="overlay-l1-workflow"]')
+    expect(workflowTab.attributes('disabled')).toBeUndefined()
+    await workflowTab.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="overlay-l1-workflow"]').attributes('aria-selected')).toBe('true')
+    expect(wrapper.find('[data-testid="workflow-list"]').exists()).toBe(true)
     wrapper.unmount()
   })
 
   it('§6.15 数据驱动放行：run 在场 → runs 可点上抛（数据就绪即开，判据来自派生字段非硬编码段名）', async () => {
-    const wrapper = mountOverlay({ run: makeRun('wf-1'), dag: SAMPLE_DAG })
-    const runsTab = wrapper.find('[data-testid="wfvz-overlay-tab-runs"]')
-    expect(runsTab.attributes('disabled')).toBeUndefined()
-    await runsTab.trigger('click')
-    expect(wrapper.emitted('update:tab')?.[0]).toEqual(['runs'])
+    const sessionApi = await import('@taiji/core/transport/api/domains/session')
+    vi.mocked(sessionApi.getWorkflows).mockResolvedValue({ workflows: [makeRun('wf-1')] })
+    await useWorkflowStore().loadWorkflows(SID)
+    const wrapper = mountOverlay()
+    expect(wrapper.find('[data-testid="overlay-l1-workflow"]').attributes('disabled')).toBeUndefined()
     wrapper.unmount()
   })
 
-  it('§6.15 openableWithoutData=true 段恒可进：无 run 时 scheduler/canvas 点击照常上抛', async () => {
-    const wrapper = mountOverlay({ run: null })
-    await wrapper.find('[data-testid="wfvz-overlay-tab-scheduler"]').trigger('click')
-    await wrapper.find('[data-testid="wfvz-overlay-tab-canvas"]').trigger('click')
-    expect(wrapper.emitted('update:tab')?.[0]).toEqual(['scheduler'])
-    expect(wrapper.emitted('update:tab')?.[1]).toEqual(['canvas'])
+  it('§6.15 openableWithoutData=true 段恒可进：无 run 时 scheduler/canvas 点击切换 L1', async () => {
+    const wrapper = mountOverlay()
+    await wrapper.find('[data-testid="overlay-l1-scheduler"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="overlay-l1-scheduler"]').attributes('aria-selected')).toBe('true')
+    await wrapper.find('[data-testid="overlay-l1-canvas"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="overlay-l1-canvas"]').attributes('aria-selected')).toBe('true')
     wrapper.unmount()
   })
 
-  it('段集外 tab 值零渲染（§7.3 无 v-else 兜底）：标题段与内容 pane 全部不在场', () => {
-    const wrapper = mountOverlay({ tab: 'nonexistent' })
-    expect(wrapper.find('[data-testid="wfvz-overlay-scheduler-title"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="wfvz-overlay-canvas-title"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="wfvz-overlay-canvas-pane"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="wfvz-overlay-scheduler-pane"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="wfvz-overlay-dag-pane"]').exists()).toBe(false)
+  it('段集外 tab 值零渲染（§7.3 无 v-else 兜底）：标题段与内容 pane 的段外值结构性零渲染——L1 aria-controls 指向存在的视图容器', () => {
+    const wrapper = mountOverlay()
+    for (const seg of ['workflow', 'scheduler', 'canvas']) {
+      expect(wrapper.find(`[data-testid="overlay-l1-${seg}"]`).attributes('aria-controls')).toBe(`overlay-view-${seg}`)
+      expect(wrapper.find(`#overlay-view-${seg}`).exists()).toBe(true)
+    }
     wrapper.unmount()
   })
 
-  it('派生段标题与内容 pane 的 testid 锚点保持（scheduler/canvas 段——e2e 与既有单测共享锚点）', () => {
-    const scheduler = mountOverlay({ tab: 'scheduler' })
-    expect(scheduler.find('[data-testid="wfvz-overlay-scheduler-title"]').exists()).toBe(true)
-    expect(scheduler.find('[data-testid="wfvz-overlay-scheduler-pane"]').exists()).toBe(true)
-    scheduler.unmount()
+  it('派生段标题与内容 pane 的 testid 锚点保持（scheduler/canvas 段——e2e 与既有单测共享锚点）', async () => {
+    const wrapper = mountOverlay()
+    await wrapper.find('[data-testid="overlay-l1-scheduler"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="scheduler-pane-title"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="scheduler-pane"]').exists()).toBe(true)
 
-    const canvas = mountOverlay({ tab: 'canvas' })
-    expect(canvas.find('[data-testid="wfvz-overlay-canvas-title"]').exists()).toBe(true)
-    expect(canvas.find('[data-testid="wfvz-overlay-canvas-pane"]').exists()).toBe(true)
-    canvas.unmount()
+    await wrapper.find('[data-testid="overlay-l1-canvas"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="canvas-list"]').exists()).toBe(true)
+    wrapper.unmount()
   })
 })
 
@@ -249,6 +242,19 @@ describe('级联判据统一 payload.sessionId（renderer 编排 closeWorkflowVi
     expect(getOverlayControlState().isOpen, '删归属会话浮层关闭').toBe(false)
     expect(getOverlayControlState().current).toBeNull()
   })
+
+  it('workspace 内容（overlay 重构现行写入面）：删归属会话 → 关闭且 workspace 清空；删其他会话 → 不关闭（workspace.sessionId 判据）', () => {
+    openOverlayWorkspace(SID, { kind: 'workflow', runId: 'wf-1' })
+    expect(getOverlayControlState().current).toEqual({ kind: 'workspace', payload: { sessionId: SID } })
+
+    closeWorkflowVizOverlayForSession('s-other')
+    expect(getOverlayControlState().isOpen, '删其他会话浮层不动').toBe(true)
+    expect(getWorkspaceState().sessionId, 'workspace 归属不变').toBe(SID)
+
+    closeWorkflowVizOverlayForSession(SID)
+    expect(getOverlayControlState().isOpen, '删归属会话浮层关闭').toBe(false)
+    expect(getWorkspaceState().sessionId, 'workspace 随关闭清空').toBe('')
+  })
 })
 
 describe('Host 插件内容承载位（§6.8 独立浮层内容，观察者形态）', () => {
@@ -258,8 +264,8 @@ describe('Host 插件内容承载位（§6.8 独立浮层内容，观察者形�
     await flushPromises()
 
     expect(wrapper.find('[data-testid="wfvz-overlay-plugin-pane"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="wfvz-overlay-dag-pane"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="wfvz-overlay-scheduler-pane"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="overlay-panel"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="scheduler-pane"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -286,7 +292,7 @@ describe('Host 插件内容承载位（§6.8 独立浮层内容，观察者形�
     openWorkflowVizOverlay(SID, 'wf-1')
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="wfvz-overlay-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="overlay-panel"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="wfvz-overlay-plugin-pane"]').exists()).toBe(false)
     wrapper.unmount()
   })

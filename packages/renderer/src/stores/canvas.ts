@@ -25,6 +25,10 @@
  *   （shouldAutoOpenCanvas 纯函数 + 关闭标记），唤起动作由装配点注入的回调执行。
  * - 与 WS/RPC 无关的错误通路：拉取失败落分区 loadError / listError（不覆盖已有画布
  *   数据，重开重拉自愈），不抛出——消费方就近呈现。
+ * - 列表三态标志（overlay 列表页 loading/empty/error 区分输入）：分区持 listLoading
+ *   （在途）与 listLoaded（至少一次成功拉取）——首拉置 loading，成功/失败收口；失败
+ *   只落 listError 不置 listLoaded（首次失败 = error 态而非 empty 态），成功后置位
+ *   恒保持（后续失败旧清单保留，同 listError 通道语义）。
  */
 import { computed, reactive, ref } from 'vue'
 import type { ComputedRef, Ref } from 'vue'
@@ -80,6 +84,10 @@ interface CanvasSessionPartition { // oe-exempt:20261015:framework:画布域类�
   list: CanvasListEntry[]
   /** 清单拉取失败错误（null = 通道正常；非空时托盘就近呈现，旧清单不清）。 */
   listError: string | null
+  /** 清单拉取在途（首拉 loading 态与重拉在途展示的判定输入；rev 旧 reply 丢弃不动它）。 */
+  listLoading: boolean
+  /** 至少一次清单拉取成功（empty 态区分锚：loaded + 无错误 + 空清单 = 真空态；失败不置位）。 */
+  listLoaded: boolean
   /** 分区缓存：canvasId → 全量只读视图 + 就近错误。 */
   canvases: Map<string, CanvasPartition>
   /**
@@ -94,6 +102,8 @@ function createPartition(): CanvasSessionPartition {
   return reactive({
     list: [] as CanvasListEntry[],
     listError: null as string | null,
+    listLoading: false,
+    listLoaded: false,
     canvases: new Map<string, CanvasPartition>(),
     closedByUser: new Set<string>(),
   })
@@ -148,6 +158,8 @@ const listRevBySid = new Map<string, number>()
 async function fetchList(sid: string): Promise<void> {
   const rev = (listRevBySid.get(sid) ?? 0) + 1
   listRevBySid.set(sid, rev)
+  const starting = writablePartition(sid)
+  if (starting) starting.listLoading = true
   try {
     const reply = await command('canvas.list', { sessionId: sid })
     if ((listRevBySid.get(sid) ?? 0) !== rev) return
@@ -155,12 +167,16 @@ async function fetchList(sid: string): Promise<void> {
     if (!p) return
     p.list = reply.canvases
     p.listError = null
+    p.listLoading = false
+    p.listLoaded = true
   } catch (e) {
     if ((listRevBySid.get(sid) ?? 0) !== rev) return
     console.error('[canvas-store] canvas.list failed:', e)
     const p = writablePartition(sid)
     if (!p) return
     p.listError = toErrorMessage(e)
+    p.listLoading = false
+    // listLoaded 不动：未成功过保持 false（error 态而非 empty 态）；成功过保持 true（旧清单保留）。
   }
 }
 
@@ -196,6 +212,10 @@ export interface CanvasStore { // oe-exempt:20261015:framework:画布域类型�
   list: ComputedRef<CanvasListEntry[]>
   /** 清单拉取失败错误（null = 无错误）。 */
   listError: ComputedRef<string | null>
+  /** 清单拉取在途（overlay 列表 loading 态判定输入）。 */
+  listLoading: ComputedRef<boolean>
+  /** 至少一次清单拉取成功（overlay 列表 empty 态判定输入；首次失败为 false + listError 非空）。 */
+  listLoaded: ComputedRef<boolean>
   /** 画布全量只读视图（未拉取 / 拉取失败为 null；响应式——消费方 computed 内调用可跟踪）。 */
   canvasOf: (canvasId: string) => CanvasState | null
   /** 画布拉取失败错误（null = 无错误）。 */
@@ -252,6 +272,8 @@ export function useCanvasStore(sidRef: Ref<string | null | undefined>): CanvasSt
 
   const list = computed<CanvasListEntry[]>(() => readPartition(normalizedSid.value)?.list ?? [])
   const listError = computed<string | null>(() => readPartition(normalizedSid.value)?.listError ?? null)
+  const listLoading = computed<boolean>(() => readPartition(normalizedSid.value)?.listLoading ?? false)
+  const listLoaded = computed<boolean>(() => readPartition(normalizedSid.value)?.listLoaded ?? false)
 
   function canvasOf(canvasId: string): CanvasState | null {
     return readPartition(normalizedSid.value)?.canvases.get(canvasId)?.state ?? null
@@ -281,6 +303,8 @@ export function useCanvasStore(sidRef: Ref<string | null | undefined>): CanvasSt
   return {
     list,
     listError,
+    listLoading,
+    listLoaded,
     canvasOf,
     loadErrorOf,
     listCanvases,

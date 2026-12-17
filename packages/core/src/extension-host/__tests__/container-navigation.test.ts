@@ -34,7 +34,7 @@ import {
   readSubagentSelectionFor,
   _resetDrawerForTest,
 } from '../../domain/drawer'
-import { openOverlayContent, _resetOverlayForTest } from '../../domain/overlay'
+import { getOverlayControlState, getWorkspaceState, openOverlayContent, _resetOverlayForTest } from '../../domain/overlay'
 import { FAILURE_JUDGEMENT_TABLE } from '../failure-degradation'
 
 /** 构造注册表命中声明（缺省 = drawer 族、session 归属、默认可打开）。 */
@@ -386,7 +386,7 @@ describe('sink 映射（生产形态：剥内置前缀 + core 协调函数——
     expect(String(vi.mocked(console.warn).mock.calls[0]?.[0])).toContain('ghost-rec')
   })
 
-  it('ui.workflow + runId → 浮层参数化载荷经 bindWorkflowOverlayOpener 注入桥打开（opener 收到 runId + 归属会话）', () => {
+  it('ui.workflow + runId → 直写 workspace 实例 tab（不经注入桥：opener 零调用，骨架由实例页挂载加载）', () => {
     const { executor, lookup } = makeProductionHarness()
     lookup.resolveTargets.mockReturnValue([
       makeTarget({ id: 'ui.workflow', placement: 'overlay.content', pluginId: 'taiji-host', openableWithoutData: false }),
@@ -400,8 +400,13 @@ describe('sink 映射（生产形态：剥内置前缀 + core 协调函数——
     )
 
     expect(result.ok).toBe(true)
-    expect(opener).toHaveBeenCalledTimes(1)
-    expect(opener).toHaveBeenCalledWith('run-1', undefined, 'main-sid')
+    // overlay 重构：workflow 参数化分支直写 core workspace（openOverlayWorkspace），
+    // 注入桥 bindWorkflowOverlayOpener 退役为 renderer drawer 兼容面，本通道零调用。
+    expect(opener).not.toHaveBeenCalled()
+    expect(getOverlayControlState()).toMatchObject({ isOpen: true, current: { kind: 'workspace', payload: { sessionId: 'main-sid' } } })
+    const ws = getWorkspaceState()
+    expect(ws.l1).toBe('workflow')
+    expect(ws.l2.workflow.tabs.some((tab) => 'runId' in tab && tab.runId === 'run-1')).toBe(true)
   })
 })
 

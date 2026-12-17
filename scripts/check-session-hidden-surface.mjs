@@ -202,8 +202,8 @@ export const HIDDEN_ALLOWLIST = new Map([
   ['packages/ui/src/features/chat/composables/useProcessAggregate.ts:349', 'document.hidden（浏览器 API：页面可见性，过程卡活动计时器暂停 / 恢复补算判据；309→318 随过程卡行锚点常量块（AGG_ROW_ANCHOR/AGG_ROW_SELECTOR，import 后 +9 行）漂移、318→349 随 [ro-raf 2026-12-15] useTapeScroll 的 RO 回调 rAF 调度块（syncAfterResize/scheduleRoSync + attach 改造，+31 行）漂移，同号收口）'],
   // canvas 布局 opts.hidden（节点显隐回调）
   ['packages/renderer/src/components/canvas/CanvasGraph.vue:249', 'canvas 布局 opts.hidden（节点显隐回调注入）'],
-  ['packages/renderer/src/components/canvas/canvas-display.ts:229', 'canvas 布局 opts.hidden 形参声明'],
-  ['packages/renderer/src/components/canvas/canvas-display.ts:232', 'canvas 布局 opts.hidden 属性访问'],
+  ['packages/renderer/src/components/canvas/canvas-display.ts:243', 'canvas 布局 opts.hidden 形参声明'],
+  ['packages/renderer/src/components/canvas/canvas-display.ts:246', 'canvas 布局 opts.hidden 属性访问（computeCanvasLayout 隐藏子树布局参数）'],
   // renderer 扩展宿主桥的插件条目 hidden（帧面透传）
   // locale 键（设置页「注册但不可达」开关的字面键名；1393/1392→1394/1393 随插件化分支合并漂移；
   // 1394/1393→1399/1398 随 feat-quota-cookie-refresh 在 quota 段加 5 行漂移；
@@ -251,7 +251,6 @@ export const SURFACE_SAME_NAME_EXCLUDE = new Map([
   ['packages/renderer/src/components/sidebar/session-item/SessionItemContextMenu.vue', '界面 surface id（session-item-context-menu）'],
   ['packages/renderer/src/components/ui/AsyncErrorFallback.vue', '界面 surface id（async-error-fallback-overlay）'],
   ['packages/renderer/src/components/ui/ToastContainer.vue', '界面 surface id（toast-container）'],
-  ['packages/renderer/src/components/panel/workflow-viz/panel/AgentStreamDrawer.vue', '界面 surface id（modal-surface-registry 族 agent-stream-drawer；dev-0.11.16 合并引入该检查脚本时未登记）'],
   ['packages/renderer/src/composables/features/app/modal-surface-registry/registry.ts', 'modal-surface-registry 本体（界面 surface 注册表）'],
   ['packages/shared/src/tailwind-preset.ts', 'tailwind token 名 surface（设计系统 token，非会话语义）'],
   ['packages/ui/src/extension-host/CompanionBand.vue', '界面 surface id（companion-band）'],
@@ -261,7 +260,6 @@ export const SURFACE_SAME_NAME_EXCLUDE = new Map([
   ['packages/ui/src/primitives/dialog/DialogContent.vue', '界面 surface id（dialog-confirm）'],
   ['packages/ui/src/primitives/popover/PopoverContent.vue', '界面 surface id（popover-content）'],
   ['packages/ui/src/primitives/select/SelectContent.vue', '界面 surface id（select-content）'],
-  ['packages/renderer/src/components/panel/workflow-viz/panel/AgentStreamDrawer.vue', '界面 surface id（agent-stream-drawer，modal-surface-registry 族注册）'],
 ])
 
 /**

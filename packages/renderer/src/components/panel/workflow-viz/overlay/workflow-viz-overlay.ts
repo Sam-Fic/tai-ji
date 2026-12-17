@@ -1,33 +1,28 @@
 /**
- * workflow-viz overlay 控制器（workflow-visualization U6）——模块级单例状态 + 数据接线。
+ * workflow-viz overlay 控制器（overlay 重构：workspace 口径薄控制器）。
  *
- * 职责（设计 §3.3-D1/D10/D11）：
- * - overlay 开关：**开合态 SSOT 已迁 core/domain/overlay（u-w1-core，唯一权威）**——
- * 本模块不再持有 overlayOpen / overlayCurrent 模块级 ref（已退役），开关/当前内容经
- * core 的 openOverlay / closeOverlay / getOverlayControlState 读写；本模块保留 DAG 缓存
- * （overlaySkeleton / overlayDagError）。全局单例语义不变
- * （开新 run 切换内容，SearchModal 范式；split mode 下盖全屏、绑定发起 pane 的 session
- * ——D11⑤）。关闭只切 open 标志：事件流缓存归 workflowStore（D11② overlay 关闭不清）、
- * DAG 侧 runtime 按 runId 缓存（仅成功），本模块不持第二份数缓存（open 时无条件重新拉取，
- * 代价 = 一次 RPC ack 延迟）。
+ * 职责（api.md「消费者替代落点」/「per-run 骨架缓存与活跃 run」节契约）：
+ * - overlay 开关：开合态 SSOT 与 workspace（L1/L2 tab）状态机都在 core/domain/overlay
+ *   （单一权威）；本模块**不再持有** overlayTab ref 与关闭复位 watch（tab 维度随 workspace
+ *   迁 core，双权威形态退役）——入口函数改委托 core openOverlayWorkspace（先写 workspace
+ *   目标 tab 再开层），关闭语义（closeOverlay 同步清空 workspace）由 core 构造性保证。
  * - 入口改向桥接（D1）：core coordination.openWorkflow 改向为开 overlay——core headless
  *   不感知 renderer，经 bindWorkflowOverlayOpener/bindWorkflowRunLookup 注入（本模块
  *   顶层装配；绑定动作在模块加载时执行，函数体首次执行在用户交互时刻，pinia 已 active）。
- *   托盘行传 runId（零改动）、对话流 block 传 (scriptName, slug, sessionId)——反查动作
- *   （先 runId 精确匹配、后 (scriptName, slug) 匹配取最新；slug 缺失回落 name → 最新）
- *   在 findRun 单处执行（记录末条 = 最新）。
- * - 骨架通道接线：session.getWorkflowDag 拉取 + 两通道错误归一（结构化领域
- *   回执 code 透传 / RPC 通道错误 → 'channel'）+ 在途丢弃（settle 时活跃组合已切走则
- *   丢弃，对齐 store D11①）。[cleanup-legacy] 旧 DAG 蓝图缓存面退役——只保骨架与错误。
+ *   反查动作（先 runId 精确匹配、后 (scriptName, slug) 匹配取最新）在 findRun 单处执行。
+ * - per-run DAG 缓存（[seam-D] 实例页容器 run/WorkflowInstancePage 的控制器接缝）：
+ *   Map 键含 sessionId（跨会话重建零串味），条目态 = types.ts WorkflowRunDagState；
+ *   loadRunDag 幂等（条目在场即显示缓存，不重拉——含在途去重）；loadDag settle 写入的
+ *   在途丢弃判据 = 该 (sessionId, runId) 仍在 workspace workflow tab 集（tab 已关 =
+ *   陈旧响应整体丢弃）；workspace 归属会话变化（关浮层清空 / 跨会话重建）→ 缓存清空
+ *   （对齐「浮层关闭即清空、不做跨开关持久化」，design.md F2/F27）。
  * - session 删除关 overlay（D11⑤）：closeWorkflowVizOverlayForSession 供
- *   useSidebar.deleteSession 编排链经 SessionCleanupHooks.closeWorkflowOverlay 调用。
- * - overlay 一级 tab（scheduler 整合，2026-10-06 用户裁决；canvas 画布 tab，
- *   problem-solve-canvas §3.1(3)）：overlayTab 展示态（开合态/内容 SSOT 在 core，tab 是
- *   本模块的展示维度）+ openSchedulerTab / openCanvasTab / setOverlayTab 写入口
- *   + 关闭任意通道复位 watch + SCHEDULER_MODAL_VIEW_ID 单源（ViewHost 分区键）。
+ *   useSidebar.deleteSession 编排链经 SessionCleanupHooks.closeWorkflowOverlay 调用
+ *   （级联判据归 core closeOverlayForSession：workspace 按 workspace.sessionId、
+ *   browser/plugin 按 payload.sessionId）。
  */
-import { ref, watch } from 'vue'
-import type { WorkflowAgentCall, WorkflowRunRecord } from '@taiji/shared'
+import { reactive, watch } from 'vue'
+import type { WorkflowRunRecord } from '@taiji/shared'
 import {
   bindWorkflowOverlayOpener,
   bindWorkflowRunLookup,
@@ -35,75 +30,109 @@ import {
 import {
   closeOverlay,
   closeOverlayForSession,
-  getOverlayControlState,
-  openCanvasOverlay,
-  openOverlay,
-  openSchedulerOverlay,
+  getWorkspaceState,
+  isRunTab,
+  openOverlayWorkspace,
 } from '@taiji/core/domain/overlay'
-import { contributionIconComponent } from '@taiji/ui'
-import { HOST_PLUGIN_ID } from '@taiji/core/extension-host'
 import { session as sessionApi } from '@/api'
-import type { LucideIcon } from '@lucide/vue'
-import { type OverlayTabSegment } from '@taiji/core/domain/overlay'
-import { formatCompactDuration, MS_PER_SECOND } from '@/lib/duration-format'
 import { useToast } from '@/composables/useToast'
 import i18n from '@/i18n'
 import { usePanelStore } from '@/stores/panel'
 import { useWorkflowStore } from '@/stores/workflow'
 import { normalizeWorkflowScriptName } from '../run-name'
-import { isVizSkeleton, type VizSkeleton } from '../canvas2/derive-runtime-canvas'
-import type { WorkflowVizDagLoadError } from './types'
+import { isVizSkeleton } from '../canvas2/derive-runtime-canvas'
+import type { WorkflowRunDagState } from './types'
 
-// ── 模块级状态（DAG 缓存留 renderer；overlay 开合态 SSOT 在 core/domain/overlay）──────
+// ── per-run DAG 缓存（缓存本体；条目态契约在 overlay/types.ts）──────────────────────
 
-// taste:allow-no-data-owner W24-EX-B（模块级单例 UI 瞬态，已登记 §4 ⑧ 2026-10-02）：overlay 骨架错误槽
-/** DAG 不可得归一错误（null = 通道正常）。 */
-export const overlayDagError = ref<WorkflowVizDagLoadError | null>(null)
-// taste:allow-no-data-owner W24-EX-B（模块级单例 UI 瞬态，补登 2026-12-12）：overlay 骨架槽
-/**
- * 静态骨架（[B12] 双层画布静态层数据源）：workflow2 run 的 getWorkflowDag reply
- * 附带字段（runtime readDag2 经共享 parseCallSiteSkeleton 解析——零否决权，parsed:false
- * 随骨架透出 parseError）；reply 无该字段 = null（错误提示接管）。
- */
-export const overlaySkeleton = ref<VizSkeleton | null>(null)
+// taste:allow-no-data-owner W24-EX-B（模块级单例 UI 瞬态，已登记 §4 ⑧）：overlay per-run
+// DAG 骨架缓存（overlay 骨架槽的 per-run 化形态——键含 sessionId，workspace 归属会话变化
+// 即清空，生命周期随浮层不做跨开关持久化）
+const runDagCache = reactive(new Map<string, WorkflowRunDagState>())
 
-// ── overlay 一级 tab（scheduler 整合进浮层，2026-10-06 用户裁决）─────────────────────
-
-/** 浮层一级 tab 位（容器扩展点统一 §7.2「容器类型去枚举」）：从编译期联合降为开放字符串，
- * 与 core RightDrawerTab 去枚举同批（容器 tab 位一律开放——派生视图可产出非内置 tab 位）。
- * 内置三员已知值 = OVERLAY_TAB_IDS：'runs' = DAG + 实况 dock（现状 body）；'scheduler' =
- * 定时任务面板（ViewHost 消费插件树）；'canvas' = 问题解决画布（problem-solve-canvas
- * §3.1(3)，tab body 挂载分支归 u-canvas-pane）。workflow 壳内标签条保持宿主实现
- *（§6.8：切标签不改内容 kind 的不对称保留，插件内容不进本标签条）。 */
-export type OverlayTab = string
-
-/** 浮层一级 tab 内置已知值（成员序 = tabSegments 呈现序；运行时校验入口）。 */
-export const OVERLAY_TAB_IDS = ['runs', 'scheduler', 'canvas'] as const
-
-/** tab 位是否为浮层内置已知值（去枚举后的成员校验承接）。 */
-export function isKnownOverlayTab(tab: string): tab is OverlayTab {
-  return (OVERLAY_TAB_IDS as readonly string[]).includes(tab)
+/** 缓存键（sessionId 在键内——跨会话重建后旧键不可达，双 runId 跨会话不串）。 */
+function runDagCacheKey(sessionId: string, runId: string): string {
+  return `${sessionId}\n${runId}`
 }
 
-// taste:allow-no-data-owner W24-EX-B（模块级单例 UI 瞬态，补登 §4 ⑧ 2026-10-06）：overlay 一级 tab 槽
-/** 浮层一级 tab 展示态（开合态/内容 SSOT 在 core，tab 是 renderer 展示维度——壳经 Host 受控透传）。 */
-export const overlayTab = ref<OverlayTab>('runs')
+/**
+ * 读 per-run DAG 缓存条目态（[seam-D] 实例页容器响应式读；Host 激活 run 透传壳同源）。
+ * 无条目 = 加载态（loading + null 骨架）——缺省视图不产空态/错误误判。
+ */
+export function runDagStateOf(sessionId: string, runId: string): WorkflowRunDagState {
+  const hit = runDagCache.get(runDagCacheKey(sessionId, runId))
+  if (hit !== undefined) return hit
+  return { status: 'loading', skeleton: null, error: null }
+}
 
 /**
- * 定时任务面板 viewId：单源 = extension-protocol SCHEDULER_MODAL_VIEW_ID（插件
- * views.update 推树与本 tab ViewHost 消费跨包共用，历史命名 modal-<pluginId>-<modalId>
- * 原值保留）；此处 re-export 保持既有导入路径（壳/测试）不变。
+ * 触发 per-run DAG 骨架拉取（幂等）：条目在场（loading 在途 / ready / error）即不重拉
+ * ——缓存命中即显示；拉取触发点 = 实例页容器挂载/切 run 与本模块入口函数（双入口去重
+ * 收敛在本单点）。
  */
-export { SCHEDULER_MODAL_VIEW_ID } from '@zhushanwen/extension-protocol'
+export function loadRunDag(sessionId: string, runId: string): void {
+  if (!sessionId || !runId) return
+  if (runDagCache.has(runDagCacheKey(sessionId, runId))) return
+  runDagCache.set(runDagCacheKey(sessionId, runId), { status: 'loading', skeleton: null, error: null })
+  void loadDag(sessionId, runId)
+}
 
-// overlay 关闭（任意通道：Esc 编排器直关 core 开合态 / 壳 close / 会话删除级联）→ tab 复位
-// 'runs'；下次打开由入口显式置位（openWorkflowVizOverlay→'runs' / openSchedulerTab→'scheduler'
-// / openCanvasTab→'canvas'）。
-// flush sync：复位锚在「关闭发生」时刻而非渲染 tick——状态级不变量（关 = tab 归位），无渲染顺序依赖。
+/** 在途丢弃判据：该 (sessionId, runId) 仍在 workspace workflow tab 集（跨会话重建后
+ *  workspace.sessionId 已换 → false；run tab 已关 → false——两路都是陈旧响应）。 */
+function runTabStillOpen(sessionId: string, runId: string): boolean {
+  const ws = getWorkspaceState()
+  if (ws.sessionId !== sessionId) return false
+  return ws.l2.workflow.tabs.some((tab) => isRunTab(tab) && tab.runId === runId)
+}
+
+/**
+ * DAG 拉取执行体。错误二分归一（overlay/types.ts WorkflowVizDagLoadError）：
+ * 结构化领域回执 code 透传（legacy_format_unsupported/no_script_source/record_not_found/
+ * path_rejected）；RPC 通道错误（reject）归一为 'channel'。settle 写入前判在途丢弃
+ * （runTabStillOpen——写缓存而非单槽，切走后返回的旧结果只进缓存、不污染当前视图）；
+ * 丢弃路同步撤 loading 占位条目（discardStaleLoad）——残留会让重开同 run 时
+ * loadRunDag 误判「条目在场」跳过重拉，骨架永久停在 loading（store 事件流侧
+ * discardStaleRunEvents 的对称机制）。
+ */
+function discardStaleLoad(key: string): void {
+  const entry = runDagCache.get(key)
+  if (entry !== undefined && entry.status === 'loading') runDagCache.delete(key)
+}
+
+async function loadDag(sessionId: string, runId: string): Promise<void> {
+  const key = runDagCacheKey(sessionId, runId)
+  try {
+    const reply = await sessionApi.getWorkflowDag(sessionId, runId)
+    if (!runTabStillOpen(sessionId, runId)) {
+      discardStaleLoad(key)
+      return
+    }
+    if ('dag' in reply) {
+      // workflow2 reply 的附加骨架字段经形状守卫窄化（unknown → VizSkeleton，禁 as）。
+      const raw: unknown = reply
+      const rawSkeleton = (raw as { skeleton?: unknown }).skeleton
+      runDagCache.set(key, { status: 'ready', skeleton: isVizSkeleton(rawSkeleton) ? rawSkeleton : null, error: null })
+    } else {
+      runDagCache.set(key, { status: 'error', skeleton: null, error: { code: reply.code, message: reply.message } })
+    }
+  } catch (e) {
+    if (!runTabStillOpen(sessionId, runId)) {
+      discardStaleLoad(key)
+      return
+    }
+    const msg = e instanceof Error ? e.message : String(e)
+    runDagCache.set(key, { status: 'error', skeleton: null, error: { code: 'channel', message: msg } })
+  }
+}
+
+// workspace 归属会话变化（关浮层清空 sessionId 归 '' / 跨会话入口重建换新 sid）→ 缓存
+// 清空：浮层生命周期与缓存生命周期对齐（F2 关闭卸载清空；F27 关闭后不保留 tab 集），
+// 无条目残留增长面。flush sync：清空锚在「归属变化」时刻而非渲染 tick，防同 tick 内
+// 旧条目被读作命中（状态级不变量，无渲染顺序依赖）。
 watch(
-  () => getOverlayControlState().isOpen,
-  (open) => {
-    if (!open) overlayTab.value = 'runs'
+  () => getWorkspaceState().sessionId,
+  () => {
+    runDagCache.clear()
   },
   { flush: 'sync' },
 )
@@ -131,92 +160,47 @@ function findRun(sessionId: string, nameOrRunId: string, slug?: string): Workflo
   return byName.length > 0 ? byName[byName.length - 1] : undefined
 }
 
-// ── 开关 + DAG 拉取 ──────────────────────────────────────────────────────────
+// ── 入口（委托 core openOverlayWorkspace——先写 workspace 目标 tab 再开层）────────────
 
-/** 打开 overlay（入口改向与编程打开的唯一入口）：换内容当前 run + tab 归位 runs + 重置 DAG 态 + 拉取。 */
+/** 打开工作流实例 tab（入口改向与编程打开的唯一入口）：core 写 workspace run 实例 tab
+ *  （已存在则激活，跨会话重建 workspace）+ 开 workspace 浮层；骨架经 loadRunDag 幂等
+ *  触发（实例页容器挂载同样触发，双入口去重收敛在本单点；缓存命中即显示）。 */
 export function openWorkflowVizOverlay(sessionId: string, runId: string): void {
   if (!sessionId || !runId) return
-  openOverlay({ kind: 'workflow', payload: { sessionId, runId } })
-  overlayTab.value = 'runs'
-  overlayDagError.value = null
-  overlaySkeleton.value = null
-  void loadDag(sessionId, runId)
+  openOverlayWorkspace(sessionId, { kind: 'workflow', runId })
+  loadRunDag(sessionId, runId)
 }
 
-/**
- * 打开浮层定时任务 tab（scheduler 直达入口）：core 换内容 scheduler kind + tab 置 scheduler。
- * 换入的会话可能无 run 数据（shell 侧「运行」tab 按 run 缺省禁用）。
- */
+/** 打开浮层定时任务 L1（scheduler 直达入口）：core 写 workspace（L1=scheduler，固定
+ *  「任务列表」tab）+ 开 workspace 浮层。换入的会话可无 run 数据（列表页形态，空数据可开）。 */
 export function openSchedulerTab(sessionId: string): void {
   if (!sessionId) return
-  openSchedulerOverlay(sessionId)
-  overlayTab.value = 'scheduler'
+  openOverlayWorkspace(sessionId, { kind: 'scheduler' })
 }
 
 /**
- * 打开浮层问题解决画布 tab（canvas 直达入口，problem-solve-canvas §3.1(3)，对齐
- * openSchedulerTab 先例）：core 换内容 canvas kind + tab 置 canvas。画布按归属会话隔离
- * （session-store-layout-inversion D4）：载荷带归属 sessionId（对齐 workflow/scheduler
- * 载荷形态）——消费方 = 托盘列表行点击（u-tray-entry 接线）与创建后自动唤起
- * （use-canvas-sync，仅归属会话唤起）。
+ * 打开浮层画布详情 tab（canvas 直达入口，problem-solve-canvas §3.1(3)）：core 写
+ * workspace（L1=canvas，画布详情 tab，已存在则激活/不存在新建——两参幂等）+ 开浮层。
+ * 画布按归属会话隔离（session-store-layout-inversion D4）：消费方 = 托盘列表行点击
+ * （u-tray-entry 接线）与创建后自动唤起（use-canvas-sync，仅归属会话唤起）。
  */
 export function openCanvasTab(canvasId: string, sessionId: string): void {
   if (!canvasId || !sessionId) return
-  openCanvasOverlay(canvasId, sessionId)
-  overlayTab.value = 'canvas'
+  openOverlayWorkspace(sessionId, { kind: 'canvas', canvasId })
 }
 
-/** tab 切换（壳 tab 条点击接线）：只写 renderer tab 展示维度，不改 core 开合态/内容。 */
-export function setOverlayTab(tab: OverlayTab): void {
-  overlayTab.value = tab
-}
-
-/** 关闭 overlay（三通道统一出口）：仅切标志——缓存清理由 store 生命周期承担（D11②）。 */
+/** 关闭 overlay（三通道统一出口）：core closeOverlay 同步清空 workspace（关闭卸载清空
+ *  ——tab 集/per-run 状态/DAG 缓存（归属 watch）一并归零）。 */
 export function closeWorkflowVizOverlay(): void {
   closeOverlay()
 }
 
 /** session 删除编排（SessionCleanupHooks.closeWorkflowOverlay）：删除的是浮层当前内容的
- *  归属 session 时关（级联判据统一 = payload.sessionId，kind 不参与——workflow/scheduler/
- *  canvas/browser/plugin 五类内容同判据，容器扩展点统一 §6.8/§11.1-2；编排入口收敛至
- *  core closeOverlayForSession，本函数保留既有 hook 名）。 */
+ *  归属 session 时关（级联判据归 core closeOverlayForSession：workspace 按
+ *  workspace.sessionId，browser/plugin 按 payload.sessionId——编排入口收敛至 core，
+ *  本函数保留既有 hook 名）。 */
 export function closeWorkflowVizOverlayForSession(sessionId: string): void {
   closeOverlayForSession(sessionId)
-}
-
-/**
- * DAG 拉取执行体。错误二分归一（overlay/types.ts WorkflowVizDagLoadError）：
- * 结构化领域回执 code 透传（legacy_format_unsupported/no_script_source/record_not_found/
- * path_rejected）；RPC 通道错误（reject）归一为 'channel'。在途丢弃：settle 时活跃组合已切走/关闭 → 丢弃
- * 写入（对齐 workflowStore D11①；本模块关闭不清骨架态，重开同 run 会被 open 的重置覆盖）。
- */
-async function loadDag(sessionId: string, runId: string): Promise<void> {
-  try {
-    const reply = await sessionApi.getWorkflowDag(sessionId, runId)
-    if (!isActive(sessionId, runId)) return
-    if ('dag' in reply) {
-      overlayDagError.value = null
-      // workflow2 reply 的附加骨架字段经形状守卫窄化（unknown → VizSkeleton，禁 as）。
-      const raw: unknown = reply
-      const rawSkeleton = (raw as { skeleton?: unknown }).skeleton
-      overlaySkeleton.value = isVizSkeleton(rawSkeleton) ? rawSkeleton : null
-    } else {
-      overlayDagError.value = { code: reply.code, message: reply.message }
-      overlaySkeleton.value = null
-    }
-  } catch (e) {
-    if (!isActive(sessionId, runId)) return
-    const msg = e instanceof Error ? e.message : String(e)
-    overlayDagError.value = { code: 'channel', message: msg }
-    overlaySkeleton.value = null
-  }
-}
-
-/** 在途丢弃判据（当前活跃组合 = 本拉取的组合）。 */
-function isActive(sessionId: string, runId: string): boolean {
-  const cur = getOverlayControlState().current
-  return cur !== null && cur.kind === 'workflow'
-    && cur.payload.sessionId === sessionId && cur.payload.runId === runId
 }
 
 // ── core 桥接装配（模块顶层，bindDrawerSessionId 同款先例）────────────────────
@@ -252,25 +236,3 @@ bindWorkflowOverlayOpener((nameOrRunId, slug, sessionId) => {
 })
 
 bindWorkflowRunLookup((sessionId, scriptName, slug) => findRun(sessionId, scriptName, slug))
-
-// ── 展示工具（自 WorkflowVizOverlay.vue 拆出——max-lines 上限；纯映射零组件态）──
-
-export function segmentIconComponent(seg: OverlayTabSegment): LucideIcon {
-  return contributionIconComponent({ pluginId: HOST_PLUGIN_ID, contributionId: seg.value, icon: seg.icon })
-}
-
-/** ms → 耗时（无小时档口径；换算单点在 lib/duration-format）。 */
-export function formatDuration(ms: number): string {
-  return formatCompactDuration(Math.floor(ms / MS_PER_SECOND), { hours: false })
-}
-
-/** 实例行 dot 状态色（四态 + 未知档空）。 */
-export function callDotClass(status: WorkflowAgentCall['status']): string {
-  switch (status) {
-    case 'done': return 'bg-success'
-    case 'failed': return 'bg-danger'
-    case 'running': return 'bg-accent'
-    case 'pending': return 'bg-neutral-dim opacity-40'
-    default: return ''
-  }
-}

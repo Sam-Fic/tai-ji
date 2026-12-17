@@ -5,7 +5,7 @@ import { createPinia } from 'pinia'
 import i18n from './i18n'
 import App from './App.vue'
 import { provideDevMode, setImageCacheWritePort } from '@taiji/core'
-import { getOverlayControlState } from '@taiji/core/domain/overlay'
+import { getOverlayControlState, getWorkspaceState } from '@taiji/core/domain/overlay'
 import { resolvePlatform } from './platform/resolve-platform'
 import { initExtensionHostBridge, getExtensionBus } from './composables/shell/useExtensionHostBridge'
 import { initPermissionRequest } from './composables/shell/usePermissionRequest'
@@ -13,7 +13,7 @@ import { installRendererErrorReporting } from './boot/error-reporter'
 import { installResizeObserverProbe } from './boot/resize-observer-probe'
 import { installHiddenAnimationPause } from './boot/hidden-animation-pause'
 import { installHeapObserver } from './boot/heap-observer'
-import { registerCanvasOverlayBridge } from './composables/use-canvas-sync'
+import { deriveCanvasOverlaySnapshot, registerCanvasOverlayBridge } from './composables/use-canvas-sync'
 import { openCanvasTab } from './components/panel/workflow-viz/overlay/workflow-viz-overlay'
 import { getImageCacheWritePort } from './lib/ipc'
 import { registerVidOwnerResolver } from '@taiji/shared'
@@ -40,21 +40,16 @@ resolvePlatform()
 // web/mock 无 port → core 缺省 no-op（组件降级形态）。
 setImageCacheWritePort(getImageCacheWritePort())
 
-// canvas 自动唤起桥装配（problem-solve-canvas §3.1(3)，u-canvas-store）：store/sync 不
-// import overlay 模块，唤起动作与开合态读取经本注入缝接线——openCanvasTab（core 换内容
-// + renderer tab 置位的直达入口）注入唤起通道，快照读 core 开合态单例（reactive 源，
-// use-canvas-sync 的关闭打标 watch 依赖随读取建立）。
+// canvas 自动唤起桥装配（problem-solve-canvas §3.1(3)，u-canvas-store；overlay 重构后
+// 快照读 workspace）：store/sync 不读 overlay 模块，唤起动作与开合态读取经本注入缝接线
+// ——openCanvasTab（core openOverlayWorkspace 委托入口）注入唤起通道；快照映射
+// deriveCanvasOverlaySnapshot 读 core 开合态单例 + workspace 单例（reactive 源——
+// use-canvas-sync 的关闭打标 watch 依赖随读取建立）：isOpen=current.kind==='workspace'
+// 时映射 workspace.l1，canvasId = 激活画布 tab，sessionId = workspace.sessionId；
+// 非 workspace 保持 current.kind。
 registerCanvasOverlayBridge({
   openCanvas: openCanvasTab,
-  snapshot: () => {
-    const s = getOverlayControlState()
-    return {
-      isOpen: s.isOpen,
-      kind: s.current?.kind ?? null,
-      canvasId: s.current?.kind === 'canvas' ? s.current.payload.canvasId : null,
-      sessionId: s.current?.kind === 'canvas' ? s.current.payload.sessionId : null,
-    }
-  },
+  snapshot: () => deriveCanvasOverlaySnapshot(getOverlayControlState(), getWorkspaceState()),
 })
 
 const app = createApp(App)

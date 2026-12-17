@@ -390,7 +390,7 @@ export interface MemoizedGanttSegments {
 /**
  * [W6] Gantt 分段派生记忆化工厂（frontend-incremental-impl Stage 3）。
  *
- * workflow-viz 多个 tab（WorkflowTabContent / PhaseTabContent）各自全量跑
+ * workflow-viz 多个消费面（事件流 / 时间线明细）各自全量跑
  * deriveWorkflowGanttSegments（N_wf_events ≈ 200–2000）：事件流数组未被替换而 computed
  * 因其它依赖重算时（nowMs tick / 子页切换），同引用重跑属纯浪费。本工厂闭包持
  * lastEvents/lastResult（调用方实例独占，非模块级可变量——packages/renderer/src 下模块级

@@ -28,17 +28,32 @@
  *    写入点；换内容不打标，设计只认「主动关闭」）。
  * 4. 视图透出：返回本实例会话的 canvas store 视图（stores/canvas.ts useCanvasStore）。
  *
- * overlay 解耦（任务书声明）：本模块与 store 均不 import overlay 模块（core/domain/overlay
- * 与 renderer workflow-viz-overlay）。唤起动作与开合态读取经
- * registerCanvasOverlayBridge 注入（plan-store registerPlanReviewColdSink 注入缝先例）：
- * 生产装配点 = renderer main.ts（openCanvasTab + core 开合态快照）；测试注册 mock 桥。
- * 桥未装配 = 唤起通道缺失（fail-safe 不抢屏，数据链路不受影响）。
+ * overlay 桥（装配缝）：唤起动作与开合态快照读取经 registerCanvasOverlayBridge 注入
+ * （plan-store registerPlanReviewColdSink 注入缝先例）：生产装配点 = renderer main.ts
+ * （openCanvasTab + deriveCanvasOverlaySnapshot 快照映射——workspace 重构后快照读
+ * core workspace：isOpen 按 current.kind==='workspace' 映射 L1，canvasId = 激活画布
+ * tab）；测试注册 mock 桥。桥未装配 = 唤起通道缺失（fail-safe 不抢屏，数据链路不受
+ * 影响）。
+ * 关闭打标（overlay 重构「画布挂点」节 closedByUser 收敛）：关单画布 tab 走本模块
+ * 暴露的 renderer 包装 closeCanvasTab（core workspace closeCanvasTab 转移 headless 不
+ * import store——打标动作归本包装；仅 tab 真实存在时打标）；关整层仍由本模块关闭
+ * watch 对激活画布打标。仅用户关闭路径打标：切会话（浮层不关/跨会话重建非关态）
+ * 不触发 watch；删会话级联的关闭路径打标目标分区已删（writablePartition 拦截）结构性
+ * no-op。core overlay 的 import 仅限本包装与快照映射两个装配缝（运行时数据链路——
+ * 唤起判定/打标 watch——仍不经 overlay 模块，走注入桥）。
  *
  * 必须在组件 setup 内调用（onScopeDispose 挂订阅生命周期）。
  */
 import { watch, onScopeDispose, effectScope, type EffectScope, type Ref } from 'vue'
 import { onCrossSession } from '@taiji/core/transport/api'
 import type { ServerMessageMap } from '@taiji/shared'
+import {
+  activeCanvasIdOf,
+  closeCanvasTab as closeWorkspaceCanvasTab,
+  getWorkspaceState,
+  isCanvasDetailTab,
+} from '@taiji/core/domain/overlay'
+import type { OverlayControlState, OverlayWorkspaceState } from '@taiji/core/domain/overlay'
 import {
   isCanvasClosedByUser,
   markCanvasClosedByUser,
@@ -63,6 +78,54 @@ let bridge: CanvasOverlayBridge | null = null
 /** 注册 overlay 桥（main 装配处一次；重复注册覆盖——后注册者持当前装配）。传 null 解绑（测试复位用）。 */
 export function registerCanvasOverlayBridge(next: CanvasOverlayBridge | null): void {
   bridge = next
+}
+
+/**
+ * 画布桥快照映射（overlay 重构「消费者替代落点/画布挂点」节契约；纯函数，main.ts
+ * 装配处注入 bridge.snapshot 消费）。映射规则：
+ * - workspace 内容（三类视角单一壳）：isOpen=true，kind 映射 workspace.l1，canvasId =
+ *   激活画布详情 tab（activeCanvasIdOf core 单源派生；L1 非 canvas 或激活固定列表 tab
+ *   均 null），sessionId = workspace.sessionId；
+ * - 非 workspace 内容（browser/plugin/legacy 只读兼容）：保持 current.kind 透传，isOpen
+ *   为真（任何内容开着都是「有 overlay 打开」——shouldAutoOpenCanvas 边界③不抢焦点、
+ *   打标 watch 的换内容不打标判据都依赖该真值；若按「isOpen=kind==='workspace'"字面
+ *   映射，browser/plugin 打开时快照呈关态，画布会误唤起/换内容误打标）；
+ * - 关闭态：isOpen=false + 全 null（closeOverlay 复位不变量）。
+ */
+export function deriveCanvasOverlaySnapshot(
+  control: OverlayControlState,
+  workspace: OverlayWorkspaceState,
+): CanvasOverlaySnapshot {
+  const cur = control.isOpen ? control.current : null
+  if (cur === null) return { isOpen: false, kind: null, canvasId: null, sessionId: null }
+  if (cur.kind === 'workspace') {
+    return {
+      isOpen: true,
+      kind: workspace.l1,
+      canvasId: activeCanvasIdOf(workspace),
+      sessionId: workspace.sessionId,
+    }
+  }
+  return {
+    isOpen: true,
+    kind: cur.kind,
+    canvasId: cur.kind === 'canvas' ? cur.payload.canvasId : null,
+    sessionId: cur.kind === 'canvas' ? cur.payload.sessionId : null,
+  }
+}
+
+/**
+ * 关单画布 tab 的 renderer 包装（overlay 重构 closedByUser 收敛——api.md「画布挂点」节）：
+ * core workspace closeCanvasTab 转移（headless 不 import store）+ 用户关闭打标
+ * （markCanvasClosedByUser 落 workspace 归属会话分区）。仅该画布 tab 真实存在时打标
+ * （幂等 no-op 不误标）；仅用户关闭路径打标——切会话（浮层不关）不经过本函数，删会话
+ * 级联关层走 closeOverlayForSession 不经过本函数（其打标目标分区已删，结构性 no-op）。
+ */
+export function closeCanvasTab(canvasId: string): void {
+  const ws = getWorkspaceState()
+  const tabOpen = ws.l2.canvas.tabs.some((tab) => isCanvasDetailTab(tab) && tab.canvasId === canvasId)
+  closeWorkspaceCanvasTab(canvasId)
+  if (tabOpen && ws.sessionId !== '') markCanvasClosedByUser(ws.sessionId, canvasId)
 }
 
 type CanvasUpdatedListener = (instanceSid: string, payload: ServerMessageMap['canvas.updated']) => void

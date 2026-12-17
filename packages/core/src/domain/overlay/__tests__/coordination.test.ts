@@ -13,18 +13,23 @@ import {
   openCanvasOverlay,
   openSchedulerOverlay,
   openOverlay,
+  openOverlayWorkspace,
   openOverlayContent,
   closeOverlayForSession,
   closeBrowserOverlayForSession,
-  closeCanvasOverlayForSession,
   closeOverlay,
   _resetOverlayForTest,
 } from '../coordination'
 import { getOverlayControlState, useOverlayControl } from '../state'
 import { type OverlayContent } from '../types'
-// AC10 跨域铁律：drawer 域经公开 barrel 消费（与 overlay/coordination.ts 生产 import 同路径）
-// ——D2 workflow 参数化分支的注入桥断言
-import { bindWorkflowOverlayOpener } from '../../drawer'
+import {
+  getWorkspaceState,
+  canvasTabKey,
+  runTabKey,
+  WORKFLOW_LIST_TAB_KEY,
+  SCHEDULER_LIST_TAB_KEY,
+  CANVAS_LIST_TAB_KEY,
+} from '../workspace'
 
 beforeEach(() => {
   _resetOverlayForTest()
@@ -60,70 +65,79 @@ describe("coordination", () => {
     })
   })
 
-  describe('openSchedulerOverlay（scheduler 整合浮层一级 tab，2026-10-06：插件树持续推送，浮层直取）', () => {
-    it('开浮层：isOpen=true + current=scheduler 载荷（所属会话）', () => {
+  describe('openSchedulerOverlay（[兼容入口] 委托 openOverlayWorkspace：L1=scheduler，固定任务列表 tab）', () => {
+    it('开浮层：isOpen=true + current=workspace 载荷（所属会话）+ L1=scheduler', () => {
       openSchedulerOverlay('sess-a')
       const state = getOverlayControlState()
       expect(state.isOpen).toBe(true)
-      expect(state.current).toEqual({ kind: 'scheduler', payload: { sessionId: 'sess-a' } })
+      expect(state.current).toEqual({ kind: 'workspace', payload: { sessionId: 'sess-a' } })
+      expect(getWorkspaceState().l1).toBe('scheduler')
+      expect(getWorkspaceState().l2.scheduler.activeKey).toBe(SCHEDULER_LIST_TAB_KEY)
     })
 
-    it('已开态（workflow 内容）再开 = 单例换内容（isOpen 保持开、载荷替换为 scheduler）', () => {
+    it('已开态（legacy workflow 载荷）再开 = 单例换内容（isOpen 保持开、载荷替换为 workspace）', () => {
       openOverlay({ kind: 'workflow', payload: { sessionId: 'sess-a', runId: 'wf-1' } })
       openSchedulerOverlay('sess-a')
       const state = getOverlayControlState()
       expect(state.isOpen).toBe(true)
-      expect(state.current).toEqual({ kind: 'scheduler', payload: { sessionId: 'sess-a' } })
+      expect(state.current).toEqual({ kind: 'workspace', payload: { sessionId: 'sess-a' } })
     })
 
     it('sessionId 空白 → no-op（原态保持；无效内容不进浮层）', () => {
       openSchedulerOverlay('sess-a')
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
       openSchedulerOverlay('   ')
-      expect(getOverlayControlState().current).toEqual({ kind: 'scheduler', payload: { sessionId: 'sess-a' } })
+      expect(getOverlayControlState().current).toEqual({ kind: 'workspace', payload: { sessionId: 'sess-a' } })
     })
 
-    it('关浮层复位不变量对 scheduler 内容同构：closeOverlay 后 isOpen=false + current=null（S5 反向锚：browser 级联不关 scheduler 内容）', () => {
+    it('关浮层复位不变量对 workspace 内容同构：closeOverlay 后 isOpen=false + current=null（S5 反向锚：browser 级联不关 workspace 内容）', () => {
       openSchedulerOverlay('sess-a')
       closeBrowserOverlayForSession('sess-a')
       expect(getOverlayControlState().isOpen).toBe(true)
-      expect(getOverlayControlState().current?.kind).toBe('scheduler')
+      expect(getOverlayControlState().current?.kind).toBe('workspace')
       closeOverlay()
       expect(getOverlayControlState().isOpen).toBe(false)
       expect(getOverlayControlState().current).toBeNull()
     })
   })
 
-  describe('openCanvasOverlay（canvas 画布 tab，problem-solve-canvas §3.1(3)：scheduler 双入口先例平移；D4 归属会话隔离）', () => {
-    it('kind 直达打开：isOpen=true + current=canvas 载荷（canvasId + 归属 sessionId）', () => {
+  describe('openCanvasOverlay（[兼容入口] 委托 openOverlayWorkspace：画布详情 tab 写 workspace；D4 归属会话隔离）', () => {
+    it('kind 直达打开：isOpen=true + current=workspace 载荷 + 画布详情 tab 激活', () => {
       openCanvasOverlay('cvs-1', 'sess-a')
       const state = getOverlayControlState()
       expect(state.isOpen).toBe(true)
-      expect(state.current).toEqual({ kind: 'canvas', payload: { canvasId: 'cvs-1', sessionId: 'sess-a' } })
+      expect(state.current).toEqual({ kind: 'workspace', payload: { sessionId: 'sess-a' } })
+      expect(getWorkspaceState().l1).toBe('canvas')
+      expect(getWorkspaceState().l2.canvas.activeKey).toBe(canvasTabKey('cvs-1'))
     })
 
-    it('已开态（scheduler 内容）再开 = 单例换内容（isOpen 保持开、载荷替换为 canvas）', () => {
+    it('已开态（scheduler 内容）再开 = 单例换内容（isOpen 保持开、载荷同为 workspace 同会话）', () => {
       openSchedulerOverlay('sess-a')
       openCanvasOverlay('cvs-1', 'sess-a')
       const state = getOverlayControlState()
       expect(state.isOpen).toBe(true)
-      expect(state.current).toEqual({ kind: 'canvas', payload: { canvasId: 'cvs-1', sessionId: 'sess-a' } })
+      expect(state.current).toEqual({ kind: 'workspace', payload: { sessionId: 'sess-a' } })
+      expect(getWorkspaceState().l2.canvas.activeKey).toBe(canvasTabKey('cvs-1'))
     })
 
     it('canvasId / sessionId 空白 → no-op（原态保持；无效内容不进浮层）', () => {
       openCanvasOverlay('cvs-1', 'sess-a')
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
       openCanvasOverlay('   ', 'sess-a')
       openCanvasOverlay('cvs-1', '')
-      expect(getOverlayControlState().current).toEqual({ kind: 'canvas', payload: { canvasId: 'cvs-1', sessionId: 'sess-a' } })
+      expect(getOverlayControlState().current).toEqual({ kind: 'workspace', payload: { sessionId: 'sess-a' } })
+      expect(getWorkspaceState().l2.canvas.tabs.map((t) => t.key)).toEqual([CANVAS_LIST_TAB_KEY, canvasTabKey('cvs-1')])
     })
 
-    it('会话删除级联（D4）：删归属会话 → 关 canvas 内容浮层；删其他会话不关', () => {
+    it('会话删除级联（D4）：删归属会话 → 关 workspace 浮层（统一判据 workspace.sessionId）；删其他会话不关；关浮层同步清空 workspace', () => {
       openCanvasOverlay('cvs-1', 'sess-a')
-      closeCanvasOverlayForSession('sess-b')
+      closeOverlayForSession('sess-b')
       expect(getOverlayControlState().isOpen).toBe(true)
-      expect(getOverlayControlState().current?.kind).toBe('canvas')
-      closeCanvasOverlayForSession('sess-a')
+      expect(getOverlayControlState().current?.kind).toBe('workspace')
+      closeOverlayForSession('sess-a')
       expect(getOverlayControlState().isOpen).toBe(false)
       expect(getOverlayControlState().current).toBeNull()
+      expect(getWorkspaceState().sessionId).toBe('')
     })
   })
 
@@ -262,13 +276,73 @@ describe("state", () => {
   })
 });
 
-// ======== 容器扩展点统一：openOverlayContent / closeOverlayForSession 协调函数 ========
+// ======== 容器扩展点统一：openOverlayContent / closeOverlayForSession / openOverlayWorkspace 协调函数 ========
+describe('openOverlayWorkspace（overlay 重构统一入口：先写 workspace 目标 tab 再开层）', () => {
+  it('首次调用：写 workspace（sessionId + 目标 tab）→ openOverlay workspace 载荷（顺序契约：开合置位时 workspace 已就位）', () => {
+    openOverlayWorkspace('sess-a', { kind: 'workflow', runId: 'run-1' })
+    expect(getOverlayControlState().isOpen).toBe(true)
+    expect(getOverlayControlState().current).toEqual({ kind: 'workspace', payload: { sessionId: 'sess-a' } })
+    const ws = getWorkspaceState()
+    expect(ws.sessionId).toBe('sess-a')
+    expect(ws.l1).toBe('workflow')
+    expect(ws.l2.workflow.activeKey).toBe(runTabKey('run-1'))
+  })
+
+  it('scheduler target：切 L1=scheduler（固定任务列表 tab，无新建 tab）', () => {
+    openOverlayWorkspace('sess-a', { kind: 'scheduler' })
+    expect(getWorkspaceState().l1).toBe('scheduler')
+    expect(getWorkspaceState().l2.scheduler.activeKey).toBe(SCHEDULER_LIST_TAB_KEY)
+  })
+
+  it('canvas target 带 title：新建画布详情 tab 并激活；缺 title 短 id 占位', () => {
+    openOverlayWorkspace('sess-a', { kind: 'canvas', canvasId: 'cvs-1', title: '画布甲' })
+    expect(getWorkspaceState().l1).toBe('canvas')
+    expect(getWorkspaceState().l2.canvas.activeKey).toBe(canvasTabKey('cvs-1'))
+    openOverlayWorkspace('sess-a', { kind: 'canvas', canvasId: 'cvs-2' })
+    const placed = getWorkspaceState().l2.canvas.tabs.find((t) => 'canvasId' in t && t.canvasId === 'cvs-2')
+    expect(placed !== undefined && 'title' in placed ? placed.title : '').toBe('cvs-2')
+  })
+
+  it('已开态同会话调用：写目标 tab + isOpen 保持开（单例换内容不闪断；L2 各段独立记忆）', () => {
+    openOverlayWorkspace('sess-a', { kind: 'scheduler' })
+    openOverlayWorkspace('sess-a', { kind: 'workflow', runId: 'run-2' })
+    expect(getOverlayControlState().isOpen).toBe(true)
+    expect(getWorkspaceState().sessionId).toBe('sess-a')
+    expect(getWorkspaceState().l1).toBe('workflow')
+    // 切走 scheduler 再切回保留：L2 段 activeKey 独立记忆由 switchL1/switchL2 承载，
+    // 此处只锚同会话重建不发生（旧段未被 reset）
+    expect(getWorkspaceState().l2.scheduler.activeKey).toBe(SCHEDULER_LIST_TAB_KEY)
+  })
+
+  it('跨会话入口：sessionId 变化 → 重建 workspace（旧 tab 集丢弃；closedByUser 打标归 renderer，core 不打标）', () => {
+    openOverlayWorkspace('sess-a', { kind: 'workflow', runId: 'run-1' })
+    openOverlayWorkspace('sess-b', { kind: 'scheduler' })
+    const ws = getWorkspaceState()
+    expect(ws.sessionId).toBe('sess-b')
+    expect(ws.l2.workflow.tabs.map((t) => t.key)).toEqual([WORKFLOW_LIST_TAB_KEY])
+    expect(ws.l1).toBe('scheduler')
+    expect(getOverlayControlState().current).toEqual({ kind: 'workspace', payload: { sessionId: 'sess-b' } })
+  })
+
+  it('sessionId 空白 / workflow 缺 runId / canvas 缺 canvasId → warn + no-op（浮层与 workspace 均不变）', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    openOverlayWorkspace('sess-a', { kind: 'scheduler' })
+    const before = getOverlayControlState().current
+    openOverlayWorkspace('   ', { kind: 'scheduler' })
+    openOverlayWorkspace('sess-a', { kind: 'workflow', runId: '  ' })
+    openOverlayWorkspace('sess-a', { kind: 'canvas', canvasId: '' })
+    expect(getOverlayControlState().current).toBe(before)
+    expect(warn).toHaveBeenCalledTimes(3)
+  })
+})
+
 describe('openOverlayContent（容器扩展点统一 §6.4 浮层落点：contentId 全局寻址）', () => {
-  it('内置 kind scheduler：走既有 payload 组装（openSchedulerOverlay 同载荷——归属会话）', () => {
+  it('内置 kind scheduler：走 openOverlayWorkspace（workspace 载荷 + L1=scheduler）', () => {
     openOverlayContent('scheduler', 'sess-a')
     const state = getOverlayControlState()
     expect(state.isOpen).toBe(true)
-    expect(state.current).toEqual({ kind: 'scheduler', payload: { sessionId: 'sess-a' } })
+    expect(state.current).toEqual({ kind: 'workspace', payload: { sessionId: 'sess-a' } })
+    expect(getWorkspaceState().l1).toBe('scheduler')
   })
 
   it('内置 kind 需专属参数（browser/canvas）：warn + no-op（载荷需 url/canvasId，各有专属入口；workflow 凭 runId 出表见下条）', () => {
@@ -289,18 +363,13 @@ describe('openOverlayContent（容器扩展点统一 §6.4 浮层落点：conten
     expect(warn).toHaveBeenCalledTimes(1)
   })
 
-  it('内置 kind workflow 带 runId（D2 参数化通道）：经 bindWorkflowOverlayOpener 注入桥打开（opener 收到 runId + 归属会话，core 不直写载荷）', () => {
-    const opener = vi.fn<(nameOrRunId: string, slug?: string, sessionId?: string) => void>()
-    bindWorkflowOverlayOpener(opener)
-    try {
-      openOverlayContent('workflow', 'sess-a', { runId: 'run-1' })
-      expect(opener).toHaveBeenCalledTimes(1)
-      expect(opener).toHaveBeenCalledWith('run-1', undefined, 'sess-a')
-      // 桥未绑定时 core 侧无写入（renderer opener 承载 openWorkflowVizOverlay 同款编排）
-      expect(getOverlayControlState().isOpen).toBe(false)
-    } finally {
-      bindWorkflowOverlayOpener(null)
-    }
+  it('内置 kind workflow 带 runId（参数化通道）：直写 workspace 实例 tab（骨架由实例页挂载加载，不经注入桥）', () => {
+    openOverlayContent('workflow', 'sess-a', { runId: 'run-1' })
+    const state = getOverlayControlState()
+    expect(state.isOpen).toBe(true)
+    expect(state.current).toEqual({ kind: 'workspace', payload: { sessionId: 'sess-a' } })
+    expect(getWorkspaceState().l1).toBe('workflow')
+    expect(getWorkspaceState().l2.workflow.activeKey).toBe(runTabKey('run-1'))
   })
 
   it('插件声明 id：走 §6.8 插件载体 {kind:"plugin", payload:{contentId, sessionId}}（sessionId 宿主注入）', () => {
@@ -343,7 +412,7 @@ describe('closeOverlayForSession（容器扩展点统一 §6.8/§11.1-2：级联
     expect(state.current).toEqual({ kind: 'plugin', payload: { contentId: 'my-plugin.panel', sessionId: 'sess-a' } })
   })
 
-  it('判据 kind 无关：五类内容（browser/workflow/scheduler/canvas/plugin）归属会话被删一律关', () => {
+  it('判据 kind 无关：legacy 载荷（browser/workflow/scheduler/canvas/plugin）按 payload.sessionId、workspace 按 workspace.sessionId，归属会话被删一律关', () => {
     const cases = [
       { kind: 'browser', payload: { url: 'http://localhost:1420/', sessionId: 'sess-a' } },
       { kind: 'workflow', payload: { sessionId: 'sess-a', runId: 'wf-1' } },
@@ -358,14 +427,18 @@ describe('closeOverlayForSession（容器扩展点统一 §6.8/§11.1-2：级联
       expect(getOverlayControlState().isOpen, `kind=${content.kind} 归属会话删除应关浮层`).toBe(false)
       expect(getOverlayControlState().current, `kind=${content.kind} 关浮层应复位载荷`).toBeNull()
     }
+    // workspace 载荷：判据 = workspace.sessionId（openOverlayWorkspace 同参写入，payload 仅镜像）
+    _resetOverlayForTest()
+    openOverlayWorkspace('sess-a', { kind: 'scheduler' })
+    closeOverlayForSession('sess-a')
+    expect(getOverlayControlState().isOpen, 'workspace 归属会话删除应关浮层').toBe(false)
+    expect(getOverlayControlState().current).toBeNull()
   })
 
-  it('per-kind 级联函数保留（专属 hook 入口）：行为 = 统一判据的 kind 收窄子集', () => {
+  it('per-kind 级联函数保留（专属 hook 入口）：行为 = 统一判据的 kind 收窄子集（canvas 级联随 closeCanvasOverlayForSession 删除并入统一函数）', () => {
     openOverlayContent('my-plugin.panel', 'sess-a')
     // browser 专属 hook 对 plugin 内容不动作（kind 收窄——plugin 内容的级联走统一函数）
     closeBrowserOverlayForSession('sess-a')
-    expect(getOverlayControlState().isOpen).toBe(true)
-    closeCanvasOverlayForSession('sess-a')
     expect(getOverlayControlState().isOpen).toBe(true)
     closeOverlayForSession('sess-a')
     expect(getOverlayControlState().isOpen).toBe(false)

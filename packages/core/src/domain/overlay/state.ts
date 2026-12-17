@@ -14,6 +14,7 @@
 import { computed, reactive } from 'vue'
 import type { ComputedRef } from 'vue'
 import type { OverlayContent, OverlayControlState } from './types'
+import { resetWorkspace } from './workspace'
 
 /**
  * 浮层开合态（模块级单例，全局一份——§6.5 单例换内容）。
@@ -52,15 +53,19 @@ export function useOverlayControl(): {
  * ⚠️ 直接调用会绕过载荷校验。
  */
 export const overlayControl = {
-  /** 开/换内容：写 current + isOpen=true（单例换内容语义） */
+  /** 开/换内容：写 current + isOpen=true（单例换内容语义）。
+   *  workspace 内容的 tab 写入先于本调用（openOverlayWorkspace 先写 workspace 再 openOverlay）。 */
   open(content: OverlayContent): void {
     overlayState.current = content
     overlayState.isOpen = true
   },
-  /** 关浮层复位：isOpen=false 且 current 置 null（不变量，S5/S10 反向断言锚） */
+  /** 关浮层复位：isOpen=false 且 current 置 null（不变量，S5/S10 反向断言锚），
+   *  并同步清空 workspace（sessionId 归零——关浮层卸载清空，design.md F2；
+   *  stack-order Esc 直关 / BrowserOverlay 关闭等不经 closeOverlay 的通道同被本点覆盖） */
   close(): void {
     overlayState.isOpen = false
     overlayState.current = null
+    resetWorkspace('')
   },
 }
 
@@ -71,4 +76,5 @@ export const overlayControl = {
 export function _resetOverlayControlForTest(): void {
   overlayState.isOpen = false
   overlayState.current = null
+  resetWorkspace('')
 }

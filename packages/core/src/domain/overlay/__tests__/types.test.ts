@@ -19,12 +19,14 @@ import type {
 
 // ── 编译期断言（tsc 系执行）──
 
-// kind 词表五员（browser / workflow / scheduler / canvas 内置 + plugin 插件内容载体——
-// 容器扩展点统一 §6.8「内置 4 种 + 一种插件载体」开放形态；词表单源 = @taiji/shared
+// kind 词表六员（workspace 会话工作区——承载 workflow/scheduler/canvas 三类视角的两层 tab 壳 /
+// browser 内置 + plugin 插件内容载体——容器扩展点统一 §6.8「内置 + 插件载体」开放形态；
+// legacy workflow/scheduler/canvas 字面量保留只读兼容；词表单源 = @taiji/shared
 // OverlayContentKind，browser:overlay-state IPC 契约四方同批）
-const overlayKinds: OverlayKind[] = ['browser', 'workflow', 'scheduler', 'canvas', 'plugin']
+const overlayKinds: OverlayKind[] = ['workspace', 'browser', 'workflow', 'scheduler', 'canvas', 'plugin']
 
-// 判别联合：browser 载荷 url+sessionId（发起会话，URL 注入链）/ workflow 载荷 sessionId+runId（与迁移前 overlayCurrent 同构）/ scheduler 载荷 sessionId（定时任务面板 per-session 分区键）/ canvas 载荷 canvasId+sessionId（画布归属会话，D4 隔离）/ plugin 载荷 contentId+sessionId（§6.8 插件载体——sessionId 由宿主注入当前会话，级联判据唯一锚）
+// 判别联合：workspace 载荷 sessionId（工作区归属会话，overlay 重构现行写入面）/ browser 载荷 url+sessionId（发起会话，URL 注入链）/ workflow 载荷 sessionId+runId（[只读兼容]）/ scheduler 载荷 sessionId（[只读兼容]）/ canvas 载荷 canvasId+sessionId（[只读兼容]）/ plugin 载荷 contentId+sessionId（§6.8 插件载体——sessionId 由宿主注入当前会话，级联判据唯一锚）
+const workspaceContent: OverlayContent = { kind: 'workspace', payload: { sessionId: 'sess-1' } }
 const browserContent: OverlayContent = { kind: 'browser', payload: { url: 'http://127.0.0.1:5173/', sessionId: 'sess-1' } }
 const workflowContent: OverlayContent = { kind: 'workflow', payload: { sessionId: 'sess-1', runId: 'run-1' } }
 const schedulerContent: OverlayContent = { kind: 'scheduler', payload: { sessionId: 'sess-1' } }
@@ -48,8 +50,8 @@ type InvalidShieldsViewRejected = 'always' extends ShieldsViewMode ? false : tru
 const shieldsViewNegativeAnchor: InvalidShieldsViewRejected = true
 
 describe('overlay 开合态类型契约（§7.1 单例 kind/payload 换内容）', () => {
-  it('kind 词表五员 = browser / workflow / scheduler / canvas + plugin（§6.8 插件内容载体；四方词表同批）', () => {
-    expect(overlayKinds).toEqual(['browser', 'workflow', 'scheduler', 'canvas', 'plugin'])
+  it('kind 词表六员 = workspace / browser / legacy 三员只读兼容（workflow/scheduler/canvas） + plugin（§6.8 插件内容载体；四方词表同批）', () => {
+    expect(overlayKinds).toEqual(['workspace', 'browser', 'workflow', 'scheduler', 'canvas', 'plugin'])
   })
 
   it('关态 current 复位 null；开态持单例 current（用户可见：关浮层无残留内容、开新内容替换旧内容）', () => {
@@ -59,7 +61,8 @@ describe('overlay 开合态类型契约（§7.1 单例 kind/payload 换内容）
     expect(openState.current).toBe(workflowContent)
   })
 
-  it('payload 形状：browser=URL 注入链（url + 发起会话）/ workflow=与迁移前 overlayCurrent 同构（SSOT 迁移对账锚）/ scheduler=定时任务面板会话键 / canvas=画布 id + 归属会话（D4）/ plugin=声明 id + 宿主注入会话（§6.8，级联判据锚）', () => {
+  it('payload 形状：workspace=会话工作区归属键（overlay 重构现行写入面）/ browser=URL 注入链（url + 发起会话）/ legacy 三员只读兼容形状不变 / plugin=声明 id + 宿主注入会话（§6.8，级联判据锚）', () => {
+    expect(workspaceContent).toEqual({ kind: 'workspace', payload: { sessionId: 'sess-1' } })
     expect(browserContent).toEqual({ kind: 'browser', payload: { url: 'http://127.0.0.1:5173/', sessionId: 'sess-1' } })
     expect(workflowContent).toEqual({ kind: 'workflow', payload: { sessionId: 'sess-1', runId: 'run-1' } })
     expect(schedulerContent).toEqual({ kind: 'scheduler', payload: { sessionId: 'sess-1' } })

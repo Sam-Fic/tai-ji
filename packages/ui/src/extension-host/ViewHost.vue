@@ -70,6 +70,22 @@ onMounted(() => {
   }
   source?.refreshViewInScope?.(props.scope, props.viewId)
 })
+
+/**
+ * 壳层显式补拉入口（overlay 重构 scheduler 分支，ADR-0097 事件边沿拉同通道）：
+ * 挂载自举补拉仅在「placeholder 且分区缺失」时触发一次；容器切走再切回（卸载重挂）
+ * 之外的场景——分区已有旧内容但插件侧快照可能已变——无重拉通道，由消费壳经 ref
+ * 显式调用。幂等读，无节流（与 onMounted 自举补拉同口径）。
+ */
+defineExpose({
+  refreshView: () => {
+    if (props.scope.kind === 'session') {
+      source?.refreshView?.(props.scope.sessionId, props.viewId)
+      return
+    }
+    source?.refreshViewInScope?.(props.scope, props.viewId)
+  },
+})
 </script>
 
 <template>

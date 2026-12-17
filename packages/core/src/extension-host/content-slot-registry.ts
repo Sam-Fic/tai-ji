@@ -258,7 +258,8 @@ export interface OverlayRegistryEntryLike { // oe-exempt:20261025:framework:转�
  * 浮层内置项转换器：OVERLAY_REGISTRY 条目 → 内置内容类型视图（经 deriveOverlayContentTypes
  * 入参合并，不进注册表——内置浮层内容的开合/渲染由浮层壳显式分支承载，§6.8）。
  * kind = 条目 content（词表成员序与 OverlayContentKind 判别联合一致，registry 单测对账）；
- * openableWithoutData 按 §6.15：workflow（runs）显式 false，其余 true。
+ * openableWithoutData 全内置 true（overlay 重构：workflow 有列表页，空数据可开——原 §6.15
+ * 「runs 无数据禁用」随空态列表页退役）。
  *
  * [容器扩展点统一 §6.5/U10 层 4] runs（workflow kind）登记为宿主渲染项：
  * renderer = host + WorkflowVizDag——DAG 与甘特是坐标系 + 连线 + 手势需求、11 个原语
@@ -277,7 +278,9 @@ export function builtinOverlayTypeViews(entries: readonly OverlayRegistryEntryLi
     labelKey: entry.labelKey,
     icon: entry.icon,
     scope: 'session',
-    openableWithoutData: entry.content !== 'workflow',
+    // overlay 重构：全内置段皆可空数据进入（workflow 有列表页）——hasData 端口不再被内置段消费，
+    // 形状保留供插件声明 openableWithoutData=false 的可选禁用语义
+    openableWithoutData: true,
     emptyTextKey: entry.emptyTextKey,
     emptyHintKey: entry.emptyHintKey,
     // §6.5 宿主渲染项登记：仅 workflow（runs）——DAG/甘特保留宿主（原语不足，§6.5）
@@ -664,8 +667,8 @@ export class ContentSlotRegistry {
   /**
    * 浮层内容类型表（§6.1：内置 4 kind ∪ 声明项；§6.8 内容类型注册表形态）。
    * 内置侧 = builtinViews 入参（装配方经 builtinOverlayTypeViews 从 OVERLAY_REGISTRY 转换，
-   * 结构类型入参不产生 domain 依赖边）；openableWithoutData 按 §6.15：workflow（runs）显式
-   * false（保持既有禁用规则），其余内置 true。声明侧 renderer 透传（contentId = 声明 id）。
+   * 结构类型入参不产生 domain 依赖边）；openableWithoutData 内置侧全 true（overlay 重构：
+   * workflow 有列表页，空数据可开），声明侧 renderer 透传（contentId = 声明 id）。
    */
   deriveOverlayContentTypes(builtinViews: readonly OverlayContentTypeView[] = []): OverlayContentTypeView[] {
     const externalViews: OverlayContentTypeView[] = this.availableByPlacement('overlay.content').map((d) => ({

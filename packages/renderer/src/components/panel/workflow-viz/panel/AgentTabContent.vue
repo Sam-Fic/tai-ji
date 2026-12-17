@@ -8,8 +8,9 @@
     态，vid 就绪后 watch 触发加载自愈。
   -->
   <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="wf-viz-agent-tab">
-    <!-- call trace 详情（元信息条） -->
-    <div class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 border-b border-hairline px-3 py-1.5 font-mono text-[length:var(--text-3xs)] text-neutral-dim" data-testid="wf-viz-agent-meta">
+    <!-- call trace 详情（元信息条；testid = agent-meta——overlay v2 右栏容器族登记锚，
+         原 wf-viz-agent-meta 随抽屉退役迁移至本名） -->
+    <div class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 border-b border-hairline px-3 py-1.5 font-mono text-[length:var(--text-3xs)] text-neutral-dim" data-testid="agent-meta">
       <span class="font-medium text-neutral-fg">{{ call.agent }}</span>
       <span v-if="call.phase">{{ call.phase }}</span>
       <span :data-status="view.status">{{ statusText }}</span>

@@ -30,9 +30,23 @@ import type { CanvasState, CanvasEventType, ServerMessage } from '@taiji/shared'
 import {
   registerCanvasOverlayBridge,
   useCanvasSync,
+  closeCanvasTab,
+  deriveCanvasOverlaySnapshot,
   _resetCanvasSyncForTest,
 } from './use-canvas-sync'
 import { _resetCanvasStoreForTest, isCanvasClosedByUser, type CanvasOverlaySnapshot } from '@/stores/canvas'
+import {
+  _resetOverlayForTest,
+  closeOverlay,
+  getOverlayControlState,
+  getWorkspaceState,
+  openBrowser,
+  openCanvasTab as openWorkspaceCanvasTab,
+  openOverlayWorkspace,
+  resetWorkspace,
+  switchL2,
+  CANVAS_LIST_TAB_KEY,
+} from '@taiji/core/domain/overlay'
 
 vi.mock('@taiji/core/transport/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@taiji/core/transport/api')>()
@@ -328,5 +342,95 @@ describe('useCanvasSync（订阅生命周期 refCount）', () => {
     broadcast('cvs-1', 'NodeModified')
     await flushPromises()
     expect(commandMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('deriveCanvasOverlaySnapshot（main 桥快照映射：workspace 口径）', () => {
+  beforeEach(() => {
+    _resetOverlayForTest()
+  })
+
+  it('workspace + L1=canvas 激活画布 tab → isOpen=true / kind=canvas / canvasId=激活 tab / sessionId=workspace 归属', () => {
+    openOverlayWorkspace(SID, { kind: 'canvas', canvasId: 'cvs-1' })
+    expect(deriveCanvasOverlaySnapshot(getOverlayControlState(), getWorkspaceState())).toEqual({
+      isOpen: true,
+      kind: 'canvas',
+      canvasId: 'cvs-1',
+      sessionId: SID,
+    })
+  })
+
+  it('workspace L1=workflow → kind=workflow、canvasId=null（不误报画布在场——边界③其它 L1 不抢焦点的数据）', () => {
+    openOverlayWorkspace(SID, { kind: 'workflow', runId: 'run-1' })
+    expect(deriveCanvasOverlaySnapshot(getOverlayControlState(), getWorkspaceState())).toEqual({
+      isOpen: true,
+      kind: 'workflow',
+      canvasId: null,
+      sessionId: SID,
+    })
+  })
+
+  it('workspace L1=canvas 激活固定列表 tab → canvasId=null（关层打标 watch 据此跳过——无激活画布不打标）', () => {
+    openOverlayWorkspace(SID, { kind: 'canvas', canvasId: 'cvs-1' })
+    switchL2(CANVAS_LIST_TAB_KEY)
+    expect(deriveCanvasOverlaySnapshot(getOverlayControlState(), getWorkspaceState())).toEqual({
+      isOpen: true,
+      kind: 'canvas',
+      canvasId: null,
+      sessionId: SID,
+    })
+  })
+
+  it('browser 内容打开 → isOpen=true / kind=browser / sessionId=null（非 workspace 保持 current.kind；边界③不抢焦点）', () => {
+    openBrowser('http://localhost:9', SID)
+    expect(deriveCanvasOverlaySnapshot(getOverlayControlState(), getWorkspaceState())).toEqual({
+      isOpen: true,
+      kind: 'browser',
+      canvasId: null,
+      sessionId: null,
+    })
+  })
+
+  it('关闭态 → isOpen=false + 全 null（closeOverlay 复位不变量；打标 watch 的 closed 转移判据）', () => {
+    openOverlayWorkspace(SID, { kind: 'canvas', canvasId: 'cvs-1' })
+    closeOverlay()
+    expect(deriveCanvasOverlaySnapshot(getOverlayControlState(), getWorkspaceState())).toEqual({
+      isOpen: false,
+      kind: null,
+      canvasId: null,
+      sessionId: null,
+    })
+  })
+})
+
+describe('closeCanvasTab（关单画布 tab 的 renderer 包装：core 转移 + 用户关闭打标）', () => {
+  beforeEach(() => {
+    _resetCanvasStoreForTest()
+    _resetOverlayForTest()
+  })
+
+  it('tab 真实存在 → workspace canvas tab 关闭 + 落 workspace 归属会话分区的关闭标记', () => {
+    resetWorkspace(SID)
+    openWorkspaceCanvasTab('cvs-1', '画布一')
+    closeCanvasTab('cvs-1')
+    // tab 关闭：段内只剩固定列表 tab（关闭回退规则归 core 转移）
+    expect(getWorkspaceState().l2.canvas.tabs).toHaveLength(1)
+    expect(getWorkspaceState().l2.canvas.tabs[0]?.key).toBe(CANVAS_LIST_TAB_KEY)
+    // 用户关闭打标：落 workspace 归属会话分区（唤起边界②同分区）
+    expect(isCanvasClosedByUser(SID, 'cvs-1')).toBe(true)
+  })
+
+  it('tab 不存在（幂等 no-op 路径）→ 不误打标', () => {
+    resetWorkspace(SID)
+    openWorkspaceCanvasTab('cvs-1')
+    closeCanvasTab('cvs-9')
+    expect(isCanvasClosedByUser(SID, 'cvs-9')).toBe(false)
+    expect(isCanvasClosedByUser(SID, 'cvs-1')).toBe(false)
+  })
+
+  it('workspace 清空态（sessionId 为空）→ 不落标（打标目标分区无从谈起）', () => {
+    resetWorkspace('')
+    closeCanvasTab('cvs-1')
+    expect(isCanvasClosedByUser(SID, 'cvs-1')).toBe(false)
   })
 })

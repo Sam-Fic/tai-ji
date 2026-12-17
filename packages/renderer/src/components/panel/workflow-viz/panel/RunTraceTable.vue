@@ -4,8 +4,8 @@
     taskIndex/agentName/phase/attempt/状态/起止/耗时/token/结果；workflow tab 与 phase tab
     共用，D9 派生状态在本表消费——「DAG 与 trace 逐行一致」S2 构造性一致的数据范围）。
     表格形态 = div 网格行列表（仓内表格先例；taste/no-native-html-elements 禁原生 table）。
-    行点击上抛 openAgent（pending / sessionId 缺失行 no-op——宿主 AgentStreamDrawer.openAgent
-    同款守卫）。
+    行点击上抛 openAgent（pending / sessionId 与 memberRecordId 双缺失行 no-op——宿主
+    右栏容器 openAgentCall 同款守卫，未归属实例可进对话）。
   -->
   <div class="min-w-0 flex-1 overflow-y-auto" data-testid="wf-viz-trace-table">
     <!-- 列头行 -->
@@ -226,17 +226,18 @@ function formatCallTokens(call: WorkflowAgentCall): string {
 }
 
 /**
- * 行点击 → openAgent；pending / sessionId 缺失行不再静默——守卫处 toast 反馈
- * （原静默 no-op 曾让「点了没反应」无从归因：pending = 尚未开始属常态提示，
- * sessionId 缺失 = 无关联对话记录——修复前复用行的存量形态）。可开时宿主
- * AgentStreamDrawer.openAgent 同款守卫二次兜底。
+ * 行点击 → openAgent；pending / sessionId 与 memberRecordId 双缺失行不再静默——守卫处
+ * toast 反馈（原静默 no-op 曾让「点了没反应」无从归因）。守卫口径与 Host/右栏容器
+ * 一致（B8 未归属实例可进对话：仅无 sessionId 但有 memberRecordId 的成员——fold 关联
+ * 帧透传——可进对话，不再被单看 sessionId 拦截）。可开时宿主容器 openAgentCall 同款
+ * 守卫二次兜底。
  */
 function onRowClick(call: WorkflowAgentCall): void {
   if (call.status === 'pending') {
     toastInfo(t('panel.workflowViz.agentCallPendingHint'))
     return
   }
-  if (!call.sessionId) {
+  if (!call.sessionId && !call.memberRecordId) {
     toastInfo(t('panel.workflowViz.agentCallNoSessionHint'))
     return
   }
