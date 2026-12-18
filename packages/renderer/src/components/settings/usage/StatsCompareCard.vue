@@ -2,7 +2,7 @@
   StatsCompareCard · 对比卡（单卡编排：头部维度/图型分段 → 第二行指标分段 → 模型筛选 → 图表 → 图例 → 分隔 → 明细表）。
   单一事实来源：图表与明细表消费同一组序列（父级传入 comparison.series 与其排序视图 tableRows），
   图例隐藏只经 toggleHidden 交给父级，图表按 hidden 过滤、表格不过滤。
-  三种空态：无模型选择（按钮 全选模型）/ 按日期无选日期（按钮 全选区间日期）/ 区间内无可比对象（无按钮）；
+  三种空态：无模型选择（任意维度，按钮 全选模型）/ 按日期无选日期（按钮 全选区间日期）/ 区间内无可比对象（无按钮）；
   「全部隐藏」空态由 StatsChart 自承（图例仍在本卡显示）。
 -->
 <template>
@@ -190,10 +190,11 @@ const CHART_TYPE_OPTIONS = computed<StatsSegmentOption[]>(() => [
 ])
 const METRIC_OPTIONS = computed<StatsSegmentOption[]>(() => STATS_METRICS.map((m) => ({ value: m, label: t(METRIC_LABEL_KEY[m]) })))
 
-/** 空态归因：按选择状态区分三种，按钮只在前两种出现。 */
+/** 空态归因：按选择状态区分三种，按钮只在前两种出现。模型选择为空与维度无关——清空模型在任何维度都是可恢复的选择面空态，不得误归因为「区间内无可比对象」。 */
 const emptyKind = computed<'models' | 'dates' | 'none'>(() => {
   if (props.dimension === 'model' && props.selectedModels.size === 0) return 'models'
   if (props.dimension === 'date' && props.selectedDates.length === 0) return 'dates'
+  if (props.dimension !== 'model' && props.selectedModels.size === 0) return 'models'
   return 'none'
 })
 const emptyTitle = computed(() => {
