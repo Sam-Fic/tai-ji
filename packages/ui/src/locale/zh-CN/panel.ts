@@ -573,6 +573,8 @@ export default {
     bashTaskAlreadyExited: '任务已结束',
     bashTaskIdentityUnverifiable: '无法验证进程身份，已拒绝终止（宁不杀勿误杀）',
     bashTaskWriteFailed: '操作未生效（数据写入失败），请重试',
+    // 传输层失败（WS 断开/超时，非 D6 矩阵回执）：终止指令未送达，不静默（C-proc-21）
+    bashTaskKillNotDelivered: '终止指令未送达（连接中断），连接恢复后可重试',
     // trace tab（session-trace 一级 tab：选中 trace 条目的详情页；未选中走空态 fallback）
     tabTrace: 'Trace',
     noTraceEntry: '未选中条目',

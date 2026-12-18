@@ -591,6 +591,8 @@ export default {
     bashTaskAlreadyExited: 'Task already finished',
     bashTaskIdentityUnverifiable: 'Cannot verify process identity — termination refused (safety first)',
     bashTaskWriteFailed: 'Operation did not take effect (failed to write data); please retry',
+    // Transport failure (WS drop/timeout, not a D6 matrix reply): command not delivered — never silent (C-proc-21)
+    bashTaskKillNotDelivered: 'Terminate command not delivered (connection lost); retry once reconnected',
     // trace tab (session-trace top-level tab: detail page of the selected trace entry;
     // empty-state fallback when nothing is selected)
     tabTrace: 'Trace',

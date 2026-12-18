@@ -24,7 +24,8 @@
   - 终止：两段式（第一次点击进入确认态，再点才发 backgroundTask.kill，D10④ drawer 内同款）；
     仅 running 渲染按钮（killing 已发令不重复发；终态无按钮，S6）。回执 already-exited /
     identity-unverifiable（分支④）/ registry-write-failed（分支⑤）→ toast 文案经 i18n key
-    （zh/en 文案由 u-i18n-docs 单元落地）。
+    （zh/en 文案由 u-i18n-docs 单元落地）；传输层失败（WS 断开/超时，非 D6 矩阵回执）→
+    warning toast 提示指令未送达、连接恢复后可重试，不静默（C-proc-21）。
 -->
 <template>
   <div v-if="displayEntry" class="flex h-full min-h-0 flex-col" data-testid="bash-task-detail">
@@ -544,8 +545,9 @@ async function onKillClick(): Promise<void> {
     // （按需同步查询，事件边沿触发一次，非轮询——ADR-0097 拉为主）。
     await refreshTasks(value.sessionId)
   } catch (err) {
-    // 传输层失败（WS 断开/超时，非 D6 矩阵回执）：设计未定义该分支文案，不 toast 造词；
-    // 连接态由全局连接指示承载，复位两段式等用户重试
+    // 传输层失败（WS 断开/超时，非 D6 矩阵回执）：warning toast 明示终止指令未送达（连接恢复后
+    // 可重试），不静默（C-proc-21 失败必须用户可见）；复位两段式等用户重试
+    toast.warning(t('panel.sideDrawer.bashTaskKillNotDelivered'))
     console.debug('[background-task-detail] kill rpc failed (transport)', taskId, err)
   } finally {
     resetKillFeedback(taskId)

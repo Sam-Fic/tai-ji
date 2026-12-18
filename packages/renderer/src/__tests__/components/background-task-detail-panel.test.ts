@@ -651,6 +651,27 @@ describe('BackgroundTaskDetailPanel 两段式终止（G3/D10④）+ 分支④⑤
     wrapper.unmount()
   })
 
+  it('传输层失败（RPC reject，非 D6 矩阵回执）：warning toast 指令未送达 + 复位确认态可重试', async () => {
+    partitionState.tasks = [makeEntry()]
+    selectTask(TASK_ID)
+    vi.mocked(backgroundTaskApi.kill).mockRejectedValue(new Error('ws closed'))
+    const wrapper = mountDetail()
+    await flushPromises()
+    await wrapper.find('[data-testid="bash-task-kill"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="bash-task-kill"]').trigger('click')
+    await flushPromises()
+
+    const { toasts } = useToast()
+    expect(toasts.value).toHaveLength(1)
+    expect(toasts.value[0]?.type).toBe('warning')
+    expect(toasts.value[0]?.message).toBe('panel.sideDrawer.bashTaskKillNotDelivered')
+    // 两段式状态复位：armed 清除 + killing 互斥释放，按钮回到首击形态可重新发起
+    expect(wrapper.find('[data-testid="bash-task-kill"]').attributes('data-armed')).toBeUndefined()
+    expect(wrapper.find('[data-testid="bash-task-kill"]').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
   it('复制命令：点击复制按钮 → clipboard 写入命令全文', async () => {
     partitionState.tasks = [makeEntry()]
     selectTask(TASK_ID)
