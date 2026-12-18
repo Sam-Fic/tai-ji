@@ -157,6 +157,46 @@ describe("成员静默漏斗（toNotifyRecord 单漏斗扩）", () => {
     const plain = makeRecord({ executionPhase: "idle", roundIndex: 1 });
     expect(host.toNotifyRecord(plain)).toBeDefined();
   });
+
+  it("本派发者组员（baseline 注入形态）→ 仍 undefined（漏斗静默与 G4 单源同集合）", () => {
+    const { pi } = makePi();
+    const host = createNotifyHost({
+      getPi: () => pi,
+      getIsIdle: () => () => true,
+      getBaselineRecordId: () => "sa-root",
+    });
+    const member = makeRecord({ executionPhase: "idle", groupId: "g1", parentRecordId: "sa-root", roundIndex: 1 });
+    expect(host.toNotifyRecord(member)).toBeUndefined();
+  });
+
+  it("[组交付覆盖位] 跨派发者组员 → 放行（它的组交付不存在——tracker G4 不跟踪，静默即丢通知）", () => {
+    const { pi } = makePi();
+    const host = createNotifyHost({
+      getPi: () => pi,
+      getIsIdle: () => () => true,
+      getBaselineRecordId: () => "sa-root",
+    });
+    const foreign = makeRecord({ executionPhase: "idle", groupId: "g1", parentRecordId: "sa-other", roundIndex: 1 });
+    const notify = host.toNotifyRecord(foreign);
+    expect(notify).toBeDefined();
+    expect(notify?.status).toBe("running");
+  });
+
+  it("[组交付覆盖位] 跨派发者组员 legacy closed → 放行（终态通知同样不被组抑制）", () => {
+    const { pi } = makePi();
+    const host = createNotifyHost({
+      getPi: () => pi,
+      getIsIdle: () => () => true,
+      getBaselineRecordId: () => "sa-root",
+    });
+    const foreign = makeRecord({ executionPhase: "idle", groupId: "g1", parentRecordId: "sa-other" });
+    // closedReason 不在 identity 参数面（出生构造不携带）——MutableRecord 覆写与
+    // executionPhase 同款形态，构造 isLegacyClosedSettled 命中形态。
+    (foreign as { -readonly [K in keyof typeof foreign]: typeof foreign[K] }).closedReason = "user-close";
+    const notify = host.toNotifyRecord(foreign);
+    expect(notify).toBeDefined();
+    expect(notify?.status).toBe("closed");
+  });
 });
 
 describe("pending 登记路由单漏斗（组员改走组级）", () => {

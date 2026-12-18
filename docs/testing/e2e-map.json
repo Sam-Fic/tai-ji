@@ -8142,7 +8142,7 @@
     },
     {
       "id": "E2E-RECORD-04",
-      "summary": "subagent 组投影 + 交付（M2 行为）：due 判定表驱动（全 idle 才交付/续聊重新 due/skip 三态/restart 与 cancel 不跳）+ 事实指纹幂等键稳定与判重 + 交付文件行范围索引与正文一致 + 有界通知 ≤4KB 无任务原文 + session_start 对账补投不重投（崩溃即空闲）+ G3 origin×group 互斥 throw + 20 上限 + 成员静默漏斗 + pending 组级路由 + list {group} 过滤语义（MF-4：组查询全成员含已落定、截断前过滤）+ 装配链接线与 store 边沿时序对账（F2 批拆分后的默认池/门控池两侧资产）",
+      "summary": "subagent 组投影 + 交付（M2 行为）：due 判定表驱动（全 idle 才交付/续聊重新 due/skip 三态/restart 与 cancel 不跳）+ 事实指纹幂等键稳定与判重 + 交付文件行范围索引与正文一致 + 有界通知 ≤4KB 无任务原文 + session_start 对账补投不重投（崩溃即空闲）+ G3 origin×group 互斥 throw + 20 上限 + 成员静默漏斗 + pending 组级路由 + list {group} 过滤语义（MF-4：组查询全成员含已落定、截断前过滤）+ 装配链接线与 store 边沿时序对账（F2 批拆分后的默认池/门控池两侧资产） + 组交付覆盖位（对账候选排除本派发者组员防组语义双投；patchFile 豁免保 git apply 指引可达）",
       "scope": [
         "packages/subagent-core/src/execution/domain/group-types.ts",
         "packages/subagent-core/src/execution/persistence/group-result-file.ts",
@@ -8151,6 +8151,7 @@
         "packages/subagent-core/src/execution/notify/group-assembly.ts",
         "packages/subagent-core/src/execution/assembly/session-artifacts-dir.ts",
         "packages/subagent-core/src/execution/notify/notify-host.ts",
+        "packages/subagent-core/src/execution/notify/notify-reconcile.ts",
         "packages/subagent-core/src/execution/persistence/record-store.ts",
         "packages/subagent-core/src/execution/service/record-access.ts",
         "packages/subagent-core/src/execution/service/run-orchestration.ts",
@@ -8160,7 +8161,8 @@
         "packages/subagent-core/src/execution/__tests__/group-domain.test.ts",
         "packages/subagent-core/src/execution/__tests__/group-tracker.test.ts",
         "packages/subagent-core/src/execution/__tests__/group-delivery.test.ts",
-        "packages/subagent-core/src/execution/__tests__/group-behavior.test.ts"
+        "packages/subagent-core/src/execution/__tests__/group-behavior.test.ts",
+        "packages/subagent-core/src/execution/__tests__/group-notify-suppression.test.ts"
       ],
       "layer": "L1",
       "assets": [
@@ -8203,11 +8205,15 @@
         {
           "kind": "harness",
           "ref": "packages/subagent-core/src/execution/__tests__/group-tracker-fixtures.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/group-notify-suppression.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "node scripts/check-subagent-group-contract.mjs && TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/subagent-core exec vitest run src/execution/__tests__/group-domain.test.ts src/execution/__tests__/group-tracker.test.ts src/execution/__tests__/group-tracker-fs.test.ts src/execution/__tests__/group-delivery.test.ts src/execution/__tests__/group-delivery-pure.test.ts src/execution/__tests__/group-behavior.test.ts src/execution/__tests__/group-assembly-wiring.test.ts src/execution/__tests__/list-handler-group-filter.test.ts",
+      "run": "node scripts/check-subagent-group-contract.mjs && TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/subagent-core exec vitest run src/execution/__tests__/group-domain.test.ts src/execution/__tests__/group-tracker.test.ts src/execution/__tests__/group-tracker-fs.test.ts src/execution/__tests__/group-delivery.test.ts src/execution/__tests__/group-delivery-pure.test.ts src/execution/__tests__/group-behavior.test.ts src/execution/__tests__/group-assembly-wiring.test.ts src/execution/__tests__/list-handler-group-filter.test.ts src/execution/__tests__/group-notify-suppression.test.ts",
       "owner": "packages/subagent-core",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "R2 态（按改动范围触发）：pre-commit e2e-map --staged 防漏登记 + on-diff 消费。M2 行为批（组投影 + 文件交付 + 有界通知 + 对账补投）；真 FS 用例（mkdtemp 交付写读 / fold 重建）在 integration-fs-pool 门控内，run 命令带 TAIJI_TEST_INTEGRATION=1 真跑（validate 门禁要求）。设计源起 = subagent 域重设计 plan §6.1-§6.3（.tmp 工作产物不入 git，本登记 + check-subagent-group-contract.mjs 登记表为现行 SSOT 承载）。 [F2 批] MF-6 拆分后纯逻辑侧（group-delivery-pure / group-tracker 纯文件 / 共享 fixtures）回默认池、真 FS 侧（group-tracker-fs）留门控；MF-4 list {group} 语义与 MF-5 装配链结构断言（group-assembly-wiring）入本登记。"

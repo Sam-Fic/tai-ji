@@ -29,7 +29,7 @@
 //   键判重承担（补投键 = `id[:epoch]` 终态键，首回合补投受理后 outbox 条目使后续
 //   边沿 journaled 按世代命中）。
 //
-// 两个排除位（D5 裁决，「主路径不发者排除」原理）：
+// 三个排除位（D5 裁决 + 组交付覆盖位，「主路径不发者排除」原理）：
 //   排除位一（成因位，全 origin）：closedReason="cancelled" → 非候选。现行该成因
 //   写点收敛于 settleWorkflowRecord 契约（全 workflow origin 前置）且 origin gate 对
 //   workflow origin 回注全静默（notify-host toNotifyRecord 单漏斗）——主路径对
@@ -42,6 +42,11 @@
 //   排除位二（origin 位）：origin="workflow" 的终态 record 整体排除（cancelled 与 gc
 //   皆然）——成员结果由脚本返回值承载、对父回合隐藏是 origin gate 的既有裁决；run
 //   收尾通知由 subagent-workflow 域 wf-done 承载；无主路径同构 payload 可构造。
+//   排除位三（组交付覆盖位）：本派发者组员（isGroupMemberOfOwnBaseline——G4 单源）
+//   排除，patchFile 在场豁免（组文件成员行不含 patch 字段，git apply 回收指引由
+//   补投 closed 载荷 patchHint 唯一承载）——判定细节与双投机理见
+//   isExcludedReconcileRecord 注释（单一落点）。跨派发者组员不排除：它的组交付
+//   不存在（tracker G4 不跟踪），补投是完成信号的唯一恢复通道。
 //   回合级停因（lastRound stopReason aborted）是回合应答文案输入、非判据输入——判据只
 //   消费 record 终态；回合通知（round 键）有下一回合边沿自然重发，不属补投对象
 //   （设计范围外②）。
@@ -78,6 +83,7 @@ import {
 } from "../persistence/record-events.ts";
 import type { SubagentClosedReason, SubagentExecutionStatus, SubagentOrigin, SubagentStopReason } from "../domain/record-types.ts";
 import { NEW_STOP_REASONS } from "../domain/record-types.ts";
+import { isGroupMemberOfOwnBaseline } from "../domain/group-types.ts";
 import { buildNotifyId, type BgNotifyRecord } from "./notifier.ts";
 
 const logger = getLogger("subagents");
@@ -137,6 +143,17 @@ export interface ReconcileNotifyRecord { // oe-exempt:20261101:wip:共享判据�
   readonly origin?: SubagentOrigin;
   /** 收尾通知的回合统计文案输入（notifyClosed 同款——round 置 undefined 后回合数改经此进文案）。 */
   readonly round?: number;
+  /**
+   * [组交付覆盖位判据输入] 所属组 id（SubagentRecordView.groupId 同名派生视图透传：
+   * 内存 recordToSubagent / 磁盘重建 identityFromFold / manifest 反查三通道）。
+   * undefined = 不成组——组交付覆盖位不适用。
+   */
+  readonly groupId?: string;
+  /**
+   * [组交付覆盖位判据输入] 直接父 subagent record id（SubagentRecordView.
+   * parentRecordId 同源透传）——isGroupMemberOfOwnBaseline 的 G4 比对段。
+   */
+  readonly parentRecordId?: string;
   /**
    * 世代（reopen 防撞维度，§3.2.3）：补投幂等键 `id[:epoch]` 构造与送达痕迹 /
    * 投递日志判据的世代匹配输入。undefined/0 = 世代 0（裸 id 旧格式，磁盘零迁移）。
@@ -202,17 +219,40 @@ export function isReconcileNotifyCandidate(facts: ReconcileNotifyFacts): boolean
 }
 
 /**
- * 域侧排除位（D5 两排除位的单一落点）：
+ * 域侧排除位（D5 排除位的单一落点，三合取）：
  *   成因位（全 origin）closedReason="cancelled" → 排除；origin="workflow" → 整体排除。
- * 其余 SubagentClosedReason 成员（parent-shutdown / parent-fork / parent-new / user-close /
- * gc / disconnected）主路径均有现行终态通知产生路径（notifyClosed 收尾提示文案族），
- * 不在排除位内。
+ *   其余 SubagentClosedReason 成员（parent-shutdown / parent-fork / parent-new / user-close /
+ *   gc / disconnected）主路径均有现行终态通知产生路径（notifyClosed 收尾提示文案族），
+ *   不在排除位内。
+ *   [组交付覆盖位] 本派发者组员（isGroupMemberOfOwnBaseline——G4 单源，与 tracker
+ *   边沿 / toNotifyRecord 漏斗共用）→ 排除：其完成信号由组交付（subagent-group-notify
+ *   + 组结果文件）承载，补投判据的送达痕迹三通道对组通知结构恒不命中（组通知幂等键
+ *   是 group-done:<groupId>:<指纹>、details 无顶层 id/notifyId 匹配成员键），不排除则
+ *   每个对账边沿把已由组交付覆盖的成员复活成第二条全文通知——组语义双投。
+ *   patchFile 在场豁免：组结果文件成员行不含 patch 字段（SubagentGroupNotifyProducer
+ *   成员行词表无 patchFile），worktree 组员的 `git apply` 回收指引唯一承载通道就是补投
+ *   closed 载荷的 patchHint（主路径回合应答是 running 形态不带 patchHint——SP-5 注释）
+ *   ——抑制该成员即丢指引，豁免单投（信息增量：指引非纯重复，代价仅 worktree 组员的
+ *   结果正文两条）。
+ *   groupId 非空但非本派发者的 record 不排除：它的组交付不存在（tracker G4 不跟踪），
+ *   补投是其完成信号的唯一恢复通道（排除即永久丢通知）。
+ *
+ * @param baselineRecordId 本进程派发者身份（可选；缺席 = undefined 根层语义——根层
+ *   组员 parentRecordId undefined 与之全等命中，与 tracker 边沿判据同构）。
  */
-export function isExcludedReconcileRecord(record: {
-  closedReason?: SubagentClosedReason;
-  origin?: SubagentOrigin;
-}): boolean {
-  return record.closedReason === "cancelled" || record.origin === "workflow";
+export function isExcludedReconcileRecord(
+  record: {
+    closedReason?: SubagentClosedReason;
+    origin?: SubagentOrigin;
+    groupId?: string;
+    parentRecordId?: string;
+    patchFile?: string;
+  },
+  baselineRecordId?: string,
+): boolean {
+  if (record.closedReason === "cancelled" || record.origin === "workflow") return true;
+  if (isGroupMemberOfOwnBaseline(record, baselineRecordId)) return record.patchFile === undefined;
+  return false;
 }
 
 /**
@@ -529,11 +569,12 @@ function buildReconcileFacts(
   delivered: NotifyGenerationIndex,
   deliveredRecordGens: NotifyGenerationIndex,
   journaled: JournaledDeliveryGenerations,
+  baselineRecordId: string | undefined,
 ): ReconcileNotifyFacts {
   const roundSettledIdle = record.status === 'idle' && record.closedReason === undefined
   return {
     isTerminal: isReconcileCandidateRecord(record),
-    excludedByOrigin: isExcludedReconcileRecord(record),
+    excludedByOrigin: isExcludedReconcileRecord(record, baselineRecordId),
     delivered:
       generationHit(delivered, notifyId, recordEpoch) ||
       (roundSettledIdle && generationHit(deliveredRecordGens, record.id, recordEpoch)),
@@ -582,6 +623,11 @@ export async function runNotifyReconcileMaintenance(deps: {
   /** 补投出口：closed 终态载荷直发（notify-host 装配 = notifier.notify 直通——补投
    *  与主路径共用同一投递管道与幂等键构造，RL8 构造一致由此构造性成立）。 */
   submitNotify: (record: BgNotifyRecord) => void;
+  /** 本进程派发者身份（组交付覆盖位的 G4 比对段，惰性闭包——可选；缺席 = undefined
+   *  根层语义）。notify-host 生产透传 deps.getBaselineRecordId，与 toNotifyRecord
+   *  漏斗同一来源——漏斗静默与候选排除判据单源，防「漏斗拦了、对账复活」的通道间
+   *  漂移（对账对称，subagent-notify-dedupe 修复）。 */
+  baselineRecordId?: () => string | undefined;
 }): Promise<NotifyReconcileResult> {
   const result: NotifyReconcileResult = {
     scanned: 0,
@@ -592,13 +638,17 @@ export async function runNotifyReconcileMaintenance(deps: {
   };
   // 入口无条件 debug 日志（RL14 入口来源可辨；对齐 bash 域编排的 S6 同款形态）。
   logger.debug("notify reconcile dispatch", { detail: { reason: deps.reason } });
+  const baselineRecordId = deps.baselineRecordId?.();
   try {
     const records = deps.source.listReconcileRecords();
     result.scanned = records.length;
     // 预检：收尾位 ∧ 排除位未命中（内存过滤，不触 entries）。排除位真值在预检内
-    // 判定（isExcludedReconcileRecord 单一落点），终判对已预检候选只查两磁盘事实
-    // 集合——判据函数本体（isReconcileNotifyCandidate）在终判消费，真值表逐行可测。
-    const candidates = records.filter((r) => isReconcileCandidateRecord(r) && !isExcludedReconcileRecord(r));
+    // 判定（isExcludedReconcileRecord 单一落点，含组交付覆盖位——baseline 现取），
+    // 终判对已预检候选只查两磁盘事实集合——判据函数本体（isReconcileNotifyCandidate）
+    // 在终判消费，真值表逐行可测。
+    const candidates = records.filter((r) =>
+      isReconcileCandidateRecord(r) && !isExcludedReconcileRecord(r, baselineRecordId),
+    );
     result.candidates = candidates.length;
     if (candidates.length === 0) return result;
 
@@ -614,7 +664,7 @@ export async function runNotifyReconcileMaintenance(deps: {
       // 回合结束收尾形态上与主路径漂移）。buildNotifyId 单一导出。
       const recordEpoch = record.epoch ?? 0;
       const notifyId = buildNotifyId({ id: record.id, epoch: record.epoch, round: undefined });
-      const facts = buildReconcileFacts(record, notifyId, recordEpoch, delivered, deliveredRecordGens, journaled);
+      const facts = buildReconcileFacts(record, notifyId, recordEpoch, delivered, deliveredRecordGens, journaled, baselineRecordId);
       if (!isReconcileNotifyCandidate(facts)) {
         if (facts.delivered) result.skippedDelivered.push(record.id);
         if (facts.journaled) result.skippedJournaled.push(record.id);
