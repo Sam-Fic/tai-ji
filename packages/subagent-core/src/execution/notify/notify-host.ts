@@ -32,7 +32,7 @@ import { getLogger } from "../../core/logger.ts";
 import { NOTIFY_CUSTOM_TYPE, createNotifier } from "./notifier.ts";
 import type { BgNotifier, BgNotifyRecord, NotifierHost } from "./notifier.ts";
 import { PENDING_REGISTER_ENTRY_TYPE, PENDING_REVIVE_EPOCH_KEY } from "@zhushanwen/extension-protocol";
-import { groupCollectId } from "../domain/group-types.ts";
+import { groupCollectId, isGroupMemberOfOwnBaseline } from "../domain/group-types.ts";
 import type { SubagentSession } from "../domain/record-model.ts";
 
 const logger = getLogger("subagents");
@@ -63,6 +63,13 @@ export interface NotifyHostDeps {
   getPi: () => PiLike | null;
   /** 主 agent isIdle 查询（ctx.isIdle，initSession 注入；未注入时 undefined）。 */
   getIsIdle: () => (() => boolean) | undefined;
+  /**
+   * 本进程派发者身份（组员抑制判据的 baseline 段——isGroupMemberOfOwnBaseline 的
+   * G4 比对段，与 GroupTracker / 对账候选同源）。可选：未注入按 undefined（根层
+   * 形态）判定——生产构造点恒注入（subagent-service：execNesting.baseline()?.recordId，
+   * 与 groupTracker 的 baselineRecordId 装配同式）。
+   */
+  getBaselineRecordId?: () => string | undefined;
   /**
    * 对账补投事实源（completion-signal-delivery D5/D7② 可选注入——缺席 = 对账不挂，
    * 既有构造方零改动）。生产构造点供给：records 全量（终态态）+ 主 session entries
@@ -239,6 +246,9 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
       source,
       notifyCustomType: NOTIFY_CUSTOM_TYPE,
       submitNotify: (record) => notifier.notify(record),
+      // 组交付覆盖位的 G4 比对段（与 toNotifyRecord 漏斗同一来源——候选排除与
+      // 漏斗静默判据单源，防「漏斗拦了、对账复活」的通道间漂移）。
+      baselineRecordId: deps.getBaselineRecordId,
     }).catch(() => {});
   };
 
@@ -272,10 +282,14 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
     // 回合直发通道全经此，禁止散改调用点）；监督器 steer 通知族不经本漏斗——随
     // adopt 豁免对 workflow record 零触发。
     if (record.origin === "workflow") return undefined;
-    // [subagent-domain-redesign §6.2 M2] 组成员静默（单漏斗扩——与 origin gate 同处同款）：
-    // 组员的成员级通知全部拒绝，组交付（group-delivery）是唯一出口；G3 保证组员必为
-    // tool 来源，两道 gate 互斥不叠加。
-    if (record.groupId !== undefined) return undefined;
+    // [subagent-domain-redesign §6.2 M2 / G4 单源细化] 本派发者组员的成员级通知静默，
+    // 组交付（group-delivery）是唯一出口（含续聊回合——GROUP_DELIVERY_RULE 承诺
+    // "messaging a member produces the next delivery"，回合应答若另投即与下一轮组
+    // 交付双投）。判据消费谓词单源 isGroupMemberOfOwnBaseline（与 tracker 边沿 /
+    // 对账候选共用）：groupId 非空且 parentRecordId === 本进程 baseline。groupId
+    // 非空但非本派发者的 record 不静默——它的组交付不存在（tracker G4 不跟踪、组
+    // 账本不覆盖），静默即丢通知（旧版无 baseline 段的全拒正是该缺口）。
+    if (isGroupMemberOfOwnBaseline(record, deps.getBaselineRecordId?.())) return undefined;
     const snap = snapshot(record);
     // [W2/V3 D5 桥接判据收敛] 旧「closed 终态」读形态 ⟺ isLegacyClosedSettled（唯一
     // 权威谓词，execution-record.ts）。[U5] 新 settle 路径（settleSession/settleRound）产的 idle/resumable

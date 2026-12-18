@@ -964,7 +964,7 @@ describe('useGitStatus per-session 隔离（ADR-0049 迁移回归）', () => {
   it('commit 操作后 commitMsg 清空只影响当前 session 分区', async () => {
     statusMock.mockResolvedValue(makeGitResult({ stagedCount: 1 }))
     stageMock.mockResolvedValue(undefined)
-    commitMock.mockResolvedValue(undefined)
+    commitMock.mockResolvedValue({})
 
     const host = mountHost(SID_A)
     await settle()

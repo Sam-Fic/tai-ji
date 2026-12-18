@@ -104,7 +104,10 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { ViewHost } from '@taiji/ui/extension-host'
 import { TRAY_ITEM_COUNT_CLASS } from '@/components/panel/tray/tray-item-button'
-import { openSchedulerTab, SCHEDULER_MODAL_VIEW_ID } from '@/components/panel/workflow-viz/overlay/workflow-viz-overlay'
+import { openSchedulerTab } from '@/components/panel/workflow-viz/overlay/workflow-viz-overlay'
+// viewId 单源在 extension-protocol（插件 views.update 推树与本卡片 ViewHost 消费跨包共用）；
+// overlay 重构拆除了 workflow-viz-overlay.ts 的 re-export，消费方直连单源。
+import { SCHEDULER_MODAL_VIEW_ID } from '@zhushanwen/extension-protocol'
 
 const { t } = useI18n()
 

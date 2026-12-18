@@ -247,6 +247,14 @@ describe('计数口径', () => {
     expect(segs[0].counts.totalDurationMs).toBe(0)
   })
 
+  it('缺 startTime（旧形态快照 / 真省略形态）同样省略：思考/工具块时长贡献 0，不 NaN、不巨值（thinking-time-fix B3 桌面聚合面锚点）', () => {
+    const thNoStart = makeThinking({ endTime: 1000 }) // 只有 endTime
+    const toolNoStart = makeTool({ toolName: 'read', startTime: undefined, endTime: 1500 }) // F1 真省略形态
+    const segs = splitOf([[thNoStart, toolNoStart]])
+    expect(segs[0].counts.totalDurationMs).toBe(0)
+    expect(Number.isNaN(segs[0].counts.totalDurationMs)).toBe(false)
+  })
+
   it('failedCount（RL4）：同段混合 completed/error/running 只数已完成失败块', () => {
     const done = makeTool({ toolName: 'read', status: 'completed' })
     const failed = makeTool({ toolName: 'bash', status: 'error', startTime: 0, endTime: 10 })

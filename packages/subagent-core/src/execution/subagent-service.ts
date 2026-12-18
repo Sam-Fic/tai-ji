@@ -70,7 +70,9 @@ import type { ModelSwitchTarget, SetModelReply } from "./service/model-switch.ts
 import { runModelSwitchAggregate } from "./service/run-model-switch-aggregate.ts";
 import {
   assertRunNotTerminalForSwitch,
+  assertRunNotRunningForSwitch,
   listAcceptedMemberRunIdsForSwitch,
+  persistRunOverrideForSwitch,
   resolveMemberEnginePortForSwitch,
 } from "./service/model-switch-wiring.ts";
 // [R4] ExecutionMode / ForkDepthExceededError / DEFAULT_AGENT_NAME / WorktreeHandle 消费
@@ -117,8 +119,8 @@ import type { MemberReviveOutcome } from "./service/workflow-dispatch.ts";
 // persistence/run-event-journal.ts（同域读侧折叠原语），直连同址。
 import {
   latestModelOverride,
-  resolveRunEventJournal,
-  scanRunEvents,
+  latestWorkflow2ModelOverride,
+  scanRunJournalWithReadStatus,
 } from "./persistence/run-event-journal.ts";
 // [H3/R4] 域 #6/#7/#12/#14/#15 聚合（run 域执行编排）+ [D-R4-1] 拆分的 workflow 族
 // 聚合（executeWorkflowAgent 派发链）+ [2026-09-13 design-code-sync] 拆出的 chat 域
@@ -210,6 +212,11 @@ export class SubagentService {
   private readonly notifyHost: NotifyHost = createNotifyHost({
     getPi: () => this.pi,
     getIsIdle: () => this.isIdleFn,
+    // [组交付覆盖位] 本进程派发者身份（组员抑制判据的 G4 比对段）：与下方
+    // groupTracker.baselineRecordId 同式同源（execNesting 基线现取，惰性闭包）——
+    // 通知漏斗静默与 tracker 边沿入表判据单源，防「组内成员单条通知漏出、对账又
+    // 不排除」的通道间漂移。
+    getBaselineRecordId: () => this.execNesting.baseline()?.recordId ?? undefined,
     // [u3 通知对账补投事实源装配] NotifyHostDeps.getReconcileSource 生产供给：
     // 全量 record（含终态、includeWorkflow=true——origin 排除位在 notify-reconcile
     // 判据内落位、真值表逐行可测）+ 主 session entries 读取（送达痕迹/投递日志两
@@ -223,10 +230,11 @@ export class SubagentService {
           // 送达痕迹/投递日志判据按世代匹配的判定输入。生产装配是 ReconcileNotifyRecord
           // 的构建点（SubagentRecordView 公开面不携带 epoch——notify 域自有投影类型承载）。
           // 提取成本收窄：预检同款判据（notify-reconcile 导出的同一纯函数，非第二套
-          // 逻辑）先行——非候选 record（running 在途 / 排除位命中）零 fs 成本直落；
+          // 逻辑）先行——非候选 record（running 在途 / 排除位命中，含组交付覆盖位——
+          // baseline 现取与漏斗 getBaselineRecordId 同源）零 fs 成本直落；
           // 候选集内存源 getMutable 命中也零 fs，仅磁盘重建候选读一次 `.events` fold
           // （对账低频边沿的毫秒级量级，与编排自身 readSessionEntries 同级）。
-          if (!isReconcileCandidateRecord(r) || isExcludedReconcileRecord(r)) return r;
+          if (!isReconcileCandidateRecord(r) || isExcludedReconcileRecord(r, this.execNesting.baseline()?.recordId ?? undefined)) return r;
           return {
             ...r,
             epoch: resolveReconcileRecordEpoch(r.id, {
@@ -557,10 +565,17 @@ export class SubagentService {
         // 负缓存只短路 journal 重扫：切换发生时 setModelOverride 写内存表在前，
         // getModelOverride 内存命中先于本函数，负缓存不遮蔽任何内存写。
         if (this.overrideRebuildNegativeCache.has(runId)) return undefined;
-        const events = await scanRunEvents(runId);
-        const folded = latestModelOverride(events);
+        const scan = await scanRunJournalWithReadStatus(runId);
+        const folded =
+          scan.format === "wf2"
+            ? latestWorkflow2ModelOverride(scan.events)
+            : latestModelOverride(scan.events);
         if (folded === undefined) {
-          // 空载登记（loadedRuns 形态）：后续派发不再重扫该 run 的 journal。
+          // wf2 读失败 ≠ 合法空流（journal 损坏/IO 故障）：不登记负缓存，下次派发
+          // 重扫自然重试——防止瞬态读故障把该 run 的覆盖重建永久短路。legacy 分支
+          // 读失败直接上抛，同样走不到登记。
+          if (!scan.readOk) return undefined;
+          // 空载登记（成功读取且确认无覆盖）：后续派发不再重扫该 run 的 journal。
           this.overrideRebuildNegativeCache.add(runId);
           return undefined;
         }
@@ -995,6 +1010,9 @@ export class SubagentService {
               ),
           }),
         assertRunNotTerminal: (runId) => assertRunNotTerminalForSwitch(runId),
+        // [dmg-r2-2] running 态步骤①前置拒绝（零转发零写）：确定性可判条件不上提到
+        // 写门竞态位——写门 run_already_running 只作 ①③ 间竞态兜底。
+        assertRunNotRunning: (runId) => assertRunNotRunningForSwitch(runId),
         listAcceptedMemberRunIds: (runId) =>
           listAcceptedMemberRunIdsForSwitch(
             this.store,
@@ -1013,15 +1031,7 @@ export class SubagentService {
         // journal 单点 append（同实例 keyed 缓存 + seq 单调分配，W1 seq 契约；与
         // 转移事件的 seq 交错合法）。失败上抛 → setModel 报错应答（§7.5 覆盖持久化
         // 行：内存覆盖仍生效——内存写先于本调用）。
-        persistRunOverride: async (runId, override) => {
-          const { journal } = resolveRunEventJournal();
-          await journal.append(runId, {
-            type: "model-override",
-            model: { provider: override.ref.provider, modelId: override.ref.modelId },
-            ...(override.thinkingLevel !== undefined ? { thinkingLevel: override.thinkingLevel } : {}),
-            ts: override.setAt,
-          });
-        },
+        persistRunOverride: (runId, override) => persistRunOverrideForSwitch(runId, override),
       },
       target,
       model,

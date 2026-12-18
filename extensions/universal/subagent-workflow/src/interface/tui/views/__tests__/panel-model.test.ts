@@ -1,19 +1,37 @@
 /**
- * panel-model 单测：折叠视图 → 共享画布派生的面板模型装配 + seq 去重缓冲。
+ * workflow2 TUI 面板视图单测（panel-model / panel-render / panel-nav 三模块，原三个
+ * 测试文件并入一处，test-growth files 棘轮）：
  *
- * 事件夹具走共享 reduce()（与引擎同一折叠实现，不手工捏视图）；骨架直调共享
- * parseCallSiteSkeleton（禁手填坐标）。断言面：
- * - 批量同卡分组（同 callSiteId 多实例 → 一卡 ×N，双卡分裂 bug 的构造性消除）
- * - 同名主调/重试不窜列（异 callSiteId 各自一卡一实例）
- * - helper 转发点跨 caller phase 列各一张卡（E25；实例按 I10 强归属落列）
- * - 未归属实例显式虚拟分组（零伪造静态卡）
- * - JournalViewBuffer：订阅先于读的 seq 去重（api.md 数据通道第 1-3 条）
+ * - panel-model：折叠视图 → 共享画布派生的面板模型装配 + seq 去重缓冲。事件夹具走
+ *   共享 reduce()（与引擎同一折叠实现，不手工捏视图）；骨架直调共享
+ *   parseCallSiteSkeleton（禁手填坐标）。断言面：
+ *   · 批量同卡分组（同 callSiteId 多实例 → 一卡 ×N，双卡分裂 bug 的构造性消除）
+ *   · 同名主调/重试不窜列（异 callSiteId 各自一卡一实例）
+ *   · helper 转发点跨 caller phase 列各一张卡（E25；实例按 I10 强归属落列）
+ *   · 未归属实例显式虚拟分组（零伪造静态卡）
+ *   · JournalViewBuffer：订阅先于读的 seq 去重（api.md 数据通道第 1-3 条）
+ * - renderPanelFrame 渲染冒烟（真视图渲染链：模型+导航态+主题桩 → 终端行）：
+ *   断言框线/卡概览/零 * 零 L:col（B19③ 的 TUI 侧预演断言）。
+ * - panel-nav：三级导航按键裁决、clamp（伪节点消除）与 L2 滚动收敛。matchesKey 以
+ *   最小映射注入（与 pi-tui 语义同形），不依赖 SDK mock。
  */
 import { describe, expect, it } from "vitest";
 
 import { reduce, type WorkflowRunEvent } from "@zhushanwen/subagent-core/workflow2";
 
 import { buildPanelModel, JournalViewBuffer, parsePanelSkeleton, seqOrderedLogs } from "../panel-model.ts";
+import { renderPanelFrame } from "../panel-render.ts";
+import {
+	applyPanelScroll,
+	clampPanelNav,
+	clampPanelScroll,
+	initialPanelNavState,
+	processPanelKey,
+	type PanelNavKeyId,
+} from "../panel-nav.ts";
+import type { ThemeLike } from "../../../format/format.ts";
+
+// ── panel-model：模型装配 + seq 去重 ─────────────────────────────────────
 
 /** 夹具脚本：helper 转发（源码 1 个调用点，运行 2 实例）+ 同名主调/重试对（RFL 同形段模式的最小化身）。 */
 const SCRIPT_SOURCE = `
@@ -158,6 +176,152 @@ describe("seqOrderedLogs", () => {
 		const view = reduce(fixtureEvents());
 		const seqs = seqOrderedLogs(view).map((entry) => entry.seq);
 		expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+		// seq 12 是夹具里唯一 run.logged 日志事件，断言它在场证明日志条目真被提取（升序断言对空数组空洞成立）。
 		expect(seqs).toContain(12);
+	});
+});
+
+// ── renderPanelFrame 渲染冒烟（原 render-frame.test.ts 并入）──────────────
+
+const theme: ThemeLike = {
+	bg: (_c, t) => t,
+	fg: (_c, t) => t,
+	bold: (t) => t,
+	underline: (t) => t,
+};
+
+/** 渲染夹具脚本（1 helper + 2 调用点，比模型夹具小一档）。 */
+const RENDER_SCRIPT = `
+async function forwardOnce() {
+  return await agent({ prompt: "fwd", name: "forward-step" });
+}
+phase("Review");
+const a = await agent({ prompt: "agg", name: "aggregate" });
+const h = await forwardOnce();
+`;
+
+function renderEvents(): WorkflowRunEvent[] {
+	const base = { v: 1 as const, ts: 1000 };
+	return [
+		{ ...base, seq: 1, type: "run.created", runId: "wf2-1-1", rootSessionId: "root", workflowName: "render-fx", displayScriptPath: "/x.js", scriptSource: RENDER_SCRIPT, args: {} },
+		{ ...base, seq: 2, type: "phase.entered", occurrenceIndex: 0, phase: "Review" },
+		{ ...base, seq: 3, type: "step.started", stepIndex: 0, attempt: 1, name: "aggregate", phaseOccurrenceIndex: 0, phase: "Review", callSiteId: 2, inputHash: "h", reuse: false },
+		{ ...base, seq: 4, type: "step.started", stepIndex: 1, attempt: 1, name: "forward-step", phaseOccurrenceIndex: 0, phase: "Review", callSiteId: 1, inputHash: "h2", reuse: false },
+	];
+}
+
+describe("renderPanelFrame 冒烟", () => {
+	const view = reduce(renderEvents());
+	const model = buildPanelModel(view, parsePanelSkeleton(view));
+
+	it("L0 帧：框线 + phase + 卡概览在场，零 * 零 L:col", () => {
+		const lines = renderPanelFrame(model, initialPanelNavState(), theme, 120, 30, undefined);
+		const text = lines.join("\n");
+		expect(text).toContain("╭");
+		expect(text).toContain("╰");
+		expect(text).toContain("render-fx");
+		expect(text).toContain("Review");
+		expect(text).toContain("aggregate");
+		expect(text).not.toMatch(/L\d+:\d+/);
+		const boxLines = lines.filter((l) => l.includes("╭") || l.includes("│") || l.includes("╰"));
+		for (const line of boxLines) expect(line).not.toContain("*");
+	});
+
+	it("L1/L2 帧：步骤列表与详情渲染不抛、含步骤名", () => {
+		const l1 = renderPanelFrame(model, { ...initialPanelNavState(), level: 1, occIdx: 0, stepIdx: 0 }, theme, 120, 30, undefined);
+		expect(l1.join("\n")).toContain("aggregate");
+		const l2 = renderPanelFrame(model, { ...initialPanelNavState(), level: 2, occIdx: 0, stepIdx: 0 }, theme, 120, 30, undefined);
+		expect(l2.join("\n")).toContain("Detail");
+	});
+});
+
+// ── panel-nav：三级导航按键裁决 / clamp / 滚动（原 panel-nav.test.ts 并入）──
+
+/** 最小按键映射（\x1b[A 等 legacy 序列 + 命名字面量）。 */
+function makeMatchesKey(mapping: Record<string, PanelNavKeyId>) {
+	return (data: string, key: PanelNavKeyId): boolean => mapping[data] === key;
+}
+
+const NAV_SHAPE = { occurrenceCount: 3, stepCountOf: (occIdx: number) => (occIdx === 2 ? 0 : 4) };
+
+describe("processPanelKey：三级导航", () => {
+	const matchesKey = makeMatchesKey({ "\x1b[A": "up", "\x1b[B": "down", "\r": "enter", "\x1b": "escape", "\x03": "ctrl+c", "\x1b[5~": "pageUp", "\x1b[6~": "pageDown" });
+
+	it("up/down 在 L0 移动 occurrence 并重置步骤选择；边界截停", () => {
+		const state = initialPanelNavState();
+		state.occIdx = 1;
+		state.stepIdx = 3;
+		const down = processPanelKey("\x1b[B", state, NAV_SHAPE, matchesKey);
+		expect(down.state.occIdx).toBe(2);
+		expect(down.state.stepIdx).toBe(0);
+		// occurrence 2 无步骤：继续 down 边界截停。
+		const again = processPanelKey("\x1b[B", down.state, NAV_SHAPE, matchesKey);
+		expect(again.state.occIdx).toBe(2);
+	});
+
+	it("enter：L0→L1→L2；空 occurrence 不下钻", () => {
+		const state = initialPanelNavState();
+		const l1 = processPanelKey("\r", state, NAV_SHAPE, matchesKey);
+		expect(l1.state.level).toBe(1);
+		const l2 = processPanelKey("\r", l1.state, NAV_SHAPE, matchesKey);
+		expect(l2.state.level).toBe(2);
+		// 空列（occurrence 2）在 L0 不下钻。
+		const empty = { ...state, occIdx: 2 };
+		const blocked = processPanelKey("\r", empty, NAV_SHAPE, matchesKey);
+		expect(blocked.state.level).toBe(0);
+	});
+
+	it("escape/ctrl+c：L0 关闭，下层逐级返回并清展开/滚动", () => {
+		const deep = { ...initialPanelNavState(), level: 2 as const, expanded: true, scrollOffset: 40, followTail: false };
+		const up = processPanelKey("\x1b", deep, NAV_SHAPE, matchesKey);
+		expect(up.state.level).toBe(1);
+		expect(up.state.expanded).toBe(false);
+		expect(up.state.scrollOffset).toBe(0);
+		const atRoot = processPanelKey("\x03", { ...initialPanelNavState(), level: 0 }, NAV_SHAPE, matchesKey);
+		expect(atRoot.action).toEqual({ kind: "close" });
+	});
+
+	it("a / s 动作键裁决；无步骤列表边界", () => {
+		const state = { ...initialPanelNavState(), level: 1 as const, occIdx: 0, stepIdx: 1 };
+		expect(processPanelKey("a", state, NAV_SHAPE, matchesKey).action).toEqual({ kind: "abort" });
+		expect(processPanelKey("s", state, NAV_SHAPE, matchesKey).action).toEqual({ kind: "export" });
+	});
+
+	it("L2 滚动键返回 scroll 动作（数值收敛交 applyPanelScroll）", () => {
+		const state = { ...initialPanelNavState(), level: 2 as const, stepIdx: 0 };
+		const result = processPanelKey("\x1b[5~", state, NAV_SHAPE, matchesKey);
+		expect(result.action).toEqual({ kind: "scroll", key: "pageUp" });
+	});
+});
+
+describe("clampPanelNav：选择随最新折叠视图收敛（不保留伪节点）", () => {
+	it("occIdx/stepIdx 越界 clamp 到现存节点", () => {
+		const state = { ...initialPanelNavState(), occIdx: 5, stepIdx: 9 };
+		const clamped = clampPanelNav(state, NAV_SHAPE);
+		expect(clamped.occIdx).toBe(2);
+		expect(clamped.stepIdx).toBe(0);
+	});
+
+	it("折叠后 occurrence 数为 0：全零归位", () => {
+		const clamped = clampPanelNav({ ...initialPanelNavState(), occIdx: 1, stepIdx: 2 }, { occurrenceCount: 0, stepCountOf: () => 0 });
+		expect(clamped.occIdx).toBe(0);
+		expect(clamped.stepIdx).toBe(0);
+	});
+});
+
+describe("applyPanelScroll / clampPanelScroll", () => {
+	it("PgUp 停止钉底；PgDn 到底恢复跟随；Home/End 边界", () => {
+		const state = { scrollOffset: 100, followTail: true };
+		expect(applyPanelScroll("pageUp", state, 10, 200)).toEqual({ scrollOffset: 90, followTail: false });
+		expect(applyPanelScroll("pageDown", { scrollOffset: 185, followTail: false }, 10, 200)).toEqual({ scrollOffset: 190, followTail: true });
+		expect(applyPanelScroll("home", state, 10, 200).scrollOffset).toBe(0);
+		const end = applyPanelScroll("end", state, 10, 200);
+		expect(end).toEqual({ scrollOffset: 190, followTail: true });
+	});
+
+	it("内容不足一屏：offset 恒 0；负 offset 收敛", () => {
+		expect(applyPanelScroll("end", { scrollOffset: 0, followTail: false }, 20, 5)).toEqual({ scrollOffset: 0, followTail: true });
+		expect(clampPanelScroll(-5, false, 20, 5)).toEqual({ scrollOffset: 0, followTail: false });
+		expect(clampPanelScroll(999, true, 20, 5)).toEqual({ scrollOffset: 0, followTail: true });
 	});
 });

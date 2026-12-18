@@ -1,7 +1,10 @@
 /**
- * usage 域入口 —— @taiji/core 的用量聚合域（C 尾项下沉）。
+ * usage 域入口 —— @taiji/core 的用量聚合域。
  *
- * usage-aggregate：UsageRow[] 行集 → 七个 usage 子组件所需视图数据的纯聚合逻辑 + 类型。
- * 原居 renderer/components/settings/usage/aggregate.ts，纯搬家不改行为（消费方 = usage 子组件）。
+ * - usage-analysis-math：账本记录 → `UsageAnalysisResult`（含 statsRows）的纯聚合数学；
+ * - stats-compare：statsRows → 统计页对比卡 / 大盘 / 日历 / CSV 的纯函数域。
+ *
+ * 两者均零 IO、零 Vue 依赖，可独立单测（给定输入输出确定）。
  */
-export * from './usage-aggregate'
+export * from './usage-analysis-math'
+export * from './stats-compare'

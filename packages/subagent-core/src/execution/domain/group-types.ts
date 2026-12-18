@@ -34,6 +34,35 @@ export const GROUP_ID_MAX_LENGTH = SLUG_MAX_LENGTH;
  */
 export const GROUP_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
 
+/**
+ * 组员归属判据（G4 镜像单源）：record 是否属于「本进程派发者」的组。
+ *
+ * 三个消费方共用同一实现（防手写漂移——通知漏斗 / 对账候选 / tracker 边沿各写一遍
+ * 判据会在词表演化时静默分叉）：
+ *   - GroupTracker.handleEdge（边沿入表资格）；
+ *   - notify-host toNotifyRecord（成员级通知静默漏斗——只有本派发者组员的成员级通知
+ *     被组交付覆盖，静默才不丢通知）；
+ *   - notify-reconcile 候选排除（组交付覆盖位的比对段）。
+ *
+ * 「非空」判据含空串拒绝：创建入口 assertValidGroupId 已拒空串（理论不可达），防御
+ * 性拒绝使空串 groupId 恒按非组员处理——空串不是合法组身份，组交付不覆盖它，抑制
+ * 即丢通知。
+ *
+ * @param record 判据子集（groupId / parentRecordId；SubagentSession、
+ *               SubagentRecordView、ReconcileNotifyRecord 结构均满足）
+ * @param baselineRecordId 本进程派发者身份（根层 undefined；嵌套 = 派发者 record id）
+ */
+export function isGroupMemberOfOwnBaseline<T extends { readonly groupId?: string; readonly parentRecordId?: string }>(
+  record: T,
+  baselineRecordId: string | undefined,
+): record is T & { readonly groupId: string } {
+  return (
+    record.groupId !== undefined &&
+    record.groupId !== "" &&
+    record.parentRecordId === baselineRecordId
+  );
+}
+
 /** collectKey / pending id 前缀：防与 sa- 成员 id 碰撞（pending-notifications 的
  *  collect 显式 ids 按 id 精确匹配，前缀使组键与成员键恒不相交）。 */
 export const GROUP_COLLECT_PREFIX = "group:";

@@ -82,20 +82,11 @@ const GIT_ENTRY: ContainerRegistryEntry<RightDrawerTab> = {
   emptyHintKey: 'panel.sideDrawer.gitHint',
 }
 
-const DOC_ENTRY: ContainerRegistryEntry<RightDrawerTab> = {
-  content: 'doc',
-  text: 'doc（命令文档）',
-  icon: 'book-open',
-  labelKey: 'panel.sideDrawer.tabDoc',
-  emptyTextKey: 'panel.sideDrawer.noDoc',
-  emptyHintKey: 'panel.sideDrawer.docHint',
-}
-
-const DETAIL_ENTRY: ContainerRegistryEntry<RightDrawerTab> = {
-  content: 'detail',
-  text: 'detail（文件详情）',
+const FILES_ENTRY: ContainerRegistryEntry<RightDrawerTab> = {
+  content: 'files',
+  text: 'files（文件）',
   icon: 'file-text',
-  labelKey: 'panel.sideDrawer.tabDetail',
+  labelKey: 'panel.sideDrawer.tabFiles',
   emptyTextKey: 'panel.sideDrawer.noFileSelected',
   emptyHintKey: 'panel.sideDrawer.detailHint',
 }
@@ -194,11 +185,11 @@ const CANVAS_OVERLAY_ENTRY: ContainerRegistryEntry = {
 
 // ── 终态容器声明（§7.2 逐字序：右 8 / 底 1 / 浮 4——浮层序与 OverlayContent 判别联合成员序一致）──
 
-/** 右抽屉（right-drawer）承接的内容类型列表（9 条，§7.2 声明序；<RightDrawerTab> = 编译层锁终态） */
+/** 右抽屉（right-drawer）承接的内容类型列表（8 条，§7.2 声明序；<RightDrawerTab> = 编译层锁终态）
+ * doc/detail 旧条目已合并为 files（入口归一化见 coordination/content-slots）。 */
 export const RIGHT_DRAWER_REGISTRY: readonly ContainerRegistryEntry<RightDrawerTab>[] = [
   GIT_ENTRY,
-  DOC_ENTRY,
-  DETAIL_ENTRY,
+  FILES_ENTRY,
   SUBAGENT_ENTRY,
   BASHTASK_ENTRY,
   PLAN_ENTRY,

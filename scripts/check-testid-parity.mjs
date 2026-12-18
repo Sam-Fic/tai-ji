@@ -70,6 +70,39 @@ const KNOWN_DANGLING = {
   // 不在渲染链四源扫描面内）——活契约、静态对账不可判定，非已删 DOM。退役条件 = spec 改
   // 精确引用（exact 语义可被动态前缀覆盖）或实现产出静态可提取的 abort 形态。
   "gui-action-bar-item-abort-": "活契约（RE4/RE5 行内中止按钮）：Actionbar 动态模板 id 由协议侧 abort-<runId> 数据驱动，静态对账不可判定；spec 改精确引用或实现产出静态形态时删除本行",
+  // drawer-restyle T3–T5（e2e/right-drawer-restyle-real.spec.ts）：二级 tab 统一载体 ItabStrip 的
+  // strip/list/item/close testid 经组件 props（strip-test-id / item-test-id / close-test-id）传入，
+  // 实现端无静态 data-testid 字面量（动态 props，静态对账不可判定）；FilesPanel 的 doc-tab 经
+  // itemAttrs 动态绑定（doc 条目 key 分支）。真机 T3/T5 已实跑命中（运行时存在）。退役条件 =
+  // ItabStrip props 改为可静态提取形态或 spec 改用属性选择器变量形态。
+  "detail-tab-strip": "活契约（T3 files 二级 tab 条）：FilesPanel 经 ItabStrip strip-test-id prop 传入，静态对账不可判定；真机 T3 实跑命中",
+  "detail-tab": "活契约（T3 files 二级 tab 项）：FilesPanel 经 ItabStrip item-test-id prop 传入；真机 T3 实跑命中",
+  "detail-tab-close": "活契约（T3 files 二级 tab 关闭叉）：FilesPanel 经 ItabStrip close-test-id prop 传入；真机 T3 实跑命中",
+  "doc-tab": "活契约（T3 doc 条目二级 tab）：FilesPanel itemAttrs 动态绑定（doc 条目分支）；真机 T3 实跑命中",
+  "plan-docs-tabs": "活契约（T5 计划产物二级 tab 条）：PlanDocsPanel 经 ItabStrip strip-test-id prop 传入；真机 T5 实跑命中",
+  "plan-docs-tab": "活契约（T5 计划产物二级 tab 项）：PlanDocsPanel 经 ItabStrip item-test-id prop 传入；真机 T5 实跑命中",
+  "btw-thread-bar": "活契约（T5 旁路提问二级 tab 条）：BtwPanel 经 ItabStrip strip-test-id prop 传入；真机 T5 实跑命中",
+  "btw-thread-chip": "活契约（T5 旁路提问线程 chip）：BtwPanel 经 ItabStrip item-test-id prop 传入；真机 T5 实跑命中",
+  "model-picker-item-": "活契约（T6 模型弹层行）：ModelPickerPanel 动态模板 `${itemTestIdPrefix}-${model.id}`（默认前缀 model-picker-item-，实现侧静态前缀仅 model-picker-，宽于 spec 引用前缀静态对账不可判定）；真机 T6 实跑命中。退役条件 = spec 改精确引用具体行或实现产出静态前缀",
+  // drawer-restyle T4（e2e/right-drawer-restyle-real.spec.ts）：SubagentTab 二级 tab 经 ItabStrip
+  // props（strip-test-id / item-test-id / close-test-id）传入，实现端无静态 data-testid 字面量；
+  // 真机 T4 已实跑命中（worker-a 实例条/项/关闭叉存在）。退役条件 = ItabStrip props 改可静态
+  // 提取形态或 spec 改用属性选择器变量形态。
+  "drawer-subagent-tab-strip": "活契约（T4 子代理二级 tab 条）：SubagentTab 经 ItabStrip strip-test-id prop 传入，静态对账不可判定；真机 T4 实跑命中",
+  "drawer-subagent-tab-item": "活契约（T4 子代理二级 tab 项）：SubagentTab 经 ItabStrip item-test-id prop 传入；真机 T4 实跑命中",
+  "drawer-subagent-tab-close": "活契约（T4 子代理二级 tab 关闭叉）：SubagentTab 经 ItabStrip close-test-id prop 传入；真机 T4 实跑命中",
+  "drawer-subagent-head-agent": "负向断言（T4 不出现重复面板头 agent 元素）：SubagentTab 旧头部已按 drawer-restyle G9/F18 删除，永不存在；退役条件 = 负向断言迁入静态探针",
+  "subagent-engine-badge": "负向断言（T4 不出现重复面板头引擎徽标）：SubagentTab 旧引擎徽标已按 drawer-restyle G9/F18 删除，永不存在；退役条件 = 负向断言迁入静态探针",
+  // drawer-restyle 负向断言引用的已删 DOM（T3 预览头旧 detail-filename 重复文件名元素；
+  // T4 TraceInspector 旧聚合态块列表/返回钮）——有意断言「不存在」，实现端按设计已删除。
+  "detail-filename": "负向断言（T3 预览头不出现重复文件名）：旧 DetailPane 重复文件名元素已按 drawer-restyle G8/F15 删除，永不存在；退役条件 = 负向断言迁入静态探针",
+  "trace-inspector-aggregate": "负向断言（T4 Trace 右侧不渲染条目/块列表聚合态）：旧聚合态 UI 已按 drawer-restyle G13/F26 删除，永不存在；退役条件 = 负向断言迁入静态探针",
+  "trace-inspector-block-list": "负向断言（T4 Trace 右侧不渲染块列表）：旧块列表 UI 已按 drawer-restyle G13/F26 删除，永不存在；退役条件 = 负向断言迁入静态探针",
+  // drawer-restyle finish 目标攻击响应（T015 裁决③「维持现状（不新增统计行）」）：子代理 composer
+  // 身份/耗时统计行已按用户裁决移除，T4 负向断言其恒不存在。
+  "subagent-composer-stats": "负向断言（T4 子代理 composer 不新增统计行）：子代理统计行已按 T015 裁决③ 移除，永不存在；退役条件 = 负向断言迁入静态探针",
+  "subagent-composer-identity": "负向断言（T4 子代理 composer 不新增统计行身份锚点）：子代理统计行已按 T015 裁决③ 移除，永不存在；退役条件 = 负向断言迁入静态探针",
+  "subagent-composer-elapsed": "负向断言（T4 子代理 composer 不新增耗时统计行）：子代理统计行已按 T015 裁决③ 移除，永不存在；退役条件 = 负向断言迁入静态探针",
 };
 
 // ---------- 纯函数（scripts/__tests__/check-testid-parity.test.mjs 消费） ----------

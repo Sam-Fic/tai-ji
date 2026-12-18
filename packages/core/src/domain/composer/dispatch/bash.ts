@@ -20,7 +20,7 @@
  * 逻辑 byte-level 保持。
  */
 import { computed, type ComputedRef, type Ref } from 'vue'
-import type { BashCommandExtract } from '../types'
+import type { BashCommandExtract, ComposerSendingPort } from '../types'
 
 /** `!` 与 `!!` 前缀长度（单/双感叹号） */
 const BANG_SINGLE = 1
@@ -31,16 +31,17 @@ export interface ComposerBashOptions {
   draft: Ref<string>
   /** 清空输入（乐观 UI：提交前先清） */
   clearInput: () => void
-  /** 发送中状态（trySendBash 期间置 true） */
-  isSending: Ref<boolean>
+  /** 发送在途态（按会话身份分区：trySendBash 期间置发起身份 true，finally 复位同一身份） */
+  sending: ComposerSendingPort
   /** session id（landing 态为 null，调用方需保证 trySendBash 在非 landing 分支调用） */
   sessionId: () => string | null
   /** 执行 bash 命令（useChat.sendBash 注入）。内部已 try/catch + toast 且不重抛。
    *  [R2-A5 同族] 返回 false = RPC 失败。 */
   sendBash: (sessionId: string, command: string, excludeFromContext: boolean) => Promise<boolean>
-  /** 失败恢复（壳层注入）：sendBash 显式 false（可证明未执行）时把原始命令文本还回输入框。
+  /** 失败恢复（壳层注入）：sendBash 显式 false（可证明未执行）时把原始命令文本还回发起会话
+   *  的草稿分区（sessionId 取发起时捕获值：已切走时只写其草稿分区，不触碰当前会话输入框）。
    *  bash 文本不经 segments（原始 shell 文本透传），故纯文本 restoreInput（restoreSegments 不适用）。 */
-  restoreInput: (text: string) => void
+  restoreInput: (text: string, sessionId: string | null) => void
 }
 
 export interface UseComposerBash {
@@ -87,17 +88,17 @@ export function useComposerBash(opts: ComposerBashOptions): UseComposerBash {
     if (!sid) return false
 
     opts.clearInput()
-    opts.isSending.value = true
+    opts.sending.set(sid, true)
     let delivered: boolean
     try {
       delivered = await opts.sendBash(sid, extracted.command, extracted.excludeFromContext)
     } finally {
-      opts.isSending.value = false
+      opts.sending.set(sid, false)
     }
     // [R2-A5 同族] 显式 false = RPC 失败（可证明未执行，错误已由 useChat.sendBash toast 消化）；
     // 严格比较只认显式信号。原文还回输入框（含 !/!! 前缀），用户可直接重发。
     if (delivered === false) {
-      opts.restoreInput(rawText)
+      opts.restoreInput(rawText, sid)
     }
     return true
   }

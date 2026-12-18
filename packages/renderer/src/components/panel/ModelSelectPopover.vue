@@ -42,6 +42,7 @@
         :model-value-provider-id="selectedProviderId"
         :default-model="defaultModel"
         :has-candidates="hasAnyModel"
+        :identity-key="identityKey"
         @update:model-value="onPickFromPanel"
       />
     </PopoverContent>
@@ -49,7 +50,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, inject, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { LoaderCircle } from '@lucide/vue'
 import { Popover, PopoverContent, PopoverTriggerButton } from '@/components/ui/popover'
@@ -57,6 +58,7 @@ import { splitCompositeModelId, type ProviderId } from '@taiji/shared'
 import { getSettingsStore } from '@taiji/core'
 import ModelPickerPanel from './ModelPickerPanel.vue'
 import { useSwitchingGatedPopoverOpen } from './popover-open-gate'
+import { DRAWER_TAB_SWITCH_KEY } from './model-popover-close'
 import { resolveProviderIdFromGroups, useModelPickerData } from './model-picker-data'
 
 const emit = defineEmits<{
@@ -74,17 +76,30 @@ const props = withDefaults(defineProps<{
    * sessionId 等值后传入（本组件不感知 session）。
    */
   switching?: boolean
+  /**
+   * 身份键（sessionId 等）：透传 ModelPickerPanel，身份切换时重置键盘焦点行。
+   * 缺省（其他模型选择面）行为不变。
+   */
+  identityKey?: string
   // [HISTORICAL] `variant` prop 已删（W3b）：触发器恒为文本形态，图标态由 ModelThinkingAggregate 承担
 }>(), {
   selected: '',
   providerFilter: undefined,
   switching: false,
+  identityKey: undefined,
 })
 
 const { t } = useI18n()
 const settingsStore = getSettingsStore()
 // U4：切换中禁止开合（门禁在 useSwitchingGatedPopoverOpen，与 ThinkingLevelPopover 共用）
 const { open, canOpen } = useSwitchingGatedPopoverOpen(() => props.switching)
+// 一级 tab 切换时收起弹层（drawer-restyle F7）：消费 PanelContainer provide 的切换信号
+const drawerTabSwitchTick = inject(DRAWER_TAB_SWITCH_KEY, null)
+if (drawerTabSwitchTick !== null) {
+  watch(drawerTabSwitchTick, () => {
+    open.value = false
+  })
+}
 
 // 数据范围（分组 / enabled 过滤 / pickerGroups / 反查）在 model-picker-data——
 // 顶层绑定名保持 groups（既有测试经 vm.groups 断言分组形状，语义不漂移）。
@@ -124,6 +139,9 @@ function onPickFromPanel(payload: { id: string; providerId?: ProviderId }): void
 function onSelect(id: string, provider: ProviderId): void {
   // provider 参数实为 providerId（switch 标识用 id，pi set_model 按 id 查；group.provider 是 name 仅用于分组标题显示）
   open.value = false
+  // 点当前项仅关闭（spec §4.5）：与当前模型相同的行不触发切换（不进入 switching / 不发 RPC）
+  const current = splitCompositeModelId(selectedValue.value)
+  if (selectedValue.value !== '' && current.modelId === id && current.providerId === provider) return
   emit('select', { modelId: id, provider })
 }
 </script>

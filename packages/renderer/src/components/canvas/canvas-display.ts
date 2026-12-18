@@ -16,6 +16,7 @@
 import type {
   CanvasComment,
   CanvasEdge,
+  CanvasListEntry,
   CanvasNode,
   CanvasNodeType,
   CanvasState,
@@ -54,6 +55,19 @@ export function canvasPhaseOf(state: CanvasState): CanvasPhase {
     converged: state.converged,
     openMustFix: openMustFixOf(state).length,
     reviewInProgress: state.review?.status === 'in-progress',
+  })
+}
+
+/**
+ * 阶段派生（契约清单条目适配：canvas.list 投影——托盘列表与 overlay 列表页共用）。
+ * 输入形状 = CanvasListEntry（converged/openMustFix/reviewStatus 契约直读），待修复
+ * 计数展示直接取 entry.openMustFix（契约已计好，不重复从全量态派生）。
+ */
+export function canvasPhaseOfEntry(entry: CanvasListEntry): CanvasPhase {
+  return phaseOfFacts({
+    converged: entry.converged,
+    openMustFix: entry.openMustFix,
+    reviewInProgress: entry.reviewStatus === 'in-progress',
   })
 }
 

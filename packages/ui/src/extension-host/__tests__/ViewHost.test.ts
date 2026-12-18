@@ -11,8 +11,9 @@
  */
 import { describe, it, expect, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { reactive } from 'vue'
+import { defineComponent, h, inject, reactive, unref } from 'vue'
 import type { GuiComponent } from '@zhushanwen/extension-protocol'
+import { GUI_CUSTOM_REGISTRY_KEY } from '@taiji/core/rendering-protocol/custom-registry'
 // 文件内 override 全局 setup 的 vue-i18n mock（键命中 → 字典文案）：空态断言走真实词条
 vi.mock('vue-i18n', async () => {
   const { i18nMock } = await import('../../__tests__/helpers/i18n-mock')
@@ -20,6 +21,7 @@ vi.mock('vue-i18n', async () => {
 })
 import ViewHost from '../ViewHost.vue'
 import { VIEW_HOST_SOURCE_KEY, type ViewHostSource, type ViewCacheEntry } from '../view-host-source'
+import { VIEW_SCOPE_SESSION_KEY } from '../../rendering-protocol/container-navigation-key'
 
 const SESSION = 's1'
 const VIEW_ID = 'v1'
@@ -188,6 +190,38 @@ describe('ViewHost', () => {
     expect(refreshView).toHaveBeenCalledWith(SESSION, VIEW_ID)
   })
 
+  it('壳层显式补拉入口（defineExpose refreshView）：session scope 走 refreshView、global scope 走 refreshViewInScope（幂等读，无节流）', async () => {
+    // session scope：已有 view（不触发挂载自举）→ 手动调用恰一次，参数同口径
+    const sessionRefresh = vi.fn()
+    const sessionStore: ViewHostSource = { ...makeStore(makeTreeEntry()), refreshView: sessionRefresh }
+    const sessionWrapper = mountHost(sessionStore)
+    await sessionWrapper.vm.$nextTick()
+    const sessionVm = sessionWrapper.vm as unknown as { refreshView: () => void }
+    sessionVm.refreshView()
+    expect(sessionRefresh).toHaveBeenCalledTimes(1)
+    expect(sessionRefresh).toHaveBeenCalledWith(SESSION, VIEW_ID)
+
+    // global scope：已有 view（不触发挂载自举）→ 手动调用走 scope 联合法
+    const scope = { kind: 'global', mountId: 'provider.authorize', pluginId: 'plug-a' } as const
+    const entry: ViewCacheEntry = { viewId: VIEW_ID, pluginId: 'plug-a', guiTree: makeTree(), updatedAt: 1 }
+    const globalRefreshInScope = vi.fn((_s: unknown, viewId: string) => (viewId === VIEW_ID ? entry : undefined))
+    const globalSource: ViewHostSource = {
+      getView: vi.fn(() => undefined),
+      getViewIds: vi.fn(() => []),
+      getViewInScope: vi.fn(() => entry),
+      refreshViewInScope: globalRefreshInScope,
+    }
+    const globalWrapper = mount(ViewHost, {
+      props: { viewId: VIEW_ID, scope },
+      global: { provide: { [VIEW_HOST_SOURCE_KEY as symbol]: globalSource } },
+    })
+    await globalWrapper.vm.$nextTick()
+    const globalVm = globalWrapper.vm as unknown as { refreshView: () => void }
+    globalVm.refreshView()
+    expect(globalRefreshInScope).toHaveBeenCalledTimes(1)
+    expect(globalRefreshInScope).toHaveBeenCalledWith(scope, VIEW_ID)
+  })
+
   it('自举补拉不触发：已有 view / empty=hidden / source 无 refreshView（可选方法）', () => {
     const refreshView = vi.fn()
     // 已有 view：不补拉
@@ -200,6 +234,51 @@ describe('ViewHost', () => {
     // source 无 refreshView（可选方法缺省）：静默跳过不崩
     expect(() => mountHost(makeStore(undefined))).not.toThrow()
     expect(refreshView).not.toHaveBeenCalled()
+  })
+
+  it('视图会话响应式源：scope 换会话（不重挂）→ 注入源 unref 取当前值；global scope → undefined', async () => {
+    // 探针组件注入 VIEW_SCOPE_SESSION_KEY，渲染 unref 后的当前值（= 原语 dispatch 时的取值源）
+    const ScopeSessionProbe = defineComponent({
+      name: 'ScopeSessionProbe',
+      setup() {
+        const session = inject(VIEW_SCOPE_SESSION_KEY, undefined)
+        return () => h('div', { 'data-testid': 'scope-session-probe' }, unref(session) ?? 'none')
+      },
+    })
+    const entry: ViewCacheEntry = {
+      viewId: VIEW_ID,
+      pluginId: 'p1',
+      guiTree: [{ type: 'custom', props: { component: 'scope-session-probe', props: {} } }],
+      updatedAt: 1,
+    }
+    // 任意 scope 都命中同一树（换会话不换渲染子树，只换注入源——跨会话复用挂载位形态）
+    const store: ViewHostSource = {
+      getView: vi.fn(() => entry),
+      getViewIds: vi.fn(() => []),
+      getViewInScope: vi.fn(() => entry),
+    }
+    const wrapper = mount(ViewHost, {
+      props: { viewId: VIEW_ID, scope: { kind: 'session', sessionId: SESSION } },
+      global: {
+        provide: {
+          [VIEW_HOST_SOURCE_KEY as symbol]: store,
+          [GUI_CUSTOM_REGISTRY_KEY as symbol]: { 'scope-session-probe': ScopeSessionProbe },
+        },
+      },
+    })
+    await wrapper.vm.$nextTick()
+    const probeText = (): string => wrapper.find('[data-testid="scope-session-probe"]').text()
+    expect(probeText()).toBe(SESSION)
+
+    // 跨会话复用同一挂载位：scope prop 换新会话（组件实例不重建）→ 注入源值跟随新会话
+    await wrapper.setProps({ scope: { kind: 'session', sessionId: 's2' } })
+    await wrapper.vm.$nextTick()
+    expect(probeText()).toBe('s2')
+
+    // global scope 无会话 → undefined（执行器回退焦点会话）
+    await wrapper.setProps({ scope: { kind: 'global', mountId: 'provider.authorize', pluginId: 'p1' } })
+    await wrapper.vm.$nextTick()
+    expect(probeText()).toBe('none')
   })
 
   it('U2 全局域：scope prop 为 global → 走 getViewInScope / refreshViewInScope（Provider 页挂载位）', async () => {

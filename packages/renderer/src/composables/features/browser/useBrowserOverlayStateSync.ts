@@ -31,10 +31,12 @@ export function useBrowserOverlayStateSync(): void {
         ? {
           open: true,
           content: cur.kind,
-          // 通用判据（容器扩展点统一 §7.2 词表四方同批）：唯一消费方是 browser 显示谓词，
-          // 非 browser 内容一律 sessionId: null（browser 持发起会话）。原 canvas 特判并入
-          // 判据（画布归属会话仍在 core 载荷层，谓词面 null 语义不变；workflow/scheduler
-          // 上报从带会话改为 null——与 main parse 通用判据成对，漏改任一侧会被 .catch 吞错）
+          // content = cur.kind 原样透传（shared OverlayContentKind 词表单源——workspace
+          // 成员随 overlay 重构加入，main parseOverlayDisplayState 白名单同步接受；
+          // 上报方不做本地词表过滤，白名单拒收即 fail-visible）。 sessionId 通用判据：
+          // 唯一消费方是 browser 显示谓词，非 browser 内容（workspace/plugin/legacy）
+          // 一律 sessionId: null（browser 持发起会话）。原 canvas 特判并入判据（画布
+          // 归属会话仍在 core 载荷层，谓词面 null 语义不变）；漏改任一侧会被 .catch 吞错
           sessionId: cur.kind === 'browser' ? cur.payload.sessionId : null,
         }
         : { open: false, content: null, sessionId: null },

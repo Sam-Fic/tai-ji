@@ -12,7 +12,7 @@
     :data-testid="`canvas-arg-strip-${polarity}`"
   >
     <p
-      class="font-mono text-[length:var(--text-3xs)] font-semibold"
+      class="font-mono text-[length:var(--text-xs)] font-semibold"
       :class="polarity === 'support' ? 'text-accent' : 'text-danger'"
     >
       {{ polarity === 'support'
@@ -32,7 +32,7 @@
     >
       <span
         v-if="arg.materiality === 'fact'"
-        class="flex-none rounded-[var(--radius-xs)] px-1 font-mono text-[length:var(--text-3xs)] font-bold"
+        class="flex-none rounded-[var(--radius-xs)] px-1 font-mono text-[length:var(--text-xs)] font-bold"
         :class="arg.factVerified ? 'bg-success-soft text-success' : 'bg-warn-soft text-warn'"
         :title="arg.factVerified ? t('panel.canvas.factVerified') : t('panel.canvas.factUnverified')"
         :data-testid="`canvas-arg-verified-${arg.factVerified ? 'ok' : 'unknown'}`"
@@ -40,14 +40,14 @@
         <Check v-if="arg.factVerified" class="size-3" aria-hidden="true" />
         <template v-else>?</template>
       </span>
-      <span class="min-w-0 flex-1 truncate text-[length:var(--text-2xs)] text-neutral-fg">{{ arg.content }}</span>
+      <span class="min-w-0 flex-1 truncate text-[length:var(--text-sm)] text-neutral-fg">{{ arg.content }}</span>
       <span
         v-if="rebuttedIds?.has(arg.id)"
-        class="flex-none font-mono text-[length:var(--text-3xs)] text-danger"
+        class="flex-none font-mono text-[length:var(--text-xs)] text-danger"
         :title="rebuttedTitle"
       >{{ t('panel.canvas.argRebutted') }}</span>
     </Button>
-    <span v-if="args.length > VISIBLE_LIMIT" class="block px-1 font-mono text-[length:var(--text-3xs)] text-neutral-dim">
+    <span v-if="args.length > VISIBLE_LIMIT" class="block px-1 font-mono text-[length:var(--text-xs)] text-neutral-dim">
       {{ t('panel.canvas.argMore', { n: args.length - VISIBLE_LIMIT }) }}
     </span>
   </div>

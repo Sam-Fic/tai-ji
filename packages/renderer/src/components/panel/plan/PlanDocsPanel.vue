@@ -1,3 +1,4 @@
+<!-- split-justified: 计划产物面板域（二级文档 tab + meta 行 + 划选评论 + file.read 加载与失效重读编排，同一文档展示上下文） -->
 <template>
   <!--
     计划产物文档面板（plan 模式重设计 u1-docs-panel，设计 §3.1 步骤 3-5 / G2 后半 + G3；
@@ -58,69 +59,64 @@
     </p>
   </div>
   <div v-else data-testid="plan-docs-panel" class="flex h-full min-h-0 flex-col overflow-hidden">
-    <!-- L2 横排文档 tab（demo doc-tabs 形态）：fileName ellipsis 截断（title 全名）+
-         version meta + 修订中圆点；sourceSkill 只留 meta 行一份（D13③，删 tab chip 重复）；
-         降级单文件条目无 version（D4）。D13④ 选中态 = bg-surface-hover solid hover tone（§3.4 tab 型规则；2026-10-14 全族迁移，旧 bg-bg-elevated 浮层档退役） -->
-    <div
-      role="tablist"
-      data-testid="plan-docs-tabs"
-      class="flex shrink-0 items-center gap-0.5 overflow-x-auto border-b border-border px-2.5"
+    <!-- L2 横排文档 tab（drawer-restyle F8）：接入统一二级 tab 载体 ItabStrip——条 44 / 项 30 /
+         mono 12 / 圆角 6；fileName ellipsis 截断（title 全名）+ version meta + 修订中圆点；
+         sourceSkill 只留 meta 行一份（D13③，删 tab chip 重复）；降级单文件条目无 version（D4）。
+         D13④ 选中态 = surface-hover 底 + border-strong 边 + neutral-fg 字（§3.4 tab 型规则）。 -->
+    <ItabStrip
+      :items="planItabItems"
+      :active-key="selectedDoc?.absPath ?? null"
+      :tablist-label="t('plan.drawer.tabPlan')"
+      strip-test-id="plan-docs-tabs"
+      item-test-id="plan-docs-tab"
+      @select="selectedAbsPath = $event"
     >
-      <Button
-        v-for="doc in docItems"
-        :key="doc.absPath"
-        variant="ghost"
-        role="tab"
-        data-testid="plan-docs-tab"
-        class="h-auto max-w-[200px] shrink-0 justify-start gap-1.5 rounded-t-[var(--radius-sm)] rounded-b-none px-3 py-2 font-normal text-[length:var(--text-xs)]"
-        :class="
-          doc.absPath === selectedDoc?.absPath
-            ? 'bg-surface-hover text-neutral-fg'
-            : 'text-neutral-dim hover:text-neutral-mid'
-        "
-        :aria-selected="doc.absPath === selectedDoc?.absPath"
-        :title="doc.fileName"
-        @click="selectedAbsPath = doc.absPath"
-      >
-        <span class="truncate">{{ doc.fileName }}</span>
+      <template #default="{ index }">
+        <span class="truncate">{{ docItems[index]?.fileName }}</span>
         <span
-          v-if="!doc.degraded"
+          v-if="docItems[index]?.degraded === false"
           data-testid="plan-docs-tab-version"
           class="shrink-0 font-mono text-[length:var(--text-3xs)] text-neutral-dim"
-        >v{{ doc.version }}</span>
+        >v{{ docItems[index]?.version }}</span>
         <i
           v-if="revising"
           data-testid="plan-docs-tab-revising"
           class="size-[5px] shrink-0 rounded-full bg-warn"
           aria-hidden="true"
         />
-      </Button>
-    </div>
-    <!-- meta 行（demo doc-meta 形态）：来源技能 / 版本 / 路径；修订中提示 -->
+      </template>
+    </ItabStrip>
+    <!-- meta 行（替代原 phead，不重复文件名 / 版本标题）：来源 chip accent + 绝对路径（mono 12 截断）+ 修订中 chip warn + 复制路径钮 -->
     <div
       v-if="selectedDoc"
       data-testid="plan-docs-meta"
-      class="flex shrink-0 flex-wrap items-center gap-2 px-4 pt-2.5"
+      class="flex shrink-0 items-center gap-2 overflow-hidden whitespace-nowrap px-[var(--panel-pad)] pb-1 pt-2 font-mono text-[length:var(--text-xs)] text-neutral-mid"
     >
       <span
         v-if="!selectedDoc.degraded && selectedDoc.sourceSkill"
         data-testid="plan-docs-meta-skill"
-        class="rounded-full bg-info-soft px-2 py-0.5 font-mono text-[length:var(--text-3xs)] text-info"
+        class="inline-flex shrink-0 items-center rounded-full bg-accent-soft px-2 py-0.5 font-mono text-[length:var(--text-2xs)] text-accent"
       >{{ t('plan.docs.sourceLabel') }} · {{ selectedDoc.sourceSkill }}</span>
       <span
-        v-if="!selectedDoc.degraded"
-        data-testid="plan-docs-meta-version"
-        class="rounded-full bg-surface-hover px-2 py-0.5 font-mono text-[length:var(--text-3xs)] text-neutral-mid"
-      >v{{ selectedDoc.version }}</span>
-      <span
-        class="min-w-0 truncate font-mono text-[length:var(--text-3xs)] text-neutral-dim"
+        data-testid="plan-docs-meta-path"
+        class="min-w-0 flex-1 truncate font-mono text-[length:var(--text-xs)]"
         :title="selectedDoc.absPath"
       >{{ selectedDoc.absPath }}</span>
       <span
         v-if="revising"
         data-testid="plan-docs-meta-revising"
-        class="rounded-full bg-warn-soft px-2 py-0.5 text-[length:var(--text-3xs)] text-warn"
+        class="inline-flex shrink-0 items-center rounded-full bg-warn-soft px-2 py-0.5 text-[length:var(--text-2xs)] text-warn"
       >{{ t('plan.docs.revisingBadge') }}</span>
+      <Button
+        variant="ghost"
+        data-testid="plan-docs-meta-copy-path"
+        class="h-[var(--ctl-h-sm)] w-[var(--ctl-h-sm)] shrink-0 rounded-[var(--radius-sm)] p-0"
+        :title="t('plan.docs.copyPath')"
+        @click="copyPath"
+      >
+        <Check v-if="copied === 'path'" class="size-3.5 text-accent" />
+        <Copy v-else class="size-3.5 text-neutral-dim" />
+      </Button>
     </div>
     <!-- 正文滚动区（划选评论目标 = 文档内容区 docContentEl；草稿列表区在其外，
          划选草稿引文不触发评论浮条——D13⑪） -->
@@ -224,7 +220,7 @@
  */
 import { computed, nextTick, onMounted, onScopeDispose, provide, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { FileText, Loader2, X } from '@lucide/vue'
+import { Check, Copy, FileText, Loader2, X } from '@lucide/vue'
 import { Button, MarkdownRenderer, ChatViewDepsKey } from '@taiji/ui'
 import type { PlanDocMeta } from '@taiji/shared'
 import { useChatViewDeps } from '@/composables/panel/useChatViewDeps'
@@ -234,10 +230,12 @@ import { useChatStore } from '@/stores/chat'
 import { usePlanStore, resolvePlanLifecycleState } from '@/stores/plan-store'
 import { useSessionStore } from '@/stores/session'
 import { usePlanState } from '@/composables/use-plan-sync'
+import { useCopy } from '@/composables/useCopy'
 import { useSessionEvents } from '@/composables/features/chat/useSessionEvents'
 import { registerVisibleFace } from '@/composables/features/file-tree/refresh-visible-faces'
 import { resolvePreviewPath } from '@/lib/path-utils'
 import PlanCommentPopover from './PlanCommentPopover.vue'
+import ItabStrip from '@/components/panel/shared/ItabStrip.vue'
 
 const props = defineProps<{
   /** drawer 所属 panel 的 session（file.read cwd 守门 + planStore 分区键） */
@@ -245,6 +243,7 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
+const { copied, copy } = useCopy()
 
 // MarkdownRenderer 经 ChatViewDepsKey inject 壳层依赖；面板在 DrawerPanel 作用域内
 // （MessageStream provide 之外），须自行 provide——CommandDocPanel:143 同范式
@@ -321,6 +320,14 @@ const selectedAbsPath = ref<string | null>(null)
 const selectedDoc = computed<DocTabItem | null>(
   () => docItems.value.find((d) => d.absPath === selectedAbsPath.value) ?? docItems.value[0] ?? null,
 )
+/** 二级 tab 统一载体条目（key = absPath；计划文档无关闭叉） */
+const planItabItems = computed(() => docItems.value.map((doc) => ({ key: doc.absPath, title: doc.fileName, closable: false })))
+
+/** 复制当前文档绝对路径（meta 行复制钮，复用 useCopy 反馈态） */
+function copyPath(): void {
+  const doc = selectedDoc.value
+  if (doc) copy(doc.absPath, 'path')
+}
 
 // ── 正文加载（file.read + E2 占位）──
 /** 文档内容区容器 = 划选评论目标（D13⑪：草稿列表区不在 target 内，划选引文不弹浮条） */

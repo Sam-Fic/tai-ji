@@ -29,7 +29,7 @@
  */
 import type { ComputedRef, Ref } from 'vue'
 import type { Segment } from '@taiji/shared'
-import type { BashCommandExtract, StagingAction } from '../types'
+import type { BashCommandExtract, ComposerSendingPort, StagingAction } from '../types'
 import { segmentsToPrompt } from '@taiji/shared'
 import { toErrorMessage } from '../../../utils/error-message'
 import { stashOrphanedDraft, takeOrphanedDraft } from '../orphan-draft'
@@ -131,13 +131,14 @@ export interface ComposerSendDeps {
   // ── 输入恢复 ──
   /** 清空输入（useComposerRestore 提供） */
   clearInput: () => void
-  /** 失败恢复 text + 各类 chip（useComposerRestore 提供） */
-  restoreSegments: (segments: Segment[]) => void
+  /** 失败恢复 text + 各类 chip 到发起会话的草稿分区（useComposerRestore 提供；sessionId 取
+   *  发起时捕获值——发起会话已切走时只写其草稿分区，不触碰当前会话输入区） */
+  restoreSegments: (segments: Segment[], sessionId: string | null) => void
   // ── 状态 ──
-  /** 发送中状态（普通 send / landing 首发 / staging 发送期间置 true）——兼作 staging 双发锁
+  /** 发送在途态（按会话身份分区：读当前会话；写发起时捕获的 sessionId）——兼作 staging 双发锁
    *  （不拦 isActive：fork-ask 对源 session 只读，streaming 中合法；handoff 的 streaming
    *  拦截在 handleHandoffSend 的 isSessionActive 兜底） */
-  isSending: Ref<boolean>
+  sending: ComposerSendingPort
   // ── landing 首发依赖 ──
   /** flow（submitFirstMessage —— landing 态首发提交） */
   flow: NewTaskFlowShape
@@ -168,14 +169,14 @@ export interface ComposerSendDeps {
  */
 async function routeStaging(deps: ComposerSendDeps): Promise<'blocked' | 'handled' | 'pass'> {
   // staging 活跃时由 StagingAction 自管 allowsEmptySend（handoff 允许空，fork 不允许）；
-  // 双发锁只看 isSending（staging 发送自身会置位），不拦 isActive——fork-ask 发给新建
+  // 双发锁只看 sending.current（staging 发送自身会置位），不拦 isActive——fork-ask 发给新建
   // session 对源 session 只读，streaming 中合法（handoff 的 streaming 拦截在
   // handleHandoffSend 的 isSessionActive 兜底，非此处）。非 staging 走原 canSend 检查。
   const activeStaging = deps.staging.activeStaging.value
-  const canStagingSend = !!activeStaging && (activeStaging.allowsEmptySend || deps.canSend.value) && !deps.isSending.value
+  const canStagingSend = !!activeStaging && (activeStaging.allowsEmptySend || deps.canSend.value) && !deps.sending.current.value
   if (!deps.canSend.value && !canStagingSend) {
     // [GUI 快修④] blocked 不再静默返回：点击/回车被检查拦下时给用户可见反馈——
-    // 有输入 = 双发锁期（isSending），无输入 = 空输入。区分消息避免「点了没反应」。
+    // 有输入 = 双发锁期（sending），无输入 = 空输入。区分消息避免「点了没反应」。
     deps.toastError(deps.t(deps.hasInput.value ? 'panel.composer.sendBusy' : 'panel.composer.sendEmptyHint'))
     return 'blocked'
   }
@@ -201,8 +202,10 @@ async function sendLandingFirstMessage(deps: ComposerSendDeps, segments: Segment
   // landing bash 分流：提取 !/!! 前缀（empty=空命令不提交；not-bash=走普通首发）
   const bashExtract = deps.composerBash.extractBashCommand(text)
   if (bashExtract.type === 'empty') return
+  // 发起身份在清输入前捕获（landing = null）；回执落定时会话可能已变，在途态与回滚都写回它
+  const sessionId = deps.sessionIdRef.value
   deps.clearInput()
-  deps.isSending.value = true
+  deps.sending.set(sessionId, true)
   try {
     // [幽灵草稿修复] 本次尝试开始即清槽（take 丢弃返回值）：槽内只允许存在「本尝试失败后
     // 写入」的保稿。上一尝试失败 stash 的残留若不清，重发成功后草稿已被消费（视图交接 /
@@ -218,7 +221,7 @@ async function sendLandingFirstMessage(deps: ComposerSendDeps, segments: Segment
     if (result === 'abandoned') {
       // [E] 用户主动取消（或未投递早退）：草稿归还 + 焦点拉回（同 catch 的 nextTick 形态），
       // **无 toast**——用户主动放弃，「创建失败」是误导性误报。
-      deps.restoreSegments(segments)
+      deps.restoreSegments(segments, sessionId)
       void nextTick(() => deps.inputRef.value?.focus?.())
     }
     // 'handed-over'：现状不变（交接完成即 flow 终态）；'background'：用户已切走、消息已去
@@ -230,7 +233,7 @@ async function sendLandingFirstMessage(deps: ComposerSendDeps, segments: Segment
     // 有活实例照常 restore + focus（槽与实例双写，取回由 landing 单挂载点不变量保证幂等）。
     stashOrphanedDraft(segments)
     if (deps.inputRef.value) {
-      deps.restoreSegments(segments)
+      deps.restoreSegments(segments, sessionId)
       // [robustness P1] 创建中过渡视图（display:none）丢焦 → 焦点拉回。必须延到 nextTick：
       // createInFlight 复位虽在本 catch 前（finally），但 v-show 翻回可见是异步渲染 flush，
       // 对 display:none 内元素调 focus() 会静默失败（真机实测 activeElement 停在 BODY）
@@ -244,7 +247,7 @@ async function sendLandingFirstMessage(deps: ComposerSendDeps, segments: Segment
         : deps.t('panel.panel.taskFailed', { error: toErrorMessage(e) }),
     )
   } finally {
-    deps.isSending.value = false
+    deps.sending.set(sessionId, false)
   }
 }
 
@@ -289,7 +292,7 @@ async function sendActiveMessage(deps: ComposerSendDeps, segments: Segment[], te
     const restoreIfComposerEmpty = (): void => {
       const composerEmpty =
         !deps.hasInput.value && (deps.inputRef.value?.getSegments().length ?? 0) === 0
-      if (composerEmpty) deps.restoreSegments(segments)
+      if (composerEmpty) deps.restoreSegments(segments, sessionId)
     }
     try {
       // 严格比较 false：只认显式失败信号，真值判断会把成功发送误判为失败
@@ -303,24 +306,24 @@ async function sendActiveMessage(deps: ComposerSendDeps, segments: Segment[], te
     return
   }
   deps.clearInput()
-  deps.isSending.value = true
+  deps.sending.set(sessionId, true)
   try {
     // 严格比较 false（同 compact 分支）：只认显式失败信号
     const delivered = await deps.send(sessionId, segments)
-    if (delivered === false) deps.restoreSegments(segments)
+    if (delivered === false) deps.restoreSegments(segments, sessionId)
   } catch (e) {
     // 契约外异常防御（useChat.send 契约内不 throw、不 toast 之外的意外抛出）：W8 回滚 + toast
-    deps.restoreSegments(segments)
+    deps.restoreSegments(segments, sessionId)
     deps.toastError(deps.t('panel.panel.sendFailed', { error: toErrorMessage(e) }))
   } finally {
-    deps.isSending.value = false
+    deps.sending.set(sessionId, false)
   }
 }
 
 /**
  * @param deps staging / canSend / draft / inputRef /
  *   sessionIdRef / variantRef / composerBash / clearInput / restoreSegments /
- *   isSending / flow / localThinkingLevel / send / compact / toastError / t
+ *   sending / flow / localThinkingLevel / send / compact / toastError / t
  *   （Composer.vue 内定义后注入）
  */
 export function useComposerSend(deps: ComposerSendDeps): { onSend: () => Promise<void> } {

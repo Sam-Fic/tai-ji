@@ -1,6 +1,6 @@
 {
   "name": "@taiji/electron",
-  "version": "0.13.13",
+  "version": "0.13.14",
   "private": true,
   "description": "AI Agent Desktop Workstation",
   "author": {

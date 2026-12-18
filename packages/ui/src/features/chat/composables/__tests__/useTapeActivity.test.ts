@@ -125,6 +125,32 @@ describe('useTapeActivity：此刻在做什么 + 已持续多久', () => {
     }
   })
 
+  it('运行中工具缺 startTime（旧形态快照 / 真省略形态）：chip 无时长（空串、不显 0 / NaN、不启动计时）', async () => {
+    const { wrapper, tape, segment } = setup()
+    await vi.advanceTimersByTimeAsync(3000)
+    segment.value = segmentWith(
+      finishedThinking(),
+      flat({ kind: 'tool', ref: { id: 'tc-noStart', toolName: 'bash', input: { command: 'ls' }, status: 'running' } as ToolCall }, 1),
+    )
+    await nextTick()
+    expect(tape.activity.value?.label).toBe('执行命令')
+    expect(tape.elapsedText.value).toBe('')
+    // 缺值不启动计时器（since undefined），时间推进不产生时长文本
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(tape.elapsedText.value).toBe('')
+    wrapper.unmount()
+  })
+
+  it('思考块缺时间戳（持久化重载链路）：不判进行中，chip 无时长', async () => {
+    const { wrapper, tape, segment } = setup()
+    segment.value = segmentWith(flat({ kind: 'thinking', ref: { id: 'th-noTime', content: 'x', collapsed: true } as ThinkingBlock }, 0))
+    await nextTick()
+    expect(tape.activity.value?.label).toBe('思考中')
+    expect(tape.elapsedText.value).toBe('')
+    wrapper.unmount()
+  })
+
   it('段不在进行中：没有 chip 也不留计时器；卸载清理计时器', async () => {
     const { wrapper, tape, live } = setup()
     expect(vi.getTimerCount()).toBe(1)

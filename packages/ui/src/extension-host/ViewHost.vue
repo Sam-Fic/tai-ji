@@ -46,8 +46,14 @@ const source = inject(VIEW_HOST_SOURCE_KEY, null)
 
 // 容器导航的会话注入第一档（§6.4）：把组件树所属视图的会话 provide 给树内交互原语
 // （action-bar / list-tree 点击透传给导航执行器）；global scope 无会话 → undefined，
-// 执行器回退焦点会话（第二档）。provide 值是纯值非 ref——scope prop 挂载后不变。
-provide(VIEW_SCOPE_SESSION_KEY, props.scope.kind === 'session' ? props.scope.sessionId : undefined)
+// 执行器回退焦点会话（第二档）。必须 provide **响应式源**（computed）：挂载位跨会话复用
+// （SchedulerQuickCard / HeaderActionsHost / Composer 工具栏 / PanelContainer 抽屉）时
+// scope prop 会变，静态值（旧形态）滞留旧会话 → 树内写命令的归属锚定失效；原语在
+// dispatch 时 unref 取当前值。
+provide(
+  VIEW_SCOPE_SESSION_KEY,
+  computed(() => (props.scope.kind === 'session' ? props.scope.sessionId : undefined)),
+)
 
 /** 当前 scope + viewId 的 GuiComponent 树缓存条目（无则 undefined → 空态）。
  *  会话域走既有三法（托盘同源读路径），全局域走 scope 联合法（壳未提供时 undefined → 空态）。 */
@@ -69,6 +75,22 @@ onMounted(() => {
     return
   }
   source?.refreshViewInScope?.(props.scope, props.viewId)
+})
+
+/**
+ * 壳层显式补拉入口（overlay 重构 scheduler 分支，ADR-0097 事件边沿拉同通道）：
+ * 挂载自举补拉仅在「placeholder 且分区缺失」时触发一次；容器切走再切回（卸载重挂）
+ * 之外的场景——分区已有旧内容但插件侧快照可能已变——无重拉通道，由消费壳经 ref
+ * 显式调用。幂等读，无节流（与 onMounted 自举补拉同口径）。
+ */
+defineExpose({
+  refreshView: () => {
+    if (props.scope.kind === 'session') {
+      source?.refreshView?.(props.scope.sessionId, props.viewId)
+      return
+    }
+    source?.refreshViewInScope?.(props.scope, props.viewId)
+  },
 })
 </script>
 

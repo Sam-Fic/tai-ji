@@ -22,6 +22,9 @@
  * 响应式契约：pinned 是外壳交互态（点图标即变），宿主必须 provide 响应式源
  * （computed(() => props.pinned) 或 toRef(props, 'pinned')）——provide 只在 setup 执行一次，
  * 静态布尔无法随 pin 翻转更新；inject 不做 ref 自动解包，故本侧 unref 归一（静态布尔亦兼容）。
+ *
+ * 视图会话契约同款：VIEW_SCOPE_SESSION_KEY 的宿主（ViewHost）provide 响应式源，本组合
+ * 式原样透传源（不下沉为 setup 期快照），由 dispatchTreeInteraction 在每次派发时 unref。
  */
 import { computed, inject, unref } from 'vue'
 import type { ComputedRef, InjectionKey, Ref } from 'vue'
@@ -30,6 +33,7 @@ import {
   CONTAINER_NAVIGATION_KEY,
   VIEW_SCOPE_SESSION_KEY,
   type ContainerNavigationExecutor,
+  type ViewSessionSource,
 } from './container-navigation-key'
 
 /**
@@ -46,8 +50,9 @@ export interface InteractionExecutors { // oe-exempt:20261105:framework:composab
   commandExecutor: ActionExecutor | undefined
   /** 容器导航执行器（壳层 provide；缺位 = 导航 no-op，存在性校验归 core 执行器）。 */
   navigationExecutor: ContainerNavigationExecutor | undefined
-  /** 组件树所属视图的会话（ViewHost provide；无宿主 = undefined → 执行器回退焦点会话）。 */
-  viewSessionId: string | undefined
+  /** 组件树所属视图的会话源（ViewHost provide 的响应式源；无宿主 = undefined → 执行器
+   *  回退焦点会话）。原样透传源，派发点 unref 取当前值。 */
+  viewSessionId: ViewSessionSource
   /** 门控生效 = 注入值显式为 false（未 pin）；undefined（缺省）/ true 均不门控。 */
   pinGated: ComputedRef<boolean>
 }

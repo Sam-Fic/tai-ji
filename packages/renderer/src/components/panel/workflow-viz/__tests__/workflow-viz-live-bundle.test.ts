@@ -1,22 +1,33 @@
 /**
- * workflow-viz live 域合并产物（round 6 renderer 测试压缩）：两文件同产物。
+ * workflow-viz live 域合并产物（overlay 重构退役迁移，F19/B16）：WorkflowLivePanel /
+ * AgentStreamDrawer / panel-tabs 随两层 tab 重构退役（生产文件删除——tab 模型迁 core
+ * workspace，实况面板拆 run/ 组件族，抽屉改 AgentPane 右栏），本文件重写为退役后现态：
  *
- * 并入来源（基名）：
- *  - workflow-live-panel（live 面板 tab 编排 + 事件流，45 例；本文件即 round5 合并产物，
- *    节内 beforeEach 默认值下沉结构保持）
- *  - agent-stream-drawer（agent 流 drawer 接线，10 例）
+ *  - RunTraceTable（panel/ 存活组件，直挂）：D9 trace 行为族——interrupted 停止着色、
+ *    表头唯一旋转指示两层形态（活态在/终局无）、cancelled 中性档、partially_succeeded
+ *    非失败形态、retrying 首败重试窗口派生、空值回归（— 槽）、行点击守卫 toast；
+ *  - RunEventStream（panel/ 存活组件，store 预置直挂）：事件行渲染 + ✂ truncatedFields
+ *    截断协议展示面 + 错误二分（record_not_found 静态指引 / 通道错误重试闭环）；
+ *  - AgentTabContent（panel/ 存活组件，右栏 AgentPane 复用）：meta 条 agent-meta（原
+ *    wf-viz-agent-meta 随抽屉退役改名迁移——E 组件族登记锚）、memberRecordId 未达等待
+ *    态零拉取 + recordId 就绪 watch 自愈、快照拉取失败错误态 + 重试；
+ *  - workflowStore 事件流缓存（D11 生命周期 / LRU / clearSession / clearWorkflows /
+ *    triggerWorkflowReload）：纯 store 断言，原样保留（零退役组件引用）。
  *
- * mock 注册与互斥核查（两源同构族，vue-i18n / MessageStream.vue / session domain /
- * '@/api' 四工厂逐字相同；useSubagentTabData 统一为两源成员并集——drawer 的
- * inline stopSubagentStream 换 live-panel 的 stopSubagentStreamMock 单源，drawer 节
- * 无停流断言、不受影响；loadSubagentDataMock / loadErrorRef 共享实例，两节
- * beforeEach 各自 clearAllMocks + 复位，跨节无泄漏）：
- *  - session domain：getWorkflows / getWorkflowRunEvents（两源逐字相同）
- *  - '@/api'：importActual spread + session 指回 domain mock（两源逐字相同）
- *  - vue-i18n：t(key, named) → `key(k=v)`（两源逐字相同）
- *  - MessageStream.vue：marker stub（两源逐字相同）
- *  - useToast：info spy（RunTraceTable 行点击守卫 toast 断言边界——3070a15f7 静默
- *    no-op 改守卫反馈；本域组件树内仅 RunTraceTable 消费 useToast）
+ * 退役承载对账（迁移后覆盖归位，不在本文件）：
+ *  - L2 tab 模型（openLiveTab/closeLiveTab 回退规则）→ packages/core/src/domain/overlay/
+ *    __tests__/workspace.test.ts（closeTab 左邻→右邻→固定列表单点）；
+ *  - 实例页编排（活跃 run 登记/释放/切 run 重置/DAG 骨架）→ overlay/run/__tests__（36 例，
+ *    workflow-instance-page / -seam / workflow-dag-pane / instance-header 等）；
+ *  - 右栏开合/收起保留 tab 集 → run/__tests__/agent-pane.test.ts；
+ *  - Gantt nowMs 注入与 tick 门控（明细可见 ∧ 时间线 ∧ running）→ run/__tests__/
+ *    run-detail-container.test.ts（fake timers）；
+ *  - 抽屉模态表面注册（agent-stream-drawer 遮蔽族）→ 随抽屉退役（AgentPane 无注册）；
+ *  - header 去重（pill/elapsed/args 壳单点）→ instance-header.test.ts（run/ 页头）。
+ *
+ * mock 注册（存活组件同构族）：session domain / '@/api' / vue-i18n / MessageStream.vue /
+ * useSubagentTabData / useToast——节间复位纪律保持（beforeEach clearAllMocks + 复位，
+ * 跨节无泄漏）。
  *
  * 运行：cd packages/renderer && TAIJI_TEST_DOMAIN=subagent TAIJI_SKIP_REAL_PI=1 npx vitest run src/components/panel/workflow-viz/__tests__/workflow-viz-live-bundle.test.ts（本文件登记在 domain-map.json subagent 域，默认档被排除）
  */
@@ -24,12 +35,10 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { h, ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
-import WorkflowLivePanel from '../panel/WorkflowLivePanel.vue'
-import AgentStreamDrawer from '../panel/AgentStreamDrawer.vue'
-import { openShieldingSurfaces, resetModalSurfaceRegistry } from '@/composables/features/app/modal-surface-registry/registry'
+import RunTraceTable from '../panel/RunTraceTable.vue'
+import RunEventStream from '../panel/RunEventStream.vue'
+import AgentTabContent from '../panel/AgentTabContent.vue'
 import { useWorkflowStore } from '@/stores/workflow'
-import { WORKFLOW_FIXED_TAB_KEY, closeLiveTab, openLiveTab, phaseTabKey } from '../panel/panel-tabs'
-import type { WorkflowLiveTab } from '../panel/panel-tabs'
 import type { WorkflowAgentCall, WorkflowRunRecord } from '@taiji/shared'
 
 vi.mock('@taiji/core/transport/api/domains/session', () => ({
@@ -63,7 +72,7 @@ vi.mock('vue-i18n', async (importOriginal) => {
   }
 })
 
-// ── mock：agent tab 对话流渲染树（MessageStream stub + 编排接线 spy；两源共享实例）──
+// ── mock：agent tab 对话流渲染树（MessageStream stub + 编排接线 spy）──────────
 const loadSubagentDataMock = vi.fn().mockResolvedValue(undefined)
 const loadErrorRef = ref<string | null>(null)
 const stopSubagentStreamMock = vi.fn()
@@ -101,9 +110,6 @@ vi.mock('@/composables/useToast', () => ({
   useToast: () => ({ info: toastInfoMock }),
 }))
 
-// ═══════════ 来源节：workflow-live-panel ═══════════
-
-describe('workflow-live-panel', () => {
 // ── 测试数据 ──────────────────────────────────────────────────────────────────
 
 const SID = 's-panel'
@@ -145,8 +151,7 @@ function makeRun(overrides: Partial<WorkflowRunRecord> = {}): WorkflowRunRecord 
   }
 }
 
-/** 事件流样本（含 truncatedFields 标注行——D4 截断协议的展示侧验证数据；beta = 纯脚本 phase） */
-function eventsReply(): {
+function makeRunEventsReply(): {
   runId: string
   events: Array<Record<string, unknown> & { type: string; ts: number }>
 } {
@@ -172,52 +177,52 @@ function eventsReply(): {
         type: 'worker-log',
         entry: { level: 'warn', message: '诊断行截断前缀…' },
         truncatedFields: ['entryMessage'],
-        seq: 6,
-        ts: 1150,
+        seq: 6, ts: 1150,
       },
       { type: 'run-settled', outcome: 'done', reason: 'completed', artifactsDir: '/tmp/x', seq: 7, ts: 1200 },
     ],
   }
 }
 
-async function mountPanel(run = makeRun(), ganttComponent?: Parameters<typeof mount>[1]['props']) {
-  const wrapper = mount(WorkflowLivePanel, {
-    props: {
-      sessionId: SID,
-      run,
-      ...(ganttComponent !== undefined ? { ganttComponent } : {}),
-    },
+async function mountTraceTable(
+  run: WorkflowRunRecord = makeRun(),
+): Promise<ReturnType<typeof mount<typeof RunTraceTable>>> {
+  const wrapper = mount(RunTraceTable, {
+    props: { calls: run.agentCalls, runStatus: run.status, ...(run.outcome !== undefined ? { runOutcome: run.outcome } : {}) },
   })
   await flushPromises()
   return wrapper
 }
 
-beforeEach(() => {
-  setActivePinia(createPinia())
-  vi.clearAllMocks()
-  loadSubagentDataMock.mockClear()
-  loadErrorRef.value = null
-  mockGetRunEvents.mockResolvedValue(eventsReply())
-})
+/** RunEventStream 直挂（store 预置形态：容器页触发拉取后，本表只做缓存分区读） */
+async function mountEventStream(): Promise<ReturnType<typeof mount<typeof RunEventStream>>> {
+  const store = useWorkflowStore()
+  store.setActiveWorkflowRun(SID, RUN_ID)
+  await store.loadWorkflowRunEvents(SID, RUN_ID)
+  const wrapper = mount(RunEventStream, { props: { sessionId: SID, runId: RUN_ID } })
+  await flushPromises()
+  return wrapper
+}
 
-// ── header 去重（D2 单 header 终态：面板无 header 行，pill/elapsed/args 由壳 header
-// 单点呈现——cancelled/failed pill 文案与停走时长语义迁壳层（overlay 测试）与派生单点
-// 函数级测试（__tests__/stores/workflow.test.ts deriveWorkflowRunElapsedMs 全分支）承载）
+async function mountAgentTab(call: WorkflowAgentCall): Promise<ReturnType<typeof mount<typeof AgentTabContent>>> {
+  const wrapper = mount(AgentTabContent, { props: { sessionId: SID, call, runStatus: 'running' } })
+  await flushPromises()
+  return wrapper
+}
 
-describe('WorkflowLivePanel · header 去重（D2 单 header 终态）', () => {
-  it('面板无 header 行：pill / 已用时长 / args 三槽零渲染，顶格从 L2TabBar 开始', async () => {
-    const wrapper = await mountPanel()
-    expect(wrapper.find('[data-testid="wf-viz-run-pill"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="wf-viz-run-elapsed"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="wf-viz-run-args"]').exists()).toBe(false)
-    // 面板首子元素 = L2TabBar 包裹层（顶格，无 header 行占位）
-    const first = wrapper.find('[data-testid="wf-viz-live-panel"]').element.children[0]
-    expect(first.querySelector('[data-testid="wf-viz-tabbar"]')).not.toBeNull()
+// ═══════════ RunTraceTable（D9 trace 行为族；panel/ 存活组件直挂） ═══════════
+
+describe('RunTraceTable · D9 状态派生与停止着色', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    loadSubagentDataMock.mockClear()
+    loadErrorRef.value = null
   })
 
   it('interrupted 暂停态：在途 trace 行叠加中性停止色且不旋转（D9 停止着色 + 静态图标）', async () => {
     // call #2 = 无重试记录的纯 running（attempts 缺省）——stoppedInFlight 与 retrying 派生无关的正交验证
-    const wrapper = await mountPanel(makeRun({
+    const wrapper = await mountTraceTable(makeRun({
       status: 'interrupted',
       reason: undefined,
       completedAt: undefined,
@@ -239,7 +244,7 @@ describe('WorkflowLivePanel · header 去重（D2 单 header 终态）', () => {
   // [perf:animation] 分支审查 data-governance S5：表头唯一活动指示是收敛后唯一表达「run 仍在跑」的
   // 运行时信号（每行 spinner 已退役）——活态存在时必须存在且挂 animate-spin + 合成层提升
   it('run 进行中 + 成员行 running：表头唯一旋转指示存在（外层提层 + 内层 animate-spin 两层），行内无 svg', async () => {
-    const wrapper = await mountPanel(makeRun({
+    const wrapper = await mountTraceTable(makeRun({
       status: 'running',
       completedAt: undefined,
       agentCalls: [makeCall({ id: 2, status: 'running', attempts: undefined })],
@@ -260,14 +265,14 @@ describe('WorkflowLivePanel · header 去重（D2 单 header 终态）', () => {
   })
 
   it('run 终局且成员行全部终态：表头无旋转指示', async () => {
-    const wrapper = await mountPanel(makeRun({
+    const wrapper = await mountTraceTable(makeRun({
       agentCalls: [makeCall({ id: 1, status: 'done' }), makeCall({ id: 3, status: 'failed' })],
     }))
     expect(wrapper.find('[data-testid="wf-viz-trace-live-indicator"]').exists()).toBe(false)
   })
 
   it('cancelled 行（§3.3.8 run 终局收尾在途成员）：trace 表渲染中性档状态词，不再折进 failed', async () => {
-    const wrapper = await mountPanel(makeRun({
+    const wrapper = await mountTraceTable(makeRun({
       agentCalls: [makeCall({ id: 4, status: 'cancelled' })],
     }))
     const status4 = wrapper.find('[data-testid="wf-viz-trace-status-4"]')
@@ -280,14 +285,13 @@ describe('WorkflowLivePanel · header 去重（D2 单 header 终态）', () => {
 
   it('partially_succeeded run：在途行渲染中性停止色、不抛错（run 级聚合 outcome 不是 call 级失败形态；成员行无 settled 帧投影保持 running 可达此输入）', async () => {
     // run 终局部分成功 + 成员行在途（closeOutInFlightCalls 只写内存不落帧 → 投影保持 running）
-    const wrapper = await mountPanel(makeRun({
+    const wrapper = await mountTraceTable(makeRun({
       outcome: 'partially_succeeded',
       reason: 'partially_succeeded',
       agentCalls: [makeCall({ id: 2, status: 'running', attempts: undefined, phase: 'beta' })],
     }))
-    // 修复前 rows computed 对 partially_succeeded 抛错、trace 表整体不可渲染
-    //（根 testid 在本组合被父层同名透传属性覆盖为 wf-viz-subpage-trace-panel，锚后者）
-    expect(wrapper.find('[data-testid="wf-viz-subpage-trace-panel"]').exists()).toBe(true)
+    // trace 表整体可渲染（修复前 rows computed 对 partially_succeeded 抛错）
+    expect(wrapper.find('[data-testid="wf-viz-trace-table"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="wf-viz-trace-row-2"]').exists()).toBe(true)
     const status2 = wrapper.find('[data-testid="wf-viz-trace-status-2"]')
     expect(status2.attributes('data-status')).toBe('running')
@@ -297,13 +301,17 @@ describe('WorkflowLivePanel · header 去重（D2 单 header 终态）', () => {
   })
 })
 
-// ── workflow 固定 tab 三子页 ──────────────────────────────────────────────────
+describe('RunTraceTable · 行集与守卫（使用者黑盒）', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    loadSubagentDataMock.mockClear()
+    loadErrorRef.value = null
+  })
 
-describe('WorkflowLivePanel · workflow tab 三子页（使用者黑盒 + 观察者形态）', () => {
-  it('默认 workflow tab + trace 子页：实例行渲染，D9 派生 retrying 态可见（attempts 有值 running → retrying，首败重试窗口覆盖，非仅事后）', async () => {
-    const wrapper = await mountPanel()
-    // 固定 tab 标题 = scriptName；trace 表 4 行
-    expect(wrapper.find('[data-testid="wf-viz-tabbar"]').text()).toContain('panel-flow')
+  it('实例行渲染：D9 派生 retrying 态可见（attempts 有值 running → retrying，首败重试窗口覆盖，非仅事后）', async () => {
+    const wrapper = await mountTraceTable()
+    // trace 表 4 行
     expect(wrapper.findAll('[data-testid^="wf-viz-trace-row-"]')).toHaveLength(4)
     // call #2：running + attempts=2 → retrying 派生态（重试窗口内可见，非仅事后）
     const status2 = wrapper.find('[data-testid="wf-viz-trace-status-2"]')
@@ -319,7 +327,7 @@ describe('WorkflowLivePanel · workflow tab 三子页（使用者黑盒 + 观察
     // pending call：phase 缺省 + 无 duration/tokens/error（startedAt 有值显示时间）——
     // 5 处 — 空值槽中本行可呈现的 4 处逐一锁定（startedAt 缺省形态由 formatTime 分支
     // 覆盖，attempt/状态/agent/# 恒有值无空形态）
-    const wrapper = await mountPanel(makeRun({
+    const wrapper = await mountTraceTable(makeRun({
       agentCalls: [makeCall({
         id: 9,
         status: 'pending',
@@ -339,10 +347,49 @@ describe('WorkflowLivePanel · workflow tab 三子页（使用者黑盒 + 观察
     expect(dashCells.length).toBe(4)
   })
 
-  it('事件流子页：行渲染 + ✂ truncatedFields 标注（D4 截断协议展示面，含 worker-log entryMessage 行）', async () => {
-    const wrapper = await mountPanel()
-    await wrapper.find('[data-testid="wf-viz-subpage-events"]').trigger('click')
+  it('trace 行点击 → openAgent 事件上抛（agent 详情归宿 = 右栏容器族，表只上抛不内嵌对话流）', async () => {
+    const wrapper = await mountTraceTable()
+    await wrapper.find('[data-testid="wf-viz-trace-row-0"]').trigger('click')
     await flushPromises()
+    const emitted = wrapper.emitted('openAgent')
+    expect(emitted).toHaveLength(1)
+    expect((emitted?.[0]?.[0] as WorkflowAgentCall).id).toBe(0)
+  })
+
+  it('pending 行点击 → toast 常态提示且不上抛 openAgent（3070a15f7 静默 no-op 改守卫反馈）', async () => {
+    const wrapper = await mountTraceTable()
+    await wrapper.find('[data-testid="wf-viz-trace-row-3"]').trigger('click')
+    await flushPromises()
+    expect(toastInfoMock).toHaveBeenCalledTimes(1)
+    expect(toastInfoMock).toHaveBeenCalledWith('panel.workflowViz.agentCallPendingHint')
+    expect(wrapper.emitted('openAgent')).toBeUndefined()
+  })
+
+  it('无 sessionId 行点击 → toast 反馈且不上抛（成员复用行存量形态：done 但无关联对话）', async () => {
+    const wrapper = await mountTraceTable(makeRun({
+      agentCalls: [makeCall({ id: 5, status: 'done', sessionId: undefined, memberRecordId: undefined })],
+    }))
+    await wrapper.find('[data-testid="wf-viz-trace-row-5"]').trigger('click')
+    await flushPromises()
+    expect(toastInfoMock).toHaveBeenCalledTimes(1)
+    expect(toastInfoMock).toHaveBeenCalledWith('panel.workflowViz.agentCallNoSessionHint')
+    expect(wrapper.emitted('openAgent')).toBeUndefined()
+  })
+})
+
+// ═══════════ RunEventStream（事件流子页行为；store 预置直挂） ═══════════
+
+describe('RunEventStream · 事件行渲染与截断协议', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    mockGetRunEvents.mockResolvedValue(makeRunEventsReply())
+    loadSubagentDataMock.mockClear()
+    loadErrorRef.value = null
+  })
+
+  it('事件行渲染 + ✂ truncatedFields 标注（D4 截断协议展示面，含 worker-log entryMessage 行）', async () => {
+    const wrapper = await mountEventStream()
     const list = wrapper.find('[data-testid="wf-viz-events-list"]')
     // 事件行 testid = wf-viz-event-<type>；前缀选择器排除 ✂ 标注徽标（wf-viz-event-truncated）
     const rows = list.findAll('[data-testid^="wf-viz-event-"]').filter(
@@ -362,195 +409,111 @@ describe('WorkflowLivePanel · workflow tab 三子页（使用者黑盒 + 观察
     expect(truncated[0].attributes('title')).toBe('panel.workflowViz.truncatedHint(fields=input)')
     expect(truncated[1].attributes('title')).toBe('panel.workflowViz.truncatedHint(fields=entryMessage)')
   })
+})
 
-  it('事件流错误二分：record_not_found → 静态指引无重试按钮', async () => {
+describe('RunEventStream · 错误二分', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    mockGetRunEvents.mockResolvedValue(makeRunEventsReply())
+    loadSubagentDataMock.mockClear()
+    loadErrorRef.value = null
+  })
+
+  it('record_not_found → 静态指引无重试按钮', async () => {
     mockGetRunEvents.mockResolvedValue({ runId: RUN_ID, code: 'record_not_found', message: '无记录' })
-    const wrapper = await mountPanel()
-    await wrapper.find('[data-testid="wf-viz-subpage-events"]').trigger('click')
-    await flushPromises()
+    const wrapper = await mountEventStream()
     const err = wrapper.find('[data-testid="wf-viz-events-error"]')
     expect(err.text()).toContain('panel.workflowViz.eventsNotFound')
     expect(err.find('[data-testid="wf-viz-events-retry"]').exists()).toBe(false) // 静态指引无重试
   })
 
-  it('事件流错误二分：通道错误 → 错误 + 重试按钮；点重试 force 重新拉取', async () => {
+  it('通道错误 → 错误 + 重试按钮；点重试 force 重新拉取', async () => {
     mockGetRunEvents.mockRejectedValueOnce(new Error('transport down'))
-    const wrapper = await mountPanel()
-    await wrapper.find('[data-testid="wf-viz-subpage-events"]').trigger('click')
-    await flushPromises()
+    const wrapper = await mountEventStream()
     const err = wrapper.find('[data-testid="wf-viz-events-error"]')
     expect(err.text()).toContain('transport down')
     const retryBtn = err.find('[data-testid="wf-viz-events-retry"]')
     expect(retryBtn.exists()).toBe(true)
-    mockGetRunEvents.mockResolvedValue(eventsReply())
+    mockGetRunEvents.mockResolvedValue(makeRunEventsReply())
     await retryBtn.trigger('click')
     await flushPromises()
     expect(mockGetRunEvents).toHaveBeenCalledTimes(2)
     // 重新拉取成功后错误态消失、事件列表出现（恢复路径闭环）
     expect(wrapper.find('[data-testid="wf-viz-events-list"]').exists()).toBe(true)
   })
-
-  it('Gantt 子页（未注入展示组件）：分段统计降级形态渲染派生结果', async () => {
-    const wrapper = await mountPanel()
-    await wrapper.find('[data-testid="wf-viz-subpage-gantt"]').trigger('click')
-    await flushPromises()
-    const summary = wrapper.find('[data-testid="wf-viz-gantt-segments-summary"]')
-    expect(summary.exists()).toBe(true)
-    // 派生结果可见：phaseCards 两行（alpha/beta 轮次）
-    expect(summary.text()).toContain('alpha:')
-    expect(summary.text()).toContain('beta:')
-  })
-
-  it('Gantt 子页（注入展示组件）：props 注入 segments + 游标接线 runStatus/runOutcome/nowMs（面板不反向 import u4 的分界验证）', async () => {
-    let received: Record<string, unknown> = {}
-    const GanttStub = {
-      name: 'GanttStub',
-      props: ['segments', 'runStatus', 'runOutcome', 'nowMs', 'callLabels'],
-      setup(props: Record<string, unknown>) {
-        return () => {
-          received = props
-          return h('div', { 'data-testid': 'gantt-stub' }, 'gantt')
-        }
-      },
-    }
-    // 运行中 run：游标三接线全透传（nowMs 激活即赋值，不等首个 1s tick）
-    const wrapper = await mountPanel(makeRun({ status: 'running', outcome: undefined, completedAt: undefined }), GanttStub)
-    await wrapper.find('[data-testid="wf-viz-subpage-gantt"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="gantt-stub"]').exists()).toBe(true)
-    // 注入组件收到派生分段（WorkflowGanttSegments 形态）
-    const segments = received.segments as { attemptSegments: unknown[]; phaseBands: unknown[]; phaseCards: unknown[] }
-    expect(Array.isArray(segments.attemptSegments)).toBe(true)
-    expect(segments.phaseCards.length).toBe(2) // alpha + beta
-    // 游标接线（D9）：runStatus/runOutcome 透传 + nowMs 已有值
-    expect(received.runStatus).toBe('running')
-    expect(received.runOutcome).toBeUndefined()
-    expect(typeof received.nowMs).toBe('number')
-    // 行标签接线：事件流 agent-started 帧的 taskIndex → agentName 映射（行标签 #N 退化消除）
-    expect(received.callLabels).toEqual({ 0: 'worker-0' })
-  })
-
-  it('Gantt 子页游标 tick 仅运行中活跃：停止 run 不启 tick（nowMs 不注入，冻结游标由 runStatus 驱动）', async () => {
-    let received: Record<string, unknown> = {}
-    const GanttStub = {
-      name: 'GanttStub',
-      props: ['segments', 'runStatus', 'runOutcome', 'nowMs', 'callLabels'],
-      setup(props: Record<string, unknown>) {
-        return () => {
-          received = props
-          return h('div', { 'data-testid': 'gantt-stub' }, 'gantt')
-        }
-      },
-    }
-    const wrapper = await mountPanel(makeRun(), GanttStub)
-    await wrapper.find('[data-testid="wf-viz-subpage-gantt"]').trigger('click')
-    await flushPromises()
-    expect(received.runStatus).toBe('done')
-    expect(received.runOutcome).toBe('done')
-    expect(received.nowMs).toBeUndefined()
-  })
 })
 
-// ── 多级 tab（phase 钻取 + 关闭回落；agent 钻取已收归 AgentStreamDrawer）──────
+// ═══════════ AgentTabContent（右栏复用组件；meta 条 agent-meta 登记锚） ═══════════
 
-describe('WorkflowLivePanel · 多级 tab（使用者黑盒）', () => {
-  it('expose openPhaseTab：phase tab 头卡渲染（轮次/起止/状态）+ phase 内 trace 过滤 + phase 事件过滤', async () => {
-    const wrapper = await mountPanel()
-    ;(wrapper.vm as unknown as { openPhaseTab: (p: string) => void }).openPhaseTab('alpha')
-    await flushPromises()
-    const tab = wrapper.find('[data-testid="wf-viz-phase-tab"]')
-    expect(tab.exists()).toBe(true)
-    // 头卡：轮次计数（事件流里 alpha 一个非空段——run-created/agent 帧在区间内）
-    expect(tab.find('[data-testid="wf-viz-phase-card-turns"]').text()).toContain('panel.workflowViz.turnCount')
-    // phase 内 trace 过滤：alpha 归属 2 行（call 0/1；call 2 是 beta、call 3 是 alpha pending）
-    expect(tab.findAll('[data-testid^="wf-viz-trace-row-"]').length).toBe(3)
-    // phase 事件过滤：仅 alpha 归属（phase-started/settled + agent 帧）；run 级与跨 phase 不进
-    const events = tab.find('[data-testid="wf-viz-phase-events"]')
-    expect(events.text()).not.toContain('run-settled')
-    expect(events.text()).not.toContain('run-created')
+describe('AgentTabContent · meta 条（agent-meta）与等待/错误态', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    loadSubagentDataMock.mockClear()
+    loadErrorRef.value = null
   })
 
-  it('trace 行点击 → openAgent 事件上抛（[2026-10-19] agent 详情归宿 = 宿主接 AgentStreamDrawer，面板不再内嵌 agent tab）', async () => {
-    const wrapper = await mountPanel()
-    await wrapper.find('[data-testid="wf-viz-trace-row-0"]').trigger('click')
-    await flushPromises()
-    const emitted = wrapper.emitted('openAgent')
-    expect(emitted).toHaveLength(1)
-    expect((emitted?.[0]?.[0] as WorkflowAgentCall).id).toBe(0)
-    // 面板内不再出现 agent 对话流（dock 无 agent tab）
+  it('meta 条 agent-meta 渲染 agent 名 + 对话流挂载 subagent 三段式 vid（原 wf-viz-agent-meta 随抽屉退役改名迁移——登记锚）', async () => {
+    const call = makeCall({ id: 0 })
+    const wrapper = await mountAgentTab(call)
+    // meta 条 testid = agent-meta（E 组件族登记锚，原抽屉族 wf-viz-agent-meta 已退役）
+    const meta = wrapper.find('[data-testid="agent-meta"]')
+    expect(meta.exists()).toBe(true)
+    expect(meta.text()).toContain('worker-0')
+    // 对话流：MessageStream stub 挂 subagent 三段式 vid；mainSessionId = 发起 session（D11⑤）
+    const stream = wrapper.find('[data-testid="message-stream-stub"]')
+    expect(stream.exists()).toBe(true)
+    expect(stream.text()).toBe('subagent:s-panel:rec-0')
+    expect(stream.attributes('data-main-sid')).toBe(SID)
+    // 快照编排接线（useSubagentTabData.loadSubagentData 复用，零新拉取链）
+    expect(loadSubagentDataMock).toHaveBeenCalledWith('subagent:s-panel:rec-0')
+  })
+
+  it('cancelled call：meta 条渲染中性档状态词（不再折进 failed）', async () => {
+    const call = makeCall({ id: 4, status: 'cancelled' })
+    const wrapper = await mountAgentTab(call)
+    const statusSpan = wrapper.find('[data-testid="agent-meta"] span[data-status="cancelled"]')
+    expect(statusSpan.exists()).toBe(true)
+    expect(statusSpan.text()).toContain('panel.workflowViz.statusCancelled')
+  })
+
+  it('memberRecordId 未达 → 等待态零拉取；recordId 就绪 → watch(virtualId) 加载自愈（§3.1-2 刷新链现行形态）', async () => {
+    const pendingCall = makeCall({ id: 0, memberRecordId: undefined })
+    const wrapper = await mountAgentTab(pendingCall)
+    // memberRecordId 未达（run 推送窗口）：等待态，零对话可看，快照编排不发起
+    expect(wrapper.find('[data-testid="wf-viz-agent-waiting"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="message-stream-stub"]').exists()).toBe(false)
+    expect(loadSubagentDataMock).not.toHaveBeenCalled()
+    loadSubagentDataMock.mockClear()
+    // run 投影更新（recordId 就绪）→ watch(virtualId) 触发加载自愈
+    wrapper.setProps({ call: makeCall({ id: 0 }) })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="wf-viz-agent-waiting"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="message-stream-stub"]').exists()).toBe(true)
+    expect(loadSubagentDataMock).toHaveBeenCalledWith('subagent:s-panel:rec-0')
   })
 
-  it('pending 行点击 → toast 常态提示且不上抛 openAgent（3070a15f7 静默 no-op 改守卫反馈）', async () => {
-    const wrapper = await mountPanel()
-    await wrapper.find('[data-testid="wf-viz-trace-row-3"]').trigger('click')
+  it('快照拉取失败：错误态 + 重试按钮；点重试重调快照编排（§3.1-2 同一错误态语言）', async () => {
+    const wrapper = await mountAgentTab(makeCall({ id: 0 }))
+    loadErrorRef.value = 'rpc down'
     await flushPromises()
-    expect(toastInfoMock).toHaveBeenCalledTimes(1)
-    expect(toastInfoMock).toHaveBeenCalledWith('panel.workflowViz.agentCallPendingHint')
-    expect(wrapper.emitted('openAgent')).toBeUndefined()
-  })
-
-  it('无 sessionId 行点击 → toast 反馈且不上抛（成员复用行存量形态：done 但无关联对话）', async () => {
-    const wrapper = await mountPanel(makeRun({
-      agentCalls: [makeCall({ id: 5, status: 'done', sessionId: undefined, memberRecordId: undefined })],
-    }))
-    await wrapper.find('[data-testid="wf-viz-trace-row-5"]').trigger('click')
+    const err = wrapper.find('[data-testid="wf-viz-agent-error"]')
+    expect(err.exists()).toBe(true)
+    expect(err.text()).toContain('rpc down')
+    const retryBtn = err.find('[data-testid="wf-viz-agent-retry"]')
+    expect(retryBtn.exists()).toBe(true)
+    loadSubagentDataMock.mockClear()
+    await retryBtn.trigger('click')
+    expect(loadSubagentDataMock).toHaveBeenCalledWith('subagent:s-panel:rec-0')
+    loadErrorRef.value = null
     await flushPromises()
-    expect(toastInfoMock).toHaveBeenCalledTimes(1)
-    expect(toastInfoMock).toHaveBeenCalledWith('panel.workflowViz.agentCallNoSessionHint')
-    expect(wrapper.emitted('openAgent')).toBeUndefined()
-  })
-
-  it('tab 关闭激活左侧相邻；关闭首个动态 tab 回 workflow 固定 tab（L2TabBar close 事件链）', async () => {
-    const wrapper = await mountPanel()
-    const vm = wrapper.vm as unknown as { openPhaseTab: (p: string) => void }
-    vm.openPhaseTab('alpha')
-    vm.openPhaseTab('beta')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="l2-tab-phase\\:beta"]').attributes('data-active')).toBe('true')
-    // 关 beta（激活态）→ 激活左侧 alpha
-    await wrapper.find('[data-testid="l2-tab-close-phase\\:beta"]').trigger('click')
-    expect(wrapper.find('[data-testid="l2-tab-phase\\:alpha"]').attributes('data-active')).toBe('true')
-    // 关 alpha（激活态、首个动态）→ 回 workflow 固定 tab（workflow 内容可见）
-    await wrapper.find('[data-testid="l2-tab-close-phase\\:alpha"]').trigger('click')
-    expect(wrapper.find('[data-testid="l2-tab-workflow"]').attributes('data-active')).toBe('true')
-    expect(wrapper.find('[data-testid="wf-viz-subpage-switch"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="wf-viz-agent-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="message-stream-stub"]').exists()).toBe(true)
   })
 })
 
-// ── store 挂载编排（构建者白盒）──────────────────────────────────────────────
-
-describe('WorkflowLivePanel · store 挂载编排（构建者白盒）', () => {
-  it('挂载：活跃 run 登记 + 事件流首次拉取；卸载：条件释放活跃锚', async () => {
-    const store = useWorkflowStore()
-    const wrapper = await mountPanel()
-    expect(mockGetRunEvents).toHaveBeenCalledWith(SID, RUN_ID)
-    expect(store.runEventsOf(RUN_ID)?.status).toBe('ready')
-    wrapper.unmount()
-    // 条件释放后缓存保留（D11② overlay 关闭不清——重开秒显）
-    expect(store.runEventsOf(RUN_ID)?.status).toBe('ready')
-  })
-
-  it('props.run.runId 变化（防御性重置）：tab 回固定 tab + 事件流换 run 拉取', async () => {
-    const wrapper = await mountPanel()
-    ;(wrapper.vm as unknown as { openPhaseTab: (p: string) => void }).openPhaseTab('alpha')
-    await flushPromises()
-    mockGetRunEvents.mockClear()
-    mockGetRunEvents.mockResolvedValue({ runId: 'wf-2', events: [] })
-    await wrapper.setProps({ run: makeRun({ runId: 'wf-2' }) })
-    await flushPromises()
-    // tab 重置回 workflow 固定 tab（D11③ 切换 run 语义）
-    expect(wrapper.find('[data-testid="l2-tab-workflow"]').attributes('data-active')).toBe('true')
-    expect(wrapper.find('[data-testid="l2-tab-phase\\:alpha"]').exists()).toBe(false)
-    // 事件流换 run 拉取
-    expect(mockGetRunEvents).toHaveBeenCalledWith(SID, 'wf-2')
-  })
-})
-
-
-// ══════════ 来源：workflow-store-run-events.test.ts（D11 生命周期五条；session 域与
-//             @/api mock 共享主体注册，STORE_SID/storeEventsReply 为按节重命名，
-//             默认值 hook 已下沉各 describe） ══════════
+// ══════════ workflowStore 事件流缓存（D11 生命周期；纯 store 断言原样保留） ══════════
 
 // （session 域 mock / @/api 门面回指 mock / mockGetRunEvents 声明与主体逐字同构，已去重共享）
 
@@ -558,7 +521,7 @@ const STORE_SID = 's-main'
 const RUN_A = 'wf-run-a'
 const RUN_B = 'wf-run-b'
 
-/** 事件流 reply 样本（骨架两行形态；截断标注语义归 gantt-segments 测试） */
+/** 事件流 reply 样本（骨架两行形态；截断标注语义归上方 RunEventStream 节） */
 function storeEventsReply(runId: string): { runId: string; events: Array<{ type: string; ts: number }> } {
   return {
     runId,
@@ -570,11 +533,12 @@ function storeEventsReply(runId: string): { runId: string; events: Array<{ type:
 }
 
 describe('workflowStore 事件流缓存：拉取与缓存复用', () => {
-  // 节内默认值（原文件顶层 beforeEach 下沉：覆盖主体的七行 events 形态为本节两行形态）
+  // 节内默认值（覆盖主体的七行 events 形态为本节两行形态）
   beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
     mockGetRunEvents.mockResolvedValue(storeEventsReply(RUN_A))
   })
-
 
   it('成功拉取写入 runId 分区（ready + events），缓存条目携带归属 session', async () => {
     const store = useWorkflowStore()
@@ -640,11 +604,11 @@ describe('workflowStore 事件流缓存：拉取与缓存复用', () => {
 })
 
 describe('workflowStore 事件流缓存：错误二分数据形态', () => {
-  // 节内默认值（原文件顶层 beforeEach 下沉：覆盖主体的七行 events 形态为本节两行形态）
   beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
     mockGetRunEvents.mockResolvedValue(storeEventsReply(RUN_A))
   })
-
 
   it('record_not_found 结构化回执 → status error + errorCode（静态指引数据源）', async () => {
     mockGetRunEvents.mockResolvedValue({ runId: RUN_A, code: 'record_not_found', message: '无记录' })
@@ -682,11 +646,11 @@ describe('workflowStore 事件流缓存：错误二分数据形态', () => {
 })
 
 describe('workflowStore 事件流缓存：D11① 在途丢弃检查', () => {
-  // 节内默认值（原文件顶层 beforeEach 下沉：覆盖主体的七行 events 形态为本节两行形态）
   beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
     mockGetRunEvents.mockResolvedValue(storeEventsReply(RUN_A))
   })
-
 
   it('settle 时活跃锚已切走（切换 run）→ 结果丢弃、loading 占位撤除（防幻影 loading）', async () => {
     const store = useWorkflowStore()
@@ -722,11 +686,11 @@ describe('workflowStore 事件流缓存：D11① 在途丢弃检查', () => {
 })
 
 describe('workflowStore 事件流缓存：D11② LRU 与关闭不清', () => {
-  // 节内默认值（原文件顶层 beforeEach 下沉：覆盖主体的七行 events 形态为本节两行形态）
   beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
     mockGetRunEvents.mockResolvedValue(storeEventsReply(RUN_A))
   })
-
 
   it('overlay 关闭（活跃锚清）后缓存保留——重开秒显', async () => {
     const store = useWorkflowStore()
@@ -784,11 +748,11 @@ describe('workflowStore 事件流缓存：D11② LRU 与关闭不清', () => {
 })
 
 describe('workflowStore 事件流缓存：生命周期清理', () => {
-  // 节内默认值（原文件顶层 beforeEach 下沉：覆盖主体的七行 events 形态为本节两行形态）
   beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
     mockGetRunEvents.mockResolvedValue(storeEventsReply(RUN_A))
   })
-
 
   async function seedTwoSessions(store: ReturnType<typeof useWorkflowStore>): Promise<void> {
     mockGetRunEvents.mockResolvedValue(storeEventsReply(RUN_A))
@@ -859,11 +823,11 @@ describe('workflowStore 事件流缓存：生命周期清理', () => {
 })
 
 describe('workflowStore：triggerWorkflowReload 活跃 run 事件流联动（§3.1-4 信号接线）', () => {
-  // 节内默认值（原文件顶层 beforeEach 下沉：覆盖主体的七行 events 形态为本节两行形态）
   beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
     mockGetRunEvents.mockResolvedValue(storeEventsReply(RUN_A))
   })
-
 
   it('活跃 run 命中信号 session → force 重新拉取事件流', async () => {
     const store = useWorkflowStore()
@@ -892,334 +856,3 @@ describe('workflowStore：triggerWorkflowReload 活跃 run 事件流联动（§3
     vi.mocked(sessionApi.getWorkflows).mockResolvedValue({ workflows: [] })
   }
 })
-
-
-// ══════════ 来源：panel-tabs.test.ts（一级 tab 模型纯逻辑；零 mock 零组件依赖） ══════════
-
-function phaseTab(name: string): WorkflowLiveTab {
-  return { key: phaseTabKey(name), kind: 'phase', title: name, phase: name }
-}
-
-describe('panel-tabs：openLiveTab', () => {
-  it('新 tab 追加到尾部并激活；已存在仅激活不重复追加', () => {
-    const base = [phaseTab('alpha')]
-    const opened = openLiveTab(base, phaseTab('beta'))
-    expect(opened.tabs.map((t) => t.title)).toEqual(['alpha', 'beta'])
-    expect(opened.activeKey).toBe(phaseTabKey('beta'))
-
-    const again = openLiveTab(opened.tabs, phaseTab('alpha'))
-    expect(again.tabs.map((t) => t.title)).toEqual(['alpha', 'beta']) // 不重复
-    expect(again.activeKey).toBe(phaseTabKey('alpha'))
-  })
-})
-
-describe('panel-tabs：closeLiveTab', () => {
-  it('固定 tab 不可关（原样返回）', () => {
-    const tabs = [phaseTab('alpha')]
-    const result = closeLiveTab(tabs, phaseTabKey('alpha'), WORKFLOW_FIXED_TAB_KEY)
-    expect(result.tabs).toHaveLength(1)
-    expect(result.activeKey).toBe(phaseTabKey('alpha'))
-  })
-
-  it('关闭激活 tab 激活左侧相邻；首个动态 tab 关闭后回 workflow 固定 tab', () => {
-    const tabs = [phaseTab('alpha'), phaseTab('beta'), phaseTab('gamma')]
-    // 关最右（gamma）→ 激活左侧 beta
-    const closeRight = closeLiveTab(tabs, phaseTabKey('gamma'), phaseTabKey('gamma'))
-    expect(closeRight.tabs.map((t) => t.title)).toEqual(['alpha', 'beta'])
-    expect(closeRight.activeKey).toBe(phaseTabKey('beta'))
-    // 关首个（alpha，当前激活）→ 无左侧相邻 → 回 workflow 固定 tab
-    const closeFirst = closeLiveTab(tabs, phaseTabKey('alpha'), phaseTabKey('alpha'))
-    expect(closeFirst.tabs.map((t) => t.title)).toEqual(['beta', 'gamma'])
-    expect(closeFirst.activeKey).toBe(WORKFLOW_FIXED_TAB_KEY)
-  })
-
-  it('关闭非激活 tab 激活键不变', () => {
-    const tabs = [phaseTab('alpha'), phaseTab('beta')]
-    const result = closeLiveTab(tabs, phaseTabKey('beta'), phaseTabKey('alpha'))
-    expect(result.tabs.map((t) => t.title)).toEqual(['beta'])
-    expect(result.activeKey).toBe(phaseTabKey('beta'))
-  })
-
-  it('关闭不存在的 tab 原样返回（防御）', () => {
-    const tabs = [phaseTab('alpha')]
-    const result = closeLiveTab(tabs, phaseTabKey('alpha'), phaseTabKey('ghost'))
-    expect(result.tabs).toHaveLength(1)
-    expect(result.activeKey).toBe(phaseTabKey('alpha'))
-  })
-})
-})
-
-// ═══════════ 来源节：agent-stream-drawer ═══════════
-
-describe('agent-stream-drawer', () => {
-// ── 测试数据 ──────────────────────────────────────────────────────────────────
-
-const SID = 's-drawer'
-const RUN_ID = 'wf-drawer-1'
-// 三段式 vid（AgentTabContent.virtualId = subagentVirtualId(SID, call.memberRecordId)）
-const VID0 = 'subagent:s-drawer:rec-0'
-
-function makeCall(overrides: Partial<WorkflowAgentCall> & { id: number }): WorkflowAgentCall {
-  return {
-    agent: `worker-${overrides.id}`,
-    phase: 'alpha',
-    status: 'done',
-    startedAt: '2026-10-19T02:00:00Z',
-    durationMs: 1200,
-    inputTokens: 100,
-    outputTokens: 200,
-    sessionId: `acs-${overrides.id}`,
-    memberRecordId: `rec-${overrides.id}`,
-    ...overrides,
-  }
-}
-
-function makeRun(overrides: Partial<WorkflowRunRecord> = {}): WorkflowRunRecord {
-  return {
-    runId: RUN_ID,
-    scriptName: 'drawer-flow',
-    status: 'running',
-    reason: undefined,
-    outcome: undefined,
-    startedAt: '2026-10-19T02:00:00Z',
-    completedAt: undefined,
-    argsSummary: '{"task":"demo"}',
-    stateFilePath: '/tmp/record.jsonl',
-    agentCalls: [
-      makeCall({ id: 0, status: 'done' }),
-      makeCall({ id: 1, status: 'running', phase: 'beta' }),
-      makeCall({ id: 2, status: 'pending', sessionId: undefined }),
-    ],
-    ...overrides,
-  }
-}
-
-type DrawerVM = { openAgent: (call: WorkflowAgentCall) => void }
-
-async function mountDrawer(run = makeRun()) {
-  const wrapper = mount(AgentStreamDrawer, {
-    props: { sessionId: SID, run },
-  })
-  await flushPromises()
-  return wrapper
-}
-
-beforeEach(() => {
-  setActivePinia(createPinia())
-  vi.clearAllMocks()
-  loadSubagentDataMock.mockClear()
-  loadErrorRef.value = null
-})
-
-describe('AgentStreamDrawer · 开合（黑盒 DOM）', () => {
-  it('初始收起：inert + aria-hidden（tab 集为空也无空态 UI——抽屉未开启即不可见不可达）', async () => {
-    const wrapper = await mountDrawer()
-    const drawer = wrapper.find('[data-testid="wf-viz-agent-drawer"]')
-    expect(drawer.exists()).toBe(true)
-    expect(drawer.attributes('inert')).toBeDefined()
-    expect(drawer.attributes('aria-hidden')).toBe('true')
-    expect(drawer.classes()).toContain('translate-x-full')
-  })
-
-  it('openAgent(call) → 展开 + 对话流挂载 subagent 三段式 vid + 拉取编排被调 + meta 条（构建者 + 黑盒）', async () => {
-    const wrapper = await mountDrawer()
-    ;(wrapper.vm as unknown as DrawerVM).openAgent(makeCall({ id: 0 }))
-    await flushPromises()
-    const drawer = wrapper.find('[data-testid="wf-viz-agent-drawer"]')
-    expect(drawer.attributes('inert')).toBeUndefined()
-    expect(drawer.classes()).toContain('translate-x-0')
-    // 对话流：MessageStream stub 挂 subagent 三段式 vid；mainSessionId = 发起 session（D11⑤）
-    const stream = wrapper.find('[data-testid="message-stream-stub"]')
-    expect(stream.exists()).toBe(true)
-    expect(stream.text()).toBe(VID0)
-    expect(stream.attributes('data-main-sid')).toBe(SID)
-    // 快照编排接线（useSubagentTabData.loadSubagentData 复用，零新拉取链）
-    expect(loadSubagentDataMock).toHaveBeenCalledWith(VID0)
-    // trace 详情元信息条（AgentTabContent 复用）
-    expect(wrapper.find('[data-testid="wf-viz-agent-meta"]').text()).toContain('worker-0')
-    // 单 tab 也渲染 tab 条（demo 确认形态：chip 常显，「全关 = 收起」语义可达）
-    expect(wrapper.find('[data-testid="wf-viz-agent-drawer-tab-strip"]').exists()).toBe(true)
-  })
-
-  it('cancelled call（§3.3.8）openAgent → meta 条渲染中性档状态词（不再折进 failed）', async () => {
-    const cancelledCall = makeCall({ id: 4, status: 'cancelled' })
-    const wrapper = await mountDrawer(makeRun({ agentCalls: [cancelledCall] }))
-    ;(wrapper.vm as unknown as DrawerVM).openAgent(cancelledCall)
-    await flushPromises()
-    const statusSpan = wrapper.find('[data-testid="wf-viz-agent-meta"] span[data-status="cancelled"]')
-    expect(statusSpan.exists()).toBe(true)
-    expect(statusSpan.text()).toContain('panel.workflowViz.statusCancelled')
-  })
-
-  it('收起钮：只收起不清 tab（重开恢复既有 tab 集）；卸载归宿在宿主 v-if', async () => {
-    const wrapper = await mountDrawer()
-    const vm = wrapper.vm as unknown as DrawerVM
-    vm.openAgent(makeCall({ id: 0 }))
-    await flushPromises()
-    await wrapper.find('[data-testid="wf-viz-agent-drawer-collapse"]').trigger('click')
-    expect(wrapper.find('[data-testid="wf-viz-agent-drawer"]').attributes('inert')).toBeDefined()
-    // 重开（宿主再次 openAgent）→ 原 tab 恢复激活，快照不重拉（同 vid 分区复用）
-    loadSubagentDataMock.mockClear()
-    vm.openAgent(makeCall({ id: 0 }))
-    await flushPromises()
-    expect(wrapper.find('[data-testid="wf-viz-agent-drawer"]').attributes('inert')).toBeUndefined()
-    expect(wrapper.find('[data-testid="message-stream-stub"]').exists()).toBe(true)
-  })
-})
-
-describe('AgentStreamDrawer · 守卫与多 tab（黑盒 + 构建者）', () => {
-  it('tab 短名化 + 悬停完整引用：call.agent 为 .md 路径 → tab 显示 basename，HoverCopy 携带完整 ref', async () => {
-    const agentRef = '/abs/agents/reviewer.md'
-    const call = makeCall({ id: 0, agent: agentRef })
-    const wrapper = await mountDrawer(makeRun({ agentCalls: [call] }))
-    ;(wrapper.vm as unknown as DrawerVM).openAgent(call)
-    await flushPromises()
-    // 主名短名（basename 去扩展名），长路径不进行内 DOM
-    const label = wrapper.find('[data-testid="wf-viz-agent-drawer-tab-label-0"]')
-    expect(label.text()).toBe('reviewer')
-    // 悬停浮层正文 = 完整引用（HoverCopy 的 text prop 即数据源）
-    const hover = wrapper.findAllComponents({ name: 'HoverCopy' })
-    const tabHover = hover.find((h) => h.props('testid') === 'wf-viz-agent-drawer-tab-name-0')
-    expect(tabHover?.props('text')).toBe(agentRef)
-  })
-
-  it('header scriptName 短名 + 悬停脚本绝对路径：run.scriptPath 存在时 HoverCopy 携带完整路径', async () => {
-    const scriptPath = '/abs/workflows/drawer-flow.js'
-    const wrapper = await mountDrawer(makeRun({ scriptPath }))
-    const hover = wrapper.findAllComponents({ name: 'HoverCopy' }).find((h) => h.props('testid') === 'wf-viz-agent-drawer-script')
-    expect(hover?.props('text')).toBe(scriptPath)
-    // 标题文本仍是 scriptName（短名），完整路径只在浮层
-    expect(wrapper.find('[data-testid="wf-viz-agent-drawer-head"]').text()).toContain('drawer-flow')
-    expect(wrapper.find('[data-testid="wf-viz-agent-drawer-head"]').text()).not.toContain('/abs/workflows')
-  })
-
-  it('scriptPath 缺省（旧 run）→ 头部不挂悬停浮层（零交互，旧行为）', async () => {
-    const wrapper = await mountDrawer(makeRun({ scriptPath: undefined }))
-    const hover = wrapper.findAllComponents({ name: 'HoverCopy' }).find((h) => h.props('testid') === 'wf-viz-agent-drawer-script')
-    expect(hover).toBeUndefined()
-  })
-
-  it('pending / sessionId 缺失 call：openAgent no-op（零对话可看，对齐 trace 行守卫现状）', async () => {
-    const wrapper = await mountDrawer()
-    ;(wrapper.vm as unknown as DrawerVM).openAgent(makeCall({ id: 2, status: 'pending', sessionId: undefined }))
-    await flushPromises()
-    expect(wrapper.find('[data-testid="wf-viz-agent-drawer"]').attributes('inert')).toBeDefined()
-    expect(wrapper.find('[data-testid="message-stream-stub"]').exists()).toBe(false)
-  })
-
-  it('两个 call → tab 条双 chip（状态点 + 名称 + 关闭钮）；点击切换激活', async () => {
-    const wrapper = await mountDrawer()
-    const vm = wrapper.vm as unknown as DrawerVM
-    vm.openAgent(makeCall({ id: 0 }))
-    vm.openAgent(makeCall({ id: 1, status: 'running' }))
-    await flushPromises()
-    const strip = wrapper.find('[data-testid="wf-viz-agent-drawer-tab-strip"]')
-    expect(strip.exists()).toBe(true)
-    const tabs = strip.findAll('[data-testid="wf-viz-agent-drawer-tab-item"]')
-    expect(tabs).toHaveLength(2)
-    expect(tabs[1].attributes('data-active')).toBe('true') // 后开者激活
-    expect(tabs[0].attributes('data-active')).toBe('false')
-    // running 状态点 + 名称
-    expect(tabs[1].text()).toContain('worker-1')
-    // 切换：点第一个 chip → 激活切走 + 对话流换 vid
-    await tabs[0].trigger('click')
-    await flushPromises()
-    expect(strip.findAll('[data-testid="wf-viz-agent-drawer-tab-item"]')[0].attributes('data-active')).toBe('true')
-    expect(wrapper.find('[data-testid="message-stream-stub"]').text()).toBe(VID0)
-  })
-
-  it('关闭激活 tab → 激活左邻；全关 → 抽屉收起（demo 语义：无剩余收起）', async () => {
-    const wrapper = await mountDrawer()
-    const vm = wrapper.vm as unknown as DrawerVM
-    vm.openAgent(makeCall({ id: 0 }))
-    vm.openAgent(makeCall({ id: 1, status: 'running' }))
-    await flushPromises()
-    // 关激活者（#1）→ 激活左邻 #0，对话流切走
-    await wrapper.find('[data-testid="wf-viz-agent-drawer-tab-item"][data-call-id="1"] [data-testid="wf-viz-agent-drawer-tab-close"]').trigger('click')
-    await flushPromises()
-    const tabs = () => wrapper.findAll('[data-testid="wf-viz-agent-drawer-tab-item"]')
-    expect(tabs()).toHaveLength(1)
-    expect(tabs()[0].attributes('data-call-id')).toBe('0')
-    expect(tabs()[0].attributes('data-active')).toBe('true')
-    expect(wrapper.find('[data-testid="message-stream-stub"]').text()).toBe(VID0)
-    // 关最后一个 → 抽屉收起 + 对话流卸载
-    await tabs()[0].find('[data-testid="wf-viz-agent-drawer-tab-close"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="wf-viz-agent-drawer"]').attributes('inert')).toBeDefined()
-    expect(wrapper.find('[data-testid="message-stream-stub"]').exists()).toBe(false)
-  })
-})
-
-describe('AgentStreamDrawer · 快照刷新与错误态（AgentTabContent 链保持）', () => {
-  it('memberRecordId 未达 → 等待态零拉取；run 投影更新后就绪 → watch(virtualId) 加载自愈（§3.1-2 刷新链现行形态）', async () => {
-    const wrapper = await mountDrawer(makeRun({ agentCalls: [makeCall({ id: 0, memberRecordId: undefined })] }))
-    ;(wrapper.vm as unknown as DrawerVM).openAgent(makeCall({ id: 0, memberRecordId: undefined }))
-    await flushPromises()
-    // memberRecordId 未达（run 推送窗口）：等待态，零对话可看，快照编排不发起
-    expect(wrapper.find('[data-testid="wf-viz-agent-waiting"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="message-stream-stub"]').exists()).toBe(false)
-    expect(loadSubagentDataMock).not.toHaveBeenCalled()
-    loadSubagentDataMock.mockClear()
-    // run 投影更新（recordId 就绪）→ activeCall 反查最新投影 → watch(virtualId) 触发加载自愈
-    wrapper.setProps({ run: makeRun() })
-    await flushPromises()
-    expect(wrapper.find('[data-testid="wf-viz-agent-waiting"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="message-stream-stub"]').exists()).toBe(true)
-    expect(loadSubagentDataMock).toHaveBeenCalledWith(VID0)
-  })
-
-  it('快照拉取失败：错误态 + 重试按钮；点重试重调快照编排（§3.1-2 同一错误态语言）', async () => {
-    const wrapper = await mountDrawer()
-    ;(wrapper.vm as unknown as DrawerVM).openAgent(makeCall({ id: 0 }))
-    await flushPromises()
-    loadErrorRef.value = 'rpc down'
-    await flushPromises()
-    const err = wrapper.find('[data-testid="wf-viz-agent-error"]')
-    expect(err.exists()).toBe(true)
-    expect(err.text()).toContain('rpc down')
-    const retryBtn = err.find('[data-testid="wf-viz-agent-retry"]')
-    expect(retryBtn.exists()).toBe(true)
-    loadSubagentDataMock.mockClear()
-    await retryBtn.trigger('click')
-    expect(loadSubagentDataMock).toHaveBeenCalledWith(VID0)
-    loadErrorRef.value = null
-    await flushPromises()
-    expect(wrapper.find('[data-testid="wf-viz-agent-error"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="message-stream-stub"]').exists()).toBe(true)
-  })
-})
-
-describe('AgentStreamDrawer · 模态表面聚合注册（§6.7 agent-stream-drawer 族）', () => {
-  beforeEach(() => {
-    // 注册表是模块级单例：本 describe 用例自持挂载实例，先复位防跨用例条目残留
-    resetModalSurfaceRegistry()
-  })
-
-  it('挂载即注册 view 遮蔽族（intersecting）：开合态直读 open 本体，rect 读抽屉根元素实测', async () => {
-    const wrapper = await mountDrawer()
-    // 收起（open=false）：不在遮蔽报告内
-    expect(openShieldingSurfaces().some((s) => s.id === 'agent-stream-drawer')).toBe(false)
-    // 展开：intersecting 档 + rect 读点直读 DOM（jsdom 下 getBoundingClientRect 全 0，非 null 即读点接通）
-    ;(wrapper.vm as unknown as DrawerVM).openAgent(makeCall({ id: 0 }))
-    await flushPromises()
-    const entry = openShieldingSurfaces().find((s) => s.id === 'agent-stream-drawer')
-    expect(entry).toBeDefined()
-    expect(entry?.mode).toBe('intersecting')
-    expect(entry?.rect).toEqual({ x: 0, y: 0, width: 0, height: 0 })
-    // 收起后恢复「不在报告内」（开合态与 open 本体绑定）
-    await wrapper.find('[data-testid="wf-viz-agent-drawer-collapse"]').trigger('click')
-    await flushPromises()
-    expect(openShieldingSurfaces().some((s) => s.id === 'agent-stream-drawer')).toBe(false)
-  })
-
-  it('卸载即注销（onBeforeUnmount dispose）：条目从注册表摘除', async () => {
-    const wrapper = await mountDrawer()
-    ;(wrapper.vm as unknown as DrawerVM).openAgent(makeCall({ id: 0 }))
-    await flushPromises()
-    expect(openShieldingSurfaces().some((s) => s.id === 'agent-stream-drawer')).toBe(true)
-    wrapper.unmount()
-    expect(openShieldingSurfaces().some((s) => s.id === 'agent-stream-drawer')).toBe(false)
-  })
-})
-})
-

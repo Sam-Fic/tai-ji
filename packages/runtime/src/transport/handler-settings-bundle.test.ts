@@ -3,7 +3,6 @@ import { McpServersService } from '../services/mcp-servers-service.js';
 import { attachSupportedLevels } from '../services/model-capability.js';
 import type { IMcpServers } from '../services/ports/mcp-servers.js';
 import type { ITerminalService } from '../services/ports/terminal-service.js';
-import type { UsageStatsService } from '../services/usage/usage-stats-service.js';
 import { SESSION_NOT_ACTIVE, errorWithCode } from '../utils/errors.js';
 import { TEST_WS as WS_z2, sendConfigGet } from './__tests__/helpers/settings-handler-send.js';
 import { ConnectionManager } from './connection-manager.js';
@@ -92,12 +91,11 @@ function msg(type: string, payload: Record<string, unknown> = {}, id = 'msg-1'):
 // ← src/transport/usage-message-handler.test.ts
 // ======================================================================
 
-function mockContext_m2(usageStatsService: Partial<UsageStatsService>): UsageHandlerContext {
+function mockContext_m2(): UsageHandlerContext {
   return {
     send: vi.fn(),
     sendError: vi.fn(),
     reply: vi.fn(),
-    usageStatsService: usageStatsService as UsageStatsService,
   }
 }
 
@@ -421,71 +419,10 @@ describe('TerminalMessageHandler terminal.list', () => {
 });
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
 describe('usage-message-handler', () => {
-describe('UsageMessageHandler · usage.getStats', () => {
-  it('正常 payload → reply 带 UsageStatsResult 形状', async () => {
-    const mockResult = {
-      rows: [
-        { date: '2026-08-25', provider: 'kimi-coding', model: 'k3-256k', project: 'test', input: 1000, output: 200, cacheRead: 50, cacheWrite: 10, costUSD: 0.005, messages: 1 },
-      ],
-      scannedAt: Date.now(),
-      sessionCount: 1,
-      skippedLines: 0,
-    }
-    const ctx = mockContext_m2({ getStats: vi.fn().mockResolvedValue(mockResult) })
-    const handler = new UsageMessageHandler(ctx)
-
-    await handler.handleUsageMessage(msg_m2_m2_z2('usage.getStats'), WS)
-
-    expect(ctx.reply).toHaveBeenCalledTimes(1)
-    expect(ctx.reply).toHaveBeenCalledWith(WS, 'm1', 'usage.getStats:result', mockResult)
-    expect(ctx.sendError).not.toHaveBeenCalled()
-  })
-
-  it('service 抛错 → sendError usage_scan_failed 带 id 和 hint', async () => {
-    const ctx = mockContext_m2({
-      getStats: vi.fn().mockRejectedValue(new Error('ENOENT: directory not found')),
-    })
-    const handler = new UsageMessageHandler(ctx)
-
-    await handler.handleUsageMessage(msg_m2_m2_z2('usage.getStats'), WS)
-
-    expect(ctx.sendError).toHaveBeenCalledTimes(1)
-    expect(ctx.sendError).toHaveBeenCalledWith(
-      WS,
-      'usage_scan_failed',
-      'ENOENT: directory not found',
-      'm1',
-      { hint: '扫描失败，可重试；详情见 runtime 日志' },
-    )
-    expect(ctx.reply).not.toHaveBeenCalled()
-  })
-
-  it('service 抛非 Error 对象 → sendError 用 String(e)', async () => {
-    const ctx = mockContext_m2({
-      getStats: vi.fn().mockRejectedValue('string error'),
-    })
-    const handler = new UsageMessageHandler(ctx)
-
-    await handler.handleUsageMessage(msg_m2_m2_z2('usage.getStats', 'req-99'), WS)
-
-    expect(ctx.sendError).toHaveBeenCalledWith(
-      WS,
-      'usage_scan_failed',
-      'string error',
-      'req-99',
-      { hint: '扫描失败，可重试；详情见 runtime 日志' },
-    )
-  })
-
-  it('正常结果带空 rows → reply 正常发出', async () => {
-    const emptyResult = { rows: [], scannedAt: Date.now(), sessionCount: 0, skippedLines: 0 }
-    const ctx = mockContext_m2({ getStats: vi.fn().mockResolvedValue(emptyResult) })
-    const handler = new UsageMessageHandler(ctx)
-
-    await handler.handleUsageMessage(msg_m2_m2_z2('usage.getStats'), WS)
-
-    expect(ctx.reply).toHaveBeenCalledWith(WS, 'm1', 'usage.getStats:result', emptyResult)
-    expect(ctx.sendError).not.toHaveBeenCalled()
+describe('UsageMessageHandler · handles', () => {
+  it('认领 usage.getAnalysis / usage.clearLedger（旧 usage.getStats 已退役）', () => {
+    const handler = new UsageMessageHandler(mockContext_m2())
+    expect(handler.handles).toEqual(['usage.getAnalysis', 'usage.clearLedger'])
   })
 })
 });

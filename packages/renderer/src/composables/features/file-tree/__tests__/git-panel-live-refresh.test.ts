@@ -12,6 +12,11 @@
  *   overlay 保持旧值并 warn
  * - 已删 session 的迟到回执不重建 overlay 分桶（scoped.isDeleted 拦截）
  *
+ * 来源节（GitPanel 家族单文件）：
+ *  - commit 回执 headHash 透传（原 lib/git-head-hash 节，P2-3 / P3-5：产生处直传替代
+ *    renderer .git 内部文件推断链，旧推断链已删除）
+ *  - lib/git-status-display.test.ts（暂存判定 + 状态字母六态映射，drawer-restyle F10/G6）
+ *
  * 运行：cd packages/renderer && npx vitest run src/composables/features/file-tree/__tests__/git-panel-live-refresh.test.ts
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
@@ -27,6 +32,7 @@ import {
 } from '@/composables/features/file-tree/useGitStatus'
 import { useFileTreeStore } from '@/stores/fileTree'
 import type { GitFileStatus, GitStatusResult } from '@taiji/shared'
+import { gitStatusLetter, isGitFileStaged } from '@/lib/git-status-display'
 
 const mockGitStatus = vi.fn()
 const mockGitStage = vi.fn()
@@ -98,7 +104,7 @@ beforeEach(() => {
   mockGitStatus.mockResolvedValue(repoResult('s1', []))
   mockGitStage.mockResolvedValue(undefined)
   mockGitUnstage.mockResolvedValue(undefined)
-  mockGitCommit.mockResolvedValue(undefined)
+  mockGitCommit.mockResolvedValue({})
 })
 
 afterEach(async () => {
@@ -370,5 +376,126 @@ describe('已删 session 的迟到回执（W19 Fix-1 迁移）', () => {
     // 迟到的 status 回执被 scoped.isDeleted 拦截：不重建 overlay 分桶
     expect(store.gitOverlay.has('s1')).toBe(false)
     expect(git.result.value).toBeNull()
+  })
+})
+
+// P1-3：commit 成败以操作返回结果为准（不读跟随当前会话的 error.value）
+describe('commit 回执跨会话（P1-3）', () => {
+  it('A 的 commit 在途切到 B 后失败：commit() 返回 false，错误落 A 分区，B 分区不污染', async () => {
+    const { sidRef, git } = mountHost('s-a')
+    await settle()
+    git.commitMsg.value = 'fix: commit'
+    await nextTick()
+
+    let rejectCommit: (e: Error) => void = () => {}
+    mockGitCommit.mockImplementation(() => new Promise((_resolve, reject) => { rejectCommit = reject }))
+    const pending = git.commit()
+    await flushPromises()
+
+    sidRef.value = 's-b'
+    await settle()
+    rejectCommit(new Error('hooks rejected'))
+    await expect(pending).resolves.toEqual({ committed: false, headHash: null })
+    // 失败只写发起分区；当前会话（B）错误态不被污染，调用方以返回值判成败
+    await nextTick()
+    expect(git.error.value).toBe('')
+  })
+})
+
+// R1-4：pending / 写操作在途按 sessionId 分区（A 在途不锁 B 的按钮与 refresh）
+describe('pending / opInFlight 按 sessionId 分区（R1-4）', () => {
+  it('A 的 commit 在途 → 切到 B：B 的 pending 为 false 且 B 的 git.status 正常发起', async () => {
+    const { sidRef, git } = mountHost('s-a')
+    await settle()
+    git.commitMsg.value = 'fix: a'
+    await nextTick()
+
+    let rejectCommit: (e: Error) => void = () => {}
+    mockGitCommit.mockImplementation(() => new Promise((_resolve, reject) => { rejectCommit = reject }))
+    const pendingOp = git.commit()
+    await vi.waitFor(() => expect(mockGitCommit).toHaveBeenCalledTimes(1))
+    expect(git.pending.value).toBe(true)
+
+    mockGitStatus.mockClear()
+    sidRef.value = 's-b'
+    await settle()
+    expect(git.pending.value).toBe(false)
+    expect(mockGitStatus.mock.calls.some((c) => c[0] === 's-b')).toBe(true)
+
+    rejectCommit(new Error('hooks rejected'))
+    await expect(pendingOp).resolves.toEqual({ committed: false, headHash: null })
+    await settle()
+  })
+})
+
+// ══════════ 来源节：commit 回执 headHash（P2-3 / P3-5，产生处直传替代 renderer 推断链）══════════
+
+// 原节测 lib/git-head-hash 对 .git 内部文件（HEAD → ref → packed-refs → gitdir 指针）的
+// renderer 侧推断重建——族 E「推断代替传递」反模式，已随 git-head-hash.ts 删除。事实改由
+// runtime 产生处（commit 落盘工作区的 rev-parse）直传 git.commit 回执（C-data-03），
+// 本节锁定消费端契约：回执值原样透传、回执缺字段/操作失败时降级形态。
+describe('commit 回执 headHash 透传（原 lib/git-head-hash 合并节改）', () => {
+  it('回执带 headHash → commit() 原样透传（7 位短 hash，供 toast 组装「已提交 N 个文件 · hash」）', async () => {
+    mockGitStatus.mockResolvedValueOnce(repoResult('s1', []))
+    const { git } = mountHost('s1')
+    await settle()
+    git.commitMsg.value = 'rt: test commit'
+    await nextTick()
+    mockGitCommit.mockResolvedValueOnce({ headHash: '1234567' })
+    await expect(git.commit()).resolves.toEqual({ committed: true, headHash: '1234567' })
+    expect(mockGitCommit).toHaveBeenCalledWith('s1', 'rt: test commit')
+  })
+
+  it('回执不带 headHash（runtime rev-parse 降级）→ headHash null（toast 降级无 hash 文案）', async () => {
+    mockGitStatus.mockResolvedValueOnce(repoResult('s1', []))
+    const { git } = mountHost('s1')
+    await settle()
+    git.commitMsg.value = 'rt: test commit'
+    await nextTick()
+    mockGitCommit.mockResolvedValueOnce({})
+    await expect(git.commit()).resolves.toEqual({ committed: true, headHash: null })
+  })
+
+  it('commit 被拒（error envelope reject）→ committed:false 且 headHash null（不伪造成功语义）', async () => {
+    mockGitStatus.mockResolvedValueOnce(repoResult('s1', []))
+    const { git } = mountHost('s1')
+    await settle()
+    git.commitMsg.value = 'rt: test commit'
+    await nextTick()
+    mockGitCommit.mockRejectedValueOnce(new Error('git_conflict: 提交失败'))
+    await expect(git.commit()).resolves.toEqual({ committed: false, headHash: null })
+  })
+
+  it('canCommit 短路（commitMsg 为空）→ 不发起 RPC，直接返回失败结果', async () => {
+    mockGitStatus.mockResolvedValueOnce(repoResult('s1', []))
+    const { git } = mountHost('s1')
+    await settle()
+    await expect(git.commit()).resolves.toEqual({ committed: false, headHash: null })
+    expect(mockGitCommit).not.toHaveBeenCalled()
+  })
+})
+
+
+// ══════════ 来源节：lib/git-status-display（drawer-restyle F10/G6 暂存判定与三色字母映射）══════════
+
+function file(over: Partial<GitFileStatus>): GitFileStatus {
+  return { path: 'a.ts', xyCode: ' M', status: 'modified', ...over }
+}
+
+describe('git-status-display', () => {
+  it('untracked / unmerged 不参与暂存判定，其余以 xyCode 首列非空且非空格判定', () => {
+    expect(isGitFileStaged(file({ status: 'untracked', xyCode: '??' }))).toBe(false)
+    expect(isGitFileStaged(file({ status: 'unmerged', xyCode: 'UU' }))).toBe(false)
+    expect(isGitFileStaged(file({ status: 'modified', xyCode: ' M' }))).toBe(false)
+    expect(isGitFileStaged(file({ status: 'modified', xyCode: 'M ' }))).toBe(true)
+  })
+
+  it('状态字母六态映射', () => {
+    expect(gitStatusLetter('modified')).toBe('M')
+    expect(gitStatusLetter('added')).toBe('A')
+    expect(gitStatusLetter('deleted')).toBe('D')
+    expect(gitStatusLetter('unmerged')).toBe('U')
+    expect(gitStatusLetter('renamed')).toBe('R')
+    expect(gitStatusLetter('untracked')).toBe('?')
   })
 })

@@ -22,11 +22,13 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { defineComponent, h, provide, ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { getSettingsStore } from '@taiji/core'
 import type { ModelInfo, ProviderId } from '@taiji/shared'
 import ModelSelectPopover from '@/components/panel/ModelSelectPopover.vue'
 import { useModelPickerData } from '@/components/panel/model-picker-data'
+import { DRAWER_TAB_SWITCH_KEY } from '@/components/panel/model-popover-close'
 
 // 物理模型两条（同 provider）+ 路由条目一条（聚合 provider——id/providerName 对齐 U3
 // 注入形态：providerId = 保留 id、providerName = 固定中文、aggregation 标记由
@@ -163,6 +165,75 @@ describe('选择器路由组渲染（真实挂载 ModelSelectPopover）', () => 
   })
 })
 
+describe('模型弹层键盘导航与当前项点击（G16/F31）', () => {
+  async function openSelectedPopover(): Promise<VueWrapper> {
+    const w = mount(ModelSelectPopover, { props: { selected: 'zhipu/glm-5.3' } })
+    wrapper = w
+    await flushPromises()
+    await w.find('button').trigger('click')
+    await flushPromises()
+    return w
+  }
+  function keydown(key: string): void {
+    const panel = document.body.querySelector('[data-testid="model-picker-panel"]')
+    expect(panel).not.toBeNull()
+    panel!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+  }
+  function activeRowId(): string | null {
+    const active = document.body.querySelector('[data-testid^="model-picker-item-"][data-active="true"]')
+    return active?.getAttribute('data-testid') ?? null
+  }
+
+  it('点当前项仅关闭：不触发 select（不进入 switching / 不发 RPC）', async () => {
+    const w = await openSelectedPopover()
+    const currentRow = document.body.querySelector('[data-testid="model-picker-item-glm-5.3"]') as HTMLElement
+    expect(currentRow).not.toBeNull()
+    currentRow.click()
+    await flushPromises()
+    expect(w.emitted('select')).toBeUndefined()
+    expect(document.body.querySelector('[data-testid="model-picker-panel"]')).toBeNull()
+  })
+
+  it('ArrowDown/ArrowUp/Home/End 移动高亮行，Enter 选当前高亮项（非当前模型）', async () => {
+    const w = await openSelectedPopover()
+    keydown('ArrowDown')
+    await flushPromises()
+    expect(activeRowId()).toBe('model-picker-item-glm-5.3')
+    keydown('ArrowDown')
+    await flushPromises()
+    expect(activeRowId()).toBe('model-picker-item-glm-5.3-flash')
+    keydown('ArrowUp')
+    await flushPromises()
+    expect(activeRowId()).toBe('model-picker-item-glm-5.3')
+    keydown('End')
+    await flushPromises()
+    expect(activeRowId()).toBe('model-picker-item-glm-route')
+    keydown('Home')
+    await flushPromises()
+    expect(activeRowId()).toBe('model-picker-item-glm-5.3')
+    keydown('ArrowDown')
+    await flushPromises()
+    keydown('Enter')
+    await flushPromises()
+    const emitted = w.emitted<[{ modelId: string; provider: string }]>('select')
+    expect(emitted?.[0]?.[0]).toEqual({ modelId: 'glm-5.3-flash', provider: 'zhipu' })
+  })
+
+  it('搜索过滤后 Enter 选第一项（无高亮态）', async () => {
+    const w = await openSelectedPopover()
+    const input = document.body.querySelector('[data-testid="model-picker-search"]') as HTMLInputElement
+    expect(input).not.toBeNull()
+    input.value = 'route'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    expect(bodyRowTestIds()).toEqual(['model-picker-item-glm-route'])
+    keydown('Enter')
+    await flushPromises()
+    const emitted = w.emitted<[{ modelId: string; provider: string }]>('select')
+    expect(emitted?.[0]?.[0]).toEqual({ modelId: 'glm-route', provider: 'aggregation' })
+  })
+})
+
 describe('零配置回归（V8 选择器半边）', () => {
   it('无路由条目：无路由组标题、无徽标、无分组残留——物理模型呈现零变化', async () => {
     getSettingsStore().models.value = [ZHIPU_GLM, ZHIPU_FLASH]
@@ -171,5 +242,26 @@ describe('零配置回归（V8 选择器半边）', () => {
     expect(bodyGroupTitles()).toEqual(['Zhipu'])
     expect(document.body.querySelectorAll('[data-testid="model-picker-route-badge"]').length).toBe(0)
     expect(bodyRowTestIds()).toEqual(['model-picker-item-glm-5.3', 'model-picker-item-glm-5.3-flash'])
+  })
+})
+
+describe('切一级 tab 收起模型弹层（drawer-restyle F7）', () => {
+  it('抽屉 tab 切换信号递增 → 已打开的模型弹层关闭（事件驱动单入口）', async () => {
+    const tick = ref(0)
+    const Harness = defineComponent({
+      setup() {
+        provide(DRAWER_TAB_SWITCH_KEY, tick)
+        return () => h(ModelSelectPopover)
+      },
+    })
+    const w = mount(Harness)
+    wrapper = w
+    await flushPromises()
+    await w.find('button').trigger('click')
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="model-picker-list"]')).not.toBeNull()
+    tick.value += 1
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="model-picker-list"]')).toBeNull()
   })
 })

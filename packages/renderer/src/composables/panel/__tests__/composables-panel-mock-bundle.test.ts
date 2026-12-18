@@ -721,7 +721,7 @@ function shellParams(): ComposerShellParams {
     inputRef: ref(null),
     composerBoxRef: ref(null),
     draft: ref(''),
-    isSending: ref(false),
+    sending: { current: computed(() => false), set: vi.fn() },
     drafts: { getDraft: () => [], saveDraft: vi.fn(), deleteDraft: vi.fn() },
     isActive: computed(() => false),
     cmdOpen: ref(false),

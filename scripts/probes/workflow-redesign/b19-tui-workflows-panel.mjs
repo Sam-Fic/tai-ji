@@ -12,7 +12,9 @@
 //    无乐观改写由单测 + 静态扫描承接）；`s` 在会话存储树 artifacts 域
 //    <dataDir>/ext-sessions/<rootSid>/artifacts/workflow-traces/<runId>.md 生成
 //    脱敏 Markdown（含 phase/step/log/usage；无 Budget / 无 Prompt / 无 toolCalls；secret 全遮蔽）；
-// ③ subagent_batch 成员同卡分组（一卡 ×N）；RFL 同名主调/重试与 helper 转发按共享派生落列
+// ③ 单调用点 3 实例同卡分组（一卡 ×3；原 subagent_batch 成员分组形态已随工具退役，
+//    现行承接 = workflow_run + 脚本循环体内单 agent() 调用点 + Promise.all 并发发起）；
+//    RFL 同名主调/重试与 helper 转发按共享派生落列
 //    （与 GUI 同一 deriveWorkflowCanvas——同源由构造保证，本探针断言 TUI 文本呈现与
 //    共享派生产物一致）；面板帧零 `*` 零 L<行>:<列> 零 rt- 伪造卡；
 // ④ 打开面板后只追加 journal 事件即触发内容更新（`a` → 磁盘 run.settled 先于屏幕更新；
@@ -424,6 +426,28 @@ const h2 = await forwardOnce();
 return { ok: a.ok && b.ok && h1.ok && h2.ok };
 `)
 
+  // 单调用点 3 实例扇出脚本（原 subagent_batch 3 任务一卡 ×3 分组形态的现行承接）：
+  // 循环体内同一 agent() 调用点 + Promise.all 并发发起（单 callSiteId ×3 实例）。
+  const fanoutScriptPath = join(dirs.projectDir, 'b19-batch-fanout.js')
+  writeFileSync(fanoutScriptPath, `/* @pi-meta
+name: b19-batch-fanout
+description: B19 grouping probe — three concurrent agent instances from one call site.
+phases:
+  - batch
+parameters:
+  type: object
+  properties: {}
+*/
+phase("batch");
+log("b19 batch fanout start");
+const pending = [];
+for (let i = 1; i <= 3; i++) {
+  pending.push(agent({ prompt: "Task " + i + ": summarize mock design.", name: "b19-batch-task-" + i, model: "mockllm/mock-sub" }));
+}
+await Promise.all(pending);
+log("b19 batch fanout dispatched");
+`)
+
   // 成员报告：batch 3 条全部 = secret 首行 + 90 行报告（并发分配顺序无关；
   // secret 验证面板回显脱敏，90 行验证 L2 展开滚动）。
   const reportLines = Array.from({ length: 90 }, (_, i) => `report line ${String(i + 1).padStart(3, '0')}`).join('\n')
@@ -440,7 +464,7 @@ return { ok: a.ok && b.ok && h1.ok && h2.ok };
   ]
   const script = {
     'mock-1': [
-      { toolCalls: [{ name: 'subagent_batch', args: { tasks: [{ task: 'Task A: summarize mock design.' }, { task: 'Task B: write mock report.' }, { task: 'Task C: produce a long mock report.' }], model: 'mockllm/mock-sub', slug: 'b19-batch' } }], stopReason: 'toolUse' },
+      { toolCalls: [{ name: 'workflow_run', args: { name: '<<FANOUTPATH>>', model: 'mockllm/mock-sub', slug: 'b19-batch' } }], stopReason: 'toolUse' },
       { text: 'Batch dispatched.', stopReason: 'stop' },
       { text: 'Noticed the workflow completion notice.', stopReason: 'stop' },
       { toolCalls: [{ name: 'workflow_run', args: { name: '<<SLOWPATH>>', slug: 'b19-slow', model: 'mockllm/mock-slow' } }], stopReason: 'toolUse' },
@@ -455,6 +479,7 @@ return { ok: a.ok && b.ok && h1.ok && h2.ok };
   }
   script['mock-1'][3].toolCalls[0].args.name = slowScriptPath
   script['mock-1'][5].toolCalls[0].args.name = rflScriptPath
+  script['mock-1'][0].toolCalls[0].args.name = fanoutScriptPath
 
   const rig = await startRigWithTps(dirs, script, MOCK_TPS)
   cleanupMock = rig.cleanupMock
@@ -477,8 +502,8 @@ return { ok: a.ok && b.ok && h1.ok && h2.ok };
     }
     fact('b19-ready', { cursor: mockCursor(rig.mock), screenBytes: screen.raw.length })
 
-    // ══ 阶段 A：经 composer 发起三个 run（batch / slow / rfl-sim）══════════════
-    // turn1：subagent_batch（3 任务并发，mock-sub 队列 10 条 → 3 成员全 done）。
+    // ══ 阶段 A：经 composer 发起三个 run（batch fanout / slow / rfl-sim）═════════
+    // turn1：workflow_run 发起 3 实例扇出脚本（mock-sub 队列 10 条 → 3 成员全 done）。
     await runTuiTurn(rig.mock, 'Dispatch a three-task batch now.', 2)
     // rootSid 定位（pi 1.0.0+ 首条用户消息才落 session 文件——AGENTS.md 落盘纪律；
     // prompt 已提交，此处文件必在）。

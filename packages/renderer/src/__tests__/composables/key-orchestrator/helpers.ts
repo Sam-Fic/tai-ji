@@ -48,6 +48,11 @@ export function openWorkflowOverlay(): void {
   openOverlay({ kind: 'workflow', payload: { sessionId: TEST_SID, runId: 'run-orch' } })
 }
 
+/** workspace 浮层（overlay 重构现行写入面——三类视角单一壳；Esc 剥层对新 kind 同源） */
+export function openWorkspaceOverlay(): void {
+  openOverlay({ kind: 'workspace', payload: { sessionId: TEST_SID } })
+}
+
 export function openBottom(): void {
   openBottomDrawer()
 }

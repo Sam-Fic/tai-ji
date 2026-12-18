@@ -11,10 +11,10 @@
  * 透传；DetailPane 的 key = 懒加载重试重挂键，v-bind 对象内的 key 是 Vue 保留 prop 作
  * vnode key）+ inject（内容注入条件，false = 本帧不注入 → slot 空 → DrawerPanel 空态
  * fallback，bashTask/trace/toolCall「未选中不注入」语义与旧 v-if chain 相同）。Partial：白名单含
- * 三类重可视化宿主组件（MessageStream/WorkflowVizDag/WorkflowVizGantt，§6.5——归宿主渲染器
+ * 三类重可视化宿主组件（MessageStream/WorkflowVizCanvas/WorkflowVizGantt，§6.5——归宿主渲染器
  * 但其容器位是浮层族，不在抽屉），未入表项的 host 声明按无内容处理 → 空态，可观测不崩溃。
  */
-import { computed, defineAsyncComponent } from 'vue'
+import { computed } from 'vue'
 import type { Component, ComputedRef } from 'vue'
 import type { PluginViewScope } from '@taiji/shared'
 import {
@@ -27,28 +27,14 @@ import {
 } from '@taiji/core/domain/drawer'
 import { HOST_COMPONENT_WHITELIST, type HostComponentName } from '@taiji/core'
 import { useSessionTrace } from '@/composables/features/trace/useSessionTrace'
-import AsyncErrorFallback from '@/components/ui/AsyncErrorFallback.vue'
-import { createLazyChunkRetry } from '@/components/ui/lazy-chunk-retry'
 import GitPanel from '@/components/panel/GitPanel.vue'
-import CommandDocPanel from '@/components/panel/CommandDocPanel.vue'
+import FilesPanel from '@/components/panel/FilesPanel.vue'
 import SubagentTab from '@/components/panel/SubagentTab.vue'
 import BackgroundTaskDetailPanel from '@/components/extension/BackgroundTaskDetailPanel.vue'
 import PlanDocsPanel from '@/components/panel/plan/PlanDocsPanel.vue'
 import BtwPanel from '@/components/panel/BtwPanel.vue'
 import TraceInspector from '@/components/panel/trace/TraceInspector.vue'
 import ToolCallDetailPanel from '@/components/panel/ToolCallDetailPanel.vue'
-
-// DetailPane 懒加载（D-8 §3.3 边界判据：重依赖 DiffView 等专属依赖，首次激活才拉 chunk）。
-// 错误兜底（§3.5）：装载失败直接进错误态（createLazyChunkRetry 薄层；自动重试已删：
-// 时间机制删除裁决）。
-const detailRetryState = createLazyChunkRetry(() => import('@/components/panel/DetailPane.vue'))
-const DetailPane = defineAsyncComponent({
-  loader: detailRetryState.loader,
-  loadingComponent: AsyncErrorFallback,
-  errorComponent: AsyncErrorFallback,
-  delay: 200,
-  onError: detailRetryState.onError,
-})
 
 /** 生效 tab 的内置内容绑定（模板 `<component :is>` 消费 component/props；inject 只参与分派判定）。 */
 export interface HostTabPanelBinding { // oe-exempt:20261025:framework:模板消费绑定数据契约（类型契约先行，非抽象接口单实现）
@@ -99,12 +85,8 @@ export function useDrawerContentDispatch(deps: {
     Record<HostComponentName, (sessionId: string | null) => HostTabPanelBinding>
   > = {
     GitPanel: () => ({ component: GitPanel, props: {}, inject: true }),
-    CommandDocPanel: (sessionId) => ({ component: CommandDocPanel, props: { sessionId }, inject: true }),
-    DetailPane: (sessionId) => ({
-      component: DetailPane,
-      props: { key: detailRetryState.retryKey.value, sessionId },
-      inject: true,
-    }),
+    // files 统一面板（doc/detail 合并承接）：内部按瞬态参数分流 CommandDocPanel / DetailPane
+    FilesPanel: (sessionId) => ({ component: FilesPanel, props: { sessionId }, inject: true }),
     SubagentTab: () => ({ component: SubagentTab, props: {}, inject: true }),
     BackgroundTaskDetailPanel: () => ({
       component: BackgroundTaskDetailPanel,

@@ -12,7 +12,7 @@
 <template>
   <span
     v-if="count !== null"
-    class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-px font-mono text-[length:var(--text-3xs)] font-semibold"
+    class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-px font-mono text-[length:var(--text-xs)] font-semibold"
     :class="count > 0
       ? 'border-success bg-success-soft text-success'
       : 'border-warn bg-warn-soft text-warn'"

@@ -33,6 +33,8 @@ import SubagentTab from '@/components/panel/SubagentTab.vue'
 import type { Message, SubagentRecord, WorkflowAgentCall } from '@taiji/shared'
 import * as events from '@taiji/core/transport/api'
 import { useSubagentComposerLane } from '@/composables/panel/subagent-composer-lane'
+import { useToast } from '@/composables/useToast'
+import { clearToasts } from '../helpers/toast-queue'
 import { subagentAction } from '@taiji/core/transport/api/domains/session'
 import * as sessionApi from '@taiji/core/transport/api/domains/session'
 
@@ -381,28 +383,29 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     }
   })
 
-  it('引擎 badge（U3 D9）：engine 缺省 → 常态 badge 显示 pi', async () => {
+  it('无重复面板头（G9/F18）：不渲染引擎徽标；只读行身份带引擎缺省 pi', async () => {
     useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ engine: undefined })])
     vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
     openSubagent({ virtualId: VIRTUAL_ID })
     const wrapper = mountTab()
     await settle(wrapper)
-    const badge = wrapper.find('[data-testid="subagent-engine-badge"]')
-    expect(badge.exists()).toBe(true)
-    expect(badge.text()).toBe('pi')
-    expect(badge.classes()).not.toContain('text-warn')
+    expect(wrapper.find('[data-testid="subagent-engine-badge"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="drawer-subagent-head-agent"]').exists()).toBe(false)
+    const readonly = wrapper.find('[data-testid="drawer-subagent-readonly-text"]')
+    expect(readonly.exists()).toBe(true)
+    expect(readonly.text()).toContain('pi')
+    expect(readonly.text()).toContain('general-purpose')
     wrapper.unmount()
   })
 
-  it('引擎 badge：engine=zcode → 常态 badge 显示 zcode', async () => {
+  it('无重复面板头：engine=zcode → 只读行身份显示 zcode（头部 badge 已删）', async () => {
     useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ engine: 'zcode' })])
     vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
     openSubagent({ virtualId: VIRTUAL_ID })
     const wrapper = mountTab()
     await settle(wrapper)
-    const badge = wrapper.find('[data-testid="subagent-engine-badge"]')
-    expect(badge.text()).toBe('zcode')
-    expect(badge.classes()).not.toContain('text-warn')
+    expect(wrapper.find('[data-testid="subagent-engine-badge"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="drawer-subagent-readonly-text"]').text()).toContain('zcode')
     wrapper.unmount()
   })
 
@@ -872,6 +875,8 @@ describe('subagent composer 挂载门（chatCapable，subagent-composer 2026-10-
     expect(band.exists()).toBe(true)
     expect(band.classes()).toContain('composer-band')
     expect(wrapper.find('[data-testid="composer-stub"]').exists()).toBe(true)
+    // 未停止实例不渲染已停诊断行（G9/F21：仅已停 chatCapable 实例可见）
+    expect(wrapper.find('[data-testid="drawer-subagent-stopped-diagnostics"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -890,6 +895,23 @@ describe('subagent composer 挂载门（chatCapable，subagent-composer 2026-10-
     const wrapper = mountTab()
     await settle(wrapper)
     expect(wrapper.find('[data-testid="drawer-subagent-composer-band"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('已停止实例（F21）：仍挂 composer 带（发送门在 lane.send 拒绝并弹 err toast「该子代理已停止」）', async () => {
+    useSubagentStore().applyRecords(MAIN_SID, [
+      makeRecord({ status: 'idle', chatCapable: true, stopReason: 'cancelled' }),
+    ])
+    openSubagent({ virtualId: VIRTUAL_ID })
+    const wrapper = mountTab()
+    await settle(wrapper)
+    expect(wrapper.find('[data-testid="drawer-subagent-composer-band"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="drawer-subagent-readonly-text"]').exists()).toBe(false)
+    // 已停诊断行（composer 带上方，诊断只读行 v-else 分支不可达时的承接面）：已停文案 + 停因词同源可见
+    const stoppedRow = wrapper.find('[data-testid="drawer-subagent-stopped-diagnostics"]')
+    expect(stoppedRow.exists()).toBe(true)
+    expect(stoppedRow.text()).toContain('该子代理已停止')
+    expect(stoppedRow.find('[data-testid="subagent-stop-reason"]').text()).toBe('cancelled')
     wrapper.unmount()
   })
 })
@@ -918,6 +940,7 @@ describe('subagent composer 通道', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
+    clearToasts()
     vi.mocked(subagentAction).mockResolvedValue(undefined)
   })
 
@@ -940,6 +963,18 @@ describe('subagent composer 通道', () => {
     const lane = useSubagentComposerLane(computed(() => VID))
 
     await expect(lane.send([{ type: 'text', text: 'x' }])).resolves.toBe(false)
+  })
+
+  it('已停止实例（F21）：发送被拒 → err toast「该子代理已停止」且不触达 RPC', async () => {
+    useSubagentStore().applyRecords(MAIN_SID, [
+      makeRecord({ status: 'idle', chatCapable: true, stopReason: 'cancelled' }),
+    ])
+    const lane = useSubagentComposerLane(computed(() => VID))
+    await expect(lane.send([{ type: 'text', text: 'x' }])).resolves.toBe(false)
+    expect(subagentAction).not.toHaveBeenCalled()
+    const errorToast = useToast().toasts.value.find((toast) => toast.type === 'error')
+    expect(errorToast).toBeDefined()
+    expect(errorToast?.message).toContain('该子代理已停止')
   })
 
   it('非虚拟 id：isLane=false，send 不触达 RPC', async () => {

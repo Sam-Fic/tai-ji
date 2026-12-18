@@ -7,7 +7,7 @@
  * - git.status  → gitService.getStatus → reply 'git.status:result'
  * - git.stage   → gitService.stage     → reply 'message.status' {status:'staged'}    （ack 复用 message.status）
  * - git.unstage → gitService.unstage   → reply 'message.status' {status:'unstaged'}
- * - git.commit  → gitService.commit    → reply 'message.status' {status:'committed'}
+ * - git.commit  → gitService.commit    → reply 'message.status' {status:'committed', headHash?}
  * - git.checkout → gitService.checkout → reply 'message.status' {status:'switched'}  （#6 选分支 popover）
  * - git.createBranch → gitService.createBranch → reply 'message.status' {status:'branch_created'} （#7 创建分支 modal）
  *
@@ -124,13 +124,19 @@ export class GitMessageHandler {
   private async handleCommit(msg: Extract<ClientMessage, { type: 'git.commit' }>, ws: WsType): Promise<void> {
     const { sessionId, message } = msg.payload
     try {
-      await this.ctx.gitService.commit(sessionId, message)
+      // headHash 从产生处（gitService，commit 落盘工作区的 rev-parse）直传回执（C-data-03），
+      // 前端消费回执值组装 toast，不保留 renderer 侧 .git 内部文件推断链。
+      const headHash = await this.ctx.gitService.commit(sessionId, message)
       // commit 成功后工作区 diff 已重置，通知前端旧 changeSet 失效（ADR-0024 D5 重构）。
       // 必须在 reply 之前广播——前端收到 status:'committed' 后可能立即刷新 git zone，
       // changeSetInvalidated 先到可避免卡片短暂停留在 ready 态。
       this.ctx.broadcastChangeSetInvalidated(sessionId, 'committed')
       this.ctx.gitService.invalidateStatusCache({ sessionId })
-      return this.ctx.reply(ws, msg.id, 'message.status', { sessionId, status: 'committed' })
+      return this.ctx.reply(ws, msg.id, 'message.status', {
+        sessionId,
+        status: 'committed',
+        ...(headHash !== null ? { headHash } : {}),
+      })
     } catch (e) {
       return this.sendGitError(ws, msg.id, sessionId, e)
     }

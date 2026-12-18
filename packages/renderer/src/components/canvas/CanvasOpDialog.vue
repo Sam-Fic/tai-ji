@@ -18,14 +18,14 @@
         <!-- 换选前置告知（select 迁移语义：旧选定子树将进入待重审——D9） -->
         <p
           v-if="spec.replacedOptionId"
-          class="rounded-sm border border-warn bg-warn-soft px-2 py-1.5 text-[length:var(--text-2xs)] text-warn"
+          class="rounded-sm border border-warn bg-warn-soft px-2 py-1.5 text-[length:var(--text-sm)] text-warn"
           data-testid="canvas-op-replace-hint"
         >
           {{ t('panel.canvas.op.replaceHint', { previous: replacedLabel }) }}
         </p>
 
         <div v-for="field in spec.fields" :key="field.key" class="flex flex-col gap-1.5">
-          <Label :for="`canvas-op-field-${field.key}`" class="text-[length:var(--text-2xs)] text-neutral-mid">
+          <Label :for="`canvas-op-field-${field.key}`" class="text-[length:var(--text-xs)] text-neutral-mid">
             {{ t(field.labelKey) }}<span v-if="field.required" class="text-danger"> *</span>
           </Label>
           <Textarea
@@ -61,7 +61,7 @@
           />
         </div>
 
-        <p v-if="submittedEmpty" class="text-[length:var(--text-2xs)] text-danger" data-testid="canvas-op-required-error">
+        <p v-if="submittedEmpty" class="text-[length:var(--text-sm)] text-danger" data-testid="canvas-op-required-error">
           {{ t('panel.canvas.op.requiredMissing') }}
         </p>
       </div>

@@ -174,7 +174,7 @@ v6 审查发现「被选中」出现三种视觉语言，统一为二分：
 - **异常优先**：只异常态（running/waiting/error）出现视觉元素；最常见态（done）不占任何视觉
 - **一态一手段**：同一状态只用一种视觉手段（dead 已用 `opacity:0.5` 表达，不再加 badge）
 
-SessionList 列表行遵循本条（左未读圆点 + 右异常态 badge，done 无 badge），具体 badge 矩阵见 §5.6A。ForkGroup 分支行不显示状态（§3.5.4）。非列表主行场景（GitPanel 行级状态等）仍用 §5.6B 的 7px 圆点范式。
+SessionList 列表行遵循本条（左未读圆点 + 右异常态 badge，done 无 badge），具体 badge 矩阵见 §5.6A。ForkGroup 分支行不显示状态（§3.5.4）。非列表主行状态点等场景用 §5.6B 的 7px 圆点范式；GitPanel 行级状态按 §5.6B 的三色状态字母条款（M=warn / A=success / D=danger / U=danger+bold / R=info / ?=neutral-mid）。
 
 #### 3.5.3 视觉对齐看「内容外缘」，不看「容器外缘」
 
@@ -426,6 +426,13 @@ demo 阶段功能做到「可见 + 可交互 + 数据 mock」即够。不接 run
 --bash-output-max-height: 240px;  --bar-fill-soft: 55%;
 --block-scroll-max-height: 240px;  /* 展开块统一限高（thinking / bash / 工具输出，BlockScrollBox 消费）；与 --bash-output-max-height 消费域独立 */
 --panel-bg: var(--surface);  /* panel 内 sticky 浮层底色契约 */
+
+/* 抽屉布局尺寸（右侧抽屉骨架与二级 tab 单源；色彩/字号复用既有 token）*/
+--panel-pad: 16px;  /* 抽屉面板左右内边距（一级栏 / 面板体同源） */
+--panel-head-h: 48px;  /* 面板 phead 高度 */
+--itab-strip-h: 44px;  /* 二级 tab 条高度 */
+--itab-h: 30px;  /* 二级 tab 项高度 */
+--ctl-h-sm: 28px;  /* 小控件高度（关闭钮 28×28 等） */
 ```
 
 ### 4.8 主题系统（太极阴阳 6 预设）
@@ -603,7 +610,7 @@ pin:        不设（2026-10-04 用户裁决全链移除）
 
 hover 时右侧整单元（badge/耗时）`visibility:hidden` 让位 ghost 操作，`label` 位置稳定不跳。
 
-**B. 非列表主行（GitPanel 行级状态等）—— 7px 圆点**
+**B. 非列表主行状态点 —— 7px 圆点**
 
 - `7px; border-radius: 999px` + 语义色：done=`--success`(90% opacity) / running=`--accent` / waiting=`--warn` / error=`--danger`
 
@@ -614,8 +621,10 @@ hover 时右侧整单元（badge/耗时）`visibility:hidden` 让位 ghost 操�
 **通用（全场景）**：
 - **工具失败**（exit≠0）：图标统一 `--neutral-ico`（不染 danger；失败信号 = 状态点 / 失败 badge / 提示条），行尾加 mono `exit N` 中性标签（`bg-bg-elevated` 胶囊）——限定有 exit 数据的面（composer `!` bash 的 BashOutputBlock；pi tool call 的 ToolCall 无 exit 字段，不造数，2026-11-28）
 - **彩色边界**：保留 = 真 failure danger / 待行动 accent / git 语义色（降极小圆点）；降中性 = workflow done / GoalCard badge / ±stats / 目录改动数。**workflow DAG 画布节点不在本降中性清单**——画布是过程主视图，done = success 绿供进展扫读（「哪些绿了、哪个还在跑」），列表 badge 场景「done 是多数派稳态故降中性」的逻辑不适用于画布（workflow-overlay-refine D9 裁决）
-- **GitPanel 行级 badge 中性化**：M/A/D 统一 `neutral-dim`，仅 U（冲突）染 `danger + font-weight 700`
-  > **场景区分**：GitPanel 行级 badge 因信息密度高需中性化降噪；**ChangeSetCard 文件 badge 保留彩色**（M=info / A=success / D=danger），因对话流场景信息密度低，彩色辅助辨识收益大于降噪收益。两条不矛盾，是同一原则在不同信息密度场景的取舍。
+- **GitPanel 行级状态字母（三色语义）**：`M` = `--warn` / `A` = `--success` / `D` = `--danger` / `U`（冲突）= `--danger` + `font-weight:700`（bold）/ `R` = `--info` / `?` = `--neutral-mid`（行高 36px、已暂存 accent 小字、diffstat `+N −M`、hover 引用钮）。
+  - **Git 四态 pill**：clean = 中性（`--surface-hover` / `--neutral-mid`，不再用 success 色调）；unstaged（dirty）= `--warn-soft` / `--warn` 软底；staged = `--success-soft` / `--success` 软底；conflict = `--danger-soft` / `--danger` 软底。
+  - **Git 冲突态**：`hasConflict` 为真时整面板 `--danger-soft` 底 + 左侧 2px `--danger` 竖条 + commit 按钮禁用（冲突解除后恢复可用）。
+  - **场景区分**：`ChangeSetCard` 文件 badge 保留彩色（`M=info / A=success / D=danger`），对话流场景与 GitPanel 三色语义同族但 M 色调不同（GitPanel M=warn / ChangeSetCard M=info）。
 
 ### 5.7 图标 scale（§5.3）
 
@@ -750,27 +759,28 @@ demo 用 `@keyframes shimmer`（1.4s ease-in-out infinite，linear-gradient 扫�
 - **Session hover 详情卡（demo .sess-pop 权威）**：SessionItem 自承载，两模式同样生效——行 hover/focus **立即开**（mouseenter/focusin 同步，无延迟定时），Teleport body + `fixed` 全局浮层（`--z-hovercard` 梯队，固定宽 232px，`bg-bg + border + radius-lg + shadow-2`，2026-10-13 方案 A 全族迁移后随 HoverCardContent 原语默认类），不被侧栏滚动容器裁剪；字段 = 分支 + fork 血缘（有则渲染，GitBranch icon）+ 完整目录 + 末行相对时间 meta（行首 13px 图标 + mono 12px 值），**无消息数**（SessionSummary 无该字段，零新数据通道约束）；定位 = 行右缘外 8px + 视口右缘 clamp（卡体进入即关）
 - **3 tab**（sessions/files/plugins；plugins 为第 3 枚，Puzzle icon，plugin view 收敛于此）
 - 组标题去 uppercase；ForkGroup 去 border 改缩进，分支行单行（序号 pill + 标题 + 时间，不显示状态，§3.5.4）；FileTree 缩进 10px gap 4px
-- SessionList 状态信号见 §5.6A（左未读点 + 右异常 badge）；非列表行场景（GitPanel 等）用 §5.6B 的 7px 圆点
+- SessionList 状态信号见 §5.6A（左未读点 + 右异常 badge）；非列表行状态点场景用 §5.6B 的 7px 圆点（GitPanel 行级状态用 §5.6B 三色状态字母条款）
 - **Brand 区**（顶部）：TaijiLogo 28px 旋转（8s，reduced-motion 停，currentColor 适配主题）+ 产品名(base 600) + 版本号(2xs mid) + 可升级按钮（accent + 7px danger 红点角标）
 - **NavItem**：primary(accent 实色 32px) / ghost(透明) 双层级 + `<kbd>` 快捷键标签（`border-strong` 例外保留，物理按键语义）
 - **UserArea**（footer 钉底）：`margin-top:auto` + 20px accent 纯色头像（去装饰渐变）+ 用户名 + 设置齿轮(24px)
 
-### 6.3 右侧 Drawer（三卡化 + 9 tab）
+### 6.3 右侧 Drawer（三卡化 + 8 tab）
 
-- **三卡化**（2026-10-04 用户裁决，推翻 D2 一体化生长）：右抽屉是独立内容卡（`--surface` + border + `--radius-card` 12px 圆角 + shadow-1），与对话流卡、底抽屉卡并列，卡间缝 = a = 窗口边距 p-1 的 4px（2026-10-04 三轮裁决：横缝/纵缝/状态条间距统一 4px 实际边距，非叠加值）；**对话流卡默认撑满公共容器**（主区除侧栏外全部空间；二轮裁决——原「无 drawer 限宽 75% 居中」行为随卡片化退役，拉开 drawer 才让位）；**PanelHeader 是对话流卡的卡头**（二轮裁决：header 只与对话流构成整体——右抽屉卡有自己的 L1 栏、底抽屉卡有自己的实例切换条）；L1 栏选中态回归标准 tab 型（§3.4，原「bg-surface-hover 例外」随同 surface 前提消失退役）；关闭控件（X）居 L1 栏右簇最右。主面板:drawer 默认宽度比 1:1，可拖拽调整〔2026-09-13 自 v6-design.md 并入〕；宽度拖拽 handle = 卡缝本体（4px 缝内 1px 视觉线，hover `border-strong` / drag `accent`，`cursor: col-resize`）
+- **三卡化**（2026-10-04 用户裁决，推翻 D2 一体化生长）：右抽屉是独立内容卡（`--surface` + border + `--radius-card` 12px 圆角 + shadow-1），与对话流卡、底抽屉卡并列，卡间缝 = a = 窗口边距 p-1 的 4px（2026-10-04 三轮裁决：横缝/纵缝/状态条间距统一 4px 实际边距，非叠加值）；**对话流卡默认撑满公共容器**（主区除侧栏外全部空间；二轮裁决——原「无 drawer 限宽 75% 居中」行为随卡片化退役，拉开 drawer 才让位）；**PanelHeader 是对话流卡的卡头**（二轮裁决：header 只与对话流构成整体——右抽屉卡有自己的 L1 栏、底抽屉卡有自己的实例切换条）；L1 栏选中态取 tab 型新形态（`--surface-2` + 600 字重，见下方 L1 栏结构）；关闭控件（X）居 L1 栏右簇最右。主面板:drawer 默认宽度比 1:1，可拖拽调整〔2026-09-13 自 v6-design.md 并入〕；宽度拖拽 handle = 卡缝本体（4px 缝内 1px 视觉线，hover `border-strong` / drag `accent`，`cursor: col-resize`）
 - **容器归属规则**：内容按形状分家——竖长阅读型归右抽屉、横宽输出流归底抽屉（§6.4）、全画布内容（网页/workflow 图）归浮层（§6.5）；归属声明唯一权威 = 容器注册表（`packages/core/src/domain/drawer/registry.ts`，core 纯数据，ui 层映射图标渲染）
-- **形态 B**：icon 一级 + 各 tab 自治二级（L1 列表由容器注册表驱动，9 条）
-  - git/doc：无二级 tab
-  - detail：文件详情/diff，面板内顶部多文件实例 tab 条（命中未开 = 新增并激活、已开 = 仅激活、不设打开上限；keep-alive 多实例语义——切换不丢滚动位置与 diff/preview 模式）
+- **形态 B**：icon+文案一级 + 各 tab 自治二级（L1 列表由容器注册表驱动，8 条：git、files、subagent、bashTask、plan、btw、trace、toolCall；旧 doc/detail 合并为统一 files 面板——文件多页签 + 单活跃命令文档条目）
+  - git：无二级 tab
+  - files：统一文件面板——文件详情/diff + 命令文档条目，面板内顶部多文件实例 tab 条（命中未开 = 新增并激活、已开 = 仅激活、不设打开上限；keep-alive 多实例语义——切换不丢滚动位置与 diff/preview 模式）
   - subagent：嵌套只读对话流（无 composer）；详情页顶部实例 tab 条（打开序排列，× 关闭，激活者关闭时激活右邻/左邻；**恒渲染**——单 tab/空态不隐藏，布局稳定不跳变，2026-10-17 裁决；多 subagent 详情并行保留）
   - bashTask：后台命令详情（无二级 tab）
-  - plan：计划文档阅读器（面板内文档切换条 = 组件内部导航）
-  - btw：旁路线列表 + 当前线对话（组件内部导航，可开多条线）
-  - trace：pi session entry 级条目详情（TraceInspector，未选中走空态）
-  - toolCall：过程卡单步详情（ToolCallDetailPanel，检视器形态；未选中走空态）——过程卡成员行点击的唯一载体（2026-11-28 用户裁决：进右抽屉 tab，取代 420px 浮层；详情面板 = 头行 ‹ › 步进/序号/复制 + 身份条 + 目标行 + 结果块 + 参数折叠，内容块默认全展开、整面板滚动不设收起；markdown 正文复用 MarkdownRenderer，「渲染/源码」可切）
+  - plan：计划文档阅读器（面板内文档切换条，统一二级 tab 载体：文件名 + vN + 修订点，无关闭）
+  - btw：旁路线列表 + 当前线对话（统一二级 tab 载体：线程 chip + pending 点 + 右侧新建提问钮，可开多条线）
+  - trace：pi session entry 级条目详情（TraceInspector，未选中走空态；无二级 tab）
+  - toolCall：过程卡单步详情（ToolCallDetailPanel，检视器形态；未选中走空态；无二级 tab）——过程卡成员行点击的唯一载体（2026-11-28 用户裁决：进右抽屉 tab，取代 420px 浮层；详情面板 = 头行 ‹ › 步进/序号/复制 + 身份条 + 目标行 + 结果块 + 参数折叠，内容块默认全展开、整面板滚动不设收起；markdown 正文复用 MarkdownRenderer，「渲染/源码」可切）
+- **二级 tab 统一范式（4 面板共用 `ItabStrip`：files / subagent / plan / btw；无二级的面板不渲染空条）**：条高 44px（`--itab-strip-h`）+ 底 hairline + 左右 8px + 横滚；项高 30px（`--itab-h`）、圆角 6px（`--radius-sm`）、mono 12px、border + `--bg-input` 底；选中 `--surface-hover` + `--border-strong` + `--neutral-fg`；可关闭项 20×20 关闭叉（hover danger）；计划 tab 带 `vN` + 5px 修订点、旁路 tab 带 6px pending 点；键盘 = tablist/tab/roving tabindex + 方向键循环 + Home/End + Enter/Space 激活
 - **tasks tab 移除**（D3）：goal/todo 回归对话流
 - **GitPanel MVP 三功能**（v6-design 决策 #16 授权，2026-09-13 自 v6-design.md 并入）：per-file stage/unstage toggle / BranchSelectPopover 分支切换 / CreateBranchModal 新建分支 / commit 快捷键 `⌘/Ctrl+Enter`（见 §5.12 快捷键表）；零后端改动的纯前端能力
-- **L1 icon 栏结构**：`surface` 同色（无 border-bottom，与卡内壁靠留白分隔）+ icon 30×30（active = §3.4 标准 tab 型）+ spacer + unread badge（accent 胶囊 + 6px `accent-fg` 脉动点 + mono 计数）+ close 按钮（右簇最右）
+- **L1 栏结构**：栏高 40px（对齐 PanelHeader 的 `h-[40px] border-b border-hairline`，页签上下各 2px）+ 底 hairline + 左右内边距 `--panel-pad`；一级 tab = 图标+文案页签（高 36px、13px、圆角 8px、图标 16px 描边 1.75；选中 `--surface-2` + 600、未选 `--neutral-mid`，roving tabindex + 方向键循环/Home/End + `role=tablist/tab/tabpanel` + `aria-selected/aria-controls`，tabpanel 用 `aria-label`）；tab 栏横向滚动 + 12px 两侧渐隐遮罩；右侧未读徽标（accent 胶囊 + 6px `accent-fg` 点 + mono 计数，经 `header-extra` slot 挂载）+ 关闭钮 28×28（`--ctl-h-sm`，与 tablist 为兄弟元素）
 - **SplitterHandle**：6px 宽视觉 + 10px 命中区（margin 负值扩展）；1px transparent → hover `border-strong` → active `accent + 2px`；`cursor: col-resize`
 
 ### 6.4 Bottom Drawer（底抽屉）

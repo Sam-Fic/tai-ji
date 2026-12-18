@@ -86,8 +86,35 @@ function resetSubagentModelDisplayForTests(): void {
   displayStates.clear()
 }
 
+/**
+ * 模型切换在途单飞集合（按虚拟 id 分区；跨 Composer 实例重挂/切二级 tab 保持，A 在途不锁 B）。
+ * @data-owner #60 —— 并入 #60 subagent 模型切换回执显示态条目（同一 useSubagentModel 模块级
+ * 会话期内存；切换在途互斥 = 回执态写入前的单飞锁，回执落定 finally 清除）。
+ */
+const subagentModelSwitchInFlight = reactive(new Set<string>())
+
+/** 当前身份是否模型切换在途 */
+export function isSubagentModelSwitching(identity: string): boolean {
+  return subagentModelSwitchInFlight.has(identity)
+}
+
+/** 标记身份进入模型切换在途 */
+export function beginSubagentModelSwitch(identity: string): void {
+  subagentModelSwitchInFlight.add(identity)
+}
+
+/** 清除身份模型切换在途（回执落定/失败 finally） */
+export function endSubagentModelSwitch(identity: string): void {
+  subagentModelSwitchInFlight.delete(identity)
+}
+
+/** 测试隔离：清空切换在途集合。 */
+function resetSubagentModelSwitchInFlightForTests(): void {
+  subagentModelSwitchInFlight.clear()
+}
+
 /** 测试后门命名空间（生产代码禁止消费，对齐 __testing 先例；MF-1-10 裸导出收编）。 */
-export const __testing = { resetSubagentModelDisplayForTests }
+export const __testing = { resetSubagentModelDisplayForTests, resetSubagentModelSwitchInFlightForTests }
 
 /** canonical ref 串（'provider/id'）。 */
 function toModelRef(provider: string, modelId: string): string {

@@ -102,6 +102,14 @@ export function getWorkflow2Assembly(): Workflow2Assembly {
 	return assembly;
 }
 
+/** session_shutdown 解绑 rootSessionId：shutdown 后 stale 绑定不得可读（新 session_start 重绑）。 */
+export function unbindRootSessionId(): void {
+	const assembly = processSlot().assembly;
+	if (assembly !== undefined) {
+		assembly.rootSessionId = undefined;
+	}
+}
+
 /** 当前 rootSessionId（未绑定 fail-fast——写侧目录归属纪律）。 */
 export function requireRootSessionId(): string {
 	const assembly = getWorkflow2Assembly();

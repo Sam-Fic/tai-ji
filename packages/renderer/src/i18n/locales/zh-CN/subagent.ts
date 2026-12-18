@@ -19,5 +19,9 @@ export default {
     subagentHandledPrompt: '本条任务未启动执行（被扩展接管），无停因与结果',
     /** agent 完整引用悬停浮层标题（tab 条与标题栏短名 hover 出 `.md` 绝对路径 + 复制） */
     subagentAgentRef: 'agent 引用',
+    /** 空态「重新打开 <最近关闭的>」按钮（G9/F19：仅保留最近关闭的 1 个实例） */
+    subagentReopen: '重新打开 {label}',
+    /** 向已停止实例发送的 err toast（G9/F21） */
+    subagentStopped: '该子代理已停止',
   },
 }

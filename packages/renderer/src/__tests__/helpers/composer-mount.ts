@@ -388,7 +388,9 @@ function buildComposerInputMock(
   const lastSetText = ref<string | null>(null)
   const ComposerInputMock = defineComponent({
     name: 'ComposerInput',
-    props: opts.props,
+    // 与真实 ui ComposerInput 的最小 props 面：disabled 是声明 prop（非根 div attr 透传）——
+    // 不声明时 `:disabled="false"` 会渲染成 `disabled="false"` 字符串 attr，使 disabled 断言失真
+    props: { disabled: { type: Boolean, default: false }, ...opts.props },
     emits: { input: (val: string) => { lastInputText.value = val; return true }, keydown: null, 'slash-trigger': null, 'file-trigger': null, ...extraEmits },
     setup(_, { expose }) {
       const clear = vi.fn()

@@ -93,11 +93,23 @@ function loadScript(scriptPath: string): ScriptedStep[] {
   const parsed: unknown = JSON.parse(readFileSync(scriptPath, 'utf-8'))
   if (Array.isArray(parsed)) return parsed as ScriptedStep[]
   if (typeof parsed === 'object' && parsed !== null) {
+    const map = parsed as Record<string, unknown>
     const ref = selfModelRef()
     if (ref === undefined) {
-      throw new Error(`faux-ext: 脚本为 model-keyed 对象但本进程 argv 无 --model（${scriptPath}）——统一队列请用数组形态`)
+      // 无 --model argv（restore spawn 路径：模型终态由 pi 从 model_change entry 恢复，
+      // --model 恒不拼进 restore args——P1 gate）→ 回退 default 键：settings default
+      // provider/model（'provider/id' 全形）或唯一键（单队列脚本）。都不命中才抛
+      const defaultFull = 'faux/faux-1' in map ? 'faux/faux-1' : undefined
+      const defaultBare = 'faux-1' in map ? 'faux-1' : undefined
+      const fallback = defaultFull ?? defaultBare
+      if (fallback !== undefined && Object.keys(map).length > 1 && defaultFull === undefined) {
+        throw new Error(`faux-ext: 脚本为 model-keyed 对象但本进程 argv 无 --model 且无默认键（${scriptPath}）`)
+      }
+      if (fallback === undefined) {
+        throw new Error(`faux-ext: 脚本为 model-keyed 对象但本进程 argv 无 --model（${scriptPath}）——统一队列请用数组形态`)
+      }
+      return map[fallback] as ScriptedStep[]
     }
-    const map = parsed as Record<string, unknown>
     const bareId = ref.includes('/') ? ref.slice(ref.indexOf('/') + 1) : ref
     const chosen = map[ref] ?? map[bareId]
     if (!Array.isArray(chosen)) {

@@ -298,7 +298,7 @@
     },
     {
       "id": "E2E-REAL-01",
-      "summary": "e2e 真实进程层：真实 app 启动（launch-app-real）5 spec，开发阶段按改动范围空载串行跑",
+      "summary": "e2e 真实进程层：真实 app 启动（launch-app-real）6 spec，开发阶段按改动范围空载串行跑",
       "scope": [
         "packages/renderer/src/**",
         "packages/core/src/**",
@@ -311,7 +311,8 @@
         "e2e/workflow-thinkinglevel-real.spec.ts",
         "e2e/fixtures/real-track-specs.ts",
         "e2e/fixtures/sample-project/.pi/workflows/thinkinglevel-probe.js",
-        "e2e/tray-entry-real.spec.ts"
+        "e2e/tray-entry-real.spec.ts",
+        "e2e/overlay-refactor-real.spec.ts"
       ],
       "layer": "L2",
       "assets": [
@@ -346,14 +347,94 @@
         {
           "kind": "harness",
           "ref": "e2e/fixtures/sample-project/.pi/workflows/thinkinglevel-probe.js"
+        },
+        {
+          "kind": "spec",
+          "ref": "e2e/overlay-refactor-real.spec.ts"
+        },
+        {
+          "kind": "harness",
+          "ref": "e2e/fixtures/overlay-refactor-workflow-fixtures.ts"
+        },
+        {
+          "kind": "harness",
+          "ref": "e2e/fixtures/overlay-refactor-real-helpers.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "npx playwright test e2e/workspace-real.spec.ts e2e/ask-user-real.spec.ts e2e/tasks-drawer-real.spec.ts e2e/workflow-thinkinglevel-real.spec.ts e2e/tray-entry-real.spec.ts",
+      "run": "npx playwright test e2e/workspace-real.spec.ts e2e/ask-user-real.spec.ts e2e/tasks-drawer-real.spec.ts e2e/workflow-thinkinglevel-real.spec.ts e2e/tray-entry-real.spec.ts e2e/overlay-refactor-real.spec.ts",
       "owner": "packages/renderer",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "真实进程层（真实 Electron app 启动），不进 CI 门禁；PR/merge 门禁不跑（AGENTS.md e2e 执行准则）。[2026-10-03 display-containers 终态同步 F1-27 补登记] harness 形态门禁：e2e/fixtures/global-setup.ts 按被选 spec 源码判定 mock/real 变体（detectCurrentBundleVariant，判据 SSOT = fixtures/launch-app.ts 的 MOCK_BUNDLE_MARKER），产物缺失或形态失配自动重建（两种形态共用 apps/electron/renderer/dist 单形态）——真实进程层之后跑 mock 层会触发整次重建（分钟级耗时），属预期行为而非构建异常（v-e2e-real-post-w3 失败归因曾误判 spec-bug，根因修复见 global-setup.ts 形态门禁段；此前该机制仅记于 commit 68e533ed8 message 与 .tmp 设计 §8.3，本表 note 此前无登记）[2026-09-16 composer-task-tray 补 scope] 增补 `extensions/universal/**`：本 rule 的断言对象含 extension 侧的 GUI/协议形态（tasks-drawer-real R2/R3 断言 todo `__gui__` 根 tab-bar 双段 + meta icon/badge、goal `__gui__` group，并断言托盘 widget 区挂载），只按 spec 文件路径命中会漏掉「extension GUI 形态变更」这一改动范围（本次 todo buildGui 单 list-tree → tab-bar 即该漏项实例）。补充覆盖后：改 extensions/universal/** 会选中本 rule，按改动范围执行（真实进程层空载串行，不因 scope 扩大而全跑）。[2026-09-19 ui-presentation-protocol] ask-user-real 断言已随统一表单迁移：testid 改 form-*，wire 键断言改 formQuestions ?? askUserQuestions 双读（form 帧（form:true + formQuestions，builtin ask-user 迁移后现行）/ legacy askUser 帧（版本偏斜窗口）双形态兼容，形态判定 form===true || askUser===true，不降断言强度）。；[2026-10-01 D5 终态同步] real 族 spec 发现通道 = playwright.config.ts electron-real project（REAL_TRACK_SPECS testMatch；electron project testIgnore 已排除 真实进程层——mock/real 构建产物同 outDir 互斥由 assertRealRendererBundle fail-fast 把守）；[2026-10-12 ask-user-real 根因修复] WS 帧类型随 pi1-adapt U4 改名 extension.ui_request → extension.dialog 后 spec 谓词同步：断言只读 extension.dialog + form===true（legacy askUser 键经 event-adapter 归一不出帧，双读死分支删除），wire 键 = formQuestions，payload 断言键 = dialogKind（旧 method 键已不存在）；根因链与验证见提交 ea2f50403[2026-11-02 tray-panel-interact M2] 新增 e2e/tray-entry-real.spec.ts（RE1/RE2/RE3）：托盘入口链的真实进程层承载位（托盘 workflow widget 挂载 + list-tree 行点击 → 容器导航执行器 → workflow 可视化浮层定位该 run + D11 导航后面板收起联动 + 无 workflow 数据会话的挂载回归）。文件名带 -real，命中 REAL_TRACK_SPECS 的 **/*-real*.spec.ts 首类形态（清单常量无需追加条目）。"
+      "note": "真实进程层（真实 Electron app 启动），不进 CI 门禁；PR/merge 门禁不跑（AGENTS.md e2e 执行准则）。[2026-10-03 display-containers 终态同步 F1-27 补登记] harness 形态门禁：e2e/fixtures/global-setup.ts 按被选 spec 源码判定 mock/real 变体（detectCurrentBundleVariant，判据 SSOT = fixtures/launch-app.ts 的 MOCK_BUNDLE_MARKER），产物缺失或形态失配自动重建（两种形态共用 apps/electron/renderer/dist 单形态）——真实进程层之后跑 mock 层会触发整次重建（分钟级耗时），属预期行为而非构建异常（v-e2e-real-post-w3 失败归因曾误判 spec-bug，根因修复见 global-setup.ts 形态门禁段；此前该机制仅记于 commit 68e533ed8 message 与 .tmp 设计 §8.3，本表 note 此前无登记）[2026-09-16 composer-task-tray 补 scope] 增补 `extensions/universal/**`：本 rule 的断言对象含 extension 侧的 GUI/协议形态（tasks-drawer-real R2/R3 断言 todo `__gui__` 根 tab-bar 双段 + meta icon/badge、goal `__gui__` group，并断言托盘 widget 区挂载），只按 spec 文件路径命中会漏掉「extension GUI 形态变更」这一改动范围（本次 todo buildGui 单 list-tree → tab-bar 即该漏项实例）。补充覆盖后：改 extensions/universal/** 会选中本 rule，按改动范围执行（真实进程层空载串行，不因 scope 扩大而全跑）。[2026-09-19 ui-presentation-protocol] ask-user-real 断言已随统一表单迁移：testid 改 form-*，wire 键断言改 formQuestions ?? askUserQuestions 双读（form 帧（form:true + formQuestions，builtin ask-user 迁移后现行）/ legacy askUser 帧（版本偏斜窗口）双形态兼容，形态判定 form===true || askUser===true，不降断言强度）。；[2026-10-01 D5 终态同步] real 族 spec 发现通道 = playwright.config.ts electron-real project（REAL_TRACK_SPECS testMatch；electron project testIgnore 已排除 真实进程层——mock/real 构建产物同 outDir 互斥由 assertRealRendererBundle fail-fast 把守）；[2026-10-12 ask-user-real 根因修复] WS 帧类型随 pi1-adapt U4 改名 extension.ui_request → extension.dialog 后 spec 谓词同步：断言只读 extension.dialog + form===true（legacy askUser 键经 event-adapter 归一不出帧，双读死分支删除），wire 键 = formQuestions，payload 断言键 = dialogKind（旧 method 键已不存在）；根因链与验证见提交 ea2f50403[2026-11-02 tray-panel-interact M2] 新增 e2e/tray-entry-real.spec.ts（RE1/RE2/RE3）：托盘入口链的真实进程层承载位（托盘 workflow widget 挂载 + list-tree 行点击 → 容器导航执行器 → workflow 可视化浮层定位该 run + D11 导航后面板收起联动 + 无 workflow 数据会话的挂载回归）。文件名带 -real，命中 REAL_TRACK_SPECS 的 **/*-real*.spec.ts 首类形态（清单常量无需追加条目）。[2026-12-17 overlay 重构 tests-docs] 新增 e2e/overlay-refactor-real.spec.ts（T1-T6/B5/B6/B8/B15 十 case，验收契约 = overlay-refactor 设计 acceptance.md 同编号真机行）：两层 tab 壳/实例页/模型思考双触发器/scheduler 写锚定/画布列表与自动唤起/样式基准与最小窗。fixture 与播种 helper 同批入库（overlay-refactor-workflow-fixtures.ts = workflow 多形态脚本与 faux 队列；overlay-refactor-real-helpers.ts = launch/入口/scheduler store 预置/canvas WS 播种），锚点契约登记于 docs/testing/02-panels-sidebar.md §W 与 testids-canvas.md §12。可真机达子集分界见 spec 头注（empty/error/oversize、错误五码全族、守卫 toast、路由徽标等归组件测试确定性承载）。同批 tray-entry-real.spec.ts 的旧壳锚（wfvz-overlay/header/run-pill）随两层 tab 重构迁移至 overlay-root/instance-header/instance-run-pill。"
+    },
+    {
+      "id": "E2E-OVERLAY-01",
+      "summary": "overlay 重构轻量探针与静态扫描（12 件在册：core workspace/骨架缓存/模型思考/scheduler 写路径/画布阶段派生 5 探针 + 消费者/壳/run 明细/模型思考/scheduler/画布/测试锚点 7 静态扫描；输出精确断言串 = acceptance.md B1/B2/B3/B4/B7/B9-B14/B16 行）",
+      "scope": [
+        "scripts/overlay-refactor/**",
+        "docs/testing/e2e-map.json",
+        "docs/testing/02-panels-sidebar.md",
+        "docs/testing/testids-canvas.md",
+        "docs/testing/domain-slices/canvas.json"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "probe",
+          "ref": "scripts/overlay-refactor/probe-workspace.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/overlay-refactor/probe-skeleton-cache.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/overlay-refactor/probe-model-thinking.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/overlay-refactor/probe-scheduler-write.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/overlay-refactor/probe-canvas-phase.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/overlay-refactor/check-consumers.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/overlay-refactor/check-shell-static.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/overlay-refactor/check-run-detail-static.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/overlay-refactor/check-model-thinking-static.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/overlay-refactor/check-scheduler-static.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/overlay-refactor/check-canvas-static.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/overlay-refactor/check-test-anchors.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/overlay-refactor/check-test-anchors.mjs && node scripts/overlay-refactor/check-consumers.mjs && node scripts/overlay-refactor/check-shell-static.mjs && node scripts/overlay-refactor/check-run-detail-static.mjs && node scripts/overlay-refactor/check-model-thinking-static.mjs && node scripts/overlay-refactor/check-scheduler-static.mjs && node scripts/overlay-refactor/check-canvas-static.mjs && node --import tsx scripts/overlay-refactor/probe-workspace.mjs && node --import tsx scripts/overlay-refactor/probe-skeleton-cache.mjs && node --import tsx scripts/overlay-refactor/probe-model-thinking.mjs && node --import tsx scripts/overlay-refactor/probe-scheduler-write.mjs && node --import tsx scripts/overlay-refactor/probe-canvas-phase.mjs",
+      "owner": "packages/renderer",
+      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
+      "note": "overlay 重构（2026-12）探针入库批次（acceptance.md 底部隔离纪律：探针只在 mkdtempSync 自建临时目录写入并 finally 清理，不写任务仓工作区、不占固定端口）。probe-* = 进程内驱动纯函数/状态机（node --import tsx，根 node_modules 无 @taiji 链接故脚本内相对路径导入），输出精确断言串：probe-workspace→workspace-ok（B1）/probe-skeleton-cache→skeleton-cache-ok（B3，per-run DAG 缓存 (sessionId,runId) 键控 + 切 run 旧响应丢弃 + 缓存即时显示 + 活跃 run 登记/释放与信号纪元）/probe-model-thinking→model-thinking-ok（B10）/probe-scheduler-write→scheduler-write-ok（B11）/probe-canvas-phase→canvas-phase-ok（B13）；check-* = 纯 node:fs 静态扫描，输出 consumers-ok（B2）/shell-static-ok（B4，demo-v2.html 参数可选）/run-detail-ok（B7）/model-thinking-static-ok（B9）/scheduler-static-ok（B12）/canvas-static-ok（B14）/test-anchors-ok（B16，旧锚点迁移 + docs/testing 三文档 + 测试断言 + 连带单测在册 + fixture 在册 + e2e-map 扩面全量终态扫描——全部对最终态断言，宿主整合前缺项会红，不放宽凑绿）。scope 含扫描对象侧的 docs/testing 登记文件（改登记不触发即漏扫）；源码侧改动面由 E2E-REAL-01 与各 L1 单测域覆盖，不在此重复。"
     },
     {
       "id": "E2E-BTW-01",
@@ -6040,14 +6121,15 @@
     },
     {
       "id": "E2E-USAGE-01",
-      "summary": "usage-ledger：用量账本域验收探针组（入账幂等/撕裂恢复/世代翻新/来源归因/预算/清除）；按 packages/runtime/src/services/usage/** 与 packages/core/src/domain/usage/** 改动触发",
+      "summary": "usage-ledger：用量账本域验收探针组（入账幂等/撕裂恢复/世代翻新/来源归因/预算/清除）+ 统计页重构探针（对比纯函数口径 / 历史代码静态清理 / T1 真机页面验收 real-stats-page）；按 packages/runtime/src/services/usage/**、packages/core/src/domain/usage/** 与统计页组件改动触发",
       "scope": [
         "packages/runtime/src/services/usage/**",
         "packages/core/src/domain/usage/**",
         "packages/shared/src/usage-ledger.ts",
         "packages/renderer/src/components/settings/usage/**",
         "packages/runtime/src/transport/usage-message-handler.ts",
-        "packages/shared/src/protocol.ts"
+        "packages/shared/src/protocol.ts",
+        "scripts/probes/statistic-page/**"
       ],
       "layer": "L1",
       "assets": [
@@ -6110,14 +6192,30 @@
         {
           "kind": "probe",
           "ref": "scripts/usage-ledger/static-error-visible.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/usage-ledger/probe-stats-rows.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/statistic-page/stats-compare-math.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/statistic-page/static-cleanup.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/statistic-page/real-stats-page.mjs"
         }
       ],
       "authority": "docs/architecture/usage-ledger/acceptance.md",
       "trigger": "on-diff",
       "serial": true,
-      "run": "for f in scripts/usage-ledger/*.mjs; do npx tsx \"$f\" || exit 1; done",
+      "run": "for f in scripts/usage-ledger/*.mjs; do npx tsx \"$f\" || exit 1; done && npx tsx scripts/probes/statistic-page/stats-compare-math.mjs && node scripts/probes/statistic-page/static-cleanup.mjs",
       "owner": "packages/runtime",
-      "note": "账本域探针组直跑真实模块（非单测 runner）；改 usage 服务/聚合/统计页即触发。serial=true：探针写 tmp 账本，并发跑会互相干扰游标断言"
+      "note": "账本域探针组直跑真实模块（非单测 runner）；改 usage 服务/聚合/统计页即触发。serial=true：探针写 tmp 账本，并发跑会互相干扰游标断言。statistic-page/ 三探针 = 统计页重构验收：stats-compare-math 用确定性 statsRows 驱动 core 对比纯函数域；static-cleanup 静态核对旧组件/旧 getStats 扫链/旧浮层登记/旧 i18n 已删且新实现在场（二者零进程零数据目录，在本 rule 的 run 里）；real-stats-page = T1 真机探针（L2 真机层：verify-taiji createInstance 起独立名 dev 实例 + 自建 mkdtemp 数据目录，启动前落合成会话夹具走 runtime 真实入账链路，CDP 驱动 sidebar-settings → settings-nav-usage 断言大盘 / 日历 / 三态 / 胶囊 / 维度 / 指标 / 图型 / 排序 / 展开 / 重置 / 页脚 / 阈值写回 / CSV 导出 / 数据层交叉核对，末行 stats-page-ok），**不进本 rule 的 run 也不进 CI**（依赖 .agents symlink 的 verify-taiji 装配库，与 E2E-EDITRESEND-01 同口径；执行命令 = node scripts/probes/statistic-page/real-stats-page.mjs，按 acceptance T1 手动 / tree-plant trunk 触发；共享资源键 taiji-dev-instance 空载串行）"
     },
     {
       "id": "E2E-BTE-01",
@@ -7943,7 +8041,7 @@
     },
     {
       "id": "E2E-WF2-01",
-      "summary": "workflow 终态重写 trunk 真机探针（T1 workflow_run 端到端 + T2 batch/abort）：pi -ne --mode rpc + 进程内 mock LLM（零凭证零 token），判定单文件 journal 契约（9 事件 seq 因果序、run.logged 200 硬帽、零 toolCalls 内联、legacy .record.jsonl 拒读）、通知 WorkflowResultContract 全字段与 wf-done:<runId> 幂等键、workflow_control 控制面（/workflows 命令通道）与 collect_results、batch 部分成功 partially_succeeded、abort→terminal(cancelled) 在途步骤原子收敛、仅 3 workflow 工具注册与 /workflows 命令面可用",
+      "summary": "workflow 终态重写 trunk 真机探针（T1 workflow_run 端到端 + T2 并发 batch/abort）：pi -ne --mode rpc + 进程内 mock LLM（零凭证零 token），判定单文件 journal 契约（9 事件 seq 因果序、run.logged 200 硬帽、零 toolCalls 内联、legacy .record.jsonl 拒读）、通知 WorkflowResultContract 全字段与 wf-done:<runId> 幂等键、workflow_control 控制面（/workflows 命令通道）与 collect_results、并发 batch 部分成功 partially_succeeded、abort→terminal(cancelled) 在途步骤原子收敛、已退役工具 subagent_batch / workflow_script 调用 isError 与 /workflows /subagents /subagent-model 三命令注册可查",
       "scope": [
         "scripts/probes/workflow-redesign/**"
       ],
@@ -8044,7 +8142,7 @@
     },
     {
       "id": "E2E-RECORD-04",
-      "summary": "subagent 组投影 + 交付（M2 行为）：due 判定表驱动（全 idle 才交付/续聊重新 due/skip 三态/restart 与 cancel 不跳）+ 事实指纹幂等键稳定与判重 + 交付文件行范围索引与正文一致 + 有界通知 ≤4KB 无任务原文 + session_start 对账补投不重投（崩溃即空闲）+ G3 origin×group 互斥 throw + 20 上限 + 成员静默漏斗 + pending 组级路由 + list {group} 过滤语义（MF-4：组查询全成员含已落定、截断前过滤）+ 装配链接线与 store 边沿时序对账（F2 批拆分后的默认池/门控池两侧资产）",
+      "summary": "subagent 组投影 + 交付（M2 行为）：due 判定表驱动（全 idle 才交付/续聊重新 due/skip 三态/restart 与 cancel 不跳）+ 事实指纹幂等键稳定与判重 + 交付文件行范围索引与正文一致 + 有界通知 ≤4KB 无任务原文 + session_start 对账补投不重投（崩溃即空闲）+ G3 origin×group 互斥 throw + 20 上限 + 成员静默漏斗 + pending 组级路由 + list {group} 过滤语义（MF-4：组查询全成员含已落定、截断前过滤）+ 装配链接线与 store 边沿时序对账（F2 批拆分后的默认池/门控池两侧资产） + 组交付覆盖位（对账候选排除本派发者组员防组语义双投；patchFile 豁免保 git apply 指引可达）",
       "scope": [
         "packages/subagent-core/src/execution/domain/group-types.ts",
         "packages/subagent-core/src/execution/persistence/group-result-file.ts",
@@ -8053,6 +8151,7 @@
         "packages/subagent-core/src/execution/notify/group-assembly.ts",
         "packages/subagent-core/src/execution/assembly/session-artifacts-dir.ts",
         "packages/subagent-core/src/execution/notify/notify-host.ts",
+        "packages/subagent-core/src/execution/notify/notify-reconcile.ts",
         "packages/subagent-core/src/execution/persistence/record-store.ts",
         "packages/subagent-core/src/execution/service/record-access.ts",
         "packages/subagent-core/src/execution/service/run-orchestration.ts",
@@ -8062,7 +8161,8 @@
         "packages/subagent-core/src/execution/__tests__/group-domain.test.ts",
         "packages/subagent-core/src/execution/__tests__/group-tracker.test.ts",
         "packages/subagent-core/src/execution/__tests__/group-delivery.test.ts",
-        "packages/subagent-core/src/execution/__tests__/group-behavior.test.ts"
+        "packages/subagent-core/src/execution/__tests__/group-behavior.test.ts",
+        "packages/subagent-core/src/execution/__tests__/group-notify-suppression.test.ts"
       ],
       "layer": "L1",
       "assets": [
@@ -8105,11 +8205,15 @@
         {
           "kind": "harness",
           "ref": "packages/subagent-core/src/execution/__tests__/group-tracker-fixtures.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/group-notify-suppression.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "node scripts/check-subagent-group-contract.mjs && TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/subagent-core exec vitest run src/execution/__tests__/group-domain.test.ts src/execution/__tests__/group-tracker.test.ts src/execution/__tests__/group-tracker-fs.test.ts src/execution/__tests__/group-delivery.test.ts src/execution/__tests__/group-delivery-pure.test.ts src/execution/__tests__/group-behavior.test.ts src/execution/__tests__/group-assembly-wiring.test.ts src/execution/__tests__/list-handler-group-filter.test.ts",
+      "run": "node scripts/check-subagent-group-contract.mjs && TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/subagent-core exec vitest run src/execution/__tests__/group-domain.test.ts src/execution/__tests__/group-tracker.test.ts src/execution/__tests__/group-tracker-fs.test.ts src/execution/__tests__/group-delivery.test.ts src/execution/__tests__/group-delivery-pure.test.ts src/execution/__tests__/group-behavior.test.ts src/execution/__tests__/group-assembly-wiring.test.ts src/execution/__tests__/list-handler-group-filter.test.ts src/execution/__tests__/group-notify-suppression.test.ts",
       "owner": "packages/subagent-core",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "R2 态（按改动范围触发）：pre-commit e2e-map --staged 防漏登记 + on-diff 消费。M2 行为批（组投影 + 文件交付 + 有界通知 + 对账补投）；真 FS 用例（mkdtemp 交付写读 / fold 重建）在 integration-fs-pool 门控内，run 命令带 TAIJI_TEST_INTEGRATION=1 真跑（validate 门禁要求）。设计源起 = subagent 域重设计 plan §6.1-§6.3（.tmp 工作产物不入 git，本登记 + check-subagent-group-contract.mjs 登记表为现行 SSOT 承载）。 [F2 批] MF-6 拆分后纯逻辑侧（group-delivery-pure / group-tracker 纯文件 / 共享 fixtures）回默认池、真 FS 侧（group-tracker-fs）留门控；MF-4 list {group} 语义与 MF-5 装配链结构断言（group-assembly-wiring）入本登记。"
@@ -8403,6 +8507,150 @@
       "owner": "packages/subagent-core",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "R2 态（按改动范围触发）：pre-commit e2e-map --staged 防漏登记 + on-diff 消费。mock 型 harness（workflow-dispatch-pending-harness + registerMemberRecord 注入式 io），零 mkdtemp 零门控——纯单测池资产。触发条件 = workflow-dispatch 派发链 / 成员复用绑定池任一 diff。断言本质 = resume 前置核实只判内存存活态（磁盘 stale-running 不越权猜测）+ inFlight 同名唯一 fail-fast 零 spawn + record.id 随结果透传（journal step 帧 memberRecordId 数据源）。"
+    },
+    {
+      "id": "E2E-INFLIGHTTIME-01",
+      "summary": "过程块时间语义探针族·轻量档（thinking-time-fix，R2 按改动范围）：禁伪造静态扫描（重建/快照面 R1 硬禁 + live 面 R2 兼容回退标记）+ probe.mts 全 case 进程内驱动真实模块秒级回归——切回计时连续 / 定稿 join / 缺值省略 / 帧戳主路径与缺戳口径 / durationMs 全链；触发面 = 被守护生产代码（core chat 域、runtime 盖章与快照面、shared 协议、mobile 耗时标签）或探针本体 diff",
+      "scope": [
+        "packages/core/src/domain/chat/**",
+        "packages/runtime/src/services/session/event-interpreter.ts",
+        "packages/runtime/src/services/session/event-interpreter-inflight-tracker.ts",
+        "packages/runtime/src/services/session/event-interpreter-block-tracker.ts",
+        "packages/runtime/src/infra/pi/normalize-tool-result.ts",
+        "packages/shared/src/protocol.ts",
+        "packages/mobile-renderer/src/features/tool-duration-label.ts",
+        "scripts/acceptance/inflight-time/**"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "probe",
+          "ref": "scripts/acceptance/inflight-time/probe.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/acceptance/inflight-time/no-forged-clock.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/acceptance/inflight-time/no-forged-clock.mjs && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case runtime-stamp && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case materialize-continuity && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case missing-timestamp && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case tool-duration-reload && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case tool-duration-live && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case live-chain-frame-clock && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case thinking-start-stamp && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case stamp-convergence && node_modules/.bin/tsx scripts/acceptance/inflight-time/probe.mts --case finalize-join",
+      "owner": "packages/core",
+      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
+      "note": "R2 态（e2e 资产归宿纪律三态）。D3 修订（G3-M2）：原登记 scope 只含探针目录、layer L2.5——生产代码改动不可达（on-diff 只看 scope）且永不进 CI；现 scope 覆盖被守护生产面、layer 提到 L1 进 CI on-diff × L1 消费面（字段形态对齐 E2E-FINCR-01 / E2E-CHATOPS-02）。run 串覆盖 probe.mts 全部 CASE_RUNNERS 九键（含 tool-duration-live 轻量例与 thinking-start-stamp / stamp-convergence 两别名键）防登记与探针 case 集漂移（G3-M3；结构化 --case all 需改探针本体，未采，case 增删时同步本串）。早稿 scope 形态 event-interpreter*.ts 超出登记表文法（只支持 <prefix>/** 或精确路径），按时间链相关面展开为三个精确文件（interpreter 本体 / inflight-tracker 快照生产者 / block-tracker 偏移锚）。轻量段秒级零 token、可并发（serial=false）。真机段（inflight-time-switch / tool-duration-live）拆归 E2E-INFLIGHTTIME-02。"
+    },
+    {
+      "id": "E2E-INFLIGHTTIME-02",
+      "summary": "过程块时间语义探针族·真机档（thinking-time-fix）：dev 实例 + faux 演员 + CDP——T1 在飞切回计时连续与定稿后切回时长保留（inflight-time-switch）、B5 reload 工具行耗时 = pi durationMs（tool-duration-live）",
+      "scope": [
+        "scripts/acceptance/inflight-time/**",
+        "scripts/acceptance/inflight-time-switch.mjs"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "probe",
+          "ref": "scripts/acceptance/inflight-time-switch.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/acceptance/inflight-time/tool-duration-live.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "node scripts/acceptance/inflight-time-switch.mjs && node scripts/acceptance/inflight-time/tool-duration-live.mjs",
+      "owner": "packages/core",
+      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
+      "note": "R2 态：真机段执行归验收窗口空载串行，PR/merge/CI 门禁不跑（AGENTS.md e2e 执行准则）。serial=真 的理由 = 真机段独占（faux 计时断言对 CPU 争用敏感，切回动作须赶在工具执行结束前完成）；两条真机探针实例隔离（harness runId = tp-<时间戳>，数据目录 ~/.taiji-dev/tp-<时间戳>，端口组被占换名重试），串内 && 顺序执行不并发。tool-duration-live.mjs 已存在（B5 资产交付，早稿 note「仍待登记」作废）。同批顺手改写 E2E-RECORD-06：read-max-concurrent.test.ts 在 merge 0f8dd12fb 被误删的存量登记漂移修复（资产按磁盘对齐 concurrency-pool.test.ts，note 留痕），登记备查（design.md E17）。选独立 rule 而非并入 E2E-ACCEPT-01：时间语义探针族有自己的 run 与 owner（packages/core，过程卡族 owner 为 packages/ui）。"
+    },
+    {
+      "id": "E2E-DRAWER-01",
+      "summary": "右侧抽屉重构（drawer-restyle）：一级 tab 合并 9→8（files）、二级 tab 统一范式、Git/文件/子代理/Trace/工具调用/后台命令/计划/旁路面板与 Composer 对齐；静态探针 + 真机 e2e",
+      "scope": [
+        "scripts/drawer-restyle/**",
+        "e2e/right-drawer-restyle-real.spec.ts",
+        "e2e/fixtures/launch-app-real.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-contract.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-tokens.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-a11y-static.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-itab.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-shell-unchanged.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-git-static.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-files-structure.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-subagent-trace.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-task-panels.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-composer-static.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "e2e/right-drawer-restyle-real.spec.ts"
+        },
+        {
+          "kind": "harness",
+          "ref": "e2e/fixtures/launch-app-real.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "node scripts/drawer-restyle/probe-contract.mjs",
+      "owner": "scripts/drawer-restyle",
+      "authority": "docs/DESIGN.md",
+      "note": "B1 契约探针；其余 B 探针与 T1-T6 真机 spec 随各枝补齐并登记 assets。 T1–T6 真机 spec（e2e/right-drawer-restyle-real.spec.ts，6 用例逐条对齐验收；真实 Electron+runtime+pi+faux；串行共用 drawer-real-app 资源键）已登记 assets，run 保持 B1 探针（B1 为验收登记形态，真机按 acceptance T1–T6 grep 逐条跑）。"
+    },
+    {
+      "id": "E2E-INTEG-29",
+      "summary": "journal 读面 FIFO 特殊文件前置回归：journal 路径被替换成同名 FIFO 时 readRunEvents/readDag → record_not_found（message 携带非常规文件事实）、getRunOverride → undefined、resolveSessionId 回落目录存在性，全链不挂死（mkfifo 真文件系统 + 真子进程，TAIJI_TEST_INTEGRATION 门控）",
+      "scope": [
+        "packages/runtime/src/services/session/workflow-run-events-reader.ts",
+        "packages/runtime/src/services/session/session-records.ts",
+        "packages/runtime/src/services/session/__tests__/workflow-journal-special-file.test.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/workflow-journal-special-file.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/session/__tests__/workflow-journal-special-file.test.ts",
+      "owner": "packages/runtime",
+      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
+      "note": "R2 态 + 集成池登记（mkfifo 真 fs + 子进程读面探针，test-guard/integration-fs-pool.json；本地默认不收集，TAIJI_TEST_INTEGRATION=1 真跑）。2026-12-18 CI 补登记：该用例真跑 2.40s 被 slow 门禁默认轨判红——集成门控资产漏本表 E2E-INTEG 登记（仅 integration-fs-pool 有），豁免集 keyed by 本表故判入默认组；登记后归入门控豁免轨。serial=真 的理由 = mkfifo + 子进程协作共享 tmp 目录族。"
     }
   ]
 }

@@ -26,13 +26,20 @@
  * - ES2：unsubscribe / unsubscribeAll 对未订阅 ws no-op（幂等）。
  * - ES4：publish 时单个 ws.send 抛错——不影响其它 ws 与 publish。
  */
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { ServerMessage } from '@taiji/shared'
 import { MessageBus, topicOf } from './message-bus.js'
 import { DeltaBatchBusAdapter } from './delta-batch-bus.js'
 import { DeltaBatchCoalescer } from './delta-batch-coalescer.js'
 import { ChatLogBusSink } from './chat-log-record-sink.js'
 import type { BusClient } from './types.js'
+import { _resetBusObserveStateForTest } from './bus-observe.js'
+
+// bus-observe 观测链走进程级 logger——观测断言只认 mock 面（不触真实日志文件）
+vi.mock('../../infra/logger.js', () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
+
+const loggerInfo = vi.mocked((await import('../../infra/logger.js')).logger.info)
+const loggerWarn = vi.mocked((await import('../../infra/logger.js')).logger.warn)
 
 // ── mock helpers ─────────────────────────────────────────────
 
@@ -1241,6 +1248,106 @@ describe('DeltaBatchCoalescer 同拍合并', () => {
   })
 })
 
+// ═══ [thinking-time-fix PF-card07-4] delta_batch 出站盖章（buildBatchFrame 单点）═══
+//
+// 合并帧不经 interpreter.send（拍尾 flush 后 host.broadcast / sendTo 直发），
+// interpreter 的 stampOutboundTimestamp 够不到它——盖章唯一落点是 buildBatchFrame
+// （协议契约 = protocol.ts 'message.delta_batch' 的 timestamp 注释：拍尾 flush 时刻，
+// 词表帧族 TIMESTAMPED_FRAME_TYPES 同口径；消费方读同一值，不回退当前时刻）。
+// 断言三条出站路径（legacy broadcast / per-client sendTo / ack 扣留放行）都带有限数
+// timestamp 且值 = 出站拍尾时刻；摘掉盖章行即全红。
+
+describe('DeltaBatchCoalescer 出站盖章（PF-card07-4）', () => {
+  /** 记帧本体的宿主（不复用 makeConflationHost：其 primeLegacy 会预置 warmup 帧） */
+  function frameCapturingHost(subscribers: object[] = []) {
+    const frames: ServerMessage[] = []
+    const host = {
+      broadcast: (_sid: string, frame: ServerMessage) => { frames.push(frame) },
+      sendTo: (_sid: string, _client: object, frame: ServerMessage) => { frames.push(frame) },
+      broadcastSelective: (_sid: string, pick: (client: object) => ServerMessage) => { frames.push(pick(subscribers[0]!)) },
+      observe: () => {},
+      subscribersOf: () => subscribers,
+      seqOf: () => 0,
+    }
+    return { host, frames }
+  }
+
+  const stampOf = (frame: ServerMessage): unknown => (frame.payload as { timestamp?: unknown }).timestamp
+
+  function expectFiniteStamp(frame: ServerMessage): void {
+    expect(typeof stampOf(frame)).toBe('number')
+    expect(Number.isFinite(stampOf(frame))).toBe(true)
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('legacy broadcast：拍尾 flush 时刻盖章（非首条 delta 时刻）', async () => {
+    const { host, frames } = frameCapturingHost()
+    const c = new DeltaBatchCoalescer(host)
+    vi.setSystemTime(1000)
+    c.offer('s1', coalescerTextDelta('a-1', 0, 'x'))
+    // 首条 delta 之后、拍尾 flush 之前推进时钟：盖章锚 flush 拍尾，不锚首条 delta
+    vi.setSystemTime(1500)
+    await drainCoalescer()
+    expect(frames).toHaveLength(1)
+    expect(frames[0]!.type).toBe('message.delta_batch')
+    expectFiniteStamp(frames[0]!)
+    expect(stampOf(frames[0]!)).toBe(1500)
+  })
+
+  it('per-client sendTo：定向帧同盖（frameFor 组帧路径）', async () => {
+    const ws = { id: 'ws-stamp' }
+    const { host, frames } = frameCapturingHost([ws])
+    const c = new DeltaBatchCoalescer(host)
+    c.registerSubscriber('s1', ws, 0)
+    c.acknowledge('s1', 0, ws)
+    vi.setSystemTime(2000)
+    c.offer('s1', coalescerTextDelta('a-1', 0, 'y'))
+    await drainCoalescer()
+    expect(frames).toHaveLength(1)
+    expect(frames[0]!.type).toBe('message.delta_batch')
+    expectFiniteStamp(frames[0]!)
+    expect(stampOf(frames[0]!)).toBe(2000)
+  })
+
+  it('ack 扣留批放行：放行出站同样盖章（releaseIfAcknowledged → 同一 buildBatchFrame）', async () => {
+    const ws = { id: 'ws-held' }
+    const { host, frames } = frameCapturingHost([ws])
+    const c = new DeltaBatchCoalescer(host)
+    // 从未实际 ack 的连接按引导位扣留：flush 不出站
+    c.registerSubscriber('s1', ws, 0)
+    c.offer('s1', coalescerTextDelta('a-1', 0, 'held'))
+    await drainCoalescer()
+    expect(frames).toHaveLength(0)
+    // 首条 ack 到达即放行：放行帧在放行时刻盖章
+    vi.setSystemTime(3000)
+    c.acknowledge('s1', 0, ws)
+    expect(frames).toHaveLength(1)
+    expect(frames[0]!.type).toBe('message.delta_batch')
+    expectFiniteStamp(frames[0]!)
+    expect(stampOf(frames[0]!)).toBe(3000)
+  })
+
+  it('相邻两拍各自盖章：时间推进后下一拍不沿用上一拍值', async () => {
+    const { host, frames } = frameCapturingHost()
+    const c = new DeltaBatchCoalescer(host)
+    vi.setSystemTime(1000)
+    c.offer('s1', coalescerTextDelta('a-1', 0, 'p1'))
+    await drainCoalescer()
+    vi.setSystemTime(7000)
+    c.offer('s1', coalescerTextDelta('a-1', 2, 'p2'))
+    await drainCoalescer()
+    expect(frames).toHaveLength(2)
+    expect(stampOf(frames[0]!)).toBe(1000)
+    expect(stampOf(frames[1]!)).toBe(7000)
+  })
+})
+
 // ── [chat-log conflation-ack] ack 滞后合并（K1）────────────────────────────
 //
 // 判据 = ack 事实（`ackedWatermark < seqAt`），零定时器：合并的发起是「新批产生而消费方
@@ -1566,4 +1673,166 @@ describe('DeltaBatchCoalescer ack 滞后合并', () => {
       { key: 'a-1', contentIndex: 0, type: 'text', from: 3, text: 'tx2' },
     ])
   })
+})
+
+// ── 以下用例自独立测试文件并簇（test-growth files 棘轮；断言内容原样保留，仅包一层 describe 隔离顶层 hooks）──
+describe('bus-observe 观测（原独立文件并簇）', () => {
+/** deliver-dropped 观测行提取（meta 形态见 bus-observe.ts）。 */
+function deliverDrops(): Array<Record<string, unknown>> {
+  return loggerInfo.mock.calls
+    .filter(([message]) => message === '[bus-observe] deliver-dropped')
+    .map(([, meta]) => meta as Record<string, unknown>)
+}
+
+/** 全部 bus-observe 观测行（message 前缀匹配）。 */
+function observeEvents(): Array<[string, Record<string, unknown> | undefined]> {
+  return loggerInfo.mock.calls.filter(([message]) => String(message).startsWith('[bus-observe]')) as Array<[string, Record<string, unknown> | undefined]>
+}
+
+function mockClient(readyState = 1): BusClient & { sent: string[] } {
+  const sent: string[] = []
+  return { readyState, send: (data: string) => { sent.push(data) }, sent }
+}
+
+function stateMessage(type: string, payload: Record<string, unknown> = {}): ServerMessage {
+  return { type, payload: { sessionId: 's1', ...payload } } as ServerMessage
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  _resetBusObserveStateForTest()
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('投递失败观测（deliver-dropped）', () => {
+  it('派生视图族无订阅者投递逐条：planState 零订阅者发布 → 观测行带域键/原因/耗时', () => {
+    const bus = new MessageBus()
+    const started = Date.now()
+    bus.publish('s1', stateMessage('session.planState', { planState: { isActive: false } }))
+
+    const drops = deliverDrops()
+    expect(drops).toHaveLength(1)
+    expect(drops[0]).toMatchObject({ sessionId: 's1', type: 'session.planState', reason: 'no-subscriber', subscribers: 0 })
+    const elapsed = drops[0]!.elapsedMs as number
+    expect(elapsed).toBeGreaterThanOrEqual(0)
+    expect(Date.now() - started).toBeGreaterThanOrEqual(elapsed) // 耗时字段与真实时钟同源
+  })
+
+  it('派生视图族「订了但不在线」形态：readyState!==1 → reason=undelivered', () => {
+    const bus = new MessageBus()
+    bus.subscribe('s1', mockClient(3)) // CLOSED
+    bus.publish('s1', stateMessage('session.subagents', { subagents: [] }))
+
+    expect(deliverDrops()).toHaveLength(1)
+    expect(deliverDrops()[0]).toMatchObject({ type: 'session.subagents', reason: 'undelivered', subscribers: 1 })
+  })
+
+  it('非派生视图族 state 帧无订阅者投递限频：窗口内第二条不落日志；窗口翻落后聚合行带 suppressed 计数', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-09-26T00:00:00Z'))
+    const bus = new MessageBus()
+    // occupancy（非派生视图族 state）：窗口内首条落 + 第二条抑制
+    bus.publish('s1', stateMessage('session.occupancy'))
+    vi.setSystemTime(new Date('2026-09-26T00:00:10Z'))
+    bus.publish('s1', stateMessage('session.occupancy'))
+    let drops = deliverDrops().filter((d) => d.type === 'session.occupancy')
+    expect(drops).toHaveLength(1)
+
+    // 窗口翻落（>60s）后再次无订阅者投递：新窗口首条落，携带上一窗口抑制计数
+    vi.setSystemTime(new Date('2026-09-26T00:01:30Z'))
+    bus.publish('s1', stateMessage('session.occupancy'))
+    drops = deliverDrops().filter((d) => d.type === 'session.occupancy')
+    expect(drops).toHaveLength(2)
+    expect(drops[1]).toMatchObject({ type: 'session.occupancy', suppressedInLastWindow: 1 })
+  })
+
+  it('stream / transient 无订阅者投递不观测（ring 回放补上 / 设计内可丢）', () => {
+    const bus = new MessageBus()
+    bus.publish('s1', stateMessage('message.message_start')) // stream（fallback 类）
+    bus.publish('s1', stateMessage('message.text_delta')) // transient
+    bus.publish('s1', stateMessage('terminal.data')) // transient（表内登记）
+    expect(deliverDrops()).toHaveLength(0)
+  })
+
+  it('正常路径零日志：live 订阅者送达成功不产生任何 bus-observe 事件', async () => {
+    const bus = new MessageBus()
+    const ws = mockClient()
+    bus.subscribe('s1', ws)
+    bus.publish('s1', stateMessage('session.planState', { planState: { isActive: false } }))
+    bus.publish('s1', stateMessage('session.occupancy'))
+    bus.publish('s1', stateMessage('message.text_delta', { delta: 'tok' }))
+    // [chat-log conflation-ack] 消费方先回水位（未追平记录位置时段会被扣留合并）
+    bus.acknowledge('s1', 2)
+
+    // [chat-log perf-batch] delta 类 transient 走同拍合并：冲刷在微任务 checkpoint，
+    // 同步断言只看到两条 state 帧；排空后批帧到场（仍是 3 帧、零观测事件）。
+    expect(ws.sent).toHaveLength(2)
+    await Promise.resolve()
+    expect(ws.sent).toHaveLength(3)
+    expect(JSON.parse(ws.sent[2]!).type).toBe('message.delta_batch')
+    expect(deliverDrops()).toHaveLength(0)
+    // 只有 subscribe 一条生命周期事件，无投递失败事件
+    expect(observeEvents().map(([m]) => m)).toEqual(['[bus-observe] subscribe'])
+    expect(loggerWarn).not.toHaveBeenCalled()
+  })
+})
+
+describe('订阅生命周期观测', () => {
+  it('subscribe 观测携带 stateSnapshot 键集（6c3 排障第一问：快照里有没有 plan 帧）', () => {
+    const bus = new MessageBus()
+    bus.publish('s1', stateMessage('session.planState', { planState: { isActive: true } })) // 无订阅者发布建快照
+    loggerInfo.mockClear()
+    bus.subscribe('s1', mockClient())
+
+    const events = observeEvents()
+    expect(events).toHaveLength(1)
+    const [, meta] = events[0]!
+    expect(meta).toMatchObject({ sessionId: 's1', ringSize: 0, lastSeq: 1, subscribers: 1 })
+    expect(meta!.stateKeys).toEqual(['plan'])
+  })
+
+  it('unsubscribe 真实移除落事件；幂等重入不落', () => {
+    const bus = new MessageBus()
+    const ws = mockClient()
+    bus.subscribe('s1', ws)
+    loggerInfo.mockClear()
+
+    bus.unsubscribe('s1', ws)
+    expect(observeEvents().map(([m]) => m)).toEqual(['[bus-observe] unsubscribe'])
+    expect(observeEvents()[0]![1]).toMatchObject({ sessionId: 's1', subscribersLeft: 0 })
+
+    loggerInfo.mockClear()
+    bus.unsubscribe('s1', ws) // ES2 幂等 no-op
+    bus.unsubscribe('s-unknown', ws)
+    expect(observeEvents()).toHaveLength(0)
+  })
+
+  it('unsubscribeAll / clearSession 落事件；clearSession 清限频窗口', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-09-26T00:00:00Z'))
+    const bus = new MessageBus()
+    const ws = mockClient()
+    bus.subscribe('s1', ws)
+    bus.publish('s1', stateMessage('session.occupancy')) // 建限频键（无订阅者首条）
+    loggerInfo.mockClear()
+
+    bus.unsubscribeAll(ws)
+    const names = observeEvents().map(([m]) => m)
+    expect(names).toContain('[bus-observe] unsubscribe-all')
+    expect(observeEvents().find(([m]) => m === '[bus-observe] unsubscribe-all')![1]).toMatchObject({ sessionCount: 1, sessionIds: ['s1'] })
+
+    bus.clearSession('s1')
+    expect(observeEvents().map(([m]) => m)).toContain('[bus-observe] clear-session')
+
+    // 限频窗口已清：窗口中段再次无订阅者投递 occupancy 视为新窗口首条（无 suppressed 字段）
+    vi.setSystemTime(new Date('2026-09-26T00:00:30Z'))
+    bus.publish('s1', stateMessage('session.occupancy'))
+    const drops = deliverDrops()
+    expect(drops).toHaveLength(1)
+    expect(drops[0]).not.toHaveProperty('suppressedInLastWindow')
+  })
+})
 })

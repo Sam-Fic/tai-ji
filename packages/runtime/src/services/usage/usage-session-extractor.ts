@@ -1,13 +1,12 @@
 /**
  * 会话 JSONL → 用量事件提取器（**唯一单源**）
  *
- * 为什么抽成独立模块：账本入账与既有 getStats 投影必须共用同一套「什么算一次用量事件」
- * 的判定。两套判定并存时，同一个会话在统计页与账本里会出现不同的调用次数，而两个
- * 数字都「看起来对」——这类漂移没有任何外部信号能发现。
+ * 为什么抽成独立模块：账本入账的「什么算一次用量事件」判定只能有一套实现。两套判定
+ * 并存时，同一个会话在不同读路径里会出现不同的调用次数，而两个数字都「看起来对」
+ * ——这类漂移没有任何外部信号能发现。
  *
- * 与 usage-stats-service 的关系：后者保留自己的 UsageRow 投影（既有页面零行为变更），
- * 本模块产出事件级记录（账本用）。两者的分类判定来自同一实现，但投影形状不同：
- * getStats 按 (day,provider,model,project) 聚合，账本按事件存明细。
+ * 本模块产出事件级记录（账本用）；统计页读账本聚合（`usage.getAnalysis`），不再有
+ * 第二条直扫会话文件的读路径。
  */
 
 import { basename } from 'node:path'
@@ -235,9 +234,9 @@ interface LineTiming {
 /**
  * 提取单个会话文件的全部用量事件。
  *
- * 分类判定与 usage-stats-service 的 ①②③④⑤ 一一对应（m/t/c/r/u），外加：
+ * 五分类判定 m/t/c/r/u（单源）：
  * - 工具事件（t 型）**不限 usage 有无**：工具时长与错误率统计需要全部 toolResult，
- *   而多数 toolResult 不带 usage（既有页面只计「带 usage」的，那是另一条投影）；
+ *   而多数 toolResult 不带 usage；自带 usage 的 toolResult 另产一条 c 型 token 行；
  * - 归属元数据（g 型）按 provider/model/project 分段产出。
  *
  * 行处理拆分（复杂度门禁）：beginLine 解析行级公共量，dispatchEntry 按 entry.type
@@ -344,8 +343,8 @@ export async function extractSessionFile(
   }
 
   // t 型：toolResult（不限 usage 有无）。自带 usage 时**除 t 行外再产一条 c 型
-  // token 行**（键加 #u 后缀）——这是单源口径②-1（classifyEntry：toolResult
-  // 带 usage → compaction 桶计 token）。若只在链尾另立 ②-1 分支，t 分支的
+  // token 行**（键加 #u 后缀）——单源口径②-1（toolResult 带 usage → compaction
+  // 桶计 token）。若只在链尾另立 ②-1 分支，t 分支的
   // continue 会让它成为死代码（合入点审查 BL-2 实证）；两条事件同行异键，
   // 重扫时键稳定不双计。 */
   const handleToolResultMessage = (message: Record<string, unknown>, key: string, lineCtx: LineTiming): void => {
@@ -491,86 +490,8 @@ export async function extractSessionFile(
   return buildResult()
 }
 
-/**
- * 单个 entry 的五分类判定（**既有 getStats 投影的单源实现**）。
- *
- * 返回 `UsageMetricsPayload`（分类命中且 timestamp 有效）/ `'skip'`（命中但 timestamp
- * 无效）/ `null`（不命中）。与 extractSessionFile 共用同一套判定条件，区别只在投影
- * 形状：这里返回 (provider, model, usage) 三元组，由调用方决定聚合成 UsageRow。
- *
- * 为什么保留这个轻量出口：getStats 只需要聚合行，不需要事件明细与归属元数据；
- * 让它走完整提取器会白付思考/工具解析成本（既有页面性能不因账本功能退化）。
- */
-export type ClassifyResult = { provider: string; model: string; usage: Record<string, unknown> } | 'skip' | null
-
 /** c 型（compaction/toolResult 压缩桶）归属的虚拟 provider 名。 */
 const COMPACTION_BUCKET = 'compaction'
-const RENAME_BUCKET = 'rename-session'
-
-/** message + assistant：m 型主桶判定（usage 缺失不命中；ts 无效 → 'skip'）。 */
-function classifyAssistantMessage(message: Record<string, unknown>, ts: number | null): ClassifyResult {
-  if (!message.usage) return null
-  if (ts === null) return 'skip'
-  return {
-    provider: str(message.provider) ?? '(unknown)',
-    model: str(message.responseModel) ?? str(message.model) ?? '(unknown)',
-    usage: message.usage as Record<string, unknown>,
-  }
-}
-
-/** message + toolResult 带 usage：压缩桶（②-1）判定。 */
-function classifyToolResultUsage(message: Record<string, unknown>, ts: number | null): ClassifyResult {
-  if (ts === null) return 'skip'
-  return { provider: COMPACTION_BUCKET, model: COMPACTION_BUCKET, usage: message.usage as Record<string, unknown> }
-}
-
-/** entry.type === 'message'：按 role 分派；其余 role 不命中。 */
-function classifyMessageEntry(entry: Record<string, unknown>, ts: number | null): ClassifyResult {
-  const message = entry.message as Record<string, unknown> | undefined
-  if (message?.role === 'assistant') return classifyAssistantMessage(message, ts)
-  if (message?.role === 'toolResult' && message.usage) return classifyToolResultUsage(message, ts)
-  return null
-}
-
-/** ③ compaction / branch_summary：带 usage 才命中。 */
-function classifyCompactionEntry(entry: Record<string, unknown>, ts: number | null): ClassifyResult {
-  if (!entry.usage) return null
-  if (ts === null) return 'skip'
-  const details = entry.details as Record<string, unknown> | undefined
-  return {
-    provider: COMPACTION_BUCKET,
-    model: str(details?.model) ?? COMPACTION_BUCKET,
-    usage: entry.usage as Record<string, unknown>,
-  }
-}
-
-/** ④ rename-session custom entry：usage 非对象不命中。 */
-function classifyRenameEntry(entry: Record<string, unknown>, ts: number | null): ClassifyResult {
-  const data = entry.data as Record<string, unknown> | undefined
-  const usage = data?.usage
-  if (typeof usage !== 'object' || usage === null) return null
-  if (ts === null) return 'skip'
-  return { provider: RENAME_BUCKET, model: str(data?.model) ?? RENAME_BUCKET, usage: usage as Record<string, unknown> }
-}
-
-/** ⑤ pi usage entry：usage 必为对象（调用方已判）。 */
-function classifyUsageEntry(entry: Record<string, unknown>, ts: number | null): ClassifyResult {
-  if (ts === null) return 'skip'
-  return {
-    provider: str(entry.provider) ?? '(unknown)',
-    model: str(entry.model) ?? '(unknown)',
-    usage: entry.usage as Record<string, unknown>,
-  }
-}
-
-export function classifyEntry(entry: Record<string, unknown>): ClassifyResult {
-  const ts = toEpochMs(entry.timestamp)
-  if (entry.type === 'message') return classifyMessageEntry(entry, ts)
-  if (entry.type === 'compaction' || entry.type === 'branch_summary') return classifyCompactionEntry(entry, ts)
-  if (entry.type === 'custom' && entry.customType === 'rename-session') return classifyRenameEntry(entry, ts)
-  if (entry.type === 'usage' && typeof entry.usage === 'object' && entry.usage !== null) return classifyUsageEntry(entry, ts)
-  return null
-}
 
 function str(v: unknown): string | null {
   return typeof v === 'string' && v !== '' ? v : null

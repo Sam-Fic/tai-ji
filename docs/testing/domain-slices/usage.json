@@ -40,7 +40,6 @@
     ]
   },
   "tests": [
-    "packages/runtime/src/services/usage/**",
     "packages/runtime/src/__tests__/services/usage/**",
     "packages/runtime/src/services/quota-providers/__tests__/**",
     "packages/runtime/src/services/session/__tests__/gen-stats-service.test.ts",
@@ -49,7 +48,7 @@
     "packages/runtime/test/services/quota-cache.test.ts",
     "packages/runtime/test/services/quota-auth-chain.integration.test.ts",
     "packages/quota-fetchers/src/__tests__/**",
-    "packages/core/src/domain/usage/__tests__/usage.test.ts",
+    "packages/core/src/domain/usage/__tests__/stats-compare.test.ts",
     "packages/renderer/src/__tests__/panel/gen-stats-composable.test.ts",
     "packages/renderer/src/__tests__/composables/quota-cookie-auto-refresh.test.ts",
     "packages/renderer/src/__tests__/panel/context-capacity-card.test.ts",
@@ -66,7 +65,6 @@
     "packages/runtime/src/services/session/__tests__/gen-stats-service-member-read.test.ts",
     "packages/runtime/src/services/__tests__/quota-call-refresh-config.test.ts",
     "packages/renderer/src/__tests__/composables/quota-call-monitor.test.ts",
-    "packages/runtime/src/transport/__tests__/quota-call-refresh-config-message-handler.test.ts",
     "packages/core/src/domain/usage/__tests__/usage-analysis-math.test.ts",
     "packages/runtime/src/__tests__/transport/usage-message-handler.test.ts"
   ],

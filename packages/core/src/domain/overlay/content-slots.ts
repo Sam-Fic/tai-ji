@@ -13,9 +13,9 @@
  * 插件内容（声明侧）不进标签条（§6.8：插件内容作为独立浮层内容显示，不进 workflow 壳的
  * 「同一会话三种视角」条）——构造性保证：声明侧不是 deriveOverlayTabSegments 的输入。
  *
- * tab 位值域：value 为开放 string（词表 = 'runs' | 'scheduler' | 'canvas'，运行时 tab
- * 态与成员校验归 renderer 控制器 workflow-viz-overlay.ts 的 OverlayTab——core 只产段集，
- * 不持有 UI 受控状态）。
+ * tab 位值域：value 为开放 string（词表 = 'runs' | 'scheduler' | 'canvas'，workspace 重构后
+ * 段值仅作 L1 段标识，运行时 tab 态归 core workspace 状态机——core 只产段集，不持有
+ * UI 受控状态）。
  */
 import { builtinOverlayTypeViews } from '../../extension-host/content-slot-registry'
 import type { OverlayContentTypeView } from '../../extension-host/content-slot-registry'
@@ -52,7 +52,8 @@ export interface OverlayTabSegment { // oe-exempt:20261025:framework:标签条�
   labelKey: string
   /** 图标名（kebab-case lucide 名；壳内白名单解析，§6.13 单一函数收敛归 U13） */
   icon: string
-  /** 无数据时可进入（§6.15：workflow 段显式 false——既有「运行」禁用规则的数据驱动形态） */
+  /** 无数据时可进入（overlay 重构：workflow 段改 true——有列表页，空数据可开；
+   *  数据源在 content-slot-registry.builtinOverlayTypeViews，本模块仅透传） */
   openableWithoutData: boolean
 }
 

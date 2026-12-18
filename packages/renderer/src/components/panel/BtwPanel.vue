@@ -1,3 +1,4 @@
+<!-- split-justified: 旁路提问面板域（线程列表/对话流/内联确认条/新建线程编排，同一旁路会话面板上下文） -->
 <!--
   BtwPanel —— drawer btw tab 内容面板（btw-question D7，M3-a）。
 
@@ -67,10 +68,11 @@
       data-testid="btw-empty"
     >
       <MessagesSquare class="size-6 text-neutral-dim opacity-40" stroke-width="1.6" />
+      <p class="text-[length:var(--text-sm)] [font-weight:var(--fw-mid)] text-neutral-fg-2">{{ t('btw.drawer.noThread') }}</p>
       <p class="text-[length:var(--text-xs)] text-neutral-mid">{{ t('btw.panel.emptyList') }}</p>
       <Button
         variant="default"
-        class="h-7 gap-1 rounded px-3 text-[length:var(--text-xs)]"
+        class="h-[var(--ctl-h-sm)] gap-1 rounded-[var(--radius-sm)] px-3 text-[length:var(--text-xs)]"
         :disabled="!sessionId || state.creating"
         data-testid="btw-empty-new"
         @click="createThread"
@@ -81,70 +83,54 @@
     </div>
 
     <!-- 有线：chip 行（线列表）+ 当前线会话区。
-         chip 行形态对齐 demo .itabs（实例 tab 条共用范式）：底部 hairline 分隔 +
-         可横滚 scrollbar 隐藏；chip = itab 胶囊（border + bg-input + mono 2xs；
-         选中 border-strong + elevated + fg，非激活 hover 提亮）。real 线无关闭动作
-         （demo itab 关闭叉无对应功能），不渲染叉。
-         右簇固定「新建提问」钮（r5 结构对齐 demo 无头行形态后的入口承载；
-         在滚动区外恒在可视区，TerminalInstanceBar 同款左右簇范式）。 -->
+         drawer-restyle F8：接入统一二级 tab 载体 ItabStrip（条 44 + 底 hairline + 横滚；
+         chip 项高 30 / mono 12 / 圆角 6 / border + bg-input；选中 surface-hover + border-strong +
+         neutral-fg；pending 待处理点 6px warn 在项内）；右簇固定「新建提问」钮 28px
+         （在滚动区外恒在可视区）。real 线无关闭动作，不渲染关闭叉。 -->
     <template v-else-if="state.threads.length > 0">
-      <div
-        class="flex shrink-0 items-center gap-0.5 border-b border-hairline py-1 pl-1 pr-[2px]"
-        data-testid="btw-thread-bar"
+      <ItabStrip
+        :items="btwItabItems"
+        :active-key="selectedSessionId"
+        :tablist-label="t('btw.panel.threadsTitle')"
+        strip-test-id="btw-thread-bar"
+        list-test-id="btw-thread-list"
+        item-test-id="btw-thread-chip"
+        :item-attrs="btwItemAttrs"
+        @select="selectThread"
       >
-        <div
-          class="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-          data-testid="btw-thread-list"
-        >
+        <template #default="{ item }">
+          <!-- badge 待处理态 per-line 挂点（D8 终态机驱动；聚合范围 = composer btw 按钮 Σ） -->
+          <span
+            v-if="isBtwPending(item.key)"
+            class="size-1.5 shrink-0 rounded-full bg-warn"
+            data-testid="btw-thread-pending"
+            :title="t('btw.interaction.pendingLabel')"
+          />
+          <!-- 标签截断对齐 demo .itab-lbl 口径：max-w 128px 省略 + title 显全名（spec §3.4）。
+               W4b label 重定义（§3.4.3）：chip 标签 = 线 label（`btw-<序号>` 可区分形态）。 -->
+          <span class="min-w-0 max-w-[128px] truncate" :title="item.title">{{ item.title }}</span>
+        </template>
+        <template #right>
           <Button
-            v-for="thread in state.threads"
-            :key="thread.id"
             variant="ghost"
-            class="h-6 shrink-0 rounded-sm border px-2 font-mono text-[length:var(--text-2xs)] duration-[var(--duration-fast)] ease-[var(--ease-out)]"
-            :class="
-              thread.id === selectedSessionId
-                ? 'border-border bg-surface-hover text-neutral-fg hover:bg-surface-hover'
-                : 'border-border bg-bg-input text-neutral-mid hover:bg-surface-hover hover:text-neutral-fg'
-            "
-            :aria-pressed="thread.id === selectedSessionId"
-            data-testid="btw-thread-chip"
-            :data-session-id="thread.id"
-            @click="selectThread(thread.id)"
+            class="h-[var(--ctl-h-sm)] shrink-0 gap-1 rounded-[var(--radius-sm)] px-2 text-[length:var(--text-2xs)]"
+            :disabled="!sessionId || state.creating"
+            data-testid="btw-new-thread"
+            @click="createThread"
           >
-            <!-- badge 待处理态 per-line 挂点（D8 终态机驱动；聚合范围 = composer btw 按钮 Σ） -->
-            <span
-              v-if="isBtwPending(thread.id)"
-              class="size-1.5 shrink-0 rounded-full bg-warn"
-              data-testid="btw-thread-pending"
-              :title="t('btw.interaction.pendingLabel')"
-            />
-            <!-- 标签截断对齐 demo .itab-lbl 口径：max-w 128px 省略 + Button title 显全名（spec §3.4）。
-                 W4b label 重定义（§3.4.3）：chip 标签 = 线 label（`btw-<序号>` 可区分形态，
-                 runtime/mock 两侧同口径合成；旧形态 = 截断显示 pi 真实 id）。 -->
-            <span class="min-w-0 max-w-[128px] truncate" :title="thread.label">{{ thread.label }}</span>
+            <Plus class="size-3" />
+            <span>{{ state.creating ? t('btw.panel.creating') : t('btw.panel.newThread') }}</span>
           </Button>
-        </div>
-        <Button
-          variant="ghost"
-          class="h-6 shrink-0 gap-1 rounded px-1.5 text-[length:var(--text-2xs)]"
-          :disabled="!sessionId || state.creating"
-          data-testid="btw-new-thread"
-          @click="createThread"
-        >
-          <Plus class="size-3" />
-          <span>{{ state.creating ? t('btw.panel.creating') : t('btw.panel.newThread') }}</span>
-        </Button>
-      </div>
+        </template>
+      </ItabStrip>
 
       <div class="flex min-h-0 flex-1 flex-col">
-        <!-- fork pill：创建期一次性口径（D3——三态文案，进程内记录不回填） -->
-        <div
-          v-if="forkPillText"
-          class="flex shrink-0 items-center gap-1.5 px-3 py-1.5 text-[length:var(--text-2xs)] text-neutral-dim"
-          data-testid="btw-fork-pill"
-        >
-          <GitFork class="size-3 shrink-0 text-reasoning" />
-          <span>{{ forkPillText }}</span>
+        <!-- fork pill：创建期一次性口径（D3——三态文案，进程内记录不回填）；对话流顶部「已含主对话快照」chip -->
+        <div v-if="forkPillText" class="flex shrink-0 items-center px-3 py-1.5" data-testid="btw-fork-pill">
+          <span class="inline-flex items-center gap-1.5 rounded-full bg-surface-hover px-2 py-0.5 font-mono text-[length:var(--text-2xs)] text-neutral-mid">
+            <GitFork class="size-3 shrink-0 text-reasoning" />
+            <span>{{ forkPillText }}</span>
+          </span>
         </div>
         <MessageStream
           v-if="selectedSessionId"
@@ -245,6 +231,7 @@
           </div>
           <Composer
             v-if="selectedSessionId"
+            ref="composerRef"
             :session-id="selectedSessionId"
             variant="panel"
             :show-btw="false"
@@ -257,7 +244,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { GitFork, MessagesSquare, Plus, TriangleAlert } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -276,7 +263,9 @@ import { setBtwView, useBtwSelection, getBoundSessionId } from '@taiji/core/doma
 import type { ServerMessageMap, SessionSummary } from '@taiji/shared'
 import MessageStream from '@/components/panel/MessageStream.vue'
 import Composer from '@/components/panel/Composer.vue'
+import ItabStrip from '@/components/panel/shared/ItabStrip.vue'
 import { COMPOSER_BAND_CLASS } from '@/components/panel/composer-band'
+import { useToast } from '@/composables/useToast'
 
 // btw.create 的 forkState 走 indexed-access（shared 包出口选择性 re-export 未挂具名——
 // M2-a 登记的 SegmentsMetadataEntry 同款惯例，SSOT = shared protocol.ts）
@@ -291,6 +280,9 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
+const { info: toastInfo } = useToast()
+/** 旁路 composer 引用（新建线程后聚焦输入框，Composer 经 defineExpose.focusInput 开放） */
+const composerRef = ref<{ focusInput?: () => void } | null>(null)
 
 // 线视图激活时的通道建立依赖（见下方 selectedSessionId watch 的为何注释）：chat/session
 // store + core 状态层拉取入口（useSidebar 代理 core.refreshLiveState——与主会话切入链
@@ -416,6 +408,15 @@ function selectThread(sessionId: string): void {
   setBtwView(sessionId)
 }
 
+/** 二级 tab 统一载体条目（key = 线 session id；旁路线无关闭叉） */
+const btwItabItems = computed(() =>
+  state.value.threads.map((thread) => ({ key: thread.id, title: thread.label, closable: false })),
+)
+function btwItemAttrs(item: { key: string }): Record<string, string> {
+  // role=tab 的选中态由 ItabStrip 的 aria-selected 承载，此处只注入会话标识
+  return { 'data-session-id': item.key }
+}
+
 /**
  * 即时入列条目的 cwd = 所属主会话 cwd（设计 §5-W4b「必填字段派生规则」：线 cwd = 主会话
  * cwd——runtime `toLineSummary` 取 `BtwLineRecord.cwd`、btw-message-handler `createLine`
@@ -435,6 +436,16 @@ function optimisticThreadCwd(captured: string, existing: BtwThreadInfo[]): strin
   return main?.cwd ?? ''
 }
 
+/**
+ * 新建线乐观占位下一序号（位置序 = 既有线数 + 1，与 runtime 权威同式）：权威 label =
+ * btw-<seq>，seq 为 bucket 内 createdAt 升序位置（session-list-query.ts）；新线 createdAt
+ * 恒最大落桶尾，间隙窗口（删线后未及权威拉取即新建）两序一致，消除 max+1 的偏大推测。
+ * 推测值只进 chip 占位（下次拉取整表覆写纠正，data-source-registry #44），不进 toast。
+ */
+function nextBtwLabel(threads: BtwThreadInfo[]): string {
+  return `btw-${threads.length + 1}`
+}
+
 /** 新建线（空态 Primary / 头部按钮共用）：create reply 即 pill 数据源（D3 一次性口径） */
 async function createThread(): Promise<void> {
   const captured = props.sessionId
@@ -445,18 +456,19 @@ async function createThread(): Promise<void> {
   })
   try {
     const reply = await btw.create(captured)
+    // label 按发起时 captured 分区计算（await 期间切主会话，state 已跟随新 props）
+    let label = ''
     scoped.updateFor(captured, (s) => {
+      label = nextBtwLabel(s.threads)
       s.creating = false
       s.forkPills[reply.sessionId] = reply.forkState
       if (!s.threads.some((th) => th.id === reply.sessionId)) {
         // 乐观占位写入（data-source-registry #44 已登记）：create reply 后即时入列，不等
-        // 下次拉取——该条目是一次性占位、不是第二套权威合成（字段与 session.list 拉取 reply
-        // 合成同口径：label 暂缺（序号由下次拉取按创建次序定），先以 sessionId 占位渲染；
-        // cwd = 所属主会话 cwd，见 optimisticThreadCwd §5-W4b 派生规则）。
-        // 下一次拉取（抽屉活动触发）reply 整表覆写，本条即被权威条目整体替换。
+        // 下次拉取——该条目是一次性占位（字段与 session.list 拉取 reply 合成同口径；
+        // label 先取下一个 btw-N，下一次拉取整表覆写为权威条目；cwd = 所属主会话 cwd）。
         s.threads = [...s.threads, {
           id: reply.sessionId,
-          label: reply.sessionId,
+          label,
           cwd: optimisticThreadCwd(captured, s.threads),
           status: 'idle',
           lastActiveAt: Date.now(),
@@ -464,6 +476,11 @@ async function createThread(): Promise<void> {
       }
     })
     if (canWriteSelection(captured)) setBtwView(reply.sessionId)
+    // toast 不带 label：乐观 label 是间隙态推测值，chip 占位可被下次拉取整表覆写纠正，
+    // 一次性文案不可（冻结即永久错文案）——推测值不进用户可见一次性 toast。
+    toastInfo(t('btw.panel.createdToast'))
+    await nextTick()
+    composerRef.value?.focusInput?.()
   } catch (e) {
     scoped.updateFor(captured, (s) => {
       s.creating = false

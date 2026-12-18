@@ -25,6 +25,10 @@
  *   （shouldAutoOpenCanvas 纯函数 + 关闭标记），唤起动作由装配点注入的回调执行。
  * - 与 WS/RPC 无关的错误通路：拉取失败落分区 loadError / listError（不覆盖已有画布
  *   数据，重开重拉自愈），不抛出——消费方就近呈现。
+ * - 列表三态标志（overlay 列表页 loading/empty/error 区分输入）：分区持 listLoading
+ *   （在途）与 listLoaded（至少一次成功拉取）——首拉置 loading，成功/失败收口；失败
+ *   只落 listError 不置 listLoaded（首次失败 = error 态而非 empty 态），成功后置位
+ *   恒保持（后续失败旧清单保留，同 listError 通道语义）。
  */
 import { computed, reactive, ref } from 'vue'
 import type { ComputedRef, Ref } from 'vue'
@@ -49,7 +53,8 @@ export interface CanvasOverlaySnapshot { // oe-exempt:20261015:framework:画布�
  * 自动唤起四边界判定中的 ②③④（纯函数；边界①「仅创建触发 + 仅归属会话」=
  * use-canvas-sync 的 evType/会话分流结构性成立——非 CanvasCreated 或非本会话广播不进
  * 本判定）：
- * - ② 用户主动关闭过该画布 overlay（per-canvas 关闭标记）→ 不再自动唤起；
+ * - ② 用户主动关闭过画布 overlay → 不再自动唤起：两层标记任一命中即判关闭——
+ *   per-canvas（关该画布 tab）或整层（关浮层时 L1=canvas，覆盖后续新建画布）；
  * - ③ 当前有其他 overlay 打开（workflow / browser / scheduler）→ 不抢焦点（托盘徽标
  *   提示由列表刷新承载，非本函数职责）。
  * fail-safe：overlay 快照不可得（桥未装配，如测试未注册 / 装配缺失）→ 不唤起——唤起
@@ -60,9 +65,11 @@ export interface CanvasOverlaySnapshot { // oe-exempt:20261015:framework:画布�
  */
 export function shouldAutoOpenCanvas(input: {
   closedByUser: boolean
+  /** 整层关闭标记（关浮层时 L1=canvas——覆盖后续新建画布；缺省 false 兼容旧调用面） */
+  layerClosedByUser?: boolean
   overlay: CanvasOverlaySnapshot | null
 }): boolean {
-  if (input.closedByUser) return false
+  if (input.closedByUser || input.layerClosedByUser === true) return false
   if (input.overlay === null) return false
   if (input.overlay.isOpen && input.overlay.kind !== 'canvas') return false
   return true
@@ -80,6 +87,10 @@ interface CanvasSessionPartition { // oe-exempt:20261015:framework:画布域类�
   list: CanvasListEntry[]
   /** 清单拉取失败错误（null = 通道正常；非空时托盘就近呈现，旧清单不清）。 */
   listError: string | null
+  /** 清单拉取在途（首拉 loading 态与重拉在途展示的判定输入；rev 旧 reply 丢弃不动它）。 */
+  listLoading: boolean
+  /** 至少一次清单拉取成功（empty 态区分锚：loaded + 无错误 + 空清单 = 真空态；失败不置位）。 */
+  listLoaded: boolean
   /** 分区缓存：canvasId → 全量只读视图 + 就近错误。 */
   canvases: Map<string, CanvasPartition>
   /**
@@ -88,14 +99,23 @@ interface CanvasSessionPartition { // oe-exempt:20261015:framework:画布域类�
    * 丢失标记的实际影响 = 仅当重启后又有新画布创建才会再唤起，设计已判定可接受）。
    */
   closedByUser: Set<string>
+  /**
+   * 整层关闭标记（内存态，会话级）：设计②「关整层后不再自动唤起」——关浮层时 L1=canvas
+   * 即打标（激活的是固定列表 tab 时无 per-canvas 锚，靠本标记覆盖），后续该会话新建画布
+   * 不再自动唤起；与其他会话分区隔离（切会话不打标）。不持久化，同 closedByUser 口径。
+   */
+  layerClosedByUser: boolean
 }
 
 function createPartition(): CanvasSessionPartition {
   return reactive({
     list: [] as CanvasListEntry[],
     listError: null as string | null,
+    listLoading: false,
+    listLoaded: false,
     canvases: new Map<string, CanvasPartition>(),
     closedByUser: new Set<string>(),
+    layerClosedByUser: false,
   })
 }
 
@@ -148,6 +168,8 @@ const listRevBySid = new Map<string, number>()
 async function fetchList(sid: string): Promise<void> {
   const rev = (listRevBySid.get(sid) ?? 0) + 1
   listRevBySid.set(sid, rev)
+  const starting = writablePartition(sid)
+  if (starting) starting.listLoading = true
   try {
     const reply = await command('canvas.list', { sessionId: sid })
     if ((listRevBySid.get(sid) ?? 0) !== rev) return
@@ -155,12 +177,16 @@ async function fetchList(sid: string): Promise<void> {
     if (!p) return
     p.list = reply.canvases
     p.listError = null
+    p.listLoading = false
+    p.listLoaded = true
   } catch (e) {
     if ((listRevBySid.get(sid) ?? 0) !== rev) return
     console.error('[canvas-store] canvas.list failed:', e)
     const p = writablePartition(sid)
     if (!p) return
     p.listError = toErrorMessage(e)
+    p.listLoading = false
+    // listLoaded 不动：未成功过保持 false（error 态而非 empty 态）；成功过保持 true（旧清单保留）。
   }
 }
 
@@ -196,6 +222,10 @@ export interface CanvasStore { // oe-exempt:20261015:framework:画布域类型�
   list: ComputedRef<CanvasListEntry[]>
   /** 清单拉取失败错误（null = 无错误）。 */
   listError: ComputedRef<string | null>
+  /** 清单拉取在途（overlay 列表 loading 态判定输入）。 */
+  listLoading: ComputedRef<boolean>
+  /** 至少一次清单拉取成功（overlay 列表 empty 态判定输入；首次失败为 false + listError 非空）。 */
+  listLoaded: ComputedRef<boolean>
   /** 画布全量只读视图（未拉取 / 拉取失败为 null；响应式——消费方 computed 内调用可跟踪）。 */
   canvasOf: (canvasId: string) => CanvasState | null
   /** 画布拉取失败错误（null = 无错误）。 */
@@ -237,9 +267,26 @@ export function markCanvasClosedByUser(targetSid: string | null, canvasId: strin
   p.closedByUser.add(canvasId)
 }
 
+/**
+ * 打整层关闭标记到指定会话分区（关浮层时 L1=canvas：该会话后续新建画布不再自动唤起；
+ * 幂等；targetSid 空 = 清空态无从打标）。与 per-canvas 标记同族（边界②的两层），
+ * 导出供 use-canvas-sync 的关闭打标 watch 消费。
+ */
+export function markCanvasLayerClosedByUser(targetSid: string | null): void {
+  if (!targetSid) return
+  const p = writablePartition(targetSid)
+  if (!p) return
+  p.layerClosedByUser = true
+}
+
 /** 关闭标记查询（指定分区；唤起判定的边界②输入——查 owner 分区而非实例分区）。 */
 export function isCanvasClosedByUser(targetSid: string | null, canvasId: string): boolean {
   return readPartition(targetSid)?.closedByUser.has(canvasId) ?? false
+}
+
+/** 整层关闭标记查询（指定分区；唤起判定边界②的整层输入——查 owner 分区）。 */
+export function isCanvasLayerClosedByUser(targetSid: string | null): boolean {
+  return readPartition(targetSid)?.layerClosedByUser ?? false
 }
 
 /**
@@ -252,6 +299,8 @@ export function useCanvasStore(sidRef: Ref<string | null | undefined>): CanvasSt
 
   const list = computed<CanvasListEntry[]>(() => readPartition(normalizedSid.value)?.list ?? [])
   const listError = computed<string | null>(() => readPartition(normalizedSid.value)?.listError ?? null)
+  const listLoading = computed<boolean>(() => readPartition(normalizedSid.value)?.listLoading ?? false)
+  const listLoaded = computed<boolean>(() => readPartition(normalizedSid.value)?.listLoaded ?? false)
 
   function canvasOf(canvasId: string): CanvasState | null {
     return readPartition(normalizedSid.value)?.canvases.get(canvasId)?.state ?? null
@@ -281,6 +330,8 @@ export function useCanvasStore(sidRef: Ref<string | null | undefined>): CanvasSt
   return {
     list,
     listError,
+    listLoading,
+    listLoaded,
     canvasOf,
     loadErrorOf,
     listCanvases,
