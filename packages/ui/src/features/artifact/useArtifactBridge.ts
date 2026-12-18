@@ -70,7 +70,9 @@ export function useArtifactBridge(opts: ArtifactBridgeOptions): ArtifactBridgeCo
       ...(id !== undefined ? { id } : {}),
     }
     try {
-      iframe.contentWindow.postMessage(msg, '*')
+      // Vue reactive 代理对象不可 structured clone（DataCloneError 静默丢帧）→ 先 JSON 归一为纯数据
+      const plain = JSON.parse(JSON.stringify(msg)) as unknown
+      iframe.contentWindow.postMessage(plain, '*')
     } catch (e) {
       warnDrop('post-failed', e instanceof Error ? e.message : String(e))
     }

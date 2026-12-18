@@ -66,6 +66,7 @@ const bridge = useArtifactBridge({
 })
 
 const urlState = ref<{ kind: 'loading' } | { kind: 'ready'; url: string } | { kind: 'error'; message: string }>({ kind: 'loading' })
+let navToken = 0
 
 const widthStyle = computed(() => {
   const target = props.artifact.target ?? 'desktop'
@@ -78,11 +79,14 @@ function onWindowMessage(ev: MessageEvent): void {
 }
 
 async function navigate(): Promise<void> {
+  const myToken = ++navToken
+  const myLoadId = randomUuid()
   bridge.reset()
   emit('bridge-ready', false)
-  loadId.value = randomUuid()
+  loadId.value = myLoadId
   urlState.value = { kind: 'loading' }
-  const res = await resolveArtifactRendererUrl(props.artifact, props.artifact.revision, loadId.value)
+  const res = await resolveArtifactRendererUrl(props.artifact, props.artifact.revision, myLoadId)
+  if (myToken !== navToken) return // 导航边沿：陈旧解析结果整体丢弃（不留 loadId/URL 错配）
   if (res.ok) urlState.value = { kind: 'ready', url: res.url }
   else urlState.value = { kind: 'error', message: res.reason }
 }
