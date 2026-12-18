@@ -120,6 +120,8 @@ const PLUMBING_SITES = [
   { file: "packages/subagent-core/src/execution/assembly/cold-lookup.ts", why: "[MF-1] resurrectColdRecord 组身份透传（同 origin/engine 惯例走 createSubagentSession）——冷复活成员不再退化成员级通知/pending、tracker 边沿不再忽略" },
   // ── [conformance D21] pi TUI 渲染面 ──
   { file: "extensions/universal/subagent-workflow/src/interface/gui/group-notify-render.ts", why: "[D21] subagent-group-notify 的 pi 独立形态 messageRenderer（details.groupId 防御解析作视觉判据；只读展示，无行为面）" },
+  // ── [组交付覆盖位] 对账候选排除（组派发通知重复修复）──
+  { file: "packages/subagent-core/src/execution/notify/notify-reconcile.ts", why: "排除位三（组交付覆盖位）：ReconcileNotifyRecord 判据子面加 groupId/parentRecordId + isExcludedReconcileRecord 经 isGroupMemberOfOwnBaseline（G4 单源）排除本派发者组员补投候选——组交付已承载完成信号，不排除则对账边沿复活成第二条全文通知；patchFile 在场豁免（组文件成员行无 patch 字段，git apply 指引由补投 closed 载荷唯一承载）", },
 ];
 
 /** 扫描根：与登记表覆盖面一致（extensions 根含 M2 未来落位域，提前进扫描面）。 */

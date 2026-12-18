@@ -210,6 +210,11 @@ export class SubagentService {
   private readonly notifyHost: NotifyHost = createNotifyHost({
     getPi: () => this.pi,
     getIsIdle: () => this.isIdleFn,
+    // [组交付覆盖位] 本进程派发者身份（组员抑制判据的 G4 比对段）：与下方
+    // groupTracker.baselineRecordId 同式同源（execNesting 基线现取，惰性闭包）——
+    // 通知漏斗静默与 tracker 边沿入表判据单源，防「组内成员单条通知漏出、对账又
+    // 不排除」的通道间漂移。
+    getBaselineRecordId: () => this.execNesting.baseline()?.recordId ?? undefined,
     // [u3 通知对账补投事实源装配] NotifyHostDeps.getReconcileSource 生产供给：
     // 全量 record（含终态、includeWorkflow=true——origin 排除位在 notify-reconcile
     // 判据内落位、真值表逐行可测）+ 主 session entries 读取（送达痕迹/投递日志两
@@ -223,10 +228,11 @@ export class SubagentService {
           // 送达痕迹/投递日志判据按世代匹配的判定输入。生产装配是 ReconcileNotifyRecord
           // 的构建点（SubagentRecordView 公开面不携带 epoch——notify 域自有投影类型承载）。
           // 提取成本收窄：预检同款判据（notify-reconcile 导出的同一纯函数，非第二套
-          // 逻辑）先行——非候选 record（running 在途 / 排除位命中）零 fs 成本直落；
+          // 逻辑）先行——非候选 record（running 在途 / 排除位命中，含组交付覆盖位——
+          // baseline 现取与漏斗 getBaselineRecordId 同源）零 fs 成本直落；
           // 候选集内存源 getMutable 命中也零 fs，仅磁盘重建候选读一次 `.events` fold
           // （对账低频边沿的毫秒级量级，与编排自身 readSessionEntries 同级）。
-          if (!isReconcileCandidateRecord(r) || isExcludedReconcileRecord(r)) return r;
+          if (!isReconcileCandidateRecord(r) || isExcludedReconcileRecord(r, this.execNesting.baseline()?.recordId ?? undefined)) return r;
           return {
             ...r,
             epoch: resolveReconcileRecordEpoch(r.id, {
