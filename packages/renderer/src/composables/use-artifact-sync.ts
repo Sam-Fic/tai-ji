@@ -120,6 +120,7 @@ export function useArtifactSync(sidRef: Ref<string | null | undefined>): void {
       closedByUser: isArtifactClosedByUser(instanceSid, key),
       layerClosedByUser: isArtifactLayerClosedByUser(instanceSid),
       overlay: snapshot(),
+      presentSessionId: instanceSid,
     })
     if (!allowed) return
     openArtifactOverlay(key, instanceSid)

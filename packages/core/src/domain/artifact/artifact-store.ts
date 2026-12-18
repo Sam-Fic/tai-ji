@@ -82,10 +82,31 @@ export function shouldAutoOpenArtifact(input: {
   closedByUser: boolean
   layerClosedByUser?: boolean
   overlay: ArtifactOverlaySnapshot | null
+  /** 当前前台会话（present 归属会话）：workspace 浮层属其它会话时可被本会话 present 替换，
+   *  同会话的非 artifact 浮层（如 canvas tab）不被 same-session present 抢走。 */
+  presentSessionId?: string
 }): boolean {
   if (input.closedByUser || input.layerClosedByUser === true) return false
   if (input.overlay === null) return false
-  if (input.overlay.isOpen && input.overlay.kind !== 'artifact') return false
+  if (input.overlay.isOpen && input.overlay.kind !== 'artifact') {
+    // 浮层 snapshot 把 workspace 的 l1 摊平为 kind（canvas / workflow / scheduler）：
+    // 同会话的 workspace 视角不被 present 抢走（如 canvas tab 在开）；
+    // 归属其它会话的 workspace 视角在前台切走后被本会话 present 替换（HS2 归属边界）。
+    const workspaceL1 =
+      input.overlay.kind === 'workspace' ||
+      input.overlay.kind === 'canvas' ||
+      input.overlay.kind === 'workflow' ||
+      input.overlay.kind === 'scheduler'
+    if (
+      workspaceL1 &&
+      input.presentSessionId !== undefined &&
+      input.overlay.sessionId !== null &&
+      input.overlay.sessionId !== input.presentSessionId
+    ) {
+      return true
+    }
+    return false
+  }
   return true
 }
 
