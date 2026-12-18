@@ -2,9 +2,9 @@
  * UsagePage 统计页交互测试（挂载真实页面 + 子组件，transport 经 seam 桩注入确定性 statsRows）。
  *
  * 覆盖（每条至少一个用户可见 DOM 断言）：
- * - 挂载渲染：大盘 5 指标 / 区间文案 / 84 格日历（默认区间 14 格选中）/ 默认模型 = 默认区间 Top2 / 图例与明细表
+ * - 挂载渲染：大盘 6 指标（含成本合计）/ 区间文案 / 84 格日历（默认区间 14 格选中）/ 默认模型 = 默认区间 Top2 / 图例与明细表
  * - Provider 三态（mixed → all → none）与模型胶囊联动
- * - 清空 / 全选模型 → 空态（带按钮）→ 恢复
+ * - 清空 / 全选模型 → 空态（带按钮，model 与 provider/date 维度均归因选择面空态）→ 恢复
  * - 图例隐藏只影响图表；切维度清隐藏；序列移出集合清隐藏键
  * - 按日期维度：默认最近 3 天、日期胶囊多选、清空 → 空态 → 全选区间日期
  * - 明细表排序（首次点击降序→再点切换）与行展开（工具分布 / 构成）
@@ -42,7 +42,7 @@ const DEFAULT_RANGE_START = daysAgo(13)
 const ROWS = [
   makeStatsRow({
     date: daysAgo(0), provider: 'pa', model: 'm1', calls: 5, durationMs: 5000, thinkingChars: 300, thinkingCount: 2, toolCalls: 3,
-    tools: [{ name: 'bash', count: 2 }, { name: 'read', count: 1 }], input: 1000, output: 100, cacheRead: 500, cacheWrite: 50,
+    tools: [{ name: 'bash', count: 2 }, { name: 'read', count: 1 }], input: 1000, output: 100, cacheRead: 500, cacheWrite: 50, costUSD: 0.5,
   }),
   makeStatsRow({ date: daysAgo(1), provider: 'pa', model: 'm1', calls: 2, durationMs: 2000, input: 400, output: 40, cacheRead: 100 }),
   makeStatsRow({ date: daysAgo(20), provider: 'pa', model: 'm1', calls: 50, durationMs: 9000 }),
@@ -112,7 +112,9 @@ describe('UsagePage 统计页', () => {
     expect(wrapper.find('[data-testid="stats-overview-tokens"]').text()).toContain('2.5K')
     expect(wrapper.find('[data-testid="stats-overview-tools"]').text()).toContain('4')
     expect(wrapper.find('[data-testid="stats-overview-thinking"]').text()).toContain('300')
+    expect(wrapper.find('[data-testid="stats-overview-cost"]').text()).toContain('$0.50')
     expect(wrapper.find('[data-testid="stats-delta-calls"]').text()).toContain('-80%')
+    expect(wrapper.find('[data-testid="stats-delta-cost"]').text()).toContain('新增')
     expect(wrapper.find('[data-testid="stats-range-text"]').text()).toContain(`${cnDate(DEFAULT_RANGE_START)} – ${cnDate(today)}`)
     expect(wrapper.find('[data-testid="stats-range-text"]').text()).toContain('共 14 天')
 
@@ -166,6 +168,22 @@ describe('UsagePage 统计页', () => {
     expect(wrapper.find('[data-testid="stats-compare-empty"]').exists()).toBe(false)
     expect(wrapper.findAll('[data-testid^="stats-legend-model:"]').length).toBe(3)
     expect(wrapper.find('[data-testid="stats-selected-models-count"]').text()).toContain('已选 3 / 3 个模型')
+  })
+
+  it('Provider 维度清空模型 → 空态归因「还没有选择模型」（带全选按钮，非「没有可比较的对象」）→ 点击恢复', async () => {
+    const wrapper = await mountPage()
+    await wrapper.find('[data-testid="stats-dim-provider"]').trigger('click')
+    expect(wrapper.find('[data-testid="stats-compare-empty"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="stats-clear-models"]').trigger('click')
+    const emptyBox = wrapper.find('[data-testid="stats-compare-empty"]')
+    expect(emptyBox.text()).toContain('还没有选择模型')
+    expect(emptyBox.text()).not.toContain('没有可比较的对象')
+    expect(wrapper.find('[data-testid="stats-empty-action"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="stats-empty-action"]').trigger('click')
+    expect(wrapper.find('[data-testid="stats-compare-empty"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid^="stats-legend-provider:"]').length).toBe(2)
   })
 
   it('图例隐藏只影响图表；切维度清空隐藏；序列移出集合后隐藏键不复活', async () => {

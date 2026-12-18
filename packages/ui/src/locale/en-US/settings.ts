@@ -1406,6 +1406,7 @@ export default {
     metricTools: 'Tool calls',
     metricThinking: 'Thinking chars',
     overviewTokens: 'Tokens',
+    overviewCost: 'Total cost',
     // Calendar
     calendarTitle: 'Call calendar · 12 weeks',
     calendarHint: 'Drag to select a range; Shift-click extends from the range start',

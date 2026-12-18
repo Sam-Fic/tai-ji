@@ -1411,6 +1411,7 @@ export default {
     metricTools: '工具调用',
     metricThinking: '思考字符',
     overviewTokens: 'Token 用量',
+    overviewCost: '成本合计',
     // 日历
     calendarTitle: '调用日历 · 近 12 周',
     calendarHint: '拖选日期调整区间，按住 Shift 点击可从区间起点扩选',

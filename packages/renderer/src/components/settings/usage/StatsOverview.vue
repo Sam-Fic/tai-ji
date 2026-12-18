@@ -1,8 +1,8 @@
 <!--
   StatsOverview · 大盘指标区（第一张卡片的左半）。
-  区间文案 + 快捷区间按钮 + 5 项指标（调用次数 / 总耗时 / Token 用量 / 工具调用 / 思考字符）
+  区间文案 + 快捷区间按钮 + 6 项指标（调用次数 / 总耗时 / Token 用量 / 工具调用 / 思考字符 / 成本合计）
   与环比上一周期（等长紧邻区间）。数值全部来自父级传入的 stats-compare 合计，本组件只格式化。
-  响应式：≥768 五列一行；≤767 两列。
+  响应式：≥768 六列一行；≤767 两列。
 -->
 <template>
   <div class="flex min-w-0 flex-col gap-[12px]" data-testid="stats-overview">
@@ -26,7 +26,7 @@
       </div>
     </div>
 
-    <div class="grid grid-cols-2 gap-[8px] md:grid-cols-5">
+    <div class="grid grid-cols-2 gap-[8px] md:grid-cols-6">
       <div
         v-for="m in metrics"
         :key="m.metric"
@@ -79,14 +79,18 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-const OVERVIEW_METRICS: readonly StatsMetric[] = ['calls', 'duration', 'tokens', 'tools', 'thinking']
+/** 概要区指标 = stats-compare 五指标 + 成本合计（cost 不入 StatsMetric：图表/CSV 不按成本切换，仅概要展示）。 */
+type OverviewMetric = StatsMetric | 'cost'
 
-const METRIC_LABEL_KEY: Record<StatsMetric, string> = {
+const OVERVIEW_METRICS: readonly OverviewMetric[] = ['calls', 'duration', 'tokens', 'tools', 'thinking', 'cost']
+
+const METRIC_LABEL_KEY: Record<OverviewMetric, string> = {
   calls: 'settings.usage.metricCalls',
   duration: 'settings.usage.metricDuration',
   tokens: 'settings.usage.overviewTokens',
   tools: 'settings.usage.metricTools',
   thinking: 'settings.usage.metricThinking',
+  cost: 'settings.usage.overviewCost',
 }
 
 function fmt(metric: StatsMetric, value: number): string {
@@ -99,14 +103,27 @@ function fmt(metric: StatsMetric, value: number): string {
   }
 }
 
+const COST_COMPACT_THRESHOLD = 100
+const COST_DECIMALS = 2
+
+/** 费用展示口径：大额取整、小额保留两位。 */
+function fmtCost(value: number): string {
+  if (!Number.isFinite(value)) return '—'
+  return `$${value >= COST_COMPACT_THRESHOLD ? value.toFixed(0) : value.toFixed(COST_DECIMALS)}`
+}
+
+function overviewValue(totals: StatsTotals, metric: OverviewMetric): number {
+  return metric === 'cost' ? totals.costUSD : metricValue(totals, metric)
+}
+
 const metrics = computed(() => OVERVIEW_METRICS.map((metric) => {
-  const cur = metricValue(props.totals, metric)
-  const prev = metricValue(props.prevTotals, metric)
+  const cur = overviewValue(props.totals, metric)
+  const prev = overviewValue(props.prevTotals, metric)
   const delta = computeDeltaText(cur, prev)
   return {
     metric,
     label: t(METRIC_LABEL_KEY[metric]),
-    value: fmt(metric, cur),
+    value: metric === 'cost' ? fmtCost(cur) : fmt(metric, cur),
     delta,
     deltaText: delta === null ? '—' : delta === 'new' ? t('settings.usage.deltaNew') : delta,
   }
