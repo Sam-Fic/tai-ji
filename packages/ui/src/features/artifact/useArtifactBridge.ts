@@ -37,6 +37,7 @@ export type ArtifactBridgeController = {
   reset: () => void
   dispose: () => void
   pick: () => Promise<AnchorSelection>
+  cancelPick: () => void
   resolveAnchors: (items: readonly AnchorResolveItem[], ctx: { currentRevision: string }) => Promise<AnchorResolution[]>
   highlight: (selector: string | null) => void
 }
@@ -53,7 +54,7 @@ export function useArtifactBridge(opts: ArtifactBridgeOptions): ArtifactBridgeCo
   const capabilities = ref<BridgeCapability[]>([])
   const negotiated = computed(() => status.value === 'ready')
 
-  let pendingPick: { resolve: (sel: AnchorSelection) => void } | null = null
+  let pendingPick: { resolve: (sel: AnchorSelection) => void; reject: (e: Error) => void } | null = null
   const pendingResolve = new Map<string, (results: AnchorResolution[]) => void>()
   let reqSeq = 0
 
@@ -83,6 +84,7 @@ export function useArtifactBridge(opts: ArtifactBridgeOptions): ArtifactBridgeCo
     height.value = FALLBACK_HEIGHT
     capabilities.value = []
     if (pendingPick) {
+      pendingPick.reject(new Error('bridge_reset'))
       pendingPick = null
     }
     for (const resolve of pendingResolve.values()) resolve([])
@@ -181,10 +183,20 @@ export function useArtifactBridge(opts: ArtifactBridgeOptions): ArtifactBridgeCo
     if (pendingPick !== null) {
       return Promise.reject(new Error('pick_already_pending'))
     }
-    return new Promise<AnchorSelection>((resolve) => {
-      pendingPick = { resolve }
+    return new Promise<AnchorSelection>((resolve, reject) => {
+      pendingPick = { resolve, reject }
       postCommand('pick-mode', { enabled: true })
     })
+  }
+
+  /** 关闭评论模式：取消在途 pick、通知 iframe 退出拾取（迟到 element-picked 被丢弃）。 */
+  function cancelPick(): void {
+    if (pendingPick !== null) {
+      const p = pendingPick
+      pendingPick = null
+      p.reject(new Error('pick_cancelled'))
+    }
+    if (status.value === 'ready') postCommand('pick-mode', { enabled: false })
   }
 
   function resolveAnchors(
@@ -219,6 +231,7 @@ export function useArtifactBridge(opts: ArtifactBridgeOptions): ArtifactBridgeCo
     reset,
     dispose,
     pick,
+    cancelPick,
     resolveAnchors,
     highlight,
   }

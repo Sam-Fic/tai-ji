@@ -202,9 +202,11 @@ describe('DesignCommentAdapter / CommentService（内存 store）', () => {
       svc.execute(SID, { type: 'resend', key: KEY, threadId }),
     ])
     expect('accepted' in r1 && 'accepted' in r2).toBe(true)
+    // 下游发送在受理返回后异步完成（挂起不占死队列）：等两条发送落定再核对顺序
+    for (let i = 0; i < 50 && order.length < 4; i++) await new Promise((r) => setTimeout(r, 2))
     expect(order).toHaveLength(4)
-    expect(order[0]!.startsWith('start:')).toBe(true)
-    expect(order[1]!.startsWith('end:')).toBe(true)
+    expect(order.filter((x) => x.startsWith('start:'))).toHaveLength(2)
+    expect(order.filter((x) => x.startsWith('end:'))).toHaveLength(2)
 
     const active = (await adapter.get(SID, threadId))!.activeDeliveryId!
     const ok1 = await svc.injectDeliveryReceipt(SID, { sessionId: SID, threadId, deliveryId: active, status: 'delivered' })

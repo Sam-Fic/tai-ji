@@ -41,9 +41,6 @@ export type ArtifactMarkerRequest =
   | { action: 'comment_respond'; params: ArtifactMarkerParams['comment_respond'] }
 
 const ACTION_SET: ReadonlySet<string> = new Set(ARTIFACT_MARKER_ACTIONS)
-const KINDS = new Set(['html', 'deck', 'canvas-graph', 'plan-document', 'svg', 'markdown', 'image'])
-const FORMATS = new Set(['html', 'markdown', 'svg', 'image', 'text'])
-const TARGETS = new Set(['desktop', 'phone', 'tablet'])
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -62,9 +59,10 @@ function guardParams(action: string, params: unknown): boolean {
   switch (action) {
     case 'register': {
       if (typeof params.path !== 'string' || params.path.trim() === '') return false
-      if (typeof params.kind !== 'string' || !KINDS.has(params.kind)) return false
-      if (params.format !== undefined && (typeof params.format !== 'string' || !FORMATS.has(params.format))) return false
-      if (params.target !== undefined && (typeof params.target !== 'string' || !TARGETS.has(params.target))) return false
+      // kind / format / target 的取值合法性归 manifest 校验（manifest_invalid），形状守卫只查类型
+      if (typeof params.kind !== 'string' || params.kind.trim() === '') return false
+      if (params.format !== undefined && typeof params.format !== 'string') return false
+      if (params.target !== undefined && typeof params.target !== 'string') return false
       if (params.title !== undefined && typeof params.title !== 'string') return false
       if (params.supportingFiles !== undefined) {
         if (!Array.isArray(params.supportingFiles)) return false

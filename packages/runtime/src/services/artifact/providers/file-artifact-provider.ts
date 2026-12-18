@@ -6,8 +6,8 @@
  * 一律 discovered；内容变化 changed；manifest 变化 reconfigured；消失 removed。
  * reconcile 只产完整差集或显式错误（无阈值降级）；每会话顺序执行（Promise 链）。
  */
-import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { dirname, join, relative, sep } from 'node:path'
 
@@ -59,7 +59,7 @@ const defaultFs: ArtifactProviderFs = {
   },
   async writeFileAtomic(absPath, content) {
     mkdirSync(dirname(absPath), { recursive: true })
-    const tmp = `${absPath}.tmp`
+    const tmp = `${absPath}.${process.pid}-${randomUUID()}.tmp`
     writeFileSync(tmp, content, 'utf8')
     renameSync(tmp, absPath)
   },
@@ -106,7 +106,7 @@ export class FileArtifactProvider implements ArtifactProvider {
   private readonly listeners = new Set<ArtifactInvalidationListener>()
   private readonly baselines = new Map<string, Map<string, BaselineRecord>>()
   private readonly chains = new Map<string, Promise<unknown>>()
-  private reconcileError: ReconcileError | undefined
+  private readonly reconcileErrors = new Map<string, ReconcileError>()
 
   readonly invalidation = {
     subscribe: (listener: ArtifactInvalidationListener): (() => void) => {
@@ -137,8 +137,9 @@ export class FileArtifactProvider implements ArtifactProvider {
     }
   }
 
-  getReconcileError(): ReconcileError | undefined {
-    return this.reconcileError
+  getReconcileError(sessionId?: string): ReconcileError | undefined {
+    if (sessionId === undefined) return undefined
+    return this.reconcileErrors.get(sessionId)
   }
 
   private keyOf(sessionId: string, entry: string): ArtifactKey {
@@ -216,11 +217,47 @@ export class FileArtifactProvider implements ArtifactProvider {
     const abs = join(root, entry.split('/').join(sep))
     if (!this.fs.exists(abs)) return null
     try {
+      // 读路径拒非常规文件（symlink 逃逸树外 / 目录 / FIFO）：只允许树内普通文件
+      const st = lstatSync(abs)
+      if (!st.isFile()) return null
       const bytes = await this.fs.readFile(abs)
       return { bytes, contentType: contentTypeOf(entry) }
     } catch {
       return null
     }
+  }
+
+  /**
+   * 大小写不敏感卷归一：把 entry 逐段对磁盘真实文件名（readdirSync 精确比对小写）；
+   * 磁盘上不存在（或大小写冲突多义）返回 null，由调用方显式报错，不得静默登记失效。
+   */
+  normalizeEntryCase(sessionId: string, relEntry: string): string | null {
+    const rel = validateArtifactRelPath(relEntry)
+    if (rel === null) return null
+    const root = this.rootOf(sessionId)
+    const parts = rel.split('/')
+    const actual: string[] = []
+    let cur = root
+    for (const part of parts) {
+      let names: string[]
+      try {
+        names = readdirSync(cur)
+      } catch {
+        return null
+      }
+      const exact = names.find((n) => n === part)
+      if (exact !== undefined) {
+        actual.push(exact)
+        cur = join(cur, exact)
+        continue
+      }
+      const lower = part.toLowerCase()
+      const hits = names.filter((n) => n.toLowerCase() === lower)
+      if (hits.length !== 1) return null
+      actual.push(hits[0]!)
+      cur = join(cur, hits[0]!)
+    }
+    return actual.join('/')
   }
 
   async revisionOf(key: ArtifactKey): Promise<string> {
@@ -297,11 +334,11 @@ export class FileArtifactProvider implements ArtifactProvider {
         message: e instanceof Error ? e.message : String(e),
         recover: '检查会话 artifacts 目录的可读权限后重试（下一次工具结束边沿会自动重试）',
       }
-      this.reconcileError = err
+      this.reconcileErrors.set(sessionId, err)
       console.warn(`[artifact] reconcile error sid=${sessionId} code=${err.code}: ${err.message}`)
       return { status: 'error', error: err }
     }
-    this.reconcileError = undefined
+    this.reconcileErrors.delete(sessionId)
     const currentIds = new Set(scanned.keys())
     const before = this.baselines.get(sessionId)
     if (before === undefined) {

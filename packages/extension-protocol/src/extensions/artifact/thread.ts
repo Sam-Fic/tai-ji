@@ -46,6 +46,8 @@ export type ThreadView = {
   pendingResponse: boolean
   turnEndedAfterDelivery: boolean
   actions: Array<{ id: string }>
+  /** 最近投递被拒 / 取消的原因（rejected/cancelled 时由 DeliveryRecord.reason 透出）。 */
+  deliveryReason?: string
 }
 
 /** 投递块裸标记（deliveryId 回查锚；宿主合成块内嵌，按全文本回查交付 id）。 */
@@ -69,6 +71,16 @@ export function parseCommentDeliveryIds(text: string): string[] {
 export function parseCommentDeliveryId(text: string): string | null {
   const ids = parseCommentDeliveryIds(text)
   return ids.length > 0 ? (ids[ids.length - 1] ?? null) : null
+}
+
+/** 评论块内用户/产物文本的单行化转义：压平换行并消除定界符与标记语法（防闭合段 / 伪造段）。 */
+function escapeBlockText(s: string): string {
+  return s
+    .replace(/\r\n|\r|\n/g, ' ')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\[/g, '&#91;')
+    .replace(/\]/g, '&#93;')
 }
 
 function anchorSummary(anchor: Anchor): string {
@@ -116,9 +128,9 @@ export function renderCommentDeliveryBlock(
     const deliveryId = deliveryIds[i]
     lines.push('')
     lines.push(`## thread ${thread.threadId} (state=${thread.state})`)
-    lines.push(`anchor: ${anchorSummary(thread.anchor)}`)
-    lines.push(`baseRevision: ${thread.baseRevision}`)
-    lines.push(`body: ${thread.body}`)
+    lines.push(`anchor: ${escapeBlockText(anchorSummary(thread.anchor))}`)
+    lines.push(`baseRevision: ${escapeBlockText(thread.baseRevision)}`)
+    lines.push(`body: ${escapeBlockText(thread.body)}`)
     if (deliveryId !== undefined) lines.push(`delivery: ${commentDeliveryMarker(deliveryId)}`)
   })
   lines.push('')

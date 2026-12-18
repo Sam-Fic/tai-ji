@@ -1378,6 +1378,8 @@ async function main(): Promise<void> {
     }
     return { ok: true as const }
   })
+  // 下游发送失败（拒投）回执走 CommentService 同一入队入口（两阶段：accepted 后 rejected）
+  designCommentAdapter.setReceiptSink((receipt) => commentService.onDeliveryReceipt(receipt))
   sessionService.setDeliveryRegistry(sessionDelivery)
   // chat-log 文件即日志：尾读器门面装配（注册表与上方 bus 出站观察共用同一实例）。
   // 活跃路径核对（dmg-r4-1 收口）归 services 层：门面经本调用拿到 pi 叶子读 / 广播出口 /

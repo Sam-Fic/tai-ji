@@ -25,6 +25,7 @@ export const BRIDGE_LIMITS = {
   maxTextLength: 160,
   maxHtmlHintLength: 180,
   maxAnchorsPerMessage: 500,
+  maxSelectorLength: 1024,
 } as const
 
 export type BridgeEnvelope<TType extends string = string, TPayload = unknown> = {
@@ -132,7 +133,10 @@ export function parseBridgeNotify(data: unknown): BridgeNotify | null {
       if (!isRecord(anchor) || !isAnchorKind(anchor.kind)) return null
       if (anchor.text !== undefined && !isBoundedText(anchor.text, BRIDGE_LIMITS.maxTextLength)) return null
       if (anchor.htmlHint !== undefined && !isBoundedText(anchor.htmlHint, BRIDGE_LIMITS.maxHtmlHintLength)) return null
-      if (anchor.kind === 'element' && (typeof anchor.selector !== 'string' || anchor.selector === '')) return null
+      if (anchor.kind === 'element') {
+        if (typeof anchor.selector !== 'string' || anchor.selector === '') return null
+        if (anchor.selector.length > BRIDGE_LIMITS.maxSelectorLength || /[\r\n]/.test(anchor.selector)) return null
+      }
       return { ...base, type: 'element-picked', payload: { selection: selection as AnchorSelection } }
     }
     case 'anchors-resolved': {

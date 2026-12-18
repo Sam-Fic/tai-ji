@@ -83,6 +83,7 @@ import ArtifactCommentPanel from './ArtifactCommentPanel.vue'
 
 type RendererExposed = {
   pick?: () => Promise<AnchorSelection>
+  cancelPick?: () => void
   resolveAnchors?: (items: Array<{ anchorId: string; anchor: unknown; baseRevision: string }>, ctx: { currentRevision: string }) => Promise<AnchorResolution[]>
   highlight?: (selector: string | null) => void
   reload?: () => void
@@ -204,7 +205,10 @@ async function resolveThreadAnchors(): Promise<void> {
 function onToggleComment(): void {
   if (!bridgeReady.value) return
   commentMode.value = !commentMode.value
-  if (!commentMode.value) return
+  if (!commentMode.value) {
+    rendererRef.value?.cancelPick?.()
+    return
+  }
   const exposed = rendererRef.value
   if (!exposed?.pick) return
   void exposed.pick().then((selection) => {
@@ -223,6 +227,7 @@ async function submitDraft(body: string): Promise<void> {
   draftSelection.value = null
   draftBody.value = ''
   commentMode.value = false
+  rendererRef.value?.cancelPick?.()
 }
 
 function cancelDraft(): void {

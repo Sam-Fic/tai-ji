@@ -18,6 +18,8 @@ export const COMMENT_ERROR_CODES = [ // oe-exempt:20261219:framework:契约公�
   'adapter_not_registered',
   'delivery_conflict',
   'delivery_not_active',
+  'deliver_in_progress',
+  'session_not_found',
 ] as const
 export type CommentErrorCode = (typeof COMMENT_ERROR_CODES)[number]
 

@@ -89,6 +89,12 @@ export class CommentService {
   }
 
   execute(sessionId: string, command: CommentCommand): Promise<CommentCommandResult> {
+    // 作用域单一源：payload.sessionId 是唯一权威；key.sessionId 分叉 = ownership_mismatch 零写入零发送
+    if (command.key.sessionId !== sessionId) {
+      return Promise.resolve({
+        error: commentError('ownership_mismatch', '评论命令的 key.sessionId 与会话不一致：核对 ArtifactKey 后重试'),
+      })
+    }
     return this.enqueue(sessionId, async () => {
       const adapter = this.adapters.get(command.key.providerId)
       if (adapter === undefined) {

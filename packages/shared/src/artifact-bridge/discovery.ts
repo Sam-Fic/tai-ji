@@ -36,7 +36,7 @@ function directoryClaim(relPath: string, allFiles: readonly string[]): string[] 
   const idx = relPath.lastIndexOf('/')
   if (idx === -1) return [relPath]
   const dir = relPath.slice(0, idx + 1)
-  const claimed = allFiles.filter((f) => f.startsWith(dir) && !f.endsWith('.artifact.json'))
+  const claimed = allFiles.filter((f) => f.startsWith(dir) && !f.endsWith('.artifact.json') && !f.endsWith('.tmp'))
   return claimed.length > 0 ? claimed : [relPath]
 }
 

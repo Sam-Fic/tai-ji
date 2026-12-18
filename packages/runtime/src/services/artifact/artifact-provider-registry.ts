@@ -81,8 +81,8 @@ export class ArtifactProviderRegistry {
           },
         })
       }
-      const diag = provider as ArtifactProvider & { getReconcileError?: () => ReconcileError | undefined }
-      const rec = diag.getReconcileError?.()
+      const diag = provider as ArtifactProvider & { getReconcileError?: (sessionId?: string) => ReconcileError | undefined }
+      const rec = diag.getReconcileError?.(sessionId)
       if (rec !== undefined && !diagnostics.some((d) => d.providerId === provider.id && d.reconcileError?.code === rec.code)) {
         diagnostics.push({ providerId: provider.id, reconcileError: rec })
       }

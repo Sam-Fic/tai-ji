@@ -125,7 +125,9 @@ describe('artifact 契约（形状检查与纯函数）', () => {
     expect(isArtifactMarkerRequest(ARTIFACT_MARKER, [payload])).toBe(true)
     expect(isArtifactMarkerRequest('other', [payload])).toBe(false)
     expect(isArtifactMarkerPayload({ action: 'register', params: { path: 'index.html', kind: 'html' } })).toBe(true)
-    expect(isArtifactMarkerPayload({ action: 'register', params: { path: 'index.html', kind: 'bad' } })).toBe(false)
+    // kind / format 取值合法性归 manifest 校验（manifest_invalid），形状守卫只查类型
+    expect(isArtifactMarkerPayload({ action: 'register', params: { path: 'index.html', kind: 'bad' } })).toBe(true)
+    expect(isArtifactMarkerPayload({ action: 'register', params: { path: 'index.html', kind: 1 } })).toBe(false)
     expect(isArtifactMarkerPayload({ action: 'comment_respond', params: { verdict: 'adopted' } })).toBe(true)
     expect(isArtifactMarkerPayload({ action: 'comment_respond', params: { verdict: 'nope' } })).toBe(false)
     expect(commentError('invalid_transition', 'recover').code).toBe('invalid_transition')

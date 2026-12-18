@@ -167,6 +167,7 @@ defineExpose({
   anchorKinds: ['element'] as const,
   bridgeCapabilities: ['content-size', 'selection', 'anchors'] as readonly BridgeCapability[],
   pick: (): Promise<AnchorSelection> => bridge.pick(),
+  cancelPick: (): void => bridge.cancelPick(),
   resolveAnchors: (items: readonly AnchorResolveItem[], ctx: { currentRevision: string }): Promise<AnchorResolution[]> =>
     bridge.resolveAnchors(items, ctx),
   highlight: (selector: string | null): void => bridge.highlight(selector),

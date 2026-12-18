@@ -3,9 +3,11 @@
  *
  * 写序 = per-session mutation 队列序（由 CommentService 保证）；损坏 / 未知版本抛
  * comments_store_corrupt（面板显式报错，不静默清空）。fs 可注入（单测用内存替身）。
+ * 原子写临时文件名进程唯一（pid + uuid）；文件 0600 / 目录 0700；会话整树已删时不得重建。
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import type { CommentThread } from '@zhushanwen/extension-protocol'
 import { getDataDir, getSessionCommentsDir } from '@taiji/shared/paths'
 
@@ -19,17 +21,21 @@ export type CommentsFile = {
 export type CommentsFs = {
   existsSync(path: string): boolean
   readFileSync(path: string): string
-  writeFileSync(path: string, content: string): void
+  writeFileSync(path: string, content: string, opts?: { mode?: number }): void
   renameSync(from: string, to: string): void
-  mkdirSync(path: string): void
+  mkdirSync(path: string, opts?: { recursive?: boolean; mode?: number }): void
+  lstatSync?(path: string): { isFile(): boolean }
+  sessionRootExists?(dir: string): boolean
 }
 
 const defaultFs: CommentsFs = {
   existsSync,
   readFileSync: (p) => readFileSync(p, 'utf8'),
-  writeFileSync: (p, c) => writeFileSync(p, c, 'utf8'),
+  writeFileSync: (p, c, opts) => writeFileSync(p, c, { encoding: 'utf8', ...(opts?.mode !== undefined ? { mode: opts.mode } : {}) }),
   renameSync,
-  mkdirSync: (p) => mkdirSync(p, { recursive: true }),
+  mkdirSync: (p, opts) => mkdirSync(p, { recursive: true, ...(opts?.mode !== undefined ? { mode: opts.mode } : {}) }),
+  lstatSync: (p) => lstatSync(p),
+  sessionRootExists: (dir) => existsSync(dir),
 }
 
 export class CommentsStoreCorruptError extends Error {
@@ -37,6 +43,14 @@ export class CommentsStoreCorruptError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'CommentsStoreCorruptError'
+  }
+}
+
+export class SessionDeletedError extends Error {
+  readonly code = 'session_not_found'
+  constructor(message: string) {
+    super(message)
+    this.name = 'SessionDeletedError'
   }
 }
 
@@ -56,7 +70,22 @@ export class DesignCommentsStore {
   }
 
   load(): CommentThread[] {
-    if (!this.fs.existsSync(this.file)) return []
+    if (!this.fs.existsSync(this.file)) {
+      // 崩溃残留：主文件缺失但有旧式固定名 tmp → 不得静默当空数组（全部线程静默消失）
+      const legacyTmp = `${this.file}.tmp`
+      if (this.fs.existsSync(legacyTmp)) {
+        throw new CommentsStoreCorruptError(
+          `comments.json 缺失但存在崩溃残留临时文件 ${legacyTmp}：人工确认内容后改名为 comments.json 或删除残留后重试`,
+        )
+      }
+      return []
+    }
+    if (this.fs.lstatSync) {
+      const st = this.fs.lstatSync(this.file)
+      if (!st.isFile()) {
+        throw new CommentsStoreCorruptError(`comments.json 不是普通文件（${this.file}）：删除该路径并重建评论存储后重试`)
+      }
+    }
     let parsed: unknown
     try {
       parsed = JSON.parse(this.fs.readFileSync(this.file))
@@ -77,11 +106,15 @@ export class DesignCommentsStore {
   }
 
   save(threads: CommentThread[]): void {
-    this.fs.mkdirSync(this.dir)
+    // 会话整树已被删除时不得重建（mkdirSync 无守卫会把已删会话目录与 comments.json 复活）
+    if (this.fs.sessionRootExists && !this.fs.sessionRootExists(dirname(this.dir))) {
+      throw new SessionDeletedError(`会话存储目录已不存在（${dirname(this.dir)}）：会话已删除，停止写入评论`)
+    }
+    this.fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 })
     const JSON_INDENT = 2
     const content = JSON.stringify({ schemaVersion: COMMENTS_SCHEMA_VERSION, threads }, null, JSON_INDENT)
-    const tmp = `${this.file}.tmp`
-    this.fs.writeFileSync(tmp, content)
+    const tmp = `${this.file}.${process.pid}-${randomUUID()}.tmp`
+    this.fs.writeFileSync(tmp, content, { mode: 0o600 })
     this.fs.renameSync(tmp, this.file)
   }
 }

@@ -7,7 +7,10 @@
 import type { WebSocket as WsType } from 'ws'
 import type { ClientMessage, ClientMessageType, ServerMessage } from '@taiji/shared'
 import {
+  ARTIFACT_FORMATS,
+  ARTIFACT_KINDS,
   ARTIFACT_MARKER_ACTIONS,
+  ARTIFACT_TARGETS,
   isArtifactMarkerPayload,
   type ArtifactKey,
   type ArtifactManifest,
@@ -171,13 +174,27 @@ export class ArtifactFeatureMessageHandler {
     sessionId: string,
     params: { path: string; kind: string; format?: string; target?: string; title?: string; supportingFiles?: string[] },
   ): Promise<unknown> {
-    const entry = this.ctx.fileProvider.relativeEntryOf(sessionId, params.path)
-    if (entry === null) {
+    const rawEntry = this.ctx.fileProvider.relativeEntryOf(sessionId, params.path)
+    if (rawEntry === null) {
       return markerErr('entry_out_of_scope', `entry 路径越界：${params.path}`, 'path 必须是 artifacts 树内相对路径（或树内绝对路径），不得含 .. 或绝对树外路径')
+    }
+    // 大小写不敏感卷归一为磁盘真实文件名；磁盘不存在 → 显式 not_found（不静默登记失效）
+    const entry = this.ctx.fileProvider.normalizeEntryCase(sessionId, rawEntry)
+    if (entry === null) {
+      return markerErr('not_found', `产物文件不存在：${rawEntry}`, '先把产物文件写入会话 artifacts 树（核对大小写与相对路径）后重试')
     }
     const exists = await this.ctx.fileProvider.entryExists(sessionId, entry)
     if (!exists) {
       return markerErr('not_found', `产物文件不存在：${entry}`, '先把产物文件写入会话 artifacts 树（或核对相对路径）后重试')
+    }
+    if (!(ARTIFACT_KINDS as readonly string[]).includes(params.kind)) {
+      return markerErr('manifest_invalid', `manifest kind 非法：${params.kind}`, `kind 取值须为 ${ARTIFACT_KINDS.join(' / ')} 之一`)
+    }
+    if (params.format !== undefined && !(ARTIFACT_FORMATS as readonly string[]).includes(params.format)) {
+      return markerErr('manifest_invalid', `manifest format 非法：${params.format}`, `format 取值须为 ${ARTIFACT_FORMATS.join(' / ')} 之一`)
+    }
+    if (params.target !== undefined && !(ARTIFACT_TARGETS as readonly string[]).includes(params.target)) {
+      return markerErr('manifest_invalid', `manifest target 非法：${params.target}`, `target 取值须为 ${ARTIFACT_TARGETS.join(' / ')} 之一`)
     }
     const supportingFiles: string[] = []
     for (const item of params.supportingFiles ?? []) {
@@ -196,7 +213,16 @@ export class ArtifactFeatureMessageHandler {
       ...(params.title !== undefined ? { title: params.title } : {}),
       ...(supportingFiles.length > 0 ? { supportingFiles } : {}),
     }
-    const ref = await this.ctx.fileProvider.persistManifest(sessionId, entry, manifest)
+    let ref: unknown
+    try {
+      ref = await this.ctx.fileProvider.persistManifest(sessionId, entry, manifest)
+    } catch (e) {
+      return markerErr(
+        'artifact_store_unwritable',
+        `写入产物 manifest 失败：${toErrorMessage(e)}`,
+        `检查会话 artifacts 目录与 sidecar 路径的写权限后重试（目标 ${entry}.artifact.json）；错误详情见 runtime 日志`,
+      )
+    }
     await this.ctx.fileProvider.reconcile(sessionId)
     return { ref, manifest }
   }
@@ -217,7 +243,11 @@ export class ArtifactFeatureMessageHandler {
   }
 
   private async markerCommentsList(sessionId: string, params: { key?: { sessionId?: string; providerId: string; artifactId: string } }): Promise<unknown> {
-    const absSession = params.key?.sessionId ?? sessionId
+    // 作用域以受信 handler sessionId 为限：key.sessionId 指向其它会话 → 拒绝（跨会话读）
+    if (params.key?.sessionId !== undefined && params.key.sessionId !== sessionId) {
+      return markerErr('ownership_mismatch', `artifact_comments_list 不能读取其它会话的评论：key.sessionId=${params.key.sessionId}`, '省略 key.sessionId 或传当前会话 id 后重试')
+    }
+    const absSession = sessionId
     const key = params.key !== undefined ? this.resolveKey(sessionId, params.key) : undefined
     const list = await this.ctx.commentService.list(absSession, key)
     const threads = list.threads
