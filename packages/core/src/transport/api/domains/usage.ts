@@ -1,24 +1,15 @@
 /**
  * Usage 域 —— 用量统计数据 RPC 封装。
  *
- * 设计文档：usage-stats-design §3.4 W2
+ * 单源 = 账本（usage-ledger）：先惰性入账再按筛选聚合，含已删会话 / subagent /
+ * workflow / zcode 口径；清除账本供用户显式清理。
  */
-import type { UsageAnalysisFilter, UsageAnalysisResult, UsageStatsResult } from '@taiji/shared'
+import type { UsageAnalysisFilter, UsageAnalysisResult } from '@taiji/shared'
 import { command } from '../request'
 
 /**
- * 拉取用量统计数据（session JSONL 扫描聚合）。
- * 返回 UsageStatsResult（rows / scannedAt / sessionCount / skippedLines）。
- */
-export function getUsageStats(): Promise<UsageStatsResult> {
-  return command('usage.getStats', {})
-}
-
-/**
  * 拉取深度分析统计（先惰性入账到账本，再按筛选聚合）。
- *
- * 与 getUsageStats 的差异：本接口读持久账本（会话删除后历史仍在），且支持来源筛选
- * （主会话 / subagent / workflow / zcode）与思考/工具维度。
+ * 响应含 `statsRows`（日 × provider × model × 来源），供统计页按任意区间/维度聚合。
  */
 export function getUsageAnalysis(filter: UsageAnalysisFilter): Promise<UsageAnalysisResult> {
   return command('usage.getAnalysis', filter)

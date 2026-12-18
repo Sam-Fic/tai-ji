@@ -4,15 +4,16 @@
 
 ## 命令
 
-WS RPC（runtime transport 层，均无 sessionId 归属——全局聚合统计，沿用 `taste:allow-outbound-without-session-id` 豁免位面，锚 packages/runtime/src/transport/usage-message-handler.ts:30 ）：
+WS RPC（runtime transport 层，均无 sessionId 归属——全局聚合统计，沿用 `taste:allow-outbound-without-session-id` 豁免位面，锚 packages/runtime/src/transport/usage-message-handler.ts 的 sendError 位面）：
 
 | 命令 | 请求 | 响应 | 语义 |
 |---|---|---|---|
-| `usage.getAnalysis` | `UsageAnalysisFilter`（下表） | `UsageAnalysisResult`（下表） | 拉取驱动入账（ingestSync 单飞）后返回聚合分析视图 |
+| `usage.getAnalysis` | `UsageAnalysisFilter`（下表） | `UsageAnalysisResult`（下表） | 拉取驱动入账（ingestSync 单飞）后返回聚合分析视图（含 `statsRows` 对比行） |
 | `usage.clearLedger` | `{}` | `{ clearedAt: number }` | 删 ledger.jsonl + cursors.json + 内存态重置；已删会话统计永久消失、存活会话下次查询重新回填 |
-| `usage.getStats` | 不变 | 不变 | 契约冻结（ packages/shared/src/protocol.ts:1547-1548 /3357），零行为变更 |
 
-**UsageAnalysisFilter**（shared 单源，对齐 core FilterState 维度 packages/core/src/domain/usage/usage-aggregate.ts:150-157 + R1 新增两项）：
+统计页数据单源 = 账本（上述两 RPC）；会话 JSONL 直扫的 `usage.getStats` 读路径已退役，不再有第二条口径。
+
+**UsageAnalysisFilter**（shared 单源；range / offProv / isolate / project 四维 + 来源筛选 + 思考/工具两项）：
 
 | 字段 | 型 | 语义 |
 |---|---|---|
@@ -35,6 +36,7 @@ WS RPC（runtime transport 层，均无 sessionId 归属——全局聚合统计
 | perRun | Record，键=runId，可选 | workflow 派发的按 run 汇总（仅当 sources 含 workflow 时） |
 | perModel | Record，键=`${provider}/${model}` | calls、tokens、`thinking: {count, chars:{p50,p95,min,max,avg}}`、`duration:{p50,p95,min,max,avg}`、`tools: {[名]: {count, completed, errors, dur:{p50,p95,max}}}` |
 | totals / perProvider / perDay | 聚合视图 | 供图表直用 |
+| statsRows | `UsageStatsRow[]` | 对比统计行，粒度=日×provider×model×来源：`calls` / `durationMs`（m 型 du 累加，缺失按 0）/ `thinkingChars` / `thinkingCount` / `toolCalls` / `tools: [{name,count}]`（count desc, name asc）/ token 四维 + costUSD；排序 date/provider/model/src 升序；统计页按任意区间/维度在前端二次聚合（`packages/core/src/domain/usage/stats-compare.ts`），不扩 filter 字段 |
 
 分位数口径 = nearest-rank（字段注释写公式）；n=0 → null（不产假 0）。filter 变更 → 重新 RPC。
 

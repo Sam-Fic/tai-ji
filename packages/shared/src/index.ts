@@ -739,7 +739,7 @@ export type { UpdateSource, UpdateSourcePref, CompatDecision, CompatFace, Compat
 export { resolveLatestReleaseCompatDecision, resolvePiInterruptionLabel, releaseChangesPi } from './update'
 export { LAUNCH_RESULT_STATUSES, UPDATE_STALE_RELEASE } from './update'
 // 用量统计类型（W1 数据层）
-export type { UsageMetrics, UsageRow, UsageStatsResult } from './usage-stats'
+export type { UsageMetrics } from './usage-stats'
 // 用量账本域出口（行格式五型 + 来源/引擎词表 + 分析 RPC 形状 + 分位口径；runtime 与 renderer 同源）
 export * from './usage-ledger'
 // Composer 生成指标类型 SSOT（帧 session.stats_update /

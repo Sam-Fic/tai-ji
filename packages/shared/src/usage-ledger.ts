@@ -44,7 +44,7 @@ export const LEDGER_ROW_MAX_VERSION = LEDGER_ROW_VERSION
 /**
  * 记录类型词表（五型，行 `t` 字段取值）。
  *
- * 字母与全量扫描的五分类判定一一对应（单源 = usage-stats-service 的 ①②③④⑤）：
+ * 字母与全量扫描的五分类判定一一对应（单源 = usage-session-extractor 的 ①②③④⑤）：
  * - m：assistant 主桶事件（含 usage 与思考/工具维度）；
  * - t：toolResult 工具事件（工具细分与时长）；
  * - c：compaction / branch_summary 压缩事件；
@@ -470,6 +470,49 @@ export interface UsageModelAnalysis { // oe-exempt:20261202:framework:账本契�
 }
 
 /**
+ * 工具调用计数项（`statsRows[].tools` 的元素）。
+ *
+ * 工具名来自不可信会话文件（任意字符串），消费方按名称渲染即可：未知工具用原名回退，
+ * 不得假设词表封闭。
+ */
+export interface UsageStatsToolCount { // oe-exempt:20261218:framework:账本契约类型（记录/RPC 形态的唯一声明处，非可替代实装）
+  name: string
+  count: number
+}
+
+/**
+ * 对比统计行：粒度 = 日 × provider × model × 来源（不含 project，来源维度已覆盖跨源拆分）。
+ *
+ * 与 {@link UsageAnalysisGroupRow} 的差异：这里带 UI 对比所需的时长/思考/工具三组字段，
+ * 使前端能按任意区间与维度聚合而不必二次扫描账本；token 四维口径与 totals 同源。
+ * 排序约定：date asc / provider asc / model asc / src asc（消费方可依赖稳定顺序）。
+ */
+export interface UsageStatsRow { // oe-exempt:20261218:framework:账本契约类型（记录/RPC 形态的唯一声明处，非可替代实装）
+  /** 本地日 `YYYY-MM-DD`。 */
+  date: string
+  provider: string
+  model: string
+  src: UsageSource
+  /** 模型调用次数（m 型行数）。 */
+  calls: number
+  /** 调用耗时合计（m 型 `du` 累加；缺失按 0 参与，不排除行）。 */
+  durationMs: number
+  /** 思考字符合计（m 型 `th` 累加）。 */
+  thinkingChars: number
+  /** 思考触发次数（m 型 `tc > 0` 的调用次数）。 */
+  thinkingCount: number
+  /** 工具调用次数（t 型行数）。 */
+  toolCalls: number
+  /** 工具名计数（按 count desc, name asc 排序）。 */
+  tools: UsageStatsToolCount[]
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  costUSD: number
+}
+
+/**
  * 每日视图行（供图表直用）。
  *
  * `total` 与该行的 provider 明细都由同一批分组行派生，故口径必然自洽；
@@ -514,6 +557,8 @@ export interface UsageAnalysisResult { // oe-exempt:20261202:framework:账本契
   perProvider: Record<string, UsageAnalysisScalars>
   /** 按日序列（过滤后，日期连续可缺数据日由 providers 空对象表达）。 */
   perDay: UsageAnalysisDayRow[]
+  /** 对比统计行（日 × provider × model × 来源，供前端按任意区间/维度聚合）。 */
+  statsRows: UsageStatsRow[]
 }
 
 // ── 分位口径常量（nearest-rank）───────────────────────────────────────────

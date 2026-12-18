@@ -77,10 +77,10 @@ interface IngestSource { // oe-exempt:20261201:framework:账本契约类型（�
 }
 
 /**
- * 主会话源：`getSessionsDir()` 根层 + 一层 encodeCwd 子目录（与既有扫描同口径）。
+ * 主会话源：`getSessionsDir()` 根层 + 一层 encodeCwd 子目录。
  *
  * 不递归到第二层：pi 的第三层只有 `workflow-state/` 等非会话内容，递归会把它们
- * 误当会话文件（既有 usage-stats-service 的同一约束）。
+ * 误当会话文件。
  */
 async function listSessionFiles(root: string): Promise<Array<{ path: string; kind: 'jsonl' }>> {
   const out: Array<{ path: string; kind: 'jsonl' }> = []
@@ -189,6 +189,8 @@ async function listSubagentFiles(): Promise<Array<{ path: string; kind: 'jsonl' 
  * 目录下的 record 就是该目录内会话的派发记录；同目录多 run 时取最新记录（时间上
  * 后派发的覆盖先派发的，与「当前归属」语义一致）。
  */
+// @data-owner #16（docs/architecture/data-source-registry.md）：用量统计页数据 = 账本聚合；
+// 本 Map 是 workflow run 归属的进程级派生缓存（纯派生可重建，键 = recordsDir@dirMtime）
 const runCache = new Map<string, string | null>()
 
 async function workflowRunOf(sessionPath: string): Promise<string | null> {

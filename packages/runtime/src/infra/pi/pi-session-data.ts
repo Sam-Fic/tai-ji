@@ -238,8 +238,8 @@ export interface PiSessionCustomMessageEntry extends PiSessionEntryBase { // oe-
 /**
  * usage entry（pi 1.0.0 新增：模型产生的非对话操作用量，不进 LLM 上下文）。
  * 对应 pi UsageEntry（session-manager.js appendUsage 字面量：kind/provider/model/usage/note）。
- * 当前已知 kind = 'cache_warm'（缓存保活请求）。taiji 消费：usage-stats-service 第 ⑤ 分类
- * 计入用量页成本合计（不接入则 taiji 统计与 pi 自身统计口径出现缺口）；对话流不显示。
+ * 当前已知 kind = 'cache_warm'（缓存保活请求）。taiji 消费：usage-session-extractor 的 u 型事件
+ * 入账（用量页成本合计含之；不接入则 taiji 统计与 pi 自身统计口径出现缺口）；对话流不显示。
  */
 export interface PiSessionUsageEntry extends PiSessionEntryBase { // oe-exempt:20261004:framework:存量 pi 会话数据模型接口随 max-lines 拆分迁移自 pi-protocol.ts，非新增单实现设计
   type: 'usage'

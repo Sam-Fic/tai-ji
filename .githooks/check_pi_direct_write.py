@@ -205,6 +205,7 @@ ALLOWLIST: dict[str, str] = {
     "scripts/usage-ledger/probe-single-flight.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/probe-source-grouping.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/probe-torn-tail.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
+    "scripts/usage-ledger/probe-stats-rows.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/probe-zcode-rowid.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/static-error-visible.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     # 登记表 §4 ㉕（frontend-incremental 真机验收 fixture）：dev 实例数据目录内全新合成
@@ -214,6 +215,10 @@ ALLOWLIST: dict[str, str] = {
     "scripts/perf-probes/seed-subagent-session.mjs": "frontend-incremental 验收 seed：dev 树内全新合成 subagent 记录会话（登记表 §4 ㉕）",
     "scripts/usage-ledger/static-no-leak.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/static-no-poll.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
+    # 登记表 §4 ㉔（统计页重构 T1 真机探针）：探针在 mkdtemp 自建实例数据目录（~/.taiji-dev/verify-*）
+    # 内落合成 pi 会话 JSONL（主会话 + 子代理存储树）与一条带 parentRunId 的 records/*.json，
+    # 全部在实例启动前写入（pi 尚未见过），入账走 runtime 真实 ingest 链路；禁触真实数据目录。
+    "scripts/probes/statistic-page/real-stats-page.mjs": "statistic-page 真机探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/probes/workflow-redesign/_lib.mjs": "workflow-redesign 探针：tmp 树内 pi 配置（models/settings）fixture（登记表 §4 ㉖）",
     "scripts/probes/workflow-redesign/t1-trunk-workflow-e2e.mjs": "workflow-redesign 探针：tmp 树内测试 workflow 脚本 fixture（登记表 §4 ㉖）",
     "scripts/probes/workflow-redesign/t2-lib.mjs": "workflow-redesign 探针：tmp 树内 pi 配置（models/settings）fixture（登记表 §4 ㉖）",
@@ -268,6 +273,12 @@ ALLOWLIST_STMT_PATTERNS: dict[str, tuple[re.Pattern, ...]] = {
     "scripts/perf-probes/seed-subagent-session.mjs": (
         re.compile(r"\bwriteFileSync\s*\("),
         re.compile(r"\butimesSync\s*\("),
+    ),
+    # 登记表 §4 ㉔（statistic-page 真机探针）：两写点 = writeFileSync(filePath, …)（合成会话 JSONL）
+    # 与 writeFileSync(path.join(subDir, 'records', …), …)（workflow 归属记录），均落自建实例目录
+    "scripts/probes/statistic-page/real-stats-page.mjs": (
+        re.compile(r"\bwriteFileSync\s*\(\s*filePath"),
+        re.compile(r"\bwriteFileSync\s*\(\s*path\.join\s*\(\s*subDir\s*,\s*['\"]records['\"]"),
     ),
 }
 

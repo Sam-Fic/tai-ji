@@ -1,8 +1,8 @@
 {
   "_meta": {
     "purpose": "真文件系统协作测试池（mkdtemp 闭包判据）登记表：门控关闭时各包不收集这些文件，TAIJI_TEST_INTEGRATION=1 时真跑。入池判据 = 测试文件本体或其一阶本地 import 的同仓文件命中 mkdtemp（二阶不扩）；实现唯一同源 = scripts/integration-fs-pool-scan.mjs。生成器 = scripts/gen-integration-fs-pool.mjs；漂移检查 = scripts/check-integration-fs-pool.mjs；裁决与口径 = docs/TEST-STRATEGY.md「新写测试判据」（2026-12-03 用户裁决：单测只留 mock 型）与测试耗时防劣化设计 §4 第 5 步（闭包扩容，两轮动态验证后落盘）。",
-    "generatedAt": "2026-12-17T23:02:31.749Z",
-    "totalFiles": 407
+    "generatedAt": "2026-12-18T14:57:26.334Z",
+    "totalFiles": 405
   },
   "packages": {
     "packages/core": [
@@ -58,7 +58,6 @@
       "src/__tests__/services/usage/usage-ingest-service.test.ts",
       "src/__tests__/services/usage/usage-ledger-store.test.ts",
       "src/__tests__/services/usage/usage-session-extractor.test.ts",
-      "src/__tests__/services/usage/usage-stats-fault-tolerance.test.ts",
       "src/__tests__/services/usage/usage-zcode-source.test.ts",
       "src/__tests__/session-history-engine-bundle.test.ts",
       "src/__tests__/session-lifecycle-restore-seeding.test.ts",
@@ -166,7 +165,6 @@
       "src/services/session/__tests__/workflow-viz-run-events-rpc.test.ts",
       "src/services/session/session-root-bundle.test.ts",
       "src/services/startup-background-init.test.ts",
-      "src/services/usage/usage-stats-service.test.ts",
       "src/services/workspace/__tests__/recent-workspaces-store.test.ts",
       "src/services/worktree/workspace-detector.test.ts",
       "src/transport/__tests__/transport-bundle-1.test.ts",

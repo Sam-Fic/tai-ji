@@ -10,11 +10,14 @@
  * EACCES）；目录不存在（首启）与目录可读都保持健康。
  *
  * 只驱动生产 handler（setupWorkflow2Lifecycle），仅注入「跳过 Service 装配」的
- * seam——不 mock 被测代码自身。数据根取 vitest 全局装好的 tmp（test-guard
- * global-setup），不另建隔离目录：本用例只需要一个可改权限的目录，不需要目录级
- * 隔离，改动全在该 sid 分区内并在 afterEach 收回。
+ * seam——不 mock 被测代码自身。数据根 per-test 私有（唯一 tmp 目录 + env 注入）：
+ * 共享根上本文件的 sessionDir 整树 rmSync 会与并发 worker 同 sid 信箱读写竞速
+ * （model-switch 信封「写→断言」被旁路清走 → 假红，reg-subagent-model-single /
+ * commands-subagent-model 双向受害）。
  */
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -43,10 +46,10 @@ type Harness = {
 
 const isRootUser = typeof process.getuid === "function" && process.getuid() === 0;
 
-/** global-setup 钉好的测试数据根（C-proc-26 白名单内，测试可写）。 */
-const dataDir = process.env.TAIJI_AGENT_DATA_DIR ?? "";
-const sessionDir = join(dataDir, "ext-sessions", ROOT_SESSION_ID);
-const runsDir = join(sessionDir, "workflow", "runs");
+/** global-setup 模式退役：per-test 私有数据根（beforeEach 重建，见下方钩子注释）。 */
+let dataDir = "";
+let sessionDir = "";
+let runsDir = "";
 
 /**
  * 装配一次引擎 + 注册 handler，返回驱动面。引擎是进程级单例（生产不变量：一个进程
@@ -103,17 +106,24 @@ function setupHarness(): Harness {
 }
 
 beforeEach(() => {
-	if (dataDir === "") throw new Error("test-guard global-setup must pin TAIJI_AGENT_DATA_DIR before this file runs");
-	rmSync(sessionDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+	// 数据根 per-test 私有（唯一 tmp 目录 + env 注入）：getEngineDataDir 每次调用重读
+	// env，stub 即全链生效。唯一名经 mkdirSync 而非 mkdtemp：本文件是 mock 型单测，
+	// 保持默认档收集（mkdtemp 命中 fs-pool 判据会整文件转门控收集）。
+	dataDir = mkdirSync(join(tmpdir(), `wf2-session-start-${randomUUID()}`), { recursive: true });
+	vi.stubEnv("TAIJI_AGENT_DATA_DIR", dataDir);
+	sessionDir = join(dataDir, "ext-sessions", ROOT_SESSION_ID);
+	runsDir = join(sessionDir, "workflow", "runs");
 });
 
 afterEach(() => {
+	vi.unstubAllEnvs();
 	try {
 		chmodSync(runsDir, 0o755);
 	} catch {
 		/* runs 目录可能不存在：清理前无需恢复 */
 	}
 	rmSync(sessionDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+	rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 });
 
 describe("before_agent_start 写者唯一性（card-04-A1 / card-04-A3）", () => {

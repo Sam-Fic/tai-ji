@@ -9,6 +9,8 @@
  *   终局（prompt 响应即受理回执，零时间窗零扫描）；pi 断连 → 在途条目批量显式失败
  *   （message.error 逐条上报）+ 撤销待收回条目就地兑现
  * - D2 清单新鲜度：get_commands 失败 → 全量按普通消息出站（分支 c 兜底）
+ * - holdWaiters 生命周期（原 delivery-hold-waiters-lifecycle.test.ts 并入，test-growth
+ *   files 棘轮）：revoking hold 释放 / dispose 路径的等待者唤醒与集合归零
  *
  * [已不可达用例删除登记] 原「D14①b（G2）无标记条目宽限后静默终局」「D3③ sweep
  * occupancy 收尾」两 describe 随 sweepInFlight（10s 宽限 + transcript 比对）整体退役
@@ -375,41 +377,15 @@ describe('D14③①（G3 闸①）：命令档 prompt 不限时', () => {
   })
 })
 
-// ── 以下用例自独立测试文件并簇（test-growth files 棘轮；断言内容原样保留，仅包一层 describe 隔离顶层 hooks）──
-describe("holdWaiters 生命周期（原独立文件并簇）", () => {
-const CLIENT_UUID = 'u-9c1e2b3a-1111-4222-8333-444455556666'
-
-function makeHarness() {
-  const view = {
-    id: 's1',
-    cwd: '/test/workspace',
-    lastActiveAt: 1_000,
-    occupancy: { turn: 'idle' as string, compacting: false, bash: false },
-  } as unknown as IManagedSessionView
-  const client = {
-    prompt: vi.fn(async (..._args: unknown[]) => ({}) as never),
-    getCommands: vi.fn(async () => [] as never),
-    getEntries: vi.fn(async () => ({ data: { entries: [] } }) as never),
-    clearQueue: vi.fn(async () => ({ steering: [], followUp: [] }) as never),
-    onEvent: vi.fn(() => () => {}),
-  }
-  const published: Array<{ type: string; payload: unknown }> = []
-  const injector = { inject: vi.fn(async (_c: unknown, text: string) => ({ text, notices: [] })) } as unknown as SkillInjector
-  const registry = createSessionDeliveryRegistry(
-    {
-      getSession: (sid) => (sid === 's1' ? view : undefined),
-      ensureActive: async () => client as unknown as IPiEngine,
-      subscribeAgentSettled: () => () => {},
-      recordWorkspace: () => {},
-      getMessageBus: () => ({ publish: vi.fn((_sid: string, msg: { type: string; payload: unknown }) => published.push(msg)) } as unknown as IMessageBus),
-    },
-    injector,
-  )
-  const flush = async (): Promise<void> => {
-    for (let i = 0; i < 60; i += 1) await Promise.resolve()
-  }
-  return { registry, client, published, flush }
-}
+// ── holdWaiters 生命周期（原 delivery-hold-waiters-lifecycle.test.ts 并入）──
+// [A-02-03 wave-2.5 升格仓内回归 / R1-08 回归载体入库]：
+// - revoking hold 释放边沿：notifyWaiters 唤醒后集合归零（快照 → clear → 唤醒）
+//   ——集合尺寸不随 hold 周期累积；
+// - dispose 路径同样清空（清空语义由 notifyWaiters 内的 clear 承载；dispose 无独立二次
+//   clear——R1-14 wave-3 核实收编：dispose 同步执行、notifyWaiters 与旧独立 clear 之间
+//   无可插入等待者的同步点（resolver 续体走微任务），独立二次 clear 是空操作重复保险）。
+// holdWaiters 是 RuntimeState 内部集合（不暴露读口），经 Set.prototype.add 打点观察
+// （a9 探针同款形态——只跟踪「空集首个 add 元素为函数」的集合，即等待者 resolver 集）。
 
 /** Set.prototype.add 打点（测试窗内生效，finally 恢复原实现）：记录「空集首次 add 函数值」
  * 的集合对象——holdWaiters 初始为空、add 的唯一元素是 resolver 函数，命中该形态。 */
@@ -424,20 +400,21 @@ function trackFunctionSets(): { tracked: Set<Set<unknown>>; restore: () => void 
   return { tracked, restore: () => { Set.prototype.add = origAdd } }
 }
 
-async function attach(h: ReturnType<typeof makeHarness>): Promise<void> {
-  h.registry.getOrCreateDelivery('s1')
-  await h.registry.reconcile('s1', 'agent-settled')
-  await h.flush()
-}
-
-afterEach(() => {
-  vi.restoreAllMocks()
-})
-
 describe('holdWaiters 生命周期（A-02-03 / R1-14 wave-3）', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  /** hold 前置：创建运行时 → 事件型 reconcile 附着（复用本文件 makeHarness）。 */
+  async function attachForHold(h: ReturnType<typeof makeHarness>): Promise<void> {
+    h.registry.getOrCreateDelivery('s1')
+    await h.registry.reconcile('s1', 'agent-settled')
+    await h.flush()
+  }
+
   it('revoking hold 释放边沿：等待者被唤醒且集合归零（不随周期累积）', async () => {
     const h = makeHarness()
-    await attach(h)
+    await attachForHold(h)
     const { tracked, restore } = trackFunctionSets()
     try {
       expect(h.registry.beginRevokeHold('s1')).toBe(true)
@@ -461,7 +438,7 @@ describe('holdWaiters 生命周期（A-02-03 / R1-14 wave-3）', () => {
 
   it('dispose 路径：挂起中的等待者被唤醒且集合归零（清空由 notifyWaiters 承载）', async () => {
     const h = makeHarness()
-    await attach(h)
+    await attachForHold(h)
     const { tracked, restore } = trackFunctionSets()
     try {
       expect(h.registry.beginRevokeHold('s1')).toBe(true)
@@ -476,5 +453,4 @@ describe('holdWaiters 生命周期（A-02-03 / R1-14 wave-3）', () => {
       restore()
     }
   })
-})
 })

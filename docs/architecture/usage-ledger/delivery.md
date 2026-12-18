@@ -71,7 +71,7 @@
 - 不修 F-13：Electron 单实例锁覆盖主路径；孤儿 runtime / 手动起进程场景未覆盖
 - 不修 G2-F06：FIFO 是攻击构造；正常路径不会把账本换成 FIFO
 - 不修 G2-F11：BOM 来自外部编辑器手改；本仓写侧不产 BOM
-- 不修 G2-F12：U+2028 出现在 JSON 字符串值里极罕见（正常消息正文不含）；既有 usage-stats-service 同族
+- 不修 G2-F12：U+2028 出现在 JSON 字符串值里极罕见（正常消息正文不含）；既有会话文件读路径同族
 - 不修 G3-19：e2e-map 登记与探针脚本补齐：由 validate-e2e-map 结构校验 + root gate 承接，非运行时行为
 - 不修 G3-21：增量段归属继承的必然代价：不 fallback 会让增量段的 toolResult 全丢归属
 - 不修 G3-24：逐会话配对需读 records 的 sessionFile 字段并对齐会话文件名；当前按目录取最新

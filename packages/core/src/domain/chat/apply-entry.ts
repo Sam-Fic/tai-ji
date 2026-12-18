@@ -788,7 +788,7 @@ function dispatchEntry(c: ChatStateCollector, entry: PiEntry): void {
     }
     case 'usage': {
       // pi 1.0.0 用量记录（cache_warm 等）：不产对话流消息（用量统计由 runtime 侧
-      // usage-stats-service 扫描计入），零派生视图显式 no-op（与 live 侧 event-adapter 跳过同语义）。
+      // usage-ledger 入账为 u 型事件计入），零派生视图显式 no-op（与 live 侧 event-adapter 跳过同语义）。
       return
     }
     case 'context_edit': {

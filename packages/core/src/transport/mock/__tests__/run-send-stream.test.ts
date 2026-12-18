@@ -1152,28 +1152,18 @@ describe("mock-settings-system-fields", () => {
     })
   })
 
-  describe('mock usage 域（[C3] getUsageStats fixture）', () => {
-    it('返回 2 条日级用量行 fixture（演示链路完整），sessionCount=2、skippedLines=0', async () => {
-      const r = await usage.getUsageStats()
-      expect(r.rows).toHaveLength(2)
-      expect(r.rows.map((x) => x.date)).toEqual(['2026-09-24', '2026-09-23'])
-      expect(r.sessionCount).toBe(2)
-      expect(r.skippedLines).toBe(0)
-      expect(r.scannedAt).toBeGreaterThan(0)
-      // 首行六项指标与 mock 常量对齐（anthropic 主模型行）
-      expect(r.rows[0]).toMatchObject({
-        provider: 'anthropic',
-        model: 'claude-sonnet-4.5',
-        project: 'mock-project',
-        input: 12_000,
-        output: 3_400,
-        cacheRead: 8_000,
-        cacheWrite: 500,
-        costUSD: 0.42,
-        messages: 26,
-      })
-      // 次行 compaction 摘要行（聚合自压缩摘要的同形行）
-      expect(r.rows[1]).toMatchObject({ provider: 'compaction', model: 'compaction' })
+  describe('mock usage 域（[C3] getUsageAnalysis fixture 含 statsRows）', () => {
+    it('statsRows 返回两日 × 两模型对比行（演示链路完整），带工具计数与四维 token', async () => {
+      const r = await usage.getUsageAnalysis({ rangeDays: 0, offProv: [], isolate: null, project: null, withThinking: false, withTools: false, sources: ['main', 'subagent', 'workflow', 'zcode'] })
+      expect(r.statsRows).toHaveLength(3)
+      expect(r.statsRows.map((x) => `${x.date}|${x.provider}/${x.model}`)).toEqual([
+        '2026-09-23|anthropic/claude-sonnet-4.5',
+        '2026-09-24|anthropic/claude-sonnet-4.5',
+        '2026-09-24|openai/gpt-5',
+      ])
+      expect(r.statsRows[0]!.tools).toEqual([])
+      expect(r.statsRows[1]!.tools[0]).toEqual({ name: 'read', count: 14 })
+      expect(r.statsRows[1]!.input + r.statsRows[1]!.output + r.statsRows[1]!.cacheRead + r.statsRows[1]!.cacheWrite).toBe(15_720)
     })
   })
 });

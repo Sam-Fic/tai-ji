@@ -8,14 +8,25 @@
  * - spawn-markers E10 格式：条目携 sessionId 覆盖写（mock fsDeps，解析写盘 JSON 断言）。
  * - reap 定位链（N3/E10）：收割成功 pid → argv 值 ∩ 清单条目 → sessionId（reapOrphanPiProcesses
  *   全依赖注入：listProcesses/signal/readProcessStartTime/清单读取，零真进程零 ps）。
+ * - SessionService 投影读口（原 session-service-projection-reads.test.ts 并入，
+ *   test-growth files 棘轮）：setPendingUiCountSource / listAllSidebarSummaries /
+ *   findScannedSummary 薄转发直测（E 程序 M2/F12/G4 读侧补线；构造期零 IO，scanner 经
+ *   spy/stub 替换，不触真实 session 文件与 pi 进程）。
  */
+import { tmpdir } from 'node:os'
 import { describe, expect, it, vi } from 'vitest'
 import { buildSessionSummary } from '../session-summary.js'
 import { SessionScanner } from '../session-scanner.js'
 import { writeColdSessionStopped } from '../cold-session-terminal.js'
 import { writeSpawnMarkersFile } from '../../../infra/pi/spawn-markers.js'
 import { reapOrphanPiProcesses } from '../../reap-orphan-pi.js'
-import type { SessionSummary } from '@taiji/shared'
+import { PiConfigStore } from '../../../infra/pi/pi-config-store.js'
+import { PiSessionStore } from '../../../infra/pi/session-store.js'
+import { SessionService } from '../session-service.js'
+import type { SessionSummary, SessionGroup } from '@taiji/shared'
+import type { IExtensionService } from '../../../interfaces.js'
+import type { IProcessManager } from '../../../services/ports/pi-engine.js'
+import type { WorkspaceService } from '../../workspace/workspace-service.js'
 import type { IManagedSessionView } from '../types.js'
 import type { IGitInfoReader } from '../../ports/git-info.js'
 import type { IScannerSessionOps } from '../session-internal.js'
@@ -247,5 +258,80 @@ describe('reap-orphan-pi reapedSessionIds 定位链（E10）', () => {
     const noEntries = { ...opts, readSpawnMarkerEntries: undefined }
     const r1 = await reapOrphanPiProcesses(noEntries)
     expect(r1.reapedSessionIds).toEqual([])
+  })
+})
+
+// ── SessionService 投影读口（原 session-service-projection-reads.test.ts 并入）──
+
+/** projection 读口夹具 view（带 label/modelId 等全字段，与上方摘要夹具分名共存）。 */
+function makeServiceView(id: string): IManagedSessionView {
+  return {
+    id,
+    cwd: '/tmp/fake-cwd',
+    label: id,
+    modelId: 'test-model',
+    createdAt: Date.now(),
+    lastActiveAt: Date.now(),
+    tokenCount: 0,
+    inputTokens: 0,
+    bashRunToken: undefined,
+  } as unknown as IManagedSessionView
+}
+
+function createProjectionService(): SessionService {
+  return new SessionService(
+    // pm：构造期只注册 onSessionExit 回调（其余不触达）
+    { onSessionExit: vi.fn(), getClient: vi.fn(), hasClient: vi.fn(() => false), destroyAll: vi.fn() } as unknown as IProcessManager,
+    // broker
+    { send: vi.fn(), broadcast: vi.fn(), sendError: vi.fn() },
+    // adapterFactory：桩（本域不附着 session）
+    () => ({ attach: vi.fn(), detach: vi.fn() }),
+    // dataDir：os.tmpdir()（构造期零 IO，同既有 session-service 测试装置）
+    tmpdir(),
+    { getExtensionPaths: vi.fn().mockResolvedValue([]) } as unknown as IExtensionService,
+    // configStore / sessionStore：真实实例（构造期零 IO，同既有 session-service 测试范式）
+    new PiConfigStore(),
+    new PiSessionStore(),
+    { readGitInfo: vi.fn(() => undefined), pruneStaleCache: vi.fn() },
+    { record: vi.fn(), list: vi.fn(() => []) } as unknown as WorkspaceService,
+  )
+}
+
+describe('SessionService 投影读口（setPendingUiCountSource / listAllSidebarSummaries / findScannedSummary）', () => {
+  it('setPendingUiCountSource：注入后 toSummary 携带 pendingUiRequests（per-sid 读数透传）', () => {
+    const svc = createProjectionService()
+    svc.setPendingUiCountSource((sid) => (sid === 's-ask' ? 3 : 0))
+    const summary = svc.toSummary(makeServiceView('s-ask'))
+    expect(summary.pendingUiRequests).toBe(3)
+    // 另一会话走同一 source（闭包动态解析，非固定值）
+    expect(svc.toSummary(makeServiceView('s-other')).pendingUiRequests).toBe(0)
+  })
+
+  it('pendingUiCountSource 未注入 → toSummary 不携带 pendingUiRequests 字段（wire 兼容缺省）', () => {
+    const svc = createProjectionService()
+    expect('pendingUiRequests' in svc.toSummary(makeServiceView('s1'))).toBe(false)
+  })
+
+  it('listAllSidebarSummaries：listPersistedSessions 分组列表平铺为侧栏全量 summary（F12 flushAll 读源）', () => {
+    const svc = createProjectionService()
+    const inGroup: SessionSummary[] = [
+      { id: 'a', label: 'a', cwd: '/tmp', status: 'idle', lastActiveAt: 1 },
+      { id: 'b', label: 'b', cwd: '/tmp', status: 'done', lastActiveAt: 2 },
+    ]
+    const groups = [{ id: 'g1', cwd: '/tmp', sessions: inGroup }] as unknown as SessionGroup[]
+    const listSpy = vi.spyOn(svc, 'listPersistedSessions').mockReturnValue(groups)
+    expect(svc.listAllSidebarSummaries()).toEqual(inGroup)
+    expect(listSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('findScannedSummary：scanner.summaryOf 薄转发（命中返回 summary；查无条目 undefined）', () => {
+    const svc = createProjectionService()
+    const scanned: SessionSummary = { id: 'cold', label: 'cold', cwd: '/tmp', status: 'stopped', lastActiveAt: 5 }
+    const summaryOf = vi.fn((sid: string) => (sid === 'cold' ? scanned : undefined))
+    ;(svc as unknown as { scanner: { summaryOf: (sid: string) => SessionSummary | undefined } }).scanner = { summaryOf }
+    expect(svc.findScannedSummary('cold')).toEqual(scanned)
+    expect(svc.findScannedSummary('no-such')).toBeUndefined()
+    expect(summaryOf).toHaveBeenCalledWith('cold')
+    expect(summaryOf).toHaveBeenCalledWith('no-such')
   })
 })

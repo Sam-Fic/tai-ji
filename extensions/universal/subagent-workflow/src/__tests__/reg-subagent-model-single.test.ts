@@ -1,28 +1,28 @@
 /**
- * model 域组合根测试（card-07，原 model-select-hook.test.ts 并簇，test-growth file
- * ratchet——断言逐字保留仅搬运）：
- * - 注册面（A2 回归锚）：/subagent-model 单注册。pi loader 对同名命令是
+ * card-07 回归锚：/subagent-model 组合根注册面 + model_select 挂点行为。
+ *
+ * - A2 注册面（原 reg-subagent-model-single.test.ts）：pi loader 对同名命令是
  *   `extension.commands.set(name, …)` 后写覆盖。组合根曾同时调用
- *   registerSubagentModelCommand 与 workflow2 的注册，结果后写的 workflow2 版把
- *   recordId 分支挤掉。本用例直接驱动生产组合根（default export），按 loader 的
- *   覆盖语义取生效 handler，断言两点：注册恰好一次；生效 handler 能处理 recordId
- *   载荷并落结果文件。
- * - 挂点行为面（A1）：model_select 挂点切模型刷新 ModelConfigService 主模型缓存。
- *   api.md 声明：主 agent 切模型时刷新缓存，供未显式传 model 的后续派发继承。该
- *   挂点曾随旧 workflow 域退役变成零 importer 死代码——本段锁行为面（事件 →
- *   setCtxModel），注册面（组合根恰好注册一次）由上方 A2 用例锁定。
+ *   registerSubagentModelCommand 与 workflow2 的注册，结果后写的 workflow2 版把 recordId
+ *   分支挤掉。用例直接驱动生产组合根（default export），按 loader 的覆盖语义取生效
+ *   handler，断言两点：注册恰好一次；生效 handler 能处理 recordId 载荷并落结果文件。
+ * - A1 行为面（原 model-select-hook.test.ts 并入，test-growth files 棘轮）：主 agent
+ *   切模型时刷新 ModelConfigService 主模型缓存，供未显式传 model 的后续派发继承；
+ *   该挂点曾随旧 workflow 域退役变成零 importer 死代码。
  */
 
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { GLOBAL_SLOT_KEYS, getSubagentModelSwitchResultsDir, setModelConfigService } from "@zhushanwen/subagent-core";
+import { getSubagentModelSwitchResultsDir, GLOBAL_SLOT_KEYS, setModelConfigService } from "@zhushanwen/subagent-core";
 
-import { _resetWorkflow2AssemblyForTest } from "../workflow2/engine-assembly.ts";
 import { setupModelEvents } from "../model-events.ts";
+import { _resetWorkflow2AssemblyForTest } from "../workflow2/engine-assembly.ts";
 import subagentsExtension from "../index.ts";
 
 vi.mock("@earendil-works/pi-coding-agent", () => ({
@@ -65,54 +65,27 @@ function fakeCtx(): ExtensionCommandContext {
 	} as unknown as ExtensionCommandContext;
 }
 
+// 数据根 per-file 私有（唯一 tmp 目录 + env 注入）：本文件与 commands-subagent-model 等
+// 兄弟文件共用缺省 TAIJI_AGENT_DATA_DIR 根时，并发 worker 对同一信箱目录的
+// beforeEach/afterEach 递归删会与本用例「写 → existsSync 断言」窗口竞速（目录被
+// 旁路清走 → 假红；getEngineDataDir 每次调用重读 env，stub 即全链生效）。
+// 唯一名经 mkdirSync 而非 mkdtemp：本用例是组合根注册面的 mock 型单测（信封写入经
+// 生产 writeAtomicFileSync 落私有 tmp，无真文件系统协作场景），保持默认档收集。
+let root: string;
+
 beforeEach(() => {
+	root = mkdirSync(join(tmpdir(), `reg-subagent-model-${randomUUID()}`), { recursive: true });
+	vi.stubEnv("TAIJI_AGENT_DATA_DIR", root);
 	_resetWorkflow2AssemblyForTest();
 });
 
 afterEach(() => {
 	_resetWorkflow2AssemblyForTest();
-	rmSync(getSubagentModelSwitchResultsDir(ROOT_SESSION_ID), { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-});
-
-// ═══ model_select 挂点行为面（原 model-select-hook.test.ts 并簇）═══
-
-type ModelSelectHandler = (event: { model: unknown }) => void;
-
-function captureModelSelect(): { pi: ExtensionAPI; handlers: ModelSelectHandler[] } {
-	const handlers: ModelSelectHandler[] = [];
-	const pi = {
-		on: (event: string, handler: ModelSelectHandler) => {
-			if (event === "model_select") handlers.push(handler);
-		},
-	} as unknown as ExtensionAPI;
-	return { pi, handlers };
-}
-
-afterEach(() => {
+	vi.unstubAllEnvs();
+	rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+	// A1 行为面槽位清理由此统一承载（原 model-select-hook.test.ts 的顶层 afterEach 并入）。
 	const slot = Reflect.get(globalThis, Symbol.for(GLOBAL_SLOT_KEYS.modelService)) as { current: unknown } | undefined;
 	if (slot) slot.current = null;
-});
-
-describe("model_select 挂点", () => {
-	it("切模型事件刷新 ModelConfigService 主模型缓存", () => {
-		const setCtxModel = vi.fn();
-		setModelConfigService({ setCtxModel } as never);
-
-		const { pi, handlers } = captureModelSelect();
-		setupModelEvents(pi);
-		expect(handlers).toHaveLength(1);
-
-		const model = { provider: "p", id: "m" };
-		handlers[0]({ model });
-		expect(setCtxModel).toHaveBeenCalledTimes(1);
-		expect(setCtxModel).toHaveBeenCalledWith(model);
-	});
-
-	it("service 未装配时降级为日志（不抛错，事件不阻断主流程）", () => {
-		const { pi, handlers } = captureModelSelect();
-		setupModelEvents(pi);
-		expect(() => handlers[0]({ model: { provider: "p", id: "m" } })).not.toThrow();
-	});
 });
 
 describe("组合根 /subagent-model 注册面", () => {
@@ -142,5 +115,41 @@ describe("组合根 /subagent-model 注册面", () => {
 		expect(envelope.scope).toBe("error");
 		// 未装配 Service → record 域单实现的 fail-closed 回执。
 		expect(envelope.error?.code).toBe("subagent_runtime_not_ready");
+	});
+});
+
+// ── card-07-A1：model_select 挂点行为（原 model-select-hook.test.ts 并入）──────
+
+type ModelSelectHandler = (event: { model: unknown }) => void;
+
+function captureModelSelect(): { pi: ExtensionAPI; handlers: ModelSelectHandler[] } {
+	const handlers: ModelSelectHandler[] = [];
+	const pi = {
+		on: (event: string, handler: ModelSelectHandler) => {
+			if (event === "model_select") handlers.push(handler);
+		},
+	} as unknown as ExtensionAPI;
+	return { pi, handlers };
+}
+
+describe("model_select 挂点", () => {
+	it("切模型事件刷新 ModelConfigService 主模型缓存", () => {
+		const setCtxModel = vi.fn();
+		setModelConfigService({ setCtxModel } as never);
+
+		const { pi, handlers } = captureModelSelect();
+		setupModelEvents(pi);
+		expect(handlers).toHaveLength(1);
+
+		const model = { provider: "p", id: "m" };
+		handlers[0]({ model });
+		expect(setCtxModel).toHaveBeenCalledTimes(1);
+		expect(setCtxModel).toHaveBeenCalledWith(model);
+	});
+
+	it("service 未装配时降级为日志（不抛错，事件不阻断主流程）", () => {
+		const { pi, handlers } = captureModelSelect();
+		setupModelEvents(pi);
+		expect(() => handlers[0]({ model: { provider: "p", id: "m" } })).not.toThrow();
 	});
 });

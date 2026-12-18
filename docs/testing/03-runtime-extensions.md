@@ -340,7 +340,8 @@ PROBE_MODEL=zhipu-coding-plan-router/glm-5.2 npx playwright test e2e/workflow-th
 
 | 验证目标 | 档位 | 文件 | 价值层级 |
 |---|---|---|---|
-| run 级派发链（宿主 AgentResult → StepDispatchResult 映射 / 真 Worker 续跑）| B | [`packages/subagent-core/src/workflow2/__tests__/engine-resume.test.ts`](../../packages/subagent-core/src/workflow2/__tests__/engine-resume.test.ts) + `extensions/universal/subagent-workflow/src/workflow2/__tests__/workflow2-tools-ports-bundle.test.ts`（原 engine-assembly-ports.test.ts 已并簇，域 A3/A4）| L1.5 || runSpawn（spawn pi 子进程的业务逻辑）| mock spawn | `run-spawn-integration.test.ts` 等（FakeChild）| L0.5（mock 边界 = spawn）|
+| run 级派发链（宿主 AgentResult → StepDispatchResult 映射 / 真 Worker 续跑）| B | [`packages/subagent-core/src/workflow2/__tests__/engine-resume.test.ts`](../../packages/subagent-core/src/workflow2/__tests__/engine-resume.test.ts) + `extensions/universal/subagent-workflow/src/workflow2/__tests__/workflow2-tools-ports-bundle.test.ts`（toDispatchResult 段；原 engine-assembly-ports.test.ts 已并簇，域 A3/A4）| L1.5 |
+| runSpawn（spawn pi 子进程的业务逻辑）| mock spawn | `run-spawn-integration.test.ts` 等（FakeChild）| L0.5（mock 边界 = spawn）|
 | workflow agent() thinkingLevel 端到端（per-call）| C real | `e2e/workflow-thinkinglevel-real.spec.ts` | L2/L3 |
 
 > 原 L1 档位（`worker-script-builder-runtime.test.ts`）已随重构删除，见文头 STALE 注。
