@@ -2,7 +2,7 @@
  * WorkflowDagPane mock 型单测（overlay v2 重构，任务 E）：骨架加载 / 错误五码 / 画布
  * 三态 + 未归属实例行事件委托。画布本体以 stub 替换（真实画布归 canvas2 既有单测域）。
  *
- * 运行：cd packages/renderer && npx vitest run src/components/panel/workflow-viz/overlay/run/__tests__/workflow-dag-pane.test.ts
+ * 运行：cd packages/renderer && TAIJI_TEST_DOMAIN=subagent TAIJI_SKIP_REAL_PI=1 npx vitest run src/run/__tests__/workflow-dag-pane.test.ts（本文件登记在 domain-map.json subagent 域，默认档被排除）
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'

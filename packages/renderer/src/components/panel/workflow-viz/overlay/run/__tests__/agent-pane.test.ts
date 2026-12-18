@@ -4,7 +4,7 @@
  * 关闭回退左邻→右邻→收起、收起不清 tab 集、内容 v-if 卸载语义。AgentTabContent 以
  * stub 替换（对话流管线归既有单测域）。零真实 fs/进程/网络。
  *
- * 运行：cd packages/renderer && npx vitest run src/components/panel/workflow-viz/overlay/run/__tests__/agent-pane.test.ts
+ * 运行：cd packages/renderer && TAIJI_TEST_DOMAIN=subagent TAIJI_SKIP_REAL_PI=1 npx vitest run src/run/__tests__/agent-pane.test.ts（本文件登记在 domain-map.json subagent 域，默认档被排除）
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'

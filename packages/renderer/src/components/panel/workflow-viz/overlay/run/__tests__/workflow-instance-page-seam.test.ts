@@ -4,7 +4,7 @@
  * 不 mock）——缓存未命中加载态、ready 写回透传、channel 错误归一、runId null 不发起。
  * RPC 仍 mock（@/api），子组件仍 stub——mock 型（零真实 fs/进程/网络）。
  *
- * 运行：cd packages/renderer && npx vitest run src/components/panel/workflow-viz/overlay/run/__tests__/workflow-instance-page-seam.test.ts
+ * 运行：cd packages/renderer && TAIJI_TEST_DOMAIN=subagent TAIJI_SKIP_REAL_PI=1 npx vitest run src/run/__tests__/workflow-instance-page-seam.test.ts（本文件登记在 domain-map.json subagent 域，默认档被排除）
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'

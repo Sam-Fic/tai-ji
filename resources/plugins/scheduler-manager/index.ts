@@ -570,42 +570,62 @@ async function setNoticeAndPush(api: Api, sessionId: string, notice: string | nu
   await pushTreeAndBadge(api, mirror)
 }
 
-async function handleWrite(
+/** 宿主级拒绝出口（缺会话归属 / 缺镜像共用）：出声留诊断 + warn 通知，无树落点 */
+async function rejectAtHost(
+  action: 'toggle' | 'run' | 'delete',
+  api: Api,
+  warnDetail: string,
+  notifyText: string,
+): Promise<void> {
+  console.warn(`[scheduler-manager] ${action} rejected: ${warnDetail}`)
+  try {
+    await api.ui.notify('warn', notifyText)
+  } catch (e) {
+    console.warn('[scheduler-manager] ui.notify failed:', toMessage(e))
+  }
+}
+
+/** 前置守卫链裁决：任一守卫失败已完成通知/notice 并携带失败返回，主干直接早退 */
+type WriteGuard =
+  | { ok: false }
+  | { ok: true; sessionId: string; mirror: SessionMirror; parsed: WriteArgs }
+
+async function writeGuardPass(
   api: Api,
   action: 'toggle' | 'run' | 'delete',
   args: unknown,
-): Promise<void> {
+): Promise<WriteGuard> {
   // 归属会话唯一来源 = args.sessionId（壳层注入的 ViewHost scope 会话）。缺/非法
   // sessionId：树 notice 按 mirror 分区、无落点 → 宿主级通知（会话无关）+ 出声留
   // 诊断；绝不就近落到其它会话或「最后激活会话」。不发命令。
   const sessionId = writeSessionIdOf(args)
   if (!sessionId) {
-    console.warn(`[scheduler-manager] ${action} rejected: args.sessionId missing or invalid`)
-    try {
-      await api.ui.notify('warn', '定时任务操作未生效：缺少会话归属 —— 请从任务面板重试')
-    } catch (e) {
-      console.warn('[scheduler-manager] ui.notify failed:', toMessage(e))
-    }
-    return
+    await rejectAtHost(
+      action,
+      api,
+      'args.sessionId missing or invalid',
+      '定时任务操作未生效：缺少会话归属 —— 请从任务面板重试',
+    )
+    return { ok: false }
   }
   // 归属镜像缺失（P-05-3）：树 notice 按 mirror 分区、无落点（setNoticeAndPush 直接
   // return），scheduleRefresh 同样静默——「点了没反应」不能是无痕黑洞。与缺 sessionId
   // 分支同一形态：宿主级 warn 通知 + 出声留诊断，不发命令。
   const mirror = mirrors.get(sessionId)
   if (!mirror) {
-    console.warn(`[scheduler-manager] ${action} rejected: mirror missing for session ${sessionId}`)
-    try {
-      await api.ui.notify('warn', '定时任务操作未生效：任务列表未就绪 —— 请从任务面板重试')
-    } catch (e) {
-      console.warn('[scheduler-manager] ui.notify failed:', toMessage(e))
-    }
-    return
+    await rejectAtHost(
+      action,
+      api,
+      `mirror missing for session ${sessionId}`,
+      '定时任务操作未生效：任务列表未就绪 —— 请从任务面板重试',
+    )
+    return { ok: false }
   }
   const parsed = parseWriteArgs(args)
   const fallbackSub = subcommandFor(action, parsed?.enabled === true)
   if (!parsed) {
     await setNoticeAndPush(api, sessionId, `操作未生效：无效的任务标识（/schedule ${fallbackSub} <8位id>）`)
-    return
+    return { ok: false }
   }
   // 在途写门禁（P-A4）：同一任务写命令已发出未 settle 期间，镜像快照处于「写前旧值 /
   // 写后新值」均不可信窗口——此刻做停用/toggle 判定会把重复操作照发出去（重复 off、
@@ -613,8 +633,66 @@ async function handleWrite(
   // finally 解除（纯 await 事件语义，无计时器）。
   if (mirror.writesInFlight.has(parsed.id)) {
     await setNoticeAndPush(api, sessionId, '操作进行中，请稍候')
-    return
+    return { ok: false }
   }
+  return { ok: true, sessionId, mirror, parsed }
+}
+
+/** 写命令发出与回执处理（受理 / 回执失败 / 抛异常三支；finally 解除在途门禁） */
+async function dispatchWrite(
+  api: Api,
+  sessionId: string,
+  mirror: SessionMirror,
+  parsed: WriteArgs,
+  content: string,
+): Promise<void> {
+  // 在途写登记：从发出到 settle 期间拦截同任务后续写（finally 解除——accepted /
+  // 回执失败 / 抛异常都算 settle，事件语义无计时器）
+  mirror.writesInFlight.add(parsed.id)
+  try {
+    const receipt = await api.sessions.sendMessage({
+      sessionId,
+      role: 'user',
+      content,
+      requireCommand: SCHEDULE_COMMAND_NAME,
+    })
+    if (receipt.accepted) {
+      // 受理成功（accepted=受理≠送达，不即时判失败）：清旧 notice + 一次事件驱动
+      // 重拉收敛快照；不产成功 notice，写后快照仅由重拉与后续事件更新。旧失败
+      // notice 必须清掉再推——不清则下一次刷新会把陈旧「操作未生效」与已变更行
+      // 一起重推（操作已受理却仍挂失败提示）。主动 push 让清除立即可见（重复推送幂等）。
+      await setNoticeAndPush(api, sessionId, null)
+      scheduleRefresh(api, sessionId)
+      return
+    }
+    // 回执失败：reason 是诊断/文案，行为分支只看 accepted（E7 词表纪律）。
+    // 除 command-missing 外的失败统一走通用重试文案。
+    const line =
+      receipt.reason === 'command-missing'
+        ? '命令不可用，操作未生效 —— 若持续失败，请到 设置 → 扩展检查 该会话的 scheduler 扩展'
+        : '操作未生效，请重试'
+    await setNoticeAndPush(api, sessionId, line)
+  } catch (e) {
+    const msg = toMessage(e)
+    await setNoticeAndPush(
+      api,
+      sessionId,
+      `操作未生效：${msg}（可手敲 ${content} 重试）`,
+    )
+  } finally {
+    mirror.writesInFlight.delete(parsed.id)
+  }
+}
+
+async function handleWrite(
+  api: Api,
+  action: 'toggle' | 'run' | 'delete',
+  args: unknown,
+): Promise<void> {
+  // 前置守卫链（缺会话归属 / 缺镜像 / 无效 id / 在途写）：失败已完成通知并早退
+  const guard = await writeGuardPass(api, action, args)
+  if (!guard.ok) return
+  const { sessionId, mirror, parsed } = guard
   // 写前重读当前真值（P-05-1 / P-05-2）：镜像快照可能落后于任务库（会话内 /schedule
   // 已改状态）或残留上一轮读取失败旧值——确定性拒绝与放行判定一律以刚读到的结果为
   // 准，并同步进镜像（展示与后续刷新跟随同一真值；读失败不当空集/旧值放行）。
@@ -655,42 +733,7 @@ async function handleWrite(
     await setNoticeAndPush(api, sessionId, `操作未生效：无效的任务标识（/schedule ${sub} ${parsed.id}）`)
     return
   }
-  // 在途写登记：从发出到 settle 期间拦截同任务后续写（finally 解除——accepted /
-  // 回执失败 / 抛异常都算 settle，事件语义无计时器）
-  mirror.writesInFlight.add(parsed.id)
-  try {
-    const receipt = await api.sessions.sendMessage({
-      sessionId,
-      role: 'user',
-      content,
-      requireCommand: SCHEDULE_COMMAND_NAME,
-    })
-    if (receipt.accepted) {
-      // 受理成功（accepted=受理≠送达，不即时判失败）：清旧 notice + 一次事件驱动
-      // 重拉收敛快照；不产成功 notice，写后快照仅由重拉与后续事件更新。旧失败
-      // notice 必须清掉再推——不清则下一次刷新会把陈旧「操作未生效」与已变更行
-      // 一起重推（操作已受理却仍挂失败提示）。主动 push 让清除立即可见（重复推送幂等）。
-      await setNoticeAndPush(api, sessionId, null)
-      scheduleRefresh(api, sessionId)
-      return
-    }
-    // 回执失败：reason 是诊断/文案，行为分支只看 accepted（E7 词表纪律）。
-    // 除 command-missing 外的失败统一走通用重试文案。
-    const line =
-      receipt.reason === 'command-missing'
-        ? '命令不可用，操作未生效 —— 若持续失败，请到 设置 → 扩展检查 该会话的 scheduler 扩展'
-        : '操作未生效，请重试'
-    await setNoticeAndPush(api, sessionId, line)
-  } catch (e) {
-    const msg = toMessage(e)
-    await setNoticeAndPush(
-      api,
-      sessionId,
-      `操作未生效：${msg}（可手敲 /schedule ${sub} ${parsed.id} 重试）`,
-    )
-  } finally {
-    mirror.writesInFlight.delete(parsed.id)
-  }
+  await dispatchWrite(api, sessionId, mirror, parsed, content)
 }
 
 // ── 激活入口 ─────────────────────────────────────────────────────

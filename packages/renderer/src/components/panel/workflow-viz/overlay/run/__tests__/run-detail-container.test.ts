@@ -4,7 +4,7 @@
  * （明细可见 ∧ 时间线段 ∧ running）。三个复用子组件以 stub 替换（其自身语义归
  * 既有单测域）。零真实 fs/进程/网络。
  *
- * 运行：cd packages/renderer && npx vitest run src/components/panel/workflow-viz/overlay/run/__tests__/run-detail-container.test.ts
+ * 运行：cd packages/renderer && TAIJI_TEST_DOMAIN=subagent TAIJI_SKIP_REAL_PI=1 npx vitest run src/run/__tests__/run-detail-container.test.ts（本文件登记在 domain-map.json subagent 域，默认档被排除）
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'

@@ -168,7 +168,7 @@ for (const f of [
 ]) {
   expectFile(`run/ 组件族单测 ${f}`, `packages/renderer/src/components/panel/workflow-viz/overlay/run/__tests__/${f}`)
 }
-expectFile('model thinking 单测', 'packages/renderer/src/components/panel/workflow-viz/overlay/model/__tests__/run-model-thinking.test.ts')
+expectContains('model thinking 单测（并入 derivation 段）', 'packages/renderer/src/__tests__/panel/workflow-viz-overlay-derivation.test.ts', ['runModelDisplayOf 四分支'])
 expectFile('canvas store 单测', 'packages/renderer/src/stores/canvas.test.ts')
 expectFile('scheduler 插件写路径单测', 'resources/plugins/scheduler-manager/__tests__/index.test.ts')
 

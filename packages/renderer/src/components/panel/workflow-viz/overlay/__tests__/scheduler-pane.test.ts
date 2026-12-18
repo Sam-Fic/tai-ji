@@ -12,7 +12,7 @@
  * 真实 ViewHost 的 provide/inject 语义与 interaction-executors 消费归 @taiji/ui
  * primitives 测试；本文件只锚定 SchedulerPane 的「会话变 → 重挂 → 注入源换新」。
  *
- * 运行：cd packages/renderer && npx vitest run src/components/panel/workflow-viz/overlay/__tests__/scheduler-pane.test.ts
+ * 运行：cd packages/renderer && TAIJI_TEST_DOMAIN=subagent TAIJI_SKIP_REAL_PI=1 npx vitest run src/__tests__/scheduler-pane.test.ts（本文件登记在 domain-map.json subagent 域，默认档被排除）
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'

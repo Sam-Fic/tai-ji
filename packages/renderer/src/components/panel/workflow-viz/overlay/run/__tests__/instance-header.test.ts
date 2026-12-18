@@ -2,7 +2,7 @@
  * InstanceHeader mock 型单测（overlay v2 重构，任务 E）：pill/elapsed/errorCode/图例/
  * 明细开关（aria-pressed + 文案随态切换）/ 第二行模型控件挂载位。零真实 fs/进程/网络。
  *
- * 运行：cd packages/renderer && npx vitest run src/components/panel/workflow-viz/overlay/run/__tests__/instance-header.test.ts
+ * 运行：cd packages/renderer && TAIJI_TEST_DOMAIN=subagent TAIJI_SKIP_REAL_PI=1 npx vitest run src/run/__tests__/instance-header.test.ts（本文件登记在 domain-map.json subagent 域，默认档被排除）
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'

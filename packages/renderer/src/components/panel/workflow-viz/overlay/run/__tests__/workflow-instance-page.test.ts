@@ -6,7 +6,7 @@
  * memberRecordId 未建立 → toast；可达 → core openAgentTab）。子组件与两条并行接缝
  * （seam-D 控制器、seam-M RunModelControls）全部 stub。零真实 fs/进程/网络。
  *
- * 运行：cd packages/renderer && npx vitest run src/components/panel/workflow-viz/overlay/run/__tests__/workflow-instance-page.test.ts
+ * 运行：cd packages/renderer && TAIJI_TEST_DOMAIN=subagent TAIJI_SKIP_REAL_PI=1 npx vitest run src/run/__tests__/workflow-instance-page.test.ts（本文件登记在 domain-map.json subagent 域，默认档被排除）
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
