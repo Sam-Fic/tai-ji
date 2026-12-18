@@ -8629,6 +8629,28 @@
       "owner": "scripts/drawer-restyle",
       "authority": "docs/DESIGN.md",
       "note": "B1 契约探针；其余 B 探针与 T1-T6 真机 spec 随各枝补齐并登记 assets。 T1–T6 真机 spec（e2e/right-drawer-restyle-real.spec.ts，6 用例逐条对齐验收；真实 Electron+runtime+pi+faux；串行共用 drawer-real-app 资源键）已登记 assets，run 保持 B1 探针（B1 为验收登记形态，真机按 acceptance T1–T6 grep 逐条跑）。"
+    },
+    {
+      "id": "E2E-INTEG-29",
+      "summary": "journal 读面 FIFO 特殊文件前置回归：journal 路径被替换成同名 FIFO 时 readRunEvents/readDag → record_not_found（message 携带非常规文件事实）、getRunOverride → undefined、resolveSessionId 回落目录存在性，全链不挂死（mkfifo 真文件系统 + 真子进程，TAIJI_TEST_INTEGRATION 门控）",
+      "scope": [
+        "packages/runtime/src/services/session/workflow-run-events-reader.ts",
+        "packages/runtime/src/services/session/session-records.ts",
+        "packages/runtime/src/services/session/__tests__/workflow-journal-special-file.test.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/workflow-journal-special-file.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/session/__tests__/workflow-journal-special-file.test.ts",
+      "owner": "packages/runtime",
+      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
+      "note": "R2 态 + 集成池登记（mkfifo 真 fs + 子进程读面探针，test-guard/integration-fs-pool.json；本地默认不收集，TAIJI_TEST_INTEGRATION=1 真跑）。2026-12-18 CI 补登记：该用例真跑 2.40s 被 slow 门禁默认轨判红——集成门控资产漏本表 E2E-INTEG 登记（仅 integration-fs-pool 有），豁免集 keyed by 本表故判入默认组；登记后归入门控豁免轨。serial=真 的理由 = mkfifo + 子进程协作共享 tmp 目录族。"
     }
   ]
 }
