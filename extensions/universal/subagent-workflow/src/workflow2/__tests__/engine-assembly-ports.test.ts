@@ -327,6 +327,7 @@ describe("toDispatchResult（AgentResult → StepDispatchResult 映射）", () =
  * 本文件只驱动装配 seam（不 mock 被测代码自身）；跨世代重载用 vi.resetModules()
  * 模拟——它让下一次动态 import 重新求值模块图，与 jiti `moduleCache:false` 的
  * reload 形态等价。
+ */
 
 /** 最小 pi 句柄：装配只持引用，端口在事件发生时才触碰（本用例不触发端口）。 */
 function reloadFakePi(tag: string): ExtensionAPI {
