@@ -8,6 +8,7 @@
  * 来源文件（describe/it 块原样搬运，测试名零改动）：
  *  - background-task-detail-panel.test.ts（u-drawer 元信息/输出跟随/两段式终止，主体）
  *  - FileView-virtua.test.ts（P-D7-1 真实 virtua 虚拟滚动）
+ *  - lib/background-task-output.test.ts（F22/G10 输出逐行分类 + ANSI 剥离纯函数，消费方即本面板，随面板并入）
  *
  * 冲突处理（试点模式）：
  *  - 主体的 fake timers hook（beforeEach useFakeTimers({now}) + afterEach
@@ -32,6 +33,11 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { computed, reactive, ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { usePanelStore, ROOT_PANEL_ID } from '@/stores/panel'
+import {
+  backgroundTaskOutputLines,
+  classifyBackgroundTaskOutputLine,
+  stripAnsiSequences,
+} from '@/lib/background-task-output'
 import { bindDrawerSessionId, setBackgroundTaskView, _resetDrawerForTest } from '@taiji/core/domain/drawer'
 import BackgroundTaskDetailPanel from '@/components/extension/BackgroundTaskDetailPanel.vue'
 import * as backgroundTaskApi from '@taiji/core/transport/api/domains/background-task'
@@ -50,10 +56,11 @@ type TestFrameEdge = { kind: 'updated' } | { kind: 'outputChanged'; taskId: stri
 const capturedEdgeHandlers: Array<(sid: string, edge: TestFrameEdge) => void> = []
 const acquireOutputWatch = vi.fn()
 const releaseOutputWatch = vi.fn()
+const refreshTasks = vi.fn().mockResolvedValue(undefined)
 vi.mock('@/composables/features/sidebar/useBackgroundTasks', () => ({
   useBackgroundTasks: () => ({
     current: computed(() => partitionState),
-    refresh: vi.fn().mockResolvedValue(undefined),
+    refresh: refreshTasks,
     onFrameEdge: (handler: (sid: string, edge: TestFrameEdge) => void) => {
       capturedEdgeHandlers.push(handler)
     },
@@ -164,17 +171,13 @@ describe('BackgroundTaskDetailPanel 元信息渲染（G2）', () => {
     // 元信息：taskId / pid（纯值直渲染）
     expect(wrapper.find('[data-testid="bash-task-meta-taskid"]').text()).toBe(TASK_ID)
     expect(wrapper.find('[data-testid="bash-task-meta-pid"]').text()).toBe('pid 53241')
-    // 开始时间（i18n key + named 参数经 t mock 形态断言：key 引用 + time=HH:MM:SS 正确）
-    expect(wrapper.find('[data-testid="bash-task-meta-started"]').text()).toBe(
-      'panel.sideDrawer.bashTaskStartedAt(time=14:32:05)',
-    )
+    // 开始时间（HH:MM:SS）
+    expect(wrapper.find('[data-testid="bash-task-meta-started"]').text()).toBe('14:32:05')
     // 已运行 37s → 00:37（fake timers 固定 now）
-    expect(wrapper.find('[data-testid="bash-task-meta-duration"]').text()).toBe(
-      'panel.sideDrawer.bashTaskRunningFor(duration=00:37)',
-    )
-    // running 无 exit/reason 行
-    expect(wrapper.find('[data-testid="bash-task-meta-exit"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="bash-task-meta-reason"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="bash-task-meta-duration"]').text()).toBe('00:37')
+    // 运行中退出码 / 终止原因单元格显示占位 —
+    expect(wrapper.find('[data-testid="bash-task-meta-exit"]').text()).toBe('—')
+    expect(wrapper.find('[data-testid="bash-task-meta-reason"]').text()).toBe('—')
     // running：两段式 kill 按钮存在
     expect(wrapper.find('[data-testid="bash-task-kill"]').exists()).toBe(true)
     wrapper.unmount()
@@ -194,9 +197,7 @@ describe('BackgroundTaskDetailPanel 元信息渲染（G2）', () => {
     expect(wrapper.find('[data-testid="bash-task-meta-reason"]').text()).toBe(
       'panel.sideDrawer.bashTaskReasonNatural',
     )
-    expect(wrapper.find('[data-testid="bash-task-meta-duration"]').text()).toBe(
-      'panel.sideDrawer.bashTaskDuration(duration=01:01)',
-    )
+    expect(wrapper.find('[data-testid="bash-task-meta-duration"]').text()).toBe('01:01')
     // 终态任务无 kill 按钮（S6）
     expect(wrapper.find('[data-testid="bash-task-kill"]').exists()).toBe(false)
     wrapper.unmount()
@@ -211,7 +212,7 @@ describe('BackgroundTaskDetailPanel 元信息渲染（G2）', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="bash-task-meta-exit"]').text()).toBe(
-      'panel.sideDrawer.bashTaskExitCode(code=—)',
+      '—',
     )
     expect(wrapper.find('[data-testid="bash-task-meta-reason"]').text()).toBe(
       'panel.sideDrawer.bashTaskReasonKilled',
@@ -266,16 +267,12 @@ describe('BackgroundTaskDetailPanel 输出跟随（realtime-file-refresh E15：�
     vi.mocked(backgroundTaskApi.output).mockResolvedValue(outputReply({ text: 'line-1' }))
     const wrapper = mountDetail()
     await flushPromises()
-    expect(wrapper.find('[data-testid="bash-task-meta-duration"]').text()).toBe(
-      'panel.sideDrawer.bashTaskRunningFor(duration=00:37)',
-    )
+    expect(wrapper.find('[data-testid="bash-task-meta-duration"]').text()).toBe('00:37')
 
     // 零 timer：仅时间推进不触发拉取也不改写计时（running 计时不建独立 timer）
     await vi.advanceTimersByTimeAsync(4000)
     expect(backgroundTaskApi.output).toHaveBeenCalledTimes(1)
-    expect(wrapper.find('[data-testid="bash-task-meta-duration"]').text()).toBe(
-      'panel.sideDrawer.bashTaskRunningFor(duration=00:37)',
-    )
+    expect(wrapper.find('[data-testid="bash-task-meta-duration"]').text()).toBe('00:37')
 
     // 输出到达边沿（outputChanged）：重拉 output + now 重算 → 时长递增（事件驱动）
     vi.mocked(backgroundTaskApi.output).mockResolvedValue(outputReply({ text: 'line-1\nline-2' }))
@@ -283,9 +280,7 @@ describe('BackgroundTaskDetailPanel 输出跟随（realtime-file-refresh E15：�
     await flushPromises()
     expect(backgroundTaskApi.output).toHaveBeenCalledTimes(2)
     expect(wrapper.find('[data-testid="bash-task-output"]').text()).toContain('line-2')
-    expect(wrapper.find('[data-testid="bash-task-meta-duration"]').text()).toBe(
-      'panel.sideDrawer.bashTaskRunningFor(duration=00:41)',
-    )
+    expect(wrapper.find('[data-testid="bash-task-meta-duration"]').text()).toBe('00:41')
     wrapper.unmount()
   })
 
@@ -385,6 +380,17 @@ describe('BackgroundTaskDetailPanel 输出跟随（realtime-file-refresh E15：�
     await flushPromises()
     expect(wrapper.find('[data-testid="bash-task-output"]').text()).toBe('new-task-tail')
     await expect(wrapper.find('[data-testid="bash-task-command"]').text()).toBe('pnpm lint')
+    wrapper.unmount()
+  })
+
+  it('空输出（text=""）：渲染 bash-task-output-empty 占位，不渲染空白输出区', async () => {
+    partitionState.tasks = [makeEntry()]
+    selectTask(TASK_ID)
+    vi.mocked(backgroundTaskApi.output).mockResolvedValue(outputReply({ text: '' }))
+    const wrapper = mountDetail()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="bash-task-output"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="bash-task-output-empty"]').text()).toBe('panel.sideDrawer.bashTaskOutputEmpty')
     wrapper.unmount()
   })
 
@@ -526,6 +532,68 @@ describe('BackgroundTaskDetailPanel 两段式终止（G3/D10④）+ 分支④⑤
     await flushPromises()
     expect(backgroundTaskApi.kill).toHaveBeenCalledTimes(1)
     expect(backgroundTaskApi.kill).toHaveBeenCalledWith(SID, TASK_ID)
+    // 终止回执后按事实源同步最新状态（backgroundTask.list 拉取一次，非轮询）
+    expect(refreshTasks).toHaveBeenCalledWith(SID)
+    wrapper.unmount()
+  })
+
+  it('A 的 kill 在途切到 B：A 迟到回执不清 B 的确认态（两段式状态按发起任务隔离）', async () => {
+    const TASK_ID_2 = 'bt-20260906-d4e5f6'
+    partitionState.tasks = [makeEntry(), makeEntry({ taskId: TASK_ID_2, command: 'pnpm lint' })]
+    let resolveKillA!: (value: unknown) => void
+    vi.mocked(backgroundTaskApi.kill).mockImplementation((_sid: string, taskId: string) =>
+      taskId === TASK_ID
+        ? new Promise((resolve) => { resolveKillA = resolve })
+        : Promise.resolve({ sessionId: SID, taskId: TASK_ID_2, killed: true, reason: 'killed' }),
+    )
+    selectTask(TASK_ID)
+    const wrapper = mountDetail()
+    await flushPromises()
+    await wrapper.find('[data-testid="bash-task-kill"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="bash-task-kill"]').trigger('click')
+    await flushPromises()
+    expect(backgroundTaskApi.kill).toHaveBeenCalledTimes(1)
+
+    // 切到 B 并进入确认态（armed）
+    selectTask(TASK_ID_2)
+    await flushPromises()
+    await wrapper.find('[data-testid="bash-task-kill"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="bash-task-kill"]').attributes('data-armed')).toBe('true')
+
+    // A 的 kill 回执迟到落定：B 的确认态不被清掉
+    resolveKillA({ sessionId: SID, taskId: TASK_ID, killed: true, reason: 'killed' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="bash-task-kill"]').attributes('data-armed')).toBe('true')
+    wrapper.unmount()
+  })
+
+  it('A 的 kill 在途切到 B 再切回 A：A 的终止钮保持 disabled，不得重复派发 kill（R1-1）', async () => {
+    const TASK_ID_2 = 'bt-20260906-d4e5f6'
+    partitionState.tasks = [makeEntry(), makeEntry({ taskId: TASK_ID_2, command: 'pnpm lint' })]
+    vi.mocked(backgroundTaskApi.kill).mockImplementation(() => new Promise(() => {}))
+    selectTask(TASK_ID)
+    const wrapper = mountDetail()
+    await flushPromises()
+    await wrapper.find('[data-testid="bash-task-kill"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="bash-task-kill"]').trigger('click')
+    await flushPromises()
+    expect(backgroundTaskApi.kill).toHaveBeenCalledTimes(1)
+
+    // A 的 kill RPC 仍在途：切到 B 再切回 A，A 的 killing 互斥应保持
+    selectTask(TASK_ID_2)
+    await flushPromises()
+    selectTask(TASK_ID)
+    await flushPromises()
+    const btnA = wrapper.find('[data-testid="bash-task-kill"]')
+    expect(btnA.attributes('disabled')).toBeDefined()
+    await btnA.trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="bash-task-kill"]').trigger('click')
+    await flushPromises()
+    expect(backgroundTaskApi.kill).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 
@@ -583,6 +651,27 @@ describe('BackgroundTaskDetailPanel 两段式终止（G3/D10④）+ 分支④⑤
     wrapper.unmount()
   })
 
+  it('传输层失败（RPC reject，非 D6 矩阵回执）：warning toast 指令未送达 + 复位确认态可重试', async () => {
+    partitionState.tasks = [makeEntry()]
+    selectTask(TASK_ID)
+    vi.mocked(backgroundTaskApi.kill).mockRejectedValue(new Error('ws closed'))
+    const wrapper = mountDetail()
+    await flushPromises()
+    await wrapper.find('[data-testid="bash-task-kill"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="bash-task-kill"]').trigger('click')
+    await flushPromises()
+
+    const { toasts } = useToast()
+    expect(toasts.value).toHaveLength(1)
+    expect(toasts.value[0]?.type).toBe('warning')
+    expect(toasts.value[0]?.message).toBe('panel.sideDrawer.bashTaskKillNotDelivered')
+    // 两段式状态复位：armed 清除 + killing 互斥释放，按钮回到首击形态可重新发起
+    expect(wrapper.find('[data-testid="bash-task-kill"]').attributes('data-armed')).toBeUndefined()
+    expect(wrapper.find('[data-testid="bash-task-kill"]').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
   it('复制命令：点击复制按钮 → clipboard 写入命令全文', async () => {
     partitionState.tasks = [makeEntry()]
     selectTask(TASK_ID)
@@ -591,6 +680,162 @@ describe('BackgroundTaskDetailPanel 两段式终止（G3/D10④）+ 分支④⑤
     await flushPromises()
     await wrapper.find('[data-testid="bash-task-copy"]').trigger('click')
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(makeEntry().command)
+    wrapper.unmount()
+  })
+
+  it('终止成功：toast 「已终止后台命令」+ 终态回执后状态/退出码 —/原因/底部状态行/按钮消失，输出不追写', async () => {
+    partitionState.tasks = [makeEntry()]
+    selectTask(TASK_ID)
+    vi.mocked(backgroundTaskApi.output).mockResolvedValue(outputReply({ text: 'tail-before-kill' }))
+    vi.mocked(backgroundTaskApi.kill).mockResolvedValue({ sessionId: SID, taskId: TASK_ID, killed: true, reason: 'killed' })
+    const wrapper = mountDetail()
+    await flushPromises()
+    await wrapper.find('[data-testid="bash-task-kill"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="bash-task-kill"]').trigger('click')
+    await flushPromises()
+
+    const { toasts } = useToast()
+    expect(toasts.value.at(-1)?.type).toBe('info')
+    expect(toasts.value.at(-1)?.message).toBe('panel.sideDrawer.bashTaskKilledToast')
+
+    // 终态回执（runtime SIGKILL → exitCode=null）到达：事实驱动展示
+    vi.mocked(backgroundTaskApi.output).mockResolvedValue(outputReply({ text: 'tail-before-kill' }))
+    partitionState.tasks = [
+      makeEntry({ state: 'exited', exitCode: null, reason: 'killed', endedAt: FIXED_NOW, durationMs: 37_000 }),
+    ]
+    await flushPromises()
+    expect(wrapper.find('[data-testid="bash-task-status-pill"]').text()).toBe('panel.sideDrawer.bashTaskStatusEnded')
+    expect(wrapper.find('[data-testid="bash-task-meta-exit"]').text()).toBe('—')
+    expect(wrapper.find('[data-testid="bash-task-meta-reason"]').text()).toBe('panel.sideDrawer.bashTaskReasonKilled')
+    expect(wrapper.find('[data-testid="bash-task-foot-text"]').text()).toBe(
+      'panel.sideDrawer.bashTaskFootEnded(reason=panel.sideDrawer.bashTaskReasonKilled)',
+    )
+    expect(wrapper.find('[data-testid="bash-task-kill"]').exists()).toBe(false)
+    // 不向输出追写任何 ^C/追加行：仍是原输出文本
+    expect(wrapper.find('[data-testid="bash-task-output"]').text()).toBe('tail-before-kill')
+    wrapper.unmount()
+  })
+
+  it('终止回执后以 backgroundTask.list 事实拉取收敛终态（无广播场景）：状态/退出码 —/原因/底部状态行/按钮消失', async () => {
+    partitionState.tasks = [makeEntry()]
+    selectTask(TASK_ID)
+    vi.mocked(backgroundTaskApi.output).mockResolvedValue(outputReply({ text: 'tail-before-kill' }))
+    vi.mocked(backgroundTaskApi.kill).mockResolvedValue({ sessionId: SID, taskId: TASK_ID, killed: true, reason: 'killed' })
+    // 模拟 runtime 未发 backgroundTask:updated 广播：refresh 拉取回执落分区即最新终态
+    refreshTasks.mockImplementationOnce(async () => {
+      partitionState.tasks = [
+        makeEntry({ state: 'exited', exitCode: null, reason: 'killed', endedAt: FIXED_NOW, durationMs: 37_000 }),
+      ]
+    })
+    const wrapper = mountDetail()
+    await flushPromises()
+    await wrapper.find('[data-testid="bash-task-kill"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="bash-task-kill"]').trigger('click')
+    await flushPromises()
+
+    expect(refreshTasks).toHaveBeenCalledWith(SID)
+    expect(wrapper.find('[data-testid="bash-task-status-pill"]').text()).toBe('panel.sideDrawer.bashTaskStatusEnded')
+    expect(wrapper.find('[data-testid="bash-task-meta-exit"]').text()).toBe('—')
+    expect(wrapper.find('[data-testid="bash-task-meta-reason"]').text()).toBe('panel.sideDrawer.bashTaskReasonKilled')
+    expect(wrapper.find('[data-testid="bash-task-foot-text"]').text()).toBe(
+      'panel.sideDrawer.bashTaskFootEnded(reason=panel.sideDrawer.bashTaskReasonKilled)',
+    )
+    expect(wrapper.find('[data-testid="bash-task-kill"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
+
+describe('BackgroundTaskDetailPanel 面板结构（F22）', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: FIXED_NOW })
+  })
+
+  it('phead：状态 pill + 任务 ID，不重复「后台命令」标题；命令卡 / 2×3 kv-grid / 输出终端卡 / 底部状态行', async () => {
+    partitionState.tasks = [makeEntry()]
+    selectTask(TASK_ID)
+    const wrapper = mountDetail()
+    await flushPromises()
+
+    const phead = wrapper.find('[data-testid="bash-task-phead"]')
+    expect(phead.exists()).toBe(true)
+    expect(phead.find('[data-testid="bash-task-meta-taskid"]').text()).toBe(TASK_ID)
+    const pill = wrapper.find('[data-testid="bash-task-status-pill"]')
+    expect(pill.text()).toBe('panel.sideDrawer.bashTaskStatusRunning')
+    expect(pill.classes()).toEqual(expect.arrayContaining(['bg-accent-soft', 'text-accent']))
+    expect(wrapper.find('[data-testid="bash-task-status-dot"]').classes()).toContain('animate-pulse-dot')
+    expect(wrapper.find('[data-testid="bash-task-detail"]').text()).not.toContain('后台命令')
+
+    // 命令卡：标题 + 复制按钮 + 命令全文
+    expect(wrapper.find('[data-testid="bash-task-command-card"]').text()).toContain('panel.sideDrawer.bashTaskCommandTitle')
+    expect(wrapper.find('[data-testid="bash-task-command"]').text()).toBe(makeEntry().command)
+    expect(wrapper.find('[data-testid="bash-task-copy"]').exists()).toBe(true)
+
+    // 2×3 kv-grid：六格都在（含缺失占位 — 与全量/尾部范围）
+    const grid = wrapper.find('[data-testid="bash-task-kv-grid"]')
+    expect(grid.classes()).toEqual(expect.arrayContaining(['grid', 'grid-cols-2']))
+    for (const id of ['pid', 'started', 'duration', 'exit', 'reason', 'output-scope']) {
+      const testid = id === 'output-scope' ? 'bash-task-output-scope' : `bash-task-meta-${id}`
+      expect(grid.find(`[data-testid="${testid}"]`).exists()).toBe(true)
+    }
+    expect(wrapper.find('[data-testid="bash-task-output-scope"]').text()).toBe('panel.sideDrawer.bashTaskOutputFull')
+
+    // 输出终端卡 + 底部状态行（运行中提示 + 终止按钮）
+    expect(wrapper.find('[data-testid="bash-task-output-card"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="bash-task-foot-text"]').text()).toBe('panel.sideDrawer.bashTaskFootFollow')
+    expect(wrapper.find('[data-testid="bash-task-kill"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('输出逐行着色：按行文本节点 + ANSI 剥离（✓ success / FAIL danger / $ accent / > dim / 汇总加粗 / ^C dim）', async () => {
+    partitionState.tasks = [makeEntry()]
+    selectTask(TASK_ID)
+    const raw = [
+      '\u001b[32m\u2713 pass\u001b[0m',
+      'FAIL suite',
+      '$ pnpm test',
+      '> hint',
+      'RUN v3',
+      '^C',
+      '[terminated]',
+      'plain line',
+    ].join('\n')
+    vi.mocked(backgroundTaskApi.output).mockResolvedValue(outputReply({ text: raw, truncated: true }))
+    const wrapper = mountDetail()
+    await flushPromises()
+
+    const out = wrapper.find('[data-testid="bash-task-output"]')
+    const lines = out.findAll('[data-testid="bash-task-output-line"]')
+    expect(lines).toHaveLength(8)
+    // ANSI 转义已剥离（文本节点显示纯文本）
+    expect(lines[0]!.text()).toBe('\u2713 pass')
+    expect(lines[0]!.classes()).toContain('text-success')
+    expect(lines[1]!.classes()).toContain('text-danger')
+    expect(lines[2]!.classes()).toContain('text-accent')
+    expect(lines[3]!.classes()).toContain('text-neutral-dim')
+    expect(lines[4]!.classes()).toEqual(expect.arrayContaining(['text-neutral-fg', '[font-weight:var(--fw-mid)]']))
+    expect(lines[5]!.classes()).toContain('text-neutral-dim')
+    expect(lines[6]!.classes()).toContain('text-neutral-dim')
+    expect(lines[7]!.classes()).toContain('text-neutral-fg-2')
+    expect(wrapper.find('[data-testid="bash-task-output-truncated"]').text()).toBe('panel.sideDrawer.bashTaskOutputTruncated')
+    expect(wrapper.find('[data-testid="bash-task-output-scope"]').text()).toBe('panel.sideDrawer.bashTaskOutputTailOnly')
+    wrapper.unmount()
+  })
+
+  it('首点终止 armed 后聚焦确认按钮（未发 RPC）', async () => {
+    partitionState.tasks = [makeEntry()]
+    selectTask(TASK_ID)
+    const wrapper = mount(BackgroundTaskDetailPanel, { attachTo: document.body })
+    await flushPromises()
+    const btn = wrapper.find('[data-testid="bash-task-kill"]')
+    await btn.trigger('click')
+    await flushPromises()
+    expect(backgroundTaskApi.kill).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(btn.element)
+    expect(wrapper.find('[data-testid="bash-task-foot-text"]').text()).toBe(
+      'panel.sideDrawer.bashTaskFootConfirmHint',
+    )
     wrapper.unmount()
   })
 })
@@ -783,5 +1028,43 @@ describe('FileView 真实 virtua 虚拟滚动（P-D7-1：千级可见行 DOM 行
     expect(wrapper.find('[data-testid="file-tree-dir-big"]').exists()).toBe(true)
 
     wrapper.unmount()
+  })
+})
+
+// ══════════ 来源节：lib/background-task-output（F22/G10 纯函数，消费方 = BackgroundTaskDetailPanel）══════════
+
+describe('background-task-output', () => {
+  it('剥离线内/跨类 ANSI CSI 与 OSC 序列（含 8-bit CSI \u009b / 8-bit OSC \u009d）', () => {
+    expect(stripAnsiSequences('\u001b[32mok\u001b[0m')).toBe('ok')
+    expect(stripAnsiSequences('a\u001b]0;title\u0007b')).toBe('ab')
+    expect(stripAnsiSequences('\u009b31mred\u009b0m')).toBe('red')
+    expect(stripAnsiSequences('a\u009d0;title\u0007b')).toBe('ab')
+  })
+
+  it('行分档：✓ success / FAIL·✗ danger / $ cmd / > dim / 汇总 sum / ^C·[ dim / 其余 plain', () => {
+    expect(classifyBackgroundTaskOutputLine('\u2713 pass')).toBe('ok')
+    expect(classifyBackgroundTaskOutputLine('  FAIL suite')).toBe('err')
+    expect(classifyBackgroundTaskOutputLine('\u2717 bad')).toBe('err')
+    expect(classifyBackgroundTaskOutputLine('$ pnpm test')).toBe('cmd')
+    expect(classifyBackgroundTaskOutputLine('> hint')).toBe('dim')
+    expect(classifyBackgroundTaskOutputLine('RUN v3')).toBe('sum')
+    expect(classifyBackgroundTaskOutputLine('Test Files 1 passed')).toBe('sum')
+    expect(classifyBackgroundTaskOutputLine('^C')).toBe('dim')
+    expect(classifyBackgroundTaskOutputLine('[terminated]')).toBe('dim')
+    expect(classifyBackgroundTaskOutputLine('plain')).toBe('plain')
+  })
+
+  it('逐行输出：先剥 ANSI 再按行分类，末尾换行保留空行', () => {
+    const lines = backgroundTaskOutputLines('\u001b[32m\u2713 a\u001b[0m\nFAIL b\n')
+    expect(lines).toEqual([
+      { text: '\u2713 a', tone: 'ok' },
+      { text: 'FAIL b', tone: 'err' },
+      { text: '', tone: 'plain' },
+    ])
+  })
+
+  it('空输出返回零行（面板空态占位可达）；非空含末尾无换行末行保留', () => {
+    expect(backgroundTaskOutputLines('')).toEqual([])
+    expect(backgroundTaskOutputLines('ok\nlast-no-newline').map((l) => l.text)).toEqual(['ok', 'last-no-newline'])
   })
 })

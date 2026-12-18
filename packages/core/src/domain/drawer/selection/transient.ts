@@ -24,6 +24,12 @@ export interface TransientParamsState { // oe-exempt:20261003:framework:类型�
   selectedCommandName: string | null
   /** Detail tab 打开时立即展示的文件路径（变更集卡等非文件树入口设置，useDetailPane 消费后清空） */
   detailFilePath: string | null
+  /**
+   * Detail 打开请求序号（每次 openDrawerTab 带 filePath 即自增）。同路径再次打开（Git 行
+   * 重复点击 / 链接重复点击）时 detailFilePath 值可能未变，仅靠值 watch 不触发——序号单调
+   * 递增保证每次打开意图都可见（消费方以 [detailFilePath, detailFileOpenTick] 双键监听）。
+   */
+  detailFileOpenTick: number
 }
 
 function createDefaultTransientParams(): TransientParamsState {
@@ -31,6 +37,7 @@ function createDefaultTransientParams(): TransientParamsState {
   return reactive({
     selectedCommandName: null,
     detailFilePath: null,
+    detailFileOpenTick: 0,
   })
 }
 
@@ -59,6 +66,17 @@ export const detailFilePath: WritableComputedRef<string | null> = computed({
   get: () => params.current.value.detailFilePath,
   set: (v) => {
     params.current.value.detailFilePath = v
+  },
+})
+
+/**
+ * Detail 打开请求序号（只读响应式；每次 openDrawerTab 写 filePath 时自增）。
+ * 读取方经 [detailFilePath, detailFileOpenTick] 监听，覆盖「同值再次打开」场景。
+ */
+export const detailFileOpenTick: WritableComputedRef<number> = computed({
+  get: () => params.current.value.detailFileOpenTick,
+  set: (v) => {
+    params.current.value.detailFileOpenTick = v
   },
 })
 

@@ -132,7 +132,7 @@
         :data-fit="density.fitLevel"
         :data-anchor-protected="density.anchorProtected ? 'true' : undefined"
         :data-slot-left-cluster="density.slots.leftCluster"
-        :data-slot-metrics="density.slots.metrics"
+        :data-slot-metrics="metricsSlot"
         :data-slot-model-thinking="density.slots.modelThinking"
         class="composer-bar flex flex-nowrap items-center justify-end gap-0 px-2.5 pb-2.5 mt-1.5"
       >
@@ -141,8 +141,11 @@
              use-composer-bar-density COMPOSER_BTW_BUTTON_DEGRADATION_ORDER）/ 任务托盘
              （左簇唯一聚合入口：aggregated 时单图标按钮承载托盘分段 + 插件 toolbar）/
              展开态插件 toolbar 挂载点 -->
-        <div v-if="!subagent" data-composer-cluster="left" class="flex min-w-0 shrink-0 items-center gap-[4px]">
+        <div data-composer-cluster="left" class="flex min-w-0 shrink-0 items-center gap-[4px]">
           <AddMenuPopover :show-command="sessionId !== null" @select="onAddSelect" />
+          <!-- subagent 通道（G9/F20）屏蔽 btw / 子代理 / 工作流 / 托盘 / 插件入口（负向不渲染）：
+               仅保留 `+` 菜单（附件 / 图片 / 斜杠命令）。 -->
+          <template v-if="!subagent">
           <!-- plugin headerAction 挂载点（demo 裁决落点 = composer 左簇、「+」之后；用户裁决
                2026-10-06）。显隐由 hidden 管线唯一裁决：无任务插件推 hidden=true → 列表构建层
                剔除，零 DOM 不渲染；无声明同样零 DOM。密度归属（demo composer-bar spec §2.1/§4.2
@@ -185,26 +188,14 @@
             :scope="{ kind: 'session', sessionId }"
             empty="hidden"
           />
+          </template>
         </div>
         <!-- 中簇：可压缩占位（宽度不足时只压它，两簇元素不因换行漂位） -->
         <span class="min-w-0 flex-1" />
 
         <!-- 右簇：指标 / 模型+思考 / 发送位（shrink-0，发送位右锚不漂移） -->
         <div data-composer-cluster="right" class="flex min-w-0 shrink-0 items-center gap-[4px]">
-          <!-- 序 1：指标（容量 + TTFT + 速度 + 缓存）。expanded（fit 0）= 纯文本触发器平铺
-               （TTFT / 速度 / 缓存 + 容量，各自 hover 浮层保留为再入路径，demo `.mtr-exp` 同款）；
-               aggregated（L1 起，右簇信息先让位）= **单图标**聚合按钮（hover 弹指标聚合页，
-               容量/TTFT/速度/缓存四卡全量）；absent = 锚点保护让位（不渲染）。landing（无 session）不渲染。 -->
-          <div
-            v-if="sessionId && !subagent && density.slots.metrics !== 'absent'"
-            :class="density.slots.metrics === 'aggregated' ? AGGREGATE_GROUP_CLASS : EXPANDED_GROUP_CLASS"
-          >
-            <ComposerMetricsAggregate v-if="density.slots.metrics === 'aggregated'" :session-id="sessionId" :model-id="currentModelId" />
-            <template v-else>
-              <GenStatsTriggers :session-id="sessionId" :model-id="currentModelId" />
-              <ContextCapacityPopover :session-id="sessionId" :model-id="currentModelId" />
-            </template>
-          </div>
+          <ComposerMetricsSlot :session-id="sessionId" :metrics-slot="metricsSlot" :current-model-id="currentModelId" />
           <!-- 序 3：模型 + 推理档位。展开 = 模型名**恒完整展示**（无 88/56px 截断态）+ 档位按钮
                （组容器 = demo 行 gap 4px 对齐位 EXPANDED_MODEL_THINKING_GROUP_CLASS）；
                aggregated = **单图标**聚合按钮（click 弹模型列表+思考档位，hover 行内即切换，D2），
@@ -224,11 +215,12 @@
             />
             <template v-else>
               <!-- 模型（spec §2b：click 出模型切换 popover；U4 切换中 = 转圈 + 锁开合/点选） -->
-              <ModelSelectPopover :selected="currentModelId" :switching="isSwitching" @select="onModelSelect" />
+              <ModelSelectPopover :selected="currentModelId" :switching="isSwitching" :identity-key="sessionId ?? undefined" @select="onModelSelect" />
               <!-- 思考等级（spec §2c：click 出档位 popover；level 从 session 透传；reasoning 决定可用档集；U4 同上） -->
               <ThinkingLevelPopover :level="currentThinkingLevel" :level-map="currentThinkingLevelMap" :supported-levels="currentSupportedLevels" :switching="isSwitching" @select="onThinkingSelect" />
             </template>
           </div>
+          <SubagentChannelModel v-else :channel="subagentChannel" :model-thinking-group-class="modelThinkingGroupClass" :aggregated="density.slots.modelThinking === 'aggregated'" />
 
           <!-- 发送位（chat-flow-consistency D5 内容驱动双形态·序 0 不退化）。模板优先级链
              （spinner 最高——发送提交后回执未返回的瞬间压过一切形态，含 stop/queue 占用交叉格）：
@@ -314,7 +306,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch, type Ref } from 'vue'
+import { computed, nextTick, ref, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowUp, Clock, Square, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -327,10 +319,10 @@ import ComposerTray from './tray/ComposerTray.vue'
 import CommandPopover from './CommandPopover.vue'
 import ModelSelectPopover from './ModelSelectPopover.vue'
 import ThinkingLevelPopover from './ThinkingLevelPopover.vue'
-import ComposerMetricsAggregate from './ComposerMetricsAggregate.vue'
-import GenStatsTriggers from './GenStatsTriggers.vue'
-import ContextCapacityPopover from './ContextCapacityPopover.vue'
 import ModelThinkingAggregate from './ModelThinkingAggregate.vue'
+import ComposerMetricsSlot from './ComposerMetricsSlot.vue'
+import SubagentChannelModel from './SubagentChannelModel.vue'
+import { useSubagentChannel } from '@/composables/panel/useSubagentChannel'
 import ContextChipsBar from './ContextChipsBar.vue'
 import RetryIndicator from './RetryIndicator.vue'
 import QueueBubble from './QueueBubble.vue'
@@ -344,11 +336,13 @@ import { useQueueRows } from '@/composables/panel/useQueueRows'
 import { useComposerModeChip } from '@/composables/panel/useComposerModeChip'
 import { useComposerFocusRing } from '@/composables/panel/composer-focus-ring'
 import {
-  useComposerBarDensity, useComposerSpacingClasses, AGGREGATE_GROUP_CLASS, EXPANDED_GROUP_CLASS,
+  useComposerBarDensity, useComposerSpacingClasses,
 } from '@/components/panel/tray/use-composer-bar-density'
 import { useComposerShell, createComposerDrafts, type ShellInputInstance } from '@/composables/panel/composer-shell'
 import { useComposerKeydown } from '@/composables/panel/composer-keydown'
+import { useComposerDraftSync } from '@/composables/panel/useComposerDraftSync'
 import { useCompositionGuard } from '@/composables/panel/composition-flag'
+import { createComposerSendingPort } from '@/stores/composerSendInFlight'
 import type { DraftStore } from '@taiji/dom-core/composer/input'
 import { provideComposerInputDeps } from '@/composables/panel/composer-input-deps'
 
@@ -361,8 +355,10 @@ const props = withDefaults(
     /**
      * subagent 通道形态（subagent-composer 2026-10-18）：drawer subagent 详情页挂载时传 true。
      * 消费面差异（发送/中止/占用分流在 composer-shell 通道层，本 prop 只管模板裁剪）：
-     * 左簇（托盘/插件 toolbar 对 subagent 无数据面）与右簇指标/模型档位（模型入口在
-     * SubagentTab 头部，单入口裁决）隐藏；四符号触发浮层抑制（@/#/$ 文本按字面发送）。
+     * 左簇（托盘/插件 toolbar 对 subagent 无数据面）隐藏；右簇指标/统计槽位对 subagent 恒 absent
+     * （不渲染任何指标/统计行，T015 裁决③），模型触发器改经 SubagentChannelModel 渲染进
+     * composer 右簇（单一模型入口在 composer 内，不再有头部入口）；四符号触发浮层抑制
+     * （@/#/$ 文本按字面发送）。
      */
     subagent?: boolean
   }>(),
@@ -371,9 +367,15 @@ const props = withDefaults(
 
 const { t } = useI18n()
 const sessionIdRef = computed(() => props.sessionId)
+/** subagent 通道展示派生（G9/F20：仅 subagent 形态生效，主通道时入参 null 短路）。 */
+const subagentChannel = useSubagentChannel(computed(() => (props.subagent ? props.sessionId : null)))
 /** 底栏密度接线（D6 修订「三步聚合」）：ResizeObserver 实测溢出 → `density`（逐组形态 / fit 级 / 锚点
  * 保护）；判据与退化序全在 `composer-density.ts` + 本件测量回路，本处零 px 常量（容器 class 见接线件导出）。 */
 const { barRef: composerBarRef, density, onTrayItemsChange } = useComposerBarDensity(sessionIdRef)
+/** 底栏指标槽位：子代理通道不渲染任何指标/统计行（T015 裁决③），槽位恒 absent 不占位。 */
+const metricsSlot = computed<'expanded' | 'aggregated' | 'absent'>(() =>
+  props.subagent ? 'absent' : density.value.slots.metrics,
+)
 // 右簇组容器 / btw 左间距的档位条件值（r4 视觉对齐，判据与 demo 权威值见接线件注释）
 const { modelThinkingGroupClass, btwSpacingClass } = useComposerSpacingClasses(sessionIdRef, density)
 const chatStore = useChatStore()
@@ -454,7 +456,11 @@ const popoverQuery = computed(() => {
  */
 const selectedSkillNames = ref<string[]>([])
 
-const isSending = ref(false)
+// [R2-1] 发送在途态按会话身份分区（Pinia store）：宿主不 keyed 重挂复用同一 Composer 实例
+// 切 props.sessionId 时，A 的发送在途不得锁 B（disabled / spinner / sendBusy），A 的回执
+// 落定复位发起身份。模板 disabled/spinner 读 sending.current（当前会话身份）。
+const sending = createComposerSendingPort(() => props.sessionId)
+const isSending = sending.current
 // [u6b] 本地 isCompacting computed 已退役：压缩维度唯一读口 = shell sendButtonState /
 // sendButtonStopTarget（effectivePhase 派生；压缩期无输入按钮 = stop，title 分型见
 // sendButtonStopTarget——仅 turn 非生成中的压缩（idle /compact、settling+overflow）标
@@ -463,7 +469,7 @@ const isSending = ref(false)
 // composer-box 容器 ref（拖拽落位 + 视觉）——先声明，再喂给 shell
 const composerBoxRef = ref<HTMLElement | null>(null)
 // FR4: per-session 草稿存储（ADR-0049 分区，工厂在 composer-shell）
-const drafts: DraftStore = createComposerDrafts(sessionIdRef)
+const drafts: DraftStore = createComposerDrafts()
 
 // ── W4 壳改写：core 模块 deps 组装 + 视觉派生集中在 composer-shell.ts（替代 14 个 useComposer* shim）──
 const shell = useComposerShell({
@@ -472,7 +478,7 @@ const shell = useComposerShell({
   inputRef: shellInputRef,
   composerBoxRef,
   draft,
-  isSending,
+  sending,
   drafts,
   isActive,
   cmdOpen,
@@ -543,35 +549,19 @@ const { focusRingClass, onBoxFocusIn, onBoxFocusOut } = useComposerFocusRing(
   () => !!staging.activeStaging.value,
 )
 
-watch(
-  () => props.sessionId,
-  (newId, oldId) => {
-    if (oldId) {
-      // browsing 态输入区已被历史条目替换，用户真实输入（含 chips 结构）存在 history
-      // navState.savedSegments。browsing 判定与草稿读取都按旧 sid 显式取分区——watch 回调
-      // 触发时 sessionIdRef 已指向新 session，isBrowsing 只能读到新分区恒 false（R2-A6：
-      // 此前该分支恒死、存入的恒是历史条目文本，用户切回后草稿不可见、重新输入即永久丢失）。
-      // [U8 草稿 segments 化] 保存/恢复全链走 Segment[]（getSegments 快照 + restoreSegments
-      // 结构化回填）——纯文本形态会把 chips 序列化成标记污染文本，结构永久丢失。
-      drafts.saveDraft(oldId, isBrowsingFor(oldId) ? getSavedSegments(oldId) : (inputRef.value?.getSegments() ?? []))
-    }
-    // 切 session 退出活跃 staging 模式（fork/handoff），避免来源残留指向错误 session
-    staging.exit()
-    resetBrowsing()
-    if (newId) {
-      const saved = drafts.getDraft(newId)
-      if (saved.length > 0) {
-        // 恢复走 restoreSegmentsIntoInput 单点（text 重建 + 各类 chip 还原；与 D6 编辑预填、
-        // 发送失败恢复共用同一实现）——内含 draft 文本镜像同步
-        restoreSegments(saved)
-      } else {
-        // 空数组 = 未保存（saveDraft 已归一只含空 text 段的形态）→ 走清空分支
-        draft.value = ''
-        inputRef.value?.clear()
-      }
-    }
-  },
-)
+// per-session 草稿三边沿同步（切 session / 卸载保存 / 挂载回填；browsing 态取历史快照，
+// 恢复走 restoreSegmentsIntoInput 单点——含 draft 文本镜像同步）
+useComposerDraftSync({
+  sessionId: () => props.sessionId,
+  drafts,
+  inputRef: shellInputRef,
+  draft,
+  isBrowsingFor,
+  getSavedSegments,
+  restoreSegments,
+  exitStaging: () => staging.exit(),
+  resetBrowsing,
+})
 
 /** ComposerInput input 事件 → 维护 draft（纯文本，用于发送判断）+ 刷新 image chips + 已选 skill 集合 */
 function onInputChange(text: string): void {
@@ -647,4 +637,7 @@ async function onSendClick(): Promise<void> {
 // 共享装配器（user-bubble-edit-composer）：底部 composer 与消息流内用户气泡编辑框
 // （简化版 composer）复用同一 ComposerInput，deps 实现单点在此，防两份 renderIcon 漂移。
 provideComposerInputDeps()
+
+/** 外部编排入口（如 BtwPanel 新建线程后聚焦输入框）经模板 ref 调用 */
+defineExpose({ focusInput: () => inputRef.value?.focus() })
 </script>

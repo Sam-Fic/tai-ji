@@ -1,6 +1,10 @@
 /**
  * workflow2 生命周期：session_start 的 runs 目录可用性判定（card-05-A4）。
  *
+ * 来源节：lifecycle-notify-reconcile（原文件并入本文件）——终局通知对账补投链
+ * （受理成功才入去重窗；端口缺席边沿不标记、绑定后补投、切回边沿驱动补投），
+ * 独立 NR_SID 分区，reset 钩子随节内。
+ *
  * 断言面 = 对外可观察行为：目录不可读时引擎健康标志为 false、用户收到 error 回执，
  * 且随后的 startRun 以设计内错误码 data_dir_unhealthy fail-fast（不再是半路的裸
  * EACCES）；目录不存在（首启）与目录可读都保持健康。

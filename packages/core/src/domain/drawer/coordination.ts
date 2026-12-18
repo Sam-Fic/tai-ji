@@ -24,20 +24,28 @@ import { drawerControl, getBoundSessionId, getDrawerControlState, _resetDrawerCo
 import { setSubagentView, clearSubagentView, clearSubagentViewFor } from './selection/subagent'
 import { setBackgroundTaskView } from './selection/bash-task'
 import { setToolCallView } from './selection/tool-call'
-import { selectedCommandName, detailFilePath } from './selection/transient'
+import { selectedCommandName, detailFilePath, detailFileOpenTick } from './selection/transient'
 import { _resetSelectionForTest } from './selection'
+import { normalizeLegacyDrawerTab } from './content-slots'
 import type { RightDrawerTab, OpenDrawerOptions, OpenSubagentOptions } from './types'
 
 // ── 模块级公开 API（C2）──
 
+// 旧 tab 位归一化单源在 content-slots（normalizeLegacyDrawerTab）：写入侧与生效判定共用同一映射
+
 /**
- * 打开抽屉，可指定初始 tab + Doc tab 的选中命令 / Detail tab 的文件路径 / subagent tab
+ * 打开抽屉，可指定初始 tab + files tab 的选中命令 / 文件路径 / subagent tab
  * 的记录定位（D3）。
  * 瞬时参数写入当前会话分区（selection/transient.ts；undefined 字段不写——缺省不覆盖已有值）。
+ * 旧 doc/detail tab 位归一为 files 后再落控制态。
  */
 export function openDrawerTab(tab?: RightDrawerTab, opts?: OpenDrawerOptions): void {
   if (opts?.commandName !== undefined) selectedCommandName.value = opts.commandName
-  if (opts?.filePath !== undefined) detailFilePath.value = opts.filePath
+  if (opts?.filePath !== undefined) {
+    detailFilePath.value = opts.filePath
+    // 请求序号自增（同路径重复打开时值不变，仅值 watch 不触发——序号让每次打开意图可见）
+    detailFileOpenTick.value += 1
+  }
   if (tab === 'subagent' && opts?.recordId !== undefined) {
     locateSubagentByRecordId(opts.recordId)
     return
@@ -46,7 +54,7 @@ export function openDrawerTab(tab?: RightDrawerTab, opts?: OpenDrawerOptions): v
     selectToolCall(opts.toolCallId, opts.toolCallSiblingIds)
     return
   }
-  drawerControl.open(tab)
+  drawerControl.open(tab === undefined ? undefined : normalizeLegacyDrawerTab(tab))
 }
 
 /**
@@ -77,26 +85,15 @@ export function closeDrawer(): void {
   drawerControl.close()
 }
 
-/**
- * 二级 tab 关空收敛（drawer 域交互规则单一落点）：某一级 tab 下最后一个二级 tab 关闭时，
- * 整个抽屉直接关闭（不回空态停留）。全部二级 tab 关闭编排（现有 detail 文件 tab /
- * subagent 实例 tab，未来新增可关闭二级 tab 的内容域同样适用）的关空分支必须经本入口，
- * 禁止各自直调 closeDrawer。empty 由调用方以内容域 store 关闭后的同步结果判定
- * （core 不感知内容域数据），必须在关闭动作之后调用（判定基于关闭后的剩余计数）。
- */
-export function closeDrawerIfTabsEmpty(empty: boolean): void {
-  if (empty) closeDrawer()
-}
-
 /** 切换开关；从关到开可指定 tab */
 export function toggleDrawer(tab?: RightDrawerTab): void {
   if (getDrawerControlState().isOpen) closeDrawer()
   else openDrawerTab(tab)
 }
 
-/** 切换 tab（抽屉关闭时仅改 activeTab，不自动打开） */
+/** 切换 tab（抽屉关闭时仅改 activeTab，不自动打开）；旧 doc/detail 归一为 files */
 export function setDrawerTab(tab: RightDrawerTab): void {
-  drawerControl.setTab(tab)
+  drawerControl.setTab(normalizeLegacyDrawerTab(tab))
 }
 
 /**

@@ -1,11 +1,11 @@
-import DetailPane from '@/components/panel/DetailPane.vue';
+import FilesPanel from '@/components/panel/FilesPanel.vue';
 import { useSidebar } from '@/composables/features/sidebar/useSidebar';
 import { __clearSessionCleanupRegistryForTest } from '@/composables/useSessionScopedState';
 import { useNavigationStore } from '@/stores/navigation';
 import { usePanelStore, ROOT_PANEL_ID } from '@/stores/panel';
 import { useSessionStore } from '@/stores/session';
 import type { SessionGroup, SessionSummary } from '@taiji/shared';
-import { mount } from '@vue/test-utils';
+import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { effectScope } from 'vue';
@@ -279,8 +279,8 @@ async function fixture(): Promise<Fixture> {
   return mod.__fixture
 }
 
-function mountDetailPane() {
-  return mount(DetailPane, {
+async function mountDetailPane() {
+  const wrapper = mount(FilesPanel, {
     props: { sessionId: 's1' },
     global: {
       stubs: {
@@ -293,6 +293,9 @@ function mountDetailPane() {
       },
     },
   })
+  await flushPromises()
+  await vi.waitFor(() => expect(wrapper.find('[data-testid="detail-pane-content"]').exists()).toBe(true), { interval: 1 })
+  return wrapper
 }
 
 beforeEach(async () => {
@@ -313,8 +316,8 @@ beforeEach(async () => {
 })
 
 describe('DetailPane · .html 恢复源码高亮（渲染态退役回归）', () => {
-  it('.html（kind=code）→ CodeBlock 源码高亮，渲染态 DOM 足迹全部消失', () => {
-    const wrapper = mountDetailPane()
+  it('.html（kind=code）→ CodeBlock 源码高亮，渲染态 DOM 足迹全部消失', async () => {
+    const wrapper = await mountDetailPane()
     expect(wrapper.find('[data-testid="detail-code"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="codeblock-stub"]').exists()).toBe(true)
     // 渲染态足迹：切换 / iframe / 刷新 / 渲染态内容区容器均不存在
@@ -324,8 +327,8 @@ describe('DetailPane · .html 恢复源码高亮（渲染态退役回归）', ()
     expect(wrapper.find('[data-testid="detail-html-preview"]').exists()).toBe(false)
   })
 
-  it('渲染态退役后无「预览 | 源码」html 切换按钮（源码态是唯一形态）', () => {
-    const wrapper = mountDetailPane()
+  it('渲染态退役后无「预览 | 源码」html 切换按钮（源码态是唯一形态）', async () => {
+    const wrapper = await mountDetailPane()
     const header = wrapper.find('[data-testid="detail-pane"]')
     expect(header.exists()).toBe(true)
     // 既有 diff/preview toggle（git 改动语境）保留由其他用例覆盖；此处断言 html 专属切换不存在
@@ -335,11 +338,11 @@ describe('DetailPane · .html 恢复源码高亮（渲染态退役回归）', ()
   it('加载态 / 错误态不被 html 特殊分支拦截（互斥链回归）', async () => {
     const fx = await fixture()
     fx.state.value = { ...fx.state.value, status: 'loading' }
-    const wrapper = mountDetailPane()
+    const wrapper = await mountDetailPane()
     expect(wrapper.find('[data-testid="detail-loading"]').exists()).toBe(true)
 
     fx.state.value = { ...fx.state.value, status: 'error', error: 'boom' }
-    const wrapper2 = mountDetailPane()
+    const wrapper2 = await mountDetailPane()
     expect(wrapper2.find('[data-testid="detail-error"]').exists()).toBe(true)
     expect(wrapper2.find('[data-testid="detail-html-preview"]').exists()).toBe(false)
   })

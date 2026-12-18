@@ -140,6 +140,36 @@ export const SUBAGENT_STATUS_COVERAGE_LOCK: _SubagentStatusCoversAll = true
 export const SUBAGENT_OUTCOME_PLACEHOLDER = '(no outcome recorded)' as const
 
 /**
+ * 「已停族」停因词表（G9/F21 composer 停发门单一源）：SubagentRecord.stopReason 落在
+ * 本词表 = 实例已停止、不可续聊。= 关闭族 7 值（SubagentClosedReason 6 可写终态原因
+ * + disconnected 读侧兜底）+ 宿主中断族 3 值（interrupted / interrupted-by-parent /
+ * interrupted-by-restart）。
+ *
+ * 对齐纪律：上游权威 = subagent-core record-types.ts 的 SubagentStopReason 全枚举
+ * 16 值（运行时清单 STOP_REASONS），本词表 + 可续聊差集 6 值（stop / error / aborted /
+ * failed / completed / reopened）与全枚举闭合。上游演进（新增停因值）时须同批裁决
+ * 新值归「已停」还是「可续聊」并同步本元组——消费方（renderer 停发门
+ * subagent-composer-lane.ts isSubagentStopped 与其全集断言
+ * composer-bar-density-wiring.test.ts 正向 it.each）引用本常量自动跟随；漏改则新值
+ * 静默落「可续聊」。用 string 元组而非字面量联合：同 stopReason 字段——shared 是
+ * 跨进程契约 SSOT，读侧不因类型收窄丢字段。
+ */
+export const SUBAGENT_STOPPED_STOP_REASONS = [
+  // 关闭族（SubagentClosedReason 7 值：6 可写终态原因 + disconnected 读侧兜底）
+  'parent-shutdown',
+  'parent-fork',
+  'parent-new',
+  'user-close',
+  'cancelled',
+  'gc',
+  'disconnected',
+  // 宿主中断族（回合被宿主打断；同族事实词 reopened 属可续聊差集，不在本表）
+  'interrupted',
+  'interrupted-by-parent',
+  'interrupted-by-restart',
+] as const
+
+/**
  * 单条 subagent 记录（列表项数据）。
  *
  * 字段来源对应关系：
@@ -229,7 +259,8 @@ export interface SubagentRecord {
    * revive 格）在翻 running 时清除本字段——正在后台运行期上回合停因不可见是显式裁决的代价
    * （two-state-convergence §3.1 注释 + D4 回合开始清点族扩字段）；「为什么停」的一句话
    * 解释展示（G2）仅在非在途期可见。用 string 而非字面量联合：shared 是跨进程契约
-   * SSOT，extension 新增展示值时读侧不因类型收窄丢字段。
+   * SSOT，extension 新增展示值时读侧不因类型收窄丢字段。已停族机器锚 = 本文件
+   * {@link SUBAGENT_STOPPED_STOP_REASONS}（composer 停发门单一源，对齐纪律见其注释）。
    */
   stopReason?: string
   /** [modeless 波4·已删除字段] chatMode（对话模式标志）随 core 写侧停写一同消亡：万物可续后

@@ -29,10 +29,10 @@ afterEach(() => {
 })
 
 describe('内置项装配与投影（key 归一 + 文案二态）', () => {
-  it('drawerTabViews：内置 9 项，key = 去保留命名空间前缀的内容 id（ui.git → git）', () => {
+  it('drawerTabViews：内置 8 项，key = 去保留命名空间前缀的内容 id（ui.git → git）', () => {
     const views = drawerTabViews()
     const builtin = views.filter((v) => v.source === 'builtin')
-    expect(builtin.map((v) => v.key)).toEqual(['git', 'doc', 'detail', 'subagent', 'bashTask', 'plan', 'btw', 'trace', 'toolCall'])
+    expect(builtin.map((v) => v.key)).toEqual(['git', 'files', 'subagent', 'bashTask', 'plan', 'btw', 'trace', 'toolCall'])
     // renderer 直通宿主组件（GitPanel 等），scope 恒 session
     expect(builtin[0]).toMatchObject({ pluginId: 'taiji-host', renderer: { kind: 'host', component: 'GitPanel' } })
   })
@@ -49,7 +49,7 @@ describe('内置项装配与投影（key 归一 + 文案二态）', () => {
   it('ensureBuiltinsAssembled 幂等：重复调用零操作，投影不翻倍', () => {
     ensureBuiltinsAssembled()
     ensureBuiltinsAssembled()
-    expect(drawerTabViews().filter((v) => v.source === 'builtin')).toHaveLength(9)
+    expect(drawerTabViews().filter((v) => v.source === 'builtin')).toHaveLength(8)
   })
 })
 
@@ -69,7 +69,7 @@ describe('插件声明项合并与查询', () => {
     contentSlotRegistry.loadExternal(PLUGIN_ID, [pluginDecl])
     const views = drawerTabViews()
     expect(views.map((v) => v.key)).toEqual([
-      'git', 'doc', 'detail', 'subagent', 'bashTask', 'plan', 'btw', 'trace', 'toolCall', `${PLUGIN_ID}.extra-tab`,
+      'git', 'files', 'subagent', 'bashTask', 'plan', 'btw', 'trace', 'toolCall', `${PLUGIN_ID}.extra-tab`,
     ])
     const plugin = views.find((v) => v.source === 'plugin')
     expect(plugin).toMatchObject({
@@ -88,7 +88,7 @@ describe('插件声明项合并与查询', () => {
     expect(findDrawerTabView(`${PLUGIN_ID}.extra-tab`)).toBeDefined()
     contentSlotRegistry.clearForPlugin(PLUGIN_ID)
     expect(findDrawerTabView(`${PLUGIN_ID}.extra-tab`)).toBeUndefined()
-    expect(drawerTabViews().filter((v) => v.source === 'builtin')).toHaveLength(9)
+    expect(drawerTabViews().filter((v) => v.source === 'builtin')).toHaveLength(8)
   })
 })
 
@@ -127,5 +127,11 @@ describe('默认项与失效回退（§11.1-1 / §5.4 卸载行）', () => {
     expect(effectiveDrawerTab(`${PLUGIN_ID}.vanishing`)).toBe('git')
     // 内置项恒命中
     expect(effectiveDrawerTab('plan')).toBe('plan')
+  })
+
+  it('effectiveDrawerTab：旧 doc/detail 分区值映射到 files（合并后旧值直达新面板）', () => {
+    expect(effectiveDrawerTab('doc')).toBe('files')
+    expect(effectiveDrawerTab('detail')).toBe('files')
+    expect(effectiveDrawerTab('files')).toBe('files')
   })
 })

@@ -96,7 +96,7 @@ describe("mock-domains", () => {
     it('stage/unstage/commit/checkout/checkoutByCwd/createBranch：ack 型 resolve', async () => {
       await expect(git.stage('s1', ['a.ts'])).resolves.toBeUndefined()
       await expect(git.unstage('s1')).resolves.toBeUndefined()
-      await expect(git.commit('s1', 'msg')).resolves.toBeUndefined()
+      await expect(git.commit('s1', 'msg')).resolves.toEqual({})
       await expect(git.checkout('s1', 'main')).resolves.toBeUndefined()
       await expect(git.checkoutByCwd('/ws', 'main')).resolves.toBeUndefined()
       await expect(git.createBranch('s1', 'feat')).resolves.toBeUndefined()

@@ -48,12 +48,12 @@ export interface ForkDeps {
    * 二级可选链按零行为变化原则原样保留，运行时骗类型的低配桩仍不炸）。
    */
   inputRef: Ref<Pick<ComposerInputInstance, 'focus'> | null>
-  /** 发送中标志位 setter（fork 发送期间置 true，结束复位） */
-  setSending: (value: boolean) => void
+  /** 发送在途态 setter（fork 发送启动时捕获发起身份置 true，finally 复位同一身份） */
+  setSending: (sessionId: string | null, value: boolean) => void
   /** 发送成功后清空输入区（DOM + draft + 持久化草稿） */
   clearInput: () => void
-  /** 发送失败时恢复草稿到输入区 */
-  restoreInput: (text: string) => void
+  /** 发送失败时恢复草稿到发起会话草稿分区（sessionId 取发起时捕获值） */
+  restoreInput: (text: string, sessionId: string | null) => void
   /** Staging Mode（ADR-0056）：进入暂存态（快照模型/thinking） */
   enterStagingMode: () => void
   /** Staging Mode：退出暂存态（清空快照，恢复常规态） */

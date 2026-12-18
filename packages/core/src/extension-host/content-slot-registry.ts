@@ -184,8 +184,10 @@ export const HOST_COMPONENT_WHITELIST = [
   'MessageStream',
   'WorkflowVizCanvas',
   'WorkflowVizGantt',
-  // 右抽屉内置 tab 内容组件（git/doc/detail/subagent/bashTask/plan/btw/trace/toolCall）
+  // 右抽屉内置 tab 内容组件（git/files/subagent/bashTask/plan/btw/trace/toolCall；
+  // CommandDocPanel/DetailPane 保留为白名单成员——FilesPanel 内部委托两者，插件声明兼容）
   'GitPanel',
+  'FilesPanel',
   'CommandDocPanel',
   'DetailPane',
   'SubagentTab',
@@ -202,8 +204,8 @@ export type HostComponentName = (typeof HOST_COMPONENT_WHITELIST)[number]
  * 白名单的「创造侧」，不经白名单校验——白名单约束的是插件声明）。 */
 const BUILTIN_DRAWER_HOST_COMPONENTS: Record<string, HostComponentName> = {
   git: 'GitPanel',
-  doc: 'CommandDocPanel',
-  detail: 'DetailPane',
+  // doc/detail 旧 entry 已合并进 files（归一化见 core domain drawer coordination/content-slots）
+  files: 'FilesPanel',
   subagent: 'SubagentTab',
   bashTask: 'BackgroundTaskDetailPanel',
   plan: 'PlanDocsPanel',
@@ -437,6 +439,14 @@ export function compareContentSlotOrder(a: OrderableSlot, b: OrderableSlot): num
 export class ContentSlotRegistry {
   /** 内置声明（registerBuiltin 登记的；侧栏/设置页内置项通道）。key = id。 */
   private builtin = new Map<string, ContentSlotEntry>()
+  /**
+   * 内置声明在各自位置族内的登记序（registerBuiltin 时分配；同 id 同 placement 重登记保持
+   * 原序，换 placement 重登记取新序）。派生视图按此排序——全局 Map 插入序不可靠：同一 id
+   * 可被多个位置族复用（如 sidebar 的 ui.files 先于 drawer 的 ui.files 登记），重登记不改变
+   * Map 位置，会把 files 带到 git 之前，令抽屉一级 tab 顺序偏离 RIGHT_DRAWER_REGISTRY。
+   */
+  private builtinPlacementOrder = new Map<string, { placement: string; seq: number }>()
+  private builtinPlacementSeq = 0
   /** 插件声明，按 pluginId 分区（loadExternal 覆盖粒度 = per pluginId）。key = id。 */
   private external = new Map<string, Map<string, ContentSlotEntry>>()
 
@@ -473,6 +483,10 @@ export class ContentSlotRegistry {
       const invalid = validateContentSlotId(d.id, d.pluginId, true)
       if (invalid !== null) {
         throw new Error(`[content-slot-registry] builtin 声明 id 非法：${invalid}（id=${d.id}）`)
+      }
+      const prev = this.builtin.get(d.id)
+      if (prev === undefined || prev.declaration.placement !== d.placement) {
+        this.builtinPlacementOrder.set(d.id, { placement: d.placement, seq: this.builtinPlacementSeq++ })
       }
       this.builtin.set(d.id, { declaration: this.clampDeclaration(d) })
     }
@@ -588,7 +602,15 @@ export class ContentSlotRegistry {
    *  经本读取点建立依赖后自动重算；走 listEntries 读裸 Map 则零依赖（U6 接线时实测
    *  clearForPlugin 后派生视图不刷新的缺陷根因）。 */
   private availableByPlacement(placement: ContentSlotPlacement): ContentSlotDeclaration[] {
-    return this.snapshotRef.value.filter((d) => d.placement === placement)
+    const matched = this.snapshotRef.value.filter((d) => d.placement === placement)
+    // 内置项按所在位置族的登记序排列（外置项保持 snapshot 序，稳定排序）
+    const seqOf = (d: ContentSlotDeclaration): number => this.builtinPlacementOrder.get(d.id)?.seq ?? Number.MAX_SAFE_INTEGER
+    return matched.sort((a, b) => {
+      const aBuiltin = a.pluginId === HOST_PLUGIN_ID
+      const bBuiltin = b.pluginId === HOST_PLUGIN_ID
+      if (aBuiltin && bBuiltin) return seqOf(a) - seqOf(b)
+      return 0
+    })
   }
 
   /** 声明 → 视图投影（文案/图标/空态透传；openableWithoutData 缺省 true，§6.15）。 */

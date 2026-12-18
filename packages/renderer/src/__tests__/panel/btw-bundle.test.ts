@@ -69,9 +69,18 @@ vi.mock('@/components/panel/MessageStream.vue', async () => {
   const { defineComponent: dc, h: hs } = await import('vue')
   return { default: dc({ name: 'MessageStream', setup: () => () => hs('div') }) }
 })
+const composerFocusSpy = vi.hoisted(() => vi.fn())
 vi.mock('@/components/panel/Composer.vue', async () => {
   const { defineComponent: dc, h: hs } = await import('vue')
-  return { default: dc({ name: 'Composer', setup: () => () => hs('div') }) }
+  return {
+    default: dc({
+      name: 'Composer',
+      setup(_props, { expose }) {
+        expose({ focusInput: composerFocusSpy })
+        return () => hs('div')
+      },
+    }),
+  }
 })
 
 // ── [btw-panel 节单侧] [W2 缺陷修复] 线视图激活的两个入口 mock（断言锚点）────────
@@ -193,8 +202,31 @@ describe('BtwPanel 首屏冒烟与线列表（观察者 + 使用者）', () => {
     expect(empty.exists()).toBe(true)
     expect(empty.text()).toContain('还没有旁路线') // 说明句（空态三要素之一）
     expect(wrapper.find('[data-testid="btw-new-thread"]').exists()).toBe(false) // 头行已删：空态下无线列表右簇钮
+    expect(empty.text()).toContain('点「新建提问」') // 空态指引（标题 + 说明两行）
     expect(empty.find('[data-testid="btw-empty-new"]').exists()).toBe(true) // Primary 入口
     expect(wrapper.find('[data-testid="btw-thread-list"]').exists()).toBe(false) // 无线不渲染列表
+    expect(wrapper.find('[data-testid="btw-composer"]').exists()).toBe(false) // 无线程空态隐藏 composer（负向）
+  })
+
+  it('新建线程：追加并激活、聚焦输入框、toast「已新建旁路线」（不带推测 label）', async () => {
+    apiMock.list.mockResolvedValue(btwLineGroups({ id: 'pi-1' }, { id: 'pi-2' }))
+    apiMock.create.mockResolvedValue({ sessionId: 'pi-9', mainSid: MAIN_A, forkState: 'full' })
+    const wrapper = mountPanel(MAIN_A)
+    await settle(wrapper)
+    composerFocusSpy.mockClear()
+
+    await wrapper.find('[data-testid="btw-new-thread"]').trigger('click')
+    await settle(wrapper)
+
+    const chip = wrapper.find('[data-testid="btw-thread-chip"][data-session-id="pi-9"]')
+    expect(chip.exists()).toBe(true)
+    expect(chip.text()).toContain('btw-3')
+    expect(chip.attributes('aria-selected')).toBe('true')
+    expect(wrapper.find('[data-testid="btw-stream"]').attributes('session-id')).toBe('pi-9')
+    expect(composerFocusSpy).toHaveBeenCalledTimes(1)
+    const { toasts } = useToast()
+    // toast 不带 label：乐观 label 是间隙态推测值，不进一次性文案（chip 占位 btw-3 断言在上）
+    expect(toasts.value.at(-1)?.message).toBe('已新建旁路线')
   })
 
   it('线列表渲染 chip + 右簇新建钮恒在可视区 + 自动选中最新线 + MessageStream/Composer 装配侧（D7②）', async () => {
@@ -269,16 +301,16 @@ describe('BtwPanel 首屏冒烟与线列表（观察者 + 使用者）', () => {
     await settle(wrapper)
 
     const chip1 = wrapper.find('[data-testid="btw-thread-chip"][data-session-id="pi-1"]')
-    expect(chip1.attributes('aria-pressed')).toBe('false')
+    expect(chip1.attributes('aria-selected')).toBe('false')
     await chip1.trigger('click')
     await nextTick()
 
     expect(wrapper.find('[data-testid="btw-stream"]').attributes('session-id')).toBe('pi-1')
     expect(wrapper.find('[data-testid="btw-composer"]').attributes('session-id')).toBe('pi-1')
-    expect(chip1.attributes('aria-pressed')).toBe('true')
+    expect(chip1.attributes('aria-selected')).toBe('true')
     // ui-replica M5：chip 形态对齐 demo .itab 胶囊（选中 border + surface-hover 底 + fg；
     // 2026-10-14 全族迁移：旧 border-strong + bg-bg-elevated 浮层档退役，选中态 = solid hover tone）
-    expect(chip1.classes()).toContain('border-border')
+    expect(chip1.classes()).toContain('border-border-strong')
     expect(chip1.classes()).toContain('bg-surface-hover')
     expect(chip1.classes()).toContain('text-neutral-fg')
     expect(useBtwSelection().selectedBtwSessionId.value).toBe('pi-1')
@@ -304,6 +336,7 @@ describe('BtwPanel 新建线与 fork pill 三态（D3 口径）', () => {
     const pill = wrapper.find('[data-testid="btw-fork-pill"]')
     expect(pill.exists()).toBe(true)
     expect(pill.text()).toContain(copy)
+    expect(pill.find('span').classes()).toEqual(expect.arrayContaining(['rounded-full', 'bg-surface-hover']))
     // 新线入列表 + 会话区切到新线（create reply 即选中与 pill 的唯一数据源）
     expect(wrapper.find('[data-testid="btw-thread-chip"][data-session-id="pi-9"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="btw-stream"]').attributes('session-id')).toBe('pi-9')
@@ -541,6 +574,55 @@ describe('BtwPanel 线视图激活：状态层拉取 + 流订阅建立', () => {
     expect(wrapper.find('[data-testid="btw-stream"]').exists()).toBe(false)
     expect(ensureStreamSubscriptionSpy).not.toHaveBeenCalled()
     expect(refreshLiveStateSpy).not.toHaveBeenCalled()
+  })
+})
+
+// P1-2：createThread 回执后用发起时 captured 分区计算 label 占位（不跟随当前 props）；
+// toast 改为恒定文案不带推测 label（间隙态推测值不冻结进一次性文案）
+describe('BtwPanel 跨主会话创建在途（P1-2：label 占位取 captured 分区）', () => {
+  it('create 在途切主会话 A→B：toast 恒定不带 label；占位 label 取 A 的线序（btw-2 而非 btw-1）', async () => {
+    useToast().toasts.value = []
+    apiMock.list.mockImplementation(async (q: { mainSessionId?: string }) =>
+      q.mainSessionId === MAIN_A ? btwLineGroups({ id: 'a-1' }) : [],
+    )
+    let resolveCreate: (v: unknown) => void = () => {}
+    apiMock.create.mockImplementation(() => new Promise((resolve) => { resolveCreate = resolve }))
+
+    const wrapper = mountPanel(MAIN_A)
+    await settle(wrapper)
+    expect(wrapper.find('[data-testid="btw-thread-chip"][data-session-id="a-1"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="btw-new-thread"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.create).toHaveBeenCalledTimes(1)
+
+    // 在途期间切主会话 A→B（分区键先于 props 更新——生产同帧保证）
+    boundSid.value = MAIN_B
+    await wrapper.setProps({ sessionId: MAIN_B })
+    await settle(wrapper)
+
+    resolveCreate({ sessionId: 'new-1', mainSid: MAIN_A, forkState: 'none' })
+    await settle(wrapper)
+
+    expect(useToast().toasts.value.at(-1)?.message).toBe('已新建旁路线')
+
+    // 占位 label 仍按 captured 分区（A 分区 1 线 → 位置序 btw-2，不跟随当前 props 的 B 分区）：
+    // 挂起权威拉取防整表覆写吃掉占位，再切回 A 断言 chip
+    let resolveRelist: (v: unknown) => void = () => {}
+    apiMock.list.mockImplementation(() => new Promise((resolve) => { resolveRelist = resolve }))
+    boundSid.value = MAIN_A
+    await wrapper.setProps({ sessionId: MAIN_A })
+    await settle(wrapper)
+
+    const placeholderChip = wrapper.find('[data-testid="btw-thread-chip"][data-session-id="new-1"]')
+    expect(placeholderChip.exists()).toBe(true)
+    expect(placeholderChip.text()).toContain('btw-2')
+
+    // 收尾放行权威拉取：整表覆写吃掉一次性占位（data-source-registry #44 语义）
+    resolveRelist(btwLineGroups({ id: 'a-1' }))
+    await settle(wrapper)
+    expect(wrapper.find('[data-testid="btw-thread-chip"][data-session-id="new-1"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="btw-thread-chip"][data-session-id="a-1"]').exists()).toBe(true)
   })
 })
 })

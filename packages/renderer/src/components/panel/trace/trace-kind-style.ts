@@ -39,3 +39,13 @@ export const BLOCK_BADGE_CLASS: Record<TraceContentBlock['kind'], string> = {
 export function blockBadgeLabel(block: TraceContentBlock): string {
   return block.kind === 'unknown' ? block.type : block.kind
 }
+
+/** inspector 单 block phead 类型徽标（drawer-restyle G13/F26）：thinking reasoning 软底 /
+ * text 中性 / toolCall warn 软底（与主窗口块列表分色有意区分，列表样式不受影响）。 */
+export const INSPECTOR_BLOCK_BADGE_CLASS: Record<TraceContentBlock['kind'], string> = {
+  thinking: 'bg-reasoning-soft text-reasoning',
+  text: 'bg-surface-2 text-neutral-mid',
+  toolCall: 'bg-warn-soft text-warn',
+  image: 'text-neutral-dim shadow-[inset_0_0_0_1px_var(--hairline)]',
+  unknown: 'text-neutral-dim shadow-[inset_0_0_0_1px_var(--hairline)]',
+}

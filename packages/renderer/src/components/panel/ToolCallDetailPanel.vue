@@ -73,14 +73,14 @@
 
     <!-- 正文：整面板滚动 -->
     <div class="min-h-0 flex-1 select-text overflow-y-auto px-3.5 pb-5 pt-3" data-testid="tool-call-detail-body-scroll">
-      <!-- 身份条：图标 + 工具名 + 状态点 + 右侧统计（±统计降中性 §5.6；完成态无状态词，异常优先） -->
+      <!-- 身份条：图标（16px）+ 工具名（14px 600）+ 状态点（7px）+ 右侧统计（±统计降中性 §5.6；完成态无状态词，异常优先） -->
       <div class="flex min-w-0 items-center gap-2" data-testid="tool-call-detail-meta">
         <component
           :is="headerIcon"
-          :class="BLOCK_ICON_CLASS"
+          class="size-[16px] shrink-0 text-neutral-dim [stroke-width:1.6]"
           aria-hidden="true"
         />
-        <span class="shrink-0 text-[length:var(--text-sm)] [font-weight:var(--fw-mid)] text-neutral-fg">{{ tool.toolName }}</span>
+        <span class="shrink-0 text-[length:var(--text-base)] [font-weight:var(--fw-mid)] text-neutral-fg">{{ tool.toolName }}</span>
         <span
           class="size-[7px] shrink-0 rounded-full"
           :class="isFailed ? 'bg-danger' : isRunning ? 'animate-[pulse-dot_1.8s_ease-in-out_infinite] bg-accent' : 'bg-success opacity-90'"
@@ -154,7 +154,7 @@
         <pre class="m-0 min-w-0 whitespace-pre-wrap break-all font-mono">{{ tool.error }}</pre>
       </div>
 
-      <!-- 结果块：bg-input 凹槽无 border，全展开 -->
+      <!-- 结果块：bg-input 凹槽 + hairline 边框圆角（文本 / diff 同形，G14/F27），全展开 -->
       <section v-if="body" class="mt-3">
         <div class="mb-1.5 flex items-center gap-2 text-[length:var(--text-2xs)] [font-weight:var(--fw-mid)] text-neutral-dim">
           <span>{{ body.label }}</span>
@@ -180,7 +180,7 @@
             >{{ t(mode === 'rendered' ? 'panel.message.aggDetailRendered' : 'panel.message.aggDetailSource') }}</Button>
           </div>
         </div>
-        <div class="overflow-hidden rounded-[var(--radius-sm)] bg-bg-input" data-testid="tool-call-detail-body">
+        <div class="overflow-hidden rounded-[var(--radius-sm)] border border-hairline bg-bg-input" data-testid="tool-call-detail-body">
           <GuiComponentRenderer v-if="guiComponent" :component="guiComponent" />
           <ToolDetailRenderer v-else-if="richRenderer" :tool="tool" :session-id="sessionId" />
           <MarkdownRenderer
@@ -241,7 +241,6 @@ import { extractGui } from '@zhushanwen/extension-protocol'
 import type { ToolCall } from '@taiji/shared'
 import { setToolCallView, useToolCallSelection } from '@taiji/core/domain/drawer'
 import {
-  BLOCK_ICON_CLASS,
   BLOCK_ICON_LUCIDE,
   ChatViewDepsKey,
   MarkdownRenderer,

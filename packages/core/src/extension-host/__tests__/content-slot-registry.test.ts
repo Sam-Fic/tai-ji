@@ -72,12 +72,12 @@ afterEach(() => {
 
 // ── 内置投影对账（观察者形态：单一事实源，投影失真即红）───────────────────
 
-describe('内置投影与 domain 静态表逐条对账（§6.1 内置 9 项 / 4 kind 的权威源）', () => {
-  it('builtinDrawerSlots(RIGHT_DRAWER_REGISTRY)：9 条、id=ui.<content>、renderer host 组件命中白名单、labelKey 直通', () => {
+describe('内置投影与 domain 静态表逐条对账（§6.1 内置 8 项 / 4 kind 的权威源）', () => {
+  it('builtinDrawerSlots(RIGHT_DRAWER_REGISTRY)：8 条、id=ui.<content>、renderer host 组件命中白名单、labelKey 直通', () => {
     const slots = builtinDrawerSlots(RIGHT_DRAWER_REGISTRY)
-    expect(slots).toHaveLength(9)
+    expect(slots).toHaveLength(8)
     expect(slots.map((s) => s.id)).toEqual([
-      'ui.git', 'ui.doc', 'ui.detail', 'ui.subagent', 'ui.bashTask', 'ui.plan', 'ui.btw', 'ui.trace', 'ui.toolCall',
+      'ui.git', 'ui.files', 'ui.subagent', 'ui.bashTask', 'ui.plan', 'ui.btw', 'ui.trace', 'ui.toolCall',
     ])
     for (const slot of slots) {
       expect(slot.pluginId).toBe(HOST_PLUGIN_ID)
@@ -85,7 +85,7 @@ describe('内置投影与 domain 静态表逐条对账（§6.1 内置 9 项 / 4 
       expect(slot.scope).toBe('session')
       expect(slot.renderer).toEqual({
         kind: 'host',
-        component: expect.stringMatching(/^(GitPanel|CommandDocPanel|DetailPane|SubagentTab|BackgroundTaskDetailPanel|PlanDocsPanel|BtwPanel|TraceInspector|ToolCallDetailPanel)$/),
+        component: expect.stringMatching(/^(GitPanel|FilesPanel|SubagentTab|BackgroundTaskDetailPanel|PlanDocsPanel|BtwPanel|TraceInspector|ToolCallDetailPanel)$/),
       })
       expect((HOST_COMPONENT_WHITELIST as readonly string[]).includes((slot.renderer as { component: string }).component)).toBe(true)
       expect(slot.labelKey).toBeTruthy()
@@ -193,10 +193,10 @@ describe('宿主组件白名单（§6.1 硬约束 3：插件只能命中不能�
     expect(views[0].renderer).toEqual({ kind: 'host', component: 'GitPanel' })
   })
 
-  it('白名单初始成员 = 三类重可视化宿主组件 + 右抽屉内置 tab 组件（12 员，§6.5 + 既有内置 tab）', () => {
+  it('白名单初始成员 = 三类重可视化宿主组件 + 右抽屉内置 tab 组件（13 员，§6.5 + 既有内置 tab）', () => {
     expect([...HOST_COMPONENT_WHITELIST]).toEqual([
       'MessageStream', 'WorkflowVizCanvas', 'WorkflowVizGantt',
-      'GitPanel', 'CommandDocPanel', 'DetailPane', 'SubagentTab',
+      'GitPanel', 'FilesPanel', 'CommandDocPanel', 'DetailPane', 'SubagentTab',
       'BackgroundTaskDetailPanel', 'PlanDocsPanel', 'BtwPanel', 'TraceInspector', 'ToolCallDetailPanel',
     ])
   })
@@ -225,19 +225,19 @@ describe('文案与排序输入校验（§6.9：P12 外部插件声明是不可�
       pluginDeclaration({ order: 2147483648 }),
     ])
     const views = registry.deriveDrawerTabs()
-    expect(views).toHaveLength(10)
-    expect(views[9].id).toBe('acme-ext.panel')
+    expect(views).toHaveLength(9)
+    expect(views[8].id).toBe('acme-ext.panel')
   })
 })
 
 // ── 四份派生视图（§6.1 四容器表：内置 ∪ 声明、§6.16 排序、scope 归属）────────
 
-describe('右抽屉派生视图（内置 9 项 ∪ 声明项）', () => {
-  it('内置 9 项投影：id/labelKey/空态键/host renderer 逐条对账（用户可见 L1 标签锚）', () => {
+describe('右抽屉派生视图（内置 8 项 ∪ 声明项）', () => {
+  it('内置 8 项投影：id/labelKey/空态键/host renderer 逐条对账（用户可见 L1 标签锚）', () => {
     const registry = makeRegistry()
     registry.registerBuiltin(builtinDrawerSlots(RIGHT_DRAWER_REGISTRY))
     const views = registry.deriveDrawerTabs()
-    expect(views).toHaveLength(9)
+    expect(views).toHaveLength(8)
     expect(views.map((v) => v.id)).toEqual(RIGHT_DRAWER_REGISTRY.map((e) => `ui.${e.content}`))
     expect(views.map((v) => v.labelKey)).toEqual(RIGHT_DRAWER_REGISTRY.map((e) => e.labelKey))
     expect(views.map((v) => v.emptyTextKey)).toEqual(RIGHT_DRAWER_REGISTRY.map((e) => e.emptyTextKey))
@@ -250,24 +250,24 @@ describe('右抽屉派生视图（内置 9 项 ∪ 声明项）', () => {
     registry.registerBuiltin(builtinDrawerSlots(RIGHT_DRAWER_REGISTRY))
     registry.loadExternal('acme-ext', [pluginDeclaration()])
     const views = registry.deriveDrawerTabs()
-    expect(views).toHaveLength(10)
-    expect(views[9].id).toBe('acme-ext.panel')
-    expect(views[9].source).toBe('plugin')
-    expect(views[9].label).toBe('Acme 面板')
-    expect(views[9].labelKey).toBeUndefined()
+    expect(views).toHaveLength(9)
+    expect(views[8].id).toBe('acme-ext.panel')
+    expect(views[8].source).toBe('plugin')
+    expect(views[8].label).toBe('Acme 面板')
+    expect(views[8].labelKey).toBeUndefined()
   })
 
-  it('§6.16 排序：声明 order 插入对应位（10 = 第 2 位）；同值按 pluginId 字典序决胜', () => {
+  it('§6.16 排序：声明 order 插入对应位（9 = 第 2 位）；同值按 pluginId 字典序决胜', () => {
     const registry = makeRegistry()
     registry.registerBuiltin(builtinDrawerSlots(RIGHT_DRAWER_REGISTRY))
-    // 内置 order = 下标×10：git=0 / doc=10 / detail=20……order:10 与 ui.doc 同值，
+    // 内置 order = 下标×10：git=0 / files=10 / subagent=20……order:10 与 ui.files 同值，
     // pluginId 'acme-ext' < 'taiji-host' 字典序 → 插件项排前（§6.16③）
     registry.loadExternal('acme-ext', [pluginDeclaration({ order: 10 })])
     const views = registry.deriveDrawerTabs()
-    expect(views.map((v) => v.id).slice(0, 3)).toEqual(['ui.git', 'acme-ext.panel', 'ui.doc'])
-    // 内置序保持稳定（其余 7 项相对序不变）
+    expect(views.map((v) => v.id).slice(0, 3)).toEqual(['ui.git', 'acme-ext.panel', 'ui.files'])
+    // 内置序保持稳定（其余 6 项相对序不变）
     expect(views.map((v) => v.id).slice(3)).toEqual([
-      'ui.detail', 'ui.subagent', 'ui.bashTask', 'ui.plan', 'ui.btw', 'ui.trace', 'ui.toolCall',
+      'ui.subagent', 'ui.bashTask', 'ui.plan', 'ui.btw', 'ui.trace', 'ui.toolCall',
     ])
   })
 
@@ -365,16 +365,16 @@ describe('clearForPlugin 归属清理与响应式快照（§7.2）', () => {
     const registry = makeRegistry()
     registry.registerBuiltin(builtinDrawerSlots(RIGHT_DRAWER_REGISTRY))
     registry.loadExternal('acme-ext', [pluginDeclaration()])
-    expect(registry.deriveDrawerTabs()).toHaveLength(10)
-    registry.clearForPlugin('acme-ext')
     expect(registry.deriveDrawerTabs()).toHaveLength(9)
+    registry.clearForPlugin('acme-ext')
+    expect(registry.deriveDrawerTabs()).toHaveLength(8)
     expect(registry.findById('acme-ext.panel')).toHaveLength(0)
     // 幂等：再清一次 no-op
     registry.clearForPlugin('acme-ext')
-    expect(registry.deriveDrawerTabs()).toHaveLength(9)
+    expect(registry.deriveDrawerTabs()).toHaveLength(8)
     // 内置保留值不可清
     registry.clearForPlugin(HOST_PLUGIN_ID)
-    expect(registry.deriveDrawerTabs()).toHaveLength(9)
+    expect(registry.deriveDrawerTabs()).toHaveLength(8)
   })
 
   it('快照整表替换：registerBuiltin/loadExternal/clearForPlugin 各刷新一次（shallowRef 触发）', () => {
@@ -386,11 +386,11 @@ describe('clearForPlugin 归属清理与响应式快照（§7.2）', () => {
     expect(registry.snapshot.value).toHaveLength(0)
 
     registry.registerBuiltin(builtinDrawerSlots(RIGHT_DRAWER_REGISTRY))
-    expect(registry.snapshot.value).toHaveLength(9)
+    expect(registry.snapshot.value).toHaveLength(8)
     registry.loadExternal('acme-ext', [pluginDeclaration()])
-    expect(registry.snapshot.value).toHaveLength(10)
-    registry.clearForPlugin('acme-ext')
     expect(registry.snapshot.value).toHaveLength(9)
+    registry.clearForPlugin('acme-ext')
+    expect(registry.snapshot.value).toHaveLength(8)
     expect(triggers).toBe(3)
   })
 

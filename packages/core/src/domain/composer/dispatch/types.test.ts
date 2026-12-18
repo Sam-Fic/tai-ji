@@ -95,7 +95,7 @@ describe("fork-mode", () => {
       const consumed = await api.handleForkSend('分支问题')
       expect(consumed).toBe(true)
       expect(deps.forkSessionAsk).toHaveBeenCalledWith('src-1', 'msg-9', '分支问题', expect.anything())
-      expect(deps.setSending).toHaveBeenCalledWith(true)
+      expect(deps.setSending).toHaveBeenCalledWith('s1', true)
       expect(deps.clearInput).toHaveBeenCalledTimes(1)
       expect(api.forkMode.value).toBe(false)
     })
@@ -120,7 +120,7 @@ describe("fork-mode", () => {
       api.enterForkMode('src-1', 'msg-9')
 
       expect(await api.handleForkSend('文本')).toBe(true)
-      expect(deps.restoreInput).toHaveBeenCalledWith('文本')
+      expect(deps.restoreInput).toHaveBeenCalledWith('文本', 's1')
       expect(deps.toastError).toHaveBeenCalledWith('panel.panel.sendFailed')
       expect(deps.exitStagingMode).toHaveBeenCalled()
     })
@@ -369,8 +369,8 @@ describe("handoff-mode", () => {
       expect(consumed).toBe(true)
       expect(deps.clearInput).toHaveBeenCalledTimes(1)
       // setSending 先 true 后 false
-      expect(deps.setSending).toHaveBeenNthCalledWith(1, true)
-      expect(deps.setSending).toHaveBeenNthCalledWith(2, false)
+      expect(deps.setSending).toHaveBeenNthCalledWith(1, 's1', true)
+      expect(deps.setSending).toHaveBeenNthCalledWith(2, 's1', false)
       expect(deps.setSending).toHaveBeenCalledTimes(2)
       // reply 透传 = trim 后的非空文本
       expect(deps.handoff).toHaveBeenCalledWith('src-1', 'hello world', {})
@@ -417,12 +417,12 @@ describe("handoff-mode", () => {
 
       expect(consumed).toBe(true)
       // 失败 → 恢复草稿（原 text）
-      expect(deps.restoreInput).toHaveBeenCalledWith('my draft')
+      expect(deps.restoreInput).toHaveBeenCalledWith('my draft', 's1')
       // toast 上报：t mock 对 handoffFailed 做 error 插值 → '交接失败：boom'
       expect(deps.toastError).toHaveBeenCalledTimes(1)
       expect(deps.toastError).toHaveBeenCalledWith('交接失败：boom')
       // setSending 仍复位 false
-      expect(deps.setSending).toHaveBeenLastCalledWith(false)
+      expect(deps.setSending).toHaveBeenLastCalledWith('s1', false)
       // 失败也退出 handoff
       expect(api.handoffMode.value).toBe(false)
     })
@@ -445,7 +445,7 @@ describe("handoff-mode", () => {
       await api.handleHandoffSend('draft')
 
       expect(deps.clearInput).toHaveBeenCalledTimes(1)
-      expect(deps.setSending).toHaveBeenCalledWith(true)
+      expect(deps.setSending).toHaveBeenCalledWith('s1', true)
     })
   })
 
@@ -727,9 +727,9 @@ describe("staging-mode", () => {
     return {
       log,
       inputRef,
-      setSending: vi.fn((v: boolean) => log.push(`setSending:${v}`)),
+      setSending: vi.fn((_sessionId: string | null, v: boolean) => log.push(`setSending:${v}`)),
       clearInput: vi.fn(() => log.push('clearInput')),
-      restoreInput: vi.fn(() => log.push('restoreInput')),
+      restoreInput: vi.fn((_text: string, _sessionId: string | null) => log.push('restoreInput')),
       enterStagingMode: vi.fn(() => log.push('enterStagingMode')),
       exitStagingMode: vi.fn(() => log.push('exitStagingMode')),
       getStagingConfig: vi.fn((): StagingConfig => {
@@ -975,7 +975,7 @@ describe("staging-mode", () => {
         'setSending:false',
         'exitStagingMode',
       ])
-      expect(deps.restoreInput).toHaveBeenCalledWith('my draft')
+      expect(deps.restoreInput).toHaveBeenCalledWith('my draft', 's1')
       expect(deps.toastError).toHaveBeenCalledWith('panel.panel.sendFailed')
       expect(deps.t).toHaveBeenCalledWith('panel.panel.sendFailed', { error: 'boom' })
       expect(instance.mode.value).toBe(false)
@@ -1119,7 +1119,7 @@ describe("staging-mode", () => {
 
       expect(await instance.handleSend('  my draft  ')).toBe(true)
 
-      expect(deps.restoreInput).toHaveBeenCalledWith('  my draft  ')
+      expect(deps.restoreInput).toHaveBeenCalledWith('  my draft  ', 's1')
       expect(deps.toastError).toHaveBeenCalledWith('交接失败：boom')
       expect(deps.t).toHaveBeenCalledWith('panel.message.handoffFailed', { error: 'boom' })
       expect(instance.mode.value).toBe(false)

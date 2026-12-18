@@ -37,7 +37,7 @@ import { computed, getCurrentScope, onScopeDispose, watch, watchEffect, type Ref
 import { useFileTreeStore, type DetailTabState, type DetailViewMode } from '@/stores/fileTree'
 import { useSessionStore } from '@/stores/session'
 import { useSideDrawer } from '@/composables/features/drawer/useSideDrawer'
-import { closeDrawerIfTabsEmpty } from '@taiji/core/domain/drawer'
+import { detailFileOpenTick } from '@taiji/core/domain/drawer'
 import { createInflightDedup } from '@taiji/core/foundation/create-inflight-dedup'
 import { sanitizeLogValue } from '@taiji/shared'
 import { registerSessionCleanup } from '@/composables/useSessionScopedState'
@@ -350,15 +350,16 @@ export function useDetailPane(sessionId: Ref<string | null>) {
 
   /**
    * 强制 diff 收敛（forceDiff 注入的模式修正，事件序无关）：
-   * 实例尚未展示内容（非 status='content'）即固定在 diff 模式——在途的非 diff 加载作废重新拉取
-   * （token 自增即丢弃旧响应）。同 tick 双通道注入（ui 链接点击 = selectFile +
-   * openDrawer({filePath})）不依赖两个监听器的 flush 先后：无论拉起先于还是后于强制注入，
-   * 最终恒收敛为 diff 内容；已展示内容的实例走 §6.3「已开仅激活」，不改模式。
+   * - 未拉起（idle）：加载拉起时按 forceDiff 定模式；
+   * - 已在 diff：仅激活语义；
+   * - 已展示 preview / 在途 preview：切到 diff 并重新拉取（forceDiff 是打开方显式要求
+   *   差异视图——Git 行重复点击同一已打开文件、消息链接再次打开等场景必须落到差异模式；
+   *   token 自增丢弃旧响应，事件序无关）。
    */
   function ensureDiffMode(sid: string, path: string): void {
     const tab = store.getDetailTab(sid, path)
     if (!tab || tab.status === 'idle') return // 未拉起：加载拉起时按 forceDiff 定模式
-    if (tab.status === 'content' || tab.viewMode === 'diff') return // 已展示内容/已是 diff：仅激活语义
+    if (tab.viewMode === 'diff') return // 已是 diff：仅激活语义
     store.updateDetailTab(sid, path, {
       forceDiff: true,
       viewMode: 'diff',
@@ -475,7 +476,11 @@ export function useDetailPane(sessionId: Ref<string | null>) {
     store.activateDetailTab(sid, path)
   }
 
-  /** 关闭 tab（激活者关闭时激活右邻/左邻；关闭选中文件同步清选中态防复活） */
+  /**
+   * 关闭 tab（激活者关闭时激活右邻/左邻；关闭选中文件同步清选中态防复活）。
+   * 全关后保留抽屉并进入空态「未打开文件 / 在 Git 面板点击文件，或从对话里的链接打开预览」
+   * （drawer-restyle F14/T3；空态由 FilesPanel/DetailPane 的 detail-empty 承接）。
+   */
   function closeTab(path: string): void {
     const sid = sessionId.value
     if (!sid) return
@@ -484,8 +489,6 @@ export function useDetailPane(sessionId: Ref<string | null>) {
     // 加载的 stale 判据随即成立——迟到回写本就被 updateDetailTab 的分区/tab 缺席 no-op
     // 检查拦住，双防线语义一致。
     loadTokens.delete(loadKey(sid, path))
-    // 关空收敛：最后一个二级 tab 关闭即关整个抽屉（规则单一落点见 core closeDrawerIfTabsEmpty）
-    closeDrawerIfTabsEmpty(store.getDetailTabs(sid).length === 0)
   }
 
   /**
@@ -517,9 +520,11 @@ export function useDetailPane(sessionId: Ref<string | null>) {
    * 本 watch 与下方加载 watchEffect 的 flush 先后——ensureDiffMode 是收敛式（事件序无关）。
    */
   const { detailFilePath } = useSideDrawer()
+  // 双键监听：detailFilePath（路径值）+ detailFileOpenTick（每次打开意图自增）——同文件路径
+  // 再次打开（Git 行重复点击等）时值可能不变，仅靠值 watch 不触发打开/forceDiff 收敛。
   watch(
-    detailFilePath,
-    (path) => {
+    [detailFilePath, detailFileOpenTick],
+    ([path]) => {
       const sid = sessionId.value
       if (!sid || !path) return
       // 位置分流：cwd 内保持 forceDiff（变更集/消息链接入口来源即 git 改动，绕过

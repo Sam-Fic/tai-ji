@@ -7,7 +7,8 @@
   "scope": {
     "renderer": [
       "packages/renderer/src/components/panel/tray/**",
-      "packages/renderer/src/lib/background-task-bucket.ts"
+      "packages/renderer/src/lib/background-task-bucket.ts",
+      "packages/renderer/src/lib/background-task-output.ts"
     ]
   },
   "tests": [

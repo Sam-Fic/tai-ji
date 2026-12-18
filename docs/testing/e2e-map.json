@@ -8459,6 +8459,72 @@
       "owner": "packages/core",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "R2 态：真机段执行归验收窗口空载串行，PR/merge/CI 门禁不跑（AGENTS.md e2e 执行准则）。serial=真 的理由 = 真机段独占（faux 计时断言对 CPU 争用敏感，切回动作须赶在工具执行结束前完成）；两条真机探针实例隔离（harness runId = tp-<时间戳>，数据目录 ~/.taiji-dev/tp-<时间戳>，端口组被占换名重试），串内 && 顺序执行不并发。tool-duration-live.mjs 已存在（B5 资产交付，早稿 note「仍待登记」作废）。同批顺手改写 E2E-RECORD-06：read-max-concurrent.test.ts 在 merge 0f8dd12fb 被误删的存量登记漂移修复（资产按磁盘对齐 concurrency-pool.test.ts，note 留痕），登记备查（design.md E17）。选独立 rule 而非并入 E2E-ACCEPT-01：时间语义探针族有自己的 run 与 owner（packages/core，过程卡族 owner 为 packages/ui）。"
+    },
+    {
+      "id": "E2E-DRAWER-01",
+      "summary": "右侧抽屉重构（drawer-restyle）：一级 tab 合并 9→8（files）、二级 tab 统一范式、Git/文件/子代理/Trace/工具调用/后台命令/计划/旁路面板与 Composer 对齐；静态探针 + 真机 e2e",
+      "scope": [
+        "scripts/drawer-restyle/**",
+        "e2e/right-drawer-restyle-real.spec.ts",
+        "e2e/fixtures/launch-app-real.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-contract.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-tokens.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-a11y-static.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-itab.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-shell-unchanged.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-git-static.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-files-structure.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-subagent-trace.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-task-panels.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/drawer-restyle/probe-composer-static.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "e2e/right-drawer-restyle-real.spec.ts"
+        },
+        {
+          "kind": "harness",
+          "ref": "e2e/fixtures/launch-app-real.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "node scripts/drawer-restyle/probe-contract.mjs",
+      "owner": "scripts/drawer-restyle",
+      "authority": "docs/DESIGN.md",
+      "note": "B1 契约探针；其余 B 探针与 T1-T6 真机 spec 随各枝补齐并登记 assets。 T1–T6 真机 spec（e2e/right-drawer-restyle-real.spec.ts，6 用例逐条对齐验收；真实 Electron+runtime+pi+faux；串行共用 drawer-real-app 资源键）已登记 assets，run 保持 B1 探针（B1 为验收登记形态，真机按 acceptance T1–T6 grep 逐条跑）。"
     }
   ]
 }

@@ -16,6 +16,7 @@
 // 留痕臂 / ui 通知通道缺席兜底臂 / 畸形 JSON 与缺 provider 分流 delegate。引擎边界经
 // 装配槽注入 fake；ModelConfigService 经 setModelConfigService 注入。
 //
+// ── 域 B4（commands-subagent-model）：/subagent-model 单注册点两域分流（原独立文件并入，见文件尾节）──
 // ── 域 B3（lifecycle-shutdown-sweep）：workflow2 生命周期挂点分支 ──
 // session_start：startupSweep 四态（目录缺失 / 不可读 / 收编 running / 单文件损坏跳过）
 // + reload 跳过 + 目录不可解析 markUnhealthy + Service 装配失败降级；session_shutdown：
@@ -49,11 +50,12 @@ vi.mock("../../interface/tui/views/WorkflowsView.ts", () => ({
 
 import { _resetWorkflow2AssemblyForTest, processSlot } from "../assembly-slot.ts";
 import { registerWorkflow2Commands } from "../commands.ts";
-import { setupWorkflow2Lifecycle } from "../lifecycle.ts";
 import { assembleWorkflow2, bindRootSessionId, bindWorkflow2Factory } from "../engine-assembly.ts";
+import { setupWorkflow2Lifecycle } from "../lifecycle.ts";
 
 // ── 域间隔离 sid（同 worker 各域独立 sid；数据面互不触碰）──
 const WF_SID = "04d59cc2-af1f-4a8b-b2d4-88f3e1b5c022";
+const SMD_SID = "03a1c2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b";
 const MS_SID = "05e60dd3-b02a-4b9c-a3e5-9904f2c6d133";
 const LC_SID = "07a82ff5-d24c-4dbe-bc07-bb26b4e8f355";
 const LC_OTHER_SID = "07a82ff5-d24c-4dbe-bc07-bb26b4e8f356";

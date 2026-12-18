@@ -1022,7 +1022,12 @@ export interface IGitService {
   getFileDiff(sessionId: string, path: string): Promise<{ patch: string; binary: boolean }>
   stage(sessionId: string, filePaths?: string[]): Promise<void>
   unstage(sessionId: string, filePaths?: string[]): Promise<void>
-  commit(sessionId: string, message?: string): Promise<void>
+  /**
+   * 提交（git commit -m）。成功返回 commit 后 HEAD 短 hash（前 7 位，产生处直传，
+   * 供 git.commit 回执携带）；rev-parse 读取失败返回 null（回执不带 headHash，
+   * 前端 toast 降级无 hash 文案——commit 本身已成功，hash 读取失败不反转结果）。
+   */
+  commit(sessionId: string, message?: string): Promise<string | null>
   checkout(sessionId: string, name: string): Promise<void>
   checkoutByCwd(cwd: string, name: string): Promise<void>
   createBranch(sessionId: string, name: string): Promise<void>

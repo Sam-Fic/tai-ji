@@ -14,7 +14,7 @@
  *
  * 布局容器由消费方决定（PopoverContent / 内联折叠区），本组件只渲染列表体自身。
  */
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Check } from '@lucide/vue'
 import { splitCompositeModelId, type ProviderId } from '@taiji/shared'
@@ -81,6 +81,11 @@ const props = withDefaults(defineProps<{
    * 默认关闭——不传时行为与改动前逐字节一致（其他三个模型选择面不受影响）。
    */
   hoverSelect?: boolean
+  /**
+   * 身份键（sessionId / 子代理虚拟 id）：变化时重置键盘焦点行（activeKey）。
+   * 弹层不随身份切换卸载时（消费方组件实例复用），旧身份的键盘高亮不得遗留到新身份。
+   */
+  identityKey?: string
 }>(), {
   modelValue: '',
   modelValueProviderId: undefined,
@@ -88,6 +93,7 @@ const props = withDefaults(defineProps<{
   hasCandidates: undefined,
   itemTestIdPrefix: 'model-picker-item',
   hoverSelect: false,
+  identityKey: undefined,
 })
 
 /** 行事件单 payload（id + 所属组 providerId——provider 归属单点随组上行；组无 providerId 时缺省） */
@@ -123,6 +129,96 @@ const filteredGroups = computed<ModelPickerGroup[]>(() => {
     .filter((g) => g.models.length > 0)
 })
 
+/**
+ * 键盘导航态（spec §4.5 / G16）：ArrowUp/Down 移动行高亮、Home/End 首尾、Enter 选当前
+ * 高亮项（无高亮时选首项，搜索框内直接 Enter 选第一项）；Esc 由上层 Popover 关闭。
+ * activeKey 仅表示键盘焦点行，不等同于「已选中」（选中仍 = 行尾 Check 显隐）。
+ */
+interface FlatModelRow {
+  key: string
+  model: ModelPickerModel
+  group: ModelPickerGroup
+}
+
+const flatModels = computed<FlatModelRow[]>(() => {
+  const out: FlatModelRow[] = []
+  for (const group of filteredGroups.value) {
+    for (const model of group.models) {
+      out.push({ key: `${model.id}\u0000${group.providerId ?? group.provider}`, model, group })
+    }
+  }
+  return out
+})
+
+const activeKey = ref<string | null>(null)
+
+watch(query, () => {
+  activeKey.value = null
+})
+
+watch(() => props.identityKey, () => {
+  activeKey.value = null
+})
+
+function rowKey(model: ModelPickerModel, group: ModelPickerGroup): string {
+  return `${model.id}\u0000${group.providerId ?? group.provider}`
+}
+
+function isRowActive(model: ModelPickerModel, group: ModelPickerGroup): boolean {
+  return activeKey.value !== null && activeKey.value === rowKey(model, group)
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  const list = flatModels.value
+  if (list.length === 0) return
+  const currentIndex = activeKey.value === null ? -1 : list.findIndex((row) => row.key === activeKey.value)
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    stepActive(list, currentIndex, +1)
+    return
+  }
+  if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    stepActive(list, currentIndex, -1)
+    return
+  }
+  if (event.key === 'Home') {
+    event.preventDefault()
+    edgeActive(list, 'first')
+    return
+  }
+  if (event.key === 'End') {
+    event.preventDefault()
+    edgeActive(list, 'last')
+    return
+  }
+  if (event.key === 'Enter') {
+    confirmActive(list, currentIndex, event)
+  }
+}
+
+/** 逐行移动高亮（ArrowDown/Up）：未激活时向下落到首行 / 向上落到末行，越界钳位。 */
+function stepActive(list: FlatModelRow[], currentIndex: number, delta: -1 | 1): void {
+  const nextIndex = currentIndex < 0
+    ? (delta === 1 ? 0 : list.length - 1)
+    : Math.min(Math.max(currentIndex + delta, 0), list.length - 1)
+  activeKey.value = list[nextIndex]?.key ?? null
+}
+
+/** 跳首尾行（Home/End）。 */
+function edgeActive(list: FlatModelRow[], edge: 'first' | 'last'): void {
+  const row = edge === 'first' ? list[0] : list[list.length - 1]
+  activeKey.value = row?.key ?? null
+}
+
+/** Enter 确认：未激活时确认首行（无目标行时不消费事件，与拆分前语义一致）。 */
+function confirmActive(list: FlatModelRow[], currentIndex: number, event: KeyboardEvent): void {
+  const target = currentIndex >= 0 ? list[currentIndex] : list[0]
+  if (!target) return
+  event.preventDefault()
+  onPick(target.model, target.group)
+}
+
 /** 行选中判定：传了 modelValueProviderId 时 id + 组归属双匹配（同 short-id 多
  *  provider 不双行同亮），否则按裸 id（现状语义）。 */
 function isRowSelected(model: ModelPickerModel, group: ModelPickerGroup): boolean {
@@ -156,7 +252,7 @@ function onRowEnter(model: ModelPickerModel, group: ModelPickerGroup): void {
 </script>
 
 <template>
-  <div class="flex flex-col" data-testid="model-picker-panel">
+  <div class="flex flex-col" data-testid="model-picker-panel" @keydown="onKeydown">
     <!-- 搜索（real 功能面：demo 模型弹层无搜索框；输入槽形态对齐 demo .tsearch——
          card-inset 凹陷底 + r-xs 圆角 + 8px 水平内边距 + fs-md 字号，M4c） -->
     <div class="border-b border-hairline p-1">
@@ -194,8 +290,10 @@ function onRowEnter(model: ModelPickerModel, group: ModelPickerGroup): void {
           variant="ghost"
           :data-testid="`${itemTestIdPrefix}-${model.id}`"
           class="flex min-h-[28px] w-full items-center gap-2 rounded-sm px-2 py-[5px] font-normal text-[length:var(--text-xs)] text-neutral-mid hover:bg-surface-hover hover:text-neutral-fg"
+          :class="isRowActive(model, group) ? 'bg-surface-hover text-neutral-fg' : ''"
           @click="onPick(model, group)"
           @pointerenter="onRowEnter(model, group)"
+          :data-active="isRowActive(model, group) ? 'true' : undefined"
         >
           <!-- 行名不截断（demo .pop-item white-space:nowrap，弹层宽随最长行增长；Button 基类自带 nowrap） -->
           <span class="flex-1 text-left">{{ model.name ?? model.id }}</span>

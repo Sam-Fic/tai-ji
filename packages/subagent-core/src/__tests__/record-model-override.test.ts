@@ -12,11 +12,14 @@ import { describe, expect, it } from "vitest";
 // [round5-g 合并产物] 吸收同被测值域（record-model.ts）姊妹件：
 // - subagent-model-source-parity.test.ts（SubagentModelSource 双侧值域对拍，原
 //   src/execution/__tests__/ 下）。
+// [dmg-r3-1] 吸收停因词表闭合对拍（record-types.ts STOP_REASONS 值域姊妹件）：
+// shared SUBAGENT_STOPPED_STOP_REASONS「已停族」+ 可续聊差集 ≡ core 全枚举闭合。
 import type { SubagentSession, ModelOverride } from "../execution/domain/record-model.ts";
 import type { SubagentModelSource as SharedSubagentModelSource } from '@taiji/shared'
-import { SUBAGENT_MODEL_SOURCE_ALL } from '@taiji/shared'
+import { SUBAGENT_MODEL_SOURCE_ALL, SUBAGENT_STOPPED_STOP_REASONS } from '@taiji/shared'
 import type { SubagentModelSource as CoreSubagentModelSource } from "../execution/domain/record-model.ts"
 import { SUBAGENT_MODEL_SOURCES } from "../execution/domain/record-model.ts";
+import { STOP_REASONS } from "../execution/domain/record-types.ts";
 
 /** 最小合法 SubagentSession（必填字段全给；与状态机语义无关的执行内容留空）。 */
 function minimalRecord(): SubagentSession {
@@ -121,5 +124,39 @@ describe('SubagentModelSource 双侧值域对拍（S-9：shared 副本 ↔ core 
     expect(sharedValues.length).toBeGreaterThan(0)
     expect(new Set(coreValues).size).toBe(coreValues.length)
     expect(new Set(sharedValues).size).toBe(sharedValues.length)
+  })
+})
+
+// ══════ 来源: 停因词表闭合对拍（dmg-r3-1）══════
+
+describe('停因词表闭合对拍：SUBAGENT_STOPPED_STOP_REASONS「已停族」∪ 可续聊差集 ≡ STOP_REASONS 全枚举', () => {
+  it('已停族 10 值 + 可续聊差集 6 值与 core 全枚举 16 值闭合（顺序无关）', () => {
+    // 可续聊差集 = 引擎原值 3（stop/error/aborted）+ 迁移期旧值 2（completed/failed）
+    // + 重开事实词 1（reopened）。差集 6 值落字面量（core 侧无单一「可续聊」运行时
+    // 清单可 import）——上游新增停因值而漏同步 shared「已停族」元组时，新值既不在
+    // 已停族也不在本字面量差集内，本断言即红（堵「新值静默落可续聊」漏改）。
+    // shared 侧对齐纪律见 packages/shared/src/subagent.ts SUBAGENT_STOPPED_STOP_REASONS 注释。
+    const resumableDifference = [
+      'stop',
+      'error',
+      'aborted',
+      'completed',
+      'failed',
+      'reopened',
+    ] as const
+
+    expect([...SUBAGENT_STOPPED_STOP_REASONS, ...resumableDifference].sort()).toEqual([
+      ...STOP_REASONS,
+    ].sort())
+  })
+
+  it('已停族与可续聊差集两清单各自无重复且互斥（闭合断言的前置形态前提）', () => {
+    const stoppedValues = [...SUBAGENT_STOPPED_STOP_REASONS]
+    const resumableValues = ['stop', 'error', 'aborted', 'completed', 'failed', 'reopened']
+    expect(stoppedValues.length).toBeGreaterThan(0)
+    expect(new Set(stoppedValues).size).toBe(stoppedValues.length)
+    expect(new Set(resumableValues).size).toBe(resumableValues.length)
+    // 互斥：任一值同时落两族 = 词表归属未裁决，闭合等式即便成立也是双计假绿。
+    expect(stoppedValues.filter((v) => resumableValues.includes(v))).toEqual([])
   })
 })

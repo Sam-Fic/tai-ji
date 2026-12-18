@@ -69,6 +69,7 @@ export default {
     // 文档面板（plan 模式重设计 u1-docs-panel：L2 文档 tab + meta + 正文）
     sourceLabel: '来源',
     revisingBadge: '修订中',
+    copyPath: '复制文档路径',
     // E2：docs 登记的文件不存在（file.read 失败）→ 占位错误态 + agent 可重新产出提示，条目不清
     notFound: '文档不存在或已删除',
     notFoundHint: '该文件可能已被移动或删除。可让 agent 重新产出，或在对话中说明处理方式',
