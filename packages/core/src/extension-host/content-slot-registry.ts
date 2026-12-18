@@ -478,6 +478,16 @@ export class ContentSlotRegistry {
    * 登记内置声明（侧栏/设置页内置项通道；宿主渲染项 pluginId 恒为 taiji-host）。
    * 内置通道是宿主自身声明——校验失败 fail-fast throw（外部声明静默降级，宿主写错必须当场出声）。
    */
+  /**
+   * 内置表键：placement 隔离（内置 id 命名空间 ui.* 全局扁平，但表身份 = 容器位 + id——
+   * 同名内置跨容器是两条目。裸 id 键时后注册容器静默覆盖先注册容器的同名条目：
+   * drawer detail/doc→files 改名后 ui.files 撞侧栏 ui.files，侧栏文件 tab 静默丢失，
+   * 2026-12-18 PR #99 CI 红暴露）。placement 取自 CONTENT_SLOT_PLACEMENTS 词表，无 ':' 字符。
+   */
+  private builtinKey(d: ContentSlotDeclaration): string {
+    return `${d.placement}:${d.id}`
+  }
+
   registerBuiltin(declarations: ContentSlotDeclaration[]): void {
     for (const d of declarations) {
       if (d.pluginId !== HOST_PLUGIN_ID) {
@@ -487,11 +497,12 @@ export class ContentSlotRegistry {
       if (invalid !== null) {
         throw new Error(`[content-slot-registry] builtin 声明 id 非法：${invalid}（id=${d.id}）`)
       }
-      const prev = this.builtin.get(d.id)
-      if (prev === undefined || prev.declaration.placement !== d.placement) {
-        this.builtinPlacementOrder.set(d.id, { placement: d.placement, seq: this.builtinPlacementSeq++ })
+      const key = this.builtinKey(d)
+      const prev = this.builtin.get(key)
+      if (prev === undefined) {
+        this.builtinPlacementOrder.set(key, { placement: d.placement, seq: this.builtinPlacementSeq++ })
       }
-      this.builtin.set(d.id, { declaration: this.clampDeclaration(d) })
+      this.builtin.set(key, { declaration: this.clampDeclaration(d) })
     }
     this.refreshSnapshot()
   }
@@ -607,7 +618,7 @@ export class ContentSlotRegistry {
   private availableByPlacement(placement: ContentSlotPlacement): ContentSlotDeclaration[] {
     const matched = this.snapshotRef.value.filter((d) => d.placement === placement)
     // 内置项按所在位置族的登记序排列（外置项保持 snapshot 序，稳定排序）
-    const seqOf = (d: ContentSlotDeclaration): number => this.builtinPlacementOrder.get(d.id)?.seq ?? Number.MAX_SAFE_INTEGER
+    const seqOf = (d: ContentSlotDeclaration): number => this.builtinPlacementOrder.get(this.builtinKey(d))?.seq ?? Number.MAX_SAFE_INTEGER
     return matched.sort((a, b) => {
       const aBuiltin = a.pluginId === HOST_PLUGIN_ID
       const bBuiltin = b.pluginId === HOST_PLUGIN_ID

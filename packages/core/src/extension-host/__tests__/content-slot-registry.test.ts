@@ -327,6 +327,36 @@ describe('侧栏与设置页派生视图（内置经 registerBuiltin 登记）',
     expect(views.map((v) => v.source)).toEqual(['builtin', 'builtin', 'builtin', 'plugin'])
   })
 
+  it('同名内置跨容器不互相覆盖（placement 隔离：drawer ui.files 不顶掉 sidebar ui.files）', () => {
+    // 回归锚：drawer detail/doc→files 改名后 ui.files 撞侧栏同名内置，裸 id 键静默覆盖
+    // 使侧栏文件 tab 消失（2026-12-18 PR #99 CI 红）。内置表身份 = placement + id。
+    const registry = makeRegistry()
+    registry.registerBuiltin([
+      { id: 'ui.sessions', placement: 'sidebar.tab', label: 'sessions', scope: 'session', pluginId: HOST_PLUGIN_ID, renderer: { kind: 'view', viewId: 'sessions' } },
+      { id: 'ui.files', placement: 'sidebar.tab', label: 'files', scope: 'session', pluginId: HOST_PLUGIN_ID, renderer: { kind: 'view', viewId: 'files' } },
+      { id: 'ui.files', placement: 'drawer.tab', label: 'files-drawer', scope: 'session', pluginId: HOST_PLUGIN_ID, renderer: { kind: 'view', viewId: 'files-drawer' } },
+    ])
+    const sidebar = registry.deriveSidebarTabs().filter((v) => v.source === 'builtin')
+    expect(sidebar.map((v) => v.id)).toEqual(['ui.sessions', 'ui.files'])
+    expect(sidebar[1].renderer).toEqual({ kind: 'view', viewId: 'files' })
+    const drawer = registry.deriveDrawerTabs().filter((v) => v.source === 'builtin')
+    expect(drawer.map((v) => v.id)).toEqual(['ui.files'])
+    expect(drawer[0].renderer).toEqual({ kind: 'view', viewId: 'files-drawer' })
+  })
+
+  it('同容器同 id 重注册：覆盖幂等不翻倍（原有语义保持）', () => {
+    const registry = makeRegistry()
+    registry.registerBuiltin([
+      { id: 'ui.files', placement: 'sidebar.tab', label: 'v1', scope: 'session', pluginId: HOST_PLUGIN_ID, renderer: { kind: 'view', viewId: 'v1' } },
+    ])
+    registry.registerBuiltin([
+      { id: 'ui.files', placement: 'sidebar.tab', label: 'v2', scope: 'session', pluginId: HOST_PLUGIN_ID, renderer: { kind: 'view', viewId: 'v2' } },
+    ])
+    const views = registry.deriveSidebarTabs().filter((v) => v.source === 'builtin')
+    expect(views).toHaveLength(1)
+    expect(views[0].renderer).toEqual({ kind: 'view', viewId: 'v2' })
+  })
+
   it('设置页：group 归属二级结构；无组归 undefined 组（消费端呈现「其他」）', () => {
     const registry = makeRegistry()
     registry.registerBuiltin([
