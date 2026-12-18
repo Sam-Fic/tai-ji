@@ -129,6 +129,17 @@
         :main-session-id="panelStore.focusedSessionId ?? undefined"
       />
 
+      <!-- 已停诊断行（G9/F21）：已停 chatCapable 实例仍挂 composer（停发门在 lane.send，
+           发送被拒 toast 是唯一反馈），停因/轮收条失败诊断随只读行 v-else 分支不可达——
+           composer 带上方补一行紧凑诊断（数据源同源 useSubagentChannel，不新建通路）。 -->
+      <div
+        v-if="composerVisible && channelStopped"
+        class="flex shrink-0 flex-wrap items-center gap-x-1.5 px-3.5 pb-2 text-[length:var(--text-3xs)] text-neutral-mid"
+        data-testid="drawer-subagent-stopped-diagnostics"
+      >
+        <span class="shrink-0 text-neutral-dim">{{ t('panel.sideDrawer.subagentStopped') }}</span>
+        <SubagentChannelDiagnostics :session-id="activeTab" />
+      </div>
       <!-- composer 带（subagent-composer 2026-10-18）：与主面板同一 band 壳
            （COMPOSER_BAND_CLASS 单源）+ 同一 Composer（subagent 通道形态：发送/中止经
            session.subagentAction 分流；模型/来源徽标在 composer 内；不渲染指标/统计行，身份由二级 tab 短名/ title 承载）。无 :key——跨二级 tab
@@ -136,8 +147,9 @@
       <div v-if="composerVisible" :class="COMPOSER_BAND_CLASS" data-fs-scope="chat" data-testid="drawer-subagent-composer-band">
         <Composer :session-id="activeTab" :show-btw="false" subagent />
       </div>
-      <!-- 只读行：不可续聊实例（引擎不支持 / agentcall 快照）不渲染 composer；已停止实例保留
-           composer，发送时由 lane 拒绝并弹 err toast（该子代理已停止） -->
+      <!-- 只读行：无 composer 分支（引擎不支持续聊 chatCapable≠true / agentcall 快照）不渲染
+           composer；已停止但 chatCapable 的实例保留 composer（诊断走上方已停诊断行），
+           发送时由 lane 拒绝并弹 err toast（该子代理已停止） -->
       <SubagentChannelStats v-else :session-id="activeTab" />
     </template>
   </div>
@@ -163,8 +175,9 @@ import MessageStream from './MessageStream.vue'
 import Composer from './Composer.vue'
 import ItabStrip from './shared/ItabStrip.vue'
 import SubagentChannelStats from './SubagentChannelStats.vue'
+import SubagentChannelDiagnostics from './SubagentChannelDiagnostics.vue'
 import { COMPOSER_BAND_CLASS } from './composer-band'
-import { isSubagentComposerEligible } from '@/composables/panel/subagent-composer-lane'
+import { isSubagentComposerEligible, isSubagentStopped } from '@/composables/panel/subagent-composer-lane'
 import { DEFAULT_ENGINE_ID } from '@/constants/engine-icons'
 // u6.1 chat facet 收尾：对话流数据编排（chat store ops 范围消费）下沉 composable，
 // 组件只保留 readers 范围消费
@@ -280,8 +293,11 @@ const outcomeSummaryText = computed<string | null>(() => {
 })
 
 /** composer 可见性（判据单点在 subagent-composer-lane.isSubagentComposerEligible；
- *  已停止实例转只读行） */
+ *  已停止 chatCapable 实例保留 composer——停发门在 lane.send，诊断由上方已停诊断行承接） */
 const composerVisible = computed(() => isSubagentComposerEligible(activeTab.value, currentRecord.value))
+
+/** 已停止判据（G9/F21 停发门同源 judge）：已停 chatCapable 实例在 composer 带上方渲染已停诊断行 */
+const channelStopped = computed(() => isSubagentStopped(currentRecord.value))
 
 /** selectedSubagentId 变化：停旧订阅 + 加载新数据（immediate 覆盖 onMounted 首次加载） */
 watch(

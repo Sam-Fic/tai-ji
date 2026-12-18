@@ -371,12 +371,13 @@ subagent 是第 4 个；`drawerTab` 来源 `:386 useDrawerControl().activeTab`�
 | 流降级提示 | `:90-98` | `chatStore.isSubagentStreamDegraded`（`streamDegraded` `:258-263`） |
 | 错误态 | `:101-118` | `loadError` + outcome 摘要兜底（`:275-280`）+ retry（`:114-116`，`reload` `:328-331`） |
 | **对话流** | `:125-129` | `<MessageStream :session-id="activeTab" :main-session-id="panelStore.focusedSessionId ?? undefined" />` |
-| composer 带 / 只读行 | `:136-141` | composer 带 `:136-138`（`<Composer :session-id="activeTab" :show-btw="false" subagent />` `:137`；子代理 composer 不渲染指标/统计行，`metricsSlot` 恒 `absent`）；只读行 `:141`（`SubagentChannelStats` 仅 readonly 形态，`data-testid="drawer-subagent-readonly"`） |
+| 已停诊断行 | `:132-141` | 已停 chatCapable 实例（`composerVisible && channelStopped`，G9/F21 停发门同源 judge）：已停文案 + 停因词/轮收条失败诊断（复用 `SubagentChannelDiagnostics`，`data-testid="drawer-subagent-stopped-diagnostics"`；停发门在 lane.send） |
+| composer 带 / 只读行 | `:143-153` | composer 带 `:143-149`（`<Composer :session-id="activeTab" :show-btw="false" subagent />` `:148`；子代理 composer 不渲染指标/统计行，`metricsSlot` 恒 `absent`）；只读行 `:153`（`SubagentChannelStats` 仅 readonly 形态，`data-testid="drawer-subagent-readonly"`） |
 
 关键：`:127 :key="activeTab"` 在 `MessageStream` 上（切 tab 重挂对话流）+ `:125` 直接复用主对话流 `MessageStream`，
 文件头 `:4-6` 明写「D3 完整复用原则（硬约束）：直接挂主对话流同一个 MessageStream……
 不重写任何对话流渲染」。标题栏已随 drawer-restyle G9/F18-F21 删除（`:7-9` 头注：不再显示
-agent/slug/引擎徽标，身份由二级 tab 短名/title 承载、模型入口与来源 badge 迁入 Composer subagent 通道，composer 不渲染指标/统计行）；`Composer` 挂载点（`:137`）无 `:key`
+agent/slug/引擎徽标，身份由二级 tab 短名/title 承载、模型入口与来源 badge 迁入 Composer subagent 通道，composer 不渲染指标/统计行）；`Composer` 挂载点（`:148`）无 `:key`
 ——跨二级 tab 复用同一实例，按 `props.sessionId` 切会话身份。
 
 **数据编排（已下沉 composable）**：
@@ -409,11 +410,11 @@ agent/slug/引擎徽标，身份由二级 tab 短名/title 承载、模型入口
 | L3-3 | `RIGHT_DRAWER_REGISTRY` 数组位置 | `drawer/registry.ts:156-165` | tab 顺序 = 数组序 |
 | L3-4 | `ICON_BY_ID` 映射 | `DrawerPanel.vue:181-193` | 新 icon 标识须入表，否则落 `FALLBACK_ICON`（`:196`） |
 | L3-5 | `PanelContainer` 七分支 `v-else-if` | `PanelContainer.vue:146-176` | 每个 tab 一个专属组件，无法注册 |
-| L3-6 | Composer subagent 通道差异化布局（模型 / 来源 / 只读行） | `SubagentTab.vue:136-141`（composer 带 + 只读行）+ `useSubagentChannel.ts` + `ComposerMetricsSlot.vue` + `SubagentChannelStats.vue`（仅只读行 `drawer-subagent-readonly`） | 模型切换/来源 badge 元信息在 composer 通道（`SubagentChannelModel`）；身份由二级 tab 短名/title 承载；子代理 composer 不渲染任何指标/统计行（`metricsSlot` 对 subagent 恒 `absent`，T015 裁决③）；不可续聊实例只读行保留（原标题栏已随 drawer-restyle G9/F18-F21 删除） |
+| L3-6 | Composer subagent 通道差异化布局（模型 / 来源 / 已停诊断 / 只读行） | `SubagentTab.vue:132-153`（已停诊断行 + composer 带 + 只读行）+ `useSubagentChannel.ts` + `ComposerMetricsSlot.vue` + `SubagentChannelStats.vue`（仅只读行 `drawer-subagent-readonly`）+ `SubagentChannelDiagnostics.vue`（只读行与已停诊断行共用） | 模型切换/来源 badge 元信息在 composer 通道（`SubagentChannelModel`）；身份由二级 tab 短名/title 承载；子代理 composer 不渲染任何指标/统计行（`metricsSlot` 对 subagent 恒 `absent`，T015 裁决③）；无 composer 分支（chatCapable≠true / agentcall 快照）只读行保留，已停 chatCapable 实例改由 composer 带上方已停诊断行承接诊断（原标题栏已随 drawer-restyle G9/F18-F21 删除） |
 | L3-7 | `MessageStream` 挂载（对话流复用） | `SubagentTab.vue:125-129` | **不可替代资产**（见 §7.1 缺口 1） |
-| L3-8 | `Composer` subagent 车道挂载 | `SubagentTab.vue:136-138` + `subagent-composer-lane.ts:84,91,177` | 发送/中止分流到 `session.subagentAction` |
+| L3-8 | `Composer` subagent 车道挂载 | `SubagentTab.vue:147-149` + `subagent-composer-lane.ts:84,91,177` | 发送/中止分流到 `session.subagentAction` |
 | L3-9 | 二级 tab 条 + 关闭编排 | `SubagentTab.vue:30-53` + `useSubagentDrawerTabs.ts:47,62,70` | 多 subagent 并行、关最后二级 tab 保留抽屉空态（不再关空收敛） |
-| L3-10 | 五类状态提示条 | `SubagentTab.vue:78-118,141`（coarse/降级/错误含 outcome/只读行） | 非 pi 引擎降级语义专属 |
+| L3-10 | 五类状态提示条 | `SubagentTab.vue:78-118,132-153`（coarse/降级/错误含 outcome/已停诊断/只读行） | 非 pi 引擎降级语义专属 |
 | L3-11 | selection 分区写入 | `core/domain/drawer/selection/subagent.ts:23,53,62` + `drawer/coordination.ts:74-77` | `selectedSubagentId` per-session 分区 |
 | L3-12 | 数据编排三件套 | `useSubagentTabData.ts`(213) + `useSubagentDrawerTabs.ts`(87) + `useSubagentModel.ts`(396) | 虚拟 id 三段式管线 + 模型切换回执 |
 

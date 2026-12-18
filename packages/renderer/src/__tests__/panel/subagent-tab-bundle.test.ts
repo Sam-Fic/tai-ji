@@ -875,6 +875,8 @@ describe('subagent composer 挂载门（chatCapable，subagent-composer 2026-10-
     expect(band.exists()).toBe(true)
     expect(band.classes()).toContain('composer-band')
     expect(wrapper.find('[data-testid="composer-stub"]').exists()).toBe(true)
+    // 未停止实例不渲染已停诊断行（G9/F21：仅已停 chatCapable 实例可见）
+    expect(wrapper.find('[data-testid="drawer-subagent-stopped-diagnostics"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -905,6 +907,11 @@ describe('subagent composer 挂载门（chatCapable，subagent-composer 2026-10-
     await settle(wrapper)
     expect(wrapper.find('[data-testid="drawer-subagent-composer-band"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="drawer-subagent-readonly-text"]').exists()).toBe(false)
+    // 已停诊断行（composer 带上方，诊断只读行 v-else 分支不可达时的承接面）：已停文案 + 停因词同源可见
+    const stoppedRow = wrapper.find('[data-testid="drawer-subagent-stopped-diagnostics"]')
+    expect(stoppedRow.exists()).toBe(true)
+    expect(stoppedRow.text()).toContain('该子代理已停止')
+    expect(stoppedRow.find('[data-testid="subagent-stop-reason"]').text()).toBe('cancelled')
     wrapper.unmount()
   })
 })
