@@ -19,11 +19,17 @@
  * 直通），经 ZH_CN_LOCALE_KEY 注入词典自建 t（与 vitest-i18n-setup 同源语义）；@/api 在
  * 既有 actual-spread 工厂上扩 subagent.setModel spy 与 config 中性桩。
  *
+ * 文件第二并簇段 = RunModelControls mock 型组件测试（自 model/__tests__/run-model-controls.test.ts
+ * 并簇——挂载型呈现契约随既有文件走，控制默认档 junit 文件数）：模型触发器四态 / 模型弹层
+ * ModelPickerPanel 全 props 复用与 click 载荷转发 / 思考触发器与档位弹层呈现。该段经 hoisted
+ * 钩子只把 useRunModelThinking 换成 mock 编排（其余导出保持 actual——派生段真实消费不受影响，
+ * afterEach 复位），弹层 Content 以常显 stub 渲染（弹层开合互斥属编排层，不在此测）。
+ *
  * 运行：cd packages/renderer && npx vitest run src/__tests__/panel/workflow-viz-overlay-derivation.test.ts
  */
-import { describe, it, expect, beforeEach, vi, inject } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi, inject } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { defineComponent, h, ref, nextTick } from 'vue'
+import { computed, defineComponent, h, ref, nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { bindDrawerSessionId, _resetDrawerForTest } from '@taiji/core/domain/drawer'
 import { OVERLAY_REGISTRY } from '@taiji/core/domain/drawer'
@@ -50,7 +56,9 @@ import {
   thinkingLevelMapOf,
   useRunModelThinking,
 } from '../../components/panel/workflow-viz/overlay/model/run-model-thinking'
-import { availableThinkingLevelOptions, getDisplayLabel } from '@/components/panel/thinking-levels'
+import { availableThinkingLevelOptions, getDisplayLabel, THINKING_LEVELS, type ThinkingLevelOption } from '@/components/panel/thinking-levels'
+import RunModelControls from '../../components/panel/workflow-viz/overlay/model/RunModelControls.vue'
+import ModelPickerPanel, { type ModelPickerGroup } from '@/components/panel/ModelPickerPanel.vue'
 import { ZH_CN_LOCALE_KEY } from '../locale-inject-key'
 import * as sessionApi from '@taiji/core/transport/api/domains/session'
 
@@ -63,6 +71,19 @@ const setModelMock = vi.hoisted(() => vi.fn())
 const sessionWorkflows = vi.hoisted(
   () => [] as import('@taiji/shared').WorkflowRunRecord[],
 )
+// run-model-controls 段的编排层替换钩子（null = 真实 composable，派生段默认态）。
+// vi.mock 工厂按此开关分流——mock 型组件测试置入桩值，afterEach 复位保证互不渗漏。
+const orchControls = vi.hoisted(() => ({
+  useRunModelThinking: null as null | ((args: { runId: () => string; sessionId: () => string }) => unknown),
+}))
+vi.mock('../../components/panel/workflow-viz/overlay/model/run-model-thinking', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../components/panel/workflow-viz/overlay/model/run-model-thinking')>()
+  return {
+    ...actual,
+    useRunModelThinking: (args: Parameters<typeof actual.useRunModelThinking>[0]) =>
+      orchControls.useRunModelThinking ? orchControls.useRunModelThinking(args) : actual.useRunModelThinking(args),
+  }
+})
 
 vi.mock('@taiji/core/transport/api/domains/session', () => ({
   getWorkflows: vi.fn(),
@@ -111,10 +132,24 @@ vi.mock('@/components/ui/popover', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>()
   return {
     ...actual,
+    Popover: defineComponent({
+      name: 'PopoverStub',
+      setup(_, { slots }) {
+        return () => h('div', slots.default?.())
+      },
+    }),
     PopoverTrigger: defineComponent({
       inheritAttrs: false,
       setup(_, { attrs, slots }) {
         return () => h('button', attrs, slots.default?.())
+      },
+    }),
+    // Content 常显（run-model-controls 段弹层呈现契约需要；开合互斥属编排层不在此测）
+    PopoverContent: defineComponent({
+      name: 'PopoverContentStub',
+      inheritAttrs: false,
+      setup(_, { attrs, slots }) {
+        return () => h('div', attrs, slots.default?.())
       },
     }),
   }
@@ -803,6 +838,255 @@ describe('单飞锁 runId 捕获（P-B3：await 期间切 run 不串锁）', () 
       provider: 'provider-a',
       modelId: 'model-a',
       thinkingLevel: 'medium',
+    })
+  })
+})
+
+// ── RunModelControls mock 型组件测试（自 model/__tests__/run-model-controls.test.ts 并簇）──
+// 组件定位 = 触发器/弹层呈现（显示态派生与切换编排全部在 useRunModelThinking——上方派生段
+// 已覆盖）；本段 mock 编排层驱动组件，只测呈现契约与回调转发。mock 策略：编排返回值 =
+// hoisted 可变状态（每用例 reset 重置）；弹层 Content 常显 stub（文件级 popover mock）；
+// vue-i18n key 直通（文件级）；@lucide/vue 真实渲染（svg class lucide-<name-kebab>）。零 fs/进程/网络。
+
+const orch = vi.hoisted(() => {
+  return {
+    modelDisplay: { label: undefined as string | undefined, overridden: false },
+    thinking: {
+      value: undefined as string | undefined,
+      key: undefined as string | undefined,
+      options: [] as Array<{ level: string; label: string; labelKey: string; en: string; available: boolean }>,
+    },
+    levelMap: undefined as Record<string, string | null> | undefined,
+    modelSwitching: false,
+    thinkingSwitching: false,
+    terminal: false,
+    modelOpen: false,
+    thinkingOpen: false,
+    hasAnyModel: true,
+    pickerGroups: [] as ModelPickerGroup[],
+    defaultModel: undefined as string | undefined,
+    selectModel: vi.fn(),
+    selectThinking: vi.fn(),
+  }
+})
+
+function resetOrch(): void {
+  orch.modelDisplay = { label: 'prov-a/model-x', overridden: false }
+  orch.thinking = { value: 'high', key: 'high', options: defaultThinkingOptions() }
+  orch.levelMap = { low: 'low', medium: 'medium', high: 'xhigh' }
+  orch.modelSwitching = false
+  orch.thinkingSwitching = false
+  orch.terminal = false
+  orch.modelOpen = false
+  orch.thinkingOpen = false
+  orch.hasAnyModel = true
+  orch.pickerGroups = defaultPickerGroups()
+  orch.defaultModel = undefined
+  orch.selectModel = vi.fn()
+  orch.selectThinking = vi.fn()
+}
+
+function defaultThinkingOptions(): ThinkingLevelOption[] {
+  return THINKING_LEVELS.filter((o) => ['off', 'medium', 'high'].includes(o.level)).map((o) => ({ ...o }))
+}
+
+function defaultPickerGroups(): ModelPickerGroup[] {
+  return [
+    {
+      provider: 'Provider A',
+      providerId: 'prov-a' as ProviderId,
+      models: [{ id: 'model-x', name: 'Model X' }, { id: 'model-z' }],
+    },
+    {
+      provider: 'Provider B',
+      providerId: 'prov-b' as ProviderId,
+      models: [{ id: 'model-b', name: 'Model B' }],
+    },
+  ]
+}
+
+function mountControls() {
+  return mount(RunModelControls, { props: { runId: 'wf-1', sessionId: 'sid-1' } })
+}
+
+describe('RunModelControls 呈现契约（mock 编排层驱动）', () => {
+  beforeEach(() => {
+    resetOrch()
+    // 编排层换 mock（仅本 describe 生效；afterEach 复位保护上方真实 composable 用例）
+    orchControls.useRunModelThinking = () => ({
+      modelDisplay: computed(() => orch.modelDisplay),
+      thinking: computed(() => orch.thinking),
+      levelMap: computed(() => orch.levelMap),
+      modelSwitching: computed(() => orch.modelSwitching),
+      thinkingSwitching: computed(() => orch.thinkingSwitching),
+      terminal: computed(() => orch.terminal),
+      modelOpen: computed({
+        get: () => orch.modelOpen,
+        set: (v: boolean) => {
+          orch.modelOpen = v
+        },
+      }),
+      thinkingOpen: computed({
+        get: () => orch.thinkingOpen,
+        set: (v: boolean) => {
+          orch.thinkingOpen = v
+        },
+      }),
+      hasAnyModel: computed(() => orch.hasAnyModel),
+      pickerGroups: computed(() => orch.pickerGroups),
+      defaultModel: computed(() => orch.defaultModel),
+      selectModel: orch.selectModel,
+      selectThinking: orch.selectThinking,
+    })
+  })
+
+  afterEach(() => {
+    orchControls.useRunModelThinking = null
+  })
+
+  describe('模型触发器四态（spec §4.7）', () => {
+    it('正常态：label 渲染 + 可点 + title=切换文案；无 badge / 无 spinner', () => {
+      const wrapper = mountControls()
+      const trigger = wrapper.find('[data-testid="model-trigger"]')
+      expect(trigger.exists()).toBe(true)
+      expect(trigger.attributes('disabled')).toBeUndefined()
+      expect(trigger.attributes('title')).toBe('panel.modelSelect.switchModel')
+      expect(trigger.text()).toContain('prov-a/model-x')
+      expect(trigger.find('svg.lucide-loader-circle').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="model-trigger-badge"]').exists()).toBe(false)
+    })
+
+    it('覆盖态：「用户覆盖中」badge 呈现（覆盖意图已受理）', () => {
+      orch.modelDisplay = { label: 'prov-a/model-x', overridden: true }
+      const wrapper = mountControls()
+      const badge = wrapper.find('[data-testid="model-trigger-badge"]')
+      expect(badge.exists()).toBe(true)
+      expect(badge.text()).toBe('panel.sideDrawer.subagentOverrideBadge')
+    })
+
+    it('label 未就绪：placeholder 文案 + 面板选中态清空（selectedBare=\'\' / providerId undefined）', () => {
+      orch.modelDisplay = { label: undefined, overridden: false }
+      const wrapper = mountControls()
+      const trigger = wrapper.find('[data-testid="model-trigger"]')
+      expect(trigger.text()).toContain('panel.modelSelect.placeholder')
+
+      const panel = wrapper.findComponent(ModelPickerPanel)
+      expect(panel.props('modelValue')).toBe('')
+      expect(panel.props('modelValueProviderId')).toBeUndefined()
+    })
+
+    it('switching 态：spinner 替代 label（per-run 单飞锁）+ 触发器 disabled', () => {
+      orch.modelSwitching = true
+      const wrapper = mountControls()
+      const trigger = wrapper.find('[data-testid="model-trigger"]')
+      expect(trigger.attributes('disabled')).toBeDefined()
+      expect(trigger.find('svg.lucide-loader-circle').exists()).toBe(true)
+      expect(trigger.find('span.font-mono').exists()).toBe(false)
+    })
+
+    it('终局 run（done）：两触发器 disabled + title 注明终局（interrupted 非终局不落此态）', () => {
+      orch.terminal = true
+      const wrapper = mountControls()
+      const modelTrigger = wrapper.find('[data-testid="model-trigger"]')
+      expect(modelTrigger.attributes('disabled')).toBeDefined()
+      expect(modelTrigger.attributes('title')).toBe('panel.workflowViz.modelTerminalTitle')
+      const thinkingTrigger = wrapper.find('[data-testid="thinking-trigger"]')
+      expect(thinkingTrigger.attributes('disabled')).toBeDefined()
+      expect(thinkingTrigger.attributes('title')).toBe('panel.workflowViz.thinkingTerminalTitle')
+    })
+  })
+
+  describe('模型弹层：ModelPickerPanel 全 props 复用 + click 选择转发', () => {
+    it('props 复用契约：groups/选中双匹配/defaultModel/hasCandidates 直传；hoverSelect 显式 false（run 级 click 选择）', () => {
+      orch.defaultModel = 'prov-b/model-b'
+      const wrapper = mountControls()
+      const panel = wrapper.findComponent(ModelPickerPanel)
+      expect(panel.props('groups')).toEqual(defaultPickerGroups())
+      expect(panel.props('modelValue')).toBe('model-x')
+      expect(panel.props('modelValueProviderId')).toBe('prov-a')
+      expect(panel.props('defaultModel')).toBe('prov-b/model-b')
+      expect(panel.props('hasCandidates')).toBe(true)
+      expect(panel.props('hoverSelect')).toBe(false)
+    })
+
+    it('点击面板模型行：selectModel 收到 { id, providerId } 载荷（provider 归属随组上行）', async () => {
+      const wrapper = mountControls()
+      await wrapper.find('[data-testid="model-picker-item-model-b"]').trigger('click')
+      expect(orch.selectModel).toHaveBeenCalledTimes(1)
+      expect(orch.selectModel).toHaveBeenCalledWith({ id: 'model-b', providerId: 'prov-b' })
+    })
+
+    it('hasAnyModel=false：hasCandidates 透传 false（面板自行呈现无候选空态）', () => {
+      orch.hasAnyModel = false
+      const wrapper = mountControls()
+      expect(wrapper.findComponent(ModelPickerPanel).props('hasCandidates')).toBe(false)
+    })
+  })
+
+  describe('思考触发器（spec §4.8）', () => {
+    it('有档位事实：档位文案走 getDisplayLabel（普通体系 = labelKey 翻译）', () => {
+      orch.thinking = { value: 'high', key: 'medium', options: defaultThinkingOptions() }
+      const wrapper = mountControls()
+      const mediumKey = THINKING_LEVELS.find((o) => o.level === 'medium')!.labelKey
+      expect(wrapper.find('[data-testid="thinking-trigger"]').text()).toContain(mediumKey)
+    })
+
+    it('on/off 体系：key=high 显示「开」（composable.thinkingLevel.on）', () => {
+      orch.levelMap = { high: 'xhigh', off: 'off' }
+      const wrapper = mountControls()
+      expect(wrapper.find('[data-testid="thinking-trigger"]').text()).toContain('composable.thinkingLevel.on')
+    })
+
+    it('无档位事实：placeholder 文案（UI 跟随事实，不虚构档位）', () => {
+      orch.thinking = { value: undefined, key: undefined, options: defaultThinkingOptions() }
+      const wrapper = mountControls()
+      expect(wrapper.find('[data-testid="thinking-trigger"]').text()).toContain('panel.thinkingLevel.placeholder')
+    })
+
+    it('switching 态：spinner 替代 brain 图标 + 触发器 disabled', () => {
+      orch.thinkingSwitching = true
+      const wrapper = mountControls()
+      const trigger = wrapper.find('[data-testid="thinking-trigger"]')
+      expect(trigger.attributes('disabled')).toBeDefined()
+      expect(trigger.find('svg.lucide-loader-circle').exists()).toBe(true)
+      expect(trigger.find('svg.lucide-brain').exists()).toBe(false)
+    })
+
+    it('非 switching：brain 图标在场（--reasoning 色）', () => {
+      const wrapper = mountControls()
+      expect(wrapper.find('[data-testid="thinking-trigger"] svg.lucide-brain').exists()).toBe(true)
+    })
+  })
+
+  describe('思考弹层：档位列表 + 选中对勾 + 生效时机脚注', () => {
+    it('档位列表按 options 渲染；当前档行对勾可见（opacity-100）、他行隐藏（opacity-0）', () => {
+      const wrapper = mountControls()
+      const popover = wrapper.find('[data-testid="thinking-popover"]')
+      const rows = popover.findAll('button')
+      expect(rows.length).toBe(3)
+      expect(popover.text()).toContain('composable.thinkingLevel.off')
+      expect(popover.text()).toContain('composable.thinkingLevel.high')
+
+      const checkOf = (row: ReturnType<typeof wrapper.find>) => row.find('svg.lucide-check')
+      expect(checkOf(rows[2]).classes()).toContain('opacity-100') // key='high' → 第 3 行（off/medium/high 序）
+      expect(checkOf(rows[0]).classes()).toContain('opacity-0')
+      expect(checkOf(rows[1]).classes()).toContain('opacity-0')
+    })
+
+    it('点击档位行：selectThinking 收到该 option（click 选择，同档去重在编排层）', async () => {
+      const wrapper = mountControls()
+      const rows = wrapper.find('[data-testid="thinking-popover"]').findAll('button')
+      await rows[0].trigger('click')
+      expect(orch.selectThinking).toHaveBeenCalledTimes(1)
+      const arg = orch.selectThinking.mock.calls[0][0] as ThinkingLevelOption
+      expect(arg.level).toBe('off')
+    })
+
+    it('生效时机脚注呈现：run 级只进 override，不向在跑成员转发（spec §4.8 必须写明）', () => {
+      const wrapper = mountControls()
+      const note = wrapper.find('[data-testid="thinking-next-dispatch-note"]')
+      expect(note.exists()).toBe(true)
+      expect(note.text()).toBe('panel.workflowViz.thinkingNextDispatchNote')
     })
   })
 })
