@@ -641,7 +641,9 @@ export { cleanTextForSpeech } from './speech-text'
 // runtime 钉子断言 / renderer 思考行判据的消费入口）。
 // SUBAGENT_MODEL_SOURCE_ALL：SubagentModelSource 值全集（S-9 双侧对拍锚点——与
 // subagent-core record-model.ts 的 SUBAGENT_MODEL_SOURCES 对拍，消费方 = core 对拍单测）。
-export { deriveClosedDisplay, SUBAGENT_STATUS_ALL, SUBAGENT_OUTCOME_PLACEHOLDER, SUBAGENT_MODEL_SOURCE_ALL } from './subagent'
+// SUBAGENT_STOPPED_STOP_REASONS：「已停族」停因词表（G9/F21 composer 停发门单一源，
+// 值域对齐 subagent-core SubagentStopReason 全枚举，消费方 = renderer isSubagentStopped）。
+export { deriveClosedDisplay, SUBAGENT_STATUS_ALL, SUBAGENT_OUTCOME_PLACEHOLDER, SUBAGENT_MODEL_SOURCE_ALL, SUBAGENT_STOPPED_STOP_REASONS } from './subagent'
 export type {
   WorkflowRunStatus,
   WorkflowDoneReason,

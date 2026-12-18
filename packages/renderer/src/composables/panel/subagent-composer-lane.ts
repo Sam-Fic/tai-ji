@@ -20,7 +20,7 @@
  */
 import { computed, type ComputedRef } from 'vue'
 import type { Segment } from '@taiji/shared'
-import { segmentsToPrompt } from '@taiji/shared'
+import { segmentsToPrompt, SUBAGENT_STOPPED_STOP_REASONS } from '@taiji/shared'
 import { session as sessionApi } from '@/api'
 import i18n from '@/i18n'
 import { useSubagentStore, extractMainSessionId, extractSubagentId, isSubagentVirtualId } from '@/stores/subagent'
@@ -43,24 +43,12 @@ export interface SubagentComposerLane { // oe-exempt:20261018:framework:通道�
 
 /**
  * 已停止实例判据（G9/F21 停发门）：关闭终态遗留诊断 closedReason 有值，或停因词落在
- * 终停族（用户取消 / 宿主中断 / 关闭）——已停止实例不可续聊，转只读行 + 发送被拒。
- * 值域对齐 subagent-core 真实 SubagentStopReason：关闭族（SubagentClosedReason 6 可写值
- * + disconnected 读侧兜底）与宿主中断族；正常收尾的 stop / error / completed 仍可续聊。
+ * 「已停族」——已停止实例不可续聊，转只读行 + 发送被拒。词表单一源 = @taiji/shared
+ * SUBAGENT_STOPPED_STOP_REASONS（关闭族 7 值 + 宿主中断族 3 值，与 subagent-core
+ * SubagentStopReason 全枚举 16 值的对齐纪律见 shared 常量注释）；可续聊差集
+ * （不判停止的其余 6 值）= stop / error / aborted / failed / completed / reopened。
  */
-const STOPPED_STOP_REASONS: ReadonlySet<string> = new Set([
-  // 关闭族（SubagentClosedReason 7 值）
-  'parent-shutdown',
-  'parent-fork',
-  'parent-new',
-  'user-close',
-  'cancelled',
-  'gc',
-  'disconnected',
-  // 宿主中断族（回合被宿主打断）
-  'interrupted',
-  'interrupted-by-parent',
-  'interrupted-by-restart',
-])
+const STOPPED_STOP_REASONS: ReadonlySet<string> = new Set<string>(SUBAGENT_STOPPED_STOP_REASONS)
 
 export function isSubagentStopped(
   record: { closedReason?: string; stopReason?: string } | null | undefined,

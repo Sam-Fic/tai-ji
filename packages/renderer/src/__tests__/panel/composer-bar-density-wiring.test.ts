@@ -55,6 +55,7 @@ import { ManualResizeObserverStub } from '../effects/_virtua-mock-helper'
 import { composerApiModule, composerChatModule, composerChildStubs, composerFlowModule, composerSessionStoreModule, makeComposerInputMock, resetComposerMountState } from '../helpers/composer-mount'
 import { getSettingsStore } from '@taiji/core'
 import type { ProviderId } from '@taiji/shared'
+import { SUBAGENT_STOPPED_STOP_REASONS } from '@taiji/shared'
 import { usePanelStore, ROOT_PANEL_ID } from '@/stores/panel'
 import { useComposerDraftsStore } from '@/stores/composerDrafts'
 import { useSubagentStore, subagentVirtualId } from '@/stores/subagent'
@@ -1239,22 +1240,12 @@ describe('Composer subagent 通道（composer-subagent-channel 合并节）', ()
 })
 
 // ══════════ 来源节：subagent-composer-lane（P3-11 停发门判据并入）══════════
-// isSubagentStopped 纯谓词单测：STOPPED_STOP_REASONS 对齐 subagent-core 真实 SubagentStopReason
-// 关闭族与宿主中断族，不含非枚举值 closed；正常收尾 / 可续聊停因不判停止。用例全集原样搬运。
+// isSubagentStopped 纯谓词单测：正向清单引用 shared SUBAGENT_STOPPED_STOP_REASONS（停发
+// 门同一单一源，上游停因词表演进改 shared 常量即自动跟随）；反向清单保留字面量（可续聊
+// 差集 6 值 + 非枚举哨兵 closed），防误把可续聊值加进已停族。用例全集原样搬运。
 
-describe('isSubagentStopped（关闭族 + 宿主中断族）', () => {
-  it.each([
-    'parent-shutdown',
-    'parent-fork',
-    'parent-new',
-    'user-close',
-    'cancelled',
-    'gc',
-    'disconnected',
-    'interrupted',
-    'interrupted-by-parent',
-    'interrupted-by-restart',
-  ])('stopReason=%s → stopped', (reason) => {
+describe('isSubagentStopped（已停族 = shared SUBAGENT_STOPPED_STOP_REASONS）', () => {
+  it.each(SUBAGENT_STOPPED_STOP_REASONS)('stopReason=%s → stopped', (reason) => {
     expect(isSubagentStopped({ stopReason: reason })).toBe(true)
   })
 
