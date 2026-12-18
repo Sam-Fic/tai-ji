@@ -676,16 +676,24 @@ describe('BrowserOverlay（BrowserPane 挂浮层壳，S5 渲染可点）', () =>
     wrapper.unmount()
   })
 
-  it("canvas 内容上报：openCanvasOverlay(canvasId, 归属会话) → browser:overlay-state 收 content='canvas' 且 sessionId=null", async () => {
-    // [u-canvas] payload 现持归属会话（core openCanvasOverlay 双参契约，画布归属创建会话）；
-    // 主进程显示谓词面 sessionId 恒报 null（canvas 内容不驱动 browser view 显示，谓词面语义不变）
+  it("canvas 直达入口上报：openCanvasOverlay(canvasId, 归属会话) → browser:overlay-state 收 content='workspace' 且 sessionId=null", async () => {
+    // [u-canvas] 画布直达经 overlay workspace 承载（core openCanvasOverlay 委托
+    // openOverlayWorkspace：画布详情 tab 写 workspace）——上报面按 core 判别联合原样透传
+    // content（'workspace' 成员，shared OverlayContentKind 词表单源）；主进程显示谓词面
+    // sessionId 恒报 null（非 browser 内容不驱动 browser view 显示，谓词面语义不变）
     const wrapper = mount(BrowserOverlay)
     openCanvasOverlay('cvs-1', 'sess-canvas')
     await nextTick()
     await nextTick()
-    expect(mockBrowserSetOverlayState).toHaveBeenCalledWith({
+    // 两段全量上报：关态基线（watch immediate 首挂）+ workspace 开态
+    expect(mockBrowserSetOverlayState).toHaveBeenNthCalledWith(1, {
+      open: false,
+      content: null,
+      sessionId: null,
+    })
+    expect(mockBrowserSetOverlayState).toHaveBeenNthCalledWith(2, {
       open: true,
-      content: 'canvas',
+      content: 'workspace',
       sessionId: null,
     })
     wrapper.unmount()
