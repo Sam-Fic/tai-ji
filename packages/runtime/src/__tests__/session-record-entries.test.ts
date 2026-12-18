@@ -437,3 +437,368 @@ describe('readActivePiEntries', () => {
     expect(getEntries).not.toHaveBeenCalled()
   })
 })
+
+// ── 以下用例自独立测试文件并簇（test-growth files 棘轮；断言内容原样保留，仅包一层 describe 隔离顶层 hooks）──
+describe("SessionService × MessageBus 总线语义（原 w07-bus 文件并簇）", () => {
+/** mock ws（BusClient 契约：readyState + send），收集收到的原始 payload。 */
+function createMockWs() {
+  const sent: string[] = []
+  return {
+    readyState: 1 as const,
+    sent,
+    send: (payload: string) => { sent.push(payload) },
+  }
+}
+
+function parseSent(ws: { sent: string[] }): ServerMessage[] {
+  return ws.sent.map((s) => JSON.parse(s) as ServerMessage)
+}
+
+/** 从消息列表找指定 type。 */
+function findMsg(msgs: ServerMessage[], type: string): ServerMessage | undefined {
+  return msgs.find((m) => m.type === type)
+}
+
+/**
+ * 构造真实 SessionService + 真实 MessageBus 的集成环境。
+ * pm.onSessionExit 捕获 handler 供测试显式触发（模拟 pi 进程异常退出）。
+ */
+function makeEnv() {
+  const broadcasts: ServerMessage[] = []
+  const broker = { broadcast: vi.fn((m: ServerMessage) => { broadcasts.push(m) }) } as unknown as IMessageBroker
+
+  let exitHandler: ((sessionId: string, code: number | null, stderr: string) => void) | null = null
+  // W12：client 需供四实例播种 fetch（getState/getSessionStats）——usage 快照就位后
+  // context.update 挂钩才有值可发（percent 3.90625 → 派生视图 round = 4，与旧 resolver 重算同值）
+  const client = {
+    getCommands: vi.fn(async () => []),
+    getState: vi.fn(async () => ({
+      sessionName: 'bus',
+      thinkingLevel: 'low',
+      model: { id: 'test-model', provider: 'test-provider' },
+      pendingMessageCount: 0,
+    })),
+    getSessionStats: vi.fn(async () => ({
+      contextUsage: { tokens: 5000, contextWindow: 128000, percent: 3.90625 },
+    })),
+  } as unknown as IPiEngine
+  const pm = {
+    onSessionExit: vi.fn((h: (sessionId: string, code: number | null, stderr: string) => void) => {
+      exitHandler = h
+    }),
+    getClient: vi.fn(() => client),
+  } as unknown as IProcessManager
+
+  const bus = new MessageBus()
+  const svc = new SessionService(
+    pm,
+    broker,
+    () => ({ attach: vi.fn(), detach: vi.fn() }),
+    '/test/project-root',
+    {} as never, // extensionService：initializeManagedSession / 被测路径未消费
+    { getDefaultModel: () => ({ provider: 'test-provider', modelId: 'test-model' }) } as never, // configStore：fallbackModelId 需 'provider/model' 形状，resolveContextWindow 才会经 resolver
+    { scanSessions: vi.fn(() => []), extractSessionOutcome: vi.fn(() => null), persistSessionEnd: vi.fn() } as never, // sessionStore
+    // readGitInfo：S3-W2 起 removeSessionEntry 内 toSummary（销毁通知 summary 富化）也会同步调用
+    { pruneStaleCache: vi.fn(), readGitInfo: vi.fn(() => undefined) } as never, // gitInfoReader
+    {} as never, // workspaceService：SessionLifecycle 构造存引用，被测路径未触发
+    bus,
+  )
+  // 对齐组合根（index.ts）：构造参数的 bus 只喂给 dispatcher，SessionService 自身的
+  // this.messageBus 靠 setMessageBus setter 注入（applyContextUpdate / onSessionExit 的 publish 用）。
+  svc.setMessageBus(bus)
+  return {
+    svc, bus, broadcasts,
+    triggerExit: (sid: string, code: number | null, stderr: string) => {
+      if (!exitHandler) throw new Error('onSessionExit handler not registered')
+      exitHandler(sid, code, stderr)
+    },
+  }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.clearAllMocks()
+})
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('SessionService × MessageBus（wave:perf-w07）', () => {
+  it('W07-3: applyContextUpdate 失效后 usage 快照应用发布 context.update（state）——重连订阅从 state 快照恢复，不入 ring', async () => {
+    const { svc, bus, broadcasts } = makeEnv()
+    await svc.initializeManagedSession('s-ctx', {} as unknown as IPiEngine, '/tmp', 'test')
+    await vi.advanceTimersByTimeAsync(1) // flush 四实例播种 refetch（含挂钩发布的排程，label/queue 已撤销 PR #185）
+
+    const online = createMockWs()
+    bus.subscribe('s-ctx', online)
+
+    // W12：事件只做失效（markDirty）——发布由 usage fetch 成功后的挂钩承担
+    //（防抖 300ms + 快照 RPC + setTimeout 0 宏任务，advance 一并推进）
+    svc.applyContextUpdate('s-ctx', 5000, 10000)
+    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+
+    // 在线订阅者收到带 seq 的 context.update
+    const ctxMsg = findMsg(parseSent(online), 'context.update')
+    expect(ctxMsg).toBeDefined()
+    expect(typeof ctxMsg!.seq).toBe('number')
+    // payload = usage 实例快照派生视图（percent 3.90625 → round 4；与旧「事件值 + resolver 重算」
+    // 的 round(5000 / 128000 * 100) = 4 同值——切换前后等价）
+    expect(ctxMsg!.payload).toMatchObject({
+      sessionId: 's-ctx',
+      usagePercent: 4,
+      inputTokens: 5000,
+      contextLimit: 128000,
+    })
+
+    // 重连订阅者：stateSnapshot 含 context.update（state 快照恢复），ring 不含（state 不入 ring）
+    const late = bus.subscribe('s-ctx', createMockWs())
+    const ctxFromSnapshot = findMsg(late.stateSnapshot, 'context.update')
+    expect(ctxFromSnapshot).toBeDefined()
+    expect(ctxFromSnapshot!.payload).toMatchObject({ inputTokens: 5000, usagePercent: 4 })
+    expect(findMsg(late.snapshot, 'context.update')).toBeUndefined()
+
+    // wave:perf-w09（D1-2）：broadcast 路径已删——context.update 不再进 broker 盲广播
+    expect(findMsg(broadcasts, 'context.update')).toBeUndefined()
+  })
+
+  it('W07-4: onSessionExit publish session.exited（stream）——订阅者在 bus.clearSession 之前收到', async () => {
+    const { svc, bus, broadcasts, triggerExit } = makeEnv()
+    await svc.initializeManagedSession('s-exit', {} as unknown as IPiEngine, '/tmp', 'test')
+
+    const online = createMockWs()
+    bus.subscribe('s-exit', online)
+
+    triggerExit('s-exit', 1, 'boom stderr tail')
+
+    // 订阅者收到带 seq 的 session.exited（publish 在 removeSessionEntry/clearSession 之前，
+    // 若顺序错误 subscribers 已被清空，这里一条也收不到）
+    const exited = findMsg(parseSent(online), 'session.exited')
+    expect(exited).toBeDefined()
+    expect(typeof exited!.seq).toBe('number')
+    expect(exited!.payload).toMatchObject({ sessionId: 's-exit', code: 1 })
+    expect((exited!.payload as { reason: string }).reason).toContain('boom stderr tail')
+
+    // wave:perf-w09（D1-2）：session.exited 的 broadcast 路径已删；E 程序 M1：exit 收敛链
+    // 的 config.sessions 直调已删——退出收敛改走 SessionSummaryPublisher 单会话 dead upsert
+    //（[过渡] 整表广播由 publisher legacy 通道附带，本测试装配未注入 publisher = 零帧 no-op）。
+    expect(findMsg(broadcasts, 'session.exited')).toBeUndefined()
+    expect(findMsg(broadcasts, 'config.sessions')).toBeUndefined()
+
+    // 退出后 bus 分区已清（clearSession）：新订阅拿到空 ring，无泄漏
+    const late = bus.subscribe('s-exit', createMockWs())
+    expect(late.snapshot).toHaveLength(0)
+    expect(late.stateSnapshot).toHaveLength(0)
+  })
+})
+})
+
+// ── 以下用例自独立测试文件并簇（test-growth files 棘轮；断言内容原样保留，仅包一层 describe 隔离顶层 hooks）──
+describe("SessionService thinking/model 生效值锁定（原独立文件并簇）", () => {
+function makeEnv(getStateValue: () => unknown, withClient = true) {
+  const broadcasts: ServerMessage[] = []
+  const broker = { broadcast: vi.fn((m: ServerMessage) => { broadcasts.push(m) }) } as unknown as IMessageBroker
+  const client = {
+    setThinkingLevel: vi.fn(async () => undefined),
+    setModel: vi.fn(async () => undefined),
+    getState: vi.fn(async () => ({ thinkingLevel: getStateValue() })),
+  } as unknown as IPiEngine
+  const pm = {
+    onSessionExit: vi.fn(),
+    getClient: vi.fn(() => (withClient ? client : undefined)),
+  } as unknown as IProcessManager
+
+  const bus = new MessageBus()
+  const svc = new SessionService(
+    pm,
+    broker,
+    () => ({ attach: vi.fn(), detach: vi.fn() }),
+    '/test/project-root',
+    {} as never, // extensionService
+    { getDefaultModel: () => ({ provider: 'p', modelId: 'm' }) } as never, // configStore
+    { scanSessions: vi.fn(() => []), extractSessionOutcome: vi.fn(() => null), persistSessionEnd: vi.fn() } as never, // sessionStore
+    { pruneStaleCache: vi.fn(), readGitInfo: vi.fn(() => undefined) } as never, // gitInfoReader
+    {} as never, // workspaceService
+    bus,
+  )
+  svc.setMessageBus(bus)
+  return { svc, client, pm, broadcasts, bus }
+}
+
+/** 收集型 mock ws（BusClient 契约，w12-owner-snapshot-publish 同款）：收集原始 JSON 帧。 */
+function createMockWs(): BusClient & { sent: string[] } {
+  const sent: string[] = []
+  return { readyState: 1, send: (payload: string) => { sent.push(payload) }, sent }
+}
+
+function findStateMsg(msgs: ServerMessage[], type: string): ServerMessage | undefined {
+  return msgs.find((m) => m.type === type)
+}
+
+describe('SessionService.setThinkingLevel 返回 pi 生效值（P3）', () => {
+  it('请求 max 被 pi 钳制为 high → 返回 high；pi 收到请求值 max；缓存（注册表记录双写）为 high 非请求值', async () => {
+    const { svc, client } = makeEnv(() => 'high')
+    await svc.initializeManagedSession('s1', client, '/tmp', 't')
+    const returned = await svc.setThinkingLevel('s1', 'max')
+    expect(returned).toBe('high')
+    expect(client.setThinkingLevel).toHaveBeenCalledWith('max')
+    expect(svc.getSession('s1')?.thinkingLevel).toBe('high')
+  })
+
+  it('生效值与请求值一致（无钳制）→ 返回请求值，行为同旧版', async () => {
+    const { svc } = makeEnv(() => 'high')
+    await svc.initializeManagedSession('s1', {} as unknown as IPiEngine, '/tmp', 't')
+    const returned = await svc.setThinkingLevel('s1', 'high')
+    expect(returned).toBe('high')
+  })
+
+  it('get_state 异常形态（thinkingLevel 缺失）→ 请求值兜底不炸', async () => {
+    const { svc } = makeEnv(() => undefined)
+    await svc.initializeManagedSession('s1', {} as unknown as IPiEngine, '/tmp', 't')
+    const returned = await svc.setThinkingLevel('s1', 'low')
+    expect(returned).toBe('low')
+  })
+
+  it('无活跃进程 → 走 ensureActive 拉活（U2/D7：不再「请求值兜底 + 内存直写」假成功）', async () => {
+    // 无 client 的 session 不存在（本 env 未注册 s1）→ 激活阶段失败显性化：
+    // SESSION_ACTIVATE_FAILED（无码错误包装）或既有码透传，且**不返回请求值**。
+    const { svc } = makeEnv(() => 'high', false)
+    await expect(svc.setThinkingLevel('s1', 'low')).rejects.toMatchObject({
+      code: expect.stringMatching(/^(SESSION_ACTIVATE_FAILED|SESSION_NOT_FOUND)$/),
+    })
+  })
+})
+
+describe('SessionService.switchModel 返回 pi 生效模型（U6 回执普查）', () => {
+  it('pi pattern 换模（get_state 读回 ≠ 请求值）→ 返回生效复合串；缓存（注册表记录双写）写生效值非请求值', async () => {
+    // 请求 model-a，pi pattern 引擎实际切到同族 model-b（事故 A 形态）
+    const { svc, client } = makeEnv(() => 'high')
+    ;(client.getState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      thinkingLevel: 'high',
+      model: { id: 'model-b', provider: 'p' },
+    })
+    await svc.initializeManagedSession('s1', client, '/tmp', 't')
+    const returned = await svc.switchModel('s1', 'p' as never, 'model-a')
+    expect(client.setModel).toHaveBeenCalledWith('p', 'model-a')
+    expect(returned).toBe('p/model-b')
+    expect(svc.getSession('s1')?.modelId).toBe('p/model-b')
+  })
+
+  it('get_state 读回与请求一致 → 返回请求复合串（常态路径）', async () => {
+    const { svc } = makeEnv(() => 'high')
+    await svc.initializeManagedSession('s1', {} as unknown as IPiEngine, '/tmp', 't')
+    const returned = await svc.switchModel('s1', 'p' as never, 'model-a')
+    expect(returned).toBe('p/model-a')
+  })
+
+  it('get_state 失败 → 请求值兜底不炸（读回是旁路，不反噬切模型主链路）', async () => {
+    const { svc, client } = makeEnv(() => 'high')
+    ;(client.getState as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('state unavailable'))
+    await svc.initializeManagedSession('s1', client, '/tmp', 't')
+    const returned = await svc.switchModel('s1', 'p' as never, 'model-a')
+    expect(returned).toBe('p/model-a')
+  })
+
+  it('get_state 读回畸形 model（id 空串）→ 请求值兜底（U6 生效值 guard 分支）', async () => {
+    const env = makeEnv(() => 'high')
+    ;(env.client.getState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      thinkingLevel: 'high',
+      model: { id: '', provider: 'p' },
+    })
+    await env.svc.initializeManagedSession('s1', env.client, '/tmp', 't')
+    const returned = await env.svc.switchModel('s1', 'p' as never, 'model-a')
+    expect(returned).toBe('p/model-a')
+    // 缓存（注册表记录双写）同步兜底为请求值，不落畸形生效值
+    expect(env.svc.getSession('s1')?.modelId).toBe('p/model-a')
+  })
+
+  it('get_state 读回畸形 model（provider 缺失）→ 请求值兜底（U6 生效值 guard 分支）', async () => {
+    const env = makeEnv(() => 'high')
+    ;(env.client.getState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      thinkingLevel: 'high',
+      model: { id: 'model-b' },
+    })
+    await env.svc.initializeManagedSession('s1', env.client, '/tmp', 't')
+    const returned = await env.svc.switchModel('s1', 'p' as never, 'model-a')
+    expect(returned).toBe('p/model-a')
+    expect(env.svc.getSession('s1')?.modelId).toBe('p/model-a')
+  })
+
+  it('pi pattern 换模 → state_changed 广播 payload 的 modelId 为生效值非请求值（markDirty 防抖收敛链）', async () => {
+    vi.useFakeTimers()
+    try {
+      const env = makeEnv(() => 'high')
+      // 播种权威值：model-a / high（防抖拉取成功，快照就绪）
+      ;(env.client.getState as ReturnType<typeof vi.fn>).mockResolvedValue({
+        thinkingLevel: 'high',
+        model: { id: 'model-a', provider: 'p' },
+      })
+      await env.svc.initializeManagedSession('s1', env.client, '/tmp', 't')
+      await vi.advanceTimersByTimeAsync(1)
+
+      // pi pattern 引擎实际切到 model-b（事故 A 形态）：get_state 读回生效值 ≠ 请求值
+      ;(env.client.getState as ReturnType<typeof vi.fn>).mockResolvedValue({
+        thinkingLevel: 'high',
+        model: { id: 'model-b', provider: 'p' },
+      })
+      const returned = await env.svc.switchModel('s1', 'p' as never, 'model-a')
+      expect(returned).toBe('p/model-b')
+      // switchModel RPC 成功响应 markDirty → 防抖重新拉取 → 快照挂钩发布 state_changed
+      await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+
+      const late = env.bus.subscribe('s1', createMockWs())
+      const snapshotMsg = findStateMsg(late.stateSnapshot, 'session.state_changed')
+      expect(snapshotMsg?.payload).toMatchObject({
+        sessionId: 's1',
+        modelId: 'p/model-b', // 生效值，非请求值 p/model-a
+      })
+      // 第三处消费点：缓存直写（session.modelId ← effectiveModelId）注册表记录 /
+      // session 列表（toSummary），与 payload 的实例快照路径是两条独立数据链——都要是生效值
+      expect(env.svc.getSession('s1')?.modelId).toBe('p/model-b')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('SessionService.setModelCapabilityReconciler — 附着触发能力对账（U6-D2②）', () => {
+  // D2② 在线对账回路的触发点在附着收敛路径（initializeManagedSession 末尾）：
+  // reconciler 已注册 → fire-and-forget 以 session id 恰调一次；未注册 → false 臂跳过。
+  // 现有用例全部跑在未注册态（false 臂），本 describe 锁 true 臂 + 吞错双保险语义。
+
+  it('reconciler 已注册 → 附着以 session id 恰调 1 次，附着主链路返回值/状态不受影响', async () => {
+    const { svc, client } = makeEnv(() => 'high')
+    const reconciler = vi.fn(async () => [])
+    svc.setModelCapabilityReconciler(reconciler)
+
+    const session = await svc.initializeManagedSession('s1', client, '/tmp', 't')
+
+    expect(reconciler).toHaveBeenCalledTimes(1)
+    expect(reconciler).toHaveBeenCalledWith('s1')
+    // 附着主链路无恙：返回视图 + summary 派生视图正常（对账是纯旁路诊断）
+    expect(session).toBeTruthy()
+    expect(svc.getSummary('s1')).toBeTruthy()
+  })
+
+  it('reconciler reject → 附着仍正常 resolve，无 unhandled rejection（降级绝不阻断附着）', async () => {
+    const { svc, client } = makeEnv(() => 'high')
+    const reconciler = vi.fn(async () => { throw new Error('reconcile boom') })
+    svc.setModelCapabilityReconciler(reconciler)
+
+    // 触发臂是 fire-and-forget（.catch 吞错）——若 catch 缺失，rejection 会在
+    // 微任务排空后升级为 unhandledRejection，此处进程级监听即红灯。
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      const session = await svc.initializeManagedSession('s1', client, '/tmp', 't')
+      expect(reconciler).toHaveBeenCalledTimes(1)
+      // 排空微任务（fire-and-forget promise 的 rejection 结算）
+      await new Promise(r => setTimeout(r, 0))
+      expect(session).toBeTruthy()
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
+})
+})

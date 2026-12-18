@@ -45,7 +45,7 @@ import { assertModelInCatalog } from "../../shared/model-catalog.ts";
 // 写侧单写者纪律（唯一写者 = orchestration/terminal-actions）不变。本 import 即
 // D1 拆边 Class C 消掉的那条 execution → orchestration 值边（terminal-actions 侧
 // 曾保留同名 re-export 过渡，收尾已删并改直连持久化层）。
-import { scanRunEvents } from "../persistence/run-event-journal.ts";
+import { scanRunJournal } from "../persistence/run-event-journal.ts";
 // [U4] 成员复用池（决策 4/9/10 的机制本体）。[D1 拆边 Class C 第 4 步] 池本体自
 // orchestration 整体下沉 execution/service（依赖范围核查 = 可下沉：值依赖只有
 // core/logger，类型依赖只有 run-events 的 WorkflowRunEvent；无编排状态机语义）——
@@ -233,7 +233,11 @@ export class WorkflowDispatch {
    * dispatchAgentCall 链），登记收尾只改内存（member-reuse-pool.registerMemberRecord）。
    */
   private readonly memberReusePoolIo: MemberReusePoolIo = {
-    scanEvents: (runId) => scanRunEvents(runId),
+    scanEvents: async (runId) => {
+      // 按 runId 形态分流（wf2 读 workflow2 journal；旧 runId 保持原 scanRunEvents 语义）。
+      const scan = await scanRunJournal(runId);
+      return scan.events;
+    },
   };
 
   constructor(deps: WorkflowDispatchDeps) {

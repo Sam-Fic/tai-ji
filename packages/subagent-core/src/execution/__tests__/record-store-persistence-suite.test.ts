@@ -2438,6 +2438,7 @@ describe("model-switch", () => {
     isEngineNotActive?: (err: unknown) => boolean;
     runAggregate?: ModelSwitchDeps["runAggregate"];
     assertRunNotTerminal?: ModelSwitchDeps["assertRunNotTerminal"];
+    assertRunNotRunning?: ModelSwitchDeps["assertRunNotRunning"];
     memberRunIds?: string[];
     capabilitiesSetModel?: "native" | "unsupported";
   }): Promise<Harness> {
@@ -2491,6 +2492,7 @@ describe("model-switch", () => {
           });
         }),
       assertRunNotTerminal: opts.assertRunNotTerminal ?? (() => {}),
+      assertRunNotRunning: opts.assertRunNotRunning ?? (() => {}),
       listAcceptedMemberRunIds: () => opts.memberRunIds ?? ["sa-m1", "sa-m2"],
       persistRunOverride: (runId, override) => {
         persistedRunOverrides.push({ runId, override });
@@ -2751,6 +2753,21 @@ describe("model-switch", () => {
       const reply = await setModel(h.deps, { domain: "workflow-run", runId: "run-1" }, TARGET_MODEL);
       expect(reply).toMatchObject({ scope: "error" });
       if (reply.scope === "error") expect(reply.message).toMatch(/terminal/);
+      expect(h.persistedRunOverrides).toHaveLength(0);
+      expect(h.aggregateCalls).toBe(0);
+      expect(h.service.getModelOverride("run-1")).toBeUndefined();
+    });
+
+    it("run running → 步骤① fail-fast（scope error + 零写入 + 聚合不触达，dmg-r2-2）", async () => {
+      const h = await makeHarness({
+        registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]),
+        assertRunNotRunning: () => {
+          throw new Error("workflow run 正在运行，模型切换被拒绝（未转发任何成员、未写任何状态）");
+        },
+      });
+      const reply = await setModel(h.deps, { domain: "workflow-run", runId: "run-1" }, TARGET_MODEL);
+      expect(reply).toMatchObject({ scope: "error" });
+      if (reply.scope === "error") expect(reply.message).toMatch(/正在运行/);
       expect(h.persistedRunOverrides).toHaveLength(0);
       expect(h.aggregateCalls).toBe(0);
       expect(h.service.getModelOverride("run-1")).toBeUndefined();

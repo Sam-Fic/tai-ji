@@ -174,7 +174,7 @@ AppShell.vue:34 <WorkflowVizOverlayHost/>
 
 | 视图 | 数据源 | 渲染组件 | 规模 |
 |---|---|---|---|
-| DAG | `session.getWorkflowDag` → `WorkflowDag`（`shared/src/workflow.ts:658-740`） | `dag/WorkflowVizDag.vue` 383 + `WorkflowVizDagNode.vue` 179 + `layout.ts` 506（手写正交边路由）+ `tone.ts` 71 + `types.ts` 44 + `NodeGuard.vue` 51 | 1234 行/6 文件 |
+| DAG | `session.getWorkflowDag` → `WorkflowDag`（`shared/src/workflow.ts:658-740`） | `canvas2/WorkflowVizCanvas.vue` 284 + `canvas2/WorkflowVizEdges.vue` 277 + `canvas2/derive-runtime-canvas.ts` 352 + `canvas2/edge-geometry.ts` 512 + `canvas2/derive-canvas-edges.ts` 16（双层画布：静态骨架层 + 运行实例层） | 1441 行/5 文件 |
 | 甘特 | `session.getWorkflowRunEvents` → `gantt-segments.ts` 480 | `gantt/WorkflowVizGantt.vue` 277 + `gantt-view.ts` 98 | 375 行/2 文件 |
 | 实况 dock | `recordsOf` + `runEventsOf` | `WorkflowLivePanel` 133 + `WorkflowTabContent` 183 + `RunTraceTable` 197 + `RunEventStream` 212 + `PhaseTabContent` 153 + `AgentTabContent` 133 + `AgentStreamDrawer` 200 + `panel-tabs.ts` 66 | 1277 行/8 文件 |
 | 壳/容器 | core 单例 + store | overlay 6 文件（Overlay 588/Host 307/Shell 135/Guard 46/控制器 227/types 16） | 1319 行/6 文件 |

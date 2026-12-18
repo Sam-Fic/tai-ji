@@ -10,8 +10,9 @@
  *   双向一致；真实 ajv 校验器：合法聚合对象（suggestion>0 带完整 suggestion_ids）通过
  *   + detectLedgerDefect 全通过，注入未知键即时拒止（#01a2686c 死锁修复闭环）；
  * ③ ls packages/subagent-core/workflows/*.dwf.ts 零匹配（.dwf.ts 不落 pi 包目录）；
- * ④ 全部内置模板（batch + review-fix-loop）新沙箱静态检查零违规、
- *   零 workerData.scriptPath 守卫、零本地 require、零 script-syntax.ts 耦合；
+ * ④ 全部内置模板（现存 review-fix-loop.js，batch.js 已随 subagent_batch 退役）
+ *   新沙箱静态检查零违规、零 workerData.scriptPath 守卫、零本地 require、
+ *   零 script-syntax.ts 耦合；
  * ⑤ 实载仓外现役产物 wait-until.js（零 agent 路径）在真实 Worker 闭包沙箱
  *   （WorkflowWorkerHost + buildWorkerScript，与引擎同一条沙箱代码路径）完整执行：
  *   file-present 检查起点即满足 → 结构化完成报告 return，零 step-call、零 agent 成本。
@@ -173,10 +174,10 @@ try {
   // ══ ④ 全部内置模板新沙箱静态面 ═══════════════════════════════════
   const { checkScriptStaticSafety } = await import(join(CORE, 'src', 'workflow2', 'sandbox', 'static-check.ts'))
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
-  // 终端态脚本集：batch.js（batch 新物种模板）+ review-fix-loop.js（重型工程流产物）。
-  // 五个通用模板（chain/fan-out/map-reduce/parallel/scatter-gather）随 B13 删除面退役，
-  // 不在盘是终态而非缺失。
-  const SCRIPTS = ['batch.js', 'review-fix-loop.js']
+  // 终端态脚本集：仅剩 review-fix-loop.js（重型工程流产物）。
+  // 五个通用模板（chain/fan-out/map-reduce/parallel/scatter-gather）随 B13 删除面退役；
+  // batch.js 随 subagent_batch 工具退役（subagent-domain-redesign M3）——不在盘是终态而非缺失。
+  const SCRIPTS = ['review-fix-loop.js']
   let staticTotal = 0
   const parseFails = []
   for (const f of SCRIPTS) {

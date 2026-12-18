@@ -11,7 +11,7 @@
  * 透传；DetailPane 的 key = 懒加载重试重挂键，v-bind 对象内的 key 是 Vue 保留 prop 作
  * vnode key）+ inject（内容注入条件，false = 本帧不注入 → slot 空 → DrawerPanel 空态
  * fallback，bashTask/trace/toolCall「未选中不注入」语义与旧 v-if chain 相同）。Partial：白名单含
- * 三类重可视化宿主组件（MessageStream/WorkflowVizDag/WorkflowVizGantt，§6.5——归宿主渲染器
+ * 三类重可视化宿主组件（MessageStream/WorkflowVizCanvas/WorkflowVizGantt，§6.5——归宿主渲染器
  * 但其容器位是浮层族，不在抽屉），未入表项的 host 声明按无内容处理 → 空态，可观测不崩溃。
  */
 import { computed, defineAsyncComponent } from 'vue'

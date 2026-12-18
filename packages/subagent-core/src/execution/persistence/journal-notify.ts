@@ -3,9 +3,11 @@
 // core→壳 journal 落盘事件出口（event-push-channel W-P1，设计权威源
 // .tmp/tech-design/event-push-channel.md §3.1/§3.3）。
 //
-// journal（事件账本 JSONL）写入方 = 本包（run 域单写者 terminal-actions、record 域
-// record-store 族）；推送点 = 落盘提交点之后（推送语义与事实源同点——推的内容就是
-// 刚落盘的行，seq 已分配）。本模块是这条通道的 core 侧出口：
+// journal（事件账本 JSONL）写入方 = 本包多入口（run 域双写者——引擎 runtime.writer
+// 与宿主写门 appendWorkflowJournalEvent，按驻留归属分治：进程内引擎驻留 run（running /
+// interrupted 在引擎内存表内）归引擎写者，非驻留 interrupted 归宿主写门，登记见
+// data-source-registry #9；record 域 record-store 族）；推送点 = 落盘提交点之后（推送
+// 语义与事实源同点——推的内容就是刚落盘的行，seq 已分配）。本模块是这条通道的 core 侧出口：
 //   - 监听者由壳层（extensions/universal/subagent-workflow host/journal-reporter）注册，
 //     core 同步调用、绝不 await 返回值——落盘主链不被推送拖住；
 //   - core 闭包红线：本模块零 pi SDK import（零领域依赖，persistence 层叶子），
@@ -16,8 +18,8 @@
 // （append 逐条），批量合并归壳层 reporter（串行化合并缓冲）。监听者异常不反噬
 // core（壳层 bug 不得打断落盘主链），catch 后照常返回。
 //
-// 进程级单监听者（journal 写入本身是进程级单写者状态），
-// 后注册覆盖先注册（jiti 模块重载 / 多 factory 实例场景幂等），null 注销。
+// 进程级单监听者（监听槽机制——推送扇出单点，与写者数量无关；run 域双写入口共用
+// 同一推送点），后注册覆盖先注册（jiti 模块重载 / 多 factory 实例场景幂等），null 注销。
 
 /** journal 两域（与 extension-protocol SubagentJournalDomain 同词表——通道载荷判别字段）。 */
 export type JournalDomain = "run" | "record";

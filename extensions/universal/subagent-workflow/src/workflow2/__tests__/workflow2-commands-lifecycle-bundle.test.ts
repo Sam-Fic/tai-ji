@@ -50,6 +50,7 @@ vi.mock("../../interface/tui/views/WorkflowsView.ts", () => ({
 import { _resetWorkflow2AssemblyForTest, processSlot } from "../assembly-slot.ts";
 import { registerWorkflow2Commands } from "../commands.ts";
 import { setupWorkflow2Lifecycle } from "../lifecycle.ts";
+import { assembleWorkflow2, bindRootSessionId, bindWorkflow2Factory } from "../engine-assembly.ts";
 
 // ── 域间隔离 sid（同 worker 各域独立 sid；数据面互不触碰）──
 const WF_SID = "04d59cc2-af1f-4a8b-b2d4-88f3e1b5c022";
@@ -1105,3 +1106,134 @@ describe("/workflows TUI 面板通道", () => {
 		expect(notifies[0]!.text).toContain("settled as cancelled");
 	});
 });
+// ── 以下用例自独立测试文件并簇（test-growth files 棘轮；断言内容原样保留，仅包一层 describe 隔离顶层 hooks）──
+describe("/subagent-model 单注册点两域分流（原独立文件并簇）", () => {
+// 独立 sid（数据面隔离，同 lifecycle-notify-reconcile 的先例）：全量并行跑时同 worker 外的
+// lifecycle-session-start 会 rmSync 自己的 session 树——共用旧 sid 会被并发清掉结果文件，表现为读回 envelope 偶发红
+const ROOT_SESSION_ID = "03a9c4e1-5b7d-4f82-9c60-d1e2f3a4b5c6";
+
+type CommandHandler = (args: string, ctx: ExtensionCommandContext) => Promise<void>;
+
+/** 捕获 registerCommand 的 fake pi（loader 语义：同名后写覆盖，故 Map 即生效面）。 */
+function captureCommands(): { pi: ExtensionAPI; commands: Map<string, CommandHandler> } {
+	const commands = new Map<string, CommandHandler>();
+	const pi = {
+		registerCommand: (name: string, opts: { handler: CommandHandler }) => {
+			commands.set(name, opts.handler);
+		},
+		on: () => {
+			/* no-op */
+		},
+		appendEntry: () => {
+			/* no-op */
+		},
+		events: { emit: () => {}, on: () => {} },
+	} as unknown as ExtensionAPI;
+	return { pi, commands };
+}
+
+function fakeCtx(mode: "rpc" | "tui", notify: (text: string, type: string) => void): ExtensionCommandContext {
+	return {
+		mode,
+		ui: { notify },
+		sessionManager: { getSessionId: () => ROOT_SESSION_ID },
+	} as unknown as ExtensionCommandContext;
+}
+
+function resultsDir(): string {
+	return getSubagentModelSwitchResultsDir(ROOT_SESSION_ID);
+}
+
+function readEnvelope(requestId: string): Record<string, unknown> | undefined {
+	const path = join(resultsDir(), `${requestId}.json`);
+	if (!existsSync(path)) return undefined;
+	return JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+}
+
+beforeEach(() => {
+	_resetWorkflow2AssemblyForTest();
+	rmSync(resultsDir(), { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+});
+
+afterEach(() => {
+	_resetWorkflow2AssemblyForTest();
+	rmSync(resultsDir(), { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+});
+
+describe("/subagent-model 单注册点两域分流", () => {
+	it("recordId（聊天域）载荷委托 record 域单实现并落结果文件（不再被当畸形丢弃）", async () => {
+		const { pi, commands } = captureCommands();
+		registerWorkflow2Commands(pi);
+		const handler = commands.get("subagent-model");
+		expect(handler).toBeDefined();
+
+		const notifies: string[] = [];
+		await handler!(
+			JSON.stringify({ requestId: "req-record-1", recordId: "rec-1", provider: "p", modelId: "m" }),
+			fakeCtx("rpc", (text, type) => notifies.push(`${type}:${text}`)),
+		);
+
+		const envelope = readEnvelope("req-record-1");
+		expect(envelope).toBeDefined();
+		// 未装配 Service → record 域单实现的 fail-closed 回执（而不是 invalid JSON 误判）。
+		expect(envelope?.scope).toBe("error");
+		expect((envelope?.error as { code?: string }).code).toBe("subagent_runtime_not_ready");
+
+		// runId 分支未介入：没有 engine not assembled / root session id not bound 文案。
+		const message = String((envelope?.error as { message?: string }).message ?? "");
+		expect(message).not.toMatch(/root session id not bound/);
+	});
+
+	it("非 rpc 模式保持 GUI 通道守卫（TUI 手敲只给指引提示，不落回执）", async () => {
+		const { pi, commands } = captureCommands();
+		registerWorkflow2Commands(pi);
+		const handler = commands.get("subagent-model")!;
+
+		const notifies: string[] = [];
+		await handler(
+			JSON.stringify({ requestId: "req-tui-1", recordId: "rec-1", provider: "p", modelId: "m" }),
+			fakeCtx("tui", (text, type) => notifies.push(`${type}:${text}`)),
+		);
+
+		expect(notifies.some((n) => n.startsWith("warning:") && n.includes("internal taiji GUI channel"))).toBe(true);
+		expect(readEnvelope("req-tui-1")).toBeUndefined();
+	});
+
+	it("runId 载荷在引擎装配前也写出错误信封（回执不依赖引擎可用性）", async () => {
+		const { pi, commands } = captureCommands();
+		registerWorkflow2Commands(pi);
+
+		await commands.get("subagent-model")!(
+			JSON.stringify({ requestId: "req-run-preassembly", runId: "wf2-1797174961944-bb57f5fb0c5c", provider: "p", modelId: "m" }),
+			fakeCtx("rpc", () => {}),
+		);
+
+		const envelope = readEnvelope("req-run-preassembly");
+		expect(envelope?.scope).toBe("error");
+		// 注册即装配引擎，但 rootSessionId 要等 session_start——错误面来自引擎未就绪。
+		expect(String((envelope?.error as { message?: string }).message ?? "")).toMatch(/root session id not bound|engine not assembled yet/);
+	});
+
+	it("runId 载荷由 workflow2 分支本地处理（错误 envelope 来自引擎，不落 record 域）", async () => {
+		const { pi, commands } = captureCommands();
+		const engine = assembleWorkflow2(pi);
+		bindWorkflow2Factory(pi, engine);
+		bindRootSessionId(fakeCtx("rpc", () => {}));
+		registerWorkflow2Commands(pi);
+
+		const notifies: string[] = [];
+		await commands.get("subagent-model")!(
+			JSON.stringify({ requestId: "req-run-1", runId: "wf2-1797174961944-bb57f5fb0c5c", provider: "p", modelId: "m" }),
+			fakeCtx("rpc", (text, type) => notifies.push(`${type}:${text}`)),
+		);
+
+		const envelope = readEnvelope("req-run-1");
+		expect(envelope?.scope).toBe("error");
+		const code = (envelope?.error as { code?: string }).code;
+		// 引擎侧拒绝（未知名 run），而不是 record 域的 subagent_runtime_not_ready。
+		expect(code).toBeDefined();
+		expect(code).not.toBe("subagent_runtime_not_ready");
+		expect(notifies.some((n) => n.startsWith("error:"))).toBe(true);
+	});
+});
+})

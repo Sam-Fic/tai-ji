@@ -102,12 +102,12 @@ describe('内置投影与 domain 静态表逐条对账（§6.1 内置 9 项 / 4 
       expect(view.source).toBe('builtin')
       expect(view.pluginId).toBe(HOST_PLUGIN_ID)
     }
-    // [容器扩展点统一 §6.5/U10 层 4] runs（workflow）= 宿主渲染项登记（host + WorkflowVizDag
+    // [容器扩展点统一 §6.5/U10 层 4] runs（workflow）= 宿主渲染项登记（host + WorkflowVizCanvas
     // ——DAG/甘特坐标系 + 连线 + 手势需求原语不足，§6.5 明确保留宿主，非待迁遗留）；
     // component 必须命中宿主组件白名单（登记与白名单对账，漂移即本行红）。
     const runs = views.find((v) => v.kind === 'workflow')
-    expect(runs?.renderer).toEqual({ kind: 'host', component: 'WorkflowVizDag' })
-    expect(HOST_COMPONENT_WHITELIST as readonly string[]).toContain('WorkflowVizDag')
+    expect(runs?.renderer).toEqual({ kind: 'host', component: 'WorkflowVizCanvas' })
+    expect(HOST_COMPONENT_WHITELIST as readonly string[]).toContain('WorkflowVizCanvas')
     // 其余内置 kind 不携带 renderer（browser 独立壳 / scheduler 插件推树 / canvas 白名单外不冒登）
     expect(views.find((v) => v.kind === 'browser')?.renderer).toBeUndefined()
     expect(views.find((v) => v.kind === 'scheduler')?.renderer).toBeUndefined()
@@ -195,7 +195,7 @@ describe('宿主组件白名单（§6.1 硬约束 3：插件只能命中不能�
 
   it('白名单初始成员 = 三类重可视化宿主组件 + 右抽屉内置 tab 组件（12 员，§6.5 + 既有内置 tab）', () => {
     expect([...HOST_COMPONENT_WHITELIST]).toEqual([
-      'MessageStream', 'WorkflowVizDag', 'WorkflowVizGantt',
+      'MessageStream', 'WorkflowVizCanvas', 'WorkflowVizGantt',
       'GitPanel', 'CommandDocPanel', 'DetailPane', 'SubagentTab',
       'BackgroundTaskDetailPanel', 'PlanDocsPanel', 'BtwPanel', 'TraceInspector', 'ToolCallDetailPanel',
     ])

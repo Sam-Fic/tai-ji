@@ -374,3 +374,107 @@ describe('D14③①（G3 闸①）：命令档 prompt 不限时', () => {
     expect(h.client.prompt.mock.calls[1]!.length).toBeLessThanOrEqual(3)
   })
 })
+
+// ── 以下用例自独立测试文件并簇（test-growth files 棘轮；断言内容原样保留，仅包一层 describe 隔离顶层 hooks）──
+describe("holdWaiters 生命周期（原独立文件并簇）", () => {
+const CLIENT_UUID = 'u-9c1e2b3a-1111-4222-8333-444455556666'
+
+function makeHarness() {
+  const view = {
+    id: 's1',
+    cwd: '/test/workspace',
+    lastActiveAt: 1_000,
+    occupancy: { turn: 'idle' as string, compacting: false, bash: false },
+  } as unknown as IManagedSessionView
+  const client = {
+    prompt: vi.fn(async (..._args: unknown[]) => ({}) as never),
+    getCommands: vi.fn(async () => [] as never),
+    getEntries: vi.fn(async () => ({ data: { entries: [] } }) as never),
+    clearQueue: vi.fn(async () => ({ steering: [], followUp: [] }) as never),
+    onEvent: vi.fn(() => () => {}),
+  }
+  const published: Array<{ type: string; payload: unknown }> = []
+  const injector = { inject: vi.fn(async (_c: unknown, text: string) => ({ text, notices: [] })) } as unknown as SkillInjector
+  const registry = createSessionDeliveryRegistry(
+    {
+      getSession: (sid) => (sid === 's1' ? view : undefined),
+      ensureActive: async () => client as unknown as IPiEngine,
+      subscribeAgentSettled: () => () => {},
+      recordWorkspace: () => {},
+      getMessageBus: () => ({ publish: vi.fn((_sid: string, msg: { type: string; payload: unknown }) => published.push(msg)) } as unknown as IMessageBus),
+    },
+    injector,
+  )
+  const flush = async (): Promise<void> => {
+    for (let i = 0; i < 60; i += 1) await Promise.resolve()
+  }
+  return { registry, client, published, flush }
+}
+
+/** Set.prototype.add 打点（测试窗内生效，finally 恢复原实现）：记录「空集首次 add 函数值」
+ * 的集合对象——holdWaiters 初始为空、add 的唯一元素是 resolver 函数，命中该形态。 */
+function trackFunctionSets(): { tracked: Set<Set<unknown>>; restore: () => void } {
+  const origAdd = Set.prototype.add
+  const tracked = new Set<Set<unknown>>()
+  const patchedAdd = function <T>(this: Set<T>, value: T) {
+    if (typeof value === 'function' && (this as Set<unknown>).size === 0) tracked.add(this as Set<unknown>)
+    return origAdd.call(this, value)
+  } as typeof Set.prototype.add
+  Set.prototype.add = patchedAdd
+  return { tracked, restore: () => { Set.prototype.add = origAdd } }
+}
+
+async function attach(h: ReturnType<typeof makeHarness>): Promise<void> {
+  h.registry.getOrCreateDelivery('s1')
+  await h.registry.reconcile('s1', 'agent-settled')
+  await h.flush()
+}
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('holdWaiters 生命周期（A-02-03 / R1-14 wave-3）', () => {
+  it('revoking hold 释放边沿：等待者被唤醒且集合归零（不随周期累积）', async () => {
+    const h = makeHarness()
+    await attach(h)
+    const { tracked, restore } = trackFunctionSets()
+    try {
+      expect(h.registry.beginRevokeHold('s1')).toBe(true)
+      h.registry.submit('s1', { content: '普通消息', clientUuid: CLIENT_UUID })
+      await h.flush()
+      const waiterSets = [...tracked].filter((s) => s.size >= 1)
+      expect(waiterSets.length).toBeGreaterThanOrEqual(1) // hold 期出站交接挂起，resolver 已登记
+      h.registry.endRevokeHold('s1')
+      await h.flush()
+      for (const s of waiterSets) expect(s.size).toBe(0) // 快照 → clear → 唤醒：集合归零
+      // 释放边沿后出站照常（事件驱动正确性对照）；出站链含多个 await 段，断言语义等待
+      for (let i = 0; i < 200 && h.client.prompt.mock.calls.length === 0; i += 1) {
+        await new Promise((r) => setTimeout(r, 5))
+      }
+      expect(h.client.prompt).toHaveBeenCalledTimes(1)
+    } finally {
+      restore()
+      h.registry.dispose('s1')
+    }
+  })
+
+  it('dispose 路径：挂起中的等待者被唤醒且集合归零（清空由 notifyWaiters 承载）', async () => {
+    const h = makeHarness()
+    await attach(h)
+    const { tracked, restore } = trackFunctionSets()
+    try {
+      expect(h.registry.beginRevokeHold('s1')).toBe(true)
+      h.registry.submit('s1', { content: '普通消息', clientUuid: CLIENT_UUID })
+      await h.flush()
+      const waiterSets = [...tracked].filter((s) => s.size >= 1)
+      expect(waiterSets.length).toBeGreaterThanOrEqual(1)
+      h.registry.dispose('s1')
+      await h.flush()
+      for (const s of waiterSets) expect(s.size).toBe(0) // dispose 内 notifyWaiters 快照 → clear → 唤醒
+    } finally {
+      restore()
+    }
+  })
+})
+})

@@ -9,9 +9,11 @@
  * ① 开跑前静态骨架（零 step 窗口 = 探针夹具脚本 phase 后 sleep 6s）：agent(c) 卡标题 =
  *    可读降级名 `c`（表达式短名，非裸原文/非 `*`）+ 零 L<行>:<列> 可见文本；零 unsupported
  *    拒绝页。
- * ② 运行后绑定：subagent_batch 3 并行实例同 callSiteId 扇出组（组头并发数=3、零 rt-* 派生
- *    卡、零空壳孤立卡）；两轮 Review/Aggregate/Fix 切 `Cycle 1 ↺ Cycle 2` 泳道；跨阶段调用
- *    点两列各一卡、各挂本列实例（不窜列不复制）；列内序 = 静态源码序 × stepIndex。
+ * ② 运行后绑定：单调用点 3 并行实例同 callSiteId 扇出组（组头并发数=3、零 rt-* 派生
+ *    卡、零空壳孤立卡；原 subagent_batch 3 并行任务的扇出组形态已随工具退役，现行承接
+ *    = workflow_run + 脚本循环体内单 agent() 调用点 + Promise.all 并发发起）；两轮
+ *    Review/Aggregate/Fix 切 `Cycle 1 ↺ Cycle 2` 泳道；跨阶段调用点两列各一卡、各挂
+ *    本列实例（不窜列不复制）；列内序 = 静态源码序 × stepIndex。
  * ③ token 三级（实例 < 本轮 < 整 Run，后值严格更大）+ 事件流 seq 混排（worker-log 与步骤
  *    同列表序）+ 长文本卡片裁剪不越右边框；画布 DOM 零 `*` 零 L:col（段⑤可读化断言，
  *    prerun 与 cycle 画布双扫）。
@@ -187,6 +189,30 @@ for (let i = 1; i <= 2; i++) {
 `
 const looprunPath = path.join(scriptDir, 'viz-loop-flow.workflow.js')
 fs.writeFileSync(looprunPath, looprun)
+
+// ② 扇出夹具（单调用点 3 实例并发）。原 subagent_batch 3 并行任务的扇出组形态已随
+// 工具退役，现行承接 = workflow 脚本里循环体内同一 agent() 调用点 + Promise.all 并发
+// 发起（单 callSiteId ×3 实例、时间窗重叠 → 扇出组并发数 3）。
+const fanoutScript = `/* @pi-meta
+name: viz-fanout-flow
+description: Probe script that fans out three concurrent agent instances from one call site.
+phases:
+  - fanout
+parameters:
+  type: object
+  properties: {}
+*/
+phase("fanout");
+log("fanout start");
+const pending = [];
+for (let i = 1; i <= 3; i++) {
+  pending.push(agent({ prompt: "fan task " + i, name: "fan-" + i, model: "mockllm/mock-sub-a" }));
+}
+await Promise.all(pending);
+log("fanout dispatched");
+`
+const fanoutPath = path.join(scriptDir, 'viz-fanout-flow.workflow.js')
+fs.writeFileSync(fanoutPath, fanoutScript)
 
 // 事件流页断言用的长成员回复（撑起 token 值）。
 const MEMBER_TEXT = 'member reply: ' + 'detail '.repeat(60)
@@ -589,7 +615,7 @@ try {
     `hasStar=${prerunEdges?.text?.includes('*')} hasLCol=${/L\d+:\d+/.test(prerunEdges?.text ?? '')}`,
   )
 
-  // ── ② batch 3 并行扇出（等 prerun 终局后发起，避免并发 run 干扰列装配）──
+  // ── ② 3 实例扇出（等 prerun 终局后发起，避免并发 run 干扰列装配）──
   await waitRunSettled(proto, sid, prerunRunId, 90_000)
   // 关闭 overlay（Esc 通道归编排器；点关闭按钮走壳 close）。
   await page.evaluate(() => {
@@ -601,34 +627,30 @@ try {
   await waitSessionQuiescent(findSessionJsonl(instance.dataDir ?? dataDir, sid))
   queuePhaseAt(script, 'mock-1', [
     {
-      text: 'run the batch probe',
+      text: 'run the fanout probe',
       toolCalls: [
         {
-          name: 'subagent_batch',
-          args: {
-            tasks: [{ task: 'fan one' }, { task: 'fan two' }, { task: 'fan three' }],
-            model: 'mockllm/mock-sub-a',
-            slug: 'b12fan',
-          },
+          name: 'workflow_run',
+          args: { name: fanoutPath, args: {}, model: 'mockllm/mock-sub-a', slug: 'b12fan' },
         },
       ],
       stopReason: 'toolUse',
     },
-    { text: 'batch dispatched', stopReason: 'stop' },
+    { text: 'fanout dispatched', stopReason: 'stop' },
     ...Array.from({ length: 8 }, (_, i) => ({ text: `idle2-${i}`, stopReason: 'stop' })),
   ])
   fillMembers(script, 6, MEMBER_TEXT)
   await waitIdle(proto, sid)
-  await proto.send(sid, 'run the b12 batch probe')
-  const batchWf = await waitRunSteps(proto, sid, 'batch', 3, 90_000)
-  obs('batch.three-started', batchWf !== undefined, batchWf ? `runId=${batchWf.runId} calls=${batchWf.agentCalls.length}` : 'batch run with 3 calls not seen')
+  await proto.send(sid, 'run the b12 fanout probe')
+  const batchWf = await waitRunSteps(proto, sid, 'viz-fanout-flow', 3, 90_000)
+  obs('batch.three-started', batchWf !== undefined, batchWf ? `runId=${batchWf.runId} calls=${batchWf.agentCalls.length}` : 'fanout run with 3 calls not seen')
   const batchRunId = batchWf?.runId ?? ''
 
   await waitRunSettled(proto, sid, batchRunId, 90_000)
   await page.keyboard.press('Escape')
   await sleep(300)
-  const openedBatch = await openOverlayForRun(page, batchRunId, 'batch')
-  obs('overlay.open-batch', openedBatch, openedBatch ? 'batch overlay open' : 'batch overlay failed')
+  const openedBatch = await openOverlayForRun(page, batchRunId, 'viz-fanout-flow')
+  obs('overlay.open-batch', openedBatch, openedBatch ? 'fanout overlay open' : 'fanout overlay failed')
 
   const fanout = await pageWait(page, () => {
     const canvas = document.querySelector('[data-testid="wfvz-canvas2"]')
@@ -670,13 +692,12 @@ try {
   obs('fanout.no-rt-cards', (fanout?.rtCardCount ?? 1) === 0, `rtCards=${fanout?.rtCardCount}`)
   obs('fanout.no-empty-cards', (fanout?.emptyCardCount ?? 1) === 0, `emptyCards=${fanout?.emptyCardCount}`)
   obs('fanout.three-instances', (fanout?.instanceCount ?? 0) === 3, `instances=${fanout?.instanceCount}`)
-  // batch.js 顶层 return（AsyncFunction 合法 / ESM 解析拒绝）→ 骨架 parsed:false → 纯运行
-  // 态聚合卡（callSiteId=-1）；静态绑定证据改由 cycle run 的 callSite 坐标断言承载（引擎
-  // 缺口 parseCallSiteSkeleton allowReturnOutsideFunction 已报告主会话）。
+  // 静态调用点坐标：单调用点（循环体内 `name: "fan-" + i`）3 实例同 callSiteId，
+  // callSiteId 为静态 id（非空即挂卡）。
   obs(
     'fanout.aggregated-card',
     fanout?.callSiteId !== undefined && fanout.callSiteId !== '',
-    `callSiteId=${fanout?.callSiteId}（-1 = 纯运行态聚合卡，batch.js 骨架缺口）`,
+    `callSiteId=${fanout?.callSiteId}（空 = 未挂静态调用点；单点扇出绑定断言见 b16）`,
   )
 
   // ── cycle 泳道 + 跨阶段调用点 + 列内序 + token 三级 ──

@@ -13,7 +13,7 @@
  * - 浮层内置项不经声明通道（开合/渲染由浮层壳显式分支承载，§6.8「切标签不改内容 kind」
  *   的不对称保留，U7 验收条款「runs 保留显式内置分支」同源）：builtinOverlayTypeViews
  *   转换器产出内置视图，经 deriveOverlayContentTypes 入参合并；workflow（runs）在视图上
- *   登记 §6.5 宿主渲染项（host + WorkflowVizDag——DAG/甘特原语不足保留宿主，U10 层 4）。
+ *   登记 §6.5 宿主渲染项（host + WorkflowVizCanvas——DAG/甘特原语不足保留宿主，U10 层 4）。
  * - 插件声明经 loadExternal 注入（placement 分派进对应派生视图）。
  *
  * 派生规则三条硬约束（§6.1）：
@@ -175,14 +175,14 @@ export interface ContentSlotEntry { // oe-exempt:20261025:framework:注册表条
  *
  * 初始成员两类（§6.5 + 既有内置 tab）：
  * - 三类重可视化宿主组件（§6.5 明确不插件化，登记为宿主渲染器）：对话流 MessageStream /
- *   DAG 图 WorkflowVizDag / 甘特图 WorkflowVizGantt；
+ *   DAG 图 WorkflowVizCanvas / 甘特图 WorkflowVizGantt；
  * - 右抽屉既有内置 tab 内容组件（PanelContainer 现行 8 分支条件链的分支组件）。
  * 名值为 Vue 组件名（PascalCase）；渲染端内置组件表以本表为契约（U6 消费）。
  */
 export const HOST_COMPONENT_WHITELIST = [
   // 三类重可视化（§6.5：坐标系 + 连线 + 手势需求，原语不足，明确保留宿主）
   'MessageStream',
-  'WorkflowVizDag',
+  'WorkflowVizCanvas',
   'WorkflowVizGantt',
   // 右抽屉内置 tab 内容组件（git/doc/detail/subagent/bashTask/plan/btw/trace/toolCall）
   'GitPanel',
@@ -261,7 +261,7 @@ export interface OverlayRegistryEntryLike { // oe-exempt:20261025:framework:转�
  * openableWithoutData 按 §6.15：workflow（runs）显式 false，其余 true。
  *
  * [容器扩展点统一 §6.5/U10 层 4] runs（workflow kind）登记为宿主渲染项：
- * renderer = host + WorkflowVizDag——DAG 与甘特是坐标系 + 连线 + 手势需求、11 个原语
+ * renderer = host + WorkflowVizCanvas——DAG 与甘特是坐标系 + 连线 + 手势需求、11 个原语
  * 全为流式布局语义无法表达（§6.5 不采用项），宿主实现是设计内取舍不是待迁遗留；在
  * 内容类型表上显式携带 host renderer 登记，使「runs = 宿主渲染项」成为派生数据事实
  *（与插件推树条目同构、区别只是内容来源——消费方可据此分派，无须复刻壳内分支知识）。
@@ -282,7 +282,7 @@ export function builtinOverlayTypeViews(entries: readonly OverlayRegistryEntryLi
     emptyHintKey: entry.emptyHintKey,
     // §6.5 宿主渲染项登记：仅 workflow（runs）——DAG/甘特保留宿主（原语不足，§6.5）
     ...(entry.content === 'workflow'
-      ? ({ renderer: { kind: 'host', component: 'WorkflowVizDag' } } as const)
+      ? ({ renderer: { kind: 'host', component: 'WorkflowVizCanvas' } } as const)
       : {}),
   }))
 }
@@ -368,7 +368,7 @@ export interface ContentSlotView { // oe-exempt:20261025:framework:派生视图�
 }
 
 /** 浮层内容类型视图（§6.1 浮层行：内容类型表，不是标签条）。内置项 renderer 两态：
- * workflow（runs）= §6.5 宿主渲染项登记（host + WorkflowVizDag——DAG/甘特原语不足保留
+ * workflow（runs）= §6.5 宿主渲染项登记（host + WorkflowVizCanvas——DAG/甘特原语不足保留
  * 宿主）；其余内置 kind 留空（开合/渲染由浮层壳显式分支承载，§6.8：workflow 壳内标签条
  * 是宿主实现、切标签不改内容 kind 的不对称保留）；插件项 renderer 必有（声明校验保证）。 */
 export interface OverlayContentTypeView { // oe-exempt:20261025:framework:派生视图数据契约（类型契约先行，非抽象接口单实现）

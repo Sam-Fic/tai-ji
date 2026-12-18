@@ -36,11 +36,20 @@ import {
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { subscribeResumeReconcile } from "@zhushanwen/pi-delivery-port";
+import { getSubagentService, setJournalAppendListener } from "@zhushanwen/subagent-core";
 
-import { setupSessionLifecycle } from "../session-lifecycle.ts";
+import { getOrCreateDialogQueue, setupSessionLifecycle, type SessionLifecycleResult } from "../session-lifecycle.ts";
 import { setupWorkflowListInjector } from "../injectors/workflow-list-injector.ts";
-import { bindRootSessionId, getWorkflow2Assembly, setWorkflow2HostHooks } from "./engine-assembly.ts";
+import { createJournalReporter, type JournalReporter } from "../host/journal-reporter.ts";
+import { createSubagentTrayWidgetPusher, type SubagentTrayWidgetPusher } from "../interface/gui/tray-widget.ts";
+import {
+	bindRootSessionId,
+	getWorkflow2Assembly,
+	setWorkflow2HostHooks,
+	unbindRootSessionId,
+} from "./engine-assembly.ts";
 import { attachWorkflow2Tray, detachWorkflow2Tray, scheduleWorkflow2TrayPush } from "./tray-widget.ts";
+import { deleteLastEngineBaseline, setLastEngineBaseline } from "./engine-baseline-state.ts";
 
 const logger = getLogger("workflow2-lifecycle");
 
@@ -50,13 +59,59 @@ const notifiedRunIds = new Set<string>();
 /**
  * 生命周期装配 seam：生产缺省 = session-lifecycle 全量装配（Service + 维护扫描）；
  * 测试注入 no-op 才能在不起跑那些副作用的前提下驱动 session_start 的引擎健康判定。
+ * 推送器 / reporter 为测试注入点（生产缺省在 setupWorkflow2Lifecycle 内按 factory 新建）。
  */
 export type Workflow2LifecycleDeps = {
-	assembleSession?: (pi: ExtensionAPI, ctx: ExtensionContext, reason: string | undefined) => Promise<void>;
+	assembleSession?: (
+		pi: ExtensionAPI,
+		ctx: ExtensionContext,
+		reason: string | undefined,
+	) => Promise<SessionLifecycleResult | void>;
+	trayWidgetPusher?: SubagentTrayWidgetPusher;
+	journalReporter?: JournalReporter;
 };
 
 /** 注册全部生命周期挂点（factory 期调用一次）。 */
 export function setupWorkflow2Lifecycle(pi: ExtensionAPI, deps: Workflow2LifecycleDeps = {}): void {
+	// 推送通道实例（per-factory 闭包，禁模块级共享：同进程多 factory 会串台旧 ctx）——
+	// subagent 托盘件与 journal 推送出口都在本 seam 创建并由 session_start/shutdown 驱动
+	// attach/detach（旧 workflow-events seam 的装配位承接）。
+	const trayWidgetPusher = deps.trayWidgetPusher ?? createSubagentTrayWidgetPusher();
+	const journalReporter = deps.journalReporter ?? createJournalReporter();
+
+	// [event-push-channel W-P1] journal 落盘出口接线：core 两域落盘提交点 → reporter
+	// （按 domain/fileKey 分组经 select marker 通道带回收回执）→ runtime 派生视图。
+	// 进程级单监听（后注册覆盖先注册，jiti 重载幂等）；两个消费者各自围栏：一个
+	// 出口故障不阻断另一个、都不反噬 core 落盘主链。run 域帧落盘 = run 生命周期转移
+	// 的权威出口，同帧触发 workflow 托盘重推。
+	setJournalAppendListener((domain, fileKey, events) => {
+		try {
+			journalReporter.onJournalAppended(domain, fileKey, events);
+		} catch (err) {
+			logger.warn(`[workflow2] journal reporter dispatch failed: ${toErrorMessage(err)}`);
+		}
+		if (domain === "run") scheduleWorkflow2TrayPush();
+	});
+
+	// 各推送通道统一摘除（reload 与结束两条分支共用；每路独立围栏，一路失败不跳过其余）。
+	const detachPushChannels = (): void => {
+		try {
+			detachWorkflow2Tray();
+		} catch (err) {
+			logger.warn("[workflow2] workflow tray detach failed", { reason: toErrorMessage(err) });
+		}
+		try {
+			trayWidgetPusher.detach();
+		} catch (err) {
+			logger.warn("[workflow2] subagent tray detach failed", { reason: toErrorMessage(err) });
+		}
+		try {
+			journalReporter.detachSession();
+		} catch (err) {
+			logger.warn("[workflow2] journal reporter detach failed", { reason: toErrorMessage(err) });
+		}
+	};
+
 	// [B11 托盘边沿束] 本世代托盘推送钩子先登记（factory 期；reload 后由新世代覆盖）——
 	// 即使复用旧引擎，后续端口边沿也推到本世代的托盘模块（经槽转发，见 engine-assembly
 	// Workflow2HostHooks 注释；托盘反读装配态会成环，故由 lifecycle 层单向桥接）。
@@ -67,17 +122,43 @@ export function setupWorkflow2Lifecycle(pi: ExtensionAPI, deps: Workflow2Lifecyc
 	setupWorkflowListInjector(pi);
 	const assembleSession =
 		deps.assembleSession ??
-		(async (activePi: ExtensionAPI, ctx: ExtensionContext, reason: string | undefined): Promise<void> => {
-			await setupSessionLifecycle(activePi, ctx, {}, { reason });
+		(async (activePi: ExtensionAPI, ctx: ExtensionContext, reason: string | undefined): Promise<SessionLifecycleResult> => {
+			return await setupSessionLifecycle(activePi, ctx, {}, { reason });
 		});
 	pi.on("session_start", async (event, ctx) => {
+		// [event-push-channel W-P1] journal 推送出口 attach（事件驱动无初始帧；非 rpc
+		// 模式 reporter 自身 no-op）。
+		try {
+			journalReporter.attachSession(ctx);
+		} catch (err) {
+			logger.warn("[workflow2] journal reporter attach failed", { reason: toErrorMessage(err) });
+		}
 		// 双 Service 装配（SubagentService 单例 = dispatchStep 的宿主半边）经旧 seam
 		// 默认 deps（createOrReuseServices 单例语义；deps 全可选）。旧 workflow store
 		// 装配无消费方（旧工具未注册），装配面保持同链——分离装配会分裂单例初始化序。
+		let assembledOk = true;
 		try {
-			await assembleSession(pi, ctx, event.reason);
+			const result = await assembleSession(pi, ctx, event.reason);
+			if (result !== undefined) {
+				// [engine-awareness D1b] session_start 的 lastEngine 基线播种（旧 sessionState
+				// 条目字段的承接位）；缺省 undefined = 初始化读失败 → 首 turn 静默基线化。
+				if (result.lastEngine !== undefined) {
+					setLastEngineBaseline(result.sessionId, result.lastEngine);
+				}
+			}
 		} catch (err) {
+			assembledOk = false;
 			logger.warn("[workflow2] session service assembly failed — dispatch will fail closed until next session_start", { reason: err instanceof Error ? err.message : String(err) });
+		}
+		// [容器扩展点统一 §6.6 U9] subagent 托盘初始推送 + record 变更订阅：attach 必须在
+		// service 装配之后（订阅 queries.onChange 需要 service 实例；初始推送经
+		// collectRecords 磁盘重建覆盖冷读）。attach 失败不阻断会话启动其余步骤。
+		if (assembledOk) {
+			try {
+				trayWidgetPusher.attach(ctx);
+			} catch (err) {
+				logger.warn("[workflow2] subagent tray attach failed", { reason: toErrorMessage(err) });
+			}
 		}
 		bindRootSessionId(ctx);
 		if (event.reason !== "reload") {
@@ -91,10 +172,41 @@ export function setupWorkflow2Lifecycle(pi: ExtensionAPI, deps: Workflow2Lifecyc
 		attachWorkflow2Tray(ctx);
 	});
 
-	pi.on("session_shutdown", async (event) => {
-		if (event.reason === "reload") return; // reload 保活：跳过破坏性终止。
-		detachWorkflow2Tray();
-		await shutdownInterruptAll("shutdown");
+	pi.on("session_shutdown", async (event, ctx) => {
+		if (event.reason === "reload") {
+			// reload 保活：跳过破坏性清理（dispose / rejectAll / shutdownInterruptAll），
+			// 只作废旧 pi 句柄绑定（在途 run 交给 reload 后 adoption 接管）并摘掉各推送
+			// 通道（旧 ctx 已死；新 session_start 重新 attach）。
+			try {
+				getSubagentService()?.invalidatePiBinding("session replacement (reload)");
+			} catch (err) {
+				logger.error("[workflow2] session_shutdown(reload) invalidatePiBinding failed", { reason: toErrorMessage(err) });
+			}
+			detachPushChannels();
+			return;
+		}
+		// 非 reload：会话真离开。各步独立围栏（失败留痕不跳过后续清理）：
+		// SubagentService.dispose（abort/kill/级联关 record/flush notify/store dispose）
+		// → 推送通道 detach → dialogQueue.rejectAll（settle 所有 pending dialog Promise，
+		// 防闭包泄漏）→ 全部 running 中断 → 解绑 rootSessionId + 清本 session 基线。
+		const sessionId = sessionIdOf(ctx);
+		try {
+			getSubagentService()?.dispose();
+		} catch (err) {
+			logger.error(`[workflow2] session_shutdown SubagentService.dispose failed (sessionId=${sessionId ?? "unknown"})`, { reason: toErrorMessage(err) });
+		}
+		detachPushChannels();
+		try {
+			getOrCreateDialogQueue().rejectAll();
+		} catch (err) {
+			logger.error("[workflow2] session_shutdown dialogQueue.rejectAll failed", { reason: toErrorMessage(err) });
+		}
+		try {
+			await shutdownInterruptAll("shutdown");
+		} finally {
+			unbindRootSessionId();
+			if (sessionId !== undefined) deleteLastEngineBaseline(sessionId);
+		}
 	});
 
 	pi.on("session_tree", async () => {
@@ -117,6 +229,16 @@ export function setupWorkflow2Lifecycle(pi: ExtensionAPI, deps: Workflow2Lifecyc
 	subscribeResumeReconcile("subagent-workflow", () => {
 		void reconcileNotifies();
 	});
+}
+
+/** session_id 读取（session_shutdown 的两分支/日志共用；ctx 缺席或取 id 失败不反噬清理）。 */
+function sessionIdOf(ctx: ExtensionContext | undefined): string | undefined {
+	try {
+		return ctx?.sessionManager.getSessionId();
+	} catch (err) {
+		logger.warn("[workflow2] session id unavailable during session_shutdown", { reason: toErrorMessage(err) });
+		return undefined;
+	}
 }
 
 /** 崩溃收编：折叠仍 running 的 run 幂等补写 run.interrupted(startup_sweep)。 */

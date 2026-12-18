@@ -220,7 +220,7 @@ interface TreeItem {
 | D 类 | 归属 | 表达方式 |
 |---|---|---|
 | subagent 对话流 | 宿主渲染树，复用（不要重写） | 作为 `renderer: {kind:'host', component:'MessageStream'}` 参与容器体系；**内容数据仍从插件/RPC 来** |
-| workflow DAG / 甘特 | 同上 | `renderer: {kind:'host', component:'WorkflowVizDag'}` |
+| workflow DAG / 甘特 | 同上 | `renderer: {kind:'host', component:'WorkflowVizCanvas'}` |
 | 消息流归并 / 虚拟滚动 | 纯宿主（不进容器体系） | 不动 |
 
 这样 D 类不是「没改」，而是「显式登记为宿主渲染器」，将来若原语族补上了坐标系能力，只需把 `kind:'host'` 换成 `kind:'view'`——容器层不用动。

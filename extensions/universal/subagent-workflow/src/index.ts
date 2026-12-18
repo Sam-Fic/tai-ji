@@ -67,12 +67,7 @@ import { registerSubagentsCommand } from "./interface/command/subagents.ts";
 import { mountWorkflow2Domain } from "./workflow2/index.ts";
 // ═══ 会话生命周期装配 seam（测试可注入 fake 依赖）═══
 import { isDispatchedChildProcess, setupChildProcessLifecycle } from "./session-lifecycle.ts";
-
-// ── engine-awareness 的 per-session lastEngine 存取（cleanup-legacy 承接形态）──
-// 旧域 sessionState（WorkflowDomainState）已随 LauncherDeps 装配退役；lastEngine 是
-// 纯 UI 瞬态（per-turn 引擎 diff 基线，无持久化义务），降为模块级 Map 分区。
-// undefined = 未基线化 → 首 turn 静默基线化（engine-awareness D1b 语义不变）。
-const lastEngineBySid = new Map<string, string>();
+import { getLastEngineBaseline, setLastEngineBaseline } from "./workflow2/engine-baseline-state.ts";
 
 // ── Factory ──────────────────────────────────────────────────
 
@@ -151,14 +146,14 @@ export default function subagentsWorkflowExtension(pi: ExtensionAPI): void {
 
   // ════════════════════════════════════════════════════════════
   //  [U7 + engine-awareness U3] before_agent_start：引擎感知注入（链尾注册，D7——
-  //  段内容变化只断 system prompt 尾部 cache 前缀）。per-session lastEngine 经
-  //  模块级 Map 承接（旧域 sessionState 随 LauncherDeps 退役；undefined = 未基线化，
-  //  首 turn 静默基线化不发通知——D1b 语义不变）。
+  //  段内容变化只断 system prompt 尾部 cache 前缀）。per-session lastEngine 存取
+  //  收敛到 engine-baseline-state（session_start 由 SessionLifecycleResult.lastEngine
+  //  播种；undefined = 未基线化，首 turn 静默基线化不发通知——D1b 语义不变）。
   // ════════════════════════════════════════════════════════════
   setupEngineAwarenessInjector(pi, {
-    getLastEngine: (sid) => lastEngineBySid.get(sid),
+    getLastEngine: (sid) => getLastEngineBaseline(sid),
     setLastEngine: (sid, engine) => {
-      lastEngineBySid.set(sid, engine);
+      setLastEngineBaseline(sid, engine);
     },
   });
 }

@@ -22,7 +22,7 @@
 // （sweep 判据的 reason 派生单点内聚本文件——[cleanup-legacy] 自 shared
 // run-vocabulary 收编：DoneReason 词表已退役，reason 通道恒 string）。
 
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { readdir, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -38,6 +38,10 @@ import {
 import { RUN_EVENTS_SUFFIX, type RunErrorCode, type WorkflowSettlementOutcome } from "../../shared/run-vocabulary.ts";
 import { createRunEventJournal } from "./run-event-journal.ts";
 import type { WorkflowRunEvent } from "../../shared/run-event-contracts.ts";
+// wf2 兼容：wf2 runId 的终局证据读 workflow2 journal（`<stateDir>/<runId>.jsonl`）。
+import { isWorkflowRunId } from "../../workflow2/domain/ids.ts";
+import type { WorkflowRunEvent as Workflow2RunEvent } from "../../workflow2/domain/types.ts";
+import { readJournalEvents, workflowRunJournalPathIn } from "../../workflow2/storage/journal-store.ts";
 
 const logger = getLogger("run-state-evidence");
 
@@ -604,7 +608,42 @@ function settledOutcomeToReason(outcome: WorkflowSettlementOutcome, errorCode?: 
   }
 }
 
+/**
+ * wf2 run 终局证据判定（保守侧）：读 `<stateDir>/<runId>.jsonl`（workflow2 journal）的
+ * `run.settled` 帧。存在 → terminal（outcome 经 settledOutcomeToReason 派生）；
+ * 无帧 / 文件缺失 / 读失败（损坏/IO）→ 一律 running（保守活跃）。
+ *
+ * 为什么缺失不能回落 missing：sweep 把 missing 视同终态补注销 pending；wf2 run 的
+ * journal 缺失可能是读面时机窗口（跨进程写者/路径装配差异）而非 run 真不存在——
+ * 误注销活跃 run 是不可逆事故方向。
+ */
+function findWorkflow2RunSettlementEvidence(stateDir: string, runId: string): RunSettlementEvidence {
+  const journalPath = workflowRunJournalPathIn(stateDir, runId);
+  if (!existsSync(journalPath)) return { kind: "running" };
+  let events: readonly Workflow2RunEvent[];
+  try {
+    events = readJournalEvents(journalPath);
+  } catch (err) {
+    logger.warn(
+      `[run-state-evidence] findRunSettlementEvidence workflow2 journal read failed, treating as running (stay registered): ${journalPath}: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+    );
+    return { kind: "running" };
+  }
+  let settled: Extract<Workflow2RunEvent, { type: "run.settled" }> | undefined;
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const event = events[i]!;
+    if (event.type === "run.settled") {
+      settled = event;
+      break;
+    }
+  }
+  if (settled === undefined) return { kind: "running" };
+  return { kind: "terminal", reason: settledOutcomeToReason(settled.outcome) };
+}
+
 export function findRunSettlementEvidence(stateDir: string, runId: string): RunSettlementEvidence {
+  if (isWorkflowRunId(runId)) return findWorkflow2RunSettlementEvidence(stateDir, runId);
   const recordPath = join(stateDir, `${runId}${RUN_EVENTS_SUFFIX}`);
   const journal = scanJournalLastSettledFrame(recordPath);
   if (journal.kind === "ioError") {

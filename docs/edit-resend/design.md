@@ -300,7 +300,7 @@
 - docs/adr/decisions.md
 - docs/todo/ （仅限本交付相关登记文件：崩溃窗 c2、内核 hold 生命周期缺口、prompt 通道收敛、持久化冗余副本）
 - packages/shared/src/message.ts （wave-2.5 / P-06-03：只允许新增 clientUuid 谓词与文法常量，紧邻 MSG_ID_UUID_SEGMENT）
-- packages/runtime/src/services/session/session-delivery-registry.ts （wave-2.5 / A-02-03：只允许 holdWaiters 生命周期清理——notifyWaiters 快照→clear→唤醒、dispose 同清；R1-14 wave-3：dispose 独立二次 clear 经核实为空操作（notifyWaiters 内 clear 与其之间无可插入等待者的同步点，resolver 续体走微任务）已移除，dispose 路径清空语义由 notifyWaiters 承载，仓内单测 delivery-hold-waiters-lifecycle.test.ts 钉住）
+- packages/runtime/src/services/session/session-delivery-registry.ts （wave-2.5 / A-02-03：只允许 holdWaiters 生命周期清理——notifyWaiters 快照→clear→唤醒、dispose 同清；R1-14 wave-3：dispose 独立二次 clear 经核实为空操作（notifyWaiters 内 clear 与其之间无可插入等待者的同步点，resolver 续体走微任务）已移除，dispose 路径清空语义由 notifyWaiters 承载，仓内单测 session-delivery-commands.test.ts 钉住（holdWaiters 生命周期用例并簇于此））
 - packages/mobile-renderer/src/shell/app-runtime.ts
 - scripts/check-session-hidden-surface.mjs
 - docs/testing/domain-slices/chat.json

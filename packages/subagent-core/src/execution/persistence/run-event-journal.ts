@@ -19,9 +19,16 @@
 // `resolvePiWorkflowRunsDir` + 测试注入 + vitest 防线），execution 侧读面
 // （`service/workflow-dispatch`）由此直连本模块，不再反向依赖编排层的值。编排侧
 // 写者（terminal-actions）反向 import 本节，并对既有消费点保留同名 re-export。
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { getLogger } from "../../core/logger.ts";
+// wf2 兼容读层（长期方案 = workflow2 journal 为 wf2 run 唯一事实源，旧格式只给旧 id
+// 兜底）：runId 形态判定 + journal 路径/读取来自 workflow2 域；两者均不 import 本模块，
+// 无循环值边（journal-store 只依赖 journal-notify 叶子与 assembly/store-base）。
+import { isWorkflowRunId } from "../../workflow2/domain/ids.ts";
+import type { WorkflowRunEvent as Workflow2RunEvent } from "../../workflow2/domain/types.ts";
+import { readJournalEvents, workflowRunJournalPathIn } from "../../workflow2/storage/journal-store.ts";
 import { JsonlEventStream } from "../../shared/jsonl-event-stream.ts";
 import { ALL_RUN_OUTCOMES, RUN_EVENTS_SUFFIX, RUN_EVENT_TYPES } from "../../shared/run-vocabulary.ts";
 import type {
@@ -385,9 +392,139 @@ export function runEventJournalDirOf(journalDir?: string): string | undefined {
  *
  *  [D1 拆边 Class C] execution 侧读面（`service/workflow-dispatch` 的成员复用绑定
  *  装配）直连本模块——这是本类搬迁消掉的那条 execution → orchestration 值边。 */
-export async function scanRunEvents(runId: string, journalDir?: string): Promise<readonly WorkflowRunEvent[]> {
+/** 模块内私有读面：唯一消费 = 下方 scanRunJournal 家族分流，无包外 import。
+ *  读失败语义 = journal.scan 上抛（ENOENT = 合法空流，不抛）。 */
+async function scanRunEvents(runId: string, journalDir?: string): Promise<readonly WorkflowRunEvent[]> {
   const { journal } = resolveRunEventJournal(journalDir);
   return journal.scan(runId);
+}
+
+// ── wf2 兼容读层（按 runId 形态分流；wf2 读 workflow2 journal，旧 id 走旧 scanRunEvents）──
+
+/** 统一读面结果（format 判别键 = 事件形状单点分流）。 */
+export type RunJournalScan =
+  | { format: "legacy"; events: readonly WorkflowRunEvent[] }
+  | { format: "wf2"; events: readonly Workflow2RunEvent[] };
+
+/** wf2 读面失败留痕（每 runId/失败面至多一条 warn——不抛派发主链也不刷屏）。 */
+const wf2ReadWarned = new Set<string>();
+
+function warnWf2ReadOnce(key: string, message: string): void {
+  if (wf2ReadWarned.has(key)) return;
+  wf2ReadWarned.add(key);
+  journalLogger.warn(message);
+}
+
+/**
+ * wf2 run journal 路径解析：显式 runsDir 优先，缺省经进程锚 resolvePiWorkflowRunsDir()
+ *（SessionBaselines.initSession 绑定 rootSessionId）。非 wf2 runId 或锚未绑定 → undefined
+ *（调用方按保守空读处理，不向派发主链抛错）。
+ */
+export function workflow2JournalPathFor(runId: string, runsDir?: string): string | undefined {
+  if (!isWorkflowRunId(runId)) return undefined;
+  if (runsDir !== undefined && runsDir !== "") return workflowRunJournalPathIn(runsDir, runId);
+  try {
+    return workflowRunJournalPathIn(resolvePiWorkflowRunsDir(), runId);
+  } catch (err) {
+    warnWf2ReadOnce(
+      `path:${runId}`,
+      `workflow2 journal path not resolvable for ${runId} (rootSessionId anchor unbound) — treating as empty: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return undefined;
+  }
+}
+
+/**
+ * wf2 run journal 读结果：readOk 判别「合法空」与「读失败」——readOk=true 时 events
+ * 为真实读取产物（文件缺失 / 非 wf2 runId / 锚未绑定 = 合法空流）；readOk=false =
+ * 读失败（损坏/断档/IO，events 恒空）。负缓存类决策必须只对 readOk=true 的空流
+ * 登记，读失败不得与真空流同判（同判会把该 run 的后续重建查询永久短路）。
+ */
+type Workflow2RunEventsRead =
+  | { readOk: true; events: readonly Workflow2RunEvent[] }
+  | { readOk: false; events: readonly Workflow2RunEvent[] };
+
+/**
+ * wf2 run journal 保守读（非 wf2 runId 恒空）：路径不可解/读失败（损坏/断档/IO）
+ * → warn-once 留痕，不向派发主链抛错；读失败经 readOk=false 显式暴露给负缓存决策
+ * 方（scanRunJournal 对外仍只回事件流，保守读语义不变）。读取沿用 journal-store
+ * 严格读（撕裂尾自愈、中段损坏/断档硬拒）。
+ */
+function readWorkflow2RunEventsDetailed(runId: string, runsDir?: string): Workflow2RunEventsRead {
+  if (!isWorkflowRunId(runId)) return { readOk: true, events: [] };
+  const path = workflow2JournalPathFor(runId, runsDir);
+  if (path === undefined) return { readOk: true, events: [] };
+  if (!existsSync(path)) return { readOk: true, events: [] };
+  try {
+    return { readOk: true, events: readJournalEvents(path) };
+  } catch (err) {
+    warnWf2ReadOnce(
+      `read:${runId}`,
+      `workflow2 journal read failed for ${runId} (${path}) — treating as empty: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return { readOk: false, events: [] };
+  }
+}
+
+/**
+ * run journal 统一读面（按 runId 形态分流）：isWorkflowRunId → wf2 journal 保守读
+ *（events 为 workflow2 事件形状）；其余 runId → 既有 scanRunEvents 旧 record 流行为
+ *（不改变既有单测与旧 run 语义）。对外签名与保守读语义不变；需要区分「合法空」与
+ *「读失败」的消费方（覆盖重建负缓存）走 scanRunJournalWithReadStatus。
+ */
+export async function scanRunJournal(runId: string, journalDir?: string): Promise<RunJournalScan> {
+  const scan = await scanRunJournalWithReadStatus(runId, journalDir);
+  return scan.format === "wf2"
+    ? { format: "wf2", events: scan.events }
+    : { format: "legacy", events: scan.events };
+}
+
+/**
+ * run journal 读状态扩展读面（覆盖重建负缓存的专用消费方）：wf2 分支携带 readOk
+ *（合法空 true / 读失败 false——读失败跳过负缓存登记，下次重扫自然重试）；legacy
+ * 分支读失败由 scanRunEvents 上抛（异常路径本就不进负缓存），readOk 恒 true。
+ */
+export async function scanRunJournalWithReadStatus(
+  runId: string,
+  journalDir?: string,
+): Promise<RunJournalScan & { readOk: boolean }> {
+  if (isWorkflowRunId(runId)) {
+    const read = readWorkflow2RunEventsDetailed(runId, journalDir);
+    return { format: "wf2", events: read.events, readOk: read.readOk };
+  }
+  return { format: "legacy", events: await scanRunEvents(runId, journalDir), readOk: true };
+}
+
+/**
+ * wf2 事件流 → 最新模型覆盖记账值（与 latestModelOverride 同形同语义：最新一条
+ * `model.overridden` 生效，无覆盖 undefined；尾向首条命中即返回）。
+ */
+export function latestWorkflow2ModelOverride(
+  events: readonly Workflow2RunEvent[],
+): WorkflowModelOverride | undefined {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const event = events[i]!;
+    if (event.type !== "model.overridden") continue;
+    return {
+      model: { provider: event.provider, modelId: event.modelId },
+      ...(event.thinkingLevel !== undefined ? { thinkingLevel: event.thinkingLevel } : {}),
+      ts: event.ts,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * wf2 事件流 → 终局帧（`run.settled` 存在即终局；单终局不变量下至多一帧）。
+ */
+export function findWorkflow2RunSettledEvent(
+  events: readonly Workflow2RunEvent[],
+): Extract<Workflow2RunEvent, { type: "run.settled" }> | undefined {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const event = events[i]!;
+    if (event.type === "run.settled") return event;
+  }
+  return undefined;
 }
 
 // ── 读侧折叠原语（纯函数，消费已 scan 的事件流；无 IO 无时钟）──

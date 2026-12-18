@@ -16,10 +16,12 @@
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import {
+  foldMemberBindings,
   registerMemberRecord,
   resetMemberReusePoolsForTest,
   type MemberReusePoolIo,
 } from "../service/member-reuse-pool.ts";
+import type { WorkflowRunEvent as Workflow2RunEvent } from "../../workflow2/domain/types.ts";
 import { makeDispatchPendingHarness, pendingRegisterOpts } from "./helpers/workflow-dispatch-pending-harness.ts";
 import type { SubagentSessionResult } from "../domain/record-model.ts";
 
@@ -115,5 +117,31 @@ describe("record id 透传（conformance MF-6）", () => {
     const result = await h.dispatch.executeWorkflowAgent(pendingRegisterOpts(), "run-mf6-crash");
     expect(result.subagentId).toBe(h.record.id);
     expect(h.deps.finalizeFailed).toHaveBeenCalledWith(h.record, expect.any(Error));
+  });
+});
+
+describe("foldMemberBindings wf2 事件形状兼容（step.started / step.settled 关联重建）", () => {
+  const base = { v: 1 as const, ts: 1 };
+
+  it("wf2：step.settled 的 memberRecordId 经对应 step.started 的 stepIndex 关联回 name；started 自带 memberRecordId 直接建绑", () => {
+    const events: Workflow2RunEvent[] = [
+      { ...base, seq: 1, type: "step.started", stepIndex: 0, attempt: 1, name: "research", inputHash: "h0", reuse: false },
+      { ...base, seq: 2, type: "step.settled", stepIndex: 0, attempt: 1, outcome: "done", memberRecordId: "sa-research", durationMs: 1 },
+      { ...base, seq: 3, type: "step.started", stepIndex: 1, attempt: 1, name: "verify", inputHash: "h1", reuse: false, memberRecordId: "sa-verify" },
+    ];
+    expect([...foldMemberBindings(events)]).toEqual([
+      ["research", "sa-research"],
+      ["verify", "sa-verify"],
+    ]);
+  });
+
+  it("wf2：同名多次落定保持首绑不换绑（与旧 agent-started 首派建绑语义一致）", () => {
+    const events: Workflow2RunEvent[] = [
+      { ...base, seq: 1, type: "step.started", stepIndex: 0, attempt: 1, name: "research", inputHash: "h0", reuse: false },
+      { ...base, seq: 2, type: "step.settled", stepIndex: 0, attempt: 1, outcome: "done", memberRecordId: "sa-first", durationMs: 1 },
+      { ...base, seq: 3, type: "step.started", stepIndex: 1, attempt: 1, name: "research", inputHash: "h1", reuse: true },
+      { ...base, seq: 4, type: "step.settled", stepIndex: 1, attempt: 1, outcome: "done", memberRecordId: "sa-second", durationMs: 1 },
+    ];
+    expect(foldMemberBindings(events).get("research")).toBe("sa-first");
   });
 });
