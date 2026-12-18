@@ -131,6 +131,88 @@ describe('CanvasDetailPanel', () => {
     })
   })
 
+  describe('CanvasDetailPanel 三 tab a11y（F30：roving 键盘与 aria 语义）', () => {
+    const TAB_PANEL_PAIRS: Array<[string, string]> = [
+      ['canvas-detail-tab-detail', 'canvas-detail-panel-detail'],
+      ['canvas-detail-tab-review', 'canvas-detail-panel-review'],
+      ['canvas-detail-tab-export', 'canvas-detail-panel-export'],
+    ]
+
+    it('tab/tabpanel 语义闭合：role=tab、id、aria-controls ↔ tabpanel id/role/aria-labelledby、roving tabindex', () => {
+      const wrapper = mountPanel(makeState())
+      for (const [tabId, panelId] of TAB_PANEL_PAIRS) {
+        const tab = wrapper.get(`[data-testid="${tabId}"]`)
+        expect(tab.attributes('role')).toBe('tab')
+        expect(tab.attributes('id')).toBe(tabId)
+        expect(tab.attributes('aria-controls')).toBe(panelId)
+        const panel = wrapper.get(`#${panelId}`)
+        expect(panel.attributes('role')).toBe('tabpanel')
+        expect(panel.attributes('aria-labelledby')).toBe(tabId)
+      }
+      // roving tabindex：激活位 0 其余 -1（默认激活详情 tab）
+      expect(wrapper.get('[data-testid="canvas-detail-tab-detail"]').attributes('tabindex')).toBe('0')
+      expect(wrapper.get('[data-testid="canvas-detail-tab-review"]').attributes('tabindex')).toBe('-1')
+      expect(wrapper.get('[data-testid="canvas-detail-tab-export"]').attributes('tabindex')).toBe('-1')
+    })
+
+    it('ArrowRight 循环 + 焦点跟随激活位；激活位 tabindex 跟迁', async () => {
+      // 焦点跟随断言需真实挂载（attachTo）——focus 只对在文档内的元素生效
+      const wrapper = mount(CanvasDetailPanel, {
+        props: { state: makeState(), selectedNodeId: null, rejection: null },
+        attachTo: document.body,
+        global: {
+          stubs: {
+            CanvasNodeDetail: { template: '<div data-stub="node-detail" />' },
+            CanvasReviewPanel: { template: '<div data-stub="review-panel" />' },
+            CanvasExportPanel: { template: '<div data-stub="export-panel" />' },
+          },
+        },
+      })
+      try {
+        await wrapper.get('[data-testid="canvas-detail-tabs"]').trigger('keydown', { key: 'ArrowRight' })
+        await nextTick()
+        expect(wrapper.get('[data-testid="canvas-detail-tab-review"]').attributes('aria-selected')).toBe('true')
+        expect(document.activeElement?.getAttribute('data-testid')).toBe('canvas-detail-tab-review')
+        expect(wrapper.get('[data-testid="canvas-detail-tab-review"]').attributes('tabindex')).toBe('0')
+        expect(wrapper.get('[data-testid="canvas-detail-tab-detail"]').attributes('tabindex')).toBe('-1')
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('ArrowLeft 反向循环；Home/End 直跳首尾（激活态与 tabindex 同步）', async () => {
+      const wrapper = mountPanel(makeState())
+      const nav = wrapper.get('[data-testid="canvas-detail-tabs"]')
+      await nav.trigger('keydown', { key: 'ArrowLeft' }) // detail → export（反向循环）
+      await nextTick()
+      expect(wrapper.get('[data-testid="canvas-detail-tab-export"]').attributes('aria-selected')).toBe('true')
+      expect(wrapper.get('[data-testid="canvas-detail-tab-export"]').attributes('tabindex')).toBe('0')
+      await nav.trigger('keydown', { key: 'Home' })
+      await nextTick()
+      expect(wrapper.get('[data-testid="canvas-detail-tab-detail"]').attributes('aria-selected')).toBe('true')
+      await nav.trigger('keydown', { key: 'End' })
+      await nextTick()
+      expect(wrapper.get('[data-testid="canvas-detail-tab-export"]').attributes('aria-selected')).toBe('true')
+      expect(wrapper.get('[data-testid="canvas-detail-tab-export"]').attributes('tabindex')).toBe('0')
+      expect(wrapper.get('[data-testid="canvas-detail-tab-detail"]').attributes('tabindex')).toBe('-1')
+    })
+
+    it('导航键 preventDefault；非导航键不劫持（不改激活位）', async () => {
+      const wrapper = mountPanel(makeState())
+      const nav = wrapper.get('[data-testid="canvas-detail-tabs"]')
+      // trigger 不回传事件对象——手动派发可取消事件断言 defaultPrevented
+      const other = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })
+      nav.element.dispatchEvent(other)
+      expect(other.defaultPrevented).toBe(false)
+      expect(wrapper.get('[data-testid="canvas-detail-tab-detail"]').attributes('aria-selected')).toBe('true')
+      const arrow = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
+      nav.element.dispatchEvent(arrow)
+      expect(arrow.defaultPrevented).toBe(true)
+      await nextTick()
+      expect(wrapper.get('[data-testid="canvas-detail-tab-review"]').attributes('aria-selected')).toBe('true')
+    })
+  })
+
   describe('CanvasDetailPanel 子面板事件上抛与审查定位', () => {
     it('NodeDetail 的 op / select 转发到面板', async () => {
       const wrapper = mountPanel(makeState())

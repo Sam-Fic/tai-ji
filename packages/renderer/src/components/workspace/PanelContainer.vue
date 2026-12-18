@@ -250,7 +250,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { PanelLeaf } from '@taiji/shared'
 import {
@@ -275,6 +275,7 @@ import { provideGitStatus } from '@/composables/features/file-tree/useGitStatus'
 import { setupDrawerCompensationEdge } from '@/composables/features/file-tree/refresh-visible-faces'
 import { useDrawerSplitWidth, useBottomDrawerHeight } from '@/composables/features/drawer/useDrawerSplitWidth'
 import { useDrawerContentDispatch } from '@/composables/features/drawer/useDrawerContentDispatch'
+import { DRAWER_TAB_SWITCH_KEY } from '@/components/panel/model-popover-close'
 import { focusComposer } from '@/composables/features/app/key-orchestrator'
 import { useFindInSurface } from '@/composables/features/find/useFindInSurface'
 import FindBar from '@/components/find/FindBar.vue'
@@ -382,6 +383,15 @@ const panelSessionId = computed<string | null>(() => leaf.value?.sessionId ?? nu
 const { effectiveTab, activeHostPanel, activePluginView } = useDrawerContentDispatch({
   drawerTab,
   panelSessionId,
+})
+
+// 一级 tab 切换 → 收起已打开的模型弹层（drawer-restyle F7/E27）：单入口收口，
+// 事件驱动（无时间窗）——主 composer 的模型弹层不在抽屉内，不会随面板卸载自动关。
+// 信号经 provide 下发给 ModelSelectPopover / ModelThinkingAggregate（消费方 watch 版本）。
+const drawerTabSwitchTick = ref(0)
+provide(DRAWER_TAB_SWITCH_KEY, drawerTabSwitchTick)
+watch(drawerTab, () => {
+  drawerTabSwitchTick.value += 1
 })
 
 /**

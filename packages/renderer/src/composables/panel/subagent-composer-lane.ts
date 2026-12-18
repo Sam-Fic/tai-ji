@@ -20,7 +20,7 @@
  */
 import { computed, type ComputedRef } from 'vue'
 import type { Segment } from '@taiji/shared'
-import { segmentsToPrompt } from '@taiji/shared'
+import { segmentsToPrompt, SUBAGENT_STOPPED_STOP_REASONS } from '@taiji/shared'
 import { session as sessionApi } from '@/api'
 import i18n from '@/i18n'
 import { useSubagentStore, extractMainSessionId, extractSubagentId, isSubagentVirtualId } from '@/stores/subagent'
@@ -42,14 +42,36 @@ export interface SubagentComposerLane { // oe-exempt:20261018:framework:通道�
 }
 
 /**
+ * 已停止实例判据（G9/F21 停发门）：关闭终态遗留诊断 closedReason 有值，或停因词落在
+ * 「已停族」——已停止实例不可续聊，转只读行 + 发送被拒。词表单一源 = @taiji/shared
+ * SUBAGENT_STOPPED_STOP_REASONS（关闭族 7 值 + 宿主中断族 3 值，与 subagent-core
+ * SubagentStopReason 全枚举 16 值的对齐纪律见 shared 常量注释）；可续聊差集
+ * （不判停止的其余 6 值）= stop / error / aborted / failed / completed / reopened。
+ */
+const STOPPED_STOP_REASONS: ReadonlySet<string> = new Set<string>(SUBAGENT_STOPPED_STOP_REASONS)
+
+export function isSubagentStopped(
+  record: { closedReason?: string; stopReason?: string } | null | undefined,
+): boolean {
+  if (!record) return false
+  if (typeof record.closedReason === 'string' && record.closedReason !== '') return true
+  return typeof record.stopReason === 'string' && STOPPED_STOP_REASONS.has(record.stopReason)
+}
+
+/**
  * SubagentTab composer 挂载门（chatCapable 判据单点，组件行数治理外移）：三段式虚拟 id
  * （chat 域 record，有实时流）∧ 引擎声明续聊能力（chatCapable——runtime 投影层按引擎
  * manifest conversation 能力位派生，与宿主 message 资格门同轴同源；undefined = 未刷新的
- * 旧帧按不支持处理）。agentcall 快照视图（两段式，D4 只读裁决）与不支持引擎返回 false。
+ * 旧帧按不支持处理）。agentcall 快照视图（两段式，D4 只读裁决）与不支持引擎返回 false
+ * （只读行）。
+ *
+ * 已停止实例仍渲染 composer：发送门在 lane.send 的 isSubagentStopped 判据（G9/F21 向已停止
+ * 实例发送 → err toast「该子代理已停止」，不触达 RPC）——挂载门若在此先摘掉 composer，
+ * 该拒绝反馈没有可达入口（F21）。「只读实例」= chatCapable 不支持引擎（只读行）。
  */
 export function isSubagentComposerEligible(
   vid: string | null,
-  record: { chatCapable?: boolean } | null | undefined,
+  record: { chatCapable?: boolean; closedReason?: string; stopReason?: string } | null | undefined,
 ): boolean {
   return vid !== null && isSubagentVirtualId(vid) && record?.chatCapable === true
 }
@@ -77,6 +99,13 @@ export function useSubagentComposerLane(sessionIdRef: ComputedRef<string | null>
     const targetMain = mainSid.value
     const targetSub = subId.value
     if (targetMain === null || targetSub === null) return false
+    const record = subagentStore
+      .getRecordsBySession(targetMain)
+      .find((r) => r.subagentId === targetSub)
+    if (isSubagentStopped(record)) {
+      toastError(tFn('panel.sideDrawer.subagentStopped'))
+      return false
+    }
     try {
       await sessionApi.subagentAction(targetMain, 'message', {
         subagentId: targetSub,

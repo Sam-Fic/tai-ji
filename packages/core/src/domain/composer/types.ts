@@ -200,6 +200,22 @@ export interface ComposerInputInstance {
 }
 
 /**
+ * 发送在途态端口（按会话身份分区的双发锁，跨 Composer 实例共享）。
+ *
+ * 为什么分区：宿主可以不 keyed 重挂复用同一 Composer 实例（SubagentTab 二级 tab 等只切
+ * props.sessionId）——实例级布尔会把 A 的发送在途态泄漏给 B（B 输入区 disabled、发送位
+ * spinner、提交被 sendBusy 拦截）；A 的回执落定若写「当前会话」又会误清 B。
+ * 为什么写要带身份：发送 RPC 无超时，回执落定时会话可能已切换——finally 必须复位发起时
+ * 捕获的会话身份，不能写「当前会话」。
+ */
+export interface ComposerSendingPort {
+  /** 当前会话是否发送在途（响应式读：模板 disabled/spinner、canSend/canSubmit/staging 门） */
+  readonly current: ComputedRef<boolean>
+  /** 置/清指定会话的在途态（sessionId 取发起时捕获值；null = landing 无会话身份） */
+  readonly set: (sessionId: string | null, sending: boolean) => void
+}
+
+/**
  * BashCommandExtract —— 从 composer draft 提取 bash 命令的判别联合（迁移自 useComposerBash.ts）。
  *
  * - not-bash：非 bash 前缀（调用方走普通发送）

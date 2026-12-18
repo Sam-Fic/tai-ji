@@ -20,7 +20,7 @@
  * 字色加深会倒挂）。AddMenu 是图标型 trigger，不复用此类。
  */
 export const TRIGGER_TEXT_CLASS =
-  'h-7 rounded-[var(--radius-xs)] px-2 text-[length:var(--text-xs)] text-neutral-fg font-semibold transition-colors'
+  'h-[28px] rounded-[var(--radius-xs)] px-2 text-[length:var(--text-xs)] text-neutral-fg font-semibold transition-colors'
 
 /**
  * 图标型 trigger 基础类（AddMenu 用）。

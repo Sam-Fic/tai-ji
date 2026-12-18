@@ -851,7 +851,7 @@ describe('subagent store — drawer 二级 tab 状态族（subagent-detail-tabs�
     store.openDrawerTab('sid-a', 'vid-1')
 
     expect(store.closeDrawerTab('sid-a', 'vid-1')).toBeNull()
-    expect(store.drawerTabsOf('sid-a')).toEqual({ tabs: [], active: null })
+    expect(store.drawerTabsOf('sid-a')).toEqual({ tabs: [], active: null, lastClosed: 'vid-1' })
   })
 
   it('clearSession 释放 tab 分区：再访问是全新空分区', () => {
@@ -863,7 +863,7 @@ describe('subagent store — drawer 二级 tab 状态族（subagent-detail-tabs�
 
     const after = store.drawerTabsOf('sid-a')
     expect(after).not.toBe(before)
-    expect(after).toEqual({ tabs: [], active: null })
+    expect(after).toEqual({ tabs: [], active: null, lastClosed: null })
   })
 
   it('多 session 分区隔离：A 的 tabs 操作不影响 B', () => {

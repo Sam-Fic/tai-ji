@@ -6,7 +6,8 @@
  * 时，newDefault 直接进广播（不读盘）；无重选时回落 getDefaultModel 兜底；service 拒绝时
  * 错误信封、零广播。
  *
- * configService 以闭包存储桩接（quota-call-refresh-config-message-handler.test.ts 同款形态）。
+ * configService 以闭包存储桩接（smart-context-config-message-handler.test.ts 同款形态；
+ * quota-call-refresh set 段已同批并入该文件）。
  */
 import { describe, expect, it, vi } from 'vitest'
 import type { WebSocket as WsType } from 'ws'

@@ -31,7 +31,7 @@
 | I2 | 回合内切换行与 trace 单元的交错位置可由分组时点推导（不依赖时间戳比较） | 事实 | packages/core/src/domain/chat/message-turns.ts:216; packages/ui/src/features/chat/composables/use-turn-trace.ts:60 | 实现期修正：原判「block 时间戳与 notice 时间戳可比」被真机否证——回放侧 assistant 消息用 pi 消息体 timestamp（会话级常量）、切换行用 entry timestamp，两钟不同源（F31），跨钟比较把行排到新模型正文之后（AC-MSW-MID 探针重载段红）。插入改按序锚：规则 4c 附着时点记录「组内已有 assistant 数」（switchAfter），渲染层插在第 N 条 assistant 的块之后，实时与回放按同一数组序推导同一锚 |
 | I3 | 每张过程卡各持一个 1 秒 interval 可接受 | 推断 | packages/ui/src/features/chat/composables/useTurnElapsed.ts:109 | 同屏卡数有上限时成立；超出则共享单 tick |
 | I4 | 模型切换行的中英文案无需新增 locale 目录（只改 ui 两文件） | 推断 | packages/ui/src/locale/zh-CN/panel.ts:108 | renderer locales 无 chat 域；需实现期跑同步脚本核实 |
-| I6 | 工具步的计时起点（`ToolCall.startTime`）早于实际开始执行，行内耗时与卡头活动计时因此偏大；进行中轮头计时与窗口内各步耗时之和对不上与此同源 | 推断 | packages/runtime/src/services/session/event-interpreter.ts:630 | 真机探针实测：命令刚开始执行，卡头活动计时已显示 23s；用户实例里瞬时完成的 ls 显示 5–6s。起点取自哪一事件未核实，显式不做 |
+| I6 | 工具步的计时起点（`ToolCall.startTime`）早于实际开始执行（已修复）：起点来源核实为 pi 权威 `durationMs`（`tool.execute` 执行态单调钟）——reload 链以 `toolResult.timestamp − durationMs` 回推工具起点；缺 `durationMs`（旧会话文件，或 pi 的 immediate / aborted / 截断路径）沿用 assistant 消息 timestamp 估算 | 事实（已修复） | packages/core/src/domain/chat/apply-entry-convert.ts:496; node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js:646 | 起点来源不再未核实：`durationMs` 由 pi `createToolResultMessage` 条件写入 toolResult 消息体；实现落点 = `deriveToolResultTimes`（`computeToolCallFill` / `fillHostToolCall` / last-wins 共用），live 链经 `normalizePiToolResult` 与 `event-adapter` 透传 |
 | F25 | pi 新建会话时落一条 `model_change` 记录初始模型，这一步不发 `model_select`；`setModel` 无条件落 `model_change`，仅模型真实变化时发 `model_select` | 事实 | node_modules/@earendil-works/pi-coding-agent/dist/core/sdk.js:285; node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js:1895 | 仓库内安装副本（1.0.0）实读；本机数据目录 690 个 pi 会话文件全部在第 2 行有这条记录（2026-11-27 统计）。所以「会话首条记录不出行」是对的；实时侧收不到它，新会话的第一次切换要靠帧携带的切换前模型补基线 |
 | F26 | 对话流历史默认按索引窗口读：最近 20 个回合、640KB。窗口含第一个回合时从文件头读，否则从窗口第一个回合的行首读——文件头那条初始记录不在窗口里 | 事实 | packages/runtime/src/services/session/history-reader.ts:189; packages/shared/src/constants.ts:458 | 真机：25 回合的会话，历史接口返回 loadedTurns 20、truncated true（AC-MSW-REPLAY）。超过 20 回合的会话里切换过模型，重开后切换行曾因此消失 |
 | F27 | 前端实时渲染列表与权威 reducer state 是两份；合成的 entry 经 `applyEntryFrameWithOverlay` 入流，该骨架在空 state 上派生本条消息，适用前提是「派生不依赖前置 state」 | 事实 | packages/core/src/domain/chat/effects/entry-overlay.ts:18 | 切换行的派生依赖「上一生效模型」，走该骨架恒不出行（真机：切换后界面上没有行）。handler 改为经 `ctx.getLastModel` 取权威基线，权威与渲染用同一基线派生 |
@@ -76,7 +76,7 @@
 - I2：回合内通知与 trace 单元的时间可比性；若 block 缺 startTime（历史会话），通知退化为「回合末尾」位置并在报告中登记。
 - I3：同屏过程卡数量上限；若实测超过 3 张卡，改为「单一 tick 广播」的共享计时器。
 - I4：locale 目录是否只有 ui 两文件需要改；实现期跑 `check_i18n_locale_sync.py` 核实（AC-I18N 已覆盖）。
-- I6：各步计时的起点偏早（命令刚开始执行，卡头活动计时已显示 23s；轮头计时与窗口内各步耗时之和对不上）。起点取自哪一事件未核实；修正要动工具调用时间戳的来源，不属本交付，已登记为显式不做。
+- I6（已修复）：各步计时的起点偏早——起点来源已核实为 pi 权威 `durationMs`（reload 链按 `toolResult.timestamp − durationMs` 回推；缺 `durationMs` 沿用 assistant 消息 timestamp 估算），不再属显式不做。
 - I7：窗口基线查找的性能代价：读入量受 READ_PRECHECK_MAX_BYTES（32MB）硬上限（对齐同文件惯例；修复前无上界，64.5MB 前缀同步阻塞 575-693ms，修复后有界实测约 200-290ms）。超上限的远古前缀读不全——链查不到基线 → undefined → 该会话重载后切换行缺失（极端大文件降级，触发面 = 头端切换记录距窗口起点超过 32MB）；就近切换记录（最近 32MB 内）不受影响。实测明显卡顿时改为在回合索引里带上模型基线。
 - I8：切换行归属的末尾窗口双向一次性跳变（live 瞬时形态 → 设计终态的收敛，跳一次后不再变）：① 切换帧到达时回合既无后续消息也无活动信号 → 行落为回合之间静态分隔行，后续 assistant 到达后移入回合内部；② 流式中/工具中切（行先归回合内部）之后回合落成且始终无后续消息 → 行移出为回合之间的静态分隔行。两个方向的终态位置都由向后看判定给出（时序正确），跳变触发面 = 切换行处于数组末尾窗口期间发生状态变化，接受；出现明显困扰再收窄判定（如结合会话级活动信号入参）。
 
@@ -87,4 +87,4 @@
 | F1-F31 | 「论据三分类」表的论据编号（事实/推断/虚构三类，证据为文件:行号或探针输出） |
 | I1-I8 | 「未核实风险」节的登记编号（推断未核实项 / 显式登记的代价与边界） |
 
-> I2 已升级为事实（见三分类表 I2 行）；I1 曾登记、后被 F30 证伪收编（见 F30 说明）。I6 为显式不做，I7/I8 为代价与边界登记。
+> I2 已升级为事实（见三分类表 I2 行）；I1 曾登记、后被 F30 证伪收编（见 F30 说明）。I6 已修复（见三分类表 I6 行）；I7/I8 为代价与边界登记。

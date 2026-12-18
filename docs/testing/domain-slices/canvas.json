@@ -24,7 +24,9 @@
       "packages/renderer/src/components/canvas/**",
       "packages/renderer/src/stores/canvas.ts",
       "packages/renderer/src/composables/use-canvas-sync.ts",
-      "packages/renderer/src/components/panel/tray/TrayCanvasPanel.vue"
+      "packages/renderer/src/components/panel/tray/TrayCanvasPanel.vue",
+      "packages/renderer/src/components/panel/workflow-viz/overlay/pages/CanvasListPage.vue",
+      "packages/renderer/src/components/panel/workflow-viz/overlay/pages/CanvasDetailHost.vue"
     ],
     "core": [
       "packages/core/src/domain/overlay/**"
@@ -43,15 +45,22 @@
     "packages/renderer/src/stores/canvas.test.ts",
     "packages/core/src/domain/overlay/__tests__/content-slots.test.ts",
     "packages/core/src/domain/overlay/__tests__/coordination.test.ts",
-    "packages/core/src/domain/overlay/__tests__/types.test.ts"
+    "packages/core/src/domain/overlay/__tests__/types.test.ts",
+    "packages/core/src/domain/overlay/__tests__/workspace.test.ts"
   ],
   "sharedBy": {
-    "packages/core/src/domain/overlay/__tests__/coordination.test.ts": ["panel", "scheduler"]
+    "packages/core/src/domain/overlay/__tests__/coordination.test.ts": [
+      "panel",
+      "scheduler"
+    ]
   },
   "contracts": [
     {
       "carrier": "packages/shared/src/paths.ts",
-      "on": ["chat", "archive"],
+      "on": [
+        "chat",
+        "archive"
+      ],
       "note": "存储树布局构造性契约（ext-sessions/<sid>/canvases/，整树软删级联，无代码调用边）：改树结构 → canvas/chat/archive 联动（E2E-CANVAS-01 删除级联承载）"
     }
   ],

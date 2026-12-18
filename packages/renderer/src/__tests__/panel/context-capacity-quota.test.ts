@@ -41,7 +41,7 @@ import { apiConfigDomainMock } from '../helpers/api-facade-mock'
 import { mockChatProvide } from '@/__tests__/helpers/chat-view-deps'
 import { chatViewDepsModule } from '@/__tests__/helpers/chat-stream-mount'
 import type { MessageTurn } from '@/composables/logic/messageTurns'
-import DetailPane from '@/components/panel/DetailPane.vue'
+import FilesPanel from '@/components/panel/FilesPanel.vue'
 import { composerInjectionStore } from '@/composables/panel/composer-injection-store'
 
 // ── mock ──
@@ -101,7 +101,7 @@ vi.mock('@/composables/useCopy', () => ({
   useCopy: () => ({ copied: ref(null), copy: vi.fn() }),
 }))
 vi.mock('@/composables/logic/file-type', () => ({ extToLang: () => 'ts' }))
-vi.mock('@/lib/path-utils', () => ({ resolvePreviewPath: () => ({ absolute: '/cwd/src/foo.ts' }) }))
+vi.mock('@/lib/path-utils', () => ({ resolvePreviewPath: () => ({ absolute: '/cwd/src/foo.ts', relative: 'src/foo.ts' }) }))
 
 // [w6 chat-ui-and-shell T7] DetailPane 壳 provide 真 deps（useChatViewDeps）→ mock 该装配器（原 vi.mock 旧组件路径失效，改模板按名 stub）
 vi.mock('@/composables/panel/useChatViewDeps', () => chatViewDepsModule())
@@ -724,8 +724,8 @@ describe('ComposerMetricsAggregate coding-plan 区', () => {
 
   const SIMPLE = { template: '<div />' }
 
-  function mountDetailPane() {
-    return mount(DetailPane, {
+  async function mountDetailPane() {
+    const wrapper = mount(FilesPanel, {
       props: { sessionId: 's1' },
       global: {
         stubs: {
@@ -734,16 +734,19 @@ describe('ComposerMetricsAggregate coding-plan 区', () => {
         },
       },
     })
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="detail-pane-content"]').exists()).toBe(true), { interval: 1 })
+    return wrapper
   }
 
   describe('W4: DetailPane 选区 bubble（FR-4）', () => {
-    it('U13: 无选区时 bubble 不存在', () => {
-      const wrapper = mountDetailPane()
+    it('U13: 无选区时 bubble 不存在', async () => {
+      const wrapper = await mountDetailPane()
       expect(wrapper.find('[data-testid="detail-selection-bubble"]').exists()).toBe(false)
     })
 
     it('U13b: bubble "引用当前" 按钮注入 path+行范围 target=current（不含 text）', async () => {
-      const wrapper = mountDetailPane()
+      const wrapper = await mountDetailPane()
       const store = composerInjectionStore
       // mock window.getSelection 返回模拟选区（content 第 2-3 行）。
       // fakeRange 必须含 startContainer/endContainer —— onContentMouseup 直接访问这俩字段，
@@ -777,7 +780,7 @@ describe('ComposerMetricsAggregate coding-plan 区', () => {
     })
 
     it('U13c: bubble "新对话" 按钮走 target=new', async () => {
-      const wrapper = mountDetailPane()
+      const wrapper = await mountDetailPane()
       const store = composerInjectionStore
       // fakeRange 需含 startContainer/endContainer（详见 U13b 注释）
       const contentEl = wrapper.find('[data-testid="detail-content"]').element
@@ -809,7 +812,7 @@ describe('ComposerMetricsAggregate coding-plan 区', () => {
         status: 'success',
         hasGitChange: true,
       }
-      const wrapper = mount(DetailPane, {
+      const wrapper = mount(FilesPanel, {
         props: { sessionId: 's1' },
         global: {
           stubs: {
@@ -819,6 +822,8 @@ describe('ComposerMetricsAggregate coding-plan 区', () => {
           },
         },
       })
+      await flushPromises()
+      await vi.waitFor(() => expect(wrapper.find('[data-testid="detail-pane-content"]').exists()).toBe(true), { interval: 1 })
       await wrapper.vm.$nextTick()
       const store = composerInjectionStore
 

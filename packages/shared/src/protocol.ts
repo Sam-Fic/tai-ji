@@ -84,7 +84,6 @@ import type {
   McpTestResultEvent,
   McpUpdateRequest,
 } from './mcp'
-import type { UsageStatsResult } from './usage-stats'
 // composer-gen-stats：生成指标帧形状 SSOT（本文件仅登记 type→payload 映射）
 import type { GenStatsFrame } from './gen-stats'
 // quota.configure payload 形状 SSOT 引用（coding-plan-quota-config-ux §7.1 契约收敛）
@@ -396,7 +395,7 @@ export type ClientMessageType =
   | 'config.getNetworkProxy' | 'config.setNetworkProxy' | 'config.testNetworkProxy'
   | 'config.getNetworkProxyStats' | 'config.resetNetworkProxyStats'
   | 'quota.fetch' | 'quota.getCached' | 'quota.configure' | 'quota.refresh'
-  | 'usage.getStats' | 'usage.getAnalysis' | 'usage.clearLedger'
+  | 'usage.getAnalysis' | 'usage.clearLedger'
   | 'config.setWorktreeRootDir' | 'config.getWorktreeRootDir'
   | 'config.setSetupScript' | 'config.getSetupScript'
   | 'config.setBareSetupScript' | 'config.getBareSetupScript'
@@ -637,7 +636,7 @@ export const CLIENT_MESSAGE_TYPES = [
   // ── tts 域 ──
   'tts.configure', 'tts.getCapabilities', 'tts.getConfig', 'tts.speak',
   // ── usage 域 ──
-  'usage.getStats', 'usage.getAnalysis', 'usage.clearLedger',
+  'usage.getAnalysis', 'usage.clearLedger',
   // ── workspace 域 ──
   'workspace.defaultSessionDir', 'workspace.detect', 'workspace.listRecent', 'workspace.record',
   'workspace.setPinned',
@@ -1738,8 +1737,6 @@ export interface ClientMessageMap {
   'quota.configure': QuotaConfigurePayload
   /** 强制刷新额度（绕过 throttle，Settings 测试查询用）。 */
   'quota.refresh': { providerId: string }
-  /** usage.getStats：拉取用量统计数据（无参数）。 */
-  'usage.getStats': Record<string, never>
   /** usage.getAnalysis：拉取深度分析统计（入账 + 聚合，带筛选参数）。 */
   'usage.getAnalysis': import('./usage-ledger').UsageAnalysisFilter
   /** usage.clearLedger：清除用量账本（已删会话的统计永久消失，存活会话重新累计）。 */
@@ -2275,7 +2272,6 @@ export type ServerMessageType =
   // 测试连接回执（一次性探测不广播，request/reply 键对形态同 quota.fetch:result 先例）。
   | 'config.networkProxy' | 'config.networkProxyStats' | 'config.networkProxyTest'
   | 'quota.fetch:result' | 'quota.getCached:result' | 'quota.configure:result' | 'quota.refresh:result'
-  | 'usage.getStats:result'
   | 'usage.getAnalysis:result'
   | 'usage.clearLedger:result'
   | 'worktree.branches'
@@ -3036,6 +3032,20 @@ export interface InflightBlock {
   contentIndex: number
   type: 'text' | 'thinking'
   text: string
+  /**
+   * 块开始时刻（毫秒 epoch）；来源 = thinking_start 帧的出站盖章 timestamp（tracker 不从
+   * delta / batch 帧回退起点，delta 先到建槽时留缺省）。
+   * 为什么是这条：快照是切回会话的唯一时间事实来源，时间由 runtime 在帧出站时盖章一次，
+   * core 重建只搬运不重新盖章；缺省 = 未观测到起点或旧 runtime 快照（显式表达「未知」，
+   * 不是 0——缺值由显示层省略，不伪造不归零）。
+   */
+  startTime?: number
+  /**
+   * 块结束时刻（毫秒 epoch）；来源 = block_end（interpreter 合成）帧的出站盖章 timestamp。
+   * 缺省 = 块尚未闭合（进行中）或旧 runtime 快照；缺值不判进行中由「有 start 无 end」
+   * 判定自然承载，重建路径禁止补当前时刻。
+   */
+  endTime?: number
 }
 /** 运行中工具输出尾窗（有界，沿 STREAM_OUTPUT_CAP_BYTES；闭合后以 message_end{toolResult} 为准）。
  *
@@ -3049,6 +3059,12 @@ export interface InflightTool {
   toolCallId: string
   outputTail: string
   hostKey?: string
+  /**
+   * 工具开始时刻（毫秒 epoch）；来源 = tool_call_start 帧的出站盖章 timestamp。
+   * 快照只携带运行中工具（结束的工具已从在飞层移除），故无 endTime 字段——
+   * 结束事实由 tool_call_end 的 entry 持久化承载。缺省 = 旧 runtime 快照（未知，不伪造）。
+   */
+  startTime?: number
 }
 /** 活跃路径版本；instance 区分 runtime 进程换代，n 区分同进程内的路径变更。 */
 export interface PathVersion {
@@ -3090,7 +3106,17 @@ export interface InflightSnapshot {
   /** 新 runtime 恒发送；缺省仅为旧 runtime 兼容，由 blocks/tools 推导 known-present/known-empty。 */
   state?: 'known-empty' | 'known-present' | 'unknown'
   /** 已见 message_start 的消息（含零块占位）；新 runtime 恒发送。 */
-  openMessages?: Array<{ key: string; role: string }>
+  openMessages?: Array<{
+    key: string
+    role: string
+    /**
+     * 消息开始时刻（毫秒 epoch）；来源 = message_start 帧的出站盖章 timestamp。
+     * 为什么是这条：在飞消息起点决定 turn 耗时与行尾时钟，切回后这两项不跳变的前提是
+     * 快照把同一事实搬过去（runtime 盖章一次，core 只搬运）；缺省 = 旧 runtime 快照，
+     * 消费侧按「无起点」省略显示，不回退当前时刻。
+     */
+    timestamp?: number
+  }>
   blocks: InflightBlock[]
   tools: InflightTool[]
 }
@@ -3883,7 +3909,6 @@ export interface ServerMessageMapBase {
   'quota.getCached:result': QuotaFetchResultPayload
   'quota.configure:result': { ok: boolean; error?: string }
   'quota.refresh:result': QuotaFetchResultPayload
-  'usage.getStats:result': UsageStatsResult
   'usage.getAnalysis:result': import('./usage-ledger').UsageAnalysisResult
   'usage.clearLedger:result': { clearedAt: number }
   /** worktree.branches：worktree.listBranches 的 reply（本地/远程分支列表 + 默认分支名 + 推导默认 base ref）。 */
@@ -4110,7 +4135,9 @@ export interface ServerMessageMapBase {
   // CL10 决策不收窄死字面量，统一 string（ack 型 domain register<void> 不读 status 值）。
   // 见 session-message-handler.ts:175/180/186/198/211 + git-message-handler.ts:65/74/87/96/105。
   // error（message.bash 回执专用）：执行失败原因短文案，随 BashDispatchReceipt 携带（其余 ack 不带）。
-  'message.status': { sessionId?: string; status: string; error?: string }
+  // headHash（git.commit 成功回执专用）：commit 后 HEAD 短 hash 7 位——产生处（runtime git 域）
+  // 直传（C-data-03，renderer 不持 .git 内部文件推断链）；读取失败不带，前端 toast 降级无 hash 文案。
+  'message.status': { sessionId?: string; status: string; error?: string; headHash?: string }
   // extension.discovered：installDir/installGit 的成功 reply（extension-message-handler.ts:162/176 reply { tempDir, candidates }）。
   // candidates 是发现的扩展候选列表（runtime ExtensionInfo[]，与 extension.ts ExtensionDiscoveredPayload 同构）。
   'extension.discovered': { tempDir: string; candidates: ExtensionInfo[] }
@@ -4273,7 +4300,16 @@ export interface ServerMessageMapBase {
   // message.message_start（提示帧，docs/chat-log-filelog/api.md「协议帧」表）：
   // 在飞占位提示帧。messageId = 旧字段名（interpreter currentMessageId，兼容期保留）；
   // key = runtime 分配的 live key a-<uuid>。顶层传输 seq 由总线出站层携带（仅供 ack/合并）。
-  'message.message_start': { sessionId: string; messageId?: string; key?: string }
+  // ── timestamp 出站盖章约定（本表 message.* 各帧同口径，不逐条重复）──
+  // pi 事件不带时间（实装锚点 node_modules/@earendil-works/pi-ai/dist/types.d.ts:625-653——thinking_start/delta/end 等子事件无 timestamp 字段），runtime 帧出站时刻是最接近发生时刻的事实；每帧族单点（send 词表盖章
+  // + delta_batch 合并器 buildBatchFrame 共两处，帧出站前统一写 payload.timestamp），live 链所有消费者
+  // （filelog / legacy 两分区、多窗口）读同一值，不再各自 Date.now()；快照在飞层起止
+  // （InflightBlock.startTime/endTime、openMessages[].timestamp）同源于此。
+  // 为什么可选：字段加于快照时间链路（F1），旧 runtime 帧无此字段，消费方按缺值省略；
+  // 新 runtime 恒盖章。重建 / 快照路径的消费方禁止把缺省回退为当前时刻（live 缺戳兼容回退
+  // 是唯一例外，见各消费点）。例外登记：tool_call_end 帧戳 = hook / file_changes 链后出站
+  // 时刻（非事件到达时刻），终值以 toolResult 确认为准。
+  'message.message_start': { sessionId: string; messageId?: string; key?: string; timestamp?: number }
   // ── W21 entry 形态实时 feed（data-source-governance P3.3）──
   // message.message_end：pi message_end 事件重构的 message entry（user/assistant/toolResult/custom
   // 的持久化触发点，agent-session.ts:545-561），实时路径与文件重放（get_entries）喂同一个
@@ -4290,8 +4326,9 @@ export interface ServerMessageMapBase {
   /** 文件行确认；对话事实不占总线 seq、不进 ring。 */
   'message.entry_appended': { sessionId: string; ordinal: number; entryId: string; key?: string; entry?: PiEntry; type?: string }
   // message.block_end：块闭合全量体（pi text_end / thinking_end 时点）；消费方置
-  // textFinalized=true（展示派生）。
-  'message.block_end': { sessionId: string; key: string; contentIndex: number; type: 'text' | 'thinking'; text: string }
+  // textFinalized=true（展示派生）。timestamp = 出站盖章（见 message_start 处约定），
+  // 是 filelog 路径思考块 endTime 的来源（interpreter 合成帧，thinking_end 帧 core 丢弃）。
+  'message.block_end': { sessionId: string; key: string; contentIndex: number; type: 'text' | 'thinking'; text: string; timestamp?: number }
   // message.notice：taiji 自产提示记录（提示记录，docs/chat-log-filelog/api.md「协议帧」表）：
   // key 幂等；afterOrdinal = 挂载位置（锚定消息尚未确认时 = 当前水位，挂到持久层尾部）；
   // 同 runtime 生命周期内切回 / 重连可得，runtime 重启后消失（一次性通知语义）。
@@ -4311,18 +4348,47 @@ export interface ServerMessageMapBase {
   // message.delta_batch：每 event-loop 拍批（transient 提示帧；perf-batch 枝实装）：
   // deltas 走偏移门控（block.len === from 才追加），progress 只更新进度 chip。
   // 顶层传输 seq 由总线出站层携带（仅供 client.ack 与出站合并，core 对话规则不读）。
-  'message.delta_batch': { sessionId: string; deltas?: Delta[]; progress?: Progress[] }
+  // timestamp = 合并帧出站盖章（见 message_start 处约定；拍尾 flush 时刻，非首条 delta 时刻）。
+  'message.delta_batch': { sessionId: string; deltas?: Delta[]; progress?: Progress[]; timestamp?: number }
   // message.tool_call_start：tool_execution_start 重构的 toolCall entry 形态（替换直译平铺
   // payload——overlay 挂 running toolCall 从 entry 读取）。contentIndex/messageId 由
   // event-interpreter 从缓存补齐（产出顺序锚点 + 挂载目标）；key = toolCallId，hostKey =
   // 所属 assistant 的 live key。提示帧：顶层传输 seq 由总线出站层携带（仅供 ack/合并）。
-  'message.tool_call_start': { sessionId: string; entry: PiToolCallEntryForm; key?: string; hostKey?: string }
+  // timestamp = 出站盖章（见 message_start 处约定；快照运行中工具 startTime 同源）。
+  'message.tool_call_start': { sessionId: string; entry: PiToolCallEntryForm; key?: string; hostKey?: string; timestamp?: number }
   // message.tool_call_end：tool_execution_end 重构的 toolResult message entry 形态。
   // entry.message.content 是 plugin hook 改写后的工具产出（string 或 content block 数组，
   // 与 pi 持久化 toolResult entry 同构）；isError/details 透传。前端 registry 喂
   // applyEntry（toolResult 窗口局部配对回填）+ overlay 收尾。
   // key = toolCallId（幂等 upsert 键）；hostKey = 所属 assistant 的 live key。
-  'message.tool_call_end': { sessionId: string; entry: PiMessageEntry; key?: string; hostKey?: string }
+  // timestamp = 出站盖章（见 message_start 处约定）。
+  'message.tool_call_end': { sessionId: string; entry: PiMessageEntry; key?: string; hostKey?: string; timestamp?: number }
+  // message.thinking_start / message.thinking_end：pi message_update 子事件直译帧（此前
+  // 无 payload 契约、走 ServerMessageMap 的 Record 占位——加 timestamp 字段前先立契约）。
+  // wire 双生产形态：event-adapter 直译带 contentIndex（pi thinking_start 自带）；mock 传输
+  // 带 thinkingId（legacy registry 的块 id 幂等键，可选）。生产 filelog 路径 core 消费
+  // thinking_start 登记建块起点（thinkingStartStamps，取用序 = 登记戳 → 建块帧戳），
+  // thinking_end 不单独建块（思考起止以 thinking_delta 建块 + block_end 闭合为准）；
+  // 契约登记的是 legacy 分区消费的真实 wire 形态。timestamp = 出站盖章（同约定）。
+  'message.thinking_start': { sessionId: string; thinkingId?: string; contentIndex?: number; timestamp?: number }
+  'message.thinking_end': { sessionId: string; timestamp?: number }
+  // message.thinking_delta：pi message_update thinking_delta 子事件直译帧（同一族此前只给
+  // thinking_start / thinking_end 立了契约，本帧此前无条目、走 ServerMessageMap 的 Record
+  // 占位——runtime 词表盖章与 core 消费早已在 wire 上存在，契约补齐后 tsc 才能拦「加字
+  // 段前漏登记」）。wire 生产形态：event-adapter 直译 { sessionId, delta, contentIndex? }
+  //，interpreter 块簿记追加 key（live key，块归属锚）与 from（块内绝对偏移，偏移幂等门
+  // 控锚，F-2026-11-30-1）。
+  // timestamp 出站盖章：为什么要有——pi 事件不带时间（锚点同 message_start 总注：node_modules/@earendil-works/pi-ai/dist/types.d.ts:625-653），帧出站时刻是最接近发生时刻的事实
+  //（盖章约定同 message_start 处总注释，帧族单点写 payload.timestamp，消费方读同一值
+  // 不再各自 Date.now()）；为什么要可选——旧 runtime 无盖章，消费方按缺值省略，新 runtime
+  // 恒盖章（event-interpreter TIMESTAMPED_FRAME_TYPES 词表含本帧）。本逐条帧非生产 wire
+  // 形态：生产恒折算进 delta_batch（delta-batch-bus isCoalescedDelta），本帧 timestamp 在
+  // 折算时丢弃；下述消费点仅在绕过合并的传输 / 测试路径可达。消费点：filelog 分区
+  // handleHintTextDelta（新建思考块起点取用序 = thinking_start 登记戳 → 本帧 timestamp →
+  // 兼容回退接收时刻，回退仅 live 层；快照/重建路径禁伪造）；legacy 分区 registry 同帧
+  // 走 readNumber(payload, 'timestamp')。delta_batch 合并帧另带同义 timestamp（拍尾 flush
+  // 时刻），见该帧条目。
+  'message.thinking_delta': { sessionId: string; delta: string; contentIndex?: number; key?: string; from?: number; timestamp?: number }
 
   // ── backgroundTask 域（docs/architecture/background-task-sidebar-view.md §3.3 D3，u-proto）──
   // 后台命令侧边栏：3 个 RPC 回执 + 1 个 session 级变更广播；全部必带 sessionId（架构规则 7）。
@@ -4729,7 +4795,6 @@ export interface ReplyPayloadMap {
   'quota.getCached': ServerMessageMap['quota.getCached:result']
   'quota.configure': ServerMessageMap['quota.configure:result']
   'quota.refresh': ServerMessageMap['quota.refresh:result']
-  'usage.getStats': ServerMessageMap['usage.getStats:result']
   'usage.getAnalysis': ServerMessageMap['usage.getAnalysis:result']
   'usage.clearLedger': ServerMessageMap['usage.clearLedger:result']
   'worktree.listBranches': ServerMessageMap['worktree.branches']
@@ -4826,7 +4891,9 @@ export interface ReplyPayloadMap {
   'extension.upgrade': { extensions: ExtensionInfo[]; upgradeResult?: ExtensionUpgradeResult }  // reply config.extensions（upgradeResult = upgradeExtension 返回值，upgraded=false = 已是最新未安装）
   'git.checkout': void            // reply message.status
   'git.checkoutCwd': void        // reply message.status
-  'git.commit': void              // reply message.status
+  // git.commit 回执 payload 消费型（git 写操作中唯一携带回执值）：headHash = commit 后 HEAD
+  // 短 hash 7 位（产生处直传）；domain 消费透传给 UI 组装 toast，不再读 .git 内部文件推断。
+  'git.commit': { sessionId: string; status: string; headHash?: string } // reply message.status
   'git.createBranch': void        // reply message.status
   'git.stage': void               // reply message.status
   'git.unstage': void             // reply message.status

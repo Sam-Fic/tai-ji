@@ -27,7 +27,7 @@
  * 单写者约束（本文件全部写路径的唯一主线，加任何写代码前先对照）：
  * **权威 journal 只能有一条写路径、seq 只由单一写者分配、结算是一次性事件。**
  *  - 进程内活跃 run（running / interrupted 在内存表内）：`runtime.writer` 的串行链
- *    独享 seq；
+ *    独享 seq（宿主写门链的持有者路由以此为准——见 setModelOnResidentWorkflowRun）；
  *  - 非活跃 run（跨进程 / 进程重启后）：`editJournal` = 进程内按 runId 排队 +
  *    `acquireLockSync` 跨进程互斥，且**锁内重读** journal 后才分配 seq（锁外读到的
  *    事件数一律作废，拿它算 seq 就是两个写者撞同一 seq）；
@@ -63,10 +63,12 @@ import {
 } from "../domain/script-outcome.ts";
 import { checkScriptStaticSafety } from "../sandbox/static-check.ts";
 import { WorkflowWorkerHost, type WorkerExitInfo, type WorkerOutboundMessage } from "../sandbox/worker-host.ts";
-import { JournalWriter, readJournalEvents, readSpillResult, type PendingEvent } from "../storage/journal-store.ts";
+import { JournalWriter, readJournalEvents, type PendingEvent } from "../storage/journal-store.ts";
 import { redactForEcho, redactRunViewEcho, redactSecrets } from "../storage/redact.ts";
 import { SpillWriter, maxSpilledPart, runArtifactsDir } from "../storage/spill.ts";
+import { RESULT_UNAVAILABLE_NOTE, restoreSettledEnvelope, restoreSpilledResult, spillRefsOf } from "./spill-restore.ts";
 import { assertNotLegacyRunOnly, listNewFormatRunIds } from "../storage/legacy-guard.ts";
+import { GLOBAL_SLOT_KEYS } from "../../shared/global-slots.ts";
 import { Workflow2Error } from "./errors.ts";
 import { ReplaySettleOrder } from "./replay-order.ts";
 import { envelopeOfDispatch, type AgentStepOpts, type RunSummaryRow, type StepDetailRow, type StepDispatchResult, type Workflow2EnginePorts } from "./ports.ts";
@@ -92,6 +94,66 @@ const RESULT_SUMMARY_MAX_CHARS = 2000;
 /** runId `wf2-<13 位毫秒时戳>` 时间戳切片边界。 */
 const RUN_ID_TIMESTAMP_START = 4;
 const RUN_ID_TIMESTAMP_END = 17;
+
+// ── 驻留引擎登记（宿主写门持有者路由的判定面，dmg-r2-1 单写者收口）─────────────
+
+/**
+ * 进程内全部引擎实例登记。为什么挂 Symbol.for 进程槽而不是模块级 Set：pi 的
+ * extension reload 重建模块世代，而引擎实例（与其内存 seq 游标）跨世代存活
+ * （workflow2Assembly 槽同款纪律）——模块级 Set 归零会让 reload 后的持有者判定漏掉
+ * 旧世代引擎的驻留 run，路由退化回写门第二写者（同 seq 双写）。无反注册：引擎
+ * 生命周期 = 进程生命周期，旧世代引擎的驻留 run 仍由它独家推进（startupSweep 以
+ * 宿主 pid 判活，同进程旧引擎持有的 run 不会被新世代收编）。
+ */
+const ENGINE_RESIDENCY_SLOT_KEY = Symbol.for(GLOBAL_SLOT_KEYS.workflow2ResidentEngines);
+
+function residentWorkflowEngines(): Set<Workflow2Engine> {
+  const existing: unknown = Reflect.get(globalThis, ENGINE_RESIDENCY_SLOT_KEY);
+  if (existing instanceof Set) return existing;
+  const registry = new Set<Workflow2Engine>();
+  Reflect.set(globalThis, ENGINE_RESIDENCY_SLOT_KEY, registry);
+  return registry;
+}
+
+/** 测试重置（vitest 同进程多用例；生产不得调用——清空即丢全部驻留判定面）。 */
+export function _resetResidentWorkflowEnginesForTest(): void {
+  residentWorkflowEngines().clear();
+}
+
+/**
+ * runId 是否被本进程任一引擎驻留持有（running / interrupted 在内存表内皆算持有——
+ * 两态的权威写者都是 runtime.writer）。宿主写门写入链的判定面：true = 必须改道
+ * 引擎写者（setModelOnResidentWorkflowRun），落磁盘写门即第二写者（头注单写者
+ * 约束第一条）。
+ */
+export function hasResidentWorkflowRun(runId: string): boolean {
+  for (const engine of residentWorkflowEngines()) {
+    if (engine.hasResidentRun(runId)) return true;
+  }
+  return false;
+}
+
+/**
+ * 宿主模型切换的持有者路由（dmg-r2-1 单写者收口）：进程内引擎驻留 run（running /
+ * interrupted 在内存表内）的 journal 由 runtime.writer 独家持 seq——宿主写门
+ * （锁内重读磁盘分配 seq）对驻留 run 追加就是第二写者，引擎 stale 内存游标的下一帧
+ * 必落同 seq（journal 永久 stream_corrupted，status/resume/abort 投影全链失效）。
+ * 驻留且归属同源（journalPath 与调用方锚定路径一致）→ 经持有引擎落 model.overridden
+ * 返回 true；其余形态返回 false，调用方落磁盘写门（其 lifecycle 收口承接非驻留
+ * running/terminal 拒绝与 ①③ 竞态兜底）。
+ */
+export async function setModelOnResidentWorkflowRun(
+  journalPath: string,
+  runId: string,
+  provider: string,
+  modelId: string,
+  thinkingLevel?: string,
+): Promise<boolean> {
+  for (const engine of residentWorkflowEngines()) {
+    if (await engine.setModelOnResidentRun(journalPath, runId, provider, modelId, thinkingLevel)) return true;
+  }
+  return false;
+}
 
 /** result spill 尺寸度量（与存储阈值同源；值形态 = 终局脚本返回或步骤 value）。 */
 function inlineSizeOf(value: unknown): number {
@@ -187,6 +249,8 @@ export class Workflow2Engine {
   // 参数属性变换。
   constructor(ports: Workflow2EnginePorts) {
     this.ports = ports;
+    // 驻留登记（持有者路由判定面）：构造即入表，进程生命周期 = 引擎生命周期。
+    residentWorkflowEngines().add(this);
   }
 
   /** 存储面健康（session_start 扫描失败置 false → 发起/续跑 fail-fast；恢复时回置 true）。 */
@@ -200,6 +264,11 @@ export class Workflow2Engine {
 
   get isHealthy(): boolean {
     return this.healthy;
+  }
+
+  /** 本进程驻留判定（持有者路由判定面）：running / interrupted 在内存表内皆算持有。 */
+  hasResidentRun(runId: string): boolean {
+    return this.runs.has(runId);
   }
 
   private runsDir(rootSessionId: string): string {
@@ -635,6 +704,24 @@ export class Workflow2Engine {
       }
       await ctx.append({ type: "model.overridden", provider, modelId, ...(thinkingLevel !== undefined ? { thinkingLevel } : {}) });
     });
+  }
+
+  /**
+	 * 驻留 run 的宿主 setModel 承接（dmg-r2-1 持有者路由的实例面，调用方 =
+	 * setModelOnResidentWorkflowRun）：仅承接本引擎内存表内的 run 且 journalPath 与
+	 * 调用方锚定路径同源（归属校验——别人的会话树 runId 不得劫持本进程驻留 journal），
+	 * 承接即经 appendAndSync（runtime.writer 权威串行链 + previewEvent 校验先行）落
+	 * model.overridden——与 setModel 内存分支同一写通道。非驻留 / 非本会话归属返回
+	 * false（调用方落磁盘写门）；terminal 理论不可达（结算即出表），防御性返回 false
+	 * 由写门 already_terminal 兜底。
+	 */
+  async setModelOnResidentRun(journalPath: string, runId: string, provider: string, modelId: string, thinkingLevel?: string): Promise<boolean> {
+    const runtime = this.runs.get(runId);
+    if (runtime === undefined) return false;
+    if (runtime.journalPath !== journalPath) return false;
+    if (runtime.view.lifecycle === "terminal") return false;
+    await this.appendAndSync(runtime, { type: "model.overridden", provider, modelId, ...(thinkingLevel !== undefined ? { thinkingLevel } : {}) });
+    return true;
   }
 
   // ── status 投影（内存活跃 + 磁盘同源 reduce；旧 .record.jsonl 不混入）────
@@ -1366,30 +1453,6 @@ function hostPidOf(view: WorkflowRun): number | undefined {
   return match !== null && match[1] !== undefined ? Number(match[1]) : undefined;
 }
 
-/** 已落定步骤的回放信封（内联结果优先；spillRef 走文件还原；均缺 → 显式原因）。 */
-function restoreSettledEnvelope(
-  step: { result?: StepOutcomeEnvelope; spillRef?: string; spillSha256?: string; durationMs?: number; memberRecordId?: string; sessionFile?: string; toolCallCount?: number },
-  artifactsDir: string,
-): SpillEnvelopeRestore {
-  if (step.result !== undefined) return { envelope: step.result };
-  if (step.spillRef !== undefined) return restoreSpilledEnvelope(step.spillRef, step.spillSha256, step, artifactsDir);
-  return { reason: "inline result missing (no result and no spillRef in the settled event)" };
-}
-
-/** 补投时结果载荷不可还原的显式披露（不伪造裸 outcome 首行；保持防偷懒语义）。 */
-const RESULT_UNAVAILABLE_NOTE =
-	"Note: the script result payload could not be reloaded from its spill artifact — the business outcome tag is unverifiable; read the journal before reporting this run as a success.";
-
-/** journal 内全部 spillRef（步骤落定 + 终局结果；续跑 part 派生输入）。 */
-function spillRefsOf(events: readonly WorkflowRunEvent[]): string[] {
-  const refs: string[] = [];
-  for (const event of events) {
-    if (event.type !== "step.settled" && event.type !== "run.settled") continue;
-    if (event.spillRef !== undefined) refs.push(event.spillRef);
-  }
-  return refs;
-}
-
 /**
  * 写侧日志硬帽进度（从权威 journal 推导）：硬帽是「单 run 200 条」，不是「每 epoch
  * 200 条」——resume 把计数归零会让同一文件每续跑一次再长 201 行。
@@ -1406,16 +1469,6 @@ function logProgressOf(events: readonly WorkflowRunEvent[]): { count: number; tr
     count += 1;
   }
   return { count, truncated };
-}
-
-/** 从 spill 文件还原终局结果（补投与首发同源；读失败 → unavailable + 原因）。 */
-function restoreSpilledResult(spillRef: string | undefined, expectedSha256: string | undefined, artifactsDir: string): { result?: unknown; unavailable: boolean; reason?: string } {
-  if (spillRef === undefined) return { unavailable: false };
-  try {
-    return { result: readSpillResult(spillRef, artifactsDir, expectedSha256).value, unavailable: false };
-  } catch (err) {
-    return { unavailable: true, reason: err instanceof Error ? err.message : String(err) };
-  }
 }
 
 function boundedSummary(result: unknown): string {
@@ -1501,40 +1554,6 @@ function stepRowsOf(view: WorkflowRun): StepDetailRow[] {
     ...(step.usage !== undefined ? { tokens: step.usage.input + step.usage.output } : {}),
     ...(step.error !== undefined ? { error: redactSecrets(step.error) } : {}),
   }));
-}
-
-/** spill 信封还原结果（失败必带原因：resume 的 replay_unavailable 回执要能指向哪个文件、哪类故障）。 */
-type SpillEnvelopeRestore = { envelope: StepOutcomeEnvelope } | { reason: string };
-
-/**
- * 从 spill 文件重建回放信封（保真回放）。
- *
- * 读依据走 `readSpillResult`（常规文件前置 + sha256 校验）：裸 readFileSync 在 FIFO 上
- * 永久阻塞（无写端），且会把被改写的内容当成历史结果回放给脚本（I6 只盖输入哈希，
- * 不盖结果依据）。任一故障 → 返回原因，调用方必须 fail-fast 拒续跑。
- */
-function restoreSpilledEnvelope(
-  spillRef: string,
-  expectedSha256: string | undefined,
-  step: { durationMs?: number; memberRecordId?: string; sessionFile?: string; toolCallCount?: number },
-  artifactsDir: string,
-): SpillEnvelopeRestore {
-  try {
-    const { value } = readSpillResult(spillRef, artifactsDir, expectedSha256);
-    return {
-      envelope: {
-        ok: true,
-        value,
-        rawText: "",
-        ...(step.memberRecordId !== undefined ? { memberRecordId: step.memberRecordId } : {}),
-        ...(step.sessionFile !== undefined ? { sessionFile: step.sessionFile } : {}),
-        ...(step.toolCallCount !== undefined ? { toolCallCount: step.toolCallCount } : {}),
-        durationMs: step.durationMs ?? 0,
-      },
-    };
-  } catch (err) {
-    return { reason: `spill ${spillRef} — ${err instanceof Error ? err.message : String(err)}` };
-  }
 }
 
 /** fs 错误 code 收窄（in 收窄，禁 as 断言）。 */

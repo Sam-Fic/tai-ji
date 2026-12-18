@@ -69,8 +69,8 @@ export const preset = isMock ? mockApi.preset : realPreset
 // transport 域（运行时 handler 注册归 M2-b，接线前真实 RPC 不可达）。
 export const btw = isMock ? mockApi.btw : realBtw
 
-// usage（Settings · 用量统计页）：mock 层走 mockApi.usage（fixture 行），真实进程层扫 session JSONL。
-// [C3] settings 域 transport 收编后由 SettingsTransport seam 的 getUsageStats 消费。
+// usage（Settings · 用量统计页）：mock 层走 mockApi.usage（账本分析 fixture），真实进程层走账本聚合。
+// [C3] settings 域 transport 收编后由 SettingsTransport seam 的 getUsageAnalysis 消费。
 export const usage = isMock ? mockApi.usage : realUsage
 
 // tts：语音合成朗读域（ai-voice-tts，M0）。mock 层走 mockApi.tts（内存态配置 + 静态演示

@@ -77,7 +77,7 @@ import {
   OVERLAY_LIFECYCLE_KEY,
   type ContributionInfo,
 } from '@taiji/ui/extension-host'
-import { ACTION_EXECUTOR_KEY, CONTAINER_NAVIGATION_KEY } from '@taiji/ui/rendering-protocol'
+import { ACTION_EXECUTOR_KEY, CONTAINER_NAVIGATION_KEY, type ActionArgs } from '@taiji/ui/rendering-protocol'
 import { SLASH_COMMAND_SOURCE_KEY } from '@/components/panel/command-popover-source'
 import { onPlugins, getPluginUiSnapshot } from '@taiji/core/transport/api/domains/plugin'
 import type { PluginContributesView, PluginInfo, PluginUiSnapshotPayload, PluginViewScope } from '@taiji/shared'
@@ -538,6 +538,27 @@ export function initExtensionHostBridge(app: App): void {
   }
   // execute 闭包引用 commandRegistry，最早调用时序在本行创建 registry 实例之后，const 无 TDZ 风险
   const commandRegistry = new CommandRegistry({ bus, activationManager, executor: commandExecutor })
+
+  /**
+   * 视图会话 args 注入（声明驱动，overlay 重构「定时任务挂点」节契约）：ctx.viewSessionId
+   * 在场时按命令声明的 viewSessionArg（command 贡献声明的注入参数名，声明→ContributionRecord
+   * →CommandRecord 单源透传）构造新对象 { ...(args ?? {}), [viewSessionArg]: viewSessionId }；
+   * 未声明参数名的命令 args 逐字节不变（含 ListTree commandId 行 args 仍 undefined）。
+   * 宿主零插件 id / 参数名硬编码分支——哪些命令需要视图会话归属由插件自己的声明表
+   * 裁决（声明细节见 builtin-contributions.ts）；未注册命令 → args 不变（缺失命令
+   * 路径自身已有 ERR6 出声）。
+   */
+  function withViewSessionArg(
+    id: string,
+    args: ActionArgs | undefined,
+    ctx?: { viewSessionId?: string },
+  ): ActionArgs | undefined {
+    const viewSessionId = ctx?.viewSessionId
+    if (viewSessionId === undefined || viewSessionId === '') return args
+    const argKey = commandRegistry.get(id)?.viewSessionArg
+    if (argKey === undefined || argKey === '') return args
+    return { ...(args ?? {}), [argKey]: viewSessionId }
+  }
   // 宿主薄命令登记（D4）：四条 taiji.* 命令进 CommandRegistry（幂等；可见性结论见
   // host-thin-commands.ts registerHostThinCommands 注释）
   registerHostThinCommands(commandRegistry)
@@ -754,11 +775,16 @@ export function initExtensionHostBridge(app: App): void {
   // 时 Actionbar confirm 两段式的在途态等不到 settle、无重推 → 按钮永久滞留转圈+禁用。
   // 透传后：resolve 可用性布尔（false = 命令缺失，同步判定）；reject = RPC 失败（薄命令
   // 已在 host-thin-commands 出错误 toast，此处原错上浮供在途态复位 + 置灰）。
+  // ctx 注入（overlay 重构「定时任务挂点」节契约）：ViewHost scope 的 viewSessionId
+  // 经 dispatchTreeInteraction 以 ctx 形态传入（不合入 args）。本壳按命令声明
+  // viewSessionArg 决定是否构造新对象 { ...(args ?? {}), [viewSessionArg] }（浮层
+  // 定时任务写路径的会话锚定）；未声明参数名的命令 args 逐字节不变（含 ListTree
+  // commandId 行 args 仍 undefined）。
   app.provide(ACTION_EXECUTOR_KEY, {
-    execute: (id, args) => {
+    execute: (id, args, ctx?: { viewSessionId?: string }) => {
       const missing = !commandRegistry.get(id)
       return commandRegistry
-        .execute(id, args as Record<string, unknown> | undefined)
+        .execute(id, withViewSessionArg(id, args, ctx) as Record<string, unknown> | undefined)
         .then(() => !missing)
     },
   })
@@ -771,8 +797,9 @@ export function initExtensionHostBridge(app: App): void {
   //   既有触发点在抽屉首渲，导航点击可能先于首渲）。浮层内置内容不经声明通道（§6.8），
   //   注册表无其条目——按 OVERLAY_REGISTRY 投影补解析（id = 'ui.<kind>'），否则内置浮层
   //   目标恒 unknown-target。hasData 的按族数据事实查询：仅 openableWithoutData=false
-  //   成员可达本端口——现唯一成员 = 内置 workflow 内容（按焦点会话 workflow runs 判据，
-  //   无数据不开空浮层）；view 类（ViewHostStore 分区读）待声明面出现 false 成员时随扩形。
+  //   成员可达本端口——overlay 重构后内置 workflow 段改 true（有列表页空数据可开），
+  //   内置投影不再产生 false 成员，端口形状保留供声明侧未来 false 成员；view 类
+  //   （ViewHostStore 分区读）待声明面出现 false 成员时随扩形。
   // - sink.openDrawerTab：接 core drawer coordination openDrawerTab（瞬时参数 + 开合态一次
   //   写入）。tabId 是全局 id（§6.12 命名空间前缀）——经 stripBuiltinNamespace 剥内置
   //   前缀还原选中态 key 后传 core（D1：剥前缀规则单源在 content-slot-registry，生成/
@@ -804,7 +831,8 @@ export function initExtensionHostBridge(app: App): void {
         // 浮层内置内容不经声明通道（§6.8：开合/渲染由浮层壳显式分支承载）——注册表无其
         // 条目，按 OVERLAY_REGISTRY 投影补全局 id 空间解析（id = 'ui.<kind>'，与
         // builtinOverlayTypeViews 生成规则同源），否则内置浮层目标恒 unknown-target。
-        // openableWithoutData 与 builtinOverlayTypeViews 判据一致（workflow 显式 false）。
+        // openableWithoutData 与 builtinOverlayTypeViews 判据一致（overlay 重构：workflow
+        // 段改 true——有列表页空数据可开，两处同步；hasData 端口形状保留但 workflow 不再走它）。
         const builtin = OVERLAY_REGISTRY.find((e) => `${BUILTIN_NAMESPACE}.${e.content}` === tabId)
         if (builtin === undefined) return []
         return [{
@@ -812,13 +840,13 @@ export function initExtensionHostBridge(app: App): void {
           placement: 'overlay.content',
           pluginId: HOST_PLUGIN_ID,
           scope: 'session',
-          openableWithoutData: builtin.content !== 'workflow',
+          openableWithoutData: true,
         }]
       },
       hasData: (target) => {
-        // §6.15 可打开性数据事实：仅 openableWithoutData=false 成员可达本端口。当前唯一
-        // 成员 = 内置 workflow 内容（无数据不开空浮层）——按焦点会话的 workflow runs
-        // 分区判据（托盘面板随焦点会话挂载，分区恒等于焦点会话）。
+        // §6.15 可打开性数据事实：仅 openableWithoutData=false 成员可达本端口。overlay
+        // 重构后内置 workflow 段改 true（有列表页空数据可开），不再走本端口——端口形状
+        // 保留，本实现保留原 workflow 判据体供声明侧未来 false 成员复用。
         if (stripBuiltinNamespace(target.id) !== 'workflow') return false
         const sid = getBoundSessionId()
         return sid !== null && useWorkflowStore().getRecordsBySession(sid).length > 0

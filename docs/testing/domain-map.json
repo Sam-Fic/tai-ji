@@ -78,6 +78,9 @@
         "packages/renderer/src/__tests__/panel/composer-slash-trigger.test.ts",
         "packages/renderer/src/__tests__/panel/context-capacity-quota.test.ts",
         "packages/renderer/src/__tests__/panel/fast-fork-e2e-journeys.test.ts",
+        "packages/renderer/src/__tests__/panel/files-panel-doc-key.test.ts",
+        "packages/renderer/src/__tests__/panel/frontmatter-block.test.ts",
+        "packages/renderer/src/__tests__/panel/itab-strip.test.ts",
         "packages/renderer/src/__tests__/panel/panel-container-drawer-mode.test.ts",
         "packages/renderer/src/__tests__/panel/tool-call-detail-panel.test.ts",
         "packages/renderer/src/__tests__/panel/panel-container-lazy-retry-detail.test.ts",
@@ -116,7 +119,6 @@
         "packages/renderer/src/__tests__/settings/system-prompt-bundle.test.ts",
         "packages/renderer/src/__tests__/settings/terminal-page.test.ts",
         "packages/renderer/src/__tests__/settings/worktree-page.test.ts",
-        "packages/renderer/src/components/settings/__tests__/settings-models-bundle.test.ts",
         "packages/renderer/src/components/settings/preset/__tests__/pi-presets-page.test.ts",
         "packages/renderer/src/components/settings/preset/__tests__/preset-sections.spec.ts",
         "packages/renderer/src/components/settings/provider/__tests__/PluginProviderFlow.test.ts",
@@ -165,7 +167,14 @@
         "packages/renderer/src/components/panel/__tests__/SubagentTab.bundle.test.ts",
         "packages/renderer/src/components/panel/workflow-viz/__tests__/workflow-viz-gantt-bundle.test.ts",
         "packages/renderer/src/components/panel/workflow-viz/__tests__/workflow-viz-live-bundle.test.ts",
-        "packages/renderer/src/components/panel/workflow-viz/overlay/__tests__/workflow-viz-overlay-bundle.test.ts"
+        "packages/renderer/src/components/panel/workflow-viz/overlay/__tests__/scheduler-pane.test.ts",
+        "packages/renderer/src/components/panel/workflow-viz/overlay/__tests__/workflow-viz-overlay-bundle.test.ts",
+        "packages/renderer/src/components/panel/workflow-viz/overlay/run/__tests__/agent-pane.test.ts",
+        "packages/renderer/src/components/panel/workflow-viz/overlay/run/__tests__/instance-header.test.ts",
+        "packages/renderer/src/components/panel/workflow-viz/overlay/run/__tests__/run-detail-container.test.ts",
+        "packages/renderer/src/components/panel/workflow-viz/overlay/run/__tests__/workflow-dag-pane.test.ts",
+        "packages/renderer/src/components/panel/workflow-viz/overlay/run/__tests__/workflow-instance-page-seam.test.ts",
+        "packages/renderer/src/components/panel/workflow-viz/overlay/run/__tests__/workflow-instance-page.test.ts"
       ]
     },
     "terminal": {

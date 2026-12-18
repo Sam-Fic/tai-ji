@@ -20,5 +20,9 @@ export default {
     subagentHandledPrompt: 'Prompt was handled without starting a run (taken over); no stop reason or result',
     /** Agent reference hover title (short name in tab/header opens the full `.md` path + copy) */
     subagentAgentRef: 'Agent reference',
+    /** Empty-state reopen button (G9/F19: only the most recently closed instance is kept) */
+    subagentReopen: 'Reopen {label}',
+    /** Error toast when sending to a stopped instance (G9/F21) */
+    subagentStopped: 'This subagent has stopped',
   },
 }

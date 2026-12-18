@@ -124,7 +124,7 @@ function parseCommandContributions(pluginId: string, c: PluginContributes): Cont
       type: 'command',
       placement: PLACEMENT_BY_TYPE.command,
       available: false,
-      command: { title: cmd.title, category: cmd.category, keybinding: cmd.keybinding, when: cmd.when },
+      command: { title: cmd.title, category: cmd.category, keybinding: cmd.keybinding, when: cmd.when, viewSessionArg: cmd.viewSessionArg },
     })
   }
   return out

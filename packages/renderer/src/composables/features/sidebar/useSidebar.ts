@@ -246,8 +246,10 @@ export function useSidebar() {
     // （AppShell providePlatform 之后，对齐 useFileTreeStore 惰性取用范式）。
     clearTerminalQueue: (sid) => useTerminalWriteQueueStore().removeSession(sid),
     clearSlashCommands: (sid) => useCommandStore().clearCommands(sid),
-    // [可视化 U6/D11⑤] workflow-viz overlay UI 关闭：删除的 session 是 overlay 当前发起
-    // session 时关 overlay（数据范围——事件流缓存 + 活跃锚——由 clearWorkflow/store.clearSession 收尾）。
+    // [可视化 U6/D11⑤] workflow-viz overlay UI 关闭：删除的 session 是浮层当前内容的
+    // 归属 session 时关 overlay（级联判据归 core closeOverlayForSession：workspace 按
+    // workspace.sessionId、browser/plugin 按 payload.sessionId；删会话路径不打
+    // closedByUser 标——该打标仅用户关闭路径，判据归 use-canvas-sync 关闭通道）。
     closeWorkflowOverlay: (sid) => closeWorkflowVizOverlayForSession(sid),
     clearForkNotices: (sid) => useForkNoticeFeed().clearSession(sid),
     // [W1 会话架构四层分离] 状态层条目显式清退（只挂真删除；归档不挂——归档恢复后

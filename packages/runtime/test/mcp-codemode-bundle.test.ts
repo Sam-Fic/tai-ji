@@ -909,7 +909,7 @@ const ACTION_SUFFIX =
 // ── 分层 2/3：真实 SessionService 两条销毁路径都触发回调列表 ──────────────────
 
 /**
- * 真实 SessionService 环境（对齐 session-service-w07-bus.test.ts 的 makeEnv）。
+ * 真实 SessionService 环境（对齐 session-record-entries.test.ts 的 makeEnv，原 w07-bus 文件并簇于此）。
  * pm.onSessionExit 捕获 handler 供测试显式触发（模拟 pi 进程意外退出）。
  */
 function makeRealServiceEnv() {

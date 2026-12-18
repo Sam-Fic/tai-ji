@@ -19,6 +19,7 @@ import {
   groupDoneKey,
   groupFingerprint,
   isGroupDue,
+  isGroupMemberOfOwnBaseline,
   isMemberSettled,
   type MemberEdgeKind,
 } from "../domain/group-types.ts";
@@ -294,9 +295,12 @@ export class GroupTracker {
   }
 
   private handleEdge(record: MemberEdgeRecord, edge: MemberEdgeKind): void {
+    // G4 归属判据消费谓词单源（isGroupMemberOfOwnBaseline——与通知漏斗 / 对账候选
+    // 共用同一实现，防三处手写漂移）：groupId 非空且 parentRecordId === baseline。
+    // 跨派发者 / 跨进程树的 record 不进本派发者的组（组键 = (派发者, groupId)，不同
+    // 派发者可同名）。谓词命中同时窄化 groupId 为 string（判据含空串拒绝）。
+    if (!isGroupMemberOfOwnBaseline(record, this.deps.baselineRecordId())) return;
     const groupId = record.groupId;
-    if (groupId === undefined || groupId === "") return;
-    if (record.parentRecordId !== this.deps.baselineRecordId()) return;
     const member: TrackedGroupMember = {
       id: record.id,
       epoch: record.reopenGeneration ?? 0,

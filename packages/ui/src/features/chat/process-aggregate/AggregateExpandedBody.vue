@@ -34,6 +34,11 @@
         :message-key="row.block.assistantId"
         @toggle="emit('toggle-thinking', (row.block.block.ref as ThinkingBlock).id)"
       />
+      <SubagentRow
+        v-else-if="isSubagentRow(row)"
+        :tool="row.block.block.ref as ToolCall"
+        :session-id="sessionId"
+      />
       <SegmentToolRow
         v-else
         :tool="row.block.block.ref as ToolCall"
@@ -50,6 +55,8 @@ import type { ThinkingBlock, ToolCall } from '@taiji/shared'
 import { AGG_ROW_ANCHOR } from '../composables/useProcessAggregate'
 import SegmentThinkingRow from './SegmentThinkingRow.vue'
 import SegmentToolRow from './SegmentToolRow.vue'
+import SubagentRow from '../SubagentRow.vue'
+import { SUBAGENT_TOOL_NAMES } from '@taiji/shared'
 import { useChatViewDeps } from '../chat-view-deps'
 
 /** 行锚点属性绑定（属性名取自双端共享常量，v-bind 对象形态挂动态名 data 属性；空串 = 存在性语义） */
@@ -97,6 +104,16 @@ const rows = computed<TapeRow[]>(() => {
   }
   return out
 })
+
+/**
+ * 子代理块行判据：SUBAGENT_TOOL_NAMES 工具名的工具行委托 SubagentRow 渲染（点击整行 →
+ * openSubagent 打开右抽屉 subagent tab；普通工具行仍走 SegmentToolRow → toolCall 详情）。
+ * 子代理行保留在过程聚合块展开区（agentgraph 成员在切段契约里是段正式成员、独立成行）。
+ */
+function isSubagentRow(row: TapeRow): boolean {
+  if (row.kind !== 'tool') return false
+  return SUBAGENT_TOOL_NAMES.has((row.block.block.ref as ToolCall).toolName)
+}
 
 /** 行级 memo：块事实、思考展开态、进行态与行号变化才 patch；段切分的包装对象重建不触发。 */
 function rowMemoDeps(row: TapeRow, index: number): unknown[] {

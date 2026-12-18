@@ -20,6 +20,7 @@ function closeThinkingBlock(
   target: Message,
   text: string | undefined,
   contentIndex: number | undefined,
+  frameStamp: number | undefined,
 ): Message | undefined {
   const thinking = [...(target.thinking ?? [])]
   const blocks = target.contentBlocks ?? []
@@ -29,7 +30,8 @@ function closeThinkingBlock(
   // [chat-log perf-batch] 闭合 = 权威全量体：清掉 delta 阶段的分块链表与进度 chip
   // （正文由本帧的 text 整条覆写，瞬态簿记不得存活过闭合）。
   const { chunks: _chunks, progress: _progress, ...rest } = thinking[bi]!
-  thinking[bi] = { ...rest, ...(text !== undefined && { content: text }), endTime: Date.now() }
+  // [thinking-time-fix F4] endTime 读帧出站盖章；缺戳回退接收时刻（兼容回退，非主路径）
+  thinking[bi] = { ...rest, ...(text !== undefined && { content: text }), endTime: frameStamp ?? Date.now() }
   return { ...target, thinking }
 }
 
@@ -44,6 +46,8 @@ export const blockEndEffect: MessageEffectHandler = (ctx, sid, payload) => {
   const blockType = readString(payload, 'type')
   const text = readString(payload, 'text')
   const contentIndex = readNumber(payload, 'contentIndex')
+  // [thinking-time-fix F4] 闭合时刻源 = 帧出站盖章；缺戳回退在 closeThinkingBlock
+  const frameStamp = readNumber(payload, 'timestamp')
   const prev = ctx.messages.value.get(sid)?.value ?? []
   const idx = key !== undefined
     ? prev.findIndex((m) => m.id === key && m.role === 'assistant')
@@ -51,7 +55,7 @@ export const blockEndEffect: MessageEffectHandler = (ctx, sid, payload) => {
   const target = idx >= 0 ? prev[idx] : findLastAssistantMessage(prev)
   if (!target || target.role !== 'assistant') return
   const updated = blockType === 'thinking'
-    ? closeThinkingBlock(target, text, contentIndex)
+    ? closeThinkingBlock(target, text, contentIndex, frameStamp)
     : closeTextBlock(target, text)
   if (updated === undefined) return
   const next = idx >= 0 ? [...prev] : [...prev, updated]

@@ -21,8 +21,11 @@
  *   store 模块（路径推导与文件形状构造性一致）。快照读取不依赖 pi 进程存活——
  *   dead/恢复中会话的任务列表照常可读。
  * - 刷新触发：任务库写入不产生会话 entry（无失效信号可订阅），事件触发两通道——
- *   ① 写路径快照自检 + 写后主动重拉：操作前快照无该 id 时立即 scheduleRefresh 重拉
- *      （handleWrite E5）；写命令受理成功后主动重拉一次，面板收敛到新快照；
+ *   ① 写路径真值自检 + 写后主动重拉：写前先重读任务库当前真值（镜像可能落后于
+ *      快照文件），判定与拒绝一律以重读结果为准；任务无该 id 时 scheduleRefresh
+ *      重拉（E5），写命令受理成功后主动重拉一次，面板收敛到新快照。刷新在途期间
+ *      到达的触发记 pending 边沿，当前轮完成后补跑一轮新读取（每个边沿恰一次
+ *      新读取，in-flight 复用不吞写后重拉边沿）；
  *   ② onDidActivateSession 补充拉取（切换会话即时刷新）。
  *   对话内 schedule tool 创建/删除与到点 dispatch 的记账变化不由本面板感知
  *   （周期轮询已退役）——切换会话或下次写操作后收敛。
@@ -34,16 +37,24 @@
  * 回执 {accepted, reason?} 驱动行内 notice（E7/E14；运行态分支只看 accepted，reason 仅
  * 文案）。不乐观更新——快照由写后重拉与激活信号收敛（不撒谎）。
  *
+ * 写路径可靠性（修剪攻击修复）：同一任务的写命令在途（发出未 settle）期间，镜像
+ * 快照处于「写前旧值 / 写后新值」均不可信窗口——在途写门禁拦截重复操作（即时
+ * 「操作进行中」notice，不发第二条命令），settle（accepted/回执失败/异常）后
+ * finally 解除；镜像被拆（会话销毁）后在途刷新与推送按存活判定早退，已关会话
+ * 零迟到写。
+ *
  * 按钮灰置（E13，插件侧判定）：getCommands(sessionId) 查 'schedule' 命令名（纯查询）
  * → 未注册 = disabled + tooltip（宿主渲染端按 availability 三态合成 i18n tooltip，
  * SDK 无 i18n 能力、插件不推文案）；SESSION_NOT_ACTIVE = 无法判定 → 保持上次值
  * （首次缺省可点，失败由 E14 写路径兜底）；会话激活后重判。
  *
- * 写命令的 sessionId 来源：树内 action-bar 点击链（ViewHost onClick →
- * CommandRegistry.execute(commandId)）不携带会话上下文，插件以 onDidActivateSession
- * 维护焦点会话（渲染端焦点会话 = 最后一次 session.switch 成功会话；首屏 landing→
- * selectSession 亦经 switch）+ activate 时 sessions.list() 取 lastActiveAt 最大者
- * 兜底冷启动竞态（显式 list API，不用 getActive()——其语义是"正在生成的会话"）。
+ * 写命令的 sessionId 来源（写路径会话锚定）：壳层 useExtensionHostBridge 仅对
+ * scheduler-manager 命令注入 ViewHost scope 归属会话（execute ctx.viewSessionId →
+ * args.sessionId，不合入树内按钮 args，其它插件命令 args 不变）——浮层/快捷面板可
+ * 承载非焦点会话的面板，写归属必须跟随面板所属会话而非「最后激活会话」；模块级
+ * focusSessionId 写路径已淘汰（onDidActivateSession 只保留镜像挂点与读失败自愈）。
+ * 缺 / 非法 sessionId：树 notice 按 mirror 分区、无落点 → 宿主级通知拒绝；任务不在
+ * 归属 mirror 同样拒绝——写命令绝不「就近」落到其它会话（P0 误操作防线）。
  *
  * 生命周期：镜像挂点 = 会话首次需要徽标/列表时（ensureMirror 唯一入口；didCreate /
  * didActivate / 冷启动 list() 三来源汇聚于此）；会话销毁由 onDidDestroySession 拆订阅
@@ -276,6 +287,20 @@ interface SessionMirror {
   /** 最近一次快照读取结果（数据唯一入口 = 任务库快照文件直读） */
   tasks: ScheduledTask[]
   refreshInFlight: Promise<void> | null
+  /**
+   * 刷新边沿标记（P-B1）：刷新在途期间 scheduleRefresh 到达即置位；当前轮读取完成
+   * 后若仍置位则补跑一轮新读取。每个到达边沿恰产生一次新读取——写后重拉不会被
+   * 在途轮的 in-flight 复用吞掉（旧轮读的是触发前的快照，复用即丢边沿）。
+   */
+  refreshPending: boolean
+  /**
+   * 在途写门禁（P-A4）：taskId → 写操作在途。登记 = writeGuardPass 检查通过的同一
+   * 同步段（覆盖写前重读窗口 + 命令发送窗口）；释放 = handleWrite 全路径 finally
+   * （早退分支 / accepted / 回执失败 / 抛异常都算 settle，纯 await 事件语义，无计时器）。
+   * 门禁期内该任务的后续写操作即时「操作进行中」notice 不发命令（此刻镜像快照不可信，
+   * 基于它的停用/toggle 判定会把重复操作照发出去）。
+   */
+  writesInFlight: Set<string>
   readFailure: ReadFailure | null
   /** E13 上次判定值：null = 未判定（首次缺省可点）；true/false = 上次 disabled 值（unknown 态保持） */
   commandDisabled: boolean | null
@@ -296,12 +321,19 @@ interface SessionMirror {
 }
 
 // @data-owner #88 —— per-session 任务集镜像（数据唯一入口 = 任务库快照文件直读；权威源 =
-// 分片快照，刷新 = 首拉 / 周期轮询 / onDidActivateSession 补充拉取 / 写路径无该 id 时重拉，
+// 分片快照，刷新 = 首拉 / onDidActivateSession 读失败自愈 / 写路径无该 id 或受理后重拉，
 // 清理 = teardownMirror〔onDidDestroySession〕。resources/plugins 不在 @data-owner 全仓扫描根内，
 // 登记见 docs/architecture/data-source-registry.md #88）。
 const mirrors = new Map<string, SessionMirror>()
-/** 渲染端焦点会话（open 链无会话上下文，见头注；didActivate 维护 + list() 兜底） */
-let focusSessionId: string | null = null
+
+/**
+ * 镜像存活判定（P-A2）：teardownMirror 从 map 删除后，任何在途链持有的旧 mirror
+ * 引用立即失活。在途刷新 / 推送 / 写链在每个 await 恢复点据此早退——已关会话不再
+ * 收到任何迟到 views.update / updateHeaderAction / 写命令，无需额外标记字段。
+ */
+function isMirrorAlive(mirror: SessionMirror): boolean {
+  return mirrors.get(mirror.sessionId) === mirror
+}
 
 function teardownMirror(sessionId: string): void {
   const mirror = mirrors.get(sessionId)
@@ -328,6 +360,8 @@ function ensureMirror(api: Api, sessionId: string, sink: DisposableLike[]): Sess
     sessionId,
     tasks: [],
     refreshInFlight: null,
+    refreshPending: false,
+    writesInFlight: new Set<string>(),
     readFailure: null,
     commandDisabled: null,
     notice: null,
@@ -339,32 +373,53 @@ function ensureMirror(api: Api, sessionId: string, sink: DisposableLike[]): Sess
   return mirror
 }
 
-/** 刷新触发（写路径 / 激活信号 / 镜像挂点共用出口）：立即读取，并发触发经 in-flight 复用。 */
+/**
+ * 刷新触发（写路径 / 激活信号 / 镜像挂点共用出口）：立即读取。刷新在途时不复用旧轮
+ * （旧轮读的是触发前的快照，复用会吞掉「写后重拉」这类新边沿）——改记 pending 边沿，
+ * 由当前轮完成后补跑一轮新读取（P-B1）。
+ */
 function scheduleRefresh(api: Api, sessionId: string): void {
   const mirror = mirrors.get(sessionId)
   if (!mirror) return
+  if (mirror.refreshInFlight) {
+    mirror.refreshPending = true
+    return
+  }
   void refresh(api, sessionId)
 }
 
-/** 并发触发共享一次读取（in-flight 复用） */
+/** 刷新在途时返回在途 promise（并发调用方共享同一轮），否则开启新循环 */
 function refresh(api: Api, sessionId: string): Promise<void> {
   const mirror = mirrors.get(sessionId)
   if (!mirror) return Promise.resolve()
   if (mirror.refreshInFlight) return mirror.refreshInFlight
-  mirror.refreshInFlight = doRefresh(api, mirror).finally(() => {
+  mirror.refreshInFlight = runRefreshLoop(api, mirror).finally(() => {
     mirror.refreshInFlight = null
   })
   return mirror.refreshInFlight
 }
 
 /**
- * 快照直读：sessions.get 取 cwd（workspace 分片键）→ schedulerStoreFilePath 推导
- * 路径 → readSchedulerStore 一次 JSON.parse。missing / corrupt 按 store 模块语义折叠
- * 为空任务集（corrupt 已由 store 模块 warn 留证）；会话元信息缺失 / fs 错误 →
- * 读失败态提示（不渲染陈旧行、不显示假空态）。快照读取不依赖 pi 进程存活——
- * dead / 恢复中会话照常可读（任务库分离红利）。
+ * 刷新循环（边沿语义）：每轮先清 pending 再读取——读取期间到达的 scheduleRefresh
+ * 重新置位，循环据此补跑下一轮；镜像被拆（存活判定失败）即停。每个边沿恰产生
+ * 一次新读取。
  */
-async function doRefresh(api: Api, mirror: SessionMirror): Promise<void> {
+async function runRefreshLoop(api: Api, mirror: SessionMirror): Promise<void> {
+  do {
+    mirror.refreshPending = false
+    await doRefresh(api, mirror)
+  } while (mirror.refreshPending && isMirrorAlive(mirror))
+}
+
+/**
+ * 快照直读：sessions.get 取 cwd（workspace 分片键）→ schedulerStoreFilePath 推导
+ * 路径 → readSchedulerStore 一次 JSON.parse，结果同步进 mirror（tasks / readFailure）。
+ * missing / corrupt 按 store 模块语义折叠为空任务集（corrupt 已由 store 模块 warn 留证）；
+ * 会话元信息缺失 / fs 错误 → 读失败态（不渲染陈旧行、不显示假空态），返回是否读取
+ * 成功。快照读取不依赖 pi 进程存活——dead / 恢复中会话照常可读（任务库分离红利）。
+ * 刷新链与写路径共用（写前重读即同一读取，判定真值单一来源）。
+ */
+async function readTasksIntoMirror(api: Api, mirror: SessionMirror): Promise<boolean> {
   try {
     const info = await api.sessions.get(mirror.sessionId)
     let tasks: ScheduledTask[] = []
@@ -378,11 +433,20 @@ async function doRefresh(api: Api, mirror: SessionMirror): Promise<void> {
     }
     mirror.readFailure = null
     mirror.tasks = tasks
-    await pushTreeAndBadge(api, mirror)
+    return true
   } catch (e) {
     mirror.readFailure = { reason: toMessage(e) }
-    await pushTreeAndBadge(api, mirror)
+    return false
   }
+}
+
+/** 一轮刷新 = 真值读取 + 树/徽标推送；各 await 恢复点按存活判定早退（P-A2） */
+async function doRefresh(api: Api, mirror: SessionMirror): Promise<void> {
+  if (!isMirrorAlive(mirror)) return
+  await readTasksIntoMirror(api, mirror)
+  // 读取 await 期间会话可能已销毁（onDidDestroySession → teardownMirror）：迟到推送早退
+  if (!isMirrorAlive(mirror)) return
+  await pushTreeAndBadge(api, mirror)
 }
 
 /**
@@ -390,6 +454,7 @@ async function doRefresh(api: Api, mirror: SessionMirror): Promise<void> {
  * 读失败态 = 列表区提示（不渲染陈旧行、不显示假空态）；徽标保持上次值。
  */
 async function pushTreeAndBadge(api: Api, mirror: SessionMirror): Promise<void> {
+  if (!isMirrorAlive(mirror)) return
   const failure = mirror.readFailure
   let tree: GuiComponent[]
   if (failure) {
@@ -411,11 +476,14 @@ async function pushTreeAndBadge(api: Api, mirror: SessionMirror): Promise<void> 
     // best-effort：ViewHost 分区可能尚未挂载（overlay tab 未打开），不重抛——下一轮刷新推送重试收敛
     console.warn('[scheduler-manager] views.update failed:', toMessage(e))
   }
+  // views.update await 期间拆镜 → 徽标推送同早退（P-A2 迟到写）
+  if (!isMirrorAlive(mirror)) return
   await pushHeaderAction(api, mirror)
 }
 
 /** headerAction 推送（字段级当前值全量重推——store set 为全量覆盖，保持语义由插件侧维护） */
 async function pushHeaderAction(api: Api, mirror: SessionMirror): Promise<void> {
+  if (!isMirrorAlive(mirror)) return
   try {
     await api.ui.updateHeaderAction(HEADER_ACTION_ID, {
       sessionId: mirror.sessionId,
@@ -437,6 +505,8 @@ async function pushHeaderAction(api: Api, mirror: SessionMirror): Promise<void> 
 async function reevaluateCommandAvailability(api: Api, mirror: SessionMirror): Promise<void> {
   try {
     const commands = await api.sessions.getCommands(mirror.sessionId)
+    // 查询 await 期间拆镜 → 判定与推送全部早退（P-A2 迟到写）
+    if (!isMirrorAlive(mirror)) return
     mirror.commandDisabled = !commands.some((c) => c.name === SCHEDULE_COMMAND_NAME)
   } catch (e) {
     if (!isSessionNotActive(e)) {
@@ -460,7 +530,11 @@ interface WriteArgs {
   enabled?: boolean
 }
 
-/** action-bar args 收窄（runtime E6 已保证标量；这里只取域值，不信任多余字段） */
+/**
+ * action-bar args 收窄（runtime E6 已保证标量；这里只取域值，不信任多余字段）。
+ * 只收树内按钮自带的 id/enabled——sessionId 不由按钮携带，归属经 writeSessionIdOf
+ * 单独提取（壳层注入通道，见其注释）。
+ */
 function parseWriteArgs(args: unknown): WriteArgs | null {
   if (!args || typeof args !== 'object') return null
   const record = args as Record<string, unknown>
@@ -469,6 +543,18 @@ function parseWriteArgs(args: unknown): WriteArgs | null {
     id: record.id,
     ...(typeof record.enabled === 'boolean' ? { enabled: record.enabled } : {}),
   }
+}
+
+/**
+ * 写归属会话提取（唯一来源 = args.sessionId）：壳层 useExtensionHostBridge 仅对
+ * scheduler-manager 命令注入 ViewHost scope 归属会话（execute ctx.viewSessionId →
+ * 构造 { ...args, sessionId }，其它插件命令 args 逐字节不变）。缺失 / 非字符串 /
+ * 空串 → null（拒绝路径：宿主级通知，不发命令，见 handleWrite）。
+ */
+function writeSessionIdOf(args: unknown): string | null {
+  if (!args || typeof args !== 'object') return null
+  const sessionId = (args as Record<string, unknown>).sessionId
+  return typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : null
 }
 
 function subcommandFor(action: 'toggle' | 'run' | 'delete', enabled: boolean): ScheduleWriteSubcommand {
@@ -485,33 +571,91 @@ async function setNoticeAndPush(api: Api, sessionId: string, notice: string | nu
   await pushTreeAndBadge(api, mirror)
 }
 
-async function handleWrite(
+/** 宿主级拒绝出口（缺会话归属 / 缺镜像共用）：出声留诊断 + warn 通知，无树落点 */
+async function rejectAtHost(
+  action: 'toggle' | 'run' | 'delete',
+  api: Api,
+  warnDetail: string,
+  notifyText: string,
+): Promise<void> {
+  console.warn(`[scheduler-manager] ${action} rejected: ${warnDetail}`)
+  try {
+    await api.ui.notify('warn', notifyText)
+  } catch (e) {
+    console.warn('[scheduler-manager] ui.notify failed:', toMessage(e))
+  }
+}
+
+/**
+ * 前置守卫链裁决：任一守卫失败已完成通知/notice 并携带失败返回，主干直接早退。
+ * ok 分支携带已登记的在途写槽位（检查 + 置位同段完成，调用方须全路径 finally 释放）。
+ */
+type WriteGuard =
+  | { ok: false }
+  | { ok: true; sessionId: string; mirror: SessionMirror; parsed: WriteArgs }
+
+async function writeGuardPass(
   api: Api,
   action: 'toggle' | 'run' | 'delete',
   args: unknown,
-): Promise<void> {
-  const sessionId = focusSessionId
-  if (!sessionId) return
+): Promise<WriteGuard> {
+  // 归属会话唯一来源 = args.sessionId（壳层注入的 ViewHost scope 会话）。缺/非法
+  // sessionId：树 notice 按 mirror 分区、无落点 → 宿主级通知（会话无关）+ 出声留
+  // 诊断；绝不就近落到其它会话或「最后激活会话」。不发命令。
+  const sessionId = writeSessionIdOf(args)
+  if (!sessionId) {
+    await rejectAtHost(
+      action,
+      api,
+      'args.sessionId missing or invalid',
+      '定时任务操作未生效：缺少会话归属 —— 请从任务面板重试',
+    )
+    return { ok: false }
+  }
+  // 归属镜像缺失（P-05-3）：树 notice 按 mirror 分区、无落点（setNoticeAndPush 直接
+  // return），scheduleRefresh 同样静默——「点了没反应」不能是无痕黑洞。与缺 sessionId
+  // 分支同一形态：宿主级 warn 通知 + 出声留诊断，不发命令。
   const mirror = mirrors.get(sessionId)
+  if (!mirror) {
+    await rejectAtHost(
+      action,
+      api,
+      `mirror missing for session ${sessionId}`,
+      '定时任务操作未生效：任务列表未就绪 —— 请从任务面板重试',
+    )
+    return { ok: false }
+  }
   const parsed = parseWriteArgs(args)
   const fallbackSub = subcommandFor(action, parsed?.enabled === true)
   if (!parsed) {
     await setNoticeAndPush(api, sessionId, `操作未生效：无效的任务标识（/schedule ${fallbackSub} <8位id>）`)
-    return
+    return { ok: false }
   }
-  // E5：快照无该 id → TASK_NOT_FOUND，不发命令 + 重新拉取
-  if (!mirror || !mirror.tasks.some((t) => t.id === parsed.id)) {
-    await setNoticeAndPush(api, sessionId, '任务已不存在，列表已刷新')
-    scheduleRefresh(api, sessionId)
-    return
+  // 在途写门禁（P-A4）：同一任务写操作未 settle 期间，镜像快照处于「写前旧值 /
+  // 写后新值」均不可信窗口——此刻做停用/toggle 判定会把重复操作照发出去（重复 off、
+  // 停用受理中 run）。即时本地 notice，不发命令。
+  // 「检查 + 置位」必须同一同步段：两者之间若有 await（写前重读即一处），首写停在
+  // 该窗口时第二次写仍能通过检查，两条命令都会发出（Set.add 幂等只挡重复登记，
+  // 挡不住已发出的命令）。登记由 handleWrite 全路径 finally 释放（早退分支与命令
+  // settle 同一出口，纯 await 事件语义，无计时器）。
+  if (mirror.writesInFlight.has(parsed.id)) {
+    await setNoticeAndPush(api, sessionId, '操作进行中，请稍候')
+    return { ok: false }
   }
-  const sub = subcommandFor(action, parsed.enabled === true)
-  const content = buildScheduleCommand(sub, parsed.id)
-  if (!content) {
-    // 理论不可达（args 与快照已双校验）——白名单防线兜底，绝不发脏命令
-    await setNoticeAndPush(api, sessionId, `操作未生效：无效的任务标识（/schedule ${sub} ${parsed.id}）`)
-    return
-  }
+  mirror.writesInFlight.add(parsed.id)
+  return { ok: true, sessionId, mirror, parsed }
+}
+
+/** 写命令发出与回执处理（受理 / 回执失败 / 抛异常三支；finally 解除在途门禁） */
+async function dispatchWrite(
+  api: Api,
+  sessionId: string,
+  mirror: SessionMirror,
+  parsed: WriteArgs,
+  content: string,
+): Promise<void> {
+  // 在途登记已由 writeGuardPass 同步置位（见其门禁注释）；这里只负责 settle 后解除
+  // （accepted / 回执失败 / 抛异常都算 settle，事件语义无计时器）。
   try {
     const receipt = await api.sessions.sendMessage({
       sessionId,
@@ -520,9 +664,10 @@ async function handleWrite(
       requireCommand: SCHEDULE_COMMAND_NAME,
     })
     if (receipt.accepted) {
-      // 写成功：旧失败 notice 必须清掉再推——不清则下一次刷新会把陈旧
-      // 「操作未生效」与已变更行一起重推（操作已生效却仍挂失败提示）。主动 push 让
-      // 清除立即可见（重复推送幂等）；数据不乐观更新，写后主动重拉一次收敛快照。
+      // 受理成功（accepted=受理≠送达，不即时判失败）：清旧 notice + 一次事件驱动
+      // 重拉收敛快照；不产成功 notice，写后快照仅由重拉与后续事件更新。旧失败
+      // notice 必须清掉再推——不清则下一次刷新会把陈旧「操作未生效」与已变更行
+      // 一起重推（操作已受理却仍挂失败提示）。主动 push 让清除立即可见（重复推送幂等）。
       await setNoticeAndPush(api, sessionId, null)
       scheduleRefresh(api, sessionId)
       return
@@ -539,8 +684,68 @@ async function handleWrite(
     await setNoticeAndPush(
       api,
       sessionId,
-      `操作未生效：${msg}（可手敲 /schedule ${sub} ${parsed.id} 重试）`,
+      `操作未生效：${msg}（可手敲 ${content} 重试）`,
     )
+  } finally {
+    mirror.writesInFlight.delete(parsed.id)
+  }
+}
+
+async function handleWrite(
+  api: Api,
+  action: 'toggle' | 'run' | 'delete',
+  args: unknown,
+): Promise<void> {
+  // 前置守卫链（缺会话归属 / 缺镜像 / 无效 id / 在途写）：失败已完成通知并早退
+  const guard = await writeGuardPass(api, action, args)
+  if (!guard.ok) return
+  const { sessionId, mirror, parsed } = guard
+  // 在途登记已由 writeGuardPass 同步置位：本函数每个出口（下方全部早退分支与
+  // dispatchWrite 的 settle 路径）都经这一个 finally 释放——早退不泄漏门禁。
+  try {
+    // 写前重读当前真值（P-05-1 / P-05-2）：镜像快照可能落后于任务库（会话内 /schedule
+    // 已改状态）或残留上一轮读取失败旧值——确定性拒绝与放行判定一律以刚读到的结果为
+    // 准，并同步进镜像（展示与后续刷新跟随同一真值；读失败不当空集/旧值放行）。
+    const readOk = await readTasksIntoMirror(api, mirror)
+    // 重读 await 期间会话可能已销毁（镜像拆净）：迟到写全部早退（P-A2 同族）
+    if (!isMirrorAlive(mirror)) return
+    if (!readOk) {
+      await setNoticeAndPush(api, sessionId, '任务库读取失败，操作未生效')
+      return
+    }
+    // 归属校验（E5）：任务必须在归属会话刚重读到的任务集——不属于归属会话或已不存在
+    // 的任务一律拒绝（不就近匹配其它 mirror），不发命令；重拉自愈与 notice 文案一致。
+    const task = mirror.tasks.find((t) => t.id === parsed.id)
+    if (!task) {
+      await setNoticeAndPush(api, sessionId, '任务已不存在，列表已刷新')
+      scheduleRefresh(api, sessionId)
+      return
+    }
+    // 本地确定性事实拒绝①：停用任务立即执行必无效果——即时 notice，不发命令。
+    if (action === 'run' && !task.enabled) {
+      await setNoticeAndPush(api, sessionId, '任务已停用，立即执行未生效 —— 先恢复任务再执行')
+      return
+    }
+    // 本地确定性事实拒绝②：toggle 目标态等同当前态（面板与快照间的陈旧竞态）——
+    // 即时 notice，不发命令；快照收敛交给既有事件驱动重拉，不在此处补拉。
+    if (action === 'toggle' && (parsed.enabled === true) === task.enabled) {
+      await setNoticeAndPush(
+        api,
+        sessionId,
+        parsed.enabled === true ? '操作未生效：任务已是启用状态' : '操作未生效：任务已是停用状态',
+      )
+      return
+    }
+    const sub = subcommandFor(action, parsed.enabled === true)
+    const content = buildScheduleCommand(sub, parsed.id)
+    if (!content) {
+      // 理论不可达（args 与快照已双校验）——白名单防线兜底，绝不发脏命令
+      await setNoticeAndPush(api, sessionId, `操作未生效：无效的任务标识（/schedule ${sub} ${parsed.id}）`)
+      return
+    }
+    await dispatchWrite(api, sessionId, mirror, parsed, content)
+  } finally {
+    mirror.writesInFlight.delete(parsed.id)
   }
 }
 
@@ -550,10 +755,10 @@ export async function activate(context: PluginContext): Promise<void> {
   const { api } = context
   const sink = context.subscriptions
 
-  // 焦点会话追踪（写命令链 sessionId 唯一来源）+ 激活补充拉取（切换会话即时刷新）
+  // 激活镜像挂点（切换会话即时建镜/读失败自愈重拉；写归属不经焦点会话——见头注
+  // 「写命令的 sessionId 来源」）
   sink.push(
     api.sessions.onDidActivateSession((session) => {
-      focusSessionId = session.id
       const mirror = ensureMirror(api, session.id, sink)
       // 已存在镜像若停在读失败态，激活信号 = 新证据（会话刚被宿主触达），立即重拉自愈；
       // 新建镜像的首次拉取已由 ensureMirror 武装，此处不重复
@@ -588,17 +793,17 @@ export async function activate(context: PluginContext): Promise<void> {
     (args) => handleWrite(api, 'delete', args),
   )
 
-  // 冷启动兜底：插件激活晚于首屏 selectSession 时补焦点会话与徽标
-  // （显式 list API——设计 AP-4「主动 pull 用 list()/get(sessionId) 的显式会话」）
+  // 冷启动兜底：插件激活晚于首屏时补最近活跃会话的镜像挂点与徽标（写归属不依赖
+  // 此处——args.sessionId 注入，见头注；显式 list API——设计 AP-4「主动 pull 用
+  // list()/get(sessionId) 的显式会话」）
   try {
     const sessions = await api.sessions.list()
     if (sessions.length > 0) {
       const latest = sessions.reduce((a, b) => (b.lastActiveAt > a.lastActiveAt ? b : a))
-      focusSessionId = latest.id
       ensureMirror(api, latest.id, sink)
     }
   } catch (e) {
-    // best-effort 兜底失败：焦点会话由 onDidActivateSession 主通路补上，不中断插件激活
+    // best-effort 兜底失败：镜像由 onDidActivateSession / onDidCreateSession 主通路补上，不中断插件激活
     console.warn('[scheduler-manager] cold-start list() failed:', toMessage(e))
   }
 

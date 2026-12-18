@@ -29,23 +29,24 @@ export interface BrowserOverlayPayload { // oe-exempt:20261003:framework:类型�
   sessionId: string
 }
 
-/** workflow 浮层载荷（与 renderer workflow-viz-overlay.ts 迁移前 overlayCurrent 字段同构，SSOT 迁移对账锚） */
+/** workflow 浮层载荷（[只读兼容] overlay 重构后入口不再写入本载荷——入口统一写 workspace
+ * 载荷（openOverlayWorkspace），条目数据迁 core workspace 状态机；本分支仅供段派生与既有
+ * 判据依赖字面量的只读兼容，直开兼容保留） */
 export interface WorkflowOverlayPayload { // oe-exempt:20261003:framework:类型契约先行——容器契约层声明，D1 下游单元即为消费方
   sessionId: string
   runId: string
 }
 
-/** scheduler 浮层载荷（定时任务面板整合进 workflow 浮层成一级 tab，2026-10-06 用户裁决）：
- * sessionId = 面板数据所属会话（scheduler-manager 插件树按 per-session 分区持续推送，
- * 不依赖旧 plugin modal 开着；浮层内 ViewHost 按 (sessionId, viewId) 消费同一分区）。 */
+/** scheduler 浮层载荷（[只读兼容] 定时任务面板整合进 workflow 浮层成一级 tab 的历史载荷；
+ * overlay 重构后入口不再写入——入口统一写 workspace 载荷；仅供段派生与既有判据依赖
+ * 字面量的只读兼容） */
 export interface SchedulerOverlayPayload { // oe-exempt:20261006:framework:类型契约先行——容器契约层声明，overlay 一级 tab UI 即为消费方
   sessionId: string
 }
 
-/** canvas 浮层载荷（问题解决画布整合进 workflow 浮层成一级 tab，problem-solve-canvas
- * §3.1(3)）：canvasId = 画布 id；sessionId = 画布归属会话（session-store-layout-inversion
- * D4——画布归属创建它的 session，1:N；对齐 workflow/scheduler 载荷带 sessionId 先例），
- * 会话删除级联判定锚（删除归属会话时关闭 canvas 内容浮层）。 */
+/** canvas 浮层载荷（[只读兼容] 问题解决画布整合进 workflow 浮层成一级 tab 的历史载荷；
+ * overlay 重构后入口不再写入——入口统一写 workspace 载荷；仅供段派生与既有判据依赖
+ * 字面量的只读兼容） */
 export interface CanvasOverlayPayload { // oe-exempt:20261014:framework:类型契约先行——容器契约层声明，overlay 一级 tab UI 即为消费面
   canvasId: string
   /** 画布归属会话 id（创建会话；级联判定 + 消费侧 per-session 数据分区的键）。 */
@@ -61,9 +62,18 @@ export interface PluginOverlayPayload { // oe-exempt:20261025:framework:容器�
   sessionId: string
 }
 
-/** 浮层当前内容（判别联合，kind/payload 换内容）：内置 4 种（browser/workflow/scheduler/canvas）
- * + 插件载体（§6.8「内置 + 插件载体」开放形态；词表单源 = @taiji/shared OverlayContentKind） */
+/** workspace 浮层载荷（overlay 重构：会话工作区壳——承载 workflow/scheduler/canvas 三类
+ * 视角的两层 tab 内容；payload.sessionId = workspace.sessionId，内容数据归属键（per-session
+ * 分区 + 会话删除级联判据）与 tab/明细/per-run 状态全在 workspace 状态机（domain/overlay/workspace）。） */
+export interface WorkspaceOverlayPayload { // oe-exempt:20261217:framework:类型契约先行——容器契约层声明，openOverlayWorkspace 协调函数即为消费方
+  sessionId: string
+}
+
+/** 浮层当前内容（判别联合，kind/payload 换内容）：workspace（三类视角两层 tab 壳）+
+ * browser + 插件载体为现行写入面；legacy workflow/scheduler/canvas 只读兼容（入口不再写入，
+ * 词表单源 = @taiji/shared OverlayContentKind） */
 export type OverlayContent =
+  | { kind: 'workspace'; payload: WorkspaceOverlayPayload }
   | { kind: 'browser'; payload: BrowserOverlayPayload }
   | { kind: 'workflow'; payload: WorkflowOverlayPayload }
   | { kind: 'scheduler'; payload: SchedulerOverlayPayload }

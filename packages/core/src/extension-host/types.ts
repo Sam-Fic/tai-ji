@@ -145,7 +145,7 @@ export interface ContributionRecord {
   // type 特定 payload（按 s1 schema v2）
   view?: { viewType: string; title: string }
   menu?: { group?: string; when?: string }
-  command?: { title: string; category?: string; keybinding?: string; when?: string }
+  command?: { title: string; category?: string; keybinding?: string; when?: string; viewSessionArg?: string }
   slashCommand?: { name: string; description: string }
   configuration?: { properties: unknown }
   /** 声明原文存档：badge/tooltip/disabled 等可变字段经 plugin:headerActionUpdate 广播，声明侧只有静态形状；
@@ -207,6 +207,13 @@ export interface PluginContributesCommand {
   keybinding?: string
   when?: string
   icon?: string
+  /**
+   * 视图会话注入参数名（声明驱动的宿主注入）：声明后，本命令经视图宿主（ViewHost）
+   * 树内派发时，宿主把视图 scope 会话 id 合入 args[本键]。键名 = 插件 handler 消费的
+   * 参数名（如 scheduler-manager 三写命令的 'sessionId'）；未声明 = args 逐字节不变。
+   * 参数名与命令归属由声明侧自带，宿主零插件 id / 参数名硬编码分支。
+   */
+  viewSessionArg?: string
 }
 
 /** configuration contribution（s1 DM4）。 */

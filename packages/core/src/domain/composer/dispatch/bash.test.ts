@@ -13,7 +13,7 @@
  * 运行：cd packages/core && npx vitest run src/domain/composer/dispatch/bash.test.ts
  */
 import { describe, it, expect, vi } from 'vitest'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useComposerBash, type ComposerBashOptions } from './bash'
 
 /** 构造可控 opts（默认 sessionId='s1', sendBash 默认成功） */
@@ -24,12 +24,18 @@ function makeOpts(overrides?: Partial<ComposerBashOptions>): ComposerBashOptions
   return {
     draft: ref(''),
     clearInput: vi.fn<() => void>(() => {}),
-    isSending: ref(false),
+    sending: (() => {
+      const sendingFlag = ref(false)
+      return {
+        current: computed(() => sendingFlag.value),
+        set: vi.fn((_sessionId: string | null, value: boolean) => { sendingFlag.value = value }),
+      }
+    })(),
     sessionId: () => 's1',
     sendBash: vi.fn<(sessionId: string, command: string, excludeFromContext: boolean) => Promise<boolean>>(
       (_sessionId, _command, _excludeFromContext) => Promise.resolve(true),
     ),
-    restoreInput: vi.fn<(text: string) => void>(() => {}),
+    restoreInput: vi.fn<(text: string, sessionId: string | null) => void>(() => {}),
     ...overrides,
   }
 }
@@ -90,7 +96,7 @@ describe('useComposerBash.trySendBash', () => {
     expect(handled).toBe(false)
     expect(opts.sendBash).not.toHaveBeenCalled()
     expect(opts.clearInput).not.toHaveBeenCalled()
-    expect(opts.isSending.value).toBe(false)
+    expect(opts.sending.current.value).toBe(false)
   })
 
   it('empty（单 `!`）→ 返回 true，sendBash / clearInput 不调，保持 bash 模式', async () => {
@@ -109,8 +115,10 @@ describe('useComposerBash.trySendBash', () => {
     expect(handled).toBe(true)
     expect(opts.clearInput).toHaveBeenCalledTimes(1)
     expect(opts.sendBash).toHaveBeenCalledWith('s1', 'ls -la', false)
-    // finally 复位 isSending
-    expect(opts.isSending.value).toBe(false)
+    // finally 复位发送在途态（发起身份 s1）
+    expect(opts.sending.current.value).toBe(false)
+    expect(opts.sending.set).toHaveBeenCalledWith('s1', true)
+    expect(opts.sending.set).toHaveBeenLastCalledWith('s1', false)
   })
 
   it('sendBash 显式 false（可证明未执行）→ 原文经 restoreInput 还回输入框（含前缀）', async () => {
@@ -123,7 +131,7 @@ describe('useComposerBash.trySendBash', () => {
     const handled = await trySendBash('!ls -la')
     expect(handled).toBe(true)
     expect(opts.restoreInput).toHaveBeenCalledTimes(1)
-    expect(opts.restoreInput).toHaveBeenCalledWith('!ls -la')
+    expect(opts.restoreInput).toHaveBeenCalledWith('!ls -la', 's1')
   })
 
   it('sendBash 成功（true）→ 不调 restoreInput', async () => {

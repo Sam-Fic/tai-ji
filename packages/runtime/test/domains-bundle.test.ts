@@ -10328,29 +10328,35 @@ describe('message_update sub-type 翻译矩阵（handleMessageUpdate）', () => 
     expect(sent[0].payload).toEqual({ sessionId: SID_m2, delta: '' })
   })
 
-  it('thinking_delta：delta + contentIndex 同构透传（W07 微项 1：与 text_delta 对齐）', async () => {
+  it('thinking_delta：delta + contentIndex 同构透传（W07 微项 1：与 text_delta 对齐）+ 词表内出站盖章', async () => {
     dispatchOne_m3_m3(adapter, messageUpdate({ type: 'thinking_delta', delta: 'reason', contentIndex: 0 }))
     await flushAsync_m4_m4()
     expect(sent[0].type).toBe('message.thinking_delta')
-    expect(sent[0].payload).toEqual({ sessionId: SID_m2, delta: 'reason', contentIndex: 0 })
+    // [thinking-time-fix E4] thinking_delta 在出站盖章词表内：经 interpreter.send 写
+    // payload.timestamp（runtime 单一盖章点）；text_delta 不在词表 → 对应用例 toEqual 锁无戳形态
+    expect(sent[0].payload).toMatchObject({ sessionId: SID_m2, delta: 'reason', contentIndex: 0 })
+    expect(typeof (sent[0].payload as { timestamp?: unknown }).timestamp).toBe('number')
   })
 
-  it('thinking_start：contentIndex 有则透传、无则不产字段；thinking_end：无锚点字段', async () => {
+  it('thinking_start：contentIndex 有则透传、无则不产字段；thinking_end：无锚点字段（三帧均在盖章词表，出站带 timestamp）', async () => {
     dispatchOne_m3_m3(adapter, messageUpdate({ type: 'thinking_start', contentIndex: 1 }))
     await flushAsync_m4_m4()
     expect(sent[0].type).toBe('message.thinking_start')
-    expect(sent[0].payload).toEqual({ sessionId: SID_m2, contentIndex: 1 })
+    expect(sent[0].payload).toMatchObject({ sessionId: SID_m2, contentIndex: 1 })
+    expect(typeof (sent[0].payload as { timestamp?: unknown }).timestamp).toBe('number')
 
     const r2 = createAdapter_m4_m4()
     dispatchOne_m3_m3(r2.adapter, messageUpdate({ type: 'thinking_start' }))
     await flushAsync_m4_m4()
-    expect(r2.sent[0].payload).toEqual({ sessionId: SID_m2 })
+    expect(r2.sent[0].payload).toMatchObject({ sessionId: SID_m2 })
+    expect(typeof (r2.sent[0].payload as { timestamp?: unknown }).timestamp).toBe('number')
 
     const r3 = createAdapter_m4_m4()
     dispatchOne_m3_m3(r3.adapter, messageUpdate({ type: 'thinking_end' }))
     await flushAsync_m4_m4()
     expect(r3.sent[0].type).toBe('message.thinking_end')
-    expect(r3.sent[0].payload).toEqual({ sessionId: SID_m2 })
+    expect(r3.sent[0].payload).toMatchObject({ sessionId: SID_m2 })
+    expect(typeof (r3.sent[0].payload as { timestamp?: unknown }).timestamp).toBe('number')
   })
 
   it('噪声 sub-type（toolcall_start/delta、text_start/end）→ noop：零 WS 帧产出', async () => {
@@ -12555,6 +12561,29 @@ describe('normalize-tool-result-parity', () => {
       expect('details' in coreNormalize(raw)).toBe(false)
       // runtime 版照常提取（形态差异锚定，防未来「顺手对齐」抹掉语义差异）
       expect(runtimeNormalize(raw).details).toEqual({ __gui__: { v: 1 } })
+    })
+
+    it('core 版不产 durationMs、runtime 版透传（[thinking-time-fix F3] 形态差异锚定，防「顺手对齐」抹掉 pi 权威耗时通道）', () => {
+      const raw = { content: [{ type: 'text', text: 'x' }], durationMs: 1500 }
+      expect('durationMs' in coreNormalize(raw)).toBe(false)
+      expect(runtimeNormalize(raw).durationMs).toBe(1500)
+    })
+
+    it('[thinking-time-fix F3] durationMs 外部宽形态拒收（readDurationMs）：负值 / NaN / Infinity / 非数视为缺省，不钳值不伪造', () => {
+      const bads: unknown[] = [-1, -0.5, Number.NaN, Number.POSITIVE_INFINITY, '100', null]
+      for (const bad of bads) {
+        // 显式第二参数通道（live tool_execution_end 顶层 durationMs）
+        expect(normalizePiToolResult('ok', bad).durationMs).toBeUndefined()
+        // raw 自带通道（历史 toolResult 消息体）
+        expect(normalizePiToolResult({ content: [{ type: 'text', text: 'x' }], durationMs: bad }).durationMs).toBeUndefined()
+      }
+    })
+
+    it('[thinking-time-fix F3] durationMs 取值序：显式参数优先 raw 自带，显式非法回落 raw 合法值，0 是合法耗时', () => {
+      expect(normalizePiToolResult({ durationMs: 100 }, 200).durationMs).toBe(200)
+      expect(normalizePiToolResult({ durationMs: 100 }, Number.NaN).durationMs).toBe(100)
+      expect(normalizePiToolResult('ok', 0).durationMs).toBe(0)
+      expect(normalizePiToolResult('ok').durationMs).toBeUndefined()
     })
 
     it('双侧 outputRaw 不变量：仅在含 ANSI 时出现且 !== output（对称回归在双侧同构成立）', () => {

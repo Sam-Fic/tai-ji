@@ -25,6 +25,7 @@ import type {
   UsageModelAnalysis,
   UsageModelToolEntry,
   UsageSource,
+  UsageStatsRow,
   UsageLedgerTokens,
   UsageTokenBreakdown,
 } from '@taiji/shared'
@@ -127,6 +128,56 @@ function saturatingAdd(current: number, delta: number): number {
   return Number.MAX_SAFE_INTEGER
 }
 
+/** 对比统计行累加态（key = d\0provider\0model\0src；工具名用 Map 防 __proto__ 污染）。 */
+interface StatsBucket {
+  date: string
+  provider: string
+  model: string
+  src: UsageSource
+  calls: number
+  durationMs: number
+  thinkingChars: number
+  thinkingCount: number
+  toolCalls: number
+  tools: Map<string, number>
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  costUSD: number
+}
+
+/** 对比统计行投影：桶 → 契约行（date/provider/model/src 升序；工具计数 count desc/name asc）。 */
+function projectStatsRows(buckets: Map<string, StatsBucket>): UsageStatsRow[] {
+  return [...buckets.values()]
+    .sort(
+      (a, b) =>
+        compareStr(a.date, b.date) ||
+        compareStr(a.provider, b.provider) ||
+        compareStr(a.model, b.model) ||
+        compareStr(a.src, b.src)
+    )
+    .map((bucket) => ({
+      date: bucket.date,
+      provider: bucket.provider,
+      model: bucket.model,
+      src: bucket.src,
+      calls: bucket.calls,
+      durationMs: bucket.durationMs,
+      thinkingChars: bucket.thinkingChars,
+      thinkingCount: bucket.thinkingCount,
+      toolCalls: bucket.toolCalls,
+      tools: [...bucket.tools.entries()]
+        .map(([name, count]) => ({ name, count }))
+        .sort((a, b) => b.count - a.count || compareStr(a.name, b.name)),
+      input: bucket.input,
+      output: bucket.output,
+      cacheRead: bucket.cacheRead,
+      cacheWrite: bucket.cacheWrite,
+      costUSD: bucket.costUSD,
+    }))
+}
+
 /**
  * 累加一条事件的标量。
  *
@@ -204,6 +255,9 @@ export function createAnalysisAggregator(filter: UsageAnalysisFilter, now: Date 
     zcode: zeroMetrics(),
   }
   const perRunMetrics = new Map<string, MetricsLike>()
+
+  /** 对比统计行累加态（键含不可信 provider/model/工具名，一律走 Map）。 */
+  const statsBuckets = new Map<string, StatsBucket>()
 
   // 每模型维度的原始值数组（分位数必须从原始值算，不能从聚合桶推导）
   const modelDurations = new Map<string, number[]>()
@@ -341,6 +395,52 @@ export function createAnalysisAggregator(filter: UsageAnalysisFilter, now: Date 
     modelCost.set(modelKey, (modelCost.get(modelKey) ?? 0) + costUSD)
   }
 
+  /** 对比统计行累积：与全局桶同一批事件（筛选/去重/世代已在上游裁决）。 */
+  function accumulateStatsRow(
+    event: Exclude<UsageLedgerRecord, UsageLedgerOwnerRow>,
+    owner: UsageLedgerOwnerRow,
+    token: UsageTokenBreakdown,
+    costUSD: number,
+    src: UsageSource
+  ): void {
+    const key = `${event.d}\u0000${owner.p}\u0000${owner.m}\u0000${src}`
+    let bucket = statsBuckets.get(key)
+    if (!bucket) {
+      bucket = {
+        date: event.d,
+        provider: owner.p,
+        model: owner.m,
+        src,
+        calls: 0,
+        durationMs: 0,
+        thinkingChars: 0,
+        thinkingCount: 0,
+        toolCalls: 0,
+        tools: new Map<string, number>(),
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        costUSD: 0,
+      }
+      statsBuckets.set(key, bucket)
+    }
+    if (event.t === 'm') {
+      bucket.calls += 1
+      bucket.durationMs = saturatingAdd(bucket.durationMs, event.du ?? 0)
+      bucket.thinkingChars = saturatingAdd(bucket.thinkingChars, event.th)
+      if (event.tc > 0) bucket.thinkingCount += 1
+    } else if (event.t === 't') {
+      bucket.toolCalls += 1
+      bucket.tools.set(event.tn, (bucket.tools.get(event.tn) ?? 0) + 1)
+    }
+    bucket.input = saturatingAdd(bucket.input, token.i)
+    bucket.output = saturatingAdd(bucket.output, token.o)
+    bucket.cacheRead = saturatingAdd(bucket.cacheRead, token.cr)
+    bucket.cacheWrite = saturatingAdd(bucket.cacheWrite, token.cw)
+    bucket.costUSD = saturatingAdd(bucket.costUSD, costUSD)
+  }
+
   function consumeEvent(event: Exclude<UsageLedgerRecord, UsageLedgerOwnerRow>): void {
     if (seenKeys.has(event.k)) return
     seenKeys.add(event.k)
@@ -357,11 +457,14 @@ export function createAnalysisAggregator(filter: UsageAnalysisFilter, now: Date 
     const src = effectiveSource(owner)
     accumulateBuckets(event, owner, token, costUSD, src)
     accumulateModelStats(event, owner, token, costUSD)
+    accumulateStatsRow(event, owner, token, costUSD, src)
   }
 
   // ---- 投影（分桶 → 终态形状）----
 
   function project(): UsageAnalysisResult {
+    const statsRows = projectStatsRows(statsBuckets)
+
     const perModel: Record<string, UsageModelAnalysis> = {}
     for (const key of modelDisplay.keys()) {
       const tools: Record<string, UsageModelToolEntry> = {}
@@ -418,6 +521,7 @@ export function createAnalysisAggregator(filter: UsageAnalysisFilter, now: Date 
         })
       ),
       perDay: dayRows,
+      statsRows,
     }
     if (filter.sources.includes('workflow')) {
       result.perRun = Object.fromEntries(
@@ -470,4 +574,9 @@ function push(map: Map<string, number[]>, key: string, value: number): void {
   const list = map.get(key)
   if (list) list.push(value)
   else map.set(key, [value])
+}
+
+/** 稳定字符串比较（排序键用，避免依赖 locale）。 */
+function compareStr(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
 }

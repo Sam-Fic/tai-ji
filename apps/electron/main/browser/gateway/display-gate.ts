@@ -144,12 +144,13 @@ export function parseOverlayDisplayState(payload: unknown): OverlayDisplayState 
   }
   if (
     payload.content !== 'browser'
+    && payload.content !== 'workspace'
     && payload.content !== 'workflow'
     && payload.content !== 'scheduler'
     && payload.content !== 'canvas'
     && payload.content !== 'plugin'
   ) {
-    throw new Error(`[browser:overlay-state] content must be "browser" | "workflow" | "scheduler" | "canvas" | "plugin" when open, got ${String(payload.content)}`)
+    throw new Error(`[browser:overlay-state] content must be "browser" | "workspace" | "workflow" | "scheduler" | "canvas" | "plugin" when open, got ${String(payload.content)}`)
   }
   // sessionId 通用判据（容器扩展点统一 §7.2 浮层 kind 词表四方同批）：消费方是 browser
   // 显示谓词（computeShouldShow 的 isOverlayBrowserActive + 发起会话匹配）与会话销毁复位

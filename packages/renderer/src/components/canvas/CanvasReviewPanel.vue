@@ -21,23 +21,23 @@
     <template v-else>
       <div class="flex items-center gap-2">
         <span
-          class="rounded-full px-2 py-px font-mono text-[length:var(--text-3xs)] font-semibold"
+          class="rounded-full px-2 py-px font-mono text-[length:var(--text-xs)] font-semibold"
           :class="statusClass"
           data-testid="canvas-review-status"
         >{{ t(REVIEW_STATUS_KEYS[state.review.status]) }}</span>
-        <span class="font-mono text-[length:var(--text-3xs)] text-neutral-dim">
+        <span class="font-mono text-[length:var(--text-xs)] text-neutral-dim">
           {{ t('panel.canvas.reviewRound', { round: state.review.round, max: state.review.maxRounds }) }}
         </span>
         <!-- 结构化计数（摘要条形态：条目总数 / 未处置 must-fix——散文总结只在条目正文，
              头部不重复文案，canvas-review-tab-summary-duplication 裁决落地） -->
-        <span class="font-mono text-[length:var(--text-3xs)] text-neutral-dim" data-testid="canvas-review-entry-counts">
+        <span class="font-mono text-[length:var(--text-xs)] text-neutral-dim" data-testid="canvas-review-entry-counts">
           {{ t('panel.canvas.reviewEntryCounts', { total: entryTotal, open: openMustFixCount }) }}
         </span>
       </div>
-      <p v-if="state.review.stopNote" class="rounded-sm border border-warn bg-warn-soft px-2 py-1.5 text-[length:var(--text-2xs)] leading-relaxed text-warn" data-testid="canvas-review-stop-note">
+      <p v-if="state.review.stopNote" class="rounded-sm border border-warn bg-warn-soft px-2 py-1.5 text-[length:var(--text-sm)] leading-relaxed text-warn" data-testid="canvas-review-stop-note">
         {{ state.review.stopNote }}
       </p>
-      <p v-if="state.review.recoverHint" class="text-[length:var(--text-2xs)] leading-relaxed text-neutral-mid" data-testid="canvas-review-recover-hint">
+      <p v-if="state.review.recoverHint" class="text-[length:var(--text-sm)] leading-relaxed text-neutral-mid" data-testid="canvas-review-recover-hint">
         {{ state.review.recoverHint }}
       </p>
       <Button variant="default" size="sm" class="self-start" data-testid="canvas-review-request" @click="emit('request-review')">
@@ -50,7 +50,7 @@
         class="flex flex-col gap-1.5 border-t border-hairline pt-2.5"
         :data-testid="`canvas-review-round-${group.round}`"
       >
-        <p class="font-mono text-[length:var(--text-3xs)] font-semibold uppercase tracking-wide text-neutral-dim">
+        <p class="font-mono text-[length:var(--text-xs)] font-semibold uppercase tracking-wide text-neutral-dim">
           {{ t('panel.canvas.reviewRoundTitle', { round: group.round }) }}
         </p>
         <div
@@ -62,14 +62,14 @@
         >
           <div class="flex items-center gap-1.5">
             <span
-              class="rounded-full px-1.5 py-px font-mono text-[length:var(--text-3xs)] font-semibold"
+              class="rounded-full px-1.5 py-px font-mono text-[length:var(--text-xs)] font-semibold"
               :class="entry.severity === 'must-fix' ? 'bg-danger-soft text-danger' : 'bg-neutral-dim/40 text-neutral-mid'"
             >{{ entry.severity === 'must-fix' ? t('panel.canvas.severityMustFix') : t('panel.canvas.severitySuggestion') }}</span>
-            <span class="font-mono text-[length:var(--text-3xs)] text-neutral-faint">{{ t(DIMENSION_KEYS[entry.dimension]) }}</span>
+            <span class="font-mono text-[length:var(--text-xs)] text-neutral-faint">{{ t(DIMENSION_KEYS[entry.dimension]) }}</span>
             <span class="flex-1" />
             <span
               v-if="entry.resolution"
-              class="rounded-full bg-success-soft px-1.5 py-px font-mono text-[length:var(--text-3xs)] font-semibold text-success"
+              class="rounded-full bg-success-soft px-1.5 py-px font-mono text-[length:var(--text-xs)] font-semibold text-success"
               :title="`${t('panel.canvas.resolvedBy')} ${resolutionLabel(entry)}`"
               data-testid="canvas-review-entry-resolved"
             >{{ t('panel.canvas.resolvedBadge') }}</span>
@@ -77,16 +77,16 @@
               v-else
               variant="ghost"
               size="sm"
-              class="h-6 px-2 text-[length:var(--text-2xs)] text-neutral-mid"
+              class="h-6 px-2 text-[length:var(--text-sm)] text-neutral-mid"
               :data-testid="`canvas-review-resolve-${entry.id}`"
               @click="emit('op', { kind: 'resolve', entryId: entry.id })"
             >{{ t('panel.canvas.op.resolveAction') }}</Button>
           </div>
-          <Button variant="ghost" size="sm" class="w-full justify-start px-0 text-left text-[length:var(--text-2xs)] leading-relaxed text-neutral-fg" @click="emit('select', entry.targetId)">
+          <Button variant="ghost" size="sm" class="w-full justify-start px-0 text-left text-[length:var(--text-sm)] leading-relaxed text-neutral-fg" @click="emit('select', entry.targetId)">
             <span class="min-w-0 whitespace-normal text-left">{{ entry.note }}</span>
           </Button>
-          <p v-if="entry.resolution" class="text-[length:var(--text-2xs)] leading-relaxed text-neutral-mid">
-            <span class="font-mono text-[length:var(--text-3xs)] font-semibold">{{ resolutionLabel(entry) }}</span>
+          <p v-if="entry.resolution" class="text-[length:var(--text-sm)] leading-relaxed text-neutral-mid">
+            <span class="font-mono text-[length:var(--text-xs)] font-semibold">{{ resolutionLabel(entry) }}</span>
             {{ entry.resolution.note }}
           </p>
         </div>

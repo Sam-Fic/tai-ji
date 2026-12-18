@@ -1668,7 +1668,6 @@ describe('settings-transport-adapter · @/api 门面八元全量转发矩阵（u
     getRenameMaxLength: fwd('settings', 'getRenameMaxLength', [], (t) => t.getRenameMaxLength()),
     getSmartContextConfig: fwd('settings', 'getSmartContextConfig', [], (t) => t.getSmartContextConfig()),
     getCodemodeEnabled: fwd('settings', 'getCodemodeEnabled', [], (t) => t.getCodemodeEnabled()),
-    getUsageStats: fwd('usage', 'getUsageStats', [], (t) => t.getUsageStats()),
     getUsageAnalysis: fwd('usage', 'getUsageAnalysis', [
       { rangeDays: 30, offProv: [], isolate: null, project: null, withThinking: false, withTools: false, sources: ['main', 'subagent', 'workflow', 'zcode'] },
     ], (t, filter) => t.getUsageAnalysis(filter)),

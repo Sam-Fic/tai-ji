@@ -2,7 +2,9 @@
   <!--
     展示组件 · 项目分组（R6.2 锚定分组，demo .pg 权威形态）：组头 + 高度动画展开体。
     组头 = chevron 展开指示 + 项目名贴左 + 「当前」chip（仅锚定组）+ 会话计数；hover /
-    focus-within 时操作钮浮现、计数让位（同位替换惯例，min-height 预留防行高跳动）。
+    focus-visible（键盘）时操作钮浮现、计数让位（同位替换惯例，min-height 预留防行高跳动）。
+    焦点判据用 has-[:focus-visible] 而非 focus-within：鼠标点击组头后焦点留在 pgh-main（tabindex=0），
+    focus-within 会令计数/操作钮一直换装。
     操作钮：在此项目新建任务（+，恒渲染）/ 重命名 / 删除（默认项目不渲染——nameless
     身份是未归类/孤儿 session 兜底聚合的判据，删/改会瓦解聚合，store 层同源拦截）。
     组头整体是双重拖拽交互面，按 dataTransfer.types 分流互不误触：session 拖入 =
@@ -74,11 +76,11 @@
           >
             {{ t('sidebar.projectGroup.currentChip') }}
           </span>
-          <span class="ml-auto flex-none font-mono text-[length:var(--text-2xs)] text-neutral-fg-2 group-hover/pgh:hidden group-focus-within/pgh:hidden" data-testid="project-group-count">
+          <span class="ml-auto flex-none font-mono text-[length:var(--text-2xs)] text-neutral-fg-2 group-hover/pgh:hidden group-has-[:focus-visible]/pgh:hidden" data-testid="project-group-count">
             {{ count }}
           </span>
         </div>
-        <div class="hidden flex-none items-center gap-[2px] group-hover/pgh:inline-flex group-focus-within/pgh:inline-flex" data-testid="project-group-actions">
+        <div class="hidden flex-none items-center gap-[2px] group-hover/pgh:inline-flex group-has-[:focus-visible]/pgh:inline-flex" data-testid="project-group-actions">
           <Button
             variant="ghost"
             size="icon"

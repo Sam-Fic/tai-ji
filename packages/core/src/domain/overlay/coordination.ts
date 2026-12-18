@@ -7,19 +7,15 @@
  * 载荷校验（边界防御，契约用例覆盖）：载荷关键字段为空串/非有限值 = no-op
  * （不改开合态——无效内容不进浮层，调用方（renderer controller）已有同口径检查）。
  *
- * W2 扩展位（u-w2-browser-mount）：openBrowser(url, sessionId) 协调函数落本文件（URL 注入链）。
- * 入口语义分立（§6.4）：openWorkflow 的实现体在 drawer 域（drawer/coordination，改向开
- * 浮层），不并入本层——本层 D2 参数化分支经公开 barrel 消费它（注入桥在 drawer 域绑定）。
- * （openWorkflowInDrawer 显式 drawer 回落语义 2026-10-19 随 drawer workflow tab 删除移除。）
- * 容器扩展点统一（§6.4/§6.8）：openOverlayContent(contentId, sessionId, params?) 通用寻址入口
- * （内置 scheduler 走既有组装、workflow 凭 params.runId 走参数化通道、插件走 plugin 载体）
- * + closeOverlayForSession 级联统一判据落本文件。
+ * 入口语义分立（§6.4）：workflow 专属直达入口 openWorkflowVizOverlay 在 renderer（workflow-viz-overlay）；
+ * core 侧统一入口 = openOverlayWorkspace(sessionId, target)（overlay 重构：先写 workspace 目标
+ * tab 再 openOverlay）。容器扩展点统一（§6.4/§6.8）：openOverlayContent(contentId, sessionId, params?)
+ * 通用寻址入口（内置 scheduler/workflow 走 openOverlayWorkspace，插件走 plugin 载体）
+ * + closeOverlayForSession 级联判据落本文件。
  */
 import { overlayControl, getOverlayControlState } from './state'
 import type { OverlayContent, OverlayKind } from './types'
-// AC10 跨域铁律：drawer 域经 '@taiji/core/domain/drawer' 公开 index API 消费（禁内部模块相对路径）
-// ——D2 workflow 参数化分支经 drawer 域 openWorkflow 走 bindWorkflowOverlayOpener 注入桥
-import { openWorkflow } from '@taiji/core/domain/drawer'
+import { openRunTab, openCanvasTab, switchL1, resetWorkspace, getWorkspaceState } from './workspace'
 
 /**
  * 内置内容类型词表（与 @taiji/shared OverlayContentKind / domain/drawer OVERLAY_REGISTRY
@@ -34,8 +30,13 @@ const BUILTIN_OVERLAY_KINDS = ['browser', 'workflow', 'scheduler', 'canvas'] as 
  *  维持排除（canvasId / url 无声明方会传，本设计零需求方）。 */
 const BUILTIN_ADDRESSABLE_EXCLUDED = BUILTIN_OVERLAY_KINDS.filter((k) => k !== 'scheduler' && k !== 'workflow')
 
-/** 载荷有效性判据（browser:url+sessionId 非空 / workflow:sessionId+runId 均非空 / scheduler:sessionId 非空 / canvas:canvasId+sessionId 均非空 / plugin:contentId+sessionId 均非空——§6.8 插件载体，sessionId 由宿主注入） */
+/** 载荷有效性判据（workspace:sessionId 非空 / browser:url+sessionId 非空 /
+ * [只读兼容] legacy workflow:sessionId+runId 均非空 / scheduler:sessionId 非空 /
+ * canvas:canvasId+sessionId 均非空 / plugin:contentId+sessionId 均非空——§6.8 插件载体，sessionId 由宿主注入） */
 function isValidContent(content: OverlayContent): boolean {
+  if (content.kind === 'workspace') {
+    return content.payload.sessionId.trim() !== ''
+  }
   if (content.kind === 'browser') {
     return content.payload.url.trim() !== '' && content.payload.sessionId.trim() !== ''
   }
@@ -78,62 +79,108 @@ export function openBrowser(url: string, sessionId: string): void {
   openOverlay({ kind: 'browser', payload: { url, sessionId } })
 }
 
+/** workspace 目标（openOverlayWorkspace 的寻址形态；api.md「挂点」节契约）：
+ * workflow 凭 runId 定位实例 tab / scheduler 落固定任务列表 tab / canvas 凭 canvasId
+ * （title 可选——自动唤起广播无 name 先占位后补名的入口形态）。 */
+export type OverlayWorkspaceTarget =
+  | { kind: 'workflow'; runId: string }
+  | { kind: 'scheduler' }
+  | { kind: 'canvas'; canvasId: string; title?: string }
+
 /**
- * 打开浮层定时任务面板（scheduler 整合进 workflow 浮层成一级 tab，2026-10-06 用户裁决）：
- * scheduler-manager 插件树经 views.update 按 (sessionId, viewId) 分区持续推送（会话激活
- * 链即推，不依赖旧 plugin modal 开着），浮层内 ViewHost 消费同一分区即得内容（插件零改动）。
+ * 打开（或换到）会话工作区浮层（overlay 重构统一入口）：先写 workspace 目标 tab，
+ * 再 openOverlay（workspace 载荷）——顺序契约（spec §6.1：写入先于开合，开合 watch
+ * 读到的 workspace 已就位）。
  *
- * @param sessionId 面板数据所属会话（per-session 分区键；tab 内容随当前会话）
+ * 跨会话语义：workspace.sessionId 与入参不同 = 以新会话重建 workspace（旧 tab 集/per-run
+ * 状态全部丢弃，不打 closedByUser——该打标归 renderer 关闭通道）。
  *
- * 已开态调用 = 单例换内容（换会话直接换载荷）；无效载荷 no-op（openOverlay 校验）。
+ * 已开态同会话调用 = 写目标 tab（已存在则激活）+ 单例换内容（isOpen 保持开）。
+ * 无效入参（sessionId 空白 / workflow 缺 runId / canvas 缺 canvasId）warn + no-op。
  */
-export function openSchedulerOverlay(sessionId: string): void {
-  openOverlay({ kind: 'scheduler', payload: { sessionId } })
+export function openOverlayWorkspace(sessionId: string, target: OverlayWorkspaceTarget): void {
+  if (sessionId.trim() === '') {
+    console.warn(
+      `[overlay] openOverlayWorkspace: sessionId 空白（no-op）——workspace 归属会话是 tab/per-run 状态的分区键`,
+    )
+    return
+  }
+  if (
+    (target.kind === 'workflow' && target.runId.trim() === '') ||
+    (target.kind === 'canvas' && target.canvasId.trim() === '')
+  ) {
+    console.warn(
+      `[overlay] openOverlayWorkspace: target ${target.kind} 缺寻址键（${target.kind === 'workflow' ? 'runId' : 'canvasId'} 空白，no-op）`,
+    )
+    return
+  }
+  const ws = getWorkspaceState()
+  if (ws.sessionId !== sessionId) resetWorkspace(sessionId)
+  if (target.kind === 'workflow') openRunTab(target.runId)
+  else if (target.kind === 'scheduler') switchL1('scheduler')
+  else openCanvasTab(target.canvasId, target.title)
+  openOverlay({ kind: 'workspace', payload: { sessionId } })
 }
 
 /**
- * 打开浮层问题解决画布 tab（problem-solve-canvas §3.1(3)：对齐 scheduler 双入口先例
- * ——同壳 tab 切换 + 独立 content kind 直达打开）。画布按归属会话隔离
- * （session-store-layout-inversion D4）：载荷带归属 sessionId（对齐 workflow/scheduler
- * 先例），消费侧 per-session 数据分区与删除级联判定的键。
+ * 打开浮层定时任务面板（[兼容入口] scheduler 整合进浮层一级 tab——overlay 重构后委托
+ * openOverlayWorkspace：写 workspace（L1=scheduler，固定「任务列表」tab）而非 legacy
+ * scheduler 载荷；renderer openSchedulerTab 经本函数或直调 openOverlayWorkspace 等价）。
+ *
+ * @param sessionId 面板数据所属会话（workspace 归属键；per-session 分区键）
+ *
+ * 已开态调用 = 单例换内容；无效载荷 no-op（openOverlayWorkspace 校验）。
+ */
+export function openSchedulerOverlay(sessionId: string): void {
+  openOverlayWorkspace(sessionId, { kind: 'scheduler' })
+}
+
+/**
+ * 打开浮层问题解决画布 tab（[兼容入口] canvas 整合进浮层一级 tab——overlay 重构后委托
+ * openOverlayWorkspace：写 workspace（L1=canvas，画布详情 tab，已存在则激活/不存在新建）
+ * 而非 legacy canvas 载荷；renderer openCanvasTab 两参必填且幂等语义不变）。
  *
  * @param canvasId  画布 id（托盘列表 / 程序化直达打开的唯一寻址键）
  * @param sessionId 画布归属会话 id（创建会话）
  *
- * 已开态调用 = 单例换内容（换画布直接换载荷）；无效载荷 no-op（openOverlay 校验）。
+ * 已开态调用 = 单例换内容（同会话换画布 tab）；无效载荷 no-op（openOverlayWorkspace 校验）。
  */
 export function openCanvasOverlay(canvasId: string, sessionId: string): void {
-  openOverlay({ kind: 'canvas', payload: { canvasId, sessionId } })
+  openOverlayWorkspace(sessionId, { kind: 'canvas', canvasId })
 }
 
 /**
- * 会话删除级联（canvas 分支，D4 隔离配套）：删除的是浮层当前 canvas 内容的归属会话
- * → 关浮层；其它会话被删不动浮层（条件式语义，对齐 browser/workflow 先例）。
- * 落点在 core coordination（与 closeBrowserOverlayForSession 同层）——renderer 侧
- * workflow-viz-overlay 的 session 删除编排直接消费本函数。
+ * 会话删除级联（§6.8/§11.1-2 统一判据）：删除的是浮层当前内容的归属会话 → 关浮层；
+ * 其它会话被删不动浮层。判据：workspace 内容按 workspace.sessionId（= payload.sessionId，
+ * openOverlayWorkspace 同参写入）；browser/plugin（及只读兼容的 legacy 载荷）按
+ * payload.sessionId（kind 不参与）。取代按 kind 分派的级联编排；per-kind 级联函数
+ * （closeBrowserOverlayForSession）保留为专属 hook 的既有入口，行为收敛为本判据的
+ * kind 收窄子集。[overlay 重构] closeCanvasOverlayForSession 已删除（canvas kind 只读兼容、
+ * 无生产调用——画布级联由本函数 workspace 判据承载）。
  */
-export function closeCanvasOverlayForSession(sessionId: string): void {
+export function closeOverlayForSession(sessionId: string): void {
   const cur = getOverlayControlState().current
-  if (cur?.kind === 'canvas' && cur.payload.sessionId === sessionId) closeOverlay()
+  if (cur === null) return
+  const ownedSessionId = cur.kind === 'workspace' ? getWorkspaceState().sessionId : cur.payload.sessionId
+  if (ownedSessionId === sessionId) closeOverlay()
 }
 
 /**
  * 打开浮层内容（§6.4「请求宿主打开容器」原语的浮层落点协调函数）：contentId 全局寻址。
  *
- * - 内置内容类型词表成员：走既有 payload 组装。能凭 (contentId, sessionId) 组装完整
- *   载荷的仅 scheduler（载荷只持归属会话）；workflow 凭 params.runId 走参数化通道
- *   （D2：经 bindWorkflowOverlayOpener 注入桥走 openWorkflowVizOverlay 同款编排——
- *   DAG 拉取/tab 归位随桥发生，core 不直写载荷）；无 runId 时 warn + no-op（载荷不完整
- *   不进浮层）。browser/canvas 的载荷需专属参数（url / canvasId），各有专属入口
+ * - 内置内容类型词表成员（overlay 重构后现行写入面）：scheduler/workflow 走
+ *   openOverlayWorkspace（先写 workspace 目标 tab 再开层；workflow 凭 params.runId
+ *   定位实例 tab，骨架由实例页挂载加载——core 不经注入桥直写）；缺 runId 时
+ *   warn + no-op。browser/canvas 的载荷需专属参数（url / canvasId），各有专属入口
  *   （openBrowser / openCanvasOverlay），不经本通道——命中时 warn + no-op（不静默）。
  * - 其余 contentId = 插件声明 id（§6.12 命名空间形态）：走 §6.8 插件载体
  *   {kind:'plugin', payload:{contentId, sessionId}}。sessionId 由宿主在执行打开时注入
  *   当前会话（插件不传，避免自报不一致），同时是会话删除级联的唯一判据；scope:'global'
  *   的内容不参与级联（豁免由导航执行器的声明校验层裁决——domain 不查注册表）。
  *
- * 已开态调用 = 单例换内容；无效载荷 no-op（openOverlay 校验）。声明存在性与可打开性
- * 校验归导航执行器（§6.4 先校验后动作）——本函数是校验通过后的写入端，不查注册表
- * （core domain 不依赖 extension-host）。
+ * 已开态调用 = 单例换内容；无效载荷 no-op（openOverlay/openOverlayWorkspace 校验）。
+ * 声明存在性与可打开性校验归导航执行器（§6.4 先校验后动作）——本函数是校验通过后的
+ * 写入端，不查注册表（core domain 不依赖 extension-host）。
  */
 export function openOverlayContent(
   contentId: string,
@@ -141,16 +188,15 @@ export function openOverlayContent(
   params?: Record<string, string | number | boolean>,
 ): void {
   if (contentId === 'scheduler') {
-    openSchedulerOverlay(sessionId)
+    openOverlayWorkspace(sessionId, { kind: 'scheduler' })
     return
   }
   if (contentId === 'workflow') {
-    // D2 参数化分支：runId 在场 → 经 drawer 域 openWorkflow 走 bindWorkflowOverlayOpener
-    // 注入桥（renderer opener 反查 run + openWorkflowVizOverlay 同款编排）；缺 runId =
-    // 载荷不完整，warn + no-op（排除表语义收窄为「无参数不可开」）。
+    // overlay 重构参数化分支：runId 在场 → 直写 workspace 实例 tab（骨架由实例页挂载
+    // 加载，不经注入桥）；缺 runId = 载荷不完整，warn + no-op。
     const runId = params?.runId
     if (typeof runId === 'string' && runId.trim() !== '') {
-      openWorkflow(runId, { sessionId })
+      openOverlayWorkspace(sessionId, { kind: 'workflow', runId })
       return
     }
     console.warn(
@@ -165,18 +211,6 @@ export function openOverlayContent(
     return
   }
   openOverlay({ kind: 'plugin', payload: { contentId, sessionId } })
-}
-
-/**
- * 会话删除级联（§6.8/§11.1-2 统一判据）：删除的是浮层当前内容的归属会话 → 关浮层；
- * 其它会话被删不动浮层。判据唯一 = payload.sessionId（kind 不参与——五类内容的载荷
- * 都持归属 sessionId，插件载体 §6.8 同构），取代按 kind 分派的级联编排。per-kind
- * 级联函数（closeBrowserOverlayForSession / closeCanvasOverlayForSession）保留为专属
- * hook 的既有入口，行为收敛为本判据的 kind 收窄子集。
- */
-export function closeOverlayForSession(sessionId: string): void {
-  const cur = getOverlayControlState().current
-  if (cur !== null && cur.payload.sessionId === sessionId) closeOverlay()
 }
 
 /**

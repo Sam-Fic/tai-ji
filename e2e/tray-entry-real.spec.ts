@@ -294,10 +294,10 @@ test('RE1: 托盘 workflow 行点击 → 浮层打开且定位该 run（T1 行�
     // ── T3 入口归宿：点行经容器导航执行器（hostAction → sink → openOverlayContent
     //    → bindWorkflowOverlayOpener 注入桥）打开浮层并定位该 run ──
     await workflowRows(panel).first().click()
-    const overlay = page.getByTestId('wfvz-overlay')
+    const overlay = page.getByTestId('overlay-root')
     await expect(overlay).toBeVisible({ timeout: 15_000 })
-    await expect(overlay.getByTestId('wfvz-overlay-header')).toContainText(PROBE_NAME)
-    await expect(overlay.getByTestId('wfvz-overlay-run-pill')).toBeVisible()
+    await expect(overlay.getByTestId('instance-header')).toContainText(PROBE_NAME)
+    await expect(overlay.getByTestId('instance-run-pill')).toBeVisible()
 
     // 临时浮层不变量：ESC 关闭后 overlay 消失、composer 恢复可用（临时层不替换 Panel）
     await page.keyboard.press('Escape')
@@ -321,7 +321,7 @@ test('RE2: 导航后面板收起联动（D11/RL8）——容器从关到开的�
 
     // 点行进容器导航 → 浮层打开（容器开合态「从关到开」边沿）
     await workflowRows(panel).first().click()
-    const overlay = page.getByTestId('wfvz-overlay')
+    const overlay = page.getByTestId('overlay-root')
     await expect(overlay).toBeVisible({ timeout: 15_000 })
 
     // D11 收起联动：面板让位 = DOM 层不存在（非 opacity:0 空壳）+ pin 清除

@@ -29,11 +29,11 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 // 必须置于 MessageStream import 之前：壳 deps 三连（useChatViewDeps / useChat / useSidebar）
 // 经 message-stream-shell-mount 顶层注册，MessageStream 导入链触发注册时 helper 必须已初始化。
 import '@/__tests__/helpers/message-stream-shell-mount'
-import { mount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useChatStore } from '@/stores/chat'
 import MessageStream from '@/components/panel/MessageStream.vue'
-import DetailPane from '@/components/panel/DetailPane.vue'
+import FilesPanel from '@/components/panel/FilesPanel.vue'
 import { useToast } from '@/composables/useToast'
 import { dispatchSession } from '@taiji/core/transport/api'
 import type { ServerMessage } from '@taiji/shared'
@@ -400,8 +400,8 @@ describe('interleaveSkillNoticeItems 纯函数', () => {
 
 // ══════════ 来源：DetailPane.test.ts ══════════
 {
-  function mountDetailPane() {
-    return mount(DetailPane, {
+  async function mountDetailPane() {
+    const wrapper = mount(FilesPanel, {
       props: { sessionId: 's1' },
       global: {
         stubs: {
@@ -418,6 +418,9 @@ describe('interleaveSkillNoticeItems 纯函数', () => {
         },
       },
     })
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="detail-pane-content"]').exists()).toBe(true), { interval: 1 })
+    return wrapper
   }
 
   beforeEach(() => {
@@ -443,42 +446,43 @@ describe('interleaveSkillNoticeItems 纯函数', () => {
     mod.__fixture.state.value = { ...mod.__fixture.state.value, path: '', status: 'idle' }
   }
 
-  describe('DetailPane header 文件路径查看与复制', () => {
-    it('U1: 显示文件名和复制绝对路径按钮', () => {
-      const wrapper = mountDetailPane()
-      expect(wrapper.text()).toContain('index.ts')
+  describe('DetailPane 预览头路径展示与复制（去重复文件名）', () => {
+    it('U1: 预览头显示路径（title 绝对路径）和复制绝对路径按钮，不再出现 detail-filename 重复文件名', async () => {
+      const wrapper = await mountDetailPane()
+      expect(wrapper.text()).toContain('src/index.ts')
+      // 去重复文件名：文件名唯一展示在二级 tab；预览头只显示路径
+      expect(wrapper.find('[data-testid="detail-filename"]').exists()).toBe(false)
+      const path = wrapper.find('[data-testid="detail-path"]')
+      expect(path.exists()).toBe(true)
+      expect(path.text()).toBe('src/index.ts')
+      expect(path.attributes('title')).toBe('/Users/demo/project/src/index.ts')
       const btn = wrapper.find('[data-testid="detail-copy-path"]')
       expect(btn.exists()).toBe(true)
       expect(btn.attributes('title')).toBe('复制路径')
     })
 
-    it('U2: hover 文件名时 tooltip 内展示绝对路径和复制文件名按钮', async () => {
-      const wrapper = mountDetailPane()
-      const filename = wrapper.find('[data-testid="detail-filename"]')
-      expect(filename.exists()).toBe(true)
-      await filename.trigger('mouseenter')
-      const tooltip = wrapper.find('[data-testid="detail-path-tooltip"]')
-      expect(tooltip.exists()).toBe(true)
-      expect(tooltip.text()).toContain('/Users/demo/project/src/index.ts')
-      expect(tooltip.find('[data-testid="detail-copy-filename"]').attributes('title')).toBe('复制文件名')
+    it('U2: 预览头直接贴在二级 tab 条下（min-height 42 + hairline），无 detail-filename / detail-copy-filename', async () => {
+      const wrapper = await mountDetailPane()
+      const head = wrapper.find('[data-testid="detail-head"]')
+      expect(head.exists()).toBe(true)
+      expect(head.classes()).toEqual(expect.arrayContaining(['min-h-[42px]', 'border-b', 'border-hairline']))
+      expect(wrapper.find('[data-testid="detail-filename"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="detail-copy-filename"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="detail-path-tooltip"]').exists()).toBe(false)
     })
 
     it('U3: 点击复制绝对路径按钮写入剪贴板', async () => {
-      const wrapper = mountDetailPane()
+      const wrapper = await mountDetailPane()
       const btn = wrapper.find('[data-testid="detail-copy-path"]')
       expect(btn.exists()).toBe(true)
       await btn.trigger('click')
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith('/Users/demo/project/src/index.ts')
     })
 
-    it('U4: 点击 tooltip 内复制文件名按钮写入剪贴板', async () => {
-      const wrapper = mountDetailPane()
-      const filename = wrapper.find('[data-testid="detail-filename"]')
-      await filename.trigger('mouseenter')
-      const btn = wrapper.find('[data-testid="detail-copy-filename"]')
-      expect(btn.exists()).toBe(true)
-      await btn.trigger('click')
-      expect(navigator.clipboard.writeText).toHaveBeenCalledWith('index.ts')
+    it('U4: 预览头路径 title 为绝对路径（hover 信息由 title 承载）', async () => {
+      const wrapper = await mountDetailPane()
+      const path = wrapper.find('[data-testid="detail-path"]')
+      expect(path.attributes('title')).toBe('/Users/demo/project/src/index.ts')
     })
   })
 
@@ -487,9 +491,9 @@ describe('interleaveSkillNoticeItems 纯函数', () => {
       const { default: zh } = await import('@taiji/ui/locale/zh-CN/panel')
       const { default: en } = await import('@taiji/ui/locale/en-US/panel')
       expect(zh.detail.copyFilePath).toBe('复制路径')
-      expect(zh.detail.copyFileName).toBe('复制文件名')
+      expect(zh.detail.outsideRepo).toBe('仓库外')
       expect(en.detail.copyFilePath).toBe('Copy path')
-      expect(en.detail.copyFileName).toBe('Copy file name')
+      expect(en.detail.outsideRepo).toBe('Outside repo')
     })
   })
 
@@ -524,7 +528,7 @@ describe('interleaveSkillNoticeItems 纯函数', () => {
 
     it('markdown 预览：传打开文件所在目录（absolutePath 的 dirname）', async () => {
       await useMarkdownPreview('docs/README.md')
-      const wrapper = mountDetailPane()
+      const wrapper = await mountDetailPane()
       const stub = wrapper.find('[data-testid="detail-markdown"]')
       expect(stub.exists()).toBe(true)
       // /Users/demo/project/docs/README.md 的目录
@@ -535,14 +539,14 @@ describe('interleaveSkillNoticeItems 纯函数', () => {
       await useMarkdownPreview('docs/README.md')
       const fx = await getFixture()
       fx.cwdHolder.value = null
-      const wrapper = mountDetailPane()
+      const wrapper = await mountDetailPane()
       const val = wrapper.find('[data-testid="detail-markdown"]').attributes('data-base')
       expect(val === undefined || val === '').toBe(true)
     })
 
     it('无选中文件（path 空）→ detail-empty 态，MarkdownRenderer 不挂载（无 resourceBaseDir 传递面）', async () => {
       await useMarkdownPreview('')
-      const wrapper = mountDetailPane()
+      const wrapper = await mountDetailPane()
       // !state.path 命中 detail-empty 分支——markdown 预览分支 v-if 不成立，无传值面
       expect(wrapper.find('[data-testid="detail-empty"]').exists()).toBe(true)
       expect(wrapper.find('[data-testid="detail-markdown"]').exists()).toBe(false)
@@ -550,14 +554,14 @@ describe('interleaveSkillNoticeItems 纯函数', () => {
 
     it('根级文件（dirname 为根 /）不传无效目录——slash 落在首位时按无目录降级 undefined', async () => {
       await useMarkdownPreview('/README.md')
-      const wrapper = mountDetailPane()
+      const wrapper = await mountDetailPane()
       const val = wrapper.find('[data-testid="detail-markdown"]').attributes('data-base')
       // absolutePath = /README.md（已是绝对路径），lastIndexOf('/') === 0 → undefined（防 base 变成空串）
       expect(val === undefined || val === '').toBe(true)
     })
   })
 
-  describe('DetailPane 实例层 tab 条（display-containers W3 §6.3，S4）', () => {
+  describe('FilesPanel 统一二级 tab 条（文件多页签，S4）', () => {
     /** 组装 tab 条 fixture（两个文件 tab，a 激活） */
     async function useTwoTabs(): Promise<void> {
       const mod = (await import('@/composables/features/file-tree/useDetailPane')) as unknown as {
@@ -581,7 +585,7 @@ describe('interleaveSkillNoticeItems 纯函数', () => {
 
     it('U5: 多 tab 渲染（文件名 + 激活标记），单内容视图只有激活实例', async () => {
       await useTwoTabs()
-      const wrapper = mountDetailPane()
+      const wrapper = await mountDetailPane()
       const tabs = wrapper.findAll('[data-testid="detail-tab"]')
       expect(tabs.length).toBe(2)
       expect(tabs[0].text()).toContain('a.ts')
@@ -592,7 +596,7 @@ describe('interleaveSkillNoticeItems 纯函数', () => {
 
     it('U6: 点击非激活 tab → 调 activateTab（keep-alive 切换，内容/模式态由实例保持）', async () => {
       await useTwoTabs()
-      const wrapper = mountDetailPane()
+      const wrapper = await mountDetailPane()
       const tabs = wrapper.findAll('[data-testid="detail-tab"]')
       await tabs[1].trigger('click')
       expect(mockActivateTab).toHaveBeenCalledWith('docs/b.md')
@@ -600,7 +604,7 @@ describe('interleaveSkillNoticeItems 纯函数', () => {
 
     it('U7: 点击 tab 的 × → 调 closeTab 且不误触切换（stop）', async () => {
       await useTwoTabs()
-      const wrapper = mountDetailPane()
+      const wrapper = await mountDetailPane()
       const closeBtns = wrapper.findAll('[data-testid="detail-tab-close"]')
       expect(closeBtns.length).toBe(2)
       await closeBtns[0].trigger('click')
@@ -610,7 +614,7 @@ describe('interleaveSkillNoticeItems 纯函数', () => {
 
     it('U8: 无打开 tab → tab 条不渲染（空态不受影响）', async () => {
       await resetTabFixture()
-      const wrapper = mountDetailPane()
+      const wrapper = await mountDetailPane()
       expect(wrapper.find('[data-testid="detail-tab-strip"]').exists()).toBe(false)
       expect(wrapper.find('[data-testid="detail-empty"]').exists()).toBe(true)
     })

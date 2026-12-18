@@ -26,13 +26,13 @@
     <!-- 待重审角标（专属可见标记，demo recheck-flag 形态平移） -->
     <span
       v-if="dirty"
-      class="absolute -top-2 right-2.5 rounded-full border border-warn bg-warn-soft px-2 font-mono text-[length:var(--text-3xs)] font-bold leading-4 tracking-wide text-warn"
+      class="absolute -top-2 right-2.5 rounded-full border border-warn bg-warn-soft px-2 font-mono text-[length:var(--text-xs)] font-bold leading-4 tracking-wide text-warn"
       data-testid="canvas-node-recheck-badge"
     >{{ t('panel.canvas.recheckBadge') }}</span>
     <!-- 评论气泡：计数徽标，待响应醒目（warn） -->
     <span
       v-if="commentCount > 0"
-      class="absolute -right-2 -top-2 z-[3] grid min-w-[18px] place-items-center rounded-full border px-1 font-mono text-[length:var(--text-3xs)] font-bold leading-[16px]"
+      class="absolute -right-2 -top-2 z-[3] grid min-w-[18px] place-items-center rounded-full border px-1 font-mono text-[length:var(--text-xs)] font-bold leading-[16px]"
       :class="pendingComments > 0 ? 'border-warn bg-warn-soft text-warn' : 'border-neutral-dim bg-surface text-neutral-mid'"
       :title="t('panel.canvas.commentsTitle', { n: commentCount })"
       data-testid="canvas-node-comments-badge"
@@ -40,13 +40,13 @@
 
     <div class="flex items-center gap-2">
       <span
-        class="inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-1.5 py-px font-mono text-[length:var(--text-3xs)] font-semibold"
+        class="inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-1.5 py-px font-mono text-[length:var(--text-xs)] font-semibold"
         :class="node.type === 'option' ? 'rounded-full bg-neutral-dim/40 text-neutral-mid' : 'bg-neutral-dim/40 text-neutral-mid'"
       >
         <b class="font-bold">{{ node.type === 'question' ? 'Q' : 'O' }}</b>
         {{ nodeTypeLabel }}
       </span>
-      <span v-if="node.dispatchable" class="rounded-full bg-accent-soft px-1.5 py-px font-mono text-[length:var(--text-3xs)] font-semibold text-accent">
+      <span v-if="node.dispatchable" class="rounded-full bg-accent-soft px-1.5 py-px font-mono text-[length:var(--text-xs)] font-semibold text-accent">
         {{ t('panel.canvas.leafTag') }}
       </span>
       <span class="flex-1" />
@@ -68,7 +68,7 @@
       v-if="rejectedKids > 0"
       variant="ghost"
       size="sm"
-      class="mt-1.5 inline-flex h-auto items-center gap-1 rounded-full border border-dashed border-hairline px-2 py-px font-mono text-[length:var(--text-3xs)] text-neutral-mid hover:text-neutral-fg"
+      class="mt-1.5 inline-flex h-auto items-center gap-1 rounded-full border border-dashed border-hairline px-2 py-px font-mono text-[length:var(--text-xs)] text-neutral-mid hover:text-neutral-fg"
       :data-testid="`canvas-node-rejected-chip`"
       @click.stop="emit('toggle-collapse')"
     >
@@ -97,7 +97,7 @@
     <!-- 派发徽标（已派发）/ 派发按钮（执行叶子 + passed + 未派发；指针表单在详情派发对话框） -->
     <span
       v-if="node.dispatch"
-      class="mt-1.5 inline-flex items-center gap-1 rounded-full bg-accent-soft px-2 py-px font-mono text-[length:var(--text-3xs)] font-semibold text-accent"
+      class="mt-1.5 inline-flex items-center gap-1 rounded-full bg-accent-soft px-2 py-px font-mono text-[length:var(--text-xs)] font-semibold text-accent"
       :title="node.dispatch.pointer"
       data-testid="canvas-node-dispatched-badge"
     >{{ t('panel.canvas.dispatchedBadge') }}</span>
@@ -105,7 +105,7 @@
       v-else-if="canDispatch"
       variant="default"
       size="sm"
-      class="mt-1.5 h-6 px-2 text-[length:var(--text-2xs)]"
+      class="mt-1.5 h-6 px-2 text-[length:var(--text-sm)]"
       data-testid="canvas-node-dispatch-button"
       @click.stop="emit('dispatch', node.id)"
     >{{ t('panel.canvas.dispatchAction') }}</Button>

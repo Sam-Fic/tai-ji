@@ -1,437 +1,442 @@
 <!--
-  WorkflowVizOverlay —— workflow 内容浮层（workflow-visualization 设计 §3.1-1/2，
-  U4 单元；display-containers W2 起为 OverlayShell 内的内容层）。SearchModal 范式参照
-  新写（D8：它是搜索功能组件、无 slot，不做组件级复用——只参照其「close 后不再调度
-  查询」的资源清理手法）。
+  WorkflowVizOverlay —— overlay 工作区壳（overlay 重构：两层 tab 信息架构 L1/L2，
+  demo-v2.html 骨架对齐：.bar1 54px 三段分段 + 右侧唯一关闭钮、.bar2 48px 二级 tab）。
 
-  结构与分层（display-containers §6.5/§7.3）：面板 + 遮罩 + 两通道关闭（点遮罩 /
-  按钮）+ Tab 焦点陷阱注册 + IME 检查 + 焦点契约（打开 focus 面板 / 关闭回 composer）
-  全部归 OverlayShell；本组件是挂进壳标题栏 slot 与 body 的 workflow 内容层。
-  header 三态（scheduler 整合一级 tab，2026-10-06 用户裁决；canvas 画布 tab，
-  problem-solve-canvas §3.1(3)；容器扩展点统一 §7.3 三段标题/内容分支改注册表派生——
-  段集与元数据单点 core/domain/overlay 的 content-slots（deriveOverlayTabSegments），
-  runs 保留显式内置分支不做 v-else 兜底）：tab=runs = 六元素行
-  （图标 + workflow 名 + slug + 状态 pill + errorCode + 已用时长，关闭钮归壳不计入
-  元素数；v5 终裁参数信息不进 header——workflow-overlay-refine D2）；tab=scheduler =
-  Clock + 定时任务标题；tab=canvas = 画布图标 + 画布标题（run 元素整体让位，同
-  scheduler 形态）。body 顶部一级 tab 条（TraceViewToggle 分段范式；「运行」tab
-  按 run 缺省禁用——scheduler 直达打开本浮层可以没有 run 数据），tab=runs 时 body
-  纵向两段（workflow-overlay-refine D1，份额 1.6:1）：上区 DAG（WorkflowVizDag
-  画布 / DAG 不可得降级列表 / 解析中 / 未匹配实例分组 + 左下角 D4 状态图例（仅画布
-  就绪时在场，dot 类与节点同源 dag/tone.ts、pointer-events-none 不拦截画布交互），
-  全宽）+ 下区 dock（slot——U5 多级 tab 面板填充位，全宽）；tab=canvas 时 body 已挂
-  CanvasPane 真实组件（挂载分支归 u-canvas-pane，defineAsyncComponent 异步导入与壳主
-  chunk 解耦，canvasId 读 core 开合态单例、空载荷不挂载——本单元提供 tab 壳与开合态）；
-  tab=scheduler 时 body =
-  ViewHost（消费 scheduler-manager 插件推树，viewId 单源 SCHEDULER_MODAL_VIEW_ID；
-  树未到 empty=hidden 零 DOM）。tab 是受控 prop
-  （SSOT 在控制器 workflow-viz-overlay.ts，Host 透传 + update:tab 写回），壳纯展示
-  不持有开合态。
+  props 契约（api.md「消费者替代落点」节）：仅 { open, sessionId }——L1/L2 tab、激活
+  run、激活画布全部内部读 core workspace 单一权威（getWorkspaceState，写入只经 core
+  转移函数），壳零本地 tab 副本（消除渲染层模块级 tab 状态与 core 开关态双权威）。
+  结构（design F1/F3）：
+  - L1 一级 tab 条：三段（工作流/定时任务/画布，段集 = deriveOverlayTabSegments 注册表
+    派生）+ 右侧唯一关闭钮（tab 兄弟独立可聚焦按钮）。tablist/tab/aria-selected/
+    aria-controls + roving tabindex + 方向键/Home/End。
+  - L2 二级 tab 条：每 L1 固定列表 tab（不可关闭，恒居首）+ 可关闭 run 实例/画布详情
+    tab（状态点 / 同名消歧 resolveRunTabTitle / 关闭钮独立）。关闭激活 tab 回退规则
+    （左邻→右邻→固定列表）由 core closeTab 构造性承担；溢出横向滚动 + 激活滚入视野。
+  - body 三视图容器（常驻 id 锚供 L1 aria-controls；内容按 L1 挂载/卸载——切走即卸载
+    订阅与 tick，资源门控构造性成立）：
+      workflow：有激活 run tab 挂 run/WorkflowInstancePage（非激活 run 不挂载），
+                否则渲染 pages/WorkflowListPage；
+      scheduler：pages/SchedulerPane（ViewHost 承载插件树，empty=placeholder）；
+      canvas：有激活画布 tab 挂 pages/CanvasDetailHost（:key 重挂不保活），否则
+              pages/CanvasListPage。
+  - run 过期清理归壳（design F2）：watch recordsOf(sessionId)——runId 不在 store 记录
+    的实例 tab 调 core removeRunTab（tab 与 per-run 状态一并清除并按关闭规则回退）。
 
-  **ESC 不在本壳链路监听**（display-containers §6.7 唯一属主 = 栈序编排器）：关闭通道
-  只有两路（点遮罩 / 右上关闭按钮，均走 OverlayShell 的 close 事件 → 本层 close() 上抛）。
-
-  单例语义：壳自身无实例状态残留——「开新 run 切内容」由挂载方保持单实例并切换
-  props（run/skeleton）。D10 回落：本壳**不内置** Guard——Guard（WorkflowVizOverlayGuard）
-  由挂载方包在壳外（errorCaptured 只捕获后代错误，壳自身 render 帧的错误只有父层能捕）；
-  壳经 emits 暴露回落链所需语义（close），fallback 动作序列的接线归 U6（WorkflowVizOverlayHost）。
-
-  数据边界（u4 与 u5 的派生单处分工）：已用时长（elapsedMs，含 D9 中断停走口径）
-  为已派生输入——单点实现在 workflowStore（deriveWorkflowRunElapsedMs），本壳纯展示
-  不自行判定；骨架不可得的降级形态（原因码提示）在本壳实现（上区行为）。
-
-  纵向份额（D1 常量口径）：上区 flex-[1.6] / 下区 flex-1 = 61.5% / 38.5%（分母 =
-  面板内容高）；下 dock 低于最小可用高度时 dock 内部滚动（overflow-y-auto 既有链），
-  不压缩 DAG 区份额。未匹配实例分组 max-h-[35%] 的分母随容器变为上区高度（D1
-  E4 口径变更点，类值不变）。
+  生命周期：ESC 不在本壳监听（唯一属主 = 栈序编排器，直接关 core 开合态）；关闭通道
+  两路（L1 行右侧关闭钮 / 点遮罩）→ emit close → Host 调 closeWorkflowVizOverlay
+  （core 同步清空 workspace——浮层关闭即卸载清空，v-if 全量挂卸零 DOM 残留）。焦点
+  陷阱与焦点契约同 OverlayShell 手法（open → 注册面板 + focus；关闭 → 注销 + 焦点回
+  composer）。动效仅 transform/opacity（reduced-motion 由 style.css 全局双通道兜底）。
 -->
 <template>
-  <OverlayShell
-    :open="open"
-    :label="t('panel.workflowViz.overlayTitle')"
-    :close-label="t('panel.workflowViz.overlayClose')"
-    @close="close"
+  <div
+    v-if="open"
+    class="fixed inset-0 z-[var(--z-dialog)] flex items-center justify-center bg-scrim"
+    data-testid="overlay-root"
+    @click.self="emit('close')"
+    @pointerdown.stop
   >
-    <!-- 标题栏 slot：runs = 图标 + workflow 名 + slug + 状态 pill + errorCode + 已用时长
-         （关闭按钮归壳，恒在最右；D2 v5 终裁不展示 args）——runs 保留显式内置分支
-         （§7.3 不做 v-else 兜底：六元素行服务 run 数据，宿主实现）。其余段（scheduler/
-         canvas…）按注册表派生段渲染：icon + 文案从内置内容视图派生（段集外 tab 值零渲染），
-         run 元素整体让位——run 数据不属这些内容。 -->
-    <template #title>
-      <template v-if="tab === 'runs'">
-        <Workflow class="size-[15px] shrink-0 text-neutral-dim" aria-hidden="true" />
-        <span class="min-w-0 shrink-0 font-mono text-[length:var(--text-xs)] font-semibold text-neutral-fg">{{ run?.scriptName ?? '' }}</span>
-        <span
-          v-if="run?.slug"
-          class="shrink-0 font-mono text-[length:var(--text-3xs)] text-neutral-dim"
-          data-testid="wfvz-overlay-slug"
-        >{{ run.slug }}</span>
-        <span
-          v-if="run"
-          class="inline-flex shrink-0 items-center gap-[5px] rounded-full border py-px px-2 font-mono text-[length:var(--text-3xs)] font-semibold"
-          :class="pillClass"
-          data-testid="wfvz-overlay-run-pill"
-          :data-status="run.status"
-        >
-          <span class="size-1.5 rounded-full" :class="pillDotClass" />
-          {{ pillLabel }}
-        </span>
-        <span
-          v-if="run?.status === 'done' && run.errorCode"
-          class="max-w-[200px] shrink-0 truncate font-mono text-[length:var(--text-3xs)] text-danger"
-          data-testid="wfvz-overlay-error-code"
-          :title="run.errorCode"
-        >{{ run.errorCode }}</span>
-        <span
-          v-if="elapsedMs !== undefined"
-          class="shrink-0 font-mono text-[length:var(--text-3xs)] text-neutral-mid"
-          data-testid="wfvz-overlay-elapsed"
-        >{{ formatDuration(elapsedMs) }}</span>
-        <!-- run 级执行模型全切入口（demo 裁决归宿 = 标题栏 runs 态，与 run 元素同进退：
-             scheduler/canvas 态 run 元素让位时入口随之消失；run 为 null（数据未就绪）不渲染。
-             展示态/切换动作由宿主注入与承接（壳纯展示分工）。 -->
-        <ModelSelectPopover
-          v-if="run !== null && modelDisplay !== undefined"
-          :selected="modelDisplay.label ?? ''"
-          :switching="modelSwitching"
-          @select="(payload) => emit('select-model', payload)"
-        >
-          <template #trigger>
-            <PopoverTrigger as-child>
-              <Button
-                variant="ghost"
-                class="flex shrink-0 items-center gap-1 rounded-sm px-1 font-mono text-[length:var(--text-3xs)] text-neutral-dim transition-colors hover:text-neutral-fg"
-                :title="t('panel.modelSelect.switchModel')"
-                data-testid="wfvz-overlay-model-trigger"
-              >
-                <span v-if="modelDisplay.label" class="max-w-[140px] truncate">{{ modelDisplay.label }}</span>
-                <span
-                  v-if="modelDisplay.overridden"
-                  class="shrink-0 rounded-sm border border-[color-mix(in_oklch,var(--accent)_40%,transparent)] px-1 text-[length:var(--text-3xs)] text-accent"
-                  data-testid="wfvz-overlay-model-override-badge"
-                >{{ t('panel.sideDrawer.subagentOverrideBadge') }}</span>
-                <ChevronDown class="size-3 shrink-0 opacity-60" />
-              </Button>
-            </PopoverTrigger>
-          </template>
-        </ModelSelectPopover>
-      </template>
-      <!-- 注册表派生段标题（§7.3 标题分支改派生）：icon + 文案从内置内容视图派生
-           （core/domain/overlay content-slots 单点）；testid 沿用 per-segment 形态
-           （wfvz-overlay-scheduler-title / -canvas-title），e2e 与单测锚点不变。 -->
-      <template v-else-if="activeSegment !== null">
-        <component :is="segmentIconComponent(activeSegment)" class="size-[15px] shrink-0 text-neutral-dim" aria-hidden="true" />
-        <span
-          class="min-w-0 shrink-0 font-mono text-[length:var(--text-xs)] font-semibold text-neutral-fg"
-          :data-testid="`wfvz-overlay-${activeSegment.value}-title`"
-        >{{ segmentLabel(activeSegment) }}</span>
-      </template>
-    </template>
-
-    <!-- 一级 tab 条（scheduler 整合 2026-10-06；容器扩展点统一 §7.3 改注册表派生）：
-         TraceViewToggle 分段范式（凹陷槽 bg-bg-input + active 浮起 bg-surface-hover solid
-         hover tone，2026-10-14 全族迁移旧 bg-bg-elevated 退役）。分段元数据从内置内容视图
-         派生（core/domain/overlay content-slots 单点）；禁用判据数据驱动（§6.15）：声明
-         openableWithoutData=false 且当前无数据 → 灰置（runs 段既有规则的派生形态）；
-         tab SSOT 在控制器（Host 受控透传），壳只上抛切换意图 -->
-    <nav
-      class="ml-3 mt-2 flex flex-none items-center gap-0.5 self-start rounded-md bg-bg-input p-[2px]"
-      data-testid="wfvz-overlay-tabs"
-      role="tablist"
+    <section
+      ref="panelRef"
+      class="relative flex h-[88%] w-[92%] flex-col overflow-hidden rounded-lg border border-hairline bg-surface shadow-3 outline-none"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="t('panel.workflowViz.overlayTitle')"
+      tabindex="-1"
+      data-testid="overlay-panel"
+      data-find-surface="overlay"
+      @click.stop
     >
-      <Button
-        v-for="seg in tabSegments"
-        :key="seg.value"
-        variant="ghost"
-        size="sm"
-        class="h-[18px] gap-1 rounded-sm px-2.5 text-[length:var(--text-2xs)]"
-        :class="tab === seg.value
-          ? 'bg-surface-hover text-neutral-fg hover:bg-surface-hover'
-          : 'text-neutral-dim hover:bg-transparent hover:text-neutral-fg'"
-        :disabled="!seg.openableWithoutData && !segmentHasData(seg)"
-        :aria-selected="tab === seg.value"
-        :data-testid="`wfvz-overlay-tab-${seg.value}`"
-        @click="onTabClick(seg.value)"
-      >
-        <component :is="seg.icon" class="size-3 shrink-0" aria-hidden="true" />
-        {{ seg.label }}
-      </Button>
-    </nav>
-
-      <!-- body tab=runs（显式内置分支，§7.3 不做 v-else 兜底）：上区画布（纵向主视图，全宽）
-           + 下区实况面板 dock（slot），份额 1.6:1。
-           [cleanup-legacy] 双层画布唯一分支：WorkflowVizCanvas（静态骨架 + 运行实例双层，
-           零 unsupported 拒绝页）。旧 DAG 链（legacy run 分支 / 蓝图伴生模块 / 不支持页）
-           已随旧引擎退役；骨架缺失（拉取失败/未就绪）走错误提示或加载态。
-           -->
-      <div v-if="tab === 'runs'" class="flex min-h-0 flex-1 flex-col">
-        <aside
-          class="relative flex min-h-0 flex-[1.6] flex-col"
-          data-testid="wfvz-overlay-dag-pane"
+      <!-- L1 一级 tab 条（demo-v2 .bar1 54px）：三段分段控件 + 右侧唯一关闭钮 -->
+      <div class="ov-bar1 flex h-[54px] flex-none items-center justify-between gap-3 pl-4 pr-3" data-testid="overlay-l1-bar">
+        <nav
+          class="ov-seg flex items-center gap-[3px] rounded-[10px] bg-bg-input p-[3px]"
+          role="tablist"
+          :aria-label="t('panel.workflowViz.l1TablistAriaLabel')"
+          data-testid="overlay-l1-tablist"
+          @keydown="onL1Keydown"
         >
-          <template v-if="skeleton !== null && skeleton !== undefined">
-          <WorkflowVizCanvas
-            :run="run ?? emptyRunView"
-            :skeleton="skeleton"
-            @open-agent="(call) => emit('open-agent', call)"
-          />
-          </template>
-          <!-- 骨架不可得（journal 缺失/路径拒绝/无首帧源码/通道错误）：错误提示单点。 -->
-          <div
-            v-else-if="dagError"
-            class="flex flex-col gap-2 overflow-y-auto p-3"
-            data-testid="wfvz-overlay-dag-fallback"
+          <Button
+            v-for="seg in l1Segments"
+            :id="`overlay-l1-${seg.l1}`"
+            :key="seg.l1"
+            type="button"
+            role="tab"
+            variant="ghost"
+            class="ov-seg-btn h-[36px] flex-none gap-[7px] rounded-[7px] px-4 text-[length:var(--text-sm)] font-medium text-neutral-mid hover:bg-transparent hover:text-neutral-fg"
+            :class="seg.l1 === l1 ? 'bg-surface-hover font-semibold text-neutral-fg hover:bg-surface-hover' : ''"
+            :aria-selected="seg.l1 === l1"
+            :aria-controls="`overlay-view-${seg.l1}`"
+            :tabindex="seg.l1 === l1 ? 0 : -1"
+            :data-testid="`overlay-l1-${seg.l1}`"
+            @click="onL1Click(seg.l1)"
           >
-            <p class="text-[length:var(--text-xs)] text-neutral-fg" data-testid="wfvz-overlay-dag-error">
-              {{ dagErrorLabel }}
-            </p>
-            <div
-              class="font-mono text-[length:var(--text-3xs)] text-neutral-dim"
-              data-testid="wfvz-overlay-dag-error-code"
-            >
-              {{ dagError.code }}
-            </div>
-          </div>
-          <!-- 解析中 -->
-          <div
-            v-else
-            class="flex items-center justify-center py-8 text-[length:var(--text-xs)] text-neutral-dim"
-            data-testid="wfvz-overlay-dag-loading"
-          >
-            {{ t('panel.workflowViz.dagLoading') }}
-          </div>
-        </aside>
-
-        <section class="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="wfvz-overlay-live-pane">
-          <slot />
-        </section>
+            <component :is="seg.icon" class="size-4 shrink-0" :class="seg.l1 === l1 ? 'text-accent' : ''" aria-hidden="true" />
+            {{ seg.label }}
+          </Button>
+        </nav>
+        <!-- 唯一关闭钮（L1 tab 兄弟独立可聚焦按钮；遮罩点击是第二通道） -->
+        <Button
+          variant="ghost"
+          size="icon"
+          class="size-[34px] flex-none rounded-lg text-neutral-mid hover:text-neutral-fg"
+          :aria-label="t('panel.workflowViz.overlayClose')"
+          :title="t('panel.workflowViz.overlayClose')"
+          data-testid="overlay-close"
+          @click="emit('close')"
+        >
+          <X class="size-[18px]" aria-hidden="true" />
+        </Button>
       </div>
-      <!-- tab=canvas（派生段 kind 分派）：问题解决画布（problem-solve-canvas §3.1(3)）。
-           CanvasPane 异步导入（defineAsyncComponent，与 workflow 壳主 chunk 解耦）；canvasId
-           读 core 开合态单例（当前内容 kind='canvas' 的载荷——SSOT 在 core/domain/overlay，
-           本壳纯透传）。空载荷防御：canvasId 缺席不挂载（Tab 切换瞬态无内容帧零 DOM） -->
-      <template v-else-if="activeSegment !== null">
-        <div
-          v-if="activeSegment.kind === 'canvas'"
-          class="flex min-h-0 flex-1 flex-col"
-          data-testid="wfvz-overlay-canvas-pane"
-        >
-          <CanvasPane
-            v-if="canvasPaneId"
-            :key="canvasPaneId"
-            :canvas-id="canvasPaneId"
-            :session-id="canvasPaneSessionId"
-          />
-        </div>
-        <!-- 派生段 scheduler：定时任务面板（viewId 单源常量 = 控制器 SCHEDULER_MODAL_VIEW_ID，
-             树未到 = hidden 零 DOM，容器仍锚定内容区形态）。canvas/scheduler 渲染器分派 =
-             宿主内置分支（§6.8：内置内容的开合/渲染由壳显式分支承载；runs 段的宿主渲染项
-             登记（core builtinOverlayTypeViews renderer host/WorkflowVizDag，§6.5/U10 层 4）
-             是数据面事实，渲染路径仍走本壳显式分支——登记不改变渲染分派）；
-             段集外 tab 值零渲染（无 v-else 兜底，§7.3） -->
-        <div
-          v-else-if="activeSegment.kind === 'scheduler'"
-          class="flex min-h-0 flex-1 flex-col overflow-y-auto p-4"
-          data-testid="wfvz-overlay-scheduler-pane"
-        >
-          <ViewHost :view-id="SCHEDULER_MODAL_VIEW_ID" :scope="{ kind: 'session', sessionId: schedulerSessionId ?? '' }" empty="hidden" />
-        </div>
-      </template>
 
-      <!-- agent 对话流抽屉挂载位（[2026-11-08 载体裁决：抽屉属 overlay 内部——absolute
-           贴壳右缘、随壳 overflow-hidden 裁剪，不再 fixed 贴视口呈「全局 drawer」观感）：
-           宿主填 AgentStreamDrawer（抽屉失败边界由宿主侧 DrawerGuard 包住，不进 D10 壳
-           回落链）；absolute 层不占 body 布局流 -->
-      <slot name="agent-drawer" />
-  </OverlayShell>
+      <!-- L2 二级 tab 条（demo-v2 .bar2 48px；高度用 px 直写——html 根字号为 --text-base
+           14px，rem 档位（h-12 = 3rem）实际渲染 42px，与 demo 基准漂移）：固定列表 tab +
+           可关闭实例/详情 tab；溢出横向滚动（滚动条隐藏类在 scoped），激活 tab 滚入视野 -->
+      <div class="flex h-[48px] flex-none items-center gap-3 border-b border-hairline pl-4 pr-3" data-testid="overlay-l2-bar">
+        <nav
+          ref="l2NavRef"
+          class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          role="tablist"
+          :aria-label="t('panel.workflowViz.l2TablistAriaLabel')"
+          data-testid="overlay-l2-tablist"
+          @keydown="onL2Keydown"
+        >
+          <div
+            v-for="tab in l2Tabs"
+            :id="`overlay-l2-tab-${tab.key}`"
+            :key="tab.key"
+            role="tab"
+            class="flex h-[32px] max-w-[260px] flex-none cursor-pointer items-center gap-[2px] rounded border border-transparent text-[length:var(--text-sm)] text-neutral-mid transition-[background-color,color,border-color] duration-[var(--duration-fast)] hover:bg-surface-hover hover:text-neutral-fg"
+            :class="tab.key === activeL2Key ? 'border-[color:var(--border-strong)] bg-surface-hover text-neutral-fg' : ''"
+            :aria-selected="tab.key === activeL2Key"
+            :aria-controls="`overlay-view-${l1}`"
+            :tabindex="tab.key === activeL2Key ? 0 : -1"
+            :data-testid="`overlay-l2-tab-${tab.key}`"
+            :title="tab.title"
+            @click="onL2Click(tab)"
+          >
+            <span class="ov-l2-main flex h-full min-w-0 items-center gap-[7px] pl-[11px]" :class="tab.closable ? 'pr-1' : 'pr-[11px]'">
+              <span v-if="tab.dotClass" class="size-1.5 flex-none rounded-full" :class="tab.dotClass" data-testid="overlay-l2-tab-dot" />
+              <span class="block min-w-0 max-w-[200px] truncate whitespace-nowrap" :class="tab.key === activeL2Key ? 'font-semibold' : ''">{{ tab.title }}</span>
+            </span>
+            <!-- 关闭钮：tab 内独立可聚焦按钮（外层 tab 为 div role=tab——避免 button 嵌套
+                 禁令；固定列表 tab 不渲染）。canvas 关闭走 renderer 包装（closedByUser
+                 打标），run 走 core closeTab -->
+            <Button
+              v-if="tab.closable"
+              variant="ghost"
+              size="icon"
+              class="ov-l2-close mr-1 size-6 flex-none rounded-[5px] text-neutral-mid hover:bg-danger-soft hover:text-danger"
+              :aria-label="t('panel.workflowViz.tabClose', { title: tab.title })"
+              :data-testid="`overlay-l2-tab-close-${tab.key}`"
+              @click.stop="closeL2Tab(tab)"
+            >
+              <X class="size-3" aria-hidden="true" />
+            </Button>
+          </div>
+        </nav>
+      </div>
+
+      <!-- body：三视图容器（v-show 常驻 id 锚 → L1 tab aria-controls 不悬空；内容 v-if
+           按 L1 挂载/卸载——切走即卸载对话订阅与展示 tick，资源门控构造性成立） -->
+      <div
+        v-show="l1 === 'workflow'"
+        id="overlay-view-workflow"
+        role="tabpanel"
+        :aria-labelledby="`overlay-l1-workflow`"
+        class="flex min-h-0 min-w-0 flex-1 flex-col"
+        data-testid="overlay-view-workflow"
+      >
+        <template v-if="l1 === 'workflow'">
+          <!-- 实例页（非激活 run 不挂载——切 run = 整页卸载，订阅/滚动/明细状态构造性隔离） -->
+          <WorkflowInstancePage
+            v-if="activeRunId !== null"
+            :session-id="sessionId"
+            :run-id="activeRunId"
+          />
+          <WorkflowListPage v-else :session-id="sessionId" />
+        </template>
+      </div>
+      <div
+        v-show="l1 === 'scheduler'"
+        id="overlay-view-scheduler"
+        role="tabpanel"
+        :aria-labelledby="`overlay-l1-scheduler`"
+        class="flex min-h-0 min-w-0 flex-1 flex-col"
+        data-testid="overlay-view-scheduler"
+      >
+        <SchedulerPane v-if="l1 === 'scheduler'" :session-id="sessionId" />
+      </div>
+      <div
+        v-show="l1 === 'canvas'"
+        id="overlay-view-canvas"
+        role="tabpanel"
+        :aria-labelledby="`overlay-l1-canvas`"
+        class="flex min-h-0 min-w-0 flex-1 flex-col"
+        data-testid="overlay-view-canvas"
+      >
+        <template v-if="l1 === 'canvas'">
+          <!-- 画布详情（:key 重挂不保活——重挂重置视口/选中态，构造性取代 KeepAlive） -->
+          <CanvasDetailHost
+            v-if="activeCanvasId !== null"
+            :canvas-id="activeCanvasId"
+            :session-id="sessionId"
+          />
+          <CanvasListPage v-else :session-id="sessionId" />
+        </template>
+      </div>
+
+      <!-- 表面内查找（find-in-surface，与 OverlayShell 同挂法）：关闭清理由 FindBar
+           自身卸载兜底承接（壳 v-if 全量挂卸） -->
+      <FindBar surface-kind="overlay" />
+    </section>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { X } from '@lucide/vue'
 import type { LucideIcon } from '@lucide/vue'
-import { ChevronDown, Workflow } from '@lucide/vue'
-import { WORKFLOW_RUN_OUTCOME_LABELS, type ProviderId, type WorkflowAgentCall, type WorkflowRunRecord } from '@taiji/shared'
 import { Button } from '@/components/ui/button'
-import { PopoverTrigger } from '@/components/ui/popover'
-import ModelSelectPopover from '@/components/panel/ModelSelectPopover.vue'
-import { ViewHost } from '@taiji/ui/extension-host'
-import { useOverlayControl } from '@taiji/core/domain/overlay'
-import { deriveOverlayTabSegments, type OverlayTabSegment } from '@taiji/core/domain/overlay'
-import OverlayShell from './OverlayShell.vue'
-import WorkflowVizCanvas from '../canvas2/WorkflowVizCanvas.vue'
-import { formatDuration, segmentIconComponent, SCHEDULER_MODAL_VIEW_ID, type OverlayTab } from './workflow-viz-overlay'
-import type { OverlayKind } from '@taiji/core/domain/overlay'
-import type { VizSkeleton } from '../canvas2/derive-runtime-canvas'
-import type { WorkflowVizDagLoadError } from './types'
+import FindBar from '@/components/find/FindBar.vue'
+import WorkflowInstancePage from './run/WorkflowInstancePage.vue'
+import WorkflowListPage from './pages/WorkflowListPage.vue'
+import SchedulerPane from './pages/SchedulerPane.vue'
+import CanvasListPage from './pages/CanvasListPage.vue'
+import CanvasDetailHost from './pages/CanvasDetailHost.vue'
+import {
+  activeCanvasIdOf,
+  activeRunIdOf,
+  deriveOverlayTabSegments,
+  getWorkspaceState,
+  isCanvasDetailTab,
+  isRunTab,
+  removeRunTab,
+  resolveRunTabTitle,
+  shortId,
+  switchL1,
+  switchL2,
+  closeTab,
+} from '@taiji/core/domain/overlay'
+import { contributionIconComponent } from '@taiji/ui'
+import { HOST_PLUGIN_ID } from '@taiji/core/extension-host'
+import type { OverlayWorkspaceL1 } from '@taiji/core/domain/overlay'
+import { closeCanvasTab as closeCanvasTabRenderer } from '@/composables/use-canvas-sync'
+import { useWorkflowStore } from '@/stores/workflow'
+import { focusComposer, registerOverlayFocusTrapPanel } from '@/composables/features/app/key-orchestrator'
 
-// CanvasPane 异步导入（problem-solve-canvas §3.1(3)：画布主体与 workflow 壳主 chunk 解耦）
-const CanvasPane = defineAsyncComponent(() => import('../../../canvas/CanvasPane.vue'))
-
-const props = withDefaults(
-  defineProps<{
-    open: boolean
-    /** 当前 run 记录（getWorkflows 通道；null = 数据未就绪，header 出空骨架）。 */
-    run: WorkflowRunRecord | null
-    /** 骨架不可得归一错误（null = 通道正常）。 */
-    dagError: WorkflowVizDagLoadError | null
-    /**
-     * 静态骨架（workflow2 run 的 getWorkflowDag reply 附加字段，经形状守卫窄化；
-     * null = 未就绪——加载态接管）。
-     */
-    skeleton?: VizSkeleton | null
-    /** 一级 tab 展示态（受控——SSOT 在控制器 workflow-viz-overlay.ts，Host 透传；壳纯展示不持有）。 */
-    tab?: OverlayTab
-    /** scheduler tab 内容的所属会话（ViewHost per-session 分区键；缺省 = 取不到树走 hidden 空态）。 */
-    schedulerSessionId?: string
-    /**
-     * 已用时长 ms（已派生输入——D9「中断停走」口径由上层单处派生函数产出；
-     * 缺省不渲染时长槽，本壳不做计时派生）。
-     */
-    elapsedMs?: number
-    /**
-     * run 级执行模型展示态（[2026-10-19] 标题栏全切入口，宿主派生注入——四分支合成
-     * 单处在宿主，本壳纯展示；undefined = 不渲染入口）。
-     */
-    modelDisplay?: { label?: string; overridden: boolean }
-    /** 模型切换中（宿主持有——触发器转圈 + 禁开合，回执写状态禁乐观写）。 */
-    modelSwitching?: boolean
-  }>(),
-  { tab: 'runs', schedulerSessionId: undefined },
-)
+const props = defineProps<{
+  /** 浮层开合（core 开合态 SSOT 由 Host 透传；v-if 全量挂卸——关闭态 DOM 零痕迹）。 */
+  open: boolean
+  /** 工作区归属会话（workspace.sessionId 透传——L1 三视图的数据分区键）。 */
+  sessionId: string
+}>()
 
 const emit = defineEmits<{
-  /** 关闭动作统一出口（右上关闭按钮 / 点遮罩走 close；ESC 由栈序编排器直接关 core 开合态，不经本壳）。 */
+  /** 关闭动作统一出口（L1 行右侧关闭钮 / 点遮罩；ESC 归编排器直接关 core 开合态）。 */
   close: []
-  /** 双层画布实例点击上抛（宿主接 AgentStreamDrawer.openAgent）。 */
-  'open-agent': [call: WorkflowAgentCall]
-  /** 一级 tab 切换上抛（受控模式：tab SSOT 在控制器，Host 写回 setOverlayTab）。 */
-  'update:tab': [tab: OverlayTab]
-  /** run 级执行模型全切上抛（标题栏入口；切换动作/回执/switching 门在宿主）。 */
-  'select-model': [payload: { modelId: string; provider: ProviderId }]
 }>()
 
 const { t } = useI18n()
 
-// 当前 canvas 内容载荷（core 开合态单例读——本壳只在 tab==='canvas' 时消费其 canvasId
-// 与归属 sessionId，D4 会话隔离：CanvasPane 按归属会话分区取数）
-const { current: overlayContent } = useOverlayControl()
+// workspace（core 单一权威）直读：L1/L2 tab/激活 run/激活画布零本地副本
+const workspace = getWorkspaceState()
+const l1 = computed<OverlayWorkspaceL1>(() => workspace.l1)
+const activeRunId = computed<string | null>(() => activeRunIdOf(workspace))
+const activeCanvasId = computed<string | null>(() => activeCanvasIdOf(workspace))
+const activeL2Key = computed<string>(() => workspace.l2[l1.value].activeKey)
 
-const canvasPaneId = computed<string>(() => {
-  const cur = overlayContent.value
-  return cur !== null && cur.kind === 'canvas' ? cur.payload.canvasId : ''
+// ── L1 三段（注册表派生段集；runs 段的 tab 标签键显式覆盖——注册表条目 labelKey 是
+//    浮层标题键，L1 段标签独立词条）────────────────────────────────────────────
+
+const L1_BY_SEGMENT_VALUE: Record<string, OverlayWorkspaceL1> = { runs: 'workflow', scheduler: 'scheduler', canvas: 'canvas' }
+
+interface L1SegmentView {
+  l1: OverlayWorkspaceL1
+  label: string
+  icon: LucideIcon
+}
+
+const l1Segments = computed<L1SegmentView[]>(() => {
+  const L1_LABEL_KEY: Record<OverlayWorkspaceL1, string> = {
+    workflow: 'panel.workflowViz.overlayL1Workflow',
+    scheduler: 'panel.workflowViz.overlayTabScheduler',
+    canvas: 'panel.workflowViz.overlayTabCanvas',
+  }
+  return deriveOverlayTabSegments().map((seg) => {
+    const l1Value = L1_BY_SEGMENT_VALUE[seg.value]
+    if (l1Value === undefined) return null
+    // 段 icon 解析单源（resolveContributionIcon 消费侧，与旧壳 segmentIconComponent 同一
+    // 底座；本壳内联——控制器不再持展示工具，拆兼容导出后组件自取）
+    return {
+      l1: l1Value,
+      label: t(L1_LABEL_KEY[l1Value]),
+      icon: contributionIconComponent({ pluginId: HOST_PLUGIN_ID, contributionId: seg.value, icon: seg.icon }),
+    }
+  }).filter((seg): seg is L1SegmentView => seg !== null)
 })
 
-const canvasPaneSessionId = computed<string>(() => {
-  const cur = overlayContent.value
-  return cur !== null && cur.kind === 'canvas' ? cur.payload.sessionId : ''
-})
-
-/** 画布空视图兜底（run 记录未就绪窗口——骨架先到时画布先画静态层，实例层随记录到达）。 */
-const emptyRunView = computed(() => ({ status: 'running' as const, agentCalls: [], usedTokens: 0 }))
-
-// ── 一级 tab 条（注册表派生，容器扩展点统一 §7.3 浮层标签条行）──
-
-// 派生段集（静态：内置内容视图不随运行时状态变化；序 = OVERLAY_REGISTRY 序 = 呈现序）。
-const derivedSegments = deriveOverlayTabSegments()
-
-/** 当前 tab 对应的派生段（null = tab 位不在派生段集——未知 tab 零渲染，无兜底）。 */
-const activeSegment = computed<OverlayTabSegment | null>(() =>
-  derivedSegments.find((seg) => seg.value === props.tab) ?? null)
-
-/**
- * 段 icon 解析（§6.13 单一解析函数的浮层消费侧：resolveContributionIcon 归一化/白名单/
- * 错名 warn + 共享组件表换算——内置段 pluginId = taiji-host，contributionId = tab 位；
- * 本壳零本地映射表，未声明/错名落统一兜底）。
- */
-/**
- * 段文案（§6.16④ 内置项恒走 labelKey；runs 段显式内置——workflow 注册表条目的 labelKey
- * 是浮层标题键而非 tab 标签键（条目语义 = 条目文本），runs 保留既有 tab 标签键）。
- */
-function segmentLabel(seg: OverlayTabSegment): string {
-  return seg.kind === 'workflow' ? t('panel.workflowViz.overlayTabRuns') : t(seg.labelKey)
+function onL1Click(target: OverlayWorkspaceL1): void {
+  switchL1(target)
 }
 
-/** tab 词条组装（文案解析 + 图标组件绑定；t() 保持 i18n 响应式）。 */
-const tabSegments = computed<Array<{ value: OverlayTab; kind: OverlayKind; openableWithoutData: boolean; label: string; icon: LucideIcon }>>(() =>
-  derivedSegments.map((seg) => ({
-    value: seg.value,
-    kind: seg.kind,
-    openableWithoutData: seg.openableWithoutData,
-    label: seg.kind === 'workflow' ? t('panel.workflowViz.overlayTabRuns') : t(seg.labelKey),
-    icon: segmentIconComponent(seg),
-  })))
+// ── run 记录（L2 run tab 标题消歧 / 状态点 / 过期清理的数据源）───────────────────
 
-/**
- * 段数据就绪判据（§6.15 可打开性的事实源）：workflow 段数据 = run 记录（无 run = 无数据）；
- * 其余内置段声明 openableWithoutData=true 恒可进（空态由内容侧承载）。
- */
-function segmentHasData(seg: { kind: OverlayKind }): boolean {
-  return seg.kind !== 'workflow' || props.run !== null
+const records = computed(() => useWorkflowStore().recordsOf(props.sessionId).value)
+
+function recordOf(runId: string) {
+  return records.value.find((r) => r.runId === runId) ?? null
 }
 
-/** tab 点击（禁用判据在入口检查，不依赖浏览器对 disabled 按钮的点击抑制；§6.15 数据驱动）。 */
-function onTabClick(value: OverlayTab): void {
-  const seg = derivedSegments.find((s) => s.value === value)
-  if (seg !== undefined && !seg.openableWithoutData && !segmentHasData(seg)) return
-  emit('update:tab', value)
-}
-
-
-// ── 关闭通道（壳两通道：按钮/遮罩统一 close 事件上抛；ESC 归编排器）──
-
-function close(): void {
-  emit('close')
-}
-
-// ── header 状态 pill（文案单源：outcome 五值 = shared WORKFLOW_RUN_OUTCOME_LABELS；
-// interrupted 复用 tray「已中断（可续跑）」词源；running/done 缺省为本域文案）──
-
-const pillLabel = computed(() => {
-  const run = props.run
-  if (!run) return ''
-  if (run.status === 'running') return t('panel.workflowViz.runStatusRunning')
-  if (run.status === 'interrupted') return t('panel.tray.workflowInterrupted')
-  return run.outcome ? WORKFLOW_RUN_OUTCOME_LABELS[run.outcome] : t('panel.workflowViz.runStatusDone')
-})
-
-const pillDotClass = computed(() => {
-  const run = props.run
-  if (!run) return ''
-  if (run.status === 'running') return 'bg-accent'
-  if (run.status === 'interrupted') return 'bg-neutral-dim opacity-50'
-  if (run.outcome === 'done') return 'bg-success'
-  if (run.outcome === 'failed') return 'bg-danger'
+/** run 状态点（L2 tab 前缀；pill 同源口径：running 强调色 / interrupted+其余中性 / 终态成败）。 */
+function runDotClass(status: string, outcome?: string): string {
+  if (status === 'running') return 'bg-accent'
+  if (outcome === 'done') return 'bg-success'
+  if (outcome === 'failed') return 'bg-danger'
   return 'bg-neutral-dim opacity-50'
+}
+
+// ── L2 tab 视图模型（当前 L1 段的 tabs → 展示形状；标题消歧单源 resolveRunTabTitle）──
+
+interface L2TabView {
+  key: string
+  title: string
+  /** 固定列表 tab（不可关闭） */
+  fixed: boolean
+  closable: boolean
+  /** 状态点类（run tab；其余 undefined = 不渲染） */
+  dotClass?: string
+  close?: () => void
+}
+
+const l2Tabs = computed<L2TabView[]>(() => {
+  const seg = workspace.l2[l1.value]
+  const LIST_LABEL_KEY: Record<OverlayWorkspaceL1, string> = {
+    workflow: 'panel.workflowViz.overlayTabWorkflowList',
+    scheduler: 'panel.workflowViz.overlayTabSchedulerList',
+    canvas: 'panel.workflowViz.overlayTabCanvasList',
+  }
+  return seg.tabs.map((raw) => {
+    if (isRunTab(raw)) {
+      const record = recordOf(raw.runId)
+      const openRunIds = new Set(seg.tabs.filter(isRunTab).map((tab) => tab.runId))
+      const siblings = records.value.filter((r) => openRunIds.has(r.runId))
+      return {
+        key: raw.key,
+        title: record !== null ? resolveRunTabTitle(record, siblings) : shortId(raw.runId),
+        fixed: false,
+        closable: true,
+        dotClass: record !== null ? runDotClass(record.status, record.outcome) : runDotClass(''),
+        close: () => closeTab(raw.key),
+      }
+    }
+    if (isCanvasDetailTab(raw)) {
+      return {
+        key: raw.key,
+        title: raw.title,
+        fixed: false,
+        closable: true,
+        close: () => closeCanvasTabRenderer(raw.canvasId),
+      }
+    }
+    return { key: raw.key, title: t(LIST_LABEL_KEY[l1.value]), fixed: true, closable: false }
+  })
 })
 
-/**
- * 状态 pill 着色（Tailwind 类组：文字/边框/底色三元一致由同一分支给出——
- * border-hairline 是 extend 键、发射序在调色板色之后，与 border-accent 并存会
- * 反杀状态色，故不做「基类 + 状态覆盖」而整组条件切换）。
- */
-const pillClass = computed(() => {
-  const run = props.run
-  if (!run) return ''
-  if (run.status === 'running') return 'border-accent bg-accent-soft text-accent'
-  if (run.status === 'interrupted') return 'border-hairline text-neutral-mid'
-  if (run.outcome === 'done') return 'border-success bg-success-soft text-success'
-  if (run.outcome === 'failed') return 'border-danger bg-danger-soft text-danger'
-  return 'border-hairline text-neutral-mid'
-})
+function onL2Click(tab: L2TabView): void {
+  switchL2(tab.key)
+}
 
-const dagErrorLabel = computed(() => {
-  const err = props.dagError
-  if (!err) return ''
-  switch (err.code) {
-    case 'legacy_format_unsupported': return t('panel.workflowViz.dagErrorLegacyFormat')
-    case 'no_script_source': return t('panel.workflowViz.dagErrorNoScriptSource')
-    case 'record_not_found': return t('panel.workflowViz.dagErrorRecordNotFound')
-    case 'path_rejected': return t('panel.workflowViz.dagErrorPathRejected')
-    case 'channel': return t('panel.workflowViz.dagErrorChannel')
-    default: return err.message
+/** 关闭编排：run 走 core closeTab（当前段内回退规则），canvas 走 renderer 包装
+ *  （core closeCanvasTab 转移 + closedByUser 打标——core headless 不 import store）。 */
+function closeL2Tab(tab: L2TabView): void {
+  tab.close?.()
+}
+
+// ── run 过期清理（design F2：run 从 store 消失 → tab 移除并按关闭规则回退）────────
+// watch recordsOf(sessionId)：过期 run 的 tab 与 per-run 状态由 core removeRunTab 一并
+// 清除；重复清理（竞态窗口）在 core 是 no-op，合法。
+
+watch(records, (list) => {
+  const seg = workspace.l2.workflow
+  for (const tab of [...seg.tabs]) {
+    if (isRunTab(tab) && !list.some((r) => r.runId === tab.runId)) removeRunTab(tab.runId)
   }
 })
 
+// ── 激活 L2 tab 滚入视野（溢出横向滚动容器；切 tab / 关闭回退 / 跨会话重建均生效）──
+
+const l2NavRef = ref<HTMLElement | null>(null)
+
+watch(activeL2Key, (key) => {
+  void nextTick(() => {
+    l2NavRef.value
+      ?.querySelector(`[data-testid="overlay-l2-tab-${key}"]`)
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  })
+}, { immediate: true })
+
+// ── roving tabindex 键盘导航（L1/L2 tablist 共用骨架：方向键循环 / Home / End；
+//    焦点跟随激活位——aria-selected tab 持 tabindex=0 的模式推荐形态）──────────────
+
+function onTablistKeydown(
+  e: KeyboardEvent,
+  tabIds: readonly string[],
+  currentIndex: number,
+  activate: (index: number) => void,
+): void {
+  const count = tabIds.length
+  if (count === 0) return
+  let next: number | null = null
+  if (e.key === 'ArrowRight') next = (currentIndex + 1) % count
+  else if (e.key === 'ArrowLeft') next = (currentIndex + count - 1) % count
+  else if (e.key === 'Home') next = 0
+  else if (e.key === 'End') next = count - 1
+  if (next === null) return
+  e.preventDefault()
+  activate(next)
+  void nextTick(() => {
+    // roving：焦点移到新激活位（testid 属性选择器；键集为段名/tab 键，无选择器特殊字符冲突）
+    document.querySelector<HTMLElement>(`[data-testid="${tabIds[next]}"]`)?.focus()
+  })
+}
+
+function onL1Keydown(e: KeyboardEvent): void {
+  const order = l1Segments.value.map((seg) => seg.l1)
+  const testids = l1Segments.value.map((seg) => `overlay-l1-${seg.l1}`)
+  const index = Math.max(0, order.indexOf(l1.value))
+  onTablistKeydown(e, testids, index, (i) => switchL1(order[i]))
+}
+
+function onL2Keydown(e: KeyboardEvent): void {
+  const order = l2Tabs.value.map((tab) => tab.key)
+  const testids = l2Tabs.value.map((tab) => `overlay-l2-tab-${tab.key}`)
+  const idx = order.indexOf(activeL2Key.value)
+  onTablistKeydown(e, testids, idx === -1 ? 0 : idx, (i) => switchL2(order[i]))
+}
+
+// ── 焦点陷阱注册 + 焦点契约（OverlayShell 同手法：open → 注册面板 + focus 面板；
+//    关闭 → 注销 + 焦点回 composer；Tab 事件本体归编排器浮层分支）────────────────
+
+const panelRef = ref<HTMLElement | null>(null)
+let wasOpen = false
+
+watch(() => props.open, (isOpen) => {
+  if (isOpen) {
+    void nextTick(() => {
+      panelRef.value?.focus()
+      registerOverlayFocusTrapPanel(panelRef.value)
+    })
+  } else {
+    registerOverlayFocusTrapPanel(null)
+    if (wasOpen) focusComposer()
+  }
+  wasOpen = isOpen
+}, { immediate: true })
+
+onUnmounted(() => {
+  registerOverlayFocusTrapPanel(null)
+})
 </script>
 

@@ -47,7 +47,7 @@
  */
 import { describe, it, expect, beforeAll, beforeEach, vi, afterEach } from 'vitest'
 import { mount, enableAutoUnmount } from '@vue/test-utils'
-import { defineComponent, ref, computed, nextTick, reactive, type Component } from 'vue'
+import { defineComponent, ref, computed, nextTick, reactive, h, provide, inject, type Component } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { usePanelStore, ROOT_PANEL_ID } from '@/stores/panel'
 import {
@@ -67,6 +67,7 @@ import { contentSlotRegistry, type ContentSlotDeclaration } from '@taiji/core/ex
 // 派生视图，satisfies Record 双向防漂移），本文件的「注册表契约」用例是唯一全量断言处。其余
 // 用例只断言被测 tab 自身按钮，不再各留子集循环。
 import { L1_DRAWER_TABS } from '../helpers/drawer-tabs'
+import { DRAWER_TAB_SWITCH_KEY } from '@/components/panel/model-popover-close'
 
 // ── mock 壳层依赖（PanelContainer setup 阶段执行，避免真实 WS/session 副作用）──
 vi.mock('@/composables/features/file-tree/useGitStatus', () => ({
@@ -227,8 +228,8 @@ async function mountContainer(stubOverrides: Record<string, Component> = {}) {
   })
 }
 
-/** L1 tab 注册断言面（display-containers §7.2）：注册 tab 全在 DOM、三个迁出位
- *  （terminal 底抽屉 / browser、workflow 浮层）不在、总数恰 9。 */
+/** L1 tab 注册断言面（display-containers §7.2）：注册 tab 全在 DOM、迁出位
+ *  （terminal 底抽屉 / browser、workflow 浮层）与已合并旧位（doc/detail）不在、总数恰 8。 */
 function expectL1DrawerTabsRendered(wrapper: Awaited<ReturnType<typeof mountContainer>>): void {
   for (const key of L1_DRAWER_TABS) {
     expect(wrapper.find(`[data-testid="drawer-tab-${key}"]`).exists(), `drawer-tab-${key} 应存在`).toBe(true)
@@ -236,7 +237,9 @@ function expectL1DrawerTabsRendered(wrapper: Awaited<ReturnType<typeof mountCont
   expect(wrapper.find('[data-testid="drawer-tab-terminal"]').exists()).toBe(false)
   expect(wrapper.find('[data-testid="drawer-tab-browser"]').exists()).toBe(false)
   expect(wrapper.find('[data-testid="drawer-tab-workflow"]').exists()).toBe(false)
-  expect(wrapper.findAll('[data-testid^="drawer-tab-"]')).toHaveLength(9)
+  expect(wrapper.find('[data-testid="drawer-tab-doc"]').exists()).toBe(false)
+  expect(wrapper.find('[data-testid="drawer-tab-detail"]').exists()).toBe(false)
+  expect(wrapper.findAll('[data-testid^="drawer-tab-"]')).toHaveLength(8)
 }
 
 beforeEach(() => {
@@ -263,23 +266,26 @@ enableAutoUnmount(afterEach)
 describe('drawer-tab 注册表契约（L1 全量收敛点，display-containers §7.2）', () => {
   // 形状契约 = 纯数据断言（注册表 import 自 core/domain/drawer + helpers 常量，无 mount）：
   // 注册表派生数据本身的机器锚，与渲染断言分离后零渲染成本。
-  it('注册表形状：L1 9 成员（terminal/browser/workflow 均不在）；右 9/底 1/浮 4 + 底抽屉首内容 = terminal', () => {
+  it('注册表形状：L1 8 成员（terminal/browser/workflow/doc/detail 均不在）；右 8/底 1/浮 4 + 底抽屉首内容 = terminal', () => {
     // terminal 迁出 L1（用户可见：右抽屉不再有终端图标——入口改底抽屉 ⌃` / 顶栏终端开关按钮）；
-    // browser 迁出 L1（用户可见：右抽屉不再有浏览器图标——能力在浮层复活，点 localhost 链接进入）
-    expect(L1_DRAWER_TABS).toHaveLength(9)
+    // browser 迁出 L1（用户可见：右抽屉不再有浏览器图标——能力在浮层复活，点 localhost 链接进入）；
+    // doc/detail 合并且合并为统一 files 面板（旧入口由 core 归一化承接）
+    expect(L1_DRAWER_TABS).toHaveLength(8)
+    expect(L1_DRAWER_TABS).toContain('files')
     expect(L1_DRAWER_TABS).not.toContain('terminal')
     expect(L1_DRAWER_TABS).not.toContain('browser')
     expect(L1_DRAWER_TABS).not.toContain('workflow')
-    // 注册表形状机器锚（§8.2：右 8/底 1/浮 4——迁移源侧清空；[2026-10-19] workflow tab 删除 + trace 一级 tab 追加；
-    // [2026-10-25] 浮层补齐 scheduler/canvas 与 OverlayContent 4 成员一致——容器扩展点统一设计 §6.11 阶段 0；
-    // [2026-11-28] toolCall 一级 tab 追加（过程卡单步详情进右抽屉），右 9）
-    expect(RIGHT_DRAWER_REGISTRY).toHaveLength(9)
+    expect(L1_DRAWER_TABS).not.toContain('doc')
+    expect(L1_DRAWER_TABS).not.toContain('detail')
+    // 注册表形状机器锚（§8.2：右 8/底 1/浮 4——doc/detail 合并为 files；workflow 走浮层；
+    // [2026-10-25] 浮层补齐 scheduler/canvas 与 OverlayContent 4 成员一致；[2026-11-28] toolCall 追加）
+    expect(RIGHT_DRAWER_REGISTRY).toHaveLength(8)
     expect(BOTTOM_DRAWER_REGISTRY).toHaveLength(1)
     expect(OVERLAY_REGISTRY).toHaveLength(4)
     expect(CONTAINER_REGISTRY['bottom-drawer'][0]?.content).toBe('terminal')
   })
 
-  it('drawer 打开态渲染注册表派生视图的全部 L1 tab 按钮（9 个，terminal/browser/workflow 按钮不在）', async () => {
+  it('drawer 打开态渲染注册表派生视图的全部 L1 tab 按钮（8 个，terminal/browser/workflow/doc/detail 按钮不在）', async () => {
     const panel = usePanelStore()
     panel.loadSession(ROOT_PANEL_ID, 's-tab-registry')
     openDrawerTab('git')
@@ -798,6 +804,29 @@ describe('PanelContainer btw tab 接线（btw-question D7 M3-a）', () => {
   })
 })
 
+// 一级 tab 切换 → 收起已打开的模型弹层（drawer-restyle F7/E27）：单入口事件驱动（无时间窗）。
+describe('drawer tab 切换收起模型弹层（drawer-restyle F7）', () => {
+  it('切 tab 时抽屉切换信号版本递增（PanelContainer provide 单一入口）', async () => {
+    const panel = usePanelStore()
+    panel.loadSession(ROOT_PANEL_ID, 's-model-close')
+    openDrawerTab('git')
+    const TickProbe = defineComponent({
+      name: 'Panel',
+      props: { panelId: String, sessionId: { type: String, default: null } },
+      setup() {
+        const tick = inject(DRAWER_TAB_SWITCH_KEY, null)
+        return () => h('div', { 'data-testid': 'panel', 'data-tick': tick ? String(tick.value) : 'missing' })
+      },
+    })
+    const wrapper = await mountContainer({ Panel: TickProbe })
+    await nextTick()
+    expect(wrapper.find('[data-testid="panel"]').attributes('data-tick')).toBe('0')
+    setDrawerTab('files')
+    await nextTick()
+    expect(wrapper.find('[data-testid="panel"]').attributes('data-tick')).toBe('1')
+  })
+})
+
 // ── 抽屉改派生视图（容器扩展点统一 U6）─────────────────────────────────────
 // 标签条数据源 = 注册表派生视图（drawerTabViews）；内容分派 = 生效 tab 的 renderer.kind
 //（host 内置组件表 / view ViewHost）；§11.1-1 三条行为断言（ADR-0049 per-session 分区范式
@@ -806,12 +835,12 @@ describe('抽屉改派生视图（容器扩展点统一 U6）', () => {
   /** 生效 tab = 内置默认项的用户可见断言单源：git 内容面板在场 + git tab 高亮 + 探针 tab 未高亮 */
   function expectGitTabActive(wrapper: Awaited<ReturnType<typeof mountContainer>>): void {
     expect(wrapper.find('[data-testid="git-panel"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="drawer-tab-git"]').classes()).toContain('bg-surface-hover')
+    expect(wrapper.find('[data-testid="drawer-tab-git"]').classes()).toContain('bg-surface-2')
     const probeTab = wrapper.find(`[data-testid="drawer-tab-${PROBE_TAB_ID}"]`)
-    if (probeTab.exists()) expect(probeTab.classes()).not.toContain('bg-surface-hover')
+    if (probeTab.exists()) expect(probeTab.classes()).not.toContain('bg-surface-2')
   }
 
-  it('插件声明 drawer.tab → 标签条派生出新 tab（排内置 9 项之后，§6.16 未声明 order 排后）', async () => {
+  it('插件声明 drawer.tab → 标签条派生出新 tab（排内置 8 项之后，§6.16 未声明 order 排后）', async () => {
     const panel = usePanelStore()
     panel.loadSession(ROOT_PANEL_ID, 's-u6-derive')
     openDrawerTab('git')
@@ -821,9 +850,9 @@ describe('抽屉改派生视图（容器扩展点统一 U6）', () => {
     await nextTick()
 
     const tabIds = wrapper.findAll('[data-testid^="drawer-tab-"]').map((w) => w.attributes('data-testid'))
-    expect(tabIds).toHaveLength(10)
+    expect(tabIds).toHaveLength(9)
     // 未声明 order 的插件项排内置项之后（§6.16②）：末位 = 探针 tab
-    expect(tabIds[9]).toBe(`drawer-tab-${PROBE_TAB_ID}`)
+    expect(tabIds[8]).toBe(`drawer-tab-${PROBE_TAB_ID}`)
     // 插件项文案 = 声明原文 label（§6.16④ 有 label 用原文）
     expect(wrapper.find(`[data-testid="drawer-tab-${PROBE_TAB_ID}"]`).attributes('title')).toBe('探针面板')
   })
@@ -841,7 +870,7 @@ describe('抽屉改派生视图（容器扩展点统一 U6）', () => {
     contentSlotRegistry.clearForPlugin(PROBE_PLUGIN_ID)
     await nextTick()
     expect(wrapper.find(`[data-testid="drawer-tab-${PROBE_TAB_ID}"]`).exists()).toBe(false)
-    expect(wrapper.findAll('[data-testid^="drawer-tab-"]')).toHaveLength(9)
+    expect(wrapper.findAll('[data-testid^="drawer-tab-"]')).toHaveLength(8)
   })
 
   it('renderer.kind=\'view\' → 内容走 ViewHost（插件推树），内置面板不渲染', async () => {
@@ -897,9 +926,10 @@ describe('抽屉改派生视图（容器扩展点统一 U6）', () => {
     await nextTick()
     expect(wrapper.find('[data-testid="plugin-view-host"]').exists()).toBe(true)
 
-    // A→B：B 分区独立（打开 doc），A 的分区不动
+    // A→B：B 分区独立（经旧 doc 入口打开命令文档），A 的分区不动
+    // 旧 doc 归一化为 files → FilesPanel 按瞬态 commandName 渲染 CommandDocPanel（stub doc-panel）
     panel.loadSession(ROOT_PANEL_ID, 's-u6-ssb')
-    openDrawerTab('doc')
+    openDrawerTab('doc', { commandName: '/commit' })
     await nextTick()
     expect(wrapper.find('[data-testid="doc-panel"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="plugin-view-host"]').exists()).toBe(false)

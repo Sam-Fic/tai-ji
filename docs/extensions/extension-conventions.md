@@ -309,7 +309,7 @@ event handler（如 `tool_execution_end`）中向 LLM 注入提示词/通知消�
 - **package.json `taiji.startupConfig` 声明**（推荐，装好即就绪）：声明 `{ "path": "<相对 agentDir 的路径>", "content": { ...默认内容... } }`，宿主 runtime 启动序列统一 ensure（机制实现：`packages/runtime/src/services/extension-startup-config.ts`）——应用装好打开、一个 session 都没建时配置文件即存在、可发现、可手编
 - **「不建文件 + load 侧缺失回落默认」形态**：extension 加载时文件不存在不报错，回落代码内默认值（如 subagent-workflow 改造前的形态）
 
-**声明 content 必须与代码 DEFAULT 常量深相等**：package.json 手改漂移 / DEFAULT 常量变更未同步声明，都会导致「宿主首建内容 ≠ extension 回落内容」分叉。由各包守护测试 `src/__tests__/startup-config-declaration.test.ts`（subagent-workflow 在 `src/execution/__tests__/`）锁死——改任一侧必须同步另一侧，否则测试红。
+**声明 content 必须与代码 DEFAULT 常量深相等**：package.json 手改漂移 / DEFAULT 常量变更未同步声明，都会导致「宿主首建内容 ≠ extension 回落内容」分叉。由各包守护测试 `src/__tests__/startup-config-declaration.test.ts`（subagent-workflow 并簇在 `src/__tests__/wave0-package-structure.test.ts` 的「startupConfig 声明守护」段）锁死——改任一侧必须同步另一侧，否则测试红。
 
 **已存在文件一律跳过，绝不覆盖**（用户配置神圣）：ensure 仅在目标文件不存在时首建（2 空格缩进 + 尾换行 + 0600）；含用户改过/改坏的文件——坏文件的回落是各 extension load 侧 normalize 的职责，不是本机制职责。
 

@@ -70,7 +70,8 @@ export const fixtureGitStatus: GitStatusResult = {
 
 /**
  * Mock git domain。status 返回 fixture 深拷贝（注入 sessionId）；
- * stage/unstage/commit 仅 ack（mock 不模拟真实 git 写操作，D7 不模拟失败）。
+ * stage/unstage/commit 仅 ack（mock 不模拟真实 git 写操作，D7 不模拟失败），
+ * commit 返回空回执对象（与 real domain 同接口，不伪造 headHash）。
  *
  * Wave 1a 创建 api/domains/git.ts（real）后，api/index.ts 加：
  *   export const git = isMock ? mockApi.git : realGit
@@ -114,8 +115,9 @@ export const git = {
   async unstage(_sessionId: string, _filePaths?: string[]): Promise<void> {
     await sleep(TIMING.ack)
   },
-  async commit(_sessionId: string, _message?: string): Promise<void> {
+  async commit(_sessionId: string, _message?: string): Promise<{ headHash?: string }> {
     await sleep(TIMING.ack)
+    return {}
   },
   // 与 real api/domains/git.ts 同构：切换分支（#6）。mock 仅 ack，不模拟真实 checkout/dirty 冲突
   async checkout(_sessionId: string, _name: string): Promise<void> {

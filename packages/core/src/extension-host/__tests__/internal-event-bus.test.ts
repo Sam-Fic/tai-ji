@@ -71,6 +71,17 @@ describe("command-registry", () => {
       expect(cmd?.handlerRef).toBeUndefined() // 声明型无 handler（R2）
     })
 
+    it('TC-1c: viewSessionArg 声明透传（command 声明 → ContributionRecord → CommandRecord，声明驱动注入的查表键）', () => {
+      const { registry } = setup()
+      registry.registerFromContribution(commandContribution({
+        contributionId: 'p1.needsSession',
+        command: { title: '需会话归属', viewSessionArg: 'sessionId' },
+      }))
+      registry.registerFromContribution(commandContribution())
+      expect(registry.get('p1.needsSession')?.viewSessionArg).toBe('sessionId')
+      expect(registry.get('p1.hello')?.viewSessionArg).toBeUndefined()
+    })
+
     it('TC-1b: registerCommand 手动注册（api.commands.register 入口）→ get/list 正确', () => {
       const { registry } = setup()
       registry.registerCommand({
@@ -371,6 +382,13 @@ describe("contribution-registry", () => {
         'scheduler-manager.run',
         'scheduler-manager.delete',
       ])
+      // 视图会话注入声明（声明的 value = 插件 handler 消费的参数名）：三条写命令各自声明，
+      // 宿主按声明查表把视图 scope 会话合入 args[viewSessionArg]（无声明 = args 逐字节不变）
+      expect(builtinContributions[1].contributes.commands?.map((c) => c.viewSessionArg)).toEqual([
+        'sessionId',
+        'sessionId',
+        'sessionId',
+      ])
     })
   })
 
@@ -399,6 +417,22 @@ describe("contribution-registry", () => {
       // configuration 的 placement = 壳注册的设置页分区挂载点名（对齐 registerMountPoints；
       // 旧值 'settings' 是失配名，壳从未注册该名字）
       expect(all.find((c) => c.type === 'configuration')?.placement).toBe('settings.section')
+    })
+
+    it('TC-5c2: loadExternal 的 command 声明 viewSessionArg → ContributionRecord.command 透传（外部插件同样可按声明获注入）', () => {
+      const { registry } = setup()
+      registry.loadExternal([{
+        pluginId: 'ext1',
+        contributes: {
+          commands: [
+            { command: 'ext1.write', title: '写命令', viewSessionArg: 'sessionId' },
+            { command: 'ext1.read', title: '读命令' },
+          ],
+        },
+      }])
+      const all = registry.getContributions({ pluginId: 'ext1', type: 'command' })
+      expect(all.find((c) => c.contributionId === 'ext1.write')?.command?.viewSessionArg).toBe('sessionId')
+      expect(all.find((c) => c.contributionId === 'ext1.read')?.command?.viewSessionArg).toBeUndefined()
     })
 
     it('TC-5h: 跨 type 输出顺序固定（view→menu→command→slashCommand→configuration）', () => {

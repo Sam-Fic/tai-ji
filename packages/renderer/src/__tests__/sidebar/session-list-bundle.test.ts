@@ -1094,6 +1094,70 @@ describe('N8 hover 详情卡（demo .sess-pop：行首图标 + 立即开 + 末�
     expect(card?.querySelectorAll('svg')).toHaveLength(1)
     wrapper.unmount()
   })
+
+  it('鼠标焦点（非 focus-visible）不开卡；pointerenter 开 / pointerleave 关', async () => {
+    const wrapper = mountItem()
+    const row = wrapper.find('.session-item')
+    // jsdom 的 matches(':focus-visible') 恒 false——等价于鼠标点击 / 菜单焦点恢复后的非键盘焦点
+    await row.trigger('focusin')
+    await nextTick()
+    expect(document.body.querySelector('[data-testid="session-detail-card"]')).toBeNull()
+
+    await row.trigger('pointerenter')
+    await nextTick()
+    expect(document.body.querySelector('[data-testid="session-detail-card"]')).not.toBeNull()
+    await row.trigger('pointerleave')
+    await nextTick()
+    expect(document.body.querySelector('[data-testid="session-detail-card"]')).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('键盘 focus-visible 开卡 / focusout 关；scroll 与 window blur 同样收卡', async () => {
+    const wrapper = mountItem()
+    const row = wrapper.find('.session-item')
+    const matchesSpy = vi
+      .spyOn(HTMLElement.prototype, 'matches')
+      .mockImplementation((selector: string) => selector === ':focus-visible')
+    await row.trigger('focusin')
+    matchesSpy.mockRestore()
+    await nextTick()
+    expect(document.body.querySelector('[data-testid="session-detail-card"]')).not.toBeNull()
+
+    await row.trigger('focusout')
+    await nextTick()
+    expect(document.body.querySelector('[data-testid="session-detail-card"]')).toBeNull()
+
+    // 再开一次，验 scroll 收卡（列表滚动后 fixed 坐标失效，且离开事件可能缺失）
+    await row.trigger('pointerenter')
+    await nextTick()
+    expect(document.body.querySelector('[data-testid="session-detail-card"]')).not.toBeNull()
+    window.dispatchEvent(new Event('scroll'))
+    await nextTick()
+    expect(document.body.querySelector('[data-testid="session-detail-card"]')).toBeNull()
+
+    // 再开一次，验 window blur 收卡
+    await row.trigger('pointerenter')
+    await nextTick()
+    expect(document.body.querySelector('[data-testid="session-detail-card"]')).not.toBeNull()
+    window.dispatchEvent(new Event('blur'))
+    await nextTick()
+    expect(document.body.querySelector('[data-testid="session-detail-card"]')).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('hover 让位只认 focus-visible，不再绑 focus-within（鼠标焦点残留不隐藏状态槽）', () => {
+    const wrapper = mountItem()
+    const meta = wrapper.find('[data-testid="session-meta"]')
+    const metaClasses = meta.classes().join(' ')
+    expect(metaClasses).toContain('group-focus-visible/item:opacity-0')
+    expect(metaClasses).not.toContain('group-focus-within/item')
+    const actions = wrapper.find('div.absolute.inset-0')
+    expect(actions.exists()).toBe(true)
+    expect(actions.classes().join(' ')).toContain('group-focus-visible/item:opacity-100')
+    expect(actions.classes().join(' ')).not.toContain('group-focus-within/item')
+    expect(actions.classes().join(' ')).toContain('pointer-events-none')
+    wrapper.unmount()
+  })
 })
 
 // ======================================================================

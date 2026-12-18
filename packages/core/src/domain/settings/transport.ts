@@ -60,7 +60,6 @@ import type {
   ProviderId,
   RenameMode,
   RenameStyle,
-  UsageStatsResult,
   UsageAnalysisFilter,
   UsageAnalysisResult,
   PiLaunchPreset,
@@ -261,9 +260,7 @@ export interface SettingsTransport {
   getCodemodeEnabled(): Promise<CodemodeEnabledResult>
 
   // ── 用量 / 子代理引擎 ──
-  /** 用量统计（session JSONL 扫描聚合） */
-  getUsageStats(): Promise<UsageStatsResult>
-  /** 深度分析统计（账本口径：含已删会话/subagent/workflow/zcode；先惰性入账再聚合） */
+  /** 深度分析统计（账本口径：含已删会话/subagent/workflow/zcode；先惰性入账再聚合；含 statsRows） */
   getUsageAnalysis(filter: UsageAnalysisFilter): Promise<UsageAnalysisResult>
   /** 清除用量账本（不可撤销；调用方须先做用户确认） */
   clearUsageLedger(): Promise<{ clearedAt: number }>

@@ -2518,7 +2518,7 @@ function spyRestoreKernel(svc: SessionService) {
 }
 
 /**
- * 构造真实 SessionService + 可编程 pm.getClient（session-service-w07-bus.test.ts makeEnv_m3_m3
+ * 构造真实 SessionService + 可编程 pm.getClient（session-record-entries.test.ts makeEnv_m3_m3
  * 同款轻量模式：mock pm/broker/adapterFactory，构造参数中未被测路径消费的依赖给最小桩）。
  */
 function makeEnv_m3_m3(getClientImpl: (sessionId: string) => IPiEngine | undefined) {
@@ -2792,7 +2792,7 @@ function createMockWs() {
 }
 
 /**
- * 构造真实 SessionService + 真实 MessageBus（对齐 session-service-w07-bus.test.ts 的 makeEnv_m3_m3），
+ * 构造真实 SessionService + 真实 MessageBus（对齐 session-record-entries.test.ts 的 makeEnv_m3_m3），
  * sendCb 捕获 initializeManagedSession 注入 adapterFactory 的 send 回调。
  */
 function makeEnv_m3_m3() {

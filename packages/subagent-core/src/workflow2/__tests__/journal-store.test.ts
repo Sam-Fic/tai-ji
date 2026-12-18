@@ -15,6 +15,7 @@ import { generateWorkflowRunId } from "../domain/ids.ts";
 import { reduce } from "../domain/reduce.ts";
 import { assertNotLegacyRunOnly, listNewFormatRunIds } from "../storage/legacy-guard.ts";
 import { JournalWriter, RESULT_SPILL_THRESHOLD_BYTES, readJournalEvents, readJournalText, workflowRunJournalPath } from "../storage/journal-store.ts";
+import { setJournalAppendListener } from "../../execution/persistence/journal-notify.ts";
 import { SpillWriter, runArtifactsDir } from "../storage/spill.ts";
 import { Workflow2Engine, Workflow2Error, type Workflow2EnginePorts } from "../engine/engine.ts";
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "../../../../../test-guard/integration-gate.ts";
@@ -528,3 +529,77 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 		expect(reduce(events).lifecycle).toBe("interrupted");
 	});
 });
+
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
+  `JournalWriter.append 推送 run 域 journal-notify（W-P1 run 域通道）${INTEGRATION_DESCRIBE_SUFFIX}`,
+  () => {
+		const notifications: Array<{ domain: string; fileKey: string; events: readonly unknown[] }> = [];
+
+		afterEach(() => {
+			setJournalAppendListener(null);
+			notifications.length = 0;
+		});
+
+		it("落盘成功后 listener 收到 (\"run\", runId, [完整信封])，runId 从 <runId>.jsonl 派生", async () => {
+			setJournalAppendListener((domain, fileKey, events) => {
+				notifications.push({ domain, fileKey, events });
+			});
+			const path = workflowRunJournalPath(ROOT_SID, RUN_ID, dir);
+			const writer = new JournalWriter(path, 1);
+			const envelope = await writer.append({
+				type: "run.created",
+				runId: RUN_ID,
+				rootSessionId: ROOT_SID,
+				workflowName: "demo",
+				displayScriptPath: "/tmp/demo.js",
+				scriptSource: 'log("x");',
+				args: {},
+			} as never);
+
+			expect(notifications).toHaveLength(1);
+			expect(notifications[0]?.domain).toBe("run");
+			expect(notifications[0]?.fileKey).toBe(RUN_ID);
+			expect(notifications[0]?.events).toEqual([envelope]);
+			expect(notifications[0]?.events[0]).toBe(envelope); // 推的就是刚落盘的完整信封（含 seq/ts/v）
+		});
+
+		it("监听者抛异常不反噬落盘主链（信封照常 resolve、文件已落盘）", async () => {
+			setJournalAppendListener(() => {
+				throw new Error("listener exploded");
+			});
+			const path = workflowRunJournalPath(ROOT_SID, RUN_ID, dir);
+			const writer = new JournalWriter(path, 1);
+			const envelope = await writer.append({
+				type: "run.created",
+				runId: RUN_ID,
+				rootSessionId: ROOT_SID,
+				workflowName: "demo",
+				displayScriptPath: "/tmp/demo.js",
+				scriptSource: 'log("x");',
+				args: {},
+			} as never);
+
+			expect(envelope.seq).toBe(1);
+			expect(readJournalEvents(path).map((e) => e.seq)).toEqual([1]);
+		});
+
+		it.skipIf(IS_ROOT)("落盘失败（只读 journal）不推送 listener（seq 回退零断档）", async () => {
+			const path = workflowRunJournalPath(ROOT_SID, RUN_ID, dir);
+			mkdirSync(dirname(path), { recursive: true });
+			writeFileSync(path, `${firstFrameLine()}\n`, "utf8");
+			setJournalAppendListener((domain, fileKey, events) => {
+				notifications.push({ domain, fileKey, events });
+			});
+			chmodSync(path, 0o400);
+			try {
+				const writer = new JournalWriter(path, 2);
+				await expect(writer.append({ type: "run.logged", level: "log", message: "will fail" } as never)).rejects.toThrow(
+					/data_dir_unhealthy/,
+				);
+				expect(notifications).toHaveLength(0);
+			} finally {
+				chmodSync(path, 0o600);
+			}
+		});
+	},
+);

@@ -19,9 +19,10 @@ import { ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import type { GuiComponent, GuiComponentProps } from '@zhushanwen/extension-protocol'
 import { ACTION_EXECUTOR_KEY, CONTAINER_NAVIGATION_KEY, GuiComponentRenderer, type ActionExecutor } from '@taiji/ui/rendering-protocol'
+import { ViewHost, VIEW_HOST_SOURCE_KEY, type ViewHostSource } from '@taiji/ui/extension-host'
 import { ContainerNavigationExecutor } from '@taiji/core'
 import { bindDrawerSessionId, bindSubagentRecordLookup, getDrawerControlState, _resetDrawerForTest } from '@taiji/core/domain/drawer'
-import { getOverlayControlState, _resetOverlayForTest } from '@taiji/core/domain/overlay'
+import { getOverlayControlState, getWorkspaceState, _resetOverlayForTest } from '@taiji/core/domain/overlay'
 import type { SubagentRecord, WorkflowRunRecord } from '@taiji/shared'
 import { getExtensionBus, initExtensionHostBridge, HEADER_ACTIONS_SOURCE_KEY, __testing } from '@/composables/shell/useExtensionHostBridge'
 import { useToast } from '@/composables/useToast'
@@ -180,16 +181,17 @@ describe('lookup.resolveTargets：内置抽屉声明 → 浮层注册表投影 �
     expect(console.warn).not.toHaveBeenCalled()
   })
 
-  it('ui.scheduler 不经声明通道：OVERLAY_REGISTRY 投影补解析 → overlay sink 直开 scheduler', () => {
+  it('ui.scheduler 不经声明通道：OVERLAY_REGISTRY 投影补解析 → overlay sink 直开 scheduler（workspace 载荷）', () => {
     const navigator = initBridgeNavigator()
 
     const result = navigator.navigate({ kind: 'overlay', tabId: 'ui.scheduler' })
 
     expect(result.ok).toBe(true)
-    // sink.openOverlayContent → core openOverlayContent('scheduler') → openSchedulerOverlay
+    // sink.openOverlayContent → core openOverlayContent('scheduler') → openOverlayWorkspace
+    // （overlay 重构：scheduler 分支写 workspace 固定任务列表 tab + 开 workspace 载荷浮层）
     const overlay = getOverlayControlState()
     expect(overlay.isOpen).toBe(true)
-    expect(overlay.current).toEqual({ kind: 'scheduler', payload: { sessionId: FOCUS_SESSION } })
+    expect(overlay.current).toEqual({ kind: 'workspace', payload: { sessionId: FOCUS_SESSION } })
     expect(console.warn).not.toHaveBeenCalled()
   })
 
@@ -205,10 +207,11 @@ describe('lookup.resolveTargets：内置抽屉声明 → 浮层注册表投影 �
   })
 })
 
-// ── lookup.hasData：workflow 唯一 openableWithoutData=false 成员 ──────────
+// ── lookup.hasData：overlay 重构后内置段 openableWithoutData 全 true（workflow 有列表页）
+// 端口不再被内置段消费，形状保留供声明侧 false 成员；workflow 无数据也放行（列表页）──
 
-describe('lookup.hasData：workflow 无数据不开空浮层', () => {
-  it('焦点会话无 runs → hasData false → not-openable，浮层不打开', () => {
+describe('lookup.hasData：workflow 空数据也放行（列表页形态，openableWithoutData=true）', () => {
+  it('焦点会话无 runs → 不走数据事实门，直接放行开 workspace 浮层（工作流列表页空数据可进）', () => {
     const navigator = initBridgeNavigator()
 
     const result = navigator.navigate({
@@ -217,11 +220,17 @@ describe('lookup.hasData：workflow 无数据不开空浮层', () => {
       params: { runId: 'run-7' },
     })
 
-    expect(result).toMatchObject({ ok: false, reason: 'not-openable' })
-    expect(getOverlayControlState().isOpen).toBe(false)
+    expect(result.ok).toBe(true)
+    // openOverlayContent workflow 分支 → openOverlayWorkspace：先写 workspace run 实例 tab
+    // 再开 workspace 载荷浮层（骨架由实例页挂载加载，core 不经注入桥直写）
+    const overlay = getOverlayControlState()
+    expect(overlay.isOpen).toBe(true)
+    expect(overlay.current).toEqual({ kind: 'workspace', payload: { sessionId: FOCUS_SESSION } })
+    expect(getWorkspaceState().l2.workflow.tabs.some((t) => 'runId' in t && t.runId === 'run-7')).toBe(true)
+    expect(console.warn).not.toHaveBeenCalled()
   })
 
-  it('焦点会话有 runs → hasData true → 放行（workflow 凭 runId 走参数化通道）', async () => {
+  it('焦点会话有 runs → 放行（workflow 凭 runId 走参数化通道——数据事实不再门禁）', async () => {
     seedWorkflowRun('run-7')
     await useWorkflowStore().loadWorkflows(FOCUS_SESSION)
     const navigator = initBridgeNavigator()
@@ -233,8 +242,7 @@ describe('lookup.hasData：workflow 无数据不开空浮层', () => {
     })
 
     expect(result.ok).toBe(true)
-    // workflow 打开经 renderer 绑定的浮层 opener（headless 测试态未绑定 = 可选调用 no-op，
-    // 不写 overlay 控制态）；本用例断言校验链放行 + 未误报 not-openable
+    // workflow 打开直写 workspace（openOverlayWorkspace）；本用例断言校验链放行 + 未误报 not-openable
     expect(console.warn).not.toHaveBeenCalled()
   })
 
@@ -481,6 +489,175 @@ describe('RL6-A 宿主薄命令分叉：taiji.* 命中直转 session 域 RPC（�
 })
 
 // ── 未命中：既有 provider 链零变化 ────────────────────────────────────────
+
+// ── 命令声明的视图会话注入（overlay 重构「定时任务挂点」声明驱动）──────────
+
+/**
+ * 注册一条带视图会话注入声明的命令（既有通路：贡献记录 + status-change active 重放）。
+ * viewSessionArg 是 command 贡献声明字段（声明侧自带插件自己的参数名），宿主按声明注入。
+ */
+function registerSchedulerCommand(): void {
+  const handles = __testing.lastInitHandles
+  if (!handles) throw new Error('initExtensionHostBridge 未写入 __testing.lastInitHandles')
+  handles.contributions.registerContribution({
+    pluginId: 'scheduler-manager',
+    contributionId: 'scheduler-manager.toggle',
+    type: 'command',
+    placement: 'panel.header',
+    available: false,
+    command: { title: '暂停/恢复定时任务', viewSessionArg: 'sessionId' },
+  })
+  getExtensionBus().emit({ kind: 'plugin-status-change', pluginId: 'scheduler-manager', status: 'active' })
+}
+
+describe('ActionExecutor ctx 注入：按命令声明的 viewSessionArg 合入 ctx.viewSessionId', () => {
+  it('声明 viewSessionArg 的命令 + ctx.viewSessionId → args 构造新对象（原 args 浅拷贝 + args[viewSessionArg]），帧带归属会话', async () => {
+    const executor = initBridge()
+    registerSchedulerCommand()
+
+    const args = { id: 'job-9', enabled: false }
+    await executor.execute('scheduler-manager.toggle', args, { viewSessionId: FOCUS_SESSION })
+    await flush()
+
+    expect(providerFrames()).toEqual([
+      {
+        type: 'plugin.executeCommand',
+        payload: { pluginId: 'scheduler-manager', commandId: 'scheduler-manager.toggle', args: { id: 'job-9', enabled: false, sessionId: FOCUS_SESSION } },
+      },
+    ])
+    // 原 args 对象不被改写（构造新对象，非原地合入）
+    expect(args).toEqual({ id: 'job-9', enabled: false })
+  })
+
+  it('未声明 viewSessionArg 的命令带 ctx → args 逐字节不变（注入按声明，不按插件归属）', async () => {
+    const executor = initBridge()
+    registerSchedulerCommand()
+    const handles = __testing.lastInitHandles
+    if (!handles) throw new Error('initExtensionHostBridge 未写入 __testing.lastInitHandles')
+    handles.contributions.registerContribution({
+      pluginId: 'other-plugin',
+      contributionId: 'other-plugin.do',
+      type: 'command',
+      placement: 'panel.header',
+      available: false,
+      command: { title: '其它插件命令' },
+    })
+    getExtensionBus().emit({ kind: 'plugin-status-change', pluginId: 'other-plugin', status: 'active' })
+
+    await executor.execute('other-plugin.do', { id: 'x-1' }, { viewSessionId: FOCUS_SESSION })
+    await flush()
+
+    expect(providerFrames()).toEqual([
+      {
+        type: 'plugin.executeCommand',
+        payload: { pluginId: 'other-plugin', commandId: 'other-plugin.do', args: { id: 'x-1' } },
+      },
+    ])
+  })
+
+  it('非 scheduler-manager 插件的命令只要声明 viewSessionArg 也按声明注入（宿主零插件 id 知识，参数名由声明自带）', async () => {
+    const executor = initBridge()
+    const handles = __testing.lastInitHandles
+    if (!handles) throw new Error('initExtensionHostBridge 未写入 __testing.lastInitHandles')
+    handles.contributions.registerContribution({
+      pluginId: 'other-plugin',
+      contributionId: 'other-plugin.do',
+      type: 'command',
+      placement: 'panel.header',
+      available: false,
+      command: { title: '其它插件命令', viewSessionArg: 'ownerSession' },
+    })
+    getExtensionBus().emit({ kind: 'plugin-status-change', pluginId: 'other-plugin', status: 'active' })
+
+    await executor.execute('other-plugin.do', { id: 'x-1' }, { viewSessionId: FOCUS_SESSION })
+    await flush()
+
+    expect(providerFrames()).toEqual([
+      {
+        type: 'plugin.executeCommand',
+        payload: { pluginId: 'other-plugin', commandId: 'other-plugin.do', args: { id: 'x-1', ownerSession: FOCUS_SESSION } },
+      },
+    ])
+  })
+
+  it('声明 viewSessionArg 的命令无 ctx（ctx 未传/viewSessionId 空）→ args 不变（含 args 仍 undefined）', async () => {
+    const executor = initBridge()
+    registerSchedulerCommand()
+
+    await executor.execute('scheduler-manager.toggle', { id: 'job-9' })
+    await executor.execute('scheduler-manager.toggle', { id: 'job-10' }, { viewSessionId: '' })
+    await flush()
+
+    expect(providerFrames().map((f) => f.payload.args)).toEqual([{ id: 'job-9' }, { id: 'job-10' }])
+  })
+})
+
+describe('ViewHost 视图会话响应式源：切会话不重挂，树内写命令 args.sessionId 跟随新会话', () => {
+  /** 挂载真实 ViewHost（生产壳同链：ViewHost → GuiComponentRenderer → action-bar → ACTION_EXECUTOR_KEY）。
+   *  切会话通过 setProps 换 scope（模拟快捷面板 / HeaderActionsHost / Composer 工具栏 / SchedulerPane
+   *  等跨会话复用挂载位：scope 变、组件不重挂）。 */
+  function mountViewHost(executor: ActionExecutor) {
+    const store: ViewHostSource = {
+      getView: (_sessionId, viewId) =>
+        viewId === 'scheduler.modal'
+          ? {
+              viewId,
+              pluginId: 'scheduler-manager',
+              guiTree: [
+                {
+                  type: 'action-bar',
+                  props: {
+                    items: [
+                      { id: 'toggle-1', label: '暂停', commandId: 'scheduler-manager.toggle', args: { id: 'job-9', enabled: false } },
+                    ],
+                  },
+                },
+              ],
+              updatedAt: 1,
+            }
+          : undefined,
+      getViewIds: () => [],
+    }
+    return mount(ViewHost, {
+      props: { viewId: 'scheduler.modal', scope: { kind: 'session', sessionId: 'sess-a' } },
+      global: {
+        provide: {
+          [VIEW_HOST_SOURCE_KEY as symbol]: store,
+          [ACTION_EXECUTOR_KEY as symbol]: executor,
+        },
+      },
+    })
+  }
+
+  it('scope 换会话 → 不重挂且 toggle 命令 args.sessionId = 新会话（旧会话不残留）', async () => {
+    const executor = initBridge()
+    registerSchedulerCommand()
+    const wrapper = mountViewHost(executor)
+    await flush()
+
+    const btn = wrapper.find('[data-testid="gui-action-bar-item-toggle-1"]')
+    expect(btn.exists()).toBe(true)
+    await btn.trigger('click')
+    await flush()
+    expect(providerFrames().at(-1)?.payload).toEqual({
+      pluginId: 'scheduler-manager',
+      commandId: 'scheduler-manager.toggle',
+      args: { id: 'job-9', enabled: false, sessionId: 'sess-a' },
+    })
+
+    // 切会话（跨会话重建 workspace）：scope 变化、组件实例不重建
+    await wrapper.setProps({ scope: { kind: 'session', sessionId: 'sess-b' } })
+    await flush()
+    await wrapper.find('[data-testid="gui-action-bar-item-toggle-1"]').trigger('click')
+    await flush()
+    expect(providerFrames().at(-1)?.payload).toEqual({
+      pluginId: 'scheduler-manager',
+      commandId: 'scheduler-manager.toggle',
+      args: { id: 'job-9', enabled: false, sessionId: 'sess-b' },
+    })
+    wrapper.unmount()
+  })
+})
 
 describe('未命中走既有 provider 链（scheduler-manager 形态零变化）', () => {
   it('provider 插件命令点击照旧发 plugin.executeCommand 帧，零 session RPC', async () => {

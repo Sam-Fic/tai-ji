@@ -30,7 +30,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { usePanelStore, ROOT_PANEL_ID } from '@/stores/panel'
 import type { ServerMessageMap, ToolCall } from '@taiji/shared'
 import ToolRow from '@taiji/ui/features/chat/ToolRow.vue'
-import { bindDrawerSessionId, _resetDrawerForTest } from '@taiji/core/domain/drawer'
+import { bindDrawerSessionId, _resetDrawerForTest, useDrawerControl, useToolCallSelection } from '@taiji/core/domain/drawer'
 import { mockChatProvide } from '@/__tests__/helpers/chat-view-deps'
 import QueueBubble from '@/components/panel/QueueBubble.vue'
 import type { QueueRow } from '@/composables/panel/useQueueRows'
@@ -133,6 +133,7 @@ import TraceInspector from '@/components/panel/trace/TraceInspector.vue'
 import {
   _resetTraceStoreForTest,
   bindTraceSessionId,
+  clearTraceSelection,
   ensureTraceLoaded,
   selectTraceEntry,
   useSessionTrace,
@@ -228,7 +229,7 @@ beforeEach(() => {
 })
 
 describe('A44 drawer inspector 联动（trace 一级 tab：自动打开切 tab / 返回空态 / 选中态保留）', () => {
-  it('组件级：选中 USER 行渲染详情（全文 / kv / 原始 JSON），返回清除选中', async () => {
+  it('组件级：选中 USER 行渲染详情（全文 / kv / 原始 JSON）；无返回钮，清除选中后 inspector 卸载内容', async () => {
     await readyPartition()
     selectTraceEntry(SID, 'u1')
     await nextTick()
@@ -239,9 +240,12 @@ describe('A44 drawer inspector 联动（trace 一级 tab：自动打开切 tab /
     expect(body.text()).toContain('帮我修一下重试逻辑')
     expect(body.text()).toContain('u1')
     expect(body.text()).toContain('role')
-    // 返回 → selectedKey 清除（inspector 数据源为空）
-    await view.find('[data-testid="trace-inspector-back"]').trigger('click')
+    // G13/F26：无返回按钮（清选中走外部通道）
+    expect(view.find('[data-testid="trace-inspector-back"]').exists()).toBe(false)
+    clearTraceSelection(SID)
+    await nextTick()
     expect(useSessionTrace().partition.value.selectedKey).toBeNull()
+    expect(view.find('[data-testid="trace-inspector"]').exists()).toBe(false)
     view.unmount()
   })
 
@@ -280,13 +284,14 @@ describe('A44 drawer inspector 联动（trace 一级 tab：自动打开切 tab /
     expect(wrapper.find('[data-testid="drawer-panel"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="trace-inspector"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="git-panel"]').exists()).toBe(false)
-    // trace 是正式一级 tab：按钮存在且高亮（选中态样式 bg-surface-hover）
+    // trace 是正式一级 tab：按钮存在且高亮（选中态样式 bg-surface-2）
     const traceTab = wrapper.find('[data-testid="drawer-tab-trace"]')
     expect(traceTab.exists()).toBe(true)
-    expect(traceTab.classes()).toContain('bg-surface-hover')
+    expect(traceTab.classes()).toContain('bg-surface-2')
 
-    // 返回 → selectedKey 清除 → trace tab 空态 fallback（drawer-widget-empty）
-    await wrapper.find('[data-testid="trace-inspector-back"]').trigger('click')
+    // 清选中（外部通道）→ trace tab 空态 fallback（drawer-widget-empty）；无返回钮
+    expect(wrapper.find('[data-testid="trace-inspector-back"]').exists()).toBe(false)
+    clearTraceSelection(SID)
     await nextTick()
     await nextTick()
     expect(wrapper.find('[data-testid="trace-inspector"]').exists()).toBe(false)
@@ -355,7 +360,7 @@ describe('C2 MALFORMED 行「打开所在目录」（reveal-in-folder IPC 接线
   })
 })
 
-describe('assistant 子 block 详情（聚合态清单 + block 态全文 + TOOL 输出 + 框选）', () => {
+describe('assistant 单 block 详情（drawer-restyle G13/F26：默认第 2 block + 1 基显示 + 步进 + TOOL 输出 + 框选）', () => {
   async function mountInspector(key: string) {
     await readyPartition()
     selectTraceEntry(SID, key)
@@ -363,72 +368,112 @@ describe('assistant 子 block 详情（聚合态清单 + block 态全文 + TOOL 
     return mount(TraceInspector, { props: { sessionId: SID } })
   }
 
-  it('聚合态：blocks 清单逐块展示（toolCall 预览含 name+arguments——真实字段口径回归）+ usage kv', async () => {
+  it('选中 entry 默认展示第 2 个 block（不足 2 个展示第 1 个）；无条目/块列表（右侧只看单个 block）', async () => {
     const view = await mountInspector('a1')
     const body = view.find('[data-testid="trace-inspector-body"]')
-    const list = view.find('[data-testid="trace-inspector-blocks"]')
-    expect(list.exists()).toBe(true)
-    const items = list.findAll('[data-testid^="trace-inspector-block-"]')
-    expect(items).toHaveLength(3)
-    expect(items[0]!.text()).toContain('先定位问题')
-    expect(items[1]!.text()).toContain('read')
-    expect(items[1]!.text()).toContain('a.ts')
-    expect(items[2]!.text()).toContain('读取完成')
-    // usage 标量进 kv（meta SSOT）+ 行尾右侧弱标注（互斥桶语义解释）
-    expect(body.text()).toContain('inputTokens')
-    expect(body.text()).toContain('21318')
-    expect(body.text()).toContain('192')
-    expect(body.text()).toContain('未缓存')
-    expect(body.text()).toContain('缓存命中')
-    // 输入侧合计行：21318 + 192
-    expect(body.text()).toContain('inputTotal')
-    expect(body.text()).toContain('21510')
+    // a1 blocks = [thinking, toolCall(read), text]；默认第 2 个 = toolCall
+    expect(body.text()).toContain('read')
+    expect(body.text()).toContain('call_1')
+    const position = view.find('[data-testid="trace-inspector-position"]').text()
+    expect(position).toContain('#3')
+    expect(position).toContain('block 2 / 3')
+    expect(view.find('[data-testid="trace-inspector-badge"]').text()).toBe('toolCall')
+    expect(view.find('[data-testid="trace-inspector-badge"]').classes().join(' ')).toContain('bg-warn-soft')
+    // 脚注 1 基（与头部定位同基准）
+    expect(view.find('[data-testid="trace-inspector-footnote"]').text()).toBe('来源：session trace JSONL · 只读 · 第 2 / 3 个 block')
+    // 不渲染任何条目/块列表（列表在主窗口）
+    expect(view.find('[data-testid="trace-inspector-blocks"]').exists()).toBe(false)
+    expect(view.find('[data-testid="trace-inspector-block-1"]').exists()).toBe(false)
+    expect(view.find('[data-testid="trace-inspector-block-2"]').exists()).toBe(false)
+    // 中间 block：‹ › 均可步进
+    expect(view.find('[data-testid="trace-inspector-prev"]').attributes('disabled')).toBeUndefined()
+    expect(view.find('[data-testid="trace-inspector-next"]').attributes('disabled')).toBeUndefined()
+    view.unmount()
+
+    // 不足 2 个 block（a2 只有 1 个 thinking）：默认第 1 个 + 首尾禁用
+    const single = await mountInspector('a2')
+    const singlePos = single.find('[data-testid="trace-inspector-position"]').text()
+    expect(singlePos).toContain('block 1 / 1')
+    expect(single.find('[data-testid="trace-inspector-prev"]').attributes('disabled')).toBeDefined()
+    expect(single.find('[data-testid="trace-inspector-next"]').attributes('disabled')).toBeDefined()
+    expect(single.find('[data-testid="trace-inspector-footnote"]').text()).toBe('来源：session trace JSONL · 只读 · 第 1 / 1 个 block')
+    expect(single.find('[data-testid="trace-inspector-block-content"]').text()).toContain('已脱敏')
+    single.unmount()
+  })
+
+  it('‹ › 步进（首尾边界禁用）：内部 key 保持 0 基 `<entryKey>#block-N`，显示/脚注同步 1 基', async () => {
+    const view = await mountInspector('a1')
+    const pos = () => view.find('[data-testid="trace-inspector-position"]').text()
+    const footnote = () => view.find('[data-testid="trace-inspector-footnote"]').text()
+    // 默认第 2（index 1）→ › 到第 3（index 2，text block）
+    await view.find('[data-testid="trace-inspector-next"]').trigger('click')
+    expect(useSessionTrace().partition.value.selectedKey).toBe('a1#block-2')
+    expect(pos()).toContain('block 3 / 3')
+    expect(footnote()).toBe('来源：session trace JSONL · 只读 · 第 3 / 3 个 block')
+    expect(view.find('[data-testid="trace-inspector-next"]').attributes('disabled')).toBeDefined()
+    const textBody = view.find('[data-testid="trace-inspector-block-content"]')
+    expect(textBody.text()).toBe('读取完成')
+    expect(textBody.classes()).toContain('whitespace-pre-wrap')
+    expect(textBody.classes()).toContain('text-[length:var(--text-sm)]')
+    expect(view.find('[data-testid="trace-inspector-badge"]').classes().join(' ')).toContain('bg-surface-2')
+
+    // 回退到第 1（index 0，thinking 引用卡）：内部 key 0 基 `#block-0`
+    await view.find('[data-testid="trace-inspector-prev"]').trigger('click')
+    await view.find('[data-testid="trace-inspector-prev"]').trigger('click')
+    expect(useSessionTrace().partition.value.selectedKey).toBe('a1#block-0')
+    expect(pos()).toContain('block 1 / 3')
+    expect(view.find('[data-testid="trace-inspector-prev"]').attributes('disabled')).toBeDefined()
+    const thinkingCard = view.find('[data-testid="trace-inspector-thinking"]')
+    expect(thinkingCard.exists()).toBe(true)
+    expect(thinkingCard.classes()).toContain('border-reasoning')
+    expect(view.find('[data-testid="trace-inspector-badge"]').classes().join(' ')).toContain('bg-reasoning-soft')
+    const thinkingBody = view.find('[data-testid="trace-inspector-block-content"]')
+    expect(thinkingBody.text()).toContain('先定位问题')
+    expect(thinkingBody.text()).toContain('再改代码')
+    expect(thinkingBody.classes()).toContain('text-neutral-fg-2')
     view.unmount()
   })
 
-  it('点击清单项进入 block 态：toolCall 显示 name/callId/arguments，可跳到配对 TOOL 行', async () => {
+  it('toolCall block：kv-grid + arguments 卡，点击「查看该工具结果 →」跳工具调用面板（既有 selectToolCall 通道）', async () => {
     const view = await mountInspector('a1')
-    await view.find('[data-testid="trace-inspector-block-1"]').trigger('click')
-    expect(useSessionTrace().partition.value.selectedKey).toBe('a1#block-1')
-    await nextTick()
-
     const body = view.find('[data-testid="trace-inspector-body"]')
     expect(body.text()).toContain('read')
     expect(body.text()).toContain('call_1')
+    expect(view.find('[data-testid="trace-inspector-block-kv"]').exists()).toBe(true)
+    expect(view.find('[data-testid="trace-inspector-arguments-card"]').exists()).toBe(true)
     const args = view.find('[data-testid="trace-inspector-block-arguments"]')
     expect(args.exists()).toBe(true)
     expect(args.text()).toContain('"path"')
     expect(args.text()).toContain('a.ts')
 
-    // toolCallId 配对 tr1 → 跳转按钮可点，点击选中并定位 TOOL 行
     const jump = view.find('[data-testid="trace-inspector-jump-tool-result"]')
     expect(jump.exists()).toBe(true)
-    expect(jump.attributes('disabled')).toBeUndefined()
+    expect(jump.text()).toContain('查看该工具结果')
     await jump.trigger('click')
-    expect(useSessionTrace().partition.value.selectedKey).toBe('tr1')
+    expect(useToolCallSelection().selectedToolCallId.value).toBe('call_1')
+    expect(useDrawerControl().activeTab.value).toBe('toolCall')
     view.unmount()
   })
 
-  it('block 态：thinking 全文展示（多行不截断）；「← 返回」回父聚合态，再返回才清除', async () => {
-    const view = await mountInspector('a1#block-0')
-    const content = view.find('[data-testid="trace-inspector-block-content"]')
-    expect(content.exists()).toBe(true)
-    expect(content.text()).toContain('先定位问题')
-    expect(content.text()).toContain('再改代码')
-
-    await view.find('[data-testid="trace-inspector-back"]').trigger('click')
-    expect(useSessionTrace().partition.value.selectedKey).toBe('a1')
-    expect(view.find('[data-testid="trace-inspector-blocks"]').exists()).toBe(true)
-
-    await view.find('[data-testid="trace-inspector-back"]').trigger('click')
-    expect(useSessionTrace().partition.value.selectedKey).toBeNull()
+  it('复制 JSON：复制当前 block 原文（非整条 entry）；block 态不再显示 entry usage kv（`聚合态`已删）', async () => {
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const view = await mountInspector('a1')
+    expect(view.find('[data-testid="trace-inspector-body"]').text()).not.toContain('inputTokens')
+    await view.find('[data-testid="trace-inspector-copy"]').trigger('click')
+    expect(writeText).toHaveBeenCalledTimes(1)
+    const copiedJson = String(writeText.mock.calls[0]![0])
+    expect(copiedJson).toContain('"call_1"')
+    expect(copiedJson).toContain('"read"')
+    expect(copiedJson).not.toContain('inputTokens')
     view.unmount()
   })
 
-  it('redacted thinking：block 态显示脱敏占位文案', async () => {
+  it('redacted thinking：block 态显示脱敏占位文案（块内 1 基定位）', async () => {
     const view = await mountInspector('a2#block-0')
     const content = view.find('[data-testid="trace-inspector-block-content"]')
     expect(content.text()).toContain('已脱敏')
+    expect(view.find('[data-testid="trace-inspector-position"]').text()).toContain('block 1 / 1')
     view.unmount()
   })
 

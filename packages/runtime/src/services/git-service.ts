@@ -60,6 +60,9 @@ export interface GitServiceOptions {
  */
 const VALID_BRANCH_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/
 
+/** 提交短 hash 展示长度（toast 文案约定 7 位，产生处截断后直传，消费端不再二次截取） */
+const COMMIT_SHORT_HASH_LEN = 7
+
 /** 非 git 仓库 / git 不可用时的降级结果（GitZone 隐藏）已下沉 GitStateService.fallbackResult。 */
 
 export class GitService implements IGitService {
@@ -203,8 +206,13 @@ export class GitService implements IGitService {
    *
    * message 必填（非空）：git 默认会打开编辑器，在子进程 execFileSync 下会永久挂起。
    * GitZone UI 在 message 为空时禁用提交按钮，此约束与 UI 一致。
+   *
+   * 返回值：成功后的 HEAD 短 hash（前 7 位，toast 文案约定）——hash 在产生处（本提交
+   * 落盘的工作区）已知，直传回执给前端组装 toast（C-data-03：renderer 不保留
+   * .git 内部文件推断链）。rev-parse 读不到（异常形态）返回 null，回执不带 hash，
+   * toast 降级为无 hash 文案；hash 读取失败不反转 commit 已成功的结论。
    */
-  async commit(sessionId: string, message?: string): Promise<void> {
+  async commit(sessionId: string, message?: string): Promise<string | null> {
     const cwd = this.requireCwd(sessionId)
     const msg = message?.trim()
     if (!msg) {
@@ -232,6 +240,19 @@ export class GitService implements IGitService {
       }
       throw new GitError('commit_failed', stderr || 'git commit 失败')
     }
+    return this.readHeadShortHash(cwd)
+  }
+
+  /** commit 成功后 rev-parse HEAD 取前 7 位；exitCode 非 0 / executor 异常 / hash 形态不合规 → null 降级。 */
+  private async readHeadShortHash(cwd: string): Promise<string | null> {
+    try {
+      const res = await this.execSafe(cwd, 'rev-parse', ['HEAD'])
+      if (res.exitCode !== 0) return null
+      const full = res.stdout.trim()
+      return /^[0-9a-f]{40}$/i.test(full) ? full.slice(0, COMMIT_SHORT_HASH_LEN) : null
+    } catch {
+      return null
+    }
   }
 
   /**
@@ -250,10 +271,7 @@ export class GitService implements IGitService {
    */
   async checkout(sessionId: string, name: string): Promise<void> {
     const cwd = this.requireCwd(sessionId)
-    const res = await this.execSafe(cwd, 'checkout', [name])
-    if (res.exitCode !== 0) {
-      throw new GitError('git_failed', res.stderr.trim() || `git checkout ${name} 失败`)
-    }
+    return this.checkoutByCwd(cwd, name)
   }
 
   /**

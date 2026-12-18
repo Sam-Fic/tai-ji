@@ -647,7 +647,9 @@ export { cleanTextForSpeech } from './speech-text'
 // runtime 钉子断言 / renderer 思考行判据的消费入口）。
 // SUBAGENT_MODEL_SOURCE_ALL：SubagentModelSource 值全集（S-9 双侧对拍锚点——与
 // subagent-core record-model.ts 的 SUBAGENT_MODEL_SOURCES 对拍，消费方 = core 对拍单测）。
-export { deriveClosedDisplay, SUBAGENT_STATUS_ALL, SUBAGENT_OUTCOME_PLACEHOLDER, SUBAGENT_MODEL_SOURCE_ALL } from './subagent'
+// SUBAGENT_STOPPED_STOP_REASONS：「已停族」停因词表（G9/F21 composer 停发门单一源，
+// 值域对齐 subagent-core SubagentStopReason 全枚举，消费方 = renderer isSubagentStopped）。
+export { deriveClosedDisplay, SUBAGENT_STATUS_ALL, SUBAGENT_OUTCOME_PLACEHOLDER, SUBAGENT_MODEL_SOURCE_ALL, SUBAGENT_STOPPED_STOP_REASONS } from './subagent'
 export type {
   WorkflowRunStatus,
   WorkflowDoneReason,
@@ -737,7 +739,7 @@ export type { UpdateSource, UpdateSourcePref, CompatDecision, CompatFace, Compat
 export { resolveLatestReleaseCompatDecision, resolvePiInterruptionLabel, releaseChangesPi } from './update'
 export { LAUNCH_RESULT_STATUSES, UPDATE_STALE_RELEASE } from './update'
 // 用量统计类型（W1 数据层）
-export type { UsageMetrics, UsageRow, UsageStatsResult } from './usage-stats'
+export type { UsageMetrics } from './usage-stats'
 // 用量账本域出口（行格式五型 + 来源/引擎词表 + 分析 RPC 形状 + 分位口径；runtime 与 renderer 同源）
 export * from './usage-ledger'
 // Composer 生成指标类型 SSOT（帧 session.stats_update /

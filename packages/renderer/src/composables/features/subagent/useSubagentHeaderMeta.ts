@@ -50,6 +50,7 @@ export function useSubagentHeaderMeta(deps: SubagentHeaderMetaDeps): {
   subagentMeta: ComputedRef<SubagentHeaderMeta | null>
   tabLabel: (vid: string) => string
   tabFullLabel: (vid: string) => string | undefined
+  tabAgentRef: (vid: string) => string | undefined
 } {
   /** agentcall 入口的 call 反查（acsId = call.sessionId） */
   function findAgentCall(acsId: string): WorkflowAgentCall | undefined {
@@ -110,17 +111,24 @@ export function useSubagentHeaderMeta(deps: SubagentHeaderMetaDeps): {
     return vid ? metaOf(vid) : null
   })
 
-  /** tab 条文案（短名 · slug；record 缺失降级 'subagent'）。 */
+  /** tab 条文案（短名 = slug，缺 slug 回落 agent 短名；record 缺失降级 'subagent'）。 */
   function tabLabel(vid: string): string {
     const meta = metaOf(vid)
-    const base = meta?.agent ?? 'subagent'
-    return meta?.slug ? `${base} · ${meta.slug}` : base
+    if (!meta) return 'subagent'
+    return meta.slug ?? meta.agent
   }
 
-  /** tab 条的完整文本（悬停/复制用）：agent 完整引用，缺 record 时 undefined（回落 label）。 */
+  /** tab 条 title 文本（`agent · slug`，无 slug 退 agent 短名；缺 record 时 undefined 回落 label）。 */
   function tabFullLabel(vid: string): string | undefined {
+    const meta = metaOf(vid)
+    if (!meta) return undefined
+    return meta.slug ? `${meta.agent} · ${meta.slug}` : meta.agent
+  }
+
+  /** tab 条悬停/复制的完整 agent 引用原文（agentRef；缺 record 时 undefined）。 */
+  function tabAgentRef(vid: string): string | undefined {
     return metaOf(vid)?.agentRef
   }
 
-  return { findAgentCall, subagentRecordMeta, agentCallHeaderMeta, subagentMeta, tabLabel, tabFullLabel }
+  return { findAgentCall, subagentRecordMeta, agentCallHeaderMeta, subagentMeta, tabLabel, tabFullLabel, tabAgentRef }
 }

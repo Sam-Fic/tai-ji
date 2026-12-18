@@ -10,8 +10,10 @@
 //     canonical ref 全等 / 凭据 / thinking 档位（resolveModel 对新模型按现役候选链
 //     完整裁决——预检 = 提前跑一遍未来解析，同一函数同一路径；档位不可用按四象限
 //     钳到同一模型最高可用档，不是拒单）；workflow 域附加
-//     run 非终局检查（终局 fail-fast）。凭据与档位预检对有活进程与无活进程两条
-//     路径统一生效（「无活进程 + 无凭据模型」组合在写入前即拦截，不留死状态）。
+//     run 非终局 / 非活跃检查（终局与 running 均 fail-fast——running 在零转发零写位
+//     拒绝，写门 run_already_running 只作竞态兜底，dmg-r2-2）。凭据与档位预检对有
+//     活进程与无活进程两条路径统一生效（「无活进程 + 无凭据模型」组合在写入前即
+//     拦截，不留死状态）。
 //   ② 按状态分流：chat 域有活进程 → capability 预检（不支持转记录 + 提示）→
 //     引擎 setModel 转发 → 回读生效值 → 已生效型应答；workflow run 级 → U5 聚合
 //     （本单元接桩，真实转发联调挂 U3/U5 commit 门补跑）；无活进程 → 记录路径，
@@ -149,6 +151,16 @@ readonly markModelOverride: (record: SubagentSession, override: ModelOverride) =
    * 异步校验仍在全部写入前完成（步骤①语义不变），终局抛错走 catch 转 error 应答。
    */
   readonly assertRunNotTerminal: (runId: string) => void | Promise<void>;
+  /**
+   * workflow run 活跃检查（步骤①附加校验——running fail-fast，dmg-r2-2）：running
+   * 是确定性可判条件，必须在零转发零写的本步骤拒绝——写门 run_already_running 只作
+   * ①③ 间竞态兜底（拖到步骤③报 rejected 时成员已转发、内存覆盖已写，应答与副作用
+   * 矛盾且 journal 未写、重启后覆盖丢失）。生产实装 = run 事件流 fold running 判定
+   * （与 assertRunNotTerminal 同源同点）；`void | Promise<void>`：判定经 run 事件流
+   * 扫描（磁盘 IO），编排 await 它——异步校验仍在全部写入前完成（步骤①语义不变），
+   * 抛错走 catch 转 error 应答。
+   */
+  readonly assertRunNotRunning: (runId: string) => void | Promise<void>;
   /** run 级已受理成员 runId 全量清单（全量切走的转发，§7.4——不做宿主侧存活预判）。 */
   readonly listAcceptedMemberRunIds: (runId: string) => string[];
   /**
@@ -247,11 +259,15 @@ async function validateSetModelTarget(
     // 校验型失败不写）。
     assertModelInCatalog(canonical, registry, { source: "subagent setModel" });
     if (target.domain === "workflow-run") {
-      // workflow 域附加校验：run 非终局（终局 fail-fast——不可 resume、无未来步骤
-      // 消费覆盖，§7.5「run 已终局」行）。先于 resolveModel 校验（作用域校验优先
-      // 于模型校验——目标 run 不可切时模型对错无关紧要）。await：终局判定经 run
-      // 事件流 fold（磁盘扫描），异步完成仍在全部写入前（步骤①语义不变）。
+      // workflow 域附加校验：run 非终局 + 非 running。终局 fail-fast——不可 resume、
+      // 无未来步骤消费覆盖，§7.5「run 已终局」行；running fail-fast（dmg-r2-2）——
+      // 确定性可判条件必须在零转发零写的本步骤拒绝，写门 run_already_running 降级为
+      // ①③ 间竞态兜底（成员转发在步骤②、内存覆盖在步骤③，迟到的 rejected 应答与
+      // 副作用矛盾）。两者先于 resolveModel 校验（作用域校验优先于模型校验——目标
+      // run 不可切时模型对错无关紧要）。await：判定经 run 事件流（磁盘扫描），异步
+      // 完成仍在全部写入前（步骤①语义不变）。
       await deps.assertRunNotTerminal(target.runId);
+      await deps.assertRunNotRunning(target.runId);
     }
     // canonical ref 全等 + 凭据预检 + thinking 档位预检：resolveModel 对新模型按
     // 现役候选链裁决（预检 = 提前跑一遍未来解析——同一函数同一路径）。预检候选
@@ -307,7 +323,11 @@ async function switchWorkflowRunModel(
   // 处置表行 4（run 级聚合个别成员转发失败——以及全员成功行 1 的 run 级面）：
   // run 级意图恒写（§6.1③「一个成员失败不回滚其他成员」的直接推论；不写则已
   // 热切成功的成员被下一回合 spawn 旧 argv 压回）。写侧 = 内存表 + U4a 事件载体
-  //（await 持久化结果——失败上抛转报错应答，内存覆盖仍生效，§7.5）。
+  //（await 持久化结果——失败上抛转报错应答，内存覆盖仍生效，§7.5）。wf2 run 的
+  // running 态已在步骤①拒绝（assertRunNotRunning，dmg-r2-2——零转发零写），写门
+  // run_already_running / already_terminal 保留作 ①③ 间竞态兜底；写侧持有者路由
+  //（dmg-r2-1）：进程内引擎驻留 run（含 interrupted）改道引擎写者，磁盘写门只承接
+  // 非驻留 interrupted 态。
   deps.getModelService().setModelOverride(target.runId, override);
   await deps.persistRunOverride(target.runId, override);
   return { scope: "workflow-run", aggregate };

@@ -344,7 +344,9 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
           role: 'assistant',
           content: '',
           status: 'streaming',
-          timestamp: Date.now(),
+          // [thinking-time-fix F4] 气泡 timestamp 读帧出站盖章；缺戳回退接收时刻
+          //（兼容回退，非主路径）
+          timestamp: readNumber(payload, 'timestamp') ?? Date.now(),
           contentBlocks: [],
         },
       ])
@@ -446,7 +448,8 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
       if (prevThinking.some((t) => t.id === blockId)) return undefined
       // [chat-log perf-batch] contentIndex 写进块本体：delta_batch 按 (key, contentIndex)
       // 定位块，UI 侧才能用同一个三元组发 body.subscribe（P4 思考链按需拉正文）。
-      const thinking = [...prevThinking, { id: blockId, content: '', collapsed: true, startTime: Date.now(), ...(contentIndex !== undefined ? { contentIndex } : {}) }]
+      // [thinking-time-fix F4] 块起点读帧出站盖章；缺戳回退接收时刻（兼容回退，非主路径）
+      const thinking = [...prevThinking, { id: blockId, content: '', collapsed: true, startTime: readNumber(payload, 'timestamp') ?? Date.now(), ...(contentIndex !== undefined ? { contentIndex } : {}) }]
       // push 到 contentBlocks（refId 复用 blockId，防两处分别 randomUUID 断链）。
       // 按 contentIndex 有序插入（§11 检查点 3），无 index 时退化为 append。
       const contentBlocks = insertContentBlockByIndex(m.contentBlocks ?? [], { type: 'thinking', refId: blockId, ...(contentIndex !== undefined ? { contentIndex } : {}) } satisfies ContentBlock)
@@ -454,15 +457,16 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
     })
   },
 
-  'message.thinking_end': (ctx, sid) => {
+  'message.thinking_end': (ctx, sid, payload) => {
     // [chat-log T-a2] 块级门控：所属消息已定稿 → 晚到 end 丢弃（闭合标记由 block_end /
     // message_end 权威体承载）； endTime 写入即本块闭合标记（thinking_delta 据此门控）。
-    // payload 仅 {sessionId}（event-adapter thinking_end 不带额外字段）。
+    // payload 带 {sessionId, timestamp?}（F4 起本 handler 读帧出站盖章 timestamp，缺戳回退接收时刻）。
     updateAssistantBlock(ctx, sid, findLastAssistantIndex, (target) => target.textFinalized !== true, (m) => {
       const thinking = m.thinking
       if (!thinking || thinking.length === 0) return undefined // 空 thinking：不落盘（原 return 语义）
       const nextThinking = [...thinking]
-      nextThinking[nextThinking.length - 1] = { ...nextThinking[nextThinking.length - 1], endTime: Date.now() }
+      // [thinking-time-fix F4] endTime 读帧出站盖章；缺戳回退接收时刻（兼容回退，非主路径）
+      nextThinking[nextThinking.length - 1] = { ...nextThinking[nextThinking.length - 1], endTime: readNumber(payload, 'timestamp') ?? Date.now() }
       return { ...m, thinking: nextThinking }
     })
   },
@@ -512,7 +516,8 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
       toolName,
       input: entry.arguments ?? {},
       status: 'running',
-      startTime: Date.now(),
+      // [thinking-time-fix F4] 起点读帧出站盖章；缺戳回退接收时刻（兼容回退，非主路径）
+      startTime: readNumber(payload, 'timestamp') ?? Date.now(),
     }
     // goal_control create 的 input.objective 只在此刻可得（tool result details 不回传），提前提取。
     // [P4 s5 w2] tasks 域已删除（D5 存根过渡到期），objective 提取随 tasks store 一并移除。
@@ -581,7 +586,8 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
           // 必须带 status:'error'，否则前端 Block.vue 的 isFailed 判定恒为 false（恒显示成功）。
           status: isError ? 'error' : 'completed',
           ...(isError && { error: output ?? c.error }),
-          endTime: Date.now(),
+          // [thinking-time-fix F4] 终点读帧出站盖章；缺戳回退接收时刻（兼容回退，非主路径）
+          endTime: readNumber(payload, 'timestamp') ?? Date.now(),
           ...(details !== undefined && { details: details as Record<string, unknown> }),
           ...(diffStat !== undefined && { diffStat }),
         })
@@ -700,15 +706,18 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
     // - id：cm-uuid 客户端生成（保证 ref 消息 id 唯一；reducer 从 entry.id 派生，ref 与
     //   reducer state 同 id。重开侧为 pi 持久化的 uuidv7 entry id——id 值异源属 W21 已裁决
     //   的 live/reload 差异类，等价性断言按字段归一）。
-    // - timestamp：客户端时钟（customStart payload 不携带 timestamp——event-adapter 翻译
-    //   不透传；重开侧为 pi 持久化时刻，差值为投递延迟）。
+    // - timestamp：[thinking-time-fix F4] 前向兼容读帧出站盖章（customStart 帧现行不在
+    //   runtime 盖章词表，缺戳回退客户端时钟现状——兼容回退，非主路径；词表扩展后
+    //   本读法自动切到帧戳）；重开侧为 pi 持久化时刻，差值为投递延迟。
     // display 三态原样进 entry（true/false 显式透传，undefined 安全保留显示，ADR-0048
     // 决策点 3），覆写归 reducer——本文件不再是覆写点。
     const entry: PiCustomMessageEntry = {
       type: 'custom_message',
       id: `cm-${randomUuid()}`,
       parentId: null,
-      timestamp: new Date().toISOString(),
+      timestamp: typeof payload['timestamp'] === 'number'
+        ? new Date(payload['timestamp']).toISOString()
+        : new Date().toISOString(),
       customType: readString(payload, 'customType') ?? '',
       content: readString(payload, 'content') ?? '',
       details: payload['details'],
@@ -736,7 +745,9 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
     //
     // entry 注入两个异源字段（customStart/compaction 同款，差异归一见等价性测试）：
     // id 客户端生成 `br-<uuid>`（重开侧为 pi uuidv7 entry id——id 值异源属 W21 已裁决
-    // 差异类）；timestamp 帧值 ?? 客户端时钟（重开侧为 pi 落盘时刻，差值为投递延迟）。
+    // 差异类）；timestamp 帧值 ?? 客户端时钟——[thinking-time-fix F4] 核对登记：本行已是
+    // 「帧值优先、缺戳回退现状」形态（readBranchSummary 读 payload.timestamp，即出站盖章
+    // 同名字段），无行为改动，仅登记口径。
     const summary = readBranchSummary(payload)
     const entry: PiBranchSummaryEntry = {
       type: 'branch_summary',

@@ -48,7 +48,9 @@ const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'coverage', 'test-re
  * slowLine/loadMoreError 等实例级 + watch(sessionId) 复位态转 Map 分区，updateFor 捕获 sid）。
  * [chat-flow-consistency D1 补提交] +2：useQueueEditAnchor.ts（U6 锚定分区自 composer-shell
  * 拆出成独立 composable）、useQueueRows.ts（U7 桌面撤销单飞 cancelling 分区——
- * QueueUiPartition.cancelling 存撤销中条目 clientUuid）。 */
+ * QueueUiPartition.cancelling 存撤销中条目 clientUuid）。
+ * [drawer-restyle 修剪修复] composer 草稿分区迁入 Pinia store composerDrafts.ts（跨 Composer 实例重挂保真，
+ * 替换原 composer-shell.ts 内 useSessionScopedState 调用点）。 */
 export const CENSUS_SNAPSHOT = {
   'packages/core/src/domain/bottom-drawer/control.ts': 1,
   'packages/core/src/domain/drawer/control.ts': 1,
@@ -66,8 +68,8 @@ export const CENSUS_SNAPSHOT = {
   'packages/renderer/src/composables/features/model/useGenStats.ts': 1,
   'packages/renderer/src/composables/features/sidebar/useBackgroundTasks.ts': 1,
   'packages/renderer/src/composables/features/trace/useSessionTrace.ts': 1,
-  'packages/renderer/src/composables/panel/composer-shell.ts': 1,
   'packages/renderer/src/composables/panel/useBtwTabData.ts': 1,
+  'packages/renderer/src/stores/composerDrafts.ts': 1,
   'packages/renderer/src/composables/panel/useLoadMoreHistory.ts': 1,
   'packages/renderer/src/composables/panel/useQueueEditAnchor.ts': 1,
   'packages/renderer/src/composables/panel/useQueueRows.ts': 1,

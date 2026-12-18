@@ -10,9 +10,9 @@
   props.sessionId 既是清单的归属上下文，也是新建画布的 owner 写面与行打开的载荷归属。
 
   ── 形态 ──
-  扁平列表：每行 = 名称 + 阶段徽标 + must-fix 计数，行点击 = `openCanvasTab(canvasId)`
-  （renderer 直达入口 = core openCanvasOverlay + overlay tab 归位 canvas，对齐 scheduler
-  直开 openSchedulerTab 先例——两入口同态是设计 §3.1(3) 的明文要求）。
+  扁平列表：每行 = 名称 + 阶段徽标 + must-fix 计数，行点击 = `openCanvasTab(canvasId,
+  sessionId, name)`（renderer 直达入口，透传画布名作 tab 标题——P-04-1；空名兜底
+  canvasId，对齐 scheduler 直开 openSchedulerTab 先例——两入口同态是设计 §3.1(3) 的明文要求）。
   阶段徽标是**派生值，非可写状态**（设计 §3.1(3)）：由 canvas.list 返回的派生输入计算——
   converged 终态 = 已收敛；有开放 must-fix 或审查进行中 = 审查中；其余 = 生长中。
   「＋ 新建画布」按钮恒在面板尾部：走三要素表单 modal（问题陈述 / 完成判据每行一条 /
@@ -249,7 +249,8 @@ function phaseText(entry: CanvasListEntry): string {
 //    载荷带归属 sessionId——overlay 会话删除级联 + CanvasPane per-session 分区的键）──
 
 function openCanvas(entry: CanvasListEntry): void {
-  openCanvasTab(entry.canvasId, props.sessionId)
+  // P-04-1：透传画布名作 overlay tab 标题（空名兜底 canvasId，与 overlay 列表行同一规则）
+  openCanvasTab(entry.canvasId, props.sessionId, entry.name !== '' ? entry.name : entry.canvasId)
 }
 
 // ── 三要素 modal（新建画布）──

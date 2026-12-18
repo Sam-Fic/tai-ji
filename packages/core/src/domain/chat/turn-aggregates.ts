@@ -72,7 +72,10 @@ function assistantMessageEndAt(m: Message): number {
   }
   for (const tc of m.toolCalls ?? []) {
     const tcEnd = tc.endTime ?? tc.startTime
-    if (tcEnd > endedAt) endedAt = tcEnd
+    // startTime 可选：缺起止的块（旧形态快照/重启后重载）在 max 聚合中显式跳过——
+    // undefined 参与比较恒 false，即现行运行时语义（endedAt 不受影响、不产 NaN），
+    // 守卫写法镜像上方 thinking 分支。
+    if (tcEnd !== undefined && tcEnd > endedAt) endedAt = tcEnd
   }
   return endedAt
 }

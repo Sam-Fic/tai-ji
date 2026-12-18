@@ -8,8 +8,9 @@
     本组件只保留：对外 props/emit 契约、根 div 与确认态多路 reset 通道、ariaLabel 语义补回。
   -->
   <!-- N8 hover 详情卡（demo .sess-pop 权威形态）：Teleport fixed 全局浮层，不被侧栏
-       滚动容器裁剪；交互 = mouseenter 立即开 / 离行即关 / 卡体进入即关（demo Sidebar.vue
-       openCard/closeCard 同款，含 focusin/focusout 键盘路径）；字段 = fork 血缘 + 分支 +
+       滚动容器裁剪；交互 = pointerenter 立即开 / 离行即关 / 卡体进入即关 + 键盘 focus-visible
+       路径（鼠标点击产生的焦点不开卡——focusin 不再无条件开卡，防焦点恢复后卡片常驻）；
+       滚动 / 窗口失焦 / 拖拽 / 右键菜单打开 = 收卡通道（防 pointerleave 缺失时残留）；字段 = fork 血缘 + 分支 +
        完整目录 + 末行「相对时间 · 消息数」两段（消息数经 session.getMessageCount 按需
        拉取；拉取式 + lastActiveAt 键控缓存，见
        session-item/use-message-count.ts）。
@@ -27,6 +28,7 @@
     :project-id="session.projectId"
     :session-file="session.sessionFile"
     @navigate-parent="emit('navigateParent', $event)"
+    @menu-open-change="onMenuOpenChange"
     @abort="emit('abort', $event)"
     @force-quit="emit('forceQuit', $event)"
     @set-project="emit('setProject', $event)"
@@ -51,10 +53,10 @@
       :aria-label="ariaLabel"
       @click="emit('select', session.id)"
       @keydown="onItemKeydown"
-      @pointerenter="onDetailEnter"
-      @pointerleave="onDetailLeave"
-      @focusin="onDetailEnter"
-      @focusout="onDetailLeave"
+      @pointerenter="onDetailPointerEnter"
+      @pointerleave="onDetailPointerLeave"
+      @focusin="onDetailFocusIn"
+      @focusout="onDetailFocusOut"
       @mouseleave="confirming = false"
       @dragstart="onDragStart"
       @dragend="onDragEnd"
@@ -85,7 +87,7 @@
         data-testid="session-detail-card"
         class="fixed z-[var(--z-hovercard)] w-[232px] rounded-lg border border-border bg-bg px-3 py-2 text-neutral-fg shadow-2"
         :style="detailStyle"
-        @pointerenter="onDetailLeave"
+        @pointerenter="onDetailCardPointerEnter"
       >
         <div class="flex flex-col divide-y divide-hairline">
           <!-- 行形态 = demo .sess-pop .pr：行首 13px 图标（dim）+ 值（mono 12px fg-2 break-all），
@@ -132,7 +134,7 @@ import { Folder, GitBranch } from '@lucide/vue'
 import { isMarkedDone } from '@/composables/useSessionMarkers'
 import { formatRelativeTime } from '@/composables/logic/formatTime'
 import { isSessionGenerating } from '@/composables/logic/sessionStatus'
-import { fetchSessionMessageCount } from './session-item/use-message-count'
+import { useDetailCard } from './session-item/use-detail-card'
 import { SESSION_DRAG_MIME } from './session-drag'
 import type { DerivedStatus } from '@/types'
 import SessionItemContextMenu from './session-item/SessionItemContextMenu.vue'
@@ -284,41 +286,23 @@ function onKeyOpenMenu(): void {
   )
 }
 
-// ── N8 hover 详情卡（demo .sess-pop 交互同款）──
+// ── N8 hover 详情卡（demo .sess-pop 交互同款：状态机/定位/拉取在 session-item/use-detail-card.ts）──
 
-/** 卡宽（demo .sess-pop 232px 固定宽）；定位常量 = demo Sidebar.vue openCard 公式：
- *  右弹 gap 8px，右缘 clamp 预留 240（卡宽 232 + 8），视口下缘按卡估高 158 钳制，四边最小 8px */
-const DETAIL_CARD_GAP_PX = 8
-const DETAIL_VIEWPORT_MARGIN = 240
-const DETAIL_CARD_ESTIMATED_H = 158
-const DETAIL_MIN_EDGE_PX = 8
-
-const detailVisible = ref(false)
-const detailStyle = ref<Record<string, string>>({})
-
-/** 行 hover/键盘聚焦进入：立即取行 rect 右弹定位显示详情卡（demo @mouseenter=openCard 同款，
- *  无防扫过延迟——mock 权威即此交互；键盘路径 focusin 同样开卡，与 demo @focusin 一致）；
- *  开卡同时按需拉取消息计数（通道 2：缓存命中即回，未命中经 in-flight 去重发 RPC） */
-function onDetailEnter(): void {
-  void loadMessageCount()
-  const el = rootEl.value
-  if (!el) return
-  const rect = el.getBoundingClientRect()
-  const left = Math.min(
-    rect.right + DETAIL_CARD_GAP_PX,
-    window.innerWidth - DETAIL_VIEWPORT_MARGIN,
-  )
-  detailStyle.value = {
-    left: `${Math.max(DETAIL_MIN_EDGE_PX, left)}px`,
-    top: `${Math.max(DETAIL_MIN_EDGE_PX, Math.min(rect.top, window.innerHeight - DETAIL_CARD_ESTIMATED_H))}px`,
-  }
-  detailVisible.value = true
-}
-
-/** 行 hover/聚焦离开（及卡体进入）：收卡——demo 卡体 @mouseenter=closeCard，卡为纯展示不可进入 */
-function onDetailLeave(): void {
-  detailVisible.value = false
-}
+const {
+  detailVisible,
+  detailStyle,
+  messageCount,
+  dismissDetail,
+  onDetailPointerEnter,
+  onDetailPointerLeave,
+  onDetailCardPointerEnter,
+  onDetailFocusIn,
+  onDetailFocusOut,
+  onMenuOpenChange,
+} = useDetailCard(rootEl, () => ({
+  id: props.session.id,
+  lastActiveAt: props.session.lastActiveAt,
+}))
 
 // ── 拖拽移动到项目（侧栏拖拽落点 = ProjectGroup 组头 / DefaultProjectHead）──
 
@@ -331,8 +315,8 @@ function onDragStart(e: DragEvent): void {
   e.dataTransfer.setData(SESSION_DRAG_MIME, props.session.id)
   e.dataTransfer.effectAllowed = 'move'
   dragging.value = true
-  // drag 期间 pointerleave 不触发，详情卡显式收起
-  detailVisible.value = false
+  // drag 期间 pointerleave 不触发，详情卡显式收起（两路都收，防键盘焦点卡残留）
+  dismissDetail()
 }
 
 function onDragEnd(): void {
@@ -365,21 +349,8 @@ onClickOutside(rootEl, () => {
   confirming.value = false
 })
 
-/** 详情卡末行 meta 段一：相对时间（demo .pr.meta 的 upd 段） */
+/** 详情卡末行 meta 段一：相对时间（demo .pr.meta 的 upd 段）；消息计数通道在 use-detail-card.ts */
 const timeLabel = computed(() => formatRelativeTime(props.session.lastActiveAt))
-
-// ── 悬停详情卡消息计数 ──
-
-/** 计数段值：null = 未返回 / 拉取失败（该段不渲染，避免闪 0 与失败误显示） */
-const messageCount = ref<number | null>(null)
-
-/** 开卡触发：拉取式（缓存命中 lastActiveAt 未变即回，失败占位 null 不缓存） */
-async function loadMessageCount(): Promise<void> {
-  messageCount.value = await fetchSessionMessageCount({
-    id: props.session.id,
-    lastActiveAt: props.session.lastActiveAt,
-  })
-}
 
 /** 详情卡末行 meta 段二：消息计数（demo msgs 段语气对齐：zh「N 条消息」/ en「N msgs」） */
 const msgCountLabel = computed(() => t('sidebar.sessionItem.msgCount', { count: messageCount.value ?? 0 }))

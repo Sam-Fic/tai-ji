@@ -165,6 +165,26 @@
 | `tray-canvas-form-error` | 缺一拒绝文案（列出全部缺失项——不变量 1 前置校验） |
 | `tray-canvas-submit` | 「创建」提交按钮（creating 在途时禁用） |
 
-## 12. 变更登记
+## 12. overlay 重构：overlay 内画布页面（CanvasListPage / CanvasDetailHost，2026-12）
+
+> 覆盖范围扩充：画布列表页与详情宿主随 overlay 重构入 overlay（`packages/renderer/src/components/panel/workflow-viz/overlay/pages/`）；CanvasPane 内部组件未改，直接复用（上文 1-10 节锚不变）。
+
+| testid | 触发/可见条件 |
+|--------|---------------|
+| `canvas-list` | 列表页根（CanvasListPage，overlay canvas 段固定列表 tab 内容） |
+| `canvas-list-title` | 页标题（panel.workflowViz.canvasListTitle） |
+| `canvas-list-loading` | 首拉在途（listLoading 且 !listLoaded） |
+| `canvas-list-error` | 拉取失败（listError 非空且 !listLoaded；附重试钮） |
+| `canvas-list-retry` | 失败态「重试」按钮（重发 listCanvases） |
+| `canvas-list-empty` | 已加载且零画布 |
+| `canvas-list-rows` | 行集容器（无更新时间排序 = 接口序） |
+| `canvas-list-row-<canvasId>` | 单行（点击 openCanvasTab(canvasId, sessionId) 直达详情 tab） |
+| `canvas-list-row-phase` | 行阶段徽标（生长中/审查中/已收敛；仅 in-progress 算审查中——canvasPhaseOf 单源） |
+| `canvas-list-row-mustfix` | 待修复计数（openMustFix > 0 才渲染——归零不虚亮） |
+| `canvas-detail` | 详情宿主根（CanvasDetailHost；直挂 CanvasPane，:key=canvasId 重挂不保活） |
+
+## 13. 变更登记
+
+**[2026-12-17 overlay 重构 tests-docs]** 扩充 §12：overlay 内画布列表页（canvas-list 族 10 锚）与详情宿主（canvas-detail）随两层 tab 重构入 overlay；CanvasPane 内部 1-11 节锚零改动。真实进程层断言 = `e2e/overlay-refactor-real.spec.ts` T5/B15（挂 E2E-REAL-01）。
 
 **[2026-10-15 problem-solve-canvas D5 终态同步]** 建账：全量 100 个唯一值首次登记（F1-27——设计 §3.1(3)「testid 全量登记」UI 规范要求的落地；建账前 docs/testing 零 canvas 条目）。前缀纪律 canvas-* / tray-canvas-* 实测 100/100（103 处出现 = 81 静态 + 22 动态绑定）。无更名 / 退役（本批次零 testid 改动）。动态绑定值（`canvas-*-${...}` 族）的运行时实例不在表中逐一枚举——实例集合由组件状态决定，断言按具体实例值写。

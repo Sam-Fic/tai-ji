@@ -20,7 +20,9 @@
        钮 18px 视觉（缩宽裁决）+ after 伪元素外扩 3px = 24px 热区下限口径（同 .pp-act 技法）。 -->
   <div
     class="absolute inset-0 justify-end gap-[2px]"
-    :class="confirming ? 'flex' : 'flex opacity-0 group-hover/item:opacity-100 group-focus-within/item:opacity-100'"
+    :class="confirming
+      ? 'flex'
+      : 'pointer-events-none flex opacity-0 group-hover/item:pointer-events-auto group-hover/item:opacity-100 group-focus-visible/item:pointer-events-auto group-focus-visible/item:opacity-100'"
   >
     <Button
       v-if="!confirming"

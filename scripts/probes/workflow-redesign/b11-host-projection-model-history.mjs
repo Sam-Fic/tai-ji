@@ -3,7 +3,8 @@
  * B11 真机探针：托管态同源投影 + 模型热切 + working 态 + 历史检索/清理（runtime 资源）。
  *
  * 断言面（acceptance.md B11 行逐条落探针，判定值 B11_PASS）：
- * ① runFolds 全集投影：subagent_batch（3 任务串行 maxConcurrency=1）run 经共享 reduce
+ * ① runFolds 全集投影：workflow_run 发起 3 步串行脚本（原 subagent_batch 3 任务串行
+ *    形态的现行承接——串行 = 脚本侧顺序 await，并发度不再有工具参数）run 经共享 reduce
  *    进 runtime getWorkflows（wf2-* id 形态 / status=done / usedTokens>0 / agentCalls
  *    带 memberRecordId+callSite 坐标 / phases 每实例一行）；workflowUpdate 信号与
  *    getWorkflowRunEvents（seq 严格有序、worker-log 与步骤混排）。
@@ -47,6 +48,30 @@ fs.mkdirSync(dataDir, { recursive: true })
 
 const scriptDir = createScriptDir('b11')
 const scripts = writeWorkflowScripts(scriptDir)
+
+// 阶段 1 夹具（3 步串行 agent；原 subagent_batch 3 任务串行 maxConcurrency=1 的现行
+// 承接 = 脚本顺序 await）。phase("batch") 一次 → phaseOccurrences 一条（投影 phases 断言）；
+// 首行 log() 早于首个 agent 步（事件流 worker-log 与步骤混排断言的锚）。
+const serialScriptPath = path.join(scriptDir, 'b11-serial-batch.workflow.js')
+fs.writeFileSync(
+  serialScriptPath,
+  `/* @pi-meta
+name: b11-serial-batch
+description: Probe script with three sequential agent steps (serial dispatch shape).
+phases:
+  - batch
+parameters:
+  type: object
+  properties: {}
+*/
+phase("batch");
+log("b11 serial batch started");
+for (let i = 1; i <= 3; i++) {
+  await agent({ prompt: "b11 task " + i, name: "task-" + i, model: "mockllm/mock-sub-a" });
+}
+return { tasks: 3 };
+`,
+)
 
 // ⑤ 预置留存清扫夹具（启动前落盘）：40 天前 terminal / 老 interrupted / 老 running。
 const FAKE_SID = 'b11-retention-fake'
@@ -120,19 +145,14 @@ try {
   await proto.subscribe(sid)
   const sinceSend = proto.events.length
 
-  // ── 阶段 1：subagent_batch（3 任务串行）→ runFolds 投影 + working 态 + 尾帧收敛 ──
+  // ── 阶段 1：workflow_run 串行 3 步脚本 → runFolds 投影 + working 态 + 尾帧收敛 ──
   pushMain(script, [
     {
       text: 'run the batch probe',
       toolCalls: [
         {
-          name: 'subagent_batch',
-          args: {
-            tasks: [{ task: 'task one' }, { task: 'task two' }, { task: 'task three' }],
-            model: 'mockllm/mock-sub-a',
-            maxConcurrency: 1,
-            slug: 'b11batch',
-          },
+          name: 'workflow_run',
+          args: { name: serialScriptPath, model: 'mockllm/mock-sub-a', slug: 'b11batch', args: {} },
         },
       ],
       stopReason: 'toolUse',
@@ -174,9 +194,9 @@ try {
     settled !== undefined && settled.agentCalls.every((c) => typeof c.memberRecordId === 'string' && c.memberRecordId !== ''),
     settled ? settled.agentCalls.map((c) => c.memberRecordId ?? '').join(',') : '',
   )
-  // batch.js 顶层 return 解析缺口（引擎侧 parseCallSiteSkeleton，禁改）→ batch 无静态绑定；
-  // 绑定证据移至 b12 探针的字面量名脚本（binding.callSite-in-events）。
-  fact('projection.callSite-batch-gap', settled ? JSON.stringify(settled.agentCalls.map((c) => c.callSite)) : 'no run')
+  // 调用点坐标（callSite）为诊断留痕：3 步同源于一个 pattern 调用点（`"task-" + i`），
+  // 静态绑定证据的强断言在 b12 探针（binding.callSite-in-events）。
+  fact('projection.callSite', settled ? JSON.stringify(settled.agentCalls.map((c) => c.callSite)) : 'no run')
   obs(
     'projection.phases-per-occurrence',
     settled !== undefined && Array.isArray(settled.phases) && settled.phases.length >= 1,

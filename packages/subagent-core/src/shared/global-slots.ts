@@ -70,6 +70,16 @@ export const GLOBAL_SLOT_KEYS = {
    * 必须跨模块世代存活。
    */
   workflow2Assembly: "@zhushanwen/subagent-core.workflow2Assembly",
+  /**
+   * workflow2ResidentEngines：workflow2 驻留引擎登记（workflow2/engine/engine.ts）。
+   *
+   * 为什么必须进程级：引擎实例（与其内存 seq 游标）跨 jiti 模块世代存活
+   * （workflow2Assembly 槽同款纪律）——宿主写门写入链的持有者路由（dmg-r2-1）经
+   * 本表判定「runId 是否由本进程引擎驻留持有」，模块级 Set 归零会让 reload 后的
+   * 判定漏掉旧世代引擎的驻留 run，路由退化回写门第二写者（同 seq 双写 → journal
+   * 永久 stream_corrupted）。
+   */
+  workflow2ResidentEngines: "@zhushanwen/subagent-core.workflow2ResidentEngines",
 } as const;
 
 /** 槽键名（`GLOBAL_SLOT_KEYS` 的键集合）。 */

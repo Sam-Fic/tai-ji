@@ -11,7 +11,11 @@
       "packages/renderer/src/components/panel/**",
       "packages/renderer/src/composables/panel/**",
       "packages/renderer/src/composables/useCopy.ts",
-      "packages/renderer/src/composables/features/command/**"
+      "packages/renderer/src/composables/features/command/**",
+      "packages/renderer/src/lib/frontmatter.ts",
+      "packages/renderer/src/lib/git-status-display.ts",
+      "packages/renderer/src/stores/composerDrafts.ts",
+      "packages/renderer/src/stores/composerSendInFlight.ts"
     ],
     "runtime": [
       "packages/runtime/src/services/session/skill-notice-publisher.ts"
@@ -28,11 +32,12 @@
     "packages/renderer/src/__tests__/composables/useCommandPopoverTrigger.mutual-exclusion.test.ts",
     "packages/renderer/src/__tests__/composables/useCommandPopoverTrigger.session-subagent.test.ts",
     "packages/renderer/src/__tests__/composables/useCopy.test.ts",
+    "packages/renderer/src/__tests__/panel/composer-bar-density-wiring.test.ts",
+    "packages/renderer/src/__tests__/panel/frontmatter-block.test.ts",
     "packages/renderer/src/__tests__/panel/BrowserPane.test.ts",
     "packages/renderer/src/__tests__/panel/command-popover-landing.test.ts",
     "packages/renderer/src/__tests__/panel/command-popover-symbols-format-age.test.ts",
     "packages/renderer/src/__tests__/panel/composer-band-alignment.test.ts",
-    "packages/renderer/src/__tests__/panel/composer-bar-density-wiring.test.ts",
     "packages/renderer/src/__tests__/panel/composer-compact-queue.test.ts",
     "packages/renderer/src/__tests__/panel/composer-file-injection.test.ts",
     "packages/renderer/src/__tests__/panel/composer-file-popover.test.ts",
@@ -46,7 +51,9 @@
     "packages/renderer/src/__tests__/panel/context-capacity-quota.test.ts",
     "packages/renderer/src/__tests__/panel/context-chips-bar.test.ts",
     "packages/renderer/src/__tests__/panel/fast-fork-e2e-journeys.test.ts",
+    "packages/renderer/src/__tests__/panel/files-panel-doc-key.test.ts",
     "packages/renderer/src/__tests__/panel/force-quit-draft-recovery-dom.test.ts",
+    "packages/renderer/src/__tests__/panel/itab-strip.test.ts",
     "packages/renderer/src/__tests__/panel/landing-bash-integration.test.ts",
     "packages/renderer/src/__tests__/panel/model-picker-aggregation.test.ts",
     "packages/renderer/src/__tests__/panel/panel-container-drawer-mode.test.ts",
@@ -65,7 +72,8 @@
     "packages/renderer/src/components/panel/__tests__/ModelPickerPanel.route-hit.test.ts",
     "packages/renderer/src/components/panel/__tests__/Panel.dead-diagnostics-export.test.ts",
     "packages/renderer/src/components/panel/__tests__/Panel.test.ts",
-    "packages/renderer/src/components/panel/__tests__/model-picker-data.route-hit-projection.test.ts",    "packages/renderer/src/composables/panel/__tests__/composables-panel-mock-bundle.test.ts",
+    "packages/renderer/src/components/panel/__tests__/model-picker-data.route-hit-projection.test.ts",
+    "packages/renderer/src/composables/panel/__tests__/composables-panel-mock-bundle.test.ts",
     "packages/renderer/src/composables/panel/__tests__/use-load-more-history.test.ts"
   ],
   "sharedBy": {

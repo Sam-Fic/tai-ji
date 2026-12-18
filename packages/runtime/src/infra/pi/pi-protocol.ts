@@ -369,6 +369,13 @@ export interface PiToolExecutionEndEvent extends PiBaseMessage {
   result: PiToolExecutionResult
   /** pi 必填字段（agent-session.ts 始终发送）。 */
   isError: boolean
+  /**
+   * pi 权威工具执行耗时（毫秒，仅 tool.execute 的单调钟实测）。pi 实装
+   * @earendil-works/pi-agent-core/dist/agent-loop.js:646-654 条件展开写入
+   * （finalized.durationMs === undefined ? {} : { durationMs }）——immediate 准备路径、
+   * 并行 aborted 早退、截断消息失败路径缺省，故必须可选：缺省 = pi 未提供，不估算。
+   */
+  durationMs?: number
   /** pi 1.0.0：嵌套调用时携带的父调用 id；顶层调用缺省。带该字段（非空串）的 end 与 start 同点同判被过滤（codemode D4，见 isNestedToolExecutionBlockEvent）。 */
   parentToolCallId?: string
 }

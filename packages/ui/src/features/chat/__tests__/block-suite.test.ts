@@ -11,7 +11,8 @@ import type { MessageStatus, ToolCall } from '@taiji/shared';
 import { BLOCK_ICON_LUCIDE, RUNNING_LOADER_SVG, getBlockIcon } from '@taiji/ui';
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { h, nextTick } from 'vue';
+import { computed, defineComponent, h, nextTick, ref, type ComputedRef } from 'vue';
+import { useLiveToolDuration } from '../composables/useLiveToolDuration';
 import { computeInlineDiff, diffCharsLCS, parseDiff, type DiffHunk } from '../diff/parseDiff';
 import { detectFileKind, extToLang } from '../diff/file-type';
 import { buildToolCallTarget, paramKeysOf, stripReadFooter, readRangeMeta } from '../tool-call-detail-target';
@@ -865,6 +866,13 @@ describe('chat-flow-timestamp U2: Block 行尾时间槽（A3/A4 + D2 悬停化�
     expectTimeSlotText(wrapper, '[data-testid="tool-time-slot"]', clockOf(1000))
   })
 
+  it('A3 startTime 缺失（旧形态快照 / 真省略形态）→ 整槽不渲染（行无耗时文本；running 与终态同口径）', () => {
+    const running = mountToolRow(makeToolCall({ status: 'running', startTime: undefined, endTime: undefined }))
+    expect(running.find('[data-testid="tool-time-slot"]').exists()).toBe(false)
+    const completed = mountToolRow(makeToolCall({ startTime: undefined, endTime: 3000 }))
+    expect(completed.find('[data-testid="tool-time-slot"]').exists()).toBe(false)
+  })
+
   it('A3 status=running → 耗时 span 恒 text-neutral-dim（M3b demo 形态：.dur 无 accent，accent 只在呼吸弧图标）', () => {
     // endTime 显式剔除：确保断言对象是 running 耗时分支
     const wrapper = mountToolRow(makeToolCall({ status: 'running', startTime: 1000, endTime: undefined }))
@@ -1556,5 +1564,71 @@ describe('stripReadFooter / readRangeMeta — read 输出行段', () => {
     expect(readRangeMeta({ offset: -3 }, 'a')).toBe('L1–1')
     expect(readRangeMeta({ offset: 'x' }, 'a')).toBe('L1–1')
     expect(readRangeMeta({}, '')).toBeUndefined()
+  })
+})
+
+// ═════════════════════════════════════════════════════════════════
+// [thinking-time-fix PF-card07-5] useLiveToolDuration 缺时间戳注入（design 全称句：
+// 「任一在飞块缺时间戳时该块时长省略、不显示 0、不判进行中、不产 NaN」）。
+// 行尾耗时的唯一换算点（running 实时 tick / 终态 startTime−endTime）：任何缺值形态
+// 都必须返回空串（显示层 v-if 恒省略），不产 NaN、不把缺省当 0。直接驱动 composable
+// 本体（不经 ToolRow 编排），证明力不依赖行组件挂载形态。
+// ═════════════════════════════════════════════════════════════════
+
+describe('PF-card07-5: useLiveToolDuration 缺时间戳 → 时长省略（空串，不显 0、不产 NaN）', () => {
+  function setup(tool: ToolCall, running: boolean) {
+    let duration!: ComputedRef<string>
+    const toolRef = computed(() => tool)
+    const runningRef = ref(running)
+    const wrapper = mount(defineComponent({
+      setup() {
+        duration = useLiveToolDuration(toolRef, computed(() => runningRef.value))
+        return () => null
+      },
+    }))
+    return { wrapper, duration, runningRef }
+  }
+
+  it('终态缺 startTime（endTime 在场，旧快照 / 重启重载形态）→ 空串', () => {
+    const { wrapper, duration } = setup(makeToolCall({ startTime: undefined, endTime: 3000 }), false)
+    expect(duration.value).toBe('')
+    wrapper.unmount()
+  })
+
+  it('终态缺 endTime（startTime 在场）→ 空串', () => {
+    const { wrapper, duration } = setup(makeToolCall({ startTime: 1000, endTime: undefined }), false)
+    expect(duration.value).toBe('')
+    wrapper.unmount()
+  })
+
+  it('双缺（缺时间戳块整体）→ 空串，不含 NaN / 0s / 0ms', () => {
+    const { wrapper, duration } = setup(makeToolCall({ startTime: undefined, endTime: undefined }), false)
+    expect(duration.value).toBe('')
+    expect(duration.value).not.toMatch(/NaN|0s|0ms/)
+    wrapper.unmount()
+  })
+
+  it('running 缺 startTime → 空串（实时分支同样不产 NaN）；转终态补齐起止后才出时长（对照臂）', async () => {
+    const toolRef = ref<ToolCall>(makeToolCall({ status: 'running', startTime: undefined, endTime: undefined }))
+    const runningRef = ref(true)
+    let duration!: ComputedRef<string>
+    const wrapper = mount(defineComponent({
+      setup() {
+        duration = useLiveToolDuration(toolRef, computed(() => runningRef.value))
+        return () => null
+      },
+    }))
+    expect(duration.value).toBe('')
+    // 同一槽位补齐起止（immutable 替换形态）→ 才出时长：证明空串是缺值分支而非 harness 失效
+    runningRef.value = false
+    toolRef.value = makeToolCall({ status: 'completed', startTime: 1000, endTime: 3000 })
+    await nextTick()
+    expect(duration.value).toBe('2s')
+    wrapper.unmount()
+  })
+
+  it('终态 end < start（负耗时）→ 空串（不显示负值文本）', () => {
+    const { duration } = setup(makeToolCall({ startTime: 3000, endTime: 1000 }), false)
+    expect(duration.value).toBe('')
   })
 })
