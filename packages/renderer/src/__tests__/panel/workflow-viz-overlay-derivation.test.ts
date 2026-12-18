@@ -195,10 +195,10 @@ beforeEach(async () => {
 // ── 构建者（白盒）：派生函数 ─────────────────────────────────────────────────
 
 describe('标签条分段派生（§7.3 浮层标签条行：内置内容视图 → 段集）', () => {
-  it('三段齐备且 tab 位映射正确：workflow→runs、scheduler、canvas；序 = OVERLAY_REGISTRY 派生序', () => {
+  it('四段齐备且 tab 位映射正确：workflow→runs、scheduler、canvas、artifact；序 = OVERLAY_REGISTRY 派生序', () => {
     const segments = deriveOverlayTabSegments()
-    expect(segments.map((s) => s.value)).toEqual(['runs', 'scheduler', 'canvas'])
-    expect(segments.map((s) => s.kind)).toEqual(['workflow', 'scheduler', 'canvas'])
+    expect(segments.map((s) => s.value)).toEqual(['runs', 'scheduler', 'canvas', 'artifact'])
+    expect(segments.map((s) => s.kind)).toEqual(['workflow', 'scheduler', 'canvas', 'artifact'])
   })
 
   it('browser 段不派生（BrowserOverlay 专属壳承载，§7.4 两壳互斥）；元数据来自注册表条目（labelKey/icon 直投）', () => {
@@ -217,14 +217,14 @@ describe('标签条分段派生（§7.3 浮层标签条行：内置内容视图 
     expect(segments.find((s) => s.value === 'canvas')?.openableWithoutData).toBe(true)
   })
 
-  it('派生段数与 OVERLAY_REGISTRY 内置条目数对账（§6.1：浮层条目 4 员——3 段 + browser 专属壳排除）', () => {
-    expect(OVERLAY_REGISTRY).toHaveLength(4)
-    expect(deriveOverlayTabSegments()).toHaveLength(3)
+  it('派生段数与 OVERLAY_REGISTRY 内置条目数对账（浮层条目 5 员——4 段 + browser 专属壳排除）', () => {
+    expect(OVERLAY_REGISTRY).toHaveLength(5)
+    expect(deriveOverlayTabSegments()).toHaveLength(4)
   })
 
-  it('壳承载 kind 集合（Host「是否打开」判定派生源）：内置三类在场，browser 与 plugin 排除', () => {
+  it('壳承载 kind 集合（Host「是否打开」判定派生源）：内置四类在场，browser 与 plugin 排除', () => {
     const hosted = deriveOverlayHostedKinds()
-    expect([...hosted].sort()).toEqual(['canvas', 'scheduler', 'workflow'])
+    expect([...hosted].sort()).toEqual(['artifact', 'canvas', 'scheduler', 'workflow'])
   })
 })
 
