@@ -216,6 +216,13 @@ function serializeJournalAppend<T>(journalPath: string, op: () => Promise<T>): P
  * 内驻留 run 改道引擎写者，仅非驻留 run 才落到这里；上面的 lifecycle 拒绝保留作
  * ①③ 竞态与跨进程形态的兜底。本入口承接的合法态 = 非驻留 interrupted（进程重启 /
  * 跨进程残留，预置续跑模型的既有转移边）。
+ *
+ * 跨进程残留窗口（dmg-r3-2 声明）：另一进程引擎驻留的 interrupted run，其内存
+ * seq 游标不跨进程可见——本入口的 lifecycle 折叠只见磁盘上的 interrupted 帧会
+ * 放行追加，写入即构成跨进程第二写者（驻留引擎 stale 游标下一帧同 seq）。当前
+ * 收窄 = 调用方义务（持有者路由，单进程形态）+ terminal 拒绝；长期收口方向 =
+ * 驻留登记跨进程可见（global-slots 进程槽同族演进）。本注释即为该窗口的显式
+ * 登记而非已修复事实。
  */
 export async function appendWorkflowJournalEvent(
   journalPath: string,
