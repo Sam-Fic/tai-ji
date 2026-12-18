@@ -13,7 +13,8 @@
  * - 已删 session 的迟到回执不重建 overlay 分桶（scoped.isDeleted 拦截）
  *
  * 来源节（GitPanel 家族单文件）：
- *  - lib/git-head-hash.test.ts（readShortHeadHash：普通 .git / 指针文件 / commondir / packed-refs / detached，P2-3 / P3-5）
+ *  - commit 回执 headHash 透传（原 lib/git-head-hash 节，P2-3 / P3-5：产生处直传替代
+ *    renderer .git 内部文件推断链，旧推断链已删除）
  *  - lib/git-status-display.test.ts（暂存判定 + 状态字母六态映射，drawer-restyle F10/G6）
  *
  * 运行：cd packages/renderer && npx vitest run src/composables/features/file-tree/__tests__/git-panel-live-refresh.test.ts
@@ -31,15 +32,7 @@ import {
 } from '@/composables/features/file-tree/useGitStatus'
 import { useFileTreeStore } from '@/stores/fileTree'
 import type { GitFileStatus, GitStatusResult } from '@taiji/shared'
-import path from 'node:path'
-import { readShortHeadHash } from '@/lib/git-head-hash'
 import { gitStatusLetter, isGitFileStaged } from '@/lib/git-status-display'
-
-const readMock = vi.hoisted(() => vi.fn())
-
-vi.mock('@taiji/core/transport/api/domains/file', () => ({
-  read: (p: string, sid: string) => readMock(p, sid),
-}))
 
 const mockGitStatus = vi.fn()
 const mockGitStage = vi.fn()
@@ -111,7 +104,7 @@ beforeEach(() => {
   mockGitStatus.mockResolvedValue(repoResult('s1', []))
   mockGitStage.mockResolvedValue(undefined)
   mockGitUnstage.mockResolvedValue(undefined)
-  mockGitCommit.mockResolvedValue(undefined)
+  mockGitCommit.mockResolvedValue({})
 })
 
 afterEach(async () => {
@@ -402,7 +395,7 @@ describe('commit 回执跨会话（P1-3）', () => {
     sidRef.value = 's-b'
     await settle()
     rejectCommit(new Error('hooks rejected'))
-    await expect(pending).resolves.toBe(false)
+    await expect(pending).resolves.toEqual({ committed: false, headHash: null })
     // 失败只写发起分区；当前会话（B）错误态不被污染，调用方以返回值判成败
     await nextTick()
     expect(git.error.value).toBe('')
@@ -430,106 +423,55 @@ describe('pending / opInFlight 按 sessionId 分区（R1-4）', () => {
     expect(mockGitStatus.mock.calls.some((c) => c[0] === 's-b')).toBe(true)
 
     rejectCommit(new Error('hooks rejected'))
-    await expect(pendingOp).resolves.toBe(false)
+    await expect(pendingOp).resolves.toEqual({ committed: false, headHash: null })
     await settle()
   })
 })
 
-// ══════════ 来源节：lib/git-head-hash（P2-3 / P3-5，GitPanel HEAD 短哈希读取面）══════════
+// ══════════ 来源节：commit 回执 headHash（P2-3 / P3-5，产生处直传替代 renderer 推断链）══════════
 
-describe('readShortHeadHash（lib/git-head-hash 合并节）', () => {
-  beforeEach(() => {
-    files = new Map()
-    enforceCwdGuard = false
-    readMock.mockReset().mockImplementation(readImpl)
+// 原节测 lib/git-head-hash 对 .git 内部文件（HEAD → ref → packed-refs → gitdir 指针）的
+// renderer 侧推断重建——族 E「推断代替传递」反模式，已随 git-head-hash.ts 删除。事实改由
+// runtime 产生处（commit 落盘工作区的 rev-parse）直传 git.commit 回执（C-data-03），
+// 本节锁定消费端契约：回执值原样透传、回执缺字段/操作失败时降级形态。
+describe('commit 回执 headHash 透传（原 lib/git-head-hash 合并节改）', () => {
+  it('回执带 headHash → commit() 原样透传（7 位短 hash，供 toast 组装「已提交 N 个文件 · hash」）', async () => {
+    mockGitStatus.mockResolvedValueOnce(repoResult('s1', []))
+    const { git } = mountHost('s1')
+    await settle()
+    git.commitMsg.value = 'rt: test commit'
+    await nextTick()
+    mockGitCommit.mockResolvedValueOnce({ headHash: '1234567' })
+    await expect(git.commit()).resolves.toEqual({ committed: true, headHash: '1234567' })
+    expect(mockGitCommit).toHaveBeenCalledWith('s1', 'rt: test commit')
   })
 
-  const HASH_A = '1234567890abcdef1234567890abcdef12345678'
-  const HASH_B = 'abcdef1234567890abcdef1234567890abcdef12'
+  it('回执不带 headHash（runtime rev-parse 降级）→ headHash null（toast 降级无 hash 文案）', async () => {
+    mockGitStatus.mockResolvedValueOnce(repoResult('s1', []))
+    const { git } = mountHost('s1')
+    await settle()
+    git.commitMsg.value = 'rt: test commit'
+    await nextTick()
+    mockGitCommit.mockResolvedValueOnce({})
+    await expect(git.commit()).resolves.toEqual({ committed: true, headHash: null })
+  })
 
-  const CWD = '/repo'
-  let files: Map<string, string>
-  /** 是否模拟 runtime FileService.readFile 的 cwd 守门（cwd 外路径 out_of_cwd） */
-  let enforceCwdGuard: boolean
+  it('commit 被拒（error envelope reject）→ committed:false 且 headHash null（不伪造成功语义）', async () => {
+    mockGitStatus.mockResolvedValueOnce(repoResult('s1', []))
+    const { git } = mountHost('s1')
+    await settle()
+    git.commitMsg.value = 'rt: test commit'
+    await nextTick()
+    mockGitCommit.mockRejectedValueOnce(new Error('git_conflict: 提交失败'))
+    await expect(git.commit()).resolves.toEqual({ committed: false, headHash: null })
+  })
 
-  function isUnderOrEqualCwd(abs: string): boolean {
-    return abs === CWD || abs.startsWith(`${CWD}/`)
-  }
-
-  function readImpl(p: string): Promise<{ content: string; truncated: boolean }> {
-    // 相对路径按 cwd 解析（绝对路径原样）；cwd 守门仅在显式模拟时启用
-    const abs = path.posix.normalize(path.posix.join(CWD, p))
-    if (enforceCwdGuard && !isUnderOrEqualCwd(abs)) {
-      return Promise.reject(new Error(`out_of_cwd: ${abs}`))
-    }
-    const content = files.get(abs)
-    if (content === undefined) return Promise.reject(new Error(`not_found: ${abs}`))
-    return Promise.resolve({ content, truncated: false })
-  }
-
-
-  describe('readShortHeadHash', () => {
-    it('普通 .git 目录：HEAD → refs/heads 直接读', async () => {
-      files.set('/repo/.git/HEAD', 'ref: refs/heads/main\n')
-      files.set('/repo/.git/refs/heads/main', `${HASH_A}\n`)
-      await expect(readShortHeadHash('s1')).resolves.toBe('1234567')
-    })
-
-    it('普通 .git 目录：ref 缺失回落 packed-refs', async () => {
-      files.set('/repo/.git/HEAD', 'ref: refs/heads/release\n')
-      files.set('/repo/.git/packed-refs', `# pack-refs\n${HASH_B} refs/heads/release\n`)
-      await expect(readShortHeadHash('s1')).resolves.toBe('abcdef1')
-    })
-
-    it('worktree：.git 是指针文件（绝对 gitdir）→ 从 gitdir 读 HEAD 与 refs', async () => {
-      files.set('/repo/.git', 'gitdir: /tmp/bare/worktrees/w1\n')
-      files.set('/tmp/bare/worktrees/w1/HEAD', 'ref: refs/heads/main\n')
-      files.set('/tmp/bare/worktrees/w1/refs/heads/main', `${HASH_A}\n`)
-      await expect(readShortHeadHash('s1')).resolves.toBe('1234567')
-    })
-
-    it('worktree：gitdir 相对指针（相对 cwd 归一）', async () => {
-      files.set('/repo/.git', 'gitdir: ../.bare/worktrees/w1\n')
-      files.set('/.bare/worktrees/w1/HEAD', 'ref: refs/heads/feat\n')
-      files.set('/.bare/worktrees/w1/refs/heads/feat', `${HASH_B}\n`)
-      await expect(readShortHeadHash('s1')).resolves.toBe('abcdef1')
-    })
-
-    it('worktree + commondir：refs / packed-refs 从共享仓库目录读', async () => {
-      files.set('/repo/.git', 'gitdir: /tmp/main/.git/worktrees/w1\n')
-      files.set('/tmp/main/.git/worktrees/w1/HEAD', 'ref: refs/heads/feature\n')
-      files.set('/tmp/main/.git/worktrees/w1/commondir', '../..\n')
-      files.set('/tmp/main/.git/packed-refs', `${HASH_B} refs/heads/feature\n`)
-      await expect(readShortHeadHash('s1')).resolves.toBe('abcdef1')
-    })
-
-    it('worktree detached HEAD：HEAD 直接是完整 hash', async () => {
-      files.set('/repo/.git', 'gitdir: /tmp/bare/worktrees/w1\n')
-      files.set('/tmp/bare/worktrees/w1/HEAD', `${HASH_A}\n`)
-      await expect(readShortHeadHash('s1')).resolves.toBe('1234567')
-    })
-
-    it('cwd 内 gitdir（submodule 形态）：cwd 守门下仍可读', async () => {
-      enforceCwdGuard = true
-      files.set('/repo/.git', 'gitdir: .git/modules/sub\n')
-      files.set('/repo/.git/modules/sub/HEAD', 'ref: refs/heads/main\n')
-      files.set('/repo/.git/modules/sub/refs/heads/main', `${HASH_A}\n`)
-      await expect(readShortHeadHash('s1')).resolves.toBe('1234567')
-    })
-
-    it('cwd 外 worktree gitdir（runtime file.read cwd 守门拒绝）→ 优雅降级 null', async () => {
-      enforceCwdGuard = true
-      files.set('/repo/.git', 'gitdir: /tmp/bare/worktrees/w1\n')
-      files.set('/tmp/bare/worktrees/w1/HEAD', 'ref: refs/heads/main\n')
-      files.set('/tmp/bare/worktrees/w1/refs/heads/main', `${HASH_A}\n`)
-      await expect(readShortHeadHash('s1')).resolves.toBeNull()
-    })
-
-    it('读不到 HEAD / sessionId 缺失 → null', async () => {
-      await expect(readShortHeadHash('s1')).resolves.toBeNull()
-      files.set('/repo/.git/HEAD', 'ref: refs/heads/main\n')
-      await expect(readShortHeadHash(null)).resolves.toBeNull()
-    })
+  it('canCommit 短路（commitMsg 为空）→ 不发起 RPC，直接返回失败结果', async () => {
+    mockGitStatus.mockResolvedValueOnce(repoResult('s1', []))
+    const { git } = mountHost('s1')
+    await settle()
+    await expect(git.commit()).resolves.toEqual({ committed: false, headHash: null })
+    expect(mockGitCommit).not.toHaveBeenCalled()
   })
 })
 

@@ -204,7 +204,6 @@ import { usePanelStore } from '@/stores/panel'
 import { composerInjectionStore } from '@/composables/panel/composer-injection-store'
 import { useToast } from '@/composables/useToast'
 import { gitStatusLetter, gitStatusLetterClass, isGitFileStaged } from '@/lib/git-status-display'
-import { readShortHeadHash } from '@/lib/git-head-hash'
 import type { GitFileStatus } from '@taiji/shared'
 
 const { t } = useI18n()
@@ -301,14 +300,14 @@ async function onCommit(): Promise<void> {
   if (r.stagedCount === 0) return
   commitError.value = ''
   const count = r.stagedCount
-  const sid = usePanelStore().focusedSessionId
   // 以操作返回结果判成败（不读跟随当前会话的 error.value：await 期间切会话会读到另一分区）
-  const committed = await commit()
-  if (!committed) return
-  const hash = await readShortHeadHash(sid)
+  const outcome = await commit()
+  if (!outcome.committed) return
+  // headHash = runtime git.commit 回执直传的 HEAD 短 hash（产生处事实，C-data-03）；
+  // 回执未带（异常形态）时 toast 降级为无 hash 文案。
   toastInfo(
-    hash
-      ? t('panel.git.commitSuccessWithHash', { count, hash })
+    outcome.headHash
+      ? t('panel.git.commitSuccessWithHash', { count, hash: outcome.headHash })
       : t('panel.git.commitSuccess', { count }),
   )
 }

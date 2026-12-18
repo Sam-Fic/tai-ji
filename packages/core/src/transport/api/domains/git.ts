@@ -3,11 +3,13 @@
  *
  * 三类形态：
  * - 请求-响应：status（→ 'git.status:result' 同步 reply，经 pending.resolve 消费）
- * - 动作-ack：stage/unstage/commit（→ 'message.status' ack，payload {sessionId, status}）
+ * - 动作-ack：stage/unstage（→ 'message.status' ack，payload {sessionId, status}）
+ * - 动作-回执：commit（→ 'message.status'，payload 带 headHash = HEAD 短 hash 7 位，
+ *   runtime 产生处直传；renderer 消费回执值组装 toast，不经 .git 内部文件推断链）
  *
  * 依赖方向：command（类型化原语，统一 pending.createCommandId + register + transport.send）。不 import events（git 无 server-push 订阅）。
  *
- * 注：stage/unstage/commit 的 ack 复用 'message.status' type（protocol.ts 既有），前端 routeInbound
+ * 注：stage/unstage 的 ack 复用 'message.status' type（protocol.ts 既有），前端 routeInbound
  * 按 msg.id resolve pending；domain 返回 Promise<void>，忽略 ack payload。失败走 error envelope
  * （routeInbound 对 type==='error' 走 pending.reject），domain Promise 抛出。
  */
@@ -41,9 +43,12 @@ export function unstage(sessionId: string, filePaths?: string[]): Promise<void> 
 /**
  * 提交。message 可选（与 ClientMessageMap 一致；runtime 在空 message 时返回 'commit_message_required' error）。
  * 冲突态 → runtime 返回 'git_conflict' error（domain Promise reject）。
+ * 成功回执携带 headHash（commit 后 HEAD 短 hash 7 位，runtime 产生处直传；读取失败
+ * 不带——调用方 toast 降级无 hash 文案；C-data-03：renderer 不持 .git 推断链）。
  */
-export function commit(sessionId: string, message?: string): Promise<void> {
-  return command('git.commit', { sessionId, message: message ?? '' })
+export async function commit(sessionId: string, message?: string): Promise<{ headHash?: string }> {
+  const reply = await command('git.commit', { sessionId, message: message ?? '' })
+  return { headHash: reply.headHash }
 }
 
 /**

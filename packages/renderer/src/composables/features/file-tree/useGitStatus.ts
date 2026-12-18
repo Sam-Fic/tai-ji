@@ -56,6 +56,15 @@ export interface GitIndicator {
   conflict: boolean
 }
 
+/**
+ * commit 操作结果：committed = runtime 回执成功；headHash = 回执直传的 HEAD 短 hash
+ * （7 位，runtime 产生处直传，C-data-03；回执未带时 null，toast 降级无 hash 文案）。
+ */
+export interface GitCommitResult {
+  committed: boolean
+  headHash: string | null
+}
+
 /** useGitStatus 返回形状 —— 供 InjectionKey 类型锁定 */
 export interface UseGitStatusReturn {
   result: Ref<GitStatusResult | null>
@@ -68,7 +77,7 @@ export interface UseGitStatusReturn {
   refresh: () => Promise<void>
   stageAll: () => Promise<void>
   unstageAll: () => Promise<void>
-  commit: () => Promise<boolean>
+  commit: () => Promise<GitCommitResult>
 }
 
 /** provide/inject key：PanelContainer 持有唯一实例（跟随 active panel 的 session）→ GitPanel 注入 */
@@ -245,21 +254,22 @@ export function useGitStatus(sessionIdRef: Ref<string | null> | (() => string | 
    * 操作期间 sid 快照捕获——异步完成前用户可能切 session，结果写入操作发起时的分区。
    * 在途期间到达的失效不丢失：操作成功时该 sid 的登记由收尾重拉本身满足（清队后再入队，避免
    * 被 drain 当作新失效重复补拉）；收尾重拉在途期间到达的新失效由尾随队列补拉一次。
+   * 泛型透传 fn 返回值（commit 需要带回执 headHash）；false = 操作失败（guard 或异常）。
    */
-  async function runOp(fn: (sid: string) => Promise<void>): Promise<boolean> {
+  async function runOp<T>(fn: (sid: string) => Promise<T>): Promise<T | false> {
     const sid = getSessionId()
     if (!sid || pending.value) return false
     beginBusy(sid)
     opInFlightSids.add(sid)
     scoped.updateFor(sid, (p) => { p.error = '' })
     try {
-      await fn(sid)
+      const value = await fn(sid)
       opInFlightSids.delete(sid)
       // 写操作收尾重拉：读操作完成后的磁盘真值（在途期间落盘的外部改动同样可见）
       deferredRefreshSids.delete(sid)
       const postOp = enqueueStatusRefresh(sid)
       await postOp
-      return true
+      return value
     } catch (e) {
       opInFlightSids.delete(sid)
       scoped.updateFor(sid, (p) => { p.error = e instanceof Error ? e.message : String(e) })
@@ -279,15 +289,21 @@ export function useGitStatus(sessionIdRef: Ref<string | null> | (() => string | 
     await runOp((sid) => gitApi.unstage(sid))
   }
 
-  async function commit(): Promise<boolean> {
-    if (!canCommit.value) return false
+  /**
+   * 提交：回执成功后透传 runtime 直传的 headHash（产生处事实，C-data-03）。
+   * 成功同时清空发起分区的 commitMsg；失败落发起分区 error，返回 committed:false。
+   */
+  async function commit(): Promise<GitCommitResult> {
+    if (!canCommit.value) return { committed: false, headHash: null }
     const sid = getSessionId()
-    if (!sid) return false
+    if (!sid) return { committed: false, headHash: null }
     const msg = scoped.current.value.commitMsg.trim()
-    return await runOp(async (sid) => {
-      await gitApi.commit(sid, msg)
+    const r = await runOp(async (sid) => {
+      const reply = await gitApi.commit(sid, msg)
       scoped.updateFor(sid, (p) => { p.commitMsg = '' })
+      return reply.headHash ?? null
     })
+    return r === false ? { committed: false, headHash: null } : { committed: true, headHash: r }
   }
 
   // 补偿边沿统一入口可见面注册（realtime-file-refresh E17 / F8 / F9）：git 面（面板 + 树角标

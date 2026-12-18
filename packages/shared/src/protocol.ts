@@ -4080,7 +4080,9 @@ export interface ServerMessageMapBase {
   // CL10 决策不收窄死字面量，统一 string（ack 型 domain register<void> 不读 status 值）。
   // 见 session-message-handler.ts:175/180/186/198/211 + git-message-handler.ts:65/74/87/96/105。
   // error（message.bash 回执专用）：执行失败原因短文案，随 BashDispatchReceipt 携带（其余 ack 不带）。
-  'message.status': { sessionId?: string; status: string; error?: string }
+  // headHash（git.commit 成功回执专用）：commit 后 HEAD 短 hash 7 位——产生处（runtime git 域）
+  // 直传（C-data-03，renderer 不持 .git 内部文件推断链）；读取失败不带，前端 toast 降级无 hash 文案。
+  'message.status': { sessionId?: string; status: string; error?: string; headHash?: string }
   // extension.discovered：installDir/installGit 的成功 reply（extension-message-handler.ts:162/176 reply { tempDir, candidates }）。
   // candidates 是发现的扩展候选列表（runtime ExtensionInfo[]，与 extension.ts ExtensionDiscoveredPayload 同构）。
   'extension.discovered': { tempDir: string; candidates: ExtensionInfo[] }
@@ -4781,7 +4783,9 @@ export interface ReplyPayloadMap {
   'extension.upgrade': { extensions: ExtensionInfo[]; upgradeResult?: ExtensionUpgradeResult }  // reply config.extensions（upgradeResult = upgradeExtension 返回值，upgraded=false = 已是最新未安装）
   'git.checkout': void            // reply message.status
   'git.checkoutCwd': void        // reply message.status
-  'git.commit': void              // reply message.status
+  // git.commit 回执 payload 消费型（git 写操作中唯一携带回执值）：headHash = commit 后 HEAD
+  // 短 hash 7 位（产生处直传）；domain 消费透传给 UI 组装 toast，不再读 .git 内部文件推断。
+  'git.commit': { sessionId: string; status: string; headHash?: string } // reply message.status
   'git.createBranch': void        // reply message.status
   'git.stage': void               // reply message.status
   'git.unstage': void             // reply message.status
