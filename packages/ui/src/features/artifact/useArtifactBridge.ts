@@ -102,6 +102,10 @@ export function useArtifactBridge(opts: ArtifactBridgeOptions): ArtifactBridgeCo
         break
       }
       case 'content-size': {
+        if (status.value !== 'ready') {
+          warnDrop('content-size-before-hello')
+          return
+        }
         height.value = notify.payload.height
         break
       }

@@ -8710,6 +8710,26 @@
         {
           "kind": "script",
           "ref": "e2e/artifact-bench/artifact-registry-reconcile-error.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-bridge-forgery.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-bridge-sibling.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-bridge-stale.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-bridge-no-hello.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-endpoint-runtime.mjs"
         }
       ],
       "trigger": "on-diff",
@@ -8721,7 +8741,7 @@
       "run": "node e2e/artifact-bench/artifact-trunk.mjs --repo . --artifacts-dir .run/artifact-bench-artifacts/artifact-trunk",
       "owner": "packages/ui/src/features/artifact",
       "authority": "docs/testing/testids-artifact.md",
-      "note": "R2 态（e2e 资产归宿纪律三态）：主干 T1 + registry 枝 AR1–AR7 真机 case；剧本实体住 .agents/skills/verify-taiji/scenarios/artifact-t1.mjs（workspace 级共享、未入 git）；轻量契约静态扫描 node scripts/check-artifact-contract.mjs 同时登记（CT1/BR5/HS3 入口）。 AR1–AR7 剧本实体同住 .agents/skills/verify-taiji/scenarios/artifact-registry-*.mjs（workspace 级共享、未入 git），共享小工具 scenarios/lib/artifact-registry-lib.mjs。"
+      "note": "R2 态（e2e 资产归宿纪律三态）：主干 T1 + registry 枝 AR1–AR7 + BR1–BR6 真机 case；剧本实体住 .agents/skills/verify-taiji/scenarios/artifact-t1.mjs（workspace 级共享、未入 git）；轻量契约静态扫描 node scripts/check-artifact-contract.mjs 同时登记（CT1/BR5/HS3 入口）。 AR1–AR7 剧本实体同住 .agents/skills/verify-taiji/scenarios/artifact-registry-*.mjs（workspace 级共享、未入 git），共享小工具 scenarios/lib/artifact-registry-lib.mjs。"
     }
   ]
 }
