@@ -39,6 +39,7 @@ import {
   openBottom,
   openRight,
   openWorkflowOverlay,
+  openWorkspaceOverlay,
   resetOrchestratorFixtures,
   startOrchestrator,
 } from './helpers'
@@ -67,6 +68,16 @@ describe('IME 组合态三键一律不动作（isComposing 检查统一前置）
 
     window.dispatchEvent(keyEvent('Escape'))
     expect(containerStates(), '基线：非组合态同键剥最外层').toEqual({ overlay: false, bottom: false, right: true })
+    stop()
+  })
+
+  it('workspace 浮层 Esc 剥层基线（overlay 重构现行写入面）：非组合态同键关层；workspace 清空随 core closeOverlay 构造性保证', () => {
+    openWorkspaceOverlay()
+    expect(containerStates().overlay, 'workspace 壳开（新 kind 判据同源 isOpen）').toBe(true)
+    const { stop } = startOrchestrator()
+
+    window.dispatchEvent(keyEvent('Escape'))
+    expect(containerStates().overlay, 'Esc 剥 workspace 层').toBe(false)
     stop()
   })
 

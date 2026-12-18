@@ -119,6 +119,9 @@ describe('display-gate 纯策略', () => {
       // 词表四方同批：canvas 无会话归属形态（problem-solve-canvas D4/D7）并入通用判据，
       // plugin 插件内容载体同判据）
       expect(parseOverlayDisplayState({ open: true, content: 'canvas', sessionId: null })).toEqual({ open: true, content: 'canvas', sessionId: null })
+      // workspace（overlay 重构：会话工作区壳）与非 browser 同判据——sessionId 恒 null（归属
+      // 会话在 core workspace 层，browser view 显示谓词不消费）
+      expect(parseOverlayDisplayState({ open: true, content: 'workspace', sessionId: null })).toEqual({ open: true, content: 'workspace', sessionId: null })
       expect(parseOverlayDisplayState({ open: true, content: 'workflow', sessionId: null })).toEqual({ open: true, content: 'workflow', sessionId: null })
       expect(parseOverlayDisplayState({ open: true, content: 'scheduler', sessionId: null })).toEqual({ open: true, content: 'scheduler', sessionId: null })
       expect(parseOverlayDisplayState({ open: true, content: 'plugin', sessionId: null })).toEqual({ open: true, content: 'plugin', sessionId: null })
@@ -131,6 +134,7 @@ describe('display-gate 纯策略', () => {
       expect(() => parseOverlayDisplayState({ open: true, content: 'browser', sessionId: '' })).toThrow(/sessionId must be a non-empty string/)
       expect(() => parseOverlayDisplayState({ open: true, content: 'browser' })).toThrow(/sessionId must be a non-empty string/)
       // 非 browser 内容的会话归属校验：sessionId 非 null 拒绝（不驱动 view 显示谓词，无会话事实源）
+      expect(() => parseOverlayDisplayState({ open: true, content: 'workspace', sessionId: 'A' })).toThrow(/sessionId must be null for non-browser content/)
       expect(() => parseOverlayDisplayState({ open: true, content: 'canvas', sessionId: 'A' })).toThrow(/sessionId must be null for non-browser content/)
       expect(() => parseOverlayDisplayState({ open: true, content: 'plugin', sessionId: 'A' })).toThrow(/sessionId must be null for non-browser content/)
     })

@@ -94,10 +94,10 @@ describe('内置投影与 domain 静态表逐条对账（§6.1 内置 8 项 / 4 
     }
   })
 
-  it('builtinOverlayTypeViews(OVERLAY_REGISTRY)：4 条、kind 序 = OverlayContent 判别联合成员序、workflow openableWithoutData=false（§6.15 runs 保持既有禁用规则）', () => {
+  it('builtinOverlayTypeViews(OVERLAY_REGISTRY)：4 条、kind 序 = OverlayContent 判别联合成员序、openableWithoutData 全 true（overlay 重构：workflow 有列表页空数据可开）', () => {
     const views = builtinOverlayTypeViews(OVERLAY_REGISTRY)
     expect(views.map((v) => v.kind)).toEqual(['browser', 'workflow', 'scheduler', 'canvas'])
-    expect(views.map((v) => v.openableWithoutData)).toEqual([true, false, true, true])
+    expect(views.map((v) => v.openableWithoutData)).toEqual([true, true, true, true])
     for (const view of views) {
       expect(view.source).toBe('builtin')
       expect(view.pluginId).toBe(HOST_PLUGIN_ID)

@@ -207,15 +207,16 @@ export const MODAL_SURFACE_MANIFEST = [
     kind: 'excluded',
     zAnchors: [
       { file: 'packages/renderer/src/components/panel/workflow-viz/overlay/OverlayShell.vue', form: 'class-token', literal: 'var(--z-dialog)', count: 1 },
+      { file: 'packages/renderer/src/components/panel/workflow-viz/overlay/WorkflowVizOverlay.vue', form: 'class-token', literal: 'var(--z-dialog)', count: 1 },
     ],
-    basis: '§6.7 末段：浮层壳自身不入聚合——它是容器不是模态，Esc 由编排器层级序管理，view 可见性受浮层内容切换/错误态支配（§7.4）；z 锤点随 u-w2-shell 壳抽取落位 OverlayShell.vue（原 WorkflowVizOverlay.vue 同字面量随迁移清空）',
+    basis: '§6.7 末段：浮层壳自身不入聚合——它是容器不是模态，Esc 由编排器层级序管理，view 可见性受浮层内容切换/错误态支配（§7.4）。workspace 壳（WorkflowVizOverlay，testid overlay-root）与 plugin 内容载体壳（OverlayShell）同档 --z-dialog，内容 kind 互斥不叠显',
   },
   {
     id: 'agent-stream-drawer',
     family: 'agent-stream-drawer',
     kind: 'member',
     zAnchors: [],
-    basis: '浮层子交互层：workflow 浮层内 trace 行 / DAG 实例卡钻取的 agent 对话流抽屉（挂载随浮层开合，[2026-10-19] demo 形态）。[2026-11-08 载体迁移] 抽屉改挂壳内 #agent-drawer slot——absolute 定位贴壳右缘（壳面板容器 relative + overflow-hidden，z-30 壳内局部层叠，不再进 z 锚对账基线）；非阻塞、Esc 归编排器关浮层整体',
+    basis: '抽屉族已退役（overlay 重构：agent 对话改挂实例页右栏 AgentPane，clamp(400px,40%,640px) 列推开 DAG；AgentStreamDrawer/Guard 文件已删除）；壳内局部层叠不进 z 锚对账基线，无 z ≥1000 字面量',
   },
   {
     id: 'usage-heat-tooltip',

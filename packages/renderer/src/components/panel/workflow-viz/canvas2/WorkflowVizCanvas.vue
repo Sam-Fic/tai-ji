@@ -132,7 +132,7 @@
                   v-for="(group, gi) in card.fanoutGroups"
                   :key="gi"
                   class="flex items-center gap-1.5 rounded-sm bg-accent-soft px-1.5 py-0.5"
-                  :data-testid="`wfvz-fanout-group`"
+                  data-testid="wfvz-fanout-group"
                   :data-concurrency="group.concurrency"
                 >
                   <Layers class="size-3 shrink-0 text-accent" aria-hidden="true" />
@@ -144,7 +144,7 @@
                     {{ group.totalTokens }}
                   </span>
                 </div>
-                <!-- 实例行（stepIndex 升序 = 列内执行序；点击开 AgentStreamDrawer） -->
+                <!-- 实例行（stepIndex 升序 = 列内执行序；点击开右栏对话） -->
                 <Button
                   v-for="item in card.instances"
                   :key="item.stepIndex"
@@ -241,7 +241,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  /** 实例点击上抛（宿主接 AgentStreamDrawer.openAgent——subagent:<sid>:<memberRecordId> 键）。 */
+  /** 实例点击上抛（宿主开右栏对话 tab——subagent:<sid>:<memberRecordId> 键）。 */
   openAgent: [call: WorkflowAgentCall]
 }>()
 

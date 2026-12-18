@@ -49,7 +49,7 @@ function toAgentCallOpts(opts: AgentStepOpts): AgentCallOpts {
 }
 
 /** AgentResult → StepDispatchResult（信封原料；失败以返回值表达，不抛）。
- *  导出面：纯函数测试锚定（engine-assembly-ports.test.ts——[conformance MF-6]
+ *  导出面：纯函数测试锚定（workflow2-tools-ports-bundle.test.ts 的 toDispatchResult 用例段（原 engine-assembly-ports.test.ts 已并簇）——[conformance MF-6]
  *  subagentId → memberRecordId 映射的回归锚），非引擎扩展点。 */
 export function toDispatchResult(result: AgentResult): StepDispatchResult {
 	const usage = result.usage;

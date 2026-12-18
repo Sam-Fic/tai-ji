@@ -3,7 +3,7 @@
  *
  * 用例口径 = 文件头注契约：workflow 壳标签条三段派生（browser 专属壳排除；workflow→runs
  * 「切标签不改内容 kind」不对称映射）、段元数据自注册表转换器产出（壳不自持字面量）、
- * workflow 段 openableWithoutData 显式 false（§6.15 既有「运行」禁用规则的数据驱动形态）、
+ * workflow 段 openableWithoutData=true（overlay 重构：有列表页，空数据可开）、
  * Host 承载 kind 集（插件内容不进集——声明侧非派生输入）。
  *
  * 运行：cd packages/core && npx vitest run src/domain/overlay/__tests__/content-slots.test.ts
@@ -18,13 +18,13 @@ describe('deriveOverlayTabSegments（workflow 壳标签条三段）', () => {
     expect(deriveOverlayTabSegments().map((s) => s.kind)).toEqual(['workflow', 'scheduler', 'canvas'])
   })
 
-  it('段元数据自注册表派生（labelKey/icon 透传；workflow→runs 不对称映射不动元数据）', () => {
+  it('段元数据自注册表派生（labelKey/icon 透传；workflow→runs 不对称映射不动元数据；overlay 重构后 workflow 段 openableWithoutData=true——有列表页空数据可开）', () => {
     const [runs, scheduler, canvas] = deriveOverlayTabSegments()
     expect(runs).toMatchObject({
       kind: 'workflow',
       labelKey: 'panel.workflowViz.overlayTitle',
       icon: 'workflow',
-      openableWithoutData: false,
+      openableWithoutData: true,
     })
     expect(scheduler).toMatchObject({
       kind: 'scheduler',

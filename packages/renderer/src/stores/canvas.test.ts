@@ -6,6 +6,9 @@
  * - 分区（ADR-0049 useSessionScopedState）：loadCanvas / listCanvases 写「当前会话」
  *   分区（RPC payload 带归属 sessionId）；实例以各自 sidRef 读各自分区，跨会话互不可见。
  * - 拉取收敛（rev 守卫）：同画布连续拉取，在途旧 reply 晚返回不倒拨新状态；清单同款。
+ * - 列表三态标志：首拉在途置 listLoading，成功/失败收口；失败不置 listLoaded（error
+ *   态非 empty 态）；成功后再失败 listLoaded 保持 true 且旧清单保留；rev 丢弃的旧
+ *   reply 不动三态标志。
  * - 会话删除分区清理：cleanup 挂 triggerSessionCleanups（工厂注册），删除后分区读为空。
  * - 关闭标记：markCanvasClosedByUser（落指定会话分区）/ isClosedByUser（当前分区）。
  * - shouldAutoOpenCanvas 真值表：边界②（关闭过不唤起）、边界③（其他 overlay 打开不抢）、
@@ -21,7 +24,9 @@ import { triggerSessionCleanups } from '@taiji/core/foundation/use-session-scope
 import {
   _resetCanvasStoreForTest,
   isCanvasClosedByUser,
+  isCanvasLayerClosedByUser,
   markCanvasClosedByUser,
+  markCanvasLayerClosedByUser,
   refreshCanvasFor,
   shouldAutoOpenCanvas,
   useCanvasStore,
@@ -168,6 +173,59 @@ describe('canvas store（per-session 分区与拉取收敛）', () => {
     expect(store.list.value).toHaveLength(1)
   })
 
+  it('列表三态：首拉在途置 listLoading，成功收口 listLoaded=true', async () => {
+    const store = useCanvasStore(ref(SID))
+    expect(store.listLoading.value).toBe(false)
+    expect(store.listLoaded.value).toBe(false)
+    let resolveList!: (v: { canvases: unknown[] }) => void
+    commandMock.mockImplementationOnce(() => new Promise((r) => { resolveList = r }))
+    const pending = store.listCanvases()
+    expect(store.listLoading.value).toBe(true)
+    expect(store.listLoaded.value).toBe(false)
+    resolveList({ canvases: [listEntry('cvs-1')] })
+    await pending
+    expect(store.listLoading.value).toBe(false)
+    expect(store.listLoaded.value).toBe(true)
+    expect(store.listError.value).toBeNull()
+  })
+
+  it('列表三态：首拉失败收口 loading 且不置 listLoaded（error 态非 empty 态）', async () => {
+    const store = useCanvasStore(ref(SID))
+    commandMock.mockRejectedValueOnce(new Error('channel down'))
+    await store.listCanvases()
+    expect(store.listLoading.value).toBe(false)
+    expect(store.listLoaded.value).toBe(false)
+    expect(store.listError.value).toContain('channel down')
+  })
+
+  it('列表三态：成功后再次失败，listLoaded 保持 true 且旧清单保留', async () => {
+    const store = useCanvasStore(ref(SID))
+    commandMock.mockResolvedValueOnce({ canvases: [listEntry('cvs-1')] })
+    await store.listCanvases()
+    commandMock.mockRejectedValueOnce(new Error('flaky'))
+    await store.listCanvases()
+    expect(store.listLoaded.value).toBe(true)
+    expect(store.listLoading.value).toBe(false)
+    expect(store.list.value).toHaveLength(1)
+    expect(store.listError.value).toContain('flaky')
+  })
+
+  it('rev 丢弃的旧清单 reply 不动三态标志（新请求收口后 loading 保持 false）', async () => {
+    const store = useCanvasStore(ref(SID))
+    let resolveFirst!: (v: { canvases: unknown[] }) => void
+    commandMock.mockImplementationOnce(() => new Promise((r) => { resolveFirst = r }))
+    const first = store.listCanvases()
+    expect(store.listLoading.value).toBe(true)
+    commandMock.mockResolvedValueOnce({ canvases: [listEntry('cvs-2')] })
+    const second = store.listCanvases()
+    resolveFirst({ canvases: [] })
+    await first
+    await second
+    expect(store.listLoading.value).toBe(false)
+    expect(store.listLoaded.value).toBe(true)
+    expect(store.list.value.map((c) => c.canvasId)).toEqual(['cvs-2'])
+  })
+
   it('refreshFor 写「目标会话」分区（广播失效重拉的 updateFor 语义）：不依赖实例 sidRef 当前值', async () => {
     useCanvasStore(ref(SID))
     commandMock.mockResolvedValue({ canvases: [listEntry('cvs-1', SID_B)] })
@@ -215,6 +273,20 @@ describe('canvas store（关闭标记，落指定会话分区）', () => {
     markCanvasClosedByUser(SID, 'cvs-1')
     expect(store.isClosedByUser('cvs-1')).toBe(true)
   })
+
+  it('markCanvasLayerClosedByUser 幂等打整层标记到目标分区；跨分区隔离（切会话不打标）', () => {
+    expect(isCanvasLayerClosedByUser(SID)).toBe(false)
+    markCanvasLayerClosedByUser(SID)
+    markCanvasLayerClosedByUser(SID)
+    expect(isCanvasLayerClosedByUser(SID)).toBe(true)
+    // 跨分区不可见（B 分区未打标）
+    expect(isCanvasLayerClosedByUser(SID_B)).toBe(false)
+  })
+
+  it('空 sid 整层打标 no-op（防御）', () => {
+    markCanvasLayerClosedByUser(null)
+    expect(isCanvasLayerClosedByUser(null)).toBe(false)
+  })
 })
 
 describe('shouldAutoOpenCanvas（自动唤起判定②③，①由 evType/会话分流结构性成立）', () => {
@@ -245,5 +317,11 @@ describe('shouldAutoOpenCanvas（自动唤起判定②③，①由 evType/会话
 
   it('fail-safe：桥未装配（overlay 快照 null）→ 不唤起', () => {
     expect(shouldAutoOpenCanvas({ closedByUser: false, overlay: null })).toBe(false)
+  })
+
+  it('边界②整层：关整层标记命中 → 不唤起（覆盖后续新建画布）', () => {
+    expect(
+      shouldAutoOpenCanvas({ closedByUser: false, layerClosedByUser: true, overlay: overlaySnap({}) }),
+    ).toBe(false)
   })
 })

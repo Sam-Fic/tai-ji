@@ -59,9 +59,12 @@ export const builtinContributions: BuiltinContribution[] = [
         { id: 'scheduler-manager.open', title: '定时任务', icon: 'clock', order: 20, activation: 'scheduler-overlay' },
       ],
       commands: [
-        { command: 'scheduler-manager.toggle', title: '暂停/恢复定时任务' },
-        { command: 'scheduler-manager.run', title: '立即执行定时任务' },
-        { command: 'scheduler-manager.delete', title: '删除定时任务' },
+        // viewSessionArg（声明驱动注入）：三条写命令的 args 要求携带写归属会话（插件 handler
+        // 消费参数名 'sessionId'，缺/错即拒发）——宿主按本声明把 ViewHost scope 会话合入
+        // args[viewSessionArg]，未声明的命令 args 逐字节不变。
+        { command: 'scheduler-manager.toggle', title: '暂停/恢复定时任务', viewSessionArg: 'sessionId' },
+        { command: 'scheduler-manager.run', title: '立即执行定时任务', viewSessionArg: 'sessionId' },
+        { command: 'scheduler-manager.delete', title: '删除定时任务', viewSessionArg: 'sessionId' },
       ],
     },
   },

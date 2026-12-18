@@ -134,14 +134,14 @@ describe('Actionbar 点击 → 执行器（D2 命令链契约）', () => {
     const { executor, wrapper } = mountWithExecutor()
     await wrapper.find('[data-testid="gui-action-bar-item-pause-1"]').trigger('click')
     expect(executor.execute).toHaveBeenCalledTimes(1)
-    expect(executor.execute).toHaveBeenCalledWith('sched.toggle', { id: 'job-9' })
+    expect(executor.execute).toHaveBeenCalledWith('sched.toggle', { id: 'job-9' }, { viewSessionId: undefined })
   })
 
   it('args 缺省 → 执行器收到 (commandId, undefined)', async () => {
     const { executor, wrapper } = mountWithExecutor()
     await wrapper.find('[data-testid="gui-action-bar-item-run-1"]').trigger('click')
     expect(executor.execute).toHaveBeenCalledTimes(1)
-    expect(executor.execute).toHaveBeenCalledWith('sched.run', undefined)
+    expect(executor.execute).toHaveBeenCalledWith('sched.run', undefined, { viewSessionId: undefined })
   })
 
   it('disabled 项禁点：disabled 属性 + 禁用样式 + 点击不触发执行器', async () => {
@@ -252,7 +252,7 @@ describe('Actionbar confirm 两段式（D5：首击确认态 / 再击执行 / �
     await btn.trigger('click')
     await btn.trigger('click')
     expect(executor.execute).toHaveBeenCalledTimes(1)
-    expect(executor.execute).toHaveBeenCalledWith('taiji.workflowAbort', { runId: 'wf-1' })
+    expect(executor.execute).toHaveBeenCalledWith('taiji.workflowAbort', { runId: 'wf-1' }, { viewSessionId: undefined })
     expect(btn.attributes('data-confirm-phase')).toBe('in-flight')
     expect(btn.attributes('disabled')).toBeDefined()
     expect(wrapper.find('[data-testid="gui-action-bar-item-spinner"]').exists()).toBe(true)
@@ -308,7 +308,7 @@ describe('Actionbar confirm 两段式（D5：首击确认态 / 再击执行 / �
     expect(btn.attributes('data-confirm-phase')).toBe('idle')
     await btn.trigger('click')
     expect(executor.execute).toHaveBeenCalledTimes(1)
-    expect(executor.execute).toHaveBeenCalledWith('sched.run', undefined)
+    expect(executor.execute).toHaveBeenCalledWith('sched.run', undefined, { viewSessionId: undefined })
     // 执行后仍停留 idle（无 confirm = 无两段式，旧行为零变化）
     expect(btn.attributes('data-confirm-phase')).toBe('idle')
     expect(wrapper.find('[data-testid="gui-action-bar-item-spinner"]').exists()).toBe(false)
@@ -411,7 +411,7 @@ describe('Actionbar confirm 两段式（D5：首击确认态 / 再击执行 / �
     const other = wrapper.find('[data-testid="gui-action-bar-item-run-1"]')
     expect(other.text()).toContain('立即执行')
     await other.trigger('click')
-    expect(executor.execute).toHaveBeenCalledWith('sched.run', undefined)
+    expect(executor.execute).toHaveBeenCalledWith('sched.run', undefined, { viewSessionId: undefined })
   })
 })
 
@@ -465,7 +465,7 @@ describe('Actionbar 容器导航（§6.4 hostAction 交互路径，U5 验收③�
     })
     await wrapper.find('[data-testid="gui-action-bar-item-both-1"]').trigger('click')
     expect(cmd.execute).toHaveBeenCalledTimes(1)
-    expect(cmd.execute).toHaveBeenCalledWith('sched.run', undefined)
+    expect(cmd.execute).toHaveBeenCalledWith('sched.run', undefined, { viewSessionId: undefined })
     expect(nav.navigate).not.toHaveBeenCalled()
   })
 
@@ -490,6 +490,36 @@ describe('Actionbar 容器导航（§6.4 hostAction 交互路径，U5 验收③�
     })
     await wrapper.find('[data-testid="gui-action-bar-item-open-1"]').trigger('click')
     expect(nav.navigate).toHaveBeenCalledWith(drawerHostAction, { viewSessionId: undefined })
+  })
+
+  it('viewSessionId provide 响应式源（ref）→ 每次派发 unref 取当前值（切会话不重挂即跟随）', async () => {
+    const cmd = makeExecutor()
+    const nav = makeNavigationExecutor()
+    const viewSession = ref<string | undefined>('view-sid-a')
+    const wrapper = mount(Actionbar, {
+      props: {
+        items: [
+          { id: 'run-1', label: '立即执行', commandId: 'sched.run' },
+          { id: 'open-1', label: '打开详情', hostAction: drawerHostAction },
+        ],
+      },
+      global: {
+        provide: {
+          [ACTION_EXECUTOR_KEY as symbol]: cmd,
+          [CONTAINER_NAVIGATION_KEY as symbol]: nav,
+          [VIEW_SCOPE_SESSION_KEY as symbol]: viewSession,
+        },
+      },
+    })
+    await wrapper.find('[data-testid="gui-action-bar-item-run-1"]').trigger('click')
+    await wrapper.find('[data-testid="gui-action-bar-item-open-1"]').trigger('click')
+    viewSession.value = 'view-sid-b'
+    await wrapper.find('[data-testid="gui-action-bar-item-run-1"]').trigger('click')
+    await wrapper.find('[data-testid="gui-action-bar-item-open-1"]').trigger('click')
+    expect(cmd.execute).toHaveBeenNthCalledWith(1, 'sched.run', undefined, { viewSessionId: 'view-sid-a' })
+    expect(cmd.execute).toHaveBeenNthCalledWith(2, 'sched.run', undefined, { viewSessionId: 'view-sid-b' })
+    expect(nav.navigate).toHaveBeenNthCalledWith(1, drawerHostAction, { viewSessionId: 'view-sid-a' })
+    expect(nav.navigate).toHaveBeenNthCalledWith(2, drawerHostAction, { viewSessionId: 'view-sid-b' })
   })
 
   it('应用路径喂树：GuiComponentRenderer 挂载含 hostAction 的树照常触发导航执行器', async () => {
@@ -545,7 +575,7 @@ describe('Actionbar pin 门控（D6：注入缺省 = 门控不生效；未 pin =
     expect(cancel.element.tagName).toBe('BUTTON')
     expect(cancel.attributes('disabled')).toBeUndefined()
     await cancel.trigger('click')
-    expect(executor.execute).toHaveBeenCalledWith('taiji.subagentCancel', { recordId: 'r-1' })
+    expect(executor.execute).toHaveBeenCalledWith('taiji.subagentCancel', { recordId: 'r-1' }, { viewSessionId: undefined })
     await open.trigger('click')
     expect(nav.navigate).toHaveBeenCalledTimes(1)
   })
@@ -569,14 +599,14 @@ describe('Actionbar pin 门控（D6：注入缺省 = 门控不生效；未 pin =
     const cancel = wrapper.find('[data-testid="gui-action-bar-item-cancel-1"]')
     expect(cancel.element.tagName).toBe('BUTTON')
     await cancel.trigger('click')
-    expect(executor.execute).toHaveBeenCalledWith('taiji.subagentCancel', { recordId: 'r-1' })
+    expect(executor.execute).toHaveBeenCalledWith('taiji.subagentCancel', { recordId: 'r-1' }, { viewSessionId: undefined })
 
     const abort = wrapper.find('[data-testid="gui-action-bar-item-abort-1"]')
     await abort.trigger('click')
     expect(abort.attributes('data-confirm-phase')).toBe('confirming')
     expect(executor.execute).toHaveBeenCalledTimes(1)
     await abort.trigger('click')
-    expect(executor.execute).toHaveBeenCalledWith('taiji.workflowAbort', undefined)
+    expect(executor.execute).toHaveBeenCalledWith('taiji.workflowAbort', undefined, { viewSessionId: undefined })
   })
 
   it('pin 响应式契约：provide 响应式源，值翻转即切换门控形态（hover ↔ pin 实时联动）', async () => {
@@ -1399,7 +1429,7 @@ describe('ListTree 行点击动作（§6.4 导航原语，U5 验收③④）', (
     ])
     await wrapper.find('[data-testid="gui-list-tree-action-0"]').trigger('click')
     expect(cmd.execute).toHaveBeenCalledTimes(1)
-    expect(cmd.execute).toHaveBeenCalledWith('sched.retry', undefined)
+    expect(cmd.execute).toHaveBeenCalledWith('sched.retry', undefined, { viewSessionId: 'view-sid' })
     expect(nav.navigate).not.toHaveBeenCalled()
   })
 
@@ -1461,7 +1491,7 @@ describe('ListTree pin 门控（D6：命令行门控，导航行不门控）', (
     expect(navRow.element.tagName).toBe('BUTTON')
     expect(cmdRow.element.tagName).toBe('BUTTON')
     await cmdRow.trigger('click')
-    expect(cmd.execute).toHaveBeenCalledWith('taiji.subagentCancel', undefined)
+    expect(cmd.execute).toHaveBeenCalledWith('taiji.subagentCancel', undefined, { viewSessionId: 'view-sid' })
     await navRow.trigger('click')
     expect(nav.navigate).toHaveBeenCalledWith(drawerHostAction, { viewSessionId: 'view-sid' })
   })
@@ -1502,7 +1532,7 @@ describe('ListTree pin 门控（D6：命令行门控，导航行不门控）', (
     const cmdRow = wrapper.find('[data-testid="gui-list-tree-action-1"]')
     expect(cmdRow.element.tagName).toBe('BUTTON')
     await cmdRow.trigger('click')
-    expect(cmd.execute).toHaveBeenCalledWith('taiji.subagentCancel', undefined)
+    expect(cmd.execute).toHaveBeenCalledWith('taiji.subagentCancel', undefined, { viewSessionId: 'view-sid' })
   })
 })
 
@@ -1641,7 +1671,7 @@ describe('ListTree 富行 actions 行内槽（RL4-3 / D4：pin 门控 + 两段�
     expect(btn.element.tagName).toBe('BUTTON')
     await btn.trigger('click')
     expect(cmd.execute).toHaveBeenCalledTimes(1)
-    expect(cmd.execute).toHaveBeenCalledWith('taiji.subagentRetry', undefined)
+    expect(cmd.execute).toHaveBeenCalledWith('taiji.subagentRetry', undefined, { viewSessionId: undefined })
   })
 
   it('未 pin 降级纯展示：行内操作项为 span（非按钮语义），点击不触发执行器', async () => {
@@ -1665,7 +1695,7 @@ describe('ListTree 富行 actions 行内槽（RL4-3 / D4：pin 门控 + 两段�
     // 再击：执行
     await btn.trigger('click')
     expect(cmd.execute).toHaveBeenCalledTimes(1)
-    expect(cmd.execute).toHaveBeenCalledWith('taiji.subagentCancel', undefined)
+    expect(cmd.execute).toHaveBeenCalledWith('taiji.subagentCancel', undefined, { viewSessionId: undefined })
     // 在途禁用
     expect(btn.attributes('data-confirm-phase')).toBe('in-flight')
     expect(btn.attributes('disabled')).toBeDefined()
@@ -1688,7 +1718,7 @@ describe('ListTree 富行 actions 行内槽（RL4-3 / D4：pin 门控 + 两段�
     await wrapper.find('[data-testid="gui-action-bar-item-act-1"]').trigger('click')
     // 只有行内按钮的命令执行，行自身 action 不被冒泡误触
     expect(cmd.execute).toHaveBeenCalledTimes(1)
-    expect(cmd.execute).toHaveBeenCalledWith('row.cancel', undefined)
+    expect(cmd.execute).toHaveBeenCalledWith('row.cancel', undefined, { viewSessionId: undefined })
   })
 
   it('无 actions 行不渲染操作槽（旧行为零变化）', () => {

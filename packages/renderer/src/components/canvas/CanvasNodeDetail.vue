@@ -17,30 +17,30 @@
 
     <template v-else>
       <div class="flex items-center gap-2">
-        <span class="inline-flex items-center gap-1 rounded-[var(--radius-xs)] bg-neutral-dim/40 px-1.5 py-px font-mono text-[length:var(--text-3xs)] font-semibold text-neutral-mid">
+        <span class="inline-flex items-center gap-1 rounded-[var(--radius-xs)] bg-neutral-dim/40 px-1.5 py-px font-mono text-[length:var(--text-xs)] font-semibold text-neutral-mid">
           <b>{{ typeLetter }}</b>{{ typeLabel }}
         </span>
-        <span class="font-mono text-[length:var(--text-3xs)] text-neutral-faint">{{ node.id }}</span>
+        <span class="font-mono text-[length:var(--text-xs)] text-neutral-faint">{{ node.id }}</span>
         <span class="flex-1" />
-        <span class="inline-flex items-center gap-1.5 font-mono text-[length:var(--text-3xs)] text-neutral-mid">
+        <span class="inline-flex items-center gap-1.5 font-mono text-[length:var(--text-xs)] text-neutral-mid">
           <span class="size-2 rounded-full" :class="dotClass" />
           {{ t(LIFECYCLE_KEYS[node.lifecycle]) }}
         </span>
       </div>
 
       <h3 class="text-sm font-semibold leading-snug text-neutral-fg" data-testid="canvas-detail-title">{{ node.content }}</h3>
-      <p v-if="parentTitle" class="text-[length:var(--text-2xs)] text-neutral-dim">{{ t('panel.canvas.parentLabel') }}{{ parentTitle }}</p>
+      <p v-if="parentTitle" class="text-[length:var(--text-xs)] text-neutral-dim">{{ t('panel.canvas.parentLabel') }}{{ parentTitle }}</p>
 
       <!-- 根节点：三要素（判据确认归 converge-check，GUI 只读呈现） -->
       <template v-if="isRoot">
         <section class="flex flex-col gap-1.5 border-t border-hairline pt-2.5">
-          <p class="font-mono text-[length:var(--text-3xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.rootStatement') }}</p>
+          <p class="font-mono text-[length:var(--text-xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.rootStatement') }}</p>
           <p class="text-[length:var(--text-xs)] leading-relaxed text-neutral-fg">{{ state.root.statement }}</p>
-          <p class="mt-1 font-mono text-[length:var(--text-3xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.rootCriterias') }}</p>
+          <p class="mt-1 font-mono text-[length:var(--text-xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.rootCriterias') }}</p>
           <p
             v-for="c in state.root.criterias"
             :key="c"
-            class="flex items-start gap-1.5 text-[length:var(--text-2xs)] leading-relaxed"
+            class="flex items-start gap-1.5 text-[length:var(--text-sm)] leading-relaxed"
             :class="state.root.confirmed ? 'text-neutral-fg' : 'text-neutral-mid'"
             data-testid="canvas-root-criteria"
           >
@@ -51,8 +51,8 @@
             />
             {{ c }}
           </p>
-          <p class="mt-1 font-mono text-[length:var(--text-3xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.rootScope') }}</p>
-          <p class="text-[length:var(--text-2xs)] leading-relaxed text-neutral-mid">
+          <p class="mt-1 font-mono text-[length:var(--text-xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.rootScope') }}</p>
+          <p class="text-[length:var(--text-sm)] leading-relaxed text-neutral-mid">
             {{ state.root.scopeExclusions.length > 0 ? state.root.scopeExclusions.join('；') : t('panel.canvas.rootScopeEmpty') }}
           </p>
         </section>
@@ -61,54 +61,54 @@
       <!-- 方案：选定状态与对比理由 / 执行叶子判据 -->
       <template v-if="node.type === 'option'">
         <section v-if="node.selected" class="flex flex-col gap-1 rounded-sm border border-accent bg-accent-soft px-2 py-1.5" data-testid="canvas-detail-selected">
-          <p class="font-mono text-[length:var(--text-3xs)] font-semibold text-accent">{{ t('panel.canvas.selectedBadge') }}</p>
-          <p v-if="node.selectionReason" class="text-[length:var(--text-2xs)] leading-relaxed text-neutral-fg">{{ node.selectionReason }}</p>
+          <p class="font-mono text-[length:var(--text-xs)] font-semibold text-accent">{{ t('panel.canvas.selectedBadge') }}</p>
+          <p v-if="node.selectionReason" class="text-[length:var(--text-sm)] leading-relaxed text-neutral-fg">{{ node.selectionReason }}</p>
         </section>
         <section v-if="node.dispatchable" class="flex flex-col gap-1.5 border-t border-hairline pt-2.5">
-          <p class="font-mono text-[length:var(--text-3xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.leafCriterias') }}</p>
+          <p class="font-mono text-[length:var(--text-xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.leafCriterias') }}</p>
           <p
             v-for="c in node.criterias ?? []"
             :key="c"
-            class="flex items-start gap-1.5 text-[length:var(--text-2xs)] leading-relaxed text-neutral-mid"
+            class="flex items-start gap-1.5 text-[length:var(--text-sm)] leading-relaxed text-neutral-mid"
             data-testid="canvas-leaf-criteria"
           >
             <span class="mt-px flex-none text-neutral-faint">·</span>{{ c }}
           </p>
-          <p v-if="(node.criterias ?? []).length === 0" class="text-[length:var(--text-2xs)] text-neutral-faint">{{ t('panel.canvas.leafCriteriasEmpty') }}</p>
+          <p v-if="(node.criterias ?? []).length === 0" class="text-[length:var(--text-xs)] text-neutral-faint">{{ t('panel.canvas.leafCriteriasEmpty') }}</p>
         </section>
         <section v-if="node.dispatch" class="rounded-sm border border-hairline px-2 py-1.5" data-testid="canvas-detail-dispatched">
-          <p class="font-mono text-[length:var(--text-3xs)] font-semibold text-accent">{{ t('panel.canvas.dispatchedBadge') }}</p>
-          <p class="min-w-0 break-all font-mono text-[length:var(--text-3xs)] text-neutral-mid">{{ node.dispatch.pointer }}</p>
+          <p class="font-mono text-[length:var(--text-xs)] font-semibold text-accent">{{ t('panel.canvas.dispatchedBadge') }}</p>
+          <p class="min-w-0 break-all font-mono text-[length:var(--text-xs)] text-neutral-mid">{{ node.dispatch.pointer }}</p>
         </section>
       </template>
 
       <!-- 论据：极性 × 素材性 × 核实 + 锚定与互驳 -->
       <template v-if="node.type === 'argument'">
         <section class="flex flex-wrap items-center gap-1.5 border-t border-hairline pt-2.5" data-testid="canvas-detail-argument">
-          <span class="rounded-full px-2 py-px font-mono text-[length:var(--text-3xs)] font-semibold" :class="node.polarity === 'object' ? 'bg-danger-soft text-danger' : 'bg-accent-soft text-accent'">
+          <span class="rounded-full px-2 py-px font-mono text-[length:var(--text-xs)] font-semibold" :class="node.polarity === 'object' ? 'bg-danger-soft text-danger' : 'bg-accent-soft text-accent'">
             {{ node.polarity === 'object' ? t('panel.canvas.polarityObject') : t('panel.canvas.polaritySupport') }}
           </span>
-          <span class="rounded-full bg-neutral-dim/40 px-2 py-px font-mono text-[length:var(--text-3xs)] font-semibold text-neutral-mid">
+          <span class="rounded-full bg-neutral-dim/40 px-2 py-px font-mono text-[length:var(--text-xs)] font-semibold text-neutral-mid">
             {{ node.materiality === 'fact' ? t('panel.canvas.materialityFact') : t('panel.canvas.materialityClaim') }}
           </span>
           <span
             v-if="node.materiality === 'fact'"
-            class="rounded-full px-2 py-px font-mono text-[length:var(--text-3xs)] font-semibold"
+            class="rounded-full px-2 py-px font-mono text-[length:var(--text-xs)] font-semibold"
             :class="node.factVerified ? 'bg-success-soft text-success' : 'bg-warn-soft text-warn'"
             data-testid="canvas-detail-fact-verified"
           >{{ node.factVerified ? t('panel.canvas.factVerified') : t('panel.canvas.factUnverified') }}</span>
         </section>
         <section class="flex flex-col gap-1 border-t border-hairline pt-2.5">
-          <p class="font-mono text-[length:var(--text-3xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.argAnchor') }}</p>
+          <p class="font-mono text-[length:var(--text-xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.argAnchor') }}</p>
           <p class="text-[length:var(--text-xs)] text-neutral-fg">{{ argAnchorTitle }}</p>
           <template v-if="rebutters.length > 0">
-            <p class="mt-1 font-mono text-[length:var(--text-3xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.rebuttedBy') }}</p>
+            <p class="mt-1 font-mono text-[length:var(--text-xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.rebuttedBy') }}</p>
             <Button
               v-for="r in rebutters"
               :key="r.id"
               variant="ghost"
               size="sm"
-              class="w-full justify-start px-1 text-left text-[length:var(--text-2xs)] text-neutral-fg"
+              class="w-full justify-start px-1 text-left text-[length:var(--text-sm)] text-neutral-fg"
               @click="emit('select', r.id)"
             >↳ {{ r.content }}</Button>
           </template>
@@ -122,7 +122,7 @@
           :key="tr.to"
           :variant="tr.to === 'rejected' ? 'secondary' : 'ghost'"
           size="sm"
-          class="h-7 text-[length:var(--text-2xs)]"
+          class="h-7 text-[length:var(--text-sm)]"
           :class="tr.to === 'rejected' ? 'border-danger text-danger hover:bg-danger-soft' : 'text-neutral-mid'"
           :data-testid="`canvas-transition-to-${tr.to}`"
           @click="emit('op', { kind: tr.to === 'rejected' ? 'reject' : 'transition', nodeId: node.id, transitionTo: tr.to })"
@@ -131,40 +131,40 @@
 
       <!-- 用户操作链入口 -->
       <section class="flex flex-wrap gap-1.5" data-testid="canvas-detail-actions">
-        <Button v-if="node.type === 'option' && !node.selected" variant="default" size="sm" class="h-7 text-[length:var(--text-2xs)]" data-testid="canvas-action-select" @click="emit('op', { kind: 'select', nodeId: node.id })">
+        <Button v-if="node.type === 'option' && !node.selected" variant="default" size="sm" class="h-7 text-[length:var(--text-sm)]" data-testid="canvas-action-select" @click="emit('op', { kind: 'select', nodeId: node.id })">
           {{ t('panel.canvas.op.selectAction') }}
         </Button>
-        <Button variant="ghost" size="sm" class="h-7 text-[length:var(--text-2xs)] text-neutral-mid" data-testid="canvas-action-edit" @click="emit('op', { kind: 'edit-content', nodeId: node.id })">
+        <Button variant="ghost" size="sm" class="h-7 text-[length:var(--text-sm)] text-neutral-mid" data-testid="canvas-action-edit" @click="emit('op', { kind: 'edit-content', nodeId: node.id })">
           {{ t('panel.canvas.op.editAction') }}
         </Button>
-        <Button v-if="node.dispatchable" variant="ghost" size="sm" class="h-7 text-[length:var(--text-2xs)] text-neutral-mid" data-testid="canvas-action-criterias" @click="emit('op', { kind: 'edit-criterias', nodeId: node.id })">
+        <Button v-if="node.dispatchable" variant="ghost" size="sm" class="h-7 text-[length:var(--text-sm)] text-neutral-mid" data-testid="canvas-action-criterias" @click="emit('op', { kind: 'edit-criterias', nodeId: node.id })">
           {{ t('panel.canvas.op.criteriasAction') }}
         </Button>
-        <Button variant="ghost" size="sm" class="h-7 text-[length:var(--text-2xs)] text-neutral-mid" data-testid="canvas-action-comment" @click="emit('op', { kind: 'comment', nodeId: node.id })">
+        <Button variant="ghost" size="sm" class="h-7 text-[length:var(--text-sm)] text-neutral-mid" data-testid="canvas-action-comment" @click="emit('op', { kind: 'comment', nodeId: node.id })">
           {{ t('panel.canvas.op.commentAction') }}
         </Button>
-        <Button v-if="canDispatch" variant="default" size="sm" class="h-7 text-[length:var(--text-2xs)]" data-testid="canvas-action-dispatch" @click="emit('op', { kind: 'dispatch', nodeId: node.id })">
+        <Button v-if="canDispatch" variant="default" size="sm" class="h-7 text-[length:var(--text-sm)]" data-testid="canvas-action-dispatch" @click="emit('op', { kind: 'dispatch', nodeId: node.id })">
           {{ t('panel.canvas.dispatchAction') }}
         </Button>
       </section>
 
       <!-- 评论块（锚定附件；agent 响应留痕只读） -->
       <section v-if="comments.length > 0" class="flex flex-col gap-2 border-t border-hairline pt-2.5" data-testid="canvas-detail-comments">
-        <p class="font-mono text-[length:var(--text-3xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.commentsSection', { n: comments.length }) }}</p>
+        <p class="font-mono text-[length:var(--text-xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.commentsSection', { n: comments.length }) }}</p>
         <div
           v-for="c in comments"
           :key="c.id"
           class="flex flex-col gap-1 rounded-sm border border-hairline px-2 py-1.5"
           :data-testid="`canvas-comment-${c.status}`"
         >
-          <p class="text-[length:var(--text-2xs)] leading-relaxed text-neutral-fg">{{ c.text }}</p>
-          <p v-if="c.response" class="text-[length:var(--text-2xs)] leading-relaxed text-neutral-mid">
-            <span class="font-mono text-[length:var(--text-3xs)] font-semibold" :class="c.response.disposition === 'adopted' ? 'text-success' : 'text-neutral-mid'">
+          <p class="text-[length:var(--text-sm)] leading-relaxed text-neutral-fg">{{ c.text }}</p>
+          <p v-if="c.response" class="text-[length:var(--text-sm)] leading-relaxed text-neutral-mid">
+            <span class="font-mono text-[length:var(--text-xs)] font-semibold" :class="c.response.disposition === 'adopted' ? 'text-success' : 'text-neutral-mid'">
               {{ c.response.disposition === 'adopted' ? t('panel.canvas.responseAdopted') : t('panel.canvas.responseRebutted') }}
             </span>
             {{ c.response.note }}
           </p>
-          <span v-else class="font-mono text-[length:var(--text-3xs)] text-warn">{{ t('panel.canvas.commentPending') }}</span>
+          <span v-else class="font-mono text-[length:var(--text-xs)] text-warn">{{ t('panel.canvas.commentPending') }}</span>
         </div>
       </section>
     </template>

@@ -16,11 +16,11 @@
   <div class="flex flex-col gap-3" data-testid="canvas-export-panel">
     <!-- 收敛门禁区 -->
     <section class="flex flex-col gap-1.5 rounded-sm border border-hairline p-2.5" data-testid="canvas-export-gates">
-      <p class="font-mono text-[length:var(--text-3xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.gatesTitle') }}</p>
+      <p class="font-mono text-[length:var(--text-xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.gatesTitle') }}</p>
       <p
         v-for="gate in gates"
         :key="gate.key"
-        class="flex items-start gap-1.5 text-[length:var(--text-2xs)] leading-relaxed"
+        class="flex items-start gap-1.5 text-[length:var(--text-sm)] leading-relaxed"
         :data-testid="`canvas-gate-${gate.key}`"
         :data-gate="gate.ok ? 'ok' : 'blocked'"
         :class="gate.ok ? 'text-neutral-fg' : 'text-neutral-mid'"
@@ -36,22 +36,22 @@
         class="flex flex-col gap-1 rounded-sm bg-warn-soft/60 px-2 py-1.5"
         data-testid="canvas-export-blockers"
       >
-        <p class="font-mono text-[length:var(--text-3xs)] font-semibold text-warn">{{ t('panel.canvas.gateBlockersTitle') }}</p>
+        <p class="font-mono text-[length:var(--text-xs)] font-semibold text-warn">{{ t('panel.canvas.gateBlockersTitle') }}</p>
         <p
           v-for="blocker in blockerList"
           :key="blocker"
-          class="text-[length:var(--text-2xs)] leading-relaxed text-neutral-mid"
+          class="text-[length:var(--text-sm)] leading-relaxed text-neutral-mid"
           data-testid="canvas-export-blocker"
         >{{ blocker }}</p>
       </div>
       <p
         v-if="rejection"
-        class="rounded-sm border border-danger bg-danger-soft px-2 py-1.5 text-[length:var(--text-2xs)] leading-relaxed text-danger"
+        class="rounded-sm border border-danger bg-danger-soft px-2 py-1.5 text-[length:var(--text-sm)] leading-relaxed text-danger"
         data-testid="canvas-export-rejection"
       >
         <span class="font-mono font-semibold">{{ rejection.code }}</span> {{ rejection.recover }}
       </p>
-      <p v-if="state.converged" class="rounded-sm border border-success bg-success-soft px-2 py-1.5 text-[length:var(--text-2xs)] font-semibold text-success" data-testid="canvas-export-unlocked">
+      <p v-if="state.converged" class="rounded-sm border border-success bg-success-soft px-2 py-1.5 text-[length:var(--text-sm)] font-semibold text-success" data-testid="canvas-export-unlocked">
         {{ t('panel.canvas.exportUnlocked') }}
       </p>
     </section>
@@ -82,12 +82,12 @@
         {{ t('panel.canvas.exportRequirement') }}
       </Button>
     </section>
-    <p class="text-[length:var(--text-2xs)] leading-relaxed text-neutral-dim">{{ t('panel.canvas.exportSnapshotNote') }}</p>
+    <p class="text-[length:var(--text-xs)] leading-relaxed text-neutral-dim">{{ t('panel.canvas.exportSnapshotNote') }}</p>
 
     <!-- 执行清单（实时派生视图；dispatch 后即时更新标注） -->
     <section class="flex flex-col gap-1.5 border-t border-hairline pt-2.5">
-      <p class="font-mono text-[length:var(--text-3xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.executionList') }}</p>
-      <p v-if="leaves.length === 0" class="text-[length:var(--text-2xs)] text-neutral-faint" data-testid="canvas-execution-empty">
+      <p class="font-mono text-[length:var(--text-xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.executionList') }}</p>
+      <p v-if="leaves.length === 0" class="text-[length:var(--text-xs)] text-neutral-faint" data-testid="canvas-execution-empty">
         {{ t('panel.canvas.executionEmpty') }}
       </p>
       <div
@@ -98,20 +98,20 @@
         :data-lifecycle="leaf.lifecycle"
       >
         <span
-          class="flex-none rounded-full px-1.5 py-px font-mono text-[length:var(--text-3xs)] font-semibold"
+          class="flex-none rounded-full px-1.5 py-px font-mono text-[length:var(--text-xs)] font-semibold"
           :class="leaf.lifecycle === 'passed' ? 'bg-success-soft text-success' : 'bg-warn-soft text-warn'"
         >{{ t(LIFECYCLE_KEYS[leaf.lifecycle]) }}</span>
         <Button
           variant="ghost"
           size="sm"
-          class="min-w-0 flex-1 justify-start px-1 text-left text-[length:var(--text-2xs)] text-neutral-fg"
+          class="min-w-0 flex-1 justify-start px-1 text-left text-[length:var(--text-sm)] text-neutral-fg"
           @click="emit('select', leaf.id)"
         >
           <span class="min-w-0 truncate">{{ leaf.content }}</span>
         </Button>
         <span
           v-if="leaf.dispatch"
-          class="flex-none max-w-[40%] truncate font-mono text-[length:var(--text-3xs)] text-accent"
+          class="flex-none max-w-[40%] truncate font-mono text-[length:var(--text-xs)] text-accent"
           :title="leaf.dispatch.pointer"
           data-testid="canvas-execution-dispatched"
         >{{ t('panel.canvas.dispatchedBadge') }} {{ leaf.dispatch.pointer }}</span>
@@ -119,7 +119,7 @@
           v-else-if="leaf.lifecycle === 'passed'"
           variant="ghost"
           size="sm"
-          class="h-6 flex-none px-2 text-[length:var(--text-2xs)] text-neutral-mid"
+          class="h-6 flex-none px-2 text-[length:var(--text-sm)] text-neutral-mid"
           :data-testid="`canvas-execution-dispatch-${leaf.id}`"
           @click="emit('op', { kind: 'dispatch', nodeId: leaf.id })"
         >{{ t('panel.canvas.dispatchAction') }}</Button>

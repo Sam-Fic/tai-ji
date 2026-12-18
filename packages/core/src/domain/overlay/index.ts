@@ -8,12 +8,14 @@
  *
  * W2 已落位（u-w2-browser-mount）：coordination.ts 增 openBrowser(url, sessionId) +
  * closeBrowserOverlayForSession（会话删除级联 UI 关闭编排）。
- * 容器扩展点统一（§6.4/§6.8）：openOverlayContent（通用寻址入口）+
- * closeOverlayForSession（级联统一判据 payload.sessionId）；content-slots =
- * workflow 壳标签条分段 / 壳承载 kind 集的注册表派生视图消费侧（与 drawer 域
- * content-slots 同构，renderer 壳只消费不派生）。
+ * 容器扩展点统一（§6.4/§6.8）：openOverlayWorkspace（overlay 重构统一入口：先写 workspace
+ * 目标 tab 再开层）+ openOverlayContent（通用寻址入口）+ closeOverlayForSession（级联判据）；
+ * content-slots = workflow 壳标签条分段 / 壳承载 kind 集的注册表派生视图消费侧（与 drawer 域
+ * content-slots 同构，renderer 壳只消费不派生）；workspace = 会话工作区状态机（两层 tab
+ * / per-run 状态单一权威，overlay 重构新增）。
  */
 export * from './types'
+export * from './workspace'
 export * from './content-slots'
 export {
   getOverlayControlState,
@@ -25,11 +27,12 @@ export {
   openOverlay,
   closeOverlay,
   openBrowser,
+  openOverlayWorkspace,
   openSchedulerOverlay,
   openCanvasOverlay,
   openOverlayContent,
   closeOverlayForSession,
   closeBrowserOverlayForSession,
-  closeCanvasOverlayForSession,
   _resetOverlayForTest,
 } from './coordination'
+export type { OverlayWorkspaceTarget } from './coordination'

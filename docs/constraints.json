@@ -2786,8 +2786,7 @@
         "packages/subagent-core/src/execution/engine/client/reverse-router.ts"
       ],
       "authority": [
-        "../extensions/universal/subagent-workflow/src/workflow2/__tests__/workflow2-tools-ports-bundle.test.ts",
-        "../extensions/universal/subagent-workflow/src/workflow2/__tests__/lifecycle-session-start.test.ts",
+        "../extensions/universal/subagent-workflow/src/workflow2/__tests__/workflow2-tools-ports-bundle.test.ts",        "../extensions/universal/subagent-workflow/src/workflow2/__tests__/lifecycle-session-start.test.ts",
         "../extensions/universal/subagent-workflow/src/__tests__/session-lifecycle-merged.test.ts",
         "../packages/subagent-core/src/execution/engine/__tests__/registry.test.ts",
         "../packages/subagent-core/src/execution/engine/client/__tests__/engine-client.test.ts"

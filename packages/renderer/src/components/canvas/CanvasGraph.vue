@@ -79,7 +79,7 @@
                 :x="midX(e)"
                 :y="midY(e) + 3.5"
                 text-anchor="middle"
-                class="fill-current font-mono text-[10px] font-bold"
+                class="fill-current font-mono text-[length:var(--text-xs)] font-bold"
                 :class="e.support.rating === 'gap' ? 'text-warn' : 'text-danger'"
               >{{ e.support.rating === 'gap' ? t('panel.canvas.edgeGap') : t('panel.canvas.edgeInvalid') }}</text>
             </g>
@@ -117,13 +117,13 @@
       class="absolute bottom-3 left-1/2 z-10 flex max-w-[58%] -translate-x-1/2 items-center gap-2 rounded-[var(--radius-lg)] border border-dashed border-hairline bg-surface px-3 py-1.5"
       data-testid="canvas-constraint-band"
     >
-      <span class="flex-none font-mono text-[length:var(--text-3xs)] font-semibold text-neutral-dim">{{ t('panel.canvas.constraintBand') }}</span>
+      <span class="flex-none font-mono text-[length:var(--text-xs)] font-semibold text-neutral-dim">{{ t('panel.canvas.constraintBand') }}</span>
       <Button
         v-for="c in constraintNodes"
         :key="c.id"
         variant="ghost"
         size="sm"
-        class="min-w-0 truncate px-1 py-0.5 text-[length:var(--text-2xs)] text-neutral-fg"
+        class="min-w-0 truncate px-1 py-0.5 text-[length:var(--text-sm)] text-neutral-fg"
         @click.stop="emit('select', c.id)"
       >{{ c.content }}</Button>
     </div>
