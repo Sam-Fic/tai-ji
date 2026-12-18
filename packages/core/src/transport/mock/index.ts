@@ -55,9 +55,9 @@ import type {
   ScannedAgentInfo,
   RenameMode,
   RenameStyle,
-  UsageStatsResult,
   UsageAnalysisFilter,
   UsageAnalysisResult,
+  UsageStatsRow,
   UiLocale,
   Segment,
   ArchiveSummary,
@@ -2588,19 +2588,38 @@ const quotaImpl = {
 export type QuotaDomainParamsExact = AssertExact<DomainParamsExact<QuotaDomain, typeof quotaImpl>>
 export const quota: QuotaDomain = quotaImpl
 
-/* ── Usage mock（[C3] usage.getStats seam 收编配套：settings 页用量统计全 seam 可用）── */
-// mock 无 session JSONL 扫描，返回小型 fixture（2 条日级用量行）让 UsagePage 演示链路完整；
-// 真实进程层扫真实会话聚合。
+/* ── Usage mock（[C3] usage seam 收编配套：settings 页用量统计全 seam 可用）── */
+// mock 无账本，返回小型 fixture 让 UsagePage 演示链路完整；真实进程层走账本聚合。
 const MOCK_USAGE_INPUT_TOKENS = 12_000
 const MOCK_USAGE_OUTPUT_TOKENS = 3_400
 const MOCK_USAGE_CACHE_READ_TOKENS = 8_000
 const MOCK_USAGE_CACHE_WRITE_TOKENS = 500
 const MOCK_USAGE_COST_USD = 0.42
-const MOCK_USAGE_MESSAGES = 26
 const MOCK_USAGE_SESSION_COUNT = 2
 /** mock 分析视图的调用数（带思考筛选时较小，模拟思考事件子集）。 */
 const MOCK_ANALYSIS_CALLS_ALL = 26
 const MOCK_ANALYSIS_CALLS_THINKING = 12
+/** mock statsRows：两日 × 两模型（日期升序，与真实聚合器排序契约一致），支撑对比卡演示。 */
+const MOCK_STATS_ROWS: UsageStatsRow[] = [
+  {
+    date: '2026-09-23', provider: 'anthropic', model: 'claude-sonnet-4.5', src: 'main',
+    calls: 6, durationMs: 21_000, thinkingChars: 4_000, thinkingCount: 2, toolCalls: 0,
+    tools: [],
+    input: 2_400, output: 900, cacheRead: 1_600, cacheWrite: 100, costUSD: 0.09,
+  },
+  {
+    date: '2026-09-24', provider: 'anthropic', model: 'claude-sonnet-4.5', src: 'main',
+    calls: 18, durationMs: 55_800, thinkingChars: 18_000, thinkingCount: 9, toolCalls: 22,
+    tools: [{ name: 'read', count: 14 }, { name: 'bash', count: 6 }, { name: 'edit', count: 2 }],
+    input: 8_000, output: 2_200, cacheRead: 5_200, cacheWrite: 320, costUSD: 0.28,
+  },
+  {
+    date: '2026-09-24', provider: 'openai', model: 'gpt-5', src: 'subagent',
+    calls: 8, durationMs: 30_600, thinkingChars: 12_400, thinkingCount: 8, toolCalls: 5,
+    tools: [{ name: 'grep', count: 3 }, { name: 'read', count: 2 }],
+    input: 4_000, output: 1_200, cacheRead: 2_800, cacheWrite: 180, costUSD: 0.14,
+  },
+]
 const usageImpl = {
   async getUsageAnalysis(filter: UsageAnalysisFilter): Promise<UsageAnalysisResult> {
     await sleep(TIMING.ack)
@@ -2644,31 +2663,14 @@ const usageImpl = {
         total: { calls, messages: calls, input: tokens.i, output: tokens.o, cacheRead: tokens.cr, cacheWrite: tokens.cw, costUSD: MOCK_USAGE_COST_USD },
         providers: { [provider]: { calls, messages: calls, input: tokens.i, output: tokens.o, cacheRead: tokens.cr, cacheWrite: tokens.cw, costUSD: MOCK_USAGE_COST_USD } },
       }],
+      statsRows: filter.withThinking
+        ? MOCK_STATS_ROWS.map((r) => ({ ...r, calls: Math.min(r.calls, MOCK_ANALYSIS_CALLS_THINKING), thinkingCount: Math.min(r.thinkingCount, MOCK_ANALYSIS_CALLS_THINKING) }))
+        : MOCK_STATS_ROWS.map((r) => ({ ...r })),
     }
   },
   async clearUsageLedger(): Promise<{ clearedAt: number }> {
     await sleep(TIMING.ack)
     return { clearedAt: Date.now() }
-  },
-  async getUsageStats(): Promise<UsageStatsResult> {
-    await sleep(TIMING.ack)
-    const metrics = {
-      input: MOCK_USAGE_INPUT_TOKENS,
-      output: MOCK_USAGE_OUTPUT_TOKENS,
-      cacheRead: MOCK_USAGE_CACHE_READ_TOKENS,
-      cacheWrite: MOCK_USAGE_CACHE_WRITE_TOKENS,
-      costUSD: MOCK_USAGE_COST_USD,
-      messages: MOCK_USAGE_MESSAGES,
-    }
-    return {
-      rows: [
-        { ...metrics, date: '2026-09-24', provider: 'anthropic', model: 'claude-sonnet-4.5', project: 'mock-project' },
-        { ...metrics, date: '2026-09-23', provider: 'compaction', model: 'compaction', project: 'mock-project' },
-      ],
-      scannedAt: Date.now(),
-      sessionCount: MOCK_USAGE_SESSION_COUNT,
-      skippedLines: 0,
-    }
   },
 }
 

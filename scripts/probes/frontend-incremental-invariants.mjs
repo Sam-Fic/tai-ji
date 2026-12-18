@@ -477,7 +477,6 @@ const SESSIONS_SURFACE_ALLOWLIST = new Set([
   'packages/runtime/src/infra/pi/session-file-utils.ts', // 只读扫描（scanPiSessions 列目录）
   'packages/runtime/src/infra/logger.ts', // 注释提及（无调用）
   'packages/runtime/src/services/archive/archive-service.ts', // 用户显式归档搬运（archive 设计 D1）
-  'packages/runtime/src/services/usage/usage-stats-service.ts', // 只读统计扫描
   'packages/runtime/src/services/usage/usage-ingest-service.ts', // 只读统计扫描
   'packages/runtime/src/services/startup-background-init.ts', // 残留备份按龄清理（ADR-0190 白名单③）
   'packages/runtime/src/services/reap-orphan-pi.ts', // 注释提及（无调用）

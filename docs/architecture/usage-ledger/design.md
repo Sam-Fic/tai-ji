@@ -2,7 +2,7 @@
 
 ## 背景与目标
 
-taiji 设置页统计信息（provider/模型用量）目前从 session JSONL 现扫现算（`usage.getStats`，per-file 分片缓存仅存内存），有两个结构性问题：① 会话 JSONL 被删除后对应统计随之消失，历史不可回溯；② 现有 `UsageRow` 粒度（day × provider × model × project 聚合行）装不下 R1 要的分析维度（每模型调用数、工具细分、思考长度/次数、中位数/最大最小值）。本设计给 taiji 加一个跨会话的持久用量账本（usage ledger）：事件级落盘、runtime 侧聚合、UI 只消费聚合结果。给统计页用户与后续任意统计扩展用；现在做是因为 R3/R4 已裁决要持久账本并给了硬预算（100× 规模 ≤1GB）。本运行只做设计不实施（R4「暂不实施」）。
+统计页数据 = 本账本（`usage.getAnalysis`）：事件级落盘、runtime 侧聚合、UI 只消费聚合结果（含 `statsRows` 对比行）。设计动机两点：① 会话 JSONL 被删除后统计不应消失（直扫会话文件的读路径已退役，历史靠账本回溯）；② 聚合行要装得下分析维度（每模型调用数、工具细分、思考长度/次数、中位数/最大最小值，以及日×provider×model×来源的对比行）。本设计给 taiji 加一个跨会话的持久用量账本（usage ledger）：事件级落盘、runtime 侧聚合、UI 只消费聚合结果。给统计页用户与后续任意统计扩展用；现在做是因为 R3/R4 已裁决要持久账本并给了硬预算（100× 规模 ≤1GB）。本运行只做设计不实施（R4「暂不实施」）。
 
 | 编号 | 目标 | 来源原句（逐字） | 限定词落点 | case/落点 | 验收锚 |
 |---|---|---|---|---|---|
@@ -23,7 +23,7 @@ taiji 设置页统计信息（provider/模型用量）目前从 session JSONL �
 |---|---|---|
 | ① 交付物有没有破坏性操作（删除、覆盖、提交调用方既有的对象）？ | 有 | 「清除使用统计」入口物理删除 `ledger.jsonl` + `cursors.json`，已删会话的历史统计不可恢复（本文件「清除统计入口」节）；账本撕裂尾修复含 truncate 自身文件动作（「恢复语义」节） |
 | ② 有没有并发或共享状态？ | 有 | WS handler 为 async，两个 `usage.getAnalysis` 可并发交错（ packages/runtime/src/transport/usage-message-handler.ts:27-35 ）→ 触发两次并发 ingest；runtime 内存账本态为共享可变态 → 单飞互斥设计（「入账链路」节） |
-| ③ 有没有不可信输入或外部进程输出？ | 有 | session JSONL 是 pi 子进程落盘产物，字段类型不可信（现状已逐字段 typeof 防御： packages/runtime/src/services/usage/usage-stats-service.ts:320-433 ）；账本文件自身可被外部改写/撕裂/损坏（「恢复语义」节三通道：撕裂尾/游标损坏/世代翻新） |
+| ③ 有没有不可信输入或外部进程输出？ | 有 | session JSONL 是 pi 子进程落盘产物，字段类型不可信（提取器逐字段 typeof 防御： packages/runtime/src/services/usage/usage-session-extractor.ts ）；账本文件自身可被外部改写/撕裂/损坏（「恢复语义」节三通道：撕裂尾/游标损坏/世代翻新） |
 
 三问全有 → full 流程（本运行即 full）。
 
@@ -43,7 +43,7 @@ taiji 设置页统计信息（provider/模型用量）目前从 session JSONL �
 
 | 候选方案 | 核心机制 | 保护范围来源 | 取舍 |
 |---|---|---|---|
-| 案A JSONL append-only 账本（**选定**） | 单文件事件行追加；游标 sidecar 记 (世代, 字节偏移, 尾哈希)；撕裂尾重建期截断；记录级去重键 k 兜底游标落后 | 保护范围来源=账本文件自身内容（append-only 追加，唯一写者=runtime 入账链路；游标可从用量记录键重建，非占位）；实验命令可改写——case 探针在 mkdtemp 夹具内自建账本自由读写以验证恢复语义（B2/B3/B4/B10），夹具隔离不触真实数据目录——**可改写（夹具内）**。游标落后窗口由记录键 k 去重兜底（B2/B4）；撕裂尾由「末尾记录无换行或 parse 失败即丢弃+截断」恢复（B3）；重建态≡增量态由等价 case 锚定（B10） | 零新依赖（打包红线：新增 npm 依赖须同步 tsup noExternal，JSONL 零风险）；人可读可手修、与仓内文本日志文化同构；复用既有 readline 流式范式（ packages/runtime/src/services/usage/usage-stats-service.ts:246 scanFile 同构）。代价=重建需全文件流式解析（1M 行估算 1.5–3s，D2 核实，论据 A2）；无随机查询能力——当前访问模式（全量顺序扫+内存聚合，实测聚合 1ms@1万行）用不到 |
+| 案A JSONL append-only 账本（**选定**） | 单文件事件行追加；游标 sidecar 记 (世代, 字节偏移, 尾哈希)；撕裂尾重建期截断；记录级去重键 k 兜底游标落后 | 保护范围来源=账本文件自身内容（append-only 追加，唯一写者=runtime 入账链路；游标可从用量记录键重建，非占位）；实验命令可改写——case 探针在 mkdtemp 夹具内自建账本自由读写以验证恢复语义（B2/B3/B4/B10），夹具隔离不触真实数据目录——**可改写（夹具内）**。游标落后窗口由记录键 k 去重兜底（B2/B4）；撕裂尾由「末尾记录无换行或 parse 失败即丢弃+截断」恢复（B3）；重建态≡增量态由等价 case 锚定（B10） | 零新依赖（打包红线：新增 npm 依赖须同步 tsup noExternal，JSONL 零风险）；人可读可手修、与仓内文本日志文化同构；复用既有 readline 流式范式（ packages/runtime/src/services/usage/usage-session-extractor.ts `createSessionLineReader` 同构）。代价=重建需全文件流式解析（1M 行估算 1.5–3s，D2 核实，论据 A2）；无随机查询能力——当前访问模式（全量顺序扫+内存聚合，实测聚合 1ms@1万行）用不到 |
 | 案B SQLite(node:sqlite) | `DatabaseSync` 单库文件；`INSERT OR IGNORE` 主键去重；SQL 聚合 | 保护范围来源=单库文件的事务原子性与主键约束（SQLite journal）；实验命令可改写（临时库文件自由读写）——**可改写（夹具内）** | 优势=去重与崩溃一致性更省心、随机查询/索引能力富余。淘汰理由：① 能力富余无需求对价（J2 实测聚合 1ms，无 join/索引/随机切片需求）；② 二进制档不可读难手修，与文本日志文化相悖；③ `DatabaseSync` 为同步 API，大扫描需分片让步事件循环，异步纪律反而更繁；④ 引入内建依赖面须验证 Electron 42 打包行为（论据 A1，仅案B 需要核实）。诚实备注：若未来出现「按任意维度随机切片查询」需求，本对比反转，届时经账本 v 字段版本做导出迁移（格式演进已预留） |
 | 案C 双写（JSONL 账本 + SQLite 派生索引） | 账本为真相源，SQLite 为查询索引 | 保护范围来源=账本为真相源（同案A append-only），SQLite 为纯派生索引可随时重建；实验命令可改写——**可改写（夹具内）** | 不采纳：违反单一事实源偏好（全局 AGENTS「架构偏好」），双写原子性引入新问题面，查询需求不存在时纯负担 |
 
@@ -63,9 +63,9 @@ taiji 设置页统计信息（provider/模型用量）目前从 session JSONL �
 
 | 层 | 候选落点 | 比较 | 选定 |
 |---|---|---|---|
-| 明细提取（JSONL 行→五型事件） | runtime services（唯一可行） | 数据源 `getSessionsDir()` 推导与 pi 路径持有点都在 runtime（ packages/runtime/src/services/usage/usage-stats-service.ts:15 import infra/pi/pi-paths.js）；renderer/core 拿不到文件。提取器从现有 scanFile 抽出为共享单源，消费方=现有 getStats 投影 + 账本入账——禁止两套五分类判定并存（统计口径单一事实源） | runtime：`services/usage/usage-session-extractor.ts`（新），scanFile 重构为消费该提取器（行为保持，存量 fixture 全绿为锚） |
+| 明细提取（JSONL 行→五型事件） | runtime services（唯一可行） | 数据源 `getSessionsDir()` 推导与 pi 路径持有点都在 runtime（ packages/runtime/src/services/usage/usage-ingest-service.ts import infra/pi/pi-paths.js）；renderer/core 拿不到文件。五分类判定只在提取器一处（统计口径单一事实源），消费方 = 账本入账 | runtime：`services/usage/usage-session-extractor.ts` |
 | 账本 I/O（append/rebuild/cursors 原子写） | runtime services vs main | 账本唯一写者是 runtime 入账链路（main 不写）；数据目录写权限与既有 runtime 日志同域 | runtime：`services/usage/usage-ledger-store.ts`（新） |
-| 纯聚合数学（分位数 nearest-rank、分组合并、工具细分汇总——输入值数组/分组行，输出聚合视图，无 IO 无 node API） | core domain vs runtime services vs shared | runtime 已声明 `@taiji/core` workspace 依赖（ packages/runtime/package.json:17 ）→ 放 core 可被 runtime 直接消费、无新依赖边；core 是既有用量聚合的家（ packages/core/src/domain/usage/usage-aggregate.ts:1 同位分工）；shared 只放纯类型+常量不落逻辑（既有分工范式） | core：`packages/core/src/domain/usage/usage-analysis-math.ts`（新）；runtime 持有值数组并调用；core 不持有账本状态 |
+| 纯聚合数学（分位数 nearest-rank、分组合并、工具细分汇总——输入值数组/分组行，输出聚合视图，无 IO 无 node API） | core domain vs runtime services vs shared | runtime 已声明 `@taiji/core` workspace 依赖（ packages/runtime/package.json:17 ）→ 放 core 可被 runtime 直接消费、无新依赖边；core 是用量聚合的家（ `packages/core/src/domain/usage/` 同位分工；对比页纯函数域 `stats-compare.ts` 同目录）；shared 只放纯类型+常量不落逻辑（既有分工范式） | core：`packages/core/src/domain/usage/usage-analysis-math.ts`（新）；runtime 持有值数组并调用；core 不持有账本状态 |
 | 类型与常量 SSOT | packages/shared（唯一合理） | WS 契约两端=runtime+renderer，shared 是既有单源位（usage-stats.ts 同款）；「约定落在代码里」红线=常量表+字段注释落在类型旁 | shared：`packages/shared/src/usage-ledger.ts`（新，含记录格式、记录类型常量、分位指标注册表、版本常量），经 index.ts 导出； packages/shared/src/protocol.ts 增两对消息类型 |
 | UI 消费 | renderer 组件层 | core 出聚合视图模型 → renderer 渲染（与现页分工一致） | renderer：`components/settings/usage/` 内扩展 |
 
@@ -78,7 +78,7 @@ taiji 设置页统计信息（provider/模型用量）目前从 session JSONL �
 | 案A 行带 sessionId | 用量记录加 `sid` 字段；k 键直接用 sid | 保护范围来源=账本文件 + 记录键（同案B）；实验命令可改写（夹具内）——**可改写（夹具内）** | 得=可回看（会话级下钻：哪次会话贡献多少）与按会话遗忘的定位能力。代价=① 删除会话后账本仍留 sid（删除留痕，违背「删除语义干净」）；② 「清除统计」之外还须配「按会话遗忘」入口才算隐私闭环，UI/契约面变大；③ 记录体积 +~40B/行（约 +17%）。**用户未明确回应（brief J3 状态），R4「尽量保留原始数据」与本条张力真实存在** |
 | 案B 行不带 sessionId（**默认，宿主建议**） | 行无 sid；去重键 fk=源文件相对路径的 16-hex sha256 伪名；游标 sidecar 在源文件删除时同步剪除 | 保护范围来源=账本文件 + 记录键去重（与 sid 无关）；实验命令可改写（夹具内）——**可改写（夹具内）** | 得=删除语义干净（账本无会话身份字段）。代价=① 无法会话级回看；② **诚实声明弱留痕**：fk 伪名不可逆，但仍可聚类识别「同一已删会话」的事件集合；若用户要求严格无痕，「清除统计」整档删除即唯一彻底通道。记录体积不加 |
 
-两案共同面：project basename/provider/model/toolName 仍入账——与现有 UsageRow 隐私位面一致（现有行即含 provider/model/project），无新增暴露。**本设计按案B出全量细节；裁决改案A 时为增量演进（记录格式 有 v 版本字段，新行加字段无需迁移旧账本）**。状态见「开关与状态转移」表第 9 行。
+两案共同面：project basename/provider/model/toolName 仍入账——与既有统计页隐私位面一致（聚合行即含 provider/model/project），无新增暴露。**本设计按案B出全量细节；裁决改案A 时为增量演进（记录格式 有 v 版本字段，新行加字段无需迁移旧账本）**。状态见「开关与状态转移」表第 9 行。
 
 #### ⑤ subagent / workflow 消耗入账（用户裁决 2026-12-01：都要记录）
 
@@ -121,7 +121,7 @@ taiji 设置页统计信息（provider/模型用量）目前从 session JSONL �
 | `ledger.jsonl` | 事件行，append-only，UTF-8，`\n` 分隔，一条记录对应一个事件 | appendFile | 追加语义；撕裂尾经截断恢复（见恢复语义） |
 | `cursors.json` | 入账游标（per 源文件） | 全量重写 | tmp + rename 原子写 |
 
-**记录格式（v1，字段名压缩、omit-absent）**。记录类型五类，`t` 字段区分：`m`=assistant 主桶事件、`t`=toolResult 工具事件、`c`=compaction/branch_summary 压缩事件、`r`=rename-session custom 事件、`u`=usage entry 事件（五分类判定单源= packages/runtime/src/services/usage/usage-stats-service.ts 现有五类，记录类型字母与分类一一对应）。
+**记录格式（v1，字段名压缩、omit-absent）**。记录类型五类，`t` 字段区分：`m`=assistant 主桶事件、`t`=toolResult 工具事件、`c`=compaction/branch_summary 压缩事件、`r`=rename-session custom 事件、`u`=usage entry 事件（五分类判定单源= packages/runtime/src/services/usage/usage-session-extractor.ts，记录类型字母与分类一一对应）。
 
 **归属元数据记录（g 型，2026-12-01 预算修正新增）**：provider/模型/项目/来源/引擎/run 在同一会话内几乎恒定，逐条重复在 100× 规模下占 74B/条（≈400MB）——这是 1GB 预算装不下的主因。改为「同一归属只写一条 g 型记录 + 事件记录用 `o` 引用」：
 
@@ -138,7 +138,7 @@ taiji 设置页统计信息（provider/模型用量）目前从 session JSONL �
 | k | str | 去重键 = `${fk}:${g}:${lineNo}`；fk=源文件相对路径 16-hex sha256；g=世代号；lineNo=源文件内 1-based 行号 | 恒在 |
 | t | str | 行型 | 恒在 |
 | ts | str | pi entry.timestamp 原样（ISO） | 无 timestamp 的行不入账（对齐现扫描 'skip' 语义） |
-| d | str | 入账时本地时区 'YYYY-MM-DD' 冻结（D6 禁 UTC 切日，锚 packages/runtime/src/services/usage/usage-stats-service.ts toLocalDate） | 同上 |
+| d | str | 入账时本地时区 'YYYY-MM-DD' 冻结（D6 禁 UTC 切日，锚 packages/runtime/src/services/usage/usage-session-extractor.ts toLocalDate） | 同上 |
 | p | str | provider（c/r 型为虚拟桶名 'compaction'/'rename-session'） | '(unknown)' 诚实回退 |
 | m | str | model（responseModel ?? model；c/r 型按现扫描权威回退规则） | 同上 |
 | pr | str | session 头 cwd 的 basename（复用现扫描 cwd 提取） | '(unknown)' |
@@ -157,7 +157,7 @@ c/r/u 型：按现扫描 ③④⑤ 类对应字段入账（usage 六字段同 m 
 
 | 源 | 路径/读取方式 | 增量机制 | 说明 |
 |---|---|---|---|
-| s-main | `getSessionsDir()` 根层 + 一层 encodeCwd 子目录（ packages/runtime/src/services/usage/usage-stats-service.ts:126-152；`.tmp-migrate-*` 排除规则同源） | per-file 游标（mtimeMs/size/tailHash） | 主会话 |
+| s-main | `getSessionsDir()` 根层 + 一层 encodeCwd 子目录（ packages/runtime/src/services/usage/usage-ingest-service.ts listSessionFiles；`.tmp-migrate-*` 排除规则同源） | per-file 游标（mtimeMs/size/tailHash） | 主会话 |
 | s-sub-pi | `getPiAgentDir()/subagents/*/sessions/*.jsonl`（pi 引擎派发的 subagent，与主会话同构，复用同一提取器） | per-file 游标（同上） | 归属取同目录 `subagents 目录下的 records 记录文件` 的 rootSessionId / parentRunId / origin / engine |
 | s-zcode | `getDataDir()/engines/zcode/session-db/db.sqlite`（只读打开）：`turn_usage` + `tool_usage` 两表 | per-table 游标（表内自增 rowid 高水位 + 行内容指纹） | zcode 引擎的消耗不落 pi 会话文件，只能读库；库文件缺失/损坏 → 视为空源并计数（fail-visible，不崩） |
 
@@ -179,12 +179,12 @@ c/r/u 型：按现扫描 ③④⑤ 类对应字段入账（usage 六字段同 m 
 
 ### 聚合与 RPC 契约
 
-- 新增 RPC：`usage.getAnalysis`（请求带 filter，响应=聚合视图）、`usage.clearLedger`；现有 `usage.getStats` 契约冻结不动（零行为变更， packages/shared/src/protocol.ts:1547-1548 /3357 现状锚）。两读路径合并登记显式不做（显式不做表）。
-- 请求 filter（对齐 core FilterState 维度 packages/core/src/domain/usage/usage-aggregate.ts:150-157 + 新增 project/withThinking/withTools + **来源四维**）：`{ rangeDays: 7\|30\|90\|0, offProv: string[], isolate: string\|null, project: string\|null, withThinking: boolean, withTools: boolean, sources: ('main'\|'subagent'\|'workflow'\|'zcode')[] }`（默认全选；来源维度=用户可见筛选，对应「主会话 / subagent / workflow 派发 / zcode 引擎」四类消耗）。
+- RPC：`usage.getAnalysis`（请求带 filter，响应=聚合视图，含 `statsRows`）、`usage.clearLedger`。统计页数据单源 = 账本；会话 JSONL 直扫的 `usage.getStats` 读路径已退役。
+- 请求 filter（range/offProv/isolate/project 四维 + withThinking/withTools + **来源四维**）：`{ rangeDays: 7\|30\|90\|0, offProv: string[], isolate: string\|null, project: string\|null, withThinking: boolean, withTools: boolean, sources: ('main'\|'subagent'\|'workflow'\|'zcode')[] }`（默认全选；来源维度=用户可见筛选，对应「主会话 / subagent / workflow 派发 / zcode 引擎」四类消耗）。
 - 响应（原始记录不出 runtime）：`{ generatedAt, ingestedAt, ingest: { files, failedFiles, skippedLines, errors: 计数 }, groups: (day,prov,model,project,src) 粒度行[标量 metrics + calls], perSource: 每来源 { calls, tokens, cost }, perModel: 每模型 { calls, tokens, thinking: { count, chars: { p50,p95,min,max,avg } }, duration: { p50,p95,min,max,avg }, tools: { [名]: { count, completed, errors, dur: { p50,p95,max } } } }, totals, perProvider, perDay }`。
 - 分位数口径：nearest-rank（实现最简无歧义，字段注释写公式=约定落在代码里；仓内同口径先例 packages/runtime/src/services/session/gen-stats-store.ts percentileNearestRank）；n=0 → null（不可知，不产假 0，对齐 quota 引擎文化）。注记：仓内既有统计页 p50 为偶数双中位均值口径（gen-stats-store summarizeDistribution），跨页面同指标数值可能不同，新分析页统一 nearest-rank（D2 簇3 口径并存注记）filter 变更 → 重新 RPC（内存态重聚合，ms 级）；排序/分页由前端对聚合结果做。
 - **清除统计入口**：`usage.clearLedger` → 删 ledger.jsonl + cursors.json + 内存态重置 → 返回 `{clearedAt}`。语义：已删会话的统计永久消失；存活会话下次查询全量回填重新累计——此语义必须进 UI 确认文案（用户可见结果清单第 3 行）。清除为直接 unlink + 前置确认对话（不走废纸篓，设计已定默认、可推翻）。
-- 错误可见性：ingest 局部失败（stat 失败/读流失败/解析跳过行）→ 响应计数字段留痕（对齐现 failedFiles 语义 packages/runtime/src/services/usage/usage-stats-service.ts:60-68 ），RPC 不因局部失败整体失败；账本追加失败（磁盘满/权限）→ ingest 中止、错误计数 + hint 回传（fail-visible，不静默少计）。降级统一出口=ingest 与读路径共用同一 warn 入口与计数结构。
+- 错误可见性：ingest 局部失败（stat 失败/读流失败/解析跳过行）→ 响应计数字段留痕（文件级 / 行级失败分别计数），RPC 不因局部失败整体失败；账本追加失败（磁盘满/权限）→ ingest 中止、错误计数 + hint 回传（fail-visible，不静默少计）。降级统一出口=ingest 与读路径共用同一 warn 入口与计数结构。
 
 ### 存储成本验算表（G3 硬约束）
 
@@ -245,7 +245,7 @@ c/r/u 型占比小（压缩/重命名/缓存保活事件），按 m 型预算并
 | A5 | toolResult.toolCallId 与 assistant toolCall id 配对字段恒在 | 本机真实 JSONL 抽样 10 文件复验（brief 三节已列 toolCallId 字段，已实测，此为复验） |
 | A6 | 分位值数组内存上界 ~100MB@100× | B9 探针加内存采样 |
 | A7 | runtime 单实例单写者（无多进程同写账本） | 确认 main spawn 单 runtime 子进程架构事实；若未来多实例同 data dir → 文件锁需求另登记 |
-| A8 | getSessionsDir 两层布局不变式（无孙目录） | 沿用现扫描 §11.12 既有锚（ packages/runtime/src/services/usage/usage-stats-service.ts:126 注释），无新增核实 |
+| A8 | getSessionsDir 两层布局不变式（无孙目录） | 沿用现扫描 §11.12 既有锚（ packages/runtime/src/services/usage/usage-ingest-service.ts listSessionFiles 注释），无新增核实 |
 | A9 | WS 帧承载聚合响应上界：groups=(day,prov,model,project) 组合数 × ~150B，rangeDays=90 时 ≈5.4MB@100× | 100× 合成数据下响应字节数实测（B9 扩展）；超限预案=groups 分页或粒度降级（登记待 D2 定夺） |
 | A10 | 现 scanFile 分片缓存 (mtimeMs,size) 双键与游标增量的行为边界兼容（size 不变 mtime 变场景罕见） | B2 fixture 覆盖该组合 |
 | A11 | subagent + 主会话合计体量对 1GB 预算的影响（已裁决全量入账） | 探针实测：主会话 11,582 事件/1.4MB 投影 + subagent 42,183 事件/4.9MB 投影 = 53,765 事件/6.3MB，100× ≈634MB |
@@ -303,7 +303,7 @@ c/r/u 型占比小（压缩/重命名/缓存保活事件），按 m 型预算并
 - ~/.zcode 无任何写入（zcode 库只读打开，禁改路径含其所在目录）
 ### 行为约束（不是禁改路径）
 
-- packages/runtime/src/services/usage/usage-stats-service.ts 的五分类判定语义不得变：重构仅抽提取器，文件本体在任务根内，由存量 fixture 全绿作等价锚
+- packages/runtime/src/services/usage/usage-session-extractor.ts 的五分类判定语义不得变（统计口径单一事实源），由提取器单测 + scripts/usage-ledger 探针组作等价锚
 
 | 枝名 | 目标 | 依赖 | case |
 |---|---|---|---|
@@ -335,7 +335,7 @@ c/r/u 型占比小（压缩/重命名/缓存保活事件），按 m 型预算并
 | 运行时容量强制与告警 | 1GB 为设计预算非运行时闸；由验算 + B9 断言把守 | 否 | ledger 实测 > 800MB 时 |
 | 账本轮转/分片/压缩归档（v1） | 单文件 + 清除统计入口=释放阀；分级压缩策略已登记（触发即启用） | 否 | ledger > 800MB 或 rebuild > 5s |
 | 案丙派生日桶缓存（读路径二级缓存） | 重建估算 ≤3s 已够快；两套聚合态=漂移面 | 否 | rebuild 实测 > 5s 或日趋势查询卡顿反馈 |
-| getStats 读路径迁移账本（两读路径合一） | 现有 UI 行为零变更是硬约束；待分析页稳定后评估 | 否 | 分析页上线稳定一个版本后复盘 |
+| getStats 读路径迁移账本（两读路径合一） | 现有 UI 行为零变更是硬约束；待分析页稳定后评估 | 已兑现：统计页重构（statsRows）后 getStats 读路径整体删除，账本为唯一口径 | — |
 | 历史回填（建账前已删会话的统计恢复） | 数据源已物理消失，不可行 | 否 | 无触发可能：源文件已删除，物理不可恢复 |
 | 近似分位结构（t-digest 等草图） | R1 明示中位数须精确；草图引入不可声明误差 | 否 | 分位值数组内存实测超上界（>300MB）时重评 |
 | 账本加密/访问控制 | 与 session JSONL 同处数据目录既有权限模型，无新增暴露面 | 否 | 用户提出多用户/共享机器场景时 |

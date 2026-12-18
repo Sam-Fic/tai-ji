@@ -12,7 +12,6 @@ import type { FileService } from '../services/file-service.js'
 import type { ArtifactService } from '../services/artifact-service.js'
 import type { IMessageBus } from '../services/message-bus/message-bus.js'
 import type { ExtensionTimeoutManager } from '../services/extension-timeout-manager.js'
-import { UsageStatsService } from '../services/usage/usage-stats-service.js'
 import type { MessageHandlerContext } from './message-context.js'
 import type { RuntimeServerOptionalServices } from './server.js'
 import type { SessionMessageHandler } from './session-message-handler.js'
@@ -146,10 +145,7 @@ function assembleFeatureHandlers(deps: AssembleRoutableHandlersDeps) {
     ttsMessageHandler: tts
       ? new TtsMessageHandler({ ...messaging, ttsService: tts })
       : undefined,
-    usageMessageHandler: new UsageMessageHandler({
-      ...messaging,
-      usageStatsService: new UsageStatsService(),
-    }),
+    usageMessageHandler: new UsageMessageHandler(messaging),
     presetMessageHandler: preset
       ? new PresetMessageHandler({ ...messaging, presetService: preset })
       : undefined,

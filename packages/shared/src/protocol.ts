@@ -84,7 +84,6 @@ import type {
   McpTestResultEvent,
   McpUpdateRequest,
 } from './mcp'
-import type { UsageStatsResult } from './usage-stats'
 // composer-gen-stats：生成指标帧形状 SSOT（本文件仅登记 type→payload 映射）
 import type { GenStatsFrame } from './gen-stats'
 // quota.configure payload 形状 SSOT 引用（coding-plan-quota-config-ux §7.1 契约收敛）
@@ -396,7 +395,7 @@ export type ClientMessageType =
   | 'config.getNetworkProxy' | 'config.setNetworkProxy' | 'config.testNetworkProxy'
   | 'config.getNetworkProxyStats' | 'config.resetNetworkProxyStats'
   | 'quota.fetch' | 'quota.getCached' | 'quota.configure' | 'quota.refresh'
-  | 'usage.getStats' | 'usage.getAnalysis' | 'usage.clearLedger'
+  | 'usage.getAnalysis' | 'usage.clearLedger'
   | 'config.setWorktreeRootDir' | 'config.getWorktreeRootDir'
   | 'config.setSetupScript' | 'config.getSetupScript'
   | 'config.setBareSetupScript' | 'config.getBareSetupScript'
@@ -637,7 +636,7 @@ export const CLIENT_MESSAGE_TYPES = [
   // ── tts 域 ──
   'tts.configure', 'tts.getCapabilities', 'tts.getConfig', 'tts.speak',
   // ── usage 域 ──
-  'usage.getStats', 'usage.getAnalysis', 'usage.clearLedger',
+  'usage.getAnalysis', 'usage.clearLedger',
   // ── workspace 域 ──
   'workspace.defaultSessionDir', 'workspace.detect', 'workspace.listRecent', 'workspace.record',
   'workspace.setPinned',
@@ -1738,8 +1737,6 @@ export interface ClientMessageMap {
   'quota.configure': QuotaConfigurePayload
   /** 强制刷新额度（绕过 throttle，Settings 测试查询用）。 */
   'quota.refresh': { providerId: string }
-  /** usage.getStats：拉取用量统计数据（无参数）。 */
-  'usage.getStats': Record<string, never>
   /** usage.getAnalysis：拉取深度分析统计（入账 + 聚合，带筛选参数）。 */
   'usage.getAnalysis': import('./usage-ledger').UsageAnalysisFilter
   /** usage.clearLedger：清除用量账本（已删会话的统计永久消失，存活会话重新累计）。 */
@@ -2275,7 +2272,6 @@ export type ServerMessageType =
   // 测试连接回执（一次性探测不广播，request/reply 键对形态同 quota.fetch:result 先例）。
   | 'config.networkProxy' | 'config.networkProxyStats' | 'config.networkProxyTest'
   | 'quota.fetch:result' | 'quota.getCached:result' | 'quota.configure:result' | 'quota.refresh:result'
-  | 'usage.getStats:result'
   | 'usage.getAnalysis:result'
   | 'usage.clearLedger:result'
   | 'worktree.branches'
@@ -3883,7 +3879,6 @@ export interface ServerMessageMapBase {
   'quota.getCached:result': QuotaFetchResultPayload
   'quota.configure:result': { ok: boolean; error?: string }
   'quota.refresh:result': QuotaFetchResultPayload
-  'usage.getStats:result': UsageStatsResult
   'usage.getAnalysis:result': import('./usage-ledger').UsageAnalysisResult
   'usage.clearLedger:result': { clearedAt: number }
   /** worktree.branches：worktree.listBranches 的 reply（本地/远程分支列表 + 默认分支名 + 推导默认 base ref）。 */
@@ -4729,7 +4724,6 @@ export interface ReplyPayloadMap {
   'quota.getCached': ServerMessageMap['quota.getCached:result']
   'quota.configure': ServerMessageMap['quota.configure:result']
   'quota.refresh': ServerMessageMap['quota.refresh:result']
-  'usage.getStats': ServerMessageMap['usage.getStats:result']
   'usage.getAnalysis': ServerMessageMap['usage.getAnalysis:result']
   'usage.clearLedger': ServerMessageMap['usage.clearLedger:result']
   'worktree.listBranches': ServerMessageMap['worktree.branches']

@@ -24,6 +24,18 @@ import sys
 
 # (旧路径, 引用文件完整相对路径) → 理由。按完整路径精确匹配。空表为常态；登记即声明该条目属文件头两类豁免之一：残留引用类 =「不随迁移更新是有意为之」，误伤类 =「命中行不引用旧路径、属匹配口径副作用」。
 PATH_REF_EXEMPT = {
+    # usage 统计页重构退役面阴性扫描探针（static-cleanup.mjs）：断言旧扫描链/旧组件
+    # 保持不存在（防复活）——引用即检查语义本身，同 workflow-redesign retirement-guard 先例。
+    ("packages/core/src/domain/usage/usage-aggregate.ts",
+     "scripts/probes/statistic-page/static-cleanup.mjs"): "retirement-guard",
+    ("packages/core/src/domain/usage/__tests__/usage.test.ts",
+     "scripts/probes/statistic-page/static-cleanup.mjs"): "retirement-guard",
+    ("packages/runtime/src/services/usage/usage-stats-service.ts",
+     "scripts/probes/statistic-page/static-cleanup.mjs"): "retirement-guard",
+    ("packages/runtime/src/services/usage/usage-stats-service.test.ts",
+     "scripts/probes/statistic-page/static-cleanup.mjs"): "retirement-guard",
+    ("packages/runtime/src/__tests__/services/usage/usage-stats-fault-tolerance.test.ts",
+     "scripts/probes/statistic-page/static-cleanup.mjs"): "retirement-guard",
     # workflow-redesign B13/B14 阴性扫描探针：断言退役面保持不存在（防复活），
     # 引用即检查语义本身；b7-probe-ext 为 stem 前缀碰撞误伤（workflow-notify-reconcile.ts
     # 仍存在，旧 workflow-notify.ts 的去扩展名 stem 是其前缀）。

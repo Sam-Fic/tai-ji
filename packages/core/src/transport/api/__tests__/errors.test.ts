@@ -15,7 +15,7 @@
 // onGlobalType 通道），故并入本文件，it 层名与断言语义零改动。
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import type { QuotaCallRefreshConfig } from '@taiji/shared'
+import type { QuotaCallRefreshConfig, UsageAnalysisFilter } from '@taiji/shared'
 import type { BackgroundTaskRegistryEntry } from '@zhushanwen/extension-protocol'
 import * as btw from '../domains/btw'
 import * as chat from '../domains/chat'
@@ -887,11 +887,12 @@ describe("domains", () => {
 
   // ── usage 域 ───────────────────────────────────────────────────────────────
   describe('usage 域', () => {
-    it('getUsageStats 原样返回 reply', async () => {
-      const reply = { rows: [], scannedAt: 1, sessionCount: 0, skippedLines: 0 }
+    it('getUsageAnalysis 原样返回 reply', async () => {
+      const reply = { generatedAt: 1, statsRows: [] }
       mockCommand.mockResolvedValueOnce(reply)
-      await expect(usage.getUsageStats()).resolves.toEqual(reply)
-      expect(mockCommand).toHaveBeenCalledWith('usage.getStats', {})
+      const filter: UsageAnalysisFilter = { rangeDays: 0, offProv: [], isolate: null, project: null, withThinking: false, withTools: false, sources: ['main'] }
+      await expect(usage.getUsageAnalysis(filter)).resolves.toEqual(reply)
+      expect(mockCommand).toHaveBeenCalledWith('usage.getAnalysis', filter)
     })
   })
 

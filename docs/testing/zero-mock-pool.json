@@ -171,8 +171,8 @@
       "src/domain/settings/__tests__/settings-lifecycle.test.ts",
       "src/domain/settings/__tests__/system-storage.test.ts",
       "src/domain/settings/__tests__/use-provider-edit.test.ts",
+      "src/domain/usage/__tests__/stats-compare.test.ts",
       "src/domain/usage/__tests__/usage-analysis-math.test.ts",
-      "src/domain/usage/__tests__/usage.test.ts",
       "src/extension-host/__tests__/activation-manager.test.ts",
       "src/extension-host/__tests__/container-navigation.test.ts",
       "src/extension-host/__tests__/content-slot-registry.test.ts",
@@ -318,7 +318,7 @@
       "src/components/panel/__tests__/ModelPickerPanel.route-hit.test.ts",
       "src/components/panel/__tests__/terminal-instance-bar.test.ts",
       "src/components/panel/__tests__/terminal-xterm-options.test.ts",
-      "src/components/settings/usage/__tests__/usage-analysis-section.test.ts",
+      "src/__tests__/components/settings/UsagePage-stats.test.ts",
       "src/components/sidebar/__tests__/SegmentedTab.test.ts",
       "src/components/ui/__tests__/ToastContainer.transition.test.ts",
       "src/features/fonts/__tests__/use-font-registry.test.ts"

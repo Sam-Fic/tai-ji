@@ -116,7 +116,6 @@
         "packages/renderer/src/__tests__/settings/system-prompt-bundle.test.ts",
         "packages/renderer/src/__tests__/settings/terminal-page.test.ts",
         "packages/renderer/src/__tests__/settings/worktree-page.test.ts",
-        "packages/renderer/src/components/settings/__tests__/settings-models-bundle.test.ts",
         "packages/renderer/src/components/settings/preset/__tests__/pi-presets-page.test.ts",
         "packages/renderer/src/components/settings/preset/__tests__/preset-sections.spec.ts",
         "packages/renderer/src/components/settings/provider/__tests__/PluginProviderFlow.test.ts",

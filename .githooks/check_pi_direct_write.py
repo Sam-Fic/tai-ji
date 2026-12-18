@@ -205,6 +205,7 @@ ALLOWLIST: dict[str, str] = {
     "scripts/usage-ledger/probe-single-flight.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/probe-source-grouping.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/probe-torn-tail.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
+    "scripts/usage-ledger/probe-stats-rows.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/probe-zcode-rowid.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/static-error-visible.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     # 登记表 §4 ㉕（frontend-incremental 真机验收 fixture）：dev 实例数据目录内全新合成

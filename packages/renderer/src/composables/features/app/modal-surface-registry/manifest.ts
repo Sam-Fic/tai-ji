@@ -49,8 +49,6 @@ export type ModalSurfaceFamily =
   | 'session-delete-confirm'
   /** workflow 浮层 agent 钻取抽屉（浮层子交互层——只在浮层开时存在，非阻塞、Esc 归编排器） */
   | 'agent-stream-drawer'
-  /** 用量热力图 hover 提示层（teleport to body 的指针跟随提示，非阻塞、不消费 Esc） */
-  | 'usage-heat-tooltip'
   /** 浮层壳（容器非模态，不入聚合——kind='excluded' 专用，旗标恒不参与） */
   | 'overlay-shell'
 
@@ -78,9 +76,6 @@ export const MODAL_SURFACE_FAMILY_FLAGS: Record<ModalSurfaceFamily, ModalSurface
   // workflow 浮层 agent 钻取抽屉：非阻塞子交互层（挂载随浮层开合，Esc 归编排器关浮层整体、
   // 抽屉随之消亡，无独立 Esc 消费）；右侧 452px 面板按几何相交遮蔽 view
   'agent-stream-drawer': { yieldsEsc: false, yieldsCmdW: false, shieldsView: 'intersecting' },
-  // 指针跟随提示层：非阻塞、不消费 Esc（显示期 Esc 照常走层级序），pointer-events-none
-  // 无几何遮蔽需求（'none'）
-  'usage-heat-tooltip': { yieldsEsc: false, yieldsCmdW: false, shieldsView: 'none' },
   'overlay-shell': { yieldsEsc: false, yieldsCmdW: false, shieldsView: 'none' },
 }
 
@@ -216,15 +211,6 @@ export const MODAL_SURFACE_MANIFEST = [
     kind: 'member',
     zAnchors: [],
     basis: '浮层子交互层：workflow 浮层内 trace 行 / DAG 实例卡钻取的 agent 对话流抽屉（挂载随浮层开合，[2026-10-19] demo 形态）。[2026-11-08 载体迁移] 抽屉改挂壳内 #agent-drawer slot——absolute 定位贴壳右缘（壳面板容器 relative + overflow-hidden，z-30 壳内局部层叠，不再进 z 锚对账基线）；非阻塞、Esc 归编排器关浮层整体',
-  },
-  {
-    id: 'usage-heat-tooltip',
-    family: 'usage-heat-tooltip',
-    kind: 'member',
-    zAnchors: [
-      { file: 'packages/renderer/src/components/settings/usage/UsageHeatCalendar.vue', form: 'class-token', literal: 'var(--z-dialog)', count: 1 },
-    ],
-    basis: '指针跟随提示层：用量热力图 hover tooltip（teleport to body、pointer-events-none）；唯一宿主是设置弹窗（z-modal 1000 不透明全屏），原 z-40 恒被宿主盖死（提示层从未可见），提档 z-dialog 后浮于宿主之上、低于 toast',
   },
   {
     id: 'session-delete-confirm',

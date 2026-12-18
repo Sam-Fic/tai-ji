@@ -1,5 +1,5 @@
 /**
- * UsagePage 额度刷新阈值卡组件测试（quota-call-refresh §G4）。
+ * UsagePage 额度刷新阈值（页脚工具区，quota-call-refresh §G4）组件测试。
  *
  * 覆盖（用户可见 DOM 断言）：
  * - 默认阈值渲染：store 无广播值时输入框回落缺省 50
@@ -7,44 +7,25 @@
  * - 非法值拒存回滚：0 越界 → 不发 set、显示回滚缺省
  * - 外部广播同步：store 常驻字段变化 watch 同步本地编辑态
  *
- * mock 策略：settings transport seam 桩（getUsageStats / getQuotaCallRefresh /
- * setQuotaCallRefresh 受控）+ core settings store 单例直灌；不 mock 子组件（页面整体
- * 挂载，阈值卡在 `v-else-if="data && agg"` 数据分支内——usage rows fixture 一行使数据
- * 面就绪）。
+ * mock 策略：settings transport seam 桩（getUsageAnalysis / getQuotaCallRefresh /
+ * setQuotaCallRefresh 受控）+ core settings store 单例直灌；不 mock 子组件（页面整体挂载，
+ * 页脚在数据态与空态两分支都渲染——statsRows fixture 给一行即数据态）。
  *
  * 运行：cd packages/renderer && npx vitest run src/__tests__/components/settings/UsagePage-quota-threshold.test.ts
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
-import type { VueWrapper } from '@vue/test-utils'
-import type { DOMWrapper } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
+import type { DOMWrapper, VueWrapper } from '@vue/test-utils'
 import { getSettingsStore, provideSettingsTransport } from '@taiji/core'
 import { QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT } from '@taiji/shared'
 import { makeSettingsTransportStub } from '../../helpers/settings-transport-stub'
+import { makeAnalysisResult, makeStatsRow, mockedGetUsageAnalysis } from '../../helpers/usage-page-mock'
 import UsagePage from '@/components/settings/usage/UsagePage.vue'
 
-const mockedGetUsageStats = vi.hoisted(() => vi.fn())
 const mockedGetQuotaCallRefresh = vi.hoisted(() => vi.fn())
 const mockedSetQuotaCallRefresh = vi.hoisted(() => vi.fn())
 
-const USAGE_DATA = {
-  rows: [
-    {
-      date: '2026-11-30',
-      provider: 'p1',
-      model: 'm1',
-      input: 1,
-      output: 1,
-      cacheRead: 0,
-      cacheWrite: 0,
-      costUSD: 0,
-      messages: 1,
-    },
-  ],
-  scannedAt: 1_700_000_000_000,
-  sessionCount: 1,
-  skippedLines: 0,
-}
+const ANALYSIS = makeAnalysisResult([makeStatsRow({ date: '2026-12-18', provider: 'p1', model: 'm1', calls: 1 })])
 
 type ThresholdInput = DOMWrapper<HTMLInputElement>
 
@@ -71,15 +52,15 @@ async function mountPage(): Promise<VueWrapper> {
   return wrapper
 }
 
-describe('UsagePage 额度刷新阈值卡', () => {
+describe('UsagePage 额度刷新阈值（页脚）', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockedGetUsageStats.mockResolvedValue(USAGE_DATA)
+    mockedGetUsageAnalysis.mockResolvedValue(ANALYSIS)
     mockedGetQuotaCallRefresh.mockResolvedValue({ config: { threshold: 50 }, corrupted: false })
     mockedSetQuotaCallRefresh.mockResolvedValue({ config: { threshold: 50 }, corrupted: false })
     provideSettingsTransport(
       makeSettingsTransportStub({
-        getUsageStats: mockedGetUsageStats,
+        getUsageAnalysis: mockedGetUsageAnalysis,
         getQuotaCallRefresh: mockedGetQuotaCallRefresh,
         setQuotaCallRefresh: mockedSetQuotaCallRefresh,
       }),

@@ -1,9 +1,8 @@
 /**
  * Usage message handler — 用量统计 RPC 处理。
  *
- * 处理 3 个 RPC：
- * - usage.getStats：既有用量统计（session JSONL 扫描聚合，行为零变更）
- * - usage.getAnalysis：深度分析（先惰性入账到账本，再按筛选聚合）
+ * 处理 2 个 RPC：
+ * - usage.getAnalysis：深度分析（先惰性入账到账本，再按筛选聚合；响应含 statsRows）
  * - usage.clearLedger：清除账本（已删会话统计永久消失，存活会话重新累计）
  *
  * 入账时机 = 本 RPC 到达时（拉取驱动）。没有 watch / 轮询 / 后台任务——
@@ -13,19 +12,16 @@
 import type { WebSocket as WsType } from 'ws'
 import type { ClientMessage, ClientMessageType, UsageAnalysisFilter, UsageAnalysisResult } from '@taiji/shared'
 import type { MessageHandlerContext } from './message-context.js'
-import type { UsageStatsService } from '../services/usage/usage-stats-service.js'
 import { createAnalysisAggregator } from '@taiji/core/domain/usage/usage-analysis-math'
 import { clearLedger, ingestSync } from '../services/usage/usage-ingest-service.js'
 import { streamLedger } from '../services/usage/usage-ledger-store.js'
 import { toErrorMessage } from '../utils/errors.js'
 
-/** Usage handler 的上下文（共享发消息契约 + UsageStatsService） */
-export interface UsageHandlerContext extends MessageHandlerContext {
-  usageStatsService: UsageStatsService
-}
+/** Usage handler 的上下文（共享发消息契约）。 */
+export type UsageHandlerContext = MessageHandlerContext
 
-// 30 天 = 分析页默认时间窗（领域值，与既有统计页一致；数值本身即语义）
-// eslint-disable-next-line no-magic-numbers -- 30 天是默认时间窗领域值（与既有统计页一致）
+// 30 天 = 分析页默认时间窗（领域值；数值本身即语义）
+// eslint-disable-next-line no-magic-numbers -- 30 天是默认时间窗领域值
 const DEFAULT_RANGE_DAYS = 30 as const
 
 const DEFAULT_FILTER: UsageAnalysisFilter = {
@@ -42,22 +38,10 @@ export class UsageMessageHandler {
   constructor(private ctx: UsageHandlerContext) {}
 
   /** 本 handler 认领的 ClientMessageType 清单。 */
-  readonly handles: ClientMessageType[] = ['usage.getStats', 'usage.getAnalysis', 'usage.clearLedger']
+  readonly handles: ClientMessageType[] = ['usage.getAnalysis', 'usage.clearLedger']
 
   async handleUsageMessage(msg: ClientMessage, ws: WsType): Promise<void> {
     switch (msg.type) {
-      case 'usage.getStats': {
-        try {
-          const result = await this.ctx.usageStatsService.getStats()
-          this.ctx.reply(ws, msg.id, 'usage.getStats:result', result)
-        } catch (e) {
-          // taste:allow-outbound-without-session-id — usage.getStats 是全局聚合统计，无会话归属
-          this.ctx.sendError(ws, 'usage_scan_failed', toErrorMessage(e), msg.id, {
-            hint: '扫描失败，可重试；详情见 runtime 日志',
-          })
-        }
-        return
-      }
       case 'usage.getAnalysis': {
         try {
           const filter = normalizeFilter(msg.payload)
