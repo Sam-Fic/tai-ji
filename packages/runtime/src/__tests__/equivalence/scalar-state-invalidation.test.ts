@@ -49,7 +49,7 @@ function makeClient(state: StateShape) {
   }
 }
 
-/** 最小 SessionService 装置（参考 session-service-w07-bus.test.ts 的构造形态）。 */
+/** 最小 SessionService 装置（参考 session-record-entries.test.ts 的构造形态，原 w07-bus 文件并簇于此）。 */
 function makeSessionService(client: ReturnType<typeof makeClient>): SessionService {
   const broker = { broadcast: vi.fn() } as unknown as IMessageBroker
   const pm = {

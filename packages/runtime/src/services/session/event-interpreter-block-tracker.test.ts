@@ -148,3 +148,110 @@ describe('BlockTextTracker reset', () => {
     expect(tracker.close('text', 0)).toEqual({ contentIndex: 0, text: 'new' })
   })
 })
+
+// ── 以下用例自独立测试文件并簇（test-growth files 棘轮；断言内容原样保留，仅包一层 describe 隔离顶层 hooks）──
+describe("BlockTextTracker 契约补遗（原 __tests__ 副本并簇）", () => {
+describe('BlockTextTracker.accumulate', () => {
+  it('无归属消息（message_start 未到）返回 undefined，不写锚点', () => {
+    const t = new BlockTextTracker()
+    t.reset(undefined)
+    expect(t.accumulate('text', 0, 'hello')).toBeUndefined()
+    expect(t.owner).toBeUndefined()
+  })
+
+  it('新块首 delta：from 0；contentIndex 缺省落 slot 0', () => {
+    const t = new BlockTextTracker()
+    t.reset('m1')
+    expect(t.accumulate('text', undefined, 'abc')).toEqual({ key: 'm1', from: 0 })
+    expect(t.accumulate('text', 0, 'def')).toEqual({ key: 'm1', from: 3 })
+  })
+
+  it('thinking 首块入 FIFO：from 0 且 slot 登记', () => {
+    const t = new BlockTextTracker()
+    t.reset('m1')
+    expect(t.accumulate('thinking', 2, 'th')).toEqual({ key: 'm1', from: 0 })
+    // FIFO 消费验证：contentIndex 缺省 close 取到 slot 2
+    expect(t.close('thinking', undefined)).toEqual({ contentIndex: 2, text: 'th' })
+  })
+
+  it('不同 contentIndex 各自累积互不串块', () => {
+    const t = new BlockTextTracker()
+    t.reset('m1')
+    t.accumulate('text', 0, 'a')
+    t.accumulate('text', 1, 'b')
+    t.accumulate('text', 0, 'a2')
+    expect(t.close('text', 0)).toEqual({ contentIndex: 0, text: 'aa2' })
+    expect(t.close('text', 1)).toEqual({ contentIndex: 1, text: 'b' })
+  })
+})
+
+describe('BlockTextTracker.close', () => {
+  it('无归属消息 → null', () => {
+    const t = new BlockTextTracker()
+    t.reset(undefined)
+    expect(t.close('text', 0)).toBeNull()
+  })
+
+  it('text 带 undefined contentIndex 非法 → null（仅 thinking 允许缺省锚点）', () => {
+    const t = new BlockTextTracker()
+    t.reset('m1')
+    t.accumulate('text', 0, 'x')
+    expect(t.close('text', undefined)).toBeNull()
+  })
+
+  it('thinking FIFO 空（无开启思考块）→ null', () => {
+    const t = new BlockTextTracker()
+    t.reset('m1')
+    expect(t.close('thinking', undefined)).toBeNull()
+  })
+
+  it('该块从未有 delta（累积表无此槽）→ null', () => {
+    const t = new BlockTextTracker()
+    t.reset('m1')
+    expect(t.close('text', 5)).toBeNull()
+  })
+
+  it('thinking FIFO 按开启顺序取最早未闭合块', () => {
+    const t = new BlockTextTracker()
+    t.reset('m1')
+    t.accumulate('thinking', 1, 'first')
+    t.accumulate('thinking', 3, 'second')
+    expect(t.close('thinking', undefined)).toEqual({ contentIndex: 1, text: 'first' })
+    expect(t.close('thinking', undefined)).toEqual({ contentIndex: 3, text: 'second' })
+  })
+
+  it('闭合即消费：取出后移除，同块二次闭合 → null；FIFO 谓词同步摘除', () => {
+    const t = new BlockTextTracker()
+    t.reset('m1')
+    t.accumulate('thinking', 0, 'body')
+    expect(t.close('thinking', 0)).toEqual({ contentIndex: 0, text: 'body' })
+    expect(t.close('thinking', 0)).toBeNull()
+    // FIFO 摘除后再次缺省闭合无残留
+    expect(t.close('thinking', undefined)).toBeNull()
+  })
+
+  it('显式 contentIndex 闭合 thinking 也摘 FIFO 谓词（splice 路径）', () => {
+    const t = new BlockTextTracker()
+    t.reset('m1')
+    t.accumulate('thinking', 0, 'a')
+    t.accumulate('thinking', 1, 'b')
+    // 显式闭合后开的后块（乱序闭合）：FIFO 下一次缺省取到 slot 0
+    expect(t.close('thinking', 1)).toEqual({ contentIndex: 1, text: 'b' })
+    expect(t.close('thinking', undefined)).toEqual({ contentIndex: 0, text: 'a' })
+  })
+})
+
+describe('BlockTextTracker.reset', () => {
+  it('回合换代换新 Map：旧引用数据不受新回合写入影响', () => {
+    const t = new BlockTextTracker()
+    t.reset('m1')
+    t.accumulate('text', 0, 'turn1')
+    t.reset('m2')
+    expect(t.owner).toBe('m2')
+    // 新回合 m2:0 是空槽（换新 Map 非原地 clear——旧 m1 数据不可见）
+    expect(t.close('text', 0)).toBeNull()
+    t.accumulate('text', 0, 'turn2')
+    expect(t.close('text', 0)).toEqual({ contentIndex: 0, text: 'turn2' })
+  })
+})
+})

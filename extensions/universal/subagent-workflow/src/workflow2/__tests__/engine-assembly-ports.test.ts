@@ -50,6 +50,7 @@ import {
 	requireRootSessionId,
 	setWorkflow2HostHooks,
 	subscribeWorkflow2JournalEvents,
+	toDispatchResult,
 } from "../engine-assembly.ts";
 
 const ROOT_SESSION_ID = "01a26ff7-7cba-77c1-b1f8-8fcf7d103167";
@@ -266,3 +267,40 @@ describe("onJournalEvent 扇出", () => {
 function getSlot(): Record<string, unknown> {
 	return Reflect.get(globalThis, Symbol.for(GLOBAL_SLOT_KEYS.workflow2Assembly)) as Record<string, unknown>;
 }
+
+// ── 以下用例自独立测试文件并簇（test-growth files 棘轮；断言内容原样保留，仅包一层 describe 隔离顶层 hooks）──
+describe("toDispatchResult 读取面映射（原独立文件并簇）", () => {
+/** AgentResult 便捷构造（判据子集之外的字段给合法缺省）。 */
+function makeResult(over: Partial<AgentResult> = {}): AgentResult {
+  return {
+    content: "body",
+    durationMs: 5,
+    ...over,
+  };
+}
+
+describe("toDispatchResult（AgentResult → StepDispatchResult 映射）", () => {
+  it("[MF-6] subagentId 在场 → memberRecordId 映射", () => {
+    const r = toDispatchResult(makeResult({ subagentId: "sa-member-1", sessionId: "sess-1" }));
+    expect(r.memberRecordId).toBe("sa-member-1");
+    expect(r.ok).toBe(true);
+    expect(r.sessionId).toBe("sess-1");
+  });
+
+  it("subagentId 缺席（旧调用方 / 失败早退形态）→ 键不落（JSON.stringify 零迁移）", () => {
+    const r = toDispatchResult(makeResult());
+    expect(r.memberRecordId).toBeUndefined();
+    expect("memberRecordId" in r).toBe(false);
+    expect(JSON.stringify(r)).not.toContain("memberRecordId");
+  });
+
+  it("失败结果同样携带 memberRecordId（GUI 对失败成员的详情入口同链）", () => {
+    const r = toDispatchResult(
+      makeResult({ error: "engine exploded", failureKind: "unknown", subagentId: "sa-member-2" }),
+    );
+    expect(r.ok).toBe(false);
+    expect(r.memberRecordId).toBe("sa-member-2");
+    expect(r.error).toMatchObject({ code: "unknown", message: "engine exploded" });
+  });
+});
+})
