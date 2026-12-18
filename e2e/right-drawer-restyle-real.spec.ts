@@ -14,7 +14,7 @@
  *   getBoundingClientRect / getComputedStyle，颜色走 computed color/backgroundColor
  *   （style.css token 实值），结构/状态/ARIA/文案走 DOM。
  */
-import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
+import { test, expect, type ElectronApplication, type Locator, type Page } from '@playwright/test'
 import { launchRealApp, waitForRuntime, wsRoundTrip, openListenWs, type WsFrame } from './fixtures/launch-app-real'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -348,6 +348,25 @@ async function expandTurnAggregate(page: Page, turnId: string): Promise<void> {
     }
   }
   throw new Error(`turn ${turnId}: 未找到过程聚合块摘要行（agg-summary-row 文本不含「步」）`)
+}
+
+type DrawerListen = { ws: { close: () => void }; events: WsFrame[] }
+
+/** 清理会话内仍在运行的后台任务（避免测试遗留 sleep 进程）。best-effort：单条失败不阻断收尾。 */
+async function killRunningBackgroundTasks(port: number, sessionId: string, label: string): Promise<void> {
+  if (!sessionId) return
+  try {
+    const reply = await wsRoundTrip(port, { type: 'backgroundTask.list', id: `${label}-cleanup`, payload: { sessionId } }, `${label}-cleanup`, 5_000)
+    const tasks = (reply.payload?.tasks as Array<Record<string, unknown>> | undefined) ?? []
+    for (const t of tasks) {
+      if (t.state === 'running') {
+        const killId = `${label}-kill-${String(t.taskId)}`
+        await wsRoundTrip(port, { type: 'backgroundTask.kill', id: killId, payload: { sessionId, taskId: String(t.taskId) } }, killId, 5_000).catch(() => undefined)
+      }
+    }
+  } catch {
+    // best-effort cleanup
+  }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -1194,6 +1213,7 @@ test('T3 files 面板预览头/仓库外/frontmatter/多页签关闭与空态/do
 test('T4 Trace 单 block 1 基定位与步进、工具调用面板步进/身份/结果/参数与 Markdown 切换、子代理入口与 tab', async () => {
   test.setTimeout(210_000)
   const cwd = makeTempDir('taiji-drawer-t4cwd-')
+  let sessionIdForCleanup = ''
   const mdPath = path.join(cwd, 'doc.md')
   fs.writeFileSync(mdPath, '# 文档标题\n\nmarkdown body 文本\n')
   const txtPath = path.join(cwd, 'a.txt')
@@ -1227,6 +1247,7 @@ test('T4 Trace 单 block 1 基定位与步进、工具调用面板步进/身份/
     await expect(page).toHaveTitle(/太极/)
     await focusAppWindow(app, page)
     const { sessionId } = await createSession(port, cwd, 'drawer-t4')
+    sessionIdForCleanup = sessionId
     await activateSession(page, sessionId, 'drawer-t4')
     listen = await openListenWs(port, sessionId)
 
@@ -1242,103 +1263,7 @@ test('T4 Trace 单 block 1 基定位与步进、工具调用面板步进/身份/
     await sendMessage(port, sessionId, listen.events, '第二轮', 't4-m2')
 
     // ── G13/F26 主窗口 Trace 列表选中 assistant entry → 右侧单 block（默认第 2 / 3）──
-    await page.getByTestId('trace-view-toggle-trace').click()
-    await expect(page.getByTestId('trace-list')).toBeVisible({ timeout: 10_000 })
-    await expect.poll(() => page.locator('[data-testid^="trace-row-"]').count(), { timeout: 10_000 }).toBeGreaterThan(4)
-    const assistantRowId = await page.evaluate(() => {
-      const rows = Array.from(document.querySelectorAll('[data-testid^="trace-row-"]'))
-      const hit = rows.find((r) => {
-        const text = (r as HTMLElement).innerText
-        return text.includes('ASSISTANT') && text.includes('thinking')
-      })
-      return hit?.getAttribute('data-testid') ?? null
-    })
-    expect(assistantRowId, 'Trace 主窗口列表应包含含 thinking/text/toolCall 的 ASSISTANT 行').not.toBeNull()
-    await page.getByTestId(assistantRowId!).click()
-
-    await ensureDrawerOpen(page)
-    await expect(page.getByTestId('drawer-tab-trace')).toHaveAttribute('aria-selected', 'true', { timeout: 5_000 })
-    const inspector = page.getByTestId('trace-inspector')
-    await expect(inspector).toBeVisible({ timeout: 10_000 })
-    // 不渲染条目/块列表（负向）
-    expect(await inspector.locator('[data-testid^="trace-row-"]').count()).toBe(0)
-    expect(await inspector.locator('[data-testid="trace-inspector-aggregate"], [data-testid="trace-inspector-block-list"]').count()).toBe(0)
-    expect((await inspector.innerText())).not.toContain('返回')
-    // badge / 1 基定位 / 脚注 1 基
-    await expect(page.getByTestId('trace-inspector-badge')).toHaveText('text')
-    const position = (await page.getByTestId('trace-inspector-position').innerText()).trim()
-    expect(position).toMatch(/^#\d+ · block 2 \/ 3 · \d{2}:\d{2}:\d{2}$/)
-    await expect(page.getByTestId('trace-inspector-footnote')).toHaveText('来源：session trace JSONL · 只读 · 第 2 / 3 个 block')
-    // text block：13px pre-wrap、内容 = 第 2 块正文
-    const textBlock = page.getByTestId('trace-inspector-block-content')
-    await expect(textBlock).toHaveText('正文第二段')
-    const textStyle = await textBlock.evaluate((el) => {
-      const cs = getComputedStyle(el)
-      return { fontSize: cs.fontSize, whiteSpace: cs.whiteSpace }
-    })
-    expect(textStyle.fontSize).toBe('13px')
-    expect(textStyle.whiteSpace).toBe('pre-wrap')
-    // 步进：默认第 2 个，‹ › 均可用；‹ → 第 1 个（thinking）后 ‹ 禁用
-    await expect(page.getByTestId('trace-inspector-prev')).toBeEnabled()
-    await expect(page.getByTestId('trace-inspector-next')).toBeEnabled()
-    await page.getByTestId('trace-inspector-prev').click()
-    await expect(page.getByTestId('trace-inspector-position')).toContainText('block 1 / 3')
-    await expect(page.getByTestId('trace-inspector-badge')).toHaveText('thinking')
-    await expect(page.getByTestId('trace-inspector-prev')).toBeDisabled()
-    await expect(page.getByTestId('trace-inspector-footnote')).toHaveText('来源：session trace JSONL · 只读 · 第 1 / 3 个 block')
-    // thinking 引用卡：2px --reasoning 竖条 + 13px/1.85/--neutral-fg-2
-    const thinkingCard = page.getByTestId('trace-inspector-thinking')
-    await expect(thinkingCard).toBeVisible()
-    const thinkingInfo = await page.evaluate(() => {
-      const card = document.querySelector('[data-testid="trace-inspector-thinking"]')!
-      const content = card.querySelector('[data-testid="trace-inspector-block-content"]')!
-      const ccs = getComputedStyle(card)
-      const tcs = getComputedStyle(content)
-      return {
-        borderLeftWidth: ccs.borderLeftWidth,
-        borderLeftColor: ccs.borderLeftColor,
-        fontSize: tcs.fontSize,
-        lineHeight: parseFloat(tcs.lineHeight),
-        color: tcs.color,
-        text: content.textContent,
-      }
-    })
-    expect(thinkingInfo.borderLeftWidth).toBe('2px')
-    expect(thinkingInfo.borderLeftColor).toBe(C.reasoning)
-    expect(thinkingInfo.fontSize).toBe('13px')
-    expect(thinkingInfo.lineHeight).toBeCloseTo(13 * 1.85, 1)
-    expect(thinkingInfo.color).toBe(C.neutralFg2)
-    expect(thinkingInfo.text).toBe('思考第一段')
-    // 复制 JSON（当前 block 原文）
-    await page.getByTestId('trace-inspector-copy').click()
-    await expectClipboardContains(app, '思考第一段')
-    const copiedBlock = await readClipboard(app)
-    expect(() => JSON.parse(copiedBlock)).not.toThrow()
-    // › 步进第 2 → 3（toolCall）：badge warn 软底、kv-grid、arguments 卡、跳工具结果
-    await page.getByTestId('trace-inspector-next').click()
-    await expect(page.getByTestId('trace-inspector-position')).toContainText('block 2 / 3')
-    await expect(page.getByTestId('trace-inspector-badge')).toHaveText('text')
-    await page.getByTestId('trace-inspector-next').click()
-    await expect(page.getByTestId('trace-inspector-position')).toContainText('block 3 / 3')
-    await expect(page.getByTestId('trace-inspector-badge')).toHaveText('toolCall')
-    await expect(page.getByTestId('trace-inspector-next')).toBeDisabled()
-    await expect(page.getByTestId('trace-inspector-footnote')).toHaveText('来源：session trace JSONL · 只读 · 第 3 / 3 个 block')
-    const badgeClass = await page.getByTestId('trace-inspector-badge').getAttribute('class')
-    expect(badgeClass, 'toolCall 徽标 = warn 软底').toContain('bg-warn-soft')
-    const kvText = await page.getByTestId('trace-inspector-block-kv').innerText()
-    expect(kvText).toContain('toolName')
-    expect(kvText).toContain('bash')
-    expect(kvText).toContain('toolCallId')
-    await expect(page.getByTestId('trace-inspector-arguments-card')).toBeVisible()
-    const argsText = await page.getByTestId('trace-inspector-block-arguments').innerText()
-    expect(argsText).toContain('trace-bash-out')
-    const jump = page.getByTestId('trace-inspector-jump-tool-result')
-    await expect(jump).toContainText('查看该工具结果 →')
-    await jump.click()
-    await expect(page.getByTestId('drawer-tab-toolCall')).toHaveAttribute('aria-selected', 'true', { timeout: 5_000 })
-    await expect(page.getByTestId('tool-call-detail')).toBeVisible({ timeout: 10_000 })
-    await expect(page.getByTestId('tool-call-detail-count')).toHaveText('1 / 1')
-    await expect(page.getByTestId('tool-call-detail-meta')).toContainText('bash')
+    await verifyTraceInspectorSingleBlock(page, app)
 
     // ── 第二轮：3 个工具调用 → 过程卡展开 → 点击第 2 个成员行（初始选中 = 传入 toolCallId → 2 / 3）──
     await page.getByTestId('trace-view-toggle-chat').click()
@@ -1419,192 +1344,287 @@ test('T4 Trace 单 block 1 基定位与步进、工具调用面板步进/身份/
     await expectClipboard(app, targetInfo.text.trim())
 
     // ── 子代理：真实派发（faux 第三轮）→ 3 实例（可续聊 / 已停止 / 只读）→ 入口与 SubagentTab ──
-    await sendMessage(port, sessionId, listen.events, '派发子代理', 't4-m3')
-    let rpcSeq = 0
-    const readSubagents = async (): Promise<Array<Record<string, unknown>>> => {
-      const id = `t4-subs-${++rpcSeq}`
-      const reply = await wsRoundTrip(port, { type: 'session.getSubagents', id, payload: { sessionId } }, id, 10_000)
-      return (reply.payload?.subagents as Array<Record<string, unknown>> | undefined) ?? []
-    }
-    await expect.poll(async () => (await readSubagents()).length, { timeout: 30_000 }).toBeGreaterThanOrEqual(3)
-    await expect.poll(async () => (await readSubagents()).find((r) => r.slug === 't4-worker')?.status, { timeout: 30_000 }).toBe('idle')
-    await expect.poll(async () => (await readSubagents()).find((r) => r.slug === 't4-stopped')?.status, { timeout: 30_000 }).toBe('running')
-    // 运行中实例经真实 session.subagentAction(cancel) 停止 → 记录落 interrupted（已停止判据）
-    const stoppedRecord = (await readSubagents()).find((r) => r.slug === 't4-stopped')!
-    const cancelReply = await wsRoundTrip(port, {
-      type: 'session.subagentAction',
-      id: 't4-cancel',
-      payload: { sessionId, action: 'cancel', subagentId: stoppedRecord.subagentId },
-    }, 't4-cancel', 10_000)
-    expect(cancelReply.type, `cancel 应成功：${JSON.stringify(cancelReply).slice(0, 200)}`).not.toBe('error')
-    await expect.poll(async () => (await readSubagents()).find((r) => r.slug === 't4-stopped')?.stopReason, { timeout: 30_000 }).toBe('interrupted')
-    await expect.poll(async () => (await readSubagents()).find((r) => r.slug === 't4-readonly')?.status, { timeout: 30_000 }).toBe('idle')
-    const subRecords = await readSubagents()
-    const worker = subRecords.find((r) => r.slug === 't4-worker')
-    expect(worker?.chatCapable, '真实 pi 引擎 manifest 下 chatCapable=true').toBe(true)
-    expect(worker?.agent).toBe('general-purpose')
-    expect(worker?.stopReason).toBe('stop')
-    const stoppedRec = subRecords.find((r) => r.slug === 't4-stopped')
-    expect(stoppedRec?.chatCapable, '已停止实例仍为可续聊类型（chatCapable=true）').toBe(true)
-    expect(stoppedRec?.stopReason).toBe('interrupted')
-    const readonlyRec = subRecords.find((r) => r.slug === 't4-readonly')
-    expect(readonlyRec?.chatCapable, 'zcode 非对话引擎 → 只读实例 chatCapable=false').toBe(false)
-    expect(readonlyRec?.engine).toBe('zcode')
-
-    // 真实入口：展开第三轮过程聚合 → 三个子代理块（SUBAGENT_TOOL_NAMES 委派 SubagentRow）
-    await expandTurnAggregate(page, '3')
-    const subBlocks = page.getByTestId('subagent-block')
-    await expect(subBlocks).toHaveCount(3, { timeout: 10_000 })
-    const blockTexts = (await subBlocks.allInnerTexts()).join('\n').toLowerCase()
-    expect(blockTexts).toContain('t4-worker')
-    expect(blockTexts).toContain('t4-stopped')
-    expect(blockTexts).toContain('t4-readonly')
-
-    // 点击第一个子代理块 → drawer subagent tab（真实 openSubagent 链）
-    await subBlocks.nth(0).click()
-    await ensureDrawerOpen(page)
-    await expect(page.getByTestId('drawer-tab-subagent')).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 })
-    await expect(page.getByTestId('drawer-subagent-tab')).toBeVisible({ timeout: 10_000 })
-    const subTab = page.getByTestId('drawer-subagent-tab')
-
-    // ① 删除重复面板头（不再渲染 agent/引擎徽标） + 复用 MessageStream
-    expect(await subTab.locator('[data-testid="drawer-subagent-head-agent"], [data-testid="subagent-engine-badge"]').count()).toBe(0)
-    await expect(subTab.getByTestId('message-stream')).toBeVisible({ timeout: 10_000 })
-    await expect.poll(async () => subTab.getByTestId('message-stream').innerText(), { timeout: 15_000 }).toContain('subagent reply')
-    expect(await subTab.getByTestId('message-stream').innerText()).toContain('say sub hello')
-
-    // ② 二级 tab 条：44 高 / 项 30 / mono 12 / 关闭叉 20 / title `agent · slug` / 短名 slug
-    const subStripRect = await getRect(page, 'drawer-subagent-tab-strip')
-    expect(subStripRect.height).toBeCloseTo(44, 1)
-    const subItemRect = await getRect(page, 'drawer-subagent-tab-item', 0)
-    expect(subItemRect.height).toBeCloseTo(30, 1)
-    const subCloseRect = await getRect(page, 'drawer-subagent-tab-close', 0)
-    expect(subCloseRect.width, '子代理二级 tab 关闭叉 20px').toBeCloseTo(20, 1)
-    expect(subCloseRect.height, '子代理二级 tab 关闭叉 20px').toBeCloseTo(20, 1)
-    await expect(page.getByTestId('drawer-subagent-tab-label-0')).toHaveText('t4-worker')
-    expect(await page.getByTestId('drawer-subagent-tab-item').first().getAttribute('title')).toBe('general-purpose · t4-worker')
-    const subLabelStyle = await page.getByTestId('drawer-subagent-tab-label-0').evaluate((el) => {
-      const cs = getComputedStyle(el)
-      return { fontSize: cs.fontSize, fontFamily: cs.fontFamily }
-    })
-    expect(subLabelStyle.fontSize, 'tab 短名 12px').toBe('12px')
-    expect(subLabelStyle.fontFamily.toLowerCase(), 'tab 短名 mono').toMatch(/mono|menlo|monaco|courier/)
-
-    // ③ composer 同构：同一 band 壳 + 同一 Composer（subagent 通道）
-    const subBand = page.getByTestId('drawer-subagent-composer-band')
-    await expect(subBand).toBeVisible({ timeout: 10_000 })
-    await expect(subBand.getByTestId('composer-box')).toBeVisible()
-    // 无 btw / 托盘 / 子代理 / 工作流按钮
-    expect(await subBand.locator('[data-testid="composer-btw-button"], [data-testid="composer-tray"], [data-testid="tray-builtin-button"], [data-testid="tray-widget-button"]').count()).toBe(0)
-    // 无指标/统计行（T015 裁决③：维持改造前现状；身份由二级 tab 短名 + title `general-purpose · t4-worker` 承载）
-    expect(await subBand.locator('[data-testid="subagent-composer-stats"], [data-testid="subagent-composer-identity"], [data-testid="subagent-composer-elapsed"]').count(), '子代理 composer 无统计行').toBe(0)
-    // 空输入发送禁用
-    const subInput = subBand.locator('[data-testid="composer-box"] [contenteditable="true"]').first()
-    const subSend = subBand.getByTestId('composer-send-btn')
-    await expect(subSend).toBeDisabled()
-    // 续聊：输入并发送 → 用户消息追加进嵌套 MessageStream（事实回显）
-    await subInput.click()
-    await page.keyboard.type('follow up hello')
-    await expect(subSend).toBeEnabled()
-    await subSend.click()
-    await expect.poll(async () => subTab.getByTestId('message-stream').innerText(), { timeout: 15_000 }).toContain('follow up hello')
-
-    // ④ 模型弹层（真实 ModelSelectPopover + ModelPickerPanel）：切换 → 标签/覆盖徽标同步
-    const subTrigger = page.getByTestId('subagent-model-trigger')
-    await expect(subTrigger).toBeVisible()
-    const triggerRect = await getRect(page, 'subagent-model-trigger')
-    expect(triggerRect.height, '模型触发器 28px').toBeCloseTo(28, 1)
-    await expect(page.getByTestId('subagent-model-source-badge')).toBeVisible()
-    await subTrigger.click()
-    await expect(page.getByTestId('model-picker-panel')).toBeVisible({ timeout: 5_000 })
-    const subPickerRows = page.locator('[data-testid^="model-picker-item-"]')
-    await expect(subPickerRows.filter({ hasText: 'Faux 1 B' })).toHaveCount(1)
-    await page.keyboard.press('Escape')
-    await expect(page.getByTestId('model-picker-panel')).toBeHidden({ timeout: 5_000 })
-    await subTrigger.click()
-    await expect(page.getByTestId('model-picker-panel')).toBeVisible({ timeout: 5_000 })
-    await subPickerRows.filter({ hasText: 'Faux 1 C' }).click()
-    await expect(page.getByTestId('model-picker-panel')).toBeHidden({ timeout: 5_000 })
-    await expect(subTrigger).toContainText(/faux 1 c|faux-1-c/i, { timeout: 10_000 })
-    await expect(page.getByTestId('subagent-override-badge')).toBeVisible({ timeout: 10_000 })
-
-    // ⑤ 多实例 tab：点第二个块（已停止）→ 第二 tab；点第三个块（只读）→ 第三 tab
-    await subBlocks.nth(1).click()
-    await expect.poll(async () => page.getByTestId('drawer-subagent-tab-item').count(), { timeout: 10_000 }).toBe(2)
-    await expect(page.getByTestId('drawer-subagent-tab-label-1')).toHaveText('t4-stopped')
-    await expect.poll(async () => page.getByTestId('drawer-subagent-tab-item').nth(1).getAttribute('data-active'), { timeout: 10_000 }).toBe('true')
-    // 已停止实例仍渲染 composer（发送时拒绝 + err toast）
-    const stoppedBand = page.getByTestId('drawer-subagent-composer-band')
-    await expect(stoppedBand).toBeVisible({ timeout: 10_000 })
-    const stoppedInput = stoppedBand.locator('[data-testid="composer-box"] [contenteditable="true"]').first()
-    await stoppedInput.click()
-    await page.keyboard.type('send to stopped')
-    const stoppedSend = stoppedBand.getByTestId('composer-send-btn')
-    await expect(stoppedSend).toBeEnabled()
-    await stoppedSend.click()
-    await expect(page.getByTestId('toast-container')).toContainText('该子代理已停止', { timeout: 10_000 })
-
-    await subBlocks.nth(2).click()
-    await expect.poll(async () => page.getByTestId('drawer-subagent-tab-item').count(), { timeout: 10_000 }).toBe(3)
-    await expect(page.getByTestId('drawer-subagent-tab-label-2')).toHaveText('t4-readonly')
-    await expect.poll(async () => page.getByTestId('drawer-subagent-tab-item').nth(2).getAttribute('data-active'), { timeout: 10_000 }).toBe('true')
-    // 只读实例：无 composer，只有只读行（身份 · 引擎 · 只读说明）
-    expect(await page.getByTestId('drawer-subagent-composer-band').count()).toBe(0)
-    const readonlyRow = page.getByTestId('drawer-subagent-readonly')
-    await expect(readonlyRow).toBeVisible({ timeout: 10_000 })
-    await expect(readonlyRow).toContainText('general-purpose · zcode · 只读 · 子代理为后台任务，无输入区')
-    await expect(subTab.getByTestId('message-stream')).toBeVisible()
-    await expect.poll(async () => subTab.getByTestId('message-stream').innerText(), { timeout: 15_000 }).toContain('readonly work')
-
-    // 切换 tab：点第 1 个 tab → 激活并切回其内容
-    await page.getByTestId('drawer-subagent-tab-item').nth(0).click()
-    await expect.poll(async () => page.getByTestId('drawer-subagent-tab-item').nth(0).getAttribute('data-active'), { timeout: 10_000 }).toBe('true')
-    await expect.poll(async () => subTab.getByTestId('message-stream').innerText(), { timeout: 15_000 }).toContain('subagent reply')
-    // 切回后模型切换回执仍在（非乐观假象）：标签 faux-1-c + 覆盖徽标
-    await expect(page.getByTestId('subagent-model-trigger')).toContainText(/faux 1 c|faux-1-c/i, { timeout: 10_000 })
-    await expect(page.getByTestId('subagent-override-badge')).toBeVisible()
-
-    // ⑥ 关闭所有实例 → 空态（条仍渲染）+「重新打开 <最近关闭的>」恢复
-    for (let remaining = 3; remaining > 0; remaining--) {
-      await expect.poll(async () => page.getByTestId('drawer-subagent-tab-close').count(), { timeout: 10_000 }).toBe(remaining)
-      await page.getByTestId('drawer-subagent-tab-close').first().click()
-    }
-    await expect(page.getByTestId('drawer-subagent-empty')).toBeVisible({ timeout: 10_000 })
-    await expect(page.getByTestId('drawer-subagent-tab-strip')).toBeVisible()
-    await expect(page.getByTestId('drawer-subagent-tab-item')).toHaveCount(0)
-    await expect(page.getByTestId('drawer-subagent-empty')).toContainText('未选中子代理')
-    await expect(page.getByTestId('drawer-subagent-empty')).toContainText('点击对话中的子代理块查看详情')
-    // 空态时抽屉仍打开（关空不关抽屉）
-    await expect(page.getByTestId('drawer-panel')).toBeVisible()
-    const reopen = page.getByTestId('drawer-subagent-reopen')
-    await expect(reopen).toBeVisible({ timeout: 10_000 })
-    await expect(reopen).toContainText('重新打开')
-    await reopen.click()
-    await expect.poll(async () => page.getByTestId('drawer-subagent-tab-item').count(), { timeout: 10_000 }).toBe(1)
-    await expect(page.getByTestId('drawer-subagent-empty')).toHaveCount(0)
-    await expect(subTab.getByTestId('message-stream')).toBeVisible({ timeout: 10_000 })
-
+    await verifySubagentInstancesAndTabs(page, port, sessionId, listen!)
   } finally {
     // 清理后台任务（避免测试遗留 sleep 进程）
-    try {
-      for (const sid of [...new Set([...(listen ? [] : []), sessionIdForCleanup])]) {
-        if (!sid) continue
-        const reply = await wsRoundTrip(port, { type: 'backgroundTask.list', id: 't5-cleanup', payload: { sessionId: sid } }, 't5-cleanup', 5_000)
-        const tasks = (reply.payload?.tasks as Array<Record<string, unknown>> | undefined) ?? []
-        for (const t of tasks) {
-          if (t.state === 'running') {
-            await wsRoundTrip(port, { type: 'backgroundTask.kill', id: `t5-kill-${String(t.taskId)}`, payload: { sessionId: sid, taskId: String(t.taskId) } }, `t5-kill-${String(t.taskId)}`, 5_000).catch(() => undefined)
-          }
-        }
-      }
-    } catch {
-      // best-effort cleanup
-    }
+    await killRunningBackgroundTasks(port, sessionIdForCleanup, 't4')
     listen?.ws.close()
     await cleanup()
     rmrf(cwd)
   }
 })
+/** T4 节：主窗口 Trace 列表选中 assistant entry → 右侧单 block（1 基定位/步进/thinking 卡/复制 JSON/工具结果跳转）。 */
+async function verifyTraceInspectorSingleBlock(page: Page, app: ElectronApplication): Promise<void> {
+  // ── G13/F26 主窗口 Trace 列表选中 assistant entry → 右侧单 block（默认第 2 / 3）──
+  await page.getByTestId('trace-view-toggle-trace').click()
+  await expect(page.getByTestId('trace-list')).toBeVisible({ timeout: 10_000 })
+  await expect.poll(() => page.locator('[data-testid^="trace-row-"]').count(), { timeout: 10_000 }).toBeGreaterThan(4)
+  const assistantRowId = await page.evaluate(() => {
+    const rows = Array.from(document.querySelectorAll('[data-testid^="trace-row-"]'))
+    const hit = rows.find((r) => {
+      const text = (r as HTMLElement).innerText
+      return text.includes('ASSISTANT') && text.includes('thinking')
+    })
+    return hit?.getAttribute('data-testid') ?? null
+  })
+  expect(assistantRowId, 'Trace 主窗口列表应包含含 thinking/text/toolCall 的 ASSISTANT 行').not.toBeNull()
+  await page.getByTestId(assistantRowId!).click()
+
+  await ensureDrawerOpen(page)
+  await expect(page.getByTestId('drawer-tab-trace')).toHaveAttribute('aria-selected', 'true', { timeout: 5_000 })
+  const inspector = page.getByTestId('trace-inspector')
+  await expect(inspector).toBeVisible({ timeout: 10_000 })
+  // 不渲染条目/块列表（负向）
+  expect(await inspector.locator('[data-testid^="trace-row-"]').count()).toBe(0)
+  expect(await inspector.locator('[data-testid="trace-inspector-aggregate"], [data-testid="trace-inspector-block-list"]').count()).toBe(0)
+  expect((await inspector.innerText())).not.toContain('返回')
+  // badge / 1 基定位 / 脚注 1 基
+  await expect(page.getByTestId('trace-inspector-badge')).toHaveText('text')
+  const position = (await page.getByTestId('trace-inspector-position').innerText()).trim()
+  expect(position).toMatch(/^#\d+ · block 2 \/ 3 · \d{2}:\d{2}:\d{2}$/)
+  await expect(page.getByTestId('trace-inspector-footnote')).toHaveText('来源：session trace JSONL · 只读 · 第 2 / 3 个 block')
+  // text block：13px pre-wrap、内容 = 第 2 块正文
+  const textBlock = page.getByTestId('trace-inspector-block-content')
+  await expect(textBlock).toHaveText('正文第二段')
+  const textStyle = await textBlock.evaluate((el) => {
+    const cs = getComputedStyle(el)
+    return { fontSize: cs.fontSize, whiteSpace: cs.whiteSpace }
+  })
+  expect(textStyle.fontSize).toBe('13px')
+  expect(textStyle.whiteSpace).toBe('pre-wrap')
+  // 步进：默认第 2 个，‹ › 均可用；‹ → 第 1 个（thinking）后 ‹ 禁用
+  await expect(page.getByTestId('trace-inspector-prev')).toBeEnabled()
+  await expect(page.getByTestId('trace-inspector-next')).toBeEnabled()
+  await page.getByTestId('trace-inspector-prev').click()
+  await expect(page.getByTestId('trace-inspector-position')).toContainText('block 1 / 3')
+  await expect(page.getByTestId('trace-inspector-badge')).toHaveText('thinking')
+  await expect(page.getByTestId('trace-inspector-prev')).toBeDisabled()
+  await expect(page.getByTestId('trace-inspector-footnote')).toHaveText('来源：session trace JSONL · 只读 · 第 1 / 3 个 block')
+  // thinking 引用卡：2px --reasoning 竖条 + 13px/1.85/--neutral-fg-2
+  const thinkingCard = page.getByTestId('trace-inspector-thinking')
+  await expect(thinkingCard).toBeVisible()
+  const thinkingInfo = await page.evaluate(() => {
+    const card = document.querySelector('[data-testid="trace-inspector-thinking"]')!
+    const content = card.querySelector('[data-testid="trace-inspector-block-content"]')!
+    const ccs = getComputedStyle(card)
+    const tcs = getComputedStyle(content)
+    return {
+      borderLeftWidth: ccs.borderLeftWidth,
+      borderLeftColor: ccs.borderLeftColor,
+      fontSize: tcs.fontSize,
+      lineHeight: parseFloat(tcs.lineHeight),
+      color: tcs.color,
+      text: content.textContent,
+    }
+  })
+  expect(thinkingInfo.borderLeftWidth).toBe('2px')
+  expect(thinkingInfo.borderLeftColor).toBe(C.reasoning)
+  expect(thinkingInfo.fontSize).toBe('13px')
+  expect(thinkingInfo.lineHeight).toBeCloseTo(13 * 1.85, 1)
+  expect(thinkingInfo.color).toBe(C.neutralFg2)
+  expect(thinkingInfo.text).toBe('思考第一段')
+  // 复制 JSON（当前 block 原文）
+  await page.getByTestId('trace-inspector-copy').click()
+  await expectClipboardContains(app, '思考第一段')
+  const copiedBlock = await readClipboard(app)
+  expect(() => JSON.parse(copiedBlock)).not.toThrow()
+  // › 步进第 2 → 3（toolCall）：badge warn 软底、kv-grid、arguments 卡、跳工具结果
+  await page.getByTestId('trace-inspector-next').click()
+  await expect(page.getByTestId('trace-inspector-position')).toContainText('block 2 / 3')
+  await expect(page.getByTestId('trace-inspector-badge')).toHaveText('text')
+  await page.getByTestId('trace-inspector-next').click()
+  await expect(page.getByTestId('trace-inspector-position')).toContainText('block 3 / 3')
+  await expect(page.getByTestId('trace-inspector-badge')).toHaveText('toolCall')
+  await expect(page.getByTestId('trace-inspector-next')).toBeDisabled()
+  await expect(page.getByTestId('trace-inspector-footnote')).toHaveText('来源：session trace JSONL · 只读 · 第 3 / 3 个 block')
+  const badgeClass = await page.getByTestId('trace-inspector-badge').getAttribute('class')
+  expect(badgeClass, 'toolCall 徽标 = warn 软底').toContain('bg-warn-soft')
+  const kvText = await page.getByTestId('trace-inspector-block-kv').innerText()
+  expect(kvText).toContain('toolName')
+  expect(kvText).toContain('bash')
+  expect(kvText).toContain('toolCallId')
+  await expect(page.getByTestId('trace-inspector-arguments-card')).toBeVisible()
+  const argsText = await page.getByTestId('trace-inspector-block-arguments').innerText()
+  expect(argsText).toContain('trace-bash-out')
+  const jump = page.getByTestId('trace-inspector-jump-tool-result')
+  await expect(jump).toContainText('查看该工具结果 →')
+  await jump.click()
+  await expect(page.getByTestId('drawer-tab-toolCall')).toHaveAttribute('aria-selected', 'true', { timeout: 5_000 })
+  await expect(page.getByTestId('tool-call-detail')).toBeVisible({ timeout: 10_000 })
+  await expect(page.getByTestId('tool-call-detail-count')).toHaveText('1 / 1')
+  await expect(page.getByTestId('tool-call-detail-meta')).toContainText('bash')
+}
+
+/** T4 节：真实派发 3 子代理实例（可续聊/已停止/只读）→ cancel 回执 → SubagentTab 二级 tab/续聊/模型弹层/关闭与重开。 */
+async function verifySubagentInstancesAndTabs(page: Page, port: number, sessionId: string, listen: DrawerListen): Promise<void> {
+  // ── 子代理：真实派发（faux 第三轮）→ 3 实例（可续聊 / 已停止 / 只读）→ 入口与 SubagentTab ──
+  await sendMessage(port, sessionId, listen.events, '派发子代理', 't4-m3')
+  let rpcSeq = 0
+  const readSubagents = async (): Promise<Array<Record<string, unknown>>> => {
+    const id = `t4-subs-${++rpcSeq}`
+    const reply = await wsRoundTrip(port, { type: 'session.getSubagents', id, payload: { sessionId } }, id, 10_000)
+    return (reply.payload?.subagents as Array<Record<string, unknown>> | undefined) ?? []
+  }
+  await expect.poll(async () => (await readSubagents()).length, { timeout: 30_000 }).toBeGreaterThanOrEqual(3)
+  await expect.poll(async () => (await readSubagents()).find((r) => r.slug === 't4-worker')?.status, { timeout: 30_000 }).toBe('idle')
+  await expect.poll(async () => (await readSubagents()).find((r) => r.slug === 't4-stopped')?.status, { timeout: 30_000 }).toBe('running')
+  // 运行中实例经真实 session.subagentAction(cancel) 停止 → 记录落 interrupted（已停止判据）
+  const stoppedRecord = (await readSubagents()).find((r) => r.slug === 't4-stopped')!
+  const cancelReply = await wsRoundTrip(port, {
+    type: 'session.subagentAction',
+    id: 't4-cancel',
+    payload: { sessionId, action: 'cancel', subagentId: stoppedRecord.subagentId },
+  }, 't4-cancel', 10_000)
+  expect(cancelReply.type, `cancel 应成功：${JSON.stringify(cancelReply).slice(0, 200)}`).not.toBe('error')
+  await expect.poll(async () => (await readSubagents()).find((r) => r.slug === 't4-stopped')?.stopReason, { timeout: 30_000 }).toBe('interrupted')
+  await expect.poll(async () => (await readSubagents()).find((r) => r.slug === 't4-readonly')?.status, { timeout: 30_000 }).toBe('idle')
+  const subRecords = await readSubagents()
+  const worker = subRecords.find((r) => r.slug === 't4-worker')
+  expect(worker?.chatCapable, '真实 pi 引擎 manifest 下 chatCapable=true').toBe(true)
+  expect(worker?.agent).toBe('general-purpose')
+  expect(worker?.stopReason).toBe('stop')
+  const stoppedRec = subRecords.find((r) => r.slug === 't4-stopped')
+  expect(stoppedRec?.chatCapable, '已停止实例仍为可续聊类型（chatCapable=true）').toBe(true)
+  expect(stoppedRec?.stopReason).toBe('interrupted')
+  const readonlyRec = subRecords.find((r) => r.slug === 't4-readonly')
+  expect(readonlyRec?.chatCapable, 'zcode 非对话引擎 → 只读实例 chatCapable=false').toBe(false)
+  expect(readonlyRec?.engine).toBe('zcode')
+
+  // 真实入口：展开第三轮过程聚合 → 三个子代理块（SUBAGENT_TOOL_NAMES 委派 SubagentRow）
+  await expandTurnAggregate(page, '3')
+  const subBlocks = page.getByTestId('subagent-block')
+  await expect(subBlocks).toHaveCount(3, { timeout: 10_000 })
+  const blockTexts = (await subBlocks.allInnerTexts()).join('\n').toLowerCase()
+  expect(blockTexts).toContain('t4-worker')
+  expect(blockTexts).toContain('t4-stopped')
+  expect(blockTexts).toContain('t4-readonly')
+
+  // 点击第一个子代理块 → drawer subagent tab（真实 openSubagent 链）
+  await subBlocks.nth(0).click()
+  await ensureDrawerOpen(page)
+  await expect(page.getByTestId('drawer-tab-subagent')).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 })
+  await expect(page.getByTestId('drawer-subagent-tab')).toBeVisible({ timeout: 10_000 })
+  const subTab = page.getByTestId('drawer-subagent-tab')
+
+  // ① 删除重复面板头（不再渲染 agent/引擎徽标） + 复用 MessageStream
+  expect(await subTab.locator('[data-testid="drawer-subagent-head-agent"], [data-testid="subagent-engine-badge"]').count()).toBe(0)
+  await expect(subTab.getByTestId('message-stream')).toBeVisible({ timeout: 10_000 })
+  await expect.poll(async () => subTab.getByTestId('message-stream').innerText(), { timeout: 15_000 }).toContain('subagent reply')
+  expect(await subTab.getByTestId('message-stream').innerText()).toContain('say sub hello')
+
+  // ② 二级 tab 条：44 高 / 项 30 / mono 12 / 关闭叉 20 / title `agent · slug` / 短名 slug
+  const subStripRect = await getRect(page, 'drawer-subagent-tab-strip')
+  expect(subStripRect.height).toBeCloseTo(44, 1)
+  const subItemRect = await getRect(page, 'drawer-subagent-tab-item', 0)
+  expect(subItemRect.height).toBeCloseTo(30, 1)
+  const subCloseRect = await getRect(page, 'drawer-subagent-tab-close', 0)
+  expect(subCloseRect.width, '子代理二级 tab 关闭叉 20px').toBeCloseTo(20, 1)
+  expect(subCloseRect.height, '子代理二级 tab 关闭叉 20px').toBeCloseTo(20, 1)
+  await expect(page.getByTestId('drawer-subagent-tab-label-0')).toHaveText('t4-worker')
+  expect(await page.getByTestId('drawer-subagent-tab-item').first().getAttribute('title')).toBe('general-purpose · t4-worker')
+  const subLabelStyle = await page.getByTestId('drawer-subagent-tab-label-0').evaluate((el) => {
+    const cs = getComputedStyle(el)
+    return { fontSize: cs.fontSize, fontFamily: cs.fontFamily }
+  })
+  expect(subLabelStyle.fontSize, 'tab 短名 12px').toBe('12px')
+  expect(subLabelStyle.fontFamily.toLowerCase(), 'tab 短名 mono').toMatch(/mono|menlo|monaco|courier/)
+
+  // ③ composer 同构：同一 band 壳 + 同一 Composer（subagent 通道）
+  const subBand = page.getByTestId('drawer-subagent-composer-band')
+  await expect(subBand).toBeVisible({ timeout: 10_000 })
+  await expect(subBand.getByTestId('composer-box')).toBeVisible()
+  // 无 btw / 托盘 / 子代理 / 工作流按钮
+  expect(await subBand.locator('[data-testid="composer-btw-button"], [data-testid="composer-tray"], [data-testid="tray-builtin-button"], [data-testid="tray-widget-button"]').count()).toBe(0)
+  // 无指标/统计行（T015 裁决③：维持改造前现状；身份由二级 tab 短名 + title `general-purpose · t4-worker` 承载）
+  expect(await subBand.locator('[data-testid="subagent-composer-stats"], [data-testid="subagent-composer-identity"], [data-testid="subagent-composer-elapsed"]').count(), '子代理 composer 无统计行').toBe(0)
+  // 空输入发送禁用
+  const subInput = subBand.locator('[data-testid="composer-box"] [contenteditable="true"]').first()
+  const subSend = subBand.getByTestId('composer-send-btn')
+  await expect(subSend).toBeDisabled()
+  // 续聊：输入并发送 → 用户消息追加进嵌套 MessageStream（事实回显）
+  await subInput.click()
+  await page.keyboard.type('follow up hello')
+  await expect(subSend).toBeEnabled()
+  await subSend.click()
+  await expect.poll(async () => subTab.getByTestId('message-stream').innerText(), { timeout: 15_000 }).toContain('follow up hello')
+
+  // ④ 模型弹层（真实 ModelSelectPopover + ModelPickerPanel）：切换 → 标签/覆盖徽标同步
+  const subTrigger = page.getByTestId('subagent-model-trigger')
+  await expect(subTrigger).toBeVisible()
+  const triggerRect = await getRect(page, 'subagent-model-trigger')
+  expect(triggerRect.height, '模型触发器 28px').toBeCloseTo(28, 1)
+  await expect(page.getByTestId('subagent-model-source-badge')).toBeVisible()
+  await subTrigger.click()
+  await expect(page.getByTestId('model-picker-panel')).toBeVisible({ timeout: 5_000 })
+  const subPickerRows = page.locator('[data-testid^="model-picker-item-"]')
+  await expect(subPickerRows.filter({ hasText: 'Faux 1 B' })).toHaveCount(1)
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('model-picker-panel')).toBeHidden({ timeout: 5_000 })
+  await subTrigger.click()
+  await expect(page.getByTestId('model-picker-panel')).toBeVisible({ timeout: 5_000 })
+  await subPickerRows.filter({ hasText: 'Faux 1 C' }).click()
+  await expect(page.getByTestId('model-picker-panel')).toBeHidden({ timeout: 5_000 })
+  await expect(subTrigger).toContainText(/faux 1 c|faux-1-c/i, { timeout: 10_000 })
+  await expect(page.getByTestId('subagent-override-badge')).toBeVisible({ timeout: 10_000 })
+
+  // ⑤ 多实例 tab：点第二个块（已停止）→ 第二 tab；点第三个块（只读）→ 第三 tab
+  await subBlocks.nth(1).click()
+  await expect.poll(async () => page.getByTestId('drawer-subagent-tab-item').count(), { timeout: 10_000 }).toBe(2)
+  await expect(page.getByTestId('drawer-subagent-tab-label-1')).toHaveText('t4-stopped')
+  await expect.poll(async () => page.getByTestId('drawer-subagent-tab-item').nth(1).getAttribute('data-active'), { timeout: 10_000 }).toBe('true')
+  // 已停止实例仍渲染 composer（发送时拒绝 + err toast）
+  const stoppedBand = page.getByTestId('drawer-subagent-composer-band')
+  await expect(stoppedBand).toBeVisible({ timeout: 10_000 })
+  const stoppedInput = stoppedBand.locator('[data-testid="composer-box"] [contenteditable="true"]').first()
+  await stoppedInput.click()
+  await page.keyboard.type('send to stopped')
+  const stoppedSend = stoppedBand.getByTestId('composer-send-btn')
+  await expect(stoppedSend).toBeEnabled()
+  await stoppedSend.click()
+  await expect(page.getByTestId('toast-container')).toContainText('该子代理已停止', { timeout: 10_000 })
+
+  await subBlocks.nth(2).click()
+  await expect.poll(async () => page.getByTestId('drawer-subagent-tab-item').count(), { timeout: 10_000 }).toBe(3)
+  await expect(page.getByTestId('drawer-subagent-tab-label-2')).toHaveText('t4-readonly')
+  await expect.poll(async () => page.getByTestId('drawer-subagent-tab-item').nth(2).getAttribute('data-active'), { timeout: 10_000 }).toBe('true')
+  // 只读实例：无 composer，只有只读行（身份 · 引擎 · 只读说明）
+  expect(await page.getByTestId('drawer-subagent-composer-band').count()).toBe(0)
+  const readonlyRow = page.getByTestId('drawer-subagent-readonly')
+  await expect(readonlyRow).toBeVisible({ timeout: 10_000 })
+  await expect(readonlyRow).toContainText('general-purpose · zcode · 只读 · 子代理为后台任务，无输入区')
+  await expect(subTab.getByTestId('message-stream')).toBeVisible()
+  await expect.poll(async () => subTab.getByTestId('message-stream').innerText(), { timeout: 15_000 }).toContain('readonly work')
+
+  // 切换 tab：点第 1 个 tab → 激活并切回其内容
+  await page.getByTestId('drawer-subagent-tab-item').nth(0).click()
+  await expect.poll(async () => page.getByTestId('drawer-subagent-tab-item').nth(0).getAttribute('data-active'), { timeout: 10_000 }).toBe('true')
+  await expect.poll(async () => subTab.getByTestId('message-stream').innerText(), { timeout: 15_000 }).toContain('subagent reply')
+  // 切回后模型切换回执仍在（非乐观假象）：标签 faux-1-c + 覆盖徽标
+  await expect(page.getByTestId('subagent-model-trigger')).toContainText(/faux 1 c|faux-1-c/i, { timeout: 10_000 })
+  await expect(page.getByTestId('subagent-override-badge')).toBeVisible()
+
+  // ⑥ 关闭所有实例 → 空态（条仍渲染）+「重新打开 <最近关闭的>」恢复
+  for (let remaining = 3; remaining > 0; remaining--) {
+    await expect.poll(async () => page.getByTestId('drawer-subagent-tab-close').count(), { timeout: 10_000 }).toBe(remaining)
+    await page.getByTestId('drawer-subagent-tab-close').first().click()
+  }
+  await expect(page.getByTestId('drawer-subagent-empty')).toBeVisible({ timeout: 10_000 })
+  await expect(page.getByTestId('drawer-subagent-tab-strip')).toBeVisible()
+  await expect(page.getByTestId('drawer-subagent-tab-item')).toHaveCount(0)
+  await expect(page.getByTestId('drawer-subagent-empty')).toContainText('未选中子代理')
+  await expect(page.getByTestId('drawer-subagent-empty')).toContainText('点击对话中的子代理块查看详情')
+  // 空态时抽屉仍打开（关空不关抽屉）
+  await expect(page.getByTestId('drawer-panel')).toBeVisible()
+  const reopen = page.getByTestId('drawer-subagent-reopen')
+  await expect(reopen).toBeVisible({ timeout: 10_000 })
+  await expect(reopen).toContainText('重新打开')
+  await reopen.click()
+  await expect.poll(async () => page.getByTestId('drawer-subagent-tab-item').count(), { timeout: 10_000 }).toBe(1)
+  await expect(page.getByTestId('drawer-subagent-empty')).toHaveCount(0)
+  await expect(subTab.getByTestId('message-stream')).toBeVisible({ timeout: 10_000 })
+
+}
+
 
 // ══════════════════════════════════════════════════════════════════════════════
 // T5 — 计划产物 / 后台命令 / 旁路提问
@@ -1759,164 +1779,7 @@ test('T5 后台命令面板与两段式终止、计划产物 tab/meta/修订中/
     expect(listen.events.filter((e) => e.type === 'message.complete').length).toBeGreaterThan(sendBase)
 
     // ── ② 后台命令：真实 background bash 任务（>32KB 截断 + 逐行着色 + 两段式终止）──
-    await ensureDrawerClosed(page)
-    const bgBase = listen.events.filter((e) => e.type === 'message.complete').length
-    await wsRoundTrip(port, { type: 'message.send', id: 't5-bg', payload: { sessionId, content: 'start bg' } }, 't5-bg', 30_000)
-    await waitForCondition(() => listen!.events.filter((e) => e.type === 'message.complete').length > bgBase, 30_000)
-    // 等任务登记（真实 backgroundTask.list RPC）
-    const task = await waitForCondition(async () => {
-      const reply = await wsRoundTrip(port, { type: 'backgroundTask.list', id: 't5-bglist', payload: { sessionId } }, 't5-bglist')
-      const tasks = (reply.payload?.tasks as Array<Record<string, unknown>> | undefined) ?? []
-      return tasks.find((t) => String(t.command ?? '').includes('head -c 40000')) ?? undefined
-    }, 20_000) as unknown as Record<string, unknown>
-    const taskId = String(task.taskId)
-    expect(task.state).toBe('running')
-    await ensureDrawerClosed(page)
-    const bashTrayBtn = page.locator('[data-testid="tray-builtin-button"][data-kind="bash"]')
-    await expect(bashTrayBtn).toBeVisible({ timeout: 10_000 })
-    await bashTrayBtn.click()
-    const trayRow = page.getByTestId('tray-bash-row').first()
-    await expect(trayRow).toBeVisible({ timeout: 5_000 })
-    await trayRow.click()
-    await expect(page.getByTestId('drawer-tab-bashTask')).toHaveAttribute('aria-selected', 'true', { timeout: 5_000 })
-    await expect(page.getByTestId('bash-task-detail')).toBeVisible({ timeout: 10_000 })
-
-    // phead：48px / 运行中 accent 软底 + 脉冲点 / 任务 ID mono 12 / 不重复「后台命令」标题
-    const pheadInfo = await page.evaluate(() => {
-      const phead = document.querySelector('[data-testid="bash-task-phead"]')!
-      const pill = document.querySelector('[data-testid="bash-task-status-pill"]')!
-      const dot = document.querySelector('[data-testid="bash-task-status-dot"]')!
-      const tid = document.querySelector('[data-testid="bash-task-meta-taskid"]')!
-      return {
-        h: phead.getBoundingClientRect().height,
-        pillText: (pill.textContent ?? '').trim(),
-        pillCls: pill.className,
-        pillColor: getComputedStyle(pill).color,
-        dotCls: dot.className,
-        dotW: dot.getBoundingClientRect().width,
-        tidText: (tid.textContent ?? '').trim(),
-        tidFont: getComputedStyle(tid).fontSize,
-        detailText: document.querySelector('[data-testid="bash-task-detail"]')!.textContent ?? '',
-      }
-    })
-    expect(pheadInfo.h, 'phead 48px（--panel-head-h）').toBeCloseTo(48, 1)
-    expect(pheadInfo.pillText).toBe('运行中')
-    expect(pheadInfo.pillCls).toContain('bg-accent-soft')
-    expect(pheadInfo.pillColor).toBe(C.accent)
-    expect(pheadInfo.dotCls).toContain('animate-pulse-dot')
-    expect(pheadInfo.dotCls).toContain('bg-accent')
-    expect(pheadInfo.tidText).toBe(taskId)
-    expect(pheadInfo.tidFont).toBe('12px')
-    expect(pheadInfo.detailText).not.toContain('后台命令')
-
-    // 命令卡 + 2×3 kv-grid + 输出终端卡（截断提示/路径行/逐行着色/bg-stage）+ 底部状态行
-    await expect(page.getByTestId('bash-task-command-card')).toContainText('命令')
-    await expect(page.getByTestId('bash-task-command')).toContainText('head -c 40000')
-    const kvCells = await page.getByTestId('bash-task-kv-grid').locator(':scope > div').count()
-    expect(kvCells).toBe(6)
-    await expect(page.getByTestId('bash-task-meta-pid')).toContainText(/^pid \d+$/)
-    await expect(page.getByTestId('bash-task-meta-started')).toHaveText(/^\d{2}:\d{2}:\d{2}$/)
-    await expect(page.getByTestId('bash-task-meta-duration')).toHaveText(/^\d{2}:\d{2}(:\d{2})?$/)
-    await expect(page.getByTestId('bash-task-meta-exit')).toContainText('—')
-    await expect(page.getByTestId('bash-task-meta-reason')).toHaveText('—')
-    const outputCard = page.getByTestId('bash-task-output-card')
-    await expect(outputCard).toBeVisible()
-    const outputCardBg = await outputCard.evaluate((el) => getComputedStyle(el).backgroundColor)
-    expect(outputCardBg, '输出终端卡背景 --bg-stage').toBe(C.bgStage)
-    await expect(page.getByTestId('bash-task-output-truncated')).toHaveText('输出超过 32KB，仅显示尾部', { timeout: 15_000 })
-    await expect(page.getByTestId('bash-task-output-scope')).toHaveText('仅显示尾部')
-    await expect(page.getByTestId('bash-task-output-file-row')).toBeVisible()
-    await expect(page.getByTestId('bash-task-output-file')).toHaveText(String(task.outputFile))
-    // 逐行着色（按文本节点；无 ANSI 转义残留）
-    await expect.poll(() => page.getByTestId('bash-task-output-line').count(), { timeout: 15_000 }).toBeGreaterThan(5)
-    const lines = await page.getByTestId('bash-task-output-line').evaluateAll((els) => els.map((el) => {
-      const cs = getComputedStyle(el)
-      return { text: el.textContent ?? '', color: cs.color, weight: cs.fontWeight }
-    }))
-    const lineOf = (substr: string) => lines.find((l) => l.text.includes(substr))
-    const okLine = lineOf('✓ pass one')
-    const errLine = lineOf('FAIL bad line')
-    const cmdLine = lineOf('$ echo hi')
-    const hintLine = lineOf('> hint line')
-    const sumLine = lineOf('RUN v1.0')
-    const sumLine2 = lineOf('Tests 1 passed')
-    expect(okLine?.color, '✓ 行 success').toBe(C.success)
-    expect(errLine?.color, 'FAIL 行 danger').toBe(C.danger)
-    expect(cmdLine?.color, '$ 行 accent').toBe(C.accent)
-    expect(hintLine?.color, '> 行 dim').toBe(C.neutralDim)
-    expect(Number(sumLine?.weight), '汇总行加粗').toBeGreaterThanOrEqual(600)
-    expect(Number(sumLine2?.weight)).toBeGreaterThanOrEqual(600)
-    expect(lines.map((l) => l.text).join('\n')).not.toMatch(/\u001b\[/)
-    await expect(page.getByTestId('bash-task-output-line').filter({ hasText: '^C' })).toHaveCount(0)
-    await expect(page.getByTestId('bash-task-output-line').filter({ hasText: '进程已终止' })).toHaveCount(0)
-
-    // 底部状态行 + 两段式终止
-    await expect(page.getByTestId('bash-task-foot-text')).toHaveText('输出跟随文件尾部')
-    const killBtn = page.getByTestId('bash-task-kill')
-    await expect(killBtn).toBeVisible()
-    const linesBeforeKill = lines.map((l) => l.text)
-    await killBtn.click()
-    const armed = await page.evaluate(() => {
-      const b = document.querySelector('[data-testid="bash-task-kill"]')!
-      return {
-        text: (b.textContent ?? '').trim(),
-        cls: b.className,
-        focused: document.activeElement === b,
-        foot: document.querySelector('[data-testid="bash-task-foot-text"]')?.textContent ?? '',
-      }
-    })
-    expect(armed.text).toBe('确认终止')
-    expect(armed.cls).toContain('bg-danger-soft')
-    expect(armed.cls).toContain('text-danger')
-    expect(armed.focused, '首点确认后聚焦确认按钮').toBe(true)
-    expect(armed.foot).toBe('再次点击确认终止该后台命令')
-    // 未终止（仍 running）
-    const stillRunning = await wsRoundTrip(port, { type: 'backgroundTask.list', id: 't5-bgcheck', payload: { sessionId } }, 't5-bgcheck')
-    const runningTask = ((stillRunning.payload?.tasks as Array<Record<string, unknown>>) ?? []).find((t) => t.taskId === taskId)
-    expect(runningTask?.state).toBe('running')
-    // 二次点击 → 终止（runtime 侧 exited；UI 应跟随回执）
-    await killBtn.click()
-    await expect(page.getByTestId('toast-container')).toContainText('已终止后台命令', { timeout: 10_000 })
-    await waitForCondition(async () => {
-      const reply = await wsRoundTrip(port, { type: 'backgroundTask.list', id: 't5-bgend', payload: { sessionId } }, 't5-bgend')
-      const list = (reply.payload?.tasks as Array<Record<string, unknown>>) ?? []
-      const hit = list.find((t) => t.taskId === taskId)
-      return hit?.state === 'exited' ? hit : undefined
-    }, 15_000)
-    await expect.poll(async () => {
-      const info = await page.evaluate(() => ({
-        pill: (document.querySelector('[data-testid="bash-task-status-pill"]')?.textContent ?? '').trim(),
-        exit: (document.querySelector('[data-testid="bash-task-meta-exit"]')?.textContent ?? '').trim(),
-        reason: (document.querySelector('[data-testid="bash-task-meta-reason"]')?.textContent ?? '').trim(),
-        foot: (document.querySelector('[data-testid="bash-task-foot-text"]')?.textContent ?? '').trim(),
-        killCount: document.querySelectorAll('[data-testid="bash-task-kill"]').length,
-      }))
-      return info
-    }, { timeout: 3000 }).toMatchObject({ pill: '已结束' }).catch(() => undefined)
-    const endedUi = await page.evaluate(() => {
-      const pill = document.querySelector('[data-testid="bash-task-status-pill"]')!
-      const pcs = getComputedStyle(pill)
-      return {
-        pillText: (pill.textContent ?? '').trim(),
-        pillCls: pill.className,
-        pillColor: pcs.color,
-        exit: (document.querySelector('[data-testid="bash-task-meta-exit"]')?.textContent ?? '').trim(),
-        reason: (document.querySelector('[data-testid="bash-task-meta-reason"]')?.textContent ?? '').trim(),
-        foot: (document.querySelector('[data-testid="bash-task-foot-text"]')?.textContent ?? '').trim(),
-        killCount: document.querySelectorAll('[data-testid="bash-task-kill"]').length,
-      }
-    })
-    expect.soft(endedUi.pillText, '终止后状态改「已结束」').toBe('已结束')
-    expect.soft(endedUi.pillCls, '已结束 pill = surface-hover 底').toContain('bg-surface-hover')
-    expect.soft(endedUi.pillColor).toBe(C.neutralMid)
-    expect.soft(endedUi.exit, '退出码显示 —').toContain('—')
-    expect.soft(endedUi.exit).not.toMatch(/exit \d+/)
-    expect.soft(endedUi.reason, '终止原因 = 手动终止').toBe('手动终止')
-    expect.soft(endedUi.foot, '底部「任务已结束 · 手动终止」').toBe('任务已结束 · 手动终止')
-    expect.soft(endedUi.killCount, '结束后终止按钮消失').toBe(0)
-    const linesAfterKill = await page.getByTestId('bash-task-output-line').evaluateAll((els) => els.map((el) => el.textContent ?? ''))
-    expect(linesAfterKill, '终止后不向输出文件追写追加行').toEqual(linesBeforeKill)
-
+    await verifyBackgroundCommandPanel(page, port, sessionId, listen!)
     // ── ③ 旁路提问：无线程空态（composer 隐藏）→ 新建线程（toast/聚焦/快照 chip）→ 新建第二个 ──
     await ensureDrawerClosed(page)
     await page.getByTestId('composer-btw-button').click()
@@ -1991,25 +1854,175 @@ test('T5 后台命令面板与两段式终止、计划产物 tab/meta/修订中/
 
   } finally {
     // 清理后台任务（避免测试遗留 sleep 进程）
-    try {
-      for (const sid of [...new Set([...(listen ? [] : []), sessionIdForCleanup])]) {
-        if (!sid) continue
-        const reply = await wsRoundTrip(port, { type: 'backgroundTask.list', id: 't6-cleanup', payload: { sessionId: sid } }, 't6-cleanup', 5_000)
-        const tasks = (reply.payload?.tasks as Array<Record<string, unknown>> | undefined) ?? []
-        for (const t of tasks) {
-          if (t.state === 'running') {
-            await wsRoundTrip(port, { type: 'backgroundTask.kill', id: `t6-kill-${String(t.taskId)}`, payload: { sessionId: sid, taskId: String(t.taskId) } }, `t6-kill-${String(t.taskId)}`, 5_000).catch(() => undefined)
-          }
-        }
-      }
-    } catch {
-      // best-effort cleanup
-    }
+    await killRunningBackgroundTasks(port, sessionIdForCleanup, 't5')
     listen?.ws.close()
     await cleanup()
     rmrf(cwd)
   }
 })
+/** T5 节：真实 background bash 任务（>32KB 截断 + 逐行着色 + 两段式终止 + 终止后 UI/文件收尾）。 */
+async function verifyBackgroundCommandPanel(page: Page, port: number, sessionId: string, listen: DrawerListen): Promise<void> {
+  // ── ② 后台命令：真实 background bash 任务（>32KB 截断 + 逐行着色 + 两段式终止）──
+  await ensureDrawerClosed(page)
+  const bgBase = listen.events.filter((e) => e.type === 'message.complete').length
+  await wsRoundTrip(port, { type: 'message.send', id: 't5-bg', payload: { sessionId, content: 'start bg' } }, 't5-bg', 30_000)
+  await waitForCondition(() => listen!.events.filter((e) => e.type === 'message.complete').length > bgBase, 30_000)
+  // 等任务登记（真实 backgroundTask.list RPC）
+  const task = await waitForCondition(async () => {
+    const reply = await wsRoundTrip(port, { type: 'backgroundTask.list', id: 't5-bglist', payload: { sessionId } }, 't5-bglist')
+    const tasks = (reply.payload?.tasks as Array<Record<string, unknown>> | undefined) ?? []
+    return tasks.find((t) => String(t.command ?? '').includes('head -c 40000')) ?? undefined
+  }, 20_000) as unknown as Record<string, unknown>
+  const taskId = String(task.taskId)
+  expect(task.state).toBe('running')
+  await ensureDrawerClosed(page)
+  const bashTrayBtn = page.locator('[data-testid="tray-builtin-button"][data-kind="bash"]')
+  await expect(bashTrayBtn).toBeVisible({ timeout: 10_000 })
+  await bashTrayBtn.click()
+  const trayRow = page.getByTestId('tray-bash-row').first()
+  await expect(trayRow).toBeVisible({ timeout: 5_000 })
+  await trayRow.click()
+  await expect(page.getByTestId('drawer-tab-bashTask')).toHaveAttribute('aria-selected', 'true', { timeout: 5_000 })
+  await expect(page.getByTestId('bash-task-detail')).toBeVisible({ timeout: 10_000 })
+
+  // phead：48px / 运行中 accent 软底 + 脉冲点 / 任务 ID mono 12 / 不重复「后台命令」标题
+  const pheadInfo = await page.evaluate(() => {
+    const phead = document.querySelector('[data-testid="bash-task-phead"]')!
+    const pill = document.querySelector('[data-testid="bash-task-status-pill"]')!
+    const dot = document.querySelector('[data-testid="bash-task-status-dot"]')!
+    const tid = document.querySelector('[data-testid="bash-task-meta-taskid"]')!
+    return {
+      h: phead.getBoundingClientRect().height,
+      pillText: (pill.textContent ?? '').trim(),
+      pillCls: pill.className,
+      pillColor: getComputedStyle(pill).color,
+      dotCls: dot.className,
+      dotW: dot.getBoundingClientRect().width,
+      tidText: (tid.textContent ?? '').trim(),
+      tidFont: getComputedStyle(tid).fontSize,
+      detailText: document.querySelector('[data-testid="bash-task-detail"]')!.textContent ?? '',
+    }
+  })
+  expect(pheadInfo.h, 'phead 48px（--panel-head-h）').toBeCloseTo(48, 1)
+  expect(pheadInfo.pillText).toBe('运行中')
+  expect(pheadInfo.pillCls).toContain('bg-accent-soft')
+  expect(pheadInfo.pillColor).toBe(C.accent)
+  expect(pheadInfo.dotCls).toContain('animate-pulse-dot')
+  expect(pheadInfo.dotCls).toContain('bg-accent')
+  expect(pheadInfo.tidText).toBe(taskId)
+  expect(pheadInfo.tidFont).toBe('12px')
+  expect(pheadInfo.detailText).not.toContain('后台命令')
+
+  // 命令卡 + 2×3 kv-grid + 输出终端卡（截断提示/路径行/逐行着色/bg-stage）+ 底部状态行
+  await expect(page.getByTestId('bash-task-command-card')).toContainText('命令')
+  await expect(page.getByTestId('bash-task-command')).toContainText('head -c 40000')
+  const kvCells = await page.getByTestId('bash-task-kv-grid').locator(':scope > div').count()
+  expect(kvCells).toBe(6)
+  await expect(page.getByTestId('bash-task-meta-pid')).toContainText(/^pid \d+$/)
+  await expect(page.getByTestId('bash-task-meta-started')).toHaveText(/^\d{2}:\d{2}:\d{2}$/)
+  await expect(page.getByTestId('bash-task-meta-duration')).toHaveText(/^\d{2}:\d{2}(:\d{2})?$/)
+  await expect(page.getByTestId('bash-task-meta-exit')).toContainText('—')
+  await expect(page.getByTestId('bash-task-meta-reason')).toHaveText('—')
+  const outputCard = page.getByTestId('bash-task-output-card')
+  await expect(outputCard).toBeVisible()
+  const outputCardBg = await outputCard.evaluate((el) => getComputedStyle(el).backgroundColor)
+  expect(outputCardBg, '输出终端卡背景 --bg-stage').toBe(C.bgStage)
+  await expect(page.getByTestId('bash-task-output-truncated')).toHaveText('输出超过 32KB，仅显示尾部', { timeout: 15_000 })
+  await expect(page.getByTestId('bash-task-output-scope')).toHaveText('仅显示尾部')
+  await expect(page.getByTestId('bash-task-output-file-row')).toBeVisible()
+  await expect(page.getByTestId('bash-task-output-file')).toHaveText(String(task.outputFile))
+  // 逐行着色（按文本节点；无 ANSI 转义残留）
+  await expect.poll(() => page.getByTestId('bash-task-output-line').count(), { timeout: 15_000 }).toBeGreaterThan(5)
+  const lines = await page.getByTestId('bash-task-output-line').evaluateAll((els) => els.map((el) => {
+    const cs = getComputedStyle(el)
+    return { text: el.textContent ?? '', color: cs.color, weight: cs.fontWeight }
+  }))
+  const lineOf = (substr: string) => lines.find((l) => l.text.includes(substr))
+  const okLine = lineOf('✓ pass one')
+  const errLine = lineOf('FAIL bad line')
+  const cmdLine = lineOf('$ echo hi')
+  const hintLine = lineOf('> hint line')
+  const sumLine = lineOf('RUN v1.0')
+  const sumLine2 = lineOf('Tests 1 passed')
+  expect(okLine?.color, '✓ 行 success').toBe(C.success)
+  expect(errLine?.color, 'FAIL 行 danger').toBe(C.danger)
+  expect(cmdLine?.color, '$ 行 accent').toBe(C.accent)
+  expect(hintLine?.color, '> 行 dim').toBe(C.neutralDim)
+  expect(Number(sumLine?.weight), '汇总行加粗').toBeGreaterThanOrEqual(600)
+  expect(Number(sumLine2?.weight)).toBeGreaterThanOrEqual(600)
+  expect(lines.map((l) => l.text).join('\n')).not.toMatch(/\u001b\[/)
+  await expect(page.getByTestId('bash-task-output-line').filter({ hasText: '^C' })).toHaveCount(0)
+  await expect(page.getByTestId('bash-task-output-line').filter({ hasText: '进程已终止' })).toHaveCount(0)
+
+  // 底部状态行 + 两段式终止
+  await expect(page.getByTestId('bash-task-foot-text')).toHaveText('输出跟随文件尾部')
+  const killBtn = page.getByTestId('bash-task-kill')
+  await expect(killBtn).toBeVisible()
+  const linesBeforeKill = lines.map((l) => l.text)
+  await killBtn.click()
+  const armed = await page.evaluate(() => {
+    const b = document.querySelector('[data-testid="bash-task-kill"]')!
+    return {
+      text: (b.textContent ?? '').trim(),
+      cls: b.className,
+      focused: document.activeElement === b,
+      foot: document.querySelector('[data-testid="bash-task-foot-text"]')?.textContent ?? '',
+    }
+  })
+  expect(armed.text).toBe('确认终止')
+  expect(armed.cls).toContain('bg-danger-soft')
+  expect(armed.cls).toContain('text-danger')
+  expect(armed.focused, '首点确认后聚焦确认按钮').toBe(true)
+  expect(armed.foot).toBe('再次点击确认终止该后台命令')
+  // 未终止（仍 running）
+  const stillRunning = await wsRoundTrip(port, { type: 'backgroundTask.list', id: 't5-bgcheck', payload: { sessionId } }, 't5-bgcheck')
+  const runningTask = ((stillRunning.payload?.tasks as Array<Record<string, unknown>>) ?? []).find((t) => t.taskId === taskId)
+  expect(runningTask?.state).toBe('running')
+  // 二次点击 → 终止（runtime 侧 exited；UI 应跟随回执）
+  await killBtn.click()
+  await expect(page.getByTestId('toast-container')).toContainText('已终止后台命令', { timeout: 10_000 })
+  await waitForCondition(async () => {
+    const reply = await wsRoundTrip(port, { type: 'backgroundTask.list', id: 't5-bgend', payload: { sessionId } }, 't5-bgend')
+    const list = (reply.payload?.tasks as Array<Record<string, unknown>>) ?? []
+    const hit = list.find((t) => t.taskId === taskId)
+    return hit?.state === 'exited' ? hit : undefined
+  }, 15_000)
+  await expect.poll(async () => {
+    const info = await page.evaluate(() => ({
+      pill: (document.querySelector('[data-testid="bash-task-status-pill"]')?.textContent ?? '').trim(),
+      exit: (document.querySelector('[data-testid="bash-task-meta-exit"]')?.textContent ?? '').trim(),
+      reason: (document.querySelector('[data-testid="bash-task-meta-reason"]')?.textContent ?? '').trim(),
+      foot: (document.querySelector('[data-testid="bash-task-foot-text"]')?.textContent ?? '').trim(),
+      killCount: document.querySelectorAll('[data-testid="bash-task-kill"]').length,
+    }))
+    return info
+  }, { timeout: 3000 }).toMatchObject({ pill: '已结束' }).catch(() => undefined)
+  const endedUi = await page.evaluate(() => {
+    const pill = document.querySelector('[data-testid="bash-task-status-pill"]')!
+    const pcs = getComputedStyle(pill)
+    return {
+      pillText: (pill.textContent ?? '').trim(),
+      pillCls: pill.className,
+      pillColor: pcs.color,
+      exit: (document.querySelector('[data-testid="bash-task-meta-exit"]')?.textContent ?? '').trim(),
+      reason: (document.querySelector('[data-testid="bash-task-meta-reason"]')?.textContent ?? '').trim(),
+      foot: (document.querySelector('[data-testid="bash-task-foot-text"]')?.textContent ?? '').trim(),
+      killCount: document.querySelectorAll('[data-testid="bash-task-kill"]').length,
+    }
+  })
+  expect.soft(endedUi.pillText, '终止后状态改「已结束」').toBe('已结束')
+  expect.soft(endedUi.pillCls, '已结束 pill = surface-hover 底').toContain('bg-surface-hover')
+  expect.soft(endedUi.pillColor).toBe(C.neutralMid)
+  expect.soft(endedUi.exit, '退出码显示 —').toContain('—')
+  expect.soft(endedUi.exit).not.toMatch(/exit \d+/)
+  expect.soft(endedUi.reason, '终止原因 = 手动终止').toBe('手动终止')
+  expect.soft(endedUi.foot, '底部「任务已结束 · 手动终止」').toBe('任务已结束 · 手动终止')
+  expect.soft(endedUi.killCount, '结束后终止按钮消失').toBe(0)
+  const linesAfterKill = await page.getByTestId('bash-task-output-line').evaluateAll((els) => els.map((el) => el.textContent ?? ''))
+  expect(linesAfterKill, '终止后不向输出文件追写追加行').toEqual(linesBeforeKill)
+
+}
+
 
 // ══════════════════════════════════════════════════════════════════════════════
 // T6 — Composer 密度 / 模型弹层三处统一 / 减少动效与焦点 / 外壳保持 / F36 回归
@@ -2078,6 +2091,619 @@ async function settleComposer(page: Page): Promise<ComposerSnapshot> {
   return readComposer(page)
 }
 
+type DensitySnapshot = { width: number; snap: ComposerSnapshot }
+
+/** T6 ⑤：外壳保持（PanelHeader 40px / --content-max-w / drawer 百分比宽度 / 关闭焦点回 composer）。 */
+async function verifyShellContract(page: Page): Promise<void> {
+  // ── ⑤ F33/F34 外壳保持：PanelHeader 40px + drawer 初始关闭 / 百分比宽度 / 开合控制态 ──
+  const headerInfo = await page.evaluate(() => {
+    const header = Array.from(document.querySelectorAll('header')).find((h) => Math.round(h.getBoundingClientRect().height) === 40)
+    if (!header) return null
+    const cs = getComputedStyle(header)
+    return { h: header.getBoundingClientRect().height, borderBottom: cs.borderBottomWidth }
+  })
+  expect(headerInfo?.h, 'PanelHeader 40px').toBeCloseTo(40, 1)
+  expect(headerInfo?.borderBottom).toBe('1px')
+  const contentMaxW = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--content-max-w').trim())
+  expect(contentMaxW).toBe('min(720px, 100%)')
+  await expect(page.getByTestId('drawer-panel')).toHaveCount(0)
+  await ensureDrawerOpen(page)
+  const drawerWidthInfo = await page.evaluate(() => {
+    const area = document.querySelector('[data-testid="drawer-area"]') as HTMLElement
+    const handle = document.querySelector('[data-testid="drawer-resize-handle"]')!
+    return { styleWidth: area.style.width, role: handle.getAttribute('role'), valueNow: handle.getAttribute('aria-valuenow') }
+  })
+  expect(drawerWidthInfo.styleWidth, '抽屉宽度百分比控制（默认 50%）').toBe('50%')
+  expect(drawerWidthInfo.role).toBe('separator')
+  expect(drawerWidthInfo.valueNow).toBe('50')
+  // 抽屉关闭焦点回 composer（focusComposer 契约）
+  await page.getByTestId('drawer-tab-git').click()
+  await page.getByTestId('drawer-close').click()
+  await expect(page.getByTestId('drawer-panel')).toHaveCount(0)
+  const focusAfterClose = await page.evaluate(() => {
+    const active = document.activeElement
+    return { inComposer: !!active?.closest('[data-testid="composer-box"]'), contentEditable: active?.getAttribute('contenteditable') }
+  })
+  expect(focusAfterClose.inComposer, '抽屉关闭焦点回 composer').toBe(true)
+  expect(focusAfterClose.contentEditable).toBe('true')
+
+}
+
+/** T6 ① 前半：宽态全展开断言 + 窗口三级收窄（1040/920/800）快照采集。返回宽态完整模型名。 */
+async function verifyInitialDensityAndProbeWidths(app: ElectronApplication, page: Page, snapshots: DensitySnapshot[]): Promise<{ fullModelName: string; initialBounds: { x: number; y: number; width: number; height: number } }> {
+  // ── ① G15/F28 底栏密度：宽态完整模型名 → 缩窄逐级聚合（L1→L2→L3→L4 锚点保护）──
+  const initialBounds = await app.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    return win.getBounds()
+  })
+  const initialSnap = await settleComposer(page)
+  snapshots.push({ width: initialBounds.width, snap: initialSnap })
+  expect(initialSnap.fit, '宽态 fit=0 全展开').toBe('0')
+  expect(initialSnap.left).toBe('expanded')
+  expect(initialSnap.metrics).toBe('expanded')
+  expect(initialSnap.mt).toBe('expanded')
+  const fullModelName = initialSnap.modelText ?? ''
+  expect(fullModelName, '宽态模型名完整展示').toContain('Faux 1 (reasoning off)')
+  expect(initialSnap.btwBtn).toBe(true)
+  expect(initialSnap.addBtn).toBe(true)
+  expect(initialSnap.sendBtn).toBe(true)
+  // 既有指标组（F29/F30 保留）：TTFT / 速度 / 缓存 / 容量环
+  await expect(page.getByTestId('genstats-ttft-value')).toBeVisible()
+  await expect(page.getByTestId('genstats-cache-value')).toBeVisible()
+  await expect(page.getByTestId('context-usage-ring')).toBeVisible()
+
+  const setWindowWidth = async (width: number): Promise<ComposerSnapshot> => {
+    await app.evaluate(({ BrowserWindow }, w) => {
+      const win = BrowserWindow.getAllWindows()[0]
+      const b = win.getBounds()
+      win.setSize(w, b.height)
+    }, width)
+    const snap = await settleComposer(page)
+    snapshots.push({ width, snap })
+    return snap
+  }
+  for (const w of [1040, 920, 800]) {
+    await setWindowWidth(w)
+  }
+  return { fullModelName, initialBounds }
+}
+
+/** T6 ① 中段：抽屉 resize handle 键盘逐步变宽/变窄（50%→60%→20%→48%）逐级采集密度快照。 */
+async function probeDrawerResizeDensity(
+  app: ElectronApplication,
+  page: Page,
+  snapshots: DensitySnapshot[],
+  initialBounds: { x: number; y: number; width: number; height: number },
+): Promise<Locator> {
+  // 抽屉打开后经 resize handle 键盘逐步收窄（50% → 20%，主窗口 composer 逐步变窄）：
+  // 实测溢出回路逐级收敛，观察 L1/L2/L3。
+  await app.evaluate(({ BrowserWindow }, b) => {
+    BrowserWindow.getAllWindows()[0].setBounds(b)
+  }, initialBounds)
+  await settleComposer(page)
+  await ensureDrawerOpen(page)
+  const handle = page.getByTestId('drawer-resize-handle')
+  await handle.focus()
+  // 抽屉逐步变宽（50% → 60%）：主窗口 composer 逐步变窄
+  for (let i = 0; i < 10; i++) {
+    await page.keyboard.press('ArrowRight')
+    const pct = Number(await handle.getAttribute('aria-valuenow'))
+    const snap = await settleComposer(page)
+    snapshots.push({ width: pct, snap })
+    if (pct >= 60) break
+  }
+  // 抽屉逐步变窄（60% → 20%）：宽度回升，退化逐级解除
+  for (let i = 0; i < 30; i++) {
+    await page.keyboard.press('ArrowLeft')
+    const pct = Number(await handle.getAttribute('aria-valuenow'))
+    const snap = await settleComposer(page)
+    snapshots.push({ width: pct, snap })
+    if (pct <= 20) break
+  }
+  // 抽屉 48%（L1 观测点）下以 4px 步进收窄窗口，寻找 L2（左簇聚合）稳定窗口
+  for (let i = 0; i < 40; i++) {
+    const pct = Number(await handle.getAttribute('aria-valuenow'))
+    if (pct >= 48) break
+    await page.keyboard.press('ArrowRight')
+  }
+  // 若越过 48（步长 2%），回退到 48
+  for (let i = 0; i < 10; i++) {
+    const pct = Number(await handle.getAttribute('aria-valuenow'))
+    if (pct <= 48) break
+    await page.keyboard.press('ArrowLeft')
+  }
+  return handle
+}
+
+/** T6 ① 后段：窗口逐 px 收窄找 L2、抽屉拉满 + 窗口收窄 + 侧栏拉宽 → 最窄 L4，随后恢复各宽度并采集快照。 */
+async function probeNarrowDensity(
+  app: ElectronApplication,
+  page: Page,
+  snapshots: DensitySnapshot[],
+  initialBounds: { x: number; y: number; width: number; height: number },
+  handle: Locator,
+): Promise<void> {
+  const currentBounds = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBounds())
+  for (let w = currentBounds.width; w >= currentBounds.width - 80; w -= 1) {
+    await app.evaluate(({ BrowserWindow }, width) => {
+      const win = BrowserWindow.getAllWindows()[0]
+      win.setSize(width, win.getBounds().height)
+    }, w)
+    const snap = await settleComposer(page)
+    snapshots.push({ width: w, snap })
+  }
+  await app.evaluate(({ BrowserWindow }, b) => {
+    BrowserWindow.getAllWindows()[0].setBounds(b)
+  }, currentBounds)
+  // 抽屉恢复最大宽度（60%）+ 窗口收窄 + 侧栏拉宽到最大（480px）→ 最窄 composer（L4）
+  for (let i = 0; i < 30; i++) {
+    await page.keyboard.press('ArrowRight')
+    if (Number(await handle.getAttribute('aria-valuenow')) >= 60) break
+  }
+  await app.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    win.setSize(980, win.getBounds().height)
+  })
+  await settleComposer(page)
+  const sidebarHandle = page.getByTestId('sidebar-resize-handle')
+  await sidebarHandle.focus()
+  for (let i = 0; i < 20; i++) {
+    await page.keyboard.press('ArrowRight')
+    if (Number(await sidebarHandle.getAttribute('aria-valuenow')) >= 480) break
+  }
+  const narrowSnap = await settleComposer(page)
+  snapshots.push({ width: 980, snap: narrowSnap })
+  // 侧栏恢复默认宽度（282，为 16 的倍数近似：282→290 内 clamp 可接受，逐次 ArrowLeft 到 <=282）
+  for (let i = 0; i < 20; i++) {
+    await page.keyboard.press('ArrowLeft')
+    if (Number(await sidebarHandle.getAttribute('aria-valuenow')) <= 282) break
+  }
+  // 恢复初始窗口 / 抽屉宽度（50%）并关闭抽屉
+  for (let i = 0; i < 20; i++) {
+    await page.keyboard.press('ArrowLeft')
+    const pct = Number(await handle.getAttribute('aria-valuenow'))
+    if (pct <= 50) break
+  }
+  await ensureDrawerClosed(page)
+  await app.evaluate(({ BrowserWindow }, b) => {
+    BrowserWindow.getAllWindows()[0].setBounds(b)
+  }, initialBounds)
+  await settleComposer(page)
+
+}
+
+/** T6 ① 判定：L1/L2/L3/L4 全 observe + 全快照 nowrap/锚点恒在/零溢出/展开态模型名完整。 */
+function verifyDensityInvariants(snapshots: DensitySnapshot[], fullModelName: string): void {
+  const hasL1 = snapshots.some(({ snap }) => snap.metrics === 'aggregated' && snap.left === 'expanded')
+  const hasL2 = snapshots.some(({ snap }) => snap.left === 'aggregated' && snap.mt === 'expanded')
+  const hasL3 = snapshots.some(({ snap }) => snap.mt === 'aggregated' && !snap.anchorProtected)
+  const hasL4 = snapshots.some(({ snap }) => snap.anchorProtected && snap.metrics === 'absent' && snap.left === 'absent')
+  expect(hasL1, `应观察到 L1 指标聚合（单图标）——快照：${JSON.stringify(snapshots.map((s) => [s.width, s.snap.fit, s.snap.left, s.snap.metrics, s.snap.mt, s.snap.anchorProtected]))}`).toBe(true)
+  expect(hasL2, '应观察到 L2 左簇聚合').toBe(true)
+  expect(hasL3, '应观察到 L3 模型+思考聚合').toBe(true)
+  expect(hasL4, '应观察到 L4 锚点保护（指标/左簇隐藏）').toBe(true)
+  for (const { snap, width } of snapshots) {
+    expect(snap.flexWrap, `宽度 ${width}: 底栏 flex-nowrap 无换行`).toBe('nowrap')
+    expect(snap.addBtn, `宽度 ${width}: + 锚点恒不退化`).toBe(true)
+    expect(snap.btwBtn, `宽度 ${width}: btw 锚点恒不退化`).toBe(true)
+    expect(snap.sendBtn, `宽度 ${width}: 发送锚点恒不退化`).toBe(true)
+    expect(snap.barScrollW, `宽度 ${width}: 底栏内容不溢出挤压`).toBeLessThanOrEqual(snap.barClientW + 2)
+    if (snap.mt === 'expanded') {
+      expect(snap.modelText, `宽度 ${width}: 展开态模型名完整`).toBe(fullModelName)
+      expect(snap.modelHasTruncate, `宽度 ${width}: 模型名无截断中间态`).toBe(false)
+      expect(snap.aggModel).toBe(false)
+    } else if (snap.mt === 'aggregated') {
+      expect(snap.aggModel, `宽度 ${width}: 聚合态单图标按钮`).toBe(true)
+    }
+  }
+
+}
+
+/** T6 ②：模型触发器规格 + 真实 ModelPickerPanel 弹层规格/交互（点当前仅关/Esc/外点/键盘/搜索空态/切换回执）。 */
+async function verifyModelPickerSpec(page: Page): Promise<void> {
+  // ── ② G16/F31 模型弹层（真实 ModelSelectPopover/ModelPickerPanel）规格与交互 ──
+  const modelTrigger = page.getByTitle('切换模型').first()
+  await expect(modelTrigger).toBeVisible({ timeout: 10_000 })
+  const triggerInfo = await modelTrigger.evaluate((el) => {
+    const cs = getComputedStyle(el)
+    const chevron = el.querySelector('svg')
+    return {
+      h: el.getBoundingClientRect().height,
+      radius: cs.borderRadius,
+      cls: el.className,
+      fontSize: cs.fontSize,
+      tokenXs: (() => {
+        // --text-xs 计算值是 calc 表达式（非解析 px），用同域探针元素读有效 px
+        const probe = document.createElement('span')
+        probe.style.cssText = 'position:absolute;visibility:hidden;font-size:var(--text-xs)'
+        el.parentElement!.appendChild(probe)
+        const px = getComputedStyle(probe).fontSize
+        probe.remove()
+        return px
+      })(),
+      weight: cs.fontWeight,
+      chevronW: chevron?.getBoundingClientRect().width,
+      chevronH: chevron?.getBoundingClientRect().height,
+      text: (el.textContent ?? '').trim(),
+    }
+  })
+  expect(triggerInfo.h, '模型触发器高 28px').toBeCloseTo(28, 1)
+  expect(triggerInfo.radius).toBe('4px')
+  expect(triggerInfo.cls, '触发器 px-2 / rounded-xs / text-xs 类').toContain('px-2')
+  expect(triggerInfo.cls).toContain('rounded-[var(--radius-xs)]')
+  expect(triggerInfo.weight).toBe('600')
+  // 触发器字号 12px 设计基准：实现消费 --text-xs token（分区字号档位生效，默认 chat=small→0.9）
+  expect(parseFloat(triggerInfo.fontSize), '触发器字号与 --text-xs token 同源').toBeCloseTo(parseFloat(triggerInfo.tokenXs), 2)
+  expect(parseFloat(triggerInfo.tokenXs), 'chat 默认字号档 small = 12px × 0.9').toBeCloseTo(12 * 0.9, 2)
+  expect(triggerInfo.chevronW, 'chevron 9px').toBeCloseTo(9, 1)
+  if (triggerInfo.chevronH !== undefined) expect(triggerInfo.chevronH).toBeCloseTo(9, 1)
+
+  await modelTrigger.click()
+  await expect(page.getByTestId('model-picker-panel')).toBeVisible({ timeout: 5_000 })
+  const popInfo = await page.getByTestId('model-picker-panel').evaluate((panel) => {
+    const content = panel.parentElement as HTMLElement
+    const cs = getComputedStyle(content)
+    const r = content.getBoundingClientRect()
+    const trig = document.querySelector('[title="切换模型"]')!.getBoundingClientRect()
+    const search = document.querySelector('[data-testid="model-picker-search"]') as HTMLElement
+    const searchRow = search.parentElement as HTMLElement
+    const searchRowCs = getComputedStyle(searchRow)
+    const searchRowClass = searchRow.className
+    const list = document.querySelector('[data-testid="model-picker-list"]') as HTMLElement
+    const groupTitle = document.querySelector('[data-testid="model-picker-group-title"]') as HTMLElement
+    const row = content.querySelector('[data-testid^="model-picker-item-"]') as HTMLElement
+    const rowCs = row ? getComputedStyle(row) : null
+    return {
+      contentClass: content.className,
+      minWidth: cs.minWidth,
+      radius: cs.borderRadius,
+      padding: cs.padding,
+      width: r.width,
+      right: r.right,
+      bottom: r.bottom,
+      trigTop: trig.top,
+      trigRight: trig.right,
+      searchRowPad: searchRowCs.padding,
+      searchRowClass,
+      searchRowBorderBottom: searchRowCs.borderBottomWidth,
+      searchH: search.getBoundingClientRect().height,
+      listMaxH: getComputedStyle(list).maxHeight,
+      groupTitle: groupTitle
+        ? {
+            text: groupTitle.textContent?.trim(),
+            fontSize: getComputedStyle(groupTitle).fontSize,
+            letterSpacing: getComputedStyle(groupTitle).letterSpacing,
+            transform: getComputedStyle(groupTitle).textTransform,
+            fontFamily: getComputedStyle(groupTitle).fontFamily,
+            color: getComputedStyle(groupTitle).color,
+          }
+        : null,
+      row: row
+        ? {
+            h: row.getBoundingClientRect().height,
+            fontSize: rowCs?.fontSize,
+            paddingTop: rowCs?.paddingTop,
+            paddingLeft: rowCs?.paddingLeft,
+            bg: rowCs?.backgroundColor,
+          }
+        : null,
+      activeTestId: document.activeElement?.getAttribute('data-testid'),
+    }
+  })
+  expect(popInfo.contentClass, '弹层 min-w 190/rounded-lg/p-1').toContain('min-w-[190px]')
+  expect(popInfo.contentClass).toContain('rounded-lg')
+  expect(popInfo.contentClass).toContain('p-1')
+  expect(popInfo.minWidth).toBe('190px')
+  expect(popInfo.radius).toBe('12px')
+  expect(popInfo.contentClass, '弹层 p-1 类').toContain('p-1')
+  expect(popInfo.width).toBeGreaterThanOrEqual(190)
+  expect(popInfo.bottom, '弹层向上开（side=top）').toBeLessThanOrEqual(popInfo.trigTop)
+  expect(Math.abs(popInfo.right - popInfo.trigRight), '弹层右锚（align=end）').toBeLessThanOrEqual(2)
+  expect(popInfo.searchRowBorderBottom, '搜索行 border-b hairline').toBe('1px')
+  expect(popInfo.searchRowClass, '搜索行 p-1 + border-b hairline 类').toContain('p-1')
+  expect(popInfo.searchRowClass).toContain('border-b')
+  expect(popInfo.searchRowClass).toContain('border-hairline')
+  expect(popInfo.activeTestId, '弹层打开焦点进入搜索框').toBe('model-picker-search')
+  expect(popInfo.listMaxH, '列表 max-h 280px').toBe('280px')
+  expect(popInfo.groupTitle?.text).toBe('faux')
+  expect(popInfo.groupTitle?.fontSize).toBe('10px')
+  expect(popInfo.groupTitle?.transform).toBe('uppercase')
+  expect(popInfo.groupTitle?.fontFamily.toLowerCase()).toContain('mono')
+  expect(popInfo.groupTitle?.color).toBe(C.neutralDim)
+  expect(parseFloat(popInfo.groupTitle?.letterSpacing ?? '0')).toBeCloseTo(0.8, 1)
+  expect(popInfo.row?.h, '模型行 min-h 28px').toBeGreaterThanOrEqual(28)
+  expect(popInfo.row?.fontSize).toBe('12px')
+  expect(popInfo.row?.paddingTop).toBe('5px')
+  // 选中行 = 行尾 Check 13px（无选中底色）
+  const selectedRow = page.locator('[data-testid^="model-picker-item-"]').filter({ hasText: 'Faux 1 (reasoning off)' }).first()
+  const checkInfo = await selectedRow.evaluate((el) => {
+    const svg = el.querySelector('svg')!
+    const cs = getComputedStyle(el)
+    return { checkW: svg.getBoundingClientRect().width, checkOpacity: getComputedStyle(svg).opacity, bg: cs.backgroundColor }
+  })
+  expect(checkInfo.checkW).toBeCloseTo(13, 1)
+  expect(checkInfo.checkOpacity).toBe('1')
+  expect(checkInfo.bg === 'rgba(0, 0, 0, 0)' || checkInfo.bg === 'transparent', '选中行无底色').toBe(true)
+  await expect(page.getByTestId('model-picker-default-tag')).toBeVisible()
+  // 点当前项仅关闭（不切换：不进入 switching 转圈，模型名不变）
+  const currentModelName = (await modelTrigger.innerText()).trim()
+  await page.evaluate(() => {
+    const btn = document.querySelector('[title="切换模型"]')!
+    const flag: Record<string, unknown> = window as unknown as Record<string, unknown>
+    flag['__t6SpinnerSeen'] = false
+    const observer = new MutationObserver(() => {
+      if (document.querySelector('[title="切换模型"] .animate-spin')) flag['__t6SpinnerSeen'] = true
+    })
+    observer.observe(btn, { subtree: true, childList: true, attributes: true })
+  })
+  await selectedRow.click()
+  await expect(page.getByTestId('model-picker-panel')).toHaveCount(0, { timeout: 5_000 })
+  await expect.poll(async () => (await page.getByTitle('切换模型').first().innerText()).trim(), { timeout: 5_000 }).toBe(currentModelName)
+  expect(await page.evaluate(() => (window as unknown as Record<string, unknown>)['__t6SpinnerSeen'] === true), '点当前项仅关闭，不应触发 switching').toBe(false)
+
+  // Esc 关闭 + 焦点回触发器
+  await modelTrigger.click()
+  await expect(page.getByTestId('model-picker-panel')).toBeVisible({ timeout: 5_000 })
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('model-picker-panel')).toHaveCount(0, { timeout: 5_000 })
+  expect(await page.evaluate(() => document.activeElement?.getAttribute('title'))).toBe('切换模型')
+  // 点外部关闭
+  await modelTrigger.click()
+  await expect(page.getByTestId('model-picker-panel')).toBeVisible({ timeout: 5_000 })
+  await page.getByTestId('panel-session-label').click()
+  await expect(page.getByTestId('model-picker-panel')).toHaveCount(0, { timeout: 5_000 })
+  // 键盘导航（G16）：Home/End 跳首尾行、ArrowDown/ArrowUp 逐行移动高亮（data-active）
+  await modelTrigger.click()
+  await expect(page.getByTestId('model-picker-panel')).toBeVisible({ timeout: 5_000 })
+  const pickerItemIds = await page.locator('[data-testid^="model-picker-item-"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid') ?? ''))
+  expect(pickerItemIds.length).toBeGreaterThan(1)
+  await page.keyboard.press('End')
+  await expect(page.locator('[data-testid^="model-picker-item-"][data-active="true"]')).toHaveCount(1)
+  await expect(page.locator('[data-testid^="model-picker-item-"][data-active="true"]')).toHaveAttribute('data-testid', pickerItemIds[pickerItemIds.length - 1]!)
+  await page.keyboard.press('Home')
+  await expect(page.locator('[data-testid^="model-picker-item-"][data-active="true"]')).toHaveAttribute('data-testid', pickerItemIds[0]!)
+  await page.keyboard.press('ArrowDown')
+  await expect(page.locator('[data-testid^="model-picker-item-"][data-active="true"]')).toHaveAttribute('data-testid', pickerItemIds[1]!)
+  await page.keyboard.press('ArrowUp')
+  await expect(page.locator('[data-testid^="model-picker-item-"][data-active="true"]')).toHaveAttribute('data-testid', pickerItemIds[0]!)
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('model-picker-panel')).toHaveCount(0, { timeout: 5_000 })
+  // 搜索无结果空态 + 键盘（Enter 选第一项并关闭）
+  await modelTrigger.click()
+  await expect(page.getByTestId('model-picker-panel')).toBeVisible({ timeout: 5_000 })
+  await page.getByTestId('model-picker-search').fill('zzz-no-such-model')
+  await expect(page.getByTestId('model-picker-empty')).toHaveText('无匹配模型')
+  await page.getByTestId('model-picker-search').fill('Faux 1 B')
+  await expect(page.locator('[data-testid^="model-picker-item-"]').filter({ hasText: 'Faux 1 B' })).toHaveCount(1)
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('model-picker-panel'), '搜索框内 Enter 选第一项并关闭').toHaveCount(0, { timeout: 3_000 })
+  // 点击切换模型（faux-1-b）→ 模型名与徽标同步
+  await modelTrigger.click()
+  await expect(page.getByTestId('model-picker-panel')).toBeVisible({ timeout: 5_000 })
+  const itemB = page.locator('[data-testid^="model-picker-item-"]').filter({ hasText: 'Faux 1 B' }).first()
+  await itemB.click()
+  await expect(page.getByTestId('model-picker-panel')).toHaveCount(0, { timeout: 5_000 })
+  await expect.poll(async () => (await page.getByTitle('切换模型').first().innerText()).trim(), { timeout: 10_000 }).toContain('Faux 1 B')
+  // 切回默认模型
+  await modelTrigger.click()
+  await expect(page.getByTestId('model-picker-panel')).toBeVisible({ timeout: 5_000 })
+  await page.locator('[data-testid^="model-picker-item-"]').filter({ hasText: 'Faux 1 (reasoning off)' }).first().click()
+  await expect.poll(async () => (await page.getByTitle('切换模型').first().innerText()).trim(), { timeout: 10_000 }).toBe(currentModelName)
+
+}
+
+/** T6 旁路：btw composer 与主窗口同一 Composer + 真实模型弹层（无 btw 锚点 / 输入无框 / toast info 语调）。 */
+async function verifyBtwComposerUniformity(page: Page): Promise<void> {
+  // ── 三处 composer 统一：主窗口/旁路共用同一 Composer + 真实 ModelSelectPopover（子代理入口缺失见 T4）──
+  await page.getByTestId('composer-btw-button').click()
+  await ensureDrawerOpen(page)
+  await page.getByTestId('btw-empty-new').click()
+  const btwComposer = page.getByTestId('btw-composer')
+  await expect(btwComposer).toBeVisible({ timeout: 15_000 })
+  await expect(btwComposer.locator('[data-testid="composer-box"]')).toBeVisible()
+  await expect(btwComposer.locator('[data-testid="composer-btw-button"]')).toHaveCount(0)
+  const btwModelTrigger = btwComposer.locator('[title="切换模型"], [data-testid="composer-model-thinking-aggregate"]').first()
+  await expect(btwModelTrigger).toBeVisible({ timeout: 10_000 })
+  await btwModelTrigger.click()
+  await expect(page.getByTestId('model-picker-panel')).toBeVisible({ timeout: 5_000 })
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('model-picker-panel')).toHaveCount(0, { timeout: 5_000 })
+  // 抽屉输入无框（input focus-visible 无 outline/box-shadow）
+  const btwInput = btwComposer.locator('[contenteditable="true"]').first()
+  await btwInput.click()
+  const inputFocus = await btwInput.evaluate((el) => {
+    const cs = getComputedStyle(el)
+    return { outline: cs.outlineStyle, shadow: cs.boxShadow }
+  })
+  expect(inputFocus.outline === 'none' || inputFocus.shadow === 'none', '抽屉输入聚焦无框').toBe(true)
+  // 旁路 composer 无 subagent/workflow 入口迹象（-）
+  expect(await btwComposer.locator('[data-testid="composer-btw-button"]').count()).toBe(0)
+  // toast 三语调呈现（info 实测：中性边框 + 正文色）
+  const toastMessage = page.locator('[data-testid^="toast-message-"]').first()
+  await expect(toastMessage).toBeVisible({ timeout: 5_000 })
+  const toastInfo = await toastMessage.evaluate((el) => {
+    const cs = getComputedStyle(el)
+    const card = el.parentElement?.parentElement
+    return { color: cs.color, cardClass: card?.className ?? '' }
+  })
+  expect(toastInfo.color).toBe(C.neutralFg)
+  expect(toastInfo.cardClass).toContain('border-border')
+
+}
+
+/** T6 ④：减少动效双通道（OS emulateMedia + data-reduce-motion）动画压零 + button focus-visible inset。 */
+async function verifyReducedMotionChannels(page: Page): Promise<void> {
+  // ── ④ G17/F32 减少动效双通道 + focus-visible inset 1px --border-strong ──
+  const slotAnim = async (): Promise<{ anim: string; transition: string }> => {
+    return page.evaluate(() => {
+      const slot = document.querySelector('[data-testid="drawer-panel-slot"]') as HTMLElement
+      const header = document.querySelector('[data-testid="drawer-panel"] > div') as HTMLElement
+      const scs = slot ? getComputedStyle(slot) : null
+      const hcs = header ? getComputedStyle(header) : null
+      return { anim: scs?.animationDuration ?? '', transition: hcs?.transitionDuration ?? '' }
+    })
+  }
+  // 触发面板方向滑入动画类（切 tab）
+  await page.getByTestId('drawer-tab-git').click()
+  await page.getByTestId('drawer-tab-files').click()
+  const toMs = (v: string): number => (v.endsWith('ms') ? parseFloat(v) : parseFloat(v) * 1000)
+  const normalMotion = await slotAnim()
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.getByTestId('drawer-tab-btw').click()
+  await page.getByTestId('drawer-tab-files').click()
+  const reducedMedia = await slotAnim()
+  expect(toMs(reducedMedia.anim), `OS reduce 通道动画压至 0.001ms 级（got ${reducedMedia.anim}）`).toBeLessThan(0.02)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.evaluate(() => document.documentElement.setAttribute('data-reduce-motion', 'on'))
+  await page.getByTestId('drawer-tab-btw').click()
+  await page.getByTestId('drawer-tab-files').click()
+  const reducedAttr = await slotAnim()
+  expect(toMs(reducedAttr.anim), `应用开关通道动画压至 0.001ms 级（got ${reducedAttr.anim}）`).toBeLessThan(0.02)
+  await page.evaluate(() => document.documentElement.removeAttribute('data-reduce-motion'))
+  expect(normalMotion.anim).not.toBe(reducedAttr.anim)
+  // button focus-visible inset 1px --border-strong + outline-none
+  await page.getByTestId('drawer-tab-files').focus()
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.press('ArrowRight')
+  const focusRing = await page.evaluate(() => {
+    const el = document.activeElement as HTMLElement
+    const cs = getComputedStyle(el)
+    return { testid: el.getAttribute('data-testid'), shadow: cs.boxShadow, outline: cs.outlineStyle, outlineColor: cs.outlineColor }
+  })
+  expect(focusRing.testid, '键盘焦点落在 tab').toBe('drawer-tab-files')
+  expect(focusRing.shadow, 'button focus-visible inset 1px --border-strong').toContain('inset')
+  expect(focusRing.shadow).toContain('rgba(255, 255, 255, 0.13)')
+  expect(
+    focusRing.outline === 'none' || focusRing.outlineColor === 'rgba(0, 0, 0, 0)',
+    `outline-none（Tailwind outline-none = 2px solid transparent；got ${focusRing.outline} / ${focusRing.outlineColor}）`,
+  ).toBe(true)
+
+}
+
+/** T6 ⑥：工具调用 Markdown 渲染/源码切换 + Trace 主窗口列表回归。 */
+async function verifyF36Regression(page: Page): Promise<void> {
+  // ── ⑥ F36 回归：工具调用 Markdown 切换 + Trace 主窗口列表 ──
+  await ensureDrawerClosed(page)
+  await page.getByTestId('trace-view-toggle-chat').click()
+  await expect(page.getByTestId('message-stream')).toBeVisible({ timeout: 10_000 })
+  await expandTurnAggregate(page, '1')
+  const aggRows = page.getByTestId('agg-tool-row')
+  await expect(aggRows.first()).toBeVisible({ timeout: 10_000 })
+  await aggRows.nth(0).click()
+  await expect(page.getByTestId('drawer-tab-toolCall')).toHaveAttribute('aria-selected', 'true', { timeout: 5_000 })
+  await expect(page.getByTestId('tool-call-detail')).toBeVisible({ timeout: 10_000 })
+  await expect(page.getByTestId('tool-call-detail-meta')).toContainText('read')
+  await expect(page.getByTestId('tool-call-detail-md-toggle')).toBeVisible({ timeout: 10_000 })
+  await expect(page.getByTestId('tool-call-detail-markdown')).toContainText('F36 标题')
+  await page.getByTestId('tool-call-detail-md-source').click()
+  await expect(page.getByTestId('tool-call-detail-code')).toContainText('# F36 标题')
+  await page.getByTestId('tool-call-detail-md-rendered').click()
+  await expect(page.getByTestId('tool-call-detail-markdown')).toContainText('F36 markdown 正文')
+  // Trace 主窗口列表回归（鼠标移开 toast 悬停区让其自动消失，避免遮挡顶栏右侧切换钮）
+  await ensureDrawerClosed(page)
+  await page.mouse.move(400, 400)
+  await expect.poll(() => page.locator('[data-testid^="toast-message-"]').count(), { timeout: 8_000 }).toBe(0)
+  await page.getByTestId('trace-view-toggle-trace').click()
+  await expect(page.getByTestId('trace-list')).toBeVisible({ timeout: 10_000 })
+  await expect.poll(() => page.locator('[data-testid^="trace-row-"]').count(), { timeout: 10_000 }).toBeGreaterThan(2)
+
+}
+
+/** T6 ⑦：对话流子代理块 → SubagentTab → 同一 Composer/密度槽位/模型弹层规格。 */
+async function verifySubagentComposerUniformity(page: Page, port: number, sessionId: string, listen: DrawerListen, dataDir: string): Promise<void> {
+  // ── ⑦ 子代理 composer 三处统一：真实入口（对话流 subagent 块）→ SubagentTab → 同一 Composer / 模型弹层 ──
+  await page.getByTestId('trace-view-toggle-chat').click()
+  await expect(page.getByTestId('message-stream')).toBeVisible({ timeout: 10_000 })
+  // 主 pi 进程已加载统一队列（内存）；子代理 pi 子进程新起时读到按模型选队脚本 → 干净单步回复
+  // （不带主首轮工具步骤，避免子进程再次执行后台 sleep 占用清理）。
+  fs.writeFileSync(
+    path.join(dataDir, 'agent', 'faux-responses.json'),
+    JSON.stringify({ 'faux/faux-1-b': [{ text: 't6 sub reply' }] }),
+  )
+  await sendMessage(port, sessionId, listen.events, 't6 dispatch subagent', 't6-sub')
+  await expandTurnAggregate(page, '2')
+  const t6SubBlocks = page.getByTestId('subagent-block')
+  await expect(t6SubBlocks).toHaveCount(1, { timeout: 10_000 })
+  await t6SubBlocks.first().click()
+  await ensureDrawerOpen(page)
+  await expect(page.getByTestId('drawer-tab-subagent')).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 })
+  const t6SubBand = page.getByTestId('drawer-subagent-composer-band')
+  await expect(t6SubBand).toBeVisible({ timeout: 10_000 })
+  await expect.poll(async () => page.getByTestId('drawer-subagent-tab').getByTestId('message-stream').innerText(), { timeout: 15_000 }).toContain('t6 sub reply')
+  // 同一 Composer 单源（composer-box / composer-bar 密度槽位）；子代理无 btw 锚点，+ / 发送保留
+  await expect(t6SubBand.getByTestId('composer-box')).toBeVisible()
+  const t6SubBar = await t6SubBand.getByTestId('composer-bar').evaluate((el) => ({
+    fit: el.getAttribute('data-fit'),
+    left: el.getAttribute('data-slot-left-cluster'),
+    metrics: el.getAttribute('data-slot-metrics'),
+    mt: el.getAttribute('data-slot-model-thinking'),
+    flexWrap: getComputedStyle(el).flexWrap,
+  }))
+  expect(t6SubBar.fit).not.toBeNull()
+  expect(t6SubBar.flexWrap, '子代理底栏 flex-nowrap').toBe('nowrap')
+  expect(['expanded', 'aggregated', 'absent']).toContain(t6SubBar.mt)
+  expect(await t6SubBand.locator('[data-testid="composer-btw-button"]').count()).toBe(0)
+  expect(await t6SubBand.locator('[data-testid="composer-tray"]').count()).toBe(0)
+  await expect(t6SubBand.getByTestId('composer-send-btn')).toBeVisible()
+  // 子代理模型触发器 = 同一 PopoverTriggerButton 规格 + 同一 ModelPickerPanel 弹层
+  const t6SubTrigger = page.getByTestId('subagent-model-trigger')
+  await expect(t6SubTrigger).toBeVisible()
+  // 与主 composer 同一密度回路：展开态 = 文本 trigger 28px，聚合态 = 单图标 trigger 30×30
+  await expect(page.getByTestId('drawer-subagent-composer-band').getByTestId('composer-bar')).toHaveAttribute('data-slot-model-thinking', /expanded|aggregated/)
+  const t6SubTriggerInfo = await t6SubTrigger.evaluate((el) => {
+    const cs = getComputedStyle(el)
+    const bar = el.closest('[data-testid="composer-bar"]')
+    return {
+      w: el.getBoundingClientRect().width,
+      h: el.getBoundingClientRect().height,
+      radius: cs.borderRadius,
+      weight: cs.fontWeight,
+      cls: el.className,
+      mt: bar?.getAttribute('data-slot-model-thinking') ?? null,
+    }
+  })
+  if (t6SubTriggerInfo.mt === 'aggregated') {
+    expect(t6SubTriggerInfo.w, '聚合态模型 trigger 30×30').toBeCloseTo(30, 1)
+    expect(t6SubTriggerInfo.h, '聚合态模型 trigger 30×30').toBeCloseTo(30, 1)
+  } else {
+    expect(t6SubTriggerInfo.h, '子代理模型触发器高 28px').toBeCloseTo(28, 1)
+    expect(t6SubTriggerInfo.radius).toBe('4px')
+    expect(t6SubTriggerInfo.weight, '模型触发器字重 600').toBe('600')
+    expect(t6SubTriggerInfo.cls).toContain('px-2')
+  }
+  await t6SubTrigger.click()
+  await expect(page.getByTestId('model-picker-panel')).toBeVisible({ timeout: 5_000 })
+  const t6SubPopInfo = await page.getByTestId('model-picker-panel').evaluate((panel) => {
+    const content = panel.parentElement as HTMLElement
+    const cs = getComputedStyle(content)
+    const search = panel.querySelector('[data-testid="model-picker-search"]') as HTMLElement
+    const list = panel.querySelector('[data-testid="model-picker-list"]') as HTMLElement
+    const row = panel.querySelector('[data-testid^="model-picker-item-"]') as HTMLElement
+    return {
+      contentClass: content.className,
+      minWidth: cs.minWidth,
+      radius: cs.borderRadius,
+      padding: cs.padding,
+      listMaxH: getComputedStyle(list).maxHeight,
+      activeTestId: document.activeElement?.getAttribute('data-testid'),
+      searchClass: search.className,
+      rowH: row ? row.getBoundingClientRect().height : 0,
+    }
+  })
+  expect(t6SubPopInfo.contentClass, '子代理弹层 p-1/rounded-lg/min-w 类').toContain('p-1')
+  expect(t6SubPopInfo.contentClass).toContain('rounded-lg')
+  expect(t6SubPopInfo.minWidth, '子代理弹层 min-w 190px').toBe('190px')
+  expect(t6SubPopInfo.radius).toBe('12px')
+  expect(t6SubPopInfo.listMaxH).toBe('280px')
+  expect(t6SubPopInfo.activeTestId, '子代理弹层搜索框聚焦').toBe('model-picker-search')
+  expect(t6SubPopInfo.searchClass).toContain('h-7')
+  expect(t6SubPopInfo.rowH, '子代理弹层行 min-h 28px').toBeGreaterThanOrEqual(28)
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('model-picker-panel')).toHaveCount(0, { timeout: 5_000 })
+
+}
+
 test('T6 composer 密度聚合与锚点保护、模型弹层规格与交互、减少动效/焦点、外壳与 F36 回归', async () => {
   test.setTimeout(240_000)
   const cwd = makeTempDir('taiji-drawer-t6cwd-')
@@ -2110,580 +2736,26 @@ test('T6 composer 密度聚合与锚点保护、模型弹层规格与交互、�
     await expect(page.locator('[data-testid="tray-widget-button"][data-widget-key="todo"]')).toBeVisible({ timeout: 15_000 })
 
     // ── ⑤ F33/F34 外壳保持：PanelHeader 40px + drawer 初始关闭 / 百分比宽度 / 开合控制态 ──
-    const headerInfo = await page.evaluate(() => {
-      const header = Array.from(document.querySelectorAll('header')).find((h) => Math.round(h.getBoundingClientRect().height) === 40)
-      if (!header) return null
-      const cs = getComputedStyle(header)
-      return { h: header.getBoundingClientRect().height, borderBottom: cs.borderBottomWidth }
-    })
-    expect(headerInfo?.h, 'PanelHeader 40px').toBeCloseTo(40, 1)
-    expect(headerInfo?.borderBottom).toBe('1px')
-    const contentMaxW = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--content-max-w').trim())
-    expect(contentMaxW).toBe('min(720px, 100%)')
-    await expect(page.getByTestId('drawer-panel')).toHaveCount(0)
-    await ensureDrawerOpen(page)
-    const drawerWidthInfo = await page.evaluate(() => {
-      const area = document.querySelector('[data-testid="drawer-area"]') as HTMLElement
-      const handle = document.querySelector('[data-testid="drawer-resize-handle"]')!
-      return { styleWidth: area.style.width, role: handle.getAttribute('role'), valueNow: handle.getAttribute('aria-valuenow') }
-    })
-    expect(drawerWidthInfo.styleWidth, '抽屉宽度百分比控制（默认 50%）').toBe('50%')
-    expect(drawerWidthInfo.role).toBe('separator')
-    expect(drawerWidthInfo.valueNow).toBe('50')
-    // 抽屉关闭焦点回 composer（focusComposer 契约）
-    await page.getByTestId('drawer-tab-git').click()
-    await page.getByTestId('drawer-close').click()
-    await expect(page.getByTestId('drawer-panel')).toHaveCount(0)
-    const focusAfterClose = await page.evaluate(() => {
-      const active = document.activeElement
-      return { inComposer: !!active?.closest('[data-testid="composer-box"]'), contentEditable: active?.getAttribute('contenteditable') }
-    })
-    expect(focusAfterClose.inComposer, '抽屉关闭焦点回 composer').toBe(true)
-    expect(focusAfterClose.contentEditable).toBe('true')
-
+    await verifyShellContract(page)
     // ── ① G15/F28 底栏密度：宽态完整模型名 → 缩窄逐级聚合（L1→L2→L3→L4 锚点保护）──
-    const initialBounds = await app.evaluate(({ BrowserWindow }) => {
-      const win = BrowserWindow.getAllWindows()[0]
-      return win.getBounds()
-    })
-    const snapshots: Array<{ width: number; snap: ComposerSnapshot }> = []
-    const initialSnap = await settleComposer(page)
-    snapshots.push({ width: initialBounds.width, snap: initialSnap })
-    expect(initialSnap.fit, '宽态 fit=0 全展开').toBe('0')
-    expect(initialSnap.left).toBe('expanded')
-    expect(initialSnap.metrics).toBe('expanded')
-    expect(initialSnap.mt).toBe('expanded')
-    const fullModelName = initialSnap.modelText ?? ''
-    expect(fullModelName, '宽态模型名完整展示').toContain('Faux 1 (reasoning off)')
-    expect(initialSnap.btwBtn).toBe(true)
-    expect(initialSnap.addBtn).toBe(true)
-    expect(initialSnap.sendBtn).toBe(true)
-    // 既有指标组（F29/F30 保留）：TTFT / 速度 / 缓存 / 容量环
-    await expect(page.getByTestId('genstats-ttft-value')).toBeVisible()
-    await expect(page.getByTestId('genstats-cache-value')).toBeVisible()
-    await expect(page.getByTestId('context-usage-ring')).toBeVisible()
-
-    const setWindowWidth = async (width: number): Promise<ComposerSnapshot> => {
-      await app.evaluate(({ BrowserWindow }, w) => {
-        const win = BrowserWindow.getAllWindows()[0]
-        const b = win.getBounds()
-        win.setSize(w, b.height)
-      }, width)
-      const snap = await settleComposer(page)
-      snapshots.push({ width, snap })
-      return snap
-    }
-    for (const w of [1040, 920, 800]) {
-      await setWindowWidth(w)
-    }
-    // 抽屉打开后经 resize handle 键盘逐步收窄（50% → 20%，主窗口 composer 逐步变窄）：
-    // 实测溢出回路逐级收敛，观察 L1/L2/L3。
-    await app.evaluate(({ BrowserWindow }, b) => {
-      BrowserWindow.getAllWindows()[0].setBounds(b)
-    }, initialBounds)
-    await settleComposer(page)
-    await ensureDrawerOpen(page)
-    const handle = page.getByTestId('drawer-resize-handle')
-    await handle.focus()
-    // 抽屉逐步变宽（50% → 60%）：主窗口 composer 逐步变窄
-    for (let i = 0; i < 10; i++) {
-      await page.keyboard.press('ArrowRight')
-      const pct = Number(await handle.getAttribute('aria-valuenow'))
-      const snap = await settleComposer(page)
-      snapshots.push({ width: pct, snap })
-      if (pct >= 60) break
-    }
-    // 抽屉逐步变窄（60% → 20%）：宽度回升，退化逐级解除
-    for (let i = 0; i < 30; i++) {
-      await page.keyboard.press('ArrowLeft')
-      const pct = Number(await handle.getAttribute('aria-valuenow'))
-      const snap = await settleComposer(page)
-      snapshots.push({ width: pct, snap })
-      if (pct <= 20) break
-    }
-    // 抽屉 48%（L1 观测点）下以 4px 步进收窄窗口，寻找 L2（左簇聚合）稳定窗口
-    for (let i = 0; i < 40; i++) {
-      const pct = Number(await handle.getAttribute('aria-valuenow'))
-      if (pct >= 48) break
-      await page.keyboard.press('ArrowRight')
-    }
-    // 若越过 48（步长 2%），回退到 48
-    for (let i = 0; i < 10; i++) {
-      const pct = Number(await handle.getAttribute('aria-valuenow'))
-      if (pct <= 48) break
-      await page.keyboard.press('ArrowLeft')
-    }
-    const currentBounds = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBounds())
-    for (let w = currentBounds.width; w >= currentBounds.width - 80; w -= 1) {
-      await app.evaluate(({ BrowserWindow }, width) => {
-        const win = BrowserWindow.getAllWindows()[0]
-        win.setSize(width, win.getBounds().height)
-      }, w)
-      const snap = await settleComposer(page)
-      snapshots.push({ width: w, snap })
-    }
-    await app.evaluate(({ BrowserWindow }, b) => {
-      BrowserWindow.getAllWindows()[0].setBounds(b)
-    }, currentBounds)
-    // 抽屉恢复最大宽度（60%）+ 窗口收窄 + 侧栏拉宽到最大（480px）→ 最窄 composer（L4）
-    for (let i = 0; i < 30; i++) {
-      await page.keyboard.press('ArrowRight')
-      if (Number(await handle.getAttribute('aria-valuenow')) >= 60) break
-    }
-    await app.evaluate(({ BrowserWindow }) => {
-      const win = BrowserWindow.getAllWindows()[0]
-      win.setSize(980, win.getBounds().height)
-    })
-    await settleComposer(page)
-    const sidebarHandle = page.getByTestId('sidebar-resize-handle')
-    await sidebarHandle.focus()
-    for (let i = 0; i < 20; i++) {
-      await page.keyboard.press('ArrowRight')
-      if (Number(await sidebarHandle.getAttribute('aria-valuenow')) >= 480) break
-    }
-    const narrowSnap = await settleComposer(page)
-    snapshots.push({ width: 980, snap: narrowSnap })
-    // 侧栏恢复默认宽度（282，为 16 的倍数近似：282→290 内 clamp 可接受，逐次 ArrowLeft 到 <=282）
-    for (let i = 0; i < 20; i++) {
-      await page.keyboard.press('ArrowLeft')
-      if (Number(await sidebarHandle.getAttribute('aria-valuenow')) <= 282) break
-    }
-    // 恢复初始窗口 / 抽屉宽度（50%）并关闭抽屉
-    for (let i = 0; i < 20; i++) {
-      await page.keyboard.press('ArrowLeft')
-      const pct = Number(await handle.getAttribute('aria-valuenow'))
-      if (pct <= 50) break
-    }
-    await ensureDrawerClosed(page)
-    await app.evaluate(({ BrowserWindow }, b) => {
-      BrowserWindow.getAllWindows()[0].setBounds(b)
-    }, initialBounds)
-    await settleComposer(page)
-
-    const hasL1 = snapshots.some(({ snap }) => snap.metrics === 'aggregated' && snap.left === 'expanded')
-    const hasL2 = snapshots.some(({ snap }) => snap.left === 'aggregated' && snap.mt === 'expanded')
-    const hasL3 = snapshots.some(({ snap }) => snap.mt === 'aggregated' && !snap.anchorProtected)
-    const hasL4 = snapshots.some(({ snap }) => snap.anchorProtected && snap.metrics === 'absent' && snap.left === 'absent')
-    expect(hasL1, `应观察到 L1 指标聚合（单图标）——快照：${JSON.stringify(snapshots.map((s) => [s.width, s.snap.fit, s.snap.left, s.snap.metrics, s.snap.mt, s.snap.anchorProtected]))}`).toBe(true)
-    expect(hasL2, '应观察到 L2 左簇聚合').toBe(true)
-    expect(hasL3, '应观察到 L3 模型+思考聚合').toBe(true)
-    expect(hasL4, '应观察到 L4 锚点保护（指标/左簇隐藏）').toBe(true)
-    for (const { snap, width } of snapshots) {
-      expect(snap.flexWrap, `宽度 ${width}: 底栏 flex-nowrap 无换行`).toBe('nowrap')
-      expect(snap.addBtn, `宽度 ${width}: + 锚点恒不退化`).toBe(true)
-      expect(snap.btwBtn, `宽度 ${width}: btw 锚点恒不退化`).toBe(true)
-      expect(snap.sendBtn, `宽度 ${width}: 发送锚点恒不退化`).toBe(true)
-      expect(snap.barScrollW, `宽度 ${width}: 底栏内容不溢出挤压`).toBeLessThanOrEqual(snap.barClientW + 2)
-      if (snap.mt === 'expanded') {
-        expect(snap.modelText, `宽度 ${width}: 展开态模型名完整`).toBe(fullModelName)
-        expect(snap.modelHasTruncate, `宽度 ${width}: 模型名无截断中间态`).toBe(false)
-        expect(snap.aggModel).toBe(false)
-      } else if (snap.mt === 'aggregated') {
-        expect(snap.aggModel, `宽度 ${width}: 聚合态单图标按钮`).toBe(true)
-      }
-    }
-
+    const snapshots: DensitySnapshot[] = []
+    const { fullModelName, initialBounds } = await verifyInitialDensityAndProbeWidths(app, page, snapshots)
+    const drawerHandle = await probeDrawerResizeDensity(app, page, snapshots, initialBounds)
+    await probeNarrowDensity(app, page, snapshots, initialBounds, drawerHandle)
+    verifyDensityInvariants(snapshots, fullModelName)
     // ── ② G16/F31 模型弹层（真实 ModelSelectPopover/ModelPickerPanel）规格与交互 ──
-    const modelTrigger = page.getByTitle('切换模型').first()
-    await expect(modelTrigger).toBeVisible({ timeout: 10_000 })
-    const triggerInfo = await modelTrigger.evaluate((el) => {
-      const cs = getComputedStyle(el)
-      const chevron = el.querySelector('svg')
-      return {
-        h: el.getBoundingClientRect().height,
-        radius: cs.borderRadius,
-        cls: el.className,
-        fontSize: cs.fontSize,
-        tokenXs: (() => {
-          // --text-xs 计算值是 calc 表达式（非解析 px），用同域探针元素读有效 px
-          const probe = document.createElement('span')
-          probe.style.cssText = 'position:absolute;visibility:hidden;font-size:var(--text-xs)'
-          el.parentElement!.appendChild(probe)
-          const px = getComputedStyle(probe).fontSize
-          probe.remove()
-          return px
-        })(),
-        weight: cs.fontWeight,
-        chevronW: chevron?.getBoundingClientRect().width,
-        chevronH: chevron?.getBoundingClientRect().height,
-        text: (el.textContent ?? '').trim(),
-      }
-    })
-    expect(triggerInfo.h, '模型触发器高 28px').toBeCloseTo(28, 1)
-    expect(triggerInfo.radius).toBe('4px')
-    expect(triggerInfo.cls, '触发器 px-2 / rounded-xs / text-xs 类').toContain('px-2')
-    expect(triggerInfo.cls).toContain('rounded-[var(--radius-xs)]')
-    expect(triggerInfo.weight).toBe('600')
-    // 触发器字号 12px 设计基准：实现消费 --text-xs token（分区字号档位生效，默认 chat=small→0.9）
-    expect(parseFloat(triggerInfo.fontSize), '触发器字号与 --text-xs token 同源').toBeCloseTo(parseFloat(triggerInfo.tokenXs), 2)
-    expect(parseFloat(triggerInfo.tokenXs), 'chat 默认字号档 small = 12px × 0.9').toBeCloseTo(12 * 0.9, 2)
-    expect(triggerInfo.chevronW, 'chevron 9px').toBeCloseTo(9, 1)
-    if (triggerInfo.chevronH !== undefined) expect(triggerInfo.chevronH).toBeCloseTo(9, 1)
-
-    await modelTrigger.click()
-    await expect(page.getByTestId('model-picker-panel')).toBeVisible({ timeout: 5_000 })
-    const popInfo = await page.getByTestId('model-picker-panel').evaluate((panel) => {
-      const content = panel.parentElement as HTMLElement
-      const cs = getComputedStyle(content)
-      const r = content.getBoundingClientRect()
-      const trig = document.querySelector('[title="切换模型"]')!.getBoundingClientRect()
-      const search = document.querySelector('[data-testid="model-picker-search"]') as HTMLElement
-      const searchRow = search.parentElement as HTMLElement
-      const searchRowCs = getComputedStyle(searchRow)
-      const searchRowClass = searchRow.className
-      const list = document.querySelector('[data-testid="model-picker-list"]') as HTMLElement
-      const groupTitle = document.querySelector('[data-testid="model-picker-group-title"]') as HTMLElement
-      const row = content.querySelector('[data-testid^="model-picker-item-"]') as HTMLElement
-      const rowCs = row ? getComputedStyle(row) : null
-      return {
-        contentClass: content.className,
-        minWidth: cs.minWidth,
-        radius: cs.borderRadius,
-        padding: cs.padding,
-        width: r.width,
-        right: r.right,
-        bottom: r.bottom,
-        trigTop: trig.top,
-        trigRight: trig.right,
-        searchRowPad: searchRowCs.padding,
-        searchRowClass,
-        searchRowBorderBottom: searchRowCs.borderBottomWidth,
-        searchH: search.getBoundingClientRect().height,
-        listMaxH: getComputedStyle(list).maxHeight,
-        groupTitle: groupTitle
-          ? {
-              text: groupTitle.textContent?.trim(),
-              fontSize: getComputedStyle(groupTitle).fontSize,
-              letterSpacing: getComputedStyle(groupTitle).letterSpacing,
-              transform: getComputedStyle(groupTitle).textTransform,
-              fontFamily: getComputedStyle(groupTitle).fontFamily,
-              color: getComputedStyle(groupTitle).color,
-            }
-          : null,
-        row: row
-          ? {
-              h: row.getBoundingClientRect().height,
-              fontSize: rowCs?.fontSize,
-              paddingTop: rowCs?.paddingTop,
-              paddingLeft: rowCs?.paddingLeft,
-              bg: rowCs?.backgroundColor,
-            }
-          : null,
-        activeTestId: document.activeElement?.getAttribute('data-testid'),
-      }
-    })
-    expect(popInfo.contentClass, '弹层 min-w 190/rounded-lg/p-1').toContain('min-w-[190px]')
-    expect(popInfo.contentClass).toContain('rounded-lg')
-    expect(popInfo.contentClass).toContain('p-1')
-    expect(popInfo.minWidth).toBe('190px')
-    expect(popInfo.radius).toBe('12px')
-    expect(popInfo.contentClass, '弹层 p-1 类').toContain('p-1')
-    expect(popInfo.width).toBeGreaterThanOrEqual(190)
-    expect(popInfo.bottom, '弹层向上开（side=top）').toBeLessThanOrEqual(popInfo.trigTop)
-    expect(Math.abs(popInfo.right - popInfo.trigRight), '弹层右锚（align=end）').toBeLessThanOrEqual(2)
-    expect(popInfo.searchRowBorderBottom, '搜索行 border-b hairline').toBe('1px')
-    expect(popInfo.searchRowClass, '搜索行 p-1 + border-b hairline 类').toContain('p-1')
-    expect(popInfo.searchRowClass).toContain('border-b')
-    expect(popInfo.searchRowClass).toContain('border-hairline')
-    expect(popInfo.activeTestId, '弹层打开焦点进入搜索框').toBe('model-picker-search')
-    expect(popInfo.listMaxH, '列表 max-h 280px').toBe('280px')
-    expect(popInfo.groupTitle?.text).toBe('faux')
-    expect(popInfo.groupTitle?.fontSize).toBe('10px')
-    expect(popInfo.groupTitle?.transform).toBe('uppercase')
-    expect(popInfo.groupTitle?.fontFamily.toLowerCase()).toContain('mono')
-    expect(popInfo.groupTitle?.color).toBe(C.neutralDim)
-    expect(parseFloat(popInfo.groupTitle?.letterSpacing ?? '0')).toBeCloseTo(0.8, 1)
-    expect(popInfo.row?.h, '模型行 min-h 28px').toBeGreaterThanOrEqual(28)
-    expect(popInfo.row?.fontSize).toBe('12px')
-    expect(popInfo.row?.paddingTop).toBe('5px')
-    // 选中行 = 行尾 Check 13px（无选中底色）
-    const selectedRow = page.locator('[data-testid^="model-picker-item-"]').filter({ hasText: 'Faux 1 (reasoning off)' }).first()
-    const checkInfo = await selectedRow.evaluate((el) => {
-      const svg = el.querySelector('svg')!
-      const cs = getComputedStyle(el)
-      return { checkW: svg.getBoundingClientRect().width, checkOpacity: getComputedStyle(svg).opacity, bg: cs.backgroundColor }
-    })
-    expect(checkInfo.checkW).toBeCloseTo(13, 1)
-    expect(checkInfo.checkOpacity).toBe('1')
-    expect(checkInfo.bg === 'rgba(0, 0, 0, 0)' || checkInfo.bg === 'transparent', '选中行无底色').toBe(true)
-    await expect(page.getByTestId('model-picker-default-tag')).toBeVisible()
-    // 点当前项仅关闭（不切换：不进入 switching 转圈，模型名不变）
-    const currentModelName = (await modelTrigger.innerText()).trim()
-    await page.evaluate(() => {
-      const btn = document.querySelector('[title="切换模型"]')!
-      const flag: Record<string, unknown> = window as unknown as Record<string, unknown>
-      flag['__t6SpinnerSeen'] = false
-      const observer = new MutationObserver(() => {
-        if (document.querySelector('[title="切换模型"] .animate-spin')) flag['__t6SpinnerSeen'] = true
-      })
-      observer.observe(btn, { subtree: true, childList: true, attributes: true })
-    })
-    await selectedRow.click()
-    await expect(page.getByTestId('model-picker-panel')).toHaveCount(0, { timeout: 5_000 })
-    await expect.poll(async () => (await page.getByTitle('切换模型').first().innerText()).trim(), { timeout: 5_000 }).toBe(currentModelName)
-    expect(await page.evaluate(() => (window as unknown as Record<string, unknown>)['__t6SpinnerSeen'] === true), '点当前项仅关闭，不应触发 switching').toBe(false)
-
-    // Esc 关闭 + 焦点回触发器
-    await modelTrigger.click()
-    await expect(page.getByTestId('model-picker-panel')).toBeVisible({ timeout: 5_000 })
-    await page.keyboard.press('Escape')
-    await expect(page.getByTestId('model-picker-panel')).toHaveCount(0, { timeout: 5_000 })
-    expect(await page.evaluate(() => document.activeElement?.getAttribute('title'))).toBe('切换模型')
-    // 点外部关闭
-    await modelTrigger.click()
-    await expect(page.getByTestId('model-picker-panel')).toBeVisible({ timeout: 5_000 })
-    await page.getByTestId('panel-session-label').click()
-    await expect(page.getByTestId('model-picker-panel')).toHaveCount(0, { timeout: 5_000 })
-    // 键盘导航（G16）：Home/End 跳首尾行、ArrowDown/ArrowUp 逐行移动高亮（data-active）
-    await modelTrigger.click()
-    await expect(page.getByTestId('model-picker-panel')).toBeVisible({ timeout: 5_000 })
-    const pickerItemIds = await page.locator('[data-testid^="model-picker-item-"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid') ?? ''))
-    expect(pickerItemIds.length).toBeGreaterThan(1)
-    await page.keyboard.press('End')
-    await expect(page.locator('[data-testid^="model-picker-item-"][data-active="true"]')).toHaveCount(1)
-    await expect(page.locator('[data-testid^="model-picker-item-"][data-active="true"]')).toHaveAttribute('data-testid', pickerItemIds[pickerItemIds.length - 1]!)
-    await page.keyboard.press('Home')
-    await expect(page.locator('[data-testid^="model-picker-item-"][data-active="true"]')).toHaveAttribute('data-testid', pickerItemIds[0]!)
-    await page.keyboard.press('ArrowDown')
-    await expect(page.locator('[data-testid^="model-picker-item-"][data-active="true"]')).toHaveAttribute('data-testid', pickerItemIds[1]!)
-    await page.keyboard.press('ArrowUp')
-    await expect(page.locator('[data-testid^="model-picker-item-"][data-active="true"]')).toHaveAttribute('data-testid', pickerItemIds[0]!)
-    await page.keyboard.press('Escape')
-    await expect(page.getByTestId('model-picker-panel')).toHaveCount(0, { timeout: 5_000 })
-    // 搜索无结果空态 + 键盘（Enter 选第一项并关闭）
-    await modelTrigger.click()
-    await expect(page.getByTestId('model-picker-panel')).toBeVisible({ timeout: 5_000 })
-    await page.getByTestId('model-picker-search').fill('zzz-no-such-model')
-    await expect(page.getByTestId('model-picker-empty')).toHaveText('无匹配模型')
-    await page.getByTestId('model-picker-search').fill('Faux 1 B')
-    await expect(page.locator('[data-testid^="model-picker-item-"]').filter({ hasText: 'Faux 1 B' })).toHaveCount(1)
-    await page.keyboard.press('ArrowDown')
-    await page.keyboard.press('Enter')
-    await expect(page.getByTestId('model-picker-panel'), '搜索框内 Enter 选第一项并关闭').toHaveCount(0, { timeout: 3_000 })
-    // 点击切换模型（faux-1-b）→ 模型名与徽标同步
-    await modelTrigger.click()
-    await expect(page.getByTestId('model-picker-panel')).toBeVisible({ timeout: 5_000 })
-    const itemB = page.locator('[data-testid^="model-picker-item-"]').filter({ hasText: 'Faux 1 B' }).first()
-    await itemB.click()
-    await expect(page.getByTestId('model-picker-panel')).toHaveCount(0, { timeout: 5_000 })
-    await expect.poll(async () => (await page.getByTitle('切换模型').first().innerText()).trim(), { timeout: 10_000 }).toContain('Faux 1 B')
-    // 切回默认模型
-    await modelTrigger.click()
-    await expect(page.getByTestId('model-picker-panel')).toBeVisible({ timeout: 5_000 })
-    await page.locator('[data-testid^="model-picker-item-"]').filter({ hasText: 'Faux 1 (reasoning off)' }).first().click()
-    await expect.poll(async () => (await page.getByTitle('切换模型').first().innerText()).trim(), { timeout: 10_000 }).toBe(currentModelName)
-
+    await verifyModelPickerSpec(page)
     // ── 三处 composer 统一：主窗口/旁路共用同一 Composer + 真实 ModelSelectPopover（子代理入口缺失见 T4）──
-    await page.getByTestId('composer-btw-button').click()
-    await ensureDrawerOpen(page)
-    await page.getByTestId('btw-empty-new').click()
-    const btwComposer = page.getByTestId('btw-composer')
-    await expect(btwComposer).toBeVisible({ timeout: 15_000 })
-    await expect(btwComposer.locator('[data-testid="composer-box"]')).toBeVisible()
-    await expect(btwComposer.locator('[data-testid="composer-btw-button"]')).toHaveCount(0)
-    const btwModelTrigger = btwComposer.locator('[title="切换模型"], [data-testid="composer-model-thinking-aggregate"]').first()
-    await expect(btwModelTrigger).toBeVisible({ timeout: 10_000 })
-    await btwModelTrigger.click()
-    await expect(page.getByTestId('model-picker-panel')).toBeVisible({ timeout: 5_000 })
-    await page.keyboard.press('Escape')
-    await expect(page.getByTestId('model-picker-panel')).toHaveCount(0, { timeout: 5_000 })
-    // 抽屉输入无框（input focus-visible 无 outline/box-shadow）
-    const btwInput = btwComposer.locator('[contenteditable="true"]').first()
-    await btwInput.click()
-    const inputFocus = await btwInput.evaluate((el) => {
-      const cs = getComputedStyle(el)
-      return { outline: cs.outlineStyle, shadow: cs.boxShadow }
-    })
-    expect(inputFocus.outline === 'none' || inputFocus.shadow === 'none', '抽屉输入聚焦无框').toBe(true)
-    // 旁路 composer 无 subagent/workflow 入口迹象（-）
-    expect(await btwComposer.locator('[data-testid="composer-btw-button"]').count()).toBe(0)
-    // toast 三语调呈现（info 实测：中性边框 + 正文色）
-    const toastMessage = page.locator('[data-testid^="toast-message-"]').first()
-    await expect(toastMessage).toBeVisible({ timeout: 5_000 })
-    const toastInfo = await toastMessage.evaluate((el) => {
-      const cs = getComputedStyle(el)
-      const card = el.parentElement?.parentElement
-      return { color: cs.color, cardClass: card?.className ?? '' }
-    })
-    expect(toastInfo.color).toBe(C.neutralFg)
-    expect(toastInfo.cardClass).toContain('border-border')
-
+    await verifyBtwComposerUniformity(page)
     // ── ④ G17/F32 减少动效双通道 + focus-visible inset 1px --border-strong ──
-    const slotAnim = async (): Promise<{ anim: string; transition: string }> => {
-      return page.evaluate(() => {
-        const slot = document.querySelector('[data-testid="drawer-panel-slot"]') as HTMLElement
-        const header = document.querySelector('[data-testid="drawer-panel"] > div') as HTMLElement
-        const scs = slot ? getComputedStyle(slot) : null
-        const hcs = header ? getComputedStyle(header) : null
-        return { anim: scs?.animationDuration ?? '', transition: hcs?.transitionDuration ?? '' }
-      })
-    }
-    // 触发面板方向滑入动画类（切 tab）
-    await page.getByTestId('drawer-tab-git').click()
-    await page.getByTestId('drawer-tab-files').click()
-    const toMs = (v: string): number => (v.endsWith('ms') ? parseFloat(v) : parseFloat(v) * 1000)
-    const normalMotion = await slotAnim()
-    await page.emulateMedia({ reducedMotion: 'reduce' })
-    await page.getByTestId('drawer-tab-btw').click()
-    await page.getByTestId('drawer-tab-files').click()
-    const reducedMedia = await slotAnim()
-    expect(toMs(reducedMedia.anim), `OS reduce 通道动画压至 0.001ms 级（got ${reducedMedia.anim}）`).toBeLessThan(0.02)
-    await page.emulateMedia({ reducedMotion: 'no-preference' })
-    await page.evaluate(() => document.documentElement.setAttribute('data-reduce-motion', 'on'))
-    await page.getByTestId('drawer-tab-btw').click()
-    await page.getByTestId('drawer-tab-files').click()
-    const reducedAttr = await slotAnim()
-    expect(toMs(reducedAttr.anim), `应用开关通道动画压至 0.001ms 级（got ${reducedAttr.anim}）`).toBeLessThan(0.02)
-    await page.evaluate(() => document.documentElement.removeAttribute('data-reduce-motion'))
-    expect(normalMotion.anim).not.toBe(reducedAttr.anim)
-    // button focus-visible inset 1px --border-strong + outline-none
-    await page.getByTestId('drawer-tab-files').focus()
-    await page.keyboard.press('ArrowLeft')
-    await page.keyboard.press('ArrowRight')
-    const focusRing = await page.evaluate(() => {
-      const el = document.activeElement as HTMLElement
-      const cs = getComputedStyle(el)
-      return { testid: el.getAttribute('data-testid'), shadow: cs.boxShadow, outline: cs.outlineStyle, outlineColor: cs.outlineColor }
-    })
-    expect(focusRing.testid, '键盘焦点落在 tab').toBe('drawer-tab-files')
-    expect(focusRing.shadow, 'button focus-visible inset 1px --border-strong').toContain('inset')
-    expect(focusRing.shadow).toContain('rgba(255, 255, 255, 0.13)')
-    expect(
-      focusRing.outline === 'none' || focusRing.outlineColor === 'rgba(0, 0, 0, 0)',
-      `outline-none（Tailwind outline-none = 2px solid transparent；got ${focusRing.outline} / ${focusRing.outlineColor}）`,
-    ).toBe(true)
-
+    await verifyReducedMotionChannels(page)
     // ── ⑥ F36 回归：工具调用 Markdown 切换 + Trace 主窗口列表 ──
-    await ensureDrawerClosed(page)
-    await page.getByTestId('trace-view-toggle-chat').click()
-    await expect(page.getByTestId('message-stream')).toBeVisible({ timeout: 10_000 })
-    await expandTurnAggregate(page, '1')
-    const aggRows = page.getByTestId('agg-tool-row')
-    await expect(aggRows.first()).toBeVisible({ timeout: 10_000 })
-    await aggRows.nth(0).click()
-    await expect(page.getByTestId('drawer-tab-toolCall')).toHaveAttribute('aria-selected', 'true', { timeout: 5_000 })
-    await expect(page.getByTestId('tool-call-detail')).toBeVisible({ timeout: 10_000 })
-    await expect(page.getByTestId('tool-call-detail-meta')).toContainText('read')
-    await expect(page.getByTestId('tool-call-detail-md-toggle')).toBeVisible({ timeout: 10_000 })
-    await expect(page.getByTestId('tool-call-detail-markdown')).toContainText('F36 标题')
-    await page.getByTestId('tool-call-detail-md-source').click()
-    await expect(page.getByTestId('tool-call-detail-code')).toContainText('# F36 标题')
-    await page.getByTestId('tool-call-detail-md-rendered').click()
-    await expect(page.getByTestId('tool-call-detail-markdown')).toContainText('F36 markdown 正文')
-    // Trace 主窗口列表回归（鼠标移开 toast 悬停区让其自动消失，避免遮挡顶栏右侧切换钮）
-    await ensureDrawerClosed(page)
-    await page.mouse.move(400, 400)
-    await expect.poll(() => page.locator('[data-testid^="toast-message-"]').count(), { timeout: 8_000 }).toBe(0)
-    await page.getByTestId('trace-view-toggle-trace').click()
-    await expect(page.getByTestId('trace-list')).toBeVisible({ timeout: 10_000 })
-    await expect.poll(() => page.locator('[data-testid^="trace-row-"]').count(), { timeout: 10_000 }).toBeGreaterThan(2)
-
+    await verifyF36Regression(page)
     // ── ⑦ 子代理 composer 三处统一：真实入口（对话流 subagent 块）→ SubagentTab → 同一 Composer / 模型弹层 ──
-    await page.getByTestId('trace-view-toggle-chat').click()
-    await expect(page.getByTestId('message-stream')).toBeVisible({ timeout: 10_000 })
-    // 主 pi 进程已加载统一队列（内存）；子代理 pi 子进程新起时读到按模型选队脚本 → 干净单步回复
-    // （不带主首轮工具步骤，避免子进程再次执行后台 sleep 占用清理）。
-    fs.writeFileSync(
-      path.join(dataDir, 'agent', 'faux-responses.json'),
-      JSON.stringify({ 'faux/faux-1-b': [{ text: 't6 sub reply' }] }),
-    )
-    await sendMessage(port, sessionId, listen.events, 't6 dispatch subagent', 't6-sub')
-    await expandTurnAggregate(page, '2')
-    const t6SubBlocks = page.getByTestId('subagent-block')
-    await expect(t6SubBlocks).toHaveCount(1, { timeout: 10_000 })
-    await t6SubBlocks.first().click()
-    await ensureDrawerOpen(page)
-    await expect(page.getByTestId('drawer-tab-subagent')).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 })
-    const t6SubBand = page.getByTestId('drawer-subagent-composer-band')
-    await expect(t6SubBand).toBeVisible({ timeout: 10_000 })
-    await expect.poll(async () => page.getByTestId('drawer-subagent-tab').getByTestId('message-stream').innerText(), { timeout: 15_000 }).toContain('t6 sub reply')
-    // 同一 Composer 单源（composer-box / composer-bar 密度槽位）；子代理无 btw 锚点，+ / 发送保留
-    await expect(t6SubBand.getByTestId('composer-box')).toBeVisible()
-    const t6SubBar = await t6SubBand.getByTestId('composer-bar').evaluate((el) => ({
-      fit: el.getAttribute('data-fit'),
-      left: el.getAttribute('data-slot-left-cluster'),
-      metrics: el.getAttribute('data-slot-metrics'),
-      mt: el.getAttribute('data-slot-model-thinking'),
-      flexWrap: getComputedStyle(el).flexWrap,
-    }))
-    expect(t6SubBar.fit).not.toBeNull()
-    expect(t6SubBar.flexWrap, '子代理底栏 flex-nowrap').toBe('nowrap')
-    expect(['expanded', 'aggregated', 'absent']).toContain(t6SubBar.mt)
-    expect(await t6SubBand.locator('[data-testid="composer-btw-button"]').count()).toBe(0)
-    expect(await t6SubBand.locator('[data-testid="composer-tray"]').count()).toBe(0)
-    await expect(t6SubBand.getByTestId('composer-send-btn')).toBeVisible()
-    // 子代理模型触发器 = 同一 PopoverTriggerButton 规格 + 同一 ModelPickerPanel 弹层
-    const t6SubTrigger = page.getByTestId('subagent-model-trigger')
-    await expect(t6SubTrigger).toBeVisible()
-    // 与主 composer 同一密度回路：展开态 = 文本 trigger 28px，聚合态 = 单图标 trigger 30×30
-    await expect(page.getByTestId('drawer-subagent-composer-band').getByTestId('composer-bar')).toHaveAttribute('data-slot-model-thinking', /expanded|aggregated/)
-    const t6SubTriggerInfo = await t6SubTrigger.evaluate((el) => {
-      const cs = getComputedStyle(el)
-      const bar = el.closest('[data-testid="composer-bar"]')
-      return {
-        w: el.getBoundingClientRect().width,
-        h: el.getBoundingClientRect().height,
-        radius: cs.borderRadius,
-        weight: cs.fontWeight,
-        cls: el.className,
-        mt: bar?.getAttribute('data-slot-model-thinking') ?? null,
-      }
-    })
-    if (t6SubTriggerInfo.mt === 'aggregated') {
-      expect(t6SubTriggerInfo.w, '聚合态模型 trigger 30×30').toBeCloseTo(30, 1)
-      expect(t6SubTriggerInfo.h, '聚合态模型 trigger 30×30').toBeCloseTo(30, 1)
-    } else {
-      expect(t6SubTriggerInfo.h, '子代理模型触发器高 28px').toBeCloseTo(28, 1)
-      expect(t6SubTriggerInfo.radius).toBe('4px')
-      expect(t6SubTriggerInfo.weight, '模型触发器字重 600').toBe('600')
-      expect(t6SubTriggerInfo.cls).toContain('px-2')
-    }
-    await t6SubTrigger.click()
-    await expect(page.getByTestId('model-picker-panel')).toBeVisible({ timeout: 5_000 })
-    const t6SubPopInfo = await page.getByTestId('model-picker-panel').evaluate((panel) => {
-      const content = panel.parentElement as HTMLElement
-      const cs = getComputedStyle(content)
-      const search = panel.querySelector('[data-testid="model-picker-search"]') as HTMLElement
-      const list = panel.querySelector('[data-testid="model-picker-list"]') as HTMLElement
-      const row = panel.querySelector('[data-testid^="model-picker-item-"]') as HTMLElement
-      return {
-        contentClass: content.className,
-        minWidth: cs.minWidth,
-        radius: cs.borderRadius,
-        padding: cs.padding,
-        listMaxH: getComputedStyle(list).maxHeight,
-        activeTestId: document.activeElement?.getAttribute('data-testid'),
-        searchClass: search.className,
-        rowH: row ? row.getBoundingClientRect().height : 0,
-      }
-    })
-    expect(t6SubPopInfo.contentClass, '子代理弹层 p-1/rounded-lg/min-w 类').toContain('p-1')
-    expect(t6SubPopInfo.contentClass).toContain('rounded-lg')
-    expect(t6SubPopInfo.minWidth, '子代理弹层 min-w 190px').toBe('190px')
-    expect(t6SubPopInfo.radius).toBe('12px')
-    expect(t6SubPopInfo.listMaxH).toBe('280px')
-    expect(t6SubPopInfo.activeTestId, '子代理弹层搜索框聚焦').toBe('model-picker-search')
-    expect(t6SubPopInfo.searchClass).toContain('h-7')
-    expect(t6SubPopInfo.rowH, '子代理弹层行 min-h 28px').toBeGreaterThanOrEqual(28)
-    await page.keyboard.press('Escape')
-    await expect(page.getByTestId('model-picker-panel')).toHaveCount(0, { timeout: 5_000 })
-
+    await verifySubagentComposerUniformity(page, port, sessionId, listen!, dataDir)
   } finally {
     // 清理后台任务（避免测试遗留 sleep 进程）
-    try {
-      for (const sid of [...new Set([...(listen ? [] : []), sessionIdForCleanup])]) {
-        if (!sid) continue
-        const reply = await wsRoundTrip(port, { type: 'backgroundTask.list', id: 't6-cleanup', payload: { sessionId: sid } }, 't6-cleanup', 5_000)
-        const tasks = (reply.payload?.tasks as Array<Record<string, unknown>> | undefined) ?? []
-        for (const t of tasks) {
-          if (t.state === 'running') {
-            await wsRoundTrip(port, { type: 'backgroundTask.kill', id: `t6-kill-${String(t.taskId)}`, payload: { sessionId: sid, taskId: String(t.taskId) } }, `t6-kill-${String(t.taskId)}`, 5_000).catch(() => undefined)
-          }
-        }
-      }
-    } catch {
-      // best-effort cleanup
-    }
+    await killRunningBackgroundTasks(port, sessionIdForCleanup, 't6')
     listen?.ws.close()
     await cleanup()
     rmrf(cwd)

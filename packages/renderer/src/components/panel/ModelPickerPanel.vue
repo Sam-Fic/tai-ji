@@ -174,32 +174,49 @@ function onKeydown(event: KeyboardEvent): void {
   const currentIndex = activeKey.value === null ? -1 : list.findIndex((row) => row.key === activeKey.value)
   if (event.key === 'ArrowDown') {
     event.preventDefault()
-    const nextIndex = currentIndex < 0 ? 0 : Math.min(currentIndex + 1, list.length - 1)
-    activeKey.value = list[nextIndex]?.key ?? null
+    stepActive(list, currentIndex, +1)
     return
   }
   if (event.key === 'ArrowUp') {
     event.preventDefault()
-    const nextIndex = currentIndex < 0 ? list.length - 1 : Math.max(currentIndex - 1, 0)
-    activeKey.value = list[nextIndex]?.key ?? null
+    stepActive(list, currentIndex, -1)
     return
   }
   if (event.key === 'Home') {
     event.preventDefault()
-    activeKey.value = list[0]?.key ?? null
+    edgeActive(list, 'first')
     return
   }
   if (event.key === 'End') {
     event.preventDefault()
-    activeKey.value = list[list.length - 1]?.key ?? null
+    edgeActive(list, 'last')
     return
   }
   if (event.key === 'Enter') {
-    const target = currentIndex >= 0 ? list[currentIndex] : list[0]
-    if (!target) return
-    event.preventDefault()
-    onPick(target.model, target.group)
+    confirmActive(list, currentIndex, event)
   }
+}
+
+/** 逐行移动高亮（ArrowDown/Up）：未激活时向下落到首行 / 向上落到末行，越界钳位。 */
+function stepActive(list: FlatModelRow[], currentIndex: number, delta: -1 | 1): void {
+  const nextIndex = currentIndex < 0
+    ? (delta === 1 ? 0 : list.length - 1)
+    : Math.min(Math.max(currentIndex + delta, 0), list.length - 1)
+  activeKey.value = list[nextIndex]?.key ?? null
+}
+
+/** 跳首尾行（Home/End）。 */
+function edgeActive(list: FlatModelRow[], edge: 'first' | 'last'): void {
+  const row = edge === 'first' ? list[0] : list[list.length - 1]
+  activeKey.value = row?.key ?? null
+}
+
+/** Enter 确认：未激活时确认首行（无目标行时不消费事件，与拆分前语义一致）。 */
+function confirmActive(list: FlatModelRow[], currentIndex: number, event: KeyboardEvent): void {
+  const target = currentIndex >= 0 ? list[currentIndex] : list[0]
+  if (!target) return
+  event.preventDefault()
+  onPick(target.model, target.group)
 }
 
 /** 行选中判定：传了 modelValueProviderId 时 id + 组归属双匹配（同 short-id 多

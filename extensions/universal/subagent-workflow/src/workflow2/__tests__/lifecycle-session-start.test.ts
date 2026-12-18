@@ -1,6 +1,10 @@
 /**
  * workflow2 生命周期：session_start 的 runs 目录可用性判定（card-05-A4）。
  *
+ * 来源节：lifecycle-notify-reconcile（原文件并入本文件）——终局通知对账补投链
+ * （受理成功才入去重窗；端口缺席边沿不标记、绑定后补投、切回边沿驱动补投），
+ * 独立 NR_SID 分区，reset 钩子随节内。
+ *
  * 断言面 = 对外可观察行为：目录不可读时引擎健康标志为 false、用户收到 error 回执，
  * 且随后的 startRun 以设计内错误码 data_dir_unhealthy fail-fast（不再是半路的裸
  * EACCES）；目录不存在（首启）与目录可读都保持健康。
@@ -16,7 +20,14 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { assembleWorkflow2, bindWorkflow2Factory, getWorkflow2Assembly, requireRootSessionId } from "../engine-assembly.ts";
+import { _resetWorkflow2AssemblyForTest, assembleWorkflow2, bindWorkflow2Factory, getWorkflow2Assembly, requireRootSessionId } from "../engine-assembly.ts";
+import {
+	bindDeliveryPort,
+	dispatchResumeReconcile,
+	_resetDeliveryPortForTest,
+	_resetResumeReconcileForTest,
+} from "@zhushanwen/pi-delivery-port";
+import type { DeliveryPortHost } from "@zhushanwen/pi-delivery-port";
 import { setupWorkflow2Lifecycle } from "../lifecycle.ts";
 
 /** 合法 pi session id 形态（resolvePiWorkflowRunsDir 过 isPiSessionId 同域校验）。 */
@@ -339,3 +350,159 @@ describe("agent_settled 通知对账（终局 run 的 wf-done 幂等补投）", 
 		redeliver.mockRestore();
 	});
 });
+
+// ══════════ 来源节：lifecycle-notify-reconcile（终局通知对账补投链；原文件并入本文件）══════════
+// 受理成功才入进程内去重窗：端口缺席边沿不标记、绑定后补投、切回边沿（subscribeResumeReconcile 派发）驱动补投。
+// sid 独立（NR_SID）分区；delivery-port 进程级槽在节内钩子显式清空，保证「端口缺席」边沿事实成立。
+
+describe("workflow2 终局通知对账（受理成功才入进程内去重窗）", () => {
+	/** 对账分区独立 sid（合法 pi session id 形态，isPiSessionId 同域校验；与各节 ROOT_SESSION_ID 分区互不渗透）。 */
+	const NR_SID = "02b37aa8-8ddb-88d2-c2a9-9eda4e214278";
+	let nrRunId = "";
+
+	const nrSessionDir = join(dataDir, "ext-sessions", NR_SID);
+	const nrRunsDir = join(nrSessionDir, "workflow", "runs");
+
+	type AgentSettledHandler = () => Promise<void>;
+
+
+	/** 最小 fake delivery-port host（受理即出站；sendMessage 捕获作断言面）。 */
+	function nrCreatePortHost(): DeliveryPortHost & { sendMessage: ReturnType<typeof vi.fn>; appendEntry: ReturnType<typeof vi.fn> } {
+		return {
+			appendEntry: vi.fn(),
+			readSessionEntries: () => [],
+			isIdle: () => true,
+			sendMessage: vi.fn(),
+			onMessageEnd: vi.fn(() => () => {}),
+			onAgentSettled: vi.fn(() => () => {}),
+			onSessionBeforeCompact: vi.fn(() => () => {}),
+			onSessionCompact: vi.fn(() => () => {}),
+			onSessionCompactFailed: vi.fn(() => () => {}),
+			logger: { warn: vi.fn(), debug: vi.fn() },
+		};
+	}
+
+	/** 装配引擎 + 生命周期 handler（assembleSession 走 no-op seam，不起真实 Service 扫描）。 */
+	function nrSetupHarness() {
+		const handlers = new Map<string, ((...args: never[]) => unknown)[]>();
+		const pi = {
+			on: (event: string, handler: (...args: never[]) => unknown) => {
+				handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+			},
+			appendEntry: () => {},
+			registerTool: () => {},
+			registerCommand: () => {},
+			registerMessageRenderer: () => {},
+			events: { emit: () => {}, on: () => {} },
+		} as unknown as ExtensionAPI;
+
+		const engine = assembleWorkflow2(pi);
+		bindWorkflow2Factory(pi, engine);
+		engine.markHealthy();
+		setupWorkflow2Lifecycle(pi, {
+			assembleSession: async () => {},
+		});
+
+		const sessionHandlers = (handlers.get("session_start") ?? []) as SessionStartHandler[];
+		const settledHandlers = (handlers.get("agent_settled") ?? []) as AgentSettledHandler[];
+		if (sessionHandlers.length === 0 || settledHandlers.length === 0) throw new Error("lifecycle handlers not registered");
+
+		const ctx = {
+			cwd: dataDir,
+			mode: "tui",
+			sessionManager: { getSessionId: () => NR_SID },
+			ui: { notify: vi.fn() },
+		} as unknown as ExtensionContext;
+
+		return {
+			engine,
+			// 派发全部 handler（pi 语义；装配面多 handler 并存——canonical injector 也注册 session_start）
+			sessionStart: async (reason = "startup") => {
+				for (const handler of sessionHandlers) await handler({ type: "session_start", reason }, ctx);
+			},
+			agentSettled: async () => {
+				for (const handler of settledHandlers) await handler();
+			},
+		};
+	}
+
+	/** 直写一条 terminal run journal（对账候选；每用例独立 nrRunId——去重窗跨用例持久）。 */
+	function nrSeedTerminalRun(): string {
+		nrRunId = `wf2-1700000000000-${Math.random().toString(16).slice(2, 14).padEnd(12, "0")}`;
+		mkdirSync(nrRunsDir, { recursive: true });
+		const lines = [
+			{ v: 1, seq: 1, ts: 1700000000000, type: "run.created", runId: nrRunId, rootSessionId: NR_SID, workflowName: "demo", displayScriptPath: "/tmp/demo.js", scriptSource: "log(1);", args: {} },
+			{ v: 1, seq: 2, ts: 1700000000001, type: "run.settled", outcome: "done" },
+		];
+		writeFileSync(join(nrRunsDir, `${nrRunId}.jsonl`), lines.map((l) => JSON.stringify(l)).join("\n") + "\n", "utf8");
+		return nrRunId;
+	}
+
+	beforeEach(() => {
+		if (dataDir === "") throw new Error("test-guard global-setup must pin TAIJI_AGENT_DATA_DIR before this file runs");
+		// 进程级槽（globalThis）跨测试文件存活：先前文件绑定的 delivery-port 会让「端口缺席」
+		// 边沿失效——本文件测试前显式清空，保证边沿①的端口缺席事实成立。
+		_resetDeliveryPortForTest();
+		_resetResumeReconcileForTest();
+		rmSync(nrSessionDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+	});
+
+	afterEach(() => {
+		_resetDeliveryPortForTest();
+		_resetResumeReconcileForTest();
+		rmSync(nrSessionDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+	});
+
+		it("投递失败不标记已通知：端口缺席的首条 session_start 不投，绑定端口后的下一边沿补投成功", async () => {
+			const seededRunId = nrSeedTerminalRun();
+			const { sessionStart, agentSettled } = nrSetupHarness();
+
+			// 边沿①：delivery-port 未绑定 → redeliverSettlement 受理失败，不得入去重窗
+			await sessionStart("startup");
+			const wfDoneId = `wf-done:${seededRunId}`;
+
+			// 边沿②：端口绑定 → 同一 run 幂等键补投成功（修复前：边沿①已标记，本边沿跳过）
+			const host = nrCreatePortHost();
+			bindDeliveryPort(host);
+			await agentSettled();
+			expect(host.sendMessage).toHaveBeenCalledTimes(1);
+			const sent = host.sendMessage.mock.calls[0]?.[0] as { customType: string; details?: { notifyId?: string } };
+			expect(sent?.details?.notifyId).toBe(wfDoneId);
+		});
+
+		it("受理成功后重复对账不重投（notifyId 判重）", async () => {
+			nrSeedTerminalRun();
+			const host = nrCreatePortHost();
+			bindDeliveryPort(host);
+			const { sessionStart, agentSettled } = nrSetupHarness();
+
+			await sessionStart("startup");
+			await agentSettled();
+			await agentSettled();
+			// 首次 session_start 补投 1 条；后续边沿去重窗命中跳过，delivery-port 判重兜底
+			expect(host.sendMessage).toHaveBeenCalledTimes(1);
+		});
+
+		it("切回边沿（subscribeResumeReconcile 派发）驱动补投", async () => {
+			const seededRunId = nrSeedTerminalRun();
+			const { sessionStart } = nrSetupHarness();
+
+			// 先以端口缺席跑一条 session_start（绑定 rootSessionId；受理失败不入去重窗）
+			await sessionStart("startup");
+			const host = nrCreatePortHost();
+			bindDeliveryPort(host);
+
+			// base-tool-enhance 的 __taiji_bg_reconcile__ 同款派发通道（进程级槽）：切走切回
+			// 不重发 session_start 的场景由本边沿承接
+			dispatchResumeReconcile({
+				sessionManager: {
+					getEntries: () => [],
+					getSessionFile: () => undefined,
+					getSessionId: () => NR_SID,
+				},
+			});
+			expect(host.sendMessage).toHaveBeenCalledTimes(1);
+			const sent = host.sendMessage.mock.calls[0]?.[0] as { details?: { notifyId?: string } };
+			expect(sent?.details?.notifyId).toBe(`wf-done:${seededRunId}`);
+		});
+})

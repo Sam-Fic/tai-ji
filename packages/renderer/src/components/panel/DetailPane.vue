@@ -474,29 +474,41 @@ function onContentMouseup(): void {
     selectionRange.value = null
     return
   }
-  if (props.state.viewMode === 'diff') {
-    const rangeFromLine = findDataLineFromNode(range.startContainer)
-    const rangeToLine = findDataLineFromNode(range.endContainer)
-    if (rangeFromLine === null || rangeToLine === null) {
-      selectionRange.value = null
-      return
-    }
-    selectionRange.value = {
-      lineStart: Math.min(rangeFromLine, rangeToLine),
-      lineEnd: Math.max(rangeFromLine, rangeToLine),
-    }
-    return
+  selectionRange.value = props.state.viewMode === 'diff'
+    ? selectionRangeFromDiffLines(range)
+    : selectionRangeFromCodeLines(range, selectedText)
+}
+
+/** 选区行范围形（FR-4 bubble 载荷）。 */
+interface SelectionLineRange {
+  lineStart: number
+  lineEnd: number
+}
+
+/** diff 模式：从选区起止行元素读 data-line（newNo）精确反推；任一端取不到 → null。 */
+function selectionRangeFromDiffLines(range: Range): SelectionLineRange | null {
+  const rangeFromLine = findDataLineFromNode(range.startContainer)
+  const rangeToLine = findDataLineFromNode(range.endContainer)
+  if (rangeFromLine === null || rangeToLine === null) {
+    return null
   }
+  return {
+    lineStart: Math.min(rangeFromLine, rangeToLine),
+    lineEnd: Math.max(rangeFromLine, rangeToLine),
+  }
+}
+
+/** preview/code 模式：优先 DOM 行节点精确反推；DOM 取不到时退化为文本匹配
+ *  （首尾行同时比对缩小重复行歧义；markdown 用剥离 frontmatter 后的正文行）。 */
+function selectionRangeFromCodeLines(range: Range, selectedText: string): SelectionLineRange | null {
   const fromLine = findCodeLineIndex(range.startContainer)
   const toLine = findCodeLineIndex(range.endContainer)
   if (fromLine !== null && toLine !== null) {
-    selectionRange.value = {
+    return {
       lineStart: Math.min(fromLine, toLine),
       lineEnd: Math.max(fromLine, toLine),
     }
-    return
   }
-  // 文本回退：首尾行同时比对缩小重复行歧义；markdown 用剥离 frontmatter 后的正文行
   const sourceText = markdownDoc.value ? markdownDoc.value.body : props.state.content
   const lines = sourceText.split('\n')
   const selLines = selectedText.split('\n')
@@ -505,10 +517,9 @@ function onContentMouseup(): void {
   const lineCount = selLines.length
   const idx = findUniqueLineIndex(lines, firstLine, lastLine, lineCount)
   if (idx < 0) {
-    selectionRange.value = null
-    return
+    return null
   }
-  selectionRange.value = { lineStart: idx + 1, lineEnd: idx + lineCount }
+  return { lineStart: idx + 1, lineEnd: idx + lineCount }
 }
 
 /** 从 DOM 节点向上找最近的 [data-line] 行元素，返回其行号（newNo） */
