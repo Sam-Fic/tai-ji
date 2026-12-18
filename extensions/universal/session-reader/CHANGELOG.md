@@ -1,5 +1,11 @@
 # @zhushanwen/pi-session-reader
 
+## 0.16.1
+
+### Patch Changes
+
+- d4d02f9b5: chore: refresh dependency range (triggered by @zhushanwen/subagent-core@4.0.0 → @zhushanwen/subagent-core@4.0.1)
+
 ## 0.16.0
 
 ### Minor Changes

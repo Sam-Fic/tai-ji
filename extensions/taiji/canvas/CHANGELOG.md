@@ -1,5 +1,11 @@
 # @zhushanwen/pi-canvas
 
+## 0.5.2
+
+### Patch Changes
+
+- d4d02f9b5: chore: refresh dependency range (triggered by @zhushanwen/subagent-core@4.0.0 → @zhushanwen/subagent-core@4.0.1)
+
 ## 0.5.1
 
 ### Patch Changes
