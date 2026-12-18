@@ -392,7 +392,9 @@ export function runEventJournalDirOf(journalDir?: string): string | undefined {
  *
  *  [D1 拆边 Class C] execution 侧读面（`service/workflow-dispatch` 的成员复用绑定
  *  装配）直连本模块——这是本类搬迁消掉的那条 execution → orchestration 值边。 */
-export async function scanRunEvents(runId: string, journalDir?: string): Promise<readonly WorkflowRunEvent[]> {
+/** 模块内私有读面：唯一消费 = 下方 scanRunJournal 家族分流，无包外 import。
+ *  读失败语义 = journal.scan 上抛（ENOENT = 合法空流，不抛）。 */
+async function scanRunEvents(runId: string, journalDir?: string): Promise<readonly WorkflowRunEvent[]> {
   const { journal } = resolveRunEventJournal(journalDir);
   return journal.scan(runId);
 }
@@ -433,39 +435,64 @@ export function workflow2JournalPathFor(runId: string, runsDir?: string): string
 }
 
 /**
- * wf2 run journal 保守读（非 wf2 runId 恒空）：定失文件返回空（静默）；路径不可解/
- * 读失败（损坏/断档/IO）→ warn-once 后返回空数组，不向派发主链抛错。读取沿用
- * journal-store 严格读（撕裂尾自愈、中段损坏/断档硬拒）。
+ * wf2 run journal 读结果：readOk 判别「合法空」与「读失败」——readOk=true 时 events
+ * 为真实读取产物（文件缺失 / 非 wf2 runId / 锚未绑定 = 合法空流）；readOk=false =
+ * 读失败（损坏/断档/IO，events 恒空）。负缓存类决策必须只对 readOk=true 的空流
+ * 登记，读失败不得与真空流同判（同判会把该 run 的后续重建查询永久短路）。
  */
-export function readWorkflow2RunEvents(
-  runId: string,
-  runsDir?: string,
-): readonly Workflow2RunEvent[] {
-  if (!isWorkflowRunId(runId)) return [];
+type Workflow2RunEventsRead =
+  | { readOk: true; events: readonly Workflow2RunEvent[] }
+  | { readOk: false; events: readonly Workflow2RunEvent[] };
+
+/**
+ * wf2 run journal 保守读（非 wf2 runId 恒空）：路径不可解/读失败（损坏/断档/IO）
+ * → warn-once 留痕，不向派发主链抛错；读失败经 readOk=false 显式暴露给负缓存决策
+ * 方（scanRunJournal 对外仍只回事件流，保守读语义不变）。读取沿用 journal-store
+ * 严格读（撕裂尾自愈、中段损坏/断档硬拒）。
+ */
+function readWorkflow2RunEventsDetailed(runId: string, runsDir?: string): Workflow2RunEventsRead {
+  if (!isWorkflowRunId(runId)) return { readOk: true, events: [] };
   const path = workflow2JournalPathFor(runId, runsDir);
-  if (path === undefined) return [];
-  if (!existsSync(path)) return [];
+  if (path === undefined) return { readOk: true, events: [] };
+  if (!existsSync(path)) return { readOk: true, events: [] };
   try {
-    return readJournalEvents(path);
+    return { readOk: true, events: readJournalEvents(path) };
   } catch (err) {
     warnWf2ReadOnce(
       `read:${runId}`,
       `workflow2 journal read failed for ${runId} (${path}) — treating as empty: ${err instanceof Error ? err.message : String(err)}`,
     );
-    return [];
+    return { readOk: false, events: [] };
   }
 }
 
 /**
  * run journal 统一读面（按 runId 形态分流）：isWorkflowRunId → wf2 journal 保守读
  *（events 为 workflow2 事件形状）；其余 runId → 既有 scanRunEvents 旧 record 流行为
- *（不改变既有单测与旧 run 语义）。
+ *（不改变既有单测与旧 run 语义）。对外签名与保守读语义不变；需要区分「合法空」与
+ *「读失败」的消费方（覆盖重建负缓存）走 scanRunJournalWithReadStatus。
  */
 export async function scanRunJournal(runId: string, journalDir?: string): Promise<RunJournalScan> {
+  const scan = await scanRunJournalWithReadStatus(runId, journalDir);
+  return scan.format === "wf2"
+    ? { format: "wf2", events: scan.events }
+    : { format: "legacy", events: scan.events };
+}
+
+/**
+ * run journal 读状态扩展读面（覆盖重建负缓存的专用消费方）：wf2 分支携带 readOk
+ *（合法空 true / 读失败 false——读失败跳过负缓存登记，下次重扫自然重试）；legacy
+ * 分支读失败由 scanRunEvents 上抛（异常路径本就不进负缓存），readOk 恒 true。
+ */
+export async function scanRunJournalWithReadStatus(
+  runId: string,
+  journalDir?: string,
+): Promise<RunJournalScan & { readOk: boolean }> {
   if (isWorkflowRunId(runId)) {
-    return { format: "wf2", events: readWorkflow2RunEvents(runId, journalDir) };
+    const read = readWorkflow2RunEventsDetailed(runId, journalDir);
+    return { format: "wf2", events: read.events, readOk: read.readOk };
   }
-  return { format: "legacy", events: await scanRunEvents(runId, journalDir) };
+  return { format: "legacy", events: await scanRunEvents(runId, journalDir), readOk: true };
 }
 
 /**
