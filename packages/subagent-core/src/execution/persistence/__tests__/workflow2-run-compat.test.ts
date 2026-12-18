@@ -11,7 +11,10 @@
 //   ⑤ appendWorkflowJournalEvent：锁内重读分配 seq + 串行并发写 + 缺失 journal 不建残档
 //      + lifecycle 收口（running/terminal 拒绝零写入，dmg-r1-1 锁定）；
 //   ⑥ SubagentService.setModel workflow-run 域：wf2 run 覆盖写入 workflow2 journal
-//      （model.overridden，seq 续接），旧 `.record.jsonl` 不再产生。
+//      （model.overridden，seq 续接），旧 `.record.jsonl` 不再产生；running 态步骤①
+//      前置拒绝（dmg-r2-2 零转发零写）；
+//   ⑦ 持有者路由（dmg-r2-1）：引擎驻留 interrupted run 的宿主写链（persistRunOverrideForSwitch）
+//      改道引擎写者（内存视图同步 + seq 续接），abort 结清零同 seq 双写。
 //
 // 真文件系统协作测试（mkdtemp 自建自清，fs-guard 白名单 tmpdir）→ 集成池门控。
 // 登记表 test-guard/integration-fs-pool.json 需随新文件重新生成（本轮范围外）。
@@ -30,9 +33,12 @@ import {
   resolvePiWorkflowRunsDir,
   setPiWorkflowRootSessionId,
 } from "../../assembly/workflow-state-root.ts";
-import { assertRunNotTerminalForSwitch } from "../../service/model-switch-wiring.ts";
+import { assertRunNotRunningForSwitch, assertRunNotTerminalForSwitch, persistRunOverrideForSwitch } from "../../service/model-switch-wiring.ts";
 import { SubagentService } from "../../subagent-service.ts";
 import type { SubagentServiceSessionInit } from "../../service/session-baselines.ts";
+import { reduce } from "../../../workflow2/domain/reduce.ts";
+import { _resetResidentWorkflowEnginesForTest, hasResidentWorkflowRun, Workflow2Engine } from "../../../workflow2/engine/engine.ts";
+import type { Workflow2EnginePorts } from "../../../workflow2/engine/ports.ts";
 import {
   appendWorkflowJournalEvent,
   JournalWriter,
@@ -336,6 +342,118 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       } finally {
         service.dispose();
       }
+    });
+
+    it("wf2 running run：setModel 步骤①前置拒绝（error 应答，零转发零写入，dmg-r2-2）", async () => {
+      const service = makeService();
+      try {
+        // 仅 run.created = 磁盘 fold lifecycle running（非驻留——running 判定是纯磁盘
+        // 事实，步骤①即确定性拒绝，无需引擎在场）；无引擎时写门同样会拒
+        // （run_already_running 竞态兜底），本用例锁的是拒绝发生在步骤①。
+        const runId = "wf2-1700000000000-0000000000f0";
+        const journalPath = await seedWf2Journal(runId);
+        const before = readFileSync(journalPath, "utf8");
+        const reply = await service.setModel({ domain: "workflow-run", runId }, TARGET, "high");
+        expect(reply.scope).toBe("error");
+        if (reply.scope === "error") expect(reply.message).toMatch(/正在运行/);
+        expect(readFileSync(journalPath, "utf8")).toBe(before);
+      } finally {
+        service.dispose();
+      }
+    });
+  },
+);
+
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
+  `引擎驻留 run 的宿主写门持有者路由（dmg-r2-1）${DESCRIBE_SUFFIX}`,
+  () => {
+    afterEach(() => {
+      // 引擎登记挂 Symbol.for 进程槽（跨用例存活）——测试引擎显式清场防泄漏到同进程其他用例。
+      _resetResidentWorkflowEnginesForTest();
+    });
+
+    /** 条件轮询（engine-resume.test.ts 同款：忙等会饿死事件循环，journal 事件序被冻结）。 */
+    async function waitForJournalEvent(path: string, eventType: string, timeoutMs = 20_000): Promise<void> {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (existsSync(path)) {
+          try {
+            if (readJournalEvents(path).some((e) => e.type === eventType)) return;
+          } catch {
+            /* 撕裂尾自愈窗内重试 */
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      throw new Error(`waitForJournalEvent timed out (${eventType}) for ${path}`);
+    }
+
+    it("驻留 interrupted run：persistRunOverrideForSwitch 改道引擎写者（内存视图同步），abort 结清全流 seq 严格 +1", { timeout: 30_000 }, async () => {
+      // 首派在途挂起（供中断制造驻留 interrupted 态）。
+      const holdPromise = new Promise<never>(() => {});
+      const ports: Workflow2EnginePorts = {
+        workspace: "/display-only-workspace",
+        assertModelAvailable() {},
+        registerPending() {},
+        unregisterPending() {},
+        deliverSettlement() {
+          return true;
+        },
+        async dispatchStep(call) {
+          if (call.signal.aborted) return { ok: false, error: { code: "aborted", message: "aborted" }, durationMs: 1 };
+          await holdPromise.catch(() => undefined);
+          return { ok: true, value: "ok", rawText: "ok", durationMs: 3 };
+        },
+      };
+      const engine = new Workflow2Engine(ports);
+      const scriptPath = join(dir, "holder-route-probe.js");
+      writeFileSync(
+        scriptPath,
+        `/* @pi-meta
+name: holder-route-probe
+description: holder routing probe script
+phases:
+  - run
+*/
+const a = await agent({ prompt: "step zero", name: "s0" });
+return { a: a.value };
+`,
+        "utf8",
+      );
+      const run = await engine.startRun({ rootSessionId: ROOT_SID, scriptPath, args: {} });
+      const journalPath = run.journalPath;
+      // 引擎锚定路径与宿主锚（resolvePiWorkflowRunsDir）同源——持有者路由的归属判据。
+      expect(journalPath).toBe(workflowRunJournalPathIn(wf2RunsDir(), run.runId));
+      await waitForJournalEvent(journalPath, "step.started");
+
+      // 中断：run.interrupted 经引擎写者落盘，runtime 不出表 → 驻留 interrupted。
+      await engine.interruptRun(ROOT_SID, run.runId, "shutdown", "holder-route probe interrupt");
+      const atInterrupt = readJournalEvents(journalPath);
+      expect(atInterrupt[atInterrupt.length - 1]?.type).toBe("run.interrupted");
+      expect(hasResidentWorkflowRun(run.runId)).toBe(true);
+
+      // 宿主写入链（persistRunOverrideForSwitch → 持有者路由）：改道引擎写者落
+      // model.overridden——引擎内存视图同步吸收（写门路径不更新引擎内存视图）+ seq 续接。
+      await persistRunOverrideForSwitch(run.runId, {
+        ref: { provider: "zai-coding-cn", modelId: "glm-5.3-flash" },
+        thinkingLevel: "high",
+        setAt: Date.now(),
+      });
+      const atOverride = readJournalEvents(journalPath);
+      const overrideEvent = atOverride.find((e) => e.type === "model.overridden");
+      expect(overrideEvent?.seq).toBe(atInterrupt.length + 1);
+      expect(overrideEvent).toMatchObject({ provider: "zai-coding-cn", modelId: "glm-5.3-flash", thinkingLevel: "high" });
+      const liveView = engine.statusView(ROOT_SID, run.runId).view;
+      expect(liveView.modelOverride).toMatchObject({ provider: "zai-coding-cn", modelId: "glm-5.3-flash" });
+
+      // abort 结清（UC-18 驻留分支）：run.settled 经同一写者续接——修复前的双写者竞态
+      // （引擎 stale 内存游标 vs 宿主写门各自分配 seq）会在此以 seq 断档 / 折叠硬拒现形。
+      await engine.abortRun(ROOT_SID, run.runId, "holder-route probe abort");
+      const events = readJournalEvents(journalPath);
+      expect(events[events.length - 1]?.type).toBe("run.settled");
+      for (const [i, ev] of events.entries()) expect(ev.seq).toBe(i + 1);
+      expect(reduce(events).lifecycle).toBe("terminal");
+      expect(hasResidentWorkflowRun(run.runId)).toBe(false);
     });
   },
 );

@@ -72,6 +72,8 @@ export { buildWorkerScript, type WorkerDataPayload } from "./sandbox/worker-scri
 export { WorkflowWorkerHost, type WorkerOutboundMessage, type WorkerExitInfo } from "./sandbox/worker-host.ts";
 export {
   Workflow2Engine,
+  hasResidentWorkflowRun,
+  setModelOnResidentWorkflowRun,
   Workflow2Error,
   isWorkflow2Error,
   type StartRunInput,

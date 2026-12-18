@@ -28,7 +28,7 @@ import { resolveSessionStoreBase } from "../../execution/assembly/store-base.ts"
 import { notifyJournalAppended } from "../../execution/persistence/journal-notify.ts";
 import { acquireLockSync } from "../../shared/file-lock.ts";
 import { NotRegularFileError, openRegularFileSync } from "../../shared/regular-file.ts";
-import { reduce } from "../domain/reduce.ts";
+import { previewEvent, reduce } from "../domain/reduce.ts";
 import { JournalCorruptedError, type WorkflowRunEvent } from "../domain/types.ts";
 import { Workflow2Error } from "../engine/errors.ts";
 import { redactSecrets } from "./redact.ts";
@@ -201,13 +201,21 @@ function serializeJournalAppend<T>(journalPath: string, op: () => Promise<T>): P
  * journal 永久 stream_corrupted）。写前不创建缺首帧的 journal：文件缺失/损坏由严格读
  * 抛出（零写入）。
  *
- * lifecycle 收口（锁内折叠强制执行，稳态单写者归属）：running = 活宿主 worker 正在
- * 推进该 run，其权威写者是引擎 runtime.writer（内存 seq 游标自主递增），外部调用
- * 走本入口即第二写者（宿主写 seq=N+1 后引擎下一帧必落同 seq → 读侧
- * stream_corrupted，status/resume/abort 终局判定全链永久失效）——抛
- * run_already_running；terminal 抛 already_terminal（终局不可逆）。拒绝语义与文案
- * 对齐 engine.setModel 磁盘分支（engine.ts editJournal 既有形态）。本入口的合法
- * 态只有 interrupted（引擎不活跃，预置续跑模型的既有转移边）。
+ * lifecycle 收口（锁内折叠强制执行）：running = 活宿主 worker 正在推进该 run，其
+ * 权威写者是引擎 runtime.writer（内存 seq 游标自主递增），外部调用走本入口即第二
+ * 写者（宿主写 seq=N+1 后引擎下一帧必落同 seq → 读侧 stream_corrupted，status/
+ * resume/abort 终局判定全链永久失效）——抛 run_already_running；terminal 抛
+ * already_terminal（终局不可逆）。拒绝语义与文案对齐 engine.setModel 磁盘分支
+ * （engine.ts editJournal 既有形态）。
+ *
+ * 持有者路由契约（调用方义务，dmg-r2-1）：本入口的锁 + 锁内重读只约束磁盘写者，
+ * 拦不住同进程引擎的内存 seq 游标——interruptRun 落 run.interrupted 后 runtime
+ * 仍驻留引擎内存表（running / interrupted 皆持有 writer），对驻留 run 走本入口
+ * 就是第二写者（磁盘上看似 interrupted，引擎 stale 游标下一帧必落同 seq）。调用
+ * 方（persistRunOverrideForSwitch）必须先经 setModelOnResidentWorkflowRun 把进程
+ * 内驻留 run 改道引擎写者，仅非驻留 run 才落到这里；上面的 lifecycle 拒绝保留作
+ * ①③ 竞态与跨进程形态的兜底。本入口承接的合法态 = 非驻留 interrupted（进程重启 /
+ * 跨进程残留，预置续跑模型的既有转移边）。
  */
 export async function appendWorkflowJournalEvent(
   journalPath: string,
@@ -246,6 +254,11 @@ export async function appendWorkflowJournalEvent(
           `run ${runId} already terminal; journal appends rejected`,
         );
       }
+      // 转移校验先行（与引擎 editJournal / appendAndSync 写入口同守门，dmg-r2-3）：
+      // 非法事件在 writer.append 之前 fail-fast——零写入零 seq 消耗。当前唯一调用方
+      // 只写 model.overridden（非驻留 interrupted 的追加合法边），本校验是通用签名
+      // 下未来新调用方写其他事件类型的表外转移防线。
+      previewEvent(view, event);
       const lastSeq = events[events.length - 1]?.seq ?? 0;
       const writer = new JournalWriter(journalPath, lastSeq + 1);
       const envelope = await writer.append(event);

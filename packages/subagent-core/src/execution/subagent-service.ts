@@ -70,6 +70,7 @@ import type { ModelSwitchTarget, SetModelReply } from "./service/model-switch.ts
 import { runModelSwitchAggregate } from "./service/run-model-switch-aggregate.ts";
 import {
   assertRunNotTerminalForSwitch,
+  assertRunNotRunningForSwitch,
   listAcceptedMemberRunIdsForSwitch,
   persistRunOverrideForSwitch,
   resolveMemberEnginePortForSwitch,
@@ -1003,6 +1004,9 @@ export class SubagentService {
               ),
           }),
         assertRunNotTerminal: (runId) => assertRunNotTerminalForSwitch(runId),
+        // [dmg-r2-2] running 态步骤①前置拒绝（零转发零写）：确定性可判条件不上提到
+        // 写门竞态位——写门 run_already_running 只作 ①③ 间竞态兜底。
+        assertRunNotRunning: (runId) => assertRunNotRunningForSwitch(runId),
         listAcceptedMemberRunIds: (runId) =>
           listAcceptedMemberRunIdsForSwitch(
             this.store,
