@@ -271,10 +271,7 @@ export class GitService implements IGitService {
    */
   async checkout(sessionId: string, name: string): Promise<void> {
     const cwd = this.requireCwd(sessionId)
-    const res = await this.execSafe(cwd, 'checkout', [name])
-    if (res.exitCode !== 0) {
-      throw new GitError('git_failed', res.stderr.trim() || `git checkout ${name} 失败`)
-    }
+    return this.checkoutByCwd(cwd, name)
   }
 
   /**

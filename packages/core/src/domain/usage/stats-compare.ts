@@ -397,7 +397,7 @@ export function buildComparison(rows: readonly UsageStatsRow[], state: StatsComp
       byDate.set(r.date, day)
     }
     const series: StatsSeries = { kind, id, label, sub, color: '', totals, byDate, hidden: false }
-    series.color = seriesColor(0, kind, id)
+    // color 只由 buildComparison 末尾按序列索引统一分配（此处先占位，禁在此赋色）
     series.hidden = hidden.has(seriesKey(series))
     return series
   }
@@ -431,11 +431,12 @@ export function buildComparison(rows: readonly UsageStatsRow[], state: StatsComp
     }
   }
   // 颜色按序列索引统一分配（稳定：同一顺序同一色）
-  series.forEach((s, i) => { s.color = seriesColor(i, s.kind, s.id) })
+  series.forEach((s, i) => { s.color = seriesColor(i) })
   return { series, xDates, metric }
 }
 
-function seriesColor(index: number, _kind: StatsSeriesKind, _id: string): string {
+/** 系列配色：按序列索引循环取（kind/id 参数已退役——色只随索引，稳定：同一顺序同一色）。 */
+function seriesColor(index: number): string {
   return STATS_SERIES_COLORS[index % STATS_SERIES_COLORS.length] ?? STATS_SERIES_COLORS[0]!
 }
 

@@ -48,6 +48,22 @@ interface HeldBatch extends BatchAccumulator {
 const HELD_MAX_ENTRIES = 4096
 const HELD_MAX_BYTES = 1_000_000
 
+/** delta 入桶（blocks 外层键 = delta.key，内层键 = `${type}:${contentIndex}`；Pending/Held 两容器共用同一形状）。 */
+function appendDeltaToAccumulator(acc: BatchAccumulator, delta: PendingDelta): void {
+  let perKey = acc.blocks.get(delta.key)
+  if (perKey === undefined) {
+    perKey = new Map()
+    acc.blocks.set(delta.key, perKey)
+  }
+  const slotId = `${delta.type}:${delta.contentIndex}`
+  let slot = perKey.get(slotId)
+  if (slot === undefined) {
+    slot = { type: delta.type, entries: [] }
+    perKey.set(slotId, slot)
+  }
+  slot.entries.push({ from: delta.from, text: delta.text })
+}
+
 /**
  * 单连接的传输簿记，非事实源。held 可丢弃，收敛由权威记录保证。
  * lastBatchSeqAt 也按连接保存：健康连接不能被另一连接的上一条批拖住。
@@ -160,19 +176,7 @@ export class DeltaBatchCoalescer {
   }
 
   offer(sessionId: string, delta: PendingDelta): void {
-    const batch = this.ensureBatch(sessionId)
-    let perKey = batch.blocks.get(delta.key)
-    if (perKey === undefined) {
-      perKey = new Map()
-      batch.blocks.set(delta.key, perKey)
-    }
-    const slotId = `${delta.type}:${delta.contentIndex}`
-    let slot = perKey.get(slotId)
-    if (slot === undefined) {
-      slot = { type: delta.type, entries: [] }
-      perKey.set(slotId, slot)
-    }
-    slot.entries.push({ from: delta.from, text: delta.text })
+    appendDeltaToAccumulator(this.ensureBatch(sessionId), delta)
   }
 
   /** 拍尾物化一次，再按各连接自己的上一条批 / ack 事实决定发送或扣留。 */
@@ -251,20 +255,7 @@ export class DeltaBatchCoalescer {
 
   private hold(state: ConflationState, seqAt: number, deltas: readonly Delta[], progress: readonly Progress[]): void {
     const held: HeldBatch = state.held ?? { blocks: new Map(), progress: new Map(), seqAt, entryCount: 0, bytes: 0 }
-    for (const delta of deltas) {
-      let perKey = held.blocks.get(delta.key)
-      if (perKey === undefined) {
-        perKey = new Map()
-        held.blocks.set(delta.key, perKey)
-      }
-      const slotId = `${delta.type}:${delta.contentIndex}`
-      let slot = perKey.get(slotId)
-      if (slot === undefined) {
-        slot = { type: delta.type, entries: [] }
-        perKey.set(slotId, slot)
-      }
-      slot.entries.push({ from: delta.from, text: delta.text })
-    }
+    for (const delta of deltas) appendDeltaToAccumulator(held, delta)
     for (const p of progress) held.progress.set(`${p.key}:${p.contentIndex}`, { ...p })
     held.seqAt = Math.max(held.seqAt, seqAt)
     this.refreshHeldSize(held)

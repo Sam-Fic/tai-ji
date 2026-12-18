@@ -240,11 +240,16 @@ export function useStatsPageState(): StatsPageModel {
     pruneHidden()
   }
 
+  /** Set toggle（不可变更新：复制后增删，原集合不 mutate）。 */
+  function toggled(next: ReadonlySet<string>, key: string): Set<string> {
+    const set = new Set(next)
+    if (set.has(key)) set.delete(key)
+    else set.add(key)
+    return set
+  }
+
   function toggleModel(key: string): void {
-    const next = new Set(state.selectedModels)
-    if (next.has(key)) next.delete(key)
-    else next.add(key)
-    withSelectedModels(next)
+    withSelectedModels(toggled(state.selectedModels, key))
   }
 
   function setProvider(provider: string, on: boolean): void {
@@ -283,10 +288,7 @@ export function useStatsPageState(): StatsPageModel {
   }
 
   function toggleHidden(key: string): void {
-    const next = new Set(state.hidden)
-    if (next.has(key)) next.delete(key)
-    else next.add(key)
-    state.hidden = next
+    state.hidden = toggled(state.hidden, key)
   }
 
   function setSort(key: StatsSortKey): void {
@@ -299,10 +301,7 @@ export function useStatsPageState(): StatsPageModel {
   }
 
   function toggleExpand(key: string): void {
-    const next = new Set(state.expanded)
-    if (next.has(key)) next.delete(key)
-    else next.add(key)
-    state.expanded = next
+    state.expanded = toggled(state.expanded, key)
   }
 
   function reset(): void {
