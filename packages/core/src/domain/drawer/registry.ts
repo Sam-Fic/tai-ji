@@ -183,6 +183,15 @@ const CANVAS_OVERLAY_ENTRY: ContainerRegistryEntry = {
   emptyHintKey: 'panel.workflowViz.eventsEmpty',
 }
 
+const ARTIFACT_OVERLAY_ENTRY: ContainerRegistryEntry = {
+  content: 'artifact',
+  text: 'artifact（产物）',
+  icon: 'layout-grid',
+  labelKey: 'panel.workflowViz.overlayTabArtifact',
+  emptyTextKey: 'panel.artifact.empty',
+  emptyHintKey: 'panel.artifact.emptyHint',
+}
+
 // ── 终态容器声明（§7.2 逐字序：右 8 / 底 1 / 浮 4——浮层序与 OverlayContent 判别联合成员序一致）──
 
 /** 右抽屉（right-drawer）承接的内容类型列表（8 条，§7.2 声明序；<RightDrawerTab> = 编译层锁终态）
@@ -208,6 +217,7 @@ export const OVERLAY_REGISTRY: readonly ContainerRegistryEntry[] = [
   WORKFLOW_OVERLAY_ENTRY,
   SCHEDULER_OVERLAY_ENTRY,
   CANVAS_OVERLAY_ENTRY,
+  ARTIFACT_OVERLAY_ENTRY,
 ]
 
 /** 容器声明式注册表（§7.2：每个容器声明承接的内容类型列表 + 元信息） */

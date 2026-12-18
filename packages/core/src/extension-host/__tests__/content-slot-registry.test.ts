@@ -96,8 +96,8 @@ describe('内置投影与 domain 静态表逐条对账（§6.1 内置 8 项 / 4 
 
   it('builtinOverlayTypeViews(OVERLAY_REGISTRY)：4 条、kind 序 = OverlayContent 判别联合成员序、openableWithoutData 全 true（overlay 重构：workflow 有列表页空数据可开）', () => {
     const views = builtinOverlayTypeViews(OVERLAY_REGISTRY)
-    expect(views.map((v) => v.kind)).toEqual(['browser', 'workflow', 'scheduler', 'canvas'])
-    expect(views.map((v) => v.openableWithoutData)).toEqual([true, true, true, true])
+    expect(views.map((v) => v.kind)).toEqual(['browser', 'workflow', 'scheduler', 'canvas', 'artifact'])
+    expect(views.map((v) => v.openableWithoutData)).toEqual([true, true, true, true, true])
     for (const view of views) {
       expect(view.source).toBe('builtin')
       expect(view.pluginId).toBe(HOST_PLUGIN_ID)
@@ -289,15 +289,15 @@ describe('浮层派生视图（内置 4 kind ∪ 声明项，§6.8 内容类型�
       pluginDeclaration({ id: 'acme-ext.overlay', placement: 'overlay.content', label: 'Acme 浮层' }),
     ])
     const views = registry.deriveOverlayContentTypes(builtinOverlayTypeViews(OVERLAY_REGISTRY))
-    expect(views).toHaveLength(5)
-    expect(views.slice(0, 4).map((v) => v.kind)).toEqual(['browser', 'workflow', 'scheduler', 'canvas'])
-    expect(views[4]).toMatchObject({
+    expect(views).toHaveLength(6)
+    expect(views.slice(0, 5).map((v) => v.kind)).toEqual(['browser', 'workflow', 'scheduler', 'canvas', 'artifact'])
+    expect(views[5]).toMatchObject({
       kind: 'plugin',
       contentId: 'acme-ext.overlay',
       label: 'Acme 浮层',
       pluginId: 'acme-ext',
     })
-    expect(views[4].renderer).toEqual({ kind: 'view', viewId: 'panel' })
+    expect(views[5].renderer).toEqual({ kind: 'view', viewId: 'panel' })
   })
 
   it('无内置入参时仅声明项（缺省空内置；scope 缺省 session 透传、global 保持）', () => {

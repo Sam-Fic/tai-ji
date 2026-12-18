@@ -186,6 +186,21 @@
         </template>
       </div>
 
+      <div
+        v-show="l1 === 'artifact'"
+        id="overlay-view-artifact"
+        role="tabpanel"
+        :aria-labelledby="`overlay-l1-artifact`"
+        class="flex min-h-0 min-w-0 flex-1 flex-col"
+        data-testid="overlay-view-artifact"
+      >
+        <ArtifactPane
+          v-if="l1 === 'artifact'"
+          :artifact-key="activeArtifactKey"
+          :session-id="sessionId"
+        />
+      </div>
+
       <!-- 表面内查找（find-in-surface，与 OverlayShell 同挂法）：关闭清理由 FindBar
            自身卸载兜底承接（壳 v-if 全量挂卸） -->
       <FindBar surface-kind="overlay" />
@@ -205,7 +220,9 @@ import WorkflowListPage from './pages/WorkflowListPage.vue'
 import SchedulerPane from './pages/SchedulerPane.vue'
 import CanvasListPage from './pages/CanvasListPage.vue'
 import CanvasDetailHost from './pages/CanvasDetailHost.vue'
+import { ArtifactPane } from '@taiji/ui/features/artifact'
 import {
+  activeArtifactKeyOf,
   activeCanvasIdOf,
   activeRunIdOf,
   deriveOverlayTabSegments,
@@ -245,12 +262,13 @@ const workspace = getWorkspaceState()
 const l1 = computed<OverlayWorkspaceL1>(() => workspace.l1)
 const activeRunId = computed<string | null>(() => activeRunIdOf(workspace))
 const activeCanvasId = computed<string | null>(() => activeCanvasIdOf(workspace))
+const activeArtifactKey = computed(() => activeArtifactKeyOf(workspace))
 const activeL2Key = computed<string>(() => workspace.l2[l1.value].activeKey)
 
 // ── L1 三段（注册表派生段集；runs 段的 tab 标签键显式覆盖——注册表条目 labelKey 是
 //    浮层标题键，L1 段标签独立词条）────────────────────────────────────────────
 
-const L1_BY_SEGMENT_VALUE: Record<string, OverlayWorkspaceL1> = { runs: 'workflow', scheduler: 'scheduler', canvas: 'canvas' }
+const L1_BY_SEGMENT_VALUE: Record<string, OverlayWorkspaceL1> = { runs: 'workflow', scheduler: 'scheduler', canvas: 'canvas', artifact: 'artifact' }
 
 interface L1SegmentView {
   l1: OverlayWorkspaceL1
@@ -263,6 +281,7 @@ const l1Segments = computed<L1SegmentView[]>(() => {
     workflow: 'panel.workflowViz.overlayL1Workflow',
     scheduler: 'panel.workflowViz.overlayTabScheduler',
     canvas: 'panel.workflowViz.overlayTabCanvas',
+    artifact: 'panel.workflowViz.overlayTabArtifact',
   }
   return deriveOverlayTabSegments().map((seg) => {
     const l1Value = L1_BY_SEGMENT_VALUE[seg.value]
@@ -316,6 +335,7 @@ const l2Tabs = computed<L2TabView[]>(() => {
     workflow: 'panel.workflowViz.overlayTabWorkflowList',
     scheduler: 'panel.workflowViz.overlayTabSchedulerList',
     canvas: 'panel.workflowViz.overlayTabCanvasList',
+    artifact: 'panel.workflowViz.overlayTabArtifactList',
   }
   return seg.tabs.map((raw) => {
     if (isRunTab(raw)) {

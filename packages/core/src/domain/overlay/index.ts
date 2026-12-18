@@ -30,6 +30,7 @@ export {
   openOverlayWorkspace,
   openSchedulerOverlay,
   openCanvasOverlay,
+  openArtifactOverlay,
   openOverlayContent,
   closeOverlayForSession,
   closeBrowserOverlayForSession,

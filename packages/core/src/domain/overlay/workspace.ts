@@ -21,11 +21,12 @@
  * （Host 的 activeRunId、main.ts 画布桥的激活画布 tab 均经本模块派生函数读取）。
  */
 import { reactive } from 'vue'
+import type { ArtifactKey } from '@zhushanwen/extension-protocol'
 
 // ── L1 / L2 词表与 tab 键 ───────────────────────────────────────────
 
 /** L1 一级视角三段（与 workflow 壳标签条派生段集同域；workspace 是三类视角的承载状态） */
-export type OverlayWorkspaceL1 = 'workflow' | 'scheduler' | 'canvas'
+export type OverlayWorkspaceL1 = 'workflow' | 'scheduler' | 'canvas' | 'artifact'
 
 /** workflow L1 固定列表 tab 键（「工作流列表」，不可关闭） */
 export const WORKFLOW_LIST_TAB_KEY = 'wf:list'
@@ -33,6 +34,8 @@ export const WORKFLOW_LIST_TAB_KEY = 'wf:list'
 export const SCHEDULER_LIST_TAB_KEY = 'sch:list'
 /** canvas L1 固定列表 tab 键（「画布列表」，不可关闭） */
 export const CANVAS_LIST_TAB_KEY = 'cv:list'
+/** artifact L1 固定 tab 键（单固定视图，不可关闭） */
+export const ARTIFACT_TAB_KEY = 'art:view'
 
 /** run 实例 tab 键（键含 runId——同名脚本多个 run 的 tab 键天然互异） */
 export function runTabKey(runId: string): string {
@@ -57,8 +60,11 @@ export type OverlayCanvasTab =
 /** scheduler L2 tab：仅固定任务列表 tab（单一视图，无详情 tab——design.md G9） */
 export type OverlaySchedulerTab = { key: typeof SCHEDULER_LIST_TAB_KEY }
 
+/** artifact L2 tab：仅固定评审台 tab */
+export type OverlayArtifactTab = { key: typeof ARTIFACT_TAB_KEY }
+
 /** 三段 tab 的宽联合：壳层按动态 l1 取段时元素类型收拢为该联合，窄化谓词按联合入参 */
-export type OverlayAnyTab = OverlayWorkflowTab | OverlayCanvasTab | OverlaySchedulerTab
+export type OverlayAnyTab = OverlayWorkflowTab | OverlayCanvasTab | OverlaySchedulerTab | OverlayArtifactTab
 
 export function isRunTab(tab: OverlayAnyTab): tab is Extract<OverlayWorkflowTab, { runId: string }> {
   return 'runId' in tab
@@ -95,7 +101,10 @@ export interface OverlayWorkspaceState { // oe-exempt:20261217:framework:workspa
     workflow: OverlayWorkspaceL2Segment<OverlayWorkflowTab>
     scheduler: OverlayWorkspaceL2Segment<OverlaySchedulerTab>
     canvas: OverlayWorkspaceL2Segment<OverlayCanvasTab>
+    artifact: OverlayWorkspaceL2Segment<OverlayArtifactTab>
   }
+  /** artifact L1 当前承载的 ArtifactKey（overlay 保留最后已知 key；tombstone 形态依赖） */
+  artifactKey: ArtifactKey | null
   /** 实例页视图：DAG 全宽 | 运行明细展开 */
   detailMode: 'dag' | 'detail'
   /** 运行明细子视图：实例 trace | 事件流 | 时间线 */
@@ -155,7 +164,9 @@ function createWorkspaceState(sessionId: string): OverlayWorkspaceState {
       workflow: { tabs: [{ key: WORKFLOW_LIST_TAB_KEY }], activeKey: WORKFLOW_LIST_TAB_KEY },
       scheduler: { tabs: [{ key: SCHEDULER_LIST_TAB_KEY }], activeKey: SCHEDULER_LIST_TAB_KEY },
       canvas: { tabs: [{ key: CANVAS_LIST_TAB_KEY }], activeKey: CANVAS_LIST_TAB_KEY },
+      artifact: { tabs: [{ key: ARTIFACT_TAB_KEY }], activeKey: ARTIFACT_TAB_KEY },
     },
+    artifactKey: null,
     detailMode: 'dag',
     detailTab: 'trace',
     agentByRun: {},
@@ -185,6 +196,8 @@ export function resetWorkspace(sessionId: string): void {
   workspaceState.l2.workflow = fresh.l2.workflow
   workspaceState.l2.scheduler = fresh.l2.scheduler
   workspaceState.l2.canvas = fresh.l2.canvas
+  workspaceState.l2.artifact = fresh.l2.artifact
+  workspaceState.artifactKey = fresh.artifactKey
   workspaceState.detailMode = fresh.detailMode
   workspaceState.detailTab = fresh.detailTab
   for (const key of Object.keys(workspaceState.agentByRun)) delete workspaceState.agentByRun[key]
@@ -202,7 +215,7 @@ function isNotBlank(value: string): boolean {
 }
 
 /** 当前 L1 对应的 L2 段 */
-function segmentOf(l1: OverlayWorkspaceL1): OverlayWorkspaceL2Segment<OverlayWorkflowTab> | OverlayWorkspaceL2Segment<OverlaySchedulerTab> | OverlayWorkspaceL2Segment<OverlayCanvasTab> {
+function segmentOf(l1: OverlayWorkspaceL1): OverlayWorkspaceL2Segment<OverlayWorkflowTab> | OverlayWorkspaceL2Segment<OverlaySchedulerTab> | OverlayWorkspaceL2Segment<OverlayCanvasTab> | OverlayWorkspaceL2Segment<OverlayArtifactTab> {
   return workspaceState.l2[l1]
 }
 
@@ -331,6 +344,20 @@ export function syncCanvasTabTitles(entries: readonly { canvasId: string; title:
 }
 
 /** 激活 runId 读取（消费者单源）：l1=workflow 且激活 L2 为 run 实例 tab 时返回 runId，否则 null */
+/** 打开（或换到）artifact 评审台：切 L1=artifact + 固定 tab 激活 + 记录 ArtifactKey（保留最后已知 key）。 */
+export function openArtifactTab(key: ArtifactKey): void {
+  if (!isNotBlank(key.sessionId) || !isNotBlank(key.artifactId)) return
+  workspaceState.l1 = 'artifact'
+  workspaceState.l2.artifact.activeKey = ARTIFACT_TAB_KEY
+  workspaceState.artifactKey = key
+}
+
+/** 当前 artifact L1 的 ArtifactKey（l1 非 artifact 或无记录时 null）。 */
+export function activeArtifactKeyOf(state: OverlayWorkspaceState): ArtifactKey | null {
+  if (state.l1 !== 'artifact') return null
+  return state.artifactKey
+}
+
 export function activeRunIdOf(state: OverlayWorkspaceState): string | null {
   if (state.l1 !== 'workflow') return null
   const seg = state.l2.workflow

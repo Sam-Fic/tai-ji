@@ -10,6 +10,10 @@ import { buildRemoteAccessListenOptions, printRemoteConnectionHints } from './in
 // 在 server 构造期不可得，注入走 setter；server.start 前完成，无请求处理窗口）。
 import { createArtifactHttpHandler } from './infra/artifact-http.js'
 import { ArtifactService } from './services/artifact-service.js'
+import { FileArtifactProvider } from './services/artifact/providers/file-artifact-provider.js'
+import { ArtifactProviderRegistry } from './services/artifact/artifact-provider-registry.js'
+import { CommentService } from './services/comment/comment-service.js'
+import { DesignCommentAdapter } from './services/comment/adapters/design/adapter.js'
 import { createSubagentModelSwitchGateway } from './infra/subagent-model-gateway.js'
 import { SessionService } from './services/session/session-service.js'
 // chat-log 文件即日志：尾读器快照装配（session.history / session.subscribe / 推送共用）。
@@ -906,6 +910,26 @@ async function main(): Promise<void> {
   // 声明须在 createAdapter 之前（闭包捕获；订阅发生在 sessionService 构造之后，无时序耦合）。
   const agentSettledListeners = new Set<(sessionId: string) => void>()
 
+  // ── artifacts + preview + comment 基建（组合根装配）────────────────────
+  // FileArtifactProvider（artifacts 树）+ provider 注册表 + invalidation → artifact.updated 广播；
+  // CommentService（adapter 路由 + per-session mutation 队列）+ DesignCommentAdapter。
+  const artifactFileProvider = new FileArtifactProvider({ dataDir: getDataDir() })
+  const artifactProviderRegistry = new ArtifactProviderRegistry()
+  artifactProviderRegistry.registerProvider(artifactFileProvider)
+  artifactProviderRegistry.onInvalidation((inv) => {
+    server.broadcast({ type: 'artifact.updated', id: server.nextPushId(), payload: inv })
+  })
+  const commentService = new CommentService()
+  const designCommentAdapter = new DesignCommentAdapter({ dataDir: getDataDir() })
+  commentService.registerAdapter(designCommentAdapter)
+  designCommentAdapter.setRevisionResolver((key) => artifactProviderRegistry.revisionOf(key))
+  commentService.setOnChanged((sid) => {
+    server.broadcast({ type: 'comment.updated', id: server.nextPushId(), payload: { sessionId: sid } })
+  })
+  subscribeAgentSettledIn(agentSettledListeners)((sessionId) => {
+    void commentService.onTurnEnded(sessionId)
+  })
+
   // ── notify-once（设计 U3 + 偏差 D-1：ClaimLedger 组合根接线）─────────────
   // 职责范围：respond 写回通道 / settle 兑现路径（agentSettledListeners）/ 终局死亡发声
   //（五汇聚点：delete·forceQuit·非 respawn 链 exit·熔断四点经本组合根 speakSessionDeath，
@@ -1225,6 +1249,14 @@ async function main(): Promise<void> {
       // restore 清场）经 adapter.detach 收尾时，清 interpreter 在途 settling 延迟 timer +
       // 置 disposed 短路，防迟到副作用打在同 id restore 重注册的新 session 记录上。
       () => interpreter.dispose(),
+      // artifact 对账边沿（工具结束且 pi 扩展后置钩子完成 / 后台 bash 完成 message_start）
+      (sid) => {
+        void artifactFileProvider.reconcile(sid)
+      },
+      // ARTIFACT_MARKER select 通道旁路 → transport handler
+      (requestId, sid, action, params) => {
+        server.handleArtifactMarkerRequest(requestId, sid, action, params)
+      },
     )
   }
 
@@ -1290,6 +1322,16 @@ async function main(): Promise<void> {
     // 磁盘投递记录装配（统一投递波 4，§3.8 文本行）：每 session 一个磁盘 DeliveryStore
     //（受理前 persist / 终局 ack / reattach 重放），路径经 getDataDir() 动态推导。
     createDeliveryStore: (sid) => createDiskDeliveryStoreForSession(sid),
+    // artifact 评论投递回执桥：delivered/非 checked rejected 按评论块裸标记回查 deliveryId；
+    // checked 路径 rejected 经 registry onDeliveryRejected 直接带 id 桥入。
+    onSettledMessage: (sid, msg, outcome) => {
+      if (msg.payload.kind === 'text') {
+        void commentService.onSettledText(sid, msg.payload.content, outcome)
+      }
+    },
+    onDeliveryRejected: (sid, deliveryId, reason) => {
+      void commentService.onDeliveryRejected(sid, deliveryId, reason)
+    },
     // [A2 D-A2-2] skillNotice 广播通道（deliverText 注入的 notice 发布用）；组合根
     // messageBus 恒就绪，getter 形态与 SessionRecordsDeps 装配同款。
     getMessageBus: () => messageBus,
@@ -1329,6 +1371,13 @@ async function main(): Promise<void> {
   // [MF-1-7 装配收编] 投递注册表后置注入 SessionService（转发给 dispatcher 受理路径 + revoke
   // 编排 getter）——原 getActiveDeliveryRegistry 进程内活动槽已删除，装配经本调用显式流转
   // （server 启动前完成注入，RPC 到达时注册表必已就绪）。
+  designCommentAdapter.setSendDelivery(async (sid, content, deliveryId) => {
+    const res = await sessionService.sendMessage(sid, content, undefined, deliveryId)
+    if (res.blocked || res.rejected === true || res.receipt === undefined) {
+      return { ok: false as const, reason: res.reason ?? (res.blocked ? 'blocked' : 'no_receipt') }
+    }
+    return { ok: true as const }
+  })
   sessionService.setDeliveryRegistry(sessionDelivery)
   // chat-log 文件即日志：尾读器门面装配（注册表与上方 bus 出站观察共用同一实例）。
   // 活跃路径核对（dmg-r4-1 收口）归 services 层：门面经本调用拿到 pi 叶子读 / 广播出口 /
@@ -1866,6 +1915,9 @@ async function main(): Promise<void> {
     // 产物域（remote-host-parity E5）：artifact.ticket RPC 路由（ArtifactMessageHandler
     // 装配）+ server onDisconnect 撤销回调共享同一实例（上方构造）。
     artifact: artifactService,
+    artifactRegistry: artifactProviderRegistry,
+    fileArtifactProvider: artifactFileProvider,
+    commentService,
     workspace: workspaceService,
     appInfo,
     skillRegistry,

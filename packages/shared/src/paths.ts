@@ -61,6 +61,7 @@ import {
   getSessionBackgroundTasksDir as pureGetSessionBackgroundTasksDir,
   getSessionBtwDir as pureGetSessionBtwDir,
   getSessionCanvasesDir as pureGetSessionCanvasesDir,
+  getSessionCommentsDir as pureGetSessionCommentsDir,
   getSessionLogsDir as pureGetSessionLogsDir,
   getSessionPluginDataPath as pureGetSessionPluginDataPath,
   getSessionStoreDir as pureGetSessionStoreDir,
@@ -311,6 +312,16 @@ export function getSessionPluginDataPath(sessionId: string, dataDir?: string): s
  */
 export function getSessionCanvasesDir(sessionId: string, dataDir?: string): string {
   return pureGetSessionCanvasesDir(sessionId, dataDir ?? getDataDir())
+}
+
+/**
+ * 评论存储目录（`<root>/<sessionId>/comments/`，域 12）。
+ *
+ * @param sessionId 会话 id（同域校验，非法 throw）
+ * @param dataDir   可选数据根目录（缺省读 getDataDir()，仅 runtime/main 合法）
+ */
+export function getSessionCommentsDir(sessionId: string, dataDir?: string): string {
+  return pureGetSessionCommentsDir(sessionId, dataDir ?? getDataDir())
 }
 
 /**

@@ -26,6 +26,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { ARTIFACT_MAX_RESPONSE_BYTES } from '@taiji/shared'
+import { parseBridgeRequest, injectArtifactBridge } from '@taiji/shared'
 
 import type { ArtifactService, OwnershipResolution } from '../services/artifact-service.js'
 
@@ -276,6 +277,7 @@ function serveAuthorizedArtifact(
   method: string,
   sessionId: string,
   encodedRel: string,
+  bridgeReq: ReturnType<typeof parseBridgeRequest>,
 ): void {
   const ownership = artifactService.resolveOwnership(sessionId, encodedRel)
   if (!ownership.ok) {
@@ -295,11 +297,26 @@ function serveAuthorizedArtifact(
     respondError(res, method, sessionId, HTTP_INTERNAL_ERROR, '产物读取失败', '服务端读取产物内容时出错，请稍后重试。')
     return
   }
+  let body: Uint8Array | string = bytes
+  if (bridgeReq.bridge && isHtmlPath(servePath) && bridgeReq.revision !== undefined && bridgeReq.loadId !== undefined) {
+    try {
+      const rel = decodeURIComponent(encodedRel)
+      const injected = injectArtifactBridge(Buffer.from(bytes).toString('utf8'), {
+        artifactId: `${sessionId}/${rel}`,
+        revision: bridgeReq.revision,
+        loadId: bridgeReq.loadId,
+      })
+      body = injected
+    } catch (e) {
+      // 注入失败降级为原字节（磁盘字节不变；不阻断产物响应）
+      console.warn('[artifact-http] bridge injection failed, serving original bytes:', e instanceof Error ? e.message : String(e))
+    }
+  }
   const headers = baseHeaders(extContentType(servePath))
-  headers['Content-Length'] = String(bytes.byteLength)
+  headers['Content-Length'] = String(typeof body === 'string' ? Buffer.byteLength(body, 'utf8') : body.byteLength)
   if (isHtmlPath(servePath)) headers['Content-Security-Policy'] = buildArtifactDocumentCsp(originFromHost(req))
   res.writeHead(HTTP_OK, headers)
-  res.end(bytes)
+  res.end(body)
   logAccess(method, sessionId, HTTP_OK)
 }
 
@@ -329,6 +346,7 @@ export function createArtifactHttpHandler(artifactService: ArtifactService): (re
   return async (req, res) => {
     const method = req.method ?? 'GET'
     if (rejectNonGet(res, method)) return
+    const bridgeReq = parseBridgeRequest(req.url ?? '')
     const parsed = parseArtifactRequest(stripUrlQuery(req.url ?? ''))
     if (!parsed.ok) {
       respondError(res, method, '-', HTTP_BAD_REQUEST, '产物地址不完整', '请求缺少票据或目标路径段，请从会话内重新打开预览。')
@@ -337,7 +355,7 @@ export function createArtifactHttpHandler(artifactService: ArtifactService): (re
     const { sessionId, ticket, encodedRel } = parsed
     try {
       if (rejectInvalidTicketOrSession(artifactService, res, method, sessionId, ticket)) return
-      serveAuthorizedArtifact(artifactService, req, res, method, sessionId, encodedRel)
+      serveAuthorizedArtifact(artifactService, req, res, method, sessionId, encodedRel, bridgeReq)
     } catch {
       // 端点内部错误兜底：可读错误文档，不抛崩进程（挂点契约「端点内部错误回可读错误文档」）。
       respondInternalError(res, method, sessionId)

@@ -99,6 +99,9 @@ export interface BrokerServices {
 const GLOBAL_BROADCAST_SESSION_ID_EXEMPT = new Set<ServerMessageType>([
   'plugin:headerActionUpdate',
   'canvas.updated',
+  'artifact.updated',
+  'artifact.present',
+  'comment.updated',
 ])
 
 export class ServerMessageBroker implements IMessageBroker {

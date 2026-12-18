@@ -1,0 +1,221 @@
+/**
+ * 桥宿主端控制器（useArtifactBridge）——校验 / 协商 / 限界 / match × outdated 派生 /
+ * request 下行 / 导航边沿丢弃未完成结果 / 「尚未协商」状态。
+ *
+ * 校验顺序：source → protocol → 词表 → artifactId → revision → loadId → 限界
+ * （protocol/词表/限界由 parseBridgeNotify 统一完成）。所有被丢弃消息在此单点 warn 含原因码。
+ * 未握手只显示「尚未协商」（不以 turn 结束或超时判「无桥」）。
+ */
+import { ref, computed, type Ref } from 'vue'
+import {
+  BRIDGE_PROTOCOL,
+  parseBridgeNotify,
+  type AnchorSelection,
+  type AnchorResolveItem,
+  type AnchorResolution,
+  type BridgeCapability,
+  type BridgeNotify,
+} from '@zhushanwen/extension-protocol'
+import { deriveAnchorPresentation } from '@taiji/core/domain/comment'
+
+export type BridgeStatus = 'unnegotiated' | 'ready'
+
+export type ArtifactBridgeOptions = {
+  iframe: () => HTMLIFrameElement | null
+  artifactId: () => string
+  revision: () => string
+  loadId: () => string
+  onHello?: () => void
+}
+
+export type ArtifactBridgeController = {
+  status: Ref<BridgeStatus>
+  height: Ref<number>
+  capabilities: Ref<BridgeCapability[]>
+  negotiated: Ref<boolean>
+  handleMessage: (ev: MessageEvent) => void
+  reset: () => void
+  dispose: () => void
+  pick: () => Promise<AnchorSelection>
+  resolveAnchors: (items: readonly AnchorResolveItem[], ctx: { currentRevision: string }) => Promise<AnchorResolution[]>
+  highlight: (selector: string | null) => void
+}
+
+const FALLBACK_HEIGHT = 480
+
+function warnDrop(reason: string, detail?: string): void {
+  console.warn(`[artifact-bridge] drop reason=${reason}${detail !== undefined ? ` ${detail}` : ''}`)
+}
+
+export function useArtifactBridge(opts: ArtifactBridgeOptions): ArtifactBridgeController {
+  const status = ref<BridgeStatus>('unnegotiated')
+  const height = ref(FALLBACK_HEIGHT)
+  const capabilities = ref<BridgeCapability[]>([])
+  const negotiated = computed(() => status.value === 'ready')
+
+  let pendingPick: { resolve: (sel: AnchorSelection) => void } | null = null
+  const pendingResolve = new Map<string, (results: AnchorResolution[]) => void>()
+  let reqSeq = 0
+
+  function postCommand(type: string, payload: unknown, id?: string): void {
+    const iframe = opts.iframe()
+    if (!iframe || !iframe.contentWindow) return
+    const msg = {
+      protocol: BRIDGE_PROTOCOL,
+      artifactId: opts.artifactId(),
+      revision: opts.revision(),
+      loadId: opts.loadId(),
+      type,
+      payload,
+      ...(id !== undefined ? { id } : {}),
+    }
+    try {
+      iframe.contentWindow.postMessage(msg, '*')
+    } catch (e) {
+      warnDrop('post-failed', e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  function reset(): void {
+    status.value = 'unnegotiated'
+    height.value = FALLBACK_HEIGHT
+    capabilities.value = []
+    if (pendingPick) {
+      pendingPick = null
+    }
+    for (const resolve of pendingResolve.values()) resolve([])
+    pendingResolve.clear()
+  }
+
+  function handleNotify(notify: BridgeNotify): void {
+    switch (notify.type) {
+      case 'hello': {
+        status.value = 'ready'
+        const caps = (notify.payload.capabilities ?? []).filter(
+          (c): c is BridgeCapability => c === 'content-size' || c === 'selection' || c === 'anchors',
+        )
+        capabilities.value = caps
+        postCommand('hello-ack', { capabilities: caps })
+        opts.onHello?.()
+        break
+      }
+      case 'content-size': {
+        height.value = notify.payload.height
+        break
+      }
+      case 'element-picked': {
+        if (status.value !== 'ready') {
+          warnDrop('element-picked-before-hello')
+          return
+        }
+        if (pendingPick === null) {
+          warnDrop('element-picked-no-pending-pick')
+          return
+        }
+        const resolver = pendingPick.resolve
+        pendingPick = null
+        resolver(notify.payload.selection)
+        break
+      }
+      case 'anchors-resolved': {
+        const replyTo = notify.inReplyTo
+        const resolver = replyTo !== undefined ? pendingResolve.get(replyTo) : undefined
+        if (resolver === undefined) {
+          warnDrop('anchors-resolved-no-pending-request')
+          return
+        }
+        if (replyTo !== undefined) pendingResolve.delete(replyTo)
+        resolver(
+          notify.payload.results.map((r) => ({
+            anchorId: r.anchorId,
+            match: r.match === 'anchored' || r.match === 'stale' || r.match === 'lost' ? r.match : 'lost',
+            ...(r.matchedSelector !== undefined ? { matchedSelector: r.matchedSelector } : {}),
+            ...(r.rect !== undefined ? { rect: r.rect } : {}),
+          })),
+        )
+        break
+      }
+      case 'bridge-error': {
+        console.warn(`[artifact-bridge] bridge-error code=${notify.payload.code ?? 'none'} message=${notify.payload.message ?? ''}`)
+        break
+      }
+    }
+  }
+
+  function handleMessage(ev: MessageEvent): void {
+    const iframe = opts.iframe()
+    if (!iframe || ev.source !== iframe.contentWindow) {
+      warnDrop('source')
+      return
+    }
+    const notify = parseBridgeNotify(ev.data)
+    if (notify === null) {
+      warnDrop('invalid-or-out-of-bounds')
+      return
+    }
+    if (notify.artifactId !== opts.artifactId()) {
+      warnDrop('artifactId')
+      return
+    }
+    if (notify.revision !== opts.revision()) {
+      warnDrop('revision')
+      return
+    }
+    if (notify.loadId !== opts.loadId()) {
+      warnDrop('loadId')
+      return
+    }
+    handleNotify(notify)
+  }
+
+  function pick(): Promise<AnchorSelection> {
+    if (status.value !== 'ready') {
+      return Promise.reject(new Error('bridge_unnegotiated'))
+    }
+    if (pendingPick !== null) {
+      return Promise.reject(new Error('pick_already_pending'))
+    }
+    return new Promise<AnchorSelection>((resolve) => {
+      pendingPick = { resolve }
+      postCommand('pick-mode', { enabled: true })
+    })
+  }
+
+  function resolveAnchors(
+    items: readonly AnchorResolveItem[],
+    ctx: { currentRevision: string },
+  ): Promise<AnchorResolution[]> {
+    if (status.value !== 'ready') {
+      return Promise.resolve(items.map((i) => ({ anchorId: i.anchorId, match: 'lost' as const })))
+    }
+    const id = `rr-${++reqSeq}`
+    return new Promise<AnchorResolution[]>((resolve) => {
+      pendingResolve.set(id, resolve)
+      postCommand('render-anchors', { items, currentRevision: ctx.currentRevision }, id)
+    })
+  }
+
+  function highlight(selector: string | null): void {
+    if (status.value !== 'ready') return
+    postCommand('highlight', { selector })
+  }
+
+  function dispose(): void {
+    reset()
+  }
+
+  return {
+    status,
+    height,
+    capabilities,
+    negotiated,
+    handleMessage,
+    reset,
+    dispose,
+    pick,
+    resolveAnchors,
+    highlight,
+  }
+}
+
+export { deriveAnchorPresentation }

@@ -15,7 +15,8 @@
  */
 import { overlayControl, getOverlayControlState } from './state'
 import type { OverlayContent, OverlayKind } from './types'
-import { openRunTab, openCanvasTab, switchL1, resetWorkspace, getWorkspaceState } from './workspace'
+import { openRunTab, openCanvasTab, openArtifactTab, switchL1, resetWorkspace, getWorkspaceState } from './workspace'
+import type { ArtifactKey } from '@zhushanwen/extension-protocol'
 
 /**
  * 内置内容类型词表（与 @taiji/shared OverlayContentKind / domain/drawer OVERLAY_REGISTRY
@@ -23,7 +24,7 @@ import { openRunTab, openCanvasTab, switchL1, resetWorkspace, getWorkspaceState 
  * openOverlayContent 的寻址分派依据：命中 = 内置（scheduler 可组装、workflow 凭 runId
  * 走参数化通道），未命中 = 插件声明 id（§6.8 载体）。
  */
-const BUILTIN_OVERLAY_KINDS = ['browser', 'workflow', 'scheduler', 'canvas'] as const satisfies readonly OverlayKind[]
+const BUILTIN_OVERLAY_KINDS = ['browser', 'workflow', 'scheduler', 'canvas', 'artifact'] as const satisfies readonly OverlayKind[]
 
 /** 内置词表中 openOverlayContent 不可寻址的成员（载荷需专属参数，走专属入口）。
  *  D2 起 workflow 凭 params.runId 出表（参数化通道 + 专属入口并存）；canvas 与 browser
@@ -45,6 +46,9 @@ function isValidContent(content: OverlayContent): boolean {
   }
   if (content.kind === 'canvas') {
     return content.payload.canvasId.trim() !== '' && content.payload.sessionId.trim() !== ''
+  }
+  if (content.kind === 'artifact') {
+    return content.payload.sessionId.trim() !== '' && content.payload.artifactId.trim() !== ''
   }
   if (content.kind === 'plugin') {
     return content.payload.contentId.trim() !== '' && content.payload.sessionId.trim() !== ''
@@ -131,6 +135,22 @@ export function openOverlayWorkspace(sessionId: string, target: OverlayWorkspace
  *
  * 已开态调用 = 单例换内容；无效载荷 no-op（openOverlayWorkspace 校验）。
  */
+/**
+ * 打开评审台浮层（唯一入口；单例换内容）：写 workspace l1='artifact' + artifactKey 再
+ * openOverlay({kind:'artifact', payload:key})。无效载荷（空 sessionId / artifactId）no-op。
+ */
+export function openArtifactOverlay(key: ArtifactKey, sessionId?: string): void {
+  const owner = sessionId ?? key.sessionId
+  if (owner.trim() === '' || key.sessionId.trim() === '' || key.artifactId.trim() === '') {
+    console.warn('[overlay] openArtifactOverlay: invalid ArtifactKey (no-op)')
+    return
+  }
+  const ws = getWorkspaceState()
+  if (ws.sessionId !== owner) resetWorkspace(owner)
+  openArtifactTab({ ...key, sessionId: owner })
+  openOverlay({ kind: 'artifact', payload: { ...key, sessionId: owner } })
+}
+
 export function openSchedulerOverlay(sessionId: string): void {
   openOverlayWorkspace(sessionId, { kind: 'scheduler' })
 }

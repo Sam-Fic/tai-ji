@@ -453,6 +453,9 @@ export const ROUTE_TABLE: Record<string, RouteTableEntry> = {
   // sessionId——按 payload 形状进 session 通道，漏声明则模块级单订阅
   // （use-canvas-sync onCrossSession）永收不到：托盘计数不刷新 / 创建后自动唤起死亡。
   'canvas.updated': { crossSession: true },
+  'artifact.updated': { crossSession: true },
+  'artifact.present': { crossSession: true },
+  'comment.updated': { crossSession: true },
   // ── E 程序增量通道（会话摘要投影 + 增量通道，design §路由与消费）──
   // session.summary / session.removed 帧均带顶层 sessionId 走 sid 分支：seqGate 无 seq
   // 放行（error 条目同款；broker 全局通道帧不占 bus seq 空间）→ dispatchSession（未订阅

@@ -108,5 +108,10 @@
     "name": "@zhushanwen/pi-provider-aggregation",
     "description": "Model aggregation routing: one virtual model backed by multiple provider endpoints, routed per request by time-window / quota / retry rules",
     "tier": "feature"
+  },
+  {
+    "name": "@zhushanwen/pi-artifact",
+    "description": "Artifact tools: register / present / comments_list / comment_respond via the ARTIFACT_MARKER channel",
+    "tier": "feature"
   }
 ]

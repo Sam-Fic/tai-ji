@@ -40,6 +40,9 @@ import { ExtensionTimeoutManager } from '../services/extension-timeout-manager.j
 import type { PendingUIRequest, PendingUIRequestResolved } from '../services/extension-timeout-manager.js'
 import { ConnectionManager, type ConnectionManagerOptions, type ArtifactHttpHandler } from './connection-manager.js'
 import type { ArtifactService } from '../services/artifact-service.js'
+import type { ArtifactProviderRegistry } from '../services/artifact/artifact-provider-registry.js'
+import type { FileArtifactProvider } from '../services/artifact/providers/file-artifact-provider.js'
+import type { CommentService } from '../services/comment/comment-service.js'
 import { ServerMessageBroker } from './message-broker.js'
 import { SettingsMessageHandler } from './settings-message-handler.js'
 import { SessionMessageHandler } from './session-message-handler.js'
@@ -130,6 +133,10 @@ export interface RuntimeServerOptionalServices {
    * 装配缺省 = artifact.ticket 落 unknown_type、端点不注入）。
    */
   artifact?: ArtifactService
+  /** artifacts + preview + comment 基建：provider 注册表 / file provider / comment service（组合根注入）。 */
+  artifactRegistry?: ArtifactProviderRegistry
+  fileArtifactProvider?: FileArtifactProvider
+  commentService?: CommentService
   handoff?: HandoffService
   preset?: PresetService
   auth?: IAuthService
@@ -852,6 +859,15 @@ export class RuntimeServer implements IMessageBroker {
 
   handleCanvasRequest(requestId: string, sessionId: string, action: CanvasMarkerAction | '__malformed__', params: Record<string, unknown>): void {
     this.canvasHandler.handle(requestId, sessionId, action, params)
+  }
+
+  /** artifact marker 请求处理入口（由 EventAdapter 旁路 fire-and-forget 调）。 */
+  handleArtifactMarkerRequest(requestId: string, sessionId: string, action: string, params: Record<string, unknown>): void {
+    const handler = this.routableHandlers?.artifactFeatureHandler
+    if (!handler) return
+    void handler.handleMarker(requestId, sessionId, action as never, params).catch((e) => {
+      console.error('[server] artifact marker request failed:', toErrorMessage(e))
+    })
   }
 
   // ── Lifecycle ──────────────────────────────────────────────────

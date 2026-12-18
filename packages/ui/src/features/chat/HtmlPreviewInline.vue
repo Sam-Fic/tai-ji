@@ -90,6 +90,16 @@
               @click="showSource"
             >{{ t('panel.htmlPreview.tabSource') }}</Button>
           </div>
+          <!-- 评审台打开（手动兜底入口：路径落 artifacts 树内即显示；不碰状态机） -->
+          <Button
+            v-if="benchAvailable"
+            variant="ghost"
+            size="sm"
+            class="h-5 rounded-sm px-1.5 text-[length:var(--text-2xs)]"
+            :title="t('panel.artifact.openBench')"
+            data-testid="html-preview-open-bench"
+            @click="openBench"
+          >{{ t('panel.artifact.openBench') }}</Button>
           <!-- 刷新：仅 iframe 已挂载态（revision 递增重走解析，断连失败保留缓存回看） -->
           <Button
             v-if="iframeMounted"
@@ -247,6 +257,8 @@ import { ChevronDown, ChevronUp, FileCode2, Loader2, Maximize2, RefreshCw } from
 import { Button } from '../../primitives/button'
 import HtmlPreviewFullscreenDialog from './HtmlPreviewFullscreenDialog.vue'
 import { useChatViewDeps } from './chat-view-deps'
+import { artifactsRelPathOf } from '@taiji/shared'
+import { openArtifactBenchFromPath } from '../artifact/ports'
 import { basenameOf, isAbsolutePath, resolvePosixPath } from './html-preview-path'
 
 const { t } = useI18n()
@@ -261,6 +273,24 @@ const props = defineProps<{
   /** 相对资源解析基准目录（绝对路径；props 覆盖优先，缺省走 deps.sessionCwdOf） */
   resourceBaseDir?: string
 }>()
+
+const emit = defineEmits<{
+  'open-artifact': [payload: { sessionId: string; path: string }]
+}>()
+
+const benchAvailable = computed(() => {
+  const sid = props.sessionId ?? ''
+  const abs = resolvedPath.value
+  return sid !== '' && abs !== null && artifactsRelPathOf(abs, sid) !== null
+})
+
+function openBench(): void {
+  const sid = props.sessionId ?? ''
+  const abs = resolvedPath.value
+  if (sid === '' || abs === null) return
+  emit('open-artifact', { sessionId: sid, path: abs })
+  openArtifactBenchFromPath(sid, abs)
+}
 
 /** 视图模式：preview=iframe 渲染（默认）/ source=shiki 源码高亮（需 deps.readArtifact） */
 type InlineViewMode = 'preview' | 'source'

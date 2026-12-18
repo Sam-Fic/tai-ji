@@ -654,6 +654,34 @@ export default {
  
   },
   // html-preview fence inline preview container (chat-html-support §6.3 D3, v16 form change; degrade reason codes map one-to-one)
+  artifact: {
+    comments: 'Comments',
+    empty: 'No artifacts',
+    emptyHint: 'Waiting for an agent to register or write artifacts',
+    loading: 'Loading artifact…',
+    unavailable: 'Artifact unavailable',
+    noRenderer: 'No renderer: kind={kind}',
+    bridgeUnnegotiated: 'Not negotiated yet',
+    autoRefreshFailed: 'Auto-refresh failed — refresh manually',
+    refresh: 'Refresh',
+    commentMode: 'Comment mode',
+    sendToAgent: 'Send to agent',
+    switchArtifact: 'Switch artifact',
+    draftPlaceholder: 'Write a comment…',
+    submit: 'Submit',
+    cancel: 'Cancel',
+    noComments: 'No comments',
+    agentNoResponse: 'Agent did not respond',
+    orphanGroup: 'Orphan comments',
+    orphanUnknown: 'Unknown state',
+    openBench: 'Open review bench',
+    anchor: {
+      current: 'Current',
+      outdated: 'Based on old revision',
+      stale: 'Fuzzy match',
+      lost: 'Anchor lost',
+    },
+  },
   htmlPreview: {
     // Source | Preview toggle (default preview) + refresh + collapse/expand (height cap toggle)
     tabPreview: 'Preview',

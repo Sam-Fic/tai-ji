@@ -12,7 +12,7 @@ import {
   setImageSourceModeProbe,
   setImageSourceReadPort,
 } from '@taiji/core'
-import { getOverlayControlState, getWorkspaceState } from '@taiji/core/domain/overlay'
+import { getOverlayControlState, getWorkspaceState, openArtifactOverlay } from '@taiji/core/domain/overlay'
 import { resolvePlatform } from './platform/resolve-platform'
 import { initExtensionHostBridge, getExtensionBus } from './composables/shell/useExtensionHostBridge'
 import { initPermissionRequest } from './composables/shell/usePermissionRequest'
@@ -22,7 +22,10 @@ import { installHiddenAnimationPause } from './boot/hidden-animation-pause'
 import { installHeapObserver } from './boot/heap-observer'
 import { deriveCanvasOverlaySnapshot, registerCanvasOverlayBridge } from './composables/use-canvas-sync'
 import { openCanvasTab } from './components/panel/workflow-viz/overlay/workflow-viz-overlay'
-import { getArtifactCachePutPort, getArtifactLoopbackUrlPort, getArtifactPreviewReadPort, getImageCacheWritePort, getImageSourceReadPort } from './lib/ipc'
+import { getArtifactCachePutPort, getArtifactLoopbackUrlPort, getArtifactPreviewReadPort, getDataDir, getImageCacheWritePort, getImageSourceReadPort } from './lib/ipc'
+import { setArtifactRendererUrlPort, setArtifactOverlayOpener, setArtifactBenchPathOpener, ensureBuiltinArtifactRenderers } from '@taiji/ui/features/artifact'
+import { resolveArtifactPreviewUrl } from '@taiji/core'
+import { artifactsRelPathOf } from '@taiji/shared'
 import { registerVidOwnerResolver } from '@taiji/shared'
 import { useWorkflowStore } from './stores/workflow'
 import './styles/bundled-fonts'
@@ -62,6 +65,30 @@ setArtifactPreviewPorts({
   read: getArtifactPreviewReadPort(),
   cachePut: getArtifactCachePutPort(),
   loopbackUrl: getArtifactLoopbackUrlPort(),
+})
+
+// artifact 评审台装配（渲染器 URL 端口 + 打开端口 + 卡片按钮端口 + 内置 html/deck 注册）
+ensureBuiltinArtifactRenderers()
+let artifactNavSeq = 0
+setArtifactRendererUrlPort(async (artifact, revision, loadId) => {
+  const dataDir = await getDataDir()
+  if (!dataDir) return { ok: false, reason: 'unavailable' }
+  const prefix = `${artifact.sessionId}/`
+  const relPath = artifact.artifactId.startsWith(prefix) ? artifact.artifactId.slice(prefix.length) : artifact.artifactId
+  const absPath = `${dataDir.replace(/\/$/, '')}/ext-sessions/${artifact.sessionId}/artifacts/${relPath}`
+  const res = await resolveArtifactPreviewUrl(artifact.sessionId, absPath, ++artifactNavSeq)
+  if (!res.ok) return { ok: false, reason: res.reason }
+  const sep = res.url.includes('?') ? '&' : '?'
+  return {
+    ok: true,
+    url: `${res.url}${sep}bridge=1&revision=${encodeURIComponent(revision)}&loadId=${encodeURIComponent(loadId)}`,
+  }
+})
+setArtifactOverlayOpener((key, sessionId) => openArtifactOverlay(key, sessionId))
+setArtifactBenchPathOpener((sessionId, absPath) => {
+  const rel = artifactsRelPathOf(absPath, sessionId)
+  if (!rel) return
+  openArtifactOverlay({ sessionId, providerId: 'file', artifactId: `${sessionId}/${rel}` }, sessionId)
 })
 
 // canvas 自动唤起桥装配（problem-solve-canvas §3.1(3)，u-canvas-store）：store/sync 不

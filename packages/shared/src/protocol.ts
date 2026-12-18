@@ -100,6 +100,16 @@ import type { ReadinessSnapshot, SessionsRecoveryProgressPayload } from './readi
 // SubagentEngineModelInfo 同款直引：单源 = extension-protocol subagent-engine 契约范围，
 // 消除 shared 侧双声明漂移（engine-provider-unification D5）。
 import type { PlanLifecycleState, SubagentEngineModelInfo } from '@zhushanwen/extension-protocol'
+import type {
+  ArtifactInvalidation,
+  ArtifactKey,
+  ArtifactRef,
+  CommentCommand,
+  CommentCommandResult,
+  CommentThread,
+  DeliveryReceipt,
+  ThreadView,
+} from '@zhushanwen/extension-protocol'
 
 // PluginViewMeta（widget 宿主元数据形状 SSOT 直引）：Partial<WidgetMeta>，字面量形状
 // 单源于 extension-protocol core/types（插件 views.update 可选 meta，D7——镜像会造双源）。
@@ -504,6 +514,9 @@ export type ClientMessageType =
   // 全量状态经 canvas.get 拉取 + canvas.updated 广播失效收敛（拉为主，ADR-0097），
   // mutate reply 只回事件回执（eventId/evType/summary）或结构化错误，不进 MUTATION_DOMAINS。
   | 'canvas.list' | 'canvas.get' | 'canvas.mutate'
+  // artifact / comment 域（artifacts + preview + comment 基建）：artifact.list 清单聚合；
+  // comment.list / comment.execute 评论事务入口；comment.injectDeliveryReceipt 非打包态测试钩子。
+  | 'artifact.list' | 'comment.list' | 'comment.execute' | 'comment.injectDeliveryReceipt'
   // runtime.readiness（startup-readiness-and-current-state 设计 §7.1/D1，u-m0 M0 契约期）：
   // readiness 快照拉取 RPC（出口三件套之一——按需与重连拉取，持续态唯一真相）。无参数；
   // reply 与 request 同名（payload 消费型同名模式）。payload/reply
@@ -542,6 +555,7 @@ export const CLIENT_MESSAGE_TYPES = [
   'btw.create', 'btw.remove',
   // ── canvas 域 ──
   'canvas.get', 'canvas.list', 'canvas.mutate',
+  'artifact.list', 'comment.list', 'comment.execute', 'comment.injectDeliveryReceipt',
   // ── config 域 ──
   'config.applyImportProviders', 'config.archives', 'config.checkEnvVars', 'config.deleteAgent',
   'config.deleteProvider', 'config.deleteSkill', 'config.detectSources', 'config.discoverModels',
@@ -1918,6 +1932,11 @@ export interface ClientMessageMap {
   'canvas.list': { sessionId: string }
   'canvas.get': { canvasId: string; sessionId: string }
   'canvas.mutate': { actor: CanvasActor; sessionId: string } & CanvasMutateRequest
+  // artifact.* / comment.* 请求 payload
+  'artifact.list': { sessionId: string }
+  'comment.list': { sessionId: string; key?: ArtifactKey }
+  'comment.execute': { sessionId: string; command: CommentCommand }
+  'comment.injectDeliveryReceipt': { sessionId: string; receipt: DeliveryReceipt }
   // runtime.readiness：无参只读查询（Record<string, never>；
   // startup-readiness-and-current-state 设计 §7.1，u-m0 M0 契约期）。reply 同名，
   // 载荷形状 SSOT 在 ./readiness（ReadinessSnapshot）。
@@ -2375,6 +2394,11 @@ export type ServerMessageType =
   | 'canvas.updated'
   // canvas.* 三 RPC 的 reply（与 request 同名——session.subscribe 同名模式）。
   | 'canvas.list' | 'canvas.get' | 'canvas.mutate'
+  // artifact / comment 域帧：artifact.updated 失效提示（ADR-0097 拉为主）；artifact.present 独立
+  // 展示请求（best-effort 幂等无 requestId）；其余为同名 RPC reply。
+  | 'artifact.updated' | 'artifact.present'
+  | 'artifact.list' | 'comment.list' | 'comment.execute' | 'comment.injectDeliveryReceipt'
+  | 'comment.updated'
 
 /** skill 缓存失效广播的作用域：global=全局 skill 变动，project=某项目 cwd 的 skill 变动。 */
 export type SkillCacheScope = 'global' | 'project'
@@ -4484,6 +4508,24 @@ export interface ServerMessageMapBase {
   // renderer 侧经 ROUTE_TABLE crossSession 声明进跨会话通道，消费方 use-canvas-sync
   // 模块级单订阅按归属过滤）；收到后重新拉取。
   'canvas.updated': { canvasId: string; sessionId: string; evType: CanvasEventType; eventId: string; summary: string }
+  // ── artifact / comment 域 ──
+  'artifact.updated': ArtifactInvalidation
+  'artifact.present': { key: ArtifactKey; sessionId: string }
+  'comment.updated': { sessionId: string }
+  'artifact.list': {
+    artifacts: ArtifactRef[]
+    diagnostics: Array<{
+      providerId: string
+      reconcileError?: { code: string; message: string; recover: string }
+    }>
+  }
+  'comment.list': {
+    threads: Array<CommentThread & { orphan: boolean | 'unknown' }>
+    views: Record<string, ThreadView>
+    error?: { code: string; recover: string }
+  }
+  'comment.execute': CommentCommandResult
+  'comment.injectDeliveryReceipt': { ok: true } | { ok: false; error: { code: string; recover: string } }
 }
 
 /**
@@ -5023,6 +5065,10 @@ export interface ReplyPayloadMap {
   'canvas.list': ServerMessageMap['canvas.list']
   'canvas.get': ServerMessageMap['canvas.get']
   'canvas.mutate': ServerMessageMap['canvas.mutate']
+  'artifact.list': ServerMessageMap['artifact.list']
+  'comment.list': ServerMessageMap['comment.list']
+  'comment.execute': ServerMessageMap['comment.execute']
+  'comment.injectDeliveryReceipt': ServerMessageMap['comment.injectDeliveryReceipt']
 }
 
 /**

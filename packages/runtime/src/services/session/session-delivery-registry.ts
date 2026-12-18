@@ -117,6 +117,8 @@ export interface SessionDeliveryDeps {
    * disarm）。债权裁决体 settleDeliveryReceipt 已退役。
    */
   onSettledMessage?: (sessionId: string, msg: DeliveryMessage, outcome: 'delivered' | 'rejected') => void
+  /** checked 路径投递失败桥（此层持有 deliveryId；artifact 评论域回执来源）。 */
+  onDeliveryRejected?: (sessionId: string, deliveryId: string, reason: string) => void
   /**
    * 执行派发成功回调（v13.1 D3 注入锚）：消息实际进入目标执行通道（prompt /
    * sendCustomMessage 被 pi 受理）后触发，每条派发恰一次。组合根桥接
@@ -2691,6 +2693,7 @@ export function createSessionDeliveryRegistry(
       payload !== undefined ? failureLogPreview(payload) : '(payload absent)',
       message,
     )
+    deps.onDeliveryRejected?.(sessionId, id, message)
     deps.getMessageBus()?.publish(sessionId, {
       type: 'message.error',
       payload: { sessionId, message: `消息投递失败：${message}` },

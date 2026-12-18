@@ -1,0 +1,127 @@
+<!--
+  HtmlArtifactRenderer —— 默认 HTML / deck 渲染器（iframe 桥适配器）。
+  - sandbox="allow-scripts" 单权限（不含同源权限）
+  - 每次导航经 core randomUuid() 生成 loadId（禁直调 crypto.randomUUID）
+  - URL = 注入点票据 URL + bridge=1&revision&loadId
+  - 桥未握手显示「尚未协商」；高度来自 content-size notify
+-->
+<template>
+  <div class="flex h-full min-h-0 flex-col" data-testid="artifact-html-renderer">
+    <div v-if="bridge.status.value !== 'ready'" class="flex items-center gap-2 border-b border-hairline px-3 py-1 text-[length:var(--text-2xs)] text-neutral-mid">
+      <span data-testid="artifact-bridge-unnegotiated">{{ t('panel.artifact.bridgeUnnegotiated') }}</span>
+    </div>
+    <div v-if="urlState.kind === 'error'" class="p-3 text-[length:var(--text-xs)] text-danger" data-testid="artifact-renderer-error">
+      {{ urlState.message }}
+    </div>
+    <div v-else-if="urlState.kind !== 'ready'" class="p-3 text-[length:var(--text-xs)] text-neutral-mid" data-testid="artifact-renderer-loading">
+      {{ t('panel.artifact.loading') }}
+    </div>
+    <div v-else class="min-h-0 flex-1 overflow-auto bg-white">
+      <div :style="widthStyle" class="mx-auto">
+        <iframe
+          ref="iframeRef"
+          :src="urlState.url"
+          sandbox="allow-scripts"
+          class="block w-full border-0 bg-white"
+          :style="{ height: `${bridge.height.value}px` }"
+          :data-load-id="loadId"
+          data-testid="artifact-renderer-iframe"
+          :title="artifact.title ?? artifact.artifactId"
+          @load="onIframeLoad"
+        />
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import type { AnchorResolution, AnchorResolveItem, AnchorSelection, ArtifactRef, BridgeCapability } from '@zhushanwen/extension-protocol'
+import { randomUuid } from '@taiji/core'
+import { resolveArtifactRendererUrl } from './ports'
+import { useArtifactBridge } from './useArtifactBridge'
+import { ARTIFACT_TARGET_WIDTHS } from './registry'
+
+const props = defineProps<{
+  artifact: ArtifactRef
+}>()
+
+const emit = defineEmits<{
+  'bridge-ready': [ready: boolean]
+}>()
+
+const { t } = useI18n()
+const iframeRef = ref<HTMLIFrameElement | null>(null)
+const loadId = ref<string>(randomUuid())
+const revision = computed(() => props.artifact.revision)
+const artifactId = computed(() => props.artifact.artifactId)
+
+const bridge = useArtifactBridge({
+  iframe: () => iframeRef.value,
+  artifactId: () => artifactId.value,
+  revision: () => revision.value,
+  loadId: () => loadId.value,
+  onHello: () => emit('bridge-ready', true),
+})
+
+const urlState = ref<{ kind: 'loading' } | { kind: 'ready'; url: string } | { kind: 'error'; message: string }>({ kind: 'loading' })
+
+const widthStyle = computed(() => {
+  const target = props.artifact.target ?? 'desktop'
+  const width = ARTIFACT_TARGET_WIDTHS[target]
+  return width === null ? { width: '100%' } : { width: `${width}px`, maxWidth: '100%' }
+})
+
+function onWindowMessage(ev: MessageEvent): void {
+  bridge.handleMessage(ev)
+}
+
+async function navigate(): Promise<void> {
+  bridge.reset()
+  emit('bridge-ready', false)
+  loadId.value = randomUuid()
+  urlState.value = { kind: 'loading' }
+  const res = await resolveArtifactRendererUrl(props.artifact, props.artifact.revision, loadId.value)
+  if (res.ok) urlState.value = { kind: 'ready', url: res.url }
+  else urlState.value = { kind: 'error', message: res.reason }
+}
+
+function onIframeLoad(): void {
+  // hello 由产物脚本主动发；load 只作 URL 就绪后的观察点（不判死、不设超时）
+}
+
+function reload(): void {
+  void navigate()
+}
+
+watch(
+  () => [props.artifact.artifactId, props.artifact.revision] as const,
+  () => {
+    void navigate()
+  },
+)
+
+onMounted(() => {
+  window.addEventListener('message', onWindowMessage)
+  void navigate()
+})
+
+onUnmounted(() => {
+  window.removeEventListener('message', onWindowMessage)
+  bridge.dispose()
+})
+
+defineExpose({
+  kind: computed(() => props.artifact.kind),
+  anchorKinds: ['element'] as const,
+  bridgeCapabilities: ['content-size', 'selection', 'anchors'] as readonly BridgeCapability[],
+  pick: (): Promise<AnchorSelection> => bridge.pick(),
+  resolveAnchors: (items: readonly AnchorResolveItem[], ctx: { currentRevision: string }): Promise<AnchorResolution[]> =>
+    bridge.resolveAnchors(items, ctx),
+  highlight: (selector: string | null): void => bridge.highlight(selector),
+  reload,
+  bridgeStatus: bridge.status,
+  negotiated: bridge.negotiated,
+})
+</script>

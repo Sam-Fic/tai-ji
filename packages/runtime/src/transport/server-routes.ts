@@ -22,6 +22,10 @@ import { SubagentMessageHandler } from './subagent-message-handler.js'
 import { GitMessageHandler } from './git-message-handler.js'
 import { FileMessageHandler } from './file-message-handler.js'
 import { ArtifactMessageHandler } from './artifact-message-handler.js'
+import { ArtifactFeatureMessageHandler } from './artifact-feature-message-handler.js'
+import type { ArtifactProviderRegistry } from '../services/artifact/artifact-provider-registry.js'
+import type { FileArtifactProvider } from '../services/artifact/providers/file-artifact-provider.js'
+import type { CommentService } from '../services/comment/comment-service.js'
 import { WorkspaceMessageHandler } from './workspace-message-handler.js'
 import { ProjectMessageHandler } from './project-message-handler.js'
 import { WorktreeMessageHandler } from './worktree-message-handler.js'
@@ -52,6 +56,7 @@ export type RoutableHandlers = {
   presetMessageHandler?: PresetMessageHandler
   btwMessageHandler?: BtwMessageHandler
   artifactMessageHandler?: ArtifactMessageHandler
+  artifactFeatureHandler?: ArtifactFeatureMessageHandler
 }
 
 export type AssembleRoutableHandlersDeps = {
@@ -64,6 +69,9 @@ export type AssembleRoutableHandlersDeps = {
   fileService?: FileService
   /** 产物归属服务（remote-host-parity E2/E5）：ArtifactMessageHandler 装配依赖；缺席 = artifact.ticket 落 unknown_type。 */
   artifactService?: ArtifactService
+  artifactRegistry?: ArtifactProviderRegistry
+  fileArtifactProvider?: FileArtifactProvider
+  commentService?: CommentService
   /** ws → 稳定连接标识（server.ts 单点分配；票据绑定/轮换/撤销的索引键）。 */
   artifactConnectionId?: (ws: WsType) => string
   messageBus?: IMessageBus
@@ -166,6 +174,19 @@ function assembleFeatureHandlers(deps: AssembleRoutableHandlersDeps) {
           connectionIdOf: deps.artifactConnectionId,
         })
         : undefined,
+    artifactFeatureHandler:
+      optional.artifactRegistry && optional.fileArtifactProvider && optional.commentService
+        ? new ArtifactFeatureMessageHandler({
+          ...messaging,
+          providerRegistry: optional.artifactRegistry,
+          fileProvider: optional.fileArtifactProvider,
+          commentService: optional.commentService,
+          sendExtensionUiResponse: (sessionId, requestId, response, method) =>
+            deps.sessionService.getRpcClient(sessionId)?.sendExtensionUiResponse(requestId, response, method) ?? false,
+          broadcast: deps.broadcast,
+          nextPushId: deps.nextPushId,
+        })
+        : undefined,
   }
 }
 
@@ -236,6 +257,7 @@ export function buildServerRoutes(params: {
     ...entriesFrom(routable.presetMessageHandler, (h, msg, ws) => h.handlePresetMessage(msg, ws)),
     ...entriesFrom(routable.btwMessageHandler, (h, msg, ws) => h.handleBtwMessage(msg, ws)),
     ...entriesFrom(routable.artifactMessageHandler, (h, msg, ws) => h.handleArtifactMessage(msg, ws)),
+    ...entriesFrom(routable.artifactFeatureHandler, (h, msg, ws) => h.handleArtifactMessage(msg, ws)),
   ]
 
   const seen = new Set<ClientMessageType>()

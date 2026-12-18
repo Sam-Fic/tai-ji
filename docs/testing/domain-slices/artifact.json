@@ -2,13 +2,42 @@
   "name": "artifact",
   "summary": "产物端点（remote-host-parity F8/F9/F10）：runtime 带票据产物 HTTP 端点（artifact-http）+ ArtifactService（票据生命周期/路径归属校验）+ WS artifact.ticket RPC（artifact-message-handler 及 server 侧接线：连接标识分配/断开撤销）；桌面缓存拉取与移动端同源直连的数据面",
   "layers": [
-    "runtime"
+    "core",
+    "shared",
+    "protocol",
+    "runtime",
+    "extension",
+    "renderer",
+    "ui"
   ],
   "scope": {
     "runtime": [
-      "packages/runtime/src/infra/artifact-http.ts",
-      "packages/runtime/src/services/artifact-service.ts",
-      "packages/runtime/src/transport/artifact-message-handler.ts"
+      "packages/runtime/src/services/artifact/**",
+      "packages/runtime/src/services/comment/**",
+      "packages/runtime/src/transport/artifact-feature-message-handler.ts",
+      "packages/runtime/src/infra/artifact-http.ts"
+    ],
+    "core": [
+      "packages/core/src/domain/artifact/**",
+      "packages/core/src/domain/comment/**",
+      "packages/core/src/transport/api/domains/artifact.ts",
+      "packages/core/src/transport/api/domains/comment.ts"
+    ],
+    "shared": [
+      "packages/shared/src/artifact-bridge/**"
+    ],
+    "protocol": [
+      "packages/extension-protocol/src/extensions/artifact/**"
+    ],
+    "extension": [
+      "extensions/taiji/artifact/**"
+    ],
+    "renderer": [
+      "packages/renderer/src/composables/use-artifact-sync.ts",
+      "packages/renderer/src/stores/artifact.ts"
+    ],
+    "ui": [
+      "packages/ui/src/features/artifact/**"
     ]
   },
   "tests": [
@@ -17,9 +46,16 @@
     "packages/runtime/test/artifact-ticket.test.ts",
     "packages/runtime/test/artifact-ownership-fs.test.ts",
     "packages/runtime/test/artifact-message-handler.test.ts",
-    "packages/runtime/test/server-artifact-wiring.test.ts"
+    "packages/runtime/test/server-artifact-wiring.test.ts",
+    "packages/extension-protocol/src/__tests__/artifact-contract.test.ts",
+    "packages/shared/src/__tests__/artifact-bridge.test.ts",
+    "packages/runtime/src/__tests__/artifact-file-provider.test.ts",
+    "packages/runtime/src/__tests__/comment-design-adapter.test.ts",
+    "extensions/taiji/artifact/src/__tests__/marker-contract.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],
-  "e2eRules": []
+  "e2eRules": [
+    "E2E-ARTIFACT-01"
+  ]
 }

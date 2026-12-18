@@ -1,0 +1,223 @@
+/**
+ * CommentService —— runtime 评论域编排：
+ * - adapter 路由（按 providerId；不存在 → adapter_not_registered）
+ * - per-session mutation 队列（Promise 链 + 队列步内状态复核）
+ * - execute / onDeliveryReceipt / onTurnEnded / 生产回执桥全部入队
+ * - 投递两阶段（accepted = sendMessage 同步回执 clientUuid；delivered/rejected 经桥层回执）
+ */
+import {
+  commentError,
+  parseCommentDeliveryIds,
+  type ArtifactKey,
+  type CommentAdapter,
+  type CommentCommand,
+  type CommentCommandResult,
+  type CommentThread,
+  type DeliveryReceipt,
+  type ProviderId,
+  type ThreadView,
+} from '@zhushanwen/extension-protocol'
+
+export type CommentListResult = {
+  threads: CommentThread[]
+  views: Record<string, ThreadView>
+}
+
+export type InjectReceiptResult = { ok: true } | { ok: false; error: { code: string; recover: string } }
+
+export class CommentService {
+  private readonly adapters = new Map<ProviderId, CommentAdapter>()
+  private readonly chains = new Map<string, Promise<unknown>>()
+  private onChanged: ((sessionId: string) => void) | undefined
+
+  setOnChanged(cb: (sessionId: string) => void): void {
+    this.onChanged = cb
+  }
+
+  private notifyChanged(sessionId: string): void {
+    try {
+      this.onChanged?.(sessionId)
+    } catch {
+      // 变更通知 best-effort（广播失败不影响事务结果）
+      void 0
+    }
+  }
+
+  registerAdapter(adapter: CommentAdapter): void {
+    this.adapters.set(adapter.providerId, adapter)
+  }
+
+  getAdapter(providerId: ProviderId): CommentAdapter | undefined {
+    return this.adapters.get(providerId)
+  }
+
+  private enqueue<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.chains.get(sessionId) ?? Promise.resolve()
+    const run = prev.catch(() => undefined).then(() => fn())
+    this.chains.set(sessionId, run)
+    void run.then(
+      () => this.release(sessionId, run),
+      () => this.release(sessionId, run),
+    )
+    return run
+  }
+
+  private release(sessionId: string, run: Promise<unknown>): void {
+    if (this.chains.get(sessionId) === run) this.chains.delete(sessionId)
+  }
+
+  async list(sessionId: string, key?: ArtifactKey): Promise<CommentListResult & { error?: { code: string; recover: string } }> {
+    const threads: CommentThread[] = []
+    const views: Record<string, ThreadView> = {}
+    let error: { code: string; recover: string } | undefined
+    const targets = key !== undefined
+      ? ([this.adapters.get(key.providerId)].filter((a): a is CommentAdapter => a !== undefined))
+      : [...this.adapters.values()]
+    for (const adapter of targets) {
+      try {
+        const list = await adapter.list(sessionId, key)
+        for (const t of list) {
+          threads.push(t)
+          views[t.threadId] = adapter.view(t)
+        }
+      } catch (e) {
+        const code = (e as { code?: string })?.code ?? 'comments_store_corrupt'
+        error = { code, recover: `评论存储读取失败（${e instanceof Error ? e.message : String(e)}）：修复或删除损坏的 comments.json 后重试` }
+      }
+    }
+    return { threads, views, ...(error !== undefined ? { error } : {}) }
+  }
+
+  execute(sessionId: string, command: CommentCommand): Promise<CommentCommandResult> {
+    return this.enqueue(sessionId, async () => {
+      const adapter = this.adapters.get(command.key.providerId)
+      if (adapter === undefined) {
+        return { error: commentError('adapter_not_registered', `providerId=${command.key.providerId} 无评论适配器：核对 ArtifactKey 后重试`) }
+      }
+      try {
+        const result = await adapter.execute(command)
+        this.notifyChanged(sessionId)
+        return result
+      } catch (e) {
+        const code = (e as { code?: string })?.code ?? 'invalid_transition'
+        return { error: { code: code as never, recover: e instanceof Error ? e.message : String(e) } }
+      }
+    })
+  }
+
+  /** 生产回执桥：delivered/rejected 回执（来自 onSettled / onDeliveryFailure）。 */
+  onDeliveryReceipt(receipt: DeliveryReceipt): Promise<InjectReceiptResult> {
+    return this.enqueue(receipt.sessionId, async () => {
+      const adapter = await this.findAdapterForThread(receipt.sessionId, receipt.threadId)
+      if (adapter === undefined) {
+        console.warn(`[comment] receipt no adapter sid=${receipt.sessionId} thread=${receipt.threadId}`)
+        return { ok: true }
+      }
+      const res = await this.deliverToAdapter(adapter, receipt)
+      this.notifyChanged(receipt.sessionId)
+      return res
+    })
+  }
+
+  private async deliverToAdapter(adapter: CommentAdapter, receipt: DeliveryReceipt): Promise<InjectReceiptResult> {
+    try {
+      await adapter.onDeliveryReceipt(receipt)
+      return { ok: true }
+    } catch (e) {
+      const code = (e as { code?: string })?.code ?? 'invalid_transition'
+      console.warn(`[comment] receipt rejected sid=${receipt.sessionId} thread=${receipt.threadId} delivery=${receipt.deliveryId} code=${code}`)
+      return {
+        ok: false,
+        error: { code, recover: e instanceof Error ? e.message : String(e) },
+      }
+    }
+  }
+
+  private async findAdapterForThread(sessionId: string, threadId: string): Promise<CommentAdapter | undefined> {
+    for (const adapter of this.adapters.values()) {
+      try {
+        const t = await adapter.get(sessionId, threadId)
+        if (t !== null) return adapter
+      } catch {
+        // corrupt store：继续尝试其它 adapter（单 adapter 损坏不阻断路由）
+        continue
+      }
+    }
+    return undefined
+  }
+
+  private async findDeliveryOwner(sessionId: string, deliveryId: string): Promise<{ adapter: CommentAdapter; thread: CommentThread } | null> {
+    for (const adapter of this.adapters.values()) {
+      try {
+        const threads = await adapter.list(sessionId)
+        for (const t of threads) {
+          if (t.deliveries.some((d) => d.deliveryId === deliveryId)) return { adapter, thread: t }
+        }
+      } catch {
+        // 读取失败继续扫描其它 adapter（失败隔离）
+        continue
+      }
+    }
+    return null
+  }
+
+  /** onSettled 文本回查（delivered / 非 checked rejected）：按评论块裸标记恢复 deliveryId。 */
+  onSettledText(sessionId: string, text: string, outcome: 'delivered' | 'rejected', reason?: string): Promise<void> {
+    const ids = parseCommentDeliveryIds(text)
+    if (ids.length === 0) return Promise.resolve()
+    return this.enqueue(sessionId, async () => {
+      for (const deliveryId of ids) {
+        const owner = await this.findDeliveryOwner(sessionId, deliveryId)
+        if (owner === null) {
+          console.warn(`[comment] settled receipt no owner sid=${sessionId} delivery=${deliveryId}`)
+          continue
+        }
+        const receipt: DeliveryReceipt = {
+          sessionId,
+          threadId: owner.thread.threadId,
+          deliveryId,
+          status: outcome,
+          ...(reason !== undefined ? { reason } : {}),
+        }
+        await this.deliverToAdapter(owner.adapter, receipt)
+      }
+      this.notifyChanged(sessionId)
+    })
+  }
+
+  /** checked 路径 onDeliveryFailure 桥（持有 deliveryId，不经文本回查）。 */
+  onDeliveryRejected(sessionId: string, deliveryId: string, reason: string): Promise<void> {
+    return this.enqueue(sessionId, async () => {
+      const owner = await this.findDeliveryOwner(sessionId, deliveryId)
+      if (owner === null) return
+      await this.deliverToAdapter(owner.adapter, {
+        sessionId,
+        threadId: owner.thread.threadId,
+        deliveryId,
+        status: 'rejected',
+        reason,
+      })
+      this.notifyChanged(sessionId)
+    })
+  }
+
+  /** run 级结束（agent_settled）→ onTurnEnded 入队（只提供事实、不自动转态）。 */
+  onTurnEnded(sessionId: string): Promise<void> {
+    return this.enqueue(sessionId, async () => {
+      for (const adapter of this.adapters.values()) {
+        try {
+          await adapter.onTurnEnded(sessionId)
+        } catch (e) {
+          // best-effort：单 adapter onTurnEnded 失败只留痕，不阻断其它 adapter
+          console.warn(`[comment] onTurnEnded failed provider=${adapter.providerId} sid=${sessionId}:`, e)
+        }
+      }
+      this.notifyChanged(sessionId)
+    })
+  }
+
+  /** 非打包态测试钩子：把回执投入与生产桥接同一 onDeliveryReceipt 入队入口。 */
+  injectDeliveryReceipt(sessionId: string, receipt: DeliveryReceipt): Promise<InjectReceiptResult> {
+    return this.onDeliveryReceipt({ ...receipt, sessionId })
+  }
+}

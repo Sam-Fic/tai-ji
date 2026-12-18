@@ -13,6 +13,8 @@ export default {
     overlayTabRuns: 'Runs',
     overlayTabScheduler: 'Scheduled tasks',
     overlayTabCanvas: 'Canvas',
+    overlayTabArtifact: 'Artifact',
+    overlayTabArtifactList: 'Review bench',
     runStatusRunning: 'Running',
     runStatusDone: 'Completed',
     // Agent drawer ([2026-10-19] demo-confirmed shape: trace row -> right multi-tab drawer)
