@@ -176,6 +176,8 @@ describe("seqOrderedLogs", () => {
 		const view = reduce(fixtureEvents());
 		const seqs = seqOrderedLogs(view).map((entry) => entry.seq);
 		expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+		// seq 12 是夹具里唯一 run.logged 日志事件，断言它在场证明日志条目真被提取（升序断言对空数组空洞成立）。
+		expect(seqs).toContain(12);
 	});
 });
 
