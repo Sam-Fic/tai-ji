@@ -436,14 +436,14 @@ function optimisticThreadCwd(captured: string, existing: BtwThreadInfo[]): strin
   return main?.cwd ?? ''
 }
 
-/** 新建线下一序号（取既有 btw-N 最大序号 + 1；无则按线数 + 1，用于乐观 label + toast 文案） */
+/**
+ * 新建线乐观占位下一序号（位置序 = 既有线数 + 1，与 runtime 权威同式）：权威 label =
+ * btw-<seq>，seq 为 bucket 内 createdAt 升序位置（session-list-query.ts）；新线 createdAt
+ * 恒最大落桶尾，间隙窗口（删线后未及权威拉取即新建）两序一致，消除 max+1 的偏大推测。
+ * 推测值只进 chip 占位（下次拉取整表覆写纠正，data-source-registry #44），不进 toast。
+ */
 function nextBtwLabel(threads: BtwThreadInfo[]): string {
-  let max = 0
-  for (const th of threads) {
-    const m = /^btw-(\d+)$/.exec(th.label)
-    if (m) max = Math.max(max, Number(m[1]))
-  }
-  return `btw-${max > 0 ? max + 1 : threads.length + 1}`
+  return `btw-${threads.length + 1}`
 }
 
 /** 新建线（空态 Primary / 头部按钮共用）：create reply 即 pill 数据源（D3 一次性口径） */
@@ -476,7 +476,9 @@ async function createThread(): Promise<void> {
       }
     })
     if (canWriteSelection(captured)) setBtwView(reply.sessionId)
-    if (label !== '') toastInfo(t('btw.panel.createdToast', { label }))
+    // toast 不带 label：乐观 label 是间隙态推测值，chip 占位可被下次拉取整表覆写纠正，
+    // 一次性文案不可（冻结即永久错文案）——推测值不进用户可见一次性 toast。
+    toastInfo(t('btw.panel.createdToast'))
     await nextTick()
     composerRef.value?.focusInput?.()
   } catch (e) {

@@ -208,7 +208,7 @@ describe('BtwPanel 首屏冒烟与线列表（观察者 + 使用者）', () => {
     expect(wrapper.find('[data-testid="btw-composer"]').exists()).toBe(false) // 无线程空态隐藏 composer（负向）
   })
 
-  it('新建线程：追加并激活、聚焦输入框、toast「已新建旁路线 btw-N」', async () => {
+  it('新建线程：追加并激活、聚焦输入框、toast「已新建旁路线」（不带推测 label）', async () => {
     apiMock.list.mockResolvedValue(btwLineGroups({ id: 'pi-1' }, { id: 'pi-2' }))
     apiMock.create.mockResolvedValue({ sessionId: 'pi-9', mainSid: MAIN_A, forkState: 'full' })
     const wrapper = mountPanel(MAIN_A)
@@ -225,7 +225,8 @@ describe('BtwPanel 首屏冒烟与线列表（观察者 + 使用者）', () => {
     expect(wrapper.find('[data-testid="btw-stream"]').attributes('session-id')).toBe('pi-9')
     expect(composerFocusSpy).toHaveBeenCalledTimes(1)
     const { toasts } = useToast()
-    expect(toasts.value.at(-1)?.message).toBe('已新建旁路线 btw-3')
+    // toast 不带 label：乐观 label 是间隙态推测值，不进一次性文案（chip 占位 btw-3 断言在上）
+    expect(toasts.value.at(-1)?.message).toBe('已新建旁路线')
   })
 
   it('线列表渲染 chip + 右簇新建钮恒在可视区 + 自动选中最新线 + MessageStream/Composer 装配侧（D7②）', async () => {
@@ -576,9 +577,10 @@ describe('BtwPanel 线视图激活：状态层拉取 + 流订阅建立', () => {
   })
 })
 
-// P1-2：createThread 回执后用发起时 captured 分区计算 label/toast（不跟随当前 props）
-describe('BtwPanel 跨主会话创建在途（P1-2：label 取 captured 分区）', () => {
-  it('create 在途切主会话 A→B：回执后 label 与 toast 取 A 的线序（btw-2 而非 btw-1）', async () => {
+// P1-2：createThread 回执后用发起时 captured 分区计算 label 占位（不跟随当前 props）；
+// toast 改为恒定文案不带推测 label（间隙态推测值不冻结进一次性文案）
+describe('BtwPanel 跨主会话创建在途（P1-2：label 占位取 captured 分区）', () => {
+  it('create 在途切主会话 A→B：toast 恒定不带 label；占位 label 取 A 的线序（btw-2 而非 btw-1）', async () => {
     useToast().toasts.value = []
     apiMock.list.mockImplementation(async (q: { mainSessionId?: string }) =>
       q.mainSessionId === MAIN_A ? btwLineGroups({ id: 'a-1' }) : [],
@@ -602,7 +604,25 @@ describe('BtwPanel 跨主会话创建在途（P1-2：label 取 captured 分区�
     resolveCreate({ sessionId: 'new-1', mainSid: MAIN_A, forkState: 'none' })
     await settle(wrapper)
 
-    expect(useToast().toasts.value.at(-1)?.message).toBe('已新建旁路线 btw-2')
+    expect(useToast().toasts.value.at(-1)?.message).toBe('已新建旁路线')
+
+    // 占位 label 仍按 captured 分区（A 分区 1 线 → 位置序 btw-2，不跟随当前 props 的 B 分区）：
+    // 挂起权威拉取防整表覆写吃掉占位，再切回 A 断言 chip
+    let resolveRelist: (v: unknown) => void = () => {}
+    apiMock.list.mockImplementation(() => new Promise((resolve) => { resolveRelist = resolve }))
+    boundSid.value = MAIN_A
+    await wrapper.setProps({ sessionId: MAIN_A })
+    await settle(wrapper)
+
+    const placeholderChip = wrapper.find('[data-testid="btw-thread-chip"][data-session-id="new-1"]')
+    expect(placeholderChip.exists()).toBe(true)
+    expect(placeholderChip.text()).toContain('btw-2')
+
+    // 收尾放行权威拉取：整表覆写吃掉一次性占位（data-source-registry #44 语义）
+    resolveRelist(btwLineGroups({ id: 'a-1' }))
+    await settle(wrapper)
+    expect(wrapper.find('[data-testid="btw-thread-chip"][data-session-id="new-1"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="btw-thread-chip"][data-session-id="a-1"]').exists()).toBe(true)
   })
 })
 })
