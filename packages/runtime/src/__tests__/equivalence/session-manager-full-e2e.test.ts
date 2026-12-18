@@ -508,7 +508,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager full e2e faux 层�
   // 两用例共用前置 = openClaimWatchChain + 开表挂等（claim 经真实 handler wait 路由登记
   // watch 槽），死亡路径按组合根 speakSessionDeath 同函数同序三步直调（onSessionDeath →
   // deliverRespondTargets → clearSession），被测对象是死亡批 → 词形映射 → watch 写回通道
-  // 的端到端闭环（记录集内环语义由 notify-claims.test.ts / notify-claims-state.test.ts 覆盖）。
+  // 的端到端闭环（记录集内环语义由 notify-claims.test.ts（含状态机补充面段）覆盖）。
   it('U9-D1 死亡收尾：子会话意外退出 → watch 挂等 claim 恰收一条 reason:exited（携 exitCode/stderrTail），destroy 迟到二次发声幂等', async () => {
     const w = await openClaimWatchChain()
     try {

@@ -20,6 +20,9 @@
  *   （源级注册断言）+ bg-notify-render.test.ts（渲染行为）
  * - session_start / session_shutdown handler：__tests__/index-session-start.test.ts
  *   + session-start-once-guard.test.ts
+ * - startupConfig 声明守护（package.json taiji.startupConfig ↔ DEFAULT_CONFIG 深相等）：
+ *   本文件「startupConfig 声明守护」describe（原 startup-config-declaration.test.ts
+ *   并入，test-growth files 棘轮）
  *
  * [装载模型] 模块图 beforeAll 静态加载一次（装载预算 30s 挂 beforeAll——门控
  * 内保留，不占单测层预算），factory 对同一 mock api 执行一次，用例共享同一份
@@ -27,7 +30,13 @@
  * 下界），无「从零只有自己注册项」的隔离性断言，共享一份记录不改变任何断言
  * 语义。factory 幂等（D2b 稳定标识等价保留单例），单次执行即注册点全集。
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { beforeAll, describe, expect, it, vi } from "vitest";
+
+import { DEFAULT_CONFIG } from "@zhushanwen/subagent-core/execution/assembly/config.ts";
 
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "../../../../../test-guard/integration-gate.ts";
 
@@ -112,3 +121,23 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     });
   },
 );
+
+/** package.json `taiji.startupConfig` 声明条目的最小形状（守护断言用）。 */
+interface StartupConfigEntry {
+	path: string;
+	content: unknown;
+}
+
+const pkg = JSON.parse(
+	readFileSync(join(fileURLToPath(import.meta.url), "../../../package.json"), "utf-8"),
+) as { "taiji"?: { startupConfig?: StartupConfigEntry[] } };
+
+describe("startupConfig 声明守护", () => {
+	it("声明 content 与代码 DEFAULT_CONFIG 深相等", () => {
+		const entry = pkg["taiji"]?.startupConfig?.find(
+			(e: StartupConfigEntry) => e.path === "subagents/config.json",
+		);
+		expect(entry).toBeDefined();
+		expect(entry?.content).toEqual(DEFAULT_CONFIG);
+	});
+});

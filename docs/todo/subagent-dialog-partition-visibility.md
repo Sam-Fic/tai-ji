@@ -23,5 +23,5 @@ subagent（pi-subagent-workflow 派发的 pi child）的 dialog 帧（ask_user /
 ## 附：根治批变更锚点
 
 - runtime 失效信令闭环：`packages/runtime/src/transport/server.ts` `deliverCancellationToHostPi`（invalidatePendingUiRequests 单一出口回投 cancelled 应答）。
-- 行为锚测试：`packages/runtime/src/transport/__tests__/server-ui-invalidation.test.ts`；`packages/subagent-core/src/execution/__tests__/dialog-queue.test.ts` 失效信令闭环组。
+- 行为锚测试：`packages/runtime/src/transport/__tests__/server-pending-ui-summary-notify.test.ts`（失效信令闭环段，原 server-ui-invalidation.test.ts 并簇）；`packages/subagent-core/src/execution/__tests__/dialog-queue.test.ts` 失效信令闭环组。
 - L2 可观测：`packages/subagent-core/src/execution/ui/dialog-queue.ts` enqueue/head start/settle/rejectChildDialogs/rejectAll debug 日志。

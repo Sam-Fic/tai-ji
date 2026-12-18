@@ -79,12 +79,10 @@
     "packages/runtime/src/services/__tests__/quota-fetch-many.test.ts",
     "packages/runtime/src/services/__tests__/quota-freshness.test.ts",
     "packages/runtime/src/services/__tests__/route-preview-differential.test.ts",
-    "packages/runtime/src/services/__tests__/route-time-window-dimensions-differential.test.ts",
     "packages/runtime/src/services/__tests__/wool-provider-write-proxy.test.ts",
     "packages/runtime/src/services/auth/__tests__/auth-bundle.test.ts",
     "packages/runtime/src/services/auth/__tests__/device-code-flow.test.ts",
     "packages/runtime/src/services/auth/__tests__/oauth-flow.test.ts",
-    "packages/runtime/src/services/migration/__tests__/provider-importer.template-empty.test.ts",
     "packages/runtime/src/services/remote-config/__tests__/remote-config-bundle.test.ts",
     "packages/runtime/src/services/remote-config/__tests__/remote-config2-bundle.test.ts",
     "packages/runtime/src/transport/__tests__/aggregation-message-handler.test.ts",
@@ -99,9 +97,6 @@
       "chat"
     ],
     "packages/runtime/src/services/__tests__/route-preview-differential.test.ts": [
-      "settings"
-    ],
-    "packages/runtime/src/services/__tests__/route-time-window-dimensions-differential.test.ts": [
       "settings"
     ]
   },

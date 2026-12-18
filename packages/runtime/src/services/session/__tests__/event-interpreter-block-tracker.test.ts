@@ -10,6 +10,9 @@
  *   text 带 undefined contentIndex → null；无归属 / 无累积 / FIFO 空 → null；
  * - reset 换新 Map（非原地 clear）：上一回合闭包持旧引用不受换代影响。
  *
+ * 原 src/services/session/event-interpreter-block-tracker.test.ts（同日双生文件的独有
+ * 断言）已并入本文件，test-growth files 棘轮。
+ *
  * 运行：cd packages/runtime && npx vitest run src/services/session/__tests__/event-interpreter-block-tracker.test.ts
  */
 import { describe, expect, it } from 'vitest'
@@ -30,12 +33,24 @@ describe('BlockTextTracker.accumulate', () => {
     expect(t.accumulate('text', 0, 'def')).toEqual({ key: 'm1', from: 3 })
   })
 
-  it('thinking 首块入 FIFO：from 0 且 slot 登记', () => {
+  it('thinking 首块入 FIFO：from 0 且 slot 登记；text 块不登记 FIFO', () => {
     const t = new BlockTextTracker()
     t.reset('m1')
     expect(t.accumulate('thinking', 2, 'th')).toEqual({ key: 'm1', from: 0 })
     // FIFO 消费验证：contentIndex 缺省 close 取到 slot 2
     expect(t.close('thinking', undefined)).toEqual({ contentIndex: 2, text: 'th' })
+  })
+
+  it('thinking FIFO 开启序：text 块不进 FIFO，不干扰 thinking 缺省闭合', () => {
+    const t = new BlockTextTracker()
+    t.reset('m1')
+    t.accumulate('text', 0, 't')
+    t.accumulate('thinking', 1, 'th1')
+    t.accumulate('thinking', 3, 'th3')
+    // FIFO：最早开启的 thinking 块先闭合（pi thinking_end 不带 contentIndex）
+    expect(t.close('thinking', undefined)).toEqual({ contentIndex: 1, text: 'th1' })
+    expect(t.close('thinking', undefined)).toEqual({ contentIndex: 3, text: 'th3' })
+    expect(t.close('thinking', undefined)).toBeNull()
   })
 
   it('不同 contentIndex 各自累积互不串块', () => {
@@ -103,6 +118,16 @@ describe('BlockTextTracker.close', () => {
     expect(t.close('thinking', 1)).toEqual({ contentIndex: 1, text: 'b' })
     expect(t.close('thinking', undefined)).toEqual({ contentIndex: 0, text: 'a' })
   })
+
+  it('thinking 闭合不越权碰 text 块（仅摘除自身登记）', () => {
+    const t = new BlockTextTracker()
+    t.reset('m1')
+    t.accumulate('text', 0, 'body')
+    t.accumulate('thinking', 1, 'thought')
+    // thinking 缺省闭合不消耗 text 块
+    expect(t.close('thinking', undefined)).toEqual({ contentIndex: 1, text: 'thought' })
+    expect(t.close('text', 0)).toEqual({ contentIndex: 0, text: 'body' })
+  })
 })
 
 describe('BlockTextTracker.reset', () => {
@@ -116,5 +141,13 @@ describe('BlockTextTracker.reset', () => {
     expect(t.close('text', 0)).toBeNull()
     t.accumulate('text', 0, 'turn2')
     expect(t.close('text', 0)).toEqual({ contentIndex: 0, text: 'turn2' })
+  })
+
+  it('换代后 thinking FIFO 不串回合（上一回合开启块不带入新回合）', () => {
+    const t = new BlockTextTracker()
+    t.reset('m1')
+    t.accumulate('thinking', 1, 'last-turn')
+    t.reset('m2')
+    expect(t.close('thinking', undefined)).toBeNull()
   })
 })
