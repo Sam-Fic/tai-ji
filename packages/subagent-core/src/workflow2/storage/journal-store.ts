@@ -28,6 +28,7 @@ import { resolveSessionStoreBase } from "../../execution/assembly/store-base.ts"
 import { notifyJournalAppended } from "../../execution/persistence/journal-notify.ts";
 import { acquireLockSync } from "../../shared/file-lock.ts";
 import { NotRegularFileError, openRegularFileSync } from "../../shared/regular-file.ts";
+import { reduce } from "../domain/reduce.ts";
 import { JournalCorruptedError, type WorkflowRunEvent } from "../domain/types.ts";
 import { Workflow2Error } from "../engine/errors.ts";
 import { redactSecrets } from "./redact.ts";
@@ -200,9 +201,13 @@ function serializeJournalAppend<T>(journalPath: string, op: () => Promise<T>): P
  * journal 永久 stream_corrupted）。写前不创建缺首帧的 journal：文件缺失/损坏由严格读
  * 抛出（零写入）。
  *
- * 约束：本入口与 engine.editJournal 同协议（非活跃 run 写门）。活跃 run 的权威写者
- * 是引擎 runtime.writer，调用方须按 run 生命周期分流，不得对活跃运行中的 run 走本
- * 入口（同 seq 双写风险）。
+ * lifecycle 收口（锁内折叠强制执行，稳态单写者归属）：running = 活宿主 worker 正在
+ * 推进该 run，其权威写者是引擎 runtime.writer（内存 seq 游标自主递增），外部调用
+ * 走本入口即第二写者（宿主写 seq=N+1 后引擎下一帧必落同 seq → 读侧
+ * stream_corrupted，status/resume/abort 终局判定全链永久失效）——抛
+ * run_already_running；terminal 抛 already_terminal（终局不可逆）。拒绝语义与文案
+ * 对齐 engine.setModel 磁盘分支（engine.ts editJournal 既有形态）。本入口的合法
+ * 态只有 interrupted（引擎不活跃，预置续跑模型的既有转移边）。
  */
 export async function appendWorkflowJournalEvent(
   journalPath: string,
@@ -225,6 +230,22 @@ export async function appendWorkflowJournalEvent(
       // 锁内严格重读：events 经 seq 严格 +1 校验，末条 seq 即 max seq（空数组不可达——
       // 严格读对空流硬拒）。下一 seq = max seq + 1。
       const events = readJournalEvents(journalPath);
+      // lifecycle 收口（稳态单写者归属）：折叠与 seq 分配同在锁内同时点做，判定依据
+      // 的磁盘事实不会先于写动作过期。running/terminal 一律拒绝（头注）。
+      const view = reduce(events);
+      const runId = runIdOfJournalPath(journalPath);
+      if (view.lifecycle === "running") {
+        throw new Workflow2Error(
+          "run_already_running",
+          `run ${runId} is running (a live host worker is advancing it); its journal rejects external appends. Recovery: re-issue the write in the process that owns the run, or wait until the run is interrupted/settled`,
+        );
+      }
+      if (view.lifecycle === "terminal") {
+        throw new Workflow2Error(
+          "already_terminal",
+          `run ${runId} already terminal; journal appends rejected`,
+        );
+      }
       const lastSeq = events[events.length - 1]?.seq ?? 0;
       const writer = new JournalWriter(journalPath, lastSeq + 1);
       const envelope = await writer.append(event);

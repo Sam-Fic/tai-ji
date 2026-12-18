@@ -66,7 +66,10 @@ export async function assertRunNotTerminalForSwitch(runId: string): Promise<void
  * run 级模型覆盖持久化（setModel 步骤③写侧）：
  * - wf2 runId（isWorkflowRunId）：旧 `.record.jsonl` journal 已退役——写 workflow2
  *   journal 的 `model.overridden` 事件（安全追加写门：进程内串行 + 跨进程锁 + 锁内
- *   重读分配 seq；活跃 run 的权威写者仍是引擎 runtime.writer，由引擎侧 setModel 承接）；
+ *   重读分配 seq + lifecycle 收口——running/terminal run 由写门直接拒绝
+ *   （run_already_running / already_terminal，上抛转报错应答）；活跃 run 的权威写者
+ *   是引擎 runtime.writer，热切由引擎侧 setModel 承接，本通道只承接 interrupted 态
+ *   预置续跑模型）；
  * - 旧 runId：既有 `.record.jsonl` journal `model-override` 事件（行为不变）。
  */
 export async function persistRunOverrideForSwitch(runId: string, override: ModelOverride): Promise<void> {

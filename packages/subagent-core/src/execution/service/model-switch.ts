@@ -307,7 +307,10 @@ async function switchWorkflowRunModel(
   // 处置表行 4（run 级聚合个别成员转发失败——以及全员成功行 1 的 run 级面）：
   // run 级意图恒写（§6.1③「一个成员失败不回滚其他成员」的直接推论；不写则已
   // 热切成功的成员被下一回合 spawn 旧 argv 压回）。写侧 = 内存表 + U4a 事件载体
-  //（await 持久化结果——失败上抛转报错应答，内存覆盖仍生效，§7.5）。
+  //（await 持久化结果——失败上抛转报错应答，内存覆盖仍生效，§7.5）。wf2 run 的
+  // 持久化写门对 running/terminal run 直接拒绝（run_already_running /
+  // already_terminal，同转报错应答）——活跃 run 热切归引擎侧 setModel（GUI 模型
+  // 切换 RPC 通道），宿主通道只承接 interrupted 态。
   deps.getModelService().setModelOverride(target.runId, override);
   await deps.persistRunOverride(target.runId, override);
   return { scope: "workflow-run", aggregate };

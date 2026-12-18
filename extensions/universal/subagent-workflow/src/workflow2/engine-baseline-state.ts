@@ -9,6 +9,9 @@
  * 为什么住模块级 Map：基线在 reload 后会由新世代的 session_start 从全局 config
  * 重新播种（setupSessionLifecycle 的 reloadGlobalConfig 构造性同源），模块重求值
  * 归零与 reload 语义一致，无需 globalThis 槽（与 tray 推送器等有在途状态的对象不同）。
+ *
+ * 登记：docs/architecture/data-source-registry.md #128（2026-12-18 dev-merge
+ * branch-review dmg-r1-4 补登——本 Map 的权威源/写点/清理语义以该条目为准）。
  */
 
 const lastEngineBySid = new Map<string, string>();

@@ -8,7 +8,8 @@
 //   ③ assertRunNotTerminalForSwitch：wf2 run.settled 存在即按已终局拒绝；
 //   ④ findRunSettlementEvidence：wf2 run.settled → terminal（outcome 派生 reason）；
 //      无帧/缺失/损坏 → 一律 running（保守活跃，绝不误判 missing 注销 pending）；
-//   ⑤ appendWorkflowJournalEvent：锁内重读分配 seq + 串行并发写 + 缺失 journal 不建残档；
+//   ⑤ appendWorkflowJournalEvent：锁内重读分配 seq + 串行并发写 + 缺失 journal 不建残档
+//      + lifecycle 收口（running/terminal 拒绝零写入，dmg-r1-1 锁定）；
 //   ⑥ SubagentService.setModel workflow-run 域：wf2 run 覆盖写入 workflow2 journal
 //      （model.overridden，seq 续接），旧 `.record.jsonl` 不再产生。
 //
@@ -200,17 +201,18 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   `appendWorkflowJournalEvent（wf2 安全追加写门）${DESCRIBE_SUFFIX}`,
   () => {
     it("续接现有 events 的 max seq +1 追加 model.overridden；文件缺失/损坏抛错且零写入", async () => {
-      const path = await seedWf2Journal(RUN_ID);
+      // 非活跃态种子：run.created 即 running，写门合法态只有 interrupted（run.interrupted 后）。
+      const path = await seedWf2Journal(RUN_ID, [{ type: "run.interrupted", cause: "shutdown", reason: "test" }]);
       const envelope = await appendWorkflowJournalEvent(path, {
         type: "model.overridden",
         provider: "p",
         modelId: "m",
         thinkingLevel: "high",
       });
-      expect(envelope.seq).toBe(2);
+      expect(envelope.seq).toBe(3);
       const events = readJournalEvents(path);
-      expect(events.map((e) => e.type)).toEqual(["run.created", "model.overridden"]);
-      expect(events[1]).toMatchObject({ seq: 2, provider: "p", modelId: "m", thinkingLevel: "high" });
+      expect(events.map((e) => e.type)).toEqual(["run.created", "run.interrupted", "model.overridden"]);
+      expect(events[2]).toMatchObject({ seq: 3, provider: "p", modelId: "m", thinkingLevel: "high" });
 
       // 缺失 journal：严格读抛出 → 零写入（不创建缺首帧残档）
       const missingPath = workflowRunJournalPathIn(wf2RunsDir(), "wf2-1700000000000-0000000000dd");
@@ -230,13 +232,34 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     });
 
     it("同进程并发追加串行化：两条并发 model.overridden 得到连续 seq 且 journal 可严格读", async () => {
-      const path = await seedWf2Journal(RUN_ID);
+      const path = await seedWf2Journal(RUN_ID, [{ type: "run.interrupted", cause: "shutdown", reason: "test" }]);
       const [first, second] = await Promise.all([
         appendWorkflowJournalEvent(path, { type: "model.overridden", provider: "p1", modelId: "m1" }),
         appendWorkflowJournalEvent(path, { type: "model.overridden", provider: "p2", modelId: "m2" }),
       ]);
-      expect([first.seq, second.seq]).toEqual([2, 3]);
+      expect([first.seq, second.seq]).toEqual([3, 4]);
       for (const [i, ev] of readJournalEvents(path).entries()) expect(ev.seq).toBe(i + 1);
+    });
+
+    it("running/terminal 态 journal：写门 lifecycle 收口拒绝且零写入（dmg-r1-1 锁定）", async () => {
+      // running（首帧 run.created 即运行态）：活跃 run 权威写者 = 引擎 runtime.writer，
+      // 宿主写门拒绝外部追加（对齐 engine.setModel 磁盘分支），文件字节不变。
+      const runningPath = await seedWf2Journal(RUN_ID);
+      const before = readFileSync(runningPath, "utf8");
+      await expect(
+        appendWorkflowJournalEvent(runningPath, { type: "model.overridden", provider: "p", modelId: "m" }),
+      ).rejects.toThrow(/run_already_running/);
+      expect(readFileSync(runningPath, "utf8")).toBe(before);
+      expect(readJournalEvents(runningPath).map((e) => e.type)).toEqual(["run.created"]);
+
+      // terminal 同拒（终局不可逆），文件字节不变。
+      const settledRunId = "wf2-1700000000000-0000000000cc";
+      const settledPath = await seedWf2Journal(settledRunId, [{ type: "run.settled", outcome: "done" }]);
+      const settledBefore = readFileSync(settledPath, "utf8");
+      await expect(
+        appendWorkflowJournalEvent(settledPath, { type: "model.overridden", provider: "p", modelId: "m" }),
+      ).rejects.toThrow(/already_terminal/);
+      expect(readFileSync(settledPath, "utf8")).toBe(settledBefore);
     });
   },
 );
@@ -281,14 +304,14 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       const service = makeService();
       try {
         const runId = "wf2-1700000000000-0000000000aa";
-        const journalPath = await seedWf2Journal(runId);
+        const journalPath = await seedWf2Journal(runId, [{ type: "run.interrupted", cause: "shutdown", reason: "test" }]);
         const reply = await service.setModel({ domain: "workflow-run", runId }, TARGET, "high");
         expect(reply.scope).toBe("workflow-run");
 
         const events = readJournalEvents(journalPath);
-        expect(events.map((e) => e.type)).toEqual(["run.created", "model.overridden"]);
-        expect(events[1]).toMatchObject({
-          seq: 2,
+        expect(events.map((e) => e.type)).toEqual(["run.created", "run.interrupted", "model.overridden"]);
+        expect(events[2]).toMatchObject({
+          seq: 3,
           provider: TARGET.provider,
           modelId: TARGET.modelId,
           thinkingLevel: "high",
