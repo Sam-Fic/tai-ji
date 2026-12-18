@@ -16,7 +16,7 @@
     <div v-else-if="urlState.kind !== 'ready'" class="p-3 text-[length:var(--text-xs)] text-neutral-mid" data-testid="artifact-renderer-loading">
       {{ t('panel.artifact.loading') }}
     </div>
-    <div v-else class="min-h-0 flex-1 overflow-auto bg-white">
+    <div v-else ref="scrollRef" class="min-h-0 flex-1 overflow-auto bg-white" data-testid="artifact-renderer-scroll" @scroll="onScroll">
       <div :style="widthStyle" class="mx-auto">
         <iframe
           ref="iframeRef"
@@ -35,10 +35,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AnchorResolution, AnchorResolveItem, AnchorSelection, ArtifactRef, BridgeCapability } from '@zhushanwen/extension-protocol'
 import { randomUuid } from '@taiji/core'
+import { getViewState, setViewState } from '@taiji/core/domain/artifact'
 import { resolveArtifactRendererUrl } from './ports'
 import { useArtifactBridge } from './useArtifactBridge'
 import { ARTIFACT_TARGET_WIDTHS } from './registry'
@@ -53,6 +54,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const iframeRef = ref<HTMLIFrameElement | null>(null)
+const scrollRef = ref<HTMLElement | null>(null)
 const loadId = ref<string>(randomUuid())
 const revision = computed(() => props.artifact.revision)
 const artifactId = computed(() => props.artifact.artifactId)
@@ -67,6 +69,40 @@ const bridge = useArtifactBridge({
 
 const urlState = ref<{ kind: 'loading' } | { kind: 'ready'; url: string } | { kind: 'error'; message: string }>({ kind: 'loading' })
 let navToken = 0
+type RendererViewState = { scrollTop: number }
+
+function artifactKey(): { sessionId: string; providerId: 'file'; artifactId: string } {
+  return { sessionId: props.artifact.sessionId, providerId: 'file', artifactId: props.artifact.artifactId }
+}
+
+const savedView = getViewState<RendererViewState>(props.artifact.sessionId, artifactKey(), 'renderer')
+let lastScrollTop = typeof savedView?.scrollTop === 'number' ? savedView.scrollTop : 0
+let scrollRestored = false
+
+function onScroll(): void {
+  const el = scrollRef.value
+  if (!el) return
+  lastScrollTop = el.scrollTop
+}
+
+function tryRestoreScroll(): void {
+  if (scrollRestored) return
+  const el = scrollRef.value
+  if (!el || urlState.value.kind !== 'ready') return
+  if (lastScrollTop <= 0) {
+    el.scrollTop = 0
+    scrollRestored = true
+    return
+  }
+  const maxScroll = el.scrollHeight - el.clientHeight
+  if (maxScroll <= 0 || maxScroll < lastScrollTop) return
+  el.scrollTop = lastScrollTop
+  scrollRestored = true
+}
+
+function saveScrollView(): void {
+  setViewState(props.artifact.sessionId, artifactKey(), 'renderer', { scrollTop: lastScrollTop })
+}
 
 const widthStyle = computed(() => {
   const target = props.artifact.target ?? 'desktop'
@@ -93,6 +129,7 @@ async function navigate(): Promise<void> {
 
 function onIframeLoad(): void {
   // hello 由产物脚本主动发；load 只作 URL 就绪后的观察点（不判死、不设超时）
+  void nextTick().then(tryRestoreScroll)
 }
 
 function reload(): void {
@@ -106,12 +143,21 @@ watch(
   },
 )
 
+watch(
+  () => [bridge.height.value, bridge.status.value, urlState.value.kind] as const,
+  () => {
+    void nextTick().then(tryRestoreScroll)
+  },
+)
+
 onMounted(() => {
   window.addEventListener('message', onWindowMessage)
   void navigate()
+  void nextTick().then(tryRestoreScroll)
 })
 
 onUnmounted(() => {
+  saveScrollView()
   window.removeEventListener('message', onWindowMessage)
   bridge.dispose()
 })

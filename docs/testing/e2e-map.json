@@ -8666,6 +8666,10 @@
         "packages/extension-protocol/src/extensions/artifact/**",
         "packages/shared/src/artifact-bridge/**",
         "packages/ui/src/features/artifact/**",
+        "packages/core/src/domain/artifact/**",
+        "packages/core/src/domain/comment/**",
+        "packages/renderer/src/composables/use-artifact-sync.ts",
+        "packages/renderer/src/stores/artifact.ts",
         "extensions/taiji/artifact/**",
         "scripts/check-artifact-contract.mjs",
         "scripts/gen-artifact-bridge.mjs",
@@ -8730,6 +8734,66 @@
         {
           "kind": "script",
           "ref": "e2e/artifact-bench/artifact-endpoint-runtime.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-loop.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-rejected.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-invalid.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-anchor-states.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-must-respond.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-isolation.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-delete-session.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-concurrent.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-orphan.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-receipt-idempotent.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-receipt-conflict.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-resend.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-bench-closed.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-bench-boundaries.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-bench-view-state.mjs"
         }
       ],
       "trigger": "on-diff",
@@ -8741,7 +8805,7 @@
       "run": "node e2e/artifact-bench/artifact-trunk.mjs --repo . --artifacts-dir .run/artifact-bench-artifacts/artifact-trunk",
       "owner": "packages/ui/src/features/artifact",
       "authority": "docs/testing/testids-artifact.md",
-      "note": "R2 态（e2e 资产归宿纪律三态）：主干 T1 + registry 枝 AR1–AR7 + BR1–BR6 真机 case；剧本实体住 .agents/skills/verify-taiji/scenarios/artifact-t1.mjs（workspace 级共享、未入 git）；轻量契约静态扫描 node scripts/check-artifact-contract.mjs 同时登记（CT1/BR5/HS3 入口）。 AR1–AR7 剧本实体同住 .agents/skills/verify-taiji/scenarios/artifact-registry-*.mjs（workspace 级共享、未入 git），共享小工具 scenarios/lib/artifact-registry-lib.mjs。"
+      "note": "R2 态（e2e 资产归宿纪律三态）：主干 T1 + registry 枝 AR1–AR7 + BR1–BR6 + comment 枝 CM1–CM12 + bench 枝 HS1/HS2/HS4 真机 case；剧本实体住 .agents/skills/verify-taiji/scenarios/（artifact-t1.mjs / artifact-comment-*.mjs / artifact-bench-*.mjs，workspace 级共享、未入 git），共享小工具 scenarios/lib/artifact-registry-lib.mjs 与 artifact-comment-lib.mjs；轻量契约静态扫描 node scripts/check-artifact-contract.mjs 同时登记（CT1/BR5/HS3 入口）。"
     }
   ]
 }

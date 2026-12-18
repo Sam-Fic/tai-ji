@@ -16,7 +16,7 @@
           {{ anchorSummary(draftSelection.anchor) }}
         </div>
         <Textarea
-          v-model="draftText"
+          v-model="draftTextModel"
           class="min-h-[56px] w-full text-[length:var(--text-xs)]"
           :placeholder="t('panel.artifact.draftPlaceholder')"
           data-testid="artifact-comment-draft-input"
@@ -28,7 +28,7 @@
           <Button
             size="sm"
             class="h-6 px-2 text-[length:var(--text-2xs)]"
-            :disabled="draftText.trim() === ''"
+            :disabled="draftBody.trim() === ''"
             data-testid="artifact-comment-draft-submit"
             @click="submitDraft"
           >{{ t('panel.artifact.submit') }}</Button>
@@ -91,7 +91,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Anchor, AnchorSelection, CommentThread, ThreadView } from '@zhushanwen/extension-protocol'
 import { Button } from '../../primitives/button'
@@ -104,24 +104,22 @@ const props = defineProps<{
   views: Record<string, ThreadView>
   commentError: { code: string; recover: string } | null
   draftSelection: AnchorSelection | null
+  draftBody: string
   anchorBadges: Record<string, string>
 }>()
 
 const emit = defineEmits<{
   'submit-draft': [body: string]
   'cancel-draft': []
+  'update:draftBody': [value: string]
   action: [thread: ThreadWithOrphan, actionId: string]
 }>()
 
 const { t } = useI18n()
-const draftText = ref('')
-
-watch(
-  () => props.draftSelection?.anchorId,
-  () => {
-    draftText.value = ''
-  },
-)
+const draftTextModel = computed({
+  get: () => props.draftBody,
+  set: (value: string) => emit('update:draftBody', value),
+})
 
 function anchorSummary(anchor: Anchor): string {
   if (anchor.kind === 'element') return `${anchor.selector}${anchor.text ? ` · ${anchor.text}` : ''}`
@@ -133,10 +131,9 @@ function anchorBadge(threadId: string): string {
 }
 
 function submitDraft(): void {
-  const body = draftText.value.trim()
+  const body = props.draftBody.trim()
   if (body === '') return
   emit('submit-draft', body)
-  draftText.value = ''
 }
 
 function cancelDraft(): void {

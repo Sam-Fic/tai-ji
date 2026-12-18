@@ -51,9 +51,10 @@
           :views="views"
           :comment-error="commentError"
           :draft-selection="draftSelection"
+          v-model:draftBody="draftBody"
           :anchor-badges="anchorBadges"
           @submit-draft="submitDraft"
-          @cancel-draft="draftSelection = null"
+          @cancel-draft="cancelDraft"
           @action="onThreadAction"
         />
       </div>
@@ -62,7 +63,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AnchorResolution, ArtifactKey, ArtifactRef, AnchorSelection, CommentCommand } from '@zhushanwen/extension-protocol'
 import {
@@ -97,8 +98,42 @@ const rendererRef = ref<RendererExposed | null>(null)
 const bridgeReady = ref(false)
 const commentMode = ref(false)
 const draftSelection = ref<AnchorSelection | null>(null)
+const draftBody = ref('')
 const anchorResolutions = ref<Record<string, AnchorResolution>>({})
 let navEpoch = 0
+
+/** 评论面板视图状态槽（owner='comment-panel'）：按 (ArtifactKey, owner) 存草稿。 */
+type CommentPanelViewState = { draftByAnchorId: Record<string, { selection: AnchorSelection; text: string }> }
+let activeViewKey: ArtifactKey | null = props.artifactKey ? { ...props.artifactKey } : null
+
+function saveCommentViewState(): void {
+  const key = activeViewKey
+  if (!key) return
+  const state: CommentPanelViewState = {
+    draftByAnchorId: draftSelection.value
+      ? { [draftSelection.value.anchorId]: { selection: draftSelection.value, text: draftBody.value } }
+      : {},
+  }
+  setViewState(key.sessionId, key, 'comment-panel', state)
+}
+
+function restoreCommentViewState(key: ArtifactKey | null): void {
+  if (!key) {
+    draftSelection.value = null
+    draftBody.value = ''
+    commentMode.value = false
+    return
+  }
+  const saved = getViewState<CommentPanelViewState>(key.sessionId, key, 'comment-panel')
+  const entry = saved?.draftByAnchorId ? Object.values(saved.draftByAnchorId)[0] : undefined
+  draftSelection.value = entry?.selection ?? null
+  draftBody.value = entry?.text ?? ''
+  commentMode.value = entry !== undefined
+}
+
+watch([draftSelection, draftBody], () => {
+  saveCommentViewState()
+})
 
 const partition = computed(() => readArtifactPartition(props.sessionId))
 const artifacts = computed<ArtifactRef[]>(() => partition.value?.artifacts ?? [])
@@ -186,6 +221,13 @@ async function submitDraft(body: string): Promise<void> {
   const cmd: CommentCommand = { type: 'add', key, anchor: sel.anchor, body }
   await executeComment(props.sessionId, cmd)
   draftSelection.value = null
+  draftBody.value = ''
+  commentMode.value = false
+}
+
+function cancelDraft(): void {
+  draftSelection.value = null
+  draftBody.value = ''
   commentMode.value = false
 }
 
@@ -217,27 +259,37 @@ function onRefresh(): void {
 
 function onSwitchArtifact(next: ArtifactRef): void {
   const key: ArtifactKey = { sessionId: next.sessionId, providerId: next.providerId, artifactId: next.artifactId }
-  // 视图状态按 (ArtifactKey, owner) 分槽（切走前保存）；打开走注入端口（零 overlay import）
-  const prev = props.artifactKey
-  if (prev) {
-    const prevState = getViewState(props.sessionId, prev, 'renderer')
-    if (prevState !== undefined) setViewState(props.sessionId, prev, 'renderer', prevState)
-  }
+  // 视图状态按 (ArtifactKey, owner) 分槽（渲染器自身在卸载时存视口，本组件存 comment-panel 草稿）；
+  // 打开走注入端口（零 overlay import）
   openArtifactOverlayViaPort(key, props.sessionId)
 }
 
 watch(
   () => [props.sessionId, props.artifactKey?.providerId, props.artifactKey?.artifactId] as const,
-  () => {
-    bridgeReady.value = false
-    commentMode.value = false
-    draftSelection.value = null
-    anchorResolutions.value = {}
+  (next, prev) => {
+    const changed =
+      prev === undefined ||
+      next[0] !== prev[0] ||
+      next[1] !== prev[1] ||
+      next[2] !== prev[2]
+    if (changed) {
+      activeViewKey = props.artifactKey ? { ...props.artifactKey } : null
+      bridgeReady.value = false
+      commentMode.value = false
+      draftSelection.value = null
+      draftBody.value = ''
+      anchorResolutions.value = {}
+      restoreCommentViewState(activeViewKey)
+    }
     void refreshArtifactsFor(props.sessionId)
     void refreshCommentsFor(props.sessionId, props.artifactKey ?? undefined)
   },
   { immediate: true },
 )
+
+onBeforeUnmount(() => {
+  saveCommentViewState()
+})
 
 watch(
   () => [artifact.value?.revision, artifactThreads.value.length, bridgeReady.value] as const,

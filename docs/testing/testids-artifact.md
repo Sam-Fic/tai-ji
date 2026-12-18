@@ -28,6 +28,7 @@
 | `artifact-renderer-iframe` | HtmlArtifactRenderer | sandbox=allow-scripts 单权限 iframe（`data-load-id` 记录导航代次） |
 | `artifact-bridge-unnegotiated` | HtmlArtifactRenderer | 「尚未协商」徽标（未收 hello） |
 | `artifact-renderer-loading` / `artifact-renderer-error` | HtmlArtifactRenderer | URL 解析中 / 解析失败显式错误 |
+| `artifact-renderer-scroll` | HtmlArtifactRenderer | 渲染器滚动容器（视口滚动，owner=renderer 视图状态存 scrollTop） |
 | `artifact-anchor-strip` / `artifact-anchor-strip-<threadId>` | ArtifactPane | 锚点呈现徽标带（match × outdated 派生） |
 
 ## 评论面板槽
