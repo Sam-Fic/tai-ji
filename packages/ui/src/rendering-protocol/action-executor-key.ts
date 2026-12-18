@@ -26,9 +26,9 @@ export type ActionArgs = Record<string, string | number | boolean>
  *  - void：执行器不回报可用性（如 settings 挂载位的插件 fork 直发执行器），置灰半边不
  *    生效、行为不变。 */
 export interface ActionExecutor {
-  /** ctx.viewSessionId = 视图宿主 scope 会话（dispatchTreeInteraction 透传）；壳层
-   *  executor 仅对 scheduler-manager 命令注入 args.sessionId（写归属锚定），其余命令
-   *  忽略 ctx。可选形参：ui 侧未扩 ctx 的执行器实现行为不变。 */
+  /** ctx.viewSessionId = 视图宿主 scope 会话（dispatchTreeInteraction 每次派发 unref 后
+   *  透传）；壳层 executor 按命令声明（贡献声明的视图会话注入参数名）把该会话合入 args
+   *  （写归属锚定），未声明的命令忽略 ctx。可选形参：行为与既有实现兼容。 */
   execute(id: string, args?: ActionArgs, ctx?: { viewSessionId?: string }): boolean | void | Promise<boolean | void>
 }
 

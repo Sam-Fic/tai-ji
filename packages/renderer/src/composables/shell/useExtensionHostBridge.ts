@@ -540,22 +540,24 @@ export function initExtensionHostBridge(app: App): void {
   const commandRegistry = new CommandRegistry({ bus, activationManager, executor: commandExecutor })
 
   /**
-   * scheduler-manager 命令的 scope sessionId 注入（overlay 重构「定时任务挂点」节契约，
-   * I2 收窄）：仅当命令归属 pluginId==='scheduler-manager' 且 ctx.viewSessionId 存在时
-   * 构造新对象 { ...(args ?? {}), sessionId: ctx.viewSessionId }；其它插件命令 args
-   * 逐字节不变（含 ListTree commandId 行 args 仍 undefined）。命令归属查 CommandRegistry
-   * 记录的 pluginId（registerFromContribution 写入的单源锚；未注册命令 → args 不变，
-   * 缺失命令路径自身已有 ERR6 出声）。
+   * 视图会话 args 注入（声明驱动，overlay 重构「定时任务挂点」节契约）：ctx.viewSessionId
+   * 在场时按命令声明的 viewSessionArg（command 贡献声明的注入参数名，声明→ContributionRecord
+   * →CommandRecord 单源透传）构造新对象 { ...(args ?? {}), [viewSessionArg]: viewSessionId }；
+   * 未声明参数名的命令 args 逐字节不变（含 ListTree commandId 行 args 仍 undefined）。
+   * 宿主零插件 id / 参数名硬编码分支——哪些命令需要视图会话归属由插件自己的声明表
+   * 裁决（声明细节见 builtin-contributions.ts）；未注册命令 → args 不变（缺失命令
+   * 路径自身已有 ERR6 出声）。
    */
-  function withSchedulerScopeSessionId(
+  function withViewSessionArg(
     id: string,
     args: ActionArgs | undefined,
     ctx?: { viewSessionId?: string },
   ): ActionArgs | undefined {
     const viewSessionId = ctx?.viewSessionId
     if (viewSessionId === undefined || viewSessionId === '') return args
-    if (commandRegistry.get(id)?.pluginId !== 'scheduler-manager') return args
-    return { ...(args ?? {}), sessionId: viewSessionId }
+    const argKey = commandRegistry.get(id)?.viewSessionArg
+    if (argKey === undefined || argKey === '') return args
+    return { ...(args ?? {}), [argKey]: viewSessionId }
   }
   // 宿主薄命令登记（D4）：四条 taiji.* 命令进 CommandRegistry（幂等；可见性结论见
   // host-thin-commands.ts registerHostThinCommands 注释）
@@ -773,17 +775,16 @@ export function initExtensionHostBridge(app: App): void {
   // 时 Actionbar confirm 两段式的在途态等不到 settle、无重推 → 按钮永久滞留转圈+禁用。
   // 透传后：resolve 可用性布尔（false = 命令缺失，同步判定）；reject = RPC 失败（薄命令
   // 已在 host-thin-commands 出错误 toast，此处原错上浮供在途态复位 + 置灰）。
-  // ctx 注入（overlay 重构「定时任务挂点」节契约，I2 收窄）：ViewHost scope 的
-  // viewSessionId 经 dispatchTreeInteraction 以 ctx 形态传入（不合入 args）。本壳只对
-  // 命令归属 pluginId==='scheduler-manager' 且 ctx.viewSessionId 存在时构造新对象
-  // { ...(args ?? {}), sessionId }（浮层定时任务写路径的会话锚定）；其它插件命令 args
-  // 逐字节不变（含 ListTree commandId 行 args 仍 undefined）。ctx 形参可选——ui 侧接口
-  // 未扩 ctx 前恒 undefined，行为与现状逐字节等价。
+  // ctx 注入（overlay 重构「定时任务挂点」节契约）：ViewHost scope 的 viewSessionId
+  // 经 dispatchTreeInteraction 以 ctx 形态传入（不合入 args）。本壳按命令声明
+  // viewSessionArg 决定是否构造新对象 { ...(args ?? {}), [viewSessionArg] }（浮层
+  // 定时任务写路径的会话锚定）；未声明参数名的命令 args 逐字节不变（含 ListTree
+  // commandId 行 args 仍 undefined）。
   app.provide(ACTION_EXECUTOR_KEY, {
     execute: (id, args, ctx?: { viewSessionId?: string }) => {
       const missing = !commandRegistry.get(id)
       return commandRegistry
-        .execute(id, withSchedulerScopeSessionId(id, args, ctx) as Record<string, unknown> | undefined)
+        .execute(id, withViewSessionArg(id, args, ctx) as Record<string, unknown> | undefined)
         .then(() => !missing)
     },
   })

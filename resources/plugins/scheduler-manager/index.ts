@@ -294,10 +294,11 @@ interface SessionMirror {
    */
   refreshPending: boolean
   /**
-   * 在途写门禁（P-A4）：taskId → 写命令已发出未 settle。settle（accepted / 回执失败 /
-   * 抛异常）后 finally 移除——纯 await 事件语义，无计时器。门禁期内该任务的后续写
-   * 操作即时「操作进行中」notice 不发命令（此刻镜像快照不可信，基于它的停用/toggle
-   * 判定会把重复操作照发出去）。
+   * 在途写门禁（P-A4）：taskId → 写操作在途。登记 = writeGuardPass 检查通过的同一
+   * 同步段（覆盖写前重读窗口 + 命令发送窗口）；释放 = handleWrite 全路径 finally
+   * （早退分支 / accepted / 回执失败 / 抛异常都算 settle，纯 await 事件语义，无计时器）。
+   * 门禁期内该任务的后续写操作即时「操作进行中」notice 不发命令（此刻镜像快照不可信，
+   * 基于它的停用/toggle 判定会把重复操作照发出去）。
    */
   writesInFlight: Set<string>
   readFailure: ReadFailure | null
@@ -585,7 +586,10 @@ async function rejectAtHost(
   }
 }
 
-/** 前置守卫链裁决：任一守卫失败已完成通知/notice 并携带失败返回，主干直接早退 */
+/**
+ * 前置守卫链裁决：任一守卫失败已完成通知/notice 并携带失败返回，主干直接早退。
+ * ok 分支携带已登记的在途写槽位（检查 + 置位同段完成，调用方须全路径 finally 释放）。
+ */
 type WriteGuard =
   | { ok: false }
   | { ok: true; sessionId: string; mirror: SessionMirror; parsed: WriteArgs }
@@ -627,14 +631,18 @@ async function writeGuardPass(
     await setNoticeAndPush(api, sessionId, `操作未生效：无效的任务标识（/schedule ${fallbackSub} <8位id>）`)
     return { ok: false }
   }
-  // 在途写门禁（P-A4）：同一任务写命令已发出未 settle 期间，镜像快照处于「写前旧值 /
+  // 在途写门禁（P-A4）：同一任务写操作未 settle 期间，镜像快照处于「写前旧值 /
   // 写后新值」均不可信窗口——此刻做停用/toggle 判定会把重复操作照发出去（重复 off、
-  // 停用受理中 run）。即时本地 notice，不发命令；门禁由 sendMessage settle 后的
-  // finally 解除（纯 await 事件语义，无计时器）。
+  // 停用受理中 run）。即时本地 notice，不发命令。
+  // 「检查 + 置位」必须同一同步段：两者之间若有 await（写前重读即一处），首写停在
+  // 该窗口时第二次写仍能通过检查，两条命令都会发出（Set.add 幂等只挡重复登记，
+  // 挡不住已发出的命令）。登记由 handleWrite 全路径 finally 释放（早退分支与命令
+  // settle 同一出口，纯 await 事件语义，无计时器）。
   if (mirror.writesInFlight.has(parsed.id)) {
     await setNoticeAndPush(api, sessionId, '操作进行中，请稍候')
     return { ok: false }
   }
+  mirror.writesInFlight.add(parsed.id)
   return { ok: true, sessionId, mirror, parsed }
 }
 
@@ -646,9 +654,8 @@ async function dispatchWrite(
   parsed: WriteArgs,
   content: string,
 ): Promise<void> {
-  // 在途写登记：从发出到 settle 期间拦截同任务后续写（finally 解除——accepted /
-  // 回执失败 / 抛异常都算 settle，事件语义无计时器）
-  mirror.writesInFlight.add(parsed.id)
+  // 在途登记已由 writeGuardPass 同步置位（见其门禁注释）；这里只负责 settle 后解除
+  // （accepted / 回执失败 / 抛异常都算 settle，事件语义无计时器）。
   try {
     const receipt = await api.sessions.sendMessage({
       sessionId,
@@ -693,47 +700,53 @@ async function handleWrite(
   const guard = await writeGuardPass(api, action, args)
   if (!guard.ok) return
   const { sessionId, mirror, parsed } = guard
-  // 写前重读当前真值（P-05-1 / P-05-2）：镜像快照可能落后于任务库（会话内 /schedule
-  // 已改状态）或残留上一轮读取失败旧值——确定性拒绝与放行判定一律以刚读到的结果为
-  // 准，并同步进镜像（展示与后续刷新跟随同一真值；读失败不当空集/旧值放行）。
-  const readOk = await readTasksIntoMirror(api, mirror)
-  // 重读 await 期间会话可能已销毁（镜像拆净）：迟到写全部早退（P-A2 同族）
-  if (!isMirrorAlive(mirror)) return
-  if (!readOk) {
-    await setNoticeAndPush(api, sessionId, '任务库读取失败，操作未生效')
-    return
+  // 在途登记已由 writeGuardPass 同步置位：本函数每个出口（下方全部早退分支与
+  // dispatchWrite 的 settle 路径）都经这一个 finally 释放——早退不泄漏门禁。
+  try {
+    // 写前重读当前真值（P-05-1 / P-05-2）：镜像快照可能落后于任务库（会话内 /schedule
+    // 已改状态）或残留上一轮读取失败旧值——确定性拒绝与放行判定一律以刚读到的结果为
+    // 准，并同步进镜像（展示与后续刷新跟随同一真值；读失败不当空集/旧值放行）。
+    const readOk = await readTasksIntoMirror(api, mirror)
+    // 重读 await 期间会话可能已销毁（镜像拆净）：迟到写全部早退（P-A2 同族）
+    if (!isMirrorAlive(mirror)) return
+    if (!readOk) {
+      await setNoticeAndPush(api, sessionId, '任务库读取失败，操作未生效')
+      return
+    }
+    // 归属校验（E5）：任务必须在归属会话刚重读到的任务集——不属于归属会话或已不存在
+    // 的任务一律拒绝（不就近匹配其它 mirror），不发命令；重拉自愈与 notice 文案一致。
+    const task = mirror.tasks.find((t) => t.id === parsed.id)
+    if (!task) {
+      await setNoticeAndPush(api, sessionId, '任务已不存在，列表已刷新')
+      scheduleRefresh(api, sessionId)
+      return
+    }
+    // 本地确定性事实拒绝①：停用任务立即执行必无效果——即时 notice，不发命令。
+    if (action === 'run' && !task.enabled) {
+      await setNoticeAndPush(api, sessionId, '任务已停用，立即执行未生效 —— 先恢复任务再执行')
+      return
+    }
+    // 本地确定性事实拒绝②：toggle 目标态等同当前态（面板与快照间的陈旧竞态）——
+    // 即时 notice，不发命令；快照收敛交给既有事件驱动重拉，不在此处补拉。
+    if (action === 'toggle' && (parsed.enabled === true) === task.enabled) {
+      await setNoticeAndPush(
+        api,
+        sessionId,
+        parsed.enabled === true ? '操作未生效：任务已是启用状态' : '操作未生效：任务已是停用状态',
+      )
+      return
+    }
+    const sub = subcommandFor(action, parsed.enabled === true)
+    const content = buildScheduleCommand(sub, parsed.id)
+    if (!content) {
+      // 理论不可达（args 与快照已双校验）——白名单防线兜底，绝不发脏命令
+      await setNoticeAndPush(api, sessionId, `操作未生效：无效的任务标识（/schedule ${sub} ${parsed.id}）`)
+      return
+    }
+    await dispatchWrite(api, sessionId, mirror, parsed, content)
+  } finally {
+    mirror.writesInFlight.delete(parsed.id)
   }
-  // 归属校验（E5）：任务必须在归属会话刚重读到的任务集——不属于归属会话或已不存在
-  // 的任务一律拒绝（不就近匹配其它 mirror），不发命令；重拉自愈与 notice 文案一致。
-  const task = mirror.tasks.find((t) => t.id === parsed.id)
-  if (!task) {
-    await setNoticeAndPush(api, sessionId, '任务已不存在，列表已刷新')
-    scheduleRefresh(api, sessionId)
-    return
-  }
-  // 本地确定性事实拒绝①：停用任务立即执行必无效果——即时 notice，不发命令。
-  if (action === 'run' && !task.enabled) {
-    await setNoticeAndPush(api, sessionId, '任务已停用，立即执行未生效 —— 先恢复任务再执行')
-    return
-  }
-  // 本地确定性事实拒绝②：toggle 目标态等同当前态（面板与快照间的陈旧竞态）——
-  // 即时 notice，不发命令；快照收敛交给既有事件驱动重拉，不在此处补拉。
-  if (action === 'toggle' && (parsed.enabled === true) === task.enabled) {
-    await setNoticeAndPush(
-      api,
-      sessionId,
-      parsed.enabled === true ? '操作未生效：任务已是启用状态' : '操作未生效：任务已是停用状态',
-    )
-    return
-  }
-  const sub = subcommandFor(action, parsed.enabled === true)
-  const content = buildScheduleCommand(sub, parsed.id)
-  if (!content) {
-    // 理论不可达（args 与快照已双校验）——白名单防线兜底，绝不发脏命令
-    await setNoticeAndPush(api, sessionId, `操作未生效：无效的任务标识（/schedule ${sub} ${parsed.id}）`)
-    return
-  }
-  await dispatchWrite(api, sessionId, mirror, parsed, content)
 }
 
 // ── 激活入口 ─────────────────────────────────────────────────────

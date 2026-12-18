@@ -251,6 +251,8 @@ export interface PluginContributesCommand {
   keybinding?: string
   when?: string
   icon?: string
+  /** 视图会话注入参数名：声明后宿主在视图宿主树内派发时把视图 scope 会话合入 args[本键]。 */
+  viewSessionArg?: string
 }
 
 /**

@@ -4,8 +4,8 @@
   ViewHost 承载 scheduler-manager 插件推树（同一份数据、同一渲染原语、同一动作命令
   ——与 composer 快捷面板 SchedulerQuickCard 同源，不新建 renderer 数据通道 / 不重写
   列表）。viewId 单源 = extension-protocol SCHEDULER_MODAL_VIEW_ID；scope 归属
-  workspace.sessionId（写命令经 ActionExecutor ctx.viewSessionId 只对该插件命令注入
-  args.sessionId——useExtensionHostBridge 已收窄，其它插件命令 args 逐字节不变）。
+  workspace.sessionId（写命令经 ActionExecutor ctx.viewSessionId → 命令声明的
+  viewSessionArg 合入 args，宿主按声明注入、不按插件 id 分支）。
 
   挂载即显式 refreshView（ViewHost expose 的补拉入口；empty="placeholder" 提供空态
   占位——切走再切回 L1 时本组件随内容 v-if 重挂，自举补拉 + 显式 refreshView 双通道
@@ -23,15 +23,11 @@
     <div class="ov-scheduler-body mt-[18px] flex min-h-0 flex-1 flex-col">
       <!-- empty="placeholder"（design G9：树未到 = 占位提示而非 hidden 零 DOM——
            列表视图需要可感知的空态） -->
-      <!-- :key="sessionId"（P-A1 写路径会话锚定）：ViewHost setup 期
-           provide(VIEW_SCOPE_SESSION_KEY, scope.sessionId) 是纯值非响应式（ViewHost.vue
-           「provide 值是纯值非 ref——scope prop 挂载后不变」），跨会话重建 workspace 时本
-           组件不重挂，provide 仍持旧会话 id → 树内动作的 ctx.viewSessionId 锚在旧会话，
-           写路径会话锚定失效。session 变必须重挂：key 换新强制重挂，provide 随新实例
-           重新求值（重挂即换注入源，非响应式补偿）；重挂同时经 onMounted(refresh) 补拉。 -->
+      <!-- 会话切换不需重挂：ViewHost provide 响应式会话源（computed 读 scope.sessionId），
+           树内动作在每次派发时 unref 取当前值 → ctx.viewSessionId 随 scope 换新会话。
+           会话变只走下方 watch 补拉一次（refreshView 幂等）。 -->
       <ViewHost
         ref="viewHostRef"
-        :key="sessionId"
         :view-id="SCHEDULER_MODAL_VIEW_ID"
         :scope="{ kind: 'session', sessionId }"
         empty="placeholder"
@@ -54,9 +50,8 @@ const props = defineProps<{
 const { t } = useI18n()
 
 // 壳层显式补拉（ViewHost expose refreshView——overlay 重构新增入口）：挂载即补拉一次；
-// 会话变化（跨会话重建 workspace）再补拉一次。会话锚定本体由 :key=sessionId 重挂承接
-// （P-A1——provide 纯值随新实例重新求值），watch 补拉腿覆盖「key 通道以外的 scope 分区
-// 换新」语义（design G9：切任务列表显式补拉），两条通道幂等（refreshView 幂等 RPC）。
+// 会话变化（跨会话重建 workspace）再补拉一次（会话锚定本体由 ViewHost 的响应式会话源
+// 承接——scope prop 变即注入源更新，无需重挂）。两条通道幂等（refreshView 幂等 RPC）。
 const viewHostRef = ref<InstanceType<typeof ViewHost> | null>(null)
 
 function refresh(): void {

@@ -21,7 +21,8 @@
  * ⑨ onDidCreateSession 新会话即建镜像（didCreate 即首拉，非等 didActivate）；
  *    任务集变化经 didActivate 信号收敛（周期轮询已退役）
  * ⑩ 写路径可靠性（修剪攻击修复）：写前重读真值（镜像陈旧时的停用 run / 同态 toggle
- *    拒绝、readFailure 拒绝）、在途写门禁（同一任务 settle 前不发第二条命令）、
+ *    拒绝、readFailure 拒绝）、在途写门禁（同一任务 settle 前不发第二条命令，含写前重读
+ *    await 窗口）、
  *    refresh 边沿不丢（在途期间触发完成后补一轮读取）、teardown 后零迟到推送、
  *    归属镜像缺失宿主级通知
  *
@@ -693,6 +694,54 @@ describe('handleWrite: 写路径可靠性（修剪攻击修复）', () => {
     await h.handlers.get('scheduler-manager.run')?.({ id: TASK, sessionId: 's-1' })
     expect(sendParams).toHaveLength(2)
     expect(sendParams[1]?.content).toBe(`/schedule run ${TASK}`)
+  })
+
+  it('在途写门禁覆盖写前重读窗口：首写停在 readTasksIntoMirror await 内，第二次写被拦截（P-A4）', async () => {
+    writeStore('s-1', SESSION_CWD, [makeTask(TASK, true)])
+    const h = await setup({})
+    await flushRefresh()
+
+    // 首写的写前重读（sessions.get RPC）挂在 gate 上——模拟真实 IPC 在途窗口
+    let releaseRead!: () => void
+    const gate = new Promise<void>((resolve) => {
+      releaseRead = resolve
+    })
+    let readEntered = false
+    let gated = false
+    vi.mocked(h.api.sessions.get).mockImplementation(async (id: string) => {
+      if (!gated) {
+        gated = true
+        readEntered = true
+        await gate
+      }
+      return id === 's-1' ? makeSession() : undefined
+    })
+
+    const firstWrite = h.handlers.get('scheduler-manager.toggle')?.({
+      id: TASK,
+      enabled: false,
+      sessionId: 's-1',
+    })
+    await flushRefresh()
+    expect(readEntered).toBe(true)
+
+    // 窗口内重复操作（重复 toggle / run）：检查 + 置位同一同步段 → 门禁已置位，
+    // 拦截且不发命令（无修复时两次都能过门禁，两条命令都会发出）
+    await h.handlers.get('scheduler-manager.toggle')?.({ id: TASK, enabled: false, sessionId: 's-1' })
+    await h.handlers.get('scheduler-manager.run')?.({ id: TASK, sessionId: 's-1' })
+    expect(h.sendCalls).toHaveLength(0)
+    expect(ansiLines(h.lastTree())).toContain('操作进行中，请稍候')
+
+    // 释放重读 → 首写走完恰发一条命令；settle 后门禁解除（下一写可正常发出）
+    releaseRead()
+    await firstWrite
+    await flushRefresh()
+    expect(h.sendCalls).toHaveLength(1)
+    expect(h.sendCalls[0]?.content).toBe(`/schedule off ${TASK}`)
+
+    await h.handlers.get('scheduler-manager.run')?.({ id: TASK, sessionId: 's-1' })
+    expect(h.sendCalls).toHaveLength(2)
+    expect(h.sendCalls[1]?.content).toBe(`/schedule run ${TASK}`)
   })
 
   it('refresh 边沿不丢：在途刷新期间的 scheduleRefresh 在当前轮完成后补一轮新读取（P-B1）', async () => {

@@ -18,9 +18,9 @@
  * - 写前重读真值（P-05-1）：写路径先读任务库当前状态再判定（读取计数含此次重读）；
  * - 读失败整树替换单条提示（保持不变项回归锚）。
  *
- * 边界外（壳层职责，本探针跳过）：「非 scheduler-manager 命令 args 逐字节不变」
- * 属 useExtensionHostBridge 注入窄化（ctx.viewSessionId 只合入 scheduler-manager
- * 命令 args），由壳层任务与 renderer 侧单测覆盖，不在插件侧探针范围。
+ * 边界外（壳层职责，本探针跳过）：「未声明视图会话注入参数名的命令 args 逐字节不变」
+ * 属 useExtensionHostBridge 按命令声明（viewSessionArg）注入（ctx.viewSessionId 只合入
+ * 声明了 viewSessionArg 的命令 args），由壳层任务与 renderer 侧单测覆盖，不在插件侧探针范围。
  *
  * 隔离：任务库快照 fixture 写入 mkdtemp(os.tmpdir()) 自建目录（经 env 契约键
  * PI_CODING_AGENT_DIR 注入插件，与生产 runtime 注入同键），结束 rmSync 自删；

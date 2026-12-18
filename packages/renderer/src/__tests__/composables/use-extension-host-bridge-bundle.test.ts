@@ -19,6 +19,7 @@ import { ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import type { GuiComponent, GuiComponentProps } from '@zhushanwen/extension-protocol'
 import { ACTION_EXECUTOR_KEY, CONTAINER_NAVIGATION_KEY, GuiComponentRenderer, type ActionExecutor } from '@taiji/ui/rendering-protocol'
+import { ViewHost, VIEW_HOST_SOURCE_KEY, type ViewHostSource } from '@taiji/ui/extension-host'
 import { ContainerNavigationExecutor } from '@taiji/core'
 import { bindDrawerSessionId, bindSubagentRecordLookup, getDrawerControlState, _resetDrawerForTest } from '@taiji/core/domain/drawer'
 import { getOverlayControlState, getWorkspaceState, _resetOverlayForTest } from '@taiji/core/domain/overlay'
@@ -489,10 +490,11 @@ describe('RL6-A 宿主薄命令分叉：taiji.* 命中直转 session 域 RPC（�
 
 // ── 未命中：既有 provider 链零变化 ────────────────────────────────────────
 
-// ── scheduler-manager 命令的 ctx 注入（overlay 重构「定时任务挂点」I2 收窄）──────────
+// ── 命令声明的视图会话注入（overlay 重构「定时任务挂点」声明驱动）──────────
 
 /**
- * 注册 scheduler-manager 命令（既有通路：external 声明 + status-change active 重放）。
+ * 注册一条带视图会话注入声明的命令（既有通路：贡献记录 + status-change active 重放）。
+ * viewSessionArg 是 command 贡献声明字段（声明侧自带插件自己的参数名），宿主按声明注入。
  */
 function registerSchedulerCommand(): void {
   const handles = __testing.lastInitHandles
@@ -503,29 +505,18 @@ function registerSchedulerCommand(): void {
     type: 'command',
     placement: 'panel.header',
     available: false,
-    command: { title: '暂停/恢复定时任务' },
+    command: { title: '暂停/恢复定时任务', viewSessionArg: 'sessionId' },
   })
   getExtensionBus().emit({ kind: 'plugin-status-change', pluginId: 'scheduler-manager', status: 'active' })
 }
 
-describe('ActionExecutor ctx 注入：仅 scheduler-manager 命令且 viewSessionId 在场时合入 args.sessionId', () => {
-  /**
-   * ctx 形参接缝：ui 侧 ActionExecutor 接口扩 ctx 前（并行任务落盘），执行器实现已带
-   * 第三形参——本文件经显式签名收窄调用（禁裸 any；等 ui 接口扩形后可直调）。
-   */
-  const executeWithCtx = (
-    executor: ActionExecutor,
-    id: string,
-    args?: Record<string, string | number | boolean>,
-    ctx?: { viewSessionId?: string },
-  ): unknown =>
-    (executor.execute as (id: string, args?: Record<string, string | number | boolean>, ctx?: { viewSessionId?: string }) => unknown)(id, args, ctx)
-  it('scheduler-manager.toggle + ctx.viewSessionId → args 构造新对象（原 args 浅拷贝 + sessionId），帧带归属会话', async () => {
+describe('ActionExecutor ctx 注入：按命令声明的 viewSessionArg 合入 ctx.viewSessionId', () => {
+  it('声明 viewSessionArg 的命令 + ctx.viewSessionId → args 构造新对象（原 args 浅拷贝 + args[viewSessionArg]），帧带归属会话', async () => {
     const executor = initBridge()
     registerSchedulerCommand()
 
     const args = { id: 'job-9', enabled: false }
-    await executeWithCtx(executor, 'scheduler-manager.toggle', args, { viewSessionId: FOCUS_SESSION })
+    await executor.execute('scheduler-manager.toggle', args, { viewSessionId: FOCUS_SESSION })
     await flush()
 
     expect(providerFrames()).toEqual([
@@ -538,7 +529,7 @@ describe('ActionExecutor ctx 注入：仅 scheduler-manager 命令且 viewSessio
     expect(args).toEqual({ id: 'job-9', enabled: false })
   })
 
-  it('非 scheduler-manager 命令带 ctx → args 逐字节不变（注入仅限 scheduler-manager）', async () => {
+  it('未声明 viewSessionArg 的命令带 ctx → args 逐字节不变（注入按声明，不按插件归属）', async () => {
     const executor = initBridge()
     registerSchedulerCommand()
     const handles = __testing.lastInitHandles
@@ -553,7 +544,7 @@ describe('ActionExecutor ctx 注入：仅 scheduler-manager 命令且 viewSessio
     })
     getExtensionBus().emit({ kind: 'plugin-status-change', pluginId: 'other-plugin', status: 'active' })
 
-    await executeWithCtx(executor, 'other-plugin.do', { id: 'x-1' }, { viewSessionId: FOCUS_SESSION })
+    await executor.execute('other-plugin.do', { id: 'x-1' }, { viewSessionId: FOCUS_SESSION })
     await flush()
 
     expect(providerFrames()).toEqual([
@@ -564,15 +555,107 @@ describe('ActionExecutor ctx 注入：仅 scheduler-manager 命令且 viewSessio
     ])
   })
 
-  it('scheduler-manager 命令无 ctx（ctx 未传/viewSessionId 空）→ args 不变（含 args 仍 undefined）', async () => {
+  it('非 scheduler-manager 插件的命令只要声明 viewSessionArg 也按声明注入（宿主零插件 id 知识，参数名由声明自带）', async () => {
+    const executor = initBridge()
+    const handles = __testing.lastInitHandles
+    if (!handles) throw new Error('initExtensionHostBridge 未写入 __testing.lastInitHandles')
+    handles.contributions.registerContribution({
+      pluginId: 'other-plugin',
+      contributionId: 'other-plugin.do',
+      type: 'command',
+      placement: 'panel.header',
+      available: false,
+      command: { title: '其它插件命令', viewSessionArg: 'ownerSession' },
+    })
+    getExtensionBus().emit({ kind: 'plugin-status-change', pluginId: 'other-plugin', status: 'active' })
+
+    await executor.execute('other-plugin.do', { id: 'x-1' }, { viewSessionId: FOCUS_SESSION })
+    await flush()
+
+    expect(providerFrames()).toEqual([
+      {
+        type: 'plugin.executeCommand',
+        payload: { pluginId: 'other-plugin', commandId: 'other-plugin.do', args: { id: 'x-1', ownerSession: FOCUS_SESSION } },
+      },
+    ])
+  })
+
+  it('声明 viewSessionArg 的命令无 ctx（ctx 未传/viewSessionId 空）→ args 不变（含 args 仍 undefined）', async () => {
     const executor = initBridge()
     registerSchedulerCommand()
 
-    await executeWithCtx(executor, 'scheduler-manager.toggle', { id: 'job-9' })
-    await executeWithCtx(executor, 'scheduler-manager.toggle', { id: 'job-10' }, { viewSessionId: '' })
+    await executor.execute('scheduler-manager.toggle', { id: 'job-9' })
+    await executor.execute('scheduler-manager.toggle', { id: 'job-10' }, { viewSessionId: '' })
     await flush()
 
     expect(providerFrames().map((f) => f.payload.args)).toEqual([{ id: 'job-9' }, { id: 'job-10' }])
+  })
+})
+
+describe('ViewHost 视图会话响应式源：切会话不重挂，树内写命令 args.sessionId 跟随新会话', () => {
+  /** 挂载真实 ViewHost（生产壳同链：ViewHost → GuiComponentRenderer → action-bar → ACTION_EXECUTOR_KEY）。
+   *  切会话通过 setProps 换 scope（模拟快捷面板 / HeaderActionsHost / Composer 工具栏 / SchedulerPane
+   *  等跨会话复用挂载位：scope 变、组件不重挂）。 */
+  function mountViewHost(executor: ActionExecutor) {
+    const store: ViewHostSource = {
+      getView: (_sessionId, viewId) =>
+        viewId === 'scheduler.modal'
+          ? {
+              viewId,
+              pluginId: 'scheduler-manager',
+              guiTree: [
+                {
+                  type: 'action-bar',
+                  props: {
+                    items: [
+                      { id: 'toggle-1', label: '暂停', commandId: 'scheduler-manager.toggle', args: { id: 'job-9', enabled: false } },
+                    ],
+                  },
+                },
+              ],
+              updatedAt: 1,
+            }
+          : undefined,
+      getViewIds: () => [],
+    }
+    return mount(ViewHost, {
+      props: { viewId: 'scheduler.modal', scope: { kind: 'session', sessionId: 'sess-a' } },
+      global: {
+        provide: {
+          [VIEW_HOST_SOURCE_KEY as symbol]: store,
+          [ACTION_EXECUTOR_KEY as symbol]: executor,
+        },
+      },
+    })
+  }
+
+  it('scope 换会话 → 不重挂且 toggle 命令 args.sessionId = 新会话（旧会话不残留）', async () => {
+    const executor = initBridge()
+    registerSchedulerCommand()
+    const wrapper = mountViewHost(executor)
+    await flush()
+
+    const btn = wrapper.find('[data-testid="gui-action-bar-item-toggle-1"]')
+    expect(btn.exists()).toBe(true)
+    await btn.trigger('click')
+    await flush()
+    expect(providerFrames().at(-1)?.payload).toEqual({
+      pluginId: 'scheduler-manager',
+      commandId: 'scheduler-manager.toggle',
+      args: { id: 'job-9', enabled: false, sessionId: 'sess-a' },
+    })
+
+    // 切会话（跨会话重建 workspace）：scope 变化、组件实例不重建
+    await wrapper.setProps({ scope: { kind: 'session', sessionId: 'sess-b' } })
+    await flush()
+    await wrapper.find('[data-testid="gui-action-bar-item-toggle-1"]').trigger('click')
+    await flush()
+    expect(providerFrames().at(-1)?.payload).toEqual({
+      pluginId: 'scheduler-manager',
+      commandId: 'scheduler-manager.toggle',
+      args: { id: 'job-9', enabled: false, sessionId: 'sess-b' },
+    })
+    wrapper.unmount()
   })
 })
 

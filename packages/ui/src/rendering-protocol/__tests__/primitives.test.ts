@@ -492,6 +492,36 @@ describe('Actionbar 容器导航（§6.4 hostAction 交互路径，U5 验收③�
     expect(nav.navigate).toHaveBeenCalledWith(drawerHostAction, { viewSessionId: undefined })
   })
 
+  it('viewSessionId provide 响应式源（ref）→ 每次派发 unref 取当前值（切会话不重挂即跟随）', async () => {
+    const cmd = makeExecutor()
+    const nav = makeNavigationExecutor()
+    const viewSession = ref<string | undefined>('view-sid-a')
+    const wrapper = mount(Actionbar, {
+      props: {
+        items: [
+          { id: 'run-1', label: '立即执行', commandId: 'sched.run' },
+          { id: 'open-1', label: '打开详情', hostAction: drawerHostAction },
+        ],
+      },
+      global: {
+        provide: {
+          [ACTION_EXECUTOR_KEY as symbol]: cmd,
+          [CONTAINER_NAVIGATION_KEY as symbol]: nav,
+          [VIEW_SCOPE_SESSION_KEY as symbol]: viewSession,
+        },
+      },
+    })
+    await wrapper.find('[data-testid="gui-action-bar-item-run-1"]').trigger('click')
+    await wrapper.find('[data-testid="gui-action-bar-item-open-1"]').trigger('click')
+    viewSession.value = 'view-sid-b'
+    await wrapper.find('[data-testid="gui-action-bar-item-run-1"]').trigger('click')
+    await wrapper.find('[data-testid="gui-action-bar-item-open-1"]').trigger('click')
+    expect(cmd.execute).toHaveBeenNthCalledWith(1, 'sched.run', undefined, { viewSessionId: 'view-sid-a' })
+    expect(cmd.execute).toHaveBeenNthCalledWith(2, 'sched.run', undefined, { viewSessionId: 'view-sid-b' })
+    expect(nav.navigate).toHaveBeenNthCalledWith(1, drawerHostAction, { viewSessionId: 'view-sid-a' })
+    expect(nav.navigate).toHaveBeenNthCalledWith(2, drawerHostAction, { viewSessionId: 'view-sid-b' })
+  })
+
   it('应用路径喂树：GuiComponentRenderer 挂载含 hostAction 的树照常触发导航执行器', async () => {
     const nav = makeNavigationExecutor()
     const wrapper = mount(GuiComponentRenderer, {

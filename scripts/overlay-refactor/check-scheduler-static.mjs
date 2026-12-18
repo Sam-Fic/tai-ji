@@ -12,7 +12,9 @@
  *  7. 不展示 expiresAt/model/history/pending（overlay 容器侧零引用）
  *  8. 读失败整树替换单条提示（插件 readFailure 通道在册，无重试按钮路径）
  *  9. 无周期轮询（SchedulerPane 无 interval/watcher 定时器）
- * 10. 非 scheduler-manager 命令 args 逐字节不变（useExtensionHostBridge ctx 注入判据收窄）
+ * 10. 视图会话 args 注入按命令声明（viewSessionArg）——宿主无插件 id / 参数名硬编码分支，
+ *     未声明参数名的命令 args 逐字节不变（命令贡献声明侧三条写命令各自声明 viewSessionArg）
+ * 11. ViewHost 视图会话 provide 为响应式源，派发点 unref 取当前值（跨会话复用挂载位不锚旧会话）
  *
  * 运行：node scripts/overlay-refactor/check-scheduler-static.mjs（exit 0 + 末行 scheduler-static-ok）。
  */
@@ -28,6 +30,8 @@ const has = (text, needle) => text.includes(needle)
 
 const SCHEDULER_PANE = 'packages/renderer/src/components/panel/workflow-viz/overlay/pages/SchedulerPane.vue'
 const PLUGIN = 'resources/plugins/scheduler-manager/index.ts'
+const BRIDGE = 'packages/renderer/src/composables/shell/useExtensionHostBridge.ts'
+const BUILTIN = 'packages/core/src/extension-host/builtin-contributions.ts'
 
 const CHECKS = [
   {
@@ -130,14 +134,46 @@ const CHECKS = [
     failReason: 'SchedulerPane 出现周期定时器（design：事件驱动已覆盖，无周期轮询）',
   },
   {
-    id: 'B12-10/非 scheduler-manager 命令 args 不变',
-    files: ['packages/renderer/src/composables/shell/useExtensionHostBridge.ts'],
-    pass(text) {
-      const narrowed = has(text, "'scheduler-manager'") && has(text, '...(args ?? {})')
-      const noGlobalInject = !/args\s*=\s*\{\s*\.\.\.\(args/.test(text.replace(/\{\s*\.\.\.\(args \?\? \{\}\), sessionId/, ''))
-      return narrowed && noGlobalInject
+    id: 'B12-10/视图会话注入按命令声明（无插件 id 硬编码分支）',
+    files: [BRIDGE, BUILTIN],
+    pass(text, rel) {
+      if (rel === BUILTIN) {
+        // 声明侧（注入唯一裁判）：三条写命令各自声明 viewSessionArg（插件自己的参数名）
+        return (text.match(/viewSessionArg: 'sessionId'/g) ?? []).length >= 3
+      }
+      // 宿主侧：注入判据 = 命令声明查表（viewSessionArg）+ ctx.viewSessionId 在场；
+      // 无 pluginId 比较分支（注入与插件归属解耦），未声明命令 args 逐字节不变
+      const noPluginBranch = !/\.pluginId\s*[!=]==?\s*['"]scheduler-manager['"]/.test(text)
+      const byDeclaration =
+        has(text, 'viewSessionArg') && has(text, 'return args') && has(text, '...(args ?? {})')
+      return noPluginBranch && byDeclaration
     },
-    failReason: 'useExtensionHostBridge 的 args.sessionId 注入未收窄到 scheduler-manager 命令（其它插件命令 args 须逐字节不变）',
+    failReason:
+      '视图会话注入须按命令声明（viewSessionArg）而非 pluginId===scheduler-manager 硬编码分支；builtin 三条写命令须各自声明 viewSessionArg（未声明命令 args 逐字节不变）',
+  },
+  {
+    id: 'B12-11/ViewHost 视图会话 provide 为响应式源 + 派发点 unref',
+    files: [
+      'packages/ui/src/extension-host/ViewHost.vue',
+      'packages/ui/src/rendering-protocol/container-navigation-key.ts',
+      'packages/ui/src/rendering-protocol/interaction-executors.ts',
+    ],
+    pass(text, rel) {
+      if (rel.endsWith('ViewHost.vue')) {
+        return (
+          has(text, 'provide(') &&
+          has(text, 'computed(') &&
+          has(text, 'props.scope.sessionId') &&
+          has(text, 'VIEW_SCOPE_SESSION_KEY')
+        )
+      }
+      if (rel.endsWith('container-navigation-key.ts')) {
+        return has(text, 'unref(input.viewSessionId)') && has(text, 'ViewSessionSource')
+      }
+      return has(text, 'ViewSessionSource')
+    },
+    failReason:
+      'ViewHost 视图会话 provide 须为响应式源（computed 读 scope.sessionId），派发点（dispatchTreeInteraction / useInteractionExecutors）须 unref 取当前值（跨会话复用挂载位不锚旧会话）',
   },
 ]
 

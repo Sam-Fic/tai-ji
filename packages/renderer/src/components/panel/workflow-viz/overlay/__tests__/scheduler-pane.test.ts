@@ -1,21 +1,22 @@
 /**
- * SchedulerPane 组件测试（P-A1 修复回归：ViewHost 随会话重挂契约）。
+ * SchedulerPane 组件测试（视图会话归属：响应式注入源 + 切会话补拉）。
  *
- * 缺陷锚点：ViewHost setup 期 provide(VIEW_SCOPE_SESSION_KEY, scope.sessionId) 是纯值
- * 非响应式（ViewHost.vue「provide 值是纯值非 ref——scope prop 挂载后不变」）——跨会话
- * 重建 workspace 时 SchedulerPane 不重挂，provide 滞留旧会话 id，树内动作命令的
- * ctx.viewSessionId（= interaction-executors inject 同一 key 的消费源）仍锚旧会话，写
- * 路径会话锚定失效。修复 = ViewHost 加 :key="sessionId"，session 变必须重挂。
+ * 契约：ViewHost provide(VIEW_SCOPE_SESSION_KEY, computed(() => scope.sessionId)) 是
+ * 响应式源，树内交互在 dispatch 时 unref 取当前值——跨会话重建 workspace 时本组件不
+ * 重挂（无 :key 补偿），scope prop 换新会话即注入源换新值，写命令 ctx.viewSessionId
+ * 锚到新会话。
  *
- * 替身边界：ViewHost stub 复刻真实 ViewHost 的 provide 表达式（同源 key + 同款 scope
- * 判定），观测面 = 重挂计数 + 每次挂载的 provide 值（即 ctx.viewSessionId 的注入源）。
- * 真实 ViewHost 的 provide/inject 语义与 interaction-executors 消费归 @taiji/ui
- * primitives 测试；本文件只锚定 SchedulerPane 的「会话变 → 重挂 → 注入源换新」。
+ * 替身边界：ViewHost stub 复刻真实 ViewHost 的 provide 表达式（同源 key + 同款
+ * computed 响应式源），观测面 = 重挂计数 + 注入源 unref 后的当前值（即 ctx.viewSessionId
+ * 的注入源）。真实 ViewHost 的 provide/inject 语义与 interaction-executors 消费归
+ * @taiji/ui primitives 测试；本文件只锚定 SchedulerPane 的「会话变 → 不重挂 + 注入源
+ * 跟随新会话 + 补拉一次」。
  *
  * 运行：cd packages/renderer && TAIJI_TEST_DOMAIN=subagent TAIJI_SKIP_REAL_PI=1 npx vitest run src/__tests__/scheduler-pane.test.ts（本文件登记在 domain-map.json subagent 域，默认档被排除）
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { unref, type Ref } from 'vue'
 import SchedulerPane from '../pages/SchedulerPane.vue'
 
 const { state } = vi.hoisted(() => ({
@@ -23,12 +24,13 @@ const { state } = vi.hoisted(() => ({
     mounts: 0,
     unmounts: 0,
     providedSids: [] as Array<string | undefined>,
+    sidSource: undefined as Ref<string | undefined> | string | undefined,
     refreshCalls: 0,
   },
 }))
 
 vi.mock('@taiji/ui/extension-host', async () => {
-  const { defineComponent, h, provide, onUnmounted } = await import('vue')
+  const { computed, defineComponent, h, provide, onUnmounted } = await import('vue')
   const { VIEW_SCOPE_SESSION_KEY } = await import('@taiji/ui/rendering-protocol')
   return {
     ViewHost: defineComponent({
@@ -40,10 +42,13 @@ vi.mock('@taiji/ui/extension-host', async () => {
       },
       setup(props, { expose }) {
         state.mounts += 1
-        // 复刻真实 ViewHost.vue 的 provide 表达式（纯值非响应式——重挂才能换新）
-        const sid: string | undefined = props.scope?.kind === 'session' ? props.scope.sessionId : undefined
-        state.providedSids.push(sid)
-        provide(VIEW_SCOPE_SESSION_KEY, sid)
+        // 复刻真实 ViewHost.vue 的 provide 表达式（响应式源：scope 变即注入源新值）
+        const sidSource = computed<string | undefined>(() =>
+          props.scope?.kind === 'session' ? props.scope.sessionId : undefined,
+        )
+        state.sidSource = sidSource
+        state.providedSids.push(sidSource.value)
+        provide(VIEW_SCOPE_SESSION_KEY, sidSource)
         onUnmounted(() => {
           state.unmounts += 1
         })
@@ -52,7 +57,11 @@ vi.mock('@taiji/ui/extension-host', async () => {
             state.refreshCalls += 1
           },
         })
-        return () => h('div', { 'data-testid': 'view-host-stub', 'data-provided-sid': sid ?? '' })
+        return () =>
+          h('div', {
+            'data-testid': 'view-host-stub',
+            'data-provided-sid': sidSource.value ?? '',
+          })
       },
     }),
   }
@@ -62,27 +71,28 @@ beforeEach(() => {
   state.mounts = 0
   state.unmounts = 0
   state.providedSids = []
+  state.sidSource = undefined
   state.refreshCalls = 0
 })
 
-describe('SchedulerPane（P-A1：ViewHost 随会话重挂——provide 纯值契约）', () => {
-  it('挂载：ViewHost 挂一次，provide 值 = 当前 sessionId，onMounted 补拉一次', () => {
+describe('SchedulerPane（视图会话归属：响应式注入源 + 切会话补拉）', () => {
+  it('挂载：ViewHost 挂一次，注入源 unref 值 = 当前 sessionId，onMounted 补拉一次', () => {
     const wrapper = mount(SchedulerPane, { props: { sessionId: 'sess-a' } })
     expect(state.mounts).toBe(1)
-    expect(state.providedSids).toEqual(['sess-a'])
+    expect(unref(state.sidSource)).toBe('sess-a')
     expect(state.refreshCalls).toBe(1)
     expect(wrapper.find('[data-testid="view-host-stub"]').attributes('data-provided-sid')).toBe('sess-a')
   })
 
-  it('sessionId prop 变化（跨会话重建 workspace）→ ViewHost 卸载重挂，新实例 provide 新会话 id + 补拉（写路径锚定跟随新会话）', async () => {
+  it('sessionId prop 变化（跨会话重建 workspace）→ 不重挂，注入源 unref 值跟新会话 + watch 补拉（写路径锚定随新会话）', async () => {
     const wrapper = mount(SchedulerPane, { props: { sessionId: 'sess-a' } })
     await wrapper.setProps({ sessionId: 'sess-b' })
-    // 旧实例卸载（滞留旧会话 id 的注入源随之销毁）+ 新实例挂载
-    expect(state.unmounts).toBe(1)
-    expect(state.mounts).toBe(2)
-    // provide 值随重挂更新——ctx.viewSessionId 的注入源换新会话（缺陷场景下此处仍为 sess-a）
-    expect(state.providedSids).toEqual(['sess-a', 'sess-b'])
-    // 重挂 = onMounted 再补拉（key 通道）+ watch 补拉腿（幂等 refreshView）
+    // 无 :key 补偿：同一 ViewHost 实例继续存活（不卸载重挂），会话归属由响应式源跟随
+    expect(state.unmounts).toBe(0)
+    expect(state.mounts).toBe(1)
+    // 注入源（同一引用）unref 读当前值 = 新会话（写命令 ctx.viewSessionId 随 dispatch 取新值）
+    expect(unref(state.sidSource)).toBe('sess-b')
+    // watch 补拉腿（幂等 refreshView）
     expect(state.refreshCalls).toBeGreaterThanOrEqual(2)
     expect(wrapper.find('[data-testid="view-host-stub"]').attributes('data-provided-sid')).toBe('sess-b')
   })

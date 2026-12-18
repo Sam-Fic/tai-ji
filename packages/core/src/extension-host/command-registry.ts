@@ -45,6 +45,12 @@ export interface CommandRecord {
   type?: 'command' | 'slashCommand'
   /** slashCommand 声明描述（schema v2 仅 {name, description}）。resolveSlashCommands 合并时元数据取声明。 */
   description?: string
+  /**
+   * 视图会话注入参数名（command 声明透传，声明驱动注入的唯一查表键）：宿主命令执行器
+   * 在命令经视图宿主派发时把视图 scope 会话合入 args[本键]；未声明 = args 逐字节不变。
+   * 未声明/空串读侧均按未声明处理。
+   */
+  viewSessionArg?: string
 }
 
 /** resolveSlashCommands 的 pi 真源输入项（SessionCommand 兼容子集：id/kind/icon 可选）。 */
@@ -117,6 +123,7 @@ export class CommandRegistry {
       category: c.command.category,
       keybinding: c.command.keybinding,
       when: c.command.when,
+      viewSessionArg: c.command.viewSessionArg,
       pluginId: c.pluginId,
     })
   }
