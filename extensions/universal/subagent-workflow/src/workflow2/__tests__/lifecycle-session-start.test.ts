@@ -368,16 +368,19 @@ describe("agent_settled 通知对账（终局 run 的 wf-done 幂等补投）", 
 // ── 以下用例自独立测试文件并簇（test-growth files 棘轮；断言内容原样保留，仅包一层 describe 隔离顶层 hooks）──
 describe("workflow2 终局通知对账补投（原独立文件并簇）", () => {
 /** 合法 pi session id 形态（resolvePiWorkflowRunsDir 过 isPiSessionId 同域校验）。 */
-// 独立 sid（数据面隔离）：同 worker 并行跑的 lifecycle-session-start.test.ts 用同一
-// dataDir——若共用 sid，其 session_start 维护轮会清走本文件刚 seed 的 terminal journal
-// （文件级并行互相踩，表现为补投 0 次的偶发红）。sid 形态仍过 isPiSessionId。
+// 独立 sid（与外层用例的 01a26ff7… 区分；形态仍过 isPiSessionId。
+// [HISTORICAL] 独立成文件时代它与本文件共享 global-setup 数据根，需 sid 隔离防维护轮
+// 清走刚 seed 的 journal；并簇后各用例已用 per-test tmp 根，仅作命名惯性保留。）
 const ROOT_SESSION_ID = "02b37aa8-8ddb-88d2-c2a9-9eda4e214278";
 let runId = "";
 
-/** global-setup 钉好的测试数据根（C-proc-26 白名单内，测试可写）。 */
-const dataDir = process.env.TAIJI_AGENT_DATA_DIR ?? "";
-const sessionDir = join(dataDir, "ext-sessions", ROOT_SESSION_ID);
-const runsDir = join(sessionDir, "workflow", "runs");
+// 数据根每用例从当前 env 推导（beforeEach 赋值；此时外层钩子已 vi.stubEnv 到
+// per-test tmp）。不能模块加载期捕获：实现链 resolvePiWorkflowRunsDir →
+// getEngineDataDir 每次调用重读 env，加载期常量会与实现实际读的树错位
+// （journal seed 在 global-setup 根、对账扫描在 per-test 根 → 补投恒 0 次）。
+let dataDir = "";
+let sessionDir = "";
+let runsDir = "";
 
 type SessionStartHandler = (event: { type: "session_start"; reason: string }, ctx: ExtensionContext) => Promise<void>;
 type AgentSettledHandler = () => Promise<void>;
@@ -455,7 +458,12 @@ function seedTerminalRun(): string {
 }
 
 beforeEach(() => {
+	// 内层 beforeEach 晚于外层钩子执行：此刻 env 已被外层 stub 到 per-test tmp，
+	// 从当前 env 推导即与实现读取链（getEngineDataDir 重读 env）同树。
+	dataDir = process.env.TAIJI_AGENT_DATA_DIR ?? "";
 	if (dataDir === "") throw new Error("test-guard global-setup must pin TAIJI_AGENT_DATA_DIR before this file runs");
+	sessionDir = join(dataDir, "ext-sessions", ROOT_SESSION_ID);
+	runsDir = join(sessionDir, "workflow", "runs");
 	// 进程级槽（globalThis）跨测试文件存活：先前文件绑定的 delivery-port 会让「端口缺席」
 	// 边沿失效——本文件测试前显式清空，保证边沿①的端口缺席事实成立。
 	_resetDeliveryPortForTest();
