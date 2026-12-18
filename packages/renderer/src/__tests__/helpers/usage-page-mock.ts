@@ -1,6 +1,6 @@
 /**
- * UsagePage 测试 transport seam 桩脚手架（UsagePage-quota-threshold.test.ts 与
- * UsagePage-stats.test.ts 共用；范式同 preset-page-mock.ts——脚手架收敛单源，消费文件顶层调用一次）。
+ * UsagePage 测试 transport seam 桩脚手架（UsagePage-stats.test.ts 消费；
+ * 范式同 preset-page-mock.ts——脚手架收敛单源，消费文件顶层调用一次）。
  *
  * 契约 = 账本 `usage.getAnalysis`（getUsageAnalysis）回包，页面只消费其中的 statsRows 与
  * ingest/generatedAt；其余字段给零值骨架（页面不读，但类型要求齐全）。

@@ -7,7 +7,9 @@
  * handler，断言两点：注册恰好一次；生效 handler 能处理 recordId 载荷并落结果文件。
  */
 
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
@@ -58,13 +60,24 @@ function fakeCtx(): ExtensionCommandContext {
 	} as unknown as ExtensionCommandContext;
 }
 
+// 数据根 per-file 私有（唯一 tmp 目录 + env 注入）：本文件与 commands-subagent-model 等
+// 兄弟文件共用缺省 TAIJI_AGENT_DATA_DIR 根时，并发 worker 对同一信箱目录的
+// beforeEach/afterEach 递归删会与本用例「写 → existsSync 断言」窗口竞速（目录被
+// 旁路清走 → 假红；getEngineDataDir 每次调用重读 env，stub 即全链生效）。
+// 唯一名经 mkdirSync 而非 mkdtemp：本用例是组合根注册面的 mock 型单测（信封写入经
+// 生产 writeAtomicFileSync 落私有 tmp，无真文件系统协作场景），保持默认档收集。
+let root: string;
+
 beforeEach(() => {
+	root = mkdirSync(join(tmpdir(), `reg-subagent-model-${randomUUID()}`), { recursive: true });
+	vi.stubEnv("TAIJI_AGENT_DATA_DIR", root);
 	_resetWorkflow2AssemblyForTest();
 });
 
 afterEach(() => {
 	_resetWorkflow2AssemblyForTest();
-	rmSync(getSubagentModelSwitchResultsDir(ROOT_SESSION_ID), { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+	vi.unstubAllEnvs();
+	rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 });
 
 describe("组合根 /subagent-model 注册面", () => {

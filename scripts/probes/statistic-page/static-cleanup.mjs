@@ -51,7 +51,6 @@ const PRESENT = [
   'packages/core/src/domain/usage/stats-compare.ts',
   'packages/core/src/domain/usage/__tests__/stats-compare.test.ts',
   'packages/renderer/src/__tests__/components/settings/UsagePage-stats.test.ts',
-  'packages/renderer/src/__tests__/components/settings/UsagePage-quota-threshold.test.ts',
   'scripts/probes/statistic-page/static-cleanup.mjs',
   'scripts/probes/statistic-page/stats-compare-math.mjs',
 ]

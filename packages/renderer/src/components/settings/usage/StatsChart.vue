@@ -247,38 +247,52 @@ function niceMax(raw: number): number {
   return nice * base
 }
 
-const g = computed(() => {
-  const w = width.value
-  const h = height.value
-  const padL = PAD_LEFT
-  const plotW = Math.max(0, w - PAD_LEFT - PAD_RIGHT)
-  const plotH = Math.max(0, h - PAD_TOP - PAD_BOTTOM)
-  const n = Math.max(1, props.xDates.length)
-  const band = plotW / n
-  let rawMax = 0
-  for (const s of visible.value) for (const d of props.xDates) rawMax = Math.max(rawMax, valueAt(s, d, props.metric))
-  const max = niceMax(rawMax)
-  const yFor = (v: number): number => PAD_TOP + plotH - (v / max) * plotH
-  const cx = (i: number): number => padL + band * i + band * HALF
+// ── 几何构建（拆函数：单函数圈复杂度 ≤ 15，metrics-gate 门槛）──────────────
 
-  const vis = visible.value
-  const k = Math.max(1, vis.length)
-  const barW = Math.max(BAR_MIN_WIDTH, Math.min(BAR_MAX_WIDTH, (band * BAR_FILL_RATIO) / k))
-  const groupW = barW * k
-  const bars: { key: string; x: number; y: number; w: number; h: number; color: string }[] = []
+interface ChartBar { key: string; x: number; y: number; w: number; h: number; color: string }
+interface ChartLine { key: string; color: string; pts: { x: number; y: number; v: number }[]; pointsOnly: boolean; points: string }
+interface ChartLabel { i: number; x: number; text: string }
+
+function computeRawMax(series: StatsSeries[], xDates: string[], metric: StatsMetric): number {
+  let rawMax = 0
+  for (const s of series) for (const d of xDates) rawMax = Math.max(rawMax, valueAt(s, d, metric))
+  return rawMax
+}
+
+function computeBars(
+  vis: StatsSeries[],
+  xDates: string[],
+  metric: StatsMetric,
+  barW: number,
+  groupW: number,
+  plotBottom: number,
+  yFor: (v: number) => number,
+  cx: (i: number) => number,
+): ChartBar[] {
+  const bars: ChartBar[] = []
   for (let si = 0; si < vis.length; si++) {
     const s = vis[si]
     if (!s) continue
-    for (let i = 0; i < props.xDates.length; i++) {
-      const v = valueAt(s, props.xDates[i] ?? '', props.metric)
+    for (let i = 0; i < xDates.length; i++) {
+      const v = valueAt(s, xDates[i] ?? '', metric)
       if (v <= 0) continue
       const y = yFor(v)
-      bars.push({ key: `${si}-${i}`, x: cx(i) - groupW * HALF + barW * si, y, w: barW, h: PAD_TOP + plotH - y, color: s.color })
+      bars.push({ key: `${si}-${i}`, x: cx(i) - groupW * HALF + barW * si, y, w: barW, h: plotBottom - y, color: s.color })
     }
   }
-  const lines = vis.map((s) => {
-    const pts = props.xDates.map((d, i) => {
-      const v = valueAt(s, d, props.metric)
+  return bars
+}
+
+function computeLines(
+  vis: StatsSeries[],
+  xDates: string[],
+  metric: StatsMetric,
+  yFor: (v: number) => number,
+  cx: (i: number) => number,
+): ChartLine[] {
+  return vis.map((s) => {
+    const pts = xDates.map((d, i) => {
+      const v = valueAt(s, d, metric)
       return { x: cx(i), y: yFor(v), v }
     })
     const nonZero = pts.filter((p) => p.v > 0).length
@@ -290,16 +304,45 @@ const g = computed(() => {
       points: pts.map((p) => `${p.x},${p.y}`).join(' '),
     }
   })
-  const minGap = props.chartType === 'bar' ? MIN_LABEL_GAP_BAR : MIN_LABEL_GAP_LINE
+}
+
+function computeLabels(xDates: string[], band: number, chartType: StatsChartType, cx: (i: number) => number): ChartLabel[] {
+  const minGap = chartType === 'bar' ? MIN_LABEL_GAP_BAR : MIN_LABEL_GAP_LINE
   const stride = band > 0 ? Math.max(1, Math.ceil(minGap / band)) : 1
-  const labels: { i: number; x: number; text: string }[] = []
-  for (let i = 0; i < props.xDates.length; i += stride) labels.push({ i, x: cx(i), text: shortDate(props.xDates[i] ?? '') })
-  const lastIdx = props.xDates.length - 1
+  const labels: ChartLabel[] = []
+  for (let i = 0; i < xDates.length; i += stride) labels.push({ i, x: cx(i), text: shortDate(xDates[i] ?? '') })
+  const lastIdx = xDates.length - 1
   const prev = labels[labels.length - 1]
   if (lastIdx >= 0 && lastIdx % stride !== 0 && prev && cx(lastIdx) - prev.x >= LAST_LABEL_GAP) {
-    labels.push({ i: lastIdx, x: cx(lastIdx), text: shortDate(props.xDates[lastIdx] ?? '') })
+    labels.push({ i: lastIdx, x: cx(lastIdx), text: shortDate(xDates[lastIdx] ?? '') })
   }
-  return { padL, padT: PAD_TOP, plotW, plotH, band, max, yFor, bars, lines, labels }
+  return labels
+}
+
+const g = computed(() => {
+  const plotW = Math.max(0, width.value - PAD_LEFT - PAD_RIGHT)
+  const plotH = Math.max(0, height.value - PAD_TOP - PAD_BOTTOM)
+  const band = plotW / Math.max(1, props.xDates.length)
+  const max = niceMax(computeRawMax(visible.value, props.xDates, props.metric))
+  const yFor = (v: number): number => PAD_TOP + plotH - (v / max) * plotH
+  const cx = (i: number): number => PAD_LEFT + band * i + band * HALF
+
+  const vis = visible.value
+  const k = Math.max(1, vis.length)
+  const barW = Math.max(BAR_MIN_WIDTH, Math.min(BAR_MAX_WIDTH, (band * BAR_FILL_RATIO) / k))
+
+  return {
+    padL: PAD_LEFT,
+    padT: PAD_TOP,
+    plotW,
+    plotH,
+    band,
+    max,
+    yFor,
+    bars: computeBars(vis, props.xDates, props.metric, barW, barW * k, PAD_TOP + plotH, yFor, cx),
+    lines: computeLines(vis, props.xDates, props.metric, yFor, cx),
+    labels: computeLabels(props.xDates, band, props.chartType, cx),
+  }
 })
 
 const ariaLabel = computed(() => t('settings.usage.chartAria', {

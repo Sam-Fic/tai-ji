@@ -11,20 +11,29 @@
  * - 重置恢复默认（区间 / 维度 / 指标 / 图型）
  * - 空账本空态、错误态与重试
  * - CSV 导出：BOM + 列头 + 文件名 + toast；composable buildCsv 纯函数口径
+ * - 额度刷新阈值（页脚，并簇自 UsagePage-quota-threshold.test.ts——test-growth 文件数红线，同页同桩脚手架）
+ * - StatsCalendar 组件级交互（拖选 / 键盘 / 焦点，直接挂载控 props）
  *
  * 运行：cd packages/renderer && npx vitest run src/__tests__/components/settings/UsagePage-stats.test.ts
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import type { VueWrapper } from '@vue/test-utils'
-import { addDaysISO, cnDate, todayISO } from '@taiji/core'
+import type { DOMWrapper, VueWrapper } from '@vue/test-utils'
+import { addDaysISO, cnDate, getSettingsStore, provideSettingsTransport, todayISO } from '@taiji/core'
 import { STATS_CSV_BOM } from '@taiji/core'
+import { QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT } from '@taiji/shared'
 import { makeAnalysisResult, makeStatsRow, mockedGetUsageAnalysis, setupUsagePageTest } from '../../helpers/usage-page-mock'
+import { makeSettingsTransportStub } from '../../helpers/settings-transport-stub'
 import UsagePage from '@/components/settings/usage/UsagePage.vue'
+import StatsCalendar from '@/components/settings/usage/StatsCalendar.vue'
 import { useStatsPageState } from '@/components/settings/usage/use-stats-page-state'
 import { useToast } from '@/composables/useToast'
 
 setupUsagePageTest()
+
+// 额度刷新阈值通道 mocks（并簇自 UsagePage-quota-threshold.test.ts）。
+const mockedGetQuotaCallRefresh = vi.hoisted(() => vi.fn())
+const mockedSetQuotaCallRefresh = vi.hoisted(() => vi.fn())
 
 const today = todayISO()
 const daysAgo = (n: number): string => addDaysISO(today, -n)
@@ -57,6 +66,27 @@ function pressed(wrapper: VueWrapper, selector: string): number {
 
 function barCount(wrapper: VueWrapper): number {
   return wrapper.findAll('[data-testid="stats-chart"] svg rect[rx]').length
+}
+
+// ── 额度刷新阈值（页脚）helpers ────────────────────────────────────────
+
+type ThresholdInput = DOMWrapper<HTMLInputElement>
+
+function findThreshold(wrapper: VueWrapper): ThresholdInput {
+  return wrapper.find('[data-testid="setting-quota-refresh-threshold"]') as ThresholdInput
+}
+
+/**
+ * 编辑阈值：显式 value + 分离 input/change 触发（各自 await nextTick）。
+ * 不用 setValue——VTU 对 INPUT 的 setValue 连发 input+change 且 _vts 同毫秒，
+ * Vue invoker 去重会让两事件的到达序不确定（实测 raw 读到旧值）。
+ */
+async function editThreshold(wrapper: VueWrapper, value: string): Promise<void> {
+  const input = findThreshold(wrapper)
+  input.element.value = value
+  await input.trigger('input')
+  await input.trigger('change')
+  await flushPromises()
 }
 
 describe('UsagePage 统计页', () => {
@@ -283,5 +313,254 @@ describe('UsagePage 统计页', () => {
     expect(csv.split('\r\n').length).toBe(4)
     expect(csv).toContain('m1,模型,7,7.0,1.00,300,3,1400,140,650,2190')
     expect(csv).toContain('m1,模型,3,3.0,1.00,0,1,300,30,0,330')
+  })
+})
+
+describe('UsagePage 额度刷新阈值（页脚，并簇自 UsagePage-quota-threshold.test.ts）', () => {
+  const THRESHOLD_ROW = makeStatsRow({ date: '2026-12-18', provider: 'p1', model: 'm1', calls: 1 })
+
+  beforeEach(() => {
+    // 全局脚手架只注入 getUsageAnalysis；本域需完整的 quota stub，重提供覆盖。
+    provideSettingsTransport(
+      makeSettingsTransportStub({
+        getUsageAnalysis: mockedGetUsageAnalysis,
+        getQuotaCallRefresh: mockedGetQuotaCallRefresh,
+        setQuotaCallRefresh: mockedSetQuotaCallRefresh,
+      }),
+    )
+    mockedGetUsageAnalysis.mockResolvedValue(makeAnalysisResult([THRESHOLD_ROW]))
+    mockedGetQuotaCallRefresh.mockReset()
+    mockedSetQuotaCallRefresh.mockReset()
+    mockedGetQuotaCallRefresh.mockResolvedValue({ config: { threshold: 50 }, corrupted: false })
+    mockedSetQuotaCallRefresh.mockResolvedValue({ config: { threshold: 50 }, corrupted: false })
+    getSettingsStore().quotaCallRefresh.value = null
+  })
+
+  it('默认阈值 50 渲染到输入框（store 无广播值时回落缺省）', async () => {
+    const wrapper = mount(UsagePage)
+    await flushPromises()
+    const input = findThreshold(wrapper)
+    expect(input.exists()).toBe(true)
+    expect(Number(input.element.value)).toBe(QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT)
+  })
+
+  it('合法值失焦保存：setQuotaCallRefresh 收到新阈值', async () => {
+    const wrapper = mount(UsagePage)
+    await flushPromises()
+    await editThreshold(wrapper, '7')
+    expect(mockedSetQuotaCallRefresh).toHaveBeenCalledWith({ threshold: 7 })
+  })
+
+  it('非法值（0 越界）拒存并回滚显示缺省', async () => {
+    const wrapper = mount(UsagePage)
+    await flushPromises()
+    await editThreshold(wrapper, '0')
+    expect(mockedSetQuotaCallRefresh).not.toHaveBeenCalled()
+    expect(Number(findThreshold(wrapper).element.value)).toBe(QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT)
+  })
+
+  it('外部广播同步本地编辑态（store 常驻字段 watch）', async () => {
+    const wrapper = mount(UsagePage)
+    await flushPromises()
+    getSettingsStore().quotaCallRefresh.value = { config: { threshold: 80 }, corrupted: false }
+    await flushPromises()
+    expect(Number(findThreshold(wrapper).element.value)).toBe(80)
+  })
+})
+
+describe('StatsCalendar 热力日历（组件级交互）', () => {
+  const CAL_DAYS = 84
+  const CAL_TODAY = todayISO()
+  const calDay = (n: number): string => addDaysISO(CAL_TODAY, -n)
+
+  interface CalendarProps {
+    heat: { date: string; calls: number }[]
+    range: { start: string; end: string }
+    today: string
+    max: number
+  }
+
+  function heatFixture(todayStr: string, callsOf: (date: string) => number): { date: string; calls: number }[] {
+    return Array.from({ length: CAL_DAYS }, (_, i) => {
+      const date = addDaysISO(todayStr, i - (CAL_DAYS - 1))
+      return { date, calls: callsOf(date) }
+    })
+  }
+
+  function mountCalendar(overrides: Partial<CalendarProps> = {}): VueWrapper {
+    return mount(StatsCalendar, {
+      props: {
+        heat: heatFixture(CAL_TODAY, (d) => (d === CAL_TODAY ? 9 : 1)),
+        range: { start: calDay(1), end: CAL_TODAY },
+        today: CAL_TODAY,
+        max: 9,
+        ...overrides,
+      },
+    })
+  }
+
+  const cell = (wrapper: VueWrapper, date: string) => wrapper.find(`[data-testid="stats-cal-cell"][data-date="${date}"]`)
+
+  /** happy-dom 指针捕获桩：方法缺席时补最小实现，让 capture/release 主路径可达（退化分支另有专测）。 */
+  function ensurePointerCapture(el: Element): void {
+    const target = el as Element & Record<string, unknown>
+    if (typeof target.setPointerCapture !== 'function') target.setPointerCapture = () => {}
+    if (typeof target.hasPointerCapture !== 'function') target.hasPointerCapture = () => true
+    if (typeof target.releasePointerCapture !== 'function') target.releasePointerCapture = () => {}
+  }
+
+  function stubElementFromPoint(el: Element): () => void {
+    const previous = document.elementFromPoint
+    document.elementFromPoint = () => el
+    return () => {
+      document.elementFromPoint = previous
+    }
+  }
+
+  it('渲染：84 格、今天标记、区间端点描边、强度分档、单元格 aria、唯一 tab 停靠点', () => {
+    const wrapper = mountCalendar()
+    expect(wrapper.findAll('[data-testid="stats-cal-cell"]').length).toBe(CAL_DAYS)
+    expect(wrapper.find('[data-testid="stats-calendar"]').text()).toContain('调用日历')
+    // 今天格下沿 accent 短线标记（唯一），其余格无
+    expect(cell(wrapper, CAL_TODAY).find('span').exists()).toBe(true)
+    expect(cell(wrapper, calDay(5)).find('span').exists()).toBe(false)
+    // 区间端点加粗描边（1.5px）：区间仅 2 天，首尾都算端点（拖选预览的中间格 outline 见拖选用例）
+    expect(cell(wrapper, CAL_TODAY).classes().join(' ')).toContain('inset_0_0_0_1.5px_var(--accent)')
+    expect(cell(wrapper, calDay(1)).classes().join(' ')).toContain('inset_0_0_0_1.5px_var(--accent)')
+    // 强度分档：calls=9/max=9 → heat-4；calls=1 → heat-1
+    expect(cell(wrapper, CAL_TODAY).classes().join(' ')).toContain('--heat-4')
+    expect(cell(wrapper, calDay(5)).classes().join(' ')).toContain('--heat-1')
+    // aria：日期 + 调用数；区间内格带已选入后缀
+    expect(cell(wrapper, CAL_TODAY).attributes('aria-label')).toContain('9 次调用')
+    expect(cell(wrapper, CAL_TODAY).attributes('aria-label')).toContain('已选入区间')
+    expect(cell(wrapper, calDay(5)).attributes('aria-label')).toContain('1 次调用')
+    expect(cell(wrapper, calDay(5)).attributes('aria-label')).not.toContain('已选入区间')
+    // roving tabindex：默认 focusDate = today
+    expect(cell(wrapper, CAL_TODAY).attributes('tabindex')).toBe('0')
+    expect(cell(wrapper, calDay(5)).attributes('tabindex')).toBe('-1')
+  })
+
+  it('拖选：pointerdown 起锚 → move 扩选（预览选中态）→ up 提交排序区间，提交后预览退场', async () => {
+    const wrapper = mountCalendar()
+    const grid = wrapper.find('[role="group"]')
+    ensurePointerCapture(grid.element)
+    const anchor = calDay(6)
+    const over = calDay(3)
+    await cell(wrapper, anchor).trigger('pointerdown', { button: 0, pointerId: 7, shiftKey: false })
+    // 起锚即单格预览选中
+    expect(cell(wrapper, anchor).attributes('aria-pressed')).toBe('true')
+    const restore = stubElementFromPoint(cell(wrapper, over).element)
+    try {
+      await grid.trigger('pointermove', { clientX: 10, clientY: 10 })
+    } finally {
+      restore()
+    }
+    // 拖选预览：anchor..over 全部选中，窗外格不选；预览中间格为 1px 描边（非端点）
+    expect(cell(wrapper, anchor).attributes('aria-pressed')).toBe('true')
+    expect(cell(wrapper, over).attributes('aria-pressed')).toBe('true')
+    expect(cell(wrapper, calDay(4)).attributes('aria-pressed')).toBe('true')
+    expect(cell(wrapper, calDay(4)).classes().join(' ')).toContain('inset_0_0_0_1px_var(--accent)')
+    expect(cell(wrapper, calDay(7)).attributes('aria-pressed')).toBe('false')
+    await grid.trigger('pointerup', { pointerId: 7 })
+    expect(wrapper.emitted('select')).toHaveLength(1)
+    expect(wrapper.emitted('select')?.[0]).toEqual([{ start: anchor, end: over }])
+    // 提交后预览退场：选中态回到父级区间
+    expect(cell(wrapper, anchor).attributes('aria-pressed')).toBe('false')
+    expect(cell(wrapper, CAL_TODAY).attributes('aria-pressed')).toBe('true')
+  })
+
+  it('Shift 从区间起点扩选；原样单击提交单日区间；非主键不起拖', async () => {
+    const wrapper = mountCalendar()
+    const grid = wrapper.find('[role="group"]')
+    ensurePointerCapture(grid.element)
+    // Shift+down：锚 = 父级区间起点
+    await cell(wrapper, calDay(5)).trigger('pointerdown', { button: 0, pointerId: 1, shiftKey: true })
+    await grid.trigger('pointerup', { pointerId: 1 })
+    expect(wrapper.emitted('select')?.[0]).toEqual([{ start: calDay(5), end: calDay(1) }])
+    // 原样单击：单日区间
+    await cell(wrapper, calDay(4)).trigger('pointerdown', { button: 0, pointerId: 2, shiftKey: false })
+    await grid.trigger('pointerup', { pointerId: 2 })
+    expect(wrapper.emitted('select')?.[1]).toEqual([{ start: calDay(4), end: calDay(4) }])
+    // 非主键（右键）：不起拖、up 无提交
+    await cell(wrapper, calDay(4)).trigger('pointerdown', { button: 2, pointerId: 3, shiftKey: false })
+    await grid.trigger('pointerup', { pointerId: 3 })
+    expect(wrapper.emitted('select')).toHaveLength(2)
+  })
+
+  it('键盘：Enter/Space 选当日（Shift 从区间起点扩选）；方向键/Home/End 移动焦点；越界与未知键 no-op；focus 挂点', async () => {
+    const wrapper = mountCalendar()
+    const d = calDay(4)
+    await cell(wrapper, d).trigger('keydown', { key: 'Enter', shiftKey: false })
+    expect(wrapper.emitted('select')?.[0]).toEqual([{ start: d, end: d }])
+    await cell(wrapper, d).trigger('keydown', { key: ' ', shiftKey: true })
+    expect(wrapper.emitted('select')?.[1]).toEqual([{ start: d, end: calDay(1) }])
+    // 方向键移动焦点（roving tabindex）
+    await cell(wrapper, d).trigger('keydown', { key: 'ArrowRight' })
+    await flushPromises()
+    expect(cell(wrapper, calDay(3)).attributes('tabindex')).toBe('0')
+    expect(cell(wrapper, d).attributes('tabindex')).toBe('-1')
+    await cell(wrapper, calDay(3)).trigger('keydown', { key: 'ArrowLeft' })
+    await flushPromises()
+    expect(cell(wrapper, d).attributes('tabindex')).toBe('0')
+    await cell(wrapper, d).trigger('keydown', { key: 'ArrowUp' })
+    await flushPromises()
+    expect(cell(wrapper, addDaysISO(d, -7)).attributes('tabindex')).toBe('0')
+    await cell(wrapper, addDaysISO(d, -7)).trigger('keydown', { key: 'ArrowDown' })
+    await flushPromises()
+    expect(cell(wrapper, d).attributes('tabindex')).toBe('0')
+    // End → 最后一格（最新一天 = 今天）；Home → 首格（最旧一天）
+    await cell(wrapper, d).trigger('keydown', { key: 'End' })
+    await flushPromises()
+    expect(cell(wrapper, CAL_TODAY).attributes('tabindex')).toBe('0')
+    await cell(wrapper, CAL_TODAY).trigger('keydown', { key: 'Home' })
+    await flushPromises()
+    expect(cell(wrapper, addDaysISO(CAL_TODAY, -(CAL_DAYS - 1))).attributes('tabindex')).toBe('0')
+    // 越界：首格 ArrowLeft → 目标缺席 → 焦点不动
+    await cell(wrapper, addDaysISO(CAL_TODAY, -(CAL_DAYS - 1))).trigger('keydown', { key: 'ArrowLeft' })
+    await flushPromises()
+    expect(cell(wrapper, addDaysISO(CAL_TODAY, -(CAL_DAYS - 1))).attributes('tabindex')).toBe('0')
+    // 未知键 no-op：焦点不变、不提交
+    await cell(wrapper, addDaysISO(CAL_TODAY, -(CAL_DAYS - 1))).trigger('keydown', { key: 'a' })
+    await flushPromises()
+    expect(cell(wrapper, addDaysISO(CAL_TODAY, -(CAL_DAYS - 1))).attributes('tabindex')).toBe('0')
+    expect(wrapper.emitted('select')).toHaveLength(2)
+    // @focus 挂点：聚焦即接管焦点日期
+    await cell(wrapper, calDay(2)).trigger('focus')
+    expect(cell(wrapper, calDay(2)).attributes('tabindex')).toBe('0')
+  })
+
+  it('setPointerCapture 抛错 → 一次性降级为无捕获拖选，提交不受影响', async () => {
+    const wrapper = mountCalendar()
+    const grid = wrapper.find('[role="group"]')
+    const target = grid.element as Element & Record<string, unknown>
+    target.setPointerCapture = () => {
+      throw new Error('synthetic capture refusal')
+    }
+    target.hasPointerCapture = () => false
+    target.releasePointerCapture = () => {}
+    const anchor = calDay(6)
+    const over = calDay(5)
+    await cell(wrapper, anchor).trigger('pointerdown', { button: 0, pointerId: 1, shiftKey: false })
+    const restore = stubElementFromPoint(cell(wrapper, over).element)
+    try {
+      await grid.trigger('pointermove', { clientX: 1, clientY: 1 })
+    } finally {
+      restore()
+    }
+    await grid.trigger('pointerup', { pointerId: 1 })
+    expect(wrapper.emitted('select')?.[0]).toEqual([{ start: anchor, end: over }])
+  })
+
+  it('数据重载（today 出窗）：焦点日期不在新窗口 → 回落新今天，保持唯一 tab 停靠点', async () => {
+    const wrapper = mountCalendar()
+    const newToday = addDaysISO(CAL_TODAY, 100)
+    await wrapper.setProps({
+      today: newToday,
+      heat: heatFixture(newToday, () => 1),
+      range: { start: newToday, end: newToday },
+    })
+    await flushPromises()
+    expect(cell(wrapper, CAL_TODAY).exists()).toBe(false)
+    expect(cell(wrapper, newToday).attributes('tabindex')).toBe('0')
   })
 })

@@ -304,7 +304,6 @@
     ],
     "renderer": [
       "src/__tests__/boot/hidden-animation-pause.test.ts",
-      "src/__tests__/components/settings/UsagePage-quota-threshold.test.ts",
       "src/__tests__/composables/useCommandPopoverTrigger.mutual-exclusion.test.ts",
       "src/__tests__/panel/context-chips-bar.test.ts",
       "src/__tests__/panel/model-picker-aggregation.test.ts",
