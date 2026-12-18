@@ -1,18 +1,26 @@
 /**
- * workflow2 引擎装配的宿主端口闭包（engine-assembly.assembleWorkflow2 内 ports 对象）契约。
+ * workflow2 引擎装配 bundle（test-growth file ratchet 并簇：原
+ * engine-assembly-dispatch / engine-assembly-ports / engine-assembly-reload 三文件
+ * 并入，断言逐字保留、仅搬运不改语义——先例 = composition-bundle /
+ * workflow2-tools-ports-bundle）。
  *
- * 端口本体不导出（闭包在装配函数内），用例经 Workflow2Engine 子类捕获构造入参拿到同一
- * ports 引用（装配后的托盘边沿束包装就作用在该对象上——引擎持同一引用），直接驱动：
- * - dispatchStep：SubagentService 缺席 → service_unavailable 失败回执（不抛）；在席 →
- *   AgentResult → StepDispatchResult 映射；每次回执后触发托盘推送钩子（finally）。
- * - assertModelAvailable：缺省模型 / 目录服务缺席 → 跳过；目录在席 → 模型不在目录即拒。
- * - registerPending / unregisterPending：pi.events.emit 发 pending:register/unregister；
- *   pi 句柄缺席或 emit 抛错 → best-effort 留痕不冒泡。
- * - deliverSettlement：投递端口缺席 → 留痕跳过；rejected 立即单次重提，再拒留痕交对账边。
- * - onJournalEvent：E30 提交事件扇出，坏订阅者逐个隔离；订阅跨世代共享同一 Set。
- * - 装配槽守卫：未装配 / 未绑定 rootSessionId 的可操作 fail-fast；旧世代槽形状补齐。
+ * 三段（执行顺序 = 文内 describe 顺序）：
+ * - toDispatchResult 读取面（[conformance MF-6 / §7 M2]）：AgentResult.subagentId →
+ *   StepDispatchResult.memberRecordId 的唯一映射点。纯函数规格（mock 型）：零 IO、
+ *   零引擎装配。journal step 帧写点与 GUI 成员详情入口的消费链均已在位，本段锚映射
+ *   两端（下游透传由 engine-resume.test.ts 锚定）。
+ * - 宿主端口闭包（engine-assembly.assembleWorkflow2 内 ports 对象契约）：端口本体不
+ *   导出（闭包在装配函数内），用例经 Workflow2Engine 子类捕获构造入参拿到同一 ports
+ *   引用直接驱动：dispatchStep / assertModelAvailable / pending 登记边沿 /
+ *   deliverSettlement / onJournalEvent 扇出 / 装配槽守卫。
+ * - reload 语义（card-03-A3）：同进程 factory 重跑（含 pi reload 重求值整个模块，
+ *   见 engine-assembly.ts 的 PROCESS_SLOT_KEY 注释）必须复用同一 Workflow2Engine
+ *   实例——引擎与 journal 单写者一一对应，第二实例会让旧引擎在途 run 变成不可中止、
+ *   不可中断、且与新实例 seq 相撞的僵尸。跨世代重载用 vi.resetModules() 模拟——
+ *   它让下一次动态 import 重新求值模块图，与 jiti `moduleCache:false` 的 reload
+ *   形态等价（不清 mock registry，本文件顶部 ports 捕获 mock 跨 reset 存活，
+ *   同一性断言不受影响）。
  */
-
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -50,11 +58,22 @@ import {
 	requireRootSessionId,
 	setWorkflow2HostHooks,
 	subscribeWorkflow2JournalEvents,
+	toDispatchResult,
 } from "../engine-assembly.ts";
 
 const ROOT_SESSION_ID = "01a26ff7-7cba-77c1-b1f8-8fcf7d103167";
 const RUN_ID = "wf2-1797174961944-bb57f5fb0c5c";
 
+/** AgentResult 便捷构造（dispatch 段判据子集之外的字段给合法缺省）。 */
+function makeResult(over: Partial<AgentResult> = {}): AgentResult {
+	return {
+		content: "body",
+		durationMs: 5,
+		...over,
+	};
+}
+
+/** ports 段 pi 句柄（可选 emit 捕获）。 */
 function fakePi(emit?: (channel: string, data: unknown) => void): ExtensionAPI & { emit: ReturnType<typeof vi.fn> } {
 	const emitFn = vi.fn(emit ?? (() => {}));
 	return {
@@ -78,6 +97,29 @@ function fakePi(emit?: (channel: string, data: unknown) => void): ExtensionAPI &
 	} as unknown as ExtensionAPI & { emit: ReturnType<typeof vi.fn> };
 }
 
+/** reload 段最小 pi 句柄（tag 仅作世代标识；装配只持引用，端口在事件发生时才触碰）。 */
+function taggedPi(tag: string): ExtensionAPI {
+	return {
+		tag,
+		on: () => {
+			/* no-op */
+		},
+		appendEntry: () => {
+			/* no-op */
+		},
+		registerTool: () => {
+			/* no-op */
+		},
+		registerCommand: () => {
+			/* no-op */
+		},
+		registerMessageRenderer: () => {
+			/* no-op */
+		},
+		events: { emit: () => {}, on: () => {} },
+	} as unknown as ExtensionAPI;
+}
+
 function fakeCtx(): ExtensionContext {
 	return { mode: "rpc", sessionManager: { getSessionId: () => ROOT_SESSION_ID } } as unknown as ExtensionContext;
 }
@@ -98,6 +140,10 @@ function installService(service: unknown): void {
 	Reflect.set(globalThis, Symbol.for(GLOBAL_SLOT_KEYS.service), { current: service });
 }
 
+function getSlot(): Record<string, unknown> {
+	return Reflect.get(globalThis, Symbol.for(GLOBAL_SLOT_KEYS.workflow2Assembly)) as Record<string, unknown>;
+}
+
 beforeEach(() => {
 	_resetWorkflow2AssemblyForTest();
 	deliveryPort.current = undefined;
@@ -108,6 +154,31 @@ afterEach(() => {
 	_resetWorkflow2AssemblyForTest();
 	deliveryPort.current = undefined;
 	installService(null);
+});
+
+describe("toDispatchResult（AgentResult → StepDispatchResult 映射）", () => {
+	it("[MF-6] subagentId 在场 → memberRecordId 映射", () => {
+		const r = toDispatchResult(makeResult({ subagentId: "sa-member-1", sessionId: "sess-1" }));
+		expect(r.memberRecordId).toBe("sa-member-1");
+		expect(r.ok).toBe(true);
+		expect(r.sessionId).toBe("sess-1");
+	});
+
+	it("subagentId 缺席（旧调用方 / 失败早退形态）→ 键不落（JSON.stringify 零迁移）", () => {
+		const r = toDispatchResult(makeResult());
+		expect(r.memberRecordId).toBeUndefined();
+		expect("memberRecordId" in r).toBe(false);
+		expect(JSON.stringify(r)).not.toContain("memberRecordId");
+	});
+
+	it("失败结果同样携带 memberRecordId（GUI 对失败成员的详情入口同链）", () => {
+		const r = toDispatchResult(
+			makeResult({ error: "engine exploded", failureKind: "unknown", subagentId: "sa-member-2" }),
+		);
+		expect(r.ok).toBe(false);
+		expect(r.memberRecordId).toBe("sa-member-2");
+		expect(r.error).toMatchObject({ code: "unknown", message: "engine exploded" });
+	});
 });
 
 describe("装配槽守卫", () => {
@@ -263,6 +334,52 @@ describe("onJournalEvent 扇出", () => {
 	});
 });
 
-function getSlot(): Record<string, unknown> {
-	return Reflect.get(globalThis, Symbol.for(GLOBAL_SLOT_KEYS.workflow2Assembly)) as Record<string, unknown>;
-}
+describe("workflow2 引擎装配 reload 语义", () => {
+	it("同世代 factory 重跑复用既有引擎实例（不产生第二个 journal 写者）", () => {
+		const firstPi = taggedPi("first");
+		const first = assembleWorkflow2(firstPi);
+		bindWorkflow2Factory(firstPi, first);
+		bindRootSessionId(fakeCtx());
+		expect(getWorkflow2Assembly().rootSessionId).toBe(ROOT_SESSION_ID);
+
+		const secondPi = taggedPi("reloaded");
+		const second = assembleWorkflow2(secondPi);
+		bindWorkflow2Factory(secondPi, second);
+
+		expect(second).toBe(first);
+		expect(getWorkflow2Assembly().engine).toBe(first);
+		// reload 后 rootSessionId 清空，session_start 重绑（此刻即重绑窗口）。
+		expect(getWorkflow2Assembly().rootSessionId).toBeUndefined();
+		bindRootSessionId(fakeCtx());
+		expect(getWorkflow2Assembly().rootSessionId).toBe(ROOT_SESSION_ID);
+	});
+
+	it("模块世代重载（jiti 重新求值）仍复用进程槽里的同一引擎实例", async () => {
+		const firstPi = taggedPi("generation-1");
+		const first = assembleWorkflow2(firstPi);
+		bindWorkflow2Factory(firstPi, first);
+
+		vi.resetModules();
+		// 新一代模块实例：模块级变量归零，只有 globalThis 的 Symbol.for 槽跨世代存活。
+		const nextGeneration = await import("../engine-assembly.ts");
+		const reloadedPi = taggedPi("generation-2");
+		const reloaded = nextGeneration.assembleWorkflow2(reloadedPi);
+		nextGeneration.bindWorkflow2Factory(reloadedPi, reloaded);
+
+		expect(reloaded).toBe(first);
+		expect(nextGeneration.getWorkflow2Assembly().engine).toBe(first);
+		nextGeneration.bindRootSessionId(fakeCtx());
+		expect(nextGeneration.getWorkflow2Assembly().rootSessionId).toBe(ROOT_SESSION_ID);
+	});
+
+	it("槽被清空（新进程语义）后才允许创建新引擎", () => {
+		const engine = assembleWorkflow2(taggedPi("one"));
+		expect(getWorkflow2Assembly().engine).toBe(engine);
+
+		_resetWorkflow2AssemblyForTest();
+		expect(() => getWorkflow2Assembly()).toThrow(/engine not assembled yet/);
+
+		const fresh = assembleWorkflow2(taggedPi("two"));
+		expect(fresh).not.toBe(engine);
+	});
+});

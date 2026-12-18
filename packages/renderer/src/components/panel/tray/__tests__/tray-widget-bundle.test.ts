@@ -148,7 +148,7 @@ import type { GuiComponent, WidgetMeta } from '@zhushanwen/extension-protocol'
 import type { ViewCacheEntry } from '@taiji/ui/extension-host'
 
 // ── canvas-panel 附加 mock（openCanvasTab / useToast；transport/api 同 composer-tray 逐字，不重复注册）──
-const openCanvasTabMock = vi.hoisted(() => vi.fn<(canvasId: string, sessionId: string) => void>())
+const openCanvasTabMock = vi.hoisted(() => vi.fn<(canvasId: string, sessionId: string, title?: string) => void>())
 vi.mock('@/components/panel/workflow-viz/overlay/workflow-viz-overlay', () => ({
   openCanvasTab: openCanvasTabMock,
 }))
@@ -2180,8 +2180,9 @@ describe('TrayCanvasPanel 行点击打开 overlay（构建者白盒）', () => {
 
     await panel.find('[data-testid="tray-canvas-row"]').trigger('click')
     expect(openCanvasTabMock).toHaveBeenCalledTimes(1)
-    // 载荷带归属 sessionId（D4：overlay 级联判定 + CanvasPane per-session 分区的键）
-    expect(openCanvasTabMock).toHaveBeenCalledWith('cvs-open-me', SID)
+    // 载荷带归属 sessionId（D4：overlay 级联判定 + CanvasPane per-session 分区的键）；
+    // 第三参实名 tab title（列表行点击路径：entry.name 空则 fallback canvasId）
+    expect(openCanvasTabMock).toHaveBeenCalledWith('cvs-open-me', SID, '画布 cvs-open-me')
   })
 })
 

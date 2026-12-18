@@ -188,6 +188,38 @@ describe('ViewHost', () => {
     expect(refreshView).toHaveBeenCalledWith(SESSION, VIEW_ID)
   })
 
+  it('壳层显式补拉入口（defineExpose refreshView）：session scope 走 refreshView、global scope 走 refreshViewInScope（幂等读，无节流）', async () => {
+    // session scope：已有 view（不触发挂载自举）→ 手动调用恰一次，参数同口径
+    const sessionRefresh = vi.fn()
+    const sessionStore: ViewHostSource = { ...makeStore(makeTreeEntry()), refreshView: sessionRefresh }
+    const sessionWrapper = mountHost(sessionStore)
+    await sessionWrapper.vm.$nextTick()
+    const sessionVm = sessionWrapper.vm as unknown as { refreshView: () => void }
+    sessionVm.refreshView()
+    expect(sessionRefresh).toHaveBeenCalledTimes(1)
+    expect(sessionRefresh).toHaveBeenCalledWith(SESSION, VIEW_ID)
+
+    // global scope：已有 view（不触发挂载自举）→ 手动调用走 scope 联合法
+    const scope = { kind: 'global', mountId: 'provider.authorize', pluginId: 'plug-a' } as const
+    const entry: ViewCacheEntry = { viewId: VIEW_ID, pluginId: 'plug-a', guiTree: makeTree(), updatedAt: 1 }
+    const globalRefreshInScope = vi.fn((_s: unknown, viewId: string) => (viewId === VIEW_ID ? entry : undefined))
+    const globalSource: ViewHostSource = {
+      getView: vi.fn(() => undefined),
+      getViewIds: vi.fn(() => []),
+      getViewInScope: vi.fn(() => entry),
+      refreshViewInScope: globalRefreshInScope,
+    }
+    const globalWrapper = mount(ViewHost, {
+      props: { viewId: VIEW_ID, scope },
+      global: { provide: { [VIEW_HOST_SOURCE_KEY as symbol]: globalSource } },
+    })
+    await globalWrapper.vm.$nextTick()
+    const globalVm = globalWrapper.vm as unknown as { refreshView: () => void }
+    globalVm.refreshView()
+    expect(globalRefreshInScope).toHaveBeenCalledTimes(1)
+    expect(globalRefreshInScope).toHaveBeenCalledWith(scope, VIEW_ID)
+  })
+
   it('自举补拉不触发：已有 view / empty=hidden / source 无 refreshView（可选方法）', () => {
     const refreshView = vi.fn()
     // 已有 view：不补拉
