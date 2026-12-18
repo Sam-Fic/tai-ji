@@ -19,7 +19,6 @@ import {
   SUB_MODEL_A,
   mainDispatchSteps,
   makeTempDir,
-  survivorSteps,
   writeUserWorkflowScripts,
 } from './skill-reload-real-helpers'
 
@@ -144,7 +143,15 @@ const SHAPES_FAN_MODEL = 'faux/faux-1-c'
 /** 钉住槽演员（复用 reasoning 演员——全档体系，同时供 T3 思考全档段复用） */
 const SHAPES_PIN_MODEL = 'faux/faux-1-reasoning'
 
-export function overlayShapesSubSteps(pinChars = 4000, fanChars = 600): Record<string, FauxStep[]> {
+/** 钉住槽默认长流字符数（≈ 100s，把 run 钉在在途态跨过断言窗） */
+const SHAPES_PIN_DEFAULT_CHARS = 4000
+/** 扇出槽默认中等流字符数（≈ 15s，三路并发同卡时间重叠） */
+const SHAPES_FAN_DEFAULT_CHARS = 600
+
+export function overlayShapesSubSteps(
+  pinChars = SHAPES_PIN_DEFAULT_CHARS,
+  fanChars = SHAPES_FAN_DEFAULT_CHARS,
+): Record<string, FauxStep[]> {
   return {
     [SUB_MODEL_A]: [{ text: 'ok.' }],
     [SHAPES_FAN_MODEL]: [{ text: streamTextOf(fanChars) }],

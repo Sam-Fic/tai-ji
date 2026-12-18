@@ -11,7 +11,6 @@
  * 输出断言子串：workspace-ok（精确含）。
  */
 import {
-  openOverlay,
   closeOverlay,
   openBrowser,
   openSchedulerOverlay,
@@ -31,14 +30,12 @@ import {
   openCanvasTab,
   openAgentTab,
   beginModelSwitch,
-  endModelSwitch,
   activeRunIdOf,
   activeCanvasIdOf,
   runTabKey,
   canvasTabKey,
   WORKFLOW_LIST_TAB_KEY,
   SCHEDULER_LIST_TAB_KEY,
-  CANVAS_LIST_TAB_KEY,
 } from '../../packages/core/src/domain/overlay/index.ts'
 
 let failures = 0
