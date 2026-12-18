@@ -168,6 +168,7 @@ describe('DesignCommentAdapter / CommentService（内存 store）', () => {
     expect(d2).not.toBe(d1)
     let cur = (await adapter.get(SID, threadId))!
     expect(cur.activeDeliveryId).toBe(d2)
+    expect(adapter.view(cur).badgeKey).toBe('投递中')
     const countBefore = cur.deliveries.length
     // 迟到旧回执（d1 已 delivered，幂等）不驱动状态
     await adapter.onDeliveryReceipt({ sessionId: SID, threadId, deliveryId: d1, status: 'delivered' })

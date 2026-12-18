@@ -108,8 +108,10 @@ export class DesignCommentAdapter implements CommentAdapter {
     let badgeKey = '待发送'
     if (state === 'resolved') badgeKey = '已解决'
     else if (state === 'needs_review') badgeKey = '待复核'
-    else if (state === 'applying') badgeKey = '待响应'
+    // 受理后未回执 = 投递中（即使线程已在 applying 的 resend 新周期，徽标指向新投递）；
+    // delivered 回执后 active.status=delivered 才落回 applying 的「待响应」。
     else if (active?.status === 'accepted') badgeKey = '投递中'
+    else if (state === 'applying') badgeKey = '待响应'
     else if (latest !== undefined && (latest.status === 'rejected' || latest.status === 'cancelled')) {
       badgeKey = latest.status === 'rejected' ? '投递被拒' : '已取消'
     }
