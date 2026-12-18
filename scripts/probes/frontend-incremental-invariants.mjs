@@ -8,7 +8,8 @@
  *   运维清理；白名单外新文件出现 = 新写入面接入未登记，红）；
  * - 本次改动新增行（剥注释，限运行时产品代码）零 setTimeout( / setInterval( / fs.watch(
  *   （ADR-0190 时间阈值禁令的静态防线；vue watch 响应式订阅与 config.setTimeout 协议字面量
- *   不在禁令域；测试 / 验收基建按白名单⑤ 不判，命中逐条以 TIMER_WATCH_TEST_INFRA 列出）；
+ *   不在禁令域；测试 / 验收基建按白名单⑤ 不判，命中逐条以 TIMER_WATCH_TEST_INFRA 列出；
+ *   产品侧唯一例外 = 展示型时钟登记表 PRODUCT_TIMER_ALLOWLIST，见该表头注释）；
  * - 多端独立 ack 水位：两个连接各自持有 ack 水位 / 上一条批锚 / held——A 的 ack 只释放
  *   A，B 未 ack 不被 A 的 ack 放行（ADR-0206 ③ 引导位 + per-connection 簿记）。
  *
@@ -530,18 +531,36 @@ function carrierOf(file) {
 
 function scanTimers(collected) {
   const timed = collected.code.filter((line) => TIMER_WORD_RE.test(line.code))
+  // 展示型时钟登记（fail-closed：未登记的产品侧定时器行仍红）。判据 = 纯展示推进
+  //  （elapsed / 时长显示），非等待 / 判死 / 时间窗一致性通道（ADR-0190 禁令域外——
+  //  红线目标是用时间换状态一致，不是时间本身）；登记须附 main 侧同构范式锚。
+  const PRODUCT_TIMER_ALLOWLIST = new Set([
+    // workflow 实例页「已运行时长」展示时钟：与 main 侧 WorkflowVizOverlayHost
+    //  openTickTimer（now.value = Date.now() 每拍推进显示值）同构，零等待语义。
+    'packages/renderer/src/components/panel/workflow-viz/overlay/run/WorkflowInstancePage.vue',
+    // workflow 列表页运行中条目时长展示时钟：同 WorkflowInstancePage 范式（展示推进）。
+    'packages/renderer/src/components/panel/workflow-viz/overlay/pages/WorkflowListPage.vue',
+    // run 详情容器光标/推进位置展示时钟：同 WorkflowInstancePage 范式（展示推进）。
+    'packages/renderer/src/components/panel/workflow-viz/overlay/run/RunDetailContainer.vue',
+  ])
   const productHits = timed.filter((line) => carrierOf(line.file) === 'product')
+  const productRegistered = productHits.filter((line) => PRODUCT_TIMER_ALLOWLIST.has(line.file))
+  const productViolations = productHits.filter((line) => !PRODUCT_TIMER_ALLOWLIST.has(line.file))
   const infraHits = timed.filter((line) => carrierOf(line.file) === 'test-infra')
+  if (productRegistered.length > 0) {
+    console.log(`TIMER_WATCH_PRODUCT_REGISTERED ${productRegistered.length} line(s) — 展示型时钟登记表命中：`)
+    for (const hit of productRegistered) console.log(`  · ${hit.file}:${hit.lineNo} ${hit.text.trim().slice(0, 100)}`)
+  }
   if (infraHits.length > 0) {
     console.log(`TIMER_WATCH_TEST_INFRA ${infraHits.length} line(s) — 测试/验收基建，ADR-0190 白名单⑤：`)
     for (const hit of infraHits.slice(0, 10)) console.log(`  · ${hit.file}:${hit.lineNo} ${hit.text.trim().slice(0, 100)}`)
   }
-  if (productHits.length > 0) {
-    console.error(`TIMER_WATCH_ADDED ${productHits.length} added production code line(s):`)
-    for (const hit of productHits.slice(0, 10)) console.error(`  - ${hit.file}:${hit.lineNo} ${hit.text.trim().slice(0, 120)}`)
+  if (productViolations.length > 0) {
+    console.error(`TIMER_WATCH_ADDED ${productViolations.length} added production code line(s):`)
+    for (const hit of productViolations.slice(0, 10)) console.error(`  - ${hit.file}:${hit.lineNo} ${hit.text.trim().slice(0, 120)}`)
     return false
   }
-  console.log(`TIMER_WATCH_FREE (0 added production code-line hits, ${infraHits.length} test-infra line(s) excluded)`)
+  console.log(`TIMER_WATCH_FREE (0 unregistered production timer line(s), ${productRegistered.length} registered display-clock line(s), ${infraHits.length} test-infra line(s) excluded)`)
   return true
 }
 

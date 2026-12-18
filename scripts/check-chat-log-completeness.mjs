@@ -486,12 +486,12 @@ function checkSingleFactSink() {
 function checkBatchHintContract() {
   console.log('\n[contract] delta_batch 与 tool_call_update 独立 hint')
   const batchRow = filelogApi.split('\n').find((l) => l.includes('`message.delta_batch` |')) ?? ''
-  if (!batchRow.includes('{ sessionId, seq?, deltas?, progress? }')) {
-    fail('filelog api.md delta_batch 帧字段漂移', '帧 = { sessionId, seq?, deltas?, progress? }；seq 是传输簿记（D-24）')
+  if (!batchRow.includes('{ sessionId, seq?, deltas?, progress?, timestamp? }')) {
+    fail('filelog api.md delta_batch 帧字段漂移', '帧 = { sessionId, seq?, deltas?, progress?, timestamp? }；seq 是传输簿记（D-24），timestamp 是出站盖章（thinking-time-fix）')
   } else if (batchRow.includes('records?') || batchRow.includes('epoch')) {
     fail('filelog api.md delta_batch 仍声明退役载荷（records / epoch）', '删除该字段声明，与 shared protocol 对齐')
   } else {
-    ok('delta_batch 仅 sessionId / seq? / deltas? / progress?；tool_call_update 独立 hint')
+    ok('delta_batch = sessionId / seq? / deltas? / progress? / timestamp?（出站盖章）；tool_call_update 独立 hint')
   }
 }
 

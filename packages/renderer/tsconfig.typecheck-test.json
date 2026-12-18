@@ -134,7 +134,6 @@
     "src/components/panel/__tests__/Panel.dead-diagnostics-export.test.ts",
     "src/components/panel/__tests__/PlanQuotaFloatPanel.test.ts",
     "src/components/panel/__tests__/SubagentTab.bundle.test.ts",
-    "src/components/panel/__tests__/SubagentTab.model-popover.test.ts",
     "src/components/panel/__tests__/message-stream-bundle.test.ts",
     "src/components/panel/message-stream/__tests__/MessageStream.smooth-gate.wire.test.ts",
     "src/components/panel/message-stream/__tests__/MessageStream.wire.test.ts",
