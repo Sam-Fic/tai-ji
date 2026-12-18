@@ -50,11 +50,22 @@ export function discoverWithManifests(
   rawManifests: ReadonlyMap<string, unknown>,
 ): DiscoveredArtifactFile[] {
   const files = allFiles.filter((f) => !f.endsWith('.artifact.json'))
-  const entries = files.filter(isAutoDiscoveredEntry).sort()
+  const fileSet = new Set(files)
+  const manifestByEntry = new Map<string, ArtifactManifest>()
+  for (const [key, raw] of rawManifests) {
+    const parsed = parseArtifactManifest(raw)
+    if (parsed === null || !fileSet.has(parsed.entry)) continue
+    if (key !== sidecarPathFor(parsed.entry) && key !== parsed.entry) continue
+    manifestByEntry.set(parsed.entry, parsed)
+  }
+  // 自动发现入口 ∪ 显式登记 manifest 的 entry（显式登记可把非 html 族文件纳入清单）
+  const entries = Array.from(
+    new Set([...files.filter(isAutoDiscoveredEntry), ...manifestByEntry.keys()]),
+  ).sort()
   const out: DiscoveredArtifactFile[] = []
   for (const entry of entries) {
     const rawManifest = rawManifests.get(sidecarPathFor(entry)) ?? rawManifests.get(entry)
-    const manifest = rawManifest === undefined ? null : parseArtifactManifest(rawManifest)
+    const manifest = manifestByEntry.get(entry) ?? (rawManifest === undefined ? null : parseArtifactManifest(rawManifest))
     const inferred = inferKindAndFormat(entry)
     let supporting: string[]
     if (manifest?.supportingFiles !== undefined) {

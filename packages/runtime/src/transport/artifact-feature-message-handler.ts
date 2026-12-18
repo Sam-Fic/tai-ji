@@ -159,7 +159,11 @@ export class ArtifactFeatureMessageHandler {
   private resolveKey(sessionId: string, keyInput: { sessionId?: string; providerId: string; artifactId: string }): ArtifactKey {
     const owner = keyInput.sessionId ?? sessionId
     let artifactId = keyInput.artifactId
-    if (keyInput.providerId === 'file' && !artifactId.includes('/')) artifactId = `${owner}/${artifactId}`
+    // file provider 的 artifactId 可写相对 artifacts 根的 entry 简写（含子目录路径）：
+    // 已带 `<sid>/` 全限定前缀则原样保留，否则补调用会话前缀。
+    if (keyInput.providerId === 'file' && !artifactId.startsWith(`${owner}/`)) {
+      artifactId = `${owner}/${artifactId}`
+    }
     return { sessionId: owner, providerId: keyInput.providerId as ArtifactKey['providerId'], artifactId }
   }
 

@@ -252,18 +252,12 @@ export class FileArtifactProvider implements ArtifactProvider {
     return scanned.get(`${sessionId}/${rel}`)?.ref ?? null
   }
 
-  /** 读取指定 impact 的 entry 原始文件是否存在（register 校验文件必须存在）。 */
+  /** 读取指定 entry 原始文件是否存在（register 校验文件必须存在；非 html 族文件也可显式登记）。 */
   async entryExists(sessionId: string, relEntry: string): Promise<boolean> {
     const rel = validateArtifactRelPath(relEntry)
     if (rel === null) return false
     const abs = join(this.rootOf(sessionId), rel.split('/').join(sep))
-    if (!this.fs.exists(abs)) return false
-    try {
-      const scanned = await this.scan(sessionId)
-      return [...scanned.values()].some((v) => v.file.entry === rel)
-    } catch {
-      return false
-    }
+    return this.fs.exists(abs)
   }
 
   async manifestOf(sessionId: string, relEntry: string): Promise<unknown> {

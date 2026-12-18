@@ -49,6 +49,18 @@ describe('artifact-bridge 纯函数', () => {
     expect(site.format).toBe('html')
   })
 
+  it('显式 manifest 可把非 html 族文件纳入发现清单（kind 取 manifest）', () => {
+    const files = ['notes.md', 'bash.html']
+    const manifests = new Map<string, unknown>([
+      ['notes.md.artifact.json', JSON.stringify({ schemaVersion: 1, kind: 'svg', entry: 'notes.md' })],
+    ])
+    const out = discoverWithManifests(files, manifests)
+    expect(out.map((o) => o.entry)).toEqual(['bash.html', 'notes.md'])
+    const notes = out.find((o) => o.entry === 'notes.md')!
+    expect(notes.kind).toBe('svg')
+    expect(notes.manifest?.kind).toBe('svg')
+  })
+
   it('内容摘要与路径 / mtime 无关且对内容敏感', () => {
     const enc = new TextEncoder()
     const a = computeContentDigest([{ path: 'index.html', bytes: enc.encode('<p>a</p>') }])
