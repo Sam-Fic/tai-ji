@@ -236,6 +236,7 @@ export default {
     aggRowFailed: 'failed',
     // [chat-log perf-batch P4] char-count suffix for the streaming thinking progress chip
     thinkingProgressChars: 'chars',
+    streamingFenceTruncated: '{n} earlier lines arrived; full block shows when complete',
     // No detail host (MF-12): the mobile shell has no right drawer — hover hint shown while
     // the process-card member row is in its explicit disabled state
     aggToolRowNoDetail: 'No details on mobile',
