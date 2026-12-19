@@ -121,9 +121,8 @@ function toPosixRel(root: string, absPath: string): string {
 type BaselineRecord = { revision: string; manifestHash: string }
 
 type ScanValue = { ref: ArtifactRef; file: DiscoveredArtifactFile; manifestHash: string }
-/** 产物级缓存条目：statSig 覆盖该产物全部参与文件（sidecar + 支撑文件）的 mtimeMs/size；
- * sidecarTag = statSig 首段，供 A14 快照命中前的 sidecar 漂移校验（AR1 精化）单独取用。 */
-type ScanEntryCache = { statSig: string; sidecarTag: string; value: ScanValue }
+/** 产物级缓存条目：statSig 覆盖该产物全部参与文件（sidecar + 支撑文件）的 mtimeMs/size。 */
+type ScanEntryCache = { statSig: string; value: ScanValue }
 type SessionScanCache = { fileListSig: string; entries: Map<string, ScanEntryCache> }
 
 export class FileArtifactProvider implements ArtifactProvider {
@@ -136,9 +135,6 @@ export class FileArtifactProvider implements ArtifactProvider {
   private readonly reconcileErrors = new Map<string, ReconcileError>()
   /** A1 摘要缓存（按会话，statSig 校验，纯内容派生语义不变）。 */
   private readonly scanCache = new Map<string, SessionScanCache>()
-  /** A14 list 快照：最近一次 scan 的清单 + 脏标记（reconcile/error/写入/reset 失效）。 */
-  private readonly listSnapshots = new Map<string, ArtifactRef[]>()
-  private readonly snapshotDirty = new Set<string>()
 
   readonly invalidation = {
     subscribe: (listener: ArtifactInvalidationListener): (() => void) => {
@@ -245,7 +241,7 @@ export class FileArtifactProvider implements ArtifactProvider {
    * A1 摘要缓存：computeContentDigest 是顺序流式 FNV（parts 按序 feed，状态不可拆分组合），
    * per-file digest 无法拼出产物 revision——故缓存粒度为产物级 statSig（树文件清单指纹 +
    * 该产物全部参与文件的 mtimeMs/size）；stat 全一致 → 复用上轮结果（零读零哈希），任一变化
-   * → 重读重算。revision 仍纯内容派生、逐字节不变。扫描成功后同步刷新 A14 list 快照。 */
+   * → 重读重算。revision 仍纯内容派生、逐字节不变。 */
   private async scan(sessionId: string): Promise<Map<string, ScanValue>> {
     const root = this.rootOf(sessionId)
     const result = new Map<string, ScanValue>()
@@ -274,14 +270,10 @@ export class FileArtifactProvider implements ArtifactProvider {
         continue
       }
       const { value, statSig } = await this.scanEntryValue(root, sessionId, file, rawManifests)
-      if (statSig !== null) {
-        entries.set(file.entry, { statSig, sidecarTag: statSig.split('\u0000')[0] ?? '', value })
-      }
+      if (statSig !== null) entries.set(file.entry, { statSig, value })
       result.set(artifactId, value)
     }
     this.scanCache.set(sessionId, { fileListSig, entries })
-    this.listSnapshots.set(sessionId, [...result.values()].map((v) => v.ref))
-    this.snapshotDirty.delete(sessionId)
     return result
   }
 
@@ -329,75 +321,10 @@ export class FileArtifactProvider implements ArtifactProvider {
     if (!this.baselines.has(sessionId)) this.baselines.set(sessionId, this.snapshotOf(scanned))
   }
 
-  /** A14 快照复用：自上次 scan 后无 reconcile 边沿（含其 error）、无 provider 内写入、无
-   * resetBaseline、sidecar 无外部漂移、根目录可读 → 直接返回快照（零扫描）。首次 list
-   * （无快照）仍扫描，行为与无快照时一致；scan 失败置脏（旧快照不得掩盖后续错误）。 */
   async list(sessionId: string): Promise<ArtifactRef[]> {
-    const snap = this.listSnapshots.get(sessionId)
-    if (snap !== undefined && this.canReuseSnapshot(sessionId, snap)) return snap
-    const scanned = await this.scanGuarded(sessionId)
+    const scanned = await this.scan(sessionId)
     this.ensureBaseline(sessionId, scanned)
     return [...scanned.values()].map((v) => v.ref)
-  }
-
-  /** 快照命中门禁（list 与 revisionOf 共用）：无脏标记 + sidecar 无漂移 + 根目录可读。 */
-  private canReuseSnapshot(sessionId: string, snap: ArtifactRef[]): boolean {
-    if (this.snapshotDirty.has(sessionId)) return false
-    if (this.sidecarDrifted(sessionId, snap)) return false
-    if (this.rootUnreadable(sessionId)) {
-      // A14 精化二（CM9）：根不可读（chmod 0o000 等）不命中快照——置脏走正常 scan，错误
-      // 自然上抛（diagnostics 落 artifact_list_failed，与无快照行为逐字一致）
-      this.snapshotDirty.add(sessionId)
-      return false
-    }
-    return true
-  }
-
-  /** scan 失败时置脏：旧快照不再可信，下次 list/revisionOf 重扫并同样报错
-   * （无快照时的既有行为是每次调用都扫描报错）。 */
-  private async scanGuarded(sessionId: string): Promise<Map<string, ScanValue>> {
-    try {
-      return await this.scan(sessionId)
-    } catch (e) {
-      this.snapshotDirty.add(sessionId)
-      throw e
-    }
-  }
-
-  /** A14 精化二（CM9）：快照命中前的根目录可读性探测——顶层 readdir（不递归、不 stat
-   * 内容文件，微秒级）；抛错（EACCES/ENOENT 等）即判不可读。 */
-  private rootUnreadable(sessionId: string): boolean {
-    try {
-      this.readdirOf(this.rootOf(sessionId))
-      return false
-    } catch {
-      return true
-    }
-  }
-
-  /** A14 精化（AR1）：快照命中前的 sidecar 漂移校验。sidecar 是 provider persistManifest
-   * 写入的 taiji 自有状态，外部改坏（如写成非法 JSON）必须在下一次 list 即检出（鲁棒性
-   * 退化语义：回退推断 kind）；agent 内容文件维持「reconcile 边沿兜底」不 stat。仅对快照内
-   * 已登记条目的 sidecar 做 statTag 比对（条目数少、stat 微秒级，不回到全量扫描/读内容）；
-   * stat 失败（删除/失访）同样视为漂移。撕裂轮未入缓存的条目（entries 无键）保守判漂移。 */
-  private sidecarDrifted(sessionId: string, snap: ArtifactRef[]): boolean {
-    const entries = this.scanCache.get(sessionId)?.entries
-    if (entries === undefined) return false
-    const root = this.rootOf(sessionId)
-    const prefix = `${sessionId}/`
-    for (const ref of snap) {
-      const cached = entries.get(ref.artifactId.slice(prefix.length))
-      if (cached === undefined) return true
-      const sidecarAbs = join(root, sidecarPathFor(cached.value.file.entry).split('/').join(sep))
-      let tag: string
-      try {
-        tag = this.statTagOf(sidecarAbs)
-      } catch {
-        tag = ''
-      }
-      if (tag !== cached.sidecarTag) return true
-    }
-    return false
   }
 
   async read(key: ArtifactKey): Promise<{ bytes: Uint8Array; contentType: string } | null> {
@@ -460,12 +387,7 @@ export class FileArtifactProvider implements ArtifactProvider {
   }
 
   async revisionOf(key: ArtifactKey): Promise<string> {
-    // 与 list 同源快照：canReuseSnapshot 通过时零扫描；失效点与 list 完全一致
-    const snap = this.listSnapshots.get(key.sessionId)
-    if (snap !== undefined && this.canReuseSnapshot(key.sessionId, snap)) {
-      return snap.find((r) => r.artifactId === key.artifactId)?.revision ?? ''
-    }
-    const scanned = await this.scanGuarded(key.sessionId)
+    const scanned = await this.scan(key.sessionId)
     return scanned.get(key.artifactId)?.ref.revision ?? ''
   }
 
@@ -491,8 +413,6 @@ export class FileArtifactProvider implements ArtifactProvider {
     if (!seg.ok) return null
     const abs = join(root, sidecarPathFor(rel).split('/').join(sep))
     const JSON_INDENT = 2
-    // 写入事件先行置脏（写 → scan 之间并发的 list 不返回写前快照；scan 成功后自动清脏）
-    this.snapshotDirty.add(sessionId)
     await this.fs.writeFileAtomic(abs, JSON.stringify(manifest, null, JSON_INDENT))
     const scanned = await this.scan(sessionId)
     return scanned.get(`${sessionId}/${rel}`)?.ref ?? null
@@ -538,8 +458,6 @@ export class FileArtifactProvider implements ArtifactProvider {
     try {
       scanned = await this.scan(sessionId)
     } catch (e) {
-      // 对账失败期间旧快照不再可信：置脏使下次 list 重扫并显式失败（错误路径行为与无快照时一致）
-      this.snapshotDirty.add(sessionId)
       const err: ReconcileError = {
         code: 'artifact_scan_failed',
         message: e instanceof Error ? e.message : String(e),
@@ -577,8 +495,5 @@ export class FileArtifactProvider implements ArtifactProvider {
   /** 让下次 list/reconcile 重新建立基线（会话激活 / 重启后静默）。 */
   resetBaseline(sessionId: string): void {
     this.baselines.delete(sessionId)
-    // 基线重建语义要求下次 list 重扫：快照一并失效
-    this.listSnapshots.delete(sessionId)
-    this.snapshotDirty.add(sessionId)
   }
 }

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect } from 'vitest'
 import { FileArtifactProvider, type ArtifactProviderFs } from '../services/artifact/providers/file-artifact-provider'
 import { ArtifactProviderRegistry } from '../services/artifact/artifact-provider-registry'
 
@@ -143,9 +143,9 @@ describe('FileArtifactProvider（内存 fs）', () => {
   it('非法 / 损坏 sidecar 回退推断；reconcile 错误显式返回并清空诊断', async () => {
     const fs = new MemFs()
     const provider = new FileArtifactProvider({ dataDir: DATA, fs })
+    await provider.list(SID)
     fs.put(ROOT, 'index.html', '<p>x</p>')
     fs.put(ROOT, 'index.html.artifact.json', '{bad json')
-    // 首次 list 无快照仍全扫描：损坏 sidecar 回退推断 kind
     const list = await provider.list(SID)
     expect(list[0]!.kind).toBe('html')
 
@@ -226,105 +226,41 @@ describe('FileArtifactProvider（内存 fs）', () => {
     expect(fs.readFileCalls).toBe(2)
   })
 
-  it('A14 list 快照复用：无边沿时零扫描；reconcile/写入/reset/错误后失效重扫', async () => {
-    const fs = new MemFs()
-    const provider = new FileArtifactProvider({ dataDir: DATA, fs })
-    fs.put(ROOT, 'index.html', '<p>a</p>')
-    const walkSpy = vi.spyOn(fs, 'walkFiles')
-
-    await provider.reconcile(SID)
-    expect(walkSpy).toHaveBeenCalledTimes(1)
-    const l1 = await provider.list(SID)
-    const l2 = await provider.list(SID)
-    expect(walkSpy).toHaveBeenCalledTimes(1) // 快照直出，零 scan
-    expect(l2).toEqual(l1)
-
-    // persistManifest 写入事件置脏 → 写后 scan 刷新快照 → 后续 list 零扫描
-    await provider.persistManifest(SID, 'index.html', {
-      schemaVersion: 1,
-      kind: 'deck',
-      format: 'html',
-      entry: 'index.html',
-    })
-    expect(walkSpy).toHaveBeenCalledTimes(2)
-    const l3 = await provider.list(SID)
-    expect(walkSpy).toHaveBeenCalledTimes(2)
-    expect(l3[0]!.kind).toBe('deck')
-
-    // resetBaseline：快照失效 → list 重扫并重建基线
-    provider.resetBaseline(SID)
-    await provider.list(SID)
-    expect(walkSpy).toHaveBeenCalledTimes(3)
-
-    // reconcile error → 旧快照不可信：list 重扫（仍失败则显式上抛，与无快照时一致）
-    fs.failWalk = true
-    const err = await provider.reconcile(SID)
-    expect(err.status).toBe('error')
-    await expect(provider.list(SID)).rejects.toThrow()
-    fs.failWalk = false
-    const l4 = await provider.list(SID)
-    // failWalk 期间两次抛错调用也被 spy 计数：reconcile(error) + list(reject)
-    expect(walkSpy).toHaveBeenCalledTimes(6)
-    expect(l4).toHaveLength(1)
-
-    // 外部进程不经 provider 改文件：无边沿的 list 维持快照语义，下次 reconcile 边沿兜底
-    fs.put(ROOT, 'late.html', '<p>late</p>')
-    expect((await provider.list(SID)).some((a) => a.artifactId.endsWith('late.html'))).toBe(false)
-    await provider.reconcile(SID)
-    expect((await provider.list(SID)).some((a) => a.artifactId.endsWith('late.html'))).toBe(true)
-    expect(walkSpy).toHaveBeenCalledTimes(7)
-  })
-
-  it('A14 精化（AR1）：外部改坏 sidecar 后 list 立即退化推断；正常路径 sidecar stat 不触发重扫', async () => {
+  it('外部改坏 sidecar 后 list 立即退化推断（A1 路径：stat 变 → 重读重算）', async () => {
     const fs = new MemFs()
     const provider = new FileArtifactProvider({ dataDir: DATA, fs })
     const manifest = JSON.stringify({ schemaVersion: 1, kind: 'deck', format: 'html', entry: 'index.html' })
     fs.put(ROOT, 'index.html', '<p>a</p>')
     fs.put(ROOT, 'index.html.artifact.json', manifest)
     await provider.reconcile(SID)
-    const walkSpy = vi.spyOn(fs, 'walkFiles')
 
-    // 正常路径：sidecar stat 稳定 → 快照命中零扫描（sidecar 校验只 stat，不回到全量扫描）
+    // A1 命中：文件未变时 list 不重读支撑文件（只读 sidecar 做 manifest 发现，每次 +1；否则 +2）
     expect((await provider.list(SID))[0]!.kind).toBe('deck')
+    const calls = fs.readFileCalls
     expect((await provider.list(SID))[0]!.kind).toBe('deck')
-    expect(walkSpy).toHaveBeenCalledTimes(0)
+    expect(fs.readFileCalls).toBe(calls + 1)
 
     // 外部把 sidecar 写成非法 JSON → stat 变 → 下一次 list 即检出，退回推断 kind=html
     fs.put(ROOT, 'index.html.artifact.json', '{bad json')
-    const l2 = await provider.list(SID)
-    expect(walkSpy).toHaveBeenCalledTimes(1)
-    expect(l2[0]!.kind).toBe('html')
+    expect((await provider.list(SID))[0]!.kind).toBe('html')
 
-    // 外部修回合法 sidecar → 再下一次 list 恢复 deck（漂移检出双向）
+    // 外部修回合法 sidecar → 再下一次 list 恢复 deck（双向检出）
     fs.put(ROOT, 'index.html.artifact.json', manifest)
-    const l3 = await provider.list(SID)
-    expect(walkSpy).toHaveBeenCalledTimes(2)
-    expect(l3[0]!.kind).toBe('deck')
+    expect((await provider.list(SID))[0]!.kind).toBe('deck')
   })
 
-  it('A14 精化二（CM9）：根目录不可读时 list 不命中快照而报错（与无快照行为一致，diagnostics 落 artifact_list_failed）', async () => {
+  it('根目录不可读时 list/revisionOf 报错，diagnostics 落 artifact_list_failed', async () => {
     const fs = new MemFs()
     const provider = new FileArtifactProvider({ dataDir: DATA, fs })
     fs.put(ROOT, 'index.html', '<p>a</p>')
     await provider.reconcile(SID)
     expect((await provider.list(SID))[0]!.kind).toBe('html')
 
-    // chmod 根 0o000：即使快照存在也不得命中——走 scan 路径报错
+    // chmod 根 0o000：list 走 walkFiles 自然报错（无任何快照短路）
     fs.rootUnreadable = true
-    const snapErr = await provider.list(SID).catch((e: Error) => e)
-    expect(snapErr).toBeInstanceOf(Error)
-    expect((snapErr as Error).message).toBe('EACCES: permission denied')
-
-    // 与无快照行为逐字一致：全新实例从未建过快照，同样报错
-    const freshFs = new MemFs()
-    freshFs.put(ROOT, 'index.html', '<p>a</p>')
-    freshFs.rootUnreadable = true
-    const freshProvider = new FileArtifactProvider({ dataDir: DATA, fs: freshFs })
-    const noSnapErr = await freshProvider.list(SID).catch((e: Error) => e)
-    expect(noSnapErr).toBeInstanceOf(Error)
-    expect((noSnapErr as Error).message).toBe((snapErr as Error).message)
-
-    // revisionOf 同路径同样报错
+    const listErr = await provider.list(SID).catch((e: Error) => e)
+    expect(listErr).toBeInstanceOf(Error)
+    expect((listErr as Error).message).toBe('EACCES: permission denied')
     await expect(provider.revisionOf({ sessionId: SID, providerId: 'file', artifactId: `${SID}/index.html` })).rejects.toThrow(
       'EACCES: permission denied',
     )
@@ -336,10 +272,25 @@ describe('FileArtifactProvider（内存 fs）', () => {
     expect(listed.artifacts).toEqual([])
     expect(listed.diagnostics.some((d) => d.providerId === 'file' && d.reconcileError?.code === 'artifact_list_failed')).toBe(true)
 
-    // 恢复可读 → 重扫成功（脏标记已置，快照重新建立）
+    // 恢复可读 → list 恢复正常
     fs.rootUnreadable = false
-    const back = await provider.list(SID)
-    expect(back).toHaveLength(1)
-    expect((await provider.list(SID))[0]!.kind).toBe('html')
+    expect(await provider.list(SID)).toHaveLength(1)
+  })
+
+  it('外部写文件后 list 立即可见新文件与新 revision（A1 路径，无常驻快照）', async () => {
+    const fs = new MemFs()
+    const provider = new FileArtifactProvider({ dataDir: DATA, fs })
+    fs.put(ROOT, 'index.html', '<p>v1</p>')
+    await provider.reconcile(SID)
+    const rev1 = (await provider.list(SID))[0]!.revision
+
+    // 外部直接改内容文件（不经 provider/reconcile）：list 立即重读出新 revision
+    fs.put(ROOT, 'index.html', '<p>v2</p>')
+    const l2 = await provider.list(SID)
+    expect(l2[0]!.revision).not.toBe(rev1)
+
+    // 外部新增文件：list 立即可见（目录归属变更 → 新文件入目录摘要）
+    fs.put(ROOT, 'extra.html', '<p>extra</p>')
+    expect((await provider.list(SID)).some((a) => a.artifactId.endsWith('extra.html'))).toBe(true)
   })
 })
