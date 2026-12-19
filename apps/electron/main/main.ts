@@ -317,15 +317,21 @@ if (gotSingleInstanceLock) {
 // ── 全局状态容器 ─────────────────────────────────────────────────
 // 构造三个 Facade + MainContext（替代旧代码散落的 let mainWindow / let settingsWindow）
 const runtime = new RuntimeSupervisor()
-const holder = new HolderSupervisor({ notifyRejected: reason => {
-  const win = ctx.mainWindow
-  if (win && !win.isDestroyed()) win.webContents.send('update:error', {
-    stage: 'replacing',
-    // UI 文案不进 main（design.md 双语承诺 + 分层职责）：reason 经 errorCode 结构化传输，
-    // renderer 按 COMPAT_FERRY_REJECTED 前缀映射 i18n 文案（use-app-update-errors.resolveErrorMessage）
-    message: '', errorCode: `COMPAT_FERRY_REJECTED:${reason}`,
-  })
-} })
+// holder 已死事件（E9，G3「两者有联动」）：死亡后摘 TAIJI_PI_HOLDER_SOCKET——env 是
+// runtime holder 模式唯一判据（safe-env spawn 时读 process.env），残留会让用户点重试
+// 的 runtime 走已死 socket → holderFatal → 复死；摘除后重试即直连。
+const holder = new HolderSupervisor({
+  notifyRejected: reason => {
+    const win = ctx.mainWindow
+    if (win && !win.isDestroyed()) win.webContents.send('update:error', {
+      stage: 'replacing',
+      // UI 文案不进 main（design.md 双语承诺 + 分层职责）：reason 经 errorCode 结构化传输，
+      // renderer 按 COMPAT_FERRY_REJECTED 前缀映射 i18n 文案（use-app-update-errors.resolveErrorMessage）
+      message: '', errorCode: `COMPAT_FERRY_REJECTED:${reason}`,
+    })
+  },
+  onHolderLost: () => { delete process.env[PI_HOLDER_SOCKET_ENV] },
+})
 setHolderStdinFdProvider(() => holder.stdinFd)
 const windows = new WindowManager()
 const shortcuts = new ShortcutRegistry()
@@ -466,7 +472,8 @@ async function bootstrapMainWindow(): Promise<void> {
     // attach 链硬失败（socket 中途断连 / 身份门失败 / holder spawn 失败）不再让 bootstrap
     // 链 unhandled rejection 挂死：跳过 holder（显式删 env → runtime holderMode() 直连模式，
     // pi 由 runtime 持有），应用可用性优先，失败细节留 main 日志。env 是 runtime holder
-    // 模式唯一判据（写/删各一处均在本块）：删是必须动作而非「不设」——bootstrap 可重入
+    // 模式唯一判据（写一处〔attach 成功〕+ 删两处〔本块 attach 链硬失败 + 构造 holder 时
+    // 的 onHolderLost holder 已死事件〕）：删是必须动作而非「不设」——bootstrap 可重入
     // （activate / second-instance），上一轮 attach 成功的残留 env 必须摘除。
     try {
       await holder.attachIfNeeded()

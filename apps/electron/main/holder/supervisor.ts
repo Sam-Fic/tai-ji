@@ -12,6 +12,7 @@ import { getIpcEndpoint } from '@taiji/shared/ipc-endpoint'
 import { getHolderFerryAckFlagPath, getUpdaterLogPath } from '../update/constants.js'
 import { type EnterFerry } from './protocol.js'
 import { openHolderStderrFile } from './stderr-file.js'
+import { armAdoptedLost, armSpawnedLost, type HolderLostForm } from './holder-lost.js'
 import { buildOutboundChildEnv } from '@taiji/shared'
 import { mainLogger } from '../logs/main-logger.js'
 import { disposeHolderAtStartup, type HolderConnection } from './startup-disposition.js'
@@ -29,6 +30,8 @@ export interface HolderSupervisorOptions { // oe-exempt:20261201:framework:holde
   piBinarySha256?: string
   spawn?: typeof spawn
   notifyRejected?: (reason: string) => void
+  /** holder 已死事件（E8）：main 接线摘 `TAIJI_PI_HOLDER_SOCKET`（E9），缺省只记日志。 */
+  onHolderLost?: () => void
 }
 
 /** enterFerry 分诊信号（dmg-r2-3）：ok=false 的 reason 是升级链降级支的判别依据。 */
@@ -43,6 +46,8 @@ export class HolderSupervisor {
   private started = false
   private ferryEntered = false
   private adoptedConnection: HolderConnection | null = null
+  /** 死亡监听句柄（E7）：adopted / spawned 两形态共用一个在册位，disarm 后置空。 */
+  private lostWatch: { disarm(): void } | null = null
   private readonly dataDir: string
   private readonly packaged: boolean
 
@@ -103,7 +108,11 @@ export class HolderSupervisor {
       updaterLogPath: getUpdaterLogPath(),
       connect: connectHolder,
       onRejected: reason => console.error(`[main] COMPAT_FERRY_REJECTED:${reason}`),
-      onAttached: connection => { this.adoptedConnection = connection },
+      onAttached: connection => {
+        this.adoptedConnection = connection
+        // 接管完成即挂死亡监听（api.md 挂点表）：生命线 socket close = holder 死亡。
+        this.lostWatch = armAdoptedLost(connection.socket, () => this.handleHolderLost('adopted'))
+      },
       notifyRejected: reason => this.options.notifyRejected?.(reason),
     })
     console.log(`[main] holder startup disposition: ${disposition}`)
@@ -152,6 +161,29 @@ export class HolderSupervisor {
     child.once('error', error => console.error(`[main] holder spawn error: ${error.message}`))
     child.once('exit', code => console.log(`[main] holder exited with code ${code}`))
     await waitForHolderReady(child as unknown as ChildProcessWithoutNullStreams, this.pidFilePath)
+    // 就绪后才挂死亡监听（api.md 挂点表）：就绪前退出走 waitForHolderReady 的 reject
+    // 路径（不误报 holder lost）。
+    this.lostWatch = armSpawnedLost(this.child!, () => this.handleHolderLost('spawned'))
+  }
+
+  /**
+   * holder 已死事件（E8，G3）：两形态统一入口——接管态 = 生命线 socket close，
+   * spawned 态 = child exit。反应 = main 日志一行（F6）+ 清引用 + 调 onHolderLost
+   * （main 接线摘 TAIJI_PI_HOLDER_SOCKET，E9；runtime 重试时按 env 直连）。不删
+   * pid 文件（交 close() 既有 !isRunning 分支的 rmSync 通道）；不自动重启 holder、
+   * 不自动重启 runtime（ADR-0190）。
+   */
+  private handleHolderLost(form: HolderLostForm): void {
+    if (this.lostWatch) { this.lostWatch.disarm(); this.lostWatch = null }
+    if (form === 'adopted') {
+      this.adoptedConnection = null
+      mainLogger.error('[main] holder lost form=adopted')
+    } else {
+      const child = this.child
+      this.child = null
+      mainLogger.error(`[main] holder lost form=spawned exitCode=${child?.exitCode ?? 'unknown'} signal=${child?.signalCode ?? 'unknown'}`)
+    }
+    this.options.onHolderLost?.()
   }
 
   /**
@@ -187,6 +219,10 @@ export class HolderSupervisor {
   }
 
   async close(): Promise<void> {
+    // 顺序契约（E7，api.md 挂点表）：两分支首动作 disarm——main 自发关闭（restart /
+    // before-quit）不得被误判为 holder 死亡。
+    this.lostWatch?.disarm()
+    this.lostWatch = null
     if (this.adoptedConnection) {
       const socket = this.adoptedConnection.socket
       this.adoptedConnection = null

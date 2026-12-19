@@ -6847,6 +6847,14 @@
         {
           "kind": "probe",
           "ref": "apps/electron/main/holder/__tests__/probes/holder-stderr-file.probe.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "apps/electron/main/holder/__tests__/probes/holder-lost.probe.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "apps/electron/main/holder/__tests__/probes/holder-crash-fix-static-scan.probe.mjs"
         }
       ],
       "trigger": "on-diff",

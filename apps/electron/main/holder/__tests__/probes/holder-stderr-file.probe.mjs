@@ -4,7 +4,7 @@
  *
  * SF1（spawn）：fresh 启动 → lsof 证 holder fd 2 指向普通文件
  * <dataDir>/logs/pi-holder-stderr.log（非管道，TYPE=REG）→ 令 pi-sim 写 stderr →
- * 文件内容落地 → logs/ 下无按天 sink 文件（pi-holder-stderr-<date>.log 退役阴性结论）。
+ * 文件内容落地 → logs/ 下无按天 sink 文件（旧按天命名形态的退役阴性结论）。
  * SF2（rotate）：同一 dataDir 第二次 fresh 启动 → 上一代改名 pi-holder-stderr.1.log、
  * 新文件由新 holder 持有（lsof）；生产 cleanExpiredLogs（keepDays=0，now 前移 60s）扫
  * 同目录：固定名当前文件保留、伪造超龄 pi-x.log 被清。
