@@ -6252,7 +6252,7 @@
     },
     {
       "id": "E2E-PIPE-33",
-      "summary": "单测入口脚本 run-unit-tests：全仓单测 + CPU 预算判定（进程树 user+sys，负载无关）+ 600s 挂死兑底，与 git 无关",
+      "summary": "单测入口脚本 run-unit-tests：全仓单测 + CPU 预算判定（进程树 user+sys，负载无关）+ 挂死兜底（HANG_FALLBACK_SECONDS_DEFAULT，唯一墙钟角色），与 git 无关",
       "scope": [
         "scripts/run-unit-tests.mjs",
         "scripts/__tests__/run-unit-tests.test.mjs"
