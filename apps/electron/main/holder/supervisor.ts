@@ -59,13 +59,15 @@ export class HolderSupervisor {
   }
 
   get enabled(): boolean { return this.packaged || process.env.TAIJI_PI_HOLDER_SOCKET !== undefined }
-  get isRunning(): boolean { return this.child !== null && this.child.exitCode === null && this.child.signalCode === null }
+  /** spawned 形态专有存活事实（child 在场且未退出）；接管形态恒 false，跨形态存活判定用 isAlive。 */
+  get isSpawnedRunning(): boolean { return this.child !== null && this.child.exitCode === null && this.child.signalCode === null }
   /**
-   * holder 活着（跨形态存活事实，P7）：spawned 态 = isRunning；接管态 = adoptedConnection
-   * 在场（child 恒 null，isRunning 恒 false——P1 的 env 守卫若用 isRunning 会把 attach
-   * 成功形态也拦掉）。handleHolderLost 清对应引用后本谓词翻 false——env 写入侧以它为准。
+   * holder 活着（跨形态存活事实，P7）：spawned 态 = isSpawnedRunning；接管态 =
+   * adoptedConnection 在场（child 恒 null，isSpawnedRunning 恒 false——P1 的 env 守卫若
+   * 用 spawned 专属谓词会把 attach 成功形态也拦掉）。handleHolderLost 清对应引用后本谓词
+   * 翻 false——env 写入侧以它为准。
    */
-  get isAlive(): boolean { return this.isRunning || this.adoptedConnection !== null }
+  get isAlive(): boolean { return this.isSpawnedRunning || this.adoptedConnection !== null }
   get stdinFd(): number | undefined {
     const handle = (this.child?.stdin as unknown as { _handle?: { fd?: number } } | undefined)?._handle
     return handle?.fd
@@ -80,7 +82,7 @@ export class HolderSupervisor {
    */
   get stdinCommandable(): boolean {
     const stdin = this.child?.stdin
-    return this.isRunning && stdin !== undefined && !stdin.destroyed && !stdin.writableEnded
+    return this.isSpawnedRunning && stdin !== undefined && !stdin.destroyed && !stdin.writableEnded
   }
 
   /**
@@ -153,8 +155,16 @@ export class HolderSupervisor {
     // spawn 返回后 main 立即 closeSync 自己的副本，读者唯一归 holder：升级渡口交接后旧
     // main 死亡不再能杀死 stderr，EPIPE 结构性不可能。dev 形态 'inherit' 直通终端（与旧
     // 「dev 不开 sink 直通」语义等价且更前置）。文件级写失败（ENOSPC/EIO/EBADF）由守卫
-    // A（holder/index.ts installStdioErrorGuard）兼底。
-    const stderrFd = this.packaged ? openHolderStderrFile(path.join(this.dataDir, 'logs')) : undefined
+    // A（holder/index.ts installStdioErrorGuard）兼底；日志文件打不开（EACCES 等）降级
+    // 'ignore' 并留痕，不拖垮 holder 启动（dmg-r1-4）。
+    const logsDir = path.join(this.dataDir, 'logs')
+    const stderrOpen = this.packaged ? openHolderStderrFile(logsDir) : null
+    if (stderrOpen?.kind === 'degraded') {
+      // 日志通道不可用不得拖垮 holder 核心能力（dmg-r1-4）：降级 stdio ignore，留痕
+      // logsDir + errno，holder 继续启动（否则 attach 链硬失败 → runtime 直连，丢跨升级保活）。
+      mainLogger.warn(`[main] holder stderr log unavailable, degrading stdio to ignore: logsDir=${logsDir} errno=${stderrOpen.errno} (${stderrOpen.message})`)
+    }
+    const stderrFd = stderrOpen?.kind === 'fd' ? stderrOpen.fd : undefined
     // spawn 同步 throw（参数校验等）时 fd 副本关闭不可达 → main 泄漏无主 fd：spawn 与
     // closeSync 收进同一 try/finally（P6，card-05/3 第三调用点失败注入）。
     let child: ReturnType<typeof spawn>
@@ -162,7 +172,7 @@ export class HolderSupervisor {
       child = (this.options.spawn ?? spawn)(this.packaged ? execPath : process.execPath,
         this.packaged ? [bundle, '--socket', this.socketPath, '--pid-file', this.pidFilePath, '--data-dir', this.dataDir]
           : [bundle, '--socket', this.socketPath, '--pid-file', this.pidFilePath, '--data-dir', this.dataDir],
-        { cwd: this.packaged ? resourcesPath : app.getAppPath(), env, stdio: ['pipe', 'ignore', stderrFd ?? 'inherit'] })
+        { cwd: this.packaged ? resourcesPath : app.getAppPath(), env, stdio: ['pipe', 'ignore', stderrFd ?? (this.packaged ? 'ignore' : 'inherit')] })
     } finally {
       // spawn 已同步复制 fd 进子进程（成功时）：main 的副本立即关闭（读者唯一性，E3），
       // main 不再持有任何 stderr 读端或 sink。
@@ -181,7 +191,7 @@ export class HolderSupervisor {
    * holder 已死事件（E8，G3）：两形态统一入口——接管态 = 生命线 socket close，
    * spawned 态 = child exit。反应 = main 日志一行（F6）+ 清引用 + 调 onHolderLost
    * （main 接线摘 TAIJI_PI_HOLDER_SOCKET，E9；runtime 重试时按 env 直连）。不删
-   * pid 文件（交 close() 既有 !isRunning 分支的 rmSync 通道）；不自动重启 holder、
+   * pid 文件（交 close() 既有 !isSpawnedRunning 分支的 rmSync 通道）；不自动重启 holder、
    * 不自动重启 runtime（ADR-0190）。
    */
   private handleHolderLost(form: HolderLostForm): void {
@@ -207,7 +217,7 @@ export class HolderSupervisor {
     // 幂等（holder 侧同语义：同 expected 重复注入回 ok）：渡口帧已写出即认为已进渡口，
     // 重复触发回 ok=true 且不重写帧——回降级信号会让调用方误报 fallback=full-restart。
     if (this.ferryEntered) return { ok: true }
-    if (!this.isRunning) return { ok: false, reason: 'not-stdin-commandable' }
+    if (!this.isSpawnedRunning) return { ok: false, reason: 'not-stdin-commandable' }
     const frame: EnterFerry = {
       type: 'enter-ferry',
       appVersion: this.options.appVersion ?? app.getVersion(),
@@ -245,7 +255,7 @@ export class HolderSupervisor {
       await waitForFileRemoval(this.pidFilePath)
       return
     }
-    if (!this.isRunning) {
+    if (!this.isSpawnedRunning) {
       // holder 已被外部整群信号先杀死：此刻 pid 文件是死进程遗物，仍须清掉。
       rmSync(this.pidFilePath, { force: true })
       return

@@ -2,7 +2,7 @@
  * HolderSupervisor.enterFerry 分诊降级信号（dmg-r2-3）回归测试。
  *
  * 被测缺口（dmg-r2-3）：attach 接管形态（adoptedConnection 在场、child 恒 null）下
- * isRunning 恒 false → enterFerry 恒 false → update-handlers 把 false 当
+ * isSpawnedRunning 恒 false → enterFerry 恒 false → update-handlers 把 false 当
  * 「执行层不可用」throw → scheduleQuit 不执行，连续第二次升级安装必报错被阻断。
  * 修复后 enterFerry 返回可分诊降级信号（not-stdin-commandable），升级链据信号显式
  * 回落全量重启支。
@@ -185,7 +185,7 @@ describe('HolderSupervisor.enterFerry 分诊降级信号（dmg-r2-3）', () => {
     const dir = temp()
     const { supervisor, pidFilePath, attached } = await makeAdoptedSupervisor(dir)
     expect(attached).toBe(true)
-    expect(supervisor.isRunning).toBe(false)
+    expect(supervisor.isSpawnedRunning).toBe(false)
     expect(supervisor.stdinCommandable).toBe(false)
 
     // 修复前：恒 false → 调用方 throw COMPAT_EXECUTION_LAYER_UNAVAILABLE，安装被阻断；

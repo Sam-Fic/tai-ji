@@ -22,6 +22,7 @@ import { readdirSync, statSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { getDataDir } from '@taiji/shared/paths'
 import { readLogKeepDays } from '@taiji/shared'
+import { HOLDER_STDERR_LOG_NAME } from '../holder/stderr-file.js'
 
 /**
  * 清理前缀全集（logs/ 目录全部日志家族的写侧覆盖）：
@@ -45,12 +46,13 @@ const RETENTION_PREFIXES = ['runtime-', 'pi-', 'plugin-crash-', 'main-', 'render
  * 治理唯一归 writer 进程侧 size 轮转：electron-runtime-stderr.log → main 的
  * process-control.ts；zcode-appserver-stderr.log 是 W5 前历史遗留固定名（现 writer =
  * zcode-subagent-cli，pid 维度文件名 zcode-appserver-stderr-<pid>.log 不匹配任何清理
- * 前缀），保留在集合中仅防御性排除；pi-holder-stderr.log 是 holder 自持 stderr 文件
- * （spawn 期 stdio 第三项直写，writer = holder 进程，无 dup2 无轮转），上一代 `.1`
- * 交既有 pi- 前缀 mtime 清理。显式集合排除是防御性的：前缀清单演化（如出现
- * *-stderr 类前缀）时不会误伤这些文件。
+ * 前缀），保留在集合中仅防御性排除；holder 自持 stderr 文件（spawn 期 stdio 第三项直写，
+ * writer = holder 进程，无 dup2 无轮转）的文件名与 writer 侧同源（HOLDER_STDERR_LOG_NAME
+ * 常量，单边改名漂移即由 holder-crash-fix-static-scan 探针拦截），上一代 `.1` 交既有 pi-
+ * 前缀 mtime 清理。显式集合排除是防御性的：前缀清单演化（如出现 *-stderr 类前缀）时
+ * 不会误伤这些文件。
  */
-const FIXED_NAME_STDERR_FILES = new Set(['electron-runtime-stderr.log', 'zcode-appserver-stderr.log', 'pi-holder-stderr.log'])
+const FIXED_NAME_STDERR_FILES = new Set(['electron-runtime-stderr.log', 'zcode-appserver-stderr.log', HOLDER_STDERR_LOG_NAME])
 
 const SECONDS_PER_MINUTE = 60
 const HOURS_PER_DAY = 24
