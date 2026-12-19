@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type net from 'node:net'
 import type { FerryRejectionReason } from './protocol.js'
+import { isHolderAdoptable } from './adoptable-version.js'
 import { buildOutboundChildEnv } from '@taiji/shared'
 import { readRegularFileText } from '../utils/read-regular-file.js'
 import type { HolderPidFile } from './pid-file.js'
@@ -45,6 +46,15 @@ export async function disposeHolderAtStartup(deps: StartupDispositionDeps): Prom
   let attached = false
   try {
     const hello = await connection.hello()
+    // 版本门（E14，G5 过渡窗）：hello 之后、attach 之前——旧 holder（无守卫 A 与文件
+    // stderr）接管后必崩，不达标不接管。拒绝走既有 killStaleHolder 链（身份门 + 归属
+    // 门 + SIGKILL + 等 socket close），零新 kill 路径；ack 标志不写（attach 未发生）。
+    if (!isHolderAdoptable(hello.holderAppVersion)) {
+      deps.onRejected?.('holder-version-unsupported')
+      deps.notifyRejected?.('holder-version-unsupported')
+      await killStaleHolder(deps, connection, pidFile, hello)
+      return 'stale-killed'
+    }
     const credential = readUpdateCredential(deps.updateResultPath, deps.appVersion)
     if (hello.state === 'ferry' && credential) {
       const reply = await connection.attach(deps.appVersion, deps.piBinarySha256)
