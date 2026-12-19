@@ -38,7 +38,7 @@
  * 依赖经构造注入：send（WS 帧）、fileChangeDiff（port，git 纯函数经组合根注入）、
  * 各业务回调（executeHooks / contextUpdate / thinkingLevel / extension-ui 路由）。
  */
-import type { ServerMessage, ServerMessageType } from '@taiji/shared'
+import type { ServerMessage, ServerMessageMap, ServerMessageType } from '@taiji/shared'
 import type { FileChange } from '@taiji/shared'
 import { SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES } from '@taiji/shared'
 // subagent-record 词表单源 core（与 subagent-extractor/event-adapter 同源消费；
@@ -766,9 +766,13 @@ export class EventInterpreter {
               (ev.message.payload as { delta?: unknown }).delta as string,
             )
             if (anchor !== undefined) {
-              const payload = ev.message.payload as Record<string, unknown>
-              payload['key'] = anchor.key
-              payload['from'] = anchor.from
+              // 窄化到协议登记的 delta 帧 payload（含 key / from / bytes 三附加字段）——
+              // 字段名写错或未登记即 tsc 报错，不再用 Record<string, unknown> 绕开契约。
+              const payload = ev.message.payload as ServerMessageMap['message.thinking_delta']
+              payload.key = anchor.key
+              payload.from = anchor.from
+              // 累计字节数（thinking-liveness）：批帧 progress 条目的 bytes 累计口径来源，与 from 同源同拍。
+              payload.bytes = anchor.bytes
             }
             this.send(ev.message)
             continue

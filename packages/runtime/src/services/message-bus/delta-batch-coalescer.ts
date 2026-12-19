@@ -13,8 +13,26 @@
  * body.subscribe 的出站过滤按目标连接计算；该 session 没有任何 body 订阅时，所有连接
  * 都接收完整 frame（含 thinking）。生产路径恒按连接定向发送；只有无 client 的 legacy
  * 调用使用 session 级广播语义。
+ *
+ * [thinking-liveness] progress-only 批按**字数阈值**延迟 flush：批内只有未被任何连接订阅正文的
+ * thinking delta 时（收端只会看到 progress chip），累计不足 PROGRESS_FLUSH_CHARS 字就不出站，
+ * 留在待发批里等下一拍继续累加；达到阈值、批内出现 text delta（正文流式不能等）、有人订阅了
+ * 其中某块的正文（用户在读，按拍走）、或任何非 delta 帧发布（flushBefore 强刷）时立即出站。
+ * 判据是事件计数不是时间（ADR-0190：零定时器、零稳定窗）； stalled 时最后不足阈值的 progress
+ * 不出站也无损——chip 是提示，block_end 权威体收敛。帧率因此从每拍一帧降到 R/T（R = 模型
+ * 字/s），收端每条 progress 触发一次图标心跳，脉冲间隔 = T/R 秒。
  */
-import type { Delta, Progress, ServerMessage } from '@taiji/shared'
+import type { Delta, Progress, ServerMessage, ServerMessageMap } from '@taiji/shared'
+
+/**
+ * progress-only 批的 flush 字数阈值（字符数；0 = 关闭延迟，每拍出站）。
+ *
+ * 与收端图标心跳衰减窗同源约束（thinking-liveness）：收端 SegmentThinkingRow.vue 的
+ * HEARTBEAT_MS = 1200ms，脉冲间隔 = 阈值 / R（R = 模型输出字速）；文件头声明的「持续到达
+ * = 连续搏动」要求 `阈值 / R < HEARTBEAT_MS`。取 10 字 → 对 R ≥ 8.4 字/s 成立（32 字需
+ * R > 26.7 字/s，中低速思考流会出现超过 1.2s 的脉冲间隙，图标退灰与真卡住肉眼不可分）。
+ */
+export const PROGRESS_FLUSH_CHARS = 10
 
 /** 批内单个 delta 的中间形态（帧类型决定 blockKind，payload 提供余下字段）。 */
 export interface PendingDelta { // oe-exempt:20261130:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
@@ -23,11 +41,13 @@ export interface PendingDelta { // oe-exempt:20261130:framework:ports/DI 契约�
   type: 'text' | 'thinking'
   from: number
   text: string
+  /** 该 delta 落座后块的累计 UTF-8 字节数（BlockTextTracker.accumulate 同源；缺省 = 未知，回退本批字节数）。 */
+  bytes?: number
 }
 
 /** 内层键带 blockKind；thinking 与 text 即使 contentIndex 相同也不可混。 */
 interface BatchAccumulator {
-  blocks: Map<string, Map<string, { type: 'text' | 'thinking'; entries: Array<{ from: number; text: string }> }>>
+  blocks: Map<string, Map<string, { type: 'text' | 'thinking'; entries: Array<{ from: number; text: string; bytes?: number }> }>>
   progress: Map<string, { key: string; contentIndex: number; bytes: number; chars: number }>
 }
 
@@ -61,7 +81,7 @@ function appendDeltaToAccumulator(acc: BatchAccumulator, delta: PendingDelta): v
     slot = { type: delta.type, entries: [] }
     perKey.set(slotId, slot)
   }
-  slot.entries.push({ from: delta.from, text: delta.text })
+  slot.entries.push({ from: delta.from, text: delta.text, bytes: delta.bytes })
 }
 
 /**
@@ -101,7 +121,10 @@ export class DeltaBatchCoalescer {
   /** 已发布的权威体 seq；每个连接仅按自己的 ack 水位回收。 */
   private readonly authoritative = new Map<string, Map<string, { seq: number; key: string; slot?: string }>>()
 
-  constructor(private readonly host: DeltaBatchHost) {}
+  constructor(
+    private readonly host: DeltaBatchHost,
+    private readonly progressFlushChars: number = PROGRESS_FLUSH_CHARS,
+  ) {}
 
   /** subscribe reply 已携带边界前记录；只初始化水位基线，不代表连接已发送 client.ack。 */
   registerSubscriber(sessionId: string, client: object, watermark: number): void {
@@ -179,10 +202,17 @@ export class DeltaBatchCoalescer {
     appendDeltaToAccumulator(this.ensureBatch(sessionId), delta)
   }
 
-  /** 拍尾物化一次，再按各连接自己的上一条批 / ack 事实决定发送或扣留。 */
-  flush(sessionId: string): void {
+  /**
+   * 拍尾物化一次，再按各连接自己的上一条批 / ack 事实决定发送或扣留。
+   * 非 force 时 progress-only 批未达字数阈值则留在待发批（scheduled 复位，下一拍 offer 重新调度）。
+   */
+  flush(sessionId: string, force = false): void {
     const batch = this.pending.get(sessionId)
     if (batch === undefined) return
+    if (!force && this.deferProgressOnly(sessionId, batch)) {
+      batch.scheduled = false
+      return
+    }
     this.pending.delete(sessionId)
     const materialized = materializeBatch(batch)
     if (materialized.deltas.length === 0 && materialized.progress.length === 0) return
@@ -191,7 +221,7 @@ export class DeltaBatchCoalescer {
 
     const legacy = this.sessionAcks.get(sessionId)
     if (legacy !== undefined) {
-      this.flushForState(sessionId, undefined, legacy, batch.seqAt, materialized)
+      this.flushForState(sessionId, undefined, legacy, batch.seqAt, batch, materialized)
       return
     }
     let states = this.conflation.get(sessionId)
@@ -206,7 +236,7 @@ export class DeltaBatchCoalescer {
       return
     }
     for (const [client, state] of states) {
-      this.flushForState(sessionId, client, state, batch.seqAt, materialized)
+      this.flushForState(sessionId, client, state, batch.seqAt, batch, materialized)
     }
   }
 
@@ -215,6 +245,7 @@ export class DeltaBatchCoalescer {
     client: object | undefined,
     state: ConflationState,
     seqAt: number,
+    batch: BatchAccumulator,
     materialized: { deltas: Delta[]; progress: Progress[] },
   ): void {
     const prevBatchSeqAt = state.lastBatchSeqAt
@@ -223,7 +254,7 @@ export class DeltaBatchCoalescer {
     // 证据表明它在跟即按滞后处理，首条 ack 到达即放行；已 ack 过的连接按自己的水位判上一条批。
     const lagging = !state.everAcked || prevBatchSeqAt > state.ackedWatermark
     if (lagging) {
-      this.hold(state, seqAt, materialized.deltas, materialized.progress)
+      this.hold(state, seqAt, batch, materialized.progress)
       return
     }
     if (client === undefined) this.emitLegacy(sessionId, materialized.deltas, materialized.progress)
@@ -253,9 +284,27 @@ export class DeltaBatchCoalescer {
     return state
   }
 
-  private hold(state: ConflationState, seqAt: number, deltas: readonly Delta[], progress: readonly Progress[]): void {
+  private hold(state: ConflationState, seqAt: number, batch: BatchAccumulator, progress: readonly Progress[]): void {
     const held: HeldBatch = state.held ?? { blocks: new Map(), progress: new Map(), seqAt, entryCount: 0, bytes: 0 }
-    for (const delta of deltas) appendDeltaToAccumulator(held, delta)
+    // 折入 accumulator 的原始条目（不是 materializeBatch 的 wire Delta）：条目带累计 bytes，
+    // 扣留合并后放行时 materializeBatch 仍拿得到块内累计字节，不会落到「本批字节数」回退
+    //（缺 bytes 时 progress.bytes 与 chars 的累计口径分叉）。空文本条目同 materializeBatch 跳过。
+    for (const [key, perKey] of batch.blocks) {
+      for (const [slotId, slot] of perKey) {
+        const contentIndex = Number(slotId.slice(slotId.indexOf(':') + 1))
+        for (const entry of slot.entries) {
+          if (entry.text === '') continue
+          appendDeltaToAccumulator(held, {
+            key,
+            contentIndex,
+            type: slot.type,
+            from: entry.from,
+            text: entry.text,
+            ...(entry.bytes !== undefined ? { bytes: entry.bytes } : {}),
+          })
+        }
+      }
+    }
     for (const p of progress) held.progress.set(`${p.key}:${p.contentIndex}`, { ...p })
     held.seqAt = Math.max(held.seqAt, seqAt)
     this.refreshHeldSize(held)
@@ -419,7 +468,33 @@ export class DeltaBatchCoalescer {
   }
 
   flushBefore(sessionId: string): void {
-    if (this.pending.has(sessionId)) this.flush(sessionId)
+    if (this.pending.has(sessionId)) this.flush(sessionId, true)
+  }
+
+  /**
+   * progress-only 延迟判定（thinking-liveness）：批内全部是 thinking 且无任何连接订阅了这些块的正文，
+   * 且本批累计字数 < 阈值 → 延迟。任一条件不成立（有 text、有人订阅、已达阈值、阈值关闭）→ 立即出站。
+   * 只看本批条目（pending 在 flush 时整体删除，本批 = 上次出站后的全部增量）。
+   */
+  private deferProgressOnly(sessionId: string, batch: PendingBatch): boolean {
+    if (this.progressFlushChars <= 0) return false
+    let chars = 0
+    for (const [key, perKey] of batch.blocks) {
+      for (const [slotId, slot] of perKey) {
+        if (slot.type !== 'thinking') return false
+        if (this.isBodySubscribed(sessionId, key, Number(slotId.slice(slotId.indexOf(':') + 1)))) return false
+        for (const entry of slot.entries) chars += entry.text.length
+      }
+    }
+    return chars < this.progressFlushChars
+  }
+
+  /** 该 (key, contentIndex) 块的正文是否被任一订阅连接订阅（body.subscribe）。 */
+  private isBodySubscribed(sessionId: string, key: string, contentIndex: number): boolean {
+    for (const client of this.host.subscribersOf(sessionId)) {
+      if (this.bodySubs.get(client)?.get(sessionId)?.get(key)?.has(contentIndex) ?? false) return true
+    }
+    return false
   }
 
   /** session 清场：丢弃待发批、所有连接簿记与权威体回收登记。 */
@@ -431,7 +506,11 @@ export class DeltaBatchCoalescer {
   }
 }
 
-/** 批累加器 → wire 形态；空 text 跳过，thinking 派生 progress chip。 */
+/** 批累加器 → wire 形态；空 text 跳过，thinking 派生 progress chip。
+ *  progress 条目的 chars / bytes 是**块内累计值**（thinking-liveness）：chars = 末条 entry 的 from + text.length
+ *  （绝对偏移锚），bytes = 末条 entry 的累计字节数（旧帧无 bytes 锚点时只能回退本批字节数，批增量口径；
+ *  新 runtime 的逐条帧与扣留合并放行路径均携带累计 bytes）。旧口径（本批增量）会让 chip
+ *  在「N 字」间跳变而非累加，在字数阈值延迟下更会恒显阈值附近——累计值才是 chip 语义。 */
 function materializeBatch(batch: BatchAccumulator): { deltas: Delta[]; progress: Progress[] } {
   const deltas: Delta[] = []
   const progress: Progress[] = [...batch.progress.values()].map((p) => ({ ...p }))
@@ -444,7 +523,17 @@ function materializeBatch(batch: BatchAccumulator): { deltas: Delta[]; progress:
       }
       if (slot.type === 'thinking') {
         const text = slot.entries.map((e) => e.text).join('')
-        if (text !== '') progress.push({ key, contentIndex, bytes: Buffer.byteLength(text, 'utf8'), chars: text.length })
+        // 扣留批的进度已由 hold 从当次 materialized 抄入 batch.progress（含被回收块槽）——
+        // 同槽已有登记时以它为准，不重复推一份（两份 bytes 口径不同时后者会覆盖前者）。
+        if (text !== '' && !batch.progress.has(`${key}:${contentIndex}`)) {
+          const last = slot.entries[slot.entries.length - 1]!
+          progress.push({
+            key,
+            contentIndex,
+            bytes: last.bytes ?? Buffer.byteLength(text, 'utf8'),
+            chars: last.from + last.text.length,
+          })
+        }
       }
     }
   }
@@ -468,13 +557,9 @@ function buildBatchFrame(sessionId: string, deltas: readonly Delta[], progress: 
 
 /** 逐条 delta 帧 → 待发批条目；from 为块内绝对偏移，legacy 缺省回退 0。 */
 export function toPendingDelta(message: ServerMessage): PendingDelta {
-  const payload = message.payload as {
-    key?: unknown
-    messageId?: unknown
-    contentIndex?: unknown
-    delta?: unknown
-    from?: unknown
-  }
+  // 窄化到协议登记的 delta 帧 payload（key / from / bytes 三附加字段见 protocol.ts 词表处）；
+  // messageId 是 legacy 对接键（key ?? messageId）。
+  const payload = message.payload as ServerMessageMap['message.thinking_delta']
   const keyField = typeof payload.key === 'string' && payload.key !== ''
     ? payload.key
     : typeof payload.messageId === 'string'
@@ -486,6 +571,7 @@ export function toPendingDelta(message: ServerMessage): PendingDelta {
     type: message.type === 'message.thinking_delta' ? 'thinking' : 'text',
     from: typeof payload.from === 'number' ? payload.from : 0,
     text: typeof payload.delta === 'string' ? payload.delta : '',
+    ...(typeof payload.bytes === 'number' ? { bytes: payload.bytes } : {}),
   }
 }
 

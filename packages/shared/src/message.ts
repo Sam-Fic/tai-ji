@@ -446,6 +446,8 @@ export interface ThinkingBlock {
   /**
    * 流式进度提示（`message.delta_batch` 的 progress 段）：只喂进度 chip，不参与正文。
    * 按需订阅思考正文时（用户未点开）它是唯一可见反馈——正文不进 DOM。
+   * `chars` / `bytes` 为块内累计值（非本批增量）；每次变化 = 一次「有新内容到达」的事实，
+   * 思考行图标心跳（SegmentThinkingRow）以它为脉冲触发源。
    */
   progress?: { bytes: number; chars: number }
 }
