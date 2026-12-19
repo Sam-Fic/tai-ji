@@ -410,7 +410,12 @@ describe('process-aggregate-block thinking row: section head (2026-11-28 方案 
     const row = wrapper.find('[data-testid="agg-thinking-row"]');
     const toggle = row.find('[data-testid="agg-thinking-toggle"]');
     expect(toggle.exists()).toBe(true);
-    expect(row.find('[data-testid="agg-thinking-running"]').text()).toBe('进行中');
+    // [thinking-liveness] 流式期思考时间 = CSS 秒表：无 DOM 文本（::after counter 渲染），animation-delay 按
+    // startTime 负偏移（fixture startTime=1000 → 约等于 -now）；「进行中」文案让位
+    const elapsed = row.find('[data-testid="agg-thinking-elapsed"]');
+    expect(elapsed.exists()).toBe(true);
+    expect((elapsed.element as HTMLElement).style.getPropertyValue('--agg-sw-delay')).toMatch(/^-\d+ms$/);
+    expect(row.find('[data-testid="agg-thinking-running"]').exists()).toBe(false);
     expect(row.find('[data-testid="agg-thinking-duration"]').exists()).toBe(false);
     // [chat-log perf-batch P4] 进度 chip：字符数是这段时间里思考块唯一的可见反馈
     const progress = row.find('[data-testid="agg-thinking-progress"]');
@@ -447,6 +452,7 @@ describe('process-aggregate-block thinking row: section head (2026-11-28 方案 
     expect(row.find('[data-testid="agg-thinking-toggle"]').exists()).toBe(true);
     expect(row.find('[data-testid="agg-thinking-duration"]').exists()).toBe(false);
     expect(row.find('[data-testid="agg-thinking-running"]').exists()).toBe(false);
+    expect(row.find('[data-testid="agg-thinking-elapsed"]').exists()).toBe(false);
     expect(row.find('[data-testid="agg-thinking-text"]').exists()).toBe(false);
     expect(row.find('[data-testid="agg-thinking-preview"]').text()).toBe('历史会话里的思考');
   });
@@ -508,6 +514,22 @@ describe('SegmentThinkingRow 图标心跳（thinking-liveness）', () => {
     });
   });
 
+  it('思考时间秒表：startTime 非有限数 → 回退「进行中」；块结束 → 秒表撤下、换 duration 定格', async () => {
+    const bad = makeThinkingFlat('推理中', { startTime: Number.NaN, endTime: undefined });
+    const w1 = mountAgg(makeSegment([bad], { followedByText: false }), true);
+    expect(w1.find('[data-testid="agg-thinking-running"]').text()).toBe('进行中');
+    expect(w1.find('[data-testid="agg-thinking-elapsed"]').exists()).toBe(false);
+    w1.unmount();
+    const flat = makeThinkingFlat('推理中', { startTime: Date.now() - 3000, endTime: undefined });
+    const w2 = mountAgg(makeSegment([flat], { followedByText: false }), true);
+    expect(w2.find('[data-testid="agg-thinking-elapsed"]').exists()).toBe(true);
+    const th = flat.block.ref as ThinkingBlock;
+    await w2.setProps({ segment: makeSegment([{ ...flat, block: { kind: 'thinking', ref: { ...th, endTime: th.startTime! + 3000 } } }], { followedByText: false }) });
+    expect(w2.find('[data-testid="agg-thinking-elapsed"]').exists()).toBe(false);
+    expect(w2.find('[data-testid="agg-thinking-duration"]').text()).toBe('3s');
+    w2.unmount();
+  });
+
   it('reduced-motion（应用内开关）→ 不搏动（退化为灰图标 + 字数照变）', async () => {
     await withAnimate(async () => {
       document.documentElement.setAttribute('data-reduce-motion', 'on');
@@ -540,8 +562,11 @@ describe('process-aggregate-block live activity chip', () => {
     expect(chip.exists()).toBe(true);
     expect(chip.find('[data-testid="agg-activity-label"]').text()).toBe('思考');
     expect(chip.find('[data-testid="agg-activity-duration"]').text()).toBe('3s');
-    // 卡内没有第二个实时计时：流式中的思考行不带耗时（头行仍在，「进行中」替代耗时）
-    expect(wrapper.find('[data-testid="agg-expanded"]').find('[data-testid="agg-thinking-duration"]').exists()).toBe(false);
+    // [thinking-liveness] 卡头 JS 计时之外，流式中的思考行另带纯 CSS 秒表（2026-12 用户裁决行内带思考时间，
+    // 零定时器、同一 startTime 源）；行内仍不带 duration 定格（结束后才换）
+    const expanded = wrapper.find('[data-testid="agg-expanded"]');
+    expect(expanded.find('[data-testid="agg-thinking-elapsed"]').exists()).toBe(true);
+    expect(expanded.find('[data-testid="agg-thinking-duration"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="agg-thinking-toggle"]').exists()).toBe(true);
     // [chat-log perf-batch P4] 流式期未点开：思考行只有 header + 进度 chip，无正文；
     // 点卡头活动 chip 点开同一段思考（展开态由卡持有，两个入口同一份状态）。

@@ -50,19 +50,33 @@
         </span>
       </span>
       <span class="shrink-0 text-neutral-fg-2 [font-weight:var(--fw-mid)]">{{ t('panel.message.thinkingBlock') }}</span>
+      <!-- [thinking-liveness] 流式期思考时间 = 纯 CSS 秒表（零 JS 定时器）：@property 整数动画 + counter 自走，
+           animation-delay 按 startTime 一次性负偏移（挂载 / 虚拟列表重挂载 / 切会话回来不归零）。
+           startTime 缺失（重载链路无时间戳的进行中块）回退「进行中」。2026-12 用户裁决：行内带思考时间
+           （卡头活动 chip 仍有 JS 计时，两者同源 startTime；思考行结束后换既有 duration 定格）。 -->
+      <template v-if="streaming && swDelay !== undefined">
+        <span class="shrink-0 text-neutral-dim" aria-hidden="true">·</span>
+        <span
+          class="agg-sw shrink-0"
+          :style="{ '--agg-sw-delay': swDelay }"
+          data-testid="agg-thinking-elapsed"
+        />
+      </template>
       <span
-        v-if="streaming"
+        v-else-if="streaming"
         class="shrink-0 text-accent"
         data-testid="agg-thinking-running"
       >{{ t('panel.message.aggGroupRunning') }}</span>
       <!-- [chat-log perf-batch P4] 流式期进度 chip：正文按需拉取（点开才推），未点开时它是
            思考块唯一的可见反馈（streaming-perf-design §3.1）。字符数来自
-           message.delta_batch 的 progress 段。与「进行中」并存（一个说状态、一个说进度）。 -->
-      <span
-        v-if="progressChars > 0"
-        class="shrink-0 font-mono text-[length:var(--text-xs)] tabular-nums [font-weight:var(--fw-text)] text-neutral-dim"
-        data-testid="agg-thinking-progress"
-      >{{ progressLabel }}</span>
+           message.delta_batch 的 progress 段（块内累计）。与思考时间并存（一个说多久、一个说多少）。 -->
+      <template v-if="progressChars > 0">
+        <span v-if="streaming && swDelay !== undefined" class="shrink-0 text-neutral-dim" aria-hidden="true">·</span>
+        <span
+          class="shrink-0 font-mono text-[length:var(--text-xs)] tabular-nums [font-weight:var(--fw-text)] text-neutral-dim"
+          data-testid="agg-thinking-progress"
+        >{{ progressLabel }}</span>
+      </template>
       <span
         v-else-if="duration"
         class="shrink-0 font-mono text-[length:var(--text-xs)] tabular-nums text-neutral-dim [font-weight:var(--fw-text)]"
@@ -205,6 +219,16 @@ onScopeDispose(() => {
 
 /** 进度 chip 的字符数（progress 段；0 = 无进度数据） */
 const progressChars = computed(() => props.thinking.progress?.chars ?? 0)
+
+/**
+ * [thinking-liveness] 流式期思考时间的 CSS 秒表偏移：`animation-delay = -(now - startTime)`，挂载时算一次
+ * （computed 仅依赖 startTime；墙钟不进响应式）。undefined = startTime 缺失 → 回退「进行中」文案。
+ * 秒表本体在 aggregate-motion.css（.agg-sw::after：@property 整数动画 + counter），零 JS 定时器。
+ */
+const swDelay = computed<string | undefined>(() => {
+  const start = props.thinking.startTime
+  return typeof start === 'number' && Number.isFinite(start) ? `${-(Date.now() - start)}ms` : undefined
+})
 
 /** 进度 chip 文案（千分位；与工具行尾窗计数同形态） */
 const progressLabel = computed(() => `${progressChars.value.toLocaleString()} ${t('panel.message.thinkingProgressChars')}`)
