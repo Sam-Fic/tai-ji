@@ -2083,11 +2083,13 @@ export type ServerMessageType =
   // payload = SubagentSetModelReply 应答三形态判别联合，见具名类型段）。
   | 'subagent.modelSet'
   | 'message.message_start' | 'message.text_delta' | 'message.thinking_delta'
-  // [chat-log perf-batch] text_delta / thinking_delta 的 payload 在 perf-batch 枝起追加两个
+  // [chat-log perf-batch] text_delta / thinking_delta 的 payload 在 perf-batch 枝起追加三个
   // 可选字段（由 event-interpreter 的块簿记推导，见 BlockTextTracker.accumulate）：
-  //   key  = 所属 assistant 的 live key（块归属锚；缺省 = message_start 未到）
-  //   from = 该 delta 在块内的绝对偏移（偏移幂等门控的锚；F-2026-11-30-1）
-  // 两字段 additive：旧消费方忽略即退化为原行为。`message.delta_batch` 的 Delta 是同族形态。
+  //   key   = 所属 assistant 的 live key（块归属锚；缺省 = message_start 未到）
+  //   from  = 该 delta 在块内的绝对偏移（偏移幂等门控的锚；F-2026-11-30-1）
+  //   bytes = 该 delta 落座后块的累计 UTF-8 字节数（thinking-liveness：delta_batch 的
+  //           progress.bytes 累计口径来源，与 from 同源同拍）
+  // 三字段 additive：旧消费方忽略即退化为原行为。`message.delta_batch` 的 Delta 是同族形态。
   | 'message.thinking_start' | 'message.thinking_end'
   | 'message.tool_call_start' | 'message.tool_call_end'
   // chat-log 文件即日志新帧（docs/chat-log-filelog/api.md「协议帧」表）：
@@ -3157,7 +3159,9 @@ export interface Delta {
 }
 /** delta_batch 内的进度提示（思考链进度 chip；只更新 chip 不触碰正文）。
  *  `chars` / `bytes` 是**块内累计值**（thinking-liveness：chars = 块内绝对字符数 = 末条 delta 的 from + 长度，bytes = 块的累计 UTF-8 字节数），
- *  不是本批增量——chip 语义是「已想了多少字」，且 progress-only 批按字数阈值跨拍合并后单批增量无意义。 */
+ *  不是本批增量——chip 语义是「已想了多少字」，且 progress-only 批按字数阈值跨拍合并后单批增量无意义。
+ *  缺省回退：旧帧 / 无 tracker 的 delta 不带 bytes 锚点时，`bytes` 只能回退为该批文本字节数（批增量）——
+ *  带 bytes 锚点的新 runtime 帧（含扣留合并放行路径）恒为累计口径。 */
 export interface Progress {
   key: string
   contentIndex: number
@@ -4374,12 +4378,19 @@ export interface ServerMessageMapBase {
   // 契约登记的是 legacy 分区消费的真实 wire 形态。timestamp = 出站盖章（同约定）。
   'message.thinking_start': { sessionId: string; thinkingId?: string; contentIndex?: number; timestamp?: number }
   'message.thinking_end': { sessionId: string; timestamp?: number }
+  // message.text_delta：pi message_update text_delta 子事件直译帧（与 thinking_delta 同形，
+  // 生产恒折算进 delta_batch）。wire 生产形态 = event-adapter 直译
+  // { sessionId, delta, contentIndex? } + interpreter 块簿记追加 key / from / bytes
+  //（[chat-log perf-batch] 三字段，见 ServerMessageType 词表处登记）；messageId 是 legacy
+  // 对接键（mock 帧 / 旧帧，toPendingDelta 与 fileLogHintKey 按 key ?? messageId 取）。
+  'message.text_delta': { sessionId: string; delta: string; contentIndex?: number; key?: string; from?: number; bytes?: number; messageId?: string; timestamp?: number }
   // message.thinking_delta：pi message_update thinking_delta 子事件直译帧（同一族此前只给
   // thinking_start / thinking_end 立了契约，本帧此前无条目、走 ServerMessageMap 的 Record
   // 占位——runtime 词表盖章与 core 消费早已在 wire 上存在，契约补齐后 tsc 才能拦「加字
   // 段前漏登记」）。wire 生产形态：event-adapter 直译 { sessionId, delta, contentIndex? }
-  //，interpreter 块簿记追加 key（live key，块归属锚）与 from（块内绝对偏移，偏移幂等门
-  // 控锚，F-2026-11-30-1）。
+  //，interpreter 块簿记追加 key（live key，块归属锚）、from（块内绝对偏移，偏移幂等门
+  // 控锚，F-2026-11-30-1）与 bytes（该 delta 落座后块的累计 UTF-8 字节数，delta_batch 的
+  // progress.bytes 累计口径来源）。
   // timestamp 出站盖章：为什么要有——pi 事件不带时间（锚点同 message_start 总注：node_modules/@earendil-works/pi-ai/dist/types.d.ts:625-653），帧出站时刻是最接近发生时刻的事实
   //（盖章约定同 message_start 处总注释，帧族单点写 payload.timestamp，消费方读同一值
   // 不再各自 Date.now()）；为什么要可选——旧 runtime 无盖章，消费方按缺值省略，新 runtime
@@ -4390,7 +4401,7 @@ export interface ServerMessageMapBase {
   // 兼容回退接收时刻，回退仅 live 层；快照/重建路径禁伪造）；legacy 分区 registry 同帧
   // 走 readNumber(payload, 'timestamp')。delta_batch 合并帧另带同义 timestamp（拍尾 flush
   // 时刻），见该帧条目。
-  'message.thinking_delta': { sessionId: string; delta: string; contentIndex?: number; key?: string; from?: number; timestamp?: number }
+  'message.thinking_delta': { sessionId: string; delta: string; contentIndex?: number; key?: string; from?: number; bytes?: number; messageId?: string; timestamp?: number }
 
   // ── backgroundTask 域（docs/architecture/background-task-sidebar-view.md §3.3 D3，u-proto）──
   // 后台命令侧边栏：3 个 RPC 回执 + 1 个 session 级变更广播；全部必带 sessionId（架构规则 7）。

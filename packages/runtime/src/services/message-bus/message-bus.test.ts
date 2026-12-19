@@ -1336,6 +1336,30 @@ describe('DeltaBatchCoalescer progress-only 字数阈值延迟（thinking-livene
     await drainCoalescer()
     expect(batchPayload(noBytes.rec.lastFrame).progress).toEqual([{ key: 'a-1', contentIndex: 0, chars: 2, bytes: 6 }])
   })
+
+  it('默认阈值 10 字（与收端心跳衰减窗 HEARTBEAT_MS 同源约束）：9 字不出站，累计 10 字出站', async () => {
+    const { host, rec } = makeCoalescerHost()
+    const c = new DeltaBatchCoalescer(host)
+    c.offer('s1', think(0, '123456789'))
+    await drainCoalescer()
+    expect(rec.broadcast).toEqual([])
+    c.offer('s1', think(9, '0'))
+    await drainCoalescer()
+    expect(rec.broadcast).toEqual(['message.delta_batch'])
+  })
+
+  it('扣留放行保留块内累计 bytes（不落到本批字节回退，progress 不重复）', async () => {
+    const { host, rec, primeLegacy } = makeConflationHost(1)
+    const c = new DeltaBatchCoalescer(host, 0)
+    primeLegacy(c)
+    // 前文已有 6 字节时 tracker 给的累计 bytes = 8，而本拍文本 'ab' 只有 2 字节。
+    c.offer('s1', think(2, 'ab', 8))
+    await drainCoalescer()
+    expect(rec.frames).toEqual([])
+    c.acknowledge('s1', 1)
+    expect(rec.frames).toHaveLength(1)
+    expect(batchPayload(rec.frames[0]!).progress).toEqual([{ key: 'a-1', contentIndex: 0, chars: 4, bytes: 8 }])
+  })
 })
 
 // ═══ [thinking-time-fix PF-card07-4] delta_batch 出站盖章（buildBatchFrame 单点）═══

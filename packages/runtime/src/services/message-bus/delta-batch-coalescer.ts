@@ -22,10 +22,17 @@
  * 不出站也无损——chip 是提示，block_end 权威体收敛。帧率因此从每拍一帧降到 R/T（R = 模型
  * 字/s），收端每条 progress 触发一次图标心跳，脉冲间隔 = T/R 秒。
  */
-import type { Delta, Progress, ServerMessage } from '@taiji/shared'
+import type { Delta, Progress, ServerMessage, ServerMessageMap } from '@taiji/shared'
 
-/** progress-only 批的 flush 字数阈值（字符数；0 = 关闭延迟，每拍出站）。 */
-export const PROGRESS_FLUSH_CHARS = 32
+/**
+ * progress-only 批的 flush 字数阈值（字符数；0 = 关闭延迟，每拍出站）。
+ *
+ * 与收端图标心跳衰减窗同源约束（thinking-liveness）：收端 SegmentThinkingRow.vue 的
+ * HEARTBEAT_MS = 1200ms，脉冲间隔 = 阈值 / R（R = 模型输出字速）；文件头声明的「持续到达
+ * = 连续搏动」要求 `阈值 / R < HEARTBEAT_MS`。取 10 字 → 对 R ≥ 8.4 字/s 成立（32 字需
+ * R > 26.7 字/s，中低速思考流会出现超过 1.2s 的脉冲间隙，图标退灰与真卡住肉眼不可分）。
+ */
+export const PROGRESS_FLUSH_CHARS = 10
 
 /** 批内单个 delta 的中间形态（帧类型决定 blockKind，payload 提供余下字段）。 */
 export interface PendingDelta { // oe-exempt:20261130:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
@@ -214,7 +221,7 @@ export class DeltaBatchCoalescer {
 
     const legacy = this.sessionAcks.get(sessionId)
     if (legacy !== undefined) {
-      this.flushForState(sessionId, undefined, legacy, batch.seqAt, materialized)
+      this.flushForState(sessionId, undefined, legacy, batch.seqAt, batch, materialized)
       return
     }
     let states = this.conflation.get(sessionId)
@@ -229,7 +236,7 @@ export class DeltaBatchCoalescer {
       return
     }
     for (const [client, state] of states) {
-      this.flushForState(sessionId, client, state, batch.seqAt, materialized)
+      this.flushForState(sessionId, client, state, batch.seqAt, batch, materialized)
     }
   }
 
@@ -238,6 +245,7 @@ export class DeltaBatchCoalescer {
     client: object | undefined,
     state: ConflationState,
     seqAt: number,
+    batch: BatchAccumulator,
     materialized: { deltas: Delta[]; progress: Progress[] },
   ): void {
     const prevBatchSeqAt = state.lastBatchSeqAt
@@ -246,7 +254,7 @@ export class DeltaBatchCoalescer {
     // 证据表明它在跟即按滞后处理，首条 ack 到达即放行；已 ack 过的连接按自己的水位判上一条批。
     const lagging = !state.everAcked || prevBatchSeqAt > state.ackedWatermark
     if (lagging) {
-      this.hold(state, seqAt, materialized.deltas, materialized.progress)
+      this.hold(state, seqAt, batch, materialized.progress)
       return
     }
     if (client === undefined) this.emitLegacy(sessionId, materialized.deltas, materialized.progress)
@@ -276,9 +284,27 @@ export class DeltaBatchCoalescer {
     return state
   }
 
-  private hold(state: ConflationState, seqAt: number, deltas: readonly Delta[], progress: readonly Progress[]): void {
+  private hold(state: ConflationState, seqAt: number, batch: BatchAccumulator, progress: readonly Progress[]): void {
     const held: HeldBatch = state.held ?? { blocks: new Map(), progress: new Map(), seqAt, entryCount: 0, bytes: 0 }
-    for (const delta of deltas) appendDeltaToAccumulator(held, delta)
+    // 折入 accumulator 的原始条目（不是 materializeBatch 的 wire Delta）：条目带累计 bytes，
+    // 扣留合并后放行时 materializeBatch 仍拿得到块内累计字节，不会落到「本批字节数」回退
+    //（缺 bytes 时 progress.bytes 与 chars 的累计口径分叉）。空文本条目同 materializeBatch 跳过。
+    for (const [key, perKey] of batch.blocks) {
+      for (const [slotId, slot] of perKey) {
+        const contentIndex = Number(slotId.slice(slotId.indexOf(':') + 1))
+        for (const entry of slot.entries) {
+          if (entry.text === '') continue
+          appendDeltaToAccumulator(held, {
+            key,
+            contentIndex,
+            type: slot.type,
+            from: entry.from,
+            text: entry.text,
+            ...(entry.bytes !== undefined ? { bytes: entry.bytes } : {}),
+          })
+        }
+      }
+    }
     for (const p of progress) held.progress.set(`${p.key}:${p.contentIndex}`, { ...p })
     held.seqAt = Math.max(held.seqAt, seqAt)
     this.refreshHeldSize(held)
@@ -482,7 +508,8 @@ export class DeltaBatchCoalescer {
 
 /** 批累加器 → wire 形态；空 text 跳过，thinking 派生 progress chip。
  *  progress 条目的 chars / bytes 是**块内累计值**（thinking-liveness）：chars = 末条 entry 的 from + text.length
- *  （绝对偏移锚），bytes = 末条 entry 的累计字节数（缺省回退本批字节数）。旧口径（本批增量）会让 chip
+ *  （绝对偏移锚），bytes = 末条 entry 的累计字节数（旧帧无 bytes 锚点时只能回退本批字节数，批增量口径；
+ *  新 runtime 的逐条帧与扣留合并放行路径均携带累计 bytes）。旧口径（本批增量）会让 chip
  *  在「N 字」间跳变而非累加，在字数阈值延迟下更会恒显阈值附近——累计值才是 chip 语义。 */
 function materializeBatch(batch: BatchAccumulator): { deltas: Delta[]; progress: Progress[] } {
   const deltas: Delta[] = []
@@ -496,7 +523,9 @@ function materializeBatch(batch: BatchAccumulator): { deltas: Delta[]; progress:
       }
       if (slot.type === 'thinking') {
         const text = slot.entries.map((e) => e.text).join('')
-        if (text !== '') {
+        // 扣留批的进度已由 hold 从当次 materialized 抄入 batch.progress（含被回收块槽）——
+        // 同槽已有登记时以它为准，不重复推一份（两份 bytes 口径不同时后者会覆盖前者）。
+        if (text !== '' && !batch.progress.has(`${key}:${contentIndex}`)) {
           const last = slot.entries[slot.entries.length - 1]!
           progress.push({
             key,
@@ -528,14 +557,9 @@ function buildBatchFrame(sessionId: string, deltas: readonly Delta[], progress: 
 
 /** 逐条 delta 帧 → 待发批条目；from 为块内绝对偏移，legacy 缺省回退 0。 */
 export function toPendingDelta(message: ServerMessage): PendingDelta {
-  const payload = message.payload as {
-    key?: unknown
-    messageId?: unknown
-    contentIndex?: unknown
-    delta?: unknown
-    from?: unknown
-    bytes?: unknown
-  }
+  // 窄化到协议登记的 delta 帧 payload（key / from / bytes 三附加字段见 protocol.ts 词表处）；
+  // messageId 是 legacy 对接键（key ?? messageId）。
+  const payload = message.payload as ServerMessageMap['message.thinking_delta']
   const keyField = typeof payload.key === 'string' && payload.key !== ''
     ? payload.key
     : typeof payload.messageId === 'string'
