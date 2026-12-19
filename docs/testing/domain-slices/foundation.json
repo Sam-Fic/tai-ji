@@ -63,7 +63,10 @@
       "packages/ui/src/primitives/status-dot/**",
       "packages/ui/src/primitives/status-pill/**",
       "packages/ui/src/primitives/tooltip/**",
-      "packages/ui/src/styles/mobile-tokens.css"
+      "packages/ui/src/styles/mobile-tokens.css",
+      "packages/ui/src/primitives/pane-head/**",
+      "packages/ui/src/primitives/inspector-head/**",
+      "packages/ui/src/primitives/detail-surface/**"
     ],
     "extension": [
       "extensions/shared/delivery-port/src/**",
@@ -174,7 +177,11 @@
     "packages/ui/src/primitives/__tests__/skeleton.test.ts",
     "packages/ui/src/primitives/__tests__/status-dot.test.ts",
     "packages/ui/src/primitives/__tests__/status-pill.test.ts",
-    "packages/ui/src/primitives/popover/__tests__/PopoverContent.test.ts"
+    "packages/ui/src/primitives/popover/__tests__/PopoverContent.test.ts",
+    "packages/ui/src/primitives/__tests__/empty-state-variant.test.ts",
+    "packages/ui/src/primitives/__tests__/pane-head.test.ts",
+    "packages/ui/src/primitives/__tests__/segmented-control-compact.test.ts",
+    "packages/ui/src/primitives/__tests__/status-pill-variant.test.ts"
   ],
   "sharedBy": {
     "packages/runtime/src/__tests__/rpc-client-bundle.test.ts": [

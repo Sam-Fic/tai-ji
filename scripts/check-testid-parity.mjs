@@ -61,36 +61,31 @@ const KNOWN_DANGLING = {
   // 两登记行保留为死登记（脚本头注约定：spec 整体删除 = 死登记不强制清理）。
   "tray-workflow-row": "引用已删托盘 workflow 行 DOM（原 workflow-sidebar-sync / workflow-viz-overlay spec，两 spec 已删）；协议 widget 行形态现由 e2e/tray-entry-real.spec.ts（E2E-REAL-01）承载，testid 不同源",
   "tray-workflow-slug": "引用已删托盘 workflow 行 DOM（原 workflow-sidebar-sync / workflow-viz-overlay spec，两 spec 已删）；协议 widget 行形态现由 e2e/tray-entry-real.spec.ts（E2E-REAL-01）承载，testid 不同源",
-  "workspace-item": "引用已删工作区切换 DOM（workspace / workspace-real spec）；随推树退役重建或删除引用 spec",
-  "action-default-session": "引用已删工作区动作菜单 DOM（workspace spec）；随推树退役重建或删除引用 spec",
-  "action-open-dir": "引用已删工作区动作菜单 DOM（workspace spec）；随推树退役重建或删除引用 spec",
   // RE4/RE5（tray-entry-real.spec.ts）行内中止按钮引用：实现 = Actionbar 动态模板
   // gui-action-bar-item-${item.id}（渲染链静态前缀宽于 spec 引用前缀，prefixCovered 判不覆盖），
   // id 由协议侧推送 abort-<runId> 数据驱动（extensions/universal/subagent-workflow tray-widget，
   // 不在渲染链四源扫描面内）——活契约、静态对账不可判定，非已删 DOM。退役条件 = spec 改
   // 精确引用（exact 语义可被动态前缀覆盖）或实现产出静态可提取的 abort 形态。
   "gui-action-bar-item-abort-": "活契约（RE4/RE5 行内中止按钮）：Actionbar 动态模板 id 由协议侧 abort-<runId> 数据驱动，静态对账不可判定；spec 改精确引用或实现产出静态形态时删除本行",
+  // overlay-drawer 方案 C（overlay-refactor-real / right-drawer-restyle-real）：组件登记锚点
+  // 经 test-id 系列 prop 传入（ListPageScaffold testId/titleTestId、DetailSurface testId、
+  // ConversationPane listTestId/rootTestId/composerBandTestId、EmptyState testId、
+  // SegmentedControl testId、AgentPane closeTestId 回调），实现端为 prop 透传绑定
+  // （:data-testid="testId ?? 'X'"，提取器只见缺省字面量），消费方字面量在调用方 prop 上
+  // ——静态对账不可判定（与 detail-tab-strip 同族先例）；真机 T1/T2 探针消费同一锚点。
+  // 退役条件 = 实现改为静态可提取形态（对象字面量回调或直写 data-testid）或 spec 改属性选择器变量形态。
+  "agent-tab-close-": "活契约（方案 C 右栏逐项关闭叉）：AgentPane closeTestId 回调（custom prop 函数值，对象字面量提取不可达）；真机 T2 探针消费",
+  "overlay-l2-tab-close-": "活契约（方案 C overlay L2 逐项关闭叉）：WorkflowVizOverlay closeTestId 回调（custom prop 函数值，对象字面量提取不可达）；真机 T1 探针消费；e2e 前缀断言消费",
   // drawer-restyle T3–T5（e2e/right-drawer-restyle-real.spec.ts）：二级 tab 统一载体 ItabStrip 的
   // strip/list/item/close testid 经组件 props（strip-test-id / item-test-id / close-test-id）传入，
   // 实现端无静态 data-testid 字面量（动态 props，静态对账不可判定）；FilesPanel 的 doc-tab 经
   // itemAttrs 动态绑定（doc 条目 key 分支）。真机 T3/T5 已实跑命中（运行时存在）。退役条件 =
   // ItabStrip props 改为可静态提取形态或 spec 改用属性选择器变量形态。
-  "detail-tab-strip": "活契约（T3 files 二级 tab 条）：FilesPanel 经 ItabStrip strip-test-id prop 传入，静态对账不可判定；真机 T3 实跑命中",
-  "detail-tab": "活契约（T3 files 二级 tab 项）：FilesPanel 经 ItabStrip item-test-id prop 传入；真机 T3 实跑命中",
-  "detail-tab-close": "活契约（T3 files 二级 tab 关闭叉）：FilesPanel 经 ItabStrip close-test-id prop 传入；真机 T3 实跑命中",
-  "doc-tab": "活契约（T3 doc 条目二级 tab）：FilesPanel itemAttrs 动态绑定（doc 条目分支）；真机 T3 实跑命中",
-  "plan-docs-tabs": "活契约（T5 计划产物二级 tab 条）：PlanDocsPanel 经 ItabStrip strip-test-id prop 传入；真机 T5 实跑命中",
-  "plan-docs-tab": "活契约（T5 计划产物二级 tab 项）：PlanDocsPanel 经 ItabStrip item-test-id prop 传入；真机 T5 实跑命中",
-  "btw-thread-bar": "活契约（T5 旁路提问二级 tab 条）：BtwPanel 经 ItabStrip strip-test-id prop 传入；真机 T5 实跑命中",
-  "btw-thread-chip": "活契约（T5 旁路提问线程 chip）：BtwPanel 经 ItabStrip item-test-id prop 传入；真机 T5 实跑命中",
   "model-picker-item-": "活契约（T6 模型弹层行）：ModelPickerPanel 动态模板 `${itemTestIdPrefix}-${model.id}`（默认前缀 model-picker-item-，实现侧静态前缀仅 model-picker-，宽于 spec 引用前缀静态对账不可判定）；真机 T6 实跑命中。退役条件 = spec 改精确引用具体行或实现产出静态前缀",
   // drawer-restyle T4（e2e/right-drawer-restyle-real.spec.ts）：SubagentTab 二级 tab 经 ItabStrip
   // props（strip-test-id / item-test-id / close-test-id）传入，实现端无静态 data-testid 字面量；
   // 真机 T4 已实跑命中（worker-a 实例条/项/关闭叉存在）。退役条件 = ItabStrip props 改可静态
   // 提取形态或 spec 改用属性选择器变量形态。
-  "drawer-subagent-tab-strip": "活契约（T4 子代理二级 tab 条）：SubagentTab 经 ItabStrip strip-test-id prop 传入，静态对账不可判定；真机 T4 实跑命中",
-  "drawer-subagent-tab-item": "活契约（T4 子代理二级 tab 项）：SubagentTab 经 ItabStrip item-test-id prop 传入；真机 T4 实跑命中",
-  "drawer-subagent-tab-close": "活契约（T4 子代理二级 tab 关闭叉）：SubagentTab 经 ItabStrip close-test-id prop 传入；真机 T4 实跑命中",
   "drawer-subagent-head-agent": "负向断言（T4 不出现重复面板头 agent 元素）：SubagentTab 旧头部已按 drawer-restyle G9/F18 删除，永不存在；退役条件 = 负向断言迁入静态探针",
   "subagent-engine-badge": "负向断言（T4 不出现重复面板头引擎徽标）：SubagentTab 旧引擎徽标已按 drawer-restyle G9/F18 删除，永不存在；退役条件 = 负向断言迁入静态探针",
   // drawer-restyle 负向断言引用的已删 DOM（T3 预览头旧 detail-filename 重复文件名元素；
@@ -128,6 +123,9 @@ function stripComments(src) {
  *   3. 动态绑定 :data-testid="expr" 属性值内的字面量：单引号 → exact（三元 / || 形态）；
  *      反引号模板串 → 前缀（三元内模板串形态，如 ListTree 行按钮
  *      :data-testid="cond ? `P${i}` : undefined"——规则 2 只覆盖反引号紧跟属性引号的形态）
+ *   4. 逐项属性回调对象字面量（overlay-drawer 方案 C：ItabStrip itemAttrs / SegmentedControl
+ *      optionAttrs 消费方回调）：{ 'data-testid': `P${...}` } → 前缀 P；
+ *      { 'data-testid': 'X' } → exact X（单双引号键 + 单双引号/反引号值均覆盖）
  * @returns {{exact: Map<string, string[]>, prefix: Map<string, string[]>}} testid → 实现文件清单
  */
 export function extractImpls(path, src) {
@@ -148,6 +146,24 @@ export function extractImpls(path, src) {
     for (const lit of m[1].matchAll(new RegExp(`'(${TESTID_CHARS}+)'`, "g"))) record(exact, lit[1]);
     // 与规则 2 形态重叠时重复记录同一文件（record 无去重）——只影响 files 清单展示，不影响判定
     for (const tpl of m[1].matchAll(new RegExp("`(" + TESTID_CHARS + "+)\\$\\{", "g"))) record(prefix, tpl[1]);
+  }
+  // 规则 4：逐项属性回调对象字面量（'data-testid': ... 形态，itemAttrs / optionAttrs 消费方）
+  for (const m of code.matchAll(new RegExp(`['"]data-testid['"]\\s*:\\s*([\`'"])([^\`'"]*)\\1`, "g"))) {
+    const value = m[2];
+    if (new RegExp(`^(${TESTID_CHARS}+)\\$\\{`).test(value)) {
+      record(prefix, value.replace(/\\?\$\{.*$/, ""));
+    } else if (new RegExp(`^(${TESTID_CHARS}+)$`).test(value)) {
+      record(exact, value);
+    }
+  }
+  // 规则 5：testid 透传 prop 字面量（overlay-drawer 方案 C 原语契约：test-id / title-test-id /
+  // badge-test-id / strip-test-id / list-test-id / item-test-id / close-test-id / root-test-id /
+  // composer-band-test-id 等——prop 名以 test-id / testid 结尾且值为裸字面量时记 exact）。
+  // 命名契约 = 原语 testId 透传 prop 族（PaneHead / EmptyState / StatusPill / InspectorHead /
+  // DetailSurface / ConversationPane / SegmentedControl / ItabStrip）；动态绑定（:test-id=）
+  // 不记账（值非字面量时静态不可判定，走 KNOWN_DANGLING 先例）。
+  for (const m of code.matchAll(new RegExp(`(?:^|\\s)([a-z-]*(?:test-id|testid))="(${TESTID_CHARS}+)"`, "g"))) {
+    record(exact, m[2]);
   }
   return { exact, prefix };
 }

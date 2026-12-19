@@ -142,13 +142,13 @@ v6 审查发现「被选中」出现三种视觉语言，统一为二分：
 
 | 类型 | 适用组件 | 范式 |
 |---|---|---|
-| **tab 型** | SegmentedTab / drawer L1-L2 tab / FormOverlay form-tab / plugin seg-tab | `bg-bg-elevated` + `text-neutral-fg`（中性浮起） |
+| **tab 型** | drawer L1-L2 tab / FormOverlay form-tab / plugin seg-tab / overlay L1 分段 | `bg-surface-hover` + `border-border` + `text-neutral-fg`（solid hover tone，§5.3.1 基准；〔2026-12-20 统一裁决〕旧中性浮起形态退役，见下方注记） |
 | **列表项型** | SessionItem / FileTree / SearchModal sm-item / form-option / wf-call / CommandPopover 项 / SettingsNavItem | `bg-surface` + `text-accent`（实色块 + 蓝字，无 ring 无左条） |
 
 **accent-soft 仅留瞬时高亮**（fresh 新增项 / is-current popover 项），不作持久选中态。
 
 **已登记例外**（demo 落地取舍，非范式违反）；
-〔2026-10-04 三卡化〕原第三条「drawer L1 icon tab 用 bg-surface-hover」例外随 drawer 与 main 同 surface 的前提消失而退役——L1 tab 回归标准 tab 型（bg-elevated + neutral-fg）：
+〔2026-10-14 §5.3.1 全族迁移 → 2026-12-20 统一〕tab 型选中态基准 = `bg-surface-hover` + `border-border` + `text-neutral-fg`（§5.3.1，较新裁决）；原 2026-10-04 注记「L1 tab 回归 bg-elevated + neutral-fg」随全族迁移退役——drawer L1 / overlay L1 / ItabStrip 全部采 §5.3.1 形态。sidebar `SegmentedTab`（§5.3）保留 `bg-bg-elevated` 浮起形态，登记为例外（sidebar 区域样式统一任务启动时再收敛）：
 - **TurnRail mini-map 节点**：active 用 `bg-accent-soft + inset accent-ring`（第三种视觉语言）。理由：mini-map 是「当前位置指示器」语义（非持久选中），且节点极小（224px 浮层内），accent-soft 染底 + ring 提供最强可见性。属瞬时高亮的延伸。
 - **SearchModal sm-item**：用 `bg-surface-hover` + accent 蓝字/蓝 icon（非列表项型默认的 bg-surface）。理由：dialog 底 = surface，sel 用 bg-surface 会同色淹没，改 surface-hover 靠蓝字区分（Linear/Raycast 范式）。
 - **CommandPopover 项**（composer 四路插入浮层候选行）：用 `bg-surface-hover` + `text-neutral-fg`，键盘高亮与 hover 同形态，不染 accent。理由：对齐 demo 插入浮层 `.pop-item.hot` 行语言（`--hover` 底 + 前景提 fg，real `--surface-hover` 同值直引），浮层高亮是「当前项」指示而非持久选中。
@@ -236,9 +236,9 @@ demo 阶段功能做到「可见 + 可交互 + 数据 mock」即够。不接 run
 --bg-input:     #1d1d20;   /* 内容层内次级：代码块/文件 chip 底/实例 tab 非激活底*/
 --surface:      #18181b;   /* 内容层：对话流/右抽屉/底抽屉阅读区（沉底，各卡自持 border + shadow；2026-10-17 六主题 v2：阶梯整体脱离近纯黑区）*/
 --bg-card:      #2d2d30;   /* 操作域浮起容器：设置分组卡片等（亮于 --bg 一档）*/
---bg-elevated:  #323236;   /* 浮层档（2026-10-13 用户裁决 demo 方案 A 后：popover/hover 卡族已迁 composer 同源档 bg-bg + border，本档现存消费方 = segmented active 凹陷槽浮起 / dialog / 内联浮面；用户气泡 --bubble-bg 随本层派生，暗族同值；亮族独立 #fefefe）*/
---surface-2:    #2e2e32;   /* 次级表面（header 浮起分层 / SegmentedTab 内项 active）*/
---surface-hover:#2d2d31;   /* hover 态 */
+--bg-elevated:  #323236;   /* 浮层档（2026-10-13 用户裁决 demo 方案 A 后：popover/hover 卡族已迁 composer 同源档 bg-bg + border；tab 型 segmented active 凹陷槽浮起消费随 2026-12-20 tab 型选中态统一（§5.3.1 基准）退役，现存消费方 = sidebar SegmentedTab（登记例外）/ dialog / 内联浮面；用户气泡 --bubble-bg 随本层派生，暗族同值；亮族独立 #fefefe）*/
+--surface-2:    #2e2e32;   /* 次级表面（header 浮起分层 / sidebar SegmentedTab 内项 active——tab 型选中态消费已随 2026-12-20 统一退役，仅存非选中态用途）*/
+--surface-hover:#2d2d31;   /* hover 态（兼 tab 型选中态基准底，§5.3.1） */
 ```
 
 **五层阶梯**（玄值由深到浅：`#111114 → #18181b → #1d1d20 → #242428 → #323236`，越浮越亮；2026-10-17 六主题 v2 暗族整梯上移脱离近纯黑区，黛蓝/暖墨按各自色相同步推导——stage 各自分落 #0e0f15/#100e0c 不再共享）：
@@ -428,8 +428,8 @@ demo 阶段功能做到「可见 + 可交互 + 数据 mock」即够。不接 run
 --panel-bg: var(--surface);  /* panel 内 sticky 浮层底色契约 */
 
 /* 抽屉布局尺寸（右侧抽屉骨架与二级 tab 单源；色彩/字号复用既有 token）*/
---panel-pad: 16px;  /* 抽屉面板左右内边距（一级栏 / 面板体同源） */
---panel-head-h: 48px;  /* 面板 phead 高度 */
+--panel-pad: 16px;  /* 抽屉与浮层（overlay）共用的面板左右内边距（一级栏 / 面板体同源） */
+--panel-head-h: 44px;  /* 面板 phead / 实例页页头高度（overlay 与抽屉 L1 栏同档） */
 --itab-strip-h: 44px;  /* 二级 tab 条高度 */
 --itab-h: 30px;  /* 二级 tab 项高度 */
 --ctl-h-sm: 28px;  /* 小控件高度（关闭钮 28×28 等） */
@@ -549,12 +549,14 @@ demo 阶段功能做到「可见 + 可交互 + 数据 mock」即够。不接 run
 | `UiCheckbox` | **内联 class 范式（非独立 .vue）**：16×16；checked=`accent` 实心 + `accent-fg` 勾；unchecked=`border-strong` 空心；`:focus-visible` 双环（`0 0 0 2px accent` + `0 0 0 4px rgba(0,0,0,0.4)`）；disabled opacity 0.5 |
 | `SelectTrigger` | **未实现**（demo 无此组件）。目标态：去 border，`bg-bg-input`，圆角 8px。当前分支/模型选择走 popover（GitPanel/Composer） |
 
-### 5.3 SegmentedTab 新范式（§3.1）
+### 5.3 SegmentedTab 新范式（§3.1）——sidebar 登记例外
+
+> 〔2026-12-20 登记〕sidebar `SegmentedTab` 保留本节浮起选中态（非全局 tab 型基准）：非 overlay/drawer 范围，sidebar 区域样式统一任务启动时再收敛；全局 tab 型选中态基准 = §5.3.1（`bg-surface-hover` + `border-border`）。
 
 ```
 外层容器: bg-bg-input rounded-lg(12px) p-[3px]
 内项: 无边框
-active(tab 型): bg-bg-elevated text-neutral-fg, 6px 圆角（中性浮起，去 accent-soft 蓝染底）
+active(tab 型): bg-bg-elevated text-neutral-fg, 6px 圆角（中性浮起，去 accent-soft 蓝染底）〔sidebar 例外保留〕
 hover: text-neutral-fg
 ```
 
@@ -766,7 +768,7 @@ demo 用 `@keyframes shimmer`（1.4s ease-in-out infinite，linear-gradient 扫�
 
 ### 6.3 右侧 Drawer（三卡化 + 8 tab）
 
-- **三卡化**（2026-10-04 用户裁决，推翻 D2 一体化生长）：右抽屉是独立内容卡（`--surface` + border + `--radius-card` 12px 圆角 + shadow-1），与对话流卡、底抽屉卡并列，卡间缝 = a = 窗口边距 p-1 的 4px（2026-10-04 三轮裁决：横缝/纵缝/状态条间距统一 4px 实际边距，非叠加值）；**对话流卡默认撑满公共容器**（主区除侧栏外全部空间；二轮裁决——原「无 drawer 限宽 75% 居中」行为随卡片化退役，拉开 drawer 才让位）；**PanelHeader 是对话流卡的卡头**（二轮裁决：header 只与对话流构成整体——右抽屉卡有自己的 L1 栏、底抽屉卡有自己的实例切换条）；L1 栏选中态取 tab 型新形态（`--surface-2` + 600 字重，见下方 L1 栏结构）；关闭控件（X）居 L1 栏右簇最右。主面板:drawer 默认宽度比 1:1，可拖拽调整〔2026-09-13 自 v6-design.md 并入〕；宽度拖拽 handle = 卡缝本体（4px 缝内 1px 视觉线，hover `border-strong` / drag `accent`，`cursor: col-resize`）
+- **三卡化**（2026-10-04 用户裁决，推翻 D2 一体化生长）：右抽屉是独立内容卡（`--surface` + border + `--radius-card` 12px 圆角 + shadow-1），与对话流卡、底抽屉卡并列，卡间缝 = a = 窗口边距 p-1 的 4px（2026-10-04 三轮裁决：横缝/纵缝/状态条间距统一 4px 实际边距，非叠加值）；**对话流卡默认撑满公共容器**（主区除侧栏外全部空间；二轮裁决——原「无 drawer 限宽 75% 居中」行为随卡片化退役，拉开 drawer 才让位）；**PanelHeader 是对话流卡的卡头**（二轮裁决：header 只与对话流构成整体——右抽屉卡有自己的 L1 栏、底抽屉卡有自己的实例切换条）；L1 栏选中态取 tab 型统一形态（`--surface-hover` + `--border-border` + 600 字重，2026-12-20 统一裁决对齐 §5.3.1，旧 `--surface-2` 退役，见下方 L1 栏结构）；关闭控件（X）居 L1 栏右簇最右。主面板:drawer 默认宽度比 1:1，可拖拽调整〔2026-09-13 自 v6-design.md 并入〕；宽度拖拽 handle = 卡缝本体（4px 缝内 1px 视觉线，hover `border-strong` / drag `accent`，`cursor: col-resize`）
 - **容器归属规则**：内容按形状分家——竖长阅读型归右抽屉、横宽输出流归底抽屉（§6.4）、全画布内容（网页/workflow 图）归浮层（§6.5）；归属声明唯一权威 = 容器注册表（`packages/core/src/domain/drawer/registry.ts`，core 纯数据，ui 层映射图标渲染）
 - **形态 B**：icon+文案一级 + 各 tab 自治二级（L1 列表由容器注册表驱动，8 条：git、files、subagent、bashTask、plan、btw、trace、toolCall；旧 doc/detail 合并为统一 files 面板——文件多页签 + 单活跃命令文档条目）
   - git：无二级 tab
@@ -777,10 +779,10 @@ demo 用 `@keyframes shimmer`（1.4s ease-in-out infinite，linear-gradient 扫�
   - btw：旁路线列表 + 当前线对话（统一二级 tab 载体：线程 chip + pending 点 + 右侧新建提问钮，可开多条线）
   - trace：pi session entry 级条目详情（TraceInspector，未选中走空态；无二级 tab）
   - toolCall：过程卡单步详情（ToolCallDetailPanel，检视器形态；未选中走空态；无二级 tab）——过程卡成员行点击的唯一载体（2026-11-28 用户裁决：进右抽屉 tab，取代 420px 浮层；详情面板 = 头行 ‹ › 步进/序号/复制 + 身份条 + 目标行 + 结果块 + 参数折叠，内容块默认全展开、整面板滚动不设收起；markdown 正文复用 MarkdownRenderer，「渲染/源码」可切）
-- **二级 tab 统一范式（4 面板共用 `ItabStrip`：files / subagent / plan / btw；无二级的面板不渲染空条）**：条高 44px（`--itab-strip-h`）+ 底 hairline + 左右 8px + 横滚；项高 30px（`--itab-h`）、圆角 6px（`--radius-sm`）、mono 12px、border + `--bg-input` 底；选中 `--surface-hover` + `--border-strong` + `--neutral-fg`；可关闭项 20×20 关闭叉（hover danger）；计划 tab 带 `vN` + 5px 修订点、旁路 tab 带 6px pending 点；键盘 = tablist/tab/roving tabindex + 方向键循环 + Home/End + Enter/Space 激活
+- **二级 tab 统一范式（`ItabStrip`：overlay L2 / AgentPane / files / subagent / plan / btw 六处共用；无二级的面板不渲染空条）**：密度两档（md：条 44px（`--itab-strip-h`）/ 项 30px（`--itab-h`）；sm：条 36px / 项 26px）+ 底 hairline + 左右 8px + 横滚；项圆角 6px（`--radius-sm`）、mono 12px、border + `--bg-input` 底；选中 `--surface-hover` + `--border-border` + `--neutral-fg`（2026-12-20 统一裁决，旧 `--border-strong` 选中边退役）；可关闭项 20×20 关闭叉（hover danger）+ per-item `closeTestId`；计划 tab 带 `vN` + 5px 修订点、旁路 tab 带 6px pending 点；键盘 = tablist/tab/roving tabindex + 方向键循环 + Home/End + Enter/Space 激活
 - **tasks tab 移除**（D3）：goal/todo 回归对话流
 - **GitPanel MVP 三功能**（v6-design 决策 #16 授权，2026-09-13 自 v6-design.md 并入）：per-file stage/unstage toggle / BranchSelectPopover 分支切换 / CreateBranchModal 新建分支 / commit 快捷键 `⌘/Ctrl+Enter`（见 §5.12 快捷键表）；零后端改动的纯前端能力
-- **L1 栏结构**：栏高 40px（对齐 PanelHeader 的 `h-[40px] border-b border-hairline`，页签上下各 2px）+ 底 hairline + 左右内边距 `--panel-pad`；一级 tab = 图标+文案页签（高 36px、13px、圆角 8px、图标 16px 描边 1.75；选中 `--surface-2` + 600、未选 `--neutral-mid`，roving tabindex + 方向键循环/Home/End + `role=tablist/tab/tabpanel` + `aria-selected/aria-controls`，tabpanel 用 `aria-label`）；tab 栏横向滚动 + 12px 两侧渐隐遮罩；右侧未读徽标（accent 胶囊 + 6px `accent-fg` 点 + mono 计数，经 `header-extra` slot 挂载）+ 关闭钮 28×28（`--ctl-h-sm`，与 tablist 为兄弟元素）
+- **L1 栏结构**：栏高 44px（overlay 与抽屉 L1 共档，`--panel-head-h` 同值；〔2026-12-20〕L1 44 独立成行，旧「与 PanelHeader 40px 卡头底线对齐」契约随 L1 升高退役）+ 底 hairline + 左右内边距 `--panel-pad`；一级 tab = 图标+文案页签（高 32px、13px、圆角 8px、图标 16px 描边 1.75；选中 `--surface-hover` + `--border-border` + 600、未选 `--neutral-mid`，roving tabindex + 方向键循环/Home/End + `role=tablist/tab/tabpanel` + `aria-selected/aria-controls`，tabpanel 用 `aria-label`）；tab 栏横向滚动 + 12px 两侧渐隐遮罩；右侧未读徽标（accent 胶囊 + 6px `accent-fg` 点 + mono 计数，经 `header-extra` slot 挂载）+ 关闭钮 28×28（`--ctl-h-sm`，与 tablist 为兄弟元素）
 - **SplitterHandle**：6px 宽视觉 + 10px 命中区（margin 负值扩展）；1px transparent → hover `border-strong` → active `accent + 2px`；`cursor: col-resize`
 
 ### 6.4 Bottom Drawer（底抽屉）
@@ -949,7 +951,7 @@ demo 用 `@keyframes shimmer`（1.4s ease-in-out infinite，linear-gradient 扫�
 | D2 | Drawer 模型 | 一体化生长 + 保留弱阴影(0.16) |
 | D3 | tasks tab | 移除（goal/todo 回归对话流，删 HIDDEN_TOOL_NAMES） |
 | D4 | plugin 范围 | 补登记架构授权（v6-design 决策 #15） |
-| D8 | 选中态冲突 | 按组件类型二分（tab 型 bg-elevated / 列表项型 bg-surface+蓝字） |
+| D8 | 选中态冲突 | 按组件类型二分（tab 型 surface-hover+border-border，§5.3.1 基准〔2026-12-20 统一，旧 bg-elevated 退役〕/ 列表项型 bg-surface+蓝字；sidebar SegmentedTab 登记例外） |
 | D12 | SessionList 状态信号 | **2026-08-02**：左未读圆点 + 右异常态 badge（running 脉动小条 / waiting … / error !），done 无 badge 常态归零，dead 由整行 opacity 表达。详见 §5.6A / §3.5.2 |
 | D13 | TurnRail 二合一 | **2026-08-02**：TurnRail spine+thumb 物理合并成对话流滚动条（详见 §3.5.5/§3.5.6），原生 `::-webkit-scrollbar` 在 `.ms-scroll` 隐藏 |
 | D14 | Project 一级导航 | **2026-08-02**：方案 D——ProjectSwitcher 放 nav 下方（独立区），无状态聚合（折叠态=当前 project 名 + 展开列表，展开态=增删 project），session 按 workspace（目录）分组，worktree chip 用 `--reasoning` 紫。详见 §3.5.7 / §6.2 |
