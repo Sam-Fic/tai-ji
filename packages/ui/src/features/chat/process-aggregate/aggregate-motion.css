@@ -41,7 +41,9 @@
 }
 
 /*
- * 过程卡行尾光标（流式中的思考行 / 执行中的命令行共用）：强调色竖条闪烁 = 输出仍在进行。
+ * 过程卡行尾光标（执行中的命令行等）：强调色竖条闪烁 = 输出仍在进行。
+ * [thinking-liveness] 思考行不再消费：它由布尔 streaming 驱动、与 delta 到达无关（卡住照闪），
+ * 流式期可见反馈改为进度 chip + 图标心跳（SegmentThinkingRow，WAAPI 随 progress 搏动）。
  * 放本文件而不是组件 scoped 的原因同上（keyframes 哈希改名）；消费方各自 import 一次
  * （vite 全局注入幂等——不能依赖别的组件恰好先加载了它）。
  */
@@ -70,6 +72,27 @@
 
 @media (prefers-reduced-motion: reduce) {
   .agg-cursor {
+    animation: none;
+  }
+}
+
+/*
+ * 过程卡思考正文入场（SegmentThinkingRow 点开全文）：只动 opacity（位移会临时改变窗口内容
+ * 高度，见 AggregateExpandedBody 同款注记）。布局属性在组件 Tailwind 类上，本类只承载动画；
+ * .app-hidden 暂停豁免登记于 renderer style.css（一次性入场动画失焦时须播完）。
+ */
+.agg-think-tx {
+  animation: agg-think-in var(--duration) var(--ease-out-soft);
+}
+
+@keyframes agg-think-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agg-think-tx {
     animation: none;
   }
 }

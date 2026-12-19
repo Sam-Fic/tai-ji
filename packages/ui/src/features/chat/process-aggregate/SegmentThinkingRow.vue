@@ -39,7 +39,16 @@
       @keydown.enter.stop.prevent="emit('toggle')"
       @keydown.space.stop.prevent="emit('toggle')"
     >
-      <Lightbulb class="size-3.5 shrink-0 text-neutral-ico [stroke-width:1.6]" aria-hidden="true" />
+      <!-- [thinking-liveness] 图标心跳：灰色灯泡常驻 + 亮色副本（--neutral-fg）静止透明；每条 progress
+           到达时亮层 opacity 1→0 / scale 1.18→1（WAAPI，合成器执行；color 不参与动画故零重绘）。
+           持续到达 = 连续搏动；停止到达 = 1.2s 内退回灰色——「后台在流动」与「真卡住」肉眼可分。
+           旧的 .agg-cursor 无限闪烁由布尔 streaming 驱动、与 delta 到达无关（卡住照闪），本行移除。 -->
+      <span class="relative inline-flex size-3.5 shrink-0" aria-hidden="true" data-testid="agg-thinking-icon">
+        <Lightbulb class="absolute inset-0 size-full text-neutral-ico [stroke-width:1.6]" />
+        <span ref="icoLive" class="absolute inset-0 block text-neutral-fg opacity-0">
+          <Lightbulb class="size-full [stroke-width:1.6]" />
+        </span>
+      </span>
       <span class="shrink-0 text-neutral-fg-2 [font-weight:var(--fw-mid)]">{{ t('panel.message.thinkingBlock') }}</span>
       <span
         v-if="streaming"
@@ -59,16 +68,15 @@
         class="shrink-0 font-mono text-[length:var(--text-xs)] tabular-nums text-neutral-dim [font-weight:var(--fw-text)]"
         data-testid="agg-thinking-duration"
       >{{ duration }}</span>
-      <!-- 首句预览（点开时让位给正文）：已结束 = 首个非空行；进行中 = 最新一行 + 光标。
-           文本与光标分两个 flex 子项：truncate 只作用于文本，光标不被省略号裁掉。
-           按需拉取下流式期本地常无正文（预览文本为空），可见反馈由进度 chip 承担 -->
+      <!-- 首句预览（点开时让位给正文）：已结束 = 首个非空行；进行中 = 最新一行。
+           文本单 flex 子项。按需拉取下流式期本地常无正文（预览文本为空），可见反馈由进度 chip +
+           图标心跳承担（[thinking-liveness] 末尾光标已移除：它由布尔 streaming 驱动，卡住照闪）。 -->
       <span
         v-if="!expanded"
-        class="flex min-w-0 flex-1 items-center gap-1 text-[length:var(--text-xs)] text-neutral-dim"
+        class="flex min-w-0 flex-1 items-center text-[length:var(--text-xs)] text-neutral-dim"
         data-testid="agg-thinking-preview"
       >
         <span class="min-w-0 truncate">{{ streaming ? tailText : previewText }}</span>
-        <span v-if="streaming" class="agg-cursor" aria-hidden="true" />
       </span>
       <span v-else class="flex-1" />
       <span
@@ -78,10 +86,12 @@
       ><ChevronRight class="size-3.5" :class="expanded ? 'text-accent' : 'text-neutral-dim'" /></span>
     </div>
     <!-- 正文：点开才渲染（chat-log perf-batch P4：点开时 body.subscribe 拉全文并持续增长）；
-         进行中为纯文本 + 光标（流式期间不走 markdown 渲染） -->
+         进行中为纯文本（流式期间不走 markdown 渲染；末尾光标已移除，流式可见反馈 = 正文本身在长）。
+         左缘与头行「思考」文字对齐：头行 -mx-2 + px-2 + 图标 14 + gap 8 = 22px（对齐常量，非间距魔数）；
+         入场动画类 .agg-think-tx 在 aggregate-motion.css（keyframes 不进 scoped；.app-hidden 暂停豁免登记于 style.css） -->
     <div
       v-if="expanded"
-      class="agg-think-tx"
+      class="agg-think-tx mt-1 mx-2 mb-2 ml-[22px] text-[length:var(--text-sm)] leading-[1.7] text-neutral-mid [overflow-wrap:anywhere]"
       data-testid="agg-thinking-text"
     >
       <MarkdownRenderer
@@ -90,13 +100,13 @@
         :session-id="sessionId ?? undefined"
         variant="thinking"
       />
-      <span v-else class="agg-think-live">{{ thinking.content }}<span class="agg-cursor" aria-hidden="true" /></span>
+      <span v-else class="whitespace-pre-wrap">{{ thinking.content }}</span>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, inject, watch } from 'vue'
+import { computed, inject, onScopeDispose, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronRight, Lightbulb } from '@lucide/vue'
 import type { ThinkingBlock } from '@taiji/shared'
@@ -134,6 +144,64 @@ const deps = inject(ChatViewDepsKey, undefined)
 
 /** 本块流式中（有 start 无 end；完成段恒 false） */
 const streaming = computed(() => props.live === true && isThinkingStreaming(props.thinking))
+
+/* ── [thinking-liveness] 图标心跳 ──
+ * 触发源 = `thinking.progress.chars` 每变化一次（runtime progress 段，块内累计字数；progress-only 批按
+ * 字数阈值合并，折叠态约 3~6 次/s，展开态按拍 ~30-60 次/s）。每次变化 = 一条「有新内容到达」的事实，
+ * 亮层搏动一次后 1.2s 内衰减回灰：流动 = 连续亮，卡住 = 退灰。判断交给眼睛，系统不下结论（ADR-0190）。
+ * 实现约束：
+ * - WAAPI `el.animate()`（仓内首例；选它而非 CSS 类切换是因为类切换重启动画需强制回流）：只动
+ *   opacity / transform → 合成器执行，主线程零参与；color 不参与动画（color 过渡每帧重绘）。
+ * - rAF 去重：同一帧内多条 progress 只搏动一次（帧驱动，与 useMarkdownStreaming H2 同范式；非时间窗）。
+ * - 零定时器；reduced-motion（OS 设置 / 应用内开关）在 JS 侧显式尊重——全局 CSS 规则管不到 WAAPI，
+ *   退化为「灰图标 + 字数照变」，信息不丢。
+ * - 卡内唯一实时计时是卡头活动 chip（AggregateActivityChip），本行不放第二个秒表。 */
+const HEARTBEAT_MS = 1200
+const icoLive = ref<HTMLElement | null>(null)
+let heartbeatAnim: Animation | null = null
+let heartbeatRaf: number | null = null
+
+function motionReduced(): boolean {
+  if (typeof document !== 'undefined' && document.documentElement.getAttribute('data-reduce-motion') === 'on') return true
+  return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+function beat(): void {
+  heartbeatRaf = null
+  const el = icoLive.value
+  if (el === null || typeof el.animate !== 'function' || motionReduced()) return
+  heartbeatAnim?.cancel()
+  heartbeatAnim = el.animate(
+    [
+      { opacity: 1, transform: 'scale(1.18)', offset: 0 },
+      { opacity: 0.85, transform: 'scale(1.03)', offset: 0.18 },
+      { opacity: 0, transform: 'scale(1)', offset: 1 },
+    ],
+    { duration: HEARTBEAT_MS, easing: 'linear', fill: 'forwards' },
+  )
+}
+
+watch(
+  () => props.thinking.progress?.chars,
+  () => {
+    if (heartbeatRaf !== null) return
+    if (typeof requestAnimationFrame === 'function') heartbeatRaf = requestAnimationFrame(beat)
+    else beat()
+  },
+)
+
+// 块结束 → 立即回灰（不等衰减走完）
+watch(streaming, (s) => {
+  if (!s) {
+    heartbeatAnim?.cancel()
+    heartbeatAnim = null
+  }
+})
+
+onScopeDispose(() => {
+  if (heartbeatRaf !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(heartbeatRaf)
+  heartbeatAnim?.cancel()
+})
 
 /** 进度 chip 的字符数（progress 段；0 = 无进度数据） */
 const progressChars = computed(() => props.thinking.progress?.chars ?? 0)
@@ -187,33 +255,3 @@ watch(
   { immediate: true },
 )
 </script>
-
-<style scoped>
-/* 正文：左缘与头行「思考」文字对齐（-mx-2 + px-2 + 图标 14 + gap 8 = 22px），不设限高（窗口自身滚动） */
-.agg-think-tx {
-  margin: 4px 8px 8px 22px;
-  color: var(--neutral-mid);
-  font-size: var(--text-sm);
-  line-height: 1.7;
-  overflow-wrap: anywhere;
-  animation: agg-think-in var(--duration) var(--ease-out-soft);
-}
-
-/* 进行中全文：纯文本 + 末尾光标 */
-.agg-think-live {
-  white-space: pre-wrap;
-}
-
-/* 正文入场只动 opacity（位移会临时改变窗口内容高度，见 AggregateExpandedBody 同款注记） */
-@keyframes agg-think-in {
-  from {
-    opacity: 0;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .agg-think-tx {
-    animation: none;
-  }
-}
-</style>

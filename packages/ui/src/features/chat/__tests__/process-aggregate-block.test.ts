@@ -401,7 +401,7 @@ describe('process-aggregate-block thinking row: section head (2026-11-28 方案 
     expect(wrapper.find('[data-testid="agg-thinking-preview"]').text()).toBe('结论');
   });
 
-  it('进行中的思考：头行仍在（「进行中」替代耗时，无耗时），预览 = 最新一行 + 光标，不渲染全文；点头行展开全文', async () => {
+  it('进行中的思考：头行仍在（「进行中」替代耗时，无耗时），预览 = 最新一行、无光标（thinking-liveness），图标双层心跳底座在场；不渲染全文；点头行展开全文', async () => {
     const long = Array.from({ length: 40 }, (_, i) => `第 ${i + 1} 行推理。`).join('\n');
     const wrapper = mountAgg(
       makeSegment([makeThinkingFlat(long, { endTime: undefined, progress: { bytes: 320, chars: 320 } })], { followedByText: false }),
@@ -417,20 +417,25 @@ describe('process-aggregate-block thinking row: section head (2026-11-28 方案 
     expect(progress.exists()).toBe(true);
     expect(progress.text()).toContain('320');
     const preview = row.find('[data-testid="agg-thinking-preview"]');
-    expect(preview.find('.agg-cursor').exists()).toBe(true);
+    // [thinking-liveness] 无限闪烁光标已移除（它由布尔 streaming 驱动，卡住照闪）；可见反馈 = 进度 chip + 图标心跳
+    expect(preview.find('.agg-cursor').exists()).toBe(false);
+    // 图标双层：灰色底层常驻 + 亮色搏动层（静止透明，随 progress 到达搏动）
+    const icon = row.find('[data-testid="agg-thinking-icon"]');
+    expect(icon.findAll('svg')).toHaveLength(2);
+    expect(icon.find('.opacity-0').exists()).toBe(true);
     expect(preview.text()).toContain('第 40 行推理');
     expect(preview.text()).not.toContain('第 1 行推理');
     // 全文块不在 DOM（未点开 = 不渲染全文；按需拉取，DOM 无正文 = 不进 markdown 管线）
     expect(row.find('[data-testid="agg-thinking-text"]').exists()).toBe(false);
 
     await toggle.trigger('click');
-    // 展开全文：流式期间为纯文本 + 末尾光标（不走 markdown 渲染），预览让位；点开即拉全文
+    // 展开全文：流式期间为纯文本（不走 markdown 渲染；无末尾光标——正文在长即是流式反馈），预览让位；点开即拉全文
     const text = row.find('[data-testid="agg-thinking-text"]');
     expect(text.exists()).toBe(true);
     expect(text.find('.stub-md').exists()).toBe(false);
     expect(text.text()).toContain('第 1 行推理');
     expect(text.text()).toContain('第 40 行推理');
-    expect(text.find('.agg-cursor').exists()).toBe(true);
+    expect(text.find('.agg-cursor').exists()).toBe(false);
     expect(row.find('[data-testid="agg-thinking-preview"]').exists()).toBe(false);
   });
 
@@ -444,6 +449,82 @@ describe('process-aggregate-block thinking row: section head (2026-11-28 方案 
     expect(row.find('[data-testid="agg-thinking-running"]').exists()).toBe(false);
     expect(row.find('[data-testid="agg-thinking-text"]').exists()).toBe(false);
     expect(row.find('[data-testid="agg-thinking-preview"]').text()).toBe('历史会话里的思考');
+  });
+});
+
+// ─── 思考行图标心跳（thinking-liveness）──────────────────────────
+
+describe('SegmentThinkingRow 图标心跳（thinking-liveness）', () => {
+  function withAnimate<T>(run: () => Promise<T>): Promise<T> {
+    const proto = Element.prototype as unknown as { animate?: unknown };
+    const original = proto.animate;
+    const animate = vi.fn(() => ({ cancel: vi.fn() }));
+    proto.animate = animate;
+    return run().finally(() => { proto.animate = original; });
+  }
+
+  it('progress.chars 每变化一次亮层搏动一次（WAAPI，只动 opacity/transform）；首挂不搏动', async () => {
+    await withAnimate(async () => {
+      const flat = makeThinkingFlat('推理中', { endTime: undefined, progress: { bytes: 10, chars: 10 } });
+      const wrapper = mountAgg(makeSegment([flat], { followedByText: false }), true);
+      await nextTick();
+      const animate = Element.prototype.animate as unknown as ReturnType<typeof vi.fn>;
+      expect(animate).not.toHaveBeenCalled();
+      // 同值不算变化
+      const same = flat.block.ref as ThinkingBlock;
+      await wrapper.setProps({ segment: makeSegment([{ ...flat, block: { kind: 'thinking', ref: { ...same } } }], { followedByText: false }) });
+      await nextTick();
+      expect(animate).not.toHaveBeenCalled();
+      // progress 推进 → 搏动一次（rAF 在测试环境缺席时同步执行；在场则等一帧）
+      await wrapper.setProps({ segment: makeSegment([{ ...flat, block: { kind: 'thinking', ref: { ...same, progress: { bytes: 20, chars: 20 } } } }], { followedByText: false }) });
+      await new Promise((r) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => r(undefined)) : r(undefined)));
+      await nextTick();
+      expect(animate).toHaveBeenCalledTimes(1);
+      const [keyframes, opts] = animate.mock.calls[0]! as [Array<Record<string, unknown>>, { duration: number; fill?: string }];
+      expect(keyframes[0]).toMatchObject({ opacity: 1, transform: 'scale(1.18)' });
+      expect(keyframes.at(-1)).toMatchObject({ opacity: 0, transform: 'scale(1)' });
+      // 只有 opacity / transform 参与：color 不在关键帧里（color 过渡走主线程重绘）
+      for (const kf of keyframes) expect(Object.keys(kf).filter((k) => k !== 'offset')).toEqual(expect.arrayContaining(['opacity']));
+      expect(Object.keys(keyframes[0]!).sort()).toEqual(['offset', 'opacity', 'transform']);
+      expect(opts.duration).toBe(1200);
+      wrapper.unmount();
+    });
+  });
+
+  it('块结束（endTime 到达）→ 心跳动画取消，图标回灰', async () => {
+    await withAnimate(async () => {
+      const flat = makeThinkingFlat('推理中', { endTime: undefined, progress: { bytes: 10, chars: 10 } });
+      const wrapper = mountAgg(makeSegment([flat], { followedByText: false }), true);
+      const th = flat.block.ref as ThinkingBlock;
+      await wrapper.setProps({ segment: makeSegment([{ ...flat, block: { kind: 'thinking', ref: { ...th, progress: { bytes: 20, chars: 20 } } } }], { followedByText: false }) });
+      await new Promise((r) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => r(undefined)) : r(undefined)));
+      const animate = Element.prototype.animate as unknown as ReturnType<typeof vi.fn>;
+      expect(animate).toHaveBeenCalledTimes(1);
+      const handle = animate.mock.results[0]!.value as { cancel: ReturnType<typeof vi.fn> };
+      await wrapper.setProps({ segment: makeSegment([{ ...flat, block: { kind: 'thinking', ref: { ...th, progress: { bytes: 20, chars: 20 }, endTime: 4000 } } }], { followedByText: false }) });
+      await nextTick();
+      expect(handle.cancel).toHaveBeenCalled();
+      wrapper.unmount();
+    });
+  });
+
+  it('reduced-motion（应用内开关）→ 不搏动（退化为灰图标 + 字数照变）', async () => {
+    await withAnimate(async () => {
+      document.documentElement.setAttribute('data-reduce-motion', 'on');
+      try {
+        const flat = makeThinkingFlat('推理中', { endTime: undefined, progress: { bytes: 10, chars: 10 } });
+        const wrapper = mountAgg(makeSegment([flat], { followedByText: false }), true);
+        const th = flat.block.ref as ThinkingBlock;
+        await wrapper.setProps({ segment: makeSegment([{ ...flat, block: { kind: 'thinking', ref: { ...th, progress: { bytes: 20, chars: 20 } } } }], { followedByText: false }) });
+        await new Promise((r) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => r(undefined)) : r(undefined)));
+        const animate = Element.prototype.animate as unknown as ReturnType<typeof vi.fn>;
+        expect(animate).not.toHaveBeenCalled();
+        expect(wrapper.find('[data-testid="agg-thinking-progress"]').text()).toContain('20');
+        wrapper.unmount();
+      } finally {
+        document.documentElement.removeAttribute('data-reduce-motion');
+      }
+    });
   });
 });
 
