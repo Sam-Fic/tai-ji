@@ -29,21 +29,21 @@
 -->
 <template>
   <div v-if="displayEntry" class="flex h-full min-h-0 flex-col" data-testid="bash-task-detail">
-    <!-- phead：状态 pill（运行中 accent 软底 + 脉冲点 / 已结束 surface-hover + 灰点）+ 任务 ID（mono 12）。
+    <!-- phead（方案 C G7：PaneHead 原语承载，44px = --panel-head-h / px --panel-pad）：
+         状态 pill（运行中 accent 软底 + 脉冲点 / 已结束中性）+ 任务 ID（mono 12）。
          不重复「后台命令」标题（一级/二级 tab 已展示）。 -->
-    <div
-      class="flex h-[var(--panel-head-h)] shrink-0 items-center gap-2 border-b border-hairline px-[var(--panel-pad)]"
-      data-testid="bash-task-phead"
-    >
-      <SquareTerminal class="size-4 shrink-0 text-neutral-dim" :stroke-width="1.6" />
+    <PaneHead test-id="bash-task-phead">
+      <template #leading>
+        <SquareTerminal class="size-4 shrink-0 text-neutral-dim" :stroke-width="1.6" />
+      </template>
       <span
-        class="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2 text-[length:var(--text-xs)] [font-weight:var(--fw-mid)]"
-        :class="isRunning ? 'bg-accent-soft text-accent' : 'bg-surface-hover text-neutral-mid'"
+        class="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border border-hairline px-2 text-[length:var(--text-xs)] [font-weight:var(--fw-mid)]"
+        :class="isRunning ? 'border-accent bg-accent-soft text-accent' : 'text-neutral-mid'"
         data-testid="bash-task-status-pill"
       >
         <span
           class="size-1.5 shrink-0 rounded-full"
-          :class="isRunning ? 'animate-pulse-dot bg-accent' : 'bg-neutral-dim'"
+          :class="isRunning ? 'animate-pulse-dot bg-accent' : 'bg-neutral-dim opacity-50'"
           data-testid="bash-task-status-dot"
         />
         {{ isRunning ? t('panel.sideDrawer.bashTaskStatusRunning') : t('panel.sideDrawer.bashTaskStatusEnded') }}
@@ -52,7 +52,7 @@
         class="min-w-0 truncate font-mono text-[length:var(--text-xs)] text-neutral-mid"
         data-testid="bash-task-meta-taskid"
       >{{ displayEntry.taskId }}</span>
-    </div>
+    </PaneHead>
 
     <!-- panel body：命令卡 / 2×3 元信息格 / 输出终端卡 / 底部状态行 -->
     <div
@@ -64,7 +64,7 @@
         class="overflow-hidden rounded-[var(--radius)] border border-border bg-surface"
         data-testid="bash-task-command-card"
       >
-        <div class="flex min-h-[34px] items-center gap-2 border-b border-hairline pl-3 pr-1.5 text-[length:var(--text-xs)] text-neutral-mid">
+        <div class="flex h-[36px] items-center gap-2 border-b border-hairline px-[12px] text-[length:var(--text-xs)] text-neutral-mid">
           <span class="shrink-0 [font-weight:var(--fw-mid)]">{{ t('panel.sideDrawer.bashTaskCommandTitle') }}</span>
           <span class="flex-1" />
           <Button
@@ -121,7 +121,7 @@
         class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--radius)] border border-border bg-[var(--bg-stage)]"
         data-testid="bash-task-output-card"
       >
-        <div class="flex min-h-[34px] items-center gap-2 border-b border-hairline bg-bg-input pl-3 pr-1.5 text-[length:var(--text-xs)] text-neutral-mid">
+        <div class="flex h-[36px] items-center gap-2 border-b border-hairline bg-bg-input px-[12px] text-[length:var(--text-xs)] text-neutral-mid">
           <span class="shrink-0 [font-weight:var(--fw-mid)]">{{ t('panel.sideDrawer.bashTaskOutputTitle') }}</span>
           <span
             v-if="outputTruncated"
@@ -174,11 +174,13 @@
                 data-testid="bash-task-output-line"
               >{{ line.text || ' ' }}</div>
             </div>
-            <div
+            <EmptyState
               v-else-if="outputLoaded"
-              class="px-3.5 py-3 text-[length:var(--text-2xs)] text-neutral-dim"
-              data-testid="bash-task-output-empty"
-            >{{ t('panel.sideDrawer.bashTaskOutputEmpty') }}</div>
+              :icon="FileText"
+              :title="t('panel.sideDrawer.bashTaskOutputEmpty')"
+              variant="compact"
+              test-id="bash-task-output-empty"
+            />
           </template>
         </div>
       </div>
@@ -219,7 +221,7 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Check, Copy, FileText, SquareTerminal, X } from '@lucide/vue'
-import { Button } from '@taiji/ui'
+import { Button, EmptyState, PaneHead } from '@taiji/ui'
 import { isActiveBackgroundTaskState } from '@zhushanwen/extension-protocol'
 import { useBashTaskSelection } from '@taiji/core/domain/drawer'
 import { createInflightDedup } from '@taiji/core/foundation/create-inflight-dedup'

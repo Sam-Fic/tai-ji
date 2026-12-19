@@ -10,7 +10,7 @@
   <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="wf-viz-agent-tab">
     <!-- call trace 详情（元信息条；testid = agent-meta——overlay v2 右栏容器族登记锚，
          原 wf-viz-agent-meta 随抽屉退役迁移至本名） -->
-    <div class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 border-b border-hairline px-3 py-1.5 font-mono text-[length:var(--text-3xs)] text-neutral-dim" data-testid="agent-meta">
+    <div class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 border-b border-hairline px-3 py-1.5 font-mono text-[length:var(--text-xs)] text-neutral-dim" data-testid="agent-meta">
       <span class="font-medium text-neutral-fg">{{ call.agent }}</span>
       <span v-if="call.phase">{{ call.phase }}</span>
       <span :data-status="view.status">{{ statusText }}</span>
@@ -18,22 +18,33 @@
       <span v-if="tokenTotal > 0">{{ formatTokens(tokenTotal, 'tokens') }}</span>
       <span v-if="call.turns !== undefined">{{ call.turns }} {{ t('sidebar.workflowDetail.turnsUnit') }}</span>
     </div>
-    <!-- 拉取失败态（错误态语言与子页降级一致） -->
-    <div v-if="loadError !== null" class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center" data-testid="wf-viz-agent-error">
-      <AlertCircle class="size-6 text-danger opacity-60" />
-      <p class="text-[length:var(--text-xs)] text-neutral-fg">{{ t('panel.sideDrawer.subagentLoadFailed') }}</p>
-      <p class="max-w-[420px] break-all text-[length:var(--text-2xs)] text-neutral-dim">{{ loadError }}</p>
+    <!-- 拉取失败态（StateBlock page error 档，方案 C G8；重试 = secondary sm 同一动作规格） -->
+    <EmptyState
+      v-if="loadError !== null"
+      :icon="AlertCircle"
+      :title="t('panel.sideDrawer.subagentLoadFailed')"
+      :description="loadError"
+      variant="page"
+      kind="error"
+      test-id="wf-viz-agent-error"
+    >
       <!-- 重试按钮：点击重调拉取编排，loadSubagentData 开头同步置空 loadError → 错误块
            分支切走按钮消失（构造性防重复点击，与事件流子页 onRetry 同款机制） -->
-      <Button variant="ghost" size="sm" data-testid="wf-viz-agent-retry" @click="onRetry">
+      <Button variant="secondary" size="sm" data-testid="wf-viz-agent-retry" @click="onRetry">
         <RotateCcw class="mr-1 size-3" />
         {{ t('panel.workflowViz.retry') }}
       </Button>
-    </div>
-    <!-- 等待态：memberRecordId 未达（run 推送窗口内尚无可订阅的成员 record） -->
-    <div v-else-if="virtualId === null" class="flex flex-1 flex-col items-center justify-center gap-1 p-6 text-center" data-testid="wf-viz-agent-waiting">
-      <p class="text-[length:var(--text-xs)] text-neutral-mid">{{ t('panel.workflowViz.agentTabWaiting') }}</p>
-    </div>
+    </EmptyState>
+    <!-- 等待态：memberRecordId 未达（run 推送窗口内尚无可订阅的成员 record；StateBlock page 档） -->
+    <EmptyState
+      v-else-if="virtualId === null"
+      :icon="Loader2"
+      :title="t('panel.workflowViz.agentTabWaiting')"
+      variant="page"
+      kind="loading"
+      icon-class="animate-spin text-neutral-dim"
+      test-id="wf-viz-agent-waiting"
+    />
     <!-- 对话流（D3 硬约束：直接挂主对话流同一个 MessageStream，不重写任何渲染树）；
          mainSessionId 显式传 props.sessionId（D11⑤ 归属绑定发起 session）——三段式 vid
          命名空间即由它构成，file 白名单/markdown 路径 cwd 解析同源 -->
@@ -44,8 +55,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AlertCircle, RotateCcw } from '@lucide/vue'
-import { Button } from '@taiji/ui'
+import { AlertCircle, Loader2, RotateCcw } from '@lucide/vue'
+import { Button, EmptyState } from '@taiji/ui'
 import MessageStream from '@/components/panel/MessageStream.vue'
 import { useSubagentTabData } from '@/composables/panel/useSubagentTabData'
 import { useSubagentStore } from '@/stores/subagent'

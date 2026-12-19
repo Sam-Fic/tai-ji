@@ -110,19 +110,20 @@
     <div ref="viewportEl" class="relative min-h-0 flex-1 bg-bg" data-testid="browser-vp">
       <!-- 错误态（创建失败 / 进程崩溃，§5.3 两类占位之二）：browserCreate reject 或
            render-process-gone；与页面加载失败占位文案区分。判序首项（错误优先于加载态） -->
-      <div
+      <EmptyState
         v-if="createError"
-        class="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4"
-        data-testid="browser-create-error"
+        :icon="AlertCircle"
+        :title="t('panel.browserPane.createFailed')"
+        :description="createError"
+        variant="page"
+        kind="error"
+        test-id="browser-create-error"
       >
-        <AlertCircle class="size-8 text-danger" />
-        <span class="text-[length:var(--text-sm)] font-semibold text-neutral-fg">{{ t('panel.browserPane.createFailed') }}</span>
-        <span class="max-w-[240px] text-center text-[length:var(--text-2xs)] text-neutral-mid">{{ createError }}</span>
         <div class="mt-2 flex gap-2">
           <Button variant="secondary" size="sm" @click="retryCreate">{{ t('panel.browserPane.retry') }}</Button>
           <Button variant="ghost" size="sm" @click="openInExternal">{{ t('panel.browserPane.openExternal') }}</Button>
         </div>
-      </div>
+      </EmptyState>
       <div
         v-else-if="isLoading"
         class="absolute inset-0 flex flex-col items-center justify-center gap-3"
@@ -137,28 +138,28 @@
         <span class="font-mono text-[length:var(--text-2xs)] text-neutral-mid">{{ displayUrl }}</span>
       </div>
       <!-- 错误态（页面加载失败，§5.3 两类占位之一） -->
-      <div
+      <EmptyState
         v-else-if="error"
-        class="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4"
-        data-testid="browser-error"
+        :icon="AlertCircle"
+        :title="t('panel.browserPane.loadFailed')"
+        :description="error.errorDescription"
+        variant="page"
+        kind="error"
+        test-id="browser-error"
       >
-        <AlertCircle class="size-8 text-danger" />
-        <span class="text-[length:var(--text-sm)] font-semibold text-neutral-fg">{{ t('panel.browserPane.loadFailed') }}</span>
-        <span class="max-w-[240px] text-center text-[length:var(--text-2xs)] text-neutral-mid">{{ error.errorDescription }}</span>
         <div class="mt-2 flex gap-2">
           <Button variant="secondary" size="sm" @click="reload">{{ t('panel.browserPane.retry') }}</Button>
           <Button variant="ghost" size="sm" @click="openInExternal">{{ t('panel.browserPane.openExternal') }}</Button>
         </div>
-      </div>
+      </EmptyState>
       <!-- 空态（无 url）-->
-      <div
+      <EmptyState
         v-else-if="!url"
-        class="absolute inset-0 flex flex-col items-center justify-center gap-2"
-        data-testid="browser-empty"
-      >
-        <Globe class="size-10 text-neutral-dim opacity-40" />
-        <span class="text-[length:var(--text-xs)] text-neutral-dim">{{ t('panel.browserPane.empty') }}</span>
-      </div>
+        :icon="Globe"
+        :title="t('panel.browserPane.empty')"
+        variant="page"
+        test-id="browser-empty"
+      />
     </div>
   </div>
 </template>

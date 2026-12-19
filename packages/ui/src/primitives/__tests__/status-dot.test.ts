@@ -42,8 +42,24 @@ describe('StatusDot（spec §6.5 状态色点）', () => {
     expect(w.attributes('role')).toBe('img')
   })
 
-  it('尺寸档：缺省 8px（size-2），sm = 6px（size-1.5）', () => {
-    expect(mount(StatusDot, { props: { status: 'done', label: 'x' } }).classes()).toContain('size-2')
+  it('尺寸档：缺省 7px（size-[7px]，方案 C 两档统一），sm = 6px（size-1.5）', () => {
+    expect(mount(StatusDot, { props: { status: 'done', label: 'x' } }).classes()).toContain('size-[7px]')
     expect(mount(StatusDot, { props: { status: 'done', label: 'x', size: 'sm' } }).classes()).toContain('size-1.5')
+  })
+
+  it('桌面 tone 直给档：中性 opacity 单源（pending 40% / 终态 50%），优先于 status 词表', () => {
+    const pending = mount(StatusDot, { props: { tone: 'neutral-pending', label: 'x' } })
+    expect(pending.classes()).toContain('bg-neutral-dim')
+    expect(pending.classes()).toContain('opacity-40')
+    const terminal = mount(StatusDot, { props: { tone: 'neutral-terminal', label: 'x' } })
+    expect(terminal.classes()).toContain('bg-neutral-dim')
+    expect(terminal.classes()).toContain('opacity-50')
+    const running = mount(StatusDot, { props: { tone: 'accent', label: 'x' } })
+    expect(running.classes()).toContain('bg-accent')
+    expect(running.classes()).toContain('status-dot--pulse')
+    // tone 优先：status=done 但 tone=danger → danger 胜出
+    const override = mount(StatusDot, { props: { status: 'done', tone: 'danger', label: 'x' } })
+    expect(override.classes()).toContain('bg-danger')
+    expect(override.classes()).not.toContain('bg-success')
   })
 })

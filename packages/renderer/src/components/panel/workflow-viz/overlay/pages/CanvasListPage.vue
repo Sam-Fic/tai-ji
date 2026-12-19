@@ -14,55 +14,81 @@
   （新建沿用 composer 托盘表单，零画布会话由 agent canvas_enter 创建——显式不做）。
 -->
 <template>
-  <div class="ov-list-page flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-7 pt-5" data-testid="canvas-list">
-    <span class="text-[length:var(--text-md)] font-semibold text-neutral-fg" data-testid="canvas-list-title">{{ t('panel.workflowViz.canvasListTitle') }}</span>
-    <span class="mt-1 block text-[length:var(--text-sm)] text-neutral-mid">{{ t('panel.workflowViz.canvasListDesc') }}</span>
-
+  <!-- 方案 C G7/G8/G12：ListPageScaffold + 四态 StateBlock page 档 + ListRow 56px
+       （阶段标签与画布详情头共用 StatusBadge 同源映射；死类名/魔数/裸文字空态退役） -->
+  <ListPageScaffold :title="t('panel.workflowViz.canvasListTitle')" :desc="t('panel.workflowViz.canvasListDesc')" test-id="canvas-list" title-test-id="canvas-list-title">
     <!-- 三态 + 空态（互斥分形；首失败 = error 而非 empty——listLoaded 判据） -->
-    <div v-if="listLoading && !listLoaded" class="flex flex-1 items-center justify-center text-[length:var(--text-sm)] text-neutral-dim" data-testid="canvas-list-loading">
-      {{ t('common.loading') }}
-    </div>
-    <div v-else-if="listError !== null && !listLoaded" class="flex flex-1 flex-col items-center justify-center gap-2" data-testid="canvas-list-error">
-      <p class="text-[length:var(--text-sm)] text-neutral-fg">{{ t('panel.workflowViz.canvasListLoadFailed') }}</p>
-      <p class="max-w-[480px] truncate text-[length:var(--text-xs)] text-neutral-mid" :title="listError">{{ listError }}</p>
+    <EmptyState
+      v-if="listLoading && !listLoaded"
+      :icon="Loader2"
+      :title="t('common.loading')"
+      variant="page"
+      kind="loading"
+      icon-class="animate-spin text-neutral-dim"
+      test-id="canvas-list-loading"
+    />
+    <EmptyState
+      v-else-if="listError !== null && !listLoaded"
+      :icon="AlertCircle"
+      :title="t('panel.workflowViz.canvasListLoadFailed')"
+      :description="listError"
+      variant="page"
+      kind="error"
+      test-id="canvas-list-error"
+    >
       <Button variant="secondary" size="sm" data-testid="canvas-list-retry" @click="store.listCanvases">
         {{ t('panel.workflowViz.retry') }}
       </Button>
-    </div>
-    <div v-else-if="list.length === 0" class="flex flex-1 items-center justify-center text-[length:var(--text-sm)] text-neutral-dim" data-testid="canvas-list-empty">
-      {{ t('panel.workflowViz.canvasListEmpty') }}
-    </div>
-    <div v-else class="mt-[18px] flex flex-col border-t border-hairline" data-testid="canvas-list-rows">
-      <Button
+    </EmptyState>
+    <EmptyState
+      v-else-if="list.length === 0"
+      :icon="CircleDashed"
+      :title="t('panel.workflowViz.canvasListEmpty')"
+      variant="page"
+      test-id="canvas-list-empty"
+    />
+    <div v-else class="mt-[20px] flex flex-col border-t border-hairline" data-testid="canvas-list-rows">
+      <ListRow
         v-for="entry in list"
         :key="entry.canvasId"
-        variant="ghost"
-        class="ov-row min-h-14 w-full justify-start gap-[14px] rounded-none border-b border-hairline px-2 py-3 text-left font-normal normal-case hover:rounded-none"
         :data-testid="`canvas-list-row-${entry.canvasId}`"
-        @click="open(entry)"
+        :on-click="() => open(entry)"
       >
         <span class="flex min-w-0 flex-1 flex-col gap-1">
           <span class="min-w-0 truncate text-[length:var(--text-sm)] font-semibold text-neutral-fg">{{ entry.name !== '' ? entry.name : entry.canvasId }}</span>
           <span v-if="entry.statement" class="block truncate text-[length:var(--text-xs)] text-neutral-mid" :title="entry.statement">{{ entry.statement }}</span>
         </span>
         <span class="flex flex-none items-center gap-[10px] font-mono text-[length:var(--text-xs)] text-neutral-mid">
-          <span v-if="entry.openMustFix > 0" class="rounded border border-hairline px-2 py-px font-semibold" data-testid="canvas-list-row-mustfix">
-            {{ t('panel.workflowViz.canvasMustFixTag', { n: entry.openMustFix }) }}
-          </span>
-          <span class="rounded px-2 py-px font-semibold" :class="phaseTagClass(entry)" data-testid="canvas-list-row-phase">{{ phaseLabel(entry) }}</span>
+          <StatusPill
+            v-if="entry.openMustFix > 0"
+            variant="tag"
+            tone="neutral"
+            :label="t('panel.workflowViz.canvasMustFixTag', { n: entry.openMustFix })"
+            test-id="canvas-list-row-mustfix"
+          />
+          <StatusPill
+            variant="badge"
+            :tone="phaseTagTone(entry)"
+            :label="phaseLabel(entry)"
+            test-id="canvas-list-row-phase"
+          />
         </span>
-      </Button>
+      </ListRow>
     </div>
-  </div>
+  </ListPageScaffold>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Button } from '@/components/ui/button'
+import { AlertCircle, CircleDashed, Loader2 } from '@lucide/vue'
+import { EmptyState, StatusPill } from '@taiji/ui'
+import ListPageScaffold from '@/components/panel/shared/ListPageScaffold.vue'
+import ListRow from '@/components/panel/shared/ListRow.vue'
+import { canvasPhaseTone } from '@/lib/status-tone'
 import { openCanvasTab } from '../workflow-viz-overlay'
 import { useCanvasSync } from '@/composables/use-canvas-sync'
-import { canvasPhaseOfEntry, type CanvasPhase } from '@/components/canvas/canvas-display'
+import { canvasPhaseOfEntry } from '@/components/canvas/canvas-display'
 import type { CanvasListEntry } from '@zhushanwen/extension-protocol'
 
 const props = defineProps<{
@@ -89,12 +115,9 @@ function phaseLabel(entry: CanvasListEntry): string {
   return t('panel.canvas.phaseGrowing')
 }
 
-/** 阶段标签色（对齐 demo CANVAS_TONE：reviewing 警示 / converged 成功 / 其余中性）。 */
-function phaseTagClass(entry: CanvasListEntry): string {
-  const phase: CanvasPhase = canvasPhaseOfEntry(entry)
-  if (phase === 'reviewing') return 'text-warn'
-  if (phase === 'converged') return 'text-success'
-  return 'text-neutral-mid'
+/** 阶段徽标 tone（StatusBadge 档；映射单源 lib/status-tone——与画布详情头同源）。 */
+function phaseTagTone(entry: CanvasListEntry) {
+  return canvasPhaseTone(canvasPhaseOfEntry(entry))
 }
 
 /** 行点击打开（P-04-1）：透传画布名作 tab 标题（spec §4.1 tab 标题 = 画布名；

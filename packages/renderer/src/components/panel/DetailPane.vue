@@ -17,35 +17,35 @@
   <div class="flex h-full min-h-0 flex-col" data-testid="detail-pane-content">
     <!-- 预览头：状态徽标/仓库外图标 + 路径 + 增删统计 + 仓库外 chip + 原文/差异分段 + 复制路径 + 引用。
          直接贴在二级 tab 条下：min-height 42px + 底 hairline，无外层 card。 -->
-    <div
-      v-if="state.path"
-      data-testid="detail-head"
-      class="flex min-h-[42px] shrink-0 items-center gap-2 border-b border-hairline pl-3 pr-2"
-    >
-      <span
-        v-if="outsideRepo"
-        data-testid="detail-outside-icon"
-        class="flex size-4 shrink-0 items-center justify-center text-neutral-dim"
-      >
-        <BookOpen v-if="state.kind === 'markdown'" class="size-3.5" stroke-width="1.75" />
-        <FileText v-else class="size-3.5" stroke-width="1.75" />
-      </span>
-      <span
-        v-else-if="gitFile"
-        data-testid="detail-git-status"
-        class="shrink-0 rounded-sm bg-bg-input px-1.5 py-0.5 font-mono text-[length:var(--text-3xs)]"
-        :class="gitStatusClass"
-        :title="t('panel.detail.gitStatusTitle')"
-      >{{ gitStatusLetterText }}</span>
+    <!-- 预览头（方案 C G7：PaneHead 原语承载，44px = --panel-head-h / px --panel-pad / 底 hairline；
+         旧 42px pl-3 pr-2 自建头退役）。不重复文件名以外信息——文件名唯一展示在二级 tab。 -->
+    <PaneHead v-if="state.path" test-id="detail-head">
+      <template #leading>
+        <span
+          v-if="outsideRepo"
+          data-testid="detail-outside-icon"
+          class="flex size-4 shrink-0 items-center justify-center text-neutral-dim"
+        >
+          <BookOpen v-if="state.kind === 'markdown'" class="size-3.5" stroke-width="1.75" />
+          <FileText v-else class="size-3.5" stroke-width="1.75" />
+        </span>
+        <span
+          v-else-if="gitFile"
+          data-testid="detail-git-status"
+          class="shrink-0 rounded-sm bg-bg-input px-1.5 py-0.5 font-mono text-[length:var(--text-2xs)]"
+          :class="gitStatusClass"
+          :title="t('panel.detail.gitStatusTitle')"
+        >{{ gitStatusLetterText }}</span>
+      </template>
       <span
         data-testid="detail-path"
-        class="min-w-0 flex-1 truncate font-mono text-[length:var(--text-xs)] text-neutral-fg"
+        class="min-w-0 truncate font-mono text-[length:var(--text-xs)] text-neutral-fg"
         :title="absolutePath"
       >{{ displayPath }}</span>
       <span
         v-if="diffstat"
         data-testid="detail-diffstat"
-        class="flex shrink-0 items-center gap-1.5 font-mono text-[length:var(--text-3xs)]"
+        class="flex shrink-0 items-center gap-1.5 font-mono text-[length:var(--text-2xs)]"
       >
         <span class="text-success">+{{ diffstat.add }}</span>
         <span class="text-danger">−{{ diffstat.del }}</span>
@@ -53,91 +53,92 @@
       <span
         v-if="outsideRepo"
         data-testid="detail-outside-chip"
-        class="shrink-0 rounded-sm bg-surface-hover px-1.5 py-0.5 text-[length:var(--text-3xs)] text-neutral-mid"
+        class="shrink-0 rounded-sm bg-surface-hover px-1.5 py-0.5 text-[length:var(--text-2xs)] text-neutral-mid"
       >{{ t('panel.detail.outsideRepo') }}</span>
-      <!-- view toggle：仅仓库内非 Markdown 且有 git 改动时可切换 diff/preview -->
-      <div v-if="showViewToggle" class="flex shrink-0 gap-0.5" data-testid="detail-view-toggle">
+      <template #actions>
+        <!-- view toggle：仅仓库内非 Markdown 且有 git 改动时可切换 diff/preview -->
+        <div v-if="showViewToggle" class="flex shrink-0 gap-0.5" data-testid="detail-view-toggle">
+          <Button
+            variant="ghost"
+            class="h-6 rounded-sm px-2.5 text-[length:var(--text-2xs)]"
+            :class="state.viewMode === 'preview' ? 'bg-surface-hover text-neutral-fg' : 'text-neutral-mid'"
+            :title="t('panel.detail.showPreview')"
+            @click="onToggleView('preview')"
+          >{{ t('panel.detail.original') }}</Button>
+          <Button
+            variant="ghost"
+            class="h-6 rounded-sm px-2.5 text-[length:var(--text-2xs)]"
+            :class="state.viewMode === 'diff' ? 'bg-surface-hover text-neutral-fg' : 'text-neutral-mid'"
+            :title="t('panel.detail.showDiff')"
+            @click="onToggleView('diff')"
+          >{{ t('panel.detail.tabDiff') }}</Button>
+        </div>
         <Button
           variant="ghost"
-          class="h-6 rounded-sm px-2.5 text-[length:var(--text-2xs)]"
-          :class="state.viewMode === 'preview' ? 'bg-surface-hover text-neutral-fg' : 'text-neutral-mid'"
-          :title="t('panel.detail.showPreview')"
-          @click="onToggleView('preview')"
-        >{{ t('panel.detail.original') }}</Button>
+          data-testid="detail-copy-path"
+          class="h-[var(--ctl-h-sm)] w-[var(--ctl-h-sm)] shrink-0 rounded-[var(--radius-sm)] p-0"
+          :title="t('panel.detail.copyFilePath')"
+          :disabled="!absolutePath"
+          @click="copy(absolutePath, 'path')"
+        >
+          <Check v-if="copied === 'path'" class="size-3.5 text-accent" />
+          <Copy v-else class="size-3.5 text-neutral-dim" />
+        </Button>
+        <!-- FR-3: 加入文件引用到 composer（无行范围，target=current） -->
         <Button
           variant="ghost"
-          class="h-6 rounded-sm px-2.5 text-[length:var(--text-2xs)]"
-          :class="state.viewMode === 'diff' ? 'bg-surface-hover text-neutral-fg' : 'text-neutral-mid'"
-          :title="t('panel.detail.showDiff')"
-          @click="onToggleView('diff')"
-        >{{ t('panel.detail.tabDiff') }}</Button>
-      </div>
-      <Button
-        variant="ghost"
-        data-testid="detail-copy-path"
-        class="h-[var(--ctl-h-sm)] w-[var(--ctl-h-sm)] shrink-0 rounded-[var(--radius-sm)] p-0"
-        :title="t('panel.detail.copyFilePath')"
-        :disabled="!absolutePath"
-        @click="copy(absolutePath, 'path')"
-      >
-        <Check v-if="copied === 'path'" class="size-3.5 text-accent" />
-        <Copy v-else class="size-3.5 text-neutral-dim" />
-      </Button>
-      <!-- FR-3: 加入文件引用到 composer（无行范围，target=current） -->
-      <Button
-        variant="ghost"
-        data-testid="detail-inject-file"
-        class="h-[var(--ctl-h-sm)] w-[var(--ctl-h-sm)] shrink-0 rounded-[var(--radius-sm)] p-0"
-        :title="t('panel.detail.injectFileRef')"
-        :disabled="!state.path"
-        @click="injectFileRef()"
-      >
-        <Quote class="size-3.5 text-neutral-dim" />
-      </Button>
-    </div>
+          data-testid="detail-inject-file"
+          class="h-[var(--ctl-h-sm)] w-[var(--ctl-h-sm)] shrink-0 rounded-[var(--radius-sm)] p-0"
+          :title="t('panel.detail.injectFileRef')"
+          :disabled="!state.path"
+          @click="injectFileRef()"
+        >
+          <Quote class="size-3.5 text-neutral-dim" />
+        </Button>
+      </template>
+    </PaneHead>
 
-    <!-- 加载态（AC-6.6：异步返回前非空白）；本条起是 loading/error/idle/binary/内容区互斥 v-if 链 -->
-    <div
+    <!-- 四态（StateBlock page 档，方案 C G8）；本条起是 loading/error/idle/binary/内容区互斥 v-if 链 -->
+    <EmptyState
       v-if="state.status === 'loading'"
-      class="flex flex-1 flex-col items-center justify-center gap-2 p-4"
-      data-testid="detail-loading"
-    >
-      <Loader2 class="size-4 animate-spin text-neutral-dim opacity-60" />
-      <p class="text-[length:var(--text-2xs)] text-neutral-dim opacity-60">{{ t('panel.detail.loading') }}</p>
-    </div>
+      :icon="Loader2"
+      :title="t('panel.detail.loading')"
+      variant="page"
+      kind="loading"
+      icon-class="animate-spin text-neutral-dim"
+      test-id="detail-loading"
+    />
 
     <!-- 错误态（AC-6.4/T6.4：权限/不存在 → 错误态） -->
-    <div
+    <EmptyState
       v-else-if="state.status === 'error'"
-      class="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center"
-      data-testid="detail-error"
-    >
-      <AlertCircle class="size-5 text-danger opacity-60" />
-      <p class="text-[length:var(--text-2xs)] text-neutral-mid">{{ t('panel.detail.cannotPreview') }}</p>
-      <p class="font-mono text-[length:var(--text-3xs)] text-neutral-dim opacity-70">{{ state.error }}</p>
-    </div>
+      :icon="AlertCircle"
+      :title="t('panel.detail.cannotPreview')"
+      :description="state.error"
+      variant="page"
+      kind="error"
+      test-id="detail-error"
+    />
 
     <!-- 空态（全关 / 未打开文件） -->
-    <div
+    <EmptyState
       v-else-if="state.status === 'idle' || !state.path"
-      class="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center"
-      data-testid="detail-empty"
-    >
-      <FileText class="size-6 text-neutral-dim opacity-40" stroke-width="1.6" />
-      <p class="text-[length:var(--text-xs)] text-neutral-mid">{{ t('panel.detail.emptyTitle') }}</p>
-      <p class="text-[length:var(--text-2xs)] text-neutral-dim">{{ t('panel.detail.emptyHint') }}</p>
-    </div>
+      :icon="FileText"
+      :title="t('panel.detail.emptyTitle')"
+      :description="t('panel.detail.emptyHint')"
+      variant="page"
+      test-id="detail-empty"
+    />
 
     <!-- 二进制文件占位（AC-6.5/T6.6：binary=true） -->
-    <div
+    <EmptyState
       v-else-if="state.binary"
-      class="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center"
-      data-testid="detail-binary"
-    >
-      <ImageIcon class="size-6 text-neutral-dim opacity-50" />
-      <p class="text-[length:var(--text-2xs)] text-neutral-mid">{{ t('panel.detail.binaryFile') }}</p>
-      <p class="font-mono text-[length:var(--text-3xs)] text-neutral-dim opacity-60">{{ t('panel.detail.cannotShowDiff') }}</p>
-    </div>
+      :icon="ImageIcon"
+      :title="t('panel.detail.binaryFile')"
+      :description="t('panel.detail.cannotShowDiff')"
+      variant="page"
+      test-id="detail-binary"
+    />
 
     <!-- 内容区：按 viewMode + kind 分发渲染（禁 v-html，<pre> + 文本插值，XSS 安全；
          markdown/code/diff 经各自渲染器的受控 v-html 点处理，论证 XSS 安全）。
@@ -255,6 +256,7 @@ import { computed, nextTick, onMounted, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { FileText, BookOpen, Loader2, AlertCircle, Image as ImageIcon, Copy, Check, Quote } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import { EmptyState, PaneHead } from '@taiji/ui'
 import type { DetailTabState, DetailViewMode } from '@/composables/features/file-tree/useDetailPane'
 import { useDetailImageSrc } from '@/composables/panel/use-detail-image-src'
 import { remoteHandlingActive } from '@/lib/remote-mode-handling'

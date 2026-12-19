@@ -14,30 +14,17 @@
 -->
 <template>
   <div class="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="run-detail">
-    <!-- 二级段切换器（分段范式；role tablist/tab + aria-selected，design F3 a11y） -->
-    <div class="flex shrink-0 items-center gap-2.5 border-b border-hairline px-3.5 py-2">
-      <div
-        class="inline-flex gap-0.5 rounded-md bg-bg-input p-[2px]"
-        role="tablist"
-        :aria-label="t('panel.workflowViz.detailAriaLabel')"
-      >
-        <Button
-          v-for="page of DETAIL_TABS"
-          :key="page"
-          variant="ghost"
-          size="sm"
-          class="h-7 rounded-sm px-2.5 text-[length:var(--text-sm)]"
-          :class="activeTab === page
-            ? 'bg-surface-hover text-neutral-fg hover:bg-surface-hover'
-            : 'text-neutral-dim hover:bg-transparent hover:text-neutral-fg'"
-          role="tab"
-          :aria-selected="activeTab === page ? 'true' : 'false'"
-          :data-testid="`run-detail-tab-${page}`"
-          @click="emit('setTab', page)"
-        >
-          {{ tabLabel(page) }}
-        </Button>
-      </div>
+    <!-- 二级段切换器（方案 C：SegmentedControl compact 档统一载体；role tablist/tab +
+         aria-selected + roving tabindex + 方向键循环由原语内建，design F3 a11y） -->
+    <div class="flex shrink-0 items-center gap-2.5 border-b border-hairline px-[var(--panel-pad)] py-2">
+      <SegmentedControl
+        :model-value="activeTab"
+        :options="detailOptions"
+        :label="t('panel.workflowViz.detailAriaLabel')"
+        size="compact"
+        :option-attrs="detailOptionAttrs"
+        @update:model-value="(v) => emit('setTab', v as RunDetailTab)"
+      />
       <span class="ml-auto hidden shrink-0 text-[length:var(--text-xs)] text-neutral-dim md:inline">
         {{ t('panel.workflowViz.detailHint') }}
       </span>
@@ -75,7 +62,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Button } from '@/components/ui/button'
+import { SegmentedControl } from '@taiji/ui'
 import RunTraceTable from '../../panel/RunTraceTable.vue'
 import RunEventStream from '../../panel/RunEventStream.vue'
 import WorkflowVizGantt from '../../gantt/WorkflowVizGantt.vue'
@@ -86,6 +73,14 @@ import type { WorkflowAgentCall, WorkflowRunRecord } from '@taiji/shared'
 /** 明细段词表（trace 主干在前，沿用旧三子页序；字面 = core workspace detailTab 联合与 testid 后缀）。 */
 const DETAIL_TABS = ['trace', 'events', 'timeline'] as const
 export type RunDetailTab = (typeof DETAIL_TABS)[number]
+
+/** SegmentedControl compact 档选项（段标签带计数，随 run 数据重算） */
+const detailOptions = computed(() => DETAIL_TABS.map((page) => ({ value: page, label: tabLabel(page) })))
+
+/** 登记锚点透传（run-detail-tab-<page>）。 */
+function detailOptionAttrs(option: { value: string }): Record<string, string | undefined> {
+  return { 'data-testid': `run-detail-tab-${option.value}` }
+}
 
 const props = defineProps<{
   /** 归属 session（事件流拉取键）。 */

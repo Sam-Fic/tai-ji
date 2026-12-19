@@ -16,12 +16,12 @@
       data-testid="wfvz-canvas-token-header"
     >
       <Coins class="size-3 shrink-0 text-neutral-dim" aria-hidden="true" />
-      <span class="text-[length:var(--text-3xs)] text-neutral-mid">{{ t('panel.workflowViz.tokensTotal') }}</span>
+      <span class="text-[length:var(--text-2xs)] text-neutral-mid">{{ t('panel.workflowViz.tokensTotal') }}</span>
       <span
-        class="font-mono text-[length:var(--text-3xs)] tabular-nums text-neutral-fg"
+        class="font-mono text-[length:var(--text-2xs)] tabular-nums text-neutral-fg"
         data-testid="wfvz-canvas-tokens-total"
       >{{ canvas.totalTokens }}</span>
-      <span class="ml-auto shrink-0 font-mono text-[length:var(--text-3xs)] tabular-nums text-neutral-dim" data-testid="wfvz-canvas-instance-count">
+      <span class="ml-auto shrink-0 font-mono text-[length:var(--text-2xs)] tabular-nums text-neutral-dim" data-testid="wfvz-canvas-instance-count">
         {{ t('panel.workflowViz.instanceCount', { n: canvas.instanceCount }) }}
       </span>
     </div>
@@ -68,16 +68,16 @@
             <!-- 末轮收敛标注（画布边界裁决：最后一轮不画回边，泳道标签注明收敛退出） -->
             <span
               v-if="edgeDerivation.convergedCycleIndex === cycle.index"
-              class="shrink-0 text-[length:var(--text-3xs)] text-neutral-faint"
+              class="shrink-0 text-[length:var(--text-2xs)] text-neutral-faint"
               data-testid="wfvz-cycle-converged"
             >{{ convergedExitLabel }}</span>
             <span
               v-if="cycle.index < canvas.cycles.length"
-              class="text-[length:var(--text-3xs)] text-neutral-faint"
+              class="text-[length:var(--text-2xs)] text-neutral-faint"
               data-testid="wfvz-cycle-flow-arrow"
             >↺</span>
             <span
-              class="ml-auto shrink-0 font-mono text-[length:var(--text-3xs)] tabular-nums text-neutral-dim"
+              class="ml-auto shrink-0 font-mono text-[length:var(--text-2xs)] tabular-nums text-neutral-dim"
               data-testid="wfvz-cycle-tokens"
             >{{ t('panel.workflowViz.tokensUnit', { n: cycle.tokens }) }}</span>
           </div>
@@ -98,7 +98,7 @@
                   data-testid="wfvz-column-phase"
                 >{{ col.phase }}</span>
                 <span
-                  class="shrink-0 font-mono text-[length:var(--text-3xs)] tabular-nums text-neutral-dim"
+                  class="shrink-0 font-mono text-[length:var(--text-2xs)] tabular-nums text-neutral-dim"
                   data-testid="wfvz-column-tokens"
                 >{{ col.tokens > 0 ? col.tokens : '' }}</span>
               </div>
@@ -137,10 +137,10 @@
                 >
                   <Layers class="size-3 shrink-0 text-accent" aria-hidden="true" />
                   <span
-                    class="font-mono text-[length:var(--text-3xs)] tabular-nums text-accent"
+                    class="font-mono text-[length:var(--text-2xs)] tabular-nums text-accent"
                     data-testid="wfvz-fanout-concurrency"
                   >{{ t('panel.workflowViz.fanoutConcurrency', { n: group.concurrency }) }}</span>
-                  <span class="ml-auto shrink-0 font-mono text-[length:var(--text-3xs)] tabular-nums text-accent">
+                  <span class="ml-auto shrink-0 font-mono text-[length:var(--text-2xs)] tabular-nums text-accent">
                     {{ group.totalTokens }}
                   </span>
                 </div>
@@ -162,21 +162,21 @@
                   </span>
                   <span
                     v-if="instanceTokens(item) > 0"
-                    class="shrink-0 font-mono text-[length:var(--text-3xs)] tabular-nums text-neutral-dim"
+                    class="shrink-0 font-mono text-[length:var(--text-2xs)] tabular-nums text-neutral-dim"
                     data-testid="wfvz-instance-tokens"
                   >{{ instanceTokens(item) }}</span>
                 </Button>
                 <!-- 待触发（零实例静态点：可读名 + ↻ 标注，中性虚线卡） -->
                 <span
                   v-if="card.pending"
-                  class="text-[length:var(--text-3xs)] text-neutral-faint"
+                  class="text-[length:var(--text-2xs)] text-neutral-faint"
                   data-testid="wfvz-card-pending-label"
                 >{{ t('panel.workflowViz.callPointUntriggered') }}</span>
               </div>
               <!-- 纯运行态退化列零卡兜底（骨架不可用且无实例） -->
               <span
                 v-if="col.cards.length === 0"
-                class="text-[length:var(--text-3xs)] text-neutral-faint"
+                class="text-[length:var(--text-2xs)] text-neutral-faint"
                 data-testid="wfvz-column-empty"
               >—</span>
             </div>
@@ -205,7 +205,7 @@
             >
               <span class="size-1.5 shrink-0 rounded-full" :class="dotClass(item.call.status)" aria-hidden="true" />
               <span class="min-w-0 truncate font-mono text-[length:var(--text-2xs)] text-neutral-fg">{{ item.call.agent }}</span>
-              <span class="ml-auto shrink-0 font-mono text-[length:var(--text-3xs)] text-neutral-faint">
+              <span class="ml-auto shrink-0 font-mono text-[length:var(--text-2xs)] text-neutral-faint">
                 {{ t('panel.workflowViz.unattributedReason') }}
               </span>
             </div>

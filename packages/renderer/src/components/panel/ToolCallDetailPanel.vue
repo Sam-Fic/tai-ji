@@ -30,46 +30,34 @@
 -->
 <template>
   <div v-if="tool" class="flex h-full min-h-0 flex-col" data-testid="tool-call-detail">
-    <!-- 头行：步进 + 序号 + 复制 -->
-    <div class="flex flex-shrink-0 items-center gap-1.5 border-b border-hairline px-3.5 pb-1.5 pt-2">
-      <Button
-        variant="ghost"
-        size="sm"
-        class="h-5 w-5 p-0 text-neutral-dim hover:text-neutral-fg disabled:opacity-40"
-        :disabled="!canStep(-1)"
-        :title="t('panel.message.aggDetailPrev')"
-        data-testid="tool-call-detail-prev"
-        @click="step(-1)"
-      >
-        <ChevronLeft class="size-3" />
-      </Button>
-      <Button
-        variant="ghost"
-        size="sm"
-        class="h-5 w-5 p-0 text-neutral-dim hover:text-neutral-fg disabled:opacity-40"
-        :disabled="!canStep(1)"
-        :title="t('panel.message.aggDetailNext')"
-        data-testid="tool-call-detail-next"
-        @click="step(1)"
-      >
-        <ChevronRight class="size-3" />
-      </Button>
-      <span
-        class="ml-1.5 shrink-0 font-mono text-[length:var(--text-2xs)] tabular-nums text-neutral-dim"
-        data-testid="tool-call-detail-count"
-      >{{ index + 1 }} / {{ siblings.length }}</span>
-      <Button
-        variant="ghost"
-        size="sm"
-        class="ml-auto h-5 gap-1 px-1.5 text-[length:var(--text-2xs)] text-neutral-dim hover:text-neutral-fg"
-        data-testid="tool-call-detail-copy"
-        @click="copy(copyText, 'tool-call')"
-      >
-        <Check v-if="copied === 'tool-call'" class="size-3 text-success" />
-        <Copy v-else class="size-3" />
-        {{ t(copied === 'tool-call' ? 'panel.trace.inspectorCopied' : 'panel.trace.inspectorCopy') }}
-      </Button>
-    </div>
+    <!-- 头行（方案 C G7：InspectorHead 原语承载，44px = --panel-head-h / px --panel-pad；
+         旧 px-3.5 pt-2 pb-1.5 ~30px 自建头退役）：‹ › 步进 + 序号（position 槽）+ 复制（actions 槽） -->
+    <InspectorHead
+      :position="`${index + 1} / ${siblings.length}`"
+      position-test-id="tool-call-detail-count"
+      :can-prev="canStep(-1)"
+      :can-next="canStep(1)"
+      :prev-label="t('panel.message.aggDetailPrev')"
+      :next-label="t('panel.message.aggDetailNext')"
+      prev-test-id="tool-call-detail-prev"
+      next-test-id="tool-call-detail-next"
+      @prev="step(-1)"
+      @next="step(1)"
+    >
+      <template #actions>
+        <Button
+          variant="ghost"
+          size="sm"
+          class="h-7 gap-1 px-1.5 text-[length:var(--text-2xs)] text-neutral-dim hover:text-neutral-fg"
+          data-testid="tool-call-detail-copy"
+          @click="copy(copyText, 'tool-call')"
+        >
+          <Check v-if="copied === 'tool-call'" class="size-3 text-success" />
+          <Copy v-else class="size-3" />
+          {{ t(copied === 'tool-call' ? 'panel.trace.inspectorCopied' : 'panel.trace.inspectorCopy') }}
+        </Button>
+      </template>
+    </InspectorHead>
 
     <!-- 正文：整面板滚动 -->
     <div class="min-h-0 flex-1 select-text overflow-y-auto px-3.5 pb-5 pt-3" data-testid="tool-call-detail-body-scroll">
@@ -172,7 +160,7 @@
               variant="ghost"
               size="sm"
               role="tab"
-              class="h-4 rounded-[var(--radius-xs)] px-1.5 text-[length:var(--text-3xs)] [font-weight:var(--fw-text)]"
+              class="h-4 rounded-[var(--radius-xs)] px-1.5 text-[length:var(--text-2xs)] [font-weight:var(--fw-text)]"
               :class="mdMode === mode ? 'bg-bg-elevated text-neutral-fg' : 'text-neutral-mid hover:text-neutral-fg'"
               :aria-selected="mdMode === mode"
               :data-testid="`tool-call-detail-md-${mode}`"
@@ -202,7 +190,7 @@
           <!-- read 截断脚注保留在块尾（「还有更多行」信号不丢；富渲染通道由 ToolDetailRenderer 内部收尾行承担） -->
           <div
             v-if="body.footer"
-            class="border-t border-hairline px-2.5 py-1.5 font-mono text-[length:var(--text-3xs)] text-neutral-dim"
+            class="border-t border-hairline px-2.5 py-1.5 font-mono text-[length:var(--text-2xs)] text-neutral-dim"
             data-testid="tool-call-detail-footer"
           >{{ body.footer }}</div>
         </div>
@@ -234,7 +222,7 @@
 <script setup lang="ts">
 import { computed, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Check, ChevronLeft, ChevronRight, Copy, FileText, Globe, SquareFunction, TriangleAlert } from '@lucide/vue'
+import { Check, ChevronRight, Copy, FileText, Globe, SquareFunction, TriangleAlert } from '@lucide/vue'
 import type { Component } from 'vue'
 import type { GuiComponent } from '@zhushanwen/extension-protocol'
 import { extractGui } from '@zhushanwen/extension-protocol'
@@ -243,6 +231,7 @@ import { setToolCallView, useToolCallSelection } from '@taiji/core/domain/drawer
 import {
   BLOCK_ICON_LUCIDE,
   ChatViewDepsKey,
+  InspectorHead,
   MarkdownRenderer,
   formatDuration,
   getBlockIcon,

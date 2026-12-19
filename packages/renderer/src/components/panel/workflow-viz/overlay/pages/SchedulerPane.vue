@@ -17,10 +17,11 @@
   overlay 容器，其它 11 个 ViewHost 挂载位不受影响。页面 chrome 标题 15/13px token。
 -->
 <template>
-  <div class="ov-scheduler flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-7 pt-5" data-testid="scheduler-pane">
-    <span class="text-[length:var(--text-md)] font-semibold text-neutral-fg" data-testid="scheduler-pane-title">{{ t('panel.workflowViz.schedulerListTitle') }}</span>
-    <span class="mt-1 block text-[length:var(--text-sm)] text-neutral-mid">{{ t('panel.workflowViz.schedulerListDesc') }}</span>
-    <div class="ov-scheduler-body mt-[18px] flex min-h-0 flex-1 flex-col">
+  <!-- 方案 C G7/F13：外框走 ListPageScaffold 标题壳（px --panel-pad / 4px 栅格字面 padding，
+       mt-[18px] 魔数退役）；插件树内部字号（ViewHost/ListTree/Actionbar）登记例外
+       （spec §4.5：统一须动 @taiji/ui 插件渲染原语层，出范围），scoped :deep 补丁维持现状。 -->
+  <ListPageScaffold :title="t('panel.workflowViz.schedulerListTitle')" :desc="t('panel.workflowViz.schedulerListDesc')" test-id="scheduler-pane" title-test-id="scheduler-pane-title">
+    <div class="ov-scheduler-body mt-[20px] flex min-h-0 flex-1 flex-col">
       <!-- empty="placeholder"（design G9：树未到 = 占位提示而非 hidden 零 DOM——
            列表视图需要可感知的空态） -->
       <!-- 会话切换不需重挂：ViewHost provide 响应式会话源（computed 读 scope.sessionId），
@@ -33,13 +34,14 @@
         empty="placeholder"
       />
     </div>
-  </div>
+  </ListPageScaffold>
 </template>
 
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ViewHost } from '@taiji/ui/extension-host'
+import ListPageScaffold from '@/components/panel/shared/ListPageScaffold.vue'
 import { SCHEDULER_MODAL_VIEW_ID } from '@zhushanwen/extension-protocol'
 
 const props = defineProps<{

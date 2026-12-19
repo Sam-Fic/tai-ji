@@ -57,6 +57,15 @@ export { Switch } from '../../../../ui/src/primitives/switch'
 export { Tooltip, TooltipContent, TooltipTrigger } from '../../../../ui/src/primitives/tooltip'
 export { Button, buttonVariants, type ButtonVariants } from '../../../../ui/src/primitives/button'
 
+// ── primitives（overlay-drawer 方案 C 新增消费面：段控 / 状态体 / 头行 / 布局原语）──
+export { SegmentedControl, type SegmentedOption } from '../../../../ui/src/primitives/segmented-control'
+export { EmptyState } from '../../../../ui/src/primitives/empty-state'
+export { StatusDot, type StatusDotStatus } from '../../../../ui/src/primitives/status-dot'
+export { StatusPill, type StatusPillTone } from '../../../../ui/src/primitives/status-pill'
+export { PaneHead } from '../../../../ui/src/primitives/pane-head'
+export { InspectorHead } from '../../../../ui/src/primitives/inspector-head'
+export { DetailSurface } from '../../../../ui/src/primitives/detail-surface'
+
 // ── features/chat（chat 域展示组件 + deps token + 纯工具）──
 export { default as Turn } from '../../../../ui/src/features/chat/Turn.vue'
 export { default as TurnRail } from '../../../../ui/src/features/chat/TurnRail.vue'

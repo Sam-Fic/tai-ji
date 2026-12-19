@@ -10,7 +10,7 @@
   <div class="min-w-0 flex-1 overflow-y-auto" data-testid="wf-viz-trace-table">
     <!-- 列头行 -->
     <div
-      class="grid items-center gap-x-2 px-2 py-[5px] sticky top-0 z-10 border-b border-hairline bg-bg text-[length:var(--text-3xs)] text-neutral-dim"
+      class="grid items-center gap-x-2 px-2 py-[4px] sticky top-0 z-10 border-b border-hairline bg-bg text-[length:var(--text-2xs)] text-neutral-dim"
       :style="traceGridStyle"
     >
       <span>#</span>
@@ -39,19 +39,19 @@
       <span class="text-right">{{ t('panel.workflowViz.traceColTokens') }}</span>
       <span>{{ t('panel.workflowViz.traceColResult') }}</span>
     </div>
-    <!-- 空态 -->
-    <div
+    <!-- 空态（StateBlock compact 档，方案 C G8） -->
+    <EmptyState
       v-if="calls.length === 0"
-      class="flex flex-col items-center gap-1 p-6 text-center"
-      data-testid="wf-viz-trace-empty"
-    >
-      <p class="text-[length:var(--text-xs)] text-neutral-dim">{{ t('panel.workflowViz.traceEmpty') }}</p>
-    </div>
+      :icon="Users"
+      :title="t('panel.workflowViz.traceEmpty')"
+      variant="compact"
+      test-id="wf-viz-trace-empty"
+    />
     <!-- 数据行 -->
     <div
       v-for="row of rows"
       :key="row.call.id"
-      class="grid select-none items-center gap-x-2 px-2 py-[5px] cursor-pointer border-b border-hairline text-[length:var(--text-2xs)] transition-colors hover:bg-surface-hover"
+      class="grid select-none items-center gap-x-2 px-2 py-[4px] cursor-pointer border-b border-hairline text-[length:var(--text-2xs)] transition-colors hover:bg-surface-hover"
       :style="traceGridStyle"
       :class="row.call.status === 'pending' ? 'opacity-40' : ''"
       :data-testid="`wf-viz-trace-row-${row.call.id}`"
@@ -85,6 +85,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { Users } from '@lucide/vue'
+import { EmptyState } from '@taiji/ui'
 import { deriveCallView } from '../gantt-segments'
 import type { WorkflowAgentCall, WorkflowRunStatus, WorkflowRunOutcome } from '@taiji/shared'
 import { formatTokens } from '@/lib/token-format'

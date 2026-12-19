@@ -20,47 +20,47 @@
   内部已按 isSubagentVirtualId 判定（agentcall 不生效，快照视图）。
 -->
 <template>
-  <div class="flex h-full min-h-0 flex-col" data-testid="drawer-subagent-tab">
-    <!-- 二级 tab 条（subagent-detail-tabs 2026-10-15 + drawer-restyle F8）：多 subagent 详情并行保留——
-         打开序排列，激活者高亮；× 关闭（激活者关闭时激活右邻/左邻，store 编排）。
-         drawer-restyle F8：接入统一二级 tab 载体 ItabStrip（条 44 / 项 30 / mono 12 / 圆角 6 /
-         关闭叉 20 与键盘激活同源）。
-         恒渲染（2026-10-17 用户裁决）：单 tab/空态不隐藏——tab 区域位置稳定，
-         开第一个 tab / 关最后一个 tab 不产生布局跳变。 -->
-    <ItabStrip
-      :items="subagentItabItems"
-      :active-key="activeTab"
-      :tablist-label="t('panel.sideDrawer.tabSubagent')"
-      strip-test-id="drawer-subagent-tab-strip"
-      item-test-id="drawer-subagent-tab-item"
-      close-test-id="drawer-subagent-tab-close"
-      :close-title="t('panel.sideDrawer.close')"
-      :item-attrs="subagentItemAttrs"
-      @select="onTabActivate"
-      @close="onTabClose"
-    >
-      <template #default="{ item, index }">
-        <!-- 名称：显示短名（tabLabel），悬停出完整 agent 引用 + 复制（HoverCopy 触发元素
-             即本 span，as-child 零额外 DOM）；行点击/键盘激活仍归外层 tab。 -->
-        <HoverCopy
-          :text="tabAgentRef(item.key) ?? tabLabel(item.key)"
-          :label="t('panel.sideDrawer.subagentAgentRef')"
-          :testid="`drawer-subagent-tab-name-${index}`"
-        >
-          <span class="max-w-36 truncate" :data-testid="`drawer-subagent-tab-label-${index}`">{{ tabLabel(item.key) }}</span>
-        </HoverCopy>
-      </template>
-    </ItabStrip>
+  <!-- 方案 C G9：壳层统一容器 ConversationPane（ItabStrip md 承接 tab 条；恒渲染裁决保留
+       ——strip-when-empty；composer 带由 ConversationPane 同源 band 壳承载）；数据源仍由
+       useSubagentDrawerTabs 注入，本组件零 per-session 态（ADR-0049）。 -->
+  <ConversationPane
+    root-test-id="drawer-subagent-tab"
+    composer-band-test-id="drawer-subagent-composer-band"
+    :tabs="subagentItabItems"
+    :active-tab="activeTab"
+    :tablist-label="t('panel.sideDrawer.tabSubagent')"
+    density="md"
+    strip-when-empty
+    strip-test-id="drawer-subagent-tab-strip"
+    item-test-id="drawer-subagent-tab-item"
+    close-test-id="drawer-subagent-tab-close"
+    :close-title="t('panel.sideDrawer.close')"
+    :item-attrs="subagentItemAttrs"
+    @select="onTabActivate"
+    @close="onTabClose"
+  >
+    <template #strip-item="{ item, index }">
+      <!-- 名称：显示短名（tabLabel），悬停出完整 agent 引用 + 复制（HoverCopy 触发元素
+           即本 span，as-child 零额外 DOM）；行点击/键盘激活仍归外层 tab。 -->
+      <HoverCopy
+        :text="tabAgentRef(item.key) ?? tabLabel(item.key)"
+        :label="t('panel.sideDrawer.subagentAgentRef')"
+        :testid="`drawer-subagent-tab-name-${index}`"
+      >
+        <span class="max-w-36 truncate" :data-testid="`drawer-subagent-tab-label-${index}`">{{ tabLabel(item.key) }}</span>
+      </HoverCopy>
+    </template>
 
-    <!-- 空态：无打开的 subagent tab（activeTab === null；demo .empty 文字形态）+ 最近关闭恢复（F19） -->
-    <div
+    <!-- 空态：无打开的 subagent tab（activeTab === null）+ 最近关闭恢复（F19）——
+         StateBlock page 档（方案 C G8：图标 24px 40% / 标题 13px / 说明 12px） -->
+    <EmptyState
       v-if="!activeTab"
-      class="flex h-full flex-col items-center justify-center gap-2 p-4 text-center"
-      data-testid="drawer-subagent-empty"
+      :icon="Bot"
+      :title="t('panel.sideDrawer.noSubagent')"
+      :description="t('panel.sideDrawer.subagentHint')"
+      variant="page"
+      test-id="drawer-subagent-empty"
     >
-      <Bot class="size-6 text-neutral-dim opacity-40" stroke-width="1.6" />
-      <p class="text-[length:var(--text-xs)] text-neutral-mid">{{ t('panel.sideDrawer.noSubagent') }}</p>
-      <p class="text-[length:var(--text-2xs)] text-neutral-dim">{{ t('panel.sideDrawer.subagentHint') }}</p>
       <Button
         v-if="lastClosedTab"
         variant="ghost"
@@ -70,14 +70,15 @@
       >
         {{ t('panel.sideDrawer.subagentReopen', { label: tabLabel(lastClosedTab) }) }}
       </Button>
-    </div>
+    </EmptyState>
+
 
     <template v-else>
       <!-- 运行中 coarse 提示（U4 D7）：非 pi 引擎 running 任务不支持实时流，如实提示不伪造流。
            pi 任务恒不出现（D5：undefined 缺省映射为 pi）。 -->
       <div
         v-if="coarseHintVisible"
-        class="flex shrink-0 items-center gap-1.5 border-b border-hairline bg-surface-2 px-3.5 py-1.5 text-[length:var(--text-3xs)] text-neutral-dim"
+        class="flex shrink-0 items-center gap-1.5 border-b border-hairline bg-surface-2 px-3.5 py-1.5 text-[length:var(--text-2xs)] text-neutral-dim"
         data-testid="subagent-coarse-hint"
       >
         <Clock class="size-3 shrink-0 opacity-70" />
@@ -89,7 +90,7 @@
            刷新/重开拉全量历史。 -->
       <div
         v-if="streamDegraded"
-        class="flex shrink-0 items-center gap-1.5 border-b border-hairline bg-warn-soft px-3.5 py-1.5 text-[length:var(--text-3xs)] text-warn"
+        class="flex shrink-0 items-center gap-1.5 border-b border-hairline bg-warn-soft px-3.5 py-1.5 text-[length:var(--text-2xs)] text-warn"
         role="status"
         data-testid="subagent-stream-degraded"
       >
@@ -97,24 +98,26 @@
         <span>{{ t('panel.sideDrawer.subagentStreamDegraded') }}</span>
       </div>
 
-      <!-- 错误态：历史加载失败（fail-fast，提供重试入口，不阻塞主对话流） -->
-      <div
-        v-if="loadError"
-        class="flex flex-col items-center justify-center gap-2 p-6 text-center"
-        data-testid="drawer-subagent-error"
-      >
-        <AlertCircle class="size-5 text-danger opacity-60" />
-        <p class="text-[length:var(--text-2xs)] text-neutral-mid">{{ t('panel.sideDrawer.subagentLoadFailed') }}</p>
-        <p class="max-w-full break-all text-[length:var(--text-3xs)] text-neutral-dim opacity-60">{{ loadError }}</p>
-        <!-- 非 pi record 加载失败时的 outcome 摘要兜底（A8：详情页永不白屏） -->
+      <!-- 错误态：历史加载失败（fail-fast，提供重试入口，不阻塞主对话流）——
+           StateBlock error 档（图标 danger 60% + 标题 fg + 说明 dim + ghost 重试）；
+           outcome 摘要为附属信息行保留在块外（A8：详情页永不白屏；替换清单留痕） -->
+      <div v-if="loadError" class="flex min-h-0 flex-1 flex-col" data-testid="drawer-subagent-error">
+        <EmptyState
+          :icon="AlertCircle"
+          :title="t('panel.sideDrawer.subagentLoadFailed')"
+          :description="loadError"
+          variant="page"
+          kind="error"
+        >
+          <Button variant="ghost" class="h-6 text-[length:var(--text-2xs)] text-accent" data-testid="drawer-subagent-retry" @click="reload">
+            {{ t('panel.sideDrawer.subagentRetry') }}
+          </Button>
+        </EmptyState>
         <p
           v-if="outcomeSummaryText"
-          class="max-w-full break-words text-[length:var(--text-2xs)] text-neutral-mid"
+          class="break-words px-[var(--panel-pad)] pb-2 text-center text-[length:var(--text-2xs)] text-neutral-mid"
           data-testid="subagent-outcome-summary"
         >{{ outcomeSummaryText }}</p>
-        <Button variant="ghost" class="h-6 text-[length:var(--text-2xs)] text-accent" data-testid="drawer-subagent-retry" @click="reload">
-          {{ t('panel.sideDrawer.subagentRetry') }}
-        </Button>
       </div>
 
       <!-- 对话流：复用 MessageStream（D3 硬约束，禁止重建任何 turn/block/thinking/markdown 渲染）。
@@ -134,32 +137,35 @@
            composer 带上方补一行紧凑诊断（数据源同源 useSubagentChannel，不新建通路）。 -->
       <div
         v-if="composerVisible && channelStopped"
-        class="flex shrink-0 flex-wrap items-center gap-x-1.5 px-3.5 pb-2 text-[length:var(--text-3xs)] text-neutral-mid"
+        class="flex shrink-0 flex-wrap items-center gap-x-1.5 px-3.5 pb-2 text-[length:var(--text-2xs)] text-neutral-mid"
         data-testid="drawer-subagent-stopped-diagnostics"
       >
         <span class="shrink-0 text-neutral-dim">{{ t('panel.sideDrawer.subagentStopped') }}</span>
         <SubagentChannelDiagnostics :session-id="activeTab" />
       </div>
-      <!-- composer 带（subagent-composer 2026-10-18）：与主面板同一 band 壳
-           （COMPOSER_BAND_CLASS 单源）+ 同一 Composer（subagent 通道形态：发送/中止经
-           session.subagentAction 分流；模型/来源徽标在 composer 内；不渲染指标/统计行，身份由二级 tab 短名/ title 承载）。无 :key——跨二级 tab
-           复用按 props.sessionId 切身份；回显事实源 = SubagentTee entry 帧（含 user entry）。 -->
-      <div v-if="composerVisible" :class="COMPOSER_BAND_CLASS" data-fs-scope="chat" data-testid="drawer-subagent-composer-band">
-        <Composer :session-id="activeTab" :show-btw="false" subagent />
-      </div>
-      <!-- 只读行：无 composer 分支（引擎不支持续聊 chatCapable≠true / agentcall 快照）不渲染
-           composer；已停止但 chatCapable 的实例保留 composer（诊断走上方已停诊断行），
-           发送时由 lane 拒绝并弹 err toast（该子代理已停止） -->
-      <SubagentChannelStats v-else :session-id="activeTab" />
     </template>
-  </div>
+
+    <!-- composer 带（subagent-composer 2026-10-18 → 方案 C G9）：ConversationPane 同源 band 壳
+         （COMPOSER_BAND_CLASS 单源）+ 同一 Composer（subagent 通道形态：发送/中止经
+         session.subagentAction 分流；模型/来源徽标在 composer 内；不渲染指标/统计行，身份由二级 tab 短名/ title 承载）。无 :key——跨二级 tab
+         复用按 props.sessionId 切身份；回显事实源 = SubagentTee entry 帧（含 user entry）。 -->
+    <template v-if="activeTab !== null && composerVisible" #composer>
+      <Composer :session-id="activeTab" :show-btw="false" subagent />
+    </template>
+    <!-- 只读行：无 composer 分支（引擎不支持续聊 chatCapable≠true / agentcall 快照）不渲染
+         composer；已停止但 chatCapable 的实例保留 composer（诊断走上方已停诊断行），
+         发送时由 lane 拒绝并弹 err toast（该子代理已停止） -->
+    <template v-else-if="activeTab !== null" #statusBand>
+      <SubagentChannelStats :session-id="activeTab" />
+    </template>
+  </ConversationPane>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AlertCircle, Bot, Clock, TriangleAlert } from '@lucide/vue'
-import { Button, HoverCopy } from '@taiji/ui'
+import { Button, EmptyState, HoverCopy } from '@taiji/ui'
 import { useSubagentSelection } from '@taiji/core/domain/drawer'
 import { usePanelStore } from '@/stores/panel'
 import { useChatStore } from '@/stores/chat'
@@ -173,10 +179,9 @@ import { useWorkflowStore } from '@/stores/workflow'
 import type { SubagentRecord } from '@taiji/shared'
 import MessageStream from './MessageStream.vue'
 import Composer from './Composer.vue'
-import ItabStrip from './shared/ItabStrip.vue'
+import ConversationPane from './shared/ConversationPane.vue'
 import SubagentChannelStats from './SubagentChannelStats.vue'
 import SubagentChannelDiagnostics from './SubagentChannelDiagnostics.vue'
-import { COMPOSER_BAND_CLASS } from './composer-band'
 import { isSubagentComposerEligible, isSubagentStopped } from '@/composables/panel/subagent-composer-lane'
 import { DEFAULT_ENGINE_ID } from '@/constants/engine-icons'
 // u6.1 chat facet 收尾：对话流数据编排（chat store ops 范围消费）下沉 composable，

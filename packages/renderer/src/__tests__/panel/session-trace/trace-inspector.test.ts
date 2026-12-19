@@ -287,7 +287,7 @@ describe('A44 drawer inspector 联动（trace 一级 tab：自动打开切 tab /
     // trace 是正式一级 tab：按钮存在且高亮（选中态样式 bg-surface-2）
     const traceTab = wrapper.find('[data-testid="drawer-tab-trace"]')
     expect(traceTab.exists()).toBe(true)
-    expect(traceTab.classes()).toContain('bg-surface-2')
+    expect(traceTab.classes()).toContain('bg-surface-hover')
 
     // 清选中（外部通道）→ trace tab 空态 fallback（drawer-widget-empty）；无返回钮
     expect(wrapper.find('[data-testid="trace-inspector-back"]').exists()).toBe(false)
