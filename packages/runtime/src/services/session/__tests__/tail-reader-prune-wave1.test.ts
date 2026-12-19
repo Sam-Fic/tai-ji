@@ -328,8 +328,8 @@ describe('[chat-log] block tracker / file index / binding 装配分支', () => {
   it('BlockTextTracker.accumulate：二次 delta 返回块内绝对偏移锚', () => {
     const tracker = new BlockTextTracker()
     tracker.reset('m-anchor')
-    expect(tracker.accumulate('text', 0, 'ab')).toEqual({ key: 'm-anchor', from: 0 })
-    expect(tracker.accumulate('text', 0, 'cd')).toEqual({ key: 'm-anchor', from: 2 })
+    expect(tracker.accumulate('text', 0, 'ab')).toEqual({ key: 'm-anchor', from: 0, bytes: 2 })
+    expect(tracker.accumulate('text', 0, 'cd')).toEqual({ key: 'm-anchor', from: 2, bytes: 4 })
   })
 
   it('TailReaderFileIndex.note：taiji.client-msg-id 映射入表并推进 revision', () => {
