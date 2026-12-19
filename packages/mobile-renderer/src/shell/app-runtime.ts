@@ -321,7 +321,6 @@ const useSessionInstance = createUseSession({
     clearExtensionHost: noop,
     evictChat: (sid) => chatStore.evictSessionWithVirtual(sid),
     evictVirtualKeys: noop,
-    clearAgentCallMapping: noop,
     disposeChat: (sid) => useChatInstance.disposeSession(sid),
     invalidateStatus: noop,
     browserDestroy: noop,

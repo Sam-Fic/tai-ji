@@ -142,7 +142,6 @@
     "packages/renderer/src/__tests__/effects/use-virtua-follow.test.ts",
     "packages/renderer/src/__tests__/respawn-pending.test.ts",
     "packages/renderer/src/__tests__/session-exited.test.ts",
-    "packages/renderer/src/__tests__/stores/chat-lru-agentcall.test.ts",
     "packages/renderer/src/__tests__/stores/chat-send-occupancy-bundle.test.ts",
     "packages/renderer/src/__tests__/stores/chat-shell-bundle.test.ts",
     "packages/renderer/src/__tests__/stores/chat-store-bundle.test.ts",

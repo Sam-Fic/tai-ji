@@ -855,7 +855,7 @@ const sessionImpl = {
     return { subagents: sessionId === 's3' ? fixtureSubagents.map((s) => ({ ...s })) : [], found: true }
   },
 
-  /** Mock subagent 对话流历史（返回空数组，agent call 对话流由 getAgentCallHistory 覆盖） */
+  /** Mock subagent 对话流历史（返回空数组） */
   async getSubagentHistory(_sessionId: string, _subagentId: string): Promise<Message[]> {
     await sleep(TIMING.ack)
     return []
@@ -915,21 +915,6 @@ const sessionImpl = {
       return { sessionId, runId, code: fixtureDagErrors[runId].code, message: fixtureDagErrors[runId].message }
     }
     return { sessionId, runId, code: 'record_not_found', message: 'mock 无 record 文件基建' }
-  },
-
-  /** Mock agent call 对话流历史（返回空数组，drawer SubagentTab agentcall 分支加载不 throw 即可） */
-  async getAgentCallHistory(_sessionId: string, _agentCallSessionId: string): Promise<Message[]> {
-    await sleep(TIMING.ack)
-    return []
-  },
-
-  /**
-   * Mock agent call 对话流 JSONL 路径解析（[G4 锚定补齐]：锚定前 mock 缺此成员，门面三元
-   * 下不可达）。real 按 trace 找不到返回空串（展示型功能不 throw），mock 恒 '' 同形。
-   */
-  async getAgentCallFilePath(_sessionId: string, _agentCallSessionId: string): Promise<string> {
-    await sleep(TIMING.ack)
-    return ''
   },
 
   /**

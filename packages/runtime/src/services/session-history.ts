@@ -10,7 +10,7 @@
  * - ①档 getHistoryFromFilePath：statSync 预检超 READ_PRECHECK_MAX_BYTES（32MB）→
  *   逆序分块读返回最近预算窗口（RECENT_TURNS turns × MAX_BYTES 字节帽双预算）+
  *   truncated 标记（不拒绝——通路的价值就是给内容）。
- *   消费方：getSubagentHistory / getAgentCallHistory（session-records.ts——subagent
+ *   消费方：getSubagentHistory（session-records.ts——subagent
  *   历史恰是巨型 JSONL 高发源）。[u6] getFullHistory（前端「加载更多」）消费方已随
  *   全量通路退役（D4 中期：session.history 游标翻页替代），getHistoryFromFile 包装同点删除。
  * - ②档 tailReadHistory 尾读 fallback：分块扩窗（从尾部按 1MB 块向前扩，凑够

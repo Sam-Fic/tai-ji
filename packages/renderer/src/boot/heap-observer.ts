@@ -188,7 +188,7 @@ function readFallbackDiagnosticsFields(chat: ReturnType<typeof useChatStore>): H
   let virtualPartitionCount = 0
   let totalMessages = 0
   for (const sid of chat.messages.keys()) {
-    if (sid.startsWith('subagent:') || sid.startsWith('agentcall:')) {
+    if (sid.startsWith('subagent:')) {
       virtualPartitionCount += 1
     } else {
       mainPartitionCount += 1

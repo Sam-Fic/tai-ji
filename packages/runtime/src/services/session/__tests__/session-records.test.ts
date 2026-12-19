@@ -996,7 +996,7 @@ describe('磁盘读侧（scanSessions → extractor 真实执行）', () => {
   })
 })
 
-describe('getSubagentHistory / getAgentCallFilePath：负路径检查', () => {
+describe('getSubagentHistory：负路径检查', () => {
   beforeEach(() => { piAgentDirRef.dir = mkdtempSync(join(tmpdir(), 'session-records-piagent-')) })
   afterEach(() => { piAgentDirRef.dir = '' })
 
@@ -1016,26 +1016,10 @@ describe('getSubagentHistory / getAgentCallFilePath：负路径检查', () => {
     // 前置断言：逃逸路径确实进了 record（防「sessionFile 未派生视图 → 空值假绿」）
     expect((await records.getSubagents('s1')).records[0]!.sessionFile).toBe('/etc/passwd')
     expect(await records.getSubagentHistory('s1', 'sa-1')).toEqual({ messages: [], truncated: false })
-    expect(await records.getAgentCallFilePath('s1', 'sa-1')).toBe('')
-  })
-
-  it('getAgentCallFilePath：record 无 sessionFile 返回空串（UI 隐藏按钮契约）', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'session-records-test-'))
-    const filePath = join(dir, 'session.jsonl')
-    writeFileSync(filePath, jsonlLines(subagentRecordEntry('sa-1', 'running', 'e1')))
-    const { records } = makeRecords({
-      sessionStore: { scanSessions: vi.fn(() => [{ id: 's1', filePath }]) } as unknown as ISessionStore,
-    })
-    expect(await records.getAgentCallFilePath('s1', 'sa-1')).toBe('')
-  })
-
-  it('getAgentCallHistory：agent call 即 subagent，委托 getSubagentHistory 路径', async () => {
-    const { records } = makeRecords()
-    expect(await records.getAgentCallHistory('s1', 'sa-none')).toEqual({ messages: [], truncated: false })
   })
 })
 
-describe('getSubagentHistory / getAgentCallFilePath：新布局守卫（A9 修复）', () => {
+describe('getSubagentHistory：新布局守卫（A9 修复）', () => {
   beforeEach(() => { piAgentDirRef.dir = mkdtempSync(join(tmpdir(), 'session-records-exttree-')) })
   afterEach(() => {
     rmSync(piAgentDirRef.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
@@ -1077,7 +1061,6 @@ describe('getSubagentHistory / getAgentCallFilePath：新布局守卫（A9 修�
       const history = await records.getSubagentHistory('s1', 'sa-1')
       expect(history.messages.length).toBeGreaterThan(0)
       expect(history.truncated).toBe(false)
-      expect(await records.getAgentCallFilePath('s1', 'sa-1')).toBe(subFile)
     } finally {
       cleanup()
     }
@@ -1093,7 +1076,6 @@ describe('getSubagentHistory / getAgentCallFilePath：新布局守卫（A9 修�
     try {
       expect((await records.getSubagents('s1')).records[0]!.sessionFile).toBe(outside)
       expect(await records.getSubagentHistory('s1', 'sa-1')).toEqual({ messages: [], truncated: false })
-      expect(await records.getAgentCallFilePath('s1', 'sa-1')).toBe('')
     } finally {
       cleanup()
     }

@@ -370,24 +370,6 @@ export async function getWorkflowDag(sessionId: string, runId: string): Promise<
 }
 
 /**
- * 获取 workflow 内 agent call 的对话流历史（runtime 按 trace[].sessionId 查找 JSONL）。
- * reply payload 是 { sessionId, agentCallSessionId, messages }，解包 .messages。
- */
-export async function getAgentCallHistory(sessionId: string, agentCallSessionId: string): Promise<Message[]> {
-  const reply = await command('session.getAgentCallHistory', { sessionId, agentCallSessionId })
-  return reply.messages
-}
-
-/**
- * 解析 agent call 对话流 JSONL 绝对路径（PanelHeader overlay 文件名展示用）。
- * runtime 按 trace[].sessionId 在 subagents 目录查找，找不到返回空串（展示型功能不 throw）。
- */
-export async function getAgentCallFilePath(sessionId: string, agentCallSessionId: string): Promise<string> {
-  const reply = await command('session.getAgentCallFilePath', { sessionId, agentCallSessionId })
-  return reply.filePath
-}
-
-/**
  * 触发 workflow 生命周期操作（abort / resume；pause 已随扩展 D-2 一次性生命周期移除）。
  * runtime 经 client.prompt("/workflows <action> <runId>") 调扩展 slash command（不经 LLM）。
  * resume 仅对 interrupted 形态（既有 lifecycle 语义不扩——terminal run 由扩展侧资格校验拒绝）。

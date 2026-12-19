@@ -72,7 +72,6 @@ vi.mock('@taiji/core/transport/api/domains/session', () => ({
   getSubagents: vi.fn(async () => ({ subagents: [], oversize: false })),
   getSubagentHistory: vi.fn(async () => []),
   getWorkflows: vi.fn(),
-  getAgentCallHistory: vi.fn(),
   // useConnection.ensureDispatcher 经 sessionApi.subscribe 注入 ports（T2 后）
   subscribe: vi.fn(async () => {}),
   unsubscribe: vi.fn(async () => {}),

@@ -30,7 +30,6 @@ vi.mock('@taiji/core/transport/api/domains/session', () => ({
   getSubagentHistory: vi.fn(),
   getSubagents: vi.fn().mockResolvedValue([]),
   subagentAction: vi.fn(),
-  getAgentCallHistory: vi.fn(),
   getSubagentStreamState: vi.fn().mockResolvedValue({ found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [] }),
 }))
 // subagent store 经 @/api 门面导入 session；vitest 环境 VITE_MOCK=true 时门面把 session

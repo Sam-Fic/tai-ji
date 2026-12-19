@@ -92,7 +92,7 @@ renderer                                 ▼
 ├─ 层1 composer：useTrayCounts（读 subagentStore）→ ComposerTray → TrayNativePanel（kind='subagent'）
 ├─ 层2 对话流：ToolRow → SubagentRow（读 tool.input/output，解析 subagentId）
 ├─ 层3 drawer：SubagentTab → useSubagentTabData → MessageStream（虚拟 id 分区）
-└─ 层4 overlay：AgentStreamDrawer → AgentTabContent → MessageStream（agentcall: 快照）
+└─ 层4 overlay：AgentStreamDrawer → AgentTabContent → MessageStream（subagent 三段式虚拟 id 分区）
 ```
 
 ### 1.3 状态判定权的归属（关键事实）
@@ -399,7 +399,7 @@ agent/slug/引擎徽标，身份由二级 tab 短名/title 承载、模型入口
 
 1. 托盘行点击：`TrayNativePanel.vue:514`；
 2. 对话流行点击：`SubagentRow.vue:160`；
-3. workflow agentcall：层 4 的 `AgentStreamDrawer` + `useSubagentDrawerTabs`。
+3. workflow 成员 record：层 4 的 `AgentStreamDrawer` + `useSubagentDrawerTabs`。
 
 ### 4.2 固定点清单（12 处 / 3137 行）
 
@@ -410,7 +410,7 @@ agent/slug/引擎徽标，身份由二级 tab 短名/title 承载、模型入口
 | L3-3 | `RIGHT_DRAWER_REGISTRY` 数组位置 | `drawer/registry.ts:156-165` | tab 顺序 = 数组序 |
 | L3-4 | `ICON_BY_ID` 映射 | `DrawerPanel.vue:181-193` | 新 icon 标识须入表，否则落 `FALLBACK_ICON`（`:196`） |
 | L3-5 | `PanelContainer` 七分支 `v-else-if` | `PanelContainer.vue:146-176` | 每个 tab 一个专属组件，无法注册 |
-| L3-6 | Composer subagent 通道差异化布局（模型 / 来源 / 已停诊断 / 只读行） | `SubagentTab.vue:132-153`（已停诊断行 + composer 带 + 只读行）+ `useSubagentChannel.ts` + `ComposerMetricsSlot.vue` + `SubagentChannelStats.vue`（仅只读行 `drawer-subagent-readonly`）+ `SubagentChannelDiagnostics.vue`（只读行与已停诊断行共用） | 模型切换/来源 badge 元信息在 composer 通道（`SubagentChannelModel`）；身份由二级 tab 短名/title 承载；子代理 composer 不渲染任何指标/统计行（`metricsSlot` 对 subagent 恒 `absent`，T015 裁决③）；无 composer 分支（chatCapable≠true / agentcall 快照）只读行保留，已停 chatCapable 实例改由 composer 带上方已停诊断行承接诊断（原标题栏已随 drawer-restyle G9/F18-F21 删除） |
+| L3-6 | Composer subagent 通道差异化布局（模型 / 来源 / 已停诊断 / 只读行） | `SubagentTab.vue:132-153`（已停诊断行 + composer 带 + 只读行）+ `useSubagentChannel.ts` + `ComposerMetricsSlot.vue` + `SubagentChannelStats.vue`（仅只读行 `drawer-subagent-readonly`）+ `SubagentChannelDiagnostics.vue`（只读行与已停诊断行共用） | 模型切换/来源 badge 元信息在 composer 通道（`SubagentChannelModel`）；身份由二级 tab 短名/title 承载；子代理 composer 不渲染任何指标/统计行（`metricsSlot` 对 subagent 恒 `absent`，T015 裁决③）；无 composer 分支（chatCapable≠true）只读行保留，已停 chatCapable 实例改由 composer 带上方已停诊断行承接诊断（原标题栏已随 drawer-restyle G9/F18-F21 删除） |
 | L3-7 | `MessageStream` 挂载（对话流复用） | `SubagentTab.vue:125-129` | **不可替代资产**（见 §7.1 缺口 1） |
 | L3-8 | `Composer` subagent 车道挂载 | `SubagentTab.vue:147-149` + `subagent-composer-lane.ts:84,91,177` | 发送/中止分流到 `session.subagentAction` |
 | L3-9 | 二级 tab 条 + 关闭编排 | `SubagentTab.vue:30-53` + `useSubagentDrawerTabs.ts:47,62,70` | 多 subagent 并行、关最后二级 tab 保留抽屉空态（不再关空收敛） |
@@ -494,8 +494,8 @@ OverlayContent = {kind:'browser'} | {kind:'workflow'} | {kind:'scheduler'} | {ki
 | 维度 | 层 3 drawer subagent tab | 层 4 overlay agent drawer |
 |---|---|---|
 | 归属 | 主 session 的子代理（tool 派发，`origin:'tool'`） | workflow run 的 agent call（`origin:'workflow'`） |
-| 虚拟 id | `subagent:<mainSid>:<subId>` | `agentcall:<acsId>` 或 `subagent:<mainSid>:<memberRecordId>` |
-| 实时流 | 恒订阅（`STREAM_SCOPE='drawer:subagent'`） | 独立 scope；agentcall 快照只拉历史不订阅（`SubagentTab.vue:11-16` 注释） |
+| 虚拟 id | `subagent:<mainSid>:<subId>` | `subagent:<mainSid>:<memberRecordId>` |
+| 实时流 | 恒订阅（`STREAM_SCOPE='drawer:subagent'`） | 独立 scope；同一套三段式管线（拉历史 + 恒订阅） |
 | 容器 | 右抽屉（与 git/doc/detail 并列） | 浮层内右侧 fixed 抽屉（浮在 overlay 壳上，z+1） |
 | composer | 有（subagent 车道） | 无 |
 | 关闭联动 | 关最后二级 tab 保留抽屉空态（不再关空收敛；`useSubagentDrawerTabs.close` 清 core 选中态并停流，供空态「重新打开」恢复） | 随 overlay 开合消亡（`v-if` 构造性清 tab） |
@@ -772,7 +772,7 @@ runtime 中转 10 文件明细：`inflight-mirror` 127 / `journal-report-router`
 | K2 | `list-tree` 信息密度不足以承载当前托盘行 | 托盘行有 6 类信息（引擎 icon / spinner / agent / slug / 3 个统计 / task 摘要）；`TreeItem` 只有 `label`+`status`+`icon`+`children` | 拼成单 label（`agent · slug · Nt · Nk · Ns`）+ 第三行用 `children` 嵌套；或接受密度下降 |
 | K3 | 撤销宿主 built-in 分支会丢现有端到端测试 | L1 测试 3094 行 4 文件全部针对 built-in 三件；迁 widget 后需重写为 widget 区测试 | 分两 commit：先加 widget 推送并行跑，再删 built-in 分支 + 迁移测试 |
 | K4 | 两套托盘机制并存期计数可能双显 | widget 区与 built-in 区同时渲染 subagent 条目 = 两个按钮 | 灰度期用 `aggregated` 档或 flag 门控；切换时同步删 built-in |
-| K5 | `agentcall:` / `subagent:` 两种虚拟 id 的 `MessageStream` 复用 | 两个 `streamScope` 已存在，若再加容器需谨慎 | 复用 `useSubagentTabData` 的 `streamScope` 参数（`deps` 已支持，`:58`） |
+| K5 | `subagent:` 虚拟 id 的 `MessageStream` 复用 | 独立 `streamScope` 已存在，若再加容器需谨慎 | 复用 `useSubagentTabData` 的 `streamScope` 参数（`deps` 已支持，`:58`） |
 
 ---
 

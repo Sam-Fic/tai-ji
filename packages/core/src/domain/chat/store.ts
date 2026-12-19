@@ -198,19 +198,12 @@ const PENDING_DEDUPE_TAIL_SIZE = 4
  * 构造 chat 域全部 state + actions。factory 模式与归位历史见 ./README.md。
  * 调用方需在 effectScope 上下文内执行本 factory。
  *
- * [B9 agentcall LRU 联动] options.agentCallEvictionsOf：主 session 或 btw 分区 LRU 驱逐时
- * 查询应联动释放的 agentcall 虚拟分区（豁免已由实现侧应用；形参 = 被驱逐 sid 原形态——
- * 主会话 mainSid / btw 线 session id，D9③/M2-c 两形态共用同一回调）。renderer 装配点
- * （stores/chat.ts → composables/features/chat/agentcall-lru-linkage.ts）注入 workflow
- * store 映射 ∖ viewedVids 组合查询；缺省不联动（core 单测 / 无装配环境保持旧行为）。
- * 依赖方向：core 不 import renderer store，回调经参数注入（对齐 LruEvictDeps 模式）。
+ * 依赖方向：core 不 import renderer，回调经参数注入（对齐 LruEvictDeps 模式）。
  */
 export interface ChatStoreOptions {
-  /** [B9] 查询被驱逐 sid（mainSid / btw 线 session id）名下应联动释放的 agentcall virtualId（豁免已应用）；见 LruEvictDeps.agentCallEvictionsOf */
-  agentCallEvictionsOf?: (mainSid: string) => string[]
   /**
    * [B2 subagent-stream-chunk §4.3] subagent 流状态拉取执行器（core 不直接发 RPC，
-   * renderer 层注入——对齐 agentCallEvictionsOf 回调注入模式）。失步 / 接入拉取经此
+   * renderer 层注入）。失步 / 接入拉取经此
    * 执行 session.getSubagentStreamState；renderer 侧实现按 extractMainSessionId(virtualId)
    * 解析主 session（shared 单一实现）后调 api.session.getSubagentStreamState。
    * 缺省 = chunk 失步拉取 no-op（缓冲保留，见 streaming-state-machine.ts 契约注释）。
@@ -533,8 +526,6 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         baselinePrependTicks.value = nextTicks
       }
     },
-    // [B9] agentcall 联动驱逐查询（renderer 装配注入；缺省空数组 = 不联动）
-    options.agentCallEvictionsOf,
     // [D5/AU1] 查看态豁免源（drawer control getViewedVids）：evictIfNeeded 入口对
     // viewed 中非虚拟成员（正在查看的 btw 线）刷新 recency → 查看中不落阈值驱逐
     getViewedVids,
@@ -556,13 +547,13 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   function evictVirtualKey(virtualId: string): void {
     lruEvictDeps.deleteMessageKey(virtualId)
     // [B2 subagent-stream-chunk §4.3] record/分区级：虚拟分区删除时该键名下全部 record
-    // 分区一并清（§4.3「record 级随虚拟分区删除清除」挂点；agentcall / btw 键非三段式
-    // 结构，clearSubagentChunkState 对无分区键幂等 no-op）。
+    // 分区一并清（§4.3「record 级随虚拟分区删除清除」挂点；非三段式键
+    // clearSubagentChunkState 对无分区键幂等 no-op）。
     streamingStateMachine.clearSubagentChunkState(virtualId)
   }
 
   /**
-   * [缺陷 B/E6 frontend-incremental] 虚拟分区（subagent:* / agentcall:* 前缀键）写入后的 LRU
+   * [缺陷 B/E6 frontend-incremental] 虚拟分区（subagent:* 前缀键）写入后的 LRU
    * recency 刷新 + 独立上限驱逐触发。虚拟分区此前无独立驻留上限，随主会话活动无界
    * 堆积（12-10 事故实测 p=159）；写入点逐次触发 evictVirtualPartitionsIfNeeded——
    * 超过 LRU_MAX_VIRTUAL_PARTITIONS 按 sessionLastAccessed 升序驱逐最旧（viewed /
@@ -3515,7 +3506,7 @@ export type ChatStoreInstance = ReturnType<typeof createChatStore>
 export interface ChatStoreDiagnosticsCounts {
   /** 非虚拟主会话分区数 */
   mainPartitionCount: number
-  /** subagent:* / agentcall:* 虚拟分区数 */
+  /** subagent:* 虚拟分区数 */
   virtualPartitionCount: number
   /** 文件即日志折叠状态分区数 */
   foldStateCount: number

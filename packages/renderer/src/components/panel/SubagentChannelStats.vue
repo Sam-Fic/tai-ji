@@ -1,7 +1,7 @@
 <!--
   SubagentChannelStats —— drawer subagent 通道只读行（G9/F21）。
 
-  仅用于无 composer 分支（引擎不支持续聊 chatCapable≠true / agentcall 快照）：agent · engine ·
+  仅用于无 composer 分支（引擎不支持续聊 chatCapable≠true）：agent · engine ·
   只读 · 子代理为后台任务，同列诊断（停因词 / 轮收条失败分类 / 被接管）。已停止但 chatCapable
   的实例仍挂 composer（停发门在 lane.send），其诊断由 SubagentTab 的已停诊断行
   （drawer-subagent-stopped-diagnostics，复用 SubagentChannelDiagnostics）承接，不经本组件。

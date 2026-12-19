@@ -1777,7 +1777,7 @@ describe("useChat", () => {
       f.emit(vid, msg(vid, 'message.message_start', { messageId: 'a1' }))
       f.emit(vid, msg(vid, 'message.complete', { stopReason: 'end_turn' }))
       f.chatApi.editAndResend.mockRejectedValueOnce(
-        new VidRpcRejectedError('session.editAndResend', vid, 'unregistered'),
+        new VidRpcRejectedError('session.editAndResend', vid),
       )
       await expect(f.useChat.editAndResend(vid, userMsgId, textToSegments('edited'))).resolves.toBe(false)
       expect(f.toast.error).toHaveBeenCalledTimes(1)
@@ -2073,7 +2073,7 @@ describe("useChat", () => {
       const f = makeFixture()
       const vid = subagentVirtualId('sr-main', 'sr-sub')
       f.chatApi.revokeMessage.mockRejectedValueOnce(
-        new VidRpcRejectedError('session.revokeMessage', vid, 'unregistered'),
+        new VidRpcRejectedError('session.revokeMessage', vid),
       )
       await expect(f.useChat.revokeMessage(vid, 'entry-4')).resolves.toBeUndefined()
       expect(f.toast.error).toHaveBeenCalledTimes(1)

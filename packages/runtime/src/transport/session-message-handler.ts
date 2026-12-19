@@ -585,8 +585,6 @@ export class SessionMessageHandler {
     'session.setSubagentDefaultEngine': (msg, ws) => this.handleSessionSetSubagentDefaultEngine(msg, ws),
     'session.setSubagentEngineDefaultModel': (msg, ws) => this.handleSessionSetSubagentEngineDefaultModel(msg, ws),
     'session.getWorkflows': (msg, ws) => this.handleSessionGetWorkflows(msg, ws),
-    'session.getAgentCallHistory': (msg, ws) => this.handleSessionGetAgentCallHistory(msg, ws),
-    'session.getAgentCallFilePath': (msg, ws) => this.handleSessionGetAgentCallFilePath(msg, ws),
     'session.getWorkflowRunEvents': (msg, ws) => this.handleSessionGetWorkflowRunEvents(msg, ws),
     'session.getWorkflowDag': (msg, ws) => this.handleSessionGetWorkflowDag(msg, ws),
     'session.workflowAction': (msg, ws) => this.handleSessionWorkflowAction(msg, ws),
@@ -1353,17 +1351,6 @@ export class SessionMessageHandler {
     // [U1-lite D10] batchInProgress 透传：语义同 handleSessionGetSubagents。
     const { records: workflows, oversize, found, batchInProgress } = await this.ctx.sessionService.getWorkflows(msg.payload.sessionId)
     return this.ctx.reply(ws, msg.id, 'session.workflows', { sessionId: msg.payload.sessionId, workflows, oversize, found, batchInProgress })
-  }
-
-  private async handleSessionGetAgentCallHistory(msg: Extract<ClientMessage, { type: 'session.getAgentCallHistory' }>, ws: WsType): Promise<void> {
-    // u4b（D5①）：巨型 agent call JSONL 超预检阈值时返回逆序窗口 + truncated 标记
-    const { messages, truncated } = await this.ctx.sessionService.getAgentCallHistory(msg.payload.sessionId, msg.payload.agentCallSessionId)
-    return this.ctx.reply(ws, msg.id, 'session.agentCallHistory', { sessionId: msg.payload.sessionId, agentCallSessionId: msg.payload.agentCallSessionId, messages, truncated })
-  }
-
-  private async handleSessionGetAgentCallFilePath(msg: Extract<ClientMessage, { type: 'session.getAgentCallFilePath' }>, ws: WsType): Promise<void> {
-    const filePath = await this.ctx.sessionService.getAgentCallFilePath(msg.payload.sessionId, msg.payload.agentCallSessionId)
-    return this.ctx.reply(ws, msg.id, 'session.agentCallFilePath', { sessionId: msg.payload.sessionId, agentCallSessionId: msg.payload.agentCallSessionId, filePath })
   }
 
   // ── workflow 可视化拉取 RPC（workflow-visualization U3，设计 §3.1-4 / §3.1-5）──

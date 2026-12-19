@@ -3,7 +3,7 @@
  *
  * 规格原文（设计文档 §7 表项 9）：逐个点检 5 类键容器——bus 发布键、`chatStore` 分区键、
  * 状态层分区键、LRU 键、per-vid 簿记表——**均以 piId 为键且不存在 btw 专用翻译函数**；
- * 豁免白名单 = `subagent:` / `agentcall:` 虚拟 id（§2.3 合法保留）。**增补**：renderer
+ * 豁免白名单 = `subagent:` 虚拟 id（§2.3 合法保留）。**增补**：renderer
  * 派生表与注册表逐条一致（现行形态 = btw-line-membership 拉取缓存与注册表一致——
  * session.surfaces 广播帧已随 W4b 收编第三步删除，D2 审查已确认此演化）。
  *
@@ -306,9 +306,8 @@ describe('§7 验收项 9：5 类键容器点检（均以 piId 为键，无 btw:
     // 裸 piId 驱逐生效
     disposeLruEntry(fx.linePiId)
     expect(_lruSizeForTest()).toBe(0)
-    // 豁免白名单（§2.3）：subagent:/agentcall: 是合法虚拟键；btw: 不在白名单
+    // 豁免白名单（§2.3）：subagent: 是合法虚拟键；btw: 不在白名单
     expect(isVirtualKey('subagent:main:sub')).toBe(true)
-    expect(isVirtualKey('agentcall:abc')).toBe(true)
     expect(isVirtualKey(fx.linePiId)).toBe(false)
     expect(isVirtualKey(btwPrefixed(fx.linePiId))).toBe(false)
   })
@@ -320,11 +319,9 @@ describe('§7 验收项 9：5 类键容器点检（均以 piId 为键，无 btw:
     for (const name of ['BTW_PREFIX', 'btwVirtualId', 'isBtwVirtualId', 'extractBtwPiSessionId']) {
       expect(anyShared[name], `shared.${name} must not exist (u-w4a ③ 已整体删除)`).toBeUndefined()
     }
-    // 对照组：豁免白名单两族工厂在 shared 导出面存在（§2.3 合法保留）
+    // 对照组：豁免白名单工厂在 shared 导出面存在（§2.3 合法保留）
     expect(typeof anyShared.subagentVirtualId).toBe('function')
     expect(typeof anyShared.isSubagentVirtualId).toBe('function')
-    expect(typeof anyShared.agentCallVirtualId).toBe('function')
-    expect(typeof anyShared.isAgentCallVirtualId).toBe('function')
   })
 })
 

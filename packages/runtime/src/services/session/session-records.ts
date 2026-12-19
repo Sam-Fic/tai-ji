@@ -13,7 +13,7 @@
  *   会话 oversize 分流走旧格式惰性兼容读路径）、getPlanState（[U5 / D6] 与前两者同一
  *   续读链读 cache.planState——plan 派生挂点 = buildProjection 首建 / 续读核对 /
  *   异步续读 / 截断整建 / applyRecordEntries live entry 拉取五处，独立全文解析已退役）、
- *   getSubagentHistory/getAgentCall*（record.sessionFile 直读）、
+ *   getSubagentHistory（record.sessionFile 直读）、
  *   workflowAction/subagentAction（经扩展 slash command 的生命周期/定向消息操作）、
  *   U7 引擎配置方法族（engines.json/config.json 读写；D5 扩 per-engine 默认模型）。
  *
@@ -1928,21 +1928,6 @@ export class SessionRecords {
   }
 
   /**
-   * 获取 workflow 内 agent call 的对话流历史。
-   *
-   * agentCallSessionId 是 trace[].sessionId。agent call 本质是 subagent（D4）：
-   * trace[].sessionId 存的是 subagent record id（sa-xxx），不是 pi session uuidv7，
-   * 故复用 getSubagentHistory 的 record 查找路径（subagentId → 主 session JSONL 的
-   * record.sessionFile）直读，不按 header.id 扫 subagents 目录（sa-xxx 永远不匹配
-   * uuidv7 header——历史上曾按目录扫描，2026-08-14 修正）。
-   *
-   * 找不到 record 返回 []（前端显空对话流）。
-   */
-  async getAgentCallHistory(sessionId: string, agentCallSessionId: string): Promise<HistoryFileReadResult> {
-    return this.getSubagentHistory(sessionId, agentCallSessionId)
-  }
-
-  /**
    * [可视化 U3，设计 §3.1-4] 单 run 事件流原文拉取（session.getWorkflowRunEvents 后端）。
    * journal 路径发现 = workflow2 runs 目录（`<runId>.jsonl` 在场即新格式源）；[裁决 2=A
    * 旧格式一刀切] 仅存旧 `.record.jsonl` 的 run 显式返回 `legacy_format_unsupported`
@@ -2021,26 +2006,6 @@ export class SessionRecords {
     } catch {
       return false
     }
-  }
-
-  /**
-   * 解析 agent call 对话流 JSONL 绝对路径（record.sessionFile 直查）。
-   *
-   * 与 getAgentCallHistory 的区别：找不到时返回空串而非 throw——这是展示型功能
-   *（PanelHeader overlay 文件名），找不到路径不应阻断 UI，前端 v-if 据空串隐藏按钮。
-   */
-  async getAgentCallFilePath(sessionId: string, agentCallSessionId: string): Promise<string> {
-    // 同 getAgentCallHistory：agent call 是 subagent，trace.sessionId 是 subagentId（sa-xxx），
-    // 复用 record 查找（subagentId → record.sessionFile），不扫目录按 header.id 匹配。
-    // （[RT-4#8] getSubagents 结构化返回，此处解构 records；oversize 时 find 落空 → 空串）
-    const { records: subagents } = await this.getSubagents(sessionId)
-    const record = subagents.find((s) => s.subagentId === agentCallSessionId)
-    if (!record?.sessionFile) return ''
-    // 路径穿越校验（与 getSubagentHistory 同型同锚）：sessionFile 必须严格落在 session
-    // 存储树（<dataDir>/ext-sessions/）下——守卫锚随布局反转从旧 <dataDir>/agent/ 迁移，
-    // 旧锚对新布局恒拒（agent call 路径解析结构性落空），树外路径照拒。
-    if (!isStrictlyUnder(getSessionStoreDir(getDataDir()), record.sessionFile)) return ''
-    return record.sessionFile
   }
 
   /**

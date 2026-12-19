@@ -174,7 +174,7 @@ export interface StreamingStateMachineDeps {
   clearOccupancy: (sessionId: string) => void
   /**
    * [B2 subagent-stream-chunk §4.3] subagent 流状态拉取执行器（core 不直接发 RPC，renderer
-   * 层经 ChatStoreOptions.subagentStreamPull 注入——对齐 agentCallEvictionsOf 回调注入模式）。
+   * 层经 ChatStoreOptions.subagentStreamPull 注入）。
    * 入参 (virtualId, recordId)；renderer 侧实现按 extractMainSessionId(virtualId) 解析主
    * session 后调 api.session.getSubagentStreamState。reject = 连接断开 / 显式错误回执。
    * 缺省（未接线）＝失步拉取 no-op（core 单测 / 未装配环境，缓冲保留、下一条 chunk 重触发）。
@@ -230,8 +230,8 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
 
   /**
    * [prune-adversarial P-02-2] 已被 LRU 驱逐的虚拟分区不再经 chunk 通道静默重建：
-   * 三条驱逐路径（独立上限 evictVirtualPartitionsIfNeeded / 主会话 subagent 前缀联动 /
-   * agentcall 回调联动）删除分区时同步登记 evictedVirtualVids（lru.ts 单一事实源），
+   * 两条驱逐路径（独立上限 evictVirtualPartitionsIfNeeded / 主会话 subagent 前缀联动）
+   * 删除分区时同步登记 evictedVirtualVids（lru.ts 单一事实源），
    * 全部分区创建入口（本函数与 applySubagentStreamChunk / applySubagentStreamState /
    * sealSubagentStream / markSubagentStreamDegraded）统一以 isEvictedVirtualKey 直调
    * 拦截。缺拦截时驱动逐出后 messages 分区已删，下一条 chunk 到达 getOrCreate 以空

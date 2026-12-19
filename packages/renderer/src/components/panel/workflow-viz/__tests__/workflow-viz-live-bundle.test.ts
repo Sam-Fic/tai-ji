@@ -89,12 +89,12 @@ vi.mock('@/composables/panel/useSubagentTabData', () => ({
 vi.mock('@/components/panel/MessageStream.vue', () => ({
   default: {
     name: 'MessageStreamStub',
-    props: ['sessionId', 'mainSessionId'],
-    setup(props: { sessionId: string; mainSessionId?: string }) {
+    props: ['sessionId'],
+    setup(props: { sessionId: string }) {
       return () =>
         h(
           'div',
-          { 'data-testid': 'message-stream-stub', 'data-main-sid': props.mainSessionId ?? '' },
+          { 'data-testid': 'message-stream-stub' },
           props.sessionId,
         )
     },
@@ -461,11 +461,10 @@ describe('AgentTabContent · meta 条（agent-meta）与等待/错误态', () =>
     const meta = wrapper.find('[data-testid="agent-meta"]')
     expect(meta.exists()).toBe(true)
     expect(meta.text()).toContain('worker-0')
-    // 对话流：MessageStream stub 挂 subagent 三段式 vid；mainSessionId = 发起 session（D11⑤）
+    // 对话流：MessageStream stub 挂 subagent 三段式 vid（mainSid 自带于 vid）
     const stream = wrapper.find('[data-testid="message-stream-stub"]')
     expect(stream.exists()).toBe(true)
     expect(stream.text()).toBe('subagent:s-panel:rec-0')
-    expect(stream.attributes('data-main-sid')).toBe(SID)
     // 快照编排接线（useSubagentTabData.loadSubagentData 复用，零新拉取链）
     expect(loadSubagentDataMock).toHaveBeenCalledWith('subagent:s-panel:rec-0')
   })

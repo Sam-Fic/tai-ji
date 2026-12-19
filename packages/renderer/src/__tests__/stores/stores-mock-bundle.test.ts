@@ -39,7 +39,6 @@ import type { Message, ServerMessage, WorkflowAgentCall } from '@taiji/shared'
 import { useQuotaStore } from '@/stores/quota'
 import type { NormalizedQuotaRow } from '@taiji/shared'
 import type { ServerMessageMap, WorkflowRunRecord, SubagentRecord } from '@taiji/shared'
-import { agentCallVirtualId } from '@taiji/shared'
 
 // ── 共享 mock 替身（供正文引用，vi.hoisted 提升）──
 const listMock = vi.hoisted(() => vi.fn(() => Promise.resolve([])))
@@ -948,18 +947,14 @@ describe('workflow store', () => {
     expect(store.loadErrorOf('sess-1')).toBe('rpc error')
   })
 
-  it('clearWorkflows 清空所有分区 + 清 agentcall 映射', () => {
+  it('clearWorkflows 清空所有分区', () => {
     const store = useWorkflowStore()
     seedRecords(store, 'sess-1', [makeRecordWf()])
-    // 登记 agentcall 映射（U7 MUST_FIX 1）
-    store.registerAgentCall('sess-1', agentCallVirtualId('ac-1'))
     expect(store.getRecordsBySession('sess-1')).toHaveLength(1)
-    expect(store.getAgentCallVirtualIdsByMain('sess-1')).toContain(agentCallVirtualId('ac-1'))
 
     store.clearWorkflows()
 
     expect(store.getRecordsBySession('sess-1')).toEqual([])
-    expect(store.getAgentCallVirtualIdsByMain('sess-1')).toEqual([])
   })
 
   it('RD-3#12: clearWorkflows 补齐 loading/error 两 facet（+ oversize），对齐 clearSession 全清', async () => {
@@ -1059,77 +1054,6 @@ describe('workflow store — loadWorkflows found 会话存在性判定（待裁�
     await store.loadWorkflows('sess-1')
     store.clearSession('sess-1')
     expect(store.oversizeOf('sess-1')).toBe(false)
-  })
-})
-
-// ── U7 MUST_FIX 1: agentcall 清理映射（deleteSession 清 agentcall 虚拟 key 唯一通路）──
-
-describe('U7 MUST_FIX 1: agentcall 虚拟 key 清理映射', () => {
-  beforeEach(() => {
-    setActivePinia(createPinia())
-    vi.clearAllMocks()
-  })
-
-  beforeEach(() => {
-    setActivePinia(createPinia())
-  })
-
-  it('registerAgentCall 登记 virtualId，getAgentCallVirtualIdsByMain 反查', () => {
-    const store = useWorkflowStore()
-    const vid = agentCallVirtualId('ac-sess-1')
-
-    store.registerAgentCall('main-1', vid)
-
-    expect(store.getAgentCallVirtualIdsByMain('main-1')).toEqual([vid])
-  })
-
-  it('同一 mainSession 多个 agentcall virtualId 都登记', () => {
-    const store = useWorkflowStore()
-    const vid1 = agentCallVirtualId('ac-1')
-    const vid2 = agentCallVirtualId('ac-2')
-
-    store.registerAgentCall('main-1', vid1)
-    store.registerAgentCall('main-1', vid2)
-
-    expect(store.getAgentCallVirtualIdsByMain('main-1').sort()).toEqual([vid1, vid2].sort())
-  })
-
-  it('不同 mainSession 独立分区，互不干扰', () => {
-    const store = useWorkflowStore()
-    store.registerAgentCall('main-1', agentCallVirtualId('ac-1'))
-    store.registerAgentCall('main-2', agentCallVirtualId('ac-2'))
-
-    expect(store.getAgentCallVirtualIdsByMain('main-1')).toEqual([agentCallVirtualId('ac-1')])
-    expect(store.getAgentCallVirtualIdsByMain('main-2')).toEqual([agentCallVirtualId('ac-2')])
-  })
-
-  it('clearAgentCallMapping 清指定 mainSession 的映射（deleteSession 路径）', () => {
-    const store = useWorkflowStore()
-    store.registerAgentCall('main-1', agentCallVirtualId('ac-1'))
-    store.registerAgentCall('main-2', agentCallVirtualId('ac-2'))
-
-    store.clearAgentCallMapping('main-1')
-
-    expect(store.getAgentCallVirtualIdsByMain('main-1')).toEqual([])
-    // main-2 不受影响
-    expect(store.getAgentCallVirtualIdsByMain('main-2')).toHaveLength(1)
-  })
-
-  it('registerAgentCall 幂等：同 virtualId 重复登记不重复', () => {
-    const store = useWorkflowStore()
-    const vid = agentCallVirtualId('ac-1')
-
-    store.registerAgentCall('main-1', vid)
-    store.registerAgentCall('main-1', vid)
-
-    expect(store.getAgentCallVirtualIdsByMain('main-1')).toEqual([vid])
-  })
-
-  it('未登记的 mainSession 反查返回空数组（deleteSession 安全 no-op）', () => {
-    const store = useWorkflowStore()
-    expect(store.getAgentCallVirtualIdsByMain('never')).toEqual([])
-    // 清不存在的映射不抛错
-    expect(() => store.clearAgentCallMapping('never')).not.toThrow()
   })
 })
 

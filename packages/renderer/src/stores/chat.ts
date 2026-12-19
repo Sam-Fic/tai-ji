@@ -6,12 +6,10 @@
  * @taiji/core/domain/chat/store.ts 的 createChatStore factory（IF1 契约）。
  * 本文件做三件事：
  *
- * 1. defineStore('chat', () => createChatStore(agentCallLruLinkage())) 注册到 pinia（core 不绑 store id，
+ * 1. defineStore('chat', () => createChatStore(...)) 注册到 pinia（core 不绑 store id，
  *    pinia store 注册是 shell 关切，factory + wrapper 模式对齐 handoff IF1）。
- *    [B9 agentcall LRU 联动] options 经 features 层装配模块注入（composables/features/
- *    chat/agentcall-lru-linkage.ts：workflow store 映射 ∖ viewedVids panel 枚举豁免），
- *    stores 间禁止互相 import → 装配外置到 features 层（对齐「跨 store 编排由调用方
- *    回调注入」既有约定）。
+ *    [B9] viewedVids panel 枚举豁免源经 features 层装配模块注册（composables/features/
+ *    chat/viewed-vids-linkage.ts）——stores 间禁止互相 import → 装配外置到 features 层。
  * 2. [M2-c btw 重载链] setupBtwReplayWatch(store)——drawer 选中 btw 线时经既有
  *    getHistory 通路回放文件历史注入本 store 分区（详见 ./btw-replay.ts 头注释）；
  *    watch 绑定 store effect scope，$dispose 随 store 回收。
@@ -33,12 +31,11 @@ import { createChatStore, setGapHistoryRefreshPort } from '@taiji/core'
 import { historyWindowFromReply, snapshotMetaFromReply } from '@taiji/core/domain/chat'
 import { extractMainSessionId } from '@taiji/shared'
 import { session as sessionApi, chat as chatApi } from '@/api'
-import { agentCallLruLinkage } from '@/composables/features/chat/agentcall-lru-linkage'
+import '@/composables/features/chat/viewed-vids-linkage'
 import { setupBtwReplayWatch } from './btw-replay'
 
 export const useChatStore = defineStore('chat', () => {
   const store = createChatStore({
-    ...agentCallLruLinkage(),
     // [B2 subagent-stream-chunk §4.3] subagent 流状态拉取执行器：core 状态机的失步/接入
     // 拉取经此执行 session.getSubagentStreamState RPC（renderer 是唯一发 RPC 的层，core
     // 不直接依赖 transport）。virtualId 三段式内嵌 mainSessionId（shared 单一实现解析）；

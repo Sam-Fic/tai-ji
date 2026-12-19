@@ -62,8 +62,7 @@ export function isSubagentStopped(
  * SubagentTab composer 挂载门（chatCapable 判据单点，组件行数治理外移）：三段式虚拟 id
  * （chat 域 record，有实时流）∧ 引擎声明续聊能力（chatCapable——runtime 投影层按引擎
  * manifest conversation 能力位派生，与宿主 message 资格门同轴同源；undefined = 未刷新的
- * 旧帧按不支持处理）。agentcall 快照视图（两段式，D4 只读裁决）与不支持引擎返回 false
- * （只读行）。
+ * 旧帧按不支持处理）。不支持引擎返回 false（只读行）。
  *
  * 已停止实例仍渲染 composer：发送门在 lane.send 的 isSubagentStopped 判据（G9/F21 向已停止
  * 实例发送 → err toast「该子代理已停止」，不触达 RPC）——挂载门若在此先摘掉 composer，

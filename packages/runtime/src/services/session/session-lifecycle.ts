@@ -1203,7 +1203,7 @@ export class SessionLifecycle implements ISessionRegistry {
     }
     // [M4-a / btw-question D4 消费面① + D9④ 线终结] deleteSession 级联支线：删主 →
     // 杀名下全部 btw 线进程 + 删 `btw/<encodeCwd>/<mainSid>/` 线目录（前端虚拟分区清理经
-    // cleanupSessionState 的 evictVirtualKeys 腿——m7/agentcall 先例同构，本处只管 runtime
+    // cleanupSessionState 的 evictVirtualKeys 腿，本处只管 runtime
     // 半边）。单入口收敛：closeAllForMain 内部逐线转调 closeLine（与 btw.remove / 批内直删
     // 同一原语），三路并发处置幂等不重复；abort 幂等 = pm.destroySession 无条目静默跳过。
     // best-effort：级联失败只 warn 不阻断主删除（P2 降级隔离）。线树回收 = closeLine

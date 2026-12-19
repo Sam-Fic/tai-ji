@@ -8,24 +8,17 @@
  * - 只读行（SubagentTab 只读行，SubagentChannelStats）：身份 + 引擎 + 诊断（停因词 / 轮收条失败分类 / 被接管）；
  * - 停发门判据：isSubagentStopped（只读行 + lane 发送拒绝同源）。
  *
- * 两类虚拟 id（与 useSubagentHeaderMeta 同源）：三段式 chat 域 record / 两段式 agentcall
- * 成员 record（经 call.memberRecordId 圈定；缺失 = 无切换入口，meta 槽纯显示）。
+ * 虚拟 id（与 useSubagentHeaderMeta 同源）：三段式 chat 域 record。
  */
 import { computed, type ComputedRef, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { FailureCause, ProviderId, SubagentRecord } from '@taiji/shared'
-import { usePanelStore } from '@/stores/panel'
 import {
   useSubagentStore,
   isSubagentVirtualId,
   extractMainSessionId,
   extractSubagentId,
 } from '@/stores/subagent'
-import {
-  useWorkflowStore,
-  isAgentCallVirtualId,
-  extractAgentCallSessionId,
-} from '@/stores/workflow'
 import { useSubagentHeaderMeta } from '@/composables/features/subagent/useSubagentHeaderMeta'
 import {
   useSubagentModel,
@@ -49,7 +42,7 @@ export interface SubagentChannelState { // oe-exempt:20261217:framework:通道�
   agent: ComputedRef<string>
   /** 引擎名（缺省 pi） */
   engine: ComputedRef<string>
-  /** 可否切换模型（switchRecord 在场 = chat 域 record 或 agentcall 成员 record） */
+  /** 可否切换模型（switchRecord 在场 = chat 域 record） */
   hasModelSwitch: ComputedRef<boolean>
   /** 模型显示态（四分支合成，与头部旧逻辑同源） */
   modelLabel: ComputedRef<string | undefined>
@@ -62,7 +55,7 @@ export interface SubagentChannelState { // oe-exempt:20261217:framework:通道�
   /** 当前通道身份（sessionId 原值；消费方按身份切换重置实例级瞬态展示态） */
   identity: ComputedRef<string | null>
   onModelSelect: (payload: { modelId: string; provider: ProviderId }) => Promise<void>
-  /** agentcall 无切换入口时的纯显示模型文本（call.model 降级槽） */
+  /** 无切换入口时的纯显示模型文本（meta 降级槽） */
   modelMetaText: ComputedRef<string | undefined>
   /** 已停止（只读行 + 发送拒绝） */
   stopped: ComputedRef<boolean>
@@ -75,18 +68,14 @@ export function useSubagentChannel(
   sessionId: Ref<string | null> | ComputedRef<string | null>,
 ): SubagentChannelState {
   const { t } = useI18n()
-  const panelStore = usePanelStore()
   const subagentStore = useSubagentStore()
-  const workflowStore = useWorkflowStore()
 
   const { setSubagentModel, displayOf } = useSubagentModel()
 
   const activeTab = computed(() => sessionId.value ?? null)
-  const { findAgentCall, subagentMeta } = useSubagentHeaderMeta({
+  const { subagentMeta } = useSubagentHeaderMeta({
     activeTab: () => activeTab.value,
-    focusedSessionId: () => panelStore.focusedSessionId ?? null,
     recordsOf: (sid) => subagentStore.getRecordsBySession(sid),
-    workflowRecordsOf: (sid) => workflowStore.getRecordsBySession(sid),
     displayOf,
   })
 
@@ -101,21 +90,7 @@ export function useSubagentChannel(
     )
   })
 
-  /** agentcall 两段式的 workflow 成员 record（成员级模型切换目标） */
-  const agentcallRecord = computed<SubagentRecord | null>(() => {
-    const vid = activeTab.value
-    if (!vid || !isAgentCallVirtualId(vid)) return null
-    const call = findAgentCall(extractAgentCallSessionId(vid))
-    const recordId = call?.memberRecordId
-    if (recordId === undefined) return null
-    return (
-      subagentStore
-        .getRecordsBySession(panelStore.focusedSessionId ?? '')
-        .find((r) => r.subagentId === recordId) ?? null
-    )
-  })
-
-  const switchRecord = computed<SubagentRecord | null>(() => chatMeta.value ?? agentcallRecord.value)
+  const switchRecord = chatMeta
 
   /** 切换在途集合按子代理身份分区（模块级单例：跨 Composer 重挂/切 tab 保持；A 在途不得锁 B） */
   const switching = computed<boolean>(() => {

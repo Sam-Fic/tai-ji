@@ -35,9 +35,8 @@
       <p class="text-[length:var(--text-xs)] text-neutral-mid">{{ t('panel.workflowViz.agentTabWaiting') }}</p>
     </div>
     <!-- 对话流（D3 硬约束：直接挂主对话流同一个 MessageStream，不重写任何渲染树）；
-         mainSessionId 显式传 props.sessionId（D11⑤ 归属绑定发起 session）——三段式 vid
-         命名空间即由它构成，file 白名单/markdown 路径 cwd 解析同源 -->
-    <MessageStream v-else :session-id="virtualId" :main-session-id="sessionId" />
+         三段式 vid 自带 mainSid 命名空间，file 白名单/markdown 路径 cwd 解析从 vid 自解析 -->
+    <MessageStream v-else :session-id="virtualId" />
   </div>
 </template>
 

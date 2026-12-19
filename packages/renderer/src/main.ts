@@ -23,8 +23,6 @@ import { installHeapObserver } from './boot/heap-observer'
 import { deriveCanvasOverlaySnapshot, registerCanvasOverlayBridge } from './composables/use-canvas-sync'
 import { openCanvasTab } from './components/panel/workflow-viz/overlay/workflow-viz-overlay'
 import { getArtifactCachePutPort, getArtifactLoopbackUrlPort, getArtifactPreviewReadPort, getImageCacheWritePort, getImageSourceReadPort } from './lib/ipc'
-import { registerVidOwnerResolver } from '@taiji/shared'
-import { useWorkflowStore } from './stores/workflow'
 import './styles/bundled-fonts'
 import './style.css'
 
@@ -106,10 +104,5 @@ app.use(i18n)
 // diagnostics:heap-sample 上报，main 侧落 mainLogger + 供 render-process-gone 崩溃行
 // lastHeapSample 取证。零定时器零轮询（ADR-0190）；须在 pinia 安装后调用（store 读取）。
 installHeapObserver()
-
-// vid RPC 门 owner 注入（shared vid-rpc-gate）：agentcall 两段式 vid 无归属命名空间，
-// 门在 command 入口解析时经此反查归属主会话（workflow store 的 mainSessionId → vid 映射）。
-// 懒解引用（反查在 RPC 调用时才执行，pinia 那时必已激活）；mock 模式不经 command 门，注册无副作用。
-registerVidOwnerResolver((vid) => useWorkflowStore().findMainSessionIdByAgentCallVid(vid))
 
 app.mount('#app')

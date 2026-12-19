@@ -226,7 +226,7 @@ export type ClientMessageType =
   // engine-provider-unification D5：settings per-engine 默认模型写入（engine-provider-unification
   // 设计 §3.3 D5）。payload：engineId 定位引擎，modelRef = 模型全 ref（zcode 形态 providerId/modelId）。
   | 'session.setSubagentEngineDefaultModel'
-  | 'session.getWorkflows' | 'session.getAgentCallHistory' | 'session.getAgentCallFilePath'
+  | 'session.getWorkflows'
   | 'session.workflowAction' | 'session.subagentAction'
   // workflow 可视化（workflow-visualization 设计 §3.1-4/§3.1-5 / U2 协议冻结）：
   // getWorkflowRunEvents 拉单 run 事件流原文（大字段 2KB 截断 + truncatedFields 标注），
@@ -605,7 +605,7 @@ export const CLIENT_MESSAGE_TYPES = [
   // ── session 域 ──
   'session.abortHandoff', 'session.abortPlan', 'session.archive', 'session.compactBackground', 'session.create',
   'session.delete', 'session.deleteByCwd', 'session.editAndResend', 'session.fetchCurrentSystemPrompt', 'session.forceQuit',
-  'session.fork', 'session.getAgentCallFilePath', 'session.getAgentCallHistory', 'session.getCommands',
+  'session.fork', 'session.getCommands',
   'session.getContext', 'session.getGenStats', 'session.getMessageCount', 'session.getPlanState',
   'session.getState', 'session.getSubagentEngineConfig', 'session.getSubagentHistory',
   'session.getSubagentStreamState', 'session.getSubagents', 'session.getTraceEntries', 'session.getWorkflowDag',
@@ -1341,12 +1341,10 @@ export interface ClientMessageMap {
   // engine-provider-unification D5：per-engine 默认模型写入（runtime 写 config.json engineDefaults
   // 键，写入前校验 modelRef ∈ 该引擎模型清单；engineId/modelRef 回显见 mutation reply）。
   'session.setSubagentEngineDefaultModel': { engineId: string; modelRef: string }
-  // workflow 列表/agent call 对话流读取（不依赖扩展）：getWorkflows 走 runtime 每会话
+  // workflow 列表读取（不依赖扩展）：getWorkflows 走 runtime 每会话
   // 内存派生视图（[W1 读路径换源]，主 session JSONL 全文重读已退役，oversize 兼容
-  // 路径除外——见下方 reply 段注释）；agent call 对话流按 trace[].sessionId 直读对应 JSONL
+  // 路径除外——见下方 reply 段注释）
   'session.getWorkflows': { sessionId: string }
-  'session.getAgentCallHistory': { sessionId: string; agentCallSessionId: string }
-  'session.getAgentCallFilePath': { sessionId: string; agentCallSessionId: string }
   // workflow 生命周期操作（tray-panel-interact §3.3 D4：abort 与 resume 同款 slash command
   // 转发通道，命令轮无模型调用）。resume 仅对 interrupted 形态（terminal 由扩展侧资格校验拒绝）。
   'session.workflowAction': { sessionId: string; action: 'abort' | 'resume'; runId: string }
@@ -2066,7 +2064,7 @@ export type ServerMessageType =
   // DC-8（subagent-control-delivery-residue）：raw mirror seq 空洞降级的一次性广播信号
   //（runtime SubagentMirrorHub markDegraded 时发布；payload 见 ServerMessageMapBase 对应条目）
   | 'session.subagentStreamDegraded'
-  | 'session.workflows' | 'session.agentCallHistory' | 'session.agentCallFilePath'
+  | 'session.workflows'
   // workflow 可视化拉取 RPC 的 reply type（与 request 异名，跟随 getWorkflows →
   // session.workflows 先例；payload 形状见 ServerMessageMapBase 对应条目）。
   | 'session.workflowRunEvents' | 'session.workflowDag'
@@ -3654,11 +3652,6 @@ export interface ServerMessageMapBase {
   // found（待裁决项 4）：与 session.subagents 同款会话存在性标志（RPC reply 专用，缺省 true）。
   // batchInProgress（U1-lite D10）：与 session.subagents 同款 additive 批进行中标志（缺省 false）。
   'session.workflows': { sessionId: string; workflows: WorkflowRunRecord[]; oversize?: boolean; found?: boolean; batchInProgress?: boolean }
-  // session.agentCallHistory：workflow 内 agent call 的对话流消息（runtime 按 trace[].sessionId 查找 JSONL）。
-  // truncated：u4b（D5①）巨型 JSONL 超预检阈值后逆序窗口降级标志（optional，消费方按 false 处理）。
-  'session.agentCallHistory': { sessionId: string; agentCallSessionId: string; messages: import('./message').Message[]; truncated?: boolean }
-  // session.agentCallFilePath：agent call 对话流 JSONL 绝对路径（PanelHeader overlay 文件名展示用，找不到为空串）
-  'session.agentCallFilePath': { sessionId: string; agentCallSessionId: string; filePath: string }
   // session.workflowUpdate：workflow 状态变化增量信号（三字段信号形态，发起/结束时刻）。
   // 前端收到后调 loadWorkflows RPC 拉取完整列表。与 session.workflows（RPC reply 全量列表）区分。
   // [W1 驱动源换派生视图] 信号形态、三字段载荷与消费时序不动（W3 领地纪律——换驱动源不换协议）；
@@ -4667,8 +4660,6 @@ export interface ReplyPayloadMap {
   'session.create': ServerMessageMap['session.created']
   'session.fork': ServerMessageMap['session.created']
   'session.restore': ServerMessageMap['session.created']
-  'session.getAgentCallFilePath': ServerMessageMap['session.agentCallFilePath']
-  'session.getAgentCallHistory': ServerMessageMap['session.agentCallHistory']
   'session.getCommands': ServerMessageMap['session.commands']
   'session.getContext': ServerMessageMap['context.update']
   // session.getMessageCount：同名 reply（payload 消费型，悬停详情卡消息计数通道 2）。

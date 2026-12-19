@@ -306,17 +306,6 @@ export interface ISessionService {
    * 「未激活」缺省 View（reply 契约 planState 无 null 域）。
    */
   getPlanState(sessionId: string): Promise<PlanStateView>
-  /**
-   * 获取 workflow 内 agent call 的对话流历史。
-   * agentCallSessionId 是 trace[].sessionId（pi session ID），按 sessionId 全局查找 JSONL。
-   */
-  getAgentCallHistory(sessionId: string, agentCallSessionId: string): Promise<{ messages: Message[]; truncated: boolean }>
-  /**
-   * 解析 agent call 对话流 JSONL 绝对路径（与 getAgentCallHistory 共用 record 查找路径
-   * ——subagentId → record.sessionFile，见 session-records.ts）。
-   * 找不到返回空串（展示型功能，不 throw）。
-   */
-  getAgentCallFilePath(sessionId: string, agentCallSessionId: string): Promise<string>
   /** 触发 workflow 生命周期操作（abort / resume，经扩展 slash command，不经 LLM） */
   workflowAction(sessionId: string, action: 'abort' | 'resume', runId: string): Promise<void>
   /**

@@ -258,7 +258,7 @@ describe("mock-domains", () => {
       // [待裁决项 4] found: true = mock 的 session 恒在册（「不在册」形态无 mock 数据源）
       expect(await session.getSubagents('other')).toEqual({ subagents: [], oversize: undefined, found: true })
       expect(await session.getSubagentHistory('s1', 'a1')).toEqual([])
-      expect(await session.getAgentCallHistory('s1', 'ac1')).toEqual([])
+
       expect((await session.getWorkflows('s3')).workflows.length).toBeGreaterThan(0)
       expect(await session.getWorkflows('other')).toEqual({ workflows: [], oversize: undefined, found: true })
       // workflow 可视化拉取（G4 锚定补齐成员）：两通道按 runId 查预置表分发（[D8]
@@ -287,13 +287,12 @@ describe("mock-domains", () => {
         const dag = await session.getWorkflowDag('s3', actorId)
         expect('dag' in dag || dag.code === 'legacy_format_unsupported', `${actorId} DAG 回执可达（成功臂或 dag-error 错误臂）`).toBe(true)
       }
-      // [G4 锚定补齐] 缺失成员 stub：引擎配置视图 / 默认引擎回执回显 / agent call 路径恒空串
+      // [G4 锚定补齐] 缺失成员 stub：引擎配置视图 / 默认引擎回执回显
       //（engineModels/engineDefaults = engine-provider-unification D5 扩展键，mock 层空表/空偏好）
       expect(await session.getSubagentEngineConfig()).toEqual({ engines: [], defaultEngine: '', engineModels: {}, engineDefaults: {} })
       expect(await session.setSubagentDefaultEngine('eng-x')).toEqual({ engineId: 'eng-x' })
       // D5 per-engine 默认模型写入：回执 = 请求值回显（setSubagentDefaultEngine mock 同模式）
       expect(await session.setSubagentEngineDefaultModel('eng-x', 'prov-a/m-1')).toEqual({ engineId: 'eng-x', modelRef: 'prov-a/m-1' })
-      expect(await session.getAgentCallFilePath('s1', 'ac1')).toBe('')
       // workflowAction action 为 'abort' | 'resume'（resume 与 abort 同款 stub resolve——tray-panel-interact §3.3 D4；本用例以 'abort' 字面量调用）
       await expect(session.workflowAction('s3', 'abort', 'r1')).resolves.toBeUndefined()
       await expect(session.subagentAction('s3', 'message', { text: 'hi' })).resolves.toBeUndefined()

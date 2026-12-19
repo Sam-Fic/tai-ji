@@ -66,7 +66,7 @@ vi.mock('@/stores/chat', () => ({
 }))
 // [F9/缺陷 B 懒建门] drawer 查看态豁免源替身：本文件 node 环境无 panel/drawer 装配链，
  // 真实 getViewedVids 恒空集——用替身分别驱动「未查看」与「查看中」两分支（装配体归
- // agentcall-lru-linkage / chat store 注入链测）。
+ // viewed-vids-linkage / chat store 注入链测）。
 vi.mock('@taiji/core/domain/drawer', () => ({
   getViewedVids: () => storeMocks.viewedVids,
 }))

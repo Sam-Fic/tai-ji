@@ -73,6 +73,6 @@ export interface DrawerControlState { // oe-exempt:20261003:framework:类型契�
 
 /** openSubagent 的参数（D3/D4：drawer SubagentTab 复用 MessageStream，virtualId 由调用方算好传入） */
 export interface OpenSubagentOptions { // oe-exempt:20261003:framework:类型契约先行——容器契约层声明，D1 下游单元即为消费方
-  /** subagent 虚拟 id（subagentVirtualId/agentCallVirtualId 算好的字符串），core 不感知 id 结构，原样存为 selectedSubagentId */
+  /** subagent 虚拟 id（subagentVirtualId 算好的字符串），core 不感知 id 结构，原样存为 selectedSubagentId */
   virtualId: string
 }

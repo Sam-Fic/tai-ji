@@ -57,7 +57,6 @@ vi.mock('@/composables/features/sidebar/useSidebar', () => ({
 // mock sessionApi（FR-2/FR-5 数据加载用）
 vi.mock('@taiji/core/transport/api/domains/session', () => ({
   getWorkflows: vi.fn(),
-  getAgentCallHistory: vi.fn().mockResolvedValue([]),
 }))
 vi.mock('@/api', async (importActual) => {
   const actual = await importActual<typeof import('@/api')>()
@@ -900,7 +899,6 @@ describe('useHandoffEffect.bindHandoffEffect', () => {
  *
  * [HISTORICAL] overlay 相关用例已随 U7 移除：FR-3（backToMain）、FR-7（tombstone 防复活）、
  * B3（backFromAgentCall）。这些均依赖 overlay viewing 状态机，overlay 移除后概念消失。
- * agentcall 清理映射测试见 workflow.test.ts（registerAgentCall + deleteSession 路径）。
  */
 
 
@@ -932,10 +930,6 @@ describe('M7 FR-1: isSubagentVirtualId 三段结构校验（排除旧两段式�
   it('旧两段式 key 返回 false（INVAR-1.4 排除残留）', () => {
     // 防退化：旧格式 subagent:foo（无 mainSid 段）不应被识别为合法虚拟 key
     expect(isSubagentVirtualId('subagent:foo')).toBe(false)
-  })
-
-  it('agentcall 前缀返回 false', () => {
-    expect(isSubagentVirtualId('agentcall:x')).toBe(false)
   })
 
   it('普通 session id 返回 false', () => {

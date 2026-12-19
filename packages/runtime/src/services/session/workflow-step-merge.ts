@@ -157,8 +157,8 @@ function toIsoTimestamp(ms: number): string {
  * 状态权威——model 是成员创建期盖章的执行模型，record-created 帧 / settled 条目双落点；
  * trace 侧不供源，见下），编排结构（phase/agent/id）与 ① 独有派生（lastProgressAt/
  * token 拆分——record 只有 totalTokens 总量，无法无损映射 input/output 二元组，保留
- * trace 值）维持 trace。sessionId = record.subagentId（trace.sessionId 语义即 record id，
- * getAgentCallHistory 按它查找——record-only 行与覆盖行都必带，否则步骤点击 no-op）。
+ * trace 值）维持 trace。sessionId = record.subagentId（trace.sessionId 语义即 record id——
+ * record-only 行与覆盖行都必带，供 workflow 视图成员展示消费）。
  *
  * model 取 record 而非维持 trace 的原因：run 级模型显示链（renderer
  * resolveSubagentModelDisplay 五级回退）以 call.model 为盖章值兜底，而 v2 投影的 trace

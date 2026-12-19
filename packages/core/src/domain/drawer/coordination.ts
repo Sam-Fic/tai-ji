@@ -99,7 +99,7 @@ export function setDrawerTab(tab: RightDrawerTab): void {
 /**
  * 打开 subagent tab，展示指定 subagent 的只读对话流（D3：复用 MessageStream）。
  * virtualId 由调用方（chat subagent 块 / composer 任务托盘）用
- * subagentVirtualId(mainSid, subId) 或 agentCallVirtualId(acsId) 算好传入；core 不感知 id 结构。
+ * subagentVirtualId(mainSid, subId) 算好传入；core 不感知 id 结构。
  * 选中态（selectedSubagentId）落 subagent 内容域分区（§6.6①），切 tab + 开 drawer 落控制态。
  */
 export function openSubagent(opts: OpenSubagentOptions): void {

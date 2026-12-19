@@ -14,42 +14,26 @@
  *   + 客户端 outcome-only 兜底派生视图（U4 A8，判定先行）
  *   + 空历史时 task 用户气泡种入（drawer-blank u2：outcome 先行、seed 复用分区空检查随后，
  *   判定顺序即优先级）
- * - agentcall 两段式：快照只读，仅拉历史（D4：不接实时流式；现余 drawer workflow tab
- *   入口）+ 登记虚拟 key 到主 session 清理映射（[MUST_FIX 1]，防 deleteSession 泄漏）
  * - 三段式管线的消费方除 drawer 外还有 workflow-viz agent tab（经独立 streamScope
  *   接入，组件卸载自停）——同一套拉历史 + 订阅 + 兜底编排，零新链
  */
 import { ref, type ComputedRef } from 'vue'
 import { useChatStore } from '@/stores/chat'
-import { usePanelStore } from '@/stores/panel'
 import {
   useSubagentStore,
   isSubagentVirtualId,
   extractSubagentId,
   extractMainSessionId,
 } from '@/stores/subagent'
-import {
-  useWorkflowStore,
-  isAgentCallVirtualId,
-  extractAgentCallSessionId,
-} from '@/stores/workflow'
-import { getAgentCallHistory } from '@taiji/core/transport/api/domains/session'
 import type { Message, SubagentRecord } from '@taiji/shared'
 import { DEFAULT_ENGINE_ID } from '@/constants/engine-icons'
 import { toErrorMessage } from '@taiji/core'
 
 export interface SubagentTabDataDeps {
-  /** 当前选中 subagent 的 record（组件 computed；三段式虚拟 id 才有，agentcall 两段式为 null） */
+  /** 当前选中 subagent 的 record（组件 computed） */
   currentRecord: ComputedRef<SubagentRecord | null>
   /** 兜底派生视图的「无结果」文案（i18n key 由组件注入，composable 不绑 useI18n） */
   noOutcomeText: () => string
-  /**
-   * [可视化] agentcall 快照的归属主 session 显式覆盖（可选；缺省回落焦点 pane 的
-   * focusedSessionId——SubagentTab 现状行为不变）。workflow-viz overlay 的 agent tab
-   * 必传：overlay 绑定发起 session（D11⑤ 不随焦点切换），焦点漂移窗口内的信号重新拉取
-   * 若走焦点 session 会打错分区且清理映射登记错位。
-   */
-  agentcallMainSid?: () => string | undefined
   /**
    * 流式订阅 scope token（可选；缺省 STREAM_SCOPE = drawer 单例语义）。多消费方并存
    * 时必须各持独立 token——workflow-viz agent tab 与 drawer 可能同时挂载（overlay 盖在
@@ -94,9 +78,7 @@ function outcomeFallbackMessages(record: SubagentRecord, noOutcomeText: string):
 
 export function useSubagentTabData(deps: SubagentTabDataDeps) {
   const chatStore = useChatStore()
-  const panelStore = usePanelStore()
   const subagentStore = useSubagentStore()
-  const workflowStore = useWorkflowStore()
 
   // 订阅 scope token：缺省 drawer 单例；多消费方（wf-viz agent tab）传独立 token
   const streamScope = deps.streamScope ?? STREAM_SCOPE
@@ -104,7 +86,7 @@ export function useSubagentTabData(deps: SubagentTabDataDeps) {
   const loadError = ref<string | null>(null)
 
   /**
-   * 按虚拟 id 类型分派加载（subagent 三段式 / agentcall 两段式，主体在对应 loader 内）。
+   * 按虚拟 id 类型分派加载（subagent 三段式；非虚拟 id 不加载）。
    * - subagent 三段式：fetchAndInject 拉历史（返回值 = 拉取的 history；空历史不写分区，u1 契约）
    *   + 恒订阅 stream（E-4 / R3 消解：不再依赖 isRunning 陈旧缓存判定订阅时机——entry 帧
    *   消费走 routeInbound 兜底链不依赖 drawer，订阅打开即挂，非 running 时空转零成本；B2 后
@@ -112,15 +94,12 @@ export function useSubagentTabData(deps: SubagentTabDataDeps) {
    *   内 B2 注释）
    *   空历史时兜底判定顺序即优先级（drawer-blank-fix 设计 §7.2）：①outcome 派生视图（非 pi）先行
    *   ②task 用户气泡种入随后——两判定共用分区空检查，①命中或 E-4 已派生时②自然跳过
-   * - agentcall 两段式：快照只读，仅拉历史（D4：不接实时流式）
    */
   async function loadSubagentData(vid: string): Promise<void> {
     loadError.value = null
     try {
       if (isSubagentVirtualId(vid)) {
         await loadSubagentVirtualPartition(vid)
-      } else if (isAgentCallVirtualId(vid)) {
-        await loadAgentCallSnapshot(vid)
       }
     } catch (e) {
       loadError.value = toErrorMessage(e)
@@ -187,21 +166,6 @@ export function useSubagentTabData(deps: SubagentTabDataDeps) {
         markDegraded: (id, recId) => chatStore.markSubagentStreamDegraded(id, recId),
       },
     )
-  }
-
-  /** agentcall 两段式主体：快照只读拉历史 + 主 session 清理映射登记。 */
-  async function loadAgentCallSnapshot(vid: string): Promise<void> {
-    // D4：agentcall 快照只读。mainSid 优先取显式覆盖（overlay agent tab 绑定发起
-    // session，D11⑤），缺省回落焦点 pane（虚拟 id 两段式不含 mainSid）。
-    const mainSessionId = deps.agentcallMainSid?.() ?? panelStore.focusedSessionId
-    if (!mainSessionId) return
-    const acsId = extractAgentCallSessionId(vid)
-    const history = await getAgentCallHistory(mainSessionId, acsId)
-    chatStore.setMessages(vid, history)
-    // [MUST_FIX 1] 登记 agentcall 虚拟 key 到主 session 清理映射：agentcall 两段式无 mainSid
-    // 前缀，LRU isVirtualKeyOf 覆盖不到，deleteSession 须经此映射清 agentcall 虚拟分区（防泄漏）。
-    // 原 overlay 时代由 workflow.selectAgentCall 内部登记；overlay 移除后 SubagentTab 显式接管。
-    workflowStore.registerAgentCall(mainSessionId, vid)
   }
 
   /** 停止当前 scope 的 stream 订阅（切换 subagent / 组件卸载时调） */

@@ -565,20 +565,13 @@ export type {
   ImportCandidatesRequest, ImportCandidatesReply, ImportCandidate, ImportCandidateDir,
   ImportRequest, ImportReply,
 } from './import-session'
-// 虚拟 session ID 工厂（subagent 三段式 / agent call 两段式）——跨层协议级 key 约定 SSOT
+// 虚拟 session ID 工厂（subagent 三段式）——跨层协议级 key 约定 SSOT
 export {
   SUBAGENT_PREFIX,
   subagentVirtualId,
   isSubagentVirtualId,
   extractSubagentId,
   extractMainSessionId,
-  // [cleanup-legacy] agentcall: 通道出口保留（runtime vid 守卫测试与 renderer 兼容
-  // 分支经 barrel 消费——通道构造点已清零，零活跃入口构造 agentcall:，本出口仅为
-  // 存量消费面的导入兼容；E23 全量联动拆除随 renderer 禁触面另行收口）
-  AGENTCALL_PREFIX,
-  agentCallVirtualId,
-  isAgentCallVirtualId,
-  extractAgentCallSessionId,
   resolveVirtualSessionId,
 } from './virtual-session-id'
 // vid RPC 门（RPC command 入口统一拦截虚拟会话 id）——core transport request / renderer boot 共用
@@ -586,8 +579,6 @@ export {
   VID_RESOLVABLE_RPC,
   VID_RPC_REJECTED_CODE,
   VidRpcRejectedError,
-  registerVidOwnerResolver,
-  __clearVidOwnerResolverForTest,
   gateVidRpcSessionId,
 } from './vid-rpc-gate'
 // 终端实例编号格式谓词（`term:<sid>:<seq>`，terminal-multi-instance §0.5 P7 精确前缀口径）——

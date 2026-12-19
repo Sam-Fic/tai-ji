@@ -1,5 +1,5 @@
 /**
- * Workflow store —— workflow 列表 + agentcall 虚拟 key 清理映射。
+ * Workflow store —— workflow 列表 + 事件流缓存。
  *
  * 依赖方向：无（stores 间禁止互相 import）。跨 store 编排（chatStore.setMessages 等）
  * 由调用方通过回调注入，store 内不 import 其他 store。
@@ -7,38 +7,19 @@
  * 职责：
  * - 共享 workflow 列表（records）—— 所有消费方（composer 任务托盘 / workflow-viz overlay
  *   实况视图）只读消费
- * - agentcall 虚拟 key 清理映射（mainSessionAgentCalls）：deleteSession 时清 agentcall 虚拟分区
  * - [可视化 U5/D11] 事件流缓存（runId 分区 + LRU5 + 活跃 run 锚 + workflowUpdate 信号
  *   联动 force 重新拉取）—— workflow-viz 面板（overlay 右栏实况面板）消费
  *
- * [HISTORICAL] overlay 展示层已于 U7 移除（drawer tab 化）：
- * 原 agentCallMap（Panel overlay 的 agent call sessionId）+ isViewing/getViewingAgentCallId/
- * getActiveAgentCallVirtualId + selectAgentCall/backFromAgentCall 均为 overlay 全屏替换模式产物。
- * drawer tab 并排模型下，agent call 详情在 drawer SubagentTab 内自治（直接 getAgentCallHistory +
- * setMessages），不再经 store overlay 状态机。agentcall 虚拟 key 的 deleteSession 清理映射
- * （mainSessionAgentCalls + getAgentCallVirtualIdsByMain + clearAgentCallMapping）保留——
- * isVirtualKeyOf 只匹配 subagent: 前缀不匹配 agentcall:，此映射是 agentcall 清理唯一通路
- * （review MUST_FIX 1）。drawer SubagentTab agentcall 分支经 registerAgentCall 登记到此映射。
+ * [HISTORICAL] overlay 展示层已于 U7 移除（drawer tab 化）；
  * [2026-09-16 侧栏任务 tab 退役] sidebar 视图 2 簇（per-panel 选中 runId 状态 + 选中 /
  * 返回 / 读取当前详情三支函数）随 Agents/Flows tab 删除——生产消费方（侧栏列表与详情挂载
  * 分支 + 侧栏子代理动作 composable 的选中与返回 handler）已退役，workflow 详情统一收敛
  * drawer workflow tab。
- *
- * 虚拟 session ID 格式：`agentcall:<sessionId>`（agent call 对话流）
- * chatStore.messages Map 支持任意 string key，直接用虚拟 session ID 注入消息。
  */
 import { defineStore } from 'pinia'
 import { getCurrentScope, onScopeDispose, ref } from 'vue'
 import type { ComputedRef } from 'vue'
 import type { WorkflowAgentCall, WorkflowRunEventEntry, WorkflowRunRecord, WorkflowRunEventsErrorCode } from '@taiji/shared'
-// 虚拟 session ID 工厂 SSOT 迁至 @taiji/shared/virtual-session-id（跨层协议级约定）。
-// 此处 re-export 保持现有 import 路径向后兼容；本 store body 清理逻辑用本地 import。
-export {
-  AGENTCALL_PREFIX,
-  agentCallVirtualId,
-  isAgentCallVirtualId,
-  extractAgentCallSessionId,
-} from '@taiji/shared'
 import { createInflightDedup } from '@taiji/core/foundation/create-inflight-dedup'
 import { createPartitionedLoadState, createPartitionedRecords } from '../lib/partitioned-session-records'
 import { session as sessionApi } from '@/api'
@@ -131,13 +112,6 @@ export const useWorkflowStore = defineStore('workflow', () => {
   const { isLoadingOf, loadErrorOf, oversizeOf } = loadState
 
   /**
-   * [M7 D6] mainSessionId → Set<agentCallVirtualId> 映射。
-   * agentcall 虚拟 key 是两段式（agentcall:<agentCallSessionId>），不含 mainSid 命名空间，
-   * 主 session delete 时无法按前缀定位。此映射让 deleteSession 经它清全部 agentcall virtualId。
-   */
-  const mainSessionAgentCalls = new Map<string, Set<string>>()
-
-  /**
    * [W0/D4] per-session in-flight 拉取登记（并发失效共享一次拉取）。
    * 同 sid 在途期间的新调用（信号 / running 重试）不另起 RPC——返回在途 promise 并置
    * dirty，由在途完成后的补充拉取兜底。renderer 的信号一次性不可重放，只合并不补充拉取会丢
@@ -168,8 +142,6 @@ export const useWorkflowStore = defineStore('workflow', () => {
   // [W15] 防御性清理：inflightDedup / dirtyWorkflows 是非响应式 Map（不在 ref 里），HMR /
   // store dispose 时主动 clear，防旧实例的 drainDirty 读到已废弃 store 的簿记。参照
   // subagent.ts 的 onScopeDispose panelStreamUnsub 模式。
-  // mainSessionAgentCalls 由 clearWorkflows / clearAgentCallMapping 显式管理（业务路径触发），
-  // 此处不重复清理（避免与 deleteSession 的精确清理冲突）。
   if (getCurrentScope()) {
     onScopeDispose(() => {
       // [W0/D4] 拉取收敛簿记一并清：在途 promise 完成后的 drainDirty 读到空簿记 → 不补充拉取
@@ -234,9 +206,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
   //    LRU 上界 5（防长会话内存累积）；
   // ③ 切换 run——关全部 run 级 tab 归 overlay 容器（面板按 runId 重挂载，tab 随挂载态
   //    消亡）；store 侧活跃锚换指 + 在途丢弃即数据范围完备；
-  // ④ agentcall 分区——复用现状 LRU 联动与 registerAgentCall（面板 agent tab 经
-  //    useSubagentTabData 走既有编排，本 store 零新增）；
-  // ⑤ session 删除——clearSession 扩展清缓存与活跃锚（上方 clearSession 内）。
+  // ④ session 删除——clearSession 扩展清缓存与活跃锚（上方 clearSession 内）。
 
   const WORKFLOW_RUN_EVENTS_LRU_LIMIT = 5
   /** runId → 事件流缓存条目（D11②；overlay 关闭不清）。 */
@@ -262,8 +232,8 @@ export const useWorkflowStore = defineStore('workflow', () => {
   /**
    * [可视化 D11] 活跃 run 信号纪元（每次 workflowUpdate 信号命中活跃 run 分支时自增）。
    * 消费方 = overlay 内的 agent tab 快照侧（AgentTabContent watch 本纪元重调快照拉取，
-   * 设计 §3.1-2/D8「实时性由列表 status + workflowUpdate 信号重新拉取体现」的 agentcall
-   * 半边接线）；纪元自增即代表「活跃 run 有新信号」，重新拉取目标由消费方各自的 virtualId 决定。
+   * 设计 §3.1-2/D8「实时性由列表 status + workflowUpdate 信号重新拉取体现」）；纪元自增
+   * 即代表「活跃 run 有新信号」，重新拉取目标由消费方各自的 virtualId 决定。
    */
   const activeRunSignalEpoch = ref(0)
 
@@ -534,19 +504,17 @@ export const useWorkflowStore = defineStore('workflow', () => {
     if (anchor !== null && anchor.sessionId === sid) {
       void loadWorkflowRunEvents(sid, anchor.runId, { force: true })
       // [可视化 D11] 信号纪元自增——通知活跃 run 的 agent tab 快照侧重新拉取（§3.1-2：
-      // 对话流子页 = 拉取时刻快照 + 信号触发重新拉取；事件流 force 重新拉取之外，
-      // agentcall 快照通道同链刷新）
+      // 对话流子页 = 拉取时刻快照 + 信号触发重新拉取；事件流 force 重新拉取之外，成员
+      // 对话流快照同链刷新）
       activeRunSignalEpoch.value += 1
     }
   }
 
-  /** 清空所有 workflow 分区 + 清 agentcall 映射（全局重置场景用） */
+  /** 清空所有 workflow 分区（全局重置场景用） */
   function clearWorkflows(): void {
     // RD-3#12：整表替换 records + 全清 loading/error（+ oversize）三 facet，与 clearSession
     // 全清对齐——残留 loading=true → spinner 永转 / 残留 error → 错误态卡死。
     partition.recordsBySession.value = new Map()
-    // W3-2：清非响应式的 mainSessionAgentCalls（registerAgentCall 写入，deleteSession/clearWorkflows 调本函数清）
-    mainSessionAgentCalls.clear()
     loadState.clearAll()
     // [W0/D4] 拉取收敛簿记一并清（同 clearSession / dispose 三点清理义务）
     inflightDedup.clear()
@@ -556,53 +524,6 @@ export const useWorkflowStore = defineStore('workflow', () => {
     runEventsLruOrder.length = 0
     activeWorkflowRun.value = null
     runEventsInflight.clear()
-  }
-
-  /**
-   * [U7 MUST_FIX 1] 登记 agentcall 虚拟 key 到主 session 清理映射。
-   *
-   * drawer SubagentTab agentcall 分支（workflow tab 点 agent call 入口）拉取历史 + setMessages 后，
-   * 调本方法登记 virtualId → mainSessionId。deleteSession 时 cleanupSessionState 经
-   * getAgentCallVirtualIdsByMain(mainSid) 反查全部 agentcall virtualId，逐一 evictVirtualKey 清理。
-   *
-   * 必要性：agentcall 虚拟 key 是两段式（agentcall:<acsId>），不含 mainSid 命名空间，
-   * LRU isVirtualKeyOf 前缀清理（仅匹配 subagent:）覆盖不到，此映射是 agentcall 清理唯一通路。
-   * 原 overlay 时代由 selectAgentCall 内部维护此映射；overlay 移除后 SubagentTab 显式调本方法接管。
-   */
-  function registerAgentCall(mainSessionId: string, virtualId: string): void {
-    const set = mainSessionAgentCalls.get(mainSessionId) ?? new Set<string>()
-    set.add(virtualId)
-    mainSessionAgentCalls.set(mainSessionId, set)
-  }
-
-  /**
-   * [M7 D6] 查询主 session 名下的全部 agentcall virtualId（deleteSession 调，精确清理不泄漏）。
-   * 返回后调用方负责 delete messages[key]。virtualId 由 registerAgentCall 登记。
-   * [B9] 消费方新增 LRU 联动驱逐（agentcall-lru-linkage 装配回调：筛除 viewedVids 后
-   * 交 core lru.ts 执行删除）；deleteSession 路径仍全量清理（无豁免）。
-   */
-  function getAgentCallVirtualIdsByMain(mainSessionId: string): string[] {
-    return [...(mainSessionAgentCalls.get(mainSessionId) ?? [])]
-  }
-
-  /**
-   * agentcall vid 反查归属主 session id（vid RPC 门消费）。
-   *
-   * agentcall 两段式 vid 无归属命名空间，shared vid-rpc-gate 的 owner 注入口
-   * （registerVidOwnerResolver）经 boot 装配指向本方法——agentcall vid 到达
-   * VID_RESOLVABLE_RPC 查询时在此反查解析。线性遍历（映射条目 = 打开过的
-   * agentcall 视图数，个位数量级）；未命中返回 undefined（门转 unresolvable 拒绝）。
-   */
-  function findMainSessionIdByAgentCallVid(virtualId: string): string | undefined {
-    for (const [mainSid, vids] of mainSessionAgentCalls) {
-      if (vids.has(virtualId)) return mainSid
-    }
-    return undefined
-  }
-
-  /** [M7 D6] deleteSession 后清映射条目（主 session 已删，映射无意义） */
-  function clearAgentCallMapping(mainSessionId: string): void {
-    mainSessionAgentCalls.delete(mainSessionId)
   }
 
   return {
@@ -627,9 +548,5 @@ export const useWorkflowStore = defineStore('workflow', () => {
     releaseActiveWorkflowRun,
     loadWorkflowRunEvents,
     activeRunSignalEpoch,
-    registerAgentCall,
-    getAgentCallVirtualIdsByMain,
-    findMainSessionIdByAgentCallVid,
-    clearAgentCallMapping,
   }
 })

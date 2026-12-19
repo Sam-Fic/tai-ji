@@ -185,9 +185,9 @@ describe('H7 — [F17/E5] LRU 驱逐清理接线（registerSessionEviction）', 
     // 幂等：重复驱逐与无分区会话 no-op 不抛错
     expect(() => triggerSessionEvictions('s1')).not.toThrow()
     expect(() => triggerSessionEvictions('ghost')).not.toThrow()
-    // 非三段式键（agentcall 等双段键）不归属任何 main session，驱逐后保留
-    sm.applySubagentStreamChunk('agentcall:x', 'k', 1, 0, 'z')
+    // 非三段式键不归属任何 main session，驱逐后保留
+    sm.applySubagentStreamChunk('other:x', 'k', 1, 0, 'z')
     triggerSessionEvictions('x')
-    expect(sm._chunkPartitionsForTest.has('agentcall:x')).toBe(true)
+    expect(sm._chunkPartitionsForTest.has('other:x')).toBe(true)
   })
 })

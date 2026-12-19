@@ -51,7 +51,6 @@ vi.mock('@taiji/core/transport/api/domains/session', () => ({
   // RT-4#8 起 API 返结构化形状 { subagents, oversize }（store 按此解构）
   getSubagents: vi.fn().mockResolvedValue({ subagents: [], oversize: false }),
   getWorkflows: vi.fn().mockResolvedValue({ workflows: [], oversize: false }),
-  getAgentCallHistory: vi.fn().mockResolvedValue([]),
 }))
 vi.mock('@taiji/core/transport/api/domains/chat', () => ({
   getHistory: mocks.getHistory,

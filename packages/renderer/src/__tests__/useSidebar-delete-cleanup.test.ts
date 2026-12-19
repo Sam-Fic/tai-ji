@@ -134,7 +134,6 @@ import { useCommandStore } from '@/composables/features/command/useCommandStore'
 import { useForkNoticeFeed, pushForkNoticeAsk, resetForkNoticeFeed } from '@/composables/effects/useForkNoticeEffect'
 import { useBtwTabData, getBtwSessionIdsByMain } from '@/composables/panel/useBtwTabData'
 import { useChatStore } from '@/stores/chat'
-import { useWorkflowStore } from '@/stores/workflow'
 import { registerSessionCleanup, __clearSessionCleanupRegistryForTest } from '@/composables/useSessionScopedState'
 // [display-containers §7.4 发起会话删除级联 browser 分支] 浮层开合态（core SSOT）真身：
 // 断言删除发起会话才关浮层（S5 反向断言 = 删非发起会话浮层不动）
@@ -418,7 +417,7 @@ describe('useSidebar deleteSession 触发 session-scoped cleanup（W5 / ADR-0049
   })
 })
 
-// ── [M4-a / btw-question D4 消费方①] deleteSession 级联的前端路径（m7/agentcall 先例同构）──
+// ── [M4-a / btw-question D4 消费方①] deleteSession 级联的前端路径 ──
 // useBtwTabData 最小宿主：仅用于经真实 refresh 登记 mainSid → 线 session id 映射（登记清单先写后读）。
 const BtwHost = defineComponent({
   props: { sid: { type: String, required: true } },
@@ -433,19 +432,17 @@ function msg(id: string): Message {
 }
 
 describe('useSidebar deleteSession 级联前端路径：btw 线虚拟分区 + 派生键清理（M4-a）', () => {
-  it('U-M4a：枚举名下 btw 线 → 逐线清线分区 + 派生 subagent/agentcall 键 → 清映射；他主名下线不受误伤', async () => {
+  it('U-M4a：枚举名下 btw 线 → 逐线清线分区 + 派生 subagent 键 → 清映射；他主名下线不受误伤', async () => {
     // 登记清单：真实 refresh 拉取 session.list{surface:'btw'} → reconcile 登记映射（M3-b 先写后读）
     btwListMock.mockResolvedValue([{ cwd: '/proj', sessions: [{ id: 'line-c1', label: 'btw-1', cwd: '/proj', status: 'idle', lastActiveAt: 0, surface: 'btw' }] }])
     const host = mount(BtwHost, { props: { sid: 's1' } })
     await flushPromises()
     expect(getBtwSessionIdsByMain('s1')).toEqual(['line-c1'])
 
-    // 分区：线分区 + 派生键（D9③ 中段位约定：owner = 线 session id）+ agentcall（按线 id 挂名）
+    // 分区：线分区 + 派生键（D9③ 中段位约定：owner = 线 session id）
     const chat = useChatStore()
     chat.setMessages('line-c1', [msg('l1')])
     chat.setMessages(subagentVirtualId('line-c1', 's1'), [msg('d1')])
-    chat.setMessages('agentcall:acs-c1', [msg('ac1')])
-    useWorkflowStore().registerAgentCall('line-c1', 'agentcall:acs-c1')
     chat.setMessages('line-c2', [msg('keep')]) // 他主名下线（对照）
     chat.setMessages('s2', [msg('other-main')]) // 相邻主分区（对照）
     // 前置：seed 生效（防假绿）
@@ -461,7 +458,6 @@ describe('useSidebar deleteSession 级联前端路径：btw 线虚拟分区 + �
     // 级联：线分区 + 派生两半边清；映射出册；不误伤对照
     expect(chat.getMessages('line-c1')).toHaveLength(0)
     expect(chat.getMessages(subagentVirtualId('line-c1', 's1'))).toHaveLength(0)
-    expect(chat.getMessages('agentcall:acs-c1')).toHaveLength(0)
     expect(getBtwSessionIdsByMain('s1')).toEqual([])
     expect(chat.getMessages('line-c2')).toHaveLength(1)
     expect(chat.getMessages('s2')).toHaveLength(1)

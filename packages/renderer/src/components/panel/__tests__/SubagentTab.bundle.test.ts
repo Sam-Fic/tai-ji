@@ -261,15 +261,6 @@ describe('SubagentTab live 流降级提示条（M3 D6）', () => {
     expect(wrapper.find(`[data-testid="${DEGRADED_TESTID}"]`).exists()).toBe(false)
   })
 
-  it('agentcall 快照视图无 live 流：降级位为真也不显示提示条', async () => {
-    degradedRef.value = true
-    drawerState.selectedSubagentId.value = 'agentcall:acs-1'
-    const wrapper = mountTab()
-    await nextTick()
-
-    expect(wrapper.find(`[data-testid="${DEGRADED_TESTID}"]`).exists()).toBe(false)
-    expect(wrapper.find('[data-testid="message-stream-stub"]').exists()).toBe(true)
-  })
 })
 })
 
@@ -526,32 +517,6 @@ describe('SubagentTab 二级 tab 编排（subagent-detail-tabs）', () => {
     expect(wrapper.findComponent({ name: 'HoverCopy' }).props('text')).toBe(agentRef)
     // 长路径不进行内 DOM（窄 tab 不被挤爆）
     expect(tabName.text()).not.toContain('/Applications')
-  })
-
-  it('agentcall 域同款短名化：call.agent 为路径时 tab 显示 basename', async () => {
-    workflowRecordsFixture = [
-      {
-        runId: 'wf-1',
-        scriptName: 'flow',
-        status: 'running',
-        startedAt: '2026-10-06T00:00:00Z',
-        agentCalls: [
-          {
-            id: 0,
-            agent: '/abs/agents/reviewer.md',
-            status: 'running',
-            sessionId: 'sa-wf-1',
-            memberRecordId: 'sa-wf-1',
-          },
-        ],
-      },
-    ]
-    drawerState.selectedSubagentId.value = 'agentcall:sa-wf-1'
-    const wrapper = mountTab()
-    await nextTick()
-    await nextTick()
-    await nextTick()
-    expect(wrapper.find('[data-testid="drawer-subagent-tab-label-0"]').text()).toBe('reviewer')
   })
 
   it('F19 最近关闭恢复：关闭最后一个 tab 后空态出现「重新打开 <最近关闭的>」，点击恢复并激活', async () => {

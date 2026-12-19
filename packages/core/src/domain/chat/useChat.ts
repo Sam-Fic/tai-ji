@@ -2113,7 +2113,7 @@ function readPartitionKeys(chat: ChatStoreInstance): Set<string> {
  * 逐个删除全同步），单线程同步执行内无并发窗口，差集即被驱逐集合（含联动驱逐的派生键）。
  * [缺陷 A 修复确认] 未 touch 主分区（无 sessionLastAccessed 记录）现按 lastAccessed=0
  * 最旧候选参与淘汰——差集自动覆盖这类分区（驱逐发生 → before 有、after 无），退订与
- * 停发 RPC 对它们同样生效，无需本函数额外判定。派生键（subagent:/agentcall: 前缀）无订阅
+ * 停发 RPC 对它们同样生效，无需本函数额外判定。派生键（subagent: 前缀）无订阅
  * 簿记（ensureStreamSubscription 只以真实 sid 调用），跳过——簿记失效是 no-op，退订是纯冗余 RPC。
  *
  * 与 disposeSession（删除路径）的分工：disposeSession 走 clearSubscription 全清（session

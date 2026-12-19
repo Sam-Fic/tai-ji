@@ -8,16 +8,12 @@
   入口迁入 Composer subagent 通道（见 Composer.vue 与 useSubagentChannel）；空态提供「重新
   打开 <最近关闭的>」（仅保留最近 1 个，会话内存态，F19）。
 
-  两类虚拟 id（D4）：
-  - subagent:<mainSid>:<subId> 三段式（chat 块 / sidebar 入口）：
-    fetchAndInject 拉历史注入虚拟分区（空历史不写分区，drawer-blank u1）+ 恒订阅 stream_delta 实时增量（E-4：entry 帧走
-    routeInbound 兜底链消费，不依赖 drawer 打开；此处只管打字机 delta）
-  - agentcall:<acsId> 两段式（workflow tab 点 agent call 入口）：
-    快照只读，仅拉历史不接实时流式（D4 裁决：agent call 实时性由 workflow tab 列表 status 体现）
+  虚拟 id（D4）：subagent:<mainSid>:<subId> 三段式（chat 块 / sidebar 入口）：
+  fetchAndInject 拉历史注入虚拟分区（空历史不写分区，drawer-blank u1）+ 恒订阅 stream_delta 实时增量（E-4：entry 帧走
+  routeInbound 兜底链消费，不依赖 drawer 打开；此处只管打字机 delta）。
 
-  mainSid 来源：panelStore.focusedSessionId（主 session）。
   MessageStream 对虚拟 id 透明（chatStore.messages Map 按虚拟 id 分区），forceWorking
-  内部已按 isSubagentVirtualId 判定（agentcall 不生效，快照视图）。
+  内部已按 isSubagentVirtualId 判定。
 -->
 <template>
   <div class="flex h-full min-h-0 flex-col" data-testid="drawer-subagent-tab">
@@ -118,15 +114,11 @@
       </div>
 
       <!-- 对话流：复用 MessageStream（D3 硬约束，禁止重建任何 turn/block/thinking/markdown 渲染）。
-           MessageStream 按 :session-id 读 chatStore.messages 虚拟分区，对虚拟 id 完全透明。
-           mainSessionId = panelStore.focusedSessionId（头部注释同源约定）——agentcall 两段式
-           vid 的归属解析（file 白名单/markdown 路径 cwd 回真实 session）依赖它；subagent:
-           三段式自带 mainSid 不消费。 -->
+           MessageStream 按 :session-id 读 chatStore.messages 虚拟分区，对虚拟 id 完全透明。 -->
       <MessageStream
         v-else
         :key="activeTab"
         :session-id="activeTab"
-        :main-session-id="panelStore.focusedSessionId ?? undefined"
       />
 
       <!-- 已停诊断行（G9/F21）：已停 chatCapable 实例仍挂 composer（停发门在 lane.send，
@@ -147,7 +139,7 @@
       <div v-if="composerVisible" :class="COMPOSER_BAND_CLASS" data-fs-scope="chat" data-testid="drawer-subagent-composer-band">
         <Composer :session-id="activeTab" :show-btw="false" subagent />
       </div>
-      <!-- 只读行：无 composer 分支（引擎不支持续聊 chatCapable≠true / agentcall 快照）不渲染
+      <!-- 只读行：无 composer 分支（引擎不支持续聊 chatCapable≠true）不渲染
            composer；已停止但 chatCapable 的实例保留 composer（诊断走上方已停诊断行），
            发送时由 lane 拒绝并弹 err toast（该子代理已停止） -->
       <SubagentChannelStats v-else :session-id="activeTab" />
@@ -161,7 +153,6 @@ import { useI18n } from 'vue-i18n'
 import { AlertCircle, Bot, Clock, TriangleAlert } from '@lucide/vue'
 import { Button, HoverCopy } from '@taiji/ui'
 import { useSubagentSelection } from '@taiji/core/domain/drawer'
-import { usePanelStore } from '@/stores/panel'
 import { useChatStore } from '@/stores/chat'
 import {
   useSubagentStore,
@@ -169,7 +160,6 @@ import {
   extractSubagentId,
   extractMainSessionId,
 } from '@/stores/subagent'
-import { useWorkflowStore } from '@/stores/workflow'
 import type { SubagentRecord } from '@taiji/shared'
 import MessageStream from './MessageStream.vue'
 import Composer from './Composer.vue'
@@ -189,10 +179,8 @@ import { useSubagentModel } from '@/composables/features/subagent/useSubagentMod
 import { useSubagentHeaderMeta } from '@/composables/features/subagent/useSubagentHeaderMeta'
 
 const { t } = useI18n()
-const panelStore = usePanelStore()
 const chatStore = useChatStore()
 const subagentStore = useSubagentStore()
-const workflowStore = useWorkflowStore()
 
 const { selectedSubagentId } = useSubagentSelection()
 
@@ -200,16 +188,14 @@ const { selectedSubagentId } = useSubagentSelection()
 const { displayOf } = useSubagentModel()
 
 /** tab 文案派生视图（短名显示 + 完整 agent 引用悬停）——取数与显示口径
- *  单点在 useSubagentHeaderMeta（两类虚拟 id 各自的数据源差异在 composable 内收敛）。 */
+ *  单点在 useSubagentHeaderMeta。 */
 const { tabLabel, tabFullLabel, tabAgentRef } = useSubagentHeaderMeta({
   activeTab: () => activeTab.value ?? null,
-  focusedSessionId: () => panelStore.focusedSessionId ?? null,
   recordsOf: (sid) => subagentStore.getRecordsBySession(sid),
-  workflowRecordsOf: (sid) => workflowStore.getRecordsBySession(sid),
   displayOf,
 })
 
-/** 当前选中的 chat 域 record（对话流与标题栏元信息语义；agentcall 两段式 = null） */
+/** 当前选中的 chat 域 record（对话流与标题栏元信息语义） */
 const chatMeta = computed<SubagentRecord | null>(() => {
   const vid = activeTab.value
   if (!vid || !isSubagentVirtualId(vid)) return null
@@ -267,7 +253,7 @@ const coarseHintVisible = computed<boolean>(() => {
 })
 
 /** live 流降级可见性（M3 D6）：core 流状态机透传 degraded=true（镜像 seq 空洞 → runtime
- * 停止发布）。恢复 = 刷新/重开拉全量历史（内容以落盘为准）；agentcall 快照无 live 流 → false。 */
+ * 停止发布）。恢复 = 刷新/重开拉全量历史（内容以落盘为准）。 */
 const streamDegraded = computed<boolean>(() => {
   const vid = activeTab.value
   const record = currentRecord.value
@@ -313,7 +299,7 @@ watch(
  * 非 pi 终态回填桥（D2）：
  * 非 pi 引擎无实时流通道，运行中打开的 tab 内容停在打开时刻——record 跨越收尾
  * （running → 非 running）时重新拉取一次，对话流自动收敛到完整内容。四检查：
- * cur/prev 任一 null（agentcall / 未选中）跳过；vid 或 subId 变化 = 切换 subagent
+ * cur/prev 任一 null（未选中）跳过；vid 或 subId 变化 = 切换 subagent
  * 跳过（新 vid 由上方 activeTab watch 负责）；仅 running → 非 running 跨越
  * 触发（打开时已收尾由首次拉取覆盖）；pi 引擎跳过（D5 零变化）。
  * [U8b 两态判据核对] 占用两态下 settle 写 idle——running → idle 即收尾跨越，本判据

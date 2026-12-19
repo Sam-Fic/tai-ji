@@ -59,7 +59,6 @@ import { SUBAGENT_STOPPED_STOP_REASONS } from '@taiji/shared'
 import { usePanelStore, ROOT_PANEL_ID } from '@/stores/panel'
 import { useComposerDraftsStore } from '@/stores/composerDrafts'
 import { useSubagentStore, subagentVirtualId } from '@/stores/subagent'
-import { useWorkflowStore } from '@/stores/workflow'
 import { __testing as subagentModelTesting } from '@/composables/features/subagent/useSubagentModel'
 import { isSubagentStopped } from '@/composables/panel/subagent-composer-lane'
 import {
@@ -982,52 +981,6 @@ describe('Composer subagent 通道（composer-subagent-channel 合并节）', ()
       const trigger = wrapperEl.find('[data-testid="subagent-model-trigger"]')
       expect(trigger.text()).toContain('p/glm-5.3-flash')
       expect(wrapperEl.find('[data-testid="subagent-override-badge"]').exists()).toBe(true)
-    })
-
-    it('agentcall 成员 record：有切换入口，标签显示成员 record 盖章值', async () => {
-      usePanelStore().loadSession(ROOT_PANEL_ID, MAIN_SID)
-      useSubagentStore().applyRecords(MAIN_SID, [baseRecord({ subagentId: 'sa-wf-1', model: 'p/member-stamped' }) as never])
-      useWorkflowStore().recordsBySession = new Map(useWorkflowStore().recordsBySession).set(MAIN_SID, [
-        {
-          runId: 'wf-1',
-          scriptName: 'flow',
-          status: 'running',
-          startedAt: '2026-10-06T00:00:00Z',
-          agentCalls: [
-            { id: 0, agent: 'worker', status: 'running', model: 'p/call-model', sessionId: 'sa-wf-1', memberRecordId: 'sa-wf-1' },
-          ],
-          stateFilePath: '',
-        },
-      ])
-      channelWrapper = mount(Composer, {
-        props: { sessionId: 'agentcall:sa-wf-1', subagent: true, showBtw: false },
-        global: { stubs: subagentChannelStubs },
-      })
-      await flushPromises()
-      const trigger = channelWrapper.find('[data-testid="subagent-model-trigger"]')
-      expect(trigger.exists()).toBe(true)
-      expect(trigger.text()).toContain('p/member-stamped')
-    })
-
-    it('agentcall 无 memberRecordId：无切换入口，model meta 槽纯显示 call.model', async () => {
-      usePanelStore().loadSession(ROOT_PANEL_ID, MAIN_SID)
-      useWorkflowStore().recordsBySession = new Map(useWorkflowStore().recordsBySession).set(MAIN_SID, [
-        {
-          runId: 'wf-1',
-          scriptName: 'flow',
-          status: 'running',
-          startedAt: '2026-10-06T00:00:00Z',
-          agentCalls: [{ id: 0, agent: 'worker', status: 'running', model: 'p/call-model', sessionId: 'sa-wf-1' }],
-          stateFilePath: '',
-        },
-      ])
-      channelWrapper = mount(Composer, {
-        props: { sessionId: 'agentcall:sa-wf-1', subagent: true, showBtw: false },
-        global: { stubs: subagentChannelStubs },
-      })
-      await flushPromises()
-      expect(channelWrapper.find('[data-testid="subagent-model-trigger"]').exists()).toBe(false)
-      expect(channelWrapper.text()).toContain('p/call-model')
     })
   })
 

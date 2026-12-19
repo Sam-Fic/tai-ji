@@ -666,25 +666,17 @@ describe("domains", () => {
       ])
     })
 
-    it('workflow 派生：getWorkflows / getAgentCallHistory / getAgentCallFilePath / workflowAction / subagentAction', async () => {
+    it('workflow 派生：getWorkflows / workflowAction / subagentAction', async () => {
       mockCommand.mockResolvedValueOnce({ workflows: [{ runId: 'r1' }] })
       // [RT-4#8] 结构化返回透传（workflows + oversize?）：api domain 不再解包 .workflows
       await expect(session.getWorkflows('s1')).resolves.toEqual({ workflows: [{ runId: 'r1' }] })
       expect(mockCommand.mock.calls[0][0]).toBe('session.getWorkflows')
 
-      mockCommand.mockResolvedValueOnce({ messages: [] })
-      await session.getAgentCallHistory('s1', 'ac1')
-      expect(mockCommand.mock.calls[1].slice(0, 2)).toEqual(['session.getAgentCallHistory', { sessionId: 's1', agentCallSessionId: 'ac1' }])
-
-      mockCommand.mockResolvedValueOnce({ filePath: '/p.jsonl' })
-      await expect(session.getAgentCallFilePath('s1', 'ac1')).resolves.toBe('/p.jsonl')
-      expect(mockCommand.mock.calls[2][0]).toBe('session.getAgentCallFilePath')
-
       await session.workflowAction('s1', 'abort', 'r1')
-      expect(mockCommand.mock.calls[3].slice(0, 2)).toEqual(['session.workflowAction', { sessionId: 's1', action: 'abort', runId: 'r1' }])
+      expect(mockCommand.mock.calls[1].slice(0, 2)).toEqual(['session.workflowAction', { sessionId: 's1', action: 'abort', runId: 'r1' }])
 
       await session.subagentAction('s1', 'message', { subagentId: 'sa', text: 'hi' })
-      expect(mockCommand.mock.calls[4][1]).toEqual({ sessionId: 's1', action: 'message', subagentId: 'sa', text: 'hi' })
+      expect(mockCommand.mock.calls[2][1]).toEqual({ sessionId: 's1', action: 'message', subagentId: 'sa', text: 'hi' })
     })
 
     it('workflow 可视化拉取：getWorkflowRunEvents / getWorkflowDag 结构化领域回执透传', async () => {

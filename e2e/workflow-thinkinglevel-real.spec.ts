@@ -35,7 +35,7 @@
  *     （<dataDir>/ext-sessions/<sid>/workflow/runs/<runId>.record.jsonl，ADR-0141 树）
  *   → agent-settled 帧 result.sessionFile → 子进程 session 文件
  *     （缺失时全量扫描 dataDir 下 sessions/*.jsonl 按首行 session.id 匹配，
- *     session-service.ts findAgentCallFile 同策略，更健壮）
+ *     更健壮）
  */
 import { test, expect } from '@playwright/test'
 import {
