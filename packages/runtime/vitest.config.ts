@@ -205,15 +205,19 @@ const integrationInclude = INTEGRATION_TESTS_ENABLED
 
 export default taijiTestConfig({
   test: {
+    // A1（G7 套件瘦身）真切换：pool 键在 config 根级（projects 继承，四个 project 全部
+    // threads worker）。A/B 实测见下方注释。
+    pool: 'threads',
     // cw 验收标记行 reporter：e2e-mock 型验收（如 trace-runtime A31）要求 stdout 含
     // `<验收id> PASS|FAIL` 标记行；--reporter=json 时自静默（vitest 型验收 stdout 须纯 JSON）。
     // root 级 reporters 对 projects 分池（main/real-pi/integration/integration-serial
     // 四组）的所有测试输出生效。
     reporters: ['default', './test/cw-acceptance-markers-reporter.ts', 'junit'],
     outputFile: { junit: './test-results/vitest-junit.xml' },
-    // A1（G7 套件瘦身）：默认 forks → threads。每文件 fork 的进程创建+独立 V8 isolate
-    // 引导是本包 junit→CPU 比率 3.6×（全仓最高）的主因；threads 每文件仍是独立 worker
-    // （isolate 默认 true，模块注册表不跨文件共享），仅省进程创建与 fork 引导开销。
+    // A1（G7 套件瘦身）：默认 forks → threads（真切换 = 上方 pool 键；此前 c72484cf5 只
+    // 改了注释漏了实装键——goal-attack-finish 拦下项 1 补正）。每文件 fork 的进程创建+独立
+    // V8 isolate 引导是本包 junit→CPU 比率 3.6×（全仓最高）的主因；threads 每文件仍是独立
+    // worker（isolate 默认 true，模块注册表不跨文件共享），仅省进程创建与 fork 引导开销。
     // A/B 实测（2026-12-19，solo 各一遍全量）：forks 73.4 CPU-s / threads 两遍 57.9、
     // 54.8 CPU-s（-21~-25%），两遍全绿、junit 套件集与用例数三方守恒（115 suites /
     // 2825 cases / skipped 3 与 forks 及改前基线逐一相等），跨文件 env 隔离由
