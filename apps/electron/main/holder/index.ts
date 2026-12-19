@@ -7,6 +7,7 @@ import { APP_VERSION_ENV, PI_BINARY_SHA256_ENV, MAIN_PID_ENV, HOLDER_BUFFER_MAX_
 import { getProcessTreeOps } from '../supervisor/process-tree/index.js'
 import { HolderController } from './controller.js'
 import { PidFileWriter } from './pid-file.js'
+import { installStdioErrorGuard } from './stdio-guard.js'
 import { HOLDER_BUFFER_MAX_BYTES, parseClientFrame, parseEnterFerry, type RuntimeConnection } from './protocol.js'
 
 interface HolderArgs { // oe-exempt:20261201:framework:holder 启动参数契约，单实现为当前 argv 解析器
@@ -47,6 +48,10 @@ function bufferLimit(): number {
 }
 
 async function main(): Promise<void> {
+  // 守卫 A（诊断流失败 ≠ 进程失败）：必须先于任何 stderr 写点安装——升级渡口交接后
+  // stderr 读端随旧 main 消失，首个未守卫的 stderr 写即 EPIPE exit 1。
+  installStdioErrorGuard(process.stdout)
+  installStdioErrorGuard(process.stderr)
   const args = parseArgs(process.argv.slice(ARGV_PREFIX_LENGTH))
   const endpoint = getIpcEndpoint()
   endpoint.assertAddressLength(args.socket)
