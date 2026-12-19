@@ -8662,13 +8662,31 @@
       "summary": "派发模型档位（model-tiers）真机/轻量探针族：档位契约、读侧三态、壳展开、快照、注入段、派发入口、边界语义——按改动范围开发期执行，不进 CI",
       "scope": [
         "scripts/model-tiers-probe/**",
-        "packages/subagent-core/src/execution/__tests__/workflow-dispatch-tiers.test.ts"
+        "packages/subagent-core/src/execution/__tests__/workflow-dispatch-tiers.test.ts",
+        "e2e/model-tiers/b10-composer-popover.mjs",
+        "e2e/model-tiers/b11-inline-pickers.mjs",
+        "e2e/model-tiers/b14-multi-view-sync.mjs",
+        "e2e/model-tiers/b15-narrow-density.mjs",
+        "e2e/model-tiers/b17-missing-model.mjs",
+        "e2e/model-tiers/**"
       ],
       "layer": "L2",
       "assets": [
         {
           "kind": "harness",
           "ref": "scripts/model-tiers-probe/harness.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/model-tiers/b10-composer-popover.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/model-tiers/b12-reset-override.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/model-tiers/b13-settings-section.mjs"
         }
       ],
       "trigger": "on-diff",
@@ -8679,7 +8697,7 @@
       },
       "owner": "packages/subagent-core",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "过渡登记：探针逐枝入库（B 系 case 探针随所属枝交付），E2E-TIERS 探针枝收口时拆细为逐 case rule 并补 e2e/model-tiers 薄壳与 verify-taiji 剧本登记（B23 收口）",
+      "note": "过渡登记：探针逐枝入库（B 系 case 探针随所属枝交付），E2E-TIERS 探针枝收口时拆细为逐 case rule 并补 e2e/model-tiers 薄壳与 verify-taiji 剧本登记（B23 收口）；[2026-12-20 model-tiers wave-2 composer 枝补 scope] 增补 `e2e/model-tiers/` 五个薄壳精确路径：B10/B11/B14/B15/B17 五个真机薄壳（仓内转发壳，剧本实体在 verify-taiji scenarios/ 草稿形态 model-tiers-b1x-*.mjs，真机已跑通 exit=0 verdict=pass + contains 齐）。本 scope 扩展只是薄壳可提交的技术前提（--staged 防漏拦截），正式登记（features/ 叙事 + capabilities/P0-P1-COVERAGE 矩阵行 + scenario 定稿）归探针枝收口",
       "run": "node scripts/model-tiers-probe/<case>.mjs（逐 case 命令登记于任务验收表；此族经 tree-plant branch/prune/finish gates 执行，无单一聚合命令）"
     }
   ]

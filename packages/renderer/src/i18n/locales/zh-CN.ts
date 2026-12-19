@@ -17,6 +17,7 @@ import btw from './zh-CN/btw'
 import pluginProvider from './zh-CN/pluginProvider'
 import workflowViz from './zh-CN/workflow-viz'
 import canvas from './zh-CN/canvas'
+import modelTiers from './zh-CN/modelTiers'
 import find from './zh-CN/find'
 import subagent from './zh-CN/subagent'
 import archive from './zh-CN/archive'
@@ -44,6 +45,9 @@ export default {
     ...tray,
     ...workflowViz,
     ...canvas,
+    // modelTiers.ts 只含 modelTiers 子树，展开并入 panel 命名空间（运行时 key =
+    // panel.modelTiers.*——model-tiers wave-2 composer 档位入口文案，workflow-viz 同款）
+    ...modelTiers,
     sideDrawer: { ...panel.sideDrawer, ...subagent.sideDrawer },
   },
   workspace,

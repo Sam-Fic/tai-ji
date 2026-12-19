@@ -73,6 +73,9 @@ export const CENSUS_SNAPSHOT = {
   'packages/renderer/src/composables/panel/useLoadMoreHistory.ts': 1,
   'packages/renderer/src/composables/panel/useQueueEditAnchor.ts': 1,
   'packages/renderer/src/composables/panel/useQueueRows.ts': 1,
+  // [model-tiers wave-2] composer 档位入口 per-session 分区（E17：session/config 档位 view
+  // 拉取 + 广播 updateFor(capturedSid)，ADR-0049 Map 分区范式）
+  'packages/renderer/src/composables/panel/useModelTiers.ts': 1,
   'packages/renderer/src/composables/panel/useSkillNoticeStream.ts': 1,
   'packages/renderer/src/stores/canvas.ts': 1, // session-store-layout-inversion u-canvas：canvas store 迁 ADR-0049 Map 分区范式
   'packages/renderer/src/stores/plan-store.ts': 1,

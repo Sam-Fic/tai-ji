@@ -13,7 +13,9 @@
       "packages/renderer/src/components/settings/**",
       "packages/renderer/src/composables/features/settings/**",
       "packages/renderer/src/composables/shell/useSettingsErrorEsc.ts",
-      "packages/renderer/src/features/fonts/**"
+      "packages/renderer/src/features/fonts/**",
+      "packages/renderer/src/i18n/locales/en-US/modelTiers.ts",
+      "packages/renderer/src/i18n/locales/zh-CN/modelTiers.ts"
     ],
     "ui": [
       "packages/ui/src/features/settings/**"
@@ -46,7 +48,11 @@
     "packages/renderer/src/__tests__/settings/settings-modal-smoke.test.ts",
     "packages/renderer/src/__tests__/components/settings/UsagePage-stats.test.ts",
     "packages/renderer/src/components/settings/remote-connection/__tests__/ConnectionEntrySection.test.ts",
-    "packages/runtime/src/__tests__/model-tiers-message-handler.test.ts"
+    "packages/runtime/src/__tests__/model-tiers-message-handler.test.ts",
+    "packages/renderer/src/__tests__/panel/composer-density-model-tiers.test.ts",
+    "packages/renderer/src/__tests__/settings/model-tiers-settings.test.ts",
+    "packages/renderer/src/components/panel/__tests__/model-tier-row.test.ts",
+    "packages/renderer/src/composables/panel/__tests__/use-model-tiers.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],

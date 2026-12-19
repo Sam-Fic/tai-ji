@@ -134,6 +134,7 @@
         :data-slot-left-cluster="density.slots.leftCluster"
         :data-slot-metrics="metricsSlot"
         :data-slot-model-thinking="density.slots.modelThinking"
+        :data-slot-model-tiers="density.slots.modelTiers"
         class="composer-bar flex flex-nowrap items-center justify-end gap-0 px-2.5 pb-2.5 mt-1.5"
       >
         <!-- 左簇（subagent 不渲染；landing 仅保留 `+` 附件/图片入口，会话专属组件各自门控）：
@@ -193,9 +194,19 @@
         <!-- 中簇：可压缩占位（宽度不足时只压它，两簇元素不因换行漂位） -->
         <span class="min-w-0 flex-1" />
 
-        <!-- 右簇：指标 / 模型+思考 / 发送位（shrink-0，发送位右锚不漂移） -->
+        <!-- 右簇：指标 / 档位 / 模型+思考 / 发送位（shrink-0，发送位右锚不漂移） -->
         <div data-composer-cluster="right" class="flex min-w-0 shrink-0 items-center gap-[4px]">
           <ComposerMetricsSlot :session-id="sessionId" :metrics-slot="metricsSlot" :current-model-id="currentModelId" />
+          <!-- 序 3 同级：档位入口（model-tiers F8/E18/E22）——指标位与模型/思考组之间；
+               expanded = 图标+「档位」+badge，aggregated = 图标+badge（同簇聚合形态，不新增 fit 级）；
+               badge/内容同源 useModelTiers 分区（组件内聚，Composer 零新状态）；subagent 通道不渲染。 -->
+          <ModelTiersButton
+            v-if="!subagent && sessionId"
+            :session-id="sessionId"
+            :form="density.slots.modelTiers"
+            :default-target-model="currentModelId"
+            :default-target-level="currentThinkingLevel"
+          />
           <!-- 序 3：模型 + 推理档位。展开 = 模型名**恒完整展示**（无 88/56px 截断态）+ 档位按钮
                （组容器 = demo 行 gap 4px 对齐位 EXPANDED_MODEL_THINKING_GROUP_CLASS）；
                aggregated = **单图标**聚合按钮（click 弹模型列表+思考档位，hover 行内即切换，D2），
@@ -322,6 +333,7 @@ import ThinkingLevelPopover from './ThinkingLevelPopover.vue'
 import ModelThinkingAggregate from './ModelThinkingAggregate.vue'
 import ComposerMetricsSlot from './ComposerMetricsSlot.vue'
 import SubagentChannelModel from './SubagentChannelModel.vue'
+import ModelTiersButton from './ModelTiersButton.vue'
 import { useSubagentChannel } from '@/composables/panel/useSubagentChannel'
 import ContextChipsBar from './ContextChipsBar.vue'
 import RetryIndicator from './RetryIndicator.vue'

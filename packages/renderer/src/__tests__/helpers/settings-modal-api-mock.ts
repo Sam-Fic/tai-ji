@@ -57,6 +57,16 @@ export function settingsModalApiModule(extensionOverrides: Record<string, unknow
     },
     model: { onModels: vi.fn(() => () => {}) },
     extension: { onExtensions: vi.fn(() => () => {}), ...extensionOverrides },
+    // session 域档位三 RPC（model-tiers）：当前会话状态卡（F11）挂载即拉 session.getModelTiers，
+    // 恢复继承/写入走 clear/set——空 view 缺省态，断言需要时测试内 mockResolvedValueOnce 覆写
+    session: {
+      getModelTiers: vi.fn(async () => ({ sessionId: '', view: { status: 'empty' as const, source: 'none' as const, tiers: [], path: '' } })),
+      setModelTiers: vi.fn(async (_sessionId: string, tiers: unknown[]) => ({
+        sessionId: '',
+        view: { status: 'ok' as const, source: 'session' as const, tiers: structuredClone(tiers), path: '' },
+      })),
+      clearModelTiers: vi.fn(async () => ({ sessionId: '', view: { status: 'empty' as const, source: 'none' as const, tiers: [], path: '' } })),
+    },
     settings: {
       listProviders: vi.fn(async () => ({ providers: [] })),
       onProviders: vi.fn(() => () => {}),

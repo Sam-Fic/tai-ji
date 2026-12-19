@@ -199,6 +199,7 @@ ALLOWLIST: dict[str, str] = {
     "scripts/usage-ledger/probe-budget.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/probe-clear.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/probe-cursor-corrupt.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
+  "scripts/model-tiers-probe/b16-delete-session.ts": "model-tiers B16 删会话级联探针：tmp 树内合成 session 夹具 + 会话覆盖表/旁域文件预置三写点（登记表 §4 ㉗）",
     "scripts/usage-ledger/probe-ingest-main.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/probe-ledger-idempotent.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/probe-quantile-math.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
