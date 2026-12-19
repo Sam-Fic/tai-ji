@@ -66,8 +66,8 @@ import path from 'node:path'
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { app, protocol, net, BrowserWindow, crashReporter, safeStorage } from 'electron'
-import { DEV_PORT_OFFSET, BROWSER_STATE, PI_HOLDER_SOCKET_ENV, PI_VERSION } from '@taiji/shared'
-import type { CrashJournalWriter, LaunchResult } from '@taiji/shared'
+import { DEV_PORT_OFFSET, BROWSER_STATE, PI_HOLDER_SOCKET_ENV, PI_VERSION, UPDATE_ERROR } from '@taiji/shared'
+import type { CrashJournalWriter, LaunchResult, UpdateErrorPayload } from '@taiji/shared'
 import { RUN_CHECKPOINT_FAILED_PREFIX, RUN_CHECKPOINT_FAILED_RETENTION, getRunStatePaths, getDataDir, DATA_DIR_ROOT_NAMES } from '@taiji/shared/paths'
 import { createMainContext } from './context.js'
 import type { MainContext } from './interfaces.js'
@@ -78,6 +78,7 @@ import { ShortcutRegistry } from './shortcuts/shortcut-registry.js'
 import { BrowserViewManager } from './browser/browser-view-manager.js'
 import { ReleaseChecker } from './release-checker.js'
 import { resolveSourceOrder } from './update/source-resolver.js'
+import { createStartupErrorQueue } from './update/startup-error-queue.js'
 import { HolderSupervisor } from './holder/supervisor.js'
 import { setHolderStdinFdProvider } from './update/platform-updater.js'
 import { createPiStartupGate, hydratePiFromInstaller, predownloadPi } from './update/pi-guidance.js'
@@ -317,16 +318,29 @@ if (gotSingleInstanceLock) {
 // ── 全局状态容器 ─────────────────────────────────────────────────
 // 构造三个 Facade + MainContext（替代旧代码散落的 let mainWindow / let settingsWindow）
 const runtime = new RuntimeSupervisor()
+/** 把一条升级错误推给主窗口（renderer 未订阅时这次推送丢失，由 startupErrorQueue 补投）。 */
+function pushUpdateError(payload: UpdateErrorPayload): void {
+  const win = ctx.mainWindow
+  if (win && !win.isDestroyed()) win.webContents.send(UPDATE_ERROR, payload)
+}
+/**
+ * 启动相位升级错误补投队列（dmg-r1-1）。
+ *
+ * holder 版本门 / 渡口拒绝发生在 bootstrapMainWindow 内，此刻 renderer 尚未挂载
+ * （AppShell 仅在 WS 连接后渲染，Sidebar setup 才注册 onUpdateError 监听），
+ * webContents.send 无缓冲必丢。载荷入队，由 renderer 的启动拉取（update:getLaunchResult）
+ * 排空补投：推送是即时提示（已订阅时立刻可见），队列是事实通道（ADR-0097 拉为主、推补充）。
+ */
+const startupErrorQueue = createStartupErrorQueue(pushUpdateError)
 // holder 已死事件（E9，G3「两者有联动」）：死亡后摘 TAIJI_PI_HOLDER_SOCKET——env 是
 // runtime holder 模式唯一判据（safe-env spawn 时读 process.env），残留会让用户点重试
 // 的 runtime 走已死 socket → holderFatal → 复死；摘除后重试即直连。
 const holder = new HolderSupervisor({
   notifyRejected: reason => {
-    const win = ctx.mainWindow
-    if (win && !win.isDestroyed()) win.webContents.send('update:error', {
+    // UI 文案不进 main（design.md 双语承诺 + 分层职责）：reason 经 errorCode 结构化传输，
+    // renderer 按 COMPAT_FERRY_REJECTED 前缀映射 i18n 文案（use-app-update-errors.resolveErrorMessage）
+    startupErrorQueue.enqueue({
       stage: 'replacing',
-      // UI 文案不进 main（design.md 双语承诺 + 分层职责）：reason 经 errorCode 结构化传输，
-      // renderer 按 COMPAT_FERRY_REJECTED 前缀映射 i18n 文案（use-app-update-errors.resolveErrorMessage）
       message: '', errorCode: `COMPAT_FERRY_REJECTED:${reason}`,
     })
   },
@@ -413,6 +427,10 @@ registerIpcHandlers({
   getLaunchResult: async () => {
     const result = launchResultCache
     launchResultCache = null // consumed 一次性
+    // 启动相位入队的升级错误（holder 版本门 / 渡口拒绝）在此补投：本拉取由 useAppUpdate
+    // 控制器在 onUpdateError 订阅之后发起（Sidebar setup: useAppUpdate().initAutoCheck()），
+    // renderer 此刻已在监听——补投与即时推送共用同一 payload 与 onUpdateError 通道。
+    startupErrorQueue.drain()
     return result
   },
 })
@@ -478,9 +496,9 @@ async function bootstrapMainWindow(): Promise<void> {
     try {
       await holder.attachIfNeeded()
       // 存活事实守卫（P1，card-01/2「摘除后迟到写入」；P7 定向复审修正：attach 接管形态
-      // child 恒 null，isRunning 恒 false，守卫必须用跨形态存活谓词 isAlive）：attach 链内
-      // 死亡事实已被处理（onHolderLost 摘 env / waitForHolderReady reject 路径）时不得把
-      // env 写回——env 终态构造性 = holder 活着才有 env。
+      // child 恒 null，spawned 专属谓词 isSpawnedRunning 恒 false，守卫必须用跨形态存活谓词
+      // isAlive）：attach 链内死亡事实已被处理（onHolderLost 摘 env / waitForHolderReady
+      // reject 路径）时不得把 env 写回——env 终态构造性 = holder 活着才有 env。
       if (holder.isAlive) process.env[PI_HOLDER_SOCKET_ENV] = holder.socketPath
     } catch (error) {
       delete process.env[PI_HOLDER_SOCKET_ENV]
