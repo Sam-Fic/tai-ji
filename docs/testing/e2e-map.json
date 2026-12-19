@@ -6835,6 +6835,10 @@
         {
           "kind": "probe",
           "ref": "apps/electron/main/holder/__tests__/probes/lib/pi-sim.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "apps/electron/main/holder/__tests__/probes/suite-slim.probe.mjs"
         }
       ],
       "trigger": "on-diff",
