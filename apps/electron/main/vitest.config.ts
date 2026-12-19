@@ -17,6 +17,19 @@ import { taijiTestConfig, GLOBAL_SETUP_PATH, guardProjectSetup, fsPoolExclude } 
 //
 // 分池（形态对齐 packages/runtime/vitest.config.ts 的 projects 先例；vitest 4 调度契约：
 // groups 之间严格串行，先主组后尾组）：
+// - shared：A2 worker 复用共享池（G7 套件瘦身；E24 授权复用 zero-mock-pool 先例形态，
+//   本包不接登记表 SSOT）：静态七特征零命中（vi.mock / vi.doMock / vi.resetModules /
+//   fakeTimers / stubGlobal / env 直写 / globalThis 直写，判据 =
+//   scripts/check-zero-mock-pool.mjs FEATURES）∧ 非 fs-pool 门控 ∧ 非 live 的存量纯
+//   逻辑文件。isolate:false + maxWorkers:1 = 单 worker 顺序复用（vitest groupSpecs
+//   「non-isolated single worker receives all files at once」，模块图与 worker 跨文件
+//   摊销）；sequence.groupOrder 0 独立成组（vitest 同组须同 maxWorkers，guarded /
+//   legacy / live 同组为 1，先串行收尾再开满并行）。**成员清单无机器检查看护**
+//   （scripts/ 禁改，无法接 check-zero-mock-pool G3）：给池内文件引入七特征之一 =
+//   跨文件模块注册表污染（isolate:false 文件间无 resetModules，vi.mock 工厂跨文件
+//   存活），成员增删前必须重跑两轮全量 + junit 守恒动态验证（先例契约见
+//   docs/testing/zero-mock-pool.json _meta.criterion；静态零特征 ≠ 零污染，动态红
+//   则该文件出局回 legacy 并在此登记原因）。
 // - guarded：u5a 起的新增真实文件 IO 测试（logs/__tests__/），挂全套
 //   fs-guard 防线（仓规测试红线：破坏性 fs 只落白名单 tmp，真实 ~/.taiji 无条件拒绝）。
 // - legacy：存量 40+ 测试文件。**有意不挂 fs-guard**：挂载后暴露存量用例自身的设计缺陷
@@ -40,6 +53,35 @@ export default taijiTestConfig({
   test: {
     globalSetup: [GLOBAL_SETUP_PATH],
     projects: [
+      {
+        test: {
+          name: 'shared',
+          // 零特征共享池成员（静态七特征零命中 + 默认档可收集；updater.e2e 属 live 池、
+          // images/diagnostics 等 fs 门控文件属 guarded 池，均不在列）：
+          include: [
+            'test/dev-data-dir.test.ts',
+            'test/electron-security.test.ts',
+            'test/health-checker.test.ts',
+            'test/input-validators.test.ts',
+            'test/local-file-response.test.ts',
+            'test/packaged-data-dir.test.ts',
+            'test/pi-upgrade-disposition.test.ts',
+            'test/pick-platform-asset.test.ts',
+            'test/remote-link-proxy.test.ts',
+            'test/remote-link-validators.test.ts',
+            'test/sound-handlers.test.ts',
+            'test/trigger-evaluator.test.ts',
+            'test/url-scheme-validators.test.ts',
+            'test/win-updater-cmd.test.ts',
+          ],
+          isolate: false,
+          maxWorkers: 1,
+          sequence: { groupOrder: 0 },
+          // 工厂助手双挂载（fs-guard + env-purity）：机器检查要求显式 project 一律挂
+          // 防线；池内文件零特征，挂载后行为不变（防线只拦白名单外写删）
+          ...guardProjectSetup({}),
+        },
+      },
       {
         test: {
           name: 'guarded',
@@ -68,6 +110,8 @@ export default taijiTestConfig({
             // flush/损坏回默认），夹具 mkdtemp tmpdir 自建自删（u-window-state §6.4）
             'test/window-state.test.ts',
           ],
+          // A2：与 legacy/live 同组（order 1），shared 池（order 0）先串行收尾
+          sequence: { groupOrder: 1 },
           // 工厂助手双挂载（fs-guard + env-purity）：此前只显式挂 FS_GUARD_PATH，
           // 漏掉 env 纯净度 setup（宿主链路泄漏 env 在用例可见前不剥除）——与工厂
           // 单 project 语义不对齐（Must-fix E）。
@@ -89,11 +133,29 @@ export default taijiTestConfig({
             // updater E2E 档（TAIJI_E2E_UPDATER 门控的 mac 真链三段）已进 live 池，
             // 此处排除防跨池重复收集（显式路径 / E2E 档全文件跑由 live 池承载）
             '!test/updater.e2e.test.ts',
+            // A2：以下 14 个静态零特征文件已进 shared 池（worker 复用），此处排除防
+            // 跨池重复收集（排除清单与 shared include 保持同步）
+            '!test/dev-data-dir.test.ts',
+            '!test/electron-security.test.ts',
+            '!test/health-checker.test.ts',
+            '!test/input-validators.test.ts',
+            '!test/local-file-response.test.ts',
+            '!test/packaged-data-dir.test.ts',
+            '!test/pi-upgrade-disposition.test.ts',
+            '!test/pick-platform-asset.test.ts',
+            '!test/remote-link-proxy.test.ts',
+            '!test/remote-link-validators.test.ts',
+            '!test/sound-handlers.test.ts',
+            '!test/trigger-evaluator.test.ts',
+            '!test/url-scheme-validators.test.ts',
+            '!test/win-updater-cmd.test.ts',
             'update/__tests__/**/*.test.ts',
             // font:read-bytes 纯校验 + 注入 IO（无真实 fs），归 legacy 池
             'gateway/__tests__/**/*.test.ts',
             '../scripts/__tests__/**/*.test.mjs',
           ],
+          // A2：与 guarded/live 同组（order 1），shared 池（order 0）先串行收尾
+          sequence: { groupOrder: 1 },
           // fs-pool 门控排除（inline project 不继承根级 exclude，见文件头；有意不挂
           // fs-guard，故不经 guardProjectSetup，只并入池排除）
           ...fsPoolExclude(),
@@ -105,6 +167,8 @@ export default taijiTestConfig({
           // --project '!live' 排除本池，见文件头 live 池契约注释）
           name: 'live',
           include: ['test/updater.e2e.test.ts'],
+          // A2：与 guarded/legacy 同组（order 1），shared 池（order 0）先串行收尾
+          sequence: { groupOrder: 1 },
           // fs-pool 门控排除（inline project 不继承根级 exclude，见文件头）：updater.e2e
           // 在登记表内，门控关闭时本池零收集；E2E 档真跑入口（TAIJI_E2E_UPDATER=1 +
           // 显式路径）须同时设 TAIJI_TEST_INTEGRATION=1 抬起排除，见 e2e-map

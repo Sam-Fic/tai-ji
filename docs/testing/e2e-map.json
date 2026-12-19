@@ -6252,7 +6252,7 @@
     },
     {
       "id": "E2E-PIPE-33",
-      "summary": "单测入口脚本 run-unit-tests：全仓单测 + CPU 预算判定（进程树 user+sys，负载无关）+ 600s 挂死兑底，与 git 无关",
+      "summary": "单测入口脚本 run-unit-tests：全仓单测 + CPU 预算判定（进程树 user+sys，负载无关）+ 挂死兜底（HANG_FALLBACK_SECONDS_DEFAULT，唯一墙钟角色），与 git 无关",
       "scope": [
         "scripts/run-unit-tests.mjs",
         "scripts/__tests__/run-unit-tests.test.mjs"
@@ -6811,6 +6811,50 @@
         {
           "kind": "probe",
           "ref": "scripts/compat/probe/linux-updater-script-behavior.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "apps/electron/main/holder/__tests__/probes/holder-stderr-eof.probe.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "apps/electron/main/holder/__tests__/probes/holder-stdio-guard-ebadf.probe.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "apps/electron/main/holder/__tests__/probes/lib/probe-env.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "apps/electron/main/holder/__tests__/probes/lib/probe-build.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "apps/electron/main/holder/__tests__/probes/lib/probe-holder.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "apps/electron/main/holder/__tests__/probes/lib/pi-sim.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "apps/electron/main/holder/__tests__/probes/suite-slim.probe.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "apps/electron/main/holder/__tests__/probes/holder-version-gate.probe.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "apps/electron/main/holder/__tests__/probes/holder-stderr-file.probe.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "apps/electron/main/holder/__tests__/probes/holder-lost.probe.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "apps/electron/main/holder/__tests__/probes/holder-crash-fix-static-scan.probe.mjs"
         }
       ],
       "trigger": "on-diff",

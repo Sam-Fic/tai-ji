@@ -105,7 +105,9 @@ describe('connectHolder 收口语义（经真实 socket）', () => {
   it('ferry + 完成凭据 + 拒绝帧 → disposeHolderAtStartup 落 stale-killed（拒绝分支经真实 connectHolder 活通）', async () => {
     const dir = temp()
     const socketPath = await scriptedServer({
-      hello: [{ type: 'hello-ok', holderPid: 9, state: 'ferry', instances: [] }],
+      // holderAppVersion 高于版本门地板（3.0.0）：本用例测的是 attach 层 sha-mismatch 拒绝分支，
+      // 版本门必须放行才能抵达原语义
+      hello: [{ type: 'hello-ok', holderPid: 9, state: 'ferry', instances: [], holderAppVersion: '3.0.0' }],
       attach: [{ type: 'attach-rejected', reason: 'sha-mismatch' }],
     })
     mkdirSync(join(dir, 'run'), { recursive: true })

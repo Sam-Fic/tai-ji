@@ -131,7 +131,7 @@ describe('judgeCpuBudget', () => {
   })
 
   it('挂死兜底缺省独立于预算（墙钟唯一角色 = hang 逃生口）', () => {
-    // 正常整轮（含负载）2-5 分钟收敛，600s 只兜真挂死；两侧常量语义分离。
+    // 正常整轮（含负载）2-5 分钟收敛，900s 只兜真挂死；两侧常量语义分离。
     expect(HANG_FALLBACK_SECONDS_DEFAULT).toBeGreaterThanOrEqual(300)
   })
 })
@@ -151,9 +151,9 @@ describe('resolveWorkerCap（第二阶段限流档位）', () => {
     expect(resolveWorkerCap({ headDone: true, unstartedAfter: 47, cores, concurrency })).toBe(2)
   })
 
-  it('并发中段包 → cores/concurrency 向下取整、下限 2', () => {
+  it('并发中段包 → cores/concurrency 向下取整、下限 1（2026-12-19 用户裁决）', () => {
     expect(resolveWorkerCap({ headDone: true, unstartedAfter: 10, cores: 10, concurrency: 3 })).toBe(3)
-    expect(resolveWorkerCap({ headDone: true, unstartedAfter: 1, cores: 10, concurrency: 8 })).toBe(2)
+    expect(resolveWorkerCap({ headDone: true, unstartedAfter: 1, cores: 10, concurrency: 8 })).toBe(1)
   })
 
   it('真尾巴包（全部已起跑）→ 满核档', () => {
