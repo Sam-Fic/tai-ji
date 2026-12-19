@@ -659,6 +659,7 @@ export default {
     empty: 'No artifacts',
     emptyHint: 'Waiting for an agent to register or write artifacts',
     loading: 'Loading artifact…',
+    renderFailed: 'Render failed: {reason}',
     unavailable: 'Artifact unavailable',
     noRenderer: 'No renderer: kind={kind}',
     bridgeUnnegotiated: 'Not negotiated yet',

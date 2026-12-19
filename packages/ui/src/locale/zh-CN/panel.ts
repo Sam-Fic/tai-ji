@@ -640,6 +640,7 @@ export default {
     empty: '暂无产物',
     emptyHint: '等待 agent 登记或写入产物',
     loading: '加载产物中…',
+    renderFailed: '渲染失败：{reason}',
     unavailable: '产物不可用',
     noRenderer: '无渲染器：kind={kind}',
     bridgeUnnegotiated: '尚未协商',

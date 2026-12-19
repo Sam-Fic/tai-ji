@@ -23,8 +23,8 @@ import { installHeapObserver } from './boot/heap-observer'
 import { deriveCanvasOverlaySnapshot, registerCanvasOverlayBridge } from './composables/use-canvas-sync'
 import { openCanvasTab } from './components/panel/workflow-viz/overlay/workflow-viz-overlay'
 import { getArtifactCachePutPort, getArtifactLoopbackUrlPort, getArtifactPreviewReadPort, getDataDir, getImageCacheWritePort, getImageSourceReadPort } from './lib/ipc'
-import { setArtifactRendererUrlPort, setArtifactOverlayOpener, setArtifactBenchPathOpener, ensureBuiltinArtifactRenderers } from '@taiji/ui/features/artifact'
-import { resolveArtifactPreviewUrl } from '@taiji/core'
+import { setArtifactRendererUrlPort, setArtifactRendererContentPort, setArtifactOverlayOpener, setArtifactBenchPathOpener, ensureBuiltinArtifactRenderers } from '@taiji/ui/features/artifact'
+import { resolveArtifactPreviewUrl, readArtifactSource } from '@taiji/core'
 import { artifactsRelPathOf } from '@taiji/shared'
 import { registerVidOwnerResolver } from '@taiji/shared'
 import { useWorkflowStore } from './stores/workflow'
@@ -82,6 +82,20 @@ setArtifactRendererUrlPort(async (artifact, revision, loadId) => {
   return {
     ok: true,
     url: `${res.url}${sep}bridge=1&revision=${encodeURIComponent(revision)}&loadId=${encodeURIComponent(loadId)}`,
+  }
+})
+setArtifactRendererContentPort(async (artifact) => {
+  const dataDir = await getDataDir()
+  if (!dataDir) return { ok: false, reason: 'unavailable' }
+  const prefix = `${artifact.sessionId}/`
+  const relPath = artifact.artifactId.startsWith(prefix) ? artifact.artifactId.slice(prefix.length) : artifact.artifactId
+  const absPath = `${dataDir.replace(/\/$/, '')}/ext-sessions/${artifact.sessionId}/artifacts/${relPath}`
+  try {
+    const { content } = await readArtifactSource(artifact.sessionId, absPath)
+    return { ok: true, content }
+  } catch (e) {
+    const reason = (e as { reason?: string }).reason
+    return { ok: false, reason: reason ?? 'read_failed' }
   }
 })
 setArtifactOverlayOpener((key, sessionId) => openArtifactOverlay(key, sessionId))

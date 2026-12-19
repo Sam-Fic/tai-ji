@@ -1,8 +1,9 @@
 /**
- * 渲染器 URL 解析端口（renderer main.ts 装配点注入；UI 组件不直连 IPC/transport）。
+ * 渲染器 URL / 文本内容解析端口（renderer main.ts 装配点注入；UI 组件不直连 IPC/transport）。
  *
  * 生产实现 = resolveArtifactPreviewUrl（readBinary → cache-put → loopback-url）+ 追加
- * `bridge=1&revision=<opaque>&loadId=<id>`；web/mock 未注入 → unavailable（显式错误态）。
+ * `bridge=1&revision=<opaque>&loadId=<id>`；文本内容端口 = core readArtifactSource
+ * （readBinary → UTF-8 解码，markdown 渲染器消费）。web/mock 未注入 → unavailable（显式错误态）。
  */
 import type { ArtifactRef, BridgeCapability } from '@zhushanwen/extension-protocol'
 
@@ -29,6 +30,23 @@ export function resolveArtifactRendererUrl(
 ): Promise<ArtifactRendererUrlResult> {
   if (port === null) return Promise.resolve({ ok: false, reason: 'unavailable' })
   return port(artifact, revision, loadId)
+}
+
+export type ArtifactRendererContentResult =
+  | { ok: true; content: string }
+  | { ok: false; reason: string }
+
+export type ArtifactRendererContentPort = (artifact: ArtifactRef) => Promise<ArtifactRendererContentResult>
+
+let contentPort: ArtifactRendererContentPort | null = null
+
+export function setArtifactRendererContentPort(next: ArtifactRendererContentPort | undefined | null): void {
+  contentPort = next ?? null
+}
+
+export function resolveArtifactRendererContent(artifact: ArtifactRef): Promise<ArtifactRendererContentResult> {
+  if (contentPort === null) return Promise.resolve({ ok: false, reason: 'unavailable' })
+  return contentPort(artifact)
 }
 
 export type ArtifactRendererRegistration = {
