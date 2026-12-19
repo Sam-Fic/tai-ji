@@ -104,10 +104,14 @@ async function runAdopt({ HolderSupervisor, MIN }) {
     const a = makeSupervisor({ HolderSupervisor, MIN }, { dataDir: roundA, resourcesPath: stageResources(join(workDir, 'a')) })
     await a.supervisor.attachIfNeeded()
     if (a.lostCount() !== 0) throw new Error(`round A: onHolderLost fired before kill (${a.lostCount()})`)
+    // 跨形态存活谓词（P7）：attach 接管形态 child 恒 null，存活事实 = adoptedConnection 在场——
+    // main.ts env 守卫消费的谓词在 attach 形态必须为 true（否则渡口保活的 env 永不写入）。
+    if (a.supervisor.isAlive !== true) throw new Error(`round A: isAlive=${a.supervisor.isAlive} after successful attach (adopted form must count as alive)`)
     const holderPidA = childA.pid
     process.kill(holderPidA, 'SIGKILL')
     await until(() => a.lostCount() === 1, { timeoutMs: 15_000, label: 'round A onHolderLost(adopted) exactly once' })
     await until(() => !isAlive(holderPidA), { timeoutMs: 10_000, label: 'round A holder reaped' })
+    if (a.supervisor.isAlive !== false) throw new Error(`round A: isAlive=${a.supervisor.isAlive} after holder death (teardown must clear adopted ref)`)
     if (process.env.TAIJI_PI_HOLDER_SOCKET !== undefined) throw new Error('round A: TAIJI_PI_HOLDER_SOCKET not removed by onHolderLost wiring')
     if (a.lostCount() !== 1) throw new Error(`round A: lost count ${a.lostCount()} != 1`)
     console.log('lost-on-sigkill=1')

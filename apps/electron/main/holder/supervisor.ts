@@ -60,6 +60,12 @@ export class HolderSupervisor {
 
   get enabled(): boolean { return this.packaged || process.env.TAIJI_PI_HOLDER_SOCKET !== undefined }
   get isRunning(): boolean { return this.child !== null && this.child.exitCode === null && this.child.signalCode === null }
+  /**
+   * holder 活着（跨形态存活事实，P7）：spawned 态 = isRunning；接管态 = adoptedConnection
+   * 在场（child 恒 null，isRunning 恒 false——P1 的 env 守卫若用 isRunning 会把 attach
+   * 成功形态也拦掉）。handleHolderLost 清对应引用后本谓词翻 false——env 写入侧以它为准。
+   */
+  get isAlive(): boolean { return this.isRunning || this.adoptedConnection !== null }
   get stdinFd(): number | undefined {
     const handle = (this.child?.stdin as unknown as { _handle?: { fd?: number } } | undefined)?._handle
     return handle?.fd
