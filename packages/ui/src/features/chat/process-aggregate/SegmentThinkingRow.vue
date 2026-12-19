@@ -70,8 +70,17 @@
       <!-- [chat-log perf-batch P4] 流式期进度 chip：正文按需拉取（点开才推），未点开时它是
            思考块唯一的可见反馈（streaming-perf-design §3.1）。字符数来自
            message.delta_batch 的 progress 段（块内累计）。与思考时间并存（一个说多久、一个说多少）。 -->
+      <!-- 结束态（live 已落成且带 duration）=「思考 · 时长 · 字数」：秒表退场后由既有 duration 定格
+           接替时间位，chip 保留（此前 chip 分支压过 duration，结束后时间整段消失——真机实测补齐）。 -->
+      <template v-if="!streaming && duration && progressChars > 0">
+        <span class="shrink-0 text-neutral-dim" aria-hidden="true">·</span>
+        <span
+          class="shrink-0 font-mono text-[length:var(--text-xs)] tabular-nums text-neutral-dim [font-weight:var(--fw-text)]"
+          data-testid="agg-thinking-duration"
+        >{{ duration }}</span>
+      </template>
       <template v-if="progressChars > 0">
-        <span v-if="streaming && swDelay !== undefined" class="shrink-0 text-neutral-dim" aria-hidden="true">·</span>
+        <span v-if="(streaming && swDelay !== undefined) || (!streaming && duration)" class="shrink-0 text-neutral-dim" aria-hidden="true">·</span>
         <span
           class="shrink-0 font-mono text-[length:var(--text-xs)] tabular-nums [font-weight:var(--fw-text)] text-neutral-dim"
           data-testid="agg-thinking-progress"

@@ -530,6 +530,17 @@ describe('SegmentThinkingRow 图标心跳（thinking-liveness）', () => {
     w2.unmount();
   });
 
+  it('块结束且带字数 → 「思考 · 时长 · 字数」三者并存（真机 round2 补齐：此前 chip 分支压过 duration，结束后时间整段消失）', () => {
+    const flat = makeThinkingFlat('推理中', { startTime: 1000, endTime: 4000, progress: { bytes: 1530, chars: 1530 } });
+    const w = mountAgg(makeSegment([flat], { followedByText: false }), true);
+    expect(w.find('[data-testid="agg-thinking-elapsed"]').exists()).toBe(false);
+    expect(w.find('[data-testid="agg-thinking-duration"]').text()).toBe('3s');
+    expect(w.find('[data-testid="agg-thinking-progress"]').text()).toContain('1,530');
+    // 测试壳 i18n 不解析「字」后缀（既有用例同样只断言数字），分隔点与顺序是本用例的断言对象
+    expect(w.find('[data-testid="agg-thinking-row"]').text().replace(/\s+/g, ' ')).toMatch(/^思考\s*·\s*3s\s*·\s*1,530 /);
+    w.unmount();
+  });
+
   it('reduced-motion（应用内开关）→ 不搏动（退化为灰图标 + 字数照变）', async () => {
     await withAnimate(async () => {
       document.documentElement.setAttribute('data-reduce-motion', 'on');

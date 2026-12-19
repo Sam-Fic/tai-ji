@@ -11,8 +11,10 @@
     每帧只补丁一个文本节点。
   - 尾部视窗：最多呈现 MAX_STREAM_LINES 行（streaming-fence-tail.ts），每帧 layout 成本有上界；
     `[contain:content]` 隔离 pre 的内部 layout / paint，不波及同级段。
-  - 度量与终态 .md-codeblock 逐项对齐（header 30px：py-1 + 22px 内容；pre 10px 13px 内边距、
-    mono text-sm lh1.6、--bg-input 底），finalize 换高亮版时不跳动。
+  - 度量与终态 .md-codeblock 逐项对齐（header 31px = 4px 内边距 + 22px 内容 + 1px 下边框；pre
+    10px 13px 内边距、mono text-sm lh1.6、--bg-input 底），finalize 换高亮版时不跳动。内边距用
+    px 精确类而非 rem 刻度类：终态 CSS 按 px 写，而应用根字号是 14px（py-1 = 3.5px、py-2.5 =
+    8.75px，真机实测差 1px / 1.25px）。
   - 零定时器：何时换高亮版只由 complete 事件决定（useMarkdownStreaming），流中停顿保持现状。
 
   html-preview 未闭合 fence 不进本组件（正文是半截文件路径，无可读内容）——MarkdownRenderer 保留
@@ -23,7 +25,7 @@
     class="my-[0.7em] overflow-hidden rounded-[var(--radius)] border border-border"
     data-testid="md-streaming-fence"
   >
-    <div class="flex items-center gap-2 border-b border-border bg-[color:var(--surface-hover)] py-1 pl-3 pr-1.5">
+    <div class="flex items-center gap-2 border-b border-border bg-[color:var(--surface-hover)] py-[4px] pl-3 pr-1.5">
       <span class="inline-flex size-[22px] shrink-0 items-center justify-center text-accent [transform:translateZ(0)]">
         <!-- eslint-disable-next-line vue/no-v-html -- 硬编码常量 loader SVG（block-icon.ts RUNNING_LOADER_SVG） -->
         <span class="block size-[15px] animate-loader-spin text-accent" v-html="RUNNING_LOADER_SVG" />
@@ -39,7 +41,7 @@
       >{{ t('panel.message.streamingFenceTruncated', { n: view.omitted }) }}</span>
     </div>
     <pre
-      class="m-0 overflow-x-auto bg-[color:var(--bg-input)] px-[13px] py-2.5 font-mono text-[length:var(--text-sm)] leading-[1.6] [contain:content]"
+      class="m-0 overflow-x-auto bg-[color:var(--bg-input)] px-[13px] py-[10px] font-mono text-[length:var(--text-sm)] leading-[1.6] [contain:content]"
       data-testid="md-streaming-fence-code"
     ><code>{{ view.text }}</code></pre>
   </div>
