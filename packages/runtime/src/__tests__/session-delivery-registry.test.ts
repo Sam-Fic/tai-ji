@@ -310,6 +310,22 @@ describe('u2 两阶段回执接线（D2）', () => {
     expect(full.tombstones[0]).toMatchObject({ id, state: 'delivered' })
   })
 
+  it('带回填锚（u- 形态）出站文本：message_end 落盘投影命中 → delivered（input hook 剥锚，队列不滞留）', async () => {
+    const h = makeHarness()
+    const id = 'u-77777777-7777-4777-8777-777777777777'
+    const anchor = `<!--taiji:msg:${id}-->`
+    h.registry.submit('s1', { content: `看图\n${anchor}`, clientUuid: id })
+    await h.flush()
+    const outbound = h.promptCalls[0]![0] as string
+    expect(outbound).toContain(anchor)
+    // pi input hook 落盘形态：剥离 u- 回填锚 + trimEnd（msg-id-mapper TAG_STRIP）
+    const persisted = outbound.replace(/<!--taiji:msg:u-[0-9a-fA-F-]{36}-->/g, '').trimEnd()
+    h.userMessageEnd(persisted)
+    const full = h.registry.entries('s1')!
+    expect(full.active).toHaveLength(0)
+    expect(full.tombstones[0]).toMatchObject({ id, state: 'delivered' })
+  })
+
   it('无标记消息（agent 通路 sendChecked，D1 申报 acceptance）受理即记录：不永挂 in-flight', async () => {
     const h = makeHarness()
     const handle = h.registry.getOrCreateDelivery('s1')

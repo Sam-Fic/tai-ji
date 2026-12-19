@@ -332,6 +332,26 @@ export function markerLiteral(bareId: string): string {
 }
 
 /**
+ * 发送侧 clientUuid 回填锚正则（`<!--taiji:msg:u-<uuid>-->`，仅 u- 形态；裸形态
+ * `<!--taiji:msg:<uuid>-->` 是投递身份标记，不在此列）。与 pi extension host-internals
+ * msg-id-mapper 的 TAG_STRIP 同构（extension 独立发布不依赖 shared，两侧手抄）。
+ */
+const CLIENT_UUID_MARKER_RE = new RegExp(`<!--taiji:msg:u-${MSG_ID_UUID_SEGMENT}-->`, 'i')
+
+/**
+ * 出站 prompt 文本 → 会话记录落盘投影（= msg-id-mapper input hook 对 rpc 提交文本的
+ * 持久化形态）：命中回填锚时剥离全部 u- 形态标记并 trimEnd；无回填锚时原样返回（hook
+ * 不改写）。投递归属判据（出站全文包含）比较的是会话记录 user 文本，带回填锚的消息
+ *（非纯文本段：图片 / 会话芯片 / 提及）落盘后不含该锚——不投影则全文包含恒 miss
+ *（送达回执不落终局 → 队列条目滞留「投递中」；重放 / 撤销裁决同判据同受害）。
+ */
+export function persistedPromptTextOf(outboundText: string): string {
+  if (!CLIENT_UUID_MARKER_RE.test(outboundText)) return outboundText
+  const strip = new RegExp(CLIENT_UUID_MARKER_RE.source, 'gi')
+  return outboundText.replace(strip, '').trimEnd()
+}
+
+/**
  * sendMessage 回执 reason 词表单点（msg-pipeline-debloat D4-6：原 runtime
  * message-dispatcher / interfaces / session-api / session-service 与 plugin-sdk 五处
  * 手写词表收敛至此，消费方一律 import 本类型）。

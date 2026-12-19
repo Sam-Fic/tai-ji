@@ -17,6 +17,7 @@
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import {
   MSG_ID_TAG_RE,
+  persistedPromptTextOf,
   isMessageClientUuid,
   COMPLETE_NOTIFY_CUSTOM_TYPES,
   PI_RESPAWN_NOTICE_CUSTOM_TYPE,
@@ -207,6 +208,27 @@ describe('MSG_ID_TAG_RE 双形态匹配（投递身份标记 SSOT）', () => {
     const text = `<!--taiji:msg:${bare}-->`
     expect(MSG_ID_TAG_RE.exec(text)?.[2]).toBe(bare)
     expect(MSG_ID_TAG_RE.exec(text)?.[2]).toBe(bare)
+  })
+})
+
+describe('persistedPromptTextOf（出站文本 → 会话记录落盘投影）', () => {
+  const bare = '0a1b2c3d-11e2-42f3-8a44-556677889900'
+  const anchor = `<!--taiji:msg:u-${bare}-->`
+  const bareMarker = `<!--taiji:msg:${bare}-->`
+
+  it('回填锚剥离 + trimEnd（msg-id-mapper input hook 同形）：正文与裸投递标记保留', () => {
+    const outbound = `看图\n${anchor}\n${bareMarker}`
+    expect(persistedPromptTextOf(outbound)).toBe(`看图\n\n${bareMarker}`)
+  })
+
+  it('多个回填锚全部剥离', () => {
+    const outbound = `A${anchor}B${anchor}\n${bareMarker}`
+    expect(persistedPromptTextOf(outbound)).toBe(`AB\n${bareMarker}`)
+  })
+
+  it('无回填锚原样返回（不 trimEnd）：纯文本消息与裸标记不受影响', () => {
+    const outbound = `纯文本  \n${bareMarker}`
+    expect(persistedPromptTextOf(outbound)).toBe(outbound)
   })
 })
 

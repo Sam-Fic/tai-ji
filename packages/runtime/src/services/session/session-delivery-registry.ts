@@ -63,7 +63,7 @@ import type {
   TextPayload,
 } from '@zhushanwen/session-delivery'
 import type { Segment } from '@taiji/shared'
-import { markerLiteral, MSG_ID_TAG_RE, SKILL_MARKER_TAG, isMessageClientUuid } from '@taiji/shared'
+import { markerLiteral, persistedPromptTextOf, MSG_ID_TAG_RE, SKILL_MARKER_TAG, isMessageClientUuid } from '@taiji/shared'
 import { userKeyRegistry } from './user-key-registry.js'
 import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 // [chat-flow-consistency D1 采用 2] 「回合进行中」判定集合唯一函数读口（settling 纳入 steer）
@@ -635,6 +635,18 @@ export function extractMarkerIds(text: string): string[] {
     if (m[2]) out.push(m[2])
   }
   return out
+}
+
+/**
+ * 出站全文 → 会话记录 user 文本命中判据（[C04-1] 归属判据的唯一比较点）：会话记录
+ * 文本含出站全文原样，或含其落盘投影（persistedPromptTextOf：input hook 剥离发送侧
+ * u- 回填锚 + trimEnd 后的形态）任一即命中。带回填锚（图片 / 会话芯片等非纯文本段
+ * 消息）的出站文本落盘后不含该锚，只比原样恒 miss。
+ */
+function transcriptContainsOutbound(text: string, outbound: string): boolean {
+  if (text.includes(outbound)) return true
+  const persisted = persistedPromptTextOf(outbound)
+  return persisted !== outbound && text.includes(persisted)
 }
 
 /** 文本集合中是否含指定条目 id 的裸标记（撤销/收回判定用）。 */
@@ -1832,7 +1844,7 @@ export function createSessionDeliveryRegistry(
       // 会话记录」的送达事实（合批降级整批出站形态下 record.text 为消息子串，includes 同覆
       // 盖）。custom 通道的主判据 = details.deliveryId（上方分支），本分支是文本通道唯一
       // 送达判据，两通道判据键不通用（F41 对账口径）。
-      if (record === undefined || record.text === '' || !text.includes(record.text)) continue
+      if (record === undefined || record.text === '' || !transcriptContainsOutbound(text, record.text)) continue
       if (confirmDeliveredVisible(sessionId, rt, record.id)) {
         state.pendingRevoke.delete(record.id) // delivered 事实 > cancel 意图 → 意图了结（dmg-r1-2）
         state.submitted.delete(bare)
@@ -2071,7 +2083,7 @@ export function createSessionDeliveryRegistry(
   async function transcriptTextVerdict(sessionId: string, rt: SessionRuntime, text: string): Promise<TranscriptVerdict> {
     const texts = await readTranscriptUserTexts(sessionId, rt)
     if (texts === null) return 'read-failed'
-    return texts.some((t) => t.includes(text)) ? 'delivered' : 'miss'
+    return texts.some((t) => transcriptContainsOutbound(t, text)) ? 'delivered' : 'miss'
   }
 
   /**
@@ -2109,7 +2121,7 @@ export function createSessionDeliveryRegistry(
   async function transcriptHasExactText(sessionId: string, rt: SessionRuntime, text: string): Promise<boolean> {
     const texts = await readTranscriptUserTexts(sessionId, rt)
     if (texts === null) return false
-    return texts.some((t) => t.includes(text))
+    return texts.some((t) => transcriptContainsOutbound(t, text))
   }
 
   /**
