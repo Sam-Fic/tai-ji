@@ -262,8 +262,9 @@ export class DesignCommentAdapter implements CommentAdapter {
             }
             this.save(scopeSessionId, cur)
           }
-        } catch {
-          // 会话已删 / 存储不可写：dispatched 标记跳过（不影响已受理事实）
+        } catch (e) {
+          // 会话已删 / 存储不可写：dispatched 标记跳过（不影响已受理事实），失败可见
+          console.warn('[comment] dispatched mark skipped:', e instanceof Error ? e.message : e)
         } finally {
           this.inFlightSends.delete(deliveryId)
         }

@@ -6,7 +6,7 @@
  */
 import { defineStateMachine } from '@zhushanwen/state-machine'
 
-const DESIGN_THREAD_STATES = ['open', 'applying', 'needs_review', 'resolved'] as const
+export const DESIGN_THREAD_STATES = ['open', 'applying', 'needs_review', 'resolved'] as const
 export type DesignThreadState = (typeof DESIGN_THREAD_STATES)[number]
 
 export const designThreadMachine = defineStateMachine({
