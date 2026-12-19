@@ -40,4 +40,9 @@ describe('streamTailView', () => {
     expect(streamTailView('a\nb\nc', 0)).toEqual({ text: '', omitted: 3 })
     expect(streamTailView('', 0)).toEqual({ text: '', omitted: 0 })
   })
+
+  it('首行以换行开头（空首行）且行数不足上限 → 全量呈现，omitted = 0', () => {
+    expect(streamTailView('\nfoo', 5)).toEqual({ text: '\nfoo', omitted: 0 })
+    expect(streamTailView('\n\nfoo', 5)).toEqual({ text: '\n\nfoo', omitted: 0 })
+  })
 })

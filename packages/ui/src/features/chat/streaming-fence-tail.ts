@@ -28,6 +28,8 @@ export function streamTailView(content: string, maxLines: number): StreamTailVie
   let from = content.length - 1
   let idx = content.length
   for (let lines = 0; lines < maxLines; lines++) {
+    // from < 0 = 已消费到行首：lastIndexOf 负值会被钳到下标 0，反复命中已消费的首换行
+    if (from < 0) return { text: content, omitted: 0 }
     const prev = content.lastIndexOf('\n', from)
     if (prev === -1) return { text: content, omitted: 0 }
     idx = prev + 1
