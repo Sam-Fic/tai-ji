@@ -8,7 +8,8 @@
  * 判定口径（2026-12-05 用户裁决「监控负载，用负载无关的客观时间值作评判」）：
  * - **CPU 时间核算**为唯一性能判定：对 runner 派生的全部子进程树累计 CPU（user+sys），
  *   与本轮预算（CPU_BUDGET_SECONDS）比较。墙钟受并发负载（另一台会话跑门禁/索引）影响
- *   可膨胀 3 倍以上，CPU 总量不受影响——历史 60s 硬墙钟在负载下连续假失败（子进程被杀
+ *   可膨胀 3 倍以上，CPU 总量基本不受影响（极端超订阅有小幅 sys 膨胀，见常量区
+ *   [2026-12-19 修正] 注）——历史 60s 硬墙钟在负载下连续假失败（子进程被杀
  *   后的撕裂态还产出次生怪错误），已退役。
  * - CPU 的采集双层：主路径 = 每包命令用 `/usr/bin/time -l -o <file>` 包一层，包收尾时
  *   读 rusage 报告（wait4 语义天然覆盖整棵已收割子树：pnpm → vitest → fork/线程 workers，
@@ -46,7 +47,13 @@ const WORKSPACE_ROOTS = ['packages', 'apps', 'extensions/taiji', 'extensions/uni
 // vitest 用例串行执行时间；树 CPU 额外包含（a）每包 node/vitest 引导 + vite 转换 +
 // worker fork 固定开销（实测每包 ~8-11 CPU-s × ~47 包）与（b）包内多 worker 并行度
 // （renderer 树 CPU ≈ suite 的 5.4 倍，全仓 ≈ 8 倍，2026-12-05 实测）。两者都是真实
-// 消耗的客观 CPU 时间：并发负载只抬高墙钟，不抬高树 CPU——这正是判定用 CPU 不用墙钟的原因。
+// 消耗的客观 CPU 时间：并发负载主要抬高墙钟，不抬高树 CPU——这正是判定用 CPU 不用墙钟的原因。
+// [2026-12-19 修正] 「负载只抬墙钟」在极端超订阅下不成立：load ≈ 84（10 核）时实测
+// 树 CPU 603 → 720s（+19%，sys 时间与缓存压力膨胀，连续两轮 finish 超预算）。对策 =
+// worker 数从全核默认压到车道 = 核数 × 每车道 1 worker（run-unit-tests.mjs resolveWorkerCap
+// + 默认 concurrency = cores，及 factory maxWorkers: 3 兼底非 runner 路径，用户裁决
+// 「正面压缩，不调预算」）：压缩后 quiet ≈ 583s（原 603），同等负载系数下预算内余量
+// ≈ 18%；预算仍按 CPU 口径不变，负载敏感度大幅下降但未归零。
 // 锚点 = 本机全仓 solo 实测树 CPU（验收记录见运行输出），预算 = 锚点 × 余量系数；
 // 余量覆盖：跨轮波动、测试集合小幅增长、并行任务对 renderer 的改动（瘦身后总量只会更低）。
 export const TREE_CPU_BASELINE_SECONDS = 505
@@ -162,8 +169,12 @@ export function judgeCpuBudget(totalSeconds, budgetSeconds = CPU_BUDGET_SECONDS)
 /**
  * 第二阶段每包 worker 上限（纯函数面）：
  * - head 未收尾（独占首包在跑）：0 = 不设限——它就该吃满机器；
- * - 还有未起跑的包（开闸后的并发中段）：cores / concurrency（向下取整，下限 2）
- *   ——并发包合计 ≈ 满核；
+ * - 还有未起跑的包（开闸后的并发中段）：cores / concurrency（向下取整，下限 1）
+ *   —— [2026-12-19 用户裁决「正面压缩，不调预算」] 下限从 2 降为 1：每包一个 worker
+ *   已足够用例并行度（vitest 内部 file 串行不影响判定），省掉第二 fork 的固定引导
+ *   （runner 实测每包固定 ~8-11 CPU-s 的主要成分）与重度负载下的抢占面（load ≈ 84
+ *   实测树 CPU 603 → 720s 超预算的直接放大源）；包级并发（concurrency）不变，
+ *   总吞吐由并发车道数承担；
  * - 全部已起跑（真尾巴包）：满核——其余车道已在收尾排空，让它用满机器跑完尾巴。
  *
  * 「真尾巴」只锚 unstartedAfter === 0，不借 running === 0：独占首包收尾的开闸时刻
@@ -173,7 +184,7 @@ export function judgeCpuBudget(totalSeconds, budgetSeconds = CPU_BUDGET_SECONDS)
 export function resolveWorkerCap({ headDone, unstartedAfter, cores, concurrency }) {
   if (!headDone) return 0
   if (unstartedAfter === 0) return cores
-  return Math.max(2, Math.floor(cores / concurrency))
+  return Math.max(1, Math.floor(cores / concurrency))
 }
 
 /**
@@ -400,7 +411,10 @@ function mainInner() {
   if (argValue('--budget-seconds') !== undefined) {
     die('--budget-seconds 已退役：墙钟不再作性能判定，预算口径 = CPU_BUDGET_SECONDS（scripts/run-unit-tests.mjs），挂死兜底用 --hang-seconds')
   }
-  const concurrency = parsePositiveInt(argValue('--concurrency'), 5, '--concurrency')
+  // 默认并发车道 = 核数（2026-12-19 用户裁决「正面压缩，不调预算」）：每车道 worker cap =
+  // floor(cores/concurrency) = 1，每包单 fork——固定引导成本 ×1、抢占面最小；总 worker 数
+  // ≈ 核数不变（原 5 车道 × 2 worker 同为满核语义），包级并行度换单个 worker 的双份引导。
+  const concurrency = parsePositiveInt(argValue('--concurrency'), availableParallelism(), '--concurrency')
   const onlyFilters = argValues('--only')
   const listOnly = process.argv.includes('--list')
 
