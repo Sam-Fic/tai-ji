@@ -769,6 +769,8 @@ export class EventInterpreter {
               const payload = ev.message.payload as Record<string, unknown>
               payload['key'] = anchor.key
               payload['from'] = anchor.from
+              // 累计字节数（thinking-liveness）：批帧 progress 条目的 bytes 累计口径来源，与 from 同源同拍。
+              payload['bytes'] = anchor.bytes
             }
             this.send(ev.message)
             continue

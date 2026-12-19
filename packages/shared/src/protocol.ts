@@ -3155,7 +3155,9 @@ export interface Delta {
   from: number
   text: string
 }
-/** delta_batch 内的进度提示（思考链进度 chip；只更新 chip 不触碰正文）。 */
+/** delta_batch 内的进度提示（思考链进度 chip；只更新 chip 不触碰正文）。
+ *  `chars` / `bytes` 是**块内累计值**（thinking-liveness：chars = 块内绝对字符数 = 末条 delta 的 from + 长度，bytes = 块的累计 UTF-8 字节数），
+ *  不是本批增量——chip 语义是「已想了多少字」，且 progress-only 批按字数阈值跨拍合并后单批增量无意义。 */
 export interface Progress {
   key: string
   contentIndex: number

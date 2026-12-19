@@ -19,6 +19,8 @@
  *
  * `progress` 段只更新进度 chip（`ThinkingBlock.progress`），不触碰正文——思考链按需订阅
  * （P4：用户点开思考卡才经 `body.subscribe` 拉正文）期间，它是流式思考块唯一的可见反馈。
+ * 其 chars / bytes 为块内累计值（thinking-liveness）：chip 显示「已想了多少字」，每次变化即
+ * 思考行图标心跳的脉冲源；runtime 侧 progress-only 批按字数阈值合并，帧率 ≈ 模型字速 / 阈值。
  */
 import type { BlockChunks, Message, ThinkingBlock } from '@taiji/shared'
 import { joinBlockChunks } from '@taiji/shared'
