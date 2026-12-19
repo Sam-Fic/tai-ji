@@ -127,7 +127,27 @@ export function markArtifactClosedByUser(sessionId: string, key: ArtifactKey): v
   p?.closedByUser.add(`${key.providerId}\u0000${key.artifactId}`)
 }
 
-export async function refreshArtifactsFor(sessionId: string): Promise<void> {
+/** A2 渲染侧 in-flight 合并：同会话并发 refresh 共享同一 Promise（参照 image-source-resolver
+ * resolveImageSrc 的 in-flight 模式），广播风暴（K 条 artifact.updated → K 次调用）只发一次 RPC。
+ * 完成即删（无论成败）：后续调用重新发起拉取；无定时器、无时间窗（ADR-0190）。
+ * 已知窗口：共享轮次拿到的清单不含「RPC 发出后、新 reconcile 完成」的变化，由下一事件边沿
+ * （工具结束广播/挂载刷新）兜底；现状双 RPC 并发反而存在完成乱序旧盖新的竞态，共享后消除。
+ * 登记表 §4 ⑧ EX-C：in-flight 去重簿记（条目持 Promise 本体非 GUI 数据，清单本体在分区） */
+// taste:allow-no-data-owner W24-EX-C
+const inflightArtifactRefresh = new Map<string, Promise<void>>()
+
+export function refreshArtifactsFor(sessionId: string): Promise<void> {
+  const inflight = inflightArtifactRefresh.get(sessionId)
+  if (inflight) return inflight
+  const task = doRefreshArtifactsFor(sessionId)
+  inflightArtifactRefresh.set(sessionId, task)
+  void task.finally(() => {
+    if (inflightArtifactRefresh.get(sessionId) === task) inflightArtifactRefresh.delete(sessionId)
+  })
+  return task
+}
+
+async function doRefreshArtifactsFor(sessionId: string): Promise<void> {
   const p = writableArtifactPartition(sessionId)
   if (!p) return
   p.listLoading = true

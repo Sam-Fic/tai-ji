@@ -66,7 +66,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AnchorResolution, ArtifactKey, ArtifactRef, AnchorSelection, CommentCommand } from '@zhushanwen/extension-protocol'
 import {
@@ -311,13 +311,10 @@ watch(
     }
     void refreshArtifactsFor(props.sessionId)
     void refreshCommentsFor(props.sessionId, props.artifactKey ?? undefined)
+    // 挂载即拉取由 immediate watch 覆盖（onMounted 重复调用已删，A3）
   },
   { immediate: true },
 )
-
-onBeforeUnmount(() => {
-  saveCommentViewState()
-})
 
 watch(
   () => [artifact.value?.revision, artifactThreads.value.length, bridgeReady.value] as const,
@@ -326,8 +323,7 @@ watch(
   },
 )
 
-onMounted(() => {
-  void refreshArtifactsFor(props.sessionId)
-  void refreshCommentsFor(props.sessionId, props.artifactKey ?? undefined)
+onBeforeUnmount(() => {
+  saveCommentViewState()
 })
 </script>

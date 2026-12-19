@@ -130,3 +130,35 @@ describe('T-02 孤儿差集消费侧派生', () => {
     expect(deriveOrphanFlaggedThreads('sid-never-created')).toEqual([])
   })
 })
+
+describe('A2 同会话并发 refreshArtifactsFor 共享 in-flight', () => {
+  it('并发调用共享同一 Promise：只发一次 RPC，完成后分区落新清单', async () => {
+    type ListReply = Awaited<ReturnType<typeof listArtifactsMock>>
+    let resolveRpc!: (v: ListReply) => void
+    vi.mocked(listArtifactsMock).mockImplementationOnce(
+      () =>
+        new Promise<ListReply>((resolve) => {
+          resolveRpc = resolve
+        }),
+    )
+    const p1 = refreshArtifactsFor(SID)
+    const p2 = refreshArtifactsFor(SID)
+    expect(p1).toBe(p2)
+    expect(vi.mocked(listArtifactsMock)).toHaveBeenCalledTimes(1)
+    resolveRpc({ artifacts: [{ ...KEY, kind: 'html', revision: 'r1' }], diagnostics: [] })
+    await Promise.all([p1, p2])
+    const p = writableArtifactPartition(SID)!
+    expect(p.artifacts).toHaveLength(1)
+    expect(p.listError).toBeNull()
+    expect(p.listLoading).toBe(false)
+  })
+
+  it('完成/失败后 in-flight 清除：后续调用重新发起 RPC（失败吞为 listError 不驻留）', async () => {
+    vi.mocked(listArtifactsMock).mockRejectedValueOnce(new Error('rpc down'))
+    await refreshArtifactsFor(SID)
+    expect(writableArtifactPartition(SID)!.listError).toBe('rpc down')
+    await refreshArtifactsFor(SID)
+    expect(vi.mocked(listArtifactsMock)).toHaveBeenCalledTimes(2)
+    expect(writableArtifactPartition(SID)!.listError).toBeNull()
+  })
+})
