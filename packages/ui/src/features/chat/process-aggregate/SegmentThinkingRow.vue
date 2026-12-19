@@ -2,9 +2,9 @@
   过程卡 · 思考行（chat-flow-v2 → 2026-11-28 用户裁决方案 A「分节头」）：思考是「关于下一步动作的
   说明」，不是动作——形态与工具行拉开（面 + 字重 + 首句预览三种手段同用），不再只靠灯泡图标区分。
     头行（恒渲染，28px，3% 中性底 = 小节头）：灯泡 + 「思考」fg-2 中档字重 + 耗时（进行中 =
-      accent「进行中」）+ 进度 chip（字符数）+ 首句预览（1 行省略；进行中 = 最新一行 + 光标；
-      点开时隐藏，正文紧随其下）+ 箭头（点开旋转 90°）。
-    点开：头行之下全文（MarkdownRenderer thinking 变体；进行中为纯文本 + 末尾光标），不设内滚——
+      纯 CSS 秒表「Ns」；startTime 缺失或已超一小时 = accent「进行中」）+ 进度 chip（字符数）+
+      首句预览（1 行省略；进行中 = 最新一行；点开时隐藏，正文紧随其下）+ 箭头（点开旋转 90°）。
+    点开：头行之下全文（MarkdownRenderer thinking 变体；进行中为纯文本），不设内滚——
       过程卡窗口自身滚动（与右抽屉工具详情「默认展开、整面板滚动」同一裁决）。
   展开态由卡持有（AggregateTape 的展开集合，经 AggregateExpandedBody 透传）：卡头的活动 chip
   也能点开同一段思考，状态只能有一个来源。
@@ -13,8 +13,8 @@
   [chat-log perf-batch P4] 流式期正文按需拉取：未点开时本地没有思考正文（点开时经
   body.subscribe 拉全文，thinking_end / block_end 权威体收尾），DOM 无正文 = 不进 markdown 管线的
   前提（streaming-perf-design §1「流式期思考链零可见输出」/ §3.1）。进行中时头行的可见反馈 =
-  进度 chip（message.delta_batch 的 progress 段）+ 预览位光标。
-  GPU 约束（2026-11 性能线）：头行底色为平色（无渐变 / 模糊 / backdrop），箭头旋转（挂 HTML 包装 span，SVG 根 transform 不被合成）与光标闪烁只动
+  进度 chip（message.delta_batch 的 progress 段）+ 图标心跳 + CSS 秒表。
+  GPU 约束（2026-11 性能线）：头行底色为平色（无渐变 / 模糊 / backdrop），箭头旋转（挂 HTML 包装 span，SVG 根 transform 不被合成）与图标心跳只动
   transform / opacity，正文入场只动 opacity，无 box-shadow 动画、无 height 过渡。
   原生 div + role=button（两位 reviewer 结论冲突后的登记项，S-15）：设计系统 Button 无法表达
   这一行的形态——头行是常驻 3% 中性底 + 28px 固定高的节头，既不是按钮也不是列表项，套
@@ -52,7 +52,7 @@
       <span class="shrink-0 text-neutral-fg-2 [font-weight:var(--fw-mid)]">{{ t('panel.message.thinkingBlock') }}</span>
       <!-- [thinking-liveness] 流式期思考时间 = 纯 CSS 秒表（零 JS 定时器）：@property 整数动画 + counter 自走，
            animation-delay 按 startTime 一次性负偏移（挂载 / 虚拟列表重挂载 / 切会话回来不归零）。
-           startTime 缺失（重载链路无时间戳的进行中块）回退「进行中」。2026-12 用户裁决：行内带思考时间
+           startTime 缺失（重载链路无时间戳的进行中块）或已超秒表上限（3600s）回退「进行中」。2026-12 用户裁决：行内带思考时间
            （卡头活动 chip 仍有 JS 计时，两者同源 startTime；思考行结束后换既有 duration 定格）。 -->
       <template v-if="streaming && swDelay !== undefined">
         <span class="shrink-0 text-neutral-dim" aria-hidden="true">·</span>
@@ -178,7 +178,9 @@ const streaming = computed(() => props.live === true && isThinkingStreaming(prop
  * - rAF 去重：同一帧内多条 progress 只搏动一次（帧驱动，与 useMarkdownStreaming H2 同范式；非时间窗）。
  * - 零定时器；reduced-motion（OS 设置 / 应用内开关）在 JS 侧显式尊重——全局 CSS 规则管不到 WAAPI，
  *   退化为「灰图标 + 字数照变」，信息不丢。
- * - 卡内唯一实时计时是卡头活动 chip（AggregateActivityChip），本行不放第二个秒表。 */
+ * - 行内反馈三件：进度 chip（多少）+ 图标心跳（在流动）+ CSS 秒表（多久，.agg-sw，零 JS 定时器，
+ *   与卡头活动 chip 的 JS 计时同源 startTime；超出秒表动画时长则退回文本，不冒充时长）。
+ * - 心跳只在流式中搏动：progress 被清（定稿剥段）也是 chars 的一次变化，非流式时不得再搏动。 */
 const HEARTBEAT_MS = 1200
 const icoLive = ref<HTMLElement | null>(null)
 let heartbeatAnim: Animation | null = null
@@ -191,6 +193,8 @@ function motionReduced(): boolean {
 
 function beat(): void {
   heartbeatRaf = null
+  // rAF 派发后 streaming 可能已翻转（定稿剥 progress 也会触发 chars 变化），再判一次
+  if (streaming.value !== true) return
   const el = icoLive.value
   if (el === null || typeof el.animate !== 'function' || motionReduced()) return
   heartbeatAnim?.cancel()
@@ -207,6 +211,7 @@ function beat(): void {
 watch(
   () => props.thinking.progress?.chars,
   () => {
+    if (streaming.value !== true) return
     if (heartbeatRaf !== null) return
     if (typeof requestAnimationFrame === 'function') heartbeatRaf = requestAnimationFrame(beat)
     else beat()
@@ -216,6 +221,8 @@ watch(
 // 块结束 → 立即回灰（不等衰减走完）
 watch(streaming, (s) => {
   if (!s) {
+    if (heartbeatRaf !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(heartbeatRaf)
+    heartbeatRaf = null
     heartbeatAnim?.cancel()
     heartbeatAnim = null
   }
@@ -229,14 +236,22 @@ onScopeDispose(() => {
 /** 进度 chip 的字符数（progress 段；0 = 无进度数据） */
 const progressChars = computed(() => props.thinking.progress?.chars ?? 0)
 
+/** .agg-sw 动画时长（aggregate-motion.css 的 agg-sw-tick 3600s）：负延迟超出动画时长会直接落终态
+ *  --agg-sw: 3600，恒显示错误的「3600s」——超过上限不允许 CSS 冒充耗时，退回「进行中」文本
+ *  （真实耗时仍由卡头活动 chip 的 JS 计时给出）。 */
+const SW_MAX_MS = 3600_000
+
 /**
  * [thinking-liveness] 流式期思考时间的 CSS 秒表偏移：`animation-delay = -(now - startTime)`，挂载时算一次
- * （computed 仅依赖 startTime；墙钟不进响应式）。undefined = startTime 缺失 → 回退「进行中」文案。
+ * （computed 仅依赖 startTime；墙钟不进响应式）。undefined = startTime 缺失或超 SW_MAX_MS → 回退「进行中」文案。
  * 秒表本体在 aggregate-motion.css（.agg-sw::after：@property 整数动画 + counter），零 JS 定时器。
  */
 const swDelay = computed<string | undefined>(() => {
   const start = props.thinking.startTime
-  return typeof start === 'number' && Number.isFinite(start) ? `${-(Date.now() - start)}ms` : undefined
+  if (typeof start !== 'number' || !Number.isFinite(start)) return undefined
+  const elapsed = Date.now() - start
+  if (elapsed > SW_MAX_MS) return undefined
+  return `${-elapsed}ms`
 })
 
 /** 进度 chip 文案（千分位；与工具行尾窗计数同形态） */

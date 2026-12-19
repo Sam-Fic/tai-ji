@@ -404,14 +404,14 @@ describe('process-aggregate-block thinking row: section head (2026-11-28 方案 
   it('进行中的思考：头行仍在（「进行中」替代耗时，无耗时），预览 = 最新一行、无光标（thinking-liveness），图标双层心跳底座在场；不渲染全文；点头行展开全文', async () => {
     const long = Array.from({ length: 40 }, (_, i) => `第 ${i + 1} 行推理。`).join('\n');
     const wrapper = mountAgg(
-      makeSegment([makeThinkingFlat(long, { endTime: undefined, progress: { bytes: 320, chars: 320 } })], { followedByText: false }),
+      makeSegment([makeThinkingFlat(long, { startTime: Date.now() - 3000, endTime: undefined, progress: { bytes: 320, chars: 320 } })], { followedByText: false }),
       true,
     );
     const row = wrapper.find('[data-testid="agg-thinking-row"]');
     const toggle = row.find('[data-testid="agg-thinking-toggle"]');
     expect(toggle.exists()).toBe(true);
     // [thinking-liveness] 流式期思考时间 = CSS 秒表：无 DOM 文本（::after counter 渲染），animation-delay 按
-    // startTime 负偏移（fixture startTime=1000 → 约等于 -now）；「进行中」文案让位
+    // startTime 负偏移（fixture startTime 取 3s 前 → 约 -3000ms，在 3600s 秒表上限内）；「进行中」文案让位
     const elapsed = row.find('[data-testid="agg-thinking-elapsed"]');
     expect(elapsed.exists()).toBe(true);
     expect((elapsed.element as HTMLElement).style.getPropertyValue('--agg-sw-delay')).toMatch(/^-\d+ms$/);
@@ -512,6 +512,35 @@ describe('SegmentThinkingRow 图标心跳（thinking-liveness）', () => {
       expect(handle.cancel).toHaveBeenCalled();
       wrapper.unmount();
     });
+  });
+
+  it('块结束同时 progress 被清除（定稿剥段）→ 不再搏动一次', async () => {
+    await withAnimate(async () => {
+      const flat = makeThinkingFlat('推理中', { endTime: undefined, progress: { bytes: 10, chars: 10 } });
+      const wrapper = mountAgg(makeSegment([flat], { followedByText: false }), true);
+      const th = flat.block.ref as ThinkingBlock;
+      await wrapper.setProps({ segment: makeSegment([{ ...flat, block: { kind: 'thinking', ref: { ...th, progress: { bytes: 20, chars: 20 } } } }], { followedByText: false }) });
+      await new Promise((r) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => r(undefined)) : r(undefined)));
+      await nextTick();
+      const animate = Element.prototype.animate as unknown as ReturnType<typeof vi.fn>;
+      expect(animate).toHaveBeenCalledTimes(1);
+      // 定稿剥离 progress：chars N → undefined 同样是一次变化，非流式行不得再起一次搏动
+      const finalized: ThinkingBlock = { ...th, endTime: 4000 };
+      delete (finalized as { progress?: unknown }).progress;
+      await wrapper.setProps({ segment: makeSegment([{ ...flat, block: { kind: 'thinking', ref: finalized } }], { followedByText: false }) });
+      await new Promise((r) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => r(undefined)) : r(undefined)));
+      await nextTick();
+      expect(animate).toHaveBeenCalledTimes(1);
+      wrapper.unmount();
+    });
+  });
+
+  it('流式已超一秒表上限（3600s）：不走 CSS 秒表（不静默显示 3600s），退回文本「进行中」', () => {
+    const flat = makeThinkingFlat('推理中', { startTime: Date.now() - 3_700_000, endTime: undefined });
+    const w = mountAgg(makeSegment([flat], { followedByText: false }), true);
+    expect(w.find('[data-testid="agg-thinking-elapsed"]').exists()).toBe(false);
+    expect(w.find('[data-testid="agg-thinking-running"]').text()).toBe('进行中');
+    w.unmount();
   });
 
   it('思考时间秒表：startTime 非有限数 → 回退「进行中」；块结束 → 秒表撤下、换 duration 定格', async () => {
