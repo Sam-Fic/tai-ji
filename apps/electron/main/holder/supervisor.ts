@@ -19,7 +19,6 @@ import { disposeHolderAtStartup, type HolderConnection } from './startup-disposi
 
 export { disposeHolderAtStartup, writeFerryAck } from './startup-disposition.js'
 export type { HolderConnection, StartupDispositionDeps } from './startup-disposition.js'
-export { openHolderStderrFile, HOLDER_STDERR_LOG_NAME } from './stderr-file.js'
 
 export interface HolderSupervisorOptions { // oe-exempt:20261201:framework:holder 协议/组合根契约，单实现是当前进程本体形态
   dataDir?: string
@@ -150,13 +149,19 @@ export class HolderSupervisor {
     // 「dev 不开 sink 直通」语义等价且更前置）。文件级写失败（ENOSPC/EIO/EBADF）由守卫
     // A（holder/index.ts installStdioErrorGuard）兼底。
     const stderrFd = this.packaged ? openHolderStderrFile(path.join(this.dataDir, 'logs')) : undefined
-    const child = (this.options.spawn ?? spawn)(this.packaged ? execPath : process.execPath,
-      this.packaged ? [bundle, '--socket', this.socketPath, '--pid-file', this.pidFilePath, '--data-dir', this.dataDir]
-        : [bundle, '--socket', this.socketPath, '--pid-file', this.pidFilePath, '--data-dir', this.dataDir],
-      { cwd: this.packaged ? resourcesPath : app.getAppPath(), env, stdio: ['pipe', 'ignore', stderrFd ?? 'inherit'] })
-    // spawn 已同步复制 fd 进子进程：main 的副本立即关闭（读者唯一性，E3），main 不再
-    // 持有任何 stderr 读端或 sink。
-    if (stderrFd !== undefined) closeSync(stderrFd)
+    // spawn 同步 throw（参数校验等）时 fd 副本关闭不可达 → main 泄漏无主 fd：spawn 与
+    // closeSync 收进同一 try/finally（P6，card-05/3 第三调用点失败注入）。
+    let child: ReturnType<typeof spawn>
+    try {
+      child = (this.options.spawn ?? spawn)(this.packaged ? execPath : process.execPath,
+        this.packaged ? [bundle, '--socket', this.socketPath, '--pid-file', this.pidFilePath, '--data-dir', this.dataDir]
+          : [bundle, '--socket', this.socketPath, '--pid-file', this.pidFilePath, '--data-dir', this.dataDir],
+        { cwd: this.packaged ? resourcesPath : app.getAppPath(), env, stdio: ['pipe', 'ignore', stderrFd ?? 'inherit'] })
+    } finally {
+      // spawn 已同步复制 fd 进子进程（成功时）：main 的副本立即关闭（读者唯一性，E3），
+      // main 不再持有任何 stderr 读端或 sink。
+      if (stderrFd !== undefined) closeSync(stderrFd)
+    }
     this.child = child as unknown as ChildProcessWithoutNullStreams
     child.once('error', error => console.error(`[main] holder spawn error: ${error.message}`))
     child.once('exit', code => console.log(`[main] holder exited with code ${code}`))

@@ -477,7 +477,10 @@ async function bootstrapMainWindow(): Promise<void> {
     // （activate / second-instance），上一轮 attach 成功的残留 env 必须摘除。
     try {
       await holder.attachIfNeeded()
-      process.env[PI_HOLDER_SOCKET_ENV] = holder.socketPath
+      // 存活事实守卫（P1，card-01/2「摘除后迟到写入」）：attach 链内死亡事实已被处理
+      // （onHolderLost 摘 env / waitForHolderReady reject 路径）时不得把 env 写回——
+      // env 终态构造性 = holder 活着才有 env。
+      if (holder.isRunning) process.env[PI_HOLDER_SOCKET_ENV] = holder.socketPath
     } catch (error) {
       delete process.env[PI_HOLDER_SOCKET_ENV]
       console.error(`[main] holder attach failed, continuing without holder: ${errorText(error)}`)

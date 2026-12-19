@@ -11,7 +11,7 @@
  *
  * env 卫生：数据目录为探针自建 tmp（selfCleanEnv），不触碰真实 ~/.taiji。
  */
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, utimesSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, utimesSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -78,6 +78,9 @@ async function runSpawn({ HolderSupervisor, MIN }) {
     const logsDir = join(dataDir, 'logs')
     const stderrFile = join(logsDir, 'pi-holder-stderr.log')
     if (!existsSync(stderrFile)) throw new Error(`stderr log file not created at ${stderrFile}`)
+    // 0600 属主隔离（api.md 存储节声明，P5/card-09/4）：内容可能含会话衍生文本。
+    const mode = statSync(stderrFile).mode & 0o777
+    if (mode !== 0o600) throw new Error(`stderr log file mode ${mode.toString(8)} != 600（声明 0600）`)
     assertFd2IsFile(holderPid, stderrFile, 'SF1')
     console.log('fd2-is-file=ok')
 

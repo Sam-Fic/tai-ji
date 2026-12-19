@@ -5,12 +5,18 @@ import type net from 'node:net'
 export type HolderLostForm = 'adopted' | 'spawned'
 
 /**
- * 摘除死亡监听。顺序契约（E7，close() 两分支首动作）：main 自发关闭（restart /
- * before-quit 的 destroy 生命线、stdin.end）必须先 disarm 再 destroy/end——否则
- * main 自己触发的 socket close / child exit 会被误判为 holder 死亡（摘 env + 误报
- * 日志 → 只换 pi 升级后 runtime 落直连）。
+ * 接管态死亡监听（E7）：生命线 socket close 是 holder 进程死亡的唯一、最早的内核级
+ * 事件（新 main 非 parent，waitpid/SIGCHLD 不可用）。close 事件同时也会在 main 自发
+ * destroy 时发射——顺序契约由 disarm 承载。
+ *
+ * close 是单发事件：若死亡事实先于 arm（destroyed 已置位），挂 once('close') 永不
+ * 触发——arm 时同步补发（死亡事实驱动，非时间推测）。
  */
 export function armAdoptedLost(socket: net.Socket, onLost: () => void): { disarm(): void } {
+  if (socket.destroyed) {
+    onLost()
+    return { disarm: () => {} }
+  }
   const onClose = () => onLost()
   socket.once('close', onClose)
   return {
@@ -21,8 +27,16 @@ export function armAdoptedLost(socket: net.Socket, onLost: () => void): { disarm
 /**
  * spawned 态死亡监听（E7）：child exit 是 holder 进程死亡的直接事实。正常收尾
  * （close() 的 stdin.end → holder EOF 自退）同样发射 exit——先 disarm 再 end。
+ *
+ * exit 是单发事件：waitForHolderReady 的 settle 会 off 掉自己的 exit 监听，若死亡
+ * 事实先于本 arm（exitCode/signalCode 已置位——Node 在 emit 'exit' 前赋值），新监听
+ * 永不触发——arm 时同步补发（死亡事实驱动，非时间推测）。
  */
 export function armSpawnedLost(child: ChildProcess, onLost: () => void): { disarm(): void } {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    onLost()
+    return { disarm: () => {} }
+  }
   const onExit = () => onLost()
   child.once('exit', onExit)
   return {

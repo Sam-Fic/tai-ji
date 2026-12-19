@@ -1,8 +1,8 @@
 import { mkdirSync, openSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 
-/** holder stderr 日志固定名（F11/E2）：跨进程消费点（log-retention 固定名排除、排障文档）同名引用。 */
-export const HOLDER_STDERR_LOG_NAME = 'pi-holder-stderr.log'
+/** holder stderr 日志固定名（F11/E2）：与 log-retention 固定名排除、排障文档同名引用。 */
+const HOLDER_STDERR_LOG_NAME = 'pi-holder-stderr.log'
 
 /**
  * 打开 holder stderr 日志文件（E4，G2/F1/F11）：fresh 启动时上一代改名 `.1`（单代保留，
