@@ -5,7 +5,7 @@
 //   ① `execution/assembly/types.ts` 重新导出领域名（re-export shim 复活 → 路径双源）；
 //   ② 其它文件从 assembly 取领域名（绕开单源，回到「领域概念住在应用层目录」的旧形态）。
 //
-// 口径：领域名清单 = `execution/domain/record-types.ts` + `record-model.ts` 的导出名
+// 口径：领域名清单 = `execution/domain/subagent-types.ts` + `subagent-model.ts` 的导出名
 // （动态读取，避免清单漂移）；assembly 允许**内部 import** 这些名字（它自己的剩余类型
 // 引用它们），只禁止 **export**。
 //
@@ -17,7 +17,7 @@ const args = process.argv.slice(2);
 const rootFlag = args.indexOf("--root");
 const ROOT = resolve(rootFlag >= 0 ? args[rootFlag + 1] : process.cwd());
 const CORE = join(ROOT, "packages/subagent-core/src");
-const DOMAIN_FILES = [join(CORE, "execution/domain/record-types.ts"), join(CORE, "execution/domain/record-model.ts")];
+const DOMAIN_FILES = [join(CORE, "execution/domain/subagent-types.ts"), join(CORE, "execution/domain/subagent-model.ts")];
 const SHIM = join(CORE, "execution/assembly/types.ts");
 
 function walk(dir) {

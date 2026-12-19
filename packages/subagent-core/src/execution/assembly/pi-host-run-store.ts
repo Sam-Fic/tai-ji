@@ -3,7 +3,7 @@
 // pi 宿主 workflow run 的读侧枚举（runtime 启动扫描的枚举原语——终态语境）。
 //
 // 为什么存在：run state 写侧（pi 壳 JsonlRunStore）落盘 =
-// `<root>/<rootSessionId>/workflow/runs/`（<root> = shared getSessionStoreDir，
+// `<root>/<mainSessionId>/workflow/runs/`（<root> = shared getSessionStoreDir，
 // 即 `<dataDir>/ext-sessions/`）。读侧目录不从任何路径猜：由调用方注入数据根
 // 活源（runtime 侧注入 getDataDir()，壳侧注入 pi 布局同源推导），枚举全部
 // session 树一级目录的 workflow/runs/（same/cross-session 两形态一次覆盖）。
@@ -41,7 +41,7 @@
 // [session-store-layout-inversion D2/D3] 枚举对象换根：旧形态枚举
 // `<agentDir>/sessions/<cwd-slug>/workflow-state/` 全目录 + agentDir 根回退
 // 目录（cwd 分区布局）；新形态枚举 session 存储树一级 sid 目录的
-// `workflow/runs/`（分区键 = rootSessionId）。旧布局存量不迁移（设计裁决 11），
+// `workflow/runs/`（分区键 = mainSessionId）。旧布局存量不迁移（设计裁决 11），
 // 读侧只认新树。
 
 import { readdir } from "node:fs/promises";
@@ -82,7 +82,7 @@ export interface WorkflowRunEnumerationStore { // oe-exempt:20260929:framework:w
 /**
  * session 存储树内全部 run state 的枚举 store（WorkflowRunEnumerationStore 适配）。
  *
- * 枚举对象 = `<root>/<rootSessionId>/workflow/runs/`（一级 sid 目录逐个派生）。
+ * 枚举对象 = `<root>/<mainSessionId>/workflow/runs/`（一级 sid 目录逐个派生）。
  * 非合法 sessionId 形态的一级目录一律跳过（isPiSessionId，D7 树内遍历规约——
  * 防未来手放进存储树根的非会话目录被误清/误枚举）。
  *

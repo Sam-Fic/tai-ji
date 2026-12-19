@@ -97,7 +97,7 @@
 
 ## 编号对照
 
-- P-甲1-1 = card-01 的修剪发现：failConnect / failCurrent 用 fire-and-forget 的 teardownRemoteState()，其 `await proxy.stop()` 之后的共享状态复位（target / activeToken / activeRecordId / proxy / proxyPort）不复查代数：失败后同 tick 接上的下一个 connect 已建好的新会话被上一会话的迟到复位清空——状态显示 connected，但首次上游断开（远端重启 / 网络抖动）即终态 failed「重连目标缺失，请重新发起连接」并迁回本机，远端重启恢复能力在该会话上失效
+- P-甲1-1 = card-01 的修剪发现：failConnect / failCurrent 用 fire-and-forget 的 teardownRemoteState()，其 `await proxy.stop()` 之后的共享状态复位（target / activeToken / activeSubagentId / proxy / proxyPort）不复查代数：失败后同 tick 接上的下一个 connect 已建好的新会话被上一会话的迟到复位清空——状态显示 connected，但首次上游断开（远端重启 / 网络抖动）即终态 failed「重连目标缺失，请重新发起连接」并迁回本机，远端重启恢复能力在该会话上失效
 - P-甲1-2 = card-01 的修剪发现：首连在途时 disconnect（关闭）不取消握手：opChain 串行让 doDisconnect 排在 doConnect 之后，awaitOpen / awaitFirstFrame 的 stale 只在注册时判一次；关闭后握手照常完成并继续执行剩余动作（置 connected、触发迁入迁移 = 窗口重载、save=true 时落存档、回写 lastConnectedAt），随后才迁回再重载一次；disconnect 的 Promise 悬挂到握手剩余超时，用户看到的失败分类是 timeout 而非取消
 - P-甲1-3 = card-01 的修剪发现：attemptReconnect 不在 opChain 上，其 catch 分支不复查代数与相位：重连尝试在途时 disconnect 或改连别的主机后，迟到的重连失败回调仍改写当前状态——(a) 已 idle 的控制器被打成 failed 并显示旧主机的失败分类；(b) timeout / closed 类迟到失败在 idle 态再推一次状态并留下退避定时器，违反「idle 不持有定时器」红线；(c) 改连 B 后 A 的迟到失败（auth-rejected）直接 failCurrent 撕掉 B 的健康会话并停掉 B 的代理
 - P-甲2-1 = card-02 的修剪发现：runtime.restart 的「受控退出」绕过 runtime 自己的 graceful shutdown 链：handleRuntimeRestart 在 ack 后 100ms 直接 process.exit(193)，不调用 SIGTERM 所走的 shutdown()（cancelAllPendingRespawns / btw dispose / recentWorkspaces 与 project 的 flushAll / watcher dispose / claimLedger / PTY 销毁 / server.stop→destroyAll（pi 子进程 session_shutdown）/ closeCrashJournal / closeLogger）——同一「重启」动作，本机走 supervisor 的 SIGTERM 是优雅退出，远端走协议帧是带特殊退出码的硬退出

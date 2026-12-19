@@ -145,7 +145,7 @@ function makePool(): Pool {
 
 /** subagent-record v2 条目行（classify 只判 v/kind；id/sessionFile 照实写）。 */
 function registeredLine(id: string): string {
-  return JSON.stringify({ type: 'custom', customType: 'subagent-record', data: { v: 2, kind: 'registered', id, rootSessionId: 'root-x', depth: 0, startedAt: 1 } })
+  return JSON.stringify({ type: 'custom', customType: 'subagent-record', data: { v: 2, kind: 'registered', id, mainSessionId: 'root-x', depth: 0, startedAt: 1 } })
 }
 
 function settledLine(id: string, sessionFile: string): string {

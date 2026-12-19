@@ -47,7 +47,7 @@ function writeRawJournal(path: string, lines: string[]): void {
 function firstFrameLine(): string {
 	return JSON.stringify({
 		v: 1, seq: 1, ts: 1700000000000, type: "run.created",
-		runId: RUN_ID, rootSessionId: ROOT_SID, workflowName: "demo",
+		runId: RUN_ID, mainSessionId: ROOT_SID, workflowName: "demo",
 		displayScriptPath: "/tmp/demo.js", scriptSource: 'log("x");', args: {},
 	});
 }
@@ -119,7 +119,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 	it("append 分配 seq 从 1 起严格 +1；resolve 值 = 已落盘信封", async () => {
 		const path = workflowRunJournalPath(ROOT_SID, RUN_ID, dir);
 		const writer = new JournalWriter(path, 1);
-		const e1 = await writer.append({ type: "run.created", runId: RUN_ID, rootSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/tmp/demo.js", scriptSource: 'log("x");', args: {} } as never);
+		const e1 = await writer.append({ type: "run.created", runId: RUN_ID, mainSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/tmp/demo.js", scriptSource: 'log("x");', args: {} } as never);
 		const e2 = await writer.append({ type: "run.logged", level: "log", message: "m" } as never);
 		expect(e1.seq).toBe(1);
 		expect(e2.seq).toBe(2);
@@ -290,7 +290,7 @@ async function seedJournal(runId: string, events: Array<Record<string, unknown>>
 describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   `engine.setModel：模型覆盖发射路径${INTEGRATION_DESCRIBE_SUFFIX}`,
   () => {
-	it("签名 = (rootSessionId, runId, provider, modelId, thinkingLevel?) arity 5", () => {
+	it("签名 = (mainSessionId, runId, provider, modelId, thinkingLevel?) arity 5", () => {
 		const engine = new Workflow2Engine(enginePortsStub());
 		expect(typeof engine.setModel).toBe("function");
 		expect(engine.setModel.length).toBe(5);
@@ -299,7 +299,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 	it("interrupted 磁盘 run → 追加 model.overridden 并进折叠（modelOverride 生效、生命周期不变）", async () => {
 		const runId = generateWorkflowRunId();
 		const path = await seedJournal(runId, [
-			{ type: "run.created", runId, rootSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/d/x.js", scriptSource: "log(1);", args: {} },
+			{ type: "run.created", runId, mainSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/d/x.js", scriptSource: "log(1);", args: {} },
 			{ type: "step.started", stepIndex: 0, attempt: 1, name: "s0", inputHash: "h", reuse: false },
 			{ type: "run.interrupted", cause: "shutdown", reason: "paused" },
 		]);
@@ -317,7 +317,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 	it("磁盘 running（活宿主持有）→ run_already_running 拒绝且零写入；settled 后 terminal → already_terminal", async () => {
 		const runId = generateWorkflowRunId();
 		const path = await seedJournal(runId, [
-			{ type: "run.created", runId, rootSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/d/x.js", scriptSource: "log(1);", args: {}, host: `pid-${process.pid}` },
+			{ type: "run.created", runId, mainSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/d/x.js", scriptSource: "log(1);", args: {}, host: `pid-${process.pid}` },
 		]);
 		const engine = new Workflow2Engine(enginePortsStub());
 		// 磁盘 running = 活宿主的 worker 正在推进（稳态单写者归属）：外部进程 editJournal
@@ -355,7 +355,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 	function interruptedJournal(): Promise<{ runId: string; path: string }> {
 		const runId = generateWorkflowRunId();
 		return seedJournal(runId, [
-			{ type: "run.created", runId, rootSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/d/x.js", scriptSource: "log(1);", args: {} },
+			{ type: "run.created", runId, mainSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/d/x.js", scriptSource: "log(1);", args: {} },
 			{ type: "step.started", stepIndex: 0, attempt: 1, name: "s0", inputHash: "h", reuse: false },
 			{ type: "run.interrupted", cause: "shutdown", reason: "paused" },
 		]).then((path) => ({ runId, path }));
@@ -370,7 +370,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 		const corrupted = readFileSync(path);
 		let code: string | undefined;
 		try {
-			await new Workflow2Engine(enginePortsStub()).resumeRun({ rootSessionId: ROOT_SID, runId });
+			await new Workflow2Engine(enginePortsStub()).resumeRun({ mainSessionId: ROOT_SID, runId });
 		} catch (err) {
 			code = err instanceof Workflow2Error ? err.code : undefined;
 		}
@@ -387,7 +387,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 		const gapped = readFileSync(path);
 		let code: string | undefined;
 		try {
-			await new Workflow2Engine(enginePortsStub()).resumeRun({ rootSessionId: ROOT_SID, runId });
+			await new Workflow2Engine(enginePortsStub()).resumeRun({ mainSessionId: ROOT_SID, runId });
 		} catch (err) {
 			code = err instanceof Workflow2Error ? err.code : undefined;
 		}
@@ -421,7 +421,7 @@ return { logged: true };
 				return true;
 			},
 		});
-		const started = await engine.startRun({ rootSessionId: ROOT_SID, scriptPath, args: {} });
+		const started = await engine.startRun({ mainSessionId: ROOT_SID, scriptPath, args: {} });
 		const path = started.journalPath;
 		// 条件轮询等终局（禁盲 sleep；集成池真 worker 消息泵）
 		await vi.waitUntil(() => {
@@ -488,7 +488,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 	it("journal 归属宿主仍存活 → run_already_running 拒绝且零写入（活宿主的 run 不收编）", async () => {
 		const runId = generateWorkflowRunId();
 		const path = await seedJournal(runId, [
-			{ type: "run.created", runId, rootSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/d/x.js", scriptSource: "log(1);", args: {}, host: `pid-${process.pid}` },
+			{ type: "run.created", runId, mainSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/d/x.js", scriptSource: "log(1);", args: {}, host: `pid-${process.pid}` },
 		]);
 		const engine = new Workflow2Engine(enginePortsStub());
 		const before = readFileSync(path);
@@ -506,7 +506,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 	it("journal 归属宿主已死（崩溃残留）→ 收编：追加 run.interrupted(startup_sweep)", async () => {
 		const runId = generateWorkflowRunId();
 		const path = await seedJournal(runId, [
-			{ type: "run.created", runId, rootSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/d/x.js", scriptSource: "log(1);", args: {}, host: "pid-999999999" },
+			{ type: "run.created", runId, mainSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/d/x.js", scriptSource: "log(1);", args: {}, host: "pid-999999999" },
 		]);
 		const engine = new Workflow2Engine(enginePortsStub());
 		await engine.interruptRun(ROOT_SID, runId, "startup_sweep", "host-dead adoption probe");
@@ -520,7 +520,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 	it("host 字段缺席（旧 journal）→ 按收编默认放行（收编链存在理由 = 崩溃恢复）", async () => {
 		const runId = generateWorkflowRunId();
 		const path = await seedJournal(runId, [
-			{ type: "run.created", runId, rootSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/d/x.js", scriptSource: "log(1);", args: {} },
+			{ type: "run.created", runId, mainSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/d/x.js", scriptSource: "log(1);", args: {} },
 		]);
 		const engine = new Workflow2Engine(enginePortsStub());
 		await engine.interruptRun(ROOT_SID, runId, "startup_sweep", "no-host adoption probe");
@@ -549,7 +549,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 			const envelope = await writer.append({
 				type: "run.created",
 				runId: RUN_ID,
-				rootSessionId: ROOT_SID,
+				mainSessionId: ROOT_SID,
 				workflowName: "demo",
 				displayScriptPath: "/tmp/demo.js",
 				scriptSource: 'log("x");',
@@ -572,7 +572,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 			const envelope = await writer.append({
 				type: "run.created",
 				runId: RUN_ID,
-				rootSessionId: ROOT_SID,
+				mainSessionId: ROOT_SID,
 				workflowName: "demo",
 				displayScriptPath: "/tmp/demo.js",
 				scriptSource: 'log("x");',

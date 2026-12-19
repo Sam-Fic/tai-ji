@@ -29,7 +29,7 @@ import type {
   DirListResult,
   FileReadBinaryIfChangedResult,
   FileReadBinaryResult,
-  SubagentRecord,
+  Subagent,
   SubagentSetModelReply,
   WorkflowRunRecord,
   PlanStateView,
@@ -260,10 +260,10 @@ export interface ISessionService {
    * [RT-4#8] 返回结构化结果：oversize=true（文件 >32MB 预检阈值）时 records 恒空——
    * 「列表不可用」与「无 subagent」显式分形（reply 透传 oversize 供面板降级提示）。
    */
-  getSubagents(sessionId: string): Promise<OversizeAwareResult<SubagentRecord>>
+  getSubagents(sessionId: string): Promise<OversizeAwareResult<Subagent>>
   /**
    * 获取 subagent 的对话流历史（直读 subagent JSONL，复用 convertPiHistory 转换）。
-   * subagentId 对应 SubagentRecord.subagentId，从 getSubagents 结果中查找 sessionFile 路径。
+   * subagentId 对应 Subagent.subagentId，从 getSubagents 结果中查找 sessionFile 路径。
    * 文件超 READ_PRECHECK_MAX_BYTES 预检（crash-resilience §3.3 D5①）时返回最近
    * 预算窗口 + truncated 标记（不拒绝）。
    */
@@ -274,7 +274,7 @@ export interface ISessionService {
    * 此时 msgSeq/lastDeltaSeq 恒 0、lines 恒空数组——协议合法回执，非错误（无独立错误码
    * 词表）。同步内存读（SubagentTee 三元组单次读出，构造性一致无锁）。
    */
-  getSubagentStreamState(sessionId: string, recordId: string): ServerMessageMap['session.getSubagentStreamState']
+  getSubagentStreamState(sessionId: string, subagentId: string): ServerMessageMap['session.getSubagentStreamState']
   /**
    * [U7] 子代理引擎配置视图（engines.json 动态引擎列表 + config.json defaultEngine 合成）。
    * 纯磁盘读取，不依赖 pi 进程活跃；engines.json 缺失/损坏时 engines 兜底 ['pi']。
@@ -903,7 +903,7 @@ export interface SubagentModelSwitchGateway {
    * 以分型错误 reject（§5.2），由 transport handler 转错误信封。
    */
   setModel(params: {
-    recordId?: string
+    subagentId?: string
     runId?: string
     provider: string
     modelId: string
@@ -913,7 +913,7 @@ export interface SubagentModelSwitchGateway {
    * 目标 → 所属 session 解析（错误信封 sessionId 用，会话隔离红线：subagent.setModel
    * payload 无 sessionId 字段，错误应答必须补齐）。解析不到返回 undefined（信封缺省）。
    */
-  resolveSessionId(target: { recordId?: string; runId?: string }): string | undefined
+  resolveSessionId(target: { subagentId?: string; runId?: string }): string | undefined
 }
 
 // ── IPluginService ────────────────────────────────────────────────

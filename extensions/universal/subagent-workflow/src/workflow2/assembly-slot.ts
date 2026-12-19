@@ -21,19 +21,19 @@ import { GLOBAL_SLOT_KEYS } from "@zhushanwen/subagent-core";
 /** workflow2 会话装配态（pi 句柄 + 引擎单例；reload 随 factory 重跑重建）。 */
 export type Workflow2Assembly = {
 	engine: Workflow2Engine;
-	/** session_start 绑定（resolveRootSessionId 用；未绑定时 fail-fast）。 */
-	rootSessionId: string | undefined;
+	/** session_start 绑定（resolveMainSessionId 用；未绑定时 fail-fast）。 */
+	mainSessionId: string | undefined;
 }
 
 /**
  * journal 提交事件订阅者（E30 onJournalEvent 消费侧）。
  *
- * 输入即引擎 publishJournalEvent 的原参数（rootSessionId/runId/journalPath + 事件 +
- * 折叠视图快照）。订阅方自行按 runId/rootSessionId 过滤；view 是引擎内存折叠产物
+ * 输入即引擎 publishJournalEvent 的原参数（mainSessionId/runId/journalPath + 事件 +
+ * 折叠视图快照）。订阅方自行按 runId/mainSessionId 过滤；view 是引擎内存折叠产物
  * （未脱敏），回显面消费者必须在入口处过 redactRunViewEcho（面板/托盘同约定）。
  */
 export type Workflow2JournalSubscriber = (input: {
-	rootSessionId: string;
+	mainSessionId: string;
 	runId: string;
 	journalPath: string;
 	event: import("@zhushanwen/subagent-core/workflow2").WorkflowRunEvent;
@@ -102,19 +102,19 @@ export function getWorkflow2Assembly(): Workflow2Assembly {
 	return assembly;
 }
 
-/** session_shutdown 解绑 rootSessionId：shutdown 后 stale 绑定不得可读（新 session_start 重绑）。 */
-export function unbindRootSessionId(): void {
+/** session_shutdown 解绑 mainSessionId：shutdown 后 stale 绑定不得可读（新 session_start 重绑）。 */
+export function unbindMainSessionId(): void {
 	const assembly = processSlot().assembly;
 	if (assembly !== undefined) {
-		assembly.rootSessionId = undefined;
+		assembly.mainSessionId = undefined;
 	}
 }
 
-/** 当前 rootSessionId（未绑定 fail-fast——写侧目录归属纪律）。 */
-export function requireRootSessionId(): string {
+/** 当前 mainSessionId（未绑定 fail-fast——写侧目录归属纪律）。 */
+export function requireMainSessionId(): string {
 	const assembly = getWorkflow2Assembly();
-	if (assembly.rootSessionId === undefined || assembly.rootSessionId === "") {
+	if (assembly.mainSessionId === undefined || assembly.mainSessionId === "") {
 		throw new Error("[workflow2] root session id not bound (before session_start). Recovery: retry after the session fully starts.");
 	}
-	return assembly.rootSessionId;
+	return assembly.mainSessionId;
 }

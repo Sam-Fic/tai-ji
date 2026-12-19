@@ -13,7 +13,7 @@ import { join } from 'node:path';
  * runtime 校验侧（subagent-extractor 前缀白名单）必须同源推导——
  * 双方 import 同一份纯函数，禁止各自拼字符串漂移。
  *
- * 布局：`<dataDir>/engines/<engineId>/<pool-key>/journal-<taskId>.jsonl`
+ * 布局：`<dataDir>/engines/<engineId>/<pool-key>/journal-<subagentId>.jsonl`
  * 隔离池跨任务保留复用；journal 生命周期跟随 record，不随池删除（D5）。
  */
 
@@ -42,7 +42,7 @@ export function resolveJournalPath(
   dataDir: string,
   engineId: string,
   poolKey: string,
-  taskId: string,
+  subagentId: string,
 ): string {
-  return join(resolvePoolDir(dataDir, engineId, poolKey), `journal-${sanitizeSeg(taskId)}.jsonl`);
+  return join(resolvePoolDir(dataDir, engineId, poolKey), `journal-${sanitizeSeg(subagentId)}.jsonl`);
 }

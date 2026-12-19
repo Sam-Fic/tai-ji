@@ -5,7 +5,7 @@
 //
 // 为什么是「能力」而不是 record 字段：隔离是 spawn 的**可选附加能力**，随会话不随执行。
 // 现状把三件生命周期动作散在派发段（create + 回填 record.worktreeHandle）、终态收尾
-// （finalize-record Step0/3b 的 collectPatch + cleanup）与归档链（archiveWorktreeResources）
+// （subagent-finalize Step0/3b 的 collectPatch + cleanup）与归档链（archiveWorktreeResources）
 // 里，record 因此被迫持有 worktreeHandle/patchFile/hadWorktree 三个内存字段。本文件的
 // 契约把「谁决定、谁执行、按什么顺序」收进一个模块，调用方只拿 cwd 与两个边沿回调：
 //

@@ -217,7 +217,7 @@ describe("协议黑盒：5 反向通道 core 侧到达", () => {
       const entries = h.client.mirror.snapshot();
       expect(entries).toHaveLength(1);
       expect(typeof entries[0]?.pid).toBe("number");
-      expect(entries[0]?.recordId).toBe(fixture.run.params.runId);
+      expect(entries[0]?.subagentId).toBe(fixture.run.params.runId);
       expect(entries[0]?.state).toBe("exited");
       // host/askUser（交互侧 ack 两阶段）
       expect(h.askUserRequests).toHaveLength(1);
@@ -296,7 +296,7 @@ describe("协议黑盒：fixture 回放结构等价（基线三层①）", () =>
       const eventsPath = join(dataDir, "blackbox-journal.jsonl");
       const writer = new JournalWriter({
         path: eventsPath,
-        taskId: "w10-blackbox",
+        subagentId: "w10-blackbox",
         engineId: fixture.engineId,
       });
       for (const event of h.events) writer.append(event);
@@ -359,7 +359,7 @@ describe("协议黑盒：fixture 回放结构等价（基线三层①）", () =>
       await h.client.ensureConnected();
       await h.client.request("run", fixture.run.params);
       // onMirrorChanged 注入点已删——经 client.mirror 快照取 childSpawned 落项 pid。
-      const spawned = h.client.mirror.snapshot().find((e) => e.recordId === fixture.run.params.runId);
+      const spawned = h.client.mirror.snapshot().find((e) => e.subagentId === fixture.run.params.runId);
       expect(spawned?.pid).toBeDefined();
       // 预期形态（reverse-router 组探测同款语义）：任务子进程与引擎同组（收割 =
       // 引擎组级 kill(-enginePid)）→ 该 pid 非组长 → kill(-pid,0) ESRCH。
@@ -476,7 +476,7 @@ describe("golden-replay.pi", () => {
       const dir = mkdtempSync(join(tmpdir(), "pi-golden-journal-"));
       const writer = new JournalWriter({
         path: join(dir, "journal-sa-pi-golden.jsonl"),
-        taskId: "sa-pi-golden",
+        subagentId: "sa-pi-golden",
         engineId: "pi",
       });
       try {

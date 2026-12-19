@@ -1440,28 +1440,16 @@ describe('SessionMessageHandler —— chat-log 三入口路由', () => {
   })
 })
 
-// ══════════ B4 wire recordId→subagentId 双键过渡：读侧兼容（旧载荷只带 recordId）══════════
-describe('session.getSubagentStreamState — wire 双键读兼容（B4）', () => {
+// ══════════ session.getSubagentStreamState：单键 subagentId 读取 ══════════
+describe('session.getSubagentStreamState — payload { sessionId, subagentId }', () => {
   function makeStreamStateHandler() {
     const getSubagentStreamState = vi.fn().mockReturnValue({ found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [] })
     return { ...makeHandler({ getSubagentStreamState }), getSubagentStreamState }
   }
 
-  it('旧载荷只带 recordId → 读侧兼容（旧 renderer 版本错配窗口内可读，§3.3 wire 历史回归）', async () => {
-    const { handler, getSubagentStreamState } = makeStreamStateHandler()
-    await handler.handleSessionMessage(msg('session.getSubagentStreamState', { sessionId: 's1', recordId: 'sa-old' }), WS)
-    expect(getSubagentStreamState).toHaveBeenCalledWith('s1', 'sa-old')
-  })
-
-  it('新载荷只带 subagentId → 新键权威直读', async () => {
+  it('payload 携带 subagentId → 直传 sessionService', async () => {
     const { handler, getSubagentStreamState } = makeStreamStateHandler()
     await handler.handleSessionMessage(msg('session.getSubagentStreamState', { sessionId: 's1', subagentId: 'sa-new' }), WS)
     expect(getSubagentStreamState).toHaveBeenCalledWith('s1', 'sa-new')
-  })
-
-  it('过渡期双键同值 → 取合后同值透传', async () => {
-    const { handler, getSubagentStreamState } = makeStreamStateHandler()
-    await handler.handleSessionMessage(msg('session.getSubagentStreamState', { sessionId: 's1', subagentId: 'sa-both', recordId: 'sa-both' }), WS)
-    expect(getSubagentStreamState).toHaveBeenCalledWith('s1', 'sa-both')
   })
 })

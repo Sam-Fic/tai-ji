@@ -25,9 +25,9 @@ function readSrc(relPath: string): string {
 
 describe("M6: worktree cleanup not gated by patchOk", () => {
   // [H3/R3] worktree cleanup 调用点（disposeAllRecords / cancelBackground）已随终态
-  // 写路径迁 execution/service/record-lifecycle.ts（strangler 抽取，壳只留单行转发）——
+  // 写路径迁 execution/service/subagent-lifecycle.ts（strangler 抽取，壳只留单行转发）——
   // 源文本检查随被检查本体改读聚合文件，断言强度不变（patchOk 解耦锁）。
-  const src = readSrc(join("src", "execution", "service", "record-lifecycle.ts"));
+  const src = readSrc(join("src", "execution", "service", "subagent-lifecycle.ts"));
 
   it("worktree cleanup condition does not reference patchOk", () => {
     // 找到 worktree cleanup 调用前的条件判断

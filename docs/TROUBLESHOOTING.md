@@ -1,6 +1,6 @@
 # taiji 问题排查
 
-Runtime 日志落盘到 `<数据目录>/logs/`（`runtime-YYYY-MM-DD.log`，按天轮转 + 大小滚动），pi 子进程 stdout 的 JSONL 事件流独立落盘为会话树内 `ext-sessions/<sessionId>/logs/pi-<date>.jsonl`（pi 卡死类问题的决定性证据；文件名不带 sessionId——sessionId 在目录路径。无归属日志 relay `pi-relay-<date>-<recordId>.jsonl` 等仍留 `<数据目录>/logs/`）。console 输出同步 tee 到终端。以下是各层的日志获取方式。
+Runtime 日志落盘到 `<数据目录>/logs/`（`runtime-YYYY-MM-DD.log`，按天轮转 + 大小滚动），pi 子进程 stdout 的 JSONL 事件流独立落盘为会话树内 `ext-sessions/<sessionId>/logs/pi-<date>.jsonl`（pi 卡死类问题的决定性证据；文件名不带 sessionId——sessionId 在目录路径。无归属日志 relay `pi-relay-<date>-<subagentId>.jsonl` 等仍留 `<数据目录>/logs/`）。console 输出同步 tee 到终端。以下是各层的日志获取方式。
 
 ## 日志获取
 
@@ -34,15 +34,15 @@ sessionId 的取法：侧栏会话列表 / `<数据目录>/agent/sessions/<encod
 | 后台任务登记 | `<数据目录>/agent/base-tool-enhance/<sessionId>/` | 目录名即 sessionId |
 | 会话导出 | `<数据目录>/agent/tmp/session-view-<sessionId>.md` | 文件名即 sessionId |
 | btw 线会话 | `<数据目录>/agent/btw/<encodeCwd>/<mainSid>/` | 两层分区，第二层目录名 = 主会话 sessionId |
-| 会话日志 | `<数据目录>/logs/pi-<date>-<sessionId>.jsonl`（含 `.N.gz` 轮转）、`pi-crash-<date>-<sessionId>.log`、`signal-forensics-<date>-<sessionId>.jsonl` | 文件名内嵌 sessionId（`pi-relay-<date>-<recordId>.jsonl` 无 sessionId，不按本表匹配）。**本域不静置**：保留期清理（默认 7 天）按前缀继续覆盖，超龄已自动删，一般无需手工清扫 |
+| 会话日志 | `<数据目录>/logs/pi-<date>-<sessionId>.jsonl`（含 `.N.gz` 轮转）、`pi-crash-<date>-<sessionId>.log`、`signal-forensics-<date>-<sessionId>.jsonl` | 文件名内嵌 sessionId（`pi-relay-<date>-<subagentId>.jsonl` 无 sessionId，不按本表匹配）。**本域不静置**：保留期清理（默认 7 天）按前缀继续覆盖，超龄已自动删，一般无需手工清扫 |
 | 画布 | `<数据目录>/canvases/<canvasId>/` | 旧布局无 sessionId 关联（按画布 id 分区）——只能逐目录核对内容，或整目录清理 |
 
-**例外两域**（旧布局按 encodeCwd / cwd-slug 分区、文件按 recordId / runId 命名，sessionId 只存在于记录内容字段 `rootSessionId` 内，不能按目录名匹配，须按记录字段过滤定位）：
+**例外两域**（旧布局按 encodeCwd / cwd-slug 分区、文件按 subagentId / runId 命名，sessionId 只存在于记录内容字段 `mainSessionId` 内，不能按目录名匹配，须按记录字段过滤定位）：
 
 | 域 | 旧布局路径 | 定位方式 |
 |---|---|---|
-| subagent 记录 | `<数据目录>/agent/subagents/<encodeCwd>/{sessions,records,model-switch}/` | 读 `records/` 下每条 `<recordId>.json` 的 `rootSessionId` 字段，命中目标 sessionId 的记录连同同 enc 段下对应 `sessions/` 文件一起删 |
-| workflow 运行状态 | `<数据目录>/agent/sessions/<cwd-slug>/workflow-state/<runId>.record.jsonl` | 读每条 journal 首行 run 创建记录的 `rootSessionId` 字段，命中目标 sessionId 的 run 整文件删 |
+| subagent 记录 | `<数据目录>/agent/subagents/<encodeCwd>/{sessions,records,model-switch}/` | 读 `records/` 下每条 `<subagentId>.json` 的 `mainSessionId` 字段，命中目标 sessionId 的记录连同同 enc 段下对应 `sessions/` 文件一起删 |
+| workflow 运行状态 | `<数据目录>/agent/sessions/<cwd-slug>/workflow-state/<runId>.record.jsonl` | 读每条 journal 首行 run 创建记录的 `mainSessionId` 字段，命中目标 sessionId 的 run 整文件删 |
 
 > encodeCwd / cwd-slug = 工作目录路径编码成的目录名（例：`/home/user/proj` → `--home-user-proj--`）。
 
@@ -215,7 +215,7 @@ lsof -i :1420 -P | grep node
 
 ### 6. subagent 没走 runtime control 通道：查 control env 与传输选择
 
-托管态下 runtime 持有引擎进程 spawn 权：runtime 向主 pi 进程注入 `TAIJI_SUBAGENT_CONTROL_SOCKET`（control socket 路径）与 `TAIJI_SUBAGENT_CONTROL_ROOT_SESSION_ID`，extension 侧 `EngineClient` 以 `isControlEnvActive`（socket 非空）为唯一谓词选择 `RuntimeEngineTransport`；env 缺失/空串（standalone、旧 runtime）回落 local transport（`TAIJI_AGENT_DEBUG=1` 时可见 debug 日志 `transport selected: local (no control env)`）。env 存在但 socket 不可达 / `hello` 失败 → `engine_transport_unavailable`（显式失败，不回落 local）；control server init 失败是 runtime fatal（见 #8），不会以「control server 未监听」形态到达这里。
+托管态下 runtime 持有引擎进程 spawn 权：runtime 向主 pi 进程注入 `TAIJI_SUBAGENT_CONTROL_SOCKET`（control socket 路径）与 `TAIJI_SUBAGENT_CONTROL_MAIN_SESSION_ID`，extension 侧 `EngineClient` 以 `isControlEnvActive`（socket 非空）为唯一谓词选择 `RuntimeEngineTransport`；env 缺失/空串（standalone、旧 runtime）回落 local transport（`TAIJI_AGENT_DEBUG=1` 时可见 debug 日志 `transport selected: local (no control env)`）。env 存在但 socket 不可达 / `hello` 失败 → `engine_transport_unavailable`（显式失败，不回落 local）；control server init 失败是 runtime fatal（见 #8），不会以「control server 未监听」形态到达这里。
 
 ```bash
 # 1. control server 是否监听（runtime 首启日志）
@@ -316,9 +316,9 @@ H1 后续聊要点：每轮续聊 = 独立 run（`RunParams.resume` 续写原 se
 
 > 权威 SSOT：[architecture/subagent-record-persistence-consolidation.md](architecture/subagent-record-persistence-consolidation.md)（§3.3 检查分级 / §3.1 意图级 API 表）；约束登记 C-data-20。
 
-record 持久化写侧（事件文件 `<recordsDir>/<id>.events` / `.record-binding` 绑定 sidecar / `.alive` 写权声明 / manifest / sessions-index / `subagent-record` entry）的唯一写入口 = `SubagentRecordStore` 意图原语（`packages/subagent-core/src/execution/persistence/record-store.ts`）；事件流是 record 域唯一事实源（收条由 `record-settled` / `record-execution-idle` 帧承载），manifest 是带水位（eventsStamp）纯索引派生视图。两级检查：eslint `no-restricted-imports`（store 外禁 import 写函数，模块边界一级拦截）+ pre-commit `scripts/check-record-write-surface.mjs`（写函数 / 字面量直写形态 grep 门兜底，含 `.events` 事件文件直写判定）。
+record 持久化写侧（事件文件 `<recordsDir>/<id>.events` / `.record-binding` 绑定 sidecar / `.alive` 写权声明 / manifest / sessions-index / `subagent-record` entry）的唯一写入口 = `SubagentStore` 意图原语（`packages/subagent-core/src/execution/persistence/subagent-store.ts`）；事件流是 record 域唯一事实源（收条由 `record-settled` / `record-execution-idle` 帧承载），manifest 是带水位（eventsStamp）纯索引派生视图。两级检查：eslint `no-restricted-imports`（store 外禁 import 写函数，模块边界一级拦截）+ pre-commit `scripts/check-record-write-surface.mjs`（写函数 / 字面量直写形态 grep 门兜底，含 `.events` 事件文件直写判定）。
 
-- 处置：改调 SubagentRecordStore 意图原语（`settleSession` / `settleRound` / `markReopened` / `settleOut` / `acquireWriteLease` / `reportSessionTransition`；legacy 终态桥接族 `markFinalized` / `markCancelled` 保留至读侧兼容收尾）；读函数不受限。复跑：`node scripts/check-record-write-surface.mjs`（应输出 store 外零命中）。
+- 处置：改调 SubagentStore 意图原语（`settleSession` / `settleRound` / `markReopened` / `settleOut` / `acquireWriteLease` / `reportSessionTransition`；legacy 终态桥接族 `markFinalized` / `markCancelled` 保留至读侧兼容收尾）；读函数不受限。复跑：`node scripts/check-record-write-surface.mjs`（应输出 store 外零命中）。
 - 误拦判定：新写侧确属 store 外自有域时，在检查脚本 `EXTENSION_DOMAIN_ALLOWLIST` 登记文件并注明设计依据（登记处即登记），禁止行内豁免绕过。
 
 ### 14. catalog provider 自定义网关失效 / 端点与官网不符（启动清洗剥除手编网关，2026-09-10 D2 已接受代价）
@@ -521,7 +521,7 @@ grep "\[prompt-ack\]" <数据目录>/logs/*.log
 ```bash
 grep "kill decision" <数据目录>/logs/runtime-*.log
 # [subagent-control] kill decision action=terminate_channel channelId=... engineId=...
-#   pid=... rootSessionId=... parentRecordId=... reason=...
+#   pid=... mainSessionId=... parentSubagentId=... reason=...
 grep "reaping orphan engine group\|removed stale control socket\|held by a live runtime" <数据目录>/logs/runtime-*.log
 ```
 
@@ -529,7 +529,7 @@ POSIX 按进程表定位（引擎 CLI 命令行含 `pi-subagent-cli`，任务 pi
 
 ```bash
 pgrep -fl "pi-subagent-cli"          # 引擎
-pgrep -fl "pi --mode rpc"            # 任务 pi（按 recordId / session 目录核对归属）
+pgrep -fl "pi --mode rpc"            # 任务 pi（按 subagentId / session 目录核对归属）
 ```
 
 Windows 等效：`tasklist /FI "PID eq <pid>"` 核对单进程；按命令行定位用 PowerShell `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*pi-subagent-cli*' } | Select-Object ProcessId,ParentProcessId,CommandLine`。

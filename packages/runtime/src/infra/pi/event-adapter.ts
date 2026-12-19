@@ -712,13 +712,13 @@ function translateSetWidgetRequest(event: PiExtensionUiRequestEvent, sid: string
   const widgetKey = String(event.widgetKey ?? '')
   const rawLines = Array.isArray(event.widgetLines) ? event.widgetLines as unknown[] : []
 
-  // subagent streaming（路径 A-1）：widgetKey 匹配 subagent-stream-<recordId> 前缀。
+  // subagent streaming（路径 A-1）：widgetKey 匹配 subagent-stream-<subagentId> 前缀。
   // pi 扩展层合并 text_delta 后用此 key 转发累积全文。短路——不走后续 widget 逻辑。
   const streamMatch = widgetKey.match(/^subagent-stream-(.+)$/)
   if (streamMatch) {
-    const recordId = streamMatch[1]
+    const subagentId = streamMatch[1]
     const lines = rawLines.length > 0 ? rawLines.map((l) => String(l)) : undefined
-    return [{ kind: 'subagent-stream', sessionId: sid, recordId, lines }]
+    return [{ kind: 'subagent-stream', sessionId: sid, subagentId, lines }]
   }
 
   // 清除语义：widgetLines 缺失或空数组 → extension 清除此 widget（guiSetWidget(key, undefined)）。

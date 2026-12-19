@@ -7,7 +7,7 @@
 //   - src/__tests__/task-pi-env-shape.test.ts（4 用例，skip 0）
 
 import { describe, expect, it } from 'vitest'
-import { SUBAGENT_IDENTITY_ENV, buildEngineChildEnv, buildOutboundChildEnv, CONTROL_ENV_ROOT_SESSION_ID, CONTROL_ENV_SOCKET } from '@zhushanwen/subagent-engine-sdk'
+import { SUBAGENT_IDENTITY_ENV, buildEngineChildEnv, buildOutboundChildEnv, CONTROL_ENV_MAIN_SESSION_ID, CONTROL_ENV_SOCKET } from '@zhushanwen/subagent-engine-sdk'
 import { applyIdentityEnvToChildEnv, buildChildEnv, type SpawnRunParams } from '../child-env.ts'
 import { isRawMirrorActive, RAW_MIRROR_ENV_VAR } from '../raw-mirror.ts'
 import { NO_ASK_ENV_VAR } from '../constants.ts'
@@ -17,17 +17,17 @@ describe("identity-env", () => {
   const KEY = SUBAGENT_IDENTITY_ENV;
 
   const BASE_PARAMS = {
-    recordId: "sa-child",
+    subagentId: "sa-child",
     agentName: "reviewer",
     task: "review this",
     cwd: "/repo/worktree",
   };
 
   describe("applyIdentityEnvToChildEnv（§2.7 身份 env 写回）", () => {
-    it("run 参数侧：selfRecordId / agent / task / rootCwd 回落 spawn cwd", () => {
+    it("run 参数侧：selfSubagentId / agent / task / rootCwd 回落 spawn cwd", () => {
       const env: Record<string, string> = {};
       applyIdentityEnvToChildEnv(env, BASE_PARAMS, {});
-      expect(env[KEY.selfRecordId]).toBe("sa-child");
+      expect(env[KEY.selfSubagentId]).toBe("sa-child");
       expect(env[KEY.agent]).toBe("reviewer");
       expect(env[KEY.task]).toBe("review this");
       // 引擎自身没有真 ROOT cwd → 回落本次 spawn cwd
@@ -38,40 +38,40 @@ describe("identity-env", () => {
       expect(env[KEY.mode]).toBe("background");
       expect(env[KEY.forkDepth]).toBeUndefined();
       expect(env[KEY.worktree]).toBeUndefined();
-      expect(env[KEY.parentRecordId]).toBeUndefined();
+      expect(env[KEY.parentSubagentId]).toBeUndefined();
       // startedAt / slug 引擎无从得知 → 不写（壳读者各自回落）
       expect(env[KEY.startedAt]).toBeUndefined();
       expect(env[KEY.slug]).toBeUndefined();
     });
 
-    it("嵌套链贯穿：rootSessionId 参数优先、rootCwd 继承、depth+1、父 record 入位", () => {
+    it("嵌套链贯穿：mainSessionId 参数优先、rootCwd 继承、depth+1、父 record 入位", () => {
       const env: Record<string, string> = {};
       applyIdentityEnvToChildEnv(
         env,
-        { ...BASE_PARAMS, sessionRootId: "sess-run" },
+        { ...BASE_PARAMS, mainSessionId: "sess-run" },
         {
-          [KEY.rootSessionId]: "sess-env",
+          [KEY.mainSessionId]: "sess-env",
           [KEY.rootCwd]: "/repo/root",
           [KEY.depth]: "2",
           [KEY.forkDepth]: "1",
-          [KEY.selfRecordId]: "sa-parent",
+          [KEY.selfSubagentId]: "sa-parent",
           [KEY.mode]: "chat",
           [KEY.worktree]: "true",
         },
       );
-      expect(env[KEY.rootSessionId]).toBe("sess-run");
+      expect(env[KEY.mainSessionId]).toBe("sess-run");
       expect(env[KEY.rootCwd]).toBe("/repo/root");
       expect(env[KEY.depth]).toBe("3");
       expect(env[KEY.forkDepth]).toBe("1");
-      expect(env[KEY.parentRecordId]).toBe("sa-parent");
+      expect(env[KEY.parentSubagentId]).toBe("sa-parent");
       expect(env[KEY.mode]).toBe("chat");
       expect(env[KEY.worktree]).toBe("true");
     });
 
-    it("rootSessionId 回落引擎 env；worktree 由 run 声明置位", () => {
+    it("mainSessionId 回落引擎 env；worktree 由 run 声明置位", () => {
       const env: Record<string, string> = {};
-      applyIdentityEnvToChildEnv(env, { ...BASE_PARAMS, worktree: true }, { [KEY.rootSessionId]: "sess-env" });
-      expect(env[KEY.rootSessionId]).toBe("sess-env");
+      applyIdentityEnvToChildEnv(env, { ...BASE_PARAMS, worktree: true }, { [KEY.mainSessionId]: "sess-env" });
+      expect(env[KEY.mainSessionId]).toBe("sess-env");
       expect(env[KEY.worktree]).toBe("true");
     });
 
@@ -112,9 +112,9 @@ describe("identity-env", () => {
     });
 
     it("覆盖既有 env 值（deny 终态写回的语义：以本次 run 的事实为准）", () => {
-      const env: Record<string, string> = { [KEY.selfRecordId]: "stale", [KEY.depth]: "9" };
+      const env: Record<string, string> = { [KEY.selfSubagentId]: "stale", [KEY.depth]: "9" };
       applyIdentityEnvToChildEnv(env, BASE_PARAMS, {});
-      expect(env[KEY.selfRecordId]).toBe("sa-child");
+      expect(env[KEY.selfSubagentId]).toBe("sa-child");
       expect(env[KEY.depth]).toBe("1");
     });
   });
@@ -133,7 +133,7 @@ describe("task-pi-env-shape", () => {
       {
         PATH: "/usr/bin",
         [CONTROL_ENV_SOCKET]: CONTROL_SOCKET,
-        [CONTROL_ENV_ROOT_SESSION_ID]: ROOT_SESSION_ID,
+        [CONTROL_ENV_MAIN_SESSION_ID]: ROOT_SESSION_ID,
       },
       { dataDir: "/tmp/engine-data" },
     );
@@ -143,7 +143,7 @@ describe("task-pi-env-shape", () => {
 
   function baseParams(overrides: Partial<SpawnRunParams> = {}): SpawnRunParams {
     return {
-      recordId: "sa-task-pi",
+      subagentId: "sa-task-pi",
       task: "do the thing",
       agentName: "impl-worker",
       model: "prov/model-1",
@@ -168,18 +168,18 @@ describe("task-pi-env-shape", () => {
       expect(isRawMirrorActive(taskEnv)).toBe(false);
       // 设计 D4：control 两键供 task pi 内的嵌套 extension 读取（不剥）
       expect(taskEnv[CONTROL_ENV_SOCKET]).toBe(CONTROL_SOCKET);
-      expect(taskEnv[CONTROL_ENV_ROOT_SESSION_ID]).toBe(ROOT_SESSION_ID);
+      expect(taskEnv[CONTROL_ENV_MAIN_SESSION_ID]).toBe(ROOT_SESSION_ID);
     });
 
     it("嵌套 task pi（父为引擎 spawn 的 task pi）：同样剥除，身份链继续贯穿", () => {
       const engineEnv = engineLaunchEnvShape();
       const parentTaskEnv = buildChildEnv(baseParams(), engineEnv);
       // 模拟嵌套：父 task pi 作为下一跳的 parentEnv（深度已由身份写回置 1）
-      const nestedEnv = buildChildEnv(baseParams({ recordId: "sa-nested" }), parentTaskEnv);
+      const nestedEnv = buildChildEnv(baseParams({ subagentId: "sa-nested" }), parentTaskEnv);
 
       expect(nestedEnv[RAW_MIRROR_ENV_VAR]).toBeUndefined();
       expect(nestedEnv[CONTROL_ENV_SOCKET]).toBe(CONTROL_SOCKET);
-      expect(nestedEnv[SUBAGENT_IDENTITY_ENV.selfRecordId]).toBe("sa-nested");
+      expect(nestedEnv[SUBAGENT_IDENTITY_ENV.selfSubagentId]).toBe("sa-nested");
       expect(nestedEnv[SUBAGENT_IDENTITY_ENV.depth]).toBe("2");
     });
 

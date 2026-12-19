@@ -243,7 +243,7 @@
     },
     {
       "file": "session-list-predicates.ts",
-      "purpose": "会话列表行谓词单源（E 程序 G8/M3）：deriveSessionListStatus（registry/scanner 双路径同源合成 + M2 dead 分支）/ isSessionListRunning / hasPendingUiAsk / isWorkflowRecordRunning 为本体，isSubagentRecordRunning 经 re-export extension-protocol isRunningProjection 承接（M3 方向修正：extension-protocol 禁依赖 private 包 @taiji/shared）。runtime publisher、core、双壳共同 import 防副本漂移；副本拦截 = scripts/check-session-predicate-single-source.mjs。"
+      "purpose": "会话列表行谓词单源（E 程序 G8/M3）：deriveSessionListStatus（registry/scanner 双路径同源合成 + M2 dead 分支）/ isSessionListRunning / hasPendingUiAsk / isWorkflowRecordRunning 为本体，isSubagentRunning 经 re-export extension-protocol isRunningProjection 承接（M3 方向修正：extension-protocol 禁依赖 private 包 @taiji/shared）。runtime publisher、core、双壳共同 import 防副本漂移；副本拦截 = scripts/check-session-predicate-single-source.mjs。"
     },
     {
       "file": "session-occupancy.ts",

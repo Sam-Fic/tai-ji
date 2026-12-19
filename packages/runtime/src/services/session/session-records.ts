@@ -31,13 +31,13 @@ import { existsSync, readFileSync, statSync, unlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type {
-  SubagentRecord,
+  Subagent,
   SubagentModelOverrideStatus,
   WorkflowRunRecord,
   PlanStateView,
   PlanDocMeta,
 } from '@taiji/shared'
-import { isSubagentRecordRunning, isWorkflowRecordRunning } from '@taiji/shared'
+import { isSubagentRunning, isWorkflowRecordRunning } from '@taiji/shared'
 import { READ_PRECHECK_MAX_BYTES } from '@taiji/shared'
 // subagent-record 词表收 core 单源（runtime 派生视图经 core barrel 消费；workflow-record
 // 词表随 E28 读臂拆除退役，不再 import）；shared 的 subagent-record 副本仅剩 renderer 消费
@@ -158,14 +158,14 @@ const QUERY_SYNC_BUDGET_BYTES = QUERY_SYNC_BUDGET_MS * QUERY_BUDGET_THROUGHPUT_K
  * 触发（agent_settled 边沿）diff 非空必补发；稳态快照==水位零帧。生命周期随本
  * cache：销毁（onSessionDisposed）同批清理、重注册新建空水位首发布；fullRebuild 只重置
  * 派生 Map，**水位存续**（re-merge 后对水位比对，内容不变零帧——cursor 自愈全量重新拉取
- * 发冗余帧的旧形态就此消除）。内存与派生缓存同构 ×2（SubagentRecord KB 级 × 打开 pane
+ * 发冗余帧的旧形态就此消除）。内存与派生缓存同构 ×2（Subagent KB 级 × 打开 pane
  * 数，上限 MB-10MB 级，无单调累积）——设计 D2 已裁决可接受。
  */
 export interface RecordEntriesCache {
   /** 最后已拉 entryId（增量游标）。null = 从未拉过（下次全量）。 */
   cursor: string | null
   /** subagent 派生缓存（subagentId → 最新快照记录）。 */
-  subagents: Map<string, SubagentRecord>
+  subagents: Map<string, Subagent>
   /** workflow 派生缓存（runId → 最新快照记录）。 */
   workflows: Map<string, WorkflowRunRecord>
   /**
@@ -191,7 +191,7 @@ export interface RecordEntriesCache {
    * [reload-closeout D2] 送达水位：已发布 subagents 快照（publish 完成后镜像派生缓存
    * id 集；引用共享安全——scan 每轮产新对象，旧引用不可变，equals 走字段级比对）。
    */
-  publishedSubagents: Map<string, SubagentRecord>
+  publishedSubagents: Map<string, Subagent>
   /** [reload-closeout D2] 送达水位：已发布 workflow run-state 派生视图（runId → 信号侧三字段 + 步骤数）。 */
   publishedWorkflows: Map<string, PublishedWorkflowRunState>
   /** [reload-closeout D2] 送达水位：已发布 planState view（null = 从未发布过）。 */
@@ -408,7 +408,7 @@ export interface SessionRecordsDeps {
    * 窄接口侧 = gateway 的查询两方法（结构同形，gateway 实装天然满足）。
    */
   modelOverrideQuery?: {
-    getRecordOverride(sessionId: string, recordId: string, resolved?: SessionMetaRef): SubagentModelOverrideStatus | undefined
+    getRecordOverride(sessionId: string, subagentId: string, resolved?: SessionMetaRef): SubagentModelOverrideStatus | undefined
     getRunOverride(sessionId: string, runId: string, resolved?: SessionMetaRef): SubagentModelOverrideStatus | undefined
   }
 }
@@ -451,7 +451,7 @@ function readConfigJsonForRmw(configPath: string): Record<string, unknown> {
 function recordModelOverride(
   sessionId: string,
   query: SessionRecordsDeps['modelOverrideQuery'],
-  record: SubagentRecord,
+  record: Subagent,
   resolved?: SessionMetaRef,
 ): SubagentModelOverrideStatus | undefined {
   if (query === undefined || record.origin === 'workflow') return undefined
@@ -463,7 +463,7 @@ function recordModelOverride(
  * session 文件 model_change 尾条目，实际执行事实权威）；非 pi 成员 / 文件不存在 /
  * 无条目按无值（未发生热切 = 无分叉态，字段本无消费场景）。
  */
-function recordRecentEffectiveModel(record: SubagentRecord): SessionModelChangeEntry | undefined {
+function recordRecentEffectiveModel(record: Subagent): SessionModelChangeEntry | undefined {
   if (extractRecordEngine(record) !== DEFAULT_SUBAGENT_ENGINE || record.sessionFile === null) return undefined
   return readPiSessionLatestModelChange(record.sessionFile)
 }
@@ -1463,12 +1463,12 @@ export class SessionRecords {
    * 消费——恒在场使 renderer 读侧免 undefined 双义：缺字段 = 未刷新的旧帧，false =
    * 引擎声明不支持，两者语义不同必须可区分）。
    */
-  private enhanceOneSubagentRecord(
+  private enhanceOneSubagent(
     sessionId: string,
     query: SessionRecordsDeps['modelOverrideQuery'],
-    record: SubagentRecord,
+    record: Subagent,
     resolved?: SessionMetaRef,
-  ): SubagentRecord {
+  ): Subagent {
     const override = recordModelOverride(sessionId, query, record, resolved)
     const recent = recordRecentEffectiveModel(record)
     ensureEngineRegistryForProjection()
@@ -1505,18 +1505,18 @@ export class SessionRecords {
    */
   private enhanceSubagentDetails(
     sessionId: string,
-    records: SubagentRecord[],
+    records: Subagent[],
     resolved?: SessionMetaRef,
-  ): SubagentRecord[] {
+  ): Subagent[] {
     const query = this.deps.modelOverrideQuery
-    let enhanced: SubagentRecord[] | null = null
+    let enhanced: Subagent[] | null = null
     for (let i = 0; i < records.length; i++) {
-      const enhancedRecord = this.enhanceOneSubagentRecord(sessionId, query, records[i]!, resolved)
+      const enhancedRecord = this.enhanceOneSubagent(sessionId, query, records[i]!, resolved)
       // 引用相等 = 本条无增强项；仅「惰性数组未建立」时可跳过（零拷贝快路径）——
       // enhanced 建立后每个后续索引（含未命中项）必须显式写回，跳过 = dmg-r2-1 同型
       // 丢 record（首命中项之后的索引从返回列表丢失）。
       if (enhancedRecord === records[i] && enhanced === null) continue
-      if (enhanced === null) enhanced = records.slice(0, i) as SubagentRecord[]
+      if (enhanced === null) enhanced = records.slice(0, i) as Subagent[]
       enhanced[i] = enhancedRecord
     }
     return enhanced ?? records
@@ -1591,7 +1591,7 @@ export class SessionRecords {
 
   /**
    * E 程序 G1/N1：后台工作运行计数（内存派生视图只读快照，与 session.subagents /
-   * session.workflowUpdate 帧同源同判据——isSubagentRecordRunning /
+   * session.workflowUpdate 帧同源同判据——isSubagentRunning /
    * isWorkflowRecordRunning）。无缓存条目（未激活/已销毁）= 全零。供
    * SessionSummaryPublisher 的 summary 投影读，不触发扫描不拉取。
    */
@@ -1599,13 +1599,13 @@ export class SessionRecords {
     const cache = this.recordEntriesCaches.get(sessionId)
     if (!cache) return { runningSubagents: 0, runningWorkflows: 0 }
     let runningSubagents = 0
-    for (const r of cache.subagents.values()) if (isSubagentRecordRunning(r)) runningSubagents++
+    for (const r of cache.subagents.values()) if (isSubagentRunning(r)) runningSubagents++
     let runningWorkflows = 0
     for (const w of cache.workflows.values()) if (isWorkflowRecordRunning(w)) runningWorkflows++
     return { runningSubagents, runningWorkflows }
   }
 
-  async getSubagents(sessionId: string): Promise<OversizeAwareResult<SubagentRecord>> {
+  async getSubagents(sessionId: string): Promise<OversizeAwareResult<Subagent>> {
     // 找主 session 文件路径（[U2 D5] 查询定位走直查单点，扫描仅 miss 回退）。
     const target = this.resolveQuerySessionRef(sessionId)
     // [待裁决项 4] 会话不在册（延迟落盘窗口 / 扫描竞态）→ found=false 显式分形，
@@ -1860,7 +1860,7 @@ export class SessionRecords {
     // target 透传 = 查询核对素材（[U1 续读化] size/游标核对，同 getSubagents，查询是真理通道）
     const projection = this.ensureProjection(sessionId, cache, target)
     // run 详情载荷增强（subagent-model-switch §9 transport 行）：run 级覆盖查询 +
-    // 逐成员携带（最近生效值源 = 成员 SubagentRecord 的增强产物——先经
+    // 逐成员携带（最近生效值源 = 成员 Subagent 的增强产物——先经
     // enhanceSubagentDetails 取成员派生值，再由 projectSubagentModelDetailIntoRuns
     // 按 (parentRunId, stepIndex) 圈定权威成员分发到 agentCalls；聚合范围不取单一值）。
     // resolved 透传：target 已在手，两处增强链共用同一锚（整帧一次解析，不再逐条自扫）。
@@ -2089,12 +2089,12 @@ export class SessionRecords {
   /**
    * 消费 /subagents 结果文件（subagent-composer 2026-10-18，model-switch 通道读侧同款）：
    * 读一次 + 即删（请求作用域）。目录单源 = core getSubagentMessageResultsDir(sessionId)——
-   * 与 extension 写入侧（resolveRootSessionId）同会话树分区键（rootSessionId）。缺失 =
+   * 与 extension 写入侧（resolveMainSessionId）同会话树分区键（mainSessionId）。缺失 =
    * 通道级失败（handler 崩在写文件前 /
    * 旧扩展无 --req 面）如实抛；scope:error → 抛分型错误（code 进 error envelope）。
    */
   private consumeSubagentActionResultFile(sessionId: string, requestId: string): void {
-    // 分区键 = 当前会话 id（与 getSubagentRecordsDir 读侧同式；写侧 rootSessionId
+    // 分区键 = 当前会话 id（与 getSubagentRecordsDir 读侧同式；写侧 mainSessionId
     // 落到同一棵会话树——env 贯穿值与主会话 sid 同键，btw 子线共享 ROOT 树）。
     const resultsFile = join(getSubagentMessageResultsDir(sessionId, getConfigDir()), `${requestId}.json`)
     let raw: string | undefined
@@ -2194,7 +2194,7 @@ function mergePlanState(cache: RecordEntriesCache, planState: PlanStateView | nu
  * 整帧重发。size 先行判消失（advance 时镜像当前 id 集，等 size + 全量逐 record 相等
  * 即无差异）。
  */
-function subagentsDifferFromPublished(current: Map<string, SubagentRecord>, published: Map<string, SubagentRecord>): boolean {
+function subagentsDifferFromPublished(current: Map<string, Subagent>, published: Map<string, Subagent>): boolean {
   if (current.size !== published.size) return true
   for (const [id, record] of current) {
     const prev = published.get(id)
@@ -2347,8 +2347,8 @@ function planDocListEquals(a: PlanDocMeta[] | undefined, b: PlanDocMeta[] | unde
 }
 
 /**
- * W18：SubagentRecord 逐字段相等判定（record entry 派生缓存的发布 diff 基线）。
- * 结构固定（shared SubagentRecord），逐字段比对而非 JSON.stringify（顺序无关、无序列化抖动）。
+ * W18：Subagent 逐字段相等判定（record entry 派生缓存的发布 diff 基线）。
+ * 结构固定（shared Subagent），逐字段比对而非 JSON.stringify（顺序无关、无序列化抖动）。
  * origin 在比对面（R3-1②）：活 record 的 origin 实际不变，但本函数管 publish 去重——
  * 派生视图白名单新增/演化字段时漏比对会静默吞掉 publish diff，补齐防未来字段漏更。
  * [U8 / §3.2.8] stopReason/engine 域进基线：settle 停因、zcode 续聊换锚
@@ -2368,15 +2368,15 @@ function planDocListEquals(a: PlanDocMeta[] | undefined, b: PlanDocMeta[] | unde
  * 各组内仍逐字段 ===，字段全集与比较语义不变；比较均为无副作用纯函数，分组与
  * 短路求值顺序不影响布尔结果（行为保持）。
  */
-function subagentRecordEquals(a: SubagentRecord, b: SubagentRecord): boolean {
-  return recordIdentityEquals(a, b)
+function subagentRecordEquals(a: Subagent, b: Subagent): boolean {
+  return subagentIdentityEquals(a, b)
     && recordRunConfigEquals(a, b)
     && recordStatsEquals(a, b)
     && recordStateEquals(a, b)
 }
 
 /** [身份锚组] subagent 身份与会话锚七字段：subagentId / sessionFile / agent / slug / task + workflow 身份域（parentRunId / stepIndex）。 */
-function recordIdentityEquals(a: SubagentRecord, b: SubagentRecord): boolean {
+function subagentIdentityEquals(a: Subagent, b: Subagent): boolean {
   return a.subagentId === b.subagentId
     && a.sessionFile === b.sessionFile
     && a.agent === b.agent
@@ -2390,7 +2390,7 @@ function recordIdentityEquals(a: SubagentRecord, b: SubagentRecord): boolean {
  * [执行配置组] 模型/思考等级标量 + engine 域两件套（engine id / handle 锚——后者
  * 经既有浅比较 helper，见上方「engine 域浅比较」注释）。
  */
-function recordRunConfigEquals(a: SubagentRecord, b: SubagentRecord): boolean {
+function recordRunConfigEquals(a: Subagent, b: Subagent): boolean {
   return a.model === b.model
     && a.thinkingLevel === b.thinkingLevel
     && a.engine === b.engine
@@ -2398,7 +2398,7 @@ function recordRunConfigEquals(a: SubagentRecord, b: SubagentRecord): boolean {
 }
 
 /** [统计组] 执行统计五标量：轮数 / token / 耗时 / 起止时间戳。 */
-function recordStatsEquals(a: SubagentRecord, b: SubagentRecord): boolean {
+function recordStatsEquals(a: Subagent, b: Subagent): boolean {
   return a.turns === b.turns
     && a.totalTokens === b.totalTokens
     && a.elapsedSeconds === b.elapsedSeconds
@@ -2415,7 +2415,7 @@ function recordStatsEquals(a: SubagentRecord, b: SubagentRecord): boolean {
  * 残留键派生视图层忽略）；result 仍需显式比对（running 期覆盖写场景）；
  * [2026-09-16 裁决] intent 比对位随「已收起」机制全链路删除。
  */
-function recordStateEquals(a: SubagentRecord, b: SubagentRecord): boolean {
+function recordStateEquals(a: Subagent, b: Subagent): boolean {
   return a.status === b.status
     && a.error === b.error
     && a.closedReason === b.closedReason
@@ -2445,8 +2445,8 @@ function stringRecordEquals(a: Record<string, string>, b: Record<string, string>
  * poolKey 标量比对（zcode 锚 = sessionRef.{sessionId,dbPath}，sessionId 换新即真变化）。
  */
 function engineHandleEquals(
-  a: SubagentRecord['engineHandle'],
-  b: SubagentRecord['engineHandle'],
+  a: Subagent['engineHandle'],
+  b: Subagent['engineHandle'],
 ): boolean {
   if (a === b) return true
   if (a === undefined || b === undefined) return false

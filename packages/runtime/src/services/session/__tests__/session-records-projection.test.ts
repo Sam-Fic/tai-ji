@@ -21,7 +21,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, utimesSync, appendFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
-import type { ServerMessage, SubagentModelOverrideStatus, SubagentRecord } from '@taiji/shared'
+import type { ServerMessage, SubagentModelOverrideStatus, Subagent } from '@taiji/shared'
 import { getSessionStoreDir } from '@taiji/shared/paths'
 import type { SubagentJournalEvent, SubagentJournalReport } from '@zhushanwen/extension-protocol'
 import { getSubagentRecordsDir, resolvePiWorkflowRunsDir, getSubagentMessageResultsDir } from '@zhushanwen/subagent-core'
@@ -586,7 +586,7 @@ describe('发布归因 + workflowFolds fold 证据（可观测性 2026-10-02，e
       const journal = join(runDir, 'wf-1.jsonl')
       writeFileSync(
         journal,
-        JSON.stringify({ v: 1, type: 'run.created', runId: 'wf-1', rootSessionId: 's1', workflowName: 'f', displayScriptPath: '/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000, seq: 1 }) + '\n',
+        JSON.stringify({ v: 1, type: 'run.created', runId: 'wf-1', mainSessionId: 's1', workflowName: 'f', displayScriptPath: '/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000, seq: 1 }) + '\n',
       )
 
       const meta = { id: 's1', filePath: sessionFile, cwd: '/proj' }
@@ -663,7 +663,7 @@ describe('workflow 派生视图 meta 可得性（[E28 收口] entry 通道退役
       writeFileSync(
         journal,
         [
-          JSON.stringify({ v: 1, type: 'run.created', runId: 'wf-1', rootSessionId: 's1', workflowName: 'f', displayScriptPath: '/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000, seq: 1 }),
+          JSON.stringify({ v: 1, type: 'run.created', runId: 'wf-1', mainSessionId: 's1', workflowName: 'f', displayScriptPath: '/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000, seq: 1 }),
           JSON.stringify({ v: 1, type: 'step.started', stepIndex: 0, attempt: 1, name: 'w1', inputHash: 'h0', reuse: false, ts: 1100, seq: 2 }),
         ].join('\n') + '\n',
       )
@@ -755,7 +755,7 @@ function registeredEntry(id: string, extra: Record<string, unknown> = {}): Recor
       task: 'Do work',
       slug: 'work',
       origin: 'tool',
-      rootSessionId: 'main-1',
+      mainSessionId: 'main-1',
       depth: 0,
       startedAt: 1000,
       ...extra,
@@ -882,7 +882,7 @@ describe('详情载荷字段侧 — getSubagents 出口', () => {
         scanSessions: vi.fn(() => [{ id: 'main-1', filePath: join(tmpDir, 'main-1.jsonl') }]),
       } as unknown as ISessionStore,
       modelOverrideQuery: {
-        getRecordOverride: vi.fn((_sessionId: string, recordId: string) => (recordId === 'sa-1' ? override : undefined)),
+        getRecordOverride: vi.fn((_sessionId: string, subagentId: string) => (subagentId === 'sa-1' ? override : undefined)),
         getRunOverride: vi.fn(() => undefined),
       },
     })
@@ -922,7 +922,7 @@ describe('详情载荷字段侧 — getSubagents 出口', () => {
         scanSessions: vi.fn(() => [{ id: 'main-1', filePath: join(tmpDir, 'main-1.jsonl') }]),
       } as unknown as ISessionStore,
       modelOverrideQuery: {
-        getRecordOverride: vi.fn((_sessionId: string, recordId: string) => overrides[recordId]),
+        getRecordOverride: vi.fn((_sessionId: string, subagentId: string) => overrides[subagentId]),
         getRunOverride: vi.fn(() => undefined),
       },
     })
@@ -1066,7 +1066,7 @@ describe('详情载荷字段侧 — publishRecordChanges live 帧出口', () => 
         (call) => (call[1] as { type?: string }).type === 'session.subagents',
       )
       expect(subagentFrames.length).toBeGreaterThan(0)
-      const payload = (subagentFrames[0]?.[1] as { payload: { subagents: SubagentRecord[] } }).payload
+      const payload = (subagentFrames[0]?.[1] as { payload: { subagents: Subagent[] } }).payload
       const record = payload.subagents.find((s) => s.subagentId === 'sa-1')
       expect(record?.modelOverride).toEqual({ model: 'p-live/m-live' })
       expect(record?.recentEffectiveModel).toEqual({ provider: 'p-live', modelId: 'm-live' })
@@ -1087,7 +1087,7 @@ describe('projectSubagentModelDetailIntoRuns — run 详情逐成员携带', () 
     stateFilePath: '',
   }
 
-  const memberA: SubagentRecord = {
+  const memberA: Subagent = {
     subagentId: 'sa-a',
     sessionFile: null,
     agent: 'worker-a',
@@ -1101,7 +1101,7 @@ describe('projectSubagentModelDetailIntoRuns — run 详情逐成员携带', () 
     engine: DEFAULT_SUBAGENT_ENGINE,
     recentEffectiveModel: { provider: 'p', modelId: 'effective-a' },
   }
-  const memberB: SubagentRecord = {
+  const memberB: Subagent = {
     subagentId: 'sa-b',
     sessionFile: null,
     agent: 'worker-b',
@@ -1144,20 +1144,20 @@ describe('projectSubagentModelDetailIntoRuns — run 详情逐成员携带', () 
     expect(calls?.[1]?.recentEffectiveModel).toBeUndefined()
   })
 
-  it('无覆盖无成员增强但有权威成员：重建并恒透出 memberRecordId（dmg-r1-2 成员键单源——回执态读取键须在首次切换前就位，零拷贝快路径仅剩成员圈定全 miss 形态）', () => {
+  it('无覆盖无成员增强但有权威成员：重建并恒透出 memberSubagentId（dmg-r1-2 成员键单源——回执态读取键须在首次切换前就位，零拷贝快路径仅剩成员圈定全 miss 形态）', () => {
     const runs = [{ ...runBase, agentCalls: [{ id: 0, agent: 'w', status: 'running' as const }] }]
-    const plainMember: SubagentRecord = { ...memberA, recentEffectiveModel: undefined }
+    const plainMember: Subagent = { ...memberA, recentEffectiveModel: undefined }
     const result = projectSubagentModelDetailIntoRuns('main-1', runs, [plainMember], undefined)
     // 成员标识透出即发生重建（引用不等）——但模型字段两键不造（无覆盖/无生效值）
     expect(result).not.toBe(runs)
-    expect(result[0]?.agentCalls[0]?.memberRecordId).toBe(plainMember.subagentId)
+    expect(result[0]?.agentCalls[0]?.memberSubagentId).toBe(plainMember.subagentId)
     expect(result[0]?.agentCalls[0]?.modelOverride).toBeUndefined()
     expect(result[0]?.agentCalls[0]?.recentEffectiveModel).toBeUndefined()
   })
 
   it('成员圈定按 (parentRunId, stepIndex)：其他 run 的成员不串扰', () => {
     const runs = [{ ...runBase, agentCalls: [{ id: 0, agent: 'w', status: 'running' as const }] }]
-    const otherRunMember: SubagentRecord = { ...memberA, parentRunId: 'wf-other' }
+    const otherRunMember: Subagent = { ...memberA, parentRunId: 'wf-other' }
     const result = projectSubagentModelDetailIntoRuns('main-1', runs, [otherRunMember], undefined)
     expect(result[0]?.agentCalls[0]?.recentEffectiveModel).toBeUndefined()
   })
@@ -1166,7 +1166,7 @@ describe('projectSubagentModelDetailIntoRuns — run 详情逐成员携带', () 
 
   it('盖章模型透传：member.model 经注入的显示词汇翻译落 call.model（引擎原生 ref → pi 词汇，engineId 随行透传）', () => {
     const runs = [{ ...runBase, agentCalls: [{ id: 0, agent: 'w', status: 'running' as const }] }]
-    const zcodeMember: SubagentRecord = {
+    const zcodeMember: Subagent = {
       ...memberA,
       model: 'account:bigmodel-individual-coding-plan/GLM-5.3-Flash',
       engine: 'zcode',
@@ -1180,7 +1180,7 @@ describe('projectSubagentModelDetailIntoRuns — run 详情逐成员携带', () 
 
   it('盖章模型透传：未注入翻译按原值透传（pi 成员 ref 本就是 pi 词汇——恒等语义）', () => {
     const runs = [{ ...runBase, agentCalls: [{ id: 0, agent: 'w', status: 'running' as const }] }]
-    const piMember: SubagentRecord = { ...memberA, model: 'xiaomi-token-plan-cn/mimo-v2.6-flash', recentEffectiveModel: undefined }
+    const piMember: Subagent = { ...memberA, model: 'xiaomi-token-plan-cn/mimo-v2.6-flash', recentEffectiveModel: undefined }
     const result = projectSubagentModelDetailIntoRuns('main-1', runs, [piMember], undefined)
     expect(result[0]?.agentCalls[0]?.model).toBe('xiaomi-token-plan-cn/mimo-v2.6-flash')
   })
@@ -1192,7 +1192,7 @@ describe('projectSubagentModelDetailIntoRuns — run 详情逐成员携带', () 
         { id: 1, agent: 'w2', status: 'running' as const, model: 'p/kept' },
       ] },
     ]
-    const noModelMember: SubagentRecord = { ...memberA, model: undefined, recentEffectiveModel: undefined }
+    const noModelMember: Subagent = { ...memberA, model: undefined, recentEffectiveModel: undefined }
     const result = projectSubagentModelDetailIntoRuns('main-1', runs, [noModelMember], undefined, undefined, () => 'should-not-appear')
     expect(result[0]?.agentCalls[0]?.model).toBeUndefined()
     // id 1 无成员圈定：原值保留（翻译函数不得被无关 call 触发）
@@ -1208,7 +1208,7 @@ describe('projectSubagentModelDetailIntoRuns — run 详情逐成员携带', () 
     // 索引 1/3 是 changed（有成员携带生效值），0/2/4 是 skip（成员圈定全 miss）——
     // 首个 changed（索引 1）触发惰性 slice 后，其后 skip run 必须原样保留在位。
     const runs = [mkRun('wf-0'), mkRun('wf-1'), mkRun('wf-2'), mkRun('wf-3'), mkRun('wf-4')]
-    const memberOf = (runId: string, subagentId: string): SubagentRecord => ({
+    const memberOf = (runId: string, subagentId: string): Subagent => ({
       ...memberA,
       subagentId,
       parentRunId: runId,
@@ -1227,12 +1227,12 @@ describe('projectSubagentModelDetailIntoRuns — run 详情逐成员携带', () 
     expect(result[0]).toBe(runs[0])
     expect(result[2]).toBe(runs[2])
     expect(result[4]).toBe(runs[4])
-    expect(result[2]?.agentCalls[0]?.memberRecordId).toBeUndefined()
+    expect(result[2]?.agentCalls[0]?.memberSubagentId).toBeUndefined()
     expect(result[4]?.agentCalls[0]?.recentEffectiveModel).toBeUndefined()
     // changed run：增强字段在场（成员标识 + 生效值逐成员透传）
-    expect(result[1]?.agentCalls[0]?.memberRecordId).toBe('sa-1')
+    expect(result[1]?.agentCalls[0]?.memberSubagentId).toBe('sa-1')
     expect(result[1]?.agentCalls[0]?.recentEffectiveModel).toEqual({ provider: 'p', modelId: 'effective-a' })
-    expect(result[3]?.agentCalls[0]?.memberRecordId).toBe('sa-3')
+    expect(result[3]?.agentCalls[0]?.memberSubagentId).toBe('sa-3')
     expect(result[3]?.agentCalls[0]?.recentEffectiveModel).toEqual({ provider: 'p', modelId: 'effective-a' })
   })
 })
@@ -1336,7 +1336,7 @@ describe('workflowUpdate 水位 diff 扩两维（U3 坑③盲区修复）', () =
   it('step 转态发信号：step.settled 落盘（status 翻转）→ 新增一条 workflowUpdate', async () => {
     writeFileSync(
       runJournalPath,
-      `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1000, runId: 'run-1', rootSessionId: SID, workflowName: 'flow', displayScriptPath: '/flow.js', scriptSource: 'await agent({ description: "r" })', args: {} })}\n` +
+      `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1000, runId: 'run-1', mainSessionId: SID, workflowName: 'flow', displayScriptPath: '/flow.js', scriptSource: 'await agent({ description: "r" })', args: {} })}\n` +
       `${JSON.stringify({ v: 1, type: 'step.started', seq: 2, ts: 1100, stepIndex: 0, attempt: 1, name: 'reviewer', inputHash: 'h0', reuse: false })}\n`,
     )
     const { records, publish, client } = makeRecords()
@@ -1352,7 +1352,7 @@ describe('workflowUpdate 水位 diff 扩两维（U3 坑③盲区修复）', () =
   it('纯脚本 phase 转态发信号：phase.entered 落盘（零 agent 事件）→ 新增一条 workflowUpdate', async () => {
     writeFileSync(
       runJournalPath,
-      `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1000, runId: 'run-1', rootSessionId: SID, workflowName: 'flow', displayScriptPath: '/flow.js', scriptSource: 'const x = 1', args: {} })}\n`,
+      `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1000, runId: 'run-1', mainSessionId: SID, workflowName: 'flow', displayScriptPath: '/flow.js', scriptSource: 'const x = 1', args: {} })}\n`,
     )
     const { records, publish, client } = makeRecords()
     await setupFirstRound(records, client)
@@ -1367,7 +1367,7 @@ describe('workflowUpdate 水位 diff 扩两维（U3 坑③盲区修复）', () =
   it('run.logged 不纳入 diff 维度（D4 已接受代价）：追加日志帧不发新信号', async () => {
     writeFileSync(
       runJournalPath,
-      `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1000, runId: 'run-1', rootSessionId: SID, workflowName: 'flow', displayScriptPath: '/flow.js', scriptSource: 'const x = 1', args: {} })}\n`,
+      `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1000, runId: 'run-1', mainSessionId: SID, workflowName: 'flow', displayScriptPath: '/flow.js', scriptSource: 'const x = 1', args: {} })}\n`,
     )
     const { records, publish, client } = makeRecords()
     await setupFirstRound(records, client)
@@ -1455,7 +1455,7 @@ describe('SessionRecords workflowUpdate 发射链路 — 信号发出时数据�
     mkdirSync(runJournalDir, { recursive: true })
     writeFileSync(
       join(runJournalDir, `${runId}.jsonl`),
-      `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1756000000000, runId, rootSessionId: 'sid-gate', workflowName: 'gate-flow', displayScriptPath: '/gate.js', scriptSource: 'const x = 1', args: {} })}\n`,
+      `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1756000000000, runId, mainSessionId: 'sid-gate', workflowName: 'gate-flow', displayScriptPath: '/gate.js', scriptSource: 'const x = 1', args: {} })}\n`,
     )
   }
 
@@ -1577,7 +1577,7 @@ describe('事件目录独立核对（U1 续读化 RL2）：readdir 逐文件 siz
       timestamp: '2026-11-01T00:00:00Z',
       data: {
         v: 2, kind: 'registered', id, agent: 'worker', task: 'Do work', slug: 'work',
-        origin: 'tool', rootSessionId: 's1', depth: 0, startedAt: 1000,
+        origin: 'tool', mainSessionId: 's1', depth: 0, startedAt: 1000,
       },
     }
   }
@@ -1585,7 +1585,7 @@ describe('事件目录独立核对（U1 续读化 RL2）：readdir 逐文件 siz
   function createdLine(id: string, seq = 1): string {
     return JSON.stringify({ type: 'record-events', id }) + '\n' + JSON.stringify({
       type: 'record-created', seq, ts: 1000 + seq, id, agent: 'worker', task: 'Do work',
-      slug: 'work', origin: 'tool', rootSessionId: 's1', depth: 0, mode: 'bg', startedAt: 1000,
+      slug: 'work', origin: 'tool', mainSessionId: 's1', depth: 0, mode: 'bg', startedAt: 1000,
     }) + '\n'
   }
 
@@ -1674,7 +1674,7 @@ describe('同步预算与异步读入（U3 D3）：快照应答 + 原子收敛 +
       timestamp: '2026-11-01T00:00:00Z',
       data: {
         v: 2, kind: 'registered', id, agent: 'worker', task: 'Do work', slug: 'work',
-        origin: 'tool', rootSessionId: 's1', depth: 0, startedAt: 1000,
+        origin: 'tool', mainSessionId: 's1', depth: 0, startedAt: 1000,
       },
     }
   }
@@ -1858,7 +1858,7 @@ describe('scanRecordFamilyInSegments 分片节奏（U3）：软预算行边界�
     return {
       type: 'custom', customType: 'subagent-record', id: 'e-r1', parentId: null,
       timestamp: '2026-11-01T00:00:00Z',
-      data: { v: 2, kind: 'registered', id, agent: 'worker', task: 'Do work', slug: 'work', origin: 'tool', rootSessionId: 's1', depth: 0, startedAt: 1000 },
+      data: { v: 2, kind: 'registered', id, agent: 'worker', task: 'Do work', slug: 'work', origin: 'tool', mainSessionId: 's1', depth: 0, startedAt: 1000 },
     }
   }
   function settledEntry(id: string, pad: string): Record<string, unknown> {

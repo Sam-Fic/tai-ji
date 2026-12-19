@@ -135,7 +135,7 @@ function gateSeedJournal(runId: string, events: Array<Record<string, unknown>> |
 }
 
 function gateCreatedEvent(runId: string): Record<string, unknown> {
-	return { seq: 1, type: "run.created", runId, rootSessionId: GATE_SID, workflowName: "demo", displayScriptPath: "/tmp/demo.js", scriptSource: "log(1);", args: {} };
+	return { seq: 1, type: "run.created", runId, mainSessionId: GATE_SID, workflowName: "demo", displayScriptPath: "/tmp/demo.js", scriptSource: "log(1);", args: {} };
 }
 
 // ═══ 域 C2 helpers：engine-awareness 接线 ═══
@@ -295,7 +295,7 @@ describe("session_before_tree 树导航运行态门", () => {
 				redeliverSettlement: vi.fn(() => false),
 				listSummaries: vi.fn(() => []),
 			} as never,
-			rootSessionId: undefined,
+			mainSessionId: undefined,
 		};
 		const { pi, handlers } = gateFakePiCapturing();
 		setupWorkflow2Lifecycle(pi);
@@ -307,8 +307,8 @@ describe("session_before_tree 树导航运行态门", () => {
 				gateFakeCtx(ASSEMBLY_SID),
 			);
 		}
-		// 缺省链跑完：workflow2 装配槽 rootSessionId 已绑定
-		expect(processSlot().assembly?.rootSessionId).toBe(ASSEMBLY_SID);
+		// 缺省链跑完：workflow2 装配槽 mainSessionId 已绑定
+		expect(processSlot().assembly?.mainSessionId).toBe(ASSEMBLY_SID);
 		await new Promise<void>((resolve) => queueMicrotask(resolve));
 	});
 });

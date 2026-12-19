@@ -57,8 +57,8 @@ export type WorkflowRetentionSweepResult = {
  * `wf-<runId>-<part>.json`。此处以局部常量镜像（runtime 只消费 barrel，不能 deep import
  * storage），漂移由 runtime 单测 `workflow-retention.test.ts` 用真实 SpillWriter 两头钉住。
  */
-function removeRunArtifacts(dataDir: string, rootSessionId: string, runId: string): string[] {
-  const artifactsDir = runArtifactsDir(rootSessionId, dataDir)
+function removeRunArtifacts(dataDir: string, mainSessionId: string, runId: string): string[] {
+  const artifactsDir = runArtifactsDir(mainSessionId, dataDir)
   let names: string[]
   try {
     names = readdirSync(artifactsDir)

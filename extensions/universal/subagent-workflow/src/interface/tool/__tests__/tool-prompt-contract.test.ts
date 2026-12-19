@@ -536,7 +536,7 @@ describe("tool-prompt-contract", () => {
  *      落位点，"subagentId":"sa- id 格式锚随之迁移）
  *  B2  manage/message promptGuidelines 使用纪律锚：manage 含 "Never guess" + list 先行
  *      调用形状（subagent_start 侧 A6 的本工具落点）；message 含 session tree 归属
- *      纪律（nested 经其 parent——归属检查 record-access 直接父校验的模型可见范围）
+ *      纪律（nested 经其 parent——归属检查 subagent-access 直接父校验的模型可见范围）
  *  B3  schema subagentId 说明含忙时受理/复活副作用（"accepted and queued" /
  *      "delivered as a steer" / "starts a new round"）——必填字段说明是模型填参必读
  *      内容，[subagent-message-steer] R10 改裁决起在途执行 = 受理入队 + steer 送达

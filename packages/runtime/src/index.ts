@@ -2100,8 +2100,8 @@ async function main(): Promise<void> {
   //  供数面，degraded 标注随 tee 状态）。句柄归 index.ts（services 层不 value import
   //  有状态 IO infra）；闭包按调用时刻解析——未启用/测试形态为 undefined，service 侧
   //  归一 found:false 缺省形态。
-  sessionService.setSubagentStreamStateSource((sessionId, recordId) =>
-    getActiveControlServer()?.getStreamStateByRecord(sessionId, recordId))
+  sessionService.setSubagentStreamStateSource((sessionId, subagentId) =>
+    getActiveControlServer()?.getStreamStateByRecord(sessionId, subagentId))
 
   // 启动耗时分解探针（06 §5 m-7）：listen-ready 各段耗时（baseline 对比见汇报——
   // 改造前 getPiVersion 占 listen 延迟 1.1-1.3s，重排后该段归零）。

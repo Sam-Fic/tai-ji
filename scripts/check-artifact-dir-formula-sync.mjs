@@ -1464,14 +1464,14 @@ function main() {
 }
 
 function compareSubagentCoreArtifactsFormula(sharedArtifactsSegment, coreText, spillText) {
-  // 域段字面量（core 侧双引号形态）：join(getSessionStoreDir(resolveSessionStoreBase(dataDir)), rootSessionId, "artifacts")
+  // 域段字面量（core 侧双引号形态）：join(getSessionStoreDir(resolveSessionStoreBase(dataDir)), mainSessionId, "artifacts")
   const coreBlock = extractFunctionBlock(coreText, CORE_SESSION_ARTIFACTS_DIR_FN_ANCHOR)
   if (coreBlock.error) fail(`core ${CORE_SESSION_ARTIFACTS_DIR_FN_ANCHOR} 提取失败: ${coreBlock.error}`)
   exitIfFailed('域 2 subagent-core artifacts 公式对拍：函数块提取失败，按上方 ✗ 修复后重跑')
-  const m = coreBlock.text.match(/join\(getSessionStoreDir\((?:[^()]|\([^()]*\))*\),\s*rootSessionId,\s*(['"])([^'"]+)\1\)/)
+  const m = coreBlock.text.match(/join\(getSessionStoreDir\((?:[^()]|\([^()]*\))*\),\s*mainSessionId,\s*(['"])([^'"]+)\1\)/)
   if (!m) {
     fail(
-      `域 2 core 侧公式形态漂移：sessionArtifactsDir 内未找到 join(getSessionStoreDir(...), rootSessionId, '<域段>') 形态——恢复动作：人工核对 ${CORE_SESSION_ARTIFACTS_DIR_SRC} 的公式（段名改写须经本守卫对拍 shared 侧确认）`,
+      `域 2 core 侧公式形态漂移：sessionArtifactsDir 内未找到 join(getSessionStoreDir(...), mainSessionId, '<域段>') 形态——恢复动作：人工核对 ${CORE_SESSION_ARTIFACTS_DIR_SRC} 的公式（段名改写须经本守卫对拍 shared 侧确认）`,
     )
     return
   }

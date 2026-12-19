@@ -48,7 +48,7 @@ const FROZEN_ITEMS = [
     why: "主 session JSONL v2 条目身份键；改值 = 历史 session 的 subagent 条目全部失联（无版本磁盘 schema，双写成本高）",
     migration: "读侧双识别映射表（LEGACY_TYPE_MAP 式）+ 等全部活跃 session 重写后停旧名",
     anchors: [
-      { file: "packages/subagent-core/src/execution/persistence/record-entry.ts", contains: 'SUBAGENT_RECORD_CUSTOM_TYPE = "subagent-record"' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-entry.ts", contains: 'SUBAGENT_RECORD_CUSTOM_TYPE = "subagent-record"' },
       { file: "packages/shared/src/constants.ts", contains: "SUBAGENT_RECORD_CUSTOM_TYPE = 'subagent-record'" },
     ],
   },
@@ -58,27 +58,27 @@ const FROZEN_ITEMS = [
     why: "存量 .events 文件里的旧帧名，靠归一映射读入；历史 session 永久存在 → 映射实际永久保留",
     migration: "映射表不可删；删除前必须确认全仓无旧帧（不可判定）——实际等于永久保留",
     anchors: [
-      { file: "packages/subagent-core/src/execution/persistence/record-events.ts", contains: '"record-round-started": "record-execution-started"' },
-      { file: "packages/subagent-core/src/execution/persistence/record-events.ts", contains: '"record-round-idle": "record-execution-idle"' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-round-started": "record-execution-started"' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-round-idle": "record-execution-idle"' },
     ],
   },
   {
     id: "B0-03",
     name: "事件族 9 名（7 个磁盘帧类型 + 2 个 runtime interpreter 事件 kind）",
-    // DRIFT：清单源起时把 9 名全记在 record-events.ts RECORD_EVENT_TYPES 一处；
-    // 实测（含清单源起基线工作树）为 7+2 拆分——磁盘帧 7 类在 RECORD_EVENT_TYPES，
+    // DRIFT：清单源起时把 9 名全记在 subagent-events.ts SUBAGENT_EVENT_TYPES 一处；
+    // 实测（含清单源起基线工作树）为 7+2 拆分——磁盘帧 7 类在 SUBAGENT_EVENT_TYPES，
     // record-entry-appended / record-reconcile-trigger 是 runtime 事件解释器词表
     // （event-adapter → event-interpreter → renderer 消费链），两处均为冻结锚。
     why: "磁盘帧已落盘 <id>.events；interpreter kind 在 renderer 消费链判定——改名 = 老事件流与老 renderer 分支同时失联",
     migration: "读侧双识别映射 + 长期共存；新名只能追加",
     anchors: [
-      { file: "packages/subagent-core/src/execution/persistence/record-events.ts", contains: '"record-created",' },
-      { file: "packages/subagent-core/src/execution/persistence/record-events.ts", contains: '"record-bound",' },
-      { file: "packages/subagent-core/src/execution/persistence/record-events.ts", contains: '"record-execution-started",' },
-      { file: "packages/subagent-core/src/execution/persistence/record-events.ts", contains: '"record-execution-idle",' },
-      { file: "packages/subagent-core/src/execution/persistence/record-events.ts", contains: '"record-settled",' },
-      { file: "packages/subagent-core/src/execution/persistence/record-events.ts", contains: '"record-reopened",' },
-      { file: "packages/subagent-core/src/execution/persistence/record-events.ts", contains: '"record-model-override",' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-created",' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-bound",' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-execution-started",' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-execution-idle",' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-settled",' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-reopened",' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-model-override",' },
       { file: "packages/runtime/src/services/session/event-interpreter.ts", contains: "'record-entry-appended'" },
       { file: "packages/runtime/src/services/session/event-interpreter.ts", contains: "'record-reconcile-trigger'" },
     ],
@@ -89,7 +89,7 @@ const FROZEN_ITEMS = [
     why: "已落盘 record id 与文件名（<id>.events / manifest / 目录名）；且 LLM 可见契约——session-reader 工具描述明写 sa-xxx，主 agent 历史消息里全是 sa- 串",
     migration: "读侧接受任意前缀 + 写侧新前缀双跑；session-reader 描述与提示词同步换代",
     anchors: [
-      { file: "packages/subagent-core/src/execution/service/record-access.ts", contains: "const id = `sa-${crypto.randomUUID()}`;" },
+      { file: "packages/subagent-core/src/execution/service/subagent-access.ts", contains: "const id = `sa-${crypto.randomUUID()}`;" },
       { file: "extensions/universal/session-reader/src/index.ts", contains: "subagent id (sa-xxx)" },
       { file: "extensions/universal/session-reader/src/index.ts", contains: "'sa- ids route transparently" },
     ],
@@ -139,7 +139,7 @@ const FROZEN_ITEMS = [
     why: "事件流物理名；写面守卫脚本按此字面量做写点白名单，改名 = 守卫与物理文件同时失配",
     migration: "同 B0-06 + 守卫脚本同步",
     anchors: [
-      { file: "packages/subagent-core/src/execution/persistence/record-events.ts", contains: 'RECORD_EVENTS_SUFFIX = ".events"' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: 'SUBAGENT_EVENTS_SUFFIX = ".events"' },
       { file: "scripts/check-record-write-surface.mjs", contains: "EVENTS_PATH_LITERAL_RE" },
     ],
   },
@@ -151,8 +151,8 @@ const FROZEN_ITEMS = [
     anchors: [
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", contains: "无版本磁盘 schema 不做破坏性变更" },
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*id: string;/m },
-      { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*rootSessionId:/m },
-      { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*parentRecordId\?:/m },
+      { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*mainSessionId:/m },
+      { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*parentSubagentId\?:/m },
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*agentName:/m },
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*status: "running" \| "closed" \| "cancelled";/m },
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*executionStatus\?:/m },
@@ -180,7 +180,7 @@ const FROZEN_ITEMS = [
     migration: "同 B0-10",
     anchors: [
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", contains: 'status: "running" | "closed" | "cancelled";' },
-      { file: "packages/subagent-core/src/execution/persistence/record-store-rebuild.ts", contains: "function mapManifestStatus(" },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-store-rebuild.ts", contains: "function mapManifestStatus(" },
     ],
   },
   {
@@ -215,12 +215,12 @@ const FROZEN_ITEMS = [
   },
   {
     id: "B0-13b",
-    name: "engine wire 字段 RunParams.runId / RunParams.task / CancelParams.runId / ReadParams.handle / RunResumeParams.recordId+resume",
+    name: "engine wire 字段 RunParams.runId / RunParams.task / CancelParams.runId / ReadParams.handle / RunResumeParams.subagentId+resume",
     // 锚点取字段形态而非接口声明行——冻结对象是 wire 字段名，接口名（TS identifier）
     // 不在冻结范围；字段锚点同时避免本脚本源码出现 interface 声明形态被 oe-assert
     // single-impl 初筛误拦（新增 .mjs 内的字符串字面量被当新增接口声明计数）。
-    // [F2 补登记] B4 双键登记漏了 resume 帧：RunResumeParams 外层 recordId 与内层
-    // ResumeAnchor.sessionRef 定位键（pi = recordId）同属冻结帧——宿主构造点
+    // [F2 补登记] B4 双键登记漏了 resume 帧：RunResumeParams 外层 subagentId 与内层
+    // ResumeAnchor.sessionRef 定位键（pi = subagentId）同属冻结帧——宿主构造点
     // resumeAnchorOf 曾把 sessionRef 键改 subagentId（无消费点，断链），已回退。
     why: "engine-protocol v1 已发布；外部引擎按字段名取数",
     migration: "engine-protocol 升位（v2）+ 双名兼容期",
@@ -229,17 +229,17 @@ const FROZEN_ITEMS = [
       { file: "packages/subagent-engine-sdk/src/protocol/methods.ts", contains: "runId: string;" },
       { file: "packages/subagent-engine-sdk/src/protocol/methods.ts", contains: "reason: string;" },
       { file: "packages/subagent-engine-sdk/src/protocol/methods.ts", contains: "handle: EngineHandleData;" },
-      { file: "packages/subagent-engine-sdk/src/protocol/methods.ts", contains: "recordId: string;" },
+      { file: "packages/subagent-engine-sdk/src/protocol/methods.ts", contains: "subagentId: string;" },
       { file: "packages/subagent-engine-sdk/src/protocol/methods.ts", contains: "resume?: RunResumeParams;" },
     ],
   },
   {
     id: "B0-13c",
-    name: "RunContext.taskId",
-    why: "SDK 发布包公共 API（engine 端口契约），第三方法包实现对它取数",
-    migration: "SDK major 变更；可先内部另名赋值再发版",
+    name: "RunContext.subagentId",
+    why: "SDK 发布包公共 API（engine 端口契约），第三方法包实现对它取数；[Batch A 改名] 原名 taskId 已按命名方案合并为 subagentId（引擎服务器对旧 wire taskId/recordId 保留读侧兼容）",
+    migration: "SDK major 变更；旧 wire taskId 读侧兼容期见 pi/zcode server normalizeLegacyRunParams",
     anchors: [
-      { file: "packages/subagent-engine-sdk/src/port-contract.ts", contains: "taskId: string;" },
+      { file: "packages/subagent-engine-sdk/src/port-contract.ts", contains: "subagentId: string;" },
     ],
   },
   {
@@ -284,7 +284,7 @@ const FROZEN_ITEMS = [
     id: "B0-16",
     name: "存量字段读容忍（closedReason / round / worktree / patchFile / resumable / chatMode / displayItems / eventLog）",
     // DRIFT（登记时点实测，语义未失守）：① v1 全量快照 entry 形态已随「项目未上线、
-    // 无 v1 数据」整体删除（record-entry.ts 头注），本条现行语义 = 存量字段读容忍
+    // 无 v1 数据」整体删除（subagent-entry.ts 头注），本条现行语义 = 存量字段读容忍
     // 不撤——旧 entry 仍可解析。② resumable / chatMode 已从 record 契约删除字段本体，
     // 容忍语义文档化（「读侧自然忽略 / 宽容形状」注释）——锚点 = 该文档注释仍在；
     // 注释消失 = 容忍依据失登记，红。③ displayItems / eventLog 现役载体 = 读模型
@@ -295,17 +295,17 @@ const FROZEN_ITEMS = [
     why: "旧 session 文件必须可解析；删读容忍 = 老 session 解析失败",
     migration: "字段可停写（不写即可），解析容忍不可删",
     anchors: [
-      { file: "packages/subagent-core/src/execution/domain/record-model.ts", pattern: /^\s*closedReason\?:/m },
-      // DRIFT（B5 批登记）：round 读容忍锚由 record-model.ts 内存字段声明迁至 binding
+      { file: "packages/subagent-core/src/execution/domain/subagent-model.ts", pattern: /^\s*closedReason\?:/m },
+      // DRIFT（B5 批登记）：round 读容忍锚由 subagent-model.ts 内存字段声明迁至 binding
       // 载荷磁盘键声明——B5 A5 把内存字段改名 roundIndex（reopenGeneration 同批），
       // 磁盘键 `round` 字节不变；冻结名字的现行承载位 = binding 载荷（写读两侧唯一
       // 磁盘键位）+ idle/settled 帧的 round 值域（record-events）。锚点更新不改变
       // 「名字不得变」语义，冻结对象自始至终是磁盘键。
       { file: "packages/subagent-core/src/execution/persistence/state-marker.ts", pattern: /^\s*round\?:/m },
-      { file: "packages/subagent-core/src/execution/domain/record-model.ts", pattern: /^\s*patchFile\?:/m },
-      { file: "packages/subagent-core/src/execution/domain/record-model.ts", pattern: /^\s*worktreeHandle\?:/m },
-      { file: "packages/subagent-core/src/execution/domain/record-model.ts", contains: "已删除字段] chatMode" },
-      { file: "packages/subagent-core/src/execution/persistence/record-store.ts", pattern: /resumable\s*——\s*字段已退役/ },
+      { file: "packages/subagent-core/src/execution/domain/subagent-model.ts", pattern: /^\s*patchFile\?:/m },
+      { file: "packages/subagent-core/src/execution/domain/subagent-model.ts", pattern: /^\s*worktreeHandle\?:/m },
+      { file: "packages/subagent-core/src/execution/domain/subagent-model.ts", contains: "已删除字段] chatMode" },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-store.ts", pattern: /resumable\s*——\s*字段已退役/ },
       { file: "packages/subagent-core/src/execution/assembly/types.ts", contains: "eventLog: AgentEventLogEntry[];" },
       { file: "packages/subagent-core/src/execution/assembly/types.ts", contains: "displayItems: DisplayItem[];" },
     ],
@@ -331,8 +331,8 @@ const FROZEN_ITEMS = [
     why: "存量 record/entry/manifest 无 origin 键；四个读点必须同改，单点改 = 过滤口径分裂",
     migration: "四读点同批改造，缺一即红",
     anchors: [
-      { file: "packages/subagent-core/src/execution/persistence/record-store.ts", contains: "if (base.origin === undefined) {" },
-      { file: "packages/subagent-core/src/execution/persistence/record-store.ts", pattern: /tool 来源 undefined 与 "tool" 读侧同义/ },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-store.ts", contains: "if (base.origin === undefined) {" },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-store.ts", pattern: /tool 来源 undefined 与 "tool" 读侧同义/ },
       { file: "packages/subagent-core/src/execution/persistence/sessions-index.ts", contains: 'v.origin === undefined || v.origin === "workflow" || v.origin === "tool"' },
       { file: "packages/runtime/src/services/session/session-records.ts", pattern: /record\.origin === 'workflow'/ },
       { file: "packages/runtime/src/services/session/subagent-extractor.ts", pattern: /origin === 'workflow'/ },
@@ -346,11 +346,11 @@ const FROZEN_ITEMS = [
     // [B4 退役登记] 派生视图字段（SubagentListItem/LastRoundView.swept）已按主方案
     // 口径删除（清点写点不存在，标注不再上浮——B4 同 commit 登记理由）；读容忍位
     // 保持：swept = record-events 帧字段。
-    // [D15 退役登记 2026-12-15] batchFinalized 声明位（record-model.ts）随 redesign
+    // [D15 退役登记 2026-12-15] batchFinalized 声明位（subagent-model.ts）随 redesign
     // §5.2 删除——写点随 sync 批机制退役后零读零写，磁盘存量键容忍由「多余 JSON
     // 字段无害」结构容忍承接（B0-16 ④ 同批登记），本条锚点随之收敛到 swept 一处。
     anchors: [
-      { file: "packages/subagent-core/src/execution/persistence/record-events.ts", pattern: /^\s*swept\?:/m },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", pattern: /^\s*swept\?:/m },
     ],
   },
   {
@@ -359,7 +359,7 @@ const FROZEN_ITEMS = [
     why: "路径穿越防护；放宽 = 旧 id 被拒、穿越面扩大",
     migration: "不可放宽，只可收紧并配数据清洗",
     anchors: [
-      { file: "packages/subagent-core/src/execution/persistence/record-events.ts", contains: "const RECORD_ID_PATTERN = /^[\\w-]{1,128}$/;" },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: "const SUBAGENT_ID_PATTERN = /^[\\w-]{1,128}$/;" },
     ],
   },
   {
@@ -377,18 +377,18 @@ const FROZEN_ITEMS = [
       // .events 帧键 round/epoch：record-execution-started（rounds 217-218）/
       // record-execution-idle（rounds 401）/ record-reopened（terminal 420-421）/
       // record-bound（entry-write 380）/ settle 快照 binding patch（terminal 443-444）
-      { file: "packages/subagent-core/src/execution/persistence/record-store-rounds.ts", contains: "round: rec.roundIndex ?? 0," },
-      { file: "packages/subagent-core/src/execution/persistence/record-store-rounds.ts", contains: "epoch: rec.reopenGeneration ?? 0," },
-      { file: "packages/subagent-core/src/execution/persistence/record-store-terminal.ts", contains: "epoch: record.reopenGeneration ?? 0," },
-      { file: "packages/subagent-core/src/execution/persistence/record-store-terminal.ts", contains: "round: record.roundIndex ?? 0," },
-      { file: "packages/subagent-core/src/execution/persistence/record-store-terminal.ts", contains: "round: 0," },
-      { file: "packages/subagent-core/src/execution/persistence/record-entry-write.ts", contains: "epoch: record.reopenGeneration ?? 0," },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-store-rounds.ts", contains: "round: rec.roundIndex ?? 0," },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-store-rounds.ts", contains: "epoch: rec.reopenGeneration ?? 0," },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-store-terminal.ts", contains: "epoch: record.reopenGeneration ?? 0," },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-store-terminal.ts", contains: "round: record.roundIndex ?? 0," },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-store-terminal.ts", contains: "round: 0," },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-entry-write.ts", contains: "epoch: record.reopenGeneration ?? 0," },
       // v2 entry 磁盘键 task/status/outcome（registered entry task 映射行 + settled
       // entry status 字面/outcome 条件键 + SettledEntrySource status 映射行）
-      { file: "packages/subagent-core/src/execution/persistence/record-entry-write.ts", contains: "task: record.taskPrompt," },
-      { file: "packages/subagent-core/src/execution/persistence/record-entry-write.ts", contains: "status: record.executionPhase," },
-      { file: "packages/subagent-core/src/execution/persistence/record-entry-write.ts", contains: 'status: "idle",' },
-      { file: "packages/subagent-core/src/execution/persistence/record-entry-write.ts", contains: "{ outcome: source.outcome }" },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-entry-write.ts", contains: "task: record.taskPrompt," },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-entry-write.ts", contains: "status: record.executionPhase," },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-entry-write.ts", contains: 'status: "idle",' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-entry-write.ts", contains: "{ outcome: source.outcome }" },
       // bg-notify 载荷 epoch：wire 契约 schema 声明 + 内存映射写点
       { file: "packages/extension-protocol/src/contracts/subagent-bg-notify.ts", contains: "epoch: Type.Optional(Type.Number())," },
       { file: "packages/subagent-core/src/execution/notify/notify-host.ts", contains: "epoch: record.reopenGeneration," },
@@ -475,16 +475,16 @@ function report(violations, total) {
 export function selfTest() {
   const failures = [];
   const positive = {
-    contains: "const RECORD_ID_PATTERN = /^[\\w-]{1,128}$/;",
+    contains: "const SUBAGENT_ID_PATTERN = /^[\\w-]{1,128}$/;",
     patternSample: "  closedReason?: SubagentClosedReason;\n  stopReason?: string;",
   };
   const negative = {
-    contains: "const RECORD_ID_PATTERN = /something-else/;",
+    contains: "const SUBAGENT_ID_PATTERN = /something-else/;",
     patternSample: "  stopReason?: string;",
   };
   const cases = [
-    { name: "contains 正例命中", content: positive.contains, anchor: { contains: "const RECORD_ID_PATTERN" }, expectPass: true },
-    { name: "contains 反例不命中", content: negative.contains, anchor: { contains: "const RECORD_ID_PATTERN = /^[\\w-]{1,128}$/;" }, expectPass: false },
+    { name: "contains 正例命中", content: positive.contains, anchor: { contains: "const SUBAGENT_ID_PATTERN" }, expectPass: true },
+    { name: "contains 反例不命中", content: negative.contains, anchor: { contains: "const SUBAGENT_ID_PATTERN = /^[\\w-]{1,128}$/;" }, expectPass: false },
     { name: "pattern 正例命中", content: positive.patternSample, anchor: { pattern: /^\s*closedReason\?:/m }, expectPass: true },
     { name: "pattern 反例不命中", content: negative.patternSample, anchor: { pattern: /^\s*closedReason\?:/m }, expectPass: false },
   ];

@@ -68,7 +68,7 @@ function shortCwd(cwd: string): string {
 export function formatSessionGc(record: RecordManifest): string {
   return (
     `subagent "${record.id}" 的 session 文件不存在（可能已被 GC 或未写入）：\n` +
-    `  rootSessionId: ${record.rootSessionId}\n` +
+    `  mainSessionId: ${record.mainSessionId}\n` +
     `  agentName: ${record.agentName ?? '(未记录)'}\n` +
     `  sessionFile: ${record.sessionFile}\n` +
     `👉 改用 session_read { action:"family" } 查该 subagent 的后代，或换一个 completed subagent 重试。`
@@ -205,7 +205,7 @@ export function formatSaIdAmbiguous(saId: string, records: RecordManifest[]): st
   return (
     `subagent "${saId}" 匹配 ${records.length} 个 record（数据异常，record.id 应唯一）：\n` +
     records
-      .map((r) => `  ${r.id} (root=${r.rootSessionId} file=${r.sessionFile})`)
+      .map((r) => `  ${r.id} (root=${r.mainSessionId} file=${r.sessionFile})`)
       .join('\n') +
     `\n👉 用 session_read { action:"family" } 或完整 session uuid 重试。`
   )
@@ -423,7 +423,7 @@ function familyTaskSummary(task: string): string {
  *（cleanedUp）只标 [已清理]，不再展开摘要（已清理即终局，文件 GC 后无深读入口）。
  */
 function formatSubagentLine(s: Family['subagents'][number]): string {
-  const base = `  ${s.sessionId.slice(0, SESSION_ID_PREFIX_LEN)} root=${s.rootSessionId.slice(0, SESSION_ID_PREFIX_LEN)} slug=${s.slug}`
+  const base = `  ${s.sessionId.slice(0, SESSION_ID_PREFIX_LEN)} root=${s.mainSessionId.slice(0, SESSION_ID_PREFIX_LEN)} slug=${s.slug}`
   if (s.cleanedUp) return `${base} [已清理]`
   const parts: string[] = []
   if (s.status) parts.push(`[${s.status}]`)

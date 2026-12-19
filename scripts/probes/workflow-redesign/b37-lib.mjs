@@ -78,8 +78,8 @@ export function createEngineRig(label) {
   mkdirSync(dataDir, { recursive: true })
   mkdirSync(projectDir, { recursive: true })
   process.env.TAIJI_AGENT_DATA_DIR = dataDir
-  const rootSessionId = 'wf2-probe-root-session'
-  return { tmp, dataDir, projectDir, rootSessionId, cleanup: () => rmSync(tmp, { recursive: true, force: true }) }
+  const mainSessionId = 'wf2-probe-root-session'
+  return { tmp, dataDir, projectDir, mainSessionId, cleanup: () => rmSync(tmp, { recursive: true, force: true }) }
 }
 
 export const WF2 = join(repo, 'packages', 'subagent-core', 'src', 'workflow2')
@@ -150,11 +150,11 @@ export function deferred() {
 
 /** journal 绝对路径（rig + runId）。 */
 export function journalPathOf(rig, runId) {
-  return join(rig.dataDir, 'ext-sessions', rig.rootSessionId, 'workflow', 'runs', `${runId}.jsonl`)
+  return join(rig.dataDir, 'ext-sessions', rig.mainSessionId, 'workflow', 'runs', `${runId}.jsonl`)
 }
 
 export function runsDirOf(rig) {
-  return join(rig.dataDir, 'ext-sessions', rig.rootSessionId, 'workflow', 'runs')
+  return join(rig.dataDir, 'ext-sessions', rig.mainSessionId, 'workflow', 'runs')
 }
 
 /** 严格读 journal 事件（文件不存在返回 undefined）。 */
@@ -262,7 +262,7 @@ if (spec.mode === 'lock-only') {
   const engine = new Workflow2Engine(ports)
   try {
     await engine.resumeRun({
-      rootSessionId: spec.rootSessionId,
+      mainSessionId: spec.mainSessionId,
       runId: spec.runId,
       ...(spec.model !== undefined ? { model: spec.model } : {}),
     })
@@ -321,7 +321,7 @@ export {
   startRig,
   spawnPi as spawnPiBase,
   waitReady,
-  rootSessionId,
+  mainSessionId,
   runsDirOf as piRunsDirOf,
   waitIdle,
   cleanup,

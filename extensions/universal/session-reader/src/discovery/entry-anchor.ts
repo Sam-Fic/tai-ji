@@ -17,7 +17,7 @@ import { parseSessionContent, type Entry } from '@zhushanwen/session-core'
 
 /**
  * zcode 锚（zcode 引擎自描述定位符的 zcode 形态）。与 manifest 直读产出的锚同形；
- * `sessionRef` 写侧整体透传不枚举内部键（subagent-core record-entry.ts
+ * `sessionRef` 写侧整体透传不枚举内部键（subagent-core subagent-entry.ts
  * engineHandle.sessionRef 注释），本单元按 zcode 形态校验并窄化为双键。
  */
 export interface ZcodeAnchor {
@@ -28,7 +28,7 @@ export interface ZcodeAnchor {
 /**
  * `subagent-record` custom entry 的 customType 值。
  *
- * 磁盘 JSONL 协议字符串（跨侧契约）：写侧单源 = subagent-core record-entry.ts 的
+ * 磁盘 JSONL 协议字符串（跨侧契约）：写侧单源 = subagent-core subagent-entry.ts 的
  * SUBAGENT_RECORD_CUSTOM_TYPE。reader 生产依赖范围不引 subagent-core（该包是
  * devDependency + vitest alias 形态），故按协议字符串本地持有；两侧漂移由
  * entry-anchor.test.ts 的跨包断言检查。
@@ -47,12 +47,12 @@ const SUBAGENT_RECORD_ENTRY_V2 = 2
  * undefined，调用方继续扫——缺键条目不遮蔽更早的完整条目）：
  * - `type === 'custom'` ∧ `customType === 'subagent-record'`
  * - 版本/判别键（schema 版本检查，不认识的版本跳过而非猜测——写侧
- *   record-entry.ts classifySubagentRecordEntryData v2-only 同口径）：
+ *   subagent-entry.ts classifySubagentEntryData v2-only 同口径）：
  *   `data.v === 2` ∧ `data.kind === 'settled'`（W1 注册/终态两条小条目——
  *   **锚只取自终态条**：registered 条目不携带 engineHandle，且设计 D1 裁决
  *   「sessionRef 双键取自终态条」；kind 非法 = unknown-kind 跳过。v1 全量快照形态
  *   已随兼容层删除，不再命中，2026-09-30 登记 §3.3）；
- * - `data.id === saId`（record id 即 sa-id，record-access.ts `sa-${uuid}`）
+ * - `data.id === saId`（record id 即 sa-id，subagent-access.ts `sa-${uuid}`）
  * - `engineHandle.sessionRef.sessionId` / `.dbPath` 均为非空 string（F8 双键齐判据的
  *   锚字段部分；pi record 的 sessionRef 无 dbPath → 天然不命中，无需 engine 判别）
  */
@@ -90,7 +90,7 @@ function extractZcodeSessionRefAnchor(engineHandle: unknown): ZcodeAnchor | unde
  * 在候选主 session 文件里按 sa-id 定位 zcode 锚。
  *
  * 取条语义（设计 §2.5 裁决，subagent-core collectLastRecordEntries 逐字同构——
- * 「主 session 全文 → 每 id 末条 record data」，record-store-rebuild.ts:212-227）：
+ * 「主 session 全文 → 每 id 末条 record data」，subagent-store-rebuild.ts:212-227）：
  * 同一 sa-id 每次状态迁移写一条全量快照 entry 且 sessionRef 每轮覆写（F16），故
  * 同文件内后条覆盖前条 = 文件顺序末条。**禁止另创取首条/合并语义**（附录 B-6）。
  * W1 v2 双形态下末条锚定语义不变：registered 条目不命中（无 engineHandle），

@@ -48,7 +48,7 @@ import { clearQueueEdit, startQueueEdit, type QueueEditAnchorPartition, type Que
 // 拖进每个测试文件的模块图（dev-merge 质量门 CPU 棘轮 2026-12-08：顶层 import 装载开销排查项）。
 import { historyWindowFromReply, snapshotMetaFromReply } from '@taiji/core/domain/chat/truncated-window'
 import { showErrorBar } from './error-bar'
-import type { DeliveryCancelReply, DeliveryEditReply, DeliveryPeekReply, DeliveryResyncReply, ModelInfo, NoticeRecord, ProjectStoreState, ProviderId, Segment, ServerMessageMap, SessionSummary, SubagentRecord } from '@taiji/shared'
+import type { DeliveryCancelReply, DeliveryEditReply, DeliveryPeekReply, DeliveryResyncReply, ModelInfo, NoticeRecord, ProjectStoreState, ProviderId, Segment, ServerMessageMap, SessionSummary, Subagent } from '@taiji/shared'
 import { normalizeContent } from '@taiji/shared'
 import { i18n } from '../i18n'
 
@@ -815,7 +815,7 @@ export function fetchSessionCommands(sessionId: string): Promise<Array<{ name: s
 }
 
 /** 子代理清单拉取（§6.10/§7.2 SubagentSheet 列表态；found=false = 会话不在册，调用方保留既有数据） */
-export function fetchSubagents(sessionId: string): Promise<{ subagents: SubagentRecord[]; oversize?: boolean; found?: boolean }> {
+export function fetchSubagents(sessionId: string): Promise<{ subagents: Subagent[]; oversize?: boolean; found?: boolean }> {
   return sessionApi.getSubagents(sessionId)
 }
 

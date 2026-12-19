@@ -450,7 +450,7 @@ rl.on("line", (line) => {
     scriptPath: string;
     events: AgentEvent[];
     deltas: string[];
-    childSpawned: Array<{ pid: number; recordId: string }>;
+    childSpawned: Array<{ pid: number; subagentId: string }>;
     stateChanges: Array<{ pid: number; state: string; killed: boolean; exitCode?: number; signal?: string }>;
     /** 真 spawn 形态保存的 argv[1]（stub 形态不改 argv[1]，恒 undefined）。 */
     argv1Saved?: string;
@@ -510,14 +510,14 @@ rl.on("line", (line) => {
   function callbacksOf(h: Harness): SpawnRunCallbacks {
     return {
       onEvent: (e) => h.events.push(e),
-      onChildSpawned: (pid, recordId) => h.childSpawned.push({ pid, recordId }),
+      onChildSpawned: (pid, subagentId) => h.childSpawned.push({ pid, subagentId }),
       onChildStateChanged: (p) => h.stateChanges.push(p),
       onDelta: (d) => h.deltas.push(d),
     };
   }
 
   const baseParams = (h: Harness, overrides: Partial<SpawnRunParams> = {}): SpawnRunParams => ({
-    recordId: "rec-int-1",
+    subagentId: "rec-int-1",
     task: "integrate me",
     agentName: "integration-agent",
     model: "prov/model-1",
@@ -603,7 +603,7 @@ rl.on("line", (line) => {
 
       // 镜像上报：childSpawned 先行 + running/exited 状态（killed=true = settled 收割）
       expect(h.childSpawned).toHaveLength(1);
-      expect(h.childSpawned[0]!.recordId).toBe("rec-int-1");
+      expect(h.childSpawned[0]!.subagentId).toBe("rec-int-1");
       expect(h.stateChanges.map((s) => s.state)).toEqual(["running", "exited"]);
       // ADR-0122 防御清理：settled 收割 = SIGKILL 直杀（原 SIGTERM 阶梯退役）
       expect(h.stateChanges[1]).toMatchObject({ killed: true, signal: "SIGKILL" });

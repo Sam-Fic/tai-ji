@@ -22,7 +22,7 @@
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { ref } from 'vue'
-import type { ServerMessage, SessionGroup, SubagentRecord, WorkflowRunRecord } from '@taiji/shared'
+import type { ServerMessage, SessionGroup, Subagent, WorkflowRunRecord } from '@taiji/shared'
 
 // vi.hoisted 保证 mock 工厂在模块加载前就绪；resetModules 后重新加载 useConnection 时
 // 仍走同一 mock 工厂（mock 在 hoisted 层注册，不受 resetModules 影响）
@@ -145,8 +145,8 @@ async function initAndConnect(): Promise<void> {
   mockHolder.stateRef.value = 'connected'
 }
 
-/** 构造测试 SubagentRecord */
-function makeRecord(overrides: Partial<SubagentRecord> = {}): SubagentRecord {
+/** 构造测试 Subagent */
+function makeRecord(overrides: Partial<Subagent> = {}): Subagent {
   return {
     subagentId: 'sa-1',
     sessionFile: null,

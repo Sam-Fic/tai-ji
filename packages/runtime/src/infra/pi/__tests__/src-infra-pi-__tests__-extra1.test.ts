@@ -1324,7 +1324,7 @@ describe('event-adapter: ask-user ASK_USER_MARKER 检测 (U6-U8)', () => {
   })
 })
 describe('event-adapter: setWidget subagent-stream 前缀短路（路径 A-1）', () => {
-  it('widgetKey=subagent-stream-<recordId> → kind:subagent-stream + lines 全 String 化', () => {
+  it('widgetKey=subagent-stream-<subagentId> → kind:subagent-stream + lines 全 String 化', () => {
     const event = makeUiRequest({
       method: 'setWidget',
       widgetKey: 'subagent-stream-rec-42',
@@ -1337,7 +1337,7 @@ describe('event-adapter: setWidget subagent-stream 前缀短路（路径 A-1）'
     const stream = results[0] as Extract<PiTranslatedEvent, { kind: 'subagent-stream' }>
     expect(stream.kind).toBe('subagent-stream')
     expect(stream.sessionId).toBe('sess-1')
-    expect(stream.recordId).toBe('rec-42')
+    expect(stream.subagentId).toBe('rec-42')
     expect(stream.lines).toEqual(['line one', '2'])
   })
 
@@ -1352,7 +1352,7 @@ describe('event-adapter: setWidget subagent-stream 前缀短路（路径 A-1）'
 
     expect(results).toHaveLength(1)
     const stream = results[0] as Extract<PiTranslatedEvent, { kind: 'subagent-stream' }>
-    expect(stream.recordId).toBe('rec-7')
+    expect(stream.subagentId).toBe('rec-7')
     expect(stream.lines).toBeUndefined()
   })
 })

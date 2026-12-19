@@ -913,7 +913,7 @@ describe('guardOutboundPushFrame（push 通路检查纯函数）', () => {
   it('array-string 类占位形态：subagent.stream_delta 的 lines 超限 → [占位字符串]（元素与原元素同型）', () => {
     const msg: ServerMessage = {
       type: 'subagent.stream_delta',
-      payload: { sessionId: 's1', recordId: 'r1', lines: ['x'.repeat(5000)] },
+      payload: { sessionId: 's1', subagentId: 'r1', lines: ['x'.repeat(5000)] },
     }
     const r = guardOutboundPushFrame(msg, 's1', SMALL_OPTS_m2)
     expect(r.action).toBe('replaced')
@@ -931,7 +931,7 @@ describe('guardOutboundPushFrame（push 通路检查纯函数）', () => {
     // 消费端表现为 deltaSeq 跳号，走 session.getSubagentStreamState 拉取恢复。
     const msg: ServerMessage = {
       type: 'subagent.stream_chunk',
-      payload: { sessionId: 's1', recordId: 'r1', msgSeq: 1, deltaSeq: 7, delta: 'x'.repeat(5000) },
+      payload: { sessionId: 's1', subagentId: 'r1', msgSeq: 1, deltaSeq: 7, delta: 'x'.repeat(5000) },
     }
     const r = guardOutboundPushFrame(msg, 's1', SMALL_OPTS_m2)
     expect(r.action).toBe('dropped')

@@ -183,7 +183,7 @@ export class PiEngine implements EnginePort {
       buildRunParams(task, ctx, cwd),
       buildRunCallbacks(ctx, this.askUserHandler),
     );
-    return buildEngineRunResult(ctx.resume?.recordId ?? ctx.taskId, result);
+    return buildEngineRunResult(ctx.resume?.subagentId ?? ctx.subagentId, result);
   }
 
   /**
@@ -295,7 +295,7 @@ function resolveEngineDataRootOrThrow(explicit: string | undefined): string {
 
 /** run 的 spawn 入参还原（协议 EngineRunParams → SpawnRunParams；首回合与续聊回合
  * 共用同一派发形态——[H1 U3/U6] chat-run 统一 + resume 键为唯一会话形态键，设计 §3.3 D6/D7）：
- *   - record 锚：续聊回合 = ctx.resume.recordId（childSpawned 帧的关联键），
+ *   - record 锚：续聊回合 = ctx.resume.subagentId（childSpawned 帧的关联键），
  *     首回合 = runId；
  *   - resume 锚点穿透：ctx.resume.resume.sessionRef.sessionFile → resumeSessionFile →
  *     spawn-args `--session` 续写原文件（首回合无锚点 = 新建）。 */
@@ -347,16 +347,16 @@ function resolveResumeSessionFile(resumeParams: EngineRunContext["resume"]): str
     : refString(resumeParams.resume?.sessionRef ?? {}, "sessionFile");
 }
 
-/** 身份域：record 锚（续聊回合 = ctx.resume.recordId（childSpawned 帧的关联键），
+/** 身份域：record 锚（续聊回合 = ctx.resume.subagentId（childSpawned 帧的关联键），
  * 首回合 = runId）+ agent 名 + canonical model。hasResume 决定 agent 兜底名
  * （续聊回合 chat-agent / 首回合 workflow-agent）。 */
 function buildRunIdentityParams(
   task: AgentCallOpts,
   ctx: EngineRunContext,
   hasResume: boolean,
-): Pick<SpawnRunParams, "recordId" | "agentName" | "model"> {
+): Pick<SpawnRunParams, "subagentId" | "agentName" | "model"> {
   return {
-    recordId: ctx.resume?.recordId ?? ctx.taskId,
+    subagentId: ctx.resume?.subagentId ?? ctx.subagentId,
     agentName: task.description ?? task.agent ?? (hasResume ? "chat-agent" : "workflow-agent"),
     model: ctx.ctxModel !== undefined
       ? `${(ctx.ctxModel as EngineCtxModel).provider}/${(ctx.ctxModel as EngineCtxModel).id}`
@@ -380,7 +380,7 @@ function buildRunOptionalFlags(task: AgentCallOpts, ctx: EngineRunContext): Part
     // 互不相交（fork-from 无 resume 键——宿主保证，续写走 resumeSessionFile）。
     ...(task.forkSource !== undefined ? { forkSource: task.forkSource } : {}),
     // [F6] 根 session id 透传（嵌套引擎 engine_open 归属键；undefined 不挂键）。
-    ...(ctx.sessionRootId !== undefined ? { sessionRootId: ctx.sessionRootId } : {}),
+    ...(ctx.mainSessionId !== undefined ? { mainSessionId: ctx.mainSessionId } : {}),
     // [D2 扩展加载显式化] 孙进程扩展路径集透传（协议 ctx 还原 → spawn-args 逐项拼
     // --extension；undefined 不挂键 = 不拼）。
     ...(ctx.extensionPaths !== undefined ? { extensionPaths: ctx.extensionPaths } : {}),
@@ -425,7 +425,7 @@ function buildRunCallbacks(
 
 /** EngineHandle + AgentOutcome 应答装配（一次性 run 与 chat 回合共用应答形态）。 */
 function buildEngineRunResult(
-  recordId: string,
+  subagentId: string,
   result: SpawnRunResult,
 ): { handle: EngineHandle; outcome: AgentOutcome } {
   return {
@@ -434,7 +434,7 @@ function buildEngineRunResult(
         v: 1,
         engineId: PI_ENGINE_ID,
         sessionRef: {
-          recordId,
+          subagentId,
           ...(result.sessionId !== undefined ? { sessionId: result.sessionId } : {}),
           ...(result.sessionFile !== undefined ? { sessionFile: result.sessionFile } : {}),
         },

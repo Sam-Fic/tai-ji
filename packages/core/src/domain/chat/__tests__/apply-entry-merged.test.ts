@@ -17,7 +17,7 @@ import { createChatStore, type ChatStoreInstance } from '../store'
 // [u3b 内核回执] 显示回执链的生产实现模块：session.delivery 派生视图（内核单一数据源）+
 // morph 段捕获（回执按原段回填）——E5 组的 live 路径由这两个入口 + 真实 registry 帧驱动
 import { captureMorphSegments, replaceDeliveryProjection, resetDeliveryProjectionForTest } from '../effects/user-delivery'
-import { type Message, type Segment, type ServerMessage, type SubagentRecord, type PiBranchSummaryEntry, type PiCustomMessageEntry } from '@taiji/shared'
+import { type Message, type Segment, type ServerMessage, type Subagent, type PiBranchSummaryEntry, type PiCustomMessageEntry } from '@taiji/shared'
 import { convertPiHistory, liftHistoryToEntries } from '../../../../../runtime/src/infra/pi/message-converter'
 import { mapSessionEntries } from '../../../../../runtime/src/infra/pi/session-entry-mapper'
 // [u6 re-scope → turn-boundary-index] 窗口派生视图的生产实现（设计 §5.2：不再 import 已
@@ -1319,12 +1319,12 @@ describe("apply-entry-equivalence", () => {
   //      同一 SSOT 谓词，钉住 fixture 资产不因包边界漂移）。
   //
   // [v2 迁移] fixture 从 v1 全量快照单条 entry 迁到 v2「注册 + 终态」两条小条目（生产
-  // record-entry.ts 现行唯一形态）：identity 域（agent/slug/task/startedAt/…）在 registered，
+  // subagent-entry.ts 现行唯一形态）：identity 域（agent/slug/task/startedAt/…）在 registered，
   // 终局域（status='idle'/stopReason/result/endedAt/…）在 settled；同 id 后到覆盖按条目族
   // 各自取末条（collectV2SubagentPair 语义）。v1 条目载体字段（closed/closedReason/resumable
   // 等）无 v2 carrier，其归一断言随读侧删除（见各用例注释）。
 
-  /** v2 registered 条目构造（extension record-entry.ts v2 schema 的测试镜像）：身份 + 家族链锚点 */
+  /** v2 registered 条目构造（extension subagent-entry.ts v2 schema 的测试镜像）：身份 + 家族链锚点 */
   function subagentRegisteredEntry(data: Record<string, unknown>): Record<string, unknown> {
     return {
       type: 'custom',
@@ -1336,7 +1336,7 @@ describe("apply-entry-equivalence", () => {
         slug: 'fx',
         task: 'replay',
         origin: 'tool',
-        rootSessionId: 'sess-fixture-root',
+        mainSessionId: 'sess-fixture-root',
         depth: 0,
         startedAt: 1000,
         ...data,
@@ -1344,7 +1344,7 @@ describe("apply-entry-equivalence", () => {
     }
   }
 
-  /** v2 settled 条目构造（extension record-entry.ts v2 schema 的测试镜像）：终局 + 摘要（status 两态恒 idle） */
+  /** v2 settled 条目构造（extension subagent-entry.ts v2 schema 的测试镜像）：终局 + 摘要（status 两态恒 idle） */
   function subagentSettledEntry(data: Record<string, unknown>): Record<string, unknown> {
     return {
       type: 'custom',
@@ -1364,7 +1364,7 @@ describe("apply-entry-equivalence", () => {
   }
 
   /** 同 id 后到覆盖折叠（scanSubagentEntries 的 live 增量合并语义镜像） */
-  function foldBySubagentId(records: SubagentRecord[]): Map<string, SubagentRecord> {
+  function foldBySubagentId(records: Subagent[]): Map<string, Subagent> {
     return new Map(records.map((r) => [r.subagentId, r]))
   }
 
@@ -1391,7 +1391,7 @@ describe("apply-entry-equivalence", () => {
     it('⛔门：冷启动全量 ≡ 逐条前缀增量折叠（live ≡ replay 构造性的回归钉）', () => {
       const coldStart = foldBySubagentId(scanSubagentEntries(FLIP_SEQUENCE))
       // live：从空表开始，逐条「增量重新拉取」（对前缀全量扫描——同一份派生视图代码），折叠进缓存
-      const live = new Map<string, SubagentRecord>()
+      const live = new Map<string, Subagent>()
       for (let k = 1; k <= FLIP_SEQUENCE.length; k++) {
         for (const rec of scanSubagentEntries(FLIP_SEQUENCE.slice(0, k))) {
           live.set(rec.subagentId, rec)
@@ -1441,7 +1441,7 @@ describe("apply-entry-equivalence", () => {
       // 冷启动全量
       const cold = scanSubagentEntries(entries)
       // live 增量折叠终态
-      const live = new Map<string, SubagentRecord>()
+      const live = new Map<string, Subagent>()
       for (let k = 1; k <= entries.length; k++) {
         for (const rec of scanSubagentEntries(entries.slice(0, k))) live.set(rec.subagentId, rec)
       }

@@ -9,7 +9,7 @@
  * - session 路：sessionStore（sidebar 同款 groups/list，跨 cwd 全量）
  * - subagent 路：subagentStore per-session 分区（ADR-0049 Map 分区）+ 固定尾部「新建」项
  */
-import type { SessionSummary, SkillInfo, SubagentRecord } from '@taiji/shared'
+import type { SessionSummary, SkillInfo, Subagent } from '@taiji/shared'
 import { isInternalSkillName, isInternalSlashName } from '@/lib/internal-command-filter'
 import { bareSkillCommandName } from './command-popover-skill-candidates'
 
@@ -89,7 +89,7 @@ export function buildSessionCandidates(
  * landing 态（hasSessionId=false）返回空——@ 范围限当前 session（D3 拍板），无 session 无数据源。
  */
 export function buildSubagentCandidates(
-  records: SubagentRecord[],
+  records: Subagent[],
   query: string,
   hasSessionId: boolean,
   newSubagentLabel: string,

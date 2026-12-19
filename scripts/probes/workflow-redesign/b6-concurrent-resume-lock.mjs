@@ -36,10 +36,10 @@ async function makeInterruptedRun(rig, scriptBody, behaviors) {
   const fake = makeFakePorts({ behaviors })
   const engine = new Workflow2Engine(fake.ports)
   const scriptPath = writeWorkflowScript(rig.projectDir, `b6-${Math.random().toString(36).slice(2, 8)}`, scriptBody)
-  const run = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath, args: {} })
+  const run = await engine.startRun({ mainSessionId: rig.mainSessionId, scriptPath, args: {} })
   const jp = journalPathOf(rig, run.runId)
   await waitForEvent(jp, (e) => e.type === 'step.started', 30000)
-  await engine.interruptRun(rig.rootSessionId, run.runId, 'shutdown', 'b6 probe interrupt')
+  await engine.interruptRun(rig.mainSessionId, run.runId, 'shutdown', 'b6 probe interrupt')
   const view = await waitForView(jp, reduce, (v) => v.lifecycle === 'interrupted', 30000)
   if (view?.lifecycle !== 'interrupted') throw new Error('setup run never interrupted')
   return { runId: run.runId, jp }
@@ -59,7 +59,7 @@ return "done";
       return { ok: false, error: { code: 'aborted', message: 'gate released' }, durationMs: 1 }
     },
   })
-  const spec = { mode: 'resume', rootSessionId: rig.rootSessionId, runId, journalPath: jp, dataDir: rig.dataDir, gate: 'stdin' }
+  const spec = { mode: 'resume', mainSessionId: rig.mainSessionId, runId, journalPath: jp, dataDir: rig.dataDir, gate: 'stdin' }
   const a = spawnChild(driverPath, hookPath, spec)
   const b = spawnChild(driverPath, hookPath, spec)
   // Ready-gate（stdin 事件驱动）：双子进程引擎 import 完成后同时放行——亚毫秒级
@@ -124,7 +124,7 @@ return "done";
   obs('b6_residual_lock_dir', existsSync(lockDir), lockDir)
 
   // 新进程 resume → 属主死亡事实接管成功
-  const taker = spawnChild(driverPath, hookPath, { mode: 'resume', rootSessionId: rig.rootSessionId, runId, journalPath: jp, dataDir: rig.dataDir })
+  const taker = spawnChild(driverPath, hookPath, { mode: 'resume', mainSessionId: rig.mainSessionId, runId, journalPath: jp, dataDir: rig.dataDir })
   const takerResult = await taker.done
   fact('takeover', `${takerResult.code}:${takerResult.out.trim().replace(/\n/g, ' | ')}`)
   obs('B6_takeover_resumed', takerResult.code === 0 && takerResult.out.includes('RESUMED'), takerResult.out)

@@ -11,7 +11,7 @@
 //
 // [U4 / §3.2.3 准入判据单点] 复活资格从「形态枚举 gate」（closedReason ∈ 可重连集）
 // 切换为物理三件套：锚可解析性（isAnchorResolvable）+ 异进程探针
-//（findForeignLiveInstance）+ 归属匹配（rootSessionId / 直接父，编排层）。任何 idle
+//（findForeignLiveInstance）+ 归属匹配（mainSessionId / 直接父，编排层）。任何 idle
 // record 都是候选（万物可续——closedReason/stopReason 只是展示位）；锚不可解析不在此
 // 拒绝——降级处置 = 同 id 带历史重开（markReopened），编排归 Continuation 派发检查
 //（磁盘重建源 = session 文件本身，冷查候选锚天然可解析；锚失效的现实触发范围 = 内存
@@ -22,13 +22,13 @@ import * as fs from "node:fs";
 import { getLogger } from "../../core/logger.ts";
 
 import { findForeignLiveInstance } from "../persistence/alive-store.ts";
-import { createSubagentSession } from "../persistence/execution-record.ts";
-import type { StatusFilter } from "../persistence/record-store.ts";
-import type { TranscriptRef } from "../domain/record-types.ts";
-import type { SubagentSession } from "../domain/record-model.ts";
-import type { SubagentRecordView } from "./types.ts";
-import { ResurrectDeniedError } from "../domain/record-types.ts";
-import { isZcodeTranscriptRef } from "../domain/record-model.ts";
+import { createSubagentState } from "../persistence/subagent-execution.ts";
+import type { StatusFilter } from "../persistence/subagent-store.ts";
+import type { TranscriptRef } from "../domain/subagent-types.ts";
+import type { SubagentState } from "../domain/subagent-model.ts";
+import type { SubagentView } from "./types.ts";
+import { ResurrectDeniedError } from "../domain/subagent-types.ts";
+import { isZcodeTranscriptRef } from "../domain/subagent-model.ts";
 
 const logger = getLogger("subagents");
 
@@ -40,29 +40,29 @@ export const COLD_LOOKUP_SCAN_LIMIT = 1000;
 /** 冷查/复活的依赖注入（Service 侧供给，store 查询 + 归属上下文）。 */
 export interface ColdLookupDeps {
   /** store 的 idToFile 索引直查（light 快照）。 */
-  findLightById: (id: string) => SubagentRecordView | undefined;
+  findLightById: (id: string) => SubagentView | undefined;
   /** store 的磁盘全扫（内存未命中 / 索引未热时兜底）。rootFilter 恒 undefined
    *  （冷查不做 root 过滤——归属校验在候选定位之后，见 coldLookupForAction）。 */
-  collectRecords: (limit: number, statusFilter: StatusFilter, rootFilter: undefined) => SubagentRecordView[];
+  collectRecords: (limit: number, statusFilter: StatusFilter, rootFilter: undefined) => SubagentView[];
   /** 重建 record 注册进内存 store。（[U2a/B4] register 已收编进 markResurrected
    *  ——生产链不调用（resurrect 回边经 markResurrected 幂等再注册）；保留供编排层
    *  显式性与测试断言。） */
-  register: (record: SubagentSession) => void;
+  register: (record: SubagentState) => void;
   /** 重建后的 transition entry 上报（live ≡ reload 等价性——纯投递副作用，留编排层）。 */
-  reportSessionTransition: (record: SubagentSession) => void;
+  reportSessionTransition: (record: SubagentState) => void;
   /** [U2a/B4] 透明重生回边原语（store.markResurrected，D3c 规格）：acquire-first
    *  三件套（写 .alive 写权声明 → 删 .state → 删 .finalized legacy）+ resurrectClosed
    *  内存翻回 + register，单 try 域原子收敛；任一步失败响亮抛错中止主流程。 */
-  markResurrected: (record: SubagentSession, wasClosed: boolean) => void;
+  markResurrected: (record: SubagentState, wasClosed: boolean) => void;
   /** 当前所属根 session id（归属校验用，运行时可变——initSession 建立）。 */
-  getSessionRootId: () => string | null;
-  /** 本进程嵌套基线 recordId（直接父校验用；根进程 undefined）。 */
-  getBaselineRecordId: () => string | undefined;
+  getMainSessionId: () => string | null;
+  /** 本进程嵌套基线 subagentId（直接父校验用；根进程 undefined）。 */
+  getBaselineSubagentId: () => string | undefined;
 }
 
 /**
  * [U6 / §3.2.6] 锚派生的消费方形状（transcriptAnchorOf / isAnchorResolvable 入参）：
- * SubagentSession 与 SubagentRecordView（entry 重建）均结构满足。sessionFile = pi 锚的
+ * SubagentState 与 SubagentView（entry 重建）均结构满足。sessionFile = pi 锚的
  * 迁移期载体（写侧未收编前 pi 锚的现行形态）；engineHandle.sessionRef = zcode 锚的
  * 单源（run 应答 handle.data.sessionRef 回传 {sessionId, dbPath}，经主 session entry 持久化——
  * record.transcriptRef 显式字段优先）。
@@ -174,7 +174,7 @@ export function isAnchorResolvable(record: AnchorProbeShape): boolean {
  *  磁盘重建单规则产出——旧终态遗留位 closedReason 只是读侧兼容展示位，不参与
  *  资格判定）。形态枚举 gate（closedReason ∈ 可重连集）随「万物可续」消亡。
  *  准入检查（探针 / worktree / 归属）在候选定位之后统一执行。 */
-function isColdLookupCandidate(r: SubagentRecordView): boolean {
+function isColdLookupCandidate(r: SubagentView): boolean {
   return r.status === "running" || r.status === "idle";
 }
 
@@ -191,7 +191,7 @@ function isColdLookupCandidate(r: SubagentRecordView): boolean {
  *  自写），本进程持有的 running record 恒在内存（archive 才移出），可达本冷查分支的
  *  候选必然来自磁盘重建——探针命中即拒绝（ResurrectDeniedError，唯一拒绝形态，
  *  错误含 pid 与恢复指引）。 */
-function findColdLookupCandidate(deps: ColdLookupDeps, id: string): SubagentRecordView | undefined {
+function findColdLookupCandidate(deps: ColdLookupDeps, id: string): SubagentView | undefined {
   const direct = deps.findLightById(id);
   const found =
     (direct !== undefined && isColdLookupCandidate(direct) ? direct : undefined) ??
@@ -218,7 +218,7 @@ function findColdLookupCandidate(deps: ColdLookupDeps, id: string): SubagentReco
  *  （已在候选定位统一探针拒绝，此处防御性复检 running 重建形态——findColdLookupCandidate
  *  探针后磁盘态不可变窗口内 marker 被异进程重写的极端竞态）。拒绝时内存不得残留
  *  该记录（findRecord 契约）。 */
-function assertAdmissionAllowed(found: SubagentRecordView, id: string): void {
+function assertAdmissionAllowed(found: SubagentView, id: string): void {
   if (found.worktree === true) {
     // [R5] 历史保全占位按锚形态分流：pi 锚 = session 文件路径，直接指出处；
     // zcode record 无 sessionFile（历史由隔离会话库经 engineHandle.sessionRef 承载、
@@ -248,10 +248,10 @@ function assertAdmissionAllowed(found: SubagentRecordView, id: string): void {
 /** 磁盘候选重建为可变 record 并 register + 上报（coldLookupForAction 步骤 4）。 */
 function resurrectColdRecord(
   deps: ColdLookupDeps,
-  found: SubagentRecordView,
+  found: SubagentView,
   id: string,
-): SubagentSession {
-  const record = createSubagentSession(id, {
+): SubagentState {
+  const record = createSubagentState(id, {
     agent: found.agent,
     model: found.model,
     thinkingLevel: found.thinkingLevel,
@@ -259,8 +259,8 @@ function resurrectColdRecord(
     taskPrompt: found.task,
     slug: found.slug,
     startedAt: found.startedAt,
-    rootSessionId: found.rootSessionId,
-    parentRecordId: found.parentRecordId,
+    mainSessionId: found.mainSessionId,
+    parentSubagentId: found.parentSubagentId,
     depth: found.depth,
     // [modeless 波1] chatMode 水合丢弃：磁盘残留值不进内存 record（万物可续，
     // message 资格只看引擎 conversation 能力轴，与 record 无关）。
@@ -269,11 +269,11 @@ function resurrectColdRecord(
     // 出 record，分支针对的「冷水合缺失绕过 messageHandler 硬拒」面结构性消亡。
     // [A3/S3 修复] 引擎域透传：跨重启重建不透传 engine 时 record.engine=undefined，
     // resolveRoundEnginePort 按 record.engine ?? DEFAULT_ENGINE_ID 把 zcode record
-    // 错投 pi 引擎（engine_not_found）。engine 属 identity 域经 createSubagentSession 重建；
-    // engineHandle 是可变回填域（run resolve 后回填的形态，不在 createSubagentSession 签名），
+    // 错投 pi 引擎（engine_not_found）。engine 属 identity 域经 createSubagentState 重建；
+    // engineHandle 是可变回填域（run resolve 后回填的形态，不在 createSubagentState 签名），
     // 与 sessionFile 同列水合。
     engine: found.engine,
-    // [A3/S3 修复] 来源身份透传（同 engine 惯例走 createSubagentSession 而非水合）：workflow 批
+    // [A3/S3 修复] 来源身份透传（同 engine 惯例走 createSubagentState 而非水合）：workflow 批
     // 成员收尾归档出内存后，message 冷复活漏传 origin 会让检查读 undefined 放行，
     // 成员真的收到消息并回话（违反 one-shot 批成员契约，S3 反向断言）。tool 来源
     // record 两字段本就 undefined，透传无害。
@@ -290,8 +290,8 @@ function resurrectColdRecord(
   record.sessionFile = found.sessionFile;
   record.engineHandle = found.engineHandle;
   record.roundIndex = found.round;
-  // [U6 / §3.2.6] transcript 锚水合：SubagentRecordView（entry engineHandle.sessionRef）
-  // → SubagentSession.transcriptRef（zcode 锚经 transcriptAnchorOf 派生单点——与
+  // [U6 / §3.2.6] transcript 锚水合：SubagentView（entry engineHandle.sessionRef）
+  // → SubagentState.transcriptRef（zcode 锚经 transcriptAnchorOf 派生单点——与
   // isAnchorResolvable / Continuation resumeAnchor 同源，防三处判据漂移）。pi 锚
   // 同批水合（显式字段与 sessionFile 载体并存，消费方经 transcriptAnchorOf 单点
   // 读——先到先得无冲突）。
@@ -308,7 +308,7 @@ function resurrectColdRecord(
   // [subagent-model-switch §6.2/P7] 用户覆盖记录水合：磁盘候选（fold 派生视图 / 内存源
   // 派生视图）携带的 modelOverride 随冷复活进内存 record——主 agent 重启后解析第 0 层
   // 的恢复源（新 record 产物恒无覆盖，直接赋值即缺省回填语义）。
-  type MutableOverrideRecord = { -readonly [K in keyof SubagentSession]: SubagentSession[K] };
+  type MutableOverrideRecord = { -readonly [K in keyof SubagentState]: SubagentState[K] };
   if (found.modelOverride !== undefined) {
     (record as MutableOverrideRecord).modelOverride = found.modelOverride;
   }
@@ -339,17 +339,17 @@ function resurrectColdRecord(
  *  [U4] allowReconnect 参数退役保留：两态下 idle 全候选（万物可续），message 专属的
  *  「可重连集把门」语义消亡——close/cancel 等其余 action 的冷查可见部分随之统一为
  *  「占用位可见即可操作」（对已收尾 record 操作 = 幂等收尾写入 journal 记录，符合新语义）。
- *  参数保留是因调用方 record-access.ts 的签名面（领地外）不做破坏性变更。
+ *  参数保留是因调用方 subagent-access.ts 的签名面（领地外）不做破坏性变更。
  *
  *  @returns 重建的 record；磁盘也无则 undefined
  *  @throws ResurrectDeniedError 候选被 worktree 绑定丢失 / 异进程活实例检查拦截
- *  @throws Error parentRecordId 跨层不匹配（direct parent 错误，与外层校验同文案） */
+ *  @throws Error parentSubagentId 跨层不匹配（direct parent 错误，与外层校验同文案） */
 export function coldLookupForAction(
   deps: ColdLookupDeps,
   id: string,
   // 参数退役保留（_ 前缀 = TS/eslint 未用惯例豁免）：两态下 idle 全候选，见 docstring。
   _allowReconnect: boolean,
-): SubagentSession | undefined {
+): SubagentState | undefined {
   const found = findColdLookupCandidate(deps, id);
   if (!found) return undefined;
   // [v8.5 D] 准入检查先于任何状态突变与注册（细节见 assertAdmissionAllowed）
@@ -357,18 +357,18 @@ export function coldLookupForAction(
   // [review MF-9] 归属校验先于任何持久化副作用：coldLookup 是 getRecordForAction 的
   // 内存未命中分支，若先 resurrect/register/report 再由调用方抛归属错误，会在磁盘/
   // 内存留下幽灵 running record + running transition entry（跨进程双 resurrect 窗口）。
-  // rootSessionId 不匹配 → 返回 undefined，由 getRecordForAction 抛统一「not found or
-  // not owned」（不区分失败形态，防跨 session 探测）；parentRecordId 跨层不匹配 →
+  // mainSessionId 不匹配 → 返回 undefined，由 getRecordForAction 抛统一「not found or
+  // not owned」（不区分失败形态，防跨 session 探测）；parentSubagentId 跨层不匹配 →
   // 原样抛 direct parent 错误（与外层校验同文案，保留跨层导航指引）。
-  if (found.rootSessionId !== deps.getSessionRootId()) {
+  if (found.mainSessionId !== deps.getMainSessionId()) {
     return undefined;
   }
-  const baselineRecordId = deps.getBaselineRecordId();
-  if (found.parentRecordId !== baselineRecordId) {
+  const baselineSubagentId = deps.getBaselineSubagentId();
+  if (found.parentSubagentId !== baselineSubagentId) {
     throw new Error(
       `subagent ${id} is owned by its direct parent; message it through that parent ` +
-        `(see /subagents list, parent=${found.parentRecordId ?? "(root layer)"}). [v4 A-5] cross-layer ` +
-        `ownership guard: this process's baseline=${baselineRecordId ?? "(root)"} is not the direct parent of ${id}; ` +
+        `(see /subagents list, parent=${found.parentSubagentId ?? "(root layer)"}). [v4 A-5] cross-layer ` +
+        `ownership guard: this process's baseline=${baselineSubagentId ?? "(root)"} is not the direct parent of ${id}; ` +
         `operating here would race the owning child process's handle and double-write the session file.`,
     );
   }

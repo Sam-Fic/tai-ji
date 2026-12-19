@@ -160,7 +160,7 @@ import {
   extractSubagentId,
   extractMainSessionId,
 } from '@/stores/subagent'
-import type { SubagentRecord } from '@taiji/shared'
+import type { Subagent } from '@taiji/shared'
 import MessageStream from './MessageStream.vue'
 import Composer from './Composer.vue'
 import ItabStrip from './shared/ItabStrip.vue'
@@ -196,7 +196,7 @@ const { tabLabel, tabFullLabel, tabAgentRef } = useSubagentHeaderMeta({
 })
 
 /** 当前选中的 chat 域 record（对话流与标题栏元信息语义） */
-const chatMeta = computed<SubagentRecord | null>(() => {
+const chatMeta = computed<Subagent | null>(() => {
   const vid = activeTab.value
   if (!vid || !isSubagentVirtualId(vid)) return null
   const record = subagentStore

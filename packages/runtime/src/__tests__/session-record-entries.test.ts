@@ -9,7 +9,7 @@
  *
  * mock 层级 = RPC（client.getEntries 可编程返回 entry 数组，entry 形态对齐 pi
  * appendCustomEntry 契约：{type:'custom', customType, data:{v:2, kind, ...}}——v2 条目对：
- * 每条记录 = registered（身份）+ 可选 settled（终局），见 core record-entry.ts）——
+ * 每条记录 = registered（身份）+ 可选 settled（终局），见 core subagent-entry.ts）——
  * 生产代码（invalidateRecordEntries → refreshRecordEntries → 派生视图 applyEntryBatch →
  * syncCacheFromProjection → 水位 diff → bus.publish）全部真实执行，不 mock。
  *
@@ -38,7 +38,7 @@ function createMockWs(): BusClient & { sent: string[] } {
 type GetEntriesResult = { data?: { entries?: unknown[]; leafId?: string | null } }
 
 /**
- * v2 subagent-record 注册条目（身份半边；rootSessionId 是派生视图的 session 归属键，
+ * v2 subagent-record 注册条目（身份半边；mainSessionId 是派生视图的 session 归属键，
  * 必须等于被测 sessionId——派生视图按此过滤跨会话注册条目）。
  */
 function subagentRegisteredEntry(sid: string, id: string, entryId: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
@@ -56,7 +56,7 @@ function subagentRegisteredEntry(sid: string, id: string, entryId: string, extra
       task: 'Do work',
       slug: 'work',
       origin: 'tool',
-      rootSessionId: sid,
+      mainSessionId: sid,
       depth: 0,
       startedAt: 1000,
       ...extra,
@@ -379,7 +379,7 @@ describe('W18：record entry 派生缓存——增量拉取编排（mock RPC 层
     const push = (events: Array<{ type: string; ts: number; seq: number; [key: string]: unknown }>): void => {
       expect(routeJournalReport(sid, { domain: 'run', fileKey: 'wf-1', events, sessionId: sid, emittedAt: 1000 })).toBe(true)
     }
-    push([wf2Event({ type: 'run.created', seq: 1, runId: 'wf-1', rootSessionId: sid, workflowName: 'test-flow', displayScriptPath: '/tmp/test-flow.js', scriptSource: 'const x = 1', args: {} })])
+    push([wf2Event({ type: 'run.created', seq: 1, runId: 'wf-1', mainSessionId: sid, workflowName: 'test-flow', displayScriptPath: '/tmp/test-flow.js', scriptSource: 'const x = 1', args: {} })])
     let wfMsgs = received(ws, 'session.workflowUpdate')
     expect(wfMsgs).toHaveLength(1)
     expect(wfMsgs[0]!.payload).toEqual({ sessionId: sid, update: { runId: 'wf-1', status: 'running', reason: undefined } })

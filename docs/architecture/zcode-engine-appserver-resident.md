@@ -114,7 +114,7 @@ spawn 单轮是 D-010（`.taiji-harness/subagent-engine-abstraction/decisions.md
 
 **接口层缺口（A 级，两处）**：
 
-- **缺口一：常驻进程无停机路径**。EnginePort 无 `dispose/shutdown` 方法。宿主唯一收割器 `markAllSpawnedChildrenDead`（session-runner.ts:351-377）遍历 `spawnedChildren: Map<recordId, ChildProcess>`，**每 record 恰一个 child 的 set 覆盖语义**：共享常驻进程若按任务注册会被重复 SIGTERM，若不注册则 shutdown 后泄漏孤儿 app-server 进程。单任务 abort 若沿用 `proc.abort` → killChain 会**杀死共享进程殃及全部在途任务**。
+- **缺口一：常驻进程无停机路径**。EnginePort 无 `dispose/shutdown` 方法。宿主唯一收割器 `markAllSpawnedChildrenDead`（session-runner.ts:351-377）遍历 `spawnedChildren: Map<subagentId, ChildProcess>`，**每 record 恰一个 child 的 set 覆盖语义**：共享常驻进程若按任务注册会被重复 SIGTERM，若不注册则 shutdown 后泄漏孤儿 app-server 进程。单任务 abort 若沿用 `proc.abort` → killChain 会**杀死共享进程殃及全部在途任务**。
 - **缺口二：运行中句柄不可达（r2 审查发现）**。`record.engineHandle` 现状在 `await engine.run` resolve 后才回填（subagent-service.ts:1746），而 RunContext 现有回调面（onEvent / onPoolResolved / onChildSpawned，port.ts:43-92）没有任何通道能在 run resolve 前把引擎内部的 sessionRef 传给编排层——运行中 GUI 经 entry 重建 record 时 engineHandle 为 undefined，读取链恒落 ③级 outcome-only（subagent-engine-history.ts:122-129）。
 
 **B 级（引擎目录内部）**：launcher.ts（唯一持有 spawn 权）、parser.ts（stdout 单 JSON 解析）、zcode-engine.ts（run 编排/abort/重试）、constants.ts、golden-sample.ts、registration.ts 需实质改动；preparer.ts（凭据/池）与 reader.ts（node:sqlite 三表 JOIN 读 SessionView，零进程依赖）基本不动。
@@ -207,7 +207,7 @@ task ─┘                    │ ① session/create {workspace, mode, model, .
 
 **D6 停机路径 = EnginePort 新增可选 `dispose?(): Promise<void>`，`markAllSpawnedChildrenDead` 编排扩容**（唯一 A 级改动）
 - 选择：①`EnginePort.dispose?()`——引擎释放常驻资源（close 全部会话 → SIGTERM → grace → SIGKILL，幂等）；②registry 重注册同名引擎时先 dispose 旧实例（防泄漏）；③宿主唯一收割入口 `markAllSpawnedChildrenDead` 改为「先遍历 registry dispose 引擎，再杀 per-record children」——**宿主调用点零改动**即覆盖常驻进程回收（zsw shutdown 与 pi 壳 dispose 都走这个入口）。
-- 常驻进程**不进** `spawnedChildren: Map<recordId, ChildProcess>`（避免 per-record 重复注册/重复 SIGTERM/单任务 abort 误杀全局）；其生命周期完全归引擎 dispose。`onChildSpawned` 对常驻连接不调用（port.ts:88-90 已明文允许「引擎内部不 spawn 进程时不调用」——常驻进程归引擎所有，同理不逐任务注册；契约文案随实施补充一句）。
+- 常驻进程**不进** `spawnedChildren: Map<subagentId, ChildProcess>`（避免 per-record 重复注册/重复 SIGTERM/单任务 abort 误杀全局）；其生命周期完全归引擎 dispose。`onChildSpawned` 对常驻连接不调用（port.ts:88-90 已明文允许「引擎内部不 spawn 进程时不调用」——常驻进程归引擎所有，同理不逐任务注册；契约文案随实施补充一句）。
 - 不采用：EnginePort 加必选 dispose（breaking，pi 引擎等所有实现被迫补方法——用可选方法保持向后兼容）；常驻进程注册进 per-record Map（盘点已证语义冲突）。
 - 证据：盘点 §2.3 硬缺口；zsw 壳现役 shutdown 链（runner-core.js → markAllSpawnedChildrenDead）零改动验证（A7 场景）。
 - **子决策①（签名与等待策略）**：dispose 双面——同步范围：`markAllSpawnedChildrenDead` 在返回前**先 fire 全部 `session/close` 帧、后同步发出 SIGTERM**（`child.kill()` 为同步系统调用，顺序规定避免 SIGTERM 先发致 close 帧必丢；close 帧不等待应答），保证「调用返回时终止信号已发出」；异步侧：`dispose?(): Promise<void>` 走完整序列（close → SIGTERM → grace → SIGKILL）。**异步侧的现役消费方为空**——pi 壳 `SubagentService.dispose(): void` 同步（subagent-service.ts:525），zsw `CoreRunner.shutdown()` 虽 async 但不 await markAllSpawnedChildrenDead（runner-core.js:383-388），且两者均受 G4 禁改；grace→SIGKILL 兜底仅在宿主进程存活时生效（zsw daemon shutdown 后若进程继续存活数秒则 grace 链生效，否则仅同步 SIGTERM 面）——此边界如实声明，异步侧供未来宿主/测试消费（A7 判据按此口径）。

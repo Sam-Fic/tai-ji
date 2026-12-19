@@ -162,7 +162,7 @@ function findSubagentSessionFiles(dataDir: string): string[] {
  * （精确绝对路径，[D1] result 全文写入承载）；缺失时 fallback 全量扫描：排除主
  * session 文件 + cwd 为 sample-project + mtime 最新。
  *
- * 注意：不能用 recordId（sa-<uuid> 是 subagent-workflow 扩展的 record id，
+ * 注意：不能用 subagentId（sa-<uuid> 是 subagent-workflow 扩展的 record id，
  * 非 pi session id——pi 的 session id 是 uuidv7，JSONL 首行 session.id），两者不同源。
  */
 function locateSubagentSessionFile(
@@ -240,7 +240,7 @@ function findWorkflowRecordV2Entries(mainSessionFile: string): {
  * JSON.parse）。不可读/缺失返回 null——record 流是 [D1] 后唯一事实源，缺失即
  * workflow 数据链断裂（fail，不静默）。
  */
-function readRecordEvents(recordPath: string): any[] | null {
+function readSubagentEvents(recordPath: string): any[] | null {
   try {
     return fs.readFileSync(recordPath, 'utf-8')
       .trim().split('\n')
@@ -414,7 +414,7 @@ test('TC1: record 流 agent-started 帧 input 含 thinkingLevel/model（脚本�
     // 断言 ②：record 事件流（唯一事实源）的 agent-started 帧 input 含脚本请求值。
     // input = resolveAgentOpts 规范化后 opts 的 canonical JSON（dispatchAgentStarted
     // 全文写入）——脚本 agent({model, thinkingLevel}) 的请求值在此可观测。
-    const recordEvents = readRecordEvents(rec!.registered!.recordPath)
+    const recordEvents = readSubagentEvents(rec!.registered!.recordPath)
     if (!recordEvents) {
       writeDiag('tc1', ctx.dataDir, ctx.events, { recordPath: rec!.registered!.recordPath })
     }
@@ -425,7 +425,7 @@ test('TC1: record 流 agent-started 帧 input 含 thinkingLevel/model（脚本�
     if (!startedInput) {
       writeDiag('tc1', ctx.dataDir, ctx.events, {
         recordPath: rec!.registered!.recordPath,
-        recordEventTypes: recordEvents!.map((e) => e.type),
+        subagentEventTypes: recordEvents!.map((e) => e.type),
       })
     }
     expect(startedInput, 'record 流应含 agent-started 帧且 input 可解析').toBeTruthy()
@@ -462,7 +462,7 @@ test('TC2: 子进程 JSONL 含 thinking_level_change high + model_change（pi �
 
     const rec = findWorkflowRecordV2Entries(mainFile!)
     expect(rec?.registered, '主 session JSONL 应含 workflow-record v2 registered 条目（recordPath 锚点）').toBeTruthy()
-    const recordEvents = readRecordEvents(rec!.registered!.recordPath)
+    const recordEvents = readSubagentEvents(rec!.registered!.recordPath)
     expect(recordEvents, `record 事件流应可读（${rec!.registered!.recordPath}）`).toBeTruthy()
     const settledSessionFile = settledSessionFileOf(recordEvents!)
 
@@ -569,7 +569,7 @@ test('TC3: workflowUpdate done + 子进程 JSONL 有 assistant 消息（完整�
     const rec = findWorkflowRecordV2Entries(mainFile!)
     expect(rec?.registered, '主 session JSONL 应含 workflow-record v2 registered 条目').toBeTruthy()
     const runId = rec!.registered!.runId
-    const recordEvents = readRecordEvents(rec!.registered!.recordPath)
+    const recordEvents = readSubagentEvents(rec!.registered!.recordPath)
     expect(recordEvents, `record 事件流应可读（${rec!.registered!.recordPath}）`).toBeTruthy()
     const settledSessionFile = settledSessionFileOf(recordEvents!)
 

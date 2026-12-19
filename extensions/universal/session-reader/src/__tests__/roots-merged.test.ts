@@ -516,7 +516,7 @@ describe("find", () => {
     recordsDir: string,
     opts: {
       id: string
-      rootSessionId: string
+      mainSessionId: string
       sessionFile: string
       agentName?: string
       task?: string
@@ -527,7 +527,7 @@ describe("find", () => {
   ): Promise<void> {
     const m: Record<string, unknown> = {
       id: opts.id,
-      rootSessionId: opts.rootSessionId,
+      mainSessionId: opts.mainSessionId,
       sessionFile: opts.sessionFile,
     }
     if (opts.agentName !== undefined) m.agentName = opts.agentName
@@ -542,7 +542,7 @@ describe("find", () => {
   /**
  * 建 subagent session 文件（header + 可选首消息 + 可选尾行 identity）。返回绝对路径。
  *
- * 文件名用 `<ts>_<sessionId>.jsonl` 格式（满足 extractSessionIdFromFilename）。传 rootSessionId
+ * 文件名用 `<ts>_<sessionId>.jsonl` 格式（满足 extractSessionIdFromFilename）。传 mainSessionId
  * 时追加尾行 subagent-identity custom entry（P-fallback fixture 用）；不传则只有 header（manifest 主 fixture 用）。
  */
   async function makeSubagentSession(
@@ -551,7 +551,7 @@ describe("find", () => {
       name: string
       id: string
       cwd?: string
-      rootSessionId?: string
+      mainSessionId?: string
       slug?: string
       task?: string
       agent?: string
@@ -574,7 +574,7 @@ describe("find", () => {
         }),
       )
     }
-    if (opts.rootSessionId !== undefined) {
+    if (opts.mainSessionId !== undefined) {
       const data: Record<string, unknown> = {
         id: 'sa-' + opts.id,
         agent: opts.agent ?? 'worker',
@@ -582,7 +582,7 @@ describe("find", () => {
         task: opts.task ?? '',
         slug: opts.slug ?? '',
         startedAt: Date.now(),
-        rootSessionId: opts.rootSessionId,
+        mainSessionId: opts.mainSessionId,
         depth: 1,
       }
       lines.push(
@@ -601,7 +601,7 @@ describe("find", () => {
     let slugDir: string
     /**
    * subagent fixture 目录（[session-store-layout-inversion] 新布局存储树
-   * `<root>/<rootSessionId>/subagents/sessions/`，resolveSessionRoots [subagent] 根
+   * `<root>/<mainSessionId>/subagents/sessions/`，resolveSessionRoots [subagent] 根
    * 定向扫描路径；分区键取 FIX_SID，生产同源推导函数落盘）。
    */
     let saDir: string
@@ -844,8 +844,8 @@ describe("find", () => {
       expect(matches.map((m) => m.sessionId)).toEqual(['main-shared'])
     })
 
-    it('存储树分区目录名（= rootSessionId）不把根会话 id 的完整 id 查询吸成伪 multi', async () => {
-      // 新布局路径 `<root>/<rootSessionId>/subagents/sessions/<subId>.jsonl` 含根会话 id——
+    it('存储树分区目录名（= mainSessionId）不把根会话 id 的完整 id 查询吸成伪 multi', async () => {
+      // 新布局路径 `<root>/<mainSessionId>/subagents/sessions/<subId>.jsonl` 含根会话 id——
       // 完整 id 查询若走路径子串匹配会同时命中 subagent 候选（伪 multi 消歧）。
       // 精确等值短路：完整 id 直查恒精确命中（find.ts [session-store-layout-inversion]）。
       const rootId = '0aaaaaaa-bbbb-7ccc-dddd-0000000000q1'
@@ -901,7 +901,7 @@ describe("find", () => {
         })
         await makeRecordManifest(recordsDir, {
           id: `sa-${subId}`,
-          rootSessionId: 'root-1',
+          mainSessionId: 'root-1',
           sessionFile: subPath,
           task: '调研 codex CLI 的功能',
         })
@@ -928,7 +928,7 @@ describe("find", () => {
         })
         await makeRecordManifest(recordsDir, {
           id: `sa-${subId}`,
-          rootSessionId: 'root-2',
+          mainSessionId: 'root-2',
           sessionFile: subPath,
           slug: 'codex-ask-user-research',
           task: '其他不含 ask-user 的任务文本',
@@ -949,7 +949,7 @@ describe("find", () => {
         })
         await makeRecordManifest(recordsDir, {
           id: `sa-${subId}`,
-          rootSessionId: 'root-3',
+          mainSessionId: 'root-3',
           sessionFile: subPath,
           agentName: 'explorer',
           task: '不含 explorer 的任务',
@@ -979,7 +979,7 @@ describe("find", () => {
         })
         await makeRecordManifest(recordsDir, {
           id: `sa-${subId}`,
-          rootSessionId: 'root-4',
+          mainSessionId: 'root-4',
           sessionFile: subPath,
           task: '用 codex 完成任务',
         })
@@ -999,7 +999,7 @@ describe("find", () => {
           name: `1234567890_${subId}.jsonl`,
           id: subId,
           cwd: '/demo',
-          rootSessionId: 'root-5',
+          mainSessionId: 'root-5',
           task: '修复 resolve-bug 这个问题',
           slug: 'fix',
           agent: 'worker',
@@ -1028,7 +1028,7 @@ describe("find", () => {
         })
         await makeRecordManifest(recordsDir, {
           id: `sa-${idB}`,
-          rootSessionId: 'root-6',
+          mainSessionId: 'root-6',
           sessionFile: subPathB,
           task: '任务包含 abc123 关键词',
         })
@@ -1283,9 +1283,9 @@ describe("result", () => {
  */
 
   // ---- fixture 工具（合成 subagent session，同 tool-handler.test.ts makeFixtureSubagent 结构；
-  // [session-store-layout-inversion] 新布局存储树，分区键 = manifest.rootSessionId 常量）----
+  // [session-store-layout-inversion] 新布局存储树，分区键 = manifest.mainSessionId 常量）----
 
-  /** 存储树分区 sid fixture（合法 pi sid 形态；与 makeSubagent 内 manifest.rootSessionId 同值）。 */
+  /** 存储树分区 sid fixture（合法 pi sid 形态；与 makeSubagent 内 manifest.mainSessionId 同值）。 */
   const FIX_ROOT_SID = '0aaaaaaa-bbbb-7ccc-dddd-0000000000r1'
 
   interface SubagentFixture { // oe-exempt:20261027:test:测试夹具接口（合并产物内多节共用的 mock 形状契约）
@@ -1327,7 +1327,7 @@ describe("result", () => {
       join(recordsDir, `${f.saId}.json`),
       JSON.stringify({
         id: f.saId,
-        rootSessionId: FIX_ROOT_SID,
+        mainSessionId: FIX_ROOT_SID,
         agentName: 'explorer',
         sessionFile,
       }),
@@ -1621,7 +1621,7 @@ describe("tool-handler", () => {
     let dir: string // agentDir = <dataDir>/agent（生产拓扑复刻）
     const SLUG = '--demo-cwd--'
     // 家族 fixture 组：根 FAM → fork 子代 FORK（跨 cwd，parentSession 指 FAM 文件）
-    // → 隔代 subagent SUB2（rootSessionId=FORK）。前缀互异，断言按 id 精确区分层级。
+    // → 隔代 subagent SUB2（mainSessionId=FORK）。前缀互异，断言按 id 精确区分层级。
     const FAM = '019fe620-8ae1-78a7-b76a-43a1ba4cc3c7'
     const FORK = '019fe632-aaaa-7bbb-8ccc-00000000fe32'
     const SUB2 = '019fe635-aaaa-7bbb-8ccc-00000000fe35'
@@ -1679,7 +1679,7 @@ describe("tool-handler", () => {
         join(forkDir, `${FORK}.jsonl`),
         JSON.stringify({ type: 'session', id: FORK, cwd: '/fork', parentSession: famPath }) + '\n',
       )
-      await makeFixtureSubagent(dir, 'sa-fe635', { realSessionId: SUB2, rootSessionId: FORK })
+      await makeFixtureSubagent(dir, 'sa-fe635', { realSessionId: SUB2, mainSessionId: FORK })
     }
 
     beforeEach(async () => {
@@ -1725,7 +1725,7 @@ describe("tool-handler", () => {
         subagents: Array<{ sessionId: string }>
       }
       expect(d.forks.some((f) => f.sessionId === FORK)).toBe(true)
-      // 隔代：SUB2.rootSessionId=FORK（fork 子代），从家族根 FAM 出发仍能关联
+      // 隔代：SUB2.mainSessionId=FORK（fork 子代），从家族根 FAM 出发仍能关联
       expect(d.subagents.some((s) => s.sessionId === SUB2)).toBe(true)
     })
 
@@ -2580,16 +2580,16 @@ describe("tool-handler", () => {
     saId: string,
     opts: {
       realSessionId: string
-      rootSessionId?: string
+      mainSessionId?: string
       agentName?: string
       sessionFileExists?: boolean
       firstUserText?: string
       slug?: string
     },
   ): Promise<string> {
-    // [session-store-layout-inversion] 新布局存储树：分区键 = rootSessionId（无 encodeCwd
+    // [session-store-layout-inversion] 新布局存储树：分区键 = mainSessionId（无 encodeCwd
     // 目录层，opts.slug 已无布局语义，保留入参兼容旧调用点但不参与路径推导）
-    const rootSid = opts.rootSessionId ?? 'root-session-1'
+    const rootSid = opts.mainSessionId ?? 'root-session-1'
     const sessionFile = join(resolveStoreSubagentSessionsDir(dir, rootSid), `${opts.realSessionId}.jsonl`)
     if (opts.sessionFileExists !== false) {
       await mkdir(resolveStoreSubagentSessionsDir(dir, rootSid), { recursive: true })
@@ -2613,7 +2613,7 @@ describe("tool-handler", () => {
       join(recordsDir, `${saId}.json`),
       JSON.stringify({
         id: saId,
-        rootSessionId: rootSid,
+        mainSessionId: rootSid,
         agentName: opts.agentName ?? 'explorer',
         sessionFile,
       }),
@@ -2759,7 +2759,7 @@ describe("tool-handler", () => {
     it('TC8: sa-id 命中但 sessionFile 不存在（GC/未写入）→ ES1（含 manifest 元数据 + 👉）', async () => {
       await makeFixtureSubagent(dir, 'sa-gc', {
         realSessionId: '019e6c96-dddd-eeee-ffff-0000000008a2',
-        rootSessionId: 'root-1',
+        mainSessionId: 'root-1',
         agentName: 'explorer',
         sessionFileExists: false,
       })
@@ -2809,8 +2809,8 @@ describe("tool-handler", () => {
     })
 
     it('sa-id 多 manifest 命中（数据异常）→ ES2 ambiguous（C4）', async () => {
-      // 同 sa-id 的两个 manifest（不同 rootSessionId 分区，模拟数据异常——新布局分区键 =
-      // rootSessionId，同分区同名 manifest 会互覆，双 manifest 只能跨分区构造）
+      // 同 sa-id 的两个 manifest（不同 mainSessionId 分区，模拟数据异常——新布局分区键 =
+      // mainSessionId，同分区同名 manifest 会互覆，双 manifest 只能跨分区构造）
       for (const [rootSid, realId] of [
         ['0aaaaaaa-bbbb-7ccc-dddd-0000000004r1', '019e6c96-dddd-eeee-ffff-0000000004a4'],
         ['0aaaaaaa-bbbb-7ccc-dddd-0000000004r2', '019e6c96-dddd-eeee-ffff-0000000004a5'],
@@ -2828,7 +2828,7 @@ describe("tool-handler", () => {
           join(recordsDir, 'sa-dup.json'),
           JSON.stringify({
             id: 'sa-dup',
-            rootSessionId: rootSid,
+            mainSessionId: rootSid,
             agentName: 'a',
             sessionFile,
           }),
@@ -2851,7 +2851,7 @@ describe("tool-handler", () => {
         join(recordsDir, 'sa-bad.json'),
         JSON.stringify({
           id: 'sa-bad',
-          rootSessionId: 'r',
+          mainSessionId: 'r',
           agentName: 'a',
           sessionFile,
         }),
@@ -2902,7 +2902,7 @@ describe("tool-handler", () => {
       )
     }
 
-    /** v2 终态条 data（载荷形态对齐 subagent-core SubagentRecordSettledEntryData）。 */
+    /** v2 终态条 data（载荷形态对齐 subagent-core SubagentSettledEntryData）。 */
     function v2SettledData(opts: { engine?: string; sessionRef?: Record<string, string> } = {}): Record<string, unknown> {
       const data: Record<string, unknown> = {
         v: 2,
@@ -2934,7 +2934,7 @@ describe("tool-handler", () => {
         task: 't',
         slug: 's',
         origin: 'tool',
-        rootSessionId: 'live-main-1',
+        mainSessionId: 'live-main-1',
         depth: 0,
         startedAt: 1,
       }
@@ -3166,9 +3166,9 @@ describe("tool-handler", () => {
   }
 
   /** [B11④] workflow2 journal 首帧 run.created（v:1 信封）。 */
-  function wf2Created(runId: string, workflowName: string, rootSessionId: string = WF_ROOT): Record<string, unknown> {
+  function wf2Created(runId: string, workflowName: string, mainSessionId: string = WF_ROOT): Record<string, unknown> {
     return {
-      v: 1, type: 'run.created', seq: 1, ts: 1758000000000, runId, rootSessionId, workflowName,
+      v: 1, type: 'run.created', seq: 1, ts: 1758000000000, runId, mainSessionId, workflowName,
       displayScriptPath: `/${workflowName}.js`, scriptSource: 'await agent({ description: "step" })', args: {},
     }
   }
@@ -3528,10 +3528,10 @@ describe("tool-handler", () => {
       dataDir = await mkdtemp(join(tmpdir(), 'tool-handler-recursive-'))
       dir = join(dataDir, 'agent')
       await makeFixtureSession(dir, MAIN, 'main session 内容')
-      // 顶层 subagent（rootSessionId=MAIN，无 parentRecordId → flat 回退）
+      // 顶层 subagent（mainSessionId=MAIN，无 parentSubagentId → flat 回退）
       await makeFixtureSubagent(dir, `sa-${SUB.slice(0, 8)}`, {
         realSessionId: SUB,
-        rootSessionId: MAIN,
+        mainSessionId: MAIN,
         agentName: 'explorer',
         firstUserText: 'subagent task',
       })
@@ -3545,7 +3545,7 @@ describe("tool-handler", () => {
       // details 是 Family 对象（root/subagents/workflows），非 { tree }
       const d = r.details as {
         root: { sessionId: string }
-        subagents: Array<{ sessionId: string; rootSessionId: string }>
+        subagents: Array<{ sessionId: string; mainSessionId: string }>
         workflows: unknown[]
       }
       expect(d.root.sessionId).toBe(MAIN)
@@ -3573,10 +3573,10 @@ describe("tool-handler", () => {
       expect(d.tree).toBeDefined()
       expect(d.tree.root.type).toBe('main')
       expect(d.tree.root.sessionId).toBe(MAIN)
-      // subagent 挂 root（flat 回退，无 parentRecordId）
+      // subagent 挂 root（flat 回退，无 parentSubagentId）
       expect(d.tree.root.children).toHaveLength(1)
       expect(d.tree.totalNodes).toBe(2) // main + subagent
-      expect(d.tree.sourceMode).toBe('flat-fallback') // 旧机制无 parentRecordId
+      expect(d.tree.sourceMode).toBe('flat-fallback') // 旧机制无 parentSubagentId
       expect(d.tree.truncated).toBe(false)
       // content 是 formatExecutionTreeText（含 execution tree 头部）
       expect(r.content[0].text).toContain('execution tree')
@@ -3625,7 +3625,7 @@ describe("tool-handler", () => {
             customType: 'subagent-identity',
             data: {
               id: `sa-${realId.slice(0, 8)}`,
-              rootSessionId: MAIN,
+              mainSessionId: MAIN,
               slug: 'identity-slug',
               agent: opts.identityAgent ?? 'explorer',
               task: opts.identityTask ?? 't',
@@ -3641,7 +3641,7 @@ describe("tool-handler", () => {
           join(recordsDir, `sa-${realId}.json`),
           JSON.stringify({
             id: `sa-${realId}`,
-            rootSessionId: MAIN,
+            mainSessionId: MAIN,
             sessionFile: subPath,
             ...opts.manifest,
           }),
@@ -3658,7 +3658,7 @@ describe("tool-handler", () => {
       await mkdir(recordsDir, { recursive: true })
       await writeFile(
         join(recordsDir, `${saId}.json`),
-        JSON.stringify({ id: saId, rootSessionId: MAIN, sessionFile: '/nonexistent/gc.jsonl', ...fields }),
+        JSON.stringify({ id: saId, mainSessionId: MAIN, sessionFile: '/nonexistent/gc.jsonl', ...fields }),
       )
     }
 
@@ -4260,7 +4260,7 @@ describe("tool-handler", () => {
       await mkdir(recordsDir, { recursive: true })
       await writeFile(
         join(recordsDir, `${saId}.json`),
-        JSON.stringify({ id: saId, rootSessionId: 'root-u10', agentName: 'explorer', sessionFile }),
+        JSON.stringify({ id: saId, mainSessionId: 'root-u10', agentName: 'explorer', sessionFile }),
       )
     }
 

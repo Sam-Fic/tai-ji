@@ -80,7 +80,7 @@ export interface WorkflowCanvasStepInput { // oe-exempt:20261216:framework:wire 
   /** I10 绑定结果；未绑定保持缺省（实例归「未归属」显式分组）。 */
   callSiteId?: number;
   tokens?: number;
-  memberRecordId?: string;
+  memberSubagentId?: string;
   sessionFile?: string;
   /** epoch ms（扇出重叠 + 时间窗 occurrence 归属；缺省不参与重叠）。 */
   startedAtMs?: number;

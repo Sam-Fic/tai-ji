@@ -4,7 +4,7 @@
 // 设计 U3+U4：自 orchestration/file-run-store.ts 拆解迁移，行为零变化）。
 //
 // 为什么在这里：终局证据查询与保留期清理是持久化域的读侧与维护职责，与
-// record-store.ts / record-events.ts 同域；store 写身份退役后本模块不再持有
+// subagent-store.ts / subagent-events.ts 同域；store 写身份退役后本模块不再持有
 // store 之名——journal（<runId>.record.jsonl）与 manifest（<runId>.json）是
 // 判定与清理的事实源，state 快照文件只作为磁盘足迹的一部分被成对清理、
 // 不参与判定。
@@ -28,13 +28,13 @@ import { join } from "node:path";
 
 import { getLogger } from "../../core/logger.ts";
 import type {
-  RecordEvent,
-} from "./record-events.ts";
+  SubagentEvent,
+} from "./subagent-events.ts";
 import {
-  createRecordEventStream,
-  foldRecordEvents,
-  RECORD_EVENTS_SUFFIX,
-} from "./record-events.ts";
+  createSubagentEventStream,
+  foldSubagentEvents,
+  SUBAGENT_EVENTS_SUFFIX,
+} from "./subagent-events.ts";
 import { RUN_EVENTS_SUFFIX, type RunErrorCode, type WorkflowSettlementOutcome } from "../../shared/run-vocabulary.ts";
 import { createRunEventJournal } from "./run-event-journal.ts";
 import type { WorkflowRunEvent } from "../../shared/run-event-contracts.ts";
@@ -317,7 +317,7 @@ export interface PruneTerminalRecordEventFilesResult { // oe-exempt:20260929:fra
  * 保护语义与 fold 派生视图单源）；manifest（<sa-id>.json）不触碰——其清理归删主会话
  * 级联（随子代理文件族删，runtime session-content-cascade，2026-10-12 裁决）。
  */
-async function pruneTerminalRecordEventFiles(
+async function pruneTerminalSubagentEventFiles(
   recordsDir: string,
   retentionMs: number | undefined,
   deps: PruneStateDeps,
@@ -337,23 +337,23 @@ async function pruneTerminalRecordEventFiles(
     }
     return result;
   }
-  const eventNames = names.filter((n) => n.endsWith(RECORD_EVENTS_SUFFIX));
+  const eventNames = names.filter((n) => n.endsWith(SUBAGENT_EVENTS_SUFFIX));
   result.scanned = eventNames.length;
 
-  const journal = createRecordEventStream(() => recordsDir);
+  const journal = createSubagentEventStream(() => recordsDir);
   const now = Date.now();
   const windowForCandidates = retentionMs ?? DEFAULT_STATE_TTL_MS;
   for (const name of eventNames) {
-    const id = name.slice(0, -RECORD_EVENTS_SUFFIX.length);
-    let events: readonly RecordEvent[];
+    const id = name.slice(0, -SUBAGENT_EVENTS_SUFFIX.length);
+    let events: readonly SubagentEvent[];
     try {
       events = await journal.scan(id);
     } catch (err) {
-      // 非法文件名（assertValidRecordId）/ 读失败 = 不可判定 → 跳过（宁保留不误裁）
+      // 非法文件名（assertValidSubagentId）/ 读失败 = 不可判定 → 跳过（宁保留不误裁）
       deps.debug(`state retention: record events scan failed, skipped ${name}: ${deps.toMsg(err)}`);
       continue;
     }
-    const fold = foldRecordEvents(events);
+    const fold = foldSubagentEvents(events);
     if (fold.settled !== undefined) {
       result.eligible += 1;
       if (retentionMs !== undefined && now - fold.settled.ts > retentionMs) {
@@ -461,7 +461,7 @@ export async function runRetentionMaintenanceRound(
   };
   if (input.recordsDir !== undefined) {
     try {
-      record = await pruneTerminalRecordEventFiles(input.recordsDir, retentionMs, deps);
+      record = await pruneTerminalSubagentEventFiles(input.recordsDir, retentionMs, deps);
     } catch (err) {
       deps.warn(`state retention: record-domain maintenance round failed: ${deps.toMsg(err)}`);
     }

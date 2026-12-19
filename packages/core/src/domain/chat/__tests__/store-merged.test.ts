@@ -907,7 +907,7 @@ describe("streaming-state-machine", () => {
     return { id, toolName: 'read', input: {}, status: 'running' as const, startTime: 1 }
   }
 
-  function makeMachine(opts: { subagentStreamPull?: (virtualId: string, recordId: string) => Promise<SubagentStreamStateSnapshot> } = {}) {
+  function makeMachine(opts: { subagentStreamPull?: (virtualId: string, subagentId: string) => Promise<SubagentStreamStateSnapshot> } = {}) {
     // W10 D-1 容器范式：外层 Map 恒等稳定，每 sid 分区是独立 ShallowRef
     const messages = shallowRef<Map<string, ShallowRef<Message[]>>>(new Map())
     const occupancies = ref<Map<string, SessionOccupancyState>>(new Map())
@@ -1218,16 +1218,16 @@ describe("streaming-state-machine", () => {
 
   /** chunk 状态机测试夹具：注入受控拉取执行器（deferred 手动 resolve/reject 控制时序） */
   function makeChunkMachine() {
-    const pullCalls: Array<{ virtualId: string; recordId: string; response: Promise<SubagentStreamStateSnapshot> }> = []
+    const pullCalls: Array<{ virtualId: string; subagentId: string; response: Promise<SubagentStreamStateSnapshot> }> = []
     let resolvePull: ((response: SubagentStreamStateSnapshot) => void) | undefined
     let rejectPull: ((reason: unknown) => void) | undefined
     const { sm, messages } = makeMachine({
-      subagentStreamPull: (virtualId: string, recordId: string) => {
+      subagentStreamPull: (virtualId: string, subagentId: string) => {
         const response = new Promise<SubagentStreamStateSnapshot>((resolve, reject) => {
           resolvePull = resolve
           rejectPull = reject
         })
-        pullCalls.push({ virtualId, recordId, response })
+        pullCalls.push({ virtualId, subagentId, response })
         return response
       },
     })
@@ -1275,7 +1275,7 @@ describe("streaming-state-machine", () => {
       expect(partition().buffer).toEqual([{ msgSeq: 1, deltaSeq: 2, delta: 'x' }])
       expect(pullInFlight()).toBe(true)
       expect(pullCalls).toHaveLength(1)
-      expect(pullCalls[0]).toMatchObject({ virtualId: VID, recordId: RID })
+      expect(pullCalls[0]).toMatchObject({ virtualId: VID, subagentId: RID })
 
       sm.applySubagentStreamChunk(VID, RID, 1, 3, 'y') // 在途拉取未归：只入 buffer 不再拉
       expect(partition().buffer).toHaveLength(2)

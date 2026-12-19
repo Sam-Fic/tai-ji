@@ -351,7 +351,7 @@ describe("run：协议载荷 → 本地 AgentCallOpts/EngineRunContext", () => {
       model: "prov/m1",
       cwd: "/w",
     });
-    expect(captured?.ctx.taskId).toBe("run-1");
+    expect(captured?.ctx.subagentId).toBe("run-1");
     expect(captured?.ctx.ctxModel).toEqual({ provider: "prov", id: "ctx-model" });
     expect(captured?.ctx).not.toHaveProperty("schemaEnv");
     // 运行期引擎 fallback 已删：ctx 不得重现留痕字段（防字段名复活）

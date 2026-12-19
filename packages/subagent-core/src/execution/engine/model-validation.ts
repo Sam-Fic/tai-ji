@@ -109,7 +109,7 @@ class EngineModelMismatchError extends Error {
  *   期校验兜底的现状语义，未来引擎零强制接入）。
  * - 裁决产物空白 = 引擎裁决「缺席/CLI 缺省解析」（zcode 空串语义）——回落显式输入
  *   的归一拆分；双缺席（undefined/空白）返回 undefined = record.model 条件留空
- *   （R4/D6-② 禁空串哨兵，原 record-access 侧的防御回落语义内聚到本单点）。
+ *   （R4/D6-② 禁空串哨兵，原 subagent-access 侧的防御回落语义内聚到本单点）。
  *
  * @param engine   路由解析出的目标引擎
  * @param modelRef 显式 model（调用参数或 agent .md frontmatter；undefined = 引擎缺省语义）

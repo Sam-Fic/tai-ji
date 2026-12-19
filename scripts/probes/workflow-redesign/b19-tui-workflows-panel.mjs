@@ -519,7 +519,7 @@ log("b19 batch fanout dispatched");
       }
       if (rootSid === '') throw new Error('root session file never appeared under sessionsDir')
     }
-    fact('rootSessionId', rootSid)
+    fact('mainSessionId', rootSid)
     const runsDir = runsDirOf(dirs, rootSid)
 
     const batchRunId = await (async () => {

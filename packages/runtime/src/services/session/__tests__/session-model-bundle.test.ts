@@ -17,7 +17,7 @@ import { isModelInRegistry, providerHasCredential } from '../session-model-guard
 import type { SessionReplicatedStates } from '../session-state-projection.js';
 import type { IManagedSessionView, ScannedSession } from '../types.js';
 import { type ProviderId, type SessionSummary, PRESET_FALLBACK_ENV_KEYS } from '@taiji/shared';
-import { RECORD_EVENTS_SUFFIX, getSubagentRecordsDir, recordEventsPath } from '@zhushanwen/subagent-core';
+import { SUBAGENT_EVENTS_SUFFIX, getSubagentRecordsDir, subagentEventsPath } from '@zhushanwen/subagent-core';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -661,17 +661,17 @@ function makeQuery(_scanResult: Array<{ id: string; cwd?: string; filePath?: str
 }
 
 
-/** 事件文件首行头行（与 core toRecordEventHeader 落盘形态同构；该符号未出 barrel，此处字面同形）。 */
-function recordEventsHeaderLine(recordId: string): string {
-  return JSON.stringify({ type: 'record-events', id: recordId })
+/** 事件文件首行头行（与 core toSubagentEventHeader 落盘形态同构；该符号未出 barrel，此处字面同形）。 */
+function recordEventsHeaderLine(subagentId: string): string {
+  return JSON.stringify({ type: 'record-events', id: subagentId })
 }
 
 
-/** record 事件文件写入口（头行 + 事件行，与 core createRecordEventStream 落盘形态同构）。 */
-function writeRecordEventsFile(recordsDir: string, recordId: string, events: Array<Record<string, unknown>>): string {
+/** record 事件文件写入口（头行 + 事件行，与 core createSubagentEventStream 落盘形态同构）。 */
+function writeSubagentEventsFile(recordsDir: string, subagentId: string, events: Array<Record<string, unknown>>): string {
   mkdirSync(recordsDir, { recursive: true })
-  const filePath = recordEventsPath(recordsDir, recordId)
-  const lines = [recordEventsHeaderLine(recordId), ...events.map((e) => JSON.stringify(e))]
+  const filePath = subagentEventsPath(recordsDir, subagentId)
+  const lines = [recordEventsHeaderLine(subagentId), ...events.map((e) => JSON.stringify(e))]
   writeFileSync(filePath, lines.join('\n') + '\n')
   return filePath
 }
@@ -715,8 +715,8 @@ describe('getRecordOverride — chat 域记录覆盖查询', () => {
   it('覆盖帧在场 → wire 状态（canonical ref 串 + thinkingLevel 透传）', () => {
     const cwd = '/w/proj'
     const recordsDir = getSubagentRecordsDir('main-1', tmpDir)
-    writeRecordEventsFile(recordsDir, 'sa-1', [
-      { type: 'record-created', seq: 1, ts: 1, id: 'sa-1', agent: 'w', task: 't', slug: 'w', origin: 'tool', rootSessionId: 'main-1', depth: 0, mode: 'background', startedAt: 1 },
+    writeSubagentEventsFile(recordsDir, 'sa-1', [
+      { type: 'record-created', seq: 1, ts: 1, id: 'sa-1', agent: 'w', task: 't', slug: 'w', origin: 'tool', mainSessionId: 'main-1', depth: 0, mode: 'background', startedAt: 1 },
       overrideEvent(2, 'p-new', 'm-new', 'high'),
     ])
     const query = makeQuery([{ id: 'main-1', cwd }])
@@ -726,7 +726,7 @@ describe('getRecordOverride — chat 域记录覆盖查询', () => {
   it('多条覆盖帧 → 尾向最新胜出（后写整替，不变量 2）', () => {
     const cwd = '/w/proj'
     const recordsDir = getSubagentRecordsDir('main-1', tmpDir)
-    writeRecordEventsFile(recordsDir, 'sa-1', [
+    writeSubagentEventsFile(recordsDir, 'sa-1', [
       overrideEvent(1, 'p-a', 'm-a'),
       overrideEvent(2, 'p-b', 'm-b'),
       overrideEvent(3, 'p-c', 'm-c'),
@@ -738,8 +738,8 @@ describe('getRecordOverride — chat 域记录覆盖查询', () => {
   it('无覆盖帧（事件文件只有 created）→ undefined（不造键）', () => {
     const cwd = '/w/proj'
     const recordsDir = getSubagentRecordsDir('main-1', tmpDir)
-    writeRecordEventsFile(recordsDir, 'sa-1', [
-      { type: 'record-created', seq: 1, ts: 1, id: 'sa-1', agent: 'w', task: 't', slug: 'w', origin: 'tool', rootSessionId: 'main-1', depth: 0, mode: 'background', startedAt: 1 },
+    writeSubagentEventsFile(recordsDir, 'sa-1', [
+      { type: 'record-created', seq: 1, ts: 1, id: 'sa-1', agent: 'w', task: 't', slug: 'w', origin: 'tool', mainSessionId: 'main-1', depth: 0, mode: 'background', startedAt: 1 },
     ])
     const query = makeQuery([{ id: 'main-1', cwd }])
     expect(query.getRecordOverride('main-1', 'sa-1')).toBeUndefined()
@@ -758,7 +758,7 @@ describe('getRecordOverride — chat 域记录覆盖查询', () => {
   it('尾部半写残行（无换行结尾）按坏行跳过，命中更早的合法覆盖帧', () => {
     const cwd = '/w/proj'
     const recordsDir = getSubagentRecordsDir('main-1', tmpDir)
-    const filePath = recordEventsPath(recordsDir, 'sa-1')
+    const filePath = subagentEventsPath(recordsDir, 'sa-1')
     mkdirSync(recordsDir, { recursive: true })
     const lines = [
       recordEventsHeaderLine('sa-1'),
@@ -855,11 +855,11 @@ describe('getRunOverride — run 域 journal 覆盖查询', () => {
     }
   })
 
-  it('record 事件文件后缀与 workflow2 journal 后缀互不混用（RECORD_EVENTS_SUFFIX ≠ .jsonl）', () => {
-    expect(RECORD_EVENTS_SUFFIX).toBe('.events')
+  it('record 事件文件后缀与 workflow2 journal 后缀互不混用（SUBAGENT_EVENTS_SUFFIX ≠ .jsonl）', () => {
+    expect(SUBAGENT_EVENTS_SUFFIX).toBe('.events')
     // RUN_EVENTS_SUFFIX barrel 兼容导出已随 E28 拆除——run 域唯一读面 = workflow2 `.jsonl`
     //（model-override-query 直拼字面量；旧 `.record.jsonl` 一刀切不读）。
-    expect('.jsonl').not.toBe(RECORD_EVENTS_SUFFIX)
+    expect('.jsonl').not.toBe(SUBAGENT_EVENTS_SUFFIX)
   })
 })
 describe('两域目录派生（[session-store-layout-inversion D2/D3] 分区键 = sessionId）', () => {

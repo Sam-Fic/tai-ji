@@ -30,7 +30,7 @@ import {
  * 选址在 journal 分组目录之外（不落 `engines/zcode/shared/`——[池抽象降级
  * 2026-09-13] 后那是 journal 固定分组目录，清理机制 = `cleanupExpiredJournals`
  * 的 mtime TTL，refs 计数/deletePoolNativeState 已删，设计 D1/F11）；journal
- * 路径不变（仍 `engines/zcode/shared/journal-<taskId>.jsonl`）。
+ * 路径不变（仍 `engines/zcode/shared/journal-<subagentId>.jsonl`）。
  * `cleanupExpiredJournals` 会把 `engines/<engineId>/` 下每个子目录枚举，
  * `session-db/` 中的 `db.sqlite*` 不匹配任何删除条件（GC 检查 = 验收场景 A9）。
  *

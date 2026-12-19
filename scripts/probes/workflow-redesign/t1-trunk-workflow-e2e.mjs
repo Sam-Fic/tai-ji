@@ -13,7 +13,7 @@
 import { writeFileSync, readdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  createRigDirs, startRig, spawnPi, waitReady, rootSessionId, runsDirOf, waitIdle,
+  createRigDirs, startRig, spawnPi, waitReady, mainSessionId, runsDirOf, waitIdle,
   waitForEvent, readJournal, sessionJsonlText, cleanup, obs, fact, finish, sleep,
 } from './_lib.mjs'
 
@@ -87,8 +87,8 @@ return { topic: $ARGS.topic, summary: summary.value.summary, verified: verdict.o
     if (!(await waitReady(pi))) {
       throw new Error(`pi not ready (exit=${pi.child.exitCode}) stderr=${pi.stderrLog.join('').slice(0, 800)}`)
     }
-    const rootSid = rootSessionId(pi)
-    fact('rootSessionId', rootSid)
+    const rootSid = mainSessionId(pi)
+    fact('mainSessionId', rootSid)
     const runsDir = runsDirOf(dirs, rootSid)
 
     // ── 发起 workflow_run（主模型第 1 步 = 工具调用）────────────────────────────

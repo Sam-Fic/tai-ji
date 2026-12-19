@@ -14,7 +14,7 @@
 //   - resolveMemberEnginePortForSwitch：成员到引擎的转发（U5 ResolveMemberEnginePort
 //     生产实装）——与派发链同一裁决单点与窗口实例解析。
 
-import type { SubagentRecordStore } from "../persistence/record-store.ts";
+import type { SubagentStore } from "../persistence/subagent-store.ts";
 import {
   findRunSettledEvent,
   findWorkflow2RunSettledEvent,
@@ -22,7 +22,7 @@ import {
   scanRunJournal,
   workflow2JournalPathFor,
 } from "../persistence/run-event-journal.ts";
-import type { ModelOverride } from "../domain/record-model.ts";
+import type { ModelOverride } from "../domain/subagent-model.ts";
 import { isWorkflowRunId } from "../../workflow2/domain/ids.ts";
 import { reduce } from "../../workflow2/domain/reduce.ts";
 import { setModelOnResidentWorkflowRun } from "../../workflow2/engine/engine.ts";
@@ -104,8 +104,8 @@ export async function persistRunOverrideForSwitch(runId: string, override: Model
     const journalPath = workflow2JournalPathFor(runId);
     if (journalPath === undefined) {
       throw new Error(
-        `workflow2 journal path not resolvable for ${runId}: rootSessionId anchor unbound (before initSession). ` +
-          `Recovery: call setPiWorkflowRootSessionId(sid) at session_start, then retry setModel.`,
+        `workflow2 journal path not resolvable for ${runId}: mainSessionId anchor unbound (before initSession). ` +
+          `Recovery: call setPiWorkflowMainSessionId(sid) at session_start, then retry setModel.`,
       );
     }
     // 持有者路由（dmg-r2-1）：写门（锁内重读磁盘分配 seq）对进程内引擎驻留 run 追加
@@ -144,16 +144,16 @@ export async function persistRunOverrideForSwitch(runId: string, override: Model
  * 四源合并（内存 ∪ 磁盘重建 ∪ entry ∪ manifest）——全状态不过滤，「已受理」判据 =
  * 成员 record 已创建（P9 异步窗口内的调用已有 record）；**不做宿主侧存活预判**（进程
  * 存活事实的权威在引擎侧，宿主 record 状态只是派生视图——已退出成员由引擎 not-active
- * 应答承接，§7.4）。rootSessionFilter 口径与 queries.collectRecordsByParentRunId
- * 一致（sessionRootId → sessionId → undefined 兜底，会话隔离红线）。
+ * 应答承接，§7.4）。mainSessionFilter 口径与 queries.collectRecordsByParentRunId
+ * 一致（mainSessionId → sessionId → undefined 兜底，会话隔离红线）。
  */
 export function listAcceptedMemberRunIdsForSwitch(
-  store: Pick<SubagentRecordStore, "collectRecordsByParentRunId">,
-  rootSessionFilter: string | undefined,
+  store: Pick<SubagentStore, "collectRecordsByParentRunId">,
+  mainSessionFilter: string | undefined,
   runId: string,
 ): string[] {
   return store
-    .collectRecordsByParentRunId(runId, MODEL_SWITCH_MEMBER_LIST_LIMIT, rootSessionFilter)
+    .collectRecordsByParentRunId(runId, MODEL_SWITCH_MEMBER_LIST_LIMIT, mainSessionFilter)
     .map((r) => r.id);
 }
 
@@ -178,7 +178,7 @@ export function listAcceptedMemberRunIdsForSwitch(
  * setModel 永不被聚合调用（预检分支先行）。
  */
 export function resolveMemberEnginePortForSwitch(
-  store: Pick<SubagentRecordStore, "getMutable" | "findLightById" | "findByIdManifestFallback">,
+  store: Pick<SubagentStore, "getMutable" | "findLightById" | "findByIdManifestFallback">,
   resolveChatEnginePort: (windowKey?: string) => EnginePort,
   memberRunId: string,
 ): SetModelCapableEnginePort {

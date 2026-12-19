@@ -1056,7 +1056,7 @@ describe("mock-domains", () => {
   describe('mock subagent 域', () => {
     it('setModel：恒回已记账型应答（mock 无宿主编排/活进程链，不虚构生效值）', async () => {
       await expect(
-        mock.subagent.setModel({ recordId: 'rec-1', provider: 'prov' as ProviderId, modelId: 'm1' }),
+        mock.subagent.setModel({ subagentId: 'rec-1', provider: 'prov' as ProviderId, modelId: 'm1' }),
       ).resolves.toEqual({ kind: 'recorded', note: '已记录，下次执行生效（mock）' })
       await expect(
         mock.subagent.setModel({ runId: 'run-1', provider: 'prov' as ProviderId, modelId: 'm1', thinkingLevel: 'high' }),

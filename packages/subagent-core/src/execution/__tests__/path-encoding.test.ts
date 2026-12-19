@@ -1,8 +1,8 @@
 // src/__tests__/path-encoding.test.ts
 //
 // 锁定 subagent 文件族目录公式契约（[session-store-layout-inversion D2/D3]）：
-// 分区键 = rootSessionId，落点 = session 存储树 `<root>/<rootSessionId>/subagents/`。
-// sessions / records / model-switch 三目录同树（同一 rootSessionId 分区），随会话删除
+// 分区键 = mainSessionId，落点 = session 存储树 `<root>/<mainSessionId>/subagents/`。
+// sessions / records / model-switch 三目录同树（同一 mainSessionId 分区），随会话删除
 // 整树回收；漂移会导致同一 record 的三族文件分落两棵树（GC/重建互相找不到）。
 import * as path from "node:path";
 
@@ -12,9 +12,9 @@ import { resolveSessionContext } from "../assembly/session-context-resolver.ts";
 import { ForkDepthExceededError } from "../assembly/types.ts";
 import { resolveSessionStoreBase } from "../assembly/store-base.ts";
 import {
-	clearPiWorkflowRootSessionId,
+	clearPiWorkflowMainSessionId,
 	resolvePiWorkflowRunsDir,
-	setPiWorkflowRootSessionId,
+	setPiWorkflowMainSessionId,
 } from "../assembly/workflow-state-root.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -62,14 +62,14 @@ const SID = "root-sid-abc123";
 const DATA_DIR = "/tmp/fake-data";
 
 describe("getSubagentSessionDir", () => {
-  it("returns <root>/<rootSessionId>/subagents/sessions", () => {
-    // 新布局：rootSessionId 树内分区（随会话整树回收）
+  it("returns <root>/<mainSessionId>/subagents/sessions", () => {
+    // 新布局：mainSessionId 树内分区（随会话整树回收）
     const result = getSubagentSessionDir(SID, DATA_DIR);
     expect(result).toBe(path.join(getSessionStoreDir(DATA_DIR), SID, "subagents", "sessions"));
   });
 
-  it("partitions by rootSessionId (same sid for whole nested tree)", () => {
-    // 分区键 = rootSessionId：同一根会话的所有 subagent（嵌套全层）落同一棵会话树
+  it("partitions by mainSessionId (same sid for whole nested tree)", () => {
+    // 分区键 = mainSessionId：同一根会话的所有 subagent（嵌套全层）落同一棵会话树
     const result = getSubagentSessionDir(SID, DATA_DIR);
     expect(result).toBe(getSubagentSessionDir(SID, DATA_DIR));
     const other = getSubagentSessionDir("root-sid-other999", DATA_DIR);
@@ -85,7 +85,7 @@ describe("getSubagentSessionDir", () => {
 });
 
 describe("getSubagentRecordsDir", () => {
-  it("returns <root>/<rootSessionId>/subagents/records", () => {
+  it("returns <root>/<mainSessionId>/subagents/records", () => {
     const result = getSubagentRecordsDir(SID, DATA_DIR);
     expect(result).toBe(path.join(getSessionStoreDir(DATA_DIR), SID, "subagents", "records"));
   });
@@ -102,7 +102,7 @@ describe("getSubagentRecordsDir", () => {
     expect(path.basename(records)).toBe("records");
   });
 
-  it("produces different path for different rootSessionId", () => {
+  it("produces different path for different mainSessionId", () => {
     const a = getSubagentRecordsDir("root-sid-aaa111", DATA_DIR);
     const b = getSubagentRecordsDir("root-sid-bbb222", DATA_DIR);
     expect(a).not.toBe(b);
@@ -110,7 +110,7 @@ describe("getSubagentRecordsDir", () => {
 });
 
 describe("getSubagentModelSwitchResultsDir", () => {
-  it("returns <root>/<rootSessionId>/subagents/model-switch（与 records 同树，§7.1.1 同源同族）", () => {
+  it("returns <root>/<mainSessionId>/subagents/model-switch（与 records 同树，§7.1.1 同源同族）", () => {
     const result = getSubagentModelSwitchResultsDir(SID, DATA_DIR);
     expect(result).toBe(path.join(getSessionStoreDir(DATA_DIR), SID, "subagents", "model-switch"));
   });
@@ -131,11 +131,11 @@ const ROOT_SID = "root-sid-resolver";
 const MAIN_CWD = "/home/user/project";
 const SESSION_FILE = "session-abc.jsonl";
 
-function expectedSessionDir(rootSessionId: string): string {
-  // [session-store-layout-inversion D2/D3] 新布局：<root>/<rootSessionId>/subagents/sessions/
-  // 分区键 = rootSessionId（cwd 不再参与）；dataDir 与生产同源（env getDataDir 兜底，
+function expectedSessionDir(mainSessionId: string): string {
+  // [session-store-layout-inversion D2/D3] 新布局：<root>/<mainSessionId>/subagents/sessions/
+  // 分区键 = mainSessionId（cwd 不再参与）；dataDir 与生产同源（env getDataDir 兜底，
   // vitest global-setup 注入 tmp）。
-  return getSubagentSessionDir(rootSessionId);
+  return getSubagentSessionDir(mainSessionId);
 }
 
 describe("resolveSessionContext", () => {
@@ -144,7 +144,7 @@ describe("resolveSessionContext", () => {
     const result = resolveSessionContext({
       fork: false,
       mainCwd: MAIN_CWD,
-      rootSessionId: ROOT_SID,
+      mainSessionId: ROOT_SID,
     });
     expect(result.shouldFork).toBe(false);
     expect(result.forkSource).toBeUndefined();
@@ -158,7 +158,7 @@ describe("resolveSessionContext", () => {
       fork: true,
       mainCwd: MAIN_CWD,
       mainSessionFile: SESSION_FILE,
-      rootSessionId: ROOT_SID,
+      mainSessionId: ROOT_SID,
     });
     expect(result.shouldFork).toBe(true);
     expect(result.forkSource).toBe(SESSION_FILE);
@@ -172,7 +172,7 @@ describe("resolveSessionContext", () => {
     const result = resolveSessionContext({
       fork: false,
       mainCwd: MAIN_CWD,
-      rootSessionId: ROOT_SID,
+      mainSessionId: ROOT_SID,
       worktreePath,
     });
     expect(result.shouldFork).toBe(false);
@@ -188,7 +188,7 @@ describe("resolveSessionContext", () => {
       fork: true,
       mainCwd: MAIN_CWD,
       mainSessionFile: SESSION_FILE,
-      rootSessionId: ROOT_SID,
+      mainSessionId: ROOT_SID,
       worktreePath,
     });
     expect(result.shouldFork).toBe(true);
@@ -205,7 +205,7 @@ describe("resolveSessionContext", () => {
         mainCwd: MAIN_CWD,
         mainSessionFile: SESSION_FILE,
         parentForkDepth: 10,
-        rootSessionId: ROOT_SID,
+        mainSessionId: ROOT_SID,
       }),
     ).toThrow(ForkDepthExceededError);
   });
@@ -216,7 +216,7 @@ describe("resolveSessionContext", () => {
         fork: true,
         mainCwd: MAIN_CWD,
         parentForkDepth: 15,
-        rootSessionId: ROOT_SID,
+        mainSessionId: ROOT_SID,
       }),
     ).toThrow(ForkDepthExceededError);
   });
@@ -228,21 +228,21 @@ describe("resolveSessionContext", () => {
       mainCwd: MAIN_CWD,
       mainSessionFile: SESSION_FILE,
       parentForkDepth: 9,
-      rootSessionId: ROOT_SID,
+      mainSessionId: ROOT_SID,
     });
     expect(result.shouldFork).toBe(true);
   });
 
-  // ── sessionDir 只按 rootSessionId 分区（effectiveCwd / worktreePath 不影响）──
-  it("sessionDir keyed by rootSessionId only, unaffected by worktreePath overriding effectiveCwd", () => {
+  // ── sessionDir 只按 mainSessionId 分区（effectiveCwd / worktreePath 不影响）──
+  it("sessionDir keyed by mainSessionId only, unaffected by worktreePath overriding effectiveCwd", () => {
     const mainCwd = "/Users/alice/code/my-app";
     const result = resolveSessionContext({
       fork: false,
       mainCwd,
-      rootSessionId: ROOT_SID,
+      mainSessionId: ROOT_SID,
       worktreePath: "/tmp/pi-sub-run-1",
     });
-    // effectiveCwd 是 worktree checkout，但 sessionDir 与 cwd 无关——只按 rootSessionId
+    // effectiveCwd 是 worktree checkout，但 sessionDir 与 cwd 无关——只按 mainSessionId
     // 树内分区（旧「mainCwd 编码段」语义随 session-store-layout-inversion 消亡）
     expect(result.effectiveCwd).not.toBe(mainCwd);
     expect(result.sessionDir).toBe(expectedSessionDir(ROOT_SID));
@@ -255,7 +255,7 @@ describe("resolveSessionContext", () => {
         fork: true,
         mainCwd: MAIN_CWD,
         // mainSessionFile 故意不传
-        rootSessionId: ROOT_SID,
+        mainSessionId: ROOT_SID,
       }),
     ).toThrow(/main session file is unavailable/);
   });
@@ -264,7 +264,7 @@ describe("resolveSessionContext", () => {
   it("fork/worktree omitted → shouldFork=false", () => {
     const result = resolveSessionContext({
       mainCwd: MAIN_CWD,
-      rootSessionId: ROOT_SID,
+      mainSessionId: ROOT_SID,
     });
     expect(result.shouldFork).toBe(false);
     expect(result.forkSource).toBeUndefined();
@@ -277,7 +277,7 @@ describe("resolveSessionContext", () => {
     const result = resolveSessionContext({
       mainCwd: MAIN_CWD,
       cwd: customCwd,
-      rootSessionId: ROOT_SID,
+      mainSessionId: ROOT_SID,
     });
     expect(result.effectiveCwd).toBe(customCwd);
     // sessionDir 仍用 mainCwd
@@ -308,7 +308,7 @@ describe("打包态 pi 进程 env 形态下 store-base 通道（C-ext-31 回归�
 
 	afterEach(() => {
 		vi.unstubAllEnvs();
-		clearPiWorkflowRootSessionId();
+		clearPiWorkflowMainSessionId();
 	});
 	it("resolveSessionStoreBase：TAIJI_AGENT_DATA_DIR 优先于缺省通道，prod 值直接采信（无准入检查）", () => {
 		const prodDataDir = stubPackagedPiEnv();
@@ -337,7 +337,7 @@ describe("打包态 pi 进程 env 形态下 store-base 通道（C-ext-31 回归�
 		expect(resolvePiWorkflowRunsDir(sid)).toBe(
 			join(prodDataDir, "ext-sessions", sid, "workflow", "runs"),
 		);
-		setPiWorkflowRootSessionId(sid);
+		setPiWorkflowMainSessionId(sid);
 		expect(resolvePiWorkflowRunsDir()).toBe(
 			join(prodDataDir, "ext-sessions", sid, "workflow", "runs"),
 		);
@@ -348,7 +348,7 @@ describe("对照面：shared env 缺省形态在同一 env 组合下 fail-fast�
 
 	afterEach(() => {
 		vi.unstubAllEnvs();
-		clearPiWorkflowRootSessionId();
+		clearPiWorkflowMainSessionId();
 	});
 	it("shared getDataDir 在打包态 pi env 组合下 throw（C-proc-26 准入检查）——证明两条通道确实隔离", async () => {
 		stubPackagedPiEnv();

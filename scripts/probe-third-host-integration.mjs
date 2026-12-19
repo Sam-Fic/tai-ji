@@ -318,7 +318,7 @@ async function seedPartCCrashFixture(runsDir, runId) {
   await writer.append({
     type: "run.created",
     runId,
-    rootSessionId: "probe-root",
+    mainSessionId: "probe-root",
     workflowName: "probe-crash",
     displayScriptPath: join(runsDir, `${runId}.js`),
     scriptSource: "log('probe: crashed');",

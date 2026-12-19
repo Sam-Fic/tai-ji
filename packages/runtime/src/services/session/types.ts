@@ -452,7 +452,7 @@ export type PiTranslatedEvent =
    * interpreter 转成 subagent.stream_delta WS 帧 → 前端 applyStreamDelta 增量更新虚拟 session。
    * lines 是累积全文（split('\n')），undefined = subagent 终态清除（setWidget(key, undefined)）。
    */
-  | { kind: 'subagent-stream'; sessionId: string; recordId: string; lines: string[] | undefined }
+  | { kind: 'subagent-stream'; sessionId: string; subagentId: string; lines: string[] | undefined }
   /**
    * 自描述 record entry 到达的失效信号（W18，D4）——pi entry_appended（extension appendEntry
    * 路径，message entry 不发射）。customType 历史上是三字面量 union（subagent-record /

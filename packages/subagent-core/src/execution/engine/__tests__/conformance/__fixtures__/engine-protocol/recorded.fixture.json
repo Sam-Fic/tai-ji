@@ -142,7 +142,7 @@
         "method": "host/childSpawned",
         "params": {
           "pid": 43751,
-          "recordId": "run-smoke-1"
+          "subagentId": "run-smoke-1"
         }
       },
       {
@@ -225,7 +225,7 @@
         "method": "host/childStateChanged",
         "params": {
           "pid": 43751,
-          "recordId": "run-smoke-1",
+          "subagentId": "run-smoke-1",
           "state": "exited",
           "killed": false,
           "exitCode": 0

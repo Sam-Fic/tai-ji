@@ -9,14 +9,14 @@
 //      残留，经 cleanupExpiredJournals）。journal 是引擎运行证据域而非会话下挂内容
 //      ——record 主数据（主 session 文件里的 subagent-record entry）由引擎侧管理，
 //      其删除对 core 无触发点：done record 的 journal 没有精确回收锚，workflow 域
-//      （taskId 占位无 record 生命周期锚）同样无锚，只能按 mtime 兜底回收。子代理
-//      会话文件（<root>/<rootSessionId>/subagents/ 树：*.jsonl / sidecar / records
+//      （subagentId 占位无 record 生命周期锚）同样无锚，只能按 mtime 兜底回收。子代理
+//      会话文件（<root>/<mainSessionId>/subagents/ 树：*.jsonl / sidecar / records
 //      manifest / *.events；<root> = 会话存储树根 getSessionStoreDir()，布局推导
 //      权威 = assembly/path-encoding.ts）不再有 TTL 清理——归属级联删除（主会话删
 //      → 族删），外部删除主文件场景接受残留。
-//   2. worktree .patch 备份（<root>/<rootSessionId>/subagents/sessions/<branch>.patch，
+//   2. worktree .patch 备份（<root>/<mainSessionId>/subagents/sessions/<branch>.patch，
 //      落盘源 = worktree/worktree-patch-collection.ts）。按 branch 命名、与 .jsonl
-//      basename 无关联，v2 条目契约不承载 patchFile/branch（record-store-rebuild
+//      basename 无关联，v2 条目契约不承载 patchFile/branch（subagent-store-rebuild
 //      缺省纪律，权威源在 manifest 与子 session 文件）——级联的引用并集（record id
 //      ∪ sessionFile）无锚可达。该清理原由 session-file-gc 孤儿 sidecar 名单承担
 //      （[MF#2]），随机制废弃一并断链（ADR-0133 误判为接受残留——正常路径产物永久
@@ -73,7 +73,7 @@ export function cleanupExpiredEngineJournals(dataDir?: string): void {
 /**
  * worktree .patch 孤儿清扫：`<storeRoot>/<sessionId>/subagents/sessions/` 三段枚举，
  * 仅 `*.patch` 按 mtime TTL unlink（布局 = worktree-patch-collection 落盘点
- * getSubagentSessionDir 的 `<root>/<rootSessionId>/subagents/sessions/`，
+ * getSubagentSessionDir 的 `<root>/<mainSessionId>/subagents/sessions/`，
  * session-store-layout-inversion D2/D3 换根——.patch 属 subagent 文件族随会话树走；
  * 引擎 journal 段不迁移，见文件头豁免登记）。一级目录名须是合法 sessionId 形态
  * （isPiSessionId 同域判定——非会话目录跳过，防手放目录被误扫）。逐文件逐目录

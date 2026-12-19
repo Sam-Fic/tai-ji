@@ -40,8 +40,8 @@ import { openSubagent, clearSubagentSelection } from '@taiji/core/domain/drawer'
 // ── 共享 fixture（三节各按 beforeEach 重播）──
 /** 降级位 fixture（chat store 读口闭包在测试内改值，computed 追踪） */
 const degradedRef = ref(false)
-/** 读口查询记录：断言组件传对了 (virtualId, recordId) */
-const degradedQueries: Array<{ virtualId: string; recordId: string }> = []
+/** 读口查询记录：断言组件传对了 (virtualId, subagentId) */
+const degradedQueries: Array<{ virtualId: string; subagentId: string }> = []
 const drawerState = {
   selectedSubagentId: ref<string | null>('subagent:main-1:sa-1'),
 }
@@ -102,8 +102,8 @@ vi.mock('@/stores/panel', () => ({
 // ── chat store readers 面（core 流状态机的 degraded 位；记录版共享）──
 vi.mock('@/stores/chat', () => ({
   useChatStore: () => ({
-    isSubagentStreamDegraded: (virtualId: string, recordId: string) => {
-      degradedQueries.push({ virtualId, recordId })
+    isSubagentStreamDegraded: (virtualId: string, subagentId: string) => {
+      degradedQueries.push({ virtualId, subagentId })
       return degradedRef.value
     },
   }),
@@ -247,7 +247,7 @@ describe('SubagentTab live 流降级提示条（M3 D6）', () => {
     expect(bar.text()).toContain('panel.sideDrawer.subagentStreamDegraded')
     expect(bar.attributes('role')).toBe('status')
 
-    expect(degradedQueries.at(-1)).toEqual({ virtualId: VIDEO_ID, recordId: 'sa-1' })
+    expect(degradedQueries.at(-1)).toEqual({ virtualId: VIDEO_ID, subagentId: 'sa-1' })
   })
 
   it('降级恢复：读口回落 false → 提示条消失（响应式重算，非首帧快照）', async () => {

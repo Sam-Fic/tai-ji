@@ -146,13 +146,13 @@ export type {
   SessionStatus, SessionSummary, SessionGroup, SessionSurface,
 } from './session'
 // 会话列表行谓词单源（E 程序 G8/M3）：deriveSessionListStatus / isSessionListRunning /
-// hasSessionBackgroundWork / hasPendingUiAsk / isSubagentRecordRunning /
+// hasSessionBackgroundWork / hasPendingUiAsk / isSubagentRunning /
 // isWorkflowRecordRunning / sessionSummaryEquals —— runtime
 // publisher、core、双壳共同 import 防副本漂移；规则本体见模块头注释，副本拦截 =
 // scripts/check-session-predicate-single-source.mjs。
 export {
   deriveSessionListStatus, isSessionListRunning, hasSessionBackgroundWork, hasPendingUiAsk,
-  isSubagentRecordRunning, isWorkflowRecordRunning, sessionSummaryEquals,
+  isSubagentRunning, isWorkflowRecordRunning, sessionSummaryEquals,
 } from './session-list-predicates'
 export type { SessionListOutcome } from './session-list-predicates'
 // session 归档域共享契约（session-archive 设计 §7 D3 簿记 schema + D5 RPC 消息，
@@ -534,10 +534,10 @@ export {
   normalizeProjectState,
 } from './project'
 // [subagent-observability §3.3.3⑤] FailureCause 族 = sdk 权威的 type-only re-export
-// （subagent.ts 内转出口；wire 载体 = SubagentRecord.lastRound.failure，renderer 红点
+// （subagent.ts 内转出口；wire 载体 = Subagent.lastRound.failure，renderer 红点
 // 判据与 u8 测试的数据源）。SubagentLastRound = 轮收条事实快照契约（F4）。
 export type {
-  SubagentRecord,
+  Subagent,
   SubagentStatus,
   SubagentModelSource,
   ClosedDisplayStatus,
@@ -637,7 +637,7 @@ export { cleanTextForSpeech } from './speech-text'
 // SUBAGENT_OUTCOME_PLACEHOLDER：③级占位文案（D6 三端锚点 SSOT 值，core 同值字面量 /
 // runtime 钉子断言 / renderer 思考行判据的消费入口）。
 // SUBAGENT_MODEL_SOURCE_ALL：SubagentModelSource 值全集（S-9 双侧对拍锚点——与
-// subagent-core record-model.ts 的 SUBAGENT_MODEL_SOURCES 对拍，消费方 = core 对拍单测）。
+// subagent-core subagent-model.ts 的 SUBAGENT_MODEL_SOURCES 对拍，消费方 = core 对拍单测）。
 // SUBAGENT_STOPPED_STOP_REASONS：「已停族」停因词表（G9/F21 composer 停发门单一源，
 // 值域对齐 subagent-core SubagentStopReason 全枚举，消费方 = renderer isSubagentStopped）。
 export { deriveClosedDisplay, SUBAGENT_STATUS_ALL, SUBAGENT_OUTCOME_PLACEHOLDER, SUBAGENT_MODEL_SOURCE_ALL, SUBAGENT_STOPPED_STOP_REASONS } from './subagent'

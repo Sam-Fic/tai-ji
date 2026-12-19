@@ -16,7 +16,7 @@
 
 import { createHash } from "node:crypto";
 
-import { NEW_STOP_REASONS } from "./record-types.ts";
+import { NEW_STOP_REASONS } from "./subagent-types.ts";
 import { SLUG_MAX_LENGTH } from "../../shared/run-vocabulary.ts";
 
 /**
@@ -48,18 +48,18 @@ export const GROUP_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
  * 性拒绝使空串 groupId 恒按非组员处理——空串不是合法组身份，组交付不覆盖它，抑制
  * 即丢通知。
  *
- * @param record 判据子集（groupId / parentRecordId；SubagentSession、
- *               SubagentRecordView、ReconcileNotifyRecord 结构均满足）
- * @param baselineRecordId 本进程派发者身份（根层 undefined；嵌套 = 派发者 record id）
+ * @param record 判据子集（groupId / parentSubagentId；SubagentState、
+ *               SubagentView、ReconcileNotifyRecord 结构均满足）
+ * @param baselineSubagentId 本进程派发者身份（根层 undefined；嵌套 = 派发者 record id）
  */
-export function isGroupMemberOfOwnBaseline<T extends { readonly groupId?: string; readonly parentRecordId?: string }>(
+export function isGroupMemberOfOwnBaseline<T extends { readonly groupId?: string; readonly parentSubagentId?: string }>(
   record: T,
-  baselineRecordId: string | undefined,
+  baselineSubagentId: string | undefined,
 ): record is T & { readonly groupId: string } {
   return (
     record.groupId !== undefined &&
     record.groupId !== "" &&
-    record.parentRecordId === baselineRecordId
+    record.parentSubagentId === baselineSubagentId
   );
 }
 
@@ -137,7 +137,7 @@ export function groupFingerprint(members: readonly GroupMemberFacts[]): string {
 }
 
 /**
- * 成员落定判据（纯函数）：两态模型下 idle ⟺ 无在途回合（record-status-machine
+ * 成员落定判据（纯函数）：两态模型下 idle ⟺ 无在途回合（subagent-status-machine
  * 机器保证——settleRound/settleSession/settleOut 全部翻 idle 才发射边沿）。
  */
 export function isMemberSettled(status: "running" | "idle"): boolean {
@@ -229,7 +229,7 @@ export function coveredKeysOfMemberFact(member: { id: string; epoch: number; rou
  * 组边沿六原语词表（词汇归 domain 叶子——persistence 写面发射点引用它不产生
  * persistence → notify 依赖边；tracker 消费同词表）。
  *
- * 发射点 = record-store 六个原语各一行（register / startRound 回合重新在途 /
+ * 发射点 = subagent-store 六个原语各一行（register / startRound 回合重新在途 /
  * settleRound 回合落定 / settleSession 中断·收尾落定 / settleOut close 收尾 /
  * archive 内存出册），装配见 subagent-service。
  */

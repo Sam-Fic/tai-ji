@@ -43,7 +43,7 @@ afterEach(() => {
 function firstFrameLine(): string {
 	return JSON.stringify({
 		v: 1, seq: 1, ts: 1700000000000, type: "run.created",
-		runId: RUN_ID, rootSessionId: ROOT_SID, workflowName: "demo",
+		runId: RUN_ID, mainSessionId: ROOT_SID, workflowName: "demo",
 		displayScriptPath: "/tmp/demo.js", scriptSource: 'log("x");', args: {},
 	});
 }
@@ -247,7 +247,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`JournalWriter 故障不消费 seq�
 	it.skipIf(IS_ROOT)("写盘失败（EACCES）→ data_dir_unhealthy；seq 回退，恢复后续用同一 seq（无断档）", async () => {
 		const path = workflowRunJournalPath(ROOT_SID, RUN_ID, dir);
 		const writer = new JournalWriter(path, 1);
-		await writer.append({ type: "run.created", runId: RUN_ID, rootSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/tmp/demo.js", scriptSource: 'log("x");', args: {} } as never);
+		await writer.append({ type: "run.created", runId: RUN_ID, mainSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/tmp/demo.js", scriptSource: 'log("x");', args: {} } as never);
 		chmodSync(path, 0o444);
 		let thrown: unknown;
 		try {
@@ -281,7 +281,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`JournalWriter 故障不消费 seq�
 		expect((thrown as Workflow2Error).code).toBe("event_not_serializable");
 		// 序列化失败不建目录不落文件：下一事件从 seq 1 起（首帧 run.created），磁盘无断档
 		expect(existsSync(path)).toBe(false);
-		await writer.append({ type: "run.created", runId: RUN_ID, rootSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/tmp/demo.js", scriptSource: 'log("x");', args: {} } as never);
+		await writer.append({ type: "run.created", runId: RUN_ID, mainSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/tmp/demo.js", scriptSource: 'log("x");', args: {} } as never);
 		expect(readJournalEvents(path).map((e) => e.seq)).toEqual([1]);
 		await writer.flush();
 		writer.close();

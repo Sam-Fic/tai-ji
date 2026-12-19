@@ -9,7 +9,7 @@
 // （设计 §3.3.7——taiji runtime 可直接 import，不连带 core 内部 .ts 后缀 import 链
 // 进 runtime tsc 编译图）。改动本文件时保持该约束。
 //
-// 为什么不 import @taiji/shared 的 Message/SubagentRecord：shared 是 workspace
+// 为什么不 import @taiji/shared 的 Message/Subagent：shared 是 workspace
 // private 包（不发 npm），而本包是 dual-form 发布包（npm 消费方见 package.json
 // publishConfig）——import shared 会把 private 依赖拖进发布闭包。输出类型采用
 // 结构兼容形状（HistoryMessage 是 shared Message 的结构子集），runtime 侧靠 TS
@@ -30,11 +30,11 @@ export interface EngineHandleView {
 
 /**
  * 历史读取输入的 record 快照（消费字段级子集，不绑定 runtime 的完整
- * SubagentRecord 形状——core 不 import workspace private 类型）。
+ * Subagent 形状——core 不 import workspace private 类型）。
  * engine / engineHandle 是不可信源（JSONL 文本派生），由 extractEngineId /
  * parseEngineHandle 检查式消费。
  */
-export interface SubagentRecordSnapshot {
+export interface SubagentSnapshot {
   subagentId: string;
   task: string;
   result?: string;

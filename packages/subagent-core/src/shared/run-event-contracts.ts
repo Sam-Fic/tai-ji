@@ -43,7 +43,7 @@ import type { RunErrorCode, WorkflowSettlementOutcome } from "./run-vocabulary.t
  * seq（1 起严格递增，同一 journal 文件内全序；W1 [D1] 起）：同一事件的唯一行
  * 身份——W2 通知去重键（终态事件身份）的载体 + tail 截断重建后全量重读的 fold
  * 去重依据（seq ≤ 已见水位的行按重放跳过，见 foldRunEventFrames）。与 record 侧
- * RecordEventEnvelope（u0）同构——两域 tail 原语（event-tail.ts）的去重语义
+ * SubagentEventEnvelope（u0）同构——两域 tail 原语（event-tail.ts）的去重语义
  * 对称落位。
  *
  * ts：D5 载荷表未列，但快照投影（calls[].startedAt / lastProgressAt 派生）与
@@ -69,17 +69,17 @@ export interface RunCreatedEvent extends EventEnvelope { // oe-exempt:20260929:f
    */
   runId: string;
   /**
-   * 归属会话锚（根 Pi session id，record-created.rootSessionId 同款语义）。run
-   * journal 目录已按 rootSessionId 分区（`<root>/<sid>/workflow/runs/`，同 cwd
+   * 归属会话锚（根 Pi session id，record-created.mainSessionId 同款语义）。run
+   * journal 目录已按 mainSessionId 分区（`<root>/<sid>/workflow/runs/`，同 cwd
    * 共享目录分区随 session-store-layout-inversion 退役），runtime 网关
    * （subagent-model-gateway）在目录级隔离之外仍以本字段做精确归属二次校验——
    * 防串会话：journal 文件存在性不作归属判据，路由以字段比对为准（形态
-   * 对齐 recordId 侧 record-created 帧锚）。可选 = 读取面对旧格式行放行（本字段
+   * 对齐 subagentId 侧 record-created 帧锚）。可选 = 读取面对旧格式行放行（本字段
    * 落地前的流缺失时读侧回落既有存在性判定，存量 run 行为不劣化），写侧契约由
    * 写入方承担（写入点 = terminal-actions dispatchRunCreated，条件式可选项：
    * 宿主会话锚缺席时不落字段——与 scriptPath/model 同款条件式）。
    */
-  rootSessionId?: string;
+  mainSessionId?: string;
   /** 脚本身份名（WorkflowRunSpec.scriptName，meta.name 或文件名 stem）。 */
   workflowName: string;
   /** 调用参数摘要（截断的序列化形态——展示/日志用途的行内小摘要；恢复读面优先
@@ -168,12 +168,12 @@ export interface AgentStartedEvent extends AgentIdentity, EventEnvelope { // oe-
    */
   phase?: string;
   /**
-   * [D6 绑定消解] 本 call 绑定的子代理 record id（成员复用池「name→recordId」
+   * [D6 绑定消解] 本 call 绑定的子代理 record id（成员复用池「name→subagentId」
    * 路由绑定的字段化承载——同名续写路由按绑定字段查，跨崩溃恢复从 record 折叠
    * 重建；独立 member-pool 词表成员随 [D6] 删除）。首派（新建成员）缺省；
    * 续写（复用既有成员）携带。可选 = 读取面对旧格式行与首派帧放行。
    */
-  memberRecordId?: string;
+  memberSubagentId?: string;
   /**
    * 入参全文（resolveAgentOpts 规范化后 opts 的 canonical JSON 序列化——设计
    * §3.1 载荷表 agent-started 行「入参」；读放量重审轴「agent-started 入参全文
@@ -446,8 +446,8 @@ export type WorkflowRunEvent =
 
 /**
  * 写侧入参形态：事件去掉 seq（seq 由 journal 单写者分配——单调性的构造性保证，
- * 调用方无法传错；与 record 侧 RecordEventInput（execution/persistence/
- * record-events.ts）同构）。DistributiveOmit
+ * 调用方无法传错；与 record 侧 SubagentEventInput（execution/persistence/
+ * subagent-events.ts）同构）。DistributiveOmit
  * 使联合逐成员 Omit（保持判别键窄化能力）。
  *
  * 状态机消费面（TransitionTrigger 的事件族）即本形态——seq 是 journal 存储层的
@@ -481,7 +481,7 @@ export interface RunEventJournal { // oe-exempt:20261023:framework:载荷契约�
   /**
    * 追加一条事件（JSONL 单行），返回落盘的完整事件（含分配的 seq）——调用方据
    * 此同步构造 v2 终态条目 / 物化投影（同一事件的单点载荷源；与 record 侧
-   * RecordEventStream.append 契约同构）。入参是无 seq 的 input 形态（seq 分配权
+   * SubagentEventStream.append 契约同构）。入参是无 seq 的 input 形态（seq 分配权
    * 在 journal 实装内，构造性单调）；runId 显式传参而非从事件取——仅 run-created
    * 携带 runId，目标文件定位不依赖事件形态。
    *

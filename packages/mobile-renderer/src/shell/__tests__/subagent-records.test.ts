@@ -8,7 +8,7 @@ import {
 import { __testing } from '../../bootstrap'
 import { createLifecycleEffects } from '@taiji/core'
 import { chatStore, sessionStore } from '../app-runtime'
-import type { SubagentRecord } from '@taiji/shared'
+import type { Subagent } from '@taiji/shared'
 import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { activeSheet, resetSheetManagerForTesting } from '../sheet-manager'
@@ -16,7 +16,7 @@ import { i18n } from '../../i18n'
 import RunBand from '../../features/RunBand.vue'
 
 
-function record(overrides: Partial<SubagentRecord> & { subagentId: string }): SubagentRecord {
+function record(overrides: Partial<Subagent> & { subagentId: string }): Subagent {
   return {
     sessionFile: null,
     agent: 'general-purpose',

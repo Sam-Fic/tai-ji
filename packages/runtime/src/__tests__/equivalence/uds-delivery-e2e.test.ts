@@ -349,10 +349,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         // 不双投：会话记录里该标记恰好一条
         expect(await countUserEntriesContaining(fx, MARK)).toBe(1)
         // 记录行仍在（ok 不删承诺行——ok 是可丢加速索引）；同 id 单调累积视作一行
-        const recordIds = readStoreLines(file)
+        const subagentIds = readStoreLines(file)
           .filter((l) => l.t === 'record')
           .map((l) => (l.r as { id?: string })?.id)
-        expect(new Set(recordIds)).toEqual(new Set([DELIVERY_ID]))
+        expect(new Set(subagentIds)).toEqual(new Set([DELIVERY_ID]))
       } finally {
         h?.dispose()
         await fx?.dispose().catch(() => {})
@@ -413,10 +413,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         )
         // 恰好一次（补投不翻倍）
         expect(await countUserEntriesContaining(fx2, MARK)).toBe(1)
-        const recordIds = readStoreLines(file)
+        const subagentIds = readStoreLines(file)
           .filter((l) => l.t === 'record')
           .map((l) => (l.r as { id?: string })?.id)
-        expect(new Set(recordIds)).toEqual(new Set([DELIVERY_ID]))
+        expect(new Set(subagentIds)).toEqual(new Set([DELIVERY_ID]))
       } finally {
         h?.dispose()
         await fx?.dispose().catch(() => {})
@@ -846,19 +846,19 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
       try {
         const { buildChildEnv } = await import('../../../../pi-subagent-cli/src/child-env.ts')
         // 身份键名 SSOT = SDK identity-env 常量（设计文档写的 PI_SUBAGENT_ID 是宽泛提法，
-        // 实装键 = PI_SUBAGENT_SELF_RECORD_ID；核实项以实装为准）
+        // 实装键 = PI_SUBAGENT_SELF_SUBAGENT_ID；核实项以实装为准）
         const { SUBAGENT_IDENTITY_ENV } = await import('../../../../subagent-engine-sdk/src/identity-env.ts')
         const TASK_MAX = 2_000
         const fullTask = `D7-${'x'.repeat(2_500)}-TAIL`
         const childEnv = buildChildEnv(
           {
-            recordId: 'sa-d7',
+            subagentId: 'sa-d7',
             agentName: 'explore',
             task: fullTask,
             model: undefined,
             sessionDir: join(dataRoot, 'child-sessions'),
             cwd: dataRoot,
-            sessionRootId: 'root-d7',
+            mainSessionId: 'root-d7',
           },
           { ...process.env },
         )
@@ -872,7 +872,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         expect(taskText.length).toBeLessThanOrEqual(TASK_MAX + 64)
         // 身份键独立：id / agent / depth 不在 task 正文里，而是各自 env 键
         expect(taskEnv).not.toContain('sa-d7')
-        expect(childEnv[SUBAGENT_IDENTITY_ENV.selfRecordId]).toBe('sa-d7')
+        expect(childEnv[SUBAGENT_IDENTITY_ENV.selfSubagentId]).toBe('sa-d7')
         expect(childEnv[SUBAGENT_IDENTITY_ENV.agent]).toBe('explore')
         expect(childEnv[SUBAGENT_IDENTITY_ENV.depth]).toBe('1')
 
@@ -883,7 +883,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         })
         const childSeen = JSON.parse(printed) as Record<string, string>
         expect(childSeen[SUBAGENT_IDENTITY_ENV.task]).toBe(taskText)
-        expect(childSeen[SUBAGENT_IDENTITY_ENV.selfRecordId]).toBe('sa-d7')
+        expect(childSeen[SUBAGENT_IDENTITY_ENV.selfSubagentId]).toBe('sa-d7')
         expect(childSeen[SUBAGENT_IDENTITY_ENV.agent]).toBe('explore')
         expect(childSeen[SUBAGENT_IDENTITY_ENV.depth]).toBe('1')
 
@@ -1044,10 +1044,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         )
         expect(await countUserEntriesContaining(fx2, NEW)).toBe(1)
         expect(await countUserEntriesContaining(fx2, OLD)).toBe(0) // 旧文本从未落会话记录
-        const recordIds = readStoreLines(file)
+        const subagentIds = readStoreLines(file)
           .filter((l) => l.t === 'record')
           .map((l) => (l.r as { id?: string })?.id)
-        expect(new Set(recordIds)).toEqual(new Set([DELIVERY_ID])) // id 不变
+        expect(new Set(subagentIds)).toEqual(new Set([DELIVERY_ID])) // id 不变
       } finally {
         h?.dispose()
         h2?.dispose()

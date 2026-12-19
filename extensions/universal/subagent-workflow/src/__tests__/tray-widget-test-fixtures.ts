@@ -1,5 +1,5 @@
 // tray-widget-test-fixtures.ts —— 托盘件三测试文件（tray-widget-buttons / workflow-tray-widget /
-// interface/gui/tray-widget）共用的 fixture 单点：record fixture（真 SubagentRecordView 形状）、
+// interface/gui/tray-widget）共用的 fixture 单点：record fixture（真 SubagentView 形状）、
 // tab-bar 树解包辅助、段纯 list-tree 结构断言、推送点 mock 注册。
 //
 // 本模块**不得值导入 @zhushanwen/subagent-core**：interface/gui/tray-widget.test 整体 mock
@@ -14,7 +14,7 @@
 import { expect, vi } from "vitest";
 import type { Mock } from "vitest";
 import type { GuiComponent, GuiComponentProps, HostContainerAction, TreeItem } from "@zhushanwen/extension-protocol";
-import type { SubagentRecordView } from "@zhushanwen/subagent-core";
+import type { SubagentView } from "@zhushanwen/subagent-core";
 import type { UiLocale } from "../i18n.ts";
 
 /** 托盘件测试共享 mock 面（vi.hoisted 聚合对象——vitest 禁止直接 export hoisted 变量，
@@ -55,8 +55,8 @@ export type ActionBarItem = GuiComponentProps["action-bar"]["items"][number];
  */
 export const TRAY_TEST_LOCALE: UiLocale = "zh-CN";
 
-/** record fixture（字段见 core assembly/types.ts SubagentRecordView；三测试文件单点）。 */
-export function makeRecord(over: Partial<SubagentRecordView> = {}): SubagentRecordView {
+/** record fixture（字段见 core assembly/types.ts SubagentView；三测试文件单点）。 */
+export function makeRecord(over: Partial<SubagentView> = {}): SubagentView {
   return {
     id: "rec-1",
     agent: "worker",
@@ -66,8 +66,8 @@ export function makeRecord(over: Partial<SubagentRecordView> = {}): SubagentReco
     mode: "sync",
     startedAt: 1000,
     endedAt: 2000,
-    rootSessionId: undefined,
-    parentRecordId: undefined,
+    mainSessionId: undefined,
+    parentSubagentId: undefined,
     depth: 0,
     turns: 1,
     totalTokens: 10,
@@ -79,11 +79,11 @@ export function makeRecord(over: Partial<SubagentRecordView> = {}): SubagentReco
     error: undefined,
     sessionFile: undefined,
     ...over,
-  } as SubagentRecordView;
+  } as SubagentView;
 }
 
 /** failed record fixture：失败轮（failedRoundOf 命中——failure 存在且非 user.cancelled）。 */
-export function makeFailedRecord(over: Partial<SubagentRecordView> = {}): SubagentRecordView {
+export function makeFailedRecord(over: Partial<SubagentView> = {}): SubagentView {
   return makeRecord({
     id: "rec-fail",
     agent: "reviewer",

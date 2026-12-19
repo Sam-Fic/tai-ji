@@ -4,7 +4,7 @@
 //
 // 背景（装配错位事故面）：对账 sweep 曾用缺省根读 workflow run state，而 pi 宿主真实
 // 落盘 = JsonlRunStore 的 run 记录目录——两目录生产不相交 → 判据恒 missing →
-// sweep 按终态补注销**活跃 run**。修复后装配点以 rootSessionId 为分区键解析目录
+// sweep 按终态补注销**活跃 run**。修复后装配点以 mainSessionId 为分区键解析目录
 // （execution/workflow-state-root.ts 的 resolvePiWorkflowRunsDir，壳侧
 // session-lifecycle 的 resolveWorkflowRunsDir 薄消费同一单源）。
 //
@@ -14,7 +14,7 @@
 //   ② 非法 sid（路径穿越形态）被同域校验拒绝（fail-fast，不落到树外）；
 //   ③ findRunSettlementEvidence(stateDir, runId)（[W2/V1 D6] 判据源改接
 //      journal/manifest 终态证据）在真实布局命中 running/终态/missing；
-//   ④ sweep 装配链（runPendingReconcileSweepForService，binding 注入 rootSessionId）
+//   ④ sweep 装配链（runPendingReconcileSweepForService，binding 注入 mainSessionId）
 //      端到端：running run 不补注销（修复前被误注销的事故方向）、终态 run 补注销。
 //
 // 写删目标全部 mkdtempSync 自建自删（禁触真实数据目录纪律）。
@@ -28,13 +28,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { findRunSettlementEvidence } from "../../execution/persistence/run-state-evidence.ts";
 import { RUN_EVENTS_SUFFIX } from "../../shared/run-vocabulary.ts";
 import { createRunEventJournal, setRunEventJournalDirForTest } from "../../execution/persistence/run-event-journal.ts";
-import { SubagentRecordStore } from "../../execution/persistence/record-store.ts";
+import { SubagentStore } from "../../execution/persistence/subagent-store.ts";
 import { runPendingReconcileSweepForService } from "../../execution/registry-reconcile/sweep-binding.ts";
 import type { ReconcileSweepBinding } from "../../execution/registry-reconcile/sweep-binding.ts";
 import {
   resolvePiWorkflowRunsDir,
-  setPiWorkflowRootSessionId,
-  clearPiWorkflowRootSessionId,
+  setPiWorkflowMainSessionId,
+  clearPiWorkflowMainSessionId,
   listWorkflowRunsDirs,
 } from "../../execution/assembly/workflow-state-root.ts";
 
@@ -47,7 +47,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  clearPiWorkflowRootSessionId();
+  clearPiWorkflowMainSessionId();
   vi.unstubAllEnvs();
   vi.useRealTimers();
   fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
@@ -61,14 +61,14 @@ describe("resolvePiWorkflowRunsDir（session 存储树 runs 目录单源）", ()
   });
 
   it("进程级锚（无参形态）→ 同一目录（晚绑定：initSession 绑定后写侧/读侧同源）", () => {
-    setPiWorkflowRootSessionId(SID);
+    setPiWorkflowMainSessionId(SID);
     expect(resolvePiWorkflowRunsDir(undefined, tmpDir)).toBe(
       path.join(tmpDir, "ext-sessions", SID, "workflow", "runs"),
     );
   });
 
   it("进程级锚未绑定 → fail-fast（静默回落固定目录会让 run 记录落到非归属会话树上）", () => {
-    expect(() => resolvePiWorkflowRunsDir()).toThrow(/no rootSessionId bound/);
+    expect(() => resolvePiWorkflowRunsDir()).toThrow(/no mainSessionId bound/);
   });
 
   it("非法 sid（路径穿越形态）→ 同域校验 throw", () => {
@@ -124,13 +124,13 @@ describe("findRunSettlementEvidence(stateDir) × 真实 JsonlRunStore 布局（�
 
 describe("sweep 装配链端到端（runPendingReconcileSweepForService × 真实布局）", () => {
   /**
-   * 装配 harness：binding 注入 rootSessionId（生产装配点 = SubagentService 的
-   * baselines deps 回调，initSession 后 rootSessionId 即就位），run state 判据直接
+   * 装配 harness：binding 注入 mainSessionId（生产装配点 = SubagentService 的
+   * baselines deps 回调，initSession 后 mainSessionId 即就位），run state 判据直接
    * 读解析出的目录——证明「生产装配点读的目录 = run state 真实落盘目录」（同源布局
    * 闭环）。
    */
   function setupSweep(): { runsDir: string } {
-    // sweep 装配点经 resolvePiWorkflowRunsDir(rootSessionId)（无 dataDir 入参）解析
+    // sweep 装配点经 resolvePiWorkflowRunsDir(mainSessionId)（无 dataDir 入参）解析
     // 目录——数据根经 env 注入，与生产链（ENV_WHITELIST_PREFIXES 注入 pi 进程）同形态。
     vi.stubEnv("TAIJI_AGENT_DATA_DIR", tmpDir);
     const runsDir = resolvePiWorkflowRunsDir(SID);
@@ -153,7 +153,7 @@ describe("sweep 装配链端到端（runPendingReconcileSweepForService × 真�
 
   function makeBinding(sessionFile: string, appended: Array<{ customType: string; data: unknown }>): ReconcileSweepBinding {
     return {
-      getStore: () => new SubagentRecordStore(() => path.join(tmpDir, "records")),
+      getStore: () => new SubagentStore(() => path.join(tmpDir, "records")),
       getPi: () =>
         ({
           appendEntry: (type: string, data: unknown) => appended.push({ customType: type, data }),
@@ -161,7 +161,7 @@ describe("sweep 装配链端到端（runPendingReconcileSweepForService × 真�
           sendMessage: vi.fn(),
         }) as unknown as NonNullable<ReturnType<ReconcileSweepBinding["getPi"]>>,
       getMainSessionFile: () => sessionFile,
-      getRootSessionId: () => SID,
+      getMainSessionId: () => SID,
     };
   }
 

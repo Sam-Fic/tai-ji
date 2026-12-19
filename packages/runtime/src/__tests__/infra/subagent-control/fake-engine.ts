@@ -178,7 +178,7 @@ export class FakeEngineChild extends EventEmitter {
     this.stderr.emit('data', Buffer.from(`${text}\n`, 'utf8'))
   }
 
-  /** fd3 出一帧镜像行（`{v, recordId, seq, b64}` NDJSON）。 */
+  /** fd3 出一帧镜像行（`{v, subagentId, seq, b64}` NDJSON）。 */
   emitMirrorLine(frame: Record<string, unknown>): void {
     this.stdio[3].emit('data', Buffer.from(`${JSON.stringify(frame)}\n`, 'utf8'))
   }
@@ -191,7 +191,7 @@ export class FakeEngineChild extends EventEmitter {
       this.emitLine(JSON.stringify({
         id: 'rev-child-1',
         method: 'host/childSpawned',
-        params: { pid: childPid, recordId: 'rec-1' },
+        params: { pid: childPid, subagentId: 'rec-1' },
       }))
     }
     return childPid

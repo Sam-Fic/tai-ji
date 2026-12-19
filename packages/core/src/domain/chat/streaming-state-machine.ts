@@ -4,7 +4,7 @@
  * 从 chat store 提取「messages ref 的 streaming→终态 mutate + 断连瞬态清理」内聚逻辑：
  * - applySubagentStreamDelta：subagent streaming delta 吸收（替换非追加，contentBlock 幂等）
  * - finalizeSubagentStream：subagent streaming 收尾（sealed 检查，幂等 no-op）
- * - [B2 subagent-stream-chunk §4.3] per (virtualId, recordId) 增量 chunk 消费状态机：
+ * - [B2 subagent-stream-chunk §4.3] per (virtualId, subagentId) 增量 chunk 消费状态机：
  *   applySubagentStreamChunk（chunk 优先序四步）/ applySubagentStreamState（拉取响应
  *   按序判定四分支 + 水位回放）/ requestSubagentStreamState（拉取统一入口，在途去重）/
  *   sealSubagentStream（sealedMsgSeq 单调水位）/ clearSubagentChunkState[ForSession]
@@ -132,7 +132,7 @@ export interface SubagentStreamChunk {
 export type SubagentStreamStateSnapshot = ServerMessageMap['session.getSubagentStreamState']
 
 /**
- * per (virtualId, recordId) 分区状态机（设计 §4.3，禁全局槽位——record 切换互不污染）。
+ * per (virtualId, subagentId) 分区状态机（设计 §4.3，禁全局槽位——record 切换互不污染）。
  * 非 Vue 响应式状态（[ADR-0049 例外]：纯流式簿记，渲染只走 messages ref overlay 路径）。
  * 仅本模块内部分区表使用（不进 domain/chat 出口，消费方 = createStreamingStateMachine 闭包）。
  */
@@ -175,11 +175,11 @@ export interface StreamingStateMachineDeps {
   /**
    * [B2 subagent-stream-chunk §4.3] subagent 流状态拉取执行器（core 不直接发 RPC，renderer
    * 层经 ChatStoreOptions.subagentStreamPull 注入）。
-   * 入参 (virtualId, recordId)；renderer 侧实现按 extractMainSessionId(virtualId) 解析主
+   * 入参 (virtualId, subagentId)；renderer 侧实现按 extractMainSessionId(virtualId) 解析主
    * session 后调 api.session.getSubagentStreamState。reject = 连接断开 / 显式错误回执。
    * 缺省（未接线）＝失步拉取 no-op（core 单测 / 未装配环境，缓冲保留、下一条 chunk 重触发）。
    */
-  subagentStreamPull?: (virtualId: string, recordId: string) => Promise<SubagentStreamStateSnapshot>
+  subagentStreamPull?: (virtualId: string, subagentId: string) => Promise<SubagentStreamStateSnapshot>
 }
 
 /**
@@ -275,7 +275,7 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
   // （deps.subagentStreamPull，core 不直接发 RPC）；无定时器/宽限窗（ADR-0122）——
   // 失败重触发 = 事件驱动（下一条 chunk 到达）。
 
-  /** per (virtualId, recordId) 分区表（禁全局槽位；非响应式，ADR-0049 例外同 entryStates 判据） */
+  /** per (virtualId, subagentId) 分区表（禁全局槽位；非响应式，ADR-0049 例外同 entryStates 判据） */
   const chunkPartitions = new Map<string, Map<string, SubagentChunkPartitionState>>()
 
   /**
@@ -287,7 +287,7 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
 
   /**
    * 同 record 在途拉取去重（C-data-18：禁止手写「同 key 并发异步去重 + settle 清理」
-   * 同构实现，一律组装 createInflightDedup；key = `${virtualId}::${recordId}`）。
+   * 同构实现，一律组装 createInflightDedup；key = `${virtualId}::${subagentId}`）。
    * 槽独立于分区实例：分区清除/重建不弃在途拉取，其 settle（成功/失败）照常由 factory
    * 引用比对清槽——修复前手写 boolean 位存在「旧拉取 rejection 清到重建后新分区」的
    * 瞬时去重击穿，factory 槽位与分区生命周期解耦后该窗口不存在。
@@ -305,16 +305,16 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
     degradedVersion.value += 1
   }
 
-  function getOrCreateChunkPartition(virtualId: string, recordId: string): SubagentChunkPartitionState {
+  function getOrCreateChunkPartition(virtualId: string, subagentId: string): SubagentChunkPartitionState {
     let byRecord = chunkPartitions.get(virtualId)
     if (!byRecord) {
       byRecord = new Map()
       chunkPartitions.set(virtualId, byRecord)
     }
-    let state = byRecord.get(recordId)
+    let state = byRecord.get(subagentId)
     if (!state) {
       state = createChunkPartition()
-      byRecord.set(recordId, state)
+      byRecord.set(subagentId, state)
     }
     return state
   }
@@ -388,7 +388,7 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
    * 设计不变量「单条 WS 连接内广播有序」（§4.3）下正常 chunk 流只出现前向序号，该分支
    * 不改变任何可达形态的行为。
    */
-  function processSubagentStreamChunk(virtualId: string, recordId: string, state: SubagentChunkPartitionState, chunk: SubagentStreamChunk, batchAppend = false): void {
+  function processSubagentStreamChunk(virtualId: string, subagentId: string, state: SubagentChunkPartitionState, chunk: SubagentStreamChunk, batchAppend = false): void {
     // 1. 消息边界（先边界后序号）
     if (chunk.msgSeq < state.msgSeq) return // 陈旧 chunk（含回放中的旧消息残留），丢弃
     if (chunk.msgSeq > state.msgSeq) {
@@ -413,7 +413,7 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
     if (chunk.deltaSeq > state.expectedDeltaSeq) {
       flushPendingChunkAppend(virtualId, state) // 失步 chunk 不上屏；已攒增量先物化
       state.buffer.push(chunk)
-      requestSubagentStreamState(virtualId, recordId)
+      requestSubagentStreamState(virtualId, subagentId)
       return
     }
     // 4. < expected → 已含于最近一次拉取结果，丢弃
@@ -427,18 +427,18 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
    * 无定时重试——ADR-0122）。
    * 未注入执行器（deps.subagentStreamPull 缺省）→ no-op（缓冲保留）。
    */
-  function requestSubagentStreamState(virtualId: string, recordId: string): void {
+  function requestSubagentStreamState(virtualId: string, subagentId: string): void {
     if (!subagentStreamPull) return
-    const key = `${virtualId}::${recordId}`
+    const key = `${virtualId}::${subagentId}`
     // 在途即返回（单消费者）：响应消费由首次发起方的 then 单点承接。复用路径不得再
     // attach then——factory 复用语义是「复用者拿到同一 promise、各自 attach 各自消费」，
     // 而本处消费（applySubagentStreamState）非幂等读，同响应双应用会把回放推进过的
     // expected 重置回响应水位（状态回退）。
     if (pullDedup.has(key)) return
-    const { promise } = pullDedup.run(key, () => subagentStreamPull(virtualId, recordId))
+    const { promise } = pullDedup.run(key, () => subagentStreamPull(virtualId, subagentId))
     void promise
       .then((response) => {
-        applySubagentStreamState(virtualId, recordId, response)
+        applySubagentStreamState(virtualId, subagentId, response)
       })
       .catch(() => {
         // 失败保持失步态（设计 §4.3「拉取失败与无应答」），定稿不受影响（entry 权威兜底）。
@@ -466,9 +466,9 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
    * expected = lastDeltaSeq + 1，回放过滤条件 deltaSeq >= expected 即「> 水位回放、
    * <= 水位丢弃」。
    */
-  function applySubagentStreamState(virtualId: string, recordId: string, response: SubagentStreamStateSnapshot): void {
+  function applySubagentStreamState(virtualId: string, subagentId: string, response: SubagentStreamStateSnapshot): void {
     if (isEvictedVirtualKey(virtualId)) return // [P-02-2] 已驱逐分区不复活（含在途拉取驱逐后才 settle 的迟到响应，内部 applySubagentStreamDelta / 回放均不可达）
-    const state = getOrCreateChunkPartition(virtualId, recordId)
+    const state = getOrCreateChunkPartition(virtualId, subagentId)
     // 0. degraded（M3 D6）先于按序判定透传：reply 是 tee 当前状态的全量快照，非累计事件；
     //    found=false 的降级回执（协议形态 msgSeq=0）会走分支 1 早退，故必须先采集。
     //    非降级快照（字段缺省 = 未降级）覆盖回 false —— 查询快照即当前事实。
@@ -491,22 +491,22 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
     const replay = state.buffer
     state.buffer = []
     for (const chunk of replay) {
-      processSubagentStreamChunk(virtualId, recordId, state, chunk, true)
+      processSubagentStreamChunk(virtualId, subagentId, state, chunk, true)
     }
     flushPendingChunkAppend(virtualId, state) // [F17] 批尾统一物化（单次 join + 单次提交）
   }
 
   /**
-   * chunk 入口（renderer subscribeStream handler 分派调用）：per (virtualId, recordId)
+   * chunk 入口（renderer subscribeStream handler 分派调用）：per (virtualId, subagentId)
    * 取或建分区后走单一 chunk 管线。触发点 ②（首见缺前缀）由「新建分区 + 第 3 步失步」
    * 组合承载：无状态机首条 chunk 若 deltaSeq > 0，边界推进后 expected = 0 必失步入
    * buffer 并触发拉取；「无状态机 + deltaSeq = 0」= 干净起步，直接建状态机追加、不拉取
    * （§4.3，否则每条 record 流式启动都多一次稳态冗余 RPC）。
    */
-  function applySubagentStreamChunk(virtualId: string, recordId: string, msgSeq: number, deltaSeq: number, delta: string): void {
+  function applySubagentStreamChunk(virtualId: string, subagentId: string, msgSeq: number, deltaSeq: number, delta: string): void {
     if (isEvictedVirtualKey(virtualId)) return // [P-02-2] 已驱逐分区不复活，见 applySubagentStreamDelta 处机制说明
-    const state = getOrCreateChunkPartition(virtualId, recordId)
-    processSubagentStreamChunk(virtualId, recordId, state, { msgSeq, deltaSeq, delta })
+    const state = getOrCreateChunkPartition(virtualId, subagentId)
+    processSubagentStreamChunk(virtualId, subagentId, state, { msgSeq, deltaSeq, delta })
   }
 
   /**
@@ -515,37 +515,37 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
    * 不动消息）——缺前缀晚接入场景下，access 拉取响应的分支 1 判定依赖该水位已在清除时
    * 记账。W 路径清除消息不带 msgSeq、不进本状态机（§4.1，renderer 分派侧保证）。
    */
-  function sealSubagentStream(virtualId: string, recordId: string, msgSeq: number): void {
+  function sealSubagentStream(virtualId: string, subagentId: string, msgSeq: number): void {
     if (isEvictedVirtualKey(virtualId)) return // [P-02-2] 已驱逐分区不因晚到清除帧重建（水位随重开拉取/清除帧重建）
-    const state = getOrCreateChunkPartition(virtualId, recordId)
+    const state = getOrCreateChunkPartition(virtualId, subagentId)
     if (msgSeq > state.sealedMsgSeq) state.sealedMsgSeq = msgSeq
   }
 
   /**
    * [DC-8] 降级位推送写入口（session.subagentStreamDegraded 广播的消费侧）：runtime
-   * markDegraded 的一次性信号直写 per-(virtualId, recordId) degraded 位——与拉取响应
+   * markDegraded 的一次性信号直写 per-(virtualId, subagentId) degraded 位——与拉取响应
    * （applySubagentStreamState 第 0 步）同一位，推送只是即时性补强，拉取快照仍是权威
    * 来源（非降级快照会把位覆盖回 false）。幂等（位已真时 setPartitionDegraded 零副作用），
    * 分区不存在时创建（只置位不动消息实体）。
    */
-  function markSubagentStreamDegraded(virtualId: string, recordId: string): void {
+  function markSubagentStreamDegraded(virtualId: string, subagentId: string): void {
     if (isEvictedVirtualKey(virtualId)) return // [P-02-2] 已驱逐分区不因降级广播重建（真值随重开拉取响应恢复）
-    setPartitionDegraded(getOrCreateChunkPartition(virtualId, recordId), true)
+    setPartitionDegraded(getOrCreateChunkPartition(virtualId, subagentId), true)
   }
 
   /**
    * 分区/record 级清除（生命周期挂点：record 删除 / 虚拟分区删除路径由 renderer 接线，
-   * ADR-0049 分区范式）。recordId 缺省删整个 virtualId 名下全部分区。
+   * ADR-0049 分区范式）。subagentId 缺省删整个 virtualId 名下全部分区。
    */
-  function clearSubagentChunkState(virtualId: string, recordId?: string): void {
+  function clearSubagentChunkState(virtualId: string, subagentId?: string): void {
     const byRecord = chunkPartitions.get(virtualId)
     if (!byRecord) return
-    if (recordId === undefined) {
+    if (subagentId === undefined) {
       chunkPartitions.delete(virtualId)
       degradedVersion.value += 1 // 降级读口响应式刷新（分区删除也是 degraded 位变化）
       return
     }
-    if (!byRecord.delete(recordId)) return
+    if (!byRecord.delete(subagentId)) return
     if (byRecord.size === 0) chunkPartitions.delete(virtualId)
     degradedVersion.value += 1
   }
@@ -582,10 +582,10 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
    * 流已降级（镜像 seq 空洞 → runtime 停止发布，内容以落盘为准；重开/刷新可见完整历史）。
    * 响应式依赖 degradedVersion（分区表非响应式，见其注释）；分区清除后回落 false。
    */
-  function isSubagentStreamDegraded(virtualId: string, recordId: string): boolean {
+  function isSubagentStreamDegraded(virtualId: string, subagentId: string): boolean {
     // 版本依赖：degraded 位翻转时触发下游 computed 重算（分区表非响应式）
     void degradedVersion.value
-    return chunkPartitions.get(virtualId)?.get(recordId)?.degraded ?? false
+    return chunkPartitions.get(virtualId)?.get(subagentId)?.degraded ?? false
   }
 
   /**

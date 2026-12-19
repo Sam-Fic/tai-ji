@@ -10,7 +10,7 @@ import { isPidAlive } from '../../../utils/protocol-background-task.js';
 import { lastFakeEngine, resetFakeEngines, type FakeEngineChild } from './fake-engine.js';
 import { TestAgent, byeAndExpectClosed, cleanupTestServers, connectAgent, expectOpened, launchSpec, makeRegisteredTmpDir, makeServer, makeTmpDir, rmTmpDir, setupServer as setupServer_z2, waitFor } from './test-helpers.js';
 import type { ServerMessage } from '@taiji/shared';
-import { CONTROL_ENV_ROOT_SESSION_ID, CONTROL_ENV_SOCKET, ENGINE_ENV_DENY_LIST, ENGINE_ENV_L0_INFRA_KEYS, SUBAGENT_CONTROL_CLOSED_REASONS as SUBAGENT_CONTROL_CLOSED_REASONS_z2, SUBAGENT_CONTROL_FRAME_KINDS as SUBAGENT_CONTROL_FRAME_KINDS_z2, buildEngineChildEnv, buildOutboundChildEnv } from '@zhushanwen/subagent-engine-sdk';
+import { CONTROL_ENV_MAIN_SESSION_ID, CONTROL_ENV_SOCKET, ENGINE_ENV_DENY_LIST, ENGINE_ENV_L0_INFRA_KEYS, SUBAGENT_CONTROL_CLOSED_REASONS as SUBAGENT_CONTROL_CLOSED_REASONS_z2, SUBAGENT_CONTROL_FRAME_KINDS as SUBAGENT_CONTROL_FRAME_KINDS_z2, buildEngineChildEnv, buildOutboundChildEnv } from '@zhushanwen/subagent-engine-sdk';
 import { EventEmitter } from 'node:events';
 import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join, resolve } from 'node:path';
@@ -43,7 +43,7 @@ const VALID_LAUNCH = {
   args: [],
   cwd: '/tmp',
   envPrefixes: [],
-  rootSessionId: 'sess-1',
+  mainSessionId: 'sess-1',
 }
 
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
@@ -65,34 +65,34 @@ describe('parseControlInboundFrame', () => {
     expect(frame?.kind).toBe('engine_open')
     if (frame?.kind === 'engine_open') {
       expect(frame.launch.engineId).toBe('fake-engine')
-      expect(frame.launch.rootSessionId).toBe('sess-1')
-      expect(frame.launch.parentRecordId).toBeUndefined()
+      expect(frame.launch.mainSessionId).toBe('sess-1')
+      expect(frame.launch.parentSubagentId).toBeUndefined()
     }
 
     const aliased = parseControlInboundFrame(JSON.stringify({
       v: 1, kind: 'engine_open', id: 4,
-      launch: { ...VALID_LAUNCH, rootSessionId: 'sess-stale' },
-      rootSessionId: 'sess-authoritative',
-      parentRecordId: 'rec-parent',
+      launch: { ...VALID_LAUNCH, mainSessionId: 'sess-stale' },
+      mainSessionId: 'sess-authoritative',
+      parentSubagentId: 'rec-parent',
       depth: 2,
-      recordId: 'rec-self',
+      subagentId: 'rec-self',
     }))
     if (aliased?.kind === 'engine_open') {
-      expect(aliased.launch.rootSessionId).toBe('sess-authoritative')
-      expect(aliased.launch.parentRecordId).toBe('rec-parent')
+      expect(aliased.launch.mainSessionId).toBe('sess-authoritative')
+      expect(aliased.launch.parentSubagentId).toBe('rec-parent')
       expect(aliased.launch.depth).toBe(2)
-      expect(aliased.launch.recordId).toBe('rec-self')
+      expect(aliased.launch.subagentId).toBe('rec-self')
     } else {
       expect.unreachable('aliased engine_open should parse')
     }
   })
 
-  it('engine_open：launch 形状守卫（engineId/entryPath/cwd/rootSessionId 非空 string、args/envPrefixes 全 string）', () => {
+  it('engine_open：launch 形状守卫（engineId/entryPath/cwd/mainSessionId 非空 string、args/envPrefixes 全 string）', () => {
     const base = { v: 1, kind: 'engine_open', id: 1 }
     expect(parseControlInboundFrame(JSON.stringify({ ...base, launch: { ...VALID_LAUNCH, engineId: '' } }))).toBeNull()
     expect(parseControlInboundFrame(JSON.stringify({ ...base, launch: { ...VALID_LAUNCH, entryPath: 42 } }))).toBeNull()
     expect(parseControlInboundFrame(JSON.stringify({ ...base, launch: { ...VALID_LAUNCH, args: ['ok', 1] } }))).toBeNull()
-    expect(parseControlInboundFrame(JSON.stringify({ ...base, launch: { ...VALID_LAUNCH, rootSessionId: '' } }))).toBeNull()
+    expect(parseControlInboundFrame(JSON.stringify({ ...base, launch: { ...VALID_LAUNCH, mainSessionId: '' } }))).toBeNull()
     expect(parseControlInboundFrame(JSON.stringify({ ...base, launch: 'not-object' }))).toBeNull()
     expect(parseControlInboundFrame(JSON.stringify({ ...base }))).toBeNull()
   })
@@ -276,7 +276,7 @@ const BASE_OPTS = {
   piExecutable: '/opt/pi/bin/pi-darwin-arm64',
   piDir: '/opt/pi/bin',
   controlSocket: '/tmp/dd/run/subagent-1.sock',
-  rootSessionId: 'sess-root-1',
+  mainSessionId: 'sess-root-1',
   rawMirror: true,
 }
 
@@ -323,10 +323,10 @@ describe('buildEngineLaunchEnv 键集合（锚定 u-foundation 冻结清单）',
   })
 
   it('rawMirror=false / control 缺席 → 对应键显式删除（不残留基座旧值）', () => {
-    const off = buildEngineLaunchEnv({ ...BASE_OPTS, rawMirror: false, controlSocket: undefined, rootSessionId: undefined })
+    const off = buildEngineLaunchEnv({ ...BASE_OPTS, rawMirror: false, controlSocket: undefined, mainSessionId: undefined })
     expect(off.TAIJI_ENGINE_RAW_MIRROR).toBeUndefined()
     expect(off[CONTROL_ENV_SOCKET]).toBeUndefined()
-    expect(off[CONTROL_ENV_ROOT_SESSION_ID]).toBeUndefined()
+    expect(off[CONTROL_ENV_MAIN_SESSION_ID]).toBeUndefined()
   })
 
   it('纯函数：不 mutate 入参基座（runtimeEnv 快照零副作用）', () => {
@@ -346,7 +346,7 @@ describe('local vs runtime launch env 等价（D4 env 形状测试，验收 ⑤�
   const HOST_ENV_LOCAL = {
     ...RUNTIME_ENV,
     [CONTROL_ENV_SOCKET]: '/tmp/dd/run/subagent-1.sock',
-    [CONTROL_ENV_ROOT_SESSION_ID]: 'sess-root-1',
+    [CONTROL_ENV_MAIN_SESSION_ID]: 'sess-root-1',
     PI_CODING_AGENT_DIR: '/tmp/dd/agent',
     PATH: '/opt/pi/bin:/usr/bin:/bin',
     // 刻意不含 TAIJI_ENGINE_RAW_MIRROR：该键是 runtime 宿主宣告（D4 矩阵 engine 行），
@@ -375,7 +375,7 @@ describe('local vs runtime launch env 等价（D4 env 形状测试，验收 ⑤�
     'TAIJI_AGENT_SUBAGENT',
     'PI_CODING_AGENT_DIR',
     CONTROL_ENV_SOCKET,
-    CONTROL_ENV_ROOT_SESSION_ID,
+    CONTROL_ENV_MAIN_SESSION_ID,
   ]
 
   it('关键键双侧在场且值一致', () => {
@@ -665,16 +665,16 @@ async function setupServer(overrides: Record<string, unknown> = {}): Promise<Sub
 
 
 /** 一条镜像 wire 帧（引擎侧 raw-mirror writer 的对偶形状）。 */
-function mirrorFrame(recordId: string, seq: number, line: string): Record<string, unknown> {
-  return { v: 1, recordId, seq, b64: Buffer.from(line, 'utf8').toString('base64') }
+function mirrorFrame(subagentId: string, seq: number, line: string): Record<string, unknown> {
+  return { v: 1, subagentId, seq, b64: Buffer.from(line, 'utf8').toString('base64') }
 }
 
 
 /** fixture 的两帧剧本：message_start + text_delta（保持 assistant 流 in-flight）。 */
-function fixtureFrames(recordId: string, gap: boolean): Array<Record<string, unknown>> {
+function fixtureFrames(subagentId: string, gap: boolean): Array<Record<string, unknown>> {
   return [
-    mirrorFrame(recordId, 0, JSON.stringify({ type: 'message_start', message: { role: 'assistant', content: [], timestamp: 1 } })),
-    mirrorFrame(recordId, gap ? 2 : 1, JSON.stringify({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '镜像内容' } })),
+    mirrorFrame(subagentId, 0, JSON.stringify({ type: 'message_start', message: { role: 'assistant', content: [], timestamp: 1 } })),
+    mirrorFrame(subagentId, gap ? 2 : 1, JSON.stringify({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '镜像内容' } })),
   ]
 }
 

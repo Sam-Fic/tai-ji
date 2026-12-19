@@ -9,7 +9,7 @@
  *    tiebreak + 僵尸 running × 新 attempt 终态，设计检查点③）/ 无 stepIndex 检查 /
  *    跨 run 桶隔离 / 幂等；
  * 2. R1 两态→四态映射矩阵 13 值域逐行（SubagentStopReason 全枚举，含中断族三值与兜底行）；
- * 3. subagent-record v2 条目 → SubagentRecord 身份域派生视图（parentRunId/stepIndex/origin）；
+ * 3. subagent-record v2 条目 → Subagent 身份域派生视图（parentRunId/stepIndex/origin）；
  * 4. 水位信号：steps / 步骤状态序列变化触发信号、同值重放去重 + V10 信号量上界
  *    （4-agent run 信号条数 ≤ 迁移波次数）；
  * 5. V9 重试三段序列（设计 §4.1 V9）：同一 (parentRunId, stepIndex) 键下 attempt1
@@ -35,12 +35,12 @@ import { routeJournalReport } from '../journal-report-router.js'
 import type { IMessageBus } from '../../message-bus/message-bus.js'
 import type { IProcessManager, IPiEngine } from '../../ports/pi-engine.js'
 import type { ISessionStore } from '../../ports/session.js'
-import type { SubagentRecord, WorkflowAgentCall, WorkflowRunRecord } from '@taiji/shared'
+import type { Subagent, WorkflowAgentCall, WorkflowRunRecord } from '@taiji/shared'
 
 // ── fixture 构造（手造 entry / 派生视图对象，U1 透传链无关——parentRunId 已在现行 entry）──
 
-/** SubagentRecord 直构（合并函数单元输入；必填字段最小化 + overrides）。 */
-function rec(overrides: Partial<SubagentRecord> & Pick<SubagentRecord, 'subagentId'>): SubagentRecord {
+/** Subagent 直构（合并函数单元输入；必填字段最小化 + overrides）。 */
+function rec(overrides: Partial<Subagent> & Pick<Subagent, 'subagentId'>): Subagent {
   return {
     sessionFile: null,
     agent: 'reviewer',
@@ -75,15 +75,15 @@ function traceCall(id: number, overrides: Partial<WorkflowAgentCall> = {}): Work
 
 /**
  * 自描述 subagent-record v2 entry 族（registered 恒有 + settled 仅终态形态，即
- * status !== 'running' 时合成）——data schema 见 core record-entry.ts。
+ * status !== 'running' 时合成）——data schema 见 core subagent-entry.ts。
  *
  * 返回 ARRAY（append-only 两条小条目形态），call site 用 spread 展开：
  * `[...subagentRecordEntry({ ... })]`。
  *
- * 身份字段缺省值：agent/slug/task 造数据；rootSessionId 缺省 's1' = SessionRecords
- * harness 的会话 id（journal 派生视图按 rootSessionId === sessionId 过滤注册条目）；
+ * 身份字段缺省值：agent/slug/task 造数据；mainSessionId 缺省 's1' = SessionRecords
+ * harness 的会话 id（journal 派生视图按 mainSessionId === sessionId 过滤注册条目）；
  * origin 缺省 'tool'；depth 0；startedAt 缺省 0。overrides 里未识别的键（parentRunId/
- * stepIndex/origin/rootSessionId/agent/slug/task/parentRecordId/depth/startedAt）进
+ * stepIndex/origin/mainSessionId/agent/slug/task/parentSubagentId/depth/startedAt）进
  * 注册条目；终态键（stopReason/outcome/error/endedAt/turns/totalTokens/model/
  * thinkingLevel/sessionFile/result）只进 settled 条目。
  */
@@ -119,7 +119,7 @@ function subagentRecordEntry(
         task: 'do review',
         slug: 'rev',
         origin: 'tool',
-        rootSessionId: 's1',
+        mainSessionId: 's1',
         depth: 0,
         ...identity,
         startedAt,
@@ -159,7 +159,7 @@ function wf2Event(runId: string, seq: number, fields: Record<string, unknown>): 
   const base: Record<string, unknown> = { v: 1, ts: 1000 + seq, seq, ...fields }
   if (fields.type === 'run.created') {
     base.runId = runId
-    base.rootSessionId = 's1'
+    base.mainSessionId = 's1'
     base.workflowName = 'test-flow'
     base.displayScriptPath = `/tmp/${runId}.js`
     base.scriptSource = 'const x = 1'
@@ -347,7 +347,7 @@ describe('合并矩阵全形态（D2 R2/R3）', () => {
     expect(twice[0]!.agentCalls.map((c) => c.id)).toEqual([0, 5])
   })
 
-  it('成员复用续写行：record.stepIndex 恒首派步位，续写 call.id 按 call.memberRecordId 反查被复用 record 填 sessionId（D6 绑定透传——修复前该行 sessionId 永久缺失、点击永久 no-op）', () => {
+  it('成员复用续写行：record.stepIndex 恒首派步位，续写 call.id 按 call.memberSubagentId 反查被复用 record 填 sessionId（D6 绑定透传——修复前该行 sessionId 永久缺失、点击永久 no-op）', () => {
     // 复用 record：同名 agent 第二轮复用首轮 record（不新建），stepIndex 恒 0；首轮已 settled
     const reused = rec({
       subagentId: 'sa-reuse-1',
@@ -358,12 +358,12 @@ describe('合并矩阵全形态（D2 R2/R3）', () => {
     })
     const run = wf([
       traceCall(0, { agent: 'draft', status: 'done', sessionId: 'sa-reuse-1' }),
-      // 续写行：fold 透传的 agent-started.memberRecordId（stepIndex 桶对它永远 miss）
-      traceCall(1, { agent: 'draft', status: 'running', memberRecordId: 'sa-reuse-1' }),
+      // 续写行：fold 透传的 agent-started.memberSubagentId（stepIndex 桶对它永远 miss）
+      traceCall(1, { agent: 'draft', status: 'running', memberSubagentId: 'sa-reuse-1' }),
     ])
     const merged = mergeWorkflowStepRecords([run], [reused])[0]!
     expect(merged.agentCalls[0]!.sessionId).toBe('sa-reuse-1') // stepIndex 关联（原链路不变）
-    expect(merged.agentCalls[1]!.sessionId).toBe('sa-reuse-1') // memberRecordId 反查（修复链路）
+    expect(merged.agentCalls[1]!.sessionId).toBe('sa-reuse-1') // memberSubagentId 反查（修复链路）
     // overlay 后复用行状态随被复用 record 权威（同一对话流的第二次调用）
     expect(merged.agentCalls[1]!.status).toBe('running')
   })
@@ -372,7 +372,7 @@ describe('合并矩阵全形态（D2 R2/R3）', () => {
     const candidates = [rec({ subagentId: 'sa-1', parentRunId: 'run-1', stepIndex: 0, status: 'running' })]
     const run = wf([
       traceCall(0, { status: 'done', sessionId: 'sa-1' }),
-      traceCall(1, { agent: 'draft', status: 'running', memberRecordId: 'sa-unknown' }), // 查无 record
+      traceCall(1, { agent: 'draft', status: 'running', memberSubagentId: 'sa-unknown' }), // 查无 record
       traceCall(2, { agent: 'draft', status: 'running' }), // 无绑定键
     ])
     const merged = mergeWorkflowStepRecords([run], candidates)[0]!
@@ -381,7 +381,7 @@ describe('合并矩阵全形态（D2 R2/R3）', () => {
   })
 
   it('复用行反查受 parentRunId 桶隔离（其他 run 的同 id record 不进本 run 反查域）', () => {
-    const run = wf([traceCall(1, { agent: 'draft', status: 'running', memberRecordId: 'sa-cross' })], 'run-1')
+    const run = wf([traceCall(1, { agent: 'draft', status: 'running', memberSubagentId: 'sa-cross' })], 'run-1')
     const candidates = [rec({ subagentId: 'sa-cross', parentRunId: 'run-2', stepIndex: 1, status: 'running' })]
     const merged = mergeWorkflowStepRecords([run], candidates)[0]!
     expect(merged.agentCalls[0]!.sessionId).toBeUndefined()
@@ -445,7 +445,7 @@ describe('R1 两态→四态映射矩阵（D2 R1，SubagentStopReason 词表成�
 // ── 3. 提取器派生视图透出（P2：v2 条目 data 已有，派生视图透出）───────────────────
 
 describe('subagent-extractor 派生视图透出 workflow 身份域', () => {
-  it('subagent-record v2 注册条目的 parentRunId / stepIndex / origin 映射进 SubagentRecord', () => {
+  it('subagent-record v2 注册条目的 parentRunId / stepIndex / origin 映射进 Subagent', () => {
     const entries = [
       ...subagentRecordEntry({
         id: 'sa-wf-1', origin: 'workflow', parentRunId: 'run-x', stepIndex: 2,

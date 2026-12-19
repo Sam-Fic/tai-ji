@@ -166,7 +166,7 @@ function inlineSizeOf(value: unknown): number {
 
 type RunRuntime = {
 	runId: string;
-	rootSessionId: string;
+	mainSessionId: string;
 	journalPath: string;
 	view: WorkflowRun;
 	writer: JournalWriter;
@@ -208,7 +208,7 @@ type RuntimeHistory = {
 
 /** startRun 入参（脚本读取与 meta/args/静态校验在引擎内单点执行）。 */
 export type StartRunInput = {
-	rootSessionId: string;
+	mainSessionId: string;
 	/** 脚本绝对路径（displayScriptPath 纯展示；源码一次性读入冻结）。 */
 	scriptPath: string;
 	args: Record<string, unknown>;
@@ -225,7 +225,7 @@ export type StartRunResult = {
 
 /** resume 入参（args 可选深比；model/thinkingLevel 可选切换）。 */
 export type ResumeRunInput = {
-	rootSessionId: string;
+	mainSessionId: string;
 	runId: string;
 	args?: Record<string, unknown>;
 	model?: string;
@@ -271,12 +271,12 @@ export class Workflow2Engine {
     return this.runs.has(runId);
   }
 
-  private runsDir(rootSessionId: string): string {
-    return resolvePiWorkflowRunsDir(rootSessionId);
+  private runsDir(mainSessionId: string): string {
+    return resolvePiWorkflowRunsDir(mainSessionId);
   }
 
-  private journalPath(rootSessionId: string, runId: string): string {
-    return `${this.runsDir(rootSessionId)}/${runId}.jsonl`;
+  private journalPath(mainSessionId: string, runId: string): string {
+    return `${this.runsDir(mainSessionId)}/${runId}.jsonl`;
   }
 
   // ── startRun ────────────────────────────────────────────────────────────
@@ -318,12 +318,12 @@ export class Workflow2Engine {
     if (input.model !== undefined) this.ports.assertModelAvailable(input.model);
 
     const runId = generateWorkflowRunId();
-    const path = this.journalPath(input.rootSessionId, runId);
+    const path = this.journalPath(input.mainSessionId, runId);
     const writer = new JournalWriter(path, 1);
     const created = await writer.append({
       type: "run.created",
       runId,
-      rootSessionId: input.rootSessionId,
+      mainSessionId: input.mainSessionId,
       host: `pid-${process.pid}`,
       workflowName: meta.name,
       ...(input.slug !== undefined ? { slug: input.slug } : {}),
@@ -335,8 +335,8 @@ export class Workflow2Engine {
       ...(input.thinkingLevel !== undefined ? { thinkingLevel: input.thinkingLevel } : {}),
     } as PendingEvent);
     const view = reduce([created]);
-    this.publishJournalEvent(input.rootSessionId, runId, path, created, view);
-    const runtime = this.createRuntime(runId, input.rootSessionId, path, writer, view, source);
+    this.publishJournalEvent(input.mainSessionId, runId, path, created, view);
+    const runtime = this.createRuntime(runId, input.mainSessionId, path, writer, view, source);
     this.ports.registerPending({ id: runId, name: meta.name });
     this.launchWorker(runtime, input.args, source, input.model, input.thinkingLevel);
     return { runId, journalPath: path, workflowName: meta.name };
@@ -369,11 +369,11 @@ export class Workflow2Engine {
 	 * 任一校验失败均零事件写入（journal 字节无损，run 保持 interrupted）。
 	 */
   private async resumeCriticalSection(input: ResumeRunInput): Promise<{ runId: string }> {
-    const path = this.journalPath(input.rootSessionId, input.runId);
+    const path = this.journalPath(input.mainSessionId, input.runId);
     let lockRelease: (() => void) | undefined;
     try {
       lockRelease = this.acquireResumeLockOrThrow(path, input.runId);
-      assertNotLegacyRunOnly(this.runsDir(input.rootSessionId), input.runId);
+      assertNotLegacyRunOnly(this.runsDir(input.mainSessionId), input.runId);
       const { events, view } = this.strictRead(path, input.runId);
       const firstFrame = this.assertResumableState(input, events, view);
       const { settledIndexes, envelopes } = this.buildReplayEnvelopes(input, events, view);
@@ -392,11 +392,11 @@ export class Workflow2Engine {
         previewEvent(live, event);
         const envelope = await writer.append(event);
         live = applyEvent(live, envelope);
-        this.publishJournalEvent(input.rootSessionId, input.runId, path, envelope, live);
+        this.publishJournalEvent(input.mainSessionId, input.runId, path, envelope, live);
       };
       await this.appendResumeEvents(input, live, append, settledIndexes.length);
 
-      const runtime = this.createRuntime(input.runId, input.rootSessionId, path, writer, live, firstFrame.scriptSource, {
+      const runtime = this.createRuntime(input.runId, input.mainSessionId, path, writer, live, firstFrame.scriptSource, {
         spillPart,
         logCount: logProgress.count,
         logTruncated: logProgress.truncated,
@@ -463,7 +463,7 @@ export class Workflow2Engine {
     const envelopes = new Map<number, StepOutcomeEnvelope>();
     const unavailable: string[] = [];
     // 相对 spillRef 的解析锚（会话树搬迁后指针按目录展开；历史 journal 写绝对路径）。
-    const artifactsDir = runArtifactsDir(input.rootSessionId);
+    const artifactsDir = runArtifactsDir(input.mainSessionId);
     for (const [index, step] of view.steps) {
       if (step.status === "running") continue; // 断点：重派，无回放信封
       const restored = restoreSettledEnvelope(step, artifactsDir);
@@ -540,9 +540,9 @@ export class Workflow2Engine {
 
   // ── abortRun / interruptRun / settleRun / setModel ──────────────────────
 
-  async abortRun(rootSessionId: string, runId: string, reason = "user abort"): Promise<void> {
+  async abortRun(mainSessionId: string, runId: string, reason = "user abort"): Promise<void> {
     const runtime = this.runs.get(runId);
-    if (runtime !== undefined && runtime.rootSessionId === rootSessionId) {
+    if (runtime !== undefined && runtime.mainSessionId === mainSessionId) {
       if (runtime.view.lifecycle === "terminal") {
         throw new Workflow2Error("already_terminal", `run ${runId} already terminal`);
       }
@@ -558,7 +558,7 @@ export class Workflow2Engine {
     }
     // 非活跃（跨进程 / 重启后）：锁内读盘分诊 + 锁内分配 seq（否则两个调用方各读到
     // 同一事件数 → 同 seq 双写，journal 永久 stream_corrupted 而两次调用都成功）。
-    const settledView = await this.editJournal(rootSessionId, runId, async (ctx) => {
+    const settledView = await this.editJournal(mainSessionId, runId, async (ctx) => {
       if (ctx.view.lifecycle === "terminal") {
         throw new Workflow2Error("already_terminal", `run ${runId} already terminal`);
       }
@@ -573,11 +573,11 @@ export class Workflow2Engine {
   }
 
   /** 被动中断（shutdown / session_tree / 崩溃收编）：run.interrupted，不发通知。 */
-  async interruptRun(rootSessionId: string, runId: string, cause: "shutdown" | "crash" | "startup_sweep", reason: string): Promise<void> {
+  async interruptRun(mainSessionId: string, runId: string, cause: "shutdown" | "crash" | "startup_sweep", reason: string): Promise<void> {
     const runtime = this.runs.get(runId);
     // 归属守卫（与 abortRun/setModel 同判据）：跨会话调用不得中断别人的在途 run，
     // 不匹配则按磁盘分支处理（别人的会话目录里没有它的 journal，读面自然拒绝）。
-    if (runtime !== undefined && runtime.rootSessionId === rootSessionId) {
+    if (runtime !== undefined && runtime.mainSessionId === mainSessionId) {
       if (runtime.view.lifecycle !== "running") return;
       runtime.aborting = true;
       runtime.dispatchAbort.abort(reason);
@@ -593,7 +593,7 @@ export class Workflow2Engine {
     // 判活——活宿主持有 run，外部写它的 journal 就是第二写者（同 seq 双写风险）；
     // 死宿主（崩溃残留）才由本进程收编追加。host 字段缺席（旧 journal）无活性
     // 事实可依，按收编默认放行（收编链的存在理由就是崩溃恢复）。
-    await this.editJournal(rootSessionId, runId, async (ctx) => {
+    await this.editJournal(mainSessionId, runId, async (ctx) => {
       if (ctx.view.lifecycle !== "running") return;
       const owner = hostPidOf(ctx.view);
       if (owner !== undefined && isPidAlive(owner)) {
@@ -679,9 +679,9 @@ export class Workflow2Engine {
   }
 
   /** setModel：running / interrupted 热切落 model.overridden；terminal 拒绝（UC-19/20）。 */
-  async setModel(rootSessionId: string, runId: string, provider: string, modelId: string, thinkingLevel?: string): Promise<void> {
+  async setModel(mainSessionId: string, runId: string, provider: string, modelId: string, thinkingLevel?: string): Promise<void> {
     const runtime = this.runs.get(runId);
-    if (runtime !== undefined && runtime.rootSessionId === rootSessionId) {
+    if (runtime !== undefined && runtime.mainSessionId === mainSessionId) {
       if (runtime.view.lifecycle === "terminal") {
         throw new Workflow2Error("already_terminal", `run ${runId} already terminal; model override rejected`);
       }
@@ -692,7 +692,7 @@ export class Workflow2Engine {
     // running 态拒绝（稳态单写者归属）：running = 活宿主的 worker 正在推进该 run，
     // 外部进程对它 editJournal 就是第二写者（同 seq 双写 / 覆盖活写者的事实）。旧文案
     // 「running 也允许」的缺口由宿主记录缺席造成，归属判据在本分支 fail-fast 收口。
-    await this.editJournal(rootSessionId, runId, async (ctx) => {
+    await this.editJournal(mainSessionId, runId, async (ctx) => {
       if (ctx.view.lifecycle === "terminal") {
         throw new Workflow2Error("already_terminal", `run ${runId} already terminal; model override rejected`);
       }
@@ -726,38 +726,38 @@ export class Workflow2Engine {
 
   // ── status 投影（内存活跃 + 磁盘同源 reduce；旧 .record.jsonl 不混入）────
 
-  statusView(rootSessionId: string, runId: string): { summary: RunSummaryRow; steps: StepDetailRow[]; view: WorkflowRun } {
+  statusView(mainSessionId: string, runId: string): { summary: RunSummaryRow; steps: StepDetailRow[]; view: WorkflowRun } {
     // 归属守卫（与 abortRun/setModel 同判据）：内存 runtime 只按属主会话供给；不匹配
     // 走磁盘分支（别人的会话目录里没有该 run 的 journal，读面自然拒绝）——否则同进程
     // 另一个会话拿 runId 就能读出 spec.args / scriptSource 与步骤明细。
     const owned = this.runs.get(runId);
-    const runtime = owned !== undefined && owned.rootSessionId === rootSessionId ? owned : undefined;
+    const runtime = owned !== undefined && owned.mainSessionId === mainSessionId ? owned : undefined;
     if (runtime === undefined) {
       // 磁盘读面：legacy-only run 先守卫（api.md：按 id 显式查询报
       // legacy_format_unsupported，不落 stream_corrupted/missing 误判）。
-      assertNotLegacyRunOnly(this.runsDir(rootSessionId), runId);
+      assertNotLegacyRunOnly(this.runsDir(mainSessionId), runId);
     }
-    const view = runtime !== undefined ? runtime.view : this.strictRead(this.journalPath(rootSessionId, runId), runId).view;
+    const view = runtime !== undefined ? runtime.view : this.strictRead(this.journalPath(mainSessionId, runId), runId).view;
     // 回显面与磁盘事实分治：本方法三处出口都进模型/用户上下文（workflow_control
     // status 回吐、托盘详情、session_read 家族跳转），视图一律过 redactRunViewEcho。
     // 磁盘 journal/spill 保留原文作回放依据与取证源（见 storage/redact.ts 头注）。
     const echo = redactRunViewEcho(view);
-    return { summary: summaryRowOf(echo, this.journalPath(rootSessionId, runId)), steps: stepRowsOf(echo), view: echo };
+    return { summary: summaryRowOf(echo, this.journalPath(mainSessionId, runId)), steps: stepRowsOf(echo), view: echo };
   }
 
   /** 全部已知 run 摘要（活跃内存优先，磁盘扫描补齐）。 */
-  listSummaries(rootSessionId: string): RunSummaryRow[] {
+  listSummaries(mainSessionId: string): RunSummaryRow[] {
     const rows = new Map<string, RunSummaryRow>();
     for (const runtime of this.runs.values()) {
-      if (runtime.rootSessionId !== rootSessionId) continue;
+      if (runtime.mainSessionId !== mainSessionId) continue;
       rows.set(runtime.runId, summaryRowOf(runtime.view, runtime.journalPath));
     }
-    const runsDir = this.runsDir(rootSessionId);
+    const runsDir = this.runsDir(mainSessionId);
     for (const runId of this.listRunIdsOrThrow(runsDir)) {
       if (rows.has(runId)) continue;
       try {
-        const { view } = this.strictRead(this.journalPath(rootSessionId, runId), runId);
-        rows.set(runId, summaryRowOf(view, this.journalPath(rootSessionId, runId)));
+        const { view } = this.strictRead(this.journalPath(mainSessionId, runId), runId);
+        rows.set(runId, summaryRowOf(view, this.journalPath(mainSessionId, runId)));
       } catch (err) {
         // 存储不可用不是「这个 run 不存在」：吞掉会让安全依据（run 清单）显示为空，
         // 而发起/续跑随后在半路以裸 EACCES 崩掉。单文件损坏仍按 api.md 降级
@@ -807,15 +807,15 @@ export class Workflow2Engine {
     if (settlement.result !== undefined) {
       return this.deliverSettlementOf(view, settlement.outcome, settlement.result);
     }
-    const restored = restoreSpilledResult(settlement.spillRef, settlement.spillSha256, runArtifactsDir(view.spec.rootSessionId));
+    const restored = restoreSpilledResult(settlement.spillRef, settlement.spillSha256, runArtifactsDir(view.spec.mainSessionId));
     return this.deliverSettlementOf(view, settlement.outcome, restored.result, restored.reason);
   }
 
   /** 会话的活跃（running）runId 集（session_shutdown / sweep 消费用）。 */
-  activeRunIds(rootSessionId: string): string[] {
+  activeRunIds(mainSessionId: string): string[] {
     const ids: string[] = [];
     for (const runtime of this.runs.values()) {
-      if (runtime.rootSessionId === rootSessionId && runtime.view.lifecycle === "running") ids.push(runtime.runId);
+      if (runtime.mainSessionId === mainSessionId && runtime.view.lifecycle === "running") ids.push(runtime.runId);
     }
     return ids;
   }
@@ -824,7 +824,7 @@ export class Workflow2Engine {
 
   private createRuntime(
     runId: string,
-    rootSessionId: string,
+    mainSessionId: string,
     journalPath: string,
     writer: JournalWriter,
     view: WorkflowRun,
@@ -834,13 +834,13 @@ export class Workflow2Engine {
     const skeleton = parseCallSiteSkeleton(scriptSource, view.spec.declaredPhases ?? []);
     const runtime: RunRuntime = {
       runId,
-      rootSessionId,
+      mainSessionId,
       journalPath,
       view,
       writer,
       worker: undefined,
       dispatchAbort: new AbortController(),
-      spill: new SpillWriter(runArtifactsDir(rootSessionId), runId, history.spillPart ?? 0),
+      spill: new SpillWriter(runArtifactsDir(mainSessionId), runId, history.spillPart ?? 0),
       logCount: history.logCount ?? 0,
       logTruncated: history.logTruncated ?? false,
       replay: undefined,
@@ -1193,7 +1193,7 @@ export class Workflow2Engine {
       throw err;
     }
     runtime.view = applyEvent(runtime.view, envelope);
-    this.publishJournalEvent(runtime.rootSessionId, runtime.runId, runtime.journalPath, envelope, runtime.view);
+    this.publishJournalEvent(runtime.mainSessionId, runtime.runId, runtime.journalPath, envelope, runtime.view);
   }
 
   /**
@@ -1201,11 +1201,11 @@ export class Workflow2Engine {
 	 * applyEvent 更新内存视图之后）：订阅器异常仅记日志，不反向改变执行。view 是折叠
 	 * 产物快照（applyEvent 每次产新对象），订阅方持有旧引用不影响后续提交。
 	 */
-  private publishJournalEvent(rootSessionId: string, runId: string, journalPath: string, event: WorkflowRunEvent, view: WorkflowRun): void {
+  private publishJournalEvent(mainSessionId: string, runId: string, journalPath: string, event: WorkflowRunEvent, view: WorkflowRun): void {
     const publish = this.ports.onJournalEvent;
     if (publish === undefined) return;
     try {
-      publish({ rootSessionId, runId, journalPath, event, view });
+      publish({ mainSessionId, runId, journalPath, event, view });
     } catch (err) {
       this.ports.log?.("warn", `onJournalEvent subscriber failed for ${runId} seq ${event.seq}; execution unaffected`, err);
     }
@@ -1221,12 +1221,12 @@ export class Workflow2Engine {
 	 * 消除同进程竞争，跨进程锁消除多进程竞争，锁内重读消除「锁外事件数过时」。
 	 */
   private async editJournal(
-    rootSessionId: string,
+    mainSessionId: string,
     runId: string,
     edit: (ctx: JournalEditContext) => Promise<void>,
   ): Promise<WorkflowRun> {
     return this.serializeRun(runId, async () => {
-      const path = this.journalPath(rootSessionId, runId);
+      const path = this.journalPath(mainSessionId, runId);
       let release: (() => void) | undefined;
       try {
         release = acquireLockSync(path);
@@ -1237,7 +1237,7 @@ export class Workflow2Engine {
         throw err;
       }
       try {
-        assertNotLegacyRunOnly(this.runsDir(rootSessionId), runId);
+        assertNotLegacyRunOnly(this.runsDir(mainSessionId), runId);
         const { events, view } = this.strictRead(path, runId);
         const writer = new JournalWriter(path, events.length + 1);
         let live = view;
@@ -1246,7 +1246,7 @@ export class Workflow2Engine {
           previewEvent(live, event);
           const envelope = await writer.append(event);
           live = applyEvent(live, envelope);
-          this.publishJournalEvent(rootSessionId, runId, path, envelope, live);
+          this.publishJournalEvent(mainSessionId, runId, path, envelope, live);
         };
         await edit({ view, append });
         await writer.flush();
@@ -1340,7 +1340,7 @@ export class Workflow2Engine {
         // 结构化脱敏在前（按键名 + 字符串形态），截断在后：先截 2000 字会把一个
         // 长 token 切成「不再是 token 形态」的片段，脱敏随即失察。
         ...(result !== undefined ? { resultSummary: boundedSummary(redactForEcho(result)) } : {}),
-        eventsJournalPath: this.journalPath(view.spec.rootSessionId, view.spec.runId),
+        eventsJournalPath: this.journalPath(view.spec.mainSessionId, view.spec.runId),
       },
     });
   }
@@ -1420,7 +1420,7 @@ function buildStepSettledEvent(
     ...(eventResult !== undefined ? { result: eventResult } : {}),
     ...(spillRef !== undefined ? { spillRef } : {}),
     ...(spillSha256 !== undefined ? { spillSha256 } : {}),
-    ...(envelope.memberRecordId !== undefined ? { memberRecordId: envelope.memberRecordId } : {}),
+    ...(envelope.memberSubagentId !== undefined ? { memberSubagentId: envelope.memberSubagentId } : {}),
     ...(envelope.sessionFile !== undefined ? { sessionFile: envelope.sessionFile } : {}),
     ...(envelope.toolCallCount !== undefined ? { toolCallCount: envelope.toolCallCount } : {}),
     ...(envelope.usage !== undefined ? { usage: envelope.usage } : {}),

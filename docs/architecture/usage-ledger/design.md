@@ -14,7 +14,7 @@
 | G6 | 聚合在 runtime 侧做，原始记录不出 runtime（RPC 只回传聚合结果，含按来源分组的聚合视图） | 「宿主建议：聚合在 runtime 侧做，原始记录不出 runtime（RPC 只回传聚合结果）」 | 机制——分位值数组只在 runtime 内存持有；RPC 响应仅聚合视图 | B8 | brief 二节 J6 |
 | G7 | 入账时机=统计页打开时惰性入账（拉取驱动），不 watch、不轮询、不加后台任务 | 「宿主建议：入账时机 = 统计页打开时惰性入账（拉取驱动）；不 watch 文件、不轮询、不加后台任务」 | 机制——RPC 触发 ingestSync 单飞；无 watcher/interval/常驻任务（ADR-0122 合规） | B13 | brief 二节 J5 + 任务仓 AGENTS.md「ADR-0122 事实驱动」红线 |
 | G8 | 用量记录隐私语义两案显式呈现，待用户裁决（默认案B：行不带 sessionId） | 「宿主建议：用量记录不带 sessionId（隐私语义：删会话不留痕），另给「清除使用统计」入口」 | 显式取舍——设计按案B出全量细节；案A 代价全列于方案对比④，用户未裁决前不锁死 | B8 | brief 二节 J3（用户未明确回应，R4「尽量保留原始数据」与本条张力须显式呈现） |
-| G9 | subagent 会话与 workflow 派发出的 agent 消耗全部入账（用户裁决 2026-12-01：都要记录） | 「subagent 和 workflow，都是消耗的，都要记录」 | 机制——入账源清单三类：主会话 `getSessionsDir()` 两层 / subagent 会话 `agent/subagents/*/sessions/*.jsonl` / zcode 引擎消耗 `engines/zcode/session-db/db.sqlite` 的 turn_usage+tool_usage 表；workflow 自身不产生独立消耗，其消耗=派出的 agent 会话，归属键 `subagents 目录下的 records 记录文件` 的 rootSessionId+parentRunId | B14、B15、B16 | 用户裁决原句（brief 二节 J4 已更新） |
+| G9 | subagent 会话与 workflow 派发出的 agent 消耗全部入账（用户裁决 2026-12-01：都要记录） | 「subagent 和 workflow，都是消耗的，都要记录」 | 机制——入账源清单三类：主会话 `getSessionsDir()` 两层 / subagent 会话 `agent/subagents/*/sessions/*.jsonl` / zcode 引擎消耗 `engines/zcode/session-db/db.sqlite` 的 turn_usage+tool_usage 表；workflow 自身不产生独立消耗，其消耗=派出的 agent 会话，归属键 `subagents 目录下的 records 记录文件` 的 mainSessionId+parentRunId | B14、B15、B16 | 用户裁决原句（brief 二节 J4 已更新） |
 | G10 | 本运行只交付设计，暂不实施 | 「然后走 tree-plant 进行方案设计和审查，用 mid subagent。暂不实施」 | 显式取舍——产物=四文档（design/acceptance/api/fact-check），零代码改动 | 不可机验：文档交付物（root gate 核对四文档存在与章节完整） | brief R4 原句 + brief 六节「不做：任何代码实现」 |
 
 ### 适用性表
@@ -158,7 +158,7 @@ c/r/u 型：按现扫描 ③④⑤ 类对应字段入账（usage 六字段同 m 
 | 源 | 路径/读取方式 | 增量机制 | 说明 |
 |---|---|---|---|
 | s-main | `getSessionsDir()` 根层 + 一层 encodeCwd 子目录（ packages/runtime/src/services/usage/usage-ingest-service.ts listSessionFiles；`.tmp-migrate-*` 排除规则同源） | per-file 游标（mtimeMs/size/tailHash） | 主会话 |
-| s-sub-pi | `getPiAgentDir()/subagents/*/sessions/*.jsonl`（pi 引擎派发的 subagent，与主会话同构，复用同一提取器） | per-file 游标（同上） | 归属取同目录 `subagents 目录下的 records 记录文件` 的 rootSessionId / parentRunId / origin / engine |
+| s-sub-pi | `getPiAgentDir()/subagents/*/sessions/*.jsonl`（pi 引擎派发的 subagent，与主会话同构，复用同一提取器） | per-file 游标（同上） | 归属取同目录 `subagents 目录下的 records 记录文件` 的 mainSessionId / parentRunId / origin / engine |
 | s-zcode | `getDataDir()/engines/zcode/session-db/db.sqlite`（只读打开）：`turn_usage` + `tool_usage` 两表 | per-table 游标（表内自增 rowid 高水位 + 行内容指纹） | zcode 引擎的消耗不落 pi 会话文件，只能读库；库文件缺失/损坏 → 视为空源并计数（fail-visible，不崩） |
 
 **zcode 源的记录映射**：`turn_usage` 一行 → 一条 m 型记录（session_id→fk、turn_id→记录键、started_at→ts、input/output/reasoning/cacheRead/cacheWrite 直接映射 usage、duration_ms→du、tool_call_count/tool_error_count→tc/to）；`tool_usage` 一行 → 一条 t 型记录（tool_name→tn、completed_at-started_at→du、status→err 判定）。模型/provider 取自 `dwf_actor`/`session` 关联（无关联时诚实回退 '(unknown)'）。zcode 库只读打开，绝不写——避免与 zcode 引擎竞争。
@@ -251,7 +251,7 @@ c/r/u 型占比小（压缩/重命名/缓存保活事件），按 m 型预算并
 | A11 | subagent + 主会话合计体量对 1GB 预算的影响（已裁决全量入账） | 探针实测：主会话 11,582 事件/1.4MB 投影 + subagent 42,183 事件/4.9MB 投影 = 53,765 事件/6.3MB，100× ≈634MB |
 | A12 | zcode 引擎 turn_usage/tool_usage 表字段与规模可支撑统计 | sqlite3 只读核对表结构与行数（turn_usage 14,089 行、tool_usage 528,943 行）+ 归属列（session_id/turn_id/tool_name/status/started_at/completed_at） |
 | A13 | pi 引擎 subagent 会话可复用主会话提取器（同构 JSONL） | 抽样核对 agent/subagents/*/sessions/*.jsonl 的消息结构与字段（assistant usage/toolCall/toolResult durationMs/isError） |
-| A14 | subagent 记录与主会话归属键可用 | 核对 subagents 目录下的 records 记录文件 的 rootSessionId/parentRunId/origin/engine 字段存在性 |
+| A14 | subagent 记录与主会话归属键可用 | 核对 subagents 目录下的 records 记录文件 的 mainSessionId/parentRunId/origin/engine 字段存在性 |
 
 ## 待用户裁决清单（D1 不停等，全部登记）
 
@@ -310,7 +310,7 @@ c/r/u 型占比小（压缩/重命名/缓存保活事件），按 m 型预算并
 | 契约与存储 | shared 类型/常量/paths（含 getUsageLedgerDir / getSubagentSessionsDir / getZcodeSessionDbPath）+ ledger store I/O（append/rebuild/撕裂尾/cursors 原子写） | — | B2、B3、B4、B9 |
 | 提取单源 | 明细提取器抽取 + scanFile 消费重构（行为保持，存量 fixture 全绿为锚） | 契约与存储 | B1、B10 |
 | 入账链路（主会话） | ingestSync 增量扫描/游标/世代/单飞/删除剪除 | 提取单源 | B5、B6、B12、B13 |
-| 入账链路（subagent） | pi subagent 会话扫描（复用提取器）+ record 归属读取（rootSessionId/parentRunId/origin/engine） | 入账链路（主会话） | B14 |
+| 入账链路（subagent） | pi subagent 会话扫描（复用提取器）+ record 归属读取（mainSessionId/parentRunId/origin/engine） | 入账链路（主会话） | B14 |
 | 入账链路（zcode） | zcode 库只读适配：turn_usage/tool_usage 映射 + 表级高水位游标 + 库缺失/损坏 fail-visible | 入账链路（subagent） | B15 |
 | 聚合与 RPC | 分析聚合（分位数/工具细分/按来源分组 groups）+ usage.getAnalysis/clearLedger + protocol | 入账链路（zcode） | B7、B8、B16、C1、C2 |
 | UI 消费 | 统计页分析区块（含来源筛选：主会话/subagent/workflow）+ 清除入口 + mock seam | 聚合与 RPC | T1、T2、T3、T4 |

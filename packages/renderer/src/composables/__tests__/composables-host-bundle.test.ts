@@ -31,7 +31,7 @@ import { SUBAGENT_RECORD_CUSTOM_TYPE } from '@taiji/shared'
 import type {
   InboundFrameDroppedInfo,
   ServerMessage,
-  SubagentRecord,
+  Subagent,
   WorkflowRunRecord,
 } from '@taiji/shared'
 import { dispatchGlobal } from '@taiji/core/transport/api'
@@ -141,8 +141,8 @@ describe('主题行 swatch 快照 ↔ style.css 对拍（改 token 必同批同�
 // 来源节：useBackgroundWork（原 node 环境文件）
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** 构造最小合法 SubagentRecord（仅必填字段）。 */
-function makeSubagent(overrides: Partial<SubagentRecord>): SubagentRecord {
+/** 构造最小合法 Subagent（仅必填字段）。 */
+function makeSubagent(overrides: Partial<Subagent>): Subagent {
   return {
     subagentId: 'sub-1',
     sessionFile: null,
@@ -306,7 +306,7 @@ describe('useBackgroundWork × runtime extractor 真实派生视图产物（R3-1
     })
     const registeredData: Record<string, unknown> = {
       v: 2, kind: 'registered', id, agent: 'worker', task: 't', slug: 's',
-      rootSessionId: 's-proj', depth: 0, startedAt: 1000,
+      mainSessionId: 's-proj', depth: 0, startedAt: 1000,
     }
     // origin 缺省 = 存量 record 语义（派生视图侧归一 undefined）——fixture 不代填默认值
     if (extra.origin !== undefined) registeredData.origin = extra.origin

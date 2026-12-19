@@ -2,14 +2,14 @@
  * 引擎通道注册表 + channel 树（M3，设计 relay-spawn-transport §3.3 D4/D7）。
  *
  * 职责：engine_open 生命周期的台账（opening 占位 → open → closing → 注销）、按连接的
- * 通道枚举（断连 fan-out）、按 parentRecordId→recordId 父链的树查询（递归收割的登记面）。
+ * 通道枚举（断连 fan-out）、按 parentSubagentId→subagentId 父链的树查询（递归收割的登记面）。
  * 纯台账 + 查询，不做 IO/杀链——帧收发与杀链编排在 control-server（需要 socket/子进程
  * 句柄上下文）。
  *
- * 树语义（D4 嵌套子代理）：每通道可自申报 recordId（launch.recordId，可选 wire 扩展）；
- * 嵌套通道以 parentRecordId 指向父通道 recordId 建树。父通道终止 → findDescendantIds
+ * 树语义（D4 嵌套子代理）：每通道可自申报 subagentId（launch.subagentId，可选 wire 扩展）；
+ * 嵌套通道以 parentSubagentId 指向父通道 subagentId 建树。父通道终止 → findDescendantIds
  * 枚举全部后代 → 逐一杀组（递归收割）。结构性兜底与登记面正交：嵌套 task pi 死亡必关
- * 其 control 连接（kill-on-disconnect fan-out），recordId 缺省（null）的通道无树挂点，
+ * 其 control 连接（kill-on-disconnect fan-out），subagentId 缺省（null）的通道无树挂点，
  * 收割仍由进程组 + 连接 fan-out 保证。
  */
 import type { ChildProcess } from 'node:child_process'
@@ -24,11 +24,11 @@ export type ControlChannelInit = {
   engineId: string
   /** 受理该通道的 engine_open requestId（open 超时反查的精确归属键）。 */
   openKey: string
-  rootSessionId: string
-  parentRecordId: string | null
+  mainSessionId: string
+  parentSubagentId: string | null
   depth: number | null
-  /** 自申报 record id（树父链挂点；launch.recordId 可选扩展）。 */
-  recordId: string | null
+  /** 自申报 record id（树父链挂点；launch.subagentId 可选扩展）。 */
+  subagentId: string | null
   pidFile: string
 }
 
@@ -73,23 +73,23 @@ export class ControlChannelRegistry {
   }
 
   /**
-   * 按 recordId→parentRecordId 父链枚举 channelId 的全部后代（含间接；BFS + visited
-   * 防环——parentRecordId 是外部输入，环形申报不能打死循环）。不含自身。
+   * 按 subagentId→parentSubagentId 父链枚举 channelId 的全部后代（含间接；BFS + visited
+   * 防环——parentSubagentId 是外部输入，环形申报不能打死循环）。不含自身。
    */
   findDescendantIds(channelId: string): string[] {
     const self = this.channels.get(channelId)
-    if (self === undefined || self.recordId === null) return []
+    if (self === undefined || self.subagentId === null) return []
     const out: string[] = []
     const visited = new Set<string>([channelId])
-    const frontier: string[] = [self.recordId]
+    const frontier: string[] = [self.subagentId]
     while (frontier.length > 0) {
-      const parentRecordId = frontier.shift() as string
+      const parentSubagentId = frontier.shift() as string
       for (const record of this.channels.values()) {
         if (visited.has(record.channelId)) continue
-        if (record.parentRecordId !== parentRecordId) continue
+        if (record.parentSubagentId !== parentSubagentId) continue
         visited.add(record.channelId)
         out.push(record.channelId)
-        if (record.recordId !== null) frontier.push(record.recordId)
+        if (record.subagentId !== null) frontier.push(record.subagentId)
       }
     }
     return out

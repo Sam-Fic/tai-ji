@@ -1,7 +1,7 @@
 // src/journal-replay.ts
 //
 // journal → SessionView 的纯派生视图（引擎侧原语，自 core
-// execution/engine/common/journal-replay.ts + execution-record.ts reducer 核心 +
+// execution/engine/common/journal-replay.ts + subagent-execution.ts reducer 核心 +
 // common/session-view-projection.ts 迁入 @zhushanwen/subagent-engine-sdk）。
 // 迁移处置（impl-plan §2.1 journal-replay 行）：**纯派生视图部分（entry → record 的
 // reducer）下沉 SDK，journal I/O 与②级降级链留 core**——
@@ -15,10 +15,10 @@
 // record 形态：SDK 侧 reducer 操作 ReplayRecordView（turns/turnCount/totalTokens/
 // lastError/errors 五字段视图）——core ExecutionRecord 留 core（类型闭包表裁决），其结构
 // 满足本视图（W2 双向可赋值断言验证）。重放场景不需要 identity 字段（agent/model/
-// task 等只服务派生视图与持久化，reducer 不触碰），不搬 createSubagentSession 全量 identity。
+// task 等只服务派生视图与持久化，reducer 不触碰），不搬 createSubagentState 全量 identity。
 //
 // reducer 单源（subagent-observability §3.3.5 双 reducer 合一）：本文件是 updateFromEvent
-// 的**唯一实现**；core `execution/persistence/execution-record.ts` 为薄委托（deep import
+// 的**唯一实现**；core `execution/persistence/subagent-execution.ts` 为薄委托（deep import
 // 本文件，绕开 SDK barrel 的 spawn/env/child_process 图——历史上经 barrel 引入曾与
 // core 持久化测试的 vi.mock("node:child_process") 冲突，故加 ./journal-replay 子导出）。
 // 「record 事件流 fold ≡ 内存单源」等价断言 = core reducer-parity.test.ts（fold 重放
@@ -68,7 +68,7 @@ export interface ReplayRecordView {
 }
 
 // ============================================================
-// usage 累积（reducer 单源自 core execution-record.ts 收编；导出供 core 侧
+// usage 累积（reducer 单源自 core subagent-execution.ts 收编；导出供 core 侧
 // 磁盘重建路径 session-reconstructor 复用——原 core 导出改 re-export 本处）
 // ============================================================
 
@@ -112,7 +112,7 @@ export function emptyTurn(): Turn {
   return { text: "", thinking: "", toolCalls: [], usageDelta: undefined, closed: false };
 }
 
-/** 重放场景的 record 构造（对齐 core eventsToSessionView 内 createSubagentSession 后的 reducer 视图）。 */
+/** 重放场景的 record 构造（对齐 core eventsToSessionView 内 createSubagentState 后的 reducer 视图）。 */
 export function createReplayRecord(): ReplayRecordView {
   return {
     // turns[] 初始化为 [空 turn]——第一个 turn 从创建即存在，
@@ -170,7 +170,7 @@ function findRunningToolCall(
  * [perf] running toolCall 倒序索引：tool_start push 位置入索引，tool_end 弹尾定位
  *（尾部 = 最后 push 的同名项，与 findRunningToolCall 倒序全扫的语义等价），把每次
  * tool_end 的 O(所有 turns × toolCalls) 扫描降为 O(1)。WeakMap 按 record 实例隔离
- *（createSubagentSession 新实例从空索引开始，不影响旧实例）。
+ *（createSubagentState 新实例从空索引开始，不影响旧实例）。
  * 索引 miss（重建 record 的历史 running toolCall / 外部注入工具无 tool_start）
  * 回退 findRunningToolCall 全扫兜底——正确性不依赖索引完整性。
  */
@@ -299,7 +299,7 @@ function applyTurnEnd(record: ReplayRecordView): void {
  * （无 errors 字段，缺省 undefined 视为空）。lastError = 最后追加的非空 message
  * ——数组 append-only 且项非空，尾项即「最后一个非空轮失败」。
  *
- * [subagent-observability u3] 导出给 core 轮终写点（record-store-rounds 失败轮
+ * [subagent-observability u3] 导出给 core 轮终写点（subagent-store-rounds 失败轮
  * settlement）复用——u2 移交的「settleRound 直写 rec.lastError 绕过 errors 数组」
  * 收编：轮终失败事实与流内 error 事件走同一入账通道，写点单点（双写漂移防线）。
  */

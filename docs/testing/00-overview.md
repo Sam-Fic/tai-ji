@@ -738,7 +738,7 @@ async function waitForExtensionsReady(dataDir: string, timeoutMs = 90_000, minCo
 
 `sa-<uuid>` 是 subagent-workflow 扩展的 ExecutionRecord id（`subagent-service.ts`），**不是** pi 的 session id（uuidv7，JSONL 首行 `session.id`）。用 sessionId 定位子进程 session 文件必然失败。
 
-对策：定位走 `state.calls[0].sessionFile`（execution-record serialize 持久化的**绝对路径**）；缺失时 fallback 全量扫描 `dataDir` 下 `sessions/*.jsonl`（排除主 session 文件 + cwd 匹配 sample-project + mtime 最新）。
+对策：定位走 `state.calls[0].sessionFile`（subagent-execution serialize 持久化的**绝对路径**）；缺失时 fallback 全量扫描 `dataDir` 下 `sessions/*.jsonl`（排除主 session 文件 + cwd 匹配 sample-project + mtime 最新）。
 
 ## 6. 断言真实表面的价值层级（thinkingLevel 案例）
 

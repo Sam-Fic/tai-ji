@@ -174,7 +174,7 @@ describe("5 反向通道全集与超时二分（R9-2；[池抽象降级] 原 hos
   it("childStateChanged 载荷 killed 必含（类型层 required；运行时构造验证形状）", () => {
     const payload: HostChildStateChangedParams = {
       pid: 4242,
-      recordId: "rec-1",
+      subagentId: "rec-1",
       state: "exited",
       killed: true,
       exitCode: 0,
@@ -276,21 +276,21 @@ describe("帧判别检查（四帧型互斥判别，W2 行解析器消费）", (
   });
 });
 
-describe("run.params.ctx 增量字段（F6 sessionRootId：engine_open 归属键权威源）", () => {
+describe("run.params.ctx 增量字段（F6 mainSessionId：engine_open 归属键权威源）", () => {
   const v1Ctx: RunContextParams = { cwd: "/tmp" };
 
-  it("带 sessionRootId 的 run ctx 可构造（EngineRunParams 形态承载）", () => {
+  it("带 mainSessionId 的 run ctx 可构造（EngineRunParams 形态承载）", () => {
     const run: EngineRunParams = {
       runId: "run-1",
       task: { prompt: "do" },
-      ctx: { ...v1Ctx, sessionRootId: "root-sess-9" },
+      ctx: { ...v1Ctx, mainSessionId: "root-sess-9" },
     };
-    expect(run.ctx.sessionRootId).toBe("root-sess-9");
+    expect(run.ctx.mainSessionId).toBe("root-sess-9");
   });
 
-  it("v1 形态（无 sessionRootId）零破坏——additive 可选，旧宿主/引擎语义不变", () => {
+  it("v1 形态（无 mainSessionId）零破坏——additive 可选，旧宿主/引擎语义不变", () => {
     const run: EngineRunParams = { runId: "run-1", task: { prompt: "do" }, ctx: v1Ctx };
-    expect(run.ctx.sessionRootId).toBeUndefined();
+    expect(run.ctx.mainSessionId).toBeUndefined();
   });
 });
 

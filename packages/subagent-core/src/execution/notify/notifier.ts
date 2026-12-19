@@ -41,8 +41,8 @@ import {
   type PortDeliverEnvelope,
 } from "../../core/notify-ports.ts";
 
-import { deriveSettlementOutcome } from "../persistence/execution-record.ts";
-import type { SubagentAbandonedRoundMark, SubagentClosedReason, SubagentEpoch, SubagentOutcome } from "../domain/record-types.ts";
+import { deriveSettlementOutcome } from "../persistence/subagent-execution.ts";
+import type { SubagentAbandonedRoundMark, SubagentClosedReason, SubagentEpoch, SubagentOutcome } from "../domain/subagent-types.ts";
 
 /**
  * 送达消息的 customType——notify 词表单源（extension-protocol 的
@@ -60,7 +60,7 @@ export const NOTIFY_CUSTOM_TYPE = SUBAGENT_BG_NOTIFY_CUSTOM_TYPE;
 
 /**
  * notify 门的 record 状态入参（永久会话模型 §3.2.7 通知 gate 的判据源，
- * 全部从 SubagentSession 同名字段直传——调用点 `notifyGateAllowsDelivery(record)`）。
+ * 全部从 SubagentState 同名字段直传——调用点 `notifyGateAllowsDelivery(record)`）。
  * [B5 对齐] 字段名 = record 内存字段名（reopenGeneration / roundIndex）——gate 直传
  * record（结构化类型无编译护栏），入参名漂移成死读点会让 currentEpoch/inboundRound
  * 恒 `?? 0`，带放弃标记的 record 全部通知被吞（cancel 后续聊新回合成功通知静默丢失，

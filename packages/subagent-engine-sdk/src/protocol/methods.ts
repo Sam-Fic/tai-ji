@@ -106,7 +106,7 @@ export interface RunContextParams {
    * ①本字段 ②宿主 env ③根进程 env 中，宿主派发恒走①）。additive 可选：旧引擎忽略
    * 未知字段，undefined 不上 wire。
    */
-  sessionRootId?: string;
+  mainSessionId?: string;
   /**
    * [Option C 协议化] 权威 subagent session 目录——宿主以 getSubagentSessionDir
    * (agentDir, rootCwd) 推导（宿主单一权威，Fix Gate B S6：引擎本地推导与宿主布局
@@ -170,9 +170,9 @@ export interface RunContextParams {
 /**
  * [H1] run 的 resume 会话形态参数（设计 docs/architecture/subagent-chat-run-unification.md
  * §3.3 D3 + §5 U1/U6 行）：原 RunChatParams（v1.x chat 会话形态参数）的泛化改名终态，
- * 载荷同形（recordId + resume 锚点，ResumeAnchor 不变），仅键名从「chat 会话形态」
+ * 载荷同形（subagentId + resume 锚点，ResumeAnchor 不变），仅键名从「chat 会话形态」
  * 泛化为「resume 续聊」。
- *   - recordId：core 预建 record 的关联键（引擎据此回填 handle.sessionRef、上报
+ *   - subagentId：core 预建 record 的关联键（引擎据此回填 handle.sessionRef、上报
  *     host/childSpawned|childStateChanged 的 record 键形态）；
  *   - resume：冷续锚点（重开已 idle 的 session 续聊；缺省 = 新 session）。对照
  *     core SpawnResumeOpts——sessionFile 经 anchor.sessionRef 携带，model/
@@ -181,7 +181,7 @@ export interface RunContextParams {
  * 唯一会话形态参数。载荷 schema 权威 = runSessionParamsSchema（schema.ts）。
  */
 export interface RunResumeParams {
-  recordId: string;
+  subagentId: string;
   resume?: ResumeAnchor;
 }
 

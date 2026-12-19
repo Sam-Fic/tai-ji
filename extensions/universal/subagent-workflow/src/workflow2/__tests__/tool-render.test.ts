@@ -100,9 +100,9 @@ type ExecutableTool = { name: string; execute: ToolExecute };
 
 const ASSEMBLY_SLOT = Symbol.for(GLOBAL_SLOT_KEYS.workflow2Assembly);
 
-/** 进程级装配槽直写（engine-assembly 的 processSlot 读取面）：fake engine + 已绑定 rootSessionId。 */
-function installAssembly(engine: Record<string, unknown>, rootSessionId = "01a26ff7-7cba-77c1-b1f8-8fcf7d103167"): void {
-	Reflect.set(globalThis, ASSEMBLY_SLOT, { assembly: { engine, rootSessionId }, pi: undefined, hooks: undefined, journalSubscribers: new Set() });
+/** 进程级装配槽直写（engine-assembly 的 processSlot 读取面）：fake engine + 已绑定 mainSessionId。 */
+function installAssembly(engine: Record<string, unknown>, mainSessionId = "01a26ff7-7cba-77c1-b1f8-8fcf7d103167"): void {
+	Reflect.set(globalThis, ASSEMBLY_SLOT, { assembly: { engine, mainSessionId }, pi: undefined, hooks: undefined, journalSubscribers: new Set() });
 }
 
 function captureExecutableTools(): Map<string, ExecutableTool> {
@@ -135,7 +135,7 @@ describe("workflow_run execute", () => {
 		expect(result.details).toEqual(expect.objectContaining({ action: "run", name: "review-fix-loop", runId: "wf2-1797174961944-bb57f5fb0c5c", status: "running", stateFile: "/data/runs/wf2-1797174961944-bb57f5fb0c5c.jsonl" }));
 		expect(result.isError).toBeUndefined();
 		expect(startRun).toHaveBeenCalledWith({
-			rootSessionId: "01a26ff7-7cba-77c1-b1f8-8fcf7d103167",
+			mainSessionId: "01a26ff7-7cba-77c1-b1f8-8fcf7d103167",
 			scriptPath: `${os.homedir()}/flows/rfl.js`,
 			args: { base: "main" },
 			slug: "nightly",
@@ -149,7 +149,7 @@ describe("workflow_run execute", () => {
 		installAssembly({ startRun });
 		const tool = captureExecutableTools().get("workflow_run")!;
 		await tool.execute("call-2", { name: "/abs/x.js" });
-		expect(startRun).toHaveBeenCalledWith({ rootSessionId: "01a26ff7-7cba-77c1-b1f8-8fcf7d103167", scriptPath: "/abs/x.js", args: {} });
+		expect(startRun).toHaveBeenCalledWith({ mainSessionId: "01a26ff7-7cba-77c1-b1f8-8fcf7d103167", scriptPath: "/abs/x.js", args: {} });
 	});
 
 	it("发起前置拒绝零副作用：结构化 Workflow2Error 与普通 Error 都原样抛（pi agent-loop 置 isError）", async () => {
@@ -265,7 +265,7 @@ describe("workflow_control execute", () => {
 		const tool = captureExecutableTools().get("workflow_control")!;
 		const ok = await tool.execute("c", { action: "resume", runId: "wf2-1797174961944-bb57f5fb0c5c", args: { k: "v" }, model: "p/m2", thinkingLevel: "low" });
 		expect(text(ok)).toContain("resumed (settled steps replay from cache, the frontier re-dispatches)");
-		expect(resumeRun).toHaveBeenCalledWith({ rootSessionId: "01a26ff7-7cba-77c1-b1f8-8fcf7d103167", runId: "wf2-1797174961944-bb57f5fb0c5c", args: { k: "v" }, model: "p/m2", thinkingLevel: "low" });
+		expect(resumeRun).toHaveBeenCalledWith({ mainSessionId: "01a26ff7-7cba-77c1-b1f8-8fcf7d103167", runId: "wf2-1797174961944-bb57f5fb0c5c", args: { k: "v" }, model: "p/m2", thinkingLevel: "low" });
 	});
 
 	it("已中止的 signal → 控制前直接抛错", async () => {
@@ -306,7 +306,7 @@ function rows(): SummaryRow[] {
 }
 
 function installAssembly(engine: Record<string, unknown>): void {
-	Reflect.set(globalThis, ASSEMBLY_SLOT, { assembly: { engine, rootSessionId: ROOT_SESSION_ID }, pi: undefined, hooks: undefined, journalSubscribers: new Set() });
+	Reflect.set(globalThis, ASSEMBLY_SLOT, { assembly: { engine, mainSessionId: ROOT_SESSION_ID }, pi: undefined, hooks: undefined, journalSubscribers: new Set() });
 }
 
 /** 缺省投影：running 行 2 步（1 落定）；interrupted 行 statusView 抛错（计数归 0）；终局行不读 statusView。 */
@@ -391,7 +391,7 @@ describe("workflow2 托盘推送", () => {
 		const { ctx, setWidget } = makeCtx("tui");
 		attachWorkflow2Tray(ctx);
 		const engine = defaultEngine();
-		Reflect.set(globalThis, ASSEMBLY_SLOT, { assembly: { engine: { ...engine, listSummaries: () => { throw new Error("engine projection down"); } }, rootSessionId: ROOT_SESSION_ID }, pi: undefined, hooks: undefined, journalSubscribers: new Set() });
+		Reflect.set(globalThis, ASSEMBLY_SLOT, { assembly: { engine: { ...engine, listSummaries: () => { throw new Error("engine projection down"); } }, mainSessionId: ROOT_SESSION_ID }, pi: undefined, hooks: undefined, journalSubscribers: new Set() });
 		await expect(pushWorkflow2Tray()).resolves.toBeUndefined();
 		expect(setWidget).toHaveBeenLastCalledWith(WORKFLOW2_TRAY_VIEW_ID, undefined);
 		// interrupted 行的 statusView 抛错已在缺省投影中：其行文本无 N/M 段（计数 0 不显）

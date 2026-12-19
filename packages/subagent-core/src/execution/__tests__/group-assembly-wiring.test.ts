@@ -3,7 +3,7 @@
 // [MF-5] 组交付装配链接线存在性规格（默认池，源码结构断言——先例 smoke.test.ts
 // barrel 断言）：store 边沿观察者接线 / tracker 装配 / reconcile 旁挂 / 组级 pending
 // 键映射四处接线各占一行，删任一行（装配静默断链：边沿丢失、对账不跑、等待集
-// 永不释放）本文件即红。行为面：边沿→交付在 record-store-group-edges.test.ts 与
+// 永不释放）本文件即红。行为面：边沿→交付在 subagent-store-group-edges.test.ts 与
 // group-tracker*.test.ts；真 FS 对账在 group-tracker-fs.test.ts。
 
 import { readFileSync } from "node:fs";

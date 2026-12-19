@@ -2,7 +2,7 @@
 //
 // [D3-③ journal 接线合一] host 侧 event journal 接线的共享 helper（唯一实现，调用
 // 点全部在 workflow 域编排层两处：workflow-dispatch.ts 与 run-orchestration.ts 的
-// runAndFinalize（taskId 同为 record.id——workflow 域专用，chat 域不接 event
+// runAndFinalize（subagentId 同为 record.id——workflow 域专用，chat 域不接 event
 // journal））。
 //
 // [池抽象降级 2026-09-13] 原「占位池 key + onPoolResolved retarget」机制已删除
@@ -27,7 +27,7 @@ export interface JournalWiringOptions {
   /** 实际执行引擎 id（journal 路径分段 + line 元数据）。 */
   engineId: string;
   /** 宿主侧任务标识（journal 文件名；两处调用点统一 = record.id）。 */
-  taskId: string;
+  subagentId: string;
   /**
    * journal 落盘后的事件转发（workflow 域的 liveRecord 通道）。缺省不转发（chat 域
    * 无下游 onEvent 消费者——journal 是事件唯一出口）。
@@ -60,8 +60,8 @@ export interface JournalWiring {
  */
 export function wireEventJournal(opts: JournalWiringOptions): JournalWiring {
   const journal = new JournalWriter({
-    path: resolveJournalPath(getEngineDataDir(), opts.engineId, SHARED_POOL_KEY, opts.taskId),
-    taskId: opts.taskId,
+    path: resolveJournalPath(getEngineDataDir(), opts.engineId, SHARED_POOL_KEY, opts.subagentId),
+    subagentId: opts.subagentId,
     engineId: opts.engineId,
   });
   return {
@@ -69,7 +69,7 @@ export function wireEventJournal(opts: JournalWiringOptions): JournalWiring {
     // 纯转发，无行为分支，仅多一次入队）。
     //
     // activity 豁免 append：纯活性信号不进持久/重放侧——双侧 reducer（SDK
-    // journal-replay / core execution-record）对其 no-op，豁免不破坏 live≡reload
+    // journal-replay / core subagent-execution）对其 no-op，豁免不破坏 live≡reload
     // 重放等价性；seq 由 append 铸造、过滤在 append 前故无 seq 空洞；
     // forwardEvents 照发（workflow liveRecord reducer no-op，chat/守护刷新面在
     // observedEvent 上游不受影响）；取证侧由 pi stdout/stderr tee 覆盖。

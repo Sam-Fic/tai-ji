@@ -12,7 +12,7 @@
  */
 import { computed, type ComputedRef, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { FailureCause, ProviderId, SubagentRecord } from '@taiji/shared'
+import type { FailureCause, ProviderId, Subagent } from '@taiji/shared'
 import {
   useSubagentStore,
   isSubagentVirtualId,
@@ -80,7 +80,7 @@ export function useSubagentChannel(
   })
 
   /** chat 域 record（三段式虚拟 id） */
-  const chatMeta = computed<SubagentRecord | null>(() => {
+  const chatMeta = computed<Subagent | null>(() => {
     const vid = activeTab.value
     if (!vid || !isSubagentVirtualId(vid)) return null
     return (
@@ -108,7 +108,7 @@ export function useSubagentChannel(
     beginSubagentModelSwitch(vid)
     try {
       await setSubagentModel({
-        recordId: record.subagentId,
+        subagentId: record.subagentId,
         provider: payload.provider,
         modelId: payload.modelId,
       })

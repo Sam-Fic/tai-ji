@@ -29,9 +29,9 @@ import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "../../
 import { ModelConfigService } from "../../assembly/model-config-service.ts";
 import type { ModelInfo, ModelRegistryLike } from "../../assembly/model-resolver.ts";
 import {
-  clearPiWorkflowRootSessionId,
+  clearPiWorkflowMainSessionId,
   resolvePiWorkflowRunsDir,
-  setPiWorkflowRootSessionId,
+  setPiWorkflowMainSessionId,
 } from "../../assembly/workflow-state-root.ts";
 import { assertRunNotRunningForSwitch, assertRunNotTerminalForSwitch, persistRunOverrideForSwitch } from "../../service/model-switch-wiring.ts";
 import { SubagentService } from "../../subagent-service.ts";
@@ -61,12 +61,12 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "wf2-compat-"));
   originalDataDir = process.env.TAIJI_AGENT_DATA_DIR;
   process.env.TAIJI_AGENT_DATA_DIR = dir;
-  clearPiWorkflowRootSessionId();
-  setPiWorkflowRootSessionId(ROOT_SID);
+  clearPiWorkflowMainSessionId();
+  setPiWorkflowMainSessionId(ROOT_SID);
 });
 
 afterEach(() => {
-  clearPiWorkflowRootSessionId();
+  clearPiWorkflowMainSessionId();
   setRunEventJournalDirForTest(undefined);
   if (originalDataDir === undefined) delete process.env.TAIJI_AGENT_DATA_DIR;
   else process.env.TAIJI_AGENT_DATA_DIR = originalDataDir;
@@ -81,7 +81,7 @@ function createdEvent(runId: string): PendingEvent {
   return {
     type: "run.created",
     runId,
-    rootSessionId: ROOT_SID,
+    mainSessionId: ROOT_SID,
     workflowName: "demo",
     displayScriptPath: "/tmp/demo.js",
     scriptSource: 'log("x");',
@@ -112,7 +112,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       const missing = await scanRunJournal("wf2-1700000000000-0000000000ff");
       expect(missing).toEqual({ format: "wf2", events: [] });
 
-      clearPiWorkflowRootSessionId();
+      clearPiWorkflowMainSessionId();
       const unbound = await scanRunJournal(RUN_ID);
       expect(unbound).toEqual({ format: "wf2", events: [] });
     });
@@ -420,7 +420,7 @@ return { a: a.value };
 `,
         "utf8",
       );
-      const run = await engine.startRun({ rootSessionId: ROOT_SID, scriptPath, args: {} });
+      const run = await engine.startRun({ mainSessionId: ROOT_SID, scriptPath, args: {} });
       const journalPath = run.journalPath;
       // 引擎锚定路径与宿主锚（resolvePiWorkflowRunsDir）同源——持有者路由的归属判据。
       expect(journalPath).toBe(workflowRunJournalPathIn(wf2RunsDir(), run.runId));

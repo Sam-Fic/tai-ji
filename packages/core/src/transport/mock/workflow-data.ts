@@ -26,7 +26,7 @@
  * 边 edge-<i> / matchPattern ^字面$ 或 ^字面.*$，runtime workflow2-events-entry
  * workflow2SkeletonToDag——解析器方言族已随 E28 拆除）。
  */
-import type { SubagentRecord, WorkflowDag, WorkflowDagErrorCode, WorkflowDagNode, WorkflowRunEventEntry, WorkflowRunRecord } from '@taiji/shared'
+import type { Subagent, WorkflowDag, WorkflowDagErrorCode, WorkflowDagNode, WorkflowRunEventEntry, WorkflowRunRecord } from '@taiji/shared'
 
 /** Mock workflow fixture（11 条：wf-mock-001 既有 done + D8 十演员，全量入 's3' 托盘列表） */
 export const fixtureWorkflows: WorkflowRunRecord[] = [
@@ -202,7 +202,7 @@ export const fixtureWorkflows: WorkflowRunRecord[] = [
 ]
 
 /** Mock subagent fixture（E2E 验证托盘 subagent 面板渲染）[U6] legacy done 收窄出类型，用归一后两态词 */
-export const fixtureSubagents: SubagentRecord[] = [
+export const fixtureSubagents: Subagent[] = [
   {
     subagentId: 'sub-mock-001',
     sessionFile: null,

@@ -12,7 +12,7 @@
  * 本文件构建为纯函数（可单测）；落盘 + notify 的 IO 边在 exportTraceToFile。
  *
  * 写点 = ADR-0141 会话存储树 artifacts 域子目录
- * `<dataDir>/ext-sessions/<rootSessionId>/artifacts/workflow-traces/<runId>.md`
+ * `<dataDir>/ext-sessions/<mainSessionId>/artifacts/workflow-traces/<runId>.md`
  * （会话产物语义；目录随会话删除整树级联回收，原 `<agentDir>/workflow-traces/`
  * 无界累积写点退役）。路径推导经 subagent-core workflow2 的 runArtifactsDir
  * （= shared paths.ts getSessionArtifactsDir 同字面镜像，对拍机检守护）。
@@ -143,8 +143,8 @@ function pushResultLines(view: WorkflowRun, lines: string[]): void {
 }
 
 /** 面板/导出共用的 export 入口：写会话存储树 artifacts 域的 `workflow-traces/<runId>.md` 并 notify。 */
-export function exportTraceToFile(view: WorkflowRun, ctx: ExtensionContext, rootSessionId: string): void {
-	const dir = pathJoin(runArtifactsDir(rootSessionId), "workflow-traces");
+export function exportTraceToFile(view: WorkflowRun, ctx: ExtensionContext, mainSessionId: string): void {
+	const dir = pathJoin(runArtifactsDir(mainSessionId), "workflow-traces");
 	const filePath = pathJoin(dir, `${view.spec.runId}.md`);
 	try {
 		mkdirSync(dir, { recursive: true });
@@ -193,7 +193,7 @@ function stepLines(step: Step): string[] {
 			: "-"}`,
 	);
 	if (step.error !== undefined) lines.push(`- Error: ${oneLine(step.error)}`);
-	if (step.memberRecordId !== undefined) lines.push(`- memberRecordId: ${step.memberRecordId}`);
+	if (step.memberSubagentId !== undefined) lines.push(`- memberSubagentId: ${step.memberSubagentId}`);
 	if (step.sessionFile !== undefined) lines.push(`- sessionFile: ${step.sessionFile}`);
 	if (step.spillRef !== undefined) lines.push(`- Spill: ${step.spillRef}`);
 	if (step.result !== undefined || step.status !== "running") {

@@ -937,7 +937,7 @@ describe("prompt-ack", () => {
     const diagnostics = opts.diagnostics ?? silentDiagnostics();
     const failures: PromptAckResult[] = [];
     const tracker = createPromptAckTracker({
-      recordId: "rec-ack-test",
+      subagentId: "rec-ack-test",
       diagnostics: () => diagnostics,
       onFailure: (r) => failures.push(r),
     });
@@ -1154,7 +1154,7 @@ describe("prompt-ack", () => {
       const diagnostics = silentDiagnostics();
       const failures: PromptAckResult[] = [];
       const tracker = createPromptAckTracker({
-        recordId: "rec-handled",
+        subagentId: "rec-handled",
         diagnostics: () => diagnostics,
         onFailure: (r) => failures.push(r),
         onHandled: handled,

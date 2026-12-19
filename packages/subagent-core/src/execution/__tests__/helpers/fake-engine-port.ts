@@ -14,7 +14,7 @@
 //
 // 形态对照（[H1] chat-run 统一终态）：每轮 = 新 run + resume 锚点（ctx.resume），
 // run 应答时点 = agent_settled（outcome = 本轮内容非会话终态）；[H1 U6] interact 面
-// 与 recordId 键路由模拟面已随 chat 域退役删除。
+// 与 subagentId 键路由模拟面已随 chat 域退役删除。
 
 import type { EnginePort, EngineRunResult, EngineRunContext } from "../../../execution/engine/port.ts";
 import type { AgentCallOpts } from "../../../shared/agent-call-types.ts";
@@ -65,7 +65,7 @@ export class FakeRun {
         data: {
           v: 1,
           engineId: "pi",
-          sessionRef: handleSessionRef ?? { recordId: this.ctx.taskId },
+          sessionRef: handleSessionRef ?? { subagentId: this.ctx.subagentId },
           adapterVersion: "fake-engine-port",
         },
       },

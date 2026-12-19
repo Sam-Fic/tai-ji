@@ -10,7 +10,7 @@ import type { ZcodeFamilyNode } from '../core/family.js'
  * zcode manifest 直读与枚举（design session-reader-shared-core §3.1 第①步 / D5 / D5-1）。
  *
  * 背景（F21）：pi 路径的 `isRecordManifest` 三必填含 `sessionFile`，而 zcode manifest
- * 落盘时该键被 JSON.stringify 丢弃（subagent-core record-store-rebuild.ts:665/725 派生视图
+ * 落盘时该键被 JSON.stringify 丢弃（subagent-core subagent-store-rebuild.ts:665/725 派生视图
  * 照写 `sessionFile: undefined`）→ `listRecordManifests` 对 zcode manifest 恒返回 []。
  * 本单元另开一条**不经过该检查**的独立路径：
  * - **定点直读**（`readZcodeManifest`）：manifest 文件名由 sa-id 完全确定（写侧
@@ -145,12 +145,16 @@ function toZcodeManifestRecord(m: ManifestJson): ZcodeManifestRecord | undefined
   const anchor = zcodeAnchorOf(m)
   if (!anchor) return undefined
   if (typeof m.id !== 'string' || m.id === '') return undefined
-  if (typeof m.rootSessionId !== 'string' || m.rootSessionId === '') return undefined
+  // [Batch A 兼容读] 旧 manifest 键 rootSessionId（新键 mainSessionId）
+  const mainSessionId = typeof m.mainSessionId === 'string'
+    ? m.mainSessionId
+    : typeof m.rootSessionId === 'string' ? m.rootSessionId : undefined
+  if (mainSessionId === undefined || mainSessionId === '') return undefined
   const rich = richFieldsOf(m)
   const slug = typeof m.slug === 'string' ? m.slug : (rich.agentName ?? '')
   return {
     id: m.id,
-    rootSessionId: m.rootSessionId,
+    mainSessionId,
     slug,
     agentName: rich.agentName,
     task: rich.task,
@@ -164,7 +168,7 @@ function toZcodeManifestRecord(m: ManifestJson): ZcodeManifestRecord | undefined
 
 /**
  * [session-store-layout-inversion D6/单新根] zcode manifest 读侧 = session 存储树分区
- * 固定位置 `<root>/<rootSessionId>/subagents/records/`（根推导与分区枚举复用 roots.ts
+ * 固定位置 `<root>/<mainSessionId>/subagents/records/`（根推导与分区枚举复用 roots.ts
  * 的 resolveSessionStoreRoot / listSessionStorePartitions——同包单源防漂移）。旧布局
  * `<agentDir>/subagents/<cwdSlug>/records/` 不再读写（D6 存量不迁移不读取——旧 zcode
  * record 从 agent 面消失是 D6 取舍清单明示项）。
@@ -229,7 +233,7 @@ interface DirentLike {
 /**
  * zcode manifest 全量枚举（family 用，D5-1 的节点列表来源）：扫
  * `<agentDir>/subagents/<cwd>/records/` 全部 .json，逐条 JSON.parse + 谓词过滤
- * （engine==='zcode' ∧ sessionRef 双键齐 ∧ id/rootSessionId 非空 string），
+ * （engine==='zcode' ∧ sessionRef 双键齐 ∧ id/mainSessionId 非空 string），
  * 只返回 zcode 形态——**pi manifest 与坏 JSON 直接跳过，不走 isRecordManifest
  * （那条链零改动）**。每个返回记录已携带 dbFileExists（statSync 预计算）。
  *

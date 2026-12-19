@@ -8,7 +8,7 @@ import { findByBasename, collectBasenames, collectFilePaths } from '@/lib/file-b
 import { createPartitionedLoadState, createPartitionedRecords } from '@/lib/partitioned-session-records';
 import { isRunningProjection, failureCauseLabel, failureCauseToneClass } from '@/lib/subagent-bucket';
 import { useChatStore } from '@/stores/chat';
-import { textToSegments, type FileNode, SUBAGENT_STATUS_ALL, type FailureCause, type SubagentLastRound, type SubagentRecord, type SubagentStatus } from '@taiji/shared';
+import { textToSegments, type FileNode, SUBAGENT_STATUS_ALL, type FailureCause, type SubagentLastRound, type Subagent, type SubagentStatus } from '@taiji/shared';
 import { isActiveBackgroundTaskState, isTerminalBackgroundTaskState } from '@zhushanwen/extension-protocol';
 import { createPinia, setActivePinia } from 'pinia';
 import { nextTick, watchEffect } from 'vue';
@@ -643,8 +643,8 @@ describe('createPartitionedLoadState — 加载态三件套（待裁决项 1 收
  */
 const ALL_STATUSES: readonly SubagentStatus[] = SUBAGENT_STATUS_ALL
 
-/** 构造最小合法 SubagentRecord（仅必填字段 + 形态字段注入） */
-function makeRecord(status: SubagentStatus, extra: Partial<SubagentRecord> = {}): SubagentRecord {
+/** 构造最小合法 Subagent（仅必填字段 + 形态字段注入） */
+function makeRecord(status: SubagentStatus, extra: Partial<Subagent> = {}): Subagent {
   return {
     subagentId: `bg-test-${status}-${Math.random().toString(36).slice(2, 8)}`,
     sessionFile: null,
@@ -752,7 +752,7 @@ describe('[B3] 全集覆盖矩阵（SUBAGENT_STATUS_ALL 每值都有显式占用
 
 describe('[P1 门] 形态 × 判据矩阵全量（8 现实形态，two-state-convergence D7/U6）', () => {
   /** 形态表：现实形态描述 + record 构造 + 占用期望（显式决策记录，缺行即遗漏） */
-  const MATRIX: Array<{ name: string; rec: SubagentRecord; occupied: boolean }> = [
+  const MATRIX: Array<{ name: string; rec: Subagent; occupied: boolean }> = [
     {
       // 形态 1：§2.1 表「真在跑（观察时点）」
       name: '1 真在跑（首轮在途：running + result=∅ + stopReason=∅）',
@@ -830,8 +830,8 @@ describe('[P1 门] 形态 × 判据矩阵全量（8 现实形态，two-state-con
 // 形态误计入）已被第五归一 + status 子句结构性消灭，对照使命终止。
 
 describe('[P1 门] 01a09f83 fixture 回放（严格口径 badge 计数 = 0）', () => {
-  /** 脱敏形态规格 → 最小合法 SubagentRecord（只注形态字段，无任何正文内容） */
-  function recordFromSpec(spec: GhostFixtureSpec): SubagentRecord {
+  /** 脱敏形态规格 → 最小合法 Subagent（只注形态字段，无任何正文内容） */
+  function recordFromSpec(spec: GhostFixtureSpec): Subagent {
     return makeRecord(spec.status, {
       subagentId: spec.aliasId,
       ...(spec.hasResult ? { result: '(redacted)' } : {}),
@@ -839,7 +839,7 @@ describe('[P1 门] 01a09f83 fixture 回放（严格口径 badge 计数 = 0）', 
     })
   }
 
-  const fixtureRecords: SubagentRecord[] = SESSION_01A09F83_GHOST_FIXTURE.map(recordFromSpec)
+  const fixtureRecords: Subagent[] = SESSION_01A09F83_GHOST_FIXTURE.map(recordFromSpec)
 
   it('fixture 完整性：39 个 record id（8 幽灵 + 29 one-shot 轮终 + 2 中断收尾，与 §2.1 实测分布一致；[modeless 波4] 幽灵/one-shot 区分退化为 aliasId 前缀）', () => {
     expect(SESSION_01A09F83_GHOST_FIXTURE).toHaveLength(39)
@@ -857,21 +857,21 @@ describe('[P1 门] 01a09f83 fixture 回放（严格口径 badge 计数 = 0）', 
 
 // ── [subagent-observability u8] wire 契约字段存在性 + 失败红点判据四形态 ──────────
 //
-// 门语义（§3.3.3⑤）：红点判据消费的 lastRound 必须在 shared SubagentRecord 契约上——
+// 门语义（§3.3.3⑤）：红点判据消费的 lastRound 必须在 shared Subagent 契约上——
 // 缺登记则判据运行恒 undefined、红点恒绿（「失败显示成功绿」自警示形态）。编译期探针
 // 挡 shared 侧删字段/改形状；运行时断言是探针的消费点。红点判据测试的数据全部自 shared
-// 类型构造（makeRecord 的 Partial<SubagentRecord> 上下文 + 判别联合检查）——mock 自造
+// 类型构造（makeRecord 的 Partial<Subagent> 上下文 + 判别联合检查）——mock 自造
 // 字段（拼错键名/词表外 kind）= 编译红，结构性排除「mock 假绿」。
 
 /** 编译期探针①：lastRound 字段在 shared 契约上且形状 ≡ SubagentLastRound（含 undefined 缺省） */
-type LastRoundWireProbe = SubagentRecord['lastRound'] extends SubagentLastRound | undefined ? true : false
+type LastRoundWireProbe = Subagent['lastRound'] extends SubagentLastRound | undefined ? true : false
 /** 编译期探针②：failure 字段形状 ≡ FailureCause（sdk 权威、shared type-only re-export） */
-type LastRoundFailureWireProbe = NonNullable<SubagentRecord['lastRound']>['failure'] extends FailureCause | undefined ? true : false
+type LastRoundFailureWireProbe = NonNullable<Subagent['lastRound']>['failure'] extends FailureCause | undefined ? true : false
 /** 探针消费点（导出以通过 noUnusedLocals；值恒 true 无运行期语义——类型才承重） */
 const LAST_ROUND_WIRE_CONTRACT: LastRoundWireProbe & LastRoundFailureWireProbe = true
 
 describe('[subagent-observability u8] wire 契约字段存在性（§3.3.3⑤）', () => {
-  it('SubagentRecord.lastRound（及 lastRound.failure）在 shared 契约上——探针消费点恒 true', () => {
+  it('Subagent.lastRound（及 lastRound.failure）在 shared 契约上——探针消费点恒 true', () => {
     expect(LAST_ROUND_WIRE_CONTRACT).toBe(true)
   })
 })

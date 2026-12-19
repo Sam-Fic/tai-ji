@@ -65,7 +65,7 @@ export const KILL_FAILED_EXIT_CODE = 125;
  * no-op 吸收，close finalizer 清理照常执行）。
  */
 export function settleExitAsKillFailed(
-  deps: Pick<StdoutPumpDeps, "child" | "recordId" | "runEnd">,
+  deps: Pick<StdoutPumpDeps, "child" | "subagentId" | "runEnd">,
   err: unknown,
 ): void {
   if (deps.runEnd.exitResolved === true) return;
@@ -73,7 +73,7 @@ export function settleExitAsKillFailed(
   deps.runEnd.endedCleanly = false;
   deps.runEnd.exitResolved = true;
   logger.error(
-    `[session-runner] kill failed for ${deps.recordId} (pid ${String(deps.child.pid)} still alive; run finalized as failure without waiting for close)`,
+    `[session-runner] kill failed for ${deps.subagentId} (pid ${String(deps.child.pid)} still alive; run finalized as failure without waiting for close)`,
     { detail: toErrorMessage(err) },
   );
   deps.runEnd.resolveChatRun?.(KILL_FAILED_EXIT_CODE);
@@ -287,7 +287,7 @@ export function createPromptRunCounters(): PromptRunCounters {
 /** stdout pump 接线依赖（runSpawnOnce 装配后的每 run 依赖集）。 */
 export interface StdoutPumpDeps {
   child: ChildProcess;
-  recordId: string;
+  subagentId: string;
   callbacks: SpawnRunCallbacks;
   identity: SessionIdentityTracker;
   handleSdkEvent: (raw: SdkEvent) => void;
@@ -314,7 +314,7 @@ export interface StdoutPumpDeps {
  * 慢写）不产生行、既不计字节也不取消计时器，健康 pi 会被误判 not_delivered。
  */
 function createLineConsumer(deps: StdoutPumpDeps): (line: string) => void {
-  const { recordId, identity, handleSdkEvent, enqueueUi, promptAck, runCounters } = deps;
+  const { subagentId, identity, handleSdkEvent, enqueueUi, promptAck, runCounters } = deps;
   return (line: string): void => {
     const parsed = parseSpawnLine(line);
     if (parsed === null) return;
@@ -350,7 +350,7 @@ function createLineConsumer(deps: StdoutPumpDeps): (line: string) => void {
         // （noteStdoutChunk）——「只吐非 JSON / 缺 type 行」的健康 pi 不会在
         // 30s 窗口被误杀。此处只留解析失败诊断。
         logger.debug(
-          `[session-runner] invalid stdout line from ${recordId} (ignored): ${parsed.raw.slice(0, INVALID_LINE_LOG_CHARS)}`,
+          `[session-runner] invalid stdout line from ${subagentId} (ignored): ${parsed.raw.slice(0, INVALID_LINE_LOG_CHARS)}`,
           { error: parsed.error },
         );
         return;
@@ -361,7 +361,7 @@ function createLineConsumer(deps: StdoutPumpDeps): (line: string) => void {
 /** 镜像上报：子进程退出态（core childStateChanged 数据源；pid 缺失不上报）。 */
 function reportChildExited(
   child: ChildProcess,
-  recordId: string,
+  subagentId: string,
   callbacks: SpawnRunCallbacks,
   code: number | null,
   signal: NodeJS.Signals | null,
@@ -369,7 +369,7 @@ function reportChildExited(
   if (child.pid === undefined) return;
   callbacks.onChildStateChanged?.({
     pid: child.pid,
-    recordId,
+    subagentId,
     state: "exited",
     killed: child.killed,
     ...(code !== null ? { exitCode: code } : {}),
@@ -395,10 +395,10 @@ function normalizeExitCode(
  * 同质必然多命中、结构性地采不中）。warn 附人工排查指引，不静默。
  */
 function warnSessionFileUnobtainable(deps: StdoutPumpDeps): void {
-  const { recordId, identity } = deps;
+  const { subagentId, identity } = deps;
   if (identity.sessionFile !== undefined) return;
   logger.warn(
-    `[sessionfile] unobtainable for ${recordId} (all acquisition paths missed: spawn handshake, late response, LC-4 suffix lookup); ` +
+    `[sessionfile] unobtainable for ${subagentId} (all acquisition paths missed: spawn handshake, late response, LC-4 suffix lookup); ` +
       `record finalized without transcript anchor. Recovery: 若需 transcript 取证，用 session-reader 列 sessionDir 内 mtime 窗口文件人工归档；若需完整结果，重派任务。`,
   );
 }
@@ -416,13 +416,13 @@ function createCloseFinalizer(
   deps: StdoutPumpDeps,
   resolveExit: (code: number) => void,
 ): (code: number | null, signal: NodeJS.Signals | null) => void {
-  const { child, recordId, callbacks, identity, stderrTee, runEnd } = deps;
+  const { child, subagentId, callbacks, identity, stderrTee, runEnd } = deps;
   const bestEffort = (step: string, fn: () => void): void => {
     try {
       fn();
     } catch (err) {
       logger.warn(
-        `[session-runner] close finalizer step '${step}' failed for ${recordId} `
+        `[session-runner] close finalizer step '${step}' failed for ${subagentId} `
           + `(degraded; remaining steps and resolveExit still run)`,
         { detail: toErrorMessage(err) },
       );
@@ -432,9 +432,9 @@ function createCloseFinalizer(
     try {
       bestEffort("clearStateListeners", () => identity.clearStateListeners());
       bestEffort("stderrTee.close", () => stderrTee?.close());
-      bestEffort("unregisterActiveChild", () => unregisterActiveChild(recordId, child));
+      bestEffort("unregisterActiveChild", () => unregisterActiveChild(subagentId, child));
       // 宿主回调（onChildStateChanged → server 组帧链）：抛错不得阻断下面的兜底链
-      bestEffort("reportChildExited", () => reportChildExited(child, recordId, callbacks, code, signal));
+      bestEffort("reportChildExited", () => reportChildExited(child, subagentId, callbacks, code, signal));
       bestEffort("LC-4 suffix lookup", () => identity.fallbackSessionFileByHeaderId());
       // LC-4 之后仍缺 = 全路 miss 的异常信号：响亮 warn + 人工排查指引（不自动认领）
       bestEffort("sessionfile unobtainable warn", () => warnSessionFileUnobtainable(deps));
@@ -500,7 +500,7 @@ export function wireChildStdoutPump(deps: StdoutPumpDeps): Promise<number> {
     }
     child.once("close", onClose);
     child.once("error", (err) => {
-      logger.error(`[session-runner] child ${deps.recordId} error event`, {
+      logger.error(`[session-runner] child ${deps.subagentId} error event`, {
         detail: toErrorMessage(err),
       });
       // spawn 失败（典型 ENOENT）：error 事件先于真实 close 到达，promise 在此处
@@ -518,7 +518,7 @@ export function wireChildStdoutPump(deps: StdoutPumpDeps): Promise<number> {
     // （同步半面①在 stdin-writer writeStdinLine 的 EPIPE throw）。
     child.stdin?.on("error", (err) => {
       if (isBrokenPipeError(err)) {
-        logger.debug(`[session-runner] stdin EPIPE for ${deps.recordId} (expected on reap/exit; ignored)`);
+        logger.debug(`[session-runner] stdin EPIPE for ${deps.subagentId} (expected on reap/exit; ignored)`);
       }
     });
   });
@@ -527,14 +527,14 @@ export function wireChildStdoutPump(deps: StdoutPumpDeps): Promise<number> {
 /** 镜像上报：spawn 成功（childSpawned 先行——未收上报前宿主 = 无句柄）。 */
 export function reportChildSpawned(
   child: ChildProcess,
-  recordId: string,
+  subagentId: string,
   callbacks: SpawnRunCallbacks,
 ): void {
   if (child.pid === undefined) return;
-  callbacks.onChildSpawned?.(child.pid, recordId);
+  callbacks.onChildSpawned?.(child.pid, subagentId);
   callbacks.onChildStateChanged?.({
     pid: child.pid,
-    recordId,
+    subagentId,
     state: "running",
     killed: false,
   });

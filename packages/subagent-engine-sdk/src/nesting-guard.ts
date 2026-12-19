@@ -55,7 +55,7 @@ export function buildNestedSpawnEnv(baseEnv: SpawnEnv): SpawnEnv {
 
 /** 执行嵌套状态：当前正在跑的 record 身份 + 递归深度（身份归属域的计数载体）。 */
 export interface ExecutionNestingState {
-  recordId: string | undefined;
+  subagentId: string | undefined;
   depth: number;
 }
 
@@ -64,11 +64,11 @@ export interface ExecutionNestingState {
  *
  * 机制（原样迁移，行为零变化）：
  *   - ALS 按异步调用链传递当前 record 身份：B run() 期间包 this 上下文，B 内创建 C 时
- *     读到 B → C.parentRecordId=B.id、C.depth=B.depth+1；主 session 链上无 store → 顶层。
+ *     读到 B → C.parentSubagentId=B.id、C.depth=B.depth+1；主 session 链上无 store → 顶层。
  *   - 进程级基线兜底 [ALS 断裂修复]：pi RPC mode 的 stdin JSONL 是事件回调式
  *     （attachJsonlLineReader stream.on("data")），每个命令是独立异步链，enterWith 的
- *     store 不会贯穿到后续 tool 调用事件（实测：递归第二层 parentRecordId/depth 丢失
- *     而 rootSessionId 正确）。基线 = 本进程自己的身份（initSession 从 env 读取）：
+ *     store 不会贯穿到后续 tool 调用事件（实测：递归第二层 parentSubagentId/depth 丢失
+ *     而 mainSessionId 正确）。基线 = 本进程自己的身份（initSession 从 env 读取）：
  *     读 ALS store 失败时兜底，保证「本进程派发的 subagent 都是本进程记录的孩子」。
  *
  * 实例归属：per-Service（基线随宿主进程身份而异），Service 构造时创建并持有。

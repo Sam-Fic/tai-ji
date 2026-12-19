@@ -5,8 +5,8 @@
 // ——引擎包不能 import core，单源只能落 SDK；core 改 re-export、zcode 改 import，
 // 消费方路径零改动）。
 //
-// 实现以 core 版为准逐字迁移：私有 JournalLine 保留全字段形态（{v,ts,taskId,
-// engineId,seq,event}——taskId/engineId 仅诊断字段，重放在 map event 前即丢弃，
+// 实现以 core 版为准逐字迁移：私有 JournalLine 保留全字段形态（{v,ts,subagentId,
+// engineId,seq,event}——subagentId/engineId 仅诊断字段，重放在 map event 前即丢弃，
 // 故 zcode 旧副本的缩略行形态与本版无行为差异）。行格式：JSONL 中立 v1；格式漂移风险由 W10 golden
 // 往返测试 + core/zcode 各自 journal 直测覆盖。
 //
@@ -22,8 +22,8 @@ interface JournalLine {
   v: 1;
   /** host 落盘时刻（Date.now()，ms）。 */
   ts: number;
-  /** = EngineRunContext.taskId = record.id（journal 文件名与池引用计数 key）。 */
-  taskId: string;
+  /** = EngineRunContext.subagentId = record.id（journal 文件名与池引用计数 key）。 */
+  subagentId: string;
   engineId: string;
   seq: number;
   /** AgentEvent 原样（onEvent 回调对象的 JSON.stringify 直接产物，无二次变换）。 */
@@ -70,10 +70,14 @@ function parseLine(trimmed: string): JournalLine | undefined {
   if (typeof event !== "object" || event === null || typeof (event as Record<string, unknown>).type !== "string") {
     return undefined;
   }
+  // [Batch A 兼容读] 旧 journal 行诊断字段 taskId（新键 subagentId；仅诊断、重放前丢弃）
+  const subagentId = typeof rec.subagentId === "string"
+    ? rec.subagentId
+    : typeof rec.taskId === "string" ? rec.taskId : "";
   return {
     v: 1,
     ts: rec.ts,
-    taskId: typeof rec.taskId === "string" ? rec.taskId : "",
+    subagentId,
     engineId: typeof rec.engineId === "string" ? rec.engineId : "",
     seq: rec.seq,
     event: event as AgentEvent,

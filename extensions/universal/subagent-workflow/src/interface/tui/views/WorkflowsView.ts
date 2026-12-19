@@ -51,8 +51,8 @@ const logger = getLogger("workflow2-tui");
 
 /** 面板消费的引擎窄接口（Workflow2Engine 结构兼容；测试可注入 fake）。 */
 export interface WorkflowPanelEnginePort { // oe-exempt:20261214:framework:类型契约先行（ports/wire 形状接口，单实现常态——面板组件/纯模型/命令解析的单一定义面）
-	statusView(rootSessionId: string, runId: string): { view: WorkflowRun };
-	abortRun(rootSessionId: string, runId: string, reason?: string): Promise<void>;
+	statusView(mainSessionId: string, runId: string): { view: WorkflowRun };
+	abortRun(mainSessionId: string, runId: string, reason?: string): Promise<void>;
 }
 
 /** Minimal TUI duck-type（与旧实现同口径：terminal + requestRender）。 */
@@ -72,7 +72,7 @@ let activePanelView: { close: () => void } | null = null;
 export async function openWorkflowsRunPanel(input: {
 	engine: WorkflowPanelEnginePort;
 	subscribeJournal: (subscriber: Workflow2JournalSubscriber) => () => void;
-	rootSessionId: string;
+	mainSessionId: string;
 	runId: string;
 	ctx: ExtensionContext;
 }): Promise<void> {
@@ -94,7 +94,7 @@ export async function openWorkflowsRunPanel(input: {
 		// ── 1. 先订阅（api.md 数据通道第 1 条；订阅先于事实读）────────────────
 		const unsubscribe = input.subscribeJournal((event) => {
 			if (disposed) return;
-			if (event.runId !== input.runId || event.rootSessionId !== input.rootSessionId) return;
+			if (event.runId !== input.runId || event.mainSessionId !== input.mainSessionId) return;
 			try {
 				// 事件携带的 view 是引擎内存折叠产物（未脱敏）；回显面入口统一脱敏。
 				buffer.offer({ event: event.event, view: redactRunViewEcho(event.view) });
@@ -109,7 +109,7 @@ export async function openWorkflowsRunPanel(input: {
 
 		// ── 2. 事实读基线（失败 = journal 不可读：显式 notify 后关闭，不留死面板）──
 		try {
-			const baseline = input.engine.statusView(input.rootSessionId, input.runId);
+			const baseline = input.engine.statusView(input.mainSessionId, input.runId);
 			current = buffer.takeBaseline(baseline.view);
 		} catch (err) {
 			unsubscribe();
@@ -187,14 +187,14 @@ export async function openWorkflowsRunPanel(input: {
 					if (model.view.lifecycle !== "running") return;
 					invokeAbortWithNotify(
 						input.runId,
-						(id) => input.engine.abortRun(input.rootSessionId, id, "aborted via /workflows panel"),
+						(id) => input.engine.abortRun(input.mainSessionId, id, "aborted via /workflows panel"),
 						notify,
 					);
 					return;
 				}
 				case "export":
 					// 导出当前最新折叠视图（与屏幕同源；journal 不可证内容不进导出）。
-					exportTraceToFile(model.view, input.ctx, input.rootSessionId);
+					exportTraceToFile(model.view, input.ctx, input.mainSessionId);
 					return;
 				case "scroll": {
 					const step = currentStepOf(state);

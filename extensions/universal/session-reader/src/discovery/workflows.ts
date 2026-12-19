@@ -15,7 +15,7 @@ import { extractSessionIdFromFilename } from './subagents.js'
 //   ∧ runId/recordPath 均非空 string）是唯一发现通道——recordPath 锚点语义 = record
 //   流路径（[D16③]），指向 <runId>.record.jsonl（[D1] record 单源事件流），发现链读
 //   record 流行自提 calls——sessionFile 取 agent-settled 帧 result 全文携带的
-//   sessionFile（[D1] 载荷表：result 全文入事件，SubagentSessionResult 自带 sessionFile 字段
+//   sessionFile（[D1] 载荷表：result 全文入事件，SubagentResult 自带 sessionFile 字段
 //   ——家族链数据源同 record 流，无第二承载位）；旧后缀锚点（.events.jsonl 形态）=
 //   历史实体（[D1] 历史数据处置：旧两件不读）→ calls=[] 仅 run 存在性兜底。
 //   历史格式条目（v1 全量快照 / workflow-state-link 指针）不识别、静默从发现链消失

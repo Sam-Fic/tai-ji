@@ -22,7 +22,7 @@ import { getLogger } from "@zhushanwen/pi-extension-logger";
 
 import { ID_PREVIEW_LENGTH } from "../interface/format/id-preview.ts";
 import { optionSlugSuffix, renderTextResult } from "../interface/tool/tool-shared.ts";
-import { getWorkflow2Assembly, requireRootSessionId } from "./engine-assembly.ts";
+import { getWorkflow2Assembly, requireMainSessionId } from "./engine-assembly.ts";
 
 const logger = getLogger("workflow2-tools");
 
@@ -117,7 +117,7 @@ export function registerWorkflowRunTool(pi: ExtensionAPI): void {
 				const engine = getWorkflow2Assembly().engine;
 				const scriptPath = expandHome(params.name);
 				const started = await engine.startRun({
-					rootSessionId: requireRootSessionId(),
+					mainSessionId: requireMainSessionId(),
 					scriptPath,
 					args: params.args ?? {},
 					...(params.slug !== undefined ? { slug: params.slug } : {}),
@@ -192,10 +192,10 @@ export function registerWorkflowControlTool(pi: ExtensionAPI): void {
 			}
 			try {
 				const engine = getWorkflow2Assembly().engine;
-				const rootSessionId = requireRootSessionId();
+				const mainSessionId = requireMainSessionId();
 				if (params.action === "status") {
 					if (params.runId === undefined) {
-						const rows = engine.listSummaries(rootSessionId);
+						const rows = engine.listSummaries(mainSessionId);
 						if (rows.length === 0) {
 							return textResult("No workflow runs in this session yet.");
 						}
@@ -210,7 +210,7 @@ export function registerWorkflowControlTool(pi: ExtensionAPI): void {
 					if (!isWorkflowRunId(params.runId)) {
 						throw new Workflow2Error("invalid_params", `runId is not a wf2 run id: ${params.runId}`);
 					}
-					const { summary, steps } = engine.statusView(rootSessionId, params.runId);
+					const { summary, steps } = engine.statusView(mainSessionId, params.runId);
 					return textResult(
 						`${summary.runId} [${summary.lifecycle}${summary.outcome !== undefined ? `/${summary.outcome}` : ""}] ${summary.name} elapsed=${summary.elapsedMs}ms tokens=${summary.usage.totalTokens}\n${renderStepRows(steps)}`,
 					);
@@ -222,12 +222,12 @@ export function registerWorkflowControlTool(pi: ExtensionAPI): void {
 					throw new Workflow2Error("invalid_params", `runId is not a wf2 run id: ${params.runId}`);
 				}
 				if (params.action === "abort") {
-					await engine.abortRun(rootSessionId, params.runId, "aborted via workflow_control");
+					await engine.abortRun(mainSessionId, params.runId, "aborted via workflow_control");
 					return textResult(`Run ${params.runId} settled as cancelled (in-flight steps converged).`);
 				}
 				// resume
 				await engine.resumeRun({
-					rootSessionId,
+					mainSessionId,
 					runId: params.runId,
 					...(params.args !== undefined ? { args: params.args } : {}),
 					...(params.model !== undefined ? { model: params.model } : {}),

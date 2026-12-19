@@ -33,7 +33,7 @@ import {
   resolveEngineRouteId,
 } from "../../common/session-view-service.ts";
 import { parseEngineHandle } from "../../common/session-view-types.ts";
-import type { SubagentRecordSnapshot } from "../../common/session-view-types.ts";
+import type { SubagentSnapshot } from "../../common/session-view-types.ts";
 import type { AgentEvent } from "../../../assembly/types.ts";
 import type { SessionView } from "../../types.ts";
 
@@ -50,7 +50,7 @@ afterEach(() => {
 });
 
 /** 最小 record 快照（默认 zcode + 池内相对 dbPath + 可选 eventsPath）。 */
-function makeRecord(overrides: Partial<SubagentRecordSnapshot> = {}): SubagentRecordSnapshot {
+function makeRecord(overrides: Partial<SubagentSnapshot> = {}): SubagentSnapshot {
   return {
     subagentId: "sub-1",
     task: "do the thing",
@@ -66,7 +66,7 @@ function makeRecord(overrides: Partial<SubagentRecordSnapshot> = {}): SubagentRe
 
 /** journal 真实落盘（写侧 SSOT JournalWriter——读取链全真）。 */
 async function writeJournal(path: string, events: AgentEvent[]): Promise<void> {
-  const writer = new JournalWriter({ path, taskId: "sub-1", engineId: "zcode" });
+  const writer = new JournalWriter({ path, subagentId: "sub-1", engineId: "zcode" });
   for (const ev of events) writer.append(ev);
   await writer.close();
 }
@@ -142,7 +142,7 @@ describe("extractEngineId / resolveEngineRouteId（引擎路由裁决单点）",
       expect(err).toBeInstanceOf(RecordEngineIdentityError);
       const e = err as RecordEngineIdentityError;
       expect(e.code).toBe(RECORD_ENGINE_IDENTITY_MISSING_CODE);
-      expect(e.recordId).toBe("sub-1");
+      expect(e.subagentId).toBe("sub-1");
       expect(e.message).toContain('record "sub-1"');
       expect(e.message).toContain("refusing to route it to the default engine 'pi'");
       expect(e.message).toContain(e.recovery);
@@ -166,10 +166,10 @@ describe("extractEngineId / resolveEngineRouteId（引擎路由裁决单点）",
     expect(hasNativeEngineAnchor({})).toBe(false);
     expect(hasNativeEngineAnchor({ sessionRef: [] })).toBe(false);
     expect(hasNativeEngineAnchor({ sessionRef: {} })).toBe(false);
-    // pi 的引擎句柄：{recordId, sessionId?, sessionFile?} 无 dbPath → 不是原生锚
+    // pi 的引擎句柄：{subagentId, sessionId?, sessionFile?} 无 dbPath → 不是原生锚
     expect(
       hasNativeEngineAnchor({
-        sessionRef: { recordId: "sub-1", sessionId: "s", sessionFile: "/f.jsonl" },
+        sessionRef: { subagentId: "sub-1", sessionId: "s", sessionFile: "/f.jsonl" },
       }),
     ).toBe(false);
     expect(hasNativeEngineAnchor({ sessionRef: { sessionId: "s" } })).toBe(false);
@@ -438,7 +438,7 @@ describe("②级重放派生视图 parity（基准 = 收敛前 runtime 手写链
   /** 走完整②级链（真 zcode reader ①级 miss → journal 重放）。 */
   async function replayViaJournal(
     events: AgentEvent[],
-    recordOverrides: Partial<SubagentRecordSnapshot> = {},
+    recordOverrides: Partial<SubagentSnapshot> = {},
   ): Promise<Awaited<ReturnType<typeof readSubagentHistoryMessages>>> {
     const eventsPath = join(dataDir, "engines", "zcode", "shared", "journal-sub-1.jsonl");
     await writeJournal(eventsPath, events);
@@ -692,16 +692,16 @@ describe("event-journal", () => {
   describe("JournalWriter 写入 + replayJournal 重放", () => {
     it("写入-重放往返一致：append N 事件 → close → replay 深等事件流", async () => {
       const path = tmpPath("roundtrip/journal-bg-1.jsonl");
-      const writer = new JournalWriter({ path, taskId: "bg-1", engineId: "zcode" });
+      const writer = new JournalWriter({ path, subagentId: "bg-1", engineId: "zcode" });
       for (const ev of EVENTS) writer.append(ev);
       await writer.close();
 
       expect(replayJournal(path)).toEqual(EVENTS);
     });
 
-    it("中立格式字段断言：每行 {v:1, ts, taskId, engineId, seq, event}，seq 单调递增", async () => {
+    it("中立格式字段断言：每行 {v:1, ts, subagentId, engineId, seq, event}，seq 单调递增", async () => {
       const path = tmpPath("format/journal-bg-2.jsonl");
-      const writer = new JournalWriter({ path, taskId: "bg-2", engineId: "pi" });
+      const writer = new JournalWriter({ path, subagentId: "bg-2", engineId: "pi" });
       const before = Date.now();
       for (const ev of EVENTS) writer.append(ev);
       await writer.close();
@@ -714,7 +714,7 @@ describe("event-journal", () => {
         expect(row.v).toBe(1);
         expect(typeof row.ts).toBe("number");
         expect(row.ts).toBeGreaterThanOrEqual(before);
-        expect(row.taskId).toBe("bg-2");
+        expect(row.subagentId).toBe("bg-2");
         expect(row.engineId).toBe("pi");
         expect(row.seq).toBe(i);
         expect((row.seq as number) > prevSeq).toBe(true);
@@ -725,7 +725,7 @@ describe("event-journal", () => {
 
     it("close 幂等（二次 close 不追加不抛错）；close 后 append 丢弃", async () => {
       const path = tmpPath("idempotent/journal-bg-3.jsonl");
-      const writer = new JournalWriter({ path, taskId: "bg-3", engineId: "pi" });
+      const writer = new JournalWriter({ path, subagentId: "bg-3", engineId: "pi" });
       writer.append({ type: "turn_end" });
       await writer.close();
       writer.append({ type: "error", message: "late" });
@@ -735,7 +735,7 @@ describe("event-journal", () => {
 
     it("无事件任务不产生空 journal 文件（惰性创建）", async () => {
       const path = tmpPath("empty/journal-bg-4.jsonl");
-      const writer = new JournalWriter({ path, taskId: "bg-4", engineId: "pi" });
+      const writer = new JournalWriter({ path, subagentId: "bg-4", engineId: "pi" });
       await writer.close();
       expect(existsSync(path)).toBe(false);
       expect(replayJournal(path)).toEqual([]);
@@ -762,7 +762,7 @@ describe("event-journal", () => {
       const { fs } = failingFs();
       const warnings: string[] = [];
       const writer = new JournalWriter(
-        { path, taskId: "bg-5", engineId: "zcode" },
+        { path, subagentId: "bg-5", engineId: "zcode" },
         fs,
         (msg) => warnings.push(msg),
       );
@@ -793,7 +793,7 @@ describe("event-journal", () => {
         },
       };
       const writer = new JournalWriter(
-        { path, taskId: "bg-10", engineId: "pi" },
+        { path, subagentId: "bg-10", engineId: "pi" },
         fs,
         (msg) => warnings.push(msg),
       );
@@ -815,7 +815,7 @@ describe("event-journal", () => {
     it("损坏行跳过（追加写末行可能截断），好行保留", () => {
       const path = tmpPath("corrupt/journal-bg-6.jsonl");
       const good = JSON.stringify({
-        v: 1, ts: 1, taskId: "bg-6", engineId: "pi", seq: 0, event: { type: "turn_end" },
+        v: 1, ts: 1, subagentId: "bg-6", engineId: "pi", seq: 0, event: { type: "turn_end" },
       });
       writeFileSync(path, `${good}\n{"v":1,"truncated...\n`, "utf8");
       expect(replayJournal(path)).toEqual([{ type: "turn_end" }]);
@@ -824,7 +824,7 @@ describe("event-journal", () => {
     it("行序乱 → 按 seq 稳定排序返回（重放顺序权威是 seq）", () => {
       const path = tmpPath("unordered/journal-bg-7.jsonl");
       const line = (seq: number, delta: string): string =>
-        JSON.stringify({ v: 1, ts: seq, taskId: "bg-7", engineId: "pi", seq, event: { type: "text_delta", delta } });
+        JSON.stringify({ v: 1, ts: seq, subagentId: "bg-7", engineId: "pi", seq, event: { type: "text_delta", delta } });
       writeFileSync(path, `${line(2, "c")}\n${line(0, "a")}\n${line(1, "b")}\n`, "utf8");
       expect(replayJournal(path)).toEqual([
         { type: "text_delta", delta: "a" },
@@ -844,10 +844,10 @@ describe("event-journal", () => {
       writeFileSync(
         path,
         [
-          JSON.stringify({ v: 1, ts: 1, taskId: "t", engineId: "pi", seq: 0, event: { type: "compaction" } }),
-          JSON.stringify({ v: 1, ts: 2, taskId: "t", engineId: "pi", seq: 1 }), // 无 event
-          JSON.stringify({ v: 2, ts: 3, taskId: "t", engineId: "pi", seq: 2, event: { type: "turn_end" } }), // v≠1
-          JSON.stringify({ v: 1, ts: 4, taskId: "t", engineId: "pi", seq: 3, event: "not-an-object" }),
+          JSON.stringify({ v: 1, ts: 1, subagentId: "t", engineId: "pi", seq: 0, event: { type: "compaction" } }),
+          JSON.stringify({ v: 1, ts: 2, subagentId: "t", engineId: "pi", seq: 1 }), // 无 event
+          JSON.stringify({ v: 2, ts: 3, subagentId: "t", engineId: "pi", seq: 2, event: { type: "turn_end" } }), // v≠1
+          JSON.stringify({ v: 1, ts: 4, subagentId: "t", engineId: "pi", seq: 3, event: "not-an-object" }),
         ].join("\n") + "\n",
         "utf8",
       );

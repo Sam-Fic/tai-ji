@@ -17,7 +17,7 @@
 // buildSetModelCommandFrame）+ active-children 活跃子进程记账表。
 //
 // [quota-call-refresh §G3] 附带职责 = 生效模型 stamp 的热切更新：switched 结局（get_state
-// 回读到手 = 生效值已知）经 raw-mirror 的 per-record stamp 注册表回写（runId = recordId
+// 回读到手 = 生效值已知）经 raw-mirror 的 per-record stamp 注册表回写（runId = subagentId
 // 同键），使 raw-mirror 帧 `m` 携带热切后的生效模型；非 switched 结局保持 last-known。
 //
 // 竞态窗口语义（设计 §7.3）：命令与回读全程带存活检查，四个窗口（定位时 / 命令写入 /
@@ -176,7 +176,7 @@ async function awaitStageAck(
 
 /**
  * [subagent-model-switch §7.3] setModel 引擎侧通路：定位活跃子进程（runId =
- * registerActiveChild 的 recordId 锚）→ stdin 写一条 `set_model` 命令（pi-rpc
+ * registerActiveChild 的 subagentId 锚）→ stdin 写一条 `set_model` 命令（pi-rpc
  * buildSetModelCommandFrame 组帧，stdin-writer 既有原语裸写）→ 读应答 →
  * `get_state` 回读生效模型与 thinkingLevel（不信 set_model 应答即真——pi 快照
  * 条目是意图回显非生效值，探针 P1-⑤）→ 结局上浮。
@@ -272,7 +272,7 @@ export async function setModelOnActiveChild(
   // [quota-call-refresh §G3] 生效模型 stamp 热切更新：仅 switched 结局（get_state 回读
   // 到手 = 生效值已知）才写——not-active（子进程已死，writer 随 run 结束 dispose）与
   // readback-failed（生效值未知）保持 last-known，不虚构生效值。定位键 = runId
-  // （= recordId，active-children 表同键）。
+  // （= subagentId，active-children 表同键）。
   if (outcome.kind === "switched") {
     setRecordModel(runId, `${outcome.effectiveModel.provider}/${outcome.effectiveModel.modelId}`);
   }
@@ -285,7 +285,7 @@ export async function setModelOnActiveChild(
 
 /**
  * [subagent-message-steer] steer 引擎侧通路：定位活跃子进程（runId =
- * registerActiveChild 的 recordId 锚，与 setModel 同键空间——chat 回合的 wire
+ * registerActiveChild 的 subagentId 锚，与 setModel 同键空间——chat 回合的 wire
  * runId = record.id）→ stdin 写一条 prompt 命令（streamingBehavior:'steer'——pi
  * 权威裁决 busy/idle：busy 注入当前回合下一个 LLM 调用，idle 开新回合；与
  * composer 对在跑会话输入后发送同义）→ **写入级事实应答**。

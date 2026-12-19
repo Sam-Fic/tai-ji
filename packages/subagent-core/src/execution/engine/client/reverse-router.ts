@@ -143,14 +143,23 @@ function dispatchLog(deps: ReverseRouterDeps, p: HostLogParams): void {
 }
 
 async function dispatchStreamDelta(deps: ReverseRouterDeps, p: HostStreamDeltaParams): Promise<void> {
-  // [H1 U6] 关联键收敛为 runId 单键（recordId 分路随 chat 续聊轮 interact 面退役——
+  // [H1 U6] 关联键收敛为 runId 单键（subagentId 分路随 chat 续聊轮 interact 面退役——
   // 续聊轮经 resume run 复用 runId）。无注册路由 = 该轮宿主消费方未挂
   //（诊断形态）——静默丢弃（数据范围已 ack，引擎侧不重发；路由缺席非引擎故障）。
   await deps.runRoutes.get(p.runId)?.onStreamDelta?.(p.delta);
 }
 
+/**
+ * [Batch A 兼容读] 旧引擎反向通道载荷键 recordId（新键 subagentId）；写侧只写新键。
+ */
+function subagentIdOfChildPayload(p: { subagentId?: unknown }): string {
+  if (typeof p.subagentId === "string" && p.subagentId.length > 0) return p.subagentId;
+  const legacy = (p as { recordId?: unknown }).recordId;
+  return typeof legacy === "string" ? legacy : "";
+}
+
 function dispatchChildSpawned(deps: ReverseRouterDeps, p: HostChildSpawnedParams): void {
-  deps.mirror.recordSpawned(p.pid, p.recordId);
+  deps.mirror.recordSpawned(p.pid, subagentIdOfChildPayload(p));
   // POSIX 运行时组探测（W10 / A3 前提②）：任务子进程应与引擎同组（收割 =
   // 引擎进程组级 kill(-enginePid)）。kill(-pid, 0) 成功 ⟺ 该 pid 自成进程组
   // （setsid/detached 后代）⟺ 不在引擎收割组内 → 告警留痕（不判 fail——
@@ -178,7 +187,7 @@ function dispatchChildSpawned(deps: ReverseRouterDeps, p: HostChildSpawnedParams
 function dispatchChildStateChanged(deps: ReverseRouterDeps, p: HostChildStateChangedParams): void {
   deps.mirror.recordStateChanged({
     pid: p.pid,
-    recordId: p.recordId,
+    subagentId: subagentIdOfChildPayload(p),
     state: p.state,
     killed: p.killed,
     exitCode: p.exitCode,

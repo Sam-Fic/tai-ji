@@ -50,12 +50,12 @@ vi.mock("@zhushanwen/subagent-core/execution/engine/engines/pi/session-runner.ts
   getChildByRecord: vi.fn(() => undefined),
 }));
 
-import { createSubagentSession } from "@zhushanwen/subagent-core/execution/persistence/execution-record.ts";
+import { createSubagentState } from "@zhushanwen/subagent-core/execution/persistence/subagent-execution.ts";
 import { ModelConfigService } from "@zhushanwen/subagent-core";
-import { SubagentRecordStore } from "@zhushanwen/subagent-core";
+import { SubagentStore } from "@zhushanwen/subagent-core";
 import { SubagentService, setSubagentService } from "@zhushanwen/subagent-core";
 import type { PiLike } from "@zhushanwen/subagent-core/execution/subagent-service.ts";
-import type { SubagentSession } from "@zhushanwen/subagent-core";
+import type { SubagentState } from "@zhushanwen/subagent-core";
 import subagentsExtension from "../index.ts";
 import { GLOBAL_SLOT_KEYS } from "@zhushanwen/subagent-core";
 
@@ -78,19 +78,19 @@ function makePi(): { pi: PiLike; eventsEmit: ReturnType<typeof vi.fn> } {
 
 /** 暴露私有字段供测试注入 record（对齐 subagent-service-parent-guard.test.ts 模式）。 */
 interface ServiceInternals {
-  store: SubagentRecordStore;
+  store: SubagentStore;
 }
 
-/** 构造一个 running 状态的 SubagentSession（内存态，register 进真实 store）。 */
-function makeRunningRecord(id: string, overrides: Partial<SubagentSession> = {}): SubagentSession {
-  return createSubagentSession(id, {
+/** 构造一个 running 状态的 SubagentState（内存态，register 进真实 store）。 */
+function makeRunningRecord(id: string, overrides: Partial<SubagentState> = {}): SubagentState {
+  return createSubagentState(id, {
     agent: "general-purpose",
     model: "test/model",
     mode: "background",
     task: `task for ${id}`,
     slug: `slug-${id}`,
     startedAt: Date.now(),
-    rootSessionId: "root-session",
+    mainSessionId: "root-session",
     controller: new AbortController(),
     ...overrides,
   });
@@ -106,7 +106,7 @@ function resetServiceSlot(): void {
 }
 
 /** 创建真实 SubagentService（tmp agentDir + mock pi），返回 service 与内部 store。 */
-function setupRealService(): { service: SubagentService; store: SubagentRecordStore } {
+function setupRealService(): { service: SubagentService; store: SubagentStore } {
   const agentDir = makeTmpAgentDir();
   const modelService = new ModelConfigService({ agentDir });
   const service = new SubagentService({ cwd: agentDir, modelService });
@@ -122,7 +122,7 @@ function setupRealService(): { service: SubagentService; store: SubagentRecordSt
 describe("SP-4 级联关闭（真实 SubagentService）", () => {
   let agentDir: string;
   let service: SubagentService;
-  let store: SubagentRecordStore;
+  let store: SubagentStore;
   let eventsEmit: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
@@ -225,7 +225,7 @@ describe("SP-4 index.ts 事件接线", () => {
   let processOnSpy: ReturnType<typeof vi.spyOn>;
   let agentDir: string;
   let service: SubagentService;
-  let store: SubagentRecordStore;
+  let store: SubagentStore;
 
   /** 最小 mock ExtensionAPI：捕获 pi.on 注册的 handler（对齐 process-shutdown-hook.test.ts 模式）。 */
   function createMockPi(): ExtensionAPI {

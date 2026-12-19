@@ -4,7 +4,7 @@
 
 ## 1 存储根与重定向
 
-workflow run 的全部持久面落在 `<dataDir>/ext-sessions/<rootSessionId>/workflow/runs/`（journal）与 `.../artifacts/`（溢出产物）。`<dataDir>` 的解析链 = 显式 `dataDir` 参数 → 环境变量 `TAIJI_AGENT_DATA_DIR` → 宿主数据根（`packages/subagent-core/src/execution/assembly/store-base.ts`）。
+workflow run 的全部持久面落在 `<dataDir>/ext-sessions/<mainSessionId>/workflow/runs/`（journal）与 `.../artifacts/`（溢出产物）。`<dataDir>` 的解析链 = 显式 `dataDir` 参数 → 环境变量 `TAIJI_AGENT_DATA_DIR` → 宿主数据根（`packages/subagent-core/src/execution/assembly/store-base.ts`）。
 
 契约后果（必须按此预期读盘）：
 

@@ -2,7 +2,7 @@
 //
 // 结果收集器（W7 迁 pi 包，core engines/pi/output-collector.ts 的协议化改写）。
 //
-// 差异（协议化裁决，deviations 登记）：core 版从 SubagentSession 派生
+// 差异（协议化裁决，deviations 登记）：core 版从 SubagentState 派生
 // （getFullText/getAllToolCalls/getTotalUsage）；本包的累积器是 SDK
 // journal-replay 的 ReplayRecordView（同一 reducer 的 SDK 下沉副本）——
 // 派生逻辑在本文件内自持等价实现（turns 聚合），AgentResult 域类型改 SDK
@@ -531,7 +531,7 @@ function summarizeToolContent(content: unknown): string {
     : summary;
 }
 
-// ── ReplayRecordView 派生（core execution-record 同名派生的等价实现） ──
+// ── ReplayRecordView 派生（core subagent-execution 同名派生的等价实现） ──
 
 /** 全量 assistant 文本（turns[].text 以空行 join，与 core getFullText 语义一致）。
  *  [unified-delivery-semantics D5] core 侧结果重建单点 = `rebuildResult`（同规则：

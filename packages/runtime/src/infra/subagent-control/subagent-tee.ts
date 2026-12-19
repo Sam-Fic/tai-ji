@@ -5,10 +5,10 @@
  * 每个 raw mirror record 一个实例：镜像字节（引擎 fd3 的 stdout 原始行）→
  * event-adapter 纯翻译函数（PiEvent → PiTranslatedEvent[]，独立实例语义——不与主 pi
  * 会话的 adapter/interpreter 共享任何状态）→ entry 化提取 → WS 帧广播：
- *   ① session.subagentEntriesAppended {sessionId: mainSid, subagentId: recordId, entries}
+ *   ① session.subagentEntriesAppended {sessionId: mainSid, subagentId: subagentId, entries}
  *      ——终态权威，前端虚拟分区喂 applyEntry（与主对话流 message.message_end /
  *      tool_call_* 帧的 entry 形态同构，live ≡ reload 构造性成立）；
- *   ② subagent.stream_chunk {sessionId: 虚拟分区 id, subagentId+recordId 双键同值, msgSeq, deltaSeq, delta}
+ *   ② subagent.stream_chunk {sessionId: 虚拟分区 id, subagentId, msgSeq, deltaSeq, delta}
  *      ——text_delta 增量内容推送（B2 subagent-stream-chunk §4.2：delta 原样转发，双序号
  *      标识拼合位置；msgSeq = per-record assistant 消息序号从 1 起、message_start 递进，
  *      deltaSeq = per-message 从 0 递增；transient 直传，断连即丢，失步/接入走
@@ -34,7 +34,7 @@
  * 32MB 契约保持式截断，与主会话帧同一防线）。
  *
  * 隔离范式（对齐 interpreter W1 per-event try-catch）：单事件（单行）翻译/提取/发布失败
- * 只丢弃该事件 + warn（含 recordId 与原始字节 tail），不连坐后续事件、不影响编排通路、
+ * 只丢弃该事件 + warn（含 subagentId 与原始字节 tail），不连坐后续事件、不影响编排通路、
  * 不杀进程。连续 ≥TEE_MAX_CONSECUTIVE_FAILURES 失败 → 放弃该 record 的 tee 分支
  * （feed 变 no-op，drawer 降级快照 + reload 路径）。
  *
@@ -60,10 +60,10 @@ const TEE_LOG_TAIL_BYTES = 200
 export type SubagentTeePublish = (sessionId: string, msg: ServerMessage) => void
 
 export type SubagentTeeOptions = {
-  /** 主 session id（帧归属 + bus 路由键）；M3 下 = control 通道的 rootSessionId。 */
+  /** 主 session id（帧归属 + bus 路由键）；M3 下 = control 通道的 mainSessionId。 */
   mainSessionId: string
-  /** record id（虚拟分区第三段；镜像帧按 recordId 归属）。 */
-  recordId: string
+  /** record id（虚拟分区第三段；镜像帧按 subagentId 归属）。 */
+  subagentId: string
   /** WS 帧发布（组合根注入 messageBus.publish 的定向包装）。 */
   publish: SubagentTeePublish
   /**
@@ -134,7 +134,7 @@ export class SubagentTee {
     // bus 路由键 = piId）——旧的「btw vid 先 extract 再入键」翻译层删除，直接传参
     // （设计 §3.3.6 迁移表：2 处直接传参之一）。INVAR-1.1 值域断言（中段禁冒号）
     // 对 pi id 恒过。
-    this.virtualId = subagentVirtualId(opts.mainSessionId, opts.recordId)
+    this.virtualId = subagentVirtualId(opts.mainSessionId, opts.subagentId)
   }
 
   /** tee 分支是否已放弃（放弃后读取侧停止喂入，live 流降级快照 + reload 路径）。 */
@@ -233,7 +233,7 @@ export class SubagentTee {
           type: 'session.subagentEntriesAppended',
           payload: {
             sessionId: this.opts.mainSessionId,
-            subagentId: this.opts.recordId,
+            subagentId: this.opts.subagentId,
             entries,
             ...(model !== undefined ? { model } : {}),
           },
@@ -245,12 +245,12 @@ export class SubagentTee {
       // 字节 tail：截原文而不是序列化异常对象，保留现场
       const tail = line.length > TEE_LOG_TAIL_BYTES ? `${line.slice(0, TEE_LOG_TAIL_BYTES)}…` : line
       logger.warn(
-        `[subagent-tee] event dropped (isolated) recordId=${this.opts.recordId} consecutive=${this.consecutiveFailures} tail=${tail} ${toErrorMessage(err)}`,
+        `[subagent-tee] event dropped (isolated) subagentId=${this.opts.subagentId} consecutive=${this.consecutiveFailures} tail=${tail} ${toErrorMessage(err)}`,
       )
       if (this.consecutiveFailures >= TEE_MAX_CONSECUTIVE_FAILURES) {
         this._abandoned = true
         logger.warn(
-          `[subagent-tee] abandoned after ${this.consecutiveFailures} consecutive failures recordId=${this.opts.recordId} — drawer degrades to snapshot/reload`,
+          `[subagent-tee] abandoned after ${this.consecutiveFailures} consecutive failures subagentId=${this.opts.subagentId} — drawer degrades to snapshot/reload`,
         )
         this.dispose()
       }
@@ -291,9 +291,7 @@ export class SubagentTee {
             type: 'subagent.stream_chunk',
             payload: {
               sessionId: this.virtualId,
-              subagentId: this.opts.recordId,
-              // [B4 wire recordId→subagentId 过渡] recordId = 旧键同写（读侧 subagentId ?? recordId）
-              recordId: this.opts.recordId,
+              subagentId: this.opts.subagentId,
               msgSeq: state.msgSeq,
               deltaSeq: state.deltaSeq,
               delta,
@@ -319,9 +317,7 @@ export class SubagentTee {
             state.inFlight = false
             const clearPayload: ServerMessageMap['subagent.stream_delta'] & { msgSeq: number } = {
               sessionId: this.virtualId,
-              subagentId: this.opts.recordId,
-              // [B4 wire recordId→subagentId 过渡] recordId = 旧键同写
-              recordId: this.opts.recordId,
+              subagentId: this.opts.subagentId,
               lines: undefined,
               msgSeq: state.msgSeq,
             }

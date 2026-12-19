@@ -31,16 +31,16 @@ const fake = makeFakePorts({
   behaviors: {
     s0: async (call) => {
       if (call.signal?.aborted) return { ok: false, error: { code: 'aborted', message: 'sig' }, durationMs: 1 }
-      return { ok: true, value: 'A', rawText: 'A', memberRecordId: 'member-s0', durationMs: 5 }
+      return { ok: true, value: 'A', rawText: 'A', memberSubagentId: 'member-s0', durationMs: 5 }
     },
     s1: async (call) => {
       if (call.signal?.aborted) return { ok: false, error: { code: 'aborted', message: 'sig' }, durationMs: 1 }
-      return { ok: true, value: 'B', rawText: 'B', memberRecordId: 'member-s1', durationMs: 5 }
+      return { ok: true, value: 'B', rawText: 'B', memberSubagentId: 'member-s1', durationMs: 5 }
     },
     s2: async (call) => {
       if (call.signal?.aborted) return { ok: false, error: { code: 'aborted', message: 'sig' }, durationMs: 1 }
       const v = await s2gate.promise
-      return { ok: true, value: `C:${v}`, rawText: `C:${v}`, memberRecordId: 'member-s2', durationMs: 5 }
+      return { ok: true, value: `C:${v}`, rawText: `C:${v}`, memberSubagentId: 'member-s2', durationMs: 5 }
     },
   },
 })
@@ -76,14 +76,14 @@ return { a: a.value, b: b.value, c: c.value };
   fact('scriptPath', scriptPath)
 
   // ── 发起：s0/s1 落定，s2 在途 ──────────────────────────────────────────────────
-  const run = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath, args: { topic: 'resume' } })
+  const run = await engine.startRun({ mainSessionId: rig.mainSessionId, scriptPath, args: { topic: 'resume' } })
   const jp = journalPathOf(rig, run.runId)
   const frontierStarted = await waitForEvent(jp, (e) => e.type === 'step.started' && e.stepIndex === 2, 30000)
   if (!frontierStarted) throw new Error('frontier step.started(2) never appeared')
   fact('runId', run.runId)
 
   // ── 中断落 interrupted（第 2 步在途残留）────────────────────────────────────────
-  await engine.interruptRun(rig.rootSessionId, run.runId, 'shutdown', 'app upgrade shutdown')
+  await engine.interruptRun(rig.mainSessionId, run.runId, 'shutdown', 'app upgrade shutdown')
   const interrupted = await waitForView(jp, reduce, (v) => v.lifecycle === 'interrupted', 30000)
   obs('b4_interrupted', interrupted?.lifecycle === 'interrupted', interrupted?.lifecycle)
   obs('b4_frontier_running', interrupted?.steps.get(2)?.status === 'running', interrupted?.steps.get(2)?.status)
@@ -94,7 +94,7 @@ return { a: a.value, b: b.value, c: c.value };
   // ① args 与首帧不一致
   let rejected = 'no-throw'
   try {
-    await engine.resumeRun({ rootSessionId: rig.rootSessionId, runId: run.runId, args: { topic: 'tampered' } })
+    await engine.resumeRun({ mainSessionId: rig.mainSessionId, runId: run.runId, args: { topic: 'tampered' } })
   } catch (err) {
     rejected = String(err && err.code)
   }
@@ -104,7 +104,7 @@ return { a: a.value, b: b.value, c: c.value };
   // ② 未知模型（目录校验 fail-closed）
   rejected = 'no-throw'
   try {
-    await engine.resumeRun({ rootSessionId: rig.rootSessionId, runId: run.runId, model: 'ghost/gone' })
+    await engine.resumeRun({ mainSessionId: rig.mainSessionId, runId: run.runId, model: 'ghost/gone' })
   } catch (err) {
     rejected = String(err && err.code)
   }
@@ -127,7 +127,7 @@ module.exports.execute = gone.missingFn;
 
   // ── 携新 model resume ─────────────────────────────────────────────────────────
   await engine.resumeRun({
-    rootSessionId: rig.rootSessionId,
+    mainSessionId: rig.mainSessionId,
     runId: run.runId,
     model: 'mockllm/mock-slow',
     thinkingLevel: 'high',
@@ -162,15 +162,15 @@ module.exports.execute = gone.missingFn;
   obs('b4_resumed_replay_count', resumedEvent?.replayCount === 2, resumedEvent?.replayCount)
   // 回放值保真：s0/s1 从缓存释放（成员结果与首跑一致）
   obs('b4_replay_values_faithful', settled?.settlement?.result?.a === 'A' && settled?.settlement?.result?.b === 'B' && settled?.settlement?.result?.c === 'C:newmodel', JSON.stringify(settled?.settlement?.result))
-  // memberRecordId 透传（步骤结算事件携带）
+  // memberSubagentId 透传（步骤结算事件携带）
   const step0Settled = events.find((e) => e.type === 'step.settled' && e.stepIndex === 0)
-  obs('b4_member_record_id_passthrough', step0Settled?.memberRecordId === 'member-s0', step0Settled?.memberRecordId)
+  obs('b4_member_record_id_passthrough', step0Settled?.memberSubagentId === 'member-s0', step0Settled?.memberSubagentId)
 
   // ── 反向注入：已终局前置拒绝 ────────────────────────────────────────────────────
   const bytesAtTerminal = readFileSync(jp, 'utf8')
   rejected = 'no-throw'
   try {
-    await engine.resumeRun({ rootSessionId: rig.rootSessionId, runId: run.runId })
+    await engine.resumeRun({ mainSessionId: rig.mainSessionId, runId: run.runId })
   } catch (err) {
     rejected = String(err && err.code)
   }

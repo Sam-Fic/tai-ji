@@ -18,7 +18,7 @@ const subDir = join(dir, 'agent', 'subagents', 'probe-worktree')
 mkdirSync(join(subDir, 'sessions'), { recursive: true })
 mkdirSync(join(subDir, 'records'), { recursive: true })
 writeFileSync(join(subDir, 'records', 'sa-1.json'), JSON.stringify({
-  id: 'sa-1', rootSessionId: 'root-1', parentRunId: 'wf-probe-1', origin: 'workflow', engine: 'pi', createdAt: 1,
+  id: 'sa-1', mainSessionId: 'root-1', parentRunId: 'wf-probe-1', origin: 'workflow', engine: 'pi', createdAt: 1,
 }))
 const sessionLines = [
   { type: 'session', id: 's1', timestamp: '2026-12-01T02:00:00.000Z', cwd: '/work/proj' },

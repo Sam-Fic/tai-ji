@@ -37,8 +37,8 @@ import type { EngineSdkError } from "@zhushanwen/subagent-engine-sdk";
 /**
  * 引擎启动规格（engine_open 帧的 launch 载荷，设计 §3.4.3 bounded launch spec）。
  * engineConfig 不在此传：它是引擎协议 initialize 的参数，由 EngineClient 在通道打开
- * 后照常发送，runtime 只做帧转发。runtime 侧以 rootSessionId 归属连接、以
- * parentRecordId/depth 建立 channel 树（嵌套递归收割）。
+ * 后照常发送，runtime 只做帧转发。runtime 侧以 mainSessionId 归属连接、以
+ * parentSubagentId/depth 建立 channel 树（嵌套递归收割）。
  */
 export interface EngineLaunchSpec { // oe-exempt:20261018:framework:extension↔engine 传输契约的启动规格（local 忽略 runtime 归属键/runtime 消费；数据载荷形态）
   /** 引擎 id（runtime 校验在册 + 诊断日志）。 */
@@ -52,25 +52,25 @@ export interface EngineLaunchSpec { // oe-exempt:20261018:framework:extension↔
   /** 引擎 manifest 声明的 envPrefixes 放行前缀（runtime 构建 env 用）。 */
   envPrefixes: string[];
   /**
-   * 主会话根 id（嵌套同值）——run 路径 = EngineRunContext.sessionRootId（权威源）；未注入
+   * 主会话根 id（嵌套同值）——run 路径 = EngineRunContext.mainSessionId（权威源）；未注入
    * （探针 / standalone）传空串占位，由 runtime transport 以 control env 回落。
    * 连接上第一个 engine_open 确定归属，后续不一致 → engine_open_failed；local 实现
    * 忽略（standalone 无 runtime 归属概念）。
    */
-  rootSessionId: string;
-  /** 嵌套：父 task pi 的 record id（来自 PI_SUBAGENT_SELF_RECORD_ID）。 */
-  parentRecordId?: string;
+  mainSessionId: string;
+  /** 嵌套：父 task pi 的 record id（来自 PI_SUBAGENT_SELF_SUBAGENT_ID）。 */
+  parentSubagentId?: string;
   /** 嵌套深度（来自 PI_SUBAGENT_DEPTH）。 */
   depth?: number;
   /**
    * [S-10] 本通道的自申报 record id（wire 可选扩展）：channel 树的父链挂点——
-   * 嵌套通道以 parentRecordId 指向父通道的 recordId 建树（runtime findDescendantIds
-   * 递归收割的登记面）。值源 = run 的 `ctx.resume?.recordId ?? ctx.taskId`（与引擎侧
+   * 嵌套通道以 parentSubagentId 指向父通道的 subagentId 建树（runtime findDescendantIds
+   * 递归收割的登记面）。值源 = run 的 `ctx.resume?.subagentId ?? ctx.subagentId`（与引擎侧
    * buildRunIdentityParams 同一 record 锚），仅在 open 由 run 触发时携带（probe 先行
    * 建立的通道无 run 上下文 → 缺席，收割依赖进程组 + 连接 fan-out 的结构性保证）。
    * local 实现忽略（standalone 无 runtime 归属概念）。
    */
-  recordId?: string;
+  subagentId?: string;
 }
 
 /** open() 的结果（pid 尽力而为：local=spawn 即知；runtime=engine_opened 帧；不可得时不谎报）。 */
@@ -106,10 +106,10 @@ export interface EngineTransport { // oe-exempt:20261018:framework:extension↔e
    * standalone 无 runtime 归属面）。EngineClient 用于判定 run ctx 的权威根是否需要
    * 换代重连（B-U-1：engine_open 归属键在通道生命周期内不可变）。
    */
-  readonly rootSessionId?: string;
+  readonly mainSessionId?: string;
   /**
    * 打开引擎通道。local = spawn 引擎 CLI 进程（stdio 接线，不等待 initialize）；
-   * runtime = hello（同 (socket, rootSessionId) 共享连接时复用）+ engine_open，收到
+   * runtime = hello（同 (socket, mainSessionId) 共享连接时复用）+ engine_open，收到
    * engine_opened 才 resolve ——resolve 前 writeFrame 不得调用。
    */
   open(spec: EngineLaunchSpec): Promise<EngineTransportOpenResult>;

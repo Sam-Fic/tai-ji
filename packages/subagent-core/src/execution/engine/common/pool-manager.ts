@@ -30,7 +30,7 @@ import { toErrorMessage } from "../../../core/error-message.ts";
 
 const logger = getLogger("subagents");
 
-/** journal 文件名前缀（与 paths.ts 的 journal-<taskId>.jsonl 命名约定一致）。 */
+/** journal 文件名前缀（与 paths.ts 的 journal-<subagentId>.jsonl 命名约定一致）。 */
 const JOURNAL_PREFIX = "journal-";
 /** journal 文件名后缀。 */
 const JOURNAL_SUFFIX = ".jsonl";

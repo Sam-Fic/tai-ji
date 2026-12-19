@@ -10,7 +10,7 @@
  * 显示值、原文是数据事实，两者不合并。
  */
 import { computed, type ComputedRef } from 'vue'
-import { displayAgentName, type SubagentRecord } from '@taiji/shared'
+import { displayAgentName, type Subagent } from '@taiji/shared'
 import { extractMainSessionId, extractSubagentId, isSubagentVirtualId } from '@/stores/subagent'
 import { resolveSubagentThinkingLevel } from './useSubagentModel'
 import type { SubagentModelDisplayState } from './useSubagentModel'
@@ -32,9 +32,9 @@ export interface SubagentHeaderMetaDeps { // oe-exempt:20261127:framework:compos
    *  tab 编排创建（tabLabel 又是编排的入参，形成构造序依赖）。 */
   activeTab: () => string | null
   /** subagent store 分区读取 */
-  recordsOf: (sessionId: string) => SubagentRecord[]
+  recordsOf: (sessionId: string) => Subagent[]
   /** 模型显示态读取（thinking 槽取值来源） */
-  displayOf: (recordId: string) => SubagentModelDisplayState | undefined
+  displayOf: (subagentId: string) => SubagentModelDisplayState | undefined
 }
 
 export function useSubagentHeaderMeta(deps: SubagentHeaderMetaDeps): {

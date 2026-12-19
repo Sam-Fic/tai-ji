@@ -49,7 +49,7 @@ type ForkAwareHeader = SessionHeader & { forkEntryId?: string };
 /** 提示正文四要素（设计裁决原文，缺一不可）：你是 fork / 任务在主会话 / 收不到结果 /
  *  不用关心（末句把「不要等、不要找」写实——否则模型会去 list 或 session_read 里找）。
  *  语言用英文（与工具描述、注入段一致）；不提主会话 record 目录（record 树按
- *  rootSessionId 分区，fork 读不到，写了只会诱导一次必败读取）。 */
+ *  mainSessionId 分区，fork 读不到，写了只会诱导一次必败读取）。 */
 export const FORK_NOTICE_CONTENT = [
   "[fork] You are a forked session. Subagent tasks dispatched earlier run in the main session, which owns them.",
   "This fork will never receive their completions or results, and it does not need them — do not wait for,",

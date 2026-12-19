@@ -14,7 +14,7 @@
 //   5. 引擎分支骨架（record 创建+盖章 / taskSpec 字段 / detached run / done+failed
 //      终态迁移 / abort signal 触达引擎 kill-chain）
 //   6. probe 失败一律 engine_probe_failed（不换引擎）+ JournalWriter 接线
-//      （taskId=record.id + onPoolResolved retarget）+ engineHandle 完整回填
+//      （subagentId=record.id + onPoolResolved retarget）+ engineHandle 完整回填
 //
 // 整合来源（round 5-g 测试提速，主被测对象 = 派发链引擎路由/身份解析）：
 //   chat-rounds-window-dispose.test.ts（ChatRounds 窗口实例接线）/
@@ -96,20 +96,20 @@ import type { AgentCallOpts } from "../../shared/agent-call-types.ts";
 import { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { ModelInfo, ModelRegistryLike } from "../assembly/model-resolver.ts";
 import { getGlobalConfigPath } from "../assembly/config.ts";
-import type { SubagentSession } from "../domain/record-model.ts";
+import type { SubagentState } from "../domain/subagent-model.ts";
 import type { ExecuteOptions } from "../assembly/types.ts";
-import { createSubagentSession } from "../persistence/execution-record.ts";
+import { createSubagentState } from "../persistence/subagent-execution.ts";
 // [subagent-message-steer] ChatRounds 层 steer 接线测试（承诺队列经 deps 注入）。
 import {
   ChatDeliveryQueue,
   type ChatDeliveryStorePort,
   type ChatDeliveryStoreRecord,
 } from "../service/chat-delivery-queue.ts";
-import type { SubagentRecordStore } from "../persistence/record-store.ts";
-// [v1 兼容层删除] 主 session 条目现行为「注册 + 终态两条小条目」（record-entry.ts v2）：
+import type { SubagentStore } from "../persistence/subagent-store.ts";
+// [v1 兼容层删除] 主 session 条目现行为「注册 + 终态两条小条目」（subagent-entry.ts v2）：
 // engine/engineHandle 的持久载体 = 终态条目，故断言改经 v2 投影辅助（与生产写侧
 // toSettledEntryData 同形）。
-import { v2SettledEntry } from "./helpers/v2-record-entry.ts";
+import { v2SettledEntry } from "./helpers/v2-subagent-entry.ts";
 // W10（§2.10 ②）：子进程句柄断言改读 core 侧状态镜像（host/spawned-children——
 // 协议化后 spawnedChildren 持有方在引擎进程，core 消费镜像面；判据 pid 同构）。
 import {
@@ -291,7 +291,7 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
     agentDir = makeTmpAgentDir();
     writeGlobalConfig(agentDir);
     // [session-store-layout-inversion] 生产 store 目录经
-    // getSubagentSessionDir(resolveStoreRootSessionId())（env dataDir 兜底）解析——
+    // getSubagentSessionDir(resolveStoreMainSessionId())（env dataDir 兜底）解析——
     // stubEnv 把写删目标收进本 mkdtemp 目录并保证用例间零残留（自建自删红线；
     // 不注入则 records 落共享数据目录、跨用例重建互染，collectRecords 计数漂移）。
     vi.stubEnv("TAIJI_AGENT_DATA_DIR", agentDir);
@@ -371,18 +371,18 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
   // 2. pi 缺省守护（D5 字节级）
   // ============================================================
 
-  it("[F6] pi 路由 kickOffChatRound：runCtx 带 sessionRootId（initSession 注入的根 id，relay 归属键权威源）", async () => {
-    // [S5 同根] initSession 读 env PI_SUBAGENT_ROOT_SESSION_ID 优先于 init.sessionId——
+  it("[F6] pi 路由 kickOffChatRound：runCtx 带 mainSessionId（initSession 注入的根 id，relay 归属键权威源）", async () => {
+    // [S5 同根] initSession 读 env PI_SUBAGENT_MAIN_SESSION_ID 优先于 init.sessionId——
     // 在 pi subagent 进程内跑测试（该 env 已注入）必红。显式 stub 为 undefined（空串
     // 会被条件 spread 过滤为缺键，同样破坏断言），不依赖外层环境。
-    vi.stubEnv("PI_SUBAGENT_ROOT_SESSION_ID", undefined);
+    vi.stubEnv("PI_SUBAGENT_MAIN_SESSION_ID", undefined);
     const { service, piEngine } = setup(agentDir);
     const handle = await service.execute(baseOpts(agentDir));
     await vi.waitFor(() => expect(piEngine.runs.length).toBe(1), { interval: 1 });
-    // initSession({sessionId: "test-session"}) 无 env → sessionRootId = "test-session"；
+    // initSession({sessionId: "test-session"}) 无 env → mainSessionId = "test-session"；
     // kickOffChatRound 是 pi 引擎 background 派发主路径（isPiRoute 恒路由至此，含
     // workflow 域一次性 run），漏注 = GUI pi 派发 relay 拒绝 exit 13（Gate B F6 形态）。
-    expect(piEngine.runs[0]!.ctx.sessionRootId).toBe("test-session");
+    expect(piEngine.runs[0]!.ctx.mainSessionId).toBe("test-session");
     vi.unstubAllEnvs();
   });
 
@@ -561,14 +561,14 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
   });
 
   // ============================================================
-  // 6. [F6] sessionRootId 注入（execute / executeAndAwait 两 runCtx 构造点）
+  // 6. [F6] mainSessionId 注入（execute / executeAndAwait 两 runCtx 构造点）
   // ============================================================
 
-  it("[F6] service.sessionRootId 注入 runCtx（根 session id 贯穿引擎派发——relay 归属键 SESSION_ID 权威源）", async () => {
-    // 根进程形态：env 无 PI_SUBAGENT_ROOT_SESSION_ID 时 sessionRootId = init.sessionId。
+  it("[F6] service.mainSessionId 注入 runCtx（根 session id 贯穿引擎派发——relay 归属键 SESSION_ID 权威源）", async () => {
+    // 根进程形态：env 无 PI_SUBAGENT_MAIN_SESSION_ID 时 mainSessionId = init.sessionId。
     // 删除防外层 env 污染（该键存在时 initSession 走子进程形态，断言基准漂移）。
-    const prevRootEnv = process.env["PI_SUBAGENT_ROOT_SESSION_ID"];
-    delete process.env["PI_SUBAGENT_ROOT_SESSION_ID"];
+    const prevRootEnv = process.env["PI_SUBAGENT_MAIN_SESSION_ID"];
+    delete process.env["PI_SUBAGENT_MAIN_SESSION_ID"];
     try {
       const { service, zcode, piEngine } = setup(agentDir);
       zcode.runImpl = () => Promise.resolve({ handle: fakeHandle(), outcome: doneOutcome("ok") });
@@ -577,7 +577,7 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
       // chat 域 background 派发（kickOffChatRound 的 runCtx 构造点）
       await service.execute(baseOpts(agentDir, { engine: "zcode" }));
       await vi.waitFor(() => expect(zcode.runs.length).toBe(1), { interval: 1 });
-      expect(zcode.runs[0].ctx.sessionRootId).toBe("test-session");
+      expect(zcode.runs[0].ctx.mainSessionId).toBe("test-session");
 
       // workflow 域 sync 派发（runAndFinalize 的 runCtx 构造点；其引擎解析恒走
       // registry 'pi'——resolveChatEnginePort，不消费 opts.engine）。fire-and-forget：
@@ -595,9 +595,9 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
         }
         expect(piEngine.runs.length).toBe(1);
       }, { interval: 1 });
-      expect(piEngine.runs[0].ctx.sessionRootId).toBe("test-session");
+      expect(piEngine.runs[0].ctx.mainSessionId).toBe("test-session");
     } finally {
-      if (prevRootEnv !== undefined) process.env["PI_SUBAGENT_ROOT_SESSION_ID"] = prevRootEnv;
+      if (prevRootEnv !== undefined) process.env["PI_SUBAGENT_MAIN_SESSION_ID"] = prevRootEnv;
     }
   }, 10_000);
 });
@@ -679,7 +679,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
     // 收口 = settleRound（round-idle 帧 stopReason: completed，不终态化无 settled
     // 条目）；引擎锚经 record-bound 帧承载（运行中另经 bound manifest 物化可见），
     // 均无 eventsPath 键。
-    const events = scanRecordEventsFor(agentDir, handle.subagentId);
+    const events = scanSubagentEventsFor(agentDir, handle.subagentId);
     expect(events.filter((e) => e.type === "record-execution-idle").at(-1)).toMatchObject({
       stopReason: "completed",
     });
@@ -711,7 +711,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
 
     // [W1/D2·D3] 失败回合 modeless 收口 = settleRound（round-idle 帧 stopReason:
     // failed，不终态化）——engineHandle 部分回填形态经 record-bound 帧承载。
-    const events = scanRecordEventsFor(agentDir, handle.subagentId);
+    const events = scanSubagentEventsFor(agentDir, handle.subagentId);
     expect(events.filter((e) => e.type === "record-execution-idle").at(-1)).toMatchObject({
       stopReason: "failed",
     });
@@ -748,7 +748,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
       expect(rec?.status).toBe("idle");
     }, { interval: 1 });
 
-    const events = scanRecordEventsFor(agentDir, handle.subagentId);
+    const events = scanSubagentEventsFor(agentDir, handle.subagentId);
     const bound = events.filter((e) => e.type === "record-bound");
     expect(bound.length).toBeGreaterThan(0);
     expect(bound[bound.length - 1]).toMatchObject({
@@ -824,7 +824,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
   /** [W1/D3] 读 record 事件文件全部事件行（观察面独立于被测 store）。
    *  [session-store-layout-inversion] 观察点与生产写侧同源：分区键 = initSession sid
    *  （"test-session"），dataDir = U2 各用例注入的 TAIJI_AGENT_DATA_DIR（agentDir）。 */
-  function scanRecordEventsFor(agentDir: string, id: string): Array<Record<string, unknown>> {
+  function scanSubagentEventsFor(agentDir: string, id: string): Array<Record<string, unknown>> {
     const recordsDir = getSubagentRecordsDir("test-session", agentDir);
     try {
       const content = fs.readFileSync(path.join(recordsDir, `${id}.events`), "utf8");
@@ -943,8 +943,8 @@ function usePerWindowGateway(ports: FakeWindowEnginePort[]): { created: () => nu
 }
 
 /** running record（chat 域 Continuation 回合载体的最小形态）。 */
-function makeRunningRecord(id: string): SubagentSession {
-  const record = createSubagentSession(id, {
+function makeRunningRecord(id: string): SubagentState {
+  const record = createSubagentState(id, {
     agent: "general-purpose",
     mode: "background",
     taskPrompt: "chat window task",
@@ -958,7 +958,7 @@ function makeRunningRecord(id: string): SubagentSession {
 
 /** ChatRounds 直构（stdout-wedge 单测同款；本测试触达面补齐 store/pool/通知侧）。
  *  overrides = 逐成员覆盖注入点（[§1.4 (a)] 等待排序用例消费）。 */
-function makeChatRounds(record: SubagentSession, overrides: Partial<ChatRoundsDeps> = {}): ChatRounds {
+function makeChatRounds(record: SubagentState, overrides: Partial<ChatRoundsDeps> = {}): ChatRounds {
   const store = {
     // 回合结束记录的最小语义 mimic：翻 idle + round+1（revive 资格判定依赖 status 翻边）。
     settleRound: vi.fn((_id: string, _outcome: unknown) => {
@@ -985,7 +985,7 @@ function makeChatRounds(record: SubagentSession, overrides: Partial<ChatRoundsDe
     // [§1.4 (a)] 回合结束「句柄就绪」等待：本测试 pi 恒 null（从未注入形态）——直通 null
     //（waitForUsablePi 对从未注入立即返回，语义等价）。
     waitForPiReady: vi.fn(async () => null),
-    getSessionRootId: vi.fn(() => null),
+    getMainSessionId: vi.fn(() => null),
     getStreamSink: vi.fn(() => null),
     getUiObservability: vi.fn(() => ({ getMode: () => undefined })),
     finalizeFailed: vi.fn(),
@@ -1064,11 +1064,11 @@ describe("chat 回合窗口实例接线（U3）", () => {
     expect(ports[0]!.disposed).toBe(1); // 旧实例保持已释放
     expect(gateway.created()).toBe(2); // 恰一次新创建（登记后回合内复用，零多余创建）
 
-    // 续写 run 请求携带 resume 锚点（recordId 关联键 + session 文件冷续写锚）
+    // 续写 run 请求携带 resume 锚点（subagentId 关联键 + session 文件冷续写锚）
     const ctx = ports[1]!.runCalls[0]!.ctx;
     expect(ctx.resume).toEqual({
-      recordId: record.id,
-      resume: { sessionRef: { recordId: record.id, sessionFile } },
+      subagentId: record.id,
+      resume: { sessionRef: { subagentId: record.id, sessionFile } },
     });
 
     // 新实例登记的构造性证明：dispose 只经窗口表 disposeAll 触达——未登记实例
@@ -1112,7 +1112,7 @@ describe("chat 回合窗口实例接线（U3）", () => {
       err = e;
     }
     expect(err).toBeInstanceOf(RecordEngineIdentityError);
-    expect((err as RecordEngineIdentityError).recordId).toBe("u3-win-corrupt-engine");
+    expect((err as RecordEngineIdentityError).subagentId).toBe("u3-win-corrupt-engine");
     expect((err as RecordEngineIdentityError).message).toContain(
       "refusing to route it to the default engine 'pi'",
     );
@@ -1519,7 +1519,7 @@ function translatedEngineHooks(): NonPiHooks {
 // ============================================================
 
 interface ServiceInternals { // oe-exempt:20261012:test:测试内省访问形态
-  store: SubagentRecordStore;
+  store: SubagentStore;
 }
 
 const EMPTY_REGISTRY: ModelRegistryLike = {
@@ -1530,7 +1530,7 @@ const EMPTY_REGISTRY: ModelRegistryLike = {
 
 interface EngineDefaultsHarness { // oe-exempt:20261012:test:测试装配形态
   service: SubagentService;
-  store: SubagentRecordStore;
+  store: SubagentStore;
   pi: PiMock;
   fakePi: FakePiEnginePort;
   nonPi: CapturingNonPiEngine;
@@ -2061,7 +2061,7 @@ function registerZcodeLikeEngine(): { port: EnginePort; runs: Array<{ task: Agen
 
 interface CatalogHarness {
   service: SubagentService;
-  store: SubagentRecordStore;
+  store: SubagentStore;
   pi: PiMock;
   fake: FakePiEnginePort;
   agentDir: string;
@@ -2086,7 +2086,7 @@ function makeCatalogHarness(): CatalogHarness {
   clearEngines();
   const fake = registerFakePiEngine();
   catalogOpenHarnesses.push({ service, tmpRoot });
-  return { service, store: Reflect.get(service, "store") as SubagentRecordStore, pi, fake, agentDir, tmpRoot };
+  return { service, store: Reflect.get(service, "store") as SubagentStore, pi, fake, agentDir, tmpRoot };
 }
 
 function wfBaseOpts(over: Partial<AgentCallOpts> = {}): AgentCallOpts {
@@ -2292,7 +2292,7 @@ describe("ChatRounds steer 接线（subagent-message-steer）", () => {
         startRound: vi.fn(),
         register: vi.fn(),
         reportSessionTransition: vi.fn(),
-        listRunningMutable: vi.fn(() => [] as SubagentSession[]),
+        listRunningMutable: vi.fn(() => [] as SubagentState[]),
         collectRecords: vi.fn(() => [
           { id: record.id, status: record.executionPhase } as unknown as Parameters<ReturnType<ChatRoundsDeps["getStore"]>["collectRecords"]>[1],
         ]),

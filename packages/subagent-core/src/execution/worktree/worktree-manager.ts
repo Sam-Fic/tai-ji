@@ -143,7 +143,7 @@ export interface AddWorktreeRecoveryOptions {
  * 仅入参（是否带 `-b`）与 `deleteStaleBranch` 由调用方决定。
  *
  * 删分支的安全性依据（仅 `deleteStaleBranch=true` 时走到）：分支名 = `pi-sub-<subagentId>`，
- * 而 subagentId 是 `sa-${crypto.randomUUID()}`（record-access.ts:371）产生的新 id，create
+ * 而 subagentId 是 `sa-${crypto.randomUUID()}`（subagent-access.ts:371）产生的新 id，create
  * 只在新 record 上跑——同名分支不可能是其他 record / 他人的资产，只可能是上次 create
  * 回滚失败或 keepBranch 回收后的残留，故删除安全。
  *

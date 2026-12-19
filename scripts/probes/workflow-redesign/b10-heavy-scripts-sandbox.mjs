@@ -25,7 +25,7 @@ import { writeFileSync, existsSync, readdirSync, readFileSync, rmSync } from 'no
 import { join } from 'node:path'
 import { register } from 'node:module'
 import {
-  createRigDirs, spawnPi, waitReady, rootSessionId, runsDirOf,
+  createRigDirs, spawnPi, waitReady, mainSessionId, runsDirOf,
   cleanup, obs, fact, finish, waitIdle, readJournal, repo,
 } from './_lib.mjs'
 import { startRigWithTps, readWorkflowNotifies } from './t2-lib.mjs'
@@ -211,8 +211,8 @@ return { refs: typeof refs };
     if (!(await waitReady(pi))) {
       throw new Error(`pi not ready (exit=${pi.child.exitCode}) stderr=${pi.stderrLog.join('').slice(0, 800)}`)
     }
-    const rootSid = rootSessionId(pi)
-    fact('rootSessionId', rootSid)
+    const rootSid = mainSessionId(pi)
+    fact('mainSessionId', rootSid)
     const runsDir = runsDirOf(dirs, rootSid)
 
     // 剧本占位回填

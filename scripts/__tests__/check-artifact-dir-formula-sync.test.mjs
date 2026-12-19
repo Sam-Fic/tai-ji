@@ -516,8 +516,8 @@ const coreSessionArtifactsDirSrc = ({ segment = 'artifacts' } = {}) =>
   [
     `import { join } from "node:path"`,
     ``,
-    `export function sessionArtifactsDir(rootSessionId: string, dataDir?: string): string {`,
-    `  return join(getSessionStoreDir(resolveSessionStoreBase(dataDir)), rootSessionId, "${segment}")`,
+    `export function sessionArtifactsDir(mainSessionId: string, dataDir?: string): string {`,
+    `  return join(getSessionStoreDir(resolveSessionStoreBase(dataDir)), mainSessionId, "${segment}")`,
     `}`,
     ``,
   ].join('\n')

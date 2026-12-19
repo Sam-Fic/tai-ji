@@ -118,7 +118,7 @@ describe("countUnsettledDeliveriesFor", () => {
 // undefined / [DR-2] 非常规文件前置门 / persist-ack 落盘往返（磁盘契约同源）。
 // ============================================================
 describe("createChatDeliveryStoreFor", () => {
-	it("dataDir 在册 → store 可 persist/ack 往返（落盘路径 = delivery-records/<recordId 转义>.jsonl）", () => {
+	it("dataDir 在册 → store 可 persist/ack 往返（落盘路径 = delivery-records/<subagentId 转义>.jsonl）", () => {
 		// dataDir 由 beforeEach 注入（tmp）。
 		const store = createChatDeliveryStoreFor(RECORD_ID);
 		expect(store).toBeDefined();

@@ -50,7 +50,7 @@ vi.mock("../../interface/tui/views/WorkflowsView.ts", () => ({
 
 import { _resetWorkflow2AssemblyForTest, processSlot } from "../assembly-slot.ts";
 import { registerWorkflow2Commands } from "../commands.ts";
-import { assembleWorkflow2, bindRootSessionId, bindWorkflow2Factory } from "../engine-assembly.ts";
+import { assembleWorkflow2, bindMainSessionId, bindWorkflow2Factory } from "../engine-assembly.ts";
 import { setupWorkflow2Lifecycle } from "../lifecycle.ts";
 
 // ── 域间隔离 sid（同 worker 各域独立 sid；数据面互不触碰）──
@@ -103,7 +103,7 @@ type WorkflowCommandsHarness = {
 
 type Completion = { value: string; label: string; description: string };
 
-function captureWorkflowCommands(engine: Record<string, unknown>, rootSessionId: string = WF_SID): WorkflowCommandsHarness {
+function captureWorkflowCommands(engine: Record<string, unknown>, mainSessionId: string = WF_SID): WorkflowCommandsHarness {
 	const commands = new Map<string, (args: string, ctx: ExtensionCommandContext) => Promise<void>>();
 	let completions: ((prefix: string) => Completion[] | null) | undefined;
 	const pi = {
@@ -114,7 +114,7 @@ function captureWorkflowCommands(engine: Record<string, unknown>, rootSessionId:
 			}
 		},
 	} as unknown as ExtensionAPI;
-	processSlot().assembly = { engine: engine as never, rootSessionId };
+	processSlot().assembly = { engine: engine as never, mainSessionId };
 	registerWorkflow2Commands(pi);
 	return { commands, completions };
 }
@@ -146,7 +146,7 @@ function captureModelSwitchHandler(): CommandHandler {
 	} as unknown as ExtensionAPI;
 	processSlot().assembly = {
 		engine: { setModel: vi.fn(async () => {}) } as never,
-		rootSessionId: MS_SID,
+		mainSessionId: MS_SID,
 	};
 	registerWorkflow2Commands(pi);
 	const handler = commands.get("subagent-model");
@@ -194,7 +194,7 @@ function lcFakeEngine(overrides: Record<string, unknown> = {}): Record<string, u
 	};
 }
 
-function setupLifecycle(engine: Record<string, unknown>, rootSessionId: string | null = LC_SID): LifecycleHarness {
+function setupLifecycle(engine: Record<string, unknown>, mainSessionId: string | null = LC_SID): LifecycleHarness {
 	const handlers = new Map<string, AnyHandler[]>();
 	const pi = {
 		on: (event: string, handler: AnyHandler) => {
@@ -202,7 +202,7 @@ function setupLifecycle(engine: Record<string, unknown>, rootSessionId: string |
 		},
 	} as unknown as ExtensionAPI;
 	// null 哨兵 = 未绑定（显式 undefined 会吃掉默认参数）
-	processSlot().assembly = { engine: engine as never, rootSessionId: rootSessionId === null ? undefined : rootSessionId };
+	processSlot().assembly = { engine: engine as never, mainSessionId: mainSessionId === null ? undefined : mainSessionId };
 	setupWorkflow2Lifecycle(pi, { assembleSession: async () => {} });
 	return { handlers, engine };
 }
@@ -234,7 +234,7 @@ function seedJournal(runId: string, events: Array<Record<string, unknown>> | str
 }
 
 function createdEvent(runId: string): Record<string, unknown> {
-	return { seq: 1, type: "run.created", runId, rootSessionId: LC_SID, workflowName: "demo", displayScriptPath: "/tmp/demo.js", scriptSource: "log(1);", args: {} };
+	return { seq: 1, type: "run.created", runId, mainSessionId: LC_SID, workflowName: "demo", displayScriptPath: "/tmp/demo.js", scriptSource: "log(1);", args: {} };
 }
 
 /** 用例唯一 runId（lifecycle.ts 的 notifiedRunIds 去重窗是模块级 Set，跨用例共享——
@@ -340,7 +340,7 @@ describe("/workflows handler — RPC 共享命令面", () => {
 		const { commands } = captureWorkflowCommands(engine);
 		const notify: NotifyRecord[] = [];
 		await commands.get("workflows")!("resume wf2-1797174960000-a1b2c3d4e5f6 p/m", wfFakeCtx("rpc", notify));
-		expect(engine.resumeRun).toHaveBeenCalledWith({ rootSessionId: WF_SID, runId: "wf2-1797174960000-a1b2c3d4e5f6", model: "p/m" });
+		expect(engine.resumeRun).toHaveBeenCalledWith({ mainSessionId: WF_SID, runId: "wf2-1797174960000-a1b2c3d4e5f6", model: "p/m" });
 		expect(notify[0]?.text).toContain("resumed");
 
 		await commands.get("workflows")!("resume", wfFakeCtx("rpc", notify));
@@ -390,7 +390,7 @@ describe("/workflows handler — TUI 面板分派", () => {
 		const { commands } = captureWorkflowCommands(wfFakeEngine({ listSummaries: vi.fn(() => rows) }));
 		await commands.get("workflows")!("", wfFakeCtx("tui", []));
 		expect(openWorkflowsRunPanel).toHaveBeenCalledTimes(1);
-		expect(openWorkflowsRunPanel).toHaveBeenCalledWith(expect.objectContaining({ runId: "wf2-1797174960000-a1b2c3d4e5f6", rootSessionId: WF_SID }));
+		expect(openWorkflowsRunPanel).toHaveBeenCalledWith(expect.objectContaining({ runId: "wf2-1797174960000-a1b2c3d4e5f6", mainSessionId: WF_SID }));
 	});
 
 	it("无参 + 多 run → ctx.ui.select 选择后开面板；取消/无效选择不开", async () => {
@@ -720,7 +720,7 @@ describe("session_start — startupSweep", () => {
 		expect(notify).toHaveBeenCalledWith(expect.stringContaining("Workflow storage is unreadable"), "error");
 	});
 
-	it("rootSessionId 非法（目录解析失败）→ markUnhealthy fail-fast", async () => {
+	it("mainSessionId 非法（目录解析失败）→ markUnhealthy fail-fast", async () => {
 		const engine = lcFakeEngine();
 		const { handlers } = setupLifecycle(engine);
 		await dispatch(handlers, "session_start", { type: "session_start", reason: "startup" }, lcFakeCtx("../evil"));
@@ -729,7 +729,7 @@ describe("session_start — startupSweep", () => {
 });
 
 describe("session_start — 装配失败降级", () => {
-	it("session Service 装配抛错 → 留痕继续（bindRootSessionId + 扫描照常推进）", async () => {
+	it("session Service 装配抛错 → 留痕继续（bindMainSessionId + 扫描照常推进）", async () => {
 		const engine = lcFakeEngine();
 		const handlers = new Map<string, AnyHandler[]>();
 		const pi = {
@@ -737,15 +737,15 @@ describe("session_start — 装配失败降级", () => {
 				handlers.set(event, [...(handlers.get(event) ?? []), handler]);
 			},
 		} as unknown as ExtensionAPI;
-		processSlot().assembly = { engine: engine as never, rootSessionId: undefined };
+		processSlot().assembly = { engine: engine as never, mainSessionId: undefined };
 		setupWorkflow2Lifecycle(pi, {
 			assembleSession: async () => {
 				throw new Error("service assembly exploded");
 			},
 		});
 		await dispatch(handlers, "session_start", { type: "session_start", reason: "startup" }, lcFakeCtx());
-		// 装配失败被吞；后续挂点照常推进：rootSessionId 已重绑 + 扫描已跑（缺失目录 → markHealthy）
-		expect(processSlot().assembly?.rootSessionId).toBe(LC_SID);
+		// 装配失败被吞；后续挂点照常推进：mainSessionId 已重绑 + 扫描已跑（缺失目录 → markHealthy）
+		expect(processSlot().assembly?.mainSessionId).toBe(LC_SID);
 		expect(engine.markHealthy).toHaveBeenCalledTimes(1);
 		await flushTrayMicrotask();
 	});
@@ -774,7 +774,7 @@ describe("session_shutdown / session_tree — 中断收尾", () => {
 		expect(engine.interruptRun).not.toHaveBeenCalled();
 	});
 
-	it("rootSessionId 未绑定 → 早退（reload 后窗口）", async () => {
+	it("mainSessionId 未绑定 → 早退（reload 后窗口）", async () => {
 		const engine = lcFakeEngine();
 		const { handlers } = setupLifecycle(engine, null);
 		await dispatch(handlers, "session_shutdown", { type: "session_shutdown", reason: "exit" });
@@ -988,7 +988,7 @@ describe("/workflows RPC 共享命令面", () => {
 		({ ctx, notifies } = coRpcCtx());
 		await handler("resume wf2-1797174961944-bb57f5fb0c5c p/m2", ctx);
 		expect(notifies[0]!.text).toContain("resumed (settled steps replay from cache, the frontier re-dispatches)");
-		expect(resumeRun).toHaveBeenCalledWith({ rootSessionId: CO_SID, runId: "wf2-1797174961944-bb57f5fb0c5c", model: "p/m2" });
+		expect(resumeRun).toHaveBeenCalledWith({ mainSessionId: CO_SID, runId: "wf2-1797174961944-bb57f5fb0c5c", model: "p/m2" });
 
 		resumeRun.mockImplementationOnce(async () => {
 			throw new Error("journal corrupted");
@@ -1038,7 +1038,7 @@ describe("/workflows TUI 面板通道", () => {
 		listSummaries.mockReturnValueOnce([row()]);
 		await handler("", ctx);
 		expect(openWorkflowsRunPanel).toHaveBeenCalledTimes(1);
-		expect(openWorkflowsRunPanel).toHaveBeenCalledWith(expect.objectContaining({ runId: "wf2-1797174961944-bb57f5fb0c5c", rootSessionId: CO_SID, engine: expect.objectContaining({ listSummaries }), subscribeJournal: expect.any(Function), ctx }));
+		expect(openWorkflowsRunPanel).toHaveBeenCalledWith(expect.objectContaining({ runId: "wf2-1797174961944-bb57f5fb0c5c", mainSessionId: CO_SID, engine: expect.objectContaining({ listSummaries }), subscribeJournal: expect.any(Function), ctx }));
 
 		openWorkflowsRunPanel.mockClear();
 		const older = row({ runId: "wf2-1797174961000-aaaaaaaaaaaa", lifecycle: "terminal", outcome: "done", usage: { totalTokens: 10 } });
@@ -1163,7 +1163,7 @@ afterEach(() => {
 });
 
 describe("/subagent-model 单注册点两域分流", () => {
-	it("recordId（聊天域）载荷委托 record 域单实现并落结果文件（不再被当畸形丢弃）", async () => {
+	it("subagentId（聊天域）载荷委托 record 域单实现并落结果文件（不再被当畸形丢弃）", async () => {
 		const { pi, commands } = captureCommands();
 		registerWorkflow2Commands(pi);
 		const handler = commands.get("subagent-model");
@@ -1171,7 +1171,7 @@ describe("/subagent-model 单注册点两域分流", () => {
 
 		const notifies: string[] = [];
 		await handler!(
-			JSON.stringify({ requestId: "req-record-1", recordId: "rec-1", provider: "p", modelId: "m" }),
+			JSON.stringify({ requestId: "req-record-1", subagentId: "rec-1", provider: "p", modelId: "m" }),
 			fakeCtx("rpc", (text, type) => notifies.push(`${type}:${text}`)),
 		);
 
@@ -1193,7 +1193,7 @@ describe("/subagent-model 单注册点两域分流", () => {
 
 		const notifies: string[] = [];
 		await handler(
-			JSON.stringify({ requestId: "req-tui-1", recordId: "rec-1", provider: "p", modelId: "m" }),
+			JSON.stringify({ requestId: "req-tui-1", subagentId: "rec-1", provider: "p", modelId: "m" }),
 			fakeCtx("tui", (text, type) => notifies.push(`${type}:${text}`)),
 		);
 
@@ -1212,7 +1212,7 @@ describe("/subagent-model 单注册点两域分流", () => {
 
 		const envelope = readEnvelope("req-run-preassembly");
 		expect(envelope?.scope).toBe("error");
-		// 注册即装配引擎，但 rootSessionId 要等 session_start——错误面来自引擎未就绪。
+		// 注册即装配引擎，但 mainSessionId 要等 session_start——错误面来自引擎未就绪。
 		expect(String((envelope?.error as { message?: string }).message ?? "")).toMatch(/root session id not bound|engine not assembled yet/);
 	});
 
@@ -1220,7 +1220,7 @@ describe("/subagent-model 单注册点两域分流", () => {
 		const { pi, commands } = captureCommands();
 		const engine = assembleWorkflow2(pi);
 		bindWorkflow2Factory(pi, engine);
-		bindRootSessionId(fakeCtx("rpc", () => {}));
+		bindMainSessionId(fakeCtx("rpc", () => {}));
 		registerWorkflow2Commands(pi);
 
 		const notifies: string[] = [];

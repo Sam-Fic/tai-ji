@@ -57,7 +57,7 @@ export const WORKFLOW_TOOL_NAMES: ReadonlySet<string> = new Set([
  * W16 [D4]：subagent 自描述持久化 entry 的 customType。
  *
  * 权威源 = @zhushanwen/subagent-core 的 SUBAGENT_RECORD_CUSTOM_TYPE
- * （execution/persistence/record-entry.ts；runtime 三个消费模块与壳写点均经
+ * （execution/persistence/subagent-entry.ts；runtime 三个消费模块与壳写点均经
  * core barrel 消费，不经本文件）。本常量是 renderer（浏览器 bundle，不依赖
  * Node 侧 core 包）的镜像副本：等值由双侧字面量锁钉住——shared 侧
  * __tests__/constants.test.ts、core 侧 record-entry-collect.test.ts，任一侧

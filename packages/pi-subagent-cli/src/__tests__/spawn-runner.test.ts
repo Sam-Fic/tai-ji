@@ -71,27 +71,27 @@ describe("raw-mirror", () => {
   }
 
   describe("raw mirror 写入器（行切分 / 帧形态 / seq）", () => {
-    it("单 chunk 多行 → 逐行一帧：v=1/recordId/seq 从 0 单调 + b64 解码 ≡ 原始行字节", () => {
+    it("单 chunk 多行 → 逐行一帧：v=1/subagentId/seq 从 0 单调 + b64 解码 ≡ 原始行字节", () => {
       const { sink, frames } = collectingSink();
-      const writer = createRawMirrorWriter({ recordId: "rec-1", sink });
+      const writer = createRawMirrorWriter({ subagentId: "rec-1", sink });
       writer.tap(Buffer.from("aaa\nbbb\nccc\n", "utf8"));
 
       expect(frames).toHaveLength(3);
       expect(frames.map((f) => f.seq)).toEqual([0, 1, 2]);
-      expect(frames.every((f) => f.v === 1 && f.recordId === "rec-1")).toBe(true);
+      expect(frames.every((f) => f.v === 1 && f.subagentId === "rec-1")).toBe(true);
       expect(decodeFrames(frames)).toEqual(["aaa", "bbb", "ccc"]);
       expect(writer.stats).toEqual({ written: 3, dropped: 0 });
     });
 
-    it("同 recordId 连续两 run（writer 重建）→ seq 由进程级计数器接续，不从 0 重开", () => {
-      // 回归 R2-B-U-1：workflow 成员复用 = 同 recordId 在后续 run 再次派发；写侧 seq 若
+    it("同 subagentId 连续两 run（writer 重建）→ seq 由进程级计数器接续，不从 0 重开", () => {
+      // 回归 R2-B-U-1：workflow 成员复用 = 同 subagentId 在后续 run 再次派发；写侧 seq 若
       // per-run 重置，读取侧 RecordMirror（生命周期 = 通道/引擎进程）会把 seq 回落判为
       // 空洞并永久停发 live 流。计数器载体 = 注册表（引擎进程级），writer 只取初始值递增。
       const { sink, frames } = collectingSink();
       const registry = createRawMirrorSeqRegistry();
 
       const run1 = createRawMirrorWriter({
-        recordId: "rec-reuse",
+        subagentId: "rec-reuse",
         sink,
         seqCounter: registry.counterFor("rec-reuse"),
       });
@@ -100,29 +100,29 @@ describe("raw-mirror", () => {
 
       // 其它 record 不受影响：各自的计数器从 0 起
       const other = createRawMirrorWriter({
-        recordId: "rec-other",
+        subagentId: "rec-other",
         sink,
         seqCounter: registry.counterFor("rec-other"),
       });
       other.tap(Buffer.from("x\n", "utf8"));
       other.dispose();
 
-      // 第二回合 run：writer 新建，但同一 recordId 的计数器已推进到 2
+      // 第二回合 run：writer 新建，但同一 subagentId 的计数器已推进到 2
       const run2 = createRawMirrorWriter({
-        recordId: "rec-reuse",
+        subagentId: "rec-reuse",
         sink,
         seqCounter: registry.counterFor("rec-reuse"),
       });
       run2.tap(Buffer.from("c\nd\n", "utf8"));
       run2.dispose();
 
-      expect(frames.filter((f) => f.recordId === "rec-reuse").map((f) => f.seq)).toEqual([0, 1, 2, 3]);
-      expect(frames.filter((f) => f.recordId === "rec-other").map((f) => f.seq)).toEqual([0]);
+      expect(frames.filter((f) => f.subagentId === "rec-reuse").map((f) => f.seq)).toEqual([0, 1, 2, 3]);
+      expect(frames.filter((f) => f.subagentId === "rec-other").map((f) => f.seq)).toEqual([0]);
     });
 
     it("跨 chunk 行重组 + 多字节字符劈在 chunk 边界：完整行才产出，b64 保真（含 CJK/astral）", () => {
       const { sink, frames } = collectingSink();
-      const writer = createRawMirrorWriter({ recordId: "rec-mb", sink });
+      const writer = createRawMirrorWriter({ subagentId: "rec-mb", sink });
 
       // "你好\u{1F680}" 的 UTF-8 字节流被人为劈在码点中间（模拟 OS read 边界）。
       const lineBytes = Buffer.from('{"text":"你好\u{1F680}"}\n', "utf8");
@@ -140,7 +140,7 @@ describe("raw-mirror", () => {
 
     it("残留无换行尾 byte 不产出帧（NDJSON 语义）；dispose 后 tap 为 no-op", () => {
       const { sink, frames } = collectingSink();
-      const writer = createRawMirrorWriter({ recordId: "rec-tail", sink });
+      const writer = createRawMirrorWriter({ subagentId: "rec-tail", sink });
       writer.tap(Buffer.from("complete\npartial", "utf8"));
       expect(frames).toHaveLength(1);
       writer.dispose();
@@ -151,7 +151,7 @@ describe("raw-mirror", () => {
 
     it("\\r\\n 行尾原样保留在 b64（reader 侧补 \\n 后逐字节还原）", () => {
       const { sink, frames } = collectingSink();
-      const writer = createRawMirrorWriter({ recordId: "rec-crlf", sink });
+      const writer = createRawMirrorWriter({ subagentId: "rec-crlf", sink });
       writer.tap(Buffer.from("a\r\nb\n", "utf8"));
       expect(decodeFrames(frames)).toEqual(["a\r", "b"]);
     });
@@ -160,10 +160,10 @@ describe("raw-mirror", () => {
   // ── [quota-call-refresh §G2/G3] 生效模型 stamp → 帧 `m` ──
 
   describe("raw mirror 生效模型 stamp（per-record 注册表 + 帧 m）", () => {
-    it("getModel 注入 → 每帧带当前 stamp 值 m（v/recordId/seq/b64 原契约不变）", () => {
+    it("getModel 注入 → 每帧带当前 stamp 值 m（v/subagentId/seq/b64 原契约不变）", () => {
       const { sink, frames } = collectingSink();
       const writer = createRawMirrorWriter({
-        recordId: "rec-model",
+        subagentId: "rec-model",
         sink,
         getModel: () => "mockllm/mock-sub-a",
       });
@@ -178,7 +178,7 @@ describe("raw-mirror", () => {
     it("stamp 变更 → 下一帧起带新值（setModel 热切即时生效，不等下一 run）", () => {
       const { sink, frames } = collectingSink();
       let current: string | undefined = "prov-a/m1";
-      const writer = createRawMirrorWriter({ recordId: "rec-swap", sink, getModel: () => current });
+      const writer = createRawMirrorWriter({ subagentId: "rec-swap", sink, getModel: () => current });
       writer.tap(Buffer.from("before\n", "utf8"));
       current = "prov-b/m2";
       writer.tap(Buffer.from("after\n", "utf8"));
@@ -188,35 +188,35 @@ describe("raw-mirror", () => {
 
     it("stamp 缺席（thunk 返回 undefined / 未注入）→ 帧不带 m 字段（旧形态帧）", () => {
       const { sink, frames } = collectingSink();
-      const absent = createRawMirrorWriter({ recordId: "rec-no-model", sink, getModel: () => undefined });
+      const absent = createRawMirrorWriter({ subagentId: "rec-no-model", sink, getModel: () => undefined });
       absent.tap(Buffer.from("x\n", "utf8"));
-      const noThunk = createRawMirrorWriter({ recordId: "rec-no-thunk", sink });
+      const noThunk = createRawMirrorWriter({ subagentId: "rec-no-thunk", sink });
       noThunk.tap(Buffer.from("y\n", "utf8"));
 
       expect(frames).toHaveLength(2);
       expect(frames.every((f) => !("m" in f))).toBe(true);
     });
 
-    it("per-record stamp 注册表：同 recordId 恒同一实例 + 跨 writer 接续（run 边界不重置）", () => {
+    it("per-record stamp 注册表：同 subagentId 恒同一实例 + 跨 writer 接续（run 边界不重置）", () => {
       const registry = createRawMirrorModelRegistry();
       const { sink, frames } = collectingSink();
       const read = () => registry.stampFor("rec-reuse-model").ref;
 
-      const run1 = createRawMirrorWriter({ recordId: "rec-reuse-model", sink, getModel: read });
+      const run1 = createRawMirrorWriter({ subagentId: "rec-reuse-model", sink, getModel: read });
       run1.tap(Buffer.from("a\n", "utf8")); // stamp 未播种 → 无 m
       registry.stampFor("rec-reuse-model").ref = "prov-a/m1";
       run1.tap(Buffer.from("b\n", "utf8"));
       run1.dispose();
 
-      // 第二回合 run：writer 重建，同一 recordId 的 stamp 接续
-      const run2 = createRawMirrorWriter({ recordId: "rec-reuse-model", sink, getModel: read });
+      // 第二回合 run：writer 重建，同一 subagentId 的 stamp 接续
+      const run2 = createRawMirrorWriter({ subagentId: "rec-reuse-model", sink, getModel: read });
       run2.tap(Buffer.from("c\n", "utf8"));
       run2.dispose();
 
       expect(frames.map((f) => f.m)).toEqual([undefined, "prov-a/m1", "prov-a/m1"]);
     });
 
-    it("进程级 setRecordModel/getRecordModel：按 recordId 分区互不串写，未播种 = undefined", () => {
+    it("进程级 setRecordModel/getRecordModel：按 subagentId 分区互不串写，未播种 = undefined", () => {
       setRecordModel("rec-global-a", "prov-a/m1");
       setRecordModel("rec-global-b", "prov-b/m2");
 
@@ -230,10 +230,10 @@ describe("raw-mirror", () => {
     });
 
     it("生产工厂 stamp thunk 接线：帧 m ≡ 进程级 stamp 当前值", () => {
-      const recordId = "rec-factory-model";
-      setRecordModel(recordId, "prov-a/m1");
+      const subagentId = "rec-factory-model";
+      setRecordModel(subagentId, "prov-a/m1");
       const { sink, frames } = collectingSink();
-      const wired = createRawMirrorWriter({ recordId, sink, getModel: () => getRecordModel(recordId) });
+      const wired = createRawMirrorWriter({ subagentId, sink, getModel: () => getRecordModel(subagentId) });
       wired.tap(Buffer.from("line\n", "utf8"));
       wired.dispose();
       expect(frames[0]?.m).toBe("prov-a/m1");
@@ -252,11 +252,11 @@ describe("raw-mirror", () => {
         },
       };
       const oneFrameBytes = Buffer.byteLength(
-        `${JSON.stringify({ v: 1, recordId: "rec-overflow", seq: 0, b64: Buffer.from("1111111111").toString("base64") })}\n`,
+        `${JSON.stringify({ v: 1, subagentId: "rec-overflow", seq: 0, b64: Buffer.from("1111111111").toString("base64") })}\n`,
         "utf8",
       );
       const writer = createRawMirrorWriter({
-        recordId: "rec-overflow",
+        subagentId: "rec-overflow",
         sink,
         // 小窗注入：前两帧入队（2×frame），第三帧超上限丢弃。
         maxQueueBytes: oneFrameBytes * 2 + 1,
@@ -281,7 +281,7 @@ describe("raw-mirror", () => {
           throw new Error("EPIPE");
         },
       };
-      const writer = createRawMirrorWriter({ recordId: "rec-throw", sink, warn: (m) => warnings.push(m) });
+      const writer = createRawMirrorWriter({ subagentId: "rec-throw", sink, warn: (m) => warnings.push(m) });
       expect(() => writer.tap(Buffer.from("x\ny\nz\n", "utf8"))).not.toThrow();
       expect(calls).toBe(1); // 失败后不再触 sink
       expect(writer.stats).toEqual({ written: 0, dropped: 3 });
@@ -297,7 +297,7 @@ describe("raw-mirror", () => {
           onError = handler;
         },
       };
-      const writer = createRawMirrorWriter({ recordId: "rec-err", sink, warn: (m) => warnings.push(m) });
+      const writer = createRawMirrorWriter({ subagentId: "rec-err", sink, warn: (m) => warnings.push(m) });
       writer.tap(Buffer.from("first\n", "utf8"));
       expect(writer.stats.written).toBe(1);
       onError?.(new Error("EBADF"));
@@ -306,16 +306,16 @@ describe("raw-mirror", () => {
       expect(warnings.filter((w) => w.includes("fd3 write error"))).toHaveLength(1);
     });
 
-    it("丢弃后 dispose → 一条有界 warn（recordId/written/dropped/lastSeq），幂等不重复", () => {
+    it("丢弃后 dispose → 一条有界 warn（subagentId/written/dropped/lastSeq），幂等不重复", () => {
       const warnings: string[] = [];
-      const recordId = "rec-dispose-drop";
+      const subagentId = "rec-dispose-drop";
       const sink: RawMirrorSink = { write: () => false }; // 永不 drain：第三帧被队列上限丢弃
       const oneFrameBytes = Buffer.byteLength(
-        `${JSON.stringify({ v: 1, recordId, seq: 0, b64: Buffer.from("1111111111").toString("base64") })}\n`,
+        `${JSON.stringify({ v: 1, subagentId, seq: 0, b64: Buffer.from("1111111111").toString("base64") })}\n`,
         "utf8",
       );
       const writer = createRawMirrorWriter({
-        recordId,
+        subagentId,
         sink,
         maxQueueBytes: oneFrameBytes * 2 + 1,
         warn: (m) => warnings.push(m),
@@ -327,7 +327,7 @@ describe("raw-mirror", () => {
       writer.dispose();
       expect(warnings).toHaveLength(2); // [m-pi-3] dispose 丢弃摘要（stats 唯一生产观测面）
       const summary = warnings[1]!;
-      expect(summary).toContain("recordId=rec-dispose-drop");
+      expect(summary).toContain("subagentId=rec-dispose-drop");
       expect(summary).toContain("written=2");
       expect(summary).toContain("dropped=1");
       expect(summary).toContain("lastSeq=2"); // 丢弃帧也消耗 seq（0/1 写成功，2 被丢）
@@ -340,7 +340,7 @@ describe("raw-mirror", () => {
     it("无丢弃 → dispose 不产生丢弃摘要 warn", () => {
       const warnings: string[] = [];
       const { sink } = collectingSink();
-      const writer = createRawMirrorWriter({ recordId: "rec-dispose-clean", sink, warn: (m) => warnings.push(m) });
+      const writer = createRawMirrorWriter({ subagentId: "rec-dispose-clean", sink, warn: (m) => warnings.push(m) });
       writer.tap(Buffer.from("ok\n", "utf8"));
       writer.dispose();
       expect(warnings).toEqual([]);
@@ -355,10 +355,10 @@ describe("raw-mirror", () => {
         },
       };
       const oneFrameBytes = Buffer.byteLength(
-        `${JSON.stringify({ v: 1, recordId: "rec-drain", seq: 0, b64: Buffer.from("aaaaaaaa").toString("base64") })}\n`,
+        `${JSON.stringify({ v: 1, subagentId: "rec-drain", seq: 0, b64: Buffer.from("aaaaaaaa").toString("base64") })}\n`,
         "utf8",
       );
-      const writer = createRawMirrorWriter({ recordId: "rec-drain", sink, maxQueueBytes: oneFrameBytes * 2 + 10 });
+      const writer = createRawMirrorWriter({ subagentId: "rec-drain", sink, maxQueueBytes: oneFrameBytes * 2 + 10 });
       writer.tap(Buffer.from(["aaaaaaaa", "bbbbbbbb"].join("\n") + "\n", "utf8"));
       const first = writer.stats.written;
       expect(first).toBe(2);
@@ -378,7 +378,7 @@ describe("raw-mirror", () => {
     });
 
     it("env 未宣告 → 工厂返回 undefined（不创建任何写入器）", () => {
-      expect(createFd3RawMirrorWriter({ recordId: "rec-off", env: {} })).toBeUndefined();
+      expect(createFd3RawMirrorWriter({ subagentId: "rec-off", env: {} })).toBeUndefined();
     });
 
     it("缺省队列上限为设计值 1MB（常量守卫）", () => {
@@ -393,7 +393,7 @@ describe("raw-mirror", () => {
       const stream = new PassThrough();
       const sink = createSharedFd3Sink(stream);
       for (let i = 0; i < 15; i += 1) {
-        const writer = createRawMirrorWriter({ recordId: `rec-seq-${i}`, sink });
+        const writer = createRawMirrorWriter({ subagentId: `rec-seq-${i}`, sink });
         expect(sink.handlerCounts).toEqual({ drain: 1, error: 1 });
         expect(stream.listenerCount("drain")).toBe(1);
         expect(stream.listenerCount("error")).toBe(1);
@@ -411,7 +411,7 @@ describe("raw-mirror", () => {
       const sink = createSharedFd3Sink(stream);
       const writers: RawMirrorWriter[] = [];
       for (let i = 0; i < 15; i += 1) {
-        writers.push(createRawMirrorWriter({ recordId: `rec-shared-${i}`, sink }));
+        writers.push(createRawMirrorWriter({ subagentId: `rec-shared-${i}`, sink }));
       }
       // 15 个活跃 run 只挂 2 个流监听器（修复前每 run 一个 drain 监听器 → 第 11 个触发
       // MaxListenersExceededWarning）；per-run 回调收进注册表。
@@ -429,7 +429,7 @@ describe("raw-mirror", () => {
     it("dispose 幂等：重复调用不重复摘除（注册表仍归零）", () => {
       const stream = new PassThrough();
       const sink = createSharedFd3Sink(stream);
-      const writer = createRawMirrorWriter({ recordId: "rec-idem", sink });
+      const writer = createRawMirrorWriter({ subagentId: "rec-idem", sink });
       expect(sink.handlerCounts).toEqual({ drain: 1, error: 1 });
       writer.dispose();
       writer.dispose();
@@ -446,11 +446,11 @@ describe("raw-mirror", () => {
       });
       const sink = createSharedFd3Sink(stream);
       const oneFrameBytes = Buffer.byteLength(
-        `${JSON.stringify({ v: 1, recordId: "rec-shared-drain", seq: 0, b64: Buffer.from("aaaaaaaa").toString("base64") })}\n`,
+        `${JSON.stringify({ v: 1, subagentId: "rec-shared-drain", seq: 0, b64: Buffer.from("aaaaaaaa").toString("base64") })}\n`,
         "utf8",
       );
-      const a = createRawMirrorWriter({ recordId: "rec-a", sink, maxQueueBytes: oneFrameBytes * 2 + 10 });
-      const b = createRawMirrorWriter({ recordId: "rec-b", sink, maxQueueBytes: oneFrameBytes * 2 + 10 });
+      const a = createRawMirrorWriter({ subagentId: "rec-a", sink, maxQueueBytes: oneFrameBytes * 2 + 10 });
+      const b = createRawMirrorWriter({ subagentId: "rec-b", sink, maxQueueBytes: oneFrameBytes * 2 + 10 });
       // 两 run 各写两帧 → 队列各占满（第三帧将被丢）
       a.tap(Buffer.from("aaaaaaaa\nbbbbbbbb\n", "utf8"));
       b.tap(Buffer.from("cccccccc\ndddddddd\n", "utf8"));
@@ -522,7 +522,7 @@ describe("raw-mirror", () => {
     const runEnd: RunEndState = { endedCleanly: true };
     const deps: StdoutPumpDeps = {
       child,
-      recordId: "rec-wire",
+      subagentId: "rec-wire",
       callbacks,
       identity,
       handleSdkEvent: (event) => {
@@ -539,7 +539,7 @@ describe("raw-mirror", () => {
   describe("raw mirror 与 stdout 解析同源接线（wireChildStdoutPump）", () => {
     it("镜像开通：mirror 行序列 ≡ 行解析链事件序列（跨 chunk 多行同序），b64 解码 ≡ 原始行", async () => {
       const { sink, frames } = collectingSink();
-      const mirror = createRawMirrorWriter({ recordId: "rec-wire", sink });
+      const mirror = createRawMirrorWriter({ subagentId: "rec-wire", sink });
       const h = wirePumpWithMirror(mirror);
 
       const lines = [
@@ -669,7 +669,7 @@ describe("spawn-run-pump-session-file-fallback", () => {
     const runEnd: import("../spawn-run-pump.ts").RunEndState = { endedCleanly };
     const deps: StdoutPumpDeps = {
       child,
-      recordId: "rec-pump-test",
+      subagentId: "rec-pump-test",
       callbacks,
       identity,
       handleSdkEvent: () => {},
@@ -681,7 +681,7 @@ describe("spawn-run-pump-session-file-fallback", () => {
   }
 
   describe("close finalizer sessionFile 兜底接线（LC-4 + 仍缺响亮 warn）", () => {
-    it("close 时 sessionFile 仍缺：响亮 warn（recordId + unobtainable + 全路 miss 归因 + 排查指引），run 正常终态", async () => {
+    it("close 时 sessionFile 仍缺：响亮 warn（subagentId + unobtainable + 全路 miss 归因 + 排查指引），run 正常终态", async () => {
       const h = wirePump();
 
       h.fireClose(0);
@@ -741,7 +741,7 @@ describe("spawn-run-pump-session-file-fallback", () => {
       const runEnd: import("../spawn-run-pump.ts").RunEndState = { endedCleanly: true };
       const exitPromise = wireChildStdoutPump({
         child,
-        recordId: "rec-pump-explicit",
+        subagentId: "rec-pump-explicit",
         callbacks,
         identity,
         handleSdkEvent: () => {},
@@ -941,7 +941,7 @@ if (mode === "silent") { setInterval(() => {}, 1000); } // 零输出形态：不
   }
 
   const baseParams = (h: Harness, overrides: Partial<SpawnRunParams> = {}): SpawnRunParams => ({
-    recordId: "rec-ack-1",
+    subagentId: "rec-ack-1",
     task: "integrate me",
     agentName: "ack-agent",
     model: "prov/model-1",
@@ -1015,9 +1015,9 @@ if (mode === "silent") { setInterval(() => {}, 1000); } // 零输出形态：不
         const result: SpawnRunResult = await runSpawnOnce(
           baseParams(h),
           callbacksOf(h, {
-            onChildSpawned: (_pid, recordId) => {
+            onChildSpawned: (_pid, subagentId) => {
               // prompt 写入前拿到活跃子进程（registerActiveChild 先于本回调）
-              const stdin = getActiveChild(recordId)?.stdin;
+              const stdin = getActiveChild(subagentId)?.stdin;
               if (stdin === null || stdin === undefined) {
                 throw new Error("S9 harness: active child stdin missing");
               }
@@ -1057,8 +1057,8 @@ if (mode === "silent") { setInterval(() => {}, 1000); } // 零输出形态：不
         const result: SpawnRunResult = await runSpawnOnce(
           baseParams(h),
           callbacksOf(h, {
-            onChildSpawned: (_pid, recordId) => {
-              const stdin = getActiveChild(recordId)?.stdin;
+            onChildSpawned: (_pid, subagentId) => {
+              const stdin = getActiveChild(subagentId)?.stdin;
               if (stdin === null || stdin === undefined) {
                 throw new Error("S9 harness: active child stdin missing");
               }
@@ -1132,7 +1132,7 @@ if (mode === "silent") { setInterval(() => {}, 1000); } // 零输出形态：不
       const childEnv: Record<string, string> = {};
       applyIdentityEnvToChildEnv(
         childEnv,
-        { recordId: "rec-1", agentName: "agent-a", task: "z".repeat(3000), cwd: "/w" },
+        { subagentId: "rec-1", agentName: "agent-a", task: "z".repeat(3000), cwd: "/w" },
         {},
       );
       expect(childEnv.PI_SUBAGENT_TASK).toBe(`${"z".repeat(2000)}…[truncated 1000 chars]`);

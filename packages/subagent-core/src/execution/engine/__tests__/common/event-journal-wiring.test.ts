@@ -39,13 +39,13 @@ function makeHandle(): EngineHandle {
 
 describe("wireEventJournal（D3-③ host helper 唯一实现）", () => {
   it("路径构造即终值：固定分组 key 'shared'（engines/zcode/shared/，[池抽象降级] 无 retarget）", () => {
-    const wiring = wireEventJournal({ engineId: "zcode", taskId: "sa-1" });
+    const wiring = wireEventJournal({ engineId: "zcode", subagentId: "sa-1" });
     expect(wiring.path).toBe(resolveJournalPath(dataRoot, "zcode", "shared", "sa-1"));
   });
 
   it("journaling onEvent：先落盘再转发（forwardEvents 收到同一事件）", async () => {
     const forwarded: AgentEvent[] = [];
-    const wiring = wireEventJournal({ engineId: "zcode", taskId: "sa-2", forwardEvents: (e) => forwarded.push(e) });
+    const wiring = wireEventJournal({ engineId: "zcode", subagentId: "sa-2", forwardEvents: (e) => forwarded.push(e) });
     wiring.onEvent({ type: "turn_end" });
     wiring.onEvent({ type: "message_end", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } });
     await wiring.close();
@@ -53,12 +53,12 @@ describe("wireEventJournal（D3-③ host helper 唯一实现）", () => {
     // 落盘真实发生（close flush 后文件存在且行数吻合——先落盘语义由文件内容见证）
     const lines = fs.readFileSync(wiring.path, "utf8").trim().split("\n");
     expect(lines).toHaveLength(2);
-    expect(JSON.parse(lines[0]).taskId).toBe("sa-2");
+    expect(JSON.parse(lines[0]).subagentId).toBe("sa-2");
     expect(JSON.parse(lines[0]).engineId).toBe("zcode");
   });
 
   it("chat 域形态（无 forwardEvents）：事件只进 journal，不抛", async () => {
-    const wiring = wireEventJournal({ engineId: "zcode", taskId: "sa-3" });
+    const wiring = wireEventJournal({ engineId: "zcode", subagentId: "sa-3" });
     wiring.onEvent({ type: "turn_end" });
     await wiring.close();
     expect(fs.existsSync(wiring.path)).toBe(true);
@@ -66,7 +66,7 @@ describe("wireEventJournal（D3-③ host helper 唯一实现）", () => {
 
   it("activity 豁免 journal.append：journal 文件无对应行，forwardEvents 仍收到（纯活性信号不进持久化侧）", async () => {
     const forwarded: AgentEvent[] = [];
-    const wiring = wireEventJournal({ engineId: "zcode", taskId: "sa-6", forwardEvents: (e) => forwarded.push(e) });
+    const wiring = wireEventJournal({ engineId: "zcode", subagentId: "sa-6", forwardEvents: (e) => forwarded.push(e) });
     wiring.onEvent({ type: "activity" });
     wiring.onEvent({ type: "turn_end" });
     wiring.onEvent({ type: "activity" });
@@ -80,7 +80,7 @@ describe("wireEventJournal（D3-③ host helper 唯一实现）", () => {
   });
 
   it("handle 回填：backfillHandle 写终态路径（read ②级自描述定位符）", async () => {
-    const wiring = wireEventJournal({ engineId: "zcode", taskId: "sa-4" });
+    const wiring = wireEventJournal({ engineId: "zcode", subagentId: "sa-4" });
     wiring.onEvent({ type: "turn_end" });
     const handle = makeHandle();
     wiring.backfillHandle(handle);
@@ -90,7 +90,7 @@ describe("wireEventJournal（D3-③ host helper 唯一实现）", () => {
   });
 
   it("close 幂等（重复调用不抛）；无事件任务不产生空 journal 文件", async () => {
-    const wiring = wireEventJournal({ engineId: "zcode", taskId: "sa-5" });
+    const wiring = wireEventJournal({ engineId: "zcode", subagentId: "sa-5" });
     await wiring.close();
     await expect(wiring.close()).resolves.toBeUndefined();
     expect(fs.existsSync(wiring.path)).toBe(false);

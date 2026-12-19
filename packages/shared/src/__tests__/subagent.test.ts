@@ -1,10 +1,10 @@
-// shared SubagentRecord 契约范围测试（U8 / 永久会话模型 §3.2.8；[U6] 两态收窄重写）：
+// shared Subagent 契约范围测试（U8 / 永久会话模型 §3.2.8；[U6] 两态收窄重写）：
 //   - SUBAGENT_STATUS_ALL 全集 = 两态（B3 编译锁的运行时镜像——编译锁拦「联合扩值
 //     漏改元组」，本测试拦「元组值域与联合语义漂移」的回归方向）；
 //   - deriveClosedDisplay 既有三分色不回归（U6 起消费方迁至 runtime 归一层，作为
 //     closed → stopReason 派生映射的推导器）；
 //   - [W1 / D1] subagent-record v2 条目契约镜像（注册/终态两条小条目）：shared 侧
-//     形状断言 + JSON round-trip——core 侧权威定义（record-entry.ts）与 shared 镜像
+//     形状断言 + JSON round-trip——core 侧权威定义（subagent-entry.ts）与 shared 镜像
 //     的同构漂移由本测试 + core record-entry-collect.test.ts 双侧互证把守。
 
 import { describe, expect, it } from 'vitest'
@@ -14,7 +14,7 @@ import {
   deriveClosedDisplay,
   type FailureCause,
   type SubagentLastRound,
-  type SubagentRecord,
+  type Subagent,
   type SubagentStatus,
 } from '../subagent'
 
@@ -44,9 +44,9 @@ describe('deriveClosedDisplay（legacy 终态三分色，扩值不回归）', ()
 
 // ── [subagent-observability §3.3.3⑤(c) / plan-review F4] lastRound wire 契约 ──
 
-describe('SubagentRecord.lastRound wire 契约（u-foundation F4——字段存在性 + re-export 类型可达）', () => {
+describe('Subagent.lastRound wire 契约（u-foundation F4——字段存在性 + re-export 类型可达）', () => {
   it('lastRound 字段在 shared 契约上可达（消费方数据自 shared 类型导出，防 mock 自造字段假绿）', () => {
-    // 类型层验证：lastRound?: SubagentLastRound 在 SubagentRecord 上（编译期承载，
+    // 类型层验证：lastRound?: SubagentLastRound 在 Subagent 上（编译期承载，
     // 运行时构造一次完整载荷证明形状可满足）。
     const lastRound: SubagentLastRound = {
       engineStopReason: 'error',
@@ -64,7 +64,7 @@ describe('SubagentRecord.lastRound wire 契约（u-foundation F4——字段存�
       retryAttempts: 1,
       observations: ['deliverable predicate not satisfied'],
     }
-    const record: SubagentRecord = {
+    const record: Subagent = {
       subagentId: 'bg-x',
       sessionFile: null,
       agent: 'general-purpose',
@@ -74,7 +74,7 @@ describe('SubagentRecord.lastRound wire 契约（u-foundation F4——字段存�
       lastRound,
     }
     // wire 往返保真（跨进程载荷逐字序列化）。
-    const wire = JSON.parse(JSON.stringify(record)) as SubagentRecord
+    const wire = JSON.parse(JSON.stringify(record)) as Subagent
     expect(wire.lastRound?.engineStopReason).toBe('error')
     expect(wire.lastRound?.failure?.class).toBe('provider')
     expect(wire.lastRound?.failure?.kind).toBe('rate_limited')

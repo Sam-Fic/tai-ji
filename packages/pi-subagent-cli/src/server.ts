@@ -20,7 +20,7 @@
 //   - host/childSpawned / host/childStateChanged：spawn-runner 镜像回调 → 协议帧。
 //
 // [H1 U5] chat 会话反向通道面（bindHostChannels：回合相位帧/active 心跳/
-// recordId 键 streamDelta/会话级 askUser）已随 chat-session.ts 删除——chat 回合 =
+// subagentId 键 streamDelta/会话级 askUser）已随 chat-session.ts 删除——chat 回合 =
 // run 派发形态（每回合一进程），askUser 与镜像帧同走 per-run 绑定（run ctx 还原面）。
 //
 // 反向请求客户端：帧④ {id:"rev-N", method:"host/*", params} 必须应答；每个请求
@@ -100,6 +100,30 @@ export function createDefaultPiEngine(): PiEngine {
  * 引擎协议服务器。生命周期 = 进程生命周期（单引擎实例，无重建逻辑——崩溃重建归
  * core EngineClient：杀进程再 spawn）。dispose 方法释放引擎常驻资源但进程不退出。
  */
+
+/**
+ * [Batch A 兼容读] 旧宿主 wire 帧键兼容：`run.params.resume.recordId` → `subagentId`、
+ * `run.params.ctx.sessionRootId` → `mainSessionId`。写侧只写新键；读侧归一后进入
+ * EngineRunContext（与 SDK `RunResumeParams` / `RunContextParams` 新键同形）。
+ */
+function normalizeLegacyRunParams(params: EngineRunParams): EngineRunParams {
+  const rawResume = params.resume as unknown as { subagentId?: unknown; recordId?: unknown } | undefined;
+  const rawCtx = params.ctx as unknown as { mainSessionId?: unknown; sessionRootId?: unknown };
+  let resume = params.resume;
+  if (
+    resume !== undefined &&
+    typeof rawResume?.subagentId !== "string" &&
+    typeof rawResume?.recordId === "string"
+  ) {
+    resume = { ...resume, subagentId: rawResume.recordId };
+  }
+  const ctx = typeof rawCtx.mainSessionId !== "string" && typeof rawCtx.sessionRootId === "string"
+    ? { ...params.ctx, mainSessionId: rawCtx.sessionRootId }
+    : params.ctx;
+  if (resume === params.resume && ctx === params.ctx) return params;
+  return { ...params, resume, ctx };
+}
+
 export class EngineProtocolServer {
   private readonly write: FrameWriter;
   private readonly engine: NonNullable<EngineProtocolServerOptions["engine"]>;
@@ -178,8 +202,9 @@ export class EngineProtocolServer {
 
   // ── run：协议载荷 → 本地 AgentCallOpts/EngineRunContext；事件 → 通知/host 通道 ──
 
-  private async run(params: EngineRunParams): Promise<{ handle: EngineHandleData; outcome: unknown }> {
+  private async run(rawParams: EngineRunParams): Promise<{ handle: EngineHandleData; outcome: unknown }> {
     if (!this.initialized) throw notInitializedError();
+    const params = normalizeLegacyRunParams(rawParams);
     if (params.resume !== undefined) this.assertResumeRunFrame(params.resume);
     const { runId, task, ctx } = params;
     const controller = new AbortController();
@@ -203,7 +228,7 @@ export class EngineProtocolServer {
     try {
       const r = await this.engine.run(
         fullTask,
-        this.buildRunContext(params, controller, params.resume?.recordId),
+        this.buildRunContext(params, controller, params.resume?.subagentId),
       );
       return { handle: r.handle.data, outcome: r.outcome };
     } finally {
@@ -212,16 +237,16 @@ export class EngineProtocolServer {
     }
   }
 
-  /** run.resume 帧校验 + conversation 能力位 gate（A6 方向防御）：recordId 非空 +
+  /** run.resume 帧校验 + conversation 能力位 gate（A6 方向防御）：subagentId 非空 +
    *  conversation 位 unsupported 同步拒——判据单源 = SDK assertChatConversationSupported
    *  （与 core capability-gate 同一能力位，防两侧判据漂移；[H1 D5] 位语义已收窄为
    *  resume 能力位，判据与消费方不变）。本引擎 manifest 声明 native，此处仅防御
    *  manifest/实装漂移。[H1 U6] 协议键已切 `resume`（唯一会话形态键）。 */
-  private assertResumeRunFrame(resumeParams: { recordId: unknown }): void {
-    if (typeof resumeParams.recordId !== "string" || resumeParams.recordId === "") {
+  private assertResumeRunFrame(resumeParams: { subagentId: unknown }): void {
+    if (typeof resumeParams.subagentId !== "string" || resumeParams.subagentId === "") {
       throw new EngineSdkError(
         "engine_protocol_bad_frame",
-        `run.resume requires a non-empty recordId (got: ${JSON.stringify(resumeParams.recordId)})`,
+        `run.resume requires a non-empty subagentId (got: ${JSON.stringify(resumeParams.subagentId)})`,
         "The host must mint a record id before dispatching a session-form run; it keys the record-anchored handle and child mirror frames.",
       );
     }
@@ -232,7 +257,7 @@ export class EngineProtocolServer {
   private buildRunContext(
     params: EngineRunParams,
     controller: AbortController,
-    chatRecordId: string | undefined,
+    chatSubagentId: string | undefined,
   ): EngineRunContext {
     const { runId, ctx } = params;
     const ctxModel: EngineCtxModel | undefined = parseCtxModel(ctx.ctxModel);
@@ -246,13 +271,13 @@ export class EngineProtocolServer {
       : undefined;
 
     return {
-      taskId: runId,
+      subagentId: runId,
       signal: controller.signal,
       onEvent: (event: AgentEvent) => this.emitEvent(runId, event),
       ...(ctxModel !== undefined ? { ctxModel } : {}),
       ...(stream !== undefined ? { stream } : {}),
       // [F6] 根 session id 还原（嵌套引擎 engine_open 归属键；undefined 不挂键）
-      ...(ctx.sessionRootId !== undefined ? { sessionRootId: ctx.sessionRootId } : {}),
+      ...(ctx.mainSessionId !== undefined ? { mainSessionId: ctx.mainSessionId } : {}),
       // [Option C 协议化] 权威 subagent session 目录还原（宿主 getSubagentSessionDir
       // 推导值透传引擎消费——undefined 不挂键，引擎走 [LEGACY] fallback）
       ...(ctx.sessionDir !== undefined ? { sessionDir: ctx.sessionDir } : {}),
@@ -269,7 +294,7 @@ export class EngineProtocolServer {
       ...(params.resume !== undefined ? { resume: params.resume } : {}),
       onChildSpawned: (child) => {
         if (child.pid === undefined) return;
-        void this.reverseRequestInternal("host/childSpawned", { pid: child.pid, recordId: chatRecordId ?? runId })
+        void this.reverseRequestInternal("host/childSpawned", { pid: child.pid, subagentId: chatSubagentId ?? runId })
           .catch(this.warnReverseFailure("host/childSpawned", `run ${runId}`));
       },
       // [SR-4 接线] 子进程退出态上报（宿主镜像据此取消该 pid 的挂起 dialog）。
@@ -278,7 +303,7 @@ export class EngineProtocolServer {
         if (p.state !== "exited") return;
         void this.reverseRequestInternal("host/childStateChanged", {
           pid: p.pid,
-          recordId: chatRecordId ?? runId,
+          subagentId: chatSubagentId ?? runId,
           state: p.state,
           killed: p.killed,
           ...(p.exitCode !== undefined ? { exitCode: p.exitCode } : {}),

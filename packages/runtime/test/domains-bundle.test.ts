@@ -7166,7 +7166,7 @@ const FULL_STREAM_LINES: Array<Record<string, unknown>> = [
     seq: 1,
     ts: 1000,
     runId: RUN_ID,
-    rootSessionId: SID,
+    mainSessionId: SID,
     workflowName: 'demo-wf',
     args: { k: 'v' },
     model: 'prov/m1',
@@ -7186,7 +7186,7 @@ const FULL_STREAM_LINES: Array<Record<string, unknown>> = [
     callSiteId: 1,
     inputHash: 'h1',
     reuse: false,
-    memberRecordId: 'rec-1',
+    memberSubagentId: 'rec-1',
   },
   {
     v: 1,
@@ -7198,7 +7198,7 @@ const FULL_STREAM_LINES: Array<Record<string, unknown>> = [
     outcome: 'failed',
     durationMs: 42,
     error: 'unknown',
-    memberRecordId: 'rec-1',
+    memberSubagentId: 'rec-1',
     result: { ok: false },
   },
   { v: 1, type: 'run.logged', seq: 5, ts: 1005, level: 'warn', message: 'boom', phase: 'p1' },
@@ -7247,11 +7247,11 @@ const FULL_STREAM_LINES: Array<Record<string, unknown>> = [
  * 1. 构造主 session JSONL（含 v2 subagent-record 注册/终态条目对）
  * 2. 构造 subagent JSONL（含 user + assistant message）
  * 3. mock sessionStore.scanSessions 返回主 session 元信息
- * 4. 调 getSubagents → 验证 SubagentRecord[]
+ * 4. 调 getSubagents → 验证 Subagent[]
  * 5. 调 getSubagentHistory → 验证 Message[]
  */
 
-/** 主 session id（v2 注册条目的 rootSessionId 归属键须与之一致）。 */
+/** 主 session id（v2 注册条目的 mainSessionId 归属键须与之一致）。 */
 const MAIN_SESSION_ID = 'main-sess-id'
 
 
@@ -7306,7 +7306,7 @@ function createMockPm() {
 
 
 /**
- * v2 注册条目（W1 [D1] 身份域：id/agent/task/slug/origin/rootSessionId/depth/startedAt）。
+ * v2 注册条目（W1 [D1] 身份域：id/agent/task/slug/origin/mainSessionId/depth/startedAt）。
  * 覆盖键经 overrides 传入（各用例身份不同）。
  */
 function v2RegisteredEntry(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -7324,7 +7324,7 @@ function v2RegisteredEntry(overrides: Record<string, unknown> = {}): Record<stri
       task: 'Review code',
       slug: 'review-code',
       origin: 'tool',
-      rootSessionId: MAIN_SESSION_ID,
+      mainSessionId: MAIN_SESSION_ID,
       depth: 0,
       startedAt: 1756000000000,
       ...overrides,
@@ -7421,7 +7421,7 @@ function createSvc(tempDir: string): SessionService {
 
 
 /**
- * v2 注册条目 JSONL 行（W1 [D1] 身份域；rootSessionId 是派生视图摄入侧的会话归属键）。
+ * v2 注册条目 JSONL 行（W1 [D1] 身份域；mainSessionId 是派生视图摄入侧的会话归属键）。
  * engine/engineHandle 不在本条目——v2 契约把它们放在终态条目（settled 行）。
  */
 function subagentRegisteredEntry(extra: Record<string, unknown> = {}): string {
@@ -7439,7 +7439,7 @@ function subagentRegisteredEntry(extra: Record<string, unknown> = {}): string {
       task: 'routed task',
       slug: 'rev',
       origin: 'tool',
-      rootSessionId: MAIN_SESSION_ID_m2,
+      mainSessionId: MAIN_SESSION_ID_m2,
       depth: 0,
       startedAt: 1756000000000,
       ...extra,
@@ -7633,7 +7633,7 @@ describe('WorkflowRunEventsReader.readRunEvents 读侧派生视图', () => {
       agentName: 'a1',
       attempt: 1,
       phase: 'p1',
-      memberRecordId: 'rec-1',
+      memberSubagentId: 'rec-1',
       callSite: { line: 1, column: 7 },
     })
     // step.settled：result 序列化为 JSON 文本；error → errorCode

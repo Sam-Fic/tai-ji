@@ -255,14 +255,14 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
 
   it("子进程 env 注入：identity custom entry 落 appendEntry，11 字段与 env 全量映射（唯一子进程正例；不含 chatMode——modeless 波5 停写）", async () => {
     // 吸收自 index-session-start-identity.test.ts（11 字段全量映射为其唯一子进程正例）
-    vi.stubEnv("PI_SUBAGENT_SELF_RECORD_ID", "rec-seam-1");
+    vi.stubEnv("PI_SUBAGENT_SELF_SUBAGENT_ID", "rec-seam-1");
     vi.stubEnv("PI_SUBAGENT_AGENT", "worker");
     vi.stubEnv("PI_SUBAGENT_MODE", "background");
     vi.stubEnv("PI_SUBAGENT_TASK", "fix the bug");
     vi.stubEnv("PI_SUBAGENT_SLUG", "fix-bug");
     vi.stubEnv("PI_SUBAGENT_STARTED_AT", "1700000000000");
-    vi.stubEnv("PI_SUBAGENT_ROOT_SESSION_ID", "root-session-9");
-    vi.stubEnv("PI_SUBAGENT_PARENT_RECORD_ID", "rec-parent-0");
+    vi.stubEnv("PI_SUBAGENT_MAIN_SESSION_ID", "root-session-9");
+    vi.stubEnv("PI_SUBAGENT_PARENT_SUBAGENT_ID", "rec-parent-0");
     vi.stubEnv("PI_SUBAGENT_DEPTH", "2");
     vi.stubEnv("PI_SUBAGENT_FORK_DEPTH", "1");
     vi.stubEnv("PI_SUBAGENT_WORKTREE", "true");
@@ -279,8 +279,8 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
       task: "fix the bug",
       slug: "fix-bug",
       startedAt: 1700000000000,
-      rootSessionId: "root-session-9",
-      parentRecordId: "rec-parent-0",
+      mainSessionId: "root-session-9",
+      parentSubagentId: "rec-parent-0",
       depth: 2,
       forkDepth: 1,
       // [review round2] worktree 隔离标志经 env 贯穿写入 identity entry（跨重启重建
@@ -290,18 +290,18 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
     expect(Object.keys(identityEntry!.data as object)).not.toContain("chatMode");
   });
 
-  it("可选字段缺失（slug/parentRecordId/forkDepth/worktree 未注入）：identity 仍写入，可选字段为默认", async () => {
+  it("可选字段缺失（slug/parentSubagentId/forkDepth/worktree 未注入）：identity 仍写入，可选字段为默认", async () => {
     // 吸收自 index-session-start-identity.test.ts；stubEnv(key, undefined) = 删除
     // 语义（vitest 4 实装核实），显式保证可选键缺席，不依赖外层环境。
-    vi.stubEnv("PI_SUBAGENT_SELF_RECORD_ID", "rec-seam-2");
+    vi.stubEnv("PI_SUBAGENT_SELF_SUBAGENT_ID", "rec-seam-2");
     vi.stubEnv("PI_SUBAGENT_AGENT", "explorer");
     vi.stubEnv("PI_SUBAGENT_MODE", "background");
     vi.stubEnv("PI_SUBAGENT_TASK", "scan code");
     vi.stubEnv("PI_SUBAGENT_STARTED_AT", "1700000000002");
-    vi.stubEnv("PI_SUBAGENT_ROOT_SESSION_ID", "root-9");
+    vi.stubEnv("PI_SUBAGENT_MAIN_SESSION_ID", "root-9");
     vi.stubEnv("PI_SUBAGENT_DEPTH", "1");
     vi.stubEnv("PI_SUBAGENT_SLUG", undefined);
-    vi.stubEnv("PI_SUBAGENT_PARENT_RECORD_ID", undefined);
+    vi.stubEnv("PI_SUBAGENT_PARENT_SUBAGENT_ID", undefined);
     vi.stubEnv("PI_SUBAGENT_FORK_DEPTH", undefined);
     vi.stubEnv("PI_SUBAGENT_WORKTREE", undefined);
     const { pi, entries } = createFakePi();
@@ -319,7 +319,7 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
     // 可选字段缺失 → undefined / false（chatMode 已随 modeless 波1 停写，键不存在）
     expect(Object.keys(data)).not.toContain("chatMode");
     expect(data.slug).toBeUndefined();
-    expect(data.parentRecordId).toBeUndefined();
+    expect(data.parentSubagentId).toBeUndefined();
     expect(data.forkDepth).toBeUndefined();
     expect(data.worktree).toBe(false);
   });
@@ -446,10 +446,10 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
     }
   });
 
-  it("主进程（无 PI_SUBAGENT_SELF_RECORD_ID）不写 identity custom entry", async () => {
-    // [S5] 用例隐含依赖「测试进程 env 无 PI_SUBAGENT_SELF_RECORD_ID」——在 pi subagent
+  it("主进程（无 PI_SUBAGENT_SELF_SUBAGENT_ID）不写 identity custom entry", async () => {
+    // [S5] 用例隐含依赖「测试进程 env 无 PI_SUBAGENT_SELF_SUBAGENT_ID」——在 pi subagent
     // 进程内跑测试（该 env 已注入）必红。显式 stub 隔离，不依赖外层环境。
-    vi.stubEnv("PI_SUBAGENT_SELF_RECORD_ID", "");
+    vi.stubEnv("PI_SUBAGENT_SELF_SUBAGENT_ID", "");
     const { pi, entries } = createFakePi();
 
     await setupSessionLifecycle(pi, createFakeCtx(), {});
@@ -519,7 +519,7 @@ describe("streamSink ctx.mode 检查 — 运行时行为（FR-1/FR-2/AC-1/AC-2�
 //
 // 原 retention grep 形态接线断言升级为行为断言：session_start 装配链内的兜底触发点
 // 以双域目录锚调 core runRetentionMaintenanceRound——[session-store-layout-inversion
-// D2/D3] 两域分区键同为 rootSessionId：run 域 = resolvePiWorkflowRunsDir(sid)
+// D2/D3] 两域分区键同为 mainSessionId：run 域 = resolvePiWorkflowRunsDir(sid)
 // （`<root>/<sid>/workflow/runs/`）+ record 域 = getSubagentRecordsDir(sid)
 // （`<root>/<sid>/subagents/records/`）；oncePerProcess 守卫保证单进程只跑一回合。
 
@@ -557,7 +557,7 @@ function seedTerminalRecordFootprint(
   fs.mkdirSync(recordsDir, { recursive: true });
   fs.writeFileSync(path.join(recordsDir, `${id}.events`), [
     JSON.stringify({ type: "record-journal", id }),
-    JSON.stringify({ type: "record-created", seq: 1, ts: daysAgoMs(createdDaysAgo), id, agent: "worker", task: "t", slug: "s", origin: "tool", rootSessionId: "root-1", depth: 0, mode: "background", startedAt: daysAgoMs(createdDaysAgo) }),
+    JSON.stringify({ type: "record-created", seq: 1, ts: daysAgoMs(createdDaysAgo), id, agent: "worker", task: "t", slug: "s", origin: "tool", mainSessionId: "root-1", depth: 0, mode: "background", startedAt: daysAgoMs(createdDaysAgo) }),
     JSON.stringify({ type: "record-settled", seq: 2, ts: daysAgoMs(settledDaysAgo), stopReason: "completed", outcome: "completed", endedAt: daysAgoMs(settledDaysAgo), turns: 1, totalTokens: 0 }),
   ].join("\n") + "\n", "utf8");
   fs.writeFileSync(path.join(recordsDir, `${id}.json`), JSON.stringify({ runId: id, outcome: "completed" }), "utf8");
@@ -658,7 +658,7 @@ describe("session_before_tree 运行态门（B7②）", () => {
   let runsDir: string;
 
   function journal(runId: string, frames: Array<Record<string, unknown>>): string {
-    const created = { v: 1, type: "run.created", seq: 1, ts: 1000, runId, rootSessionId: TREE_SID, workflowName: "gate", displayScriptPath: "/g.js", scriptSource: 'await agent({ description: "a" })', args: {} };
+    const created = { v: 1, type: "run.created", seq: 1, ts: 1000, runId, mainSessionId: TREE_SID, workflowName: "gate", displayScriptPath: "/g.js", scriptSource: 'await agent({ description: "a" })', args: {} };
     return [created, ...frames.map((f, i) => ({ v: 1, seq: i + 2, ts: 1010 + i, ...f }))].map((l) => JSON.stringify(l)).join("\n") + "\n";
   }
 

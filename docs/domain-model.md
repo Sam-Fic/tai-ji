@@ -20,7 +20,7 @@
 | 画布节点生命周期 | draft / under-review / passed（terminal）/ rejected / shelved | `canvasLifecycleMachine`（packages/runtime/src/services/canvas/canvas-foundation.ts） | throw——`CanvasDomainError` 保形（`lifecycle_transition_illegal` 错误码 + recover 指引） |
 | plan 计划生命周期 | idle / planning / reviewing / revising / approved / dispatching / completed / exited（终态 + enter 重启出边并存） | `PLAN_MACHINE`（packages/extension-protocol/src/extensions/plan/state-machine.ts） | result——表外 `{ok:false}` 不炸 turn |
 | goal 目标状态 | active / paused / blocked / complete / budget_limited / cancelled（后三 terminal） | `GOAL_MACHINE`（extensions/universal/goal/src/engine/goal.ts；`transitionStatus` 保形包装对外） | throw |
-| permanent-session 两态 | running / idle（词表与 ExecutionStatus satisfies 双向锁定） | `permanentSessionStatusMachine`（packages/subagent-core/src/execution/domain/record-status-machine.ts） | result——表外拒绝经域内原语转 return false（两态 CAS 语义保形） |
+| permanent-session 两态 | running / idle（词表与 ExecutionStatus satisfies 双向锁定） | `permanentSessionStatusMachine`（packages/subagent-core/src/execution/domain/subagent-status-machine.ts） | result——表外拒绝经域内原语转 return false（两态 CAS 语义保形） |
 | 归档单元（session 归档子域，基建首个新消费者） | staging / archived / restoring | `archiveEntryMachine`（packages/runtime/src/services/archive/archive-entry-machine.ts） | throw——对外错误码由服务层承载 |
 | session occupancy turn 维（对话回合进行阶段，chat-flow-consistency D1 承接 ADR-0152 第 5 条 session 域立项） | idle / dispatching / generating / settling（无 terminal——回合状态可任意重入） | `SESSION_TURN_MACHINE`（packages/runtime/src/services/session/event-interpreter.ts） | throw（词表外事件在枚举类型层拦截 + 机器定义期自检兜底；**全组合合法表**形态——每事件 × 每状态一行、幂等 no-op 也是行，表外仅词表外值可达，详见下「session occupancy turn 状态机」节） |
 
@@ -150,11 +150,11 @@ session 存储域（SessionLifecycle 写、SessionScanner 读、文件系统为�
 ## subagent 会话回合债权域
 > 机制纪律：record 会话状态权威 = subagent-core RecordStore 意图原语族（唯一写入口，C-data-20），回合成败判定唯一产点 = 引擎收尾边沿（pi 引擎适配层），债权结清唯一裁决 = 回合结束事实（pending 注销枚举 SettlementReason）。统一语言词条（回合落定 / 失败分类 / 债权结清 / 失联清点 / 被接管回合）见 [CONTEXT.md](CONTEXT.md)；决策登记 [ADR-0158](adr/decisions.md)～[ADR-0163](adr/decisions.md)。
 
-subagent 体系的领域模型在「会话 + 执行 + 债权」框架下组织（permanent-session 模型，万物可续）：**record 是会话**不是任务——两态（running/idle）+ 归档 + 复活（归档唤醒续聊），没有也不需要任务终局（失败可续聊、成功也可续聊）；**执行**（agent run）是一次派发到落定（settled）的有界过程——可含多输入（回合之间追加延长同一次执行，不新起；执行在途时新消息**受理入队 + steer 送达**——[subagent-message-steer] R10 改裁决（2026-12-12 用户裁决：与 composer 对在跑会话输入后发送等价）：先承诺后受理（投递记录 `delivery-records/<recordId>.jsonl`，键 = record.id），pi 引擎插播（prompt + streamingBehavior:'steer'）由落定边沿按会话记录裁决消费、未消费/插播不可用承诺留守，回合边界或启动重放补投，实装 `packages/subagent-core/src/execution/assembly/conversation-continuation.ts` onMessage + `chat-delivery-queue.ts`；[HISTORICAL] v13.1 D1 忙拒形态已被本裁决替换）与多 attempt（同一次执行内的失败重试不新起执行），是成败判定的承载单位；**进程边界 ≠ 执行边界**（一个 pi 进程先后承载多次执行，执行由派发与落定的边沿界定）；**record 是状态投影，内容权威是子会话记录**（record 由事件流折叠物化两态与统计，消息正文以子会话记录为准）；**债权**是一笔「等待这次执行结果」的请求（派发即欠、落定结清、失联也是结清形态，对齐 managed session 债权模型 ADR-0087）；**run** 是一次性编排，有终局（与 record 无终局不矛盾——run 终局由成员交付结算集合派生，见 [ADR-0159](adr/decisions.md)）。
+subagent 体系的领域模型在「会话 + 执行 + 债权」框架下组织（permanent-session 模型，万物可续）：**record 是会话**不是任务——两态（running/idle）+ 归档 + 复活（归档唤醒续聊），没有也不需要任务终局（失败可续聊、成功也可续聊）；**执行**（agent run）是一次派发到落定（settled）的有界过程——可含多输入（回合之间追加延长同一次执行，不新起；执行在途时新消息**受理入队 + steer 送达**——[subagent-message-steer] R10 改裁决（2026-12-12 用户裁决：与 composer 对在跑会话输入后发送等价）：先承诺后受理（投递记录 `delivery-records/<subagentId>.jsonl`，键 = record.id），pi 引擎插播（prompt + streamingBehavior:'steer'）由落定边沿按会话记录裁决消费、未消费/插播不可用承诺留守，回合边界或启动重放补投，实装 `packages/subagent-core/src/execution/assembly/conversation-continuation.ts` onMessage + `chat-delivery-queue.ts`；[HISTORICAL] v13.1 D1 忙拒形态已被本裁决替换）与多 attempt（同一次执行内的失败重试不新起执行），是成败判定的承载单位；**进程边界 ≠ 执行边界**（一个 pi 进程先后承载多次执行，执行由派发与落定的边沿界定）；**record 是状态投影，内容权威是子会话记录**（record 由事件流折叠物化两态与统计，消息正文以子会话记录为准）；**债权**是一笔「等待这次执行结果」的请求（派发即欠、落定结清、失联也是结清形态，对齐 managed session 债权模型 ADR-0087）；**run** 是一次性编排，有终局（与 record 无终局不矛盾——run 终局由成员交付结算集合派生，见 [ADR-0159](adr/decisions.md)）。
 
 **`close` 与 `archive` 不可互换**：`close` = 资源收尾——子代理 record 的收起写点 `settleOut` 回收 worktree、释放 `.alive` 写权、刷新 manifest 派生视图（record 归已结束桶，消息仍可续聊，[ADR-0067](adr/decisions.md)）；`archive` = 物理搬移——session 主文件与旁挂、附件目录整体搬入归档目录并压缩，可一键恢复原位（[ADR-0153](adr/decisions.md)）。前者是会话生命周期动作，后者是存储层位置变更；用错词会把「会话告一段落」误读成「文件被搬走」。
 
-不变量（全部可核对，违反即缺陷；词表锚与枚举完整性测试 = `packages/subagent-engine-sdk/src/__tests__/failure-cause-vocabulary.test.ts` / `packages/subagent-core/src/execution/domain/__tests__/record-types.test.ts` / `packages/subagent-core/src/shared/__tests__/run-vocabulary.test.ts`）：
+不变量（全部可核对，违反即缺陷；词表锚与枚举完整性测试 = `packages/subagent-engine-sdk/src/__tests__/failure-cause-vocabulary.test.ts` / `packages/subagent-core/src/execution/domain/__tests__/subagent-types.test.ts` / `packages/subagent-core/src/shared/__tests__/run-vocabulary.test.ts`）：
 
 1. **record 事件流 append-only**，历史不可改写——派生层禁止反写事实源（失败事实只追加进回合级 `errors: ErrorFact[]`，`lastError` 由「最后一个非空回合失败」派生，`applyTurnEnd` 不清空）
 2. **回合成败判定只产自引擎收尾边沿**（看见 stopReason / exitCode / 引擎 error 事件的层）——最后一条 assistant 消息停因 ∈ {error, aborted} 或存在未消费引擎 error 事件 → 回合失败；`agent_settled` 是 run 结束信号不是成功证据，不构成任何置成功依据；aborted 三源判别（用户/run 取消 → user.cancelled；turn 预算耗尽 → harness.turn_budget_exhausted；其余引擎异常 → engine.*），禁止把中止一律记失败
@@ -170,7 +170,7 @@ subagent 体系的领域模型在「会话 + 执行 + 债权」框架下组织�
 1. **G1 组成员身份不可变**——`groupId` 创建期冻结（唯一写点 = register 的 record-created 帧），reopen / 续聊不改；跨重启三条冷读路径（索引命中 / identity-entry 头部 / 冷复活）与 fold 重建路径都读回（重启后 `subagent_manage list` 组过滤仍命中、冷复活成员仍走组静默漏斗）
 2. **G2 一个 subagent 至多属一组**——`groupId` 单值可选字段（数组/映射形态不过声明正则即红，机检 R2）
 3. **G3 组只对 tool 来源开放**——workflow 域派发同时收到 `originFields` 与 `groupId` 即 fail-fast throw（零 record 副作用；唯一构造入口 `createRegisteredRecord`，无绕过入口）
-4. **G4 组键派发者内唯一**——归属判据 = `parentRecordId === baselineRecordId`（崩溃恢复 fold 重建同判据）；跨 rootSessionId 隔离为结构性（recordsDir 按 rootSessionId 分区）
+4. **G4 组键派发者内唯一**——归属判据 = `parentSubagentId === baselineSubagentId`（崩溃恢复 fold 重建同判据）；跨 mainSessionId 隔离为结构性（recordsDir 按 mainSessionId 分区）
 5. **G5 交付幂等键由事实派生**——`group-done:<groupId>:<指纹>`，指纹 = 全体成员事实键（id:epoch:round；宿主中断/重开族停因加第 4 维 stopReason）排序后 canonical JSON 的 sha256——同成员集合同落定状态恒同键（崩溃重启/边沿双发不重复注入），新事实必新键（追加成员/续聊推进回合必产生下一次交付）
 6. **G6 交付全同步**——边沿 → 判定 → 交付单同步链，无队列无定时器无轮询（ADR-0190）；交付失败只留痕不抛（store 边沿链不中断），未覆盖事实留在表内下一边沿 / session_start 对账自然重判（事实驱动⑧，无内联重试）
 
@@ -190,7 +190,7 @@ due 判定：`due := 成员非空 ∧ ∀m settled(m) ∧ ∃m: 未覆盖事实`
 
 **范围切割（显式）**：**zcode 通道未纳入投递保证**——zcode 子代理每次执行新起会话、消息无 id 载体，承诺、重放与补投全链不覆盖它，zcode 子代理消息仍有静默丢失可能。这是主动范围切割（不是「无问题」）；要覆盖须另立设计。
 
-**寻址范围（显式）**：会话间自由对话与操作的范围 = **顶层会话（侧栏会话）之间**。子代理会话是其父会话的内部执行体，不是对等会话——跨会话树的子代理不可寻址、不可发消息、不可操作（用户裁决 2026-12-11：「跨树拒绝没问题，就只能父会话之间交流，不要跨到另一个会话里去和子代理沟通」）；保留 `rootSessionId` 归属门（实装 `packages/subagent-core/src/execution/service/record-access.ts`），`send_to_session` 存在性门只认侧栏会话属预期行为。
+**寻址范围（显式）**：会话间自由对话与操作的范围 = **顶层会话（侧栏会话）之间**。子代理会话是其父会话的内部执行体，不是对等会话——跨会话树的子代理不可寻址、不可发消息、不可操作（用户裁决 2026-12-11：「跨树拒绝没问题，就只能父会话之间交流，不要跨到另一个会话里去和子代理沟通」）；保留 `mainSessionId` 归属门（实装 `packages/subagent-core/src/execution/service/subagent-access.ts`），`send_to_session` 存在性门只认侧栏会话属预期行为。
 
 ## view 展示位域（composer-tray-protocol，2026-11-04）
 

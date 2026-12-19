@@ -15,8 +15,8 @@
 // orchestration 结果类型消歧（设计 §2.1/§3.3.5）：仓内曾有两个同名 AgentResult，B3 改名后已分名——
 //   ① orchestration 层 workflow 消费的那份（shared/agent-call-types.ts，主字段
 //      content/parsedOutput/usage/error，barrel 名 `AgentResult`）——SDK AgentOutcome 锚定这份；
-//   ② execution 层会话结果（domain/record-model.ts，主字段 text/turns/sessionId/toolCalls）
-//      ——改名为 `SubagentSessionResult`，record 内部派生视图。
+//   ② execution 层会话结果（domain/subagent-model.ts，主字段 text/turns/sessionId/toolCalls）
+//      ——改名为 `SubagentResult`，record 内部派生视图。
 // 引擎层终态命名 AgentOutcome，与两者不同名，消除「同名不同义」。
 
 import type { EngineHandleData } from "@zhushanwen/subagent-engine-sdk";

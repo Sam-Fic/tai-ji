@@ -62,7 +62,7 @@ describe("core 侧 spawnedChildren 状态镜像（W6；W3 纯镜像形态）", (
     expect(markAllSpawnedChildrenDead()).toBe(0);
   });
 
-  it("同 recordId 重 spawn：镜像覆盖旧句柄（与引擎侧 Map 覆盖语义同构）", () => {
+  it("同 subagentId 重 spawn：镜像覆盖旧句柄（与引擎侧 Map 覆盖语义同构）", () => {
     registerSpawnedChildForRecord("sa-a", fakeChild("sa-a"));
     killRecordChildWithEscalation("sa-a", "old killed");
     const fresh = fakeChild("sa-b");

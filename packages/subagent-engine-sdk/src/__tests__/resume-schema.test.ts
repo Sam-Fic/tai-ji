@@ -25,15 +25,15 @@ const validateRequestFrame = ajv.compile(requestFrameSchema);
 
 /** 合法会话形态参数样本（首轮无锚点 / 冷续带锚点 / 含 eventsPath）。 */
 const sessionParamsSamples = [
-  { recordId: "rec-1" },
+  { subagentId: "rec-1" },
   {
-    recordId: "rec-1",
+    subagentId: "rec-1",
     resume: {
-      sessionRef: { recordId: "rec-1", sessionFile: "/data/sessions/a.jsonl" },
+      sessionRef: { subagentId: "rec-1", sessionFile: "/data/sessions/a.jsonl" },
     },
   },
   {
-    recordId: "rec-9",
+    subagentId: "rec-9",
     resume: {
       sessionRef: { sessionFile: "/data/sessions/b.jsonl" },
       eventsPath: "/data/journals/b.ndjson",
@@ -58,11 +58,11 @@ describe("run.params.resume：schema 校验通过（H1 U6 唯一会话形态键�
       task: { prompt: "do" },
       ctx: { cwd: "/tmp" },
       resume: {
-        recordId: "rec-1",
+        subagentId: "rec-1",
         resume: { sessionRef: { sessionFile: "/s/a.jsonl" } },
       },
     };
-    expect(run.resume?.recordId).toBe("rec-1");
+    expect(run.resume?.subagentId).toBe("rec-1");
     expect(run.resume?.resume?.sessionRef.sessionFile).toBe("/s/a.jsonl");
   });
 
@@ -97,29 +97,29 @@ describe("run.params.resume：schema 校验通过（H1 U6 唯一会话形态键�
 // ============================================================
 
 describe("非法 resume 载荷拒绝（runSessionParamsSchema 负向全集）", () => {
-  it("缺 recordId / recordId 非字符串", () => {
+  it("缺 subagentId / subagentId 非字符串", () => {
     expect(validateSessionParams({})).toBe(false);
-    expect(validateSessionParams({ recordId: 42 })).toBe(false);
+    expect(validateSessionParams({ subagentId: 42 })).toBe(false);
   });
 
   it("resume 非 object / 缺 sessionRef", () => {
-    expect(validateSessionParams({ recordId: "r", resume: "not-an-object" })).toBe(false);
-    expect(validateSessionParams({ recordId: "r", resume: { eventsPath: "/j" } })).toBe(false);
+    expect(validateSessionParams({ subagentId: "r", resume: "not-an-object" })).toBe(false);
+    expect(validateSessionParams({ subagentId: "r", resume: { eventsPath: "/j" } })).toBe(false);
     expect(
-      validateSessionParams({ recordId: "r", resume: {} }),
+      validateSessionParams({ subagentId: "r", resume: {} }),
     ).toBe(false);
   });
 
   it("sessionRef 值非字符串 / eventsPath 非字符串", () => {
     expect(
       validateSessionParams({
-        recordId: "r",
+        subagentId: "r",
         resume: { sessionRef: { sessionFile: 123 } },
       }),
     ).toBe(false);
     expect(
       validateSessionParams({
-        recordId: "r",
+        subagentId: "r",
         resume: {
           sessionRef: { sessionFile: "/s/a.jsonl" },
           eventsPath: 42,
@@ -129,9 +129,9 @@ describe("非法 resume 载荷拒绝（runSessionParamsSchema 负向全集）", 
   });
 
   it("未知键拒（additionalProperties:false，含凭据类字段与废弃键混入）", () => {
-    expect(validateSessionParams({ recordId: "r", priority: "high" })).toBe(false);
+    expect(validateSessionParams({ subagentId: "r", priority: "high" })).toBe(false);
     expect(
-      validateSessionParams({ recordId: "r", resume: { sessionRef: {}, extra: 1 } }),
+      validateSessionParams({ subagentId: "r", resume: { sessionRef: {}, extra: 1 } }),
     ).toBe(false);
   });
 

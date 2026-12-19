@@ -9,8 +9,8 @@
  *   - 宿主侧：packages/renderer lib/subagent-bucket.ts（badge 计数 / streaming 判定
  *     / SubagentTab 失败展示），经 re-export 同源消费。
  *
- * 入参类型 = 两侧 record 类型的共持形状子集（@taiji/shared `SubagentRecord` 与
- * @zhushanwen/subagent-core `SubagentRecordView` 各持一份，本包零运行时依赖、不 import 任何
+ * 入参类型 = 两侧 record 类型的共持形状子集（@taiji/shared `Subagent` 与
+ * @zhushanwen/subagent-core `SubagentView` 各持一份，本包零运行时依赖、不 import 任何
  * 一侧词表）；status/stopReason 词表纪律（扩值评估、编译锁）仍归两侧 record 类型
  * 所在包，本模块只锚判据逻辑本体。
  */

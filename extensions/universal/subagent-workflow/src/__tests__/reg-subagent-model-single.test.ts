@@ -3,9 +3,9 @@
  *
  * - A2 注册面（原 reg-subagent-model-single.test.ts）：pi loader 对同名命令是
  *   `extension.commands.set(name, …)` 后写覆盖。组合根曾同时调用
- *   registerSubagentModelCommand 与 workflow2 的注册，结果后写的 workflow2 版把 recordId
+ *   registerSubagentModelCommand 与 workflow2 的注册，结果后写的 workflow2 版把 subagentId
  *   分支挤掉。用例直接驱动生产组合根（default export），按 loader 的覆盖语义取生效
- *   handler，断言两点：注册恰好一次；生效 handler 能处理 recordId 载荷并落结果文件。
+ *   handler，断言两点：注册恰好一次；生效 handler 能处理 subagentId 载荷并落结果文件。
  * - A1 行为面（原 model-select-hook.test.ts 并入，test-growth files 棘轮）：主 agent
  *   切模型时刷新 ModelConfigService 主模型缓存，供未显式传 model 的后续派发继承；
  *   该挂点曾随旧 workflow 域退役变成零 importer 死代码。
@@ -89,7 +89,7 @@ afterEach(() => {
 });
 
 describe("组合根 /subagent-model 注册面", () => {
-	it("只注册一次，且生效 handler 处理 recordId（聊天域）载荷", async () => {
+	it("只注册一次，且生效 handler 处理 subagentId（聊天域）载荷", async () => {
 		const { pi, registrations, events } = createMockPi();
 		subagentsExtension(pi);
 
@@ -102,7 +102,7 @@ describe("组合根 /subagent-model 注册面", () => {
 		// loader 语义：同名后写覆盖——生效 handler 即最后一次注册。
 		const effective = modelCommands[modelCommands.length - 1].handler;
 		await effective(
-			JSON.stringify({ requestId: "req-entry-1", recordId: "rec-1", provider: "p", modelId: "m" }),
+			JSON.stringify({ requestId: "req-entry-1", subagentId: "rec-1", provider: "p", modelId: "m" }),
 			fakeCtx(),
 		);
 

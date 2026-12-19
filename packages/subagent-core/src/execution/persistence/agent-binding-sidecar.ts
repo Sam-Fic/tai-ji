@@ -32,9 +32,13 @@ import { basename } from "node:path";
 import { getLogger, toErrorMessage } from "@zhushanwen/subagent-engine-sdk";
 
 import { writeAtomicFileSync } from "../../shared/atomic-write.ts";
-import type { SubagentSession } from "../domain/record-model.ts";
+import type { SubagentState } from "../domain/subagent-model.ts";
 
 const logger = getLogger("subagents");
+
+/** session JSONL 首行 header 只读窗口（16 KiB）。 */
+// eslint-disable-next-line no-magic-numbers -- 16KB = 16 * 1024 bytes 只读窗口换算常数
+const SESSION_HEADER_READ_BYTES = 16 * 1024;
 
 /**
  * 从 pi 子会话文件名解析 session id（`<时间戳>_<sessionId>.jsonl` → sessionId）。
@@ -65,7 +69,7 @@ function readSessionHeaderId(sessionFile: string): string | undefined {
     if (!lstatSync(sessionFile).isFile()) return undefined;
     const fd = openSync(sessionFile, "r");
     try {
-      const buf = Buffer.alloc(16 * 1024);
+      const buf = Buffer.alloc(SESSION_HEADER_READ_BYTES);
       const bytes = readSync(fd, buf, 0, buf.length, 0);
       if (bytes <= 0) return undefined;
       const line = buf.subarray(0, bytes).toString("utf8").split("\n", 1)[0];
@@ -88,12 +92,12 @@ function readSessionHeaderId(sessionFile: string): string | undefined {
  * 唯一生产写点）。
  *
  * @param record 已回填 sessionFile 的 pi record（zcode record 无 sessionFile，天然跳过）
- * @param parentSessionId 父 agent session id（顶层 = rootSessionId；嵌套 = 父 record 的
+ * @param parentSessionId 父 agent session id（顶层 = mainSessionId；嵌套 = 父 record 的
  *        session id——解析由调用方完成，undefined = 不可解析，跳过不写）
  * @returns true = 已落盘或已确认在场（调用方可停试）；false = 本次跳过（JSONL 延迟
  *          写入窗口 / 父 session id 未回填——调用方在后续 transition 重试）
  */
-export function writeSubagentRoleBinding(record: SubagentSession, parentSessionId: string | undefined): boolean {
+export function writeSubagentRoleBinding(record: SubagentState, parentSessionId: string | undefined): boolean {
   const sessionFile = record.sessionFile;
   // zcode record 无 sessionFile（隔离库锚）；pi spawn 窗口 sessionFile 未回填同样跳过。
   if (sessionFile === undefined || parentSessionId === undefined || parentSessionId === "") return false;
@@ -159,21 +163,21 @@ export function writeSubagentRoleBinding(record: SubagentSession, parentSessionI
 /**
  * record 的父 agent session id 解析（角色标记的 parentAgentSessionId 供源）。
  *
- * 嵌套（parentRecordId 在册且父 record 已回填 pi sessionFile）→ 父 record 的
- * session id（直属父会话）；否则 → rootSessionId（顶层子代理的父会话 = 根会话）。
+ * 嵌套（parentSubagentId 在册且父 record 已回填 pi sessionFile）→ 父 record 的
+ * session id（直属父会话）；否则 → mainSessionId（顶层子代理的父会话 = 根会话）。
  * 双缺（zcode 根树等无 pi 根会话形态）→ undefined（调用方跳过，角色标记缺席 =
  * 推导视图诚实未知）。
  */
 export function parentAgentSessionIdOf(
-  record: SubagentSession,
+  record: SubagentState,
   resolveRecordSessionFile: (id: string) => string | undefined,
 ): string | undefined {
-  if (record.parentRecordId !== undefined) {
-    const parentSessionFile = resolveRecordSessionFile(record.parentRecordId);
+  if (record.parentSubagentId !== undefined) {
+    const parentSessionFile = resolveRecordSessionFile(record.parentSubagentId);
     if (parentSessionFile !== undefined) {
       const parentSessionId = sessionIdOfPiSessionFile(parentSessionFile);
       if (parentSessionId !== undefined) return parentSessionId;
     }
   }
-  return record.rootSessionId ?? undefined;
+  return record.mainSessionId ?? undefined;
 }

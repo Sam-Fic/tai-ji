@@ -56,7 +56,7 @@ function fixtureEvents(): WorkflowRunEvent[] {
 			seq: 1,
 			type: "run.created",
 			runId: "wf2-1000-abc",
-			rootSessionId: "root-1",
+			mainSessionId: "root-1",
 			workflowName: "panel-fixture",
 			displayScriptPath: "/display-only/panel-fixture.js",
 			scriptSource: SCRIPT_SOURCE,
@@ -203,7 +203,7 @@ const h = await forwardOnce();
 function renderEvents(): WorkflowRunEvent[] {
 	const base = { v: 1 as const, ts: 1000 };
 	return [
-		{ ...base, seq: 1, type: "run.created", runId: "wf2-1-1", rootSessionId: "root", workflowName: "render-fx", displayScriptPath: "/x.js", scriptSource: RENDER_SCRIPT, args: {} },
+		{ ...base, seq: 1, type: "run.created", runId: "wf2-1-1", mainSessionId: "root", workflowName: "render-fx", displayScriptPath: "/x.js", scriptSource: RENDER_SCRIPT, args: {} },
 		{ ...base, seq: 2, type: "phase.entered", occurrenceIndex: 0, phase: "Review" },
 		{ ...base, seq: 3, type: "step.started", stepIndex: 0, attempt: 1, name: "aggregate", phaseOccurrenceIndex: 0, phase: "Review", callSiteId: 2, inputHash: "h", reuse: false },
 		{ ...base, seq: 4, type: "step.started", stepIndex: 1, attempt: 1, name: "forward-step", phaseOccurrenceIndex: 0, phase: "Review", callSiteId: 1, inputHash: "h2", reuse: false },

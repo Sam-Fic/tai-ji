@@ -6,7 +6,7 @@ import { encodeDirectiveText } from '../session-records.js';
 import { LateBoundSkillSource, SkillInjector, type SkillMappingSource } from '../skill-injector.js';
 import { projectSubagentModelDetailIntoRuns } from '../workflow-record-projection.js';
 import { WorkflowRunEventsReader } from '../workflow-run-events-reader.js';
-import { CODE_DENSE_NON_CJK_CHARS_PER_TOKEN, SKILL_DATA_BLOCK_TAG, SKILL_FALLBACK_GUIDANCE, WorkflowRunRecord, buildSkillMarker, type SkillInfo, type SubagentRecord } from '@taiji/shared';
+import { CODE_DENSE_NON_CJK_CHARS_PER_TOKEN, SKILL_DATA_BLOCK_TAG, SKILL_FALLBACK_GUIDANCE, WorkflowRunRecord, buildSkillMarker, type SkillInfo, type Subagent } from '@taiji/shared';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -30,7 +30,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // ← src/services/session/__tests__/workflow-agent-call-member-key.test.ts
 // ======================================================================
 
-function memberRecord(over: Partial<SubagentRecord> & Pick<SubagentRecord, 'subagentId' | 'parentRunId' | 'stepIndex'>): SubagentRecord {
+function memberRecord(over: Partial<Subagent> & Pick<Subagent, 'subagentId' | 'parentRunId' | 'stepIndex'>): Subagent {
   return {
     sessionFile: null,
     agent: 'dev-W1',
@@ -56,8 +56,8 @@ function runRecord(agentCalls: WorkflowRunRecord['agentCalls']): WorkflowRunReco
 
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
 describe('workflow-agent-call-member-key', () => {
-describe('projectSubagentModelDetailIntoRuns — agentCall.memberRecordId 透出（成员键单源）', () => {
-  it('权威成员在场 → agentCall.memberRecordId = 成员 record id（无覆盖/生效值也透出——回执态读取键在首次切换前就位）', () => {
+describe('projectSubagentModelDetailIntoRuns — agentCall.memberSubagentId 透出（成员键单源）', () => {
+  it('权威成员在场 → agentCall.memberSubagentId = 成员 record id（无覆盖/生效值也透出——回执态读取键在首次切换前就位）', () => {
     const runs = [runRecord([{ id: 0, agent: 'dev-W1', status: 'running' }])]
     const subagents = [
       memberRecord({ subagentId: 'rec-member-1', parentRunId: 'wf-1', stepIndex: 0 }),
@@ -65,7 +65,7 @@ describe('projectSubagentModelDetailIntoRuns — agentCall.memberRecordId 透出
 
     const [projected] = projectSubagentModelDetailIntoRuns('main-1', runs, subagents, undefined)
 
-    expect(projected?.agentCalls[0]?.memberRecordId).toBe('rec-member-1')
+    expect(projected?.agentCalls[0]?.memberSubagentId).toBe('rec-member-1')
     // 覆盖/生效值缺席时不造这两键（成员标识是唯一恒透出字段）
     expect(projected?.agentCalls[0]?.modelOverride).toBeUndefined()
     expect(projected?.agentCalls[0]?.recentEffectiveModel).toBeUndefined()
@@ -84,7 +84,7 @@ describe('projectSubagentModelDetailIntoRuns — agentCall.memberRecordId 透出
         undefined,
       ),
     ).toBe(runs)
-    expect(run.agentCalls[0]?.memberRecordId).toBeUndefined()
+    expect(run.agentCalls[0]?.memberSubagentId).toBeUndefined()
   })
 
   it('一键多 attempt：权威成员（running 优先）的 record id 透出——显示权威与步骤行一致', () => {
@@ -96,7 +96,7 @@ describe('projectSubagentModelDetailIntoRuns — agentCall.memberRecordId 透出
 
     const [projected] = projectSubagentModelDetailIntoRuns('main-1', runs, subagents, undefined)
 
-    expect(projected?.agentCalls[0]?.memberRecordId).toBe('rec-attempt-2')
+    expect(projected?.agentCalls[0]?.memberSubagentId).toBe('rec-attempt-2')
   })
 })
 });
@@ -132,7 +132,7 @@ function writeJournal(path: string): void {
   mkdirSync(join(path, '..'), { recursive: true })
   writeFileSync(
     path,
-    `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1000, runId: 'run-1', rootSessionId: SID, workflowName: 'flow', displayScriptPath: '/flow.js', scriptSource: 'await agent({ description: "a" })', args: {} })}\n`,
+    `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1000, runId: 'run-1', mainSessionId: SID, workflowName: 'flow', displayScriptPath: '/flow.js', scriptSource: 'await agent({ description: "a" })', args: {} })}\n`,
     'utf8',
   )
 }
@@ -208,7 +208,7 @@ describe('WorkflowRunEventsReader.readDag（骨架派生，零否决权）', () 
     mkdirSync(join(journalPath, '..'), { recursive: true })
     writeFileSync(
       journalPath,
-      `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1000, runId: 'run-dag-ok', rootSessionId: SID, workflowName: 'flow', displayScriptPath: '/flow.js', scriptSource: 'await agent({ description: "a" })', args: {} })}\n`,
+      `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1000, runId: 'run-dag-ok', mainSessionId: SID, workflowName: 'flow', displayScriptPath: '/flow.js', scriptSource: 'await agent({ description: "a" })', args: {} })}\n`,
       'utf8',
     )
     const reader = new WorkflowRunEventsReader()

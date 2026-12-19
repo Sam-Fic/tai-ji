@@ -51,14 +51,14 @@ import { readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { PLAN_STATE_CUSTOM_TYPE, type SubagentJournalReport } from '@zhushanwen/extension-protocol'
-import type { SubagentRecord, WorkflowRunRecord } from '@taiji/shared'
+import type { Subagent, WorkflowRunRecord } from '@taiji/shared'
 import { isEnoent } from '../../utils/errors.js'
 import {
   SUBAGENT_RECORD_CUSTOM_TYPE,
-  classifySubagentRecordEntryData, foldRecordEvents,
-  INITIAL_RECORD_EVENT_FOLD_STATE, parseRecordEventFileLine, isRecordEventHeaderLine, readEventTail, RECORD_EVENTS_SUFFIX,
-  type RecordEvent, type RecordEventFoldState,
-  type SubagentRecordRegisteredEntryData, type SubagentRecordSettledEntryData,
+  classifySubagentEntryData, foldSubagentEvents,
+  INITIAL_RECORD_EVENT_FOLD_STATE, parseSubagentEventFileLine, isSubagentEventHeaderLine, readEventTail, SUBAGENT_EVENTS_SUFFIX,
+  type SubagentEvent, type SubagentEventFoldState,
+  type SubagentRegisteredEntryData, type SubagentSettledEntryData,
 } from '@zhushanwen/subagent-core'
 // [B11① 托管态同源投影] run 域换源 workflow2：折叠原语 = 共享 reduce()/applyEvent（
 // subagent-core/workflow2 子路径——与托盘/浮层/session_read 全量共用同一折叠，禁第二套 fold）；
@@ -98,13 +98,13 @@ import { scanRecordFamilyInSegments } from './session-file-extraction.js'
 /** v2 条目族扫描结果（entry 源的 v2 半边；workflow 域半边已随 E28 读臂拆除退役——run
  * 域持久化收敛 workflow2 单文件 journal 后，workflow 条目不再有任何消费面）。 */
 export interface V2EntryScan { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
-  subagentRegistered: Map<string, SubagentRecordRegisteredEntryData>
-  subagentSettled: Map<string, SubagentRecordSettledEntryData>
+  subagentRegistered: Map<string, SubagentRegisteredEntryData>
+  subagentSettled: Map<string, SubagentSettledEntryData>
 }
 
 /** [scanV2RecordEntries 拆分] subagent 域 v2 条目收编（classify 单源判 v/kind，id 键守卫归本层）。 */
 function scanSubagentV2Entry(data: unknown, result: V2EntryScan): void {
-  const classification = classifySubagentRecordEntryData(data)
+  const classification = classifySubagentEntryData(data)
   if (!classification.ok) return
   const v2 = classification.entry
   if (v2.kind === 'registered' && typeof v2.id === 'string') {
@@ -141,10 +141,10 @@ import { projectV2Subagent } from './events-projection-subagent-arbiter.js'
 export { projectV2Subagent } from './events-projection-subagent-arbiter.js'
 
 export interface EventProjectionSources { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
-  v2SubagentRegistered: Map<string, SubagentRecordRegisteredEntryData>
-  v2SubagentSettled: Map<string, SubagentRecordSettledEntryData>
+  v2SubagentRegistered: Map<string, SubagentRegisteredEntryData>
+  v2SubagentSettled: Map<string, SubagentSettledEntryData>
   /** record 事件文件 fold（sa-id → 当前态）。 */
-  recordFolds: Map<string, RecordEventFoldState>
+  recordFolds: Map<string, SubagentEventFoldState>
   /** [B11①] workflow2 journal fold（runId → 共享 reduce() 折叠产物聚合视图）。 */
   runFolds: Map<string, Workflow2Run>
   /** [B11①] run 首帧 ts（startedAt 投影源；聚合本体不携带 created ts，随首帧折叠另记）。 */
@@ -165,12 +165,12 @@ export function initialEventProjectionSources(): EventProjectionSources {
 /**
  * 双源单点合并（纯函数）：sources → 合并快照。
  *
- * - v2 subagent：事件 fold 的 record-created.rootSessionId === sessionId 才进
- *   投影（records 目录按 rootSessionId 分区——布局反转后每会话独立子目录，
- *   rootSessionId 是 record 域 session 归属权威）；v2 注册条目在 applyEntryBatch
- *   摄入侧按 rootSessionId 过滤（目录级隔离之外的防串会话双保险，保留）；终态条目
+ * - v2 subagent：事件 fold 的 record-created.mainSessionId === sessionId 才进
+ *   投影（records 目录按 mainSessionId 分区——布局反转后每会话独立子目录，
+ *   mainSessionId 是 record 域 session 归属权威）；v2 注册条目在 applyEntryBatch
+ *   摄入侧按 mainSessionId 过滤（目录级隔离之外的防串会话双保险，保留）；终态条目
  *   与 事件 fold 的会话归属分别信任 append-only 文件同源性（注册先行）与
- *   record-created.rootSessionId 合并侧过滤（终态条目不携 rootSessionId）；
+ *   record-created.mainSessionId 合并侧过滤（终态条目不携 mainSessionId）；
  * - v2 workflow：注册/终态条目在场（run 域定界）即投影，事件 fold 按同 runId
  *   合并（事件源胜出）；
  * - 步骤视图合并（W0 输入换源）：合并快照上跑 mergeWorkflowStepRecords 纯函数。
@@ -179,7 +179,7 @@ export function mergeEventProjection(
   sources: EventProjectionSources,
   sessionId: string,
   opts: { journalPathOf?: (runId: string) => string | undefined; skeletonOf?: (runId: string) => unknown } = {},
-): { subagents: Map<string, SubagentRecord>; workflows: Map<string, WorkflowRunRecord> } {
+): { subagents: Map<string, Subagent>; workflows: Map<string, WorkflowRunRecord> } {
   const subagents = mergeSubagentHalf(sources, sessionId)
   const workflows = mergeWorkflowHalf(sources, opts)
 
@@ -198,16 +198,16 @@ export function mergeEventProjection(
 function mergeSubagentHalf(
   sources: EventProjectionSources,
   sessionId: string,
-): Map<string, SubagentRecord> {
-  const subagents = new Map<string, SubagentRecord>()
+): Map<string, Subagent> {
+  const subagents = new Map<string, Subagent>()
   const v2Ids = new Set<string>()
   for (const id of sources.v2SubagentRegistered.keys()) v2Ids.add(id)
   for (const id of sources.v2SubagentSettled.keys()) v2Ids.add(id)
   sources.recordFolds.forEach((fold, id) => { if (fold.identity !== undefined) v2Ids.add(id) })
   for (const id of v2Ids) {
     const fold = sources.recordFolds.get(id)
-    // 事件源的 session 归属过滤：fold 有身份但 rootSessionId 非本会话 → 排除
-    if (fold?.identity !== undefined && fold.identity.rootSessionId !== sessionId) {
+    // 事件源的 session 归属过滤：fold 有身份但 mainSessionId 非本会话 → 排除
+    if (fold?.identity !== undefined && fold.identity.mainSessionId !== sessionId) {
       continue
     }
     const record = projectV2Subagent(
@@ -261,9 +261,9 @@ function isWorkflow2Skeleton(value: unknown): value is import('@zhushanwen/subag
 
 // ── 有状态投影（推送喂入 + 冷读 + 单点合并）────────────────────
 
-function recordIdOfFilename(filename: string): string {
-  return filename.endsWith(RECORD_EVENTS_SUFFIX)
-    ? filename.slice(0, -RECORD_EVENTS_SUFFIX.length)
+function subagentIdOfFilename(filename: string): string {
+  return filename.endsWith(SUBAGENT_EVENTS_SUFFIX)
+    ? filename.slice(0, -SUBAGENT_EVENTS_SUFFIX.length)
     : filename
 }
 
@@ -285,9 +285,9 @@ function runIdOfFilename(filename: string): string {
 }
 
 export interface SessionEventProjectionOptions { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
-  /** 本会话 id（record 域 rootSessionId 过滤的归属键）。 */
+  /** 本会话 id（record 域 mainSessionId 过滤的归属键）。 */
   sessionId: string
-  /** record 事件文件目录（`<root>/<sessionId>/subagents/records/`，推导源 = getSubagentRecordsDir / shared getSessionSubagentRecordsDir，rootSessionId 分区）；undefined = 无 事件源（entry-only 降级形态）。 */
+  /** record 事件文件目录（`<root>/<sessionId>/subagents/records/`，推导源 = getSubagentRecordsDir / shared getSessionSubagentRecordsDir，mainSessionId 分区）；undefined = 无 事件源（entry-only 降级形态）。 */
   recordsDir: string | undefined
   /** run journal 目录（`<root>/<sessionId>/workflow/runs/`，推导源 = resolvePiWorkflowRunsDir / shared getSessionWorkflowRunsDir）；undefined = 无 事件源。[B11①] 只解析新格式 `<runId>.jsonl`，旧 `.record.jsonl` 一刀切排除（裁决 2=A）。 */
   runJournalDir: string | undefined
@@ -311,7 +311,7 @@ export interface SessionEventProjectionOptions { // oe-exempt:20260929:framework
 export class SessionEventProjection {
   readonly sources: EventProjectionSources = initialEventProjectionSources()
   /** 合并快照（每次重算整体替换；读请求唯一数据源）。 */
-  subagents: Map<string, SubagentRecord> = new Map()
+  subagents: Map<string, Subagent> = new Map()
   workflows: Map<string, WorkflowRunRecord> = new Map()
 
   private readonly sessionId: string
@@ -383,9 +383,9 @@ export class SessionEventProjection {
    * entry 批应用（v2 条目分类 → 源持有态；fullRebuild = 游标全量重拉，entry 源
    * 整体重置为新基线，事件源不动——事件流 是事实源，不随 entry 游标自愈重置）。
    *
-   * v2 注册条目按 rootSessionId 定界摄入（records 目录按 rootSessionId 分区——
+   * v2 注册条目按 mainSessionId 定界摄入（records 目录按 mainSessionId 分区——
    * 布局反转后每会话独立子目录，注册条目是本会话实体登记簿；摄入过滤保留为
-   * 防串会话双保险）；终态条目/快照不携 rootSessionId，信任 append-only 文件
+   * 防串会话双保险）；终态条目/快照不携 mainSessionId，信任 append-only 文件
    * 归属（同文件内注册先行）。
    */
   applyEntryBatch(entries: readonly unknown[], opts?: { fullRebuild?: boolean }): void {
@@ -399,7 +399,7 @@ export class SessionEventProjection {
       }
       const v2 = scanV2RecordEntries(entries)
       v2.subagentRegistered.forEach((reg, id) => {
-        if (reg.rootSessionId === this.sessionId) this.sources.v2SubagentRegistered.set(id, reg)
+        if (reg.mainSessionId === this.sessionId) this.sources.v2SubagentRegistered.set(id, reg)
       })
       v2.subagentSettled.forEach((s, id) => this.sources.v2SubagentSettled.set(id, s))
       this.recompute()
@@ -494,7 +494,7 @@ export class SessionEventProjection {
     const domain = report.domain
     const id = report.fileKey
     if ((domain === 'record' ? this.recordsDir : this.runJournalDir) === undefined) return false
-    const events = this.validateReportEvents<RecordEvent | Workflow2Event>(report, domain === 'record' ? parseRecordEventFileLine : parseWorkflow2EventFileLine)
+    const events = this.validateReportEvents<SubagentEvent | Workflow2Event>(report, domain === 'record' ? parseSubagentEventFileLine : parseWorkflow2EventFileLine)
     if (events.length === 0) return true // 坏事件帧：消费但零应用（写侧已获 ack，无丢失面）
     // 缺口判定（无 seq 事件不参与——报告全为无 seq 存量行时直接 fold，状态机幂等）
     const seqs = events.map((e) => (e as { seq?: unknown }).seq).filter((s): s is number => typeof s === 'number')
@@ -542,7 +542,7 @@ export class SessionEventProjection {
     const dir = domain === 'record' ? this.recordsDir : this.runJournalDir
     if (dir === undefined || this.disposed) return
     const accept = domain === 'record'
-      ? (name: string): boolean => name.endsWith(RECORD_EVENTS_SUFFIX)
+      ? (name: string): boolean => name.endsWith(SUBAGENT_EVENTS_SUFFIX)
       : isWorkflow2JournalFileName
     let entries: string[]
     try {
@@ -552,7 +552,7 @@ export class SessionEventProjection {
     }
     for (const name of entries) {
       if (!accept(name)) continue
-      this.readFromOffset(domain, domain === 'record' ? recordIdOfFilename(name) : runIdOfFilename(name))
+      this.readFromOffset(domain, domain === 'record' ? subagentIdOfFilename(name) : runIdOfFilename(name))
     }
   }
 
@@ -561,7 +561,7 @@ export class SessionEventProjection {
     const dir = domain === 'record' ? this.recordsDir : this.runJournalDir
     if (dir === undefined || this.disposed) return
     const accept = domain === 'record'
-      ? (name: string): boolean => name.endsWith(RECORD_EVENTS_SUFFIX)
+      ? (name: string): boolean => name.endsWith(SUBAGENT_EVENTS_SUFFIX)
       : isWorkflow2JournalFileName
     let names: string[]
     try {
@@ -583,7 +583,7 @@ export class SessionEventProjection {
     const seen = new Set<string>()
     for (const name of names) {
       if (!accept(name)) continue
-      const id = domain === 'record' ? recordIdOfFilename(name) : runIdOfFilename(name)
+      const id = domain === 'record' ? subagentIdOfFilename(name) : runIdOfFilename(name)
       seen.add(id)
       if (offsets.has(id)) {
         let size: number
@@ -640,11 +640,11 @@ export class SessionEventProjection {
     const dir = domain === 'record' ? this.recordsDir : this.runJournalDir
     if (dir === undefined || this.disposed) return
     const filePath = domain === 'record'
-      ? join(dir, id + RECORD_EVENTS_SUFFIX)
+      ? join(dir, id + SUBAGENT_EVENTS_SUFFIX)
       : join(dir, id + '.jsonl')
     const offsets = domain === 'record' ? this.recordOffsets : this.runOffsets
     const chunk = domain === 'record'
-      ? readEventTail(filePath, offsets.get(id) ?? 0, parseRecordEventFileLine, isRecordEventHeaderLine)
+      ? readEventTail(filePath, offsets.get(id) ?? 0, parseSubagentEventFileLine, isSubagentEventHeaderLine)
       : readEventTail(filePath, offsets.get(id) ?? 0, parseWorkflow2EventFileLine)
     offsets.set(id, chunk.nextOffset)
     // 截断/重建：fold 全量重放（域 fold seq 守卫下不重建也幂等——重建走保守路径）
@@ -663,10 +663,10 @@ export class SessionEventProjection {
     if (chunk.events.length > 0) this.applyEvents(domain, id, chunk.events)
   }
 
-  private applyRecordEvents(id: string, events: readonly RecordEvent[]): void {
+  private applySubagentEvents(id: string, events: readonly SubagentEvent[]): void {
     if (this.disposed || events.length === 0) return
     const current = this.sources.recordFolds.get(id) ?? INITIAL_RECORD_EVENT_FOLD_STATE
-    this.sources.recordFolds.set(id, foldRecordEvents([...events], current))
+    this.sources.recordFolds.set(id, foldSubagentEvents([...events], current))
     this.advanceLastEventTs(this.recordLastEventTs, id, events)
     this.recompute()
     this.fireChange()
@@ -702,8 +702,8 @@ export class SessionEventProjection {
     this.fireChange()
   }
 
-  private applyEvents(domain: 'record' | 'run', id: string, events: readonly (RecordEvent | Workflow2Event)[]): void {
-    if (domain === 'record') this.applyRecordEvents(id, events as readonly RecordEvent[])
+  private applyEvents(domain: 'record' | 'run', id: string, events: readonly (SubagentEvent | Workflow2Event)[]): void {
+    if (domain === 'record') this.applySubagentEvents(id, events as readonly SubagentEvent[])
     else this.applyRunEvents(id, events as readonly Workflow2Event[])
   }
 

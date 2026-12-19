@@ -20,7 +20,7 @@ import { resolveWorkflows, resolveWorkflow2Runs, workflow2RunsDirOf } from './wo
  *   的 identity 在 71/71 行）。故 header 读首行、identity 读尾行，两次定长读。
  * - identity id 修正：M1 用 identity entry.id（=data.id 的 sa-xxx 占位）作 SubagentRef.sessionId。
  *   M2 用 subagent 文件首行 header.id（真实 session id）替换之，使 SubagentRef.sessionId
- *   是真实 id，Q1 隔代关联仍用 data.rootSessionId（不变）。
+ *   是真实 id，Q1 隔代关联仍用 data.mainSessionId（不变）。
  * - cleanedUp：subagent 文件被 30 天 TTL GC 后，identity（在文件尾）一并消失。唯一残留痕迹
  *   是 records/<sa-id>.json manifest（终态 finalize 或 sync 批落标出口写入——subagent
  *   创建时不写，两写点均先于 30 天 GC 落盘，故 GC 后必残留）。manifest 是孤儿/
@@ -156,7 +156,7 @@ async function collectMainSessions(agentDir: string, scan: FamilyFsScan): Promis
 /** identity data 组装（manifest 主，TC-u4-manifest-enrich）：透 task/slug/model/status/sessionFile 全字段 */
 function manifestIdentityData(manifest: RecordManifest): Record<string, unknown> {
   return {
-    rootSessionId: manifest.rootSessionId,
+    mainSessionId: manifest.mainSessionId,
     slug: manifest.slug ?? '', // slug 兼容旧 manifest（缺→空串兜底，m0 契约）
     task: manifest.task,
     agent: manifest.agentName, // 同语义异名：manifest.agentName ↔ identity.data.agent
@@ -172,7 +172,7 @@ function fallbackIdentityData(
   ident: TailIdentity,
 ): Record<string, unknown> {
   return {
-    rootSessionId: ident.rootSessionId,
+    mainSessionId: ident.mainSessionId,
     slug: ident.slug,
     task: ident.task,
     agent: ident.agent,
@@ -251,7 +251,7 @@ function appendOrphanIdentities(manifests: RecordManifest[], scan: FamilyFsScan)
       parentId: null,
       customType: 'subagent-identity',
       data: {
-        rootSessionId: m.rootSessionId,
+        mainSessionId: m.mainSessionId,
         // 孤儿 slug 随文件 GC 丢失：优先 manifest.slug，回退 agentName（agent 类型名），再兜底空串
         slug: m.slug ?? m.agentName ?? '',
         task: m.task,
@@ -272,17 +272,17 @@ function appendOrphanIdentities(manifests: RecordManifest[], scan: FamilyFsScan)
 /** 尾行 identity 读取 buffer 上限。identity 含完整 task 文本可达数 KB；实测 64KB 覆盖 3203/3430。 */
 const TAIL_READ_BYTES = 65536
 
-/** readTailIdentity 的成功返回形状（rootSessionId 必有，其余存在才带） */
+/** readTailIdentity 的成功返回形状（mainSessionId 必有，其余存在才带） */
 type TailIdentity = {
-  rootSessionId: string
+  mainSessionId: string
   slug: string
   task?: string
   agent?: string
-  parentRecordId?: string
+  parentSubagentId?: string
 }
 
 /**
- * 读 subagent 文件尾部（最后 64KB）找 subagent-identity entry，返回 rootSessionId + slug + task + agent。
+ * 读 subagent 文件尾部（最后 64KB）找 subagent-identity entry，返回 mainSessionId + slug + task + agent。
  *
  * identity 在文件尾行（探查确认；design §3.3 D-7 "尾部"）。用 lastIndexOf 定位最后一个
  * subagent-identity 标记（多次重写时取最新），提取该行边界内的 JSON 解析。identity 行
@@ -291,7 +291,7 @@ type TailIdentity = {
  * U4 扩展返回 task/agent（P-fallback 富化用）：从 identity.data.task / data.agent 提取，
  * 存在则带。model/status 在 identity 不存在（探针 15/15 无），P-fallback 时由调用方留 undefined。
  *
- * M3b 扩展（IF3 三级数据源 ②）：返回 parentRecordId（identity.data.parentRecordId，新版本
+ * M3b 扩展（IF3 三级数据源 ②）：返回 parentSubagentId（identity.data.parentSubagentId，新版本
  * session-runner 才写；当前本机旧数据无此字段→undefined）。size 改 optional——buildFamilyFromFs
  * 传 size（已有 meta.size 省一次 stat），buildExecutionTree 不传 size（内部 stat 获取）。
  */
@@ -352,7 +352,7 @@ function extractTailIdentityLine(text: string, resolvedSize: number): string | u
   return text.slice(start, end)
 }
 
-/** identity 行 → 富字段结果；JSON 损坏 / 缺 rootSessionId → undefined */
+/** identity 行 → 富字段结果；JSON 损坏 / 缺 mainSessionId → undefined */
 function parseTailIdentityLine(line: string): TailIdentity | undefined {
   let raw: unknown
   try {
@@ -363,14 +363,20 @@ function parseTailIdentityLine(line: string): TailIdentity | undefined {
   const data = (raw as Record<string, unknown> | undefined)?.data as
     | Record<string, unknown>
     | undefined
-  if (!data || typeof data.rootSessionId !== 'string') return undefined
+  // [Batch A 兼容读] 旧 identity entry 键 mainSessionId 旧名 rootSessionId、parentSubagentId 旧名 parentRecordId
+  const mainSessionId = typeof data?.mainSessionId === 'string'
+    ? data.mainSessionId
+    : typeof data?.rootSessionId === 'string' ? data.rootSessionId : undefined
+  if (!data || mainSessionId === undefined) return undefined
+  const parentSubagentId = typeof data.parentSubagentId === 'string'
+    ? data.parentSubagentId
+    : typeof data.parentRecordId === 'string' ? data.parentRecordId : undefined
   return {
-    rootSessionId: data.rootSessionId,
+    mainSessionId,
     slug: typeof data.slug === 'string' ? data.slug : '',
     task: typeof data.task === 'string' ? data.task : undefined,
     agent: typeof data.agent === 'string' ? data.agent : undefined,
-    parentRecordId:
-      typeof data.parentRecordId === 'string' ? data.parentRecordId : undefined,
+    parentSubagentId,
   }
 }
 
@@ -380,7 +386,7 @@ function parseTailIdentityLine(line: string): TailIdentity | undefined {
 
 export interface RecordManifest {
   id: string
-  rootSessionId: string
+  mainSessionId: string
   agentName?: string
   /** subagent session.jsonl 绝对路径（manifest 写入时快照；文件 GC 后路径仍残留） */
   sessionFile: string
@@ -399,7 +405,21 @@ export interface RecordManifest {
    * isRecordManifest 校验不改（3 必填不变）。buildExecutionTree（core/execution-tree.ts）
    * 据此建精确父子链，三级数据源优先级 ①（DM4）。
    */
-  parentRecordId?: string
+  parentSubagentId?: string
+}
+
+/** [Batch A 兼容读] 旧 manifest 键 rootSessionId / parentRecordId 归一为新键。 */
+function normalizeManifestKeys(raw: unknown): unknown {
+  if (typeof raw !== 'object' || raw === null) return raw
+  const o = raw as Record<string, unknown>
+  const hasLegacy = o.rootSessionId !== undefined || o.parentRecordId !== undefined
+  if (!hasLegacy) return raw
+  const { rootSessionId, parentRecordId, ...rest } = o
+  return {
+    ...rest,
+    ...(rest.mainSessionId === undefined && rootSessionId !== undefined ? { mainSessionId: rootSessionId } : {}),
+    ...(rest.parentSubagentId === undefined && parentRecordId !== undefined ? { parentSubagentId: parentRecordId } : {}),
+  }
 }
 
 function isRecordManifest(v: unknown): v is RecordManifest {
@@ -407,7 +427,7 @@ function isRecordManifest(v: unknown): v is RecordManifest {
   const o = v as Record<string, unknown>
   return (
     typeof o.id === 'string' &&
-    typeof o.rootSessionId === 'string' &&
+    typeof o.mainSessionId === 'string' &&
     typeof o.sessionFile === 'string'
   )
 }
@@ -415,7 +435,7 @@ function isRecordManifest(v: unknown): v is RecordManifest {
 /** 读单个 manifest 文件并校验；坏 manifest（JSON 损坏/缺必填字段）返回 undefined。 */
 async function tryReadManifest(path: string): Promise<RecordManifest | undefined> {
   try {
-    const raw: unknown = JSON.parse(await readFile(path, 'utf8'))
+    const raw: unknown = normalizeManifestKeys(JSON.parse(await readFile(path, 'utf8')))
     return isRecordManifest(raw) ? raw : undefined
   } catch {
     return undefined // 坏 manifest 跳过，不中断整体扫描
@@ -432,7 +452,7 @@ async function tryReadManifest(path: string): Promise<RecordManifest | undefined
  * 单新根：`<dataDir>/ext-sessions`（dataDir = dirname(agentDir)，布局 B agentDir =
  * `<dataDir>/agent`；树根段镜像 shared SESSION_STORE_DIR_SEGMENT，对拍机检锚点 =
  * scripts/check-artifact-dir-formula-sync.mjs 域 9）。新布局 records 在
- * `<root>/<sid>/subagents/records/`（分区键 = rootSessionId，嵌套派发全层同值——
+ * `<root>/<sid>/subagents/records/`（分区键 = mainSessionId，嵌套派发全层同值——
  * 嵌套 subagent 的 manifest 同落根会话分区，固定位置扫描完整覆盖）。扫描剪枝：
  * `<root>/` 一级只进 isPiSessionId 形态目录（不进 logs/attachments 等大目录），每个
  * sid 分区内只探 subagents/records/ 固定位置，不整树递归。根不存在时静默空读。

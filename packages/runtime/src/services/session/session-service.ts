@@ -30,7 +30,7 @@
  */
 import { existsSync, unlinkSync } from 'node:fs'
 import type {
-  SessionSummary, SessionGroup, ServerMessage, ServerMessageMap, SubagentRecord, WorkflowRunRecord, BatchDeleteResult, SegmentsMetadataEntry, ProviderId, PlanStateView, SessionRevokeMessageReply, SendPromptReason, WorkflowRunEventsReply, WorkflowDagReply, SessionSurface } from '@taiji/shared'
+  SessionSummary, SessionGroup, ServerMessage, ServerMessageMap, Subagent, WorkflowRunRecord, BatchDeleteResult, SegmentsMetadataEntry, ProviderId, PlanStateView, SessionRevokeMessageReply, SendPromptReason, WorkflowRunEventsReply, WorkflowDagReply, SessionSurface } from '@taiji/shared'
 import type { SubagentEngineConfigView } from '@zhushanwen/extension-protocol'
 // subagent 流状态只读快照形状（B2 subagent-stream-chunk §4.1）：type-only import——
 // services 层不 value import 有状态 IO infra（control server 句柄归组合根 index.ts，
@@ -157,11 +157,11 @@ const BG_COMPACT_COMMAND_NAME = '__taiji_compact__'
 
 /**
  * subagent 流状态数据源端口（B2 subagent-stream-chunk §4.1，session.getSubagentStreamState
- * RPC 的数据源路由半）：(sessionId, recordId) → SubagentTee 内存三元组只读派生视图，undefined =
+ * RPC 的数据源路由半）：(sessionId, subagentId) → SubagentTee 内存三元组只读派生视图，undefined =
  * 该 record 无在管 tee（未注册 / child exit 已清理 / session 不匹配）。实现由组合根注入
  * （control server 句柄归 index.ts——「services 层不 value import 有状态 IO infra」同款约束）。
  */
-export type SubagentStreamStateSource = (sessionId: string, recordId: string) => SubagentTeeStreamState | undefined
+export type SubagentStreamStateSource = (sessionId: string, subagentId: string) => SubagentTeeStreamState | undefined
 
 // [pi-stall-detection 拆分兼容出口] 宿主实现搬移至 user-stopped-mark-store.ts（行为零变化），
 // 既有 import 路径（index.ts / 测试直断言）经此 re-export 保持。
@@ -1461,7 +1461,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
   // ── subagent/workflow 记录域（S6 迁出至 session-records.ts；磁盘扫描/引擎配置/动作详见该模块）──
 
   /** subagent 列表（冷启动磁盘扫描，实现迁 session-records.ts）。 */
-  async getSubagents(sessionId: string): Promise<OversizeAwareResult<SubagentRecord>> { return this.records.getSubagents(sessionId) }
+  async getSubagents(sessionId: string): Promise<OversizeAwareResult<Subagent>> { return this.records.getSubagents(sessionId) }
   /** subagent 对话流历史（record.sessionFile 直读 + 非 pi 引擎降级链，实现迁 session-records.ts）。 */
   async getSubagentHistory(sessionId: string, subagentId: string): Promise<HistoryFileReadResult> { return this.records.getSubagentHistory(sessionId, subagentId) }
   /**
@@ -1470,8 +1470,8 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * 执行结构本身保证一致）。数据源未注入或源报告无该 record 条目 → found:false 缺省形态
    * （协议注释：无进行中流 = 合法回执非错误，msgSeq/lastDeltaSeq 恒 0、lines 恒空）。
    */
-  getSubagentStreamState(sessionId: string, recordId: string): ServerMessageMap['session.getSubagentStreamState'] {
-    const state = this.subagentStreamStateSource?.(sessionId, recordId)
+  getSubagentStreamState(sessionId: string, subagentId: string): ServerMessageMap['session.getSubagentStreamState'] {
+    const state = this.subagentStreamStateSource?.(sessionId, subagentId)
     return state ?? { found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [] }
   }
   /** [U7] 引擎配置视图（engines.json + config.json，实现迁 session-records.ts）。 */

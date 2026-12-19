@@ -6,7 +6,7 @@
 // journal（事件账本 JSONL）写入方 = 本包多入口（run 域双写者——引擎 runtime.writer
 // 与宿主写门 appendWorkflowJournalEvent，按驻留归属分治：进程内引擎驻留 run（running /
 // interrupted 在引擎内存表内）归引擎写者，非驻留 interrupted 归宿主写门，登记见
-// data-source-registry #9；record 域 record-store 族）；推送点 = 落盘提交点之后（推送
+// data-source-registry #9；record 域 subagent-store 族）；推送点 = 落盘提交点之后（推送
 // 语义与事实源同点——推的内容就是刚落盘的行，seq 已分配）。本模块是这条通道的 core 侧出口：
 //   - 监听者由壳层（extensions/universal/subagent-workflow host/journal-reporter）注册，
 //     core 同步调用、绝不 await 返回值——落盘主链不被推送拖住；

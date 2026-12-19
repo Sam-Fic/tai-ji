@@ -48,14 +48,14 @@ describe("nesting-guard（嵌套标记 env 构造）", () => {
       PATH: "/usr/bin",
       CLAUDECODE: "1",
       ZSW_NESTED: "1",
-      PI_SUBAGENT_ROOT_SESSION_ID: "root",
+      PI_SUBAGENT_MAIN_SESSION_ID: "root",
       KEEP: "yes",
     };
     const env = buildNestedSpawnEnv(base);
     expect(env[NESTED_SPAWN_ENV]).toBe("1");
     expect(env.CLAUDECODE).toBeUndefined();
     expect(env.ZSW_NESTED).toBeUndefined();
-    expect(env.PI_SUBAGENT_ROOT_SESSION_ID).toBeUndefined();
+    expect(env.PI_SUBAGENT_MAIN_SESSION_ID).toBeUndefined();
     expect(env.KEEP).toBe("yes");
     // 入参不被修改（spawn env 组装链多层 spread 安全）
     expect(base[NESTED_SPAWN_ENV]).toBeUndefined();
@@ -68,15 +68,15 @@ describe("nesting-guard（嵌套标记 env 构造）", () => {
   it("ExecutionNestingContext：ALS 链传递 + 基线兜底（ALS 断裂修复语义）", () => {
     const ctx = new ExecutionNestingContext();
     expect(ctx.current()).toBeNull();
-    ctx.setBaseline({ recordId: "proc-self", depth: 0 });
+    ctx.setBaseline({ subagentId: "proc-self", depth: 0 });
     // 无 ALS store → 基线兜底
-    expect(ctx.current()).toEqual({ recordId: "proc-self", depth: 0 });
+    expect(ctx.current()).toEqual({ subagentId: "proc-self", depth: 0 });
     // baseline() 不看 ALS store
-    ctx.run({ recordId: "b", depth: 1 }, () => {
-      expect(ctx.current()).toEqual({ recordId: "b", depth: 1 });
-      expect(ctx.baseline()).toEqual({ recordId: "proc-self", depth: 0 });
+    ctx.run({ subagentId: "b", depth: 1 }, () => {
+      expect(ctx.current()).toEqual({ subagentId: "b", depth: 1 });
+      expect(ctx.baseline()).toEqual({ subagentId: "proc-self", depth: 0 });
     });
-    expect(ctx.current()).toEqual({ recordId: "proc-self", depth: 0 });
+    expect(ctx.current()).toEqual({ subagentId: "proc-self", depth: 0 });
   });
 });
 
@@ -109,7 +109,7 @@ describe("data-dir（impl-plan §2.9 数据根注入矩阵的 SDK 侧三态）",
 });
 
 describe("paths（数据目录布局 SSOT，纯函数）", () => {
-  it("布局：<dataDir>/engines/<engineId>/<poolKey>/journal-<taskId>.jsonl", () => {
+  it("布局：<dataDir>/engines/<engineId>/<poolKey>/journal-<subagentId>.jsonl", () => {
     const dataDir = "/tmp/taiji";
     expect(resolveEnginesRoot(dataDir)).toBe(join(dataDir, "engines"));
     expect(resolveEngineDir(dataDir, "zcode")).toBe(join(dataDir, "engines", "zcode"));

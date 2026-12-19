@@ -13,9 +13,9 @@ vi.mock("../../core/logger.ts", () => ({ getLogger: () => loggerMock }));
 
 import { createNotifyHost, type PiLike } from "../notify/notify-host.ts";
 import { assertValidGroupId, startHandler } from "../assembly/subagent-actions-core.ts";
-import { RecordAccess } from "../service/record-access.ts";
-import { createSubagentSession } from "../persistence/execution-record.ts";
-import type { SubagentSession } from "../domain/record-model.ts";
+import { SubagentAccess } from "../service/subagent-access.ts";
+import { createSubagentState } from "../persistence/subagent-execution.ts";
+import type { SubagentState } from "../domain/subagent-model.ts";
 import { GROUP_MAX_MEMBERS } from "../../shared/run-vocabulary.ts";
 import { PENDING_REGISTER_ENTRY_TYPE, PENDING_REVIVE_EPOCH_KEY } from "@zhushanwen/extension-protocol";
 
@@ -49,15 +49,15 @@ describe("assertValidGroupId（startHandler 入口单点）", () => {
 
 // ── G3 fail-fast（createRegisteredRecord 双收即 throw）────────────────────
 
-/** RecordAccess 最小 deps 假体（仅 createRegisteredRecord 路径触达面；非空类型位给
+/** SubagentAccess 最小 deps 假体（仅 createRegisteredRecord 路径触达面；非空类型位给
  *  dummy 值——本路径不触达）。 */
-function makeRecordAccess(register: ReturnType<typeof vi.fn>): RecordAccess {
-  return new RecordAccess({
+function makeRecordAccess(register: ReturnType<typeof vi.fn>): SubagentAccess {
+  return new SubagentAccess({
     assertReady: () => {},
     getStore: () => ({ register }) as never,
     getManifestStore: () => ({}) as never,
     getModelService: () => ({}) as never,
-    getSessionRootId: () => null,
+    getMainSessionId: () => null,
     getSessionId: () => null,
     getMainSessionFile: () => undefined,
     getExecNesting: () => ({ current: () => undefined, baseline: () => null }) as never,
@@ -125,11 +125,11 @@ function makePi() {
   return { pi, emitted, sent };
 }
 
-function makeRecord(over: Partial<SubagentSession>): SubagentSession {
+function makeRecord(over: Partial<SubagentState>): SubagentState {
   // executionPhase/status 不走 identity 参数面（出生构造恒 running）——测试用 MutableRecord
   // 映射覆写（与 store 写点同款形态），避免 identity 参数面静默吞键。
   const { executionPhase, ...rest } = over;
-  const record = createSubagentSession("sa-x", {
+  const record = createSubagentState("sa-x", {
     agent: "worker",
     mode: "background",
     taskPrompt: "t",
@@ -138,7 +138,7 @@ function makeRecord(over: Partial<SubagentSession>): SubagentSession {
     ...rest,
   });
   if (executionPhase !== undefined) {
-    (record as { -readonly [K in keyof SubagentSession]: SubagentSession[K] }).executionPhase = executionPhase;
+    (record as { -readonly [K in keyof SubagentState]: SubagentState[K] }).executionPhase = executionPhase;
   }
   return record;
 }
@@ -163,9 +163,9 @@ describe("成员静默漏斗（toNotifyRecord 单漏斗扩）", () => {
     const host = createNotifyHost({
       getPi: () => pi,
       getIsIdle: () => () => true,
-      getBaselineRecordId: () => "sa-root",
+      getBaselineSubagentId: () => "sa-root",
     });
-    const member = makeRecord({ executionPhase: "idle", groupId: "g1", parentRecordId: "sa-root", roundIndex: 1 });
+    const member = makeRecord({ executionPhase: "idle", groupId: "g1", parentSubagentId: "sa-root", roundIndex: 1 });
     expect(host.toNotifyRecord(member)).toBeUndefined();
   });
 
@@ -174,9 +174,9 @@ describe("成员静默漏斗（toNotifyRecord 单漏斗扩）", () => {
     const host = createNotifyHost({
       getPi: () => pi,
       getIsIdle: () => () => true,
-      getBaselineRecordId: () => "sa-root",
+      getBaselineSubagentId: () => "sa-root",
     });
-    const foreign = makeRecord({ executionPhase: "idle", groupId: "g1", parentRecordId: "sa-other", roundIndex: 1 });
+    const foreign = makeRecord({ executionPhase: "idle", groupId: "g1", parentSubagentId: "sa-other", roundIndex: 1 });
     const notify = host.toNotifyRecord(foreign);
     expect(notify).toBeDefined();
     expect(notify?.status).toBe("running");
@@ -187,9 +187,9 @@ describe("成员静默漏斗（toNotifyRecord 单漏斗扩）", () => {
     const host = createNotifyHost({
       getPi: () => pi,
       getIsIdle: () => () => true,
-      getBaselineRecordId: () => "sa-root",
+      getBaselineSubagentId: () => "sa-root",
     });
-    const foreign = makeRecord({ executionPhase: "idle", groupId: "g1", parentRecordId: "sa-other" });
+    const foreign = makeRecord({ executionPhase: "idle", groupId: "g1", parentSubagentId: "sa-other" });
     // closedReason 不在 identity 参数面（出生构造不携带）——MutableRecord 覆写与
     // executionPhase 同款形态，构造 isLegacyClosedSettled 命中形态。
     (foreign as { -readonly [K in keyof typeof foreign]: typeof foreign[K] }).closedReason = "user-close";

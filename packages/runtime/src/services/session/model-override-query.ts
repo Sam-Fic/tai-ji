@@ -3,15 +3,15 @@
  * §9 transport 行「详情载荷组装时经覆盖查询端口读取」的生产后端）。
  *
  * 权威源（shared SubagentModelOverrideStatus 注释锚定）：
- * - chat 域：record 事件文件（`<recordsDir>/<recordId><RECORD_EVENTS_SUFFIX>`）的
- *   `record-model-override` 帧（core RecordEventFoldState.modelOverride 槽位的盘上源）；
+ * - chat 域：record 事件文件（`<recordsDir>/<subagentId><SUBAGENT_EVENTS_SUFFIX>`）的
+ *   `record-model-override` 帧（core SubagentEventFoldState.modelOverride 槽位的盘上源）；
  * - run 域：workflow2 journal（`<root>/<sid>/workflow/runs/<runId>.jsonl`，
  *   resolvePiWorkflowRunsDir 派生，与下方定位链同源）的
  *   `model.overridden` 帧（折叠聚合的盘上源；[裁决 2=A/E28 收口] 旧 `.record.jsonl`
  *   回落读臂已拆除——旧 run 无新格式 journal 即无覆盖显示，字段缺席语义）。
  *
  * 读取语义 = 尾向扫描首条命中即权威值：两域 fold 对覆盖帧都是「后写整替、无清除帧」
- * （record-events.ts applyRecordEvent 的 modelOverride case / run-events.ts
+ * （subagent-events.ts applySubagentEvent 的 modelOverride case / run-events.ts
  * latestModelOverride 单点注释）——最新一条覆盖帧 ≡ fold 槽位终值，构造性等价。
  *
  * 读取形态 = 尾块倒序（subagent-model-switch U1 确立的成本口径：详情载荷
@@ -26,7 +26,7 @@
  *
  * 定位链（与 SessionRecords.ensureProjection 同源约定）：
  * - chat：sessionId → getSubagentRecordsDir(sessionId)（session 存储树根会话分区）
- *   → recordEventsPath（core 单源，含 recordId 白名单防穿越）；
+ *   → subagentEventsPath（core 单源，含 subagentId 白名单防穿越）；
  * - run：sessionId → resolvePiWorkflowRunsDir(sessionId)（session 存储树内
  *   `<root>/<sid>/workflow/runs/`，ensureProjection runJournalDir 同式派生）→
  *   `<runId>.jsonl`（workflow2 单文件格式）。[session-store-layout-inversion D2/D3]
@@ -44,10 +44,10 @@ import type { SubagentModelOverrideStatus } from '@taiji/shared'
 import {
   getSubagentRecordsDir,
   openRegularFileSync,
-  parseRecordEventFileLine,
-  recordEventsPath,
+  parseSubagentEventFileLine,
+  subagentEventsPath,
   resolvePiWorkflowRunsDir,
-  type RecordEvent,
+  type SubagentEvent,
 } from '@zhushanwen/subagent-core'
 import { isEnoent, toErrorMessage } from '../../utils/errors.js'
 import { parseWorkflow2EventFileLine } from './events-projection-run2-line.js'
@@ -59,10 +59,10 @@ const BYTES_PER_KB = 1024
 const OVERRIDE_TAIL_WINDOW_BYTES = OVERRIDE_TAIL_WINDOW_KB * BYTES_PER_KB
 
 /**
- * run id 白名单：`[\w-]{1,128}`（与 core record id 白名单 RECORD_ID_PATTERN /
+ * run id 白名单：`[\w-]{1,128}`（与 core record id 白名单 SUBAGENT_ID_PATTERN /
  * gateway TARGET_ID_PATTERN 同式，同式漂移由各处注释锚定）。workflow2 journal 文件名
  * = runId + '.jsonl' 直拼，防穿越校验归本查询读入口，与 getRecordOverride 经
- * recordEventsPath 白名单防御对称；runId 生产源 = 投影内 core 生成 runId，字符集 ⊆ 白名单。
+ * subagentEventsPath 白名单防御对称；runId 生产源 = 投影内 core 生成 runId，字符集 ⊆ 白名单。
  */
 const RUN_ID_PATTERN = /^[\w-]{1,128}$/
 
@@ -88,7 +88,7 @@ export interface SessionMetaRef {
  *  及 SessionMetaRef 残留 import，同波次编译器驱动一并清删；不单侧先行删参
  *  （透传链仍在传参 = 立即编译失败，必须消费点同步改动）。 */
 export interface ModelOverrideQuery {
-  getRecordOverride(sessionId: string, recordId: string, resolved?: SessionMetaRef): SubagentModelOverrideStatus | undefined
+  getRecordOverride(sessionId: string, subagentId: string, resolved?: SessionMetaRef): SubagentModelOverrideStatus | undefined
   getRunOverride(sessionId: string, runId: string, resolved?: SessionMetaRef): SubagentModelOverrideStatus | undefined
 }
 
@@ -156,20 +156,20 @@ function toOverrideStatus(model: { provider: string; modelId: string }, thinking
  */
 export function createModelOverrideQuery(deps: ModelOverrideQueryDeps): ModelOverrideQuery {
   return {
-    getRecordOverride(sessionId, recordId, _resolved) {
+    getRecordOverride(sessionId, subagentId, _resolved) {
       let filePath: string
       try {
-        // core recordEventsPath 单源（含 record id 白名单防穿越校验——非法 id 上抛，
+        // core subagentEventsPath 单源（含 record id 白名单防穿越校验——非法 id 上抛，
         // 调用方 id 源 = 投影注册条目，throw 即编程错误，不静默吞）。读侧定档 D2：
         // 按当前会话过滤 = 分区键即入参 sessionId（根会话树内 records 目录）。
-        filePath = recordEventsPath(getSubagentRecordsDir(sessionId, deps.dataDir), recordId)
+        filePath = subagentEventsPath(getSubagentRecordsDir(sessionId, deps.dataDir), subagentId)
       } catch (e) {
-        console.warn(`[model-override-query] record id rejected (${toErrorMessage(e)}): ${recordId}`)
+        console.warn(`[model-override-query] record id rejected (${toErrorMessage(e)}): ${subagentId}`)
         return undefined
       }
-      const frame = readTailFrame<RecordEvent>(
+      const frame = readTailFrame<SubagentEvent>(
         filePath,
-        parseRecordEventFileLine,
+        parseSubagentEventFileLine,
         (event) => event.type === 'record-model-override',
         'record override',
       )

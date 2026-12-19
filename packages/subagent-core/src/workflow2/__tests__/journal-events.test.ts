@@ -115,7 +115,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`Workflow2Engine onJournalEvent 提�
 			"journal-events-flow",
 			['phase("run");', 'log("mid-run log line");', 'await agent({ prompt: "one step", name: "solo" });', "return { clean: true };"].join("\n"),
 		);
-		const { runId, journalPath } = await engine.startRun({ rootSessionId: "root-journal-events", scriptPath: script, args: {} });
+		const { runId, journalPath } = await engine.startRun({ mainSessionId: "root-journal-events", scriptPath: script, args: {} });
 		expect(await waitFor(journalPath, (events) => events.some((e) => e.type === "run.settled"))).toBe(true);
 
 		// 全收：磁盘 journal 与已收事件按 seq 对账同集（无缺口无重复）。
@@ -138,7 +138,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`Workflow2Engine onJournalEvent 提�
 			"journal-events-status",
 			['phase("run");', 'await agent({ prompt: "one step", name: "solo" });', "return { clean: true };"].join("\n"),
 		);
-		const { runId, journalPath } = await engine.startRun({ rootSessionId: "root-journal-events-status", scriptPath: script, args: {} });
+		const { runId, journalPath } = await engine.startRun({ mainSessionId: "root-journal-events-status", scriptPath: script, args: {} });
 		expect(await waitFor(journalPath, (events) => events.some((e) => e.type === "run.settled"))).toBe(true);
 
 		// 事实读（statusView）与最后一次事件携带的 view 同源：seq 一致、步骤收敛一致。
@@ -164,7 +164,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`Workflow2Engine onJournalEvent 提�
 		await writer.append({
 			type: "run.created",
 			runId,
-			rootSessionId: rootSid,
+			mainSessionId: rootSid,
 			workflowName: "journal-events-edit",
 			displayScriptPath: "/display-only/edit.js",
 			scriptSource: '/* @pi-meta\nname: journal-events-edit\ndescription: edit-path fixture\nphases:\n  - run\n*/\nphase("run");\n',

@@ -1,6 +1,6 @@
 // derive-closed-display-parity — 成败推导单一权威检查（core 侧）
 //
-// 同构成败推导收敛到 execution-record.ts 的 deriveSettlementOutcome/projectSettlementOutcome（单一权威）。
+// 同构成败推导收敛到 subagent-execution.ts 的 deriveSettlementOutcome/projectSettlementOutcome（单一权威）。
 // 本文件锚定：① 权威函数行为；② core 侧消费方（execution/notify/notifier.ts buildLlmContent）
 // 源码不得写回手写同构 switch。
 // [u1-move 拆分] 壳侧消费方（interface/gui/bg-notify-render.ts renderRecordLines）的检查段
@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { deriveSettlementOutcome, projectSettlementOutcome } from "../execution/persistence/execution-record.ts";
+import { deriveSettlementOutcome, projectSettlementOutcome } from "../execution/persistence/subagent-execution.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -81,7 +81,7 @@ describe("同构 switch 残留检查（收敛删除后不得写回）— core �
         expect(
           token.test(src),
           `[${key}] 检出旧同构推导特征 /${token.source}/——成败判定应只读 outcome 或调用 ` +
-            `execution-record.ts 的 deriveSettlementOutcome/projectSettlementOutcome（单一权威），禁止手写 switch 写回。` +
+            `subagent-execution.ts 的 deriveSettlementOutcome/projectSettlementOutcome（单一权威），禁止手写 switch 写回。` +
             `若确属新增合法用法，请同步更新本护栏的特征提取。`,
         ).toBe(false);
       }

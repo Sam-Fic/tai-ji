@@ -21,11 +21,11 @@ import { configureNotifyDomain, resetNotifyDomainForTests, type DeliveryPortHand
 import { createGroupTracker, runGroupSessionReconcile } from "../notify/group-assembly.ts";
 import { rebuildGroupMembers } from "../notify/group-tracker.ts";
 import { groupCollectId } from "../domain/group-types.ts";
-import type { SubagentRecordView } from "../assembly/types.ts";
+import type { SubagentView } from "../assembly/types.ts";
 import { edgeRec, makeTracker } from "./group-tracker-fixtures.ts";
 
-/** 成员全文假体（createGroupTracker deps 的 fullRecordOf 面 = SubagentRecordView）。 */
-function fullRec(id: string, over: Partial<SubagentRecordView> = {}): SubagentRecordView {
+/** 成员全文假体（createGroupTracker deps 的 fullRecordOf 面 = SubagentView）。 */
+function fullRec(id: string, over: Partial<SubagentView> = {}): SubagentView {
   return {
     id,
     agent: "w",
@@ -34,8 +34,8 @@ function fullRec(id: string, over: Partial<SubagentRecordView> = {}): SubagentRe
     status: "idle",
     mode: "background",
     startedAt: 1000,
-    rootSessionId: "sess-current",
-    parentRecordId: undefined,
+    mainSessionId: "sess-current",
+    parentSubagentId: undefined,
     depth: 0,
     endedAt: undefined,
     turns: 1,
@@ -46,7 +46,7 @@ function fullRec(id: string, over: Partial<SubagentRecordView> = {}): SubagentRe
     displayItems: [],
     sessionFile: "sess-1.jsonl",
     ...over,
-  } as SubagentRecordView;
+  } as SubagentView;
 }
 
 describe("rebuildGroupMembers（fold 重建，真 FS）", () => {
@@ -56,9 +56,9 @@ describe("rebuildGroupMembers（fold 重建，真 FS）", () => {
     try {
       const created = (id: string, groupId: string | undefined, parent?: string) => JSON.stringify({
         type: "record-created", seq: 1, ts: 1000, id, agent: "w", task: "t", slug: id,
-        origin: "tool", rootSessionId: "s", depth: 0, mode: "background", startedAt: 1000,
+        origin: "tool", mainSessionId: "s", depth: 0, mode: "background", startedAt: 1000,
         ...(groupId !== undefined ? { groupId } : {}),
-        ...(parent !== undefined ? { parentRecordId: parent } : {}),
+        ...(parent !== undefined ? { parentSubagentId: parent } : {}),
       });
       const idle = (id: string) => JSON.stringify({ type: "record-execution-idle", seq: 2, ts: 2000, id, round: 1, stopReason: "stop" });
       const running = (id: string) => JSON.stringify({ type: "record-execution-started", seq: 3, ts: 3000, id, round: 1, epoch: 0 });
@@ -96,14 +96,14 @@ describe("runGroupSessionReconcile（装配行为，真 FS fold）", () => {
     try {
       const created = (id: string, groupId: string) => JSON.stringify({
         type: "record-created", seq: 1, ts: 1000, id, agent: "w", task: "t", slug: id,
-        origin: "tool", rootSessionId: "s", depth: 0, mode: "background", startedAt: 1000, groupId,
+        origin: "tool", mainSessionId: "s", depth: 0, mode: "background", startedAt: 1000, groupId,
       });
       const idle = (id: string) => JSON.stringify({ type: "record-execution-idle", seq: 2, ts: 2000, id, round: 1, stopReason: "stop" });
       writeFileSync(join(dir, "sa-a.events"), [created("sa-a", "g1"), idle("sa-a")].join("\n"));
 
       // ① 未 covered → 对账补投（唯一非边沿入口；deliver 假体不写账本 → ②仍 due）。
       const first = makeTracker([], undefined);
-      runGroupSessionReconcile(first.tracker, { recordsDir: () => dir, baselineRecordId: () => undefined });
+      runGroupSessionReconcile(first.tracker, { recordsDir: () => dir, baselineSubagentId: () => undefined });
       expect(first.deliveries).toHaveLength(1);
       expect(first.deliveries[0]).toMatchObject({ groupId: "g1", delivery: 1 });
       expect(first.deliveries[0].members.map((m) => m.id)).toEqual(["sa-a"]);
@@ -113,7 +113,7 @@ describe("runGroupSessionReconcile（装配行为，真 FS fold）", () => {
         customType: "subagent-group-notify",
         details: { groupId: "g1", members: [{ subagentId: "sa-a", epoch: 0, round: 1 }] },
       }]);
-      runGroupSessionReconcile(covered.tracker, { recordsDir: () => dir, baselineRecordId: () => undefined });
+      runGroupSessionReconcile(covered.tracker, { recordsDir: () => dir, baselineSubagentId: () => undefined });
       expect(covered.deliveries).toHaveLength(0);
 
       // ③ 装配窗外异常（recordsDir 未定位 throw）→ 对账不挂（tracker 零触碰）。
@@ -122,7 +122,7 @@ describe("runGroupSessionReconcile（装配行为，真 FS fold）", () => {
           recordsDir: () => {
             throw new Error("records dir unavailable");
           },
-          baselineRecordId: () => undefined,
+          baselineSubagentId: () => undefined,
         }),
       ).not.toThrow();
     } finally {
@@ -162,7 +162,7 @@ describe("createGroupTracker（交付面接线，真 FS 文件 + 假 port）", (
   it("边沿 due → 文件写 artifactsDir + collectKey 申报组键 + unregisterPending 收到 groupCollectId 映射（MF-5 装配链）", () => {
     const unregistered: Array<{ id: string; reason: string }> = [];
     const tracker = createGroupTracker({
-      baselineRecordId: () => undefined,
+      baselineSubagentId: () => undefined,
       readLedgerEntries: () => [],
       fullRecordOf: (id) => (id === "sa-a" ? fullRec("sa-a", { result: "member body" }) : undefined),
       artifactsDir: () => dir,

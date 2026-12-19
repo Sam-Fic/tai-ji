@@ -279,7 +279,7 @@ describe("session_start 双派发幂等检查（oncePerProcess，u-audit-fix）"
 
   it("防误伤（子进程形态）：③identity appendEntry 每 session_start 执行（双派发 ×2）且不装配派发件", async () => {
     // ③ identity 只在子进程 env 注入时写（主进程跳过）——注入后双派发应 ×2
-    process.env.PI_SUBAGENT_SELF_RECORD_ID = "rec-once-1";
+    process.env.PI_SUBAGENT_SELF_SUBAGENT_ID = "rec-once-1";
     process.env.PI_SUBAGENT_AGENT = "reviewer";
     try {
       const { pi, appendEntryCalls, toolRegistrations, commandRegistrations, getSessionStartHandler } =
@@ -303,7 +303,7 @@ describe("session_start 双派发幂等检查（oncePerProcess，u-audit-fix）"
       expect(mockInitSession).not.toHaveBeenCalled();
       expect(mockInitModel).not.toHaveBeenCalled();
     } finally {
-      delete process.env.PI_SUBAGENT_SELF_RECORD_ID;
+      delete process.env.PI_SUBAGENT_SELF_SUBAGENT_ID;
       delete process.env.PI_SUBAGENT_AGENT;
     }
   });

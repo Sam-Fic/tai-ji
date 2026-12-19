@@ -967,7 +967,7 @@ npx playwright test                            # 跑全部 E2E
 
 ### 主流程概述
 
-数据链路（现行）：托盘挂载 / 切 session 时前端经 `session.getSubagents` WS RPC 请求 runtime；runtime 读取主 session JSONL，提取 subagent 工具调用/结果/bg-notify 组装 `SubagentRecord[]` 返回，托盘 subagent 面板渲染行集与计数。点击 subagent 行（原卡片）后，前端保存原 session id，经 `session.getSubagentHistory` 拉取 subagent JSONL 转为 `Message[]`，hydrate 到 `subagent:<id>` 虚拟 session 并切换 Panel 渲染对话流；点击返回则恢复原 session。
+数据链路（现行）：托盘挂载 / 切 session 时前端经 `session.getSubagents` WS RPC 请求 runtime；runtime 读取主 session JSONL，提取 subagent 工具调用/结果/bg-notify 组装 `Subagent[]` 返回，托盘 subagent 面板渲染行集与计数。点击 subagent 行（原卡片）后，前端保存原 session id，经 `session.getSubagentHistory` 拉取 subagent JSONL 转为 `Message[]`，hydrate 到 `subagent:<id>` 虚拟 session 并切换 Panel 渲染对话流；点击返回则恢复原 session。
 
 Flows tab 与 workflow 空态占位已随退役删除（workflow 观察入口 = 托盘 workflow 面板）。
 
@@ -975,12 +975,12 @@ Flows tab 与 workflow 空态占位已随退役删除（workflow 观察入口 = 
 
 | 层 | 文件 | 职责 |
 |---|---|---|
-| 展示组件（**已退役删除**）| `components/sidebar/SubagentList.vue` | 原渲染 SubagentRecord[] 卡片，点击 emit select；现行形态 = 托盘 subagent 面板行 |
+| 展示组件（**已退役删除**）| `components/sidebar/SubagentList.vue` | 原渲染 Subagent[] 卡片，点击 emit select；现行形态 = 托盘 subagent 面板行 |
 | 展示组件 | `components/sidebar/SegmentedTab.vue` | tab 条（**现为 3 tab**：会话/文件/Plugins） |
 | Store | `stores/subagent.ts` | subagent 视图状态（原 useSubagentView composable 已并入 store 层） |
 | Store | `stores/sidebar.ts` | `activeTab` 状态（`'sessions'\|'files'\|'plugins'`，任务 tab 已退役） |
 | Mock domain | `packages/core/src/transport/mock/index.ts` | 返回空数组（mock 无真实 subagent 数据） |
-| Runtime extractor | `services/session/subagent-extractor.ts` | 解析主 session JSONL → SubagentRecord[] |
+| Runtime extractor | `services/session/subagent-extractor.ts` | 解析主 session JSONL → Subagent[] |
 | Runtime service | `packages/runtime/src/services/session/` | getSubagents/getSubagentHistory |
 
 ## §2 组件结构概述
@@ -1013,7 +1013,7 @@ testid 以组件 template 内 data-testid 属性为准。下列 testid 随 Agent
 
 ## §4 关键链路概述
 
-- **加载列表**：托盘挂载 / 切 session 时（原触发点 = Sidebar watch activeTab + activeId）经 `session.getSubagents` RPC → runtime 定位 session 文件 → extractor 解析 JSONL（提取 toolCalls / toolResults / bgNotifies / listItems）组装 `SubagentRecord[]` 回包 → 前端更新托盘行集与计数（计数恒由行集长度派生）。WS 重连路径仍归 `useSidebar.onConnected` 重新拉取。
+- **加载列表**：托盘挂载 / 切 session 时（原触发点 = Sidebar watch activeTab + activeId）经 `session.getSubagents` RPC → runtime 定位 session 文件 → extractor 解析 JSONL（提取 toolCalls / toolResults / bgNotifies / listItems）组装 `Subagent[]` 回包 → 前端更新托盘行集与计数（计数恒由行集长度派生）。WS 重连路径仍归 `useSidebar.onConnected` 重新拉取。
 - **选中 subagent**：托盘行点击 → 记录原 session id → 经 `session.getSubagentHistory` 拉取 subagent JSONL 转 `Message[]` → `chatStore.hydrate('subagent:<id>', messages)` → Panel 切到虚拟 session 渲染（原卡片 emit select 同链）。
 - **返回主 session**：恢复原 sessionId，Panel header 与消息流还原。
 
@@ -1272,7 +1272,7 @@ ForkGroup（当前会话的「本会话的分支」折叠区）已整体退役�
 | 运行明细 | `run-detail` / `run-detail-tab-{trace\|events\|timeline}` | 二级段（role=tab + aria-selected）；trace 结果列 = call.error ?? —、尝试 = attempts+1；时间线游标 tick 仅「明细可见 ∧ 时间线段 ∧ running」 |
 | trace 表 | `wf-viz-trace-table` / `wf-viz-trace-row-<id>` / `wf-viz-trace-status-<id>`（`data-status`）/ `wf-viz-trace-live-indicator` / `wf-viz-trace-empty` | RunTraceTable（panel/ 存活组件）：表头唯一旋转指示（两层形态），行点击守卫 toast（pending / 双缺失） |
 | 事件流 | `wf-viz-event-stream` / `wf-viz-events-{loading\|error\|retry\|oversize\|empty\|list}` / `wf-viz-event-<type>` / `wf-viz-event-truncated` | RunEventStream：错误二分（record_not_found 静态指引 / 通道错误重试）+ ✂ truncatedFields 标注 |
-| 右栏对话 | `agent-pane` / `agent-tabs` / `agent-tab-<vid>` / `agent-tab-close-<vid>` / `agent-pane-collapse` / `agent-meta` / `wf-viz-agent-{error\|retry\|waiting}` / `wf-viz-agent-tab` | AgentPane：收起 width 0 / 展开 clamp(400px, 40%, 640px)（仅内层 transform/opacity 入场，无宽度过渡）；vid = `subagent:<mainSid>:<memberRecordId>`；meta 条 = `agent-meta`（原 `wf-viz-agent-meta` 随抽屉退役改名迁移） |
+| 右栏对话 | `agent-pane` / `agent-tabs` / `agent-tab-<vid>` / `agent-tab-close-<vid>` / `agent-pane-collapse` / `agent-meta` / `wf-viz-agent-{error\|retry\|waiting}` / `wf-viz-agent-tab` | AgentPane：收起 width 0 / 展开 clamp(400px, 40%, 640px)（仅内层 transform/opacity 入场，无宽度过渡）；vid = `subagent:<mainSid>:<memberSubagentId>`；meta 条 = `agent-meta`（原 `wf-viz-agent-meta` 随抽屉退役改名迁移） |
 | scheduler 段 | `scheduler-pane` / `scheduler-pane-title` + ViewHost 原语（`view-host` / `view-host-empty` / `gui-list-tree` / `gui-list-tree-action-*` / `gui-ansi-text` / `gui-action-bar-item-*` / `gui-stats-line`） | SchedulerPane：ViewHost 承载插件树（empty=placeholder 空态占位；写命令经 scope sessionId 注入） |
 | canvas 列表 | `canvas-list` / `canvas-list-{loading\|error\|empty\|retry\|rows\|title}` / `canvas-list-row-<canvasId>` / `canvas-list-row-phase` / `canvas-list-row-mustfix` | CanvasListPage：三态派生（仅 in-progress 算审查中）+ 待修复计数（归零不虚亮） |
 | canvas 详情 | `canvas-detail` + CanvasPane 族（`canvas-pane` / `canvas-detail-tabs` / `canvas-detail-tab-{detail\|review\|export}` 等，全量见 testids-canvas.md） | CanvasDetailHost 直挂 CanvasPane（:key 重挂不保活） |

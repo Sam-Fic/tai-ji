@@ -28,7 +28,7 @@ import { useSubagentStore, subagentVirtualId } from '@/stores/subagent'
 import { usePanelStore, ROOT_PANEL_ID } from '@/stores/panel'
 import { openSubagent, bindDrawerSessionId, _resetDrawerForTest } from '@taiji/core/domain/drawer'
 import SubagentTab from '@/components/panel/SubagentTab.vue'
-import type { Message, SubagentRecord } from '@taiji/shared'
+import type { Message, Subagent } from '@taiji/shared'
 import * as events from '@taiji/core/transport/api'
 import { useSubagentComposerLane } from '@/composables/panel/subagent-composer-lane'
 import { useToast } from '@/composables/useToast'
@@ -104,7 +104,7 @@ const MAIN_SID = 's-tab-main'
 const SUB_ID = 'sub-tab-1'
 const VIRTUAL_ID = subagentVirtualId(MAIN_SID, SUB_ID)
 
-function makeRecord(overrides: Partial<SubagentRecord> = {}): SubagentRecord {
+function makeRecord(overrides: Partial<Subagent> = {}): Subagent {
   return {
     subagentId: SUB_ID,
     sessionFile: null,
@@ -242,7 +242,7 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     try {
       await settle(wrapper)
 
-      // 订阅建立完成后对运行中 record 主动拉取（recordId 口径与 tee 帧一致 = subagentId）
+      // 订阅建立完成后对运行中 record 主动拉取（subagentId 口径与 tee 帧一致 = subagentId）
       expect(sessionApi.getSubagentStreamState).toHaveBeenCalledWith(MAIN_SID, SUB_ID)
       // DOM：拉取响应 found:false（工厂默认）→ 不动作，详情页正常渲染无错误态
       expect(wrapper.find('[data-testid="drawer-subagent-tab"]').exists()).toBe(true)
@@ -267,10 +267,10 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
       expect(pulled()).toBe(0) // done record：接入拉取零调用基线
 
       // 干净起步（无状态机 + deltaSeq=0）：直接建状态机追加，不拉取（触发点②反例端到端）
-      handler({ type: 'subagent.stream_chunk', payload: { sessionId: VIRTUAL_ID, recordId: SUB_ID, msgSeq: 1, deltaSeq: 0, delta: '首段' } })
+      handler({ type: 'subagent.stream_chunk', payload: { sessionId: VIRTUAL_ID, subagentId: SUB_ID, msgSeq: 1, deltaSeq: 0, delta: '首段' } })
       await settle(wrapper)
       expect(pulled()).toBe(0)
-      handler({ type: 'subagent.stream_chunk', payload: { sessionId: VIRTUAL_ID, recordId: SUB_ID, msgSeq: 1, deltaSeq: 1, delta: '+次段' } })
+      handler({ type: 'subagent.stream_chunk', payload: { sessionId: VIRTUAL_ID, subagentId: SUB_ID, msgSeq: 1, deltaSeq: 1, delta: '+次段' } })
       await settle(wrapper)
       expect(pulled()).toBe(0)
 
@@ -278,7 +278,7 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
       vi.mocked(sessionApi.getSubagentStreamState).mockResolvedValueOnce({
         found: true, msgSeq: 1, lastDeltaSeq: 3, lines: ['首段+次段', '晚到补齐'],
       })
-      handler({ type: 'subagent.stream_chunk', payload: { sessionId: VIRTUAL_ID, recordId: SUB_ID, msgSeq: 1, deltaSeq: 3, delta: '晚到补齐' } })
+      handler({ type: 'subagent.stream_chunk', payload: { sessionId: VIRTUAL_ID, subagentId: SUB_ID, msgSeq: 1, deltaSeq: 3, delta: '晚到补齐' } })
       await settle(wrapper)
       expect(pulled()).toBe(1)
       expect(sessionApi.getSubagentStreamState).toHaveBeenLastCalledWith(MAIN_SID, SUB_ID)
@@ -303,9 +303,9 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
 
       const handler = streamHandler()
       // chunk 追加 → 清除帧（R 路径携带 msgSeq=1）：置 sealedMsgSeq + finalize
-      handler({ type: 'subagent.stream_chunk', payload: { sessionId: VIRTUAL_ID, recordId: SUB_ID, msgSeq: 1, deltaSeq: 0, delta: '定稿正文' } })
+      handler({ type: 'subagent.stream_chunk', payload: { sessionId: VIRTUAL_ID, subagentId: SUB_ID, msgSeq: 1, deltaSeq: 0, delta: '定稿正文' } })
       await settle(wrapper)
-      handler({ type: 'subagent.stream_delta', payload: { sessionId: VIRTUAL_ID, recordId: SUB_ID, lines: undefined, msgSeq: 1 } })
+      handler({ type: 'subagent.stream_delta', payload: { sessionId: VIRTUAL_ID, subagentId: SUB_ID, lines: undefined, msgSeq: 1 } })
       await settle(wrapper)
       expect(wrapper.text()).toContain('定稿正文')
 
@@ -313,7 +313,7 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
       vi.mocked(sessionApi.getSubagentStreamState).mockResolvedValueOnce({
         found: true, msgSeq: 1, lastDeltaSeq: 9, lines: ['stale-不应上屏'],
       })
-      handler({ type: 'subagent.stream_chunk', payload: { sessionId: VIRTUAL_ID, recordId: SUB_ID, msgSeq: 1, deltaSeq: 5, delta: 'late' } })
+      handler({ type: 'subagent.stream_chunk', payload: { sessionId: VIRTUAL_ID, subagentId: SUB_ID, msgSeq: 1, deltaSeq: 5, delta: 'late' } })
       await settle(wrapper)
       expect(sessionApi.getSubagentStreamState).toHaveBeenCalledTimes(1) // 仅本次失步（无接入拉取）
       const text = wrapper.findAll('[data-testid="turn-stub"]').map((t) => t.text()).join('|')
@@ -334,11 +334,11 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
       await settle(wrapper)
 
       const handler = streamHandler()
-      handler({ type: 'subagent.stream_delta', payload: { sessionId: MAIN_SID, recordId: SUB_ID, lines: ['w-全量文本'] } })
+      handler({ type: 'subagent.stream_delta', payload: { sessionId: MAIN_SID, subagentId: SUB_ID, lines: ['w-全量文本'] } })
       await settle(wrapper)
       expect(wrapper.findAll('[data-testid="turn-stub"]').map((t) => t.text()).join('|')).toContain('w-全量文本')
 
-      handler({ type: 'subagent.stream_delta', payload: { sessionId: MAIN_SID, recordId: SUB_ID, lines: undefined } })
+      handler({ type: 'subagent.stream_delta', payload: { sessionId: MAIN_SID, subagentId: SUB_ID, lines: undefined } })
       await settle(wrapper)
       expect(sessionApi.getSubagentStreamState).not.toHaveBeenCalled()
     } finally {
@@ -346,7 +346,7 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     }
   })
 
-  it('DC-8 降级推送：session.subagentStreamDegraded 帧（主 sid 路由）→ 降级提示条立即可见；recordId 过滤', async () => {
+  it('DC-8 降级推送：session.subagentStreamDegraded 帧（主 sid 路由）→ 降级提示条立即可见；subagentId 过滤', async () => {
     // done record：无接入拉取（避免拉取响应 found:false 把降级位覆盖回 false——拉取快照是权威源）
     useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ status: 'done' })])
     vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
@@ -364,14 +364,14 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
       const bar = () => wrapper.find('[data-testid="subagent-stream-degraded"]')
       expect(bar().exists()).toBe(false)
 
-      // recordId 过滤：非本 record 的降级帧不分派（降级位保持 false）
-      handler({ type: 'session.subagentStreamDegraded', payload: { sessionId: MAIN_SID, recordId: 'sub-other' } })
+      // subagentId 过滤：非本 record 的降级帧不分派（降级位保持 false）
+      handler({ type: 'session.subagentStreamDegraded', payload: { sessionId: MAIN_SID, subagentId: 'sub-other' } })
       await settle(wrapper)
       expect(bar().exists()).toBe(false)
 
       // 命中本 record：一次性信号直写降级位 → 提示条可见（无任何 chunk/拉取参与）。
       // 本文件用真实 i18n（非 key 回显桩）——断言 zh-CN 实文（i18n key 锚见 SubagentTab.degraded.test.ts）
-      handler({ type: 'session.subagentStreamDegraded', payload: { sessionId: MAIN_SID, recordId: SUB_ID } })
+      handler({ type: 'session.subagentStreamDegraded', payload: { sessionId: MAIN_SID, subagentId: SUB_ID } })
       await settle(wrapper)
       expect(bar().exists()).toBe(true)
       expect(bar().text()).toContain('实时流已降级')
@@ -856,7 +856,7 @@ const MAIN_SID = 's-lane-main'
 const SUB_ID = 'sub-lane-1'
 const VID = subagentVirtualId(MAIN_SID, SUB_ID)
 
-function makeRecord(overrides: Partial<SubagentRecord> = {}): SubagentRecord {
+function makeRecord(overrides: Partial<Subagent> = {}): Subagent {
   return {
     subagentId: SUB_ID,
     sessionFile: null,

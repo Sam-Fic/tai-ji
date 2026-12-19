@@ -9,7 +9,7 @@ import { readSpillResult } from "../storage/journal-store.ts";
 
 /** 已落定步骤的回放信封（内联结果优先；spillRef 走文件还原；均缺 → 显式原因）。 */
 export function restoreSettledEnvelope(
-  step: { result?: StepOutcomeEnvelope; spillRef?: string; spillSha256?: string; durationMs?: number; memberRecordId?: string; sessionFile?: string; toolCallCount?: number },
+  step: { result?: StepOutcomeEnvelope; spillRef?: string; spillSha256?: string; durationMs?: number; memberSubagentId?: string; sessionFile?: string; toolCallCount?: number },
   artifactsDir: string,
 ): SpillEnvelopeRestore {
   if (step.result !== undefined) return { envelope: step.result };
@@ -54,7 +54,7 @@ type SpillEnvelopeRestore = { envelope: StepOutcomeEnvelope } | { reason: string
 function restoreSpilledEnvelope(
   spillRef: string,
   expectedSha256: string | undefined,
-  step: { durationMs?: number; memberRecordId?: string; sessionFile?: string; toolCallCount?: number },
+  step: { durationMs?: number; memberSubagentId?: string; sessionFile?: string; toolCallCount?: number },
   artifactsDir: string,
 ): SpillEnvelopeRestore {
   try {
@@ -64,7 +64,7 @@ function restoreSpilledEnvelope(
         ok: true,
         value,
         rawText: "",
-        ...(step.memberRecordId !== undefined ? { memberRecordId: step.memberRecordId } : {}),
+        ...(step.memberSubagentId !== undefined ? { memberSubagentId: step.memberSubagentId } : {}),
         ...(step.sessionFile !== undefined ? { sessionFile: step.sessionFile } : {}),
         ...(step.toolCallCount !== undefined ? { toolCallCount: step.toolCallCount } : {}),
         durationMs: step.durationMs ?? 0,

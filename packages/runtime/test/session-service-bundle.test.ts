@@ -11,7 +11,7 @@ import type { SessionRecords } from '../src/services/session/session-records.js'
 import { SessionService } from '../src/services/session/session-service.js';
 import type { WorkspaceService } from '../src/services/workspace/workspace-service.js';
 import { SessionMessageHandler } from '../src/transport/session-message-handler.js';
-import { SessionSummary, SubagentRecord, type ClientMessage, type Message, type ServerMessage } from '@taiji/shared';
+import { SessionSummary, Subagent, type ClientMessage, type Message, type ServerMessage } from '@taiji/shared';
 import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 

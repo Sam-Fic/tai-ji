@@ -1,7 +1,7 @@
 /**
  * workflow 可视化 U3 两 RPC 契约测试（workflow-visualization 设计 §3.1-4 / §3.1-5，
  * SessionRecords 服务级——经真实 workflow2 journal fixture 驱动；B11① 换源后拉取
- * 单源 = workflow2 journal 磁盘冷读 `<dataDir>/ext-sessions/<rootSessionId>/workflow/runs/<runId>.jsonl`）：
+ * 单源 = workflow2 journal 磁盘冷读 `<dataDir>/ext-sessions/<mainSessionId>/workflow/runs/<runId>.jsonl`）：
  *
  * - session.getWorkflowRunEvents：journal 全量读 + 大字段 2KB 截断（shared
  *   WORKFLOW_RUN_EVENT_TRUNCATE_BYTES 白名单；现行投影可触发面 = args / scriptSource /
@@ -88,7 +88,7 @@ function runCreatedFrame(overrides: Record<string, unknown> = {}): Record<string
     seq: 1,
     ts: 1000,
     runId: RUN_ID,
-    rootSessionId: SID,
+    mainSessionId: SID,
     workflowName: 'flow',
     displayScriptPath: '/tmp/scripts',
     scriptSource: SOLO_SCRIPT,
@@ -240,7 +240,7 @@ describe('session.getWorkflowRunEvents（§3.1-4 事件流拉取）', () => {
       runCreatedFrame({ scriptSource: DAG_SCRIPT }),
       {
         v: 1, type: 'step.started', seq: 2, ts: 1100, stepIndex: 0, attempt: 1, name: 'reviewer',
-        phase: 'review', callSiteId: 1, memberRecordId: 'rec-review-1', inputHash: 'h0', reuse: false,
+        phase: 'review', callSiteId: 1, memberSubagentId: 'rec-review-1', inputHash: 'h0', reuse: false,
       },
       // 无 callSiteId（未归属实例）：坐标不造键
       { v: 1, type: 'step.started', seq: 3, ts: 1200, stepIndex: 1, attempt: 1, name: 'fixer', inputHash: 'h1', reuse: false },
@@ -254,7 +254,7 @@ describe('session.getWorkflowRunEvents（§3.1-4 事件流拉取）', () => {
     )
     expect(started).toHaveLength(3)
     // callSiteId=1 → 骨架查表坐标（callSiteId 数字本身不透传——坐标是首帧源码骨架的解析产物）
-    expect(started[0]).toMatchObject({ taskIndex: 0, attempt: 1, phase: 'review', memberRecordId: 'rec-review-1', callSite: SITE1_COORD })
+    expect(started[0]).toMatchObject({ taskIndex: 0, attempt: 1, phase: 'review', memberSubagentId: 'rec-review-1', callSite: SITE1_COORD })
     expect(started[0]).not.toHaveProperty('callSiteId')
     expect(started[1]).toEqual({ type: 'agent-started', ts: 1200, seq: 3, taskIndex: 1, agentName: 'fixer', attempt: 1 })
     expect(started[2]).toMatchObject({ taskIndex: 2, callSite: SITE2_COORD })

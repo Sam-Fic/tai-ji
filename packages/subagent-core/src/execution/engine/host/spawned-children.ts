@@ -20,9 +20,9 @@
 import type { ChildProcess } from "node:child_process";
 import { GLOBAL_SLOT_KEYS } from "../../../shared/global-slots.ts";
 
-// 镜像项（recordId 键 + killed 判据，与 client/mirror.ts 载荷契约同构）。
+// 镜像项（subagentId 键 + killed 判据，与 client/mirror.ts 载荷契约同构）。
 export interface SpawnedChildMirrorEntry {
-  /** 引擎侧一次性子进程 pid（诊断范围；recordId 才是镜像 key）。 */
+  /** 引擎侧一次性子进程 pid（诊断范围；subagentId 才是镜像 key）。 */
   pid?: number;
   /** 必含判据（`child !== undefined && !child.killed` 同构）：true = 已被杀/已终止。 */
   killed: boolean;
@@ -38,9 +38,9 @@ export interface SpawnedChildMirrorEntry {
 class CoreSpawnedChildrenMirror {
   private readonly entries = new Map<string, SpawnedChildMirrorEntry>();
 
-  /** 落项 / 覆盖（同 recordId 重 spawn = 覆盖旧句柄，与引擎侧 Map 同语义）。 */
-  register(recordId: string, child: { pid?: number; killed: boolean }): void {
-    this.entries.set(recordId, {
+  /** 落项 / 覆盖（同 subagentId 重 spawn = 覆盖旧句柄，与引擎侧 Map 同语义）。 */
+  register(subagentId: string, child: { pid?: number; killed: boolean }): void {
+    this.entries.set(subagentId, {
       pid: child.pid,
       killed: child.killed,
       updatedAt: Date.now(),
@@ -48,8 +48,8 @@ class CoreSpawnedChildrenMirror {
   }
 
   /** 单项置死（杀链入口：killRecordChildWithEscalation 途经）。 */
-  markKilled(recordId: string): void {
-    const entry = this.entries.get(recordId);
+  markKilled(subagentId: string): void {
+    const entry = this.entries.get(subagentId);
     if (entry !== undefined) {
       entry.killed = true;
       entry.updatedAt = Date.now();
@@ -61,19 +61,19 @@ class CoreSpawnedChildrenMirror {
     this.entries.clear();
   }
 
-  getChildByRecord(recordId: string): SpawnedChildMirrorEntry | undefined {
-    return this.entries.get(recordId);
+  getChildByRecord(subagentId: string): SpawnedChildMirrorEntry | undefined {
+    return this.entries.get(subagentId);
   }
 
   /** 句柄存活谓词（镜像侧；判据与引擎侧 `!child.killed` 同构）。 */
-  hasLiveProcessHandle(recordId: string): boolean {
-    const entry = this.entries.get(recordId);
+  hasLiveProcessHandle(subagentId: string): boolean {
+    const entry = this.entries.get(subagentId);
     return entry !== undefined && !entry.killed;
   }
 
   /** 快照（诊断/测试）。 */
-  snapshot(): Array<SpawnedChildMirrorEntry & { recordId: string }> {
-    return [...this.entries.entries()].map(([recordId, entry]) => ({ recordId, ...entry }));
+  snapshot(): Array<SpawnedChildMirrorEntry & { subagentId: string }> {
+    return [...this.entries.entries()].map(([subagentId, entry]) => ({ subagentId, ...entry }));
   }
 
   /** 测试隔离专用（生产禁用——进程级全局状态）。 */
@@ -104,8 +104,8 @@ export function coreSpawnedChildrenMirror(): CoreSpawnedChildrenMirror {
  * 子进程注册（宿主记账回调 EngineRunContext.onChildSpawned 的落点）：写镜像。
  * 引擎经 host/childSpawned 上报的形态经 client/mirror 落同一张镜像（单源）。
  */
-export function registerSpawnedChildForRecord(recordId: string, child: ChildProcess): void {
-  coreMirrorSlot().register(recordId, { pid: child.pid, killed: child.killed });
+export function registerSpawnedChildForRecord(subagentId: string, child: ChildProcess): void {
+  coreMirrorSlot().register(subagentId, { pid: child.pid, killed: child.killed });
 }
 
 /**
@@ -113,8 +113,8 @@ export function registerSpawnedChildForRecord(recordId: string, child: ChildProc
  * close 或 run 域 cancel 帧承载）；宿主侧调用点是终止意图的记账侧，宿主进程组级
  * 收割兜底 = EngineClient killAll（EnginePort.dispose / abort 杀链，见 remote-engine）。
  */
-export function killRecordChildWithEscalation(recordId: string, _source: string): void {
-  coreMirrorSlot().markKilled(recordId);
+export function killRecordChildWithEscalation(subagentId: string, _source: string): void {
+  coreMirrorSlot().markKilled(subagentId);
 }
 
 /**
@@ -133,8 +133,8 @@ export function markAllSpawnedChildrenDead(): number {
  * 句柄存活读点（lifecycle-predicates 的 hasLiveProcessHandle / isResumable 消费）。
  * 镜像是唯一数据源（host/childSpawned 上报 + 终止意图置死位）。
  */
-export function hasLiveProcessHandleCore(recordId: string): boolean {
-  return coreMirrorSlot().hasLiveProcessHandle(recordId);
+export function hasLiveProcessHandleCore(subagentId: string): boolean {
+  return coreMirrorSlot().hasLiveProcessHandle(subagentId);
 }
 
 /** 测试隔离：清镜像。 */

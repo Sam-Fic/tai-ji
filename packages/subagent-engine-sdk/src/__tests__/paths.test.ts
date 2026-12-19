@@ -21,7 +21,7 @@ describe('engine paths SSOT', () => {
     expect(resolveEngineDir('/data', 'zcode')).toBe('/data/engines/zcode');
   });
 
-  it('journal 路径带 taskId 文件名', () => {
+  it('journal 路径带 subagentId 文件名', () => {
     expect(resolveJournalPath('/data', 'zcode', 'pool1', 'sa-123')).toBe(
       '/data/engines/zcode/pool1/journal-sa-123.jsonl',
     );

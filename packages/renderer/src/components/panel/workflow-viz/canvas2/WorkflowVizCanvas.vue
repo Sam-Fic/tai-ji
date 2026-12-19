@@ -153,7 +153,7 @@
                   :data-testid="`wfvz-instance-${item.stepIndex}`"
                   :data-step-index="item.stepIndex"
                   :data-status="item.call.status"
-                  :data-member-record-id="item.call.memberRecordId ?? ''"
+                  :data-member-record-id="item.call.memberSubagentId ?? ''"
                   @click="emit('openAgent', item.call)"
                 >
                   <span class="size-1.5 shrink-0 rounded-full" :class="dotClass(item.call.status)" aria-hidden="true" />
@@ -241,7 +241,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  /** 实例点击上抛（宿主开右栏对话 tab——subagent:<sid>:<memberRecordId> 键）。 */
+  /** 实例点击上抛（宿主开右栏对话 tab——subagent:<sid>:<memberSubagentId> 键）。 */
   openAgent: [call: WorkflowAgentCall]
 }>()
 

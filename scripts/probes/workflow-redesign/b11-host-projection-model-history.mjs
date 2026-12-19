@@ -6,7 +6,7 @@
  * ① runFolds 全集投影：workflow_run 发起 3 步串行脚本（原 subagent_batch 3 任务串行
  *    形态的现行承接——串行 = 脚本侧顺序 await，并发度不再有工具参数）run 经共享 reduce
  *    进 runtime getWorkflows（wf2-* id 形态 / status=done / usedTokens>0 / agentCalls
- *    带 memberRecordId+callSite 坐标 / phases 每实例一行）；workflowUpdate 信号与
+ *    带 memberSubagentId+callSite 坐标 / phases 每实例一行）；workflowUpdate 信号与
  *    getWorkflowRunEvents（seq 严格有序、worker-log 与步骤混排）。
  * ① 托盘副标题：viz-nonclean run 终局后托盘 widget（extension:widgetGui 帧文本）含
  *    `[script: terminated=max-rounds]`。
@@ -87,15 +87,15 @@ function fakeEvent(seq, ts, over) {
 }
 const oldTs = NOW - 40 * DAY
 fakeJournal(`wf2-${String(oldTs).padStart(13, '0')}-aaaaaaaa1111`, [
-  fakeEvent(1, oldTs, { type: 'run.created', runId: `wf2-${String(oldTs).padStart(13, '0')}-aaaaaaaa1111`, rootSessionId: FAKE_SID, workflowName: 'old-terminal', displayScriptPath: '/tmp/x.js', scriptSource: 'const a=1', args: {} }),
+  fakeEvent(1, oldTs, { type: 'run.created', runId: `wf2-${String(oldTs).padStart(13, '0')}-aaaaaaaa1111`, mainSessionId: FAKE_SID, workflowName: 'old-terminal', displayScriptPath: '/tmp/x.js', scriptSource: 'const a=1', args: {} }),
   fakeEvent(2, oldTs + 10, { type: 'run.settled', outcome: 'done', ts2: undefined, result: { clean: true } }),
 ])
 fakeJournal(`wf2-${String(oldTs + 5).padStart(13, '0')}-bbbbbbbb2222`, [
-  fakeEvent(1, oldTs + 5, { type: 'run.created', runId: `wf2-${String(oldTs + 5).padStart(13, '0')}-bbbbbbbb2222`, rootSessionId: FAKE_SID, workflowName: 'old-interrupted', displayScriptPath: '/tmp/x.js', scriptSource: 'const a=1', args: {} }),
+  fakeEvent(1, oldTs + 5, { type: 'run.created', runId: `wf2-${String(oldTs + 5).padStart(13, '0')}-bbbbbbbb2222`, mainSessionId: FAKE_SID, workflowName: 'old-interrupted', displayScriptPath: '/tmp/x.js', scriptSource: 'const a=1', args: {} }),
   fakeEvent(2, oldTs + 15, { type: 'run.interrupted', cause: 'shutdown', reason: 'seeded' }),
 ])
 fakeJournal(`wf2-${String(oldTs + 9).padStart(13, '0')}-cccccccc3333`, [
-  fakeEvent(1, oldTs + 9, { type: 'run.created', runId: `wf2-${String(oldTs + 9).padStart(13, '0')}-cccccccc3333`, rootSessionId: FAKE_SID, workflowName: 'old-running', displayScriptPath: '/tmp/x.js', scriptSource: 'const a=1', args: {} }),
+  fakeEvent(1, oldTs + 9, { type: 'run.created', runId: `wf2-${String(oldTs + 9).padStart(13, '0')}-cccccccc3333`, mainSessionId: FAKE_SID, workflowName: 'old-running', displayScriptPath: '/tmp/x.js', scriptSource: 'const a=1', args: {} }),
 ])
 const seededFiles = fs.readdirSync(fakeRunsDir)
 
@@ -191,8 +191,8 @@ try {
   obs('projection.agentCalls', settled !== undefined && settled.agentCalls.length === 3, `calls=${settled?.agentCalls.length}`)
   obs(
     'projection.memberBinding',
-    settled !== undefined && settled.agentCalls.every((c) => typeof c.memberRecordId === 'string' && c.memberRecordId !== ''),
-    settled ? settled.agentCalls.map((c) => c.memberRecordId ?? '').join(',') : '',
+    settled !== undefined && settled.agentCalls.every((c) => typeof c.memberSubagentId === 'string' && c.memberSubagentId !== ''),
+    settled ? settled.agentCalls.map((c) => c.memberSubagentId ?? '').join(',') : '',
   )
   // 调用点坐标（callSite）为诊断留痕：3 步同源于一个 pattern 调用点（`"task-" + i`），
   // 静态绑定证据的强断言在 b12 探针（binding.callSite-in-events）。

@@ -47,14 +47,14 @@ prompt 入口 schema = `SessionPrompt.PromptInput`（`packages/opencode/src/sess
 | schemaEnv | 无对应 | — | 不可达（schema 主通道走 format） |
 | ctxModel | 无对应 | — | 丢弃 |
 | streamMode | 无参数（SSE 恒流式，delta 粒度固定） | §3 | 引擎按能力执行，参数无意义 |
-| sessionRootId | 无对应（嵌套关系由 session.parentID 表达，fork 时建立） | `packages/core/src/session/sql.ts:31` | 丢弃 |
+| mainSessionId | 无对应（嵌套关系由 session.parentID 表达，fork 时建立） | `packages/core/src/session/sql.ts:31` | 丢弃 |
 | sessionDir | 无对应（数据目录由 serve 进程启动环境决定，无法 per-run 指定） | — | 不可达；数据目录隔离靠多 serve 实例 |
 
 ### resume（RunResumeParams）
 
 | taiji 字段 | 源对应 | 证据 | 缺省/不可达备注 |
 |---|---|---|---|
-| recordId | 无 wire 对应（适配器内部关联键自持） | — | 不上 HTTP |
+| subagentId | 无 wire 对应（适配器内部关联键自持） | — | 不上 HTTP |
 | resume.sessionRef | `sessionId`（ses_ 前缀）：对已存在 session 直接再 POST prompt 即续聊 | §6 sessionRef 构成 | 无 resume 专用 API——续聊就是同 sessionID 再 prompt（消息追加、历史在库） |
 | resume.journalPath | 无对应（无 journal 概念） | — | 缺省不携 |
 
@@ -207,7 +207,7 @@ opencode 两层 message/part（user message → N 个 assistant message，各含
 - 入口变体：`POST /session/{id}/command`（斜杠命令模板）、`/shell`（直跑 shell）、`/init`、`/summarize`（手动压缩）、`prompt_async` 之外的 share/init 面（groups/session.ts:343-315）。
 - provider OAuth（/provider/auth/authorize|callback）、LSP/MCP/PTY 事件族、/experimental/worktree 创建 API（§2）。
 
-**靶有源无**（taiji 要、opencode 无，不可达项）：`scene`、`ctxModel`、`schemaEnv`、`sessionRootId`、`sessionDir`（per-run 数据目录）、`idleTimeoutMs`（引擎侧无空闲回收）、`graceTurns`、`thinkingLevel` 独立词表（仅 variant 部分承载）、`host/log` 事件化、`childSpawned/childStateChanged`、UiRequest 的 input/editor/notify/setStatus/setWidget/setTitle/set_editor_text、`forkSource` 的「session 文件路径」形态（改 sessionId+fork 实现）。
+**靶有源无**（taiji 要、opencode 无，不可达项）：`scene`、`ctxModel`、`schemaEnv`、`mainSessionId`、`sessionDir`（per-run 数据目录）、`idleTimeoutMs`（引擎侧无空闲回收）、`graceTurns`、`thinkingLevel` 独立词表（仅 variant 部分承载）、`host/log` 事件化、`childSpawned/childStateChanged`、UiRequest 的 input/editor/notify/setStatus/setWidget/setTitle/set_editor_text、`forkSource` 的「session 文件路径」形态（改 sessionId+fork 实现）。
 
 **语义错配**（可达但需适配裁决）：
 1. **层级**：run→turn 对 message→part 两层（§4.3）；turn_end 与 message_end 都源自 message.updated，末端 turn 判定需「无后续 tool-calls + finish ∉ {tool-calls,unknown}」（prompt.ts:1111-1130 同判据）或 session.status=idle 兜底。

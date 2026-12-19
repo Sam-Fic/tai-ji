@@ -149,16 +149,16 @@ describe("边沿 → due → 交付触发", () => {
     expect(t2.deliveries).toHaveLength(1);
   });
 
-  it("归属判据（G4）：非本派发者（parentRecordId ≠ baseline）不入表；本派发者成员正常入表", () => {
+  it("归属判据（G4）：非本派发者（parentSubagentId ≠ baseline）不入表；本派发者成员正常入表", () => {
     const { tracker, deliveries } = makeTracker([
       { customType: "subagent-group-notify", details: { groupId: "g1", members: [{ subagentId: "sa-b", epoch: 0, round: 1 }] } },
     ], "sa-parent");
     // 顶层进程 baseline=sa-parent 形态下，无父 record 不属本派发者 → 不入表不交付。
-    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", parentRecordId: undefined, executionPhase: "idle", roundIndex: 1 }), "round-idle");
+    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", parentSubagentId: undefined, executionPhase: "idle", roundIndex: 1 }), "round-idle");
     expect(tracker.memberCount("g1")).toBe(0);
     expect(deliveries).toHaveLength(0);
     // 本派发者成员（parent === baseline）入表；事实已 covered → 不交付（只验归属面）。
-    tracker.onMemberEdge(edgeRec({ id: "sa-b", groupId: "g1", parentRecordId: "sa-parent", executionPhase: "idle", roundIndex: 1 }), "round-idle");
+    tracker.onMemberEdge(edgeRec({ id: "sa-b", groupId: "g1", parentSubagentId: "sa-parent", executionPhase: "idle", roundIndex: 1 }), "round-idle");
     expect(tracker.memberCount("g1")).toBe(1);
     expect(deliveries).toHaveLength(0);
   });
@@ -171,7 +171,7 @@ describe("边沿 → due → 交付触发", () => {
 
   it("deliver 抛错不炸边沿（留痕 error，事实未覆盖自然重判）", () => {
     const tracker = new GroupTracker({
-      baselineRecordId: () => undefined,
+      baselineSubagentId: () => undefined,
       readLedgerEntries: () => [],
       deliver: () => {
         throw new Error("fs boom");

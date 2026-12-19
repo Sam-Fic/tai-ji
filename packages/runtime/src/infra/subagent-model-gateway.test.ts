@@ -41,7 +41,7 @@ beforeEach(() => {
   mkdirSync(sessionCwd, { recursive: true })
   // 通道机制用例的默认锚：record 事件文件 / workflow2 journal 在场 = 目标可解析
   //（解析锚用例单独覆盖缺锚形态）
-  seedRecordEvent('sa-1')
+  seedSubagentEvent('sa-1')
   seedWorkflow2Journal(WF2_RUN_ID)
 })
 
@@ -115,32 +115,32 @@ function deps(overrides?: Partial<SubagentModelGatewayDeps>): SubagentModelGatew
   }
 }
 
-function setModelParams(recordId?: string, runId?: string): {
-  recordId?: string
+function setModelParams(subagentId?: string, runId?: string): {
+  subagentId?: string
   runId?: string
   provider: string
   modelId: string
   thinkingLevel?: string
 } {
   return {
-    ...(recordId !== undefined ? { recordId } : {}),
+    ...(subagentId !== undefined ? { subagentId } : {}),
     ...(runId !== undefined ? { runId } : {}),
     provider: 'zai-coding-cn',
     modelId: 'glm-5.3-flash',
   }
 }
 
-/** 事件文件预置（归属判定锚：信封首行 + record-created 帧 rootSessionId === 会话 id——
- *  D3-A4 修复后目录存在性只作过滤，归属按 created 帧 rootSessionId 精确匹配；
- *  真实文件形态 = 首行 record-events 信封（无 rootSessionId）+ 第 2 行 created 帧，
+/** 事件文件预置（归属判定锚：信封首行 + record-created 帧 mainSessionId === 会话 id——
+ *  D3-A4 修复后目录存在性只作过滤，归属按 created 帧 mainSessionId 精确匹配；
+ *  真实文件形态 = 首行 record-events 信封（无 mainSessionId）+ 第 2 行 created 帧，
  *  sa-ef73dfb7 实证——读取器按 type 过滤多行扫描，不假设行号）。 */
-function seedRecordEvent(recordId: string, ownerSessionId: string = SESSION_ID): void {
+function seedSubagentEvent(subagentId: string, ownerSessionId: string = SESSION_ID): void {
   const recordsDir = getSubagentRecordsDir(ownerSessionId, root)
   mkdirSync(recordsDir, { recursive: true })
-  const envelope = { type: 'record-events', id: recordId }
-  const created = { type: 'record-created', seq: 1, ts: 1, id: recordId, rootSessionId: ownerSessionId }
+  const envelope = { type: 'record-events', id: subagentId }
+  const created = { type: 'record-created', seq: 1, ts: 1, id: subagentId, mainSessionId: ownerSessionId }
   writeFileSync(
-    join(recordsDir, `${recordId}.events`),
+    join(recordsDir, `${subagentId}.events`),
     `${JSON.stringify(envelope)}\n${JSON.stringify(created)}\n`,
   )
 }
@@ -156,13 +156,13 @@ function wf2Event(fields: Record<string, unknown>): Record<string, unknown> {
 }
 
 /** run.created 首帧（首帧冻结运行规格；scriptSource 占位——本文件断言面只读
- *  rootSessionId 归属锚，不涉骨架解析）。 */
+ *  mainSessionId 归属锚，不涉骨架解析）。 */
 function wf2RunCreated(runId: string, ownerSessionId: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return wf2Event({
     type: 'run.created',
     seq: 1,
     runId,
-    rootSessionId: ownerSessionId,
+    mainSessionId: ownerSessionId,
     workflowName: 'test-flow',
     displayScriptPath: '/tmp/test-flow.js',
     scriptSource: 'const x = 1',
@@ -174,7 +174,7 @@ function wf2RunCreated(runId: string, ownerSessionId: string, overrides: Record<
 /** workflow2 journal 预置（resolveSessionId 定位锚）：`<root>/<ownerSid>/workflow/runs/<runId>.jsonl`
  *  （resolvePiWorkflowRunsDir 同式派生路径，[session-store-layout-inversion D2/D3]
  *  分区键 = 归属会话 id）。createdOverrides 覆盖首帧字段（大 scriptSource 等）。
- *  生产写入方不变量：journal 恒落归属会话树，首帧 rootSessionId 与所在树一致。 */
+ *  生产写入方不变量：journal 恒落归属会话树，首帧 mainSessionId 与所在树一致。 */
 function seedWorkflow2Journal(runId: string, ownerSessionId: string = SESSION_ID, createdOverrides: Record<string, unknown> = {}): void {
   const journalDir = resolvePiWorkflowRunsDir(ownerSessionId, root)
   mkdirSync(journalDir, { recursive: true })
@@ -190,7 +190,7 @@ function seedLegacyRunJournal(runId: string, ownerSessionId: string): void {
   mkdirSync(journalDir, { recursive: true })
   writeFileSync(
     join(journalDir, `${runId}.record.jsonl`),
-    `${JSON.stringify({ type: 'run-created', seq: 1, ts: 1, runId, rootSessionId: ownerSessionId })}\n`,
+    `${JSON.stringify({ type: 'run-created', seq: 1, ts: 1, runId, mainSessionId: ownerSessionId })}\n`,
   )
 }
 // ── 成功路：结果文件映射 + 读后即删 ──────────────────────────────────────
@@ -213,8 +213,8 @@ describe('createSubagentModelSwitchGateway — 成功路（写后读 + 映射 + 
     // 出站点命令形态（§7.1.1 要素 1：单行 JSON 载荷）
     expect(client.calls).toHaveLength(1)
     expect(client.calls[0]).toMatch(/^\/subagent-model \{/)
-    const payload = JSON.parse(client.calls[0]!.slice('/subagent-model '.length)) as { requestId: string; recordId?: string }
-    expect(payload.recordId).toBe('sa-1')
+    const payload = JSON.parse(client.calls[0]!.slice('/subagent-model '.length)) as { requestId: string; subagentId?: string }
+    expect(payload.subagentId).toBe('sa-1')
     expect(payload.requestId).toMatch(/^[\w-]+$/)
     // 读后即删（请求作用域生命周期，§7.1.1 要素 4）
     expect(existsSync(join(resultsDir(), `${payload.requestId}.json`))).toBe(false)
@@ -312,37 +312,37 @@ describe('createSubagentModelSwitchGateway — 检查', () => {
   })
 
   it('getClient 缺席（pi 进程不在场）：session_not_active + 恢复指引', async () => {
-    seedRecordEvent('sa-1')
+    seedSubagentEvent('sa-1')
     const gw = createSubagentModelSwitchGateway(deps({ getClient: () => undefined }))
     await expect(gw.setModel(setModelParams('sa-1'))).rejects.toThrow(/not active.*激活该会话后重试/s)
   })
 
-  it('resolveSessionId：recordId 按 events 存在性 + rootSessionId 归属命中；未知目标 undefined', () => {
-    seedRecordEvent('sa-1')
+  it('resolveSessionId：subagentId 按 events 存在性 + mainSessionId 归属命中；未知目标 undefined', () => {
+    seedSubagentEvent('sa-1')
     const gw = createSubagentModelSwitchGateway(deps())
-    expect(gw.resolveSessionId({ recordId: 'sa-1' })).toBe(SESSION_ID)
-    expect(gw.resolveSessionId({ recordId: 'sa-ghost' })).toBeUndefined()
+    expect(gw.resolveSessionId({ subagentId: 'sa-1' })).toBe(SESSION_ID)
+    expect(gw.resolveSessionId({ subagentId: 'sa-ghost' })).toBeUndefined()
     expect(gw.resolveSessionId({})).toBeUndefined()
   })
 
-  it('resolveSessionId：多会话扫描序下只命中 events 所在会话树（rootSessionId 锚校验；D3-A4 语义在新布局的形态）', () => {
+  it('resolveSessionId：多会话扫描序下只命中 events 所在会话树（mainSessionId 锚校验；D3-A4 语义在新布局的形态）', () => {
     // [session-store-layout-inversion D2] records 目录按会话 id 分区后，「同 cwd 多会话
     // 共享目录」不复存在；归属判定守卫的现存职责 = 首个会话树内无该 events 时不因
-    // 扫描首序误命中 + 命中会话的 created 帧 rootSessionId 精确归属（D3-A4 回归的
+    // 扫描首序误命中 + 命中会话的 created 帧 mainSessionId 精确归属（D3-A4 回归的
     // 新布局形态）。
     const OTHER_ID = 'main-session-2'
     const other = { ...scannedSession(), id: OTHER_ID, lastModified: 1 }
-    // beforeEach 已种 sa-1@main-1——本用例用独立 recordId，只种 OTHER_ID 树：
+    // beforeEach 已种 sa-1@main-1——本用例用独立 subagentId，只种 OTHER_ID 树：
     // main-1 树内无该 events → 即便扫描首序在前也不命中；归属 = main-2。
-    seedRecordEvent('sa-owned-by-other', OTHER_ID)
+    seedSubagentEvent('sa-owned-by-other', OTHER_ID)
     const gw = createSubagentModelSwitchGateway(
       deps({ scanSessions: () => [scannedSession(), other as ScannedSessionMeta] }),
     )
-    expect(gw.resolveSessionId({ recordId: 'sa-owned-by-other' })).toBe(OTHER_ID)
-    // 反向：另一 record 种在 main-1 树（created 锚帧 rootSessionId=main-1）——
+    expect(gw.resolveSessionId({ subagentId: 'sa-owned-by-other' })).toBe(OTHER_ID)
+    // 反向：另一 record 种在 main-1 树（created 锚帧 mainSessionId=main-1）——
     // 目录存在性命中 main-1 且锚等 → 归属 main-1（不误路由 OTHER）。
-    seedRecordEvent('sa-owned-by-first', SESSION_ID)
-    expect(gw.resolveSessionId({ recordId: 'sa-owned-by-first' })).toBe(SESSION_ID)
+    seedSubagentEvent('sa-owned-by-first', SESSION_ID)
+    expect(gw.resolveSessionId({ subagentId: 'sa-owned-by-first' })).toBe(SESSION_ID)
   })
 
   it('resolveSessionId：runId 按 workflow2 journal 在场命中（[E28 收口] 单源读臂）', () => {
@@ -352,10 +352,10 @@ describe('createSubagentModelSwitchGateway — 检查', () => {
     expect(gw.resolveSessionId({ runId: WF2_RUN_ID })).toBe(SESSION_ID)
   })
 
-  it('resolveSessionId：多会话扫描序下只命中 journal 首帧 rootSessionId 归属的会话树，不误路由首个会话（dmg-r2-5 回归的新布局形态）', () => {
+  it('resolveSessionId：多会话扫描序下只命中 journal 首帧 mainSessionId 归属的会话树，不误路由首个会话（dmg-r2-5 回归的新布局形态）', () => {
     // [session-store-layout-inversion D2/D3] runs 目录按会话 id 分区后，「同 cwd
     // 多会话共享目录」不复存在；归属判定守卫的现存职责 = journal 首帧
-    // rootSessionId 与所在树一致时才命中（防串会话），扫描首序会话树内无该
+    // mainSessionId 与所在树一致时才命中（防串会话），扫描首序会话树内无该
     // journal 不命中。
     const OTHER_ID = 'main-session-2'
     const other = { ...scannedSession(), id: OTHER_ID, lastModified: 1 }
@@ -368,7 +368,7 @@ describe('createSubagentModelSwitchGateway — 检查', () => {
     expect(gw.resolveSessionId({ runId: WF2_RUN_ID_OTHER })).toBe(OTHER_ID)
   })
 
-  it('resolveSessionId：runId 首帧 rootSessionId 与所在树会话同 id 时正向命中', () => {
+  it('resolveSessionId：runId 首帧 mainSessionId 与所在树会话同 id 时正向命中', () => {
     seedWorkflow2Journal(WF2_RUN_ID_FIRST, SESSION_ID)
     const gw = createSubagentModelSwitchGateway(deps())
     expect(gw.resolveSessionId({ runId: WF2_RUN_ID_FIRST })).toBe(SESSION_ID)
@@ -389,7 +389,7 @@ describe('createSubagentModelSwitchGateway — 检查', () => {
     // api.md run.created 首帧冻结完整单文件可执行源码——scriptSource 常态远超
     // 4KB 读窗，首帧行超窗截断解析不出锚（[E28] wf2 臂弱锚语义：锚缺失回落
     // journal 在场命中；与旧读臂「行尾补读后精确锚」不同，见 gateway
-    // readWorkflow2JournalRootSessionId 注）。fixture 落 OTHER_ID 树（生产写入方
+    // readWorkflow2JournalMainSessionId 注）。fixture 落 OTHER_ID 树（生产写入方
     // 不变量：journal 恒落归属会话树）→ main-1 树内无该 journal，扫描首序在前
     // 也不误命中。
     const OTHER_ID = 'main-session-2'
@@ -404,12 +404,12 @@ describe('createSubagentModelSwitchGateway — 检查', () => {
 
   it('resolveSessionId：大 task 的 record-created 帧（锚字段被切出 4KB 读窗）行尾补读后归属命中，不误报 not found（dmg-r3-1 回归）', () => {
     // record-created 生产字段序（core buildCreatedEventPayload）：task 全文在
-    // rootSessionId 之前——大 task 把锚字段切出读窗，截断行必须读完整行才能取锚
+    // mainSessionId 之前——大 task 把锚字段切出读窗，截断行必须读完整行才能取锚
     //（窗口内正则直提取不可达）。双会话 fixture 使「严格等值落空 = not found 误报」
     // 与「精确锚命中」可区分。
     const OTHER_ID = 'main-session-2'
     const other = { ...scannedSession(), id: OTHER_ID, lastModified: 1 }
-    // events 落 OTHER_ID 树（created 帧 rootSessionId=OTHER_ID——目录分区键与锚帧
+    // events 落 OTHER_ID 树（created 帧 mainSessionId=OTHER_ID——目录分区键与锚帧
     // 归属一致，新布局 D2：record 只在归属会话的树内被找到）
     const recordsDir = getSubagentRecordsDir(OTHER_ID, root)
     mkdirSync(recordsDir, { recursive: true })
@@ -423,7 +423,7 @@ describe('createSubagentModelSwitchGateway — 检查', () => {
       task: bigTask,
       slug: 's',
       origin: 'tool',
-      rootSessionId: OTHER_ID,
+      mainSessionId: OTHER_ID,
       depth: 0,
       mode: 'chat',
       startedAt: 1,
@@ -435,14 +435,14 @@ describe('createSubagentModelSwitchGateway — 检查', () => {
     const gw = createSubagentModelSwitchGateway(
       deps({ scanSessions: () => [scannedSession(), other as ScannedSessionMeta] }),
     )
-    expect(gw.resolveSessionId({ recordId: 'sa-big-task' })).toBe(OTHER_ID)
+    expect(gw.resolveSessionId({ subagentId: 'sa-big-task' })).toBe(OTHER_ID)
   })
 
   it('resolveSessionId：半写 journal（首帧超 4KB 截断且 EOF 无行尾）按在场容错命中，不误报 not found（dmg-r3-1 容错语义的 wf2 臂形态）', () => {
     // EOF 物理撕裂尾（api.md 存储 §3 自愈语义的读侧投影）：首帧行 > 4KB 窗口且
     // 末尾无行尾 → 截断行解析不出锚 → [E28] wf2 臂按 journal 在场回落命中。
     // 旧读臂的截断行 warn 留痕随读臂退役（wf2 臂无 warn 通道，见 gateway
-    // readWorkflow2JournalRootSessionId 注——半写容错不降级，可诊断性由
+    // readWorkflow2JournalMainSessionId 注——半写容错不降级，可诊断性由
     // 「按 ID 触达不命中即 target_not_found」的可操作分型承接）。
     const journalDir = resolvePiWorkflowRunsDir(SESSION_ID, root)
     mkdirSync(journalDir, { recursive: true })
@@ -462,7 +462,7 @@ describe('SubagentMessageHandler ← 生产网关注入（组合根形态）', (
   }
 
   it('注入 createSubagentModelSwitchGateway 产物：reply 回执而非 subagent_model_switch_unwired', async () => {
-    seedRecordEvent('sa-1')
+    seedSubagentEvent('sa-1')
     const client = promptStub('write-and-resolve', {
       scope: 'chat',
       reply: { kind: 'effective', effectiveModel: { provider: 'p', modelId: 'm' }, effectiveThinkingLevel: 'high' },
@@ -473,7 +473,7 @@ describe('SubagentMessageHandler ← 生产网关注入（组合根形态）', (
     const ctx: SubagentHandlerContext = { send: vi.fn(), sendError, reply, modelSwitchGateway: gateway }
     const handler = new SubagentMessageHandler(ctx)
 
-    await handler.handleSubagentMessage(setModelMsg({ recordId: 'sa-1', provider: 'p', modelId: 'm' }), {} as WsType)
+    await handler.handleSubagentMessage(setModelMsg({ subagentId: 'sa-1', provider: 'p', modelId: 'm' }), {} as WsType)
 
     expect(reply).toHaveBeenCalledTimes(1)
     expect(reply.mock.calls[0]?.[2]).toBe('subagent.modelSet')

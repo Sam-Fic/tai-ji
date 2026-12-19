@@ -412,7 +412,7 @@ npm 槽扫描命中 agents 10 / workflows 6、invalids 0；换锚 `fan-out.js` �
 | A-AUD-2 | §5"resolveStructuredOutputPeer 失败"描述的是**未发生的事件**（打包态该分支不执行，whitelist 短路） | ✅ 代码逻辑 + markers 实证 | §5 已排查项（改写） |
 | A-AUD-3 | §5 滤镜补救建议 `!/README.md` **实测 inert**；正确模式 `!*/*/README.md` | ✅ 仓库 minimatch 实测三模式 | §5 第二项（含对照表） |
 | A-AUD-4 | `hostPackageNodeModulesRoot` **不失败不打日志**，静默返回不存在路径——与 `corePackageNpmRoot`(warn) 机制不同 | ✅ 路径推演实测 | §1.6 表、§5 治理项 |
-| A-AUD-5 | §1.5"默认单派发被连带"结论错误：省略 agent 时**不加载** agentConfig，与发现链无关；显式点名失败是 loud throw | ✅ 代码三处（run-orchestration/record-access/agent-registry） | §1.5（已改写） |
+| A-AUD-5 | §1.5"默认单派发被连带"结论错误：省略 agent 时**不加载** agentConfig，与发现链无关；显式点名失败是 loud throw | ✅ 代码三处（run-orchestration/subagent-access/agent-registry） | §1.5（已改写） |
 | A-AUD-6 | §4 验证计划对"滤镜剪枝"结构性失明：resolve 冒烟须区分 **pre/post-package**；附 4 条命令级断言 | ✅ /tmp 复刻（pre 绿 / post 红） | §4.1（新增 4 条断言） |
 | A-AUD-7 | "verify 在 CI 生效"措辞不准（CI 经 builtin-ext-bundle 间接跑 dev staged） | ✅ 已核 | §4.1 |
 | A-AUD-8 | zcode 存疑项**问错对象**：zcode 结构上不需要 core 发现范围；要跟踪的是 d8-compat | 采纳（附 [UNVERIFIED] 实验建议） | §5 末两项 |

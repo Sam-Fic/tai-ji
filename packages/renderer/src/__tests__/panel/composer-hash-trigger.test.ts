@@ -53,7 +53,7 @@ import Composer from '@/components/panel/Composer.vue'
 import { useSessionStore } from '@/stores/session'
 import { useSubagentStore } from '@/stores/subagent'
 import { session as sessionApi } from '@/api'
-import type { FileNode, SessionGroup, SubagentRecord } from '@taiji/shared'
+import type { FileNode, SessionGroup, Subagent } from '@taiji/shared'
 
 /** ui ComposerInput deps 注入（W4：ComposerInput 迁 ui 包，deps 经 inject token 提供） */
 const composerInputDeps = {
@@ -361,7 +361,7 @@ describe('CommandPopover session 候选（S 组，# session 语义）', () => {
 
 // ─────────────────────── A 组 CommandPopover subagent 候选（@ 新语义） ───────────────────────
 
-const SUBAGENT_FIXTURE: SubagentRecord[] = [
+const SUBAGENT_FIXTURE: Subagent[] = [
   { subagentId: 'bg-build-1', sessionFile: null, agent: 'worker', slug: 'build-api', task: 't', status: 'running' },
   { subagentId: 'bg-test-2', sessionFile: null, agent: 'verifier', slug: 'test-auth', task: 't', status: 'closed' },
 ]

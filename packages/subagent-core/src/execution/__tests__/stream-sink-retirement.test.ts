@@ -72,10 +72,10 @@ vi.mock("../assembly/stream-sink.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../assembly/stream-sink.ts")>();
   return {
     ...actual,
-    createBackgroundStream: vi.fn((recordId: string) => ({
+    createBackgroundStream: vi.fn((subagentId: string) => ({
       onDelta: () => {},
       dispose: () => {},
-      recordId,
+      subagentId,
     })),
   };
 });
@@ -100,13 +100,20 @@ vi.mock("../persistence/manifest-store.ts", () => {
     listAllSync = vi.fn(() => []);
     sweepTmpFiles = vi.fn(async () => 0);
   }
-  return { ManifestStore: vi.fn(function (_recordsDir: string) { return new FakeManifestStore(); }) };
+  return {
+    ManifestStore: vi.fn(function (_recordsDir: string) { return new FakeManifestStore(); }),
+    // [sessionFile 发起即已知] createRegisteredRecord 创建期即落 record-bound 事件 →
+    // materializeBoundRecordManifest 写侧物化被调用（本测试只观察 stream 工厂入参）。
+    materializeBoundRecordManifest: vi.fn(() => false),
+    withEventsWatermark: vi.fn((_dir: string, manifest: unknown) => manifest),
+    MANIFEST_INDENT_SPACES: 2,
+  };
 });
 
 import { spawn } from "node:child_process";
 
 import { ModelConfigService } from "../assembly/model-config-service.ts";
-import { CONTROL_ENV_ROOT_SESSION_ID, CONTROL_ENV_SOCKET } from "@zhushanwen/subagent-engine-sdk";
+import { CONTROL_ENV_MAIN_SESSION_ID, CONTROL_ENV_SOCKET } from "@zhushanwen/subagent-engine-sdk";
 import { SubagentService } from "../subagent-service.ts";
 import { createBackgroundStream } from "../assembly/stream-sink.ts";
 import type { ExtensionMode } from "../assembly/host-mode.ts";
@@ -122,12 +129,12 @@ interface FakeChild {
   emit(event: string, ...args: unknown[]): boolean;
 }
 
-const CONTROL_ENV_KEYS = [CONTROL_ENV_SOCKET, CONTROL_ENV_ROOT_SESSION_ID] as const;
+const CONTROL_ENV_KEYS = [CONTROL_ENV_SOCKET, CONTROL_ENV_MAIN_SESSION_ID] as const;
 
 /** control 激活（托管态）输入（判定矩阵共用）。 */
 const CONTROL_ON: Record<string, string> = {
   [CONTROL_ENV_SOCKET]: "/tmp/retire.sock",
-  [CONTROL_ENV_ROOT_SESSION_ID]: "root-1",
+  [CONTROL_ENV_MAIN_SESSION_ID]: "root-1",
 };
 
 function lastSpawnedChild(): FakeChild {
@@ -243,8 +250,8 @@ describe("退役步骤 2 接线层：kickOffChatRound 透传 mode/sink 给工厂
     const service = setupService(mode);
     await service.execute({ taskPrompt: "retire test", slug: "test", ctxModel });
     await vi.waitFor(() => expect(mockCreateStream).toHaveBeenCalledTimes(1), { interval: 1 });
-    const [recordId, sinkArg, modeArg] = mockCreateStream.mock.calls[0]!;
-    expect(typeof recordId).toBe("string");
+    const [subagentId, sinkArg, modeArg] = mockCreateStream.mock.calls[0]!;
+    expect(typeof subagentId).toBe("string");
     expect(sinkArg).toHaveProperty("setWidget");
     expect(modeArg).toBe(mode);
   });

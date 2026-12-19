@@ -45,7 +45,7 @@ composer 入口 → 对话流行内呈现 → drawer 一级 tab → overlay 一�
 5. **overlay 不应该新增 subagent 一级 tab。**
    理由：overlay 内容语义 = `{ kind, payload }` 单例换内容（`packages/core/src/domain/overlay/types.ts:55 OverlayContent`），
    一级 tab 是「同一 payload 的多个视角」（runs / scheduler / canvas）；而 subagent 是 run 的**下级**实体
-   （`WorkflowAgentCall.memberRecordId` → `SubagentRecord.subagentId`），进一级 tab 会造成
+   （`WorkflowAgentCall.memberSubagentId` → `Subagent.subagentId`），进一级 tab 会造成
    「tab 条语义 = 视角切换」与「tab 条语义 = 实体钻取」的混用。§5.3 给出替代方案。
 
 ---
@@ -485,7 +485,7 @@ OverlayContent = {kind:'browser'} | {kind:'workflow'} | {kind:'scheduler'} | {ki
   多 tab（每 tab = 一个 agent call），`openAgent` 在 `:168-173`（`status==='pending'` 或无 `sessionId` 时 no-op），
   `defineExpose({openAgent})` 在 `:199`；
 - 内容 `AgentTabContent.vue`（133 行）：`:39 <MessageStream :session-id="virtualId" :main-session-id="sessionId" />`，
-  `virtualId` = `subagent:<mainSid>:<memberRecordId>` 三段式（`:51 subagentVirtualId`），
+  `virtualId` = `subagent:<mainSid>:<memberSubagentId>` 三段式（`:51 subagentVirtualId`），
   独立 `streamScope`（`:69-71` 注释：防与 drawer 互停订阅）；
 - 触发：`WorkflowLivePanel`（trace 行 / DAG 点击）→ `@open-agent` → `agentDrawerRef.openAgent`（Host `:61`）。
 
@@ -494,7 +494,7 @@ OverlayContent = {kind:'browser'} | {kind:'workflow'} | {kind:'scheduler'} | {ki
 | 维度 | 层 3 drawer subagent tab | 层 4 overlay agent drawer |
 |---|---|---|
 | 归属 | 主 session 的子代理（tool 派发，`origin:'tool'`） | workflow run 的 agent call（`origin:'workflow'`） |
-| 虚拟 id | `subagent:<mainSid>:<subId>` | `subagent:<mainSid>:<memberRecordId>` |
+| 虚拟 id | `subagent:<mainSid>:<subId>` | `subagent:<mainSid>:<memberSubagentId>` |
 | 实时流 | 恒订阅（`STREAM_SCOPE='drawer:subagent'`） | 独立 scope；同一套三段式管线（拉历史 + 恒订阅） |
 | 容器 | 右抽屉（与 git/doc/detail 并列） | 浮层内右侧 fixed 抽屉（浮在 overlay 壳上，z+1） |
 | composer | 有（subagent 车道） | 无 |
@@ -522,7 +522,7 @@ OverlayContent = {kind:'browser'} | {kind:'workflow'} | {kind:'scheduler'} | {ki
 
 1. **语义层级错配**：overlay 一级 tab 的三个成员都是「同一 payload 的不同视角」——
    `runs` = run 的 DAG 图，`scheduler` = 该 session 的定时任务，`canvas` = 该 session 的画布。
-   subagent 是 run 的**下级实体**（`WorkflowAgentCall.memberRecordId` → `SubagentRecord.subagentId`；
+   subagent 是 run 的**下级实体**（`WorkflowAgentCall.memberSubagentId` → `Subagent.subagentId`；
    `WorkflowAgentCall` 定义 `shared/src/workflow.ts:52-140`），进一级 tab 会把「视角切换」与
    「实体钻取」混在同一 tab 条（违反容器语义分区：一级 = 容器能力，二级 = 内容实例）。
 2. **已有等效能力且更合适**：`AgentStreamDrawer`（L4-5）已提供「run 内 agent 钻取」，
@@ -739,7 +739,7 @@ runtime 中转 10 文件明细：`inflight-mirror` 127 / `journal-report-router`
 
 | # | 需求 | 现状 | 改动量 |
 |---|---|---|---|
-| E1 | subagent 列表推 `setWidget('subagent', {gui, meta})` | **未实现**。`grep setWidget` 仅命中 streaming sink（`subagent-workflow/src/session-lifecycle.ts:445`，key=`subagent-stream-<recordId>`，被 `event-adapter.ts:724` 拦截走 tee 路径） | 中：新增推送点（record 变化时），产 `tab-bar + list-tree`，填 `meta{title,status,badge,icon:'bot'}` |
+| E1 | subagent 列表推 `setWidget('subagent', {gui, meta})` | **未实现**。`grep setWidget` 仅命中 streaming sink（`subagent-workflow/src/session-lifecycle.ts:445`，key=`subagent-stream-<subagentId>`，被 `event-adapter.ts:724` 拦截走 tee 路径） | 中：新增推送点（record 变化时），产 `tab-bar + list-tree`，填 `meta{title,status,badge,icon:'bot'}` |
 | E2 | subagent 行内 UI 走 `__gui__` | **已实现**（`subagent-actions.ts:100,124`） | **零改动**，宿主接上即可（§3.3 方案 A） |
 | E3 | 行内点击 / 取消 / 确认的交互通道 | 无 | 中：先解 §7.1 缺口 2，或改走 `commandId` + `args{subagentId}` |
 | E4 | 模型切换下拉 | 无原语 | 大：需新增 select 原语，或保留宿主 `ModelSelectPopover` |

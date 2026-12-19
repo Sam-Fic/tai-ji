@@ -11,7 +11,7 @@
  *      文件的 subagent-record v2 条目（registered id ∪ settled id/sessionFile），
  *      fork 共享防护（E1 实锤：createForkedSessionFile 原样复制 record entries
  *      且 settled.sessionFile 指向不变——fork 与源会话共享同一批子代理文件，
- *      rootSessionId 相等不是正确判据）。
+ *      mainSessionId 相等不是正确判据）。
  *   3. 整树软删：`<root>/<sid>/` 整棵树调 infra/system/trash 的 trashDirectory
  *      进废纸篓（mac）/ 递归删（非 mac 降级）——域 1 附件 / 2 产物 / 3 图片缓存 /
  *      4 插件 KV / 5 后台任务 / 6 导出 / 8 画布 / 9 subagent 文件族 / 11 会话日志
@@ -40,7 +40,7 @@
  * fork 引用转移（D5 分支规则实装结论 = **回退**，2026-10-17 开工核实）：
  * 被引用文件的指针落点 = B 的主会话 jsonl 中 subagent-record v2 条目的
  * sessionFile 字段。三条核实结论：① 形态 = **绝对路径**（解析器 isAbsolute 硬过滤
- * 见 parseSubagentRecordLine；实盘条目样本同形态；引擎 sessionDir 恒为绝对路径）；
+ * 见 parseSubagentLine；实盘条目样本同形态；引擎 sessionDir 恒为绝对路径）；
  * ② 改写落点 = pi 宿主主会话 jsonl 本体，直写触 P2/D7① 红线；③ pi 契约通道
  * （pi.appendEntry）只在 pi 宿主进程内可达（subagent-core record store 经 pi
  * handle 上报条目），runtime 删除编排无通道可改 B 的 jsonl。故按 D5 分支规则
@@ -64,17 +64,17 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, type Dirent } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
-  RECORD_EVENTS_SUFFIX,
+  SUBAGENT_EVENTS_SUFFIX,
   SUBAGENT_RECORD_CUSTOM_TYPE,
-  classifySubagentRecordEntryData,
-  type SubagentRecordRegisteredEntryData,
-  type SubagentRecordSettledEntryData,
+  classifySubagentEntryData,
+  type SubagentRegisteredEntryData,
+  type SubagentSettledEntryData,
 } from '@zhushanwen/subagent-core'
 import { isPiSessionId } from '@taiji/shared/paths'
 import { isEnoent } from '../../utils/errors.js'
 
 /** subagent-record v2 条目的判别联合（barrel 未导出联合别名，按 kind 分支的两侧条目类型同源组装）。 */
-type SubagentRecordEntry = SubagentRecordRegisteredEntryData | SubagentRecordSettledEntryData
+type SubagentEntry = SubagentRegisteredEntryData | SubagentSettledEntryData
 
 /**
  * 子代理会话文件族 sidecar 扩展名名单——本名单是这些 sidecar 随主会话删除而回收的
@@ -105,12 +105,12 @@ const SUBAGENT_SESSION_SIDECAR_EXTS: readonly string[] = [
 ]
 
 /**
- * record id 白名单：与 subagent-core record-events.ts 的 RECORD_ID_PATTERN 同式
+ * record id 白名单：与 subagent-core subagent-events.ts 的 SUBAGENT_ID_PATTERN 同式
  * （`[\w-]` + 长度 ≤128；该常量模块私有未导出）。record id 生产源 = sa-<uuid>，
  * 字符集 ⊆ 白名单；白名单排除 "." ".." 与路径分隔符，防主会话 JSONL 内被污染的
  * id 字段构造路径穿越。
  */
-const RECORD_ID_PATTERN = /^[\w-]{1,128}$/
+const SUBAGENT_ID_PATTERN = /^[\w-]{1,128}$/
 
 /** fork 回退暂存目录名前缀（落在 session 存储树根一级；树内遍历规约按 isPiSessionId 结构性跳过）。 */
 const STAGING_DIR_PREFIX = '.deletion-staging-'
@@ -413,7 +413,7 @@ function collectSubagentFamilyCandidates(
   }
   const byId = new Map<string, SubagentFamilyCandidate>()
   for (const line of lines) {
-    const entry = parseSubagentRecordLine(line)
+    const entry = parseSubagentLine(line)
     if (entry === null) continue
     byId.set(entry.id, entry)
   }
@@ -425,7 +425,7 @@ function collectSubagentFamilyCandidates(
  * 坏 id / 坏 sessionFile（白名单外 / 树外）丢弃该项并 console.warn（不可信源字段，
  * 对齐 session-records.ts 的 sessionFile 树内校验先例）。
  */
-function parseSubagentRecordLine(line: string): SubagentFamilyCandidate | null {
+function parseSubagentLine(line: string): SubagentFamilyCandidate | null {
   const trimmed = line.trim()
   if (trimmed === '' || !trimmed.includes(SUBAGENT_RECORD_CUSTOM_TYPE)) return null
   let parsed: unknown
@@ -437,10 +437,10 @@ function parseSubagentRecordLine(line: string): SubagentFamilyCandidate | null {
   if (typeof parsed !== 'object' || parsed === null) return null
   const rec = parsed as { type?: unknown; customType?: unknown; data?: unknown }
   if (rec.type !== 'custom' || rec.customType !== SUBAGENT_RECORD_CUSTOM_TYPE) return null
-  const classification = classifySubagentRecordEntryData(rec.data)
+  const classification = classifySubagentEntryData(rec.data)
   if (!classification.ok) return null
-  const entry: SubagentRecordEntry = classification.entry
-  if (typeof entry.id !== 'string' || !RECORD_ID_PATTERN.test(entry.id)) return null
+  const entry: SubagentEntry = classification.entry
+  if (typeof entry.id !== 'string' || !SUBAGENT_ID_PATTERN.test(entry.id)) return null
   if (entry.kind === 'settled' && typeof entry.sessionFile === 'string' && isAbsolute(entry.sessionFile)) {
     return { id: entry.id, sessionFile: entry.sessionFile }
   }
@@ -525,9 +525,9 @@ function scanFileIntoUnion(filePath: string, union: AliveReferenceUnion, warn: (
     if (typeof parsed !== 'object' || parsed === null) continue
     const rec = parsed as { type?: unknown; customType?: unknown; data?: unknown }
     if (rec.type !== 'custom' || rec.customType !== SUBAGENT_RECORD_CUSTOM_TYPE) continue
-    const classification = classifySubagentRecordEntryData(rec.data)
+    const classification = classifySubagentEntryData(rec.data)
     if (!classification.ok) continue
-    const entry: SubagentRecordEntry = classification.entry
+    const entry: SubagentEntry = classification.entry
     if (typeof entry.id === 'string') union.ids.add(entry.id)
     if (entry.kind === 'settled' && typeof entry.sessionFile === 'string') {
       union.sessionFiles.add(resolve(entry.sessionFile))
@@ -573,7 +573,7 @@ function planKeepAllFamilies(
   return planned
 }
 
-/** 整棵目录保留的哨兵族 id（观测面用，非 record id——不经 RECORD_ID_PATTERN 校验通道）。 */
+/** 整棵目录保留的哨兵族 id（观测面用，非 record id——不经 SUBAGENT_ID_PATTERN 校验通道）。 */
 const WHOLE_SUBAGENTS_DIR_FAMILY_ID = '(whole subagents dir)'
 
 /**
@@ -611,7 +611,7 @@ function planReferencedFamilies(
   const planned: PlannedFamily[] = []
   for (const candidate of candidates) {
     // 不可信源字段终检（枚举侧已滤，此处防后续名单演化绕过）
-    if (!RECORD_ID_PATTERN.test(candidate.id)) {
+    if (!SUBAGENT_ID_PATTERN.test(candidate.id)) {
       result.failures.push(`subagent record id failed whitelist, family skipped: ${candidate.id}`)
       deps.warn(`[session-content-cascade] record id failed whitelist, family skipped: ${candidate.id}`)
       continue
@@ -629,7 +629,7 @@ function planReferencedFamilies(
 /**
  * 枚举一个族在 A 树内的全部文件（新布局 `<root>/<sid>/subagents/`）：
  * - sessions/ 下 `<ts>_<id>.jsonl`（后缀匹配，覆盖 registered-only 无锚形态）+ 全 sidecars；
- * - records/ 下 `<id>.json` + `<id><RECORD_EVENTS_SUFFIX>`；
+ * - records/ 下 `<id>.json` + `<id><SUBAGENT_EVENTS_SUFFIX>`；
  * - settled 条目权威锚 sessionFile（树内校验后并入，与后缀扫描去重——条目可能
  *   指向非标准命名文件）。
  */
@@ -651,7 +651,7 @@ function collectInTreeFamilyFiles(
       if (existsSync(sidecar)) files.add(sidecar)
     }
   }
-  for (const name of [`${candidate.id}.json`, `${candidate.id}${RECORD_EVENTS_SUFFIX}`]) {
+  for (const name of [`${candidate.id}.json`, `${candidate.id}${SUBAGENT_EVENTS_SUFFIX}`]) {
     const recordFile = join(recordsDir, name)
     if (existsSync(recordFile)) files.add(recordFile)
   }

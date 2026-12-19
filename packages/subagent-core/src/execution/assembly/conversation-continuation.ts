@@ -31,10 +31,10 @@ import { toErrorMessage } from "../../core/error-message.ts";
 import { getLogger } from "../../core/logger.ts";
 
 import { bestEffort } from "./best-effort.ts";
-import { tryEnterRunning } from "../persistence/execution-record.ts";
-// 回合结束 outcome 入参（权威定义在 finalize-record.ts，本文件 re-export 供 host 契约引用；
-// finalize-record 不反向依赖本模块，无循环）。
-import { type SubagentRoundSettlementOutcome } from "../persistence/finalize-record.ts";
+import { tryEnterRunning } from "../persistence/subagent-execution.ts";
+// 回合结束 outcome 入参（权威定义在 subagent-finalize.ts，本文件 re-export 供 host 契约引用；
+// subagent-finalize 不反向依赖本模块，无循环）。
+import { type SubagentRoundSettlementOutcome } from "../persistence/subagent-finalize.ts";
 export type { SubagentRoundSettlementOutcome };
 import { engineConversationMessageUnsupportedError } from "../engine/common/capability-gate.ts";
 import { resolveEngineRouteId } from "../engine/common/session-view-service.ts";
@@ -50,16 +50,16 @@ import {
 import { isAnchorResolvable, transcriptAnchorOf } from "./cold-lookup.ts";
 // [U5 / §3.2.5] worktree 续聊重建 outcome（三失败形态判别联合）。
 import type { WorktreeRebuildOutcome } from "../worktree/worktree-manager.ts";
-import type { SubagentSession } from "../domain/record-model.ts";
+import type { SubagentState } from "../domain/subagent-model.ts";
 // settle 站点事实载荷单点（收尾边沿六字段条件收集——onRunSettled 分流与两 settle
 // 分支共用；usage 经 roundUsageSnapshot 适配回合落定词形）。
-import { settlementFactsOf, type SubagentSettlementFacts } from "../domain/record-model.ts";
+import { settlementFactsOf, type SubagentSettlementFacts } from "../domain/subagent-model.ts";
 
 const logger = getLogger("subagents");
 
 /** [subagent-message-steer] verdict 锚派生：pi 锚的 sessionFile（非 pi / 无锚 = undefined
  *  ——zcode 无 steer 通道、无锚不尝试 steer，均非本 helper 的合法输入面）。 */
-function piAnchorSessionFile(record: SubagentSession): string | undefined {
+function piAnchorSessionFile(record: SubagentState): string | undefined {
   const anchor = transcriptAnchorOf(record);
   return anchor !== undefined && anchor.engine === "pi" ? anchor.sessionFile : undefined;
 }
@@ -115,14 +115,14 @@ export function buildReopenSummaryPrompt(input: {
  *     引擎侧消费 = session/resume 读历史 + session/create 新 session 注入（P-1
  *     选型，原地 resume 续写被 -32031 卡死不可用），新 sessionRef 经
  *     run 应答 handle.data.sessionRef 回传；
- *   - pi（缺省）：recordId + sessionFile 续写原文件。[F2 wire 键定夺] sessionRef
+ *   - pi（缺省）：subagentId + sessionFile 续写原文件。[F2 wire 键定夺] sessionRef
  *     是引擎 wire 载荷（remote-engine 直传 run.params.resume，B0-13b 冻结帧），键名
- *     须与 SDK RunResumeParams/EngineHandleData 定位形态（pi = recordId）一致——
+ *     须与 SDK RunResumeParams/EngineHandleData 定位形态（pi = subagentId）一致——
  *     pi-subagent-cli / zcode-shim 对 sessionRef.subagentId 零消费，改名即断链。
  * [池抽象降级 2026-09-13] 原 poolKey 字段已随 ResumeAnchor 协议范围退役删除——
  * 两引擎恒 'shared'，锚点补全 handle 无需池定位。
  */
-export function resumeAnchorOf(record: SubagentSession): ResumeAnchor {
+export function resumeAnchorOf(record: SubagentState): ResumeAnchor {
   const anchor = transcriptAnchorOf(record);
   if (anchor !== undefined && anchor.engine === "zcode") {
     return {
@@ -131,7 +131,7 @@ export function resumeAnchorOf(record: SubagentSession): ResumeAnchor {
   }
   return {
     sessionRef: {
-      recordId: record.id,
+      subagentId: record.id,
       ...(record.sessionFile !== undefined ? { sessionFile: record.sessionFile } : {}),
     },
   };
@@ -176,38 +176,38 @@ export interface ContinuationDispatchInput {
 export interface ContinuationHost {
   /** 泛化派发主干（D6：kickOffChatRound 共享部分——pool acquire / stream / chat 键
    *  组装），应答经 handlers 回流。 */
-  dispatchChatRound(record: SubagentSession, input: ContinuationDispatchInput): void;
+  dispatchChatRound(record: SubagentState, input: ContinuationDispatchInput): void;
   /** 回合结束记录（settleRoundToIdle wrapper，D7 outcome 入参）。 */
-  finalizeRoundOutcome(record: SubagentSession, outcome: SubagentRoundSettlementOutcome): Promise<void>;
+  finalizeRoundOutcome(record: SubagentState, outcome: SubagentRoundSettlementOutcome): Promise<void>;
   /** 成功完成通知（toNotifyRecord 检查映射 + notify——正文权威 = record.result）。
    *  [collect 退役] 原 collectCoordinator.route（async 直通/sync 批缓冲双路）收敛为
    *  单一 async 直通路径。 */
-  notifyComplete(record: SubagentSession): void;
+  notifyComplete(record: SubagentState): void;
   /** 失败通知直投（独立构造载荷——不经 toNotifyRecord 检查映射，正文不读 record.result）。 */
   notifyRecord(record: BgNotifyRecord): void;
   /** 红线②派发前兜底：镜像在途子进程活着 → kill 等退出（引擎存活期状态错配）。 */
   killStaleChild(subagentId: string): Promise<void>;
   /** [modeless 波1] message 资格的引擎能力轴判据（conversation 位；unsupported /
    *  未注册 = false）——与 record 形态无关（万物可续，无升级概念）。 */
-  engineSupportsConversation(record: SubagentSession): boolean;
+  engineSupportsConversation(record: SubagentState): boolean;
   /** D4 revive 格的宿主侧：revive 后的 record register + 迁移上报（entry 落盘）。 */
-  reviveClosedRecord(record: SubagentSession): void;
+  reviveClosedRecord(record: SubagentState): void;
   /** [U4 / §3.2.3] reopen 降级原语接线（store.markReopened）：锚失效降级路径的同 id
    *  带历史重开——round 归零 + epoch+1 + stopReason=reopened + 新锚 binding 落盘。
    *  [W1/R1 方案 A] 宿主闭包经 transcriptAnchorOf 单点分派两引擎锚（pi = sessionFile /
    *  zcode = engineHandle.sessionRef）——两引擎对 true/false 语义同构。
    *  false = CAS 拒绝（record 非 idle——竞态收尾）或 binding 持久化失败，调用方按
    *  降级失败响亮上抛（D1a：原 zcode 静默降级分支已随闭包接线删除）。 */
-  reopenRecord(record: SubagentSession): boolean;
+  reopenRecord(record: SubagentState): boolean;
   /** 回合开始簿记（store.startRound：status=running + result/stopReason 清除 +
    *  迁移上报 entry 落盘——[U2b 修复回合/D2] 收敛原 dispatchRoundAsync 三行现场写；
    *  [U6/D4] stopReason 清点随回合开始清点族扩字段）。 */
-  startRound(record: SubagentSession): void;
+  startRound(record: SubagentState): void;
   /**
    * [U5 / §3.2.5 worktree 续聊重建] 绑定丢失的自动重建（worktree-manager reconstruct）：
    * 三失败形态在 outcome 判别联合内表达（形态③ IO 错 = throw 响亮）。
    */
-  rebuildWorktree(record: SubagentSession): Promise<WorktreeRebuildOutcome>;
+  rebuildWorktree(record: SubagentState): Promise<WorktreeRebuildOutcome>;
   /**
    * [U5 / §3.2.5 形态②] apply 冲突的用户可见提示通道（appendEntry 落主 session，
    * 含 patch 备份路径）。
@@ -217,14 +217,14 @@ export interface ContinuationHost {
    * [subagent-message-steer] busy 目标的引擎插播预检（capabilities.steer 位 + 成员
    * 在场；路由解析失败 = false——fail-closed 回落排队形态）。
    */
-  chatSteerAvailable(record: SubagentSession): boolean;
+  chatSteerAvailable(record: SubagentState): boolean;
   /**
    * [subagent-message-steer] 引擎插播投递（fire-and-forget：受理回执不等协议应答——
    * 写入级事实经 onOutcome 回流，true = 命令帧已写入子进程 stdin，false = 落空
    * 「承诺留守」）。异常在宿主侧吞错降级（best-effort，verdict/重放兑底）。
    */
   issueChatSteer(
-    record: SubagentSession,
+    record: SubagentState,
     text: string,
     onOutcome: (issued: boolean) => void,
   ): void;
@@ -259,7 +259,7 @@ export class ConversationContinuation {
   private pendingReopenSummary: string | undefined;
 
   constructor(
-    private readonly record: SubagentSession,
+    private readonly record: SubagentState,
     private readonly host: ContinuationHost,
     /** [subagent-message-steer] 忙时受理的持久承诺队列（宿主注入；缺席 = busy
      *  回落 v13.1 D1 忙时拒绝——不静默丢）。生命周期与本实例同（跨重启冷查重建
@@ -268,7 +268,7 @@ export class ConversationContinuation {
   ) {}
 
   /** 当前绑定的 record（service 侧缓存刷新判定用——跨重启冷查重建新对象）。 */
-  get boundRecord(): SubagentSession {
+  get boundRecord(): SubagentState {
     return this.record;
   }
 
@@ -594,7 +594,7 @@ export class ConversationContinuation {
     }
 
     // ② 载荷组装：回合级 signal（record controller 级联 + 打断通道）。
-    //    model 身份重建 / resume 锚点 / chat 键组装 / sessionRootId 注入 / pool
+    //    model 身份重建 / resume 锚点 / chat 键组装 / mainSessionId 注入 / pool
     //    acquire / priority 在泛化派发主干（host.dispatchChatRound——归自
     //    resumeColdRound/kickOffChatRound 现有实现，D6）。
     const controller = new AbortController();
@@ -680,7 +680,7 @@ export class ConversationContinuation {
    *  dispatchRoundAsync 两处重复的内联构造归一为单点（两处载荷与字段检查逐字节等价
    *  ——提取自原内联 buildReopenSummaryPrompt 调用，零判据变化）。
    */
-  private reopenSummaryFor(record: SubagentSession): string {
+  private reopenSummaryFor(record: SubagentState): string {
     return buildReopenSummaryPrompt({
       id: record.id,
       task: record.taskPrompt,
@@ -731,7 +731,7 @@ export class ConversationContinuation {
       if (rebuild.kind === "degrade-reopen") {
         return { kind: "dispatch", freshSession: true, summaryPrefix: this.reopenSummaryFor(record), worktreeNotice: undefined };
       }
-      type MutableRecord = { -readonly [K in keyof SubagentSession]: SubagentSession[K] };
+      type MutableRecord = { -readonly [K in keyof SubagentState]: SubagentState[K] };
       (record as MutableRecord).worktreeHandle = rebuild.handle;
       if (rebuild.kind === "conflict") {
         const worktreeNotice =
@@ -825,7 +825,7 @@ export class ConversationContinuation {
     // 原载荷 status:"closed" 使五分支判定在本路径结构性不可达（旧式 error 文案）；
     // 仍走直投通道不经 route(record)——其正文读 record.result = 前值，直复用会以
     // 旧正文冒充失败通知。dedup key = id:epoch:round（与成功回合应答天然分离）。
-    // error 字段 = 失败摘要原文（与回合结束记录 record-store-rounds 的 reason 落盘纪律
+    // error 字段 = 失败摘要原文（与回合结束记录 subagent-store-rounds 的 reason 落盘纪律
     // 一致，不嵌恢复指引——五分支正文尾部是恢复指引的唯一承载点，error 再嵌即成
     // 双段指引且措辞分叉）。
     const notify: BgNotifyRecord = {

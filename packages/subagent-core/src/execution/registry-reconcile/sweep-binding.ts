@@ -11,12 +11,12 @@
 // 对齐 notify-host.ts createNotifyHost 的 deps 惰性求值先例）。
 
 import { bestEffort } from "../assembly/best-effort.ts";
-import { isLegacyClosedSettled } from "../persistence/execution-record.ts";
+import { isLegacyClosedSettled } from "../persistence/subagent-execution.ts";
 import { findRunSettlementEvidence, type RunSettlementEvidence } from "../persistence/run-state-evidence.ts";
 import { resolvePiWorkflowRunsDir } from "../assembly/workflow-state-root.ts";
 import type { SettlementReason } from "../../shared/run-vocabulary.ts";
 import type { PiLike } from "../notify/notify-host.ts";
-import type { SubagentRecordStore } from "../persistence/record-store.ts";
+import type { SubagentStore } from "../persistence/subagent-store.ts";
 import { runReconcileSweep, type SupervisedRecordState } from "./reconcile-sweep.ts";
 
 /**
@@ -65,19 +65,19 @@ function lostSettlementOf(
 
 /** 绑定侧（SubagentService 供给；全部惰性——见文件头注）。 */
 export interface ReconcileSweepBinding { // oe-exempt:20260928:framework:sweep 依赖注入范围 ports 契约先立——生产实现经 SubagentService 单点装配，测试 fake 为第二变体
-  getStore(): SubagentRecordStore;
+  getStore(): SubagentStore;
   getPi(): PiLike | null;
   /** 主 session 文件（sweep 差集输入源；未 flush/未知时 undefined = 空跑）。 */
   getMainSessionFile(): string | undefined;
-  /** 当前 rootSessionId（run 域 state 目录分区键；initSession 后即有值）。 */
-  getRootSessionId(): string;
+  /** 当前 mainSessionId（run 域 state 目录分区键；initSession 后即有值）。 */
+  getMainSessionId(): string;
 }
 
 /**
  * 注册对账 sweep（发射点枚举⑤）：对「本 session register entry × 对应
  * record/run ∈ 终态集 ∪ 已离场/不存在」差集补发 unregister——appendEntry 权威落盘
  * （唯一写路径，不经 emit——写法论证见 reconcile-sweep.ts 头注）。[F2] 判据按类型
- * 分流：subagent 走 SubagentRecordStore，workflow/畸形走共享判定核（findRunSettlementEvidence——[W2/V1 D6] 判据源改接 journal/manifest 终态证据），
+ * 分流：subagent 走 SubagentStore，workflow/畸形走共享判定核（findRunSettlementEvidence——[W2/V1 D6] 判据源改接 journal/manifest 终态证据），
  * bash 无收尾通道保守跳过（显式偏差 impl-plan §5）。触发点 = initSession（session
  * reattach / session_start 时机，根进程 only——与孤儿恢复同一单扫描者判据，
  * isChildProcess 由调用方传）。与 registry rebuild 的先后时序不作保证，残余窗口由
@@ -92,10 +92,10 @@ export function runPendingReconcileSweepForService(binding: ReconcileSweepBindin
     // 目录解析每轮 sweep 一次、闭包内复用。
     // [F-1 修复] stateDir 必须与 pi 壳 JsonlRunStore 的落盘布局同源
     //（`<root>/<rootSid>/workflow/runs/`，推导 = resolvePiWorkflowRunsDir——
-    //[session-store-layout-inversion D2/D3] 分区键 rootSessionId 经 binding 注入）
+    //[session-store-layout-inversion D2/D3] 分区键 mainSessionId 经 binding 注入）
     // ——与 pi 生产落盘不相交的目录会致判据两证据面恒 missing → sweep 按终态补注销
     // 活跃 run（装配错位事故）。
-    const workflowStateDir = resolvePiWorkflowRunsDir(binding.getRootSessionId());
+    const workflowStateDir = resolvePiWorkflowRunsDir(binding.getMainSessionId());
     runReconcileSweep({
       sessionFile: binding.getMainSessionFile(),
       lookupRecordState: (id) => {

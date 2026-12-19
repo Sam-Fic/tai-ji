@@ -21,7 +21,7 @@ import {
   type ResolvedModel,
   resolveModel,
 } from "./model-resolver.ts";
-import type { ModelOverride } from "../domain/record-model.ts";
+import type { ModelOverride } from "../domain/subagent-model.ts";
 import type { SubagentsGlobalConfig } from "./types.ts";
 import { GLOBAL_SLOT_KEYS } from "../../shared/global-slots.ts";
 

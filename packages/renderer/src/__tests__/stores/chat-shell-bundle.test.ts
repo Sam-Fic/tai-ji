@@ -438,7 +438,7 @@ describe('W4 chat store — subagent streaming 收尾（U8/U9）', () => {
     // 无状态机 + deltaSeq=5 > 0：新建分区后边界推进 → expected=0 必失步入缓冲并触发拉取
     store.applySubagentStreamChunk(THREE_SEG_VID, RECORD_ID, 1, 5, '晚到片段')
     expect(pullMock()).toHaveBeenCalledTimes(1)
-    // 执行器入参 = 解析后的主 session + recordId（virtualId 三段式经 extractMainSessionId）
+    // 执行器入参 = 解析后的主 session + subagentId（virtualId 三段式经 extractMainSessionId）
     expect(pullMock()).toHaveBeenCalledWith(MAIN_SID, RECORD_ID)
 
     await flushPull()

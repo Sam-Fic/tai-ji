@@ -61,8 +61,8 @@ export function workflowRunJournalPathIn(runsDir: string, runId: string): string
 }
 
 /** run journal 文件绝对路径（`<dataDir>/ext-sessions/<rootSid>/workflow/runs/<runId>.jsonl`）。 */
-export function workflowRunJournalPath(rootSessionId: string, runId: string, dataDir?: string): string {
-  return workflowRunJournalPathIn(getSessionWorkflowRunsDir(rootSessionId, resolveSessionStoreBase(dataDir)), runId);
+export function workflowRunJournalPath(mainSessionId: string, runId: string, dataDir?: string): string {
+  return workflowRunJournalPathIn(getSessionWorkflowRunsDir(mainSessionId, resolveSessionStoreBase(dataDir)), runId);
 }
 
 /** journal 文件名派生 runId（fileKey = basename 去掉 `.jsonl` 后缀）。 */
@@ -559,7 +559,38 @@ function asWorkflowEvent(parsed: unknown): WorkflowRunEvent | undefined {
   if (typeof record.seq !== "number" || !Number.isInteger(record.seq) || record.seq < 1) return undefined;
   if (typeof record.ts !== "number") return undefined;
   if (typeof record.type !== "string") return undefined;
-  return parsed as WorkflowRunEvent;
+  return normalizeLegacyJournalEvent(record) as WorkflowRunEvent;
+}
+
+/**
+ * [Batch A 兼容读] 旧 workflow2 journal 帧键名归一：
+ * - run.created 的 mainSessionId 旧键 = rootSessionId；
+ * - step.* 事件顶层与 result 信封的 memberSubagentId 旧键 = memberRecordId。
+ * 写侧只写新键；读侧在行解析层归一（磁盘旧 journal 零改写）。
+ */
+function normalizeLegacyJournalEvent(record: Record<string, unknown>): Record<string, unknown> {
+  let out = record;
+  if (
+    out.type === "run.created" &&
+    out.mainSessionId === undefined &&
+    typeof out.rootSessionId === "string"
+  ) {
+    const { rootSessionId, ...rest } = out;
+    out = { ...rest, mainSessionId: rootSessionId };
+  }
+  if (out.memberSubagentId === undefined && typeof out.memberRecordId === "string") {
+    const { memberRecordId, ...rest } = out;
+    out = { ...rest, memberSubagentId: memberRecordId };
+  }
+  const result = out.result;
+  if (typeof result === "object" && result !== null && !Array.isArray(result)) {
+    const r = result as Record<string, unknown>;
+    if (r.memberSubagentId === undefined && typeof r.memberRecordId === "string") {
+      const { memberRecordId, ...rest } = r;
+      out = { ...out, result: { ...rest, memberSubagentId: memberRecordId } };
+    }
+  }
+  return out;
 }
 
 // ── 溢出（spill）─────────────────────────────────────────────────────────────

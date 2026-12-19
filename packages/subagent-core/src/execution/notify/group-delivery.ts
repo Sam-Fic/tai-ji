@@ -25,7 +25,7 @@ import {
   type GroupResultFileMemberRow,
 } from "../persistence/group-result-file.ts";
 import { groupCollectId } from "../domain/group-types.ts";
-import { NEW_STOP_REASONS } from "../domain/record-types.ts";
+import { NEW_STOP_REASONS } from "../domain/subagent-types.ts";
 import type { GroupDeliveryRequest, TrackedGroupMember } from "./group-tracker.ts";
 
 const logger = getLogger("subagents");
@@ -44,7 +44,7 @@ const PREVIEW_LADDER = [PREVIEW_FULL_CHARS, PREVIEW_SHORT_CHARS, PREVIEW_NONE_CH
 export interface GroupDeliveryDeps { // oe-exempt:20261214:framework:交付宿主注入契约（service 装配单点 + 单测假体两消费）
   /** 成员全文读取（单一入口 getFullRecord：内存直读 / 磁盘全量重建）。 */
   fullRecordOf(id: string): GroupMemberFullRecord | undefined;
-  /** artifacts 目录（rootSessionId 树内分区，sessionArtifactsDir 同源闭包）。 */
+  /** artifacts 目录（mainSessionId 树内分区，sessionArtifactsDir 同源闭包）。 */
   artifactsDir(): string;
   /** 派发者身份展示（根层 "root"，否则派发 record id）。 */
   dispatcherLabel(): string;
@@ -74,7 +74,7 @@ interface GroupMemberFullRecord {
   slug?: string;
   agent?: string;
   /**
-   * [conformance MF-2] 上一回合落定事实快照（SubagentRecordView.lastRound 的判据
+   * [conformance MF-2] 上一回合落定事实快照（SubagentView.lastRound 的判据
    * 子面——failure.raw 是成员失败文本的唯一磁盘可靠源，结构化最小面不拖入整个
    * FailureCause 词表）；settledAt 是两态模型的收终事实（D17 durationMs 源）。
    */

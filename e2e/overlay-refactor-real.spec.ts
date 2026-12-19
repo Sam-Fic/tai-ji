@@ -1087,7 +1087,7 @@ test('B8 右栏对话栏打开/切换/关闭矩阵、per-run 独立状态、非�
     await expect(overlay.getByTestId('workflow-instance-page')).toBeVisible({ timeout: 15_000 })
 
     // 打开：展开运行明细（trace 行在明细容器）→ trace 行点击 → 右栏展开 +
-    // 三段式 vid tab（subagent:<mainSid>:<memberRecordId>）
+    // 三段式 vid tab（subagent:<mainSid>:<memberSubagentId>）
     await overlay.getByTestId('instance-detail-toggle').click()
     await expect(overlay.getByTestId('run-detail')).toBeVisible({ timeout: 10_000 })
     const traceRow = overlay.locator('[data-testid^="wf-viz-trace-row-"]').first()
@@ -1109,7 +1109,7 @@ test('B8 右栏对话栏打开/切换/关闭矩阵、per-run 独立状态、非�
       .locator('[data-testid^="agent-tab-"]:not([data-testid^="agent-tab-close-"])')
       .first()
       .getAttribute('data-testid')
-    expect(vid, 'tabId = subagent:<mainSid>:<memberRecordId> 三段式').toContain('subagent:')
+    expect(vid, 'tabId = subagent:<mainSid>:<memberSubagentId> 三段式').toContain('subagent:')
     // meta 条锚（退役抽屉族 wf-viz-agent-meta → agent-meta 迁移后的登记锚）
     await expect(overlay.getByTestId('agent-meta')).toBeVisible()
 

@@ -28,11 +28,11 @@
 // - 新 script op（env 注入 script，沿 FAKE_RUN_HANG 先例）：
 //     { op:"stderr", text }                    → 引擎 stderr 写点（engine_crashed
 //                                                的 stderr 尾 400 窗口实证）；
-//     streamDelta op 支持 action.recordId      → recordId 键 delta（chat 续聊轮关联键）；
-// - 数据范围应答回声：recordId-delta 帧的②应答到达时回发 host/log("ack <label>")——
+//     streamDelta op 支持 action.subagentId      → subagentId 键 delta（chat 续聊轮关联键）；
+// - 数据范围应答回声：subagentId-delta 帧的②应答到达时回发 host/log("ack <label>")——
 //   core 侧断言「宿主确认收到」回执链完成的观测锚；
 // - FAKE_RUN_RECORD_DELTA=1 / FAKE_RUN_STDERR_HANG=1：run script 注入上述动作段
-//   （recordId 键 delta / stderr+hang）。[H1 U5] FAKE_RUN_LIFECYCLE（轮次相位 ×
+//   （subagentId 键 delta / stderr+hang）。[H1 U5] FAKE_RUN_LIFECYCLE（轮次相位 ×
 //   双键注入段）已随通道退役删除。
 
 import { spawn } from "node:child_process";
@@ -93,14 +93,14 @@ async function playRunScript(runId, script) {
         grandchildren.push(grandchild);
         reverseRequest(`rev-child-${nextRequestId++}`, "host/childSpawned", {
           pid: grandchild.pid,
-          recordId: action.recordId ?? runId,
+          subagentId: action.subagentId ?? runId,
         });
         break;
       }
       case "childStateChanged":
         reverseRequest(`rev-childst-${nextRequestId++}`, "host/childStateChanged", {
           pid: grandchildren[grandchildren.length - 1]?.pid,
-          recordId: action.recordId ?? runId,
+          subagentId: action.subagentId ?? runId,
           state: action.state ?? "exited",
           killed: action.killed ?? false,
           ...(action.exitCode !== undefined ? { exitCode: action.exitCode } : {}),
@@ -108,13 +108,13 @@ async function playRunScript(runId, script) {
         });
         break;
       case "streamDelta": {
-        // [W6] action.recordId 有值 = chat 续聊轮 recordId 键 delta（关联键分路——
-        // D1-A：续聊轮经 handle.sessionRef 的 recordId 关联）。
+        // [W6] action.subagentId 有值 = chat 续聊轮 subagentId 键 delta（关联键分路——
+        // D1-A：续聊轮经 handle.sessionRef 的 subagentId 关联）。
         const streamReqId = `rev-stream-${nextRequestId++}`;
-        if (action.recordId !== undefined) {
-          ackEchoLabels.set(streamReqId, `streamDelta recordId=${action.recordId}`);
+        if (action.subagentId !== undefined) {
+          ackEchoLabels.set(streamReqId, `streamDelta subagentId=${action.subagentId}`);
           reverseRequest(streamReqId, "host/streamDelta", {
-            recordId: action.recordId,
+            subagentId: action.subagentId,
             delta: action.delta ?? "",
           });
         } else {
@@ -170,7 +170,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   }
 
   // 帧②（core 对反向请求的应答）：askUser 最终结果到达——回放层记录后继续。
-  // [W6] 数据范围（recordId-delta）应答到达 → 回发 host/log 回声（core 侧「宿主
+  // [W6] 数据范围（subagentId-delta）应答到达 → 回发 host/log 回声（core 侧「宿主
   // 确认收到」回执链完成的观测锚；NDJSON 单连接有序，回声先于 run 应答帧到达）。
   if (typeof frame.id === "string") {
     const echoLabel = ackEchoLabels.get(frame.id);
@@ -289,7 +289,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         );
       }
       if (process.env.FAKE_RUN_RECORD_DELTA === "1") {
-        injected.push({ op: "streamDelta", recordId: "rec-chat-1", delta: "chat-delta-not-routed-to-runId" });
+        injected.push({ op: "streamDelta", subagentId: "rec-chat-1", delta: "chat-delta-not-routed-to-runId" });
       }
       const script = [...injected, ...(process.env.FAKE_RUN_HANG === "1"
         ? [{ op: "hang" }]

@@ -51,9 +51,9 @@ claude -p \
 | ctx.schemaEnv | 无对应（claude 走 flag/控制通道，无 env 注入 schema 概念） | — | schemaEnforcement=native 后此降级通道不可达 |
 | ctx.ctxModel | 无对应 | — | 不可达 |
 | ctx.streamMode | `--include-partial-messages`（开 stream_event 转发）；不开则只有整块 assistant 消息 | src/main.tsx:976 / 消费 src/QueryEngine.ts:818-826 | stream 档需带该 flag；coarse 档 = 不带 |
-| ctx.sessionRootId | 无直接对应（session 关联由 `--session-id <uuid>` 承担） | src/main.tsx:1000 | 适配层可令 sessionId = 派生值 |
+| ctx.mainSessionId | 无直接对应（session 关联由 `--session-id <uuid>` 承担） | src/main.tsx:1000 | 适配层可令 sessionId = 派生值 |
 | ctx.sessionDir | 无对应（claude 自管 `~/.claude/projects/<projectDir>/<sessionId>.jsonl` 布局） | src/utils/sessionStorage.ts:198-205 | transcript 路径引擎侧自推导，不接宿主 sessionDir |
-| resume.recordId | stdin 控制流关联键（适配层自维护；claude 无 record 概念） | — | 合成 |
+| resume.subagentId | stdin 控制流关联键（适配层自维护；claude 无 record 概念） | — | 合成 |
 | resume.resume.sessionRef | `--resume <sessionId>`（+ 可选 `--fork-session`、`--resume-session-at <message id>`） | src/main.tsx:989 / src/main.tsx:991 | sessionRef 建议构成见 §6 |
 
 ## 3. 事件映射表
@@ -152,8 +152,8 @@ claude 侧反向协议 = stdout `control_request`（CLI → SDK host，src/entry
 | host/askUser{runId,request:UiRequest} | control_request `can_use_tool`（权限询问，src/cli/structuredIO.ts:586-606）+ `elicitation`（MCP 表单询问，src/cli/structuredIO.ts:694-721）+ `hook_callback`（hook 输入，src/cli/structuredIO.ts:661-689） | 直接映射（详见下表）；应答 control_response 回 `PermissionToolOutput` 形态（allow{behavior:"allow",updatedInput} / deny{behavior:"deny",message,interrupt?}，src/utils/permissions/PermissionPromptToolResultSchema.ts:47-86） |
 | host/streamDelta{runId,delta} | 无对应（claude 流式增量在 stdout 事件范围，无宿主回推 UI 通道） | 适配层可将 text_delta 同时泵该通道（渲染加速面，纯合成） |
 | host/handleReady{runId,sessionRef}（已退役） | system/init 帧（首帧含 session_id，src/utils/messages/systemInit.ts:53-104） | 通道已删：会话锚经 run 应答 handle.data.sessionRef 回传（合成：init 帧的 session_id 进 handle） |
-| host/childSpawned{pid,recordId} | initialize 应答的 `pid` 字段（CLI 进程自身 PID，src/entrypoints/sdk/controlSchemas.ts:86-89） | 合成：适配层 spawn 后即知 pid，主动上报一次（claude 无内嵌孙进程上报） |
-| host/childStateChanged{pid,recordId,state,killed,exitCode?,signal?} | 无对应（进程退出由适配层 wait 链感知） | 合成：进程 exit 事件驱动 |
+| host/childSpawned{pid,subagentId} | initialize 应答的 `pid` 字段（CLI 进程自身 PID，src/entrypoints/sdk/controlSchemas.ts:86-89） | 合成：适配层 spawn 后即知 pid，主动上报一次（claude 无内嵌孙进程上报） |
+| host/childStateChanged{pid,subagentId,state,killed,exitCode?,signal?} | 无对应（进程退出由适配层 wait 链感知） | 合成：进程 exit 事件驱动 |
 
 **can_use_tool → UiRequest 对齐度**（UiRequest 9 method，src/ui-types.ts:19-29；请求结构 src/entrypoints/sdk/controlSchemas.ts:106-122）：
 

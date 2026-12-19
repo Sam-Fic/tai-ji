@@ -38,8 +38,8 @@ const traceTable = read('panel/RunTraceTable.vue')
 check('RunTraceTable 结果列仍为 call.error ?? —', traceTable.includes(`row.call.error ?? '—'`))
 check('RunTraceTable 尝试列仍为 attempts + 1', traceTable.includes('attempts === undefined ? 1 : row.call.attempts + 1'))
 check(
-  'RunTraceTable 行点击守卫 = pending + sessionId/memberRecordId 双缺失（未归属实例可进对话）',
-  traceTable.includes('!call.sessionId && !call.memberRecordId'),
+  'RunTraceTable 行点击守卫 = pending + sessionId/memberSubagentId 双缺失（未归属实例可进对话）',
+  traceTable.includes('!call.sessionId && !call.memberSubagentId'),
 )
 
 // ── 2. RunEventStream 错误二分 / oversize 分支 ──────────────────────────────

@@ -15,9 +15,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { SubagentRecord } from '@taiji/shared'
+import type { Subagent } from '@taiji/shared'
 import { SUBAGENT_OUTCOME_PLACEHOLDER } from '@taiji/shared'
-import { CONTROL_ENV_ROOT_SESSION_ID, CONTROL_ENV_SOCKET } from '@zhushanwen/subagent-engine-sdk'
+import { CONTROL_ENV_MAIN_SESSION_ID, CONTROL_ENV_SOCKET } from '@zhushanwen/subagent-engine-sdk'
 import { DEFAULT_SUBAGENT_ENGINE, extractRecordEngine, readEngineSubagentHistory, disposeRuntimeEngineClients, resetRuntimeEngineWiringForTests, setRuntimeDiscoveryOptionsForTests } from '../services/session/subagent-engine-history.js'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
@@ -44,7 +44,7 @@ describe('subagent-engine-history', () => {
  * - extractRecordEngine 路由判定（缺省 pi / 非空透传）
  */
 
-function makeRecord(overrides: Partial<SubagentRecord> = {}): SubagentRecord {
+function makeRecord(overrides: Partial<Subagent> = {}): Subagent {
   return {
     subagentId: 'sub-1',
     sessionFile: null,
@@ -54,20 +54,20 @@ function makeRecord(overrides: Partial<SubagentRecord> = {}): SubagentRecord {
     status: 'running',
     startedAt: 1_000,
     ...overrides,
-  } as SubagentRecord
+  } as Subagent
 }
 
 describe('extractRecordEngine（record 路由段）', () => {
   it('engine 缺失 / 非 string / 空串 → 缺省 pi（存量 record 零迁移）', () => {
     expect(extractRecordEngine(makeRecord())).toBe(DEFAULT_SUBAGENT_ENGINE)
-    expect(extractRecordEngine(makeRecord({ engine: '' } as Partial<SubagentRecord>))).toBe('pi')
+    expect(extractRecordEngine(makeRecord({ engine: '' } as Partial<Subagent>))).toBe('pi')
     expect(
-      extractRecordEngine(makeRecord({ engine: 1 } as unknown as Partial<SubagentRecord>)),
+      extractRecordEngine(makeRecord({ engine: 1 } as unknown as Partial<Subagent>)),
     ).toBe('pi')
   })
 
   it('非空 string 透传', () => {
-    expect(extractRecordEngine(makeRecord({ engine: 'zcode' } as Partial<SubagentRecord>))).toBe(
+    expect(extractRecordEngine(makeRecord({ engine: 'zcode' } as Partial<Subagent>))).toBe(
       'zcode',
     )
   })
@@ -79,7 +79,7 @@ describe('extractRecordEngine（record 路由段）', () => {
         sessionRef: { sessionId: 'z-1', dbPath: '/tmp/zcode.sqlite' },
         poolKey: 'shared',
       },
-    } as unknown as Partial<SubagentRecord>)
+    } as unknown as Partial<Subagent>)
     let thrown: unknown
     try {
       extractRecordEngine(damaged)
@@ -103,7 +103,7 @@ describe('readEngineSubagentHistory（薄调用 core 单一实现）', () => {
         engine: 'zcode',
         result: 'final answer',
         endedAt: 2_000,
-      } as Partial<SubagentRecord>),
+      } as Partial<Subagent>),
       '/tmp',
     )
     expect(messages).toHaveLength(2)
@@ -123,7 +123,7 @@ describe('readEngineSubagentHistory（薄调用 core 单一实现）', () => {
 
   it('未来引擎（无 reader 注册）→ ③级保底，不抛崩溃', async () => {
     const messages = await readEngineSubagentHistory(
-      makeRecord({ engine: 'kimi', error: 'boom' } as Partial<SubagentRecord>),
+      makeRecord({ engine: 'kimi', error: 'boom' } as Partial<Subagent>),
       '/tmp',
     )
     expect(messages).toHaveLength(2)
@@ -201,7 +201,7 @@ function makeFakeEnginePkg(engineId: string, modeArgs: string[] = []): string {
   return pkgDir
 }
 
-function makeRecord(overrides: Partial<Record<string, unknown>> = {}): SubagentRecord {
+function makeRecord(overrides: Partial<Record<string, unknown>> = {}): Subagent {
   return {
     subagentId: 'sub-1',
     task: 'demo task',
@@ -213,7 +213,7 @@ function makeRecord(overrides: Partial<Record<string, unknown>> = {}): SubagentR
     engine: 'fake',
     engineHandle: { sessionRef: { sessionId: 's-1' }, poolKey: 'shared' },
     ...overrides,
-  } as unknown as SubagentRecord
+  } as unknown as Subagent
 }
 
 function spawnLogPids(): string[] {
@@ -244,7 +244,7 @@ beforeAll(() => {
   // 日志缺席、FAKE_READ_MODE=error 不生效）。本套件锚定本地 spawn 语义（fake 引擎由
   // 测试进程直启），剥除 control env（键名 = SDK 单源常量）；standalone 态剥除为 no-op。
   setEnv(CONTROL_ENV_SOCKET, undefined)
-  setEnv(CONTROL_ENV_ROOT_SESSION_ID, undefined)
+  setEnv(CONTROL_ENV_MAIN_SESSION_ID, undefined)
 })
 
 afterEach(() => {
@@ -328,14 +328,14 @@ describe('subagent-extractor-engine', () => {
  * 3. journal 前缀白名单：越界路径（dataDir 外 / ../ 逃逸形态）拒绝且不读文件、降③级
  * 4. pi record → 空数组（调用方走现有 JSONL 直读链的契约，A1 守护）
  *
- * engine/engineHandle 字段按并行任务契约防御式构造（shared SubagentRecord 字段由该
+ * engine/engineHandle 字段按并行任务契约防御式构造（shared Subagent 字段由该
  * 任务写入，落地前类型上不存在——测试用交叉类型模拟写侧产物）。
  */
 // Mock node:os — keep all real exports, override homedir（宿主 db（存量兼容）用例的
 // 受控宿主 HOME；缺省占位值不影响其余用例——它们不经绝对 dbPath 分支的白名单比对）
 
 /** 写侧契约形状（record.engine / record.engineHandle——防御式消费的镜像构造）。 */
-type EngineAwareRecord = SubagentRecord & { engine?: string; engineHandle?: unknown }
+type EngineAwareRecord = Subagent & { engine?: string; engineHandle?: unknown }
 
 interface EngineHandleShape {
   sessionRef: Record<string, string>
@@ -355,7 +355,7 @@ afterEach(() => {
 })
 
 function zcodeRecord(handle: EngineHandleShape | undefined, engine = 'zcode'): EngineAwareRecord {
-  const base: SubagentRecord = {
+  const base: Subagent = {
     subagentId: 'bg-1-test',
     sessionFile: null,
     agent: 'reviewer',

@@ -16,7 +16,7 @@ import * as path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// [U1 A3] 响亮重试断言需要 error 级日志可观察（对齐 record-store.test.ts mock 模式）。
+// [U1 A3] 响亮重试断言需要 error 级日志可观察（对齐 subagent-store.test.ts mock 模式）。
 const { loggerMock } = vi.hoisted(() => ({
   loggerMock: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
@@ -49,7 +49,7 @@ import { readRecordBinding, writeRecordBinding } from "../persistence/state-mark
 function makeBinding(model: string | undefined): Parameters<typeof writeRecordBinding>[1] {
   return {
     v: 1,
-    recordId: "sa-bind",
+    subagentId: "sa-bind",
     agent: "general-purpose",
     task: "t",
     slug: "bind",

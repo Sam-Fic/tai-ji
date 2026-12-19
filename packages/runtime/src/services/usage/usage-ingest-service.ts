@@ -142,7 +142,7 @@ async function listLegacySubagentFiles(): Promise<Array<{ path: string; kind: 'j
   return out
 }
 
-/** pi 引擎 subagent 会话现役布局（存储树）：`ext-sessions/<rootSessionId>/subagents/sessions/*.jsonl`。
+/** pi 引擎 subagent 会话现役布局（存储树）：`ext-sessions/<mainSessionId>/subagents/sessions/*.jsonl`。
  *
  * 树内一级目录名非合法 sessionId 形态一律跳过（ADR-0141 树内遍历纪律）；records 归属
  * 与旧布局同构（`sessions/../records`），workflowRunOf 无需分叉。 */
@@ -185,7 +185,7 @@ async function listSubagentFiles(): Promise<Array<{ path: string; kind: 'jsonl' 
  * subagent 记录的 workflow 归属：同目录 `records/*.json` 的 parentRunId。
  *
  * 为什么按目录匹配而不是按文件：pi subagent 记录没有回指会话文件的字段（实测
- * records/*.json 只有 rootSessionId/parentRunId，无 session 路径），同一 encodeCwd
+ * records/*.json 只有 mainSessionId/parentRunId，无 session 路径），同一 encodeCwd
  * 目录下的 record 就是该目录内会话的派发记录；同目录多 run 时取最新记录（时间上
  * 后派发的覆盖先派发的，与「当前归属」语义一致）。
  */

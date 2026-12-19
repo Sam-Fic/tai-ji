@@ -2,7 +2,7 @@
 //
 // 协议化 spawn 执行器（W7，impl-plan §2.7）——runSpawn 的引擎侧本体迁移。
 //
-// core engines/pi/session-runner.ts 的 runSpawn 在壳进程内直接操纵 ExecutionRecord（现名 SubagentSession）
+// core engines/pi/session-runner.ts 的 runSpawn 在壳进程内直接操纵 ExecutionRecord（现名 SubagentState）
 // session-pending 等宿主编排件；协议化后引擎进程内只保留
 // 「spawn pi 子进程 + stdout pump + 事件翻译 + UI 请求发射 + 结果收集」，宿主侧
 // 记录由 core 经 `event` 通知与 host/* 反向通道完成（W8 宿主接线 / W10 conformance
@@ -95,11 +95,11 @@ export interface SpawnRunCallbacks {
   /** AgentEvent 出口（→ `event` 通知，runId + 单调 seq 由 server 层组装）。 */
   onEvent: (event: AgentEvent) => void;
   /** 一次性子进程 pid 上报（→ host/childSpawned）。 */
-  onChildSpawned?: (pid: number, recordId: string) => void;
+  onChildSpawned?: (pid: number, subagentId: string) => void;
   /** 子进程状态变更（→ host/childStateChanged；killed 必含）。 */
   onChildStateChanged?: (p: {
     pid: number;
-    recordId: string;
+    subagentId: string;
     state: "running" | "exited";
     killed: boolean;
     exitCode?: number;
@@ -114,7 +114,7 @@ export interface SpawnRunCallbacks {
 /** runSpawnOnce 的入参（协议 EngineRunParams 的引擎侧还原形态）。 */
 export interface SpawnRunParams {
   /** record 锚（= run.params.runId）。 */
-  recordId: string;
+  subagentId: string;
   /** 完整 task 文本（含 schema 指令——协议 task.prompt）。 */
   task: string;
   /** agent 名（slug 派生 + prompt 临时文件名）。 */
@@ -142,7 +142,7 @@ export interface SpawnRunParams {
   /** 中断信号（协议 cancel → server 层 AbortController）。 */
   signal?: AbortSignal;
   /** 根 session id（协议 ctx 还原；嵌套引擎 engine_open 归属键）。 */
-  sessionRootId?: string;
+  mainSessionId?: string;
   /** 追加 system prompt 片段（agent body 之外的调用方片段）。 */
   appendSystemPrompt?: string[];
   /** skill 路径（--skill 多值）。 */
@@ -757,13 +757,13 @@ export async function runSpawnOnce(
   // 路径的 get_state 应答，取先生效者）：值 = 本 run 的 canonical 请求模型
   // （pi 路由恒有值，见 requireCanonicalModelRef）——run 启动即持有，不等握手回包。
   // 注册表条目跨 run 保留（record 复用时接续，不在此处重置）。
-  setRecordModel(params.recordId, `${modelRef.provider}/${modelRef.id}`);
+  setRecordModel(params.subagentId, `${modelRef.provider}/${modelRef.id}`);
   // [M2 D3] prompt 回执 tracker（spawn 成功后装配；finally 必达 dispose——正常
   // 完成 / 异常 / 取消三路都经过）。
   let ackTracker: PromptAckTracker | undefined;
   // [M3 D6] fd3 raw mirror 写入器（env 宣告才创建；per-run，finally 必达 dispose
-  // ——fd 属引擎进程不关闭，跨 run 复用）。seq 归属 recordId（进程级计数器）：
-  // workflow 成员复用导致同 recordId 再次 run 时序号接续，不从 0 重开。
+  // ——fd 属引擎进程不关闭，跨 run 复用）。seq 归属 subagentId（进程级计数器）：
+  // workflow 成员复用导致同 subagentId 再次 run 时序号接续，不从 0 重开。
   let rawMirror: RawMirrorWriter | undefined;
 
   // prepare 期校验已前置（见 requireCanonicalModelRef）：model 缺失在临时文件创建前
@@ -830,7 +830,7 @@ export async function runSpawnOnce(
     });
     // [M3 D6] fd3 镜像写入器：与主解析链同一数据源（stdout 原始 Buffer tap，接线见
     // wireChildStdoutPump）；env 未宣告时 undefined（零 fd3 触点，既有路径不变）。
-    rawMirror = createFd3RawMirrorWriter({ recordId: params.recordId, env: process.env });
+    rawMirror = createFd3RawMirrorWriter({ subagentId: params.subagentId, env: process.env });
 
     // [U1 归并 + kill-chain-architecture §3.3] 杀链切 pi-rpc killPiProcess（SIGKILL
     // 直杀 + 三值判别，与 runtime 主链路同源）。成功两类（signal-delivered /
@@ -838,7 +838,7 @@ export async function runSpawnOnce(
     // settle 通道落终态（settleExitAsKillFailed：killFailed 事实位 + exitPromise
     // 立即 settle，幂等门吸收赛跑）——杀不死的进程永不发 close，等事件 = run 永悬挂。
     const killChild = (): void => {
-      void killPiProcess(child).catch((err) => settleExitAsKillFailed({ child, recordId: params.recordId, runEnd }, err));
+      void killPiProcess(child).catch((err) => settleExitAsKillFailed({ child, subagentId: params.subagentId, runEnd }, err));
     };
     // agent_settled 收割（[modeless 波2] 唯一终结语义）：回合结束（真空闲）resolve 后的
     // 主动 kill，close 带信号但语义是成功（退出码口径与旧 core 收尸等待一致：code ?? 0
@@ -855,7 +855,7 @@ export async function runSpawnOnce(
       params.sessionDir,
       (fields) => {
         const ref = modelRefOfSnapshot(fields)
-        if (ref !== undefined) setRecordModel(params.recordId, ref);
+        if (ref !== undefined) setRecordModel(params.subagentId, ref);
       },
       explicitSessionFile,
     );
@@ -864,7 +864,7 @@ export async function runSpawnOnce(
     // 失败 outcome 收尾，终态文案带诊断快照）。（原零输出看门狗已随时间机制删除。）
     const runCounters = createPromptRunCounters();
     ackTracker = createPromptAckTracker({
-      recordId: params.recordId,
+      subagentId: params.subagentId,
       diagnostics: () => ({
         pid: child.pid,
         bytesWritten: runCounters.bytesWritten,
@@ -897,8 +897,8 @@ export async function runSpawnOnce(
     const stderrTee = attachStderrTee(child);
 
     // 3. 镜像上报（childSpawned 先行——未收上报前宿主 = 无句柄）+ 引擎侧记录
-    registerActiveChild(params.recordId, child);
-    reportChildSpawned(child, params.recordId, callbacks);
+    registerActiveChild(params.subagentId, child);
+    reportChildSpawned(child, params.subagentId, callbacks);
 
     // [D3 协议版 P6] 武装回执上报：武装断言（本函数上方）通过 + 孙进程 spawn 成功
     //（spawnEngineChild 同步抛错即失败，成功返回 = 「孙进程启动确认」的最强可得
@@ -918,7 +918,7 @@ export async function runSpawnOnce(
     // 见 spawn-run-pump.ts；get_state 监听表随 identity tracker 持有）
     const exitPromise = wireChildStdoutPump({
       child,
-      recordId: params.recordId,
+      subagentId: params.subagentId,
       callbacks,
       identity,
       handleSdkEvent,

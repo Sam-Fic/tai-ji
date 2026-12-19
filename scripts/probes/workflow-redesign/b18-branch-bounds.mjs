@@ -73,8 +73,8 @@ async function runBounds(rounds, tag) {
     writeFileSync(scriptPath, LOOP_SCRIPT(rounds))
     const { ports, dispatchLog } = makeFakePorts({})
     const engine = new Workflow2Engine(ports)
-    const started = await engine.startRun({ rootSessionId: `b18-bounds-${tag}`, scriptPath, args: {} })
-    const journalPath = journalPathOf({ dataDir, rootSessionId: `b18-bounds-${tag}` }, started.runId)
+    const started = await engine.startRun({ mainSessionId: `b18-bounds-${tag}`, scriptPath, args: {} })
+    const journalPath = journalPathOf({ dataDir, mainSessionId: `b18-bounds-${tag}` }, started.runId)
     const settled = await waitForEvent(journalPath, (e) => e.type === 'run.settled', 120000)
     const events = readEvents(journalPath) ?? []
     return { tmp, events, settled, dispatchLog, scriptPath, journalPath }
@@ -270,8 +270,8 @@ try {
         behaviors: { 'big-result': () => ({ ok: true, value: spillPayload, rawText: spillPayload, durationMs: 1 }) },
       })
       const engine = new Workflow2Engine(ports)
-      const started = await engine.startRun({ rootSessionId: `b18-spill-${tag}`, scriptPath, args: {} })
-      const journalPath = journalPathOf({ dataDir, rootSessionId: `b18-spill-${tag}` }, started.runId)
+      const started = await engine.startRun({ mainSessionId: `b18-spill-${tag}`, scriptPath, args: {} })
+      const journalPath = journalPathOf({ dataDir, mainSessionId: `b18-spill-${tag}` }, started.runId)
       const settled = await waitForEvent(journalPath, (e) => e.type === 'run.settled', 30000)
       return { tmp, events: readEvents(journalPath) ?? [], settled, scriptPath }
     } finally {

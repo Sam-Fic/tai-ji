@@ -74,7 +74,7 @@ export type Step = {
 	settledAt?: number;
 	status: StepStatus;
 	/** 值 = subagent 记录 id（sa-<uuid>）；字段名冻结（持久化契约，B0 白名单）——实体义 = subagent，record/member 实体词族已退役。 */
-	memberRecordId?: string;
+	memberSubagentId?: string;
 	model?: string;
 	thinkingLevel?: string;
 	/** 落定结果（去 toolCalls 大数组；>128KB 走 spill，事件流只留 spillRef）。 */
@@ -101,7 +101,7 @@ export type PhaseOccurrence = {
 /** run.created 载荷（首帧冻结的运行规格）。 */
 export type WorkflowRunSpec = {
 	runId: string;
-	rootSessionId: string;
+	mainSessionId: string;
 	workflowName: string;
 	slug?: string;
 	/** 纯展示路径，绝不作加载锚（I3：加载只认首帧 scriptSource）。 */
@@ -122,7 +122,7 @@ export type StepOutcomeEnvelope<T = unknown> =
 			value: T;
 			rawText: string;
 			sessionId?: string;
-			memberRecordId?: string;
+			memberSubagentId?: string;
 			sessionFile?: string;
 			toolCallCount?: number;
 			usage?: UsageSummary;
@@ -132,7 +132,7 @@ export type StepOutcomeEnvelope<T = unknown> =
 			ok: false;
 			error: { code: string; message: string };
 			sessionId?: string;
-			memberRecordId?: string;
+			memberSubagentId?: string;
 			sessionFile?: string;
 			toolCallCount?: number;
 			usage?: UsageSummary;
@@ -176,7 +176,7 @@ export type WorkflowRunEvent = WorkflowEventBase &
 				callSiteId?: number;
 				inputHash: string;
 				reuse: boolean;
-				memberRecordId?: string;
+				memberSubagentId?: string;
 				model?: string;
 				thinkingLevel?: string;
 		  }
@@ -190,7 +190,7 @@ export type WorkflowRunEvent = WorkflowEventBase &
 				spillRef?: string;
 				/** spillRef 指向内容的 sha256（journal 内摘要 = 回放校验权威判据）。 */
 				spillSha256?: string;
-				memberRecordId?: string;
+				memberSubagentId?: string;
 				sessionFile?: string;
 				toolCallCount?: number;
 				usage?: UsageSummary;

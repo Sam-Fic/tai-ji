@@ -11,10 +11,10 @@
 /** /subagents RPC action 判别联合。message/start 为 GUI 定向消息通道（设计 §3.3.3，
  *  仅 RPC 分支消费；missing-args 携带 missing 字段供 handler 输出指明缺什么的 usage）。 */
 export type SubagentRpcAction =
-  | { action: "cancel"; recordId: string; requestId?: string }
+  | { action: "cancel"; subagentId: string; requestId?: string }
   | { action: "cancel-missing-id" }
-  | { action: "message"; recordId: string; text: string; requestId?: string }
-  | { action: "message-missing-args"; missing: "recordId" | "text" }
+  | { action: "message"; subagentId: string; text: string; requestId?: string }
+  | { action: "message-missing-args"; missing: "subagentId" | "text" }
   | { action: "start"; slug: string; task: string }
   | { action: "start-missing-args"; missing: "slug" | "task" }
   | { action: "noop" };
@@ -74,12 +74,12 @@ function splitFirstToken(s: string): { token: string; rest: string } | null {
  * 解析 /subagents RPC 命令字符串。
  *
  * 支持格式：
- * - `cancel <id>` → { action: "cancel", recordId }
+ * - `cancel <id>` → { action: "cancel", subagentId }
  * - `cancel`（无 id）→ { action: "cancel-missing-id" }
- * - `message <recordId> <text...>` → { action: "message", recordId, text }
+ * - `message <subagentId> <text...>` → { action: "message", subagentId, text }
  *   text 为第二 token 后的剩余全量（含空格/引号原样；字面 \n 还原为换行、字面 \\ 还原为
  *   反斜杠——composer 定向消息经此协议编码，与 runtime encodeDirectiveText 互逆，设计 §3.3.3）
- * - `message`（缺 recordId 或 text 为空白）→ { action: "message-missing-args", missing }
+ * - `message`（缺 subagentId 或 text 为空白）→ { action: "message-missing-args", missing }
  * - `start <slug> <task...>` → { action: "start", slug, task }（task 同 text 转义协议）
  * - `start`（缺 slug 或 task 为空白）→ { action: "start-missing-args", missing }
  * - 其他（空 / 未知 action / 无参）→ { action: "noop" }
@@ -101,21 +101,21 @@ export function parseSubagentRpcCommand(argsStr: string): SubagentRpcAction {
     // 手动 prompt / 旧调用方不带——缺省 = 无回执面，行为同旧）
     const req = splitFirstToken(idToken.rest);
     if (req && req.token.startsWith("--req=")) {
-      return { action: "cancel", recordId: idToken.token, requestId: req.token.slice("--req=".length) || undefined };
+      return { action: "cancel", subagentId: idToken.token, requestId: req.token.slice("--req=".length) || undefined };
     }
-    return { action: "cancel", recordId: idToken.token };
+    return { action: "cancel", subagentId: idToken.token };
   }
   if (verb === "message" || verb === "start") {
-    // message 与 start 共用解析骨架，仅结果字段名不同（recordId/text vs slug/task）
+    // message 与 start 共用解析骨架，仅结果字段名不同（subagentId/text vs slug/task）
     const isMessage = verb === "message";
-    // 第二 token：message→recordId / start→slug；其后剩余全量（还原换行转义）为 text/task
+    // 第二 token：message→subagentId / start→slug；其后剩余全量（还原换行转义）为 text/task
     const second = splitFirstToken(rest);
     if (!second) {
       return isMessage
-        ? { action: "message-missing-args", missing: "recordId" }
+        ? { action: "message-missing-args", missing: "subagentId" }
         : { action: "start-missing-args", missing: "slug" };
     }
-    // --req=<requestId> 可选标记（subagent-composer 结果文件回执；在 recordId/slug
+    // --req=<requestId> 可选标记（subagent-composer 结果文件回执；在 subagentId/slug
     // 之后、text 之前——text 是剩余全量，标记必须在它前面才可剥离）。缺省 = 无回执面。
     let requestId: string | undefined;
     let textRest = second.rest;
@@ -132,7 +132,7 @@ export function parseSubagentRpcCommand(argsStr: string): SubagentRpcAction {
         : { action: "start-missing-args", missing: "task" };
     }
     return isMessage
-      ? { action: "message", recordId: second.token, text: payload, requestId }
+      ? { action: "message", subagentId: second.token, text: payload, requestId }
       : { action: "start", slug: second.token, task: payload };
   }
   return { action: "noop" };

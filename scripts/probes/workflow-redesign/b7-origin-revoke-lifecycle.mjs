@@ -24,7 +24,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  createRigDirs, startRig, waitReady, rootSessionId, waitIdle,
+  createRigDirs, startRig, waitReady, mainSessionId, waitIdle,
   cleanup, sessionJsonlText, waitFor, obs, fact, finish,
   WORKFLOW2_EXT, BASE_TOOL_ENHANCE_EXT, PENDING_EXT, STRUCTURED_OUTPUT_EXT, PI_BIN,
 } from './b37-lib.mjs'
@@ -170,9 +170,9 @@ async function originGate() {
     mock = rig
     pi = spawnCustom(dirs, [WORKFLOW2_EXT, BASE_TOOL_ENHANCE_EXT, PENDING_EXT, STRUCTURED_OUTPUT_EXT, PROBE_EXT])
     if (!(await waitReady(pi))) throw new Error(`pi not ready; stderr=${pi.stderrText().slice(0, 500)}`)
-    const sid = rootSessionId(pi)
+    const sid = mainSessionId(pi)
     const runsDir = join(dirs.taijiDataDir, 'ext-sessions', sid, 'workflow', 'runs')
-    fact('gate-rootSessionId', sid)
+    fact('gate-mainSessionId', sid)
 
     const mark = pi.mark()
     await waitIdle(pi)
@@ -270,7 +270,7 @@ async function reloadKeepAlive() {
     mock = rig
     pi = spawnCustom(dirs, [WORKFLOW2_EXT, BASE_TOOL_ENHANCE_EXT, PENDING_EXT, STRUCTURED_OUTPUT_EXT, PROBE_EXT])
     if (!(await waitReady(pi))) throw new Error(`pi not ready; stderr=${pi.stderrText().slice(0, 500)}`)
-    const sid = rootSessionId(pi)
+    const sid = mainSessionId(pi)
     const runsDir = join(dirs.taijiDataDir, 'ext-sessions', sid, 'workflow', 'runs')
     const { jp } = await startLooperRun(pi, runsDir, 'reload-runId', 'looper never started a step')
 
@@ -365,7 +365,7 @@ async function revokeGateAndShutdown() {
     mock = rig
     pi = spawnCustom(dirs, [WORKFLOW2_EXT, BASE_TOOL_ENHANCE_EXT, PENDING_EXT, STRUCTURED_OUTPUT_EXT, PROBE_EXT])
     if (!(await waitReady(pi))) throw new Error(`pi not ready; stderr=${pi.stderrText().slice(0, 500)}`)
-    const sid = rootSessionId(pi)
+    const sid = mainSessionId(pi)
     const runsDir = join(dirs.taijiDataDir, 'ext-sessions', sid, 'workflow', 'runs')
     const { runId, jp } = await startLooperRun(pi, runsDir, 'nav-runId', 'looper never started')
 
@@ -539,7 +539,7 @@ async function setupD1MissedNotice(dirs) {
   })
   const d1 = spawnCustom(dirs, [WORKFLOW2_EXT, PENDING_EXT, STRUCTURED_OUTPUT_EXT])
   if (!(await waitReady(d1))) throw new Error(`D1 not ready; stderr=${d1.stderrText().slice(0, 500)}`)
-  const sid = rootSessionId(d1)
+  const sid = mainSessionId(d1)
   const runsDir = join(dirs.taijiDataDir, 'ext-sessions', sid, 'workflow', 'runs')
   const fastRunId = await runTwoWorkflowsViaExplicitPrompts(d1, dirs, runsDir)
   const loopRunId = await sigkillInFlightLooper(d1, runsDir, fastRunId)

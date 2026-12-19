@@ -21,7 +21,7 @@
 //
 // 测试纪律：registerFakePiEngine 协议替身（conversation-continuation.test.ts 同源
 // setup 形态，真实 timers + vi.waitFor）；sessionFile/marker 全部落 mkdtemp 自建目录；
-// store 走服务内嵌真实 SubagentRecordStore（acquireWriteLease/settleRound 真实实现）。
+// store 走服务内嵌真实 SubagentStore（acquireWriteLease/settleRound 真实实现）。
 
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -34,25 +34,25 @@ import { clearEngines } from "../engine/registry.ts";
 import { registerFakePiEngine, type FakePiEnginePort } from "./helpers/fake-engine-port.ts";
 import { emptyRegistry } from "./helpers/model-registry-mock.ts";
 import { makePi, type PiMock } from "./helpers/pi-mock.ts";
-import { createSubagentSession } from "../persistence/execution-record.ts";
+import { createSubagentState } from "../persistence/subagent-execution.ts";
 import { ModelConfigService } from "../assembly/model-config-service.ts";
-import type { SubagentRecordStore } from "../persistence/record-store.ts";
+import type { SubagentStore } from "../persistence/subagent-store.ts";
 import { SubagentService } from "../subagent-service.ts";
 import { _resetCoreSpawnedChildrenMirrorForTest } from "../engine/host/spawned-children.ts";
-import type { SubagentSessionResult, SubagentSession } from "../domain/record-model.ts";
+import type { SubagentResult, SubagentState } from "../domain/subagent-model.ts";
 
 interface ServiceInternals {
-  store: SubagentRecordStore;
+  store: SubagentStore;
   runOrchestration: {
-    settleOneShotRound: (record: SubagentSession, result: SubagentSessionResult, aborted: boolean) => Promise<void>;
-    finalizeEngineOutcome: (record: SubagentSession, outcome: AgentOutcome) => Promise<boolean>;
+    settleOneShotRound: (record: SubagentState, result: SubagentResult, aborted: boolean) => Promise<void>;
+    finalizeEngineOutcome: (record: SubagentState, outcome: AgentOutcome) => Promise<boolean>;
   };
 }
 
 function makeService(): {
   agentDir: string;
   service: SubagentService;
-  store: SubagentRecordStore;
+  store: SubagentStore;
   pi: PiMock;
   fake: FakePiEnginePort;
   runOrchestration: ServiceInternals["runOrchestration"];
@@ -129,14 +129,14 @@ describe("spawn 侧写权声明挂钩（D3a v8 时机①——U2b/C3）", () => 
   it("[modeless 波1·adopt 链退役] 引擎死亡（run reject）→ Continuation 失败分支收尾：record 落 idle 可恢复 + 失败通知", async () => {
     const h = makeService();
     try {
-      const record = createSubagentSession("bg-engine-death", {
+      const record = createSubagentState("bg-engine-death", {
         agent: "general-purpose",
         model: "prov/model-1",
         mode: "background",
         taskPrompt: "t",
         slug: "engine-death",
         startedAt: 1000,
-        rootSessionId: "root-session",
+        mainSessionId: "root-session",
         controller: new AbortController(),
       });
       await h.store.register(record);
@@ -171,7 +171,7 @@ describe("spawn 侧写权声明挂钩（D3a v8 时机①——U2b/C3）", () => 
       h.fake.runs[0]!.settle({ content: "wf done", sessionFile });
       const result = await execP;
 
-      // 成功应答映射（workflow 域 SubagentSessionResult.content 承载正文）
+      // 成功应答映射（workflow 域 SubagentResult.content 承载正文）
       expect(result.content).toBe("wf done");
       // [two-state-convergence U4] 回合结束翻边 idle——record 经 getMutable 断言
       //（listRunningMutable 是 running 过滤视图，不再含回合结束收尾 record）。
@@ -194,14 +194,14 @@ describe("settleOneShotRound SP-5 成功分支 → store.settleRound 接线（U2
     try {
       const sessionFile = path.join(h.agentDir, "sp5-session.jsonl");
       fs.writeFileSync(sessionFile, "{}\n", "utf-8");
-      const record = createSubagentSession("bg-sp5", {
+      const record = createSubagentState("bg-sp5", {
         agent: "general-purpose",
         model: "prov/model-1",
         mode: "background",
         taskPrompt: "t",
         slug: "sp5",
         startedAt: 1000,
-        rootSessionId: "root-session",
+        mainSessionId: "root-session",
         controller: new AbortController(),
       });
       record.roundIndex = 1;

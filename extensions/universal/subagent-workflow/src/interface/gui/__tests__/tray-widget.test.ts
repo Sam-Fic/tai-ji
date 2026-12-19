@@ -11,7 +11,7 @@
 //     后 TUI 与 GUI 信息量等价（D8 TUI 文本臂语义）；
 //     badge/progress.label 条件 = running>0 才推（demo v3 角标规则——红色 0 根因即推送侧
 //     0 照推），progress.current/total 恒保留（面板 head 计数回落「0/2」）；
-//     行 action.hostAction 声明（M2 入口复活：drawer → ui.subagent + params.recordId，
+//     行 action.hostAction 声明（M2 入口复活：drawer → ui.subagent + params.subagentId，
 //     逐行取该行 record.id——AX2「面板交互能力与目标容器等价」的入口半边）；
 //   ②构建者——分桶判据（占用谓词镜像）/ 空记录清屏 / 推送器 attach 初始推送 +
 //     onChange 事件驱动重推（微任务合并）+ detach 退订；
@@ -52,7 +52,7 @@ import {
   segmentItems,
   trayWidgetMocks,
 } from "../../../__tests__/tray-widget-test-fixtures.ts";
-import type { SubagentRecordView } from "@zhushanwen/subagent-core";
+import type { SubagentView } from "@zhushanwen/subagent-core";
 import {
   SUBAGENT_TRAY_VIEW_ID,
   buildSubagentTrayWidget,
@@ -61,7 +61,7 @@ import {
 
 /** subagent 托盘 widget 构造（中文文案 locale 固定）。推送器路径的 locale 由推送时读取
  *  决定（en-US 缺省），其标题断言按该口径单独断言。 */
-function buildWidget(records: readonly SubagentRecordView[]): ReturnType<typeof buildSubagentTrayWidget> {
+function buildWidget(records: readonly SubagentView[]): ReturnType<typeof buildSubagentTrayWidget> {
   return buildSubagentTrayWidget(records, TRAY_TEST_LOCALE);
 }
 
@@ -132,11 +132,11 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
             label: "取消",
             kind: "danger",
             commandId: "taiji.subagentCancel",
-            args: { recordId: "r-run" },
+            args: { subagentId: "r-run" },
             confirm: "确认取消？",
           },
         ],
-        action: { hostAction: { kind: "drawer", tabId: "ui.subagent", params: { recordId: "r-run" } } },
+        action: { hostAction: { kind: "drawer", tabId: "ui.subagent", params: { subagentId: "r-run" } } },
       },
     ]);
     expect(endedItems).toEqual([
@@ -146,7 +146,7 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
         status: "done",
         depth: 0,
         subLabel: "wrk",
-        action: { hostAction: { kind: "drawer", tabId: "ui.subagent", params: { recordId: "r-end" } } },
+        action: { hostAction: { kind: "drawer", tabId: "ui.subagent", params: { subagentId: "r-end" } } },
       },
     ]);
   });
@@ -176,21 +176,21 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
     expect(endedItems[0].fullLabel).toBe(ref);
   });
 
-  it("行 action.hostAction：drawer → ui.subagent + params.recordId = 该行 record.id（M2 入口复活）", () => {
+  it("行 action.hostAction：drawer → ui.subagent + params.subagentId = 该行 record.id（M2 入口复活）", () => {
     const result = buildWidget([
       makeRecord({ id: "rec-alpha", agent: "reviewer", slug: "rev", status: "running", stopReason: undefined }),
       makeRecord({ id: "rec-beta", agent: "worker", slug: "wrk", status: "idle" }),
     ]);
-    // 两段行同权可点（进行中与已结束都能查看对话流）；recordId 逐行取该行 record.id
+    // 两段行同权可点（进行中与已结束都能查看对话流）；subagentId 逐行取该行 record.id
     expect(rowHostAction(segmentItems(result!.gui.component, 0)[0])).toEqual({
       kind: "drawer",
       tabId: "ui.subagent",
-      params: { recordId: "rec-alpha" },
+      params: { subagentId: "rec-alpha" },
     });
     expect(rowHostAction(segmentItems(result!.gui.component, 1)[0])).toEqual({
       kind: "drawer",
       tabId: "ui.subagent",
-      params: { recordId: "rec-beta" },
+      params: { subagentId: "rec-beta" },
     });
     // 行 action 只声明导航、不声明 commandId（导航不经命令链，与 action-bar item 的两条路径互斥）
     for (const segment of [0, 1]) {
@@ -333,7 +333,7 @@ describe("createSubagentTrayWidgetPusher 推送器", () => {
     return { mode: "rpc", hasUI: true, sessionManager: { getSessionId: () => "s-1" } };
   }
 
-  function wireService(records: SubagentRecordView[]) {
+  function wireService(records: SubagentView[]) {
     const listeners = new Set<() => void>();
     const collect = vi.fn(() => records);
     const onChange = vi.fn((listener: () => void) => {

@@ -4,9 +4,9 @@
 // 件改插件推 widget 树，宿主自建分桶/计数/专属面板退役——「树由谁构造」从宿主换到
 // 插件进程，判据 = 事件源头在插件进程内）。
 //
-// 数据源 = subagent-core SubagentRecordStore 查询面（getSubagentService().queries）：
+// 数据源 = subagent-core SubagentStore 查询面（getSubagentService().queries）：
 // collectRecords 四源合并（内存 running ∪ 磁盘重建 ∪ 主 session entry ∪ manifest），
-// rootSession 过滤在查询面内收敛（与宿主侧 recordsOf(sessionId) 同分区语义）；磁盘
+// mainSession 过滤在查询面内收敛（与宿主侧 recordsOf(sessionId) 同分区语义）；磁盘
 // 重建天然覆盖宿主重启后的冷读收敛（S6 重启观察点——startup-sweep / ADR-0161 补写
 // 的事件经折叠进同一重建规则，不丢形态）。变更驱动 = queries.onChange（core 状态迁移
 // 点同步出口），queueMicrotask 合并同 tick 多次触发后重推（微任务清空是构造性保证，
@@ -29,7 +29,7 @@ import {
   type GuiContext,
   type HostContainerAction,
 } from "@zhushanwen/extension-protocol";
-import { displayAgentName, getSubagentService, type SubagentRecordView } from "@zhushanwen/subagent-core";
+import { displayAgentName, getSubagentService, type SubagentView } from "@zhushanwen/subagent-core";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { t, readUiLocale, type UiLocale } from "../../i18n.ts";
@@ -69,7 +69,7 @@ const TRAY_RECORD_LIMIT = 50;
 // ── widget 树构造（纯函数，单测锚点）─────────────────────────────────────────
 
 /** 行状态映射：running 在途 → running；失败轮 → failed（红点）；其余收尾 → done。 */
-function rowStatusOf(record: SubagentRecordView): "running" | "done" | "failed" | undefined {
+function rowStatusOf(record: SubagentView): "running" | "done" | "failed" | undefined {
   if (isRunningProjection(record)) return "running";
   if (failedRoundOf(record) !== undefined) return "failed";
   return "done";
@@ -79,12 +79,12 @@ function rowStatusOf(record: SubagentRecordView): "running" | "done" | "failed" 
  *  agent 名——slug 与失败分类迁 subLabel 副文本位，不再「 · 」拼接单行文本。
  *  显示值取 basename 短名（record.agent 是 `.md` 绝对路径，长路径挤占行宽）；
  *  完整引用经 fullLabel 进悬停浮层/复制（host ListTree 消费）。 */
-function rowLabelOf(record: SubagentRecordView): string {
+function rowLabelOf(record: SubagentView): string {
   return displayAgentName(record.agent);
 }
 
 /** 行完整文本（悬停/复制用）：数据层原文不动——record.agent 即 agent ref 绝对路径。 */
-function rowFullLabelOf(record: SubagentRecordView): string {
+function rowFullLabelOf(record: SubagentView): string {
   return record.agent;
 }
 
@@ -92,7 +92,7 @@ function rowFullLabelOf(record: SubagentRecordView): string {
  *  非失败（failedRoundOf 判据同源排除）：不拼失败词也不落 failed 点——拼上会与真
  *  失败同视觉，违反行的中性/危险二分（中止事实仍以「已结束」段行可见，非丢弃）。
  *  返回空串 = 无副文本（推送侧转字段缺省，ListTree 空串同「未声明」口径）。 */
-function rowSubLabelOf(record: SubagentRecordView): string {
+function rowSubLabelOf(record: SubagentView): string {
   const parts: string[] = [];
   if (record.slug) parts.push(record.slug);
   const failure = failedRoundOf(record)?.failure;
@@ -113,7 +113,7 @@ function rowSubLabelOf(record: SubagentRecordView): string {
  * 按钮文案经 i18n 词典（D9：随 UI 语言）——locale 由构造调用方显式传入（纯函数），
  * 文案主权在推送方（扩展），宿主持 title 模板不持按钮文案（D9 已否决宿主翻译插件文案）。
  */
-function rowActionsOf(record: SubagentRecordView, locale: UiLocale): ActionBarItem[] {
+function rowActionsOf(record: SubagentView, locale: UiLocale): ActionBarItem[] {
   if (isRunningProjection(record)) {
     return [
       {
@@ -121,12 +121,12 @@ function rowActionsOf(record: SubagentRecordView, locale: UiLocale): ActionBarIt
         label: t("tray.action.cancel", undefined, locale),
         kind: "danger",
         commandId: SUBAGENT_CANCEL_COMMAND_ID,
-        args: { recordId: record.id },
+        args: { subagentId: record.id },
         confirm: t("tray.action.cancelConfirm", undefined, locale),
       },
     ];
   }
-  // task 是 SubagentRecordView 必需字段（string，磁盘/内存源均有）；slug 磁盘重建源旧文件
+  // task 是 SubagentView 必需字段（string，磁盘/内存源均有）；slug 磁盘重建源旧文件
   // 可能缺失、契约明示兜底空串（core assembly/types.ts「磁盘重建源旧文件可能缺失→兜底
   // 空串」）。任一为空串 = 无原文可派（存量或异常构造路径）→ 按设计降级不渲染，防渲染出
   // 点击必错的按钮：retry args 原样携带 slug，宿主 hostStringArg 对空串 throw（数据缺失
@@ -152,12 +152,12 @@ function rowActionsOf(record: SubagentRecordView, locale: UiLocale): ActionBarIt
  * 协议字段显式承载，禁止独立兄弟组件模拟）。
  *
  * 行 action（M2 入口复活）：声明 hostAction 后行渲染为可点原生 button，点击经宿主容器
- * 导航执行器打开右抽屉 subagent tab 并用 params.recordId 定位该子代理（drawer.tab 族
+ * 导航执行器打开右抽屉 subagent tab 并用 params.subagentId 定位该子代理（drawer.tab 族
  * 登记键；core openDrawerTab 命中 subagent 时经 openSubagent 编排写选中态，与 doc tab
  * 的 commandName/filePath 定位参数同构）。导航是安全操作，不随 pin 态门控（D6 只门控
  * 行内操作按钮）——两段（进行中/已结束）行同权可点，终态行同样可查看对话流。
  */
-function traySegment(records: readonly SubagentRecordView[], locale: UiLocale): GuiComponent[] {
+function traySegment(records: readonly SubagentView[], locale: UiLocale): GuiComponent[] {
   const children: GuiComponent[] = [];
   for (const record of records) {
     const subLabel = rowSubLabelOf(record);
@@ -180,7 +180,7 @@ function traySegment(records: readonly SubagentRecordView[], locale: UiLocale): 
               hostAction: {
                 kind: "drawer",
                 tabId: SUBAGENT_DRAWER_TAB_ID,
-                params: { recordId: record.id },
+                params: { subagentId: record.id },
               } satisfies HostContainerAction,
             },
           },
@@ -194,7 +194,7 @@ function traySegment(records: readonly SubagentRecordView[], locale: UiLocale): 
 /** TUI text 臂行组装（D8 TUI 文本臂语义，R1 修复轮）：GUI 行拆字段后 text 臂自行
  *  组装完整拼接文本 `agent · slug · 失败分类`——slug/失败分类不随 GUI 字段拆分静默
  *  丢弃，TUI 与 GUI 信息量等价（独立 pi CLI 用户经 setWidgetDual 的 text 分支呈现）。 */
-function rowTextOf(record: SubagentRecordView): string {
+function rowTextOf(record: SubagentView): string {
   const parts = [record.agent];
   const sub = rowSubLabelOf(record);
   if (sub !== "") parts.push(sub);
@@ -202,7 +202,7 @@ function rowTextOf(record: SubagentRecordView): string {
 }
 
 /** TUI 文本臂（pi 原生 widget 行——非 rpc/TUI 模式经 setWidgetDual 的 text 分支呈现）。 */
-function trayTextLines(records: readonly SubagentRecordView[]): string[] {
+function trayTextLines(records: readonly SubagentView[]): string[] {
   return records.map((record) => {
     const state = isRunningProjection(record) ? "running" : failedRoundOf(record) ? "failed" : "done";
     return `[${state}] ${rowTextOf(record)}`;
@@ -223,7 +223,7 @@ function trayTextLines(records: readonly SubagentRecordView[]): string[] {
  * 进程态读取。界面语言切换后下一次推送即生效（无指纹跳推，见本文件推送器）。
  */
 export function buildSubagentTrayWidget(
-  records: readonly SubagentRecordView[],
+  records: readonly SubagentView[],
   locale: UiLocale,
 ): DualWidgetContent | undefined {
   if (records.length === 0) return undefined;

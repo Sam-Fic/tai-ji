@@ -59,10 +59,10 @@ import { registerMessageManageTool } from "./interface/tool/message-manage-tool.
 // ═══ interface/ 层（tools/commands/tui 合并） ═══
 import { registerSubagentsCommand } from "./interface/command/subagents.ts";
 // [subagent-model-switch U6] /subagent-model 的 RPC 通道消费实现在
-// workflow2/commands.ts 注册（runId 与 recordId 两分支同一 handler，见该文件）；
-// interface/command/subagent-model.ts 的 runSubagentModelRpc 是其 recordId 域单实现。
+// workflow2/commands.ts 注册（runId 与 subagentId 两分支同一 handler，见该文件）；
+// interface/command/subagent-model.ts 的 runSubagentModelRpc 是其 subagentId 域单实现。
 // 此处不得再 registerSubagentModelCommand——pi loader 的 commands.set 是后写覆盖，
-// 双注册会让 recordId 分支（聊天域热切）静默失效。
+// 双注册会让 subagentId 分支（聊天域热切）静默失效。
 // ═══ workflow2 域（合入——引擎装配 + 注册面 + 生命周期挂点） ═══
 import { mountWorkflow2Domain } from "./workflow2/index.ts";
 // ═══ 会话生命周期装配 seam（测试可注入 fake 依赖）═══

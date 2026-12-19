@@ -211,7 +211,7 @@ export type ResolveResult =
       /**
        * 内容源路径。pi = session .jsonl 绝对路径；zcode 路由命中（非 family）= 会话库
        * .sqlite 绝对路径（loadParsed 按 zcodeAnchor 分流，safeParse 不会以此路径开
-       * JSONL）；zcode family 路由 = rootSessionId 反查的 .jsonl 路径（反查未命中为
+       * JSONL）；zcode family 路由 = mainSessionId 反查的 .jsonl 路径（反查未命中为
        * 空串——仅作树构建 sessionFile 用途，buildExecutionTree 侧归一为 undefined）。
        */
       fileName: string
@@ -247,7 +247,7 @@ function expandHome(p: string): string {
 
 /**
  * 把 session 参数解析到唯一完整 id（design §6.1 M0 + U2/U3）。三形态各拆独立解析器：
- * resolveBySessionPath（① 绝对路径/~）→ resolveByRecordId（② sa- 前缀）→ resolveByFragment（③ 片段）。
+ * resolveBySessionPath（① 绝对路径/~）→ resolveBySubagentId（② sa- 前缀）→ resolveByFragment（③ 片段）。
  * 错误契约（U3）：① 文件不存在/非 .jsonl/header 读不出 → F6 风格；② sessionFile GC → ES1（manifest 元数据 + 👉）；
  * sa-id 0/>1 命中 → ES2（👉 family）。仅用于 family/outline/expand/detail/search/export/extract/workflow/result
  *（find 自行调 findSessions，零匹配时返回空 + 提示，不抛错；doctor 为环境自检，无 session 解析）。
@@ -299,7 +299,7 @@ async function resolveSessionId(
  *   命中即止）：`{kind:'zcode'}` → zcode 读链；`{kind:'anchor-missing'}` →
  *   `zcode_anchor_missing`。
  * ② `{kind:'not-zcode'}` → **pi 现路径零改动承接**：pi manifest 有命中即走既有
- *   `resolveByRecordId`（engine 缺省/'pi' 形态，行为与今天逐字节一致）。
+ *   `resolveBySubagentId`（engine 缺省/'pi' 形态，行为与今天逐字节一致）。
  * ③ pi 无命中（今天此处直接 ES2）→ entry 兜底（§3.5 第②层，仅 liveSessionDir 内，
  *   越界显式失败）：命中 → zcode 读链；未命中 → `zcode_record_not_found` + 👉
  *  （§3.4：sa-id 语境的统一错误范围——F14 agent 唯一持有的 id 就是 sa-id，指引动作
@@ -325,7 +325,7 @@ async function resolveSaIdRoute(
   // not-zcode：pi manifest 命中 → 现路径（同一 manifests 传入，不二次扫描）
   const manifests = prefetchedManifests ?? (await listRecordManifests(agentDir))
   if (manifests.some((m) => m.id === session)) {
-    return resolveByRecordId(session, agentDir, manifests)
+    return resolveBySubagentId(session, agentDir, manifests)
   }
   // entry 兜底（§3.5 第②层）：候选 = liveSessionDir 内主 session 文件（第一梯队
   // 只在 liveSessionDir 内做，根内全扫不做——越界显式失败）
@@ -381,12 +381,12 @@ async function liveSessionCandidateFiles(
 
 /**
  * zcode 锚 → ResolveResult（路由命中后的 action 分叉）：
- * - family：以**发起 session（rootSessionId）**为家族视图入口——zcode 会话无 JSONL
- *   文件，buildFamilyFromFs 的 byId 索引查不到锚 sessionId；zcode 节点按 rootSessionId
- *   挂载（D5-1），rootSessionId 视图即「该 subagent 的后代与关联」（§3.4 指引语义）。
- *   rootSessionId 取自 `listZcodeManifests` 枚举（readZcodeManifest 直读信号只携带锚，
- *   不携带 rootSessionId——family 是低频 action，枚举一次可接受）。fileName 按完整
- *   rootSessionId 反查其 .jsonl 路径回填（MF-1 链路：recursive 树 main root 填
+ * - family：以**发起 session（mainSessionId）**为家族视图入口——zcode 会话无 JSONL
+ *   文件，buildFamilyFromFs 的 byId 索引查不到锚 sessionId；zcode 节点按 mainSessionId
+ *   挂载（D5-1），mainSessionId 视图即「该 subagent 的后代与关联」（§3.4 指引语义）。
+ *   mainSessionId 取自 `listZcodeManifests` 枚举（readZcodeManifest 直读信号只携带锚，
+ *   不携带 mainSessionId——family 是低频 action，枚举一次可接受）。fileName 按完整
+ *   mainSessionId 反查其 .jsonl 路径回填（MF-1 链路：recursive 树 main root 填
  *   sessionFile 后才能读到该 session 自身发起的 workflow run）；反查未命中（文件已
  *   GC）回退空串（buildExecutionTree 侧归一为 undefined，树退化为无 sessionFile
  *   root，不伪造路径）。
@@ -402,14 +402,14 @@ async function resolveZcodeRoute(
 ): Promise<ResolveResult> {
   if (action === 'family') {
     const zcodeNodes = await listZcodeManifests(agentDir)
-    const rootSessionId = zcodeNodes.find((n) => n.id === saId)?.rootSessionId
+    const mainSessionId = zcodeNodes.find((n) => n.id === saId)?.mainSessionId
     // 枚举未含该 id（直读命中与枚举之间 manifest 被迁移的极端窗口）→ 退回锚 sessionId，
     // 后续 byId 查不到走既有 not-found 错误范围（不静默伪造家族）
-    if (rootSessionId === undefined) {
+    if (mainSessionId === undefined) {
       return { kind: 'ok', sessionId: anchor.sessionId, fileName: '' }
     }
-    const rootFile = await findSessionFileById(rootSessionId, agentDir, liveSessionDir)
-    return { kind: 'ok', sessionId: rootSessionId, fileName: rootFile ?? '' }
+    const rootFile = await findSessionFileById(mainSessionId, agentDir, liveSessionDir)
+    return { kind: 'ok', sessionId: mainSessionId, fileName: rootFile ?? '' }
   }
   return { kind: 'ok', sessionId: anchor.sessionId, fileName: anchor.dbPath, zcodeAnchor: anchor }
 }
@@ -453,7 +453,7 @@ function resolveBySessionPath(session: string): ResolveResult {
  *（禁止降级 record.id——sa- 形态不可当 sessionId，CQ3 决策）。批量调用方传预取列表
  *（S3：避免逐 id 全量重扫）；单 id 调用点现场扫一次。
  */
-async function resolveByRecordId(session: string, agentDir: string, prefetchedManifests: RecordManifest[] | undefined): Promise<ResolveResult> {
+async function resolveBySubagentId(session: string, agentDir: string, prefetchedManifests: RecordManifest[] | undefined): Promise<ResolveResult> {
   const manifests = prefetchedManifests ?? (await listRecordManifests(agentDir))
   const hits = manifests.filter((m) => m.id === session)
   if (hits.length === 0) {

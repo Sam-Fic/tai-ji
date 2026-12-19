@@ -42,9 +42,9 @@ CLI `-p` 降级路径：`kimi -p "<prompt>" --output-format stream-json`（apps/
 | ctx.schemaEnv | 无对应 | — | 不可达（kimi env overlay 只承载模型配置，无 schema 通道） |
 | ctx.ctxModel | 无独立通道 | — | kimi 无 ctx 模型分离概念；不可达 |
 | ctx.streamMode | 恒 stream | events-map.ts:31-42 等 delta 映射 | 引擎恒流式；coarse 请求被忽略 |
-| ctx.sessionRootId | 无对应 | — | kimi 无 relay 归属概念；忽略 |
+| ctx.mainSessionId | 无对应 | — | kimi 无 relay 归属概念；忽略 |
 | ctx.sessionDir | `KIMI_CODE_HOME`（引擎数据根粒度，非 per-session） | bootstrap.ts:162-165 | 映射到 spawn env，粒度粗于 taiji 语义 |
-| resume.recordId | 无对应 | — | core 预建 record 关联键，适配层自持 |
+| resume.subagentId | 无对应 | — | core 预建 record 关联键，适配层自持 |
 | resume.resume.sessionRef | `session/resume` / `session/load` params.sessionId | server.ts:305-314,289-303 | 见 §6 sessionRef 构成建议 |
 
 ## 3. 事件映射表
@@ -158,8 +158,8 @@ ToolCallResult.content 装载口径：ToolResultEvent.output 为 unknown（event
 | host/log{level,component,message,data?} | 无 ACP 标准日志反向通道 | 合成：引擎进程 stderr 排空按行转 host/log（level=warn/error 按内容判别，缺省 debug）；acp-server 自身日志落本地 stderr（log.ts） | start.ts:236-239 |
 | host/streamDelta{runId,delta} | 无独立加速通道（agent_message_chunk 即流式主通道） | 合成：text_delta 转 event 通知的同时双发 host/streamDelta | events-map.ts:31-42 |
 | host/handleReady{runId,sessionRef}（已退役） | session id 在 `session/new` 应答即返回 | 通道已删：会话锚经 run 应答 handle.data.sessionRef 回传（合成：应答落地时取 session id） | server.ts:252,302,313 |
-| host/childSpawned{pid,recordId} | 无 per-task 子进程面（引擎 in-process；Bash 经 client terminal reverse-RPC 时 terminalId 非进程 pid） | 合成：引擎常驻进程 spawn 时上报一次（pid=引擎进程）；不供杀链 | session.ts:858-874 |
-| host/childStateChanged{pid,recordId,state,killed,exitCode?} | 无对应 | 合成：宿主进程管理器感知引擎进程退出（exitCode/signal 由 wait 取得）；run 级粒度由 runId 收敛推导 | — |
+| host/childSpawned{pid,subagentId} | 无 per-task 子进程面（引擎 in-process；Bash 经 client terminal reverse-RPC 时 terminalId 非进程 pid） | 合成：引擎常驻进程 spawn 时上报一次（pid=引擎进程）；不供杀链 | session.ts:858-874 |
+| host/childStateChanged{pid,subagentId,state,killed,exitCode?} | 无对应 | 合成：宿主进程管理器感知引擎进程退出（exitCode/signal 由 wait 取得）；run 级粒度由 runId 收敛推导 | — |
 
 session/cancel 与 ping 对应物：`session/cancel` 通知（server.ts:430-445）→ 协议 cancel 正向方法（适配层发出后等待该 run 的终态应答）；ACP `session/prompt` 请求级取消走 JSON-RPC `$/cancel_request`（server.ts:402-428 与 session/cancel 汇入同一路径 session.ts:980-1010 `agent.cancel({turnId})`）。**ping 无对应**：ACP 方法集无 ping（server.ts:694-715 全集），健康检查替代 = initialize/version 应答往返或 JSON-RPC 层空请求；静默 ≠ 卡死判据按 ADR-0047 用事件流活性（activity 合成信号）。
 
@@ -198,7 +198,7 @@ session/cancel 与 ping 对应物：`session/cancel` 通知（server.ts:430-445�
 - 四项细分 usage 的 ACP 通路 → 不可达（§5，需 klient 直连或 acp-server 扩展）。
 - host/askUser 的 notify/setStatus/setWidget/setTitle/set_editor_text 五 method → {unsupported:true}。
 - ping / host/childSpawned / host/childStateChanged 原生形态 → 合成（§7）。
-- ctx.ctxModel / ctx.sessionRootId / task.idleTimeoutMs / task.scene / task.description → 无对应，忽略或宿主自持。
+- ctx.ctxModel / ctx.mainSessionId / task.idleTimeoutMs / task.scene / task.description → 无对应，忽略或宿主自持。
 
 **语义错配**（两侧词表/生命周期不同构，映射时须显式折算）：
 

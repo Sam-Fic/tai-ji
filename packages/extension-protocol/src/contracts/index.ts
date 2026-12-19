@@ -68,7 +68,7 @@ import { SubagentForkNoticeContract as Contract99 } from "./subagent-fork-notice
 import { SubagentDirectiveContract as Contract68 } from "./subagent-directive"
 import { SubagentEngineChangedContract as Contract69 } from "./subagent-engine-changed"
 import { SubagentIdentityContract as Contract70 } from "./subagent-identity"
-import { SubagentRecordEntryContract as Contract71 } from "./subagent-record"
+import { SubagentEntryContract as Contract71 } from "./subagent-record"
 import { ExtensionLogWorkflow2TrayContract as Contract97 } from "./workflow2-tray__log"
 import { SubagentManifestInvalidStatusContract as Contract73 } from "./subagent__manifest-invalid-status"
 import { SubagentManifestWriteFailedContract as Contract74 } from "./subagent__manifest-write-failed"

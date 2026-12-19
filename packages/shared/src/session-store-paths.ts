@@ -168,7 +168,7 @@ export function getSessionLogsDir(sessionId: string, dataDir: string): string {
 /**
  * subagent 记录目录（`<root>/<sessionId>/subagents/`，域 9）。
  *
- * 分区键 = rootSessionId（record 字段是既有关联权威）；子结构
+ * 分区键 = mainSessionId（record 字段是既有关联权威）；子结构
  * sessions/（子代理会话 jsonl）· records/（record 执行状态）· model-switch/（模型
  * 切换交接信箱）· message/（定向消息信箱）见四个具名子函数。
  *
@@ -204,7 +204,7 @@ export function getSessionSubagentMessageDir(sessionId: string, dataDir: string)
  * workflow 运行状态目录（`<root>/<sessionId>/workflow/`，域 10）。
  *
  * run 状态记录落 `<root>/<sessionId>/workflow/runs/<runId>.record.jsonl`；分区键 =
- * rootSessionId（run 创建记录字段）。
+ * mainSessionId（run 创建记录字段）。
  *
  * @param sessionId 根会话 id（同域校验，非法 throw）
  * @param dataDir   数据根目录（必传，见 getSessionStoreDir）

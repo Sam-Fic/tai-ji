@@ -29,7 +29,7 @@
  * pi 的历史读取不经过本文件：session-records.getSubagentHistory 的 pi 分支保持现有
  * JSONL 直读链（getHistoryFromFilePath），A1 守护。
  */
-import type { SubagentRecord, Message } from '@taiji/shared'
+import type { Subagent, Message } from '@taiji/shared'
 import { getDataDir } from '@taiji/shared/paths'
 import {
   readSubagentHistoryMessages,
@@ -212,7 +212,7 @@ export function disposeRuntimeEngineClients(): Promise<void> {
  * pi。非 trim 透传（空白 id 在 core 编排层 reader registry miss 落③级，与收敛前
  * 行为等价）。
  */
-export function extractRecordEngine(record: SubagentRecord): string {
+export function extractRecordEngine(record: Subagent): string {
   // 单一裁决点委派 core：engine 缺失且无原生引擎锚 → pi 缺省（存量零迁移）；
   // 缺失但带原生锚（engineHandle.sessionRef 非空）→ 抛 RecordEngineIdentityError。
   // 本地复刻一份「缺省即 pi」会让损坏 record 在此先被判成 pi，core 侧检查永不触达。
@@ -235,7 +235,7 @@ export function extractRecordEngine(record: SubagentRecord): string {
  * @param dataDir taiji 数据根（getDataDir() 产物；协议 read.dataDir 与 journal/
  *                dbPath 白名单经同一份 paths.ts 布局 SSOT 推导，禁自拼）
  */
-export async function readEngineSubagentHistory(record: SubagentRecord, dataDir: string): Promise<Message[]> {
+export async function readEngineSubagentHistory(record: Subagent, dataDir: string): Promise<Message[]> {
   ensureRuntimeEngineWiring()
   const engineId = extractRecordEngine(record)
   if (engineId !== DEFAULT_SUBAGENT_ENGINE) ensureProtocolReaderFor(engineId)

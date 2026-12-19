@@ -84,7 +84,7 @@ function setupWithFakeEngine(): SetupResult & { fake: FakePiEnginePort } {
 /** [D3-⑤] execNesting（公共层 ExecutionNestingContext）.run 的 duck-type（绕过
  * import AsyncLocalStorage，足够本组用例——私字段经 Reflect 取，机制与旧 execCtxAls 同构）。 */
 interface ExecCtxAls {
-  run: <T>(store: { recordId: string | undefined; depth: number }, cb: () => T) => T;
+  run: <T>(store: { subagentId: string | undefined; depth: number }, cb: () => T) => T;
 }
 
 describe("并发池（D-030~D-032 回归锁）", () => {

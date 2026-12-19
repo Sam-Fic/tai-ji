@@ -210,7 +210,7 @@ function canvasStepInputOf(step: Step): WorkflowCanvasStepInput {
 		...(step.phaseOccurrenceIndex !== undefined ? { phaseOccurrenceIndex: step.phaseOccurrenceIndex } : {}),
 		...(step.callSiteId !== undefined ? { callSiteId: step.callSiteId } : {}),
 		tokens: step.usage?.totalTokens ?? 0,
-		...(step.memberRecordId !== undefined ? { memberRecordId: step.memberRecordId } : {}),
+		...(step.memberSubagentId !== undefined ? { memberSubagentId: step.memberSubagentId } : {}),
 		...(step.sessionFile !== undefined ? { sessionFile: step.sessionFile } : {}),
 		startedAtMs: step.startedAt,
 		...(step.settledAt !== undefined ? { settledAtMs: step.settledAt } : {}),

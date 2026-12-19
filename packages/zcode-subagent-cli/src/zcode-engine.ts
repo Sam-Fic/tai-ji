@@ -21,7 +21,7 @@
 //     可见 headless 会话」已接受代价随之撤销。
 //   - journal 分组 key 固定 'shared'（SDK SHARED_POOL_KEY——[池抽象降级 2026-09-13]
 //     poolKey 协议范围已删，值仅承载 journal 落盘路径与存量 record 兼容）：journal 落
-//     engineDataDir/engines/zcode/shared/journal-<taskId>.jsonl。
+//     engineDataDir/engines/zcode/shared/journal-<subagentId>.jsonl。
 //
 // run 错误语义（设计 §3.3.5）：
 //   ① prepare 期错误（credential_missing / model_not_available）在进程创建前
@@ -959,7 +959,7 @@ export class ZcodeEngine implements EnginePort {
     if (COMMON_THOUGHT_LEVELS.includes(thoughtLevel)) return;
     logger.warn(
       `[zcode-engine] thinkingLevel=${thoughtLevel}（非常见档位）→ 按模型 reasoning 值域解析后下发 thoughtLevel（无值域时恒等透传；off/minimal 归一最小档，非命中档取非最小档末值；若目标模型不支持将被忽略/回落到模型缺省推理档位，常见档位：${COMMON_THOUGHT_LEVELS.join("/")}）`,
-      { taskId: ctx.taskId },
+      { subagentId: ctx.subagentId },
     );
   }
 
@@ -981,7 +981,7 @@ export class ZcodeEngine implements EnginePort {
     logger.warn(
       `[zcode-engine] ctx.ctxModel（${ctx.ctxModel.id}）被忽略——ctxModel 是 pi 链路兜底，zcode 不消费；` +
         `task.model 未显式指定，create 不携带 model 键，缺省模型由 zcode 自身解析（用户 defaultModelSelection 优先）`,
-      { taskId: ctx.taskId },
+      { subagentId: ctx.subagentId },
     );
   }
 
@@ -1008,7 +1008,7 @@ export class ZcodeEngine implements EnginePort {
     } catch (err) {
       logger.warn(
         `[zcode-engine] session/resume 读历史失败（锚 ${anchor.sessionId}）——判定锚真失效，注入锚失效声明段继续执行: ${errMessage(err)}`,
-        { taskId: ctx.taskId },
+        { subagentId: ctx.subagentId },
       );
       return buildResumeUnavailableNoticeSegment();
     }

@@ -77,7 +77,7 @@ function projectStepStarted(event: Ev2<'step.started'>, envelope: EntryEnvelope,
     agentName: event.name,
     attempt: event.attempt,
     ...(event.phase !== undefined ? { phase: event.phase } : {}),
-    ...(event.memberRecordId !== undefined ? { memberRecordId: event.memberRecordId } : {}),
+    ...(event.memberSubagentId !== undefined ? { memberSubagentId: event.memberSubagentId } : {}),
     ...(callSite !== undefined ? { callSite } : {}),
   }
 }

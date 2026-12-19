@@ -31,7 +31,7 @@ import type {
   PluginUiSnapshotPayload,
   PluginEventPayload, PluginListAvailableReply, PluginCatalogReply,
   PluginPrepareInstallReply, PluginConfirmInstallReply,
-  SkillDirConfig, FileNode, RecommendedExtension, SubagentRecord, WorkflowRunRecord,
+  SkillDirConfig, FileNode, RecommendedExtension, Subagent, WorkflowRunRecord,
   SystemPromptConfig,
   QuotaCallRefreshConfig,
   RetryableErrorRule,
@@ -849,7 +849,7 @@ const sessionImpl = {
    * 让 E2E 能验证「切 session 后列表刷新」（切到无数据 session 看空态，切回 s3 看列表）。
    * [RT-4#8] 形态对齐 real（getSubagents 结构化返回；mock 恒非 oversize）。
    */
-  async getSubagents(sessionId: string): Promise<{ subagents: SubagentRecord[]; oversize?: boolean; found?: boolean }> {
+  async getSubagents(sessionId: string): Promise<{ subagents: Subagent[]; oversize?: boolean; found?: boolean }> {
     await sleep(TIMING.ack)
     // found: true = mock 的 session 恒在册（fixture session 无「不在册」形态）
     return { subagents: sessionId === 's3' ? fixtureSubagents.map((s) => ({ ...s })) : [], found: true }
@@ -867,7 +867,7 @@ const sessionImpl = {
    * SubagentTee 流基建，恒 found:false（无进行中流——消费端 §4.3 分支 3 不动作，定稿内容由
    * entry 权威链承载），msgSeq/lastDeltaSeq 无流式语义置 0、lines 空数组（协议缺省形态）。
    */
-  async getSubagentStreamState(_sessionId: string, _recordId: string): Promise<ServerMessageMap['session.getSubagentStreamState']> {
+  async getSubagentStreamState(_sessionId: string, _subagentId: string): Promise<ServerMessageMap['session.getSubagentStreamState']> {
     await sleep(TIMING.ack)
     return { found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [] }
   },

@@ -132,9 +132,9 @@ function makeResumeTask(): AgentCallOpts {
 
 function resumeCtx(): EngineRunContext {
   return {
-    taskId: "sa-resume",
+    subagentId: "sa-resume",
     resume: {
-      recordId: "sa-resume",
+      subagentId: "sa-resume",
       resume: {
         sessionRef: { sessionId: OLD_SESSION_ID, dbPath: path.join(dataDirPath(), "engines", "zcode", "session-db", "db.sqlite") },
       },
@@ -145,9 +145,9 @@ function resumeCtx(): EngineRunContext {
 /** 指定 dbPath 的锚（白名单检查用例：非集合内路径 → 非法 zcode 锚）。 */
 function resumeCtxWithDbPath(dbPath: string): EngineRunContext {
   return {
-    taskId: "sa-resume",
+    subagentId: "sa-resume",
     resume: {
-      recordId: "sa-resume",
+      subagentId: "sa-resume",
       resume: {
         sessionRef: { sessionId: OLD_SESSION_ID, dbPath },
       },
@@ -221,7 +221,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 
   it("无锚（首轮/one-shot）→ 不发 session/resume，行为不变", async () => {
     const { engine, stateFile } = makeResumeEngine();
-    const { outcome } = await engine.run(makeResumeTask(), { taskId: "sa-fresh"});
+    const { outcome } = await engine.run(makeResumeTask(), { subagentId: "sa-fresh"});
     expect(outcome.error).toBeUndefined();
     expect(sentFrames(stateFile, "session/resume")).toHaveLength(0);
   });
@@ -379,7 +379,7 @@ function createCount(stateFile: string): number {
 }
 
 function makeRetryCtx(overrides?: Partial<EngineRunContext>): EngineRunContext {
-  return { taskId: "sa-retry", ...overrides };
+  return { subagentId: "sa-retry", ...overrides };
 }
 
 // ============================================================

@@ -67,10 +67,10 @@
 |----------|------------|-------|----------|------|----------|--------|
 | ctx.cwd / ctx.model / ctx.streamMode | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | ctx.ctxModel | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| ctx.sessionRootId | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| ctx.mainSessionId | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | ctx.sessionDir | ❌ 引擎自管布局 | ❌ | ❌ 归 serve 数据目录 | ⚠️ KIMI_CODE_HOME 数据根粒度 | ❌ gateway 固定布局 | ❌ |
 
-**全部 ❌ 的通用行**：`ctxModel`（无一家有 ctx 模型分离概念）、`sessionRootId`（pi relay 专属键）。
+**全部 ❌ 的通用行**：`ctxModel`（无一家有 ctx 模型分离概念）、`mainSessionId`（pi relay 专属键）。
 
 ### 事件范围（event 通知 9 种）
 

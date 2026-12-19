@@ -125,7 +125,7 @@ function initRun(event: WorkflowRunEvent): WorkflowRun {
   return {
     spec: {
       runId: event.runId,
-      rootSessionId: event.rootSessionId,
+      mainSessionId: event.mainSessionId,
       workflowName: event.workflowName,
       ...(event.slug !== undefined ? { slug: event.slug } : {}),
       displayScriptPath: event.displayScriptPath,
@@ -202,7 +202,7 @@ function applyStepStarted(run: WorkflowRun, event: Extract<WorkflowRunEvent, { t
     reuse: event.reuse,
     startedAt: event.ts,
     status: "running",
-    ...(event.memberRecordId !== undefined ? { memberRecordId: event.memberRecordId } : {}),
+    ...(event.memberSubagentId !== undefined ? { memberSubagentId: event.memberSubagentId } : {}),
     ...(event.model !== undefined ? { model: event.model } : {}),
     ...(event.thinkingLevel !== undefined ? { thinkingLevel: event.thinkingLevel } : {}),
   };
@@ -239,7 +239,7 @@ function applyStepSettled(run: WorkflowRun, event: Extract<WorkflowRunEvent, { t
     ...(event.result !== undefined ? { result: event.result } : {}),
     ...(event.spillRef !== undefined ? { spillRef: event.spillRef } : {}),
     ...(event.spillSha256 !== undefined ? { spillSha256: event.spillSha256 } : {}),
-    ...(event.memberRecordId !== undefined ? { memberRecordId: event.memberRecordId } : {}),
+    ...(event.memberSubagentId !== undefined ? { memberSubagentId: event.memberSubagentId } : {}),
     ...(event.sessionFile !== undefined ? { sessionFile: event.sessionFile } : {}),
     ...(event.toolCallCount !== undefined ? { toolCallCount: event.toolCallCount } : {}),
     ...(usage !== undefined ? { usage } : {}),

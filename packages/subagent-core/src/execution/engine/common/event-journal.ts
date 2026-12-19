@@ -30,8 +30,8 @@ export interface JournalLine {
   v: 1;
   /** host 落盘时刻（Date.now()，ms）。 */
   ts: number;
-  /** = EngineRunContext.taskId = record.id（journal 文件名与池引用计数 key）。 */
-  taskId: string;
+  /** = EngineRunContext.subagentId = record.id（journal 文件名与池引用计数 key）。 */
+  subagentId: string;
   engineId: string;
   seq: number;
   /** AgentEvent 原样（onEvent 回调对象的 JSON.stringify 直接产物，无二次变换）。 */
@@ -70,7 +70,7 @@ const defaultFs: JournalFsDeps = {
 export interface JournalWriterOpts {
   /** journal 文件绝对路径（经 paths.ts resolveJournalPath 派生，禁自拼）。 */
   path: string;
-  taskId: string;
+  subagentId: string;
   engineId: string;
 }
 
@@ -107,7 +107,7 @@ export class JournalWriter {
     const line: JournalLine = {
       v: 1,
       ts: Date.now(),
-      taskId: this.opts.taskId,
+      subagentId: this.opts.subagentId,
       engineId: this.opts.engineId,
       seq: this.seq++,
       event,
@@ -152,7 +152,7 @@ export class JournalWriter {
       })
       .catch((err: unknown) => {
         this.warn(
-          `[event-journal] fsync on close failed, journal for task ${this.opts.taskId} keeps ` +
+          `[event-journal] fsync on close failed, journal for task ${this.opts.subagentId} keeps ` +
             `best-effort durability only (read falls back to lower tiers): ` +
             `${err instanceof Error ? err.message : String(err)}`,
         );
@@ -184,7 +184,7 @@ export class JournalWriter {
       this.failed = true;
       this.buffer = [];
       this.warn(
-        `[event-journal] write failed, journal for task ${this.opts.taskId} is unavailable ` +
+        `[event-journal] write failed, journal for task ${this.opts.subagentId} is unavailable ` +
           `(read falls back to lower tiers): ${err instanceof Error ? err.message : String(err)}`,
       );
     }

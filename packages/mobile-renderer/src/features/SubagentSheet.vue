@@ -6,13 +6,13 @@
 // - 列表态：fetchSubagents 主动拉（broadcast 与订阅时序竞争规则）；两态显示映射（§7.2
 //   收窄口径）：running→运行中（accent 脉冲）/ idle→已结束（dim）/ error 有值→失败
 //   （danger + 错误文本）；oversize=true → 列表不可用降级提示（结构化回执，非空列表假象）；
-// - 详情态：头部元信息取 SubagentRecord 既有字段 + 执行记录 = getSubagentHistory 最近
+// - 详情态：头部元信息取 Subagent 既有字段 + 执行记录 = getSubagentHistory 最近
 //   N≈8 条消息派生（assistant/user 文本截断 + 消息状态图标；不新增 runtime steps 概念，
 //   demo 仿真 steps 不迁移）+ 停止（running 时可用，subagentAction cancel → 重拉收敛）。
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button, Sheet } from '@taiji/ui'
-import type { SubagentRecord } from '@taiji/shared'
+import type { Subagent } from '@taiji/shared'
 import {
   appendActionNotice,
   fetchSubagentHistory,
@@ -41,11 +41,11 @@ const { t } = useI18n()
 
 /** 两级 stage（同 key 内部推进，§6.13） */
 const stage = ref<'list' | 'detail'>('list')
-const records = ref<SubagentRecord[]>([])
+const records = ref<Subagent[]>([])
 const oversize = ref(false)
 const loaded = ref(false)
 /** 详情态选中的 record（列表项点击写入；stopReason 等字段刷新随重拉同步） */
-const selected = ref<SubagentRecord | null>(null)
+const selected = ref<Subagent | null>(null)
 /** 待直落的子代理 id（open watch 写入，清单拉取后消费一次——spec 直落意图只对本次打开生效） */
 let pendingInitialId: string | undefined
 
@@ -97,24 +97,24 @@ watch(
 )
 
 /** 展示名：slug 优先，空串兜底 agent 名（旧 session 数据 slug 缺省形态文案不空） */
-function displayName(r: SubagentRecord): string {
+function displayName(r: Subagent): string {
   return r.slug !== '' ? r.slug : r.agent
 }
 
 /** 两态显示映射（§7.2 收窄口径）：error 有值 → 失败；running → 运行中；其余 idle → 已结束 */
 type SubagentDisplayState = 'running' | 'ended' | 'failed'
 
-function displayStateOf(r: SubagentRecord): SubagentDisplayState {
+function displayStateOf(r: Subagent): SubagentDisplayState {
   if (r.error !== undefined) return 'failed'
   return r.status === 'running' ? 'running' : 'ended'
 }
 
-function stateLabelOf(r: SubagentRecord): string {
+function stateLabelOf(r: Subagent): string {
   const s = displayStateOf(r)
   return s === 'running' ? t('mobile.subagent.stateRunning') : s === 'failed' ? t('mobile.subagent.stateFailed') : t('mobile.subagent.stateEnded')
 }
 
-function openDetail(r: SubagentRecord): void {
+function openDetail(r: Subagent): void {
   selected.value = r
   stage.value = 'detail'
   historyLoading.value = true
@@ -259,7 +259,7 @@ function onClose(): void {
         {{ selected.error }}
       </p>
 
-      <!-- 头部元信息（SubagentRecord 既有字段；缺省字段不渲染行） -->
+      <!-- 头部元信息（Subagent 既有字段；缺省字段不渲染行） -->
       <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded bg-surface-2 px-2.5 py-2" data-testid="subagent-sheet-detail-meta">
         <template v-for="row in detailMeta" :key="row.label">
           <dt class="text-[length:var(--m-text-sub)] text-neutral-mid">{{ row.label }}</dt>

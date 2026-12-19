@@ -145,7 +145,7 @@ core 负责：选引擎 → 建 journal → 派发任务 → 收集事件流 →
 ```
 宿主进程（pi 扩展进程 / zsw CLI 进程）—— runtime 进程是第三处消费方（见 P8）
  └─ @zhushanwen/subagent-core（同一进程内）
-      ├─ orchestration/   SAR、workflow 引擎、record-store、journal
+      ├─ orchestration/   SAR、workflow 引擎、subagent-store、journal
       ├─ execution/engine/
       │    ├─ port.ts        EnginePort（9 成员，:153-211）
       │    ├─ registry.ts    id → factory（globalThis slot 单例）
@@ -185,7 +185,7 @@ core 负责：选引擎 → 建 journal → 派发任务 → 收集事件流 →
 | F3 | 路由是纯决策层：三层优先级（`resolveEngineRouting`）+ probe 编排（`routeEngine`：id 未注册 → `engine_not_found`；probe 失败 → `engine_probe_failed`）+ pi 同步短路（`routeEngineForHost`） | `routing.ts` | 【实测】 |
 | F4 | 引擎清单已有**元数据出口**：`taiji.subagentEngines` + `engines.json`（契约 `v:1, engines: string[]`），GUI 选择器消费 | `extensions/universal/subagent-workflow/package.json:34`、`runtime/src/services/session/session-records.ts:334-392`、`engine-discovery.ts:1-61`、`extension-protocol/src/extensions/subagent-engine/contract.ts:20-32`、`renderer/src/components/settings/agent/SubagentEngineSection.vue` | 【实测】 |
 | F5 | zcode 引擎**目录自包含但依赖 core 公共层**：静态 import `common/schema-emulation`（`zcode-engine.ts:45-47`，调用 969/1237）、`common/kill-chain`（`:49`、`connection.ts:42`）、`common/nesting-guard`（`connection.ts:43`）、`common/journal-replay`（`:51`）、`paths.ts`（`:64`）、`common/data-dir` + `registry.ts`（`registration.ts:11-12`）——**「只依赖 logger/错误工具」不成立**，这是 D7 的直接动因 | 上述行号 | 【实测】 |
-| F6 | pi 引擎**与宿主强耦合**：`PiEngine({getService})` 消费 `PiEngineService`（`pi-engine.ts:140-159`，含 `executeAndAwait`、`run:296`）；静态 import `session-runner.ts`（`:48-49`）、`lifecycle-manager.ts`（`:50-55`）、`stdin-writer.ts`（`:57-62`）；`engines/pi/reader.ts:32` import `session-reconstructor.ts`（core 基础设施，`record-store.ts:44` 也在用） | 上述行号 + `subagent-service.ts:377/2555-2580` | 【实测】 |
+| F6 | pi 引擎**与宿主强耦合**：`PiEngine({getService})` 消费 `PiEngineService`（`pi-engine.ts:140-159`，含 `executeAndAwait`、`run:296`）；静态 import `session-runner.ts`（`:48-49`）、`lifecycle-manager.ts`（`:50-55`）、`stdin-writer.ts`（`:57-62`）；`engines/pi/reader.ts:32` import `session-reconstructor.ts`（core 基础设施，`subagent-store.ts:44` 也在用） | 上述行号 + `subagent-service.ts:377/2555-2580` | 【实测】 |
 | F7 | core 与宿主的唯一环境契约是 `HostServices`（`dataRoot`/`log`/`discoveryRoots?`），**只有 agents/skills/workflows 三个 kind，无 engines** | `core/host-services.ts:28-45`、`extensions/universal/subagent-workflow/src/host/pi-host.ts:138-150` | 【实测】 |
 | F8 | 已有**同款协议先例**：控制通道用单行 JSON 帧 + `v` 版本 + `hello_reject` reason + 结构化错误码词表 | `packages/subagent-engine-sdk/src/protocol/control-protocol.ts`、`packages/runtime/src/infra/subagent-control/control-server.ts` | 【实测】 |
 | F9 | 出站 env 有强制契约：子进程 env 必须经 `buildOutboundChildEnv`（C-proc-09）；**该函数在 `@taiji/shared`（产品包，zsw 不可依赖）**；检查 `check_spawn_env_boundary.py` 的 `SCAN_ROOTS` 只含 `packages/runtime/src` + `apps/electron/main`；pi 侧 `buildChildEnv` 直接 `{...process.env}`（`session-runner.ts:1759-1799`，未剥 5 个泄漏变量） | `packages/shared/src/spawn-env-contract.ts:121`、`.githooks/check_spawn_env_boundary.py:37-41` | 【实测】 |
@@ -212,7 +212,7 @@ core 负责：选引擎 → 建 journal → 派发任务 → 收集事件流 →
 ```
 宿主进程（pi 扩展 / zsw CLI）——业务代码零改动（靠 §3.6 D8 兼容公共部分保证）
  └─ @zhushanwen/subagent-core（壳）
-      ├─ 编排层（不变）：SAR / workflow / record-store / journal / session-view 派生视图
+      ├─ 编排层（不变）：SAR / workflow / subagent-store / journal / session-view 派生视图
       ├─ 路由层（签名不变）：三层优先级 + probe（不可用即显式失败，不换引擎）（routing.ts）
       ├─ 注册表（改造）：id → EngineDescriptor（只持有「怎么启动」+ 声明的能力位）
       │     └─ 发现器：manifest 扫描 + 配置覆盖 + 宿主发现根
@@ -235,7 +235,7 @@ pi 扩展进程 ──spawn──> engine CLI 进程（常驻，per engine id）
      │                       │                  pi    → <pi agent dir>/sessions/*.jsonl
      │                       ├─ launcher wrapper：<engineDataDir>/engines/zcode/appserver-launcher.cjs
      │                       └─ stderr 日志：<engineDataDir>/logs/zcode-appserver-stderr-<pid>.log
-     ├─ journal：<dataRoot>/engines/<engineId>/shared/journal-<taskId>.jsonl（core 写；分组 key 固定 `'shared'`，[池抽象降级] 无池化）
+     ├─ journal：<dataRoot>/engines/<engineId>/shared/journal-<subagentId>.jsonl（core 写；分组 key 固定 `'shared'`，[池抽象降级] 无池化）
      ├─ record：宿主 record 存储（core 写）
      └─ engines.json：<agentDir>/subagents/engines.json（core 写，runtime/GUI 读）
 
@@ -281,7 +281,7 @@ runtime 进程（GUI 详情页①级读）──spawn（按需 + idle 复用）�
 |------|------|------|------|
 | `initialize` | core→引擎 | 握手 | `{protocolVersion, hostInfo:{name,version,dataRoot}, engineConfig}` → `{protocolVersion, engineId, engineVersion, adapterVersion, capabilities, models?}`；**应答仅作诊断**（与 manifest 不一致 → warn 留痕，不参与判据，见下「同步成员清单」）；**`engineConfig` = L3 显式配置的 `engines.<id>.config`（`Record<string,string>`，缺省 `{}`）**，作为引擎自身配置入口透传（不放凭据）；版本越界 → `engine_protocol_mismatch`；能力位与 manifest 不符 → 按方向处理（见下「能力位」段） |
 | `probe` | core→引擎 | `probe` | `{force?}` → `ProbeReport` |
-| `run` | core→引擎 | `run` | `{runId, task, ctx:{cwd, model?, ctxModel?, streamMode?, sessionRootId?, sessionDir?, extensionPaths?}}`；期间发 `event`；终态应答 `{handle, outcome}`（[池抽象降级] 原 `ctx.poolKey` 已删） |
+| `run` | core→引擎 | `run` | `{runId, task, ctx:{cwd, model?, ctxModel?, streamMode?, mainSessionId?, sessionDir?, extensionPaths?}}`；期间发 `event`；终态应答 `{handle, outcome}`（[池抽象降级] 原 `ctx.poolKey` 已删） |
 | `cancel` | core→引擎 | AbortSignal | `{runId, reason}`；引擎须在 3s 内收敛终态；超时 core 走杀链 |
 | `interact` | core→引擎 | `interact` | `{handle, action}` → `InteractResult` |
 | `read` | core→引擎 | `read` | `{handle, dataDir}` → `SessionView`（**`dataDir` 必填**：存量池时代相对 `dbPath` 需要它） |
@@ -293,13 +293,13 @@ runtime 进程（GUI 详情页①级读）──spawn（按需 + idle 复用）�
 | `host/askUser` | 引擎→core | 交互 | 未实现的能力回 `{unsupported:true}`（原并列的 `host/permission` 已删——两引擎 `permissionMode=native` 零 emit、core 零注入，未接线骨架随 2026-09-13 死代码清扫退役） |
 | `host/streamDelta` | 引擎→core | `ctx.stream` | UI 实时通道（双通道之一） |
 | `host/childSpawned` | 引擎→core | `onChildSpawned` | 上报引擎内一次性子进程 pid（**用途 = `isResumable` 镜像谓词 + 诊断留痕**；**不再声称「供杀链/收割」**——v6 已删按 pid 补杀，收割只靠进程组，见 §3.6 D2；常驻进程不报，归 `dispose`） |
-| `host/childStateChanged` | 引擎→core | `onChildSpawned` 的**状态侧** | `{pid, recordId, state: running\|exited, killed: boolean, exitCode?, signal?}`——core 侧镜像用于 `hasLiveProcessHandle`/`isResumable`（同步读镜像，不跨进程查询）；**载荷必含 `killed`**（实装判据 `child !== undefined && !child.killed`） |
+| `host/childStateChanged` | 引擎→core | `onChildSpawned` 的**状态侧** | `{pid, subagentId, state: running\|exited, killed: boolean, exitCode?, signal?}`——core 侧镜像用于 `hasLiveProcessHandle`/`isResumable`（同步读镜像，不跨进程查询）；**载荷必含 `killed`**（实装判据 `child !== undefined && !child.killed`） |
 
 **RunContext 字段映射表**（逐条固定）：
 
 | RunContext 成员 | 协议承载 | 缺失后果 |
 |----------------|---------|---------|
-| `taskId` | `run.params.ctx` | journal 归属错（[池抽象降级] `poolKey` 已删——journal 固定落 `engines/<id>/shared/`） |
+| `subagentId` | `run.params.ctx` | journal 归属错（[池抽象降级] `poolKey` 已删——journal 固定落 `engines/<id>/shared/`） |
 | `signal` | `cancel` 帧 + 杀链 | 无法取消 |
 | `onEvent` | `event` 通知 | 无事件流 |
 | `stream` | `host/streamDelta` | UI 实时刷新丢失 |
@@ -384,7 +384,7 @@ runtime 进程（GUI 详情页①级读）──spawn（按需 + idle 复用）�
 经历过键切换/搬家事故（消费方需结构化报错路径防静默失效，先例 `runSessionParamsSchema`）；
 ②载荷跨信任边界（第三方引擎独立开发，双侧不再共享编译期）。反向通道关联键：
 `runId` = 渲染与事件路由键（event 通知/streamDelta/askUser），
-`recordId` = record 镜像键（childSpawned/childStateChanged）；新增通道按消费方选键。host/handleReady 已随反向通道收敛退役（5 通道；pi 派发即知 sessionFile / zcode 锚走 run 应答 handle）。
+`subagentId` = record 镜像键（childSpawned/childStateChanged）；新增通道按消费方选键。host/handleReady 已随反向通道收敛退役（5 通道；pi 派发即知 sessionFile / zcode 锚走 run 应答 handle）。
 
 *编译期机器锁（零运行时；执行点 = pre-commit SDK typecheck 按路径触发段 + CI typecheck job SDK 步）*：
 - **C3 事件词表 SSOT**——SDK `AGENT_EVENT_TYPE_NAMES` 运行时词表常量 ↔ `AgentEvent["type"]`
@@ -422,7 +422,7 @@ runtime 进程（GUI 详情页①级读）──spawn（按需 + idle 复用）�
 3. **manifest 放行层**——引擎专属命名空间前缀；**保留前缀拒绝表**（产品命名空间不得被第三方声明）；非法条目丢弃该前缀并 warn（包继续可用）。
 **不变量**：基础设施层键集合与 deny 集合恒不相交（检查断言）；用户无法为引擎注入其 manifest 未声明、引擎未实现消费的 env（已接受能力放弃，重审触发登记原在 impl-plan，已删除，git 可追溯）。
 
-**control 透传语义（与 H12 一致）**：control 的**两键必须透传**（嵌套 subagent 的供数面，缺一即回落 local spawn）——runtime spawn 引擎时经 L0 注入，嵌套 task pi 经引擎出站 env 继承同值；归属键（`rootSessionId`/`parentRecordId`）由宿主 extension 侧 transport 按 RunContext 在 `engine_open` 帧携带（`engine_open` 是 C→R 帧，引擎进程不发送），不靠 env 继承。实现级键名与注入位置由代码承载（入口 = SDK `control-env.ts` 与 runtime `infra/subagent-control/engine-launch-env.ts`）。
+**control 透传语义（与 H12 一致）**：control 的**两键必须透传**（嵌套 subagent 的供数面，缺一即回落 local spawn）——runtime spawn 引擎时经 L0 注入，嵌套 task pi 经引擎出站 env 继承同值；归属键（`mainSessionId`/`parentSubagentId`）由宿主 extension 侧 transport 按 RunContext 在 `engine_open` 帧携带（`engine_open` 是 C→R 帧，引擎进程不发送），不靠 env 继承。实现级键名与注入位置由代码承载（入口 = SDK `control-env.ts` 与 runtime `infra/subagent-control/engine-launch-env.ts`）。
 
 **基座常量来源（单源 + 构建期派生）**：SDK 的前缀/deny 常量由 `packages/shared/src/constants.ts` SSOT **构建期生成**
 （生成物名 `ENGINE_ENV_PREFIXES` / `ENGINE_ENV_DENY_LIST`，与 `modelCatalog` 同款构建期生成口径）；**检查断言**：L0 基础设施键集合 ∩ L1 deny/剥除集合 = ∅（防未来 deny 清单误伤 L0 键）。
@@ -510,7 +510,7 @@ core 与引擎**统一从 SDK 读**——**不引入 core → `@taiji/shared` �
 |----|------|------|
 | 路由三层优先级 + probe（不可用即显式失败，不换引擎） | **core 保留** | `routing.ts` 纯决策，改为面向 descriptor/代理 |
 | capability-gate | **core 保留** | 引擎无关（persona-router 已删除 2026-09-13——零生产接线，随本轮设计代码同步清扫） |
-| journal 落盘 / record-store / session-view 派生视图 | **core 保留** | 数据所有权在宿主 |
+| journal 落盘 / subagent-store / session-view 派生视图 | **core 保留** | 数据所有权在宿主 |
 | 引擎进程生命周期（spawn/握手/重建/dispose/杀链） | **core 保留**（新增 `EngineClient`） | 与 `AppServerConnection` 同型但**引擎无关** |
 | conformance 套件 | **core 保留**（改为**协议黑盒套件**） | 引擎作者可用它自测 |
 | **引擎消费型公共层**（schema-emulation / kill-chain / nesting-guard / data-dir / journal-replay 的引擎侧用途） | **移入 SDK 包**（D7） | 它们不是「引擎无关」；但其中 `data-dir` / `journal-replay` / `kill-chain` **当前 import core 内部**，须先拆 seam（D7 逐条表） |
@@ -531,7 +531,7 @@ core 与引擎**统一从 SDK 读**——**不引入 core → `@taiji/shared` �
 | 协议类型与帧编解码（**契约类型 SSOT**：`AgentEvent`/`EngineHandleData`/`SessionView`/`EngineCapabilities`/`ProbeReport`/`InteractAction`/`AgentCallOpts`/`AgentOutcome`） | 两侧不许各写一份；**core 反向 re-export** 保上层消费方不变（不变量 2） |
 | 引擎侧原语：schema-emulation、nesting-guard、日志 facade | 无 core 内部依赖（直接搬） |
 | `data-dir` 解析（`resolveEngineDataDir(env)`） | 今天 `data-dir.ts:23` import `core/host-services.ts`（引擎进程无 `configureCore`）→ **拆 seam**：SDK 版参数化/env 优先，core 侧保留 `getHostServices()` 绑定 |
-| `journal-replay` 的**纯派生视图部分**（entry → record 的 reducer） | 今天 import `execution-record.ts:11-15`——所谓「纯 reducer」正是 core 的 `execution-record` → 下沉 SDK，**journal I/O 与②级降级链留 core** |
+| `journal-replay` 的**纯派生视图部分**（entry → record 的 reducer） | 今天 import `subagent-execution.ts:11-15`——所谓「纯 reducer」正是 core 的 `subagent-execution` → 下沉 SDK，**journal I/O 与②级降级链留 core** |
 | `kill-chain` 的**引擎侧部分** | 今天 import `orchestration/models/types.ts:13-16` + `registry.ts`（`DEFAULT_ENGINE_ID`）+ `core/logger.ts` → 契约类型随 SDK 下沉、`DEFAULT_ENGINE_ID` 改**参数注入**、logger 走 SDK facade |
 | `buildEngineChildEnv()`（env 契约） | F9：`buildOutboundChildEnv` 在 `@taiji/shared`（zsw 不可依赖）——SDK 是跨宿主 SSOT |
 | 身份 env 常量（`PI_SUBAGENT_*`） | 跨扩展契约锚点（`base-tool-enhance` 消费） |
@@ -714,11 +714,11 @@ pi 的前置工序（**W6，强制**）：把 `PiEngineService` 全 9 成员 + �
 ```ts
 interface HostBridge {                        // core 侧实现；pi 包经 host/* 反向请求消费
   executeAndAwait(opts, signal, onEvent, stream): Promise<AgentResult>
-  getRecordForAction(id: string): SubagentRecord | null
-  collectRecords(limit: number, filter?: StatusFilter): SubagentRecord[]
+  getRecordForAction(id: string): Subagent | null
+  collectRecords(limit: number, filter?: StatusFilter): Subagent[]
   closeSubagent(record, force): Promise<void>
   cancel(id: string): Promise<void>
-  takeChatRound(taskId): ChatRoundTicket | null
+  takeChatRound(subagentId): ChatRoundTicket | null
   reportRecordTransition(id, patch): void
   armIdleTimer(id, ms): void; disarmIdleTimer(id): void
 }
@@ -807,7 +807,7 @@ RSS 实施期实测回写 §3.6 表；恢复 = 取消 runtime 路径（降②级
 5. **凭据不过协议**：协议里不出现 apiKey / token 字段（schema 层禁止 + 测试断言）。
 6. **失败不静默**：引擎不可用必须显式报错（含原因与恢复指引），不静默消失。
 7. **回退仅迁移期**：`inproc` 分支与「可切回内建」只在迁移期有效（DoD#5 后由 D3 的包版本回退/禁用取代）。
-8. **引擎侧身份 env 契约不变**：`PI_SUBAGENT_ROOT_SESSION_ID` 等注入点随包迁移，消费方（`base-tool-enhance`）行为不变。
+8. **引擎侧身份 env 契约不变**：`PI_SUBAGENT_MAIN_SESSION_ID` 等注入点随包迁移，消费方（`base-tool-enhance`）行为不变。
 9. **契约变更已登记（五条）**：① 「run 内首个 await 前已触达 `executeAndAwait`」作废（§3.5.3）；
    ② 「record 创建前拒绝 model」在 `dynamic:true` 时放宽（§3.3 同步成员清单）；
    ③ 「全部同步拒绝发生在 record 创建前」补「manifest 多声明由 run 期握手失败兼底」（§3.3 能力位段）；

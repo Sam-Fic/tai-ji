@@ -323,7 +323,7 @@ describe("renderBgNotifyMessage", () => {
 
 // ── 同构 switch 残留检查（收敛删除后不得写回）——迁自 derive-closed-display-parity-interface.test.ts ──
 //
-// 同构成败推导收敛到 core execution-record.ts 的 deriveSettlementOutcome/projectSettlementOutcome（单一权威），
+// 同构成败推导收敛到 core subagent-execution.ts 的 deriveSettlementOutcome/projectSettlementOutcome（单一权威），
 // 本检查锚定壳侧消费方源码不得写回手写同构 switch。（原文件的 fail-loud 前置条
 // 「消费方源码可读」属 D 裁决删除项：readFileSync 失败时下方检查自身即红，前置条冗余。）
 describe("同构 switch 残留检查（收敛删除后不得写回）— 壳侧消费方", () => {
@@ -333,7 +333,7 @@ describe("同构 switch 残留检查（收敛删除后不得写回）— 壳侧�
       expect(
         token.test(src),
         `[render] 检出旧同构推导特征 /${token.source}/——成败判定应只读 outcome 或调用 ` +
-          `execution-record.ts 的 deriveSettlementOutcome/projectSettlementOutcome（单一权威），禁止手写 switch 写回。` +
+          `subagent-execution.ts 的 deriveSettlementOutcome/projectSettlementOutcome（单一权威），禁止手写 switch 写回。` +
           `若确属新增合法用法，请同步更新本护栏的特征提取。`,
       ).toBe(false);
     }

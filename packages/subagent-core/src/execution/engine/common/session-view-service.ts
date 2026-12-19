@@ -12,7 +12,7 @@
 // [message_end(usage), turn_end] 与失败态 [error(, message_end, turn_end)]，两者
 // 的新旧派生视图逐字段一致，见 __tests__ 的 parity 用例）。
 //
-// ②级重放的 reducer 唯一性：turns 累积走 execution-record.updateFromEvent（C5
+// ②级重放的 reducer 唯一性：turns 累积走 subagent-execution.updateFromEvent（C5
 // conformance 守护实现，journal 重放与 live 通路共用同一 reducer）——本模块不持有
 // 第二套事件 reducer。与原 runtime 手写 reducer 的两个已知派生视图差异均为现役不可达
 // 形态（zcode journal 不产出），属「记录语义就位」的新增行为而非 parity 破坏：
@@ -42,7 +42,7 @@ import { isAbsolute, relative, resolve } from "node:path";
 // 包名 import 在 runtime 编译图可解析（先例：dialog-queue.ts 同式 import SDK barrel）。
 import { aggregateUsage } from "@zhushanwen/subagent-engine-sdk";
 import { getLogger } from "../../../core/logger.js";
-import { createSubagentSession, updateFromEvent } from "../../persistence/execution-record.js";
+import { createSubagentState, updateFromEvent } from "../../persistence/subagent-execution.js";
 import type { Turn } from "../../assembly/types.js";
 import { resolveEnginesRoot } from "../paths.js";
 import type { SessionView } from "../types.js";
@@ -52,7 +52,7 @@ import type {
   EngineToolCallSource,
   HistoryMessage,
   HistoryToolCallView,
-  SubagentRecordSnapshot,
+  SubagentSnapshot,
 } from "./session-view-types.js";
 import { parseEngineHandle } from "./session-view-types.js";
 import { GLOBAL_SLOT_KEYS } from "../../../shared/global-slots.ts";
@@ -81,7 +81,7 @@ const OUTCOME_PLACEHOLDER_TEXT = "(no outcome recorded)";
 // 引擎 id 提取（record 路由段）
 // ============================================================
 
-/** 引擎路由裁决的输入范围（record 快照与 SubagentSession 均结构满足）。 */
+/** 引擎路由裁决的输入范围（record 快照与 SubagentState 均结构满足）。 */
 export interface EngineRouteSource {
   /** record.engine（'pi' | 'zcode' | ...；缺席 = pi 缺省）。 */
   engine?: unknown;
@@ -97,27 +97,27 @@ export const RECORD_ENGINE_IDENTITY_MISSING_CODE = "record_engine_identity_missi
  *
  * 抛出而非回落 pi：原生引擎 record 的历史/续聊面在引擎自有会话库，按 pi 链读取
  * 会把损坏 record 静默投给另一引擎的读取路径（跨引擎误读，A3/S3 形态）。结构化字段
- * （code / recordId / recovery）供宿主与 GUI 按 code 分流并给出可操作指引。
+ * （code / subagentId / recovery）供宿主与 GUI 按 code 分流并给出可操作指引。
  */
 export class RecordEngineIdentityError extends Error {
   readonly code = RECORD_ENGINE_IDENTITY_MISSING_CODE;
   /** 受损 record 的 id（错误定位）。 */
-  readonly recordId: string;
+  readonly subagentId: string;
   /** 恢复指引：指向具体下一步（非安慰性文案）。 */
   readonly recovery: string;
 
-  constructor(recordId: string) {
+  constructor(subagentId: string) {
     const recovery =
       "Do not read this record through the default engine ('pi'). Restore the engine id recorded " +
       "at spawn (the session-db anchor in engineHandle.sessionRef identifies the native session) " +
       "from the record's session entry / manifest projection, then rebuild the record projection.";
     super(
-      `${RECORD_ENGINE_IDENTITY_MISSING_CODE}: record "${recordId}" carries a native engine anchor ` +
+      `${RECORD_ENGINE_IDENTITY_MISSING_CODE}: record "${subagentId}" carries a native engine anchor ` +
         `(engineHandle.sessionRef.dbPath) but no engine id — the record is corrupted, refusing to route ` +
         `it to the default engine 'pi'. Recovery: ${recovery}`,
     );
     this.name = "RecordEngineIdentityError";
-    this.recordId = recordId;
+    this.subagentId = subagentId;
     this.recovery = recovery;
   }
 }
@@ -126,7 +126,7 @@ export class RecordEngineIdentityError extends Error {
  * 原生引擎（会话库型）锚判据：engineHandle.sessionRef 带非空 string `dbPath`。
  *
  * 为什么不是「sessionRef 非空」：pi 与原生引擎的 run 都会回填 engineHandle.sessionRef
- * ——pi 的 ref 是 {recordId, sessionId?, sessionFile?}（进程内会话锚），zcode 的 ref 是
+ * ——pi 的 ref 是 {subagentId, sessionId?, sessionFile?}（进程内会话锚），zcode 的 ref 是
  * {sessionId, dbPath}（隔离会话库锚，dbPath 是原生引擎独有的键）。判据取 dbPath 才与
  * transcriptAnchorOf 的 zcode 分支同源（assembly/cold-lookup.ts），否则每条 pi record
  * 都会被误判成「原生锚 + 缺 engine」的损坏形态。
@@ -153,11 +153,11 @@ export function hasNativeEngineAnchor(engineHandle: unknown): boolean {
  *   - engine 缺席但带原生引擎锚 → 抛 {@link RecordEngineIdentityError}：锚在而身份域丢失
  *     = record 损坏，不允许静默换目标（禁投 pi 读链）。
  */
-export function resolveEngineRouteId(source: EngineRouteSource, recordId?: string): string {
+export function resolveEngineRouteId(source: EngineRouteSource, subagentId?: string): string {
   const engine = source.engine;
   if (typeof engine === "string" && engine.length > 0) return engine;
   if (hasNativeEngineAnchor(source.engineHandle)) {
-    throw new RecordEngineIdentityError(recordId !== undefined && recordId !== "" ? recordId : "(unknown)");
+    throw new RecordEngineIdentityError(subagentId !== undefined && subagentId !== "" ? subagentId : "(unknown)");
   }
   return DEFAULT_ENGINE_ID;
 }
@@ -167,7 +167,7 @@ export function resolveEngineRouteId(source: EngineRouteSource, recordId?: strin
  *
  * @throws RecordEngineIdentityError record 带原生引擎锚却无 engine 字段（身份域损坏）
  */
-export function extractEngineId(record: SubagentRecordSnapshot): string {
+export function extractEngineId(record: SubagentSnapshot): string {
   return resolveEngineRouteId(record, record.subagentId);
 }
 
@@ -231,7 +231,7 @@ export function resetNativeSessionReaders(): void {
  * ②级：eventsPath 白名单 + 重放。返回 undefined = 本级不可达 / 重放无内容（降③级）。
  */
 function readJournalTier(
-  record: SubagentRecordSnapshot,
+  record: SubagentSnapshot,
   handle: EngineHandleView,
   dataDir: string,
 ): HistoryMessage[] | undefined {
@@ -278,12 +278,12 @@ interface HistoryTurnView {
  */
 function replayEventsToHistory(
   events: ReturnType<typeof replayJournal>,
-  record: SubagentRecordSnapshot,
+  record: SubagentSnapshot,
 ): HistoryMessage[] | undefined {
   if (events.length === 0) return undefined;
-  // createSubagentSession 参数取 journal-replay.ts eventsToSessionView 的同款中性占位——
+  // createSubagentState 参数取 journal-replay.ts eventsToSessionView 的同款中性占位——
   // record 身份字段不参与映射（映射输入是外部 record 快照），只需 turns 累积容器
-  const replayRecord = createSubagentSession("journal-replay", {
+  const replayRecord = createSubagentState("journal-replay", {
     agent: "journal-replay",
     model: "",
     mode: "background",
@@ -374,7 +374,7 @@ function applyAccountedError(messages: HistoryMessage[], lastError: string): voi
 /** ①级 SessionView → HistoryMessage[]（usage 聚合挂最后一个 turn 供 GUI 展示）。 */
 function sessionViewToMessages(
   view: SessionView,
-  record: SubagentRecordSnapshot,
+  record: SubagentSnapshot,
 ): HistoryMessage[] {
   const turns: HistoryTurnView[] = view.turns.map((t) => ({
     text: t.text,
@@ -393,7 +393,7 @@ function sessionViewToMessages(
 /** HistoryTurnView[] → HistoryMessage[]（①②级共用派生视图；user task 前置一条）。 */
 function turnsToMessages(
   turns: HistoryTurnView[],
-  record: SubagentRecordSnapshot,
+  record: SubagentSnapshot,
 ): HistoryMessage[] {
   const base = record.startedAt ?? Date.now();
   const messages: HistoryMessage[] = [];
@@ -468,7 +468,7 @@ function extractTextFromContent(content: unknown[] | undefined): string | undefi
  * ③级：outcome-only 派生视图（record 现有字段就够）。①②级都不可达时兜底，
  * 永不返回空数组（详情页至少有 task/结果）。
  */
-function outcomeOnlyMessages(record: SubagentRecordSnapshot): HistoryMessage[] {
+function outcomeOnlyMessages(record: SubagentSnapshot): HistoryMessage[] {
   const base = record.startedAt ?? Date.now();
   const messages: HistoryMessage[] = [];
   if (record.task.length > 0) {
@@ -514,7 +514,7 @@ function outcomeOnlyMessages(record: SubagentRecordSnapshot): HistoryMessage[] {
  * @throws RecordEngineIdentityError record 引擎身份域损坏（有原生锚、无 engine 字段）
  */
 export async function readSubagentHistoryMessages(
-  record: SubagentRecordSnapshot,
+  record: SubagentSnapshot,
   dataDir: string,
 ): Promise<HistoryMessage[]> {
   const engineId = extractEngineId(record);

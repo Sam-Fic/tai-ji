@@ -24,9 +24,9 @@
 //   沿用全量 scan 的「保守停在最近一致态」（停会永久卡住增量游标）。
 //
 // 层归属：本模块零领域依赖（不 import run-events / record-events）——行解析器
-// 经 parseLine 注入（record 域 = parseRecordEventFileLine；run 域 =
+// 经 parseLine 注入（record 域 = parseSubagentEventFileLine；run 域 =
 // parseWorkflowRunEventFileLine，runtime 侧单源）；头行判定经 isHeader 注入
-// （record 域 = isRecordEventHeaderLine；命中静默跳过不计坏行，与
+// （record 域 = isSubagentEventHeaderLine；命中静默跳过不计坏行，与
 // JsonlEventStream.scanFile 的 strategy.isHeader 同构）。日志策略同构注入
 // （调用方按 skippedLines 自持），判定与策略分离。
 

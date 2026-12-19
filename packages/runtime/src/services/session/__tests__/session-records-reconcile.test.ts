@@ -106,7 +106,7 @@ function recordEntry(customType: string, entryId: string, data: Record<string, u
 /**
  * v2 subagent-record 条目族（W1 [D1]：「注册 + 终态两条小条目」）。
  *
- * 注册条目恒在场（身份域：id/agent/task/slug/家族链/起点；rootSessionId 默认 's1' 供派生视图
+ * 注册条目恒在场（身份域：id/agent/task/slug/家族链/起点；mainSessionId 默认 's1' 供派生视图
  * 的会话归属过滤）；status 非 running 再补终态条目（终局域：停因/统计/引擎锚/结果全文）。
  * extra 按键域路由：终局域键 → settled，其余 → registered（生产写侧 toRegisteredEntryData /
  * toSettledEntryData 同形态）。返回整族由调用处 spread 进 entries 数组。
@@ -126,7 +126,7 @@ function subagentRecordEntries(id: string, status: string, entryId: string, extr
     task: 'Do work',
     slug: 'work',
     origin: 'tool',
-    rootSessionId: 's1',
+    mainSessionId: 's1',
     depth: 0,
     startedAt: 1000,
     ...registeredExtra,
@@ -259,7 +259,7 @@ describe('送达水位发布门', () => {
       planStateEntry(fullPlanData('awaiting'), 'e3'),
     ], 'e3')
     // run 注册：journal 推送 run.created（run journal 目录 = void 路径，seq 连续免补读零盘读）
-    pushRunReport('run-1', [wf2Event({ type: 'run.created', seq: 1, runId: 'run-1', rootSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/test-flow.js', scriptSource: 'const x = 1', args: {} })])
+    pushRunReport('run-1', [wf2Event({ type: 'run.created', seq: 1, runId: 'run-1', mainSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/test-flow.js', scriptSource: 'const x = 1', args: {} })])
 
     expect(framesOf(publish, 'session.subagents')).toHaveLength(1)
     expect((framesOf(publish, 'session.subagents')[0][1] as { payload: { subagents: Array<{ subagentId: string }> } }).payload.subagents)
@@ -302,8 +302,8 @@ describe('送达水位发布门', () => {
     const fire = registerSession(records)
     await seedRound(records, fire, client, [], 'e0')
     // 两个新 run 注册：journal 推送各一条 running 信号
-    pushRunReport('run-1', [wf2Event({ type: 'run.created', seq: 1, runId: 'run-1', rootSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/t.js', scriptSource: 'const x = 1', args: {} })])
-    pushRunReport('run-2', [wf2Event({ type: 'run.created', seq: 1, runId: 'run-2', rootSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/t.js', scriptSource: 'const x = 1', args: {} })])
+    pushRunReport('run-1', [wf2Event({ type: 'run.created', seq: 1, runId: 'run-1', mainSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/t.js', scriptSource: 'const x = 1', args: {} })])
+    pushRunReport('run-2', [wf2Event({ type: 'run.created', seq: 1, runId: 'run-2', mainSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/t.js', scriptSource: 'const x = 1', args: {} })])
     expect(framesOf(publish, 'session.workflowUpdate')).toHaveLength(2) // 两个新 run 各一条
 
     // delta：仅 run-2 翻终态 → 只出 run-2 的信号（run-1 无差异不出）
@@ -476,7 +476,7 @@ describe('A5 反向：无 reload 演进序列', () => {
     await seedRound(records, fire, client, [
       ...subagentRecordEntries('sa-1', 'running', 'e1'),
     ], 'e1')
-    pushRunReport('run-1', [wf2Event({ type: 'run.created', seq: 1, runId: 'run-1', rootSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/t.js', scriptSource: 'const x = 1', args: {} })])
+    pushRunReport('run-1', [wf2Event({ type: 'run.created', seq: 1, runId: 'run-1', mainSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/t.js', scriptSource: 'const x = 1', args: {} })])
     expect(publish).toHaveBeenCalledTimes(2) // subagents 全量帧 + workflow 新 run 信号
 
     // 轮 2（增量）：subagent 轮终（result 写入，entry）+ run 终态（journal 推送）+ plan 进入（entry）
@@ -531,7 +531,7 @@ describe('对账轮同值增量全量比对零帧（profiling 门①·单测半�
     // 轮 1：全量拉取 + 20 run journal 推送 + 首发布（建立水位）
     await seedRound(records, fire, client, entries, 'e-plan')
     for (let i = 0; i < 20; i++) {
-      pushRunReport(`run-${i}`, [wf2Event({ type: 'run.created', seq: 1, runId: `run-${i}`, rootSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/t.js', scriptSource: 'const x = 1', args: {} }), wf2Event({ type: 'run.settled', seq: 2, outcome: 'done' })])
+      pushRunReport(`run-${i}`, [wf2Event({ type: 'run.created', seq: 1, runId: `run-${i}`, mainSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/t.js', scriptSource: 'const x = 1', args: {} }), wf2Event({ type: 'run.settled', seq: 2, outcome: 'done' })])
     }
     expect(publish).toHaveBeenCalled()
 
@@ -578,7 +578,7 @@ describe.skipIf(
     records.invalidateRecordEntries('s1', 'subagent-record')
     await new Promise<void>((resolve) => { setTimeout(resolve, SCALAR_STATE_DEBOUNCE_MS + 50) })
     for (let i = 0; i < 20; i++) {
-      pushRunReport(`run-${i}`, [wf2Event({ type: 'run.created', seq: 1, runId: `run-${i}`, rootSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/t.js', scriptSource: 'const x = 1', args: {} }), wf2Event({ type: 'run.settled', seq: 2, outcome: 'done' })])
+      pushRunReport(`run-${i}`, [wf2Event({ type: 'run.created', seq: 1, runId: `run-${i}`, mainSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/t.js', scriptSource: 'const x = 1', args: {} }), wf2Event({ type: 'run.settled', seq: 2, outcome: 'done' })])
     }
     expect(publish).toHaveBeenCalled()
 

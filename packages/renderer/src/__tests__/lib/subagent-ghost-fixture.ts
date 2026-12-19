@@ -7,7 +7,7 @@
  * two-state-convergence §2.1 主审实测的「最后快照」形态分布构造（39 record id =
  * 8 chat 轮终幽灵 + 29 one-shot 轮终 + 2 中断收尾；观察时点 2 条真在跑的 id 已被
  * 其后到轮终 entry 覆盖，不占独立行——同 id 后到覆盖语义），并以存活旁证交叉锚定：
- * `agent/subagents/<cwd>/records/` 恰有 39 个 rootSessionId=01a09f83 的 record 快照
+ * `agent/subagents/<cwd>/records/` 恰有 39 个 mainSessionId=01a09f83 的 record 快照
  * （id 数吻合）、`.state` 收条 38 条 idle + interrupted 族。chat 轮终幽灵与 one-shot
  * 轮终在实测 binding 快照上曾以 chatMode 区分（true 4 条，含设计文档点名幽灵
  * rd-state-stores / unit-u1-dev）——[modeless 波4] 该字段已消亡，脱敏规格不再携带，

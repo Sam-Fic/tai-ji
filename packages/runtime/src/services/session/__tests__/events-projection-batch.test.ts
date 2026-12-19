@@ -18,7 +18,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { RecordCreatedEvent, RecordSettledEvent } from '@zhushanwen/subagent-core'
+import type { SubagentCreatedEvent, SubagentSettledEvent } from '@zhushanwen/subagent-core'
 import type { SubagentJournalReport, SubagentJournalEvent } from '@zhushanwen/extension-protocol'
 
 // readEventTail 调用观测（D4「未变化零内容读」的断言面）：包装原语记录每次调用的
@@ -48,7 +48,7 @@ function tailCalls(): Array<{ path: string; offset: number; events: number }> {
 
 const SID = 's1'
 
-function createdEvent(id: string, seq = 1, over: Partial<RecordCreatedEvent> = {}): RecordCreatedEvent {
+function createdEvent(id: string, seq = 1, over: Partial<SubagentCreatedEvent> = {}): SubagentCreatedEvent {
   return {
     type: 'record-created',
     seq,
@@ -58,7 +58,7 @@ function createdEvent(id: string, seq = 1, over: Partial<RecordCreatedEvent> = {
     task: 'Do work',
     slug: 'work',
     origin: 'tool',
-    rootSessionId: SID,
+    mainSessionId: SID,
     depth: 0,
     mode: 'background',
     startedAt: 1000,
@@ -66,7 +66,7 @@ function createdEvent(id: string, seq = 1, over: Partial<RecordCreatedEvent> = {
   }
 }
 
-function settledRecordEvent(seq = 2, over: Partial<RecordSettledEvent> = {}): RecordSettledEvent {
+function settledSubagentEvent(seq = 2, over: Partial<SubagentSettledEvent> = {}): SubagentSettledEvent {
   return {
     type: 'record-settled',
     seq,
@@ -93,7 +93,7 @@ function journalReport(
 }
 
 /** 写一个 record 事件文件（首行 header + 一条 created 事件，u0 契约形态）。 */
-function writeRecordFile(recordsDir: string, id: string, events: ReadonlyArray<RecordCreatedEvent | RecordSettledEvent>): void {
+function writeRecordFile(recordsDir: string, id: string, events: ReadonlyArray<SubagentCreatedEvent | SubagentSettledEvent>): void {
   const lines = [
     JSON.stringify({ type: 'record-events', id }),
     ...events.map((e) => JSON.stringify(e)),
@@ -177,7 +177,7 @@ describe('SessionEventProjection 批加载（U1-lite / RL5）', () => {
       tailCalls().length = 0
 
       // 仅 sa-a 追加终态事件（size 变化）；sa-b 未变
-      appendFileSync(join(recordsDir, 'sa-a.events'), `${JSON.stringify(settledRecordEvent())}\n`)
+      appendFileSync(join(recordsDir, 'sa-a.events'), `${JSON.stringify(settledSubagentEvent())}\n`)
       projection.attach()
 
       expect(onChange).toHaveBeenCalledTimes(1) // 有变化 → 批末一次
@@ -201,7 +201,7 @@ describe('SessionEventProjection 批加载（U1-lite / RL5）', () => {
       onChange.mockClear()
 
       // 落盘追加 seq 2、3，报告只带 seq 3（seq 2 缺口）→ 缺口补读从字节偏移读到尾
-      appendFileSync(join(recordsDir, 'sa-c.events'), `${JSON.stringify(settledRecordEvent(2))}\n`)
+      appendFileSync(join(recordsDir, 'sa-c.events'), `${JSON.stringify(settledSubagentEvent(2))}\n`)
       const ev3 = { type: 'record-execution-idle', seq: 3, ts: 3500, stopReason: 'completed', turns: 1 }
       appendFileSync(join(recordsDir, 'sa-c.events'), `${JSON.stringify(ev3)}\n`)
       const applied = projection.applyJournalReport(journalReport('sa-c', [ev3]))
@@ -229,7 +229,7 @@ describe('SessionEventProjection 批加载（U1-lite / RL5）', () => {
     // 磁盘存量文件直接写旧名帧（零改写）——投影经 core 行解析器归一后折叠。
     const lines = [
       JSON.stringify({ type: 'record-events', id: 'sa-legacy' }),
-      JSON.stringify({ type: 'record-created', seq: 1, ts: 1000, id: 'sa-legacy', agent: 'a', task: 't', slug: 's', origin: 'tool', rootSessionId: SID, depth: 0, mode: 'background', startedAt: 1000 }),
+      JSON.stringify({ type: 'record-created', seq: 1, ts: 1000, id: 'sa-legacy', agent: 'a', task: 't', slug: 's', origin: 'tool', mainSessionId: SID, depth: 0, mode: 'background', startedAt: 1000 }),
       JSON.stringify({ type: 'record-round-started', seq: 2, ts: 2000, round: 1, epoch: 0 }),
       JSON.stringify({ type: 'record-round-idle', seq: 3, ts: 3000, round: 1, stopReason: 'completed', turns: 1, totalTokens: 10 }),
     ]
@@ -281,7 +281,7 @@ describe('V1 对照计时（U1-lite：冷读批末一次形态的毫秒级读）
     try {
       // 91 个事件文件（设计 P1 实测的同量级），每文件 created + settled 两条事件
       for (let i = 0; i < 91; i++) {
-        writeRecordFile(recordsDir, `sa-${i}`, [createdEvent(`sa-${i}`, 1), settledRecordEvent(2, { endedAt: 3000 })])
+        writeRecordFile(recordsDir, `sa-${i}`, [createdEvent(`sa-${i}`, 1), settledSubagentEvent(2, { endedAt: 3000 })])
       }
       const onChange = vi.fn()
       const projection = new SessionEventProjection({

@@ -18,7 +18,7 @@
  * 运行：cd packages/renderer && npx vitest run src/composables/effects/__tests__/useMessageEffects.test.ts
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import type { PiEntry, ServerMessageMap, SubagentRecord } from '@taiji/shared'
+import type { PiEntry, ServerMessageMap, Subagent } from '@taiji/shared'
 import { isSubagentVirtualId, extractMainSessionId } from '@taiji/shared'
 import { isVirtualKeyOf, setSubscriptionPorts, resetSubscriptionStates, resetChatModuleStateForTest } from '@taiji/core'
 
@@ -241,7 +241,7 @@ describe('createInboundEffects（§11.4 InboundEffects 接线）', () => {
   })
 
   it('onSubagents → applyRecords(sid, list)', () => {
-    const records: SubagentRecord[] = [{ id: 'sa-1', status: 'done' }] as SubagentRecord[]
+    const records: Subagent[] = [{ id: 'sa-1', status: 'done' }] as Subagent[]
 
     effects.onSubagents!('s1', records)
 

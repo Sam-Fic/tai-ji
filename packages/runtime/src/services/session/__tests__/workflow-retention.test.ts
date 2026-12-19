@@ -43,7 +43,7 @@ function writeTerminalJournal(runId: string, settledAt: number): string {
   const lines = [
     {
       v: 1, seq: 1, ts: settledAt - 1_000, type: 'run.created',
-      runId, rootSessionId: ROOT_SID, workflowName: 'demo',
+      runId, mainSessionId: ROOT_SID, workflowName: 'demo',
       displayScriptPath: '/tmp/demo.js', scriptSource: 'log("x");', args: {},
     },
     { v: 1, seq: 2, ts: settledAt, type: 'run.settled', outcome: 'done' },
@@ -110,7 +110,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`records：过期终局 run 连带�
       journal,
       `${JSON.stringify({
         v: 1, seq: 1, ts: 0, type: 'run.created',
-        runId: OLD_RUN, rootSessionId: ROOT_SID, workflowName: 'demo',
+        runId: OLD_RUN, mainSessionId: ROOT_SID, workflowName: 'demo',
         displayScriptPath: '/tmp/demo.js', scriptSource: 'log("x");', args: {},
       })}\n`,
       'utf8',
@@ -150,7 +150,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`records：过期终局 run 连带�
         [
           {
             v: 1, seq: 1, ts: expired - 1_000, type: 'run.created',
-            runId: OLD_RUN, rootSessionId: name, workflowName: 'demo',
+            runId: OLD_RUN, mainSessionId: name, workflowName: 'demo',
             displayScriptPath: '/tmp/demo.js', scriptSource: 'log("x");', args: {},
           },
           { v: 1, seq: 2, ts: expired, type: 'run.settled', outcome: 'done' },

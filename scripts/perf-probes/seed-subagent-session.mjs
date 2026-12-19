@@ -71,7 +71,7 @@ for (let i = 0; i < count; i++) {
   // 首行 identity entry（customType='subagent-identity'）是 subagent-core 磁盘重建的唯一身份源
   // （session-reconstructor.readIdentityHeader → detectIdentity）：缺它时扩展侧 RecordStore
   // 看不见该 record（主 session 的 v2 条目面刻意只对 zcode 放开，pi entry-only 不重物化），
-  // 后果 = 托盘 subagent widget 投影为空、抽屉导航按 recordId 定位不可用。真实子进程由
+  // 后果 = 托盘 subagent widget 投影为空、抽屉导航按 subagentId 定位不可用。真实子进程由
   // session-lifecycle 写同一形态（IDENTITY_CUSTOM_TYPE），本行逐字对齐其字段集。
   const identity = {
     id: saId,
@@ -80,7 +80,7 @@ for (let i = 0; i < count; i++) {
     task,
     slug,
     startedAt,
-    rootSessionId: sid,
+    mainSessionId: sid,
     depth: 0,
   }
   const subLines = [
@@ -119,7 +119,7 @@ for (let i = 0; i < count; i++) {
   // v2 注册条目
   lines.push(JSON.stringify({
     type: 'custom', customType: 'subagent-record', id: rid(), parentId: resultEntryId, timestamp: iso(startedAt + 60),
-    data: { v: 2, kind: 'registered', id: saId, agent: 'general-purpose', task, slug, origin: 'tool', rootSessionId: sid, depth: 0, startedAt },
+    data: { v: 2, kind: 'registered', id: saId, agent: 'general-purpose', task, slug, origin: 'tool', mainSessionId: sid, depth: 0, startedAt },
   }))
   // v2 终态条目（idle + stopReason，status 两态词表）
   lines.push(JSON.stringify({
@@ -127,7 +127,7 @@ for (let i = 0; i < count; i++) {
     data: {
       v: 2, kind: 'settled', id: saId, status: 'idle', stopReason: 'completed', outcome: 'completed',
       endedAt, turns: 1, totalTokens: 15, model: 'faux/faux-1', modelSource: 'explicit', thinkingLevel: 'off',
-      engineHandle: { sessionRef: { recordId: saId, sessionId: subPiSid, sessionFile: subFile }, poolKey: 'shared' },
+      engineHandle: { sessionRef: { subagentId: saId, sessionId: subPiSid, sessionFile: subFile }, poolKey: 'shared' },
       sessionFile: subFile, result: `T14_CANARY_${i}`,
     },
   }))

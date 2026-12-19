@@ -36,7 +36,7 @@ import { matchesKey } from "@earendil-works/pi-tui";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import type { SubagentService } from "@zhushanwen/subagent-core";
-import type { SubagentRecordView } from "@zhushanwen/subagent-core";
+import type { SubagentView } from "@zhushanwen/subagent-core";
 import { type ThemeLike } from "../format/format.ts";
 import { SubagentsListComponent } from "./list-component.ts";
 import {
@@ -304,7 +304,7 @@ function detailScrollKey(
 /** 阶段 2 停止键（x）：background → service.cancel(id) 真正 abort。未命中返回 undefined。 */
 function detailStopKey(
   data: string,
-  selected: SubagentRecordView | null,
+  selected: SubagentView | null,
   service: SubagentService | null,
   notify: NotifyFn | undefined,
 ): KeyResult | undefined {
@@ -319,7 +319,7 @@ function detailStopKey(
 function processDetailModeKey(
   data: string,
   state: ViewState,
-  selected: SubagentRecordView | null,
+  selected: SubagentView | null,
   service: SubagentService | null,
   detailCtx: DetailKeyContext | undefined,
   notify: NotifyFn | undefined,
@@ -357,9 +357,9 @@ function listFilterKey(data: string, state: ViewState): KeyResult | undefined {
 /** 阶段 1 编排：Esc 清 filter/退出 → 导航 → 进详情 → filter 编辑 → 落空（匹配顺序同原 if 链）。 */
 function processListModeKey(
   data: string,
-  records: SubagentRecordView[],
+  records: SubagentView[],
   state: ViewState,
-  selected: SubagentRecordView | null,
+  selected: SubagentView | null,
 ): KeyResult {
   if (matchesKey(data, "escape")) {
     // 有 filter 先清（changed）；无 filter → 退出 overlay（exit）
@@ -409,7 +409,7 @@ function detailScrollMax(detailCtx: DetailKeyContext | undefined): number {
 
 /** 处理取消按键（x）。background 真正 abort。返回是否变化。 */
 function handleCancel(
-  record: SubagentRecordView,
+  record: SubagentView,
   service: SubagentService | null,
   notify: NotifyFn | undefined,
 ): boolean {

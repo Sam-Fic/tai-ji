@@ -51,7 +51,38 @@ export function parseWorkflow2EventFileLine(line: string): WorkflowRunEvent | un
   if (typeof rec.type !== 'string' || !WF2_EVENT_TYPE_SET.has(rec.type)) return undefined
   if (typeof rec.ts !== 'number' || !Number.isFinite(rec.ts)) return undefined
   if (typeof rec.seq !== 'number' || !Number.isSafeInteger(rec.seq) || rec.seq < 1) return undefined
-  return parsed as WorkflowRunEvent
+  return normalizeLegacyWorkflow2Event(parsed as Record<string, unknown>) as WorkflowRunEvent
+}
+
+/**
+ * [Batch A 兼容读] 旧 workflow2 journal 帧键名归一（与 core journal-store
+ * normalizeLegacyJournalEvent 同形）：run.created 的 mainSessionId 旧键 = rootSessionId；
+ * step.* 事件顶层与 result 信封的 memberSubagentId 旧键 = memberRecordId。
+ * 写侧只写新键；读侧在行解析层归一。
+ */
+function normalizeLegacyWorkflow2Event(record: Record<string, unknown>): Record<string, unknown> {
+  let out = record
+  if (
+    out.type === 'run.created' &&
+    out.mainSessionId === undefined &&
+    typeof out.rootSessionId === 'string'
+  ) {
+    const { rootSessionId, ...rest } = out
+    out = { ...rest, mainSessionId: rootSessionId }
+  }
+  if (out.memberSubagentId === undefined && typeof out.memberRecordId === 'string') {
+    const { memberRecordId, ...rest } = out
+    out = { ...rest, memberSubagentId: memberRecordId }
+  }
+  const result = out.result
+  if (typeof result === 'object' && result !== null && !Array.isArray(result)) {
+    const r = result as Record<string, unknown>
+    if (r.memberSubagentId === undefined && typeof r.memberRecordId === 'string') {
+      const { memberRecordId, ...rest } = r
+      out = { ...out, result: { ...rest, memberSubagentId: memberRecordId } }
+    }
+  }
+  return out
 }
 
 /** workflow2 journal 文件名判定：`<runId>.jsonl` 且排除旧格式 `*.record.jsonl`。 */

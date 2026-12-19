@@ -230,7 +230,7 @@ async function engineRigRun(label, scriptBody, { behaviors = {}, model, args = {
     ? join(rig.projectDir, `b15-${label}.js`)
     : writeWorkflowScript(rig.projectDir, `b15-${label}`, scriptBody)
   if (rawScript) writeFileSync(scriptPath, scriptBody, "utf8")
-  const started = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath, args, ...(model !== undefined ? { model } : {}) })
+  const started = await engine.startRun({ mainSessionId: rig.mainSessionId, scriptPath, args, ...(model !== undefined ? { model } : {}) })
   const jp = journalPathOf(rig, started.runId)
   const settled = await waitForView(jp, reduce, (v) => v.lifecycle === "terminal", 60_000)
   const events = readEvents(jp) ?? []

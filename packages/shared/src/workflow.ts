@@ -141,16 +141,16 @@ export interface WorkflowAgentCall {
   lastRetry?: { attempt: number; backoffMs: number; reason: string }
   /**
    * 成员 subagent record id（填充通道两条：① 详情载荷增强按 (parentRunId, stepIndex)
-   * 圈定权威成员后透出，源 = SubagentRecord.id；② v2 投影自 fold 骨架行透传
-   * agent-started.memberRecordId（成员复用续写帧携带）——续写行 record.stepIndex
+   * 圈定权威成员后透出，源 = Subagent.id；② v2 投影自 fold 骨架行透传
+   * agent-started.memberSubagentId（成员复用续写帧携带）——续写行 record.stepIndex
    * 恒首派步位，stepIndex 圈定对它永远 miss，该透传值是 workflow-step-merge
    * 复用行反查被复用 record 填 sessionId 的关联键。两通道值同源（同一 record id）。
    * run 级模型切换聚合应答的成员标识与其同源：前端成员回执显示态键 =
-   * subagentMemberDisplayKey(runId, memberRecordId)，写端聚合应答 member.runId 与读端
+   * subagentMemberDisplayKey(runId, memberSubagentId)，写端聚合应答 member.runId 与读端
    * 本字段对齐（两值域都是成员 record id）。缺席 = 该 call 无已创建成员 record 且
    * 无绑定帧（首派行旧 journal）。
    */
-  memberRecordId?: string
+  memberSubagentId?: string
   /**
    * [运行时事实字段] 调用点坐标：worker 栈帧归一到脚本文本的最内层脚本帧（1-based 行列；
    * 列与 acorn CallExpression.callee 起始列 0-based + 1 同基）。为什么需要：运行实例 ↔
@@ -176,13 +176,13 @@ export interface WorkflowAgentCall {
   /**
    * 用户覆盖状态（subagent-model-switch §9 transport 行，run 详情侧按成员标识逐成员
    * 携带——run 级覆盖意图经 runtime 详情载荷组装分发到各成员条目；缺席 = 该 run 无
-   * 用户覆盖。与 SubagentRecord.modelOverride 同构，语义见该字段注释）。
+   * 用户覆盖。与 Subagent.modelOverride 同构，语义见该字段注释）。
    */
   modelOverride?: SubagentModelOverrideStatus
   /**
    * 最近生效值（subagent-model-switch §6.4 分叉态重载承接字段，run 详情侧逐成员携带、
    * 聚合范围不取单一值——同族替换可只发生在部分成员）。仅 pi 引擎成员派生（源 = 该成员
-   * pi session 文件 model_change 尾条目）；与 SubagentRecord.recentEffectiveModel 同构，
+   * pi session 文件 model_change 尾条目）；与 Subagent.recentEffectiveModel 同构，
    * 语义见该字段注释。
    */
   recentEffectiveModel?: SubagentRecentEffectiveModel
@@ -474,7 +474,7 @@ export interface WorkflowRunAgentStartedEntry extends WorkflowRunEventEntryBase 
   /** 剧本 phase 归属（call 归属快照；未标注剧本缺省——缺省即无归属，不造键）。 */
   phase?: string
   /** 绑定的子代理 record id（成员复用续写携带；首派缺省）。 */
-  memberRecordId?: string
+  memberSubagentId?: string
   /** 入参全文的截断值（record 原文本为 canonical JSON 文本——本值为其前缀；截断后禁止 parse 消费）。 */
   input?: string
   /**

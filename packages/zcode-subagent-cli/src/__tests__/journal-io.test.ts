@@ -36,9 +36,9 @@ function eventsPath(name: string): string {
   return join(dir, name);
 }
 
-/** 合法 journal 行（JournalLine v1：{v,ts,taskId,engineId,seq,event}）。 */
+/** 合法 journal 行（JournalLine v1：{v,ts,subagentId,engineId,seq,event}）。 */
 function line(seq: number, event: unknown): string {
-  return JSON.stringify({ v: 1, ts: 1_700_000_000_000 + seq, taskId: "task-journal-test", engineId: "zcode", seq, event });
+  return JSON.stringify({ v: 1, ts: 1_700_000_000_000 + seq, subagentId: "task-journal-test", engineId: "zcode", seq, event });
 }
 
 /** handle.data.eventsPath 指向给定文件的最小 handle。 */

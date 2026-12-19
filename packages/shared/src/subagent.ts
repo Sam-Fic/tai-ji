@@ -9,7 +9,7 @@
  *
  * start toolCall 顶层平铺 task/slug/agent/model/...（D3 拆分后无 action 字段、无 startParam 容器）；
  * toolResult 携带 subagentId + sessionFile + bgResponse|listResponse。
- * runtime 的 subagent-extractor 从主 session JSONL 配对解析出 SubagentRecord[]。
+ * runtime 的 subagent-extractor 从主 session JSONL 配对解析出 Subagent[]。
  * 拆分前历史会话为旧名 `subagent` 的 action=start 调用形态，解析侧按旧形态兼容读
  * （SUBAGENT_TOOL_NAMES 保留旧名键控，见 constants.ts）。
  *
@@ -22,7 +22,7 @@
 // FailureCause 权威定义在 @zhushanwen/subagent-engine-sdk（引擎协议词表家址，
 // subagent-observability §3.3.2/§3.4 词表落点）；shared 为 private 包、sdk 为
 // npm 发布包，方向 private → 已发布（先例 = @zhushanwen/extension-protocol），
-// type-only 编译期擦除、零运行时增量——本 re-export 承载 SubagentRecord.lastRound
+// type-only 编译期擦除、零运行时增量——本 re-export 承载 Subagent.lastRound
 // 的 wire 类型（§3.3.3⑤(a)，发布闭包禁含 private 包引用，故不反向定义第二份）。
 import type { AgentUsageTotal, FailureCause } from '@zhushanwen/subagent-engine-sdk'
 
@@ -51,8 +51,8 @@ export type {
 export type SubagentStatus = 'running' | 'idle'
 
 /**
- * 派发期模型来源（SubagentRecord.modelSource 同语义锚；与 subagent-core 域内本地
- * 副本逐字段等值——副本 = packages/subagent-core/src/execution/domain/record-model.ts
+ * 派发期模型来源（Subagent.modelSource 同语义锚；与 subagent-core 域内本地
+ * 副本逐字段等值——副本 = packages/subagent-core/src/execution/domain/subagent-model.ts
  * 的 SubagentModelSource，core 不依赖 @taiji/shared，双侧值域修改须同步。同步的机器检查 = 双侧运行时清单对拍单测
  * （subagent-core src/execution/__tests__/subagent-model-source-parity.test.ts：
  * 编译期双向类型兼容断言 + 运行时清单逐项比对，任一侧增删值即红）。
@@ -62,7 +62,7 @@ export type SubagentModelSource = 'explicit' | 'frontmatter' | 'preference' | 'd
 /**
  * SubagentModelSource 值全集（对拍清单锚点；结构同 SUBAGENT_STATUS_ALL）。
  *
- * 用途：与 subagent-core 侧 SUBAGENT_MODEL_SOURCES（record-model.ts）做双侧值域
+ * 用途：与 subagent-core 侧 SUBAGENT_MODEL_SOURCES（subagent-model.ts）做双侧值域
  * 对拍——两侧类型联合无运行时表示，值域漂移的运行时判据锚在本元组与 core 元组上
  * （对拍单测见上方类型注释）。扩枚举检查（两处同步，缺一即编译/测试红）：
  * - 上方联合与本元组须同步改——正向（元组含非联合值）由下方 satisfies 编译期拦截；
@@ -140,12 +140,12 @@ export const SUBAGENT_STATUS_COVERAGE_LOCK: _SubagentStatusCoversAll = true
 export const SUBAGENT_OUTCOME_PLACEHOLDER = '(no outcome recorded)' as const
 
 /**
- * 「已停族」停因词表（G9/F21 composer 停发门单一源）：SubagentRecord.stopReason 落在
+ * 「已停族」停因词表（G9/F21 composer 停发门单一源）：Subagent.stopReason 落在
  * 本词表 = 实例已停止、不可续聊。= 关闭族 7 值（SubagentClosedReason 6 可写终态原因
  * + disconnected 读侧兜底）+ 宿主中断族 3 值（interrupted / interrupted-by-parent /
  * interrupted-by-restart）。
  *
- * 对齐纪律：上游权威 = subagent-core record-types.ts 的 SubagentStopReason 全枚举
+ * 对齐纪律：上游权威 = subagent-core subagent-types.ts 的 SubagentStopReason 全枚举
  * 16 值（运行时清单 STOP_REASONS），本词表 + 可续聊差集 6 值（stop / error / aborted /
  * failed / completed / reopened）与全枚举闭合。上游演进（新增停因值）时须同批裁决
  * 新值归「已停」还是「可续聊」并同步本元组——消费方（renderer 停发门
@@ -179,7 +179,7 @@ export const SUBAGENT_STOPPED_STOP_REASONS = [
  * - status/turns/tokens/elapsed：listResponse.items[0] 或 bg-notify details
  * - startedAt/endedAt：bg-notify details（完成时）
  */
-export interface SubagentRecord {
+export interface Subagent {
   /** subagent 唯一标识（toolResult.subagentId） */
   subagentId: string
   /** subagent session JSONL 文件路径（对话流读取用；可能为 null = 文件已被清理或未创建） */
@@ -199,7 +199,7 @@ export interface SubagentRecord {
    * ——「派发时是显式指定还是缺省补缺」。与模型覆盖（modelOverride/热切）正交：本字段
    * 只记录 spawn 时点来源，不随后续切换变化。additive：undefined（存量 record）=
    * 来源未知，读侧不展示标注。注意：subagent-core 域内有逐字段等值的本地副本
-   * （packages/subagent-core/src/execution/domain/record-model.ts 的 SubagentModelSource；
+   * （packages/subagent-core/src/execution/domain/subagent-model.ts 的 SubagentModelSource；
    * core 不依赖 @taiji/shared，双侧值域修改须同步
    * （机器检查 = 对拍单测，见 SubagentModelSource 类型注释）。
    */
@@ -254,7 +254,7 @@ export interface SubagentRecord {
    * （completed / failed——历史帧解析放行与旧引擎无停因上报时的回落产出）。
    * [U6 起参与占用资格判定（isOccupied = `running && stopReason === undefined`——
    * 带停因的 running 不算占用；原「W4 死亡纳管态 stopReason=failed 据此排除」措辞
-   * 随 adoptEngineDeath 写点退役删除，不再单列，登记见 record-store.ts:179）]：
+   * 随 adoptEngineDeath 写点退役删除，不再单列，登记见 subagent-store.ts:179）]：
    * 回合开始清点族（startRound /
    * revive 格）在翻 running 时清除本字段——正在后台运行期上回合停因不可见是显式裁决的代价
    * （two-state-convergence §3.1 注释 + D4 回合开始清点族扩字段）；「为什么停」的一句话
@@ -345,7 +345,7 @@ export interface SubagentRecord {
 }
 
 /**
- * 回合落定事实快照（{@link SubagentRecord.lastRound} 的载荷形状）。
+ * 回合落定事实快照（{@link Subagent.lastRound} 的载荷形状）。
  *
  * 事实维度与回合落定（record-execution-idle 帧）同源——本接口只承载事实不承载推断：
  * 停因是引擎/宿主原值（completed/failed 是派生展示词，不经本通道）；
@@ -357,7 +357,7 @@ export interface SubagentLastRound {
    * 同名收窄一致；宿主中断族 interrupted / interrupted-by-restart /
    * interrupted-by-parent 与 reopened 不经本字段——由顶层 stopReason 的终态/中断
    * 帧承载）。string 而非字面量联合：跨进程契约 SSOT，core 词表扩值时读侧不因
-   * 类型收窄丢字段（与 SubagentRecord.stopReason 同理由）。undefined = 无停因
+   * 类型收窄丢字段（与 Subagent.stopReason 同理由）。undefined = 无停因
    * （被接管回合——引擎未执行，无停因可言，§3.3.1 P6 第三形态；迁移期回落帧——
    * 旧引擎无停因上报）。
    */
@@ -422,7 +422,7 @@ export interface SubagentRecentEffectiveModel {
  * 派生」），closedReason 字段同时保留作诊断位）。
  *
  * 同构成败推导的单一权威在 subagent-core：deriveSettlementOutcome/projectSettlementOutcome
- * （packages/subagent-core/src/execution/persistence/execution-record.ts）。两处消费方
+ * （packages/subagent-core/src/execution/persistence/subagent-execution.ts）。两处消费方
  * 均只读 record.outcome（notify() 派生边界按 deriveSettlementOutcome 物化），不再手写同构派生，
  * 手写回写由 derive-closed-display-parity 系列测试拦截：
  * - TUI 渲染：extensions/universal/subagent-workflow/src/interface/gui/bg-notify-render.ts

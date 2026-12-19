@@ -373,7 +373,7 @@ describe('Host 插件内容承载位（§6.8 独立浮层内容，观察者形�
 //
 // 覆盖（spec-v2 §4.7/§4.8 显示态语义）：
 // - authoritativeCallOf：首个非 pending 权威成员 / 全 pending 取首个 / 无成员 undefined；
-// - memberRunIdOf：memberRecordId > sessionId > call 序号串 优先序；
+// - memberRunIdOf：memberSubagentId > sessionId > call 序号串 优先序；
 // - runModelDisplayOf：四分支 + canonicalizeModelRef 清单行归一；
 // - runThinkingStateOf：档位回执优先 / 覆盖意图兜底 / 无事实不虚构 + 选项集归一；
 // - thinkingLevelMapOf：provider/models 能力表直查；
@@ -442,8 +442,8 @@ describe('authoritativeCallOf / memberRunIdOf', () => {
     expect(authoritativeCallOf(runOf([]))).toBeUndefined()
   })
 
-  it('memberRunIdOf 优先序：memberRecordId > sessionId > String(id)', () => {
-    expect(memberRunIdOf({ id: 3, agent: 'a', status: 'running', memberRecordId: 'rec-1', sessionId: 'sid-9' } as WorkflowAgentCall)).toBe('rec-1')
+  it('memberRunIdOf 优先序：memberSubagentId > sessionId > String(id)', () => {
+    expect(memberRunIdOf({ id: 3, agent: 'a', status: 'running', memberSubagentId: 'rec-1', sessionId: 'sid-9' } as WorkflowAgentCall)).toBe('rec-1')
     expect(memberRunIdOf({ id: 3, agent: 'a', status: 'running', sessionId: 'sid-9' } as WorkflowAgentCall)).toBe('sid-9')
     expect(memberRunIdOf({ id: 3, agent: 'a', status: 'running' } as WorkflowAgentCall)).toBe('3')
   })
@@ -457,7 +457,7 @@ describe('runModelDisplayOf 四分支', () => {
   })
 
   it('① 回执生效值在场 → 显示生效值（同族替换时 ≠ 覆盖意图，如实显示）', () => {
-    const run = runOf([{ id: 0, agent: 'a', status: 'running', model: 'p/stamped', memberRecordId: 'm-0' }])
+    const run = runOf([{ id: 0, agent: 'a', status: 'running', model: 'p/stamped', memberSubagentId: 'm-0' }])
     const members = memberRegistryOf([['m-0', { effectiveModel: 'pi/effective', overrideIntent: 'other/intent' }]])
     const display = runModelDisplayOf(run, members, [])
     expect(display.label).toBe('pi/effective')
@@ -465,7 +465,7 @@ describe('runModelDisplayOf 四分支', () => {
   })
 
   it('② 已记账型回执 → 显示覆盖意图 + badge', () => {
-    const run = runOf([{ id: 0, agent: 'a', status: 'pending', model: 'p/stamped', memberRecordId: 'm-0' }])
+    const run = runOf([{ id: 0, agent: 'a', status: 'pending', model: 'p/stamped', memberSubagentId: 'm-0' }])
     const members = memberRegistryOf([['m-0', { overrideIntent: 'ov/intent' }]])
     const display = runModelDisplayOf(run, members, [])
     expect(display.label).toBe('ov/intent')

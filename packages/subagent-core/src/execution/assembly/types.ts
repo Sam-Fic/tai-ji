@@ -8,19 +8,19 @@
 //   - TUI 只读 Record/Details 快照，永不持有可变引用
 
 import type { GuiRenderResult } from "@zhushanwen/extension-protocol";
-// [§2.3/§2.4] SDK 契约类型：本文件仍直接使用的只有 WorktreeHandle（SubagentRecordView 等
+// [§2.3/§2.4] SDK 契约类型：本文件仍直接使用的只有 WorktreeHandle（SubagentView 等
 // 剩余族的字段）；Turn / ToolCall / AgentUsageTotal / AgentFailureKind 随 record 聚合与
-// SubagentSessionResult 迁入 execution/domain/record-model.ts，由那里直接从 SDK 取——本文件对它们
+// SubagentResult 迁入 execution/domain/subagent-model.ts，由那里直接从 SDK 取——本文件对它们
 // 仅保留 re-export（见下方 SDK re-export 块）。
 // [subagent-model-switch] ModelRef / SetModelErrorCode 供模型切换聚合应答三组件消费。
 import type { ModelRef, SetModelErrorCode, WorktreeHandle } from "@zhushanwen/subagent-engine-sdk";
 import type { ModelInfo } from "./model-resolver.ts";
 
 // [§2.4/D2] 领域词汇与聚合的权威路径 = execution/domain/（本文件不再 re-export）
-import type { SubagentExecutionStatus, SubagentOrigin, SubagentClosedReason, SubagentOutcome, SubagentProjectedOutcome, ExternalState, ExecutionMode, SubagentStopReason } from "../domain/record-types.ts";
-// [subagent-model-switch §6.2] SubagentRecordView.modelOverride 的载荷类型（与
-// SubagentSession.modelOverride 同源——领域词汇权威在 domain/record-model.ts）。
-import type { ModelOverride, SubagentModelSource } from "../domain/record-model.ts";
+import type { SubagentExecutionStatus, SubagentOrigin, SubagentClosedReason, SubagentOutcome, SubagentProjectedOutcome, ExternalState, ExecutionMode, SubagentStopReason } from "../domain/subagent-types.ts";
+// [subagent-model-switch §6.2] SubagentView.modelOverride 的载荷类型（与
+// SubagentState.modelOverride 同源——领域词汇权威在 domain/subagent-model.ts）。
+import type { ModelOverride, SubagentModelSource } from "../domain/subagent-model.ts";
 import type { FailureCause, AgentUsageTotal } from "@zhushanwen/subagent-engine-sdk";
 
 
@@ -139,11 +139,11 @@ export interface DisplayItem {
 
 
 // ============================================================
-// SubagentSession —— 唯一状态对象（Core 拥有，Runtime 引用）
+// SubagentState —— 唯一状态对象（Core 拥有，Runtime 引用）
 // ============================================================
 
-// 本 section 先声明 SubagentSession 的组成值对象（WorktreeHandle / AliveClaim /
-// PatchResult 等），SubagentSession 本体及其文档注释在 section 末尾。
+// 本 section 先声明 SubagentState 的组成值对象（WorktreeHandle / AliveClaim /
+// PatchResult 等），SubagentState 本体及其文档注释在 section 末尾。
 
 // [S4 簇 3 收编] WorktreeHandle 本地定义已删除，自 SDK re-export（原为结构等价
 // 副本，单源化后 SDK contract-types 是唯一定义点；「仅 worktree:true 时持有、
@@ -169,10 +169,10 @@ export interface SessionResolveInput {
   parentForkDepth?: number;
   /**
    * 根会话 id（[session-store-layout-inversion D2/D3] getSubagentSessionDir 的分区键
-   * ——session 目录落 `<root>/<rootSessionId>/subagents/sessions/`；旧 encodeCwd 分区
+   * ——session 目录落 `<root>/<mainSessionId>/subagents/sessions/`；旧 encodeCwd 分区
    * 与 agentDir 参数随布局反转退役）。
    */
-  rootSessionId: string;
+  mainSessionId: string;
   /** worktree checkout 路径（来自 WorktreeHandle.path，作为 effectiveCwd）。 */
   worktreePath?: string;
 }
@@ -434,7 +434,7 @@ export interface SubagentListItem {
   /** session jsonl 文件名（窗口期内可能 undefined）。 */
   sessionFile?: string;
   /** 直接父 subagent record ID（顶层 record 为 undefined）。[v4 A-6] 从
-   *  record.parentRecordId 派生，配合 A-5 直接父检查（message/close 仅作用于直接子）。 */
+   *  record.parentSubagentId 派生，配合 A-5 直接父检查（message/close 仅作用于直接子）。 */
   parentSubagentId?: string;
   /**
    * 终态三态对外语义（U3 C-outcome 一等披露，projectSettlementOutcome 唯一出口）：
@@ -471,7 +471,7 @@ export interface SubagentListItem {
   /** origin="workflow" 时所属 workflow run id；tool 来源恒缺省（同 record 侧）。 */
   parentRunId?: string;
   /**
-   * [subagent-domain-redesign M1] 所属组 id（与 SubagentRecordView.groupId 同源派生视图；
+   * [subagent-domain-redesign M1] 所属组 id（与 SubagentView.groupId 同源派生视图；
    * list 侧透传位——subagent_manage list 的 `listParam.group` 过滤消费它）。
    * undefined = 不成组。
    */
@@ -640,7 +640,7 @@ export type CloseResponse =
 export const CLOSE_BUSY_HINT = "wait for execution to settle, or force:true";
 
 /**
- * close 分流的领域结果（record-lifecycle 产出 → handler 映射为 {@link CloseResponse}）：
+ * close 分流的领域结果（subagent-lifecycle 产出 → handler 映射为 {@link CloseResponse}）：
  * `closed:false` 只可能来自忙时拒绝（running 且有在途执行，带 `running:true` + 可操作
  * `hint`）；`closed:true` 可携带 `pending`（未结清投递承诺数，宿主未接计数端口时省略）。
  */
@@ -684,7 +684,7 @@ export interface ForkFromResponse {
 // ============================================================
 
 /** /subagents list 左列展示单元。来自内存(running) 或 session.jsonl 重建(终态)。 */
-export interface SubagentRecordView {
+export interface SubagentView {
   id: string;
   agent: string;
   /** 任务提示词（详情面板置顶展示）。磁盘/内存源均有。 */
@@ -693,14 +693,14 @@ export interface SubagentRecordView {
   slug: string;
   status: SubagentExecutionStatus;
   /**
-   * 旧 closed 终态的 L2 关闭原因（桥接期兼容位，与 {@link SubagentSession.closedReason}
+   * 旧 closed 终态的 L2 关闭原因（桥接期兼容位，与 {@link SubagentState.closedReason}
    * 同源派生视图/entry 重建；closed→idle 迁移映射后配合 status="idle" 判读终态遗留）。
    * SP-1 新增；U2 起新权威展示位 = stopReason（随 entry/重建派生视图 additive）。
    */
   closedReason?: SubagentClosedReason;
   /**
    * 展示维度（永久会话模型 §3.2.1，U2 additive 派生视图）：上一回合为什么停。内存源经
-   * recordToSubagent 派生视图；磁盘重建走 v2 条目链（record-store-rebuild.ts
+   * recordToSubagent 派生视图；磁盘重建走 v2 条目链（subagent-store-rebuild.ts
    * v2PairToRecord / projectFoldToLight——v2 条目契约不承载 closedReason，停因随
    * journal fold 事实恢复）；legacy closed（存量 entry）的展示归一由 runtime 侧
    * subagent-status.ts derivedStopReason（deriveClosedDisplay 派生）承接。
@@ -715,7 +715,7 @@ export interface SubagentRecordView {
   lastRound?: SubagentLastRoundView;
   /**
    * [subagent-observability §3.3.6] 取证指针（查询漏斗 mergedRecords 单点附加，
-   * 见 record-store.attachListEvidence）：eventsFile（`<recordsDir>/<id>.events`，
+   * 见 subagent-store.attachListEvidence）：eventsFile（`<recordsDir>/<id>.events`，
    * D3 落点推导）+ lastSeq（fold 水位 = 已接受事件最高 seq）+ stderrTeePath（最近
    * 回合落定的引擎诊断 tee 路径，仅诊断引用不假设文件永存）。undefined = 事件流
    * 未接线（纯内存形态）/ 无事件流事实（entry-only / manifest-only 存量）。
@@ -724,7 +724,7 @@ export interface SubagentRecordView {
   /**
    * [§3.3.5 派生 lastError] 最后一个非空回合失败（内存源 = record.lastError；磁盘
    * 重建路径事实不可得时缺省——errors 数组的持久化权威 = agent 事件流，见
-   * SubagentSession.errors）。
+   * SubagentState.errors）。
    */
   lastError?: string;
   /** 终态三态对外语义（U3 C-outcome）。磁盘重建源一等直读；无字段的存量兜底走 projectSettlementOutcome。 */
@@ -732,30 +732,30 @@ export interface SubagentRecordView {
   mode: ExecutionMode;
   startedAt: number;
   /** 根 Pi session ID（session 隔离过滤用）。递归链上所有层 record 同值。 */
-  rootSessionId: string | undefined;
+  mainSessionId: string | undefined;
   /** 直接父 subagent record ID（层级树构建用）。顶层 record 为 undefined。 */
-  parentRecordId: string | undefined;
+  parentSubagentId: string | undefined;
   /** subagent 递归深度。顶层 =0，每层嵌套 +1。 */
   depth: number;
   /**
-   * 来源身份（H2 W1，D1，与 SubagentSession.origin 同源派生视图/entry 重建）。
+   * 来源身份（H2 W1，D1，与 SubagentState.origin 同源派生视图/entry 重建）。
    * 缺省（undefined / 存量磁盘重建源）语义 = "tool"；消费方按 `=== "workflow"`
    * 负向判定，list 查询缺省过滤（includeWorkflow 缺省 false）。
    */
   origin?: SubagentOrigin;
   /**
-   * origin="workflow" 时所属 workflow run id（与 SubagentSession.parentRunId 同源）。
+   * origin="workflow" 时所属 workflow run id（与 SubagentState.parentRunId 同源）。
    * W2/W3 run 视图下钻按 collectRecordsByParentRunId 查询；tool 来源恒 undefined。
    */
   parentRunId?: string;
   /**
-   * [W0 / D1] origin="workflow" 时在 run 内的步骤索引（与 SubagentSession.stepIndex
+   * [W0 / D1] origin="workflow" 时在 run 内的步骤索引（与 SubagentState.stepIndex
    * 同源派生视图 / entry 与 binding 重建）。additive：undefined（存量磁盘重建源 / tool
    * 来源）零迁移，读侧不参与 run 视图关联（无 stepIndex 的 record 不成行）。
    */
   stepIndex?: number;
   /**
-   * [subagent-domain-redesign M1] 所属组 id（与 SubagentSession.groupId 同源派生视图：
+   * [subagent-domain-redesign M1] 所属组 id（与 SubagentState.groupId 同源派生视图：
    * 内存源 recordToSubagent / 事件流折叠重建 identityFromFold / manifest 反查
    * manifestToSubagent 三通道）。additive：undefined（存量 / tool 直派不带组）零迁移；
    * 行为面：组交付族读侧（list group 过滤 / 组通知静默漏斗判据）消费。
@@ -768,7 +768,7 @@ export interface SubagentRecordView {
   model: string | undefined;
   thinkingLevel: string | undefined;
   /**
-   * 用户覆盖记录（[subagent-model-switch §6.2]，与 {@link SubagentSession.modelOverride}
+   * 用户覆盖记录（[subagent-model-switch §6.2]，与 {@link SubagentState.modelOverride}
    * 同源派生视图：内存源 recordToSubagent / 事件流折叠 scanFile 补充派生视图）。additive：
    * undefined（存量 / 从未覆盖）零迁移。持久化权威 = record-model-override 事件帧
    * （写点 = store.markModelOverride），本字段是读模型可见部分（冷复活水合 + 覆盖
@@ -795,11 +795,11 @@ export interface SubagentRecordView {
    * （round-started 携带 / round-idle 推进 / reopened 归零），跨重启由
    * projectFoldToLight（磁盘重建）/ hydrateReviveBaseline（冷复活水合）从事件流
    * 折叠恢复。undefined = 尚无回合事件（新 record 首回合运行前）。内存源由
-   * recordToSubagent 从 SubagentSession.round 派生视图。
+   * recordToSubagent 从 SubagentState.round 派生视图。
    */
   round?: number;
   /**
-   * [modeless 波1·已删除字段] chatMode 派生视图随 SubagentSession.chatMode 消亡删除
+   * [modeless 波1·已删除字段] chatMode 派生视图随 SubagentState.chatMode 消亡删除
    * （旧 entry/binding 残留键读侧忽略——万物可续后该区分无信息量）。
    */
   /** fork 模式下的 worktree handle。 */
@@ -818,7 +818,7 @@ export interface SubagentRecordView {
   // [modeless 波3·已删除字段] collectMode 快照派生视图随字段消亡删除（读侧丢弃，
   // 存量 entry 残留键零迁移）。
   // [B4 已删除字段] batchFinalized（离开批终局标记）派生视图随退役删除：无写点、
-  // 存量标注不再反查上浮；旧 entry 残留键读侧自然忽略（读容忍位 = record-model.ts）。
+  // 存量标注不再反查上浮；旧 entry 残留键读侧自然忽略（读容忍位 = subagent-model.ts）。
 }
 
 // ============================================================

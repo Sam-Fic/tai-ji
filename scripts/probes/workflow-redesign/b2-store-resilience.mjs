@@ -149,7 +149,7 @@ ${body}
   const runId = generateWorkflowRunId()
   const path = journalPathOf(runId)
   const writer = new JournalWriter(path, 1)
-  await writer.append({ type: 'run.created', runId, rootSessionId: SID, workflowName: 'b2-eof', displayScriptPath: '/d/eof.js', scriptSource: 'log(1);', args: {} })
+  await writer.append({ type: 'run.created', runId, mainSessionId: SID, workflowName: 'b2-eof', displayScriptPath: '/d/eof.js', scriptSource: 'log(1);', args: {} })
   await writer.append({ type: 'phase.entered', occurrenceIndex: 0, phase: 'main' })
   await writer.append({ type: 'step.started', stepIndex: 0, attempt: 1, name: 's0', phaseOccurrenceIndex: 0, inputHash: 'h0', reuse: false })
   await writer.append({ type: 'step.settled', stepIndex: 0, attempt: 1, outcome: 'done', durationMs: 5 })
@@ -191,7 +191,7 @@ ${body}
   const runId = generateWorkflowRunId()
   const path = journalPathOf(runId)
   const writer = new JournalWriter(path, 1)
-  await writer.append({ type: 'run.created', runId, rootSessionId: SID, workflowName: 'b2-mid', displayScriptPath: '/d/mid.js', scriptSource: 'log(1);', args: {} })
+  await writer.append({ type: 'run.created', runId, mainSessionId: SID, workflowName: 'b2-mid', displayScriptPath: '/d/mid.js', scriptSource: 'log(1);', args: {} })
   await writer.append({ type: 'step.started', stepIndex: 0, attempt: 1, name: 's0', inputHash: 'h0', reuse: false })
   await writer.append({ type: 'run.interrupted', cause: 'shutdown', reason: 'paused mid-run' })
   await writer.flush()
@@ -212,7 +212,7 @@ ${body}
   obs('b2.mid.zero-write-read', readFileSync(path).equals(corrupted), 'reader left the corrupted file byte-identical (zero writes)')
 
   let midResumeError = ''
-  try { await makeEngine().engine.resumeRun({ rootSessionId: SID, runId }) } catch (err) { midResumeError = errCodeOf(err) }
+  try { await makeEngine().engine.resumeRun({ mainSessionId: SID, runId }) } catch (err) { midResumeError = errCodeOf(err) }
   obs('b2.mid.reject-resume', midResumeError === 'stream_corrupted', `engine.resumeRun → ${midResumeError || 'NO THROW'}`)
   obs('b2.mid.zero-write-resume', readFileSync(path).equals(corrupted), 'rejected resume left the file byte-identical (interrupted state lossless)')
   obs('b2.mid.no-lock-remnant', !existsSync(`${path}.lock`), 'no transient .lock directory after the failed resume')
@@ -225,7 +225,7 @@ ${body}
   let gapReadError = ''
   try { readJournalEvents(path) } catch (err) { gapReadError = errCodeOf(err) }
   let gapResumeError = ''
-  try { await makeEngine().engine.resumeRun({ rootSessionId: SID, runId }) } catch (err) { gapResumeError = errCodeOf(err) }
+  try { await makeEngine().engine.resumeRun({ mainSessionId: SID, runId }) } catch (err) { gapResumeError = errCodeOf(err) }
   obs('b2.gap.reject', gapReadError === 'stream_corrupted' && gapResumeError === 'stream_corrupted',
     `read=${gapReadError || 'NO THROW'} resume=${gapResumeError || 'NO THROW'}`)
   obs('b2.gap.zero-write', readFileSync(path).equals(gapped) && !existsSync(`${path}.lock`),
@@ -241,7 +241,7 @@ for (let i = 1; i <= 205; i++) {
 return { logged: true };
 `)
   const { engine, delivered, unregistered } = makeEngine()
-  const started = await engine.startRun({ rootSessionId: SID, scriptPath, args: {} })
+  const started = await engine.startRun({ mainSessionId: SID, scriptPath, args: {} })
   const path = started.journalPath
   obs('b2.logcap.started', started.runId.startsWith('wf2-') && path === journalPathOf(started.runId), `runId=${started.runId} journalPath inside rig`)
 
@@ -286,14 +286,14 @@ return {
 `)
   const { engine, delivered } = makeEngine((input) => {
     if (input.opts.name === 'big-step') {
-      return { ok: true, value: { blob: bigValue }, rawText: 'raw-big', sessionId: 'sess-big', memberRecordId: 'm-big', sessionFile: join(rig, 'big-session.jsonl'), toolCallCount: 9, usage: { input: 10, output: 5, totalTokens: 15 }, durationMs: 12 }
+      return { ok: true, value: { blob: bigValue }, rawText: 'raw-big', sessionId: 'sess-big', memberSubagentId: 'm-big', sessionFile: join(rig, 'big-session.jsonl'), toolCallCount: 9, usage: { input: 10, output: 5, totalTokens: 15 }, durationMs: 12 }
     }
     if (input.opts.name === 'small-step') {
-      return { ok: true, value: { msg: 'tiny' }, rawText: 'raw-small', sessionId: 'sess-small', memberRecordId: 'm-small', sessionFile: smallSessionFile, toolCallCount: 3, usage: { input: 7, output: 3, totalTokens: 10 }, durationMs: 4 }
+      return { ok: true, value: { msg: 'tiny' }, rawText: 'raw-small', sessionId: 'sess-small', memberSubagentId: 'm-small', sessionFile: smallSessionFile, toolCallCount: 3, usage: { input: 7, output: 3, totalTokens: 10 }, durationMs: 4 }
     }
     return undefined
   })
-  const started = await engine.startRun({ rootSessionId: SID, scriptPath, args: {} })
+  const started = await engine.startRun({ mainSessionId: SID, scriptPath, args: {} })
   const path = journalPathOf(started.runId)
   await waitFor('spill run.settled', () => readFileSync(path, 'utf8').includes('"type":"run.settled"'))
   const events = parseLines(path)
@@ -343,7 +343,7 @@ return {
   let statusError = ''
   try { engine.statusView(SID, legacyRunId) } catch (err) { statusError = errCodeOf(err) }
   let resumeError = ''
-  try { await engine.resumeRun({ rootSessionId: SID, runId: legacyRunId }) } catch (err) { resumeError = errCodeOf(err) }
+  try { await engine.resumeRun({ mainSessionId: SID, runId: legacyRunId }) } catch (err) { resumeError = errCodeOf(err) }
   obs('b2.legacy.all-channels',
     guardCode === 'legacy_format_unsupported' && statusError === 'legacy_format_unsupported' && resumeError === 'legacy_format_unsupported',
     `guard=${guardCode || 'NO THROW'} status=${statusError || 'NO THROW'} resume=${resumeError || 'NO THROW'}`)

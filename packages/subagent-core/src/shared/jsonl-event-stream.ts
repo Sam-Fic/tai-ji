@@ -71,7 +71,7 @@ export class JsonlEventStream<TInput extends object, TEvent extends { seq?: numb
     const filePath = this.strategy.pathFor(id);
     // 惰性一次：目录缺失自建（recursive 幂等），scan 侧不建目录（只读）。目录锚
     // pathFor 产物（而非构造期固定值）——目录随 session 切换晚绑定推导的域
-    //（record 事件文件随 rootSessionId 树）切换后新目录照常确保，无需重建 journal。
+    //（record 事件文件随 mainSessionId 树）切换后新目录照常确保，无需重建 journal。
     const parentDir = dirname(filePath);
     if (this.ensuredDir !== parentDir) {
       mkdirSync(parentDir, { recursive: true });

@@ -3,8 +3,8 @@
 // [M3] RuntimeEngineTransport：EngineTransport 契约的 runtime 实现（设计
 // relay-spawn-transport §3.3 D4/D5、§3.4.3；u-m3-rt-transport）。托管态下引擎
 // 进程由 runtime spawn（control server），extension 不再持有 ChildProcess：
-// open(spec) = 「取进程级共享 RuntimeControlClient（按 (socket, rootSessionId)
-// 复用——见 control-client 共享键注释）→ engine_open（rootSessionId/parentRecordId/
+// open(spec) = 「取进程级共享 RuntimeControlClient（按 (socket, mainSessionId)
+// 复用——见 control-client 共享键注释）→ engine_open（mainSessionId/parentSubagentId/
 // depth 归属）→ engine_opened（pid）」；writeFrame = 包 engine_frame 信封；onFrame
 // = 解包 engine_frame.line；onExit = engine_closed 映射（code/signal/reason/
 // stderrTail）。channelId 是本实现内部键，不外泄给 EngineClient（types.ts 契约边界）。
@@ -12,19 +12,19 @@
 // [R2A-N1] 共享粒度 = 根会话：runtime 的「一个连接一个根」是协议不变量，不同根的
 // 通道不得共用连接（探针经 env 回落的 temp 根 vs run ctx 的真根）。
 //
-// 归属键来源（D4 env × spawn 点矩阵 / D5）：socket = CONTROL_ENV_SOCKET；rootSessionId
-// 优先 spec.rootSessionId（run 路径 = EngineRunContext.sessionRootId 权威源；探针等无 ctx
-// 调用为空串），否则 control env 的 CONTROL_ENV_ROOT_SESSION_ID（runtime 注入的
+// 归属键来源（D4 env × spawn 点矩阵 / D5）：socket = CONTROL_ENV_SOCKET；mainSessionId
+// 优先 spec.mainSessionId（run 路径 = EngineRunContext.mainSessionId 权威源；探针等无 ctx
+// 调用为空串），否则 control env 的 CONTROL_ENV_MAIN_SESSION_ID（runtime 注入的
 // spawn 期初值，create 路径可能是 temp id），再否则身份 env 的
-// PI_SUBAGENT_ROOT_SESSION_ID（嵌套真根）；parentRecordId/depth 仅嵌套携带（来自本进程身份 env：
-// PI_SUBAGENT_SELF_RECORD_ID / PI_SUBAGENT_DEPTH——引擎通道的父挂点）。socket 激活但
+// PI_SUBAGENT_MAIN_SESSION_ID（嵌套真根）；parentSubagentId/depth 仅嵌套携带（来自本进程身份 env：
+// PI_SUBAGENT_SELF_SUBAGENT_ID / PI_SUBAGENT_DEPTH——引擎通道的父挂点）。socket 激活但
 // root session 缺失 → 显式 engine_transport_unavailable（不发畸形帧等超时）。
 //
 // 进程面（pidfile/reaper）在本实现整体缺席（EngineClient 按 localTransport 实例有无
 // 编排）——引擎进程归 runtime 所有（D7：runtime 组杀 + 连接关闭 fan-out）。
 
 import {
-  CONTROL_ENV_ROOT_SESSION_ID,
+  CONTROL_ENV_MAIN_SESSION_ID,
   CONTROL_ENV_SOCKET,
   EngineSdkError,
   SUBAGENT_IDENTITY_ENV,
@@ -82,13 +82,13 @@ function parseDepth(value: string | undefined): number | undefined {
 function buildControlClientOptions(
   opts: RuntimeEngineTransportOptions,
   socketPath: string,
-  rootSessionId: string,
+  mainSessionId: string,
 ): RuntimeControlClientOptions {
   return {
     socketPath,
     // [R2A-N1] 根会话进共享键：同 socket 的不同根各用一条连接（temp 探针连接
     // 不得占用真根 run 的连接——runtime 首 open 定根后不可换绑）。
-    rootSessionId,
+    mainSessionId,
     hostKind: opts.hostKind,
     ...(opts.maxFrameBytes !== undefined ? { maxFrameBytes: opts.maxFrameBytes } : {}),
     ...(opts.channelQueueMaxBytes !== undefined
@@ -107,7 +107,7 @@ export class RuntimeEngineTransport implements EngineTransport {
   private client: ReturnType<typeof acquireRuntimeControlClient> | undefined;
   private channelId: string | undefined;
   /** open 时解析出的归属根（spec 优先；未注入时 control env / 身份 env 回落）。 */
-  private openedRootSessionId: string | undefined;
+  private openedMainSessionId: string | undefined;
   private released = false;
   private exitNotified = false;
   private closePromise: Promise<void> | undefined;
@@ -120,8 +120,8 @@ export class RuntimeEngineTransport implements EngineTransport {
   }
 
   /** 已打开通道实际绑定的根会话 id（B-U-1 换代重连判定；未 open = undefined）。 */
-  get rootSessionId(): string | undefined {
-    return this.openedRootSessionId;
+  get mainSessionId(): string | undefined {
+    return this.openedMainSessionId;
   }
 
   /**
@@ -135,29 +135,29 @@ export class RuntimeEngineTransport implements EngineTransport {
       throw makeTransportError("engine_transport_unavailable",
         `engine "${this.opts.engineId}" has no control socket (${CONTROL_ENV_SOCKET} is empty)`);
     }
-    const rootSessionId = firstNonEmpty(
-      spec.rootSessionId,
-      env[CONTROL_ENV_ROOT_SESSION_ID],
-      env[SUBAGENT_IDENTITY_ENV.rootSessionId],
+    const mainSessionId = firstNonEmpty(
+      spec.mainSessionId,
+      env[CONTROL_ENV_MAIN_SESSION_ID],
+      env[SUBAGENT_IDENTITY_ENV.mainSessionId],
     );
-    if (rootSessionId.length === 0) {
+    if (mainSessionId.length === 0) {
       throw makeTransportError("engine_transport_unavailable",
-        `engine "${this.opts.engineId}" cannot open a runtime channel: ${CONTROL_ENV_ROOT_SESSION_ID} is not set`);
+        `engine "${this.opts.engineId}" cannot open a runtime channel: ${CONTROL_ENV_MAIN_SESSION_ID} is not set`);
     }
-    const parentRecordId = spec.parentRecordId ?? firstNonEmpty(env[SUBAGENT_IDENTITY_ENV.selfRecordId]);
+    const parentSubagentId = spec.parentSubagentId ?? firstNonEmpty(env[SUBAGENT_IDENTITY_ENV.selfSubagentId]);
     const depth = spec.depth ?? parseDepth(env[SUBAGENT_IDENTITY_ENV.depth]);
     const identity: ControlChannelIdentity = {
-      rootSessionId,
-      ...(parentRecordId.length > 0 ? { parentRecordId } : {}),
+      mainSessionId,
+      ...(parentSubagentId.length > 0 ? { parentSubagentId } : {}),
       ...(depth !== undefined ? { depth } : {}),
-      // [S-10] recordId 不经 env 回落：record 锚只在 run 路径存在（EngineClient
-      // requestedRecordId → spec），probe 先行的通道显式缺席（树挂点语义见
-      // types.ts EngineLaunchSpec.recordId 注释）。
-      ...(spec.recordId !== undefined && spec.recordId.length > 0 ? { recordId: spec.recordId } : {}),
+      // [S-10] subagentId 不经 env 回落：record 锚只在 run 路径存在（EngineClient
+      // requestedSubagentId → spec），probe 先行的通道显式缺席（树挂点语义见
+      // types.ts EngineLaunchSpec.subagentId 注释）。
+      ...(spec.subagentId !== undefined && spec.subagentId.length > 0 ? { subagentId: spec.subagentId } : {}),
     };
 
     const client = acquireRuntimeControlClient(
-      buildControlClientOptions(this.opts, socketPath, rootSessionId),
+      buildControlClientOptions(this.opts, socketPath, mainSessionId),
     );
     this.client = client;
     try {
@@ -168,7 +168,7 @@ export class RuntimeEngineTransport implements EngineTransport {
         onStderr: (chunk) => this.opts.onStderr?.(chunk),
       });
       this.channelId = result.channelId;
-      this.openedRootSessionId = rootSessionId;
+      this.openedMainSessionId = mainSessionId;
       return result.pid !== undefined ? { pid: result.pid } : {};
     } catch (err) {
       this.releaseClient();

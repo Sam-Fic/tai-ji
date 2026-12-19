@@ -4,7 +4,7 @@
  * 留在 tool-handler.ts）。零 I/O 纯函数，可完全单测。
  *
  * 判定与 entry-anchor.ts 的 zcodeAnchorOfEntry 双键判据同构（v1 快照 / v2 终态条
- * 双版本门），协议字面量同值（写侧 subagent-core record-entry.ts
+ * 双版本门），协议字面量同值（写侧 subagent-core subagent-entry.ts
  * SUBAGENT_RECORD_CUSTOM_TYPE，漂移由 entry-anchor.test.ts 检查）。
  */
 import type { Entry } from '@zhushanwen/session-core'

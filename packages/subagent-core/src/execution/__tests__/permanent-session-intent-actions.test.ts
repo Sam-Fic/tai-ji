@@ -17,7 +17,7 @@
 //      后 round 归零不与历史回合撞键；epoch=0 恒旧格式——磁盘记录集零迁移）。
 //
 // mock 形态：worktree 重建族 = mock execFile/registry/fs（对齐 worktree-manager.test.ts
-// 同源范式）；close 收尾编排 = mock deps 注入（RecordLifecycle 构造注入，无 fs 依赖）；
+// 同源范式）；close 收尾编排 = mock deps 注入（SubagentLifecycle 构造注入，无 fs 依赖）；
 // Continuation 顺序约束 = mock host + order 记录集（对齐 conversation-continuation.test.ts）。
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -254,18 +254,18 @@ describe("[U5 / §3.2.5] worktree 续聊重建三失败形态（WorktreeManager.
 });
 
 // ============================================================
-// [U5] close 归档编排（RecordLifecycle.archiveSubagent 单点）
+// [U5] close 归档编排（SubagentLifecycle.archiveSubagent 单点）
 // ============================================================
 
 import * as path from "node:path";
-import { RecordLifecycle, type RecordLifecycleDeps } from "../service/record-lifecycle.ts";
-import { createSubagentSession } from "../persistence/execution-record.ts";
+import { SubagentLifecycle, type RecordLifecycleDeps } from "../service/subagent-lifecycle.ts";
+import { createSubagentState } from "../persistence/subagent-execution.ts";
 import { getSubagentSessionDir } from "../assembly/path-encoding.ts";
-import type { SubagentSession } from "../domain/record-model.ts";
+import type { SubagentState } from "../domain/subagent-model.ts";
 import type { WorktreeManager as WorktreeManagerType } from "../worktree/worktree-manager.ts";
 
-function makeIntentRecord(id: string, overrides: Partial<SubagentSession> = {}): SubagentSession {
-  const r = createSubagentSession(id, {
+function makeIntentRecord(id: string, overrides: Partial<SubagentState> = {}): SubagentState {
+  const r = createSubagentState(id, {
     agent: "general-purpose",
     model: "test/model",
     thinkingLevel: undefined,
@@ -273,7 +273,7 @@ function makeIntentRecord(id: string, overrides: Partial<SubagentSession> = {}):
     taskPrompt: "u5 intent task",
     slug: "u5",
     startedAt: 1000,
-    rootSessionId: "root-session",
+    mainSessionId: "root-session",
     controller: new AbortController(),
   });
   Object.assign(r, overrides);
@@ -289,8 +289,8 @@ function makeLifecycleDeps(overrides: Partial<RecordLifecycleDeps> = {}): {
     assertReady: () => {},
     getStore: () =>
       ({
-        settleOut: (_rec: SubagentSession) => true,
-        settleSession: (rec: SubagentSession) => {
+        settleOut: (_rec: SubagentState) => true,
+        settleSession: (rec: SubagentState) => {
           rec.executionPhase = "idle";
           return true;
         },
@@ -326,14 +326,14 @@ function makeLifecycleDeps(overrides: Partial<RecordLifecycleDeps> = {}): {
 describe("[U5 / §3.2.5 close 行] 收尾写入 journal 记录编排：worktree 回收 + patch 前移 + `.alive` 面 + pending 注销补发", () => {
   it("archiveSubagent：collectPatch 前移（written 回填 patchFile）→ worktree cleanup → settleOut → 注销（reason=completed）→ notifyClosed", async () => {
     const { deps, calls } = makeLifecycleDeps();
-    const lifecycle = new RecordLifecycle(deps);
+    const lifecycle = new SubagentLifecycle(deps);
     const handle = Object.freeze({ path: "/tmp/wt", branch: "pi-sub-arch", baseCommit: "abc", mainCwd: "/repo" });
     const record = makeIntentRecord("sa-archive-1", { worktreeHandle: handle });
 
     await lifecycle.archiveSubagent(record, "test");
 
     // patch 前移：patch 落 sessionsDir/<branch>.patch（written 回填 record.patchFile）。
-    // [session-store-layout-inversion] 生产落点 = getSubagentSessionDir(record.rootSessionId)
+    // [session-store-layout-inversion] 生产落点 = getSubagentSessionDir(record.mainSessionId)
     // （env dataDir 兜底，vitest global-setup 注入 tmp）——断言用同一单源公式推导。
     const expectedPatchFile = path.join(
       getSubagentSessionDir("root-session", process.env.TAIJI_AGENT_DATA_DIR),
@@ -352,7 +352,7 @@ describe("[U5 / §3.2.5 close 行] 收尾写入 journal 记录编排：worktree 
   it("archiveIdleRecord（idle record close）：kill 链记录 + settleOut（不终态化——status 保持）", async () => {
     killChildSpy.mockClear();
     const { deps } = makeLifecycleDeps();
-    const lifecycle = new RecordLifecycle(deps);
+    const lifecycle = new SubagentLifecycle(deps);
     const record = makeIntentRecord("sa-archive-idle", { executionPhase: "idle" });
 
     await lifecycle.archiveIdleRecord(record);
@@ -370,9 +370,9 @@ describe("[U5 / §3.2.5 close 行] 收尾写入 journal 记录编排：worktree 
 
 describe("v13.1 D1 close 分流：忙时拒绝 / 立即归档（无挂起机制）", () => {
   it("D1b：running + 有在途执行 + force:false → 忙时拒绝（零副作用）", async () => {
-    const { RecordLifecycle } = await import("../service/record-lifecycle.ts");
+    const { SubagentLifecycle } = await import("../service/subagent-lifecycle.ts");
     const { deps } = makeLifecycleDeps();
-    const lifecycle = new RecordLifecycle({ ...deps, hasActiveContinuationRound: () => true });
+    const lifecycle = new SubagentLifecycle({ ...deps, hasActiveContinuationRound: () => true });
     const record = makeIntentRecord("sa-busy-close", { executionPhase: "running" });
 
     const outcome = await lifecycle.closeSubagent(record, false);
@@ -382,21 +382,21 @@ describe("v13.1 D1 close 分流：忙时拒绝 / 立即归档（无挂起机制�
   });
 
   it("D1c：running 但无在途执行 + force:false → 立即归档（archived + notifyClosed）", async () => {
-    const { RecordLifecycle } = await import("../service/record-lifecycle.ts");
+    const { SubagentLifecycle } = await import("../service/subagent-lifecycle.ts");
     const { deps, calls } = makeLifecycleDeps();
-    const lifecycle = new RecordLifecycle({ ...deps, hasActiveContinuationRound: () => false });
+    const lifecycle = new SubagentLifecycle({ ...deps, hasActiveContinuationRound: () => false });
     const record = makeIntentRecord("sa-idle-close", { executionPhase: "running" });
 
     const outcome = await lifecycle.closeSubagent(record, false);
 
     expect(outcome).toEqual({ closed: true });
     // 归档判据 = settleOut 写点 + 注销补发（mock store 不翻 status——真实原语
-    // 的翻边/占用位语义由 record-store 族用例覆盖）
+    // 的翻边/占用位语义由 subagent-store 族用例覆盖）
     expect(calls.unregistered.some((u) => u.id === "sa-idle-close" && u.reason === "completed")).toBe(true);
   });
 
   it("D1a：force:true → cancel 语义打断 + 归档 + 回执 pending 由宿主计数端口填充", async () => {
-    const { RecordLifecycle } = await import("../service/record-lifecycle.ts");
+    const { SubagentLifecycle } = await import("../service/subagent-lifecycle.ts");
     const { deps } = makeLifecycleDeps();
     // [AB-01] 计数键 = 目标会话 id（record.sessionFile 派生）：pi 会话文件名
     // `<时间戳>_<sessionId>.jsonl` 形态；端口按键分型同时锁「无 sessionFile 不回落」。
@@ -405,7 +405,7 @@ describe("v13.1 D1 close 分流：忙时拒绝 / 立即归档（无挂起机制�
       sessionFile: "/tmp/fake-sessions/2026-12-10T00-00-00-000Z_sess-force-1.jsonl",
     });
     const consultedKeys: string[] = [];
-    const lifecycle = new RecordLifecycle({
+    const lifecycle = new SubagentLifecycle({
       ...deps,
       hasActiveContinuationRound: () => true,
       countUnsettledDeliveries: (sessionId) => {
@@ -424,11 +424,11 @@ describe("v13.1 D1 close 分流：忙时拒绝 / 立即归档（无挂起机制�
   });
 
   it("D1a 附（AB-01）：无 sessionFile 的 record 省略 pending（不回落 record.id 查询）", async () => {
-    const { RecordLifecycle } = await import("../service/record-lifecycle.ts");
+    const { SubagentLifecycle } = await import("../service/subagent-lifecycle.ts");
     const { deps } = makeLifecycleDeps();
     const record = makeIntentRecord("sa-force-close-nokey", { executionPhase: "running" });
     const consultedKeys: string[] = [];
-    const lifecycle = new RecordLifecycle({
+    const lifecycle = new SubagentLifecycle({
       ...deps,
       hasActiveContinuationRound: () => true,
       countUnsettledDeliveries: (sessionId) => {
@@ -452,8 +452,8 @@ describe("v13.1 D1 close 分流：忙时拒绝 / 立即归档（无挂起机制�
 
 describe("[U5 / §3.2.2 事件表] 已收尾会话 + message → revive 翻 running（复活路径不回归）", () => {
   it("settleOut 收尾后 message 到达 → status 翻 running + 新回合派发（reviveOrThrow 承接）", async () => {
-    const { SubagentRecordStore } = await import("../persistence/record-store.ts");
-    const store = new SubagentRecordStore(() => "/tmp/u5-reactivate", undefined, {});
+    const { SubagentStore } = await import("../persistence/subagent-store.ts");
+    const store = new SubagentStore(() => "/tmp/u5-reactivate", undefined, {});
     const record = makeIntentRecord("sa-reactivate", { executionPhase: "idle" });
     await store.register(record);
 
@@ -489,8 +489,8 @@ describe("[U5 / §3.2.2 事件表] 已收尾会话 + message → revive 翻 runn
   });
 
   it("[S5] settleOut 清 worktreeHandle + 置 hadWorktree（重建检查第三条判据承接）+ 幂等", async () => {
-    const { SubagentRecordStore } = await import("../persistence/record-store.ts");
-    const store = new SubagentRecordStore(() => "/tmp/u5-markarch-hw", undefined, {});
+    const { SubagentStore } = await import("../persistence/subagent-store.ts");
+    const store = new SubagentStore(() => "/tmp/u5-markarch-hw", undefined, {});
     const handle = Object.freeze({ path: "/tmp/wt-ma", branch: "pi-sub-sa-ma-hw", baseCommit: "abc", mainCwd: "/repo" });
     const record = makeIntentRecord("sa-markarch-hw", { worktreeHandle: handle });
     await store.register(record);
@@ -525,14 +525,14 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
    * gate=false 用例经第三参注入。
    */
   function makeTestRig(
-    record: SubagentSession,
-    rebuildImpl: (rec: SubagentSession) => Promise<WorktreeRebuildOutcome>,
+    record: SubagentState,
+    rebuildImpl: (rec: SubagentState) => Promise<WorktreeRebuildOutcome>,
     gateAllows = true,
   ) {
     const calls = {
       dispatched: [] as Array<{ task: string; resume: unknown }>,
       notified: [] as Array<{ error?: string }>,
-      conflicts: [] as Array<{ recordId: string; patchFile: string }>,
+      conflicts: [] as Array<{ subagentId: string; patchFile: string }>,
     };
     const host: ContinuationHost = {
       dispatchChatRound: (_rec, input) => {
@@ -547,8 +547,8 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
       reopenRecord: () => true,
       startRound: vi.fn(),
       rebuildWorktree: rebuildImpl,
-      notifyWorktreeConflict: (recordId: string, patchFile: string) => {
-        calls.conflicts.push({ recordId, patchFile });
+      notifyWorktreeConflict: (subagentId: string, patchFile: string) => {
+        calls.conflicts.push({ subagentId, patchFile });
       },
       // [subagent-message-steer] 插播通道 mock（本文件用例不走 busy 受理路径）。
       chatSteerAvailable: () => false,
@@ -587,7 +587,7 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
     // 提示前缀进 prompt（子 agent 可见）+ 用户可见通知通道（appendEntry 面）
     expect(calls.dispatched[0]!.task).toContain("clean baseline");
     expect(calls.dispatched[0]!.task).toContain("/backup/sa-wt-cf.patch");
-    expect(calls.conflicts).toEqual([{ recordId: "sa-wt-cf", patchFile: "/backup/sa-wt-cf.patch" }]);
+    expect(calls.conflicts).toEqual([{ subagentId: "sa-wt-cf", patchFile: "/backup/sa-wt-cf.patch" }]);
     expect(calls.notified).toEqual([]);
   });
 

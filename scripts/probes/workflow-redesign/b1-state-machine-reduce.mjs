@@ -90,7 +90,7 @@ function makeFactory() {
 
 function createdPayload(runId) {
   return {
-    type: 'run.created', runId, rootSessionId: 'probe-b1-session', workflowName: 'b1-demo',
+    type: 'run.created', runId, mainSessionId: 'probe-b1-session', workflowName: 'b1-demo',
     displayScriptPath: '/display-only/b1-demo.js', scriptSource: 'log("b1");', args: { topic: 'x' },
   }
 }
@@ -411,14 +411,14 @@ function makeFactoryAt(startSeq) {
 
   const engine = new Workflow2Engine(stubPorts)
   obs('b1.engine.setModel.signature', typeof engine.setModel === 'function' && engine.setModel.length === 5,
-    `setModel type=${typeof engine.setModel} arity=${engine.setModel.length} (rootSessionId, runId, provider, modelId, thinkingLevel?)`)
+    `setModel type=${typeof engine.setModel} arity=${engine.setModel.length} (mainSessionId, runId, provider, modelId, thinkingLevel?)`)
 
   // interrupted 态磁盘 run → setModel 落 model.overridden 并进折叠
   {
     const runId = generateWorkflowRunId()
     const path = workflowRunJournalPath(sid, runId, dataDir)
     const writer = new JournalWriter(path, 1)
-    await writer.append({ type: 'run.created', runId, rootSessionId: sid, workflowName: 'b1-model', displayScriptPath: '/d/m.js', scriptSource: 'log(1);', args: {} })
+    await writer.append({ type: 'run.created', runId, mainSessionId: sid, workflowName: 'b1-model', displayScriptPath: '/d/m.js', scriptSource: 'log(1);', args: {} })
     await writer.append({ type: 'step.started', stepIndex: 0, attempt: 1, name: 's0', inputHash: 'h', reuse: false })
     await writer.append({ type: 'run.interrupted', cause: 'shutdown', reason: 'paused' })
     await writer.flush()
@@ -438,7 +438,7 @@ function makeFactoryAt(startSeq) {
     const runId = generateWorkflowRunId()
     const path = workflowRunJournalPath(sid, runId, dataDir)
     const writer = new JournalWriter(path, 1)
-    await writer.append({ type: 'run.created', runId, rootSessionId: sid, workflowName: 'b1-model-run', displayScriptPath: '/d/m2.js', scriptSource: 'log(1);', args: {} })
+    await writer.append({ type: 'run.created', runId, mainSessionId: sid, workflowName: 'b1-model-run', displayScriptPath: '/d/m2.js', scriptSource: 'log(1);', args: {} })
     await writer.flush()
     const bytesBeforeRunning = readFileSync(path)
     let runningRejected = false

@@ -26,13 +26,13 @@ export type { SpawnRunParams };
  * 但按「deny 终态之后显式写回」先例统一处理，防将来 deny 扩展时这些键被静默剥掉）。
  *
  * 值的来源分层（引擎只写它确实知道的；其余不写，读者各自回落）：
- *   - selfRecordId / agent / task：本次 run 参数（recordId / agentName / task 文本）；
- *   - rootSessionId：run 参数优先，回落引擎自身 env（嵌套链贯穿）；
+ *   - selfSubagentId / agent / task：本次 run 参数（subagentId / agentName / task 文本）；
+ *   - mainSessionId：run 参数优先，回落引擎自身 env（嵌套链贯穿）；
  *   - rootCwd：引擎自身 env（真 ROOT 的 cwd，worktree 场景下≠子进程 cwd）优先，
  *     回落本次 spawn cwd；
  *   - depth：引擎自身 env 的层数 + 1（子进程 = 父进程 + 1）；
  *   - forkDepth：引擎自身 env 原值（root 侧一次设定，链上不变）；
- *   - parentRecordId：引擎自身 env 的 selfRecordId（嵌套时引擎自己也是某个 run 的
+ *   - parentSubagentId：引擎自身 env 的 selfSubagentId（嵌套时引擎自己也是某个 run 的
  *     子进程，那正是本次子进程的父 record id）；
  *   - mode：继承引擎自身 env（嵌套场景），缺席缺省 "background"（子代理 record 的
  *     常规形态；壳读者对非法值同款兜底）；
@@ -45,14 +45,14 @@ export type { SpawnRunParams };
  * 值源分层见主函数注释——run 参数优先、引擎自身 env 回落（嵌套链贯穿）。 */
 function applyLinkageIdentityKeys(
   childEnv: Record<string, string>,
-  params: Pick<SpawnRunParams, "recordId" | "cwd" | "sessionRootId">,
+  params: Pick<SpawnRunParams, "subagentId" | "cwd" | "mainSessionId">,
   parentEnv: NodeJS.ProcessEnv,
 ): void {
   const key = SUBAGENT_IDENTITY_ENV;
-  childEnv[key.selfRecordId] = params.recordId;
-  const rootSessionId = params.sessionRootId ?? parentEnv[key.rootSessionId];
-  if (rootSessionId !== undefined && rootSessionId !== "") {
-    childEnv[key.rootSessionId] = rootSessionId;
+  childEnv[key.selfSubagentId] = params.subagentId;
+  const mainSessionId = params.mainSessionId ?? parentEnv[key.mainSessionId];
+  if (mainSessionId !== undefined && mainSessionId !== "") {
+    childEnv[key.mainSessionId] = mainSessionId;
   }
   const rootCwd = parentEnv[key.rootCwd];
   childEnv[key.rootCwd] = rootCwd !== undefined && rootCwd !== "" ? rootCwd : params.cwd;
@@ -60,9 +60,9 @@ function applyLinkageIdentityKeys(
   childEnv[key.depth] = String((Number.isFinite(parentDepth) ? parentDepth : 0) + 1);
   const forkDepth = Number(parentEnv[key.forkDepth]);
   if (Number.isFinite(forkDepth) && forkDepth > 0) childEnv[key.forkDepth] = String(forkDepth);
-  const parentRecordId = parentEnv[key.selfRecordId];
-  if (parentRecordId !== undefined && parentRecordId !== "") {
-    childEnv[key.parentRecordId] = parentRecordId;
+  const parentSubagentId = parentEnv[key.selfSubagentId];
+  if (parentSubagentId !== undefined && parentSubagentId !== "") {
+    childEnv[key.parentSubagentId] = parentSubagentId;
   }
 }
 
@@ -112,7 +112,7 @@ function applyContentIdentityKeys(
 
 export function applyIdentityEnvToChildEnv(
   childEnv: Record<string, string>,
-  params: Pick<SpawnRunParams, "recordId" | "agentName" | "task" | "cwd" | "sessionRootId"> & {
+  params: Pick<SpawnRunParams, "subagentId" | "agentName" | "task" | "cwd" | "mainSessionId"> & {
     worktree?: boolean;
     /** [D4] record 身份信封：在场时写 slug / startedAt / mode 三键（缺省不写）。 */
     identity?: { slug?: string; startedAt?: number; mode?: string };

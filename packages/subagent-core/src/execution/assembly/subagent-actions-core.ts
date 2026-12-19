@@ -18,22 +18,22 @@ import { findForeignLiveInstance } from "../persistence/alive-store.ts";
 // [U4 / §3.2.3] 锚可解析性判据（三件套判据一单点，cold-lookup 导出）——fork-from
 // 检查 5 的「锚不可解析 → 引导 reopen」分流消费。
 import { isAnchorResolvable } from "./cold-lookup.ts";
-import { computeElapsedSeconds, projectSettlementOutcome } from "../persistence/execution-record.ts";
+import { computeElapsedSeconds, projectSettlementOutcome } from "../persistence/subagent-execution.ts";
 // [subagent-observability §3.3.6] list lastRound.result 的摘要锚（journal 摘要同源
 // 截断——与回合落定帧 resultSummary 同一单源）。
-import { summarizeResultForJournal } from "../persistence/record-entry-write.ts";
+import { summarizeResultForJournal } from "../persistence/subagent-entry-write.ts";
 import { SLUG_MAX_LENGTH, GROUP_MAX_MEMBERS } from "../../shared/run-vocabulary.ts";
 import { GROUP_ID_MAX_LENGTH, GROUP_ID_PATTERN, GROUP_DELIVERY_RULE, groupCollectId } from "../domain/group-types.ts";
 import type { StartGroupReceipt } from "./types.ts";
 import type { ModelInfo } from "./model-resolver.ts";
 import type { SubagentService } from "../subagent-service.ts";
 import { displayAgentName } from "../../shared/agent-ref.ts";
-import type { SubagentExecutionStatus, ExternalState } from "../domain/record-types.ts";
-import type { SubagentSession } from "../domain/record-model.ts";
-import type { BgResponse, CancelResponse, CloseResponse, ForkFromResponse, ListResponse, MessageResponse, SubagentListItem, SubagentLastRoundView, SubagentRecordView } from "./types.ts";
+import type { SubagentExecutionStatus, ExternalState } from "../domain/subagent-types.ts";
+import type { SubagentState } from "../domain/subagent-model.ts";
+import type { BgResponse, CancelResponse, CloseResponse, ForkFromResponse, ListResponse, MessageResponse, SubagentListItem, SubagentLastRoundView, SubagentView } from "./types.ts";
 import { CLOSE_BUSY_HINT } from "./types.ts";
 
-import { ResurrectDeniedError } from "../domain/record-types.ts";
+import { ResurrectDeniedError } from "../domain/subagent-types.ts";
 // [modeless 波1] message 资格 gate 的错误构造（文案/错误码/恢复指引单一权威，与
 // Continuation revive 翻边格写点②共用）+ 引擎路由裁决单点（engine 留痕缺省 = pi；
 // 带原生引擎锚却无 engine 字段 = 身份域损坏，显式抛错）。
@@ -269,7 +269,7 @@ export function foreignLiveInstanceMessage(id: string, pid: number, sessionFile:
 export function endedMessageGuard(service: SubagentService, id: string, original: unknown): Error {
   // 透明重生检查拒绝（worktree/异进程占用）原样透传——错误自带完整行动语言。
   if (original instanceof ResurrectDeniedError) return original;
-  let snap: SubagentRecordView | undefined;
+  let snap: SubagentView | undefined;
   try {
     snap = service.queries.lookupRecordAnyState(id);
   } catch {
@@ -291,7 +291,7 @@ export function endedMessageGuard(service: SubagentService, id: string, original
   // ——跨树场景保留 fork-from 分叉指引（fork-from = 历史在分叉新 id，与 reopen 的
   // 「历史亡同 id 重启」语义分野）。
   // [用户裁决 2026-12-11] 跨会话树的子代理不可寻址：会话间自由对话限于父会话（顶层
-  // 会话）之间；子代理会话属其父会话的内部执行体，不对外开放。保留 rootSessionId 归属门。
+  // 会话）之间；子代理会话属其父会话的内部执行体，不对外开放。保留 mainSessionId 归属门。
   const originalMsg = original instanceof Error ? original.message : String(original);
   if (originalMsg.includes("not found or not owned")) {
     return new Error(
@@ -311,8 +311,8 @@ export function endedMessageGuard(service: SubagentService, id: string, original
 }
 
 /** 跨树快照的上下文人话短语（仅作补充描述，主分支逻辑在 endedMessageGuard）。 */
-function describeSessionTreeContext(r: SubagentRecordView): string {
-  return r.rootSessionId !== undefined ? ` (rootSessionId: ${r.rootSessionId})` : "";
+function describeSessionTreeContext(r: SubagentView): string {
+  return r.mainSessionId !== undefined ? ` (mainSessionId: ${r.mainSessionId})` : "";
 }
 
 // ============================================================
@@ -353,7 +353,7 @@ export function mapExternalState(status: SubagentExecutionStatus): ExternalState
  * 累加，会覆盖出「上一回合落定读到新回合数」的漂移——快照优先，live 值仅作旧快照
  * 无 turns 字段的兼容回落）。undefined = 尚无已完成的回合（首回合在途/存量）。
  */
-function listLastRoundOf(r: SubagentRecordView): SubagentLastRoundView | undefined {
+function listLastRoundOf(r: SubagentView): SubagentLastRoundView | undefined {
   const lastRound = r.lastRound;
   if (lastRound === undefined) return undefined;
   return {
@@ -365,8 +365,8 @@ function listLastRoundOf(r: SubagentRecordView): SubagentLastRoundView | undefin
 }
 
 /**
- * SubagentRecordView → SubagentListItem（state 两态主字段 + status 调试字段，duration 实时计算）。
- *  parentSubagentId 从 record.parentRecordId 派生（配合直接父检查）；[U5/D4] resumable 字段已
+ * SubagentView → SubagentListItem（state 两态主字段 + status 调试字段，duration 实时计算）。
+ *  parentSubagentId 从 record.parentSubagentId 派生（配合直接父检查）；[U5/D4] resumable 字段已
  *  退役（idle 即可续聊，state 主字段已并存表达）；outcome 一等终态语义（projectSettlementOutcome
  *  唯一出口），closedReason 退出对外 JSON（保留为 record 内部诊断字段），对外成败判读
  *  收尾到 outcome。
@@ -380,10 +380,10 @@ function listLastRoundOf(r: SubagentRecordView): SubagentLastRoundView | undefin
  *  （§3.3.4 清点附注随 lastRound 走）。list 条目不落 budget 键（record 层为事实库、
  *  不存派发配置——键缺席 = 本读取侧不承载预算信息，不等于无界；预算触顶事实看
  *  回合落定停因 harness.turn_budget_exhausted，§3.3.6 读取侧分源）；evidence 取证指针
- *  随查询漏斗附加（record-store attachListEvidence：eventsFile + lastSeq + stderrTeePath
+ *  随查询漏斗附加（subagent-store attachListEvidence：eventsFile + lastSeq + stderrTeePath
  *  ——引擎诊断 tee 路径仅诊断引用，文件受引擎侧轮转清理管辖，读侧不假设其永存）。
  */
-export function recordToListItem(r: SubagentRecordView): SubagentListItem {
+export function recordToListItem(r: SubagentView): SubagentListItem {
   const lastRound = listLastRoundOf(r);
   return {
     subagentId: r.id,
@@ -396,12 +396,12 @@ export function recordToListItem(r: SubagentRecordView): SubagentListItem {
     model: r.model,
     totalTokens: r.totalTokens,
     sessionFile: r.sessionFile,
-    parentSubagentId: r.parentRecordId,
+    parentSubagentId: r.parentSubagentId,
     outcome: projectSettlementOutcome(r),
     ...(lastRound !== undefined ? { lastRound } : {}),
     // [B4 已删除字段] swept 派生视图透传随退役删除（同 assembly/types.ts 登记）。
     ...(r.lastError !== undefined ? { lastError: r.lastError } : {}),
-    // [§3.3.6] 取证指针（record-store attachListEvidence 查询漏斗附加——透传；
+    // [§3.3.6] 取证指针（subagent-store attachListEvidence 查询漏斗附加——透传；
     // undefined = 事件流未接线 / 存量形态，缺省不落键）。
     ...(r.evidence !== undefined ? { evidence: r.evidence } : {}),
     origin: r.origin,
@@ -562,7 +562,7 @@ export function listHandler(
   // lastRound（fold 派生视图只随扫描 light 恢复）。合并序 = full 优先、漏斗条目补缺。
   const items: SubagentListItem[] = filtered.map((r) => {
     const full = service.queries.getFullRecord(r.id) ?? r;
-    const merged: SubagentRecordView = {
+    const merged: SubagentView = {
       ...full,
       ...(r.evidence !== undefined ? { evidence: r.evidence } : {}),
       ...(full.lastRound === undefined && r.lastRound !== undefined ? { lastRound: r.lastRound } : {}),
@@ -589,7 +589,7 @@ export async function cancelHandler(
   const rec = service.queries.findRecord(id);
   if (!rec) {
     // 全树可见后，list/completion 可能列出其他进程（父/兄弟）的 running record
-    //（collectRecords 扫共享 sessionsDir 按 rootSessionId 过滤，跨进程互相可见），而 cancel
+    //（collectRecords 扫共享 sessionsDir 按 mainSessionId 过滤，跨进程互相可见），而 cancel
     // 只作用于本进程内存 record。区分两种失败，避免「may have finished」误导（该 record 正
     // 被列出且未 finished，只是不属于本进程内存）。仅文案区分，不改 cancel 作用域。
     const treeRec = service.queries.collectRecords(DEFAULT_LIST_LIMIT, "all").find((r) => r.id === id);
@@ -641,7 +641,7 @@ export async function cancelHandler(
  * 保留（[A4] 工具 schema 兼容范围——extensions subagent-tool-schema 仍声明该字段）但
  * 不参与分派（D2 统一打断语义）。
  *
- * 归属检查：getRecordForAction 内部校验 rootSessionId + 直接父。
+ * 归属检查：getRecordForAction 内部校验 mainSessionId + 直接父。
  *
  * @throws Error subagentId/text 缺失 / 不存在或非本 session 所有 / workflow 域边界
  * @throws ResurrectDeniedError 异进程占用（唯一占用拒绝形态，文案含 pid）
@@ -658,11 +658,11 @@ export async function messageHandler(
     'Correct: {"action":"message","messageParam":{"subagentId":"sa-...","text":"your follow-up"}}',
   );
 
-  // 归属检查：getRecordForAction 内部校验 rootSessionId + 准入三件套（[U4 / §3.2.3]
+  // 归属检查：getRecordForAction 内部校验 mainSessionId + 准入三件套（[U4 / §3.2.3]
   // 万物可续——任何 idle record 均可续聊，形态枚举 gate 消亡）。
   // 拒绝时经 endedMessageGuard 分流：找不到 → 原错误；异进程占用 → 含 pid 占用拒绝；
   // 跨 session 树 → 归属判据 + fork-from 指引。
-  let record: SubagentSession;
+  let record: SubagentState;
   try {
     record = service.chatActions.getRecordForAction(id, { allowReconnect: true });
   } catch (err) {
@@ -809,9 +809,9 @@ export async function forkFromHandler(
 }
 
 /** forkFromHandler 的检查链（fork-from handler doc 的检查 1–6 原样提取）：按序校验
- *  源记录可接续，命中即抛带行动语言的 Error；全部通过则返回源 SubagentRecordView
+ *  源记录可接续，命中即抛带行动语言的 Error；全部通过则返回源 SubagentView
  *  （检查 6 已保证锚可解析、sessionFile 非空，返回类型随之收窄）。 */
-function assertAndLookupForkFromSource(service: SubagentService, id: string): SubagentRecordView & { sessionFile: string } {
+function assertAndLookupForkFromSource(service: SubagentService, id: string): SubagentView & { sessionFile: string } {
   // 检查 1：本进程内存 running —— 直接 message 即可，fork-from 会双写其 session 文件。
   if (service.queries.findRecord(id)) {
     throw new Error(

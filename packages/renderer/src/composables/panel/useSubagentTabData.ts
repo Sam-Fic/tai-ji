@@ -25,13 +25,13 @@ import {
   extractSubagentId,
   extractMainSessionId,
 } from '@/stores/subagent'
-import type { Message, SubagentRecord } from '@taiji/shared'
+import type { Message, Subagent } from '@taiji/shared'
 import { DEFAULT_ENGINE_ID } from '@/constants/engine-icons'
 import { toErrorMessage } from '@taiji/core'
 
 export interface SubagentTabDataDeps {
   /** 当前选中 subagent 的 record（组件 computed） */
-  currentRecord: ComputedRef<SubagentRecord | null>
+  currentRecord: ComputedRef<Subagent | null>
   /** 兜底派生视图的「无结果」文案（i18n key 由组件注入，composable 不绑 useI18n） */
   noOutcomeText: () => string
   /**
@@ -51,7 +51,7 @@ export interface SubagentTabDataDeps {
 const STREAM_SCOPE = 'drawer:subagent'
 
 /** record 实际执行引擎（缺省映射 pi，与 runtime extractRecordEngine 同语义，D5） */
-function recordEngine(record: SubagentRecord): string {
+function recordEngine(record: Subagent): string {
   return record.engine || DEFAULT_ENGINE_ID
 }
 
@@ -59,7 +59,7 @@ function recordEngine(record: SubagentRecord): string {
  * 客户端 outcome-only 兜底派生视图（读链空结果时，U4 A8）：形状对齐 runtime
  * subagent-engine-history 的 ③级 outcomeOnlyMessages（user task + result/error 摘要）。
  */
-function outcomeFallbackMessages(record: SubagentRecord, noOutcomeText: string): Message[] {
+function outcomeFallbackMessages(record: Subagent, noOutcomeText: string): Message[] {
   const base = record.startedAt ?? Date.now()
   const isErrorOutcome = record.result === undefined && record.error !== undefined
   const messages: Message[] = []
@@ -162,7 +162,7 @@ export function useSubagentTabData(deps: SubagentTabDataDeps) {
         seal: (id, recId, msgSeq) => chatStore.sealSubagentStream(id, recId, msgSeq),
         requestState: (id, recId) => chatStore.requestSubagentStreamState(id, recId),
         // DC-8：session.subagentStreamDegraded 广播经本订阅 handler 分派到此——与拉取响应
-        // degraded 字段写同一 per-(virtualId, recordId) 位（core 状态机单点）。
+        // degraded 字段写同一 per-(virtualId, subagentId) 位（core 状态机单点）。
         markDegraded: (id, recId) => chatStore.markSubagentStreamDegraded(id, recId),
       },
     )

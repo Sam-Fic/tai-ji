@@ -14,7 +14,7 @@
 import { writeFileSync, readdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  createRigDirs, spawnPi, waitReady, rootSessionId, runsDirOf,
+  createRigDirs, spawnPi, waitReady, mainSessionId, runsDirOf,
   readJournal, cleanup, obs, fact, finish, sleep, waitIdle,
 } from './_lib.mjs'
 import { startRigWithTps, readJournalById, reduceRun, readWorkflowNotifies } from './t2-lib.mjs'
@@ -193,8 +193,8 @@ return { succeeded: results.filter((r) => r.ok === true).length, failed };
     if (!(await waitReady(pi))) {
       throw new Error(`pi not ready (exit=${pi.child.exitCode}) stderr=${pi.stderrLog.join('').slice(0, 800)}`)
     }
-    const rootSid = rootSessionId(pi)
-    fact('rootSessionId', rootSid)
+    const rootSid = mainSessionId(pi)
+    fact('mainSessionId', rootSid)
     const runsDir = runsDirOf(dirs, rootSid)
 
     // ══ 场景 A：并发 batch 部分失败 → partially_succeeded ══════════════════════

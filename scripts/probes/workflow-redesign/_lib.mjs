@@ -225,7 +225,7 @@ export async function waitReady(pi) {
 }
 
 /** 当前 root session id（session 文件名末段 uuid）。 */
-export function rootSessionId(pi) {
+export function mainSessionId(pi) {
   const state = pi.lines.filter((l) => l.type === 'response' && l.success && l.data?.sessionId).pop()
   return state?.data?.sessionId
 }

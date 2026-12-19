@@ -25,7 +25,7 @@ export function groupResultFileName(groupId: string, delivery: number): string {
   return `subagent-group-${groupId}-${delivery}.md`;
 }
 
-/** 交付文件绝对路径。artifactsDir = sessionArtifactsDir(rootSessionId)。 */
+/** 交付文件绝对路径。artifactsDir = sessionArtifactsDir(mainSessionId)。 */
 export function groupResultFilePath(artifactsDir: string, groupId: string, delivery: number): string {
   return join(artifactsDir, groupResultFileName(groupId, delivery));
 }

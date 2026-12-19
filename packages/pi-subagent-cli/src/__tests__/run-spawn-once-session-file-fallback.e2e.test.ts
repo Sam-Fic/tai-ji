@@ -10,7 +10,7 @@
 // 回补路已随 one-shot 分支删除）。
 //
 // 用户裁定（prompt 头键兜底采纳机制已移除）：全 miss 本身是应响亮报错的异常信号，
-// 不做启发式自动认领——正确形态 = warn 留痕（含 recordId + 全路 miss 归因 + 人工
+// 不做启发式自动认领——正确形态 = warn 留痕（含 subagentId + 全路 miss 归因 + 人工
 // 排查指引）+ run 正常终态（resolveExit 必达、outcome 正常，不因缺锚点挂死/误报失败）。
 //
 // 时序（[modeless 波2] 后）：warn 属 close finalizer（收割后才发），而 run 在
@@ -107,7 +107,7 @@ function callbacksOf(h: Harness): SpawnRunCallbacks {
 
 function baseParams(): SpawnRunParams {
   return {
-    recordId: "rec-warn-e2e",
+    subagentId: "rec-warn-e2e",
     task: "session file 全 miss 形态的任务 prompt",
     agentName: "warn-agent",
     model: "prov/model-1",
@@ -130,7 +130,7 @@ afterEach(() => {
 describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   `close 时 sessionFile 缺失的响亮 warn（runSpawnOnce + fake pi 全程不应答）${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ""}`,
   () => {
-    it("三路全 miss → warn 留痕（recordId + unobtainable + 排查指引）且 run 正常终态", async () => {
+    it("三路全 miss → warn 留痕（subagentId + unobtainable + 排查指引）且 run 正常终态", async () => {
       const h = makeHarness();
 
       const result: SpawnRunResult = await runSpawnOnce(baseParams(), callbacksOf(h));
@@ -142,7 +142,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       expect(result.sessionFile).toBeUndefined();
       expect(result.sessionId).toBeUndefined();
 
-      // 响亮 warn：含 recordId + unobtainable + 全路 miss 归因 + 人工排查指引。
+      // 响亮 warn：含 subagentId + unobtainable + 全路 miss 归因 + 人工排查指引。
       // 等 exited 再断言：close finalizer 同帧内先报 exited 再发 warn，exited 到达
       // 即 warn 已入 sink（run resolve 早于收割，不等则与 close 事件赛跑）。
       await waitFor(() => h.stateChanges.some((s) => s.state === "exited"));

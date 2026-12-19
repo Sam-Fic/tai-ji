@@ -19,12 +19,12 @@ import { getSessionStoreDir } from "@taiji/shared/session-store-paths";
 import { resolveSessionStoreBase } from "./store-base.ts";
 
 /**
- * 会话产物目录：`<dataDir>/ext-sessions/<rootSessionId>/artifacts/`。
+ * 会话产物目录：`<dataDir>/ext-sessions/<mainSessionId>/artifacts/`。
  *
  * 消费方：组交付文件（persistence/group-result-file.ts，M2）；workflow spill 的
  * runArtifactsDir 经 spill.ts re-export 同一实现（runtime 侧 workflow-retention 零改动）。
  * 目录随会话树整树回收（ADR-0141），无独立清理。
  */
-export function sessionArtifactsDir(rootSessionId: string, dataDir?: string): string {
-  return join(getSessionStoreDir(resolveSessionStoreBase(dataDir)), rootSessionId, "artifacts");
+export function sessionArtifactsDir(mainSessionId: string, dataDir?: string): string {
+  return join(getSessionStoreDir(resolveSessionStoreBase(dataDir)), mainSessionId, "artifacts");
 }

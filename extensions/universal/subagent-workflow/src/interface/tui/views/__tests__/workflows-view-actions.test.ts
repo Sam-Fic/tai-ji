@@ -90,7 +90,7 @@ const theme = {
 function events(settled: boolean): WorkflowRunEvent[] {
   const base = { v: 1 as const, ts: Date.now() - 5000 };
   const frames: WorkflowRunEvent[] = [
-    { ...base, seq: 1, type: "run.created", runId: RUN_ID, rootSessionId: ROOT_SESSION_ID, workflowName: "panel-flow", displayScriptPath: "/x.js", scriptSource: 'phase("Review");\nconst a = await agent({ prompt: "agg", name: "aggregate" });\nconst h = await agent({ prompt: "fwd", name: "forward-step" });', args: {} },
+    { ...base, seq: 1, type: "run.created", runId: RUN_ID, mainSessionId: ROOT_SESSION_ID, workflowName: "panel-flow", displayScriptPath: "/x.js", scriptSource: 'phase("Review");\nconst a = await agent({ prompt: "agg", name: "aggregate" });\nconst h = await agent({ prompt: "fwd", name: "forward-step" });', args: {} },
     { ...base, seq: 2, type: "phase.entered", occurrenceIndex: 0, phase: "Review" },
     { ...base, seq: 3, type: "step.started", stepIndex: 0, attempt: 1, name: "aggregate", phaseOccurrenceIndex: 0, phase: "Review", callSiteId: 2, inputHash: "h", reuse: false },
     { ...base, seq: 4, type: "step.started", stepIndex: 1, attempt: 1, name: "forward-step", phaseOccurrenceIndex: 0, phase: "Review", callSiteId: 1, inputHash: "h2", reuse: false },
@@ -132,7 +132,7 @@ function mountPanel(opts: { view?: WorkflowRun; statusViewThrows?: boolean; rows
       subscriber = s;
       return unsubscribe;
     },
-    rootSessionId: ROOT_SESSION_ID,
+    mainSessionId: ROOT_SESSION_ID,
     runId: RUN_ID,
     ctx,
   });
@@ -231,12 +231,12 @@ describe("openWorkflowsRunPanel（面板组件黑盒）", () => {
     const view = await h.panel();
     const before = view.render(120).join("\n");
     const settledView = reduce(events(true));
-    h.subscriber()!({ rootSessionId: ROOT_SESSION_ID, runId: "wf2-1797174969999-zzzzzzzzzzzz", journalPath: "/j.jsonl", event: { type: "run.settled" } as never, view: settledView });
+    h.subscriber()!({ mainSessionId: ROOT_SESSION_ID, runId: "wf2-1797174969999-zzzzzzzzzzzz", journalPath: "/j.jsonl", event: { type: "run.settled" } as never, view: settledView });
     expect(h.requestRender).not.toHaveBeenCalled();
-    h.subscriber()!({ rootSessionId: "other-session", runId: RUN_ID, journalPath: "/j.jsonl", event: { type: "run.settled" } as never, view: settledView });
+    h.subscriber()!({ mainSessionId: "other-session", runId: RUN_ID, journalPath: "/j.jsonl", event: { type: "run.settled" } as never, view: settledView });
     expect(h.requestRender).not.toHaveBeenCalled();
 
-    h.subscriber()!({ rootSessionId: ROOT_SESSION_ID, runId: RUN_ID, journalPath: "/j.jsonl", event: events(true).at(-1) as WorkflowRunEvent, view: settledView });
+    h.subscriber()!({ mainSessionId: ROOT_SESSION_ID, runId: RUN_ID, journalPath: "/j.jsonl", event: events(true).at(-1) as WorkflowRunEvent, view: settledView });
     expect(h.requestRender).toHaveBeenCalledTimes(1);
     // 终局提交后步骤收敛（I4：在途 forward-step → cancelled）——帧内容随事件推进
     const after = view.render(120).join("\n");
@@ -245,7 +245,7 @@ describe("openWorkflowsRunPanel（面板组件黑盒）", () => {
 
     view.handleInput("\x1b"); // L0 escape → 关闭
     h.requestRender.mockClear();
-    h.subscriber()!({ rootSessionId: ROOT_SESSION_ID, runId: RUN_ID, journalPath: "/j.jsonl", event: events(true).at(-1) as WorkflowRunEvent, view: settledView });
+    h.subscriber()!({ mainSessionId: ROOT_SESSION_ID, runId: RUN_ID, journalPath: "/j.jsonl", event: events(true).at(-1) as WorkflowRunEvent, view: settledView });
     expect(h.requestRender).not.toHaveBeenCalled();
   });
 

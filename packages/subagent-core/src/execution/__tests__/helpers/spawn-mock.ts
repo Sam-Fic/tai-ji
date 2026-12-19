@@ -62,7 +62,7 @@ import { PassThrough } from "node:stream";
 
 import { vi } from "vitest";
 
-import { createSubagentSession } from "../../persistence/execution-record.ts";
+import { createSubagentState } from "../../persistence/subagent-execution.ts";
 
 // [W3 改写] RunOptions / SessionRunnerContext 类型源（inproc session-runner（已删））
 // 随删件消亡——makeOpts/makeCtx 改用结构化最小类型（消费方为 keep-alive 系历史
@@ -195,17 +195,17 @@ export function mockSessionFileExists(
 
 // ── record / opts / ctx 构造（3 文件一致的最小合法形状）──
 
-/** 构造最小合法的 SubagentSession（runSpawn 入参）。 */
+/** 构造最小合法的 SubagentState（runSpawn 入参）。 */
 export function makeRecord(id = "run-1") {
-  return createSubagentSession(id, {
+  return createSubagentState(id, {
     agent: "general-purpose",
     model: "test-model",
     mode: "background",
     taskPrompt: "do something",
     slug: "spawn-mock",
     startedAt: 1_000_000,
-    rootSessionId: "root-session",
-    parentRecordId: undefined,
+    mainSessionId: "root-session",
+    parentSubagentId: undefined,
     depth: 0,
   });
 }
@@ -254,7 +254,7 @@ export interface SessionRunnerContextLike {
   skillDirs: string[];
   mainCwd: string;
   mainSessionFile?: string;
-  sessionRootId: string;
+  mainSessionId: string;
   rootCwd: string;
 }
 
@@ -266,7 +266,7 @@ export function makeCtx(overrides: Partial<SessionRunnerContextLike> = {}): Sess
     skillDirs: [],
     mainCwd: "/tmp/test",
     mainSessionFile: undefined,
-    sessionRootId: "root-session-test",
+    mainSessionId: "root-session-test",
     rootCwd: "/tmp/test",
     ...overrides,
   };
@@ -363,17 +363,17 @@ export function tempPromptModule() {
 // ── recursive-visibility / schema-env 族 fixture（env 断言族专用，与上方 makeRecord 系
 // 默认值不同：/fake/* 路径 + test/model 形态参与 PI_SUBAGENT_* 断言，逐字保留原值）──
 
-/** 构造 env 注入断言族的 SubagentSession（可 override id/depth）。 */
+/** 构造 env 注入断言族的 SubagentState（可 override id/depth）。 */
 export function makeVisibilityRecord(overrides: { id?: string; depth?: number } = {}) {
-  return createSubagentSession(overrides.id ?? "sa-test-record", {
+  return createSubagentState(overrides.id ?? "sa-test-record", {
     agent: "general-purpose",
     model: "test/model",
     mode: "background",
     slug: "t",
     taskPrompt: "test task",
     startedAt: Date.now(),
-    rootSessionId: "should-be-overridden-by-sessionRootId-source",
-    parentRecordId: undefined,
+    mainSessionId: "should-be-overridden-by-mainSessionId-source",
+    parentSubagentId: undefined,
     depth: overrides.depth ?? 0,
   });
 }
@@ -401,7 +401,7 @@ export function makeVisibilityCtx(overrides: Partial<SessionRunnerContextLike> =
     agentDir: "/fake/agent",
     skillDirs: [],
     mainCwd: "/fake/cwd",
-    sessionRootId: "root-main-session",
+    mainSessionId: "root-main-session",
     rootCwd: "/fake/cwd",
     ...overrides,
   };

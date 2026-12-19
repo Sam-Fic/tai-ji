@@ -7,7 +7,7 @@
 // 故 list-component 无需 import list-view，循环消除。
 
 import type { SubagentService } from "@zhushanwen/subagent-core";
-import type { SubagentRecordView } from "@zhushanwen/subagent-core";
+import type { SubagentView } from "@zhushanwen/subagent-core";
 
 // ============================================================
 // 常量
@@ -57,9 +57,9 @@ export interface KeyResult {
  *  依赖注入给 list-component，避免组件 import list-view 的 processKey 造成循环依赖。 */
 export type KeyHandler = (
   data: string,
-  records: SubagentRecordView[],
+  records: SubagentView[],
   state: ViewState,
-  selected: SubagentRecordView | null,
+  selected: SubagentView | null,
   service: SubagentService | null,
   detailCtx: DetailKeyContext | undefined,
   notify: NotifyFn | undefined,
@@ -70,7 +70,7 @@ export type KeyHandler = (
 // ============================================================
 
 /** filter 过滤 + 排序（纯函数，可单测）。 */
-export function applyFilter(records: SubagentRecordView[], filterText: string): SubagentRecordView[] {
+export function applyFilter(records: SubagentView[], filterText: string): SubagentView[] {
   const q = filterText.trim().toLowerCase();
   if (!q) return records;
   return records.filter((r) => {

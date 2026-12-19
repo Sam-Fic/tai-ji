@@ -12,7 +12,7 @@ import { convertPiHistory } from '../../../infra/pi/message-converter.js';
 import type { PiHistoryToolResult } from '../../../infra/pi/pi-protocol.js';
 import { _resetWarnOnceForTest } from '../../../utils/warn-once.js';
 import { createZcodeEngine, registerZcodeEngine, routeEngine } from '@zhushanwen/subagent-core';
-import { CONTROL_ENV_ROOT_SESSION_ID, CONTROL_ENV_SOCKET } from '@zhushanwen/subagent-engine-sdk';
+import { CONTROL_ENV_MAIN_SESSION_ID, CONTROL_ENV_SOCKET } from '@zhushanwen/subagent-engine-sdk';
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1013,7 +1013,7 @@ beforeAll(() => {
   setEnv('TAIJI_AGENT_ENGINE_NODE', undefined)
   setEnv('TAIJI_AGENT_ENGINE_ROOTS', undefined)
   setEnv(CONTROL_ENV_SOCKET, undefined)
-  setEnv(CONTROL_ENV_ROOT_SESSION_ID, undefined)
+  setEnv(CONTROL_ENV_MAIN_SESSION_ID, undefined)
 })
 // cliPath 直接以文件形态被 EngineClient spawn——需要可执行位（运行时自愈，
 // 不改 repo 内文件 mode；协议测试文件的拷贝路径已单独 chmod）。

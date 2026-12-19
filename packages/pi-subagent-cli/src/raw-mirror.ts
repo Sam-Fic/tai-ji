@@ -6,7 +6,7 @@
 // `TAIJI_ENGINE_RAW_MIRROR=1` 宣告（runtime 侧注入点 =
 // infra/subagent-control/engine-launch-env.ts；deny 矩阵只剥 task pi，引擎自身合法
 // 读取）。本模块把本次 run 的 pi 子进程 stdout **原始字节**按行转成
-// `{v:1, recordId, seq, b64}` NDJSON 帧写入 fd3——runtime 侧镜像读取器
+// `{v:1, subagentId, seq, b64}` NDJSON 帧写入 fd3——runtime 侧镜像读取器
 // （infra/subagent-control/mirror.ts）据此重建实时 subagent 流（tee）与磁盘镜像。
 //
 // 关键契约（设计 D6 / §3.4.4）：
@@ -15,9 +15,9 @@
 //     接线），顺序与主解析链一致（tap 先注册，先收同一 chunk）；
 //   - 行切分在字节层完成（跨 chunk 的 UTF-8 多字节字符留在缓冲里等到完整行再
 //     b64——`chunk.toString('utf8')` 逐 chunk 解码会把多字节字符劈坏）；
-//   - `seq` **per recordId** 单调递增（跨 run 不重置），**丢弃也递增**（丢弃由 runtime
+//   - `seq` **per subagentId** 单调递增（跨 run 不重置），**丢弃也递增**（丢弃由 runtime
 //     侧 seq 空洞检测 + degraded 显式标注）。引擎进程可服务多个 run；workflow 成员复用
-//     会让同一 recordId 在后续 run 再次派发——计数归进程级 per-record 注册表持有，
+//     会让同一 subagentId 在后续 run 再次派发——计数归进程级 per-record 注册表持有，
 //     writer（per run）只取初始值并递增，因此「同一 record 的 seq 只增不回落」在跨 run
 //     面同样成立（读取侧 RecordMirror 生命周期 = 通道/引擎进程，两侧口径一致）；
 //   - 写策略 = 非阻塞 best-effort：fd3 不存在/写失败/队列 >1MB → 丢弃并计数，warn
@@ -53,7 +53,7 @@ export const RAW_MIRROR_MAX_QUEUE_BYTES = BYTES_PER_KIB * BYTES_PER_KIB;
 /** 单帧 wire 形状（设计 §3.4.4；与 runtime 侧 RawMirrorWireFrame 对偶）。 */
 export type RawMirrorFrame = {
   v: 1;
-  recordId: string;
+  subagentId: string;
   seq: number;
   /** 一个完整 stdout 行的原始字节（不含行尾 \n；runtime 侧按行重建时补回）。 */
   b64: string;
@@ -71,28 +71,28 @@ export type RawMirrorFrame = {
 
 /**
  * per-record seq 计数器（引擎进程级共享；writer 取初始值后原地递增）。
- * 不作 run 结束重置：同 recordId 的第二轮 run 必须接续上一轮的序号，否则读取侧
+ * 不作 run 结束重置：同 subagentId 的第二轮 run 必须接续上一轮的序号，否则读取侧
  * 会把 seq 回落判为空洞并永久停发 live 流。
  */
 export type RawMirrorSeqCounter = { value: number };
 
-/** per-recordId 计数器注册表（进程级共享；同一 recordId 恒返回同一计数器实例）。 */
+/** per-subagentId 计数器注册表（进程级共享；同一 subagentId 恒返回同一计数器实例）。 */
 export type RawMirrorSeqRegistry = {
-  counterFor(recordId: string): RawMirrorSeqCounter;
+  counterFor(subagentId: string): RawMirrorSeqCounter;
 };
 
 /**
  * 创建 per-record 计数器注册表。条目随引擎进程生命周期保留（每个被镜像过的
- * recordId 一条，值是小整数）——不按 run 清理，正是跨 run 单调契约的载体。
+ * subagentId 一条，值是小整数）——不按 run 清理，正是跨 run 单调契约的载体。
  */
 export function createRawMirrorSeqRegistry(): RawMirrorSeqRegistry {
   const counters = new Map<string, RawMirrorSeqCounter>();
   return {
-    counterFor(recordId: string): RawMirrorSeqCounter {
-      let counter = counters.get(recordId);
+    counterFor(subagentId: string): RawMirrorSeqCounter {
+      let counter = counters.get(subagentId);
       if (counter === undefined) {
         counter = { value: 0 };
-        counters.set(recordId, counter);
+        counters.set(subagentId, counter);
       }
       return counter;
     },
@@ -110,9 +110,9 @@ export function createRawMirrorSeqRegistry(): RawMirrorSeqRegistry {
  */
 export type RawMirrorModelStamp = { ref: string | undefined };
 
-/** per-recordId stamp 注册表（进程级共享；同一 recordId 恒返回同一 stamp 实例）。 */
+/** per-subagentId stamp 注册表（进程级共享；同一 subagentId 恒返回同一 stamp 实例）。 */
 export type RawMirrorModelRegistry = {
-  stampFor(recordId: string): RawMirrorModelStamp;
+  stampFor(subagentId: string): RawMirrorModelStamp;
 };
 
 /**
@@ -123,11 +123,11 @@ export type RawMirrorModelRegistry = {
 export function createRawMirrorModelRegistry(): RawMirrorModelRegistry {
   const stamps = new Map<string, RawMirrorModelStamp>();
   return {
-    stampFor(recordId: string): RawMirrorModelStamp {
-      let stamp = stamps.get(recordId);
+    stampFor(subagentId: string): RawMirrorModelStamp {
+      let stamp = stamps.get(subagentId);
       if (stamp === undefined) {
         stamp = { ref: undefined };
-        stamps.set(recordId, stamp);
+        stamps.set(subagentId, stamp);
       }
       return stamp;
     },
@@ -136,15 +136,15 @@ export function createRawMirrorModelRegistry(): RawMirrorModelRegistry {
 
 /**
  * 写 per-record 生效模型 stamp（生产入口：spawn 播种 / get_state 握手 / setModel 回读
- * 三处调用）。进程级注册表单例——recordId 跨 run 复用同一 stamp。
+ * 三处调用）。进程级注册表单例——subagentId 跨 run 复用同一 stamp。
  */
-export function setRecordModel(recordId: string, ref: string): void {
-  fd3ModelRegistry.stampFor(recordId).ref = ref;
+export function setRecordModel(subagentId: string, ref: string): void {
+  fd3ModelRegistry.stampFor(subagentId).ref = ref;
 }
 
 /** 读 per-record 生效模型 stamp（undefined = 未播种）。 */
-export function getRecordModel(recordId: string): string | undefined {
-  return fd3ModelRegistry.stampFor(recordId).ref;
+export function getRecordModel(subagentId: string): string | undefined {
+  return fd3ModelRegistry.stampFor(subagentId).ref;
 }
 
 /** 写入统计（dispose 后只读快照）。 */
@@ -171,7 +171,7 @@ export type RawMirrorSink = {
   offError?: (handler: (err: unknown) => void) => void;
 };
 
-/** fd3 raw mirror 写入器（per run；seq 归属 recordId，跨 run 接续）。 */
+/** fd3 raw mirror 写入器（per run；seq 归属 subagentId，跨 run 接续）。 */
 export type RawMirrorWriter = {
   /** 喂入 stdout 原始字节 chunk（与主解析链同一数据源；内部行切分）。 */
   tap(chunk: Buffer): void;
@@ -197,7 +197,7 @@ function describeError(err: unknown): string {
 }
 
 export type RawMirrorWriterOptions = {
-  recordId: string;
+  subagentId: string;
   sink: RawMirrorSink;
   /** 队列字节上限（测试注入小值；缺省 {@link RAW_MIRROR_MAX_QUEUE_BYTES}）。 */
   maxQueueBytes?: number;
@@ -205,13 +205,13 @@ export type RawMirrorWriterOptions = {
   warn?: (message: string) => void;
   /**
    * per-record seq 计数器（引擎进程级共享；缺省新建从 0 起的独立计数器——单测/一次性
-   * 写入器形态）。生产工厂按 recordId 从 {@link RawMirrorSeqRegistry} 取同一实例。
+   * 写入器形态）。生产工厂按 subagentId 从 {@link RawMirrorSeqRegistry} 取同一实例。
    */
   seqCounter?: RawMirrorSeqCounter;
   /**
    * [quota-call-refresh §G2/G3] 生效模型 stamp 读取 thunk（每帧组帧时调用一次）：
    * 返回值写入帧 `m`（undefined = 帧不带该字段）。生产工厂注入
-   * `() => getRecordModel(recordId)`；单测注入可控桩。
+   * `() => getRecordModel(subagentId)`；单测注入可控桩。
    */
   getModel?: () => string | undefined;
 };
@@ -225,7 +225,7 @@ export function createRawMirrorWriter(opts: RawMirrorWriterOptions): RawMirrorWr
   const maxQueueBytes = opts.maxQueueBytes ?? RAW_MIRROR_MAX_QUEUE_BYTES;
   const warn = opts.warn ?? defaultWarn;
   const pending: Buffer[] = [];
-  // seq 归属 recordId 而非 run：共享计数器跨 run 接续（见 {@link RawMirrorSeqCounter}）。
+  // seq 归属 subagentId 而非 run：共享计数器跨 run 接续（见 {@link RawMirrorSeqCounter}）。
   const seqCounter = opts.seqCounter ?? { value: 0 };
   let queuedBytes = 0;
   let failed = false;
@@ -241,7 +241,7 @@ export function createRawMirrorWriter(opts: RawMirrorWriterOptions): RawMirrorWr
     if (warnedFailure) return;
     warnedFailure = true;
     warn(
-      `[raw-mirror] mirror disabled (${reason}) recordId=${opts.recordId}; ` +
+      `[raw-mirror] mirror disabled (${reason}) subagentId=${opts.subagentId}; ` +
         `frames from this point are dropped (if a later frame arrives, the live subagent stream ` +
         `will be marked degraded there; a tail drop is silent), reload is unaffected` +
         (detail !== undefined ? `: ${describeError(detail)}` : ""),
@@ -297,12 +297,12 @@ export function createRawMirrorWriter(opts: RawMirrorWriterOptions): RawMirrorWr
 
   const emitLine = (line: Buffer): void => {
     // seq 先递增——丢弃也递增（设计 D6；runtime 侧靠 seq 空洞检测丢弃）。
-    // 计数器 per recordId 进程级共享：跨 run 接续，不在此处重置。
+    // 计数器 per subagentId 进程级共享：跨 run 接续，不在此处重置。
     // [quota-call-refresh] 生效模型 stamp 每帧现读（热切后下一帧即带新值；缺席则帧不带 m）。
     const model = opts.getModel?.();
     const frame: RawMirrorFrame = {
       v: 1,
-      recordId: opts.recordId,
+      subagentId: opts.subagentId,
       seq: seqCounter.value++,
       b64: line.toString("base64"),
       ...(model !== undefined ? { m: model } : {}),
@@ -319,7 +319,7 @@ export function createRawMirrorWriter(opts: RawMirrorWriterOptions): RawMirrorWr
       if (!warnedQueue) {
         warnedQueue = true;
         warn(
-          `[raw-mirror] write queue exceeded ${maxQueueBytes} bytes, dropping frames recordId=${opts.recordId}; ` +
+          `[raw-mirror] write queue exceeded ${maxQueueBytes} bytes, dropping frames subagentId=${opts.subagentId}; ` +
             `if a later frame arrives, the runtime will mark this record's live stream degraded ` +
             `(a tail drop with no later frame stays silent until dispose)`,
         );
@@ -359,10 +359,10 @@ export function createRawMirrorWriter(opts: RawMirrorWriterOptions): RawMirrorWr
       // [m-pi-3] 丢弃计数此前只活在 writer.stats（finally 直接 dispose 即丢），
       // 生产路径零观测面：§3.7 的「丢弃率 > 1%」重审触发无从判读，且尾丢（丢弃后
       // 再无完整帧）不会让 reader 看到 seq 空洞 → live 流静默停止。dispose 时记一条
-      // 有界 warn（每 run 至多一条，幂等门已在上方）：recordId/written/dropped/lastSeq。
+      // 有界 warn（每 run 至多一条，幂等门已在上方）：subagentId/written/dropped/lastSeq。
       if (stats.dropped > 0) {
         warn(
-          `[raw-mirror] run ended with dropped frames recordId=${opts.recordId} ` +
+          `[raw-mirror] run ended with dropped frames subagentId=${opts.subagentId} ` +
             `written=${stats.written} dropped=${stats.dropped} lastSeq=${lastSeq ?? "-"}; ` +
             `live stream is incomplete (reader only marks degraded when a later frame exposes the seq gap)`,
         );
@@ -389,7 +389,7 @@ export type SharedFd3Sink = RawMirrorSink & {
  * 一个引擎进程可并发服务多个 run（server 的 activeRuns 为 Map），各 run 各自 tap
  * 自己的 pi 子进程 stdout。若每个 per-run 写入器各持一个 fd3 WriteStream，大帧
  * （>PIPE_BUF）在管道上的 `write(2)` 会跨流字节交错、劈坏帧界；共享单流后所有帧经
- * 同一 Writable 队列按序整体写入，交错只发生在帧边界（帧自带 recordId/seq，读取侧按
+ * 同一 Writable 队列按序整体写入，交错只发生在帧边界（帧自带 subagentId/seq，读取侧按
  * record 归属）。fd3 属引擎进程、跨 run 复用——autoClose:false、从不由本流 close，
  * 进程退出统一回收。
  *
@@ -492,7 +492,7 @@ function getSharedFd3Sink(warn: (message: string) => void): RawMirrorSink | null
  * 一次」；创建期同步抛错（防御）同判。
  */
 export function createFd3RawMirrorWriter(opts: {
-  recordId: string;
+  subagentId: string;
   env: NodeJS.ProcessEnv;
   warn?: (message: string) => void;
 }): RawMirrorWriter | undefined {
@@ -502,18 +502,18 @@ export function createFd3RawMirrorWriter(opts: {
     // [C-U4] 每 run 重复响亮告警与设计「warn 一次」相悖：只首个 run warn，其余 debug。
     warnFd3UnavailableOnce(
       warn,
-      `[raw-mirror] fd${RAW_MIRROR_FD} is unavailable, mirror channel disabled for recordId=${opts.recordId}`,
+      `[raw-mirror] fd${RAW_MIRROR_FD} is unavailable, mirror channel disabled for subagentId=${opts.subagentId}`,
     );
     return undefined;
   }
   const sink = getSharedFd3Sink(warn);
   if (sink === null) return undefined;
   return createRawMirrorWriter({
-    recordId: opts.recordId,
+    subagentId: opts.subagentId,
     warn,
     sink,
-    seqCounter: fd3SeqRegistry.counterFor(opts.recordId),
+    seqCounter: fd3SeqRegistry.counterFor(opts.subagentId),
     // [quota-call-refresh] 帧 `m` 读进程级 per-record stamp（每帧现读，热切即时生效）。
-    getModel: () => getRecordModel(opts.recordId),
+    getModel: () => getRecordModel(opts.subagentId),
   });
 }

@@ -2439,7 +2439,7 @@ fi
 #   方向门（service-bootstrap/service-constants，H3/R6 扩）。
 #   合法边清单（ALLOWED_EDGES）以符号级精确登记在检查脚本内（现状两条：
 #   ResolvedIdentity type-only ×2，依据 D-R4-8；[HISTORICAL] 建立时第三条
-#   ENV_SELF_RECORD_ID 常量单向 D-R3-2 已随 R6 常量归位删除）。
+#   ENV_SELF_SUBAGENT_ID 常量单向 D-R3-2 已随 R6 常量归位删除）。
 #   触发范围并入本路径范围的 staged 删除（pathspec 清单天然含 D）：单独 staged 删除
 #   检查脚本也必须触发——下方 [ ! -f ] 存在性检查正是删除场景的防线。
 #   注：不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兜底）。
@@ -2490,7 +2490,7 @@ if echo "$RECORD_WRITE_SURFACE_STAGED" | grep -qE "^packages/subagent-core/src/|
         exit 1
     fi
     if ! node scripts/check-record-write-surface.mjs; then
-        echo -e "${RED}[ERROR] record 持久化写点检查未通过——store 外 record 写点直写，按上方 ✗ 明细与 Recovery 指引改调 SubagentRecordStore 意图原语${NC}"
+        echo -e "${RED}[ERROR] record 持久化写点检查未通过——store 外 record 写点直写，按上方 ✗ 明细与 Recovery 指引改调 SubagentStore 意图原语${NC}"
         echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
         exit 1
     fi

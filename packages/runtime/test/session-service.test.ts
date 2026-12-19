@@ -1832,7 +1832,7 @@ describe('SessionService · Facade', () => {
         await setup.service.subagentAction(id, 'message', { subagentId: 'sa-1', text: '汇报当前进度' })
         const sent = (client.prompt.mock.calls[0] as unknown as [string])[0]
         const parsed = /^\/subagents message sa-1 --req=([\w-]+) (.*)$/.exec(sent)
-        // --req=<uuid> 夹在 recordId 与 text 之间；uuid 锚形态，无标记文本原文通过
+        // --req=<uuid> 夹在 subagentId 与 text 之间；uuid 锚形态，无标记文本原文通过
         expect(parsed).not.toBeNull()
         expect(parsed![1]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
         expect(parsed![2]).toBe('汇报当前进度')

@@ -976,7 +976,7 @@ describe('Composer subagent 通道（composer-subagent-channel 合并节）', ()
       ;(row as HTMLElement).click()
       await flushPromises()
       expect(setModelMock).toHaveBeenCalledWith(
-        expect.objectContaining({ recordId: SUB_ID, modelId: 'glm-5.3-flash', provider: 'p' }),
+        expect.objectContaining({ subagentId: SUB_ID, modelId: 'glm-5.3-flash', provider: 'p' }),
       )
       const trigger = wrapperEl.find('[data-testid="subagent-model-trigger"]')
       expect(trigger.text()).toContain('p/glm-5.3-flash')

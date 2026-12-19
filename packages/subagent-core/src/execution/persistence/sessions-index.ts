@@ -2,25 +2,25 @@
 //
 // [perf L-1] sessions-index.json —— identity 探测结果的磁盘种子。
 //
-// 背景：SubagentRecordStore 冷启动首扫需逐个探测 sessions/*.jsonl 的 identity（头部 64KB →
+// 背景：SubagentStore 冷启动首扫需逐个探测 sessions/*.jsonl 的 identity（头部 64KB →
 // 尾部 64KB → 全文 fallback）。session 数量大时该探测是冷扫描的主要成本。本模块把
 // 「本目录的探测结论」（per-file identity 或负标记）持久化到 sessionsDir 的父目录
-// （subagent 树根段 `<root>/<rootSessionId>/subagents/`，与 sessions/ 同级），下次
+// （subagent 树根段 `<root>/<mainSessionId>/subagents/`，与 sessions/ 同级），下次
 // 进程/实例首扫直接用索引条目构造缓存条目（零内容读取）。
 //
 // 语义：
 //   - 读侧（loadIndex）永不抛：文件缺失/JSON 损坏/结构不符/版本低 → 空索引（= 今天的
 //     全量行为，下回合 dirty 重写自愈）；版本高于自身 → 空索引 + higherVersion 标志
-//     （整体忽略不消费，SubagentRecordStore 据此抑制本回合及后续落盘，防 v1/v2 last-writer-wins
+//     （整体忽略不消费，SubagentStore 据此抑制本回合及后续落盘，防 v1/v2 last-writer-wins
 //     覆盖振荡）。
 //   - 写侧（saveIndex）：tmp(pid+seq)+fsync+rename+目录 fsync 原子写（逐环复刻
 //     ManifestStore.writeManifest 的生产模式）。失败本身向上抛；fire-and-forget 的
-//     .catch 兜底在 SubagentRecordStore 侧。
+//     .catch 兜底在 SubagentStore 侧。
 //   - 损坏/降级走 logger.warn（含文件路径与原因）：索引是纯性能缓存，回退空索引 +
 //     本回合全量重扫是自愈路径，但「缓存被弃用」与「本来就没有缓存」必须可区分——
 //     损坏静默回退会把性能回退与外部改写掩盖成正常首跑。
 //
-// 无状态纯函数模块：不依赖 SubagentRecordStore 任何内部状态。
+// 无状态纯函数模块：不依赖 SubagentStore 任何内部状态。
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -29,19 +29,19 @@ import { getLogger } from "../../core/logger.ts";
 import { writeAtomicFile } from "../../shared/atomic-write.ts";
 import { errorCodeOf } from "../../shared/fs-error.ts";
 
-import type { ExecutionMode, SubagentOrigin } from "../domain/record-types.ts";
+import type { ExecutionMode, SubagentOrigin } from "../domain/subagent-types.ts";
 
 const logger = getLogger("subagents");
 
 // ============================================================
-// 常量（测试锚点 SSOT：SubagentRecordStore 与测试从同一来源引用，禁止内联字面量）
+// 常量（测试锚点 SSOT：SubagentStore 与测试从同一来源引用，禁止内联字面量）
 // ============================================================
 
 /** 索引文件名（落 sessionsDir 兄弟位置——写索引不改 sessionsDir 目录 mtime，不击穿 L0 快路径）。 */
 export const INDEX_FILENAME = "sessions-index.json";
 
-/** 索引格式版本。schema 变更必须递增：低版本文件整体丢弃（空索引，下回合 dirty 重写自愈）；高版本整体忽略（higherVersion，不重写）。 */
-export const INDEX_VERSION = 5;
+/** 索引格式版本。schema 变更必须递增：低版本文件整体丢弃（空索引，下回合 dirty 重写自愈）；高版本整体忽略（higherVersion，不重写）。v6：rootSessionId/parentRecordId 键改 mainSessionId/parentSubagentId（旧 v5 索引作废重探）。 */
+export const INDEX_VERSION = 6;
 
 /** 两次成功落盘的最小墙钟间隔（节流：overlay 打开期间的高频扫描不放大磁盘写）。 */
 export const INDEX_WRITE_MIN_INTERVAL_MS = 60_000;
@@ -54,11 +54,11 @@ export const INDEX_WRITE_MIN_INTERVAL_MS = 60_000;
  * 正索引条目：「该文件有 identity」的身份字段 + stat 戳。
  *
  * 不含 sessionFile（加载侧由 sessionsDir + basename 重构，绝对路径因 agentDir 迁移
- * 整体失效）；不含 forkDepth（派生源 SubagentRecordView 无此字段，buildRecord
+ * 整体失效）；不含 forkDepth（派生源 SubagentView 无此字段，buildRecord
  * 构造 light 时不读——存了也无消费方；未来需要时升 INDEX_VERSION）。
  */
 export interface SessionsIndexEntry {
-  /** tagged union 判别（负条目为 true）。显式声明 false 供 TS narrowing（与 record-store.ts FileCacheEntry 同款）。 */
+  /** tagged union 判别（负条目为 true）。显式声明 false 供 TS narrowing（与 subagent-store.ts FileCacheEntry 同款）。 */
   negative?: false;
   /** jsonl stat 戳（mtime+size）——不匹配 = 内容变化，调用方回退重探测。 */
   mtimeMs: number;
@@ -71,8 +71,8 @@ export interface SessionsIndexEntry {
   slug: string;
   startedAt: number;
   /** undefined 表示缺失（旧文件/顶层）。JSON 序列化时被丢弃，往返保持 undefined。 */
-  rootSessionId: string | undefined;
-  parentRecordId: string | undefined;
+  mainSessionId: string | undefined;
+  parentSubagentId: string | undefined;
   depth: number;
   /**
    * [R4/D6-① 连带] undefined = 探测拿不到 model（尾部探测无 model_change 途经）或
@@ -87,7 +87,7 @@ export interface SessionsIndexEntry {
    * 产的旧条目 origin 不可信（探测侧未做 fold 补齐），升版作废旧索引一次性重探
    * （probeAndCache 补齐后新条目 origin 维度在位）——此前「可选字段不升版本」的
    * 宽容裁决只适用于读侧容忍的缺省域，不适用于本域（D7 域边界检查消费 origin，
-   * 误缺即安全漏洞，见 record-store.probeAndCache [S3b origin 补齐]）。
+   * 误缺即安全漏洞，见 subagent-store.probeAndCache [S3b origin 补齐]）。
    */
   origin?: SubagentOrigin;
   /** origin="workflow" 时所属 workflow run id（undefined = 缺失/tool 来源）。 */
@@ -116,7 +116,7 @@ export interface SessionsIndexEntry {
    * （record-settled / record-execution-idle 帧）——索引自承后快路径零内容读取即可回答
    * 「停时多少量」，不必读事件文件。与 receipt 同生同灭（有落定才有统计）；缺席 =
    * 无落定（在途中断）或 v2 存量索引（消费侧 undefined 容忍，下回合戳变化重探补齐）。
-   * round 不入索引（既有缺口，见 record-store.buildEntryFromIndex 消费侧登记）。
+   * round 不入索引（既有缺口，见 subagent-store.buildEntryFromIndex 消费侧登记）。
    */
   turns?: number;
   totalTokens?: number;
@@ -133,7 +133,7 @@ export interface SessionsIndexNegativeEntry {
 }
 
 /** 磁盘 JSON 格式版本（唯一写点 = 索引重建；读侧按 it 拒旧格式）。 */
-export const SESSIONS_INDEX_VERSION = 5;
+export const SESSIONS_INDEX_VERSION = 6;
 
 /** 磁盘 JSON 顶层结构（key = jsonl basename 不含路径）。 */
 export interface SessionsIndexFile {
@@ -182,11 +182,11 @@ function hasSessionDescFields(v: Record<string, unknown>): boolean {
   return typeof v.task === "string" && typeof v.slug === "string" && typeof v.startedAt === "number";
 }
 
-/** 可选 string 字段组（rootSessionId/parentRecordId/parentRunId/groupId：undefined 表示缺失，合法）。 */
+/** 可选 string 字段组（mainSessionId/parentSubagentId/parentRunId/groupId：undefined 表示缺失，合法）。 */
 function hasOptionalStringFields(v: Record<string, unknown>): boolean {
   return (
-    (v.rootSessionId === undefined || typeof v.rootSessionId === "string") &&
-    (v.parentRecordId === undefined || typeof v.parentRecordId === "string") &&
+    (v.mainSessionId === undefined || typeof v.mainSessionId === "string") &&
+    (v.parentSubagentId === undefined || typeof v.parentSubagentId === "string") &&
     (v.parentRunId === undefined || typeof v.parentRunId === "string") &&
     (v.groupId === undefined || typeof v.groupId === "string")
   );
@@ -350,12 +350,12 @@ function collectValidEntries(
 }
 
 /**
- * 读取指定目录（subagent 树根段 `<root>/<rootSessionId>/subagents/`，即 sessionsDir
+ * 读取指定目录（subagent 树根段 `<root>/<mainSessionId>/subagents/`，即 sessionsDir
  * 的父目录）的 sessions-index.json。永不抛：
  *   - 文件不存在/读失败/JSON.parse 失败/顶层结构不符/版本低于自身
  *     → { entries: 空 Map, higherVersion: false }（空索引 = 今天的全量行为）
  *   - 版本高于自身 → { entries: 空 Map, higherVersion: true }
- *     （整体忽略——即使 entries 合法也不消费，防陈旧 schema 灌入；SubagentRecordStore 据此抑制落盘）
+ *     （整体忽略——即使 entries 合法也不消费，防陈旧 schema 灌入；SubagentStore 据此抑制落盘）
  *   - 版本匹配 → 逐条 validateIndexEntry（坏条目丢弃，其余保留）
  *
  * 只读精确路径 INDEX_FILENAME：.tmp. 残留文件不匹配文件名，天然被忽略。
@@ -401,7 +401,7 @@ export function loadIndex(indexDir: string): LoadedSessionsIndex {
  * ensureDir:false——旧实现无 mkdir（目录由 sessionsDir 布局保证），缺目录维持
  * fail-fast 上抛（调用方 .catch 兜底），不静默重建。
  *
- * 失败向上抛——SubagentRecordStore 的 flushIndexAfterScan 以 fire-and-forget .catch 消费
+ * 失败向上抛——SubagentStore 的 flushIndexAfterScan 以 fire-and-forget .catch 消费
  *（写失败不影响任何扫描结果，恢复 dirty 待下回合过窗重试）。
  */
 export async function saveIndex(indexDir: string, data: SessionsIndexData): Promise<void> {

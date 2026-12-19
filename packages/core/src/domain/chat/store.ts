@@ -208,7 +208,7 @@ export interface ChatStoreOptions {
    * 解析主 session（shared 单一实现）后调 api.session.getSubagentStreamState。
    * 缺省 = chunk 失步拉取 no-op（缓冲保留，见 streaming-state-machine.ts 契约注释）。
    */
-  subagentStreamPull?: (virtualId: string, recordId: string) => Promise<SubagentStreamStateSnapshot>
+  subagentStreamPull?: (virtualId: string, subagentId: string) => Promise<SubagentStreamStateSnapshot>
 }
 
 /** [H1 批内单次 join] 批内 delta 累积态（applyDeltaBatchToInflight 族私有累加器）。 */
@@ -3411,22 +3411,22 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     },
     // [B2 subagent-stream-chunk §4.3] 增量 chunk 消费状态机入口（契约见 streaming-state-machine.ts；
     // 消费方 = renderer subagent store 分派改造（u-renderer）：chunk / 拉取 / 清除三路接线）
-    applySubagentStreamChunk: (virtualId: string, recordId: string, msgSeq: number, deltaSeq: number, delta: string) => {
-      streamingStateMachine.applySubagentStreamChunk(virtualId, recordId, msgSeq, deltaSeq, delta)
+    applySubagentStreamChunk: (virtualId: string, subagentId: string, msgSeq: number, deltaSeq: number, delta: string) => {
+      streamingStateMachine.applySubagentStreamChunk(virtualId, subagentId, msgSeq, deltaSeq, delta)
       touchVirtualPartitionForLru(virtualId) // [缺陷 B/E6] 虚拟分区写入后 touch + 上限驱逐
     },
-    applySubagentStreamState: (virtualId: string, recordId: string, response: SubagentStreamStateSnapshot) => {
-      streamingStateMachine.applySubagentStreamState(virtualId, recordId, response)
+    applySubagentStreamState: (virtualId: string, subagentId: string, response: SubagentStreamStateSnapshot) => {
+      streamingStateMachine.applySubagentStreamState(virtualId, subagentId, response)
       touchVirtualPartitionForLru(virtualId) // [缺陷 B/E6]
     },
-    requestSubagentStreamState: (virtualId: string, recordId: string) => streamingStateMachine.requestSubagentStreamState(virtualId, recordId),
-    sealSubagentStream: (virtualId: string, recordId: string, msgSeq: number) => {
-      streamingStateMachine.sealSubagentStream(virtualId, recordId, msgSeq)
+    requestSubagentStreamState: (virtualId: string, subagentId: string) => streamingStateMachine.requestSubagentStreamState(virtualId, subagentId),
+    sealSubagentStream: (virtualId: string, subagentId: string, msgSeq: number) => {
+      streamingStateMachine.sealSubagentStream(virtualId, subagentId, msgSeq)
       touchVirtualPartitionForLru(virtualId) // [缺陷 B/E6]
     },
-    markSubagentStreamDegraded: (virtualId: string, recordId: string) => streamingStateMachine.markSubagentStreamDegraded(virtualId, recordId),
-    isSubagentStreamDegraded: (virtualId: string, recordId: string) => streamingStateMachine.isSubagentStreamDegraded(virtualId, recordId),
-    clearSubagentChunkState: (virtualId: string, recordId?: string) => streamingStateMachine.clearSubagentChunkState(virtualId, recordId),
+    markSubagentStreamDegraded: (virtualId: string, subagentId: string) => streamingStateMachine.markSubagentStreamDegraded(virtualId, subagentId),
+    isSubagentStreamDegraded: (virtualId: string, subagentId: string) => streamingStateMachine.isSubagentStreamDegraded(virtualId, subagentId),
+    clearSubagentChunkState: (virtualId: string, subagentId?: string) => streamingStateMachine.clearSubagentChunkState(virtualId, subagentId),
     clearSubagentChunkStateForSession: (sessionId: string) => streamingStateMachine.clearSubagentChunkStateForSession(sessionId),
     applySubagentEntries,
     appendUser,

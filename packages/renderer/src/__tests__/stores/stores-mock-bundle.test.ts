@@ -38,7 +38,7 @@ import { getExecutingBash } from '@taiji/core'
 import type { Message, ServerMessage, WorkflowAgentCall } from '@taiji/shared'
 import { useQuotaStore } from '@/stores/quota'
 import type { NormalizedQuotaRow } from '@taiji/shared'
-import type { ServerMessageMap, WorkflowRunRecord, SubagentRecord } from '@taiji/shared'
+import type { ServerMessageMap, WorkflowRunRecord, Subagent } from '@taiji/shared'
 
 // ── 共享 mock 替身（供正文引用，vi.hoisted 提升）──
 const listMock = vi.hoisted(() => vi.fn(() => Promise.resolve([])))
@@ -115,7 +115,7 @@ import { useSidebar } from '@/composables/features/sidebar/useSidebar'
 
 // ═══════════ 来源节：subagent（中部 transport/api mock 与 events import 已上移产物顶部）═══════════
 
-function makeRecord(overrides: Partial<SubagentRecord> = {}): SubagentRecord {
+function makeRecord(overrides: Partial<Subagent> = {}): Subagent {
   return {
     subagentId: 'bg-test-1-111',
     sessionFile: '/data/sub.jsonl',
@@ -591,15 +591,15 @@ describe('subagent store — subscribeStream / stopStream（streaming 订阅生�
     expect(events.on).toHaveBeenNthCalledWith(1, 'session-1', expect.any(Function))
     expect(events.on).toHaveBeenNthCalledWith(2, 'subagent:session-1:bg-1', expect.any(Function))
 
-    // 两个 key 的 handler 同语义：帧类型 / recordId 过滤 + delta 经 chat 回调收尾（W4）。
+    // 两个 key 的 handler 同语义：帧类型 / subagentId 过滤 + delta 经 chat 回调收尾（W4）。
     // chat mock 是跨迭代累积的同一 vi.fn，按迭代起点快照计数断言增量（绝对 not-called
     // 断言在第二迭代必被第一迭代的合法调用击穿）。
     for (const handler of [getMainKeyHandler(), getVirtualKeyHandler()]) {
       const before = chat.applySubagentStreamDelta.mock.calls.length
       handler({ type: 'session.updated', payload: {} })
-      handler({ type: 'subagent.stream_delta', payload: { recordId: 'bg-other', lines: ['x'] } })
+      handler({ type: 'subagent.stream_delta', payload: { subagentId: 'bg-other', lines: ['x'] } })
       expect(chat.applySubagentStreamDelta).toHaveBeenCalledTimes(before)
-      handler({ type: 'subagent.stream_delta', payload: { recordId: 'bg-1', lines: ['line-1'] } })
+      handler({ type: 'subagent.stream_delta', payload: { subagentId: 'bg-1', lines: ['line-1'] } })
       expect(chat.applySubagentStreamDelta).toHaveBeenCalledTimes(before + 1)
     }
     expect(chat.applySubagentStreamDelta).toHaveBeenCalledTimes(2)
@@ -610,7 +610,7 @@ describe('subagent store — subscribeStream / stopStream（streaming 订阅生�
     const store = useSubagentStore()
     const { getVirtualKeyHandler, unsubSpies, chat } = subscribe(store)
 
-    getVirtualKeyHandler()({ type: 'subagent.stream_delta', payload: { recordId: 'bg-1', lines: undefined } })
+    getVirtualKeyHandler()({ type: 'subagent.stream_delta', payload: { subagentId: 'bg-1', lines: undefined } })
 
     // 收尾 streaming 实体（chat store sealed 收尾）
     expect(chat.finalizeSubagentStream).toHaveBeenCalledWith('subagent:session-1:bg-1')
@@ -621,7 +621,7 @@ describe('subagent store — subscribeStream / stopStream（streaming 订阅生�
     expect(chat.setMessages).not.toHaveBeenCalled()
 
     // 后续轮 delta 仍可消费（R1 消解证据）
-    getVirtualKeyHandler()({ type: 'subagent.stream_delta', payload: { recordId: 'bg-1', lines: ['next-round'] } })
+    getVirtualKeyHandler()({ type: 'subagent.stream_delta', payload: { subagentId: 'bg-1', lines: ['next-round'] } })
     expect(chat.applySubagentStreamDelta).toHaveBeenCalledWith('subagent:session-1:bg-1', ['next-round'])
   })
 
@@ -635,7 +635,7 @@ describe('subagent store — subscribeStream / stopStream（streaming 订阅生�
     expect(first.unsubSpies[1]).toHaveBeenCalledTimes(1)
     expect(events.on).toHaveBeenCalledTimes(4)
     // 新订阅的 handler 仍工作
-    second.getMainKeyHandler()({ type: 'subagent.stream_delta', payload: { recordId: 'bg-1', lines: ['n'] } })
+    second.getMainKeyHandler()({ type: 'subagent.stream_delta', payload: { subagentId: 'bg-1', lines: ['n'] } })
     expect(second.chat.applySubagentStreamDelta).toHaveBeenCalled()
   })
 
@@ -698,7 +698,7 @@ describe('subagent store — hasRunning / isStreamingSubagent 窄口径（轮终
     expect(store.hasRunning('session-1')).toBe(false)
     expect(store.isStreamingSubagent('session-1', 'bg-2')).toBe(false)
     // 宽口径（running 字面）不计 stopReason——SubagentTab 订阅语义保留（带停因 running 仍可
-    // 被接管链活动；原「死亡纳管态」措辞随 adoptEngineDeath 写点退役，登记见 record-store.ts:179）
+    // 被接管链活动；原「死亡纳管态」措辞随 adoptEngineDeath 写点退役，登记见 subagent-store.ts:179）
     expect(store.isRunning('session-1', 'bg-2')).toBe(true)
   })
 

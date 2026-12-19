@@ -74,15 +74,15 @@
 import * as fs from "node:fs";
 
 import { getLogger } from "../../core/logger.ts";
-import { isLegacyClosedSettled } from "../persistence/execution-record.ts";
+import { isLegacyClosedSettled } from "../persistence/subagent-execution.ts";
 import {
-  foldRecordEvents,
-  parseRecordEventFileLine,
-  recordEventsPath,
-  type RecordEvent,
-} from "../persistence/record-events.ts";
-import type { SubagentClosedReason, SubagentExecutionStatus, SubagentOrigin, SubagentStopReason } from "../domain/record-types.ts";
-import { NEW_STOP_REASONS } from "../domain/record-types.ts";
+  foldSubagentEvents,
+  parseSubagentEventFileLine,
+  subagentEventsPath,
+  type SubagentEvent,
+} from "../persistence/subagent-events.ts";
+import type { SubagentClosedReason, SubagentExecutionStatus, SubagentOrigin, SubagentStopReason } from "../domain/subagent-types.ts";
+import { NEW_STOP_REASONS } from "../domain/subagent-types.ts";
 import { isGroupMemberOfOwnBaseline } from "../domain/group-types.ts";
 import { buildNotifyId, type BgNotifyRecord } from "./notifier.ts";
 
@@ -96,17 +96,17 @@ const logger = getLogger("subagents");
  * ——取足够大常量防极端膨胀截断（截断尾部 = 最老 record 的 rejected 补投永远排不
  * 进；全量扫描语义最干净）。对照 subagent-actions-core listHandler 的 limit 夹紧
  * （下限 1 / 上限 MAX_LIST_LIMIT，list 工具消费面对用户输入 rawLimit 的防御——
- * 对账装配路径不经此：record-access 直转 store，本常量全额生效）与 store 层
+ * 对账装配路径不经此：subagent-access 直转 store，本常量全额生效）与 store 层
  * 「防截断下沉」注释。
  */
 export const NOTIFY_RECONCILE_SCAN_LIMIT = 10_000;
 
 /**
- * 对账侧 record 事实的结构子集（queries.collectRecords 返回的 SubagentRecordView 天然
+ * 对账侧 record 事实的结构子集（queries.collectRecords 返回的 SubagentView 天然
  * 满足；deps 注入形态使编排与 store 形态解耦，单测可造轻量替身）。
  *
  * epoch 字段由生产装配点补齐（resolveReconcileRecordEpoch：内存源 getMutable 直读，
- * 磁盘重建源读 record 事件流 fold）——SubagentRecordView 公开面不携带该字段（notify 域
+ * 磁盘重建源读 record 事件流 fold）——SubagentView 公开面不携带该字段（notify 域
  * 自有投影类型承载，不扩散到 list 读模型）。前版「无 epoch 字段、键恒裸 id」的边界
  * 论证（「epoch>0 的 legacy closed 被 workflow origin 排除位封住」）只覆盖 legacy
  * closed 形态；A4 扩位新增的回合结束收尾 idle 形态在 reopen 过的 record（epoch>0）上
@@ -137,28 +137,28 @@ export interface ReconcileNotifyRecord { // oe-exempt:20261101:wip:共享判据�
   /**
    * 回合落定事实快照（结构子集 = SubagentLastRoundView 的 result 位）。磁盘重建源
    * （重启后对账的主形态）不恢复顶层 result（fold 投影把回合结束 result 放在落定帧
-   * lastRound.result——record-store-rebuild lastRoundFromFold），本位是其读侧通道。
+   * lastRound.result——subagent-store-rebuild lastRoundFromFold），本位是其读侧通道。
    */
   readonly lastRound?: { result?: string };
   readonly origin?: SubagentOrigin;
   /** 收尾通知的回合统计文案输入（notifyClosed 同款——round 置 undefined 后回合数改经此进文案）。 */
   readonly round?: number;
   /**
-   * [组交付覆盖位判据输入] 所属组 id（SubagentRecordView.groupId 同名派生视图透传：
+   * [组交付覆盖位判据输入] 所属组 id（SubagentView.groupId 同名派生视图透传：
    * 内存 recordToSubagent / 磁盘重建 identityFromFold / manifest 反查三通道）。
    * undefined = 不成组——组交付覆盖位不适用。
    */
   readonly groupId?: string;
   /**
-   * [组交付覆盖位判据输入] 直接父 subagent record id（SubagentRecordView.
-   * parentRecordId 同源透传）——isGroupMemberOfOwnBaseline 的 G4 比对段。
+   * [组交付覆盖位判据输入] 直接父 subagent record id（SubagentView.
+   * parentSubagentId 同源透传）——isGroupMemberOfOwnBaseline 的 G4 比对段。
    */
-  readonly parentRecordId?: string;
+  readonly parentSubagentId?: string;
   /**
    * 世代（reopen 防撞维度，§3.2.3）：补投幂等键 `id[:epoch]` 构造与送达痕迹 /
    * 投递日志判据的世代匹配输入。undefined/0 = 世代 0（裸 id 旧格式，磁盘零迁移）。
    *
-   * 数据源（生产装配 resolveReconcileRecordEpoch 单点提取）：内存源 SubagentSession.
+   * 数据源（生产装配 resolveReconcileRecordEpoch 单点提取）：内存源 SubagentState.
    * epoch 直读；磁盘重建源读 `.events` 事件流 fold（record-bound / record-execution-started
    * / record-reopened 三类帧携带 epoch，事件流是唯一事实源）。主 session entry 源与
    * manifest 源不携带该字段——两源只补「扫描缺员的 zcode record」与「重建失败
@@ -237,21 +237,21 @@ export function isReconcileNotifyCandidate(facts: ReconcileNotifyFacts): boolean
  *   groupId 非空但非本派发者的 record 不排除：它的组交付不存在（tracker G4 不跟踪），
  *   补投是其完成信号的唯一恢复通道（排除即永久丢通知）。
  *
- * @param baselineRecordId 本进程派发者身份（可选；缺席 = undefined 根层语义——根层
- *   组员 parentRecordId undefined 与之全等命中，与 tracker 边沿判据同构）。
+ * @param baselineSubagentId 本进程派发者身份（可选；缺席 = undefined 根层语义——根层
+ *   组员 parentSubagentId undefined 与之全等命中，与 tracker 边沿判据同构）。
  */
 export function isExcludedReconcileRecord(
   record: {
     closedReason?: SubagentClosedReason;
     origin?: SubagentOrigin;
     groupId?: string;
-    parentRecordId?: string;
+    parentSubagentId?: string;
     patchFile?: string;
   },
-  baselineRecordId?: string,
+  baselineSubagentId?: string,
 ): boolean {
   if (record.closedReason === "cancelled" || record.origin === "workflow") return true;
-  if (isGroupMemberOfOwnBaseline(record, baselineRecordId)) return record.patchFile === undefined;
+  if (isGroupMemberOfOwnBaseline(record, baselineSubagentId)) return record.patchFile === undefined;
   return false;
 }
 
@@ -262,7 +262,7 @@ export function isExcludedReconcileRecord(
  *   - 回合结束收尾 idle：status="idle"（两态模型非活跃位直读——running 回合在途结构性非
  *     idle，即「回合已收尾且无活跃运行迹象」）∧ closedReason 无值 ∧ 停因非
  *     NEW_STOP_REASONS（宿主中断/重开族：interrupted / interrupted-by-restart /
- *     interrupted-by-parent / reopened——取消回合不产生完成通知（record-lifecycle
+ *     interrupted-by-parent / reopened——取消回合不产生完成通知（subagent-lifecycle
  *     cancelBackground 单点裁决），重启打断/编排性关闭/reopen 同不发完成通知，按
  *     「主路径不发者排除」原理排除，与成因位（V10）同原理不同落位）。
  *
@@ -506,10 +506,10 @@ export function readSessionEntriesFromFile(sessionFile: string | undefined): unk
  * 单 record 世代提取（生产装配点 listReconcileRecords 的逐条映射用——ReconcileNotifyRecord.
  * epoch 的唯一填充通道，F1-13 结论 A）。
  *
- * 提取序：内存源优先（store.getMutable 返回的 SubagentSession.epoch 直读——运行时
+ * 提取序：内存源优先（store.getMutable 返回的 SubagentState.epoch 直读——运行时
  * 权威值，零 fs 成本）；磁盘重建源读 `.events` 事件流 fold（record-bound /
  * record-execution-started / record-reopened 三类帧携带 epoch，行解析与 fold 语义单源
- * 复用 record-events 导出原语——RecordEventsWriteFace.foldOf 的同义装载组合）。
+ * 复用 record-events 导出原语——SubagentEventsWriteFace.foldOf 的同义装载组合）。
  *
  * 缺席语义（恒返回 undefined = 世代 0）：内存未命中且 recordsDir 缺席（纯内存测试
  * 形态）/ 事件文件不可读（ENOENT / 权限）——对齐 readSessionEntriesFromFile 的宽容
@@ -530,16 +530,16 @@ export function resolveReconcileRecordEpoch(
   if (dir === undefined) return undefined;
   let content: string;
   try {
-    content = fs.readFileSync(recordEventsPath(dir, id), "utf8");
+    content = fs.readFileSync(subagentEventsPath(dir, id), "utf8");
   } catch {
     return undefined;
   }
-  const events: RecordEvent[] = [];
+  const events: SubagentEvent[] = [];
   for (const line of content.split("\n")) {
-    const event = parseRecordEventFileLine(line);
+    const event = parseSubagentEventFileLine(line);
     if (event !== undefined) events.push(event); // 空行/头行/坏行跳过（u0 行解析器内消化）
   }
-  return foldRecordEvents(events).epoch;
+  return foldSubagentEvents(events).epoch;
 }
 
 /**
@@ -569,12 +569,12 @@ function buildReconcileFacts(
   delivered: NotifyGenerationIndex,
   deliveredRecordGens: NotifyGenerationIndex,
   journaled: JournaledDeliveryGenerations,
-  baselineRecordId: string | undefined,
+  baselineSubagentId: string | undefined,
 ): ReconcileNotifyFacts {
   const roundSettledIdle = record.status === 'idle' && record.closedReason === undefined
   return {
     isTerminal: isReconcileCandidateRecord(record),
-    excludedByOrigin: isExcludedReconcileRecord(record, baselineRecordId),
+    excludedByOrigin: isExcludedReconcileRecord(record, baselineSubagentId),
     delivered:
       generationHit(delivered, notifyId, recordEpoch) ||
       (roundSettledIdle && generationHit(deliveredRecordGens, record.id, recordEpoch)),
@@ -624,10 +624,10 @@ export async function runNotifyReconcileMaintenance(deps: {
    *  与主路径共用同一投递管道与幂等键构造，RL8 构造一致由此构造性成立）。 */
   submitNotify: (record: BgNotifyRecord) => void;
   /** 本进程派发者身份（组交付覆盖位的 G4 比对段，惰性闭包——可选；缺席 = undefined
-   *  根层语义）。notify-host 生产透传 deps.getBaselineRecordId，与 toNotifyRecord
+   *  根层语义）。notify-host 生产透传 deps.getBaselineSubagentId，与 toNotifyRecord
    *  漏斗同一来源——漏斗静默与候选排除判据单源，防「漏斗拦了、对账复活」的通道间
    *  漂移（对账对称，subagent-notify-dedupe 修复）。 */
-  baselineRecordId?: () => string | undefined;
+  baselineSubagentId?: () => string | undefined;
 }): Promise<NotifyReconcileResult> {
   const result: NotifyReconcileResult = {
     scanned: 0,
@@ -638,7 +638,7 @@ export async function runNotifyReconcileMaintenance(deps: {
   };
   // 入口无条件 debug 日志（RL14 入口来源可辨；对齐 bash 域编排的 S6 同款形态）。
   logger.debug("notify reconcile dispatch", { detail: { reason: deps.reason } });
-  const baselineRecordId = deps.baselineRecordId?.();
+  const baselineSubagentId = deps.baselineSubagentId?.();
   try {
     const records = deps.source.listReconcileRecords();
     result.scanned = records.length;
@@ -647,7 +647,7 @@ export async function runNotifyReconcileMaintenance(deps: {
     // 终判对已预检候选只查两磁盘事实集合——判据函数本体（isReconcileNotifyCandidate）
     // 在终判消费，真值表逐行可测。
     const candidates = records.filter((r) =>
-      isReconcileCandidateRecord(r) && !isExcludedReconcileRecord(r, baselineRecordId),
+      isReconcileCandidateRecord(r) && !isExcludedReconcileRecord(r, baselineSubagentId),
     );
     result.candidates = candidates.length;
     if (candidates.length === 0) return result;
@@ -664,7 +664,7 @@ export async function runNotifyReconcileMaintenance(deps: {
       // 回合结束收尾形态上与主路径漂移）。buildNotifyId 单一导出。
       const recordEpoch = record.epoch ?? 0;
       const notifyId = buildNotifyId({ id: record.id, epoch: record.epoch, round: undefined });
-      const facts = buildReconcileFacts(record, notifyId, recordEpoch, delivered, deliveredRecordGens, journaled, baselineRecordId);
+      const facts = buildReconcileFacts(record, notifyId, recordEpoch, delivered, deliveredRecordGens, journaled, baselineSubagentId);
       if (!isReconcileNotifyCandidate(facts)) {
         if (facts.delivered) result.skippedDelivered.push(record.id);
         if (facts.journaled) result.skippedJournaled.push(record.id);

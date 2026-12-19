@@ -43,10 +43,10 @@ import { setupWorkflowListInjector } from "../injectors/workflow-list-injector.t
 import { createJournalReporter, type JournalReporter } from "../host/journal-reporter.ts";
 import { createSubagentTrayWidgetPusher, type SubagentTrayWidgetPusher } from "../interface/gui/tray-widget.ts";
 import {
-	bindRootSessionId,
+	bindMainSessionId,
 	getWorkflow2Assembly,
 	setWorkflow2HostHooks,
-	unbindRootSessionId,
+	unbindMainSessionId,
 } from "./engine-assembly.ts";
 import { attachWorkflow2Tray, detachWorkflow2Tray, scheduleWorkflow2TrayPush } from "./tray-widget.ts";
 import { deleteLastEngineBaseline, setLastEngineBaseline } from "./engine-baseline-state.ts";
@@ -160,13 +160,13 @@ export function setupWorkflow2Lifecycle(pi: ExtensionAPI, deps: Workflow2Lifecyc
 				logger.warn("[workflow2] subagent tray attach failed", { reason: toErrorMessage(err) });
 			}
 		}
-		bindRootSessionId(ctx);
+		bindMainSessionId(ctx);
 		if (event.reason !== "reload") {
 			await startupSweep(ctx);
 		}
 		// 终局通知对账（session_start 边沿；含 reload）：进程死亡窗口丢失的 wf-done 通知
 		// 按 notifyId 幂等补投（delivery-port 判重，已送达无副作用）。必须挂在
-		// bindRootSessionId 之后（对账读 runs 目录要 rootSessionId）。
+		// bindMainSessionId 之后（对账读 runs 目录要 mainSessionId）。
 		await reconcileNotifies();
 		// [B11] 托盘初始推送（attach ctx + 绝对投影重推；reload 活体接管同样重推一次）。
 		attachWorkflow2Tray(ctx);
@@ -188,7 +188,7 @@ export function setupWorkflow2Lifecycle(pi: ExtensionAPI, deps: Workflow2Lifecyc
 		// 非 reload：会话真离开。各步独立围栏（失败留痕不跳过后续清理）：
 		// SubagentService.dispose（abort/kill/级联关 record/flush notify/store dispose）
 		// → 推送通道 detach → dialogQueue.rejectAll（settle 所有 pending dialog Promise，
-		// 防闭包泄漏）→ 全部 running 中断 → 解绑 rootSessionId + 清本 session 基线。
+		// 防闭包泄漏）→ 全部 running 中断 → 解绑 mainSessionId + 清本 session 基线。
 		const sessionId = sessionIdOf(ctx);
 		try {
 			getSubagentService()?.dispose();
@@ -204,7 +204,7 @@ export function setupWorkflow2Lifecycle(pi: ExtensionAPI, deps: Workflow2Lifecyc
 		try {
 			await shutdownInterruptAll("shutdown");
 		} finally {
-			unbindRootSessionId();
+			unbindMainSessionId();
 			if (sessionId !== undefined) deleteLastEngineBaseline(sessionId);
 		}
 	});
@@ -244,10 +244,10 @@ function sessionIdOf(ctx: ExtensionContext | undefined): string | undefined {
 /** 崩溃收编：折叠仍 running 的 run 幂等补写 run.interrupted(startup_sweep)。 */
 async function startupSweep(ctx: ExtensionContext): Promise<void> {
 	const engine = getWorkflow2Assembly().engine;
-	const rootSessionId = ctx.sessionManager.getSessionId();
+	const mainSessionId = ctx.sessionManager.getSessionId();
 	let runsDir: string;
 	try {
-		runsDir = resolvePiWorkflowRunsDir(rootSessionId);
+		runsDir = resolvePiWorkflowRunsDir(mainSessionId);
 	} catch (err) {
 		engine.markUnhealthy();
 		logger.warn("[workflow2] runs dir unresolvable at session_start — engine marked unhealthy", { reason: err instanceof Error ? err.message : String(err) });
@@ -272,7 +272,7 @@ async function startupSweep(ctx: ExtensionContext): Promise<void> {
 		try {
 			const view = foldJournal(join(runsDir, `${runId}.jsonl`));
 			if (view === undefined || view.lifecycle !== "running") continue;
-			await engine.interruptRun(rootSessionId, runId, "startup_sweep", "crash recovery sweep at session start");
+			await engine.interruptRun(mainSessionId, runId, "startup_sweep", "crash recovery sweep at session start");
 			logger.debug("[workflow2] startup sweep adopted interrupted run", { runId });
 		} catch (err) {
 			// 单文件损坏跳过记错，不阻断启动（api.md 降级行为）。
@@ -312,10 +312,10 @@ function probeRunsDirectory(runsDir: string): RunsDirProbe {
 /** 非关闭性退出 / 切树：全部 running 中断（不发完成通知）。 */
 async function shutdownInterruptAll(cause: "shutdown"): Promise<void> {
 	const assembly = getWorkflow2Assembly();
-	if (assembly.rootSessionId === undefined) return;
-	for (const runId of assembly.engine.activeRunIds(assembly.rootSessionId)) {
+	if (assembly.mainSessionId === undefined) return;
+	for (const runId of assembly.engine.activeRunIds(assembly.mainSessionId)) {
 		try {
-			await assembly.engine.interruptRun(assembly.rootSessionId, runId, cause, "session shutdown / tree navigation");
+			await assembly.engine.interruptRun(assembly.mainSessionId, runId, cause, "session shutdown / tree navigation");
 		} catch (err) {
 			// 单条中断失败记日志并继续清理其余（api.md 降级行为）。
 			logger.warn("[workflow2] shutdown interrupt failed", { runId, reason: err instanceof Error ? err.message : String(err) });
@@ -327,8 +327,8 @@ async function shutdownInterruptAll(cause: "shutdown"): Promise<void> {
 async function reconcileNotifies(): Promise<void> {
 	try {
 		const assembly = getWorkflow2Assembly();
-		if (assembly.rootSessionId === undefined) return;
-		const runsDir = resolvePiWorkflowRunsDir(assembly.rootSessionId);
+		if (assembly.mainSessionId === undefined) return;
+		const runsDir = resolvePiWorkflowRunsDir(assembly.mainSessionId);
 		if (!existsSync(runsDir)) return;
 		for (const runId of listNewFormatRunIds(runsDir)) {
 			if (notifiedRunIds.has(runId)) continue;

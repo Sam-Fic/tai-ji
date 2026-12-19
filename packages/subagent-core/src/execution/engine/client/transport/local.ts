@@ -150,7 +150,7 @@ export class LocalEngineTransport implements EngineTransport {
 
   /**
    * 打开引擎通道：spawn 引擎 CLI 进程（stdio 接线，不等待 initialize——握手留在
-   * EngineClient 协议层）。spec 的 rootSessionId/parentRecordId/depth 是 runtime
+   * EngineClient 协议层）。spec 的 mainSessionId/parentSubagentId/depth 是 runtime
    * 归属概念，local 实现忽略；entryPath/args/cwd/envPrefixes 进 spawn 与 env 构建。
    */
   async open(spec: EngineLaunchSpec): Promise<EngineTransportOpenResult> {

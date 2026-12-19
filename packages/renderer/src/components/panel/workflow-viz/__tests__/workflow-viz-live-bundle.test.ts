@@ -9,8 +9,8 @@
  *  - RunEventStream（panel/ 存活组件，store 预置直挂）：事件行渲染 + ✂ truncatedFields
  *    截断协议展示面 + 错误二分（record_not_found 静态指引 / 通道错误重试闭环）；
  *  - AgentTabContent（panel/ 存活组件，右栏 AgentPane 复用）：meta 条 agent-meta（原
- *    wf-viz-agent-meta 随抽屉退役改名迁移——E 组件族登记锚）、memberRecordId 未达等待
- *    态零拉取 + recordId 就绪 watch 自愈、快照拉取失败错误态 + 重试；
+ *    wf-viz-agent-meta 随抽屉退役改名迁移——E 组件族登记锚）、memberSubagentId 未达等待
+ *    态零拉取 + subagentId 就绪 watch 自愈、快照拉取失败错误态 + 重试；
  *  - workflowStore 事件流缓存（D11 生命周期 / LRU / clearSession / clearWorkflows /
  *    triggerWorkflowReload）：纯 store 断言，原样保留（零退役组件引用）。
  *
@@ -125,7 +125,7 @@ function makeCall(overrides: Partial<WorkflowAgentCall> & { id: number }): Workf
     inputTokens: 100,
     outputTokens: 200,
     sessionId: `acs-${overrides.id}`,
-    memberRecordId: `rec-${overrides.id}`,
+    memberSubagentId: `rec-${overrides.id}`,
     ...overrides,
   }
 }
@@ -367,7 +367,7 @@ describe('RunTraceTable · 行集与守卫（使用者黑盒）', () => {
 
   it('无 sessionId 行点击 → toast 反馈且不上抛（成员复用行存量形态：done 但无关联对话）', async () => {
     const wrapper = await mountTraceTable(makeRun({
-      agentCalls: [makeCall({ id: 5, status: 'done', sessionId: undefined, memberRecordId: undefined })],
+      agentCalls: [makeCall({ id: 5, status: 'done', sessionId: undefined, memberSubagentId: undefined })],
     }))
     await wrapper.find('[data-testid="wf-viz-trace-row-5"]').trigger('click')
     await flushPromises()
@@ -477,15 +477,15 @@ describe('AgentTabContent · meta 条（agent-meta）与等待/错误态', () =>
     expect(statusSpan.text()).toContain('panel.workflowViz.statusCancelled')
   })
 
-  it('memberRecordId 未达 → 等待态零拉取；recordId 就绪 → watch(virtualId) 加载自愈（§3.1-2 刷新链现行形态）', async () => {
-    const pendingCall = makeCall({ id: 0, memberRecordId: undefined })
+  it('memberSubagentId 未达 → 等待态零拉取；subagentId 就绪 → watch(virtualId) 加载自愈（§3.1-2 刷新链现行形态）', async () => {
+    const pendingCall = makeCall({ id: 0, memberSubagentId: undefined })
     const wrapper = await mountAgentTab(pendingCall)
-    // memberRecordId 未达（run 推送窗口）：等待态，零对话可看，快照编排不发起
+    // memberSubagentId 未达（run 推送窗口）：等待态，零对话可看，快照编排不发起
     expect(wrapper.find('[data-testid="wf-viz-agent-waiting"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="message-stream-stub"]').exists()).toBe(false)
     expect(loadSubagentDataMock).not.toHaveBeenCalled()
     loadSubagentDataMock.mockClear()
-    // run 投影更新（recordId 就绪）→ watch(virtualId) 触发加载自愈
+    // run 投影更新（subagentId 就绪）→ watch(virtualId) 触发加载自愈
     wrapper.setProps({ call: makeCall({ id: 0 }) })
     await flushPromises()
     expect(wrapper.find('[data-testid="wf-viz-agent-waiting"]').exists()).toBe(false)

@@ -2,9 +2,9 @@
 //
 // record 绑定 sidecar（`.record-binding`）单一入口 + 落定词汇类型。
 //
-// [身份换源第二步] 读侧现状：身份域与统计域的读源 = 事件流折叠（record-store.scanFile
+// [身份换源第二步] 读侧现状：身份域与统计域的读源 = 事件流折叠（subagent-store.scanFile
 // 的 identityFromFoldByFile / receiptStatisticsFromFold / hydrateReviveBaseline）——
-// 本文件的 readRecordBinding 只剩写侧 merge-or-create 消费（record-store-terminal 的
+// 本文件的 readRecordBinding 只剩写侧 merge-or-create 消费（subagent-store-terminal 的
 // persistSettleSnapshot / updateRecordBinding）；binding 写点（spawn 回填 / settle 快照
 // / reopen）仍在，写点退场是后续批次。`.state`/`.finalized`/`.cancelled` 落定 sidecar
 // 全族已退场（③）——落定由 `record-settled` / `record-execution-idle` 事件帧承载，
@@ -19,8 +19,8 @@ import * as fs from "node:fs";
 
 import { getLogger } from "../../core/logger.ts";
 
-import type { SubagentEpoch, SubagentOrigin, TranscriptRef } from "../domain/record-types.ts";
-import type { SubagentAbandonedRoundDiskMark } from "./record-events.ts";
+import type { SubagentEpoch, SubagentOrigin, TranscriptRef } from "../domain/subagent-types.ts";
+import type { SubagentAbandonedRoundDiskMark } from "./subagent-events.ts";
 
 const logger = getLogger("subagents");
 
@@ -39,7 +39,7 @@ export const RECORD_BINDING_SIDECAR_EXT = ".record-binding";
 export type SettlementVocabulary = "idle" | "finalized" | "cancelled";
 
 /**
- * 内存落定词汇（折叠派生视图 {@link ../record-store-rebuild.stateMarkerFromFold} 的产物
+ * 内存落定词汇（折叠派生视图 {@link ../subagent-store-rebuild.stateMarkerFromFold} 的产物
  * 形态——`.state` sidecar 已退场，落定由 `record-settled` / `record-execution-idle`
  * 事件帧承载，本类型不再是磁盘格式；现役产物只含 status:"idle" 形态）。
  */
@@ -57,7 +57,7 @@ export interface BindingMarker {
 // ============================================================
 
 /**
- * 绑定 sidecar 载荷（v1）。字段集 = record-store 磁盘重建 light record 所需的
+ * 绑定 sidecar 载荷（v1）。字段集 = subagent-store 磁盘重建 light record 所需的
  * 全部身份域（IdentityHeaderRecon 派生视图源）+ 对话形态域（round）。
  * undefined 字段经 JSON.stringify 自然缺省（读侧检查归一）。
  * [modeless 波1] chatMode 字段停写删除（legacy binding 残留键读侧自然忽略——
@@ -66,11 +66,11 @@ export interface BindingMarker {
 export interface RecordBinding {
   /** schema 版本。消费方按 v 判别解析，不认识的版本跳过而非猜测。 */
   v: 1;
-  recordId: string;
+  subagentId: string;
   /** 根 Pi session id（session 隔离过滤与归属校验用；initSession 前的异常窗口 undefined）。 */
-  rootSessionId?: string;
+  mainSessionId?: string;
   /** 直接父 record id（跨层归属校验用；顶层 undefined）。 */
-  parentRecordId?: string;
+  parentSubagentId?: string;
   /** 递归深度（顶层 0）。 */
   depth: number;
   agent: string;
@@ -140,7 +140,7 @@ export interface RecordBinding {
    * null 与 undefined 同义（无标记）。
    * [B5 泛词消歧 A7] 磁盘形状（冻结键 `epoch` 字节不变）；内存源
    * （SubagentAbandonedRoundMark.reopenGeneration）经 abandonedRoundMarkToDiskMark
-   * 写点映射（单源在 record-events.ts）。
+   * 写点映射（单源在 subagent-events.ts）。
    */
   lastAbandonedRound?: SubagentAbandonedRoundDiskMark | null;
 }
@@ -165,7 +165,7 @@ export function zcodeAnchorBasePath(ref: { sessionId: string; dbPath: string }):
  * 大多数调用点（spawn 回填点 / settle 快照）是 best-effort 记录侧：I/O 失败只 warn
  * 不抛——绑定缺失只影响跨重启恢复能力，不得影响当前进程的派发推进。失败经返回值
  * 上报调用方自行分派处置（markReopened 是硬要求例外——epoch 随 binding 持久化，
- * 写失败必须拒绝重开，见 record-store-terminal.markReopenedImpl）。
+ * 写失败必须拒绝重开，见 subagent-store-terminal.markReopenedImpl）。
  *
  * @param sessionFile 锚基底路径：pi = 子 session.jsonl 绝对路径（绑定目标 =
  *        `<sessionFile>.record-binding`）；zcode = {@link zcodeAnchorBasePath} 派生基底
@@ -198,7 +198,7 @@ export function writeRecordBinding(sessionFile: string, binding: RecordBinding):
 
 /**
  * [u-foundation] binding 载荷的 transcriptRef 运行时检查（未知 JSON 不裸收；
- * engine 判别 + 引擎专有字段 string 校验，与 record-store isEngineHandleShape
+ * engine 判别 + 引擎专有字段 string 校验，与 subagent-store isEngineHandleShape
  * 同款形态）。
  */
 function isTranscriptRefShape(v: unknown): v is TranscriptRef {
@@ -224,9 +224,9 @@ function isAbandonedRoundMarkShape(v: unknown): v is SubagentAbandonedRoundDiskM
  * 读 record 绑定 sidecar。
  *
  * 返回 undefined：文件缺失 / JSON 损坏 / 版本不识别 / 关键身份域缺失或类型非法
- * （recordId/agent/task/mode/startedAt 是重建 light record 的最低要求，残缺载荷
+ * （subagentId/agent/task/mode/startedAt 是重建 light record 的最低要求，残缺载荷
  * 拒绝重建——与 rebuildEntryRecord 的损坏 entry 跳过语义同向，不把损坏残留误判成
- * 可恢复身份）。可选域（rootSessionId/parentRecordId/round/thinkingLevel）类型非法
+ * 可恢复身份）。可选域（mainSessionId/parentSubagentId/round/thinkingLevel）类型非法
  * 时归一 undefined，不影响整体判读。
  *
  * @param sessionFile 锚基底路径（pi = 子 session.jsonl；zcode = zcodeAnchorBasePath
@@ -241,7 +241,7 @@ export function readRecordBinding(sessionFile: string): RecordBinding | undefine
   }
   let parsed: Partial<RecordBinding>;
   try {
-    parsed = JSON.parse(raw) as Partial<RecordBinding>;
+    parsed = normalizeLegacyBindingKeys(JSON.parse(raw) as Record<string, unknown>) as Partial<RecordBinding>;
   } catch {
     return undefined;
   }
@@ -253,8 +253,8 @@ export function readRecordBinding(sessionFile: string): RecordBinding | undefine
   return {
     v: 1,
     ...identity,
-    rootSessionId: optional.rootSessionId,
-    parentRecordId: optional.parentRecordId,
+    mainSessionId: optional.mainSessionId,
+    parentSubagentId: optional.parentSubagentId,
     depth: optional.depth,
     slug: optional.slug,
     round: optional.round,
@@ -274,18 +274,36 @@ export function readRecordBinding(sessionFile: string): RecordBinding | undefine
 }
 
 /**
- * 身份必填域检查 + 映射（recordId/agent/task/mode/startedAt 是重建 light record
+ * [Batch A 兼容读] 旧 `.record-binding` 载荷键名归一：recordId / rootSessionId /
+ * parentRecordId → subagentId / mainSessionId / parentSubagentId（写侧只写新键，
+ * 磁盘旧 binding 零改写）。
+ */
+function normalizeLegacyBindingKeys(raw: Record<string, unknown>): Record<string, unknown> {
+  if (raw.recordId === undefined && raw.rootSessionId === undefined && raw.parentRecordId === undefined) {
+    return raw;
+  }
+  const { recordId, rootSessionId, parentRecordId, ...rest } = raw;
+  return {
+    ...rest,
+    ...(rest.subagentId === undefined && recordId !== undefined ? { subagentId: recordId } : {}),
+    ...(rest.mainSessionId === undefined && rootSessionId !== undefined ? { mainSessionId: rootSessionId } : {}),
+    ...(rest.parentSubagentId === undefined && parentRecordId !== undefined ? { parentSubagentId: parentRecordId } : {}),
+  };
+}
+
+/**
+ * 身份必填域检查 + 映射（subagentId/agent/task/mode/startedAt 是重建 light record
  * 的最低要求，残缺载荷拒绝重建）。检查表达式自 readRecordBinding 原样搬移：短路
  * 求值顺序与判读结果逐字节等价（C-data-20 解析权威）；校验通过后在本函数内完成
  * 必填域收窄映射（抽成纯布尔检查会丢失调用方的 TS 属性收窄）。
  */
 function projectValidatedIdentityFields(
   parsed: Partial<RecordBinding>,
-): Pick<RecordBinding, "recordId" | "agent" | "task" | "mode" | "startedAt"> | undefined {
+): Pick<RecordBinding, "subagentId" | "agent" | "task" | "mode" | "startedAt"> | undefined {
   if (
     parsed.v !== 1 ||
-    typeof parsed.recordId !== "string" ||
-    parsed.recordId === "" ||
+    typeof parsed.subagentId !== "string" ||
+    parsed.subagentId === "" ||
     typeof parsed.agent !== "string" ||
     typeof parsed.task !== "string" ||
     (parsed.mode !== "background") ||
@@ -294,7 +312,7 @@ function projectValidatedIdentityFields(
     return undefined;
   }
   return {
-    recordId: parsed.recordId,
+    subagentId: parsed.subagentId,
     agent: parsed.agent,
     task: parsed.task,
     mode: parsed.mode,
@@ -312,8 +330,8 @@ function normalizeOptionalBindingFields(
   parsed: Partial<RecordBinding>,
 ): Pick<
   RecordBinding,
-  | "rootSessionId"
-  | "parentRecordId"
+  | "mainSessionId"
+  | "parentSubagentId"
   | "depth"
   | "slug"
   | "round"
@@ -330,8 +348,8 @@ function normalizeOptionalBindingFields(
   | "lastAbandonedRound"
 > {
   return {
-    rootSessionId: strOrUndefined(parsed.rootSessionId),
-    parentRecordId: strOrUndefined(parsed.parentRecordId),
+    mainSessionId: strOrUndefined(parsed.mainSessionId),
+    parentSubagentId: strOrUndefined(parsed.parentSubagentId),
     depth: numOr(parsed.depth, 0),
     slug: strOr(parsed.slug, ""),
     round: numOrUndefined(parsed.round),
@@ -341,7 +359,7 @@ function normalizeOptionalBindingFields(
     model: modelOrUndefined(parsed.model),
     thinkingLevel: strOrUndefined(parsed.thinkingLevel),
     // 来源身份两字段（H2 S3）：字面量检查归一（非法/缺省 → undefined = "tool" 语义），
-    // 对齐 record-store.readEntryOriginFields 主 entry 重建侧的同名检查。
+    // 对齐 subagent-store.readEntryOriginFields 主 entry 重建侧的同名检查。
     origin: originOrUndefined(parsed.origin),
     parentRunId: strOrUndefined(parsed.parentRunId),
     // [W0 / D1] 步骤索引：number 检查（非法/缺省 → undefined = 不派生，存量 binding

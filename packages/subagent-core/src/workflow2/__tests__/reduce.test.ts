@@ -27,7 +27,7 @@ function firstFrame(f: EventFactory): WorkflowRunEvent {
 	return f.next({
 		type: "run.created",
 		runId: "wf2-1700000000000-000000000000",
-		rootSessionId: "0f0e0d0c-0b0a-0908-0706-050403020100",
+		mainSessionId: "0f0e0d0c-0b0a-0908-0706-050403020100",
 		workflowName: "demo",
 		displayScriptPath: "/tmp/demo.js",
 		scriptSource: 'phase("p");\nlog("x");',

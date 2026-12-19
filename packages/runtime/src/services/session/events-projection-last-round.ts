@@ -1,6 +1,6 @@
 // src/runtime/services/session/events-projection-last-round.ts
 //
-// [subagent-observability u3 F4 §3.3.6 wire 透传] 轮终收条帧 → SubagentRecord.lastRound
+// [subagent-observability u3 F4 §3.3.6 wire 透传] 轮终收条帧 → Subagent.lastRound
 // 的运行时产出单点（shared 契约字段——renderer 失败红点判据与 SubagentTab lastRound
 // 展示的数据源）。
 //
@@ -11,12 +11,12 @@
 // swept 附注不进 wire（失联标注经 record.stopReason 宿主中断族值呈现，§3.3.3⑥）。
 // undefined = 无轮终收条帧（从未收尾 / 存量旧流）。
 
-import type { SubagentRecord } from '@taiji/shared'
-import type { RecordEventFoldState } from '@zhushanwen/subagent-core'
+import type { Subagent } from '@taiji/shared'
+import type { SubagentEventFoldState } from '@zhushanwen/subagent-core'
 
 export function resolveSubagentLastRound(
-  roundIdle: RecordEventFoldState['roundIdle'],
-): SubagentRecord['lastRound'] {
+  roundIdle: SubagentEventFoldState['roundIdle'],
+): Subagent['lastRound'] {
   if (roundIdle === undefined) return undefined
   const { engineStopReason, failure, promptDisposition, resultSummary, turns, usage, retryAttempts, observations } = roundIdle
   return {

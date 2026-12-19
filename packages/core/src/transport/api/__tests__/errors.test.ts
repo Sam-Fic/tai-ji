@@ -657,12 +657,12 @@ describe("domains", () => {
       expect(mockCommand.mock.calls[5].slice(0, 2)).toEqual(['session.setSubagentEngineDefaultModel', { engineId: 'zcode', modelRef: 'zai-coding-cn/glm-5.3' }])
     })
 
-    it('getSubagentStreamState：[B4 wire recordId→subagentId 过渡] 新键 subagentId 与旧键 recordId 同写同值（旧 runtime 读兼容），reply 原样透传', async () => {
-      mockCommand.mockResolvedValueOnce({ sessionId: 's1', recordId: 'sa', phase: 'running' })
-      await expect(session.getSubagentStreamState('s1', 'sa')).resolves.toEqual({ sessionId: 's1', recordId: 'sa', phase: 'running' })
+    it('getSubagentStreamState：请求载荷 { sessionId, subagentId }，reply 原样透传', async () => {
+      mockCommand.mockResolvedValueOnce({ sessionId: 's1', subagentId: 'sa', phase: 'running' })
+      await expect(session.getSubagentStreamState('s1', 'sa')).resolves.toEqual({ sessionId: 's1', subagentId: 'sa', phase: 'running' })
       expect(mockCommand.mock.calls[0].slice(0, 2)).toEqual([
         'session.getSubagentStreamState',
-        { sessionId: 's1', subagentId: 'sa', recordId: 'sa' },
+        { sessionId: 's1', subagentId: 'sa' },
       ])
     })
 
@@ -1280,18 +1280,17 @@ describe("domains", () => {
 
   // ── subagent 域（subagent-model-switch §7.1，U1）───────────────────────────
   describe('subagent 域 RPC 封装', () => {
-    it('setModel：recordId 形态 command 透传 + backstop 超时 + 应答原样返回（已生效型）', async () => {
+    it('setModel：subagentId 形态 command 透传 + backstop 超时 + 应答原样返回（已生效型）', async () => {
       const reply = {
         kind: 'effective',
         effectiveModel: { provider: 'p', modelId: 'm' },
         effectiveThinkingLevel: 'high',
       }
       mockCommand.mockResolvedValueOnce(reply)
-      await expect(subagent.setModel({ recordId: 'rec-1', provider: 'p' as never, modelId: 'm' })).resolves.toEqual(reply)
-      // [B4 wire recordId→subagentId 过渡] 双键契约：recordId 旧键 + subagentId 新键同写同值。
+      await expect(subagent.setModel({ subagentId: 'rec-1', provider: 'p' as never, modelId: 'm' })).resolves.toEqual(reply)
       expect(mockCommand).toHaveBeenCalledWith(
         'subagent.setModel',
-        { recordId: 'rec-1', subagentId: 'rec-1', provider: 'p', modelId: 'm' },
+        { subagentId: 'rec-1', provider: 'p', modelId: 'm' },
       )
     })
 

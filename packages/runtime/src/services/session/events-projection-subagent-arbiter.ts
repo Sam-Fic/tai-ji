@@ -3,12 +3,12 @@
  * 顶满，同文件 run-line 拆分先例）：事件 fold 胜出 / 窗外终态条目兜底的字段级仲裁
  * 与 projectV2Subagent 派生视图装配。纯函数零 IO。
  */
-import type { SubagentRecord } from '@taiji/shared'
+import type { Subagent } from '@taiji/shared'
 import {
-  type RecordCreatedEvent,
-  type RecordEventFoldState,
-  type SubagentRecordRegisteredEntryData,
-  type SubagentRecordSettledEntryData,
+  type SubagentCreatedEvent,
+  type SubagentEventFoldState,
+  type SubagentRegisteredEntryData,
+  type SubagentSettledEntryData,
 } from '@zhushanwen/subagent-core'
 import { resolveSubagentLastRound } from './events-projection-last-round.js'
 
@@ -36,9 +36,9 @@ function deriveElapsedSeconds(
  * fold 在场（含事件文件）时由 fold 定态；窗外无 fold 时终态条目兜底。
  */
 function resolveSubagentStatus(
-  fold: RecordEventFoldState | undefined,
-  settledEntry: SubagentRecordSettledEntryData | undefined,
-): SubagentRecord['status'] {
+  fold: SubagentEventFoldState | undefined,
+  settledEntry: SubagentSettledEntryData | undefined,
+): Subagent['status'] {
   if (fold === undefined) {
     return settledEntry !== undefined ? 'idle' : 'running'
   }
@@ -59,10 +59,10 @@ function resolveSubagentStatus(
  * F2-1：第二轮 running + 「completed」矛盾组合即旧值透传所致）。
  */
 function resolveSubagentStopReason(
-  fold: RecordEventFoldState | undefined,
-  settled: RecordEventFoldState['settled'],
-  roundIdle: RecordEventFoldState['roundIdle'],
-  settledEntry: SubagentRecordSettledEntryData | undefined,
+  fold: SubagentEventFoldState | undefined,
+  settled: SubagentEventFoldState['settled'],
+  roundIdle: SubagentEventFoldState['roundIdle'],
+  settledEntry: SubagentSettledEntryData | undefined,
 ): string | undefined {
   if (fold === undefined) return settledEntry?.stopReason
   if (settled !== undefined) return settled.stopReason
@@ -79,10 +79,10 @@ function resolveSubagentStopReason(
  * 清残留死因）→ 条目面兜底（fold 缺席 = 事件流未接线的旧实体）。
  */
 function resolveSubagentError(
-  fold: RecordEventFoldState | undefined,
-  settled: RecordEventFoldState['settled'],
-  roundIdle: RecordEventFoldState['roundIdle'],
-  settledEntry: SubagentRecordSettledEntryData | undefined,
+  fold: SubagentEventFoldState | undefined,
+  settled: SubagentEventFoldState['settled'],
+  roundIdle: SubagentEventFoldState['roundIdle'],
+  settledEntry: SubagentSettledEntryData | undefined,
 ): string | undefined {
   if (fold === undefined) return settledEntry?.error
   if (settled !== undefined) return settled.error
@@ -97,9 +97,9 @@ function resolveSubagentError(
  * 否则终局面优先（v2 终态条目全文是 D1 唯一全文落点，摘要锚兜底）。
  */
 function resolveSubagentResult(
-  settled: RecordEventFoldState['settled'],
-  roundIdle: RecordEventFoldState['roundIdle'],
-  settledEntry: SubagentRecordSettledEntryData | undefined,
+  settled: SubagentEventFoldState['settled'],
+  roundIdle: SubagentEventFoldState['roundIdle'],
+  settledEntry: SubagentSettledEntryData | undefined,
 ): string | undefined {
   if (roundIdle !== undefined && (settled === undefined || roundIdle.seq > settled.seq)) {
     return roundIdle.resultSummary ?? settledEntry?.result ?? settled?.resultSummary
@@ -112,9 +112,9 @@ function resolveSubagentResult(
  * 条目面兜底（事件 fold 缺席 = 事件流未接线的旧实体）。
  */
 function resolveSubagentStats(
-  settled: RecordEventFoldState['settled'],
-  roundIdle: RecordEventFoldState['roundIdle'],
-  settledEntry: SubagentRecordSettledEntryData | undefined,
+  settled: SubagentEventFoldState['settled'],
+  roundIdle: SubagentEventFoldState['roundIdle'],
+  settledEntry: SubagentSettledEntryData | undefined,
 ): { turns: number | undefined; totalTokens: number | undefined } {
   return {
     turns: settled?.turns ?? roundIdle?.turns ?? settledEntry?.turns,
@@ -130,8 +130,8 @@ function resolveSubagentStats(
  * 类型按原组装表达式自然推导（union），不在此窄化。
  */
 function resolveSubagentBinding(
-  bound: RecordEventFoldState['bound'],
-  settledEntry: SubagentRecordSettledEntryData | undefined,
+  bound: SubagentEventFoldState['bound'],
+  settledEntry: SubagentSettledEntryData | undefined,
 ) {
   return {
     sessionFile: bound?.sessionFile ?? settledEntry?.sessionFile ?? null,
@@ -145,9 +145,9 @@ function resolveSubagentBinding(
  * created 帧留痕 / 注册条目（创建期已知）；全缺（存量 record）= undefined。
  */
 function resolveSubagentModelFields(
-  registered: SubagentRecordRegisteredEntryData | undefined,
-  settledEntry: SubagentRecordSettledEntryData | undefined,
-  fold: RecordEventFoldState | undefined,
+  registered: SubagentRegisteredEntryData | undefined,
+  settledEntry: SubagentSettledEntryData | undefined,
+  fold: SubagentEventFoldState | undefined,
 ) {
   return {
     // 模型：settled 条目盖章值优先；running 期回落 created 帧留痕（创建期已知——
@@ -171,11 +171,11 @@ function resolveSubagentModelFields(
  *   result 摘要锚（D3），全文唯一落点是 v2 终态条目。
  */
 export function projectV2Subagent(
-  registered: SubagentRecordRegisteredEntryData | undefined,
-  settledEntry: SubagentRecordSettledEntryData | undefined,
-  fold: RecordEventFoldState | undefined,
-): SubagentRecord | null {
-  const identity: RecordCreatedEvent | SubagentRecordRegisteredEntryData | undefined =
+  registered: SubagentRegisteredEntryData | undefined,
+  settledEntry: SubagentSettledEntryData | undefined,
+  fold: SubagentEventFoldState | undefined,
+): Subagent | null {
+  const identity: SubagentCreatedEvent | SubagentRegisteredEntryData | undefined =
     fold?.identity ?? registered
   if (identity === undefined) return null
   const settled = fold?.settled

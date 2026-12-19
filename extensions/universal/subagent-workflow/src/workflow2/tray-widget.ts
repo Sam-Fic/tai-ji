@@ -29,7 +29,7 @@ import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { t, readUiLocale, type UiLocale } from "../i18n.ts";
 import { buildDualSegmentTrayWidget } from "../interface/gui/tray-widget-dual-segment.ts";
-import { getWorkflow2Assembly, requireRootSessionId } from "./assembly-slot.ts";
+import { getWorkflow2Assembly, requireMainSessionId } from "./assembly-slot.ts";
 
 const logger = getLogger("workflow2-tray");
 
@@ -162,15 +162,15 @@ function trayTextLines(rows: readonly TrayRow[]): string[] {
 function readRowsSafe(): TrayRow[] {
 	try {
 		const engine = getWorkflow2Assembly().engine;
-		const rootSessionId = requireRootSessionId();
-		const summaries = engine.listSummaries(rootSessionId);
+		const mainSessionId = requireMainSessionId();
+		const summaries = engine.listSummaries(mainSessionId);
 		const rows: TrayRow[] = [];
 		for (const summary of summaries) {
 			let settled = 0;
 			let total = 0;
 			if (summary.lifecycle !== "terminal") {
 				try {
-					const detail = engine.statusView(rootSessionId, summary.runId);
+					const detail = engine.statusView(mainSessionId, summary.runId);
 					for (const step of detail.steps) {
 						total += 1;
 						if (step.status !== "running") settled += 1;

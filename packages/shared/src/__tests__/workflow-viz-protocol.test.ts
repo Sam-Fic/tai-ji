@@ -279,7 +279,7 @@ describe('fold 透出字段（U2 纯加法）与既有契约不回退', () => {
   })
 
   it('运行时事实字段（阶段 0）：callSite / dispatchChain / agentRef 在 WorkflowAgentCall 与 agent-started 条目上同形可选（类型签名锚 + 缺省不造键）', () => {
-    // 形态与 core agent-started 帧 1:1（成员复用 memberRecordId 同款跨包镜像——shared 不依赖 core）
+    // 形态与 core agent-started 帧 1:1（成员复用 memberSubagentId 同款跨包镜像——shared 不依赖 core）
     expectTypeOf<WorkflowAgentCall['callSite']>().toEqualTypeOf<{ line: number; column: number } | undefined>()
     expectTypeOf<WorkflowAgentCall['dispatchChain']>().toEqualTypeOf<Array<{ line: number; column: number }> | undefined>()
     expectTypeOf<WorkflowAgentCall['agentRef']>().toEqualTypeOf<string | undefined>()

@@ -52,7 +52,7 @@ export const ENGINE_ENV_L0_INFRA_KEYS: readonly string[] = [
   // L0 基础设施键，嵌套 task pi 经引擎出站 env 继承同值。刻意不进 ENGINE_ENV_DENY_LIST：
   // 引擎/嵌套 extension 是合法读者（transport 选择谓词 + engine_open 归属键）。
   'TAIJI_SUBAGENT_CONTROL_SOCKET',
-  'TAIJI_SUBAGENT_CONTROL_ROOT_SESSION_ID',
+  'TAIJI_SUBAGENT_CONTROL_MAIN_SESSION_ID',
   // [pi-invocation 锚定] runtime 注入的锚定 pi 可执行文件完整路径（findPiExecutable
   // 产物——runtime-cache/<PI_VERSION>/pi-darwin-arm64）。引擎 pi-invocation 分支 3
   // 优先消费，杜绝 PATH 兜底解析到用户全局 pi（任意版本/任意宿主形态）——2026-12-07
@@ -75,7 +75,7 @@ export interface EngineChildEnvOptions {
   piExecutable?: string;
   /**
    * L0：引擎宿主（engine-host）进程的 env 透传通道。**注意它不是子代理身份通道**：
-   * 引擎宿主是长驻进程（每窗口一个），而子代理身份（recordId / depth 等）是 per-run 的
+   * 引擎宿主是长驻进程（每窗口一个），而子代理身份（subagentId / depth 等）是 per-run 的
    * ——宿主级钉值只能得到进程级粗粒度值。2026-09-30 §2.7 裁决（路 A）后，身份改由引擎在
    * spawn 子 pi 时按 run 写回子进程 env，键表单源 = `src/identity-env.ts`，写入方 =
    * pi 引擎 `spawn-runner.ts` 的 `applyIdentityEnvToChildEnv`；本通道保留给宿主级

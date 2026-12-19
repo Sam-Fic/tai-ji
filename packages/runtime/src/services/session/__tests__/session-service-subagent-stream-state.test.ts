@@ -5,7 +5,7 @@
  * - 注册点：SessionMessageHandler routes 认领 session.getSubagentStreamState
  * - found true 分支：进行中 record → reply 原样透传 tee 三元组（found/msgSeq/lastDeltaSeq/lines）
  * - record 路由：record-a / record-b 交替请求各自返回，非本 record 请求不串；
- *   跨 sessionId 请求（recordId 在管但归属不一致）→ found:false
+ *   跨 sessionId 请求（subagentId 在管但归属不一致）→ found:false
  * - found false 分支：未知 record（无在管 tee）→ 缺省形态 0/0/[]；
  *   已定稿 record（source 报 found:false）→ 原样透传；
  *   数据源未注入（存量测试构造形态）→ found:false 且不抛
@@ -55,12 +55,12 @@ const STATE_B = { found: true, msgSeq: 2, lastDeltaSeq: -1, lines: [''] }
 /** record-sealed：已定稿（tee 侧归一的 found false 形态，其余字段恒 0/0/[]）。 */
 const STATE_SEALED = { found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [] }
 
-/** 假数据源：recordId 路由 + sessionId 归属校验（复刻 registry 查询半的语义）。 */
-const fakeSource: SubagentStreamStateSource = (sessionId, recordId) => {
+/** 假数据源：subagentId 路由 + sessionId 归属校验（复刻 registry 查询半的语义）。 */
+const fakeSource: SubagentStreamStateSource = (sessionId, subagentId) => {
   if (sessionId !== SID) return undefined
-  if (recordId === 'rec-a') return STATE_A
-  if (recordId === 'rec-b') return STATE_B
-  if (recordId === 'rec-sealed') return STATE_SEALED
+  if (subagentId === 'rec-a') return STATE_A
+  if (subagentId === 'rec-b') return STATE_B
+  if (subagentId === 'rec-sealed') return STATE_SEALED
   return undefined
 }
 
@@ -108,14 +108,14 @@ function mockContext(sessionService: ISessionService): SessionHandlerContext {
   }
 }
 
-function streamStateMsg(sessionId: string, recordId: string, id = 'msg-1'): ClientMessage {
-  return { type: 'session.getSubagentStreamState', payload: { sessionId, recordId }, id } as unknown as ClientMessage
+function streamStateMsg(sessionId: string, subagentId: string, id = 'msg-1'): ClientMessage {
+  return { type: 'session.getSubagentStreamState', payload: { sessionId, subagentId }, id } as unknown as ClientMessage
 }
 
 /** 经真实 handler 分发并取回 reply 的第四参（payload）。 */
-async function replyPayloadOf(ctx: SessionHandlerContext, handler: SessionMessageHandler, sessionId: string, recordId: string, id?: string): Promise<unknown> {
+async function replyPayloadOf(ctx: SessionHandlerContext, handler: SessionMessageHandler, sessionId: string, subagentId: string, id?: string): Promise<unknown> {
   const ws = mockWs()
-  await handler.handleSessionMessage(streamStateMsg(sessionId, recordId, id), ws)
+  await handler.handleSessionMessage(streamStateMsg(sessionId, subagentId, id), ws)
   expect(ctx.sendError).not.toHaveBeenCalled()
   const calls = vi.mocked(ctx.reply).mock.calls
   const last = calls[calls.length - 1]
@@ -175,7 +175,7 @@ describe('session.getSubagentStreamState：found true 与 record 路由', () => 
     expect(third).not.toEqual(STATE_B)
   })
 
-  it('跨 sessionId 请求（recordId 在管但归属不一致）→ found:false（不串到别的 session）', async () => {
+  it('跨 sessionId 请求（subagentId 在管但归属不一致）→ found:false（不串到别的 session）', async () => {
     const service = createService()
     service.setSubagentStreamStateSource(fakeSource)
     const ctx = mockContext(service)

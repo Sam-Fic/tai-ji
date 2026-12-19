@@ -64,7 +64,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`conformance C4：abort 行为（协
   beforeEach(() => {
     dataDir = mkdtempSync(join(tmpdir(), "w10-c4-abort-"));
     // [session-store-layout-inversion] 协议 run 的 wire sessionDir 经
-    // getSubagentSessionDir(ctx.sessionRootId)（env dataDir 兜底）推导——stubEnv 把
+    // getSubagentSessionDir(ctx.mainSessionId)（env dataDir 兜底）推导——stubEnv 把
     // 推导落点收进本 mkdtemp 目录（自建自删红线）。
     process.env["TAIJI_AGENT_DATA_DIR"] = dataDir;
   });
@@ -100,11 +100,11 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`conformance C4：abort 行为（协
       const controller = new AbortController();
       const events: AgentEvent[] = [];
       const ctx: EngineRunContext = {
-        taskId: "w10-c4-abort",
+        subagentId: "w10-c4-abort",
         // [session-store-layout-inversion] 派发器在 active session 内注入
-        // sessionRootId（wire sessionDir 分区键的编排层权威源）——conformance 黑盒
+        // mainSessionId（wire sessionDir 分区键的编排层权威源）——conformance 黑盒
         // 同契约注入；缺席时 buildRunParams fail-fast（host 无 env 绑定形态）。
-        sessionRootId: "sid-c4-abort",
+        mainSessionId: "sid-c4-abort",
         signal: controller.signal,
         onEvent: (e) => events.push(e),
       };
@@ -117,7 +117,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`conformance C4：abort 行为（协
       // 推进到 run 受理再 abort——abort 先于受理会走 pre-aborted 短路面（cancel 帧
       // 先于 run 帧写入，覆盖不到 cancel 收敛），确定性推进两步：
       // ① 预建连接（真实信号：spawn + initialize 握手完成）；
-      await client.ensureConnected(ctx.sessionRootId !== undefined ? { rootSessionId: ctx.sessionRootId } : undefined);
+      await client.ensureConnected(ctx.mainSessionId !== undefined ? { mainSessionId: ctx.mainSessionId } : undefined);
       const runP = engine.run(task, ctx);
       // ② 跨一个宏任务边沿再 abort。连接就绪后 run() 的「ensureConnected 幂等返回 →
       // wireAbortSignal 注册 → run 帧同步写入」全链是纯微任务，宏任务边沿构造性保证
@@ -326,7 +326,7 @@ describe("conformance C5：read 降级链（协议黑盒 + reducer 等价性）"
 
   it("journal 落盘形态与 live 事件序列逐项相等（协议层回放复用的落盘通路）", async () => {
     const eventsPath = path.join(dataDir, "journal-sa-c5.jsonl");
-    const writer = new JournalWriter({ path: eventsPath, taskId: "sa-c5", engineId: "fake" });
+    const writer = new JournalWriter({ path: eventsPath, subagentId: "sa-c5", engineId: "fake" });
     for (const ev of liveEvents) writer.append(ev);
     await writer.close();
     const lines = fs.readFileSync(eventsPath, "utf8").trim().split("\n");

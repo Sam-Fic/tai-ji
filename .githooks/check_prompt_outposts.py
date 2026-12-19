@@ -185,7 +185,7 @@ OUTPOST_CALLSITES = [
         "exempt",
         "[subagent-model-switch U6] 模型切换宿主触达命令（设计 §7.1.1 通道）："
         "payload = 单行 JSON（runtime 自产 requestId + 协议字段 provider/modelId/"
-        "recordId|runId），无用户自由文本（provider/modelId 源 = 前端模型目录选择器，"
+        "subagentId|runId），无用户自由文本（provider/modelId 源 = 前端模型目录选择器，"
         "非 composer 出口）——与 workflows abort 豁免同族的内部命令",
     ),
     (

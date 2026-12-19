@@ -14,15 +14,15 @@
 // 被挡（绑定按 runId 分区，run 收尾清空）。
 //
 // [D6] 概念消解后的形态：绑定不再是独立词表成员 + 独立池实体——绑定为 call 记录的
-// 字段（agent-started 载荷的 memberRecordId，随帧落 record），复用路由按绑定字段查；
+// 字段（agent-started 载荷的 memberSubagentId，随帧落 record），复用路由按绑定字段查；
 // 跨崩溃恢复从 record 折叠重建（foldMemberBindings）。机制保留（同名续写、按 runId
 // 分区防串线、收尾清绑定的时序），实体取消（原 member-pool 词表事件随 [D6] 删除，
 // 写入序红线由「绑定字段与 agent-started 帧同帧写入」构造性满足——字段与帧一体，
 // 不存在「事件落了内存没改」或反之的窄窗）。
 //
 // 职责边界（收窄后）：
-// - 内存绑定表 = run 级 Map<name, recordId> 的活体缓存（本进程内 lookup 消费）；
-// - 权威介质 = record 事件流的 agent-started.memberRecordId 字段——run 中断重发后
+// - 内存绑定表 = run 级 Map<name, subagentId> 的活体缓存（本进程内 lookup 消费）；
+// - 权威介质 = record 事件流的 agent-started.memberSubagentId 字段——run 中断重发后
 //   的恢复 = fold 重建（foldMemberBindings），内存表不是第二真相源；
 // - 收尾清空（clearMemberReusePool）只释放内存（无 clear 事件可发——词表成员已删；
 //   恢复语义 = 新进程 fold 只见 agent-started 帧，run 已终局后无新增派发，重建结果
@@ -61,9 +61,9 @@ export interface MemberReusePoolIo { // oe-exempt:20260927:framework:复用绑�
 // ── fold 重建（[D6]：record 事件流 → 绑定映射，纯函数）──────────
 
 /**
- * 事件流 → 绑定映射（fold 重放）：只消费 agent-started 帧的 memberRecordId 字段
+ * 事件流 → 绑定映射（fold 重放）：只消费 agent-started 帧的 memberSubagentId 字段
  * （其余事件类型跳过——fold 与 run 状态机派生视图 foldRunEventFrames 各取所需，互不
- * 干扰）。绑定语义 = 首派建绑（同 run 同名首个携带 recordId 的 agent-started 帧
+ * 干扰）。绑定语义 = 首派建绑（同 run 同名首个携带 subagentId 的 agent-started 帧
  * 生效，后续同名续写帧的重复携带不换绑——zcode 语义下 run 内名唯一，重复携带是
  * 并行同名派发的防御机制侧，首个为准与原 register 语义一致）。重放幂等：同一事件序列
  * 重复 fold 产出一致。
@@ -72,22 +72,22 @@ export function foldMemberBindings(events: readonly MemberReuseScanEvent[]): Map
   const pool = new Map<string, string>();
   /** wf2 step.started 的 stepIndex → name（step.settled 只带 stepIndex，关联回名字）。 */
   const stepNames = new Map<number, string>();
-  const bind = (name: string, memberRecordId: string | undefined): void => {
-    if (memberRecordId === undefined) return;
-    if (!pool.has(name)) pool.set(name, memberRecordId);
+  const bind = (name: string, memberSubagentId: string | undefined): void => {
+    if (memberSubagentId === undefined) return;
+    if (!pool.has(name)) pool.set(name, memberSubagentId);
   };
   for (const event of events) {
     switch (event.type) {
       case "agent-started":
-        bind(event.agentName, event.memberRecordId);
+        bind(event.agentName, event.memberSubagentId);
         break;
       case "step.started":
         stepNames.set(event.stepIndex, event.name);
-        bind(event.name, event.memberRecordId);
+        bind(event.name, event.memberSubagentId);
         break;
       case "step.settled": {
         const name = stepNames.get(event.stepIndex);
-        if (name !== undefined) bind(name, event.memberRecordId);
+        if (name !== undefined) bind(name, event.memberSubagentId);
         break;
       }
       default:
@@ -138,10 +138,10 @@ async function ensureLoaded(runId: string, io: MemberReusePoolIo): Promise<Map<s
 
 /**
  * 按 name 查绑定 record id（executeWorkflowAgent 入口分岔的命中判定）。
- * 命中返回 recordId；未命中（含 fold 重建后仍无——首派名或降级空表）返回
+ * 命中返回 subagentId；未命中（含 fold 重建后仍无——首派名或降级空表）返回
  * undefined，调用方走现状新建路径 + 登记。
  */
-export async function lookupMemberRecordId(
+export async function lookupMemberSubagentId(
   runId: string,
   name: string,
   io: MemberReusePoolIo,
@@ -151,13 +151,13 @@ export async function lookupMemberRecordId(
 }
 
 /**
- * [D6] 绑定表活体缓存的同步读取（agent-started 载荷 memberRecordId 的供源——
+ * [D6] 绑定表活体缓存的同步读取（agent-started 载荷 memberSubagentId 的供源——
  * pump dispatchAgentCall 主链无 await 点）：命中返回绑定 id；miss（首派 / 未首载）
  * 返回 undefined。miss 不触发 fold 重建（重建是 async 语义，派发主链不等待——
  * 崩溃重启后的首个同名续写调用经 ensureLoaded 的 ensure 已在生产装配侧先行
- * （lookupMemberRecordId 入口分岔先于 dispatchAgentCall），本读取只服务活体窗口）。
+ * （lookupMemberSubagentId 入口分岔先于 dispatchAgentCall），本读取只服务活体窗口）。
  */
-export function peekMemberRecordId(runId: string, name: string, _io: MemberReusePoolIo): string | undefined {
+export function peekMemberSubagentId(runId: string, name: string, _io: MemberReusePoolIo): string | undefined {
   return pools.get(runId)?.get(name);
 }
 
@@ -173,20 +173,20 @@ export function peekMemberRecordId(runId: string, name: string, _io: MemberReuse
 export async function registerMemberRecord(
   runId: string,
   name: string,
-  recordId: string,
+  subagentId: string,
   io: MemberReusePoolIo,
 ): Promise<void> {
   const pool = await ensureLoaded(runId, io);
   const existing = pool.get(name);
-  if (existing !== undefined && existing !== recordId) {
+  if (existing !== undefined && existing !== subagentId) {
     logger.warn(
       `[subagents] member binding rebind for run ${runId}: name "${name}" was mapped to ` +
-        `record ${existing} and is now rebound to ${recordId} — concurrent same-name agent() ` +
+        `record ${existing} and is now rebound to ${subagentId} — concurrent same-name agent() ` +
         `calls or a stale snapshot; the workflow member identity diverges (recovery: avoid ` +
         `dispatching two agent() calls with the same name in flight).`,
     );
   }
-  pool.set(name, recordId);
+  pool.set(name, subagentId);
 }
 
 /**

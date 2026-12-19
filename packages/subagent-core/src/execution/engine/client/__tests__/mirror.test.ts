@@ -24,9 +24,9 @@ describe("SpawnedChildrenMirror", () => {
   it("childSpawned 落项后句柄可达；childStateChanged 更新状态（killed 必含）", () => {
     const mirror = new SpawnedChildrenMirror();
     mirror.recordSpawned(101, "rec-1");
-    expect(mirror.getEntry(101)).toMatchObject({ pid: 101, recordId: "rec-1", state: "running", killed: false });
+    expect(mirror.getEntry(101)).toMatchObject({ pid: 101, subagentId: "rec-1", state: "running", killed: false });
 
-    mirror.recordStateChanged({ pid: 101, recordId: "rec-1", state: "exited", killed: true, exitCode: 0 });
+    mirror.recordStateChanged({ pid: 101, subagentId: "rec-1", state: "exited", killed: true, exitCode: 0 });
     expect(mirror.getEntry(101)).toMatchObject({ state: "exited", killed: true, exitCode: 0 });
   });
 
@@ -34,7 +34,7 @@ describe("SpawnedChildrenMirror", () => {
     const mirror = new SpawnedChildrenMirror();
     mirror.recordSpawned(101, "rec-1");
     mirror.recordSpawned(102, "rec-2");
-    const events: Array<{ reason: string; pid?: number; recordId?: string }> = [];
+    const events: Array<{ reason: string; pid?: number; subagentId?: string }> = [];
     mirror.onChange((e) => events.push(e));
 
     mirror.killAll();
@@ -60,7 +60,7 @@ describe("SpawnedChildrenMirror", () => {
     const mirror = new SpawnedChildrenMirror();
     mirror.recordSpawned(101, "rec-1");
     mirror.recordSpawned(102, "rec-2");
-    mirror.recordStateChanged({ pid: 101, recordId: "rec-1", state: "exited", killed: false, exitCode: 0 });
+    mirror.recordStateChanged({ pid: 101, subagentId: "rec-1", state: "exited", killed: false, exitCode: 0 });
     expect(mirror.size).toBe(2);
     expect(mirror.getEntry(101)).toMatchObject({ state: "exited", killed: false });
     expect(mirror.getEntry(102)).toMatchObject({ state: "running", killed: false });
@@ -89,7 +89,7 @@ describe("SpawnedChildrenMirror — 子进程退出取消挂起 dialog（SR-4 �
 
     const mirror = new SpawnedChildrenMirror();
     mirror.recordSpawned(101, "rec-1");
-    mirror.recordStateChanged({ pid: 101, recordId: "rec-1", state: "exited", killed: true, exitCode: 0 });
+    mirror.recordStateChanged({ pid: 101, subagentId: "rec-1", state: "exited", killed: true, exitCode: 0 });
 
     await expect(pending).resolves.toEqual({ cancelled: true });
   });
@@ -103,7 +103,7 @@ describe("SpawnedChildrenMirror — 子进程退出取消挂起 dialog（SR-4 �
     });
 
     const mirror = new SpawnedChildrenMirror();
-    mirror.recordStateChanged({ pid: 102, recordId: "rec-2", state: "running", killed: false });
+    mirror.recordStateChanged({ pid: 102, subagentId: "rec-2", state: "running", killed: false });
     await Promise.resolve();
 
     expect(settled).toBe(false);
@@ -128,7 +128,7 @@ describe("SpawnedChildrenMirror — 子进程退出取消挂起 dialog（SR-4 �
     const mirror = new SpawnedChildrenMirror();
     mirror.recordSpawned(301, "rec-3");
     expect(() =>
-      mirror.recordStateChanged({ pid: 301, recordId: "rec-3", state: "exited", killed: true }),
+      mirror.recordStateChanged({ pid: 301, subagentId: "rec-3", state: "exited", killed: true }),
     ).not.toThrow();
   });
 });

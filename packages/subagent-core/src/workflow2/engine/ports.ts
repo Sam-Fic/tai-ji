@@ -17,7 +17,7 @@ export interface AgentStepOpts { // oe-exempt:20261212:framework:沙箱↔宿主
 	model?: string;
 	thinkingLevel?: string;
 	schema?: Record<string, unknown>;
-	/** 显式同名成员复用（仅 reuse: true 按 name 续接同 run 历史 memberRecordId）。 */
+	/** 显式同名成员复用（仅 reuse: true 按 name 续接同 run 历史 memberSubagentId）。 */
 	reuse?: boolean;
 }
 
@@ -28,7 +28,7 @@ export type StepDispatchResult = {
 	rawText?: string;
 	error?: { code: string; message: string };
 	sessionId?: string;
-	memberRecordId?: string;
+	memberSubagentId?: string;
 	sessionFile?: string;
 	toolCallCount?: number;
 	usage?: UsageSummary;
@@ -87,7 +87,7 @@ export interface Workflow2EnginePorts { // oe-exempt:20261212:framework:引擎�
 	 * event.seq 排队去重（取 seq 较新的 view）。订阅器异常仅记日志，不反向改变执行。
 	 */
 	onJournalEvent?(input: {
-		rootSessionId: string;
+		mainSessionId: string;
 		runId: string;
 		journalPath: string;
 		event: WorkflowRunEvent;
@@ -131,7 +131,7 @@ export type WorkflowRunViewAlias = import("../domain/types.ts").WorkflowRun;
 export function envelopeOfDispatch(result: StepDispatchResult): StepOutcomeEnvelope {
   const shared = {
     ...(result.sessionId !== undefined ? { sessionId: result.sessionId } : {}),
-    ...(result.memberRecordId !== undefined ? { memberRecordId: result.memberRecordId } : {}),
+    ...(result.memberSubagentId !== undefined ? { memberSubagentId: result.memberSubagentId } : {}),
     ...(result.sessionFile !== undefined ? { sessionFile: result.sessionFile } : {}),
     ...(result.toolCallCount !== undefined ? { toolCallCount: result.toolCallCount } : {}),
     ...(result.usage !== undefined ? { usage: result.usage } : {}),

@@ -1,9 +1,9 @@
 // src/execution/__tests__/manifest-store-suite.test.ts
 //
 // [round5-g 合并产物] manifest-store.ts 持久化测试簇四合一，来源：
-// - manifest-parentid.test.ts（parentRecordId 落盘/向后兼容）
+// - manifest-parentid.test.ts（parentSubagentId 落盘/向后兼容）
 // - manifest-store-tmp-recovery.test.ts（sweepTmpFiles 静默删除 + listAllSync 分通道）
-// - records-cwd-isolation.test.ts（rootSessionId 树物理隔离）
+// - records-cwd-isolation.test.ts（mainSessionId 树物理隔离）
 // - run-terminal-manifest.test.ts（run 级终局派生视图写读）
 
 import * as fs from "node:fs";
@@ -45,7 +45,7 @@ vi.mock("node:fs", async (importOriginal) => {
 function makeBaseManifest(overrides: Partial<SubagentManifest> = {}): SubagentManifest {
   return {
     id: "rec-test",
-    rootSessionId: "session-main",
+    mainSessionId: "session-main",
     agentName: "worker",
     status: "closed",
     createdAt: 1000,
@@ -53,7 +53,7 @@ function makeBaseManifest(overrides: Partial<SubagentManifest> = {}): SubagentMa
   };
 }
 
-describe("ManifestStore — parentRecordId 落盘 (M3a)", () => {
+describe("ManifestStore — parentSubagentId 落盘 (M3a)", () => {
   let tmpDir: string;
   let store: ManifestStore;
 
@@ -67,38 +67,38 @@ describe("ManifestStore — parentRecordId 落盘 (M3a)", () => {
   });
 
   // ── TC-m3a-new-record-parentid ──
-  it("新 record 落盘含 parentRecordId（depth>=1 读回直接父 record id）", async () => {
+  it("新 record 落盘含 parentSubagentId（depth>=1 读回直接父 record id）", async () => {
     const record = makeBaseManifest({
       id: "rec-child",
-      parentRecordId: "sa-parent-1",
+      parentSubagentId: "sa-parent-1",
     });
     await store.writeManifest(record);
 
     const readBack = await store.readManifest("rec-child");
     expect(readBack).not.toBeNull();
-    expect(readBack?.parentRecordId).toBe("sa-parent-1");
+    expect(readBack?.parentSubagentId).toBe("sa-parent-1");
   });
 
-  it("顶层 record（parentRecordId 缺失）落盘读回仍 undefined", async () => {
-    // 顶层 subagent parentRecordId=undefined（父是 main，main 无 record）
+  it("顶层 record（parentSubagentId 缺失）落盘读回仍 undefined", async () => {
+    // 顶层 subagent parentSubagentId=undefined（父是 main，main 无 record）
     const record = makeBaseManifest({ id: "rec-top" });
     await store.writeManifest(record);
 
     const readBack = await store.readManifest("rec-top");
     expect(readBack).not.toBeNull();
-    expect(readBack?.parentRecordId).toBeUndefined();
+    expect(readBack?.parentSubagentId).toBeUndefined();
   });
 
   // ── TC-m3a-old-manifest-compat ──
-  it("旧 manifest JSON（无 parentRecordId）readManifest 返有效（isValidManifest 通过）", async () => {
-    // 手写旧版本格式 manifest（无 parentRecordId 字段），模拟旧 subagent-workflow 写的磁盘文件
+  it("旧 manifest JSON（无 parentSubagentId）readManifest 返有效（isValidManifest 通过）", async () => {
+    // 手写旧版本格式 manifest（无 parentSubagentId 字段），模拟旧 subagent-workflow 写的磁盘文件
     const oldManifest = {
       id: "rec-old",
-      rootSessionId: "session-main",
+      mainSessionId: "session-main",
       agentName: "worker",
       status: "closed",
       createdAt: 2000,
-      // 无 parentRecordId —— 旧版本写的
+      // 无 parentSubagentId —— 旧版本写的
     };
     fs.writeFileSync(
       path.join(tmpDir, "rec-old.json"),
@@ -110,24 +110,24 @@ describe("ManifestStore — parentRecordId 落盘 (M3a)", () => {
     // readManifest 内 isValidManifest(parsed) ? parsed : null —— 非 null 即 5 必填校验通过
     expect(readBack).not.toBeNull();
     expect(readBack?.id).toBe("rec-old");
-    expect(readBack?.parentRecordId).toBeUndefined();
+    expect(readBack?.parentSubagentId).toBeUndefined();
   });
 
   // ── TC-m3a-isvalidmanifest-unchanged ──
-  it("isValidManifest 不改：含/不含 parentRecordId 均通过（5 必填不变）", async () => {
+  it("isValidManifest 不改：含/不含 parentSubagentId 均通过（5 必填不变）", async () => {
     // isValidManifest 私有，通过 readManifest 等价验证（非 null ⟺ 校验通过）。
-    // 含 parentRecordId —— 新格式
+    // 含 parentSubagentId —— 新格式
     const withParent = makeBaseManifest({
       id: "rec-with-parent",
-      parentRecordId: "sa-x",
+      parentSubagentId: "sa-x",
     });
     await store.writeManifest(withParent);
     expect(await store.readManifest("rec-with-parent")).not.toBeNull();
 
-    // 不含 parentRecordId —— 仅 5 必填（旧格式 / 顶层 record）
+    // 不含 parentSubagentId —— 仅 5 必填（旧格式 / 顶层 record）
     const minimal = {
       id: "rec-minimal",
-      rootSessionId: "session-main",
+      mainSessionId: "session-main",
       agentName: "worker",
       status: "closed",
       createdAt: 3000,
@@ -146,7 +146,7 @@ describe("ManifestStore — parentRecordId 落盘 (M3a)", () => {
 // src/execution/__tests__/manifest-store-tmp-recovery.test.ts
 //
 // [U4c / G3] tmp 恢复退役（D6）：sweepTmpFiles 语义 = 全部 tmp **静默删除**——
-// manifest 已是可丢可重建缓存（权威 = `.state`，重建 = SubagentRecordStore.rebuildIndexes），
+// manifest 已是可丢可重建缓存（权威 = `.state`，重建 = SubagentStore.rebuildIndexes），
 // promote 半写 tmp 的恢复语义失效。断言范围：
 //   - 合法 JSON 的 tmp（旧 promote 分支 2 形态）也删——promote 退役的核心锚点；
 //   - manifest 已存在时的陈旧 tmp（旧分支 1 形态）删；
@@ -161,7 +161,7 @@ describe("ManifestStore — parentRecordId 落盘 (M3a)", () => {
 
 const VALID_MANIFEST = {
   id: "sa-good",
-  rootSessionId: "root-1",
+  mainSessionId: "root-1",
   agentName: "general-purpose",
   createdAt: 1,
   status: "running",
@@ -286,13 +286,13 @@ describe("[A11] listAllSync 目录读失败分通道", () => {
 
 // src/__tests__/records-cwd-isolation.test.ts
 //
-// T5（F1 端到端补充）：验证 records 目录分区物理隔离——不同归属会话（rootSessionId）
+// T5（F1 端到端补充）：验证 records 目录分区物理隔离——不同归属会话（mainSessionId）
 // 的 manifest 互相不可见：一个会话树的 ManifestStore 读不到另一棵树的 manifest。
 //
 // [session-store-layout-inversion] 分区键演化：旧布局 getSubagentRecordsDir(agentDir, cwd)
-// 按 cwd 编码段分区（F1 时代语义）；新布局分区键 = rootSessionId（session 存储树
+// 按 cwd 编码段分区（F1 时代语义）；新布局分区键 = mainSessionId（session 存储树
 // `<root>/<rootSid>/subagents/records/`），随会话整树回收。本文件从「cwd 物理隔离」
-// 改写为「rootSessionId 树物理隔离」——隔离性仍要被测（测试意图保留，分区键换源）。
+// 改写为「mainSessionId 树物理隔离」——隔离性仍要被测（测试意图保留，分区键换源）。
 //
 // T1（path-encoding.test.ts）已覆盖路径层契约；本测试补一个真实 fs + ManifestStore 的
 // 端到端隔离烟雾测试，避免 SubagentService 构造成本（需 mock ModelConfigService/PiLike 等）。
@@ -314,7 +314,7 @@ function writeManifest(recordsDir: string, id: string): string {
   fs.mkdirSync(recordsDir, { recursive: true });
   const rec: SubagentManifest = {
     id,
-    rootSessionId: "sess-1",
+    mainSessionId: "sess-1",
     agentName: "worker",
     status: "closed",
     createdAt: Date.now(),
@@ -324,7 +324,7 @@ function writeManifest(recordsDir: string, id: string): string {
   return filePath;
 }
 
-describe("[F1/T5] records rootSessionId tree physical isolation", () => {
+describe("[F1/T5] records mainSessionId tree physical isolation", () => {
   it("ManifestStore bound to session tree A cannot read tree B's manifest (physical isolation)", () => {
     const sidA = "sid-iso-tree-a";
     const sidB = "sid-iso-tree-b";
@@ -345,7 +345,7 @@ describe("[F1/T5] records rootSessionId tree physical isolation", () => {
 
     // A 树能读到自己的 manifest
     expect(aIds).toContain("rec-tree-a");
-    // B 树物理读不到 A 树的 manifest（不再依赖 rootSessionFilter 软过滤）
+    // B 树物理读不到 A 树的 manifest（不再依赖 mainSessionFilter 软过滤）
     expect(bIds).not.toContain("rec-tree-a");
     expect(bIds).toEqual([]);
   });

@@ -15,11 +15,11 @@ import { vi } from "vitest";
 import { DEFAULT_ENGINE_ID } from "../../engine/registry.ts";
 import type { EnginePort, EngineRunResult } from "../../engine/port.ts";
 import type { AgentOutcome } from "../../engine/types.ts";
-import { createSubagentSession } from "../../persistence/execution-record.ts";
-import type { SubagentSessionResult, SubagentSession } from "../../domain/record-model.ts";
+import { createSubagentState } from "../../persistence/subagent-execution.ts";
+import type { SubagentResult, SubagentState } from "../../domain/subagent-model.ts";
 import type { ExecutionNestingContext } from "../../engine/common/nesting-guard.ts";
 import type { NotifyHost } from "../../notify/notify-host.ts";
-import type { ResolvedIdentity } from "../../service/record-access.ts";
+import type { ResolvedIdentity } from "../../service/subagent-access.ts";
 import type { StreamSink } from "../../assembly/stream-sink.ts";
 import type { UiRequestObservability } from "../../ui/ui-request-observability.ts";
 import type { MemberReviveOutcome } from "../../service/workflow-dispatch.ts";
@@ -31,9 +31,9 @@ import type { AgentCallOpts } from "../../../shared/agent-call-types.ts";
 export const PARENT_RUN_ID = "run-pending-reg";
 
 /** workflow 形态 record（origin + parentRunId 注入；id 前缀由调用方给）。 */
-export function makeWorkflowRecord(id: string, parentRunId = PARENT_RUN_ID): SubagentSession {
+export function makeWorkflowRecord(id: string, parentRunId = PARENT_RUN_ID): SubagentState {
   return {
-    ...createSubagentSession(id, {
+    ...createSubagentState(id, {
       agent: "general-purpose",
       mode: "background",
       taskPrompt: "调研 A",
@@ -80,11 +80,11 @@ export function makeDispatchPendingHarness() {
     getNotifyHost: () => notifyHost,
     getStreamSink: () => null,
     getUiObservability: () => ({ getMode: () => "tui" }) as UiRequestObservability,
-    getSessionRootId: () => null,
+    getMainSessionId: () => null,
     acquirePoolOrFinalize: vi.fn(async () => undefined),
-    outcomeToAgentResult: vi.fn((): SubagentSessionResult => ({ text: "done", turns: 1, durationMs: 1, success: true, sessionId: "sess-1", toolCalls: [] })),
+    outcomeToAgentResult: vi.fn((): SubagentResult => ({ text: "done", turns: 1, durationMs: 1, success: true, sessionId: "sess-1", toolCalls: [] })),
     settleOneShotRound: vi.fn(async () => {}),
-    finalizeFailed: vi.fn(async (): Promise<SubagentSessionResult> => ({ text: "", turns: 0, durationMs: 0, success: false, sessionId: "", toolCalls: [] })),
+    finalizeFailed: vi.fn(async (): Promise<SubagentResult> => ({ text: "", turns: 0, durationMs: 0, success: false, sessionId: "", toolCalls: [] })),
     releaseRoundResources: vi.fn(),
     reviveMemberRecord: vi.fn((): MemberReviveOutcome => ({ kind: "missing" })),
     getModelOverride: vi.fn(() => undefined),

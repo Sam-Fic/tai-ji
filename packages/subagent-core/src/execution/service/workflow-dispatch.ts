@@ -19,7 +19,7 @@
 //
 // [R1 打样模式——R4 落地]（模式权威定义见 session-baselines.ts 文件头）
 // 1. 依赖注入形态：deps 全晚绑定闭包（构造期零求值）——execNesting / streamSink /
-//    sessionRootId 等会话基线运行时可变态经壳 getter 现读；modelService 等 #1 留壳
+//    mainSessionId 等会话基线运行时可变态经壳 getter 现读；modelService 等 #1 留壳
 //    共享依赖 getter 现读同一实例。
 // 2. 模块常量 SSOT：PRIORITY_BACKGROUND 已 [R6/D-R4-4] 归一常量叶子文件
 //    service-constants.ts（原两聚合重复声明消除，改 import 消费）。
@@ -53,7 +53,7 @@ import { scanRunJournal } from "../persistence/run-event-journal.ts";
 // 消费方直连本模块（过渡期同名 re-export façade 收尾已删）。
 // 池的 record 读经 io 注入（读侧单源），无环。
 import {
-  lookupMemberRecordId,
+  lookupMemberSubagentId,
   registerMemberRecord,
   type MemberReusePoolIo,
 } from "./member-reuse-pool.ts";
@@ -61,7 +61,7 @@ import {
 // assembly 叶子方向，既有 import 先例）。
 import { resumeAnchorOf } from "../assembly/conversation-continuation.ts";
 import { mapToWorkflowAgentResult } from "../assembly/agent-result-mapper.ts";
-import { updateFromEvent } from "../persistence/execution-record.ts";
+import { updateFromEvent } from "../persistence/subagent-execution.ts";
 import { assertTaskShapeSupported } from "../engine/common/capability-gate.ts";
 import { wireEventJournal } from "../engine/common/event-journal-wiring.ts";
 import type { ExecutionNestingContext } from "../engine/common/nesting-guard.ts";
@@ -75,7 +75,7 @@ import {
 } from "../engine/routing.ts";
 import { resolveEngineModelWithTranslation } from "../engine/model-ref-translation.ts";
 import type { AgentOutcome } from "../engine/types.ts";
-import type { SubagentModelSource } from "../domain/record-model.ts";
+import type { SubagentModelSource } from "../domain/subagent-model.ts";
 import type { ModelConfigService } from "../assembly/model-config-service.ts";
 // [engine-provider-unification D6] engineDefaults 派发时点直读（u5 readEngineDefaults
 // ——与 run-orchestration.resolveIdentityForRoute 同源同层序；routeWorkflowEngine 的
@@ -83,21 +83,21 @@ import type { ModelConfigService } from "../assembly/model-config-service.ts";
 import { readEngineDefaults } from "../assembly/config.ts";
 import type { AgentConfig, ModelInfo } from "../assembly/model-resolver.ts";
 import type { NotifyHost } from "../notify/notify-host.ts";
-// [R3] ResolvedIdentity 接口本体在 record-access.ts（生产者 resolveIdentity 所属聚合），
+// [R3] ResolvedIdentity 接口本体在 subagent-access.ts（生产者 resolveIdentity 所属聚合），
 // 本聚合单向 type import（D-R3-2 同款非环形态）。
-import type { ResolvedIdentity } from "./record-access.ts";
+import type { ResolvedIdentity } from "./subagent-access.ts";
 import { createBackgroundStream, type StreamSink } from "../assembly/stream-sink.ts";
 import type { UiRequestObservability } from "../ui/ui-request-observability.ts";
-import { DEFAULT_AGENT_NAME } from "../domain/record-model.ts";
-import type { ExecutionMode } from "../domain/record-types.ts";
-import type { SubagentSessionResult, SubagentSession } from "../domain/record-model.ts";
+import { DEFAULT_AGENT_NAME } from "../domain/subagent-model.ts";
+import type { ExecutionMode } from "../domain/subagent-types.ts";
+import type { SubagentResult, SubagentState } from "../domain/subagent-model.ts";
 import { type AgentEvent, type ExecuteOptions } from "../assembly/types.ts";
 // [R6/D-R4-4] 跨两聚合消费的值语义纯量归一常量叶子文件（聚合→支撑文件方向合法）。
 import { PRIORITY_BACKGROUND } from "./service-constants.ts";
 import type { AgentStreamSink } from "../../shared/agent-stream.ts";
 // [subagent-model-switch §6.6] 用户覆盖记录（意图载体形状，domain 叶子类型）+
 // 解析产物词形拼接（record.model 盖章词形与解析产物同源单点）。
-import type { ModelOverride } from "../domain/record-model.ts";
+import type { ModelOverride } from "../domain/subagent-model.ts";
 import { joinEngineModelRef } from "../engine/model-validation.ts";
 
 const logger = getLogger("subagents");
@@ -113,8 +113,8 @@ const logger = getLogger("subagents");
  * - missing：内存与磁盘均不可达（池命中但 record 消失）——调用方按未命中降级新建。
  */
 export type MemberReviveOutcome =
-  | { readonly kind: "revived"; readonly record: SubagentSession }
-  | { readonly kind: "inFlight"; readonly record: SubagentSession }
+  | { readonly kind: "revived"; readonly record: SubagentState }
+  | { readonly kind: "inFlight"; readonly record: SubagentState }
   | { readonly kind: "missing" };
 
 /**
@@ -123,13 +123,13 @@ export type MemberReviveOutcome =
  * 窄结构类型只声明聚合真实消费的通道（不整实例注入）。四类成员：
  * - 断言侧（assertReady）：入口就绪门（本体在 SessionBaselines）。
  * - 会话基线 getter（getExecNesting / getStreamSink / getUiObservability /
- *   getSessionRootId / getPi 通道外的 NotifyHost 派生视图）：initSession 注入的运行时可变
+ *   getMainSessionId / getPi 通道外的 NotifyHost 派生视图）：initSession 注入的运行时可变
  *   态现读。
  * - R3 聚合显式接口（resolveIdentity / resolveIdentityForEngine / createRegisteredRecord）
  *   与 #1 留壳共享依赖（getModelService / getNotifyHost）。
  * - 同域跨文件协作回调（经壳编排指 run-orchestration 实例方法，零 import）：
  *   resolveChatEnginePort / acquirePoolOrFinalize / outcomeToAgentResult /
- *   settleOneShotRound / releaseRoundResources；finalizeFailed 指 RecordLifecycle。
+ *   settleOneShotRound / releaseRoundResources；finalizeFailed 指 SubagentLifecycle。
  */
 export interface WorkflowDispatchDeps {
   /** [D4 下沉] assertReady 断言（本体在 SessionBaselines，壳转发）。 */
@@ -142,9 +142,9 @@ export interface WorkflowDispatchDeps {
    *  派发窗口键（workflow 域 = parentRunId）——per-window 引擎经窗口实例解析单点
    *  取用（probe 与 run 同实例），无键 = registry 直取（仅同步只读消费）。 */
   readonly resolveChatEnginePort: (windowKey?: string) => EnginePort;
-  /** [R3 RecordAccess 显式接口] pi 链三层身份解析。 */
+  /** [R3 SubagentAccess 显式接口] pi 链三层身份解析。 */
   readonly resolveIdentity: (opts: ExecuteOptions) => Promise<ResolvedIdentity>;
-  /** [R3 RecordAccess 显式接口] 非 pi 引擎的 identity 解析（含 validateModelForEngine）。 */
+  /** [R3 SubagentAccess 显式接口] 非 pi 引擎的 identity 解析（含 validateModelForEngine）。 */
   readonly resolveIdentityForEngine: (
     engine: EnginePort,
     engineModel: string | undefined,
@@ -152,7 +152,7 @@ export interface WorkflowDispatchDeps {
     agentConfig: AgentConfig | undefined,
     opts: ExecuteOptions,
   ) => ResolvedIdentity;
-  /** [R3 RecordAccess 显式接口] 按 mode 创建 record 并注册（含 workflow originFields
+  /** [R3 SubagentAccess 显式接口] 按 mode 创建 record 并注册（含 workflow originFields
    *  ——[W0 / D1] originFields 可携带 stepIndex，record 写点的唯一通道）。
    *  [U5] 返回 promise（首帧落盘完成才算创建；失败响亮抛出）。 */
   readonly createRegisteredRecord: (
@@ -161,13 +161,13 @@ export interface WorkflowDispatchDeps {
     mode: ExecutionMode,
     originFields?: { origin: "workflow"; parentRunId: string; stepIndex?: number },
     groupId?: string,
-  ) => Promise<SubagentSession>;
+  ) => Promise<SubagentState>;
   /**
-   * [workflow2 resume 前置核实] 断点成员活态事实读取（记录域唯一事实源）：按 recordId
+   * [workflow2 resume 前置核实] 断点成员活态事实读取（记录域唯一事实源）：按 subagentId
    * 读内存执行态。findRunningMembers 据此判「仍在收敛」——只判内存（getMutable），
    * 磁盘 stale-running 交派发链冷查的异进程探针裁决，本查询不越权猜测。
    */
-  readonly peekMemberMemory: (recordId: string) => SubagentSession | undefined;
+  readonly peekMemberMemory: (subagentId: string) => SubagentState | undefined;
   /** NotifyHost（record 级 pending:register 注销侧）。 */
   readonly getNotifyHost: () => NotifyHost;
   /** UI streaming sink（内构 background stream 的 widget 通道；SessionBaselines 现读）。 */
@@ -175,23 +175,23 @@ export interface WorkflowDispatchDeps {
   /** UI observability（stream 通道形态判据 getMode；SessionBaselines 现读）。 */
   readonly getUiObservability: () => UiRequestObservability;
   /** 根 session id（engine_open 归属键权威源；SessionBaselines 现读）。 */
-  readonly getSessionRootId: () => string | null;
+  readonly getMainSessionId: () => string | null;
   /** [RunOrchestration 协作回调] 池槽获取（失败路径含 S1 cancelled 终态收尾）。 */
   readonly acquirePoolOrFinalize: (
-    record: SubagentSession,
+    record: SubagentState,
     signal: AbortSignal | undefined,
     priority: number,
-  ) => Promise<SubagentSessionResult | undefined>;
-  /** [RunOrchestration 协作回调] AgentOutcome → execution SubagentSessionResult 单一映射源。 */
-  readonly outcomeToAgentResult: (record: SubagentSession, outcome: AgentOutcome) => SubagentSessionResult;
+  ) => Promise<SubagentResult | undefined>;
+  /** [RunOrchestration 协作回调] AgentOutcome → execution SubagentResult 单一映射源。 */
+  readonly outcomeToAgentResult: (record: SubagentState, outcome: AgentOutcome) => SubagentResult;
   /** [RunOrchestration 协作回调] one-shot 终态收尾（顶部 D7 origin==="workflow"
    *  CAS 抢锁分支 = 成功即终态化 closed/gc）。 */
-  readonly settleOneShotRound: (record: SubagentSession, result: SubagentSessionResult, aborted: boolean) => Promise<void>;
-  /** [R3 RecordLifecycle 显式接口] run 创建期异常收尾（catch swallow 分支）。 */
-  readonly finalizeFailed: (record: SubagentSession, err: unknown) => Promise<SubagentSessionResult>;
+  readonly settleOneShotRound: (record: SubagentState, result: SubagentResult, aborted: boolean) => Promise<void>;
+  /** [R3 SubagentLifecycle 显式接口] run 创建期异常收尾（catch swallow 分支）。 */
+  readonly finalizeFailed: (record: SubagentState, err: unknown) => Promise<SubagentResult>;
   /** [RunOrchestration 协作回调] 回合资源回收（finally 语义，幂等）。 */
   readonly releaseRoundResources: (
-    record: SubagentSession,
+    record: SubagentState,
     holdSlot: boolean,
     stream: AgentStreamSink | undefined,
   ) => void;
@@ -244,11 +244,11 @@ export class WorkflowDispatch {
     this.deps = deps;
   }
 
-  // [R4 等价形态复刻] sessionRootId 经 getter 转发 deps（属性访问形态保留——TS 对
+  // [R4 等价形态复刻] mainSessionId 经 getter 转发 deps（属性访问形态保留——TS 对
   // getter 可做 null 收窄，runCtx 条件 spread 的类型推导与壳内原形态一致；函数调用
-  // 形态 this.deps.getSessionRootId() 不参与收窄）。
-  private get sessionRootId(): string | null {
-    return this.deps.getSessionRootId();
+  // 形态 this.deps.getMainSessionId() 不参与收窄）。
+  private get mainSessionId(): string | null {
+    return this.deps.getMainSessionId();
   }
 
   /**
@@ -390,9 +390,9 @@ export class WorkflowDispatch {
   async findRunningMembers(parentRunId: string, names: readonly string[]): Promise<string[]> {
     const running: string[] = [];
     for (const name of names) {
-      const recordId = await lookupMemberRecordId(parentRunId, name, this.memberReusePoolIo);
-      if (recordId === undefined) continue;
-      const memory = this.deps.peekMemberMemory(recordId);
+      const subagentId = await lookupMemberSubagentId(parentRunId, name, this.memberReusePoolIo);
+      if (subagentId === undefined) continue;
+      const memory = this.deps.peekMemberMemory(subagentId);
       if (memory !== undefined && memory.executionPhase === "running") running.push(name);
     }
     return running;
@@ -408,9 +408,9 @@ export class WorkflowDispatch {
     onEvent?: (event: AgentEvent) => void,
     stream?: AgentStreamSink,
   ): Promise<WorkflowAgentResult | undefined> {
-    const memberRecordId = await lookupMemberRecordId(parentRunId, memberName, this.memberReusePoolIo);
-    if (memberRecordId === undefined) return undefined;
-    const revived = this.deps.reviveMemberRecord(memberRecordId);
+    const memberSubagentId = await lookupMemberSubagentId(parentRunId, memberName, this.memberReusePoolIo);
+    if (memberSubagentId === undefined) return undefined;
+    const revived = this.deps.reviveMemberRecord(memberSubagentId);
     if (revived.kind === "revived") {
       // [subagent-model-switch §6.6 复活重新盖章] 重派视作新一回合启动：复活命中
       // 后、引擎调用前，以最新解析产物（identity——派发侧覆写已把覆盖写进
@@ -435,7 +435,7 @@ export class WorkflowDispatch {
         effectiveSignal,
         onEvent,
         stream,
-        { recordId: revived.record.id, resume: resumeAnchorOf(revived.record) },
+        { subagentId: revived.record.id, resume: resumeAnchorOf(revived.record) },
       );
     }
     if (revived.kind === "inFlight") {
@@ -445,7 +445,7 @@ export class WorkflowDispatch {
       // 仍在收敛（正常 resume 流程已在写盘前核实释放，走到这里的多是核实与派发之间
       // 的窄窗）——恢复动作按成因二选一，不再误导为单一「两个 agent() 在飞」。
       throw new Error(
-        `workflow member "${memberName}" (record ${memberRecordId}) is still running — a member with the same name must release before a new generation starts (zcode-aligned name uniqueness). ` +
+        `workflow member "${memberName}" (record ${memberSubagentId}) is still running — a member with the same name must release before a new generation starts (zcode-aligned name uniqueness). ` +
         `If this call is a parallel same-name dispatch, await the in-flight call or use a distinct name (e.g. \`${memberName}-2\`); ` +
         `if it is a resume redispatch of an interrupted step, the previous generation member is still converging: re-issue the resume after it settles.`,
       );
@@ -455,7 +455,7 @@ export class WorkflowDispatch {
     // 登记的换绑 warn 与本 warn 共同留痕）。
     logger.warn(
       `[subagents] member reuse pool hit for run ${parentRunId} (name "${memberName}" → ` +
-      `record ${memberRecordId}) but the record is not recoverable — dispatching a new ` +
+      `record ${memberSubagentId}) but the record is not recoverable — dispatching a new ` +
       `member instead (conversation history of the old record is lost).`,
     );
     return undefined;
@@ -484,11 +484,11 @@ export class WorkflowDispatch {
         agentEngine: agentConfig?.engine,
         globalDefaultEngine: modelService.getGlobalConfig().defaultEngine,
       },
-      // [DC-12] probe 携带 service 层权威根（与 runCtx.sessionRootId 同源）：probe
+      // [DC-12] probe 携带 service 层权威根（与 runCtx.mainSessionId 同源）：probe
       // 与 run 命中同一 (socket, root) 共享连接，消「temp 根连接 + rebind」双 spawn。
       probe: (engineId) => resolveWorkflowWindowEnginePort(parentRunId, engineId).probe(
-        this.sessionRootId !== null && this.sessionRootId !== ""
-          ? { rootSessionId: this.sessionRootId }
+        this.mainSessionId !== null && this.mainSessionId !== ""
+          ? { mainSessionId: this.mainSessionId }
           : undefined,
       ),
       // [U2 pi-workflow-run-resource-model] pi 同步短路位的 piEngine 注入同样携带
@@ -635,7 +635,7 @@ export class WorkflowDispatch {
    * 被 SAR 直调占位路径复用时的检查）短路原样返回。
    */
   private consultOverrideAtTaskSpec(
-    record: SubagentSession,
+    record: SubagentState,
     identity: ResolvedIdentity,
     opts: AgentCallOpts,
     engine: EnginePort,
@@ -687,7 +687,7 @@ export class WorkflowDispatch {
    * 可选键——条件展开收拢单点，执行核只管编排）。
    */
   private buildRunContext(
-    record: SubagentSession,
+    record: SubagentState,
     signal: AbortSignal,
     effectiveResolved: ResolvedIdentity["resolved"],
     observedEvent: (event: AgentEvent) => void,
@@ -695,7 +695,7 @@ export class WorkflowDispatch {
     resume: EngineRunContext["resume"] | undefined,
   ): EngineRunContext {
     return {
-      taskId: record.id,
+      subagentId: record.id,
       // [D4] record 身份信封（引擎写进任务子进程身份 env；构造单点 = identityEnvelopeOf）
       identity: identityEnvelopeOf(record),
       // [no-ask 孙进程快照] 派发时刻现读（构造即快照；false 不上 wire，孙进程
@@ -705,8 +705,8 @@ export class WorkflowDispatch {
       ctxModel: effectiveResolved.model,
       onEvent: observedEvent,
       ...(effectiveStream !== undefined ? { stream: effectiveStream } : {}),
-      ...(this.sessionRootId !== null && this.sessionRootId !== ""
-        ? { sessionRootId: this.sessionRootId }
+      ...(this.mainSessionId !== null && this.mainSessionId !== ""
+        ? { mainSessionId: this.mainSessionId }
         : {}),
       // 宿主派发即确定的 session 文件路径（fresh run --session 显式路径，发起即知
       // sessionFile；resume 回合引擎以 resume 锚为准）。
@@ -729,7 +729,7 @@ export class WorkflowDispatch {
   private buildTaskSpec(
     opts: AgentCallOpts,
     engine: EnginePort,
-    record: SubagentSession,
+    record: SubagentState,
     effectiveResolved: ResolvedIdentity["resolved"],
   ): AgentCallOpts {
     return {
@@ -746,7 +746,7 @@ export class WorkflowDispatch {
   /**
    * executeWorkflowAgent 的执行核（acquire 后主体 + finally 回收）。八步迁移 ④⑤⑥⑦
    * 的落点：
-   *   ④ journal 接线（wireEventJournal 单点；taskId = record.id——真实 record 在
+   *   ④ journal 接线（wireEventJournal 单点；subagentId = record.id——真实 record 在
    *      store，不再用 SAR 的占位 id）；
    *   ⑤ run 级 signal 直通（原 mergeRunSignals 的 timeoutMs 墙钟合流已删）；
    *   ⑥ spawned-children 注册（dispose killAll 收割兜底，键 = record.id——dispose
@@ -757,7 +757,7 @@ export class WorkflowDispatch {
    * 通道承载」——widget 通道收敛点，kickOffChatRound 同款策略，见函数体注释）。
    */
   async runWorkflowEngineTask(
-    record: SubagentSession,
+    record: SubagentState,
     opts: AgentCallOpts,
     identity: ResolvedIdentity,
     engine: EnginePort,
@@ -766,7 +766,7 @@ export class WorkflowDispatch {
     stream?: AgentStreamSink,
     /**
      * [U4 pi-workflow-run-resource-model] 会话形态 resume 键（EngineRunContext.resume 契约
-     * 位——recordId 关联键 + 续聊锚点）。现状路径（首次派发）不传，wire 上不出现该键
+     * 位——subagentId 关联键 + 续聊锚点）。现状路径（首次派发）不传，wire 上不出现该键
      * （「一次性回合不传」的既有契约保形）；成员复用命中路径经 resumeAnchorOf 携带锚点
      * （pi 续写原 session 文件 / zcode 新 session 注入历史），无锚（首回合从未回填即
      * 不可达的降级形态）时锚点缺省 = 引擎开新 session。
@@ -792,7 +792,7 @@ export class WorkflowDispatch {
       acquired = true;
     }
 
-    const journal = wireEventJournal({ engineId: engine.id, taskId: record.id, forwardEvents: onEvent });
+    const journal = wireEventJournal({ engineId: engine.id, subagentId: record.id, forwardEvents: onEvent });
     // run 级 signal 直通（原 mergeRunSignals 的 timeoutMs 墙钟合流已随 run 域墙钟
     // 机制删除——外部 signal 是唯一 abort 源；缺省恒新 controller 零信号）。
     const runSignalSignal = signal ?? new AbortController().signal;
@@ -834,7 +834,7 @@ export class WorkflowDispatch {
       journal.backfillHandle(handle);
       record.engineHandle = {
         sessionRef: handle.data.sessionRef,
-        // 持久化形状保留字段（record-store 读侧检查要求非空）；恒 'shared'——
+        // 持久化形状保留字段（subagent-store 读侧检查要求非空）；恒 'shared'——
         // [池抽象降级 2026-09-13] 协议范围 poolKey 已删，无引擎侧实际值。
         poolKey: SHARED_POOL_KEY,
         eventsPath: journal.path,
@@ -842,7 +842,7 @@ export class WorkflowDispatch {
       const result = this.deps.outcomeToAgentResult(record, outcome);
       // D7 收尾（origin 分支在 settleOneShotRound 函数顶部；aborted 判外部 signal）。
       await this.deps.settleOneShotRound(record, result, signal?.aborted === true);
-      // [conformance MF-6] record id 随结果透传（journal step 帧 memberRecordId 的数据源）。
+      // [conformance MF-6] record id 随结果透传（journal step 帧 memberSubagentId 的数据源）。
       const wfResult = outcomeToWorkflowResult(outcome, record.id);
       return wfResult;
     } catch (err) {
@@ -866,8 +866,8 @@ export class WorkflowDispatch {
 
 // ── [H2 W2] workflow 域派发 helper（executeWorkflowAgent 专用，M3 语义逐项复刻）──
 
-/** SubagentSession 去只读视图（盖章写侧的局部合法形态；本文件两处盖章点共用）。 */
-type MutableStampRecord = { -readonly [K in keyof SubagentSession]: SubagentSession[K] };
+/** SubagentState 去只读视图（盖章写侧的局部合法形态；本文件两处盖章点共用）。 */
+type MutableStampRecord = { -readonly [K in keyof SubagentState]: SubagentState[K] };
 
 /**
  * [subagent-model-switch §6.6] record.model / thinkingLevel 盖章（复活重新盖章与
@@ -877,7 +877,7 @@ type MutableStampRecord = { -readonly [K in keyof SubagentSession]: SubagentSess
  * 落 model/thinkingLevel 内存现值，盖章后随终态收尾自然持久化。
  */
 function restampRecordModel(
-  record: SubagentSession,
+  record: SubagentState,
   resolved: { model: ModelInfo | undefined; thinkingLevel: string | undefined },
 ): void {
   if (resolved.model === undefined) return;
@@ -887,9 +887,9 @@ function restampRecordModel(
 }
 
 /**
- * AgentOutcome → workflow SubagentSessionResult 直映射（SAR outcomeToRunnerResult 的 service
+ * AgentOutcome → workflow SubagentResult 直映射（SAR outcomeToRunnerResult 的 service
  * 侧等价物）：保留 usage/sessionFile/worktreePath/failureKind 等引擎层字段——
- * outcomeToAgentResult（execution SubagentSessionResult）不含这些字段，经它中转会丢 workflow
+ * outcomeToAgentResult（execution SubagentResult）不含这些字段，经它中转会丢 workflow
  * 消费方（usage 进预算、sessionFile/worktreePath 进 returnMeta、failureKind 进
  * 失败分诊）依赖的字段。
  */
@@ -906,7 +906,7 @@ function outcomeToWorkflowResult(outcome: AgentOutcome, subagentId: string | und
     error: outcome.error,
     sessionId: outcome.sessionId,
     sessionFile: outcome.sessionFile,
-    // [conformance MF-6] record id 透传（journal step 帧 memberRecordId 数据源）。
+    // [conformance MF-6] record id 透传（journal step 帧 memberSubagentId 数据源）。
     ...(subagentId !== undefined ? { subagentId } : {}),
     worktreePath: outcome.worktreePath,
     // [D5 诊断引用登记] 失败伴随的 stderr tee 路径透传（引擎终态应答 → call.result

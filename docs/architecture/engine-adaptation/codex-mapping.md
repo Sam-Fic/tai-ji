@@ -35,8 +35,8 @@ run.params.task（AgentCallOpts）/ ctx / resume → app-server `thread/start`�
 | ctx.cwd | `thread/start.params.cwd`（thread 粘性）/ `turn/start.params.cwd`（turn 级覆盖） | v2/thread.rs:77-78；v2/turn.rs:98-100 | 直接 |
 | ctx.model | `thread/start.params.model` / `turn/start.params.model` | v2/thread.rs:60-61；v2/turn.rs:122-124 | 直接 |
 | ctx.schemaEnv | 无对应 | — | schema 走 output_schema 主通道，env 通道无消费者 |
-| ctx.ctxModel / streamMode / sessionRootId / sessionDir | 无对应 | — | sessionRootId/sessionDir 为 pi 专属键；streamMode 恒 stream（codex 只有流粒度） |
-| resume.recordId | 适配器自持关联键 | — | 用于 run 应答 handle.sessionRef、host/childStateChanged 回填（host/handleReady 已退役） |
+| ctx.ctxModel / streamMode / mainSessionId / sessionDir | 无对应 | — | mainSessionId/sessionDir 为 pi 专属键；streamMode 恒 stream（codex 只有流粒度） |
+| resume.subagentId | 适配器自持关联键 | — | 用于 run 应答 handle.sessionRef、host/childStateChanged 回填（host/handleReady 已退役） |
 | resume.resume.sessionRef | `thread/resume`：`thread_id`（首选）或 `path`（rollout 路径，[UNSTABLE]） | common.rs:511-516；v2/thread.rs:318-352 | sessionRef 构成建议见 §6 |
 
 模型侧（目标类型 H）补充：
@@ -173,8 +173,8 @@ codex 反向面 = ServerRequest（服务端→客户端 JSON-RPC 请求，common
 | host/askUser{runId,request:UiRequest} | ①item/commandExecution/requestApproval（v2/item.rs:1451-1525：command/cwd/commandActions/reason/availableDecisions，响应 CommandExecutionApprovalDecision accept/acceptForSession/acceptWithExecpolicyAmendment/applyNetworkPolicyAmendment/decline/cancel，:61-80）→ UiRequest method=confirm（title=command、message=reason），acceptForSession 与 decline→confirm 的 {confirmed} 语义对齐，cancel 需追加 turn/interrupt 合成；②item/fileChange/requestApproval（:1530-1550，decision accept/acceptForSession/decline/cancel）→ confirm 同上；③item/tool/requestUserInput（:1647-1701，questions[]{id,header,question,options[{label,description}],isOther,isSecret}）→ method=select（options 扁平化）；④mcpServer/elicitation/request（common.rs:1686-1689）→ input 或 confirm 按 elicitation 模式；⑤item/permissions/requestApproval（common.rs:1692-1695）→ confirm（message=reason）；⑥item/tool/call DynamicToolCall（common.rs:1698-1701）→ 无 UiRequest 对应（宿主工具执行反呼，taiji 反向面无此通道——**语义缺口**，见 §9） | ①-⑤ 可映射；ack 两阶段：先回 {ack:true}，JSON-RPC response 异步到达 |
 | host/streamDelta{runId,delta} | item/agentMessage/delta / item/reasoning/*Delta | 合成双投：事件映射（§3.1）同时转发 UI 实时通道 |
 | host/handleReady{runId,sessionRef}（已退役） | thread/start（或 thread/resume）应答 | 通道已删：会话锚经 run 应答 handle.data.sessionRef 回传（合成：应答落地时取 {threadId, rolloutPath}） |
-| host/childSpawned{pid,recordId} | 无对应 | 不发：codex 常驻形态无一次性引擎子进程（collab spawn 的 SubAgentActivity 是 thread 内 item，非宿主 record 语义） |
-| host/childStateChanged{pid,recordId,state,killed,exitCode?,signal?} | 无对应 | 不发；turn/interrupt + thread/status/changed 可合成 thread 级运行态镜像（可选增强，非必需） |
+| host/childSpawned{pid,subagentId} | 无对应 | 不发：codex 常驻形态无一次性引擎子进程（collab spawn 的 SubAgentActivity 是 thread 内 item，非宿主 record 语义） |
+| host/childStateChanged{pid,subagentId,state,killed,exitCode?,signal?} | 无对应 | 不发；turn/interrupt + thread/status/changed 可合成 thread 级运行态镜像（可选增强，非必需） |
 
 UiRequest 9 method 对齐度：select（← requestUserInput）✅、confirm（← 三类 requestApproval + permissions）✅、input（← mcp elicitation 文本型）✅、editor ❌ 无对应（丢弃/unsupported）、notify ❌、setStatus ❌、setWidget ❌、setTitle ❌、set_editor_text ❌（codex 无宿主 UI 推送通道；thread/name/set 是客户端主动改名的正向方法，非反向推送）。
 

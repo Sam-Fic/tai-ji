@@ -29,7 +29,7 @@ export interface MirrorEntry {
   /** 引擎内一次性子进程 pid（镜像 key）。 */
   readonly pid: number;
   /** 归属 record id。 */
-  readonly recordId: string;
+  readonly subagentId: string;
   /** running = 在跑；exited = 自然/被杀退出。 */
   state: "running" | "exited";
   /** 必含（判据 `child !== undefined && !child.killed`）；true = 已被杀/已终止。 */
@@ -45,7 +45,7 @@ export interface MirrorChangeEvent {
   reason: "childSpawned" | "childStateChanged" | "killedAll";
   /** killedAll = 整体置死（引擎 exit / 重建 / dispose / killAll）。 */
   pid?: number;
-  recordId?: string;
+  subagentId?: string;
 }
 
 type MirrorListener = (event: MirrorChangeEvent) => void;
@@ -61,21 +61,21 @@ export class SpawnedChildrenMirror {
   private readonly listeners = new Set<MirrorListener>();
 
   /** `host/childSpawned`：落项（此前该 record 无句柄——失效语义 1）。 */
-  recordSpawned(pid: number, recordId: string): void {
+  recordSpawned(pid: number, subagentId: string): void {
     this.entries.set(pid, {
       pid,
-      recordId,
+      subagentId,
       state: "running",
       killed: false,
       updatedAt: Date.now(),
     });
-    this.emit({ reason: "childSpawned", pid, recordId });
+    this.emit({ reason: "childSpawned", pid, subagentId });
   }
 
   /** `host/childStateChanged`：更新项（载荷 killed 必含——类型层 required）。 */
   recordStateChanged(patch: {
     pid: number;
-    recordId: string;
+    subagentId: string;
     state: "running" | "exited";
     killed: boolean;
     exitCode?: number;
@@ -84,7 +84,7 @@ export class SpawnedChildrenMirror {
     const existing = this.entries.get(patch.pid);
     const entry: MirrorEntry = {
       pid: patch.pid,
-      recordId: patch.recordId,
+      subagentId: patch.subagentId,
       state: patch.state,
       killed: patch.killed,
       exitCode: patch.exitCode ?? existing?.exitCode,
@@ -92,7 +92,7 @@ export class SpawnedChildrenMirror {
       updatedAt: Date.now(),
     };
     this.entries.set(patch.pid, entry);
-    this.emit({ reason: "childStateChanged", pid: patch.pid, recordId: patch.recordId });
+    this.emit({ reason: "childStateChanged", pid: patch.pid, subagentId: patch.subagentId });
     // [SR-4 接线] 子进程退出 → 取消其挂起 dialog：原绑定点（宿主 spawn pi 子进程时代
     // 的 session-runner child close）随协议化消失（宿主不再持句柄），新落点 = 引擎经
     // host/childStateChanged 上报 → 本镜像消费。未接线时该子进程的 pending dialog 要
@@ -113,7 +113,7 @@ export class SpawnedChildrenMirror {
       entry.killed = true;
       entry.state = "exited";
       entry.updatedAt = Date.now();
-      this.emit({ reason: "killedAll", pid: entry.pid, recordId: entry.recordId });
+      this.emit({ reason: "killedAll", pid: entry.pid, subagentId: entry.subagentId });
       // [SR-4 接线] 引擎进程消亡 = 其全部子进程已死 → 逐 pid 取消挂起 dialog
       notifyChildProcessExited(entry.pid);
     }

@@ -40,7 +40,7 @@ describe('subagent-tee', () => {
     const publish = vi.fn((sid: string, msg: ServerMessage) => {
       published.push({ sid, msg })
     })
-    const tee = new SubagentTee({ mainSessionId: 'main-1', recordId: 'rec-1', publish })
+    const tee = new SubagentTee({ mainSessionId: 'main-1', subagentId: 'rec-1', publish })
     return { tee, publish, published }
   }
 
@@ -60,18 +60,18 @@ describe('subagent-tee', () => {
   function deltaFrames(published: Array<{ sid: string; msg: ServerMessage }>) {
     return published
       .filter((p) => p.msg.type === 'subagent.stream_delta')
-      .map((p) => p.msg.payload as { sessionId: string; recordId: string; lines: string[] | undefined; msgSeq?: number })
+      .map((p) => p.msg.payload as { sessionId: string; subagentId: string; lines: string[] | undefined; msgSeq?: number })
   }
 
   /** stream_chunk 帧 payload（B2 增量内容契约：msgSeq/deltaSeq/delta）。 */
   function chunkFrames(published: Array<{ sid: string; msg: ServerMessage }>) {
     return published
       .filter((p) => p.msg.type === 'subagent.stream_chunk')
-      .map((p) => p.msg.payload as { sessionId: string; recordId: string; msgSeq: number; deltaSeq: number; delta: string })
+      .map((p) => p.msg.payload as { sessionId: string; subagentId: string; msgSeq: number; deltaSeq: number; delta: string })
   }
 
   describe('SubagentTee entry 化产出', () => {
-    it('message_end → session.subagentEntriesAppended（bus key = 主 sid，payload 归属主 sid + recordId）', () => {
+    it('message_end → session.subagentEntriesAppended（bus key = 主 sid，payload 归属主 sid + subagentId）', () => {
       const { tee, published } = createTee()
       feedLines(tee, [
         { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }], timestamp: 123 } },
@@ -92,7 +92,7 @@ describe('subagent-tee', () => {
         published.push({ sid, msg })
       })
       let current: string | undefined = 'mockllm/mock-sub-a'
-      const tee = new SubagentTee({ mainSessionId: 'main-1', recordId: 'rec-1', publish, getModel: () => current })
+      const tee = new SubagentTee({ mainSessionId: 'main-1', subagentId: 'rec-1', publish, getModel: () => current })
       feedLines(tee, [
         { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }], timestamp: 1 } },
       ])
@@ -182,7 +182,7 @@ describe('subagent-tee', () => {
       expect(chunks).toHaveLength(2)
       const virtualId = subagentVirtualId('main-1', 'rec-1')
       expect(chunks.every((c) => c.sessionId === virtualId)).toBe(true)
-      expect(chunks.every((c) => c.recordId === 'rec-1')).toBe(true)
+      expect(chunks.every((c) => c.subagentId === 'rec-1')).toBe(true)
       expect(chunks[0]).toMatchObject({ msgSeq: 1, deltaSeq: 0, delta: 'hello ' })
       expect(chunks[1]).toMatchObject({ msgSeq: 1, deltaSeq: 1, delta: 'world' })
     })
@@ -430,12 +430,12 @@ describe('subagent-tee', () => {
   })
 
   describe('[B1 / btw-question D9③] 生产半边：btw 线归属的键中段（M1-a 键中段位约定）', () => {
-    it('mainSessionId=btw 线 session id（W4a 后即 pi 真实 id）：构造不 throw；键 = subagent:<线id>:<recordId> 三段式；bus 路由键同值', () => {
+    it('mainSessionId=btw 线 session id（W4a 后即 pi 真实 id）：构造不 throw；键 = subagent:<线id>:<subagentId> 三段式；bus 路由键同值', () => {
       const published: Array<{ sid: string; msg: ServerMessage }> = []
       const publish = vi.fn((sid: string, msg: ServerMessage) => { published.push({ sid, msg }) })
       const lineId = 'line-rt-b1'
-      expect(() => new SubagentTee({ mainSessionId: lineId, recordId: 'rec-b1', publish })).not.toThrow()
-      const tee = new SubagentTee({ mainSessionId: lineId, recordId: 'rec-b1', publish })
+      expect(() => new SubagentTee({ mainSessionId: lineId, subagentId: 'rec-b1', publish })).not.toThrow()
+      const tee = new SubagentTee({ mainSessionId: lineId, subagentId: 'rec-b1', publish })
       feedLines(tee, [
         { type: 'message_start' },
         { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'hi' } },
@@ -647,7 +647,7 @@ describe('subagent-live-reload', () => {
       const frames: Array<{ sessionId: string; msg: ServerMessage }> = []
       const tee = new SubagentTee({
         mainSessionId: MAIN_SID,
-        recordId: RECORD_ID,
+        subagentId: RECORD_ID,
         publish: (sessionId, msg) => frames.push({ sessionId, msg }),
       })
       tee.feed(Buffer.from(toChildStdoutLines().map((l) => l + '\n').join(''), 'utf-8'))
@@ -680,7 +680,7 @@ describe('subagent-live-reload', () => {
       // 消息序号（从 1 起，3 条 assistant 消息 = 1/2/3）、deltaSeq = per-message 从 0 递增、
       // delta 原样转发；R 路径不再产生携带 lines 全文的 stream_delta
       const chunkFrames = frames.filter(
-        (f): f is { sessionId: string; msg: ServerMessage & { payload: { sessionId: string; recordId: string; msgSeq: number; deltaSeq: number; delta: string } } } =>
+        (f): f is { sessionId: string; msg: ServerMessage & { payload: { sessionId: string; subagentId: string; msgSeq: number; deltaSeq: number; delta: string } } } =>
           f.msg.type === 'subagent.stream_chunk',
       )
       expect(chunkFrames.map((f) => [f.msg.payload.msgSeq, f.msg.payload.deltaSeq, f.msg.payload.delta])).toEqual([
@@ -692,7 +692,7 @@ describe('subagent-live-reload', () => {
         [3, 1, '3 个用例文件'],
       ])
       for (const f of chunkFrames) {
-        expect(f.msg.payload.recordId).toBe(RECORD_ID)
+        expect(f.msg.payload.subagentId).toBe(RECORD_ID)
         // payload.sessionId = 虚拟分区 id（chunk 归属侧）；publish 路由 key = 主 sid（bus 分区侧）
         expect(f.msg.payload.sessionId).toBe(VIRTUAL_ID)
         expect(f.sessionId).toBe(MAIN_SID)
@@ -756,18 +756,18 @@ describe('subagent-live-reload', () => {
       const direct: Array<{ sessionId: string; msg: ServerMessage }> = []
       const directTee = new SubagentTee({
         mainSessionId: MAIN_SID,
-        recordId: RECORD_ID,
+        subagentId: RECORD_ID,
         publish: (sid, msg) => direct.push({ sessionId: sid, msg }),
       })
       directTee.feed(Buffer.from(lines.map((l) => l + '\n').join(''), 'utf-8'))
 
-      // 镜像路径：引擎 writer 同款编码（逐行 {v,recordId,seq,b64}）→ hub 解码（含任意 chunk 切分）
+      // 镜像路径：引擎 writer 同款编码（逐行 {v,subagentId,seq,b64}）→ hub 解码（含任意 chunk 切分）
       const mirrored: Array<{ sessionId: string; msg: ServerMessage }> = []
       const hub = new SubagentMirrorHub({ publish: (sid, msg) => mirrored.push({ sessionId: sid, msg }) })
       hub.openChannel('ch-eq', MAIN_SID)
       let seq = 0
       const wire = lines
-        .map((l) => `${JSON.stringify({ v: 1, recordId: RECORD_ID, seq: seq++, b64: Buffer.from(l, 'utf8').toString('base64') })}\n`)
+        .map((l) => `${JSON.stringify({ v: 1, subagentId: RECORD_ID, seq: seq++, b64: Buffer.from(l, 'utf8').toString('base64') })}\n`)
         .join('')
       const bytes = Buffer.from(wire, 'utf8')
       for (let i = 0; i < bytes.length; i += 97) {
@@ -816,7 +816,7 @@ describe('subagent-live-reload', () => {
       // found=true + msgSeq=1 + lastDeltaSeq 水位 + lines 全文 split 形态
       const tee = new SubagentTee({
         mainSessionId: MAIN_SID,
-        recordId: RECORD_ID,
+        subagentId: RECORD_ID,
         publish: () => {},
       })
       tee.feed(

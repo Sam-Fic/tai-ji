@@ -1,17 +1,17 @@
 // src/execution/__tests__/reducer-parity.test.ts
 //
 // [subagent-observability §3.3.5] reducer 合一后的等价断言：「record 事件流 fold ≡
-// 内存单源」。前身是双实现对拍（core execution-record.updateFromEvent vs SDK
+// 内存单源」。前身是双实现对拍（core subagent-execution.updateFromEvent vs SDK
 // journal-replay.updateFromEvent 两份逐字副本互为基准）——合一后 updateFromEvent 的
 // 唯一实现在 SDK journal-replay.ts（core 薄委托），「两实现漂移」这一失效模式已构造性
 // 消除，对拍对象随之转为两条调用路径的等价性：
 //
-//   ① live 路径   = createSubagentSession（core 活体容器）+ updateFromEvent 逐事件累积
+//   ① live 路径   = createSubagentState（core 活体容器）+ updateFromEvent 逐事件累积
 //   ② fold 路径   = createReplayRecord（SDK 重放容器）+ SDK updateFromEvent 逐事件 fold
 //   ③ 端到端投影  = eventsToSessionView（journal 重放出口）≡ live record 经
 //                   toReplayedTurn / aggregateUsage 的同一投影
 //
-// ①② 逐字段等价锁「容器形状无关」（SubagentSession ⊇ ReplayRecordView 可互换）；
+// ①② 逐字段等价锁「容器形状无关」（SubagentState ⊇ ReplayRecordView 可互换）；
 // ③ 锁 journal 重放出口与内存单源的派生一致（rebuild/冷读链的行为前提）。
 //
 // 覆盖口径：文本/思考增量、toolCall 配对（含 tool_end 无 start 的幽灵兜底）、isError
@@ -29,10 +29,10 @@ import {
 } from "@zhushanwen/subagent-engine-sdk";
 import type { ReplayRecordView } from "@zhushanwen/subagent-engine-sdk";
 
-import type { SubagentSession } from "../domain/record-model.ts";
+import type { SubagentState } from "../domain/subagent-model.ts";
 import type { AgentEvent, AgentUsage, Turn } from "../assembly/types.ts";
-import { createSubagentSession, getFullText, rebuildResult, updateFromEvent } from "../persistence/execution-record.ts";
-import { settledEntrySourceOf, toSettledEntryData } from "../persistence/record-entry-write.ts";
+import { createSubagentState, getFullText, rebuildResult, updateFromEvent } from "../persistence/subagent-execution.ts";
+import { settledEntrySourceOf, toSettledEntryData } from "../persistence/subagent-entry-write.ts";
 
 // 两侧 reducer 都以 Date.now() 给 toolCall / ErrorFact 打墙钟戳（事件载荷不带 ts）——
 // 真实时钟下同一事件喂两侧跨毫秒边界时戳差 1ms，toEqual 断言假红（负载下偶发）。
@@ -46,8 +46,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function makeCore(): SubagentSession {
-  return createSubagentSession("sa-parity", {
+function makeCore(): SubagentState {
+  return createSubagentState("sa-parity", {
     agent: "reviewer",
     mode: "background",
     slug: "parity",
@@ -61,7 +61,7 @@ function makeFoldView(): ReplayRecordView {
 }
 
 /** 双跑同一事件序列（live 容器 × fold 容器），返回两侧实例供逐字段比对。 */
-function runBoth(events: readonly AgentEvent[]): { core: SubagentSession; fold: ReplayRecordView } {
+function runBoth(events: readonly AgentEvent[]): { core: SubagentState; fold: ReplayRecordView } {
   const core = makeCore();
   const fold = makeFoldView();
   for (const event of events) {
@@ -72,7 +72,7 @@ function runBoth(events: readonly AgentEvent[]): { core: SubagentSession; fold: 
 }
 
 /** 断言 live 与 fold 的状态侧等价（turns 全文 + 计数 + usage + 失败事实族）。 */
-function expectSameState(core: SubagentSession, fold: ReplayRecordView): void {
+function expectSameState(core: SubagentState, fold: ReplayRecordView): void {
   expect(fold.turns).toEqual(core.turns);
   expect(fold.turnCount).toBe(core.turnCount);
   expect(fold.totalTokens).toBe(core.totalTokens);
@@ -81,7 +81,7 @@ function expectSameState(core: SubagentSession, fold: ReplayRecordView): void {
 }
 
 /** 端到端：eventsToSessionView（journal fold 出口）≡ live record 的同一投影。 */
-function expectFoldProjectionParity(events: readonly AgentEvent[], core: SubagentSession): void {
+function expectFoldProjectionParity(events: readonly AgentEvent[], core: SubagentState): void {
   const view = eventsToSessionView(events, "pi", "sess-parity");
   expect(view.source).toBe("journal");
   expect(view.turns).toEqual(core.turns.map(toReplayedTurn));
@@ -212,7 +212,7 @@ function turn(text: string): Turn {
 }
 
 function makeRebuildRecord(turns: Turn[]) {
-  const record = createSubagentSession("sa-d5", {
+  const record = createSubagentState("sa-d5", {
     agent: "worker",
     mode: "background",
     taskPrompt: "multi round result",

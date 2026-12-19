@@ -157,14 +157,14 @@ async function runScript(scriptSource, label) {
   mkdirSync(scriptDir, { recursive: true })
   const prevDataDir = process.env.TAIJI_AGENT_DATA_DIR
   process.env.TAIJI_AGENT_DATA_DIR = dataDir
-  const rootSessionId = `b18-${label.toLowerCase()}`
+  const mainSessionId = `b18-${label.toLowerCase()}`
   const scriptPath = join(scriptDir, `${label}.js`)
   writeFileSync(scriptPath, scriptSource)
   try {
     const { ports, dispatchLog } = makeFakePorts({})
     const engine = new Workflow2Engine(ports)
-    const started = await engine.startRun({ rootSessionId, scriptPath, args: {} })
-    const journalPath = journalPathOf({ dataDir, rootSessionId }, started.runId)
+    const started = await engine.startRun({ mainSessionId, scriptPath, args: {} })
+    const journalPath = journalPathOf({ dataDir, mainSessionId }, started.runId)
     const settled = await waitForEvent(journalPath, (e) => e.type === 'run.settled', 30000)
     const events = readEvents(journalPath) ?? []
     return { tmp, journalPath, events, settled, dispatchLog, view: reduce(events) }

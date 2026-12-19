@@ -55,7 +55,7 @@ const C = {
 // ── 共享 helper ───────────────────────────────────────────────────────────────
 
 /**
- * 剥除宿主 env 污染：本验收跑在 subagent 环境里（PI_SUBAGENT_SELF_RECORD_ID 等）。
+ * 剥除宿主 env 污染：本验收跑在 subagent 环境里（PI_SUBAGENT_SELF_SUBAGENT_ID 等）。
  * 继承进 Electron/pi 会让 subagent-workflow 扩展误判为被派发子进程（不装工具/命令），
  * 并把宿主真实数据目录透传进被测实例。launchRealApp 自设 TAIJI_AGENT_DATA_DIR /
  * TAIJI_E2E，其余 PI_* / TAIJI_* 先剥除。

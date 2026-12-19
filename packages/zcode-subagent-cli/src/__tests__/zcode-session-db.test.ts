@@ -46,7 +46,7 @@ const GOLDEN_FULL_TEXT = "你好，任务完成";
 // 结构前提（设计 zcode-session-db-isolation.md D1/F11）：
 //   ① 隔离库与池目录的分隔是**目录级**的——session-db/ 与任何 poolKey 池目录
 //      （engines/zcode/<poolKey>/，journal 落点）互不为前缀；
-//   ② journal 命名（journal-<taskId>.jsonl）与 db 文件（db.sqlite*）不同名族——
+//   ② journal 命名（journal-<subagentId>.jsonl）与 db 文件（db.sqlite*）不同名族——
 //      removeOrphanJournals 的 journal-* 匹配规则对 db 文件恒不命中。
 // 两条件任一破坏（未来改路径契约）时 core 侧行为检查会先红——本节提供引擎包内
 // 的早期信号，不需要 core 依赖。
@@ -340,7 +340,7 @@ let personalPath: string;
 
     const { outcome } = await engine.run(
       { prompt: "做点什么", description: "s", model: `${PROVIDER}/m1`, cwd: workspace },
-      { taskId: "sa-iso-env" },
+      { subagentId: "sa-iso-env" },
     );
     expect(outcome.error).toBeUndefined();
 
@@ -468,7 +468,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   }
 
   function makeCtx(overrides?: Partial<EngineRunContext>): EngineRunContext {
-    return { taskId: "sa-status", ...overrides };
+    return { subagentId: "sa-status", ...overrides };
   }
 
   // ============================================================
@@ -980,9 +980,9 @@ describe("bin e2e 协议往返（TAIJI_TEST_INTEGRATION 门控：来源合并节
               runId: "run-resume-1",
               task: { prompt: "暗号是什么？" },
               ctx: { cwd: dataDir, model: "test-provider/m1" },
-              // [U6] 协议 run.params.resume（RunResumeParams：recordId + ResumeAnchor）
+              // [U6] 协议 run.params.resume（RunResumeParams：subagentId + ResumeAnchor）
               resume: {
-                recordId: "run-resume-1",
+                subagentId: "run-resume-1",
                 resume: {
                   sessionRef: { sessionId: OLD_SID, dbPath: zcodeSessionDbPath(dataDir) },
                 },

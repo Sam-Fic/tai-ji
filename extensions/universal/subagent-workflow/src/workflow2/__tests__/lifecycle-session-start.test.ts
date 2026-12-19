@@ -23,7 +23,7 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { assembleWorkflow2, bindRootSessionId, bindWorkflow2Factory, getWorkflow2Assembly, requireRootSessionId } from "../engine-assembly.ts";
+import { assembleWorkflow2, bindMainSessionId, bindWorkflow2Factory, getWorkflow2Assembly, requireMainSessionId } from "../engine-assembly.ts";
 import { setupWorkflow2Lifecycle } from "../lifecycle.ts";
 import {
 	bindDeliveryPort,
@@ -197,7 +197,7 @@ describe("session_start runs 目录可用性（card-05-A4）", () => {
 
 		const scriptPath = join(sessionDir, "probe-wf.js");
 		writeFileSync(scriptPath, "/* @pi-meta\nname: probe\ndescription: p\nphases: [run]\n*/\nreturn { ok: true }\n");
-		await expect(harness.engine.startRun({ rootSessionId: ROOT_SESSION_ID, scriptPath, args: {} })).rejects.toMatchObject({
+		await expect(harness.engine.startRun({ mainSessionId: ROOT_SESSION_ID, scriptPath, args: {} })).rejects.toMatchObject({
 			code: "data_dir_unhealthy",
 		});
 	});
@@ -209,7 +209,7 @@ const SWEPT_RUN_ID = "wf2-1797174961944-bb57f5fb0c5c";
 const DONE_RUN_ID = "wf2-1797174962000-aaaaaaaaaaaa";
 
 function journalLines(runId: string, frames: Array<Record<string, unknown>>): string {
-	const created = { v: 1, type: "run.created", seq: 1, ts: 1000, runId, rootSessionId: ROOT_SESSION_ID, workflowName: "swept", displayScriptPath: "/x.js", scriptSource: 'await agent({ description: "a" })', args: {} };
+	const created = { v: 1, type: "run.created", seq: 1, ts: 1000, runId, mainSessionId: ROOT_SESSION_ID, workflowName: "swept", displayScriptPath: "/x.js", scriptSource: 'await agent({ description: "a" })', args: {} };
 	return [created, ...frames.map((f, i) => ({ v: 1, seq: i + 2, ts: 1000 + (i + 1) * 10, ...f }))].map((l) => JSON.stringify(l)).join("\n") + "\n";
 }
 
@@ -292,7 +292,7 @@ describe("session_start 崩溃收编（startup sweep）", () => {
 		expect(harness.notify).not.toHaveBeenCalled();
 	});
 
-	it("assembleSession 抛错 → 记 warn 不阻断：rootSessionId 仍绑定、收编照常", async () => {
+	it("assembleSession 抛错 → 记 warn 不阻断：mainSessionId 仍绑定、收编照常", async () => {
 		mkdirSync(runsDir, { recursive: true });
 		const running = join(runsDir, `${SWEPT_RUN_ID}.jsonl`);
 		writeFileSync(running, journalLines(SWEPT_RUN_ID, [STEP_STARTED]));
@@ -300,13 +300,13 @@ describe("session_start 崩溃收编（startup sweep）", () => {
 			throw new Error("service assembly boom");
 		});
 		await fire(harness.handlers, "session_start", { type: "session_start", reason: "new" }, harness.ctx);
-		expect(requireRootSessionId()).toBe(ROOT_SESSION_ID);
+		expect(requireMainSessionId()).toBe(ROOT_SESSION_ID);
 		expect(lastFrameType(running)).toBe("run.interrupted:startup_sweep");
 	});
 });
 
 describe("session_shutdown / session_tree：全部 running 中断（单条失败隔离）", () => {
-	it("非 reload 关闭：activeRunIds 逐个 interruptRun(shutdown)，单条失败记日志继续；reload 跳过；rootSessionId 未绑定不动", async () => {
+	it("非 reload 关闭：activeRunIds 逐个 interruptRun(shutdown)，单条失败记日志继续；reload 跳过；mainSessionId 未绑定不动", async () => {
 		const harness = setupLifecycleHarness();
 		await fire(harness.handlers, "session_start", { type: "session_start", reason: "new" }, harness.ctx);
 		const activeRunIds = vi.spyOn(harness.engine, "activeRunIds").mockReturnValue([SWEPT_RUN_ID, DONE_RUN_ID]);
@@ -318,10 +318,10 @@ describe("session_shutdown / session_tree：全部 running 中断（单条失败
 		expect(interruptRun).toHaveBeenCalledTimes(2);
 		expect(interruptRun).toHaveBeenCalledWith(ROOT_SESSION_ID, SWEPT_RUN_ID, "shutdown", "session shutdown / tree navigation");
 		expect(interruptRun).toHaveBeenCalledWith(ROOT_SESSION_ID, DONE_RUN_ID, "shutdown", "session shutdown / tree navigation");
-		// 非 reload 关闭后 rootSessionId 解绑（stale 绑定不可读）；下方 session_tree 断言
+		// 非 reload 关闭后 mainSessionId 解绑（stale 绑定不可读）；下方 session_tree 断言
 		// 前重绑以模拟 shutdown 未发生的同会话内边沿。
-		expect(() => requireRootSessionId()).toThrow();
-		bindRootSessionId(harness.ctx);
+		expect(() => requireMainSessionId()).toThrow();
+		bindMainSessionId(harness.ctx);
 
 		interruptRun.mockClear();
 		await fire(harness.handlers, "session_shutdown", { type: "session_shutdown", reason: "reload" }, harness.ctx);
@@ -450,7 +450,7 @@ function seedTerminalRun(): string {
 	runId = `wf2-1700000000000-${Math.random().toString(16).slice(2, 14).padEnd(12, "0")}`;
 	mkdirSync(runsDir, { recursive: true });
 	const lines = [
-		{ v: 1, seq: 1, ts: 1700000000000, type: "run.created", runId, rootSessionId: ROOT_SESSION_ID, workflowName: "demo", displayScriptPath: "/tmp/demo.js", scriptSource: "log(1);", args: {} },
+		{ v: 1, seq: 1, ts: 1700000000000, type: "run.created", runId, mainSessionId: ROOT_SESSION_ID, workflowName: "demo", displayScriptPath: "/tmp/demo.js", scriptSource: "log(1);", args: {} },
 		{ v: 1, seq: 2, ts: 1700000000001, type: "run.settled", outcome: "done" },
 	];
 	writeFileSync(join(runsDir, `${runId}.jsonl`), lines.map((l) => JSON.stringify(l)).join("\n") + "\n", "utf8");
@@ -512,7 +512,7 @@ describe("workflow2 终局通知对账（受理成功才入进程内去重窗）
 		const seededRunId = seedTerminalRun();
 		const { sessionStart } = setupHarness();
 
-		// 先以端口缺席跑一条 session_start（绑定 rootSessionId；受理失败不入去重窗）
+		// 先以端口缺席跑一条 session_start（绑定 mainSessionId；受理失败不入去重窗）
 		await sessionStart("startup");
 		const host = createPortHost();
 		bindDeliveryPort(host);

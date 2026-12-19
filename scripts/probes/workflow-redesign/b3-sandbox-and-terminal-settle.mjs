@@ -19,7 +19,7 @@ import {
   registerTsHook, importEngine, createEngineRig, makeFakePorts, deferred,
   journalPathOf, readEvents, waitForEvent, waitForView, waitFor,
   writeWorkflowScript, obs, fact, finish,
-  createRigDirs, startRig, spawnPiBase, waitReady, rootSessionId, waitIdle, cleanup,
+  createRigDirs, startRig, spawnPiBase, waitReady, mainSessionId, waitIdle, cleanup,
 } from './b37-lib.mjs'
 
 const LABEL = 'B3'
@@ -119,7 +119,7 @@ async function nodeRigMatrix() {
   const scriptPath = writeWorkflowScript(rig.projectDir, 'b3-matrix', matrixScriptSource())
   const clonePath = writeWorkflowScript(rig.projectDir, 'b3-clone', nonClonableScriptSource())
 
-  const started = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath, args: {} })
+  const started = await engine.startRun({ mainSessionId: rig.mainSessionId, scriptPath, args: {} })
   const jp = journalPathOf(rig, started.runId)
   const settled = await waitForView(jp, reduce, (v) => v.lifecycle === 'terminal', 30000)
   if (!settled) throw new Error('node matrix run never settled')
@@ -145,7 +145,7 @@ function assertNodeMatrixJournal(jp) {
 
 /** 不可克隆返回 run（UC-34）：终局 failed + 错误码 value_not_clonable。 */
 async function assertNodeCloneFailure(rig, engine, clonePath, reduce) {
-  const cloneRun = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath: clonePath, args: {} })
+  const cloneRun = await engine.startRun({ mainSessionId: rig.mainSessionId, scriptPath: clonePath, args: {} })
   const cloneJp = journalPathOf(rig, cloneRun.runId)
   const cloneView = await waitForView(cloneJp, reduce, (v) => v.lifecycle === 'terminal', 30000)
   obs('node_clonable_failed', cloneView?.outcome === 'failed', cloneView?.settlement?.error)
@@ -176,8 +176,8 @@ async function piBunMatrix() {
     const pi = spawnPiBase(dirs)
     try {
       if (!(await waitReady(pi))) throw new Error(`pi not ready; stderr=${pi.stderrLog.join('').slice(0, 500)}`)
-      const sid = rootSessionId(pi)
-      fact('pi-rootSessionId', sid)
+      const sid = mainSessionId(pi)
+      fact('pi-mainSessionId', sid)
       const runsDir = join(dirs.taijiDataDir, 'ext-sessions', sid, 'workflow', 'runs')
       await driveMainTurn(pi)
       const journals = await waitBothJournalsSettled(runsDir, pi.stderrLog.join('').slice(0, 400))
@@ -297,7 +297,7 @@ phase("after-branch");
 const envelope = await agent({ prompt: "probe step", name: "probe-branch-step" });
 return { brRet, envelopeOk: envelope && typeof envelope === "object" && envelope.ok === true, envelopeShape: envelope && typeof envelope === "object" ? Object.keys(envelope).sort().join(",") : String(typeof envelope) };
 `)
-  const started = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath, args: {} })
+  const started = await engine.startRun({ mainSessionId: rig.mainSessionId, scriptPath, args: {} })
   const jp = journalPathOf(rig, started.runId)
   const settled = await waitForView(jp, reduce, (v) => v.lifecycle === 'terminal', 30000)
   if (!settled) throw new Error('branch phase run never settled')
@@ -333,7 +333,7 @@ async function resumeExplosion() {
   const engine = new Workflow2Engine(fake.ports)
   const sentinel = join(rig.tmp, 'upgraded-shape.marker')
   const scriptPath = writeResumeBoomScript(rig, sentinel)
-  const run = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath, args: {} })
+  const run = await engine.startRun({ mainSessionId: rig.mainSessionId, scriptPath, args: {} })
   const jp = journalPathOf(rig, run.runId)
   // 第 1 步在途（step.started 落定、无 step.settled）
   const stepStarted = await waitForEvent(jp, (e) => e.type === 'step.started', 30000)
@@ -359,7 +359,7 @@ return "never";
 
 /** 被动中断（#01a25df8 原型的 shutdown 中断形态）→ interrupted + 断点残留 running 断言。 */
 async function interruptAndAssertInterrupted(engine, rig, jp, runId, reduce) {
-  await engine.interruptRun(rig.rootSessionId, runId, 'shutdown', 'probe shutdown interrupt')
+  await engine.interruptRun(rig.mainSessionId, runId, 'shutdown', 'probe shutdown interrupt')
   const interrupted = await waitForView(jp, reduce, (v) => v.lifecycle === 'interrupted', 30000)
   obs('b3_interrupted', interrupted?.lifecycle === 'interrupted', interrupted?.lifecycle)
   obs('b3_lingering_step0_running', interrupted?.steps.get(0)?.status === 'running', interrupted?.steps.get(0)?.status)
@@ -378,7 +378,7 @@ const boom = require("./deleted-helper.cjs");
 `)
   // 哨兵点亮：续跑脚本在原断点前抛异常
   writeFileSync(sentinel, 'upgraded\n')
-  await engine.resumeRun({ rootSessionId: rig.rootSessionId, runId })
+  await engine.resumeRun({ mainSessionId: rig.mainSessionId, runId })
   const settledView = await waitForView(jp, reduce, (v) => v.lifecycle === 'terminal', 30000)
   assertResumeSettledView(settledView)
   assertResumeJournalTail(jp, fake)

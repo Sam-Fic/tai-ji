@@ -50,7 +50,7 @@ import {
 } from "../assembly/types.ts";
 import type { EnginePort } from "../engine/port.ts";
 import { hasLiveProcessHandle } from "../lifecycle/lifecycle-predicates.ts";
-import type { SubagentSession, ModelOverride } from "../domain/record-model.ts";
+import type { SubagentState, ModelOverride } from "../domain/subagent-model.ts";
 
 // ============================================================
 // 应答契约（§7.1 两型 + 错误应答 / run 级聚合）
@@ -84,7 +84,7 @@ export type SetModelReply =
 
 /** setModel 目标（作用域分流判据，§6.1 决策一的作用域分流）。 */
 export type ModelSwitchTarget =
-  | { domain: "chat"; record: SubagentSession }
+  | { domain: "chat"; record: SubagentState }
   | { domain: "workflow-run"; runId: string };
 
 // ============================================================
@@ -121,9 +121,9 @@ export interface ModelSwitchDeps { // oe-exempt:20261006:framework:setModel 编�
  * 对象），两面都未写——调用方（writeChatOverride）必须同步跳过内存记录表，禁止
  * 「持久化缺失而内存生效」的双介质状态（dmg-r1-10）。
  */
-readonly markModelOverride: (record: SubagentSession, override: ModelOverride) => boolean;
+readonly markModelOverride: (record: SubagentState, override: ModelOverride) => boolean;
   /** chat 域目标引擎解析（与派发链同一路由裁决——resolveRoundEnginePort 同款形态）。 */
-  readonly resolveEnginePort: (record: Pick<SubagentSession, "engine" | "engineHandle" | "id">) => EnginePort;
+  readonly resolveEnginePort: (record: Pick<SubagentState, "engine" | "engineHandle" | "id">) => EnginePort;
   /**
    * 引擎 setModel 转发通道（签名 = SDK SetModelParams→SetModelResult）。生产实装 =
    * EnginePort.setModel 协议转发（U3 实装的可选能力部分——manifest capabilities.setModel
@@ -403,7 +403,7 @@ const logger = getLogger("subagents");
  *  切换的行 1 场景转报失败反而虚构），缺陷由 warn 日志暴露给排障链。 */
 function writeChatOverride(
   deps: ModelSwitchDeps,
-  record: SubagentSession,
+  record: SubagentState,
   override: ModelOverride,
 ): void {
   if (!deps.markModelOverride(record, override)) {
@@ -420,7 +420,7 @@ function writeChatOverride(
 /** 写 + 提示性应答（处置表行 5/6——已记录型，不携带档位值）。 */
 function recordChatOverride(
   deps: ModelSwitchDeps,
-  record: SubagentSession,
+  record: SubagentState,
   override: ModelOverride,
   notice: string,
 ): SetModelReply {

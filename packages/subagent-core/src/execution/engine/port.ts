@@ -37,7 +37,7 @@ import type { ModelCatalogEntry, ResumeAnchor } from "@zhushanwen/subagent-engin
 
 import type { AgentCallOpts } from "../../shared/agent-call-types.ts";
 import type { ModelInfo } from "../assembly/model-resolver.ts";
-import type { ExecutionMode } from "../domain/record-types.ts";
+import type { ExecutionMode } from "../domain/subagent-types.ts";
 import type { AgentStreamSink } from "../../shared/agent-stream.ts";
 import type { AgentEvent } from "../assembly/types.ts";
 import type {
@@ -65,8 +65,8 @@ import type {
  * server 实现（未来 driver host）时接口不动。
  */
 export interface EngineRunContext {
-  /** = record.id（`sa-<uuid>`，生产源 record-access.ts 的 sa-${crypto.randomUUID()}）——journal 文件名。 */
-  taskId: string;
+  /** = record.id（`sa-<uuid>`，生产源 subagent-access.ts 的 sa-${crypto.randomUUID()}）——journal 文件名。 */
+  subagentId: string;
   /** abort 分级入口（D1：引擎原生中断 → 公共杀链兜底）。 */
   signal?: AbortSignal;
   /** 事件流出口（host 消费后统一落 journal，D6 第②级）。 */
@@ -87,14 +87,14 @@ export interface EngineRunContext {
    */
   stream?: AgentStreamSink;
   /**
-   * [F6] 根 session id（SubagentService.sessionRootId 注入）——pi 引擎 engine_open 归属键
-   * SESSION_ID 的权威来源（经 wire ctx.sessionRootId → server 还原 → SpawnRunParams
+   * [F6] 根 session id（SubagentService.mainSessionId 注入）——pi 引擎 engine_open 归属键
+   * SESSION_ID 的权威来源（经 wire ctx.mainSessionId → server 还原 → SpawnRunParams
    * → buildChildEnv）。刻意走 per-run ctx 而非 EngineClient 的进程级 env：客户端按
    * 引擎缓存为惰性单例，进程级 env 在 pi fork 换 sessionId 后会陈旧；per-run ctx 恒
    * 新鲜，且与 RECORD_ID 已有的 per-run 形态一致。additive：undefined/null/空串不
    * 上 wire，zcode 等引擎忽略。
    */
-  sessionRootId?: string;
+  mainSessionId?: string;
   /**
    * [Option C 协议化] 权威 subagent session 目录（getSubagentSessionDir(agentDir,
    * rootCwd) 宿主推导值）——经 wire ctx.sessionDir 送达 pi 引擎组装 `--session-dir`。
@@ -133,7 +133,7 @@ export interface EngineRunContext {
   /**
    * [W3 v1.x → H1 U6 终态] 会话形态参数（协议 run.params.resume 的 EngineRunContext
    * 承载位，键已随 U6 键切换从 `chat` 泛化为 `resume`）：
-   *   - recordId：core 预建 record 的关联键（引擎据此上报 childSpawned/childStateChanged
+   *   - subagentId：core 预建 record 的关联键（引擎据此上报 childSpawned/childStateChanged
    *     的 record 键形态与 handle 锚定）——会话形态回合（message 续聊回合，task.conversation
    *     协议键已随 modeless 波2 删除）必传；
    *   - resume：续聊锚点（record.sessionFile 续写原文件；pi 消费
@@ -141,7 +141,7 @@ export interface EngineRunContext {
    * 类型权威 = SDK RunResumeParams（remote-engine 直传，结构互证由 implements 关系
    * 在 typecheck 期承载）。一次性回合不传，wire 上不出现该键。
    */
-  resume?: { recordId: string; resume?: ResumeAnchor };
+  resume?: { subagentId: string; resume?: ResumeAnchor };
 }
 
 // ============================================================
@@ -184,11 +184,11 @@ export interface EnginePort {
 
   /**
    * D7（factory 初始化 + 版本变化检测触发；opts.force 跳过缓存强探）。
-   * opts.rootSessionId（DC-12）：调用方注入的权威根——probe 与后续 run 命中同一
+   * opts.mainSessionId（DC-12）：调用方注入的权威根——probe 与后续 run 命中同一
    * (socket, root) 共享连接（双连接 = runtime 双 spawn 引擎 + rebind 的 3s close
    * grace 等待）；缺席时 runtime transport 以 control env 的 spawn 期值回落。
    */
-  probe(opts?: { force?: boolean; rootSessionId?: string }): Promise<ProbeReport>;
+  probe(opts?: { force?: boolean; mainSessionId?: string }): Promise<ProbeReport>;
 
   /** D1 主语义：fire-to-completion。[D6 合流] task = AgentCallOpts（单一任务形状，
    *  原 AgentTaskSpec 已并入——字段裁定见 orchestration/models/types.ts）。会话形态

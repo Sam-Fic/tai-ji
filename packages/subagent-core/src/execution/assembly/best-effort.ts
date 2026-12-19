@@ -82,12 +82,12 @@ function reportStalePiSkip(context: string): void {
  * ——「stale pi 抛错不得升格为未处理 promise 拒绝」（pi rpc 模式无未处理拒绝处理器，
  * Node 默认 exit 1，见登记 §1.4）。
  *
- * 消费方 = notify-host / record-store / finalize-record / chat-rounds /
+ * 消费方 = notify-host / subagent-store / subagent-finalize / chat-rounds /
  * subagent-service 的 `pi?.` 调用点（通知侧 + 条目范围，全部属「失败不影响主流程判定」
  * 的旁路通道；record 终态/轮终的磁盘权威面走 journal/manifest，不经此通道）。
  *
  * `rethrowNonStale: true` 供「失败传播是设计契约、上游有自己的围栏与留痕」的写点
- * （recoverEntryOnlyOrphans 的纠偏 entry，record-access try/catch 吸收 + orphanJudged
+ * （recoverEntryOnlyOrphans 的纠偏 entry，subagent-access try/catch 吸收 + orphanJudged
  * 防重缓存语义依赖）：stale 类照吞（缺陷修复侧），非 stale 原样上抛不吞真实异常。
  */
 export function bestEffortPiCall<T>(

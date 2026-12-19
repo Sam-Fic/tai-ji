@@ -41,7 +41,7 @@ import type {
 } from "../../shared/run-event-contracts.ts";
 // 【D1 拆边 Class C 第 3 步】默认 journal 目录的模块锚推导（原 terminal-actions 依赖，
 // 随目录解析集群一并迁入；assembly 叶子方向，persistence → assembly 既有先例）。
-// [session-store-layout-inversion D2/D3] 模块锚 = 进程级当前 rootSessionId 绑定的
+// [session-store-layout-inversion D2/D3] 模块锚 = 进程级当前 mainSessionId 绑定的
 // session 存储树 runs 目录（`<root>/<rootSid>/workflow/runs/`）。
 import { resolvePiWorkflowRunsDir } from "../assembly/workflow-state-root.ts";
 
@@ -272,7 +272,7 @@ export function createRunEventJournal(dir: string): RunEventJournal {
 // ══════════════════════════════════════════════════════════════
 
 /** journal 实例缓存（按目录 keyed）与测试注入点（生产目录 = 进程级当前
- *  rootSessionId 绑定的 runs 目录，惰性解析）。keyed 缓存（ADR-0081）：per-call
+ *  mainSessionId 绑定的 runs 目录，惰性解析）。keyed 缓存（ADR-0081）：per-call
  *  目录参数化后同进程可并存多个目录的 journal 实例（runtime 启动扫描收编 ≠ pi 壳
  *  模块锚目录），单值缓存会让两目录互相踢缓存——Map 按目录各持一份，单写者纪律
  *  不受影响（同一 run 恒同目录）。 */
@@ -417,7 +417,7 @@ function warnWf2ReadOnce(key: string, message: string): void {
 
 /**
  * wf2 run journal 路径解析：显式 runsDir 优先，缺省经进程锚 resolvePiWorkflowRunsDir()
- *（SessionBaselines.initSession 绑定 rootSessionId）。非 wf2 runId 或锚未绑定 → undefined
+ *（SessionBaselines.initSession 绑定 mainSessionId）。非 wf2 runId 或锚未绑定 → undefined
  *（调用方按保守空读处理，不向派发主链抛错）。
  */
 export function workflow2JournalPathFor(runId: string, runsDir?: string): string | undefined {
@@ -428,7 +428,7 @@ export function workflow2JournalPathFor(runId: string, runsDir?: string): string
   } catch (err) {
     warnWf2ReadOnce(
       `path:${runId}`,
-      `workflow2 journal path not resolvable for ${runId} (rootSessionId anchor unbound) — treating as empty: ${err instanceof Error ? err.message : String(err)}`,
+      `workflow2 journal path not resolvable for ${runId} (mainSessionId anchor unbound) — treating as empty: ${err instanceof Error ? err.message : String(err)}`,
     );
     return undefined;
   }

@@ -220,8 +220,8 @@ function staticShape(source) {
     writeFileSync(scriptPath, src)
     const { ports, dispatchLog } = makeFakePorts({})
     const engine = new Workflow2Engine(ports)
-    const started = await engine.startRun({ rootSessionId: 'b18-n5', scriptPath, args: {} })
-    const journalPath = journalPathOf({ dataDir, rootSessionId: 'b18-n5' }, started.runId)
+    const started = await engine.startRun({ mainSessionId: 'b18-n5', scriptPath, args: {} })
+    const journalPath = journalPathOf({ dataDir, mainSessionId: 'b18-n5' }, started.runId)
     const settled = await waitForEvent(journalPath, (e) => e.type === 'run.settled', 30000)
     const events = readEvents(journalPath) ?? []
     obs('n5.callback-executes', dispatchLog.length === 3, `dispatched=${JSON.stringify(dispatchLog.map((d) => d.name))} want=3（两次迭代臂各一 + after-loop）`)

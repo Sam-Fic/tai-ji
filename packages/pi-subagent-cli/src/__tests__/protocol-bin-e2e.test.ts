@@ -202,7 +202,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       const childSpawned = await host.waitForReverse("host/childSpawned");
       const childPid = (childSpawned.params as { pid: number }).pid;
       expect(Number.isInteger(childPid)).toBe(true);
-      expect(typeof (childSpawned.params as { recordId: string }).recordId).toBe("string");
+      expect(typeof (childSpawned.params as { subagentId: string }).subagentId).toBe("string");
       host.replyReverse(String(childSpawned.id), { ok: true });
 
       // host/log 是条件通道（仅引擎有 warn/error 时发出）——不在此等待，
@@ -231,7 +231,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         outcome: { content: string; sessionId?: string; usage?: { input: number } };
       };
       expect(runResult.handle.engineId).toBe("pi");
-      expect(runResult.handle.sessionRef.recordId).toBe("run-e2e-1");
+      expect(runResult.handle.sessionRef.subagentId).toBe("run-e2e-1");
       expect(typeof runResult.handle.sessionRef.sessionFile).toBe("string");
       expect(runResult.outcome.content).toContain("final answer");
       expect(runResult.outcome.usage?.input).toBeGreaterThan(0);
@@ -283,8 +283,8 @@ function propeOk(status: number | null): boolean {
 // + fake-pi-chat.mjs（PATH 注入，每轮一进程——agent_settled 后引擎杀链收割）。
 // 覆盖 chat-run 统一的线上形态（设计 docs/architecture/subagent-chat-run-unification.md
 // §3.3 D6/D7 + §5 U3 验收「resume run 续写同文件、历史召回」）：
-//   ① 首轮 run chat（无 resume）→ 反向帧链（childSpawned[recordId]/
-//      streamDelta[runId]）→ run 应答（handle 锚 recordId）→ 收割
+//   ① 首轮 run chat（无 resume）→ 反向帧链（childSpawned[subagentId]/
+//      streamDelta[runId]）→ run 应答（handle 锚 subagentId）→ 收割
 //      （childStateChanged exited 上报）；不经 ChatSessionRegistry——无轮次相位帧；
 //   ② 续聊 = 新 run chat + resume（首轮 sessionFile）→ fake 从同文件读到首轮写入
 //      的历史（构造性召回断言：当且仅当 --session 穿透正确）→ run 应答 sessionFile
@@ -304,9 +304,9 @@ async function initialize(host: FakeHost, dataDir: string): Promise<void> {
 }
 
 /** 收割链自动应答：等 childStateChanged exited（数据范围）并回 ack，防引擎侧反向等待挂起。 */
-async function awaitReaped(host: FakeHost, recordId: string): Promise<void> {
+async function awaitReaped(host: FakeHost, subagentId: string): Promise<void> {
   const exited = await host.waitForReverse("host/childStateChanged");
-  expect(exited.params).toMatchObject({ recordId, state: "exited" });
+  expect(exited.params).toMatchObject({ subagentId, state: "exited" });
   host.replyReverse(String(exited.id), { ok: true });
 }
 
@@ -335,7 +335,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     host = new FakeHost({ TAIJI_AGENT_DATA_DIR: dataDir, FAKE_PI_MODE: "chat" });
     await initialize(host, dataDir);
 
-    // ① 首轮 run chat（无 resume）：反向帧链（recordId 锚定）→ run 应答。
+    // ① 首轮 run chat（无 resume）：反向帧链（subagentId 锚定）→ run 应答。
     // sessionDir = 宿主真实形态必传字段（remote-engine 恒传，缺失 fail-fast
     // engine_not_found）——取测试 tmp 目录子路径（fake recursive mkdir 兜底，
     // 不碰真实目录），首轮与 resume 轮同传。
@@ -348,11 +348,11 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         model: "fake-provider/fake-model",
         streamMode: "stream",
       },
-      resume: { recordId: "rec-chat-1" },
+      resume: { subagentId: "rec-chat-1" },
     });
 
     const childSpawned = await host.waitForReverse("host/childSpawned");
-    expect((childSpawned.params as { recordId: string }).recordId).toBe("rec-chat-1");
+    expect((childSpawned.params as { subagentId: string }).subagentId).toBe("rec-chat-1");
     host.replyReverse(String(childSpawned.id), { ok: true });
 
     const firstDelta = await host.waitForReverse("host/streamDelta");
@@ -362,7 +362,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     const runFrame = await runP;
     expect(runFrame.error).toBeUndefined();
     const runResult = runFrame.result as { handle: { sessionRef: Record<string, string> }; outcome: { content: string } };
-    expect(runResult.handle.sessionRef.recordId).toBe("rec-chat-1");
+    expect(runResult.handle.sessionRef.subagentId).toBe("rec-chat-1");
     const sessionFile = runResult.handle.sessionRef.sessionFile;
     expect(typeof sessionFile).toBe("string");
     expect(runResult.outcome.content).toBe("chat-first-answer");
@@ -389,12 +389,12 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       task: { prompt: "continue" },
       ctx: { cwd: dataDir, sessionDir: path.join(dataDir, "subagent-sessions"), model: "fake-provider/fake-model" },
       resume: {
-        recordId: "rec-chat-1",
-        resume: { sessionRef: { recordId: "rec-chat-1", sessionFile }},
+        subagentId: "rec-chat-1",
+        resume: { sessionRef: { subagentId: "rec-chat-1", sessionFile }},
       },
     });
     const resumeSpawned = await host.waitForReverse("host/childSpawned");
-    expect((resumeSpawned.params as { recordId: string }).recordId).toBe("rec-chat-1");
+    expect((resumeSpawned.params as { subagentId: string }).subagentId).toBe("rec-chat-1");
     host.replyReverse(String(resumeSpawned.id), { ok: true });
 
     const resumeFrame = await resumeP;

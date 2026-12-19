@@ -158,34 +158,34 @@ describe("reconstructFromFile", () => {
       expect(rec!.result).toBe("");
     });
 
-    it("读出 identity 里的 rootSessionId", () => {
+    it("读出 identity 里的 mainSessionId", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "bg-1", agent: "w", mode: "background", task: "t", startedAt: 100, rootSessionId: "sess-A" }),
+        identityEntry({ id: "bg-1", agent: "w", mode: "background", task: "t", startedAt: 100, mainSessionId: "sess-A" }),
         assistantEntry([{ type: "text", text: "ok" }]),
       ]);
       const rec = reconstructFromFile(filePath);
-      expect(rec!.rootSessionId).toBe("sess-A");
+      expect(rec!.mainSessionId).toBe("sess-A");
     });
 
-    it("旧文件 identity 写 parentSessionId → fallback 读到 rootSessionId（向后兼容）", () => {
+    it("旧文件 identity 写 parentSessionId → fallback 读到 mainSessionId（向后兼容）", () => {
       writeJsonl([
         headerLine(),
         identityEntry({ id: "bg-1", agent: "w", mode: "background", task: "t", startedAt: 100, parentSessionId: "sess-legacy" }),
         assistantEntry([{ type: "text", text: "ok" }]),
       ]);
       const rec = reconstructFromFile(filePath);
-      expect(rec!.rootSessionId).toBe("sess-legacy");
+      expect(rec!.mainSessionId).toBe("sess-legacy");
     });
 
-    it("identity 无 rootSessionId（旧文件）→ rootSessionId 为 undefined", () => {
+    it("identity 无 mainSessionId（旧文件）→ mainSessionId 为 undefined", () => {
       writeJsonl([
         headerLine(),
         identityEntry({ id: "bg-1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
         assistantEntry([{ type: "text", text: "ok" }]),
       ]);
       const rec = reconstructFromFile(filePath);
-      expect(rec!.rootSessionId).toBeUndefined();
+      expect(rec!.mainSessionId).toBeUndefined();
     });
 
     it("读出 identity 里的 slug", () => {
@@ -208,25 +208,25 @@ describe("reconstructFromFile", () => {
       expect(rec!.slug).toBe("");
     });
 
-    it("读出 identity 里的 parentRecordId/depth（递归层级）", () => {
+    it("读出 identity 里的 parentSubagentId/depth（递归层级）", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "run-2", agent: "w", mode: "background", task: "t", startedAt: 100, rootSessionId: "sess-A", parentRecordId: "run-1", depth: 2 }),
+        identityEntry({ id: "run-2", agent: "w", mode: "background", task: "t", startedAt: 100, mainSessionId: "sess-A", parentSubagentId: "run-1", depth: 2 }),
         assistantEntry([{ type: "text", text: "ok" }]),
       ]);
       const rec = reconstructFromFile(filePath);
-      expect(rec!.parentRecordId).toBe("run-1");
+      expect(rec!.parentSubagentId).toBe("run-1");
       expect(rec!.depth).toBe(2);
     });
 
-    it("旧文件无 parentRecordId/depth → 兜底 undefined/0（顶层）", () => {
+    it("旧文件无 parentSubagentId/depth → 兜底 undefined/0（顶层）", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "bg-1", agent: "w", mode: "background", task: "t", startedAt: 100, rootSessionId: "sess-A" }),
+        identityEntry({ id: "bg-1", agent: "w", mode: "background", task: "t", startedAt: 100, mainSessionId: "sess-A" }),
         assistantEntry([{ type: "text", text: "ok" }]),
       ]);
       const rec = reconstructFromFile(filePath);
-      expect(rec!.parentRecordId).toBeUndefined();
+      expect(rec!.parentSubagentId).toBeUndefined();
       expect(rec!.depth).toBe(0);
     });
 
@@ -625,7 +625,7 @@ describe("轻量 identity 扫描（readIdentityHeader / readIdentityTail / readI
       JSON.stringify({ type: "thinking_level_change", thinkingLevel: "high", timestamp: new Date(600).toISOString() }),
       JSON.stringify(identityEntry({
         id: "bg-9", agent: "worker", mode: "sync", task: "scan", startedAt: 42,
-        slug: "s9", rootSessionId: "sess-R", depth: 1, forkDepth: 0,
+        slug: "s9", mainSessionId: "sess-R", depth: 1, forkDepth: 0,
       })),
     ]);
     expect(readIdentityHeader(filePath)).toEqual({
@@ -635,8 +635,8 @@ describe("轻量 identity 扫描（readIdentityHeader / readIdentityTail / readI
       task: "scan",
       slug: "s9",
       startedAt: 42,
-      rootSessionId: "sess-R",
-      parentRecordId: undefined,
+      mainSessionId: "sess-R",
+      parentSubagentId: undefined,
       depth: 1,
       forkDepth: 0,
       worktree: undefined,
@@ -704,7 +704,7 @@ describe("轻量 identity 扫描（readIdentityHeader / readIdentityTail / readI
     expect(readIdentityTail(filePath)?.id).toBe("bg-after-trunc");
   });
 
-  it("旧 identity（parentSessionId、无 slug/depth）→ rootSessionId fallback + slug 兜底空串 + depth 0", () => {
+  it("旧 identity（parentSessionId、无 slug/depth）→ mainSessionId fallback + slug 兜底空串 + depth 0", () => {
     writeRaw([
       JSON.stringify(headerLine()),
       JSON.stringify(identityEntry({ id: "bg-old", agent: "w", mode: "background", task: "t", startedAt: 1, parentSessionId: "sess-legacy" })),
@@ -712,7 +712,7 @@ describe("轻量 identity 扫描（readIdentityHeader / readIdentityTail / readI
     expect(readIdentityHeader(filePath)).toMatchObject({
       id: "bg-old",
       slug: "",
-      rootSessionId: "sess-legacy",
+      mainSessionId: "sess-legacy",
       depth: 0,
       forkDepth: undefined,
     });

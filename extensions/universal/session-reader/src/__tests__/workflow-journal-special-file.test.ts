@@ -43,7 +43,7 @@ function journalLines(): string[] {
   return [
     {
       v: 1, seq: 1, ts: 1700000000000, type: 'run.created',
-      runId: RUN_ID, rootSessionId: SID, workflowName: 'demo',
+      runId: RUN_ID, mainSessionId: SID, workflowName: 'demo',
       displayScriptPath: '/tmp/demo.js', scriptSource: 'log("x");', args: {},
     },
     { v: 1, seq: 2, ts: 1700000000001, type: 'step.settled', stepIndex: 0, attempt: 1, outcome: 'done', sessionFile: MEMBER_SESSION_FILE },

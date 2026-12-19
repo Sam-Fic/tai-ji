@@ -3,7 +3,7 @@
 //
 // 三视角：
 //   ①使用者（宿主 widget 区视角）——按钮声明形状：行内操作槽 TreeItem.actions 条目的
-//     commandId（宿主薄命令，宿主侧 commandExecutor 分叉转 session 域 RPC）/ args（recordId、
+//     commandId（宿主薄命令，宿主侧 commandExecutor 分叉转 session 域 RPC）/ args（subagentId、
 //     slug+task、runId——只含标量，协议 AP-3 校验口径）/ danger 档 / confirm 两段式
 //     文案；渲染条件（retry 仅 failed 行且任务原文在场、abort 仅 running、resume 仅
 //     interrupted）；无按钮的行无 actions 字段（「查看」入口 = 行 hostAction 不受影响）；
@@ -32,11 +32,11 @@ import {
   trayWidgetMocks,
 } from "./tray-widget-test-fixtures.ts";
 
-import type { SubagentRecordView } from "@zhushanwen/subagent-core";
+import type { SubagentView } from "@zhushanwen/subagent-core";
 import { buildSubagentTrayWidget } from "../interface/gui/tray-widget.ts";
 
 /** subagent 托盘 widget 构造（中文文案 locale 固定）。 */
-function subagentWidget(records: readonly SubagentRecordView[]): ReturnType<typeof buildSubagentTrayWidget> {
+function subagentWidget(records: readonly SubagentView[]): ReturnType<typeof buildSubagentTrayWidget> {
   return buildSubagentTrayWidget(records, TRAY_TEST_LOCALE);
 }
 
@@ -46,7 +46,7 @@ beforeEach(() => {
 });
 
 describe("buildSubagentTrayWidget 行内操作按钮（M3，使用者视角）", () => {
-  it("running 行取消按钮：commandId=taiji.subagentCancel + args.recordId + danger 档 + confirm「确认取消？」", () => {
+  it("running 行取消按钮：commandId=taiji.subagentCancel + args.subagentId + danger 档 + confirm「确认取消？」", () => {
     const widget = subagentWidget([
       makeRecord({ id: "rec-run", agent: "reviewer", slug: "rev", status: "running", stopReason: undefined }),
     ]);
@@ -58,7 +58,7 @@ describe("buildSubagentTrayWidget 行内操作按钮（M3，使用者视角）",
         label: "取消",
         kind: "danger",
         commandId: "taiji.subagentCancel",
-        args: { recordId: "rec-run" },
+        args: { subagentId: "rec-run" },
         confirm: "确认取消？",
       },
     ]);
@@ -66,7 +66,7 @@ describe("buildSubagentTrayWidget 行内操作按钮（M3，使用者视角）",
     expect(rowHostAction(runningItems[0])).toEqual({
       kind: "drawer",
       tabId: "ui.subagent",
-      params: { recordId: "rec-run" },
+      params: { subagentId: "rec-run" },
     });
   });
 
@@ -97,7 +97,7 @@ describe("buildSubagentTrayWidget 行内操作按钮（M3，使用者视角）",
     expect(rowHostAction(endedItems[0])).toEqual({
       kind: "drawer",
       tabId: "ui.subagent",
-      params: { recordId: "rec-fail-notask" },
+      params: { subagentId: "rec-fail-notask" },
     });
   });
 
@@ -112,7 +112,7 @@ describe("buildSubagentTrayWidget 行内操作按钮（M3，使用者视角）",
     expect(rowHostAction(endedItems[0])).toEqual({
       kind: "drawer",
       tabId: "ui.subagent",
-      params: { recordId: "rec-fail-noslug" },
+      params: { subagentId: "rec-fail-noslug" },
     });
   });
 
@@ -166,7 +166,7 @@ describe("buildSubagentTrayWidget 行内操作按钮（M3，使用者视角）",
     expect(doneRow).not.toHaveProperty("actions");
   });
 
-  it("同段多 failed 行：按钮 id 逐行唯一（cancel-/retry-<recordId>，同段多行不串台）", () => {
+  it("同段多 failed 行：按钮 id 逐行唯一（cancel-/retry-<subagentId>，同段多行不串台）", () => {
     const widget = subagentWidget([
       makeFailedRecord({ id: "rec-fail-a", slug: "rev-a" }),
       makeFailedRecord({ id: "rec-fail-b", slug: "rev-b", task: "第二个任务" }),
