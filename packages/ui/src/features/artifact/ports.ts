@@ -49,6 +49,25 @@ export function resolveArtifactRendererContent(artifact: ArtifactRef): Promise<A
   return contentPort(artifact)
 }
 
+/** svg / image 渲染 URL 端口（renderer main.ts 注入：image-source-resolver → local-file://，
+ *  img-src CSP 只放行 data:/blob:/local-file:，loopback http 不在 img-src 白名单）。 */
+export type ArtifactRendererMediaUrlResult =
+  | { ok: true; url: string }
+  | { ok: false; reason: string }
+
+export type ArtifactRendererMediaUrlPort = (artifact: ArtifactRef) => Promise<ArtifactRendererMediaUrlResult>
+
+let mediaUrlPort: ArtifactRendererMediaUrlPort | null = null
+
+export function setArtifactRendererMediaUrlPort(next: ArtifactRendererMediaUrlPort | undefined | null): void {
+  mediaUrlPort = next ?? null
+}
+
+export function resolveArtifactRendererMediaUrl(artifact: ArtifactRef): Promise<ArtifactRendererMediaUrlResult> {
+  if (mediaUrlPort === null) return Promise.resolve({ ok: false, reason: 'unavailable' })
+  return mediaUrlPort(artifact)
+}
+
 export type ArtifactRendererRegistration = {
   kind: string
   anchorKinds: readonly import('@zhushanwen/extension-protocol').AnchorKind[]

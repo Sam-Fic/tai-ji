@@ -3,8 +3,8 @@
  */
 export { registerArtifactRenderer, resolveArtifactRenderer, ARTIFACT_TARGET_WIDTHS } from './registry'
 export type { ArtifactRendererRegistration } from './registry'
-export { setArtifactRendererUrlPort, resolveArtifactRendererUrl, setArtifactRendererContentPort, resolveArtifactRendererContent, setArtifactOverlayOpener, openArtifactOverlayViaPort, setArtifactBenchPathOpener, openArtifactBenchFromPath } from './ports'
-export type { ArtifactRendererUrlPort, ArtifactRendererUrlResult, ArtifactRendererContentPort, ArtifactRendererContentResult } from './ports'
+export { setArtifactRendererUrlPort, resolveArtifactRendererUrl, setArtifactRendererContentPort, resolveArtifactRendererContent, setArtifactRendererMediaUrlPort, resolveArtifactRendererMediaUrl, setArtifactOverlayOpener, openArtifactOverlayViaPort, setArtifactBenchPathOpener, openArtifactBenchFromPath } from './ports'
+export type { ArtifactRendererUrlPort, ArtifactRendererUrlResult, ArtifactRendererContentPort, ArtifactRendererContentResult, ArtifactRendererMediaUrlPort, ArtifactRendererMediaUrlResult } from './ports'
 export { useArtifactBridge, deriveAnchorPresentation } from './useArtifactBridge'
 export type { ArtifactBridgeController, BridgeStatus, ArtifactBridgeOptions } from './useArtifactBridge'
 

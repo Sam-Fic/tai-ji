@@ -23,8 +23,8 @@ import { installHeapObserver } from './boot/heap-observer'
 import { deriveCanvasOverlaySnapshot, registerCanvasOverlayBridge } from './composables/use-canvas-sync'
 import { openCanvasTab } from './components/panel/workflow-viz/overlay/workflow-viz-overlay'
 import { getArtifactCachePutPort, getArtifactLoopbackUrlPort, getArtifactPreviewReadPort, getDataDir, getImageCacheWritePort, getImageSourceReadPort } from './lib/ipc'
-import { setArtifactRendererUrlPort, setArtifactRendererContentPort, setArtifactOverlayOpener, setArtifactBenchPathOpener, ensureBuiltinArtifactRenderers } from '@taiji/ui/features/artifact'
-import { resolveArtifactPreviewUrl, readArtifactSource } from '@taiji/core'
+import { setArtifactRendererUrlPort, setArtifactRendererContentPort, setArtifactRendererMediaUrlPort, setArtifactOverlayOpener, setArtifactBenchPathOpener, ensureBuiltinArtifactRenderers } from '@taiji/ui/features/artifact'
+import { resolveArtifactPreviewUrl, readArtifactSource, resolveImageSrc } from '@taiji/core/domain/chat'
 import { artifactsRelPathOf } from '@taiji/shared'
 import { registerVidOwnerResolver } from '@taiji/shared'
 import { useWorkflowStore } from './stores/workflow'
@@ -97,6 +97,17 @@ setArtifactRendererContentPort(async (artifact) => {
     const reason = (e as { reason?: string }).reason
     return { ok: false, reason: reason ?? 'read_failed' }
   }
+})
+setArtifactRendererMediaUrlPort(async (artifact) => {
+  const dataDir = await getDataDir()
+  if (!dataDir) return { ok: false, reason: 'unavailable' }
+  const prefix = `${artifact.sessionId}/`
+  const relPath = artifact.artifactId.startsWith(prefix) ? artifact.artifactId.slice(prefix.length) : artifact.artifactId
+  const absPath = `${dataDir.replace(/\/$/, '')}/ext-sessions/${artifact.sessionId}/artifacts/${relPath}`
+  // image-source-resolver：本地模式直通 local-file://（img-src CSP 白名单）；远程模式经客户端缓存
+  const url = await resolveImageSrc(artifact.sessionId, absPath)
+  if (!url) return { ok: false, reason: 'unavailable' }
+  return { ok: true, url }
 })
 setArtifactOverlayOpener((key, sessionId) => openArtifactOverlay(key, sessionId))
 setArtifactBenchPathOpener((sessionId, absPath) => {

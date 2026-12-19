@@ -31,9 +31,8 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ArtifactRef } from '@zhushanwen/extension-protocol'
-import { randomUuid } from '@taiji/core'
 import { getViewState, setViewState } from '@taiji/core/domain/artifact'
-import { resolveArtifactRendererUrl } from './ports'
+import { resolveArtifactRendererMediaUrl } from './ports'
 import { ARTIFACT_TARGET_WIDTHS } from './registry'
 
 const props = defineProps<{ artifact: ArtifactRef }>()
@@ -93,13 +92,15 @@ async function reload(): Promise<void> {
   const token = ++loadToken
   state.value = { kind: 'loading' }
   scrollRestored = false
-  const res = await resolveArtifactRendererUrl(props.artifact, props.artifact.revision, randomUuid())
+  const res = await resolveArtifactRendererMediaUrl(props.artifact)
   if (token !== loadToken) return
   if (!res.ok) {
     state.value = { kind: 'error', reason: res.reason }
     return
   }
-  state.value = { kind: 'ready', url: res.url }
+  // revision 作 cache-buster（local-file 直通 URL 内容可变；远程缓存 URL 本就内容寻址，附加无害）
+  const sep = res.url.includes('?') ? '&' : '?'
+  state.value = { kind: 'ready', url: `${res.url}${sep}r=${encodeURIComponent(props.artifact.revision)}` }
 }
 
 watch(() => props.artifact.revision, () => { void reload() })
