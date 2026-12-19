@@ -10,7 +10,7 @@
  *
  * env 卫生：数据目录为探针自建 tmp（selfCleanEnv），不触碰真实 ~/.taiji。
  */
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { selfCleanEnv } from './lib/probe-env.mjs'
 
@@ -52,7 +52,11 @@ if (!retentionSrc.includes("'pi-holder-stderr.log'")) {
   throw new Error('log-retention fixed-name set does not contain pi-holder-stderr.log')
 }
 
-for (const [name, src] of [['holder/index.ts', holderIndexSrc], ['main.ts', mainSrc]]) {
+// C14 扩面：holder 全目录非测试 .ts（组合根 + supervisor/controller 等全部生产文件）+ main.ts
+const holderNotificationSrcs = readdirSync(join(MAIN_DIR, 'holder'))
+  .filter((f) => f.endsWith('.ts'))
+  .map((f) => [`holder/${f}`, readFileSync(join(MAIN_DIR, 'holder', f), 'utf8')])
+for (const [name, src] of [...holderNotificationSrcs, ['main.ts', mainSrc]]) {
   if (src.includes('new Notification(')) throw new Error(`${name}: system notification call present (user-visible surface must reuse runtime-failed chain)`)
 }
 

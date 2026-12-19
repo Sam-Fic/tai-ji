@@ -14,7 +14,7 @@
  * 4. worker-caps：renderer / mobile-renderer / ui 三包 test script 含 --maxWorkers=2
  *    （A3，只降不升）。
  * 5. case-counts-kept：markdown-incremental junit 用例数 ≥ 48 且 skipped = 0（A4 不删
- *    用例）；chat-log-property 用例数 ≥ 1 且 skipped = 0（A5 撤销，文件不动）。
+ *    用例）；chat-log-property 用例数 ≥ 1 且 skipped = 0（A5 补做：steps 2000→1000（用例数与 expect 调用数不变））。
  *    轻形态优先：读包 junit（新鲜判据 = junit mtime ≥ 测试文件 mtime 且套件在册）；
  *    缺失/过期/套件缺失 → 单文件跑一次再解析（vitest run <file>，产物即同款 junit）。
  * 6. expect-counts-kept：markdown-incremental 源码 `expect(` 计数 ≥ 202、
