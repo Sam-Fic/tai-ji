@@ -13,6 +13,9 @@
  *  - TC13：dispose 幂等（重复调用安全）
  *  - 渲染：renderPermissionFooterLine 四档模式 + enabled/disabled
  *  - 字面量跨端一致：FOOTER_HANDSHAKE_KEY / REQUEST_RENDER_KEY 与 statusline owner 端 ===
+ *
+ * statusline-palette.test.ts（paletteFromTheme）已并入本文件（test-growth cpuSeconds
+ * 棘轮，2026-12-19）：同属 footer/statusline 渲染面，用例原样保留在文末。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -34,6 +37,7 @@ import {
 	REQUEST_RENDER_KEY,
 	requestFooterRender,
 } from "../footer-provider.js";
+import { paletteFromTheme } from "../statusline-palette.js";
 import type { PermissionPalette } from "../statusline-palette.js";
 import type { PermissionMode } from "../types.js";
 import { MODE_LABELS } from "../types.js";
@@ -348,5 +352,84 @@ describe("协议字面量跨端一致（permission consumer === statusline owner
 
 	it("REQUEST_RENDER_KEY 是 Symbol.for 同一字符串", () => {
 		expect(REQUEST_RENDER_KEY).toBe(Symbol.for("@zhushanwen/pi-statusline.requestRender"));
+	});
+});
+
+// ══════ 来源: statusline-palette.test.ts ══════
+
+/** 构造 mock theme：fg 是 spy，记录 (token, text) 调用并原样返回 text。 */
+function makeMockTheme(): {
+	theme: { fg: (token: string, text: string) => string };
+	fg: ReturnType<typeof vi.fn>;
+} {
+	const fg = vi.fn((_token: string, text: string): string => text);
+	return { theme: { fg }, fg };
+}
+
+describe("paletteFromTheme", () => {
+	it("dim → theme.fg('dim', s)", () => {
+		const { theme, fg } = makeMockTheme();
+		const palette = paletteFromTheme(theme);
+		const result = palette.dim("muted text");
+		expect(result).toBe("muted text");
+		expect(fg).toHaveBeenCalledWith("dim", "muted text");
+	});
+
+	it("text → theme.fg('text', s)", () => {
+		const { theme, fg } = makeMockTheme();
+		const palette = paletteFromTheme(theme);
+		const result = palette.text("main body");
+		expect(result).toBe("main body");
+		expect(fg).toHaveBeenCalledWith("text", "main body");
+	});
+
+	it("accent → theme.fg('accent', s)", () => {
+		const { theme, fg } = makeMockTheme();
+		const palette = paletteFromTheme(theme);
+		const result = palette.accent("Auto");
+		expect(result).toBe("Auto");
+		expect(fg).toHaveBeenCalledWith("accent", "Auto");
+	});
+
+	it("success → theme.fg('success', s)", () => {
+		const { theme, fg } = makeMockTheme();
+		const palette = paletteFromTheme(theme);
+		const result = palette.success("enabled");
+		expect(result).toBe("enabled");
+		// 关键断言：token 必须是完整的 "success"（防止拼错成 "succes"）
+		expect(fg).toHaveBeenCalledWith("success", "enabled");
+	});
+
+	it("warning → theme.fg('warning', s)", () => {
+		const { theme, fg } = makeMockTheme();
+		const palette = paletteFromTheme(theme);
+		const result = palette.warning("disabled");
+		expect(result).toBe("disabled");
+		expect(fg).toHaveBeenCalledWith("warning", "disabled");
+	});
+
+	it("五个着色器各自转发正确的 token（全量校验，防 token 漂移）", () => {
+		const { theme, fg } = makeMockTheme();
+		const palette = paletteFromTheme(theme);
+		palette.dim("a");
+		palette.text("b");
+		palette.accent("c");
+		palette.success("d");
+		palette.warning("e");
+		expect(fg).toHaveBeenNthCalledWith(1, "dim", "a");
+		expect(fg).toHaveBeenNthCalledWith(2, "text", "b");
+		expect(fg).toHaveBeenNthCalledWith(3, "accent", "c");
+		expect(fg).toHaveBeenNthCalledWith(4, "success", "d");
+		expect(fg).toHaveBeenNthCalledWith(5, "warning", "e");
+		expect(fg).toHaveBeenCalledTimes(5);
+	});
+
+	it("返回值是 theme.fg 的返回值（透传，不做额外加工）", () => {
+		const theme = {
+			fg: (token: string, text: string): string => `<${token}>${text}</${token}>`,
+		};
+		const palette = paletteFromTheme(theme);
+		expect(palette.dim("x")).toBe("<dim>x</dim>");
+		expect(palette.success("y")).toBe("<success>y</success>");
 	});
 });

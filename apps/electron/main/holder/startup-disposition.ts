@@ -50,10 +50,7 @@ export async function disposeHolderAtStartup(deps: StartupDispositionDeps): Prom
     // stderr）接管后必崩，不达标不接管。拒绝走既有 killStaleHolder 链（身份门 + 归属
     // 门 + SIGKILL + 等 socket close），零新 kill 路径；ack 标志不写（attach 未发生）。
     if (!isHolderAdoptable(hello.holderAppVersion)) {
-      deps.onRejected?.('holder-version-unsupported')
-      deps.notifyRejected?.('holder-version-unsupported')
-      await killStaleHolder(deps, connection, pidFile, hello)
-      return 'stale-killed'
+      return await rejectAndKill(deps, connection, pidFile, hello, 'holder-version-unsupported')
     }
     const credential = readUpdateCredential(deps.updateResultPath, deps.appVersion)
     if (hello.state === 'ferry' && credential) {
@@ -65,16 +62,25 @@ export async function disposeHolderAtStartup(deps: StartupDispositionDeps): Prom
         return 'attached'
       }
       const reason = String(reply.reason ?? 'holder-state') as FerryRejectionReason
-      deps.onRejected?.(reason)
-      deps.notifyRejected?.(reason)
-    } else {
-      const reason = hello.state === 'ferry' ? 'no-update-credential' : 'holder-state'
-      deps.onRejected?.(reason)
-      deps.notifyRejected?.(reason)
+      return await rejectAndKill(deps, connection, pidFile, hello, reason)
     }
-    await killStaleHolder(deps, connection, pidFile, hello)
-    return 'stale-killed'
+    const reason = hello.state === 'ferry' ? 'no-update-credential' : 'holder-state'
+    return await rejectAndKill(deps, connection, pidFile, hello, reason)
   } finally { if (!attached) connection.close() }
+}
+
+/** 拒绝接管：先上报原因，再走既有 killStaleHolder 链（身份门 + 归属门 + SIGKILL + 等 socket close）。 */
+async function rejectAndKill(
+  deps: StartupDispositionDeps,
+  connection: HolderConnection,
+  pidFile: HolderPidFile,
+  hello: Record<string, unknown>,
+  reason: string,
+): Promise<'stale-killed'> {
+  deps.onRejected?.(reason)
+  deps.notifyRejected?.(reason)
+  await killStaleHolder(deps, connection, pidFile, hello)
+  return 'stale-killed'
 }
 
 async function killStaleHolder(
