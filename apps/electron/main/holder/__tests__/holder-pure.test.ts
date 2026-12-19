@@ -1,11 +1,13 @@
 /**
- * holder 纯逻辑单元（默认档可跑，零 fs）：版本门 / stdio 错误守卫 / 死亡事件监听。
+ * holder 纯逻辑单元（默认档可跑，无写入型 fs）：版本门 / stdio 错误守卫 / 死亡事件监听。
  *
  * 三份原文件（adoptable-version / stdio-guard / holder-lost-watch）并入同一宿主：
  * 每份新文件都要付一次模块装载开销，test-growth 门以 files +1 / CPU 棘轮两条线约束，
  * 并簇即回到阈值内（断言与用例名零变化）。
  */
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { compare, validate, validateStrict } from 'compare-versions'
 import { describe, expect, it, vi } from 'vitest'
 import { isHolderAdoptable, MIN_ADOPTABLE_HOLDER_VERSION } from '../adoptable-version.js'
 import { installStdioErrorGuard } from '../stdio-guard.js'
@@ -51,6 +53,15 @@ describe('isHolderAdoptable', () => {
     expect(isHolderAdoptable({})).toBe(false)
   })
 
+  it('准入闸对拍：compare-versions 宽松 validate 放行的畸形形态在本门一律拒绝', () => {
+    // 这是准入不用 validate 的原因（宽松形态会把 '1.2' 折算成 1.2.0、'01.13.15' 折算成
+    // 1.13.15 → 误判过线）；上游若收紧 validate，本断言红即提示可重新评估准入用哪支。
+    expect(validate('1.2')).toBe(true)
+    expect(validate('01.13.15')).toBe(true)
+    expect(isHolderAdoptable('1.2')).toBe(false)
+    expect(isHolderAdoptable('01.13.15')).toBe(false)
+  })
+
   it('三段数值逐段比较（不做字符串序：9 < 10 数值成立）', () => {
     // 字符串序会把 '0.9.0' 排在 '0.13.15' 之后；数值序必须判低于地板。
     expect(isHolderAdoptable('0.9.0')).toBe(false)
@@ -66,6 +77,47 @@ describe('isHolderAdoptable', () => {
     expect(isHolderAdoptable(`${MIN_ADOPTABLE_HOLDER_VERSION}-alpha.1.build.7`)).toBe(false)
     expect(isHolderAdoptable('0.14.0-alpha')).toBe(true)
     expect(isHolderAdoptable('0.13.16-rc.1')).toBe(true)
+  })
+})
+
+// ══════ 版本地板 ↔ 发布步序对拍（机检）══════
+
+/**
+ * 地板值是手写字面量，唯一约束不能只落注释：下面三断言把「值 = 守卫首发版本 ∧ 与发布步序
+ * 对齐」变成红灯（CI 跑 test:main）。违约恢复动作：发布 bump 步骤核对实际首发版本后同步
+ * 常量（或改完常量后同步 bump）。
+ */
+const packageVersionOf = (relUrl: string): string =>
+  (JSON.parse(readFileSync(new URL(relUrl, import.meta.url), 'utf-8')) as { version: string }).version
+
+/** 下一个 patch 发布版（当前包版本恒等于最新正式 release，见 scripts/check-version-bump.sh）。 */
+const nextPatchRelease = (version: string): string => {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version)
+  if (!match) throw new Error(`package.json version 非三段正式版：${version}`)
+  return `${match[1]}.${match[2]}.${Number(match[3]) + 1}`
+}
+
+describe('版本地板与发布步序对拍', () => {
+  it('地板是严格三段正式版（无预发布段，compare 的预发布 identifier 序差异因此不可达）', () => {
+    expect(validateStrict(MIN_ADOPTABLE_HOLDER_VERSION)).toBe(true)
+    expect(MIN_ADOPTABLE_HOLDER_VERSION).not.toContain('-')
+  })
+
+  it('地板严格高于守卫引入前的最后一个发布版（绝不放行无守卫 holder）', () => {
+    // v0.13.14 发布的 holder 无守卫 A（stdio-guard）：调低地板 = 渡口放行无守卫旧 holder，
+    // 其首个未守卫的 stderr 写即 EPIPE 退出（不走 beginShutdown，pid/socket 残留）。
+    expect(compare(MIN_ADOPTABLE_HOLDER_VERSION, '0.13.14', '>')).toBe(true)
+  })
+
+  it('地板不高于待发布版（与 release bump 步序对齐；两个 package.json 版本同步）', () => {
+    const rootVersion = packageVersionOf('../../../../../package.json')
+    const electronVersion = packageVersionOf('../../../package.json')
+    expect(electronVersion, 'apps/electron 与根 package.json 版本须同步 bump').toBe(rootVersion)
+    const nextRelease = nextPatchRelease(rootVersion)
+    expect(
+      compare(MIN_ADOPTABLE_HOLDER_VERSION, nextRelease, '<='),
+      `MIN_ADOPTABLE_HOLDER_VERSION=${MIN_ADOPTABLE_HOLDER_VERSION} 高于待发布版 ${nextRelease}（当前 ${rootVersion}）：发布 bump 步骤核对实际首发版本并同步常量`,
+    ).toBe(true)
   })
 })
 
