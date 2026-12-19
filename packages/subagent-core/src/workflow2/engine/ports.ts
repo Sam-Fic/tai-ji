@@ -46,6 +46,14 @@ export interface Workflow2EnginePorts { // oe-exempt:20261212:framework:引擎�
 		runId: string;
 		stepIndex: number;
 		opts: AgentStepOpts;
+		/**
+		 * [model-tiers E13] run 级档位继承缺省（脚本 opts.thinkingLevel 缺席时的生效
+		 * 值，run.created.thinkingLevel / model.overridden.thinkingLevel 折叠源）。
+		 * 独立通道不进 opts：opts.thinkingLevel 位 = 派发链候选链的「调用参数显式档位」
+		 * （最高位），预注入会让 run 级继承压过档位自带值（见 engine.dispatchViaPorts
+		 * 注释）。合成序（脚本显式 > 档位自带 > 本字段）由宿主 adapter 承担。
+		 */
+		inheritThinkingLevel?: string;
 		signal: AbortSignal;
 	}): Promise<StepDispatchResult>;
 

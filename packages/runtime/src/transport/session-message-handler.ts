@@ -50,6 +50,7 @@ import type { BusClient } from '../services/message-bus/types.js'
 // 同一实例——sessionId 单例约束），transport 不构造它。
 import type { SessionDeliveryRegistry } from '../services/session/session-delivery-registry.js'
 import { SessionDeliveryTopic, frameLaneOf, frameStateOf, stripDeliveryMarkers } from './session-delivery-topic.js'
+import { ModelTiersSessionMessageHandler } from './model-tiers-message-handler.js'
 // 权威拉取与冷读（W2，session.getState 后端）：按会话 id 的薄查询服务。实例由
 // SessionStateProjection 构造期创建并经模块槽 getSessionStateQuery 绑定（构造依赖
 // pm + replicated states 全在投影内部，而投影是 Facade 私有域），transport 不构造它。
@@ -534,6 +535,8 @@ export class SessionMessageHandler {
    * 均可能晚于本 handler 构造）。
    */
   private readonly deliveryTopic: SessionDeliveryTopic
+  /** 档位域子 handler（model-tiers，session 覆盖表三 case；构造期装配消费同一 ctx）。 */
+  private readonly modelTiersHandler: ModelTiersSessionMessageHandler
 
   constructor(private ctx: SessionHandlerContext) {
     this.deliveryTopic = new SessionDeliveryTopic({
@@ -541,6 +544,7 @@ export class SessionMessageHandler {
       getBus: () => this.ctx.messageBus,
       nextPushId: () => this.ctx.nextPushId(),
     })
+    this.modelTiersHandler = new ModelTiersSessionMessageHandler(ctx)
   }
 
   /**
@@ -558,6 +562,11 @@ export class SessionMessageHandler {
    */
   private readonly routes: SessionCaseRoutes = {
     'session.create': (msg, ws) => this.handleSessionCreate(msg, ws),
+    // 派发模型档位域（model-tiers）：session 覆盖表三 RPC，广播走 ctx.messageBus.publish
+    //（带 sid 帧，model-tiers-message-handler.ts 头注释）。
+    'session.getModelTiers': (msg, ws) => this.modelTiersHandler.handle(msg, ws),
+    'session.setModelTiers': (msg, ws) => this.modelTiersHandler.handle(msg, ws),
+    'session.clearModelTiers': (msg, ws) => this.modelTiersHandler.handle(msg, ws),
     'session.restore': (msg, ws) => this.handleSessionRestore(msg, ws),
     'session.forceQuit': (msg, ws) => this.handleSessionForceQuit(msg, ws),
     'session.fork': (msg, ws) => this.handleSessionFork(msg, ws),

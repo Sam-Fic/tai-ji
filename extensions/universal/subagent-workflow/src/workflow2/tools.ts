@@ -18,7 +18,7 @@ import { Text } from "@earendil-works/pi-tui";
 
 import { displayWorkflowName, THINKING_ORDER } from "@zhushanwen/subagent-core";
 import { Workflow2Error, isWorkflow2Error, isWorkflowRunId } from "@zhushanwen/subagent-core/workflow2";
-import { MODEL_TIER_USAGE_HINT } from "@zhushanwen/extension-protocol/model-tiers";
+import { MODEL_TIER_USAGE_HINT, expandTierParam } from "@zhushanwen/extension-protocol/model-tiers";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
 import { ID_PREVIEW_LENGTH } from "../interface/format/id-preview.ts";
@@ -37,6 +37,28 @@ function errorText(err: unknown): string {
 		return `${w2.message}`;
 	}
 	return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * [model-tiers E13] run 级 model 档位展开（workflow_run / workflow_control(resume)
+ * 两个入口共用）：params.model 为档位名（无 "/"）时经进程级槽展开并 in-place 回写
+ * model = provider/modelId + thinkingLevel 缺省（显式优先）；含 "/" 具体串透传。
+ *
+ * 为什么在工具入口展开而不在 engine-assembly 的 assertModelAvailable port：引擎
+ * input.model 是首帧存储与 model.overridden 拆分的唯一源（engine.ts :334/:495），
+ * 只有替换 input.model 本身才能让「展开值入引擎」成立；port 只拿到校验权，拿不到
+ * 替换权，且引擎（状态机层）不应依赖会话快照语义。展开失败 throw `<code>:
+ * <message>` → execute 现有 catch 观测后原样重抛（pi agent-loop 置 isError）——
+ * 零 run 创建、零 journal 写入（B5 断言形态）。
+ *
+ * 通道 = extension-protocol expandTierParam（与 session-manager 同一消费形态，
+ * 槽闭包 = ModelConfigService.resolveTierRef，五个入口共用同一展开单点）。
+ */
+/**
+ * ...（docstring 同前）
+ */
+export function expandRunModelParams(params: { model?: string; thinkingLevel?: string }): void {
+	expandTierParam(params);
 }
 
 /** 成功结果（文本 + details；details 键恒在——AgentToolResult 必需属性）。失败不产
@@ -117,6 +139,7 @@ export function registerWorkflowRunTool(pi: ExtensionAPI): void {
 			try {
 				const engine = getWorkflow2Assembly().engine;
 				const scriptPath = expandHome(params.name);
+				expandRunModelParams(params);
 				const started = await engine.startRun({
 					rootSessionId: requireRootSessionId(),
 					scriptPath,
@@ -227,6 +250,7 @@ export function registerWorkflowControlTool(pi: ExtensionAPI): void {
 					return textResult(`Run ${params.runId} settled as cancelled (in-flight steps converged).`);
 				}
 				// resume
+				expandRunModelParams(params);
 				await engine.resumeRun({
 					rootSessionId,
 					runId: params.runId,

@@ -7,6 +7,7 @@ import {
   MODEL_TIER_ID_PATTERN,
   MODEL_TIERS_VERSION,
   MODEL_TIER_RESOLVER_SLOT_KEY,
+  expandTierParam,
   expandTierRef,
   getModelTiersConfigPath,
   getModelTierResolver,
@@ -240,5 +241,74 @@ describe('进程级解析槽（C-ext-06 形态）', () => {
 
   it('全局表路径公式：agentDir/config/model-tiers.json', () => {
     expect(getModelTiersConfigPath('/home/u/.taiji/agent')).toBe('/home/u/.taiji/agent/config/model-tiers.json')
+  })
+})
+
+describe('expandTierParam（结构体形入口共用合成，E13 run 级 / E14 managed session）', () => {
+  afterEach(() => {
+    registerModelTierResolver(undefined)
+  })
+
+  const installResolver = () =>
+    registerModelTierResolver((raw) =>
+      expandTierRef(
+        okRead([
+          { id: 'fast', model: 'p/fast', thinkingLevel: 'medium' },
+          { id: 'deep', model: 'p/deep' },
+        ]),
+        raw,
+      ),
+    )
+
+  it('档位名命中 → model 回写 provider/modelId + thinkingLevel 缺省注入', () => {
+    installResolver()
+    const params: { model?: string; thinkingLevel?: string } = { model: 'fast' }
+    expandTierParam(params)
+    expect(params.model).toBe('p/fast')
+    expect(params.thinkingLevel).toBe('medium')
+  })
+
+  it('调用方显式 thinkingLevel 优先于档位自带值', () => {
+    installResolver()
+    const params: { model?: string; thinkingLevel?: string } = { model: 'fast', thinkingLevel: 'low' }
+    expandTierParam(params)
+    expect(params.model).toBe('p/fast')
+    expect(params.thinkingLevel).toBe('low')
+  })
+
+  it('档位无自带 thinkingLevel → 不注入（缺省语义归下游模型裁决）', () => {
+    installResolver()
+    const params: { model?: string; thinkingLevel?: string } = { model: 'deep' }
+    expandTierParam(params)
+    expect(params.model).toBe('p/deep')
+    expect('thinkingLevel' in params ? params.thinkingLevel : undefined).toBeUndefined()
+  })
+
+  it('含 "/" 具体模型串透传（不重建对象，thinkingLevel 不被触碰）', () => {
+    installResolver()
+    const params: { model?: string; thinkingLevel?: string } = { model: 'p/other:low', thinkingLevel: 'high' }
+    expandTierParam(params)
+    expect(params.model).toBe('p/other:low')
+    expect(params.thinkingLevel).toBe('high')
+  })
+
+  it('无 model 字段 / undefined → 直接返回（九工具共用骨架短路）', () => {
+    installResolver()
+    const params: { model?: string; thinkingLevel?: string } = {}
+    expandTierParam(params)
+    expect(params.model).toBeUndefined()
+  })
+
+  it('未定义档位名 → throw tier_not_found 前缀（错误文案含恢复动作）', () => {
+    installResolver()
+    const params: { model?: string; thinkingLevel?: string } = { model: 'nope' }
+    expect(() => expandTierParam(params)).toThrow(/^tier_not_found: /)
+    expect(() => expandTierParam(params)).toThrow(/Available tiers: deep, fast/)
+  })
+
+  it('槽未注册 → throw no_tiers 前缀（显式不当空表）', () => {
+    registerModelTierResolver(undefined)
+    const params: { model?: string; thinkingLevel?: string } = { model: 'fast' }
+    expect(() => expandTierParam(params)).toThrow(/^no_tiers: /)
   })
 })

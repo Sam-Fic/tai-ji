@@ -8661,7 +8661,8 @@
       "id": "E2E-TIERS-01",
       "summary": "派发模型档位（model-tiers）真机/轻量探针族：档位契约、读侧三态、壳展开、快照、注入段、派发入口、边界语义——按改动范围开发期执行，不进 CI",
       "scope": [
-        "scripts/model-tiers-probe/**"
+        "scripts/model-tiers-probe/**",
+        "packages/subagent-core/src/execution/__tests__/workflow-dispatch-tiers.test.ts"
       ],
       "layer": "L2",
       "assets": [

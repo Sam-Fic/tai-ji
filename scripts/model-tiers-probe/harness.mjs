@@ -10,7 +10,7 @@
 // 按连续子串匹配）；全部通过退出码 0，否则 1。
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -76,11 +76,13 @@ export async function waitFor(predicate, timeoutMs, label) {
  * - 超出 main 计划的主请求一律 text 兜底（run 收尾）。
  * 每个请求记录 { seq, model, system, messages, tools, reasoningEffort }。
  */
-export async function createMockLlm({ mainModel = 'mock-main', childText = 'ok', main = [], childEffects = {} } = {}) {
+export async function createMockLlm({ mainModel = 'mock-main', childText = 'ok', main = [], childEffects = {}, holdChildModels = [] } = {}) {
   const requests = []
   let mainServed = 0
   let pendingExpect // 探针显式下发的下一主请求应答（expect() 设置，消费后清空）
   const childEffectsFired = new Set()
+  const heldModels = new Set(holdChildModels)
+  const held = []
   const server = createServer((req, res) => {
     let body = ''
     req.on('data', (d) => {
@@ -131,6 +133,12 @@ export async function createMockLlm({ mainModel = 'mock-main', childText = 'ok',
 
       const isMain = record.model === mainModel
       if (!isMain) {
+        // 挂起形态（B1/B2）：记录后不响应——子进程 LLM 等待中 = 成员在途 = run/record
+        // 保持 running。不执行 childEffects（挂起期间时点未到）。释放 = releaseHeld()。
+        if (heldModels.has(record.model)) {
+          held.push({ record, res })
+          return
+        }
         // 子进程侧副作用（按 model 触发一次，如 run 内改档位表的时点锚）
         const effect = childEffects[record.model]
         if (effect && !childEffectsFired.has(record.model)) {
@@ -191,6 +199,29 @@ export async function createMockLlm({ mainModel = 'mock-main', childText = 'ok',
     port: server.address().port,
     requests,
     mainServed: () => mainServed,
+    /** 释放全部挂起的子进程应答（B1 resume 段前解除 hold，成员重派正常收敛）。 */
+    releaseHeld: () => {
+      heldModels.clear()
+      const items = held.splice(0)
+      for (const { record, res } of items) {
+        const chunk2 = (delta, finish = null) =>
+          res.write(
+            `data: ${JSON.stringify({
+              id: 'mock-1',
+              object: 'chat.completion.chunk',
+              created: 0,
+              model: record.model,
+              choices: [{ index: 0, delta, finish_reason: finish }],
+            })}\n\n`,
+          )
+        chunk2({ role: 'assistant', content: '' })
+        chunk2({ content: childText })
+        chunk2({}, 'stop')
+        res.write('data: [DONE]\n\n')
+        res.end()
+      }
+    },
+    heldCount: () => held.length,
     /** 下发下一次主请求的应答（run 级时序锚；promptDialog 前设置）。 */
     expect: (step) => {
       pendingExpect = step
@@ -284,8 +315,8 @@ export function deleteSessionTiers(dataDir, sessionId) { // oe-exempt:20261220:w
  * （2026-12-07 undici 事故同款劫持：任意版本/任意 agentDir，无 mockllm）→
  * 子进程 Model not found exit 1。真实 taiji 形态由 runtime L0 注入同款锚定。
  */
-export async function startPi({ agentDir, dataDir, label }) {
-  const sessionDir = mkdtempSync(join(tmpdir(), `mt-probe-${label}-sessions-`))
+export async function startPi({ agentDir, dataDir, label, extensions = [], detached = false, sessionDirOverride, resumeSessionFile, extraArgs = [] }) {
+  const sessionDir = sessionDirOverride ?? mkdtempSync(join(tmpdir(), `mt-probe-${label}-sessions-`))
   // 剥掉 taiji 派发环境全套（探针自身可能跑在 taiji 会话里，bash env 继承）：
   // - PI_SUBAGENT_*：在场会让主 pi 走「被派发子进程」早返回分支（B19 保护行为，
   //   注入器/派发工具全部缺席）；身份键还会污染 record 的 rootSessionId 基线。
@@ -312,12 +343,28 @@ export async function startPi({ agentDir, dataDir, label }) {
     inheritedEnv[k] = v
   }
   const piExecutable = join(repoRoot(), 'node_modules/.bin/pi')
-  const child = spawn(
-    PI_BIN(),
-    ['-ne', '--mode', 'rpc', '--session-dir', sessionDir, '--model', 'mockllm/mock-main', '--approve', '--extension', WF_EXT()],
-    {
-      cwd: repoRoot(),
-      env: {
+  const spawnArgs = [
+    '-ne',
+    '--mode',
+    'rpc',
+    '--session-dir',
+    sessionDir,
+    '--model',
+    'mockllm/mock-main',
+    '--approve',
+    '--extension',
+    WF_EXT(),
+  ]
+  // 附加扩展（B3/B21：session-manager 与 subagent-workflow 同进程）。
+  for (const ext of extensions) spawnArgs.push('--extension', ext)
+  // 恢复既有会话（B1 pi2 段：同 rootSessionId 才能 resume pi1 的 run）。
+  if (resumeSessionFile !== undefined) spawnArgs.push('--session', resumeSessionFile)
+  // 追加 CLI 参数（如 -t +workflow_control 强制激活 deferred 工具）。
+  for (const arg of extraArgs) spawnArgs.push(arg)
+  const child = spawn(PI_BIN(), spawnArgs, {
+    cwd: repoRoot(),
+    detached,
+    env: {
         ...inheritedEnv,
         PI_CODING_AGENT_DIR: agentDir,
         TAIJI_AGENT_DATA_DIR: dataDir,
@@ -331,13 +378,14 @@ export async function startPi({ agentDir, dataDir, label }) {
         TAIJI_AGENT_ENGINE_ROOTS: join(repoRoot(), 'packages'),
       },
       stdio: ['pipe', 'pipe', 'pipe'],
-    },
+  },
   )
   let stderrBuf = ''
   child.stderr.on('data', (d) => {
     stderrBuf += String(d)
   })
   const pending = new Map()
+  const uiHandlers = []
   let seq = 0
   let settles = 0
   let outBuf = ''
@@ -360,6 +408,19 @@ export async function startPi({ agentDir, dataDir, label }) {
         pending.delete(msg.id)
       }
       if (msg.type === 'agent_settled') settles += 1
+      // 扩展 UI 请求（B3/B21：marker 通道探针充任 runtime 应答方）。handler 返回
+      // undefined → 回 cancelled（防通道挂死；未注册 marker 的请求不该存在）。
+      if (msg.type === 'extension_ui_request') {
+        let response
+        for (const handler of uiHandlers) {
+          response = handler(msg)
+          if (response !== undefined) break
+        }
+        const value = response === undefined ? undefined : response.value
+        child.stdin.write(
+          JSON.stringify({ type: 'extension_ui_response', id: msg.id, ...(value === undefined ? { cancelled: true } : { value }) }) + '\n',
+        )
+      }
     }
   })
   const rpc = (type, params = {}, timeoutMs = 30000) =>
@@ -417,12 +478,22 @@ export async function startPi({ agentDir, dataDir, label }) {
 
   async function close() {
     try {
-      child.kill('SIGKILL')
+      // detached spawn（B1）：SIGTERM 走 pi 优雅 shutdown 链（shutdownInterruptAll 落
+      // run.interrupted——B1 的中断制造步），宽限后组内残留（挂死在 mock 上的成员）
+      // SIGKILL 收割（测试基建进程收割升级窗，ADR-0190 白名单 ⑤⑦ 同族）；
+      // 非 detached 直接 SIGKILL 本体（原行为）。
+      if (detached) {
+        process.kill(-child.pid, 'SIGTERM')
+        await new Promise((r) => setTimeout(r, 3000))
+        process.kill(-child.pid, 'SIGKILL')
+      } else {
+        child.kill('SIGKILL')
+      }
     } catch {}
     await new Promise((r) => setTimeout(r, 100))
   }
 
-  return { child, sessionDir, rpc, promptDialog, findSessionId, stderr: () => stderrBuf, close }
+  return { child, sessionDir, rpc, promptDialog, findSessionId, onUiRequest: (h) => uiHandlers.push(h), stderr: () => stderrBuf, close }
 }
 
 /** 临时目录清理（mkdtemp 自建自删）。 */
@@ -455,4 +526,10 @@ export function toolModelParamDescription(request, name) { // oe-exempt:20261220
   const hit = request.tools.find((t) => t?.function?.name === name || t?.name === name)
   const fn = hit?.function ?? hit
   return fn?.parameters?.properties?.model?.description ?? ''
+}
+
+/** 读 workflow2 journal（JSONL 事件流；B1 断言 run.created / model.overridden 帧）。 */
+export function readJournalEvents(path) { // oe-exempt:20261220:wip:B 系探针三枝并行入库即引用（探针枝收口前暂零仓内引用）
+  const lines = readFileSync(path, 'utf8').split('\n').filter((l) => l.trim() !== '')
+  return lines.map((l) => JSON.parse(l))
 }

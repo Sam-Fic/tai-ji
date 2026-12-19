@@ -44,6 +44,7 @@ export type SettingsSubscriptionStubs = Pick<
   | 'onSkillDirs' | 'onAgentDirs' | 'onExtensionDirs' | 'onDefaults' | 'onDefaultsWithSource'
   | 'onSkillCacheInvalidated' | 'onSystemPrompt' | 'onTerminalConfig' | 'onQuotaCallRefresh' | 'onRetryConfig'
   | 'onRetryRules'
+  | 'onModelTiers'
   | 'onNetworkProxyConfig'
   | 'onAuthDeviceCode' | 'onAuthAuthUrl' | 'onAuthSuccess' | 'onAuthError'
 >
@@ -74,6 +75,7 @@ export function makeSettingsSubscriptionStubs(): SettingsSubscriptionStubs {
     onQuotaCallRefresh: makeUnsubscribeStub(),
     onRetryConfig: makeUnsubscribeStub(),
     onRetryRules: makeUnsubscribeStub(),
+    onModelTiers: makeUnsubscribeStub(),
     onNetworkProxyConfig: makeUnsubscribeStub(),
     onAuthDeviceCode: makeUnsubscribeStub(),
     onAuthAuthUrl: makeUnsubscribeStub(),
@@ -127,6 +129,7 @@ export function makeSettingsTransportStub(overrides: SettingsTransportStubOverri
       configured: false,
     })),
     getRetryRules: vi.fn(async () => ({ builtinRules: [], customRules: [] })),
+    getModelTiers: vi.fn(async () => ({ view: { status: 'empty' as const, source: 'none' as const, tiers: [], path: '' } })),
     getNetworkProxyConfig: vi.fn(async () => ({
       config: {
         enabled: false,
@@ -198,6 +201,7 @@ export function makeSettingsTransportStub(overrides: SettingsTransportStubOverri
     setQuotaCallRefresh: vi.fn(async (config) => ({ config, corrupted: false })),
     setRetryConfig: vi.fn(async (config) => ({ config, configured: true })),
     setRetryRules: vi.fn(async (customRules) => ({ builtinRules: [], customRules })),
+    setModelTiers: vi.fn(async (tiers) => ({ view: { status: 'ok' as const, source: 'global' as const, tiers: structuredClone(tiers), path: '' } })),
     setNetworkProxyConfig: vi.fn(async (config) => ({ config })),
     testNetworkProxy: vi.fn(async () => ({ ok: true, stage: 'done' as const, message: '', elapsedMs: 0 })),
     resetNetworkProxyStats: vi.fn(async () => ({ stats: [] })),

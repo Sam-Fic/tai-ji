@@ -26,7 +26,9 @@
       "packages/runtime/src/infra/pi/pi-settings-store.ts",
       "packages/runtime/src/infra/pi/pi-mcp-store.ts",
       "packages/runtime/src/infra/pi/pi-mcp-servers.ts",
-      "packages/runtime/src/infra/pi/pi-codemode-settings.ts"
+      "packages/runtime/src/infra/pi/pi-codemode-settings.ts",
+      "packages/runtime/src/services/model-tiers/**",
+      "packages/runtime/src/transport/model-tiers-message-handler.ts"
     ]
   },
   "tests": [
@@ -43,7 +45,8 @@
     "packages/ui/src/features/settings/**",
     "packages/renderer/src/__tests__/settings/settings-modal-smoke.test.ts",
     "packages/renderer/src/__tests__/components/settings/UsagePage-stats.test.ts",
-    "packages/renderer/src/components/settings/remote-connection/__tests__/ConnectionEntrySection.test.ts"
+    "packages/renderer/src/components/settings/remote-connection/__tests__/ConnectionEntrySection.test.ts",
+    "packages/runtime/src/__tests__/model-tiers-message-handler.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],

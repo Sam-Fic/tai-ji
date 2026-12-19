@@ -15,6 +15,7 @@ import {
   type GlobalConfigReadResult,
 } from "./config.ts";
 import { readEffectiveModelTiers } from "./model-tiers.ts";
+import { expandTierResolution } from "./tier-resolution.ts";
 import { readScopedModels } from "./scoped-models.ts";
 import {
   expandTierRef,
@@ -265,20 +266,33 @@ export class ModelConfigService {
     // （工具显式 thinkingLevel 优先；档位档不可用钳最高档由纯函数
     // resolveThinkingLevel 兑底）；含 "/" 的具体模型串原样透传走既有四道门
     // （scoped / catalog / auth / thinking 钳制）。失败即 throw（校验型失败，零派发）。
-    const expandedOverride = this.expandTierInOverride(override);
-    const expandedUserOverride = this.expandTierInUserOverride(userOverride);
+    // [B6 取证] 展开命中的档位留痕（tier id → 展开值）：展开后的串在下游门失败时，
+    // 错误原文指向的是展开值（mockllm/ghost-model），不含档位名——归因链断裂。前置
+    // 行把「哪个档位解析到了哪个配置值」钉回错误头部（api.md 错误回执表第 4 行）。
+    const tierTrail: string[] = [];
+    const expandedOverride = this.expandTierInOverride(override, tierTrail);
+    const expandedUserOverride = this.expandTierInUserOverride(userOverride, tierTrail);
     // ctxModel 优先用显式传入（execute 路径），其次用 session 缓存（renderCall 路径）。
     // ctxThinking 恒读 session 缓存（"都不指定"象限的继承源，无 per-call 语义）。
     // scopedAllowList 现读 providers.json（文件即真相，无快照陈旧；空数组 = 未启用）。
-    return resolveModel(
-      config,
-      this.modelRegistry!,
-      expandedOverride,
-      ctxModel ?? this._ctxModel,
-      expandedUserOverride,
-      readScopedModels(this.agentRegistryDir),
-      this._ctxThinking,
-    );
+    try {
+      return resolveModel(
+        config,
+        this.modelRegistry!,
+        expandedOverride,
+        ctxModel ?? this._ctxModel,
+        expandedUserOverride,
+        readScopedModels(this.agentRegistryDir),
+        this._ctxThinking,
+      );
+    } catch (err) {
+      // 展开后的串失败 → 前置档位溯源行（每命中一条一行，保持错误原文在后续行——
+      // 分类化文案与恢复动作完整保留，B5/B9 的错误码前缀取证字样不动）。展开零命中
+      // （tierTrail 空）→ 原样重抛，零行为变化。
+      if (tierTrail.length === 0) throw err;
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new Error(`${tierTrail.join("\n")}\n${reason}`);
+    }
   }
 
   // ── 派发模型档位（model-tiers：快照 + 展开单点）────────────────────
@@ -335,45 +349,47 @@ export class ModelConfigService {
   /** 壳展开：override 词形（model 可选）。返回原引用当无档位语义（透传零拷贝）。 */
   private expandTierInOverride(
     override?: { model?: string; thinkingLevel?: string },
+    tierTrail?: string[],
   ): { model?: string; thinkingLevel?: string } | undefined {
     if (override === undefined || override.model === undefined || override.model.includes("/")) {
       return override;
     }
-    const expanded = this.expandTierOrFail(override.model, override.thinkingLevel);
+    const expanded = this.expandTierOrFail(override.model, override.thinkingLevel, tierTrail);
     return { ...override, model: expanded.model, thinkingLevel: expanded.thinkingLevel };
   }
 
   /** 壳展开：userOverride 词形（model 必填）。 */
   private expandTierInUserOverride(
     userOverride?: { model: string; thinkingLevel?: string },
+    tierTrail?: string[],
   ): { model: string; thinkingLevel?: string } | undefined {
     if (userOverride === undefined || userOverride.model.includes("/")) {
       return userOverride;
     }
-    const expanded = this.expandTierOrFail(userOverride.model, userOverride.thinkingLevel);
+    const expanded = this.expandTierOrFail(userOverride.model, userOverride.thinkingLevel, tierTrail);
     return { ...userOverride, model: expanded.model, thinkingLevel: expanded.thinkingLevel };
   }
 
   /**
    * 档位命中展开：工具显式 thinkingLevel 优先于档位自带值；展开失败（tier_not_found /
    * no_tiers / tier_table_invalid）throw 带错误码前缀的 Error——文案经工具错误回执
-   * 直达 LLM（B5/B9 分类化回执的取证字样），message 由 expandTierRef 统一组装。
+   * 直达 LLM（B5/B9 分类化回执的取证字样），合成单源 expandTierResolution。
+   * 命中时向 tierTrail 追加一行溯源（`tier "<id>" → "<展开值>"`，B6 前置行单源；
+   * 收集与抛错分立——trail 只在「展开成功、下游门失败」路径消费）。
    */
   private expandTierOrFail(
     raw: string,
     explicitThinkingLevel: string | undefined,
+    tierTrail?: string[],
   ): { model: string; thinkingLevel?: string } {
     const resolution = this.resolveTierRef(raw);
     if (resolution.kind === "error") {
       throw new Error(`${resolution.code}: ${resolution.message}`);
     }
-    if (resolution.kind === "model") {
-      return { model: resolution.ref, thinkingLevel: explicitThinkingLevel };
+    if (resolution.kind === "tier" && tierTrail !== undefined) {
+      tierTrail.push(`tier "${resolution.id}" → "${resolution.model}"`);
     }
-    return {
-      model: resolution.model,
-      thinkingLevel: explicitThinkingLevel ?? resolution.thinkingLevel,
-    };
+    return expandTierResolution(resolution, explicitThinkingLevel);
   }
 
   /**

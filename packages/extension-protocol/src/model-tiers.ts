@@ -380,6 +380,11 @@ export function getModelTierResolver(): ModelTierResolver | undefined {
  * no_tiers 错误信封（显式，不静默当空表——调用方据此给出可操作回执）。
  */
 export function resolveModelTierRefSync(raw: string): ModelTierResolution {
+  return resolveTierRefViaSlot(raw)
+}
+
+/** 槽读取 + 未注册信封的本体（resolveModelTierRefSync 与 expandTierParam 共用）。 */
+function resolveTierRefViaSlot(raw: string): ModelTierResolution {
   const resolver = getSlot().current
   if (resolver === undefined) {
     return {
@@ -392,4 +397,33 @@ export function resolveModelTierRefSync(raw: string): ModelTierResolution {
     }
   }
   return resolver(raw)
+}
+
+/**
+ * 工具参数 in-place 档位展开（E13 run 级 / E14 managed session 两个结构体形入口
+ * 共用消费形态；workflow-dispatch 脚本逐调用是单串域，合成形态不同，不走本函数）。
+ *
+ * params.model 为档位名（不含 "/"）时经进程级槽解析：命中档位 → 回写
+ * model = provider/modelId（不带 `:level` 后缀——下游消费面按两半拆分，如 workflow
+ * 引擎 splitProviderModel 朴素切斜杠）+ thinkingLevel 缺省（调用方显式值优先）；
+ * 含 "/" 的具体模型串原样透传（zero-copy 语义，不重建对象）。失败（tier_not_found /
+ * no_tiers / tier_table_invalid / 槽未注册）throw `<code>: <message>`——错误文案由
+ * expandTierRef 统一组装（含恢复动作），调用方语境（pi 工具错误回执 / validate
+ * 前置钩子）承担零派发语义。
+ *
+ * 本函数不判断「该工具是否接受 model 参数」：无 model 字段（或 undefined）的参数
+ * 对象直接返回——九工具共用 execute 骨架的调用方按字段存在性天然短路。
+ */
+export function expandTierParam(params: { model?: string; thinkingLevel?: string }): void {
+  const raw = params.model
+  if (raw === undefined || raw.includes('/')) return
+  const resolution = resolveTierRefViaSlot(raw)
+  if (resolution.kind === 'error') {
+    throw new Error(`${resolution.code}: ${resolution.message}`)
+  }
+  if (resolution.kind === 'model') return
+  params.model = resolution.model
+  if (params.thinkingLevel === undefined && resolution.thinkingLevel !== undefined) {
+    params.thinkingLevel = resolution.thinkingLevel
+  }
 }

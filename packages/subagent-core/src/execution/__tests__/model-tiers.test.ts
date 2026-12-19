@@ -199,6 +199,33 @@ describe("ModelConfigService 档位壳展开", () => {
     expect(() => service.resolveModel("", { model: "ghost" })).toThrow(/ghost-model/);
   });
 
+  it("展开后的串在下游门失败 → 错误前置档位溯源行（B6：含档位名与配置值）", () => {
+    const service = makeService();
+    service.setRunTierTable(okRead([{ id: "ghost", model: "mockllm/ghost-model" }]));
+    let message = "";
+    try {
+      service.resolveModel("", { model: "ghost" });
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    }
+    // 前置行（tier id → 展开值）在首行；分类化原文（registry 全等裁决 + 恢复动作）完整保留在后续行
+    expect(message.startsWith('tier "ghost" → "mockllm/ghost-model"')).toBe(true);
+    expect(message).toContain("is not a registry entry");
+  });
+
+  it("展开零命中（具体模型串直败）→ 错误原样重抛，无前置行", () => {
+    const service = makeService();
+    service.setRunTierTable(okRead(GLOBAL_TIERS));
+    let message = "";
+    try {
+      service.resolveModel("", { model: "mockllm/ghost-direct" });
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    }
+    expect(message.startsWith("Model ")).toBe(true);
+    expect(message).not.toContain('tier "');
+  });
+
   it("resolveTierRef 是槽注册闭包的同源入口（进程级解析槽消费面）", () => {
     const service = makeService();
     service.setRunTierTable(okRead(GLOBAL_TIERS));

@@ -19,7 +19,7 @@ import {
 	type MarkerRpcResult,
 	type SessionManagerAction,
 } from "@zhushanwen/extension-protocol";
-import { MODEL_TIER_USAGE_HINT } from "@zhushanwen/extension-protocol/model-tiers";
+import { MODEL_TIER_USAGE_HINT, expandTierParam } from "@zhushanwen/extension-protocol/model-tiers";
 import { subscribeResumeReconcile } from "@zhushanwen/pi-delivery-port";
 import { getLogger, setPiHandle } from "@zhushanwen/pi-extension-logger";
 import { Type, type Static, type TObject } from "typebox";
@@ -30,6 +30,7 @@ import { recordManagedNotify } from "./notify-delivery.ts";
 import { createWatchCoordinator } from "./watch-coordinator.ts";
 import {
 	assertModelAvailable,
+	hasTierParam,
 	resolveCreateLaunch,
 	resolveSwitchLaunch,
 	THINKING_LEVELS,
@@ -388,6 +389,16 @@ function registerSessionTool<S extends TObject>(pi: ExtensionAPI, cfg: SessionTo
 					details: { summary: NO_ASK_INTERCEPT_TEXT },
 				};
 			}
+			// [model-tiers E14] 档位展开单一钩子（validate 之前）：params.model 为档位名
+			// （无 "/"）时经进程级槽（subagent-core session_start 注册的解析器闭包，快照
+			// 语义与 subagent / workflow 同源）展开并 in-place 回写 model = provider/modelId
+			// + thinkingLevel 缺省（调用方显式值优先）——validate 与 toParams 读到的都是
+			// 展开后串（D2 裁决 3：validate 与 toParams 各读原始 params，展开必须在这两
+			// 者共同上游）。按调用方会话生效表解析（槽闭包的 ModelConfigService 持本会话
+			// id）。失败 throw `<code>: <message>`——先于 validate 与通道往返：零 runtime
+			// 调用、不创建会话、目标会话模型不变（B21 断言形态）。无 model 字段的工具
+			// （七件）直接短路，零行为变化。
+			if (hasTierParam(params)) expandTierParam(params);
 			// 前置校验先于通道往返（create 的 model 存在性校验——见 model-param.ts）
 			cfg.validate?.(params, ctx);
 			return executeTool(ctx, cfg.action, cfg.toParams(params, ctx), cfg.onResult, cfg.toSummary);

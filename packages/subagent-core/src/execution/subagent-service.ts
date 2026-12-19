@@ -1069,8 +1069,9 @@ export class SubagentService {
     onEvent?: (event: AgentEvent) => void,
     stream?: AgentStreamSink,
     stepIndex?: number,
+    inheritThinkingLevel?: string,
   ): Promise<WorkflowAgentResult> {
-    return this.workflowDispatch.executeWorkflowAgent(opts, parentRunId, signal, onEvent, stream, stepIndex);
+    return this.workflowDispatch.executeWorkflowAgent(opts, parentRunId, signal, onEvent, stream, stepIndex, inheritThinkingLevel);
   }
 
   /**
