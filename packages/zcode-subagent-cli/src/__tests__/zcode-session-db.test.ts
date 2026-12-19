@@ -871,11 +871,6 @@ describe("bin e2e 协议往返（TAIJI_TEST_INTEGRATION 门控：来源合并节
             },
           });
 
-          // host/handleReady（create 应答后回填）
-          const handle = await engine.waitFor((f) => f.kind === "reverse" && f.method === "host/handleReady");
-          const handleParams = handle.params as { sessionRef?: Record<string, string> };
-          expect(handleParams?.sessionRef?.["sessionId"]).toBe(GOLDEN_SESSION_ID);
-
           // ③ event 通知：text_delta（golden delta 拼接）+ 终态 message_end/turn_end
           const deltas: string[] = [];
           await engine.waitFor((f) => f.kind === "notification" && f.params?.event?.type === "turn_end");
@@ -995,12 +990,6 @@ describe("bin e2e 协议往返（TAIJI_TEST_INTEGRATION 门控：来源合并节
             },
           });
 
-          // handleReady 的新 sessionRef（create 应答后回传——锚换新的协议范围证据）
-          const handle = await engine.waitFor((f) => f.kind === "reverse" && f.method === "host/handleReady");
-          const handleSid = (handle.params as { sessionRef?: Record<string, string> })?.sessionRef?.["sessionId"];
-          expect(typeof handleSid).toBe("string");
-          expect(handleSid).not.toBe(OLD_SID);
-
           const runResp = await engine.waitFor((f) => f.kind === "response" && f.id === 2);
           expect(runResp.error).toBeUndefined();
           const runResult = runResp.result as {
@@ -1009,9 +998,12 @@ describe("bin e2e 协议往返（TAIJI_TEST_INTEGRATION 门控：来源合并节
           };
           expect(runResult.outcome.error).toBeUndefined();
           expect(runResult.outcome.content).toBe(FINAL_TEXT);
-          // 终态 handle 与 outcome 的 sessionId 均为新会话（锚更新链的引擎侧产出）
+          // 终态 handle 与 outcome 的 sessionId 均为新会话（run 应答 handle.data.sessionRef
+          // 承载锚换新——原 host/handleReady 反向通道已退役）
+          const handleSid = runResult.handle.sessionRef["sessionId"];
+          expect(typeof handleSid).toBe("string");
+          expect(handleSid).not.toBe(OLD_SID);
           expect(runResult.outcome.sessionId).toBe(handleSid);
-          expect(runResult.handle.sessionRef["sessionId"]).toBe(handleSid);
 
           // fake 流水：resume 帧先于 create；唯一 send 目标 = 新会话且内容含历史前缀
           const recv = readFakeState(stateFile);

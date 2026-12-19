@@ -131,7 +131,7 @@ export function useSubagentTabData(deps: SubagentTabDataDeps) {
   async function loadSubagentVirtualPartition(vid: string): Promise<void> {
     const mainSessionId = extractMainSessionId(vid)
     const subId = extractSubagentId(vid)
-    const history = await subagentStore.fetchAndInject(mainSessionId, subId, (id, msgs) => chatStore.setMessages(id, msgs))
+    const history = await subagentStore.fetchAndInject(mainSessionId, subId, (id, msgs) => chatStore.seedSubagentHistory(id, msgs))
     // 空历史兜底判定顺序即优先级（drawer-blank-fix 设计 §7.2，顺序写死禁止颠倒）：
     // ① outcome 先行 → ② task 种入随后；①命中后分区非空 → ②自然跳过（靠分区空检查）。
     // ① U4 A8 兜底：非 pi record 读链异常返回空（③级保底失效等异常形态）→ 客户端

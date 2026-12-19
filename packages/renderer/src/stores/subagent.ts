@@ -48,7 +48,8 @@ import { createPartitionedLoadState, createPartitionedRecords } from '../lib/par
  *
  * W4：assistant content mutation 收敛进 chat store（applySubagentStreamDelta /
  * finalizeSubagentStream），本 store 经回调委托，不再自己 applyStreamDelta。
- * fetchAndInject 仍用 setMessages（含 IO 的历史拉取留在本 store，chat store 保持纯状态机）。
+ * fetchAndInject 经调用方注入回调写分区（含 IO 的历史拉取留在本 store，chat store 保持纯状态机；
+ * subagent 分区生产装配走 chatStore.seedSubagentHistory——历史同时种入 reducer 初始态）。
  */
 type SetMessagesFn = (virtualId: string, messages: Message[]) => void
 /** chat.applySubagentStreamDelta 注入回调（W4：streaming delta 收敛进 chat store） */

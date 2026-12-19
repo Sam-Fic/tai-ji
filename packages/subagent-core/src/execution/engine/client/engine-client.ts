@@ -36,7 +36,6 @@ import {
   isReverseRequestFrame,
   STDERR_TAIL_CHARS,
   engineProtocolMismatchError,
-  type EngineHandleData,
   type InitializeResult,
   type RequestFrame,
   type SetModelParams,
@@ -146,9 +145,6 @@ export type EngineClientState =
 export interface RunRoute {
   onEvent?: (event: unknown) => void | Promise<void>;
   onStreamDelta?: (delta: string) => void | Promise<void>;
-  onHandleReady?: (
-    partial: Pick<EngineHandleData, "sessionRef">,
-  ) => void | Promise<void>;
 }
 
 interface PendingRequest {
@@ -224,8 +220,6 @@ export class EngineClient {
    * 的同名门在 transport 内部（收割跳过/去重），两侧在同一点位同步置位。
    */
   private intentionalKill = false;
-  /** run 期 host/handleReady 的最近回填（崩溃时在途 run 的合成 handle 数据源）。 */
-  private lastPartialHandle: { sessionRef: Record<string, string> } | undefined;
   private initializeDiagnostics: InitializeResult | undefined;
 
   constructor(opts: EngineClientOptions) {
@@ -235,9 +229,6 @@ export class EngineClient {
       engineId: opts.engineId,
       runRoutes: this.runRoutes,
       mirror: this.mirror,
-      setPartialHandle: (partial) => {
-        this.lastPartialHandle = partial;
-      },
       sendResponse: (id, result) => this.sendResponse(id, result),
       isDisposed: () => this.disposed,
     };
@@ -383,11 +374,6 @@ export class EngineClient {
   /** stderr 环形缓冲尾（engine_crashed 现场 / 诊断）。 */
   get stderrTailText(): string {
     return this.stderrTail;
-  }
-
-  /** 最近一次 host/handleReady 回填（RemoteEngine 崩溃合成 handle 用）。 */
-  getPartialHandle(): { sessionRef: Record<string, string> } | undefined {
-    return this.lastPartialHandle;
   }
 
   /** initialize 应答（诊断范围；RemoteEngine 诊断留痕用）。 */
@@ -789,7 +775,6 @@ export class EngineClient {
     }
     this.pending.clear();
     this.runRoutes.clear();
-    this.lastPartialHandle = undefined;
     this.mirror.killAll();
     if (err.code === "unknown_channel") {
       // [m-core-3] unknown_channel 是通道终局、control 连接仍活（runtime 该路径只发
@@ -828,7 +813,6 @@ export class EngineClient {
     }
     this.pending.clear();
     this.runRoutes.clear();
-    this.lastPartialHandle = undefined;
     local?.killLeakedChild(detail);
     if (local === undefined) {
       void this.transport?.close(detail);

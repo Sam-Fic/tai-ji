@@ -161,11 +161,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   it("resume 锚 → 先 session/resume 读历史 → 前缀注入新会话首轮 → 只向新会话 send（旧会话 send 恒 -32031 不回退）", async () => {
     const { engine, stateFile } = makeResumeEngine({ resumeResult: syntheticResumeResult() });
 
-    const handleReady: Array<Record<string, string>> = [];
-    const { handle, outcome } = await engine.run(makeResumeTask(), {
-      ...resumeCtx(),
-      onHandleReady: (partial) => handleReady.push(partial.sessionRef),
-    });
+    const { handle, outcome } = await engine.run(makeResumeTask(), resumeCtx());
 
     // ① resume 读帧先于 create（历史注入需要历史先到手）
     const resumeFrames = sentFrames(stateFile, "session/resume");
@@ -174,13 +170,12 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     const createFrames = sentFrames(stateFile, "session/create");
     expect(createFrames).toHaveLength(1);
 
-    // ② 新会话执行成功（golden 终态流）+ 锚换新（onHandleReady 的 sessionId ≠ 旧会话）
+    // ② 新会话执行成功（golden 终态流）+ 锚换新（run 应答 handle.data.sessionRef ≠ 旧会话）
     expect(outcome.error).toBeUndefined();
     expect(outcome.content).toBe("你好，任务完成");
     const newSessionId = createFrames[0] ? `sess_${createFrames[0].id}` : undefined;
     expect(outcome.sessionId).toBe(newSessionId);
     expect(handle.data.sessionRef["sessionId"]).toBe(newSessionId);
-    expect(handleReady[0]?.["sessionId"]).toBe(newSessionId);
 
     // ③ 首轮 prompt = 历史前缀 + 用户新消息（暗号上下文 + 续聊框架 + 原文）
     const sendFrames = sentFrames(stateFile, "session/send");

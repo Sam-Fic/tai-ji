@@ -233,6 +233,7 @@ describe("M1 创建参数面（createRegisteredRecord identity 参数）", () =>
             registered.push(record);
             return Promise.resolve();
           },
+          reportSessionTransition: () => {},
         }) as never,
       getManifestStore: () => undefined as never,
       getModelService: () => undefined as never,

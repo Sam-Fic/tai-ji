@@ -51,12 +51,6 @@
         }
       },
       {
-        "id": "rev-ready-102",
-        "result": {
-          "ok": true
-        }
-      },
-      {
         "id": "rev-child-103",
         "result": {
           "ok": true
@@ -141,16 +135,6 @@
           "level": "info",
           "component": "fake",
           "message": "run started (redacted)"
-        }
-      },
-      {
-        "id": "rev-ready-102",
-        "method": "host/handleReady",
-        "params": {
-          "runId": "run-fake-record",
-          "sessionRef": {
-            "sessionId": "sess-fixture"
-          }
         }
       },
       {

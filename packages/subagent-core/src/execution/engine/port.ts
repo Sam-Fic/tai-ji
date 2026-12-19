@@ -10,6 +10,8 @@
 //     （同设计 §3.4 不变量 3：sessionRef 在 create 应答后经本回调送达编排层）。
 //     [池抽象降级 2026-09-13] 原 EngineRunContext.poolKey 字段与 onPoolResolved 回调已删
 //     （两引擎无池化实现，journal 固定落 engines/<id>/shared/，历史头部叙述见 git）。
+//     [handleReady 退役] onHandleReady 已删除：pi 由宿主派发即生成 sessionFile（ctx.sessionFile
+//     → --session 显式路径）；zcode 锚经 run 应答 handle.data.sessionRef 在回合末回填。
 //   - [u-h2 已实施 2026-09-05] EnginePort.validateModel?()——派发同步期 model 校验侧
 //     （设计定案 D2-2）。
 //   - [u7a 已删除 2026-09-13 oe-audit] EnginePort.inFlightSnapshot?()——引擎在途只读
@@ -42,7 +44,6 @@ import type {
   AgentOutcome,
   EngineCapabilities,
   EngineHandle,
-  EngineHandleData,
   ProbeReport,
   SessionView,
   SetModelParams,
@@ -105,6 +106,14 @@ export interface EngineRunContext {
    */
   sessionDir?: string;
   /**
+   * 宿主派发时已确定的 subagent session 文件绝对路径（record.sessionFile，pi record
+   * 创建时即生成）——经 wire ctx.sessionFile 送达 pi 引擎：fresh run（无 resume 锚）
+   * 组装 `--session <path>`，使 sessionFile 发起即已知（运行中读取历史可用）。
+   * resume 回合仍以 resume 锚的 sessionFile 为准。zcode 等不消费该字段的引擎忽略。
+   * additive 可选：undefined 不上 wire。
+   */
+  sessionFile?: string;
+  /**
    * [D4 record 身份信封] 协议 `run.params.ctx.identity` 的宿主侧值（唯一构造点 =
    * `identityEnvelopeOf`）——引擎据此写任务子进程身份 env 的 slug / startedAt / mode。
    */
@@ -121,17 +130,6 @@ export interface EngineRunContext {
    * 旧引擎忽略未知字段。
    */
   noAsk?: boolean;
-  /**
-   * [R4 §3.4 不变量 3] 运行中句柄回填通道：引擎在「session/create 应答到达后」
-   * 立即回调（早于 run resolve——stream 引擎的 run 生命周期远长于会话建立）。
-   * 编排层收到后立即回填 record.engineHandle 并落 entry——运行中的 GUI 经 entry
-   * 重建 record 即拿到①②级读取钥匙，不再等 run resolve 后的终态回填。可选回调：
-   * 不支持运行中回填的引擎（spawn 单回合、终态即回填）不调用，宿主语义不受影响。
-   * [池抽象降级 2026-09-13] 原 poolKey 成员与 onPoolResolved 回调（引擎声明隔离池
-   * key、retarget journal 路径）已随 poolKey 协议范围退役删除——两引擎 poolKey 恒
-   * 'shared'（journal 固定落 engines/<id>/shared/），回调零信息量。
-   */
-  onHandleReady?: (partial: Pick<EngineHandleData, "sessionRef">) => void;
   /**
    * [W3 v1.x → H1 U6 终态] 会话形态参数（协议 run.params.resume 的 EngineRunContext
    * 承载位，键已随 U6 键切换从 `chat` 泛化为 `resume`）：

@@ -396,7 +396,7 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
     expect(rec?.engine).toBeUndefined();
     // [v1 兼容层删除] engine 域的持久面 = v2 终态条目（engine/engineHandle 只落此处）；
     // pi 缺省不盖章 → 终态投影序列化产物不含 engine 键。
-    expect(JSON.stringify(v2SettledEntry(rec!))).not.toContain("engine");
+    expect(JSON.stringify(v2SettledEntry(rec!))).not.toMatch(/"engine"/);
   });
 
   it("[D5] 显式 engine:'pi' 路由回 pi：record 不盖章 engine", async () => {
@@ -641,7 +641,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
     expect(service.queries.collectRecords(10, "all")).toHaveLength(0);
   });
 
-  it("[journal→modeless] chat 域 zcode 回合不接 event journal（原生会话库即数据源）+ engineHandle 经 onHandleReady 回填（无 eventsPath）", async () => {
+  it("[journal→modeless] chat 域 zcode 回合不接 event journal（原生会话库即数据源）+ engineHandle 经 run 应答 handle 回填（无 eventsPath）", async () => {
     process.env.TAIJI_AGENT_DATA_DIR = agentDir;
     const { service, zcode, pi } = setup(agentDir);
     // [hygiene] dbPath 必须绝对（tmp 域内）：binding sidecar 落 zcodeAnchorBasePath
@@ -650,10 +650,8 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
     const dbPath = path.join(agentDir, "sessions.db");
     zcode.runImpl = (task, ctx) => {
       ctx.onEvent?.({ type: "message_end" } as AgentEvent);
-      // 真实 zcode 引擎在 session/create 应答后触发 onHandleReady（B-routing：
-      // 每回合新会话，新 sessionRef 经此回传——[modeless 波1] 全 record 经 Continuation
-      // 回合路径，resolved handle 不再终态回填，onHandleReady 是唯一锚点通道）。
-      ctx.onHandleReady?.({ sessionRef: { dbPath, sessionId: "sess-1" } });
+      // 真实 zcode 引擎每回合新会话，新 sessionRef 随 run 应答 handle.data.sessionRef
+      // 回传（原 onHandleReady 反向通道已退役）。
       return Promise.resolve({
         handle: {
           data: {
@@ -691,13 +689,12 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
     });
   });
 
-  it("[engineHandle→modeless] 失败回合 sessionId 缺失 → onHandleReady 部分回填仍保 dbPath（①级降②级防御形态经统一回合面承接）", async () => {
+  it("[engineHandle→modeless] 失败回合 sessionId 缺失 → run 应答 handle 部分回填仍保 dbPath（①级降②级防御形态经统一回合面承接）", async () => {
     process.env.TAIJI_AGENT_DATA_DIR = agentDir;
     const { service, zcode, pi } = setup(agentDir);
     zcode.runImpl = (task, ctx) => {
       // 失败前的部分回填（create 应答已到、session 未建——dbPath 已知 sessionId 缺失）
       const dbPath = path.join(agentDir, "sessions.db");
-      ctx.onHandleReady?.({ sessionRef: { dbPath } });
       return Promise.resolve({
         handle: {
           data: { v: 1, engineId: "zcode", sessionRef: { dbPath }, adapterVersion: "test" },
@@ -726,117 +723,21 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
   });
 
   // ============================================================
-  // [R4 §3.4 不变量 3] onHandleReady 运行中回填：create 应答后立即落 entry——
-  // 运行中 GUI 经 entry 重建 record 即得 ①②级读取钥匙（不等 run resolve）
+  // [handleReady 退役] zcode 回合锚回填 = run 应答 handle.data.sessionRef（回合末单点）
   // ============================================================
 
-  it("[onHandleReady] create 应答后回调 → record.engineHandle 立即回填 + reportSessionTransition 落 entry（record 仍 running）", async () => {
+  it("[回合锚回填] run 应答 handle.data.sessionRef → record.engineHandle 回填 + reportSessionTransition 落 record-bound", async () => {
     process.env.TAIJI_AGENT_DATA_DIR = agentDir;
     const { service, zcode, pi } = setup(agentDir);
-    let releaseRun!: (v: { handle: EngineHandle; outcome: AgentOutcome }) => void;
-    zcode.runImpl = (task, ctx) => {
-      // create 应答后的回调时点（app-server 引擎在 session/create 应答后触发）
-      ctx.onHandleReady?.({
-        sessionRef: { dbPath: ".zcode/cli/db/db.sqlite", sessionId: "sess-live-1" },
-      });
-      return new Promise((resolve) => {
-        releaseRun = resolve; // 挂起 run——模拟运行中任务
-      });
-    };
-    const handle = await service.execute(baseOpts(agentDir, { engine: "zcode" }));
-    await vi.waitFor(() => expect(zcode.runs.length).toBe(1), { interval: 1 });
-
-    // run 尚未 resolve（record 仍 running）：engineHandle 已回填且 [W1/D2 停写点→
-    // 事件面] record-bound 帧已落事件文件（bound manifest 物化同步可见——运行中
-    // GUI 的锚定通道，不再依赖过程 entry）。
-    await vi.waitFor(() => {
-      const events = scanRecordEventsFor(agentDir, handle.subagentId);
-      const bound = events.filter((e) => e.type === "record-bound");
-      expect(bound.length).toBeGreaterThan(0);
-      expect(bound[bound.length - 1]).toMatchObject({
-        engineHandle: { sessionRef: { dbPath: ".zcode/cli/db/db.sqlite", sessionId: "sess-live-1" } },
-      });
-    }, { interval: 1 });
-    const running = service["collectRecords"](10, "running").find((r) => r.id === handle.subagentId);
-    // [modeless 波1] chat 域不接 journal——engineHandle 无 eventsPath 键
-    expect(running?.engineHandle).toEqual({
-      sessionRef: { dbPath: ".zcode/cli/db/db.sqlite", sessionId: "sess-live-1" },
-      poolKey: "shared",
-    });
-
-    // 回合结束收口（防 dangling）：release → settle idle（record 留内存 idle 可续聊）
-    releaseRun({ handle: fakeHandle(), outcome: doneOutcome("ok") });
-    await vi.waitFor(() => {
-      const rec = service.queries.collectRecords(10, "all").find((r) => r.id === handle.subagentId);
-      expect(rec?.status).toBe("idle");
-    }, { interval: 1 });
-  }, 10_000);
-
-  it("[onHandleReady F1] sessionId 先落 + 迟到只补 sessionFile → 按字段补缺落位；已有值不被迟到值覆盖（幂等）", async () => {
-    process.env.TAIJI_AGENT_DATA_DIR = agentDir;
-    const { service, zcode, pi } = setup(agentDir);
-    const LATE_SESSION_FILE = "/tmp/late/session-abc.jsonl";
-    let releaseRun!: (v: { handle: EngineHandle; outcome: AgentOutcome }) => void;
-    zcode.runImpl = (task, ctx) => {
-      // ① create 应答：只带 sessionId（本 replay 批次新打通的可达面——close 期 LC-4
-      // 后缀反查在 sessionId 已知后才补发 sessionFile）。
-      ctx.onHandleReady?.({
-        sessionRef: { dbPath: ".zcode/cli/db/db.sqlite", sessionId: "sess-live-1" },
-      });
-      // ② 迟到 handleReady：只补 sessionFile——旧守卫「有 sessionId 即整条 return」
-      // 会把它整条吞掉，sessionFile 永不落位（消费点：冷续 resume 锚点 / interact 定位）。
-      ctx.onHandleReady?.({
-        sessionRef: { sessionId: "sess-live-1", sessionFile: LATE_SESSION_FILE },
-      });
-      // ③ 再迟到一次且带冲突值：已有值必须原样保留（幂等——补缺语义只补空位）。
-      ctx.onHandleReady?.({
-        sessionRef: { sessionId: "sess-OVERWRITE", sessionFile: "/tmp/late/other.jsonl" },
-      });
-      return new Promise((resolve) => {
-        releaseRun = resolve;
-      });
-    };
-    const handle = await service.execute(baseOpts(agentDir, { engine: "zcode" }));
-    await vi.waitFor(() => expect(zcode.runs.length).toBe(1), { interval: 1 });
-
-    const running = service["collectRecords"](10, "running").find((r) => r.id === handle.subagentId);
-    // 补缺落位：sessionFile 进 record.engineHandle（①级会话取证 / 冷续 resume 锚点钥匙）
-    expect(running?.engineHandle?.sessionRef["sessionFile"]).toBe(LATE_SESSION_FILE);
-    expect(running?.engineHandle).toEqual({
-      sessionRef: {
-        dbPath: ".zcode/cli/db/db.sqlite",
-        sessionId: "sess-live-1",
-        sessionFile: LATE_SESSION_FILE,
-      },
-      poolKey: "shared",
-    });
-    // [W1/D2 停写点→事件面] 补缺经 record-bound 帧写入记录（引擎域签名变化才追加），
-    // 且 ③ 的「无新字段」重复回调不产生第二条写噪（同 sessionFile 恰好一条 bound）。
-    const boundEvents = scanRecordEventsFor(agentDir, handle.subagentId).filter(
-      (e) => e.type === "record-bound",
-    );
-    const withLateSessionFile = boundEvents.filter(
-      (e) => (e as { engineHandle?: { sessionRef?: Record<string, string> } }).engineHandle?.sessionRef?.["sessionFile"] === LATE_SESSION_FILE,
-    );
-    expect(withLateSessionFile).toHaveLength(1);
-
-    // 回合结束收口（防 dangling）：release → settle idle（record 留内存 idle 可续聊）
-    releaseRun({ handle: fakeHandle(), outcome: doneOutcome("ok") });
-    await vi.waitFor(() => {
-      const rec = service.queries.collectRecords(10, "all").find((r) => r.id === handle.subagentId);
-      expect(rec?.status).toBe("idle");
-    }, { interval: 1 });
-  }, 10_000);
-
-  it("[onHandleReady] 引擎不回调（spawn 形态）时零回填——终态回填仍兜底（行为不变）", async () => {
-    process.env.TAIJI_AGENT_DATA_DIR = agentDir;
-    const { service, zcode, pi } = setup(agentDir);
-    // [hygiene] dbPath 绝对化（tmp 域内）——防 binding sidecar 相对路径 cwd 泄漏。
-    const dbPath = path.join(agentDir, "sessions.db");
     zcode.runImpl = (task, ctx) => {
       return Promise.resolve({
         handle: {
-          data: { v: 1, engineId: "zcode", sessionRef: { dbPath, sessionId: "sess-1" }, adapterVersion: "test" },
+          data: {
+            v: 1,
+            engineId: "zcode",
+            sessionRef: { dbPath: ".zcode/cli/db/db.sqlite", sessionId: "sess-live-1" },
+            adapterVersion: "test",
+          },
         },
         outcome: doneOutcome("ok"),
       });
@@ -846,9 +747,32 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
       const rec = service.queries.collectRecords(10, "all").find((r) => r.id === handle.subagentId);
       expect(rec?.status).toBe("idle");
     }, { interval: 1 });
+
+    const events = scanRecordEventsFor(agentDir, handle.subagentId);
+    const bound = events.filter((e) => e.type === "record-bound");
+    expect(bound.length).toBeGreaterThan(0);
+    expect(bound[bound.length - 1]).toMatchObject({
+      engineHandle: { sessionRef: { dbPath: ".zcode/cli/db/db.sqlite", sessionId: "sess-live-1" }, poolKey: "shared" },
+    });
+  });
+
+  it("[回合锚回填] 失败合成 handle 的 sessionRef 为空 → 不回填 engineHandle（保持旧锚/缺省）", async () => {
+    process.env.TAIJI_AGENT_DATA_DIR = agentDir;
+    const { service, zcode, pi } = setup(agentDir);
+    zcode.runImpl = (task, ctx) => {
+      return Promise.resolve({
+        handle: {
+          data: { v: 1, engineId: "zcode", sessionRef: {}, adapterVersion: "test" },
+        },
+        outcome: { ...doneOutcome(""), error: "engine_run_failed: boom", engineId: "zcode" },
+      });
+    };
+    const handle = await service.execute(baseOpts(agentDir, { engine: "zcode" }));
+    await vi.waitFor(() => {
+      const rec = service.queries.collectRecords(10, "all").find((r) => r.id === handle.subagentId);
+      expect(rec?.status).toBe("idle");
+    }, { interval: 1 });
     const entries = pi.appendEntry.mock.calls.filter((c) => c[0] === "subagent-record");
-    // [modeless 波1] onHandleReady 是唯一锚点通道（resolved handle 不再终态回填）：
-    // 引擎不回调 → engineHandle 恒缺省（读链经 ①级 sessionRef 降级由引擎侧兜底）。
     for (const c of entries) {
       expect((c[1] as Record<string, unknown>).engineHandle).toBeUndefined();
     }

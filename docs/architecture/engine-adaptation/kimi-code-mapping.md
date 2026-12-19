@@ -150,14 +150,14 @@ ToolCallResult.content 装载口径：ToolResultEvent.output 为 unknown（event
 
 ## 7. 反向通道映射
 
-协议 6 反向通道（reverse-channels.ts:24-55）逐条：
+协议 5 反向通道（reverse-channels.ts:24-55）逐条（host/handleReady 已退役——会话锚走 run 应答 handle.data.sessionRef）：
 
 | taiji 通道 | 源对应 | 映射方式 | 证据 |
 |---|---|---|---|
 | host/askUser{runId,request:UiRequest} | `session/request_permission`（RequestPermissionRequest={sessionId, options:PermissionOption[], toolCall?}）+ `elicitation/create`（form 模式） | 引擎 approval 交互→request_permission（options 三档 approve_once/approve_always/reject，kind allow_once/allow_always/reject_once；plan_review 扩展 plan_opt_* 族）→ UiRequest.method=`select`（options=name 列表，title=toolName）；引擎 question 交互→form 能力时 elicitation/create（多问题原生，question.ts:128-162）→ method=`select`/`input` 兜底；响应 outcome{cancelled}/{selected{optionId}}→UiResponse{cancelled:true}/{value:label}。notify/setStatus/setWidget/setTitle/set_editor_text 5 个 method 无 ACP 对应 → {unsupported:true} 降级 | interaction-bridge.ts:95-231；approval.ts:34-73,133-188；question.ts:30-93；acp-client.ts:38-54 |
 | host/log{level,component,message,data?} | 无 ACP 标准日志反向通道 | 合成：引擎进程 stderr 排空按行转 host/log（level=warn/error 按内容判别，缺省 debug）；acp-server 自身日志落本地 stderr（log.ts） | start.ts:236-239 |
 | host/streamDelta{runId,delta} | 无独立加速通道（agent_message_chunk 即流式主通道） | 合成：text_delta 转 event 通知的同时双发 host/streamDelta | events-map.ts:31-42 |
-| host/handleReady{runId,sessionRef} | session id 在 `session/new` 应答即返回 | 合成：session/new/resume 应答落地后立即回填（早于首个事件） | server.ts:252,302,313 |
+| host/handleReady{runId,sessionRef}（已退役） | session id 在 `session/new` 应答即返回 | 通道已删：会话锚经 run 应答 handle.data.sessionRef 回传（合成：应答落地时取 session id） | server.ts:252,302,313 |
 | host/childSpawned{pid,recordId} | 无 per-task 子进程面（引擎 in-process；Bash 经 client terminal reverse-RPC 时 terminalId 非进程 pid） | 合成：引擎常驻进程 spawn 时上报一次（pid=引擎进程）；不供杀链 | session.ts:858-874 |
 | host/childStateChanged{pid,recordId,state,killed,exitCode?} | 无对应 | 合成：宿主进程管理器感知引擎进程退出（exitCode/signal 由 wait 取得）；run 级粒度由 runId 收敛推导 | — |
 

@@ -2627,6 +2627,76 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     commitMessages(messages, sessionId, truncateToolOutputBatchCached(history, mainProjectedCache))
   }
 
+  /**
+   * [subagent 历史注入] fetchAndInject 的 subagent 虚拟分区写入口：覆盖分区消息，并在
+   * 该分区尚无 live reducer 累积态时把历史作为 reducer 初始态种入 entryStates。
+   *
+   * 为什么必须种进 reducer 缓冲：live entry 帧到达时 applySubagentEntries 以
+   * `buf.state.messages`（reducer 派生视图）整体替换分区——若历史只经 setMessages 写
+   * 进 messages 分区而 entryStates 无缓冲，下一条 live entry 会从空缓冲派生并整体覆盖
+   * 已 fetch 的历史（「先 fetch 历史 → 再到达 live entry」丢历史缺陷）。种入后 live
+   * entry 在历史基线上继续累积（toolResult 回填也经 lastAssistantWithToolCalls 配对
+   * 命中历史中的末位带 toolCalls 消息）。
+   *
+   * 已存在非空 reducer 缓冲（live entry 先于 fetch 到达）时把历史基线并到缓冲头部
+   * （历史为前、既有 live 消息按 id 去重追加），否则下一条 live entry 仍会用只有
+   * 帧内消息的缓冲整体替换分区、丢掉刚 fetch 的历史。
+   */
+  function seedSubagentHistory(sessionId: string, history: Message[]): void {
+    clearEvictedVirtualKey(sessionId)
+    commitMessages(messages, sessionId, truncateToolOutputBatchCached(history, mainProjectedCache))
+    const existing = entryStates.get(sessionId)
+    if (existing === undefined || existing.state.messages.length === 0) {
+      entryStates.set(sessionId, createChatViewStateBuffer(historySeedState(history)))
+      return
+    }
+    const seeded = historySeedState(history)
+    const seen = new Set(seeded.messages.map((message) => message.id))
+    for (const message of existing.state.messages) {
+      if (seen.has(message.id)) continue
+      seen.add(message.id)
+      seeded.messages.push(message)
+    }
+    for (const toolCallId of existing.state.deliveredToolResultIds) {
+      seeded.deliveredToolResultIds.add(toolCallId)
+    }
+    seeded.lastAssistantWithToolCalls = lastAssistantWithToolCallsIndex(seeded.messages)
+    if (existing.state.lastModel !== undefined) seeded.lastModel = existing.state.lastModel
+    entryStates.set(sessionId, createChatViewStateBuffer(seeded))
+  }
+
+  /** 历史消息 → reducer 初始态（seedSubagentHistory 用）：只回填 reducer 派生需要的
+   * 簿记（已投递 toolResult / 末位带 toolCalls 消息下标 / 末次生效模型基线）。 */
+  function historySeedState(history: Message[]): ChatViewState {
+    const deliveredToolResultIds = new Set<string>()
+    let lastAssistantWithToolCalls = -1
+    let lastModel: ChatViewState['lastModel']
+    for (let index = 0; index < history.length; index++) {
+      const message = history[index]!
+      if (message.toolCalls !== undefined && message.toolCalls.length > 0) {
+        lastAssistantWithToolCalls = index
+        for (const toolCall of message.toolCalls) {
+          // 已有输出的 toolCall 记为已投递（重复 toolResult 帧幂等 no-op）；无输出
+          // （fetch 时刻仍在执行的工具）不记，让后续 live toolResult 能回填。
+          if (toolCall.output !== undefined) deliveredToolResultIds.add(toolCall.id)
+        }
+      }
+      if (message.modelSwitch !== undefined) {
+        lastModel = {
+          provider: message.modelSwitch.provider ?? '',
+          modelId: message.modelSwitch.modelId,
+        }
+      }
+    }
+    return {
+      messages: [...history],
+      orphanToolResults: [],
+      deliveredToolResultIds,
+      lastAssistantWithToolCalls,
+      ...(lastModel !== undefined ? { lastModel } : {}),
+    }
+  }
+
   /** W4 H4：全量历史去重合并到头部（加载更多）。文件即日志模式只接受带 ordinal 的前缀页。 */
   function prependHistory(sessionId: string, fullHistory: Message[], meta?: SnapshotMeta): void {
     const st = foldStates.get(sessionId)
@@ -3331,7 +3401,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     markChangeSetsSuperseded,
     isHydrated, markHistoryFailed, clearHistoryError,
     getBaselinePrependTick,
-    hydrate, setMessages, reconcileHistory,
+    hydrate, setMessages, seedSubagentHistory, reconcileHistory,
     // [chat-log T-a1] 确认/提示帧应用入口（文件即日志六条规则；applyMessageEvent 已内部
     // 委托 applyRecord，两入口并存供调用方按语义显式选择）
     applySnapshot, applyRecord,
@@ -3502,7 +3572,7 @@ export type ChatStoreReaders = Pick<
 export type ChatStoreOps = Pick<
   ChatStoreInstance,
   | 'setChangeSetStatus' | 'markChangeSetsSuperseded' | 'markHistoryFailed'
-  | 'clearHistoryError' | 'hydrate' | 'setMessages' | 'reconcileHistory'
+  | 'clearHistoryError' | 'hydrate' | 'setMessages' | 'seedSubagentHistory' | 'reconcileHistory'
   | 'applySnapshot' | 'applyRecord'
   // [chat-log perf-batch P4] body.subscribe reply 的投影入口（按需拉取的块正文）
   | 'applyBodySnapshot'

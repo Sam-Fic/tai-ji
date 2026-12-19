@@ -42,7 +42,7 @@ run.params.task（AgentCallOpts）/ ctx / resume → ACP `new_session`（server.
 | ctx.schemaEnv | 无对应 | — | schema 走 prompt 主通道 |
 | ctx.ctxModel / sessionRootId / sessionDir | 无对应 | — | pi 专属键 |
 | ctx.streamMode | 引擎恒流式（stream_delta_callback + ACP chunk） | conversation_loop.py:3879-3904 | 恒 stream |
-| resume.recordId | 适配器自持关联键 | — | 用于 host/handleReady、host/childStateChanged 回填 |
+| resume.recordId | 适配器自持关联键 | — | 用于 run 应答 handle.sessionRef、host/childStateChanged 回填（host/handleReady 已退役） |
 | resume.resume.sessionRef | ACP `resume_session`/`load_session`（按 session_id 定位 + 全量历史 replay 后应答） | server.py:1130-1160, :1086-1128 | 两者语义近同：missing 时 resume 建新（:1138-1140）、load 返回 None（:1094-1096）；sessionRef 构成建议见 §6 |
 
 ## 3. 事件映射表
@@ -138,7 +138,7 @@ ResumeAnchor.sessionRef 构成建议：`{sessionId: <uuid>, hermesHome: <get_her
 | host/log{level,component,message,data?} | hermes 日志恒走 stderr（entry.py:75-88）；适配器捕 stderr 行合成 | 直接对应物 |
 | host/askUser{runId, request} | ACP ServerRequest `session/request_permission`：危险命令 approval（options: allow_once/allow_session/allow_always/deny/deny_always，60s 超时 auto-deny）→ UiRequest{method:"confirm", title, message, options, timeout}；文件编辑 approval（edit_approval，diff 展示，policy ask/workspace_session/session 三档，敏感路径恒问）→ 同 confirm | permissions.py:21-27, :41-70, :107-168（timeout :112, :153-157）；edit_approval.py:148-183, :234+ |
 | host/streamDelta{runId, delta} | ACP 无独立 UI 加速通道；适配器从 text_delta 同源复制（合成双通道） | 合成 |
-| host/handleReady{runId, sessionRef} | 合成：NewSession/resume 应答后即发（session_id 此刻已知） | server.py:1080-1084, :1157-1160 |
+| host/handleReady{runId, sessionRef}（已退役） | 合成：NewSession/resume 应答后 session_id 进 run 应答 handle.data.sessionRef | server.py:1080-1084, :1157-1160 |
 | host/childSpawned{pid, recordId} | 常驻形态无 per-run 子进程；合成 pid = hermes 进程 pid（仅诊断）；CLI 降级形态为真实子进程 pid | 合成 |
 | host/childStateChanged{pid, recordId, state, killed, exitCode?, signal?} | 同上合成（进程退出时）；run 级 exitCode 在常驻形态无意义（协议 null = 被杀语义保留给杀链合成） | 合成 |
 

@@ -166,8 +166,8 @@ export class PiEngine implements EnginePort {
   /** run 的引擎侧实现：协议 EngineRunParams → spawn-runner 单次执行（chat 回合 = run 派发
    * 形态，[H1 U3] 不再经 ChatSessionRegistry——见 buildRunParams）。
    *
-   * run 期间事件经 ctx.onEvent（server 层 → `event` 通知）；session 身份经
-   * ctx.onHandleReady（→ host/handleReady）；子进程 pid/状态经镜像回调上报。
+   * run 期间事件经 ctx.onEvent（server 层 → `event` 通知）；session 身份经 run
+   * 应答 handle.sessionRef 回传；子进程 pid/状态经镜像回调上报。
    * 抛错语义（core PiEngine.run ①）：prepare 期失败 reject，不产生 handle。 */
   async run(task: AgentCallOpts, ctx: EngineRunContext): Promise<{ handle: EngineHandle; outcome: AgentOutcome }> {
     // dataRoot 前置 fail-fast（缺失即 engine_not_found，prepare 期 reject 不产生
@@ -319,6 +319,9 @@ function buildRunParams(
     ...buildRunIdentityParams(task, ctx, resumeParams !== undefined),
     ...buildRunOptionalFlags(task, ctx),
     sessionDir,
+    // 宿主派发即确定的 fresh session 文件路径（record.sessionFile）：无 resume 锚时
+    // spawn-args 以 --session <path> 新建并保留显式路径（发起即知 sessionFile）。
+    ...(ctx.sessionFile !== undefined ? { sessionFile: ctx.sessionFile } : {}),
     cwd,
     ...buildRunResumeFlags(resumeFile),
   };
@@ -405,7 +408,6 @@ function buildRunCallbacks(
 ): SpawnRunCallbacks {
   return {
     onEvent: (event: AgentEvent) => ctx.onEvent?.(event),
-    onHandleReady: (partial) => ctx.onHandleReady?.(partial),
     onChildSpawned: (pid) => {
       ctx.onChildSpawned?.({ pid, killed: false });
     },

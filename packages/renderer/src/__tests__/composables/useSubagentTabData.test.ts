@@ -198,6 +198,32 @@ describe('useSubagentTabData — 空历史兜底判定顺序即优先级（drawe
     expect(partition[0].content).toContain('帮我 review 登录模块')
   })
 
+  it('先 fetch 历史 → 再到达 live entry：历史保留且 live 追加在后（seedSubagentHistory 接线）', async () => {
+    const { chat, tabData } = mountComposable(makeRecord())
+    vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([
+      { id: 'h-u1', role: 'user', content: [{ type: 'text', text: '历史任务' }], status: 'complete', timestamp: 1 },
+      { id: 'h-a1', role: 'assistant', content: '历史产出', status: 'complete', timestamp: 2 },
+    ] as Message[])
+
+    await tabData.loadSubagentData(VIRTUAL_ID)
+    expect(chat.getMessages(VIRTUAL_ID)).toHaveLength(2)
+
+    chat.applySubagentEntries(VIRTUAL_ID, [
+      {
+        type: 'message',
+        parentId: null,
+        timestamp: '2026-08-25T00:00:03.000Z',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'live 产出' }], timestamp: 3 },
+      },
+    ])
+
+    const partition = chat.getMessages(VIRTUAL_ID)
+    expect(partition).toHaveLength(3)
+    expect(partition[0]).toMatchObject({ id: 'h-u1', role: 'user' })
+    expect(partition[1]).toMatchObject({ id: 'h-a1', role: 'assistant', content: '历史产出' })
+    expect(partition[2]).toMatchObject({ role: 'assistant', content: 'live 产出' })
+  })
+
   it('reload 后无兜底残留：种入后非空 history 到达 → 真实历史整体取代 task 气泡', async () => {
     const { chat, tabData } = mountComposable(makeRecord())
     await tabData.loadSubagentData(VIRTUAL_ID)

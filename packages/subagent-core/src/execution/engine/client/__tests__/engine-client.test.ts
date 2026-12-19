@@ -111,7 +111,6 @@ describe("engine-client", () => {
   type RunAction =
     | { op: "emit"; seq?: number; event: unknown; runId?: string }
     | { op: "streamDelta"; delta?: string; runId?: string }
-    | { op: "handleReady"; sessionRef?: Record<string, string>; runId?: string }
     | { op: "childSpawned"; pid: number; recordId?: string }
     | {
         op: "childStateChanged";
@@ -186,15 +185,14 @@ describe("engine-client", () => {
     return client.request("run", { runId: "run-1", task: { prompt: "p" }, ctx: { cwd: dataDir } });
   }
 
-  /** run 往返断言面：run 终态 content + 首轮三路反向路由（event/delta/handleReady）各达一次。 */
+  /** run 往返断言面：run 终态 content + 首轮两路反向路由（event/delta）各达一次。 */
   function expectRunRoundTrip(
     result: { outcome: { content: string } },
-    routes: { events: unknown[]; deltas: string[]; readyPartials: Array<{ sessionRef: Record<string, string> }> },
+    routes: { events: unknown[]; deltas: string[] },
   ): void {
     expect(result.outcome.content).toBe("fake-content-run-1");
     expect(routes.events).toContainEqual({ type: "text_delta", delta: "hello" });
     expect(routes.deltas).toEqual(["stream-1"]);
-    expect(routes.readyPartials).toEqual([{ sessionRef: { sessionId: "s-1" } }]);
   }
 
   interface WireFrame {
@@ -381,13 +379,6 @@ describe("engine-client", () => {
               delta: action.delta ?? "",
             });
             break;
-          case "handleReady":
-            this.reverseRequest(`rev-ready-${requestId}`, "host/handleReady", {
-              runId: action.runId ?? runId,
-              sessionRef: action.sessionRef ?? { sessionId: "fake-session" },
-              poolKey: "shared",
-            });
-            break;
           case "childSpawned":
             this.reverseRequest(`rev-child-${requestId}`, "host/childSpawned", {
               pid: action.pid,
@@ -549,10 +540,9 @@ describe("engine-client", () => {
   });
 
   describe("EngineClient 反向通知路由（run 作用域 + 镜像）", () => {
-    it("event 通知 / streamDelta / handleReady 路由到 run 作用域回调；handleReady 回填 partial handle", async () => {
+    it("event 通知 / streamDelta 路由到 run 作用域回调", async () => {
       const events: unknown[] = [];
       const deltas: string[] = [];
-      const readyPartials: Array<{ sessionRef: Record<string, string> }> = [];
       const route: RunRoute = {
         onEvent: (e) => {
           events.push(e);
@@ -560,15 +550,11 @@ describe("engine-client", () => {
         onStreamDelta: (d) => {
           deltas.push(d);
         },
-        onHandleReady: (partial) => {
-          readyPartials.push(partial);
-        },
       };
       const client = new ScriptedEngineClient({
         runActions: [
           { op: "emit", seq: 1, event: { type: "text_delta", delta: "hello" } },
           { op: "streamDelta", delta: "stream-1" },
-          { op: "handleReady", sessionRef: { sessionId: "s-1" } },
         ],
       });
       const unregister = client.registerRunRoute("run-1", route);
@@ -577,8 +563,7 @@ describe("engine-client", () => {
         handle: { sessionRef: Record<string, string> };
         outcome: { content: string };
       };
-      expectRunRoundTrip(result, { events, deltas, readyPartials });
-      expect(client.getPartialHandle()).toEqual({ sessionRef: { sessionId: "s-1" } });
+      expectRunRoundTrip(result, { events, deltas });
       unregister();
       await client.dispose();
     });
@@ -880,7 +865,6 @@ describe("engine-client", () => {
       it("spawn + initialize 握手 → ready + 实例 pidfile 内容 + run 反向路由 + dispose 清理 pidfile", async () => {
         const events: unknown[] = [];
         const deltas: string[] = [];
-        const readyPartials: Array<{ sessionRef: Record<string, string> }> = [];
         const client = makeRealClient({
           args: [
             FAKE_ENGINE,
@@ -888,7 +872,6 @@ describe("engine-client", () => {
             JSON.stringify([
               { op: "emit", seq: 1, event: { type: "text_delta", delta: "hello" } },
               { op: "streamDelta", delta: "stream-1" },
-              { op: "handleReady", sessionRef: { sessionId: "s-1" } },
             ]),
           ],
         });
@@ -898,9 +881,6 @@ describe("engine-client", () => {
           },
           onStreamDelta: (d) => {
             deltas.push(d);
-          },
-          onHandleReady: (partial) => {
-            readyPartials.push(partial);
           },
         });
         await client.ensureConnected();
@@ -917,7 +897,7 @@ describe("engine-client", () => {
         });
         expect(readPidfile(path)?.engineStartTime).not.toBeNull(); // POSIX 真值（R9-3b）
         const result = (await requestRun1(client)) as { outcome: { content: string } };
-        expectRunRoundTrip(result, { events, deltas, readyPartials });
+        expectRunRoundTrip(result, { events, deltas });
         unregister();
         await client.dispose();
         expect(existsSync(path)).toBe(false); // dispose 清理
@@ -1370,24 +1350,11 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       await bare.cleanup();
     });
 
-    it("handleReady → EngineRunContext 回调（运行中句柄回填；[池抽象降级] poolResolved 通道已退役）", async () => {
-      const readies: Array<{ sessionRef: Record<string, string> }> = [];
-      const { engine, cleanup } = makeEngine(undefined, {
-        args: [
-          FAKE_ENGINE,
-          "--run-actions",
-          JSON.stringify([
-            { op: "handleReady", sessionRef: { sessionId: "s-9" } },
-          ]),
-        ],
-      });
-      const { ctx } = makeCtx({
-        onHandleReady: (partial) => readies.push(partial),
-      });
-      const result = await engine.run({ prompt: "p" }, ctx);
-      expect(readies).toEqual([{ sessionRef: { sessionId: "s-9" } }]);
-      // run 终态 handle 来自引擎应答（非 handleReady 的 partial——那是运行中回填通道）
-      expect(result.handle.data.sessionRef).toEqual({ sessionId: "fake-session-run-1" });
+    it("ctx.sessionFile → wire run.params.ctx.sessionFile（fresh 显式 session 路径透传）", async () => {
+      const { engine, cleanup } = makeEngine();
+      const { ctx, events } = makeCtx({ sessionFile: "/sessions/host/sa-1.jsonl" });
+      await engine.run({ prompt: "p" }, ctx);
+      expect(extractRunParams(events).ctx.sessionFile).toBe("/sessions/host/sa-1.jsonl");
       await cleanup();
     });
   });
@@ -1472,7 +1439,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         if (injected.requestError !== undefined) throw injected.requestError;
         throw new Error("stub: no request result configured");
       },
-      getPartialHandle: () => undefined,
       cancelRun: async (): Promise<void> => {},
       dispose: async (): Promise<void> => {},
     };

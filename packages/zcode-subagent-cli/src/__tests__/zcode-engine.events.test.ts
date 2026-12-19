@@ -5,7 +5,7 @@
 //
 // 覆盖：事件时序前移（text_delta 流式 + 终态 message_end/turn_end + resolve 严格晚于
 // 末事件——不变量 2）/ usage 映射（与 parser.mapZcodeUsage 同源）/ 工具执行期 activity
-// 透出 / onHandleReady 回调时点（create 应答后）/ per-session model 透传 / 共享宿主
+// 透出 / 回合锚经 run 应答 handle.data.sessionRef 回传 / per-session model 透传 / 共享宿主
 // HOME（HOME 正向透传、argv=app-server --cwd engineDataDir、无池 config/lockfile/pidfile）/
 // thinkingLevel 透传与提示 / schema 仿真（合法 JSON → parsedOutput、失败重试一轮）/
 // 错误规格表（-32603 / -32004 / -32602）/ capabilities 断言（eventGranularity 翻转无
@@ -158,20 +158,16 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     ]);
   }, 15_000);
 
-  it("回调时点：onHandleReady（create 应答后）先于首事件（[池抽象降级] onPoolResolved 已退役）", async () => {
+  it("回合锚经 run 应答 handle.data.sessionRef 回传（原 onHandleReady 反向通道已退役）", async () => {
     const { engine, workspace } = makeEngine();
-    const order: string[] = [];
-    await engine.run(
+    const { handle } = await engine.run(
       makeTask({ cwd: workspace }),
       makeCtx({
-        onHandleReady: (partial) => order.push(`handle:${partial.sessionRef["sessionId"]}`),
-        onEvent: (e) => {
-          if (e.type === "text_delta" && order[order.length - 1] !== "event") order.push("event");
-        },
+        onEvent: () => {},
       }),
     );
-    expect(order[0]).toBe(`handle:${GOLDEN_SESSION_ID}`);
-    expect(order[1]).toBe("event");
+    expect(handle.data.sessionRef["sessionId"]).toBe(GOLDEN_SESSION_ID);
+    expect(handle.data.sessionRef["dbPath"]).toBe(expectedSessionDbPath());
   }, 15_000);
 
   it("共享宿主 HOME：HOME 正向透传、遥测关、argv=app-server --cwd engineDataDir、无池 config/lockfile/pidfile、onChildSpawned 零调用", async () => {

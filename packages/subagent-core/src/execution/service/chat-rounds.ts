@@ -326,10 +326,10 @@ export class ChatRounds {
       }
       try {
         // 协议 run + [H2 Gate B 修复] live reducer 喂入 + [U6b / B-routing] 运行中句柄
-        // 回填：闭包装配（observedEvent / backfillRoundHandle）与 EngineRunContext 条件
+        // 回填：observedEvent 装配与 EngineRunContext 条件
         // spread [metrics-gate cyclo 偿还 / 行为保持] 原样提取至 runChatRoundViaEngine
         //（判据 / 载荷 / 闭包时序逐字节等价——详细锚点注释随迁该方法）。
-        const { outcome } = await this.runChatRoundViaEngine(
+        const { handle, outcome } = await this.runChatRoundViaEngine(
           record,
           opts,
           identity,
@@ -349,6 +349,13 @@ export class ChatRounds {
           // [UF-1] 回合应答锚点落盘：跨重启后 coldLookupForAction 据此解析 id→file；
           // [D3a 时机①] 统一入口内 acquire 写权声明（fresh 首回合与 resume 续回合同经）。
           this.deps.writeBindingForRecord(record);
+        }
+        // [handleReady 退役] 非 pi 会话回合（zcode cold 续聊）锚回填改由 run 应答
+        // handle 承载：每回合 session/create 新会话，handle.data.sessionRef 即本回合
+        // 新锚（权威整替——旧 sessionId 必须被替换，否则 transcriptAnchorOf 派生的
+        // resume 锚停在旧 session，引擎侧注入的历史每回合缺最新一回合）。
+        if (engine.id !== DEFAULT_ENGINE_ID) {
+          this.applyRoundAnchorFromRunResult(record, handle.data.sessionRef);
         }
         // [H1 U2 / modeless 波1] 回合末分流：run 应答（= agent_settled）回流
         // Continuation——round+1 / 通知 / 交棒 / drain 全在 onRunSettled 单点（D7）。
@@ -387,14 +394,14 @@ export class ChatRounds {
    * reportSessionTransition），且事件流随 kill 枯竭，与 workflow 域修法同一取舍（不
    * 加状态检查，维持单一形态）。
    *
-   * [U6b / B-routing] 非 pi 会话回合（zcode cold 续聊）的运行中句柄回填通道：每回合
-   * session/create 新会话，新 sessionRef 经 onHandleReady 回传——**覆写**语义，
-   * 刻意区别于 one-shot 回填的按字段补缺语义（one-shot 单回合 + LC-4 迟到补发
-   * 用补缺；cold 续聊每轮换锚，旧 sessionId 必须被替换——否则
-   * transcriptAnchorOf 派生的 resume 锚停在旧 session，引擎侧注入的历史每回合缺最新
-   * 一回合）。落 entry 经 store.reportSessionTransition（appendEvent 既有 engineHandle
-   * 派生视图通道——GUI 经 entry 重建 record 即拿到新锚）。pi 不挂本回调：pi 会话锚是
-   * outcome.sessionFile 回填面（调用方 writeBindingForRecord），pi 行为零变化。
+   * [U6b / B-routing] 非 pi 会话回合（zcode cold 续聊）的锚回填：每回合
+   * session/create 新会话，新 sessionRef 经 run 应答 handle.data.sessionRef 回传
+   *（原 host/handleReady 反向通道已退役）——**覆写**语义（旧 sessionId 必须被替换，
+   * 否则 transcriptAnchorOf 派生的 resume 锚停在旧 session，引擎侧注入的历史每回合
+   * 缺最新一回合）。落 entry 经 store.reportSessionTransition（appendEvent 既有
+   * engineHandle 派生视图通道——GUI 经 entry 重建 record 即拿到新锚）。pi 会话锚
+   * 在派发时已知（record.sessionFile 创建即写入 + ctx.sessionFile 透传 --session），
+   * 回合末 outcome.sessionFile 仅作兜底赋值。
    */
   private async runChatRoundViaEngine(
     record: SubagentSession,
@@ -408,58 +415,6 @@ export class ChatRounds {
     const observedEvent = (event: AgentEvent): void => {
       updateFromEvent(record, event);
     };
-    // [modeless 波1] 运行中句柄回填的两段语义（每 run 局部状态——承接 one-shot
-    // 单回合按字段补缺 + 每轮换锚两形态的并集）：
-    //   - 本 run 首回调 = 权威整替（zcode 每回合 session/create 的新 sessionRef 必须
-    //     覆盖旧回合锚点——旧 sessionId 残留会把 resume 锚停在旧 session）；
-    //   - 后续回调 = 按字段补缺（LC-4 迟到只补 sessionFile 的 partial 不丢
-    //     dbPath/sessionId；冲突值不覆盖已落位值——幂等）。
-    let roundHandleEstablished = false;
-    const backfillRoundHandle = (partial: { sessionRef: Record<string, string> }): void => {
-      const filtered: Record<string, string> = {};
-      for (const [key, value] of Object.entries(partial.sessionRef)) {
-        if (value !== undefined && value !== "") filtered[key] = value;
-      }
-      if (!roundHandleEstablished) {
-        roundHandleEstablished = true;
-        record.engineHandle = {
-          ...(record.engineHandle ?? {}),
-          sessionRef: filtered,
-          // 持久化形状保留字段（record-store 读侧检查要求非空）；恒 'shared'——
-          // [池抽象降级 2026-09-13] 协议范围 poolKey 已删，无引擎侧实际值。
-          poolKey: SHARED_POOL_KEY,
-        };
-        // [W1/R1 D1b] 新回合锚确立点（zcode 侧）：① 清空 transcriptRef 过渡锚——
-        // 语义与 pi sessionFile 回填点同构（死锚残留会让下一条消息经
-        // transcriptAnchorOf 的 transcriptRef 优先分支再次触发 reopen，U1b 专防）；
-        // 先清再派生，锚回落刚覆写的 engineHandle.sessionRef 派生键。
-        // ② 补写新锚 binding（persistSettleSnapshot merge-or-create，best-effort
-        // 同 pi 链 writeBindingForRecord 记录侧）——消 D1b 边界③双引擎不对称：
-        // 此前本回填点只落 entry 不写 binding，重开窗口内崩溃重启后新锚下
-        // epoch/统计基线从零开始（违反「epoch 随 binding 持久化是硬要求」）。
-        record.transcriptRef = undefined;
-        const freshAnchor = transcriptAnchorOf(record);
-        if (freshAnchor !== undefined && freshAnchor.engine === "zcode") {
-          persistSettleSnapshot(zcodeAnchorBasePath(freshAnchor), record, freshAnchor);
-        }
-        this.deps.getStore().reportSessionTransition(record);
-        return;
-      }
-      const current = record.engineHandle;
-      if (current === undefined) return;
-      const merged: Record<string, string> = { ...current.sessionRef };
-      let filled = false;
-      for (const [key, value] of Object.entries(filtered)) {
-        const existing = merged[key];
-        if (existing === undefined || existing === "") {
-          merged[key] = value;
-          filled = true;
-        }
-      }
-      if (!filled) return;
-      record.engineHandle = { ...current, sessionRef: merged };
-      this.deps.getStore().reportSessionTransition(record);
-    };
     return engine.run(
       // resume 锚点回合引擎侧覆盖 model 解析（taskSpec 装配单一来源见 taskSpecWithModel；
       // thinkingLevel 携带 record 盖章解析产物——F1-17，调用参数显式档位优先）。
@@ -472,10 +427,9 @@ export class ChatRounds {
         ...(stream !== undefined ? { stream } : {}),
         ctxModel: identity.resolved.model,
         onEvent: observedEvent,
-        // [U6b / B-routing] 非 pi 会话回合挂 onHandleReady（见 backfillRoundHandle）。
-        ...(engine.id !== DEFAULT_ENGINE_ID
-          ? { onHandleReady: backfillRoundHandle }
-          : {}),
+        // 宿主派发即确定的 session 文件路径（pi fresh run 以 --session 新建并保留
+        // 显式路径，运行中读历史可用；resume 回合引擎以 resume 锚为准）。
+        ...(record.sessionFile !== undefined ? { sessionFile: record.sessionFile } : {}),
         // [F6] 根 session id 注入（engine_open 归属键权威源；null/空串不上 wire）。
         // 本方法是 pi 引擎 background 回合派发的主路径（含一次性任务——modeless
         // 下同走会话形态 resume 键），漏注 = pi child exit 13。
@@ -493,6 +447,39 @@ export class ChatRounds {
         },
       },
     );
+  }
+
+  /**
+   * [handleReady 退役] 非 pi 会话回合（zcode）锚回填（run 应答 handle.data.sessionRef
+   * 承载，原 onHandleReady 回调的运行中回填语义收敛到回合末单点）：
+   *   - 权威整替：本回合新 sessionRef 覆盖旧回合锚点（每回合 session/create 换锚）；
+   *   - 空 sessionRef（失败合成 handle / 无会话创建）保持旧锚不动（与旧回调缺席同义）；
+   *   - ① 清空 transcriptRef 过渡锚（语义与 pi sessionFile 回填点同构，U1b 专防）；
+   *     ② 补写新锚 binding（persistSettleSnapshot merge-or-create，best-effort 同 pi
+   *     链 writeBindingForRecord 记录侧）；③ reportSessionTransition 落 entry。
+   */
+  private applyRoundAnchorFromRunResult(
+    record: SubagentSession,
+    sessionRef: Record<string, string>,
+  ): void {
+    const filtered: Record<string, string> = {};
+    for (const [key, value] of Object.entries(sessionRef)) {
+      if (value !== undefined && value !== "") filtered[key] = value;
+    }
+    if (Object.keys(filtered).length === 0) return;
+    record.engineHandle = {
+      ...(record.engineHandle ?? {}),
+      sessionRef: filtered,
+      // 持久化形状保留字段（record-store 读侧检查要求非空）；恒 'shared'——
+      // [池抽象降级 2026-09-13] 协议范围 poolKey 已删，无引擎侧实际值。
+      poolKey: SHARED_POOL_KEY,
+    };
+    record.transcriptRef = undefined;
+    const freshAnchor = transcriptAnchorOf(record);
+    if (freshAnchor !== undefined && freshAnchor.engine === "zcode") {
+      persistSettleSnapshot(zcodeAnchorBasePath(freshAnchor), record, freshAnchor);
+    }
+    this.deps.getStore().reportSessionTransition(record);
   }
 
   // [H1 U6] chat 域相位机整族已随旧协议回合相位通道退役删除（语义迁移归属）：

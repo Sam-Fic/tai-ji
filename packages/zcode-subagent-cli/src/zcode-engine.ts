@@ -263,8 +263,8 @@ export class ZcodeEngine implements EnginePort {
   /**
    * 常驻路径主编排：模型解析（v2 单源校验）→ 惰性连接 + runTurn（事件时序前移：
    * text_delta 流式、终态后 message_end/turn_end）→ schema 仿真重试 → outcome/handle。
-   * onHandleReady 在 create 应答后（§3.4 不变量 3；原 onPoolResolved prepare 期
-   * 声明已随 [池抽象降级 2026-09-13] poolKey 协议范围退役删除）。
+   * 新回合 sessionRef（{sessionId, dbPath}）经 outcome.sessionId → handle.data.sessionRef
+   * 随 run 应答回传宿主（原 onHandleReady 反向通道已随协议收敛删除）。
    */
   private async runViaAppServer(task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult> {
     const startedAt = Date.now();
@@ -295,8 +295,9 @@ export class ZcodeEngine implements EnginePort {
     //（sessionRef {sessionId, dbPath}）→ session/resume 读通道取结构化历史 → token
     // 预算裁剪 → prompt 前缀注入。执行仍走**新 session**（attemptAppServerTurn 每次
     // create 新会话——原地 resume 续写被 -32031 卡死，P-1 探针；与 §3.2.3 reopen
-    // 机制同构，round/epoch 不变），新 sessionRef 经 onHandleReady 回传宿主回填
-    // transcriptRef。无锚（首轮 / fresh session 轮）prefix 为 undefined，行为不变。
+    // 机制同构，round/epoch 不变），新 sessionRef 经 handle.data.sessionRef 随 run
+    // 应答回传宿主回填 transcriptRef。无锚（首轮 / fresh session 轮）prefix 为
+    // undefined，行为不变。
     const resumePrefix = await this.buildResumeHistoryPrefix(ctx);
     const basePrompt =
       resumePrefix === undefined ? this.buildPrompt(task, schema) : resumePrefix + this.buildPrompt(task, schema);
@@ -446,11 +447,6 @@ export class ZcodeEngine implements EnginePort {
         currentSessionId = sessionId;
         rt.activeSessions.add(sessionId);
         signalSessionCreated?.();
-        // §3.4 不变量 3：create 应答后立即回填（早于 subscribe/send/终态/run resolve）；
-        // dbPath 与终态 handle 同源 zcodeSessionDbPath(engineDataDir)（设计 D1）
-        ctx.onHandleReady?.({
-          sessionRef: { dbPath: zcodeSessionDbPath(this.deps.engineDataDir()), sessionId },
-        });
       },
     });
 

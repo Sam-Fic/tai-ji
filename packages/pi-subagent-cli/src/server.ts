@@ -7,7 +7,7 @@
 //   core EngineClient（spawn+握手+请求关联+反向路由） ←NDJSON stdio→ 本服务器
 //
 // 10 正向方法逐个映射到 EnginePort（本地 port-types 镜像）成员；run 期间事件经
-// `event` 通知（runId + 单调 seq）外发，onHandleReady/onChildSpawned/stream 经
+// `event` 通知（runId + 单调 seq）外发，onChildSpawned/stream 经
 // host/* 反向请求上抛（[池抽象降级] host/poolResolved 通道已随 poolKey 协议范围退役删除）。
 // 查询范围两方法（listModels/validateModel）不映射 EnginePort——PiEngine 未实装该
 // 可选能力，分发位直接路由 engine-query（读 pi 数据目录 json，pi-workflow-run-resource-model
@@ -256,6 +256,9 @@ export class EngineProtocolServer {
       // [Option C 协议化] 权威 subagent session 目录还原（宿主 getSubagentSessionDir
       // 推导值透传引擎消费——undefined 不挂键，引擎走 [LEGACY] fallback）
       ...(ctx.sessionDir !== undefined ? { sessionDir: ctx.sessionDir } : {}),
+      // 宿主派发时已确定的 session 文件绝对路径（fresh run --session 显式路径；
+      // undefined 不挂键，引擎退回仅 --session-dir 自生成）
+      ...(ctx.sessionFile !== undefined ? { sessionFile: ctx.sessionFile } : {}),
       // [D2 扩展加载显式化] 孙进程扩展路径集还原（undefined 不挂键 = 不拼
       // --extension，协议 additive 语义）
       ...(ctx.extensionPaths !== undefined ? { extensionPaths: ctx.extensionPaths } : {}),
@@ -264,10 +267,6 @@ export class EngineProtocolServer {
       // [no-ask 孙进程快照] 还原（引擎写任务子进程 env；undefined 不挂键，协议 additive）
       ...(ctx.noAsk !== undefined ? { noAsk: ctx.noAsk } : {}),
       ...(params.resume !== undefined ? { resume: params.resume } : {}),
-      onHandleReady: (partial) => {
-        void this.reverseRequestInternal("host/handleReady", { runId, sessionRef: partial.sessionRef })
-          .catch(this.warnReverseFailure("host/handleReady", `run ${runId}`));
-      },
       onChildSpawned: (child) => {
         if (child.pid === undefined) return;
         void this.reverseRequestInternal("host/childSpawned", { pid: child.pid, recordId: chatRecordId ?? runId })

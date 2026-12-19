@@ -26,7 +26,7 @@
 // session-content-cascade 的 sidecar 名单含本扩展名；外部删除主文件场景接受残留，
 // 2026-10-12 裁决——无孤儿 TTL 清理通道）。
 
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { basename } from "node:path";
 
 import { getLogger, toErrorMessage } from "@zhushanwen/subagent-engine-sdk";
@@ -39,12 +39,15 @@ const logger = getLogger("subagents");
 /**
  * 从 pi 子会话文件名解析 session id（`<时间戳>_<sessionId>.jsonl` → sessionId）。
  *
- * 命名规则锚 = pi-subagent-cli deriveSessionFilePath / findSessionFileByHeaderId
- * （`_${sessionId}.jsonl` 后缀匹配同款）。时间戳段含 `_` 的可能性不存在（pi 头
- * 时间戳 `:` 与 `.` 被替换为 `-`）；解析以最后一个 `_` 分段，非匹配形态（含
- * .jsonl 后缀缺失）→ undefined（诚实未知，不猜测）。
+ * 权威来源 = session JSONL 头行的 `id`（pi 首条消息落盘即写 header）——宿主以
+ * `--session <显式路径>` 派发后文件名不再携带 pi 生成的 session id（路径由宿主
+ * 生成，如 `<subagentId>.jsonl`），必须读 header 才能拿到真实会话 id。文件尚未
+ * 落盘 / 非普通文件 / header 不可解析时回退文件名解析（`<时间戳>_<sessionId>.jsonl`
+ * → sessionId；兼容存量数据与单测纯路径断言）；两者皆无 → undefined（诚实未知）。
  */
 export function sessionIdOfPiSessionFile(sessionFile: string): string | undefined {
+  const headerId = readSessionHeaderId(sessionFile);
+  if (headerId !== undefined) return headerId;
   const name = basename(sessionFile);
   if (!name.endsWith(".jsonl")) return undefined;
   const stem = name.slice(0, -".jsonl".length);
@@ -52,6 +55,32 @@ export function sessionIdOfPiSessionFile(sessionFile: string): string | undefine
   if (split <= 0 || split === stem.length - 1) return undefined;
   const sessionId = stem.slice(split + 1);
   return sessionId.length > 0 ? sessionId : undefined;
+}
+
+/** 读 session JSONL 首行 header 的 id（只读头部 16KB，不整文件读；失败/缺席 → undefined）。 */
+function readSessionHeaderId(sessionFile: string): string | undefined {
+  try {
+    if (!existsSync(sessionFile)) return undefined;
+    // 非常规文件（FIFO/socket/device）前置 lstat：open 会永久挂起，不碰。
+    if (!lstatSync(sessionFile).isFile()) return undefined;
+    const fd = openSync(sessionFile, "r");
+    try {
+      const buf = Buffer.alloc(16 * 1024);
+      const bytes = readSync(fd, buf, 0, buf.length, 0);
+      if (bytes <= 0) return undefined;
+      const line = buf.subarray(0, bytes).toString("utf8").split("\n", 1)[0];
+      if (line === undefined || line === "") return undefined;
+      const parsed: unknown = JSON.parse(line);
+      if (typeof parsed !== "object" || parsed === null) return undefined;
+      const header = parsed as { type?: unknown; id?: unknown };
+      if (header.type !== "session") return undefined;
+      return typeof header.id === "string" && header.id.length > 0 ? header.id : undefined;
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return undefined;
+  }
 }
 
 /**

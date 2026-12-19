@@ -92,12 +92,6 @@
         "message": "run started (redacted)"
       },
       {
-        "op": "handleReady",
-        "sessionRef": {
-          "sessionId": "sess-fixture"
-        }
-      },
-      {
         "op": "childSpawned",
         "recordId": "run-smoke-1"
       },

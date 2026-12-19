@@ -5,7 +5,7 @@
 //   hang（不回 initialize 应答，供握手超时）；
 // - 协议版本（FAKE_PROTOCOL_VERSION，缺省 1）：版本协商越界测试用；
 // - run 动作脚本（FAKE_RUN_ACTIONS，JSON 数组）：emit / streamDelta / poolResolved /
-//   handleReady / childSpawned / childStateChanged / askUser / log / delay / spawnGrandchild /
+//   childSpawned / childStateChanged / askUser / log / delay / spawnGrandchild /
 //   rawStdout / exit —— 逐动作播放，播完回 run 终态应答；
 // - cancel：受理应答；FAKE_CANCEL_SETTLE=1 时同步收敛 run 终态（测收敛路径），
 //   缺省继续挂（测 3s 收敛窗口超时杀链）；
@@ -77,13 +77,6 @@ async function playRunActions(requestId) {
         break;
       case "poolResolved":
         reverseRequest(`rev-pool-${requestId}`, "host/poolResolved", { runId: action.runId ?? "run-1", poolKey: action.poolKey ?? "shared" });
-        break;
-      case "handleReady":
-        reverseRequest(`rev-ready-${requestId}`, "host/handleReady", {
-          runId: action.runId ?? "run-1",
-          sessionRef: action.sessionRef ?? { sessionId: "fake-session" },
-          poolKey: action.poolKey ?? "shared",
-        });
         break;
       case "childSpawned":
         reverseRequest(`rev-child-${requestId}`, "host/childSpawned", { pid: action.pid, recordId: recordIdFor(action, requestId) });

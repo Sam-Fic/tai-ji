@@ -116,6 +116,14 @@ export interface RunContextParams {
    */
   sessionDir?: string;
   /**
+   * 宿主派发时已确定的 subagent session 文件绝对路径（fresh run 用）：pi 引擎在无
+   * resume 锚时以 `--session <path>` 指定该路径（不存在时 pi 新建并保留显式路径），
+   * 使 sessionFile 发起即已知（不依赖回合末 outcome 回填）。resume 回合仍以
+   * resume 锚的 sessionRef.sessionFile 为准。additive 可选：undefined 不上 wire，
+   * 旧引擎忽略未知字段（退回仅 `--session-dir` 自生成）。
+   */
+  sessionFile?: string;
+  /**
    * [D2 扩展加载显式化] 孙进程显式加载的扩展路径集（pi 引擎侧逐项拼
    * `--extension` argv）。per-host 常量而非 per-run 变量，故落 ctx。宿主侧来源
    * 双形态：taiji 宿主 = extension-service 下发的白名单收窄集（经 pi-host 注入）；

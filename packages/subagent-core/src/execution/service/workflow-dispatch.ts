@@ -708,6 +708,9 @@ export class WorkflowDispatch {
       ...(this.sessionRootId !== null && this.sessionRootId !== ""
         ? { sessionRootId: this.sessionRootId }
         : {}),
+      // 宿主派发即确定的 session 文件路径（fresh run --session 显式路径，发起即知
+      // sessionFile；resume 回合引擎以 resume 锚为准）。
+      ...(record.sessionFile !== undefined ? { sessionFile: record.sessionFile } : {}),
       // [U4 成员复用] 会话形态 resume 键（命中路径携带锚点续写原 session；现状
       // 路径 undefined 不上 wire——一次性回合契约保形）。
       ...(resume !== undefined ? { resume } : {}),

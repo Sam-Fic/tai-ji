@@ -3,10 +3,11 @@
 // 覆盖（impl-plan §2.10 / 设计 §4 探针挂钩①）：
 //   - 9 正向方法（initialize/probe/run/cancel/read/listModels/
 //     validateModel/dispose/ping）× fake 引擎 CLI 往返；
-//   - 6 反向通道（host/log、host/askUser、host/streamDelta、
-//     host/handleReady、host/childSpawned、host/childStateChanged——[池抽象降级]
+//   - 5 反向通道（host/log、host/askUser、host/streamDelta、
+//     host/childSpawned、host/childStateChanged——[池抽象降级]
 //     原 host/poolResolved 通道已随 poolKey 协议范围退役删除；[permission 退役]
-//     host/permission 已删——两引擎 permissionMode=native 零 emit）
+//     host/permission 已删——两引擎 permissionMode=native 零 emit；[handleReady 退役]
+//     host/handleReady 已删——pi 派发即知 sessionFile / zcode 锚走 run 应答 handle）
 //     的 core 侧到达断言；
 //   - 错误帧：run 失败帧 / 未知方法帧（码原样透传）/ initialize 版本越界
 //     （engine_protocol_mismatch → 客户端直接不可用，不重建）；
@@ -91,8 +92,6 @@ interface Harness {
   events: AgentEvent[];
   askUserRequests: unknown[];
   streamDeltas: string[];
-
-  handleReady: Array<{ sessionRef: Record<string, string> }>;
 }
 
 function makeHarness(extraEnv: Record<string, string> = {}, routeRunId = fixture.run.params.runId): Harness {
@@ -101,7 +100,6 @@ function makeHarness(extraEnv: Record<string, string> = {}, routeRunId = fixture
     events: [],
     askUserRequests: [],
     streamDeltas: [],
-    handleReady: [],
   };
   h.client = new EngineClient({
     engineId: fixture.engineId,
@@ -127,9 +125,6 @@ function makeHarness(extraEnv: Record<string, string> = {}, routeRunId = fixture
     },
     onStreamDelta: (delta) => {
       h.streamDeltas.push(delta);
-    },
-    onHandleReady: (partial) => {
-      h.handleReady.push(partial);
     },
   });
   void unregister;
@@ -206,8 +201,8 @@ describe("协议黑盒：9 正向方法 × fake 引擎回放", () => {
   });
 });
 
-describe("协议黑盒：6 反向通道 core 侧到达", () => {
-  it("run 期间全部 6 通道到达并被正确路由", async () => {
+describe("协议黑盒：5 反向通道 core 侧到达", () => {
+  it("run 期间全部 5 通道到达并被正确路由", async () => {
     const h = makeHarness();
     try {
       await h.client.ensureConnected();
@@ -217,8 +212,6 @@ describe("协议黑盒：6 反向通道 core 侧到达", () => {
       // logger facade），到达面由 engine-client.test 的 host/log 数据范围用例覆盖。
       // host/streamDelta
       expect(h.streamDeltas).toEqual(["Hello", " world"]);
-      // host/handleReady
-      expect(h.handleReady).toEqual([{ sessionRef: { sessionId: "sess-fixture" } }]);
       // host/childSpawned + host/childStateChanged（镜像落项 + 状态更新——
       // onMirrorChanged 注入点已删，经 client.mirror 快照观测）
       const entries = h.client.mirror.snapshot();
@@ -338,7 +331,7 @@ describe("协议黑盒：fixture 回放结构等价（基线三层①）", () =>
       .map((f) => f.params!.seq!);
     expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
 
-    // 反向通道覆盖（[池抽象降级] 后 6 通道；录制样本同批去 poolResolved / permission 帧）
+    // 反向通道覆盖（[池抽象降级] 后 6 通道 → [handleReady 退役] 后 5 通道；录制样本同批去 poolResolved / permission / handleReady 帧）
     const reverse = new Set(
       recorded.wire.engineToHost
         .filter((f) => typeof (f as { id?: string }).id === "string")
@@ -346,7 +339,7 @@ describe("协议黑盒：fixture 回放结构等价（基线三层①）", () =>
     );
     for (const ch of [
       "host/log", "host/askUser", "host/streamDelta",
-      "host/handleReady", "host/childSpawned", "host/childStateChanged",
+      "host/childSpawned", "host/childStateChanged",
     ]) {
       expect(reverse.has(ch)).toBe(true);
     }

@@ -130,14 +130,14 @@ gateway 侧请求参数权威：`SessionsSendParamsSchema`（`packages/gateway-p
 
 ## 7. 反向通道映射
 
-源侧方向说明：openclaw 的 `sessions.steer` 是**宿主→引擎的正向消息注入**（排队语义，§8），与 taiji host/* 反向通道（引擎→宿主）方向相反，不构成对应物。6 通道逐条：
+源侧方向说明：openclaw 的 `sessions.steer` 是**宿主→引擎的正向消息注入**（排队语义，§8），与 taiji host/* 反向通道（引擎→宿主）方向相反，不构成对应物。5 通道逐条（host/handleReady 已退役——会话锚走 run 应答 handle.data.sessionRef）：
 
 | taiji 反向通道 | 源对应物 | 映射方式 |
 |---|---|---|
 | host/log{level,component,message,data?} | 无 RPC 对应；gateway 日志侧 `logs.tail` 是宿主拉取 gateway 自身日志 | 合成：适配器自身日志桥接，openclaw 内部日志不回传 |
 | host/askUser{runId,request:UiRequest} | exec 审批流：`exec.approval.request` 两相注册（`src/agents/bash-tools.exec-approval-request.ts:128-153`）+ `exec.approval.waitDecision`（`:155-170`）+ WS `exec.approval.requested/resolved` 广播（server-methods-list.ts:58-59）+ `/approve` 命令裁决；方法注册 `src/gateway/server-aux-methods.ts:4-5`、scope `operator.approvals`（`src/gateway/methods/core-descriptors.ts:59`） | **可映射部分**：confirm（approve/deny 二值 → UiResponse {confirmed}），select（含 allowlist-always 等 >2 选项时）。**降级部分**：input/editor/notify/setStatus/setWidget/setTitle/set_editor_text 无源对应（消息渠道本位系统无交互 UI 请求侧）；适配器对未支持 method 回 {unsupported:true} |
 | host/streamDelta{runId,delta} | 无对应（源是引擎正向推 `agent`/`chat` 事件给订阅端，无引擎→宿主的流加速通道需求） | 无对应：适配器空实现 |
-| host/handleReady{runId,sessionRef} | 无显式对应；runId 在 `sessions.send` 应答即返回（chat.send payload `runId`，sessions.ts:958-966），store 行随即含 sessionId/sessionFile | 合成：适配器在 run 受理后从应答 + store 行组装 sessionRef 上报 |
+| host/handleReady{runId,sessionRef}（已退役） | 无显式对应；runId 在 `sessions.send` 应答即返回（chat.send payload `runId`，sessions.ts:958-966），store 行随即含 sessionId/sessionFile | 通道已删：适配器在 run 终态应答的 handle.data.sessionRef 中组装 {sessionId, sessionFile} |
 | host/childSpawned{pid,recordId} | 无对应：`sessions_spawn` 产出的是子会话（store 行 `spawnedBy/spawnDepth`，config/sessions/types.ts:220-233）不是子进程，无 pid | 无对应：能力性缺失（taiji 侧 isResumable 镜像退化） |
 | host/childStateChanged{pid,recordId,state,killed,...} | 无对应（同上；终态以 `chat` 事件 state=final/error 与 store 行 status 为准） | 无对应 |
 

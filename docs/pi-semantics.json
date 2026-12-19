@@ -2548,5 +2548,28 @@
       "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-builtin-catalog.test.ts"
     },
     "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-117",
+    "claim": "--session <绝对路径 .jsonl> 且路径不存在时：resolveSessionPath 按路径形态直通 resolvePath → createSessionManager 走 openSessionOrExit → SessionManager.open → _setSessionFile 的 else 分支在 newSession() 后回填 sessionFile = explicitPath（保留显式路径，不采用 newSession 的 timestamp_sessionId 文件名）；首条 user/assistant 消息前文件仍不落盘（_persist 的 !flushed ∧ !_hasConversation 早退门控，PS-38）。故宿主可派发即生成 <sessionsDir>/<subagentId>.jsonl 经 --session 指定，路径不存在时 pi 新建并写入该路径；--session-id 仅定 id、文件名仍带子进程时间戳，路径不可预知。读侧须继续容忍「首条消息前文件不存在」",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/main.js",
+        "symbol": "resolveSessionPath / openSessionOrExit / createSessionManager(parsed.session)",
+        "note": "resolveSessionPath :232 起（路径形态判定 sessionArg.includes('/') || sessionArg.includes('\\\\') || sessionArg.endsWith('.jsonl') → { type: 'path', path: resolvePath(sessionArg, cwd) }）；openSessionOrExit :305-314 → SessionManager.open(path, sessionDir)；createSessionManager :349-361 parsed.session 分支 case path/local/global → openSessionOrExit(resolved.path, sessionDir)【行号锚基于 pi@1.8.0 实装实测（node_modules dist 亲读，npm ls 核对）】"
+      },
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/session-manager.js",
+        "symbol": "_setSessionFile / newSession / _persist",
+        "note": "_setSessionFile else 分支（existsSync false）：const explicitPath = this.sessionFile; this.newSession(); this.sessionFile = explicitPath;（保留 --session 显式路径）；newSession 的 persist 分支仍以 join(getSessionDir(), `${fileTimestamp}_${this.sessionId}.jsonl`) 命名（--session-id 路径不可预知）；_persist !flushed 分支 !_hasConversation() 早退（首条 user/assistant 消息前不落盘，openSync 'wx' 首写）【行号锚基于 pi@1.8.0 实装实测】"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+    },
+    "verifiedWith": "1.8.0"
   }
 ]

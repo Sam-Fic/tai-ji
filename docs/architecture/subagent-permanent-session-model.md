@@ -347,7 +347,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 
 领域层抽象：**每个 record 都有一个 transcriptRef**，引擎中立。实施要点：
 
-1. **锚的来源**：pi = run 应答回填的 sessionFile（现状已有）；zcode = create 应答的 `sessionRef.{sessionId, dbPath}`（zcode-engine.ts:455-465，onHandleReady 已回传——**数据已在，只是续聊链从不消费它**）。
+1. **锚的来源**：pi = 派发即生成的 record.sessionFile（run 应答 outcome.sessionFile 兜底）；zcode = run 应答 `handle.data.sessionRef.{sessionId, dbPath}`（原 onHandleReady 已退役——**数据已在，只是续聊链从不消费它**）。
 2. **锚的承载**：内存 record 的 `transcriptRef` 字段（替代裸 sessionFile 的引擎专属性）；磁盘 = `.record-binding` 增 `transcriptRef` 块 + 主 session entry 的 engineHandle.sessionRef（已有，record-entry.ts:99）。
 3. **锚的消费**：续聊链三处硬拒点（conversation-continuation.ts:260-263 锚点检查 / record-store.ts:910-914 markResurrected 无锚 throw / actions-core.ts:752-759 fork-from 检查 6）统一改为「按 transcriptRef.engine 分派」：
    - pi → 现状路径（`--session <file>` 续写原文件）；
@@ -480,7 +480,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 | K3 | 锚失效 → 同 id 带历史重开（reopen） | fork-from 新 id / 硬拒 | 方案对比 3 |
 | K4 | cancel=暂停 / close=归档+worktree 回收 / 无显式 delete | cancel/close 终态化（现状） | handoff 共识（用户已接受分界）；worktree 占磁盘大，30 天保留不成立（git-cwt worktree 含 node_modules） |
 | K5 | 磁盘收条降权为「上一轮收条」（由 record 事件流 `record-settled` / `record-round-idle` 帧承载），重建矩阵收敛为「一律 idle」 | 保留终态权威语义 | 无终态后死亡证明无对象；崩溃恢复分支数 4→1 |
-| K6 | transcriptRef 引擎中立（pi=sessionFile / zcode=sessionId+dbPath），承载 binding + entry；zcode 续聊 = resume 读通道取历史 + 新 session 注入（P-1 已测） | pi 专用的 sessionFile 字段继续扩张；原地 resume 续聊（被 -32031 卡死，P-1 探针） | zcode sessionId 已在 onHandleReady 回传（zcode-engine.ts:455-465），缺的只是消费链；resume 应答自带全量双向历史（P-1），注入形态与 reopen 机制同构 |
+| K6 | transcriptRef 引擎中立（pi=sessionFile / zcode=sessionId+dbPath），承载 binding + entry；zcode 续聊 = resume 读通道取历史 + 新 session 注入（P-1 已测） | pi 专用的 sessionFile 字段继续扩张；原地 resume 续聊（被 -32031 卡死，P-1 探针） | zcode sessionId 已在 run 应答 handle.data.sessionRef 回传，缺的只是消费链；resume 应答自带全量双向历史（P-1），注入形态与 reopen 机制同构 |
 | K7 | 公共包 @zhushanwen/pi-rpc 独立新包 | 进 SDK / 只提类型 | 方案对比 2；两引擎 SDK 依赖纪律 |
 | K8 | busy 判定位置保留两侧差异，公共化判读器与词汇 | 强行统一前置预检或后置裁决 | §2.4 #5：GUI 与 agent 消费方不同，真差异 |
 | K9 | zcode conversation 能力 = cold（冷恢复，无 steer）；interrupt 降级 followUp | 等待 zcode 热会话能力 | session/send busy 时 -32010 硬错是结构保证（zcode-engine.ts:1174-1180），不越权改引擎 |

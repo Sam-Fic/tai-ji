@@ -155,7 +155,6 @@ describe("pi-engine", () => {
   /** 驱动 fake executor 的标准回调序列并 resolve（askUser 可选触发）。 */
   async function settleRun(cap: Captured, result: SpawnRunResult, opts: { askUser?: boolean } = {}): Promise<void> {
     cap.callbacks.onEvent?.({ type: "turn_end" });
-    cap.callbacks.onHandleReady?.({ sessionRef: { sessionId: "sess-e1" }});
     cap.callbacks.onChildSpawned?.(4321, cap.params.recordId);
     cap.callbacks.onDelta?.("stream-chunk");
     if (opts.askUser) await cap.callbacks.askUser?.({ method: "select", id: "ui-1", title: "pick", options: ["a", "b"] });
@@ -216,7 +215,6 @@ describe("pi-engine", () => {
     it("params 还原全字段透传 + ctxModel 覆盖 model + poolKey 上报 + 应答装配", async () => {
       const { engine, captured } = makeEngine();
       const events: unknown[] = [];
-      const handleReady: unknown[] = [];
       const childSpawned: unknown[] = [];
       const deltas: string[] = [];
       const pools: string[] = [];
@@ -242,9 +240,9 @@ describe("pi-engine", () => {
           sessionDir: HOST_SESSION_DIR,
           signal,
           ctxModel: { id: "m1", provider: "prov" },
+          sessionFile: "/host/agent-dir/subagents/test-proj/sessions/sa-full.jsonl",
           stream: { onDelta: (d) => deltas.push(d) },
           onEvent: (e) => events.push(e),
-          onHandleReady: (p) => handleReady.push(p),
           onChildSpawned: (c) => childSpawned.push(c),
           sessionRootId: "root-sess-f6",
         },
@@ -267,6 +265,8 @@ describe("pi-engine", () => {
         signal,
         // [Option C] ctx.sessionDir 宿主注入值直通（引擎不自推导）
         sessionDir: HOST_SESSION_DIR,
+        // 宿主派发即确定的 fresh session 文件路径直通 spawn 参数
+        sessionFile: "/host/agent-dir/subagents/test-proj/sessions/sa-full.jsonl",
       });
 
       await settleRun(
@@ -292,7 +292,6 @@ describe("pi-engine", () => {
 
       // 回调接线
       expect(events.map((e) => (e as { type: string }).type)).toEqual(["turn_end"]);
-      expect(handleReady).toEqual([{ sessionRef: { sessionId: "sess-e1" }}]);
       expect(childSpawned).toEqual([{ pid: 4321, killed: false }]);
       expect(deltas).toEqual(["stream-chunk"]);
 
@@ -483,10 +482,9 @@ describe("pi-engine", () => {
       });
       expect(cap.params.agentName).toBe("chat-agent");
 
-      // 会话形态轮回调：onEvent / onHandleReady / onChildSpawned / onChildStateChanged
+      // 会话形态轮回调：onEvent / onChildSpawned / onChildStateChanged
       // 全走 ctx 直通（与 one-shot 共用 buildRunCallbacks）
       cap.callbacks.onEvent?.({ type: "turn_end" });
-      cap.callbacks.onHandleReady?.({ sessionRef: { sessionFile: "/tmp/sess-c9.jsonl" }});
       cap.callbacks.onChildSpawned?.(555, "rec-chat-9");
 
       // per-run askUser 绑定：bindAskUser 未注入时无 askUser 回调
@@ -1030,7 +1028,6 @@ describe("server", () => {
       const engine = makeEngine({
         run: vi.fn(async (task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult> => {
           captured = { task, ctx };
-          ctx.onHandleReady?.({ sessionRef: HANDLE.sessionRef });
           ctx.onEvent?.({ type: "text_delta", delta: "你好" } satisfies AgentEvent);
           ctx.onEvent?.({ type: "message_end", usage: { input: 3, output: 2, cacheRead: 0, cacheWrite: 0 } });
           ctx.stream?.onDelta("你好");
@@ -1055,13 +1052,10 @@ describe("server", () => {
             streamMode: "stream",
             sessionRootId: "root-sess-9",
             sessionDir: "/host/agent-dir/subagents/--Users-x-proj--/sessions",
+            sessionFile: "/host/agent-dir/subagents/--Users-x-proj--/sessions/sa-wire.jsonl",
           },
         },
       });
-
-      const ready = await sink.waitFor((f) => f.method === "host/handleReady", "handleReady");
-      server.handleFrame({ id: ready.id, result: { ok: true } });
-      expect(ready.params).toEqual({ runId: "run-1", sessionRef: HANDLE.sessionRef});
 
       const delta = await sink.waitFor((f) => f.method === "host/streamDelta", "streamDelta");
       server.handleFrame({ id: delta.id, result: { ok: true } });
@@ -1093,6 +1087,8 @@ describe("server", () => {
       expect(captured?.ctx.sessionRootId).toBe("root-sess-9");
       // [Option C 协议化] ctx.sessionDir 还原透传（宿主权威值，引擎不自推导）
       expect(captured?.ctx.sessionDir).toBe("/host/agent-dir/subagents/--Users-x-proj--/sessions");
+      // 宿主派发即确定的 sessionFile 还原透传（fresh run --session 显式路径）
+      expect(captured?.ctx.sessionFile).toBe("/host/agent-dir/subagents/--Users-x-proj--/sessions/sa-wire.jsonl");
       expect(captured?.ctx.stream).toBeDefined();
       expect(captured?.ctx.signal).toBeInstanceOf(AbortSignal);
       expect(captured?.ctx.resume).toBeUndefined();
@@ -1118,9 +1114,6 @@ describe("server", () => {
       expect(exitedFrame.params).toEqual({
         pid: 4242, recordId: "run-1", state: "exited", killed: true, exitCode: 1,
       });
-
-      // host/handleReady 反向请求必须先于事件到达（§3.4 不变量 3 帧序证据）
-      expect(sink.frames.indexOf(ready)).toBeLessThan(sink.frames.indexOf(ev1));
 
       // 终态应答：进程内 {data} 包装拆掉（协议 EngineRunWireResult.handle = EngineHandleData 本体）
       const resp = await sink.waitFor(

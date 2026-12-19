@@ -305,7 +305,6 @@ describe("run：协议载荷 → 本地 AgentCallOpts/EngineRunContext", () => {
     const engine = makeEngine({
       run: vi.fn(async (task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult> => {
         captured = { task, ctx };
-        ctx.onHandleReady?.({ sessionRef: HANDLE.sessionRef });
         ctx.onEvent?.({ type: "text_delta", delta: "你好" } satisfies AgentEvent);
         ctx.onEvent?.({ type: "message_end", usage: { input: 3, output: 2, cacheRead: 0, cacheWrite: 0 } });
         ctx.stream?.onDelta("你好");
@@ -330,10 +329,6 @@ describe("run：协议载荷 → 本地 AgentCallOpts/EngineRunContext", () => {
         },
       },
     });
-
-    const ready = await sink.waitFor((f) => f.method === "host/handleReady", "handleReady");
-    server.handleFrame({ id: ready.id, result: { ok: true } });
-    expect(ready.params).toEqual({ runId: "run-1", sessionRef: HANDLE.sessionRef});
 
     const delta = await sink.waitFor((f) => f.method === "host/streamDelta", "streamDelta");
     server.handleFrame({ id: delta.id, result: { ok: true } });
@@ -363,9 +358,6 @@ describe("run：协议载荷 → 本地 AgentCallOpts/EngineRunContext", () => {
     expect(captured?.ctx).not.toHaveProperty("engineFallback");
     expect(captured?.ctx.stream).toBeDefined();
     expect(captured?.ctx.signal).toBeInstanceOf(AbortSignal);
-
-    // host/handleReady 反向请求必须先于事件到达（§3.4 不变量 3 帧序证据）
-    expect(sink.frames.indexOf(ready)).toBeLessThan(sink.frames.indexOf(ev1));
 
     // 终态应答：进程内 {data} 包装拆掉（协议 EngineRunWireResult.handle = EngineHandleData 本体）
     const resp = await sink.waitFor(

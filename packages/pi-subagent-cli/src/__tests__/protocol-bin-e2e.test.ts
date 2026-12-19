@@ -146,7 +146,7 @@ class FakeHost {
 //
 // 最小 e2e（W7 验收口径）：真实 spawn bin/pi-subagent-cli.mjs + NDJSON 往返——
 // initialize → run（fake pi 子进程经 PATH 注入）→ host/* 反向通道到 fake 宿主
-// 应答（host/childSpawned / host/handleReady / host/log / host/askUser ack 两阶段
+// 应答（host/childSpawned / host/log / host/askUser ack 两阶段
 // ——[池抽象降级] host/poolResolved 已退役）：→ run 终态应答（handle + outcome 等价断言）。
 //
 // fake pi（fixtures/fake-pi.mjs）：rpc 形态子进程——应答 get_state、回放事件流
@@ -206,12 +206,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       host.replyReverse(String(childSpawned.id), { ok: true });
 
       // host/log 是条件通道（仅引擎有 warn/error 时发出）——不在此等待，
-      // 数据范围应答形态已由 poolResolved/childSpawned/handleReady 覆盖。
-
-      // handleReady：get_state 握手回填 sessionFile
-      const handleReady = await host.waitForReverse("host/handleReady");
-      expect(typeof (handleReady.params as { sessionRef: Record<string, string> }).sessionRef.sessionFile).toBe("string");
-      host.replyReverse(String(handleReady.id), { ok: true });
+      // 数据范围应答形态已由 childSpawned 覆盖。
 
       // askUser 两阶段：先 ack（不终结等待——引擎 settleReverse 对 ack 只记账计时侧，
       // 最终结果帧才落位），fake pi 挂起等用户答案
@@ -289,7 +284,7 @@ function propeOk(status: number | null): boolean {
 // 覆盖 chat-run 统一的线上形态（设计 docs/architecture/subagent-chat-run-unification.md
 // §3.3 D6/D7 + §5 U3 验收「resume run 续写同文件、历史召回」）：
 //   ① 首轮 run chat（无 resume）→ 反向帧链（childSpawned[recordId]/
-//      handleReady/streamDelta[runId]）→ run 应答（handle 锚 recordId）→ 收割
+//      streamDelta[runId]）→ run 应答（handle 锚 recordId）→ 收割
 //      （childStateChanged exited 上报）；不经 ChatSessionRegistry——无轮次相位帧；
 //   ② 续聊 = 新 run chat + resume（首轮 sessionFile）→ fake 从同文件读到首轮写入
 //      的历史（构造性召回断言：当且仅当 --session 穿透正确）→ run 应答 sessionFile
@@ -360,11 +355,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     expect((childSpawned.params as { recordId: string }).recordId).toBe("rec-chat-1");
     host.replyReverse(String(childSpawned.id), { ok: true });
 
-    const handleReady = await host.waitForReverse("host/handleReady");
-    const sessionFile = (handleReady.params as { sessionRef: Record<string, string> }).sessionRef.sessionFile;
-    expect(typeof sessionFile).toBe("string");
-    host.replyReverse(String(handleReady.id), { ok: true });
-
     const firstDelta = await host.waitForReverse("host/streamDelta");
     expect(firstDelta.params).toEqual({ runId: "run-chat-1", delta: "chat-first-answer" });
     host.replyReverse(String(firstDelta.id), { ok: true });
@@ -373,7 +363,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     expect(runFrame.error).toBeUndefined();
     const runResult = runFrame.result as { handle: { sessionRef: Record<string, string> }; outcome: { content: string } };
     expect(runResult.handle.sessionRef.recordId).toBe("rec-chat-1");
-    expect(runResult.handle.sessionRef.sessionFile).toBe(sessionFile);
+    const sessionFile = runResult.handle.sessionRef.sessionFile;
+    expect(typeof sessionFile).toBe("string");
     expect(runResult.outcome.content).toBe("chat-first-answer");
 
     // agent_settled 后杀链收割（每轮一进程）：exited 镜像上报（killed）
@@ -386,7 +377,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     expect([...new Set(host.reverseFrames.filter((f) => f.method !== "event").map((f) => f.method))].sort()).toEqual([
       "host/childSpawned",
       "host/childStateChanged",
-      "host/handleReady",
       "host/log",
       "host/streamDelta",
     ]);
@@ -406,11 +396,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     const resumeSpawned = await host.waitForReverse("host/childSpawned");
     expect((resumeSpawned.params as { recordId: string }).recordId).toBe("rec-chat-1");
     host.replyReverse(String(resumeSpawned.id), { ok: true });
-
-    const resumeReady = await host.waitForReverse("host/handleReady");
-    // 同文件续写：resume 轮的 session 身份 = 首轮文件（--session 定位不变）
-    expect((resumeReady.params as { sessionRef: Record<string, string> }).sessionRef.sessionFile).toBe(sessionFile);
-    host.replyReverse(String(resumeReady.id), { ok: true });
 
     const resumeFrame = await resumeP;
     expect(resumeFrame.error).toBeUndefined();

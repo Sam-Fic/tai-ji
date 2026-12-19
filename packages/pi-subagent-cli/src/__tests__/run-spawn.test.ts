@@ -450,7 +450,6 @@ rl.on("line", (line) => {
     scriptPath: string;
     events: AgentEvent[];
     deltas: string[];
-    handleReady: Array<{ sessionRef: Record<string, string> }>;
     childSpawned: Array<{ pid: number; recordId: string }>;
     stateChanges: Array<{ pid: number; state: string; killed: boolean; exitCode?: number; signal?: string }>;
     /** 真 spawn 形态保存的 argv[1]（stub 形态不改 argv[1]，恒 undefined）。 */
@@ -476,7 +475,6 @@ rl.on("line", (line) => {
       scriptPath,
       events: [],
       deltas: [],
-      handleReady: [],
       childSpawned: [],
       stateChanges: [],
       argv1Saved,
@@ -495,7 +493,6 @@ rl.on("line", (line) => {
       scriptPath: "",
       events: [],
       deltas: [],
-      handleReady: [],
       childSpawned: [],
       stateChanges: [],
     };
@@ -513,7 +510,6 @@ rl.on("line", (line) => {
   function callbacksOf(h: Harness): SpawnRunCallbacks {
     return {
       onEvent: (e) => h.events.push(e),
-      onHandleReady: (p) => h.handleReady.push(p),
       onChildSpawned: (pid, recordId) => h.childSpawned.push({ pid, recordId }),
       onChildStateChanged: (p) => h.stateChanges.push(p),
       onDelta: (d) => h.deltas.push(d),
@@ -596,11 +592,8 @@ rl.on("line", (line) => {
       const toolEnd = h.events.find((e) => e.type === "tool_end");
       expect(toolEnd).toMatchObject({ toolName: "read_file", isError: false });
 
-      // 身份回填：get_state response 行同步路径发 handleReady（握手 promise 同值去重不重发）
-      expect(h.handleReady).toHaveLength(1);
-      expect(h.handleReady[0]).toEqual({
-        sessionRef: { sessionId: "fake-sess-1", sessionFile: result.sessionFile },
-        });
+      // 身份回填：get_state response 行同步路径落位（无反向通道上报）
+      expect(result.sessionId).toBe("fake-sess-1");
 
       // close 收尾面（镜像 exited / active-children 注销 / tee close flush）在 run
       // resolve 之后异步到达（agent_settled resolve 早于收割）：先等 exited 镜像上报
@@ -645,15 +638,11 @@ rl.on("line", (line) => {
       // → 身份只有 sessionId；sessionFile 只可能来自 close 期的 LC-4 后缀反查
       expect(result.sessionId).toBe("fake-sess-1");
       // [modeless 波2] run 在 agent_settled 即应答（早于收割 close）——outcome 收集
-      // 时刻 sessionFile 仍缺；LC-4 后缀反查在 close 收尾才发生，transcript 锚点经
-      // handleReady 通知补齐（record 锚不进 outcome）。
+      // 时刻 sessionFile 仍缺；LC-4 后缀反查在 close 收尾才发生（无反向通道上报——
+      // 宿主派发即知 sessionFile，outcome 回填仅兜底）。
       expect(result.sessionFile).toBeUndefined();
-      // handleReady 恰一次且携带 sessionFile：spawn 期应答无 sessionFile（不发通知），
-      // 故这一条只能由 close 期的 LC-4 落位产生 ——「只在 close 后发一次」
-      await waitFor(() => h.handleReady.length === 1);
-      expect(h.handleReady).toEqual([
-        { sessionRef: { sessionId: "fake-sess-1", sessionFile: lc4File }},
-      ]);
+      // LC-4 目标文件在盘（反查前提）；close 收尾后不产生 [sessionfile] unobtainable warn。
+      expect(fs.existsSync(lc4File)).toBe(true);
     } finally {
       restoreHarness(h);
     }
@@ -760,12 +749,48 @@ describe("runSpawnOnce 集成（stub 子进程翻译/分诊）", () => {
     expect(result.success).toBe(true);
     expect(result.sessionId).toBe("hdr-sess");
     expect(result.sessionFile).toBe(join(h.sessionDir, "2026-09-10T01-02-03-000Z_hdr-sess.jsonl"));
-    // header 行先发 handleReady；get_state 握手回传同值 → 不重发
-    expect(h.handleReady).toHaveLength(1);
-    expect(h.handleReady[0]!.sessionRef).toEqual({
-      sessionId: "hdr-sess",
-      sessionFile: result.sessionFile,
+  });
+
+  it("[sessionFile 发起即已知] fresh run 的 params.sessionFile → --session <path> 显式路径 + outcome 直接携带", async () => {
+    const explicit = "/tmp/fake-sessions/sa-fresh-1.jsonl";
+    const h = makeStubHarness({
+      getStateData: { sessionFile: explicit, sessionId: "fake-fresh-1" },
+      onPrompt: emitSuccessEventStream,
     });
+    const runP = runSpawnOnce({ ...baseParams(h), sessionFile: explicit }, callbacksOf(h));
+    const child = await nextFakeChild();
+    const result = await runP;
+
+    expect(result.success).toBe(true);
+    expect(result.sessionFile).toBe(explicit);
+    const args = child.spawnOptions.args;
+    const sessionIdx = args.indexOf("--session");
+    expect(sessionIdx).toBeGreaterThan(-1);
+    expect(args[sessionIdx + 1]).toBe(explicit);
+    // --session-dir 仍在（resume 兼容形态保持：紧跟其后）
+    expect(args[args.indexOf("--session-dir") + 1]).toBe(h.sessionDir);
+  });
+
+  it("[sessionFile 发起即已知] resumeSessionFile 优先于 fresh sessionFile（续写锚点不被覆盖）", async () => {
+    const fresh = "/tmp/fake-sessions/sa-fresh-2.jsonl";
+    const resume = "/tmp/fake-sessions/sa-resume-2.jsonl";
+    const h = makeStubHarness({
+      getStateData: { sessionFile: resume, sessionId: "fake-resume-2" },
+      onPrompt: emitSuccessEventStream,
+    });
+    const runP = runSpawnOnce(
+      { ...baseParams(h), sessionFile: fresh, resumeSessionFile: resume },
+      callbacksOf(h),
+    );
+    const child = await nextFakeChild();
+    const result = await runP;
+
+    expect(result.sessionFile).toBe(resume);
+    const args = child.spawnOptions.args;
+    const sessionIdx = args.indexOf("--session");
+    expect(sessionIdx).toBeGreaterThan(-1);
+    expect(args[sessionIdx + 1]).toBe(resume);
+    expect(args).not.toContain(fresh);
   });
 
   it("[D1] params.schema → 子进程 env PI_WORKFLOW_SCHEMA = JSON.stringify 本体（逐字节等值）", async () => {

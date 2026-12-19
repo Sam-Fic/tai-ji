@@ -61,7 +61,7 @@
 // runSessionParamsSchema）；②载荷跨信任边界（第三方引擎独立开发）。
 //
 // ==================== 关联键总纲 ====================
-// runId = 渲染与事件路由键（event / streamDelta / handleReady / askUser）；recordId =
+// runId = 渲染与事件路由键（event / streamDelta / askUser）；recordId =
 // record 镜像键（childSpawned / childStateChanged）；新通道/新事件按消费方选键，
 // 注释点名消费方。
 //
@@ -109,7 +109,7 @@ export const STDERR_TAIL_CHARS = 400;
 /**
  * 反向通道二分（帧④注释，R9-2；原「超时」语义已随时间窗删除，类型名保留 = 协议
  * 词表兼容，语义现为通道应答形态分类）：
- * - 数据范围类（host/log / host/streamDelta / host/handleReady /
+ * - 数据范围类（host/log / host/streamDelta /
  *   host/childSpawned / host/childStateChanged）：分发 + 回 {ok:true}；
  * - 人机交互类（host/askUser）：core 先回 {ack:true}，结果异步到达。
  */

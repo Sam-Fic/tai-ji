@@ -95,6 +95,14 @@ export interface EngineRunContext {
    */
   sessionDir?: string;
   /**
+   * 宿主派发时已确定的 subagent session 文件绝对路径（协议 run.params.ctx.sessionFile
+   * 的进程内还原）——pi 引擎在 fresh run（无 resume 锚）时据此组装
+   * `--session <path>`：路径不存在时 pi 按该路径新建并保留显式路径（sessionFile 发起
+   * 即已知，无需回合末回填）。resume 回合仍以 resume 锚的 sessionRef.sessionFile 为准。
+   * additive 可选：宿主缺省不传（旧宿主形态），引擎退回仅 `--session-dir` 自生成。
+   */
+  sessionFile?: string;
+  /**
    * [D2 扩展加载显式化] 孙进程显式加载的扩展路径集（协议 run.params.ctx.extensionPaths
    * 的进程内还原）——pi 引擎侧逐项拼 `--extension` argv，取代已废弃的 argv 镜像
    * 机制（镜像前提「引擎进程从主 pi 进程 spawn」已不存在，协议化后引擎进程 argv
@@ -117,7 +125,6 @@ export interface EngineRunContext {
    * 可选：宿主缺省不传时引擎不写该键，读者按 fail-open 语义工作。
    */
   noAsk?: boolean;
-  onHandleReady?: (partial: Pick<EngineHandleData, "sessionRef">) => void;
   /** 一次性子进程 pid 上报（host/childSpawned 载荷形态；ChildProcess 句柄不跨协议范围）。 */
   onChildSpawned?: (child: { pid: number | undefined; killed: boolean }) => void;
   /**

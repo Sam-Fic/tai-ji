@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { locatePiCodingAgentDist, locatePiDist, methodWindow } from './helpers/pi-semantics-probe.js'
 
 const PI_DIST = locatePiCodingAgentDist()
+const mainJs = PI_DIST === null || PI_DIST === undefined ? '' : readFileSync(join(PI_DIST, 'main.js'), 'utf8')
 const agentSession = PI_DIST === null || PI_DIST === undefined ? '' : readFileSync(join(PI_DIST, 'core', 'agent-session.js'), 'utf8')
 const sessionManager = PI_DIST === null || PI_DIST === undefined ? '' : readFileSync(join(PI_DIST, 'core', 'session-manager.js'), 'utf8')
 const rpcMode = PI_DIST === null || PI_DIST === undefined ? '' : readFileSync(join(PI_DIST, 'modes', 'rpc', 'rpc-mode.js'), 'utf8')
@@ -149,6 +150,59 @@ describe.skipIf(PI_AGENT_CORE_DIST === null)('pi-agent-core streamAssistantRespo
 })
 
 // PS-109：pi 图片归一化提示语义（原 pi-semantics-image-hint.test.ts，dev-merge 质量门并簇）。
+// PS-117：--session <不存在绝对路径> 新建并保留显式路径（宿主派发即知 sessionFile 的语义锚）。
+// 消费方：subagent-core createRegisteredRecord 生成 <sessionsDir>/<subagentId>.jsonl →
+// ctx.sessionFile → pi-subagent-cli spawn-args 组装 --session <path>（fresh run）。
+describe.skipIf(PI_DIST === null || PI_DIST === undefined)('PS-117 --session 显式路径新建并保留', () => {
+  it('resolveSessionPath：路径形态参数按 path 直通 resolvePath（含 / \\ 或 .jsonl 后缀）', () => {
+    const start = mainJs.indexOf('async function resolveSessionPath(sessionArg, cwd, sessionDir) {')
+    expect(start, 'PS-117 漂移：resolveSessionPath 函数消失/改名——复核 PS-117 锚点 dist/main.js').toBeGreaterThanOrEqual(0)
+    const win = mainJs.slice(start, start + 1400)
+    expect(win, 'PS-117 漂移：路径判定分支消失（--session 可能被当 session id 前缀解析）').toContain(
+      'sessionArg.includes("/") || sessionArg.includes("\\\\") || sessionArg.endsWith(".jsonl")',
+    )
+    expect(win, 'PS-117 漂移：path 分支不再直通 resolvePath(sessionArg, cwd)').toContain(
+      'return { type: "path", path: resolvePath(sessionArg, cwd) }',
+    )
+  })
+
+  it('createSessionManager --session path 分支 → openSessionOrExit → SessionManager.open(path, sessionDir)', () => {
+    const openStart = mainJs.indexOf('function openSessionOrExit(path, sessionDir) {')
+    expect(openStart, 'PS-117 漂移：openSessionOrExit 消失/改名').toBeGreaterThanOrEqual(0)
+    expect(mainJs.slice(openStart, openStart + 400)).toContain('return SessionManager.open(path, sessionDir);')
+    const createStart = mainJs.indexOf('export async function createSessionManager(parsed, cwd, sessionDir, settingsManager) {')
+    expect(createStart, 'PS-117 漂移：createSessionManager 消失/改名').toBeGreaterThanOrEqual(0)
+    const win = mainJs.slice(createStart, createStart + 5000)
+    expect(win, 'PS-117 漂移：--session path 分支不再走 openSessionOrExit(resolved.path, sessionDir)').toContain(
+      'return openSessionOrExit(resolved.path, sessionDir);',
+    )
+  })
+
+  it('_setSessionFile 不存在路径分支：newSession() 后回填 sessionFile = explicitPath（保留显式路径）', () => {
+    const win = methodWindow(sessionManager, '_setSessionFile(sessionFile, preloadedFileEntries) {')
+    expect(win, 'PS-117 漂移：_setSessionFile 方法消失/改签名——复核 session-manager.js').not.toBe('')
+    expect(
+      win,
+      'PS-117 漂移：不存在路径分支不再保留 explicitPath（--session <path> 的落点会被 newSession 时间戳文件名取代）',
+    ).toMatch(/else \{\s*const explicitPath = this\.sessionFile;\s*this\.newSession\(\);\s*this\.sessionFile = explicitPath;/)
+  })
+
+  it('newSession 文件名带 timestamp+sessionId（--session-id 无法预知路径，必须用 --session 绝对路径）', () => {
+    const win = methodWindow(sessionManager, 'newSession(options) {')
+    expect(win, 'PS-117 漂移：newSession 方法消失/改名').not.toBe('')
+    expect(win).toContain('const fileTimestamp = timestamp.replace(/[:.]/g, "-");')
+    expect(win).toContain('this.sessionFile = join(this.getSessionDir(), `${fileTimestamp}_${this.sessionId}.jsonl`);')
+  })
+
+  it('_persist 首写延迟门控：!flushed 且无 user/assistant 消息时早退（首条消息前文件不存在，读侧须容忍）', () => {
+    const win = methodWindow(sessionManager, '_persist(entry) {')
+    expect(win, 'PS-117 漂移：_persist 方法消失/改名').not.toBe('')
+    expect(win).toContain('if (!this.flushed) {')
+    expect(win).toContain('if (!this._hasConversation())')
+    expect(win).toContain('const fd = openSync(this.sessionFile, "wx");')
+  })
+})
+
 // 依据锚点与消费方见 docs/pi-semantics.json PS-109 条目（guard 指向本文件）。
 describe.skipIf(PI_DIST === null || PI_DIST === undefined)('PS-109 pi 图片归一化提示', () => {
   it('hints 追加面 = 非流式起始消息（before_agent_start 之后）+ 排队投递点；prompt() 本体不再内联归一化', () => {

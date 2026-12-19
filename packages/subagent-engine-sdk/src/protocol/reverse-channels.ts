@@ -1,6 +1,6 @@
 // src/protocol/reverse-channels.ts
 //
-// 6 反向通道（引擎 → core，帧④，必须应答）载荷与超时二分。设计权威源：
+// 5 反向通道（引擎 → core，帧④，必须应答）载荷与超时二分。设计权威源：
 // 设计 §3.3 方法集表 host/* 行 + impl-plan §2.1「反向通道集」与「反向请求超时二分」。
 // 通道集合集为终态词表（ReverseChannel ⟷ REVERSE_CHANNELS 双向锁见协议宪法）；历史
 // 通道删除的分类学（C 型死成员等）与出处 = docs/adr/decisions.md ADR-0071，本头注
@@ -12,7 +12,7 @@
 // B 型机制替换同批合法（对端同仓 + ADR 登记），major 与 minor 协商触发条件见
 // ADR-0071。判据（字段/载体归属）全文 = engine-protocol.ts 头注；新通道按关联键总纲
 // 选键——recordId = record 镜像键（childSpawned/childStateChanged）、runId = 渲染与
-// 事件路由键（streamDelta/handleReady/askUser）、host/log 无关联键；通道注释点名消费方。
+// 事件路由键（streamDelta/askUser）、host/log 无关联键；通道注释点名消费方。
 //
 // 应答约定：数据范围类回 {ok:true}；人机交互类走 ack 两阶段——先回 {ack:true}，结果异步到达
 // （R9-2：已 ack 的等待不计入任何 in-flight 超时；ADR-0047 静默 ≠ 卡死）；
@@ -24,13 +24,12 @@ import type { ReverseRequestTimeoutClass } from "./engine-protocol.ts";
 import type { UiRequest, UiResponse } from "../ui-types.ts";
 
 /**
- * 反向通道名联合（恰好 6 个；REVERSE_CHANNELS 常量数组与之同源互证）。
+ * 反向通道名联合（恰好 5 个；REVERSE_CHANNELS 常量数组与之同源互证）。
  */
 export type ReverseChannel =
   | "host/log"
   | "host/askUser"
   | "host/streamDelta"
-  | "host/handleReady"
   | "host/childSpawned"
   | "host/childStateChanged";
 
@@ -41,7 +40,6 @@ export const REVERSE_CHANNELS = [
   "host/log",
   "host/askUser",
   "host/streamDelta",
-  "host/handleReady",
   "host/childSpawned",
   "host/childStateChanged",
 ] as const satisfies readonly ReverseChannel[];
@@ -54,7 +52,6 @@ export const REVERSE_CHANNELS = [
 export const REVERSE_CHANNEL_TIMEOUT_CLASS: Record<ReverseChannel, ReverseRequestTimeoutClass> = {
   "host/log": "data-plane",
   "host/streamDelta": "data-plane",
-  "host/handleReady": "data-plane",
   "host/childSpawned": "data-plane",
   "host/childStateChanged": "data-plane",
   "host/askUser": "interaction",
@@ -91,16 +88,6 @@ export type HostAskUserResult = UiResponse;
 export interface HostStreamDeltaParams {
   runId: string;
   delta: string;
-}
-
-/**
- * host/handleReady：运行中句柄回填（core onHandleReady 语义：session/create 应答后、
- * 早于 run resolve；AGENTS.md 关键规则 9「重开 session 仍可见」的前提）。
- * [池抽象降级 2026-09-13] 原 poolKey 字段已随协议范围 poolKey 退役删除。
- */
-export interface HostHandleReadyParams {
-  runId: string;
-  sessionRef: Record<string, string>;
 }
 
 /**

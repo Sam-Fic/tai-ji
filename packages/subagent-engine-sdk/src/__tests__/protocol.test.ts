@@ -134,14 +134,13 @@ describe("11 正向方法全集", () => {
   });
 });
 
-describe("6 反向通道全集与超时二分（R9-2；[池抽象降级] 原 host/poolResolved 已随 poolKey 协议范围退役删除；[permission 退役] host/permission 已删——两引擎 permissionMode=native 零 emit）", () => {
-  it("恰好 6 个通道", () => {
-    expect(REVERSE_CHANNELS).toHaveLength(6);
+describe("5 反向通道全集与超时二分（R9-2；[池抽象降级] 原 host/poolResolved 已随 poolKey 协议范围退役删除；[permission 退役] host/permission 已删；[handleReady 退役] host/handleReady 已删——pi 派发即知 sessionFile / zcode 锚走 run 应答 handle）", () => {
+  it("恰好 5 个通道", () => {
+    expect(REVERSE_CHANNELS).toHaveLength(5);
     expect([...REVERSE_CHANNELS]).toEqual([
       "host/log",
       "host/askUser",
       "host/streamDelta",
-      "host/handleReady",
       "host/childSpawned",
       "host/childStateChanged",
     ]);
@@ -156,7 +155,7 @@ describe("6 反向通道全集与超时二分（R9-2；[池抽象降级] 原 hos
     expect(lock).toEqual([true]);
   });
 
-  it("二分：数据范围 5 通道 10s 超时；人机交互 1 通道不设统一超时", () => {
+  it("二分：数据范围 4 通道 10s 超时；人机交互 1 通道不设统一超时", () => {
     const dataPlane = REVERSE_CHANNELS.filter(
       (ch) => REVERSE_CHANNEL_TIMEOUT_CLASS[ch] === "data-plane",
     );
@@ -166,7 +165,6 @@ describe("6 反向通道全集与超时二分（R9-2；[池抽象降级] 原 hos
     expect(dataPlane).toEqual([
       "host/log",
       "host/streamDelta",
-      "host/handleReady",
       "host/childSpawned",
       "host/childStateChanged",
     ]);

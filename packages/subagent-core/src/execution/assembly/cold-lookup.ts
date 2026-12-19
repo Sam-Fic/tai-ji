@@ -64,7 +64,7 @@ export interface ColdLookupDeps {
  * [U6 / §3.2.6] 锚派生的消费方形状（transcriptAnchorOf / isAnchorResolvable 入参）：
  * SubagentSession 与 SubagentRecordView（entry 重建）均结构满足。sessionFile = pi 锚的
  * 迁移期载体（写侧未收编前 pi 锚的现行形态）；engineHandle.sessionRef = zcode 锚的
- * 单源（引擎 onHandleReady 回传 {sessionId, dbPath}，经主 session entry 持久化——
+ * 单源（run 应答 handle.data.sessionRef 回传 {sessionId, dbPath}，经主 session entry 持久化——
  * record.transcriptRef 显式字段优先）。
  */
 export interface AnchorProbeShape {

@@ -57,14 +57,15 @@ export class FakeRun {
     }
   }
 
-  /** 模拟 run 正常应答（agent_settled 口径；outcome 缺省 = 成功空轮）。 */
-  settle(outcome: Partial<AgentOutcome> = {}): void {
+  /** 模拟 run 正常应答（agent_settled 口径；outcome 缺省 = 成功空轮；handleSessionRef
+   *  可选覆盖 handle.data.sessionRef——zcode 回合锚回填测试用）。 */
+  settle(outcome: Partial<AgentOutcome> = {}, handleSessionRef?: Record<string, string>): void {
     this.resolve({
       handle: {
         data: {
           v: 1,
           engineId: "pi",
-          sessionRef: { recordId: this.ctx.taskId },
+          sessionRef: handleSessionRef ?? { recordId: this.ctx.taskId },
           adapterVersion: "fake-engine-port",
         },
       },
@@ -91,10 +92,6 @@ export class FakeRun {
     this.ctx.stream?.onDelta(delta);
   }
 
-  /** 模拟 host/handleReady（运行中句柄回填）。 */
-  emitHandleReady(sessionRef: Record<string, string>): void {
-    this.ctx.onHandleReady?.({ sessionRef });
-  }
 }
 
 export class FakePiEnginePort implements EnginePort {

@@ -1860,6 +1860,52 @@ describe("subagent-entries", () => {
       expect(sut.store.getMessages(VIRTUAL_ID)).toEqual(afterEntries)
     })
 
+    it('先 fetch 历史（seedSubagentHistory）→ 再到达 live entry：历史不被空 reducer 缓冲整体覆盖，live 追加在后', () => {
+      sut.store.seedSubagentHistory(VIRTUAL_ID, [
+        { id: 'h-u1', role: 'user', content: [{ type: 'text', text: '历史任务' }], status: 'complete', timestamp: 1000 },
+        { id: 'h-a1', role: 'assistant', content: '历史产出', status: 'complete', timestamp: 2000 },
+      ])
+      expect(sut.store.getMessages(VIRTUAL_ID)).toHaveLength(2)
+
+      // live entry 到达：reducer 从 seed 的历史基线继续累积（不再从空缓冲派生并覆盖历史）
+      sut.store.applySubagentEntries(VIRTUAL_ID, [
+        messageEntry({ role: 'assistant', content: [{ type: 'text', text: '新产出' }], timestamp: 3000 }),
+      ])
+
+      const messages = sut.store.getMessages(VIRTUAL_ID)
+      expect(messages).toHaveLength(3)
+      expect(messages[0]).toMatchObject({ id: 'h-u1', role: 'user' })
+      expect(messages[1]).toMatchObject({ id: 'h-a1', role: 'assistant', content: '历史产出' })
+      expect(messages[2]).toMatchObject({ role: 'assistant', content: '新产出' })
+    })
+
+    it('seed 历史中未完成 toolCall + 后续 live toolResult：回填命中历史末位 assistant（基线簿记接线）', () => {
+      sut.store.seedSubagentHistory(VIRTUAL_ID, [
+        {
+          id: 'h-a-tool',
+          role: 'assistant',
+          content: '',
+          status: 'complete',
+          timestamp: 1000,
+          toolCalls: [{ id: 'tc-h1', toolName: 'read', input: { path: '/x' }, status: 'completed', startTime: 1000 }],
+        },
+      ])
+
+      sut.store.applySubagentEntries(VIRTUAL_ID, [
+        messageEntry({
+          role: 'toolResult',
+          toolCallId: 'tc-h1',
+          toolName: 'read',
+          content: [{ type: 'text', text: '历史工具输出' }],
+          timestamp: 2000,
+        }),
+      ])
+
+      const messages = sut.store.getMessages(VIRTUAL_ID)
+      expect(messages).toHaveLength(1)
+      expect(messages[0]?.toolCalls?.[0]).toMatchObject({ id: 'tc-h1', status: 'completed', output: '历史工具输出' })
+    })
+
     it('disposeSession 清理 reducer 累积态：后续帧从空分区重新累积', () => {
       sut.store.applySubagentEntries(VIRTUAL_ID, [
         messageEntry({ role: 'user', content: [{ type: 'text', text: '任务' }], timestamp: 1000 }),

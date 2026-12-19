@@ -712,6 +712,8 @@ export class RunOrchestration {
         ...(this.sessionRootId !== null && this.sessionRootId !== ""
           ? { sessionRootId: this.sessionRootId }
           : {}),
+        // 宿主派发即确定的 session 文件路径（fresh run --session 显式路径）
+        ...(record.sessionFile !== undefined ? { sessionFile: record.sessionFile } : {}),
       };
       const { handle, outcome } = await engine.run(
         this.taskSpecWithModel(opts, record.model, record.thinkingLevel),

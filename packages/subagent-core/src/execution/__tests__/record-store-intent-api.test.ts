@@ -1436,5 +1436,16 @@ describe("agent-binding-sidecar（spawn 链角色标记 sidecar 写点）", () =
       expect(sessionIdOfPiSessionFile("/d/nounderscore.jsonl")).toBeUndefined();
       expect(sessionIdOfPiSessionFile("/d/_tail.jsonl")).toBeUndefined();
     });
+
+    it("显式路径文件（<subagentId>.jsonl）→ 读 header id 权威（宿主 --session 路径无下划线形态）", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-header-"));
+      try {
+        const file = path.join(dir, "sa-abc.jsonl");
+        fs.writeFileSync(file, `${JSON.stringify({ type: "session", id: "pi-real-id" })}\n`);
+        expect(sessionIdOfPiSessionFile(file)).toBe("pi-real-id");
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+      }
+    });
   });
 });

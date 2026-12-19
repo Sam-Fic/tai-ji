@@ -81,7 +81,7 @@
 | error（独立事件） | ⚠️ 从 result error_* 帧合成 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | turn 边界（turn_end） | ✅ | ✅ | ⚠️ 末端判定需自行合成 | ⚠️ ACP 不透传 step 边界，run 退化为单 turn | ⚠️ loop 内部概念，从 message 序列合成 | ✅ |
 
-### 反向通道（6 条）
+### 反向通道（5 条；host/handleReady 已退役）
 
 | 协议通道 | Claude Code | Codex | opencode | kimi | openclaw | hermes |
 |----------|------------|-------|----------|------|----------|--------|

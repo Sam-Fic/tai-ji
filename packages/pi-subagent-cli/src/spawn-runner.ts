@@ -94,8 +94,6 @@ const logger = getLogger("session-runner");
 export interface SpawnRunCallbacks {
   /** AgentEvent 出口（→ `event` 通知，runId + 单调 seq 由 server 层组装）。 */
   onEvent: (event: AgentEvent) => void;
-  /** sessionFile/sessionId 就绪回填（→ host/handleReady）。 */
-  onHandleReady?: (partial: { sessionRef: Record<string, string> }) => void;
   /** 一次性子进程 pid 上报（→ host/childSpawned）。 */
   onChildSpawned?: (pid: number, recordId: string) => void;
   /** 子进程状态变更（→ host/childStateChanged；killed 必含）。 */
@@ -127,6 +125,8 @@ export interface SpawnRunParams {
   thinkingLevel?: string;
   /** subagent session 目录（--session-dir）。 */
   sessionDir: string;
+  /** 宿主派发即确定的 fresh session 文件绝对路径（--session <path>；无 resume 锚时生效）。 */
+  sessionFile?: string;
   /** spawn cwd。 */
   cwd: string;
   /**
@@ -173,7 +173,7 @@ export interface SpawnRunParams {
    * fail-open 不拦截）。快照语义：派发后主会话模式变化不回写本 run。
    */
   noAsk?: boolean;
-  /** resume 目标 session 文件（冷续写：--session 续写原文件）。 */
+  /** resume 目标 session 文件（冷续写：--session 续写原文件；优先于 fresh sessionFile）。 */
   resumeSessionFile?: string;
 }
 
@@ -792,7 +792,9 @@ export async function runSpawnOnce(
       agentTools: params.agentTools,
       appendSystemPromptPath: tempFile?.filePath,
       sessionDir: params.sessionDir,
-      sessionFile: params.resumeSessionFile,
+      // resume 锚优先（续写原文件）；fresh run 用宿主派发即生成的绝对路径
+      // （--session <path>：pi 对不存在路径新建并保留显式路径，发起即知 sessionFile）。
+      sessionFile: params.resumeSessionFile ?? params.sessionFile,
       forkSource: params.forkSource,
       skillPaths: params.skillPaths,
       extensionPaths: params.extensionPaths,
@@ -848,10 +850,15 @@ export async function runSpawnOnce(
     // 身份写入口先行装配：stdout pump 的 get_state 应答回填与握手共用同一 tracker。
     // [quota-call-refresh §G2] get_state 应答带生效模型时回写 stamp：挂在
     // applyGetStateFields 单点，握手 `.then` 与 stdout 响应行同步路径共用同一写点。
-    const identity = createSessionIdentityTracker(params.sessionDir, callbacks, (fields) => {
-      const ref = modelRefOfSnapshot(fields)
-      if (ref !== undefined) setRecordModel(params.recordId, ref);
-    });
+    const explicitSessionFile = params.resumeSessionFile ?? params.sessionFile;
+    const identity = createSessionIdentityTracker(
+      params.sessionDir,
+      (fields) => {
+        const ref = modelRefOfSnapshot(fields)
+        if (ref !== undefined) setRecordModel(params.recordId, ref);
+      },
+      explicitSessionFile,
+    );
     // [M2 D3] prompt 送达回执 tracker + 诊断计数器：prompt response 是唯一成功
     // 回执；onFailure = 记录 runEnd.promptAckFailure + 杀链（SIGKILL 直杀，run 以
     // 失败 outcome 收尾，终态文案带诊断快照）。（原零输出看门狗已随时间机制删除。）
@@ -927,7 +934,7 @@ export async function runSpawnOnce(
     //    先于 prompt 发出：续聊回合的 idle 相位 anchor 与 run 应答 handle 都需要
     //    sessionFile，身份先知再驱动回合（stdout 流序保证握手应答先于回合结束事件）。
     //    身份回填主体在 identity 的响应行同步路径（见 spawn-run-pump.ts 头注），此处
-    //    仅兜底超时重试回合拿到的新值（同值去重，不重发 handleReady）。
+    //    仅兜底超时重试回合拿到的新值（同值去重）。
     void performGetStateHandshake(child, identity.addStateListener).then((r) => {
       // [quota-call-refresh §G2] stamp 播种的握手腿：applyGetStateFields 内含 stamp 写点
       // （createSessionIdentityTracker 的 onStateAnswer 单点）——握手 `.then` 与 stdout

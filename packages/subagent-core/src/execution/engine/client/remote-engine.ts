@@ -267,7 +267,7 @@ export class RemoteEngine implements EnginePort {
    * 单列——SDK AgentCallOpts 注释的字段裁决；schema 本体经
    * wire task.schema 单字段承载，PI_WORKFLOW_SCHEMA env 由引擎侧派生——H1 schema
    * 传输归位）；事件经 run 作用域
-   * 路由分发（event 通知 / streamDelta / poolResolved / handleReady）；abort → cancel
+   * 路由分发（event 通知 / streamDelta）；abort → cancel
    * 帧（收敛由 run 应答/引擎死亡退出链两路事件承载——见 wireAbortSignal 注释）。
    * 运行中失败
    * 不 reject——合成 error outcome + 正常
@@ -338,14 +338,14 @@ export class RemoteEngine implements EnginePort {
         // Continuation 侧回合身份校验（activeRunId）丢弃迟到应答（S1 P1 修复②，
         // conversation-continuation.ts dispatchRoundAsync handlers）。
         return {
-          handle: { data: this.synthesizeHandle() },
+          handle: { data: this.synthesizeHandle(ctx) },
           outcome: abortedRunOutcome(this.id, subagentId, err),
         };
       }
       if (isTransientRunFailure(err)) {
         // 运行中失败（引擎崩溃 / 数据范围故障）：合成 error outcome + 正常 handle。
         return {
-          handle: { data: this.synthesizeHandle() },
+          handle: { data: this.synthesizeHandle(ctx) },
           outcome: transientRunOutcome(this.id, err),
         };
       }
@@ -375,14 +375,13 @@ export class RemoteEngine implements EnginePort {
     await this.opts.client.dispose();
   }
 
-  /** 运行中失败的合成 handle：handleReady 回填优先，缺省空 sessionRef。 */
-  private synthesizeHandle(): EngineHandleData {
-    const partial = this.opts.client.getPartialHandle();
+  /** 运行中失败的合成 handle：优先携带宿主已确定的 sessionFile（ctx.sessionFile），缺省空 sessionRef。 */
+  private synthesizeHandle(ctx: EngineRunContext): EngineHandleData {
     const diag = this.opts.client.getInitializeDiagnostics();
     return {
       v: 1,
       engineId: this.id,
-      sessionRef: partial?.sessionRef ?? {},
+      sessionRef: ctx.sessionFile !== undefined ? { sessionFile: ctx.sessionFile } : {},
       engineVersion: diag?.engineVersion,
       adapterVersion: diag?.adapterVersion ?? `remote-engine/${this.id}`,
     };
@@ -432,6 +431,9 @@ interface WireRunParams {
     /** [Option C] 恒有值（宿主注入 ?? 同源 env 推导）——与 sessionRootId 的
      * "undefined 不上 wire" 不同，本字段派生恒产出字符串。 */
     sessionDir: string;
+    /** 宿主派发时已确定的 subagent session 文件绝对路径（fresh run --session 显式路径；
+     * undefined 不上 wire，协议 additive）。 */
+    sessionFile?: string;
     /** [D2 扩展加载显式化] 孙进程显式加载的扩展路径集（HostServices 端口取值；
      * 宿主未实现端口 = undefined 不上 wire）。 */
     extensionPaths?: string[];
@@ -513,6 +515,9 @@ function buildRunParams(task: AgentCallOpts, ctx: EngineRunContext, subagentId: 
         (ctx.sessionRootId !== undefined && ctx.sessionRootId !== ""
           ? getSubagentSessionDir(ctx.sessionRootId)
           : deriveHostSubagentSessionDir()),
+      // 宿主派发时已确定的 session 文件绝对路径（record.sessionFile）：pi 引擎 fresh run
+      // 据此组装 --session <path>，发起即知 sessionFile；undefined 不上 wire。
+      ...(ctx.sessionFile !== undefined ? { sessionFile: ctx.sessionFile } : {}),
       // [D2 扩展加载显式化] 孙进程扩展路径集走 HostServices 端口（per-host 常量，
       // 不经 per-run 载荷）：pi 壳双形态注入（taiji 宿主 argv 白名单 / 独立 peerDep
       // 回退）。端口缺席（zsw 壳 / 未配置）= undefined 不上 wire（协议 additive）；
@@ -523,12 +528,11 @@ function buildRunParams(task: AgentCallOpts, ctx: EngineRunContext, subagentId: 
   };
 }
 
-/** run 作用域事件路由（event / streamDelta / handleReady）。 */
+/** run 作用域事件路由（event / streamDelta）。 */
 function buildRunRouteHandlers(ctx: EngineRunContext): RunRoute {
   return {
     onEvent: (event) => ctx.onEvent?.(event as Parameters<NonNullable<EngineRunContext["onEvent"]>>[0]),
     onStreamDelta: (delta) => ctx.stream?.onDelta(delta),
-    onHandleReady: (partial) => ctx.onHandleReady?.(partial),
   };
 }
 

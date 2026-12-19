@@ -69,7 +69,6 @@ let argv1Saved: string | undefined;
 let logs: Array<{ level: LogLevel; component: string; message: string }>;
 
 interface Harness { // oe-exempt:20261027:test:测试夹具接口（合并产物内多节共用的 mock 形状契约）
-  handleReady: Array<{ sessionRef: Record<string, string> }>;
   stateChanges: Array<{ state: "running" | "exited" }>;
 }
 
@@ -96,13 +95,12 @@ function makeHarness(): Harness {
       logs.push({ level, component, message });
     },
   });
-  return { handleReady: [], stateChanges: [] };
+  return { stateChanges: [] };
 }
 
 function callbacksOf(h: Harness): SpawnRunCallbacks {
   return {
     onEvent: () => {},
-    onHandleReady: (p) => h.handleReady.push(p),
     onChildStateChanged: (p) => h.stateChanges.push({ state: p.state }),
   };
 }
@@ -143,7 +141,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       // 全 miss 形态：身份信息无锚点（不自动认领）
       expect(result.sessionFile).toBeUndefined();
       expect(result.sessionId).toBeUndefined();
-      expect(h.handleReady).toHaveLength(0);
 
       // 响亮 warn：含 recordId + unobtainable + 全路 miss 归因 + 人工排查指引。
       // 等 exited 再断言：close finalizer 同帧内先报 exited 再发 warn，exited 到达

@@ -71,7 +71,7 @@ SSE 帧通用形状 `{id, type, properties}`。**双轨以 v1 族为锚**（§0 
 | `message.updated` | {sessionID, info: User\|Assistant} | `turn_end`（assistant 完成时） | 合成：assistant message 出现 `time.completed` 且 `finish` 落定 → 一个 taiji turn 完成；最后一个 turn 完成即 `message_end` | v1/session.ts:596-603；发射 session.ts:631、processor.ts:470,610 |
 | `message.removed` | {sessionID, messageID} | — | 丢弃（revert/delete 面适配不用） | v1/session.ts:604-611 |
 | `message.part.removed` | {sessionID, messageID, partID} | — | 丢弃 | v1/session.ts:621-629 |
-| `session.created` / `session.updated` / `session.deleted` | {sessionID, info: SessionInfo} | —（handleReady 数据源，§7） | 直接（不进事件流；session.created 用于 handle 回填） | v1/session.ts:572-595；发射 session.ts:535,622,746 |
+| `session.created` / `session.updated` / `session.deleted` | {sessionID, info: SessionInfo} | —（run 应答 handle.sessionRef 数据源，§7） | 直接（不进事件流；session.created 用于 handle 回填） | v1/session.ts:572-595；发射 session.ts:535,622,746 |
 | `session.diff` | {sessionID, diff: FileDiff[]} | — | 丢弃 | v1/session.ts:643-649 |
 | `session.error` | {sessionID?, error: NamedError 8 变体} | `error` | 直接：error.message = 命名错误序列化（name+message）；Assistant error 同帧到达 | v1/session.ts:651-657,385-394；发射 processor.ts:625-638、prompt.ts:318 等 |
 
@@ -167,7 +167,7 @@ opencode 两层 message/part（user message → N 个 assistant message，各含
 | host/log | 无事件对应（Effect.log 走 server stdout/stderr） | 适配器捕获子进程 stdout/stderr 转译 level/component；非必须 | `packages/opencode/src/cli/cmd/serve.ts:17-19` |
 | host/askUser | **permission.asked** + **question.v2.asked** 两路（SSE） | 见下表 UiRequest 对齐 | permission/index.ts:100；question/index.ts |
 | host/streamDelta | 无独立通道（SSE delta 即渲染流） | 不需要；如宿主要双通道，从 message.part.delta 转发即可 | §3.1 |
-| host/handleReady | `POST /session` 同步应答（SessionInfo 含 id） | 创建即得 sessionId → 立即回填 sessionRef={sessionId, directory}（等价 handleReady 语义） | groups/session.ts:203-214；handlers/session.ts:155-176 |
+| host/handleReady（已退役） | `POST /session` 同步应答（SessionInfo 含 id） | 通道已删：创建即得的 sessionId 进 run 应答 handle.data.sessionRef={sessionId, directory} | groups/session.ts:203-214；handlers/session.ts:155-176 |
 | host/childSpawned | 无对应（opencode 无子进程任务模型；BackgroundJob 无 pid 上报 API） | 不发（宿主 isResumable 镜像退化由 dispose/abort 驱动） | run-state.ts:111-143（仅 cancel 面） |
 | host/childStateChanged | 无对应；abort/进程退出时由适配器合成 `exited`（killed=true） | 合成 | handlers/session.ts:232-235 |
 

@@ -105,7 +105,7 @@ type EngineFrame = Record<string, unknown> & { id?: number | string; method?: st
 
 /**
  * 经 control 通道扮演引擎宿主：发送 engine-protocol 正向请求帧、应答反向请求
- * （host/* 反向通道是真实引擎生命周期的一部分：childSpawned/handleReady/streamDelta…）。
+ * （host/* 反向通道是真实引擎生命周期的一部分：childSpawned/streamDelta…）。
  */
 class ControlHost {
   readonly childPids: number[] = []

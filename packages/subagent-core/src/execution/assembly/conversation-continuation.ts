@@ -114,7 +114,7 @@ export function buildReopenSummaryPrompt(input: {
  *   - zcode：sessionRef = {sessionId, dbPath}（transcriptAnchorOf 派生单源）——
  *     引擎侧消费 = session/resume 读历史 + session/create 新 session 注入（P-1
  *     选型，原地 resume 续写被 -32031 卡死不可用），新 sessionRef 经
- *     onHandleReady 回传；
+ *     run 应答 handle.data.sessionRef 回传；
  *   - pi（缺省）：recordId + sessionFile 续写原文件。[F2 wire 键定夺] sessionRef
  *     是引擎 wire 载荷（remote-engine 直传 run.params.resume，B0-13b 冻结帧），键名
  *     须与 SDK RunResumeParams/EngineHandleData 定位形态（pi = recordId）一致——

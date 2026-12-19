@@ -28,11 +28,14 @@
 //    ——本聚合侧的写点通道（r0-inventory 清单②）：#13 创建期 createSubagentSession + store.register
 //   （C+B 通道）、#3 manifest 重物化派生视图（D 通道）原样随迁，不经任何中转。
 
+import { join } from "node:path";
+
 import { getLogger } from "../../core/logger.ts";
 import { toErrorMessage } from "../../core/error-message.ts";
 
 import { bestEffort } from "../assembly/best-effort.ts";
 import { COLD_LOOKUP_SCAN_LIMIT, coldLookupForAction, type ColdLookupDeps } from "../assembly/cold-lookup.ts";
+import { getSubagentSessionDir } from "../assembly/path-encoding.ts";
 import { createSubagentSession, project, snapshot } from "../persistence/execution-record.ts";
 import type { ExecutionNestingContext } from "../engine/common/nesting-guard.ts";
 import {
@@ -365,10 +368,26 @@ export class RecordAccess {
         }
         : base;
 
+    // [sessionFile 发起即已知] pi 引擎的 session 文件绝对路径在创建时由宿主生成并
+    // 写入 record（<sessionsDir>/<subagentId>.jsonl）：派发时经协议 ctx.sessionFile 送达
+    // pi 引擎组装 `--session <path>`（路径不存在时 pi 新建并保留显式路径），运行中
+    // 读取历史 / 抽屉打开不再依赖回合末 outcome.sessionFile 回填。zcode 等非 pi 引擎
+    // 不生成（其锚 = engineHandle.sessionRef，由回合末 handle 回填）。
+    const isPiEngine = opts.engine === undefined || opts.engine === "pi";
+    const rootSessionId = this.deps.getSessionRootId() ?? this.deps.getSessionId();
+    if (isPiEngine && rootSessionId !== null && rootSessionId !== "") {
+      record.sessionFile = join(getSubagentSessionDir(rootSessionId), `${id}.jsonl`);
+    }
+
     // [U5] 首帧落盘成功才算创建完成（await register promise）：写失败原样抛出
     // ——subagent_start / workflow 派发链收失败 = 零内存登记、零 pending 登记、
     // 零引擎 spawn（「内存有 ⟺ 磁盘有创建帧」构造性成立，不再有幽灵 record）。
     await this.deps.getStore().register(record);
+    // sessionFile 已知时立即落 record-bound 事件（引擎域绑定帧 + bound manifest 物化）
+    // ——journal 推送使运行中 getSubagents 投影即带 sessionFile（抽屉历史读取可用）。
+    if (record.sessionFile !== undefined) {
+      this.deps.getStore().reportSessionTransition(record);
+    }
     return record;
   }
 

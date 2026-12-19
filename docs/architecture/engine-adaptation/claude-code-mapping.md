@@ -144,14 +144,14 @@ Entry type 全集（grep 穷尽自 `Entry` union，src/types/logs.ts:297-317，1
 
 ## 7. 反向通道映射
 
-claude 侧反向协议 = stdout `control_request`（CLI → SDK host，src/entrypoints/sdk/controlSchemas.ts:578-584）+ stdin `control_response` 应答（src/entrypoints/sdk/controlSchemas.ts:605-610）。21 个请求 subtype 全集见 §3 开头。taiji 6 通道逐条：
+claude 侧反向协议 = stdout `control_request`（CLI → SDK host，src/entrypoints/sdk/controlSchemas.ts:578-584）+ stdin `control_response` 应答（src/entrypoints/sdk/controlSchemas.ts:605-610）。21 个请求 subtype 全集见 §3 开头。taiji 5 通道逐条（host/handleReady 已退役——会话锚走 run 应答 handle.data.sessionRef）：
 
 | taiji 通道 | 源对应物 | 映射方式 |
 |---|---|---|
 | host/log{level,component,message,data?} | 无原生通道；debug 日志走 stderr（`-d/--debug`、`--debug-to-stderr`，src/main.tsx:971-976） | 合成：适配层消费 stderr 诊断行转 host/log，或适配层自身日志 |
 | host/askUser{runId,request:UiRequest} | control_request `can_use_tool`（权限询问，src/cli/structuredIO.ts:586-606）+ `elicitation`（MCP 表单询问，src/cli/structuredIO.ts:694-721）+ `hook_callback`（hook 输入，src/cli/structuredIO.ts:661-689） | 直接映射（详见下表）；应答 control_response 回 `PermissionToolOutput` 形态（allow{behavior:"allow",updatedInput} / deny{behavior:"deny",message,interrupt?}，src/utils/permissions/PermissionPromptToolResultSchema.ts:47-86） |
 | host/streamDelta{runId,delta} | 无对应（claude 流式增量在 stdout 事件范围，无宿主回推 UI 通道） | 适配层可将 text_delta 同时泵该通道（渲染加速面，纯合成） |
-| host/handleReady{runId,sessionRef} | system/init 帧（首帧含 session_id，src/utils/messages/systemInit.ts:53-104） | 合成：收到 init 帧即回填 handle 并发 handleReady |
+| host/handleReady{runId,sessionRef}（已退役） | system/init 帧（首帧含 session_id，src/utils/messages/systemInit.ts:53-104） | 通道已删：会话锚经 run 应答 handle.data.sessionRef 回传（合成：init 帧的 session_id 进 handle） |
 | host/childSpawned{pid,recordId} | initialize 应答的 `pid` 字段（CLI 进程自身 PID，src/entrypoints/sdk/controlSchemas.ts:86-89） | 合成：适配层 spawn 后即知 pid，主动上报一次（claude 无内嵌孙进程上报） |
 | host/childStateChanged{pid,recordId,state,killed,exitCode?,signal?} | 无对应（进程退出由适配层 wait 链感知） | 合成：进程 exit 事件驱动 |
 

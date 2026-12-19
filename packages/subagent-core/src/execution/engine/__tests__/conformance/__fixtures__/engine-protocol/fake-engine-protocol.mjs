@@ -8,7 +8,7 @@
 //   validateModel / dispose / ping——结果取 fixture 对应段（[H1 U5] interact 已随
 //   chat-run 统一退役）；
 // - 反向通道（6 个）：host/log / host/askUser / host/streamDelta /
-//   host/handleReady / host/childSpawned / host/childStateChanged（[池抽象降级]
+//   host/childSpawned / host/childStateChanged（[池抽象降级]
 //   host/poolResolved 已退役；[permission 退役] host/permission 已删——两引擎
 //   permissionMode=native 零 emit）
 //   ——run 期间按 fixture.run.script 逐动作播放（[H1 U5] 曾有的轮次相位通道已随
@@ -82,12 +82,6 @@ async function playRunScript(runId, script) {
           level: action.level ?? "info",
           component: action.component ?? "fake",
           message: action.message ?? "",
-        });
-        break;
-      case "handleReady":
-        reverseRequest(`rev-ready-${nextRequestId++}`, "host/handleReady", {
-          runId,
-          sessionRef: action.sessionRef ?? { sessionId: "sess-fixture" },
         });
         break;
       case "childSpawned": {

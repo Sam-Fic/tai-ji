@@ -166,13 +166,13 @@ export interface RunEndState {
 export interface SessionIdentityTracker { // oe-exempt:20260930:framework:CLI 泵与 spawn 编排之间的接缝契约（唯一实装 createSessionIdentityTracker；非投机抽象，后续新增引擎会带来第二实装）
   readonly sessionId: string | undefined;
   readonly sessionFile: string | undefined;
-  /** header 行：id + session 文件路径全量落位（handleReady 双字段条件展开）。 */
+  /** header 行：id 落位（无显式路径时按 header 派生 sessionFile 兜底）。 */
   noteHeader(header: SpawnSessionHeader): void;
   /** get_state response 监听登记（握手 + 迟到 response 自弃）。 */
   addStateListener(id: string, resolver: (data: unknown) => void): void;
   /** response 帧分发（一次性消费；未知 id 自弃；失败帧以 undefined resolve）。@returns 是否消费了已登记的 get_state 应答。 */
   dispatchStateResponse(id: string | undefined, success: boolean, data: unknown): boolean;
-  /** get_state 字段落位（同步路径 + 握手兜底共用；新值才覆盖 + 重发 handleReady）。 */
+  /** get_state 字段落位（同步路径 + 握手兜底共用；新值才覆盖）。 */
   applyGetStateFields(fields: GetStateResult): void;
   /** 兜底反查（LC-4）：header/握手全 miss 时按 sessionId 后缀匹配 sessionDir。 */
   fallbackSessionFileByHeaderId(): void;
@@ -188,7 +188,6 @@ export interface SessionIdentityTracker { // oe-exempt:20260930:framework:CLI �
  */
 export function createSessionIdentityTracker(
   sessionDir: string,
-  callbacks: SpawnRunCallbacks,
   /**
    * [quota-call-refresh §G2] get_state 应答携带生效模型时的回调（stamp 播种/更新）。
    *
@@ -198,9 +197,14 @@ export function createSessionIdentityTracker(
    * 取先生效者（两路写同一 stamp，值同源）。
    */
   onStateAnswer?: (fields: GetStateResult) => void,
+  /**
+   * 宿主派发即确定的显式 session 文件绝对路径（--session <path>，fresh / resume 皆可）。
+   * 提供时作为 sessionFile 初值（header 派生兜底不再覆写；get_state 应答同值不重写）。
+   */
+  explicitSessionFile?: string,
 ): SessionIdentityTracker {
   let sessionId: string | undefined;
-  let sessionFile: string | undefined;
+  let sessionFile: string | undefined = explicitSessionFile;
   const stateListeners = new Map<string, (data: unknown) => void>();
 
   const applyGetStateFields = (fields: GetStateResult): void => {
@@ -210,12 +214,6 @@ export function createSessionIdentityTracker(
     if (fields.sessionId !== undefined && sessionId === undefined) sessionId = fields.sessionId;
     if (fields.sessionFile !== undefined && fields.sessionFile !== sessionFile) {
       sessionFile = fields.sessionFile;
-      callbacks.onHandleReady?.({
-        sessionRef: {
-          ...(sessionId !== undefined ? { sessionId } : {}),
-          sessionFile: fields.sessionFile,
-        },
-      });
     }
   };
 
@@ -228,13 +226,11 @@ export function createSessionIdentityTracker(
     },
     noteHeader(header) {
       sessionId = header.id;
-      sessionFile = deriveSessionFilePath(header, sessionDir);
-      callbacks.onHandleReady?.({
-        sessionRef: {
-          ...(sessionId !== undefined ? { sessionId } : {}),
-          ...(sessionFile !== undefined ? { sessionFile } : {}),
-        },
-      });
+      // 显式 --session 路径已知时不按 header 时间戳命名规则覆写（显式路径才是真实文件）；
+      // 无显式路径（旧宿主 / 独立运行形态）保留 header 派生兜底。
+      if (sessionFile === undefined) {
+        sessionFile = deriveSessionFilePath(header, sessionDir);
+      }
     },
     addStateListener(id, resolver) {
       stateListeners.set(id, (data: unknown) => {
@@ -257,9 +253,8 @@ export function createSessionIdentityTracker(
       const found = findSessionFileByHeaderId(sessionDir, sessionId);
       if (found === undefined) return;
       // 走既有回填面（与 M2 回补同一条路）：sessionFile 落位（collectOutcome 的
-      // outcome.sessionFile 生效）+ handleReady 通知宿主回写 record——run 在
-      // agent_settled 已应答，close 兜底是 record 补 transcript 锚点的最后时机
-      // （只补 sessionFile，sessionId 已知不再变更）。
+      // outcome.sessionFile 生效）——run 在 agent_settled 已应答，close 兜底是
+      // record 补 transcript 锚点的最后时机（只补 sessionFile，sessionId 已知不再变更）。
       applyGetStateFields({ sessionFile: found });
     },
     clearStateListeners() {

@@ -518,7 +518,7 @@ describe("raw-mirror", () => {
     const { child, fireClose } = makeFakeChild();
     const events: string[] = [];
     const callbacks: SpawnRunCallbacks = { onEvent: () => {} };
-    const identity = createSessionIdentityTracker(dir, callbacks);
+    const identity = createSessionIdentityTracker(dir);
     const runEnd: RunEndState = { endedCleanly: true };
     const deps: StdoutPumpDeps = {
       child,
@@ -652,7 +652,6 @@ describe("spawn-run-pump-session-file-fallback", () => {
     exitPromise: Promise<number>;
     fireClose: (code: number | null, signal?: NodeJS.Signals | null) => void;
     fireError: (err: Error) => void;
-    readyCalls: Array<{ sessionRef: Record<string, string> }>;
     runEnd: import("../spawn-run-pump.ts").RunEndState;
   }
 
@@ -662,15 +661,11 @@ describe("spawn-run-pump-session-file-fallback", () => {
     endedCleanly = true,
   ): PumpHarness {
     const { child, fireClose, fireError } = makeFakeChild();
-    const readyCalls: PumpHarness["readyCalls"] = [];
     const callbacks: SpawnRunCallbacks = {
       onEvent: () => {},
-      onHandleReady: (partial) => {
-        readyCalls.push(partial);
-      },
       ...overrides,
     };
-    const identity = createSessionIdentityTracker(dir, callbacks);
+    const identity = createSessionIdentityTracker(dir);
     const runEnd: import("../spawn-run-pump.ts").RunEndState = { endedCleanly };
     const deps: StdoutPumpDeps = {
       child,
@@ -682,7 +677,7 @@ describe("spawn-run-pump-session-file-fallback", () => {
       stderrTee: undefined,
       runEnd,
     };
-    return { identity, exitPromise: wireChildStdoutPump(deps), fireClose, fireError, readyCalls, runEnd };
+    return { identity, exitPromise: wireChildStdoutPump(deps), fireClose, fireError, runEnd };
   }
 
   describe("close finalizer sessionFile 兜底接线（LC-4 + 仍缺响亮 warn）", () => {
@@ -738,25 +733,30 @@ describe("spawn-run-pump-session-file-fallback", () => {
       expect(allWarnText.some((w) => w.includes("close finalizer step 'reportChildExited' failed for rec-pump-test"))).toBe(true);
     });
 
-    it("LC-4 回填链 onHandleReady 抛错：resolveExit 仍必达，sessionFile 已落位（先赋值后回调）", async () => {
-      const lc4File = writeLc4Fixture();
-      const h = wirePump({
-        onHandleReady: () => {
-          throw new Error("server 组帧失败（模拟）");
-        },
+    it("[sessionFile 发起即已知] 显式路径初值：header 派生不覆写、get_state 同值不重写、close 不 warn", async () => {
+      const explicit = join(dir, "sa-explicit.jsonl");
+      const { child, fireClose } = makeFakeChild();
+      const callbacks: SpawnRunCallbacks = { onEvent: () => {} };
+      const identity = createSessionIdentityTracker(dir, undefined, explicit);
+      const runEnd: import("../spawn-run-pump.ts").RunEndState = { endedCleanly: true };
+      const exitPromise = wireChildStdoutPump({
+        child,
+        recordId: "rec-pump-explicit",
+        callbacks,
+        identity,
+        handleSdkEvent: () => {},
+        enqueueUi: () => {},
+        stderrTee: undefined,
+        runEnd,
       });
-      h.identity.applyGetStateFields({ sessionId: SESSION_ID });
+      identity.noteHeader({ type: "session", id: "hdr-1", timestamp: "2026-09-10T01:02:03.000Z", cwd: "/tmp/x" });
+      expect(identity.sessionFile).toBe(explicit);
+      identity.applyGetStateFields({ sessionId: "hdr-1", sessionFile: explicit });
 
-      h.fireClose(0);
-      const exitCode = await h.exitPromise;
-
-      expect(exitCode).toBe(0);
-      // LC-4 命中后 applyGetStateFields 先落 sessionFile 再调 onHandleReady——回调抛错
-      // 被 bestEffort 吞掉，落位不回滚
-      expect(h.identity.sessionFile).toBe(lc4File);
-      const allWarnText = logs.filter((l) => l.level === "warn").map((l) => l.message);
-      expect(allWarnText.some((w) => w.includes("close finalizer step 'LC-4 suffix lookup' failed for rec-pump-test"))).toBe(true);
-      expect(sessionFileWarnings()).toHaveLength(0); // sessionFile 已落位 → 无 unobtainable warn
+      fireClose(0);
+      await exitPromise;
+      expect(identity.sessionFile).toBe(explicit);
+      expect(sessionFileWarnings()).toHaveLength(0);
     });
 
     it("agent_end 未置位（信号退出）：退出码按 POSIX 128+signo 折算（SIGTERM=143），warn 步骤不改变退出码口径", async () => {
@@ -912,9 +912,6 @@ if (mode === "silent") { setInterval(() => {}, 1000); } // 零输出形态：不
     deltas: string[];
     stateChanges: Array<{ pid: number; state: string; killed: boolean; exitCode?: number; signal?: string }>;
     argv1Saved: string;
-    /** pi 就绪信号：首个 get_state 应答经 pump 回填身份（onHandleReady）时 resolve。 */
-    ready: Promise<void>;
-    notifyReady: () => void;
   }
 
   function makeHarness(mode: string): Harness {
@@ -925,11 +922,7 @@ if (mode === "silent") { setInterval(() => {}, 1000); } // 零输出形态：不
     process.env.FAKE_PI_MODE = mode;
     const argv1Saved = process.argv[1] ?? "";
     process.argv[1] = join(rootDir, "cli.js"); // getPiInvocation 分支 1：node <pi 入口>
-    let notifyReady!: () => void;
-    const ready = new Promise<void>((resolve) => {
-      notifyReady = resolve;
-    });
-    return { rootDir, sessionDir, events: [], deltas: [], stateChanges: [], argv1Saved, ready, notifyReady };
+    return { rootDir, sessionDir, events: [], deltas: [], stateChanges: [], argv1Saved };
   }
 
   function restoreHarness(h: Harness): void {
@@ -943,8 +936,6 @@ if (mode === "silent") { setInterval(() => {}, 1000); } // 零输出形态：不
       onEvent: (e) => h.events.push(e),
       onDelta: (d) => h.deltas.push(d),
       onChildStateChanged: (p) => h.stateChanges.push(p),
-      // pi 就绪 = get_state 应答回填 sessionFile（ready 只在正向用例被 await）。
-      onHandleReady: () => h.notifyReady(),
       ...overrides,
     };
   }
@@ -987,9 +978,7 @@ if (mode === "silent") { setInterval(() => {}, 1000); } // 零输出形态：不
     it("success:false response → 立即失败，错误含 pi error 文本，分型独立", async () => {
       const h = makeHarness("reject-prompt");
       try {
-        const run = runSpawnOnce(baseParams(h), callbacksOf(h));
-        await h.ready; // pi 已就绪（get_state 应答落位）
-        const result: SpawnRunResult = await run;
+        const result: SpawnRunResult = await runSpawnOnce(baseParams(h), callbacksOf(h));
 
         expect(result.success).toBe(false);
         expect(result.error).toMatch(/^engine_prompt_rejected:/);

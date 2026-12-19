@@ -160,7 +160,7 @@ core 负责：选引擎 → 建 journal → 派发任务 → 收集事件流 →
 ```
 
 引擎与 core **同进程、同依赖树、同版本**；引擎通过 `EnginePort` 被调用，
-通过 `RunContext` 回调（onEvent / onHandleReady / onChildSpawned / stream / ctxModel）
+通过 `RunContext` 回调（onEvent / onChildSpawned / stream / ctxModel；会话锚随 run 应答 handle 回传）
 与宿主交互（[池抽象降级 2026-09-13] onPoolResolved 与 RunContext.poolKey 已删——两引擎 poolKey 恒 `'shared'`，journal 落盘路径构造即终值）。
 
 ### 2.2 问题清单（每条都指向「分发形态」而非「抽象设计」）
@@ -269,7 +269,7 @@ runtime 进程（GUI 详情页①级读）──spawn（按需 + idle 复用）�
 // ③ 通知（引擎 → core，无 id）
 { "method": "event", "params": { "runId": "...", "seq": 1, "event": { "type": "text_delta", "delta": "..." } } }
 // ④ 反向请求（引擎 → core，**必须应答**）：数据范围类（`host/log`/`streamDelta`/
-//    `handleReady`/`host/childSpawned`/`host/childStateChanged`）10s 未答 = 引擎故障 → 杀进程 + 在途 run 失败；
+//    `host/childSpawned`/`host/childStateChanged`）10s 未答 = 引擎故障 → 杀进程 + 在途 run 失败；
 //    人机交互类（`host/askUser`）**不设统一超时**——core 先回 `{ack:true}`，
 //    结果异步到达；按 ADR-0047「静默 ≠ 卡死」用无进展检测/用户取消，不据此判引擎故障
 { "id": "rev-1", "method": "host/askUser", "params": { ... } }
@@ -292,7 +292,6 @@ runtime 进程（GUI 详情页①级读）──spawn（按需 + idle 复用）�
 | `host/log` | 引擎→core | 日志 | 引擎日志落宿主日志 |
 | `host/askUser` | 引擎→core | 交互 | 未实现的能力回 `{unsupported:true}`（原并列的 `host/permission` 已删——两引擎 `permissionMode=native` 零 emit、core 零注入，未接线骨架随 2026-09-13 死代码清扫退役） |
 | `host/streamDelta` | 引擎→core | `ctx.stream` | UI 实时通道（双通道之一） |
-| `host/handleReady` | 引擎→core | `onHandleReady` | 运行中句柄回填（AGENTS.md 关键规则 9 的前提） |
 | `host/childSpawned` | 引擎→core | `onChildSpawned` | 上报引擎内一次性子进程 pid（**用途 = `isResumable` 镜像谓词 + 诊断留痕**；**不再声称「供杀链/收割」**——v6 已删按 pid 补杀，收割只靠进程组，见 §3.6 D2；常驻进程不报，归 `dispose`） |
 | `host/childStateChanged` | 引擎→core | `onChildSpawned` 的**状态侧** | `{pid, recordId, state: running\|exited, killed: boolean, exitCode?, signal?}`——core 侧镜像用于 `hasLiveProcessHandle`/`isResumable`（同步读镜像，不跨进程查询）；**载荷必含 `killed`**（实装判据 `child !== undefined && !child.killed`） |
 
@@ -304,7 +303,7 @@ runtime 进程（GUI 详情页①级读）──spawn（按需 + idle 复用）�
 | `signal` | `cancel` 帧 + 杀链 | 无法取消 |
 | `onEvent` | `event` 通知 | 无事件流 |
 | `stream` | `host/streamDelta` | UI 实时刷新丢失 |
-| `onHandleReady` | `host/handleReady` | 运行中 GUI 详情页恒③级 |
+| `sessionFile` | `run.params.ctx.sessionFile` | pi fresh run 退回仅 `--session-dir` 自生成，sessionFile 发起即不可知（zcode 不消费） |
 | `onChildSpawned` | `host/childSpawned` + `host/childStateChanged` | 子进程泄漏 + `isResumable` 同步谓词失真 |
 | `ctxModel` | `run.params.ctx` | ctx 模型 ref 丢失 |
 | `extensionPaths` | `run.params.ctx`（宿主 HostServices 端口注入；additive 可选，undefined 不上 wire） | 孙进程显式扩展加载缺失——pi 引擎不拼 `--extension` argv（undefined/空 = 不拼） |
@@ -384,8 +383,8 @@ runtime 进程（GUI 详情页①级读）──spawn（按需 + idle 复用）�
 *深载荷专属 schema 判据与反向通道关联键总纲*：深载荷配专属 schema 需满足任一——①该载荷
 经历过键切换/搬家事故（消费方需结构化报错路径防静默失效，先例 `runSessionParamsSchema`）；
 ②载荷跨信任边界（第三方引擎独立开发，双侧不再共享编译期）。反向通道关联键：
-`runId` = 渲染与事件路由键（event 通知/streamDelta/handleReady/askUser），
-`recordId` = record 镜像键（childSpawned/childStateChanged）；新增通道按消费方选键。
+`runId` = 渲染与事件路由键（event 通知/streamDelta/askUser），
+`recordId` = record 镜像键（childSpawned/childStateChanged）；新增通道按消费方选键。host/handleReady 已随反向通道收敛退役（5 通道；pi 派发即知 sessionFile / zcode 锚走 run 应答 handle）。
 
 *编译期机器锁（零运行时；执行点 = pre-commit SDK typecheck 按路径触发段 + CI typecheck job SDK 步）*：
 - **C3 事件词表 SSOT**——SDK `AGENT_EVENT_TYPE_NAMES` 运行时词表常量 ↔ `AgentEvent["type"]`

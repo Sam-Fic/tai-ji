@@ -1765,7 +1765,7 @@ describe("ConversationContinuation — [U6] zcode 锚分派与续聊派发", () 
 // ZcodeChatEngine（FakeRun 组装，conversation 能力放行 message 资格 gate）。
 // ============================================================
 
-/** zcode 会话形态回合替身（run 捕获挂 FakeRun；emitHandleReady/settle 由用例驱动）。 */
+/** zcode 会话形态回合替身（run 捕获挂 FakeRun；settle 的 handle.sessionRef 由用例驱动）。 */
 class ZcodeChatEngine implements EnginePort {
   readonly id = "zcode";
   readonly runs: FakeRun[] = [];
@@ -1894,9 +1894,11 @@ describe("集成：锚失效处置真链（pi reopen 链 + U1b 循环专防 + D1
     await vi.waitFor(() => expect(zcode.runs.length).toBe(1), { interval: 1 });
     expect(record.reopenGeneration).toBeUndefined();
 
-    // 新回合回填：引擎回传新 sessionRef（每回合 session/create 新会话）——backfillRoundHandle
-    // 权威整替分支
-    zcode.runs[0]!.emitHandleReady({ sessionId: "sess_new", dbPath: zcodeDb });
+    // 新回合回填：引擎回传新 sessionRef（每回合 session/create 新会话）——run 应答
+    // handle.data.sessionRef 权威整替分支
+    zcode.runs[0]!.settle({ content: "第一回合回复" }, { sessionId: "sess_new", dbPath: zcodeDb });
+    await vi.waitFor(() => expect(record.roundIndex).toBe(2), { interval: 1 });
+    expect(record.executionPhase).toBe("idle");
 
     // D1b ①：transcriptRef 清空照常（死锚/过渡锚残留会让后续消息拿错 resume 锚——
     // 该回填行为与是否 reopen 无关）
@@ -1907,11 +1909,6 @@ describe("集成：锚失效处置真链（pi reopen 链 + U1b 循环专防 + D1
     const newBinding = JSON.parse(fs.readFileSync(newBindingPath, "utf-8")) as { recordId: string; epoch?: number };
     expect(newBinding.recordId).toBe(record.id);
     expect(newBinding.epoch).toBeUndefined();
-
-    // 回合结束收敛 → idle（回合结束翻边；round 从初值 1 连续推进——无 reopen 归零）
-    zcode.runs[0]!.settle({ content: "第一回合回复" });
-    await vi.waitFor(() => expect(record.roundIndex).toBe(2), { interval: 1 });
-    expect(record.executionPhase).toBe("idle");
 
     // 第二条消息：seed 新锚条目（活锚）→ 正常续聊、零 reopen
     await seedZcodeSessionDb([{ id: "sess_new" }]);

@@ -10,9 +10,10 @@
 //   - B-routing：会话回合引擎按 record.engine 经 registry 解析——zcode chatMode 回合
 //     （首回合与续回合）派发到 zcode port，不再钉死 pi；续回合 resume 锚携带
 //     engineHandle.sessionRef 的 zcode cold 形态（引擎侧 resume 读 + 新 session 注入）；
-//   - onHandleReady 回填：非 pi 会话回合 EngineRunContext 挂运行中句柄回填通道（覆写语义
-//     ——cold 续聊每轮换新 session，旧 sessionId 必须被替换，否则锚停在旧 session）；
-//     pi 会话回合不挂（pi 锚面 = outcome.sessionFile 回填，pi 行为零变化）。
+//   - 回合锚回填（handleReady 退役后）：非 pi 会话回合的新 sessionRef 经 run 应答
+//     handle.data.sessionRef 回填（覆写语义——cold 续聊每轮换新 session，旧 sessionId
+//     必须被替换，否则锚停在旧 session）；pi 锚面 = 派发即确定的 record.sessionFile
+//     （ctx.sessionFile 透传 --session）。
 //
 // 形态：SubagentService 全链集成（真实 RunOrchestration 接线 + registerEngine 假
 // zcode 引擎替身 + registerFakePiEngine 协议替身）；锚可解析性 fixture = 真实
@@ -64,24 +65,20 @@ class ZcodeColdRun {
     });
   }
 
-  /** 模拟 zcode 引擎 create 应答后的运行中句柄回传（§3.4 不变量 3——onSessionCreated）。 */
-  emitHandleReady(sessionRef: Record<string, string>): void {
-    this.ctx.onHandleReady?.({ sessionRef });
-  }
-
   /** 模拟引擎协议事件（live reducer 喂入路径）。 */
   emitEvent(event: AgentEvent): void {
     this.ctx.onEvent?.(event);
   }
 
-  /** 模拟 run 应答（成功回合——outcome.content = 本回合内容；zcode 锚不经 outcome，会话锚由 emitHandleReady 承载）。 */
-  settle(content: string): void {
+  /** 模拟 run 应答（成功回合——outcome.content = 本回合内容；zcode 会话锚随 run 应答
+   *  handle.data.sessionRef 回传）。 */
+  settle(content: string, sessionRef: Record<string, string> = { dbPath: "<db>", sessionId: "sess-default" }): void {
     this.resolveRun({
       handle: {
         data: {
           v: 1,
           engineId: "zcode",
-          sessionRef: { dbPath: "<db>" },
+          sessionRef,
           adapterVersion: "zcode-cold-fake",
         } satisfies EngineHandle["data"],
       },
@@ -141,7 +138,7 @@ const EMPTY_REGISTRY: ModelRegistryLike = {
   hasConfiguredAuth: () => true,
 };
 
-describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routing + onHandleReady）", () => {
+describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routing + run 应答锚回填）", () => {
   let agentDir: string;
   let zcodeDir: string;
   let zcodeDb: string;
@@ -245,11 +242,15 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
     // round+1、closedReason 清除——[two-state-convergence U4/D3]）——与 kickOffEngineRun（已删）one-shot 编排
     // （finalizeEngineOutcome（已删）：status='idle' + closedReason='gc' + round 不推进）
     // 的判别断言
-    zcode.runs[0]!.settle("round one done");
+    zcode.runs[0]!.settle("round one done", { sessionId: "sess_cold_1", dbPath: zcodeDb });
     await vi.waitFor(() => expect(record.roundIndex).toBe(1), { interval: 1 });
     expect(record.executionPhase).toBe("idle");
     expect(record.closedReason).toBeUndefined();
     expect(record.result).toBe("round one done");
+    expect(record.engineHandle).toMatchObject({
+      sessionRef: { sessionId: "sess_cold_1", dbPath: zcodeDb },
+    });
+    expect(record.engineHandle?.poolKey).toBe("shared");
   });
 
   it("[B-routing] 续回合 message 派发到 zcode port（非 pi）：resume 锚携带 engineHandle.sessionRef（cold 形态）", async () => {
@@ -261,15 +262,14 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
     });
     await vi.waitFor(() => expect(zcode.runs.length).toBe(1), { interval: 1 });
     const record = recordOf(handle.subagentId);
-    // 首回合 create 应答 → onHandleReady 回填锚（sessionRef；poolKey 恒 'shared' 为
-    // 持久化形状成员——SubagentRecordStore engineHandle 断言用 record.engineHandle 自身核对）
-    zcode.runs[0]!.emitHandleReady({ sessionId: "sess_cold_1", dbPath: zcodeDb });
+    // 首回合 run 应答 → handle.data.sessionRef 回填锚（poolKey 恒 'shared' 为持久化
+    // 形状成员——SubagentRecordStore engineHandle 断言用 record.engineHandle 自身核对）
+    zcode.runs[0]!.settle("round one done", { sessionId: "sess_cold_1", dbPath: zcodeDb });
+    await vi.waitFor(() => expect(record.roundIndex).toBe(1), { interval: 1 });
     expect(record.engineHandle).toMatchObject({
       sessionRef: { sessionId: "sess_cold_1", dbPath: zcodeDb },
     });
     expect(record.engineHandle?.poolKey).toBe("shared");
-    zcode.runs[0]!.settle("round one done");
-    await vi.waitFor(() => expect(record.roundIndex).toBe(1), { interval: 1 });
 
     // 续回合：message → Continuation → kickOffChatRound 按 record.engine 路由
     await service.chatActions.deliverChatMessage(record, "second round");
@@ -284,7 +284,7 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
     expect(zcode.runs[1]!.task.prompt).toBe("second round");
   });
 
-  it("[B-routing/onHandleReady] 续回合新 sessionRef 覆写旧锚（cold 每轮换锚）——engineHandle.sessionRef 更新为新一回合 session 且落 entry", async () => {
+  it("[B-routing/回合锚回填] 续回合新 sessionRef 覆写旧锚（cold 每轮换锚）——engineHandle.sessionRef 更新为新一回合 session 且落 entry", async () => {
     await seedZcodeSession("sess_cold_1");
     const handle = await service.execute({
       taskPrompt: "zcode cold chat",
@@ -293,29 +293,26 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
     });
     await vi.waitFor(() => expect(zcode.runs.length).toBe(1), { interval: 1 });
     const record = recordOf(handle.subagentId);
-    zcode.runs[0]!.emitHandleReady({ sessionId: "sess_cold_1", dbPath: zcodeDb });
-    zcode.runs[0]!.settle("round one done");
+    zcode.runs[0]!.settle("round one done", { sessionId: "sess_cold_1", dbPath: zcodeDb });
     await vi.waitFor(() => expect(record.roundIndex).toBe(1), { interval: 1 });
 
     await service.chatActions.deliverChatMessage(record, "second round");
     await vi.waitFor(() => expect(zcode.runs.length).toBe(2), { interval: 1 });
-    // 第二回合 create 应答 → 新 sessionRef 覆写（补缺语义会把 'sess_cold_1' 残留成锚，
+    // 第二回合 run 应答 → 新 sessionRef 覆写（补缺语义会把 'sess_cold_1' 残留成锚，
     // 引擎侧下一回合注入的历史就缺最新一回合——本用例锁定覆写）
-    zcode.runs[1]!.emitHandleReady({ sessionId: "sess_cold_2", dbPath: zcodeDb });
+    zcode.runs[1]!.settle("round two done", { sessionId: "sess_cold_2", dbPath: zcodeDb });
+    await vi.waitFor(() => expect(record.roundIndex).toBe(2), { interval: 1 });
     expect(record.engineHandle).toMatchObject({
       sessionRef: { sessionId: "sess_cold_2", dbPath: zcodeDb },
     });
     // 回填经 store.reportSessionTransition 感知落 record-bound 帧（[W1/D2 停写写点]
     // 改写面：engineHandle 过程投影不再落 v1 快照 entry——事件文件是新承载，
     // zcode 运行窗口锚定经 bound manifest 物化（D2 决策 9）对 GUI 可见）。
-    const boundEvents = scanRecordEvents(record.id);
+    const boundEvents = scanRecordEvents(record.id).filter((e) => e.type === "record-bound");
     expect(boundEvents.at(-1)).toMatchObject({
       type: "record-bound",
       engineHandle: { sessionRef: { sessionId: "sess_cold_2", dbPath: zcodeDb }, poolKey: "shared" },
     });
-
-    zcode.runs[1]!.settle("round two done");
-    await vi.waitFor(() => expect(record.roundIndex).toBe(2), { interval: 1 });
     // 第三回合 resume 锚已推进到新 session（闭环：锚随回合自更新）——seed 新条目对齐
     // 真实形态（库条目在；zcode 锚预检查已退役，seed 与否不再影响派发分流）
     await seedZcodeSession("sess_cold_2");
@@ -336,8 +333,7 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
     });
     await vi.waitFor(() => expect(zcode.runs.length).toBe(1), { interval: 1 });
     const record = recordOf(handle.subagentId);
-    zcode.runs[0]!.emitHandleReady({ sessionId: "sess_cold_1", dbPath: zcodeDb });
-    zcode.runs[0]!.settle("round one done");
+    zcode.runs[0]!.settle("round one done", { sessionId: "sess_cold_1", dbPath: zcodeDb });
     await vi.waitFor(() => expect(record.roundIndex).toBe(1), { interval: 1 });
 
     // 引擎从 registry 摘除（模拟宿主重启后引擎包不可达的续回合形态）
@@ -353,15 +349,17 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
   });
 
   // ============================================================
-  // pi 防御：pi 会话回合行为零变化（不挂 onHandleReady）
+  // pi 派发即知 sessionFile：ctx.sessionFile 透传 --session 显式路径
   // ============================================================
 
-  it("[防御] pi 缺省路由的会话回合：EngineRunContext 不挂 onHandleReady（pi 锚面 = outcome.sessionFile 回填，不引入新回填通道）", async () => {
+  it("[防御] pi 缺省路由的会话回合：record.sessionFile 创建即生成并随 ctx.sessionFile 透传（发起即知，不依赖回合末回填）", async () => {
     const handle = await service.execute({ taskPrompt: "pi chat", slug: "u6b-pi" });
     await vi.waitFor(() => expect(piEngine.runs.length).toBe(1), { interval: 1 });
     expect(zcode.runs.length).toBe(0);
     const record = recordOf(handle.subagentId);
-    expect(piEngine.runs[0]!.ctx.onHandleReady).toBeUndefined();
+    expect(record.sessionFile).toBeDefined();
+    expect(record.sessionFile!.endsWith(`${record.id}.jsonl`)).toBe(true);
+    expect(piEngine.runs[0]!.ctx.sessionFile).toBe(record.sessionFile);
     // pi 会话回合协议键形态保持（recordId 关联键；首回合无锚——[modeless 波1] 恒传）
     expect(piEngine.runs[0]!.ctx.resume).toEqual({ recordId: record.id });
     piEngine.runs[0]!.settle({ content: "pi round done" });
