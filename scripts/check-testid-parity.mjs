@@ -163,6 +163,8 @@ export function extractImpls(path, src) {
   // DetailSurface / ConversationPane / SegmentedControl / ItabStrip）；动态绑定（:test-id=）
   // 不记账（值非字面量时静态不可判定，走 KNOWN_DANGLING 先例）。
   for (const m of code.matchAll(new RegExp(`(?:^|\\s)([a-z-]*(?:test-id|testid))="(${TESTID_CHARS}+)"`, "g"))) {
+    // 排除 data-testid 本体（规则 1-3 已记账，避免 exact 双记）
+    if (m[1] === "data-testid" || m[1] === "data-test-id") continue;
     record(exact, m[2]);
   }
   return { exact, prefix };
