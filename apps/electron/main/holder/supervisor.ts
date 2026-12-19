@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import net from 'node:net'
 import { createHash } from 'node:crypto'
-import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, watch, type WriteStream } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, watch } from 'node:fs'
 import path from 'node:path'
 import { app } from 'electron'
 import { PI_VERSION } from '@taiji/shared'
@@ -10,16 +10,15 @@ import { getDataDir, getPiRuntimeCacheDir } from '@taiji/shared/paths'
 // 禁止回到 4 级深相对路径直引 runtime infra 源码（rootDir 违例 + 双事实源劈叉）。
 import { getIpcEndpoint } from '@taiji/shared/ipc-endpoint'
 import { getHolderFerryAckFlagPath, getUpdaterLogPath } from '../update/constants.js'
-import type { EnterFerry } from './protocol.js'
+import { type EnterFerry } from './protocol.js'
+import { openHolderStderrFile } from './stderr-file.js'
 import { buildOutboundChildEnv } from '@taiji/shared'
-import { readMainLogMaxBytes, mainLogger } from '../logs/main-logger.js'
+import { mainLogger } from '../logs/main-logger.js'
 import { disposeHolderAtStartup, type HolderConnection } from './startup-disposition.js'
 
 export { disposeHolderAtStartup, writeFerryAck } from './startup-disposition.js'
 export type { HolderConnection, StartupDispositionDeps } from './startup-disposition.js'
-
-// ISO 日期前缀长度（YYYY-MM-DD），main-logger.ts 同名常量同值先例。
-const ISO_DATE_LENGTH = 10
+export { openHolderStderrFile, HOLDER_STDERR_LOG_NAME } from './stderr-file.js'
 
 export interface HolderSupervisorOptions { // oe-exempt:20261201:framework:holder 协议/组合根契约，单实现是当前进程本体形态
   dataDir?: string
@@ -41,12 +40,6 @@ export class HolderSupervisor {
   readonly socketPath: string
   readonly pidFilePath: string
   private child: ChildProcessWithoutNullStreams | null = null
-  private sink: WriteStream | null = null
-  private sinkFile = ''
-  private sinkDate = ''
-  private sinkBytes = 0
-  private sinkRotating = false
-  private sinkQueue: Buffer[] = []
   private started = false
   private ferryEntered = false
   private adoptedConnection: HolderConnection | null = null
@@ -141,13 +134,21 @@ export class HolderSupervisor {
         TAIJI_AGENT_DATA_DIR: this.dataDir,
       },
     })
+    // stderr 读者连续性（F1/E3，G2）：进程创建点即消除管道——packaged 形态 stdio 第三项
+    // 直写 holder 自持日志文件（openHolderStderrFile：上一代改名 .1 → openSync 'w' 0600），
+    // spawn 返回后 main 立即 closeSync 自己的副本，读者唯一归 holder：升级渡口交接后旧
+    // main 死亡不再能杀死 stderr，EPIPE 结构性不可能。dev 形态 'inherit' 直通终端（与旧
+    // 「dev 不开 sink 直通」语义等价且更前置）。文件级写失败（ENOSPC/EIO/EBADF）由守卫
+    // A（holder/index.ts installStdioErrorGuard）兼底。
+    const stderrFd = this.packaged ? openHolderStderrFile(path.join(this.dataDir, 'logs')) : undefined
     const child = (this.options.spawn ?? spawn)(this.packaged ? execPath : process.execPath,
       this.packaged ? [bundle, '--socket', this.socketPath, '--pid-file', this.pidFilePath, '--data-dir', this.dataDir]
         : [bundle, '--socket', this.socketPath, '--pid-file', this.pidFilePath, '--data-dir', this.dataDir],
-      { cwd: this.packaged ? resourcesPath : app.getAppPath(), env, stdio: ['pipe', 'ignore', 'pipe'] })
+      { cwd: this.packaged ? resourcesPath : app.getAppPath(), env, stdio: ['pipe', 'ignore', stderrFd ?? 'inherit'] })
+    // spawn 已同步复制 fd 进子进程：main 的副本立即关闭（读者唯一性，E3），main 不再
+    // 持有任何 stderr 读端或 sink。
+    if (stderrFd !== undefined) closeSync(stderrFd)
     this.child = child as unknown as ChildProcessWithoutNullStreams
-    this.openSink()
-    child.stderr.on('data', (chunk: Buffer) => this.writeStderr(chunk))
     child.once('error', error => console.error(`[main] holder spawn error: ${error.message}`))
     child.once('exit', code => console.log(`[main] holder exited with code ${code}`))
     await waitForHolderReady(child as unknown as ChildProcessWithoutNullStreams, this.pidFilePath)
@@ -195,10 +196,6 @@ export class HolderSupervisor {
         await closed
       }
       await waitForFileRemoval(this.pidFilePath)
-      // 与非 adopted 分支同口径收尾 sink（dmg-r2-5）：restart() 在接管形态走本分支后
-      // 会经 attachIfNeeded→start()→openSink 重建 sink，旧流不 end+close 就是 fd 泄漏
-      // 且 sinkFile/sinkBytes/sinkDate 不复位。旧 child 已死无写者，end+close 安全。
-      await this.closeSink()
       return
     }
     if (!this.isRunning) {
@@ -214,84 +211,6 @@ export class HolderSupervisor {
     // 不是用时间补偿生者状态：退出事实已由 child 'exit' 确认，残留文件只是死进程的遗物。
     // 触发场景 = 外部对进程组发 SIGTERM 时 holder 可能先于 main 被 SIGKILL（handler 来不及跑）。
     rmSync(this.pidFilePath, { force: true })
-    await this.closeSink()
-  }
-
-  private openSink(): void {
-    if (!this.packaged) return
-    this.openSinkForDay(new Date().toISOString().slice(0, ISO_DATE_LENGTH))
-  }
-
-  /**
-   * holder stderr 落盘 sink（仅打包态）：date + size 双策略轮转（C-build-04，形态复用
-   * main-logger.ts）。
-   *
-   * - date：按天文件名 `pi-holder-stderr-<date>.log`，跨天 end 旧流、惰性开新日期流
-   *  （不 rename，旧日期文件保持原状）——pi-holder-stderr 前缀本就匹配 log-retention
-   *   清理前缀 `pi-`，按天分桶后超龄清理天然覆盖历史文件。
-   * - size：写入字节计数触发，`end 旧流等 'close' flush 完成 → rename .1 → 开新流`，
-   *   顺序硬约束与 main-logger 同判据（rename 早于 flush 会把在途写 orphan 进已改名
-   *   inode）；跨重启字节计数不覆盖历史，打开前对当日遗留超限文件先滚动一次。
-   */
-  private openSinkForDay(today: string): void {
-    const logs = path.join(this.dataDir, 'logs')
-    mkdirSync(logs, { recursive: true })
-    const file = path.join(logs, `pi-holder-stderr-${today}.log`)
-    try {
-      if (existsSync(file) && statSync(file).size > readMainLogMaxBytes()) {
-        renameSync(file, `${file}.1`)
-      }
-    } catch (error) { mainLogger.warn(`[main] holder stderr pre-open rotation failed: ${String(error)}`) }
-    const stream = createWriteStream(file, { flags: 'a', mode: 0o600 })
-    stream.on('error', error => console.error(`[main] holder stderr sink error: ${error.message}`))
-    this.sink = stream
-    this.sinkFile = file
-    this.sinkDate = today
-    this.sinkBytes = 0
-  }
-
-  private writeStderr(chunk: Buffer): void {
-    if (!this.packaged) { process.stderr.write(chunk); return }
-    // 轮转窗口内到达的 chunk 入队，新流就绪后按序回放（零丢失，main-logger 同形）。
-    if (this.sinkRotating) { this.sinkQueue.push(chunk); return }
-    const today = new Date().toISOString().slice(0, ISO_DATE_LENGTH)
-    // 触发轮转的当前 chunk 自身同样先入队再轮转（queue-then-rotate，main-logger 同位
-    // 置同形）：直接 return 会把这块 chunk 永久丢掉——既没写进旧流也没进队列。
-    if (this.sink && this.sinkDate !== today) { this.sinkQueue.push(chunk); this.beginSinkRotation(today, false); return }
-    if (this.sink && this.sinkBytes + chunk.length > readMainLogMaxBytes()) { this.sinkQueue.push(chunk); this.beginSinkRotation(today, true); return }
-    if (!this.sink) this.openSinkForDay(today)
-    this.sink?.write(chunk)
-    this.sinkBytes += chunk.length
-  }
-
-  /** 单飞守卫的异步轮转：end 旧流等 flush →（仅 size 轮转 rename）→ 开新流 → 回放队列。 */
-  private beginSinkRotation(today: string, renameOld: boolean): void {
-    const old = this.sink
-    const oldFile = this.sinkFile
-    this.sink = null
-    this.sinkFile = ''
-    this.sinkBytes = 0
-    this.sinkRotating = true
-    void (async () => {
-      if (old && !old.writableEnded) {
-        await new Promise<void>(resolve => { old.once('close', resolve); old.end() })
-      }
-      if (renameOld && oldFile) {
-        try { renameSync(oldFile, `${oldFile}.1`) } catch (error) { mainLogger.warn(`[main] holder stderr rotation failed: ${String(error)}`) }
-      }
-      this.openSinkForDay(today)
-      this.sinkRotating = false
-      for (const chunk of this.sinkQueue.splice(0)) this.writeStderr(chunk)
-    })()
-  }
-
-  private async closeSink(): Promise<void> {
-    const sink = this.sink
-    this.sink = null
-    this.sinkFile = ''
-    this.sinkBytes = 0
-    if (!sink || sink.writableEnded) return
-    await new Promise<void>(resolve => { sink.once('close', resolve); sink.end() })
   }
 }
 

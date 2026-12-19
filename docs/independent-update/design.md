@@ -49,7 +49,7 @@ taiji 由 Electron 主进程、 runtime 子进程、 pi 子进程三层组成。
 | PR 门禁：`judge --pr` 对无 schema 的 customType 报 `COMPAT_NO_SCHEMA`（逐行列出 customType 与期望路径），pr-cr-fix 终局 gate 与 ci.yml PR job 同红 | CLI stdout（pr-cr-fix 调用 `judge --pr`）；CI check 失败 | B-C14,B-C15,B-C16 |
 | 兼容升级重启后会话保留：升级重启后 pi 进程 pid 不变（`ps` 可核），对话流从水位续接，进行中的任务继续；runtime / renderer 为新进程 | 进程拓扑（`ps -o pid,ppid,command`）+ 对话流续接 | B-H1,B-H3,B-H19,B-H20,B-H21；人工验收点：mac 真机兼容升级后点「重启安装」，重启完成核对会话列表与进行中的后台任务状态未丢失 |
 | 异常渡口处置提示：升级重启后 holder 的 bundle 身份与渡口记录不一致（回滚 / 用户在渡口窗口手动启动了旧版 / pid 文件被改写）→ 杀光重启，用户看到通知「升级后无法保留会话，已重新启动 pi」 | renderer 通知（zh-CN / en-US 双语文案，经既有 error 通知通道，不用顶部 banner—— AGENTS.md 规则 3）+ main 日志错误码 `COMPAT_FERRY_REJECTED:<reason>` | B-H24；人工验收点：执行阶段构造 bundle 身份不一致的渡口 fixture 后启动，核对通知文案与日志错误码 |
-| holder 日志：`<dataDir>/logs/pi-holder-stderr-<date>.log`（按天分桶；pi stderr 与 holder 自身错误经 main 落盘，date+size 双策略轮转复用 runtime stderr sink 形态）与 `<dataDir>/run/pi-holder.json`（holder 写：pid / socket 路径 / 状态 / bundle 身份 / 实例表） | 日志文件 + 运行态文件 | B-H1,B-H18；人工验收点：真机运行后核对两个文件存在、权限 0600、内容与 `ps` 一致 |
+| holder 日志：`<dataDir>/logs/pi-holder-stderr.log`（固定名，spawn 期 stdio 第三项直写 holder 自持文件，上一代 fresh 时改名 `.1`；pi stderr 与 holder 自身错误经此落盘，无轮转——Node 无 dup2）与 `<dataDir>/run/pi-holder.json`（holder 写：pid / socket 路径 / 状态 / bundle 身份 / 实例表） | 日志文件 + 运行态文件 | B-H1,B-H18；人工验收点：真机运行后核对两个文件存在、权限 0600、内容与 `ps` 一致 |
 | 升级脚本渡口收尾：mac 升级脚本在 `open 3<&-` 之后轮读 ack 标志文件（`pi-holder-ferry-ack`，无墙钟上限），新 main 接管后写 ack 才退出；失败路径（fail）直接退出 → holder 收 pi（不留孤儿） | updater 日志（`<dataDir>/update/updater.log` 既有文件）行 `[stage] S5b ferry-ack wait` / `ferry-ack received` | B-H21,B-H28；人工验收点：真机升级后看 updater 日志两行在场 |
 | linux 升级脚本等待语义与 mac 统一：父进程存活期间持续等待（不再有 60s 上限），不出现 `app still running` 失败结果；父进程退出后照常换装 | updater 日志与 ` update-result.json`（U21「linux 升级脚本有既有 60s 等待上限，改了。」） | B-H29,B-H30；人工验收点：linux 真机在 app 退出慢于 60s 的场景（如 pi 挂起致 before-quit 链等待）点「重启安装」，核对不再写 failed、退出后升级完成 |
 
@@ -125,7 +125,7 @@ main（Electron）
  └─ updater.sh（detached，仅渡口：stdio[3] = holder stdin 写端 fd；S5 后 open 新 app，再轮读 ack 标志文件（无墙钟））
 ```
 
-holder 的 stdio：stdin = 生命线（main 持写端；holder 挂 data 监听使流 flowing，否则 Node 不递送 'end'——事实 A14）；stdout / stderr = holder 日志，main 以 runtime stderr sink 同形态按天分桶落盘 `<dataDir>/logs/pi-holder-stderr-<date>.log`（date+size 双策略轮转）；控制 socket = `<dataDir>/run/pi-holder.sock`（win32 `\\.\pipe\taiji-pi-holder-<dataDir 哈希>`，与 subagent-control 现状同形，事实 A9），路径固定不含 pid（新 main 必须在不知道 holder pid 时能找到它），监听前复用 `assertSocketPathLength` 门禁。
+holder 的 stdio：stdin = 生命线（main 持写端；holder 挂 data 监听使流 flowing，否则 Node 不递送 'end'——事实 A14）；stdout / stderr = holder 日志，spawn 期直写 holder 自持文件 `<dataDir>/logs/pi-holder-stderr.log`（打包态 stdio 第三项 = main 打开的文件 fd，spawn 返回后 main 即关副本——读者唯一归 holder，升级渡口交接后旧 main 退出不再能杀死 stderr，EPIPE 结构性不可能；文件级写失败由 holder 内 stdio error 守卫吞掉不杀进程；dev 形态 `inherit` 直通终端）；控制 socket = `<dataDir>/run/pi-holder.sock`（win32 `\\.\pipe\taiji-pi-holder-<dataDir 哈希>`，与 subagent-control 现状同形，事实 A9），路径固定不含 pid（新 main 必须在不知道 holder pid 时能找到它），监听前复用 `assertSocketPathLength` 门禁。
 
 **两条通道、两种认证**：main → holder 的 stdin 管道 = 生命线 + main 专属控制（`enter-ferry` 一行 JSON，之后 main 退出即 EOF）；socket = runtime 协议帧 + 新 main 的 `attach`。main 专属操作不走 socket，因此 runtime 连接与被委托进程（pi 内 bash 工具）结构上发不出 `enter-ferry`；socket 上的 `attach` 必须携带 bundle 身份且与 holder 内存中的渡口记录一致，不一致 = 异常渡口。
 

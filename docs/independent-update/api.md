@@ -163,7 +163,7 @@ export function parseBgNotifyDetails(details: unknown): BgNotifyDetails | null {
 |---|---|
 | holder 进程 | main 以 `process.execPath` + `ELECTRON_RUN_AS_NODE=1` 派生  packages/create-taiji-plugin/src/index.cjs （与 runtime 同机制，`apps/electron/main/holder/` 打包产物，electron-builder `asarUnpack` 增加 `dist/pi-holder/**/*`）；argv：`--socket <path> --pid-file <path> --data-dir <dir>`；env 经 `buildSafeEnv`，不注入任何 token（认证靠通道隔离） |
 | stdin（生命线 + main 专属控制） | main 持写端；holder 挂 `data` 监听使流 flowing（否则 Node 不递送 'end'，事实 A14）；控制帧为一行 JSON：`{"type":"enter-ferry","appVersion":"0.14.0","expected":{"toAppVersion":"0.14.1","piBinarySha256":"<64 hex>"}}`；写端全部关闭 = EOF = 生命线结束；渡口期间升级脚本以 `stdio[3]` 共持写端（ apps/electron/main/update/platform-updater.ts:125  的 spawn 由 `stdio: 'ignore'` 改为 `['ignore','ignore','ignore', fd]`，fd 提供者由 main 启动时注入，orchestrator 零改动） |
-| stdout / stderr | holder 日志；main 以 runtime stderr sink 同形态按天分桶落盘 `<dataDir>/logs/pi-holder-stderr-<date>.log`（date+size 双策略轮转，见「运行态文件」行；pi stderr 亦经此落盘） |
+| stdout / stderr | holder 日志；spawn 期直写 holder 自持文件 `<dataDir>/logs/pi-holder-stderr.log`（打包态 stdio 第三项 = 文件 fd，main 开后即关副本，读者唯一归 holder；见「运行态文件」行；pi stderr 亦经此落盘；dev 形态 `inherit` 直通终端） |
 | 控制 socket | 经 `IpcEndpoint.addressFor(dataDir, 'pi-holder')` 构造（「跨平台端口」章）：POSIX `<dataDir>/run/pi-holder.sock`、 win32 `\\.\pipe\taiji-pi-holder-<dataDir 哈希>`，路径固定不含 pid，监听前 `assertAddressLength`；协议 = LF 分隔 JSON（与 pi rpc jsonl 同形， node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/jsonl.js:18  的对端），一行一帧；pi stdout 行作为字符串原样放在帧的 `lines[]` 内，holder 不解析 |
 | 连接角色 | runtime 连接：发协议帧（hello / resume / ack / checkpoint / stdin / spawn / kill）；main 连接（仅启动期）：发 `attach`。`enter-ferry` 不在 socket 协议内（收到即 `HOLDER_UNKNOWN_FRAME`） |
 
@@ -201,7 +201,7 @@ export function parseBgNotifyDetails(details: unknown): BgNotifyDetails | null {
 |---|---|---|
 | `<dataDir>/run/pi-holder.json` | holder（唯一写者，tmp + rename，0600） | `{ holderPid, socketPath, mode: "normal" \| "ferry", appVersion, piBinarySha256, mainPid, expected?: { toAppVersion, piBinarySha256 }, instances: [ { instanceId, sessionId, pid } ], updatedAt }`；新 main 只当连接提示，处置以 `hello` 自报状态或 `ps` 身份门为准；holder 自退前删除（best-effort） |
 | `<dataDir>/run/pi-holder.sock` | holder（listen 前.unlink 旧文件） | 控制 socket；残留文件 connect 得 ECONNREFUSED → 当无 holder |
-| `<dataDir>/logs/pi-holder-stderr-<date>.log`（按天分桶） | main（stderr sink，仅打包态） | holder / pi stderr；date+size 双策略轮转复用 runtime stderr sink 策略（跨天 end 旧流惰性开新日期流不 rename；size 达 `readMainLogMaxBytes` 等旧流 flush 完成后 rename `.1` 单代）；超龄清理随 log-retention `pi-` 前缀族承接 |
+| `<dataDir>/logs/pi-holder-stderr.log`（固定名，fresh 启动时上一代改名 `.1` 单代） | holder（fd 2 直写；main 在 fresh 启动时打开 fd：上一代 rename → openSync `w` 0600 → spawn stdio 第三项传入 → main 即关自己副本，仅打包态；dev 形态 `inherit` 直通终端） | holder / pi stderr；无轮转（Node 无 dup2，fd 持有者换不了文件）；不入超龄清理（log-retention 固定名排除——unlink 后写入进孤儿 inode 静默丢失）；上一代 `.1` 无写者，随 `pi-` 前缀 mtime 超龄清理 |
 | `<dataDir>/update/pi-holder-ferry.fifo` | —（无写方；`EnterFerry.ackFifo` 为 [HISTORICAL] 退役字段：main 不再发送，holder 解析即丢弃不回传） | 旧渡口 ack FIFO 单发机制的遗留：ack 通道已迁标志文件（下行）；残留磁盘旧 FIFO 文件无消费方，无害 |
 | `<dataDir>/update/pi-holder-ferry-ack` | 新 main（writeFerryAck，tmp+rename 原子写；失败落 updater.log 留痕） | 渡口 ack 标志文件：attach 完成事实持久化，mac 升级脚本 S5b 轮读（替代 FIFO 单发——FIFO 写有 ENXIO/ENOENT 竞态且单发丢失即永久等） |
 

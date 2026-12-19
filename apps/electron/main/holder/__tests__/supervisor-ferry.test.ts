@@ -1,6 +1,5 @@
 /**
- * HolderSupervisor.enterFerry 分诊降级信号（dmg-r2-3）+ close() adopted 分支 sink
- * 同口径收尾（dmg-r2-5）回归测试。
+ * HolderSupervisor.enterFerry 分诊降级信号（dmg-r2-3）回归测试。
  *
  * 被测缺口（dmg-r2-3）：attach 接管形态（adoptedConnection 在场、child 恒 null）下
  * isRunning 恒 false → enterFerry 恒 false → update-handlers 把 false 当
@@ -8,14 +7,9 @@
  * 修复后 enterFerry 返回可分诊降级信号（not-stdin-commandable），升级链据信号显式
  * 回落全量重启支。
  *
- * 被测缺口（dmg-r2-5）：close() 的 adoptedConnection 分支不经过 closeSink——
- * restart() 在接管形态走该分支后经 attachIfNeeded→start()→openSink 重建 sink，
- * 旧流未 end 即被置换引用，fd 泄漏至 GC/app 退出且 sink 状态未复位。
- *
  * 形态：spawn 形态经 fake child（零真实子进程）；attach 接管形态经真实 net 服务器 +
  * 真实 connectHolder 走完整 disposeHolderAtStartup 链（连接固定在 supervisor 自推导
- * 的 socketPath 上）。close() 的 sink 断言需触达私有字段（fd 泄漏本身是私有流状态），
- * 经结构化 cast 注入 stub 流——白窗回归锚点。
+ * 的 socketPath 上）。
  *
  * 运行：cd apps/electron/main && npx vitest run holder/__tests__/supervisor-ferry.test.ts
  */
@@ -117,7 +111,7 @@ async function makeAdoptedSupervisor(dir: string) {
       while (newline >= 0) {
         const frame = JSON.parse(buffer.slice(0, newline)) as { type?: string }
         buffer = buffer.slice(newline + 1)
-        if (frame.type === 'hello') socket.write(`${JSON.stringify({ type: 'hello-ok', holderPid: 9, state: 'ferry', instances: [] })}\n`)
+        if (frame.type === 'hello') socket.write(`${JSON.stringify({ type: 'hello-ok', holderPid: 9, state: 'ferry', instances: [], holderAppVersion: '2.0.0' })}\n`)
         if (frame.type === 'attach') socket.write(`${JSON.stringify({ type: 'attach-ok', instances: [] })}\n`)
         newline = buffer.indexOf('\n')
       }
@@ -198,27 +192,5 @@ describe('HolderSupervisor.enterFerry 分诊降级信号（dmg-r2-3）', () => {
     // 修复后：可分诊降级信号，升级链据信号回落全量重启支。
     await expect(supervisor.enterFerry({ toVersion: '3.0.0' })).resolves.toEqual({ ok: false, reason: 'not-stdin-commandable' })
     expect(readFileSync(pidFilePath, 'utf8')).toContain('"holderPid":9')
-  })
-})
-
-describe('HolderSupervisor.close() adopted 分支 sink 同口径收尾（dmg-r2-5）', () => {
-  it('接管形态 close()：旧 sink end+close 且 sink 状态复位（fd 泄漏回归锚点）', async () => {
-    const dir = temp()
-    const { supervisor } = await makeAdoptedSupervisor(dir)
-    // 白窗注入 stub sink：fd 泄漏本身就是私有流状态，公开面无法观测 end+close
-    const fakeSink = new EventEmitter() as EventEmitter & { writableEnded: boolean; end(): void }
-    fakeSink.writableEnded = false
-    fakeSink.end = () => { fakeSink.writableEnded = true; fakeSink.emit('close') }
-    const inner = supervisor as unknown as { sink: unknown; sinkFile: string; sinkBytes: number }
-    inner.sink = fakeSink
-    inner.sinkFile = 'stub.log'
-    inner.sinkBytes = 42
-
-    await supervisor.close()
-
-    expect(fakeSink.writableEnded).toBe(true)
-    expect(inner.sink).toBeNull()
-    expect(inner.sinkFile).toBe('')
-    expect(inner.sinkBytes).toBe(0)
   })
 })

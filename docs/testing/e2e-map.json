@@ -6843,6 +6843,10 @@
         {
           "kind": "probe",
           "ref": "apps/electron/main/holder/__tests__/probes/holder-version-gate.probe.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "apps/electron/main/holder/__tests__/probes/holder-stderr-file.probe.mjs"
         }
       ],
       "trigger": "on-diff",
