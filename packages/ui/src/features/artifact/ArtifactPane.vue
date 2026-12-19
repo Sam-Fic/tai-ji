@@ -280,8 +280,12 @@ async function onSendOpen(): Promise<void> {
 }
 
 function onRefresh(): void {
-  rendererRef.value?.reload?.()
-  void refreshArtifactsFor(props.sessionId)
+  // 刷新按钮只导航一次（BR3 两次导航竞态）：先拉清单——revision 变了由 artifact watch 触发
+  // navigate；revision 未变（外部改了文件但还没检出准备就绪）才手动 reload。
+  const beforeRev = artifact.value?.revision
+  void refreshArtifactsFor(props.sessionId).then(() => {
+    if (artifact.value?.revision === beforeRev) rendererRef.value?.reload?.()
+  })
   void refreshCommentsFor(props.sessionId, props.artifactKey ?? undefined)
 }
 
@@ -316,8 +320,13 @@ watch(
   { immediate: true },
 )
 
+// A8：多源 getter 数组（Vue 逐元素比较）——原先单 getter 返回新数组字面量恒不等，任一
+// 依赖重算（如每次 artifact.list/comment.list 换新引用）即触发锚点解析（每线程
+// querySelector + getBoundingClientRect 强制布局）。仅在 revision / 线程数 / 桥就绪
+// 三者之一真变时重解析；锚点集合内容变但数量不变的场景（极少数：数量不变且 selector
+// 不变）由桥端 selector 命中旧锚点自然承接，与既有行为一致。
 watch(
-  () => [artifact.value?.revision, artifactThreads.value.length, bridgeReady.value] as const,
+  [() => artifact.value?.revision, () => artifactThreads.value.length, () => bridgeReady.value],
   () => {
     void resolveThreadAnchors()
   },

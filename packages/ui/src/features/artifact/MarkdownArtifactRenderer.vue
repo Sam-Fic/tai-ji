@@ -28,6 +28,7 @@ import type { ArtifactKey, ArtifactRef } from '@zhushanwen/extension-protocol'
 import { getViewState, setViewState } from '@taiji/core/domain/artifact'
 import { renderMarkdown } from '../chat/markdown'
 import { resolveArtifactRendererContent } from './ports'
+import { getCachedMarkdownHtml, putCachedMarkdownHtml } from './markdown-render-cache'
 
 const props = defineProps<{ artifact: ArtifactRef }>()
 const { t } = useI18n()
@@ -72,9 +73,19 @@ function saveScrollView(): void {
 
 async function reload(): Promise<void> {
   const token = ++loadToken
+  const a = props.artifact
+  // A11/B5：同 (session, artifact, revision) 命中直接复用已净化 HTML（零读零渲染，revision
+  // 内容寻址）；miss 走原路径并在渲染成功后入缓存。命中不置 loading（无中间闪烁），DOM
+  // 结构不变（同一 v-html 通道）。
+  const cached = getCachedMarkdownHtml(a.sessionId, a.providerId, a.artifactId, a.revision)
+  if (cached !== undefined) {
+    state.value = { kind: 'ready', html: cached }
+    scrollRestored = false
+    return
+  }
   state.value = { kind: 'loading' }
   scrollRestored = false
-  const res = await resolveArtifactRendererContent(props.artifact)
+  const res = await resolveArtifactRendererContent(a)
   if (token !== loadToken) return
   if (!res.ok) {
     state.value = { kind: 'error', reason: res.reason }
@@ -84,6 +95,7 @@ async function reload(): Promise<void> {
     const html = await renderMarkdown(res.content)
     if (token !== loadToken) return
     state.value = { kind: 'ready', html }
+    putCachedMarkdownHtml(a.sessionId, a.providerId, a.artifactId, a.revision, html)
   } catch {
     if (token !== loadToken) return
     state.value = { kind: 'error', reason: 'render_failed' }

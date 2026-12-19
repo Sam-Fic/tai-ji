@@ -150,8 +150,11 @@ function anchorBadge(threadId: string): string {
   return props.anchorBadges[threadId] ?? ''
 }
 
+/** canLocate Set 索引（A12）：模板每线程两处调用 includes 的 O(n²) 降为一次建 Set + O(1) 查 */
+const canLocateIdSet = computed(() => new Set(props.canLocateIds))
+
 function canLocate(thread: ThreadWithOrphan): boolean {
-  return props.canLocateIds.includes(thread.threadId)
+  return canLocateIdSet.value.has(thread.threadId)
 }
 
 /** badgeKey 稳定键（adapter 封闭集）→ i18n 全路径字面映射表（供 i18n 反向死键检查识别消费） */

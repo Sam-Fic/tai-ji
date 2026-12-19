@@ -36,9 +36,12 @@ import { ref, effectScope } from 'vue';
  */
 // workflow 专属行的 core 依赖（openWorkflow/lookupWorkflowRun）已随行组件删除——
 // mock 兜底防误接：若渲染链重新 import 该模块，本 mock 使其显式可见。
+// OVERLAY_REGISTRY：渲染链（HtmlPreviewInline → core overlay content-slots）模块级求值
+// 需要（builtinOverlayTypeViews 纯数据转换，空表 = 无内置浮层视图，对本测试断言面无影响）。
 vi.mock('@taiji/core/domain/drawer', () => ({
   openWorkflow: vi.fn(),
   lookupWorkflowRun: vi.fn(),
+  OVERLAY_REGISTRY: [],
 }))
 
 function makeWorkflow(over: Partial<ToolCall> = {}): ToolCall {

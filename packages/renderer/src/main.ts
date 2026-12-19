@@ -77,12 +77,25 @@ function artifactEntryAbsPath(dataDir: string, sessionId: string, artifactId: st
   const relPath = artifactId.startsWith(prefix) ? artifactId.slice(prefix.length) : artifactId
   return `${dataDir.replace(/\/$/, '')}/ext-sessions/${sessionId}/artifacts/${relPath}`
 }
-let artifactNavSeq = 0
+// A10：revision（内容摘要串）→ 稳定正整数（FNV-1a 32 位）。同 revision 同数——
+// resolveArtifactPreviewUrl 的完成缓存与 in-flight 键因此能命中复用（原先全局自增序号使
+// 键恒新，缓存与去重永不生效）；revision 变（内容变）= 新数 → 重拉。仅作 cache-buster 与
+// 缓存键，不引入浏览器侧缓存（loopback no-store 语义不动）。
+const FNV_OFFSET_BASIS = 0x811c9dc5
+const FNV_PRIME = 0x01000193
+function revisionNumberOf(rev: string): number {
+  let h = FNV_OFFSET_BASIS
+  for (let i = 0; i < rev.length; i++) {
+    h ^= rev.charCodeAt(i)
+    h = Math.imul(h, FNV_PRIME)
+  }
+  return h >>> 0
+}
 setArtifactRendererUrlPort(async (artifact, revision, loadId) => {
   const dataDir = await getDataDir()
   if (!dataDir) return { ok: false, reason: 'unavailable' }
   const absPath = artifactEntryAbsPath(dataDir, artifact.sessionId, artifact.artifactId)
-  const res = await resolveArtifactPreviewUrl(artifact.sessionId, absPath, ++artifactNavSeq)
+  const res = await resolveArtifactPreviewUrl(artifact.sessionId, absPath, revisionNumberOf(revision))
   if (!res.ok) return { ok: false, reason: res.reason }
   const sep = res.url.includes('?') ? '&' : '?'
   return {

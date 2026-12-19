@@ -293,4 +293,25 @@ describe('FileArtifactProvider（内存 fs）', () => {
     fs.put(ROOT, 'extra.html', '<p>extra</p>')
     expect((await provider.list(SID)).some((a) => a.artifactId.endsWith('extra.html'))).toBe(true)
   })
+
+  it('A13 releaseSession：scanCache/baselines/reconcileErrors 全清，后续 list/reconcile 语义不变（基线重建静默）', async () => {
+    const fs = new MemFs()
+    const provider = new FileArtifactProvider({ dataDir: DATA, fs })
+    fs.put(ROOT, 'index.html', '<p>v1</p>')
+    const rev1 = (await provider.list(SID))[0]!.revision
+    expect(fs.readFileCalls).toBe(1)
+    provider.releaseSession(SID)
+    // scanCache 已清：重新读盘一次，内容未变 → revision 逐字节一致
+    expect((await provider.list(SID))[0]!.revision).toBe(rev1)
+    expect(fs.readFileCalls).toBe(2)
+    // baselines 已清：下次 reconcile 重建基线静默（无 discovered 假阳性）
+    expect(await provider.reconcile(SID)).toEqual({ status: 'complete', changes: [] })
+    // reconcile 错误随回收清除
+    fs.rootUnreadable = true
+    await provider.reconcile(SID)
+    expect(provider.getReconcileError(SID)).toBeDefined()
+    fs.rootUnreadable = false
+    provider.releaseSession(SID)
+    expect(provider.getReconcileError(SID)).toBeUndefined()
+  })
 })

@@ -1591,8 +1591,14 @@ async function main(): Promise<void> {
 
   // realtime-file-refresh E4：session 销毁 → 释放该 session 在 CwdWatcher 的登记（cwd 无剩余
   // session 即关 watcher；removeSessionEntry / forceQuit / restore 清场等全部销毁路径共此汇聚点）
+  // [A13 artifact 基建性能优化第二批] 同点回收 artifact/comment 域 per-session 记账
+  // （provider baselines/reconcileErrors/scanCache + adapter memo/store 实例/knownSessions）：
+  // 长跑 runtime 的会话级 Map 不再只增不减。与 CM7「删后同 id 重建」兼容——清理后首次
+  // 访问重新建 store/读盘推导，无残留态。
   sessionService.setOnSessionDestroyed((summary) => {
     cwdWatcher.forgetSessions([summary.id])
+    artifactFileProvider.releaseSession(summary.id)
+    designCommentAdapter.forgetSession(summary.id)
   })
 
   // ── SkillRegistry（W1）：全局 + 项目级 skill 缓存 + chokidar 文件监听 ──

@@ -6,7 +6,7 @@
  * （protocol/词表/限界由 parseBridgeNotify 统一完成）。所有被丢弃消息在此单点 warn 含原因码。
  * 未握手只显示「尚未协商」（不以 turn 结束或超时判「无桥」）。
  */
-import { ref, computed, type Ref } from 'vue'
+import { ref, computed, toRaw, type Ref } from 'vue'
 import {
   BRIDGE_PROTOCOL,
   parseBridgeNotify,
@@ -44,6 +44,25 @@ export type ArtifactBridgeController = {
 
 const FALLBACK_HEIGHT = 480
 
+/**
+ * postMessage 载荷纯化（A9）：postMessage 用结构化克隆，Vue reactive 代理不可克隆
+ * （DataCloneError 静默丢帧——payload 链路里 items[].anchor 是经 reactive 分区读出的
+ * 代理，实探可复现）。原实现以 JSON.parse(JSON.stringify(msg)) 归一，代价是每条下行
+ * 命令整包字符串序列化+反序列化（含全部线程锚点 text/htmlHint）。改为结构化走查：
+ * 逐层 toRaw 剩代理后浅拷贝（原始对象的嵌套值本就是原始引用，读 raw 不产生代理），
+ * 不建中间字符串；undefined 值字段保留（bridge 侧只读已知字段，语义等价）。
+ */
+function toPostable(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(toPostable)
+  if (value !== null && typeof value === 'object') {
+    const raw = toRaw(value) as Record<string, unknown>
+    const out: Record<string, unknown> = {}
+    for (const k of Object.keys(raw)) out[k] = toPostable(raw[k])
+    return out
+  }
+  return value
+}
+
 function warnDrop(reason: string, detail?: string): void {
   console.warn(`[artifact-bridge] drop reason=${reason}${detail !== undefined ? ` ${detail}` : ''}`)
 }
@@ -71,9 +90,8 @@ export function useArtifactBridge(opts: ArtifactBridgeOptions): ArtifactBridgeCo
       ...(id !== undefined ? { id } : {}),
     }
     try {
-      // Vue reactive 代理对象不可 structured clone（DataCloneError 静默丢帧）→ 先 JSON 归一为纯数据
-      const plain = JSON.parse(JSON.stringify(msg)) as unknown
-      iframe.contentWindow.postMessage(plain, '*')
+      // A9：结构化走查剥 reactive 代理（见 toPostable 注释）后直接 postMessage
+      iframe.contentWindow.postMessage(toPostable(msg), '*')
     } catch (e) {
       warnDrop('post-failed', e instanceof Error ? e.message : String(e))
     }

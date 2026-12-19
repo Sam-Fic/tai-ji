@@ -496,4 +496,13 @@ export class FileArtifactProvider implements ArtifactProvider {
   resetBaseline(sessionId: string): void {
     this.baselines.delete(sessionId)
   }
+
+  /** 会话回收（A13：session 真删除挂点调，组合根接线）：baselines / reconcileErrors /
+   *  scanCache 三个 per-session Map 分区全清（scanCache 是 statSig 校验的纯缓存，删除后
+   *  重建无害；会话整树已随删除回收，残留条目只会抬高遍历/GC）。 */
+  releaseSession(sessionId: string): void {
+    this.baselines.delete(sessionId)
+    this.reconcileErrors.delete(sessionId)
+    this.scanCache.delete(sessionId)
+  }
 }

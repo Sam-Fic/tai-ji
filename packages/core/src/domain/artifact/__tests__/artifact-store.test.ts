@@ -129,6 +129,27 @@ describe('T-02 孤儿差集消费侧派生', () => {
   it('未知 sessionId → 空数组（无分区不派生）', () => {
     expect(deriveOrphanFlaggedThreads('sid-never-created')).toEqual([])
   })
+
+  it('A12 记忆化：deps 引用未变时复用同一结果数组（引用恒等），上游换引用后重算且结果换新', async () => {
+    vi.mocked(listArtifactsMock).mockResolvedValue({
+      artifacts: [{ ...KEY, kind: 'html', revision: 'r1' }],
+      diagnostics: [],
+    })
+    // 每次调用返回新数组引用（模拟真实 RPC 反序列化）
+    vi.mocked(listCommentsMock)
+      .mockResolvedValueOnce({ threads: [makeThread({ threadId: 'th-1' })], views: {} })
+      .mockResolvedValueOnce({ threads: [makeThread({ threadId: 'th-1' })], views: {} })
+    await refreshArtifactsFor(SID)
+    await refreshCommentsFor(SID)
+    const first = deriveOrphanFlaggedThreads(SID)
+    const second = deriveOrphanFlaggedThreads(SID)
+    expect(second).toBe(first) // deps 引用未变的重复派生 → 同一数组引用（下游 computed 不全链失效）
+    // threads 换新引用（refresh）→ 重算，结果换新；内容语义一致
+    await refreshCommentsFor(SID)
+    const third = deriveOrphanFlaggedThreads(SID)
+    expect(third).not.toBe(first)
+    expect(third.map((t) => t.threadId)).toEqual(first.map((t) => t.threadId))
+  })
 })
 
 describe('A2 同会话并发 refreshArtifactsFor 共享 in-flight', () => {

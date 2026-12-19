@@ -98,7 +98,27 @@ if (cfg !== undefined) {
     }
   }
 
-  const resolveOne = (item: { anchorId: string; anchor: { kind: string; selector?: string; text?: string } }): Record<string, unknown> => {
+  // A8 stale 回退文本索引：首批 stale miss 时一次遍历建 Map（trimmed textContent → 文档序
+  // 首个元素，与旧 candidates.find 保序语义逐字节一致）；同批 render-anchors 内复用，未触
+  // 发 stale 回退零额外开销。替代旧形态「每个 stale 锚点各扫一遍全 DOM」。批次结束即弃
+  // （局部变量），无常驻内存。
+  const makeTextIndex = (): (() => Map<string, Element>) => {
+    let index: Map<string, Element> | null = null
+    return (): Map<string, Element> => {
+      if (index === null) {
+        index = new Map()
+        const all = document.querySelectorAll('*')
+        for (let i = 0; i < all.length; i++) {
+          const el = all[i]!
+          const t = (el.textContent ?? '').trim()
+          if (t !== '' && !index.has(t)) index.set(t, el)
+        }
+      }
+      return index
+    }
+  }
+
+  const resolveOne = (item: { anchorId: string; anchor: { kind: string; selector?: string; text?: string } }, textIndexOf: () => Map<string, Element>): Record<string, unknown> => {
     const sel = item.anchor.selector ?? ''
     let el: Element | null = null
     try {
@@ -117,8 +137,7 @@ if (cfg !== undefined) {
     }
     const text = (item.anchor.text ?? '').trim()
     if (text) {
-      const candidates = Array.from(document.querySelectorAll('*'))
-      const hit = candidates.find((c) => (c.textContent ?? '').trim() === text)
+      const hit = textIndexOf().get(text)
       if (hit) {
         const rect = hit.getBoundingClientRect()
         return {
@@ -169,7 +188,7 @@ if (cfg !== undefined) {
         break
       case 'render-anchors': {
         const items = Array.isArray(payload.items) ? (payload.items as Array<never>) : []
-        const results = items.map((it) => resolveOne(it as never))
+        const results = items.map((it) => resolveOne(it as never, makeTextIndex()))
         post('anchors-resolved', { results }, typeof data.id === 'string' ? { inReplyTo: data.id } : undefined)
         break
       }

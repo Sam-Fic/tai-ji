@@ -374,5 +374,99 @@ describe('M-08 封闭错误码词表（裸 errno 不外泄为 code）', () => {
   })
 })
 
+// ── A5/A6（artifact 基建性能优化第二批）回归 ────────────────────
+// 计数读操作的 fs 替身（A5 memo 命中判定：后续 list/get 零新增读盘）
+class CountingReadsCommentsFs extends MemCommentsFs {
+  readCalls = 0
+  override readFileSync(p: string): string {
+    this.readCalls++
+    return super.readFileSync(p)
+  }
+}
+
+describe('A5 评论 store 内存副本（memo 写穿 + 会话回收）', () => {
+  it('首次 load 读盘，后续 list/get 零新增读盘；save 写穿后新状态即时可见且仍零读盘', async () => {
+    const fs = new CountingReadsCommentsFs()
+    const adapter = new DesignCommentAdapter({ dataDir: '/virtual', fs, sendDelivery: async () => ({ ok: true }) })
+    adapter.setRevisionResolver(async () => 'r1')
+    const added = await adapter.execute({ type: 'add', key: KEY, anchor: { kind: 'element', selector: '#a' }, body: 'b' })
+    if (!('thread' in added)) throw new Error('add failed')
+    const readsAfterAdd = fs.readCalls
+    await adapter.list(SID)
+    await adapter.list(SID)
+    await adapter.get(SID, added.thread.threadId)
+    expect(fs.readCalls).toBe(readsAfterAdd)
+    await adapter.execute({ type: 'reply', key: KEY, threadId: added.thread.threadId, body: 'r' })
+    const after = await adapter.get(SID, added.thread.threadId)
+    expect(after!.replies).toHaveLength(1)
+    expect(fs.readCalls).toBe(readsAfterAdd)
+  })
+
+  it('会话回收（forgetSession）后该会话重新读盘推导，其它会话 memo 不受影响', async () => {
+    const fs = new CountingReadsCommentsFs()
+    const sidB = 'sid-comments-forget-b'
+    const keyB: ArtifactKey = { sessionId: sidB, providerId: 'file', artifactId: `${sidB}/index.html` }
+    const adapter = new DesignCommentAdapter({ dataDir: '/virtual', fs, sendDelivery: async () => ({ ok: true }) })
+    adapter.setRevisionResolver(async () => 'r1')
+    await adapter.execute({ type: 'add', key: KEY, anchor: { kind: 'element', selector: '#a' }, body: 'a' })
+    await adapter.execute({ type: 'add', key: keyB, anchor: { kind: 'element', selector: '#a' }, body: 'b' })
+    adapter.forgetSession(SID)
+    const readsBefore = fs.readCalls
+    const listA = await adapter.list(SID)
+    expect(listA).toHaveLength(1)
+    expect(fs.readCalls).toBe(readsBefore + 1) // SID memo 已清 → 重新读盘一次
+    const listB = await adapter.list(sidB)
+    expect(listB).toHaveLength(1)
+    expect(fs.readCalls).toBe(readsBefore + 1) // sidB memo 命中 → 零新增读盘
+  })
+})
+
+describe('A6 无变化不广播（签名比对）', () => {
+  function makeService(fs: MemCommentsFs): { svc: CommentService; adapter: DesignCommentAdapter; broadcasts: string[] } {
+    const adapter = new DesignCommentAdapter({ dataDir: '/virtual', fs, sendDelivery: async () => ({ ok: true }) })
+    adapter.setRevisionResolver(async () => 'r1')
+    const svc = new CommentService()
+    svc.registerAdapter(adapter)
+    const broadcasts: string[] = []
+    svc.setOnChanged((sid) => broadcasts.push(sid))
+    return { svc, adapter, broadcasts }
+  }
+
+  it('execute 真变化广播一次；无效转移（无写入）不广播', async () => {
+    const { svc, broadcasts } = makeService(new MemCommentsFs())
+    const added = await svc.execute(SID, { type: 'add', key: KEY, anchor: { kind: 'element', selector: '#a' }, body: 'b' })
+    if (!('thread' in added)) throw new Error('add failed')
+    expect(broadcasts).toEqual([SID])
+    broadcasts.length = 0
+    await svc.execute(SID, { type: 'respond', key: KEY, threadId: added.thread.threadId, verdict: 'adopted' })
+    expect(broadcasts).toEqual([])
+    await svc.execute(SID, { type: 'reply', key: KEY, threadId: added.thread.threadId, body: 'r' })
+    expect(broadcasts).toEqual([SID])
+  })
+
+  it('turn-end：无 applying 线程不广播；有 applying 线程（mustRespond 视图真变化）广播（CM5）', async () => {
+    const { svc, broadcasts } = makeService(new MemCommentsFs())
+    const added = await svc.execute(SID, { type: 'add', key: KEY, anchor: { kind: 'element', selector: '#a' }, body: 'b' })
+    if (!('thread' in added)) throw new Error('add failed')
+    broadcasts.length = 0
+    await svc.onTurnEnded(SID)
+    expect(broadcasts).toEqual([]) // open 态线程：turnEndedFlags/views 均不变
+    const delivered = await svc.execute(SID, { type: 'deliver', key: KEY, threadId: added.thread.threadId })
+    if (!('accepted' in delivered)) throw new Error('deliver failed')
+    // delivered 回执 → applying（delivering → awaiting_response 真变化广播后清零再测 turn-end）
+    await svc.injectDeliveryReceipt(SID, {
+      sessionId: SID,
+      threadId: added.thread.threadId,
+      deliveryId: delivered.accepted.deliveryId,
+      status: 'delivered',
+    })
+    broadcasts.length = 0
+    await svc.onTurnEnded(SID)
+    expect(broadcasts).toEqual([SID]) // applying 线程置 turnEndedFlag → 视图真变化 → 必广播
+    const views = (await svc.list(SID)).views[added.thread.threadId]
+    expect(views!.turnEndedAfterDelivery).toBe(true)
+  })
+})
+
 // 帮助确保类型在测试上下文中可用（CommentThread 未直接使用别名）
 export type _Thread = CommentThread
