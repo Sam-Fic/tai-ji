@@ -37,7 +37,6 @@ test.afterEach(async ({}, testInfo) => {
 // ── 颜色常量（style.css 实值 → computedStyle rgb） ─────────────────────────────
 
 const C = {
-  surface2: 'rgb(46, 46, 50)', // --surface-2 #2e2e32
   surfaceHover: 'rgb(45, 45, 49)', // --surface-hover #2d2d31
   neutralFg: 'rgb(230, 230, 230)', // --neutral-fg #e6e6e6
   neutralFg2: 'rgb(210, 210, 210)', // --neutral-fg-2 #d2d2d2
@@ -421,7 +420,8 @@ test('T1 一级 tab 8 项顺序、形态几何、分割线对齐、ARIA/键盘�
     await expect(panel).toHaveAttribute('aria-label', 'Git')
     expect(tabs[0].controls).toBe('drawer-tabpanel-git')
 
-    // ── ② G2 形态（36px / 13px / 8px / surface-2 / 600 / neutral-mid / icon 16 1.75）──
+    // ── ② G2 形态（方案 C：32px / 13px / 8px / surface-hover + border-border / 600 /
+    //     neutral-mid / icon 16 1.75；旧 36px + surface-2 随 L1 统一退役）──
     const gitTab = page.getByTestId('drawer-tab-git')
     const activeTabStyle = await gitTab.evaluate((el) => {
       const cs = getComputedStyle(el)
@@ -438,10 +438,10 @@ test('T1 一级 tab 8 项顺序、形态几何、分割线对齐、ARIA/键盘�
         iconStroke: svg?.getAttribute('stroke-width'),
       }
     })
-    expect.soft(activeTabStyle.height, '一级 tab 页签高 36px').toBeCloseTo(36, 1)
+    expect.soft(activeTabStyle.height, '一级 tab 页签高 32px（方案 C L1 统一）').toBeCloseTo(32, 1)
     expect(activeTabStyle.fontSize).toBe('13px')
     expect(activeTabStyle.borderRadius).toBe('8px')
-    expect(activeTabStyle.backgroundColor, '选中底色 --surface-2').toBe(C.surface2)
+    expect(activeTabStyle.backgroundColor, '选中底色 --surface-hover（§5.3.1 tab 型基准）').toBe(C.surfaceHover)
     expect(activeTabStyle.fontWeight).toBe('600')
     expect.soft(activeTabStyle.iconWidth, '图标 16px').toBeCloseTo(16, 1)
     expect.soft(activeTabStyle.iconHeight, '图标 16px').toBeCloseTo(16, 1)
@@ -471,23 +471,18 @@ test('T1 一级 tab 8 项顺序、形态几何、分割线对齐、ARIA/键盘�
     expect(closeRel.insideTab).toBe(false)
     expect(closeRel.siblingOfTablist).toBe(true)
 
-    // ── ③ G3 一级 tab 栏底 hairline 与主窗口 PanelHeader 40px 底线对齐（≤1px）──
+    // ── ③ L1 栏自身几何（方案 C：栏高 44px = --panel-head-h；旧「与 PanelHeader 40px
+    //     卡头底线对齐 ≤1px」契约随 L1 升高退役——L1 独立成行，DESIGN §6.3 同步）──
     const barGeometry = await page.evaluate(() => {
       const tablist = document.querySelector('[data-testid="drawer-panel"] [role="tablist"]')
       const bar = tablist?.parentElement
-      const header = Array.from(document.querySelectorAll('header')).find((h) => Math.round(h.getBoundingClientRect().height) === 40)
       return {
         barHeight: bar ? bar.getBoundingClientRect().height : null,
-        barBottom: bar ? bar.getBoundingClientRect().bottom : null,
         barBorderBottom: bar ? getComputedStyle(bar).borderBottomWidth : null,
-        headerHeight: header ? header.getBoundingClientRect().height : null,
-        headerBottom: header ? header.getBoundingClientRect().bottom : null,
       }
     })
-    expect(barGeometry.barHeight, 'L1 栏高 40px').toBeCloseTo(40, 1)
-    expect(barGeometry.headerHeight, 'PanelHeader 40px').toBeCloseTo(40, 1)
+    expect(barGeometry.barHeight, 'L1 栏高 44px（方案 C L1 统一）').toBeCloseTo(44, 1)
     expect(barGeometry.barBorderBottom, 'L1 栏底 hairline').toBe('1px')
-    expect(Math.abs((barGeometry.barBottom ?? 0) - (barGeometry.headerBottom ?? 99)), '分割线 y 差 ≤ 1px').toBeLessThanOrEqual(1)
 
     // ── ④ G5 token 值 computedStyle ──
     const tokens = await page.evaluate(() => {
@@ -504,7 +499,7 @@ test('T1 一级 tab 8 项顺序、形态几何、分割线对齐、ARIA/键盘�
     })
     expect(tokens).toEqual({
       panelPad: '16px',
-      panelHeadH: '48px',
+      panelHeadH: '44px',
       itabStripH: '44px',
       itabH: '30px',
       ctlHSm: '28px',
@@ -895,7 +890,7 @@ test('T3 files 面板预览头/仓库外/frontmatter/多页签关闭与空态/do
     await expect(page.getByTestId('detail-tab')).toContainText('notes.md')
     await expect(page.getByTestId('detail-head')).toBeVisible({ timeout: 10_000 })
 
-    // G4 二级 tab 统一范式：条 44px / 项 30px / mono 12 / 圆角 6 / 选中 surface-hover+border-strong / 关闭叉 20
+    // G4 二级 tab 统一范式（方案 C）：条 44px / 项 30px / mono 12 / 圆角 6 / 选中 surface-hover+border-border / 关闭叉 20
     const stripGeom = await page.evaluate(() => {
       const strip = document.querySelector('[data-testid="detail-tab-strip"]')!
       const tab = document.querySelector('[data-testid="detail-tab"]')!
@@ -1885,7 +1880,7 @@ async function verifyBackgroundCommandPanel(page: Page, port: number, sessionId:
   await expect(page.getByTestId('drawer-tab-bashTask')).toHaveAttribute('aria-selected', 'true', { timeout: 5_000 })
   await expect(page.getByTestId('bash-task-detail')).toBeVisible({ timeout: 10_000 })
 
-  // phead：48px / 运行中 accent 软底 + 脉冲点 / 任务 ID mono 12 / 不重复「后台命令」标题
+  // phead：44px（--panel-head-h 方案 C 调值）/ 运行中 accent 软底 + 脉冲点 / 任务 ID mono 12 / 不重复「后台命令」标题
   const pheadInfo = await page.evaluate(() => {
     const phead = document.querySelector('[data-testid="bash-task-phead"]')!
     const pill = document.querySelector('[data-testid="bash-task-status-pill"]')!
@@ -1903,7 +1898,7 @@ async function verifyBackgroundCommandPanel(page: Page, port: number, sessionId:
       detailText: document.querySelector('[data-testid="bash-task-detail"]')!.textContent ?? '',
     }
   })
-  expect(pheadInfo.h, 'phead 48px（--panel-head-h）').toBeCloseTo(48, 1)
+  expect(pheadInfo.h, 'phead 44px（--panel-head-h，方案 C 调值）').toBeCloseTo(44, 1)
   expect(pheadInfo.pillText).toBe('运行中')
   expect(pheadInfo.pillCls).toContain('bg-accent-soft')
   expect(pheadInfo.pillColor).toBe(C.accent)

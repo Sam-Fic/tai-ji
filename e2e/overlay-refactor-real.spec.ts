@@ -217,7 +217,7 @@ test('T1 两层 tab（L1 三段唯一关闭钮、L2 固定列表+实例 tab）�
     const overlay = await openOverlayViaTrayRow(page)
     await expect(page.getByTestId('workflow-instance-page')).toBeVisible({ timeout: 15_000 })
 
-    // L1 三段 + 唯一关闭钮（demo-v2 .bar1 54px 拓扑；role=tablist + roving tabindex）
+    // L1 三段 + 唯一关闭钮（方案 C：44px 栏 = --panel-head-h；role=tablist + roving tabindex）
     await expect(page.getByTestId('overlay-l1-tablist')).toHaveRole('tablist')
     await expect(page.getByTestId('overlay-l1-workflow')).toHaveAttribute('aria-selected', 'true')
     await expect(page.getByTestId('overlay-l1-scheduler')).toBeVisible()
@@ -775,19 +775,20 @@ test('T6 demo-v2.html 样式基准、方向键与焦点、CanvasPane 内部三 t
     const overlay = await openOverlayViaTrayRow(page)
     await expect(overlay.getByTestId('workflow-instance-page')).toBeVisible({ timeout: 15_000 })
 
-    // 样式基准（demo-v2.html 数值）：bar1 54 / bar2 48 / seg-btn 36 / l2-tab 32 /
-    // trigger-text 32 / icon-btn 34；agent-pane clamp 在 T2 已验（区间口径）
-    await expectComputedStyle(page.getByTestId('overlay-l1-bar'), 'height', '54px')
-    await expectComputedStyle(page.getByTestId('overlay-l2-bar'), 'height', '48px')
-    await expectComputedStyle(page.getByTestId('overlay-l1-workflow'), 'height', '36px')
-    await expectComputedStyle(page.locator('[data-testid^="overlay-l2-tab-"]').first(), 'height', '32px')
+    // 样式基准（overlay-drawer 方案 C：L1/L2 共享抽屉布局 token，DESIGN §6.3）：L1 bar
+    // --panel-head-h 44 / 段钮 32 / L2 条 --itab-strip-h 44（ItabStrip md）/ 项 30 / 关闭钮
+    // 28（--ctl-h-sm）；agent-pane clamp 在 T2 已验（区间口径）
+    await expectComputedStyle(page.getByTestId('overlay-l1-bar'), 'height', '44px')
+    await expectComputedStyle(page.getByTestId('overlay-l2-bar'), 'height', '44px')
+    await expectComputedStyle(page.getByTestId('overlay-l1-workflow'), 'height', '32px')
+    await expectComputedStyle(page.locator('[data-testid^="overlay-l2-tab-"]').first(), 'height', '30px')
     const controls = overlay.getByTestId('run-model-controls')
-    await expectComputedStyle(controls.getByTestId('model-trigger'), 'height', '32px')
-    await expectComputedStyle(page.getByTestId('overlay-close'), 'width', '34px')
-    await expectComputedStyle(page.getByTestId('overlay-close'), 'height', '34px')
-    // 13/12 字号 token：L1 段钮 text-sm(13)，L2 tab text-sm(13)
+    await expectComputedStyle(controls.getByTestId('model-trigger'), 'height', '28px')
+    await expectComputedStyle(page.getByTestId('overlay-close'), 'width', '28px')
+    await expectComputedStyle(page.getByTestId('overlay-close'), 'height', '28px')
+    // 字号 token：L1 段钮 text-sm(13)，L2 tab 随 ItabStrip mono text-xs(12)
     await expectComputedStyle(page.getByTestId('overlay-l1-workflow'), 'font-size', '13px')
-    await expectComputedStyle(page.locator('[data-testid^="overlay-l2-tab-"]').first(), 'font-size', '13px')
+    await expectComputedStyle(page.locator('[data-testid^="overlay-l2-tab-"]').first(), 'font-size', '12px')
 
     // 方向键 roving：L1 段钮 ArrowRight = 段切换 + 焦点随迁；Home 回首
     await page.getByTestId('overlay-l1-workflow').focus()
