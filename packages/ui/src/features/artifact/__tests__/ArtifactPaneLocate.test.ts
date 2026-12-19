@@ -35,7 +35,7 @@ import {
   _resetMarkdownRenderCacheForTest,
 } from '../markdown-render-cache'
 
-vi.mock('../chat/markdown', () => ({
+vi.mock('../../chat/markdown', () => ({
   renderMarkdown: vi.fn(async (content: string) => `<p>${content.trim()}</p>`),
 }))
 
