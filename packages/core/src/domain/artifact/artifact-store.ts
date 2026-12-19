@@ -18,7 +18,10 @@ export type ArtifactOverlaySnapshot = {
   artifactKey: ArtifactKey | null
 }
 
-type CommentThreadView = CommentThread & { orphan: boolean | 'unknown' }
+export type CommentThreadView = CommentThread & { orphan: boolean | 'unknown' }
+
+/** comment.execute 错误回执槽（U-09：失败显式呈现，ADR-0122 ⑧）；seq 供面板区分重复出现 */
+export type CommentExecuteError = { code: string; recover: string; at: number; seq: number }
 
 export type ArtifactSessionPartition = {
   artifacts: ArtifactRef[]
@@ -26,14 +29,18 @@ export type ArtifactSessionPartition = {
   listError: string | null
   listLoaded: boolean
   listLoading: boolean
-  threads: CommentThreadView[]
+  /** 线程本体（孤儿差集由 deriveOrphanFlaggedThreads 消费侧派生，不落存储） */
+  threads: CommentThread[]
   views: Record<string, ThreadView>
   commentError: { code: string; recover: string } | null
+  /** 最近一次 comment.execute 的错误回执（成功 / 下次 execute 覆盖清除） */
+  commentExecuteError: CommentExecuteError | null
+  /** execute 错误去重序号（per-session 递增） */
+  executeErrorSeq: number
   commentsLoaded: boolean
   /** (ArtifactKey, owner) 视图状态槽（内存） */
   viewStates: Map<string, unknown>
   closedByUser: Set<string>
-  layerClosedByUser: boolean
 }
 
 function createPartition(): ArtifactSessionPartition {
@@ -43,13 +50,14 @@ function createPartition(): ArtifactSessionPartition {
     listError: null as string | null,
     listLoaded: false,
     listLoading: false,
-    threads: [] as CommentThreadView[],
+    threads: [] as CommentThread[],
     views: {} as Record<string, ThreadView>,
     commentError: null as { code: string; recover: string } | null,
+    commentExecuteError: null as CommentExecuteError | null,
+    executeErrorSeq: 0,
     commentsLoaded: false,
     viewStates: new Map<string, unknown>(),
     closedByUser: new Set<string>(),
-    layerClosedByUser: false,
   }) as ArtifactSessionPartition
 }
 
@@ -80,13 +88,12 @@ export function artifactKeyId(key: ArtifactKey): string {
 /** 自动唤起边界（复用 canvas 三边界形态）：仅 present 触发 / 关闭后不再 / 其他浮层不抢。 */
 export function shouldAutoOpenArtifact(input: {
   closedByUser: boolean
-  layerClosedByUser?: boolean
   overlay: ArtifactOverlaySnapshot | null
   /** 当前前台会话（present 归属会话）：workspace 浮层属其它会话时可被本会话 present 替换，
    *  同会话的非 artifact 浮层（如 canvas tab）不被 same-session present 抢走。 */
   presentSessionId?: string
 }): boolean {
-  if (input.closedByUser || input.layerClosedByUser === true) return false
+  if (input.closedByUser) return false
   if (input.overlay === null) return false
   if (input.overlay.isOpen && input.overlay.kind !== 'artifact') {
     // 浮层 snapshot 把 workspace 的 l1 摊平为 kind（canvas / workflow / scheduler）：
@@ -115,18 +122,9 @@ export function isArtifactClosedByUser(sessionId: string, key: ArtifactKey): boo
   return p?.closedByUser.has(`${key.providerId}\u0000${key.artifactId}`) ?? false
 }
 
-export function isArtifactLayerClosedByUser(sessionId: string): boolean {
-  return readArtifactPartition(sessionId)?.layerClosedByUser ?? false
-}
-
 export function markArtifactClosedByUser(sessionId: string, key: ArtifactKey): void {
   const p = writableArtifactPartition(sessionId)
   p?.closedByUser.add(`${key.providerId}\u0000${key.artifactId}`)
-}
-
-export function markArtifactLayerClosedByUser(sessionId: string): void {
-  const p = writableArtifactPartition(sessionId)
-  if (p) p.layerClosedByUser = true
 }
 
 export async function refreshArtifactsFor(sessionId: string): Promise<void> {
@@ -160,8 +158,39 @@ export async function refreshCommentsFor(sessionId: string, key?: ArtifactKey): 
   }
 }
 
+/**
+ * 孤儿差集派生（消费侧，E70/F55：宿主按当前 ArtifactRef 清单做差——「宿主」= renderer）：
+ * runtime comment.list 不再做全树扫描，本函数用分区缓存的 artifact.list 清单做差（零 IO，
+ * 响应式跟随 artifacts/diagnostics 缓存更新）。provider 清单失败 → 'unknown'（对齐原
+ * runtime 口径，diagnostics 中 artifact_list_failed 即 provider 清单失败）。
+ */
+export function deriveOrphanFlaggedThreads(sessionId: string): CommentThreadView[] {
+  const p = readArtifactPartition(sessionId)
+  if (!p) return []
+  const present = new Set(p.artifacts.map((a) => artifactKeyId(a)))
+  const failed = new Set(
+    p.diagnostics.filter((d) => d.reconcileError?.code === 'artifact_list_failed').map((d) => d.providerId),
+  )
+  return p.threads.map((t) => {
+    const orphan: boolean | 'unknown' = failed.has(t.providerId)
+      ? 'unknown'
+      : present.has(artifactKeyId(t))
+        ? false
+        : true
+    return { ...t, orphan }
+  })
+}
+
 export async function executeComment(sessionId: string, command: CommentCommand): Promise<void> {
-  await execComment(sessionId, command)
+  const res = await execComment(sessionId, command)
+  const p = writableArtifactPartition(sessionId)
+  if (p) {
+    // U-09：execute 错误回执显式入槽（此前 invalid_transition / deliver_in_progress 等全静默）；
+    // 成功或下次 execute（无论成败）覆盖/清除，面板渲染 code + recover
+    p.commentExecuteError = 'error' in res
+      ? { code: res.error.code, recover: res.error.recover, at: Date.now(), seq: ++p.executeErrorSeq }
+      : null
+  }
   await refreshCommentsFor(sessionId)
 }
 

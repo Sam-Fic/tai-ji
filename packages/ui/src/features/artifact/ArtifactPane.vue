@@ -29,7 +29,7 @@
         <component
           :is="rendererRegistration.component"
           v-else
-          :key="`${artifact.sessionId}:${artifact.artifactId}`"
+          :key="`${artifact.sessionId}:${artifact.providerId}:${artifact.artifactId}`"
           ref="rendererRef"
           :artifact="artifact"
           @bridge-ready="bridgeReady = $event"
@@ -50,12 +50,15 @@
           :threads="artifactThreads"
           :views="views"
           :comment-error="commentError"
+          :execute-error="executeError"
           :draft-selection="draftSelection"
           v-model:draftBody="draftBody"
           :anchor-badges="anchorBadges"
+          :can-locate-ids="canLocateIds"
           @submit-draft="submitDraft"
           @cancel-draft="cancelDraft"
           @action="onThreadAction"
+          @locate="onThreadLocate"
         />
       </div>
     </div>
@@ -67,11 +70,11 @@ import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AnchorResolution, ArtifactKey, ArtifactRef, AnchorSelection, CommentCommand } from '@zhushanwen/extension-protocol'
 import {
+  deriveOrphanFlaggedThreads,
   executeComment,
   readArtifactPartition,
   refreshArtifactsFor,
   refreshCommentsFor,
-  shouldAutoOpenArtifact,
   getViewState,
   setViewState,
 } from '@taiji/core/domain/artifact'
@@ -156,13 +159,32 @@ const rendererRegistration = computed(() => {
 })
 const artifactThreads = computed(() => {
   const k = props.artifactKey
-  const list = partition.value?.threads ?? []
+  // 孤儿差集在消费侧派生（runtime comment.list 不再全树扫描）：随 artifacts/diagnostics 缓存响应式更新
+  const list = deriveOrphanFlaggedThreads(props.sessionId)
   if (!k) return list
   return list.filter((t) => t.providerId === k.providerId && t.artifactId === k.artifactId)
 })
 const views = computed(() => partition.value?.views ?? {})
 const commentError = computed(() => partition.value?.commentError ?? null)
+const executeError = computed(() => partition.value?.commentExecuteError ?? null)
 const hasOpenThreads = computed(() => artifactThreads.value.some((t) => t.state === 'open' || t.state === 'applying'))
+
+/** 可定位线程（F49 点击定位）：非孤儿 × 非 lost（锚点解析已知丢失）× element 锚（highlight 只认 selector）。 */
+const canLocateIds = computed<string[]>(() => {
+  const out: string[] = []
+  for (const t of artifactThreads.value) {
+    if (t.orphan !== false) continue
+    if (t.anchor.kind !== 'element') continue
+    if (anchorResolutions.value[t.threadId]?.match === 'lost') continue
+    out.push(t.threadId)
+  }
+  return out
+})
+
+function onThreadLocate(payload: { thread: unknown; selector: string }): void {
+  // html 渲染器 expose highlight；Media / Markdown 无桥不 expose → no-op（F49 对非 DOM 锚点渲染器不启用）
+  rendererRef.value?.highlight?.(payload.selector)
+}
 
 const anchorPresentations = computed<Record<string, { labelKey: string }>>(() => {
   const out: Record<string, { labelKey: string }> = {}
@@ -308,6 +330,4 @@ onMounted(() => {
   void refreshArtifactsFor(props.sessionId)
   void refreshCommentsFor(props.sessionId, props.artifactKey ?? undefined)
 })
-
-void shouldAutoOpenArtifact
 </script>

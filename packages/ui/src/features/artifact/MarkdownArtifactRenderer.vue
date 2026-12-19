@@ -24,7 +24,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { ArtifactRef } from '@zhushanwen/extension-protocol'
+import type { ArtifactKey, ArtifactRef } from '@zhushanwen/extension-protocol'
 import { getViewState, setViewState } from '@taiji/core/domain/artifact'
 import { renderMarkdown } from '../chat/markdown'
 import { resolveArtifactRendererContent } from './ports'
@@ -36,8 +36,10 @@ const state = ref<{ kind: 'loading' } | { kind: 'ready'; html: string } | { kind
 let loadToken = 0
 
 type RendererViewState = { scrollTop: number }
-function artifactKey(): { sessionId: string; providerId: 'file'; artifactId: string } {
-  return { sessionId: props.artifact.sessionId, providerId: 'file', artifactId: props.artifact.artifactId }
+function artifactKey(): ArtifactKey {
+  // ArtifactKey 三元组贯穿视图状态槽（T7）：providerId 取产物本体（硬编码 'file' 会在非 file
+  // provider 产出同 kind 产物时串视图状态槽）
+  return { sessionId: props.artifact.sessionId, providerId: props.artifact.providerId, artifactId: props.artifact.artifactId }
 }
 const savedView = getViewState<RendererViewState>(props.artifact.sessionId, artifactKey(), 'renderer')
 let lastScrollTop = typeof savedView?.scrollTop === 'number' ? savedView.scrollTop : 0

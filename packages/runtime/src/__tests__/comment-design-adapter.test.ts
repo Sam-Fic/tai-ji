@@ -75,12 +75,12 @@ describe('DesignCommentAdapter / CommentService（内存 store）', () => {
     let cur = (await adapter.get(SID, thread.threadId))!
     expect(cur.state).toBe('open')
     expect(cur.activeDeliveryId).toBe(deliveryId)
-    expect(adapter.view(cur).badgeKey).toBe('投递中')
+    expect(adapter.view(cur).badgeKey).toBe('delivering')
 
     await adapter.onDeliveryReceipt({ sessionId: SID, threadId: thread.threadId, deliveryId, status: 'delivered' })
     cur = (await adapter.get(SID, thread.threadId))!
     expect(cur.state).toBe('applying')
-    expect(adapter.view(cur).badgeKey).toBe('待响应')
+    expect(adapter.view(cur).badgeKey).toBe('awaiting_response')
     expect(adapter.view(cur).pendingResponse).toBe(true)
 
     // 同态重复幂等
@@ -168,7 +168,7 @@ describe('DesignCommentAdapter / CommentService（内存 store）', () => {
     expect(d2).not.toBe(d1)
     let cur = (await adapter.get(SID, threadId))!
     expect(cur.activeDeliveryId).toBe(d2)
-    expect(adapter.view(cur).badgeKey).toBe('投递中')
+    expect(adapter.view(cur).badgeKey).toBe('delivering')
     const countBefore = cur.deliveries.length
     // 迟到旧回执（d1 已 delivered，幂等）不驱动状态
     await adapter.onDeliveryReceipt({ sessionId: SID, threadId, deliveryId: d1, status: 'delivered' })
@@ -228,6 +228,149 @@ describe('DesignCommentAdapter / CommentService（内存 store）', () => {
       body: 'x',
     })
     expect('error' in noAdapter && noAdapter.error.code).toBe('adapter_not_registered')
+  })
+})
+
+
+// ── M-01 / M-08 修复回归 ────────────────────────────────────────────
+// 计数写操作的 fs 替身（writeFileSync + renameSync 都算一次「磁盘写意图」）
+class CountingCommentsFs extends MemCommentsFs {
+  writeCalls = 0
+  override writeFileSync(p: string, content: string): void {
+    this.writeCalls++
+    super.writeFileSync(p, content)
+  }
+  override renameSync(from: string, to: string): void {
+    this.writeCalls++
+    super.renameSync(from, to)
+  }
+}
+
+describe('M-01 存储写同序（dispatched 回写入队 + 崩溃恢复不落盘）', () => {
+  it('in-flight 发送期间并发 execute add：dispatched 标记经 mutation 队列回写不丢（重启视角 accepted+dispatched）', async () => {
+    const fs = new CountingCommentsFs()
+    const adapter = new DesignCommentAdapter({ dataDir: '/virtual', fs, sendDelivery: async () => ({ ok: true }) })
+    adapter.setRevisionResolver(async () => 'r1')
+    const svc = new CommentService()
+    svc.registerAdapter(adapter)
+    // 组合根同款接线：发送回调的 dispatched 回写经 service 队列入口
+    let markSettled!: () => void
+    const markDone = new Promise<void>((r) => {
+      markSettled = r
+    })
+    adapter.setMarkDispatchedSink(
+      (sessionId, threadId, deliveryId) =>
+        svc.markDispatched(adapter.providerId, sessionId, threadId, deliveryId).finally(markSettled),
+    )
+
+    const add1 = await svc.execute(SID, { type: 'add', key: KEY, anchor: { kind: 'element', selector: '#a' }, body: 'b1' })
+    if (!('thread' in add1)) throw new Error('add1 failed')
+    const threadId = add1.thread.threadId
+
+    // 发送挂起（受理已落盘，dispatched 回写时机可控）
+    let releaseSend!: () => void
+    const sendGate = new Promise<void>((r) => {
+      releaseSend = r
+    })
+    adapter.setSendDelivery(async () => {
+      await sendGate
+      return { ok: true }
+    })
+    const deliver = await svc.execute(SID, { type: 'deliver', key: KEY, threadId })
+    if (!('accepted' in deliver)) throw new Error('deliver failed')
+
+    // 第二条 add 卡在 revisionOf（execute 的 load/save 间隙模拟点——裸 load+save 在此插入会丢标记）
+    let releaseRev!: () => void
+    const revGate = new Promise<void>((r) => {
+      releaseRev = r
+    })
+    adapter.setRevisionResolver(async () => {
+      await revGate
+      return 'r2'
+    })
+    const add2Promise = svc.execute(SID, { type: 'add', key: KEY, anchor: { kind: 'element', selector: '#b' }, body: 'b2' })
+    await new Promise((r) => setTimeout(r, 10))
+
+    releaseSend() // 发送受理 → dispatched 回调入队（排在 in-flight add2 之后）
+    await new Promise((r) => setTimeout(r, 10))
+    releaseRev() // add2 完成 save
+    const add2 = await add2Promise
+    if (!('thread' in add2)) throw new Error('add2 failed')
+    await markDone // dispatched 队列步已落定
+
+    // 重启视角：读磁盘原始文件，记录为 accepted + dispatched（而非被陈旧覆盖丢失）
+    const raw = [...fs.files.entries()].find(([path]) => path.endsWith('comments.json'))?.[1]
+    expect(raw).toBeDefined()
+    const stored = JSON.parse(raw!) as { threads: Array<{ threadId: string; deliveries: Array<{ deliveryId: string; status: string; dispatched?: boolean }> }> }
+    const storedThread = stored.threads.find((t) => t.threadId === threadId)!
+    expect(storedThread.deliveries).toHaveLength(1)
+    expect(storedThread.deliveries[0]!.status).toBe('accepted')
+    expect(storedThread.deliveries[0]!.dispatched).toBe(true)
+    // 进程内视图同口径（恢复推导不把已 dispatched 记录改判 rejected）
+    const cur = (await adapter.get(SID, threadId))!
+    expect(cur.deliveries[0]!.status).toBe('accepted')
+    expect(cur.deliveries[0]!.dispatched).toBe(true)
+  })
+
+  it('list()/get() 的崩溃恢复只作用于内存副本，不产生磁盘写（持久化由下一次 mutation 顺带完成）', async () => {
+    const fs = new CountingCommentsFs()
+    // 预置崩溃残留：accepted 且未 dispatched（新进程 inFlightSends 为空 → 恢复推导判 rejected）
+    const staleThread: CommentThread = {
+      ...KEY,
+      threadId: 'th-stale',
+      anchor: { kind: 'element', selector: '#a' },
+      baseRevision: 'r0',
+      body: 'b',
+      author: 'user',
+      state: 'applying',
+      replies: [],
+      deliveries: [{ deliveryId: 'u-stale', status: 'accepted', at: 1 }],
+      activeDeliveryId: 'u-stale',
+      createdAt: 1,
+    }
+    const path = await (async () => {
+      const { getSessionCommentsDir } = await import('@taiji/shared/paths')
+      const { join } = await import('node:path')
+      return join(getSessionCommentsDir(SID, '/virtual'), 'comments.json')
+    })()
+    fs.files.set(path, JSON.stringify({ schemaVersion: 1, threads: [staleThread] }))
+
+    const adapter = new DesignCommentAdapter({ dataDir: '/virtual', fs, sendDelivery: async () => ({ ok: true }) })
+    adapter.setRevisionResolver(async () => 'r1')
+
+    // list：恢复推导作用于返回的内存副本（stale accepted → rejected(send_unconfirmed)）
+    const listed = await adapter.list(SID)
+    expect(listed[0]!.deliveries[0]!.status).toBe('rejected')
+    expect(listed[0]!.deliveries[0]!.reason).toBe('send_unconfirmed')
+    expect(listed[0]!.state).toBe('open')
+    expect(listed[0]!.activeDeliveryId).toBeNull()
+    // 零磁盘写（修复点：恢复重写曾绕过 mutation 队列落盘）
+    expect(fs.writeCalls).toBe(0)
+    // 磁盘原始记录未动（持久化由下一次入队 mutation 的 load→改→save 顺带完成）
+    const rawOnDisk = JSON.parse(fs.files.get(path)!) as { threads: Array<{ deliveries: Array<{ status: string }> }> }
+    expect(rawOnDisk.threads[0]!.deliveries[0]!.status).toBe('accepted')
+  })
+})
+
+describe('M-08 封闭错误码词表（裸 errno 不外泄为 code）', () => {
+  it('store 写失败（fs EACCES）包装为 comments_store_corrupt，errno 并入 recover', async () => {
+    const fs = new MemCommentsFs()
+    fs.writeFileSync = (p: string, content: string) => {
+      void content
+      const e = Object.assign(new Error(`EACCES: permission denied, write ${p}`), { code: 'EACCES' })
+      throw e
+    }
+    const adapter = new DesignCommentAdapter({ dataDir: '/virtual', fs, sendDelivery: async () => ({ ok: true }) })
+    adapter.setRevisionResolver(async () => 'r1')
+    const svc = new CommentService()
+    svc.registerAdapter(adapter)
+
+    const res = await svc.execute(SID, { type: 'add', key: KEY, anchor: { kind: 'element', selector: '#a' }, body: 'x' })
+    expect('error' in res).toBe(true)
+    if ('error' in res) {
+      expect(res.error.code).toBe('comments_store_corrupt')
+      expect(res.error.recover).toContain('EACCES')
+    }
   })
 })
 

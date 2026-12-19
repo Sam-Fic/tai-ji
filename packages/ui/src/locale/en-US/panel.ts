@@ -676,6 +676,23 @@ export default {
     orphanGroup: 'Orphan comments',
     orphanUnknown: 'Unknown state',
     openBench: 'Open review bench',
+    deliveryReason: 'Reason: {reason}',
+    executeError: 'Comment action failed ({code}): {recover}',
+    badge: {
+      pending_send: 'Pending send',
+      resolved: 'Resolved',
+      needs_review: 'Needs review',
+      delivering: 'Delivering',
+      awaiting_response: 'Awaiting response',
+      delivery_rejected: 'Delivery rejected',
+      delivery_cancelled: 'Cancelled',
+    },
+    action: {
+      resend: 'Resend',
+      resolve: 'Resolve',
+      accept: 'Accept',
+      reopen: 'Reopen',
+    },
     anchor: {
       current: 'Current',
       outdated: 'Based on old revision',

@@ -4520,7 +4520,8 @@ export interface ServerMessageMapBase {
     }>
   }
   'comment.list': {
-    threads: Array<CommentThread & { orphan: boolean | 'unknown' }>
+    // 孤儿差集由 renderer 消费侧按缓存的 artifact.list 清单派生（runtime 不再全树扫描）
+    threads: CommentThread[]
     views: Record<string, ThreadView>
     error?: { code: string; recover: string }
   }

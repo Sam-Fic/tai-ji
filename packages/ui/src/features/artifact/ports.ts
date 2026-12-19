@@ -5,7 +5,7 @@
  * `bridge=1&revision=<opaque>&loadId=<id>`；文本内容端口 = core readArtifactSource
  * （readBinary → UTF-8 解码，markdown 渲染器消费）。web/mock 未注入 → unavailable（显式错误态）。
  */
-import type { ArtifactRef, BridgeCapability } from '@zhushanwen/extension-protocol'
+import type { ArtifactRef } from '@zhushanwen/extension-protocol'
 
 export type ArtifactRendererUrlResult =
   | { ok: true; url: string }
@@ -68,12 +68,8 @@ export function resolveArtifactRendererMediaUrl(artifact: ArtifactRef): Promise<
   return mediaUrlPort(artifact)
 }
 
-export type ArtifactRendererRegistration = {
-  kind: string
-  anchorKinds: readonly import('@zhushanwen/extension-protocol').AnchorKind[]
-  component: import('vue').Component
-  bridgeCapabilities?: readonly BridgeCapability[]
-}
+/** 渲染器注册项类型（单一源在 registry.ts，此处 re-export 供既有端口面消费者） */
+export type { ArtifactRendererRegistration } from './registry'
 
 /** 打开评审台浮层端口（renderer main.ts 注入 core openArtifactOverlay；UI 不 import overlay 域）。 */
 export type ArtifactOverlayOpener = (key: import('@zhushanwen/extension-protocol').ArtifactKey, sessionId: string) => void

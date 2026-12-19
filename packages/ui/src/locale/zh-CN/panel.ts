@@ -657,6 +657,23 @@ export default {
     orphanGroup: '孤儿评论',
     orphanUnknown: '状态未知',
     openBench: '评审台打开',
+    deliveryReason: '原因：{reason}',
+    executeError: '评论操作失败（{code}）：{recover}',
+    badge: {
+      pending_send: '待发送',
+      resolved: '已解决',
+      needs_review: '待复核',
+      delivering: '投递中',
+      awaiting_response: '待响应',
+      delivery_rejected: '投递被拒',
+      delivery_cancelled: '已取消',
+    },
+    action: {
+      resend: '重发',
+      resolve: '标记解决',
+      accept: '采纳',
+      reopen: '重新打开',
+    },
     anchor: {
       current: '当前',
       outdated: '基于旧版本',

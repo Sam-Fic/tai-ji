@@ -57,6 +57,9 @@ export type CommentAdapter = {
   execute(command: CommentCommand): Promise<CommentCommandResult>
   onDeliveryReceipt(receipt: DeliveryReceipt): Promise<void>
   onTurnEnded(sessionId: string): Promise<void>
+  /** 发送受理后的 dispatched 标记回写（宿主经 per-session mutation 队列调，存储写同序）；
+   *  adapter 未实现时标记由宿主侧降级跳过。可选：仅含异步发送的 adapter 需要。 */
+  markDispatched?(sessionId: string, threadId: string, deliveryId: string): Promise<void>
 }
 
 export function commentError(code: CommentErrorCode, recover: string): CommentError {

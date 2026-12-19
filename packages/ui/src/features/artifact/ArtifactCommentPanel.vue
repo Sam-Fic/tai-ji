@@ -8,6 +8,9 @@
     <div v-if="commentError" class="px-3 py-2 text-[length:var(--text-2xs)] text-danger" data-testid="artifact-comment-error">
       {{ commentError.recover }}
     </div>
+    <div v-if="executeError" class="px-3 py-2 text-[length:var(--text-2xs)] text-danger" data-testid="artifact-execute-error">
+      {{ t('panel.artifact.executeError', { code: executeError.code, recover: executeError.recover }) }}
+    </div>
 
     <div class="min-h-0 flex-1 overflow-y-auto p-2">
       <!-- 草稿（pick 后） -->
@@ -47,12 +50,23 @@
           v-for="thread in group.threads"
           :key="thread.threadId"
           class="mb-2 rounded border border-hairline p-2"
+          :class="canLocate(thread) ? 'cursor-pointer' : ''"
           :data-testid="`artifact-thread-${thread.threadId}`"
+          @click="onLocate(thread)"
         >
-          <div class="flex items-center gap-1.5">
+          <div
+            class="flex items-center gap-1.5"
+            :data-testid="`artifact-thread-locate-${thread.threadId}`"
+            @click.stop="onLocate(thread)"
+          >
             <span class="rounded-sm bg-bg-input px-1 py-0.5 text-[length:var(--text-2xs)] text-neutral-mid" :data-testid="`artifact-thread-badge-${thread.threadId}`">
-              {{ views[thread.threadId]?.badgeKey ?? thread.state }}
+              {{ badgeLabel(thread.threadId) }}
             </span>
+            <span
+              v-if="views[thread.threadId]?.deliveryReason"
+              class="text-[length:var(--text-2xs)] text-neutral-dim"
+              :data-testid="`artifact-thread-reason-${thread.threadId}`"
+            >{{ t('panel.artifact.deliveryReason', { reason: views[thread.threadId]?.deliveryReason }) }}</span>
             <span
               v-if="views[thread.threadId]?.pendingResponse && views[thread.threadId]?.turnEndedAfterDelivery"
               class="text-[length:var(--text-2xs)] text-danger"
@@ -81,8 +95,8 @@
               size="sm"
               class="h-6 rounded-sm border border-hairline px-2 text-[length:var(--text-2xs)]"
               :data-testid="`artifact-thread-action-${act.id}-${thread.threadId}`"
-              @click="emit('action', thread, act.id)"
-            >{{ act.id }}</Button>
+              @click.stop="emit('action', thread, act.id)"
+            >{{ actionLabel(act.id) }}</Button>
           </div>
         </div>
       </template>
@@ -94,6 +108,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Anchor, AnchorSelection, CommentThread, ThreadView } from '@zhushanwen/extension-protocol'
+import type { CommentExecuteError } from '@taiji/core/domain/artifact'
 import { Button } from '../../primitives/button'
 import { Textarea } from '../../primitives/textarea'
 
@@ -103,9 +118,13 @@ const props = defineProps<{
   threads: ThreadWithOrphan[]
   views: Record<string, ThreadView>
   commentError: { code: string; recover: string } | null
+  /** comment.execute 错误回执（U-09：非空渲染错误条，用户再次 execute 或成功后清除） */
+  executeError: CommentExecuteError | null
   draftSelection: AnchorSelection | null
   draftBody: string
   anchorBadges: Record<string, string>
+  /** 可定位线程 id 清单（Pane 侧派生：非孤儿 × 非 lost × element 锚；孤儿 / lost 线程禁用点击） */
+  canLocateIds: string[]
 }>()
 
 const emit = defineEmits<{
@@ -113,6 +132,7 @@ const emit = defineEmits<{
   'cancel-draft': []
   'update:draftBody': [value: string]
   action: [thread: ThreadWithOrphan, actionId: string]
+  locate: [payload: { thread: ThreadWithOrphan; selector: string }]
 }>()
 
 const { t } = useI18n()
@@ -128,6 +148,50 @@ function anchorSummary(anchor: Anchor): string {
 
 function anchorBadge(threadId: string): string {
   return props.anchorBadges[threadId] ?? ''
+}
+
+function canLocate(thread: ThreadWithOrphan): boolean {
+  return props.canLocateIds.includes(thread.threadId)
+}
+
+/** badgeKey 稳定键（adapter 封闭集）→ i18n 全路径字面映射表（供 i18n 反向死键检查识别消费） */
+const BADGE_LABEL_KEYS: Record<string, string> = {
+  pending_send: 'panel.artifact.badge.pending_send',
+  resolved: 'panel.artifact.badge.resolved',
+  needs_review: 'panel.artifact.badge.needs_review',
+  delivering: 'panel.artifact.badge.delivering',
+  awaiting_response: 'panel.artifact.badge.awaiting_response',
+  delivery_rejected: 'panel.artifact.badge.delivery_rejected',
+  delivery_cancelled: 'panel.artifact.badge.delivery_cancelled',
+}
+
+/** 动作 id（adapter 封闭集）→ i18n 全路径字面映射表 */
+const ACTION_LABEL_KEYS: Record<string, string> = {
+  resend: 'panel.artifact.action.resend',
+  resolve: 'panel.artifact.action.resolve',
+  accept: 'panel.artifact.action.accept',
+  reopen: 'panel.artifact.action.reopen',
+}
+
+/** views 缺失（防御路径）兜底为 open 态词表，不裸透状态词 */
+function badgeLabel(threadId: string): string {
+  const badgeKey = props.views[threadId]?.badgeKey
+  const key = badgeKey !== undefined ? BADGE_LABEL_KEYS[badgeKey] : undefined
+  return t(key ?? 'panel.artifact.badge.pending_send')
+}
+
+/** 词表外动作 id 原样透出（可见性优先，不静默吞） */
+function actionLabel(actionId: string): string {
+  const key = ACTION_LABEL_KEYS[actionId]
+  return key !== undefined ? t(key) : actionId
+}
+
+/** 点击定位（F49）：只带 element 锚的 selector（highlight 通道只认 selector）；
+ *  不可定位线程（孤儿 / lost / 非 element 锚）不 emit（光标默认态）。 */
+function onLocate(thread: ThreadWithOrphan): void {
+  if (!canLocate(thread)) return
+  if (thread.anchor.kind !== 'element') return
+  emit('locate', { thread, selector: thread.anchor.selector })
 }
 
 function submitDraft(): void {

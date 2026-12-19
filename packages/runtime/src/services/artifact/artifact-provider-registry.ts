@@ -12,6 +12,7 @@ import type {
   ProviderId,
   ReconcileError,
 } from '@zhushanwen/extension-protocol'
+import { logger } from '../../infra/logger.js'
 
 export type ArtifactListDiagnostic = {
   providerId: string
@@ -31,7 +32,7 @@ export class ArtifactProviderRegistry {
 
   registerProvider(provider: ArtifactProvider): void {
     if (this.providers.has(provider.id)) {
-      console.warn(`[artifact] provider already registered: ${provider.id} (replaced)`)
+      logger.warn('[artifact] provider already registered (replaced)', { providerId: provider.id })
       this.invalidators.get(provider.id)?.()
     }
     this.providers.set(provider.id, provider)
@@ -41,7 +42,7 @@ export class ArtifactProviderRegistry {
           listener(inv)
         } catch (e) {
           // 订阅者隔离：单个监听方抛错不阻断其余广播
-          console.warn('[artifact] invalidation listener failed:', e instanceof Error ? e.message : e)
+          logger.warn('[artifact] invalidation listener failed', { error: e instanceof Error ? e.message : String(e) })
         }
       }
     })

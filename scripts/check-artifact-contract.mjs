@@ -165,6 +165,25 @@ function checkBridgeLimits() {
   const src = read('packages/extension-protocol/src/extensions/artifact/bridge.ts')
   check('BRIDGE_LIMITS defined', src.includes('BRIDGE_LIMITS'))
   check('notify parser references BRIDGE_LIMITS', /parseBridgeNotify[\s\S]*BRIDGE_LIMITS\.maxContentHeight/.test(src))
+  // B-02 CT1 ⑨补：桥脚本 standalone 常量副本与契约 BRIDGE_LIMITS 对拍。standalone bundle
+  // 不能 import 契约（bridge.ts 是注入 iframe 的独立 TS 源，由 gen-artifact-bridge.mjs 打包），
+  // 只能持字面量副本——副本漂移 = 宿主侧 parseBridgeNotify 限界与产物侧自限界分叉，在此拦截。
+  const bridgeSrc = read('packages/shared/src/artifact-bridge/bridge.ts')
+  const limitsBody = src.match(/BRIDGE_LIMITS\s*=\s*\{([^}]*)\}/)?.[1] ?? ''
+  const pairs = [
+    ['MAX_HEIGHT', 'maxContentHeight'],
+    ['MAX_TEXT', 'maxTextLength'],
+    ['MAX_HINT', 'maxHtmlHintLength'],
+  ]
+  for (const [localName, contractKey] of pairs) {
+    const local = bridgeSrc.match(new RegExp(`const ${localName}\\s*=\\s*(\\d+)`))?.[1]
+    const contract = limitsBody.match(new RegExp(`${contractKey}:\\s*(\\d+)`))?.[1]
+    check(
+      `bridge constant ${localName} === BRIDGE_LIMITS.${contractKey}`,
+      local !== undefined && local === contract,
+      `local=${local ?? 'missing'} contract=${contract ?? 'missing'}`,
+    )
+  }
 }
 
 function checkSingleCommentPort() {

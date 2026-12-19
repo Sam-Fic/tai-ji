@@ -69,13 +69,19 @@ setArtifactPreviewPorts({
 
 // artifact 评审台装配（渲染器 URL 端口 + 打开端口 + 卡片按钮端口 + 内置 html/deck 注册）
 ensureBuiltinArtifactRenderers()
+// ADR-0141 getSessionArtifactsDir 公式的 renderer 镜像：`${dataDir}/ext-sessions/<sid>/artifacts/<entry 相对路径>`。
+// shared paths.ts 是 Node-only 模块（shared getDataDir 打包态 pi 进程直接 throw），禁入浏览器 bundle，
+// 故此处保持手拼；段名字面量一致性由 scripts/check-artifact-dir-formula-sync.mjs 对拍机检守护。
+function artifactEntryAbsPath(dataDir: string, sessionId: string, artifactId: string): string {
+  const prefix = `${sessionId}/`
+  const relPath = artifactId.startsWith(prefix) ? artifactId.slice(prefix.length) : artifactId
+  return `${dataDir.replace(/\/$/, '')}/ext-sessions/${sessionId}/artifacts/${relPath}`
+}
 let artifactNavSeq = 0
 setArtifactRendererUrlPort(async (artifact, revision, loadId) => {
   const dataDir = await getDataDir()
   if (!dataDir) return { ok: false, reason: 'unavailable' }
-  const prefix = `${artifact.sessionId}/`
-  const relPath = artifact.artifactId.startsWith(prefix) ? artifact.artifactId.slice(prefix.length) : artifact.artifactId
-  const absPath = `${dataDir.replace(/\/$/, '')}/ext-sessions/${artifact.sessionId}/artifacts/${relPath}`
+  const absPath = artifactEntryAbsPath(dataDir, artifact.sessionId, artifact.artifactId)
   const res = await resolveArtifactPreviewUrl(artifact.sessionId, absPath, ++artifactNavSeq)
   if (!res.ok) return { ok: false, reason: res.reason }
   const sep = res.url.includes('?') ? '&' : '?'
@@ -87,9 +93,7 @@ setArtifactRendererUrlPort(async (artifact, revision, loadId) => {
 setArtifactRendererContentPort(async (artifact) => {
   const dataDir = await getDataDir()
   if (!dataDir) return { ok: false, reason: 'unavailable' }
-  const prefix = `${artifact.sessionId}/`
-  const relPath = artifact.artifactId.startsWith(prefix) ? artifact.artifactId.slice(prefix.length) : artifact.artifactId
-  const absPath = `${dataDir.replace(/\/$/, '')}/ext-sessions/${artifact.sessionId}/artifacts/${relPath}`
+  const absPath = artifactEntryAbsPath(dataDir, artifact.sessionId, artifact.artifactId)
   try {
     const { content } = await readArtifactSource(artifact.sessionId, absPath)
     return { ok: true, content }
@@ -101,9 +105,7 @@ setArtifactRendererContentPort(async (artifact) => {
 setArtifactRendererMediaUrlPort(async (artifact) => {
   const dataDir = await getDataDir()
   if (!dataDir) return { ok: false, reason: 'unavailable' }
-  const prefix = `${artifact.sessionId}/`
-  const relPath = artifact.artifactId.startsWith(prefix) ? artifact.artifactId.slice(prefix.length) : artifact.artifactId
-  const absPath = `${dataDir.replace(/\/$/, '')}/ext-sessions/${artifact.sessionId}/artifacts/${relPath}`
+  const absPath = artifactEntryAbsPath(dataDir, artifact.sessionId, artifact.artifactId)
   // image-source-resolver：本地模式直通 local-file://（img-src CSP 白名单）；远程模式经客户端缓存
   const url = await resolveImageSrc(artifact.sessionId, absPath)
   if (!url) return { ok: false, reason: 'unavailable' }

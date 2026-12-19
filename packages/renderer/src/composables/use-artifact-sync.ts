@@ -14,7 +14,6 @@ import { getOverlayControlState, getWorkspaceState, openArtifactOverlay } from '
 import type { OverlayControlState, OverlayWorkspaceState } from '@taiji/core/domain/overlay'
 import {
   isArtifactClosedByUser,
-  isArtifactLayerClosedByUser,
   markArtifactClosedByUser,
   refreshArtifactsFor,
   refreshCommentsFor,
@@ -118,7 +117,6 @@ export function useArtifactSync(sidRef: Ref<string | null | undefined>): void {
     const key = payload.key
     const allowed = shouldAutoOpenArtifact({
       closedByUser: isArtifactClosedByUser(instanceSid, key),
-      layerClosedByUser: isArtifactLayerClosedByUser(instanceSid),
       overlay: snapshot(),
       presentSessionId: instanceSid,
     })

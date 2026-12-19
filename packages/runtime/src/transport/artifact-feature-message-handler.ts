@@ -75,20 +75,11 @@ export class ArtifactFeatureMessageHandler {
         if (typeof sessionId !== 'string' || sessionId === '') {
           return this.ctx.sendError(ws, 'invalid_params', 'comment.list 缺 sessionId', msg.id)
         }
+        // 孤儿差集不在 runtime 派生（不再全树扫描 artifacts）：renderer 已缓存 artifact.list
+        // 清单，消费侧做差零 IO；此处只返回线程与视图
         const list = await this.ctx.commentService.list(sessionId, key)
-        const artifactsRes = await this.ctx.providerRegistry.listAll(sessionId)
-        const present = new Set(artifactsRes.artifacts.map((a) => `${a.sessionId}\u0000${a.providerId}\u0000${a.artifactId}`))
-        const threads = list.threads.map((t) => {
-          const k = `${t.sessionId}\u0000${t.providerId}\u0000${t.artifactId}`
-          const orphan: boolean | 'unknown' = artifactsRes.failedProviderIds.has(t.providerId)
-            ? 'unknown'
-            : present.has(k)
-              ? false
-              : true
-          return { ...t, orphan }
-        })
         return this.ctx.reply(ws, msg.id, 'comment.list', {
-          threads,
+          threads: list.threads,
           views: list.views,
           ...(list.error !== undefined ? { error: list.error } : {}),
         })
@@ -228,6 +219,10 @@ export class ArtifactFeatureMessageHandler {
   }
 
   private async markerPresent(sessionId: string, params: { key: { sessionId?: string; providerId: string; artifactId: string } }): Promise<unknown> {
+    // 对称收紧（comments_list 同款拒绝形态）：key.sessionId 指向其它会话 → 拒绝（跨会话 present）
+    if (params.key.sessionId !== undefined && params.key.sessionId !== sessionId) {
+      return markerErr('ownership_mismatch', `artifact_present 不能操作其它会话的产物：key.sessionId=${params.key.sessionId}`, '省略 key.sessionId 或传当前会话 id 后重试')
+    }
     const key = this.resolveKey(sessionId, params.key)
     const listed = await this.ctx.providerRegistry.listAll(key.sessionId)
     const hit = listed.artifacts.find((a) => a.providerId === key.providerId && a.artifactId === key.artifactId)

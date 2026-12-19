@@ -21,6 +21,7 @@ import {
 } from '@zhushanwen/extension-protocol'
 import { designThreadMachine, type DesignThreadState } from './workflow'
 import { CommentsStoreCorruptError, DesignCommentsStore, SessionDeletedError, type CommentsFs } from './store'
+import { logger } from '../../../../infra/logger.js'
 
 export type SendDeliveryResult =
   | { ok: true }
@@ -44,6 +45,9 @@ export class DesignCommentAdapter implements CommentAdapter {
   private readonly stores = new Map<string, DesignCommentsStore>()
   private sendDelivery: SendDelivery
   private receiptSink: ((receipt: DeliveryReceipt) => Promise<unknown>) | undefined
+  private markDispatchedSink:
+    | ((sessionId: string, threadId: string, deliveryId: string) => Promise<unknown>)
+    | undefined
   private revisionOf: (key: ArtifactKey) => Promise<string>
   private readonly turnEndedFlags = new Set<string>()
   private readonly knownSessions = new Set<string>()
@@ -81,17 +85,23 @@ export class DesignCommentAdapter implements CommentAdapter {
     this.receiptSink = sink
   }
 
+  /** dispatched 标记回写的入队出口（runtime 组合根接 CommentService.markDispatched——存储写同序）。 */
+  setMarkDispatchedSink(sink: (sessionId: string, threadId: string, deliveryId: string) => Promise<unknown>): void {
+    this.markDispatchedSink = sink
+  }
+
   private load(sessionId: string): CommentThread[] {
     const store = this.storeFor(sessionId)
     const threads = store.load()
     // 崩溃恢复：accepted 记录若不属于本进程在途发送（进程重启后），无回执来源 → 归 rejected
     // 并释放 activeDeliveryId（事实驱动：不猜已送达，允许用户重发）；本进程在途发送不受影响。
-    let changed = false
-    const next = threads.map((t) => {
-      const stale = (d: { deliveryId: string; status: string; dispatched?: boolean }): boolean =>
-        d.status === 'accepted' && d.dispatched !== true && !this.inFlightSends.has(d.deliveryId)
+    // 只作用于内存副本，不落盘——这里写盘会绕过 per-session mutation 队列（存储写同序不变量，
+    // list() 触发的恢复重写曾与在途 execute 产生丢 dispatched 标记的竞态）；恢复推导幂等，
+    // 持久化由下一次入队 mutation 的 load→改→save 自然顺带完成。
+    const stale = (d: { deliveryId: string; status: string; dispatched?: boolean }): boolean =>
+      d.status === 'accepted' && d.dispatched !== true && !this.inFlightSends.has(d.deliveryId)
+    return threads.map((t) => {
       if (!t.deliveries.some(stale)) return t
-      changed = true
       const deliveries = t.deliveries.map((d) =>
         stale(d) ? { ...d, status: 'rejected' as const, reason: 'send_unconfirmed' } : d,
       )
@@ -104,14 +114,6 @@ export class DesignCommentAdapter implements CommentAdapter {
         state: activeUnconfirmed && t.state === 'applying' ? 'open' : t.state,
       }
     })
-    if (changed) {
-      try {
-        store.save(next)
-      } catch {
-        return next
-      }
-    }
-    return next
   }
 
   private save(sessionId: string, threads: CommentThread[]): void {
@@ -141,15 +143,16 @@ export class DesignCommentAdapter implements CommentAdapter {
     const active = thread.activeDeliveryId
       ? thread.deliveries.find((d) => d.deliveryId === thread.activeDeliveryId) ?? null
       : null
-    let badgeKey = '待发送'
-    if (state === 'resolved') badgeKey = '已解决'
-    else if (state === 'needs_review') badgeKey = '待复核'
+    // 稳定键（非显示文案）：面板经 i18n 词表渲染（panel.artifact.badge.<key>），en-US 可用
+    let badgeKey = 'pending_send'
+    if (state === 'resolved') badgeKey = 'resolved'
+    else if (state === 'needs_review') badgeKey = 'needs_review'
     // 受理后未回执 = 投递中（即使线程已在 applying 的 resend 新周期，徽标指向新投递）；
     // delivered 回执后 active.status=delivered 才落回 applying 的「待响应」。
-    else if (active?.status === 'accepted') badgeKey = '投递中'
-    else if (state === 'applying') badgeKey = '待响应'
+    else if (active?.status === 'accepted') badgeKey = 'delivering'
+    else if (state === 'applying') badgeKey = 'awaiting_response'
     else if (latest !== undefined && (latest.status === 'rejected' || latest.status === 'cancelled')) {
-      badgeKey = latest.status === 'rejected' ? '投递被拒' : '已取消'
+      badgeKey = latest.status === 'rejected' ? 'delivery_rejected' : 'delivery_cancelled'
     }
     const actions: Array<{ id: string }> =
       state === 'applying'
@@ -248,26 +251,18 @@ export class DesignCommentAdapter implements CommentAdapter {
           reject(sent.reason)
           return
         }
-        // 发送已确认受理：落 dispatched 标记，重启后不被当作发送未确认的崩溃残留
-        try {
-          const cur = this.load(scopeSessionId)
-          const i = cur.findIndex((t) => t.threadId === thread.threadId)
-          if (i >= 0) {
-            const t = cur[i]!
-            cur[i] = {
-              ...t,
-              deliveries: t.deliveries.map((d) =>
-                d.deliveryId === deliveryId ? { ...d, dispatched: true } : d,
-              ),
-            }
-            this.save(scopeSessionId, cur)
-          }
-        } catch (e) {
-          // 会话已删 / 存储不可写：dispatched 标记跳过（不影响已受理事实），失败可见
-          console.warn('[comment] dispatched mark skipped:', e instanceof Error ? e.message : e)
-        } finally {
-          this.inFlightSends.delete(deliveryId)
-        }
+        // 发送已确认受理：落 dispatched 标记，重启后不被当作发送未确认的崩溃残留。
+        // 回写经 per-session mutation 队列入口（sink → CommentService.markDispatched）：
+        // 裸 load+save 会插入并发 execute 的 load/save 间隙（如 add 的 revisionOf await 点），
+        // 陈旧覆盖丢 dispatched 标记（存储写同序不变量）。
+        const done = this.markDispatchedSink !== undefined
+          ? this.markDispatchedSink(scopeSessionId, thread.threadId, deliveryId)
+          : this.markDispatched(scopeSessionId, thread.threadId, deliveryId)
+        void Promise.resolve(done)
+          .catch(() => undefined)
+          .finally(() => {
+            this.inFlightSends.delete(deliveryId)
+          })
       },
       (e: unknown) => {
         reject(e instanceof Error ? e.message : String(e))
@@ -413,24 +408,31 @@ export class DesignCommentAdapter implements CommentAdapter {
     }
     const idx = threads.findIndex((t) => t.threadId === receipt.threadId)
     if (idx === -1) {
-      console.warn(`[comment] receipt for unknown thread sid=${receipt.sessionId} thread=${receipt.threadId}`)
+      logger.warn('[comment] receipt for unknown thread', {
+        sessionId: receipt.sessionId,
+        threadId: receipt.threadId,
+        deliveryId: receipt.deliveryId,
+      })
       return
     }
     let thread = threads[idx]!
     const recIdx = thread.deliveries.findIndex((d) => d.deliveryId === receipt.deliveryId)
     if (recIdx === -1) {
-      console.warn(`[comment] receipt for unknown deliveryId sid=${receipt.sessionId} delivery=${receipt.deliveryId}`)
+      logger.warn('[comment] receipt for unknown deliveryId', {
+        sessionId: receipt.sessionId,
+        threadId: receipt.threadId,
+        deliveryId: receipt.deliveryId,
+      })
       return
     }
     const rec = thread.deliveries[recIdx]!
+    const keyFields = { sessionId: receipt.sessionId, providerId: thread.providerId, artifactId: thread.artifactId, threadId: receipt.threadId, deliveryId: receipt.deliveryId }
     if (rec.status === receipt.status) {
-      console.info(`[comment] delivery receipt idempotent hit sid=${receipt.sessionId} delivery=${receipt.deliveryId} status=${receipt.status}`)
+      logger.info('[comment] delivery receipt idempotent hit', { ...keyFields, status: receipt.status })
       return
     }
     if (rec.status !== 'accepted') {
-      console.warn(
-        `[comment] delivery_conflict sid=${receipt.sessionId} thread=${receipt.threadId} delivery=${receipt.deliveryId} current=${rec.status} incoming=${receipt.status}`,
-      )
+      logger.warn('[comment] delivery receipt conflict (delivery_conflict)', { ...keyFields, current: rec.status, incoming: receipt.status })
       throw Object.assign(new Error(`delivery_conflict: ${rec.status} -> ${receipt.status}`), { code: 'delivery_conflict' })
     }
     const updatedRecord = {
@@ -453,10 +455,17 @@ export class DesignCommentAdapter implements CommentAdapter {
         thread = { ...thread, activeDeliveryId: null }
       }
     } else {
-      console.info(`[comment] non-active receipt recorded only sid=${receipt.sessionId} delivery=${receipt.deliveryId}`)
+      logger.info('[comment] non-active receipt recorded only', { ...keyFields, status: receipt.status })
     }
     threads[idx] = thread
     this.save(sid, threads)
+    // 投递回执审计：受理并落库一条（含状态转移结果与原因码；幂等命中 / 冲突拒绝见上方 info/warn）
+    logger.info('[comment] delivery receipt applied', {
+      ...keyFields,
+      status: receipt.status,
+      reason: receipt.reason,
+      state: thread.state,
+    })
   }
 
   async onTurnEnded(sessionId: string): Promise<void> {
@@ -469,6 +478,35 @@ export class DesignCommentAdapter implements CommentAdapter {
     }
     for (const t of threads) {
       if (t.state === 'applying') this.turnEndedFlags.add(t.threadId)
+    }
+  }
+
+  /**
+   * dispatched 标记回写（宿主经 CommentService.markDispatched 在 per-session mutation
+   * 队列步内调——存储写同序）：load→改→save 与并发 execute 步串行化。会话已删 /
+   * 存储不可写时跳过（不影响已受理事实），失败可见。
+   */
+  async markDispatched(sessionId: string, threadId: string, deliveryId: string): Promise<void> {
+    try {
+      const threads = this.load(sessionId)
+      const i = threads.findIndex((t) => t.threadId === threadId)
+      if (i === -1) return
+      const t = threads[i]!
+      if (!t.deliveries.some((d) => d.deliveryId === deliveryId && d.dispatched !== true)) return
+      threads[i] = {
+        ...t,
+        deliveries: t.deliveries.map((d) =>
+          d.deliveryId === deliveryId ? { ...d, dispatched: true } : d,
+        ),
+      }
+      this.save(sessionId, threads)
+    } catch (e) {
+      logger.warn('[comment] dispatched mark skipped', {
+        sessionId,
+        threadId,
+        deliveryId,
+        error: e instanceof Error ? e.message : String(e),
+      })
     }
   }
 }

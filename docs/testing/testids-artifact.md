@@ -42,7 +42,10 @@
 | `artifact-comment-empty` | ArtifactCommentPanel | 无线程空态 |
 | `artifact-comment-draft` / `artifact-comment-draft-anchor` / `artifact-comment-draft-input` / `artifact-comment-draft-submit` / `artifact-comment-draft-cancel` | ArtifactCommentPanel | pick 后草稿输入框（锚点摘要含 `#cta`）与提交 |
 | `artifact-thread-<threadId>` | ArtifactCommentPanel | 线程卡 |
-| `artifact-thread-badge-<threadId>` | ArtifactCommentPanel | ThreadView.badgeKey 徽标（投递中 / 待响应 / 待复核 / 已解决 / 投递被拒） |
+| `artifact-thread-badge-<threadId>` | ArtifactCommentPanel | ThreadView.badgeKey 徽标（稳定键经 `panel.artifact.badge.<key>` i18n 渲染：投递中 / 待响应 / 待复核 / 已解决 / 投递被拒 / 已取消 / 待发送） |
+| `artifact-thread-reason-<threadId>` | ArtifactCommentPanel | 投递原因（ThreadView.deliveryReason 非空时徽标旁 muted 小字） |
+| `artifact-thread-locate-<threadId>` | ArtifactCommentPanel | 线程卡定位命中区（可定位线程卡点击 emit locate → Pane 调渲染器 highlight；孤儿 / lost 线程不启用） |
+| `artifact-execute-error` | ArtifactCommentPanel | comment.execute 错误条（code + recover；用户再次 execute 或成功后清除） |
 | `artifact-thread-unanswered-<threadId>` | ArtifactCommentPanel | 「agent 未响应」标注（pendingResponse × turnEndedAfterDelivery） |
 | `artifact-anchor-badge-<threadId>` | ArtifactCommentPanel | 锚点呈现文案（如「基于旧版本」） |
 | `artifact-thread-anchor-<threadId>` / `artifact-thread-body-<threadId>` | ArtifactCommentPanel | 锚点摘要 / 正文 |

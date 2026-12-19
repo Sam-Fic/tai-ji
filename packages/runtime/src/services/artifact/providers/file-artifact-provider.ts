@@ -29,6 +29,7 @@ import {
   type ReconcileResult,
 } from '@zhushanwen/extension-protocol'
 import { getDataDir, getSessionArtifactsDir } from '@taiji/shared/paths'
+import { logger } from '../../../infra/logger.js'
 
 export type ProviderLstat = {
   isFile(): boolean
@@ -170,7 +171,7 @@ export class FileArtifactProvider implements ArtifactProvider {
         l(change)
       } catch (e) {
         // 订阅者隔离：单个监听方抛错不阻断其余广播
-        console.warn('[artifact] invalidation listener failed:', e instanceof Error ? e.message : e)
+        logger.warn('[artifact] invalidation listener failed', { error: e instanceof Error ? e.message : String(e) })
       }
     }
   }
@@ -384,7 +385,7 @@ export class FileArtifactProvider implements ArtifactProvider {
         recover: '检查会话 artifacts 目录的可读权限后重试（下一次工具结束边沿会自动重试）',
       }
       this.reconcileErrors.set(sessionId, err)
-      console.warn(`[artifact] reconcile error sid=${sessionId} code=${err.code}: ${err.message}`)
+      logger.warn('[artifact] reconcile error', { sessionId, code: err.code, error: err.message })
       return { status: 'error', error: err }
     }
     this.reconcileErrors.delete(sessionId)

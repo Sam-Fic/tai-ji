@@ -1,8 +1,9 @@
 <!--
   MediaArtifactRenderer —— svg / image 产物渲染器（非桥渲染器）。
-  - 经 rendererUrl 端口取票据 loopback URL（readBinary → cache-put → loopback-url）；
+  - 经 mediaUrl 端口取 image-source-resolver 产出的 local-file:// URL（远程模式经客户端缓存）；
+    CSP img-src 白名单只放行 data:/blob:/local-file:，loopback http 不入 img；
     以 <img> 展示：svg 在 img 上下文不执行脚本（无 same-origin 权限），与 html iframe 同安全取向
-  - 滚动位置按 (ArtifactKey, owner='renderer') 恢复；reload 重解析（revision 变化重拉）
+  - 滚动位置按 (ArtifactKey, owner='renderer') 恢复；reload 重解析（revision 变化重拉，revision 作 cache-buster）
 -->
 <template>
   <div class="flex h-full min-h-0 flex-col" :data-testid="`artifact-media-renderer-${artifact.kind}`">
@@ -30,7 +31,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { ArtifactRef } from '@zhushanwen/extension-protocol'
+import type { ArtifactKey, ArtifactRef } from '@zhushanwen/extension-protocol'
 import { getViewState, setViewState } from '@taiji/core/domain/artifact'
 import { resolveArtifactRendererMediaUrl } from './ports'
 import { ARTIFACT_TARGET_WIDTHS } from './registry'
@@ -42,8 +43,10 @@ const state = ref<{ kind: 'loading' } | { kind: 'ready'; url: string } | { kind:
 let loadToken = 0
 
 type RendererViewState = { scrollTop: number }
-function artifactKey(): { sessionId: string; providerId: 'file'; artifactId: string } {
-  return { sessionId: props.artifact.sessionId, providerId: 'file', artifactId: props.artifact.artifactId }
+function artifactKey(): ArtifactKey {
+  // ArtifactKey 三元组贯穿视图状态槽（T7）：providerId 取产物本体（硬编码 'file' 会在非 file
+  // provider 产出同 kind 产物时串视图状态槽）
+  return { sessionId: props.artifact.sessionId, providerId: props.artifact.providerId, artifactId: props.artifact.artifactId }
 }
 const savedView = getViewState<RendererViewState>(props.artifact.sessionId, artifactKey(), 'renderer')
 let lastScrollTop = typeof savedView?.scrollTop === 'number' ? savedView.scrollTop : 0

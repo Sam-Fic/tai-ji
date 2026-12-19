@@ -14,8 +14,6 @@ import {
   shouldAutoOpenArtifact,
   isArtifactClosedByUser,
   markArtifactClosedByUser,
-  markArtifactLayerClosedByUser,
-  isArtifactLayerClosedByUser,
   type ArtifactOverlaySnapshot,
   type ArtifactSessionPartition,
 } from '@taiji/core/domain/artifact'
@@ -30,8 +28,6 @@ export {
   shouldAutoOpenArtifact,
   isArtifactClosedByUser,
   markArtifactClosedByUser,
-  markArtifactLayerClosedByUser,
-  isArtifactLayerClosedByUser,
 }
 
 export function useArtifactStore(sidRef: Ref<string | null | undefined>) { // oe-exempt:20261219:framework:renderer 侧 store 入口（任务约定消费面）

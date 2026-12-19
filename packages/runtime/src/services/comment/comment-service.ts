@@ -6,17 +6,20 @@
  * - 投递两阶段（accepted = sendMessage 同步回执 clientUuid；delivered/rejected 经桥层回执）
  */
 import {
+  COMMENT_ERROR_CODES,
   commentError,
   parseCommentDeliveryIds,
   type ArtifactKey,
   type CommentAdapter,
   type CommentCommand,
   type CommentCommandResult,
+  type CommentErrorCode,
   type CommentThread,
   type DeliveryReceipt,
   type ProviderId,
   type ThreadView,
 } from '@zhushanwen/extension-protocol'
+import { logger } from '../../infra/logger.js'
 
 export type CommentListResult = {
   threads: CommentThread[]
@@ -102,12 +105,41 @@ export class CommentService {
       }
       try {
         const result = await adapter.execute(command)
+        // 状态转移审计（事务边界单点，覆盖全部命令成败；载荷含 ArtifactKey + threadId + 原因码）
+        logger.info('[comment] execute', {
+          sessionId,
+          providerId: command.key.providerId,
+          artifactId: command.key.artifactId,
+          command: command.type,
+          threadId: 'threadId' in command ? command.threadId : undefined,
+          outcome: 'error' in result ? result.error.code : 'accepted' in result ? 'accepted' : 'applied',
+        })
         this.notifyChanged(sessionId)
         return result
       } catch (e) {
-        const code = (e as { code?: string })?.code ?? 'invalid_transition'
-        return { error: { code: code as never, recover: e instanceof Error ? e.message : String(e) } }
+        // 封闭词表是契约（面板 / agent 按 code 分支）：词表内领域错误照旧透传；意外错误
+        // （fs EACCES 等裸 errno / 无 code）不外泄裸 errno 充当 code——包装为词表内
+        // comments_store_corrupt，原始 errno/message 并入 recover 供排查（ADR-0122 ⑥）。
+        const raw = (e ?? {}) as { code?: unknown; errno?: unknown }
+        const message = e instanceof Error ? e.message : String(e)
+        const rawCode = typeof raw.code === 'string' ? raw.code : undefined
+        if (rawCode !== undefined && (COMMENT_ERROR_CODES as readonly string[]).includes(rawCode)) {
+          return { error: { code: rawCode as CommentErrorCode, recover: message } }
+        }
+        const origin = rawCode !== undefined ? ` errno=${rawCode}` : raw.errno !== undefined ? ` errno=${String(raw.errno)}` : ''
+        return { error: { code: 'comments_store_corrupt', recover: `${message}${origin}` } }
       }
+    })
+  }
+
+  /**
+   * dispatched 标记回写入口（投递发送受理后的异步回调经此入队）：与并发 execute /
+   * 回执步同一 per-session mutation 队列串行化（存储写同序不变量，M-01）——裸 load+save
+   * 会插入队列步的 load/save 间隙丢标记，重启后被误判 send_unconfirmed。
+   */
+  markDispatched(providerId: ProviderId, sessionId: string, threadId: string, deliveryId: string): Promise<void> {
+    return this.enqueue(sessionId, async () => {
+      await this.adapters.get(providerId)?.markDispatched?.(sessionId, threadId, deliveryId)
     })
   }
 
@@ -116,7 +148,7 @@ export class CommentService {
     return this.enqueue(receipt.sessionId, async () => {
       const adapter = await this.findAdapterForThread(receipt.sessionId, receipt.threadId)
       if (adapter === undefined) {
-        console.warn(`[comment] receipt no adapter sid=${receipt.sessionId} thread=${receipt.threadId}`)
+        logger.warn('[comment] receipt no adapter', { sessionId: receipt.sessionId, threadId: receipt.threadId, deliveryId: receipt.deliveryId })
         return { ok: true }
       }
       const res = await this.deliverToAdapter(adapter, receipt)
@@ -131,7 +163,12 @@ export class CommentService {
       return { ok: true }
     } catch (e) {
       const code = (e as { code?: string })?.code ?? 'invalid_transition'
-      console.warn(`[comment] receipt rejected sid=${receipt.sessionId} thread=${receipt.threadId} delivery=${receipt.deliveryId} code=${code}`)
+      logger.warn('[comment] receipt rejected', {
+        sessionId: receipt.sessionId,
+        threadId: receipt.threadId,
+        deliveryId: receipt.deliveryId,
+        code,
+      })
       return {
         ok: false,
         error: { code, recover: e instanceof Error ? e.message : String(e) },
@@ -175,7 +212,7 @@ export class CommentService {
       for (const deliveryId of ids) {
         const owner = await this.findDeliveryOwner(sessionId, deliveryId)
         if (owner === null) {
-          console.warn(`[comment] settled receipt no owner sid=${sessionId} delivery=${deliveryId}`)
+          logger.warn('[comment] settled receipt no owner', { sessionId, deliveryId })
           continue
         }
         const receipt: DeliveryReceipt = {
@@ -215,7 +252,7 @@ export class CommentService {
           await adapter.onTurnEnded(sessionId)
         } catch (e) {
           // best-effort：单 adapter onTurnEnded 失败只留痕，不阻断其它 adapter
-          console.warn(`[comment] onTurnEnded failed provider=${adapter.providerId} sid=${sessionId}:`, e)
+          logger.warn('[comment] onTurnEnded failed', { providerId: adapter.providerId, sessionId, error: e instanceof Error ? e.message : String(e) })
         }
       }
       this.notifyChanged(sessionId)
