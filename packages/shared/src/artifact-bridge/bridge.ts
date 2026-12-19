@@ -188,7 +188,8 @@ if (cfg !== undefined) {
         break
       case 'render-anchors': {
         const items = Array.isArray(payload.items) ? (payload.items as Array<never>) : []
-        const results = items.map((it) => resolveOne(it as never, makeTextIndex()))
+        const textIndexOf = makeTextIndex()
+        const results = items.map((it) => resolveOne(it as never, textIndexOf))
         post('anchors-resolved', { results }, typeof data.id === 'string' ? { inReplyTo: data.id } : undefined)
         break
       }
@@ -218,3 +219,7 @@ if (cfg !== undefined) {
     if (document.body) ro.observe(document.body)
   }
 }
+
+// 模块标记：桥脚本以 IIFE 单文件注入 iframe，无导出面；保留空 export 以便 TS 作为模块
+// 解析（测试侧动态 import 覆盖运行时分支），esbuild IIFE 打包产物不含此声明。
+export {}
