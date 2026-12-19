@@ -15,22 +15,30 @@
 -->
 <template>
   <section class="dag-pane flex min-h-0 min-w-0 flex-1 flex-col" data-testid="workflow-dag-pane" @click="onPaneClick">
-    <!-- 骨架加载（骨架缓存未命中/在途） -->
-    <div
+    <!-- 骨架加载（StateBlock page loading 档，方案 C G8） -->
+    <EmptyState
       v-if="loading"
-      class="flex items-center justify-center py-8 text-[length:var(--text-xs)] text-neutral-dim"
-      data-testid="workflow-dag-loading"
-    >
-      {{ t('panel.workflowViz.dagLoading') }}
-    </div>
-    <!-- 骨架不可得（错误五码：结构化领域回执四码 + channel 通道错误，归一形态见 overlay/types.ts） -->
-    <div v-else-if="dagError !== null" class="flex flex-col gap-2 overflow-y-auto p-3.5" data-testid="workflow-dag-fallback">
-      <p class="text-[length:var(--text-xs)] text-neutral-fg" data-testid="workflow-dag-error">
-        {{ dagErrorLabel }}
-      </p>
-      <div class="font-mono text-[length:var(--text-xs)] text-neutral-dim" data-testid="workflow-dag-error-code">
+      :icon="Loader2"
+      :title="t('panel.workflowViz.dagLoading')"
+      variant="page"
+      kind="loading"
+      icon-class="animate-spin text-neutral-dim"
+      test-id="workflow-dag-loading"
+    />
+    <!-- 骨架不可得（StateBlock page error 档；错误五码：结构化领域回执四码 + channel 通道错误，
+         归一形态见 overlay/types.ts；error code 以 meta 字样附属展示） -->
+    <div v-else-if="dagError !== null" class="flex min-h-0 flex-1 flex-col" data-testid="workflow-dag-fallback">
+      <EmptyState
+        :icon="TriangleAlert"
+        :title="dagErrorLabel"
+        :description="dagError.code"
+        variant="page"
+        kind="error"
+        test-id="workflow-dag-error"
+      />
+      <p class="px-[var(--panel-pad)] pb-2 text-center font-mono text-[length:var(--text-2xs)] text-neutral-dim" data-testid="workflow-dag-error-code">
         {{ dagError.code }}
-      </div>
+      </p>
     </div>
     <!-- 画布（静态骨架层 + 运行实例层；parsed:false 横幅内部承担） -->
     <WorkflowVizCanvas
@@ -40,19 +48,23 @@
       @open-agent="(call) => emit('openAgent', call)"
     />
     <!-- 防御兜底（loading=false 且无错误且无骨架——理论不可达，落加载语义不白屏） -->
-    <div
+    <EmptyState
       v-else
-      class="flex items-center justify-center py-8 text-[length:var(--text-xs)] text-neutral-dim"
-      data-testid="workflow-dag-loading"
-    >
-      {{ t('panel.workflowViz.dagLoading') }}
-    </div>
+      :icon="Loader2"
+      :title="t('panel.workflowViz.dagLoading')"
+      variant="page"
+      kind="loading"
+      icon-class="animate-spin text-neutral-dim"
+      test-id="workflow-dag-loading"
+    />
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { Loader2, TriangleAlert } from '@lucide/vue'
+import { EmptyState } from '@taiji/ui'
 import WorkflowVizCanvas from '../../canvas2/WorkflowVizCanvas.vue'
 import type { CanvasRunView, VizSkeleton } from '../../canvas2/derive-runtime-canvas'
 import type { WorkflowVizDagLoadError } from '../types'

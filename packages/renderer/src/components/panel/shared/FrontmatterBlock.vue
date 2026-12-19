@@ -12,24 +12,24 @@
     data-testid="fm-block"
     class="fm-block mb-3 overflow-hidden rounded-[var(--radius-sm)] border border-border bg-surface"
   >
-    <div
-      data-testid="fm-head"
-      class="fm-head flex h-[30px] items-center gap-2 border-b border-hairline bg-bg-input pl-3 pr-1.5 font-mono text-[length:var(--text-3xs)] uppercase tracking-[0.08em] text-neutral-dim"
-    >
-      <span>{{ t('panel.command.frontmatter') }}</span>
-      <span class="flex-1" />
-      <Button
-        variant="ghost"
-        data-testid="fm-copy-all"
-        class="h-6 w-6 rounded-[var(--radius-xs)] p-0 text-neutral-dim hover:text-neutral-fg"
-        :title="t('panel.command.copyFrontmatter')"
-        :aria-label="t('panel.command.copyFrontmatter')"
-        @click="copy(frontmatter, COPY_ALL_FEEDBACK_KEY)"
-      >
-        <Check v-if="copied === COPY_ALL_FEEDBACK_KEY" class="size-3.5 text-accent" />
-        <Copy v-else class="size-3.5" />
-      </Button>
-    </div>
+    <!-- 头行（方案 C G7：PaneHead 原语承载，44px；旧 30px uppercase 头退役——
+         G12 chrome 标签统一 mono 正常大小写，10px → 12px 档） -->
+    <PaneHead test-id="fm-head" class="bg-bg-input">
+      <span class="font-mono text-[length:var(--text-xs)] text-neutral-dim">{{ t('panel.command.frontmatter') }}</span>
+      <template #actions>
+        <Button
+          variant="ghost"
+          data-testid="fm-copy-all"
+          class="h-6 w-6 rounded-[var(--radius-xs)] p-0 text-neutral-dim hover:text-neutral-fg"
+          :title="t('panel.command.copyFrontmatter')"
+          :aria-label="t('panel.command.copyFrontmatter')"
+          @click="copy(frontmatter, COPY_ALL_FEEDBACK_KEY)"
+        >
+          <Check v-if="copied === COPY_ALL_FEEDBACK_KEY" class="size-3.5 text-accent" />
+          <Copy v-else class="size-3.5" />
+        </Button>
+      </template>
+    </PaneHead>
     <div data-testid="fm-grid" class="kv-grid fm-grid grid grid-cols-1">
       <div
         v-for="(entry, index) in entries"
@@ -62,6 +62,7 @@
 import { useI18n } from 'vue-i18n'
 import { Copy, Check } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import { PaneHead } from '@taiji/ui'
 import { useCopy } from '@/composables/useCopy'
 import type { FrontmatterEntry } from '@/lib/frontmatter'
 

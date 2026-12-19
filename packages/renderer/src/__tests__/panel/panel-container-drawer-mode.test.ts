@@ -835,9 +835,9 @@ describe('抽屉改派生视图（容器扩展点统一 U6）', () => {
   /** 生效 tab = 内置默认项的用户可见断言单源：git 内容面板在场 + git tab 高亮 + 探针 tab 未高亮 */
   function expectGitTabActive(wrapper: Awaited<ReturnType<typeof mountContainer>>): void {
     expect(wrapper.find('[data-testid="git-panel"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="drawer-tab-git"]').classes()).toContain('bg-surface-2')
+    expect(wrapper.find('[data-testid="drawer-tab-git"]').classes()).toContain('bg-surface-hover')
     const probeTab = wrapper.find(`[data-testid="drawer-tab-${PROBE_TAB_ID}"]`)
-    if (probeTab.exists()) expect(probeTab.classes()).not.toContain('bg-surface-2')
+    if (probeTab.exists()) expect(probeTab.classes()).not.toContain('bg-surface-hover')
   }
 
   it('插件声明 drawer.tab → 标签条派生出新 tab（排内置 8 项之后，§6.16 未声明 order 排后）', async () => {
