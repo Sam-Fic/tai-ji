@@ -234,6 +234,10 @@ raw mirror 的显式降级标注（additive）：写侧 seq 按 `recordId` 进�
 
 用户对执行中/已中断的 subagent 或 workflow run 实时下达的模型意图，作用域 = 该会话/run 的剩余执行（含中断后 resume 与进程重启后重开），优先级最高（用户覆盖赢，压过 agent frontmatter 与脚本显式参数）。载体 = record 事件文件 `record-model-override` 事件（chat 域）/ run journal `model-override` 事件（workflow 域），fold 取最新、替换不叠加（至多一个生效覆盖值）。配套术语：**生效模型** = pi 子进程当前实际使用的模型（审计权威 = pi session `model_change` 条目，热切后可与本回合盖章值不同）；**覆盖记录** = 覆盖意图的持久化半场（管未派发步骤/resume/重开），与**热切**半场（管在跑成员立即生效）构成同一意图的两半——只热切不记录会被下一回合 spawn 的旧 `--model` argv 压回。resume 生效模型三档回落：resume 显式参数 > 持久化覆盖记录 > run 创建时模型。**模型意图 / 历史事实（持久化二分）**：切换只写「意图」类载体（override 事件），永不修改「历史事实」类持久化（record.model 盖章、run-created.model、pi session model_change 条目）。机制 SSOT：[ADR-0129](adr/decisions.md)；用户通道 = 面板模型选择器 / `/subagent-model` 命令（runtime 经 prompt 斜杠命令出站点触达 pi extension，检查 `.githooks/check_prompt_outposts.py` 白名单）。
 
+### 派发模型档位（model tier）
+
+用户把「模型 + 思考等级」组合起的具名引用（如 `fast` / `deep`），派发工具（subagent_start / workflow_run / create_managed_session / set_session_model 等）按名传，spawn 边界**展开**（expansion）为 `provider/id:level` 词形（展开前露具体模型串则原样透传）。**档位表**（model tiers table）两级：全局默认表 `<agentDir>/config/model-tiers.json`、会话覆盖表 `<dataDir>/ext-sessions/<sid>/model-tiers.json`（ext-sessions 树域 13，删会话随整树回收），读侧三态 ok / empty / invalid（invalid 不回落另一张表），会话覆盖取代全局默认；run 发布快照后一个 run 内解析不随文件变化（run 级快照），下一条消息起新表生效。失败语义全部 fail-fast 派发数 0：空表传档位名 = `no_tiers`、未定义名 = `tier_not_found`（含可用档位清单）、损坏 = `tier_table_invalid`（含路径与原因）、目标模型不可用 = 现有分类化错误含档位名与配置值。与 [模型覆盖（modelOverride）](#模型覆盖modeloverride) 的边界：modelOverride 管具体模型/思考等级的运行中覆盖意图（压过一切），档位管派发时的具名引用展开；四象限解析规则表共用（[ADR-0218](adr/decisions.md)）。机制 SSOT：`packages/subagent-core/src/execution/assembly/model-tiers.ts` + `model-config-service.ts`；协议 = `packages/shared/src/protocol.ts` 档位域五 RPC（config 两 + session 三，view `ModelTiersView`）。
+
 ### ToolCall
 
 pi 引擎单次工具调用的记录。是数据模型的最小单位（bash、read、edit、write、subagent 等）。挂在 Message.toolCalls[] 上。

@@ -9,7 +9,7 @@
 // 命令形态：cd packages/subagent-core && node --import tsx ../../scripts/model-tiers-probe/b4-thinking-precedence.ts
 // （cwd = 包目录，源码 import 经包内 node_modules 链接解析 workspace 依赖——与
 // src/__tests__/model-tiers.test.ts 同一解析形态；真文件系统自建自删 mkdtemp。）
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 

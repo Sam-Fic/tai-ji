@@ -65,6 +65,7 @@ harness 必备能力（业务价值视角，2026-09-12 用户裁决）：
 | 工具调用过程展示 | bash/edit/read 过程与结果渲染、变更集展示 | 挂了只见黑盒 |
 | 权限审批闭环 | permission extension + GUI 审批浮层、approve/deny 透传 | yolo 模式不经审批；approve 模式下挂了工具卡死（边界判例 #7） |
 | 消息撤回 | direct/steer 投递路径撤回、草稿回填、派生面板随树重建（plan/todo/goal/scheduler）、上下文裁剪（撤回后模型不引用被撤内容）、定时任务不复活 | ADR-0076（产品承诺方向：会话树）；挂了 = 发错消息无法补救 + 派生残影误导（P1 契约 = 六错误码 fail-fast + 结构化 warn，已按此实现） |
+| 派发模型档位（model-tiers） | 全局默认表 + 会话覆盖两级档位表（读侧三态 ok/empty/invalid）、四入口派发展开（subagent_start / subagent_set_model / workflow_run / create_managed_session·set_session_model 按名展开为模型+思考等级）、run 级快照、系统提示注入段、composer 档位 popover 与行内联动/恢复继承/多视图同步/窄宽密度、设置页「模型档位」分区 | 挂了 = 派发回退失败可见：档位解析失败经现有分类化错误回执（tier_not_found / no_tiers / tier_table_invalid，含恢复动作），派发数 0 不产生半态；直接传具体模型串的派发不受影响（档位是可选便捷层，不动 P0 派发主链）。P1 契约 = fail-fast + 结构化错误（写侧九种非法表整条拒绝零落盘）；四象限解析规则表与模型解析共用单一语义源（ADR-0218）；验收 = e2e-map E2E-TIERS-01（探针族 + 七 UI 薄壳，verify-taiji P1 覆盖矩阵行） |
 
 ## 4. P2 — 常用辅助（挂了 = 基本可用，稍微忍受）
 

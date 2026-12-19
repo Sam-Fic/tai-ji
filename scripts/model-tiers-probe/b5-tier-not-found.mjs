@@ -101,7 +101,6 @@ return { ok: r.ok === true, errorText: r.ok === true ? "" : String(r.error && r.
 
   // 入口 4：脚本 agent({ model: "nope" }) —— 成员级失败分项（E13 逐调用），零 spawn
   mock.expect({ toolCalls: [{ name: 'workflow_run', args: { name: scriptPath, slug: 'b5-member' } }] })
-  const seq4 = mock.requests.length
   await pi.promptDialog('dispatch entry four')
   // runId 由引擎生成（slug 不是文件名）——扫 runs 目录唯一 journal。
   const runsDirAbs = runsDir(sid)

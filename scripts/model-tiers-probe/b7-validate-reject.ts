@@ -7,7 +7,7 @@
 //
 // 运行形态（acceptance.md B7 行）：cd packages/runtime && node --import tsx ../../scripts/model-tiers-probe/b7-validate-reject.ts
 // 输出契约：PASS/FAIL 行 + RESULT fail=M pass=N 尾行（harness Probe 同款）；exit 0/1。
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Probe } from './harness.mjs'
