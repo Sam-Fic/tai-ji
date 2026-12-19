@@ -138,15 +138,17 @@ function reload(): void {
   void navigate()
 }
 
+// 多源 getter 数组（Vue 逐元素比较）：单 getter 返回数组字面量时，任一依赖（含 props.artifact 对象本身）重算即触发重导航；
+// 切回产物后清单刷新换新 artifact 对象时的多余 navigate 会把 urlState 设回 loading 摧毁滚动容器（已恢复的 scrollTop 归 0，HS4）
 watch(
-  () => [props.artifact.artifactId, props.artifact.revision] as const,
+  [() => props.artifact.artifactId, () => props.artifact.revision],
   () => {
     void navigate()
   },
 )
 
 watch(
-  () => [bridge.height.value, bridge.status.value, urlState.value.kind] as const,
+  [() => bridge.height.value, () => bridge.status.value, () => urlState.value.kind],
   () => {
     void nextTick().then(tryRestoreScroll)
   },
