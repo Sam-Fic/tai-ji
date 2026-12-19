@@ -10,9 +10,10 @@
  * renderer main.ts bootstrap；port 实现收敛 renderer lib/ipc → electronAPI / core api
  * file 域），内核不 import transport、不懒探测 preload。
  *
- * 状态纪律：per-session inflight 分区（ADR-0049 同族——本模块无 Vue 实例状态，分区键即
- * sessionId）；无 entries 记账（每次 resolve 重拉——revision 驱动刷新语义，断连回看由
- * 容器保留旧 iframe URL 承载）；无轮询无定时器（ADR-0097/0190）。
+ * 状态纪律：per-session inflight + 完成缓存分区（ADR-0049 同族——本模块无 Vue 实例状态，
+ * 分区键即 sessionId）；完成缓存以 (session, path, revision) 为键、revision 内容寻址（A10，
+ * 第一批批后新增），命中零 RPC；revision 变化 = 新键重拉（刷新语义不变），断连回看仍由容器
+ * 保留旧 iframe URL 承载；无轮询无定时器（ADR-0097/0190）。
  */
 import { artifactsRelPathOf } from '@taiji/shared'
 import type { ArtifactCachePutResult, ArtifactLoopbackUrlResult, FileBinaryErrorCode } from '@taiji/shared'
@@ -47,6 +48,14 @@ interface ArtifactPreviewGlobalState { // oe-exempt:20261216:framework:编排层
   loopbackUrlPort: ArtifactPreviewLoopbackUrlPort | undefined
   /** sessionId → in-flight resolve Promise（同键并发共享，防双拉双写） */
   inflight: Map<string, Promise<ArtifactPreviewResolution>>
+  /** A10 完成结果缓存：键 = session\u0000path\u0000revision，值 = 成功 resolution。revision 是
+   *  内容寻址（相同 revision = 相同内容），命中直接复用，跳过 readBinary/cache-put/loopback
+   *  三跳（B6 的进程内形态；跨进程复用需磁盘端 revision 标记判定，判定不可靠 → 走原路径，
+   *  不做）。只缓存成功结果——失败不缓存，重试能真实重走链路。 */
+  completed: Map<string, ArtifactPreviewResolution>
+  /** 会话缓存令牌：dispose 换新（delete），完成回写凭引用匹配判「分区仍活着」——dispose 后
+   *  才 settle 的挂起编排不得把结果写回已清分区（事件序判定，无时间窗）。 */
+  tokens: Map<string, object>
 }
 
 function state(): ArtifactPreviewGlobalState {
@@ -57,6 +66,8 @@ function state(): ArtifactPreviewGlobalState {
       cachePutPort: undefined,
       loopbackUrlPort: undefined,
       inflight: new Map<string, Promise<ArtifactPreviewResolution>>(),
+      completed: new Map<string, ArtifactPreviewResolution>(),
+      tokens: new Map<string, object>(),
     }
   }
   return g[STATE_KEY] as ArtifactPreviewGlobalState
@@ -142,9 +153,20 @@ export async function resolveArtifactPreviewUrl(
   // HP5）——与 runtime readBinary 的归属校验同语义，这里先行短路省一次必败 RPC。
   const relPath = artifactsRelPathOf(absPath, sessionId)
   if (relPath === null) return { ok: false, reason: 'out_of_scope' }
-  const inflightKey = `${sessionId}\u0000${absPath}\u0000${revision}`
-  const inflight = s.inflight.get(inflightKey)
+  const cacheKey = `${sessionId}\u0000${absPath}\u0000${revision}`
+  // A10 完成缓存命中：同 (session, path, revision) 直接复用（revision 内容寻址）——零 RPC
+  // 零落盘零签发。revision 变（内容变）= 新键 → 走原路径重拉（刷新语义不变）。
+  const cached = s.completed.get(cacheKey)
+  if (cached) return cached
+  const inflight = s.inflight.get(cacheKey)
   if (inflight) return inflight
+  // 会话令牌：本编排所属的分区代（dispose 即 delete → 完成回写时引用不匹配 → 不落缓存）
+  let token = s.tokens.get(sessionId)
+  if (token === undefined) {
+    token = { session: sessionId }
+    s.tokens.set(sessionId, token)
+  }
+  const myToken = token
   const task = (async (): Promise<ArtifactPreviewResolution> => {
     try {
       // read 失败 = reject（Error.code ∈ FileBinaryErrorCode，transport error envelope 同源）
@@ -158,10 +180,14 @@ export async function resolveArtifactPreviewUrl(
       // readBinary 通道异常：Error.code 结构化提取（词表外 → read_failed 兑底）
       return { ok: false, reason: readFailureReason(e) }
     } finally {
-      s.inflight.delete(inflightKey)
+      s.inflight.delete(cacheKey)
     }
   })()
-  s.inflight.set(inflightKey, task)
+  s.inflight.set(cacheKey, task)
+  // A10：成功结果入完成缓存（凭令牌引用判定分区存活；失败不缓存，保证重试真实性）
+  void task.then((res) => {
+    if (res.ok && s.tokens.get(sessionId) === myToken) s.completed.set(cacheKey, res)
+  })
   return task
 }
 
@@ -197,14 +223,20 @@ export function decodeArtifactBase64Text(base64: string): string {
 }
 
 /**
- * 清理指定 session 的 in-flight 记账：useChat.disposeSession 编排调用（与
- * disposeImageSourceForSession 同点收敛）。
+ * 清理指定 session 的解析记账：useChat.disposeSession 编排调用（与
+ * disposeImageSourceForSession 同点收敛）。A10：in-flight 与完成缓存同清；令牌 delete
+ * 使 dispose 后才 settle 的挂起编排不把结果写回已清分区。
  */
 export function disposeArtifactPreviewForSession(sessionId: string): void {
   const s = state()
+  const prefix = `${sessionId}\u0000`
   for (const key of s.inflight.keys()) {
-    if (key.startsWith(`${sessionId}\u0000`)) s.inflight.delete(key)
+    if (key.startsWith(prefix)) s.inflight.delete(key)
   }
+  for (const key of s.completed.keys()) {
+    if (key.startsWith(prefix)) s.completed.delete(key)
+  }
+  s.tokens.delete(sessionId)
 }
 
 /** 测试复位（port 注入 + inflight 全清）。 */

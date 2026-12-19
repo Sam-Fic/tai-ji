@@ -7,7 +7,7 @@
  * reconcile 只产完整差集或显式错误（无阈值降级）；每会话顺序执行（Promise 链）。
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { dirname, join, relative, sep } from 'node:path'
 
@@ -36,11 +36,15 @@ export type ProviderLstat = {
   isSymbolicLink(): boolean
 }
 
+export type ProviderFileStat = { mtimeMs: number; size: number }
+
 export type ArtifactProviderFs = {
   exists(absPath: string): boolean
   walkFiles(root: string): Promise<string[]>
   readFile(absPath: string): Promise<Uint8Array>
   writeFileAtomic(absPath: string, content: string): Promise<void>
+  /** 摘要缓存的 stat 通道（mtimeMs/size）；缺省回落真实 fs.statSync。 */
+  stat?(absPath: string): ProviderFileStat
   /** 逐段 lstat（no-follow）；缺省回落真实 fs（注入替身应实现以保持可测）。 */
   lstat?(absPath: string): ProviderLstat
   /** 目录项名（no-follow）；缺省回落真实 fs。 */
@@ -76,6 +80,10 @@ const defaultFs: ArtifactProviderFs = {
   },
   lstat: (absPath) => lstatSync(absPath),
   readdir: (dir) => readdirSync(dir),
+  stat: (absPath) => {
+    const st = statSync(absPath)
+    return { mtimeMs: st.mtimeMs, size: st.size }
+  },
 }
 
 export type FileArtifactProviderOptions = {
@@ -112,6 +120,11 @@ function toPosixRel(root: string, absPath: string): string {
 
 type BaselineRecord = { revision: string; manifestHash: string }
 
+type ScanValue = { ref: ArtifactRef; file: DiscoveredArtifactFile; manifestHash: string }
+/** 产物级缓存条目：statSig 覆盖该产物全部参与文件（sidecar + 支撑文件）的 mtimeMs/size。 */
+type ScanEntryCache = { statSig: string; value: ScanValue }
+type SessionScanCache = { fileListSig: string; entries: Map<string, ScanEntryCache> }
+
 export class FileArtifactProvider implements ArtifactProvider {
   readonly id = 'file' as const
   private readonly fs: ArtifactProviderFs
@@ -120,6 +133,8 @@ export class FileArtifactProvider implements ArtifactProvider {
   private readonly baselines = new Map<string, Map<string, BaselineRecord>>()
   private readonly chains = new Map<string, Promise<unknown>>()
   private readonly reconcileErrors = new Map<string, ReconcileError>()
+  /** A1 摘要缓存（按会话，statSig 校验，纯内容派生语义不变）。 */
+  private readonly scanCache = new Map<string, SessionScanCache>()
 
   readonly invalidation = {
     subscribe: (listener: ArtifactInvalidationListener): (() => void) => {
@@ -145,6 +160,36 @@ export class FileArtifactProvider implements ArtifactProvider {
 
   private readdirOf(dir: string): string[] {
     return this.fs.readdir !== undefined ? this.fs.readdir(dir) : readdirSync(dir)
+  }
+
+  private statTagOf(absPath: string): string {
+    const st = this.fs.stat !== undefined ? this.fs.stat(absPath) : statSync(absPath)
+    return `${st.mtimeMs}:${st.size}`
+  }
+
+  /** 产物参与文件的 stat 指纹（sidecar 缺失记空段；支撑文件 stat 失败上抛——与读取路径
+   * ENOENT 同语义）。用于缓存命中判定与撕裂校验。 */
+  private statSigOf(root: string, file: DiscoveredArtifactFile): string {
+    const segs: string[] = []
+    const sidecarAbs = join(root, sidecarPathFor(file.entry).split('/').join(sep))
+    try {
+      segs.push(this.statTagOf(sidecarAbs))
+    } catch {
+      segs.push('')
+    }
+    for (const sup of file.supportingFiles) {
+      segs.push(sup, this.statTagOf(join(root, sup.split('/').join(sep))))
+    }
+    return segs.join('\u0000')
+  }
+
+  /** 读后校验用：stat 失败（读取期间被删/失访）视作撕裂信号而非扫描失败，不引入现状没有的失败模式。 */
+  private statSigLenient(root: string, file: DiscoveredArtifactFile): string | null {
+    try {
+      return this.statSigOf(root, file)
+    } catch {
+      return null
+    }
   }
 
   /**
@@ -192,12 +237,21 @@ export class FileArtifactProvider implements ArtifactProvider {
     return validateArtifactRelPath(rel)
   }
 
-  /** 扫描 artifacts 树并计算每个产物 revision + manifest 摘要。任何读取失败上抛。 */
-  private async scan(sessionId: string): Promise<Map<string, { ref: ArtifactRef; file: DiscoveredArtifactFile; manifestHash: string }>> {
+  /** 扫描 artifacts 树并计算每个产物 revision + manifest 摘要。任何读取失败上抛。
+   * A1 摘要缓存：computeContentDigest 是顺序流式 FNV（parts 按序 feed，状态不可拆分组合），
+   * per-file digest 无法拼出产物 revision——故缓存粒度为产物级 statSig（树文件清单指纹 +
+   * 该产物全部参与文件的 mtimeMs/size）；stat 全一致 → 复用上轮结果（零读零哈希），任一变化
+   * → 重读重算。revision 仍纯内容派生、逐字节不变。 */
+  private async scan(sessionId: string): Promise<Map<string, ScanValue>> {
     const root = this.rootOf(sessionId)
-    const result = new Map<string, { ref: ArtifactRef; file: DiscoveredArtifactFile; manifestHash: string }>()
+    const result = new Map<string, ScanValue>()
     const absFiles = await this.fs.walkFiles(root)
     const relFiles = absFiles.map((p) => toPosixRel(root, p))
+    // 排序后比对：目录项枚举顺序不稳定（不同 walk 间可能重排），排序消除假失效（只影响缓存命中，不影响正确性）
+    const fileListSig = [...relFiles].sort().join('\n')
+    const prevCache = this.scanCache.get(sessionId)
+    const reusable =
+      prevCache !== undefined && prevCache.fileListSig === fileListSig ? prevCache.entries : undefined
     const rawManifests = new Map<string, unknown>()
     for (const rel of relFiles) {
       if (!rel.endsWith('.artifact.json')) continue
@@ -206,39 +260,64 @@ export class FileArtifactProvider implements ArtifactProvider {
       rawManifests.set(rel, new TextDecoder().decode(bytes))
     }
     const discovered = discoverWithManifests(relFiles, rawManifests)
+    const entries = new Map<string, ScanEntryCache>()
     for (const file of discovered) {
-      const parts: Array<{ path: string; bytes: Uint8Array }> = []
-      for (const sup of file.supportingFiles) {
-        const abs = join(root, sup.split('/').join(sep))
-        const bytes = await this.fs.readFile(abs)
-        parts.push({ path: sup, bytes })
+      const artifactId = this.keyOf(sessionId, file.entry).artifactId
+      const cached = reusable?.get(file.entry)
+      if (cached !== undefined && cached.statSig === this.statSigOf(root, file)) {
+        entries.set(file.entry, cached)
+        result.set(artifactId, cached.value)
+        continue
       }
-      const rawManifest = rawManifests.get(sidecarPathFor(file.entry))
-      const manifestStr = rawManifest === undefined ? '' : String(rawManifest)
-      if (manifestStr !== '') parts.push({ path: sidecarPathFor(file.entry), bytes: new TextEncoder().encode(manifestStr) })
-      const revision = computeContentDigest(parts)
-      const manifestHash = manifestStr === '' ? '' : createHash('sha256').update(manifestStr).digest('hex')
-      const key = this.keyOf(sessionId, file.entry)
-      const ref: ArtifactRef = {
-        ...key,
-        kind: file.manifest?.kind ?? (file.kind as ArtifactRef['kind']),
-        ...(file.format !== undefined ? { format: file.format as ArtifactRef['format'] } : {}),
-        ...(file.title !== undefined ? { title: file.title } : {}),
-        ...(file.target !== undefined ? { target: file.target as ArtifactRef['target'] } : {}),
-        revision,
-      }
-      result.set(ref.artifactId, { ref, file, manifestHash })
+      const { value, statSig } = await this.scanEntryValue(root, sessionId, file, rawManifests)
+      if (statSig !== null) entries.set(file.entry, { statSig, value })
+      result.set(artifactId, value)
     }
+    this.scanCache.set(sessionId, { fileListSig, entries })
     return result
   }
 
-  private snapshotOf(scanned: Map<string, { ref: ArtifactRef; manifestHash: string }>): Map<string, BaselineRecord> {
+  /** 单产物读取 + 摘要（重算路径）。读取期间文件被改（读前后 stat 不一致，含读后被删）→
+   * statSig 返回 null，调用方不把本次结果入缓存（防撕裂摘要常驻，下轮重算）；本次返回值
+   * 语义与无缓存时一致（读到什么算什么）。 */
+  private async scanEntryValue(
+    root: string,
+    sessionId: string,
+    file: DiscoveredArtifactFile,
+    rawManifests: Map<string, unknown>,
+  ): Promise<{ value: ScanValue; statSig: string | null }> {
+    const sigBefore = this.statSigOf(root, file)
+    const parts: Array<{ path: string; bytes: Uint8Array }> = []
+    for (const sup of file.supportingFiles) {
+      const abs = join(root, sup.split('/').join(sep))
+      const bytes = await this.fs.readFile(abs)
+      parts.push({ path: sup, bytes })
+    }
+    const rawManifest = rawManifests.get(sidecarPathFor(file.entry))
+    const manifestStr = rawManifest === undefined ? '' : String(rawManifest)
+    if (manifestStr !== '') parts.push({ path: sidecarPathFor(file.entry), bytes: new TextEncoder().encode(manifestStr) })
+    const sigAfter = this.statSigLenient(root, file)
+    const revision = computeContentDigest(parts)
+    const manifestHash = manifestStr === '' ? '' : createHash('sha256').update(manifestStr).digest('hex')
+    const key = this.keyOf(sessionId, file.entry)
+    const ref: ArtifactRef = {
+      ...key,
+      kind: file.manifest?.kind ?? (file.kind as ArtifactRef['kind']),
+      ...(file.format !== undefined ? { format: file.format as ArtifactRef['format'] } : {}),
+      ...(file.title !== undefined ? { title: file.title } : {}),
+      ...(file.target !== undefined ? { target: file.target as ArtifactRef['target'] } : {}),
+      revision,
+    }
+    return { value: { ref, file, manifestHash }, statSig: sigAfter !== null && sigAfter === sigBefore ? sigAfter : null }
+  }
+
+  private snapshotOf(scanned: Map<string, Pick<ScanValue, 'ref' | 'manifestHash'>>): Map<string, BaselineRecord> {
     const m = new Map<string, BaselineRecord>()
     for (const [id, v] of scanned) m.set(id, { revision: v.ref.revision, manifestHash: v.manifestHash })
     return m
   }
 
-  private ensureBaseline(sessionId: string, scanned: Map<string, { ref: ArtifactRef; manifestHash: string }>): void {
+  private ensureBaseline(sessionId: string, scanned: Map<string, Pick<ScanValue, 'ref' | 'manifestHash'>>): void {
     if (!this.baselines.has(sessionId)) this.baselines.set(sessionId, this.snapshotOf(scanned))
   }
 
@@ -375,7 +454,7 @@ export class FileArtifactProvider implements ArtifactProvider {
   }
 
   private async doReconcile(sessionId: string): Promise<ReconcileResult> {
-    let scanned: Map<string, { ref: ArtifactRef; file: DiscoveredArtifactFile; manifestHash: string }>
+    let scanned: Map<string, ScanValue>
     try {
       scanned = await this.scan(sessionId)
     } catch (e) {
@@ -416,5 +495,14 @@ export class FileArtifactProvider implements ArtifactProvider {
   /** 让下次 list/reconcile 重新建立基线（会话激活 / 重启后静默）。 */
   resetBaseline(sessionId: string): void {
     this.baselines.delete(sessionId)
+  }
+
+  /** 会话回收（A13：session 真删除挂点调，组合根接线）：baselines / reconcileErrors /
+   *  scanCache 三个 per-session Map 分区全清（scanCache 是 statSig 校验的纯缓存，删除后
+   *  重建无害；会话整树已随删除回收，残留条目只会抬高遍历/GC）。 */
+  releaseSession(sessionId: string): void {
+    this.baselines.delete(sessionId)
+    this.reconcileErrors.delete(sessionId)
+    this.scanCache.delete(sessionId)
   }
 }

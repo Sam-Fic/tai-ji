@@ -4,7 +4,7 @@
  * 数据面 = RPC artifact.list / comment.list / comment.execute（拉为主 ADR-0097）；
  * 视图状态按 (ArtifactKey, owner) 分槽（会话激活期内存）；自动唤起边界复用 canvas 形态。
  */
-import { reactive, ref } from 'vue'
+import { markRaw, reactive, ref } from 'vue'
 import type { ArtifactKey, ArtifactRef, CommentCommand, CommentThread, ThreadView } from '@zhushanwen/extension-protocol'
 import type { OverlayContentKind } from '@taiji/shared'
 import { list as listArtifacts, type ArtifactListReply } from '../../transport/api/domains/artifact'
@@ -41,6 +41,17 @@ export type ArtifactSessionPartition = {
   /** (ArtifactKey, owner) 视图状态槽（内存） */
   viewStates: Map<string, unknown>
   closedByUser: Set<string>
+  /** A12 orphan 派生记忆化槽（markRaw 非响应式）：依赖 = 三条上游数组引用，槽本身
+   *  不参与响应式追踪（比较基准即引用）；分区生命周期随会话，无独立清理点。 */
+  orphanMemo: OrphanDeriveMemo | null
+}
+
+/** A12：orphan 派生缓存条目（deps 三引用 + 结果数组；deps 任一换引用即失效重算）。 */
+type OrphanDeriveMemo = {
+  artifacts: ArtifactRef[]
+  diagnostics: ArtifactListReply['diagnostics']
+  threads: CommentThread[]
+  result: CommentThreadView[]
 }
 
 function createPartition(): ArtifactSessionPartition {
@@ -58,6 +69,7 @@ function createPartition(): ArtifactSessionPartition {
     commentsLoaded: false,
     viewStates: new Map<string, unknown>(),
     closedByUser: new Set<string>(),
+    orphanMemo: null as OrphanDeriveMemo | null,
   }) as ArtifactSessionPartition
 }
 
@@ -127,7 +139,27 @@ export function markArtifactClosedByUser(sessionId: string, key: ArtifactKey): v
   p?.closedByUser.add(`${key.providerId}\u0000${key.artifactId}`)
 }
 
-export async function refreshArtifactsFor(sessionId: string): Promise<void> {
+/** A2 渲染侧 in-flight 合并：同会话并发 refresh 共享同一 Promise（参照 image-source-resolver
+ * resolveImageSrc 的 in-flight 模式），广播风暴（K 条 artifact.updated → K 次调用）只发一次 RPC。
+ * 完成即删（无论成败）：后续调用重新发起拉取；无定时器、无时间窗（ADR-0190）。
+ * 已知窗口：共享轮次拿到的清单不含「RPC 发出后、新 reconcile 完成」的变化，由下一事件边沿
+ * （工具结束广播/挂载刷新）兜底；现状双 RPC 并发反而存在完成乱序旧盖新的竞态，共享后消除。
+ * 登记表 §4 ⑧ EX-C：in-flight 去重簿记（条目持 Promise 本体非 GUI 数据，清单本体在分区） */
+// taste:allow-no-data-owner W24-EX-C
+const inflightArtifactRefresh = new Map<string, Promise<void>>()
+
+export function refreshArtifactsFor(sessionId: string): Promise<void> {
+  const inflight = inflightArtifactRefresh.get(sessionId)
+  if (inflight) return inflight
+  const task = doRefreshArtifactsFor(sessionId)
+  inflightArtifactRefresh.set(sessionId, task)
+  void task.finally(() => {
+    if (inflightArtifactRefresh.get(sessionId) === task) inflightArtifactRefresh.delete(sessionId)
+  })
+  return task
+}
+
+async function doRefreshArtifactsFor(sessionId: string): Promise<void> {
   const p = writableArtifactPartition(sessionId)
   if (!p) return
   p.listLoading = true
@@ -167,11 +199,19 @@ export async function refreshCommentsFor(sessionId: string, key?: ArtifactKey): 
 export function deriveOrphanFlaggedThreads(sessionId: string): CommentThreadView[] {
   const p = readArtifactPartition(sessionId)
   if (!p) return []
+  // A12 记忆化：deps 三数组引用全等即复用上次结果（每次 refresh 都整数组换引用，引用比对
+  // 即内容变化判定；数据语义未变的刷新——无变化广播后的重复拉取、多面板同源读取——不再
+  // 全量 map 新对象导致下游 computed 全链失效）。比较读 deps 本身建立了响应式依赖，缓存
+  // 命中不影响上游更新触发。
+  const memo = p.orphanMemo
+  if (memo !== null && memo.artifacts === p.artifacts && memo.diagnostics === p.diagnostics && memo.threads === p.threads) {
+    return memo.result
+  }
   const present = new Set(p.artifacts.map((a) => artifactKeyId(a)))
   const failed = new Set(
     p.diagnostics.filter((d) => d.reconcileError?.code === 'artifact_list_failed').map((d) => d.providerId),
   )
-  return p.threads.map((t) => {
+  const result = p.threads.map((t) => {
     const orphan: boolean | 'unknown' = failed.has(t.providerId)
       ? 'unknown'
       : present.has(artifactKeyId(t))
@@ -179,6 +219,9 @@ export function deriveOrphanFlaggedThreads(sessionId: string): CommentThreadView
         : true
     return { ...t, orphan }
   })
+  // markRaw：槽不参与深度响应式（deps/result 引用由上游数组变化驱动失效，自身无需追踪）
+  p.orphanMemo = markRaw({ artifacts: p.artifacts, diagnostics: p.diagnostics, threads: p.threads, result })
+  return result
 }
 
 export async function executeComment(sessionId: string, command: CommentCommand): Promise<void> {

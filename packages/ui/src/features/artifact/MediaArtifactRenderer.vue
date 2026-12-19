@@ -15,10 +15,13 @@
     </div>
     <div v-else ref="scrollRef" class="min-h-0 flex-1 overflow-auto bg-white" data-testid="artifact-media-scroll" @scroll="onScroll">
       <div :style="widthStyle" class="mx-auto">
+        <!-- C5：max-h-screen + object-contain 防超大图把布局高度撑到视口外（限高后等比缩放）；
+             decoding=async 让解码不阻塞主线程渲染。不动 widthStyle（target 宽度逻辑保持） -->
         <img
           :src="state.url"
           :alt="artifact.title ?? artifact.artifactId"
-          class="block max-w-full"
+          class="block max-h-screen max-w-full object-contain"
+          decoding="async"
           data-testid="artifact-media-img"
           @load="onImageLoad"
           @error="onImageError"

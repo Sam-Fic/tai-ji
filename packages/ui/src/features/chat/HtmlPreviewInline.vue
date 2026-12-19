@@ -169,7 +169,7 @@
         <!-- bg-white = 内容语义色例外（同 QR 码白底条款）：iframe 是用户 HTML 的浏览器式画布，
              白底对齐浏览器默认行为，预览不失真；非 UI 主题色，不随主题切换 -->
         <iframe
-          v-else-if="!fullscreenOpen"
+          v-else-if="!fullscreenOpen && !overlaySameArtifactOpen"
           data-testid="html-preview-frame"
           class="block w-full border-0 bg-white"
           :class="expanded ? 'h-[720px]' : 'h-[480px]'"
@@ -177,8 +177,8 @@
           :src="iframeSrc"
           title="html-preview"
         />
-        <!-- 全屏期间占位：内联 iframe 已卸载（单实例），但保留同一高度——否则消息流
-             高度在 Modal 后塌成 0、关闭瞬间列表跳一次 -->
+        <!-- 全屏 / 评审台同产物期间占位：内联 iframe 已卸载（单 iframe 实例执行脚本），但保留同一高度——否则消息流
+             高度在浮层后塌成 0、关闭瞬间列表跳一次 -->
         <div
           v-else
           data-testid="html-preview-frame-spacer"
@@ -254,6 +254,7 @@
 import { computed, onMounted, onUnmounted, ref, useSlots, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronDown, ChevronUp, FileCode2, Loader2, Maximize2, RefreshCw } from '@lucide/vue'
+import { getOverlayControlState, getWorkspaceState } from '@taiji/core/domain/overlay'
 import { Button } from '../../primitives/button'
 import HtmlPreviewFullscreenDialog from './HtmlPreviewFullscreenDialog.vue'
 import { useChatViewDeps } from './chat-view-deps'
@@ -354,6 +355,27 @@ const DEGRADE_LABEL_KEYS: Readonly<Record<string, string>> = {
 }
 
 const displayName = computed(() => basenameOf(trimmedPath.value) || trimmedPath.value || '—')
+
+// C4（artifact 基建性能优化第二批）：评审台浮层正在显示本会话同产物路径时卸载内联 iframe
+// （每个 sandbox iframe = 独立 OOPIF 进程 + 合成层，双开是纯放大；全屏 Dialog 单实例卸载
+// 同先例）。判定镜像 deriveArtifactOverlaySnapshot 的双源读法：overlay 开合态 + workspace
+// 显示面（l1/artifactKey）——浮层开着但当前 tab 不是 artifact（l1 切走）时不卸载；workspace
+// 壳切到 artifact tab 时照常卸载。artifactId 形态 = `${sessionId}/${rel}`（openArtifactTab
+// 同一拼接式）。关浮层 / 切走 tab 后 computed 翻 false，iframe 以同 src 重挂载（恢复语义与
+// 全屏 Dialog 关闭一致）。
+const overlaySameArtifactOpen = computed(() => {
+  const cur = getOverlayControlState().isOpen ? getOverlayControlState().current : null
+  if (cur === null || (cur.kind !== 'artifact' && cur.kind !== 'workspace')) return false
+  const sid = props.sessionId ?? ''
+  // 显示面 = workspace l1 + artifactKey（content.kind==='artifact' 时二者与 payload 同点写入
+  // ——openArtifactOverlay 先 openArtifactTab 再 openOverlay，顺序契约保证已就位）
+  const ws = getWorkspaceState()
+  if (ws.l1 !== 'artifact') return false
+  const key = ws.artifactKey
+  if (key === null || key.sessionId !== sid || resolvedPath.value === null) return false
+  const rel = artifactsRelPathOf(resolvedPath.value, sid)
+  return rel !== null && key.artifactId === `${sid}/${rel}`
+})
 const degradeText = computed(() => {
   const reason = degradeReason.value
   if (!reason) return ''

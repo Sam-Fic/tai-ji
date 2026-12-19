@@ -52,6 +52,11 @@ export class DesignCommentAdapter implements CommentAdapter {
   private readonly turnEndedFlags = new Set<string>()
   private readonly knownSessions = new Set<string>()
   private readonly inFlightSends = new Set<string>()
+  /** A5 会话内存副本（已应用恢复推导的派生视图）：写路径全在 per-session mutation 队列内
+   *  （save 是唯一写点），memo 读省去每次 list/get 的同步 readFile+JSON.parse。会话真删除
+   *  由 forgetSession 清（A13，组合根挂 session 销毁汇聚点）；外部改盘不在监控范围（非
+   *  taiji 自有状态，重启/会话重建兜底）。 */
+  private readonly loadedMemo = new Map<string, CommentThread[]>()
 
   constructor(opts: DesignCommentAdapterOptions = {}) {
     this.dataDir = opts.dataDir
@@ -90,14 +95,15 @@ export class DesignCommentAdapter implements CommentAdapter {
     this.markDispatchedSink = sink
   }
 
-  private load(sessionId: string): CommentThread[] {
-    const store = this.storeFor(sessionId)
-    const threads = store.load()
-    // 崩溃恢复：accepted 记录若不属于本进程在途发送（进程重启后），无回执来源 → 归 rejected
-    // 并释放 activeDeliveryId（事实驱动：不猜已送达，允许用户重发）；本进程在途发送不受影响。
-    // 只作用于内存副本，不落盘——这里写盘会绕过 per-session mutation 队列（存储写同序不变量，
-    // list() 触发的恢复重写曾与在途 execute 产生丢 dispatched 标记的竞态）；恢复推导幂等，
-    // 持久化由下一次入队 mutation 的 load→改→save 自然顺带完成。
+  /**
+   * 崩溃恢复推导（纯内存视图变换）：accepted 记录若不属于本进程在途发送（进程重启后），
+   * 无回执来源 → 归 rejected 并释放 activeDeliveryId（事实驱动：不猜已送达，允许用户重
+   * 发）；本进程在途发送不受影响。只作用于内存副本，不落盘——这里写盘会绕过 per-session
+   * mutation 队列（存储写同序不变量，list() 触发的恢复重写曾与在途 execute 产生丢
+   * dispatched 标记的竞态）；恢复推导幂等，持久化由下一次入队 mutation 的 load→改→save
+   * 自然顺带完成。
+   */
+  private deriveInMemory(threads: CommentThread[]): CommentThread[] {
     const stale = (d: { deliveryId: string; status: string; dispatched?: boolean }): boolean =>
       d.status === 'accepted' && d.dispatched !== true && !this.inFlightSends.has(d.deliveryId)
     return threads.map((t) => {
@@ -116,8 +122,36 @@ export class DesignCommentAdapter implements CommentAdapter {
     })
   }
 
+  /** A5：memo 命中零磁盘 IO；未命中读盘一次并做恢复推导后入 memo。返回浅拷贝——调用方
+   *  （execute 等）直接 push/按位替换元素数组，浅拷贝隔离使 save 失败时 memo 不被半途污染
+   *  （元素本体全仓按不可变替换约定，从不就地改）。 */
+  private load(sessionId: string): CommentThread[] {
+    const cached = this.loadedMemo.get(sessionId)
+    if (cached !== undefined) return cached.slice()
+    const derived = this.deriveInMemory(this.storeFor(sessionId).load())
+    this.loadedMemo.set(sessionId, derived)
+    return derived.slice()
+  }
+
   private save(sessionId: string, threads: CommentThread[]): void {
     this.storeFor(sessionId).save(threads)
+    // A5 写穿：memo = 本次落盘内容本身（不再二次 deriveInMemory——保存的线程本就来自已应用
+    // 推导的 load，且 startDelivery 的 save 先于 inFlightSends.add 执行，save 点二次推导会把
+    // 刚受理的在途投递误判 stale；推导只属 load 首读。）
+    this.loadedMemo.set(sessionId, threads)
+  }
+
+  /** 会话回收（A13：session 真删除挂点调，组合根接线）：memo / store 实例 / knownSessions /
+   *  turnEndedFlags（限本会话线程）全部清，knownSessions 跨会话归属遍历与「删后同 id 重建」
+   *  语义保持（重建 = storeFor 重新建 store，首次 load 重新读盘推导）。 */
+  forgetSession(sessionId: string): void {
+    const memo = this.loadedMemo.get(sessionId)
+    if (memo !== undefined) {
+      for (const t of memo) this.turnEndedFlags.delete(t.threadId)
+    }
+    this.loadedMemo.delete(sessionId)
+    this.stores.delete(sessionId)
+    this.knownSessions.delete(sessionId)
   }
 
   private corruptResult(sessionId: string): CommentCommandResult {

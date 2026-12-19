@@ -46,6 +46,23 @@ export class CommentService {
     }
   }
 
+  /**
+   * A6 变化检测基准：广播前的全量状态签名（threads+views 序列化）。广播每次触发 renderer
+   * 全量 comment.list + 派生重算 + 锚点解析——无变化的广播是纯放大（如无 applying 线程时
+   * 的 turn-end）。签名读经 adapter 内存副本（A5 memo）零磁盘 IO；序列化键序由「同源数据
+   * 两次构造同形」保证（adapter/视图均为同构 spread/map 构造，无运行时键序漂移源）。
+   */
+  private async stateSignature(sessionId: string): Promise<string> {
+    const res = await this.list(sessionId)
+    return JSON.stringify(res)
+  }
+
+  /** 变了才广播（A6）：签名不同 = 线程/视图真变。存储损坏等错误差异也计入签名（error
+   *  字段在 list 结果内，进入/退出错误态的边沿不丢广播）。 */
+  private notifyChangedIfMutated(sessionId: string, before: string, after: string): void {
+    if (after !== before) this.notifyChanged(sessionId)
+  }
+
   registerAdapter(adapter: CommentAdapter): void {
     this.adapters.set(adapter.providerId, adapter)
   }
@@ -104,6 +121,7 @@ export class CommentService {
         return { error: commentError('adapter_not_registered', `providerId=${command.key.providerId} 无评论适配器：核对 ArtifactKey 后重试`) }
       }
       try {
+        const before = await this.stateSignature(sessionId)
         const result = await adapter.execute(command)
         // 状态转移审计（事务边界单点，覆盖全部命令成败；载荷含 ArtifactKey + threadId + 原因码）
         logger.info('[comment] execute', {
@@ -114,7 +132,8 @@ export class CommentService {
           threadId: 'threadId' in command ? command.threadId : undefined,
           outcome: 'error' in result ? result.error.code : 'accepted' in result ? 'accepted' : 'applied',
         })
-        this.notifyChanged(sessionId)
+        // A6：同态幂等 / 无效转移等无写入结果不再广播（renderer 侧 execute 回执自会刷新自身）
+        this.notifyChangedIfMutated(sessionId, before, await this.stateSignature(sessionId))
         return result
       } catch (e) {
         // 封闭词表是契约（面板 / agent 按 code 分支）：词表内领域错误照旧透传；意外错误
@@ -146,13 +165,15 @@ export class CommentService {
   /** 生产回执桥：delivered/rejected 回执（来自 onSettled / onDeliveryFailure）。 */
   onDeliveryReceipt(receipt: DeliveryReceipt): Promise<InjectReceiptResult> {
     return this.enqueue(receipt.sessionId, async () => {
+      const before = await this.stateSignature(receipt.sessionId)
       const adapter = await this.findAdapterForThread(receipt.sessionId, receipt.threadId)
       if (adapter === undefined) {
         logger.warn('[comment] receipt no adapter', { sessionId: receipt.sessionId, threadId: receipt.threadId, deliveryId: receipt.deliveryId })
         return { ok: true }
       }
       const res = await this.deliverToAdapter(adapter, receipt)
-      this.notifyChanged(receipt.sessionId)
+      // A6：幂等回执 / 冲突拒绝（状态未变）不再广播
+      this.notifyChangedIfMutated(receipt.sessionId, before, await this.stateSignature(receipt.sessionId))
       return res
     })
   }
@@ -209,6 +230,7 @@ export class CommentService {
     const ids = parseCommentDeliveryIds(text)
     if (ids.length === 0) return Promise.resolve()
     return this.enqueue(sessionId, async () => {
+      const before = await this.stateSignature(sessionId)
       for (const deliveryId of ids) {
         const owner = await this.findDeliveryOwner(sessionId, deliveryId)
         if (owner === null) {
@@ -224,13 +246,15 @@ export class CommentService {
         }
         await this.deliverToAdapter(owner.adapter, receipt)
       }
-      this.notifyChanged(sessionId)
+      // A6：settled 文本未命中任何线程 / 幂等回执时不广播
+      this.notifyChangedIfMutated(sessionId, before, await this.stateSignature(sessionId))
     })
   }
 
   /** checked 路径 onDeliveryFailure 桥（持有 deliveryId，不经文本回查）。 */
   onDeliveryRejected(sessionId: string, deliveryId: string, reason: string): Promise<void> {
     return this.enqueue(sessionId, async () => {
+      const before = await this.stateSignature(sessionId)
       const owner = await this.findDeliveryOwner(sessionId, deliveryId)
       if (owner === null) return
       await this.deliverToAdapter(owner.adapter, {
@@ -240,13 +264,16 @@ export class CommentService {
         status: 'rejected',
         reason,
       })
-      this.notifyChanged(sessionId)
+      this.notifyChangedIfMutated(sessionId, before, await this.stateSignature(sessionId))
     })
   }
 
-  /** run 级结束（agent_settled）→ onTurnEnded 入队（只提供事实、不自动转态）。 */
+  /** run 级结束（agent_settled）→ onTurnEnded 入队（只提供事实、不自动转态）。A6：无
+   *  applying 线程时 turnEndedFlags/views 均不变 → 签名同 → 不广播（CM5 的 mustRespond
+   *  视图变化属真变化，签名不同照常广播，不丢）。 */
   onTurnEnded(sessionId: string): Promise<void> {
     return this.enqueue(sessionId, async () => {
+      const before = await this.stateSignature(sessionId)
       for (const adapter of this.adapters.values()) {
         try {
           await adapter.onTurnEnded(sessionId)
@@ -255,7 +282,7 @@ export class CommentService {
           logger.warn('[comment] onTurnEnded failed', { providerId: adapter.providerId, sessionId, error: e instanceof Error ? e.message : String(e) })
         }
       }
-      this.notifyChanged(sessionId)
+      this.notifyChangedIfMutated(sessionId, before, await this.stateSignature(sessionId))
     })
   }
 

@@ -1023,9 +1023,12 @@ describe('createPermissionRequestController 状态机（双壳共享）', () => 
 // ======================================================================
 
 // mock drawer 协同层：断言点击整行时 openSubagent 以 virtualId 被调（enteredFrom 已随 workflow tab 删除移除）
+// OVERLAY_REGISTRY：渲染链（HtmlPreviewInline → core overlay content-slots）模块级求值
+// 需要（空表 = 无内置浮层视图，对本测试断言面无影响；wave3-54 同因同修）。
 const { openSubagentMock } = vi.hoisted(() => ({ openSubagentMock: vi.fn() }))
 vi.mock('@taiji/core/domain/drawer', () => ({
   openSubagent: openSubagentMock,
+  OVERLAY_REGISTRY: [],
 }))
 
 // prefix 走 i18n（覆盖包级「t 返回 key」默认 mock）：断言渲染的是 zh 文案而非裸 key 透出

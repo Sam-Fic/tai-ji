@@ -503,7 +503,35 @@ describe('in-flight 去重与 dispose', () => {
     expect(loopbackUrl).toHaveBeenCalledTimes(2)
   })
 
-  it('dispose 清 per-session in-flight（挂起编排不再被后续同键请求共享）', async () => {
+  it('A10 完成缓存：同 (session, path, revision) 重复调用命中缓存，零新增 port 触达', async () => {
+    const read = vi.fn().mockResolvedValue({ ok: true, base64: 'PGh0bWw+', sha256: 'a'.repeat(64), size: 6 })
+    const cachePut = vi.fn().mockResolvedValue({ ok: true, path: '/cache/report.html' })
+    const loopbackUrl = vi.fn().mockResolvedValue({ ok: true, url: URL_OF(7) })
+    setup({ read, cachePut, loopbackUrl })
+    const first = await resolveArtifactPreviewUrl(SID, ABS, 7)
+    const second = await resolveArtifactPreviewUrl(SID, ABS, 7)
+    expect(second).toEqual(first)
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(cachePut).toHaveBeenCalledTimes(1)
+    expect(loopbackUrl).toHaveBeenCalledTimes(1)
+    // revision 变（内容变）= 新键重拉（刷新语义不变）
+    await resolveArtifactPreviewUrl(SID, ABS, 8)
+    expect(loopbackUrl).toHaveBeenCalledTimes(2)
+  })
+
+  it('A10 失败不缓存：同键重试真实重走链路', async () => {
+    const loopbackUrl = vi.fn()
+      .mockResolvedValueOnce({ ok: false, reason: 'unavailable' })
+      .mockResolvedValue({ ok: true, url: URL_OF(1) })
+    setup({ loopbackUrl })
+    const first = await resolveArtifactPreviewUrl(SID, ABS, 1)
+    expect(first).toEqual({ ok: false, reason: 'unavailable' })
+    const second = await resolveArtifactPreviewUrl(SID, ABS, 1)
+    expect(second).toEqual({ ok: true, url: URL_OF(1) })
+    expect(loopbackUrl).toHaveBeenCalledTimes(2)
+  })
+
+  it('dispose 清 per-session in-flight（挂起编排不再被后续同键请求共享；完成结果也不写回已清分区）', async () => {
     let release: (v: { ok: true; url: string }) => void = () => {}
     const loopbackUrl = vi.fn()
       // Once 队列按注册序消费：第1次挂起（dispose 目标）、后续立即 resolve
@@ -516,6 +544,16 @@ describe('in-flight 去重与 dispose', () => {
     disposeArtifactPreviewForSession(SID)
     release({ ok: true, url: URL_OF(1) })
     await first
+    await resolveArtifactPreviewUrl(SID, ABS, 1)
+    expect(loopbackUrl).toHaveBeenCalledTimes(2)
+  })
+
+  it('A10 dispose 清完成缓存：已成功解析的同键在 dispose 后重新编排（会话删除语义）', async () => {
+    const loopbackUrl = vi.fn().mockResolvedValue({ ok: true, url: URL_OF(1) })
+    setup({ loopbackUrl })
+    await resolveArtifactPreviewUrl(SID, ABS, 1)
+    expect(loopbackUrl).toHaveBeenCalledTimes(1)
+    disposeArtifactPreviewForSession(SID)
     await resolveArtifactPreviewUrl(SID, ABS, 1)
     expect(loopbackUrl).toHaveBeenCalledTimes(2)
   })
