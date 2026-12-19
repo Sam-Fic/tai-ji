@@ -302,6 +302,10 @@ export {
   getScopedModelsPath,
 } from "./execution/assembly/scoped-models.ts";
 
+// 派发模型档位读侧（model-tiers，E8）：runtime 读回与 pi 侧注入/解析共用的三态读
+// 单源（文件系统断言归探针；快照/展开状态归 ModelConfigService，见下方导出）。
+export { readEffectiveModelTiers } from "./execution/assembly/model-tiers.ts";
+
 // identity 重建常量与类型：session_start identity custom entry 的写入侧契约。
 export {
   IDENTITY_CUSTOM_TYPE,
@@ -652,6 +656,7 @@ export {
   formatAgentList,
   formatEmptyResourceList,
   formatModelList,
+  formatModelTierList,
   formatWorkflowList,
   sortByCodepoint,
   summarizeDescription,
@@ -660,6 +665,8 @@ export type {
   AgentEntry,
   InvalidResource,
   ModelEntry,
+  ModelTierEntry,
+  ModelTierListFormatOptions,
   WorkflowEntry,
 } from "./shared/injection-render.ts";
 // [2026-09-13 barrel 收窄] ListFormatOptions / ModelListFormatOptions

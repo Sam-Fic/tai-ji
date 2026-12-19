@@ -4020,13 +4020,18 @@
       "summary": "模型/档位四象限解析单元层：create_managed_session / subagent 派发 / set-model 共用一张规则表（模型+档位按指定、档位不可用→该模型最高可用档、仅档位→报错、仅模型→最高档、都不给→继承会话模型与档位）——L1 单测资产登记防漏",
       "scope": [
         "packages/subagent-core/src/execution/assembly/model-resolver.ts",
-        "packages/subagent-core/src/execution/assembly/model-config-service.ts"
+        "packages/subagent-core/src/execution/assembly/model-config-service.ts",
+        "packages/subagent-core/src/execution/assembly/model-tiers.ts"
       ],
       "layer": "L1",
       "assets": [
         {
           "kind": "spec",
           "ref": "packages/subagent-core/src/execution/__tests__/model-config-service.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/model-tiers.test.ts"
         }
       ],
       "trigger": "on-diff",

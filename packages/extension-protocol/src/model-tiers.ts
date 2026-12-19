@@ -1,0 +1,395 @@
+/**
+ * 派发模型档位（model tiers）契约纯模块——零依赖、零 IO、零 env，单列子入口不进
+ * 桶出口（aggregation / provider-store-paths 同型：自足纯模块 + 顶层 exports 语义
+ * 子入口，dist 对应物见 tsup entry）。
+ *
+ * 领域（设计 E1-E7）：档位 = 用户自定义的「id → 模型 + 可选自带思考档」映射，按会话
+ * 各自生效（会话覆盖文件整表取代全局默认表）。本模块承载两份档位文件共用的契约：
+ * 文件形态（`ModelTierTable`）、写侧校验（`validateModelTiers`）、读侧解析
+ * （`parseModelTierTable`）、生效表三态（`resolveEffectiveTable`）、档位引用展开
+ * （`expandTierRef`）与进程级解析槽（`MODEL_TIER_RESOLVER_SLOT_KEY`）。
+ *
+ * 为什么 thinkingLevel 枚举由调用方传入（D2 裁决 1）：本包零运行时依赖，不复制第四份
+ * 枚举（仓内已有 subagent-core THINKING_ORDER / shared PI_THINKING_LEVELS /
+ * session-manager THINKING_LEVELS 三份同值副本）——调用方各传自己的同源常量
+ * （subagent-core 传 THINKING_ORDER，runtime 传 PI_THINKING_LEVELS，值域相同由
+ * 同源常量保证），本模块只做「∈ 调用方枚举」的成员判定。
+ *
+ * 为什么档位 id 形态收窄到 `^[a-z][a-z0-9_-]{1,23}$`（F16）：解析判据「含 `/` 即
+ * 具体模型串」要求 id 不含 `/`；模型目录匹配是大小写敏感全等，id 放开大小写会制造
+ * 「Lite ≠ lite」双名误配；id 进 LLM 工具参数与注入段，与 pi 生态系统词汇一致取
+ * 小写。名称/数量不设词汇表（G9：纯用户数据，代码零档位名词汇）。
+ */
+
+/** 文件 `version` 字段的唯一合法值（读侧只认 1，其他版本按 invalid，不迁移）。 */
+export const MODEL_TIERS_VERSION = 1
+
+/** 档位文件名（两份同构文件共用：全局默认与会话覆盖）。 */
+export const MODEL_TIERS_FILENAME = 'model-tiers.json'
+
+/**
+ * 派发工具 `model` 字段的档位用法句（E16 六处 description 共享单源，F13）：追加在
+ * subagent_start / subagent_set_model / workflow_run / workflow_control(resume) /
+ * create_managed_session / set_session_model 六处 description 末尾，消除「只认
+ * provider/modelId」现文案与注入段的指引矛盾。api.md 契约句逐字单源——文案漂移
+ * 会让六处工具对 LLM 的说法分叉；不删各处既有 provider/modelId / CASE-SENSITIVE
+ * 字样（session-manager tool-schema.test.ts 依赖断言）。
+ */
+export const MODEL_TIER_USAGE_HINT =
+	'The model value may also be a tier id listed in <available_model_tiers> for this session; taiji expands it to the concrete model and thinking level shown.'
+
+/**
+ * 档位 id 形态：2–24 字符、小写字母开头、只含小写字母/数字/下划线/连字符——构造性
+ * 排除 `/` 与 `:`（与「含 `/` 即具体模型串」的解析判据、`provider/id:level` 后缀
+ * 语法无歧义）。
+ */
+export const MODEL_TIER_ID_PATTERN = /^[a-z][a-z0-9_-]{1,23}$/
+
+/** 单个档位：id + 展开目标模型（`provider/modelId`，不带 `:level`）+ 可选自带思考档。 */
+export interface ModelTier { // oe-exempt:20261220:framework:档位文件持久化契约类型先立（schema 单实现是契约常态），多形态无需求
+	id: string
+	model: string
+	/** 缺省 = 派发时该模型最高可用档（钳制语义归派发侧模型解析）。 */
+	thinkingLevel?: string
+}
+
+/** 档位表文件形态（全局默认与会话覆盖两份文件同构）。 */
+export interface ModelTierTable { // oe-exempt:20261220:framework:档位文件持久化契约类型先立（schema 单实现是契约常态），多形态无需求
+	version: typeof MODEL_TIERS_VERSION
+	tiers: ModelTier[]
+}
+
+/** 写侧校验结果：ok 携带规范化表（version 已补齐）；errors 逐条可读，直接进错误信封。 */
+export type ModelTiersValidation =
+	| { ok: true; table: ModelTierTable }
+	| { ok: false; errors: string[] }
+
+/**
+ * `provider/modelId` 形态（两段、无空白、无冒号——`:level` 后缀在写侧显式拒绝，
+ * 派发展开产物不需要本模块再判）。
+ */
+const MODEL_REF_PATTERN = /^[^/\s:]+\/[^/\s:]+$/
+
+/**
+ * 写侧校验（runtime 唯一写方在落盘前调用；B7 语义单源）。
+ *
+ * input 接受两种形态：`ModelTier[]` 数组，或 `{ tiers: ModelTier[] }`（带 version 时
+ * 必须 = 1）。校验项：id 形态（MODEL_TIER_ID_PATTERN）、表内唯一、model 为
+ * `provider/modelId` 两段且无 `:level` 后缀、thinkingLevel ∈ opts.allowedThinkingLevels
+ * （调用方传入枚举，见文件头 D2 裁决）。空表合法（= 清空档位）。
+ */
+export function validateModelTiers(
+  input: unknown,
+  opts: { allowedThinkingLevels: readonly string[] },
+): ModelTiersValidation {
+  const errors: string[] = []
+  let tiers: unknown
+  let version: unknown = MODEL_TIERS_VERSION
+  if (Array.isArray(input)) {
+    tiers = input
+  } else if (typeof input === 'object' && input !== null && Array.isArray((input as { tiers?: unknown }).tiers)) {
+    tiers = (input as { tiers: unknown }).tiers
+    version = (input as { version?: unknown }).version ?? MODEL_TIERS_VERSION
+  } else {
+    return {
+      ok: false,
+      errors: ['input must be a tier array or an object with a "tiers" array'],
+    }
+  }
+  if (version !== MODEL_TIERS_VERSION) {
+    errors.push(`version must be ${MODEL_TIERS_VERSION}, got ${JSON.stringify(version ?? null)}`)
+  }
+  const list = tiers as unknown[]
+  const seen = new Set<string>()
+  for (let i = 0; i < list.length; i++) {
+    const entry = list[i]
+    const at = `tiers[${i}]`
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      errors.push(`${at} must be an object with id/model`)
+      continue
+    }
+    const { id, model, thinkingLevel } = entry as Record<string, unknown>
+    if (typeof id !== 'string' || !MODEL_TIER_ID_PATTERN.test(id)) {
+      errors.push(
+        `${at}.id ${JSON.stringify(id ?? null)} must match /^[a-z][a-z0-9_-]{1,23}$/ (2-24 chars, lowercase first letter, no "/" or ":")`,
+      )
+    } else if (seen.has(id)) {
+      errors.push(`${at}.id ${JSON.stringify(id)} is duplicated in the tier table`)
+    } else {
+      seen.add(id)
+    }
+    if (typeof model !== 'string' || !MODEL_REF_PATTERN.test(model)) {
+      errors.push(
+        `${at}.model ${JSON.stringify(model ?? null)} must be a "provider/modelId" ref without a ":level" suffix`,
+      )
+    }
+    if (thinkingLevel !== undefined) {
+      if (typeof thinkingLevel !== 'string' || !opts.allowedThinkingLevels.includes(thinkingLevel)) {
+        errors.push(
+          `${at}.thinkingLevel ${JSON.stringify(thinkingLevel ?? null)} is not one of the allowed levels: ${opts.allowedThinkingLevels.join(', ')}`,
+        )
+      }
+    }
+  }
+  if (errors.length > 0) return { ok: false, errors }
+  return {
+    ok: true,
+    table: { version: MODEL_TIERS_VERSION, tiers: (tiers as ModelTier[]).map(stripAbsentThinkingLevel) },
+  }
+}
+
+/** 读侧解析结果：ok 携带表；reason 单条可读（首错 + 超量计数），进 invalid 快照与日志。 */
+export type ModelTierTableParse =
+	| { ok: true; table: ModelTierTable }
+	| { ok: false; reason: string }
+
+/**
+ * 读侧解析（已 JSON.parse 的文件内容）：`version` 必须 = 1（其他版本按 invalid 不猜、
+ * 不迁移——非功能设计「存储格式演进」条）；条目校验与写侧同规（首错即 reason），但
+ * thinkingLevel 只查形态不查枚举——读侧不持枚举（文件头 D2 裁决），值域由派发期模型
+ * supportedLevels 钳制兜底，枚举闸归写侧（design 表五「上限与枚举」登记）。
+ */
+export function parseModelTierTable(raw: unknown): ModelTierTableParse {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { ok: false, reason: 'not an object with version/tiers' }
+  }
+  const { version, tiers } = raw as Record<string, unknown>
+  if (version !== MODEL_TIERS_VERSION) {
+    return {
+      ok: false,
+      reason: `unsupported version ${JSON.stringify(version ?? null)} (expected ${MODEL_TIERS_VERSION})`,
+    }
+  }
+  if (!Array.isArray(tiers)) {
+    return { ok: false, reason: '"tiers" is not an array' }
+  }
+  const seen = new Set<string>()
+  for (let i = 0; i < tiers.length; i++) {
+    const entry = tiers[i]
+    const at = `tiers[${i}]`
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      return { ok: false, reason: `${at} must be an object with id/model` }
+    }
+    const { id, model, thinkingLevel } = entry as Record<string, unknown>
+    if (typeof id !== 'string' || !MODEL_TIER_ID_PATTERN.test(id)) {
+      return {
+        ok: false,
+        reason: `${at}.id ${JSON.stringify(id ?? null)} must match /^[a-z][a-z0-9_-]{1,23}$/`,
+      }
+    }
+    if (seen.has(id)) {
+      return { ok: false, reason: `${at}.id ${JSON.stringify(id)} is duplicated in the tier table` }
+    }
+    seen.add(id)
+    if (typeof model !== 'string' || !MODEL_REF_PATTERN.test(model)) {
+      return {
+        ok: false,
+        reason: `${at}.model ${JSON.stringify(model ?? null)} must be a "provider/modelId" ref without a ":level" suffix`,
+      }
+    }
+    if (thinkingLevel !== undefined && (typeof thinkingLevel !== 'string' || thinkingLevel === '')) {
+      return { ok: false, reason: `${at}.thinkingLevel must be a non-empty string when present` }
+    }
+  }
+  return {
+    ok: true,
+    table: { version: MODEL_TIERS_VERSION, tiers: (tiers as ModelTier[]).map(stripAbsentThinkingLevel) },
+  }
+}
+
+/** thinkingLevel 缺席（undefined）时从对象剥离，保证读回形态与写侧规范化一致。 */
+function stripAbsentThinkingLevel(tier: ModelTier): ModelTier {
+  return tier.thinkingLevel === undefined ? { id: tier.id, model: tier.model } : tier
+}
+
+// ---- 路径公式 ---------------------------------------------------------------
+
+/** 零依赖路径拼接（provider-store-paths joinPath 同款纯实现；本模块零 node 内置 import）。 */
+function joinPath(base: string, ...segments: string[]): string {
+  const sep = base.includes('\\') ? '\\' : '/'
+  const head = base.endsWith('/') || base.endsWith('\\') ? base : base + sep
+  return head + segments.join(sep)
+}
+
+/**
+ * 全局默认档位表绝对路径：`<agentDir>/config/model-tiers.json`（与 providers.json
+ * 同目录的 taiji 扩展域配置惯例——getProviderExtrasPath 同款）。
+ *
+ * @param agentDir pi agent 目录（runtime 传 getPiAgentDir()，pi 子树传官方
+ *   getAgentDir()，托管形态下两者同值）
+ */
+export function getModelTiersConfigPath(agentDir: string): string {
+  return joinPath(agentDir, 'config', MODEL_TIERS_FILENAME)
+}
+
+// ---- 生效表三态解析（E3）-----------------------------------------------------
+
+/** 单份档位文件的读取结果（IO 由调用方做，本模块零 fs）：missing = 文件不存在。 */
+export type ModelTiersFileRead =
+	| { kind: 'missing' }
+	| { kind: 'content'; raw: string; /** 内容来源路径（invalid 态回填用） */ path: string }
+
+/**
+ * 生效表读取三态（注入段与派发解析共用同一读结果——知识与决策同地）：
+ * - ok：生效表（source = 取代来源；会话覆盖存在即整表取代，不逐条合并）
+ * - empty：两份文件都不存在（source none）
+ * - invalid：生效文件存在但损坏——**不回落另一张表**（B9：回落会让注入段与派发解析
+ *   各自看到不同的表，无从归因），path + reason 显式带上。
+ */
+export type ModelTierTableRead =
+	| { status: 'ok'; source: 'session' | 'global'; table: ModelTierTable }
+	| { status: 'empty'; source: 'none' }
+	| { status: 'invalid'; source: 'session' | 'global'; path: string; reason: string }
+
+/**
+ * 生效表解析纯函数：会话文件存在 → 其内容三态；不存在 → 全局文件三态；都不存在 →
+ * empty。存在但损坏（非法 JSON / version ≠ 1 / schema 外）= invalid，不回落。
+ */
+export function resolveEffectiveTable(
+  session: ModelTiersFileRead,
+  global: ModelTiersFileRead,
+): ModelTierTableRead {
+  if (session.kind === 'content') {
+    const parsed = parseFileRead(session)
+    return parsed.ok
+      ? { status: 'ok', source: 'session', table: parsed.table }
+      : { status: 'invalid', source: 'session', path: session.path, reason: parsed.reason }
+  }
+  if (global.kind === 'content') {
+    const parsed = parseFileRead(global)
+    return parsed.ok
+      ? { status: 'ok', source: 'global', table: parsed.table }
+      : { status: 'invalid', source: 'global', path: global.path, reason: parsed.reason }
+  }
+  return { status: 'empty', source: 'none' }
+}
+
+/** 单份文件解析：missing → undefined（交给下一张表）；content → 解析结果。 */
+function parseFileRead(
+  read: ModelTiersFileRead & { kind: 'content' },
+): ModelTierTableParse {
+  let data: unknown
+  try {
+    data = JSON.parse(read.raw)
+  } catch (err) {
+    return { ok: false, reason: `invalid JSON (${err instanceof Error ? err.message : String(err)})` }
+  }
+  return parseModelTierTable(data)
+}
+
+// ---- 档位引用展开（E2）-------------------------------------------------------
+
+export type TierResolutionErrorCode = 'tier_not_found' | 'no_tiers' | 'tier_table_invalid'
+
+/**
+ * 档位引用展开结果：`model` = 含 `/` 的具体模型串透传；`tier` = 命中展开（thinkingLevel
+ * 为档位自带值，工具显式值优先的合成在派发侧）；`error` = 三类失败信封（message 含
+ * 恢复动作，零派发）。
+ */
+export type ModelTierResolution =
+	| { kind: 'model'; ref: string }
+	| { kind: 'tier'; id: string; model: string; thinkingLevel?: string }
+	| { kind: 'error'; code: TierResolutionErrorCode; message: string; availableTierIds: string[] }
+
+/**
+ * 档位引用展开单点（五个派发入口语义同源）：入参含 `/` → 具体模型串原样透传（档位表
+ * 存在也不劫持）；否则按会话生效表查 id——命中展开为 `provider/modelId` + 档位自带
+ * thinkingLevel；未命中按表三态分三类失败信封。
+ */
+export function expandTierRef(read: ModelTierTableRead, raw: string): ModelTierResolution {
+  if (raw.includes('/')) return { kind: 'model', ref: raw }
+  if (read.status === 'invalid') {
+    return {
+      kind: 'error',
+      code: 'tier_table_invalid',
+      message:
+				`The model tier table is invalid (${read.path}: ${read.reason}). ` +
+				'Repair the file, or reset the session override via the composer 档位 popover (恢复继承全局默认). No dispatch was performed.',
+      availableTierIds: [],
+    }
+  }
+  const tiers = read.status === 'ok' ? read.table.tiers : []
+  if (read.status !== 'ok' || tiers.length === 0) {
+    return {
+      kind: 'error',
+      code: 'no_tiers',
+      message:
+				`model "${raw}" looks like a tier id, but this session has no model tiers configured. ` +
+				'Add tiers in the composer "档位" popover or in Settings › 模型档位, or pass a concrete "provider/modelId[:thinkingLevel]".',
+      availableTierIds: [],
+    }
+  }
+  const hit = tiers.find((t) => t.id === raw)
+  if (hit === undefined) {
+    const available = [...tiers].map((t) => t.id).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    return {
+      kind: 'error',
+      code: 'tier_not_found',
+      message:
+				`model "${raw}" is not a model tier of this session and not a "provider/modelId" ref. ` +
+				`Available tiers: ${available.join(', ')} (see <available_model_tiers>). ` +
+				'Pass one of the listed tier ids, or pass a concrete "provider/modelId[:thinkingLevel]".',
+      availableTierIds: available,
+    }
+  }
+  return {
+    kind: 'tier',
+    id: hit.id,
+    model: hit.model,
+    ...(hit.thinkingLevel !== undefined ? { thinkingLevel: hit.thinkingLevel } : {}),
+  }
+}
+
+// ---- 进程级解析槽（C-ext-06 delivery-port 同款）------------------------------
+
+/**
+ * 进程级档位解析槽键（C-ext-06：Symbol.for + globalThis，防 jiti 多实例槽分裂）。
+ * subagent-core 在 session_start 装配（initModel）注册「快照优先、空则现读」的解析器；
+ * 不依赖 subagent-core 的扩展（session-manager 等）经 resolveModelTierRefSync 消费
+ * 同一快照语义。
+ */
+export const MODEL_TIER_RESOLVER_SLOT_KEY = Symbol.for('@zhushanwen/extension-protocol.modelTierResolver')
+
+/** 档位解析器签名（入参 = 工具 model 原串，出参 = expandTierRef 同形决议）。 */
+export type ModelTierResolver = (raw: string) => ModelTierResolution
+
+type ModelTierResolverSlot = { current: ModelTierResolver | undefined }
+
+// globalThis 无 symbol 索引签名，Reflect 安全读写（delivery-port 同款）。
+function getSlot(): ModelTierResolverSlot {
+  let slot = Reflect.get(globalThis, MODEL_TIER_RESOLVER_SLOT_KEY) as ModelTierResolverSlot | undefined
+  if (!slot) {
+    slot = { current: undefined }
+    Reflect.set(globalThis, MODEL_TIER_RESOLVER_SLOT_KEY, slot)
+  }
+  return slot
+}
+
+/** 注册/拆除（传 undefined）进程级档位解析器（subagent-core session_start 装配点调用）。 */
+export function registerModelTierResolver(fn: ModelTierResolver | undefined): void {
+  getSlot().current = fn
+}
+
+/** 读取进程级档位解析器（未注册 = undefined）。 */
+export function getModelTierResolver(): ModelTierResolver | undefined {
+  return getSlot().current
+}
+
+/**
+ * 经进程级槽同步展开档位引用。未注册（进程未装 subagent-workflow，无装配方）→
+ * no_tiers 错误信封（显式，不静默当空表——调用方据此给出可操作回执）。
+ */
+export function resolveModelTierRefSync(raw: string): ModelTierResolution {
+  const resolver = getSlot().current
+  if (resolver === undefined) {
+    return {
+      kind: 'error',
+      code: 'no_tiers',
+      message:
+				`model "${raw}" looks like a tier id, but no model tier resolver is available in this process ` +
+				'(subagent-workflow extension not loaded). Pass a concrete "provider/modelId[:thinkingLevel]".',
+      availableTierIds: [],
+    }
+  }
+  return resolver(raw)
+}

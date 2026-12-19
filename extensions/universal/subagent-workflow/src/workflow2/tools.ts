@@ -18,6 +18,7 @@ import { Text } from "@earendil-works/pi-tui";
 
 import { displayWorkflowName, THINKING_ORDER } from "@zhushanwen/subagent-core";
 import { Workflow2Error, isWorkflow2Error, isWorkflowRunId } from "@zhushanwen/subagent-core/workflow2";
+import { MODEL_TIER_USAGE_HINT } from "@zhushanwen/extension-protocol/model-tiers";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
 import { ID_PREVIEW_LENGTH } from "../interface/format/id-preview.ts";
@@ -85,7 +86,7 @@ const WorkflowRunParams = Type.Object({
 	name: Type.String({ description: "Absolute path to a single-file .js workflow script (supports ~/ expansion; must carry a /* @pi-meta */ block)." }),
 	args: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "Arguments passed to $ARGS; validated against the script's @pi-meta parameters schema." })),
 	slug: Type.Optional(Type.String({ maxLength: 35, description: "Short label (max 35 chars)." })),
-	model: Type.Optional(Type.String({ description: "Run-level initial model override (provider/modelId)." })),
+	model: Type.Optional(Type.String({ description: "Run-level initial model override (provider/modelId). " + MODEL_TIER_USAGE_HINT })),
 	thinkingLevel: Type.Optional(Type.Union(THINKING_ORDER.map((l) => Type.Literal(l)))),
 });
 
@@ -150,7 +151,7 @@ const WorkflowControlParams = Type.Object({
 	action: Type.Union([Type.Literal("status"), Type.Literal("abort"), Type.Literal("resume")], { description: "status: list runs or show one run's steps. abort: cancel a running run or discard an interrupted one. resume: resume an interrupted run from its frozen first-frame source." }),
 	runId: Type.Optional(Type.String({ description: "wf2 run id (required for abort/resume; optional for status single-run view)." })),
 	args: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "resume only: must deep-equal the first-frame args." })),
-	model: Type.Optional(Type.String({ description: "resume only: model override applied via model.overridden before replay." })),
+	model: Type.Optional(Type.String({ description: "resume only: model override applied via model.overridden before replay. " + MODEL_TIER_USAGE_HINT })),
 	thinkingLevel: Type.Optional(Type.Union(THINKING_ORDER.map((l) => Type.Literal(l)))),
 });
 

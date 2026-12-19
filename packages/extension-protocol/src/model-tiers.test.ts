@@ -1,0 +1,244 @@
+// model-tiers 契约纯函数测试（mock 型纯逻辑，零 IO）。
+// 覆盖：id 形态闸 / 写侧九类非法拒绝（B7 语义单源）/ 读侧三态与不回落（B9 语义）
+// / expandTierRef 三类失败信封与透传 / 进程级解析槽（C-ext-06 形态）。
+import { afterEach, describe, expect, it } from 'vitest'
+
+import {
+  MODEL_TIER_ID_PATTERN,
+  MODEL_TIERS_VERSION,
+  MODEL_TIER_RESOLVER_SLOT_KEY,
+  expandTierRef,
+  getModelTiersConfigPath,
+  getModelTierResolver,
+  parseModelTierTable,
+  registerModelTierResolver,
+  resolveEffectiveTable,
+  resolveModelTierRefSync,
+  validateModelTiers,
+  type ModelTierTableRead,
+} from './model-tiers'
+
+const ALLOWED = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+
+const okTable = (tiers: Array<{ id: string; model: string; thinkingLevel?: string }>) => ({
+  version: 1 as const,
+  tiers,
+})
+
+const okRead = (tiers: Array<{ id: string; model: string; thinkingLevel?: string }>, source: 'session' | 'global' = 'global'): ModelTierTableRead => ({
+  status: 'ok',
+  source,
+  table: okTable(tiers),
+})
+
+describe('MODEL_TIER_ID_PATTERN', () => {
+  it('合法形态：2-24 字符、小写字母开头、含 _ - 数字', () => {
+    expect(MODEL_TIER_ID_PATTERN.test('fast')).toBe(true)
+    expect(MODEL_TIER_ID_PATTERN.test('deep-think_2')).toBe(true)
+    expect(MODEL_TIER_ID_PATTERN.test('a'.repeat(24))).toBe(true)
+  })
+
+  it('非法形态：空串/单字符/大写/含 / 或 : / 25 字符/数字开头', () => {
+    expect(MODEL_TIER_ID_PATTERN.test('')).toBe(false)
+    expect(MODEL_TIER_ID_PATTERN.test('a')).toBe(false)
+    expect(MODEL_TIER_ID_PATTERN.test('Fast')).toBe(false)
+    expect(MODEL_TIER_ID_PATTERN.test('a/b')).toBe(false)
+    expect(MODEL_TIER_ID_PATTERN.test('a:b')).toBe(false)
+    expect(MODEL_TIER_ID_PATTERN.test('a'.repeat(25))).toBe(false)
+    expect(MODEL_TIER_ID_PATTERN.test('1fast')).toBe(false)
+  })
+})
+
+describe('validateModelTiers（写侧）', () => {
+  it('合法表 → ok 且 version 补齐、thinkingLevel 缺席剥离', () => {
+    const result = validateModelTiers(
+      [{ id: 'fast', model: 'mockllm/mock-fast', thinkingLevel: 'medium' }, { id: 'deep', model: 'mockllm/mock-deep' }],
+      { allowedThinkingLevels: ALLOWED },
+    )
+    expect(result).toEqual({
+      ok: true,
+      table: okTable([
+        { id: 'fast', model: 'mockllm/mock-fast', thinkingLevel: 'medium' },
+        { id: 'deep', model: 'mockllm/mock-deep' },
+      ]),
+    })
+  })
+
+  it('七种非法名逐条拒绝（首字符非小写字母/含 / /含 : /大写/25 字符/重名/空串）', () => {
+    const invalidNames = ['1fast', 'a/b', 'a:b', 'Fast', 'a'.repeat(25), '', 'x']
+    for (const name of invalidNames) {
+      const result = validateModelTiers([{ id: name, model: 'mockllm/mock-fast' }], { allowedThinkingLevels: ALLOWED })
+      expect(result.ok, `name=${JSON.stringify(name)}`).toBe(false)
+    }
+    const dup = validateModelTiers(
+      [{ id: 'fast', model: 'mockllm/mock-fast' }, { id: 'fast', model: 'mockllm/mock-deep' }],
+      { allowedThinkingLevels: ALLOWED },
+    )
+    expect(dup.ok).toBe(false)
+    if (!dup.ok) expect(dup.errors.some((e) => e.includes('duplicated'))).toBe(true)
+  })
+
+  it('model 带 :level 后缀 / 缺 provider 段 → 拒绝', () => {
+    const withLevel = validateModelTiers([{ id: 'fast', model: 'mockllm/mock-fast:medium' }], { allowedThinkingLevels: ALLOWED })
+    expect(withLevel.ok).toBe(false)
+    const bare = validateModelTiers([{ id: 'fast', model: 'mock-fast' }], { allowedThinkingLevels: ALLOWED })
+    expect(bare.ok).toBe(false)
+  })
+
+  it('thinkingLevel 不在调用方枚举 → 拒绝（枚举由调用方传入）', () => {
+    const result = validateModelTiers([{ id: 'fast', model: 'mockllm/mock-fast', thinkingLevel: 'ultra' }], {
+      allowedThinkingLevels: ALLOWED,
+    })
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.errors[0]).toContain('allowed levels')
+  })
+
+  it('空表合法（= 清空档位）', () => {
+    expect(validateModelTiers([], { allowedThinkingLevels: ALLOWED })).toEqual({ ok: true, table: { version: 1, tiers: [] } })
+  })
+
+  it('非数组非 {tiers} 输入 → errors 单条', () => {
+    expect(validateModelTiers('nope', { allowedThinkingLevels: ALLOWED }).ok).toBe(false)
+    expect(validateModelTiers(null, { allowedThinkingLevels: ALLOWED }).ok).toBe(false)
+  })
+
+  it('对象形态 version ≠ 1 → 拒绝；数组形态缺省 version 补 1', () => {
+    const bad = validateModelTiers({ version: 2, tiers: [] }, { allowedThinkingLevels: ALLOWED })
+    expect(bad.ok).toBe(false)
+    const good = validateModelTiers({ tiers: [{ id: 'fast', model: 'p/m' }] }, { allowedThinkingLevels: ALLOWED })
+    expect(good.ok).toBe(true)
+  })
+})
+
+describe('parseModelTierTable（读侧）', () => {
+  it('合法内容 → ok；version ≠ 1 按 invalid 不猜', () => {
+    expect(parseModelTierTable(okTable([{ id: 'fast', model: 'p/m' }])).ok).toBe(true)
+    const v2 = parseModelTierTable({ version: 2, tiers: [] })
+    expect(v2.ok).toBe(false)
+    if (!v2.ok) expect(v2.reason).toContain('unsupported version')
+  })
+
+  it('tiers 非数组 / 顶层非对象 → reason', () => {
+    expect(parseModelTierTable({ version: 1, tiers: 'x' }).ok).toBe(false)
+    expect(parseModelTierTable([1, 2]).ok).toBe(false)
+  })
+
+  it('损坏条目 → reason 含字段路径；重名 → reason', () => {
+    const badId = parseModelTierTable({ version: 1, tiers: [{ id: 'Bad', model: 'p/m' }] })
+    expect(badId.ok).toBe(false)
+    if (!badId.ok) expect(badId.reason).toContain('tiers[0].id')
+    const dup = parseModelTierTable({ version: 1, tiers: [{ id: 'aa', model: 'p/m' }, { id: 'aa', model: 'p/n' }] })
+    expect(dup.ok).toBe(false)
+    if (!dup.ok) expect(dup.reason).toContain('duplicated')
+  })
+
+  it('读侧 thinkingLevel 只查形态不查枚举（值域闸归写侧 + 派发期钳制）', () => {
+    const weird = parseModelTierTable({ version: 1, tiers: [{ id: 'fast', model: 'p/m', thinkingLevel: 'ultra' }] })
+    expect(weird.ok).toBe(true)
+  })
+})
+
+describe('resolveEffectiveTable（三态 + 不回落）', () => {
+  const content = (tiers: unknown, path: string) => ({ kind: 'content' as const, raw: JSON.stringify({ version: 1, tiers }), path })
+  const missing = { kind: 'missing' as const } as const
+
+  it('会话覆盖存在 → 整表取代全局（source session）', () => {
+    const read = resolveEffectiveTable(
+      content([{ id: 'fast', model: 's/m' }], '/session/model-tiers.json'),
+      content([{ id: 'fast', model: 'g/m' }], '/global/model-tiers.json'),
+    )
+    expect(read).toMatchObject({ status: 'ok', source: 'session' })
+    if (read.status === 'ok') expect(read.table.tiers[0]?.model).toBe('s/m')
+  })
+
+  it('会话缺失 → 全局三态；都缺失 → empty（source none）', () => {
+    const fromGlobal = resolveEffectiveTable(missing, content([{ id: 'fast', model: 'g/m' }], '/g.json'))
+    expect(fromGlobal).toMatchObject({ status: 'ok', source: 'global' })
+    expect(resolveEffectiveTable(missing, missing)).toEqual({ status: 'empty', source: 'none' })
+  })
+
+  it('会话损坏 → invalid 带路径与原因，不回落全局（B9）', () => {
+    const corrupt = { kind: 'content' as const, raw: '{not json', path: '/session/model-tiers.json' }
+    const read = resolveEffectiveTable(corrupt, content([{ id: 'fast', model: 'g/m' }], '/g.json'))
+    expect(read).toMatchObject({ status: 'invalid', source: 'session', path: '/session/model-tiers.json' })
+    if (read.status === 'invalid') expect(read.reason).toContain('invalid JSON')
+  })
+
+  it('会话缺失 + 全局损坏 → invalid（source global）', () => {
+    const schemaOut = { kind: 'content' as const, raw: JSON.stringify({ version: 9, tiers: [] }), path: '/g.json' }
+    const read = resolveEffectiveTable(missing, schemaOut)
+    expect(read).toMatchObject({ status: 'invalid', source: 'global', path: '/g.json' })
+  })
+})
+
+describe('expandTierRef（E2 展开单点）', () => {
+  const tiers = [
+    { id: 'fast', model: 'mockllm/mock-fast', thinkingLevel: 'medium' },
+    { id: 'deep', model: 'mockllm/mock-deep' },
+  ]
+  const read = okRead(tiers)
+
+  it('含 / → 具体模型串透传（表存在也不劫持）', () => {
+    expect(expandTierRef(read, 'mockllm/mock-deep:low')).toEqual({ kind: 'model', ref: 'mockllm/mock-deep:low' })
+  })
+
+  it('命中 → 展开为 model + 档位自带 thinkingLevel（缺席省略）', () => {
+    expect(expandTierRef(read, 'fast')).toEqual({ kind: 'tier', id: 'fast', model: 'mockllm/mock-fast', thinkingLevel: 'medium' })
+    expect(expandTierRef(read, 'deep')).toEqual({ kind: 'tier', id: 'deep', model: 'mockllm/mock-deep' })
+  })
+
+  it('未命中 → tier_not_found + 可用档位码点序', () => {
+    const err = expandTierRef(okRead([{ id: 'zeta', model: 'p/m' }, { id: 'alpha', model: 'p/n' }]), 'nope')
+    expect(err).toMatchObject({ kind: 'error', code: 'tier_not_found', availableTierIds: ['alpha', 'zeta'] })
+    if (err.kind === 'error') expect(err.message).toContain('Available tiers: alpha, zeta')
+  })
+
+  it('空表 → no_tiers；empty 表 → no_tiers', () => {
+    expect(expandTierRef(okRead([]), 'fast')).toMatchObject({ kind: 'error', code: 'no_tiers' })
+    expect(expandTierRef({ status: 'empty', source: 'none' }, 'fast')).toMatchObject({ kind: 'error', code: 'no_tiers' })
+  })
+
+  it('invalid → tier_table_invalid 带 path + reason + 恢复动作；含 / 仍透传', () => {
+    const invalid: ModelTierTableRead = { status: 'invalid', source: 'session', path: '/x/model-tiers.json', reason: 'bad' }
+    const err = expandTierRef(invalid, 'fast')
+    expect(err).toMatchObject({ kind: 'error', code: 'tier_table_invalid' })
+    if (err.kind === 'error') {
+      expect(err.message).toContain('/x/model-tiers.json')
+      expect(err.message).toContain('No dispatch was performed')
+    }
+    expect(expandTierRef(invalid, 'p/m')).toEqual({ kind: 'model', ref: 'p/m' })
+  })
+})
+
+describe('进程级解析槽（C-ext-06 形态）', () => {
+  afterEach(() => {
+    registerModelTierResolver(undefined)
+  })
+
+  it('槽键是 Symbol.for 字面量（跨 jiti 多实例同槽）', () => {
+    expect(MODEL_TIER_RESOLVER_SLOT_KEY).toBe(Symbol.for('@zhushanwen/extension-protocol.modelTierResolver'))
+  })
+
+  it('未注册 → getModelTierResolver undefined；resolveModelTierRefSync → no_tiers 信封', () => {
+    registerModelTierResolver(undefined)
+    expect(getModelTierResolver()).toBeUndefined()
+    const result = resolveModelTierRefSync('fast')
+    expect(result).toMatchObject({ kind: 'error', code: 'no_tiers' })
+    if (result.kind === 'error') expect(result.message).toContain('resolver')
+  })
+
+  it('注册后经槽消费同一决议；拆除后回落未注册语义', () => {
+    registerModelTierResolver((raw) => expandTierRef(okRead([{ id: 'fast', model: 'p/f', thinkingLevel: 'low' }]), raw))
+    expect(resolveModelTierRefSync('fast')).toMatchObject({ kind: 'tier', model: 'p/f', thinkingLevel: 'low' })
+    registerModelTierResolver(undefined)
+    expect(resolveModelTierRefSync('fast').kind).toBe('error')
+  })
+
+  it('版本常量 = 1（文件唯一合法版本）', () => {
+    expect(MODEL_TIERS_VERSION).toBe(1)
+  })
+
+  it('全局表路径公式：agentDir/config/model-tiers.json', () => {
+    expect(getModelTiersConfigPath('/home/u/.taiji/agent')).toBe('/home/u/.taiji/agent/config/model-tiers.json')
+  })
+})

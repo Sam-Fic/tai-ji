@@ -7,13 +7,21 @@
 // session_start 时经 initModel 注入 modelRegistry。
 
 import { EngineError } from "../engine/common/errors.ts";
+import { getLogger } from "../../core/logger.ts";
 import { AgentRegistry } from "./agent-registry.ts";
 import {
   DEFAULT_CONFIG,
   readGlobalConfig,
   type GlobalConfigReadResult,
 } from "./config.ts";
+import { readEffectiveModelTiers } from "./model-tiers.ts";
 import { readScopedModels } from "./scoped-models.ts";
+import {
+  expandTierRef,
+  registerModelTierResolver,
+  type ModelTierResolution,
+  type ModelTierTableRead,
+} from "@zhushanwen/extension-protocol/model-tiers";
 import {
   type AgentConfig,
   type ModelInfo,
@@ -100,6 +108,12 @@ export class ModelConfigService {
    */
   private readonly modelOverrides = new Map<string, ModelOverride>();
   /**
+   * run 级档位表快照（E4，「下一条消息生效」的机制本体）：注入器在 before_agent_start
+   * 现读发布、initModel（session_start 装配）现读播种；派发解析（resolveTierRef）
+   * 快照优先、未发布回落现读（B22）。undefined = 本进程尚未发布过（解析现读文件）。
+   */
+  private runTierTable: ModelTierTableRead | undefined;
+  /**
    * 内存 miss 的按域重建通道（晚绑定回调，装配注入）：chat 域从执行记录链最新记录的
    * modelOverride 字段重建（subagent-service 装配闭包 → store 查询），workflow 域从
    * run 事件流折叠产物重建（U4a 接线）。未注入 / 回调返回 undefined = 无覆盖。
@@ -120,10 +134,11 @@ export class ModelConfigService {
   // ── 生命周期（index.ts 调）──────────────────────────────
 
   /**
-   * session_start 注入。封装 3 步固定时序：
+   * session_start 注入。封装 4 步固定时序：
    *   1. reloadGlobalConfig（复用时拿最新 config）
    *   2. injectModelRegistry（fail-fast：null 抛错）
-   *   3. setSessionId
+   *   3. setSessionId + ctxModel/ctxThinking
+   *   4. 档位域装配：播种 run 级快照（现读一次）+ 注册进程级解析槽
    */
   initModel(init: ModelServiceSessionInit): void {
     // 1. 重载配置（agent 按需 loadByPath，无预热扫描）
@@ -139,6 +154,13 @@ export class ModelConfigService {
     this._sessionId = init.sessionId;
     this._ctxModel = init.ctxModel;
     this._ctxThinking = init.ctxThinking;
+
+    // 4. 档位域（model-tiers）：播种快照 + 进程级解析槽注册（幂等覆盖）。
+    //    注册面向不依赖本 Service 的扩展（session-manager 经 extension-protocol 槽
+    //    resolveModelTierRefSync 消费同一快照语义）；读失败由读侧三态收敛（invalid
+    //    显式态），此处仅兜底记日志不阻断装配（裸 pi 宿主无 dataDir → empty 表 + 日志）。
+    this.refreshRunTierTable();
+    registerModelTierResolver((raw) => this.resolveTierRef(raw));
   }
 
   /**
@@ -238,18 +260,120 @@ export class ModelConfigService {
   ): ResolvedModel {
     this.assertReady();
     const config = agentConfig ?? (agentRef ? this.agentRegistry.loadByPath(agentRef) : undefined);
+    // 档位展开（E11）先于纯函数：override.model / userOverride.model 命中档位名
+    // （无 "/" 且在本会话生效表）时展开为 provider/modelId + 档位自带 thinkingLevel
+    // （工具显式 thinkingLevel 优先；档位档不可用钳最高档由纯函数
+    // resolveThinkingLevel 兑底）；含 "/" 的具体模型串原样透传走既有四道门
+    // （scoped / catalog / auth / thinking 钳制）。失败即 throw（校验型失败，零派发）。
+    const expandedOverride = this.expandTierInOverride(override);
+    const expandedUserOverride = this.expandTierInUserOverride(userOverride);
     // ctxModel 优先用显式传入（execute 路径），其次用 session 缓存（renderCall 路径）。
     // ctxThinking 恒读 session 缓存（"都不指定"象限的继承源，无 per-call 语义）。
     // scopedAllowList 现读 providers.json（文件即真相，无快照陈旧；空数组 = 未启用）。
     return resolveModel(
       config,
       this.modelRegistry!,
-      override,
+      expandedOverride,
       ctxModel ?? this._ctxModel,
-      userOverride,
+      expandedUserOverride,
       readScopedModels(this.agentRegistryDir),
       this._ctxThinking,
     );
+  }
+
+  // ── 派发模型档位（model-tiers：快照 + 展开单点）────────────────────
+
+  /**
+   * 档位引用展开单点（五个派发入口共用；也是进程级解析槽注册的闭包本体）：
+   * 快照已发布 → 以快照为准（LLM 看到的注入段与解析用的表同源，T4）；未发布 →
+   * 现读文件（B22 回落语义，不回写快照）。含 "/" 的具体模型串由 expandTierRef
+   * 直接透传，不经表。
+   */
+  resolveTierRef(raw: string): ModelTierResolution {
+    const read = this.runTierTable ?? this.readTierTableNow();
+    return expandTierRef(read, raw);
+  }
+
+  /** 现读生效表并发布 run 级快照（initModel 播种；注入器每 run 现读后亦可直写）。 */
+  refreshRunTierTable(): ModelTierTableRead {
+    try {
+      const read = readEffectiveModelTiers(this._sessionId, this.agentRegistryDir);
+      this.runTierTable = read;
+      return read;
+    } catch (err) {
+      // 读侧已按三态收敛（IO 错误归 invalid），此分支理论不可达（如 sessionId 非法
+      // 形态被路径公式 fail-fast）：保持原快照不动，记日志不阻断装配。
+      getLogger("model-config").warn("[model-tiers] refresh failed; keeping previous snapshot", {
+        reason: err instanceof Error ? err.message : String(err),
+      });
+      return this.runTierTable ?? { status: "empty", source: "none" };
+    }
+  }
+
+  /** 直写 run 级快照（注入器 before_agent_start 现读后发布——注入段与解析同源）。 */
+  setRunTierTable(read: ModelTierTableRead): void {
+    this.runTierTable = read;
+  }
+
+  /** 当前 run 级快照（undefined = 未发布）。 */
+  getRunTierTable(): ModelTierTableRead | undefined {
+    return this.runTierTable;
+  }
+
+  /** 快照未发布时的现读通道（B22；不回写快照）。 */
+  private readTierTableNow(): ModelTierTableRead {
+    try {
+      return readEffectiveModelTiers(this._sessionId, this.agentRegistryDir);
+    } catch (err) {
+      getLogger("model-config").warn("[model-tiers] read failed; treating as empty", {
+        reason: err instanceof Error ? err.message : String(err),
+      });
+      return { status: "empty", source: "none" };
+    }
+  }
+
+  /** 壳展开：override 词形（model 可选）。返回原引用当无档位语义（透传零拷贝）。 */
+  private expandTierInOverride(
+    override?: { model?: string; thinkingLevel?: string },
+  ): { model?: string; thinkingLevel?: string } | undefined {
+    if (override === undefined || override.model === undefined || override.model.includes("/")) {
+      return override;
+    }
+    const expanded = this.expandTierOrFail(override.model, override.thinkingLevel);
+    return { ...override, model: expanded.model, thinkingLevel: expanded.thinkingLevel };
+  }
+
+  /** 壳展开：userOverride 词形（model 必填）。 */
+  private expandTierInUserOverride(
+    userOverride?: { model: string; thinkingLevel?: string },
+  ): { model: string; thinkingLevel?: string } | undefined {
+    if (userOverride === undefined || userOverride.model.includes("/")) {
+      return userOverride;
+    }
+    const expanded = this.expandTierOrFail(userOverride.model, userOverride.thinkingLevel);
+    return { ...userOverride, model: expanded.model, thinkingLevel: expanded.thinkingLevel };
+  }
+
+  /**
+   * 档位命中展开：工具显式 thinkingLevel 优先于档位自带值；展开失败（tier_not_found /
+   * no_tiers / tier_table_invalid）throw 带错误码前缀的 Error——文案经工具错误回执
+   * 直达 LLM（B5/B9 分类化回执的取证字样），message 由 expandTierRef 统一组装。
+   */
+  private expandTierOrFail(
+    raw: string,
+    explicitThinkingLevel: string | undefined,
+  ): { model: string; thinkingLevel?: string } {
+    const resolution = this.resolveTierRef(raw);
+    if (resolution.kind === "error") {
+      throw new Error(`${resolution.code}: ${resolution.message}`);
+    }
+    if (resolution.kind === "model") {
+      return { model: resolution.ref, thinkingLevel: explicitThinkingLevel };
+    }
+    return {
+      model: resolution.model,
+      thinkingLevel: explicitThinkingLevel ?? resolution.thinkingLevel,
+    };
   }
 
   /**

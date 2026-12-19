@@ -62,6 +62,7 @@ import {
   getSessionBtwDir as pureGetSessionBtwDir,
   getSessionCanvasesDir as pureGetSessionCanvasesDir,
   getSessionLogsDir as pureGetSessionLogsDir,
+  getSessionModelTiersPath as pureGetSessionModelTiersPath,
   getSessionPluginDataPath as pureGetSessionPluginDataPath,
   getSessionStoreDir as pureGetSessionStoreDir,
   getSessionSubagentMessageDir as pureGetSessionSubagentMessageDir,
@@ -402,6 +403,16 @@ export function getSessionWorkflowDir(sessionId: string, dataDir?: string): stri
 /** workflow run 状态记录目录（`<root>/<sessionId>/workflow/runs/`）。 */
 export function getSessionWorkflowRunsDir(sessionId: string, dataDir?: string): string {
   return pureGetSessionWorkflowRunsDir(sessionId, dataDir ?? getDataDir())
+}
+
+/**
+ * 派发模型档位覆盖文件（`<root>/<sessionId>/model-tiers.json`，域 13）。
+ *
+ * @param sessionId 会话 id（同域校验，非法 throw）
+ * @param dataDir   可选数据根目录（缺省读 getDataDir()，仅 runtime/main 合法）
+ */
+export function getSessionModelTiersPath(sessionId: string, dataDir?: string): string {
+  return pureGetSessionModelTiersPath(sessionId, dataDir ?? getDataDir())
 }
 
 /**

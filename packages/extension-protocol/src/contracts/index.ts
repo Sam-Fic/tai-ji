@@ -19,6 +19,7 @@ import { ManagedSessionNotifyContract as Contract19 } from "./managed-session-no
 import { ExtensionLogMemberReusePoolContract as Contract20 } from "./member-reuse-pool__log"
 import { ExtensionLogMigrateConfigContract as Contract21 } from "./migrate-config__log"
 import { ExtensionLogModelResolverContract as Contract22 } from "./model-resolver__log"
+import { ExtensionLogModelConfigContract as Contract22b } from "./model-config__log"
 import { ExtensionLogNetworkProxyContract as Contract23 } from "./network-proxy__log"
 import { ExtensionLogPendingNotificationsContract as Contract24 } from "./pending-notifications__log"
 import { PendingRegisterContract as Contract25 } from "./pending__register"
@@ -117,6 +118,7 @@ export const CONTRACTS = {
   'member-reuse-pool:log': { ...Contract20, id: 'member-reuse-pool:log' },
   'migrate-config:log': { ...Contract21, id: 'migrate-config:log' },
   'model-resolver:log': { ...Contract22, id: 'model-resolver:log' },
+  'model-config:log': { ...Contract22b, id: 'model-config:log' },
   'network-proxy:log': { ...Contract23, id: 'network-proxy:log' },
   'pending-notifications:log': { ...Contract24, id: 'pending-notifications:log' },
   'pending:register': { ...Contract25, id: 'pending:register' },

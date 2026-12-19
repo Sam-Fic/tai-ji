@@ -19,6 +19,7 @@ import {
 	type MarkerRpcResult,
 	type SessionManagerAction,
 } from "@zhushanwen/extension-protocol";
+import { MODEL_TIER_USAGE_HINT } from "@zhushanwen/extension-protocol/model-tiers";
 import { subscribeResumeReconcile } from "@zhushanwen/pi-delivery-port";
 import { getLogger, setPiHandle } from "@zhushanwen/pi-extension-logger";
 import { Type, type Static, type TObject } from "typebox";
@@ -51,7 +52,8 @@ const CreateManagedSessionParams = Type.Object({
 				'Model for the new session in "provider/modelId" format (e.g. "deepseek/deepseek-v4-pro"). '
 				+ 'CASE-SENSITIVE — must equal an available model exactly; unknown or unauthenticated '
 				+ 'models are rejected before the session is created (the error lists the available models). '
-				+ 'Omit to inherit the calling session\'s model. The result carries `modelId` — the model actually in effect.',
+				+ 'Omit to inherit the calling session\'s model. The result carries `modelId` — the model actually in effect. '
+				+ MODEL_TIER_USAGE_HINT,
 		}),
 	),
 	thinkingLevel: Type.Optional(
@@ -77,7 +79,8 @@ const SetSessionModelParams = Type.Object({
 	model: Type.String({
 		description:
 			'Model in "provider/modelId" format — CASE-SENSITIVE and must equal an available model exactly; '
-			+ 'an unknown model fails before anything changes.',
+			+ 'an unknown model fails before anything changes. '
+			+ MODEL_TIER_USAGE_HINT,
 	}),
 	thinkingLevel: Type.Optional(
 		Type.Unsafe<string>({ type: "string", enum: [...THINKING_LEVELS], description:
