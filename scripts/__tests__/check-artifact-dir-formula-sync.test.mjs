@@ -453,6 +453,18 @@ const runtimeArchivePathsSrc = () =>
     ``,
   ].join('\n')
 
+// 第十二组（域 artifacts renderer 镜像）fixture：main.ts artifactEntryAbsPath 模板字面量
+// 裸字面量形态（浏览器 bundle 不能 import Node-only shared paths）。
+const rendererMainSrc = ({ storeSegment = 'ext-sessions', artifactsSegment = 'artifacts' } = {}) =>
+  [
+    `function artifactEntryAbsPath(dataDir: string, sessionId: string, artifactId: string): string {`,
+    '  const prefix = `${sessionId}/`',
+    '  const relPath = artifactId.startsWith(prefix) ? artifactId.slice(prefix.length) : artifactId',
+    `  return \`\${dataDir.replace(/\\/$/, '')}/${storeSegment}/\${sessionId}/${artifactsSegment}/\${relPath}\``,
+    `}`,
+    ``,
+  ].join('\n')
+
 const rendererArchiveReferenceSrc = ({
   headerLiteral = '状态: 已归档 (archived) — 完整内容已压缩离线，以下仅为摘要',
   restoreNote = '注: 如需完整历史，请让用户在归档列表中恢复该会话。',
@@ -539,7 +551,7 @@ const coreSpillSrc = ({ reexport = true } = {}) =>
  * overrides 覆盖任一侧公式（漂移注入点），missing 指定不落盘的文件。root/落盘/清理/
  * 守卫副本装置见 guard-mirror.mjs。
  */
-function makeMirror({ shared = {}, mirror = {}, runtime = {}, bte = {}, sr = {}, srRoots = {}, sharedArchive = {}, srLedger = {}, runtimeArchive = {}, rendererRef = {}, retryRules = {}, retryRulesEngine = {}, llmShared = {}, retryRulesPkg = {}, psp = {}, coreArtifacts = {}, spill = {}, missing = [] } = {}) {
+function makeMirror({ shared = {}, mirror = {}, runtime = {}, bte = {}, sr = {}, srRoots = {}, sharedArchive = {}, srLedger = {}, runtimeArchive = {}, rendererRef = {}, rendererMain = {}, retryRules = {}, retryRulesEngine = {}, llmShared = {}, retryRulesPkg = {}, psp = {}, coreArtifacts = {}, spill = {}, missing = [] } = {}) {
   return makeGuardMirror({
     prefix: 'artifact-formula-fx-',
     files: {
@@ -554,6 +566,7 @@ function makeMirror({ shared = {}, mirror = {}, runtime = {}, bte = {}, sr = {},
       'extensions/universal/session-reader/src/discovery/archive-ledger.ts': srArchiveLedgerSrc(srLedger),
       'packages/runtime/src/services/archive/archive-paths.ts': runtimeArchivePathsSrc(runtimeArchive),
       'packages/renderer/src/components/archive/agent-reference-format.ts': rendererArchiveReferenceSrc(rendererRef),
+      'packages/renderer/src/main.ts': rendererMainSrc(rendererMain),
       'packages/runtime/src/services/remote-config/remote-retry-rules.ts': runtimeRetryRulesSrc(retryRules),
       'packages/pi-subagent-cli/src/retry-rules-classification.ts': engineRetryRulesSrc(retryRulesEngine),
       'extensions/shared/llm-shared/src/config.ts': llmSharedConfigSrc(llmShared),
@@ -611,6 +624,9 @@ describe('CLI 集成（守卫脚本 × tmp mirror）', () => {
       // 第十一组（域 2，M2 组交付文件公式单点）：subagent-core artifacts 公式 + spill 薄壳
       expect(r.stdout).toContain(`域 2 artifacts 域段一致（'artifacts'，shared ${SHARED_FN} ↔ subagent-core sessionArtifactsDir）`)
       expect(r.stdout).toContain('域 2 spill 薄壳保持 runArtifactsDir re-export（公式单源，runtime 消费侧零改动）')
+      // 第十二组（域 artifacts renderer 镜像）：main.ts artifactEntryAbsPath 模板字面量
+      expect(r.stdout).toContain(`域 artifacts renderer 存储树根段一致（'ext-sessions'，shared ↔ renderer main.ts 镜像）`)
+      expect(r.stdout).toContain(`域 artifacts renderer 域段一致（'artifacts'，shared ${SHARED_FN} ↔ renderer main.ts 镜像）`)
     } finally {
       fx.cleanup()
     }
