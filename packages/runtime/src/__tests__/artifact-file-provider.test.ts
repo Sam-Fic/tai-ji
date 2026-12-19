@@ -30,6 +30,21 @@ class MemFs implements ArtifactProviderFs {
   async writeFileAtomic(absPath: string, content: string): Promise<void> {
     this.files.set(this.norm(absPath), Buffer.from(content, 'utf8'))
   }
+  lstat(absPath: string): { isFile(): boolean; isSymbolicLink(): boolean } {
+    const exists = this.files.has(this.norm(absPath))
+    return { isFile: () => exists, isSymbolicLink: () => false }
+  }
+  readdir(dir: string): string[] {
+    const prefix = this.norm(dir).replace(/\/$/, '') + '/'
+    const names = new Set<string>()
+    for (const k of this.files.keys()) {
+      if (!k.startsWith(prefix)) continue
+      const rest = k.slice(prefix.length)
+      const slash = rest.indexOf('/')
+      names.add(slash === -1 ? rest : rest.slice(0, slash))
+    }
+    return [...names]
+  }
 }
 
 const SID = 'sid-test'

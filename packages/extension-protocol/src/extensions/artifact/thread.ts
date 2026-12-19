@@ -25,6 +25,8 @@ export type DeliveryRecord = {
   status: DeliveryRecordStatus
   reason?: string
   at: number
+  /** sendDelivery 已确认受理（同步/异步发送成功）；崩溃恢复判据：accepted 且未 dispatched 视为发送未确认 */
+  dispatched?: boolean
 }
 
 export type CommentThread = ArtifactKey & {
@@ -73,14 +75,16 @@ export function parseCommentDeliveryId(text: string): string | null {
   return ids.length > 0 ? (ids[ids.length - 1] ?? null) : null
 }
 
-/** 评论块内用户/产物文本的单行化转义：压平换行并消除定界符与标记语法（防闭合段 / 伪造段）。 */
+/**
+ * 评论块内用户/产物文本的单行化转义：压平换行（伪造段需要换行）并中性化定界标签与
+ * 回执标记词法（闭合段 / 伪造回执只需这两类 token）；普通尖括号 / 方括号保持原样，
+ * 避免把用户写的 HTML / 代码评论改写为实体串失真。
+ */
 function escapeBlockText(s: string): string {
   return s
     .replace(/\r\n|\r|\n/g, ' ')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/\[/g, '&#91;')
-    .replace(/\]/g, '&#93;')
+    .replace(/<\/?attached-artifact-comments/gi, (m) => `&lt;${m.slice(1)}`)
+    .replace(/\[taiji-comment-delivery:/g, '&#91;taiji-comment-delivery:')
 }
 
 function anchorSummary(anchor: Anchor): string {
@@ -119,7 +123,7 @@ export function renderCommentDeliveryBlock(
 ): string {
   const lines: string[] = []
   lines.push(
-    `<attached-artifact-comments provider="${ref.providerId}" artifact="${ref.artifactId}" session="${ref.sessionId}">`,
+    `<attached-artifact-comments provider="${escapeBlockText(ref.providerId)}" artifact="${escapeBlockText(ref.artifactId)}" session="${escapeBlockText(ref.sessionId)}">`,
   )
   lines.push(
     '以下是用户对产物的评审评论。请只处理这些评论并对每个线程调用 artifact_comment_respond 给出结论（adopted / rejected + note）；不要修改评论之外的产物内容。',
@@ -127,7 +131,7 @@ export function renderCommentDeliveryBlock(
   threads.forEach((thread, i) => {
     const deliveryId = deliveryIds[i]
     lines.push('')
-    lines.push(`## thread ${thread.threadId} (state=${thread.state})`)
+    lines.push(`## thread ${escapeBlockText(thread.threadId)} (state=${escapeBlockText(thread.state)})`)
     lines.push(`anchor: ${escapeBlockText(anchorSummary(thread.anchor))}`)
     lines.push(`baseRevision: ${escapeBlockText(thread.baseRevision)}`)
     lines.push(`body: ${escapeBlockText(thread.body)}`)

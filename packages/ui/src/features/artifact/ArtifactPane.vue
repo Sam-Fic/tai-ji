@@ -248,11 +248,12 @@ async function onThreadAction(thread: { threadId: string; sessionId: string; pro
 async function onSendOpen(): Promise<void> {
   for (const t of artifactThreads.value) {
     if (t.state !== 'open' && t.state !== 'applying') continue
-    await executeComment(props.sessionId, {
-      type: 'deliver',
-      key: { sessionId: t.sessionId, providerId: t.providerId, artifactId: t.artifactId },
-      threadId: t.threadId,
-    })
+    const key = { sessionId: t.sessionId, providerId: t.providerId, artifactId: t.artifactId }
+    if (t.state === 'applying') {
+      await executeComment(props.sessionId, { type: 'action', key, threadId: t.threadId, actionId: 'resend' })
+    } else {
+      await executeComment(props.sessionId, { type: 'deliver', key, threadId: t.threadId })
+    }
   }
 }
 

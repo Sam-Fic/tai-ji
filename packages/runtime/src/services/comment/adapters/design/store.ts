@@ -6,7 +6,7 @@
  * 原子写临时文件名进程唯一（pid + uuid）；文件 0600 / 目录 0700；会话整树已删时不得重建。
  */
 import { randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { CommentThread } from '@zhushanwen/extension-protocol'
 import { getDataDir, getSessionCommentsDir } from '@taiji/shared/paths'
@@ -25,6 +25,7 @@ export type CommentsFs = {
   renameSync(from: string, to: string): void
   mkdirSync(path: string, opts?: { recursive?: boolean; mode?: number }): void
   lstatSync?(path: string): { isFile(): boolean }
+  readdirSync?(dir: string): string[]
   sessionRootExists?(dir: string): boolean
 }
 
@@ -35,6 +36,7 @@ const defaultFs: CommentsFs = {
   renameSync,
   mkdirSync: (p, opts) => mkdirSync(p, { recursive: true, ...(opts?.mode !== undefined ? { mode: opts.mode } : {}) }),
   lstatSync: (p) => lstatSync(p),
+  readdirSync: (d) => readdirSync(d),
   sessionRootExists: (dir) => existsSync(dir),
 }
 
@@ -69,13 +71,29 @@ export class DesignCommentsStore {
     return this.file
   }
 
+  /** comments 目录下与主文件同名的进程唯一写临时文件（comments.json.<pid>-<uuid>.tmp）。 */
+  private strayTmpNames(): string[] {
+    if (!this.fs.readdirSync) return []
+    let names: string[]
+    try {
+      names = this.fs.readdirSync(this.dir)
+    } catch {
+      return []
+    }
+    return names
+      .filter((n) => /^comments\.json\.\d+-[0-9a-fA-F-]+\.tmp$/.test(n))
+      .map((n) => join(this.dir, n))
+  }
+
   load(): CommentThread[] {
     if (!this.fs.existsSync(this.file)) {
-      // 崩溃残留：主文件缺失但有旧式固定名 tmp → 不得静默当空数组（全部线程静默消失）
+      // 崩溃残留：主文件缺失但存在任意写临时文件（旧固定名或进程唯一名）→ 不得静默当空数组
       const legacyTmp = `${this.file}.tmp`
-      if (this.fs.existsSync(legacyTmp)) {
+      const strayTmp = this.strayTmpNames()
+      if (this.fs.existsSync(legacyTmp) || strayTmp.length > 0) {
+        const names = [this.fs.existsSync(legacyTmp) ? legacyTmp : '', ...strayTmp].filter((x) => x !== '')
         throw new CommentsStoreCorruptError(
-          `comments.json 缺失但存在崩溃残留临时文件 ${legacyTmp}：人工确认内容后改名为 comments.json 或删除残留后重试`,
+          `comments.json 缺失但存在崩溃残留临时文件 ${names.join(', ')}：人工确认内容后改名为 comments.json 或删除残留后重试`,
         )
       }
       return []

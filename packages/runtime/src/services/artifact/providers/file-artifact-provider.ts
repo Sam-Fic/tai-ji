@@ -30,11 +30,20 @@ import {
 } from '@zhushanwen/extension-protocol'
 import { getDataDir, getSessionArtifactsDir } from '@taiji/shared/paths'
 
+export type ProviderLstat = {
+  isFile(): boolean
+  isSymbolicLink(): boolean
+}
+
 export type ArtifactProviderFs = {
   exists(absPath: string): boolean
   walkFiles(root: string): Promise<string[]>
   readFile(absPath: string): Promise<Uint8Array>
   writeFileAtomic(absPath: string, content: string): Promise<void>
+  /** 逐段 lstat（no-follow）；缺省回落真实 fs（注入替身应实现以保持可测）。 */
+  lstat?(absPath: string): ProviderLstat
+  /** 目录项名（no-follow）；缺省回落真实 fs。 */
+  readdir?(dir: string): string[]
 }
 
 const defaultFs: ArtifactProviderFs = {
@@ -47,6 +56,7 @@ const defaultFs: ArtifactProviderFs = {
     const walk = (dir: string): void => {
       for (const ent of readdirSync(dir, { withFileTypes: true })) {
         const p = join(dir, ent.name)
+        if (ent.isSymbolicLink()) continue
         if (ent.isDirectory()) walk(p)
         else if (ent.isFile()) out.push(p)
       }
@@ -63,6 +73,8 @@ const defaultFs: ArtifactProviderFs = {
     writeFileSync(tmp, content, 'utf8')
     renameSync(tmp, absPath)
   },
+  lstat: (absPath) => lstatSync(absPath),
+  readdir: (dir) => readdirSync(dir),
 }
 
 export type FileArtifactProviderOptions = {
@@ -124,6 +136,32 @@ export class FileArtifactProvider implements ArtifactProvider {
 
   private rootOf(sessionId: string): string {
     return getSessionArtifactsDir(sessionId, this.dataDir ?? getDataDir())
+  }
+
+  private lstatOf(absPath: string): ProviderLstat {
+    return this.fs.lstat !== undefined ? this.fs.lstat(absPath) : lstatSync(absPath)
+  }
+
+  private readdirOf(dir: string): string[] {
+    return this.fs.readdir !== undefined ? this.fs.readdir(dir) : readdirSync(dir)
+  }
+
+  /**
+   * 逐段 no-follow lstat：任一段（含中间目录）是符号链接即拒绝（防目录 symlink 逃逸树外）；
+   * 返回 false 表示路径不安全或不存在，调用方按不可用处理。
+   */
+  private safeSegments(root: string, rel: string): { cur: string; ok: boolean } {
+    let cur = root
+    try {
+      for (const seg of rel.split('/')) {
+        cur = join(cur, seg)
+        const st = this.lstatOf(cur)
+        if (st.isSymbolicLink()) return { cur, ok: false }
+      }
+      return { cur, ok: true }
+    } catch {
+      return { cur, ok: false }
+    }
   }
 
   private emit(change: ArtifactInvalidation): void {
@@ -217,8 +255,10 @@ export class FileArtifactProvider implements ArtifactProvider {
     const abs = join(root, entry.split('/').join(sep))
     if (!this.fs.exists(abs)) return null
     try {
-      // 读路径拒非常规文件（symlink 逃逸树外 / 目录 / FIFO）：只允许树内普通文件
-      const st = lstatSync(abs)
+      // 读路径拒非常规文件（symlink 逃逸树外 / 目录 / FIFO）：逐段 no-follow + 末段必须普通文件
+      const seg = this.safeSegments(root, entry)
+      if (!seg.ok) return null
+      const st = this.lstatOf(seg.cur)
       if (!st.isFile()) return null
       const bytes = await this.fs.readFile(abs)
       return { bytes, contentType: contentTypeOf(entry) }
@@ -241,7 +281,13 @@ export class FileArtifactProvider implements ArtifactProvider {
     for (const part of parts) {
       let names: string[]
       try {
-        names = readdirSync(cur)
+        names = this.readdirOf(cur).filter((n) => {
+          try {
+            return !this.lstatOf(join(cur, n)).isSymbolicLink()
+          } catch {
+            return false
+          }
+        })
       } catch {
         return null
       }
@@ -282,6 +328,9 @@ export class FileArtifactProvider implements ArtifactProvider {
     const rel = validateArtifactRelPath(entry)
     if (rel === null) return null
     const root = this.rootOf(sessionId)
+    // 中间目录 symlink 不得把 sidecar 写到树外
+    const seg = this.safeSegments(root, rel)
+    if (!seg.ok) return null
     const abs = join(root, sidecarPathFor(rel).split('/').join(sep))
     const JSON_INDENT = 2
     await this.fs.writeFileAtomic(abs, JSON.stringify(manifest, null, JSON_INDENT))

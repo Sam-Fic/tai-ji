@@ -47,6 +47,7 @@ export class DesignCommentAdapter implements CommentAdapter {
   private revisionOf: (key: ArtifactKey) => Promise<string>
   private readonly turnEndedFlags = new Set<string>()
   private readonly knownSessions = new Set<string>()
+  private readonly inFlightSends = new Set<string>()
 
   constructor(opts: DesignCommentAdapterOptions = {}) {
     this.dataDir = opts.dataDir
@@ -81,7 +82,36 @@ export class DesignCommentAdapter implements CommentAdapter {
   }
 
   private load(sessionId: string): CommentThread[] {
-    return this.storeFor(sessionId).load()
+    const store = this.storeFor(sessionId)
+    const threads = store.load()
+    // 崩溃恢复：accepted 记录若不属于本进程在途发送（进程重启后），无回执来源 → 归 rejected
+    // 并释放 activeDeliveryId（事实驱动：不猜已送达，允许用户重发）；本进程在途发送不受影响。
+    let changed = false
+    const next = threads.map((t) => {
+      const stale = (d: { deliveryId: string; status: string; dispatched?: boolean }): boolean =>
+        d.status === 'accepted' && d.dispatched !== true && !this.inFlightSends.has(d.deliveryId)
+      if (!t.deliveries.some(stale)) return t
+      changed = true
+      const deliveries = t.deliveries.map((d) =>
+        stale(d) ? { ...d, status: 'rejected' as const, reason: 'send_unconfirmed' } : d,
+      )
+      const activeUnconfirmed =
+        t.activeDeliveryId !== null && !this.inFlightSends.has(t.activeDeliveryId)
+      return {
+        ...t,
+        deliveries,
+        activeDeliveryId: activeUnconfirmed ? null : t.activeDeliveryId,
+        state: activeUnconfirmed && t.state === 'applying' ? 'open' : t.state,
+      }
+    })
+    if (changed) {
+      try {
+        store.save(next)
+      } catch {
+        return next
+      }
+    }
+    return next
   }
 
   private save(sessionId: string, threads: CommentThread[]): void {
@@ -163,24 +193,21 @@ export class DesignCommentAdapter implements CommentAdapter {
   }
 
   /**
-   * 投递受理：单活跃投递（open 态已有 accepted 投递 → deliver_in_progress 拒绝）；
-   * 受理即落 accepted 记录 + activeDeliveryId，下游发送异步（挂起不占死 per-session 队列），
-   * 发送失败经回执入口转 rejected。
+   * 投递受理：单活跃投递（active 投递仍为 accepted → 任何入口 deliver/resend 一律
+   * deliver_in_progress 拒绝）；受理即落 accepted 记录 + activeDeliveryId，下游发送异步
+   * （挂起不占死 per-session 队列），发送失败经回执入口转 rejected。
    */
   private startDelivery(
     thread: CommentThread,
     threads: CommentThread[],
     idx: number,
     scopeSessionId: string,
-    allowWhileAccepted: boolean,
   ): CommentCommandResult {
-    if (!allowWhileAccepted && thread.state === 'open') {
-      const active = thread.activeDeliveryId !== null
-        ? thread.deliveries.find((d) => d.deliveryId === thread.activeDeliveryId)
-        : undefined
-      if (active?.status === 'accepted') {
-        return { error: commentError('deliver_in_progress', '该线程已有进行中的投递：等待回执送达，或待回执后 resend') }
-      }
+    const active = thread.activeDeliveryId !== null
+      ? thread.deliveries.find((d) => d.deliveryId === thread.activeDeliveryId)
+      : undefined
+    if (active?.status === 'accepted') {
+      return { error: commentError('deliver_in_progress', '该线程已有进行中的投递：等待回执送达，或待回执后 resend') }
     }
     const deliveryId = `u-${randomUUID()}`
     const block = renderCommentDeliveryBlock([thread], {
@@ -205,17 +232,45 @@ export class DesignCommentAdapter implements CommentAdapter {
         status: 'rejected',
         reason,
       }
-      if (this.receiptSink !== undefined) {
-        void this.receiptSink(receipt).catch(() => undefined)
-      } else {
-        void this.onDeliveryReceipt(receipt).catch(() => undefined)
-      }
+      const done = this.receiptSink !== undefined
+        ? this.receiptSink(receipt)
+        : this.onDeliveryReceipt(receipt)
+      void Promise.resolve(done)
+        .catch(() => undefined)
+        .finally(() => {
+          this.inFlightSends.delete(deliveryId)
+        })
     }
+    this.inFlightSends.add(deliveryId)
     void this.sendDelivery(thread.sessionId, block, deliveryId).then(
       (sent) => {
-        if (!sent.ok) reject(sent.reason)
+        if (!sent.ok) {
+          reject(sent.reason)
+          return
+        }
+        // 发送已确认受理：落 dispatched 标记，重启后不被当作发送未确认的崩溃残留
+        try {
+          const cur = this.load(scopeSessionId)
+          const i = cur.findIndex((t) => t.threadId === thread.threadId)
+          if (i >= 0) {
+            const t = cur[i]!
+            cur[i] = {
+              ...t,
+              deliveries: t.deliveries.map((d) =>
+                d.deliveryId === deliveryId ? { ...d, dispatched: true } : d,
+              ),
+            }
+            this.save(scopeSessionId, cur)
+          }
+        } catch {
+          // 会话已删 / 存储不可写：dispatched 标记跳过（不影响已受理事实）
+        } finally {
+          this.inFlightSends.delete(deliveryId)
+        }
       },
-      (e: unknown) => reject(e instanceof Error ? e.message : String(e)),
+      (e: unknown) => {
+        reject(e instanceof Error ? e.message : String(e))
+      },
     )
     return { accepted: { threadId: thread.threadId, deliveryId } }
   }
@@ -286,7 +341,7 @@ export class DesignCommentAdapter implements CommentAdapter {
           if (thread.state !== 'applying') {
             return { error: commentError('invalid_transition', RECOVER_INVALID_TRANSITION) }
           }
-          return this.startDelivery(thread, threads, idx, scopeSessionId, true)
+          return this.startDelivery(thread, threads, idx, scopeSessionId)
         }
         const map: Record<string, 'accept' | 'resolve' | 'reopen'> = {
           accept: 'accept',
@@ -334,10 +389,14 @@ export class DesignCommentAdapter implements CommentAdapter {
       }
       case 'deliver':
       case 'resend': {
-        if (thread.state !== 'open' && thread.state !== 'applying') {
+        // deliver 只允许 open 态（applying 态重发走 resend）；resend 在 open 态等价 deliver（CM12）
+        const okState = command.type === 'resend'
+          ? thread.state === 'applying' || thread.state === 'open'
+          : thread.state === 'open'
+        if (!okState) {
           return { error: commentError('invalid_transition', RECOVER_INVALID_TRANSITION) }
         }
-        return this.startDelivery(thread, threads, idx, scopeSessionId, command.type === 'resend')
+        return this.startDelivery(thread, threads, idx, scopeSessionId)
       }
     }
   }
