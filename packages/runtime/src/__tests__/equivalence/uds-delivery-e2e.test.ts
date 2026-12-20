@@ -29,6 +29,21 @@
  * 退出码：0 = 全部选中用例通过；非 0 = 有失败（或 -t 未命中时的零执行——靠 RAN 行自查）
  */
 
+import type { SyncOutboxStorage } from '../../services/session/outbox-store.js'
+import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): SyncOutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
 import { describe, it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -258,7 +273,8 @@ function makePiRegistry(opts: {
       },
       recordWorkspace: () => {},
       getMessageBus: () => (opts.messageBus ?? null) as never,
-      ...(opts.store !== undefined ? { createDeliveryStore: () => opts.store! } : {}),
+      outboxStore: memOutboxStore(),
+      ...(opts.store !== undefined ? { createDeliveryStore: () => opts.store! as never } : {}),
       ...(opts.archiveTarget !== undefined ? { archiveTarget: opts.archiveTarget } : {}),
       ...(opts.isSessionArchived !== undefined ? { isSessionArchived: opts.isSessionArchived } : {}),
     },
@@ -340,7 +356,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         // 重放（重启后同一入口）：会话记录命中 → 只标记完成写 ok，不重投。
         // 直达 replayDeliveries：rt.client 已由首投 watchClient 附着（reconcile 形态有
         // 200ms 多触发点合并窗，且 agent_settled 边沿已消费过一次 reconcile）。
-        await h.registry.replayDeliveries(sessionId)
+        await h.registry.verifyOutboxOnStartup(sessionId)
         await waitUntil(
           () => readStoreLines(file).some((l) => l.t === 'ok' && l.id === DELIVERY_ID),
           STEP_TIMEOUT_MS,
@@ -506,13 +522,14 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
             subscribeAgentSettled: () => () => {},
             recordWorkspace: () => {},
             getMessageBus: () => null,
-            createDeliveryStore: () => store,
+            outboxStore: memOutboxStore(),
+            createDeliveryStore: () => store as never,
           },
           { inject: async (_c: unknown, text: string) => ({ text, notices: [] }) } as unknown as never,
         )
         h = { registry, dispose: () => {} }
         // 未装配运行时 → 直接返回
-        await expect(registry.replayDeliveries('uds-t5-target')).resolves.toBeUndefined()
+        await expect(registry.verifyOutboxOnStartup('uds-t5-target')).resolves.toBeUndefined()
         // 装配运行时但 ensureActive 失败：reconcile 内部吞错（下个触发点再试），不抛
         registry.getOrCreateDelivery('uds-t5-target')
         await expect(registry.reconcile('uds-t5-target', 'pi-restored')).resolves.toBeUndefined()
@@ -666,7 +683,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         expect(afterClose.some((l) => l.t === 'ok')).toBe(false)
 
         // 再次重放：目标已归档 → 跳过 + 上报「N 条未结清」；不往已归档会话投递
-        await h.registry.replayDeliveries(sessionId)
+        await h.registry.verifyOutboxOnStartup(sessionId)
         expect(await countUserEntriesContaining(fx, MARK)).toBe(0)
         const unsettled = reports
           .map((r) => String((r.message as { payload?: { message?: unknown } }).payload?.message ?? ''))
@@ -964,7 +981,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         // 放行 + 重放双触：会话记录中从未出现该文本
         applySessionOccupancyTransition(h.view, null, 'compacting-end')
         h.registry.notifyHoldRelease(sessionId)
-        await h.registry.replayDeliveries(sessionId)
+        await h.registry.verifyOutboxOnStartup(sessionId)
         await waitUntil(
           async () => (await fx!.sendCommand('get_state', {}, STEP_TIMEOUT_MS)).success === true,
           5_000,

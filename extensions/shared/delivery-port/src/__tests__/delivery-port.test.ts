@@ -233,7 +233,11 @@ describe("幂等（同 id 重提交 swallowed）", () => {
 		expect(h.outboxEntries()).toHaveLength(1);
 	});
 
-	it("直通条目已终局后跨实例同 id 提交不重投（判重三级：持久终局播种）", () => {
+	it("直通条目已终局后跨实例同 id 提交：判重收敛一级（在途），重投不吞", () => {
+		// 消息域收敛：内核判重 = 在途条目 id 一级（跨重启持久判重随终局行族退役）——
+		// 通知域送达事实 = transcript custom_message entry，跨实例排除由 recover
+		// 差集重放承载（见「已送达未 ack」用例）；同 id 直通 deliver 在新实例无在途
+		// 条目即重投。
 		const h = makeHost();
 		const first = createDeliveryPort(h.host);
 		first.deliver(defaultEnvelope({ id: "done-1" }));
@@ -241,9 +245,9 @@ describe("幂等（同 id 重提交 swallowed）", () => {
 		first.dispose();
 
 		const second = createDeliveryPort(h.host); // 新实例（同 session 文件语义）
-		second.deliver(defaultEnvelope({ id: "done-1" })); // 内核判重吞（debug 留痕）
-		expect(h.sent).toHaveLength(1); // 未重投
-		expect(h.debug).toHaveBeenCalled();
+		second.deliver(defaultEnvelope({ id: "done-1" }));
+		expect(h.sent).toHaveLength(2); // 重投（无在途判重命中）
+		expect(h.debug).not.toHaveBeenCalled();
 	});
 
 	it("缺省 id 跨实例不与历史终局 dp-N 撞车（时间戳段防 idSeq 实例重置）", () => {
@@ -516,11 +520,10 @@ describe("session_start 差集重放", () => {
 		const sentBefore = h.sent.length;
 		expect(second.recover()).toBe(2);
 		expect(second.metrics().recoveryReplays).toBe(2);
-		// 重放同组两条一起放行 → 分组放行批形态（保留边界断言）：一条批消息
-		expect(h.sent.length).toBe(sentBefore + 1);
-		const replayMsg = h.sent[h.sent.length - 1].message;
-		const items = (replayMsg.details as { items: Array<Record<string, unknown>> }).items;
-		expect(items.map((i) => i.deliveryId).sort()).toEqual(["r-1", "r-2"]);
+		// 消息域收敛（内核合批删除：一条目一次注入）→ 重放两条 = 两条独立消息
+		expect(h.sent.length).toBe(sentBefore + 2);
+		const replayedIds = h.sent.slice(sentBefore).map((s) => (s.message.details as { deliveryId?: string }).deliveryId);
+		expect(replayedIds.sort()).toEqual(["r-1", "r-2"]);
 	});
 
 	it("已送达未 ack（强杀窗口）：凭 transcript deliveryId 排除，零重投", () => {
@@ -1130,28 +1133,6 @@ describe("store 装配面（v13.1 loadAll / markOk 适配契约）", () => {
     });
     expect(snapshot.okIds).toEqual([]);
     expect(snapshot.corruptLines).toBe(0);
-    // session-entry 介质的 markOk 是可丢索引语义：ok 通道与终局列正交
-    expect(store.hasTerminal("store-facet-1")).toBe(false);
   });
 
-  it("markOk 契约 no-op：不落 ack、不登记终局、重放差集不变", () => {
-    const { host } = makeCaptureHost();
-    const port = createDeliveryPort(host);
-    const store = captured.store!;
-    port.deliver({
-      id: "store-facet-2",
-      timing: "steer",
-      payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "hi", display: true },
-    });
-    expect(() => store.markOk("store-facet-2")).not.toThrow();
-    // 无 ack entry（no-op 不落盘）、hasTerminal 不翻（ok ≠ 终局）、快照不变
-    expect(store.hasTerminal("store-facet-2")).toBe(false);
-    expect(store.loadAll().records).toHaveLength(1);
-    // 差集重放仍视该条为未标记完成：同实例幂等（seenIds 挡重入）为 0，
-    // 跨实例（dispose 后重建）差集命中重投——markOk 未制造第二事实源
-    expect(port.recover()).toBe(0);
-    port.dispose();
-    const second = createDeliveryPort(host);
-    expect(second.recover()).toBe(1);
-  });
 });

@@ -1,3 +1,19 @@
+
+import type { SyncOutboxStorage } from './outbox-store.js'
+import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): SyncOutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
+
 import { getSessionsDir } from '../../infra/pi/pi-paths.js';
 import { extractLatestModelFromJsonl } from '../../infra/pi/session-file-utils.js';
 import type { IEventAdapter } from '../../interfaces.js';
@@ -40,6 +56,8 @@ vi.mock('./warmup-pi-slot.js', () => {
 // ======================================================================
 
 import type { ScannedSession } from './types.js';
+
+
 const PARENT = 'parent-1'
 
 const CHILD = 'child-1'
@@ -274,6 +292,7 @@ describe('U6_SINGLETON_REUSE 迁移：单例 delivery handle 上 envelope meta n
       subscribeAgentSettled: () => () => {},
       recordWorkspace: () => {},
       getMessageBus: () => null,
+      outboxStore: memOutboxStore(),
       onSettledMessage: (_sid, msg, outcome) => {
         const meta = msg.meta
         if (typeof meta?.notifyId !== 'string' || typeof meta?.parentSid !== 'string') return

@@ -1055,6 +1055,10 @@ export function createSessionDeliveryRegistry(
       const client = await deps.ensureActive(sessionId)
       watchClient(sessionId, rt, client)
       const injection = await injector.inject(client, content, deps.getSession(sessionId)?.cwd)
+      // 显式投递放行（清 userStopped 标记）：与内核出站链 sendTextOutbound 同一前置语义——
+      // 新投递开的 turn 的 agent_start 回流必须晚于清标记（清在 prompt RPC 发出之前），
+      // 否则门禁会把本投递的回合误掐（restore-abort）。
+      userStoppedGate.consumeForExplicitDelivery(sessionId)
       markDispatchingIfIdle(sessionId)
       try {
         try {

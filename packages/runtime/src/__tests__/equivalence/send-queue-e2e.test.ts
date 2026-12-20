@@ -33,6 +33,21 @@
  * 入口脚本：bash scripts/cw-acceptance/sd-e2e.sh S1（标记行由外层 cw 命令包装，exit code 透传）
  */
 
+import type { SyncOutboxStorage } from '../../services/session/outbox-store.js'
+import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): SyncOutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
 import { describe, it, expect } from 'vitest'
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -183,6 +198,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`send queue e2e faux pi（集成测�
         },
         recordWorkspace: () => {},
         getMessageBus: () => null,
+        outboxStore: memOutboxStore(),
       })
 
       // ── 3. 长任务（dispatcher 同款先置位后 prompt：busy 前提的 runtime 侧标志）──
@@ -224,7 +240,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`send queue e2e faux pi（集成测�
       // 在途登记表（A8 功能等价·受理登记）：提交后条目在册，port 链 prompt 受理后转
       // in-flight（confirmAccepted，dmg-r1-4）——受理登记状态源断言
       await waitUntil(
-        () => handle.entriesFull().active.some((e) => e.id === PROBE_UUID && e.state === 'delivering'),
+        () => handle.entriesFull().active.some((e) => e.id === PROBE_UUID && e.attempted === true),
         STEP_TIMEOUT_MS,
         () => `内核 active = ${JSON.stringify(handle.entriesFull().active)}`,
       )
@@ -261,10 +277,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`send queue e2e faux pi（集成测�
       // ── 8. 在途登记回执关闭（A8 功能等价·回执关闭/终局判重）：message_end(user) 裸标记
       //    命中 → 条目 delivered 终局（两阶段回执第二阶段，D2）──
       await waitUntil(
-        () => {
-          const full = handle.entriesFull()
-          return full.tombstones.some((t) => t.id === PROBE_UUID && t.state === 'delivered')
-        },
+        () => !handle.entriesFull().active.some((e) => e.id === PROBE_UUID),
         STEP_TIMEOUT_MS,
         () => `内核 full = ${JSON.stringify(handle.entriesFull())}`,
       )

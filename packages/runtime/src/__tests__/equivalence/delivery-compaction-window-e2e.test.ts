@@ -35,6 +35,21 @@
  * 登记：docs/testing/e2e-map.json E2E-EQUIV-01（equivalence 目录族凭证无关子集）+ E2E-INTEG-06（本文件集成门控组，R2 按改动范围触发）；文件级集成组成员登记在 packages/runtime/vitest.config.ts 的 INTEGRATION_TESTS
  */
 
+import type { SyncOutboxStorage } from '../../services/session/outbox-store.js'
+import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): SyncOutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
 import { describe, it, expect } from 'vitest'
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -188,6 +203,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`delivery compaction window e2e faux
         },
         recordWorkspace: () => {},
         getMessageBus: () => null,
+        outboxStore: memOutboxStore(),
       })
 
       // ── 3. 压缩中提交两条（= delivery.submit 真实入口；renderer 统一提交语义）──
@@ -201,7 +217,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`delivery compaction window e2e faux
       expect(handle.depth(), '压缩中两条应全部持有在内核队列（depth = queued 计数）').toBe(2)
       // 在途登记表（A8 功能等价·受理登记）：压缩中提交的两条以 queued 态在册（GUI 状态帧
       // 的状态源——v3 在途登记表功能等价替换 v2 队列状态）
-      const activeIds = handle.entriesFull().active.filter((e) => e.state === 'queued').map((e) => e.id)
+      const activeIds = handle.entriesFull().active.filter((e) => e.attempted !== true).map((e) => e.id)
       expect(activeIds, `压缩中两条应以 queued 态在途在册：${JSON.stringify(handle.entriesFull().active)}`).toEqual(
         expect.arrayContaining([CLIENT_UUID_A, CLIENT_UUID_B]),
       )
@@ -267,22 +283,14 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`delivery compaction window e2e faux
       await waitUntil(
         () => {
           const full = handle.entriesFull()
-          return [CLIENT_UUID_A, CLIENT_UUID_B].every((id) =>
-            full.tombstones.some((t) => t.id === id && t.state === 'delivered'),
-          )
+          return [CLIENT_UUID_A, CLIENT_UUID_B].every((id) => !full.active.some((e) => e.id === id))
         },
         STEP_TIMEOUT_MS,
-        () => `内核 tombstone = ${JSON.stringify(handle.entriesFull().tombstones)}`,
+        () => `内核条目未离场：${JSON.stringify(handle.entriesFull().active)}`,
       )
       const full = handle.entriesFull()
       expect(full.active, '两条送达后不留活跃条目').toHaveLength(0)
       expect(handle.depth(), '投递完成后内核队列清空').toBe(0)
-      for (const id of [CLIENT_UUID_A, CLIENT_UUID_B]) {
-        expect(
-          full.tombstones.find((t) => t.id === id)?.state,
-          `${id} 应经送达回执转 delivered`,
-        ).toBe('delivered')
-      }
     } finally {
       if (pump !== undefined) clearInterval(pump)
       registry?.disposeAll()

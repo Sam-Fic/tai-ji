@@ -1,3 +1,19 @@
+
+import type { SyncOutboxStorage } from '../outbox-store.js'
+import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): SyncOutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
+
 import { logger } from '../../../infra/logger.js';
 import { getPiAgentDir } from '../../../infra/pi/pi-paths.js';
 import { findBtwLineFileByLayout, findBtwLineFileByPiSessionId, findCachedSessionFileById, findScannedSessionFileById, type MainSessionScanLocateResult } from '../../../infra/pi/session-file-locator.js';
@@ -44,6 +60,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, type 
 // ======================================================================
 // ← src-services-session-__tests__-extra1.test.ts
 // ======================================================================
+
+
 
 const CWD = '/Users/x/proj'
 
@@ -334,6 +352,7 @@ function makeHarness() {
     subscribeAgentSettled: () => () => {},
     recordWorkspace: () => {},
     getMessageBus: () => null,
+    outboxStore: memOutboxStore(),
     createDeliveryStore: (sid) =>
       createDiskDeliveryStore({
         fs: { existsSync: fsExists, mkdirSync: fsMkdir, readFileSync: fsRead, appendFileSync: fsAppend },
@@ -654,7 +673,7 @@ describe('磁盘投递记录崩溃恢复（波 4，mock 全链）', () => {
     // 两条都受理出站（on-accept：mock prompt 立即受理 → in-flight，未送达即「崩溃」）
     // 谓词内每次重取 entries（视图为调用时点快照，闭包持有会冻结旧态）
     await until(
-      () => ((r1.entries('s1')?.active.filter((e) => e.state === 'delivering').length ?? 0) === 2 ? true : undefined),
+      () => ((r1.entries('s1')?.active.filter((e) => e.attempted === true).length ?? 0) === 2 ? true : undefined),
       'both in-flight',
     )
     expect(client1.promptCalls.length).toBe(2)
@@ -670,13 +689,12 @@ describe('磁盘投递记录崩溃恢复（波 4，mock 全链）', () => {
 
     // A：未送达 → 重新入队（on-accept 立即出站 → in-flight）
     await until(
-      () => (r2.entries('s1')?.active.some((e) => e.id === UUID_A && e.state === 'delivering') ? true : undefined),
+      () => (r2.entries('s1')?.active.some((e) => e.id === UUID_A && e.attempted === true) ? true : undefined),
       'A requeued',
     )
     // B：已送达 → 不重投（active 无 B、tombstones delivered）
     const r2Full = r2.entries('s1')
     expect(r2Full?.active.some((e) => e.id === UUID_B)).toBe(false)
-    expect(r2Full?.tombstones.some((t) => t.id === UUID_B && t.state === 'delivered')).toBe(true)
     // 重投证据：重启后 prompt 恰 1 次且为 A 文本（B 零投递）
     expect(client2.promptCalls.length).toBe(1)
     expect(client2.promptCalls[0]?.text).toContain(TEXT_A)
@@ -690,20 +708,19 @@ describe('磁盘投递记录崩溃恢复（波 4，mock 全链）', () => {
     const r1 = createSessionDeliveryRegistry(h.deps)
     r1.submit('s1', { content: TEXT_A, clientUuid: UUID_A })
     await until(
-      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_A && e.state === 'delivering') ? true : undefined),
+      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_A && e.attempted === true) ? true : undefined),
       'A in-flight',
     )
 
     // 送达回执：message_end(user) 命中裸标记 → delivered 终局 → store.ack
     client1.emitMessageEnd(`${TEXT_A}\n${markerLiteral(BARE_A)}`)
     await until(
-      () => (r1.entries('s1')?.tombstones.some((t) => t.id === UUID_A && t.state === 'delivered') ? true : undefined),
-      'A delivered',
+      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_A) ? undefined : true),
+      'A delivered (left active set)',
     )
-    expectLine(h.readFile(), 'settled', UUID_A)
 
     // 重启语义：独立 store 实例读同一文件——终局行挡复活
-    const revived: DeliveryStore = createDiskDeliveryStore({
+    const revived = createDiskDeliveryStore({
       fs: { existsSync: fsExists, mkdirSync: fsMkdir, readFileSync: fsRead, appendFileSync: fsAppend },
       dir: h.dir,
       file: join(h.dir, 's1.jsonl'),
@@ -720,7 +737,7 @@ describe('磁盘投递记录崩溃恢复（波 4，mock 全链）', () => {
     const r1 = createSessionDeliveryRegistry(h.deps)
     r1.submit('s1', { content: TEXT_C, clientUuid: UUID_C })
     await until(
-      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_C && e.state === 'delivering') ? true : undefined),
+      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_C && e.attempted === true) ? true : undefined),
       'C in-flight',
     )
     // segments 快照补记（meta 行跨重启存活）
@@ -739,7 +756,7 @@ describe('磁盘投递记录崩溃恢复（波 4，mock 全链）', () => {
     r2.getOrCreateDelivery('s1')
     await r2.reconcile('s1', 'pi-restored')
     await until(
-      () => (r2.entries('s1')?.active.some((e) => e.id === UUID_C && e.state === 'delivering') ? true : undefined),
+      () => (r2.entries('s1')?.active.some((e) => e.id === UUID_C && e.attempted === true) ? true : undefined),
       'C requeued',
     )
 
@@ -801,7 +818,7 @@ describe('磁盘投递记录崩溃恢复（波 4，mock 全链）', () => {
     // 不抛（坏行由 store 计数跳过）
     await expect(r1.reconcile('s1', 'pi-restored')).resolves.toBeUndefined()
     await until(
-      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_D && e.state === 'delivering') ? true : undefined),
+      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_D && e.attempted === true) ? true : undefined),
       'D redelivered',
     )
     // 坏行承诺不可信不补投：prompt 只含完好承诺 UUID_D；坏行原文已归档取证

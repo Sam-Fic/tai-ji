@@ -1,3 +1,17 @@
+import type { SyncOutboxStorage } from '../src/services/session/outbox-store.js'
+import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): SyncOutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
 import { FsExecutor } from '../src/infra/fs-executor.js';
 import { ExtensionResolver } from '../src/infra/installers/extension-resolver.js';
 import { NpmGitInstaller } from '../src/infra/installers/npm-git-installer.js';
@@ -993,6 +1007,7 @@ function wireDeliveryKernel(deps: {
     subscribeAgentSettled: () => () => {},
     recordWorkspace: deps.record,
     getMessageBus: () => deps.bus as ReturnType<SessionDeliveryDeps['getMessageBus']>,
+    outboxStore: memOutboxStore(),
   })
 }
 
@@ -2914,6 +2929,7 @@ describe('SessionLifecycle — 写入时机子代理', () => {
       {
         adapterFactory: () => ({ attach: vi.fn(), detach: vi.fn() }),
         getMessageBus: () => null,
+        outboxStore: memOutboxStore(),
         broadcastGlobal: () => {},
       } as ConstructorParameters<typeof SessionLifecycle>[5],
     )
@@ -2952,6 +2968,7 @@ describe('SessionLifecycle — 写入时机子代理', () => {
       {
         adapterFactory: () => ({ attach: vi.fn(), detach: vi.fn() }),
         getMessageBus: () => null,
+        outboxStore: memOutboxStore(),
         broadcastGlobal: () => {},
       } as ConstructorParameters<typeof SessionLifecycle>[5],
     )

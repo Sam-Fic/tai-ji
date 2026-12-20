@@ -20,6 +20,20 @@
  *           ensureActive / listPersistedSessions / getSummary / destroyAll / setSendMessageHook
  * - onSessionExit：构造函数注册的进程退出回调
  */
+import type { SyncOutboxStorage } from '../src/services/session/outbox-store.js'
+import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): SyncOutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { SESSION_NOT_FOUND } from '../src/utils/errors.js'
 import type { Mock, MockInstance } from 'vitest'
@@ -394,6 +408,7 @@ function createSetup(opts?: { turnIndexScanner?: ITurnIndexScanner }): Setup {
     subscribeAgentSettled: () => () => {},
     recordWorkspace: (cwd) => workspaceService.record(cwd),
     getMessageBus: () => messageBus,
+    outboxStore: memOutboxStore(),
   })
   // [MF-1-7] 注册表后置注入 SessionService（活动槽已退役）
   service.setDeliveryRegistry(deliveryRegistry)

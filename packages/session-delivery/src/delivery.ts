@@ -625,6 +625,9 @@ export function createDelivery(
     }
     removeActive(e)
     if (inFlightEntry === e) inFlightEntry = null
+    // 条目集变更通知：cancel 使条目离场（projection 不再含它），订阅方（session.delivery
+    // topic 等）依 onChange 收敛帧——漏发即前端队列区留幽灵条目（下一次无关变更才消失）。
+    notifyChange()
     pump()
     return { kind: 'cancelled', entry: snapshot(e) }
   }

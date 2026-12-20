@@ -52,6 +52,21 @@ import {
 } from '../model-snapshot-refresh.js'
 import { readActivePiEntries } from '../session-pi-entries.js'
 import { publishSkillNotices } from '../skill-notice-publisher.js'
+import type { SyncOutboxStorage } from '../outbox-store.js'
+import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+import { extractMessageId } from '@taiji/shared'
+
+/** 内存 outbox store 替身（registry deps 必需项；测读 outbox 断言面时经 harness 透出）。 */
+function makeMemOutboxStore(): SyncOutboxStorage & { states: Map<string, OutboxState> } {
+  const states = new Map<string, OutboxState>()
+  return {
+    states,
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
 
 const CLIENT_UUID = 'u-12345678-1234-1234-1234-1234567890ab'
 
@@ -75,6 +90,8 @@ interface HarnessOptions {
   hookModifiedContent?: string
   hookBlocked?: boolean
   promptError?: Error
+  /** prompt 按次序抛错，耗尽后成功（与 promptError 二选一；数组版供瞬态重发序列） */
+  promptErrors?: Error[]
   /** client.prompt 的返回值（disposition 接线用例注入；缺省 {} = 无 disposition 字段）。 */
   promptResult?: unknown
   /** get_commands 清单（命令识别用例注入；缺省 [] = 空清单）。 */
@@ -88,10 +105,12 @@ interface HarnessOptions {
 
 function makeHarness(opts: HarnessOptions = {}) {
   const calls: string[] = []
+  let promptErrors = [...(opts.promptErrors ?? [])]
   const client = {
     prompt: vi.fn(async (..._args: unknown[]) => {
       calls.push('prompt')
-      if (opts.promptError) throw opts.promptError
+      const err = promptErrors.shift() ?? opts.promptError
+      if (err) throw err
       return opts.promptResult ?? {}
     }),
     // 入口同步 touch（idle-pi-reclamation D6-1）经 pm.getClient 到达本 fake
@@ -134,12 +153,18 @@ function makeHarness(opts: HarnessOptions = {}) {
 
   // 投递内核装配（出站交接点 = registry 适配层；活动注册表槽供 dispatcher 取用）
   let sessionForGet: unknown = opts.sessionView !== undefined ? opts.sessionView : session
+  const outboxStore = makeMemOutboxStore()
+  const onSettledCalls: Array<{ outcome: 'delivered' | 'rejected'; content: string }> = []
   const deps: SessionDeliveryDeps = {
     getSession: (sid) => (sid === 's1' ? (sessionForGet as IManagedSessionView) : undefined),
     ensureActive: svc.ensureActive as (sid: string) => Promise<IPiEngine>,
     subscribeAgentSettled: () => () => {},
     recordWorkspace: (cwd) => workspaceService.record(cwd),
     getMessageBus: () => messageBus,
+    outboxStore,
+    onSettledMessage: (_sid, msg, outcome) => {
+      onSettledCalls.push({ outcome, content: msg.payload.kind === 'text' ? msg.payload.content : '' })
+    },
   }
   const registry = createSessionDeliveryRegistry(deps, { inject: injectMock } as unknown as SkillInjector)
   const hookMock = vi.fn(async () => {
@@ -157,7 +182,7 @@ function makeHarness(opts: HarnessOptions = {}) {
   }
   const promptArgs = (): unknown[] => (client.prompt.mock.calls[0] ?? []) as unknown[]
   return {
-    dispatcher, registry, session, client, published, calls, injectMock, hookMock, injectState, flush, promptArgs, svc,
+    dispatcher, registry, session, client, published, calls, injectMock, hookMock, injectState, flush, promptArgs, svc, outboxStore, onSettledCalls,
     /** [CP6 移植] 模拟回收/重建竞态：fire 时重查 getSession 已查不到该 session。 */
     setGetSessionResult: (v: unknown): void => { sessionForGet = v },
   }
@@ -178,7 +203,7 @@ describe('MessageDispatcher × 内核出站交接（u2）', () => {
     const result = await h.dispatcher.sendMessage('s1', '原始 <taiji-skill name="a"/> 文本')
     // 受理回执透出（must-fix ①：delivery.submit reply 经组合点消费，不经第二个提交通道）
     expect(result.blocked).toBe(false)
-    expect(result.receipt).toMatchObject({ clientUuid: expect.any(String), lane: 'direct', state: 'queued' })
+    expect(result.receipt).toMatchObject({ clientUuid: expect.any(String), lane: 'direct', state: 'pending' })
     await h.flush()
     expect(h.injectMock).toHaveBeenCalledTimes(1)
     expect(h.client.prompt).toHaveBeenCalledTimes(1)
@@ -261,50 +286,55 @@ describe('MessageDispatcher × 内核出站交接（u2）', () => {
     expect(prompts[0]).toContain('msg-2')
   })
 
-  it('notices 在投递受理后逐条发布，clientUuid 取裸标记 messageId（气泡锚锚定形态）', async () => {
+  it('notices 在投递受理后逐条发布，clientUuid 取出站尾标记 messageId（气泡锚锚定形态）', async () => {
     const h = makeHarness()
     h.injectState.notices = [notice('budget_exceeded', ['skill-a']), notice('skill_missing', ['ghost'])]
-    await h.dispatcher.sendMessage('s1', '正文', undefined, CLIENT_UUID)
+    const submitted = await h.dispatcher.sendMessage('s1', '正文', undefined, CLIENT_UUID)
     await h.flush()
+    // 气泡锚 = 出站尾标记的裸 messageId（registry 签发身份，与受理回执同值）
+    const anchorId = extractMessageId(h.promptArgs()[0] as string)
+    expect(anchorId).toBe(submitted.receipt?.messageId)
     const skillNotices = h.published.filter((m) => m.type === 'session.skillNotice')
     expect(skillNotices).toHaveLength(2)
-    // 气泡锚 = 出站尾标记的裸 messageId（extractMessageId 剥 u- 前缀归一，message-identity 单源）
     expect(skillNotices[0]?.payload).toEqual({
       sessionId: 's1',
-      clientUuid: CLIENT_UUID.slice(2),
+      clientUuid: anchorId,
       reason: 'budget_exceeded',
       skills: ['skill-a'],
     })
     expect(skillNotices[1]?.payload).toEqual({
       sessionId: 's1',
-      clientUuid: CLIENT_UUID.slice(2),
+      clientUuid: anchorId,
       reason: 'skill_missing',
       skills: ['ghost'],
     })
   })
 
-  it('未传 clientUuid（老协议调用方，内核生成收养条目 id）：notice 气泡锚回落收养 id', async () => {
+  it('未传 clientUuid（老协议调用方）：registry 签发 uuid 身份，notice 气泡锚 = 出站尾标记 messageId', async () => {
     const h = makeHarness()
     h.injectState.notices = [notice('context_window_unavailable', ['skill-a'])]
     await h.dispatcher.sendMessage('s1', '纯文本，非 segments 序列化')
     await h.flush()
     const msg = h.published.find((m) => m.type === 'session.skillNotice')
-    // 无标记文本 → 提取 miss → 回落调用方锚（收养条目 id，m- 收养形态；无 renderer 气泡，
-    // 消费方按形态分派，无气泡不挂通知锚）
+    // registry 受理即签发 uuid messageId（收养 m- 形态随 genLocalId 删除退役）；出站尾附标记
+    // → 提取命中 → 气泡锚 = 签发 id（无 renderer 气泡，消费方按形态分派）
     const payload = msg?.payload as Record<string, unknown>
     expect(payload.sessionId).toBe('s1')
     expect(payload.reason).toBe('context_window_unavailable')
     expect(payload.skills).toEqual(['skill-a'])
-    expect(payload.clientUuid).toMatch(/^m-[0-9a-z]+-[0-9a-z]+$/)
+    expect(payload.clientUuid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+    expect(payload.clientUuid).toBe(extractMessageId(h.promptArgs()[0] as string))
   })
 
-  it('投递失败（prompt 抛错）→ message.error 广播 + isGenerating 复位 + 不发 skillNotice（提示不丢弃）', async () => {
+  it('投递失败（prompt 抛错）→ onSettledMessage rejected 显式上报 + occupancy 复位 + 不发 skillNotice（条目留队待重试）', async () => {
     const h = makeHarness({ promptError: new Error('rpc dead') })
     h.injectState.notices = [notice('skill_missing', ['ghost'])]
     await h.dispatcher.sendMessage('s1', '带 skill 的消息')
     await h.flush()
     expect(h.published.filter((m) => m.type === 'session.skillNotice')).toHaveLength(0)
-    expect(h.published.some((m) => m.type === 'message.error')).toBe(true)
+    // 失败显式上报面 = onSettledMessage（首败 rejected；帧/债权层消费点），条目留队 lastError
+    expect(h.onSettledCalls).toEqual([{ outcome: 'rejected', content: expect.stringContaining('带 skill 的消息') }])
+    expect(h.registry.entries('s1')!.active[0]!.lastError).toContain('rpc dead')
     // busy 态复位（原 precheck 用例收编）：turn 没跑起来，不得滞留 dispatching（[D1] 读口迁移：isGenerating ≡ isGeneratingTurn(turn)）
     expect(isGeneratingTurn(h.session.occupancy?.turn)).toBe(false)
     expect(h.session.occupancy?.turn).toBe('idle')
@@ -362,7 +392,7 @@ describe('MessageDispatcher busy 维度退役（排队取代拒绝，D5）', () 
     // 直接经 pi streamingBehavior 入队（D1/D3：单一所有者，消息不丢且不失序）
     expect(h.client.prompt).toHaveBeenCalledTimes(1)
     expect(h.promptArgs()[2]).toBe('steer')
-    expect(h.registry.entries('s1')?.active[0]?.state).toBe('delivering')
+    expect(h.registry.entries('s1')?.active[0]?.state).toBe('pending')
   })
 
   it('turn=settling（pi post-run 窗口）：零 send.rejected + 受理即出站（v3 settling 持有退役）', async () => {
@@ -377,27 +407,29 @@ describe('MessageDispatcher busy 维度退役（排队取代拒绝，D5）', () 
     // v3 受理即出站：settling 非 hold 维度（唯一提交侧等待 = compaction）——pi post-run
     // 窗口提交经 prompt(streamingBehavior) 直接入 pi 队列（忙时入队不拒），消息不丢
     expect(h.client.prompt).toHaveBeenCalledTimes(1)
-    expect(h.registry.entries('s1')?.active[0]?.state).toBe('delivering')
+    expect(h.registry.entries('s1')?.active[0]?.state).toBe('pending')
   })
 
-  it('compacting 命中：零拒绝广播 + 持有；compaction 结束后自动投递', async () => {
+  it('compacting 命中：零拒绝广播 + pi 压缩拒绝 → deferred 留守；compaction_end 边沿同 id 重发', async () => {
     const h = makeHarness({
       sessionByClient: { occupancy: { turn: 'idle', compacting: true, bash: false, handingOff: false } },
-
+      promptErrors: [new Error('Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.')],
     })
     const result = await h.dispatcher.sendMessage('s1', '压缩中消息')
     await h.flush()
     expect(result).toMatchObject({ blocked: false })
     expect(h.published.filter((m) => m.type === 'send.rejected')).toHaveLength(0)
-    expect(h.client.prompt).not.toHaveBeenCalled()
+    // 受理即出站：压缩持有由 pi 侧拒绝驱动（TOCTOU）→ deferred 留守（不认首败）
+    expect(h.client.prompt).toHaveBeenCalledTimes(1)
+    expect(h.registry.entries('s1')?.active).toHaveLength(1)
 
     // [MF-1-9] 持有等待已事件化：view 维度复位后显式触发边沿（生产 = dispatcher
     // compacting-end 转移后经 notifyHoldRelease 驱动）
     applySessionOccupancyTransition(h.session, null, 'compacting-end')
     h.registry.notifyHoldRelease('s1')
-    await vi.advanceTimersByTimeAsync(1)
     await h.flush()
-    expect(h.client.prompt).toHaveBeenCalledTimes(1) // 压缩结束 → 自动投递
+    expect(h.client.prompt).toHaveBeenCalledTimes(2) // 压缩结束 → 同 id 重发
+    expect(h.registry.entries('s1')?.active).toHaveLength(1)
   })
 
   it('bash 命中：零拒绝广播 + 受理即出站（v3 bash 持有退役——pi 队列忙时入队不拒）', async () => {
@@ -449,32 +481,32 @@ describe('handled 终局与 occupancy 事实驱动（D1/D3，CP6 退役后）', 
   })
 
 
-  it('handled 响应（命令接管）：条目 delivered 终局 + session.deliveryHandled 通知 + dispatching→idle 回落', async () => {
+  it('handled 响应（输入被接管）：条目 delivered 终局 + outbox 单槽（通知与 occupancy 回落随 command-detection 族删除，前端清除挂起改经 delivery morph / occupancy 帧通道）', async () => {
     const view = makeView()
     const h = makeHarness({ sessionView: view, promptResult: { disposition: 'handled' } })
     await h.dispatcher.sendMessage('s1', '/any-command')
     await h.flush()
-    // occupancy 事实驱动回落（D3②：命令不会跟回合事件，pi 权威回答取代时间窗）
-    expect(view.occupancy.turn).toBe('idle')
-    // D1③ 终局通知（一次性事件）一对一发出
-    const handled = h.published.filter((m) => m.type === 'session.deliveryHandled')
-    expect(handled.length).toBe(1)
-    expect(handled[0]!.payload).toMatchObject({ sessionId: 's1', clientUuid: expect.any(String) })
-    // D1② tombstone 终局（delivered——对账器不重投，resync 判重防线继承）
+    // D1② 终局（delivered——对账器不重投，resync 判重防线继承）：内核出册 + outbox 单槽
     const entries = h.registry.entries('s1')
-    expect(entries?.tombstones.some((t) => t.state === 'delivered')).toBe(true)
-    expect(entries?.active.some((e) => e.state === 'delivering' || e.state === 'queued')).toBe(false)
+    expect(entries?.active ?? []).toHaveLength(0)
+    const state = h.outboxStore.load('s1')
+    expect(state.pending).toHaveLength(0)
+    expect(state.lastDelivered).not.toBeNull()
+    // [L3 退役面] session.deliveryHandled 一对一通知随 settleAcceptedEntry/notifyDeliveryHandled
+    // 族删除（L3 commit 6330f77d69）；L4 帧层接手前端挂起清除
+    expect(h.published.filter((m) => m.type === 'session.deliveryHandled')).toHaveLength(0)
   })
 
-  it('幂等门：handled 回落不覆盖 generating（turn 事件已推进时不覆盖真实状态）', async () => {
+  it('幂等门：handled 不覆盖 generating（turn 事件已推进时不覆盖真实状态）', async () => {
     const view: FakeView = { id: 's1', cwd: '/w/s1', occupancy: { turn: 'generating', compacting: false, bash: false } }
     const h = makeHarness({ sessionView: view, promptResult: { disposition: 'handled' } })
     await h.dispatcher.sendMessage('s1', '/todos')
     await h.flush()
-    // 回落仅限 dispatching（不覆盖 generating/settling；真误判由 turn 事件自愈）
+    // markDispatchingIfIdle 只在 idle 置位（不覆盖 generating/settling；真误判由 turn 事件自愈）
     expect(view.occupancy.turn).toBe('generating')
-    // 终局与通知照常（幂等门只约束 occupancy，不约束终局链路）
-    expect(h.published.filter((m) => m.type === 'session.deliveryHandled').length).toBe(1)
+    // 终局照常（幂等门只约束 occupancy，不约束终局链路）：内核出册 + outbox 单槽
+    expect(h.registry.entries('s1')?.active ?? []).toHaveLength(0)
+    expect(h.outboxStore.load('s1').pending).toHaveLength(0)
   })
 
   it('started 响应（普通消息）：无终局通知、occupancy 保持 dispatching 等 turn-start 驱动（D4）', async () => {
@@ -646,6 +678,7 @@ function makeRevokeHarness(opts: HarnessOptions = {}) {
     subscribeAgentSettled: () => () => {},
     recordWorkspace: vi.fn(),
     getMessageBus: () => ({ publish: () => undefined }) as unknown as IMessageBus,
+    outboxStore: makeMemOutboxStore(),
   }
   const registry = createSessionDeliveryRegistry(deliveryDeps, injector)
 
@@ -1070,7 +1103,7 @@ describe('⑧ 信令不污染（A6 单测路径：prompt 只收命令串、无�
     expect(cmd).not.toContain('taiji:msg')
     // 内核无信令条目（信令不进 FIFO / 不占投递路径）
     const entries = h.registry.entries(SID)
-    expect([...(entries?.active ?? []), ...(entries?.tombstones ?? [])].map((e) => e.id)).not.toContain(cmd)
+    expect((entries?.active ?? []).map((e) => e.id)).not.toContain(cmd)
   })
 })
 
@@ -1376,6 +1409,7 @@ function makeProbeHarness(opts: ProbeHarnessOptions = {}) {
     subscribeAgentSettled: () => () => {},
     recordWorkspace: vi.fn(),
     getMessageBus: () => ({ publish: () => undefined }) as unknown as IMessageBus,
+    outboxStore: makeMemOutboxStore(),
   }
   const registry = createSessionDeliveryRegistry(deliveryDeps, injector)
 
@@ -1462,9 +1496,9 @@ describe('A6 信令不污染（探针：transcript 撤回前后对比 + 命令�
 
     // 预置一条已送达的内核条目（真实链路：submit → 投出 → message_end(user) 裸标记回执
     // → delivered），使 session.delivery 派生视图非空——delivered 条目按 D4 惰性残留口径留存
-    // 派生视图（cancelled tombstone 是轻量元数据不进派生视图，故对照锚必须用 delivered 条目）
-    const seededText = `早期已送达的用户消息\n<!--taiji:msg:${UUID_B}-->`
-    h.registry.submit(SID, { content: '早期已送达的用户消息', clientUuid: `u-${UUID_B}` })
+    // 派生视图。registry 受理即签发 uuid 身份（传入 clientUuid 不再作为条目 id）
+    const seeded = h.registry.submit(SID, { content: '早期已送达的用户消息' })
+    const seededText = `早期已送达的用户消息 <!--taiji:msg:${seeded.messageId}-->`
     await h.flush()
     expect(h.promptCalls).toHaveLength(1)
     expect(h.promptCalls[0]).toBe(seededText) // 出站文本 = 原文 + 裸标记（内核 withDeliveryMarker）

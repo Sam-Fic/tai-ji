@@ -1,3 +1,17 @@
+import type { SyncOutboxStorage } from '../src/services/session/outbox-store.js'
+import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): SyncOutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../test-guard/integration-gate.ts';
 import { normalizePiToolResult as coreNormalize } from '../../core/src/domain/chat/apply-entry-utils.js';
 import { compileIgnoreRules, matchPath, type IgnoreMatcher } from '../src/infra/fs/ignore-parser.js';
@@ -11042,6 +11056,7 @@ describe('MessageDispatcher occupancy 挂点', () => {
       subscribeAgentSettled: () => () => {},
       recordWorkspace: (cwd) => workspace.record(cwd),
       getMessageBus: () => ({ publish } as unknown as IMessageBus),
+      outboxStore: memOutboxStore(),
     })
     cleanupRegistry = () => registry.disposeAll()
     const dispatcher = new MessageDispatcher(svc, pm, workspace, { publish } as unknown as IMessageBus)
@@ -11227,6 +11242,7 @@ describe('MessageDispatcher occupancy 挂点', () => {
       subscribeAgentSettled: () => () => {},
       recordWorkspace: (cwd) => workspace.record(cwd),
       getMessageBus: () => null,
+      outboxStore: memOutboxStore(),
     })
     cleanupRegistry = () => registry.disposeAll()
     const dispatcher = new MessageDispatcher(svc, { getClient: vi.fn(() => client) } as unknown as IProcessManager, workspace, undefined)

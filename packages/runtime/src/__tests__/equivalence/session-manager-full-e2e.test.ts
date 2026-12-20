@@ -51,6 +51,21 @@
  * 入口脚本：bash scripts/cw/session-manager-full-e2e.sh（标记行 U9-S1..U9-S5 PASS|FAIL）
  */
 
+import type { SyncOutboxStorage } from '../../services/session/outbox-store.js'
+import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): SyncOutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
 import { describe, it, expect } from 'vitest'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -1204,6 +1219,7 @@ async function openSfiChain(options: SfiChainOptions): Promise<SfiChain> {
       subscribeAgentSettled: () => () => {},
       recordWorkspace: () => {},
       getMessageBus: () => null,
+      outboxStore: memOutboxStore(),
       // notify-once D2 受理回执（组合根同款接线——send 受理即 markInjected）
       onSettledMessage: (_sid, msg, outcome) => {
         const notifyId = typeof msg.meta?.notifyId === 'string' ? msg.meta.notifyId : undefined

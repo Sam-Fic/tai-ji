@@ -1,3 +1,20 @@
+
+
+import type { SyncOutboxStorage } from '../services/session/outbox-store.js'
+import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): SyncOutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
+
 import { SNAPSHOT_TMP_PREFIX } from '../../../zcode-session-source/src/recovery.ts';
 import { flushDelivery } from '../../test/helpers/flush-delivery.js';
 import { closeCrashLog, getCrashLog, initCrashLog } from '../infra/crash-log.js';
@@ -78,6 +95,8 @@ const createdDirs: string[] = []
 
 
 function makeDataDir(): string {
+
+
   const dir = mkdtempSync(join(tmpdir(), 'crash-log-root-wiring-'))
   createdDirs.push(dir)
   return dir
@@ -3733,6 +3752,7 @@ function makeMocks_m3_m3_m3_m3(opts: {
     subscribeAgentSettled: () => () => {},
     recordWorkspace: (cwd) => workspace.record(cwd),
     getMessageBus: () => messageBus as unknown as IMessageBus,
+    outboxStore: memOutboxStore(),
   })
 
   // wave:perf-w09（D1-2）：broker 双写路径已删，dispatcher 只依赖 publish 抽象（4 参构造）；

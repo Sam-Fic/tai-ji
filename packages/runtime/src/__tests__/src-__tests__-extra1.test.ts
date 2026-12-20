@@ -1,3 +1,20 @@
+
+
+import type { SyncOutboxStorage } from '../services/session/outbox-store.js'
+import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): SyncOutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
+
 import { translate } from '../infra/pi/event-adapter.js';
 import type { PiEvent, PiSessionEntry } from '../infra/pi/pi-protocol.js';
 import { ProcessManager } from '../infra/pi/process-manager.js';
@@ -194,6 +211,8 @@ describe('ProcessManager onExit 死亡通知', () => {
 
   it('exit 回调逐个隔离：单 listener 抛错不阻断其余 listener（code-harden RT-4#1）', async () => {
     const received: string[] = []
+
+
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       // 上层多播：listener A 抛错（模拟收敛链异常）不得连坐 listener B 的死亡通知
@@ -479,6 +498,7 @@ function makeE2ePipeline(sessionService: ISessionService): E2ePipeline {
     subscribeAgentSettled: () => () => {},
     recordWorkspace: vi.fn(),
     getMessageBus: () => null,
+    outboxStore: memOutboxStore(),
   })
   const handler = new SessionManagerHandler({
     sessionService,

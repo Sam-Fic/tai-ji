@@ -23,6 +23,21 @@
  * 登记：docs/testing/e2e-map.json E2E-INTEG-07（集成门控组，R2 按改动范围触发）；文件级集成组成员登记在 packages/runtime/vitest.config.ts 的 INTEGRATION_TESTS
  */
 
+import type { SyncOutboxStorage } from '../../services/session/outbox-store.js'
+import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): SyncOutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
 import { describe, it, expect } from 'vitest'
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -103,6 +118,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`notify-once settle 链 e2e faux pi$
         subscribeAgentSettled: () => () => {},
         recordWorkspace: () => {},
         getMessageBus: () => null,
+        outboxStore: memOutboxStore(),
       })
       const responds: Array<{ watchId: string; payload: SessionManagerWatchRespondPayload }> = []
       const respond = (parentSid: string, watchId: string, payload: SessionManagerWatchRespondPayload): boolean => {

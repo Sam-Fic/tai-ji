@@ -404,9 +404,9 @@ describe('SessionManagerHandler', () => {
       // 与 retry 话术（同正文重发 = 双投）
       expect(response.error).toContain('target session unreachable')
       expect(response.error).toContain('accepted and queued')
-      expect(response.error).toContain('replay reconciliation')
+      expect(response.error).toContain('startup verification')
       expect(response.error).not.toContain('将自动补投')
-      expect(response.hint).toBe('delivery promise kept in queue; redelivery is owned by replay reconciliation (process restart / session_start delta) — do not resend the same content, it would be delivered twice')
+      expect(response.hint).toBe('delivery promise kept in outbox; redelivery is owned by outbox startup verification (same-id resend) — do not resend the same content, it would be created as a new message')
       expect(response.hint).not.toContain('retry')
     })
 
