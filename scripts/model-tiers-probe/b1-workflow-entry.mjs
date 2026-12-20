@@ -9,7 +9,8 @@
 // 无需重复展开（双路径中的另一路径由 resume 重派消费 run 级覆盖值实证）。
 // 预期 contains：RESULT fail=0 / RUN_MODEL_STORED=mockllm/mock-fast /
 // MEMBER_MODEL=mockllm/mock-deep:high / RESUME_MODEL_STORED=mockllm/mock-deep
-import { existsSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   Probe,
@@ -23,12 +24,17 @@ import {
 
 const probe = new Probe()
 let dirs, mock, pi1, pi2
+// pi1/pi2 共用的调用方自有会话目录（R1-N1）：resume 依赖 pi1.close() 后目录仍在
+// （读 session 文件 + pi2 复用），harness 对 override 传入的目录收割零触碰——生命周期
+// 归本探针，cleanup 自删（C-P13 泄漏本体仍被清理，不依赖 harness 兕底）。
+let pi1SessionDir
 
 async function cleanup() {
   await pi2?.close()
   await pi1?.close()
   await mock?.close()
   if (dirs) rmRf(dirs.agentDir, dirs.dataDir)
+  if (pi1SessionDir) rmRf(pi1SessionDir)
 }
 
 function runsDir(sid) {
@@ -55,8 +61,10 @@ const r = await agent({ prompt: "b1 tier member", name: "m1", model: "deep" });
 return { ok: r.ok === true };
 `,
   )
-  // 段1：detached（SIGTERM 优雅 shutdown 落 run.interrupted）
-  pi1 = await startPi({ agentDir: dirs.agentDir, dataDir: dirs.dataDir, label: 'b1a', detached: true })
+  // 段1：detached（SIGTERM 优雅 shutdown 落 run.interrupted）。会话目录由探针自建
+  // （override 传入 = 调用方自有，harness 收割零触碰，R1-N1）。
+  pi1SessionDir = mkdtempSync(join(tmpdir(), 'mt-probe-b1a-sessions-'))
+  pi1 = await startPi({ agentDir: dirs.agentDir, dataDir: dirs.dataDir, label: 'b1a', detached: true, sessionDirOverride: pi1SessionDir })
   const sid = await pi1.findSessionId()
 
   mock.expect({

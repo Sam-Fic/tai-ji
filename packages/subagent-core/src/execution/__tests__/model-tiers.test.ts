@@ -102,13 +102,15 @@ describe("formatModelTierList", () => {
 });
 
 // ── readEffectiveModelTiers 防线形态（prune 变异保护面，mock fs 分流零真盘）───
-// B-P2/A-P2/B-P4（regularFileGate 三态门）、A-P3/B-P3/C-P5（读序会话先读）的仓内
-// 变异锚：摘 gate 行 / 读序行后本 describe 用例红。真 FIFO/权限协作形态归探针层
+// B-P2/A-P2/B-P4（regularFileGate 三态门）、A-P3/B-P3/C-P5（读序会话先读）、
+// A-P2（readFileSync catch ENOENT 归 missing 分支）的仓内变异锚：摘 gate 行 /
+// 读序行 / ENOENT 分支后本 describe 用例红。真 FIFO/权限协作形态归探针层
 // （B16/B19 + R1 交付探针），这里只锚「分类与读序」的可 mock 断言面。
 
 vi.mock("@zhushanwen/extension-protocol/fs-guard", () => ({
   regularFileGate: (path: string) => {
     if (path === "/fake-agents/tiers-mock-sid-a/model-tiers.json") return { kind: "regular" };
+    if (path === "/fake-agents/enoent-sid/model-tiers.json") return { kind: "regular" };
     if (path === "/fake-agents/fifo-sid/model-tiers.json") return { kind: "special", noun: "FIFO" };
     if (path === "/fake-agents/eaccs-sid/model-tiers.json") {
       return { kind: "error", reason: "EACCES: permission denied, lstat" };
@@ -158,6 +160,14 @@ describe("readEffectiveModelTiers 防线形态（mock fs 分流）", () => {
     const read = readEffectiveModelTiers("eaccs-sid", "/fake-agents");
     expect(read).toMatchObject({ status: "invalid", source: "session" });
     if (read.status === "invalid") expect(read.reason).toContain("EACCES");
+  });
+
+  it("gate 判 regular 后 open 阶段 ENOENT（lstat→open 窗口消失）→ 归 missing 回落全局，不误报 invalid（A-P2）", () => {
+    // 门与 open 之间文件被删（如并发「恢复继承」删覆盖文件）：读侧三态里「文件不
+    // 存在」不是损坏——归 missing 走全局回落（两缺 → empty）；归 io-error 则误报
+    // tier_table_invalid 拒掉本 run 全部档位派发（A-P2 的实质修复分支）。
+    const read = readEffectiveModelTiers("enoent-sid", "/fake-agents");
+    expect(read).toEqual({ status: "empty", source: "none" });
   });
 });
 

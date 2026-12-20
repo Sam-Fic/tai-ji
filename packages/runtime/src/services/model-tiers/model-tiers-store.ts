@@ -34,17 +34,40 @@ import { withFileLockSync } from '../../utils/file-lock.js'
 /** JSON 序列化缩进（ext-config 落盘链同款：2 空格 + 尾换行，跨进程对端可读）。 */
 const MODEL_TIERS_JSON_INDENT = 2
 
-/** 日志脱敏上界（C-P11：损坏原因结构摘要 = 前 80 字符 + 总长，不回吐全文）。 */
-const LOG_REASON_SUMMARY_MAX_CHARS = 80
+/**
+ * 被拒字段型 reason 词形（C-P11 结构化摘要的解析对象）：`<字段路径> <JSON 字符串字面量>
+ * <静态判据尾串>`——id/model/thinkingLevel 四类被拒错误共用此形（校验器单源产出，
+ * 字面量恒 JSON.stringify 单行产物）。只匹配字符串字面量：被拒值可携带密钥样串的
+ * 就是用户手填的字符串字段；非字符串字面量（null/数字/对象）无脱敏面，不匹配即
+ * 原文透传。
+ */
+const REJECTED_FIELD_REASON_RE = /^([\w.[\]]+) ("(?:[^"\\]|\\.)*") (.+)$/
+
+/** 字面量对应的被拒值长度（字符串字面量解引号后长度；非字符串/解析失败保底字面量长度）。 */
+function rejectedValueLen(literal: string): number {
+  try {
+    const parsed: unknown = JSON.parse(literal)
+    if (typeof parsed === 'string') return parsed.length
+  } catch {
+    // 形态外输入防线（正常仅来自校验器 JSON.stringify 产物，必为合法 JSON）：
+    // 摘要降级为字面量长度，不阻断读链。
+    return literal.length
+  }
+  return literal.length
+}
 
 /**
- * 损坏原因的日志摘要形态（前 80 字符 + 总长；reason 原文嵌字段原值，全文进日志
- * 等于把被拒内容原样回吐——UI 错误态仍带全文，日志出口单独脱敏）。
+ * 损坏原因的日志摘要（C-P11 结构化形态）：`<字段路径>: rejected (valueLen=<N>) <静态
+ * 判据尾串>`。只留字段路径、被拒值长度与判据文本，不携带任何被拒字段原值片段——
+ * 截断≠脱敏（原值位于 reason 开头，前 N 字符截断照样整段进日志）；UI 错误态仍带
+ * reason 全文（B18 显式错误态），本摘要只服务日志出口。无字段路径的结构性 reason
+ * （"not an object with version/tiers" 等）本身不含用户值，原样透传。
  */
 function summarizeReasonForLog(reason: string): string {
-  const total = reason.length
-  if (total <= LOG_REASON_SUMMARY_MAX_CHARS) return `${reason} (len=${total})`
-  return `${reason.slice(0, LOG_REASON_SUMMARY_MAX_CHARS)}… (total=${total} chars)`
+  const match = REJECTED_FIELD_REASON_RE.exec(reason)
+  if (match === null) return reason
+  const [, fieldPath, literal, causeTail] = match
+  return `${fieldPath}: rejected (valueLen=${rejectedValueLen(literal)}) ${causeTail}`
 }
 
 /** 档位写操作结果：ok 携带写后读回终态 view；errors 逐条可读，直接进错误信封（零写入）。 */
@@ -181,13 +204,18 @@ export function setGlobalModelTiers(tiers: unknown): ModelTiersMutation {
 }
 
 /**
- * 删会话覆盖档位文件（恢复继承全局默认，F11）。无覆盖文件时幂等（B12：clear 无覆盖 =
- * 直接返回当前 view）；读回 view 即回落后的生效表（global 或 empty）。与写路径同锁
- * 线性化（C-P9）：mkdir 锁互斥「rm 与 set 的 tmp+rename」交错，杜绝 clear 删掉 set
- * 刚落地的覆盖文件而 reply/广播仍报 ok/session 的 UI 跟随事实破口（ADR-0122 ⑨）。
+ * 删会话覆盖档位文件（恢复继承全局默认，F11）。无覆盖文件时幂等零写（B12：clear
+ * 无覆盖 = 直接返回当前 view——不进锁不 mkdir，锁获取会 recursive mkdir 会话目录，
+ * dataDir 只读时原本无事可做的 clear 反而抛信封，R1-N12）；有覆盖文件才进锁 rm。
+ * 预检与锁内删之间存在竞态（并发 set 先落地）：删除幂等，clear 再跑一次即收敛，
+ * 语义不变（锁内删除仍线性化于 set 的 tmp+rename，C-P9）；读回 view 即回落后的
+ * 生效表（global 或 empty）。与写路径同锁线性化（C-P9）：mkdir 锁互斥「rm 与 set
+ * 的 tmp+rename」交错，杜绝 clear 删掉 set 刚落地的覆盖文件而 reply/广播仍报
+ * ok/session 的 UI 跟随事实破口（ADR-0122 ⑨）。
  */
 export function clearSessionModelTiers(sessionId: string): ModelTiersView {
   const path = sessionTiersPath(sessionId)
+  if (!existsSync(path)) return readSessionModelTiersView(sessionId)
   try {
     withFileLockSync(path, () => {
       if (existsSync(path)) rmSync(path)

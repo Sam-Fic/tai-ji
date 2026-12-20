@@ -58,7 +58,7 @@ function errorText(err: unknown): string {
  */
 /**
  * [model-tiers E13] run 级展开的薄壳：完整契约（展开语义 / 溯源行 / 失败形态）
- * 见上方主 docstring；本导出供 engine-assembly 装配点单独引用。
+ * 见上方主 docstring；消费点 = 本文件 workflow_run / workflow_control(resume) 两入口 execute。
  */
 export function expandRunModelParams(params: { model?: string; thinkingLevel?: string }): string | undefined {
 	return expandTierParam(params);

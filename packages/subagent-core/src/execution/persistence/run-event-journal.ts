@@ -43,7 +43,7 @@ import type {
 // 随目录解析集群一并迁入；assembly 叶子方向，persistence → assembly 既有先例）。
 // [session-store-layout-inversion D2/D3] 模块锚 = 进程级当前 rootSessionId 绑定的
 // session 存储树 runs 目录（`<root>/<rootSid>/workflow/runs/`）。
-import { resolvePiWorkflowRunsDir } from "../assembly/workflow-state-root.ts";
+import { resolvePiWorkflowRunsDir, listWorkflowRunsDirs } from "../assembly/workflow-state-root.ts";
 
 const journalLogger = getLogger("run-event-journal");
 /** 目录解析面日志通道：与搬迁前 terminal-actions 同源（"run-event-dispatch"），
@@ -464,6 +464,43 @@ function readWorkflow2RunEventsDetailed(runId: string, runsDir?: string): Workfl
     );
     return { readOk: false, events: [] };
   }
+}
+
+/**
+ * [C-P8 成员派发锚定] wf2 run 归属会话 id 解析（deps.getRunRootSessionId 装配本体）：
+ * run.created 首帧的 rootSessionId（run 归属的权威记录字段）。两级解析：① 进程锚
+ * 目录（常态命中——run 与进程同会话时代）；② 锚目录未命中再扫 session 存储树一级
+ * 各 runs 目录（同进程切会话 /new|/resume 换锚后，在途 run 的 journal 仍在原归属
+ * 会话树——枚举与启动收编链同源 listWorkflowRunsDirs）。
+ *
+ * 非 wf2 runId / 两级皆未命中 / 读失败（损坏、IO）→ undefined：调用方回落无 sid
+ * 解析（既有行为），不向派发主链抛错；读失败 warn-once 留痕（与 wf2 保守读同通道）。
+ */
+export async function wf2RunRootSessionId(runId: string): Promise<string | undefined> {
+  if (!isWorkflowRunId(runId)) return undefined;
+  const anchored = readRunRootSessionIdFrom(workflow2JournalPathFor(runId));
+  if (anchored !== undefined) return anchored;
+  for (const dir of await listWorkflowRunsDirs()) {
+    const found = readRunRootSessionIdFrom(workflowRunJournalPathIn(dir, runId));
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+/** 单 journal 文件 → run.created 首帧 rootSessionId（文件缺位/读失败归 undefined，warn-once 留痕）。 */
+function readRunRootSessionIdFrom(path: string | undefined): string | undefined {
+  if (path === undefined || !existsSync(path)) return undefined;
+  try {
+    for (const event of readJournalEvents(path)) {
+      if (event.type === "run.created") return event.rootSessionId;
+    }
+  } catch (err) {
+    warnWf2ReadOnce(
+      `owner:${path}`,
+      `workflow2 run owner lookup failed (${path}) — treating as unknown: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  return undefined;
 }
 
 /**

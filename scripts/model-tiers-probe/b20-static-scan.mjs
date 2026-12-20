@@ -1,9 +1,9 @@
 // B20：写方唯一与 pi 零改动的静态扫描（轻量）。
 // ① 写方唯一（design 表六）：extensions 各包 src 与 packages/subagent-core/src 内
 //    没有「档位文件名的写调用」——写函数名（writeFileSync / writeFile / atomicWrite /
-//    renameSync / append* / createWriteStream / writeSync）与档位文件名标识
-//   （model-tiers.json 字面量 / MODEL_TIERS_FILENAME 常量）同文件出现 = 0。
-//    runtime 是唯一写方（运行时写路径枝交付），不在扫描范围。
+//    renameSync / append* / createWriteStream / writeSync）与档位文件名内联字面量
+//   （model-tiers.json）同文件出现 = 0（协议包的文件名常量已本地化不导出，R1-N10，
+//    扫描面恒以字面量为标识）。runtime 是唯一写方（运行时写路径枝交付），不在扫描范围。
 // ② pi 零改动（裁决记录 7：不注册虚拟模型）：model-tiers 域内零 registerVirtualModel
 //    调用。判定 = 文件含 registerVirtualModel 调用形态（\bregisterVirtualModel\s*\()，
 //    且满足其一即违规：(a) 文件同时出现 model-tiers 域标识（model-tiers / MODEL_TIERS /
@@ -87,7 +87,7 @@ function loadStripped(f, stripStr) {
 // ① 写方唯一扫描 ------------------------------------------------------------
 // 文件名标识不过字符串剥除（写调用 join(dir, 'model-tiers.json') 的文件名字面量
 // 恰在字符串里，剥除会漏检）；写函数名经注释剥除防注释提及误报。
-const FILENAME_RE = /model-tiers\.json|MODEL_TIERS_FILENAME/
+const FILENAME_RE = /model-tiers\.json/
 const WRITE_RE =
   /\bwriteFileSync\s*\(|\bwriteFile\s*\(|\batomicWrite\s*\(|\brenameSync\s*\(|\bappendFileSync\s*\(|\bappendFile\s*\(|\bcreateWriteStream\s*\(|\bwriteSync\s*\(/
 

@@ -26,8 +26,9 @@
 /** 文件 `version` 字段的唯一合法值（读侧只认 1，其他版本按 invalid，不迁移）。 */
 export const MODEL_TIERS_VERSION = 1
 
-/** 档位文件名（两份同构文件共用：全局默认与会话覆盖）。 */
-export const MODEL_TIERS_FILENAME = 'model-tiers.json'
+/** 档位文件名（两份同构文件共用：全局默认与会话覆盖）。本地常量不导出（R1-N10：
+ * 零外部引用——路径公式 getModelTiersConfigPath 是唯一拼装点，外部拿路径经它推导）。 */
+const MODEL_TIERS_FILENAME = 'model-tiers.json'
 
 /**
  * 派发工具 `model` 字段的档位用法句（E16 六处 description 共享单源，F13）：追加在

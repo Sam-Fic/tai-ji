@@ -89,6 +89,9 @@ export function makeDispatchPendingHarness() {
     reviveMemberRecord: vi.fn((): MemberReviveOutcome => ({ kind: "missing" })),
     getModelOverride: vi.fn(() => undefined),
     rebuildRunOverride: vi.fn(async () => undefined),
+    // [C-P8 成员派发锚定] 机械同步：deps 新增必填通道的 fixture 缺省（归属不可知 →
+    // 无 sid 回落形态；生产行为归 subagent-service 装配，本 fixture 不测档位域）。
+    getRunRootSessionId: vi.fn(async () => undefined),
   };
   return {
     deps,

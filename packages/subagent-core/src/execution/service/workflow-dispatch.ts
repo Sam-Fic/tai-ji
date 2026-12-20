@@ -212,6 +212,16 @@ export interface WorkflowDispatchDeps {
    */
   readonly getModelOverride: (key: string) => ModelOverride | undefined;
   /**
+   * [C-P8 成员派发锚定] 按 runId 取 run 归属会话 id（run.created 首帧 rootSessionId，
+   * 持久化权威字段；装配 = persistence/run-event-journal 的 wf2RunRootSessionId）。
+   * 档位展开解析键用：run 在途期间进程切会话（standalone pi /new|/resume 可达）后，
+   * 无 sid 直调会解析到新会话的表（快照 Map 与现读都按 sid 分键）——显式传归属 sid
+   * 锁定解析回 run 所属会话（applyDispatchOverride 同径：runId 键经 deps 取 run 侧
+   * 事实）。undefined = 归属不可知（非 wf2 runId / journal 不可达），调用方回落无
+   * sid 形态（既有行为）。
+   */
+  readonly getRunRootSessionId: (runId: string) => Promise<string | undefined>;
+  /**
    * [subagent-model-switch §6.2 读取规则 / §7.4] workflow 域覆盖的 miss 重建通道
    * （主 agent 重启后首次派发：内存表 miss → run 事件流折叠产物，latestModelOverride
    * 单点——U4a journal 覆盖事件的派发侧消费方；resume 不带参数也吃持久化覆盖的
@@ -308,7 +318,7 @@ export class WorkflowDispatch {
     // [subagent-model-switch §7.4 派发侧覆写] 用户覆盖在 resolveWorkflowIdentity
     // 之前覆写调用参数 model（详见 applyDispatchOverride）。
     await this.applyDispatchOverride(parentRunId, opts, execOpts);
-    const identity = await this.resolveWorkflowIdentity(route, opts, execOpts, agentConfig, inheritThinkingLevel);
+    const identity = await this.resolveWorkflowIdentity(route, opts, execOpts, agentConfig, parentRunId, inheritThinkingLevel);
     this.stampWorkflowEngineTrace(route, execOpts);
 
     // ── [U4 pi-workflow-run-resource-model 决策 10] 成员复用入口分岔（record 创建
@@ -576,6 +586,7 @@ export class WorkflowDispatch {
     opts: AgentCallOpts,
     execOpts: ExecuteOptions,
     agentConfig: AgentConfig | undefined,
+    parentRunId: string,
     inheritThinkingLevel?: string,
   ): Promise<ResolvedIdentity> {
     const isPiRoute = route.engineId === DEFAULT_ENGINE_ID;
@@ -602,7 +613,14 @@ export class WorkflowDispatch {
         // ——档位名是脚本对该调用完整模型选择（模型 + 思考档）的点名，档位定义压过
         // run 级继承；run 级继承兜底具体串/无显式模型调用（既有继承语义保持）。
         if (opts.model !== undefined && !opts.model.includes("/")) {
-          const resolution = this.deps.getModelService().resolveTierRef(opts.model);
+          // [C-P8 成员派发锚定] 按 run 归属会话解析档位表（R1-N2）：run 在途期间进程
+          // 被切会话（standalone pi /new|/resume 可达）后，无 sid 直调 = 解析到新会话
+          // 的表——显式传 run.created.rootSessionId 锁定解析回 run 所属会话（快照 Map
+          // 与现读同键）。归属不可知（undefined）回落无 sid 形态 = 既有行为。
+          const resolution = this.deps.getModelService().resolveTierRef(
+            opts.model,
+            await this.deps.getRunRootSessionId(parentRunId),
+          );
           const expanded = expandTierResolution(resolution, opts.thinkingLevel);
           tierTrail = resolution.kind === "tier" ? modelTierTrailLine(resolution.id, expanded.model) : undefined;
           opts.model = expanded.model;
