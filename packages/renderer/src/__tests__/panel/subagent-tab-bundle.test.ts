@@ -152,15 +152,20 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
   it('帧先于打开 → 打开即完整：entry 帧写分区 + 快照替换后 DOM 渲染完整对话流', async () => {
     // ① 帧先于 drawer 打开到达（routeInbound 兜底链 → chatStore.applySubagentEntries）
     const chat = useChatStore()
+    // entry id 与快照消息 id 同源（真实 pi entry id 恒在，直读历史同 id 返回）：
+    // seedSubagentHistory 的按 id 去重合并以「live 帧与文件快照同 id」为契约前提，
+    // fixture 必须建模该 id 空间（无 id entry 会派生 e<N> 合成 id，合并时无法去重）。
     chat.applySubagentEntries(VIRTUAL_ID, [
       {
         type: 'message',
+        id: 'uuid-u1',
         parentId: null,
         timestamp: '2026-08-25T00:00:00.000Z',
         message: { role: 'user', content: [{ type: 'text', text: '分析这个仓库' }], timestamp: 1000 },
       },
       {
         type: 'message',
+        id: 'uuid-a1',
         parentId: null,
         timestamp: '2026-08-25T00:00:01.000Z',
         message: { role: 'assistant', content: [{ type: 'text', text: '第一段产出' }], timestamp: 2000 },
@@ -189,6 +194,7 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     chat.applySubagentEntries(VIRTUAL_ID, [
       {
         type: 'message',
+        id: 'uuid-a2',
         parentId: null,
         timestamp: '2026-08-25T00:00:02.000Z',
         message: { role: 'assistant', content: [{ type: 'text', text: '第二段产出' }], timestamp: 4000 },

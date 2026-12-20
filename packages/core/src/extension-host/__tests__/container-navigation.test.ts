@@ -310,6 +310,18 @@ describe('M1 内置容器目标参数化导航（drawer.tab 登记 subagentId / 
     expect(console.warn).toHaveBeenCalledTimes(1)
     expect(String(vi.mocked(console.warn).mock.calls[0]?.[0])).toContain('runId')
   })
+
+  it('Batch A 兼容读：drawer.tab + recordId 旧定位键 → 就地归一为 subagentId（sink 只见新键，无未知键 warning）', () => {
+    const { executor, sink } = makeHarness()
+    const result = executor.navigate(
+      drawerAction({ tabId: 'ui.subagent', params: { recordId: 'legacy-rec' } }),
+      { viewSessionId: 'view-sid' },
+    )
+    expect(result.ok).toBe(true)
+    // 归一发生在登记键校验之前：sink 收到新键，旧键不透传不产未知键 warning
+    expect(sink.openDrawerTab).toHaveBeenCalledWith('view-sid', 'ui.subagent', { subagentId: 'legacy-rec' })
+    expect(console.warn).not.toHaveBeenCalled()
+  })
 })
 
 // ── M1 sink 映射（生产形态：剥内置前缀 + core 协调函数，D1/D2/D3 端到端；RL1 承载）───

@@ -328,9 +328,17 @@ export type EngineModelList = Array<{ id: string; name?: string }> | null;
  * 在同步上下文不可达，按 null 降级——与 manifest 快照 null 同形态（无静态枚举语义，
  * prompt 注入落「与主 agent 模型体系一致」段、错误文案省略清单行），不是错误。
  * 消费方：model-prompt（system prompt 注入）/ model-validation（错误文案清单）。
+ *
+ * Promise 侧降级时必须同时挂 reject 处理器：syncEngineModelList 是「同步消费方放弃
+ * 异步结果」的唯一放弃点，被放弃的 Promise 若无处理器，其后续失败（如 dynamic 引擎
+ * RPC 连接失败 engine_transport_unavailable）会成为 unhandled rejection 炸掉进程
+ * （vitest 记 Unhandled Errors 判红）。异步面的失败呈现归 await 消费方（偏好层
+ * 放行 + per-engine 一次性 warn），同步窄化路径显式不关心——no-op catch 即该契约。
  */
 export function syncEngineModelList(list: EngineModelList | Promise<EngineModelList>): EngineModelList {
-  return list instanceof Promise ? null : list;
+  if (!(list instanceof Promise)) return list;
+  list.catch(() => {});
+  return null;
 }
 
 /**

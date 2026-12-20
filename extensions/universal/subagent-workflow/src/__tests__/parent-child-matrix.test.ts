@@ -152,7 +152,7 @@ describe("SP-4 级联关闭（真实 SubagentService）", () => {
     expect(record.status).toBe("idle");
     expect(record.stopReason).toBe("interrupted-by-parent");
     expect(record.closedReason).toBeUndefined();
-    expect(record.lastAbandonedTurn).toEqual({ reopenGeneration: 0, round: 0 });
+    expect(record.lastAbandonedTurn).toEqual({ reopenGeneration: 0, turn: 0 });
     // 在途 controller 立即打断
     expect(record.controller?.signal.aborted).toBe(true);
     // 子代理留内存（settle ≠ 内存回收——旧 session 树内 message 可续聊；

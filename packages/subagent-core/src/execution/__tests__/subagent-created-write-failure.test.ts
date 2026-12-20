@@ -155,7 +155,7 @@ describe("executeWorkflowAgent 创建失败响亮（U5）", () => {
     });
 
     await expect(h.dispatch.executeWorkflowAgent(pendingRegisterOpts(), "run-u5-fail")).rejects.toThrow(
-      /simulated runLog ENOSPC/,
+      /simulated run log ENOSPC/,
     );
 
     // 零 pending 登记（emitPendingRegister 在 await createRegisteredRecord 之后）。
