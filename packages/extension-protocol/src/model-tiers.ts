@@ -110,58 +110,73 @@ export function validateModelTiers(
   input: unknown,
   opts: { allowedThinkingLevels: readonly string[] },
 ): ModelTiersValidation {
+  const extracted = extractTiersInput(input)
+  if (!extracted.ok) return extracted
+  const { tiers, version } = extracted
   const errors: string[] = []
-  let tiers: unknown
-  let version: unknown = MODEL_TIERS_VERSION
-  if (Array.isArray(input)) {
-    tiers = input
-  } else if (typeof input === 'object' && input !== null && Array.isArray((input as { tiers?: unknown }).tiers)) {
-    tiers = (input as { tiers: unknown }).tiers
-    version = (input as { version?: unknown }).version ?? MODEL_TIERS_VERSION
-  } else {
-    return {
-      ok: false,
-      errors: ['input must be a tier array or an object with a "tiers" array'],
-    }
-  }
   if (version !== MODEL_TIERS_VERSION) {
     errors.push(`version must be ${MODEL_TIERS_VERSION}, got ${JSON.stringify(version ?? null)}`)
   }
-  const list = tiers as unknown[]
   const seen = new Set<string>()
-  for (let i = 0; i < list.length; i++) {
-    const entry = list[i]
-    const at = `tiers[${i}]`
-    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
-      errors.push(`${at} must be an object with id/model`)
-      continue
-    }
-    const { id, model, thinkingLevel } = entry as Record<string, unknown>
-    if (typeof id !== 'string' || !MODEL_TIER_ID_PATTERN.test(id)) {
-      errors.push(
-        `${at}.id ${JSON.stringify(id ?? null)} must match /^[a-z][a-z0-9_-]{1,23}$/ (2-24 chars, lowercase first letter, no "/" or ":")`,
-      )
-    } else if (seen.has(id)) {
-      errors.push(`${at}.id ${JSON.stringify(id)} is duplicated in the tier table`)
-    } else {
-      seen.add(id)
-    }
-    if (typeof model !== 'string' || !isPureModelRef(model, opts)) {
-      errors.push(`${at}.model ${JSON.stringify(model ?? null)} ${modelRefRejectReason(model, opts)}`)
-    }
-    if (thinkingLevel !== undefined) {
-      if (typeof thinkingLevel !== 'string' || !opts.allowedThinkingLevels.includes(thinkingLevel)) {
-        errors.push(
-          `${at}.thinkingLevel ${JSON.stringify(thinkingLevel ?? null)} is not one of the allowed levels: ${opts.allowedThinkingLevels.join(', ')}`,
-        )
-      }
-    }
+  for (let i = 0; i < tiers.length; i++) {
+    errors.push(...validateTierEntry(tiers[i], `tiers[${i}]`, seen, opts))
   }
   if (errors.length > 0) return { ok: false, errors }
   return {
     ok: true,
     table: { version: MODEL_TIERS_VERSION, tiers: (tiers as ModelTier[]).map(normalizeTierProjection) },
   }
+}
+
+/** 输入形态抽取（数组 / `{tiers}` 对象两种；其余 = errors 单条）。version 带出供主函数校验。 */
+function extractTiersInput(
+  input: unknown,
+): { ok: true; tiers: unknown[]; version: unknown } | { ok: false; errors: string[] } {
+  if (Array.isArray(input)) {
+    return { ok: true, tiers: input, version: MODEL_TIERS_VERSION }
+  }
+  if (typeof input === 'object' && input !== null && Array.isArray((input as { tiers?: unknown }).tiers)) {
+    return {
+      ok: true,
+      tiers: (input as { tiers: unknown[] }).tiers,
+      version: (input as { version?: unknown }).version ?? MODEL_TIERS_VERSION,
+    }
+  }
+  return { ok: false, errors: ['input must be a tier array or an object with a "tiers" array'] }
+}
+
+/** 单条目写侧校验（错误全量收集，不短路——写侧 errors 逐条可读直接进错误信封）。 */
+function validateTierEntry(
+  entry: unknown,
+  at: string,
+  seen: Set<string>,
+  opts: { allowedThinkingLevels: readonly string[] },
+): string[] {
+  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+    return [`${at} must be an object with id/model`]
+  }
+  const errors: string[] = []
+  const { id, model, thinkingLevel } = entry as Record<string, unknown>
+  if (typeof id !== 'string' || !MODEL_TIER_ID_PATTERN.test(id)) {
+    errors.push(
+      `${at}.id ${JSON.stringify(id ?? null)} must match /^[a-z][a-z0-9_-]{1,23}$/ (2-24 chars, lowercase first letter, no "/" or ":")`,
+    )
+  } else if (seen.has(id)) {
+    errors.push(`${at}.id ${JSON.stringify(id)} is duplicated in the tier table`)
+  } else {
+    seen.add(id)
+  }
+  if (typeof model !== 'string' || !isPureModelRef(model, opts)) {
+    errors.push(`${at}.model ${JSON.stringify(model ?? null)} ${modelRefRejectReason(model, opts)}`)
+  }
+  if (thinkingLevel !== undefined) {
+    if (typeof thinkingLevel !== 'string' || !opts.allowedThinkingLevels.includes(thinkingLevel)) {
+      errors.push(
+        `${at}.thinkingLevel ${JSON.stringify(thinkingLevel ?? null)} is not one of the allowed levels: ${opts.allowedThinkingLevels.join(', ')}`,
+      )
+    }
+  }
+  return errors
 }
 
 /** 读侧解析结果：ok 携带表；reason 单条可读（首错 + 超量计数），进 invalid 快照与日志。 */
@@ -196,46 +211,53 @@ export function parseModelTierTable(
   }
   const seen = new Set<string>()
   for (let i = 0; i < tiers.length; i++) {
-    const entry = tiers[i]
-    const at = `tiers[${i}]`
-    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
-      return { ok: false, reason: `${at} must be an object with id/model` }
-    }
-    const { id, model, thinkingLevel } = entry as Record<string, unknown>
-    if (typeof id !== 'string' || !MODEL_TIER_ID_PATTERN.test(id)) {
-      return {
-        ok: false,
-        reason: `${at}.id ${JSON.stringify(id ?? null)} must match /^[a-z][a-z0-9_-]{1,23}$/`,
-      }
-    }
-    if (seen.has(id)) {
-      return { ok: false, reason: `${at}.id ${JSON.stringify(id)} is duplicated in the tier table` }
-    }
-    seen.add(id)
-    if (typeof model !== 'string' || !isPureModelRef(model, opts)) {
-      return {
-        ok: false,
-        reason: `${at}.model ${JSON.stringify(model ?? null)} ${modelRefRejectReason(model, opts)}`,
-      }
-    }
-    if (thinkingLevel !== undefined && (typeof thinkingLevel !== 'string' || thinkingLevel === '')) {
-      return { ok: false, reason: `${at}.thinkingLevel must be a non-empty string when present` }
-    }
-    if (
-      thinkingLevel !== undefined &&
-      typeof thinkingLevel === 'string' &&
-      !opts.allowedThinkingLevels.includes(thinkingLevel)
-    ) {
-      return {
-        ok: false,
-        reason: `${at}.thinkingLevel ${JSON.stringify(thinkingLevel)} is not one of the allowed levels: ${opts.allowedThinkingLevels.join(', ')}`,
-      }
-    }
+    const reason = parseTierEntry(tiers[i], `tiers[${i}]`, seen, opts)
+    if (reason !== undefined) return { ok: false, reason }
   }
   return {
     ok: true,
     table: { version: MODEL_TIERS_VERSION, tiers: (tiers as ModelTier[]).map(normalizeTierProjection) },
   }
+}
+
+/** 单条目读侧校验（首错即 reason 返回，不部分采信）。 */
+function parseTierEntry(
+  entry: unknown,
+  at: string,
+  seen: Set<string>,
+  opts: { allowedThinkingLevels: readonly string[] },
+): string | undefined {
+  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+    return `${at} must be an object with id/model`
+  }
+  const { id, model, thinkingLevel } = entry as Record<string, unknown>
+  if (typeof id !== 'string' || !MODEL_TIER_ID_PATTERN.test(id)) {
+    return `${at}.id ${JSON.stringify(id ?? null)} must match /^[a-z][a-z0-9_-]{1,23}$/`
+  }
+  if (seen.has(id)) {
+    return `${at}.id ${JSON.stringify(id)} is duplicated in the tier table`
+  }
+  seen.add(id)
+  if (typeof model !== 'string' || !isPureModelRef(model, opts)) {
+    return `${at}.model ${JSON.stringify(model ?? null)} ${modelRefRejectReason(model, opts)}`
+  }
+  return thinkingLevelParseFailure(thinkingLevel, at, opts)
+}
+
+/** 读侧 thinkingLevel 三段拒因（缺席放行；非串/空串与枚举外分形文案与写侧同源）。 */
+function thinkingLevelParseFailure(
+  thinkingLevel: unknown,
+  at: string,
+  opts: { allowedThinkingLevels: readonly string[] },
+): string | undefined {
+  if (thinkingLevel === undefined) return undefined
+  if (typeof thinkingLevel !== 'string' || thinkingLevel === '') {
+    return `${at}.thinkingLevel must be a non-empty string when present`
+  }
+  if (!opts.allowedThinkingLevels.includes(thinkingLevel)) {
+    return `${at}.thinkingLevel ${JSON.stringify(thinkingLevel)} is not one of the allowed levels: ${opts.allowedThinkingLevels.join(', ')}`
+  }
+  return undefined
 }
 
 /**

@@ -41,51 +41,53 @@ function runsDir(sid) {
   return join(dirs.dataDir, 'ext-sessions', sid, 'workflow', 'runs')
 }
 
-async function main() {
-  mock = await createMockLlm({ holdChildModels: ['mock-deep'] })
-  dirs = setupDirs({ mockPort: mock.port })
-  dirs.writeGlobalTiers([
-    { id: 'fast', model: 'mockllm/mock-fast', thinkingLevel: 'medium' },
-    { id: 'deep', model: 'mockllm/mock-deep', thinkingLevel: 'high' },
-  ])
-  const scriptPath = join(dirs.dataDir, 'wf-b1.js')
-  writeFileSync(
-    scriptPath,
-    `/* @pi-meta
-name: b1-tier-workflow
-description: b1 workflow tier expansion probe script
-phases:
-  - run
-*/
-const r = await agent({ prompt: "b1 tier member", name: "m1", model: "deep" });
-return { ok: r.ok === true };
-`,
+function waitForRunJournal(runsDirAbs) {
+  let journalPath
+  return waitFor(() => {
+    if (!existsSync(runsDirAbs)) return false
+    const files = readdirSync(runsDirAbs).filter((f) => f.endsWith('.jsonl'))
+    if (files.length !== 1) return false
+    journalPath = join(runsDirAbs, files[0])
+    return readJournalEvents(journalPath).some((e) => e.type === 'run.created')
+  }, 30000, 'run journal on disk').then(() => journalPath)
+}
+
+function waitForResumedRunSettled(journalPath) {
+  // resume 重派收敛（run 级覆盖重咨询路径——:671 壳对含 "/" 串透传，无需重复展开）：
+  // 断点成员重派 → 新成员请求正常应答（hold 已解除）→ run 终局落盘。
+  return waitFor(() => {
+    try {
+      const events = readJournalEvents(journalPath)
+      return events.some((e) => e.type === 'run.settled' || e.type === 'run.completed')
+    } catch {
+      return false
+    }
+  }, 90000, 'resumed run settled')
+}
+
+function assertRedispatch() {
+  const resumedMember = mock.requests.filter((r) => r.model === 'mock-deep')
+  probe.assert(
+    'RESUME_MEMBER_REDISPATCH',
+    resumedMember.length >= 2 && resumedMember[1].reasoningEffort === 'high',
+    `RESUME_MEMBER=mockllm/mock-deep:high requests=${resumedMember.length} thinking=${resumedMember[1]?.reasoningEffort ?? 'none'}`,
   )
+}
+
+async function segment1(scriptFile) {
   // 段1：detached（SIGTERM 优雅 shutdown 落 run.interrupted）。会话目录由探针自建
-  // （override 传入 = 调用方自有，harness 收割零触碰，R1-N1）。
+  //（override 传入 = 调用方自有，harness 收割零触碰，R1-N1）。
   pi1SessionDir = mkdtempSync(join(tmpdir(), 'mt-probe-b1a-sessions-'))
   pi1 = await startPi({ agentDir: dirs.agentDir, dataDir: dirs.dataDir, label: 'b1a', detached: true, sessionDirOverride: pi1SessionDir })
   const sid = await pi1.findSessionId()
 
   mock.expect({
-    toolCalls: [{ name: 'workflow_run', args: { name: scriptPath, slug: 'b1-run', model: 'fast' } }],
+    toolCalls: [{ name: 'workflow_run', args: { name: scriptFile, slug: 'b1-run', model: 'fast' } }],
   })
   await pi1.promptDialog('start the workflow on tier fast')
   await waitFor(() => mock.heldCount() >= 1, 60000, 'member request held (run running)')
 
-  const runsDirAbs = runsDir(sid)
-  let journalPath
-  await waitFor(
-    () => {
-      if (!existsSync(runsDirAbs)) return false
-      const files = readdirSync(runsDirAbs).filter((f) => f.endsWith('.jsonl'))
-      if (files.length !== 1) return false
-      journalPath = join(runsDirAbs, files[0])
-      return readJournalEvents(journalPath).some((e) => e.type === 'run.created')
-    },
-    30000,
-    'run journal on disk',
-  )
+  const journalPath = await waitForRunJournal(runsDir(sid))
   const runId = journalPath.split('/').pop().replace(/\.jsonl$/, '')
 
   // RUN_MODEL_STORED：首帧 run.created.model = 展开值（provider/modelId，无 :level 后缀）
@@ -112,7 +114,10 @@ return { ok: r.ok === true };
     'run.interrupted written by graceful shutdown',
   )
   mock.releaseHeld()
+  return { journalPath, runId, sid }
+}
 
+async function segment2({ journalPath, runId, sid }) {
   // 段2：同会话恢复（rootSessionId 同源才能 resume pi1 的 run）
   const sessionFiles = readdirSync(pi1.sessionDir).filter((f) => f.endsWith('.jsonl'))
   if (sessionFiles.length !== 1) throw new Error(`expected exactly one session file, got ${sessionFiles.length}`)
@@ -151,26 +156,32 @@ return { ok: r.ok === true };
     `RESUME_MODEL_STORED=mockllm/mock-deep observed=${overridden?.provider ?? '?'}/${overridden?.modelId ?? '?'} thinking=${overridden?.thinkingLevel ?? 'none'}`,
   )
 
-  // resume 重派收敛（run 级覆盖重咨询路径——:671 壳对含 "/" 串透传，无需重复展开）：
-  // 断点成员重派 → 新成员请求正常应答（hold 已解除）→ run 终局落盘。
-  await waitFor(
-    () => {
-      try {
-        const events = readJournalEvents(journalPath)
-        return events.some((e) => e.type === 'run.settled' || e.type === 'run.completed')
-      } catch {
-        return false
-      }
-    },
-    90000,
-    'resumed run settled',
+  await waitForResumedRunSettled(journalPath)
+  assertRedispatch()
+}
+
+async function main() {
+  mock = await createMockLlm({ holdChildModels: ['mock-deep'] })
+  dirs = setupDirs({ mockPort: mock.port })
+  dirs.writeGlobalTiers([
+    { id: 'fast', model: 'mockllm/mock-fast', thinkingLevel: 'medium' },
+    { id: 'deep', model: 'mockllm/mock-deep', thinkingLevel: 'high' },
+  ])
+  const scriptPath = join(dirs.dataDir, 'wf-b1.js')
+  writeFileSync(
+    scriptPath,
+    `/* @pi-meta
+name: b1-tier-workflow
+description: b1 workflow tier expansion probe script
+phases:
+  - run
+*/
+const r = await agent({ prompt: "b1 tier member", name: "m1", model: "deep" });
+return { ok: r.ok === true };
+`,
   )
-  const resumedMember = mock.requests.filter((r) => r.model === 'mock-deep')
-  probe.assert(
-    'RESUME_MEMBER_REDISPATCH',
-    resumedMember.length >= 2 && resumedMember[1].reasoningEffort === 'high',
-    `RESUME_MEMBER=mockllm/mock-deep:high requests=${resumedMember.length} thinking=${resumedMember[1]?.reasoningEffort ?? 'none'}`,
-  )
+  const first = await segment1(scriptPath)
+  await segment2(first)
 }
 
 main()

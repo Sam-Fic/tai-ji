@@ -59,15 +59,15 @@ function listDir(dir, exts) {
     .sort()
 }
 
-function main() {
-  const root = repoRoot()
-
-  // 1) 结构校验绿
+// 1) 结构校验绿
+function checkMapValidate(root) {
   const v = spawnSync(process.execPath, ['scripts/validate-e2e-map.mjs'], { cwd: root, encoding: 'utf8' })
   probe.assert('E2E_MAP_VALIDATE', v.status === 0, `validateExit=${v.status}`, )
   if (v.status !== 0) console.log(v.stdout, v.stderr)
+}
 
-  // 2) TIERS 规则族按层拆分（三条：01=L2 真机 pi 探针 / 02=L1 轻量回归锚 / 03=L2.5 UI 剧本）
+// 2) TIERS 规则族按层拆分（三条：01=L2 真机 pi 探针 / 02=L1 轻量回归锚 / 03=L2.5 UI 剧本）
+function loadTiersRules(root) {
   const map = JSON.parse(readFileSync(join(root, 'docs/testing/e2e-map.json'), 'utf8'))
   const tiersRules = map.rules.filter((r) => r.id.startsWith('E2E-TIERS'))
   probe.assert('RULE_FOUND', tiersRules.length >= 1, `tiersRules=${tiersRules.map((r) => r.id).join(',')}`)
@@ -79,30 +79,40 @@ function main() {
     expectedIds.every((id) => gotIds.includes(id)),
     `expected=${expectedIds.join(',')} got=${gotIds.join(',')}`,
   )
+  return tiersRules
+}
 
-  // 3) scope 覆盖：探针目录与 UI 剧本目录各被 ≥1 条 TIERS 规则的 scope 通配覆盖
+// 3) scope 覆盖：探针目录与 UI 剧本目录各被 ≥1 条 TIERS 规则的 scope 通配覆盖
+function checkRuleScopes(tiersRules) {
   const probeDirCovered = tiersRules.some((r) => r.scope.includes('scripts/model-tiers-probe/**'))
   const shellDirCovered = tiersRules.some((r) => r.scope.includes('e2e/model-tiers/**'))
   probe.assert('RULE_SCOPES', probeDirCovered && shellDirCovered, 'RULE_SCOPES=ok (probe dir + e2e dir globs present)')
+}
 
-  // 4) 按层断言 rule 形态：L1 = on-diff/serial=false/ci.runnable=true（无 skipReason，CI 真跑）；
-  //    L2/L2.5 = on-diff/serial=true/ci.runnable=false + 非空 skipReason（真机禁入 CI 红线）
-  const shapeFailures = []
-  for (const r of tiersRules) {
-    if (r.layer === 'L1') {
-      const ciRunnable = r.ci !== undefined && r.ci?.runnable === true && r.ci?.skipReason === undefined
-      if (!(r.trigger === 'on-diff' && r.serial === false && ciRunnable)) {
-        shapeFailures.push(`${r.id}: L1 应为 on-diff/serial=false/ci.runnable=true，got trigger=${r.trigger} serial=${r.serial} ci=${JSON.stringify(r.ci)}`)
-      }
-    } else if (r.layer === 'L2' || r.layer === 'L2.5') {
-      const ciOff = r.ci?.runnable === false && typeof r.ci?.skipReason === 'string' && r.ci.skipReason.length > 0
-      if (!(r.trigger === 'on-diff' && r.serial === true && ciOff)) {
-        shapeFailures.push(`${r.id}: ${r.layer} 应为 on-diff/serial=true/ci.runnable=false+skipReason，got trigger=${r.trigger} serial=${r.serial} ci=${JSON.stringify(r.ci)}`)
-      }
-    } else {
-      shapeFailures.push(`${r.id}: layer 非法 "${r.layer}"（TIERS 族只登记 L1/L2/L2.5）`)
-    }
-  }
+// 单条规则的登记层形态：L1 = on-diff/serial=false/ci.runnable=true（无 skipReason，CI 真跑）；
+// L2/L2.5 = on-diff/serial=true/ci.runnable=false + 非空 skipReason（真机禁入 CI 红线）。
+// 返回 null（形态合规）或 failure 描述串。
+function ruleShapeFailure(r) {
+  if (r.layer === 'L1') return l1ShapeFailure(r)
+  if (r.layer === 'L2' || r.layer === 'L2.5') return remoteShapeFailure(r)
+  return `${r.id}: layer 非法 "${r.layer}"（TIERS 族只登记 L1/L2/L2.5）`
+}
+
+function l1ShapeFailure(r) {
+  const ciRunnable = r.ci !== undefined && r.ci?.runnable === true && r.ci?.skipReason === undefined
+  if (r.trigger === 'on-diff' && r.serial === false && ciRunnable) return null
+  return `${r.id}: L1 应为 on-diff/serial=false/ci.runnable=true，got trigger=${r.trigger} serial=${r.serial} ci=${JSON.stringify(r.ci)}`
+}
+
+function remoteShapeFailure(r) {
+  const ciOff = r.ci?.runnable === false && typeof r.ci?.skipReason === 'string' && r.ci.skipReason.length > 0
+  if (r.trigger === 'on-diff' && r.serial === true && ciOff) return null
+  return `${r.id}: ${r.layer} 应为 on-diff/serial=true/ci.runnable=false+skipReason，got trigger=${r.trigger} serial=${r.serial} ci=${JSON.stringify(r.ci)}`
+}
+
+// 4) 按层断言 rule 形态
+function checkLayerShapes(tiersRules) {
+  const shapeFailures = tiersRules.map(ruleShapeFailure).filter((f) => f !== null)
   probe.assert(
     'LAYER_SHAPES',
     shapeFailures.length === 0,
@@ -110,12 +120,11 @@ function main() {
       ? `LAYER_SHAPES=ok (${tiersRules.map((r) => `${r.id}:${r.layer}/ci:${r.ci?.runnable === false ? 'off' : 'on'}`).join(', ')})`
       : shapeFailures.join(' | '),
   )
+}
 
-  // 5) assets ↔ 磁盘双向对账（跨全部 TIERS 规则）
-  const diskProbes = listDir('scripts/model-tiers-probe', ['.mjs', '.ts'])
-  const diskShells = listDir('e2e/model-tiers', ['.mjs'])
-  const diskAll = [...diskProbes, ...diskShells]
-
+// 5) assets ↔ 磁盘双向对账（跨全部 TIERS 规则）：无缺失 + 无幽灵/坏 kind + 登记里
+//    不得有探针目录外的实现文件混入（scope 与 assets 面一致）
+function checkAssetsBidirectional(root, tiersRules, diskAll) {
   const tierAssets = tiersRules.flatMap((r) => r.assets)
   const assetRefs = new Set(tierAssets.map((a) => a.ref))
 
@@ -133,11 +142,12 @@ function main() {
     `ghostOrBadKind=${ghosts.length}` + (ghosts.length ? ` ${ghosts.map((a) => a.ref).join(',')}` : ''),
   )
 
-  // 反向：登记里不得有探针目录外的实现文件混入（scope 与 assets 面一致）
   const foreign = tierAssets.filter((a) => !a.ref.startsWith('scripts/model-tiers-probe/') && !a.ref.startsWith('e2e/model-tiers/'))
   probe.assert('ASSETS_SCOPE_ALIGNED', foreign.length === 0, `foreignRefs=${foreign.length}`)
+}
 
-  // 6) asset→rule 映射逐层对账：每个磁盘资产归属唯一 TIERS 规则，归属规则层 = 资产登记层
+// 6) asset→rule 映射逐层对账：每个磁盘资产归属唯一 TIERS 规则，归属规则层 = 资产登记层
+function checkAssetLayerMap(tiersRules, diskAll) {
   const ownersByAsset = new Map()
   for (const r of tiersRules) {
     for (const a of r.assets) {
@@ -162,6 +172,22 @@ function main() {
     ownerFailures.length === 0,
     ownerFailures.length === 0 ? `ASSET_LAYER_MAP=ok assets=${diskAll.length}` : ownerFailures.join(' | '),
   )
+}
+
+function main() {
+  const root = repoRoot()
+
+  checkMapValidate(root)
+  const tiersRules = loadTiersRules(root)
+  checkRuleScopes(tiersRules)
+  checkLayerShapes(tiersRules)
+
+  const diskProbes = listDir('scripts/model-tiers-probe', ['.mjs', '.ts'])
+  const diskShells = listDir('e2e/model-tiers', ['.mjs'])
+  const diskAll = [...diskProbes, ...diskShells]
+
+  checkAssetsBidirectional(root, tiersRules, diskAll)
+  checkAssetLayerMap(tiersRules, diskAll)
 
   process.exit(probe.finish())
 }

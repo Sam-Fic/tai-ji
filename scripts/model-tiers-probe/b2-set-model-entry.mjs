@@ -30,17 +30,7 @@ function receiptTextSince(mock, sinceSeq) {
   return lines.join('\n')
 }
 
-async function main() {
-  mock = await createMockLlm({ holdChildModels: ['mock-fast'] })
-  dirs = setupDirs({ mockPort: mock.port })
-  dirs.writeGlobalTiers([
-    { id: 'fast', model: 'mockllm/mock-fast', thinkingLevel: 'medium' },
-    { id: 'deep', model: 'mockllm/mock-deep', thinkingLevel: 'high' },
-  ])
-  // detached：收尾杀组（挂起在 mock 上的子进程 pi 不残留）
-  pi = await startPi({ agentDir: dirs.agentDir, dataDir: dirs.dataDir, label: 'b2', detached: true })
-  const sid = await pi.findSessionId()
-
+async function round1(sid) {
   // 回合 1：派发在途成员（fast → mock-fast:medium，挂起应答保持运行）
   mock.expect({ toolCalls: [{ name: 'subagent_start', args: { task: 'b2 in-flight member', slug: 'b2-member', model: 'fast' } }] })
   await pi.promptDialog('start a subagent on tier fast')
@@ -59,24 +49,28 @@ async function main() {
     manifest.model?.id === 'mock-fast' || JSON.stringify(manifest).includes('mock-fast'),
     `baseline manifest=${manifestFile} modelOk=${JSON.stringify(manifest.model ?? null).includes('mock-fast')}`,
   )
+  return { recordsDir, manifestFile, subagentId: manifest.id }
+}
 
+function readManifest(recordsDir, manifestFile) {
+  return JSON.parse(readFileSync(join(recordsDir, manifestFile), 'utf8'))
+}
+
+async function round2({ recordsDir, manifestFile, subagentId }) {
   // 回合 2：subagent_set_model({ model: "deep" }) —— 壳展开（E12：无独立代码落点）
   mock.expect({
-    toolCalls: [{ name: 'subagent_set_model', args: { subagentId: manifest.id, model: 'deep' } }],
+    toolCalls: [{ name: 'subagent_set_model', args: { subagentId, model: 'deep' } }],
   })
   const seq2 = mock.requests.length
   await pi.promptDialog('switch that subagent to tier deep')
 
   // 覆盖记账：manifest modelOverride = canonical ref + 档位自带 thinkingLevel（A10）
   await waitFor(
-    () => {
-      const fresh = JSON.parse(readFileSync(join(recordsDir, manifestFile), 'utf8'))
-      return fresh.modelOverride !== undefined
-    },
+    () => readManifest(recordsDir, manifestFile).modelOverride !== undefined,
     30000,
     'modelOverride written to manifest',
   )
-  const after = JSON.parse(readFileSync(join(recordsDir, manifestFile), 'utf8'))
+  const after = readManifest(recordsDir, manifestFile)
   const ref = after.modelOverride?.ref
   const refOk = ref?.provider === 'mockllm' && ref?.modelId === 'mock-deep'
   probe.assert(
@@ -97,6 +91,20 @@ async function main() {
     receipt.includes('mockllm/mock-deep') || receipt.includes('mock-deep'),
     `RECEIPT_MODEL=mockllm/mock-deep present=${receipt.includes('mock-deep')}`,
   )
+}
+
+async function main() {
+  mock = await createMockLlm({ holdChildModels: ['mock-fast'] })
+  dirs = setupDirs({ mockPort: mock.port })
+  dirs.writeGlobalTiers([
+    { id: 'fast', model: 'mockllm/mock-fast', thinkingLevel: 'medium' },
+    { id: 'deep', model: 'mockllm/mock-deep', thinkingLevel: 'high' },
+  ])
+  // detached：收尾杀组（挂起在 mock 上的子进程 pi 不残留）
+  pi = await startPi({ agentDir: dirs.agentDir, dataDir: dirs.dataDir, label: 'b2', detached: true })
+  const sid = await pi.findSessionId()
+  const first = await round1(sid)
+  await round2(first)
 }
 
 function readdirSafe(dir) {

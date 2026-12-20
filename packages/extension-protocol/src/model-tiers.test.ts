@@ -1,8 +1,12 @@
 // model-tiers 契约纯函数测试（mock 型纯逻辑，零 IO）。
 // 覆盖：id 形态闸 / 写侧九类非法拒绝（B7 语义单源）/ 读侧三态与不回落（B9 语义）
 // / expandTierRef 三类失败信封与透传 / 进程级解析槽（C-ext-06 形态）。
+// model-ref 判据单源（原 model-ref.test.ts 并簇入本文件——同包纯模块同闸测试面）：
+// parseModelRef 白名单后缀剥离 / 多斜杠 id / 非白名单冒号保形（ollama tag）；
+// isPureModelRef 四判据（provider 段非空、id 段非空、无空白、无 :level 白名单后缀）。
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { isPureModelRef, parseModelRef } from './model-ref'
 import {
   MODEL_TIER_ID_PATTERN,
   MODEL_TIERS_VERSION,
@@ -383,5 +387,64 @@ describe('expandTierParam（结构体形入口共用合成，E13 run 级 / E14 m
     registerModelTierResolver(undefined)
     const params: { model?: string; thinkingLevel?: string } = { model: 'fast' }
     expect(() => expandTierParam(params)).toThrow(/^no_tiers: /)
+  })
+})
+
+// ---- model-ref 判据单源（原 model-ref.test.ts 并簇）------------------------
+
+const REF_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+const refOpts = { allowedThinkingLevels: REF_LEVELS }
+
+describe('parseModelRef（语法单点，无损）', () => {
+  it('两段引用：provider/id 切分', () => {
+    expect(parseModelRef('mockllm/mock-fast', refOpts)).toEqual({
+      input: 'mockllm/mock-fast',
+      ref: 'mockllm/mock-fast',
+      provider: 'mockllm',
+      id: 'mock-fast',
+    })
+  })
+
+  it('多斜杠 id：第一个 / 切分，其余属 id（网关型 modelId 放行，B-1）', () => {
+    const parsed = parseModelRef('openrouter/anthropic/claude-x', refOpts)
+    expect(parsed).toMatchObject({ ref: 'openrouter/anthropic/claude-x', provider: 'openrouter', id: 'anthropic/claude-x' })
+    expect(parsed.thinkingLevel).toBeUndefined()
+  })
+
+  it('白名单 :level 后缀剥离并随串返回；非白名单冒号仍属 id（ollama tag）', () => {
+    expect(parseModelRef('a/b:high', refOpts)).toMatchObject({ ref: 'a/b', thinkingLevel: 'high' })
+    expect(parseModelRef('ollama/llama3:8b', refOpts)).toMatchObject({ ref: 'ollama/llama3:8b', id: 'llama3:8b' })
+  })
+
+  it('无斜杠 / 首位斜杠 → provider/id 均空串（不切分；形态判定交给 isPureModelRef）', () => {
+    expect(parseModelRef('m', refOpts)).toMatchObject({ provider: '', id: '' })
+    expect(parseModelRef('/m', refOpts)).toMatchObject({ provider: '', id: '' })
+  })
+
+  it('空白名单不退化成「剥掉末尾冒号」', () => {
+    const parsed = parseModelRef('a/b:', { allowedThinkingLevels: [] })
+    expect(parsed).toMatchObject({ ref: 'a/b:', id: 'b:' })
+    expect(parsed.thinkingLevel).toBeUndefined()
+  })
+})
+
+describe('isPureModelRef（纯 provider/modelId 引用判据，无 :level 后缀）', () => {
+  it('放行：两段 / 多斜杠 id / ollama tag / 尾部非白名单冒号', () => {
+    expect(isPureModelRef('p/m', refOpts)).toBe(true)
+    expect(isPureModelRef('openrouter/anthropic/claude-x', refOpts)).toBe(true)
+    expect(isPureModelRef('ollama/llama3:8b', refOpts)).toBe(true)
+    expect(isPureModelRef('a/b:high:not-a-level', refOpts)).toBe(true)
+  })
+
+  it('拒绝：:level 白名单后缀 / 缺 provider 段 / 空 id 段 / 无斜杠 / 含空白', () => {
+    expect(isPureModelRef('a/b:high', refOpts)).toBe(false)
+    expect(isPureModelRef('/m', refOpts)).toBe(false)
+    expect(isPureModelRef('a/', refOpts)).toBe(false)
+    expect(isPureModelRef('m', refOpts)).toBe(false)
+    expect(isPureModelRef('a b/c', refOpts)).toBe(false)
+    expect(isPureModelRef('a/b c', refOpts)).toBe(false)
+    expect(isPureModelRef(' a/b', refOpts)).toBe(false)
+    expect(isPureModelRef('a/b\n', refOpts)).toBe(false)
+    expect(isPureModelRef('', refOpts)).toBe(false)
   })
 })

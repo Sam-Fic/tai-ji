@@ -70,6 +70,19 @@ export async function waitFor(predicate, timeoutMs, label) {
 
 // ── mock LLM ────────────────────────────────────────────────────────────────
 
+/** 请求体 → 取证记录（纯函数，无副作用；seq 由调用点按 push 时点补）。 */
+function buildRecord(parsed) {
+  const messages = Array.isArray(parsed.messages) ? parsed.messages : []
+  const sysMsg = messages.find((m) => m.role === 'system' || m.role === 'developer')
+  return {
+    model: String(parsed.model ?? ''),
+    system: typeof sysMsg?.content === 'string' ? sysMsg.content : JSON.stringify(sysMsg?.content ?? ''),
+    messages,
+    tools: Array.isArray(parsed.tools) ? parsed.tools : [],
+    reasoningEffort: typeof parsed.reasoning_effort === 'string' ? parsed.reasoning_effort : undefined,
+  }
+}
+
 /**
  * 自带 mock LLM。plan 按请求体 model 分流：
  * - plan.main[n]：主进程请求（body.model === mainModel）按序消费；每步可带
@@ -85,6 +98,108 @@ export async function createMockLlm({ mainModel = 'mock-main', childText = 'ok',
   const childEffectsFired = new Set()
   const heldModels = new Set(holdChildModels)
   const held = []
+
+  // SSE 帧写侧小件（每个函数圈复杂度独立计量——原先全部内联在 server 回调里，
+  // 单函数 29 超过 metrics-gate maxCyclomatic=15；拆分后语义逐字保持）
+  const sseChunk = (res, record, delta, finish = null) =>
+    res.write(
+      `data: ${JSON.stringify({
+        id: 'mock-1',
+        object: 'chat.completion.chunk',
+        created: 0,
+        model: record.model,
+        choices: [{ index: 0, delta, finish_reason: finish }],
+      })}\n\n`,
+    )
+  const endText = (res, record, text) => {
+    sseChunk(res, record, { role: 'assistant', content: '' })
+    if (text) sseChunk(res, record, { content: text })
+    sseChunk(res, record, {}, 'stop')
+    res.write('data: [DONE]\n\n')
+    res.end()
+  }
+  const writeToolCalls = (res, record, step) => {
+    sseChunk(res, record, { role: 'assistant', content: '' })
+    for (let i = 0; i < step.toolCalls.length; i++) {
+      const tc = step.toolCalls[i]
+      sseChunk(res, record, {
+        tool_calls: [
+          {
+            index: i,
+            id: `call_${record.seq}_${i}`,
+            type: 'function',
+            function: { name: tc.name, arguments: JSON.stringify(tc.args ?? {}) },
+          },
+        ],
+      })
+    }
+    sseChunk(res, record, {}, 'tool_calls')
+    res.write('data: [DONE]\n\n')
+    res.end()
+  }
+  const respondChild = (record, res) => {
+    // 挂起形态（B1/B2）：记录后不响应——子进程 LLM 等待中 = 成员在途 = run/record
+    // 保持 running。不执行 childEffects（挂起期间时点未到）。释放 = releaseHeld()。
+    if (heldModels.has(record.model)) {
+      held.push({ record, res })
+      return
+    }
+    // 子进程侧副作用（按 model 触发一次，如 run 内改档位表的时点锚）
+    const effect = childEffects[record.model]
+    if (effect && !childEffectsFired.has(record.model)) {
+      childEffectsFired.add(record.model)
+      try {
+        effect(record)
+      } catch (err) {
+        console.error('[mock-llm] childEffect failed:', err?.message ?? err)
+      }
+    }
+    endText(res, record, childText)
+  }
+  const respondMain = (record, res) => {
+    // 探针显式 expect 优先（run 级时序锚——bg-notify 会产生额外主请求，
+    // 全局计数 plan 会错位）；无 expect 时回落计数 plan（T1/T2/T3 形态），
+    // 两者都尽 → text 兜底。
+    let step = pendingExpect
+    pendingExpect = undefined
+    if (step === undefined) {
+      step = main[mainServed]
+      mainServed += 1
+      if (step === undefined) {
+        endText(res, record, 'done')
+        return
+      }
+    }
+    try {
+      step.sideEffect?.(record)
+    } catch (err) {
+      console.error('[mock-llm] sideEffect failed:', err?.message ?? err)
+    }
+    if (Array.isArray(step.toolCalls) && step.toolCalls.length > 0) {
+      writeToolCalls(res, record, step)
+      return
+    }
+    endText(res, record, step.text ?? 'done')
+  }
+  const handleChatCompletions = (res, raw) => {
+    let parsed
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      res.writeHead(400).end('{}')
+      return
+    }
+    const record = buildRecord(parsed)
+    record.seq = requests.length
+    requests.push(record)
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    if (record.model !== mainModel) {
+      respondChild(record, res)
+      return
+    }
+    respondMain(record, res)
+  }
+
   const server = createServer((req, res) => {
     let body = ''
     req.on('data', (d) => {
@@ -95,104 +210,7 @@ export async function createMockLlm({ mainModel = 'mock-main', childText = 'ok',
         res.writeHead(404).end('{}')
         return
       }
-      let parsed
-      try {
-        parsed = JSON.parse(body)
-      } catch {
-        res.writeHead(400).end('{}')
-        return
-      }
-      const messages = Array.isArray(parsed.messages) ? parsed.messages : []
-      const sysMsg = messages.find((m) => m.role === 'system' || m.role === 'developer')
-      const record = {
-        seq: requests.length,
-        model: String(parsed.model ?? ''),
-        system: typeof sysMsg?.content === 'string' ? sysMsg.content : JSON.stringify(sysMsg?.content ?? ''),
-        messages,
-        tools: Array.isArray(parsed.tools) ? parsed.tools : [],
-        reasoningEffort: typeof parsed.reasoning_effort === 'string' ? parsed.reasoning_effort : undefined,
-      }
-      requests.push(record)
-
-      res.writeHead(200, { 'content-type': 'text/event-stream' })
-      const chunk = (delta, finish = null) =>
-        res.write(
-          `data: ${JSON.stringify({
-            id: 'mock-1',
-            object: 'chat.completion.chunk',
-            created: 0,
-            model: record.model,
-            choices: [{ index: 0, delta, finish_reason: finish }],
-          })}\n\n`,
-        )
-      const endText = (text) => {
-        chunk({ role: 'assistant', content: '' })
-        if (text) chunk({ content: text })
-        chunk({}, 'stop')
-        res.write('data: [DONE]\n\n')
-        res.end()
-      }
-
-      const isMain = record.model === mainModel
-      if (!isMain) {
-        // 挂起形态（B1/B2）：记录后不响应——子进程 LLM 等待中 = 成员在途 = run/record
-        // 保持 running。不执行 childEffects（挂起期间时点未到）。释放 = releaseHeld()。
-        if (heldModels.has(record.model)) {
-          held.push({ record, res })
-          return
-        }
-        // 子进程侧副作用（按 model 触发一次，如 run 内改档位表的时点锚）
-        const effect = childEffects[record.model]
-        if (effect && !childEffectsFired.has(record.model)) {
-          childEffectsFired.add(record.model)
-          try {
-            effect(record)
-          } catch (err) {
-            console.error('[mock-llm] childEffect failed:', err?.message ?? err)
-          }
-        }
-        endText(childText)
-        return
-      }
-      // 探针显式 expect 优先（run 级时序锚——bg-notify 会产生额外主请求，
-      // 全局计数 plan 会错位）；无 expect 时回落计数 plan（T1/T2/T3 形态），
-      // 两者都尽 → text 兜底。
-      let step = pendingExpect
-      pendingExpect = undefined
-      if (step === undefined) {
-        step = main[mainServed]
-        mainServed += 1
-        if (step === undefined) {
-          endText('done')
-          return
-        }
-      }
-      try {
-        step.sideEffect?.(record)
-      } catch (err) {
-        console.error('[mock-llm] sideEffect failed:', err?.message ?? err)
-      }
-      if (Array.isArray(step.toolCalls) && step.toolCalls.length > 0) {
-        chunk({ role: 'assistant', content: '' })
-        for (let i = 0; i < step.toolCalls.length; i++) {
-          const tc = step.toolCalls[i]
-          chunk({
-            tool_calls: [
-              {
-                index: i,
-                id: `call_${record.seq}_${i}`,
-                type: 'function',
-                function: { name: tc.name, arguments: JSON.stringify(tc.args ?? {}) },
-              },
-            ],
-          })
-        }
-        chunk({}, 'tool_calls')
-        res.write('data: [DONE]\n\n')
-        res.end()
-        return
-      }
-      endText(step.text ?? 'done')
+      handleChatCompletions(res, body)
     })
   })
   await new Promise((r) => server.listen(0, '127.0.0.1', r))

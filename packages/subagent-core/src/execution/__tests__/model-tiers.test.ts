@@ -123,7 +123,7 @@ vi.mock("@taiji/shared/session-store-paths", () => ({
   getSessionModelTiersPath: (sid: string) => `/fake-agents/${sid}/model-tiers.json`,
 }));
 
-vi.mock("./store-base.ts", () => ({
+vi.mock("../assembly/store-base.ts", () => ({
   resolveSessionStoreBase: () => undefined,
 }));
 

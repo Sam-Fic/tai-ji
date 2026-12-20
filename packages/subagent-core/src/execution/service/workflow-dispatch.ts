@@ -593,47 +593,8 @@ export class WorkflowDispatch {
     // [C-P1 溯源行] 档位命中留痕（成员级入口）：展开成功后的串在下游门（目录断言 /
     // identity 解析）失败时前置 `tier "<id>" → "<configured model>"`（与壳路径同构，
     // 格式单源 modelTierTrailLine）；透传/未命中为 undefined，下游失败原样上抛。
-    let tierTrail: string | undefined;
+    const tierTrail = await this.expandCallTierRef(route, opts, execOpts, parentRunId);
     try {
-      // [model-tiers B-2 前移] 脚本 agent({ model }) 档位名展开：先于引擎分支解析
-      //（resolveWorkflowModel / resolveIdentityForEngine）——档位表查询是 taiji 侧
-      // 会话语义，不随引擎分叉（B-2：非 pi 路由此前以裸档位名直进引擎翻译层，引擎
-      // 侧报「模型不存在」）。仅调用参数显式 model 参与（frontmatter 声明不接受档位
-      // 名——现有校验显式拒绝，设计显式不做）；run 级覆盖（applyDispatchOverride 已
-      // 在 resolveWorkflowIdentity 之前覆写为 canonical ref，含 "/"）与具体模型串命中
-      // 透传条件不展开。展开产物 = provider/modelId 写回 opts/execOpts（「展开值入引
-      // 擎」口径：catalog 断言、identity 解析、record 留痕、spawn 词形全链见展开值；
-      // 不带 :level 后缀）。pi 路由防双展开：pi 分支 resolveIdentity → resolveModel
-      // 壳（expandTierInOverride）对展开后的具体串按「含 / 透传」直通，无二次查表。
-      // thinkingLevel 三层序：脚本显式值 > 档位自带值 > run 级继承（inheritThinkingLevel）
-      // ——档位名是脚本对该调用完整模型选择（模型 + 思考档）的点名，档位定义压过
-      // run 级继承；run 级继承兜底具体串/无显式模型调用（既有继承语义保持）。
-      if (opts.model !== undefined && !opts.model.includes("/")) {
-        // [C-P8 成员派发锚定] 按 run 归属会话解析档位表（R1-N2）：run 在途期间进程
-        // 被切会话（standalone pi /new|/resume 可达）后，无 sid 直调 = 解析到新会话
-        // 的表——显式传 run.created.rootSessionId 锁定解析回 run 所属会话（快照 Map
-        // 与现读同键）。归属不可知（undefined）回落无 sid 形态 = 既有行为。
-        const resolution = this.deps.getModelService().resolveTierRef(
-          opts.model,
-          await this.deps.getRunRootSessionId(parentRunId),
-        );
-        // [model-tiers N1 回退] 非 pi 路由 no_tiers / tier_not_found 不展开不拒：
-        // 该两码只证「不是档位」，非 pi 引擎原生支持短名，原串透传给引擎
-        // validateModel 裁决（判据与理由单源 isEngineAdjudicableTierMiss）——
-        // 跳过展开写回，opts/execOpts.model 保持原串，thinkingLevel 留给显式值与
-        // run 级继承既有合成链（与具体串透传同形）；pi 路由保持既有错误信封，
-        // tier_table_invalid 两路由均不回退（表坏是真故障）。回退态无溯源行。
-        if (isPiRoute || !isEngineAdjudicableTierMiss(resolution)) {
-          const expanded = expandTierResolution(resolution, opts.thinkingLevel);
-          tierTrail = resolution.kind === "tier" ? modelTierTrailLine(resolution.id, expanded.model) : undefined;
-          opts.model = expanded.model;
-          execOpts.model = expanded.model;
-          if (opts.thinkingLevel === undefined && expanded.thinkingLevel !== undefined) {
-            opts.thinkingLevel = expanded.thinkingLevel;
-            execOpts.thinkingLevel = expanded.thinkingLevel;
-          }
-        }
-      }
       if (opts.thinkingLevel === undefined && inheritThinkingLevel !== undefined) {
         opts.thinkingLevel = inheritThinkingLevel;
         execOpts.thinkingLevel = inheritThinkingLevel;
@@ -672,6 +633,58 @@ export class WorkflowDispatch {
       const reason = err instanceof Error ? err.message : String(err);
       throw new Error(`${tierTrail}\n${reason}`);
     }
+  }
+
+  /**
+   * [model-tiers B-2 前移] 脚本 agent({ model }) 档位名展开：先于引擎分支解析
+   *（resolveWorkflowModel / resolveIdentityForEngine）——档位表查询是 taiji 侧
+   * 会话语义，不随引擎分叉（B-2：非 pi 路由此前以裸档位名直进引擎翻译层，引擎
+   * 侧报「模型不存在」）。仅调用参数显式 model 参与（frontmatter 声明不接受档位
+   * 名——现有校验显式拒绝，设计显式不做）；run 级覆盖（applyDispatchOverride 已
+   * 在 resolveWorkflowIdentity 之前覆写为 canonical ref，含 "/"）与具体模型串命中
+   * 透传条件不展开。展开产物 = provider/modelId 写回 opts/execOpts（「展开值入引
+   * 擎」口径：catalog 断言、identity 解析、record 留痕、spawn 词形全链见展开值；
+   * 不带 :level 后缀）。pi 路由防双展开：pi 分支 resolveIdentity → resolveModel
+   * 壳（expandTierInOverride）对展开后的具体串按「含 / 透传」直通，无二次查表。
+   * thinkingLevel 三层序：脚本显式值 > 档位自带值 > run 级继承（inheritThinkingLevel）
+   * ——档位名是脚本对该调用完整模型选择（模型 + 思考档）的点名，档位定义压过
+   * run 级继承；run 级继承兜底具体串/无显式模型调用（既有继承语义保持）。
+   *
+   * 返回 C-P1 溯源行（档位命中时）；透传/未命中返回 undefined。原位 mutate
+   * opts/execOpts（展开值写回，含档位自带 thinkingLevel 的补位）。
+   */
+  private async expandCallTierRef(
+    route: EngineRouteResult,
+    opts: AgentCallOpts,
+    execOpts: ExecuteOptions,
+    parentRunId: string,
+  ): Promise<string | undefined> {
+    if (opts.model === undefined || opts.model.includes("/")) return undefined;
+    const isPiRoute = route.engineId === DEFAULT_ENGINE_ID;
+    // [C-P8 成员派发锚定] 按 run 归属会话解析档位表（R1-N2）：run 在途期间进程
+    // 被切会话（standalone pi /new|/resume 可达）后，无 sid 直调 = 解析到新会话
+    // 的表——显式传 run.created.rootSessionId 锁定解析回 run 所属会话（快照 Map
+    // 与现读同键）。归属不可知（undefined）回落无 sid 形态 = 既有行为。
+    const resolution = this.deps.getModelService().resolveTierRef(
+      opts.model,
+      await this.deps.getRunRootSessionId(parentRunId),
+    );
+    // [model-tiers N1 回退] 非 pi 路由 no_tiers / tier_not_found 不展开不拒：
+    // 该两码只证「不是档位」，非 pi 引擎原生支持短名，原串透传给引擎
+    // validateModel 裁决（判据与理由单源 isEngineAdjudicableTierMiss）——
+    // 跳过展开写回，opts/execOpts.model 保持原串，thinkingLevel 留给显式值与
+    // run 级继承既有合成链（与具体串透传同形）；pi 路由保持既有错误信封，
+    // tier_table_invalid 两路由均不回退（表坏是真故障）。回退态无溯源行。
+    if (!isPiRoute && isEngineAdjudicableTierMiss(resolution)) return undefined;
+    const expanded = expandTierResolution(resolution, opts.thinkingLevel);
+    const tierTrail = resolution.kind === "tier" ? modelTierTrailLine(resolution.id, expanded.model) : undefined;
+    opts.model = expanded.model;
+    execOpts.model = expanded.model;
+    if (opts.thinkingLevel === undefined && expanded.thinkingLevel !== undefined) {
+      opts.thinkingLevel = expanded.thinkingLevel;
+      execOpts.thinkingLevel = expanded.thinkingLevel;
+    }
+    return tierTrail;
   }
 
   /** [executeWorkflowAgent 阶段拆分] record 引擎留痕（盖章规则：pi 纯缺省不盖键，
