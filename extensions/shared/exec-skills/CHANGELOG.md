@@ -1,5 +1,11 @@
 # @zhushanwen/pi-exec-skills
 
+## 0.2.6
+
+### Patch Changes
+
+- da666f63d7: chore: republish under npm trusted publisher (OIDC provenance verification)
+
 ## 0.2.5
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @zhushanwen/pi-llm-shared
 
+## 1.0.2
+
+### Patch Changes
+
+- da666f63d7: chore: republish under npm trusted publisher (OIDC provenance verification)
+
 ## 1.0.1
 
 ### Patch Changes

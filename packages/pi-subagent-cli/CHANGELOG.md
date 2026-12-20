@@ -1,5 +1,11 @@
 # @zhushanwen/pi-subagent-cli
 
+## 0.14.2
+
+### Patch Changes
+
+- da666f63d7: chore: republish under npm trusted publisher (OIDC provenance verification)
+
 ## 0.14.1
 
 ### Patch Changes

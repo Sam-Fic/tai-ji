@@ -1,5 +1,11 @@
 # @zhushanwen/pi-provider-aggregation
 
+## 0.3.2
+
+### Patch Changes
+
+- da666f63d7: chore: republish under npm trusted publisher (OIDC provenance verification)
+
 ## 0.3.1
 
 ### Patch Changes

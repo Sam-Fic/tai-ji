@@ -1,6 +1,6 @@
 {
   "name": "@zhushanwen/pi-artifact",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Artifact tools: register / present / comments_list / comment_respond via the ARTIFACT_MARKER select channel",
   "type": "module",
   "main": "index.ts",
