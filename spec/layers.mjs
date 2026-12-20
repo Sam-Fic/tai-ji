@@ -359,6 +359,7 @@ export const taskRoots = [ // oe-exempt:20261220:framework:tree-plant 规格导�
   "packages/session-delivery/",
   "packages/runtime/src/services/session/",
   "packages/runtime/src/services/ports/",
+  "packages/runtime/src/services/__tests__/",
   "packages/runtime/src/services/session-history.ts",
   "packages/runtime/src/transport/",
   "packages/runtime/src/__tests__/",
