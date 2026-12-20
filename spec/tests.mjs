@@ -176,7 +176,7 @@ export const cases = [
     上限wall: 500,
     上限cpu: 400,
     超时: 60000,
-    豁免证据链接: "",
+    豁免证据链接: "run/reviews/slow-attack.md",
     验收锚: "design-decisions §1 删除清单 + intent-19/20",
     关联层: "runtime",
   },
