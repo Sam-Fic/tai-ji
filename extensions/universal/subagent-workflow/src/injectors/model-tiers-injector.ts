@@ -62,8 +62,10 @@ export function setupModelTierListInjector(pi: ExtensionAPI): void {
 					getAgentDir(),
 				);
 				// 发布 run 级快照（先于注入渲染）：派发解析（resolveTierRef）与注入段
-				// 从同一份读结果出发——LLM 看到的表与解析用的表构造性一致（E4）。
-				getModelConfigService()?.setRunTierTable(read);
+				// 从同一份读结果出发——LLM 看到的表与解析用的表构造性一致（E4）。按事件
+				// 会话 id 分键发布（C-P8：进程级单例下同进程切会话，各会话快照互不串扰；
+				// initModel 不播种——本发布点是快照唯一写方，C-P2）。
+				getModelConfigService()?.setRunTierTable(ctx.sessionManager.getSessionId(), read);
 				const tiers = read.status === "ok" ? read.table.tiers : [];
 				if (read.status === "invalid") {
 					logger.error("[model-tiers-injector] tier table invalid; segment omitted", {

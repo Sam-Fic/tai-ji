@@ -1,8 +1,11 @@
 // B22：快照空回落现读（轻量——进程内驱动 ModelConfigService.resolveTierRef）。
-// - 构造 Service 不经 initModel（本进程尚无 run，run 级快照 undefined）→ 解析现读
-//   文件：fast → mockllm/mock-fast:medium；改文件后仍未发布 → 结果随文件变化
-//  （FALLBACK_READ_FOLLOWS_FILE=1，表三「本进程尚无 run」行）；
-// - refreshRunTierTable() 发布快照后 → 以快照为准不随文件变化（SNAPSHOT_READ_PINNED=1）。
+// - 快照空 = 生产可达形态（C-P2 后：initModel 不播种，快照唯一发布方 = 注入器每 run
+//   before_agent_start 现读 setRunTierTable；「initModel 后、首 run 前」与本探针的
+//   不经 initModel 构造同为空快照形态）→ 解析现读文件：fast → mockllm/mock-fast:medium；
+//   改文件后仍未发布 → 结果随文件变化（FALLBACK_READ_FOLLOWS_FILE=1，表三「本进程
+//   尚无 run」行）；
+// - 注入器同款语义发布快照（readEffectiveModelTiers 现读 + setRunTierTable）后 →
+//   以快照为准不随文件变化（SNAPSHOT_READ_PINNED=1）。
 // 预期 contains：RESULT fail=0 / FALLBACK_READ_FOLLOWS_FILE=1 / SNAPSHOT_READ_PINNED=1
 //
 // 命令形态：cd packages/subagent-core && node --import tsx ../../scripts/model-tiers-probe/b22-snapshot-fallback.ts
@@ -12,6 +15,7 @@ import { join } from "node:path";
 
 import { Probe, rmRf } from "./harness.mjs";
 import { ModelConfigService } from "../../packages/subagent-core/src/execution/assembly/model-config-service.ts";
+import { readEffectiveModelTiers } from "../../packages/subagent-core/src/execution/assembly/model-tiers.ts";
 
 const probe = new Probe();
 let dataDir, agentDir;
@@ -65,10 +69,11 @@ async function main() {
     `FALLBACK_READ_FOLLOWS_FILE=1 v1=${v1} v2=${v2}`,
   );
 
-  // ③ 发布快照（refreshRunTierTable 现读 v2 并发布——initModel / 注入器同款语义）→
-  //    改文件不再影响解析
-  const published = service.refreshRunTierTable();
-  if (published.status !== "ok") throw new Error(`refreshRunTierTable returned ${published.status}`);
+  // ③ 发布快照（注入器发布同款语义：readEffectiveModelTiers 现读 v2 + setRunTierTable
+  //    ——initModel 不播种（C-P2），注入器是快照唯一发布方）→ 改文件不再影响解析
+  const published = readEffectiveModelTiers(undefined, agentDir);
+  if (published.status !== "ok") throw new Error(`published read returned ${published.status}`);
+  service.setRunTierTable(undefined, published);
   writeGlobalTiers([{ id: "fast", model: "mockllm/mock-main", thinkingLevel: "low" }]);
   const v3 = tierOf(service);
   const r3 = service.resolveTierRef("fast");

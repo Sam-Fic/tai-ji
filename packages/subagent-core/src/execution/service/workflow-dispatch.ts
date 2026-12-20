@@ -30,6 +30,7 @@ import { getLogger } from "../../core/logger.ts";
 
 import { SHARED_POOL_KEY } from "@zhushanwen/subagent-engine-sdk";
 import { isNoAskActive } from "@zhushanwen/extension-protocol";
+import { modelTierTrailLine } from "@zhushanwen/extension-protocol/model-tiers";
 import { expandTierResolution } from "../assembly/tier-resolution.ts";
 
 import type { AgentResult as WorkflowAgentResult, AgentCallOpts } from "../../shared/agent-call-types.ts";
@@ -584,53 +585,62 @@ export class WorkflowDispatch {
     // [subagent-detail-model-info] execOpts 盖章 modelSource——createRegisteredRecord
     // 经 opts 读取落 record（与下方 engineModel 覆写同形留痕）。
     execOpts.modelSource = modelSource;
-    if (isPiRoute) {
-      // [model-tiers E13] 脚本 agent({ model }) 档位名展开：先于 catalog 断言——
-      // 档位名（无 "/"）不在模型目录，不展开即被 D8 派发期对称校验拒绝（A5/A6）。
-      // 仅调用参数显式 model 参与（frontmatter 声明不接受档位名——现有校验显式拒绝，
-      // 设计显式不做）；run 级覆盖（applyDispatchOverride 已在 resolveWorkflowIdentity
-      // 之前覆写为 canonical ref，含 "/"）与具体模型串命中透传条件不展开。
-      // 展开产物 = provider/modelId 写回 opts/execOpts（「展开值入引擎」口径：catalog
-      // 断言、identity 解析、record 留痕、spawn 词形全链见展开值；不带 :level 后缀）。
-      // thinkingLevel 三层序：脚本显式值 > 档位自带值 > run 级继承（inheritThinkingLevel）
-      // ——档位名是脚本对该调用完整模型选择（模型 + 思考档）的点名，档位定义压过
-      // run 级继承；run 级继承兜底具体串/无显式模型调用（既有继承语义保持）。
-      if (opts.model !== undefined && !opts.model.includes("/")) {
-        const expanded = expandTierResolution(
-          this.deps.getModelService().resolveTierRef(opts.model),
-          opts.thinkingLevel,
-        );
-        opts.model = expanded.model;
-        execOpts.model = expanded.model;
-        if (opts.thinkingLevel === undefined && expanded.thinkingLevel !== undefined) {
-          opts.thinkingLevel = expanded.thinkingLevel;
-          execOpts.thinkingLevel = expanded.thinkingLevel;
+    // [C-P1 溯源行] 档位命中留痕（成员级入口）：展开成功后的串在下游门（目录断言 /
+    // identity 解析）失败时前置 `tier "<id>" → "<configured model>"`（与壳路径同构，
+    // 格式单源 modelTierTrailLine）；透传/未命中为 undefined，下游失败原样上抛。
+    let tierTrail: string | undefined;
+    try {
+      if (isPiRoute) {
+        // [model-tiers E13] 脚本 agent({ model }) 档位名展开：先于 catalog 断言——
+        // 档位名（无 "/"）不在模型目录，不展开即被 D8 派发期对称校验拒绝（A5/A6）。
+        // 仅调用参数显式 model 参与（frontmatter 声明不接受档位名——现有校验显式拒绝，
+        // 设计显式不做）；run 级覆盖（applyDispatchOverride 已在 resolveWorkflowIdentity
+        // 之前覆写为 canonical ref，含 "/"）与具体模型串命中透传条件不展开。
+        // 展开产物 = provider/modelId 写回 opts/execOpts（「展开值入引擎」口径：catalog
+        // 断言、identity 解析、record 留痕、spawn 词形全链见展开值；不带 :level 后缀）。
+        // thinkingLevel 三层序：脚本显式值 > 档位自带值 > run 级继承（inheritThinkingLevel）
+        // ——档位名是脚本对该调用完整模型选择（模型 + 思考档）的点名，档位定义压过
+        // run 级继承；run 级继承兜底具体串/无显式模型调用（既有继承语义保持）。
+        if (opts.model !== undefined && !opts.model.includes("/")) {
+          const resolution = this.deps.getModelService().resolveTierRef(opts.model);
+          const expanded = expandTierResolution(resolution, opts.thinkingLevel);
+          tierTrail = resolution.kind === "tier" ? modelTierTrailLine(resolution.id, expanded.model) : undefined;
+          opts.model = expanded.model;
+          execOpts.model = expanded.model;
+          if (opts.thinkingLevel === undefined && expanded.thinkingLevel !== undefined) {
+            opts.thinkingLevel = expanded.thinkingLevel;
+            execOpts.thinkingLevel = expanded.thinkingLevel;
+          }
+        }
+        if (opts.thinkingLevel === undefined && inheritThinkingLevel !== undefined) {
+          opts.thinkingLevel = inheritThinkingLevel;
+          execOpts.thinkingLevel = inheritThinkingLevel;
+        }
+        const declaredModel = opts.model ?? agentConfig?.model;
+        if (declaredModel !== undefined) {
+          const modelService = this.deps.getModelService();
+          assertModelInCatalog(declaredModel, modelService.getModelRegistry(), {
+            source: "workflow agent call",
+            scopedAllowList: modelService.getScopedModels(),
+          });
         }
       }
-      if (opts.thinkingLevel === undefined && inheritThinkingLevel !== undefined) {
-        opts.thinkingLevel = inheritThinkingLevel;
-        execOpts.thinkingLevel = inheritThinkingLevel;
-      }
-      const declaredModel = opts.model ?? agentConfig?.model;
-      if (declaredModel !== undefined) {
-        const modelService = this.deps.getModelService();
-        assertModelInCatalog(declaredModel, modelService.getModelRegistry(), {
-          source: "workflow agent call",
-          scopedAllowList: modelService.getScopedModels(),
-        });
-      }
+      const identity = isPiRoute
+        ? await this.deps.resolveIdentity(execOpts)
+        : this.deps.resolveIdentityForEngine(
+          route.engine,
+          engineModel,
+          execOpts.agent ?? DEFAULT_AGENT_NAME,
+          agentConfig,
+          execOpts,
+        );
+      if (!isPiRoute && engineModel !== undefined) execOpts.model = engineModel;
+      return identity;
+    } catch (err) {
+      if (tierTrail === undefined) throw err;
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new Error(`${tierTrail}\n${reason}`);
     }
-    const identity = isPiRoute
-      ? await this.deps.resolveIdentity(execOpts)
-      : this.deps.resolveIdentityForEngine(
-        route.engine,
-        engineModel,
-        execOpts.agent ?? DEFAULT_AGENT_NAME,
-        agentConfig,
-        execOpts,
-      );
-    if (!isPiRoute && engineModel !== undefined) execOpts.model = engineModel;
-    return identity;
   }
 
   /** [executeWorkflowAgent 阶段拆分] record 引擎留痕（盖章规则：pi 纯缺省不盖键，

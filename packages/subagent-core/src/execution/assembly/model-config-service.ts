@@ -19,6 +19,7 @@ import { expandTierResolution } from "./tier-resolution.ts";
 import { readScopedModels } from "./scoped-models.ts";
 import {
   expandTierRef,
+  modelTierTrailLine,
   registerModelTierResolver,
   type ModelTierResolution,
   type ModelTierTableRead,
@@ -109,11 +110,14 @@ export class ModelConfigService {
    */
   private readonly modelOverrides = new Map<string, ModelOverride>();
   /**
-   * run 级档位表快照（E4，「下一条消息生效」的机制本体）：注入器在 before_agent_start
-   * 现读发布、initModel（session_start 装配）现读播种；派发解析（resolveTierRef）
-   * 快照优先、未发布回落现读（B22）。undefined = 本进程尚未发布过（解析现读文件）。
+   * run 级档位表快照（E4，「下一条消息生效」的机制本体），按会话 id 分键（C-P8：
+   * 进程级单例服务，同进程切会话后 A 的在途解析必须回到 A 的表）：注入器在
+   * before_agent_start 现读发布（唯一发布方——initModel 不播种，C-P2）；派发解析
+   * 按会话键查表，未发布回落现读（B22，「快照空 = 本进程尚无 run」是生产可达形态）。
+   * 键 = sessionId（注入器发布时的 ctx 会话 id）；无会话上下文的直接驱动（探针）
+   * 以 undefined 键承载。
    */
-  private runTierTable: ModelTierTableRead | undefined;
+  private readonly runTierTables = new Map<string | undefined, ModelTierTableRead>();
   /**
    * 内存 miss 的按域重建通道（晚绑定回调，装配注入）：chat 域从执行记录链最新记录的
    * modelOverride 字段重建（subagent-service 装配闭包 → store 查询），workflow 域从
@@ -135,11 +139,11 @@ export class ModelConfigService {
   // ── 生命周期（index.ts 调）──────────────────────────────
 
   /**
-   * session_start 注入。封装 4 步固定时序：
+   * session_start 注入。封装 3 步固定时序：
    *   1. reloadGlobalConfig（复用时拿最新 config）
    *   2. injectModelRegistry（fail-fast：null 抛错）
    *   3. setSessionId + ctxModel/ctxThinking
-   *   4. 档位域装配：播种 run 级快照（现读一次）+ 注册进程级解析槽
+   *   4. 档位域装配：注册进程级解析槽（闭包锚定本次注入的会话 id）
    */
   initModel(init: ModelServiceSessionInit): void {
     // 1. 重载配置（agent 按需 loadByPath，无预热扫描）
@@ -156,12 +160,14 @@ export class ModelConfigService {
     this._ctxModel = init.ctxModel;
     this._ctxThinking = init.ctxThinking;
 
-    // 4. 档位域（model-tiers）：播种快照 + 进程级解析槽注册（幂等覆盖）。
-    //    注册面向不依赖本 Service 的扩展（session-manager 经 extension-protocol 槽
-    //    resolveModelTierRefSync 消费同一快照语义）；读失败由读侧三态收敛（invalid
-    //    显式态），此处仅兜底记日志不阻断装配（裸 pi 宿主无 dataDir → empty 表 + 日志）。
-    this.refreshRunTierTable();
-    registerModelTierResolver((raw) => this.resolveTierRef(raw));
+    // 4. 档位域（model-tiers）：注册进程级解析槽（幂等覆盖）。闭包锚定 init.sessionId
+    //   （C-P8：A 会话时代注册的闭包解析 A 的表，不被后续 initModel 的会话切换串扰）；
+    //   快照只由注入器每 run 发布（initModel 不播种现读——C-P2：播种读随即被注入器
+    //   读覆盖，且把 B22「快照空→现读」路径挤成死路径）。注册面向不依赖本 Service 的
+    //   扩展（session-manager 经 extension-protocol 槽 resolveModelTierRefSync 消费
+    //   同一快照语义）。
+    const anchoredSid = init.sessionId;
+    registerModelTierResolver((raw) => this.resolveTierRefFor(anchoredSid, raw));
   }
 
   /**
@@ -295,49 +301,39 @@ export class ModelConfigService {
     }
   }
 
-  // ── 派发模型档位（model-tiers：快照 + 展开单点）────────────────────
+  // ── 派发模型档位（model-tiers：会话分键快照 + 展开单点）────────────────────
 
   /**
-   * 档位引用展开单点（五个派发入口共用；也是进程级解析槽注册的闭包本体）：
-   * 快照已发布 → 以快照为准（LLM 看到的注入段与解析用的表同源，T4）；未发布 →
-   * 现读文件（B22 回落语义，不回写快照）。含 "/" 的具体模型串由 expandTierRef
-   * 直接透传，不经表。
+   * 档位引用展开单点（五个派发入口共用）：以当前会话 sid 查快照（未发布回落现读，
+   * B22——不回写快照）；可传显式 sessionId 锚定解析（进程级槽闭包在 initModel 锚定
+   * 注册时会话——同进程切会话后在途闭包仍解析回原会话的表，C-P8；派发链如需按
+   * run 归属会话解析也走本形参）。含 "/" 的具体模型串由 expandTierRef 直接透传，
+   * 不经表。
    */
-  resolveTierRef(raw: string): ModelTierResolution {
-    const read = this.runTierTable ?? this.readTierTableNow();
+  resolveTierRef(raw: string, sessionId?: string): ModelTierResolution {
+    return this.resolveTierRefFor(sessionId ?? this._sessionId, raw);
+  }
+
+  /** 按指定会话 sid 解析（槽闭包锚定点；当前会话路径走无参 resolveTierRef）。 */
+  private resolveTierRefFor(sid: string | undefined, raw: string): ModelTierResolution {
+    const read = this.runTierTables.get(sid) ?? this.readTierTableNow(sid);
     return expandTierRef(read, raw);
   }
 
-  /** 现读生效表并发布 run 级快照（initModel 播种；注入器每 run 现读后亦可直写）。 */
-  refreshRunTierTable(): ModelTierTableRead {
-    try {
-      const read = readEffectiveModelTiers(this._sessionId, this.agentRegistryDir);
-      this.runTierTable = read;
-      return read;
-    } catch (err) {
-      // 读侧已按三态收敛（IO 错误归 invalid），此分支理论不可达（如 sessionId 非法
-      // 形态被路径公式 fail-fast）：保持原快照不动，记日志不阻断装配。
-      getLogger("model-config").warn("[model-tiers] refresh failed; keeping previous snapshot", {
-        reason: err instanceof Error ? err.message : String(err),
-      });
-      return this.runTierTable ?? { status: "empty", source: "none" };
-    }
+  /** 直写指定会话的 run 级快照（注入器 before_agent_start 现读后按事件会话发布——注入段与解析同源）。 */
+  setRunTierTable(sessionId: string | undefined, read: ModelTierTableRead): void {
+    this.runTierTables.set(sessionId, read);
   }
 
-  /** 直写 run 级快照（注入器 before_agent_start 现读后发布——注入段与解析同源）。 */
-  setRunTierTable(read: ModelTierTableRead): void {
-    this.runTierTable = read;
-  }
-
-  /** 当前 run 级快照（undefined = 未发布）。 */
+  /** 当前会话的 run 级快照（undefined = 未发布；无会话上下文时取 undefined 键桶）。 */
   getRunTierTable(): ModelTierTableRead | undefined {
-    return this.runTierTable;
+    return this.runTierTables.get(this._sessionId);
   }
 
   /** 快照未发布时的现读通道（B22；不回写快照）。 */
-  private readTierTableNow(): ModelTierTableRead {
+  private readTierTableNow(sid: string | undefined): ModelTierTableRead {
     try {
-      return readEffectiveModelTiers(this._sessionId, this.agentRegistryDir);
+      return readEffectiveModelTiers(sid, this.agentRegistryDir);
     } catch (err) {
       getLogger("model-config").warn("[model-tiers] read failed; treating as empty", {
         reason: err instanceof Error ? err.message : String(err),
@@ -387,7 +383,7 @@ export class ModelConfigService {
       throw new Error(`${resolution.code}: ${resolution.message}`);
     }
     if (resolution.kind === "tier" && tierTrail !== undefined) {
-      tierTrail.push(`tier "${resolution.id}" → "${resolution.model}"`);
+      tierTrail.push(modelTierTrailLine(resolution.id, resolution.model));
     }
     return expandTierResolution(resolution, explicitThinkingLevel);
   }

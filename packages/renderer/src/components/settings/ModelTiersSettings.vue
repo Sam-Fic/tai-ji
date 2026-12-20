@@ -219,10 +219,27 @@ const view = ref<ModelTiersView | null>(null)
 const rows = ref<TierRow[]>([])
 const loadError = ref<string | null>(null)
 
-/** 广播/回包读回终态整表校准（改动即保存语义：盘上即唯一权威，UI 无独立编辑缓冲）。 */
+// 在途写窗口（A-P1）：单飞锁（persistInFlight）+ 排队编辑数（persistQueued）。
+// 窗口内的整表校准（load / 广播）只更新 view、不覆盖 rows——陈旧 calibrate 会复活
+// 已删行 / 抹掉在途新增；排队 persist 以执行时最新编辑集发出，窗口关闭后由队尾写收敛。
+// 在途写窗口（A-P1）：单飞锁（persistInFlight）+ 排队编辑数（persistQueued）。
+// 窗口内的整表校准（load / 广播）只更新 view、不覆盖 rows——陈旧 calibrate 会复活
+// 已删行 / 抹掉在途新增；排队 persist 以执行时最新编辑集发出，窗口关闭后由队尾写收敛。
+let persistInFlight = false
+let persistQueued = 0
+
+function editsInFlight(): boolean {
+  return persistInFlight || persistQueued > 0
+}
+
+function calibrateRows(next: ModelTiersView): void {
+  rows.value = next.status === 'ok' ? next.tiers.map((tier) => ({ ...tier })) : []
+}
+
+/** 读回终态校准（改动即保存语义：盘上即唯一权威）：view 恒跟随事实；rows 整表覆盖仅在无在途编辑时执行。 */
 function calibrate(next: ModelTiersView): void {
   view.value = next
-  rows.value = next.status === 'ok' ? next.tiers.map((tier) => ({ ...tier })) : []
+  if (!editsInFlight()) calibrateRows(next)
 }
 
 async function load(): Promise<void> {
@@ -242,23 +259,47 @@ onMounted(() => {
 const unsubscribeTiers = transport.onModelTiers((payload) => calibrate(payload.view))
 onUnmounted(unsubscribeTiers)
 
-// ── 保存（改动即保存）：串行化整表覆盖 + 失败回滚到最近持久化态 ────────────
+// ── 保存（改动即保存）：单飞锁 + 在途编辑合并（见下方 persist/drainSaves）────
+// 同一时刻至多一个在途写；在途窗口内的编辑照常改 rows 并入队（persistQueued++），由
+// drainSaves 逐个以「执行时」rows（最新编辑集）发出——不入队时快照、不以陈旧 reply
+// calibrate 整表覆盖 rows（A-P1：会复活已删行 / 抹掉在途新增）。队尾写回包且无新入队
+// 才整表校准 rows；失败回滚同样仅在「队尾写且无新入队」时执行——回滚不得抹掉在途编辑，
+// 由后续排队写以最新编辑集重写；失败显式上报（ADR-0122 ⑧）。
 
-let saveChain: Promise<unknown> = Promise.resolve()
+// ── 保存（改动即保存）：单飞锁 + 在途编辑合并 ────────────────────────────
+// 同一时刻至多一个在途写；在途窗口内的编辑照常改 rows 并入队（persistQueued++），由
+// drainSaves 逐个以「执行时」rows（最新编辑集）发出——不入队时快照、不以陈旧 reply
+// calibrate 整表覆盖 rows（A-P1：会复活已删行 / 抹掉在途新增）。队尾写回包且无新入队
+// 才整表校准 rows；失败回滚同样仅在「队尾写且无新入队」时执行——回滚不得抹掉在途编辑，
+// 由后续排队写以最新编辑集重写；失败显式上报（ADR-0122 ⑧）。
 
 function persist(): Promise<void> {
-  const run = saveChain.then(async () => {
-    try {
-      const payload = rows.value.map(({ _thinkingOpen: _uiState, ...tier }) => tier)
-      calibrate((await transport.setModelTiers(payload)).view)
-    } catch (e) {
-      // 失败回滚：UI 回到最近持久化态（无乐观残留），错误显式上报（ADR-0122 ⑧）
-      rows.value = (view.value?.tiers ?? []).map((tier) => ({ ...tier }))
-      toastError(t('settings.modelTiers.saveFailed', { reason: e instanceof Error ? e.message : String(e) }))
+  persistQueued += 1
+  if (persistInFlight) return Promise.resolve()
+  persistInFlight = true
+  return drainSaves()
+}
+
+async function drainSaves(): Promise<void> {
+  try {
+    while (persistQueued > 0) {
+      persistQueued -= 1
+      try {
+        const payload = rows.value.map(({ _thinkingOpen: _uiState, ...tier }) => tier)
+        const next = (await transport.setModelTiers(payload)).view
+        view.value = next
+        if (persistQueued === 0) calibrateRows(next)
+      } catch (e) {
+        if (persistQueued === 0) {
+          // 失败回滚：UI 回到最近持久化态（无乐观残留）；有排队编辑时跳过（不抹在途编辑）
+          rows.value = (view.value?.tiers ?? []).map((tier) => ({ ...tier }))
+        }
+        toastError(t('settings.modelTiers.saveFailed', { reason: e instanceof Error ? e.message : String(e) }))
+      }
     }
-  })
-  saveChain = run.catch(() => undefined)
-  return run
+  } finally {
+    persistInFlight = false
+  }
 }
 
 // ── 行编辑（添加 / 删除 / 选模型 / 选思考等级）────────────────────────────

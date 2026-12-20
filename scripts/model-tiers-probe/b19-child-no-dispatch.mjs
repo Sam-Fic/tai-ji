@@ -155,6 +155,9 @@ function startChildModePi({ agentDir, dataDir, label, selfRecordId }) {
 async function cleanup() {
   await pi?.close()
   await mock?.close()
+  // sessionDir 一并入回收范围（C-P13：mt-probe-<label>-sessions-* 含 pi 会话 JSONL
+  // 全文，与声明「临时目录递归删除」对齐）。
+  if (pi) rmRf(pi.sessionDir)
   if (dirs) rmRf(dirs.agentDir, dirs.dataDir)
 }
 

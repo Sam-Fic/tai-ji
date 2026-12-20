@@ -3,7 +3,9 @@
 // 真实 pi 进程 + 自带 mock LLM（OpenAI chat-completions SSE 最简形态，样板
 // scripts/verify-provider-live-sync.mjs）。自建自删：os.tmpdir() 下 mkdtemp 出
 // agentDir / sessionDir / taiji dataDir，不触碰 ~/.pi 与 ~/.taiji；pi 进程与 mock
-// 服务按 PID 精确终止，临时目录递归删除。
+// 服务按 PID 精确终止，临时目录递归删除——sessionDir 由 startPi 收割（close 内 +
+// 装配失败 + 进程退出钩子兜底，C-P13：崩溃路径也按 PID 收割 + 递归删）；agentDir /
+// dataDir 由探针自建自管，进程退出钩子仅对未收割条目兜底同删。
 //
 // 断言输出契约（acceptance.md）：每条断言一行 `PASS <id> <detail>` / `FAIL <id> <detail>`，
 // 末行 `RESULT fail=M pass=N`（fail 前置——acceptance 预期列 contains:RESULT fail=0
@@ -294,6 +296,39 @@ export function deleteSessionTiers(dataDir, sessionId) { // oe-exempt:20261220:w
   if (existsSync(p)) rmSync(p)
 }
 
+// ── 崩溃路径兜底收割（C-P13）──────────────────────────────────────────────
+
+/**
+ * 存活 pi 装配登记表：startPi 每次 spawn 成功后登记 { child, sessionDir, agentDir,
+ * dataDir, detached }，close() 收割并注销。process exit 钩子对仍未收割的条目同步
+ * 兑现（SIGKILL 按 PID + rmSync 递归删——exit 钩子只允许同步工作），探针 main 抛错
+ * 未走 cleanup 的崩溃路径也不留进程与会话目录残留（含 pi 会话 JSONL 全文的
+ * mt-probe-<label>-sessions-*，C-P13 的泄漏本体）。正常路径：探针 cleanup 先行
+ * 收割后本钩子无条目可扫，零额外开销。
+ */
+const liveProbeEntries = new Set()
+let probeExitHookInstalled = false
+
+function reapProbeEntry(entry, { includeProbeDirs = false } = {}) {
+  if (!liveProbeEntries.has(entry)) return
+  liveProbeEntries.delete(entry)
+  try {
+    if (entry.detached && entry.child.pid !== undefined) process.kill(-entry.child.pid, 'SIGKILL')
+    else entry.child.kill('SIGKILL')
+  } catch {}
+  // includeProbeDirs 仅 exit 钩子（崩溃路径）开启：agentDir/dataDir 由探针自建自管，
+  // 正常路径探针 cleanup 自删；崩溃路径探针 cleanup 不会执行，此处兜底同删。
+  rmRf(entry.sessionDir, ...(includeProbeDirs ? [entry.agentDir, entry.dataDir] : []))
+}
+
+function ensureProbeExitHook() {
+  if (probeExitHookInstalled) return
+  probeExitHookInstalled = true
+  process.on('exit', () => {
+    for (const entry of [...liveProbeEntries]) reapProbeEntry(entry, { includeProbeDirs: true })
+  })
+}
+
 // ── pi 会话 ────────────────────────────────────────────────────────────────
 
 /**
@@ -317,6 +352,17 @@ export function deleteSessionTiers(dataDir, sessionId) { // oe-exempt:20261220:w
  */
 export async function startPi({ agentDir, dataDir, label, extensions = [], detached = false, sessionDirOverride, resumeSessionFile, extraArgs = [] }) {
   const sessionDir = sessionDirOverride ?? mkdtempSync(join(tmpdir(), `mt-probe-${label}-sessions-`))
+  // 崩溃路径兜底登记（C-P13）：mkdtemp 之后任何装配失败（spawn ENOENT 等）都先递归删
+  // sessionDir 再重抛——不留半装配残留。
+  try {
+    return await assemblePi({ agentDir, dataDir, extensions, detached, sessionDir, resumeSessionFile, extraArgs })
+  } catch (err) {
+    rmRf(sessionDir)
+    throw err
+  }
+}
+
+async function assemblePi({ agentDir, dataDir, extensions, detached, sessionDir, resumeSessionFile, extraArgs }) {
   // 剥掉 taiji 派发环境全套（探针自身可能跑在 taiji 会话里，bash env 继承）：
   // - PI_SUBAGENT_*：在场会让主 pi 走「被派发子进程」早返回分支（B19 保护行为，
   //   注入器/派发工具全部缺席）；身份键还会污染 record 的 rootSessionId 基线。
@@ -380,6 +426,10 @@ export async function startPi({ agentDir, dataDir, label, extensions = [], detac
       stdio: ['pipe', 'pipe', 'pipe'],
   },
   )
+  // 登记存活装配（崩溃路径兜底收割，C-P13）：close() 注销；进程退出钩子同步兑现行。
+  const probeEntry = { child, sessionDir, agentDir, dataDir, detached }
+  ensureProbeExitHook()
+  liveProbeEntries.add(probeEntry)
   let stderrBuf = ''
   child.stderr.on('data', (d) => {
     stderrBuf += String(d)
@@ -490,6 +540,10 @@ export async function startPi({ agentDir, dataDir, label, extensions = [], detac
         child.kill('SIGKILL')
       }
     } catch {}
+    // 收割登记条目：注销 + 递归删 sessionDir（startPi 自建自删的 harness 侧兑现——
+    // 会话目录含 pi 会话 JSONL 全文，C-P13 泄漏本体；agentDir/dataDir 由探针自管，
+    // 正常路径不在本点删，崩溃路径由 exit 钩子兜底）。
+    reapProbeEntry(probeEntry)
     await new Promise((r) => setTimeout(r, 100))
   }
 

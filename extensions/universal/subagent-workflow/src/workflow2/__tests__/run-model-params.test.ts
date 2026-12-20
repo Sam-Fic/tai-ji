@@ -28,19 +28,21 @@ afterEach(() => {
 });
 
 describe("expandRunModelParams（workflow 工具 run 级档位展开）", () => {
-	it("档位名命中 → model = provider/modelId（无 :level 后缀，splitProviderModel 消费形）", () => {
+	it("档位名命中 → model = provider/modelId（无 :level 后缀，splitProviderModel 消费形）+ 返回溯源行", () => {
 		registerModelTierResolver((raw) => expandTierRef(okRead(), raw));
 		const params: { model?: string; thinkingLevel?: string } = { model: "fast" };
-		expandRunModelParams(params);
+		const trail = expandRunModelParams(params);
 		expect(params.model).toBe("mockllm/mock-fast");
 		expect(params.model?.includes(":")).toBe(false);
 		expect(params.thinkingLevel).toBe("medium");
+		// C-P1：返回溯源行（execute catch 对下游失败前置——run 级入口与壳路径同构）
+		expect(trail).toBe('tier "fast" → "mockllm/mock-fast"');
 	});
 
-	it("具体模型串透传（含 / 直接返回，零改动）", () => {
+	it("具体模型串透传（含 / 直接返回，零改动；trail undefined）", () => {
 		registerModelTierResolver((raw) => expandTierRef(okRead(), raw));
 		const params: { model?: string; thinkingLevel?: string } = { model: "mockllm/mock-deep:low" };
-		expandRunModelParams(params);
+		expect(expandRunModelParams(params)).toBeUndefined();
 		expect(params.model).toBe("mockllm/mock-deep:low");
 	});
 

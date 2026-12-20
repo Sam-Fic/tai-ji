@@ -43,6 +43,8 @@ function errorText(err: unknown): string {
  * [model-tiers E13] run 级 model 档位展开（workflow_run / workflow_control(resume)
  * 两个入口共用）：params.model 为档位名（无 "/"）时经进程级槽展开并 in-place 回写
  * model = provider/modelId + thinkingLevel 缺省（显式优先）；含 "/" 具体串透传。
+ * 返回值 = 命中档位的溯源行 `tier "<id>" → "<configured model>"`（C-P1：调用方
+ * 下游失败时前置，与壳路径同构；未命中 undefined）。
  *
  * 为什么在工具入口展开而不在 engine-assembly 的 assertModelAvailable port：引擎
  * input.model 是首帧存储与 model.overridden 拆分的唯一源（engine.ts :334/:495），
@@ -55,10 +57,18 @@ function errorText(err: unknown): string {
  * 槽闭包 = ModelConfigService.resolveTierRef，五个入口共用同一展开单点）。
  */
 /**
- * ...（docstring 同前）
+ * [model-tiers E13] run 级展开的薄壳：完整契约（展开语义 / 溯源行 / 失败形态）
+ * 见上方主 docstring；本导出供 engine-assembly 装配点单独引用。
  */
-export function expandRunModelParams(params: { model?: string; thinkingLevel?: string }): void {
-	expandTierParam(params);
+export function expandRunModelParams(params: { model?: string; thinkingLevel?: string }): string | undefined {
+	return expandTierParam(params);
+}
+
+/** 下游失败前置档位溯源行（C-P1 与壳路径同构；无 trail 原样透传）。 */
+function throwWithTierTrail(tierTrail: string | undefined, err: unknown): unknown {
+	if (tierTrail === undefined) return err;
+	const reason = err instanceof Error ? err.message : String(err);
+	return new Error(`${tierTrail}\n${reason}`);
 }
 
 /** 成功结果（文本 + details；details 键恒在——AgentToolResult 必需属性）。失败不产
@@ -136,10 +146,12 @@ export function registerWorkflowRunTool(pi: ExtensionAPI): void {
 			if (signal?.aborted === true) {
 				throw new Error("workflow_run aborted before dispatch");
 			}
+			// 溯源行提升到 try 外（catch 消费——展开失败时为 undefined，原样重抛）。
+			let tierTrail: string | undefined;
 			try {
 				const engine = getWorkflow2Assembly().engine;
 				const scriptPath = expandHome(params.name);
-				expandRunModelParams(params);
+				tierTrail = expandRunModelParams(params);
 				const started = await engine.startRun({
 					rootSessionId: requireRootSessionId(),
 					scriptPath,
@@ -159,10 +171,11 @@ export function registerWorkflowRunTool(pi: ExtensionAPI): void {
 					},
 				);
 			} catch (err) {
-				// 观测后原样重抛（Workflow2Error 的 code/message 契约不丢——pi agent-loop
-				// catch 置 isError:true，错误文案带恢复动作）。
+				// 观测后重抛：档位命中的展开值在下游（assertModelAvailable port / 引擎启动）
+				// 失败时前置溯源行钉回档位名（C-P1）；其余原样重抛（Workflow2Error 的
+				// code/message 契约不丢——pi agent-loop catch 置 isError:true，错误文案带恢复动作）。
 				logger.warn("[workflow2] workflow_run rejected", { reason: errorText(err) });
-				throw err;
+				throw throwWithTierTrail(tierTrail, err);
 			}
 		},
 	});
@@ -214,6 +227,8 @@ export function registerWorkflowControlTool(pi: ExtensionAPI): void {
 			if (signal?.aborted === true) {
 				throw new Error("workflow_control aborted before dispatch");
 			}
+			// 溯源行提升到 try 外（catch 消费——仅 resume 分支展开命中时非 undefined）。
+			let tierTrail: string | undefined;
 			try {
 				const engine = getWorkflow2Assembly().engine;
 				const rootSessionId = requireRootSessionId();
@@ -250,7 +265,7 @@ export function registerWorkflowControlTool(pi: ExtensionAPI): void {
 					return textResult(`Run ${params.runId} settled as cancelled (in-flight steps converged).`);
 				}
 				// resume
-				expandRunModelParams(params);
+				tierTrail = expandRunModelParams(params);
 				await engine.resumeRun({
 					rootSessionId,
 					runId: params.runId,
@@ -260,10 +275,10 @@ export function registerWorkflowControlTool(pi: ExtensionAPI): void {
 				});
 				return textResult(`Run ${params.runId} resumed (settled steps replay from cache, the frontier re-dispatches).`);
 			} catch (err) {
-				// 观测后原样重抛（与 workflow_run 同款；引擎/装配/参数校验全部同轨 throw，
-				// pi agent-loop catch 置 isError:true）。
+				// 观测后重抛：档位命中前置溯源行（C-P1，与 workflow_run 同款）；其余原样
+				// 重抛（引擎/装配/参数校验全部同轨 throw，pi agent-loop catch 置 isError:true）。
 				logger.warn("[workflow2] workflow_control rejected", { action: params.action, runId: params.runId, reason: errorText(err) });
-				throw err;
+				throw throwWithTierTrail(tierTrail, err);
 			}
 		},
 	});

@@ -196,6 +196,180 @@ describe('行编辑器（F10：名/模型/思考等级 + 添加/删除；改动�
   })
 })
 
+describe('在途保存与编辑合并（A-P1 回归：单飞锁 + 排队编辑 + 回包不覆盖在途编辑）', () => {
+  type Tier = { id: string; model: string; thinkingLevel?: string }
+
+  function okView(tiers: Tier[]): ModelTiersView {
+    return { status: 'ok', source: 'global', tiers: structuredClone(tiers), path: '/data/agent/config/model-tiers.json' }
+  }
+
+  function click(sel: string): void {
+    const el = document.body.querySelector<HTMLElement>(sel)
+    expect(el, `element ${sel}`).not.toBeNull()
+    el!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  }
+
+  const rowIds = (): string[] =>
+    [...document.body.querySelectorAll('[data-testid^="model-tiers-name-"]')].map((e) =>
+      e.getAttribute('data-testid')!.replace('model-tiers-name-', ''),
+    )
+
+  /** 首写挂起、后续写立即返回的保存桩：calls 记录每次载荷序，release/fail 释放首写。 */
+  type HeldFirstSave = {
+    setModelTiers: (tiers: Tier[]) => Promise<{ view: ModelTiersView }>
+    release: (view: ModelTiersView) => void
+    fail: (e: Error) => void
+  }
+  function heldFirstSave(calls: Tier[][]): HeldFirstSave {
+    let releaseFirst!: (v: { view: ModelTiersView }) => void
+    let failFirst!: (e: Error) => void
+    const setModelTiers = vi.fn(async (tiers: Tier[]): Promise<{ view: ModelTiersView }> => {
+      calls.push(structuredClone(tiers))
+      if (calls.length === 1) {
+        return new Promise<{ view: ModelTiersView }>((resolve, reject) => {
+          releaseFirst = resolve
+          failFirst = reject
+        })
+      }
+      return { view: okView(tiers) }
+    })
+    return {
+      setModelTiers,
+      release: (view: ModelTiersView) => releaseFirst({ view }),
+      fail: (e: Error) => failFirst(e),
+    }
+  }
+
+  it('S1 逐行删光：首写在途期间删除其余两行 → 排队写以最新编辑集发出，终态空表不复活', async () => {
+    const calls: Tier[][] = []
+    const initial: Tier[] = ['a', 'b', 'c'].map((id) => ({ id, model: 'zhipu/glm-5-3' }))
+    const { setModelTiers, release } = heldFirstSave(calls)
+    mountTiersSection({ getModelTiers: async () => ({ view: okView(initial) }), setModelTiers })
+    await flushPromises()
+    seedCatalog()
+    await flushPromises()
+    expect(rowIds()).toEqual(['a', 'b', 'c'])
+
+    click('[data-testid="model-tiers-delete-a"]') // persist#1 在途（载荷 [b,c]）
+    await flushPromises()
+    expect(setModelTiers).toHaveBeenCalledTimes(1)
+    click('[data-testid="model-tiers-delete-b"]') // 在途编辑 → 入队
+    click('[data-testid="model-tiers-delete-c"]') // 在途编辑 → 入队
+    await flushPromises()
+    expect(setModelTiers).toHaveBeenCalledTimes(1) // 单飞锁：在途写未返回前不并发
+
+    release(okView(structuredClone(calls[0]!))) // 首写回包 = 陈旧终态 [b,c]
+    await flushPromises()
+
+    // 排队写以执行时最新编辑集（空表）发出，不以陈旧回包整表覆盖 → 三行删光终态
+    expect(calls.map((c) => c.map((t) => t.id))).toEqual([['b', 'c'], [], []])
+    expect(rowIds()).toEqual([])
+  })
+
+  it('S1B 在途新增：首写在途期间新增档位 → 回包后以最新编辑集重写，新行保留', async () => {
+    const calls: Tier[][] = []
+    const { setModelTiers, release } = heldFirstSave(calls)
+    mountTiersSection({
+      getModelTiers: async () => ({ view: okView([{ id: 'a', model: 'zhipu/glm-5-3' }]) }),
+      setModelTiers,
+    })
+    await flushPromises()
+    seedCatalog()
+    await flushPromises()
+
+    click('[data-testid="model-tiers-delete-a"]') // persist#1 在途（载荷 []）
+    await flushPromises()
+    click('[data-testid="model-tiers-add-btn"]')
+    await flushPromises()
+    const input = document.body.querySelector<HTMLInputElement>('[data-testid="model-tiers-add-input"]')
+    expect(input).not.toBeNull()
+    input!.value = 'deep'
+    input!.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    click('[data-testid="model-tiers-add-confirm"]') // 在途新增 → 入队
+    await flushPromises()
+
+    release(okView(structuredClone(calls[0]!))) // 首写回包 = 陈旧终态 []（缺 deep）
+    await flushPromises()
+
+    // 排队写携带在途新增（deep），陈旧回包校准不抹掉它
+    expect(calls.map((c) => c.map((t) => t.id))).toEqual([[], ['deep']])
+    expect(rowIds()).toContain('deep')
+  })
+
+  it('S2 失败回滚保在途：队尾写失败但存在排队编辑 → 不回滚抹编辑，后续写以最新编辑集发出', async () => {
+    const calls: Tier[][] = []
+    let failFirst!: (e: Error) => void
+    const setModelTiers = vi.fn(async (tiers: Tier[]): Promise<{ view: ModelTiersView }> => {
+      calls.push(structuredClone(tiers))
+      if (calls.length === 1) return new Promise<{ view: ModelTiersView }>((_r, rej) => { failFirst = rej })
+      return { view: okView(tiers) }
+    })
+    mountTiersSection({
+      getModelTiers: async () => ({ view: okView([{ id: 'a', model: 'zhipu/glm-5-3' }, { id: 'b', model: 'zhipu/glm-5-3' }]) }),
+      setModelTiers,
+    })
+    await flushPromises()
+    seedCatalog()
+    await flushPromises()
+
+    click('[data-testid="model-tiers-delete-a"]') // persist#1 在途（载荷 [b]）
+    await flushPromises()
+    click('[data-testid="model-tiers-delete-b"]') // 在途编辑（rows = []）→ 入队
+    await flushPromises()
+
+    failFirst(new Error('runtime unavailable (disconnected)'))
+    await flushPromises()
+
+    // 失败显式上报 + 排队写以用户意图（空表）发出，不以回滚态 [a,b] 覆盖
+    const { toasts } = useToast()
+    expect(toasts.value.some((toast) => toast.type === 'error' && toast.message.includes('保存失败'))).toBe(true)
+    expect(calls.map((c) => c.map((t) => t.id))).toEqual([['b'], []])
+    expect(rowIds()).toEqual([])
+  })
+
+  it('S3 六行全删：首写在途期间五次删除 → 排队写逐个以最新编辑集发出，链排空后新写立即发出', async () => {
+    const calls: Tier[][] = []
+    const ids = ['a', 'b', 'c', 'd', 'e', 'f']
+    const { setModelTiers, release } = heldFirstSave(calls)
+    mountTiersSection({
+      getModelTiers: async () => ({ view: okView(ids.map((id) => ({ id, model: 'zhipu/glm-5-3' }))) }),
+      setModelTiers,
+    })
+    await flushPromises()
+    seedCatalog()
+    await flushPromises()
+
+    click('[data-testid="model-tiers-delete-a"]')
+    await flushPromises()
+    for (const id of ['b', 'c', 'd', 'e', 'f']) {
+      click(`[data-testid="model-tiers-delete-${id}"]`)
+      await flushPromises()
+    }
+    expect(setModelTiers).toHaveBeenCalledTimes(1)
+
+    release(okView(structuredClone(calls[0]!)))
+    await flushPromises()
+
+    expect(setModelTiers).toHaveBeenCalledTimes(6) // 无合并：N+1 次整表写
+    expect(calls[0]!.map((t) => t.id)).toEqual(['b', 'c', 'd', 'e', 'f'])
+    expect(calls.slice(1).every((c) => c.length === 0)).toBe(true) // 首写后全部以最新编辑集（空表）发出，五行不复活
+    expect(rowIds()).toEqual([])
+
+    // 链排空：再次编辑立即发出（无挂起残留）
+    click('[data-testid="model-tiers-add-btn"]')
+    await flushPromises()
+    const input = document.body.querySelector<HTMLInputElement>('[data-testid="model-tiers-add-input"]')!
+    input.value = 'zz'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    click('[data-testid="model-tiers-add-confirm"]')
+    await flushPromises()
+    expect(setModelTiers).toHaveBeenCalledTimes(7)
+    expect(calls[6]).toEqual([{ id: 'zz', model: 'zhipu/glm-5-3' }])
+  })
+})
+
 describe('当前会话状态卡（F11：徽标二态 + 恢复继承）', () => {
   function seedActiveSession(id: string): void {
     useSessionStore().setActiveId(id)

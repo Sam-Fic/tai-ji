@@ -34,6 +34,19 @@ import { withFileLockSync } from '../../utils/file-lock.js'
 /** JSON 序列化缩进（ext-config 落盘链同款：2 空格 + 尾换行，跨进程对端可读）。 */
 const MODEL_TIERS_JSON_INDENT = 2
 
+/** 日志脱敏上界（C-P11：损坏原因结构摘要 = 前 80 字符 + 总长，不回吐全文）。 */
+const LOG_REASON_SUMMARY_MAX_CHARS = 80
+
+/**
+ * 损坏原因的日志摘要形态（前 80 字符 + 总长；reason 原文嵌字段原值，全文进日志
+ * 等于把被拒内容原样回吐——UI 错误态仍带全文，日志出口单独脱敏）。
+ */
+function summarizeReasonForLog(reason: string): string {
+  const total = reason.length
+  if (total <= LOG_REASON_SUMMARY_MAX_CHARS) return `${reason} (len=${total})`
+  return `${reason.slice(0, LOG_REASON_SUMMARY_MAX_CHARS)}… (total=${total} chars)`
+}
+
 /** 档位写操作结果：ok 携带写后读回终态 view；errors 逐条可读，直接进错误信封（零写入）。 */
 export type ModelTiersMutation =
   | { ok: true; view: ModelTiersView }
@@ -47,6 +60,30 @@ function sessionTiersPath(sessionId: string): string {
 /** 全局默认档位文件路径（agentDir 由 getPiAgentDir() 推导，托管形态与 pi 侧同值）。 */
 function globalTiersPath(): string {
   return getModelTiersConfigPath(getPiAgentDir())
+}
+
+/**
+ * 写入口 IO 失败统一三段信封（现象 + 定位 + 恢复动作，B-P5——与 file-lock 锁冲突
+ * 回执同一形态；锁冲突信封由 file-lock 单源组装，本信封只包其余 IO 失败）。cause
+ * 挂原始错误（消费方按 code 判定不受影响）。
+ */
+function writeIoEnvelope(targetPath: string, op: string, err: unknown): Error {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code
+  const detail = err instanceof Error ? err.message : String(err)
+  const hint =
+    code === 'EACCES' || code === 'EPERM'
+      ? '检查目录写权限（只读目录/只读挂载）后重试'
+      : code === 'EISDIR' || code === 'ENOTDIR' || code === 'EEXIST'
+        ? '目标路径被同名目录或非目录条目占位：移走或删除占位条目后重试'
+        : '确认目标路径所在目录存在且可写后重试'
+  return Object.assign(new Error(`[model-tiers] 档位表${op}失败：${detail}（目标 ${targetPath}）。恢复指引：${hint}。`), {
+    cause: err,
+  })
+}
+
+/** 非 ELOCKED 判定（ELOCKED 信封归 file-lock 单源，不重复包裹）。 */
+function isLockConflict(err: unknown): boolean {
+  return (err as NodeJS.ErrnoException | undefined)?.code === 'ELOCKED'
 }
 
 /**
@@ -80,7 +117,7 @@ export function readSessionModelTiersView(sessionId: string): ModelTiersView {
   const read = readEffectiveModelTiers(sessionId, getPiAgentDir())
   if (read.status === 'invalid') {
     console.warn(
-      `[model-tiers] tier table invalid, not falling back (source=${read.source} path=${read.path} reason=${read.reason})`,
+      `[model-tiers] tier table invalid, not falling back (source=${read.source} path=${read.path} reason=${summarizeReasonForLog(read.reason)})`,
     )
   }
   const okPath = read.status === 'ok' && read.source === 'global' ? globalTiersPath() : sessionPath
@@ -96,7 +133,7 @@ export function readGlobalModelTiersView(): ModelTiersView {
   const read = readEffectiveModelTiers(undefined, getPiAgentDir())
   if (read.status === 'invalid') {
     console.warn(
-      `[model-tiers] tier table invalid, not falling back (source=${read.source} path=${read.path} reason=${read.reason})`,
+      `[model-tiers] tier table invalid, not falling back (source=${read.source} path=${read.path} reason=${summarizeReasonForLog(read.reason)})`,
     )
   }
   return toView(read, path, path)
@@ -113,11 +150,18 @@ export function readGlobalModelTiersView(): ModelTiersView {
 function writeTiersFile(targetPath: string, input: unknown, readBack: () => ModelTiersView): ModelTiersMutation {
   const result = validateModelTiers(input, { allowedThinkingLevels: PI_THINKING_LEVELS })
   if (!result.ok) return { ok: false, errors: result.errors }
-  withFileLockSync(targetPath, () => {
-    // 目录可能不存在（首次写全局表 / 新会话首写覆盖表）——落盘链含 mkdir（C3 样板）。
-    mkdirSync(dirname(targetPath), { recursive: true })
-    atomicWrite(targetPath, `${JSON.stringify(result.table, null, MODEL_TIERS_JSON_INDENT)}\n`)
-  })
+  try {
+    withFileLockSync(targetPath, () => {
+      // 目录可能不存在（首次写全局表 / 新会话首写覆盖表）——落盘链含 mkdir（C3 样板）。
+      mkdirSync(dirname(targetPath), { recursive: true })
+      atomicWrite(targetPath, `${JSON.stringify(result.table, null, MODEL_TIERS_JSON_INDENT)}\n`)
+    })
+  } catch (err) {
+    // 锁冲突（ELOCKED）已有 file-lock 单源三段信封（现象+定位+恢复指引），原样上抛
+    // 不重复包裹；其余 IO 失败（mkdir/rename 权限、路径占位）统一三段信封（B-P5）。
+    if (!isLockConflict(err)) throw writeIoEnvelope(targetPath, '写入', err)
+    throw err
+  }
   return { ok: true, view: readBack() }
 }
 
@@ -138,10 +182,20 @@ export function setGlobalModelTiers(tiers: unknown): ModelTiersMutation {
 
 /**
  * 删会话覆盖档位文件（恢复继承全局默认，F11）。无覆盖文件时幂等（B12：clear 无覆盖 =
- * 直接返回当前 view）；读回 view 即回落后的生效表（global 或 empty）。
+ * 直接返回当前 view）；读回 view 即回落后的生效表（global 或 empty）。与写路径同锁
+ * 线性化（C-P9）：mkdir 锁互斥「rm 与 set 的 tmp+rename」交错，杜绝 clear 删掉 set
+ * 刚落地的覆盖文件而 reply/广播仍报 ok/session 的 UI 跟随事实破口（ADR-0122 ⑨）。
  */
 export function clearSessionModelTiers(sessionId: string): ModelTiersView {
   const path = sessionTiersPath(sessionId)
-  if (existsSync(path)) rmSync(path)
+  try {
+    withFileLockSync(path, () => {
+      if (existsSync(path)) rmSync(path)
+    })
+  } catch (err) {
+    // 锁冲突原样上抛（file-lock 单源信封）；其余 IO 失败（rm 权限等）统一三段信封（B-P5）。
+    if (!isLockConflict(err)) throw writeIoEnvelope(path, '恢复继承（删除覆盖文件）', err)
+    throw err
+  }
   return readSessionModelTiersView(sessionId)
 }

@@ -19,31 +19,60 @@
  *（scripts/check-subagent-core-closure.mjs BANNED_EXACT），其 sidecar 写点门为登记
  * 豁免的独立镜像（见 agent-binding-sidecar.ts 注释）。
  */
-import { lstatSync } from 'node:fs'
+import { lstatSync, type Stats } from 'node:fs'
 
 /**
  * 常规文件判别（打开前防线）：lstat 失败（不存在 / 权限）返回 false——不存在由调用方
  * 经 existsSync 分流为「合法空态」，本门只裁决「存在但非常规」的挂起面。
  */
 export function isRegularFileSync(path: string): boolean {
+  return regularFileGate(path).kind === 'regular'
+}
+
+/** 三态读前门结果：missing = 不存在；special = 存在但非常规（不打开）；error = stat 失败。 */
+export type RegularFileGateRead =
+  | { kind: 'regular' }
+  | { kind: 'missing' }
+  | { kind: 'special'; /** 非常规形态可读名词（上报含形态；全消费方同一词表） */ noun: string }
+  | { kind: 'error'; /** stat 失败原因（权限等——存在性未知不得静默当 missing） */ reason: string }
+
+/**
+ * 三态读前门（单次 lstat，消灭 existsSync→readFileSync 二段窗口的挂起面）：
+ * missing = 不存在（调用方分流为合法空态）；special = 存在但非常规文件（FIFO/socket/
+ * 设备/目录——一律不打开，readFileSync 打开 FIFO 会永久挂起且无墙钟可依，ADR-0190）；
+ * error = stat 本身失败（权限等，原因可见）。
+ *
+ * 需要区分「不存在 / 形态异常 / stat 失败」三态的读点（档位表读侧等）用本门；只需
+ * 布尔裁决的既有消费方用 isRegularFileSync（本门的单布尔视图）。
+ */
+export function regularFileGate(path: string): RegularFileGateRead {
+  let st: Stats
   try {
-    return lstatSync(path).isFile()
-  } catch {
-    return false
+    st = lstatSync(path)
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code
+    if (code === 'ENOENT') return { kind: 'missing' }
+    return { kind: 'error', reason: err instanceof Error ? err.message : String(err) }
   }
+  if (st.isFile()) return { kind: 'regular' }
+  return { kind: 'special', noun: specialFileKindFromStat(st) }
 }
 
 /** 非常规文件形态的可读名词（上报含形态与恢复动作；全消费方同一词表）。 */
 export function specialFileKindOf(path: string): string {
   try {
-    const st = lstatSync(path)
-    if (st.isFIFO()) return 'FIFO'
-    if (st.isSocket()) return 'socket'
-    if (st.isBlockDevice()) return 'block device'
-    if (st.isCharacterDevice()) return 'character device'
-    if (st.isDirectory()) return 'directory'
-    return 'non-regular file'
+    return specialFileKindFromStat(lstatSync(path))
   } catch {
     return 'non-regular file'
   }
+}
+
+/** 名词映射本体（specialFileKindOf 与 regularFileGate 共用——词表单一来源）。 */
+function specialFileKindFromStat(st: Stats): string {
+  if (st.isFIFO()) return 'FIFO'
+  if (st.isSocket()) return 'socket'
+  if (st.isBlockDevice()) return 'block device'
+  if (st.isCharacterDevice()) return 'character device'
+  if (st.isDirectory()) return 'directory'
+  return 'non-regular file'
 }

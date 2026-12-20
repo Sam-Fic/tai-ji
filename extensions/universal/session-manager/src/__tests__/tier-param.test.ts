@@ -164,4 +164,30 @@ describe("managed session 档位展开钩子（E14，validate 前单一钩子）
 		const payload = JSON.parse(h.selectMock.mock.calls[0][1][0]);
 		expect(payload.params.model).toBe("mockllm/mock-deep");
 	});
+
+	it("展开后串不在目录 → validate 失败错误前置溯源行（C-P1：tier 名钉回错误头部）", async () => {
+		// 档位表展开到目录外模型（mock-ghost）：validate（assertModelAvailable 全等）失败，
+		// 修后错误首行为 `tier "ghost" → "mockllm/mock-ghost"`，归因链闭合。
+		registerModelTierResolver((raw) =>
+			raw === "ghost"
+				? { kind: "tier" as const, id: "ghost", model: "mockllm/mock-ghost", thinkingLevel: "low" }
+				: { kind: "error" as const, code: "tier_not_found" as const, message: "nope", availableTierIds: [] },
+		);
+		const h = createHarness();
+		let message = "";
+		try {
+			await h.tool("create_managed_session").execute(
+				"call-5",
+				{ cwd: "/work", model: "ghost" },
+				undefined,
+				undefined,
+				h.ctx,
+			);
+		} catch (err) {
+			message = err instanceof Error ? err.message : String(err);
+		}
+		expect(message.startsWith('tier "ghost" → "mockllm/mock-ghost"')).toBe(true);
+		expect(message).toContain("is not an available model");
+		expect(h.selectMock).not.toHaveBeenCalled();
+	});
 });

@@ -8659,16 +8659,15 @@
     },
     {
       "id": "E2E-TIERS-01",
-      "summary": "派发模型档位（model-tiers）探针族：档位契约、读侧三态、壳展开、快照、注入段、派发入口、边界语义、UI 剧本（composer/设置页/多视图/窄宽）——按改动范围开发期执行，不进 CI",
+      "summary": "派发模型档位（model-tiers）真机 pi 探针族：注入段、派发展开、会话覆盖、run 级快照、派发入口、空表/损坏边界、子进程零派发件——真实 pi 进程 + mock LLM，按改动范围开发期空载串行执行，不进 CI",
       "scope": [
         "scripts/model-tiers-probe/**",
-        "packages/subagent-core/src/execution/__tests__/workflow-dispatch-tiers.test.ts",
-        "e2e/model-tiers/**"
+        "packages/subagent-core/src/execution/__tests__/workflow-dispatch-tiers.test.ts"
       ],
       "layer": "L2",
       "assets": [
         {
-          "kind": "harness",
+          "kind": "probe",
           "ref": "scripts/model-tiers-probe/harness.mjs"
         },
         {
@@ -8701,19 +8700,11 @@
         },
         {
           "kind": "probe",
-          "ref": "scripts/model-tiers-probe/b4-thinking-precedence.ts"
-        },
-        {
-          "kind": "probe",
           "ref": "scripts/model-tiers-probe/b5-tier-not-found.mjs"
         },
         {
           "kind": "probe",
           "ref": "scripts/model-tiers-probe/b6-tier-target-invalid.mjs"
-        },
-        {
-          "kind": "probe",
-          "ref": "scripts/model-tiers-probe/b7-validate-reject.ts"
         },
         {
           "kind": "probe",
@@ -8725,6 +8716,43 @@
         },
         {
           "kind": "probe",
+          "ref": "scripts/model-tiers-probe/b19-child-no-dispatch.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/model-tiers-probe/b21-managed-tier-not-found.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真实 pi 进程族（L2 禁入 CI）；树形交付 dev 期按改动范围空载串行跑，门禁口径 = tree-plant branch/prune/finish gates"
+      },
+      "owner": "packages/subagent-core",
+      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
+      "note": "acceptance 探针约定三层拆规则的 L2 面（B23 按 asset→rule 映射逐层核对）：真机 pi 探针（harness + t1-t4 + b1/b2/b3/b5/b6/b8/b9/b19/b21）。scope 含单测 spec 精确路径仅作 diff 触发面（spec 由单测层执行，非本规则资产）；轻量回归锚见 E2E-TIERS-02、UI 剧本见 E2E-TIERS-03（同族目录 scope 允许重复触发）。逐 case 命令/语义锚点 = 树形交付运行目录 docs/acceptance.md case 表",
+      "run": "node scripts/model-tiers-probe/<case>.mjs（逐 case 完整命令见运行目录 acceptance.md case 表；此族经 tree-plant branch/prune/finish gates 执行，无单一聚合命令）"
+    },
+    {
+      "id": "E2E-TIERS-02",
+      "summary": "派发模型档位（model-tiers）轻量回归锚：思考档优先级与钳制（B4）/ 写侧校验拒绝（B7）/ 删会话随树回收（B16）/ 损坏读回（B18）/ 写方唯一静态扫描（B20）/ 快照空回落（B22）/ 登记完整性（B23）——进程内驱动或静态扫描，on-diff 命中即 ubuntu CI 真跑",
+      "scope": [
+        "scripts/model-tiers-probe/**",
+        "packages/subagent-core/src/execution/__tests__/workflow-dispatch-tiers.test.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "probe",
+          "ref": "scripts/model-tiers-probe/b4-thinking-precedence.ts"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/model-tiers-probe/b7-validate-reject.ts"
+        },
+        {
+          "kind": "probe",
           "ref": "scripts/model-tiers-probe/b16-delete-session.ts"
         },
         {
@@ -8733,15 +8761,7 @@
         },
         {
           "kind": "probe",
-          "ref": "scripts/model-tiers-probe/b19-child-no-dispatch.mjs"
-        },
-        {
-          "kind": "probe",
           "ref": "scripts/model-tiers-probe/b20-static-scan.mjs"
-        },
-        {
-          "kind": "probe",
-          "ref": "scripts/model-tiers-probe/b21-managed-tier-not-found.mjs"
         },
         {
           "kind": "probe",
@@ -8750,7 +8770,26 @@
         {
           "kind": "probe",
           "ref": "scripts/model-tiers-probe/b23-e2e-map-registered.mjs"
-        },
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "ci": {
+        "runnable": true
+      },
+      "owner": "packages/subagent-core",
+      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
+      "note": "acceptance 探针约定三层拆规则的 L1 面：七个轻量探针进程内驱动真实实现或静态扫描，各自 tmp dataDir 隔离、可并发；CI 消费面 = scripts/run-affected-e2e-ci.mjs（run 链按 acceptance.md B4/B7/B16/B18/B20/B22/B23 命令）。B16 废纸篓与 B18 路径处理为跨平台口径（acceptance 已知风险 6：mac 进废纸篓 / 非 mac 递归删降级，探针只断言原位置不复存在）",
+      "run": "(cd packages/subagent-core && node --import tsx ../../scripts/model-tiers-probe/b4-thinking-precedence.ts) && (cd packages/runtime && node --import tsx ../../scripts/model-tiers-probe/b7-validate-reject.ts) && (cd packages/runtime && node --import tsx ../../scripts/model-tiers-probe/b16-delete-session.ts) && (cd packages/runtime && node --import tsx ../../scripts/model-tiers-probe/b18-corrupt-reply.ts) && node scripts/model-tiers-probe/b20-static-scan.mjs && (cd packages/subagent-core && node --import tsx ../../scripts/model-tiers-probe/b22-snapshot-fallback.ts) && node scripts/model-tiers-probe/b23-e2e-map-registered.mjs"
+    },
+    {
+      "id": "E2E-TIERS-03",
+      "summary": "派发模型档位（model-tiers）UI 剧本薄壳族：composer 档位入口 / 行内下拉复用与联动 / 恢复继承 / 设置页分区 / 多视图同步 / 窄宽密度 / 模型不可用展示——真实 Electron dev 实例 + verify-taiji 剧本，按改动范围空载串行执行，不进 CI",
+      "scope": [
+        "e2e/model-tiers/**"
+      ],
+      "layer": "L2.5",
+      "assets": [
         {
           "kind": "script",
           "ref": "e2e/model-tiers/b10-composer-popover.mjs"
@@ -8784,12 +8823,12 @@
       "serial": true,
       "ci": {
         "runnable": false,
-        "skipReason": "真实 pi 进程族（L2 禁入 CI）；树形交付 dev 期按改动范围空载串行跑，门禁口径 = tree-plant branch/prune/finish gates"
+        "skipReason": "真实 Electron dev 实例 + verify-taiji 剧本（L2.5 禁入 CI：需桌面环境与资源键 dev-app 串行）；按改动范围开发期空载串行跑"
       },
-      "owner": "packages/subagent-core",
+      "owner": "packages/renderer",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "收口登记（2026-12-20 model-tiers 探针登记枝，B23 核对）：assets = 全集逐文件清单（harness + t1-t4 真机探针 + b1-b23 探针含 5 个 .ts 轻量 + e2e/model-tiers 七薄壳），磁盘与登记双向对账由探针 b23-e2e-map-registered.mjs 机器检查（目录新增/删除探针漏登记即红）；scope 两个目录通配 + L1 单测 spec 精确路径。逐 case 命令/语义锚点 = 树形交付运行目录 docs/acceptance.md case 表（T1-T4 与 B1-B23 逐行命令、预期 contains、关联与形态列）；能力登记面 = verify-taiji capabilities/model-tiers.md + capabilities/P0-P1-COVERAGE.md 矩阵行（B10-B17 ↔ 剧本对账）+ features/model-tiers.md 叙事。层内分层：真机 pi 探针（t1-t4/b1/b2/b3/b5/b6/b8/b9/b19/b21）与真机 Electron 薄壳（b10-b15/b17）为 L2/L2.5 真机面，进程内/静态轻量探针（b4/b7/b16/b18/b20/b22/b23）为 L1；族整体按 L2 on-diff serial 登记（真机主体定层，轻量子集随族空载串行）",
-      "run": "node scripts/model-tiers-probe/<case>.mjs（.ts 轻量探针为 cd packages/<宿主包> && node --import tsx ../../scripts/model-tiers-probe/<case>.ts；薄壳为 node e2e/model-tiers/<case>.mjs --repo . --artifacts-dir .run/model-tiers-artifacts/<case>；逐 case 完整命令见运行目录 acceptance.md case 表；此族经 tree-plant branch/prune/finish gates 执行，无单一聚合命令）"
+      "note": "acceptance 探针约定三层拆规则的 L2.5 面：七薄壳转发 verify-taiji 技能 runner（剧本实体 model-tiers-*.mjs 登记在技能 scenarios/ 与 features/，技能目录不入库）；七 case 共用同一 dev 实例、资源键 dev-app 串行（acceptance 探针约定）；能力登记面 = verify-taiji capabilities/model-tiers.md + P0-P1-COVERAGE 矩阵行",
+      "run": "node e2e/model-tiers/<case>.mjs --repo . --artifacts-dir .run/model-tiers-artifacts/<case>（逐 case 命令见运行目录 acceptance.md case 表）"
     }
   ]
 }

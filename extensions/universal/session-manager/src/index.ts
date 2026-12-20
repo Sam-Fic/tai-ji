@@ -395,13 +395,21 @@ function registerSessionTool<S extends TObject>(pi: ExtensionAPI, cfg: SessionTo
 			// + thinkingLevel 缺省（调用方显式值优先）——validate 与 toParams 读到的都是
 			// 展开后串（D2 裁决 3：validate 与 toParams 各读原始 params，展开必须在这两
 			// 者共同上游）。按调用方会话生效表解析（槽闭包的 ModelConfigService 持本会话
-			// id）。失败 throw `<code>: <message>`——先于 validate 与通道往返：零 runtime
+			// id）。展开失败 throw `<code>: <message>`——先于 validate 与通道往返：零 runtime
 			// 调用、不创建会话、目标会话模型不变（B21 断言形态）。无 model 字段的工具
-			// （七件）直接短路，零行为变化。
-			if (hasTierParam(params)) expandTierParam(params);
-			// 前置校验先于通道往返（create 的 model 存在性校验——见 model-param.ts）
-			cfg.validate?.(params, ctx);
-			return executeTool(ctx, cfg.action, cfg.toParams(params, ctx), cfg.onResult, cfg.toSummary);
+			// （七件）直接短路，零行为变化。返回的溯源行（C-P1）在下游失败时前置。
+			const tierTrail = hasTierParam(params) ? expandTierParam(params) : undefined;
+			try {
+				// 前置校验先于通道往返（create 的 model 存在性校验——见 model-param.ts）
+				cfg.validate?.(params, ctx);
+				return await executeTool(ctx, cfg.action, cfg.toParams(params, ctx), cfg.onResult, cfg.toSummary);
+			} catch (err) {
+				// 档位命中的展开值在下游（validate 模型存在性 / 通道往返）失败时前置溯源行
+				// `tier "<id>" → "<configured model>"`（C-P1，与壳路径同构）；未命中原样重抛。
+				if (tierTrail === undefined) throw err;
+				const reason = err instanceof Error ? err.message : String(err);
+				throw new Error(`${tierTrail}\n${reason}`);
+			}
 		},
 	});
 }

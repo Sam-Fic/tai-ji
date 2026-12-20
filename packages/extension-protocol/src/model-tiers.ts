@@ -11,9 +11,11 @@
  *
  * 为什么 thinkingLevel 枚举由调用方传入（D2 裁决 1）：本包零运行时依赖，不复制第四份
  * 枚举（仓内已有 subagent-core THINKING_ORDER / shared PI_THINKING_LEVELS /
- * session-manager THINKING_LEVELS 三份同值副本）——调用方各传自己的同源常量
- * （subagent-core 传 THINKING_ORDER，runtime 传 PI_THINKING_LEVELS，值域相同由
- * 同源常量保证），本模块只做「∈ 调用方枚举」的成员判定。
+ * session-manager THINKING_LEVELS 三份同值副本）——写侧（validateModelTiers）与读侧
+ * （parseModelTierTable）各由调用方传自己的同源常量：写侧 runtime 传 PI_THINKING_LEVELS，
+ * 读侧唯一读入口 readEffectiveModelTiers（subagent-core，全读点单源）传 THINKING_ORDER，
+ * 本模块只做「∈ 调用方枚举」的成员判定。读侧也闸枚举（B-P1）：手改文件绕过写侧校验，
+ * 非法值（换行/标签原文）会在注入段跨行破坏「一行一条目」不变量——整表 invalid + reason。
  *
  * 为什么档位 id 形态收窄到 `^[a-z][a-z0-9_-]{1,23}$`（F16）：解析判据「含 `/` 即
  * 具体模型串」要求 id 不含 `/`；模型目录匹配是大小写敏感全等，id 放开大小写会制造
@@ -145,11 +147,16 @@ export type ModelTierTableParse =
 
 /**
  * 读侧解析（已 JSON.parse 的文件内容）：`version` 必须 = 1（其他版本按 invalid 不猜、
- * 不迁移——非功能设计「存储格式演进」条）；条目校验与写侧同规（首错即 reason），但
- * thinkingLevel 只查形态不查枚举——读侧不持枚举（文件头 D2 裁决），值域由派发期模型
- * supportedLevels 钳制兜底，枚举闸归写侧（design 表五「上限与枚举」登记）。
+ * 不迁移——非功能设计「存储格式演进」条）；条目校验与写侧同规（首错即 reason），
+ * thinkingLevel 查形态也查枚举（∈ opts.allowedThinkingLevels——读侧不持枚举（文件头
+ * D2 裁决），枚举由唯一读入口 readEffectiveModelTiers 传 THINKING_ORDER；手改文件
+ * 绕过写侧校验的非法值在此整表拒收，堵换行/标签原文进注入段），非法 = 整表 invalid +
+ * reason，不静默截断不部分采信。
  */
-export function parseModelTierTable(raw: unknown): ModelTierTableParse {
+export function parseModelTierTable(
+  raw: unknown,
+  opts: { allowedThinkingLevels: readonly string[] },
+): ModelTierTableParse {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     return { ok: false, reason: 'not an object with version/tiers' }
   }
@@ -189,6 +196,16 @@ export function parseModelTierTable(raw: unknown): ModelTierTableParse {
     }
     if (thinkingLevel !== undefined && (typeof thinkingLevel !== 'string' || thinkingLevel === '')) {
       return { ok: false, reason: `${at}.thinkingLevel must be a non-empty string when present` }
+    }
+    if (
+      thinkingLevel !== undefined &&
+      typeof thinkingLevel === 'string' &&
+      !opts.allowedThinkingLevels.includes(thinkingLevel)
+    ) {
+      return {
+        ok: false,
+        reason: `${at}.thinkingLevel ${JSON.stringify(thinkingLevel)} is not one of the allowed levels: ${opts.allowedThinkingLevels.join(', ')}`,
+      }
     }
   }
   return {
@@ -243,20 +260,22 @@ export type ModelTierTableRead =
 
 /**
  * 生效表解析纯函数：会话文件存在 → 其内容三态；不存在 → 全局文件三态；都不存在 →
- * empty。存在但损坏（非法 JSON / version ≠ 1 / schema 外）= invalid，不回落。
+ * empty。存在但损坏（非法 JSON / version ≠ 1 / schema 外 / thinkingLevel 非法枚举）=
+ * invalid，不回落。thinkingLevel 枚举由调用方传入（D2 裁决 1，同 parseModelTierTable）。
  */
 export function resolveEffectiveTable(
   session: ModelTiersFileRead,
   global: ModelTiersFileRead,
+  opts: { allowedThinkingLevels: readonly string[] },
 ): ModelTierTableRead {
   if (session.kind === 'content') {
-    const parsed = parseFileRead(session)
+    const parsed = parseFileRead(session, opts)
     return parsed.ok
       ? { status: 'ok', source: 'session', table: parsed.table }
       : { status: 'invalid', source: 'session', path: session.path, reason: parsed.reason }
   }
   if (global.kind === 'content') {
-    const parsed = parseFileRead(global)
+    const parsed = parseFileRead(global, opts)
     return parsed.ok
       ? { status: 'ok', source: 'global', table: parsed.table }
       : { status: 'invalid', source: 'global', path: global.path, reason: parsed.reason }
@@ -267,6 +286,7 @@ export function resolveEffectiveTable(
 /** 单份文件解析：missing → undefined（交给下一张表）；content → 解析结果。 */
 function parseFileRead(
   read: ModelTiersFileRead & { kind: 'content' },
+  opts: { allowedThinkingLevels: readonly string[] },
 ): ModelTierTableParse {
   let data: unknown
   try {
@@ -274,7 +294,7 @@ function parseFileRead(
   } catch (err) {
     return { ok: false, reason: `invalid JSON (${err instanceof Error ? err.message : String(err)})` }
   }
-  return parseModelTierTable(data)
+  return parseModelTierTable(data, opts)
 }
 
 // ---- 档位引用展开（E2）-------------------------------------------------------
@@ -340,6 +360,16 @@ export function expandTierRef(read: ModelTierTableRead, raw: string): ModelTierR
   }
 }
 
+/**
+ * 档位溯源行单源（api.md 错误回执表第 4 行「前置一行 tier "<id>" → "<configured model>"
+ * 的文案单源）：壳路径（ModelConfigService.expandTierOrFail）与三入口（workflow_run
+ * run 级 / 脚本 agent() 成员级 / create_managed_session）共用一份格式——格式漂移会让
+ * 各入口归因链形态分叉（C-P1）。
+ */
+export function modelTierTrailLine(id: string, model: string): string {
+  return `tier "${id}" → "${model}"`
+}
+
 // ---- 进程级解析槽（C-ext-06 delivery-port 同款）------------------------------
 
 /**
@@ -368,11 +398,6 @@ function getSlot(): ModelTierResolverSlot {
 /** 注册/拆除（传 undefined）进程级档位解析器（subagent-core session_start 装配点调用）。 */
 export function registerModelTierResolver(fn: ModelTierResolver | undefined): void {
   getSlot().current = fn
-}
-
-/** 读取进程级档位解析器（未注册 = undefined）。 */
-export function getModelTierResolver(): ModelTierResolver | undefined {
-  return getSlot().current
 }
 
 /**
@@ -406,24 +431,29 @@ function resolveTierRefViaSlot(raw: string): ModelTierResolution {
  * params.model 为档位名（不含 "/"）时经进程级槽解析：命中档位 → 回写
  * model = provider/modelId（不带 `:level` 后缀——下游消费面按两半拆分，如 workflow
  * 引擎 splitProviderModel 朴素切斜杠）+ thinkingLevel 缺省（调用方显式值优先）；
- * 含 "/" 的具体模型串原样透传（zero-copy 语义，不重建对象）。失败（tier_not_found /
- * no_tiers / tier_table_invalid / 槽未注册）throw `<code>: <message>`——错误文案由
- * expandTierRef 统一组装（含恢复动作），调用方语境（pi 工具错误回执 / validate
- * 前置钩子）承担零派发语义。
+ * 含 "/" 的具体模型串原样透传（zero-copy 语义，不重建对象）。
+ *
+ * 返回值 = 命中档位的溯源行 `tier "<id>" → "<configured model>"`（C-P1）；未命中
+ * （无 model 位 / 具体模型串透传）返回 undefined。调用方把它与下游失败合成：展开
+ * 成功后下游（validate / 目录断言 / 引擎启动）以展开值报错时，前置本行钉回档位名
+ * （壳路径 tierTrail 同构）。展开失败（tier_not_found / no_tiers / tier_table_invalid /
+ * 槽未注册）throw `<code>: <message>`——错误文案由 expandTierRef 统一组装（含恢复
+ * 动作），调用方语境（pi 工具错误回执 / validate 前置钩子）承担零派发语义。
  *
  * 本函数不判断「该工具是否接受 model 参数」：无 model 字段（或 undefined）的参数
  * 对象直接返回——九工具共用 execute 骨架的调用方按字段存在性天然短路。
  */
-export function expandTierParam(params: { model?: string; thinkingLevel?: string }): void {
+export function expandTierParam(params: { model?: string; thinkingLevel?: string }): string | undefined {
   const raw = params.model
-  if (raw === undefined || raw.includes('/')) return
+  if (raw === undefined || raw.includes('/')) return undefined
   const resolution = resolveTierRefViaSlot(raw)
   if (resolution.kind === 'error') {
     throw new Error(`${resolution.code}: ${resolution.message}`)
   }
-  if (resolution.kind === 'model') return
+  if (resolution.kind === 'model') return undefined
   params.model = resolution.model
   if (params.thinkingLevel === undefined && resolution.thinkingLevel !== undefined) {
     params.thinkingLevel = resolution.thinkingLevel
   }
+  return modelTierTrailLine(resolution.id, resolution.model)
 }
