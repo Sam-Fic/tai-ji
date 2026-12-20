@@ -46,7 +46,6 @@ vi.mock('@taiji/core/transport/api/domains/session', () => ({
   rename: vi.fn(),
   removeByCwd: vi.fn(),
   migrateImage: vi.fn(),
-  writeSegments: vi.fn(),
   getCommands: vi.fn().mockResolvedValue({ commands: [] }),
   // RT-4#8 起 API 返结构化形状 { subagents, oversize }（store 按此解构）
   getSubagents: vi.fn().mockResolvedValue({ subagents: [], oversize: false }),

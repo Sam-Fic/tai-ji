@@ -1,11 +1,11 @@
-// Composer v2 发送幂等两口径 + 会话草稿三条边界 + 中断动作通知测试
-//（remote-use-mobile-v2 §7.1 / §6.20 / 验收条款 4-5）。
+// Composer v2 发送失败重发口径 + 会话草稿三条边界 + 中断动作通知测试
+//（remote-use-mobile-v2 §6.20 / 验收条款 4-5；消息域收敛更新发送口径）。
 //
 // 锁定四件事：
-//   ① 幂等口径一（未送达重发）：send false 后内容未变再点发送 → 复用同一 clientUuid
-//     （runtime 按 clientUuid 幂等，防已受理回执丢失双投）；修改内容 → 新键（新意图）
-//   ② 幂等口径二边界：送达成功后记录清空 → 下次发送恒新键（两口径不混用——重试走
-//     editAndResend 独立通路，不经本组件）
+//   ① 发送失败重发（消息域收敛）：send false 后内容回填 + 错误行；再点发送 = 新消息
+//     （runtime 签发新 messageId，UI 不承诺幂等——前身 resendKey 复用键已退役）
+//   ② turnStarted 通知：失败不插通知（ADR-0122⑨）；重发成功逐次插（每次受理 = 独立
+//     新消息，逐次 append 与事实一致）
 //   ③ 草稿三条边界（载体 = sessions-runtime 草稿表）：输入即写 / 切会话保留且切回恢复 /
 //     发送成功摘除条目
 //   ④ 中断成功插动作通知（§6.20「已中断本轮生成」——经 appendActionNotice → notice.append
@@ -42,7 +42,7 @@ import {
 } from '../../shell/app-runtime'
 
 const { sendMock, abortMock, editDeliveryMock, appendNoticeMock, chatIsActiveRef, fetchCommandsMock, sessionListRef, subagentRecordsValue, closeSheetMock, getGlobalSkillsMock, getProjectSkillsMock } = vi.hoisted(() => ({
-  sendMock: vi.fn<(sid: string, segments: unknown[], options?: { clientUuid?: string }) => Promise<boolean>>(),
+  sendMock: vi.fn<(sid: string, segments: unknown[]) => Promise<boolean>>(),
   abortMock: vi.fn<(sid: string) => Promise<void>>(),
   // 候选数据源（G5 枝 3）：命令清单拉取 / 会话清单投影 / 子代理分区——可控注入
   fetchCommandsMock: vi.fn<(sid: string) => Promise<Array<{ name: string; description?: string; source: string }>>>(),
@@ -56,10 +56,10 @@ const { sendMock, abortMock, editDeliveryMock, appendNoticeMock, chatIsActiveRef
   editDeliveryMock: vi.fn<
     (
       sid: string,
-      clientUuid: string,
+      messageId: string,
       content: string,
       segments?: unknown[],
-    ) => Promise<{ clientUuid: string; edited: boolean; reason?: 'delivered' | 'unconfirmed' | 'cancelled' | 'not-found' | 'busy' | 'persist-failed' }>
+    ) => Promise<{ messageId: string; edited: boolean; reason?: 'delivered' | 'unconfirmed' | 'cancelled' | 'not-found' | 'busy' | 'persist-failed' }>
   >(),
   appendNoticeMock: vi.fn(),
   chatIsActiveRef: { value: false },
@@ -192,8 +192,8 @@ beforeEach(() => {
   composerInjectionStore.clearInjection()
 })
 
-describe('发送幂等两口径（§7.1 / 验收条款 5）', () => {
-  it('口径一：发送失败（false）后内容未变再点发送 → 复用同一 clientUuid（防已受理回执丢失双投）', async () => {
+describe('发送失败重发口径（消息域收敛：新消息重发，UI 不承诺幂等）', () => {
+  it('发送失败（false）→ 内容回填 + 错误行；再点发送 = 新消息（send 二参形态，无客户端幂等键）', async () => {
     sendMock.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
     const wrapper = mountComposer()
 
@@ -203,23 +203,20 @@ describe('发送幂等两口径（§7.1 / 验收条款 5）', () => {
     await flushPromises()
 
     expect(sendMock).toHaveBeenCalledTimes(1)
-    const firstCall = sendMock.mock.calls[0]!
-    const firstUuid = (firstCall[2] as { clientUuid?: string } | undefined)?.clientUuid
-    expect(firstUuid).toMatch(/^u-[0-9a-fA-F-]{36}$/)
     // 失败：草稿回填（setSegments 通路——DOM 恢复）+ 错误行可见
     expect(readDraft(wrapper)).toContain('弱网消息')
     expect(wrapper.find('[data-testid="mobile-overlay-send-error"]').exists()).toBe(true)
 
-    // 内容未变直接再点发送 = 未送达重发 → 同一 uuid
+    // 再点发送 = 新消息投递（前端不发号；前身 resendKey 复用键已随消息域收敛退役）
     await sendButton(wrapper).trigger('click')
     await flushPromises()
     expect(sendMock).toHaveBeenCalledTimes(2)
-    const secondUuid = (sendMock.mock.calls[1]![2] as { clientUuid?: string } | undefined)?.clientUuid
-    expect(secondUuid).toBe(firstUuid)
+    // 二参形态（sid, segments）——无 options 幂等键位
+    expect(sendMock.mock.calls[1]!.length).toBe(2)
     wrapper.unmount()
   })
 
-  it('turnStarted 通知去重（弱网双发）：同 clientUuid 两次 deliverNew（false→重发复用键→true）→ 通知只一条', async () => {
+  it('turnStarted 通知（ADR-0122⑨）：失败不插通知；重发成功恰一条（每次受理 = 独立新消息）', async () => {
     sendMock.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
     const wrapper = mountComposer()
 
@@ -228,19 +225,16 @@ describe('发送幂等两口径（§7.1 / 验收条款 5）', () => {
     await sendButton(wrapper).trigger('click')
     await flushPromises()
 
-    // 首次失败：回执 false 未构成「已开轮」事实——不插通知（ADR-0122⑨）
+    // 首次失败：回执 false 未构成「已开轮」事实——不插通知
     expect(sendMock).toHaveBeenCalledTimes(1)
     expect(
       chatStore.getMessages(SID).filter((m) => m.role === 'system' && String(m.content).includes(tOf('mobile.notices.turnStarted'))),
     ).toHaveLength(0)
 
-    // 重发复用同一 clientUuid（口径一语义）→ 成功 → 通知恰一条（同键二次成功分支不再 append）
+    // 重发成功 → 通知恰一条
     await sendButton(wrapper).trigger('click')
     await flushPromises()
     expect(sendMock).toHaveBeenCalledTimes(2)
-    const uuids = sendMock.mock.calls.map((c) => (c[2] as { clientUuid?: string } | undefined)?.clientUuid)
-    expect(uuids[0]).toBeDefined()
-    expect(uuids[0]).toBe(uuids[1])
     const notices = chatStore
       .getMessages(SID)
       .filter((m) => m.role === 'system' && String(m.content).includes(tOf('mobile.notices.turnStarted')))
@@ -248,7 +242,7 @@ describe('发送幂等两口径（§7.1 / 验收条款 5）', () => {
     wrapper.unmount()
   })
 
-  it('口径边界：失败后修改内容再发送 → 新 clientUuid（新投递意图，两口径不混用）', async () => {
+  it('失败后修改内容再发送 → 新内容正常投递（每次发送都是独立新消息，无键复用语义）', async () => {
     sendMock.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
     const wrapper = mountComposer()
 
@@ -256,45 +250,15 @@ describe('发送幂等两口径（§7.1 / 验收条款 5）', () => {
     await flushPromises()
     await sendButton(wrapper).trigger('click')
     await flushPromises()
-    const firstUuid = (sendMock.mock.calls[0]![2] as { clientUuid?: string } | undefined)?.clientUuid
+    expect(readDraft(wrapper)).toContain('原始内容')
 
     writeDraft(wrapper, '修改过的内容')
     await flushPromises()
     await sendButton(wrapper).trigger('click')
     await flushPromises()
-    const secondUuid = (sendMock.mock.calls[1]![2] as { clientUuid?: string } | undefined)?.clientUuid
-    expect(secondUuid).toBeDefined()
-    expect(secondUuid).not.toBe(firstUuid)
-    wrapper.unmount()
-  })
-
-  it('口径收口：送达成功后记录清空 → 再发新消息恒新键（不复用历史 uuid）', async () => {
-    const wrapper = mountComposer()
-
-    writeDraft(wrapper, '第一条')
-    await flushPromises()
-    await sendButton(wrapper).trigger('click')
-    await flushPromises()
-    const firstUuid = (sendMock.mock.calls[0]![2] as { clientUuid?: string } | undefined)?.clientUuid
-
-    writeDraft(wrapper, '第二条')
-    await flushPromises()
-    await sendButton(wrapper).trigger('click')
-    await flushPromises()
-    const secondUuid = (sendMock.mock.calls[1]![2] as { clientUuid?: string } | undefined)?.clientUuid
-    expect(secondUuid).toBeDefined()
-    expect(secondUuid).not.toBe(firstUuid)
-    wrapper.unmount()
-  })
-
-  it('每次注入的 uuid 形态 = u-<uuid36>（core 标记正则兼容面——clientUuid ↔ userEntryId 映射契约）', async () => {
-    const wrapper = mountComposer()
-    writeDraft(wrapper, '形态检查')
-    await flushPromises()
-    await sendButton(wrapper).trigger('click')
-    await flushPromises()
-    const uuid = (sendMock.mock.calls[0]![2] as { clientUuid?: string } | undefined)?.clientUuid
-    expect(uuid).toMatch(/^u-[0-9a-fA-F-]{36}$/)
+    expect(sendMock).toHaveBeenCalledTimes(2)
+    const resentSegments = sendMock.mock.calls[1]![1] as Array<{ type: string; text?: string }>
+    expect(resentSegments.some((sg) => sg.type === 'text' && sg.text === '修改过的内容')).toBe(true)
     wrapper.unmount()
   })
 })
@@ -356,7 +320,7 @@ describe('锚定编辑降级路径（chat-flow-consistency D6：edited=false 按
     // 锚定在挂载后登记（真实时序：进聊天页 → 点 ✎）——挂载期 restoreDraft 的 clear 输入
     // 边沿本身会解除锚定（onInputChange 清空边界），先 mount 再登记防误触
     beginQueueEdit(SID, 'anchor-entry')
-    editDeliveryMock.mockResolvedValue({ clientUuid: 'anchor-entry', edited: false, reason: 'cancelled' })
+    editDeliveryMock.mockResolvedValue({ messageId: 'anchor-entry', edited: false, reason: 'cancelled' })
 
     writeDraft(wrapper, '降级发出的内容')
     await flushPromises()
@@ -378,7 +342,7 @@ describe('锚定编辑降级路径（chat-flow-consistency D6：edited=false 按
   it('降级投递失败 → 输入与草稿原地保留（D6 失败路径可重发，不误清）', async () => {
     const wrapper = mountComposer()
     beginQueueEdit(SID, 'anchor-entry')
-    editDeliveryMock.mockResolvedValue({ clientUuid: 'anchor-entry', edited: false, reason: 'cancelled' })
+    editDeliveryMock.mockResolvedValue({ messageId: 'anchor-entry', edited: false, reason: 'cancelled' })
     sendMock.mockResolvedValueOnce(false)
 
     writeDraft(wrapper, '降级失败的内容')
@@ -395,7 +359,7 @@ describe('锚定编辑降级路径（chat-flow-consistency D6：edited=false 按
   it('edit 回执 reason=busy（v13.1 新增词值）→ 错误条分型文案（editBusy）；内容仍降级照发', async () => {
     const wrapper = mountComposer()
     beginQueueEdit(SID, 'anchor-entry')
-    editDeliveryMock.mockResolvedValue({ clientUuid: 'anchor-entry', edited: false, reason: 'busy' })
+    editDeliveryMock.mockResolvedValue({ messageId: 'anchor-entry', edited: false, reason: 'busy' })
 
     writeDraft(wrapper, 'busy 降级的内容')
     await flushPromises()
@@ -593,7 +557,7 @@ describe('锚定编辑 segments 透传（P3-3）', () => {
   it('锚定编辑含 chip 的条目 → editDelivery 第四参收原 segments（不降级纯文本；编辑成功不清 send 链）', async () => {
     const wrapper = mountComposer()
     beginQueueEdit(SID, 'anchor-entry')
-    editDeliveryMock.mockResolvedValue({ clientUuid: 'anchor-entry', edited: true })
+    editDeliveryMock.mockResolvedValue({ messageId: 'anchor-entry', edited: true })
 
     const comp = wrapper.findComponent(ComposerInput)
     ;(comp.vm as unknown as { insertSkillChip: (name: string) => void }).insertSkillChip('review')

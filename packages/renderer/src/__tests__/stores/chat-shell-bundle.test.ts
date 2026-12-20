@@ -326,7 +326,7 @@ describe('W4 chat store — subagent streaming 收尾（U8/U9）', () => {
     const MAIN_SID = 'session-main'
 
     // 主 session 与 subagent 虚拟 session 各写各的，互不干扰
-    store.appendUser(MAIN_SID, '主会话消息')
+    store.appendUser(MAIN_SID, '主会话消息', 'm-main-1')
     store.applySubagentStreamDelta(VIRTUAL_ID, ['subagent 流式'])
 
     expect(store.getMessages(MAIN_SID)).toHaveLength(1)

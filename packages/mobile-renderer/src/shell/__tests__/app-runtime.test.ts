@@ -64,7 +64,7 @@ const {
     Promise.resolve({
       sessionId: 'u5-edit-sid',
       edited: true as const,
-      submit: { clientUuid: 'u-mock', state: 'delivering' as const, lane: 'direct' as const },
+      submit: { messageId: 'm-mock', state: 'delivering' as const, lane: 'direct' as const },
     }),
   ),
   mockSubscribeBody: vi.fn(() =>
@@ -345,15 +345,14 @@ describe('chatApiPort 装配：editAndResend 树回退 RPC 透传', () => {
     mockEditAndResend.mockClear()
   })
 
-  it('editAndResend 五参原样透传 chat 域（session.editAndResend，实现与桌面 chatApiPort 同构）', async () => {
+  it('editAndResend 四参原样透传 chat 域（session.editAndResend，实现与桌面 chatApiPort 同构；消息域收敛：新消息 id 由 runtime 签发）', async () => {
     const segments = [{ type: 'text' as const, text: 'edited' }]
-    const clientUuid = 'u-33333333-3333-4333-8333-333333333333'
 
     await expect(
-      __testing.chatApiPort.editAndResend('u5-edit-sid', 'm-1', 'edited', clientUuid, segments),
+      __testing.chatApiPort.editAndResend('u5-edit-sid', 'm-1', 'edited', segments),
     ).resolves.toMatchObject({ edited: true })
 
     expect(mockEditAndResend).toHaveBeenCalledTimes(1)
-    expect(mockEditAndResend).toHaveBeenCalledWith('u5-edit-sid', 'm-1', 'edited', clientUuid, segments)
+    expect(mockEditAndResend).toHaveBeenCalledWith('u5-edit-sid', 'm-1', 'edited', segments)
   })
 })

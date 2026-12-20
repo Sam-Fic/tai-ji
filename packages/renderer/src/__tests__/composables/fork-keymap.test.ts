@@ -59,16 +59,14 @@ vi.mock('@taiji/core/transport/api', () => ({
 }))
 vi.mock('@/api', () => ({ project: apiProjectMock(),
   extension: { scan: vi.fn() },
-  // w5：useChat 薄包装的 chatApiPort 组装需 chat 全部 10 方法 + session.writeSegments
+  // w5：useChat 薄包装的 chatApiPort 组装需 chat 全部 10 方法（消息域收敛：writeSegments
+  // 注入面已删——sidecar 归 runtime 受理直写，session 域 mock 不再需要）
   chat: {
     ...chatApiMethodsMock(),
     bash: vi.fn(() => Promise.resolve()),
     abortBash: vi.fn(() => Promise.resolve()),
     getHistory: vi.fn(() => Promise.resolve({ messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 })),
     streamSubscribe: vi.fn(() => () => {}),
-  },
-  session: {
-    writeSegments: vi.fn(() => Promise.resolve()),
   },
 }))
 

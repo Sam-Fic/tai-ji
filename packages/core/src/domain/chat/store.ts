@@ -999,7 +999,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * [i2] filelog 模式进入收口（三进入点共用：快照整体替换 / prepend 基线 / 记录帧门控）：
    * 置位 fileLogMode——filelog 的确认路径走规则 2/3 按键收口，不派发 legacy effects。
    */
-  function enterFileLogMode(sessionId: string, st: SessionFoldState): void {
+  function enterFileLogMode(_sessionId: string, st: SessionFoldState): void {
     st.fileLogMode = true
   }
 

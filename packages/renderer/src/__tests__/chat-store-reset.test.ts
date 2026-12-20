@@ -114,7 +114,7 @@ describe('chat store message.error 流式状态复位（规则 #3）', () => {
   it('prompt 级 message.error（无 streaming assistant）：新建独立 error 消息', () => {
     const store = useChatStore()
     const sid = 'sy'
-    store.appendUser(sid, 'hi')
+    store.appendUser(sid, 'hi', 'm-reset-1')
     // 无 assistant 流，直接 error
     store.applyMessageEvent(sid, {
       type: 'message.error',
@@ -301,7 +301,7 @@ describe('chat store markSessionError —— session 级错误统一入口', () 
   it('无 streaming assistant 时：新建独立 error 消息', () => {
     const store = useChatStore()
     const sid = 'me-1'
-    store.appendUser(sid, 'hi')
+    store.appendUser(sid, 'hi', 'm-reset-1')
     store.markSessionError(sid, '进程退出')
 
     const msgs = store.getMessages(sid)

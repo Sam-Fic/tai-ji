@@ -52,7 +52,6 @@ import type {
   ProviderImportPreview,
   ProviderImportResult,
 } from './migration'
-import type { SegmentsMetadataEntry } from './message-metadata'
 import type { ImportCandidatesRequest, ImportCandidatesReply, ImportRequest, ImportReply } from './import-session'
 // 归档域 payload/reply 形状 SSOT 在 ./archive（session-archive 设计 D5 三 RPC + config.archives，
 // 本文件仅登记 type→payload 映射——u-renderer-entry 发起侧接线；runtime 分发表属 u-rpc-wiring）

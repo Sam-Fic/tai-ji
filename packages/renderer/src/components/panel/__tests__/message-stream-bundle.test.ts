@@ -654,7 +654,6 @@ function makeFixture(sid: string): Fixture {
   }
   const deps: UseChatDeps = {
     chatApi,
-    writeSegments: vi.fn().mockResolvedValue(undefined),
     // pinia store → core ChatStoreInstance 的类型鸿沟 cast（renderer useChat.ts 同款，运行时等价）
     getChatStore: () => chatStore as unknown as ChatStoreInstance,
     getSessionStore: () => ({ applySnapshot: vi.fn() }),

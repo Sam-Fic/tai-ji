@@ -516,7 +516,7 @@ vi.mock('@/composables/useExtensionUI', () => ({
       await pressKey(wrapper, {})
 
       expect(composerChatApiSpy.send).toHaveBeenCalledTimes(1)
-      // useChat mock 的 send 签名 = (sid, segments)（底层 RPC 的 clientUuid 透传在 core 编排内）
+      // useChat mock 的 send 签名 = (sid, segments)（消息身份由 runtime 签发，core 编排内提交）
       expect(composerChatApiSpy.send).toHaveBeenCalledWith('s1', textToSegments('普通消息'))
     })
 

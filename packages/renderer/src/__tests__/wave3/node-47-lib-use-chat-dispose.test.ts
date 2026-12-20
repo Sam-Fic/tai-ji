@@ -38,10 +38,7 @@ vi.mock('@/api', () => ({ project: { load: vi.fn().mockResolvedValue({ projects:
     send: sendMock,
     getHistory: vi.fn(() => Promise.resolve([])),
   },
-  // w5：useChat 薄包装 import session.writeSegments（写 segments sidecar），mock 补全
-  session: {
-    writeSegments: vi.fn(() => Promise.resolve()),
-  },
+  // 消息域收敛：writeSegments 注入面已删（sidecar 归 runtime 受理直写），session 域 mock 不再需要
 }))
 
 describe('useChat disposeSession（W1：取消 streamSubscriptions + 清 chat store）', () => {

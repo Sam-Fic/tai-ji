@@ -13,12 +13,12 @@
  *   渲染 → 行可见 + 状态 chip（排队中/投递中/发送未确认）
  * - × 撤销：真 QueueBubble 点击 → useQueueRows.onCancelEntry → delivery.cancel RPC；
  *   成功回草稿（cancel reply 全文 + segments → ComposerInput.setText）
- * - failed 行重试钮：点击 → delivery.resync 单条重报
+ * - failed 行重试钮：点击 → cancel 取回全文 + delivery.submit 同内容重投
  *
  * 策略（对齐 composer-bash-mode.test.ts 结构范本）：
  * - 真 pinia + 真 chatStore（occupancy 派生视图驱动发送位与 sessionPhase）
  * - 真 QueueBubble / 真 useQueueRows（DOM 断言范围）+ mock useChat（spy 化 send/...）
- * - mock '@/api/domains/delivery'（cancel/resync RPC 断言范围）+ useToast（断言 toastError）
+ * - mock '@/api/domains/delivery'（cancel/submit RPC 断言范围）+ useToast（断言 toastError）
  * - mock ComposerInput（emit input 设 draft + emit keydown Enter 触发 onSend；expose
  *   setText/getSegments 供撤销回草稿断言）
  * - 帧到达模拟：直接写 core 派生视图 ref（帧消费链路由 core useChat handler 承担，u3b 已覆盖）
@@ -50,7 +50,7 @@ const chatApiMock = vi.hoisted(() => ({
 const toastMock = vi.hoisted(() => ({ error: vi.fn(), info: vi.fn(), warning: vi.fn() }))
 const deliveryMock = vi.hoisted(() => ({
   cancelDelivery: vi.fn(),
-  resyncDelivery: vi.fn(),
+  submitDelivery: vi.fn(),
   drainDelivery: vi.fn(),
 }))
 
@@ -97,8 +97,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   lastInputText.value = ''
   resetDeliveryProjectionForTest()
-  deliveryMock.cancelDelivery.mockResolvedValue({ clientUuid: 'u-1', cancelled: true, content: '被撤销的文本' })
-  deliveryMock.resyncDelivery.mockResolvedValue({ sessionId: 's1', deduped: [] })
+  deliveryMock.cancelDelivery.mockResolvedValue({ messageId: 'u-1', cancelled: true, content: '被撤销的文本' })
+  deliveryMock.submitDelivery.mockResolvedValue({ messageId: 'm-new', state: 'queued', lane: 'queued' })
   resetChatModuleState()
 })
 
@@ -202,8 +202,8 @@ describe('Composer 队列区单源渲染 + 撤销 / 重试（u3c/D7 + V9/V10）'
     expect(wrapper.find('[data-testid="queue-bubble"]').exists()).toBe(false)
 
     setProjection('s1', [
-      { clientUuid: 'u-a', preview: '第一条排队消息', state: 'queued', lane: 'queued' },
-      { clientUuid: 'u-b', preview: '第二条投递中', state: 'delivering', lane: 'steer' },
+      { messageId: 'u-a', preview: '第一条排队消息', state: 'queued', lane: 'queued' },
+      { messageId: 'u-b', preview: '第二条投递中', state: 'delivering', lane: 'steer' },
     ])
     await wrapper.vm.$nextTick()
 
@@ -217,22 +217,22 @@ describe('Composer 队列区单源渲染 + 撤销 / 重试（u3c/D7 + V9/V10）'
   it('direct 投递路径与已 delivered 条目不出现在队列区（气泡原位 / 已入流）', async () => {
     const wrapper = mountComposer({ sessionId: 's1' })
     setProjection('s1', [
-      { clientUuid: 'u-d', preview: 'direct 待确认气泡', state: 'delivering', lane: 'direct' },
-      { clientUuid: 'u-x', preview: '已送达', state: 'delivered', lane: 'steer' },
+      { messageId: 'u-d', preview: 'direct 待确认气泡', state: 'delivering', lane: 'direct' },
+      { messageId: 'u-x', preview: '已送达', state: 'delivered', lane: 'steer' },
     ])
     await wrapper.vm.$nextTick()
     expect(wrapper.find('[data-testid="queue-bubble"]').exists()).toBe(false)
   })
 
-  it('V9 撤销：点击 × → delivery.cancel(sid, clientUuid) + 文本回输入框（setText DOM 载体）', async () => {
+  it('V9 撤销：点击 × → delivery.cancel(sid, messageId) + 文本回输入框（setText DOM 载体）', async () => {
     deliveryMock.cancelDelivery.mockResolvedValueOnce({
-      clientUuid: 'u-a',
+      messageId: 'u-a',
       cancelled: true,
       content: '被撤销的文本',
       segments: [{ type: 'text', text: '被撤销的文本' }],
     })
     const wrapper = mountComposer({ sessionId: 's1' })
-    setProjection('s1', [{ clientUuid: 'u-a', preview: '被撤销的文本', state: 'queued', lane: 'queued' }])
+    setProjection('s1', [{ messageId: 'u-a', preview: '被撤销的文本', state: 'queued', lane: 'queued' }])
     await wrapper.vm.$nextTick()
 
     await wrapper.find('[data-testid="queue-cancel-u-a"]').trigger('click')
@@ -246,9 +246,9 @@ describe('Composer 队列区单源渲染 + 撤销 / 重试（u3c/D7 + V9/V10）'
   })
 
   it('V10 不可撤（cancelled=false）→ toast 反馈，不回草稿', async () => {
-    deliveryMock.cancelDelivery.mockResolvedValueOnce({ clientUuid: 'u-a', cancelled: false, reason: 'already delivered' })
+    deliveryMock.cancelDelivery.mockResolvedValueOnce({ messageId: 'u-a', cancelled: false, reason: 'already delivered' })
     const wrapper = mountComposer({ sessionId: 's1' })
-    setProjection('s1', [{ clientUuid: 'u-a', preview: '已交付的消息', state: 'delivering', lane: 'steer' }])
+    setProjection('s1', [{ messageId: 'u-a', preview: '已交付的消息', state: 'delivering', lane: 'steer' }])
     await wrapper.vm.$nextTick()
 
     await wrapper.find('[data-testid="queue-cancel-u-a"]').trigger('click')
@@ -259,10 +259,11 @@ describe('Composer 队列区单源渲染 + 撤销 / 重试（u3c/D7 + V9/V10）'
     expect(wrapper.findComponent(ComposerInputMock).vm.setText).not.toHaveBeenCalled()
   })
 
-  it('failed 行 → 重试钮可见；点击 → delivery.resync 单条重报', async () => {
+  it('failed 行 → 重试钮可见；点击 → cancel 取回全文 + delivery.submit 同内容重投（消息域收敛口径）', async () => {
     const wrapper = mountComposer({ sessionId: 's1' })
-    setProjection('s1', [{ clientUuid: 'u-f', preview: '未确认送达的文本', state: 'failed', lane: 'queued' }])
+    setProjection('s1', [{ messageId: 'u-f', preview: '未确认送达的文本', state: 'failed', lane: 'queued' }])
     await wrapper.vm.$nextTick()
+    deliveryMock.cancelDelivery.mockResolvedValueOnce({ messageId: 'u-f', cancelled: true, content: '未确认送达的文本' })
 
     // DOM：红色标识 + 重试钮
     expect(wrapper.find('[data-testid="queue-state-u-f"]').text()).toBe('发送未确认')
@@ -273,12 +274,13 @@ describe('Composer 队列区单源渲染 + 撤销 / 重试（u3c/D7 + V9/V10）'
     await wrapper.vm.$nextTick()
     await wrapper.vm.$nextTick()
 
-    expect(deliveryMock.resyncDelivery).toHaveBeenCalledWith('s1', ['u-f'])
+    expect(deliveryMock.cancelDelivery).toHaveBeenCalledWith('s1', 'u-f')
+    expect(deliveryMock.submitDelivery).toHaveBeenCalledWith('s1', '未确认送达的文本', undefined, undefined)
   })
 
   it('堆叠区（QueueBubble）为拖放落点：dragover/drop 监听经单根 fallthrough 落根元素（drop 准入）', async () => {
     const wrapper = mountComposer({ sessionId: 's1' })
-    setProjection('s1', [{ clientUuid: 'u-a', preview: '排队中的消息', state: 'queued', lane: 'queued' }])
+    setProjection('s1', [{ messageId: 'u-a', preview: '排队中的消息', state: 'queued', lane: 'queued' }])
     await wrapper.vm.$nextTick()
     const bubble = wrapper.find('[data-testid="queue-bubble"]')
     expect(bubble.exists()).toBe(true)

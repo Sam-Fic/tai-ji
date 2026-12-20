@@ -25,7 +25,7 @@ const CLOSE_MS = 200
 export type CardPhase = 'enter' | 'ready' | 'exit'
 
 export interface StackCard { // oe-exempt:20261110:framework:堆叠卡数据契约——composable 返回形状，QueueBubble 跨文件消费（类型契约先行，非抽象接口单实现）
-  clientUuid: string
+  messageId: string
   preview: string
   state: QueueRow['state']
   phase: CardPhase
@@ -49,7 +49,7 @@ export function useQueueStackCards(rows: Ref<QueueRow[]>, rootRef: Ref<HTMLDivEl
   /** 非离场卡内容实时取自 rows（状态/预览随帧更新）；离场卡读冻结快照（OD currentItems 同款回退） */
   function displayOf(card: StackCard): QueueRow {
     if (card.phase === 'exit') return card
-    return orderedRows.value.find((r) => r.clientUuid === card.clientUuid) ?? card
+    return orderedRows.value.find((r) => r.messageId === card.messageId) ?? card
   }
 
   /**
@@ -60,7 +60,7 @@ export function useQueueStackCards(rows: Ref<QueueRow[]>, rootRef: Ref<HTMLDivEl
    */
   function depthOf(card: StackCard): number {
     if (card.phase === 'exit') return card.depth
-    const index = orderedRows.value.findIndex((r) => r.clientUuid === card.clientUuid)
+    const index = orderedRows.value.findIndex((r) => r.messageId === card.messageId)
     return index === -1 ? card.depth : index
   }
 
@@ -74,7 +74,7 @@ export function useQueueStackCards(rows: Ref<QueueRow[]>, rootRef: Ref<HTMLDivEl
 
   // ids 签名驱动重建（状态/预览变化不走此 watch——内容经 displayOf 实时读，避免逐帧重建）；
   // immediate = 首挂载即从当前 rows 建卡（无 immediate 则首帧空堆叠）
-  const rowIdsSignature = computed(() => rows.value.map((r) => r.clientUuid).join('\n'))
+  const rowIdsSignature = computed(() => rows.value.map((r) => r.messageId).join('\n'))
   watch(rowIdsSignature, () => {
     const previous = cards.value
     const nextOrdered = orderedRows.value
@@ -84,34 +84,34 @@ export function useQueueStackCards(rows: Ref<QueueRow[]>, rootRef: Ref<HTMLDivEl
     // 残影）；新会话卡照常 enter。「新序非空」排除同会话内全部撤销/投递完成（同样零交集，
     // 但属正常离场须播 exit 动画）与切到无队列会话（离场尾巴 200ms 内随根门关闭，保留旧
     // 行为）。同会话内的增删不命中此边沿（有交集），走下方逐卡对账。
-    const liveIds = new Set(nextOrdered.map((r) => r.clientUuid))
+    const liveIds = new Set(nextOrdered.map((r) => r.messageId))
     const prevLive = previous.filter((c) => c.phase !== 'exit')
-    if (prevLive.length > 0 && nextOrdered.length > 0 && prevLive.every((c) => !liveIds.has(c.clientUuid))) {
+    if (prevLive.length > 0 && nextOrdered.length > 0 && prevLive.every((c) => !liveIds.has(c.messageId))) {
       exitTimers.forEach(clearTimeout)
       exitTimers.clear()
       cards.value = nextOrdered.map((row, index): StackCard => ({ ...row, depth: index, phase: 'enter' }))
       return
     }
     const next: StackCard[] = nextOrdered.map((row, index): StackCard => {
-      const old = previous.find((c) => c.clientUuid === row.clientUuid && c.phase !== 'exit')
+      const old = previous.find((c) => c.messageId === row.messageId && c.phase !== 'exit')
       // 复活边沿（exit 计时未到期又回来）：清计时器，回到 ready
-      const pending = exitTimers.get(row.clientUuid)
+      const pending = exitTimers.get(row.messageId)
       if (pending) {
         clearTimeout(pending)
-        exitTimers.delete(row.clientUuid)
+        exitTimers.delete(row.messageId)
       }
       // depth 只作 exit 冻结快照的回退值——显示深度经 depthOf 渲染期查表（状态转移即时重排）
       return { ...row, depth: index, phase: old ? 'ready' : 'enter' }
     })
     for (const old of previous) {
-      if (nextOrdered.some((r) => r.clientUuid === old.clientUuid)) continue
+      if (nextOrdered.some((r) => r.messageId === old.messageId)) continue
       // 冻结深度 = 离场瞬间的显示深度（depthOf 查当前序），不是上次重建快照——重建间隙
       // 发生的状态重排不丢，离场动画从真实位置上滑不跳位
       next.push({ ...old, depth: depthOf(old), phase: 'exit' })
-      if (!exitTimers.has(old.clientUuid)) {
-        exitTimers.set(old.clientUuid, setTimeout(() => {
-          exitTimers.delete(old.clientUuid)
-          cards.value = cards.value.filter((c) => !(c.clientUuid === old.clientUuid && c.phase === 'exit'))
+      if (!exitTimers.has(old.messageId)) {
+        exitTimers.set(old.messageId, setTimeout(() => {
+          exitTimers.delete(old.messageId)
+          cards.value = cards.value.filter((c) => !(c.messageId === old.messageId && c.phase === 'exit'))
         }, CLOSE_MS))
       }
     }
