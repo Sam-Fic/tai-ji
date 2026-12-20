@@ -14,8 +14,8 @@ import { deriveOverlayTabSegments, deriveOverlayHostedKinds } from '../content-s
 
 describe('deriveOverlayTabSegments（workflow 壳标签条三段）', () => {
   it('段集 = runs/scheduler/canvas 三段，序 = OVERLAY_REGISTRY 序去 browser（专属壳排除）', () => {
-    expect(deriveOverlayTabSegments().map((s) => s.value)).toEqual(['runs', 'scheduler', 'canvas'])
-    expect(deriveOverlayTabSegments().map((s) => s.kind)).toEqual(['workflow', 'scheduler', 'canvas'])
+    expect(deriveOverlayTabSegments().map((s) => s.value)).toEqual(['runs', 'scheduler', 'canvas', 'artifact'])
+    expect(deriveOverlayTabSegments().map((s) => s.kind)).toEqual(['workflow', 'scheduler', 'canvas', 'artifact'])
   })
 
   it('段元数据自注册表派生（labelKey/icon 透传；workflow→runs 不对称映射不动元数据；overlay 重构后 workflow 段 openableWithoutData=true——有列表页空数据可开）', () => {
@@ -52,6 +52,7 @@ describe('deriveOverlayHostedKinds（Host「是否打开」判定派生源）', 
     expect(kinds.has('scheduler')).toBe(true)
     expect(kinds.has('canvas')).toBe(true)
     expect(kinds.has('browser')).toBe(false)
-    expect(kinds.size).toBe(3)
+    expect(kinds.size).toBe(4)
+    expect(kinds.has('artifact')).toBe(true)
   })
 })

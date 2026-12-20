@@ -486,15 +486,15 @@ describe('工作区壳（黑盒 DOM：L1/L2 两层 tab）', () => {
     }
   })
 
-  it('L1 roving 键盘：ArrowRight 循环切段且焦点跟随（scheduler → canvas 回绕 workflow）', async () => {
+  it('L1 roving 键盘：ArrowRight 循环切段且焦点跟随（scheduler → artifact 回绕 workflow）', async () => {
     const wrapper = mountOverlay()
     await wrapper.find('[data-testid="overlay-l1-workflow"]').trigger('keydown', { key: 'ArrowRight' })
     await wrapper.vm.$nextTick()
     expect(getWorkspaceState().l1).toBe('scheduler')
     await wrapper.find('[data-testid="overlay-l1-scheduler"]').trigger('keydown', { key: 'End' })
     await wrapper.vm.$nextTick()
-    expect(getWorkspaceState().l1).toBe('canvas')
-    await wrapper.find('[data-testid="overlay-l1-canvas"]').trigger('keydown', { key: 'Home' })
+    expect(getWorkspaceState().l1).toBe('artifact')
+    await wrapper.find('[data-testid="overlay-l1-artifact"]').trigger('keydown', { key: 'Home' })
     await wrapper.vm.$nextTick()
     expect(getWorkspaceState().l1).toBe('workflow')
   })

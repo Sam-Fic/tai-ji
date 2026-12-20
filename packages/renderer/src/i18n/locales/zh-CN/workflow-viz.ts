@@ -22,6 +22,8 @@ export default {
     overlayTabRuns: '运行',
     overlayTabScheduler: '定时任务',
     overlayTabCanvas: '画布',
+    overlayTabArtifact: '产物',
+    overlayTabArtifactList: '评审台',
     runStatusRunning: '运行中',
     runStatusDone: '已完成',
     // agent 抽屉（[2026-10-19] demo 形态：trace 行 → 右侧多 tab 抽屉）

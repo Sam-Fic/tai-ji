@@ -31,9 +31,9 @@ const DESIGN_RIGHT_TEXTS = [
 const DESIGN_BOTTOM_TEXTS = ['terminal（终端）']
 // [2026-10-25] 浮层补齐 scheduler/canvas（容器扩展点统一设计 §6.11 阶段 0）——4 条与
 // OverlayContent 判别联合成员序一致（browser/workflow/scheduler/canvas，overlay/types.ts）
-const DESIGN_OVERLAY_TEXTS = ['browser（网页）', 'workflow（工作流图）', 'scheduler（定时任务）', 'canvas（画布）']
+const DESIGN_OVERLAY_TEXTS = ['browser（网页）', 'workflow（工作流图）', 'scheduler（定时任务）', 'canvas（画布）', 'artifact（产物）']
 /** OverlayContent 判别联合 4 成员的 kind 序（注册表 content 序的独立对账锚） */
-const OVERLAY_CONTENT_KINDS = ['browser', 'workflow', 'scheduler', 'canvas']
+const OVERLAY_CONTENT_KINDS = ['browser', 'workflow', 'scheduler', 'canvas', 'artifact']
 
 // ── 右抽屉 L1 显示序锚（终态 8 条：doc/detail 合并为 files；workflow 走浮层；trace/toolCall 在列）──
 const RIGHT_EXPECTED_CONTENTS = ['git', 'files', 'subagent', 'bashTask', 'plan', 'btw', 'trace', 'toolCall']
@@ -51,7 +51,7 @@ describe('注册表条目文本与设计 §7.2 逐字一致（右 8 / 底 1 / �
     expect(texts(RIGHT_DRAWER_REGISTRY)).toEqual(DESIGN_RIGHT_TEXTS)
   })
 
-  it('底抽屉 1 条、浮层 4 条文本逐字一致', () => {
+  it('底抽屉 1 条、浮层 5 条文本逐字一致', () => {
     expect(texts(BOTTOM_DRAWER_REGISTRY)).toEqual(DESIGN_BOTTOM_TEXTS)
     expect(texts(OVERLAY_REGISTRY)).toEqual(DESIGN_OVERLAY_TEXTS)
   })
@@ -59,7 +59,7 @@ describe('注册表条目文本与设计 §7.2 逐字一致（右 8 / 底 1 / �
   it('容器条目数 = 右 8 / 底 1 / 浮 4（用户可见 L1 图标数锚）', () => {
     expect(RIGHT_DRAWER_REGISTRY).toHaveLength(8)
     expect(BOTTOM_DRAWER_REGISTRY).toHaveLength(1)
-    expect(OVERLAY_REGISTRY).toHaveLength(4)
+    expect(OVERLAY_REGISTRY).toHaveLength(5)
   })
 
   it('浮层 content 序 = OverlayContent 判别联合 4 成员（类型说有四个，注册表必须同为四个）', () => {

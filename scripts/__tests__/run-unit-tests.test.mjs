@@ -151,9 +151,9 @@ describe('resolveWorkerCap（第二阶段限流档位）', () => {
     expect(resolveWorkerCap({ headDone: true, unstartedAfter: 47, cores, concurrency })).toBe(2)
   })
 
-  it('并发中段包 → cores/concurrency 向下取整、下限 2', () => {
+  it('并发中段包 → cores/concurrency 向下取整、下限 1', () => {
     expect(resolveWorkerCap({ headDone: true, unstartedAfter: 10, cores: 10, concurrency: 3 })).toBe(3)
-    expect(resolveWorkerCap({ headDone: true, unstartedAfter: 1, cores: 10, concurrency: 8 })).toBe(2)
+    expect(resolveWorkerCap({ headDone: true, unstartedAfter: 1, cores: 10, concurrency: 8 })).toBe(1)
   })
 
   it('真尾巴包（全部已起跑）→ 满核档', () => {

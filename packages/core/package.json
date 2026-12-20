@@ -150,6 +150,14 @@
     "./domain/chat/apply-entry": {
       "types": "./src/domain/chat/apply-entry.ts",
       "import": "./src/domain/chat/apply-entry.ts"
+    },
+    "./domain/artifact": {
+      "types": "./src/domain/artifact/index.ts",
+      "import": "./src/domain/artifact/index.ts"
+    },
+    "./domain/comment": {
+      "types": "./src/domain/comment/index.ts",
+      "import": "./src/domain/comment/index.ts"
     }
   },
   "scripts": {

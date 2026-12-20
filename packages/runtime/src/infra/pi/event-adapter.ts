@@ -24,7 +24,7 @@
  */
 import type { ServerMessage, ServerMessageType, ExtensionInteractMethod, PiMessageEntry, PiToolCallEntryForm } from '@taiji/shared'
 import { EXTENSION_EVENTS, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, formatTurnErrorPresentation, TRUNCATED_STOP_REASONS, buildNoticeFrame } from '@taiji/shared'
-import { GUI_WIDGET_MARKER, ASK_USER_MARKER, SESSION_MANAGER_MARKER, SESSION_MANAGER_ACTIONS, SCHEDULE_CREATE_MARKER, PLAN_REVIEW_MARKER, UI_FORM_MARKER, SUBAGENT_JOURNAL_MARKER, JOURNAL_REPORT_ACK, CANVAS_MARKER, PERMISSION_APPROVAL_TITLE, isCanvasMarkerRequest, isGuiComponent, isGuiRenderResult, isScheduleDraft, isFormQuestion, isSubagentJournalReport } from '@zhushanwen/extension-protocol'
+import { GUI_WIDGET_MARKER, ASK_USER_MARKER, SESSION_MANAGER_MARKER, SESSION_MANAGER_ACTIONS, SCHEDULE_CREATE_MARKER, PLAN_REVIEW_MARKER, UI_FORM_MARKER, SUBAGENT_JOURNAL_MARKER, JOURNAL_REPORT_ACK, CANVAS_MARKER, ARTIFACT_MARKER, isArtifactMarkerPayload, PERMISSION_APPROVAL_TITLE, isCanvasMarkerRequest, isGuiComponent, isGuiRenderResult, isScheduleDraft, isFormQuestion, isSubagentJournalReport } from '@zhushanwen/extension-protocol'
 import type { SessionManagerAction } from '@zhushanwen/extension-protocol'
 import type { PiEventListener } from '../../services/ports/pi-engine.js'
 import type { PiTranslatedEvent } from '../../services/session/types.js'
@@ -1943,13 +1943,48 @@ export class EventAdapter {
     private onBackgroundTaskActivity?: (sessionId: string) => void,
     /** [定向复审缺陷 2] detach 转调（组合根传 interpreter.dispose）——销毁时清 interpreter 在途 timer + 置短路标志。 */
     private onDetach?: () => void,
+    /** artifact 对账边沿（工具结束且 pi 扩展后置钩子完成 / 后台 bash 完成通知 message_start）。 */
+    private onArtifactReconcile?: (sessionId: string) => void,
+    /** ARTIFACT_MARKER select 请求旁路（marker 通道；不产翻译事件）。 */
+    private onArtifactRequest?: (requestId: string, sessionId: string, action: string, params: Record<string, unknown>) => void,
   ) {}
+
+  /** artifact marker select 帧检测并旁路（命中即消费，返回 true 跳过翻译）。 */
+  private consumeArtifactMarker(event: unknown): boolean {
+    if (!this.onArtifactRequest) return false
+    const e = event as PiExtensionUiRequestEvent
+    if (e.type !== 'extension_ui_request' || e.method !== 'select' || e.title !== ARTIFACT_MARKER) return false
+    const requestId = String(e.id ?? '')
+    const raw = parseSelectOptionsPayload(e)
+    if (isArtifactMarkerPayload(raw)) {
+      this.onArtifactRequest(requestId, this.sessionId, raw.action, raw.params as Record<string, unknown>)
+    } else {
+      this.onArtifactRequest(requestId, this.sessionId, '__malformed__', {})
+    }
+    return true
+  }
+
+  /** artifact 对账边沿旁路：任意工具结束（pi 扩展 tool_result 钩子已完成）+ 后台 bash 完成通知。 */
+  private notifyArtifactActivity(event: unknown): void {
+    if (!this.onArtifactReconcile) return
+    try {
+      const e = event as { type?: unknown; message?: { customType?: unknown } }
+      const isToolEnd = e.type === 'tool_execution_end'
+      const isBackgroundBashDone = e.type === 'message_start' && e.message?.customType === BACKGROUND_BASH_CUSTOM_TYPE
+      if (isToolEnd || isBackgroundBashDone) this.onArtifactReconcile(this.sessionId)
+    } catch (err) {
+      // 边沿旁路失败仅留痕，不干扰事件流
+      console.warn('[EventAdapter] artifact reconcile edge check failed:', err instanceof Error ? err.message : err)
+    }
+  }
 
   /** Start listening to events from a RpcClient. */
   attach(client: PiEventClient): void {
     this.unsub = client.onEvent((event) => {
       // [u-runtime-svc] 后台任务事件旁路：先于翻译独立判定（不改翻译输出），失败不干扰事件流
       this.notifyBackgroundTaskActivity(event)
+      this.notifyArtifactActivity(event)
+      if (this.consumeArtifactMarker(event)) return
       // [event-push-channel] journal 事件报告旁路：marker 帧就地消费（路由派生视图 +
       // ack），识别即吞掉（同款不进翻译；translate 的检查分支为第二道防线）。
       if (this.consumeJournalReport(event, client)) return

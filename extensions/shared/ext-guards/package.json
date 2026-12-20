@@ -1,6 +1,6 @@
 {
   "name": "@zhushanwen/pi-ext-guards",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Shared runtime-environment guards for Pi extensions — oncePerProcess(key, fn) dedupes cross-session side-effect operations against pi factory re-invocation and handler accumulation (shared library, not a Pi extension, zero dependencies).",
   "type": "module",
   "main": "src/index.ts",
@@ -12,6 +12,11 @@
     "shared"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhushanwen321/tai-ji.git",
+    "directory": "extensions/shared/ext-guards"
+  },
   "files": [
     "src/"
   ],

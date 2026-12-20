@@ -61,6 +61,8 @@ import { ViewHost } from '@taiji/ui/extension-host'
 import BrowserOverlay from '@/components/panel/BrowserOverlay.vue'
 import { useOverlayControl } from '@taiji/core/domain/overlay'
 import { closeWorkflowVizOverlay } from './workflow-viz-overlay'
+import { useArtifactSync } from '@/composables/use-artifact-sync'
+import { usePanelStore } from '@/stores/panel'
 
 // overlay 开合态读 core SSOT；workspace 归属会话经 useOverlayControl.current 的
 // workspace 载荷读（payload.sessionId 与 getWorkspaceState().sessionId 同源——core
@@ -70,13 +72,29 @@ const { isOpen: overlayOpen, current: overlayContent } = useOverlayControl()
 const { t } = useI18n()
 
 /** 壳开合：当前内容是 workspace（三类视角的单一判据；browser/plugin 各归专属壳/位）。 */
-const isOverlayShellOpen = computed(() => overlayOpen.value && overlayContent.value?.kind === 'workspace')
+const isOverlayShellOpen = computed(() => {
+  const cur = overlayContent.value
+  return overlayOpen.value && cur !== null && (cur.kind === 'workspace' || cur.kind === 'artifact')
+})
 
 /** workspace 归属会话（新壳 sessionId prop；壳未开 = 空串——清空态零消费）。 */
 const workspaceSessionId = computed(() => {
   const cur = overlayContent.value
-  return isOverlayShellOpen.value && cur !== null && cur.kind === 'workspace' ? cur.payload.sessionId : ''
+  if (!isOverlayShellOpen.value || cur === null) return ''
+  if (cur.kind === 'workspace') return cur.payload.sessionId
+  if (cur.kind === 'artifact') return cur.payload.sessionId
+  return ''
 })
+
+// artifact 广播订阅 / 自动唤起（前台会话归属；Host 常驻挂载）
+const focusedSessionId = computed(() => {
+  try {
+    return usePanelStore().focusedSessionId
+  } catch {
+    return null
+  }
+})
+useArtifactSync(focusedSessionId)
 
 /** 当前插件内容载荷（§6.8 载体：contentId + 归属 sessionId——宿主注入，级联判据锚）。 */
 const pluginContent = computed(() => {

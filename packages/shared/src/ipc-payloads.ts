@@ -347,7 +347,7 @@ export interface ShieldsFacesPayload {
  * ElectronAPI 签名、renderer ipc 封装四方共用同一形态声明，防漂移——renderer 侧收窄
  * 为子集时 TS 结构可赋值性会使手抄词表漂移静默通过，main 侧只剩运行时 throw 兜底。
  */
-export type OverlayContentKind = 'browser' | 'workspace' | 'workflow' | 'scheduler' | 'canvas' | 'plugin'
+export type OverlayContentKind = 'browser' | 'workspace' | 'workflow' | 'scheduler' | 'canvas' | 'plugin' | 'artifact'
 
 // ── browser:state view 状态推送（display-containers W2）──
 

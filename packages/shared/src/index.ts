@@ -839,3 +839,6 @@ export { PI_VERSION, PI_PLATFORM_MATRIX, piBinaryName, piPackageName, extractPiD
 export type { PiPlatform, PiArch, PiAssetAnchor, PiAssets } from './pi-distribution'
 // 日志内插值压平（runtime / renderer 同口径单源，P4-2 / P5-6）：用户可控字符串进 console 前必过
 export { sanitizeLogValue } from './log-sanitize'
+
+// artifact 桥 / 发现 / 摘要（browser-safe 纯函数）
+export * from './artifact-bridge'

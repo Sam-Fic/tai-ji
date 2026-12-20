@@ -1,5 +1,11 @@
 # @zhushanwen/pi-system-prompt
 
+## 1.5.1
+
+### Patch Changes
+
+- 512cfc8e81: chore: republish under npm trusted publisher (OIDC) to validate the publishing setup
+
 ## 1.5.0
 
 ### Minor Changes

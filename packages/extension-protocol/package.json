@@ -1,6 +1,6 @@
 {
   "name": "@zhushanwen/extension-protocol",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Cross-layer pi extension contract package: dual-mode (TUI/GUI) rendering helpers, session/background-task/pending-entries protocols, and shared behavior primitives",
   "type": "module",
   "main": "src/index.ts",
@@ -92,6 +92,11 @@
     "README.md"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhushanwen321/tai-ji.git",
+    "directory": "packages/extension-protocol"
+  },
   "scripts": {
     "build": "tsup",
     "typecheck": "tsc --noEmit",

@@ -45,6 +45,13 @@ export const ENV_PURITY_PATH = join(GUARD_DIR, 'env-purity.ts')
 const DEFAULTS = {
   reporters: ['default', 'junit'],
   outputFile: { junit: './test-results/vitest-junit.xml' },
+  // worker 上限（2026-12-19 用户裁决「正面压缩，不调预算」）：非 runner 直拉路径（IDE /
+  // 根级 vitest）默认 worker = 全核数，fork 固定引导与重度负载下的 sys 膨胀面大（runner
+  // 实测 load ≈ 84 时树 CPU 603 → 720s 超 707s 预算）。上限 3：多 fork 面砍到 1/3；
+  // runner 路径由 run-unit-tests.mjs 的 CLI cap（车道 = 核数 × 每车道 1 worker）承担
+  // 同等压缩，CLI cap 优先于本默认。全仓实测见 runner 验收输出（quiet ≈ 583s）。
+  // 用户同名键仍可覆盖。
+  maxWorkers: 3,
 }
 
 /**

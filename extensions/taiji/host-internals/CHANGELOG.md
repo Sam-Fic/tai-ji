@@ -1,5 +1,11 @@
 # @zhushanwen/pi-host-internals
 
+## 1.7.2
+
+### Patch Changes
+
+- 512cfc8e81: chore: republish under npm trusted publisher (OIDC) to validate the publishing setup
+
 ## 1.7.1
 
 ### Patch Changes

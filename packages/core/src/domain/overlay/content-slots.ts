@@ -32,7 +32,7 @@ const BUILTIN_OVERLAY_VIEWS: readonly OverlayContentTypeView[] = builtinOverlayT
  * 决策（真差异），不属可派生数据；plugin 载体由 Host 的独立浮层内容位承载（§6.8）。
  */
 function isWorkflowShellKind(kind: OverlayKind): boolean {
-  return kind === 'workflow' || kind === 'scheduler' || kind === 'canvas'
+  return kind === 'workflow' || kind === 'scheduler' || kind === 'canvas' || kind === 'artifact'
 }
 
 /** 内容 kind → 标签条 tab 位（「切标签不改内容 kind」不对称的唯一映射点：workflow 内容的 tab 位名为 runs）。 */
@@ -40,6 +40,7 @@ const TAB_VALUE_BY_KIND: Partial<Record<OverlayKind, string>> = {
   workflow: 'runs',
   scheduler: 'scheduler',
   canvas: 'canvas',
+  artifact: 'artifact',
 }
 
 /** 标签条分段（注册表派生形状）：元数据来自内置内容视图，壳不自持字面量。 */

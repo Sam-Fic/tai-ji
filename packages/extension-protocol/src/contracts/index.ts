@@ -24,6 +24,7 @@ import { ExtensionLogPendingNotificationsContract as Contract24 } from "./pendin
 import { PendingRegisterContract as Contract25 } from "./pending__register"
 import { PendingUnregisterContract as Contract26 } from "./pending__unregister"
 import { ExtensionLogPiCanvasContract as Contract27 } from "./pi-canvas__log"
+import { ExtensionLogPiArtifactContract as Contract100 } from "./pi-artifact__log"
 import { ExtensionLogPiDeliveryPortContract as Contract28 } from "./pi-delivery-port__log"
 import { ExtensionLogPiEngineCliContract as Contract29 } from "./pi-engine-cli__log"
 import { ExtensionLogPiEngineQueryContract as Contract30 } from "./pi-engine-query__log"
@@ -122,6 +123,7 @@ export const CONTRACTS = {
   'pending:register': { ...Contract25, id: 'pending:register' },
   'pending:unregister': { ...Contract26, id: 'pending:unregister' },
   'pi-canvas:log': { ...Contract27, id: 'pi-canvas:log' },
+  'pi-artifact:log': { ...Contract100, id: 'pi-artifact:log' },
   'pi-delivery-port:log': { ...Contract28, id: 'pi-delivery-port:log' },
   'pi-engine-cli:log': { ...Contract29, id: 'pi-engine-cli:log' },
   'pi-engine-query:log': { ...Contract30, id: 'pi-engine-query:log' },

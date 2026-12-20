@@ -1,5 +1,11 @@
 # @zhushanwen/pi-canvas
 
+## 0.5.3
+
+### Patch Changes
+
+- 512cfc8e81: chore: republish under npm trusted publisher (OIDC) to validate the publishing setup
+
 ## 0.5.2
 
 ### Patch Changes

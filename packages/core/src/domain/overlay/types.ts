@@ -9,6 +9,7 @@
  * workflow 浮层载荷与迁移前 overlayCurrent `{ sessionId, runId }` 同构（SSOT 迁移对账锚）。
  */
 import type { OverlayContentKind } from '@taiji/shared'
+import type { ArtifactKey } from '@zhushanwen/extension-protocol'
 
 /** 浮层内容类型（§7.2 浮层条目 + scheduler 整合（2026-10-06 用户裁决）+ canvas 画布
  * tab（problem-solve-canvas §3.1(3)，对齐 scheduler 双入口先例）+ plugin 插件内容载体
@@ -69,6 +70,9 @@ export interface WorkspaceOverlayPayload { // oe-exempt:20261217:framework:类�
   sessionId: string
 }
 
+/** artifact 浮层载荷（首挂 overlay 的评审台承载位；payload = ArtifactKey）。 */
+export type ArtifactOverlayPayload = ArtifactKey
+
 /** 浮层当前内容（判别联合，kind/payload 换内容）：workspace（三类视角两层 tab 壳）+
  * browser + 插件载体为现行写入面；legacy workflow/scheduler/canvas 只读兼容（入口不再写入，
  * 词表单源 = @taiji/shared OverlayContentKind） */
@@ -79,6 +83,7 @@ export type OverlayContent =
   | { kind: 'scheduler'; payload: SchedulerOverlayPayload }
   | { kind: 'canvas'; payload: CanvasOverlayPayload }
   | { kind: 'plugin'; payload: PluginOverlayPayload }
+  | { kind: 'artifact'; payload: ArtifactOverlayPayload }
 
 /** 浮层开合态（单例）：isOpen=false 时 current 置 null（关浮层复位，§7.4 发起会话删除级联同语义） */
 export interface OverlayControlState { // oe-exempt:20261003:framework:类型契约先行——容器契约层声明，D1 下游单元即为消费方

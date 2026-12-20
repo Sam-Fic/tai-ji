@@ -130,6 +130,10 @@
     "./locale/en-US/composable": {
       "types": "./src/locale/en-US/composable.ts",
       "import": "./src/locale/en-US/composable.ts"
+    },
+    "./features/artifact": {
+      "types": "./src/features/artifact/index.ts",
+      "import": "./src/features/artifact/index.ts"
     }
   },
   "scripts": {

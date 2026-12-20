@@ -8651,6 +8651,161 @@
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 集成池登记（mkfifo 真 fs + 子进程读面探针，test-guard/integration-fs-pool.json；本地默认不收集，TAIJI_TEST_INTEGRATION=1 真跑）。2026-12-18 CI 补登记：该用例真跑 2.40s 被 slow 门禁默认轨判红——集成门控资产漏本表 E2E-INTEG 登记（仅 integration-fs-pool 有），豁免集 keyed by 本表故判入默认组；登记后归入门控豁免轨。serial=真 的理由 = mkfifo + 子进程协作共享 tmp 目录族。"
+    },
+    {
+      "id": "E2E-ARTIFACT-01",
+      "summary": "artifacts + preview + comment 基建主干 T1（faux 真机：发现→登记→present→桥 hello/高度/拾取→评论投递两阶段→respond→改稿重导航与锚点旧版标记）",
+      "scope": [
+        "packages/runtime/src/services/artifact/**",
+        "packages/runtime/src/services/comment/**",
+        "packages/runtime/src/infra/artifact-http.ts",
+        "packages/runtime/src/infra/pi/event-adapter.ts",
+        "packages/runtime/src/transport/artifact-feature-message-handler.ts",
+        "packages/runtime/src/__tests__/artifact-file-provider.test.ts",
+        "packages/runtime/src/__tests__/comment-design-adapter.test.ts",
+        "packages/extension-protocol/src/extensions/artifact/**",
+        "packages/shared/src/artifact-bridge/**",
+        "packages/ui/src/features/artifact/**",
+        "packages/core/src/domain/artifact/**",
+        "packages/core/src/domain/comment/**",
+        "packages/renderer/src/composables/use-artifact-sync.ts",
+        "packages/renderer/src/stores/artifact.ts",
+        "extensions/taiji/artifact/**",
+        "scripts/check-artifact-contract.mjs",
+        "scripts/gen-artifact-bridge.mjs",
+        "scripts/__tests__/check-artifact-contract.test.mjs",
+        "e2e/artifact-bench/**",
+        "docs/testing/testids-artifact.md"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-trunk.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/check-artifact-contract.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-registry-discovery.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-registry-supporting.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-registry-bash.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-registry-restart.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-registry-register.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-registry-revision.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-registry-reconcile-error.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-bridge-forgery.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-bridge-sibling.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-bridge-stale.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-bridge-no-hello.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-endpoint-runtime.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-loop.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-rejected.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-invalid.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-anchor-states.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-must-respond.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-isolation.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-delete-session.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-concurrent.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-orphan.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-receipt-idempotent.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-receipt-conflict.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-comment-resend.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-bench-closed.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-bench-boundaries.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/artifact-bench/artifact-bench-view-state.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "T1 需要 Electron 桌面 + .agents 下 verify-taiji 剧本实体（未入 git）+ faux 真机实例"
+      },
+      "run": "node e2e/artifact-bench/artifact-trunk.mjs --repo . --artifacts-dir .run/artifact-bench-artifacts/artifact-trunk",
+      "owner": "packages/ui/src/features/artifact",
+      "authority": "docs/testing/testids-artifact.md",
+      "note": "R2 态（e2e 资产归宿纪律三态）：主干 T1 + registry 枝 AR1–AR7 + BR1–BR6 + comment 枝 CM1–CM12 + bench 枝 HS1/HS2/HS4 真机 case；剧本实体住 .agents/skills/verify-taiji/scenarios/（artifact-t1.mjs / artifact-comment-*.mjs / artifact-bench-*.mjs，workspace 级共享、未入 git），共享小工具 scenarios/lib/artifact-registry-lib.mjs 与 artifact-comment-lib.mjs；轻量契约静态扫描 node scripts/check-artifact-contract.mjs 同时登记（CT1/BR5/HS3 入口）。"
     }
   ]
 }

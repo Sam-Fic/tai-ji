@@ -7,6 +7,7 @@ import type { VueWrapper } from '@vue/test-utils';
 import HtmlPreviewInline from '../HtmlPreviewInline.vue';
 import { createMockDeps, mockChatProvide } from './helpers';
 import { _resetImageCacheForTest, collectImagesFromMessages, persistImagesNewestFirst, setImageCacheWritePort, type ImageCacheWritePort } from '@taiji/core/domain/chat';
+import { closeOverlay, openArtifactOverlay, switchL1, _resetOverlayForTest } from '@taiji/core/domain/overlay';
 import type { ImageCacheWriteResult } from '@taiji/shared';
 import { MarkdownRenderer, ToolResultImages } from '@taiji/ui';
 import { mount } from '@vue/test-utils';
@@ -318,6 +319,68 @@ describe('展开-收起高度切换（固定高度降级形态：480 ⇄ 720）'
     expect(frame(wrapper).classes()).not.toContain('h-[480px]')
     await expandBtn(wrapper).trigger('click')
     expect(frame(wrapper).classes()).toContain('h-[480px]')
+  })
+})
+
+describe('C4 评审台同产物打开时卸载内联 iframe（overlay 单实例）', () => {
+  const OVERLAY_ARTIFACT_ID = 's1/report.html'
+
+  afterEach(() => {
+    _resetOverlayForTest()
+  })
+
+  it('评审台打开本会话同产物 → 内联 iframe 卸载（占位保留）；关浮层 → 内联恢复', async () => {
+    const wrapper = await mountInView({ path: '/ext-sessions/s1/artifacts/report.html', sessionId: 's1' }, {
+      artifactUrlOf: urlOfMock(),
+    })
+    try {
+      expect(frame(wrapper).exists()).toBe(true)
+      // 同会话 + 同产物路径 → 卸载（双 sandbox iframe 是纯放大；占位保高度防列表跳动）
+      openArtifactOverlay({ sessionId: 's1', providerId: 'file', artifactId: OVERLAY_ARTIFACT_ID }, 's1')
+      await flush()
+      await nextTick()
+      expect(frame(wrapper).exists()).toBe(false)
+      expect(wrapper.find('[data-testid="html-preview-frame-spacer"]').exists()).toBe(true)
+      // 浮层内切走 tab（l1 离开 artifact，评审台不再显示本产物）→ 内联恢复（浮层仍开）
+      switchL1('canvas')
+      await flush()
+      await nextTick()
+      expect(wrapper.find('[data-testid="html-preview-frame-spacer"]').exists()).toBe(false)
+      expect(frame(wrapper).exists()).toBe(true)
+      // 切回 artifact tab → 再次卸载
+      switchL1('artifact')
+      await flush()
+      await nextTick()
+      expect(frame(wrapper).exists()).toBe(false)
+      // 关浮层 → 恢复（同 src 重挂载，与全屏 Dialog 关闭语义一致）
+      closeOverlay()
+      await flush()
+      await nextTick()
+      expect(wrapper.find('[data-testid="html-preview-frame-spacer"]').exists()).toBe(false)
+      expect(frame(wrapper).exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('同会话不同产物 / 会话外路径的浮层不卸载（判定锚 = 同产物路径）', async () => {
+    const wrapper = await mountInView({ path: '/ext-sessions/s1/artifacts/report.html', sessionId: 's1' }, {
+      artifactUrlOf: urlOfMock(),
+    })
+    try {
+      // 同会话、不同产物 → 内联保持
+      openArtifactOverlay({ sessionId: 's1', providerId: 'file', artifactId: 's1/other.html' }, 's1')
+      await flush()
+      await nextTick()
+      expect(frame(wrapper).exists()).toBe(true)
+      closeOverlay()
+      await flush()
+      // 浮层关 → 内联保持（判定只在浮层打开时生效）
+      expect(frame(wrapper).exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
+      _resetOverlayForTest()
+    }
   })
 })
 

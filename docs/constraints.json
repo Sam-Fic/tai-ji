@@ -2786,7 +2786,8 @@
         "packages/subagent-core/src/execution/engine/client/reverse-router.ts"
       ],
       "authority": [
-        "../extensions/universal/subagent-workflow/src/workflow2/__tests__/workflow2-tools-ports-bundle.test.ts",        "../extensions/universal/subagent-workflow/src/workflow2/__tests__/lifecycle-session-start.test.ts",
+        "../extensions/universal/subagent-workflow/src/workflow2/__tests__/workflow2-tools-ports-bundle.test.ts",
+        "../extensions/universal/subagent-workflow/src/workflow2/__tests__/lifecycle-session-start.test.ts",
         "../extensions/universal/subagent-workflow/src/__tests__/session-lifecycle-merged.test.ts",
         "../packages/subagent-core/src/execution/engine/__tests__/registry.test.ts",
         "../packages/subagent-core/src/execution/engine/client/__tests__/engine-client.test.ts"
@@ -3901,6 +3902,30 @@
         {
           "type": "review",
           "agent": "review-arch-boundary"
+        }
+      ]
+    },
+    {
+      "id": "C-comm-23",
+      "summary": "artifacts + preview + comment 基建信任边界：预览 iframe 永不加 allow-same-origin；桥只做事件通知级协作（写操作宿主侧发起）；桥消息单点校验 source→protocol→词表→artifactId→revision→loadId→限界，超限丢弃；F16 预览 iframe 沙箱不扩权",
+      "scope": [
+        "packages/ui/src/features/artifact/**",
+        "packages/shared/src/artifact-bridge/**",
+        "packages/runtime/src/services/artifact/**",
+        "packages/runtime/src/services/comment/**"
+      ],
+      "authority": [
+        "adr/decisions.md#ADR-0122",
+        "../docs/testing/testids-artifact.md"
+      ],
+      "dimensions": [
+        "arch-boundary",
+        "business-logic"
+      ],
+      "enforcement": [
+        {
+          "type": "machine",
+          "hook": "scripts/check-artifact-contract.mjs"
         }
       ]
     }

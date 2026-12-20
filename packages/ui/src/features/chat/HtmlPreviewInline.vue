@@ -90,6 +90,16 @@
               @click="showSource"
             >{{ t('panel.htmlPreview.tabSource') }}</Button>
           </div>
+          <!-- 评审台打开（手动兜底入口：路径落 artifacts 树内即显示；不碰状态机） -->
+          <Button
+            v-if="benchAvailable"
+            variant="ghost"
+            size="sm"
+            class="h-5 rounded-sm px-1.5 text-[length:var(--text-2xs)]"
+            :title="t('panel.artifact.openBench')"
+            data-testid="html-preview-open-bench"
+            @click="openBench"
+          >{{ t('panel.artifact.openBench') }}</Button>
           <!-- 刷新：仅 iframe 已挂载态（revision 递增重走解析，断连失败保留缓存回看） -->
           <Button
             v-if="iframeMounted"
@@ -159,7 +169,7 @@
         <!-- bg-white = 内容语义色例外（同 QR 码白底条款）：iframe 是用户 HTML 的浏览器式画布，
              白底对齐浏览器默认行为，预览不失真；非 UI 主题色，不随主题切换 -->
         <iframe
-          v-else-if="!fullscreenOpen"
+          v-else-if="!fullscreenOpen && !overlaySameArtifactOpen"
           data-testid="html-preview-frame"
           class="block w-full border-0 bg-white"
           :class="expanded ? 'h-[720px]' : 'h-[480px]'"
@@ -167,8 +177,8 @@
           :src="iframeSrc"
           title="html-preview"
         />
-        <!-- 全屏期间占位：内联 iframe 已卸载（单实例），但保留同一高度——否则消息流
-             高度在 Modal 后塌成 0、关闭瞬间列表跳一次 -->
+        <!-- 全屏 / 评审台同产物期间占位：内联 iframe 已卸载（单 iframe 实例执行脚本），但保留同一高度——否则消息流
+             高度在浮层后塌成 0、关闭瞬间列表跳一次 -->
         <div
           v-else
           data-testid="html-preview-frame-spacer"
@@ -244,9 +254,12 @@
 import { computed, onMounted, onUnmounted, ref, useSlots, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronDown, ChevronUp, FileCode2, Loader2, Maximize2, RefreshCw } from '@lucide/vue'
+import { getOverlayControlState, getWorkspaceState } from '@taiji/core/domain/overlay'
 import { Button } from '../../primitives/button'
 import HtmlPreviewFullscreenDialog from './HtmlPreviewFullscreenDialog.vue'
 import { useChatViewDeps } from './chat-view-deps'
+import { artifactsRelPathOf } from '@taiji/shared'
+import { openArtifactBenchFromPath } from '../artifact/ports'
 import { basenameOf, isAbsolutePath, resolvePosixPath } from './html-preview-path'
 
 const { t } = useI18n()
@@ -261,6 +274,24 @@ const props = defineProps<{
   /** 相对资源解析基准目录（绝对路径；props 覆盖优先，缺省走 deps.sessionCwdOf） */
   resourceBaseDir?: string
 }>()
+
+const emit = defineEmits<{
+  'open-artifact': [payload: { sessionId: string; path: string }]
+}>()
+
+const benchAvailable = computed(() => {
+  const sid = props.sessionId ?? ''
+  const abs = resolvedPath.value
+  return sid !== '' && abs !== null && artifactsRelPathOf(abs, sid) !== null
+})
+
+function openBench(): void {
+  const sid = props.sessionId ?? ''
+  const abs = resolvedPath.value
+  if (sid === '' || abs === null) return
+  emit('open-artifact', { sessionId: sid, path: abs })
+  openArtifactBenchFromPath(sid, abs)
+}
 
 /** 视图模式：preview=iframe 渲染（默认）/ source=shiki 源码高亮（需 deps.readArtifact） */
 type InlineViewMode = 'preview' | 'source'
@@ -324,6 +355,27 @@ const DEGRADE_LABEL_KEYS: Readonly<Record<string, string>> = {
 }
 
 const displayName = computed(() => basenameOf(trimmedPath.value) || trimmedPath.value || '—')
+
+// C4（artifact 基建性能优化第二批）：评审台浮层正在显示本会话同产物路径时卸载内联 iframe
+// （每个 sandbox iframe = 独立 OOPIF 进程 + 合成层，双开是纯放大；全屏 Dialog 单实例卸载
+// 同先例）。判定镜像 deriveArtifactOverlaySnapshot 的双源读法：overlay 开合态 + workspace
+// 显示面（l1/artifactKey）——浮层开着但当前 tab 不是 artifact（l1 切走）时不卸载；workspace
+// 壳切到 artifact tab 时照常卸载。artifactId 形态 = `${sessionId}/${rel}`（openArtifactTab
+// 同一拼接式）。关浮层 / 切走 tab 后 computed 翻 false，iframe 以同 src 重挂载（恢复语义与
+// 全屏 Dialog 关闭一致）。
+const overlaySameArtifactOpen = computed(() => {
+  const cur = getOverlayControlState().isOpen ? getOverlayControlState().current : null
+  if (cur === null || (cur.kind !== 'artifact' && cur.kind !== 'workspace')) return false
+  const sid = props.sessionId ?? ''
+  // 显示面 = workspace l1 + artifactKey（content.kind==='artifact' 时二者与 payload 同点写入
+  // ——openArtifactOverlay 先 openArtifactTab 再 openOverlay，顺序契约保证已就位）
+  const ws = getWorkspaceState()
+  if (ws.l1 !== 'artifact') return false
+  const key = ws.artifactKey
+  if (key === null || key.sessionId !== sid || resolvedPath.value === null) return false
+  const rel = artifactsRelPathOf(resolvedPath.value, sid)
+  return rel !== null && key.artifactId === `${sid}/${rel}`
+})
 const degradeText = computed(() => {
   const reason = degradeReason.value
   if (!reason) return ''

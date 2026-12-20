@@ -33,6 +33,7 @@
     "extensions:test": "pnpm -r --filter '@zhushanwen/pi-*' --workspace-concurrency=1 test",
     "extensions:test:isolated": "pnpm -r --filter '@zhushanwen/pi-*' --workspace-concurrency=1 test:isolated",
     "gen:builtin-providers": "node packages/runtime/scripts/gen-builtin-providers.mjs",
+    "gen:artifact-bridge": "node scripts/gen-artifact-bridge.mjs",
     "prebuild": "node packages/runtime/scripts/gen-builtin-providers.mjs"
   },
   "devDependencies": {

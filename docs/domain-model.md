@@ -217,3 +217,25 @@ due 判定：`due := 成员非空 ∧ ∀m settled(m) ∧ ∃m: 未覆盖事实`
 5. **错误呈现分层**：路由层（无候选端点）显式失败并逐端点列明求值输入可知的落选原因（时间窗外 / 额度低于阈值），不做静默猜测；端点供给侧失败（凭据失效、额度硬耗尽）不在求值输入内，由出站层 pi 错误透传并经 runtime 结构化呈现（映射恢复指引）；provider 已删 / 模型已移除属配置层悬空端点——route 须返回已注册物理模型（pi 契约），求值期闭包解析层按不可解析落选该候选、不发出站请求，全部候选不可解析时结构化错误带恢复指引
 
 配置域补充语义：routes 段 schema 字段只加不改（演进契约：M1 schema 预留额度条件字段、M2 只接线不迁移、M3 零迁移）；路由 id 是 set_model、会话还原、目录注入三处的对齐键（保存校验唯一性与字符集）；读取侧产出两类标记——端点悬空标记（引用的 provider 已删 / 模型已移除：允许保留配置 + 提示，不丢用户数据）与 scopedModels 路由引用失效标记（解析不到 routes 定义的聚合 provider 复合串：读取侧标记不自动清理，删除路由时由保存编排精确移除该复合串）；配置损坏沿用 extras store 既有隔离语义（隔离坏文件 + 按空聚合继续 + 显式呈报坏文件路径；runtime 权威侧；扩展侧派生视图读失败保持上一有效注册继续路由——设计 RL4，aggregation-hot-reload.test 损坏隔离断言），不发明「保持上一有效配置」语义。
+
+## 评审线程域（artifact comment，artifacts + preview + comment 基建）
+
+**聚合根：评审线程（CommentThread）**，身份 = `threadId`（adapter 生成 `th-<uuid>`），归属 = 线程上的 `ArtifactKey { sessionId, providerId, artifactId }` + `anchor` + `baseRevision`。线程四态（design 适配器定义，`@zhushanwen/state-machine` 声明，表外 fail-fast）：
+
+| 事件 | 从 | 到 | 触发方 |
+|---|---|---|---|
+| `onDeliveryReceipt delivered`（active deliveryId） | open | applying | 投递内核回执 |
+| `onDeliveryReceipt rejected/cancelled`（active） | open | open（记录带原因，清 activeDeliveryId） | 投递失败/取消回执 |
+| `execute respond adopted` | applying | needs_review | agent |
+| `execute respond rejected` | applying | open（附 agent 备注，清 activeDeliveryId） | agent |
+| `execute action accept` | needs_review | resolved | 用户 |
+| `execute action resolve` | open / applying / needs_review | resolved | 用户 |
+| `execute action reopen` | resolved / needs_review | open | 用户 |
+
+不变量：
+1. **DeliveryRecord 四态与线程四态正交**：accepted 为初始，delivered / rejected / cancelled 为终态；同 deliveryId 同态回执幂等（零副作用）；冲突终态返回 `delivery_conflict` 显式拒绝且线程状态不变；非 `activeDeliveryId` 的回执只更新该记录、不驱动线程状态（`delivery_not_active` 仅日志）。
+2. **投递两阶段**：`deliver` 受理只追加 `DeliveryRecord(accepted)` + 切 `activeDeliveryId`（状态不变）；delivered 回执才 open → applying；deliveryId 复用发送链 clientUuid。
+3. **必响应**：applying 的唯一自动离开路径是 agent `respond`；`agent_settled`（run 级结束）只提供 `turnEndedAfterDelivery` 事实，不自动转态。
+4. **顺序契约**：`CommentService` per-session mutation 队列（Promise 链 + 同步占位）串行化 execute / onDeliveryReceipt / onTurnEnded；存储写同序。
+5. **孤儿是 UI 态不是线程态**：线程所属 ArtifactKey 不在清单 → 面板按差集派生 `orphan: true` 分组；provider 清单失败 → `orphan: 'unknown'`；不新增线程状态、不建持久实体。
+6. **anchoring 只读派生**：锚点 `match ∈ anchored/stale/lost` 由渲染器解析；`outdated = baseRevision !== currentRevision` 由宿主当场派生；四态呈现 = match × outdated 笛卡尔组合（只读计算，不是状态机）。

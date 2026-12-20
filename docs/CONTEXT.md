@@ -960,3 +960,15 @@ DAG 解析器对派发点 phase 归属的唯一判定口径：能静态证明唯
 
 ### 端点模型（D-P，workflow-viz DAG）
 DAG 连线与卡片边缘的锚定模型：每边侧 3 端点（偏移 11/22/33，中点 22）+ 顶边第 4 端点（104）；端点单向（入或出，不双用）；同向多线各占端点或提前汇入干线；超容量走 C2 汇流总线。推论：自环两端口间不得走线（自环走布法 C：右缘 11 出绕卡顶从顶边 104 入）；同列前向边在同一卡用两个端点（22 入 / 33 出）。
+
+### 产物（artifact）
+有内容、有版本、可预览、可锚定的对象：`ArtifactKey { sessionId, providerId, artifactId }` 三元组贯穿全链；`ArtifactRef` 增 kind / format / target / title / revision。revision = 内容派生摘要（影响锚定与渲染的内容版本，不依赖 mtime），loadId = 每次导航生成的代次 id。
+
+### 评审台（artifact review bench）
+产物浮层承载位（`OverlayContentKind = 'artifact'`，workspace L1 `'artifact'`）的三槽壳：渲染器槽 / 评论面板槽 / 工具栏槽；`ArtifactPane` 以 ArtifactKey 为 key，渲染器不可用或 key 无效时仍挂评论面板（tombstone 形态）。**Avoid**: 不叫「预览面板」「设计面板」。
+
+### 评审线程（comment thread）
+用户对产物锚点的评论实体：四态 open / applying / needs_review / resolved；投递两阶段（accepted → delivered/rejected/cancelled）；`activeDeliveryId` 指向当前响应周期的投递；`ThreadView` 是跨进程最小投影（badgeKey / pendingResponse / turnEndedAfterDelivery / actions）。**Avoid**: 不把「孤儿」叫线程状态（孤儿只是面板 UI 分组）。
+
+### 产物桥（artifact bridge）
+产物 iframe（sandbox 单权限 allow-scripts）与宿主之间的 postMessage 协议：notify / request / command 三类语义 + hello 能力协商；信封带 artifactId / revision / loadId；仅 `bridge=1` 请求的响应 HTML 经内存注入桥脚本（磁盘字节不变），写操作全部宿主侧发起。

@@ -218,3 +218,16 @@ export function getSessionWorkflowDir(sessionId: string, dataDir: string): strin
 export function getSessionWorkflowRunsDir(sessionId: string, dataDir: string): string {
   return join(getSessionWorkflowDir(sessionId, dataDir), 'runs')
 }
+
+/**
+ * 评论存储目录（`<root>/<sessionId>/comments/`，域 12）。
+ *
+ * design 默认 CommentAdapter 的私有 store（comments.json）落点；随 session 整树回收。
+ *
+ * @param sessionId 会话 id（同域校验，非法 throw）
+ * @param dataDir   数据根目录（必传，见 getSessionStoreDir）
+ */
+export function getSessionCommentsDir(sessionId: string, dataDir: string): string {
+  assertPiSessionId(sessionId)
+  return join(getSessionStoreDir(dataDir), sessionId, 'comments')
+}

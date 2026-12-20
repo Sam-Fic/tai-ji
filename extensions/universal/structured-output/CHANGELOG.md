@@ -1,5 +1,11 @@
 # @zhushanwen/pi-structured-output
 
+## 6.5.1
+
+### Patch Changes
+
+- 512cfc8e81: chore: republish under npm trusted publisher (OIDC) to validate the publishing setup
+
 ## 6.5.0
 
 ### Minor Changes

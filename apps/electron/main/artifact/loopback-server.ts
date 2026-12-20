@@ -26,7 +26,7 @@ import { randomBytes } from 'node:crypto'
 import { readFileSync, statSync, type Stats } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 
-import { ARTIFACT_MAX_RESPONSE_BYTES, BYTES_PER_MB } from '@taiji/shared'
+import { ARTIFACT_MAX_RESPONSE_BYTES, BYTES_PER_MB, parseBridgeRequest, injectArtifactBridge } from '@taiji/shared'
 import { isPiSessionId } from '@taiji/shared/paths'
 
 import { resolveHtmlCachePath, type HtmlCacheFsOps, NODE_FS_OPS } from './html-cache.js'
@@ -224,6 +224,7 @@ function serveCacheEntry(
   rel: string,
   dataDir: string | undefined,
   fsOps: HtmlCacheFsOps,
+  bridgeReq: ReturnType<typeof parseBridgeRequest>,
 ): void {
   const ownership = resolveHtmlCachePath(sessionId, rel, dataDir, fsOps)
   if (!ownership.ok) {
@@ -237,7 +238,7 @@ function serveCacheEntry(
     respondPayloadTooLarge(res, method, sessionId)
     return
   }
-  serveCacheBytes(req, res, method, sessionId, ownership.absPath)
+  serveCacheBytes(req, res, method, sessionId, ownership.absPath, rel, bridgeReq)
 }
 
 /** stat 预判（缓存缺失 → 404；非文件 → 404）。返回 null = 已响应，调用方收口。 */
@@ -263,17 +264,38 @@ function respondPayloadTooLarge(res: ServerResponse, method: string, sessionId: 
 }
 
 /** 读缓存副本 + 200 响应（读失败 → 404 显式可见）。 */
-function serveCacheBytes(req: IncomingMessage, res: ServerResponse, method: string, sessionId: string, absPath: string): void {
+function serveCacheBytes(
+  req: IncomingMessage,
+  res: ServerResponse,
+  method: string,
+  sessionId: string,
+  absPath: string,
+  rel: string,
+  bridgeReq: ReturnType<typeof parseBridgeRequest>,
+): void {
   const bytes = readCacheFileSync(absPath)
   if (bytes === null) {
     respondError(res, method, sessionId, HTTP_NOT_FOUND, '缓存内容不存在', '该产物的本地缓存副本读取失败，请在对话流预览卡上点「刷新」重新拉取。')
     return
   }
+  let body: Buffer | string = bytes
+  if (bridgeReq.bridge && isHtmlPath(absPath) && bridgeReq.revision !== undefined && bridgeReq.loadId !== undefined) {
+    try {
+      body = injectArtifactBridge(bytes.toString('utf8'), {
+        artifactId: `${sessionId}/${rel}`,
+        revision: bridgeReq.revision,
+        loadId: bridgeReq.loadId,
+      })
+    } catch (e) {
+      // 注入失败降级为原字节（磁盘字节不变；不阻断产物响应）
+      console.warn('[artifact-loopback] bridge injection failed, serving original bytes:', e instanceof Error ? e.message : String(e))
+    }
+  }
   const headers = baseHeaders(extContentType(absPath))
-  headers['Content-Length'] = String(bytes.byteLength)
+  headers['Content-Length'] = String(typeof body === 'string' ? Buffer.byteLength(body, 'utf8') : body.byteLength)
   if (isHtmlPath(absPath)) headers['Content-Security-Policy'] = buildLoopbackDocumentCsp(originFromHost(req))
   res.writeHead(HTTP_OK, headers)
-  res.end(bytes)
+  res.end(body)
   logAccess(method, sessionId, HTTP_OK)
 }
 
@@ -350,6 +372,7 @@ export async function startArtifactLoopbackServer(deps: LoopbackServerDeps = {})
   async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const method = req.method ?? 'GET'
     if (rejectNonGet(res, method)) return
+    const bridgeReq = parseBridgeRequest(req.url ?? '')
     const pathname = stripUrlQuery(req.url ?? '')
     if (!pathname.startsWith(ARTIFACT_PATH_PREFIX)) {
       respondError(res, method, '-', HTTP_NOT_FOUND, '预览不可用', '请求路径不正确。')
@@ -366,7 +389,7 @@ export async function startArtifactLoopbackServer(deps: LoopbackServerDeps = {})
       if (rejectInvalidTicket(tickets, res, method, sessionId, ticket)) return
       const rel = decodeRelOr403(res, method, sessionId, relParts)
       if (rel === null) return
-      serveCacheEntry(req, res, method, sessionId, rel, deps.dataDir, fsOps)
+      serveCacheEntry(req, res, method, sessionId, rel, deps.dataDir, fsOps, bridgeReq)
     } catch {
       respondInternalError(res, method, sessionId)
     }

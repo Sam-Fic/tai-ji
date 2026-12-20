@@ -21,6 +21,7 @@ import { CanvasMessageHandler } from '../src/transport/canvas-message-handler.js
 import { ExtensionMessageHandler } from '../src/transport/extension-message-handler.js'
 import { FileMessageHandler } from '../src/transport/file-message-handler.js'
 import { ArtifactMessageHandler } from '../src/transport/artifact-message-handler.js'
+import { ArtifactFeatureMessageHandler } from '../src/transport/artifact-feature-message-handler.js'
 import { GitMessageHandler } from '../src/transport/git-message-handler.js'
 import { PluginMessageHandler } from '../src/transport/plugin-message-handler.js'
 import { PresetMessageHandler } from '../src/transport/preset-message-handler.js'
@@ -79,6 +80,7 @@ function collectClaimedTypes(): Set<ClientMessageType> {
   addAll(new GitMessageHandler(minimalCtx()).handles)
   addAll(new FileMessageHandler(minimalCtx()).handles)
   addAll(new ArtifactMessageHandler(minimalCtx()).handles)
+  addAll(new ArtifactFeatureMessageHandler(minimalCtx()).handles)
   addAll(new WorkspaceMessageHandler(minimalCtx()).handles)
   addAll(new ProjectMessageHandler(minimalCtx()).handles)
   addAll(new WorktreeMessageHandler(minimalCtx()).handles)
