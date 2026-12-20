@@ -22,6 +22,16 @@ import { provideDevMode, __resetDevModeForTesting } from '../../../platform/dev-
 import { type DeliveryFrameEntry } from '../api-port'
 import { msg, userEndFrame } from './helpers/fixtures'
 
+/** 受理回执工厂（消息域重构：messageId = runtime 签发裸 uuid；每次调用唯一 id 防连发碰撞）。 */
+let runtimeMessageIdSeq = 0
+const runtimeMessageId = (): string => `2e2109e0-0000-4000-8000-${String(++runtimeMessageIdSeq).padStart(12, '0')}`
+const submitReply = (over: { state?: 'delivering' | 'delivered' | 'queued'; lane?: 'direct' | 'steer' | 'queued'; isCommand?: boolean } = {}) => ({
+  messageId: runtimeMessageId(),
+  state: over.state ?? ('delivering' as const),
+  lane: over.lane ?? ('direct' as const),
+  ...(over.isCommand ? { isCommand: true as const } : {}),
+})
+
 // ======== 来源：live-state-write-paths.test.ts ========
 describe("live-state-write-paths", () => {
   interface Fixture { // oe-exempt:20261023:test:测试 harness 参数包（单文件局部，非架构契约）
@@ -402,9 +412,9 @@ describe("use-chat-disposition", () => {
     const scope = effectScope(true)
     const streamHandlers = new Map<string, (m: ServerMessage) => void>()
     const chatStore = scope.run(() => createChatStore())!
-    // 受理回执默认形态在用例内覆写（isCommand 是本族用例的自变量）
+    // 受理回执默认形态在用例内覆写（isCommand 是本族用例的自变量）；messageId 每次调用唯一
     const chatApi = {
-      submitDelivery: vi.fn().mockResolvedValue({ clientUuid: 'u-x', state: 'delivering', lane: 'direct' }),
+      submitDelivery: vi.fn(async () => submitReply()),
       streamSubscribe: vi.fn((sid: string, h: (m: ServerMessage) => void) => {
         streamHandlers.set(sid, h)
         return () => {
@@ -412,11 +422,11 @@ describe("use-chat-disposition", () => {
         }
       }),
       // [edit-resend] ChatApiPort 新增必选成员（默认成功臂；错误臂用例 mockRejectedValueOnce 覆写）
-      editAndResend: vi.fn().mockResolvedValue({
+      editAndResend: vi.fn(async () => ({
         sessionId: 's1',
         edited: true,
-        submit: { clientUuid: 'u-x', state: 'delivering', lane: 'direct' },
-      }),
+        submit: submitReply(),
+      })),
     }
     const toast = { error: vi.fn(), warning: vi.fn(), info: vi.fn() }
     const deps: UseChatDeps = {
@@ -473,7 +483,12 @@ describe("use-chat-disposition", () => {
     } as unknown as ServerMessage
   }
 
-  const COMMAND_REPLY = { clientUuid: 'u-x', state: 'delivering' as const, lane: 'direct' as const, isCommand: true }
+  /** 命令受理回执（每次调用唯一 messageId——多连发用例的 id 碰撞防线） */
+  const commandReply = () => submitReply({ isCommand: true })
+
+  /** 派生视图快照读口（响应式读口组装，范式同 useChat 合并节）。 */
+  const getDeliveryProjection = (sid: string): readonly DeliveryFrameEntry[] =>
+    getDeliveryProjectionRef().value.get(sid) ?? []
 
   describe('pi1-disposition-chat-flow U2：handled 终局通知静默回滚三件套（U2① / D1③④）', () => {
     beforeEach(() => {
@@ -481,29 +496,28 @@ describe("use-chat-disposition", () => {
       resetDeliveryProjectionForTest()
     })
 
-    it('handled 通知到达 → 三件套：乐观气泡移出对话流（用户可见）+ pendingSend 清 + inflight 递减，无错误提示', async () => {
+    it('handled 通知到达 → 零动作（协议事件已删：气泡保留、占位不动、无 toast）', async () => {
       const f = makeFixture()
-      f.chatApi.submitDelivery.mockResolvedValue({ ...COMMAND_REPLY })
+      f.chatApi.submitDelivery.mockImplementation(async () => commandReply())
       await f.useChat.send('s1', textToSegments('/todos'))
       const bubbleId = f.chatStore.getMessages('s1').find((m) => m.role === 'user')!.id
-      // 前置：乐观气泡在流 + 占位记账
+      // 前置：受理回执后气泡在流 + 占位在
       expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(true)
       expect(f.chatStore.isPendingSend('s1')).toBe(true)
 
       f.emit('s1', handledFrame('s1', bubbleId))
 
-      // 三件套：① 气泡移除（用户可见 DOM 断言——命令不进 transcript，气泡即刻消失）
-      expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(false)
-      // ② 清 dispatching 占位（clearPendingSend，纯 Set 操作）；③ 在途计数归零
-      expect(f.chatStore.isPendingSend('s1')).toBe(false)
-      // 无错误提示：零 toast（handled = 命令已执行的正常终局）且无 error 气泡
+      // session.deliveryHandled 协议事件已随 handled 登记表退役（消息域重构）：帧零动作——
+      // 气泡原位保留（用户可见 DOM 断言）、占位不动（收尾归 message_start / occupancy 事件驱动）、无 toast
+      expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(true)
+      expect(f.chatStore.isPendingSend('s1')).toBe(true)
       expect(f.toast.error).not.toHaveBeenCalled()
       expect(f.toast.warning).not.toHaveBeenCalled()
       expect(f.chatStore.getMessages('s1').some((m) => m.role === 'assistant' && m.status === 'error')).toBe(false)
       f.dispose()
     })
 
-    it('非登记条目的 handled 通知零动作（外来命令条目不误扣本地在途配额）', async () => {
+    it('非登记条目的 handled 通知零动作（协议事件已删：任何形态帧都不触本地状态）', async () => {
       const f = makeFixture()
       f.emit('s1', handledFrame('s1', 'foreign-uuid'))
       f.dispose()
@@ -511,7 +525,7 @@ describe("use-chat-disposition", () => {
 
     it('payload.sessionId 不匹配丢弃（ADR-0049 防御层）', async () => {
       const f = makeFixture()
-      f.chatApi.submitDelivery.mockResolvedValue({ ...COMMAND_REPLY })
+      f.chatApi.submitDelivery.mockImplementation(async () => commandReply())
       await f.useChat.send('s1', textToSegments('/todos'))
       const bubbleId = f.chatStore.getMessages('s1').find((m) => m.role === 'user')!.id
       f.emit('s1', handledFrame('other-session', bubbleId))
@@ -521,44 +535,45 @@ describe("use-chat-disposition", () => {
     })
   })
 
-  describe('pi1-disposition-chat-flow U2：孤儿对账双分支与反向（U2② / D1⑤）', () => {
+  describe('pi1-disposition-chat-flow U2：delivery 帧不触对话流（对账/morph 退役：气泡去留归 message_end 回执链）', () => {
     beforeEach(() => {
       resetChatModuleStateForTest()
       resetDeliveryProjectionForTest()
     })
 
-    it('分支 B：delivered 终态在场（通知丢失 + runtime 存活重连形态）→ 静默清除', async () => {
+    it('delivered 终态在场（通知丢失 + runtime 存活重连形态）→ 只转派生视图，气泡保留', async () => {
       const f = makeFixture()
-      f.chatApi.submitDelivery.mockResolvedValue({ ...COMMAND_REPLY })
       await f.useChat.send('s1', textToSegments('/todos'))
       const bubbleId = f.chatStore.getMessages('s1').find((m) => m.role === 'user')!.id
-      // 帧1：条目受理进派生视图（in-flight）——「曾经在场」证据置位
+      // 帧1：条目受理进派生视图（in-flight）
       f.emit('s1', deliveryFrame('s1', [{ clientUuid: bubbleId, state: 'delivering', lane: 'direct' }]))
       expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(true)
-      // 帧2：tombstone delivered 终态仍在派生视图（handled 通知已丢失）
+      // 帧2：delivered 终态快照——孤儿对账已退役，帧只替换派生视图（气泡去留归 message_end 回执链）
       f.emit('s1', deliveryFrame('s1', [{ clientUuid: bubbleId, state: 'delivered', lane: 'direct' }]))
-      // 按 handled 同形态静默清除（用户可见 DOM 断言：气泡消失、无错误提示）
-      expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(false)
+      // 用户可见 DOM 断言：气泡保留、无错误提示
+      expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(true)
+      expect(getDeliveryProjection('s1')[0]?.state).toBe('delivered')
       expect(f.toast.error).not.toHaveBeenCalled()
       f.dispose()
     })
 
-    it('分支 A：不在当前派生视图（runtime 重启 tombstone 丢失形态）→ 静默清除', async () => {
+    it('空快照帧（runtime 重启派生视图清空形态）→ 删键不触气泡', async () => {
       const f = makeFixture()
-      f.chatApi.submitDelivery.mockResolvedValue({ ...COMMAND_REPLY })
       await f.useChat.send('s1', textToSegments('/todos'))
       const bubbleId = f.chatStore.getMessages('s1').find((m) => m.role === 'user')!.id
       f.emit('s1', deliveryFrame('s1', [{ clientUuid: bubbleId, state: 'delivering', lane: 'direct' }]))
-      // runtime 重启后派生视图为空（tombstone 内存态丢失）→ 分支 A 命中
+      // runtime 重启后派生视图为空（tombstone 内存态丢失）→ 空帧删键
       f.emit('s1', deliveryFrame('s1', []))
-      expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(false)
+      // 对账退役：帧不触对话流（用户可见 DOM 断言：气泡保留、无错误提示）
+      expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(true)
+      expect(getDeliveryProjection('s1')).toHaveLength(0)
       expect(f.toast.error).not.toHaveBeenCalled()
       f.dispose()
     })
 
-    it('反向（V8 在途窗口）：受理窗口内快照不含新条目 → 未受理气泡不清除（「曾经在场」必要条件反向断言）', async () => {
+    it('反向：受理窗口内快照不含新条目 → 气泡保留（delivery 帧不触对话流的不变项）', async () => {
       const f = makeFixture()
-      f.chatApi.submitDelivery.mockResolvedValue({ ...COMMAND_REPLY })
+      f.chatApi.submitDelivery.mockImplementation(async () => commandReply())
       await f.useChat.send('s1', textToSegments('/todos'))
       const bubbleId = f.chatStore.getMessages('s1').find((m) => m.role === 'user')!.id
       // 连发场景：第二条消息状态变化触发的快照不含未受理的第一条（受理窗口正常态）
@@ -571,33 +586,32 @@ describe("use-chat-disposition", () => {
       f.dispose()
     })
 
-    it('操作域收窄：普通消息条目（受理回执无 isCommand）delivered 在场不清除——气泡去留归回执链', async () => {
+    it('操作域收窄：普通消息条目 delivered 快照不清气泡——气泡去留归回执链', async () => {
       const f = makeFixture()
       await f.useChat.send('s1', textToSegments('普通消息'))
       const bubbleId = f.chatStore.getMessages('s1').find((m) => m.role === 'user')!.id
       f.emit('s1', deliveryFrame('s1', [{ clientUuid: bubbleId, state: 'delivering', lane: 'direct' }]))
       f.emit('s1', deliveryFrame('s1', [{ clientUuid: bubbleId, state: 'delivered', lane: 'direct' }]))
-      // 快照先于 message_end 回执到达的窗口下，普通条目气泡被清 = 文本丢失风险——对账不碰
+      // 快照先于 message_end 回执到达的窗口下，气泡被清 = 文本丢失风险——帧不触对话流
       expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(true)
       f.dispose()
     })
 
-    it('分支重叠防御：命令条目 steer 投递路径 morph 后孤儿清除不误删其后消息、不重建幽灵气泡', async () => {
+    it('steer 投递路径帧不清气泡（morph 退役）：连发后续消息不受影响、无幽灵重建', async () => {
       const f = makeFixture()
-      f.chatApi.submitDelivery.mockResolvedValue({ ...COMMAND_REPLY })
       await f.useChat.send('s1', textToSegments('/todos'))
       const cmdId = f.chatStore.getMessages('s1').find((m) => m.role === 'user')!.id
-      // 帧1：steer 投递路径 → 既有 morph 分支把气泡移出（与孤儿对账相邻分支，操作域互斥）
+      // 帧1：steer 投递路径 → 条目落派生视图（气泡原位保留）
       f.emit('s1', deliveryFrame('s1', [{ clientUuid: cmdId, state: 'delivering', lane: 'steer' }]))
-      expect(f.chatStore.getMessages('s1').some((m) => m.id === cmdId)).toBe(false)
-      // morph 后用户继续发消息（其后内容不能被对账误删）
+      expect(f.chatStore.getMessages('s1').some((m) => m.id === cmdId)).toBe(true)
+      // 用户继续发消息（其后内容不受 delivery 帧影响）
       await f.useChat.send('s1', textToSegments('后续消息'))
-      // 帧2：delivered 终态在场 → 孤儿清除（气泡已不在，truncateFrom 幂等 no-op）
+      // 帧2：delivered 终态 → 派生视图转态，两条气泡都保留
       f.emit('s1', deliveryFrame('s1', [{ clientUuid: cmdId, state: 'delivered', lane: 'steer' }]))
-      expect(f.chatStore.getMessages('s1').some((m) => m.id === cmdId)).toBe(false)
-      const after = f.chatStore.getMessages('s1').find((m) => m.role === 'user')!
-      expect(after.id).not.toBe(cmdId)
-      expect(after.status).toBe('complete')
+      const users = f.chatStore.getMessages('s1').filter((m) => m.role === 'user')
+      expect(users.map((m) => m.id)).toEqual([cmdId, expect.any(String)])
+      expect(users[1]!.id).not.toBe(cmdId)
+      expect(users[1]!.status).toBe('complete')
       f.dispose()
     })
   })
@@ -695,27 +709,28 @@ describe("use-chat-disposition", () => {
       // pendingSend/inflight 零置位（无等待态、无记账）
       expect(f.chatStore.getMessages('s1')).toHaveLength(0)
       expect(f.chatStore.isPendingSend('s1')).toBe(false)
-      // 受理回执到达 → 气泡上屏 + 占位记账（等待态自此有事实依据）
-      releaseReply({ clientUuid: 'u-x', state: 'delivering', lane: 'direct' })
+      // 受理回执到达 → 气泡上屏（id = runtime 签发 messageId）+ 占位记账（等待态自此有事实依据）
+      releaseReply({ messageId: '2e2109e0-0000-4000-8000-0000000000a1', state: 'delivering', lane: 'direct' })
       await sendPromise
       const userMsg = f.chatStore.getMessages('s1').find((m) => m.role === 'user')
       expect(userMsg).toBeDefined()
+      expect(userMsg!.id).toBe('2e2109e0-0000-4000-8000-0000000000a1')
       expect(f.chatStore.isPendingSend('s1')).toBe(true)
       f.dispose()
     })
 
-    it('命令条目（isCommand 受理回执）受理后才上屏，终局仍由 deliveryHandled 静默清除（started 基终局呈现）', async () => {
+    it('命令条目（isCommand 受理回执）受理后才上屏；deliveryHandled 终局臂已删（终局 = prompt 响应）', async () => {
       const f = makeFixture()
-      f.chatApi.submitDelivery.mockResolvedValue({ ...COMMAND_REPLY })
+      f.chatApi.submitDelivery.mockImplementation(async () => commandReply())
       await f.useChat.send('s1', textToSegments('/todos'))
       const bubbleId = f.chatStore.getMessages('s1').find((m) => m.role === 'user')!.id
       // 受理态呈现：命令条目气泡在流（pi 已受理输入的事实）+ pendingSend 挂起语义成立
       expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(true)
       expect(f.chatStore.isPendingSend('s1')).toBe(true)
-      // 终局通知到达 → 静默收气泡（handled/queued/started 三值统一受理终局，回合输出照常流入）
+      // 协议事件已删：handled 帧零动作——气泡保留（终局 = pi 回合事件正常入流，收尾归事件驱动）
       f.emit('s1', handledFrame('s1', bubbleId))
-      expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(false)
-      expect(f.chatStore.isPendingSend('s1')).toBe(false)
+      expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(true)
+      expect(f.chatStore.isPendingSend('s1')).toBe(true)
       expect(f.toast.error).not.toHaveBeenCalled()
       f.dispose()
     })
@@ -731,17 +746,20 @@ describe("use-chat-disposition", () => {
       f.dispose()
     })
 
-    it('极端时序检查：送达回执先于受理回执（派生视图已 delivered）→ 气泡照常上屏、不挂无主 inflight 账', async () => {
+    it('极端时序检查：送达回执先于受理回执（派生视图已 delivered）→ 气泡照常上屏', async () => {
       const f = makeFixture()
       // reply resolve 前派生视图已转 delivered（message_end(user) 标记回执先于 submit reply 到达——
       // reply 与事件帧异通道无顺序契约的极端窗）
-      f.chatApi.submitDelivery.mockImplementation(async (sid: string, _content: string, clientUuid: string) => {
-        replaceDeliveryProjection(sid, [{ messageId: clientUuid, preview: 'p', state: 'delivered', lane: 'direct' }])
-        return { clientUuid, state: 'delivered', lane: 'direct' }
+      const earlyId = '2e2109e0-0000-4000-8000-0000000000e1'
+      f.chatApi.submitDelivery.mockImplementation(async (sid: string) => {
+        replaceDeliveryProjection(sid, [{ messageId: earlyId, preview: 'p', state: 'delivered', lane: 'direct' }])
+        return { messageId: earlyId, state: 'delivered', lane: 'direct' }
       })
       await f.useChat.send('s1', textToSegments('hello'))
-      // 气泡上屏不丢（事实成立：消息已进 transcript）；inflight 零记账（回执已消费，记账永无抵消）
-      expect(f.chatStore.getMessages('s1').some((m) => m.role === 'user')).toBe(true)
+      // 气泡上屏不丢（事实成立：受理回执的 messageId 同拍上屏）
+      const users = f.chatStore.getMessages('s1').filter((m) => m.role === 'user')
+      expect(users).toHaveLength(1)
+      expect(users[0]!.id).toBe(earlyId)
       f.dispose()
     })
   })
@@ -754,7 +772,7 @@ describe("use-chat-disposition", () => {
 
     it('在途命令条目遇 pi 断连：message.error「执行结果未确认」帧 → 用户可见 error 气泡（未确认文案）+ pendingSend 事件驱动收尾', async () => {
       const f = makeFixture()
-      f.chatApi.submitDelivery.mockResolvedValue({ ...COMMAND_REPLY })
+      f.chatApi.submitDelivery.mockImplementation(async () => commandReply())
       await f.useChat.send('s1', textToSegments('/todos'))
       expect(f.chatStore.getMessages('s1').some((m) => m.role === 'user')).toBe(true)
       expect(f.chatStore.isPendingSend('s1')).toBe(true)
@@ -813,8 +831,8 @@ describe("useChat", () => {
     const streamHandlers = new Map<string, (m: ServerMessage) => void>()
     const chatStore = scope.run(() => createChatStore())!
     const chatApi = {
-      // [投递所有权内核 u3b] 统一提交通道（默认 reply = direct/in-flight 受理确认）
-      submitDelivery: vi.fn().mockResolvedValue({ clientUuid: 'u-x', state: 'delivering', lane: 'direct' }),
+      // [投递所有权内核 u3b] 统一提交通道（默认 reply = direct/in-flight 受理确认；messageId 每次唯一）
+      submitDelivery: vi.fn(async () => submitReply()),
       // [u5a 注记] send 为 ChatApiPort 存量成员（协议 message.send 是设计显式保留项），core
       // 发送链已不再调用——mock 保留供「零调用」断言；steer/followUp 成员随 u5a 删除。
       send: vi.fn().mockResolvedValue(undefined),
@@ -834,13 +852,13 @@ describe("useChat", () => {
       }),
       // [U5 消息撤回] 两条撤回 RPC 路径（默认成功臂；错误臂用例 mockResolvedValueOnce 覆写）
       revokeMessage: vi.fn().mockResolvedValue({ sessionId: 's1', revoked: true, content: '' }),
-      cancelDelivery: vi.fn().mockResolvedValue({ clientUuid: 'u-x', cancelled: false }),
+      cancelDelivery: vi.fn(async () => ({ messageId: runtimeMessageId(), cancelled: false })),
       // [edit-resend] 树回退 RPC（默认成功臂；错误臂用例覆写——见 useChat 合并节 editAndResend 组）
-      editAndResend: vi.fn().mockResolvedValue({
+      editAndResend: vi.fn(async () => ({
         sessionId: 's1',
-        edited: true,
-        submit: { clientUuid: 'u-x', state: 'delivering', lane: 'direct' },
-      }),
+        edited: true as const,
+        submit: submitReply(),
+      })),
     }
     const sessionStore = { applySnapshot: vi.fn(), revive: vi.fn() }
     // [W1] 状态层：session.* 状态帧的落点（真实 core factory，非 mock）
@@ -880,59 +898,23 @@ describe("useChat", () => {
     // [u5a 退役] 前身「clearQueueState 转发 core store」用例已删：转发逻辑随 store 侧（queueStates
     // 分区 + clearQueueState 方法）一并删除，无转发可测——pi 槽位回收由 delivery.drain 承担。
 
-    it('send 流程：统一 submit——appendUser 乐观气泡 + submitDelivery（content + clientUuid = 气泡 id）', async () => {
+    it('send 流程：统一 submit——受理回执 messageId 上屏气泡 + submitDelivery（promptText/segments 透传，无客户端 id 注入）', async () => {
       const f = makeFixture()
       // [R2-A5 失败信号] 成功路径返回 true（Promise<boolean> 契约）
       await expect(f.useChat.send('s1', textToSegments('hello'))).resolves.toBe(true)
       expect(f.chatApi.submitDelivery).toHaveBeenCalledTimes(1)
-      const [calledSid, calledContent, calledUuid] = f.chatApi.submitDelivery.mock.calls[0] as unknown as [
-        string, string, string,
+      const [calledSid, calledContent, calledImages, calledSegments] = f.chatApi.submitDelivery.mock.calls[0] as unknown as [
+        string, string, undefined, Segment[],
       ]
       expect(calledSid).toBe('s1')
       expect(calledContent).toBe('hello')
-      // clientUuid = appendUser 生成的乐观气泡 id（u-<uuid>）——内核条目 id / 帧回执 / morph 身份锚
+      expect(calledImages).toBeUndefined()
+      expect(calledSegments).toEqual(textToSegments('hello'))
+      // 气泡 id = 受理回执签发的 messageId（runtime 领域 id 单一源；无本地发号）
+      const reply = await (f.chatApi.submitDelivery.mock.results[0] as { type: string; value: { messageId: string } }).value
       const userMsg = f.chatStore.getMessages('s1').find((m) => m.role === 'user')!
-      expect(calledUuid).toBe(userMsg.id)
-      // v4 形态断言（8-4-4-4-12 分组 + 版本位 4 + 变体位 8/9/a/b），锚定 fallback 拼装不错位
-      expect(calledUuid).toMatch(/^u-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i)
+      expect(userMsg.id).toBe(reply.messageId)
       f.dispose()
-    })
-
-    it('send options.clientUuid 透传：调用方注入幂等键贯穿到 submitDelivery + 气泡 id（remote-use-mobile-v2 §7.1 幂等口径一）', async () => {
-      // 「未送达重发」契约：弱网失败重试复用原 clientUuid，runtime 按 clientUuid 幂等防
-      // 已受理回执丢失双投——透传断裂（内部重新生成）会让该防线静默失效，此处锁定全链。
-      const f = makeFixture()
-      const injected = 'u-00000000-0000-4000-8000-000000000001'
-      await expect(f.useChat.send('s1', textToSegments('retry'))).resolves.toBe(true)
-      expect(f.chatApi.submitDelivery).toHaveBeenCalledTimes(1)
-      const calledUuid = (f.chatApi.submitDelivery.mock.calls[0] as unknown as [string, string, string])[2]
-      expect(calledUuid).toBe(injected)
-      // 气泡 id = 注入键（appendUser 显式 id 入参契约——内核条目 id 与乐观气泡同源）
-      const userMsg = f.chatStore.getMessages('s1').find((m) => m.role === 'user')!
-      expect(userMsg.id).toBe(injected)
-      f.dispose()
-    })
-
-    it('send 在非 secure context（crypto.randomUUID undefined）下照常提交（移动壳 LAN http 场景）', async () => {
-      // 场景：移动壳经 LAN http（http://<lan-ip>:<port>）访问，isSecureContext=false →
-      // crypto.randomUUID 为 undefined（Web API 仅 secure context 暴露）。submitNewMessage
-      // 直调它会在 clientUuid 生成处同步抛 TypeError → send 恒 false（移动端「未送达，请
-      // 检查网络后重试」）。契约：clientUuid 必须经 randomUuid secure-context 安全包装
-      // （fallback = crypto.getRandomValues 手拼 v4，无 secure context 限制）。
-      vi.stubGlobal('crypto', {
-        getRandomValues: globalThis.crypto.getRandomValues.bind(globalThis.crypto),
-      })
-      try {
-        const f = makeFixture()
-        await expect(f.useChat.send('s1', textToSegments('hello'))).resolves.toBe(true)
-        expect(f.chatApi.submitDelivery).toHaveBeenCalledTimes(1)
-        const calledUuid = (f.chatApi.submitDelivery.mock.calls[0] as unknown as [string, string, string])[2]
-        // 同上：v4 形态断言（getRandomValues 手拼 fallback 必须产出合法 v4）
-        expect(calledUuid).toMatch(/^u-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i)
-        f.dispose()
-      } finally {
-        vi.unstubAllGlobals()
-      }
     })
 
     it('busy 期发送不改投递路径（B 策略退役）：统一 submit 照常提交，由内核判定 lane', async () => {
@@ -1271,21 +1253,20 @@ describe("useChat", () => {
       f.dispose()
     })
 
-    it('session 段（无 subagent 段）走统一 submit，#sessionId 序列化进 prompt + u- 标记（U1 验证）', async () => {
+    it('session 段（无 subagent 段）走统一 submit，#sessionId 序列化进 prompt（出站标记归 runtime，无客户端标记）', async () => {
       const f = makeFixture()
       await f.useChat.send('d7', [
         { type: 'session', sessionId: 'sess-1', label: '旧会话' },
         { type: 'text', text: '看看这个' },
       ])
       expect(f.chatApi.submitDelivery).toHaveBeenCalledTimes(1)
-      const [calledSid, calledContent, calledUuid] = f.chatApi.submitDelivery.mock.calls[0] as unknown as [
-        string, string, string,
+      const [calledSid, calledContent] = f.chatApi.submitDelivery.mock.calls[0] as unknown as [
+        string, string,
       ]
       expect(calledSid).toBe('d7')
-      // 非纯文本消息（session 段）：u- 标记拼进 prompt（msg-id-mapper 模块映射通路不变，D8 双标记共存）
-      expect(calledContent.startsWith('#sess-1 看看这个')).toBe(true)
-      expect(calledContent).toMatch(/<!--taiji:msg:u-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}-->$/i)
-      expect(calledUuid).toMatch(/^u-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i)
+      // 非纯文本消息（session 段）：#sessionId 序列化进 prompt；消息域重构后客户端不追加
+      // 身份标记（marker 由 runtime 出站时按签发的 messageId 追加）
+      expect(calledContent).toBe('#sess-1 看看这个')
       expect(f.chatApi.subagentAction).not.toHaveBeenCalled()
       f.dispose()
     })
@@ -1398,7 +1379,7 @@ describe("useChat", () => {
       } as unknown as ServerMessage
     }
 
-    it('morph：steer 投递路径帧到达 → 乐观气泡移出对话流 + 派生视图落位（队列区数据）+ dispatching 占位回收', async () => {
+    it('steer 投递路径帧到达 → 气泡原位保留 + 派生视图落位（队列区数据，morph 退役）', async () => {
       const f = makeFixture()
       await f.useChat.send('m1', textToSegments('补充要求'))
       const bubbleId = f.chatStore.getMessages('m1').find((m) => m.role === 'user')!.id
@@ -1406,13 +1387,13 @@ describe("useChat", () => {
 
       f.emit('m1', deliveryFrame('m1', [{ clientUuid: bubbleId, state: 'delivering', lane: 'steer' }]))
 
-      // 气泡 morph：移出对话流（气泡 → 队列条目）
-      expect(f.chatStore.getMessages('m1').some((m) => m.id === bubbleId)).toBe(false)
+      // 气泡原位保留（morph 已删：对话流气泡不随投递路径移出；确认由 message_end 帧收口）
+      expect(f.chatStore.getMessages('m1').some((m) => m.id === bubbleId)).toBe(true)
       // 派生视图落位（单一数据源，u3c QueueBubble 消费）
       expect(getDeliveryProjection('m1')).toHaveLength(1)
-      expect(getDeliveryProjection('m1')[0]).toMatchObject({ clientUuid: bubbleId, state: 'delivering', lane: 'steer' })
-      // 非直发投递路径：dispatching 空窗占位回收（无「本条即将触发 message_start」语义）
-      expect(f.chatStore.isPendingSend('m1')).toBe(false)
+      expect(getDeliveryProjection('m1')[0]).toMatchObject({ messageId: bubbleId, state: 'delivering', lane: 'steer' })
+      // 占位不受 delivery 帧影响（收尾归 message_start / occupancy 事件驱动）
+      expect(f.chatStore.isPendingSend('m1')).toBe(true)
       f.dispose()
     })
 
@@ -1423,7 +1404,7 @@ describe("useChat", () => {
 
       f.emit('m2', deliveryFrame('m2', [{ clientUuid: bubbleId, state: 'delivering', lane: 'direct' }]))
 
-      // direct → 待确认气泡保持（既有 inflightCounts 抵消机制服务 direct）
+      // direct → 气泡保持待确认（delivery 帧不触对话流——形态无关）
       expect(f.chatStore.getMessages('m2').some((m) => m.id === bubbleId)).toBe(true)
       expect(getDeliveryProjection('m2')).toHaveLength(1)
       f.dispose()
@@ -1436,64 +1417,63 @@ describe("useChat", () => {
 
       f.emit('m3', deliveryFrame('m3', [{ clientUuid: bubbleId, state: 'delivered', lane: 'steer' }]))
 
-      // delivered 条目：无 morph 动作（气泡既已不在也不重建；帧只更新派生视图）
+      // delivered 条目：无气泡动作（气泡既已在场保留；帧只更新派生视图）
       expect(getDeliveryProjection('m3')[0]?.state).toBe('delivered')
       f.dispose()
     })
 
     // [u3b 迁移] 本用例承接 store.test.ts 前身「steer 投递后 user 气泡进消息流且 segments 完整
     //（用户可见行为）」——原用例的 queue_update drain 驱动链已退役（D7），用户可见判据原样保留：
-    // 富内容段（skill badge）不丢、引用恒等（morph 暂存搬运非重建）、序列化文本保真。
-    it('送达回执 → 按序入流：morph 段经 message_end(user) ① 标记匹配回填为正常气泡（用户可见）', async () => {
+    // 富内容段（skill badge）不丢、引用恒等（气泡原位保留非重建）、序列化文本保真。
+    it('送达确认 → 气泡原位保留：message_end(user) 标记帧走「有则消费」臂（用户可见，不重复入流）', async () => {
       const f = makeFixture()
       const segs: Segment[] = [{ type: 'skill', name: 'deploy' }, { type: 'text', text: ' --prod' }]
       await f.useChat.send('m4', segs)
       const bubble = f.chatStore.getMessages('m4').find((m) => m.role === 'user')!
       const bubbleId = bubble.id
 
-      // 1) steer 投递路径帧 → morph（气泡移除 + 原段暂存）
+      // 1) steer 投递路径帧 → 条目落派生视图（气泡原位保留）
       f.emit('m4', deliveryFrame('m4', [{ clientUuid: bubbleId, state: 'delivering', lane: 'steer' }]))
-      expect(f.chatStore.getMessages('m4').some((m) => m.id === bubbleId)).toBe(false)
+      expect(f.chatStore.getMessages('m4').some((m) => m.id === bubbleId)).toBe(true)
 
-      // 2) 内核投递完成：message_end(user) 携带裸标记（bare = clientUuid 去 u- 前缀）
-      const bare = bubbleId.slice(2)
-      f.emit('m4', userEndFrame('m4', 'deploy --prod', bare))
+      // 2) 内核投递完成：message_end(user) 携带裸标记（= 受理签发的 messageId 本体）
+      f.emit('m4', userEndFrame('m4', 'deploy --prod', bubbleId))
 
-      // morph 段按原 segments 回填为正常 user 气泡（按序入流，用户可见 DOM 断言）
+      // 确认帧「有则消费」：权威喂 reducer，气泡原位不重复入流（用户可见 DOM 断言）
       const users = f.chatStore.getMessages('m4').filter((m) => m.role === 'user')
       expect(users).toHaveLength(1)
       const delivered = users[0]!
-      // [消息撤回 U8] id 稳定端到端：morph → 回执重建 → 气泡 id 不变（=== 提交时
-      // clientUuid）——live 窗口（未刷新）撤回入口按 clientUuid 定位的结构前提
+      // id 稳定端到端：受理气泡 → 确认 → 气泡 id 不变（=== 受理 messageId）——live 窗口（未刷新）
+      // 撤回入口按 messageId 定位的结构前提
       expect(delivered.id).toBe(bubbleId)
       expect(delivered.status).toBe('complete')
-      // 段保真：skill badge 段引用恒等（morph 暂存搬运非重建）+ 序列化文本与提交原样一致
+      // 段保真：skill badge 段引用恒等（原位保留非重建）+ 序列化文本与提交原样一致
       expect(toRaw(delivered.content)).toBe(segs)
       expect(segmentsToText(delivered.content as Segment[])).toBe('<taiji-skill name="deploy"/> --prod')
-      // 派生视图转 delivered（队列条目随即隐去）+ inflight 占位回收
+      // 派生视图转 delivered（队列条目随即隐去）
       expect(getDeliveryProjection('m4')[0]?.state).toBe('delivered')
       f.dispose()
     })
 
-    it('multi-burst：两条连发均 queued → 倒序 morph 互不误删（truncateFrom 尾部先行）', async () => {
+    it('multi-burst：两条连发均 queued → 帧不触气泡；投递序回执按「有则消费」逐条确认', async () => {
       const f = makeFixture()
       await f.useChat.send('m5', textToSegments('第一条'))
       await f.useChat.send('m5', textToSegments('第二条'))
       const ids = f.chatStore.getMessages('m5').filter((m) => m.role === 'user').map((m) => m.id)
       expect(ids).toHaveLength(2)
+      expect(ids[0]).not.toBe(ids[1])
 
       f.emit('m5', deliveryFrame('m5', [
         { clientUuid: ids[0]!, state: 'queued', lane: 'queued' },
         { clientUuid: ids[1]!, state: 'queued', lane: 'queued' },
       ]))
 
-      // 两条气泡全部 morph 移除（倒序截断不误删后条）
-      expect(f.chatStore.getMessages('m5').filter((m) => m.role === 'user')).toHaveLength(0)
+      // delivery 帧不触对话流：两条气泡全部保留
+      expect(f.chatStore.getMessages('m5').filter((m) => m.role === 'user')).toHaveLength(2)
       expect(getDeliveryProjection('m5')).toHaveLength(2)
-      // 投递序回执：第一条先回（气泡回填），第二条后回——回填顺序与发送序一致
-      // [消息撤回 U8] 回执入流保留原 id：重建气泡沿用提交时 clientUuid，可直接断言 id
-      f.emit('m5', userEndFrame('m5', '第一条', ids[0]!.slice(2)))
-      f.emit('m5', userEndFrame('m5', '第二条', ids[1]!.slice(2)))
+      // 投递序回执：第一条先回，第二条后回——「有则消费」逐条确认，不重复入流
+      f.emit('m5', userEndFrame('m5', '第一条', ids[0]!))
+      f.emit('m5', userEndFrame('m5', '第二条', ids[1]!))
       const users = f.chatStore.getMessages('m5').filter((m) => m.role === 'user')
       expect(users).toHaveLength(2)
       expect(users[0]!.id).toBe(ids[0]!)

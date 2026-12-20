@@ -592,10 +592,11 @@ describe('SessionMessageHandler —— session.abortHandoff 路由', () => {
 // ════════════════ 来源: session-message-handler-image-routes.test.ts ════════════════
 // ---- 原文件头注释 ----
 // SessionMessageHandler 业务持久化写 WS 路由测试（ipc-converge-a3 W2）。
-// 锁定 session.writeImage / session.migrateImage / session.writeSegments 的 ack 路由：
-// - 正常 → 调 sessionService.writeImage/migrateImage/writeSegmentsMetadata → reply
-// session.writeImage:result / session.migrateImage:result / session.writeSegments:result
-// - 失败 → sendError（write_image_failed / migrate_image_failed / write_segments_failed）
+// 锁定 session.writeImage / session.migrateImage 的 ack 路由（[消息域重构] writeSegments
+// 旧兼容通道已随 RPC 退役，路由用例同批删除）：
+// - 正常 → 调 sessionService.writeImage/migrateImage → reply
+// session.writeImage:result / session.migrateImage:result
+// - 失败 → sendError（write_image_failed / migrate_image_failed）
 // 带 msg.id + payload.sessionId（缺失 sessionId 的消息前端忽略，见 AGENTS.md 规则 7）
 // 安全检查本身（20MB 上限 / mimeType image/* / name sanitize 防目录穿越 / fromPath 白名单 /
 // segments.json 原子写）在 test/session-service.test.ts「业务持久化写安全检查」覆盖，
@@ -608,7 +609,6 @@ function makeImageHandler(sessionOverrides: Record<string, ReturnType<typeof vi.
   const sessionService = {
     writeImage: vi.fn().mockResolvedValue({ path: '/att/x.png', persisted: true }),
     migrateImage: vi.fn().mockResolvedValue({ path: '/att/y.png' }),
-    writeSegmentsMetadata: vi.fn().mockResolvedValue({ evicted: 0 }),
     // 其他方法 stub（handler 构造可能引用，保留最小实现避免 NPE）
     sendMessage: vi.fn().mockResolvedValue({ blocked: false }),
     ensureActive: vi.fn().mockResolvedValue(undefined),
@@ -706,37 +706,6 @@ describe('SessionMessageHandler —— session.migrateImage 路由', () => {
       code: 'migrate_image_failed',
       message: 'migrate-session-image failed',
       details: { sessionId: 's1' },
-    })
-    expect(cap.replies).toHaveLength(0)
-  })
-})
-
-describe('SessionMessageHandler —— session.writeSegments 路由', () => {
-  it('正常 → 调 writeSegmentsMetadata(sessionId, entry) + reply session.writeSegments:result {}', async () => {
-    const { ctx, cap, handler } = makeImageHandler()
-    // clientUuid 形态须过 wire 层 isMessageClientUuid fail-closed 校验（u-<uuid> 严格小写）
-    const entry = { clientUuid: 'u-44444444-4444-4444-8444-444444444444', segments: [{ type: 'text', text: 'hi' }], timestamp: 123 }
-    await handler.handleSessionMessage(msg('session.writeSegments', { sessionId: 's1', entry }), WS)
-
-    // 参数透传（entry 原样）
-    expect(ctx.sessionService.writeSegmentsMetadata).toHaveBeenCalledWith('s1', entry)
-    expect(cap.replies).toHaveLength(1)
-    expect(cap.replies[0]).toMatchObject({ id: 'm1', type: 'session.writeSegments:result', payload: {} })
-    expect(cap.errors).toHaveLength(0)
-  })
-
-  it('失败（sessionId 为空）→ sendError(write_segments_failed) 带 msg.id + sessionId', async () => {
-    const { cap, handler } = makeImageHandler({
-      writeSegmentsMetadata: vi.fn().mockRejectedValue(new Error('write-segments-metadata requires non-empty sessionId')),
-    })
-    await handler.handleSessionMessage(msg('session.writeSegments', { sessionId: '', entry: {} }), WS)
-
-    expect(cap.errors).toHaveLength(1)
-    expect(cap.errors[0]).toMatchObject({
-      id: 'm1',
-      code: 'write_segments_failed',
-      message: 'write-segments-metadata requires non-empty sessionId',
-      details: { sessionId: '' },
     })
     expect(cap.replies).toHaveLength(0)
   })

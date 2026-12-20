@@ -282,13 +282,12 @@ describe('createChatStore factory', () => {
       expect(sut.store.getMessages('s-w2-id').at(-1)!.id).toBe(kept)
     })
 
-    it('live ≡ reload（user 类型）：appendUser 派生的 ref 派生视图 ≡ 真实 message_end 帧喂入的 reducer 派生视图 ≡ 同形态 entry 重放', () => {
+    it('live ≡ reload（user 类型）：受理回执气泡 + 标记帧喂入 ≡ 同形态 entry 重放——marker 单一身份源 id 同源相等', () => {
       const sid = 's-w2-equiv'
-      // live 乐观（ref 派生视图）+ 提交记账（composer submit 真实时序：乐观气泡 + inflight 记账
-      // 同轮发生——帧落 ② 计数抵消，ref 不重复入流；无记账的外来直发形态走 ③ 入流，
-      // 见 applyEntryFrame describe 的 W21-user-foreign 用例）
-      sut.store.appendUser(sid, textToSegments('same question'), 'u-90000000-0000-4000-8000-000000000009')
-      // live 权威：真实 message_end(user) 帧（adapter 重构形态：无 id）→ registry → reducer
+      const messageId = '4c2109e0-0000-4000-8000-000000000002'
+      // live 受理回执：乐观气泡（appendUser 挂 runtime 签发 messageId，id = 领域 id）
+      sut.store.appendUser(sid, textToSegments('same question'), messageId)
+      // live 权威：真实 message_end(user) 帧（adapter 重构形态：无 id + 文本尾裸标记）
       sut.store.applyMessageEvent(sid, {
         type: 'message.message_end',
         payload: {
@@ -297,27 +296,30 @@ describe('createChatStore factory', () => {
             type: 'message',
             parentId: null,
             timestamp: new Date(0).toISOString(),
-            message: { role: 'user', content: 'same question', timestamp: 0 },
+            message: { role: 'user', content: `same question\n<!--taiji:msg:${messageId}-->`, timestamp: 0 },
           },
         },
       } as ServerMessage)
-      // ref：乐观 user 一条（真实帧不 commit ref——与 W21 assistant 同款 overlay 分工）
+      // ref：受理气泡恰一条（「有则消费」臂不重复入流）
       expect(sut.store.getMessages(sid)).toHaveLength(1)
       // reducer：真实帧一条（乐观不喂）
       const liveMsgs = sut.store.testInternals._entryStatesForTest.get(sid)!.state.messages
       expect(liveMsgs).toHaveLength(1)
-      // 重开侧：同形态 user entry（pi 持久化形态——content 纯文本）重放同一 reducer
+      // 重开侧：同形态 user entry（pi 持久化形态——文本尾标记随落盘）重放同一 reducer
       const reloadState = replayEntries([{
         type: 'message',
         id: 'pi-uuidv7-entry',
         parentId: null,
         timestamp: new Date(0).toISOString(),
-        message: { role: 'user', content: 'same question', timestamp: 0 },
+        message: { role: 'user', content: `same question\n<!--taiji:msg:${messageId}-->`, timestamp: 0 },
       }])
-      // 剥异源字段（id：位置派生 vs pi uuidv7；piEntryId：entry.id 衍生）后逐字段等价——
+      // marker 单一身份源：live 与重放 id 同源相等（帧 marker 提取与重放 reducer 同点提取）；
+      // 剥 piEntryId（frame entry 无 id / 重放 entry.id 衍生）后逐字段等价——
       // 权威帧与重放对 user 类型构造性同构（Segment[]/string 归一到同一派生视图）
+      expect(liveMsgs[0].id).toBe(messageId)
+      expect(reloadState.messages[0].id).toBe(messageId)
       const strip = (m: Message) => {
-        const { id: _i, piEntryId: _p, ...rest } = m
+        const { piEntryId: _p, ...rest } = m
         return rest
       }
       expect(liveMsgs.map(strip)).toEqual(reloadState.messages.map(strip))
@@ -1125,24 +1127,27 @@ describe('createChatStore factory', () => {
   // 实时路径（message_end / tool_call_end 重构 entry）与文件重放（replayEntries）喂同一个
   // applyEntry reducer；messages ref 走 overlay 路径不受影响（ref 收敛归 W22 对账）。
   describe('applyEntryFrame（w21 实时 feed 喂 reducer）', () => {
-    it('message_end（user entry，确认形态：有记账）→ reducer state 累积 user 派生视图；messages ref 不受影响（乐观气泡负责实时渲染）', () => {
+    it('message_end（user entry，确认形态：标记命中乐观气泡）→ reducer state 累积 user 派生视图；messages ref 不受影响（「有则消费」臂：气泡原位保留负责实时渲染）', () => {
       const s = makeStore()
       const sid = 's-w21-user'
-      // [消息域重构] 记账前置（submit 时 incrementInflight）已随投递计数族退役；
-      // 无标记 user 帧走确认单分支「无气泡则 append」臂
+      const messageId = '3f2504e0-4f89-41d3-9a0c-0305e82c3301'
+      // 受理回执后的乐观气泡（统一 submit 链：appendUser 挂 runtime 签发 messageId）
+      s.store.appendUser(sid, textToSegments('hello'), messageId)
+      // 真实 message_end(user) 帧（adapter 重构形态：无 id + 文本尾裸标记）→ 确认链有则消费
       s.store.applyMessageEvent(sid, msg(sid, 'message.message_end', {
         entry: {
           type: 'message',
           parentId: null,
           timestamp: new Date(1000).toISOString(),
-          message: { role: 'user', content: 'hello', timestamp: 1000 },
+          message: { role: 'user', content: `hello\n<!--taiji:msg:${messageId}-->`, timestamp: 1000 },
         },
       }))
       const state = s.store.testInternals._entryStatesForTest.get(sid)?.state
       expect(state?.messages).toHaveLength(1)
-      expect(state?.messages[0]).toMatchObject({ role: 'user', content: [{ type: 'text', text: 'hello' }], status: 'complete' })
-      // ref 不动（send 时 appendUser 的乐观消息负责实时渲染；ref 收敛归 W22 对账）
-      expect(s.store.getMessages(sid)).toHaveLength(0)
+      // reducer 派生视图：剥标记 + id = marker 提取的 messageId（与乐观气泡 id 同源）
+      expect(state?.messages[0]).toMatchObject({ id: messageId, role: 'user', content: [{ type: 'text', text: 'hello' }], status: 'complete' })
+      // ref 不动（「有则消费」臂不重复入流；ref 收敛归 W22 对账）
+      expect(s.store.getMessages(sid)).toHaveLength(1)
       s.dispose()
     })
 
