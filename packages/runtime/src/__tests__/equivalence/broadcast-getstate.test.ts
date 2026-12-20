@@ -45,8 +45,7 @@ import { MessageBus } from '../../services/message-bus/message-bus.js'
 import type { BusClient } from '../../services/message-bus/types.js'
 import { ReplicatedState } from '../../services/session/replicated-state.js'
 import {
-  createThinkingLevelStateConfig,
-  createModelIdStateConfig,
+  createSessionScalarsStateConfig,
   createUsageStateConfig,
   createCommandsStateConfig,
 } from '../../services/session/replicated-states.config.js'
@@ -152,14 +151,14 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         return Array.isArray(data.commands) ? (data.commands as PiCommandInfo[]) : []
       }
 
-      const thinkingLevelState = new ReplicatedState(createThinkingLevelStateConfig(fetchState))
-      const modelIdState = new ReplicatedState(createModelIdStateConfig(fetchState))
+      const scalarsState = new ReplicatedState(createSessionScalarsStateConfig(fetchState))
       const usageState = new ReplicatedState(createUsageStateConfig(fetchStats))
       const commandsState = new ReplicatedState(createCommandsStateConfig(fetchCommands))
-      // 四实例（label / queue 深度实例已撤销，PR #185 MF1/MF2：.get() 生产零消费——
+      // 三实例（message-domain 单快照改造：modelId + thinkingLevel 合并 scalars 单快照；
+      // label / queue 深度实例已撤销，PR #185 MF1/MF2：.get() 生产零消费——
       // label 真值 = session.renamed 帧事件 payload + setLabelCache 直写；深度真值 =
       // queue_update 帧内 pendingMessageCount 推送派生视图，两者均不经实例快照）
-      const states = [thinkingLevelState, modelIdState, usageState, commandsState]
+      const states = [scalarsState, usageState, commandsState]
       const bus = new MessageBus()
 
       // 播种（生产：registerReplicatedStates 的 refetch）
@@ -221,15 +220,15 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       expect(provider).toBeTruthy()
       expect(modelIdRaw).toBeTruthy()
       await fx.sendCommand('set_model', { provider, modelId: modelIdRaw })
-      modelIdState.markDirty()
+      scalarsState.markDirty()
 
       // commands 查询即失效（生产接线：getCommands 全部调用路径 = 失效源）
       await fetchCommands()
       commandsState.markDirty()
 
-      // 事件驱动失效（生产接线：interpreter 的 thinkingLevelState 解析器；
+      // 事件驱动失效（生产接线：interpreter 的 thinkingLevelState 解析器 → scalars 单快照；
       // session_info_changed 不再触发实例失效——label 实例已撤销，PR #185 MF1）
-      if (countOf('thinking_level_changed') > thinkingLevelChangedBefore) thinkingLevelState.markDirty()
+      if (countOf('thinking_level_changed') > thinkingLevelChangedBefore) scalarsState.markDirty()
 
       // ── 风暴期生产发布点：state topic 三类消息按 session-service 既有派生视图口径 publish ──
       const publishStats = await fetchStats()
@@ -286,8 +285,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       const authPercent = typeof authCu.percent === 'number' ? authCu.percent : 0
 
       // ── 实例快照逐字段 == 权威派生视图 ──
-      expect(modelIdState.get()).toEqual({ modelId: authModelId })
-      expect(thinkingLevelState.get()).toEqual({
+      expect(scalarsState.get()).toEqual({
+        modelId: authModelId,
         thinkingLevel: typeof authState.thinkingLevel === 'string' ? authState.thinkingLevel : undefined,
       })
       // usage 派生视图口径 = 实例配置（min(round, 100) clamp，对齐 MAX_USAGE_PERCENT）

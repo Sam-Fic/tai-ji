@@ -55,7 +55,6 @@ import type { IProcessManager, IPiEngine } from '../../src/services/ports/pi-eng
 import type { IManagedSessionView } from '../../src/services/session/types.js'
 import { SessionStateProjection, type SessionStateProjectionDeps } from '../../src/services/session/session-state-projection.js'
 import { MessageBus } from '../../src/services/message-bus/message-bus.js'
-import { SCALAR_STATE_DEBOUNCE_MS } from '../../src/services/session/replicated-states.config.js'
 import { BtwService, type BtwServiceDeps } from '../../src/services/session/btw-service.js'
 import { findBtwLineFileByPiSessionId } from '../../src/infra/pi/session-file-locator.js'
 import { invalidateScanDirCache, _resetSessionMetaCacheForTest } from '../../src/infra/pi/session-file-utils.js'
@@ -231,10 +230,10 @@ describe('§7 验收项 9：5 类键容器点检（均以 piId 为键，无 btw:
       expect(stateChanged).toHaveLength(1)
       expect(stateChanged[0].payload).toMatchObject({ sessionId: fx.linePiId, modelId: 'prov-live/model-live' })
 
-      // 再驱动一次状态变更（markDirty → 防抖 refetch → 发布）：键仍 = piId
+      // 再驱动一次状态变更（markDirty → refetch → onApplied 同步发布）：键仍 = piId
       env.client.getState.mockImplementation(async () => stateResponse('prov-next/model-next'))
-      env.projection.getReplicatedStates(fx.linePiId)!.modelId.markDirty()
-      await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 100)
+      env.projection.getReplicatedStates(fx.linePiId)!.scalars.markDirty()
+      await vi.advanceTimersByTimeAsync(100)
       const after = messagesOf(publishedCalls(env.publishSpy), 'session.state_changed')
       expect(after.length).toBeGreaterThan(1)
       expect(after.at(-1)!.payload).toMatchObject({ sessionId: fx.linePiId, modelId: 'prov-next/model-next' })
@@ -255,10 +254,10 @@ describe('§7 验收项 9：5 类键容器点检（均以 piId 为键，无 btw:
       env.projection.registerReplicatedStates(fx.linePiId)
       await vi.advanceTimersByTimeAsync(0)
 
-      // 实例组（四实例：modelId / thinkingLevel / usage / commands）以裸 piId 为键
+      // 实例组（三实例：scalars 单快照 / usage / commands）以裸 piId 为键
       const states = env.projection.getReplicatedStates(fx.linePiId)
       expect(states).toBeDefined()
-      expect(states!.modelId.get()).toMatchObject({ modelId: 'prov-live/model-live' })
+      expect(states!.scalars.get()).toMatchObject({ modelId: 'prov-live/model-live' })
       // 翻译形态（btw:<piId>）取不到——键空间无第二套 id
       expect(env.projection.getReplicatedStates(btwPrefixed(fx.linePiId))).toBeUndefined()
 

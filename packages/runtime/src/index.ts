@@ -1132,7 +1132,8 @@ async function main(): Promise<void> {
         notifySummaryUpsert: (sid) => summaryPublisherRef.current?.notifySessionChanged(sid, 'structural'),
       }),
       // W7：标量实例失效接线（延迟解析——interpreter 构造时实例尚未注册，见 opts 类型注释）。
-      thinkingLevelState: () => sessionService.getScalarReplicatedStates(sessionId)?.thinkingLevel,
+      // message-domain 单快照改造：thinking_level_changed 事件失效 scalars 单快照实例。
+      thinkingLevelState: () => sessionService.getScalarReplicatedStates(sessionId)?.scalars,
       executeHooks: (hookType, context) => pluginService.executeHooks(hookType, {
         pluginId: '',
         hookType: hookType as import('./services/plugin-service/plugin-types.js').HookType,

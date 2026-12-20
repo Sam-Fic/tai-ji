@@ -394,7 +394,7 @@ export interface ISessionService {
   getInputTokens(sessionId: string): number | null
   /**
    * 处理 context.update（pi agent_end/turn_end 推 inputTokens + totalTokens）。session 级状态单一 owner：
-   * W12 起事件只做 usage 实例失效（markDirty + 防抖重新拉取 get_session_stats），发布归
+   * W12 起事件只做 usage 实例失效（markDirty + 重新拉取 get_session_stats），发布归
    * 快照应用后的挂钩（payload 全字段来自实例快照；W18 起 resolver 窗口重算链已删）。
    * index.ts onContextUpdate 仅调本方法。W10：事件参数不再直写 session 缓存
    * （totalTokens 与 inputTokens 同值，tokenCount 由 usage 实例快照派生）。

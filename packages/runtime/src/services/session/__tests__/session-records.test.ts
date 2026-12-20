@@ -6,7 +6,7 @@
  * - mock 层 = deps（pm/sessionStore/hasSession/getMessageBus），entry
  *   形态对齐 pi appendCustomEntry 契约（沿用 session-record-entries.test.ts 的 fixture
  *   形态）；scanSubagentEntries/scanWorkflowEntries 等 extractor 生产代码真实执行。
- * - fake timers（项目规范）：SCALAR_STATE_DEBOUNCE_MS 防抖由 advanceTimersByTimeAsync 推进。
+ * - fake timers（项目规范）：RECORD_ENTRY_DEBOUNCE_MS 防抖由 advanceTimersByTimeAsync 推进。
  * - 引擎配置组：vi.mock pi-paths 的 getPiAgentDir 指向 per-test 临时目录（其余导出
  *   importOriginal 保留），withFileLockSync/atomicWrite 真实执行。
  *
@@ -30,7 +30,6 @@ import { SessionRecords, encodeDirectiveText } from '../session-records.js'
 import type { SessionEventProjection } from '../events-projection.js'
 // [event-push-channel] 运行日志推送喂入生产路径路由（SessionRecords 构造期注册 sink）
 import { routeLogReport } from '../log-report-router.js'
-import { SCALAR_STATE_DEBOUNCE_MS } from '../replicated-states.config.js'
 import type { SkillInjector, SkillInjectionResult } from '../skill-injector.js'
 import { getSubagentRecordsDir, resolvePiWorkflowRunsDir } from '@zhushanwen/subagent-core'
 import { extractSubagentsFromSessionFile } from '../subagent-extractor.js'
@@ -38,6 +37,9 @@ import { extractWorkflowsFromSessionFile } from '../workflow-extractor.js'
 // [subagent-composer 结果回执通道] 回执目录单源（mainSessionId 分区键，读侧与生产同式）
 import { getSubagentMessageResultsDir } from '@zhushanwen/subagent-core'
 import type { PlanStateView } from '@taiji/shared'
+
+/** record-entry 失效防抖窗口（ms）：与 session-records.invalidateRecordEntries 的防抖等值（该域防抖仍在，与标量快照无关）。 */
+const RECORD_ENTRY_DEBOUNCE_MS = 300
 
 const extractSubagentsMock = vi.mocked(extractSubagentsFromSessionFile)
 const extractWorkflowsMock = vi.mocked(extractWorkflowsFromSessionFile)
@@ -278,7 +280,7 @@ function registerSession(records: SessionRecords): (sessionId: string) => void {
 
 /** 推进防抖并等待在途拉取落定。 */
 async function flushDebounce(): Promise<void> {
-  await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS)
+  await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS)
 }
 
 // ── subagent-composer 结果回执通道装置（2026-10-18 契约）────────────────
@@ -711,10 +713,10 @@ describe('refreshRecordEntries：拉取与发布', () => {
     client.getEntries.mockImplementation(async () => new Promise<GetEntriesResult>((resolve) => { release = resolve }))
     records.invalidateRecordEntries('s1', 'subagent-record')
     // 同步推进：防抖到期 → refresh 同步段启动（inflight 已设，getEntries 挂起）
-    vi.advanceTimersByTime(SCALAR_STATE_DEBOUNCE_MS)
+    vi.advanceTimersByTime(RECORD_ENTRY_DEBOUNCE_MS)
     // 拉取在途：新失效 → 新防抖 → 到期后 refresh 复用 inflight（不重复 RPC）
     records.invalidateRecordEntries('s1', 'subagent-record')
-    vi.advanceTimersByTime(SCALAR_STATE_DEBOUNCE_MS)
+    vi.advanceTimersByTime(RECORD_ENTRY_DEBOUNCE_MS)
     release({ data: { entries: [...subagentRecordEntry('sa-1', 'running', 'e1')], leafId: 'e1' } })
     await Promise.resolve()
     await Promise.resolve()
@@ -790,7 +792,7 @@ describe('[RT-4#9] invalidateRecordEntries 未知 customType 早退门 warn 显�
 
       // 白名单类型不受影响：正常调度防抖拉取
       records.invalidateRecordEntries('s1', 'subagent-record')
-      await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS)
+      await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS)
       expect(client.getEntries).toHaveBeenCalled()
     } finally {
       warnSpy.mockRestore()

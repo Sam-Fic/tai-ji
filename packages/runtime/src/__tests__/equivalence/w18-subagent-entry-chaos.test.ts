@@ -30,10 +30,12 @@ import type { PiEvent } from '../../infra/pi/pi-protocol.js'
 import { EventInterpreter } from '../../services/session/event-interpreter.js'
 import { SessionService } from '../../services/session/session-service.js'
 import { MessageBus } from '../../services/message-bus/message-bus.js'
-import { SCALAR_STATE_DEBOUNCE_MS } from '../../services/session/replicated-states.config.js'
 import type { IMessageBroker } from '../../interfaces.js'
 import type { IPiEngine, IProcessManager } from '../../services/ports/pi-engine.js'
 import type { BusClient } from '../../services/message-bus/types.js'
+
+/** record-entry 失效防抖窗口（ms）：与 session-records.invalidateRecordEntries 的防抖等值（该域防抖仍在，与标量快照无关）。 */
+const RECORD_ENTRY_DEBOUNCE_MS = 300
 
 function createMockWs(): BusClient & { sent: string[] } {
   const sent: string[] = []
@@ -168,7 +170,7 @@ describe('W18 equivalence: 丢失 entry_appended 广播 → 兜底失效重新�
 
     // ── 正常路径基线（对照组）：entry_appended 投递 → 失效 → 重新拉取收敛 ──
     interpreter.interpret(translate(entryAppendedPiEvent(piEntries[1]!) as unknown as PiEvent, sid))
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS + 50)
     const normalMsgs = ws.sent.map((s) => JSON.parse(s) as ServerMessage).filter((m) => m.type === 'session.subagents')
     expect(normalMsgs).toHaveLength(1)
     expect(normalMsgs[0]!.payload).toEqual({
@@ -194,7 +196,7 @@ describe('W18 equivalence: 丢失 entry_appended 广播 → 兜底失效重新�
     // sa-chaos-2 状态变化的另一路证据：bg-notify 事件照常到达（custom_message 不受
     // entry_appended 拦截影响）→ W18 兜底失效信号
     interpreter.interpret(translate(bgNotifyMessageStartPiEvent(sid, { id: 'sa-chaos-2', status: 'running', agent: 'worker' }) as unknown as PiEvent, sid))
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS + 50)
 
     // 收敛断言：兜底失效触发重新拉取，get_entries 把被拦截的 v2 注册条目拉到 →
     // 派生合并快照收敛到与「主信号在位」等价的权威值（sa-chaos-2 出现在列表中）
@@ -243,13 +245,13 @@ describe('W18 equivalence: 丢失 entry_appended 广播 → 兜底失效重新�
     })
 
     // 第一条 entry 的 entry_appended 与 bg-notify 全部被拦截（极端丢失）：无失效 → 无拉取
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS + 50)
     expect(client.getEntries).not.toHaveBeenCalled()
 
     // 第二条 entry_appended 正常到达（下一状态迁移）：触发重新拉取
     piEntries.push(subagentRegisteredEntry(sid, 'sa-b', 'e-2'))
     interpreter.interpret(translate(entryAppendedPiEvent(piEntries[1]!) as unknown as PiEvent, sid))
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS + 50)
 
     // 收敛断言：重新拉取全量（cursor 为 null——首次拉取）把被丢失的 sa-a entry 一并拉到，
     // 派生合并快照 == pi entry 集合扫描的权威全集（丢失窗口的 entry 不静默缺失）

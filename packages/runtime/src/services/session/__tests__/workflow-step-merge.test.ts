@@ -28,7 +28,6 @@ import {
   mapStepStatusFromRecord,
 } from '../workflow-step-merge.js'
 import { SessionRecords } from '../session-records.js'
-import { SCALAR_STATE_DEBOUNCE_MS } from '../replicated-states.config.js'
 // [event-push-channel] 运行日志推送喂入生产路径路由（SessionRecords 构造期注册 sink）——
 // workflow run 域派生信号唯一喂入源（E28 后 workflow-子代理条目不再被扫描）
 import { routeLogReport } from '../log-report-router.js'
@@ -36,6 +35,9 @@ import type { IMessageBus } from '../../message-bus/message-bus.js'
 import type { IProcessManager, IPiEngine } from '../../ports/pi-engine.js'
 import type { ISessionStore } from '../../ports/session.js'
 import type { Subagent, WorkflowAgentCall, WorkflowRunRecord } from '@taiji/shared'
+
+/** record-entry 失效防抖窗口（ms）：与 session-records.invalidateRecordEntries 的防抖等值（该域防抖仍在，与标量快照无关）。 */
+const RECORD_ENTRY_DEBOUNCE_MS = 300
 
 // ── fixture 构造（手造 entry / 派生视图对象，U1 透传链无关——parentRunId 已在现行 entry）──
 
@@ -491,7 +493,7 @@ async function makeSessionRecordsHarness() {
     invalidate: async (sid: string, entries: unknown[], leafId: string) => {
       client.getEntries.mockResolvedValue({ data: { entries, leafId } })
       records.invalidateRecordEntries(sid, 'subagent-record')
-      await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS)
+      await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS)
     },
     /** run 域运行日志推送（run log 目录 = void 路径，seq 连续免补读零盘读；fake timers 下同步发布）。 */
     pushRunEvents: (runId: string, events: Array<{ type: string; ts: number; seq: number; v: number; [key: string]: unknown }>) => {

@@ -1,16 +1,20 @@
 /**
- * ReplicatedState<T> 单元测试（data-source-governance W6）。
+ * ReplicatedState<T> 单元测试（data-source-governance W6；message-domain 单快照改造随改）。
  *
- * 验收对照（.taiji-harness/2026-08-19-data-source-governance-p1p4/acceptance/w6-acceptance.md）：
- * - 用例 1 失效不直接写值：markDirty 后防抖窗口内 get() 返回旧值
- *   → describe「失效与防抖」it 1（含设计约束断言：事件到达后立即读值为旧快照）
+ * 验收对照（data-source-governance w6-acceptance + message-domain l6-replicated-state）：
+ * - 用例 1 失效不直接写值：markDirty 后 get() 返回旧值，拉取完成后应用新值
+ *   → describe「失效与在途合并」it 1（含设计约束断言：事件到达后立即读值为旧快照）
  * - 用例 3 空值覆盖语义（sessionName undefined 覆盖旧名，D1b 反例回归）
  *   → describe「D1b 合并规则」it 1（含设计约束断言：快照含显式空值覆盖非空旧值）
  * - 用例 4 wire 归一（key 缺失按登记语义处理）→ describe「D1b 合并规则」it 2 / it 3
  * - 用例 7 refetch 全量重新拉取语义 → describe「refetch / dispose」it 1
- * - 补充：在途失效不丢（epoch 检查）、防抖聚合、dispose 生命周期
+ * - 补充：在途失效不丢（epoch 检查）、在途合并聚合、onApplied 同步回调、dispose 生命周期
  *
- * 项目规范：fake timers（vi.useFakeTimers + advanceTimersByTimeAsync），禁真实 sleep。
+ * [message-domain 改造] 防抖定时器已删：markDirty 立即发起拉取，失效风暴靠在途合并
+ * （chainedRefetch）聚合——「窗口内只拉一次」的旧断言随机制退场，改为「在途期间合并为
+ * 结束后一次补充拉取」。
+ *
+ * 项目规范：fake timers（vi.useFakeTimers + advanceTimersByTimeAsync flush 微任务链），禁真实 sleep。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import {
@@ -30,9 +34,6 @@ interface SessionState {
 
 type FetchMock = ReturnType<typeof vi.fn<() => Promise<SessionState>>>
 
-/** 防抖窗口（ms）。取小值缩短用例时间轴，语义与生产配置一致。 */
-const DEBOUNCE_MS = 100
-
 /**
  * 模拟 JSON wire 序列化：值为 undefined 的 key 被丢弃。
  * 真实 RPC 链路（pi get_state 等）经 JSON 序列化后「显式空值」即退化为「key 缺失」。
@@ -43,20 +44,24 @@ function toWire(value: SessionState): SessionState {
 }
 
 function createState(
-  options: { fieldsNullSemantics?: FieldsNullSemantics; diagnosticLabel?: string } = {},
+  options: {
+    fieldsNullSemantics?: FieldsNullSemantics
+    diagnosticLabel?: string
+    onApplied?: (snapshot: SessionState) => void
+  } = {},
 ): { rs: ReplicatedState<SessionState>; fetch: FetchMock } {
   const fetch = vi.fn<() => Promise<SessionState>>()
   const rs = new ReplicatedState<SessionState>({
     fetchSnapshot: fetch,
-    debounceMs: DEBOUNCE_MS,
     diagnosticLabel: options.diagnosticLabel,
+    onApplied: options.onApplied,
     merge: ownerSnapshotMerge,
     fieldsNullSemantics: options.fieldsNullSemantics ?? { sessionName: 'explicit-null' },
   })
   return { rs, fetch }
 }
 
-/** 播种初始快照：refetch 立即拉取一次并应用（绕过防抖）。 */
+/** 播种初始快照：refetch 立即拉取一次并应用（flush 微任务链）。 */
 async function seedSnapshot(
   rs: ReplicatedState<SessionState>,
   fetch: FetchMock,
@@ -76,42 +81,44 @@ describe('ReplicatedState', () => {
     vi.useRealTimers()
   })
 
-  describe('失效与防抖', () => {
-    it('失效不直接写值：事件到达后立即读值为旧快照，防抖窗口内不拉取，窗口到点才应用新值', async () => {
+  describe('失效与在途合并', () => {
+    it('失效不直接写值：事件到达后立即读值为旧快照，markDirty 即发起拉取，完成后应用新值', async () => {
       const { rs, fetch } = createState()
       await seedSnapshot(rs, fetch, { sessionName: '旧名', thinkingLevel: 'high' })
       fetch.mockResolvedValue({ sessionName: '新名', thinkingLevel: 'high' }) // 底层权威值已变更
 
-      rs.markDirty() // 失效事件到达（唯一允许的动作：置 dirty，不写数据）
+      rs.markDirty() // 失效事件到达（唯一允许的动作：置 dirty + 立即拉取，不写数据）
       // 设计约束断言（验收 3）：事件到达后立即读值 = 旧快照——防退化为「事件直写」
       expect(rs.get()).toEqual({ sessionName: '旧名', thinkingLevel: 'high' })
-      expect(fetch).toHaveBeenCalledTimes(1) // 防抖窗口内未发起拉取
+      expect(fetch).toHaveBeenCalledTimes(2) // markDirty 即发起（无防抖窗口）
       expect(rs.isDirty()).toBe(true)
 
-      await vi.advanceTimersByTimeAsync(DEBOUNCE_MS - 1)
-      expect(rs.get()).toEqual({ sessionName: '旧名', thinkingLevel: 'high' }) // 窗口内仍旧值
-      expect(fetch).toHaveBeenCalledTimes(1)
-
       await vi.advanceTimersByTimeAsync(1)
-      expect(fetch).toHaveBeenCalledTimes(2) // 防抖到点，拉取权威快照
       expect(rs.get()).toEqual({ sessionName: '新名', thinkingLevel: 'high' }) // 唯一写路径
       expect(rs.isDirty()).toBe(false)
     })
 
-    it('防抖聚合：窗口内重复 markDirty 重置窗口，只触发一次拉取', async () => {
+    it('在途合并：fetch 在途期间的重复 markDirty 不并发第二次拉取，结束后补充拉取一次', async () => {
       const { rs, fetch } = createState()
-      await seedSnapshot(rs, fetch, { sessionName: 'A' })
+      let resolveFirst!: (value: SessionState) => void
+      fetch.mockImplementationOnce(
+        () =>
+          new Promise<SessionState>((resolve) => {
+            resolveFirst = resolve
+          }),
+      )
+      rs.refetch() // 首次拉取在途（未决）
+
       fetch.mockResolvedValue({ sessionName: 'B' })
+      rs.markDirty() // 在途失效 1：挂起 chainedRefetch
+      rs.markDirty() // 在途失效 2：同样合并
+      expect(fetch).toHaveBeenCalledTimes(1) // 在途期间不并发
 
-      rs.markDirty()
-      await vi.advanceTimersByTimeAsync(40)
-      rs.markDirty() // 第二次失效：重置防抖窗口
-      await vi.advanceTimersByTimeAsync(60) // 距第二次 markDirty 仅 60ms < 100ms
-      expect(fetch).toHaveBeenCalledTimes(1)
-
-      await vi.advanceTimersByTimeAsync(40) // 距第二次 markDirty 满窗口
-      expect(fetch).toHaveBeenCalledTimes(2)
+      resolveFirst({ sessionName: 'A' })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(fetch).toHaveBeenCalledTimes(2) // 在途失效合并为结束后一次补充拉取
       expect(rs.get()).toEqual({ sessionName: 'B' })
+      expect(rs.isDirty()).toBe(false)
     })
   })
 
@@ -123,7 +130,7 @@ describe('ReplicatedState', () => {
       fetch.mockResolvedValue(toWire({ sessionName: undefined, thinkingLevel: 'high' }))
 
       rs.markDirty()
-      await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
+      await vi.advanceTimersByTimeAsync(1)
 
       // 设计约束断言（验收 3）：快照含显式空值覆盖非空旧值——若 wire 归一缺失，
       // key 缺失会被当「字段不动」，旧名永久残留 = 影子状态复活
@@ -138,35 +145,33 @@ describe('ReplicatedState', () => {
 
       fetch.mockResolvedValue({ sessionName: '新名' }) // thinkingLevel / modelId key 缺失且未登记
       rs.markDirty()
-      await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
+      await vi.advanceTimersByTimeAsync(1)
       expect(rs.get()).toEqual({ sessionName: '新名', thinkingLevel: 'high', modelId: 'm-1' })
     })
   })
 
   describe('refetch / dispose', () => {
-    it('refetch 全量重新拉取：绕过防抖立即发起，应用完整快照', async () => {
+    it('refetch 全量重新拉取：立即发起，应用完整快照', async () => {
       const { rs, fetch } = createState()
       await seedSnapshot(rs, fetch, { sessionName: 'A', modelId: 'm-1' })
       fetch.mockResolvedValue({ sessionName: 'B', modelId: 'm-2' })
 
       rs.refetch()
-      expect(fetch).toHaveBeenCalledTimes(2) // 同步立即发起（不等防抖窗口）
+      expect(fetch).toHaveBeenCalledTimes(2) // 同步立即发起
       await vi.advanceTimersByTimeAsync(1)
       expect(rs.get()).toEqual({ sessionName: 'B', modelId: 'm-2' }) // 整快照覆盖
       expect(rs.isDirty()).toBe(false)
-      expect(vi.getTimerCount()).toBe(0) // 未排任何防抖/退避定时器
+      expect(vi.getTimerCount()).toBe(0) // 无任何定时器（无防抖 / 无退避）
     })
 
-    it('dispose：清理防抖定时器，此后失效/重连均不再拉取', async () => {
+    it('dispose：实例退役，此后失效/重连均不再拉取', async () => {
       const { rs, fetch } = createState()
       await seedSnapshot(rs, fetch, { sessionName: 'A' })
       expect(fetch).toHaveBeenCalledTimes(1)
 
       rs.dispose()
-      expect(vi.getTimerCount()).toBe(0) // 定时器已清理
 
       rs.markDirty()
-      expect(vi.getTimerCount()).toBe(0) // 失效不再挂防抖定时器
       expect(rs.isDirty()).toBe(false) // 实例已退役：markDirty 全 no-op（不置 dirty）
 
       rs.refetch()
@@ -203,7 +208,7 @@ describe('ReplicatedState', () => {
   })
 
   describe('在途失效不丢（epoch 检查）', () => {
-    it('fetch 在途期间 markDirty：本次成功快照不清 dirty，防抖定时器仍触发补充拉取', async () => {
+    it('fetch 在途期间 markDirty：本次成功快照不清 dirty，补充拉取收敛到新值', async () => {
       const { rs, fetch } = createState()
       let resolveFetch!: (value: SessionState) => void
       fetch.mockImplementationOnce(
@@ -216,16 +221,54 @@ describe('ReplicatedState', () => {
       rs.refetch() // 拉取发起（在途，未决）
       rs.markDirty() // 失效事件在在途期间到达
       resolveFetch({ sessionName: 'stale' }) // 在途快照是失效前的旧数据
+      // 补充拉取（chainedRefetch）在本次应用的同一微任务链上同步发起——先把第二次 fetch
+      // 也变为受控 promise，才能断言「stale 已应用、补充拉取在途」的中间态
+      let resolveSecond!: (value: SessionState) => void
+      fetch.mockImplementationOnce(
+        () =>
+          new Promise<SessionState>((resolve) => {
+            resolveSecond = resolve
+          }),
+      )
       await vi.advanceTimersByTimeAsync(1)
 
       expect(rs.get()).toEqual({ sessionName: 'stale' }) // 在途快照仍应用（优于无快照）
       expect(rs.isDirty()).toBe(true) // 但 dirty 不被吞：在途失效仍待补充拉取
+      expect(fetch).toHaveBeenCalledTimes(2) // 补充拉取已发起（无定时器等待）
 
-      fetch.mockResolvedValue({ sessionName: 'fresh' })
-      await vi.advanceTimersByTimeAsync(DEBOUNCE_MS) // markDirty 挂的防抖定时器未被撤销
-      expect(fetch).toHaveBeenCalledTimes(2)
+      resolveSecond({ sessionName: 'fresh' })
+      await vi.advanceTimersByTimeAsync(1)
       expect(rs.get()).toEqual({ sessionName: 'fresh' })
       expect(rs.isDirty()).toBe(false)
+    })
+  })
+
+  describe('onApplied 同步回调（message-domain 改造）', () => {
+    it('快照应用后同步回调一次，参数 = 合并后快照；失败路径不回调', async () => {
+      const applied: SessionState[] = []
+      const { rs, fetch } = createState({ onApplied: (s) => applied.push(s) })
+      await seedSnapshot(rs, fetch, { sessionName: 'A' })
+      expect(applied).toEqual([{ sessionName: 'A' }])
+
+      fetch.mockResolvedValue({ sessionName: 'B', modelId: 'm-2' })
+      rs.markDirty()
+      await vi.advanceTimersByTimeAsync(1)
+      // 参数 = 本次应用的归一快照（merge 前形态）；合并视图 = ownerSnapshotMerge 整字段覆盖
+      expect(applied).toEqual([
+        { sessionName: 'A' },
+        { sessionName: 'B', modelId: 'm-2' },
+      ])
+      expect(rs.get()).toEqual({ sessionName: 'B', modelId: 'm-2' })
+
+      fetch.mockRejectedValue(new Error('rpc down'))
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        rs.markDirty()
+        await vi.advanceTimersByTimeAsync(1)
+        expect(applied).toHaveLength(2) // 失败路径不回调（快照未变）
+      } finally {
+        warn.mockRestore()
+      }
     })
   })
 })

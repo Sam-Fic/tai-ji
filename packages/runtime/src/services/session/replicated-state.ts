@@ -8,11 +8,15 @@
  * 空值语义）即数据登记表条目（docs/architecture/data-source-registry.md）。
  *
  * 核心不变量：
- * 1. **事件永不直接写数据**：失效事件只调 markDirty()（置 dirty + 防抖触发重新拉取），
+ * 1. **事件永不直接写数据**：失效事件只调 markDirty()（置 dirty + 立即发起重新拉取），
  *    数据只能经 fetchSnapshot → merge 写入。从结构上防退化为「事件直写」影子状态。
  * 2. **快照失败不清除 dirty**：失败保留上次快照（UI 继续显示旧值），不自动重试；
  *    恢复 = 下一次 markDirty / refetch 失效边沿。
- * 3. **在途失效不丢**（epoch 检查）：fetch 在途期间到达的 markDirty 不会被本次成功
+ * 3. **失效风暴靠在途合并聚合**（无定时器）：markDirty 立即发起拉取；fetch 在途期间
+ *    到达的失效（markDirty / refetch）置 {@link chainedRefetch} 挂起标记，本次 fetch
+ *    结束后补充拉取一次——风暴窗口内任意次失效收敛为「在途 + 结束后一次」，行为级
+ *    验收「切模型后 1s 内更新」由立即拉取 + 毫秒级 RPC 保证。
+ * 4. **在途失效不丢**（epoch 检查）：fetch 在途期间到达的 markDirty 不会被本次成功
  *    快照吞掉——仅当成功快照与发起时同 epoch 才清 dirty / 撤销后续拉取。
  *
  * D1b 两条合并规则内建（docs/architecture/data-source-governance.md §3.3 D1b）：
@@ -76,12 +80,19 @@ export class WireSnapshotSchemaError extends Error {
 export interface ReplicatedStateConfig<T> {
   /** 快照 RPC：权威源唯一读取入口（如 get_state / get_commands）。唯一数据写入来源。 */
   fetchSnapshot: () => Promise<T>
-  /** 失效防抖窗口（ms）：markDirty 后静默 debounceMs 再触发重新拉取，聚合失效风暴。 */
-  debounceMs: number
   /** 合并策略：D1b 规则 1 语义可直接用内建 {@link ownerSnapshotMerge}。 */
   merge: (snapshot: T, current: T) => T
   /** 字段空值语义登记（D1b 规则 2 wire 归一依据）。 */
   fieldsNullSemantics: FieldsNullSemantics
+  /**
+   * 快照应用成功后的同步回调（「派生一次」发布挂钩，message-domain 单快照改造接入）：
+   * applySnapshot 写入合并后快照后同步执行，参数 = **本次应用的归一快照**（merge 前形态
+   * ——消费方用它区分「本次 fetch 无值/部分字段缺失」与「merge 保持旧值」；要读合并后
+   * 最新视图走 .get()）。发布逻辑（如组合派生视图广播）挂在此处即与「快照应用」同拍
+   * 完成——快照应用是唯一发布触发点，调用方不再需要定时器垫拍或 diff 基线。失败路径
+   * 不回调（快照未变）。
+   */
+  onApplied?: (snapshot: T) => void
   /**
    * 诊断标签（可选，code-harden RT-4#3）：失败 warn 日志的实例身份（如 'usage(s1)'）。
    * 缺省 'unnamed-replicated-state'——日志仍产生，但建议实例化时提供以定位 session。
@@ -159,9 +170,8 @@ export class ReplicatedState<T> {
   private dirty = false
   /** 失效代数：每次 markDirty 自增。检查「fetch 在途期间的失效不被成功快照吞掉」。 */
   private invalidationEpoch = 0
-  private debounceTimer: ReturnType<typeof setTimeout> | null = null
   private inFlight = false
-  /** 在途 fetch 期间又有拉取触发（防抖到点/重连）→ 挂起，fetch 结束后补充拉取一次。 */
+  /** 在途 fetch 期间又有拉取触发（markDirty/refetch）→ 挂起，fetch 结束后补充拉取一次。 */
   private chainedRefetch = false
   private disposed = false
 
@@ -172,18 +182,15 @@ export class ReplicatedState<T> {
   /**
    * 失效入口：失效事件（如 session_info_changed）到达时调用。
    *
-   * 只置 dirty + 防抖触发重新拉取，**永不直接写数据**（核心不变量 1）。
-   * 窗口内重复 markDirty 重置防抖定时器（经典防抖，聚合失效风暴为一次拉取）。
+   * 只置 dirty + 立即发起重新拉取，**永不直接写数据**（核心不变量 1）。
+   * 在途期间重复 markDirty 不并发第二次拉取——置 chainedRefetch，本次 fetch 结束后
+   * 补充拉取一次（核心不变量 3：失效风暴聚合靠在途合并，无防抖定时器）。
    */
   markDirty(): void {
     if (this.disposed) return
     this.dirty = true
     this.invalidationEpoch += 1
-    if (this.debounceTimer !== null) clearTimeout(this.debounceTimer)
-    this.debounceTimer = setTimeout(() => {
-      this.debounceTimer = null
-      void this.doFetch()
-    }, this.config.debounceMs)
+    void this.doFetch()
   }
 
   /**
@@ -200,17 +207,17 @@ export class ReplicatedState<T> {
   }
 
   /**
-   * 重连全量重新拉取：绕过防抖立即拉取。调用点：重连 / session 激活后的主动拉取。
+   * 重连全量重新拉取：立即拉取（与 markDirty 同通道；在途时同样走 chainedRefetch 合并）。
+   * 调用点：重连 / session 激活后的主动拉取。
    */
   refetch(): void {
     if (this.disposed) return
     void this.doFetch()
   }
 
-  /** 停止防抖定时器，实例不再拉取。per-session 实例销毁时调用。 */
+  /** 停止拉取，实例退役。per-session 实例销毁时调用（无定时器需清）。 */
   dispose(): void {
     this.disposed = true
-    this.clearDebounceTimer()
   }
 
   /** 拉取一次：wire 归一 → merge 应用；失败退避重试。在途时挂起补充拉取（chainedRefetch）。 */
@@ -245,22 +252,17 @@ export class ReplicatedState<T> {
     }
   }
 
-  /** 应用归一后的快照。首份快照直接落位（无 current 可合并）。 */
+  /** 应用归一后的快照。首份快照直接落位（无 current 可合并）；应用后同步回调 onApplied。 */
   private applySnapshot(normalized: T, epochAtStart: number): void {
     this.snapshot =
       this.snapshot === undefined ? normalized : this.config.merge(normalized, this.snapshot)
+    // 「派生一次」发布挂钩：与快照应用同拍同步执行（无定时器垫拍）；参数 = 本次应用的
+    // 归一快照（merge 前形态，见 config.onApplied JSDoc——merge 后视图无法区分「本次
+    // fetch 无值」与「保持旧值」）。
+    this.config.onApplied?.(normalized)
     if (epochAtStart === this.invalidationEpoch) {
-      // 拉取期间无新失效：数据新鲜 → 清 dirty、撤销冗余的后续拉取
+      // 拉取期间无新失效：数据新鲜 → 清 dirty（在途失效由 chainedRefetch 补充拉取兜住）
       this.dirty = false
-      this.clearDebounceTimer()
-    }
-    // 拉取期间有 markDirty：dirty 保持 true；markDirty 已重挂防抖定时器，失效不丢
-  }
-
-  private clearDebounceTimer(): void {
-    if (this.debounceTimer !== null) {
-      clearTimeout(this.debounceTimer)
-      this.debounceTimer = null
     }
   }
 

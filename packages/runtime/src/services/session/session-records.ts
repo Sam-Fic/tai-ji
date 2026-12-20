@@ -106,7 +106,6 @@ import { toErrorMessage } from '../../utils/errors.js'
 import { withFileLockSync } from '../../utils/file-lock.js'
 import { atomicWrite } from '../../utils/fs-utils.js'
 import { isEntryNotFoundError } from './trace-sync.js'
-import { SCALAR_STATE_DEBOUNCE_MS } from './replicated-states.config.js'
 import { LateBoundSkillSource, SkillInjector } from './skill-injector.js'
 import { publishSkillNotices } from './skill-notice-publisher.js'
 import type { IMessageBus } from '../message-bus/message-bus.js'
@@ -118,6 +117,14 @@ import type { SessionRegisteredSource } from './session-state-projection.js'
  * 错误，不静默放大读取窗口）。
  */
 const SUBAGENT_ACTION_RESULT_MAX_BYTES = 262_144
+
+/**
+ * record-entry 失效防抖窗口（ms）：subagent/workflow 记录域的失效信号风暴聚合为一次
+ * get_entries 增量重拉。独立机制（与标量快照的 ReplicatedState 无关——后者已改在途合并，
+ * 无定时器）；本域失效源是离散的 entry 追加信号，防抖窗口合并同拍多源信号（多记录域
+ * 同拍失效只扫一次文件），窗口内的合并语义见 invalidateRecordEntries。
+ */
+const RECORD_ENTRY_DEBOUNCE_MS = 300
 
 /** [U3 D3 校准锚] 预算字节换算的吞吐口径（KB/ms）：设计 D3 证据段 2026-10-31 本机成本模型实测 ~340MB/s；实施期同形态复测 ~655MB/s，按保守口径定档。 */
 const QUERY_BUDGET_THROUGHPUT_KB_PER_MS = 340
@@ -608,7 +615,7 @@ export class SessionRecords {
     cache.debounceTimer = setTimeout(() => {
       cache.debounceTimer = null
       void this.refreshRecordEntries(sessionId, 'invalidate')
-    }, SCALAR_STATE_DEBOUNCE_MS)
+    }, RECORD_ENTRY_DEBOUNCE_MS)
   }
 
   /**

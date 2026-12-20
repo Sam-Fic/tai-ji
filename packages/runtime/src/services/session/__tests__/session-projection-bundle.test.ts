@@ -30,7 +30,7 @@ import { SessionHistoryReader } from '../history-reader.js';
 import { scanTurnBoundariesForward, verifyTurnBoundaries } from '../../../infra/pi/turn-index-scanner.js';
 import { createProjectionBusView } from '../projection-bus-view.js';
 import type { ReplicatedState } from '../replicated-state.js';
-import { ThinkingLevelSnapshot, type ModelIdSnapshot } from '../replicated-states.config.js';
+import type { SessionScalarsSnapshot } from '../replicated-states.config.js';
 import { getRuntimeCheckpointStore, initRuntimeCheckpointStore } from '../runtime-checkpoint.js';
 import { cascadeDeleteSessionContent, type SessionContentCascadeDeps } from '../session-content-cascade.js';
 import { createSessionDeliveryRegistry, type SessionDeliveryDeps } from '../session-delivery-registry.js';
@@ -1292,10 +1292,14 @@ function scalarStub<T>(value: T | undefined): ReplicatedState<T> {
 
 
 function liveStatesStub(modelId: string | undefined, thinkingLevel: string | undefined): SessionStateLiveStates {
-  return {
-    modelId: scalarStub<ModelIdSnapshot>(modelId === undefined ? undefined : { modelId }),
-    thinkingLevel: scalarStub<ThinkingLevelSnapshot>(thinkingLevel === undefined ? undefined : { thinkingLevel }),
-  }
+  // message-domain 单快照改造：两标量合成一个 scalars 快照（undefined = 快照未就绪）
+  const snapshot = modelId === undefined && thinkingLevel === undefined
+    ? undefined
+    : {
+        ...(modelId === undefined ? {} : { modelId }),
+        ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+      }
+  return { scalars: scalarStub(snapshot) }
 }
 
 

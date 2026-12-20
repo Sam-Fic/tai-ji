@@ -27,7 +27,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { SessionStateProjection, type SessionStateProjectionDeps } from '../session-state-projection.js'
 import { MessageBus } from '../../message-bus/message-bus.js'
-import { SCALAR_STATE_DEBOUNCE_MS } from '../replicated-states.config.js'
 import { isGeneratingTurn } from '../types.js'
 import type { IManagedSessionView } from '../types.js'
 import type { IPiEngine, IProcessManager } from '../../ports/pi-engine.js'
@@ -108,7 +107,7 @@ function makeLifecycle() {
   }
 }
 
-/** 播种 + 推进到快照落定与 setTimeout 0 发布宏任务全部执行完。 */
+/** 播种 + 推进到快照落定（发布在 onApplied 同步执行，随微任务链完成）。 */
 async function settle(projection: SessionStateProjection, sessionId = 's1') {
   projection.registerReplicatedStates(sessionId)
   await vi.advanceTimersByTimeAsync(0)
@@ -137,11 +136,9 @@ function statsNullResponse(contextWindow = 128000): Record<string, unknown> {
   return { contextUsage: { tokens: null, contextWindow, percent: null } }
 }
 
-/** 推进 markDirty 防抖到点 → fetch 链微任务 → setTimeout 0 发布宏任务的完整收敛链。 */
+/** markDirty 即拉取（无防抖）：flush fetch 链微任务 → onApplied 同步发布的完整收敛链。 */
 async function settleDirty(): Promise<void> {
-  await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS) // 防抖到点，doFetch 发起
-  await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS) // fetch 链完成，发布 setTimeout(0) 挂上并到点
-  await vi.advanceTimersByTimeAsync(0)
+  await vi.advanceTimersByTimeAsync(1)
 }
 
 /** context.update 帧的 payload 视图（压缩估算段断言锚）。 */
@@ -160,15 +157,15 @@ afterEach(() => {
 // ── 订阅播种（S5 订阅者换人的模块侧行为）──
 
 describe('subscribe：onSessionRegistered 播种接线', () => {
-  it('handler 注册进 source，触发即播种四实例并 refetch 立即拉取（get_state 两实例各一次 + stats/commands 各一次）', async () => {
+  it('handler 注册进 source，触发即播种三实例并 refetch 立即拉取（scalars/usage/commands 各一次）', async () => {
     const env = makeEnv()
     const lifecycle = makeLifecycle()
     env.projection.subscribe(lifecycle)
     expect(lifecycle.handlerCount()).toBe(1)
 
     lifecycle.emit('s1')
-    // thinkingLevel / modelId 是两个实例，各经 fetchStateSnapshot 拉一次 get_state
-    expect(env.client.getState).toHaveBeenCalledTimes(2)
+    // message-domain 单快照改造：scalars 一次 get_state 覆盖 modelId + thinkingLevel 两字段
+    expect(env.client.getState).toHaveBeenCalledTimes(1)
     expect(env.client.getSessionStats).toHaveBeenCalledTimes(1)
     expect(env.client.getCommands).toHaveBeenCalledTimes(1)
     expect(env.projection.getReplicatedStates('s1')).toBeDefined()
@@ -186,7 +183,7 @@ describe('subscribe：onSessionRegistered 播种接线', () => {
     expect(second).not.toBe(first)
     // 旧实例已 dispose：refetch no-op（调用计数不再增长），新实例接管拉取
     const stateCalls = (env.client.getState as ReturnType<typeof vi.fn>).mock.calls.length
-    first!.modelId.refetch()
+    first!.scalars.refetch()
     expect((env.client.getState as ReturnType<typeof vi.fn>).mock.calls.length).toBe(stateCalls)
   })
 })
@@ -223,25 +220,25 @@ describe('快照派生视图：fetch 成功后挂钩发布（「派生视图生�
     expect(ctx[0].payload).toEqual({ sessionId: 's1' })
   })
 
-  it('diff 抑制：同值 state_changed 组合不重复发帧（基线命中）', async () => {
+  it('同值失效重新拉取接受重复帧（message-domain：diff 基线已删，帧频 = 快照应用频度）', async () => {
     const env = makeEnv()
     await settle(env.projection)
     expect(messagesOf(publishedCalls(env.publishSpy), 'session.state_changed')).toHaveLength(1)
-    // 同值失效重新拉取（防抖到点 → get_state 同值快照 → 挂钩再发布 → diff 抑制）
-    env.projection.getReplicatedStates('s1')!.modelId.markDirty()
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS)
+    // 同值失效重新拉取（markDirty 即拉取 → get_state 同值快照 → onApplied 再发布，同值重复帧）
+    env.projection.getReplicatedStates('s1')!.scalars.markDirty()
+    await vi.advanceTimersByTimeAsync(1)
     expect((env.client.getState as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThanOrEqual(2)
-    expect(messagesOf(publishedCalls(env.publishSpy), 'session.state_changed')).toHaveLength(1)
+    expect(messagesOf(publishedCalls(env.publishSpy), 'session.state_changed')).toHaveLength(2)
   })
 
-  it('快照缺失 fallback 双写缓存：get_state 失败退避窗口内 payload 用 session 缓存值', async () => {
+  it('get_state 失败不发 state_changed 帧（message-domain：发布随快照应用，失败路径无应用）', async () => {
     const env = makeEnv({ state: vi.fn(async () => { throw new Error('pi dead') }) })
     await settle(env.projection)
-    // modelId / thinkingLevel fetch 全失败（退避重试排程中），state_changed 挂钩（finally 路径）
-    // 仍发帧——payload fallback 到 session.modelId / thinkingLevel 双写缓存
+    // scalars fetch 失败（退避重试排程中）：快照未应用 → onApplied 不触发 → 无帧。
+    // fallback 双写缓存语义保留在 payload 派生层（快照缺失字段 fallback session 缓存），
+    // 由值变恢复后的发布帧承载（publishStateChangedFromSnapshot 注释）。
     const stateChanged = messagesOf(publishedCalls(env.publishSpy), 'session.state_changed')
-    expect(stateChanged).toHaveLength(1)
-    expect(stateChanged[0].payload).toEqual({ sessionId: 's1', modelId: 'fallback/model', thinkingLevel: 'low' })
+    expect(stateChanged).toHaveLength(0)
   })
 
   it('销毁检查：session 已从 Map 删除时 fetch 落定不 publish（防 bus 重建已 clearSession 的 entry）', async () => {
@@ -265,19 +262,18 @@ describe('快照派生视图：fetch 成功后挂钩发布（「派生视图生�
   })
 })
 
-// ── 副作用域（markDirty / 防抖 / sidecar 兜底 / 终态映射）──
+// ── 副作用域（markDirty / sidecar 兜底 / 终态映射）──
 
 describe('副作用域：applyContextUpdate / handleTurn* / fetchAndBroadcastContext', () => {
-  it('applyContextUpdate：事件只失效——防抖窗口内不重新拉取，到点后重新拉取 get_session_stats', async () => {
+  it('applyContextUpdate：事件只失效——markDirty 即重新拉取 get_session_stats，成功快照清 dirty', async () => {
     const env = makeEnv()
     await settle(env.projection)
     const before = (env.client.getSessionStats as ReturnType<typeof vi.fn>).mock.calls.length
 
     env.projection.applyContextUpdate('s1', 999, 999)
     expect(env.projection.getReplicatedStates('s1')!.usage.isDirty()).toBe(true)
-    expect((env.client.getSessionStats as ReturnType<typeof vi.fn>).mock.calls.length).toBe(before) // 未到防抖窗口
 
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS)
+    await vi.advanceTimersByTimeAsync(1)
     expect((env.client.getSessionStats as ReturnType<typeof vi.fn>).mock.calls.length).toBe(before + 1)
     expect(env.projection.getReplicatedStates('s1')!.usage.isDirty()).toBe(false) // 成功快照清 dirty
   })
@@ -332,7 +328,7 @@ describe('副作用域：applyContextUpdate / handleTurn* / fetchAndBroadcastCon
 
 // ── 销毁清理（Facade removeSessionEntry 第 12 步直调面）──
 
-describe('onSessionDisposed：实例组与 diff 基线清理', () => {
+describe('onSessionDisposed：实例组清理', () => {
   it('dispose 后 markDirty/refetch 不再拉取 + 访问器清空 + 幂等', async () => {
     const env = makeEnv()
     await settle(env.projection)
@@ -342,22 +338,22 @@ describe('onSessionDisposed：实例组与 diff 基线清理', () => {
     env.projection.onSessionDisposed('s1')
     expect(env.projection.getReplicatedStates('s1')).toBeUndefined()
 
-    states.usage.markDirty() // dispose 后 no-op：不置 dirty、不排防抖
-    states.modelId.refetch()
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 100)
+    states.usage.markDirty() // dispose 后 no-op：不置 dirty、不拉取
+    states.scalars.refetch()
+    await vi.advanceTimersByTimeAsync(100)
     expect((env.client.getState as ReturnType<typeof vi.fn>).mock.calls.length).toBe(stateCalls)
 
     expect(() => env.projection.onSessionDisposed('s1')).not.toThrow() // 幂等
   })
 
-  it('diff 基线随销毁清除：同 id 重建播种后同值组合重新发帧（不误判同值）', async () => {
+  it('同 id 重建播种后同值组合重新发帧（发布随新实例快照应用，与旧实例无关联）', async () => {
     const env = makeEnv()
     await settle(env.projection)
     expect(messagesOf(publishedCalls(env.publishSpy), 'session.state_changed')).toHaveLength(1)
 
     env.projection.onSessionDisposed('s1')
     await settle(env.projection) // 同 id 重建 + 同值快照落定
-    expect(messagesOf(publishedCalls(env.publishSpy), 'session.state_changed')).toHaveLength(2) // 基线已清 → 重新发帧
+    expect(messagesOf(publishedCalls(env.publishSpy), 'session.state_changed')).toHaveLength(2) // 新实例应用 → 重新发帧
   })
 })
 

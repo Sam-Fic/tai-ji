@@ -45,10 +45,12 @@ import {
   SessionRecords,
   RECORD_RECONCILE_SCAN_BUDGET_MS,
 } from '../session-records.js'
-import { SCALAR_STATE_DEBOUNCE_MS } from '../replicated-states.config.js'
 // [event-push-channel] 运行日志推送喂入生产路径路由（SessionRecords 构造期注册 sink）——
 // workflow 域派生信号唯一喂入源（E28 后 workflowRecordEntries 条目不再被扫描）
 import { routeLogReport } from '../log-report-router.js'
+
+/** record-entry 失效防抖窗口（ms）：与 session-records.invalidateRecordEntries 的防抖等值（该域防抖仍在，与标量快照无关）。 */
+const RECORD_ENTRY_DEBOUNCE_MS = 300
 
 /** 本文件专属数据目录（hoisted：vi.mock 工厂内引用）——见文件头「数据目录隔离」段。 */
 const dataDirRef = vi.hoisted(() => ({ dir: '' }))
@@ -200,7 +202,7 @@ function registerSession(records: SessionRecords): (sessionId: string) => void {
 
 /** 推进防抖并等待在途拉取落定。 */
 async function flushDebounce(): Promise<void> {
-  await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS)
+  await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS)
 }
 
 /** 按帧类型过滤 publish 调用（消息形状由调用处断言收窄，与 session-records.test.ts 同宽松度）。 */
@@ -576,7 +578,7 @@ describe.skipIf(
     client.getEntries.mockResolvedValue({ data: { entries, leafId: 'e-plan' } })
     fire('s1')
     records.invalidateRecordEntries('s1', 'subagent-record')
-    await new Promise<void>((resolve) => { setTimeout(resolve, SCALAR_STATE_DEBOUNCE_MS + 50) })
+    await new Promise<void>((resolve) => { setTimeout(resolve, RECORD_ENTRY_DEBOUNCE_MS + 50) })
     for (let i = 0; i < 20; i++) {
       pushRunReport(`run-${i}`, [wf2Event({ type: 'run.created', seq: 1, runId: `run-${i}`, mainSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/t.js', scriptSource: 'const x = 1', args: {} }), wf2Event({ type: 'run.settled', seq: 2, outcome: 'done' })])
     }
@@ -740,7 +742,7 @@ describe('U6d invalidateDerivedState 撤回失效契约', () => {
       return { data: { entries: postRevokeEntries(), leafId: 'e-lbl' } } as GetEntriesResult
     })
     records.invalidateRecordEntries('s1', 'subagent-record')
-    vi.advanceTimersByTime(SCALAR_STATE_DEBOUNCE_MS) // 同步触发防抖（拉取挂起在途）
+    vi.advanceTimersByTime(RECORD_ENTRY_DEBOUNCE_MS) // 同步触发防抖（拉取挂起在途）
 
     // 撤回失效落在增量轮在途
     records.invalidateDerivedState('s1')

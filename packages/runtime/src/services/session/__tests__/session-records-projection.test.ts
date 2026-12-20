@@ -33,7 +33,6 @@ import type { IProcessManager, IPiEngine } from '../../ports/pi-engine.js'
 import type { ISessionStore } from '../../ports/session.js'
 import { EventInterpreter } from '../event-interpreter.js'
 import { routeLogReport } from '../log-report-router.js'
-import { SCALAR_STATE_DEBOUNCE_MS } from '../replicated-states.config.js'
 import type { SessionRecordsDeps } from '../session-records.js'
 import { SessionRecords, encodeDirectiveText, filterReadableWorkflowSignals } from '../session-records.js'
 import type { SessionRegisteredSource } from '../session-state-projection.js'
@@ -44,6 +43,9 @@ import { extractWorkflowsFromSessionFile } from '../workflow-extractor.js'
 import { projectSubagentModelDetailIntoRuns } from '../workflow-record-projection.js'
 // [U3 D3] 同步预算/异步读入用例族：分片扫描器行为直测（软预算行边界停 + 字节级 carry）
 import { scanRecordFamilyEntriesFromSessionFile, scanRecordFamilyInSegments, type RecordFamilyScanResult } from '../session-file-extraction.js'
+
+/** record-entry 失效防抖窗口（ms）：与 session-records.invalidateRecordEntries 的防抖等值（该域防抖仍在，与标量快照无关）。 */
+const RECORD_ENTRY_DEBOUNCE_MS = 300
 
 const loggerInfo = vi.mocked((await import('../../../infra/logger.js')).logger.info)
 const loggerWarn = vi.mocked((await import('../../../infra/logger.js')).logger.warn)
@@ -58,7 +60,7 @@ describe('plan-state-first-entry-frame', () => {
  *   pi 广播 entry_appended(plan-state)
  *     → EventAdapter.handleEntryAppended（翻译 record-entry-appended）
  *     → EventInterpreter.handleConversationEvent → onRecordEntriesInvalidated
- *     → SessionRecords.invalidateRecordEntries（防抖 SCALAR_STATE_DEBOUNCE_MS）
+ *     → SessionRecords.invalidateRecordEntries（防抖 RECORD_ENTRY_DEBOUNCE_MS）
  *     → refreshRecordEntries（getEntries 全量，cursor=null 首次拉取）
  *     → applyRecordEntries → mergePlanState → publishRecordChanges
  *     → MessageBus.publish（state 类 typeKey='plan'：stateSnapshot 覆盖 + 定向推送订阅 ws）
@@ -187,7 +189,7 @@ describe('全链：首个 plan-state entry → session.planState 帧及时发布
     p.emitPiEvent(piEntryAppendedEvent('plan-state', PLAN_ENTRY_DATA))
 
     // 帧未发布于防抖窗口内（300ms 削峰语义保持：提前到 299ms 仍零帧）
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS - 1)
+    await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS - 1)
     expect(planStateFrames(p.received)).toHaveLength(0)
 
     await vi.advanceTimersByTimeAsync(1)
@@ -207,7 +209,7 @@ describe('全链：首个 plan-state entry → session.planState 帧及时发布
 
     // 订阅尚未建立（renderer 激活竞态窗口）：帧照常发布
     p.emitPiEvent(piEntryAppendedEvent('plan-state', PLAN_ENTRY_DATA))
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS)
+    await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS)
     expect(planStateFrames(p.received)).toHaveLength(0) // 无订阅者：无直推
 
     // 订阅建立（切回/重连）：stateSnapshot 回放恢复
@@ -225,12 +227,12 @@ describe('全链：首个 plan-state entry → session.planState 帧及时发布
     p.makeAdapter('s1').attach(p.client)
 
     p.emitPiEvent(piEntryAppendedEvent('plan-state', PLAN_ENTRY_DATA))
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS)
+    await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS)
     expect(planStateFrames(p.received)).toHaveLength(1)
 
     // 同值 entry（state 无变化不写新 entry 的探索期后首次重写同值）——水位 diff 恒等零帧
     p.emitPiEvent(piEntryAppendedEvent('plan-state', PLAN_ENTRY_DATA))
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS)
+    await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS)
     expect(planStateFrames(p.received)).toHaveLength(1)
   })
 
@@ -242,7 +244,7 @@ describe('全链：首个 plan-state entry → session.planState 帧及时发布
 
     // renderer 订阅窗口（真机 20:09:35.89-20:18:24 订阅未建立）：publish 照常发生但丢弃
     p.emitPiEvent(piEntryAppendedEvent('plan-state', PLAN_ENTRY_DATA))
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS)
+    await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS)
     expect(planStateFrames(p.received)).toHaveLength(0) // 无订阅者：无直推（真机 20:09:36.204）
 
     // agent_settled 路径同样不补（publish 调用已完成，水位已推进——对账路径只覆盖 publish 跳丢形态）
@@ -339,7 +341,7 @@ function registerSession(records: SessionRecords): (sessionId: string) => void {
 
 /** 推进防抖并等待在途拉取落定。 */
 async function flushDebounce(): Promise<void> {
-  await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS)
+  await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS)
 }
 
 /** 冲刷微任务（对账路径的 fire-and-forget 拉取落定）。 */
@@ -1060,7 +1062,7 @@ describe('详情载荷字段侧 — publishRecordChanges live 帧出口', () => 
       const fire = registerSession(records)
       fire('main-1') // 激活派生缓存（未注册 session 的失效是 no-op）
       records.invalidateRecordEntries('main-1', 'subagent-record')
-      await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+      await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS + 50)
 
       const subagentFrames = publish.mock.calls.filter(
         (call) => (call[1] as { type?: string }).type === 'session.subagents',
@@ -1304,7 +1306,7 @@ async function setupFirstTurn(records: SessionRecords, client: ReturnType<typeof
   records.subscribe({ onSessionRegistered: (h) => { handlers.push(h) } })
   for (const h of handlers) h(SID)
   records.invalidateRecordEntries(SID, 'subagent-record')
-  await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS)
+  await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS)
   void client
 }
 
@@ -1505,7 +1507,7 @@ describe('SessionRecords workflowUpdate 发射链路 — 信号发出时数据�
     const harness = makeHarness([])
     harness.register()
 
-    // 失效信号（防抖 SCALAR_STATE_DEBOUNCE_MS=300 后拉取对账；派生视图 = 运行日志 fold 冷读）
+    // 失效信号（防抖 RECORD_ENTRY_DEBOUNCE_MS=300 后拉取对账；派生视图 = 运行日志 fold 冷读）
     harness.records.invalidateRecordEntries('sid-gate', 'subagent-record')
     await vi.advanceTimersByTimeAsync(300)
     await vi.waitFor(() => {

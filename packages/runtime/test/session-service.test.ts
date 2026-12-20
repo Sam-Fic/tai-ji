@@ -174,7 +174,6 @@ import { applySessionOccupancyTransition } from '../src/services/session/event-i
 import {
   createSessionDeliveryRegistry,
 } from '../src/services/session/session-delivery-registry.js'
-import { SCALAR_STATE_DEBOUNCE_MS } from '../src/services/session/replicated-states.config.js'
 import { encodeDirectiveText } from '../src/services/session/session-records.js'
 import { PiConfigStore } from '../src/infra/pi/pi-config-store.js'
 import { PiSessionStore } from '../src/infra/pi/session-store.js'
@@ -505,12 +504,12 @@ async function seedUsageSnapshot(
  * （fake timers 推进，替换旧「真 timers 固定睡 400ms」）。
  *
  * 调用契约：vi.useFakeTimers() 须在触发动作（seedSession/switchModel/applyContextUpdate/
- * fetchAndBroadcastContext 等）之前安装——防抖/挂钩定时器必须挂 fake 时钟，advance 才能推进。
- * 推进 SCALAR_STATE_DEBOUNCE_MS + 50 覆盖整链：防抖到点 → fetch（client 全 mock，微任务
- * 即时落定）→ 挂钩 setTimeout 0 宏任务发布；随后还原真 timers。
+ * fetchAndBroadcastContext 等）之前安装——advanceTimersByTimeAsync flush 微任务链需要 fake
+ * 时钟语境。推进覆盖整链：markDirty 即拉取（message-domain 改造，无防抖）→ fetch（client
+ * 全 mock，微任务即时落定）→ onApplied 同步发布；随后还原真 timers。
  */
 async function waitForSnapshotPublish(): Promise<void> {
-  await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+  await vi.advanceTimersByTimeAsync(50)
   vi.useRealTimers()
 }
 
@@ -631,8 +630,7 @@ afterEach(() => {
     for (const sid of sids()) {
       const states = service.getScalarReplicatedStates(sid)
       if (states) {
-        states.thinkingLevel.dispose()
-        states.modelId.dispose()
+        states.scalars.dispose()
         states.usage.dispose()
         states.commands.dispose()
       }
@@ -1207,6 +1205,12 @@ describe('SessionService · Facade', () => {
       const { id, client } = await setup.seedSession()
       // 不注入 resolver；快照播种 inputTokens（usage 真值经 context.update 帧透出）
       await seedUsageSnapshot(setup, id, client, { tokens: 5000, contextWindow: 100000, percent: 5 })
+      // message-domain 单快照改造：state_changed 发布随 scalars 快照应用（onApplied）——
+      // getState 须返回合法标量形态，否则 'required' 归一失败即无帧（发布随应用语义）
+      vi.mocked(client.getState).mockResolvedValue({
+        thinkingLevel: 'medium',
+        model: { provider: 'anthropic', id: 'claude-x' },
+      })
 
       vi.useFakeTimers()
       await setup.service.switchModel(id, 'anthropic' as ProviderId, 'claude-x')
@@ -1226,22 +1230,21 @@ describe('SessionService · Facade', () => {
       })
     })
 
-    it('get_state 失败时不阻塞：快照播种失败，payload 回退缓存值（fetch 失败兜底发布）', async () => {
+    it('get_state 失败不反噬主链路：无 state_changed 帧（message-domain：发布随快照应用，失败路径无应用）、switchModel 正常返回生效值', async () => {
       const { id, client } = await setup.seedSession()
-      // thinkingLevel 过渡期缓存播种（getSummary fallback 值）：经公开 setThinkingLevel
-      // 写入（旧 setThinkingLevelCache 直写缓存已随 W12 移交死代码删除）
       await setup.service.setThinkingLevel(id, 'medium')
-      // W12：get_state 持续失败 → modelId/thinkingLevel 实例退避重试、快照缺失 →
-      // fetch 落定兜底发布（对齐旧 broadcastSessionState「失败不阻塞、thinkingLevel 回退缓存」）
+      // get_state 持续失败 → scalars 快照未应用 → onApplied 不触发 → 无 state_changed 帧
+      //（message-domain 改造：旧「fetch 失败兜底发布 fallback 缓存帧」随发布随应用语义退场，
+      // 失败保留 dirty + 退避重试，恢复后下一成功快照的发布帧携带缓存 fallback 值）
       vi.mocked(client.getState).mockRejectedValue(new Error('get_state boom'))
 
       vi.useFakeTimers()
-      await setup.service.switchModel(id, 'anthropic' as ProviderId, 'claude-x')
+      const effective = await setup.service.switchModel(id, 'anthropic' as ProviderId, 'claude-x')
       await waitForSnapshotPublish()
 
+      expect(effective).toBe('anthropic/claude-x') // 读回失败 fallback 请求值，主链路不受阻
       const stateChanged = findBroadcast(setup, 'session.state_changed')
-      expect(stateChanged).toBeDefined()
-      expect(stateChanged!.payload).toMatchObject({ thinkingLevel: 'medium' })
+      expect(stateChanged).toBeUndefined()
     })
   })
 

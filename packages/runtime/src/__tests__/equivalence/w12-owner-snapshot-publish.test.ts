@@ -20,7 +20,6 @@ import { SessionService } from '../../services/session/session-service.js'
 import { EventInterpreter } from '../../services/session/event-interpreter.js'
 import type { PiTranslatedEvent } from '../../services/session/types.js'
 import { MessageBus } from '../../services/message-bus/message-bus.js'
-import { SCALAR_STATE_DEBOUNCE_MS } from '../../services/session/replicated-states.config.js'
 import type { IMessageBroker } from '../../interfaces.js'
 import type { IPiEngine, IProcessManager, PiCommandInfo } from '../../services/ports/pi-engine.js'
 import type { BusClient } from '../../services/message-bus/types.js'
@@ -102,7 +101,7 @@ describe('W12 阶段 2：context.update publish 数据源 = usage 实例快照�
     await vi.advanceTimersByTimeAsync(1) // 播种（contextUsage 旧值 5000/128000/3.9 派生视图）
 
     fx.svc.applyContextUpdate(sid, 8000, 8000) // turn_end 事件（W12 后只失效）
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50) // 防抖 + fetch + 挂钩发布
+    await vi.advanceTimersByTimeAsync(50) // 防抖 + fetch + 挂钩发布
 
     const late = fx.bus.subscribe(sid, createMockWs())
     const snapshotMsg = findStateMsg(late.stateSnapshot, 'context.update')
@@ -126,7 +125,7 @@ describe('W12 阶段 2：context.update publish 数据源 = usage 实例快照�
 
     // 事件即时值 9999 与权威 7000 刻意不同——切换前广播 9999（事件直转发），切换后广播快照 7000
     fx.svc.applyContextUpdate(sid, 9999, 9999)
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(50)
 
     const late = fx.bus.subscribe(sid, createMockWs())
     const snapshotMsg = findStateMsg(late.stateSnapshot, 'context.update')
@@ -152,7 +151,7 @@ describe('W12 阶段 2：context.update publish 数据源 = usage 实例快照�
     // 实例快照经 ownerSnapshotMerge 保持旧值（空快照不覆盖——无值态值要等新 turn）。
     fx.client.getSessionStats.mockResolvedValue({ contextUsage: { tokens: null, contextWindow: 128000, percent: null } })
     fx.svc.applyContextUpdate(sid, 0, 0)
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(50)
 
     const late = fx.bus.subscribe(sid, createMockWs())
     const snapshotMsg = findStateMsg(late.stateSnapshot, 'context.update')
@@ -190,7 +189,7 @@ describe('W12 阶段 3：session.state_changed payload 全字段来自实例快�
     })
 
     await fx.svc.switchModel(sid, 'p' as unknown as Parameters<typeof fx.svc.switchModel>[1], 'model-b')
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(50)
 
     const late = fx.bus.subscribe(sid, createMockWs())
     // D1 协议收敛：state_changed payload 仅 sessionId/modelId/thinkingLevel（usage 三字段已删）。
@@ -200,10 +199,9 @@ describe('W12 阶段 3：session.state_changed payload 全字段来自实例快�
       modelId: 'p/model-b',
       thinkingLevel: 'medium',
     })
-    // usage 终态仍收敛（switchModel 失效 → 防抖重新拉取）：快照与 context.update last-value 同值
+    // usage 终态仍收敛（switchModel 失效 → markDirty 即拉取）：快照与 context.update last-value 同值
     const states = fx.svc.getScalarReplicatedStates(sid)
-    expect(states?.modelId.get()).toEqual({ modelId: 'p/model-b' })
-    expect(states?.thinkingLevel.get()).toEqual({ thinkingLevel: 'medium' })
+    expect(states?.scalars.get()).toEqual({ modelId: 'p/model-b', thinkingLevel: 'medium' })
     expect(states?.usage.get()).toEqual({ inputTokens: 20000, contextLimit: 100000, usagePercent: 20 })
     expect(findStateMsg(late.stateSnapshot, 'context.update')?.payload).toEqual({
       sessionId: sid,
@@ -234,7 +232,7 @@ describe('W12 阶段 3：session.state_changed payload 全字段来自实例快�
     })
   })
 
-  it('diff 抑制：失效驱动重新拉取（同值）不重复发 state_changed 帧；值变恢复发帧（U6：30s 周期兜底已删）', async () => {
+  it('发布频度 = 快照应用频度：无失效零重复帧（30s 周期兜底已删）；值变失效即发帧（message-domain：diff 基线已删，接受同值重复帧）', async () => {
     const fx = makeFixture()
     const sid = 'w12-state-diff'
     const ws = createMockWs()
@@ -251,7 +249,7 @@ describe('W12 阶段 3：session.state_changed payload 全字段来自实例快�
     expect(countStateChanged()).toBe(1)
 
     // 权威翻新后失效驱动重新拉取（switchModel RPC 成功响应 markDirty，替代旧周期 poll）：
-    // 组合值变化 → 恢复发帧
+    // 组合值变化 → 快照应用 → onApplied 同步发帧
     fx.client.getState.mockResolvedValue({
       sessionName: 'w12',
       thinkingLevel: 'high',
@@ -259,7 +257,7 @@ describe('W12 阶段 3：session.state_changed payload 全字段来自实例快�
       pendingMessageCount: 0,
     })
     await fx.svc.switchModel(sid, 'p' as never, 'model-a')
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(50)
     expect(countStateChanged()).toBe(2)
     const late = fx.bus.subscribe(sid, createMockWs())
     expect(findStateMsg(late.stateSnapshot, 'session.state_changed')?.payload).toMatchObject({
@@ -424,11 +422,12 @@ describe('W12 阶段 1：session.commands publish 数据源 = commands 实例快
       commands: seeded,
     })
 
-    // 权威翻新 + 查询即失效（renderer 主动 getCommands）：防抖重新拉取后挂钩刷新 last-value。
-    // mock 调用序：#1 播种（seeded）→ #2 查询 RPC → #3 防抖重新拉取（#2/#3 起权威值 = renewed）
-    fx.client.getCommands.mockResolvedValueOnce(seeded).mockResolvedValue(renewed)
+    // 权威翻新 + 查询即失效（renderer 主动 getCommands）：markDirty 即拉取（message-domain
+    // 改造，无防抖），重拉完成经 onApplied 挂钩刷新 last-value。mock：#1 播种（seeded）后
+    // 恒 renewed——查询 RPC 与实例重拉各自消费 client.getCommands，时序无关（两者值同 renewed）
+    fx.client.getCommands.mockResolvedValue(renewed)
     await fx.svc.getCommands(sid)
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(50)
     const late2 = fx.bus.subscribe(sid, createMockWs())
     expect(findStateMsg(late2.stateSnapshot, 'session.commands')?.payload).toEqual({
       sessionId: sid,

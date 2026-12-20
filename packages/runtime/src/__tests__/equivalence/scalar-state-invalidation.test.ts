@@ -17,11 +17,7 @@ import type { ProviderId } from '@taiji/shared'
 import { EventInterpreter } from '../../services/session/event-interpreter.js'
 import { SessionService } from '../../services/session/session-service.js'
 import { ReplicatedState } from '../../services/session/replicated-state.js'
-import {
-  createThinkingLevelStateConfig,
-  createModelIdStateConfig,
-  SCALAR_STATE_DEBOUNCE_MS,
-} from '../../services/session/replicated-states.config.js'
+import { createSessionScalarsStateConfig } from '../../services/session/replicated-states.config.js'
 import type { IMessageBroker } from '../../interfaces.js'
 import type { IPiEngine, IProcessManager } from '../../services/ports/pi-engine.js'
 
@@ -85,7 +81,7 @@ describe('W7 scalar-state 失效接线（mock RPC 层）', () => {
 
     const states = svc.getScalarReplicatedStates('s-switch')
     expect(states).toBeDefined()
-    const markDirtySpy = vi.spyOn(states!.modelId, 'markDirty')
+    const markDirtySpy = vi.spyOn(states!.scalars, 'markDirty')
 
     // mock 场景品牌类型无运行时语义，显式收窄到 ProviderId
     const provider = 'test-provider' as ProviderId
@@ -94,7 +90,7 @@ describe('W7 scalar-state 失效接线（mock RPC 层）', () => {
     expect(markDirtySpy).toHaveBeenCalledTimes(1)
   })
 
-  it('switchModel RPC 失败（throw）不失效 modelId 实例——pi 侧未生效，实例保持旧快照', async () => {
+  it('switchModel RPC 失败（throw）不失效 scalars 实例——pi 侧未生效，实例保持旧快照', async () => {
     const client = makeClient(makeState())
     client.setModel.mockRejectedValue(new Error('rpc down'))
     const svc = makeSessionService(client)
@@ -102,36 +98,36 @@ describe('W7 scalar-state 失效接线（mock RPC 层）', () => {
     await vi.advanceTimersByTimeAsync(1)
 
     const states = svc.getScalarReplicatedStates('s-fail')!
-    const markDirtySpy = vi.spyOn(states.modelId, 'markDirty')
+    const markDirtySpy = vi.spyOn(states.scalars, 'markDirty')
 
     const provider = 'test-provider' as ProviderId
     await expect(svc.switchModel('s-fail', provider, 'new-model')).rejects.toThrow('rpc down')
     expect(markDirtySpy).not.toHaveBeenCalled()
   })
 
-  it('thinking_level_changed 到达只 markDirty 不直写（thinkingLevel 实例失效收敛）', async () => {
+  it('thinking_level_changed 到达只 markDirty 不直写（scalars 单快照失效收敛）', async () => {
     const fetchState = vi.fn(async () => makeState({ thinkingLevel: 'low' }))
-    const thinkingLevelState = new ReplicatedState(createThinkingLevelStateConfig(fetchState))
-    thinkingLevelState.refetch()
+    const scalarsState = new ReplicatedState(createSessionScalarsStateConfig(fetchState))
+    scalarsState.refetch()
     await vi.advanceTimersByTimeAsync(1)
-    expect(thinkingLevelState.get()).toEqual({ thinkingLevel: 'low' })
+    expect(scalarsState.get()).toEqual({ thinkingLevel: 'low', modelId: 'test-provider/test-model' })
 
     fetchState.mockResolvedValue(makeState({ thinkingLevel: 'high' }))
-    const markDirtySpy = vi.spyOn(thinkingLevelState, 'markDirty')
+    const markDirtySpy = vi.spyOn(scalarsState, 'markDirty')
 
     // W9：onThinkingLevelChanged 旧缓存回写回调已删——事件唯一动作是失效，无任何直写。
     const interpreter = new EventInterpreter('s-tl', {
       send: vi.fn(),
-      thinkingLevelState: () => thinkingLevelState,
+      thinkingLevelState: () => scalarsState,
     })
     interpreter.interpret([{ kind: 'thinking-level', level: '事件payload档位' }])
 
     expect(markDirtySpy).toHaveBeenCalledTimes(1)
-    expect(thinkingLevelState.get()).toEqual({ thinkingLevel: 'low' }) // 不直写
+    expect(scalarsState.get()).toEqual({ thinkingLevel: 'low', modelId: 'test-provider/test-model' }) // 不直写
 
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 1)
-    expect(thinkingLevelState.get()).toEqual({ thinkingLevel: 'high' }) // 快照来自 get_state
-    thinkingLevelState.dispose()
+    await vi.advanceTimersByTimeAsync(1) // markDirty 即拉取（无防抖）：flush fetch 微任务链
+    expect(scalarsState.get()).toEqual({ thinkingLevel: 'high', modelId: 'test-provider/test-model' }) // 快照来自 get_state
+    scalarsState.dispose()
   })
 })
 
