@@ -92,7 +92,7 @@ export const SubagentStartParams = Type.Object({
     pattern: "^/",
   })),
   // [modeless 波5] conversation 参数已删除：chatMode 字段消亡后「模式」不存在——
-  // 一切 record 永续可续聊（idle 后 message 即续、fork-from 可继承），无模式开关可表达。
+  // 一切子代理永续可续聊（idle 后 message 即续、fork-from 可继承），无模式开关可表达。
   engine: Type.Optional(StringEnum(["pi", "zcode"], {
     description:
       "Execution engine. Omit to inherit config. Priority: this param > agent .md frontmatter > config.json defaultEngine. Non-pi engines reject fork/worktree.",
@@ -216,7 +216,7 @@ export const SubagentMessageParams = Type.Object({
  *   - 仅 model        → 该模型最高可用档
  * 「都不给」在 set-model 无意义（无操作）→ model 必填。
  *
- * 目标二选一：subagentId（chat 域 record）或 runId（workflow run 级，逐成员转发 +
+ * 目标二选一：subagentId（chat 域子代理）或 runId（workflow run 级，逐成员转发 +
  * run 级覆盖记账）。模型存在性 / 凭据 / 档位由 core 的 setModel 编排校验（
  * assertModelInCatalog + resolveModel 预检），本 schema 只做形状约束。
  */

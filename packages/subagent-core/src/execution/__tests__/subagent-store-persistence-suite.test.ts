@@ -1,4 +1,4 @@
-// record 域持久化面合并产物（round5-g C35）。
+// 子代理域持久化面合并产物（round5-g C35）。
 //
 // 来源（基名，同包原独立 spec，用例逐字并入、各包一层同名 describe）：
 //   manifest-store / terminal-write-latency / record-store-round-manifest /
@@ -343,7 +343,7 @@ describe("manifest-store", () => {
 
       it("isValidManifest 拒绝 crashed（crashed 不进 manifest）", async () => {
         // 直接写磁盘绕过 TS 类型（crashed 不在 SubagentManifest.status union）——若意外出现于磁盘,
-        // isValidManifest 检查拒绝,listAllSync / readManifest 均不返回该 record。
+        // isValidManifest 检查拒绝,listAllSync / readManifest 均不返回该子代理。
         fs.writeFileSync(path.join(tmpDir, "crashed.json"), JSON.stringify({
           id: "bad-crashed", mainSessionId: "s", agent: "w", status: "crashed", createdAt: 1,
         }));
@@ -441,7 +441,7 @@ describe("manifest-store", () => {
     });
   });
 
-  // ── [W1 / U2a] bound 物化检查段专属 helper（v2* 前缀防重名）────────
+  // ── [W1 / U2a] bound 落盘检查段专属 helper（v2* 前缀防重名）────────
 
   function v2ReadEventLines(recordsDir: string, id: string): SubagentEvent[] {
     const content = fs.readFileSync(subagentEventsPath(recordsDir, id), "utf8");
@@ -466,7 +466,7 @@ describe("manifest-store", () => {
     return { ...base, ...over };
   }
 
-  describe("bound 物化检查三断言（W1 D2 决策 9）", () => {
+  describe("bound 落盘检查三断言（W1 D2 决策 9）", () => {
     let rootDir: string;
     let sessionsDir: string;
     let recordsDir: string;
@@ -489,7 +489,7 @@ describe("manifest-store", () => {
       return new SubagentStore(() => sessionsDir, undefined, undefined, () => recordsDir);
     }
 
-    it("断言一（family 不误标）：运行中 record（bound manifest 已写）不被标已清理——manifest 在盘即 running 派生视图", async () => {
+    it("断言一（family 不误标）：运行中子代理（bound manifest 已写）不被标已清理——manifest 在盘即 running 派生视图", async () => {
       const store = makeStore();
       const rec = v2MakeRecord({ id: "sa-guard-family" });
       await store.register(rec);
@@ -498,7 +498,7 @@ describe("manifest-store", () => {
       rec.sessionFile = sessionFile;
       store.reportSessionTransition(rec);
 
-      // 家族扫描前提不变量：manifest 在盘且非 closed/cancelled——running record 的
+      // 家族扫描前提不变量：manifest 在盘且非 closed/cancelled——running 子代理的
       // sessionFile 存活（未被 GC），扫描不产 cleanedUp 误标。
       const manifest = JSON.parse(
         fs.readFileSync(path.join(recordsDir, "sa-guard-family.json"), "utf8") as string,
@@ -507,7 +507,7 @@ describe("manifest-store", () => {
       expect(fs.existsSync(manifest.sessionFile)).toBe(true);
     });
 
-    it("断言二（跳过自愈）：锚定未就绪时本回合不写 manifest、下一物化点（回合结束）自愈补写", async () => {
+    it("断言二（跳过自愈）：锚定未就绪时本回合不写 manifest、下一落盘点（回合结束）自愈补写", async () => {
       const store = makeStore();
       const rec = v2MakeRecord({ id: "sa-guard-heal" });
       await store.register(rec);
@@ -517,11 +517,11 @@ describe("manifest-store", () => {
       store.reportSessionTransition(rec);
       expect(fs.existsSync(path.join(recordsDir, "sa-guard-heal.json"))).toBe(false);
 
-      // 事件文件已落 bound 帧（事实源不受检查影响——检查只管 manifest 派生视图）。
+      // 事件文件已落 bound 事件（事实源不受检查影响——检查只管 manifest 派生视图）。
       const events = v2ReadEventLines(recordsDir, "sa-guard-heal");
       expect(events.some((e) => e.type === "subagent-bound")).toBe(true);
 
-      // 下一物化点（回合结束 settleTurn 的 writeDerivedManifest）自愈补写。
+      // 下一落盘点（回合结束 settleTurn 的 writeDerivedManifest）自愈补写。
       fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
       store.settleTurn("sa-guard-heal", { kind: "success", content: "ok" });
       const manifest = JSON.parse(
@@ -530,7 +530,7 @@ describe("manifest-store", () => {
       expect(manifest.executionStatus).toBe("idle");
     });
 
-    it("断言三（zcode 粒度）：sessionRef 双键在场即物化（会话行级判读，非 dbPath 文件存在级）", async () => {
+    it("断言三（zcode 粒度）：sessionRef 双键在场即落盘（会话行级判读，非 dbPath 文件存在级）", async () => {
       const store = makeStore();
       const rec = v2MakeRecord({ id: "sa-guard-zcode", engine: "zcode" });
       await store.register(rec);
@@ -551,18 +551,18 @@ describe("manifest-store", () => {
       expect(manifest.status).toBe("running");
       expect(manifest.engine).toBe("zcode");
       expect(manifest.engineHandle.sessionRef.sessionId).toBe("sess-zc-1");
-      // zcode 分支零探查的直接证据：dbPath 文件不存在仍物化。
+      // zcode 分支零探查的直接证据：dbPath 文件不存在仍落盘。
       expect(fs.existsSync(manifest.engineHandle.sessionRef.dbPath)).toBe(false);
     });
   });
 
-  // ── [W1 / D2] record 域 manifest 落盘写入路径自由函数段 ─────────────
+  // ── [W1 / D2] 子代理域 manifest 落盘写入路径自由函数段 ─────────────
   //
   // materializeBoundRecordManifest（检查降级档：写失败记日志跳过）。
   // 写失败触发手法：blockedDir() 把目标路径的父段用文件占住——writeAtomicFileSync
   // 的 mkdirSync(recursive) 对「路径段中被文件占据」抛 ENOTDIR（不 mock fs）。
 
-  describe("record 域 manifest 写入路径自由函数（W1/U2a/D2）", () => {
+  describe("子代理域 manifest 写入路径自由函数（W1/U2a/D2）", () => {
     let dir: string;
     // [round6 慢用例治理] 删除推迟 afterAll（每例 mkdtempSync 独占目录，隔离不变）。
     const wfaceDirs: string[] = [];
@@ -588,7 +588,7 @@ describe("manifest-store", () => {
     }
 
     describe("materializeBoundRecordManifest（检查降级档）", () => {
-      it("检查通过但落点不可写 → false 不抛（下一物化点自愈）", () => {
+      it("检查通过但落点不可写 → false 不抛（下一落盘点自愈）", () => {
         const sessionFile = path.join(dir, "sess.jsonl");
         fs.writeFileSync(sessionFile, "{}");
         const m: SubagentManifest = { ...makeManifest("w1-bound"), sessionFile };
@@ -679,7 +679,7 @@ describe("terminal-write-latency", () => {
       for (const d of terminalWriteDirs) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
     });
 
-    it("subagent-settled 事件帧 + 终态 manifest 双写发生，返回 true，record 出册", async () => {
+    it("subagent-settled 事件 + 终态 manifest 双写发生，返回 true，子代理出册", async () => {
       const sessionFile = path.join(tmpDir, "session.jsonl");
       fs.writeFileSync(sessionFile, "{}\n", "utf8");
       const record = createSubagentState("sa-terminal-write", {
@@ -701,7 +701,7 @@ describe("terminal-write-latency", () => {
       const persisted = store.markFinalized(record, "gc");
 
       expect(persisted).toBe(true);
-      // 双写①：subagent-settled 事件帧已同步落盘（appendFileSync——markFinalized
+      // 双写①：subagent-settled 事件已同步落盘（appendFileSync——markFinalized
       // 返回即达页缓存，无需等待窗口）
       const eventsPath = path.join(recordsDir, `${record.id}.events`);
       const events = fs.readFileSync(eventsPath, "utf8");
@@ -718,11 +718,11 @@ describe("terminal-write-latency", () => {
       expect(manifest.status).toBe("closed");
       expect(manifest.executionStatus).toBe("idle");
       expect(manifest.closedReason).toBe("gc");
-      // 写序水位：manifest 携带事件文件当前 stat 戳 = 物化发生在事件追加之后
+      // 写序水位：manifest 携带事件文件当前 stat 戳 = 落盘发生在事件追加之后
       // （「先事件后派生」的确定性证据，非时序推测）
       const eventsStat = fs.statSync(eventsPath);
       expect(manifest.eventsStamp).toEqual({ mtimeMs: eventsStat.mtimeMs, size: eventsStat.size });
-      // 终态 record 已出册（archive 立即移出内存）
+      // 终态子代理已出册（archive 立即移出内存）
       expect(store.getMutable(record.id)).toBeUndefined();
     });
   });
@@ -745,7 +745,7 @@ describe("terminal-write-latency", () => {
         fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
       });
 
-      // 采样口径与历史系列可比：fresh record（无 endedAt，register 后直接
+      // 采样口径与历史系列可比：fresh 子代理（无 endedAt，register 后直接
       // markFinalized）——计时窗内每次迭代的真实同步写 = 终态 manifest
       // writeAtomicFileSync（register 的事件面写在计时窗外）。
       it(`markFinalized N=${SAMPLE_COUNT} 采样：P99/p50/max 落输出（水位追踪，无阈值断言）`, async () => {
@@ -857,7 +857,7 @@ describe("record-store-round-manifest", () => {
       // 两态词汇双写：权威词 idle + legacy 派生 running（回合结束 idle 无 closedReason）。
       expect(raw["executionStatus"]).toBe("idle");
       expect(raw["status"]).toBe("running");
-      // [F21] zcode record 无 sessionFile：键被 JSON.stringify 丢弃（zcode 直读路径
+      // [F21] zcode 子代理无 sessionFile：键被 JSON.stringify 丢弃（zcode 直读路径
       // 存在的原因——pi isRecordManifest 对本 manifest 恒丢弃，不误入 pi 扫描链）。
       expect("sessionFile" in raw).toBe(false);
     });
@@ -959,7 +959,7 @@ describe("record-store-round-manifest", () => {
       expect(members.map((r) => r.id)).toContain("wf-member");
     });
 
-    it("markModelOverride 写点同步刷新派生 manifest（事件帧先写、manifest 后写——水位新鲜 + 快照不再停留陈旧值）", async () => {
+    it("markModelOverride 写点同步刷新派生 manifest（事件先写、manifest 后写——水位新鲜 + 快照不再停留陈旧值）", async () => {
       const record = makeRecord("ovr-member", {
         sessionFile,
         engine: "zcode",
@@ -1045,7 +1045,7 @@ describe("record-store-orphan-revive", () => {
     for (const d of reviveDirs) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  /** 第一/第二段共用的目录布局：sessions 子目录（磁盘重建源）+ records 目录（事件/
+  /** 第一/第二段共用的目录布局：sessions 子目录（磁盘重建源）+ 子代理目录（事件/
    *  manifest 面）+ 主 session 文件（entry 源）。 */
   function makeOrphanLayout(): { sessionsDir: string; recordsDir: string; mainFile: string } {
     const sessionsDir = path.join(tmpDir, "sessions");
@@ -1174,14 +1174,14 @@ describe("record-store-orphan-revive", () => {
   // ── [U4a / D3b (a″)] 孤儿恢复活实例跳过：findForeignLiveInstance 现查探针 ──
   //
   // 判据 = .alive marker 的 pid 活性（pid 单判据 + self-pid 排除）。验收（F2）：
-  //   - 探针活（异宿主 pid 在持声明）→ 跳过收编——boot 不得代写异宿主持有中 record 的
-  //     v2 终态条目（同 root 双宿主形态下，宿主 A 的 boot 误判宿主 B 持有中的 record 会
+  //   - 探针活（异宿主 pid 在持声明）→ 跳过收编——boot 不得代写异宿主持有中子代理的
+  //     v2 终态条目（同 root 双宿主形态下，宿主 A 的 boot 误判宿主 B 持有中的子代理会
   //     击穿跨进程写权防御）；
-  //   - pid 死（无在持声明）/ self-pid 残留 → 正常收编（v2 终态条目 + subagent-settled 帧
+  //   - pid 死（无在持声明）/ self-pid 残留 → 正常收编（v2 终态条目 + subagent-settled 事件
   //     落盘，无 .state sidecar——[U3] 直断防重锚写点已删）。
   describe("[U4a / D3b (a″)] 孤儿恢复活实例跳过：现查探针（pid 单判据）", () => {
     /** 崩溃前形态种子（事件文件在场 = 归收编入口 recoverOrphanRecords）：真实写点落
-     *  subagent-created / subagent-bound 帧（bound 携带 sessionFile 锚——活实例探针的探查
+     *  subagent-created / subagent-bound 事件（bound 携带 sessionFile 锚——活实例探针的探查
      *  对象），主 session 落同源 v2 注册条目。 */
     async function seedJournalOrphan(id: string): Promise<{
       sessionsDir: string;
@@ -1202,17 +1202,17 @@ describe("record-store-orphan-revive", () => {
         () => recordsDir,
       );
       const rec = v2MakeRecord({ id, mainSessionId: "sess-orphan" });
-      await seedStore.register(rec); // subagent-created 帧 + v2 注册条目（身份 + 锚点）
+      await seedStore.register(rec); // subagent-created 事件 + v2 注册条目（身份 + 锚点）
       const sessionFile = path.join(sessionsDir, `${id}.jsonl`);
       fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
       rec.sessionFile = sessionFile;
-      seedStore.reportSessionTransition(rec); // subagent-bound 帧（sessionFile 锚写入记录）
+      seedStore.reportSessionTransition(rec); // subagent-bound 事件（sessionFile 锚写入记录）
       // 主 session 只落注册条目（崩溃前无终态条目）。
       v2AppendMainSessionLine(mainFile, SUBAGENT_RECORD_CUSTOM_TYPE, captured[0]?.data);
       return { sessionsDir, recordsDir, mainFile, sessionFile };
     }
 
-    it("探针活（异宿主 pid 在持声明）→ 跳过收编：零 settled entry、journal 零追加、manifest 未物化", async () => {
+    it("探针活（异宿主 pid 在持声明）→ 跳过收编：零 settled entry、journal 零追加、manifest 未落盘", async () => {
       const { sessionsDir, recordsDir, mainFile, sessionFile } = await seedJournalOrphan("sa-probe-1");
       // pid 1（launchd）必然存活且非本测试进程——异宿主「在持声明」的确定性形态
       writeAliveMarker(sessionFile, { pid: 1, id: "sa-probe-1", startedAt: Date.now() });
@@ -1221,14 +1221,14 @@ describe("record-store-orphan-revive", () => {
       store.recoverOrphanRecords("sess-orphan", mainFile);
 
       expect(appended).toHaveLength(0); // 跳过：不落任何收编 entry
-      // journal 零追加 + 收编 manifest 未物化（跳过是构造性的，不止条目面）
+      // journal 零追加 + 收编 manifest 未落盘（跳过是构造性的，不止条目面）
       expect(
         v2ReadEventLines(recordsDir, "sa-probe-1").some((e) => e.type === "subagent-settled"),
       ).toBe(false);
       expect(store.findAdoptedStopReasonSync("sa-probe-1")).toBeUndefined();
     });
 
-    it("pid 死（marker 残留但持有者已退）→ 正常收编：v2 idle 终态条目 + subagent-settled 帧（无 .state 防重锚）", async () => {
+    it("pid 死（marker 残留但持有者已退）→ 正常收编：v2 idle 终态条目 + subagent-settled 事件（无 .state 防重锚）", async () => {
       const { sessionsDir, recordsDir, mainFile, sessionFile } = await seedJournalOrphan("sa-probe-2");
       // 大 pid 用户空间必然不存在（ESRCH 判死）——原持有宿主已退出的残留 marker 形态
       writeAliveMarker(sessionFile, { pid: 9999999, id: "sa-probe-2", startedAt: Date.now() });
@@ -1243,19 +1243,19 @@ describe("record-store-orphan-revive", () => {
       expect(appended[0]?.data.kind).toBe("settled");
       expect(appended[0]?.data.status).toBe("idle");
       expect(appended[0]?.data.stopReason).toBe("interrupted-by-restart");
-      // journal 唯一事实源：收编帧写入记录（幂等语义归第三段收编入口用例）
+      // journal 唯一事实源：收编事件写入记录（幂等语义归第三段收编入口用例）
       expect(
         v2ReadEventLines(recordsDir, "sa-probe-2").filter((e) => e.type === "subagent-settled"),
       ).toHaveLength(1);
-      // 收编 manifest 物化（sweep 判据第三级读取源）+ 无 legacy .state 防重锚
+      // 收编 manifest 落盘（sweep 判据第三级读取源）+ 无 legacy .state 防重锚
       expect(store.findAdoptedStopReasonSync("sa-probe-2")).toBe("interrupted-by-restart");
       expect(fs.existsSync(`${sessionFile}.state`)).toBe(false);
     });
 
-    it("self-pid marker（pid 复用到本进程的残留声明）→ 放行收编：原持有者已死，record 确为孤儿", async () => {
+    it("self-pid marker（pid 复用到本进程的残留声明）→ 放行收编：原持有者已死，子代理确为孤儿", async () => {
       const { sessionsDir, recordsDir, mainFile, sessionFile } = await seedJournalOrphan("sa-probe-3");
       // self-pid 排除：findForeignLiveInstance 视同无 foreign——复用窗口内残留 marker
-      // 不构成「异宿主在持」，record 是真孤儿应照常收编
+      // 不构成「异宿主在持」，子代理是真孤儿应照常收编
       writeAliveMarker(sessionFile, { pid: process.pid, id: "sa-probe-3", startedAt: Date.now() });
 
       const { store, appended } = makeStore(sessionsDir, recordsDir);
@@ -1338,7 +1338,7 @@ describe("record-store-orphan-revive", () => {
       for (const d of adoptDirs) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
     });
 
-    /** 崩溃前形态种子：v2 注册条目 + created/bound 帧、无终态（kill -9 等价）。 */
+    /** 崩溃前形态种子：v2 注册条目 + created/bound 事件、无终态（kill -9 等价）。 */
     async function seedCrashedRecord(id: string): Promise<SubagentState>{
       const captured: unknown[] = [];
       const store = new SubagentStore(() => sessionsDir, undefined, v2CapturePi(captured), () => recordsDir);
@@ -1377,19 +1377,19 @@ describe("record-store-orphan-revive", () => {
       });
     }
 
-    // [W1 / D4 双面证据第二面判别] interrupted 族条目 = 「条目面先行写、journal 帧
+    // [W1 / D4 双面证据第二面判别] interrupted 族条目 = 「条目面先行写、journal 事件
     // 缺失」不对称窗口残留（appendEvent fire-and-forget 失败），不构成跳过证据：
-    // 收编放行 → 追加 settled 帧修复 journal（journal 唯一事实源承诺的自愈通道），
+    // 收编放行 → 追加 settled 事件修复 journal（journal 唯一事实源承诺的自愈通道），
     // 二次重启由 fold settled 拦截不重复。
-    it("夹具A journal 缺 settled 帧 + interrupted 终态条目 → 收编追加帧修复 journal，二次触发不重复", async () => {
+    it("夹具A journal 缺 settled 事件 + interrupted 终态条目 → 收编追加事件修复 journal，二次触发不重复", async () => {
       await seedCrashedRecord("sa-adopt-orphix");
-      // 崩溃前条目面先行写了一条 interrupted settled（journal 帧因写失败缺失的形态）
+      // 崩溃前条目面先行写了一条 interrupted settled（journal 事件因写失败缺失的形态）
       appendManualSettledEntry("sa-adopt-orphix", "interrupted");
 
       const captured: unknown[] = [];
       rebootStore(captured);
       const events = v2ReadEventLines(recordsDir, "sa-adopt-orphix");
-      // journal 帧修复：subagent-settled 已追加
+      // journal 事件修复：subagent-settled 已追加
       expect(events.filter((e) => e.type === "subagent-settled")).toHaveLength(1);
       // 条目补写跟随收编链（adopted settled，幂等语义见双面证据注释）
       expect(captured.filter((c) => (c as { data: { kind?: string } }).data?.kind === "settled")).toHaveLength(1);
@@ -1402,7 +1402,7 @@ describe("record-store-orphan-revive", () => {
       ).toHaveLength(1);
     });
 
-    it("夹具B journal 缺 settled 帧 + 非 interrupted 条目（completed）→ 保持跳过（双面证据成立）", async () => {
+    it("夹具B journal 缺 settled 事件 + 非 interrupted 条目（completed）→ 保持跳过（双面证据成立）", async () => {
       await seedCrashedRecord("sa-adopt-final");
       appendManualSettledEntry("sa-adopt-final", "completed");
 
@@ -1415,7 +1415,7 @@ describe("record-store-orphan-revive", () => {
       expect(captured).toHaveLength(0);
     });
 
-    it("验收③收编幂等（双重启不重复追加）：subagent-settled 帧恰一条、终态条目恰一条", async () => {
+    it("验收③收编幂等（双重启不重复追加）：subagent-settled 事件恰一条、终态条目恰一条", async () => {
       await seedCrashedRecord("sa-adopt-1");
 
       const capturedA: unknown[] = [];
@@ -1443,16 +1443,16 @@ describe("record-store-orphan-revive", () => {
       expect(capturedB).toHaveLength(0);
     });
 
-    it("夹具C 收编→复活续回合（round-started 清 fold settled）→回合完成前再崩溃→二次收编追加新帧（D4 非 interrupted 谓词复合回归）", async () => {
+    it("夹具C 收编→复活续回合（round-started 清 fold settled）→回合完成前再崩溃→二次收编追加新事件（D4 非 interrupted 谓词复合回归）", async () => {
       const id = "sa-adopt-relock";
       const rec = await seedCrashedRecord(id);
 
-      // 第一次收编（等价 kill -9 重启）：interrupted 收编帧 + 终态条目 + manifest。
+      // 第一次收编（等价 kill -9 重启）：interrupted 收编事件 + 终态条目 + manifest。
       const first: unknown[] = [];
       rebootStore(first);
       expect(v2ReadEventLines(recordsDir, id).filter((e) => e.type === "subagent-settled")).toHaveLength(1);
 
-      // 用户复活续跑：markResumed 翻回活态 + startTurn 落回合开始帧——fold
+      // 用户复活续跑：markResumed 翻回活态 + startTurn 落回合开始事件——fold
       // settled 被 round-started 清除（subagent-events.ts fold 转移），旧 interrupted
       // 终态条目在（stopReason=interrupted-by-restart，中断族不构成跳过证据）。
       const liveStore = new SubagentStore(() => sessionsDir, undefined, v2CapturePi([]), () => recordsDir);
@@ -1464,24 +1464,24 @@ describe("record-store-orphan-revive", () => {
 
       // 回合完成前再崩溃 → 重启二次收编：旧 any-settled 判定会被首次收编的 interrupted
       // 条目误拦（实体永停 running 假活态）；非 interrupted 谓词放行 → 追加新
-      // subagent-settled + settled 条目补写 + manifest 物化。
+      // subagent-settled + settled 条目补写 + manifest 落盘。
       const second: unknown[] = [];
       rebootStore(second);
       expect(v2ReadEventLines(recordsDir, id).filter((e) => e.type === "subagent-settled")).toHaveLength(2);
       expect(second.filter((c) => (c as { data: { kind?: string } }).data?.kind === "settled")).toHaveLength(1);
       expect(fs.existsSync(path.join(recordsDir, `${id}.json`))).toBe(true);
 
-      // 三次重启：fold 已 settled（第二次收编帧）→ 幂等零追加。
+      // 三次重启：fold 已 settled（第二次收编事件）→ 幂等零追加。
       const third: unknown[] = [];
       rebootStore(third);
       expect(v2ReadEventLines(recordsDir, id).filter((e) => e.type === "subagent-settled")).toHaveLength(2);
       expect(third).toHaveLength(0);
     });
 
-    it("验收⑤v2 新路径：重启后 manifest 经收编物化恢复可见（rematerialize 桥接为 v1 兼容专属零依赖）", async () => {
+    it("验收⑤v2 新路径：重启后 manifest 经收编落盘恢复可见（rematerialize 桥接为 v1 兼容专属零依赖）", async () => {
       await seedCrashedRecord("sa-adopt-2");
 
-      // 重启前 manifest 面 = bound 物化的 running 投影（子文件在盘）。
+      // 重启前 manifest 面 = bound 落盘的 running 投影（子文件在盘）。
       const beforeManifest = JSON.parse(
         fs.readFileSync(path.join(recordsDir, "sa-adopt-2.json"), "utf8") as string,
       ) as { status: string };
@@ -1490,8 +1490,8 @@ describe("record-store-orphan-revive", () => {
       const captured: unknown[] = [];
       rebootStore(captured);
 
-      // 重启后（收编物化）：executionStatus = idle（两态权威词）——manifest 可见性
-      // 恢复通道 = 收编物化本身，与 subagent-access.ts rematerialize 桥接（v1 兼容
+      // 重启后（收编落盘）：executionStatus = idle（两态权威词）——manifest 可见性
+      // 恢复通道 = 收编落盘本身，与 subagent-access.ts rematerialize 桥接（v1 兼容
       // 专属——只认 v1 快照末条 closedReason）零依赖。
       const afterManifest = JSON.parse(
         fs.readFileSync(path.join(recordsDir, "sa-adopt-2.json"), "utf8") as string,
@@ -1504,7 +1504,7 @@ describe("record-store-orphan-revive", () => {
       const capturedSeed: unknown[] = [];
       const holdingStore = new SubagentStore(() => sessionsDir, undefined, v2CapturePi(capturedSeed), () => recordsDir);
       const rec = v2MakeRecord({ id: "sa-adopt-live" });
-      // [U5] await 首帧落盘：v2 注册条目在落盘成功段内写（capturedSeed 同步读取前置）。
+      // [U5] await 首事件落盘：v2 注册条目在落盘成功段内写（capturedSeed 同步读取前置）。
       await holdingStore.register(rec);
       const sessionFile = path.join(sessionsDir, "sa-adopt-live.jsonl");
       fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
@@ -1530,7 +1530,7 @@ describe("record-store-orphan-revive", () => {
       // 空 journal（从未写入记录）。
       expect(store.adoptInterruptedRecord("sa-never-existed")).toBe("skippedMissing");
 
-      // 坏链：事件文件只有 bound 帧（created 帧损坏/缺失的残文件形态）。
+      // 坏链：事件文件只有 bound 事件（created 事件损坏/缺失的残文件形态）。
       fs.writeFileSync(
         subagentEventsPath(recordsDir, "sa-broken-chain"),
         `${JSON.stringify({ type: "record-journal", id: "sa-broken-chain" })}\n`,
@@ -1603,7 +1603,7 @@ describe("sync-collect-recovery", () => {
   type AssertPi = ReturnType<typeof makeAssertPi>;
   type WritingPi = ReturnType<typeof makeWritingPi>;
 
-  /** 种子成员 record（真实 v2Entries 入参——条目构造/落盘/扫描三层真实）。 */
+  /** 种子成员子代理（真实 v2Entries 入参——条目构造/落盘/扫描三层真实）。 */
   const memberRecord = createMemberRecord({ task: "seed task", slug: "seed", mainSessionId: ROOT_SESSION });
 
   describe("[collect 退役] 存量 entry 读侧检查 + entry-born orphan 收编（真实文件通路）", () => {
@@ -1940,16 +1940,16 @@ describe("dispose-manifest-recovery", () => {
       .join("\n");
   }
 
-  /** 播种 record 事件 journal 的 subagent-created 帧（真实写原语——收编路径 fold 的身份源）。
+  /** 播种子代理事件 journal 的 subagent-created 事件（真实写原语——收编路径 fold 的身份源）。
    *
-   * [v1 兼容层删除] v2 自愈链的 manifest 物化出口 = adoptV2Orphans → adoptInterruptedRecord
-   *（「注册条目在 ∧ journal 无终局帧」的不对称窗口补写 manifest），fold 身份帧是硬前提
-   *（缺帧判 skippedNoIdentity）。v1 时代该场景由全量快照 entry 直读承接；v2 事件文件是
+   * [v1 兼容层删除] v2 自愈链的 manifest 落盘出口 = adoptV2Orphans → adoptInterruptedRecord
+   *（「注册条目在 ∧ journal 无终局事件」的不对称窗口补写 manifest），fold 身份事件是硬前提
+   *（缺事件判 skippedNoIdentity）。v1 时代该场景由全量快照 entry 直读承接；v2 事件文件是
    * 事实源，离线播种须与 entry 族同批造出。
    */
   /**
    * dispose 后的落定读取——落定由事件流承载（③：`.state` 退场）：读最后一条
-   * subagent-settled 帧，映射成与旧 sidecar 同形的 {status, reason, endedAt}。
+   * subagent-settled 事件，映射成与旧 sidecar 同形的 {status, reason, endedAt}。
    */
   function readDisposedState(
     agentDir: string,
@@ -2039,7 +2039,7 @@ describe("dispose-manifest-recovery", () => {
       expect(fs.existsSync(manifestFile)).toBe(true);
       // [U5] 编排性关闭 = settle + 收尾写入 journal 记录（不终态化）：settleOut 派生视图——
       // [u-arch / §3.4 方案 A] 收起概念删除后 legacy status 恒 "running"（可续聊
-      // record = 旧 reader 视角的活跃成员）+ executionStatus = idle（两态权威词）双写。
+      // 子代理 = 旧 reader 视角的活跃成员）+ executionStatus = idle（两态权威词）双写。
       const manifest = JSON.parse(fs.readFileSync(manifestFile, "utf-8")) as Record<string, unknown>;
       expect(manifest.status).toBe("running");
       expect(manifest.closedReason).toBeUndefined();
@@ -2053,7 +2053,7 @@ describe("dispose-manifest-recovery", () => {
       await flushAsyncWrites(); // 拆 tmp 目录前等尽潜在异步写（防御既有 afterEach 契约）
     });
 
-    it("M1: 在途 record 的 engineHandle.sessionRef.sessionFile 提升为终态锚点（entry+manifest 带真实路径）", async () => {
+    it("M1: 在途子代理的 engineHandle.sessionRef.sessionFile 提升为终态锚点（entry+manifest 带真实路径）", async () => {
       const promoted = path.join(agentDir, "enc", "20260910T000000_sess-e1.jsonl");
       // [U2a/B3] dispose 终态化收敛 markFinalized 后 .state/binding 随锚点真实落盘——
       // 父目录须真实存在（旧路径不写 .state，promoted 仅作 manifest 字符串派生视图）。
@@ -2074,7 +2074,7 @@ describe("dispose-manifest-recovery", () => {
 
       service.disposeAllRecords("parent-shutdown");
 
-      // record 本体提升（archive entry 派生视图随之携带）
+      // 子代理本体提升（archive entry 派生视图随之携带）
       expect(record.sessionFile).toBe(promoted);
       // [U5] 终态落定（③ 后由事件流承载）：parent-shutdown → interrupted-by-restart
       //（§3.2.2 host shutdown 行）；不再是旧 {status:"finalized", reason} 死亡证明。
@@ -2110,20 +2110,20 @@ describe("dispose-manifest-recovery", () => {
       expect(snap?.status).toBe("idle");
       expect(snap?.closedReason).toBeUndefined();
 
-      // [U4 缩型] endedMessageGuard 的形态分流消亡——重启后的跨树 record（snapshot
+      // [U4 缩型] endedMessageGuard 的形态分流消亡——重启后的跨树子代理（snapshot
       // 可查、归属拒绝）统一走「different session tree」判据文案 + fork-from 分叉指引。
       const err = endedMessageGuard(restarted, "sa-m1", new Error("subagent not found or not owned: sa-m1"));
       expect(err.message).toContain("belongs to a different session tree");
       expect(err.message).toContain("fork-from");
     });
 
-    it("M1 自愈: manifest 被停机竞态吞掉时，boot 从 entry 族 + journal 收编重物化反查索引", async () => {
+    it("M1 自愈: manifest 被停机竞态吞掉时，boot 从 entry 族 + journal 收编重落盘反查索引", async () => {
       // 离线形态：v2 终态条目（interrupted 族 = 编排性关闭的 settle 停因）已随 pi flush
-      // 落盘、事件文件仅 subagent-created 帧（「条目范围先行写、journal 终局帧缺失」的不对称
+      // 落盘、事件文件仅 subagent-created 事件（「条目范围先行写、journal 终局事件缺失」的不对称
       // 窗口），manifest 写未及落盘（无 records/<id>.json、无子文件、无绑定 sidecar）。
       // [v1 兼容层删除] v1 全量快照的 closedReason 兼容位已无载体——自愈出口从
       // rematerializeReconnectableEntryManifests（closedReason gate，现无可达输入）转为
-      // v2 收编链 adoptV2Orphans → adoptInterruptedRecord（终局帧/条目/manifest 一次补齐）。
+      // v2 收编链 adoptV2Orphans → adoptInterruptedRecord（终局事件/条目/manifest 一次补齐）。
       const recordsDir = getSubagentRecordsDir("root-session", agentDir);
       const mainSessionFile = path.join(agentDir, "main-session.jsonl");
       fs.writeFileSync(
@@ -2152,7 +2152,7 @@ describe("dispose-manifest-recovery", () => {
       expect(snap?.closedReason).toBeUndefined();
     });
 
-    it("M1 负向: user-close/cancelled/gc 末条 entry 不被重物化、不被孤儿恢复改写", async () => {
+    it("M1 负向: user-close/cancelled/gc 末条 entry 不被重落盘、不被孤儿恢复改写", async () => {
       const mainSessionFile = path.join(agentDir, "main-session.jsonl");
       const lines = [
         closedEntryLines({ id: "sa-uc", closedReason: "user-close" }),
@@ -2165,7 +2165,7 @@ describe("dispose-manifest-recovery", () => {
       extraServices.push(restarted);
       await flushAsyncWrites();
 
-      // 三类主动/自洽终态均不重物化 manifest（可见性语义 = 「记录真没了/无需恢复」）
+      // 三类主动/自洽终态均不重落盘 manifest（可见性语义 = 「记录真没了/无需恢复」）
       expect(fs.existsSync(manifestPath(agentDir, "sa-uc"))).toBe(false);
       expect(fs.existsSync(manifestPath(agentDir, "sa-cc"))).toBe(false);
       expect(fs.existsSync(manifestPath(agentDir, "sa-gc"))).toBe(false);
@@ -2177,7 +2177,7 @@ describe("dispose-manifest-recovery", () => {
 
     it("M1 负向(store 侧): recoverEntryOnlyOrphans 对非 running 末条零 entry 追加", () => {
       // 与上一用例互补：直接钉 store 层候选检查（isEntryOrphanCandidate 只认 running 末条），
-      // 防未来放宽时把主动终态误回收（closed+parent-shutdown 交由 service 重物化段治理）。
+      // 防未来放宽时把主动终态误回收（closed+parent-shutdown 交由 service 重落盘段治理）。
       const sessionsDir = path.join(agentDir, "sessions");
       fs.mkdirSync(sessionsDir, { recursive: true });
       const mainSessionFile = path.join(agentDir, "main-session.jsonl");
@@ -2233,7 +2233,7 @@ describe("dispose-manifest-recovery", () => {
       // 重启后 endedMessageGuard 不再误入 reconnectable/fork-from 分支（Gate B 实测错分流形态）。
       const restarted = makeServiceOn(agentDir);
       extraServices.push(restarted);
-      // 离线播种的写目标 = records 目录（本用例无 register 写点，目录尚不存在）——先建再写
+      // 离线播种的写目标 = 子代理目录（本用例无 register 写点，目录尚不存在）——先建再写
       fs.mkdirSync(path.dirname(manifestPath(agentDir, "sa-ucx")), { recursive: true });
       fs.writeFileSync(
         manifestPath(agentDir, "sa-ucx"),
@@ -2262,10 +2262,10 @@ describe("dispose-manifest-recovery", () => {
     // [U5 / §3.2.5 编排性关闭行] 终态化退役：dispose = settle（.state 新格式落定
     // {status:"idle", stopReason: interrupted-by-parent/restart}）+ 收尾写入 journal 记录
     //（settleOut：worktreeHandle 清句 + `.alive` release）+ 放弃回合标记。万物可续
-    // 下任何 dispose 后 record 均可 message 寻回续聊（U4 锚判据），「可重连集」枚举
+    // 下任何 dispose 后子代理均可 message 寻回续聊（U4 锚判据），「可重连集」枚举
     // gate 消亡——矩阵断言改为 .state 磁盘产物 + 收尾资源侧 + 放弃标记（gate ②判据）。
     describe("[U5] disposeAllRecords 编排性关闭——语义矩阵", () => {
-      /** 构造带真实 sessionFile + .alive marker 的活跃 record 并注册进 service store。 */
+      /** 构造带真实 sessionFile + .alive marker 的活跃子代理并注册进 service store。 */
       async function registerActiveRecord(opts: {
         id: string;
         chatMode?: boolean;
@@ -2490,7 +2490,7 @@ describe("model-switch", () => {
     return { deps, service, store, recordsDir: join(dir, "records"), record, engineSetModelCalls, persistedRunOverrides, aggregateCalls };
   }
 
-  /** 引擎错误桩（分型错误经 code 属性承载——引擎 error 帧的宿主侧形态）。 */
+  /** 引擎错误桩（分型错误经 code 属性承载——引擎 error 事件的宿主侧形态）。 */
   function engineError(code: string, message: string): Error {
     return Object.assign(new Error(message), { code, name: "EngineError" });
   }
@@ -2555,13 +2555,13 @@ describe("model-switch", () => {
       expect(viaTable.thinkingLevel).toBe("high");
     });
 
-    it("不变量 5：切换只写意图类载体——历史事实类持久化（subagent-created 帧）不被改写", async () => {
+    it("不变量 5：切换只写意图类载体——历史事实类持久化（subagent-created 事件）不被改写", async () => {
       const h = await makeHarness({ registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]) });
       await setModel(h.deps, { domain: "chat", record: h.record }, TARGET_MODEL);
       const events = await createSubagentEventStream(() => h.recordsDir).scan(h.record.id);
       const created = events.find((e) => e.type === "subagent-created");
       const overrideFrames = events.filter((e) => e.type === "subagent-model-override");
-      // created 帧 model 保持原盖章值；新增的只有覆盖记录帧（意图载体）。
+      // created 事件 model 保持原盖章值；新增的只有覆盖记录事件（意图载体）。
       expect(created?.model).toBe("zai-coding-cn/glm-5.3");
       expect(overrideFrames).toHaveLength(1);
       expect(h.record.model).toBe("zai-coding-cn/glm-5.3");
@@ -2615,12 +2615,12 @@ describe("model-switch", () => {
       const reply = await setModel(h.deps, { domain: "chat", record: h.record }, TARGET_MODEL);
       expect(reply).toMatchObject({ scope: "chat", reply: { kind: "error", errorCode: "engine_model_not_in_snapshot" } });
       expect(h.record.modelOverride?.ref).toEqual(TARGET_MODEL); // 已写
-      // 持久化帧已落（下一回合 spawn 现取目录即可用的机制依据）。
+      // 持久化事件已落（下一回合 spawn 现取目录即可用的机制依据）。
       const events = await createSubagentEventStream(() => h.recordsDir).scan(h.record.id);
       expect(events.filter((e) => e.type === "subagent-model-override")).toHaveLength(1);
     });
 
-    it("写入返回值门（dmg-r1-10）：record 非内存实例（写入 false）→ 内存记录表同步跳过（无双介质劈叉），应答形态不变", async () => {
+    it("写入返回值门（dmg-r1-10）：子代理非内存实例（写入 false）→ 内存记录表同步跳过（无双介质劈叉），应答形态不变", async () => {
       const h = await makeHarness({
         registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]),
         capabilitiesSetModel: "native",
@@ -2632,10 +2632,10 @@ describe("model-switch", () => {
       const reply = await setModel(h.deps, { domain: "chat", record: ghost }, TARGET_MODEL);
       // 应答形态不变（错误应答照常——生效状态未知如实报，不因写入跳过虚构校验失败）
       expect(reply).toMatchObject({ scope: "chat", reply: { kind: "error", errorCode: "engine_state_readback_failed" } });
-      // 双介质劈叉消除：内存记录表未写（持久化两面 store 原语内跳过——重建对象 record 字段本就不落内存表）
+      // 双介质劈叉消除：内存记录表未写（持久化两面 store 原语内跳过——重建对象子代理字段本就不落内存表）
       expect(h.service.getModelOverride(ghost.id)).toBeUndefined();
       expect(ghost.modelOverride).toBeUndefined();
-      // 事件帧同样未写（store 原语 false 两面都跳过）
+      // 事件同样未写（store 原语 false 两面都跳过）
       const events = await createSubagentEventStream(() => h.recordsDir).scan(ghost.id);
       expect(events.filter((e) => e.type === "subagent-model-override")).toHaveLength(0);
     });

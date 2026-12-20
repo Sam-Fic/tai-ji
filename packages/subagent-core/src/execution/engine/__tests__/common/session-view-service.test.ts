@@ -2,7 +2,7 @@
 //
 // 三视角：①构建者——三级降级编排（①native ②journal ③outcome-only）逐级降级、
 // registry 分发查表；②使用者——派生视图 parity（zcode 现役 journal 形态的新旧链
-// 等价：coarse 成功两事件 → ③级、失败 error 事件 → 物化 assistant）；
+// 等价：coarse 成功两事件 → ③级、失败 error 事件 → 合成 assistant）；
 // ③观察者——message_end 带 error 的记账语义（门②补录样本：现役 zcode 不产出，
 // 作为守护实现的回归校验数据源）。
 //
@@ -49,7 +49,7 @@ afterEach(() => {
   resetNativeSessionReaders();
 });
 
-/** 最小 record 快照（默认 zcode + 池内相对 dbPath + 可选 eventsPath）。 */
+/** 最小子代理快照（默认 zcode + 池内相对 dbPath + 可选 eventsPath）。 */
 function makeRecord(overrides: Partial<SubagentSnapshot> = {}): SubagentSnapshot {
   return {
     subagentId: "sub-1",
@@ -118,7 +118,7 @@ describe("parseEngineHandle（唯一 guard）", () => {
 });
 
 describe("extractEngineId / resolveEngineRouteId（引擎路由裁决单点）", () => {
-  it("engine 缺席（非 string / 空串）且无原生引擎锚 → 缺省 pi（存量 record 零迁移）；非空透传", () => {
+  it("engine 缺席（非 string / 空串）且无原生引擎锚 → 缺省 pi（存量子代理零迁移）；非空透传", () => {
     expect(extractEngineId(makeRecord({ engine: undefined, engineHandle: undefined }))).toBe("pi");
     expect(extractEngineId(makeRecord({ engine: 1, engineHandle: undefined }))).toBe("pi");
     expect(extractEngineId(makeRecord({ engine: "", engineHandle: undefined }))).toBe("pi");
@@ -131,7 +131,7 @@ describe("extractEngineId / resolveEngineRouteId（引擎路由裁决单点）",
     ).toBe("pi");
   });
 
-  it("引擎身份域损坏：有原生引擎锚却无 engine 字段 → 抛结构化错误（含 record id / 错误码 / 恢复指引）", () => {
+  it("引擎身份域损坏：有原生引擎锚却无 engine 字段 → 抛结构化错误（含子代理 id / 错误码 / 恢复指引）", () => {
     for (const engine of [undefined, "", 1]) {
       let err: unknown;
       try {
@@ -150,7 +150,7 @@ describe("extractEngineId / resolveEngineRouteId（引擎路由裁决单点）",
     }
   });
 
-  it("resolveEngineRouteId 无 record id 入参 → 错误信息用 (unknown) 占位", () => {
+  it("resolveEngineRouteId 无子代理 id 入参 → 错误信息用 (unknown) 占位", () => {
     expect(() =>
       resolveEngineRouteId({
         engine: undefined,
@@ -201,7 +201,7 @@ describe("降级链编排", () => {
     expect(await readSubagentHistoryMessages(makeRecord({ engine: "pi" }), dataDir)).toEqual([]);
   });
 
-  it("引擎身份域损坏的 record 显式失败（不降级、不投 pi 读链）", async () => {
+  it("引擎身份域损坏的子代理显式失败（不降级、不投 pi 读链）", async () => {
     await expect(
       readSubagentHistoryMessages(makeRecord({ engine: undefined }), dataDir),
     ).rejects.toBeInstanceOf(RecordEngineIdentityError);
@@ -463,13 +463,13 @@ describe("②级重放派生视图 parity（基准 = 收敛前 runtime 手写链
     expect(messages[0]).toMatchObject({ role: "user", content: "do the thing", timestamp: 1_000 });
     expect(messages[1]).toMatchObject({
       role: "assistant",
-      // ③级：result 优先（record 字段），journal 的 coarse usage 不进消息
+      // ③级：result 优先（子代理字段），journal 的 coarse usage 不进消息
       content: "final answer",
       status: "complete",
     });
   });
 
-  it("失败 journal（[error] 单事件）→ 物化 assistant（error 文本 + complete + ts=base+1）", async () => {
+  it("失败 journal（[error] 单事件）→ 合成 assistant（error 文本 + complete + ts=base+1）", async () => {
     const messages = await replayViaJournal([
       { type: "error", message: "engine_run_failed: zcode exited 1" },
     ]);
@@ -482,7 +482,7 @@ describe("②级重放派生视图 parity（基准 = 收敛前 runtime 手写链
     });
   });
 
-  it("失败 journal（[error, message_end(usage), turn_end] schema 形态）→ 物化 assistant 带聚合 usage", async () => {
+  it("失败 journal（[error, message_end(usage), turn_end] schema 形态）→ 合成 assistant 带聚合 usage", async () => {
     const messages = await replayViaJournal([
       { type: "error", message: "schema_emulation_failed: two rounds failed" },
       { type: "message_end", usage: { input: 100, output: 20, cacheRead: 0, cacheWrite: 0 } },
@@ -611,7 +611,7 @@ describe("message_end 携带 error 的记账语义（现役 zcode 不产出，�
     });
   });
 
-  it("无内容 + message_end(error) → 物化单条（记账文本可见，不降③级）", async () => {
+  it("无内容 + message_end(error) → 合成单条（记账文本可见，不降③级）", async () => {
     const eventsPath = join(dataDir, "engines", "zcode", "shared", "journal-sub-1.jsonl");
     await writeJournal(eventsPath, [{ type: "message_end", error: "provider error" }]);
     const record = makeRecord({

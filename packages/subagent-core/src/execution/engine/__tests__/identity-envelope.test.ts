@@ -2,14 +2,14 @@
 //
 // [D4 第三阶段] 宿主侧身份信封构造单点（identityEnvelopeOf）：
 //   - 三处 run 组装点共用它 → 取值口径单点，防「某条派发链漏填某键」；
-//   - `slug` 空串不上 wire（record 允许空 slug，空串会让壳写空标签）；
-//   - `startedAt` 是 record 不变式字段，恒在（[Batch B-4] mode 段随 wire identity.mode 退役）。
+//   - `slug` 空串不上 wire（子代理允许空 slug，空串会让壳写空标签）；
+//   - `startedAt` 是子代理不变式字段，恒在（[Batch B-4] mode 段随 wire identity.mode 退役）。
 import { describe, expect, it } from "vitest";
 
 import { identityEnvelopeOf } from "../port.ts";
 
-describe("identityEnvelopeOf（[D4] record → 身份信封）", () => {
-  it("常规 record：两键齐全（[Batch B-4] mode 段随 wire identity.mode 退役）", () => {
+describe("identityEnvelopeOf（[D4] 子代理 → 身份信封）", () => {
+  it("常规子代理：两键齐全（[Batch B-4] mode 段随 wire identity.mode 退役）", () => {
     expect(
       identityEnvelopeOf({ slug: "fix-bug-42", startedAt: 1_700_000_000_000 }),
     ).toEqual({ slug: "fix-bug-42", startedAt: 1_700_000_000_000 });

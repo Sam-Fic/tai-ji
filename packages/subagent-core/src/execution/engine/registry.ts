@@ -464,7 +464,7 @@ export function registerEngineDescriptor(id: string, descriptor: EngineDescripto
 
 /**
  * [R1 D6③] 对已实例化的引擎单例触发 dispose（触发不等待）。宿主唯一收割入口
- * （session-runner markAllSpawnedChildrenDead）在杀 per-record children 之前调用——
+ * （session-runner markAllSpawnedChildrenDead）在杀各子代理的子进程之前调用——
  * 常驻进程的回收归引擎 dispose，本函数只负责按序触发。
  *
  * 只遍历 singletons（[D6 改造] = shared-service 引擎；per-window 引擎不进

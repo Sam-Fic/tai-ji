@@ -140,7 +140,7 @@ describe('parseBgNotifyDetails', () => {
     expect(rec.turn).toBeUndefined()
   })
 
-  it('record 属性写入顺序锁定（JSON.stringify 依赖属性序，重排即 WS 帧/落盘字节漂移）', () => {
+  it('子代理属性写入顺序锁定（JSON.stringify 依赖属性序，重排即 WS 帧/落盘字节漂移）', () => {
     const rec = parseBgNotifyDetails({
       id: 'x',
       status: 'done',

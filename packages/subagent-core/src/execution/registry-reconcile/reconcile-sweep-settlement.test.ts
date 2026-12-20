@@ -3,7 +3,7 @@
 // [W2/V4 D6] sweep 判据源改接后的补注销行为与幂等验证。
 //
 // V1 把 reconcile-sweep 的 workflow 分支判据源从两态机持久化快照（findStateByIdSync
-// 的 state.status 字段）改接 journal run-settled 帧 ∨ manifest 终局条目
+// 的 state.status 字段）改接 journal run-settled 事件 ∨ manifest 终局条目
 //（findRunSettlementEvidence 判定核）——活体写点删除后 v2 run 的 state 快照
 // 永停 running，旧判据对全部 v2 run 永判 active = sweep 结构性静默失效。本文件
 // 验证改接后 sweep 对 v2 run 的补注销行为与幂等，并对 D6 判定矩阵的保守侧形态
@@ -16,9 +16,9 @@
 //
 // | 改接后形态                          | sweep 判定              |
 // |-------------------------------------|-------------------------|
-// | journal run-settled 帧              | 补注销（reason 联合派生）|
+// | journal run-settled 事件              | 补注销（reason 联合派生）|
 // | journal 与 manifest 均不存在(ENOENT)| missing（视同终态补注销）|
-// | journal 存在但无 settled 帧（坏链） | 保守按活跃，不补注销    |
+// | journal 存在但无 settled 事件（坏链） | 保守按活跃，不补注销    |
 // | journal 读错误（非 ENOENT IO 故障） | 保守按活跃，不补注销    |
 //
 // 验证形态：真实判定核判据 + 真实 session 文件读写 + runReconcileSweep
@@ -100,7 +100,7 @@ function assembleSweep(): { deps: ReconcileSweepDeps; unregisterAppends: unknown
 }
 
 describe("[W2/V4 D6] sweep 判据源改接后的 v2 run 补注销（真实判定核判据）", () => {
-  it("journal run-settled 帧 → 补注销，reason 经 (outcome, errorCode) 联合派生（budget_limited 细分保留，非 outcome 兜底折叠）", async () => {
+  it("journal run-settled 事件 → 补注销，reason 经 (outcome, errorCode) 联合派生（budget_limited 细分保留，非 outcome 兜底折叠）", async () => {
     writeRegisterEntry("wf-v4-budget");
     const journal = createRunEventJournal(stateDirOf());
     await journal.append("wf-v4-budget", {
@@ -160,8 +160,8 @@ describe("[W2/V4 D6] sweep 判据源改接后的 v2 run 补注销（真实判定
     expect(readUnregisterEntries()).toHaveLength(1);
   });
 
-  it("保守侧矩阵（误注销为零）：非终态（无 settled 帧）/ 坏链（首帧损坏）/ IO 故障（EISDIR）→ 全部按活跃挂着不处理，零补注销", async () => {
-    // 形态 a：journal 存在但无 run-settled 帧（run 真未终局）
+  it("保守侧矩阵（误注销为零）：非终态（无 settled 事件）/ 坏链（首事件损坏）/ IO 故障（EISDIR）→ 全部按活跃挂着不处理，零补注销", async () => {
+    // 形态 a：journal 存在但无 run-settled 事件（run 真未终局）
     writeRegisterEntry("wf-v4-live");
     const journal = createRunEventJournal(stateDirOf());
     await journal.append("wf-v4-live", {
@@ -178,7 +178,7 @@ describe("[W2/V4 D6] sweep 判据源改接后的 v2 run 补注销（真实判定
       attempt: 1,
       ts: 1001,
     });
-    // 形态 b：坏链——首帧损坏（截断行）+ 无 settled 帧（run-settled 对坏链是
+    // 形态 b：坏链——首事件损坏（截断行）+ 无 settled 事件（run-settled 对坏链是
     // 表外转移，与 adoptInterruptedRun skippedBrokenChain 同款保守纪律）。
     // journal 文件名经 RUN_EVENTS_SUFFIX 单源拼出（后缀改名跟随单源，
     // 禁手写后缀字面量——曾因手写旧后缀在 [D1] 改名后判定核读空文件误入 missing）。
@@ -215,10 +215,10 @@ describe("[W2/V4 D6] sweep 判据源改接后的 v2 run 补注销（真实判定
     expect(unregisterAppends[0]).toMatchObject({ id: "wf-v4-gone", reason: "expired" });
   });
 
-  it("manifest 终局条目（journal 无帧但 manifest 在盘）→ 补注销；interrupted → 'failed' 诊断兜底折叠（reason 面不变量）", async () => {
+  it("manifest 终局条目（journal 无事件但 manifest 在盘）→ 补注销；interrupted → 'failed' 诊断兜底折叠（reason 面不变量）", async () => {
     writeRegisterEntry("wf-v4-manifest");
     fs.mkdirSync(stateDirOf(), { recursive: true });
-    // 活体物化后 journal 被裁的组合：manifest 终局条目是第二证据通道
+    // 活体落盘后 journal 被裁的组合：manifest 终局条目是第二证据通道
     fs.writeFileSync(
       path.join(stateDirOf(), "wf-v4-manifest.json"),
       JSON.stringify({ outcome: "interrupted", errorCode: "idle-evicted" }),
@@ -230,7 +230,7 @@ describe("[W2/V4 D6] sweep 判据源改接后的 v2 run 补注销（真实判定
 
     expect(result.reconciled).toEqual(["wf-v4-manifest"]);
     // [D16⑤ manifest 面 reason 换源（词表外折叠收敛到判定核单点）] interrupted
-    // manifest 是历史写入方产物形态（[D2] 前旧收编链物化，文件名未随 [D1] 迁移
+    // manifest 是历史写入方产物形态（[D2] 前旧收编链落盘，文件名未随 [D1] 迁移
     // 故磁盘可达）——词表外 outcome 在派生函数 runSettledOutcomeToDoneReason 的
     // default 分支折叠 "failed"（W2 D5「interrupted → failed 诊断兜底容器」先例），
     // 判定核 reason 恒 string、消费侧零处理，不落 completed 兜底（完成语义对
@@ -243,7 +243,7 @@ describe("[W2/V4 D6] sweep 判据源改接后的 v2 run 补注销（真实判定
 // [U1 判定核抽取] findRunSettlementEvidence 直测（矩阵逐分支行为锁）
 // ============================================================
 
-/** 追加 run-created + run-settled 两帧（真实 journal 写路径）。 */
+/** 追加 run-created + run-settled 两事件（真实 journal 写路径）。 */
 async function writeSettledJournal(
   runId: string,
   outcome: "done" | "cancelled" | "failed",
@@ -266,7 +266,7 @@ async function writeSettledJournal(
   });
 }
 
-/** journal 非终局形态：run-created + agent-started（无 settled 帧）。 */
+/** journal 非终局形态：run-created + agent-started（无 settled 事件）。 */
 async function writeLiveJournal(runId: string): Promise<void> {
   const journal = createRunEventJournal(stateDirOf());
   await journal.append(runId, {
@@ -310,7 +310,7 @@ describe("[U1 判定核抽取] findRunSettlementEvidence 直测（矩阵逐分�
     return logSpy.mock.calls.filter((c) => c[0] === "warn").map((c) => String(c[2]));
   }
 
-  it("journal run-settled 帧 → terminal，reason 联合派生全词表（done/cancelled/failed±细分——[D2]）", async () => {
+  it("journal run-settled 事件 → terminal，reason 联合派生全词表（done/cancelled/failed±细分——[D2]）", async () => {
     await writeSettledJournal("wf-core-done", "done");
     await writeSettledJournal("wf-core-cancel", "cancelled");
     await writeSettledJournal("wf-core-budget", "failed", "budget_limited");
@@ -340,7 +340,7 @@ describe("[U1 判定核抽取] findRunSettlementEvidence 直测（矩阵逐分�
     });
   });
 
-  it("尾向扫描容忍：settled 之前坏行 / 尾部空行 / 文件尾无换行的 settled 行 → 仍 terminal（帧行独立有效）", () => {
+  it("尾向扫描容忍：settled 之前坏行 / 尾部空行 / 文件尾无换行的 settled 行 → 仍 terminal（事件行独立有效）", () => {
     fs.mkdirSync(stateDirOf(), { recursive: true });
     const created = JSON.stringify({
       type: "run-created",
@@ -379,10 +379,10 @@ describe("[U1 判定核抽取] findRunSettlementEvidence 直测（矩阵逐分�
     });
   });
 
-  it("journal 存在但无 settled 帧（含坏链首帧）→ running（保守活跃，零 warn）", async () => {
+  it("journal 存在但无 settled 事件（含坏链首事件）→ running（保守活跃，零 warn）", async () => {
     await writeLiveJournal("wf-core-live");
 
-    // 坏链变体：首帧截断 + created 有效（run-settled 对坏链是表外转移）
+    // 坏链变体：首事件截断 + created 有效（run-settled 对坏链是表外转移）
     fs.mkdirSync(stateDirOf(), { recursive: true });
     fs.writeFileSync(
       path.join(stateDirOf(), `wf-core-broken${RUN_EVENTS_SUFFIX}`),
@@ -442,7 +442,7 @@ describe("[U1 判定核抽取] findRunSettlementEvidence 直测（矩阵逐分�
     expect(warnMessages()[0]).toContain("wf-core-iofail");
   });
 
-  it("manifest 非 ENOENT 读错（journal 无帧 + manifest 为 EISDIR 目录）→ running + warn 留证", async () => {
+  it("manifest 非 ENOENT 读错（journal 无事件 + manifest 为 EISDIR 目录）→ running + warn 留证", async () => {
     await writeLiveJournal("wf-core-manifest-iofail");
     fs.mkdirSync(path.join(stateDirOf(), "wf-core-manifest-iofail.json"), { recursive: true });
     expect(findRunSettlementEvidence(stateDirOf(), "wf-core-manifest-iofail")).toEqual({
@@ -460,7 +460,7 @@ describe("[U1 判定核抽取] findRunSettlementEvidence 直测（矩阵逐分�
     expect(warnMessages()[0]).toContain("manifest read failed");
   });
 
-  it("journal settled 帧优先于 manifest（帧在盘即判终局，不再回看 manifest）", async () => {
+  it("journal settled 事件优先于 manifest（事件在盘即判终局，不再回看 manifest）", async () => {
     await writeSettledJournal("wf-core-both", "done");
     fs.writeFileSync(
       path.join(stateDirOf(), "wf-core-both.json"),

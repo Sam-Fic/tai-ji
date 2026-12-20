@@ -44,7 +44,7 @@ import { extractLatestModelChangeFromJsonl } from '../../infra/pi/session-model-
 import { getPiAgentDir } from '../../infra/pi/pi-paths.js'
 import { toErrorMessage } from '../../utils/errors.js'
 
-/** record 引擎路由段的缺省引擎：存量 record 无 engine 字段 → 按 pi 派生（零迁移）。 */
+/** 子代理引擎路由段的缺省引擎：存量子代理无 engine 字段 → 按 pi 派生（零迁移）。 */
 export const DEFAULT_SUBAGENT_ENGINE = 'pi'
 
 // ── 协议客户端管理侧 ───────────────────────────────────────────
@@ -67,7 +67,7 @@ const wiredProtocolReaders = new Set<string>()
 /** 宿主接线 once 标记（补扫参数 slot 装载）。 */
 let wiringDone = false
 
-/** 三级发现的 runtime 参数（与 session-records 冷启动回退同源——单一 hostKind/agentDir/dataDir 口径）。 */
+/** 三级发现的 runtime 参数（与 session-子代理冷启动回退同源——单一 hostKind/agentDir/dataDir 口径）。 */
 function runtimeDiscoveryOptions(): { hostKind: string; agentDir: string; dataDir: string } {
   return { hostKind: 'runtime', agentDir: getPiAgentDir(), dataDir: getDataDir() }
 }
@@ -129,7 +129,7 @@ function ensureProtocolEntry(engineId: string): RuntimeEngineEntry | undefined {
  * 或降级率 > 5%」）。
  */
 // [池抽象降级 2026-09-13] 协议 EngineHandleData 已删 poolKey 字段；
-// [Batch C-8] 持久化 record 形状的 poolKey 字段同批删除（读侧不再检查非空）。
+// [Batch C-8] 持久化子代理形状的 poolKey 字段同批删除（读侧不再检查非空）。
 function protocolReadTier(engineId: string): (handle: {
   sessionRef: Record<string, string>
   eventsPath?: string
@@ -202,10 +202,10 @@ export function disposeRuntimeEngineClients(): Promise<void> {
   ).then(() => {})
 }
 
-// ── record 路由与读取入口 ──────────────────────────────────────
+// ── 子代理路由与读取入口 ──────────────────────────────────────
 
 /**
- * record 路由段：从 record 的 engine 字段选引擎。
+ * 子代理路由段：从子代理的 engine 字段选引擎。
  *
  * 消费契约（并行任务写侧）：`record.engine?: string`（'pi' | 'zcode' | ...），缺省 =
  * pi。非 trim 透传（空白 id 在 core 编排层 reader registry miss 落③级，与收敛前
@@ -214,23 +214,23 @@ export function disposeRuntimeEngineClients(): Promise<void> {
 export function extractRecordEngine(record: Subagent): string {
   // 单一裁决点委派 core：engine 缺失且无原生引擎锚 → pi 缺省（存量零迁移）；
   // 缺失但带原生锚（engineHandle.sessionRef 非空）→ 抛 RecordEngineIdentityError。
-  // 本地复刻一份「缺省即 pi」会让损坏 record 在此先被判成 pi，core 侧检查永不触达。
+  // 本地复刻一份「缺省即 pi」会让损坏子代理在此先被判成 pi，core 侧检查永不触达。
   return resolveEngineRouteId(record, record.subagentId)
 }
 
 /**
- * 非 pi record 的历史详情读取（runtime ①级 = 协议 read → ②journal → ③outcome）。
+ * 非 pi 子代理的历史详情读取（runtime ①级 = 协议 read → ②journal → ③outcome）。
  *
- * 每级读取失败留 warn/debug 日志、不因「读不到」崩溃；但「record 身份域损坏」
+ * 每级读取失败留 warn/debug 日志、不因「读不到」崩溃；但「子代理身份域损坏」
  * （有原生引擎锚却无 engine）会抛 RecordEngineIdentityError —— 那是数据损坏，不是
- * 空历史，静默返回 [] 会把损坏伪装成「这个 record 没有历史」。pi record 返回 []：
+ * 空历史，静默返回 [] 会把损坏伪装成「这个子代理没有历史」。pi 子代理返回 []：
  * pi 的①级 = 调用方现有 JSONL 直读链（session-records.getSubagentHistory），A1 守护。
  *
  * 类型说明：core 返回 HistoryMessage[]（shared Message 的结构子集，core 不 import
  * workspace private 的 shared 包）——TS 结构类型直接可赋值，兼容性由本函数签名的
  * 类型检查守护。
  *
- * @param record  record 快照（engine/engineHandle 为不可信源，core 链检查消费）
+ * @param 子代理  子代理快照（engine/engineHandle 为不可信源，core 链检查消费）
  * @param dataDir taiji 数据根（getDataDir() 产物；协议 read.dataDir 与 journal/
  *                dbPath 白名单经同一份 paths.ts 布局 SSOT 推导，禁自拼）
  */
@@ -257,7 +257,7 @@ export interface SessionModelChangeEntry {
  * JSONL 尾读/解析原语与 pi entry 类型词汇（C-comm-02 持有点纪律——services 层不持
  * pi 词汇）收敛在 infra，活跃路径裁剪随既有骨架统一（分支文件下物理尾逆读会命中
  * 被撤子树的 model_change，与该 session 真实生效值漂移）；census §6 N16 登记读者
- * 归类。本函数只保留消费方契约（导出名/签名/返回形状不变，session-records 与
+ * 归类。本函数只保留消费方契约（导出名/签名/返回形状不变，session-子代理与
  * 直测零改动）。
  *
  * 仅 pi 引擎成员调用（非 pi 成员无 pi session 文件，调用方以 extractRecordEngine 判定）。

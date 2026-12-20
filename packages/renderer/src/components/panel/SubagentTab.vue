@@ -122,7 +122,7 @@
       />
 
       <!-- 已停诊断行（G9/F21）：已停 chatCapable 实例仍挂 composer（停发门在 lane.send，
-           发送被拒 toast 是唯一反馈），停因/轮收条失败诊断随只读行 v-else 分支不可达——
+           发送被拒 toast 是唯一反馈），停因/轮回执失败诊断随只读行 v-else 分支不可达——
            composer 带上方补一行紧凑诊断（数据源同源 useSubagentChannel，不新建通路）。 -->
       <div
         v-if="composerVisible && channelStopped"
@@ -195,7 +195,7 @@ const { tabLabel, tabFullLabel, tabAgentRef } = useSubagentHeaderMeta({
   displayOf,
 })
 
-/** 当前选中的 chat 域 record（对话流与标题栏元信息语义） */
+/** 当前选中的 chat 域子代理（对话流与标题栏元信息语义） */
 const chatMeta = computed<Subagent | null>(() => {
   const vid = activeTab.value
   if (!vid || !isSubagentVirtualId(vid)) return null
@@ -205,7 +205,7 @@ const chatMeta = computed<Subagent | null>(() => {
   return record ?? null
 })
 
-/** 当前选中 subagent 的 record＝chatMeta（对话流加载 / coarse 提示 / 回填桥消费键） */
+/** 当前选中 subagent 的子代理＝chatMeta（对话流加载 / coarse 提示 / 回填桥消费键） */
 const currentRecord = chatMeta
 
 // 对话流数据编排（loadError 兜底态 + 加载/停止；recordEngine 供 coarse 提示与兜底判断复用）
@@ -268,7 +268,7 @@ const coarseHintEngine = computed<string>(() => {
 })
 
 /**
- * 加载失败时的 outcome 摘要文案（A8 不白屏）：非 pi record 且有 result/error 时
+ * 加载失败时的 outcome 摘要文案（A8 不白屏）：非 pi 子代理且有 result/error 时
  * 在错误态面板中展示，详情页至少有任务结果可读。
  */
 const outcomeSummaryText = computed<string | null>(() => {
@@ -297,7 +297,7 @@ watch(
 
 /**
  * 非 pi 终态回填桥（D2）：
- * 非 pi 引擎无实时流通道，运行中打开的 tab 内容停在打开时刻——record 跨越收尾
+ * 非 pi 引擎无实时流通道，运行中打开的 tab 内容停在打开时刻——子代理跨越收尾
  * （running → 非 running）时重新拉取一次，对话流自动收敛到完整内容。四检查：
  * cur/prev 任一 null（未选中）跳过；vid 或 subId 变化 = 切换 subagent
  * 跳过（新 vid 由上方 activeTab watch 负责）；仅 running → 非 running 跨越

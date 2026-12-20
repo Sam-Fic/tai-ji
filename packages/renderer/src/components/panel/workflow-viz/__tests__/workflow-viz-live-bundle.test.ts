@@ -283,8 +283,8 @@ describe('RunTraceTable · D9 状态派生与停止着色', () => {
     expect(dot.classes()).toContain('bg-neutral-dim')
   })
 
-  it('partially_succeeded run：在途行渲染中性停止色、不抛错（run 级聚合 outcome 不是 call 级失败形态；成员行无 settled 帧投影保持 running 可达此输入）', async () => {
-    // run 终局部分成功 + 成员行在途（closeOutInFlightCalls 只写内存不落帧 → 投影保持 running）
+  it('partially_succeeded run：在途行渲染中性停止色、不抛错（run 级聚合 outcome 不是 call 级失败形态；成员行无 settled 事件投影保持 running 可达此输入）', async () => {
+    // run 终局部分成功 + 成员行在途（closeOutInFlightCalls 只写内存不落事件 → 投影保持 running）
     const wrapper = await mountTraceTable(makeRun({
       outcome: 'partially_succeeded',
       reason: 'partially_succeeded',

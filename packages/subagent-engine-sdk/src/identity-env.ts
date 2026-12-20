@@ -22,19 +22,19 @@
 // 由引擎在 spawn 时按 run 写回子进程 env。
 //
 // 值语义（缺省即不写该键，读者各自回落）：
-//   - selfSubagentId：本次 run 的 record id（= 协议 run.params.runId 一族；子进程自身身份）
+//   - selfSubagentId：本次 run 的子代理 id（= 协议 run.params.runId 一族；子进程自身身份）
 //   - mainSessionId：真 ROOT 的 pi session id（递归链上所有层同值）
 //   - rootCwd：真 ROOT 的工作目录（worktree 隔离时子进程 cwd 不等于它，必须显式传）
 //   - depth：执行嵌套深度（子进程 = 父进程 + 1）
 //   - forkDepth：fork 链深度（root 侧一次设定，链上不变）
-//   - parentSubagentId：父 record id（嵌套时 = 父进程自身的 selfSubagentId）
-//   - agent / task / slug / startedAt / worktree：record 身份信息；引擎侧只能填
+//   - parentSubagentId：父子代理 id（嵌套时 = 父进程自身的 selfSubagentId）
+//   - agent / task / slug / startedAt / worktree：子代理身份信息；引擎侧只能填
 //     它确实知道的（agent/task 来自 run 参数），其余缺席由壳读者回落
 //     （slug/parentSubagentId 可选；startedAt 缺席回落 Date.now()）。
 //   [Batch B-4 删除] mode（PI_SUBAGENT_MODE）随 ExecutionMode 退役：唯一值 background
 //   无信息量；存量子进程环境的该键读者侧自然忽略。
 export const SUBAGENT_IDENTITY_ENV = {
-  /** 本次 run 的 record id（子进程自身身份；主/子进程判定的唯一标记）。 */
+  /** 本次 run 的子代理 id（子进程自身身份；主/子进程判定的唯一标记）。 */
   selfSubagentId: "PI_SUBAGENT_SELF_SUBAGENT_ID",
   /** 真 ROOT 的 pi session id。 */
   mainSessionId: "PI_SUBAGENT_MAIN_SESSION_ID",
@@ -44,7 +44,7 @@ export const SUBAGENT_IDENTITY_ENV = {
   depth: "PI_SUBAGENT_DEPTH",
   /** fork 链深度。 */
   forkDepth: "PI_SUBAGENT_FORK_DEPTH",
-  /** 父 record id（嵌套时 = 父进程 selfSubagentId）。 */
+  /** 父子代理 id（嵌套时 = 父进程 selfSubagentId）。 */
   parentSubagentId: "PI_SUBAGENT_PARENT_SUBAGENT_ID",
   /** agent 名。 */
   agent: "PI_SUBAGENT_AGENT",

@@ -342,7 +342,7 @@ describe.skipIf(gatedSkip)(
       })
       expect(init.error).toBeUndefined()
 
-      // 第一轮 run：镜像 record 建立，live chunk 到达。假 pi 每轮固定发 2 条
+      // 第一轮 run：镜像子代理建立，live chunk 到达。假 pi 每轮固定发 2 条
       // text_delta（fixture 契约）；等满 2 条再取水位，排除「第一轮 fd3 帧迟到」
       // 被误算成第二轮产出的可能。
       const run1 = await runOnce('run-reuse-1', 10)

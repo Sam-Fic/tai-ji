@@ -8,10 +8,10 @@
 //   1. 三层路由优先级（opts.engine > agent frontmatter engine > config defaultEngine；
 //      全缺省 → pi 原路径）
 //   2. pi 缺省守护（record.engine === undefined；entry 序列化产物不含 "engine" 键）
-//   3. unsupported 参数预检（fork/worktree 同步拒绝，不产生 record；conversation
+//   3. unsupported 参数预检（fork/worktree 同步拒绝，不产生子代理；conversation
 //      显式参数分支已随 modeless 波 5 派发参数删除退役——续聊资格归 message 面）
 //   4. 未注册 engine id → engine_not_found
-//   5. 引擎分支骨架（record 创建+盖章 / taskSpec 字段 / detached run / done+failed
+//   5. 引擎分支骨架（子代理创建+盖章 / taskSpec 字段 / detached run / done+failed
 //      终态迁移 / abort signal 触达引擎 kill-chain）
 //   6. probe 失败一律 engine_probe_failed（不换引擎）+ JournalWriter 接线
 //      （subagentId=record.id + onPoolResolved retarget）+ engineHandle 完整回填
@@ -47,7 +47,7 @@ const { loggerMock } = vi.hoisted(() => ({
 }));
 vi.mock("../../core/logger.ts", () => ({ getLogger: () => loggerMock }));
 
-// pi 原路径 spawn mock（FakeChild 挂起不推进——本文件只断言路由归属与 record 形态，
+// pi 原路径 spawn mock（FakeChild 挂起不推进——本文件只断言路由归属与子代理形态，
 // 不驱动 pi session 事件流）。chat-engine-routing 段逐字提升：spawnSync 消费方
 // （pid-file/reaper）仅经 cli transport 可达，本文件各节全走假 port 不触达。
 vi.mock("node:child_process", async () => {
@@ -152,12 +152,12 @@ class FakeEngine implements EnginePort {
   readonly runs: CapturedRun[] = [];
   /** U2：probe 结果注入（路由期 routeEngine 消费；缺省 ok——probe 通过的常态）。 */
   probeFailed = false;
-  /** run 实现注入（缺省：挂起不 resolve——record 保持 running 便于内存断言）。 */
+  /** run 实现注入（缺省：挂起不 resolve——子代理保持 running 便于内存断言）。 */
   runImpl: (task: AgentCallOpts, ctx: EngineRunContext) => Promise<{ handle: EngineHandle; outcome: AgentOutcome }>;
 
   constructor(id: string) {
     this.id = id;
-    // 缺省挂起：never settle（用例不驱动时 record 停留 running，便于内存态断言）
+    // 缺省挂起：never settle（用例不驱动时子代理停留 running，便于内存态断言）
     this.runImpl = () => new Promise(() => {});
   }
 
@@ -273,7 +273,7 @@ function baseOpts(agentDir: string, extra: Partial<ExecuteOptions> = {}): Execut
   return { task: "do work", slug: "routing-test", cwd: agentDir, ctxModel: CTX_MODEL, ...extra };
 }
 
-/** 挂起 run 的引擎路径下取内存 running record 的 engine 盖章（collectRecords 内存源投影）。 */
+/** 挂起 run 的引擎路径下取内存 running 子代理的 engine 盖章（collectRecords 内存源投影）。 */
 function runningEngineTag(service: SubagentService, id: string): string | undefined {
   const rec = service.queries.collectRecords(10, "running").find((r) => r.id === id);
   return rec?.engine;
@@ -293,7 +293,7 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
     // [session-store-layout-inversion] 生产 store 目录经
     // getSubagentSessionDir(resolveStoreMainSessionId())（env dataDir 兜底）解析——
     // stubEnv 把写删目标收进本 mkdtemp 目录并保证用例间零残留（自建自删红线；
-    // 不注入则 records 落共享数据目录、跨用例重建互染，collectRecords 计数漂移）。
+    // 不注入则子代理落共享数据目录、跨用例重建互染，collectRecords 计数漂移）。
     vi.stubEnv("TAIJI_AGENT_DATA_DIR", agentDir);
   });
 
@@ -346,7 +346,7 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
   it("[缺省] 全缺省 → pi 路由派发（[W3] pi 缺省经 registry cli 形态 port 协议派发）", async () => {
     // [W3 改写] 原「不注册任何引擎也照跑（inproc DI 直连 spawn）」随 chat 域收口
     // 消亡：pi 路由 = registry 'pi' 的 cli 形态 port（pi-host-binding 解析）。未注册
-    // 时为不可用 stub——engine.run 抛 engine_not_found，record 按 MF-6 回退可恢复。
+    // 时为不可用 stub——engine.run 抛 engine_not_found，子代理按 MF-6 回退可恢复。
     clearEngines();
     const modelService = new ModelConfigService({ agentDir, cwd: agentDir });
     modelService.initModel({
@@ -386,7 +386,7 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
     vi.unstubAllEnvs();
   });
 
-  it("[D5] 全缺省 pi record：engine===undefined 且 entry JSON 不含 engine 键", async () => {
+  it("[D5] 全缺省 pi 子代理：engine===undefined 且 entry JSON 不含 engine 键", async () => {
     const { service, piEngine } = setup(agentDir);
     const handle = await service.execute(baseOpts(agentDir));
     await vi.waitFor(() => expect(piEngine.runs.length).toBe(1), { interval: 1 });
@@ -399,7 +399,7 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
     expect(JSON.stringify(v2SettledEntry(rec!))).not.toMatch(/"engine"/);
   });
 
-  it("[D5] 显式 engine:'pi' 路由回 pi：record 不盖章 engine", async () => {
+  it("[D5] 显式 engine:'pi' 路由回 pi：子代理不盖章 engine", async () => {
     const { service, piEngine, zcode } = setup(agentDir);
     const handle = await service.execute(baseOpts(agentDir, { engine: "pi" }));
     await vi.waitFor(() => expect(piEngine.runs.length).toBe(1), { interval: 1 });
@@ -412,7 +412,7 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
   });
 
   // ============================================================
-  // 3. unsupported 参数预检（record 创建前同步拒绝）
+  // 3. unsupported 参数预检（子代理创建前同步拒绝）
   // ============================================================
 
   it("[预检·modeless 波5] engine='zcode'（conversation unsupported）start 照常派发——conversation 参数分支已删，续聊资格拒绝归 message 面", async () => {
@@ -435,10 +435,10 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
     expect(service.queries.collectRecords(10, "all")).toHaveLength(0);
   });
 
-  it("[D3-④] zcode + maxTurns → 同步拒绝（record 创建前，不产生孤儿 record）——旧形态的 engine.run 内异步拒绝废弃", async () => {
-    // 旧形态：Service 层预检不查 maxTurns → record 创建 + kickOffEngineRun（已删）→
-    // zcode run 内硬编码 shape 检查 throw → failed record（异步化）。
-    // D3-④ 检查点钉死后：capabilities.maxTurns 位驱动，record 创建前同步 throw。
+  it("[D3-④] zcode + maxTurns → 同步拒绝（子代理创建前，不产生孤儿子代理）——旧形态的 engine.run 内异步拒绝废弃", async () => {
+    // 旧形态：Service 层预检不查 maxTurns → 子代理创建 + kickOffEngineRun（已删）→
+    // zcode run 内硬编码 shape 检查 throw → failed 子代理（异步化）。
+    // D3-④ 检查点钉死后：capabilities.maxTurns 位驱动，子代理创建前同步 throw。
     const { service, zcode } = setup(agentDir);
     const err = await service
       .execute(baseOpts(agentDir, { engine: "zcode", maxTurns: 5 }))
@@ -449,7 +449,7 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
     // W3 协议化口径：恢复指引 = 去参数 / 修 manifest / 升级引擎包（不再指向 engine: pi）
     expect((err as { recovery?: string }).recovery).toContain("去掉 maxTurns 参数");
     expect((err as { recovery?: string }).recovery).toContain("修 manifest capabilities");
-    // 「不产生孤儿 record」断言落点（V4④）：store 无新增条目、引擎未被触达
+    // 「不产生孤儿子代理」断言落点（V4④）：store 无新增条目、引擎未被触达
     expect(zcode.runs.length).toBe(0);
     expect(service.queries.collectRecords(10, "all")).toHaveLength(0);
   });
@@ -469,7 +469,7 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
     await expect(service.execute(baseOpts(agentDir, { worktree: true }))).resolves.toBeTypeOf("object");
   });
 
-  it("[fork × sessionFile 豁免] fork 派发不预写 sessionFile（pi fork 分支忽略 --session）：record/handle/wire ctx 三点无锚；非 fork fresh 派发保持发起即已知", async () => {
+  it("[fork × sessionFile 豁免] fork 派发不预写 sessionFile（pi fork 分支忽略 --session）：子代理/handle/wire ctx 三点无锚；非 fork fresh 派发保持发起即已知", async () => {
     const { service, piEngine } = setup(agentDir);
     // 对照组：fresh 派发 → record.sessionFile 创建期预写（<agentDir> 树内路径）+ wire ctx 携带
     const plain = await service.execute(baseOpts(agentDir, {}));
@@ -501,7 +501,7 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
   // 4. 未注册 engine id
   // ============================================================
 
-  it("[未注册] engine='claude' → engine_not_found（含注册清单），不产生 record", async () => {
+  it("[未注册] engine='claude' → engine_not_found（含注册清单），不产生子代理", async () => {
     const { service } = setup(agentDir);
     const err = await service.execute(baseOpts(agentDir, { engine: "claude" })).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(Error);
@@ -610,7 +610,7 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
       // workflow 域 sync 派发（runAndFinalize 的 runCtx 构造点；其引擎解析恒走
       // registry 'pi'——resolveChatEnginePort，不消费 opts.engine）。fire-and-forget：
       // 本 harness 无 idle-notify 驱动面，收尾链（finalizeRoundToIdle）不收敛——
-      // 只断言构造点（runs 捕获在收尾之前），与既有用例的挂起 record 同等形态。
+      // 只断言构造点（runs 捕获在收尾之前），与既有用例的挂起子代理同等形态。
       let awaitErr: unknown;
       void service
         .executeAndAwait(baseOpts(agentDir, { slug: "f6-await" }))
@@ -704,8 +704,8 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
     expect(fs.existsSync(eventsPath)).toBe(false);
 
     // [W1/D2 停写写点→事件面] engineHandle 过程投影改走事件文件：成功回合 modeless
-    // 收口 = settleTurn（round-idle 帧 stopReason: completed，不终态化无 settled
-    // 条目）；引擎锚经 subagent-bound 帧承载（运行中另经 bound manifest 物化可见），
+    // 收口 = settleTurn（round-idle 事件 stopReason: completed，不终态化无 settled
+    // 条目）；引擎锚经 subagent-bound 事件承载（运行中另经 bound manifest 落盘可见），
     // 均无 eventsPath 键。
     const events = scanSubagentEventsFor(agentDir, handle.subagentId);
     expect(events.filter((e) => e.type === "subagent-turn-ended").at(-1)).toMatchObject({
@@ -736,8 +736,8 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
       expect(rec?.stopReason).toBe("failed");
     }, { interval: 1 });
 
-    // [W1/D2·D3] 失败回合 modeless 收口 = settleTurn（round-idle 帧 stopReason:
-    // failed，不终态化）——engineHandle 部分回填形态经 subagent-bound 帧承载。
+    // [W1/D2·D3] 失败回合 modeless 收口 = settleTurn（round-idle 事件 stopReason:
+    // failed，不终态化）——engineHandle 部分回填形态经 subagent-bound 事件承载。
     const events = scanSubagentEventsFor(agentDir, handle.subagentId);
     expect(events.filter((e) => e.type === "subagent-turn-ended").at(-1)).toMatchObject({
       stopReason: "failed",
@@ -818,7 +818,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
     const entryJson = JSON.stringify(v2SettledEntry(rec!));
     expect(entryJson).not.toContain("engineHandle");
     expect(entryJson).not.toMatch(/"engine"/);
-    // pi.appendEntry 上的 record entry 同形态（register 写点）
+    // pi.appendEntry 上的子代理 entry 同形态（register 写点）
     const entry = lastRecordEntry(pi);
     expect(entry?.engine).toBeUndefined();
     expect(entry?.engineHandle).toBeUndefined();
@@ -834,7 +834,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
     for (let i = 0; i < 7; i++) {
       const h = await service.execute(baseOpts(agentDir, { engine: "zcode" }));
       // 等本条回合结束收口（idle 留守）再发下一条——泄漏形态下第 7 条 acquire 永久
-      // 排队、record 永卡 running，本 waitFor 即超时失败
+      // 排队、子代理永卡 running，本 waitFor 即超时失败
       await vi.waitFor(() => {
         const rec = service.queries.collectRecords(10, "all").find((r) => r.id === h.subagentId);
         expect(rec?.status).toBe("idle");
@@ -850,7 +850,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
     return calls.length > 0 ? (calls[calls.length - 1][1] as Record<string, unknown>) : undefined;
   }
 
-  /** [W1/D3] 读 record 事件文件全部事件行（观察面独立于被测 store）。
+  /** [W1/D3] 读子代理事件文件全部事件行（观察面独立于被测 store）。
    *  [session-store-layout-inversion] 观察点与生产写侧同源：分区键 = initSession sid
    *  （"test-session"），dataDir = U2 各用例注入的 TAIJI_AGENT_DATA_DIR（agentDir）。 */
   function scanSubagentEventsFor(agentDir: string, id: string): Array<Record<string, unknown>> {
@@ -911,7 +911,7 @@ class FakeWindowEnginePort implements EnginePort {
   readonly id: string;
   disposed = 0;
   readonly runCalls: Array<{ task: AgentCallOpts; ctx: EngineRunContext }> = [];
-  /** 本实例回填给 record 的 pi session 文件（pi 锚的锚源；测试可注入）。 */
+  /** 本实例回填给子代理的 pi session 文件（pi 锚的锚源；测试可注入）。 */
   sessionFile = "";
 
   constructor(id: string) {
@@ -971,7 +971,7 @@ function usePerWindowGateway(ports: FakeWindowEnginePort[]): { created: () => nu
   return { created: () => created };
 }
 
-/** running record（chat 域 Continuation 回合载体的最小形态）。 */
+/** running 子代理（chat 域 Continuation 回合载体的最小形态）。 */
 function makeRunningRecord(id: string): SubagentState {
   const record = createSubagentState(id, {
     agent: "general-purpose",
@@ -1123,7 +1123,7 @@ describe("chat 回合窗口实例接线（U3）", () => {
     expect(sharedPort.disposed).toBe(0);
   });
 
-  it("引擎身份域损坏检查：record 带原生引擎锚却无 engine 字段 → 显式抛错（不按 pi 判定/派发）", () => {
+  it("引擎身份域损坏检查：子代理带原生引擎锚却无 engine 字段 → 显式抛错（不按 pi 判定/派发）", () => {
     registerEngine("pi", () => new FakeWindowEnginePort("pi-registry"));
     const record = makeRunningRecord("u3-win-corrupt-engine");
     // 原生引擎锚在场（zcode 形态）但没有 engine 字段 = 写侧身份域丢失
@@ -1296,7 +1296,7 @@ describe("[fire-and-forget 收割] 回合结束通知不被窗口引擎 dispose 
 //
 // 本文件锁住：
 //   1. 裸名/相对路径 agent ref → execute 同步 reject（Invalid agent ref），无引擎
-//      派发、无子 session、record 不落盘（engine.run/appendEntry 零触达）
+//      派发、无子 session、子代理不落盘（engine.run/appendEntry 零触达）
 //   2. 绝对路径但文件不存在 → reject（not found or unreadable）
 //   3. 对照：不传 agent（默认 general-purpose）与合法绝对路径 ref 均不误伤
 //
@@ -1365,8 +1365,8 @@ describe("显式 agent ref 失败报错（非静默降级 general-purpose）", (
       service.execute({ task: "probe task", slug: "ref-guard", agent: "worker" }),
     ).rejects.toThrow(/Invalid agent ref: worker.*<available_subagents>/s);
 
-    // 引擎派发零触达 + record 未创建——非静默降级的结构性证据：
-    // 旧行为（静默 undefined）会继续走 record 创建（appendEntry 被调）后派发引擎。
+    // 引擎派发零触达 + 子代理未创建——非静默降级的结构性证据：
+    // 旧行为（静默 undefined）会继续走子代理创建（appendEntry 被调）后派发引擎。
     expect(fake.runs.length).toBe(0);
     expect(pi.appendEntry).not.toHaveBeenCalled();
   });
@@ -1399,7 +1399,7 @@ describe("显式 agent ref 失败报错（非静默降级 general-purpose）", (
       ctxModel: makeModel(),
     });
     // 默认语义下 identity 解析必须放行（execute 可能因 mock 环境引擎收尾而 reject，
-    // 但错误不能是 agent ref 拒绝）；record 已创建（appendEntry 发生）。
+    // 但错误不能是 agent ref 拒绝）；子代理已创建（appendEntry 发生）。
     try {
       await promise;
     } catch (e) {
@@ -1431,7 +1431,7 @@ describe("显式 agent ref 失败报错（非静默降级 general-purpose）", (
 //
 // [engine-provider-unification D6 / u6-dispatch] 四层优先级派发插层验收：
 //   task 显式指定 > agent frontmatter 声明 > settings 用户偏好（engineDefaults，
-//   派发时点直读磁盘）> 引擎缺省（create 帧省略 model 键，引擎自解析）。
+//   派发时点直读磁盘）> 引擎缺省（create 事件省略 model 键，引擎自解析）。
 // 两个消费点同层序核对：
 //   - chat 域：run-orchestration.resolveIdentityForRoute（service.execute）；
 //   - workflow 域：workflow-dispatch.resolveWorkflowIdentity（service.executeWorkflowAgent）。
@@ -1627,7 +1627,7 @@ function makeHarness(
 // ============================================================
 
 
-/** 等待首个 run 落地并断言 create 帧 model（引擎默认值三层解析的判别面）。 */
+/** 等待首个 run 落地并断言 create 事件 model（引擎默认值三层解析的判别面）。 */
 async function waitForFirstRunModel<R extends { task: { model?: string } }>(runs: R[], model: string) {
   await vi.waitFor(() => expect(runs.length).toBe(1), { interval: 1 });
   expect(runs[0]!.task.model).toBe(model);
@@ -1660,7 +1660,7 @@ describe("D6 四层优先级：chat 域（run-orchestration）", () => {
       agent: agentPath,
     });
     await waitForFirstRunModel(nonPi.runs, "prov/task-model");
-    // 第一层赢：create 帧 model = task 显式值
+    // 第一层赢：create 事件 model = task 显式值
 
     // 留痕同形：偏好补缺与显式指定共用同一 record.opts.model 盖章通道
     expect(store.getMutable(handle.subagentId)?.model).toBe("prov/task-model");
@@ -1686,7 +1686,7 @@ describe("D6 四层优先级：chat 域（run-orchestration）", () => {
     nonPi.runs[0]!.settle();
   });
 
-  it("形态 3：task 与 frontmatter 双空 → settings 偏好补缺（record 留痕与显式指定同形）", async () => {
+  it("形态 3：task 与 frontmatter 双空 → settings 偏好补缺（子代理留痕与显式指定同形）", async () => {
     const { service, nonPi, store } = makeHarness({
       [NON_PI_ENGINE_ID]: "prov/pref-model",
     });
@@ -1696,14 +1696,14 @@ describe("D6 四层优先级：chat 域（run-orchestration）", () => {
       engine: NON_PI_ENGINE_ID,
     });
     await waitForFirstRunModel(nonPi.runs, "prov/pref-model");
-    // D6 留痕口径：record 消费方只关心「用了哪个模型」，不区分「谁决定的」
+    // D6 留痕口径：子代理消费方只关心「用了哪个模型」，不区分「谁决定的」
     expect(store.getMutable(handle.subagentId)?.model).toBe("prov/pref-model");
     // [subagent-detail-model-info] 偏好层来源标注
     expect(store.getMutable(handle.subagentId)?.modelSource).toBe("preference");
     nonPi.runs[0]!.settle();
   });
 
-  it("第四层：三层全缺席 → create 帧省略 model 键（引擎缺省），record.model 如实留空", async () => {
+  it("第四层：三层全缺席 → create 事件省略 model 键（引擎缺省），record.model 如实留空", async () => {
     // 偏好只配了别的引擎 id——本引擎查表 miss（键 = route.engineId 的判别）
     const { service, nonPi, store } = makeHarness({ "other-engine": "prov/other" });
     const handle = await service.execute({
@@ -1777,7 +1777,7 @@ describe("engine-ref-translation：chat 域派发期翻译", () => {
     clearEngines();
     vi.restoreAllMocks();
   });
-  it("显式 model 经翻译盖章：record/task 均为引擎原生 ref（UI 跟随事实）", async () => {
+  it("显式 model 经翻译盖章：子代理/task 均为引擎原生 ref（UI 跟随事实）", async () => {
     const { service, nonPi, store } = makeHarness(undefined, translatedEngineHooks());
     const handle = await service.execute({
       task: "d6 translate explicit",
@@ -1881,7 +1881,7 @@ describe("engine-ref-translation：chat 域派发期翻译", () => {
     ).rejects.toThrow("x");
   });
 
-  it("显式 model 翻译失败 → 派发同步期抛错（首败即停，record 创建前）", async () => {
+  it("显式 model 翻译失败 → 派发同步期抛错（首败即停，子代理创建前）", async () => {
     const { service } = makeHarness(undefined, {
       translateModelRef: () => {
         throw new Error("[model_not_available] 无等价模型");
@@ -1945,13 +1945,13 @@ describe("D6 四层优先级：workflow 域（workflow-dispatch）同层序", ()
     await pending;
   });
 
-  it("形态 3：双空 → 偏好补缺（record 留痕与显式指定同形）", async () => {
+  it("形态 3：双空 → 偏好补缺（子代理留痕与显式指定同形）", async () => {
     const { service, nonPi, store } = makeHarness({
       [NON_PI_ENGINE_ID]: "prov/pref-model",
     });
     const pending = service.executeWorkflowAgent(baseOpts(), "run-d6-wf-3");
     await waitForFirstRunModel(nonPi.runs, "prov/pref-model");
-    // record 创建先于引擎 run——running 窗口内可观测留痕盖章
+    // 子代理创建先于引擎 run——running 窗口内可观测留痕盖章
     const running = store.listRunningMutable();
     expect(running).toHaveLength(1);
     expect(running[0]!.model).toBe("prov/pref-model");
@@ -1960,7 +1960,7 @@ describe("D6 四层优先级：workflow 域（workflow-dispatch）同层序", ()
     await pending;
   });
 
-  it("第四层：无偏好（本引擎键 miss）→ create 帧省略 model 键", async () => {
+  it("第四层：无偏好（本引擎键 miss）→ create 事件省略 model 键", async () => {
     const { service, nonPi } = makeHarness({ "other-engine": "prov/other" });
     const pending = service.executeWorkflowAgent(baseOpts(), "run-d6-wf-4");
     await vi.waitFor(() => expect(nonPi.runs.length).toBe(1), { interval: 1 });
@@ -2022,7 +2022,7 @@ describe("D6 四层优先级：workflow 域（workflow-dispatch）同层序", ()
     const ENGINE_REF = `${TRANSLATION_TARGET}/GLM-5.3-FLASH`;
     await waitForFirstRunModel(nonPi.runs, ENGINE_REF);
     // 修复前 restamp 直写 pi 词汇 overrideRef（zai-coding-cn/glm-5.3-flash）——
-    // record/task 呈现引擎从未收到的 ref；修复后经 translateModelRef 翻译。
+    // 子代理/task 呈现引擎从未收到的 ref；修复后经 translateModelRef 翻译。
     const running = store.listRunningMutable();
     expect(running[0]!.model).toBe(ENGINE_REF);
     nonPi.runs[0]!.settle();
@@ -2033,7 +2033,7 @@ describe("D6 四层优先级：workflow 域（workflow-dispatch）同层序", ()
 //
 // [D8 Q1] 派发期对称校验单测（workflow-dispatch.resolveWorkflowIdentity 的
 // isPiRoute 分流点）：
-//   - pi 路由脚本字面量坏模型 → 该 ask 派发前同步拒绝（零 engine.run 零 record
+//   - pi 路由脚本字面量坏模型 → 该 ask 派发前同步拒绝（零 engine.run 零子代理
 //     零池占用），错误含可用清单与漂移分类（验收 a/c 的 L1 面）；
 //   - pi 路由 agent frontmatter model（同一源联合的 agentConfig 分支）同点被校验；
 //   - zcode 引擎 run 携带 pi 目录外模型 → 跳过目录校验不误拒（范围限定——
@@ -2134,7 +2134,7 @@ describe("D8 派发期对称校验（isPiRoute 分流点）", () => {
     clearEngines();
     vi.restoreAllMocks();
   });
-  it("脚本字面量坏模型 → 派发前同步拒绝（零 engine.run 零 record），错误含可用清单", async () => {
+  it("脚本字面量坏模型 → 派发前同步拒绝（零 engine.run 零子代理），错误含可用清单", async () => {
     const { service, fake, store, pi } = makeCatalogHarness();
     const pending = service.executeWorkflowAgent(
       wfBaseOpts({ model: "prov1/typo" }),
@@ -2152,7 +2152,7 @@ describe("D8 派发期对称校验（isPiRoute 分流点）", () => {
     expect(message).toContain("prov1/good-a");
     expect(message).toContain("prov2/good-b");
     expect(message).toContain("Recovery:");
-    // 零 spawn 零 record 零 pending 注册（先于 record 创建/池 acquire 的 D3 顺序）
+    // 零 spawn 零子代理零 pending 注册（先于子代理创建/池 acquire 的 D3 顺序）
     expect(fake.runs).toHaveLength(0);
     expect(store.listRunning()).toHaveLength(0);
     expect(pi.appendEntry).not.toHaveBeenCalled();
@@ -2300,7 +2300,7 @@ describe("ChatRounds steer 接线（subagent-message-steer）", () => {
     }
   });
 
-  it("replayQueuedChatDeliveries：持有承诺的 idle record → 补投派发 + 兑现", async () => {
+  it("replayQueuedChatDeliveries：持有承诺的 idle 子代理 → 补投派发 + 兑现", async () => {
     registerEngine("pi", () => new FakeWindowEnginePort("pi-registry"));
     const ports: FakeWindowEnginePort[] = [];
     usePerWindowGateway(ports);

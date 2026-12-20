@@ -14,8 +14,8 @@ import type { IWorktreeService } from '../services/ports/worktree-service.js'
 export interface WorkspaceHandlerContext extends MessageHandlerContext {
   workspaceService: WorkspaceService
   /**
-   * worktree 域服务（可选）：workspace.record 时后台 prefetch 默认远端。server 注入；
-   * 未注入（防御/测试）跳过，record 主流程不受影响。
+   * worktree 域服务（可选）：workspace.record时后台 prefetch 默认远端。server 注入；
+   * 未注入（防御/测试）跳过，子代理主流程不受影响。
    */
   worktreeService?: IWorktreeService | null
 }
@@ -38,7 +38,7 @@ export class WorkspaceMessageHandler {
           records: this.ctx.workspaceService.list(),
         })
       case 'workspace.record': {
-        // 选目录后热更新：record 写入最新工作区，随即返回刷新后的列表，
+        // 选目录后热更新：子代理写入最新工作区，随即返回刷新后的列表，
         // 前端据 reply 直接更新 store（一次往返完成写入+刷新，无 reload 时序竞争）。
         const { cwd } = msg.payload
         // 校验失败仍必须 reply，否则前端 pending Promise 永不 resolve（破坏 RPC 契约）。
@@ -58,7 +58,7 @@ export class WorkspaceMessageHandler {
         })
       }
       case 'workspace.setPinned': {
-        // pin/unpin 后回传最新列表（与 record 同款一次往返热更新）。超 pin 上限 /
+        // pin/unpin 后回传最新列表（与子代理同款一次往返热更新）。超 pin 上限 /
         // 入参非法 → 列表不变 + degraded 标记（reply 恒发，不破坏 RPC 契约）。
         const { cwd, pinned } = msg.payload
         if (typeof cwd !== 'string' || cwd.trim() === '' || typeof pinned !== 'boolean') {

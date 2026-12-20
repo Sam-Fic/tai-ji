@@ -1,11 +1,11 @@
 // src/execution/__tests__/helpers/seed-terminal-subagent.ts
 //
-// 终态/在途 record 的事件流播种 fixture（`.state` 落定退场后的替代物）。
+// 终态/在途子代理的事件流播种 fixture（`.state` 落定退场后的替代物）。
 //
-// 背景：终态落定（为什么停 / 何时停）的权威载体已从 `.state` sidecar 换到 record
-// 事件流的 `subagent-settled` 帧（`<recordsDir>/<id>.events`）。测试要造「磁盘上已是
-// 终态的 record」，就得直接写事件文件。本 helper 是该形态的唯一 fixture 入口（格式
-// 细节单源，避免各测试散落 fs.writeFileSync 手写帧）。三种形态：
+// 背景：终态落定（为什么停 / 何时停）的权威载体已从 `.state` sidecar 换到子代理
+// 事件流的 `subagent-settled` 事件（`<recordsDir>/<id>.events`）。测试要造「磁盘上已是
+// 终态的子代理」，就得直接写事件文件。本 helper 是该形态的唯一 fixture 入口（格式
+// 细节单源，避免各测试散落 fs.writeFileSync 手写事件）。三种形态：
 //   - 终局落定：created → [bound →] settled（缺省）；
 //   - 回合落定：created → [bound →] round-started → round-idle（idleTurn 入参）；
 //   - 在途无落定：created → [bound]（inFlight 入参——统计/落定不派生的负向用例）。
@@ -15,9 +15,9 @@
 //   - `stopReason` 取 SubagentStopReason 值域（`completed` / `interrupted` / `disconnected`
 //     等）——写 SubagentClosedReason 与 SubagentStopReason 重名的值虽然类型上合法，但语义上「已收尾
 //     的停因」应取展示值域的显式成员，别把 legacy 死因词当停因用；
-//   - 无 `subagent-settled` / 回合落定帧 = 记录仍在途（running），别只写 created 帧
+//   - 无 `subagent-settled` / 回合落定事件 = 记录仍在途（running），别只写 created 事件
 //     就断言终态；
-//   - 无 identity entry 的引擎子文件要被扫描重建，必须带 `boundSessionFile` 帧
+//   - 无 identity entry 的引擎子文件要被扫描重建，必须带 `boundSessionFile` 事件
 //     （磁盘身份反查路径 identityFromFoldByFile 依赖 bound.sessionFile）。
 
 import * as fs from "node:fs";
@@ -57,13 +57,13 @@ type SeedTerminalRecordInput = {
   turns?: number;
   totalTokens?: number;
   /**
-   * 追加 `subagent-bound` 帧（磁盘身份反查路径 `identityFromFoldByFile` 依赖
-   * bound.sessionFile）：无 identity entry 的引擎子文件必须带本帧才能被扫描重建
+   * 追加 `subagent-bound` 事件（磁盘身份反查路径 `identityFromFoldByFile` 依赖
+   * bound.sessionFile）：无 identity entry 的引擎子文件必须带本事件才能被扫描重建
    * （created 身份域 + bound 反查键）。engine 恒 "pi"（fold 身份路径不消费 engine 域）。
    */
   boundSessionFile?: string;
   /**
-   * 回合落定形态（记录停在回合结束未终局——`subagent-settled` 的替代）：帧序 = created →
+   * 回合落定形态（记录停在回合结束未终局——`subagent-settled` 的替代）：事件序 = created →
    * [bound →] round-started → round-idle。stopReason/endedAt 入参被本形态征用为
    * 回合落定的停因与时间（receiptStatisticsFromFold 的回合落定语义：round-idle 是
    * 最后一条事件时 its ts 即落定时间）。
@@ -80,15 +80,15 @@ type SeedTerminalRecordInput = {
     lastAbandonedTurn?: SubagentAbandonedTurnMark | null;
   };
   /**
-   * 在途形态（无落定帧）：帧序 = created → [bound]，记录停在回合中/未收尾——
+   * 在途形态（无落定事件）：事件序 = created → [bound]，记录停在回合中/未收尾——
    * 「无落定 → 统计不派生」负向用例的播种形态。与 idleTurn 互斥（idleTurn 优先）。
    */
   inFlight?: boolean;
-  /** bound / turn-started 帧携带的写权世代（缺省 0）。 */
+  /** bound / turn-started 事件携带的写权世代（缺省 0）。 */
   reopenGeneration?: SubagentReopenGeneration;
 };
 
-/** 播种载荷 → 事件帧序列（seq 自动 1..n；created 恒首帧）。 */
+/** 播种载荷 → 事件序列（seq 自动 1..n；created 恒首事件）。 */
 function buildSeedFrames(input: SeedTerminalRecordInput): SubagentEventInput[] {
   const endedAt = input.endedAt ?? input.startedAt + 1000;
   const reopenGeneration = input.reopenGeneration ?? 0;
@@ -126,12 +126,12 @@ function buildSeedFrames(input: SeedTerminalRecordInput): SubagentEventInput[] {
     const idleTurn: SubagentEventInput = {
       type: "subagent-turn-ended",
       ts: input.idleTurn.ts ?? input.startedAt + 1000,
-      // 回合结束累计回合数（[② 读侧换源] ——fold.turn 的回合结束推进帧）。
+      // 回合结束累计回合数（[② 读侧换源] ——fold.turn 的回合结束推进事件）。
       turn: input.idleTurn.turn,
       stopReason,
       turns: input.idleTurn.turns ?? 0,
       totalTokens: input.idleTurn.totalTokens ?? 0,
-      // [Batch B/C 改名] 事件帧 mark = 磁盘形状（键 reopenGeneration/turn）；内存 mark 写点映射。
+      // [Batch B/C 改名] 事件 mark = 磁盘形状（键 reopenGeneration/turn）；内存 mark 写点映射。
       ...(input.idleTurn.lastAbandonedTurn !== undefined
         ? { lastAbandonedTurn: abandonedTurnMarkToDiskMark(input.idleTurn.lastAbandonedTurn) }
         : {}),
@@ -164,14 +164,14 @@ function buildSeedFrames(input: SeedTerminalRecordInput): SubagentEventInput[] {
 }
 
 /**
- * 播种「created + settled」两帧（可选 bound / 回合落定形态）到 `<recordsDir>/<id>.events`，
+ * 播种「created + settled」两事件（可选 bound / 回合落定形态）到 `<recordsDir>/<id>.events`，
  * 返回事件文件路径。写的是冻结形态（非 process.cwd 依赖）——所有字段来自入参，seq 自动 1..n。
  */
 export function seedTerminalRecord(recordsDir: string, input: SeedTerminalRecordInput): string {
   const frames = buildSeedFrames(input);
   const file = subagentEventsPath(recordsDir, input.id);
   fs.mkdirSync(recordsDir, { recursive: true });
-  // seq 按数组序 1..n 落盘（帧构造不含 seq——与 journal 单写者的单调分配同构）。
+  // seq 按数组序 1..n 落盘（事件构造不含 seq——与 journal 单写者的单调分配同构）。
   const lines = [
     JSON.stringify(toSubagentEventHeader(input.id)),
     ...frames.map((frame, i) => JSON.stringify({ ...frame, seq: i + 1 })),
@@ -241,7 +241,7 @@ function readSessionIdentity(sessionFile: string): SessionIdentity {
 }
 
 /**
- * 按 sessionFile 播种终态 record（record id 与身份域取自该文件的 identity entry）。
+ * 按 sessionFile 播种终态子代理（子代理 id 与身份域取自该文件的 identity entry）。
  *
  * 调用点因此保持「给一个 session 文件路径」的形态，不必逐点搬运 id/身份字段——
  * 身份域与 session fixture 天然一致（同 id、同 mainSessionId、同 startedAt）。

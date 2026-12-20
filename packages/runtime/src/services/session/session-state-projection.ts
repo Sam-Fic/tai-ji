@@ -17,7 +17,7 @@
  *
  * 订阅接线（S5 核心，设计 D2②「换订阅者」）：onSessionRegistered 订阅者从 Facade
  * 换为本模块自身——组装根（Facade 构造器）先调 subscribe(lifecycle)，播种先于
- * record 注册与 reconciler 对账（lifecycle 按订阅顺序同步直发，扇出不设异常隔离）。
+ * 子代理注册与 reconciler 对账（lifecycle 按订阅顺序同步直发，扇出不设异常隔离）。
  * 销毁侧无事件——onSessionDisposed 由 Facade removeSessionEntry 第 12 步直调
  * （与 TraceSync.onSessionDisposed 并列）。
  *
@@ -283,7 +283,7 @@ export class SessionStateProjection {
 
   /**
    * 组装期订阅接线（S5/D2②「换订阅者」）：向 lifecycle 注册本模块的播种 handler。
-   * 必须先于其余订阅者（record 注册 / reconciler）注册——lifecycle 按订阅顺序同步
+   * 必须先于其余订阅者（子代理注册 / reconciler）注册——lifecycle 按订阅顺序同步
    * 直发，播种先于对账 = 迁移前 Facade 订阅体内顺序逐一等价。
    */
   subscribe(source: SessionRegisteredSource): void {

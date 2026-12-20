@@ -145,7 +145,7 @@ Workflows currently available:
        "顶层 `workflows/` 必须不存在"防布局回潮）、更新 V1-④ 探针路径与注释、按 C-proc-10 回写
        `docs/architecture/subagent-core-package-extraction.md` 的 D1/V1-④ 段；否则 CI 必红。
      **删除的真实障碍（新登记，rev-mechanism F4）**：升级前中断的 run 在 record 里持久化的是旧
-     scriptPath（`resume-run.ts:863` 从 run-created 帧恢复 → `worker-host.ts:55` 注入 workerData）；
+     scriptPath（`resume-run.ts:863` 从 run-created 事件恢复 → `worker-host.ts:55` 注入 workerData）；
      `fan-out.js:78-79` 与 `review-fix-loop.js` 用 `dirname(workerData.scriptPath)` 拼绝对路径加载
      `_shared/`/`-utils.cjs`。删掉顶层目录 → 这类**跨升级 resume** 在 worker 启动期抛
      `core_module_load_failed`（响亮失败，非静默）。故删除宜留一个发布周期后再做。

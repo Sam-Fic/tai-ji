@@ -44,7 +44,7 @@ export function zcodeSessionDbPath(engineDataDir: string): string {
  * 存量兼容锚点：宿主 HOME 下 zcode 会话 db 的绝对路径
  * （`~/.zcode/cli/db/db.sqlite`）。
  *
- * 隔离改造（D3）后定位降级：仅用于放行「共享 HOME 时代」（2026-09–本次改造）record
+ * 隔离改造（D3）后定位降级：仅用于放行「共享 HOME 时代」（2026-09–本次改造）子代理
  * 里已落盘的宿主绝对路径 dbPath（不迁移、不删除），出现在白名单集合第二项与兼容
  * 测试里；新写入一律走 zcodeSessionDbPath（W2 起 handle 回填与读取判定切换）。
  */
@@ -56,7 +56,7 @@ export function hostZcodeDbPath(): string {
  * 会话 db 白名单集合（①级读取的唯一放行来源，封闭集合——设计 D2/不变量 3）：
  * `[隔离库（现役）, 宿主库（仅存量兼容）]`。
  *
- * record/handle 来自 append-only JSONL（不可信来源），两读取站点只做「集合成员判定」，
+ * 子代理/handle 来自 append-only JSONL（不可信来源），两读取站点只做「集合成员判定」，
  * 只放行集合内精确绝对路径，其余拒绝①级、降 journal——防任意文件读。集合形态
  * （而非 `||` 列表）使未来第三个合法路径只需改本函数。
  *

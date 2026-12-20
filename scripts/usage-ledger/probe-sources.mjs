@@ -2,7 +2,7 @@
 /**
  * B14 + B15 验收探针：subagent 会话入账 + zcode 库只读入账。
  *
- * 用合成夹具（tmp dataDir + 自建 session/record/zcode 库），判定读对外可观察事实：
+ * 用合成夹具（tmp dataDir + 自建 session/子代理/zcode 库），判定读对外可观察事实：
  * 账本记录里的 src/eng/run 归属字段与来源分组。
  */
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'

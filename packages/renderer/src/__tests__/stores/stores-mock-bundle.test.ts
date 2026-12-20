@@ -322,7 +322,7 @@ describe('subagent store — clearSubagents', () => {
 
       store.clearSubagents()
 
-      // records + loading/error + oversize 全清
+      // 子代理 + loading/error + oversize 全清
       expect(store.getRecordsBySession('session-2')).toEqual([])
       expect(store.getRecordsBySession('session-4')).toEqual([])
       expect(store.isLoadingOf('session-4')).toBe(false)
@@ -709,7 +709,7 @@ describe('subagent store — hasRunning / isStreamingSubagent 窄口径（轮终
     expect(store.isStreamingSubagent('session-1', 'bg-3')).toBe(true)
   })
 
-  it('isStreamingSubagent：终态 record / 未知 subagentId → false', () => {
+  it('isStreamingSubagent：终态子代理 / 未知 subagentId → false', () => {
     const store = useSubagentStore()
     store.applyRecords('session-1', [makeRecord({ subagentId: 'bg-4', status: 'done' })])
     expect(store.isStreamingSubagent('session-1', 'bg-4')).toBe(false)
@@ -920,7 +920,7 @@ describe('workflow store', () => {
     vi.clearAllMocks()
   })
 
-  it('初始状态：records 分区空', () => {
+  it('初始状态：子代理分区空', () => {
     const store = useWorkflowStore()
     expect(store.getRecordsBySession('sess-1')).toEqual([])
   })
@@ -972,7 +972,7 @@ describe('workflow store', () => {
 
       store.clearWorkflows()
 
-      // records + loading/error + oversize 全清
+      // 子代理 + loading/error + oversize 全清
       expect(store.getRecordsBySession('sess-2')).toEqual([])
       expect(store.isLoadingOf('sess-2')).toBe(false)
       expect(store.loadErrorOf('sess-3')).toBeNull()
@@ -1284,17 +1284,17 @@ describe('workflow store — [W0/D4] 拉取收敛（in-flight 合并 + dirty 补
     expect(store.getRecordsBySession('s1')).toHaveLength(1)
   })
 
-  it('起步竞态：run-created 拉取在途期间 record 落盘 → 空结果不滞留（补充拉取拾起新落盘数据）', async () => {
+  it('起步竞态：run-created 拉取在途期间子代理落盘 → 空结果不滞留（补充拉取拾起新落盘数据）', async () => {
     const d1 = enqueueRpc()
     const d2 = enqueueRpc()
     const store = useWorkflowStore()
-    // 第一次拉取（run-created 信号）在途——此刻返回空（record 尚未落盘）
+    // 第一次拉取（run-created 信号）在途——此刻返回空（子代理尚未落盘）
     const created = store.loadWorkflows('s1')
-    // record 落盘 → 新信号在途窗口内到达（合并置 dirty）
+    // 子代理落盘 → 新信号在途窗口内到达（合并置 dirty）
     const settled = store.loadWorkflows('s1')
     expect(sessionApi.getWorkflows).toHaveBeenCalledTimes(1)
 
-    // stale 空结果完成 → dirty 补充拉取拾起已落盘的 record（无补充拉取则「run 在、0 步骤」空壳滞留）
+    // stale 空结果完成 → dirty 补充拉取拾起已落盘的子代理（无补充拉取则「run 在、0 步骤」空壳滞留）
     d1.resolve({ workflows: [], oversize: false })
     await flushMicrotasks()
     expect(sessionApi.getWorkflows).toHaveBeenCalledTimes(2)
@@ -2170,7 +2170,7 @@ describe('U6: workflow store loadError（W2 / M1）', () => {
     vi.clearAllMocks()
   })
 
-  it('loadWorkflows 失败后 loadError 含错误消息，records 保留旧数据', async () => {
+  it('loadWorkflows 失败后 loadError 含错误消息，子代理保留旧数据', async () => {
     const store = useWorkflowStore()
     const sid = 's1'
     const record1 = makeWorkflow('w1')
@@ -2185,7 +2185,7 @@ describe('U6: workflow store loadError（W2 / M1）', () => {
     await store.loadWorkflows(sid)
 
     expect(store.loadErrorOf('s1')).toBe('timeout')
-    // records 保留旧数据（未被清空）
+    // 子代理保留旧数据（未被清空）
     expect(store.getRecordsBySession(sid)).toEqual([record1])
     expect(store.isLoadingOf('s1')).toBe(false)
   })

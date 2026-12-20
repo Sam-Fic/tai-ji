@@ -16,7 +16,7 @@
 // 结构类型直接赋值，兼容性由 runtime 消费点类型检查 + 本包派生视图测试双重守护。
 
 /**
- * record 携带的引擎 handle 消费方（EngineHandleData 的结构子集，双端契约不变）：
+ * 子代理携带的引擎 handle 消费方（EngineHandleData 的结构子集，双端契约不变）：
  * eventsPath 绝对路径；sessionRef 内 dbPath 相对池目录 / 绝对路径均可。
  * [Batch C-8] poolKey 字段删除（恒 'shared'；旧 handle 的 poolKey 键读侧忽略）。
  */
@@ -28,7 +28,7 @@ export interface EngineHandleView {
 }
 
 /**
- * 历史读取输入的 record 快照（消费字段级子集，不绑定 runtime 的完整
+ * 历史读取输入的子代理快照（消费字段级子集，不绑定 runtime 的完整
  * Subagent 形状——core 不 import workspace private 类型）。
  * engine / engineHandle 是不可信源（JSONL 文本派生），由 extractEngineId /
  * parseEngineHandle 检查式消费。
@@ -100,7 +100,7 @@ function isPlainRecord(v: unknown): v is Record<string, unknown> {
  * engineHandle 唯一检查（D1 双检查收敛点）。
  * 语义取收敛前 extractor 侧的严格版（两份 guard 此前已在「sessionRef 含非 string 值」
  * 维度分叉：extractor 整体拒绝、history 侧逐键过滤——收敛选整体拒绝，坏形状不进
- * record，读侧按缺 handle 降级 outcome-only，两侧行为范围等价落点都是降级）：
+ * 子代理，读侧按缺 handle 降级 outcome-only，两侧行为范围等价落点都是降级）：
  * - sessionRef 非 plain object 或含非 string 值 → undefined（整体拒绝）
  * - eventsPath 可选 string（空串视为缺省）
  * [Batch C-8] poolKey 检查删除（恒 'shared'；旧 handle 的 poolKey 键读侧忽略）。

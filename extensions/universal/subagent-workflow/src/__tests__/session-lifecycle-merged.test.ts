@@ -3,7 +3,7 @@
 //
 // 覆盖面（现行契约）：deps 注入直测（worktreeManager / createServices）、默认装配 new
 // 分支、identity custom entry 子进程注入、维护步骤抛错不阻断 session_start、mainSessionFile
-// 直传、streamSink 按 ctx.mode 注入、session_start 兜底触发的统一保留维护回合（record 域）。
+// 直传、streamSink 按 ctx.mode 注入、session_start 兜底触发的统一保留维护回合（子代理域）。
 //
 // [B13/B14 legacy surface removal] 旧 workflow 域随本分支退役，其生命周期用例随退役面删除：
 //   - run store（JsonlRunStore.loadAll / storeHealthy 回传 / crash recovery / kill-9 中断
@@ -292,9 +292,9 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
     expect(Object.keys(identityEntry!.data as object)).not.toContain("mode");
   });
 
-  it("fork 派发形态：fork 链 env 注入 → identity entry 照常写入（record id 匹配键完整——宿主 B2 identity 反查回填的命中依据）", async () => {
+  it("fork 派发形态：fork 链 env 注入 → identity entry 照常写入（子代理 id 匹配键完整——宿主 B2 identity 反查回填的命中依据）", async () => {
     // [B2 identity 反查回填] fork 派发不预写 record.sessionFile（pi fork 分支忽略
-    // --session），宿主读取链按 identity custom entry 的 record id 反查闭合空窗——
+    // --session），宿主读取链按 identity custom entry 的子代理 id 反查闭合空窗——
     // 本用例锁定 fork 派发与普通派发同走 appendSubagentIdentityEntry 写入链（判据
     // isDispatchedChildProcess 只看 SELF_SUBAGENT_ID 非空，fork 派发同链注入），
     // forkDepth 越链贯穿（record.id 匹配键 = PI_SUBAGENT_SELF_SUBAGENT_ID）。
@@ -312,7 +312,7 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
 
     const identityEntry = entries.find((e) => e.customType === IDENTITY_CUSTOM_TYPE);
     expect(identityEntry).toBeDefined();
-    // record id 匹配键（宿主反查 data.id === record.id 的命中依据）
+    // 子代理 id 匹配键（宿主反查 data.id === record.id 的命中依据）
     expect((identityEntry!.data as Record<string, unknown>).id).toBe("rec-fork-child-1");
     expect(identityEntry!.data).toMatchObject({
       agent: "explorer",
@@ -555,7 +555,7 @@ describe("streamSink ctx.mode 检查 — 运行时行为（FR-1/FR-2/AC-1/AC-2�
 // 原 retention grep 形态接线断言升级为行为断言：session_start 装配链内的兜底触发点
 // 以双域目录锚调 core runRetentionMaintenanceSweep——[session-store-layout-inversion
 // D2/D3] 两域分区键同为 mainSessionId：run 域 = resolvePiWorkflowRunsDir(sid)
-// （`<root>/<sid>/workflow/runs/`）+ record 域 = getSubagentRecordsDir(sid)
+// （`<root>/<sid>/workflow/runs/`）+ 子代理域 = getSubagentRecordsDir(sid)
 // （`<root>/<sid>/subagents/records/`）；oncePerProcess 守卫保证单进程只跑一回合。
 
 /** 「N 天前」的 epoch ms（维护回合资格判据锚 = journal 帧 ts）。 */
@@ -581,7 +581,7 @@ function seedTerminalRunFootprint(
   fs.writeFileSync(path.join(stateDir, `${runId}.json`), JSON.stringify({ runId, outcome: "completed" }), "utf8");
 }
 
-/** 预置 record 域终态事件文件（头行 + created + settled 帧；帧格式与 subagent-events
+/** 预置子代理域终态事件文件（头行 + created + settled 帧；帧格式与 subagent-events
  *  词表同源）+ manifest（<sa-id>.json 不触碰——清理归删主会话级联）。 */
 function seedTerminalRecordFootprint(
   recordsDir: string,
@@ -628,7 +628,7 @@ describe("session_start 兜底触发统一保留维护回合（[W1 / D5 触发�
     };
   }
 
-  it("session_start 装配触发维护回合：record 域窗外终态裁剪；run 域不接线（足迹不动），窗内与 manifest 保护", async () => {
+  it("session_start 装配触发维护回合：子代理域窗外终态裁剪；run 域不接线（足迹不动），窗内与 manifest 保护", async () => {
     process.env[STATE_TTL_MS_ENV] = String(30 * 86_400_000);
     const { stateDir, recordsDir } = resolveDomainAnchors("session-maint-1");
 
@@ -647,7 +647,7 @@ describe("session_start 兜底触发统一保留维护回合（[W1 / D5 触发�
     expect(fs.existsSync(path.join(stateDir, "wf-maint-expired.json"))).toBe(true);
     expect(fs.existsSync(path.join(stateDir, "wf-maint-inwindow.jsonl"))).toBe(true);
     expect(fs.existsSync(path.join(stateDir, "wf-maint-inwindow.events.jsonl"))).toBe(true);
-    // record 域：窗外终态事件文件裁；窗内保留；manifest 不触碰
+    // 子代理域：窗外终态事件文件裁；窗内保留；manifest 不触碰
     expect(fs.existsSync(path.join(recordsDir, "sa-maint-expired.events"))).toBe(false);
     expect(fs.existsSync(path.join(recordsDir, "sa-maint-expired.json"))).toBe(true);
     expect(fs.existsSync(path.join(recordsDir, "sa-maint-inwindow.events"))).toBe(true);
@@ -662,7 +662,7 @@ describe("session_start 兜底触发统一保留维护回合（[W1 / D5 触发�
 
     const { pi } = createFakePi();
 
-    // 第一派发：兜底触发点执行首回合（record 域足迹被裁 = 触发真实发生；run 域
+    // 第一派发：兜底触发点执行首回合（子代理域足迹被裁 = 触发真实发生；run 域
     // 不接线——见上一用例）
     await setupSessionLifecycle(pi, createFakeCtx("session-maint-2"), {});
     expect(fs.existsSync(path.join(recordsDir, "sa-maint-first.events"))).toBe(false);

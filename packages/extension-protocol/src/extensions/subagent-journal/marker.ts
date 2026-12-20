@@ -9,6 +9,6 @@
  *
  * 设计权威源：.tmp/tech-design/event-push-channel.md §3.1/§3.4（journal 写入方
  * subagent-core 在落盘提交点经本 marker 通道把新事件批量推给 runtime，通道数量
- * = 1 个，载荷内 domain 字段判别 run/record 两域）。
+ * = 1 个，载荷内 domain 字段判别 run/子代理两域）。
  */
 export const SUBAGENT_JOURNAL_MARKER = '\x00TAIJI_SUBAGENT_JOURNAL'

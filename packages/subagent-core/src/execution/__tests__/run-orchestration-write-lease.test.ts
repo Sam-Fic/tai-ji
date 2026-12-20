@@ -126,7 +126,7 @@ describe("spawn 侧写权声明挂钩（D3a v8 时机①——U2b/C3）", () => 
     }
   });
 
-  it("[modeless 波1·adopt 链退役] 引擎死亡（run reject）→ Continuation 失败分支收尾：record 落 idle 可恢复 + 失败通知", async () => {
+  it("[modeless 波1·adopt 链退役] 引擎死亡（run reject）→ Continuation 失败分支收尾：子代理落 idle 可恢复 + 失败通知", async () => {
     const h = makeService();
     try {
       const record = createSubagentState("bg-engine-death", {
@@ -172,8 +172,8 @@ describe("spawn 侧写权声明挂钩（D3a v8 时机①——U2b/C3）", () => 
 
       // 成功应答映射（workflow 域 SubagentResult.content 承载正文）
       expect(result.content).toBe("wf done");
-      // [two-state-convergence U4] 回合结束翻边 idle——record 经 getMutable 断言
-      //（listRunningMutable 是 running 过滤视图，不再含回合结束收尾 record）。
+      // [two-state-convergence U4] 回合结束翻边 idle——子代理经 getMutable 断言
+      //（listRunningMutable 是 running 过滤视图，不再含回合结束收尾子代理）。
       const rec = h.store.getMutable(result.sessionId ?? "");
       expect(rec).toBeDefined();
       expect(rec!.sessionFile).toBe(sessionFile);

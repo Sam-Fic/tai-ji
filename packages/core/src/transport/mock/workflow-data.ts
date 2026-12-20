@@ -222,7 +222,7 @@ export const fixtureSubagents: Subagent[] = [
 // completedAt（10:00 → 10:30），帧序与 agentCalls 逐 call 对得上。D8 起扩为
 // fixtureRunEventsByRun（runId → 行集），十演员各有最小事件行集。
 
-/** 事件行 timestamp 便捷锚（epoch ms，ISO 直读保持与 record 字段同源换算）。 */
+/** 事件行 timestamp 便捷锚（epoch ms，ISO 直读保持与子代理字段同源换算）。 */
 const at = (iso: string): number => Date.parse(iso)
 
 /** 相对偏移便捷（秒；行内 ts = 基准 + offset 秒 × 1000，避免散落四则运算）。 */

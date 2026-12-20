@@ -15,9 +15,9 @@
  * 打断模块环(子模块 → 窄接口 → Facade implements,单向)。launch 参数组装四方法
  * (getSkillPaths/getExtensionPaths/getReplaceSystemPrompt/getLaunchPresetOptions)S6 迁出
  * launch-params.ts 纯函数族,本 Facade 保留一行委托(窄接口声明不变)。
- * onSessionRegistered 订阅接线在构造器(组装根):S5/S6 后订阅者是 projection/records
+ * onSessionRegistered 订阅接线在构造器(组装根):S5/S6 后订阅者是 projection/子代理
  * 域模块自身(设计 D2③「换订阅者」),Facade 仅保留 reconciler 对账订阅;按迁移前
- * initializeManagedSession 体内顺序执行(播种 → record 注册 → reconciler)。
+ * initializeManagedSession 体内顺序执行(播种 → 子代理注册 → reconciler)。
  *
  * onSessionExit 回调留构造函数:协调 lifecycle/scanner/broker 多方,不归属任一子模块。
  *
@@ -158,7 +158,7 @@ const BG_COMPACT_COMMAND_NAME = '__taiji_compact__'
 /**
  * subagent 流状态数据源端口（B2 subagent-stream-chunk §4.1，session.getSubagentStreamState
  * RPC 的数据源路由半）：(sessionId, subagentId) → SubagentTee 内存三元组只读派生视图，undefined =
- * 该 record 无在管 tee（未注册 / child exit 已清理 / session 不匹配）。实现由组合根注入
+ * 该子代理无在管 tee（未注册 / child exit 已清理 / session 不匹配）。实现由组合根注入
  * （control server 句柄归 index.ts——「services 层不 value import 有状态 IO infra」同款约束）。
  */
 export type SubagentStreamStateSource = (sessionId: string, subagentId: string) => SubagentTeeStreamState | undefined
@@ -360,13 +360,13 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * history 读编排域（S6 迁出、turn-boundary-index 落位于 history-reader.ts）：索引窗口
    * 读取（TurnIndexStore reader 自持 + 单次快照选窗）+ [u6] 游标翻页 + inflight 合并。
    * 销毁经 onSessionDisposed 由 removeSessionEntry 第 12 步直调（与 traceSync/projection/
-   * records 并列）；真删除专属取消经 onSessionDeleted 转发（u-lifecycle 挂点接线）。
+   * 子代理并列）；真删除专属取消经 onSessionDeleted 转发（u-lifecycle 挂点接线）。
    */
   private historyReader!: SessionHistoryReader
   /**
    * subagent/workflow 记录域（S6/D2③ 迁出至 session-records.ts）：W18 派生缓存族 +
-   * 磁盘读侧/动作/引擎配置。onSessionRegistered 订阅者 = records 自身（构造器组装期
-   * 注册顺序在 projection 之后、reconciler 之前——播种 → record 注册 → 对账，与迁移前
+   * 磁盘读侧/动作/引擎配置。onSessionRegistered 订阅者 = 子代理自身（构造器组装期
+   * 注册顺序在 projection 之后、reconciler 之前——播种 → 子代理注册 → 对账，与迁移前
    * Facade 订阅体内顺序逐一等价）；销毁经 onSessionDisposed 由 removeSessionEntry
    * 第 12 步直调（与 traceSync/projection 并列）。
    */
@@ -393,7 +393,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
   private pendingUiCountSource: ((sessionId: string) => number) | undefined
   /**
    * pi 崩溃自动恢复编排（crash-resilience §3.3 D7，u8-pi-respawn）。构造器内组装（deps 窄
-   * 注入，同 traceSync/records 形态），三条挂点：
+   * 注入，同 traceSync/子代理形态），三条挂点：
    * - 调度 = 本构造器 pm.onSessionExit 链尾部（该链只对非主动退出通知；forceQuitSession
    *   在 dispatcher 手工编排、exit 事件被双层检查拦截不经此链——挂错会把用户强制退出的
    *   session 自动复活，设计 A7 反向验收）；
@@ -462,11 +462,11 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * 本方法体内语句顺序 = 装配时序契约，重排前逐条核对：
    * - lifecycle 先于 dispatcher 构造：lifecycle 的 forceQuitFallback 闭包引用
    *   this.dispatcher，惰性求值（restore 发生在全部组装后，dispatcher 已就绪）；
-   *   projection / records 实例必须先构造后 subscribe。
+   *   projection / 子代理实例必须先构造后 subscribe。
    * - onSessionRegistered 订阅顺序（组装根，S3 seam→S5/S6 换订阅者，设计 D2②）：
-   *   projection（W7 播种）→ records（W18 缓存注册）→ reconciler（U6 对账，
+   *   projection（W7 播种）→ 子代理（W18 缓存注册）→ reconciler（U6 对账，
    *   fire-and-forget）→ checkpoint（D3）旁路订阅（原 D5 mirror 订阅已随
-   *   inflight-mirror 模块删除）——「播种 → record 注册 → 对账」顺序与迁移前
+   *   inflight-mirror 模块删除）——「播种 → 子代理注册 → 对账」顺序与迁移前
    *   Facade 订阅体内顺序逐一等价，不得重排。
    */
   private assembleSubmodules(messageBus?: IMessageBus): void {
@@ -554,7 +554,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
       getSession: (sessionId) => this.lifecycle.get(sessionId),
       hasSession: (sessionId) => this.lifecycle.has(sessionId),
       // composer-gen-stats（u3 写 2）：派生视图用带 state_changed 后置 tap 的 bus 视图（其余
-      // 消费方 registerDeps/traceSync/records 保持裸 bus——tap 只需挂在真汇聚点上）
+      // 消费方 registerDeps/traceSync/子代理保持裸 bus——tap 只需挂在真汇聚点上）
       getMessageBus: () => this.getProjectionBusWithGenStatsTap(),
       fetchContext: (sessionId) => this.fetchContext(sessionId),
       persistSessionOutcome: (sessionId, outcome, reason) => this.persistSessionOutcome(sessionId, outcome, reason),
@@ -579,7 +579,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
       getMessageBus: () => this.messageBus,
       // [subagent-model-switch U2 接线] 详情载荷覆盖状态查询的生产后端（磁盘派生视图查询，
       // model-override-query.ts）：session 域内部装配（deps 依赖本域 sessionStore——
-      // 与 traceSync/records 等域内构造同范式）；测试经 deps.modelOverrideQuery 显式
+      // 与 traceSync/子代理等域内构造同范式）；测试经 deps.modelOverrideQuery 显式
       // mock 覆盖（U1「端口缺席 = 载荷不造键」语义不受影响）。
       modelOverrideQuery: createModelOverrideQuery({}),
       // [E 程序 N1] 派生视图发布后同拍计数回调（publishRecordChanges 尾部，帧命中即调）。
@@ -611,7 +611,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     })
 
     // 创建侧订阅接线(组装根,S3 seam→S5/S6 换订阅者,设计 D2②):onSessionRegistered 同步直发按
-    // 订阅顺序执行——projection 先订阅(W7 播种,registerReplicatedStates)→ records 订阅
+    // 订阅顺序执行——projection 先订阅(W7 播种,registerReplicatedStates)→ 子代理订阅
     // (ensureRecordEntriesCache(W18))→ reconciler 对账(U6,fire-and-forget .catch 降级——现状
     // 如此)。订阅扇出不设异常隔离、异常直接传播(与迁移前 Facade 订阅体内顺序调用等价)。
     this.projection.subscribe(this.lifecycle)
@@ -635,7 +635,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     // D3 checkpoint 的 attach 挂点（crash-forensics §3.3）：订阅体迁
     // crash-forensics-hooks.ts（行为保持抽取，语义注释见该模块；原 D5 mirror 订阅
     // 已随 inflight-mirror 模块删除）。注册位置/时序不变：排在 reconciler 订阅
-    // 之后，与迁移前订阅的注册位置等价（上方「播种 → record 注册 → 对账」顺序契约
+    // 之后，与迁移前订阅的注册位置等价（上方「播种 → 子代理注册 → 对账」顺序契约
     // 不受影响）。
     registerCrashLedgerAttachHooks(this.lifecycle, {
       getSession: (sessionId) => this.lifecycle.get(sessionId),
@@ -659,7 +659,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     })
 
     // 消息撤回编排域（message-revoke D2，U4）：deps 窄注入——occupancy 经 lifecycle 只读侧、
-    // workflow 检查经 records 磁盘扫描（W17 workflow-record entry，run 启动冷路径立即落盘）、
+    // workflow 检查经子代理磁盘扫描（W17 workflow-子代理 entry，run 启动冷路径立即落盘）、
     // 信令经 dispatcher.sendSystemCommand 旁路。
     this.revokeOrchestrator = new RevokeOrchestrator({
       getSession: (sessionId) => this.lifecycle.get(sessionId),
@@ -1340,15 +1340,15 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     this.lastViewedAtBySession.delete(sessionId)
   }
 
-  // ── W18：record entry 派生缓存（S6 迁出至 session-records.ts；interpreter 经组合根
+  // ── W18：子代理 entry 派生缓存（S6 迁出至 session-records.ts；interpreter 经组合根
   // index.ts:406 经本委托到达——u-s5 同款形态）──
 
-  /** W18：record entry 失效信号入口（实现迁 session-records.ts，防抖与 cursor 三路径详见该模块）。 */
+  /** W18：子代理 entry 失效信号入口（实现迁 session-records.ts，防抖与 cursor 三路径详见该模块）。 */
   invalidateRecordEntries(sessionId: string, customType: string): void {
     return this.records.invalidateRecordEntries(sessionId, customType)
   }
 
-  /** [reload-closeout D2] 送达水位对账入口（实现与扫描域门见 session-records 同名方法）。 */
+  /** [reload-closeout D2] 送达水位对账入口（实现与扫描域门见 session-子代理同名方法）。 */
   reconcileRecordEntries(sessionId: string): void {
     return this.records.reconcileRecordEntries(sessionId)
   }
@@ -1356,7 +1356,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
   /** [B11① 尾帧收敛边沿] workflow 域 journal 事件源核对（实现迁 session-records.ts，语义见该模块）。 */
   reconcileWorkflowJournal(sessionId: string): void { return this.records.reconcileWorkflowJournal(sessionId) }
 
-  /** [U1 检查点·同 id 复活布防] 导入落地派生缓存失效委托（实现见 session-records 同名方法）。 */
+  /** [U1 检查点·同 id 复活布防] 导入落地派生缓存失效委托（实现见 session-子代理同名方法）。 */
   invalidateProjectionAfterImport(sessionId: string): void { return this.records.invalidateProjectionAfterImport(sessionId) }
 
   /**
@@ -1462,12 +1462,12 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
 
   /** subagent 列表（冷启动磁盘扫描，实现迁 session-records.ts）。 */
   async getSubagents(sessionId: string): Promise<OversizeAwareResult<Subagent>> { return this.records.getSubagents(sessionId) }
-  /** subagent 对话流历史（record.sessionFile 直读 + 非 pi 引擎降级链，实现迁 session-records.ts）。 */
+  /** subagent 对话流历史（records.sessionFile 直读 + 非 pi 引擎降级链，实现迁 session-records.ts）。 */
   async getSubagentHistory(sessionId: string, subagentId: string): Promise<HistoryFileReadResult> { return this.records.getSubagentHistory(sessionId, subagentId) }
   /**
    * 运行中 subagent 流状态只读快照（B2 subagent-stream-chunk §4.1，session.getSubagentStreamState
    * RPC 后端）：单次同步读（数据源 = SubagentTee 内存三元组，与 feed 同一事件循环串行，无锁——
-   * 执行结构本身保证一致）。数据源未注入或源报告无该 record 条目 → found:false 缺省形态
+   * 执行结构本身保证一致）。数据源未注入或源报告无该子代理条目 → found:false 缺省形态
    * （协议注释：无进行中流 = 合法回执非错误，msgSeq/lastDeltaSeq 恒 0、lines 恒空）。
    */
   getSubagentStreamState(sessionId: string, subagentId: string): ServerMessageMap['session.getSubagentStreamState'] {

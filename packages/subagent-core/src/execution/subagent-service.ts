@@ -1,5 +1,5 @@
 // 执行编排 + 记录领域 Service（D4 按变化原因拆分后的编排核：execute/executeAndAwait 入口、
-// record 生命周期、cancel）。通知簇 → notify-host.ts；回合末分流归 ConversationContinuation
+// 子代理生命周期、cancel）。通知簇 → notify-host.ts；回合末分流归 ConversationContinuation
 //（[H1 U2] §3.4）；冷路径查询链 → cold-lookup.ts（[H1 U6] 原 cold-resurrect.ts（[Batch C-6] 已更名 resume 族）改名落位）。
 // 上游：subagent-tool（execute/query/cancel）、TUI（onChange/collectRecords）。
 // session_start 时经 initSession 注入 pi；modelRegistry/entries 归 ModelConfigService.initModel。
@@ -100,7 +100,7 @@ import {
   SessionBaselines,
   type SubagentServiceSessionInit,
 } from "./service/session-baselines.ts";
-// [H3/R3] 域 #3/#4/#8/#10/#11/#13/#17/#18 聚合（record 读建两侧 + 终态迁移写侧）——壳经
+// [H3/R3] 域 #3/#4/#8/#10/#11/#13/#17/#18 聚合（子代理读建两侧 + 终态迁移写侧）——壳经
 // 转发方法透传，对外签名零变化。[计划变更 D-R3-1] G1 ≤700 与八域体量（833 物理行）
 // 冲突，拆两文件（dev agent 停线报告、主 agent 核验追认）：subagent-access.ts（#3/#8/#10/#13 读建两侧）+ subagent-lifecycle.ts
 //（#4/#11/#17/#18 终态写侧，D5/H4 落点）；两聚合组间零互调零 import，壳分别装配。
@@ -218,7 +218,7 @@ export class SubagentService {
     // 不排除」的通道间漂移。
     getBaselineSubagentId: () => this.execNesting.baseline()?.subagentId ?? undefined,
     // [u3 通知对账补投事实源装配] NotifyHostDeps.getReconcileSource 生产供给：
-    // 全量 record（含终态、includeWorkflow=true——origin 排除位在 notify-reconcile
+    // 全量子代理（含终态、includeWorkflow=true——origin 排除位在 notify-reconcile
     // 判据内落位、真值表逐行可测）+ 主 session entries 读取（送达痕迹/投递日志两
     // 事实源）。惰性闭包（session 级状态运行时可变——mainSessionFile initSession
     // 注入；字段初始化器闭包先例 = 上方 getPi）。接线说明与缺席语义见 notify-host.ts
@@ -230,7 +230,7 @@ export class SubagentService {
           // 送达痕迹/投递日志判据按世代匹配的判定输入。生产装配是 ReconcileNotifyRecord
           // 的构建点（SubagentView 公开面不携带 epoch——notify 域自有投影类型承载）。
           // 提取成本收窄：预检同款判据（notify-reconcile 导出的同一纯函数，非第二套
-          // 逻辑）先行——非候选 record（running 在途 / 排除位命中，含组交付覆盖位——
+          // 逻辑）先行——非候选子代理（running 在途 / 排除位命中，含组交付覆盖位——
           // baseline 现取与漏斗 getBaselineSubagentId 同源）零 fs 成本直落；
           // 候选集内存源 getMutable 命中也零 fs，仅磁盘重建候选读一次 `.events` fold
           // （对账低频边沿的毫秒级量级，与编排自身 readSessionEntries 同级）。
@@ -268,13 +268,13 @@ export class SubagentService {
    * 常态开销），形态先例 = member-reuse-pool loadedRuns（每 run 至多一次 scan 含
    * 空载登记）。只短路 journal 重扫、不遮蔽 setModelOverride 内存写——内存命中查询
    * 在前（getModelOverride 先查内存表），切换后内存表有值、负缓存永不触发。
-   * 失效通道：journal model-override 帧落盘使「已扫无覆盖」登记为假——resume 写点
+   * 失效通道：journal model-override 事件落盘使「已扫无覆盖」登记为假——resume 写点
    * 经 applyRunOverrideProjection 写入 journal 记录后作废（F1-18 修复；修复前零失效点，resume
    * 显式 model 被 stale 登记遮蔽至进程重启）。 */
   private readonly overrideRebuildNegativeCache = new Set<string>();
 
   /**
-   * [D6 #7a] records 目录晚绑定取值（mainSessionId 树内分区，与 manifestStore 同源
+   * [D6 #7a] 子代理目录晚绑定取值（mainSessionId 树内分区，与 manifestStore 同源
    * 同一推导）——屏障失败 warn 带 manifest 文件路径用（ManifestStore.dir 私有，此处
    * 不破封装另存同源值；漂移由构造点同语句闭包保证不发生）。
    */
@@ -282,7 +282,7 @@ export class SubagentService {
 
   /**
    * [T1/PS-9] subagent sessionDir（getSubagentSessionDir 晚绑定推导，与 store 同源
-   * 同一 mainSessionId）。传给 doFinalizeRecord 的 FinalizeDeps.sessionDir——record
+   * 同一 mainSessionId）。传给 doFinalizeRecord 的 FinalizeDeps.sessionDir——子代理
    * .sessionFile 缺失时 finalize 用它做磁盘 identity 反查（marker/alive 清理的依据）。
    */
   private readonly sessionsDir: () => string;
@@ -353,7 +353,7 @@ export class SubagentService {
     // sessionId（initSession 才注入），/new /resume 换 session 后目录必须跟随——
     // 两套目录全部晚绑定闭包（store/manifestStore 消费点现取，构造期零求值）；
     // 子进程经 env 贯穿构造期即有 ROOT sid（mainSessionId getter 已同源推导）。
-    // sessions 与 records 两套目录同源（同一 mainSessionId），否则同 record 的
+    // sessions 与子代理两套目录同源（同一 mainSessionId），否则同子代理的
     // session 文件与 manifest 分落两棵树，GC/重建互相找不到（不变量由同语句闭包
     // 保证）。
     const sessionsDir = () => getSubagentSessionDir(this.resolveStoreMainSessionId());
@@ -376,7 +376,7 @@ export class SubagentService {
       this.notifyHost.emitPendingUnregister(id, status);
     });
     // [resume 登记] 回合开始（startTurn）的 pending:register 补发接线——回合开始与簿记⑧
-    // 的回合结束注销同点成对（回合在飞期间差集恒计入该 record，goal 防线判据有效）。
+    // 的回合结束注销同点成对（回合在飞期间差集恒计入该子代理，goal 防线判据有效）。
     // 发射缝选择依据（close / model-switch 冷查不发、防幻影登记）与全仓发射点清单
     // 见 notify-host.emitPendingResumeRegister 的接口注释。listener 侧对「id 仍活跃」
     // 的resume 申报去重（同世重复广播），首回合不产生第二条 entry。
@@ -392,12 +392,12 @@ export class SubagentService {
     // 的 miss 重建 = deps.rebuildRunOverride 独立通道（journal 折叠 latestModelOverride
     // 单点，WorkflowDispatch 装配段注入），由 workflow-dispatch 派发链消费——注意
     // runId 键仍会先经本闭包（ModelConfigService.getModelOverride 对任意 miss 键调
-    // rebuildOverride）：getFullRecord(runId) 查无（runId 非 record id，恒 undefined
+    // rebuildOverride）：getFullRecord(runId) 查无（runId 非子代理 id，恒 undefined
     // 空手而归）后才由 rebuildRunOverride 走 journal 折叠，闭包被调用、只是对 runId
     // 恒 miss 不产生错值。
     this.modelService.setOverrideRebuild((key) => this.store.getFullRecord(key)?.modelOverride);
-    // [R3] 域 #3/#8/#10/#13 聚合（record 读建两侧：孤儿恢复/查询派生视图/action 网关/身份解析
-    // 与 record 创建）。deps 全晚绑定闭包（构造期零求值——store/manifestStore/modelService
+    // [R3] 域 #3/#8/#10/#13 聚合（子代理读建两侧：孤儿恢复/查询派生视图/action 网关/身份解析
+    // 与子代理创建）。deps 全晚绑定闭包（构造期零求值——store/manifestStore/modelService
     // 为 #1 留壳共享依赖经 getter 现读同一实例；mainSessionId/sessionId/mainSessionFile/
     // execNesting 为 #2 基线字段运行时可变态现读壳 getter）；assertReady 经壳转发方法
     // 现读（D4 下沉形态）。与 recordLifecycle 组间零 import（G2），壳分别装配。
@@ -468,9 +468,9 @@ export class SubagentService {
       finalizeFailed: (record, err) => this.recordLifecycle.finalizeFailed(record, err),
       finalizeAborted: (record) => this.recordLifecycle.finalizeAborted(record),
       // [D3-A4 窗口键自管] executeAndAwait one-shot 窗口收尾（runAndFinalize 独占
-      // 路径的 dispose 配对方——record origin=tool 不经 finalizeRun/ChatTurns 的
+      // 路径的 dispose 配对方——子代理 origin=tool 不经 finalizeRun/ChatTurns 的
       // 窗口 dispose）。fire-and-forget：收尾释放是异步 best-effort（与 ChatTurns
-      // 的 round idle dispose 同款 void 形态），失败留痕不阻塞 record 终态。
+      // 的 round idle dispose 同款 void 形态），失败留痕不阻塞子代理终态。
       disposeWindowEngine: (windowKey, reason, context) => {
         void disposeWorkflowWindowEngineState(windowKey, reason, context);
       },
@@ -675,7 +675,7 @@ export class SubagentService {
    * subagent 域对账补投的转发入口：消费方 = base-tool-enhance 的
    * `__taiji_bg_reconcile__` handler（pi 命令名全局唯一，扩展侧经进程单例
    * getSubagentService() 判空调用）。转发到已装配的 NotifyHost 对账闭包——对账
-   * 事实源（records 全量 + 主 session entries）与补投出口（notifier 投递管道）均
+   * 事实源（子代理全量 + 主 session entries）与补投出口（notifier 投递管道）均
    * 在 host 内装配（NotifyHostDeps.getReconcileSource，u3 装配先例），扩展侧无法
    * 直构 deps，这是裁决允许的「装配实例转发」通道。单例缺席（session_start 前进程
    * 形态 / 无 subagent 域宿主）由调用方判空早退 = 对账不挂（缺席语义，非错误）；
@@ -726,7 +726,7 @@ export class SubagentService {
   // 本体 execution/service/subagent-access.ts + subagent-lifecycle.ts）──
 
   /** [R3] 读建两侧聚合实例（域 #3 孤儿恢复 / #8 查询范围 / #10 action 网关 / #13 身份解析与
-   *  record 创建的唯一宿主）。deps 全晚绑定闭包（装配见构造器），壳经下方同名方法
+   *  子代理创建的唯一宿主）。deps 全晚绑定闭包（装配见构造器），壳经下方同名方法
    *  透传，对外签名零变化。[D-R3-1] 与 SubagentLifecycle 拆分的计划变更见聚合文件头。 */
   private readonly recordAccess: SubagentAccess;
 
@@ -755,7 +755,7 @@ export class SubagentService {
 
   /**
    * [U4c / G1] 缓存降级重建通道（boot 全量路径）：manifest 与 sessions-index 均为
-   * 可丢缓存，本入口在 boot resume 完成后（initSession 的孤儿恢复/重物化已收敛
+   * 可丢缓存，本入口在 boot resume 完成后（initSession 的孤儿恢复/重建落盘已收敛
    * 磁盘态）全量重建——幂等补缺（幸存 manifest 不覆写），失败静默降级不抛。
    * 语义细节见 SubagentStore.rebuildIndexes（D5 三要素）。壳纯转发。
    */
@@ -770,26 +770,26 @@ export class SubagentService {
   // Handle（A 通道写点，清单②#1）为聚合内部互调成员，壳内零
   // 消费 → 零转发（R2 打样模式 2）。
 
-  /** SP-4: 关闭所有活跃 record（dispose 编排 parent-shutdown 路径 + D3 对外面）。
+  /** SP-4: 关闭所有活跃子代理（dispose 编排 parent-shutdown 路径 + D3 对外面）。
    *  本体已迁 SubagentLifecycle（三条回收路径 + manifest 补写 + 锚点提升时序逐行等价随迁）；
    *  壳纯转发，对外签名不变。 */
   disposeAllRecords(reason: SubagentClosedReason): number {
     return this.recordLifecycle.disposeAllRecords(reason);
   }
 
-  /** SP-4: /fork 新 session 时清理旧 record（index.ts session_before_fork handler 触发）。
+  /** SP-4: /fork 新 session 时清理旧子代理（index.ts session_before_fork handler 触发）。
    *  本体已迁 SubagentLifecycle；壳纯转发，对外签名不变。 */
   onParentFork(): number {
     return this.recordLifecycle.onParentFork();
   }
 
-  /** SP-4: /new 创建全新 session 时清理旧 record（index.ts session_before_switch 触发）。
+  /** SP-4: /new 创建全新 session 时清理旧子代理（index.ts session_before_switch 触发）。
    *  本体已迁 SubagentLifecycle；壳纯转发，对外签名不变。 */
   onParentNew(): number {
     return this.recordLifecycle.onParentNew();
   }
 
-  // ── 域 #13 身份解析/record 创建（R3 抽取；本体 execution/service/subagent-access.ts）──
+  // ── 域 #13 身份解析/子代理创建（R3 抽取；本体 execution/service/subagent-access.ts）──
   // [R4] resolveIdentity / resolveIdentityForEngine / createRegisteredRecord /
   // buildEarlyFailedHandle 四转发已删（R3 过渡期消费方 = R4 域派发链，已随域迁
   // RunOrchestration/WorkflowDispatch，经 deps 装配闭包直指 recordAccess 聚合——
@@ -799,7 +799,7 @@ export class SubagentService {
   // 消费方 = queries 聚合范围（D3 壳保留）+ Continuation handlers（R4 领地），壳保留
   // 转发方法 → 调用点零改动。
 
-  /** 按 id 查内存 running record 的只读快照（G3-002 修复）。本体已迁 SubagentAccess
+  /** 按 id 查内存 running 子代理的只读快照（G3-002 修复）。本体已迁 SubagentAccess
    *  （assertReady 就绪门经 deps 现读）；壳纯转发，签名不变。 */
   private findRecord(id: string): RecordSnapshot | undefined {
     return this.recordAccess.findRecord(id);
@@ -819,7 +819,7 @@ export class SubagentService {
   // [D4] listRunning 已删除：零生产调用方（TUI 计数经 collectRecords / notify-host 的
   // piAdapter 直调 store.listRunning 覆盖），唯一消费是初始空态单测——保留 store 层方法。
 
-  /** 合并内存 + 磁盘 record（/subagents list + tool list 消费，按 mainSessionId 过滤）。
+  /** 合并内存 + 磁盘子代理（/subagents list + tool list 消费，按 mainSessionId 过滤）。
    *  本体已迁 SubagentAccess；壳纯转发（默认参数在聚合侧保持同值）。 */
   private collectRecords(
     limit: number,
@@ -829,7 +829,7 @@ export class SubagentService {
     return this.recordAccess.collectRecords(limit, statusFilter, includeWorkflow);
   }
 
-  /** [perf] 单 record 详情懒加载。本体已迁 SubagentAccess；壳纯转发。 */
+  /** [perf] 单子代理详情懒加载。本体已迁 SubagentAccess；壳纯转发。 */
   private getFullRecord(id: string): SubagentView | undefined {
     return this.recordAccess.getFullRecord(id);
   }
@@ -840,7 +840,7 @@ export class SubagentService {
   // Continuation handlers 消费点）。
 
   /**
-   * 按 id 查 record 并做归属校验（message/close action 的统一入口；含 SP-2 冷查 resume
+   * 按 id 查子代理并做归属校验（message/close action 的统一入口；含 SP-2 冷查 resume
    * 与 v4 A-5 直接父校验）。本体已迁 SubagentAccess；壳纯转发，签名不变。
    */
   private getRecordForAction(id: string, opts?: { allowReconnect?: boolean }): SubagentState {
@@ -867,7 +867,7 @@ export class SubagentService {
 
   // ── 域 #17 取消 聚合转发（R3 抽取；本体 execution/service/subagent-lifecycle.ts）──
 
-  /** 取消 background record（[U5] cancel = 中断当前回合 settle，语义见 SubagentLifecycle）。
+  /** 取消 background 子代理（[U5] cancel = 中断当前回合 settle，语义见 SubagentLifecycle）。
    *  本体已迁 SubagentLifecycle；壳纯转发，对外签名不变（D3 壳终态保留范围）。 */
   cancel(id: string): boolean {
     return this.recordLifecycle.cancel(id);
@@ -881,7 +881,7 @@ export class SubagentService {
   /**
    * [U4 pi-workflow-run-resource-model 决策 7] workflow 成员 resume 通道
    * （WorkflowDispatchDeps.resumeMemberRecord 的壳装配本体，命中路径的「按 subagentId
-   * 取 record + resume 持久化」）：
+   * 取子代理 + resume 持久化」）：
    * - 内存 getMutable 命中：原生 running（同名并行派发）= inFlight；idle（终态写
    *   失败等降级形态）经 resumeClosed 翻回 running（翻边 + 终态遗留位清除单点）
    *   + register + transition entry 上报持久化；
@@ -889,7 +889,7 @@ export class SubagentService {
    *   （chat message 冷 resume同源——候选谓词 idle 覆盖归档成员，准入检查 = worktree
    *   丢失拒绝 + 异进程活实例探针 + 归属/直接父校验，防线零分叉）；rebuild 链内部
    *   含 markResumed 翻边、register 与 entry 上报。
-   * 归属校验语义与 message 冷 resume一致：workflow 成员与 chat record 同一父链挂接
+   * 归属校验语义与 message 冷 resume一致：workflow 成员与 chat 子代理同一父链挂接
    * （createRegisteredRecord 同源），跨树/跨层成员本就不可达。
    */
   private resumeWorkflowMemberRecord(subagentId: string): MemberResumeOutcome {
@@ -971,7 +971,7 @@ export class SubagentService {
    *     成员引擎解析（{@link resolveMemberEnginePortForSwitch}）。run 级意图写入由
    *     编排层在聚合返回后统一执行（步骤③——聚合层只做转发与分派）。
    *   - assertRunNotTerminal / listAcceptedMemberRunIds：run registry fold 终局判定
-   *     （record fold 唯一权威）与已受理成员清单（{@link listAcceptedMemberRunIdsForSwitch}）。
+   *     （子代理 fold 唯一权威）与已受理成员清单（{@link listAcceptedMemberRunIdsForSwitch}）。
    *
    * 覆盖表重建回调（进程内意图表 miss → 记录链重建）：chat 域 = store.getFullRecord
    * 的 modelOverride 字段（v2 fold 派生视图——scanFile 补派生 + 冷 resume 水合）；workflow
@@ -1020,7 +1020,7 @@ export class SubagentService {
             runId,
           ),
         // [U4a 事件管线消费 / U4b 接线] run 级覆盖意图持久化：run 事件流追加
-        // `model-override` 记录帧（事件类型/词表/fold 均为 U4a 产物，本接线复用既有
+        // `model-override` 记录事件（事件类型/词表/fold 均为 U4a 产物，本接线复用既有
         // journal 写入口——非新持久化载体）。写侧说明（[F1-17] 裁决修正）：不走
         // dispatchRunTrigger 的真因是 model-override 为非转移记录事件（不占
         // RUN_MACHINE 表行），appendTransition 首行 transition() 对无转移表行
@@ -1041,7 +1041,7 @@ export class SubagentService {
 
   /**
    * 统一执行入口。mode 固定 background（sync 已删除）。本体已迁 RunOrchestration
-   *  （路由 → identity → record 创建 → worktree → 引擎 run 编排逐行等价随迁）；
+   *  （路由 → identity → 子代理创建 → worktree → 引擎 run 编排逐行等价随迁）；
    *  壳纯转发，对外签名不变（subagent-tool / subagent-actions 消费）。 */
   async execute(opts: ExecuteOptions): Promise<ExecutionHandle> {
     return this.runOrchestration.execute(opts);
@@ -1087,7 +1087,7 @@ export class SubagentService {
   /**
    * [F1-18 修复] workflow run 覆盖记录的宿主派生视图同步（resume 写点的写入 journal 记录后半边）。
    *
-   * journal model-override 帧落盘后宿主两个派生视图必须同步，否则进程存活期内
+   * journal model-override 事件落盘后宿主两个派生视图必须同步，否则进程存活期内
    * 重派被旧派生视图遮蔽（resume 显式 model 静默丢失）：
    * ① 覆盖记录内存表写值——若该 run 曾有覆盖，getModelOverride 内存命中旧值；
    *    写入后重派走内存命中（与 setModel 写点的双写形态对齐）。
@@ -1113,7 +1113,7 @@ export class SubagentService {
   }
 
   /**
-   * [modeless 波1] message 资格的引擎能力轴检查（conversation 位——与 record 无关）。
+   * [modeless 波1] message 资格的引擎能力轴检查（conversation 位——与子代理无关）。
    *  本体在 ChatTurns；壳纯转发（subagent-actions-core 消费）。
    */
   engineSupportsConversation(record: Pick<SubagentState, "engine">): boolean {
@@ -1122,7 +1122,7 @@ export class SubagentService {
 
   /**
    * [V2 决策 3 → H1 U2 改写 / U6 定形 → subagent-message-steer 受理入队] message
-   *  统一投递入口（modeless：全 record）。本体已迁 ChatTurns；壳纯转发
+   *  统一投递入口（modeless：全子代理）。本体已迁 ChatTurns；壳纯转发
    * （chatActions 聚合范围消费）。 */
   private async deliverChatMessage(
     record: SubagentState,
@@ -1133,10 +1133,10 @@ export class SubagentService {
   }
 
   /**
-   * [subagent-message-steer] 启动重放：扫描内存 record 集，对持有未结清 chat 投递
-   *  承诺的 record 逐个补投（drainQueuedForReplay 收窄闸内）。消费方 = 宿主
+   * [subagent-message-steer] 启动重放：扫描内存子代理集，对持有未结清 chat 投递
+   *  承诺的子代理逐个补投（drainQueuedForReplay 收窄闸内）。消费方 = 宿主
    * （subagent-workflow 壳）在 session_start 服务创建后的 fire-and-forget 边沿——
-   * 零定时器零轮询（ADR-0190），承诺无人在场时持久在盘。失败逐 record 留痕不抛。
+   * 零定时器零轮询（ADR-0190），承诺无人在场时持久在盘。失败逐子代理留痕不抛。
    */
   replayQueuedChatDeliveries(): void {
     this.chatTurns.replayQueuedChatDeliveries();
@@ -1178,7 +1178,7 @@ export class SubagentService {
     // cancelled，与 inproc inproc UI 请求队列（已删） 的 trailing 语义同构）。
     setHostUiRequestEndpoint(disposedUiRequestStub);
     // [R0/C1 孤儿进程修复] 先 abort running controllers + kill spawned children，再 dispose 资源。
-    // abortRunningControllers 需要在 disposeAllRecords archive 之前执行（archive 后 store 找不到 record）。
+    // abortRunningControllers 需要在 disposeAllRecords archive 之前执行（archive 后 store 找不到子代理）。
     this.store.abortRunningControllers();
     markAllSpawnedChildrenDead();
     // [H1 U2/U6] Continuation 实例全量清理（路由注销侧已随 interact 面退役）——
@@ -1188,8 +1188,8 @@ export class SubagentService {
     this.chatTurns.clearContinuations();
     // [collect 退役] 原 E9 批缓冲 dispose 转移（convertPendingSyncBufferToAsync）已随
     // sync 批机制整体删除——无批缓冲可转移，仍在跑成员由 disposeAllRecords 关闭。
-    // SP-4: 级联关闭所有活跃 record（parent-shutdown reason）
-    // 在 abort/kill 之后执行：先终止子进程，再清理 record 状态。
+    // SP-4: 级联关闭所有活跃子代理（parent-shutdown reason）
+    // 在 abort/kill 之后执行：先终止子进程，再清理子代理状态。
     this.disposeAllRecords("parent-shutdown");
     // [review MF1] 在途 resume 检查清空（正常由回合收尾 finally 清除；此处兜底
     // abort/kill 后仍挂着的条目，防跨 session resume 时残留）

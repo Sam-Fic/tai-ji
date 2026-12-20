@@ -188,7 +188,7 @@ describe("session_start 推送通道装配与 lastEngine 播种", () => {
 });
 
 describe("journal 落盘监听接线（event-push-channel W-P1）", () => {
-	it("转发 reporter.onJournalAppended；run 域触发 workflow 托盘重推；record 域不推；reporter 抛错隔离", async () => {
+	it("转发 reporter.onJournalAppended；run 域触发 workflow 托盘重推；子代理域不推；reporter 抛错隔离", async () => {
 		const reporter: FakeReporter = {
 			attachSession: vi.fn(),
 			detachSession: vi.fn(),

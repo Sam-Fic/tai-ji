@@ -1,7 +1,7 @@
 // src/execution/__tests__/group-behavior.test.ts
 //
 // [subagent-domain-redesign §6.1/§6.2 M2] 行为面规格：G3 fail-fast（workflow 成员带组
-// throw，零 record 副作用）/ groupId 值域校验单点 / 成员静默漏斗扩（组员不发成员级
+// throw，零子代理副作用）/ groupId 值域校验单点 / 成员静默漏斗扩（组员不发成员级
 // 通知）/ pending 登记路由单漏斗（组员改走 group:<id> 组级）。全 mock（注入 deps 假体）。
 
 import { describe, expect, it, vi } from "vitest";
@@ -73,7 +73,7 @@ function identity() {
 }
 
 describe("G3：组只对 tool 来源开放", () => {
-  it("originFields × groupId 双收 → throw，零 record 副作用（零 register 调用）", async () => {
+  it("originFields × groupId 双收 → throw，零子代理副作用（零 register 调用）", async () => {
     const register = vi.fn();
     const access = makeRecordAccess(register);
     await expect(

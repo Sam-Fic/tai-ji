@@ -125,7 +125,7 @@ export {
   registerZcodeEngine,
 } from "./execution/engine/d8-compat.ts";
 
-// journal 落盘事件出口（event-push-channel W-P1）：run/record 两域落盘提交点经
+// journal 落盘事件出口（event-push-channel W-P1）：run/子代理两域落盘提交点经
 // notifyJournalAppended 推给壳层 reporter（setJournalAppendListener 注册）——
 // 壳层经 select marker 通道带回执推送 runtime，派生视图改推送喂入（watch 族退役）。
 export {
@@ -135,7 +135,7 @@ export {
 // W3 后内核宿主 = engine/host（在途推送迁移点 = Continuation 回合在途翻边与
 // EngineClient 反向通道镜像桥接），模块本体不经 engines/pi。
 // killRecordChildWithEscalation 为
-// 单 record 子进程终止的镜像记录入口（[W3] 实际终止在引擎进程内经协议承载）。
+// 单子代理子进程终止的镜像记录入口（[W3] 实际终止在引擎进程内经协议承载）。
 //（maxTurnsToWatchdogMs 弱活保留项已随时间机制清理删除——引擎侧与探针均无消费。）
 export {
   killRecordChildWithEscalation,
@@ -161,13 +161,13 @@ export {
 // 子入口（D9：每条子入口 bundle 多一份 host-services 副本）。
 // 模型引用串解析单点（runtime / 壳侧消费）：字符串只在入口解析一次，内部传结构体。
 export { isModelRef, parseModelSelector, type ParsedModelSelector } from "./shared/model-ref.ts";
-// 模型翻译表反向查表（runtime 显示侧消费——record 盖章 ref 翻回 pi 词汇；正向面
+// 模型翻译表反向查表（runtime 显示侧消费——子代理盖章 ref 翻回 pi 词汇；正向面
 // translateModelRef 经 EnginePort/RemoteEngine 承载，不经 barrel）。
 export { translateByTableReverse } from "./execution/engine/client/manifest-lookup.ts";
 export { parseEngineHandle } from "./execution/engine/common/session-view-types.ts";
 export { readSubagentHistoryMessages } from "./execution/engine/common/session-view-service.ts";
 // 引擎路由身份域裁决单点（runtime 读链同源消费——本地副本会让「有锚无 engine」的
-// 损坏 record 在 runtime 侧先被当成 pi，core 侧检查永不触达）。
+// 损坏子代理在 runtime 侧先被当成 pi，core 侧检查永不触达）。
 export {
   hasNativeEngineAnchor,
   RecordEngineIdentityError,
@@ -180,7 +180,7 @@ export {
 export { registerNativeSessionReader } from "./execution/engine/common/session-view-service.ts";
 
 // ── 执行域（execution/）──────────────────────────────────────
-// types.ts 领域类型族：record / 响应 / 列表项等 subagent 域公共契约（壳消费最高频面，
+// types.ts 领域类型族：子代理 / 响应 / 列表项等 subagent 域公共契约（壳消费最高频面，
 // tool 面 / interface 渲染层 / bg-notify 共同消费）。CLOSED_REASONS / DEFAULT_AGENT_NAME
 // 为值常量，ReopenDeniedError 为错误类（值 + 类型双形态）。
 // stopReason 词表族（NEW_STOP_REASONS 中断+重开 4 值 / TURN_TERMINAL_STOP_REASONS
@@ -212,7 +212,7 @@ export type {
   RunSwitchMemberState,
 } from "./execution/assembly/types.ts";
 
-// subagent-execution 派生视图函数族：record → 渲染态派生视图（outcome / elapsed / tool
+// subagent-execution 派生视图函数族：子代理 → 渲染态派生视图（outcome / elapsed / tool
 // calls），interface 渲染层唯一消费入口（live 进度派生视图侧 = SubagentView 派生视图族）。
 // rebuildResult = 结果重建单点（D5：全部执行文本按序拼接，settled entry result 同源）。
 export {
@@ -242,7 +242,7 @@ export {
 } from "./execution/service/service-bootstrap.ts";
 // notifyGateAllowsDelivery：[U5/K11] 回合完成回注的投递门——放弃回合标记命中阻断
 // （收尾回合构造性豁免——close 收尾写入 journal 记录挂在通知送达之后且不置标记；
-// 跨世代重复帧由 notifyId 投递日志判重承接），判据源已从旧「closedReason 形态枚举」
+// 跨世代重复事件由 notifyId 投递日志判重承接），判据源已从旧「closedReason 形态枚举」
 // 切换为「放弃标记」单维——
 // 投递内核与壳侧 notify 链的共同语义锚点（execution 生产域消费，A2a/U5）。
 export { notifyGateAllowsDelivery } from "./execution/subagent-service.ts";
@@ -336,7 +336,7 @@ export {
 } from "./execution/worktree/worktree-capability.ts";
 export { SubprocessAgentRunner } from "./execution/assembly/subprocess-agent-runner.ts";
 
-// record 存储侧：SubagentStore 类（ChangeListener / RecordStorePi / INDEX_FILENAME
+// 子代理存储侧：SubagentStore 类（ChangeListener / RecordStorePi / INDEX_FILENAME
 // 已随 2026-09-13 barrel 收窄出公共范围——前两者为定义文件内部类型闭包、后者仅
 // bench/测试深路径消费）；StatusFilter 为状态查询路径的类型闭包
 //（@experimental U10 / D6：lookupRecordAnyState 全态查询等签名直接引用）。
@@ -345,15 +345,15 @@ export {
   type StatusFilter,
 } from "./execution/persistence/subagent-store.ts";
 
-// record 落盘 entry 契约（登记 §3.3 后 = v2 注册/终态两条小条目；v1 全量快照写点随
+// 子代理落盘 entry 契约（登记 §3.3 后 = v2 注册/终态两条小条目；v1 全量快照写点随
 // 兼容层删除——写侧自定义条目构造入口见下方 v2 条目契约行段）。
 export { SUBAGENT_RECORD_CUSTOM_TYPE } from "./execution/persistence/subagent-entry.ts";
 
 // ── W1 [D1/D3/D6]：介质归位契约与 tail 原语（U0 新增行段——既有行零改动，
 // cap 族导出行的删改归 U7）。两族 v2 条目契约（版本常量/classify）+
-// record 事件 journal 读写原语（append 单调分配 seq / scan 宽容解析）+
+// 子代理事件 journal 读写原语（append 单调分配 seq / scan 宽容解析）+
 // 域无关 tail 读取器（offset 续读 / 完整行边界 / 坏行宽容 / watch 目录 +
-// 周期复查）。生产消费方（U1 壳写侧 / U2a record 写侧 / U3 runtime 读侧 /
+// 周期复查）。生产消费方（U1 壳写侧 / U2a 子代理写侧 / U3 runtime 读侧 /
 // U5 清理）一律经 barrel 消费。
 export {
   SUBAGENT_RECORD_ENTRY_VERSION,
@@ -533,14 +533,14 @@ export type {
 // getSessionWorkflowRunsDir），旧 `<sessionDir>/workflow-state` 布局与其全部
 // 防漂移消费关系消失，全仓零消费点——死导出删除。
 
-// [W1 / D5] 统一保留维护回合入口：run journal prune + record 事件文件 prune 同回合
-// 幂等扫描 + 判据②候选数日志。三触发点（新 run 首写 / 新 record 事件文件首写 /
+// [W1 / D5] 统一保留维护回合入口：run journal prune + 子代理事件文件 prune 同回合
+// 幂等扫描 + 判据②候选数日志。三触发点（新 run 首写 / 新子代理事件文件首写 /
 // session_start 兜底）都经此单入口消费——壳生产消费必须走 barrel（深路径仅
 // 测试侧 vitest alias 可解析，barrel 先例同上）。
 export { runRetentionMaintenanceSweep } from "./execution/persistence/run-state-evidence.ts";
 
-// [W1 / D5] session_start 兜底触发点的 record 域目录锚（与 SubagentService 构造点
-// 同源同式推导）：getSubagentRecordsDir 给出 records 目录布局，ENV_ROOT_CWD 是
+// [W1 / D5] session_start 兜底触发点的子代理域目录锚（与 SubagentService 构造点
+// 同源同式推导）：getSubagentRecordsDir 给出子代理目录布局，ENV_ROOT_CWD 是
 // rootCwd 贯穿 env 名单源（根进程无 env → ctx.cwd 兜底，与 SessionBaselines 推导
 // 同式——壳侧复制推导式时经此常量锚定 env 名防漂移）。壳生产消费必须走 barrel。
 export { ENV_ROOT_CWD } from "./execution/service/session-baselines.ts";
@@ -551,7 +551,7 @@ export { getSubagentRecordsDir, getSubagentModelSwitchResultsDir, getSubagentMes
 
 // resolvePiWorkflowRunsDir：workflow 域 run 状态目录（`<root>/<rootSid>/workflow/runs/`，
 // <root> = shared getSessionStoreDir）的单一权威源——[session-store-layout-inversion
-// D2/D3] 分区键 = mainSessionId（run 创建记录字段），record 随 session 整树回收。
+// D2/D3] 分区键 = mainSessionId（run 创建记录字段），子代理随 session 整树回收。
 // 无参形态锚进程级当前 mainSessionId（setPiWorkflowMainSessionId 绑定，绑定点 =
 // SessionBaselines.initSession）；pi 壳 session-lifecycle 以显式 sid 薄消费同一
 // 单源（壳侧按 core 同式规则解析 env 贯穿值 → 本 session id）。

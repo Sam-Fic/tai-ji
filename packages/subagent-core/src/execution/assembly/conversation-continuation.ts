@@ -3,7 +3,7 @@
 // [H1 U2] ConversationContinuation——chat 域统一进 run 域的唯一新增组件（设计
 // docs/architecture/subagent-chat-run-unification.md §3.4，伪码即实现契约）。
 //
-// 一个 record 一个实例（modeless：全 record）：对话容器 = record，续聊回合 = 「新 run + resume 锚点」
+// 一个子代理一个实例（modeless：全子代理）：对话容器 = 子代理，续聊回合 = 「新 run + resume 锚点」
 //（pi --session 续写原 session 文件）。本类承载三面：
 //   - onMessage：D4 状态迁移表的 message 行（终态分流 / 在途回合打断入队 / 回合之间直派）；
 //   - dispatchTurn：每回合派发（stale-child 兜底 → 载荷组装检查 → 泛化派发主干）；
@@ -69,7 +69,7 @@ function piAnchorSessionFile(record: SubagentState): string | undefined {
  * 簿记/通知失败等，成因不限）降级为 error 留痕，不得升格为未处理 promise 拒绝——
  * pi rpc 模式没有安装未处理拒绝处理器（1.0.0 复核：dist 下仅 codemode-worker 子进程
  * 注册，rpc/interactive 主进程均无），Node 默认 exit 1，
- * 后果 = 当回合 record 丢失、manifest 派生视图未执行（登记 §1.4 死亡通道）。
+ * 后果 = 当回合子代理丢失、manifest 派生视图未执行（登记 §1.4 死亡通道）。
  */
 function voidTurnFinalChain(promise: Promise<void>, what: string): void {
   promise.catch((err: unknown) => {
@@ -157,13 +157,13 @@ export interface ContinuationDispatchInput {
   task: string;
   /** resume 锚点（续聊回合恒带；首回合 undefined）。 */
   resume?: ResumeAnchor;
-  /** 回合级 abort 通道（record controller 级联 + 打断通道，见 dispatchTurn）。 */
+  /** 回合级 abort 通道（子代理 controller 级联 + 打断通道，见 dispatchTurn）。 */
   signal: AbortSignal;
   handlers: ContinuationTurnHandlers;
   /**
    * [modeless 波1] 首回合全量派发声明（executeViaEngine 的 opts）：保 schema/
    * maxTurns/skillPath 等首回合声明不因走 Continuation 编排而丢失。仅首回合派发携带
-   * （startFirstTurn 注入，dispatchTurnAsync 消费）；续回合按 record 最小重建。
+   * （startFirstTurn 注入，dispatchTurnAsync 消费）；续回合按子代理最小重建。
    * identity 无需透传——kickOffChatTurn 的 ctxModel 从 record.model（resolved
    * 留痕词形）重建等价（splitEngineModelRef/joinEngineModelRef 往返自洽）。
    */
@@ -188,15 +188,15 @@ export interface ContinuationHost {
   /** 红线②派发前兜底：镜像在途子进程活着 → kill 等退出（引擎存活期状态错配）。 */
   killStaleChild(subagentId: string): Promise<void>;
   /** [modeless 波1] message 资格的引擎能力轴判据（conversation 位；unsupported /
-   *  未注册 = false）——与 record 形态无关（万物可续，无升级概念）。 */
+   *  未注册 = false）——与子代理形态无关（万物可续，无升级概念）。 */
   engineSupportsConversation(record: SubagentState): boolean;
-  /** D4 resume 格的宿主侧：resume 后的 record register + 迁移上报（entry 落盘）。 */
+  /** D4 resume 格的宿主侧：resume 后的子代理 register + 迁移上报（entry 落盘）。 */
   resumeClosedRecord(record: SubagentState): void;
   /** [U4 / §3.2.3] reopen 降级原语接线（store.markReopened）：锚失效降级路径的同 id
    *  带历史重开——round 归零 + epoch+1 + stopReason=reopened + 新锚 binding 落盘。
    *  [W1/R1 方案 A] 宿主闭包经 transcriptAnchorOf 单点分派两引擎锚（pi = sessionFile /
    *  zcode = engineHandle.sessionRef）——两引擎对 true/false 语义同构。
-   *  false = CAS 拒绝（record 非 idle——竞态收尾）或 binding 持久化失败，调用方按
+   *  false = CAS 拒绝（子代理非 idle——竞态收尾）或 binding 持久化失败，调用方按
    *  降级失败响亮上抛（D1a：原 zcode 静默降级分支已随闭包接线删除）。 */
   reopenRecord(record: SubagentState): boolean;
   /** 回合开始簿记（store.startTurn：status=running + result/stopReason 清除 +
@@ -231,7 +231,7 @@ export interface ContinuationHost {
 }
 
 /**
- * ConversationContinuation（每 record 一个实例；§3.4 全规格）。
+ * ConversationContinuation（每子代理一个实例；§3.4 全规格）。
  */
 export class ConversationContinuation {
   /** 在途回合标识（单飞检查；undefined = 无在途回合。派发异步窗内为占位值）。
@@ -242,8 +242,8 @@ export class ConversationContinuation {
   private activeRunId: string | undefined;
   /** 派发序号（回合身份单调分量；每次 dispatchTurnAsync 正式定稿时递增）。 */
   private turnSeq = 0;
-  /** 在途回合打断通道（D2：abort 回合 signal，非 record 级 cancel——cancelBackground 会
-   *  终态化销毁 record，不可用于打断）。 */
+  /** 在途回合打断通道（D2：abort 回合 signal，非子代理级 cancel——cancelBackground 会
+   *  终态化销毁子代理，不可用于打断）。 */
   private activeController: AbortController | undefined;
   // [v13.1 D1 → subagent-message-steer 改裁决] 内存续聊队列已删除（设计裁决：排队 =
   // 投递承诺 queued 集合（持久））。原「本通道没有持久承诺集承接」的缺口已补齐：
@@ -267,7 +267,7 @@ export class ConversationContinuation {
     private readonly queue?: ChatDeliveryQueue,
   ) {}
 
-  /** 当前绑定的 record（service 侧缓存刷新判定用——跨重启冷查重建新对象）。 */
+  /** 当前绑定的子代理（service 侧缓存刷新判定用——跨重启冷查重建新对象）。 */
   get boundRecord(): SubagentState {
     return this.record;
   }
@@ -279,7 +279,7 @@ export class ConversationContinuation {
   // ── 首回合派发（start，§3.5 终态数据流入口）──────────
 
   /**
-   * 首回合派发：不经 D4 分流与锚点检查（新 record 无 sessionFile——run 应答回填），
+   * 首回合派发：不经 D4 分流与锚点检查（新子代理无 sessionFile——run 应答回填），
    * 无 resume（新 session）。检查 throw 直达调用方（executeViaEngine 同步段）。
    * [modeless 波1] firstTurnSpec（executeViaEngine 的 opts 全量声明）随派发链
    * 透传至 host.dispatchChatTurn——保 schema/maxTurns 等首回合声明。
@@ -313,7 +313,7 @@ export class ConversationContinuation {
   } {
     const record = this.record;
     // [u-arch merge] reactivateRecord 挂点随 dev 线意图机制清除移除——寻回语义由
-    // resumeOrThrow 构造性承接（万物可续：close 收尾写入 journal 记录 record 的续聊照常可达）。
+    // resumeOrThrow 构造性承接（万物可续：close 收尾写入 journal 记录子代理的续聊照常可达）。
     if (record.status !== "running") {
       this.resumeOrThrow();
     }
@@ -399,7 +399,7 @@ export class ConversationContinuation {
 
   /**
    * abort 在途回合 + **废弃回合身份**（[v13.1 D1] 队列已删除，本方法只管回合级打断；
-   * 消费方 = cancelBackground / disposeAllRecords 的立即打断路径）。record 的
+   * 消费方 = cancelBackground / disposeAllRecords 的立即打断路径）。子代理的
    * settle/归档由调用方编排（store 意图原语），本方法只做回合级打断。
    *
    * [S1 P1 修复] 回合身份废弃是 cancel 语义的必要组成：取消回合的 run 应答要等引擎
@@ -421,7 +421,7 @@ export class ConversationContinuation {
   /**
    * 回合末分流唯一入口（设计 §3.4 onRunSettled）。
    *
-   * 【终态检查 = 整体 early-return，先于一切分支】record 已终态化（close/cancel
+   * 【终态检查 = 整体 early-return，先于一切分支】子代理已终态化（close/cancel
    * 抢先）→ 直接返回：不 turnReceipt（否则 close 终态化被 settleTurnToIdle 的
    * 「覆盖 closed 回滚为 running」机制回滚）、不通知、不 drain——S7 精确语义。
    * notifyGate 门与此正交并存（门判 closedReason 编排侧、检查判 status 终态侧，
@@ -435,7 +435,7 @@ export class ConversationContinuation {
   onRunSettled(outcome: AgentOutcome): void {
     this.clearActiveTurn();
     // [subagent-message-steer] 落定边沿 steer 消费裁决（终态检查之前——已终态化
-    // record 的已消费承诺也要兑现，close 回执 pending:N 才不虚报）：已消费 → 兑现，
+    // 子代理的已消费承诺也要兑现，close 回执 pending:N 才不虚报）：已消费 → 兑现，
     // 未消费/无法裁决 → 降级留守（下一回合边界 / 启动重放补投）。
     this.queue?.settleVerdict(piAnchorSessionFile(this.record));
     if (this.record.status !== "running") {
@@ -509,8 +509,8 @@ export class ConversationContinuation {
     if (summaryPrefix !== undefined) freshSession = true; // reopen 降级回合 = fresh session
     if (!firstTurn) {
       // [U6] 锚判据引擎中立化：transcriptAnchorOf 单点（pi = sessionFile / zcode =
-      // engineHandle.sessionRef {sessionId,dbPath}）——zcode record 的 sessionFile
-      // 恒 undefined，旧「sessionFile 缺失 = 从未开跑」判据会把有锚 zcode record
+      // engineHandle.sessionRef {sessionId,dbPath}）——zcode 子代理的 sessionFile
+      // 恒 undefined，旧「sessionFile 缺失 = 从未开跑」判据会把有锚 zcode 子代理
       // 误派 fresh session（丢 resume 通道）。
       const anchor = transcriptAnchorOf(record);
       if (summaryPrefix === undefined && anchor === undefined) {
@@ -525,7 +525,7 @@ export class ConversationContinuation {
         // run 应答回填 writeBindingForRecord 保证）——偏差登记见实现单元报告。
         //
         // [锚判据收窄] 与 resumeOrThrow 同判据（neverRan = turnCount===0，语义详见
-        // 其注）：首回合 flush 前中止/spawn 失败的 record 按「从未开跑」全新 session
+        // 其注）：首回合 flush 前中止/spawn 失败的子代理按「从未开跑」全新 session
         // 直派，不注入摘要（「transcript 被回收」表述对从未落盘的文件是误导）；
         // 跑过多回合后的真实回收（turnCount≥1，跨重启 fold 恢复）仍走摘要注入。
         //
@@ -540,7 +540,7 @@ export class ConversationContinuation {
       }
     }
     if (!record.controller) {
-      // background record 创建时一定有 controller；防御性检查（MF-4 行动语言）。
+      // background 子代理创建时一定有 controller；防御性检查（MF-4 行动语言）。
       throw new Error(
         `subagent ${record.id} is not ready for a new message (internal state error). ` +
         `Recovery: use action:'close' to clean up, then action:'start' a new subagent.`,
@@ -591,9 +591,9 @@ export class ConversationContinuation {
     const worktreeNotice = rebuild.worktreeNotice;
 
     // [回合轴在途门 / §4 补强] :472 的重建 await 是终态门（:460）之后唯一的挂起点：
-    // 窗口内 cancel/close 抢先收尾时 record 已离 running，而回合开始原语的判据不能是
+    // 窗口内 cancel/close 抢先收尾时子代理已离 running，而回合开始原语的判据不能是
     // status（首回合出生即 running、reopen 后仍是 idle 也要允许回合开始——store 侧无法
-    // 单靠 status 判「已有在途回合」），继续走 startTurn 会把已收尾的 record
+    // 单靠 status 判「已有在途回合」），继续走 startTurn 会把已收尾的子代理
     // 静默翻回 running：内存态与磁盘已落的 stopReason / `.state` 落定分叉。
     // 此处同步复查（本行到 startTurn 之间无 await，同 tick 内不可被抢占，
     // 由结构本身保证）；处置与 :460 的终态门逐字同形。
@@ -602,7 +602,7 @@ export class ConversationContinuation {
       return;
     }
 
-    // ② 载荷组装：回合级 signal（record controller 级联 + 打断通道）。
+    // ② 载荷组装：回合级 signal（子代理 controller 级联 + 打断通道）。
     //    model 身份重建 / resume 锚点 / chat 键组装 / mainSessionId 注入 / pool
     //    acquire / priority 在泛化派发主干（host.dispatchChatTurn——归自
     //    resumeColdTurn/kickOffChatTurn 现有实现，D6）。
@@ -620,8 +620,8 @@ export class ConversationContinuation {
     // 清上一回合 result——§5.4 isStreaming 公式要求 result undefined 才
     // 显示 streaming，不清则续轮流仍显示 waiting、spinner 无法恢复；迁移上报 entry
     // 落盘让 GUI 派生缓存失效、从 waiting 切回 spinner。U1 原语簿记为原三行现场写
-    // 的超集，多出 notifyChange 刷新）。record 不在 store 内存的形态 = false 旁路
-    // debug 留痕（生产链路 Continuation 绑定的 record 恒在册）。
+    // 的超集，多出 notifyChange 刷新）。子代理不在 store 内存的形态 = false 旁路
+    // debug 留痕（生产链路 Continuation 绑定的子代理恒在册）。
     this.host.startTurn(record);
     const concludeTurn = (): void => {
       recordSignal.removeEventListener("abort", onRecordAbort);
@@ -633,7 +633,7 @@ export class ConversationContinuation {
     // 旧回合 run 要等 pi 停回合收敛（实测可达 15s）才返回，此间用户 message 已 resume
     // 并派发新回合，旧回合应答迟到到达时 status 检查已失守（resume 翻回 running）——
     // 本检查是唯一拦断面。判据 = 全等（activeRunId 形态 `${record.id}#r${seq}`，
-    // seq 派发序号单调递增，同 record 内无前缀歧义、无簿记回退撞号）。
+    // seq 派发序号单调递增，同子代理内无前缀歧义、无簿记回退撞号）。
     const isStaleTurnArrival = (entry: string): boolean => {
       if (this.activeRunId === turnRunId) return false;
       logger.warn(
@@ -677,7 +677,7 @@ export class ConversationContinuation {
       });
     } catch (err) {
       // 主干同步段 throw（stream 创建 / 端口解析等）：转失败回合末分流（与 run reject
-      // 同语义——record 回合结束落 idle 可续聊 [two-state-convergence U4/D3]，宿主经失败通知感知）。
+      // 同语义——子代理回合结束落 idle 可续聊 [two-state-convergence U4/D3]，宿主经失败通知感知）。
       concludeTurn();
       this.onTurnRejected(err);
     }
@@ -707,7 +707,7 @@ export class ConversationContinuation {
    *  丢失（跨重启 / 归档后 worktreeHandle 恒 undefined）→ 自动重建。原同步 throw
    *  拒绝语义退役（拒绝会阻断万物可续；放行 = spawn cwd 静默回落主 repo——重建是
    *  两害的唯一正确解）。四失败形态：
-   *    rebuilt      → handle 回填 record（后续回合/归档回收复用）；
+   *    rebuilt      → handle 回填子代理（后续回合/归档回收复用）；
    *    conflict     → 干净基线 handle 回填 + 原地续聊 + 用户可见提示（patch 备份路径
    *                   进本回合 prompt 前缀 + appendEntry——不降级 reopen）；
    *    degrade-reopen → 形态①（patch 丢失/分支不存在）→ 摘要注入全新 session 直派
@@ -732,7 +732,7 @@ export class ConversationContinuation {
         rebuild = await this.host.rebuildWorktree(record);
       } catch (err) {
         // 形态③：重建 IO 错（GitRunError/DirtyWorktreeError）——转失败回合末分流
-        //（失败通知 + 恢复指引；record 回合结束落 idle 可续聊 [two-state-convergence U4/D3]）。
+        //（失败通知 + 恢复指引；子代理回合结束落 idle 可续聊 [two-state-convergence U4/D3]）。
         this.clearActiveTurn();
         this.onTurnRejected(err);
         return { kind: "rejected" };
@@ -807,9 +807,9 @@ export class ConversationContinuation {
 
   /**
    * 失败/中断分支：lastError + 回合结束记录（failed——round 同样 +1，result = 前值 ??
-   * 失败摘要）+ 失败通知（独立构造载荷——不经 route(record)：其正文恒读
+   * 失败摘要）+ 失败通知（独立构造载荷——不经 route(子代理)：其正文恒读
    * record.result = 前值，直接复用会以旧正文冒充失败通知；正文 = 失败摘要 + 恢复
-   * 指引，可达性迁移自 [T2-③/LC-1]）+ record 回合结束落 idle 可续聊（MF-6；
+   * 指引，可达性迁移自 [T2-③/LC-1]）+ 子代理回合结束落 idle 可续聊（MF-6；
    * [two-state-convergence U4/D3] 翻边后 idle 即 resumable）。
    * 发前过 notifyGate 三元组门（[U5]：①归档静默——编排性关闭自动收起后迟到应答 /
    * ②放弃回合标记命中——cancel 中断回合防双发；检查是入口一次性判定，覆盖不了簿记
@@ -832,7 +832,7 @@ export class ConversationContinuation {
     // status:"running" + lastTurn 事实字段（failure/engineStopReason 已随回合结束记录
     // 落盘）→ buildTurnReplyContent 分支③按失败分类点拼 + 恢复指引构造正文。
     // 原载荷 status:"closed" 使五分支判定在本路径结构性不可达（旧式 error 文案）；
-    // 仍走直投通道不经 route(record)——其正文读 record.result = 前值，直复用会以
+    // 仍走直投通道不经 route(子代理)——其正文读 record.result = 前值，直复用会以
     // 旧正文冒充失败通知。dedup key = id:epoch:round（与成功回合应答天然分离）。
     // error 字段 = 失败摘要原文（与回合结束记录 subagent-store-turns 的 reason 落盘纪律
     // 一致，不嵌恢复指引——五分支正文尾部是恢复指引的唯一承载点，error 再嵌即成
@@ -865,20 +865,20 @@ export class ConversationContinuation {
   /**
    * 状态翻边分流（onMessage 入口的 record.status !== "running" 分支）。
    *
-   * [U4 / §3.2.3 万物可续] 两态状态机下任何 idle record 都可续聊——「deliberately
+   * [U4 / §3.2.3 万物可续] 两态状态机下任何 idle 子代理都可续聊——「deliberately
    * closed」硬拒分支消亡（用户 close 后 message = 隐含寻回：intent 翻回 active 的
    * 挂点归 U5 意愿动作，见下方留桩），closedReason/stopReason 只是展示位。准入 =
    * 物理三件套（锚可解析 + 异进程探针 + 归属）：探针/归属已在 getRecordForAction
-   * 冷查链执行（内存 idle record 恒本进程持有）；pi 锚可解析性在派发检查
+   * 冷查链执行（内存 idle 子代理恒本进程持有）；pi 锚可解析性在派发检查
    *（dispatchTurnGuarded）分流——锚失效走 markReopened 降级而非拒绝（zcode 锚
    * 不进预检查，见下方注）。
    * [modeless 波1] 升级概念消亡（chatMode 置位格删除）；message 资格 = 引擎
-   * conversation 能力轴（与 record 无关）。
+   * conversation 能力轴（与子代理无关）。
    */
   private resumeOrThrow(): void {
     const record = this.record;
     // [U4 / §3.2.3 锚失效降级 → U3 pi 专属收窄] 检测点在翻边**前**（markReopened CAS
-    // 仅收 idle——U2 原语契约「reopen 只由 idle record 的 message 触发」）：锚在但
+    // 仅收 idle——U2 原语契约「reopen 只由 idle 子代理的 message 触发」）：锚在但
     // 不可解析（pi：transcript 文件被回收）→ 同 id 带历史重开——round 归零 + epoch+1
     // + stopReason=reopened + 新锚 binding（store.markReopened），摘要暂存
     // pendingReopen 由派发检查消费（resume:undefined + prompt 注入）。锚缺失（从未
@@ -893,7 +893,7 @@ export class ConversationContinuation {
     const anchor = transcriptAnchorOf(record);
     // [锚判据收窄]「锚在但不可解析」的两个子形态分流（neverRan 判据单源）：pi 锚
     // 不可解析（sessionFile 在盘不存在）+ turnCount===0 = 首回合 flush 前中止/spawn
-    // 失败——record 创建即预写 sessionFile，pi 从未写盘，「文件不在」≠「transcript
+    // 失败——子代理创建即预写 sessionFile，pi 从未写盘，「文件不在」≠「transcript
     // 被回收」，无历史可恢复，误走 reopen 会推世代+注入零值误导摘要。按「从未开跑」
     // 全新派发处理（不 reopen、不注入摘要）。turnCount 只在跨重启 fold 重建时从磁盘
     // 恢复（内存侧无递增写点）——真实「transcript 被回收」（跑过多回合后重启再续聊）
@@ -916,7 +916,7 @@ export class ConversationContinuation {
         // [W1/R1 D1a] pi 与 zcode 同构两分支（原 zcode 无世代推进静默降级分支随
         // 宿主闭包 transcriptAnchorOf 单点分派接线删除——分支的存在前提「闭包对
         // zcode 恒 false」已消失）。false = CAS 拒绝（竞态翻位）或 binding 持久化
-        // 失败（epoch 硬要求，markReopened 已回滚内存侧）——两者 record 都保持
+        // 失败（epoch 硬要求，markReopened 已回滚内存侧）——两者子代理都保持
         // idle 可重试，响亮上抛（Recovery 指引同款：重试 message 即可，写失败详情
         // 见 markReopened warn）。
         throw new Error(
@@ -926,8 +926,8 @@ export class ConversationContinuation {
         );
       }
     }
-    // [modeless 波1·升级路径删除] chatMode 置位格消亡——「模式」不是 record 状态。
-    // 引擎能力轴的 message 资格检查保留（与 record 无关：pi native / zcode cold
+    // [modeless 波1·升级路径删除] chatMode 置位格消亡——「模式」不是子代理状态。
+    // 引擎能力轴的 message 资格检查保留（与子代理无关：pi native / zcode cold
     // 均可续；unsupported 引擎硬拒 + fork/重派指引，防续聊行为悬空）。
     if (!this.host.engineSupportsConversation(record)) {
       throw engineConversationMessageUnsupportedError(resolveEngineRouteId(record, record.id));
@@ -954,6 +954,6 @@ export class ConversationContinuation {
     // live/reload 视图同步）。
     this.host.resumeClosedRecord(record);
     // [U5] 寻回挂点在 onMessage 入口（独立于 resume 格——回合之间 running 的 archived
-    // record 同样可达续聊，见 onMessage 头注）。
+    // 子代理同样可达续聊，见 onMessage 头注）。
   }
 }

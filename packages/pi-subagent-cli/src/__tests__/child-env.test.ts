@@ -43,7 +43,7 @@ describe("identity-env", () => {
       expect(env[KEY.slug]).toBeUndefined();
     });
 
-    it("嵌套链贯穿：mainSessionId 参数优先、rootCwd 继承、depth+1、父 record 入位", () => {
+    it("嵌套链贯穿：mainSessionId 参数优先、rootCwd 继承、depth+1、父子代理入位", () => {
       const env: Record<string, string> = {};
       applyIdentityEnvToChildEnv(
         env,
@@ -72,7 +72,7 @@ describe("identity-env", () => {
       expect(env[KEY.worktree]).toBe("true");
     });
 
-    it("[D4] record 身份信封在场：slug / startedAt 两键由信封权威写入（[Batch B-4] mode 键退役）", () => {
+    it("[D4] 子代理身份信封在场：slug / startedAt 两键由信封权威写入（[Batch B-4] mode 键退役）", () => {
       const env: Record<string, string> = {};
       applyIdentityEnvToChildEnv(
         env,

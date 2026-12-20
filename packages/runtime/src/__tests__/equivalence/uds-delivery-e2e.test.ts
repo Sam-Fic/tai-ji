@@ -7,9 +7,9 @@
  * （投递记录行 / 会话记录条目计数 / 投递回执），不 mock 内部实现当判据。
  *
  * 用例（每条执行时打印 `UDS-<编号> RAN`——`-t` 不命中时 vitest 零执行 exit 0 是唯一假绿源）：
- * - UDS-T1 正常投递：record 行落盘（payload.content = 正文）→ 会话记录命中 → 重放写 ok
- *   → 受理回执 deliveryId（= 投递条目 id）与 record 行同 id；不双投
- * - UDS-T2 受理后崩（只在内存）：磁盘有 record、会话记录没有 → kill -9 重启 → 重放补投
+ * - UDS-T1 正常投递：子代理行落盘（payload.content = 正文）→ 会话记录命中 → 重放写 ok
+ *   → 受理回执 deliveryId（= 投递条目 id）与子代理行同 id；不双投
+ * - UDS-T2 受理后崩（只在内存）：磁盘有子代理、会话记录没有 → kill -9 重启 → 重放补投
  *   恰好一次（会话记录该标记计数 = 1）
  * - UDS-T3 已落会话记录后崩：kill -9 重启 → 重放不补投（计数仍 = 1）+ 写 ok
  * - UDS-T5 目标未挂载：pi 未起时重放 → 跳过、不抛错、不改状态（无 ok、无投递）
@@ -301,7 +301,7 @@ async function transcriptUserTexts(fx: PiFixture): Promise<string[]> {
 describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
   `uds delivery e2e（集成门控${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}）`,
   () => {
-    it('UDS-T1 正常投递：record 行 → 会话记录命中 → 重放写 ok，回执 deliveryId 与记录同 id', { timeout: 150_000 }, async () => {
+    it('UDS-T1 正常投递：子代理行 → 会话记录命中 → 重放写 ok，回执 deliveryId 与记录同 id', { timeout: 150_000 }, async () => {
       console.log('UDS-T1 RAN')
       const dataRoot = mkdtempSync(join(tmpdir(), 'uds-t1-'))
       const MARK = 'UDS-T1-PROBE'
@@ -319,7 +319,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         const receipt = h.registry.submit(sessionId, { content: MARK, clientUuid: DELIVERY_ID })
         expect(receipt.clientUuid).toBe(DELIVERY_ID)
 
-        // record 行：受理前落盘，payload.content = 正文（含出站裸标记）
+        // 子代理行：受理前落盘，payload.content = 正文（含出站裸标记）
         await waitUntil(
           () => readStoreLines(file).some((l) => l.t === 'record' && (l.r as { id?: string })?.id === DELIVERY_ID),
           STEP_TIMEOUT_MS,
@@ -360,7 +360,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
       }
     })
 
-    it('UDS-T2 受理后崩（只在内存）：磁盘有 record、会话记录没有 → kill -9 重启 → 补投恰好一次', { timeout: 180_000 }, async () => {
+    it('UDS-T2 受理后崩（只在内存）：磁盘有子代理、会话记录没有 → kill -9 重启 → 补投恰好一次', { timeout: 180_000 }, async () => {
       console.log('UDS-T2 RAN')
       const dataRoot = mkdtempSync(join(tmpdir(), 'uds-t2-'))
       const MARK = 'UDS-T2-PROBE'
@@ -381,7 +381,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         const sessionFile = await sessionFileOf(fx)
         expect(existsSync(sessionFile)).toBe(true)
         const { store, file } = makeStore(dataRoot, 't2')
-        // 受理承诺已落盘（record 行），但派发前崩溃——这里不投递，直接落 record（同 persist 形态）
+        // 受理承诺已落盘（子代理行），但派发前崩溃——这里不投递，直接落子代理（同 persist 形态）
         store.persist({
           id: DELIVERY_ID,
           lane: 'direct',
@@ -516,7 +516,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         // 装配运行时但 ensureActive 失败：reconcile 内部吞错（下个触发点再试），不抛
         registry.getOrCreateDelivery('uds-t5-target')
         await expect(registry.reconcile('uds-t5-target', 'pi-restored')).resolves.toBeUndefined()
-        // 状态不变：无 ok、record 仍在、无终局行
+        // 状态不变：无 ok、子代理仍在、无终局行
         const lines = readStoreLines(file)
         expect(lines.some((l) => l.t === 'ok')).toBe(false)
         expect(lines.some((l) => l.t === 'settled' || l.t === 'ack')).toBe(false)
@@ -658,7 +658,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         )
         expect(abortedEnd.type).toBe('message_end')
 
-        // 承诺不被标记取消：磁盘行零改动（无 discard / settled / ok；record 仍在）
+        // 承诺不被标记取消：磁盘行零改动（无 discard / settled / ok；子代理仍在）
         const afterClose = readStoreLines(file)
         expect(afterClose.filter((l) => l.t === 'record')).toHaveLength(1)
         expect(afterClose.some((l) => l.t === 'discard')).toBe(false)
@@ -825,7 +825,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
 
         expect(outcome).toEqual({ closed: true, pending: 2 })
         expect(archived).toEqual([sessionId])
-        // 队列内容不变：两条 record 原样在场；无 discard / settled / ok（承诺未被取消）
+        // 队列内容不变：两条子代理原样在场；无 discard / settled / ok（承诺未被取消）
         const after = readStoreLines(file)
         expect(after.filter((l) => l.t === 'record')).toHaveLength(2)
         expect(after.map((l) => (l.r as { id?: string })?.id)).toEqual(before.map((l) => (l.r as { id?: string })?.id))

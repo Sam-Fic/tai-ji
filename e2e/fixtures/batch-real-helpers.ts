@@ -248,7 +248,7 @@ export function extractCustomEntries(file: string, customType: string): Record<s
 /** 送达标签通道：type=custom_message（pi.sendMessage 落盘形态，进 LLM 上下文——
  *  notify-ledger-helpers.ts collectDeliveredNotifyIds 是该形态的权威消费方：
  *  entry.type==='custom_message' + entry.customType + 顶层 entry.details.notifyId。
- *  与 plain custom entry（type=custom，data 平铺——ledger/ack/record 族）是两条
+ *  与 plain custom entry（type=custom，data 平铺——ledger/ack/子代理族）是两条
  *  不同的落盘通道，customType 同名也不能混用 extractor。 */
 export function extractCustomMessageEntries(file: string, customType: string): Record<string, unknown>[] {
   const { entries } = parseJsonlLines(file)

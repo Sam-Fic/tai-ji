@@ -54,7 +54,7 @@ export interface HistoryResult {
   inflight?: InflightSnapshot
   /**
    * 提示记录段（afterOrdinal 升序）：notice 不产 entry，快照整体替换会抹掉投影里的
-   * 提示行——applySnapshot 在替换后按序应用（复用 notice-record 单源投影，key 幂等）。
+   * 提示行——applySnapshot 在替换后按序应用（复用 notice-子代理单源投影，key 幂等）。
    */
   notices?: NoticeRecord[]
   /**

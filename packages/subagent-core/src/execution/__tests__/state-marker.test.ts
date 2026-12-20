@@ -85,9 +85,9 @@ describe("state-marker", () => {
   // ============================================================
 
   // ============================================================
-  // [U4/R4-D6③] record binding 的 model 水合往返（空串归一缺席）
+  // [U4/R4-D6③] 子代理 binding 的 model 水合往返（空串归一缺席）
   // ============================================================
-  describe("record binding model 水合往返", () => {
+  describe("子代理 binding model 水合往返", () => {
     it("model 有值 → 往返原样（显式留痕）", () => {
       expect(writeBinding(sessionFile, makeBinding("prov/model-1"))).toBe(true);
       expect(readBinding(sessionFile)?.model).toBe("prov/model-1");
@@ -103,7 +103,7 @@ describe("state-marker", () => {
       expect(readBinding(sessionFile)?.model).toBeUndefined();
     });
 
-    it("存量 binding 残留 model=\"\" → 读侧归一 undefined（D6-③：空串不再复活进 record）", () => {
+    it("存量 binding 残留 model=\"\" → 读侧归一 undefined（D6-③：空串不再复活进子代理）", () => {
       expect(writeBinding(sessionFile, makeBinding(undefined))).toBe(true);
       fs.writeFileSync(
         `${sessionFile}.binding`,

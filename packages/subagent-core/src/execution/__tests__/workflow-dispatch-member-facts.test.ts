@@ -2,12 +2,12 @@
 //
 // workflow-dispatch 本分支新增行为的三面回归锚：
 //   1. findRunningMembers（workflow2 resume 前置核实）：按成员绑定池 + **内存存活态**
-//      判「仍在收敛」——绑定未命中 / record 不可达 / 已 idle 的名字恒排除，只收内存
+//      判「仍在收敛」——绑定未命中 / 子代理不可达 / 已 idle 的名字恒排除，只收内存
 //      running 子集（磁盘 stale-running 不在本查询裁决面，交派发链冷查探针）。
 //   2. 同名成员 inFlight fail-fast（文案改版）：并行同名派发与 resume 重派两种成因
 //      都写进恢复指引，零引擎 spawn。
-//   3. record id 透传（conformance MF-6）：成功 / 池获取失败早退 / 引擎死亡 swallow
-//      三条出口的结果都携带 record.id（journal step 帧 memberSubagentId 数据源）。
+//   3. 子代理 id 透传（conformance MF-6）：成功 / 池获取失败早退 / 引擎死亡 swallow
+//      三条出口的结果都携带 record.id（journal step 事件 memberSubagentId 数据源）。
 //
 // 夹具：复用 makeDispatchPendingHarness（mock 型 harness，全部依赖直构 mock，零真实
 // 引擎；vi.mock 注册约束见 harness 头注——本文件无需 vi.mock，绑定表经
@@ -39,7 +39,7 @@ afterEach(() => {
 });
 
 describe("findRunningMembers（workflow2 resume 前置核实）", () => {
-  it("只收「绑定命中 + 内存 running」子集：idle / record 不可达 / 绑定未命中恒排除", async () => {
+  it("只收「绑定命中 + 内存 running」子集：idle / 子代理不可达 / 绑定未命中恒排除", async () => {
     const h = makeDispatchPendingHarness();
     const runId = "run-find-running";
     await registerMemberRecord(runId, "running-member", "sa-running", emptyScanIo);
@@ -89,7 +89,7 @@ describe("同名成员 inFlight fail-fast（文案改版：两种成因入指引
   });
 });
 
-describe("record id 透传（conformance MF-6）", () => {
+describe("子代理 id 透传（conformance MF-6）", () => {
   it("成功出口：结果携带 record.id（outcomeToWorkflowResult subagentId 字段）", async () => {
     const h = makeDispatchPendingHarness();
     const result = await h.dispatch.executeWorkflowAgent(pendingRegisterOpts(), "run-mf6-ok");

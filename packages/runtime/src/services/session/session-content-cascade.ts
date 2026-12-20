@@ -9,7 +9,7 @@
  *      删除动作**（整树删除不得吞掉收殓，否则在途后台任务进程泄漏 + 终态悬挂）。
  *   2. 引用并集判定 + fork 引用转移回退段：全池流式扫描 sessionsRoot 其余主会话
  *      文件的 subagent-record v2 条目（registered id ∪ settled id/sessionFile），
- *      fork 共享防护（E1 实锤：createForkedSessionFile 原样复制 record entries
+ *      fork 共享防护（E1 实锤：createForkedSessionFile 原样复制子代理 entries
  *      且 settled.sessionFile 指向不变——fork 与源会话共享同一批子代理文件，
  *      mainSessionId 相等不是正确判据）。
  *   3. 整树软删：`<root>/<sid>/` 整棵树调 infra/system/trash 的 trashDirectory
@@ -42,7 +42,7 @@
  * sessionFile 字段。三条核实结论：① 形态 = **绝对路径**（解析器 isAbsolute 硬过滤
  * 见 parseSubagentLine；实盘条目样本同形态；引擎 sessionDir 恒为绝对路径）；
  * ② 改写落点 = pi 宿主主会话 jsonl 本体，直写触 P2/D7① 红线；③ pi 契约通道
- * （pi.appendEntry）只在 pi 宿主进程内可达（subagent-core record store 经 pi
+ * （pi.appendEntry）只在 pi 宿主进程内可达（subagent-core 子代理 store 经 pi
  * handle 上报条目），runtime 删除编排无通道可改 B 的 jsonl。故按 D5 分支规则
  * **回退**：被引用文件保留 A 树 + 接受 A 树残留（残留语义与 D3 域 9 同口径）。
  * 实装形态 = 树删前把被引用族拷到树外暂存、整树软删后再拷回 A 树残留——B 的
@@ -93,8 +93,8 @@ type SubagentEntry = SubagentRegisteredEntryData | SubagentSettledEntryData
  *   session 创建路径，格式 SSOT）；
  * - `.alive` = 现役操作租约，写点单一入口 subagent-core `alive-store.ts` 的
  *   `writeAliveMarker`；
- * - `.state` / `.finalized` / `.cancelled` = 写侧已退场的旧收条 sidecar（收条改由
- *   record 事件帧承载，state-marker.ts 头注），保留在名单清理升级前的旧产物残留。
+ * - `.state` / `.finalized` / `.cancelled` = 写侧已退场的旧回执 sidecar（回执改由
+ *   子代理事件帧承载，state-marker.ts 头注），保留在名单清理升级前的旧产物残留。
  * 新增 sidecar 后缀时在 subagent-core 写点与本名单同步。
  */
 const SUBAGENT_SESSION_SIDECAR_EXTS: readonly string[] = [
@@ -108,8 +108,8 @@ const SUBAGENT_SESSION_SIDECAR_EXTS: readonly string[] = [
 ]
 
 /**
- * record id 白名单：与 subagent-core subagent-events.ts 的 SUBAGENT_ID_PATTERN 同式
- * （`[\w-]` + 长度 ≤128；该常量模块私有未导出）。record id 生产源 = sa-<uuid>，
+ * 子代理 id 白名单：与 subagent-core subagent-events.ts 的 SUBAGENT_ID_PATTERN 同式
+ * （`[\w-]` + 长度 ≤128；该常量模块私有未导出）。子代理 id 生产源 = sa-<uuid>，
  * 字符集 ⊆ 白名单；白名单排除 "." ".." 与路径分隔符，防主会话 JSONL 内被污染的
  * id 字段构造路径穿越。
  */
@@ -212,7 +212,7 @@ export type SessionContentCascadeResult = {
 
 // ── 锚集合（被删主会话的子代理引用锚）─────────────────────────────────────────
 
-/** 单个候选族：record id + 可选 settled sessionFile 锚（已过树内校验）。 */
+/** 单个候选族：子代理 id + 可选 settled sessionFile 锚（已过树内校验）。 */
 type SubagentFamilyCandidate = {
   id: string
   sessionFile?: string
@@ -461,7 +461,7 @@ function parseSubagentLine(line: string): SubagentFamilyCandidate | null {
  *
  * 形态参照 subagent-workflow extension 的 collectAliveWorkflowRunReferences（sessions
  * 根 + 全 slug 子目录 *.jsonl，逐行 JSON.parse），两处差异：
- * - 收集面：那边 workflow-record 三代；这边 subagent-record v2（registered id /
+ * - 收集面：那边 workflow-子代理三代；这边 subagent-record v2（registered id /
  *   settled id+sessionFile）。
  * - 失败语义反转（文件头已述）：任何文件读失败 / 坏行 → 返回 null（引用状态不可知），
  *   调用方保留全部子代理族。
@@ -541,7 +541,7 @@ function scanFileIntoUnion(filePath: string, union: AliveReferenceUnion, warn: (
 
 // ── 2c. fork 引用转移回退段（D5 分支规则：保留 A 树）──────────────────────────
 
-/** 单个待保留族：record id + 树内文件清单（绝对路径）。 */
+/** 单个待保留族：子代理 id + 树内文件清单（绝对路径）。 */
 type PlannedFamily = {
   id: string
   files: string[]
@@ -576,7 +576,7 @@ function planKeepAllFamilies(
   return planned
 }
 
-/** 整棵目录保留的哨兵族 id（观测面用，非 record id——不经 SUBAGENT_ID_PATTERN 校验通道）。 */
+/** 整棵目录保留的哨兵族 id（观测面用，非子代理 id——不经 SUBAGENT_ID_PATTERN 校验通道）。 */
 const WHOLE_SUBAGENTS_DIR_FAMILY_ID = '(whole subagents dir)'
 
 /**

@@ -226,7 +226,7 @@ export type { CrossSessionSend, CrossSessionSendProducer } from './contracts/ses
 
 // ── ./extensions/subagent-journal：journal 事件推送协议（事件报告帧经 select 通道 + marker；
 // 写侧实现在 extensions/universal/subagent-workflow host/journal-reporter + subagent-core 落盘出口
-// notifyJournalAppended，读侧在 runtime event-adapter marker 路由 → session-records 派生视图）──
+// notifyJournalAppended，读侧在 runtime event-adapter marker 路由 → session-子代理派生视图）──
 export type {
   SubagentJournalDomain,
   SubagentJournalEvent,
@@ -320,7 +320,7 @@ export { SUBAGENTS_ENGINES_FILENAME } from './extensions/subagent-engine/contrac
 
 // ── ./extensions/subagent-projection：subagent 投影判据单点（占用谓词 / 失败轮 / 失败分类
 //    展示词——插件侧托盘 widget（subagent-workflow interface/gui/tray-widget.ts）与宿主
-//    renderer（lib/subagent-bucket.ts re-export）同源消费；入参取两侧 record 形状（shared
+//    renderer（lib/subagent-bucket.ts re-export）同源消费；入参取两侧子代理形状（shared
 //    `Subagent` / core `SubagentView`）
 //    子集，本包不 import 两侧词表）──
 export type { SubagentProjectionRecord, SubagentFailureLike } from './extensions/subagent-projection/predicates'

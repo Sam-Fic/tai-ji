@@ -15,7 +15,7 @@
 // （壳 session-lifecycle 的 stateDirs 集合 + core pi-host-run-store 的枚举）。
 // 判定与清理语义零变化（宽限窗 / 保留窗 / 终态判据全保留）。
 //
-// 依赖方向：record 事件文件族的枚举与 fold 资格判定消费同域 subagent-events；
+// 依赖方向：子代理事件文件族的枚举与 fold 资格判定消费同域 subagent-events；
 // run 事件词表与载荷契约经 shared 层单源消费（run-vocabulary / run-event-contracts；
 // 本文件只做候选枚举与成对裁剪，不定义后缀词表；fold 终态 = W1 D5 清理资格判据）；
 // reason 派生单点在 orchestration/terminal-actions
@@ -58,7 +58,7 @@ function isEnoentError(err: unknown): boolean {
 // 仅 log tag 文案）。
 
 /** pruneTerminalRunFiles / runRetentionMaintenanceSweep 的宿主注入依赖（日志与错误字符串化——tag 前缀由注入方决定）。 */
-export interface PruneStateDeps { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
+export interface PruneStateDeps { // oe-exempt:20260929:framework:workflow/子代理协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   /** warn 通道（readdir / unlink 失败留证；清理是旁路维护，失败不抛） */
   warn: (msg: string) => void;
   /** debug 通道（成功裁剪与候选枚举记录） */
@@ -70,7 +70,7 @@ export interface PruneStateDeps { // oe-exempt:20260929:framework:workflow/recor
 // ── 统一保留通道（W1 D5：fold 终态 + 保留窗口，废除 cap）──────────
 //
 // W1 D5 清理规则落地（替代 [Q2] 的 manifest 资格 + cap + mtime TTL 三限）：
-// ① 资格判据 = fold 推算为终态（journal 内 run-settled 帧驱动 fold 到 terminal，
+// ① 资格判据 = fold 推算为终态（journal 内 run-settled 事件驱动 fold 到 terminal，
 //    含收编产生的 interrupted——收编入口幂等追加终态事件后即获资格）∧ 终态时间
 //    超窗（终态时间 = journal 内终态事件时间戳；防御兜底 = 末条事件时间戳）。
 //    manifest 不再参与资格判定（读序 3 降级为「journal 被裁后的终局派生视图」与
@@ -79,16 +79,16 @@ export interface PruneStateDeps { // oe-exempt:20260929:framework:workflow/recor
 //    只走判据①。其镜像代价（崩溃后永不重开的会话 journal 滞留）经维护轮候选数
 //    日志监控——持续增长 = 启用判据②校准的反向触发信号（设计 D5 显式声明）；
 // ③ 清理对象按 run 粒度成对删 state 文件 + journal（<runId>.record.jsonl，存在才
-//    删）；record 域同判据清 <sa-id>.events 事件文件（manifest 不触碰——其清理
+//    删）；子代理域同判据清 <sa-id>.events 事件文件（manifest 不触碰——其清理
 //    归删主会话级联随族删，不在本维护轮判据内）；
 // ④ 任何失败不抛（辅助清理降级不拖垮主链）：readdir 失败静默放弃本轮该域，单
 //    run 判定失败按「不可判定 → 跳过」降级（宁保留不误裁——误裁活跃 run 是不可
 //    恢复事故方向），单文件 unlink 失败 warn 留证后继续。
 //
 // 保留窗口常量与 env 通道沿用 [P1b-2] 引入、[Q2] 单源化的 TAIJI_SUBAGENT_STATE_TTL_MS
-// （两宿主共用同一缺省保留期与测试期调低通道；W1 起为 run+record 两域统一窗口）。
+// （两宿主共用同一缺省保留期与测试期调低通道；W1 起为 run+子代理两域统一窗口）。
 
-/** 保留窗口缺省值 = 2_592_000_000ms（30 天；W1 D5：run+record 两域统一保留窗口，窗口内全保留）。 */
+/** 保留窗口缺省值 = 2_592_000_000ms（30 天；W1 D5：run+子代理两域统一保留窗口，窗口内全保留）。 */
 const DEFAULT_STATE_TTL_MS = 2_592_000_000;
 
 /**
@@ -110,13 +110,13 @@ function resolveStateTtlMs(): number | undefined {
 }
 
 /** pruneTerminalRunFiles 的可调项。 */
-export interface PruneTerminalRunFilesOptions { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
+export interface PruneTerminalRunFilesOptions { // oe-exempt:20260929:framework:workflow/子代理协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   /** 保留窗口（ms）；undefined = 不按窗裁（opt-out）。缺省经 {@link resolveStateTtlMs}。 */
   ttlMs?: number;
 }
 
 /** pruneTerminalRunFiles 的执行结果（宿主日志/健康检查侧用）。 */
-export interface PruneTerminalRunFilesResult { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
+export interface PruneTerminalRunFilesResult { // oe-exempt:20260929:framework:workflow/子代理协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   /** 扫描到的 state 文件数（glob 命中、排除 journal）。 */
   scanned: number;
   /** fold 推算为终态的 run 数（无论是否超窗——资格计数）。 */
@@ -131,14 +131,14 @@ export interface PruneTerminalRunFilesResult { // oe-exempt:20260929:framework:w
 }
 
 /** 单 run 保留判定（fold 推算 + 时间锚提取；判据①资格与判据②候选的公共输入）。 */
-interface RunRetentionAssessment { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
+interface RunRetentionAssessment { // oe-exempt:20260929:framework:workflow/子代理协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   runId: string;
   /** fold 推算是否终态（含收编产生的 interrupted——终态事件在 journal 内）。 */
   terminal: boolean;
-  /** 终态时间（run-settled 帧 ts；防御兜底 = 末条事件 ts）。非终态 = undefined。 */
+  /** 终态时间（run-settled 事件 ts；防御兜底 = 末条事件 ts）。非终态 = undefined。 */
   terminalAt: number | undefined;
   /**
-   * 注册时间（run-created 帧 ts；journal 缺创建帧的存量形态兜底 = state 文件
+   * 注册时间（run-created 事件 ts；journal 缺创建事件的存量形态兜底 = state 文件
    * mtime——判据②候选计数的锚）。
    */
   registeredAt: number;
@@ -174,16 +174,16 @@ async function assessRunRetention(
     if (event.type === "run-settled") settledAt = event.ts;
     lastEventTs = event.ts;
   }
-  // [D1 Class B] 终态判据直接读帧（不再经编排层 fold）：不变量 = terminal ⟺ 存在
-  // run-settled 帧（终态必经该帧写入，转移表构造性保证）。本层只做证据判读，不引入
+  // [D1 Class B] 终态判据直接读事件（不再经编排层 fold）：不变量 = terminal ⟺ 存在
+  // run-settled 事件（终态必经该事件写入，转移表构造性保证）。本层只做证据判读，不引入
   // 状态机语义——这正是拆边要的方向。
   const terminal = settledAt !== undefined;
-  // 终态时间 = journal 内终态事件时间戳（run-settled 帧 ts）；「收编无终态事件者
-  // 取末条事件时间戳」——经转移表构造性不可达（terminal 必经 run-settled 帧），
+  // 终态时间 = journal 内终态事件时间戳（run-settled 事件 ts）；「收编无终态事件者
+  // 取末条事件时间戳」——经转移表构造性不可达（terminal 必经 run-settled 事件），
   // 留防御兜底防未来词表演进破坏该不变量
   const terminalAt = settledAt ?? (terminal ? lastEventTs : undefined);
   if (registeredAt === undefined) {
-    // journal 缺创建帧（存量形态 / 手工构造）→ state 文件 mtime 兜底注册时间
+    // journal 缺创建事件（存量形态 / 手工构造）→ state 文件 mtime 兜底注册时间
     try {
       registeredAt = (await stat(stateFull)).mtimeMs;
     } catch (err) {
@@ -227,10 +227,10 @@ async function deleteRunFootprint(
  * [D1 后射程（workflow-run-resume-revision 裁决点 7）] pi 壳域 run 的唯一磁盘清理
  * 通道 = 保留期维护回合（prune 终局足迹）——本函数的
  * 保留窗是无引用判据的盲删除，对本域 run 启用即绕过引用保护（裁决点 7 明文废弃
- * 方向）。判据换源 record 流后本函数的现行形态因此保持**结构性不触新格式 run**：
+ * 方向）。判据换源子代理流后本函数的现行形态因此保持**结构性不触新格式 run**：
  * 候选锚定 state 快照族（新格式无快照件——不进候选），journal 后缀 filter 排除
- * record 流。record 流的「终态 + 超窗」删除资格不落本通道，其清理随对账清理的
- * 无主判定走（有主 run 的 record 流保留是设计内行为——resume 依赖全文）。
+ * 子代理流。子代理流的「终态 + 超窗」删除资格不落本通道，其清理随对账清理的
+ * 无主判定走（有主 run 的子代理流保留是设计内行为——resume 依赖全文）。
  */
 export async function pruneTerminalRunFiles(
   stateDir: string,
@@ -244,8 +244,8 @@ export async function pruneTerminalRunFiles(
  * run 域保留清理实装（pruneTerminalRunFiles 的单源体，统一维护轮同点消费）：
  * 枚举 state 文件候选 → 逐 run fold 判定 → 终态 ∧ 超窗者成对删（state + journal）。
  * retentionMs undefined（opt-out）= 整轮不裁（窗口是唯一资格判据），仅保留候选计数。
- * 候选锚定与 record 流排除的裁决性理由见 pruneTerminalRunFiles 注释（[D1 后射程]
- * 段）——新格式 run（唯一件 = record 流）结构性不进候选，清理由对账清理通道承接。
+ * 候选锚定与子代理流排除的裁决性理由见 pruneTerminalRunFiles 注释（[D1 后射程]
+ * 段）——新格式 run（唯一件 = 子代理流）结构性不进候选，清理由对账清理通道承接。
  */
 async function pruneTerminalRunFootprint(
   stateDir: string,
@@ -299,11 +299,11 @@ async function pruneTerminalRunFootprint(
   return result;
 }
 
-/** record 域保留清理结果（与 run 域同构的计数面）。 */
-export interface PruneTerminalRecordEventFilesResult { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
+/** 子代理域保留清理结果（与 run 域同构的计数面）。 */
+export interface PruneTerminalRecordEventFilesResult { // oe-exempt:20260929:framework:workflow/子代理协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   /** 扫描到的 *.events 事件文件数。 */
   scanned: number;
-  /** fold 推算为终态（subagent-settled 在流内且未被回边清除）的 record 数。 */
+  /** fold 推算为终态（subagent-settled 在流内且未被回边清除）的子代理数。 */
   eligible: number;
   /** 本次裁剪的事件文件数。 */
   pruned: number;
@@ -312,7 +312,7 @@ export interface PruneTerminalRecordEventFilesResult { // oe-exempt:20260929:fra
 }
 
 /**
- * record 域保留清理（W1 D5：record 事件文件与 run journal 同判据——fold 终态 +
+ * 子代理域保留清理（W1 D5：子代理事件文件与 run journal 同判据——fold 终态 +
  * 窗口）。运行中/非终态永不清（settled 被 reopened/turn-started 清除 = 回边续跑，
  * 保护语义与 fold 派生视图单源）；manifest（<sa-id>.json）不触碰——其清理归删主会话
  * 级联（随子代理文件族删，runtime session-content-cascade，2026-10-12 裁决）。
@@ -383,30 +383,30 @@ function mtimeMsOf(full: string): number {
   }
 }
 
-// ── 统一保留维护轮（W1 D5 执行者——run + record 两域同轮幂等扫描）──
+// ── 统一保留维护轮（W1 D5 执行者——run + 子代理两域同轮幂等扫描）──
 
 /** 维护轮输入（两域目录锚点，各自可选——undefined = 本轮跳过该域）。
  *
  * 为什么可选：三触发点各只天然持有一个域的精确目录锚（壳 run 首写持
- * `<sessionDir>/workflow-state`、core record 首写持 recordsDir、session_start 兜底
- * 双域）——强制两域必传会逼出「core 侧反推 pi sessionDir」或「壳侧反推 record
+ * `<sessionDir>/workflow-state`、core 子代理首写持 recordsDir、session_start 兜底
+ * 双域）——强制两域必传会逼出「core 侧反推 pi sessionDir」或「壳侧反推子代理
  * enc 段」两类推导漂移风险。每域至少有一个持锚触发点，覆盖范围由三触发点并集保证
  * （幂等整轮，任一触发点缺一域只影响冗余度不影响覆盖）。 */
-export interface RetentionMaintenanceInput { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
+export interface RetentionMaintenanceInput { // oe-exempt:20260929:framework:workflow/子代理协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   /** run 域状态目录（workflow-state——state 快照 + journal 成对清理）；undefined = 跳过 run 域。 */
   stateDir?: string;
-  /** record 事件文件目录（records——仅清 *.events，manifest 不触碰）；undefined = 跳过 record 域。 */
+  /** 子代理事件文件目录（子代理——仅清 *.events，manifest 不触碰）；undefined = 跳过子代理域。 */
   recordsDir?: string;
 }
 
 /** 维护轮可调项。 */
-export interface RetentionMaintenanceOptions { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
+export interface RetentionMaintenanceOptions { // oe-exempt:20260929:framework:workflow/子代理协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   /** 保留窗口（ms）；undefined = 经 {@link resolveStateTtlMs}（缺省 30 天 + env 调低通道）。 */
   retentionMs?: number;
 }
 
 /** 维护轮执行结果（两域计数面）。 */
-export interface RetentionMaintenanceResult { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
+export interface RetentionMaintenanceResult { // oe-exempt:20260929:framework:workflow/子代理协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   run: PruneTerminalRunFilesResult;
   record: PruneTerminalRecordEventFilesResult;
 }
@@ -422,9 +422,9 @@ function defaultRetentionDeps(): PruneStateDeps {
 
 /**
  * 统一保留维护轮（W1 D5 的执行者，修复「有判据无执行者」缺口）：一个幂等整轮
- * 扫描，run journal prune 与 record 事件文件 prune 同轮完成 + 候选数日志。
+ * 扫描，run journal prune 与子代理事件文件 prune 同轮完成 + 候选数日志。
  *
- * 三触发点（新 run 首写 / 新 record 事件文件首写 / session_start 兜底）都消费本
+ * 三触发点（新 run 首写 / 新子代理事件文件首写 / session_start 兜底）都消费本
  * 入口（接线归 U7）——record-only 会话（只跑 subagents()）经 record 触发与
  * session_start 兜底覆盖，磁盘不无界累积。幂等：重复触发重入无害（已清文件
  * ENOENT 静默，判据以盘上事实为准）。
@@ -494,7 +494,7 @@ export type RunSettlementEvidence =
   | { kind: "missing" };
 
 /**
- * 按 runId 同步查 run 的终局证据——journal run-settled 帧 ∨ manifest 终局条目的
+ * 按 runId 同步查 run 的终局证据——journal run-settled 事件 ∨ manifest 终局条目的
  * 三态判定核。枚举改接（启动扫描，pi-host-run-store.ts）与对账 sweep 判据
  * （sweep-binding）共用同一份判定逻辑（设计 §3.3 决策 2：抽取共用而非各写一份
  * 尾向扫描——两份尾扫 = 新的一对并存实现，正是该设计要消灭的形态）。同步形态：
@@ -505,15 +505,15 @@ export type RunSettlementEvidence =
  * 判定矩阵（[W2 D6] 逐形态锚定保守侧——误注销活跃 run 是事故方向，不可逆）：
  * - journal 与 manifest 均不存在（ENOENT）→ missing（「已归档/不存在视同终态」
  *   ——run 从未写入或已被保留期清理，注册是死亡窗口残留）；
- * - journal 尾向存在 run-settled 帧（append-only 单写者：帧在盘 = 终局已记录，
- *   行级独立 JSON 不受早先坏行影响）→ terminal + reason（帧 (outcome, errorCode)
+ * - journal 尾向存在 run-settled 事件（append-only 单写者：事件在盘 = 终局已记录，
+ *   行级独立 JSON 不受早先坏行影响）→ terminal + reason（事件 (outcome, errorCode)
  *   经 settledOutcomeToReason 联合派生——[W2 D5] sweep 补注销 reason 统一
  *   派生源第三处；budget_limited/time_limited 细分保留）；
- * - journal 无帧但 manifest 在盘（record 流缺场 + manifest 残局——现行写侧下
- *   record 流不被保留期裁剪（prune 候选排除，裁决点 7）、对账清理五件全删不留
+ * - journal 无事件但 manifest 在盘（子代理流缺场 + manifest 残局——现行写侧下
+ *   子代理流不被保留期裁剪（prune 候选排除，裁决点 7）、对账清理五件全删不留
  *   manifest，该组合只剩外部删除 / 清理部分失败残局两类来源）→ terminal +
  *   reason（manifest outcome 派生；无码细分退化为 outcome 兜底）；
- * - journal 存在但无 run-settled 帧（run 真未终局，含坏链首帧形态）→ running
+ * - journal 存在但无 run-settled 事件（run 真未终局，含坏链首事件形态）→ running
  *   （保守按活跃，不补注销——对齐 adoptInterruptedRun skippedBrokenChain 纪律）；
  * - journal / manifest 读错误（非 ENOENT IO 故障）→ running + warn 留证
  *   （「IO 故障 ≠ 不存在」的保守侧纪律，宁挂着不处理也不误注销）。
@@ -521,12 +521,12 @@ export type RunSettlementEvidence =
 /** journal 尾扫四态（[findRunSettlementEvidence 拆分] 的返回契约）。 */
 type JournalScan =
   | { kind: "frame"; settled: Extract<WorkflowRunEvent, { type: "run-settled" }> }
-  | { kind: "noFrame" } // 读成功、无 run-settled 帧（真未终局）
+  | { kind: "noFrame" } // 读成功、无 run-settled 事件（真未终局）
   | { kind: "fileMissing" } // ENOENT（从未写入/已清理）
   | { kind: "ioError" }; // 非 ENOENT 读错误（保守挂起）
 
-/** [findRunSettlementEvidence 拆分] journal 尾扫：自尾向头找最近一条 run-settled 帧
- * （坏行继续向前——append-only 下帧行独立有效；尾部空行静默跳过）。 */
+/** [findRunSettlementEvidence 拆分] journal 尾扫：自尾向头找最近一条 run-settled 事件
+ * （坏行继续向前——append-only 下事件行独立有效；尾部空行静默跳过）。 */
 function scanJournalLastSettledFrame(recordPath: string): JournalScan {
   let settled: Extract<WorkflowRunEvent, { type: "run-settled" }> | undefined;
   try {
@@ -610,8 +610,8 @@ function settledOutcomeToReason(outcome: WorkflowSettlementOutcome, errorCode?: 
 
 /**
  * wf2 run 终局证据判定（保守侧）：读 `<stateDir>/<runId>.jsonl`（workflow2 journal）的
- * `run.settled` 帧。存在 → terminal（outcome 经 settledOutcomeToReason 派生）；
- * 无帧 / 文件缺失 / 读失败（损坏/IO）→ 一律 running（保守活跃）。
+ * `run.settled` 事件。存在 → terminal（outcome 经 settledOutcomeToReason 派生）；
+ * 无事件 / 文件缺失 / 读失败（损坏/IO）→ 一律 running（保守活跃）。
  *
  * 为什么缺失不能回落 missing：sweep 把 missing 视同终态补注销 pending；wf2 run 的
  * journal 缺失可能是读面时机窗口（跨进程写者/路径装配差异）而非 run 真不存在——
@@ -660,7 +660,7 @@ export function findRunSettlementEvidence(stateDir: string, runId: string): RunS
       reason: settledOutcomeToReason(journal.settled.outcome, journal.settled.errorCode),
     };
   }
-  // journal 无帧：manifest 终局条目（残局防御——现行写侧下 record 流不被保留期
+  // journal 无事件：manifest 终局条目（残局防御——现行写侧下子代理流不被保留期
   // 裁剪、对账清理五件全删，正常无此组合；见上方判定矩阵该行注释）
   const manifestPath = join(stateDir, `${runId}.json`);
   try {
@@ -673,7 +673,7 @@ export function findRunSettlementEvidence(stateDir: string, runId: string): RunS
     );
     return { kind: "running" };
   }
-  // 两证据面均缺：journal 存在但无帧 = 真未终局（保守活跃）；journal 也缺 =
+  // 两证据面均缺：journal 存在但无事件 = 真未终局（保守活跃）；journal 也缺 =
   // missing（从未写入/已清理——视同终态补注销）。
   if (journal.kind === "fileMissing") return { kind: "missing" };
   return { kind: "running" };

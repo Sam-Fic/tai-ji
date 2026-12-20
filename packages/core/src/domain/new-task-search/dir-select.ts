@@ -40,7 +40,7 @@ export function useNewTaskDirSelect(
     workspaceApi: WorkspaceApiPort
     workspaceState: WorkspaceStatePort
     connectionMode: ConnectionModePort
-    /** 远程目录浏览器确认路径登记（F6 record 分流白名单源；flow 单一入口实现注入） */
+    /** 远程目录浏览器确认路径登记（F6 子代理分流白名单源；flow 单一入口实现注入） */
     markRemoteKnownCwd: (cwd: string) => void
   },
   currentCwd: () => string | null,
@@ -129,7 +129,7 @@ export function useNewTaskDirSelect(
    * - cwd 变→记 pendingCwd + 关 popover
    *
    * @param opts.record 是否计入最近工作区 LRU（缺省 true）。固定入口（「默认会话」目录）
-   *   传 false——固定入口恒显，record 进 LRU 反而挤占名额（用户裁决 2026-10-22）。
+   *   传 false——固定入口恒显，子代理进 LRU 反而挤占名额（用户裁决 2026-10-22）。
    */
   async function selectWorkspace(cwd: string, opts?: { record?: boolean }): Promise<void> {
     if (cwd === currentCwd()) {
@@ -138,7 +138,7 @@ export function useNewTaskDirSelect(
     }
     pendingCwd.value = cwd
     transition('landing') // dir-popover→landing（关 popover，chip 回灌新 cwd）
-    // 热更新最近工作区列表：选中后 record 写入 runtime，刷新后的 records 回补 store，
+    // 热更新最近工作区列表：选中后子代理写入 runtime，刷新后的子代理回补 store，
     // 下次打开 popover 即可见（无需重启）。失败静默降级（不阻断选目录流程）。
     if (opts?.record !== false) void workspaceState.record(cwd)
   }
@@ -174,7 +174,7 @@ export function useNewTaskDirSelect(
       }
       pendingCwd.value = result.path
       transition('landing') // dir-dialog→landing（chip 回灌新 cwd）
-      // 热更新（同 selectWorkspace）：选中后 record 刷新列表，下次打开即可见
+      // 热更新（同 selectWorkspace）：选中后子代理刷新列表，下次打开即可见
       void workspaceState.record(result.path)
     } catch (e) {
       // E5：IPC 招错 → 落回 dir-popover + 重抛（调用方显错 toast），不卡 dir-dialog
@@ -188,7 +188,7 @@ export function useNewTaskDirSelect(
    *
    * 选中语义 = 当前所在目录（与 VS Code 打开文件夹一致，demo 基准）。延迟 create 同
    * selectWorkspace：只记 pendingCwd + 回 landing。确认路径先登记 remoteKnownCwd（F6
-   * record 分流白名单——file.listDir 导航可达 = 主机确认存在），再经分流入口 record。
+   * 子代理分流白名单——file.listDir 导航可达 = 主机确认存在），再经分流入口子代理。
    *
    * 检查：仅 dir-browser 态生效（对话框仅在该态挂载，防御性）；同值 noop（关 overlay，
    * 对齐 selectWorkspace）。

@@ -627,7 +627,7 @@ describe('③ purge 重试中间态：幂等零报错 + keep-all 对已删残树
 })
 });
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('delivery-records-crash-recovery', () => {
+describe('delivery-子代理-crash-recovery', () => {
 describe('磁盘投递记录崩溃恢复（波 4，mock 全链）', () => {
   const harnesses: Harness[] = []
   function harness(): Harness {
@@ -771,7 +771,7 @@ describe('磁盘投递记录崩溃恢复（波 4，mock 全链）', () => {
 
   it('场景 4 文件损坏容错：损坏行跳过，不炸内核判重播种；D4 政策 = 只上报不补投', async () => {
     const h = harness()
-    // 手写损坏文件：合法 record 行 + 坏 JSON 半行 + 纯垃圾行
+    // 手写损坏文件：合法子代理行 + 坏 JSON 半行 + 纯垃圾行
     fsAppend(
       join(h.dir, 's1.jsonl'),
       [
@@ -908,7 +908,7 @@ describe('subagent-extractor：session 目录读失败 warn（RT-5#6）', () => 
  * （tail 目录 watcher 冷启动/增量/dispose）。
  *
  * fixture 全部落 mkdtemp 临时目录（mkdtempSync 自建自删，rmSync 全参数）；
- * record 事件文件/run journal 形态对齐 u0 契约（subagent-events.ts 六类词表 +
+ * 子代理事件文件/run journal 形态对齐 u0 契约（subagent-events.ts 六类词表 +
  * 首行头行 / run-events.ts 七类词表）。测试框架：vitest + fake timers（tailer
  * 周期复查注入短值驱动确定性增量）。
  * 运行：cd packages/runtime && npx vitest run src/services/session/__tests__/events-projection.test.ts
@@ -1387,7 +1387,7 @@ describe('events-projection', () => {
 // ── run journal 行解析与 fold ─────────────────────────────────
 
 describe('scanV2RecordEntries', () => {
-  it('registered/settled 分类收集；v1 与 future-v 跳过；workflow-record 条目不再扫描（[E28 收口] 条目通道消费面退役）', () => {
+  it('registered/settled 分类收集；v1 与 future-v 跳过；workflow-子代理条目不再扫描（[E28 收口] 条目通道消费面退役）', () => {
     const scan = scanV2RecordEntries([
       subagentRegisteredEntry('sa-1'),
       subagentSettledEntry('sa-1'),
@@ -1579,13 +1579,13 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     )!
     expect(registeredWins.modelSource).toBe('preference')
 
-    // 全缺（存量 record 形态）→ undefined
+    // 全缺（存量子代理形态）→ undefined
     const none = projectV2Subagent(registered, settledEntry, undefined)!
     expect(none.modelSource).toBeUndefined()
   })
 
   // [F1-38 轮终形态] v1 语义：轮终翻边写 idle（写侧 settleTurn 落 idle + v1
-  // 权威词同源）——v2 派生视图须延续（轮终等待续聊的 record 不得显示 running，否则
+  // 权威词同源）——v2 派生视图须延续（轮终等待续聊的子代理不得显示 running，否则
   // running + stopReason 矛盾组合且可能被用户误 cancel）。
   it('轮终形态：round-idle 在场、settled 缺席 → idle + turnReceipt 统计透传', () => {
     const fold = {
@@ -1801,7 +1801,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
   })
 
   // [W1 / F2-2 轮终 error] subagent-turn-ended.error 失败原因原文供源（词表裁决）：
-  // 供源分流与 stopReason 同构——settled 终局优先 → 最新轮终失败收条 → 条目范围兜底；
+  // 供源分流与 stopReason 同构——settled 终局优先 → 最新轮终失败回执 → 条目范围兜底；
   // round-started 后旧失败原文随轮始清点语义不透传（对齐 v1 startTurnImpl
   // 清残留死因，F2-1 同族红线）。
   it('轮终失败：round-idle.error 在场（无终局）→ error 取失败原因原文', () => {
@@ -1859,7 +1859,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     expect(projectV2Subagent(registered, undefined, fold)!.error).toBeUndefined()
   })
 
-  it('终局优先：settled 在场 → error 取终局原文（晚于轮终收条时不受 turnReceipt 影响）', () => {
+  it('终局优先：settled 在场 → error 取终局原文（晚于轮终回执时不受 turnReceipt 影响）', () => {
     const turnReceipt = {
       type: 'subagent-turn-ended' as const,
       turn: 1,
@@ -1903,7 +1903,7 @@ describe('mergeEventProjection（单点合并）', () => {
     expect(merged.subagents.get('sa-1')?.agent).toBe('worker')
   })
 
-  it('mainSessionId 非本会话的 record fold 被排除（records 目录按 cwd 共享）', () => {
+  it('mainSessionId 非本会话的子代理 fold 被排除（子代理目录按 cwd 共享）', () => {
     const sources = initialEventProjectionSources()
     const foreign = createdEvent('sa-foreign')
     foreign.mainSessionId = 's-other'
@@ -1916,7 +1916,7 @@ describe('mergeEventProjection（单点合并）', () => {
     expect(merged.subagents.has('sa-foreign')).toBe(false)
   })
 
-  it('步骤视图合并（W0 输入换源）：record 派生视图按 (parentRunId, stepIndex) 覆盖 run 骨架行状态', () => {
+  it('步骤视图合并（W0 输入换源）：子代理派生视图按 (parentRunId, stepIndex) 覆盖 run 骨架行状态', () => {
     const sources = initialEventProjectionSources()
     sources.runFolds.set(
       'wf-1',
@@ -1935,7 +1935,7 @@ describe('mergeEventProjection（单点合并）', () => {
       status: 'idle' as const,
     })
     const merged = mergeEventProjection(sources, 's1')
-    // run 骨架行 running 被 record 终态 overlay 为 completed（mergeWorkflowStepRecords 同一纯函数）
+    // run 骨架行 running 被子代理终态 overlay 为 completed（mergeWorkflowStepRecords 同一纯函数）
     expect(merged.workflows.get('wf-1')?.agentCalls[0]).toMatchObject({ status: 'done', sessionId: 'sa-1' })
   })
 })
@@ -1962,8 +1962,8 @@ describe('scanRecordFamilyEntriesFromSessionFile（冷启动流式 entry 源）'
     const scan = scanRecordFamilyEntriesFromSessionFile(filePath)!
     const entries = scan.entries
     const types = entries.map((e) => (e as { type?: string }).type)
-    // 命中：session + 2 个 record 族条目（对话行 m0 不含线索被排除；m1 填充行同；
-    // workflow-record 行不再收集——[E28 收口] 行预过滤 hints 摘除该族）
+    // 命中：session + 2 个子代理族条目（对话行 m0 不含线索被排除；m1 填充行同；
+    // workflow-子代理行不再收集——[E28 收口] 行预过滤 hints 摘除该族）
     expect(types.filter((t) => t === 'message')).toHaveLength(1)
     expect(types.filter((t) => t === 'session')).toHaveLength(1)
     expect(types.filter((t) => t === 'custom')).toHaveLength(2)
@@ -1996,7 +1996,7 @@ describe('scanRecordFamilyEntriesFromSessionFile 续读（startOffset 参数化�
     return JSON.stringify(payload) + '\n'
   }
 
-  it('从游标续读只收集增量段；无关对话行追加后增量段无 record 族行（零重算形态）', async () => {
+  it('从游标续读只收集增量段；无关对话行追加后增量段无子代理族行（零重算形态）', async () => {
     const { statSync } = await import('node:fs')
     const filePath = join(dir, 'session.jsonl')
     const first = [
@@ -2018,7 +2018,7 @@ describe('scanRecordFamilyEntriesFromSessionFile 续读（startOffset 参数化�
     // 游标是字节偏移：以 stat size 为准（中文内容 UTF-8 字节数 ≠ 字符串 length）
     expect(resume.nextOffset).toBe(statSync(filePath).size)
 
-    // 增量段 = record 族条目 → 续读收集
+    // 增量段 = 子代理族条目 → 续读收集
     appendFileSync(filePath, sessionLine(subagentSettledEntry('sa-1')))
     const resume2 = scanRecordFamilyEntriesFromSessionFile(filePath, resume.nextOffset)!
     expect(resume2.entries).toHaveLength(1)
@@ -2376,7 +2376,7 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
   })
 })
 // ── [subagent-observability u3 F4] resolveSubagentLastTurn 直测（wire 产出单点）──
-// 锚定 turnReceipt 收条帧 → Subagent.lastTurn 的 8 字段条件展开（投影输入含
+// 锚定 turnReceipt 回执帧 → Subagent.lastTurn 的 8 字段条件展开（投影输入含
 // lastTurn 变化能否到达 wire 的第一环——展开漏字段/缺字段产键都是红点判据失真）。
 
 describe('resolveSubagentLastTurn（turnReceipt → lastTurn 条件展开）', () => {
@@ -2413,7 +2413,7 @@ describe('resolveSubagentLastTurn（turnReceipt → lastTurn 条件展开）', (
     })
   })
 
-  it('缺席字段不产键（条件展开——最小收条帧只透出在场事实，无 undefined 值键）', () => {
+  it('缺席字段不产键（条件展开——最小回执帧只透出在场事实，无 undefined 值键）', () => {
     const lastTurn = resolveSubagentLastTurn({
       type: 'subagent-turn-ended',
       seq: 1,
@@ -2466,7 +2466,7 @@ describe('events-projection-push-equivalence', () => {
   /** workflow2 journal 文件名（新格式 `<runId>.jsonl`；旧 `.record.jsonl` 被投影排除）。 */
   const WF2_JOURNAL_NAME = 'wf-1.jsonl'
 
-  /** record 域合法事件序列（写入序）：created → bound → round-idle → settled。 */
+  /** 子代理域合法事件序列（写入序）：created → bound → round-idle → settled。 */
   function recordSequence(id: string): SubagentJournalEvent[] {
     return [
       { type: 'subagent-created', seq: 1, ts: 1000, id, agent: 'worker', task: 'Do work', slug: 'work', origin: 'workflow', parentRunId: 'wf-1', stepIndex: 0, mainSessionId: 's1', depth: 0, mode: 'background', startedAt: 1000 },
@@ -2561,7 +2561,7 @@ describe('events-projection-push-equivalence', () => {
       }
     })
 
-    it('record 域：纯推送 ≡ 推送+缺口补读混合 ≡ 纯文件冷读（合并快照逐字段一致）', () => {
+    it('子代理域：纯推送 ≡ 推送+缺口补读混合 ≡ 纯文件冷读（合并快照逐字段一致）', () => {
       const events = recordSequence('sa-1')
       const worldPure = makeWorld('rec-pure')
       const worldGap = makeWorld('rec-gap')
@@ -2652,7 +2652,7 @@ describe('events-projection-push-equivalence', () => {
   // ── ③ 终局条目补读触发 ────────────────────────────────────────
 
   describe('终局条目补读触发（D6：entry 通道晚于 fold → 一次补读收敛）', () => {
-    it('record 域：subagent-settled 推送丢失 → 终态条目到达触发补读，subagent 派生视图翻 idle', () => {
+    it('子代理域：subagent-settled 推送丢失 → 终态条目到达触发补读，subagent 派生视图翻 idle', () => {
       const events = recordSequence('sa-1')
       const world = makeWorld('final-record')
       try {

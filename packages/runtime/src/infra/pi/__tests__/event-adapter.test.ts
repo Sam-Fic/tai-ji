@@ -276,7 +276,7 @@ function toolUpdate(partialResult: unknown): PiEvent {
 }
 
 
-/** 从 translate 产出中取出唯一 message（payload 收窄为 Record，运行时 guard）。 */
+/** 从 translate 产出中取出唯一 message（payload 收窄为子代理，运行时 guard）。 */
 function soleToolMessage(
   events: ReturnType<typeof translate>,
 ): { type: string; payload: Record<string, unknown> } {
@@ -784,7 +784,7 @@ describe('withTraceTrigger 组合注册不互相覆盖（session-trace A33 回�
     ])
   })
 
-  it('trace 路径独立于 main 路径：entry_appended 非 record customType 时 main 产出失效事件，trace-trigger 仍追加在后', () => {
+  it('trace 路径独立于 main 路径：entry_appended 非子代理 customType 时 main 产出失效事件，trace-trigger 仍追加在后', () => {
     // 放宽（D5「失效转发的三段链路」①）：任何 custom entry 均产出失效信号，
     // 「避免无关 entry 触发拉取」由派发层订阅者存在性守住（原三字面量过滤删除）。
     // 组合语义不变：main 路径产失效事件不拖累 trace 路径——trace 视图仍需感知
@@ -799,7 +799,7 @@ describe('withTraceTrigger 组合注册不互相覆盖（session-trace A33 回�
     ])
   })
 
-  it('放宽：非 record customType（如 pi-scheduler:task）产出失效事件且 customType 正确透传', () => {
+  it('放宽：非子代理 customType（如 pi-scheduler:task）产出失效事件且 customType 正确透传', () => {
     const events = translate(
       { type: 'entry_appended', entry: { type: 'custom', customType: 'pi-scheduler:task' } } as unknown as PiEntryAppendedEvent,
       SID_TRACE,
@@ -834,7 +834,7 @@ describe('withTraceTrigger 组合注册不互相覆盖（session-trace A33 回�
     expect(status.every((e) => e.kind !== 'trace-trigger')).toBe(true)
   })
 
-  it('entry_appended 对 workflow-record 同样双产物（W18 两类派生缓存）', () => {
+  it('entry_appended 对 workflow-子代理同样双产物（W18 两类派生缓存）', () => {
     const events = translate(
       { type: 'entry_appended', entry: { type: 'custom', customType: 'workflow-record' } } as unknown as PiEntryAppendedEvent,
       SID_TRACE,

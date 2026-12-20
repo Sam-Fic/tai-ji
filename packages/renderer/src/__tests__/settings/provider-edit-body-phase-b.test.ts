@@ -159,7 +159,7 @@ function mountBody(provider: ProviderInfo, props: Record<string, unknown> = {}):
     global: {
       provide: {
         [SETTINGS_TOAST_KEY]: useToast(),
-        // 壳层同款包装：业务输入归 ProviderEditBody 物化点，t 由包装函数注入
+        // 壳层同款包装：业务输入归 ProviderEditBody 落盘点，t 由包装函数注入
         [QUOTA_CONFIGURE_FACTORY_KEY]: (inputs: QuotaConfigureFactoryInputs) =>
           useQuotaConfigure({ ...inputs, t: i18n.global.t as Translate }),
       },

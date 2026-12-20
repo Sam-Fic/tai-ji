@@ -53,7 +53,7 @@ export function buildNestedSpawnEnv(baseEnv: SpawnEnv): SpawnEnv {
 // [D3-⑤] 进程内执行嵌套上下文（原 SubagentService.execCtxAls 下沉）
 // ============================================================
 
-/** 执行嵌套状态：当前正在跑的 record 身份 + 递归深度（身份归属域的计数载体）。 */
+/** 执行嵌套状态：当前正在跑的子代理身份 + 递归深度（身份归属域的计数载体）。 */
 export interface ExecutionNestingState {
   subagentId: string | undefined;
   depth: number;
@@ -63,7 +63,7 @@ export interface ExecutionNestingState {
  * 进程内执行嵌套上下文（[D3-⑤] 从 SubagentService 的 execCtxAls 私有字段并入公共层）。
  *
  * 机制（原样迁移，行为零变化）：
- *   - ALS 按异步调用链传递当前 record 身份：B run() 期间包 this 上下文，B 内创建 C 时
+ *   - ALS 按异步调用链传递当前子代理身份：B run() 期间包 this 上下文，B 内创建 C 时
  *     读到 B → C.parentSubagentId=B.id、C.depth=B.depth+1；主 session 链上无 store → 顶层。
  *   - 进程级基线兜底 [ALS 断裂修复]：pi RPC mode 的 stdin JSONL 是事件回调式
  *     （attachJsonlLineReader stream.on("data")），每个命令是独立异步链，enterWith 的
@@ -91,7 +91,7 @@ export class ExecutionNestingContext {
 
   /**
    * 读进程级基线（与 current() 的差异：不看 ALS store——直接父归属校验等场景要的是
-   * 「本进程自己的身份」而非「当前异步链正在跑的 record 身份」）。
+   * 「本进程自己的身份」而非「当前异步链正在跑的子代理身份」）。
    */
   baseline(): ExecutionNestingState | null {
     return this.baselineState;

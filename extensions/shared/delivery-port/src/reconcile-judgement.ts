@@ -62,7 +62,7 @@ export function isReconcileNotifyCandidate(facts: ReconcileNotifyFacts): boolean
  * 从会话 entries 提取投递日志已登记的幂等键与承载键集（事实三的事实源）。outbox
  * （受理落盘）与 ack/discard（终局列）v2/v1 四类 entry 兼容读。
  *
- * collectKey 键集展开（单源统一裁决——原 bash 域副本只收条目 id、session-manager/
+ * collectKey 键集展开（单源统一裁决——原 bash 域副本只回执目 id、session-manager/
  * workflow 域副本带展开的分叉收敛）：主路径受理条目可按 collectKey 申报承载键
  * （条目 id ≠ 业务幂等键的承载形态——workflow 域裸 runId、session-manager 域合批
  * 成员键），只收 id 会漏「主路径成功受理」形态（误补投由 port 幂等预检吞并，多余

@@ -486,7 +486,7 @@ export function getTtsCacheDir(dataDir?: string): string {
  * 随手可开的常驻会话落点。全局目录（不属于任何 session，不入 ext-sessions 存储树）。
  *
  * runtime 启动时确保存在（用户裁决：与 `<dataDir>` 配置目录同一保障时机）；选择该目录
- * 不计入最近工作区（固定入口恒显，record 进 LRU 反而占名额）。
+ * 不计入最近工作区（固定入口恒显，子代理进 LRU 反而占名额）。
  *
  * @param dataDir 可选数据根目录（测试注入）；缺省读 getDataDir()
  */

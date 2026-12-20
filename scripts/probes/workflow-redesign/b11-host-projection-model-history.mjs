@@ -203,7 +203,7 @@ try {
     `phases=${settled?.phases?.length ?? 0}`,
   )
 
-  // 尾帧收敛（终局后投影收敛 = 事件驱动拉取；上面 settled 判定已隐含）。
+  // 尾事件收敛（终局后投影收敛 = 事件驱动拉取；上面 settled 判定已隐含）。
   // 事件流：seq 严格有序 + worker-log 与步骤混排。
   const evReply = await proto.call('session.getWorkflowRunEvents', { sessionId: sid, runId: journal?.runId ?? '' }, { timeoutMs: 30_000 })
   const events = evReply.events ?? []

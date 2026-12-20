@@ -45,8 +45,8 @@ export type ControlChannelIdentity = {
   parentSubagentId?: string;
   depth?: number;
   /**
-   * [S-10] 本通道的自申报 record id（launch.subagentId wire 扩展，channel 树父链挂点）。
-   * 值源 = run 的 record 锚（ctx.resume?.subagentId ?? ctx.subagentId）；probe 先行建立的
+   * [S-10] 本通道的自申报子代理 id（launch.subagentId wire 扩展，channel 树父链挂点）。
+   * 值源 = run 的子代理锚（ctx.resume?.subagentId ?? ctx.subagentId）；probe 先行建立的
    * 通道缺席（无树挂点，收割依赖结构性兜底）。见 types.ts EngineLaunchSpec.subagentId。
    */
   subagentId?: string;

@@ -75,7 +75,7 @@ const SAMPLE_RESULT: SubagentResult = {
 // createSubagentState
 // ============================================================
 describe("createSubagentState", () => {
-  it("creates a record with identity fields frozen and defaults", () => {
+  it("creates a 子代理 with identity fields frozen and defaults", () => {
     const r = createSubagentState("r1", {
       agent: "reviewer",
       model: "m1",
@@ -230,7 +230,7 @@ describe("updateFromEvent", () => {
       expect(r.turns[0]?.text).toBe("turn 1 text");
     });
 
-    it("turn_end closes turn and records closedTs (real wall-clock)", () => {
+    it("turn_end closes turn and 子代理 closedTs (real wall-clock)", () => {
       const r = makeRecord();
       updateFromEvent(r, { type: "text_delta", delta: "partial" });
       const before = Date.now();
@@ -372,7 +372,7 @@ describe("updateFromEvent", () => {
     });
 
     it("appends ErrorFact per failure and derives lastError from the last non-empty (makeRecord 无 errors 字段 → ??= 兜底)", () => {
-      // makeRecord 手写形状不带 errors（旧 record / 旧构造兼容形态）——
+      // makeRecord 手写形状不带 errors（旧子代理 / 旧构造兼容形态）——
       // reducer ??= 兜底初始化后照常写入记录。
       const r = makeRecord();
       updateFromEvent(r, { type: "error", message: "first" });
@@ -416,7 +416,7 @@ describe("updateFromEvent", () => {
 // getEventLog — 派生事件序列
 // ============================================================
 describe("getEventLog", () => {
-  it("returns empty array for fresh record (empty turn, not closed)", () => {
+  it("returns empty array for fresh 子代理 (empty turn, not closed)", () => {
     const r = makeRecord();
     expect(getEventLog(r)).toEqual([]);
   });
@@ -579,7 +579,7 @@ describe("getCurrentActivity", () => {
 // getFullText — 聚合文本
 // ============================================================
 describe("getFullText", () => {
-  it("returns empty string for fresh record", () => {
+  it("returns empty string for fresh 子代理", () => {
     const r = makeRecord();
     expect(getFullText(r)).toBe("");
   });
@@ -746,7 +746,7 @@ describe("trySettleLegacyClosed", () => {
 
 describe("markReconstructedStatus", () => {
   // [B5 泛词消歧] 本原语消费 rebuild 侧 view 词汇（SubagentView.status 冻结键），
-  // fixtures 用 view 形状而非内存 record。
+  // fixtures 用 view 形状而非内存子代理。
   it("directly sets status without CAS check", () => {
     const r = { status: "running" as const };
     markReconstructedStatus(r, "idle");
@@ -754,7 +754,7 @@ describe("markReconstructedStatus", () => {
   });
 
   it("can overwrite terminal status (bypass CAS)", () => {
-    // 重建场景：旧 record 可能已有终态，重建时需要直接覆盖
+    // 重建场景：旧子代理可能已有终态，重建时需要直接覆盖
     const r = { status: "idle" as const };
     markReconstructedStatus(r, "idle");
     expect(r.status).toBe("idle");
@@ -766,13 +766,13 @@ describe("markReconstructedStatus", () => {
     expect(r.status).toBe("idle");
   });
 
-  it("can set closed on running record", () => {
+  it("can set closed on running 子代理", () => {
     const r = { status: "running" as const };
     markReconstructedStatus(r, "idle");
     expect(r.status).toBe("idle");
   });
 
-  it("can re-set closed on closed record (reconstruction override)", () => {
+  it("can re-set closed on closed 子代理 (reconstruction override)", () => {
     const r = { status: "idle" as const };
     markReconstructedStatus(r, "idle");
     expect(r.status).toBe("idle");
@@ -926,7 +926,7 @@ describe("projectSettlementOutcome（派生视图唯一出口）", () => {
     expect(projectSettlementOutcome({ status: "idle", closedReason: "gc", turnOutcome: "cancelled" })).toBe("cancelled");
   });
 
-  it("closed + 无 outcome（存量/重建 record）→ deriveSettlementOutcome(closedReason, error) 兜底", () => {
+  it("closed + 无 outcome（存量/重建子代理）→ deriveSettlementOutcome(closedReason, error) 兜底", () => {
     expect(projectSettlementOutcome({ status: "idle", closedReason: "gc", error: "boom" })).toBe("failed");
     expect(projectSettlementOutcome({ status: "idle", closedReason: "cancelled" })).toBe("cancelled");
     expect(projectSettlementOutcome({ status: "idle", closedReason: "gc" })).toBe("completed");
@@ -1179,7 +1179,7 @@ describe("tool_end running index [perf]", () => {
 // ============================================================
 
 describe("createSubagentState 引擎留痕字段（P4）", () => {
-  it("identity 带 engine 时进 record，JSON 序列化保留（持久化语义）", () => {
+  it("identity 带 engine 时进子代理，JSON 序列化保留（持久化语义）", () => {
     const record = createSubagentState("sa-engine-1", {
       agent: "reviewer",
       model: "p/m",
@@ -1193,7 +1193,7 @@ describe("createSubagentState 引擎留痕字段（P4）", () => {
     expect(serialized["engine"]).toBe("pi");
   });
 
-  it("不传时 engine 缺省（存量 record 消费方零影响——序列化后无键产生）", () => {
+  it("不传时 engine 缺省（存量子代理消费方零影响——序列化后无键产生）", () => {
     const record = createSubagentState("sa-engine-2", {
       agent: "worker",
       model: "p/m",
@@ -1227,7 +1227,7 @@ describe("createSubagentState 引擎留痕字段（P4）", () => {
     };
     const entry = v2SettledEntry({ ...base, engine: "pi" });
     expect(entry.engine).toBe("pi");
-    // 存量 record（无字段）派生视图后同样缺省——消费方按 pi 派生视图，零迁移
+    // 存量子代理（无字段）派生视图后同样缺省——消费方按 pi 派生视图，零迁移
     expect(v2SettledEntry(base).engine).toBeUndefined();
   });
 });
@@ -1269,7 +1269,7 @@ describe("SubagentView ↔ subagent-record v2 终态条目往返（U1 engineHand
   };
   const handle = { sessionRef: { sessionId: "s-1", dbPath: "pool/zcode.db" }, eventsPath: "/abs/journal.jsonl", poolKey: "p1" };
 
-  it("record 含 engine/engineHandle → 终态条目 JSON → 解析回 deep equal（sessionRef 键不枚举整体透传）", () => {
+  it("子代理含 engine/engineHandle → 终态条目 JSON → 解析回 deep equal（sessionRef 键不枚举整体透传）", () => {
     const entry = v2SettledEntry({ ...base, engine: "zcode", engineHandle: handle });
     const roundTripped = JSON.parse(JSON.stringify(entry));
     expect(roundTripped).toEqual({
@@ -1288,7 +1288,7 @@ describe("SubagentView ↔ subagent-record v2 终态条目往返（U1 engineHand
     expect(v2SettledEntry({ ...base, engineHandle: handle }).engineHandle).toEqual(handle);
   });
 
-  it("record 无 engine/engineHandle → 条目 JSON 不含对应键（undefined 经 JSON.stringify 自然省略，存量零迁移）", () => {
+  it("子代理无 engine/engineHandle → 条目 JSON 不含对应键（undefined 经 JSON.stringify 自然省略，存量零迁移）", () => {
     const serialized = JSON.parse(JSON.stringify(v2SettledEntry(base))) as Record<string, unknown>;
     expect("engine" in serialized).toBe(false);
     expect("engineHandle" in serialized).toBe(false);

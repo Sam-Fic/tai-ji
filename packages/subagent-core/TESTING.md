@@ -19,7 +19,7 @@ workflow2 域按「被测面离真实 IO 的距离」分层；归属判据 = TES
 ## 写测试时的检查清单
 
 1. **归属**：纯函数逻辑（reduce / 状态机 / 解析）写默认组 mock 型；起 Worker 线程、落 journal、spawn 子进程的用例按集成门控写法进集成池（`mkdtempSync` 自建自删 + `TAIJI_AGENT_DATA_DIR` 指向临时目录）。
-2. **journal fixture**：事件流 seq 从 1 起严格 +1，首帧恒为 `run.created`（`v: 1` 信封 + 完整 `WorkflowRunSpec`）；`stepIndex` 从 0 起单调，`phaseOccurrenceIndex` 必须引用已存在的阶段实例——违反即 `JournalCorruptedError`（I5 / I8）。
+2. **journal fixture**：事件流 seq 从 1 起严格 +1，首条事件恒为 `run.created`（`v: 1` 信封 + 完整 `WorkflowRunSpec`）；`stepIndex` 从 0 起单调，`phaseOccurrenceIndex` 必须引用已存在的阶段实例——违反即 `JournalCorruptedError`（I5 / I8）。
 3. **宿主派发 fake**：引擎测试的 fake 只放在 `dispatchStep` 端口（宿主派发边界），不要 mock journal 写入或状态机——那两层正是被测面。
 4. **断言面**：引擎侧断言折叠产物（`reduce(events)` 的 `WorkflowRun` 视图）与 journal 落盘事实；壳层断言对外可观察行为（回执 / 命令补全 / 引擎健康标志），不读模块私有状态。
 

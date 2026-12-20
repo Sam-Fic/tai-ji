@@ -5,7 +5,7 @@
  *   '\n' 原子落盘（并发步骤落定不产生交错行）。
  * - EOF 撕裂尾自愈 vs 中段损坏硬拒：打开读取时最后一行不以 \n 结尾且 JSON.parse 失败
  *  （SIGKILL 半行写入）→ 截断到最后一个 \n（完整前缀零损失）；非末尾行解析失败 /
- *   首帧 run.created 缺失 / 相邻有效行 seq !== prevSeq + 1 → stream_corrupted 硬拒
+ *   首事件 run.created 缺失 / 相邻有效行 seq !== prevSeq + 1 → stream_corrupted 硬拒
  *   零写入（不修改文件、不损原态）。
  * - 路径单源：runs 目录经 getSessionWorkflowRunsDir（@taiji/shared/session-store-paths，
  *   sid 过 isPiSessionId 同域校验防穿越）。
@@ -152,7 +152,7 @@ export class JournalWriter {
       // [event-push-channel W-P1] run 域落盘提交点推送：fileKey = runId（journal 文件名
       // `<runId>.jsonl` 派生），payload = 完整信封（seq/ts 已分配）。推送在落盘成功后、
       // append 链内发起；监听者异常由 notifyJournalAppended 内吞，不反噬落盘主链
-      //（丢帧由消费方 seq 缺口补读收敛）。
+      //（丢事件由消费方 seq 缺口补读收敛）。
       notifyJournalAppended("run", runIdOfJournalPath(this.filePath), [envelope]);
       return envelope;
     });
@@ -198,12 +198,12 @@ function serializeJournalAppend<T>(journalPath: string, op: () => Promise<T>): P
  * acquireLockSync 独占 `<journalPath>.lock` 目录锁（ELOCKED 单次失败，不等待不重试，
  * 映射为 Workflow2Error lock_held）；③ 锁内严格重读 journal 后才用 events.length + 1
  * 分配 seq——锁外读到的 seq 一律作废（两个并发写者读同一事件数会落出同 seq 双行 →
- * journal 永久 stream_corrupted）。写前不创建缺首帧的 journal：文件缺失/损坏由严格读
+ * journal 永久 stream_corrupted）。写前不创建缺首事件的 journal：文件缺失/损坏由严格读
  * 抛出（零写入）。
  *
  * lifecycle 收口（锁内折叠强制执行）：running = 活宿主 worker 正在推进该 run，其
  * 权威写者是引擎 runtime.writer（内存 seq 游标自主递增），外部调用走本入口即第二
- * 写者（宿主写 seq=N+1 后引擎下一帧必落同 seq → 读侧 stream_corrupted，status/
+ * 写者（宿主写 seq=N+1 后引擎下一事件必落同 seq → 读侧 stream_corrupted，status/
  * resume/abort 终局判定全链永久失效）——抛 run_already_running；terminal 抛
  * already_terminal（终局不可逆）。拒绝语义与文案对齐 engine.setModel 磁盘分支
  * （engine.ts editJournal 既有形态）。
@@ -211,15 +211,15 @@ function serializeJournalAppend<T>(journalPath: string, op: () => Promise<T>): P
  * 持有者路由契约（调用方义务，dmg-r2-1）：本入口的锁 + 锁内重读只约束磁盘写者，
  * 拦不住同进程引擎的内存 seq 游标——interruptRun 落 run.interrupted 后 runtime
  * 仍驻留引擎内存表（running / interrupted 皆持有 writer），对驻留 run 走本入口
- * 就是第二写者（磁盘上看似 interrupted，引擎 stale 游标下一帧必落同 seq）。调用
+ * 就是第二写者（磁盘上看似 interrupted，引擎 stale 游标下一事件必落同 seq）。调用
  * 方（persistRunOverrideForSwitch）必须先经 setModelOnResidentWorkflowRun 把进程
  * 内驻留 run 改道引擎写者，仅非驻留 run 才落到这里；上面的 lifecycle 拒绝保留作
  * ①③ 竞态与跨进程形态的兜底。本入口承接的合法态 = 非驻留 interrupted（进程重启 /
  * 跨进程残留，预置续跑模型的既有转移边）。
  *
  * 跨进程残留窗口（dmg-r3-2 声明）：另一进程引擎驻留的 interrupted run，其内存
- * seq 游标不跨进程可见——本入口的 lifecycle 折叠只见磁盘上的 interrupted 帧会
- * 放行追加，写入即构成跨进程第二写者（驻留引擎 stale 游标下一帧同 seq）。当前
+ * seq 游标不跨进程可见——本入口的 lifecycle 折叠只见磁盘上的 interrupted 事件会
+ * 放行追加，写入即构成跨进程第二写者（驻留引擎 stale 游标下一事件同 seq）。当前
  * 收窄 = 调用方义务（持有者路由，单进程形态）+ terminal 拒绝；长期收口方向 =
  * 驻留登记跨进程可见（global-slots 进程槽同族演进）。本注释即为该窗口的显式
  * 登记而非已修复事实。
@@ -281,7 +281,7 @@ export async function appendWorkflowJournalEvent(
 
 /**
  * 严格读取事件流：EOF 无换行撕裂尾截断自愈（原地截断文件，完整前缀零损失）；
- * 中段损坏 / seq 断档 / 首帧缺失 → JournalCorruptedError（零写入）。
+ * 中段损坏 / seq 断档 / 首事件缺失 → JournalCorruptedError（零写入）。
  *
  * @returns 全部有效事件（按 seq 升序）
  */
@@ -337,7 +337,7 @@ function healTornTail(filePath: string, raw: string, lines: string[]): void {
   }
 }
 
-/** 逐行解析 + 流校验（seq 严格 +1、首帧 run.created、信封形态；中段损坏零写入硬拒）。 */
+/** 逐行解析 + 流校验（seq 严格 +1、首事件 run.created、信封形态；中段损坏零写入硬拒）。 */
 function parseJournalLines(lines: readonly string[], filePath: string): WorkflowRunEvent[] {
   const events: WorkflowRunEvent[] = [];
   let prevSeq = 0;
@@ -563,7 +563,7 @@ function asWorkflowEvent(parsed: unknown): WorkflowRunEvent | undefined {
 }
 
 /**
- * [Batch A 兼容读] 旧 workflow2 journal 帧键名归一：
+ * [Batch A 兼容读] 旧 workflow2 journal 事件键名归一：
  * - run.created 的 mainSessionId 旧键 = rootSessionId；
  * - step.* 事件顶层与 result 信封的 memberSubagentId 旧键 = memberRecordId。
  * 写侧只写新键；读侧在行解析层归一（磁盘旧 journal 零改写）。
@@ -693,7 +693,7 @@ export type SpillReadResult = { value: unknown; sha256: string };
  * 目录里，用户/备份/迁移/其他进程都可合法改写；不校验即等于允许事后篡改历史步骤结果，
  * 脚本据此算出的终局切换到“静默错误”（实测陷阱：同 run 两个 epoch 拿到不同值、零告警）。
  *
- * 判据两级：journal 内摘要（expectedSha256，随事件同帧落盘——与 spill 文件同源持久，
+ * 判据两级：journal 内摘要（expectedSha256，随事件同事件落盘——与 spill 文件同源持久，
  * 是权威判据）优先；调用方未携带（历史 journal 无摘要字段）时回落旁文件 .sha256
  * （历史行为，保留兼容已存在的旧 run）。旁文件在新写入下仅作诊断（权威在 journal）。
  *

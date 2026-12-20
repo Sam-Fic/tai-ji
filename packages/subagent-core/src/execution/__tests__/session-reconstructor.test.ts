@@ -510,7 +510,7 @@ describe("reconstructFromFile", () => {
         },
       ]);
       const rec = reconstructFromFile(filePath);
-      // turn 在 content 校验前已创建 → record 存在
+      // turn 在 content 校验前已创建 → 子代理存在
       expect(rec).toBeDefined();
       expect(rec!.turnCount).toBe(1);
       expect(rec!.turns[0].text).toBe("");
@@ -580,7 +580,7 @@ describe("reconstructFromFile", () => {
       expect(tc.startedTs).toBe(1000);
     });
 
-    it("identity 的 worktree/forkDepth 经展开透传到 record（[modeless 波1] chatMode 读侧丢弃）", () => {
+    it("identity 的 worktree/forkDepth 经展开透传到子代理（[modeless 波1] chatMode 读侧丢弃）", () => {
       writeJsonl([
         headerLine(),
         identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100, chatMode: true, worktree: true, forkDepth: 2 }),

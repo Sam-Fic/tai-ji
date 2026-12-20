@@ -450,7 +450,7 @@ describe("effects", () => {
       expect(list[0].role).toBe('system')
       expect(list[0].content).toBe('pi 静默卡死预警')
       expect(list[0].status).toBe('complete')
-      // 记录化后不再需要 liveOnly 标记：提示行随 records 回放可达（快照整体替换不抹掉）
+      // 记录化后不再需要 liveOnly 标记：提示行随子代理回放可达（快照整体替换不抹掉）
       expect(list[0].liveOnly).toBeUndefined()
     })
 

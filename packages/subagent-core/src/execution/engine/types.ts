@@ -16,7 +16,7 @@
 //   ① orchestration 层 workflow 消费的那份（shared/agent-call-types.ts，主字段
 //      content/parsedOutput/usage/error，barrel 名 `AgentResult`）——SDK AgentOutcome 锚定这份；
 //   ② execution 层会话结果（domain/subagent-model.ts，主字段 text/turns/sessionId/toolCalls）
-//      ——改名为 `SubagentResult`，record 内部派生视图。
+//      ——改名为 `SubagentResult`，子代理内部派生视图。
 // 引擎层终态命名 AgentOutcome，与两者不同名，消除「同名不同义」。
 
 import type { EngineHandleData } from "@zhushanwen/subagent-engine-sdk";
@@ -52,7 +52,7 @@ export type {
  * 引擎会话句柄（run 返回、read 入参；[H1 U5/U6] interact 面退役后不再有 interact
  * 消费方）。
  *
- * 契约三条（D1）：不透明（上层不解构——唯一例外是 record 持久化层序列化 data 字段与
+ * 契约三条（D1）：不透明（上层不解构——唯一例外是子代理持久化层序列化 data 字段与
  * read 降级链）、可持久化（data 是纯 JSON，主会话 reload 后 read 仍可用）、自描述
  * （data 含 engineId + 引擎 session 定位符 + pool key + adapter 版本）。
  */

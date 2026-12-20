@@ -4,10 +4,10 @@
 // 七处 emitMemberEdge（register×2 / round-started / round-idle / settled /
 // settled-out / archived）逐原语驱动，钉边沿参数与时序：
 //   - round-idle 在 rec.result 写后（观察者回调内现读 record.result）；
-//   - register 首帧边沿在入索引后（.then 内——事件面假体手动放行落盘 promise）；
-//   - 冷路径（磁盘已有创建帧）不发射；首帧失败不发射。
+//   - register 首事件边沿在入索引后（.then 内——事件面假体手动放行落盘 promise）；
+//   - 冷路径（磁盘已有创建事件）不发射；首事件失败不发射。
 // 事件面（eventStreamFace）为私有字段，本文件经 Object.defineProperty 注入假体——
-// register 首帧/冷路径的时序语义属 mock 型逻辑，真盘面归 record-store-persistence-suite。
+// register 首事件/冷路径的时序语义属 mock 型逻辑，真盘面归 record-store-persistence-suite。
 // 装配链（service:387 接线 / reconcile 行为）见 group-assembly-wiring.test.ts 与
 // group-tracker-fs.test.ts。
 
@@ -34,7 +34,7 @@ function makeRecord(id: string): SubagentState {
   });
 }
 
-/** 边沿记录假体面（record + kind，观察者回调内可断言 store 现态）。 */
+/** 边沿记录假体面（子代理 + kind，观察者回调内可断言 store 现态）。 */
 type EdgeLog = Array<{ rec: SubagentState; kind: MemberEdgeKind; inIndexAtEmit: boolean }>;
 
 function observe(store: SubagentStore): EdgeLog {
@@ -126,7 +126,7 @@ describe("store 六原语组边沿发射（MF-5：删任一 emit 行即红）", 
   });
 });
 
-describe("register 首帧/冷路径边沿时序（事件面假体注入）", () => {
+describe("register 首事件/冷路径边沿时序（事件面假体注入）", () => {
   /** 构造带假事件面的 store（foldOf/syncCreation 可编程；私有字段注入——mock 型单测）。 */
   function storeWithFakeFace(behavior: {
     identityAtFold: unknown;
@@ -144,7 +144,7 @@ describe("register 首帧/冷路径边沿时序（事件面假体注入）", () 
     return store;
   }
 
-  it("首帧路径：落盘 promise 放行前不入索引不发射；放行后入索引 → 边沿（.then 内）", async () => {
+  it("首事件路径：落盘 promise 放行前不入索引不发射；放行后入索引 → 边沿（.then 内）", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -154,7 +154,7 @@ describe("register 首帧/冷路径边沿时序（事件面假体注入）", () 
     const rec = makeRecord("sa-first");
 
     const pending = store.register(rec);
-    // 首帧未落盘：内存表空、零边沿（U5 不变量「内存有 ⟺ 磁盘有创建帧」的发射侧投影）。
+    // 首事件未落盘：内存表空、零边沿（U5 不变量「内存有 ⟺ 磁盘有创建事件」的发射侧投影）。
     expect(store.getMutable("sa-first")).toBeUndefined();
     expect(log).toHaveLength(0);
     release();
@@ -165,17 +165,17 @@ describe("register 首帧/冷路径边沿时序（事件面假体注入）", () 
     expect(log[0].inIndexAtEmit).toBe(true);
   });
 
-  it("冷路径（磁盘已有创建帧）：零写入同步入索引，不发射 register 边沿", async () => {
+  it("冷路径（磁盘已有创建事件）：零写入同步入索引，不发射 register 边沿", async () => {
     const syncCreation = vi.fn(() => Promise.resolve());
     const store = storeWithFakeFace({ identityAtFold: { id: "sa-cold" }, syncCreation });
     const log = observe(store);
     await store.register(makeRecord("sa-cold"));
-    expect(syncCreation).not.toHaveBeenCalled(); // 幂等早退：不触达首帧写
+    expect(syncCreation).not.toHaveBeenCalled(); // 幂等早退：不触达首事件写
     expect(log).toHaveLength(0); // 冷路径不发射（验收已记形态——revive/重启重注册免重复边沿）
     expect(store.getMutable("sa-cold")).toBeDefined();
   });
 
-  it("首帧落盘失败：register 原样 reject，不入索引不发射（调用链响亮）", async () => {
+  it("首事件落盘失败：register 原样 reject，不入索引不发射（调用链响亮）", async () => {
     const store = storeWithFakeFace({
       identityAtFold: undefined,
       syncCreation: () => Promise.reject(new Error("disk full")),

@@ -140,7 +140,7 @@ export interface WorkspaceApiPort {
 
 /**
  * workspace store 状态端口（壳适配 useWorkspaceStore）。
- * 相对 IF4 字面签名扩展（clarify Q4）：record——源 selectWorkspace/openDirDialog 的
+ * 相对 IF4 字面签名扩展（clarify Q4）：子代理——源 selectWorkspace/openDirDialog 的
  * workspaceStore.record(cwd) 热更新最近工作区列表（fire-and-forget，失败静默降级）。
  */
 export interface WorkspaceStatePort {
@@ -188,7 +188,7 @@ export interface NewTaskFlowDeps {
   directoryPicker: DirectoryPickerPort
   /** workspace/worktree 后端（dir-select 子编排器注入） */
   workspaceApi: WorkspaceApiPort
-  /** workspace store 状态（dir-select 子编排器注入；flow 内包一层 F6 record 模式分流后下发） */
+  /** workspace store 状态（dir-select 子编排器注入；flow 内包一层 F6 子代理模式分流后下发） */
   workspaceState: WorkspaceStatePort
   /** 连接模式判据（remote-host-parity F5/F1 分流；壳适配 core use-connection isRemoteProxyMode） */
   connectionMode: ConnectionModePort

@@ -179,7 +179,7 @@ export class RemoteEngine implements EnginePort {
   /**
    * validateModel 同源 manifest 判定（成员在 catalog 省略时已被构造器摘除）：
    *   命中（id/canonicalRef/alias 全等）→ {canonicalRef: entry.canonicalRef ?? entry.id}；
-   *   未命中且 dynamic:false → throw engine_model_unknown（同步拒，record 不创建）；
+   *   未命中且 dynamic:false → throw engine_model_unknown（同步拒，子代理不创建）；
    *   未命中且 dynamic:true → 放行，返回原样 ref（运行期以引擎为权威
    *   engine_model_mismatch；无斜杠 ref 的 core 侧拆分 = 契约变更④，归 W3）。
    * modelRef（未裁决词形，EngineModelSelectorInput——字符串边界入口的裁决见
@@ -271,7 +271,7 @@ export class RemoteEngine implements EnginePort {
    * 帧（收敛由 run 应答/引擎死亡退出链两路事件承载——见 wireAbortSignal 注释）。
    * 运行中失败
    * 不 reject——合成 error outcome + 正常
-   * handle 返回（EnginePort 契约：record 必须收尾）；run 帧发出前的失败（连接/握手）
+   * handle 返回（EnginePort 契约：子代理必须收尾）；run 帧发出前的失败（连接/握手）
    * reject。childSpawned/childStateChanged 镜像归 EngineClient（协议形态无
    * ChildProcess 实例，ctx.onChildSpawned 不调用——W6 起生命周期谓词读镜像）。
    */
@@ -279,7 +279,7 @@ export class RemoteEngine implements EnginePort {
     // [B-U-1] 根会话权威 = per-run ctx（EngineRunContext.mainSessionId）→ engine_open
     // 归属键；不能依赖 control env 的 spawn 期 temp id（create 路径 rekey 不更新
     // 已 spawn 的 pi env，会致 live 流/流状态拉取双失效，且遮蔽嵌套身份根）。
-    // [S-10] subagentId = record 锚（续聊回合沿用原 record）→ launch.subagentId（channel
+    // [S-10] subagentId = 子代理锚（续聊回合沿用原子代理）→ launch.subagentId（channel
     // 树父链挂点），与引擎侧 buildRunIdentityParams 同源。
     await this.opts.client.ensureConnected({
       ...(ctx.mainSessionId !== undefined && ctx.mainSessionId.length > 0
@@ -301,7 +301,7 @@ export class RemoteEngine implements EnginePort {
       assertGateCapabilitiesMatched(this.id, this.opts.manifest.capabilities, answeredCaps);
     }
 
-    // [B5 泛词消歧 A8] wire 寻址键 = record id（sa-*）：局部名 subagentId 与
+    // [B5 泛词消歧 A8] wire 寻址键 = 子代理 id（sa-*）：局部名 subagentId 与
     // wire 字面量 runId 区隔（键位镜像一致性——wire 帧键冻结 B0-13b）。
     const subagentId = ctx.subagentId;
     const runParams = buildRunParams(task, ctx, subagentId);
@@ -333,7 +333,7 @@ export class RemoteEngine implements EnginePort {
         // 其到达消费方的时间由 pi 停回合收敛链决定：SIGTERM → trap-flush → 退出实测
         // 可达 15s（收敛 30s 兜底窗内为**常态路径**，非窄窗）。原「CAS 恒先行、窗极窄」
         // 断言在 cancel → 用户 message resume 场景不成立：cancelBackground 的 settle
-        // 不再终态化 record（idle + interrupted，可随时 resume），15s 窗口内 message
+        // 不再终态化子代理（idle + interrupted，可随时 resume），15s 窗口内 message
         // 即把 status 翻回 running——本 outcome 到达时 status 检查失守，须由
         // Continuation 侧回合身份校验（activeRunId）丢弃迟到应答（S1 P1 修复②，
         // conversation-continuation.ts dispatchTurnAsync handlers）。
@@ -419,7 +419,7 @@ function isTransientRunFailure(err: unknown): boolean {
 
 /** run 帧 wire 载荷（EngineClient.request("run") 入参形态）。 */
 interface WireRunParams {
-  /** wire 帧键 runId 冻结（B0-13b）；值 = record id。 */
+  /** wire 帧键 runId 冻结（B0-13b）；值 = 子代理 id。 */
   runId: string;
   task: SdkAgentCallOpts;
   ctx: {
@@ -546,7 +546,7 @@ function buildRunRouteHandlers(ctx: EngineRunContext): RunRoute {
  *
  * | # | 触发范围 | 行为 |
  * |---|--------|------|
- * | ① | cancel 帧受理后 run 未收敛（wireAbortSignal） | 引擎停回合应答 / 引擎死亡退出链（engine_crashed reject）两路事件驱动收敛；捕获路径合成 abort 终态（record 必须收尾）；进程回收归资源归属链——per-window 引擎随窗口收尾 dispose（finalizeRun / 回合 idle 收尾 / cancel 打断面补释；薄壳死 = 孙进程同进程组连带收割），shared-service 引擎 stall 出声不回收 |
+ * | ① | cancel 帧受理后 run 未收敛（wireAbortSignal） | 引擎停回合应答 / 引擎死亡退出链（engine_crashed reject）两路事件驱动收敛；捕获路径合成 abort 终态（子代理必须收尾）；进程回收归资源归属链——per-window 引擎随窗口收尾 dispose（finalizeRun / 回合 idle 收尾 / cancel 打断面补释；薄壳死 = 孙进程同进程组连带收割），shared-service 引擎 stall 出声不回收 |
  * | — | dispose 通道（宿主停机 / 引擎退役语义） | engine-client.ts dispose（dispose 帧 → 按进程组终止兜底）——窗口收尾与引擎退役的共用回收通道，按进程组终止语义保留（停机时引擎本就该全灭） |
  *
  * shared-service 降级出口（①的 zcode 分支）：不杀任何进程、不触发任何 dispose

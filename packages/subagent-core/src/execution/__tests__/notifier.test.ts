@@ -151,7 +151,7 @@ describe("BgNotifier 主路径 — port.deliver（envelope 构造 + flush 转发
     notifier.dispose();
   });
 
-  it("notify → port.deliver：id = notifyId（裸 id 形态），payload 走默认通道 + details 携带 record；host.sendMessage 零调用", () => {
+  it("notify → port.deliver：id = notifyId（裸 id 形态），payload 走默认通道 + details 携带子代理；host.sendMessage 零调用", () => {
     notifier.notify(notifyRecord("bg-test-1"));
 
     expect(fake.envelopes).toHaveLength(1);
@@ -532,7 +532,7 @@ describe("BgNotifier buildLlmContent 指针行（wave2：chatMode sessionFile �
     );
   });
 
-  it("[U3] details payload 物化 outcome：closed 入参缺省时按 deriveSettlementOutcome 兜底填充", () => {
+  it("[U3] details payload 定值 outcome：closed 入参缺省时按 deriveSettlementOutcome 兜底填充", () => {
     notifier.notify({
       id: "sa-u3-mat", status: "closed", closedReason: "gc", agent: "w",
       error: "boom",
@@ -554,7 +554,7 @@ describe("BgNotifier buildLlmContent 指针行（wave2：chatMode sessionFile �
     expect(sentContent()).toBe('Subagent "w" (sa-u3-explicit) cancelled.');
   });
 
-  it("[U3] running（轮次通知）不物化 turnOutcome（终态语义不适用活跃态）", () => {
+  it("[U3] running（轮次通知）不定值 turnOutcome（终态语义不适用活跃态）", () => {
     notifier.notify({
       id: "sa-u3-round", status: "running", agent: "w", turn: 1, result: "r1",
       startedAt: 1, endedAt: 2,
@@ -597,7 +597,7 @@ describe("BgNotifier buildLlmContent 指针行（wave2：chatMode sessionFile �
       startedAt: 1, endedAt: 2,
     });
 
-    // one-shot record 无轮次语义（totalRounds 不设置）——G4：文案不含统计
+    // one-shot 子代理无轮次语义（totalRounds 不设置）——G4：文案不含统计
     expect(sentContent()).toBe(
       'Subagent "w" (sa-rounds-2) completed. Result:\ndone' +
       "\n\nFull transcript: /tmp/sessions/child-oneshot.jsonl",
@@ -863,7 +863,7 @@ function countOccurrences(haystack: string, needle: string): number {
   });
 });
 
-describe("[§3.3.7①] 迁移期回落：轮收条缺席（无轮事实字段）回落正常轮形态", () => {
+describe("[§3.3.7①] 迁移期回落：轮回执缺席（无轮事实字段）回落正常轮形态", () => {
   it("无 lastRound 事实 + result 有值 → 正常轮文案（不误判失败/中止）", () => {
     resetNotifyDomainForTests();
     const fake = makeContentProbePort();

@@ -14,7 +14,7 @@
 //                             （内置 review-fix-loop.js，断言 @pi-meta parameters 参数解析）
 //   S5③ 崩溃恢复          —— recoverCrashedRuns（kill -9 模拟：createRunEventJournal
 //                             落 run-created + agent-started 帧构造 running 残留 →
-//                             宿主 record fold loadAll → recover 中断收编，断言
+//                             宿主子代理 fold loadAll → recover 中断收编，断言
 //                             interrupted 暂停态 + run-interrupted 帧 + hooks 回调
 //                             + 幂等重跑）
 //   S1  资产一致性        —— t-sink.md（block-scalar description + maxTurns: 2 +

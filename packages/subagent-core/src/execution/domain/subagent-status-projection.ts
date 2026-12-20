@@ -1,6 +1,6 @@
 // src/execution/domain/subagent-status-projection.ts
 //
-// [unified-delivery-semantics D2] status 是投影：SubagentStatus 由 record 事件流
+// [unified-delivery-semantics D2] status 是投影：SubagentStatus 由子代理事件流
 // 折叠派生，内存 record.status 只是该派生值的缓存。本模块是投影的**唯一读入口**；
 // 派生值本体落在 subagent-events 的 SubagentEventFoldState.status 槽位（applySubagentEvent
 // 随事件应用同步更新，增量 fold 以既有 state 为初值天然续接）——写入即派生，读侧
@@ -13,12 +13,12 @@
 // 一致性检查把漂移变成可断言的失败（验收 case D2：不一致报红、正常相等）。
 //
 // 投影契约（journal-aligned）：
-//   - 「状态承载帧」= subagent-created / subagent-turn-started（running）与
-//     subagent-turn-ended / subagent-settled / subagent-reopened（idle）；记录帧
+//   - 「状态承载事件」= subagent-created / subagent-turn-started（running）与
+//     subagent-turn-ended / subagent-settled / subagent-reopened（idle）；记录事件
 //     （subagent-bound / subagent-model-override）不改变状态。
-//   - 最后一条状态承载帧决定派生值；空流 = 出生 running（createSubagentState 同源）。
+//   - 最后一条状态承载事件决定派生值；空流 = 出生 running（createSubagentState 同源）。
 //   - 一致性核对只在「事件已写入记录的写点」成立：tryEnterRunning / resumeClosed 是
-//     尚未落帧的占用声明（claim window）——该窗口内内存 running 与派生 idle 的差异
+//     尚未落事件的占用声明（claim window）——该窗口内内存 running 与派生 idle 的差异
 //     是合法窗口而非漂移，核对调用点必须避开它（验收探针在真实写点逐点核对）。
 //   - 磁盘重建（markReconstructedStatus 的「崩溃即空闲」）不读本投影：那是恢复规则
 //     （进程生死二态），不是事件流推导。
@@ -44,8 +44,8 @@ export function deriveSubagentStatusFromEvents(
   return foldSubagentEvents(events, initial).status;
 }
 
-/** 一致性核对的目标形状（内存 record 的最小结构子集）。 */
-export interface StatusProjectionTarget { // oe-exempt:20261209:framework:最小结构子集——SubagentState 与测试替身共用，避免域内出现第二套 record 类型
+/** 一致性核对的目标形状（内存子代理的最小结构子集）。 */
+export interface StatusProjectionTarget { // oe-exempt:20261209:framework:最小结构子集——SubagentState 与测试替身共用，避免域内出现第二套子代理类型
   readonly id?: string;
   readonly status: SubagentStatus;
 }
@@ -58,7 +58,7 @@ export interface StatusProjectionTarget { // oe-exempt:20261209:framework:最小
  */
 export interface StatusProjectionVerdict { // oe-exempt:20261209:framework:结果判别联合契约——checkSubagentStatusProjection 的返回值快照契约（无 implements 声明，结构化传参）
   readonly ok: boolean;
-  /** 缓存值（被测 record 的 status）。 */
+  /** 缓存值（被测子代理的 status）。 */
   readonly actual: SubagentStatus;
   /** 事件流派生值（投影）。 */
   readonly expected: SubagentStatus;
@@ -70,7 +70,7 @@ export interface StatusProjectionVerdict { // oe-exempt:20261209:framework:结�
  * 核对 record.status 与事件流投影是否一致。
  *
  * 先决条件（见模块头）：只在事件已写入记录的写点调用；claim window
- * （tryEnterRunning / resumeClosed 尚未落帧）不适用。
+ * （tryEnterRunning / resumeClosed 尚未落事件）不适用。
  */
 export function checkSubagentStatusProjection(
   record: StatusProjectionTarget,

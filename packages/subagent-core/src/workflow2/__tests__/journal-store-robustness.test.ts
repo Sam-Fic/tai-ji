@@ -279,7 +279,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`JournalWriter 故障不消费 seq�
 		}
 		expect(thrown).toBeInstanceOf(Workflow2Error);
 		expect((thrown as Workflow2Error).code).toBe("event_not_serializable");
-		// 序列化失败不建目录不落文件：下一事件从 seq 1 起（首帧 run.created），磁盘无断档
+		// 序列化失败不建目录不落文件：下一事件从 seq 1 起（首事件 run.created），磁盘无断档
 		expect(existsSync(path)).toBe(false);
 		await writer.append({ type: "run.created", runId: RUN_ID, mainSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/tmp/demo.js", scriptSource: 'log("x");', args: {} } as never);
 		expect(readJournalEvents(path).map((e) => e.seq)).toEqual([1]);

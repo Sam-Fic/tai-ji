@@ -99,7 +99,7 @@ describe("listWorkflowRunsDirs（孤儿对账 / 维护轮的触发面枚举）",
 });
 
 describe("findRunSettlementEvidence(stateDir) × 真实 JsonlRunStore 布局（读侧判据——[W2/V1 D6] 改接）", () => {
-  it("真实布局命中：journal 运行中帧 → running；run-settled 帧 → terminal+派生 reason；无文件 → missing", async () => {
+  it("真实布局命中：journal 运行中事件 → running；run-settled 事件 → terminal+派生 reason；无文件 → missing", async () => {
     const stateDir = path.join(tmpDir, "ext-sessions", SID, "workflow", "runs");
     setRunEventJournalDirForTest(stateDir);
     try {
@@ -135,7 +135,7 @@ describe("sweep 装配链端到端（runPendingReconcileSweepForService × 真�
     vi.stubEnv("TAIJI_AGENT_DATA_DIR", tmpDir);
     const runsDir = resolvePiWorkflowRunsDir(SID);
     expect(runsDir).toBe(path.join(tmpDir, "ext-sessions", SID, "workflow", "runs"));
-    // [W2/V1 D6] sweep 判据源 = journal/manifest 终态证据——收编/帧落账与判据同源注入。
+    // [W2/V1 D6] sweep 判据源 = journal/manifest 终态证据——收编/事件落账与判据同源注入。
     setRunEventJournalDirForTest(runsDir);
     return { runsDir };
   }
@@ -174,7 +174,7 @@ describe("sweep 装配链端到端（runPendingReconcileSweepForService × 真�
     );
   }
 
-  it("活跃 workflow run（journal 运行中帧在盘）→ sweep 不补注销（修复前被误注销）", async () => {
+  it("活跃 workflow run（journal 运行中事件在盘）→ sweep 不补注销（修复前被误注销）", async () => {
     const { runsDir } = setupSweep();
     await seedJournalIn(runsDir, "wf-live");
 
@@ -189,7 +189,7 @@ describe("sweep 装配链端到端（runPendingReconcileSweepForService × 真�
     expect(appended).toHaveLength(0); // 活跃 run 不注销——事故方向的回归钉
   });
 
-  it("终态 workflow run（journal run-settled 帧在盘）→ sweep 补注销（reason 经联合派生）", async () => {
+  it("终态 workflow run（journal run-settled 事件在盘）→ sweep 补注销（reason 经联合派生）", async () => {
     const { runsDir } = setupSweep();
     await seedJournalIn(runsDir, "wf-done", { outcome: "done" });
 

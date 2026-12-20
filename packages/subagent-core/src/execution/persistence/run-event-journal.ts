@@ -12,7 +12,7 @@
 // ——类型边在编译期擦除，值依赖环检查（C-data-27）不看它；词表值
 // （`RUN_EVENT_TYPES` / `RUN_EVENTS_SUFFIX`）已在 shared，不构成反向值边。
 //
-// [D1 拆边 Class C 第 3 步] 本模块同时承接 **journal 目录解析集群 + record 读面**
+// [D1 拆边 Class C 第 3 步] 本模块同时承接 **journal 目录解析集群 + 子代理读面**
 // （`setRunEventJournalDirForTest` / `resolveRunEventJournal` / `runEventJournalPathOf`
 // / `runEventJournalDirOf` / `scanRunEvents`）——自 `orchestration/terminal-actions.ts`
 // 迁入，连同其 no-op 测试防线。为什么搬：目录解析是持久化策略（生产推导
@@ -80,7 +80,7 @@ const RUN_EVENT_TYPE_SET: ReadonlySet<string> = new Set(RUN_EVENT_TYPES);
  *
  * [W1 seq 契约] 携带 seq 的行按正整数校验（新写行信封必填）；seq 缺失放行——
  * W1 前的存量 journal 行无该字段（D7 惰性兼容读，旧 run 的 journal 直接进读源，
- * 行为完全不变）。运行时缺失与类型必填的张力由 foldRunEventFrames 的 typeof
+ * 行为完全不变）。运行时缺失与类型必填的张力由 reduce 的 typeof
  * 收窄承接（读取面单点声明）。
  */
 function isWorkflowRunEventLine(value: unknown): value is WorkflowRunEvent {
@@ -104,7 +104,7 @@ function isWorkflowRunEventLine(value: unknown): value is WorkflowRunEvent {
 }
 
 /**
- * [§3.2 共享坏行判定原语] record 流单行校验的问题分类（**规则**在 core 单源，
+ * [§3.2 共享坏行判定原语] 子代理流单行校验的问题分类（**规则**在 core 单源，
  * **文案**由各调用方自持——core 恢复读面出 ResumeRejectionError 英文文案、壳
  * strict 读面出 RecordStreamCorruptionError 中文文案，两者措辞与恢复指引本就不同，
  * 共享的是「什么算坏行」）。
@@ -162,7 +162,7 @@ function envelopeIssueOf(
 }
 
 /**
- * record 流单行校验原语（[§3.2] core 恢复读面与壳 strict 读面共用单源）。
+ * 子代理流单行校验原语（[§3.2] core 恢复读面与壳 strict 读面共用单源）。
  *
  * 规则集（两读面原先各写一份，规则漂移即「同一个坏行一边拒绝一边放行」）：
  *   非对象 → type 落词表 → ts 有限数值 → seq（可选要求）→ outcome 落词表（携带时）
@@ -193,9 +193,9 @@ export function parseRecordStreamLine(
 }
 
 /**
- * [§3.2 共享原语] legacy run-created 事件的 argsSummary 尽力恢复（旧格式帧回落通道）。
+ * [§3.2 共享原语] legacy run-created 事件的 argsSummary 尽力恢复（旧格式事件回落通道）。
  *
- * 现行写入面 run-created 携带 args 全文，本原语只服务旧格式帧（无 args 字段）：
+ * 现行写入面 run-created 携带 args 全文，本原语只服务旧格式事件（无 args 字段）：
  * 未截断摘要可完整恢复；截断/不可解析/非对象回落空对象。**规则**在此单源，
  * 日志文案由调用方自持（core 恢复链与壳 fold 链各用自己的 logger 与措辞）。
  */
@@ -222,11 +222,11 @@ export function parseLegacyArgsSummary(argsSummary: string | undefined): LegacyA
 }
 
 /**
- * 按显式目录取 run record 事件流文件路径（`<dir>/<runId><RUN_EVENTS_SUFFIX>`）。
+ * 按显式目录取 run 子代理事件流文件路径（`<dir>/<runId><RUN_EVENTS_SUFFIX>`）。
  *
  * 「文件名 = runId + RUN_EVENTS_SUFFIX」策略的单源：createRunEventJournal.pathFor
  * 与 runEventJournalPathOf（及编排侧 resume 读面的 journalDir 注入分支）共用；
- * record 路径的下游派生（如 resume 锁名剥后缀）一律以 RUN_EVENTS_SUFFIX /
+ * 子代理路径的下游派生（如 resume 锁名剥后缀）一律以 RUN_EVENTS_SUFFIX /
  * 本函数为锚，禁止 `.record.jsonl` 字面量再源——后缀改名时这里改一处即全链跟随。
  * 不夹带 runId 白名单校验：校验是创建入口（createRunEventJournal.pathFor）的
  * 写侧防穿越策略，纯派生读面（读不到即 ENOENT 拒绝）不加写侧约束。
@@ -238,7 +238,7 @@ export function runEventJournalPathIn(dir: string, runId: string): string {
 /**
  * 创建文件形态的 run 事件 journal（唯一创建入口）。
  *
- * 实装体 = shared 泛型基座（JsonlEventStream，与 record 事件 journal 单源）；本函数
+ * 实装体 = shared 泛型基座（JsonlEventStream，与子代理事件 journal 单源）；本函数
  * 只提供 run 域策略：路径（runId 白名单校验 + runEventJournalPathIn 单源文件名）、
  * 行校验器（存量无 seq 行容忍）、warn 标签。无首行头行契约（run 侧文件自带后缀，
  * 无需自描述行）。
@@ -260,7 +260,7 @@ export function createRunEventJournal(dir: string): RunEventJournal {
 }
 
 // ══════════════════════════════════════════════════════════════
-// [D1 拆边 Class C 第 3 步] journal 目录解析集群 + record 读面
+// [D1 拆边 Class C 第 3 步] journal 目录解析集群 + 子代理读面
 // ——自 `orchestration/terminal-actions.ts` 原样迁入（行为零变更）。
 //
 // 归位理由：目录解析（生产推导 / 测试注入 / vitest 防线）是持久化层策略，读面
@@ -337,7 +337,7 @@ export function resolveRunEventJournal(journalDir?: string): { dir: string; jour
   }
   // 测试防线（「测试禁止触碰真实数据目录」红线）：vitest 环境未显式注入目录时禁写
   // 真实推导路径——落 no-op journal + 一次性 warn 留痕。生产（无 VITEST env）不受
-  // 影响；断言 record 流的测试必须显式 setRunEventJournalDirForTest(mkdtemp 目录)。
+  // 影响；断言子代理流的测试必须显式 setRunEventJournalDirForTest(mkdtemp 目录)。
   if (process.env.VITEST === "true") {
     if (!noopJournalWarned) {
       noopJournalWarned = true;
@@ -353,11 +353,11 @@ export function resolveRunEventJournal(journalDir?: string): { dir: string; jour
 }
 
 /**
- * run record 事件流文件绝对路径（record/manifest 同一解析源：生产推导
+ * run 子代理事件流文件绝对路径（子代理/manifest 同一解析源：生产推导
  * resolvePiWorkflowRunsDir，测试经 setRunEventJournalDirForTest 注入）。
  *
  * [W1 / D1] v2 注册条目的 recordPath 锚点字段经本函数寻址（lifecycle.runWorkflow
- * 写注册条目时消费）——锚点与 record 实写面同源，防条目指向漂移。vitest 无注入
+ * 写注册条目时消费）——锚点与子代理实写面同源，防条目指向漂移。vitest 无注入
  * 防线（dir=""）下返回 undefined = 锚点不可寻址，调用方据此跳过条目写（禁触真实
  * 数据目录红线，与 no-op journal 同一防线语义）。
  *
@@ -371,7 +371,7 @@ export function runEventJournalPathOf(runId: string): string | undefined {
 }
 
 /**
- * run record 事件流 / manifest 同目录锚（[W2/V1] 收编原语的 manifest 证据面读点；
+ * run 子代理事件流 / manifest 同目录锚（[W2/V1] 收编原语的 manifest 证据面读点；
  * `journalDir` = per-call 目录（决策 2 收编链注入，缺省模块锚）；测试防线
  * （NoopJournal 形态 dir=""）返回 undefined——零写域不做真目录读）。
  *
@@ -382,7 +382,7 @@ export function runEventJournalDirOf(journalDir?: string): string | undefined {
   return dir === "" ? undefined : dir;
 }
 
-/** [U4] run record 事件流只读访问器（成员复用绑定 fold 重建的读通道，决策 9 →
+/** [U4] run 子代理事件流只读访问器（成员复用绑定 fold 重建的读通道，决策 9 →
  *  [D6] 绑定字段查询辅助）——池侧不自建 journal 实例，读面统一走本模块解析，防绕过
  *  terminal-actions 的单写者纪律（写面唯一 = terminal-actions 转移写点 + U4b 宿主
  *  切换编排的 model-override 记账直写 + resume 显式 model 参数的 model-override
@@ -468,7 +468,7 @@ function readWorkflow2RunEventsDetailed(runId: string, runsDir?: string): Workfl
 
 /**
  * run journal 统一读面（按 runId 形态分流）：isWorkflowRunId → wf2 journal 保守读
- *（events 为 workflow2 事件形状）；其余 runId → 既有 scanRunEvents 旧 record 流行为
+ *（events 为 workflow2 事件形状）；其余 runId → 既有 scanRunEvents 旧子代理流行为
  *（不改变既有单测与旧 run 语义）。对外签名与保守读语义不变；需要区分「合法空」与
  *「读失败」的消费方（覆盖重建负缓存）走 scanRunJournalWithReadStatus。
  */
@@ -515,7 +515,7 @@ export function latestWorkflow2ModelOverride(
 }
 
 /**
- * wf2 事件流 → 终局帧（`run.settled` 存在即终局；单终局不变量下至多一帧）。
+ * wf2 事件流 → 终局事件（`run.settled` 存在即终局；单终局不变量下至多一事件）。
  */
 export function findWorkflow2RunSettledEvent(
   events: readonly Workflow2RunEvent[],
@@ -565,11 +565,11 @@ export function latestModelOverride(
 }
 
 /**
- * 事件流 → 终局帧（不变量「终局 ⟺ 事件流存在 run-settled 帧」的具名单点——该
+ * 事件流 → 终局事件（不变量「终局 ⟺ 事件流存在 run-settled 事件」的具名单点——该
  * 不变量由状态机转移表构造性保证：terminal 必经 run-settled 转移写入；无命中 =
  * 未终局）。判终局消费方（model-switch-wiring 的切换前检查、run-state-evidence 的
  * 终态证据判读、run-registry fold 的 terminal 判定源）经本函数共享同一判据，防
- * 各写一份扫描循环漂移。tail 向扫描（单终局不变量下至多一帧，任一方向等价；
+ * 各写一份扫描循环漂移。tail 向扫描（单终局不变量下至多一事件，任一方向等价；
  * 与 latestModelOverride 同款手写循环——findLast 属 ES2023 lib，本包 target
  * ES2022）。
  */

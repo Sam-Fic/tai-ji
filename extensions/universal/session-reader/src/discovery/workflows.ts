@@ -11,19 +11,19 @@ import { extractSessionIdFromFilename } from './subagents.js'
 // ============================================================
 //
 // 本文件持有 workflow run 的发现与 sessionFile 提取逻辑（IO 适配层）：
-// - resolveWorkflows：workflow-record v2 注册条目（`v === 2` ∧ `kind === 'registered'`
+// - resolveWorkflows：workflow-子代理 v2 注册条目（`v === 2` ∧ `kind === 'registered'`
 //   ∧ runId/recordPath 均非空 string）是唯一发现通道——recordPath 锚点语义 = record
 //   流路径（[D16③]），指向 <runId>.record.jsonl（[D1] record 单源事件流），发现链读
-//   record 流行自提 calls——sessionFile 取 agent-settled 帧 result 全文携带的
+//   子代理流行自提 calls——sessionFile 取 agent-settled 帧 result 全文携带的
 //   sessionFile（[D1] 载荷表：result 全文入事件，SubagentResult 自带 sessionFile 字段
-//   ——家族链数据源同 record 流，无第二承载位）；旧后缀锚点（.events.jsonl 形态）=
+//   ——家族链数据源同子代理流，无第二承载位）；旧后缀锚点（.events.jsonl 形态）=
 //   历史实体（[D1] 历史数据处置：旧两件不读）→ calls=[] 仅 run 存在性兜底。
 //   历史格式条目（v1 全量快照 / workflow-state-link 指针）不识别、静默从发现链消失
-//   （不拒读、不报错）——run 侧 v1 读侧已删除（ADR-0095，同 record 侧裁决：项目未
+//   （不拒读、不报错）——run 侧 v1 读侧已删除（ADR-0095，同子代理侧裁决：项目未
 //   上线无历史数据，不迁移不兼容）。
 // - readRunSnapshot：读 wf-state 文件尾向找首个可解析行，返回原始对象（unknown，格式
 //   收窄交 core 层）。唯一消费方 = tool-handler workflow 概览的快照链分支。
-// - extractRecordStreamSessionFiles：[D16③] 从 record 事件流提 calls 的 sessionFile
+// - extractRecordStreamSessionFiles：[D16③] 从子代理事件流提 calls 的 sessionFile
 //   （agent-settled 帧 result.sessionFile——活跃 run 与已收编 run 同源可用）。
 // - sessionRefFromPath：sessionFile 路径 → SessionRef（命中 pathToRef 取完整，否则
 //   文件名提取最小 ref）。
@@ -84,11 +84,11 @@ function sessionRefFromPath(path: string, pathToRef: Map<string, SessionRef>): S
 }
 
 // ============================================================
-// workflow-record 条目契约（v2 注册条目判别——本地字面量 + 测试检查漂移）
+// workflow-子代理条目契约（v2 注册条目判别——本地字面量 + 测试检查漂移）
 // ============================================================
 
 /**
- * `workflow-record` custom entry 的 customType 值。
+ * `workflow-子代理` custom entry 的 customType 值。
  *
  * 磁盘 JSONL 协议字符串（跨侧契约）：历史写侧单源 = subagent-core
  * workflow-record-entry.ts（该族已随 E28 读臂拆除退役，协议字面量冻结）——reader
@@ -104,7 +104,7 @@ const WORKFLOW_RECORD_ENTRY_V2 = 2
 
 /**
  * run record 流文件名尾段（`<runId>.record.jsonl`）。写侧 subagent-core
- * RUN_EVENTS_SUFFIX 同值（[D1] record 单源后缀）——v2 注册条目的
+ * RUN_EVENTS_SUFFIX 同值（[D1] 子代理单源后缀）——v2 注册条目的
  * recordPath 锚点后缀判定用（新锚点直读 record 流；旧 `.events.jsonl` 锚点 =
  * 历史实体分流），本地持有 + 测试检查漂移。
  */
@@ -117,7 +117,7 @@ interface RegisteredRecordPaths {
 }
 
 /**
- * 单遍扫描 entries 收集 workflow-record v2 注册条目（纯收集，无 IO）：
+ * 单遍扫描 entries 收集 workflow-子代理 v2 注册条目（纯收集，无 IO）：
  * `v === 2` ∧ `kind === 'registered'` ∧ runId/recordPath 均非空 string。终态条目
  * （kind === 'settled'）不携带 recordPath、不参与发现链，不收集。
  */
@@ -152,7 +152,7 @@ function isNewRecordStreamAnchor(recordPath: string): boolean {
   return recordPath.endsWith(RUN_RECORD_STREAM_SUFFIX)
 }
 
-/** agent-settled 帧的最小消费视图（record 流宽容解析只消费 taskIndex 与
+/** agent-settled 帧的最小消费视图（子代理流宽容解析只消费 taskIndex 与
  *  result.sessionFile 两字段，其余载荷不读取）。 */
 interface AgentSettledSessionFileView {
   taskIndex: number
@@ -173,7 +173,7 @@ function isAgentSettledSessionFileFrame(v: unknown): v is AgentSettledSessionFil
 }
 
 /**
- * [D16③] record 事件流 → calls 的 sessionFile 绝对路径数组：逐行宽容解析
+ * [D16③] 子代理事件流 → calls 的 sessionFile 绝对路径数组：逐行宽容解析
  * （跳过坏行/空行——与 readRunSnapshot 同容忍度），agent-settled 帧（含
  * result 全文）按 taskIndex 归位——首见生效（重试波多帧时终局帧 result 后到
  * 覆盖，与 fold 后到覆盖语义一致）。
@@ -196,15 +196,15 @@ export function extractRecordStreamSessionFiles(content: string): string[] {
 }
 
 /**
- * 读目标 session 文件全文，从 workflow-record v2 注册条目构造 WorkflowRef[]
+ * 读目标 session 文件全文，从 workflow-子代理 v2 注册条目构造 WorkflowRef[]
  * （单档发现链——v1 快照条目与 workflow-state-link 指针条目不再识别，历史 run
  * 从发现链的数据中退空即预期行为，见 ADR-0095）。同一 runId 的多条目后写覆盖
  * （条目顺序 = 时间顺序，取最新锚点）。
  *
  * **签名与返回值结构（WorkflowRef[]{runId,stateFile,calls:SessionRef[]}）不变**
  * （C-resolveworkflows-signature，保 m1 已冻结交付的消费者）。stateFile = recordPath
- * 本身（record 流路径——[D16③] 锚点语义，D1 后 v2 条目携带的锚点即 record 事件流
- * 文件）；record 流直读提 calls（agent-settled.result.sessionFile），流被清理/
+ * 本身（子代理流路径——[D16③] 锚点语义，D1 后 v2 条目携带的锚点即子代理事件流
+ * 文件）；子代理流直读提 calls（agent-settled.result.sessionFile），流被清理/
  * 不可读 → calls=[]（run 存在性兜底）。
  */
 export async function resolveWorkflows(

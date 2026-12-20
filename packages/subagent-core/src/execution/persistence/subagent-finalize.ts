@@ -6,7 +6,7 @@
 // 归属 store.markFinalized / markCancelled——本文件降级为**副作用编排层**
 // （collectPatch / completeLegacyClosed / worktree cleanup / pending 注销① / onFinalized 钩子，
 // §3.1 副作用归属边界）。文件布局知识（写哪个文件、什么顺序）不再散落此处：D8 v7 写序
-//（binding 快照 → archive/manifest → .alive 删；磁盘落定由 subagent-settled 帧承载）由
+//（binding 快照 → archive/manifest → .alive 删；磁盘落定由 subagent-settled 事件承载）由
 // store 内部单点保证。
 //
 // [Critical #1 / PR #85 精神保持] manifest 写失败响亮上报不阻断（logger.error +
@@ -48,7 +48,7 @@ export interface FinalizeDeps {
   /** pending-notifications 终态注销（绑定 pi.events.emit，由调用方闭包提供）。 */
   emitUnregister(id: string, status: string): void;
   /**
-   * [F-5 修复] record 终态化的宿主侧收尾钩子（subagentId；best-effort，抛错由调用方
+   * [F-5 修复] 子代理终态化的宿主侧收尾钩子（subagentId；best-effort，抛错由调用方
    * 在闭包内自行兜底）。[永久会话模型] 现行调用点（recordLifecycle.finalizeRecord →
    * doFinalizeRecord 的全部生产入口）：workflow-origin D7 例外族（settleOneShotTurn
    * 成功/失败/abort 终态化 + finalizeFailed / finalizeAborted 的 workflow 分支）——
@@ -77,7 +77,7 @@ export interface FinalizeDeps {
 }
 
 /**
- * [T1/PS-9] Step 序言：sessionFile 缺失时按 record 身份在 sessionDir 反查回填。
+ * [T1/PS-9] Step 序言：sessionFile 缺失时按子代理身份在 sessionDir 反查回填。
  *
  * 放在一切步骤前，让终态原语（archive 派生视图 / binding 快照 / manifest / .alive release）
  * 统一受益。RC-1（握手失败）+ LC-4（收尾反查未命中）的残余形态下，磁盘上 session
@@ -159,7 +159,7 @@ export async function doFinalizeRecord(
   // ── Step 2: 终态持久化原语归属（B1 迁移点）──
   // cancelled 走 markCancelled，其余 markFinalized。两原语内部写序 = binding 快照 →
   // archive/manifest → .alive 删（release 出口①，D8 v7；磁盘落定由 subagent-settled
-  // 帧承载）。生产路径恒 manifestDir 接线（subagent-service 构造点）；缺省异步分支
+  // 事件承载）。生产路径恒 manifestDir 接线（subagent-service 构造点）；缺省异步分支
   // 仅纯内存测试形态。
   let persisted = false;
   try {
@@ -172,7 +172,7 @@ export async function doFinalizeRecord(
   }
   if (!persisted) {
     // [§3.4 / U1 偏差 6 接线] 终态原语意外抛错（B9 吞错路径）响亮 entry 上报——GUI
-    // 通知侧路径；日志 error 级路径已由 store 层完成。record 留 running 形态（未
+    // 通知侧路径；日志 error 级路径已由 store 层完成。子代理留 running 形态（未
     // archive），下次 boot 孤儿恢复终态化承接。
     const reasonDesc = closedReason ?? record.closedReason ?? "gc";
     logger.error(
@@ -194,7 +194,7 @@ export async function doFinalizeRecord(
   await cleanupWorktreeIfBound(deps, record);
 
   // pending-notifications：终态注销（只记 registry 状态，通知由 BgNotifier 发）
-  // [W4 发射点枚举归属①] 注销合法发射点枚举（设计 D2）第 ① 处：subagent record
+  // [W4 发射点枚举归属①] 注销合法发射点枚举（设计 D2）第 ① 处：subagent 子代理
   // 终态化（finalizeRecord 路径）。其余合法发射点：② = store
   // .settleTurn 簿记⑧（U5 收尾后编排层无直发；setPendingUnregister →
   // emitPendingUnregister 唯一发射）；③ workflow run 终局写入（dispatch 链
@@ -230,7 +230,7 @@ export async function doFinalizeRecord(
  *   - usage / retryAttempts — 回合落定 usage 快照（最终尝试值）与重试计数（P5 统计）。
  *   - observations — 观察性事实（引擎侧摘要——§3.3.10 分源表述：观察降级落
  *     此处，不改写 failure；交付谓词缺项在 worker 脚本侧执行不经本字段——落
- *     脚本结果 / run 终局帧 partialMembers / workflow_control missingDeliverables 三面）。
+ *     脚本结果 / run 终局事件 partialMembers / workflow_control missingDeliverables 三面）。
  *   - stderrTeePath — 失败回合的引擎诊断 tee 路径（AgentOutcome.stderrTeePath 透传，
  *     随回合落定事实落盘 → list evidence 装配；仅诊断引用，读侧不假设文件永存）。
  * fact 字段缺席 = 旧引擎形态——停因展示词回落回合成败判据派生（failed 回合 = failed /
@@ -260,20 +260,20 @@ export type SubagentTurnSettlementOutcome =
     };
 
 /**
- * 对话模式回合完成收尾：record 进 idle 态（非终态化，等待续聊）。
+ * 对话模式回合完成收尾：子代理进 idle 态（非终态化，等待续聊）。
  *
    * [U2a/B5] 回合结束记录全集（①-⑫）归属 store.settleTurn——本方法瘦身为编排薄壳。
  * 簿记语义（细节与 result 写入规则见 subagent-store.settleTurn 方法头）：
- *   - 不调 completeLegacyClosed（record 不冻结，保留 turns[] 等运行时状态供续聊累积）
- *   - 不调 store.archive（record 留内存，getMutable 可查、list 可见）
+ *   - 不调 completeLegacyClosed（子代理不冻结，保留 turns[] 等运行时状态供续聊累积）
+ *   - 不调 store.archive（子代理留内存，getMutable 可查、list 可见）
  *   - 不 cleanup worktree（保留对话模式工作目录）
  *   - **[B5/D3a] `.alive` 不再删除**——写权声明跨回合延续（release = 终态原语
- *     settleOut 单出口；回合结束 record 保持 idle 可续聊态、随时续聊 spawn 写同一
+ *     settleOut 单出口；回合结束子代理保持 idle 可续聊态、随时续聊 spawn 写同一
  *     sessionFile，删则回合后跨进程防御空窗）
  *   - [A3] 终态簿记已冻结（endedAt 已设）的调用由 store 内硬断言 fail-fast
  *     （翻活终态的调用即 bug——S7 防御），throw 先于 store 簿记⑧的注销发射
  *
- * @throws Error record 终态簿记已冻结（completeLegacyClosed 已跑）仍被调用（store.settleTurn
+ * @throws Error 子代理终态簿记已冻结（completeLegacyClosed 已跑）仍被调用（store.settleTurn
  *   内硬断言——冻结权威判据 = endedAt 已设，写点枚举与两构造性调用点论证见其方法头）。
  */
 export async function settleTurnToIdle(
@@ -284,8 +284,8 @@ export async function settleTurnToIdle(
   // 簿记①-⑫归属（含 A3 硬断言与⑨ reportSessionTransition entry 上报；⑩ stopReason
   // 展示位 / ⑪ 回合结束磁盘写点为 A-lite 增补 / ⑫ 回合结束 manifest 派生视图（B2 修复，
   // session-reader manifest 直读主路径数据源），见 subagent-store.settleTurn 方法头）。
-  // 返回 false = record 不在 store 内存（debug 留痕，无副作用）——两构造性调用点
-  //（Continuation 回合末分流 / settleOneShotTurn SP-5）的 record 均在内存，false 即
+  // 返回 false = 子代理不在 store 内存（debug 留痕，无副作用）——两构造性调用点
+  //（Continuation 回合末分流 / settleOneShotTurn SP-5）的子代理均在内存，false 即
   // 调用方 bug，留痕足够。
   deps.store.settleTurn(record.id, outcome);
 

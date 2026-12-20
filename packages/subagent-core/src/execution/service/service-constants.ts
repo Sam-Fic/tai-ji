@@ -22,7 +22,7 @@ export const PRIORITY_BACKGROUND = 1000;
 export const MS_PER_SECOND = 1000;
 export const SECONDS_PER_MINUTE = 60;
 
-/** 子进程自身 record id 的跨进程身份贯穿 env 名（父进程 spawn 子进程时注入，子进程
+/** 子进程自身子代理 id 的跨进程身份贯穿 env 名（父进程 spawn 子进程时注入，子进程
  *  initSession / recoverOrphansIfRootProcess 读取）。env 族机制全貌与兄弟常量
  *  （ENV_MAIN_SESSION_ID / ENV_DEPTH / ENV_ROOT_CWD，消费主体在聚合内）见
  *  session-baselines.ts。 */

@@ -7,7 +7,7 @@
  *   models.json providers keys；未占用沿用 base id，已占用生成强制递增序号 `${baseId}-<n>`，
  *   不允许自定义后缀）。三源均为 runtime 读取物，前端不重复判定（UI 只展示返回的实际 id）。
  * - 实例写路径零 pi 文件（R7/R8 构造不变量）：本文件对 models.json / auth.json 只有
- *   「删除链清理」与「白名单 pattern 维护」两类既有按 id 机制调用，不物化实例条目。
+ *   「删除链清理」与「白名单 pattern 维护」两类既有按 id 机制调用，不落盘实例条目。
  * - 删除链单点编排（R9）：复用既有按 id 机制（不自建第二份删除逻辑）——auth.json 清理
  *   （cleanAuthCredential）、extras + quota 副产物（cleanDeleteTail）、defaultModel 显式重选
  *   （pickEnabledDefaultModel）全部 import 自 provider-config-helper 同源单点；首实例
@@ -342,7 +342,7 @@ class InstanceRejected extends Error {
   }
 }
 
-/** 实例载荷构造（字段白名单；enabled 缺省 true 由读侧宽容读承载，不物化缺省字段）。 */
+/** 实例载荷构造（字段白名单；enabled 缺省 true 由读侧宽容读承载，不落盘缺省字段）。 */
 function buildInstance(id: string, baseId: ProviderId, input: CreateProviderInstanceInput): ProviderInstance {
   const instance: ProviderInstance = { id, instanceOf: baseId }
   if (input.name !== undefined) instance.name = input.name

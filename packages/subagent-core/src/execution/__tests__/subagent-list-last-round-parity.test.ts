@@ -38,7 +38,7 @@ const CORE_LAST_TURN_SAMPLE = {
   observations: [],
   // [有意偏差] core 独有：stderrTeePath = list 证据链字段（evidence 装配供源）。
   // [B4 已删除字段] swept（失联清点附注）派生视图随退役删除——读容忍位归
-  // subagent-events 帧字段（B0 #19），core 侧样例同步移除。
+  // subagent-events 事件字段（B0 #19），core 侧样例同步移除。
   stderrTeePath: "/tmp/tee.log",
 } as const satisfies SubagentLastTurnView;
 

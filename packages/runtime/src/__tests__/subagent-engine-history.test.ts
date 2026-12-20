@@ -39,8 +39,8 @@ describe('subagent-engine-history', () => {
  * 读取链本体（三级降级编排 + journal 重放 + 派生视图 + registry 分发）的守护测试在
  * core 侧 session-view-service.test.ts（降级链三分支 / 派生视图 parity / registry 分发 /
  * message_end error 记账）。本文件只断言 runtime 薄层的路由段契约：
- * - pi record → []（A1 守护：pi 历史走调用方 JSONL 直读链）
- * - 非 pi record 缺 handle → core 编排层防御式降级③级（结构兼容 shared Message）
+ * - pi 子代理 → []（A1 守护：pi 历史走调用方 JSONL 直读链）
+ * - 非 pi 子代理缺 handle → core 编排层防御式降级③级（结构兼容 shared Message）
  * - extractRecordEngine 路由判定（缺省 pi / 非空透传）
  */
 
@@ -57,8 +57,8 @@ function makeRecord(overrides: Partial<Subagent> = {}): Subagent {
   } as Subagent
 }
 
-describe('extractRecordEngine（record 路由段）', () => {
-  it('engine 缺失 / 非 string / 空串 → 缺省 pi（存量 record 零迁移）', () => {
+describe('extractRecordEngine（子代理路由段）', () => {
+  it('engine 缺失 / 非 string / 空串 → 缺省 pi（存量子代理零迁移）', () => {
     expect(extractRecordEngine(makeRecord())).toBe(DEFAULT_SUBAGENT_ENGINE)
     expect(extractRecordEngine(makeRecord({ engine: '' } as Partial<Subagent>))).toBe('pi')
     expect(
@@ -93,11 +93,11 @@ describe('extractRecordEngine（record 路由段）', () => {
 })
 
 describe('readEngineSubagentHistory（薄调用 core 单一实现）', () => {
-  it('pi record → []（pi 历史不走本链，调用方走 JSONL 直读）', async () => {
+  it('pi 子代理 → []（pi 历史不走本链，调用方走 JSONL 直读）', async () => {
     expect(await readEngineSubagentHistory(makeRecord(), '/tmp')).toEqual([])
   })
 
-  it('zcode record 缺 engineHandle → ③级 outcome-only（永不空数组，结构兼容 Message）', async () => {
+  it('zcode 子代理缺 engineHandle → ③级 outcome-only（永不空数组，结构兼容 Message）', async () => {
     const messages = await readEngineSubagentHistory(
       makeRecord({
         engine: 'zcode',
@@ -320,13 +320,13 @@ describe('subagent-extractor-engine', () => {
  * P5 分协议历史读取链单测（设计 D6 三级降级；W8 协议化反转后 runtime ①级 = 协议 read）。
  *
  * 覆盖：
- * 1. record 路由段：engine 缺省 pi（存量零迁移）/ zcode / 畸形值防御
- * 2. zcode record ①→②→③ 三级降级（[W8] ①级 = 协议 read，不再直读 sqlite——
+ * 1. 子代理路由段：engine 缺省 pi（存量零迁移）/ zcode / 畸形值防御
+ * 2. zcode 子代理 ①→②→③ 三级降级（[W8] ①级 = 协议 read，不再直读 sqlite——
  *    三个原 tier1 sqlite 直读用例改写为反转语义：db fixture 存在也不被读，发现
  *    被阻断（nodeModuleRoots: [] + 空 env）时确定降②/③级；白名单与 shared reader
  *    守护随逻辑留 core（session-view-service-zcode-dbpath.test.ts））
  * 3. journal 前缀白名单：越界路径（dataDir 外 / ../ 逃逸形态）拒绝且不读文件、降③级
- * 4. pi record → 空数组（调用方走现有 JSONL 直读链的契约，A1 守护）
+ * 4. pi 子代理 → 空数组（调用方走现有 JSONL 直读链的契约，A1 守护）
  *
  * engine/engineHandle 字段按并行任务契约防御式构造（shared Subagent 字段由该
  * 任务写入，落地前类型上不存在——测试用交叉类型模拟写侧产物）。
@@ -449,15 +449,15 @@ function writeJournal(lines: string[]): string {
   return file
 }
 
-describe('extractRecordEngine（record 路由段）', () => {
-  it('routes records without engine field to pi (存量零迁移)', () => {
+describe('extractRecordEngine（子代理路由段）', () => {
+  it('routes 子代理 without engine field to pi (存量零迁移)', () => {
     const record = zcodeRecord(undefined, undefined)
     delete (record as { engine?: string }).engine
     expect(extractRecordEngine(record)).toBe('pi')
     expect(DEFAULT_SUBAGENT_ENGINE).toBe('pi')
   })
 
-  it('routes zcode records by engine field', () => {
+  it('routes zcode 子代理 by engine field', () => {
     expect(extractRecordEngine(zcodeRecord(undefined))).toBe('zcode')
   })
 
@@ -502,7 +502,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   it('W8 反转：宿主库存量 dbPath 同样不直读——无 journal 时降③级 outcome-only', async () => {
     setRuntimeDiscoveryOptionsForTests({ nodeModuleRoots: [], env: {} })
     // homedir mock 指向 tmp 构造的宿主 HOME，db 建在 <home>/.zcode/cli/db/db.sqlite
-    // （存量 record 的绝对 dbPath 形态）——db 存在也未被读取：runtime 零 sqlite 通道
+    // （存量子代理的绝对 dbPath 形态）——db 存在也未被读取：runtime 零 sqlite 通道
     const hostHome = mkdtempSync(join(tmpdir(), 'sa-host-home-'))
     osHome.current = hostHome
     try {
@@ -691,7 +691,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 })
 
 describe('readEngineSubagentHistory（pi 契约）', () => {
-  it('returns empty array for pi records — caller keeps existing JSONL chain (A1)', async () => {
+  it('returns empty array for pi 子代理 — caller keeps existing JSONL chain (A1)', async () => {
     const record = zcodeRecord(undefined, 'pi')
     delete (record as { engineHandle?: unknown }).engineHandle
     await expect(readEngineSubagentHistory(record, dataDir)).resolves.toEqual([])

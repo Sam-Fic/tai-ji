@@ -19,7 +19,7 @@
  */
 
 /** workflow run 收敛通知的送达 customType。runtime event-interpreter 按它识别 run 完成
- *  并驱动 W18 workflow-record 失效信号；shared 完成通知 display 覆写集合亦按它收录。
+ *  并驱动 W18 workflow-子代理失效信号；shared 完成通知 display 覆写集合亦按它收录。
  *  与 SUBAGENT_BG_NOTIFY_CUSTOM_TYPE 通道互斥（互用会让失效信号误判通道语义）。 */
 export const WORKFLOW_RESULT_CUSTOM_TYPE = 'workflow-result' as const
 

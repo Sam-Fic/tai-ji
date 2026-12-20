@@ -238,7 +238,7 @@ function insertContentBlockByIndex(blocks: ContentBlock[], block: ContentBlock):
  * 块链表缺省初值（chat-log perf-batch）：无链表时以既有正文为首 chunk。
  *
  * 与 effects/delta-batch.ts 的 `initialChunks` 同规则——批路径与逐条路径必须共用同一初值，
- * 否则「快照物化 / 旧 runtime 带正文而无链表」的气泡在两条通道下偏移基准不同。
+ * 否则「快照固化 / 旧 runtime 带正文而无链表」的气泡在两条通道下偏移基准不同。
  */
 function initialChunks(existing: string): BlockChunks {
   return existing === '' ? { chunks: [], len: 0 } : { chunks: [existing], len: existing.length }
@@ -380,8 +380,8 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
   // [chat-log T-a2] 块闭合全量体记录（api.md 协议帧表）：实现体归位 effects/block-close.ts
   //（registry 只留接线，complete-streaming / finalized-rebuild 同款拆出先例——max-lines 红线）。
   'message.block_end': blockEndEffect,
-  // [chat-log perf-batch] 每 event-loop 拍一帧的增量批（transient 不进日志；records 段由
-  // runtime 侧另走 record 通道，本帧只承载 deltas / progress）。实现体归位
+  // [chat-log perf-batch] 每 event-loop 拍一帧的增量批（transient 不进日志；子代理段由
+  // runtime 侧另走子代理通道，本帧只承载 deltas / progress）。实现体归位
   // effects/delta-batch.ts（偏移门控 + chunks 链表 + 单次 commit 的单点）。
   'message.delta_batch': deltaBatchEffect,
 
@@ -401,7 +401,7 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
   // 的单帧翻译失败提示（MF-1-13：pi 流继续、turn 可能照常成功，失败帧不可终结 turn）。
   // [chat-log T-b2] liveOnly 直插点已删除：stream_warn 是 taiji runtime 自产提示，新设计
   // 由 runtime 同时产 `message.notice{kind:'stream-warn'}` 记录帧（T-b2 双发期），投影归
-  // effects/notice-record.ts——随 records 回放可达，切回 / 重连后仍在（原 liveOnly 行
+  // effects/notice-record.ts——随子代理回放可达，切回 / 重连后仍在（原 liveOnly 行
   // 重开即消失）。本帧保留至 perf-batch / 后续枝退役（托管定稿双发期同款处理）。
   'message.stream_warn': () => {
     // 投影由 notice 记录承担；本帧在双发期内不再直插（防同一提示两行）。
@@ -903,7 +903,7 @@ export function dispatchMessageEvent(
   const handler = messageEffects[msg.type as ServerMessageType]
   // msg.payload 是 ServerMessageMap 的联合（含 SystemPromptSnapshot 等 interface 类型，
   // 无 string index signature）。handler 内部统一用 readString 等安全窄化（见上方注释），
-  // 不依赖 index signature，故 cast 到 Record<string, unknown> 是安全的。
+  // 不依赖 index signature，故 cast 到Record<string, unknown> 是安全的。
   if (!handler) return warnUnregisteredFrame(msg.type, sessionId)
   const payload = msg.payload as Record<string, unknown>
   try {

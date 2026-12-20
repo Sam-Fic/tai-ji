@@ -6,20 +6,20 @@
 // 1. settleWorkflowRecord 收尾单点：CAS 通过 → exec.finalizeRecord 调用（closedReason
 //    透传）；CAS 拒绝（竞态抢先收尾）→ 静默跳过（现状检查语义）。
 // 2. settleOneShotTurn（RunOrchestration）workflow origin 分支：成功/aborted →
-//    record 终态化（idle + closedReason gc/cancelled）经收尾单点。
+//    子代理终态化（idle + closedReason gc/cancelled）经收尾单点。
 // 3. finalizeFailed / finalizeAborted（SubagentLifecycle）workflow origin 分支：失败/
 //    取消 → 同一收尾单点（静默吞失败路径的间接接入面）。
 // 4. 直写通道删除断言（机器检查）：读两个领地源文件断言 workflow origin 直写对
-//    （trySettleLegacyClosed(record + 内联 finalizeRecord 对）不再存在于
+//    （trySettleLegacyClosed(子代理 + 内联 finalizeRecord 对）不再存在于
 //    run-orchestration / subagent-lifecycle——收尾后唯一剩余点在持久化层 settle 原语。
 //
 // doFinalizeRecord 经 vi.mock 拦截（避免真实 manifest/archive 写侧）；journal 面
-// （pump 接线段）走 vitest no-op 防线（本文件不注入目录——断言范围在 record 终态，
+// （pump 接线段）走 vitest no-op 防线（本文件不注入目录——断言范围在子代理终态，
 // journal 写入 journal 记录已由 run-event-dispatch / terminal-actions-run-events 两文件锁定）。
 //
-// 整合来源（round 5-g 测试提速，主被测对象 = record 收尾链与读侧投影五面）：
+// 整合来源（round 5-g 测试提速，主被测对象 = 子代理收尾链与读侧投影五面）：
 //   agent-result-mapper.test.ts（结果映射）/ notify-host-ended-at.test.ts（通知载荷
-//   endedAt 物化）/ record-entry-collect.test.ts（v2 条目编解码）/ 
+//   endedAt 落盘）/ record-entry-collect.test.ts（v2 条目编解码）/ 
 //   run-and-finalize-window-dispose.test.ts（one-shot 窗口收尾配对）。
 // 否决未并：run-failure-worktree-cleanup（doFinalizeRecord 本体测试与本章
 // subagent-finalize mock 自噬，保独立）。
@@ -74,7 +74,7 @@ import { clearEngines } from "../engine/registry.ts";
 
 // ── helpers ──────────────────────────────────────────────────
 
-/** workflow origin 的 running record（真实两态机——CAS/终态断言全真）。 */
+/** workflow origin 的 running 子代理（真实两态机——CAS/终态断言全真）。 */
 function makeWorkflowRecord(id: string): SubagentState {
   return createSubagentState(id, {
     agent: "reviewer",
@@ -141,7 +141,7 @@ describe("settleOneShotTurn 经收尾单点（workflow origin）", () => {
     return { orchestration, finalizeRecord };
   }
 
-  it("成功 → record idle + closedReason=gc + finalizeRecord('closed','gc')", async () => {
+  it("成功 → 子代理 idle + closedReason=gc + finalizeRecord('closed','gc')", async () => {
     const { orchestration, finalizeRecord } = makeOrchestration();
     const record = makeWorkflowRecord("sa-so-1");
 
@@ -195,7 +195,7 @@ describe("finalizeFailed / finalizeAborted 经收尾单点（workflow origin）"
     return lifecycle;
   }
 
-  it("finalizeFailed → record idle + closedReason=gc + 合成 failed result（不 re-throw）", async () => {
+  it("finalizeFailed → 子代理 idle + closedReason=gc + 合成 failed result（不 re-throw）", async () => {
     const lifecycle = makeLifecycle();
     const record = makeWorkflowRecord("sa-ff-1");
 
@@ -207,7 +207,7 @@ describe("finalizeFailed / finalizeAborted 经收尾单点（workflow origin）"
     expect(record.closedReason).toBe("gc");
   });
 
-  it("finalizeAborted → record idle + closedReason=cancelled", async () => {
+  it("finalizeAborted → 子代理 idle + closedReason=cancelled", async () => {
     const lifecycle = makeLifecycle();
     const record = makeWorkflowRecord("sa-fa-1");
 
@@ -261,7 +261,7 @@ describe("直写通道删除断言（grep 等价的机器检查）", () => {
     expect(source).toContain("settleWorkflowRecord(record, cancelledResult");
   });
 
-  it("收尾单点唯一性：trySettleLegacyClosed(record + finalizeRecord 委托仅存在于持久化层 settle 原语", () => {
+  it("收尾单点唯一性：trySettleLegacyClosed(子代理 + finalizeRecord 委托仅存在于持久化层 settle 原语", () => {
     // [D1 拆边 Class C] settleWorkflowRecord 下沉 execution/persistence/subagent-execution.ts
     // （记录级原语，零编排语义）——唯一剩余点在持久化层，编排层不再持有写侧。
     const record = fs.readFileSync(path.join(here, "../persistence/subagent-execution.ts"), "utf8");
@@ -431,9 +431,9 @@ describe("mapToWorkflowAgentResult (D-A10)", () => {
 });
 // 来源段：notify-host-ended-at.test.ts
 //
-// [U8 / 设计 §3.3 D5 耗时来源] toNotifyRecord 的 endedAt 物化域单测：
+// [U8 / 设计 §3.3 D5 耗时来源] toNotifyRecord 的 endedAt 落盘域单测：
 //   1. running 回合结束（生产 settleTurn 收尾形态：status="idle" ∧ 无 closedReason）→
-//      载荷含 number 型 endedAt（物化前恒 undefined——bg-notify 边界行的耗时恒不显）；
+//      载荷含 number 型 endedAt（落盘前恒 undefined——bg-notify 边界行的耗时恒不显）；
 //   2. ~~批成员（batchMember=true，closed 载荷形态）~~ [collect 退役 merge] 用例随
 //      批机制删除（toNotifyRecord 收窄单参）；
 //   3. legacyClosed（status="idle" ∧ closedReason 有值）保持原值透传（有则透传、
@@ -442,8 +442,8 @@ describe("mapToWorkflowAgentResult (D-A10)", () => {
 //   4. 快照已有 endedAt 优先于派生时刻（settleTurnFailed / drain-drop 两条自带
 //      endedAt 的既有构造路径保真）；
 //   5. 派生边界一次完成：返回对象固定，时钟推进不追涨（新派生视图才取新时钟）；
-//   6. record 内存零触碰：不写回 record.endedAt（「终态冻结信号」不变量）；
-//   7. 收尾提示投递链（notifyClosed）复用同一映射：idle 写入 journal 记录形态物化 endedAt，
+//   6. 子代理内存零触碰：不写回 record.endedAt（「终态冻结信号」不变量）；
+//   7. 收尾提示投递链（notifyClosed）复用同一映射：idle 写入 journal 记录形态落盘 endedAt，
 //      载荷形态由入口固定 closed。
 //
 // 时钟：vi.useFakeTimers({ toFake: ["Date"] })——只 fake Date，不碰真实定时器
@@ -475,7 +475,7 @@ function makeHost(pi: PiLike | null = null): NotifyHost {
   });
 }
 
-describe("[U8] 物化域 = running 回合结束 + 批成员", () => {
+describe("[U8] 落盘域 = running 回合结束 + 批成员", () => {
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -485,7 +485,7 @@ describe("[U8] 物化域 = running 回合结束 + 批成员", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
-  it("running 回合结束载荷物化 endedAt = 派生时刻", () => {
+  it("running 回合结束载荷落盘 endedAt = 派生时刻", () => {
     const host = makeHost();
     const record = makeEndedAtRecord("sa-round-idle", { status: "idle" });
     // 生产形态前提：settleTurn 不写内存 endedAt（「终态冻结信号」）——载荷缺值即本单元根因。
@@ -499,7 +499,7 @@ describe("[U8] 物化域 = running 回合结束 + 批成员", () => {
     expect(notify!.endedAt).toBe(FROZEN_NOW);
   });
 
-  it("物化域内快照已有 endedAt 优先透传（不覆写为派生时刻）", () => {
+  it("落盘域内快照已有 endedAt 优先透传（不覆写为派生时刻）", () => {
     const host = makeHost();
     const turnTerminal = makeEndedAtRecord("sa-has-ended", { status: "idle", endedAt: 4242 });
     expect(host.toNotifyRecord(turnTerminal)!.endedAt).toBe(4242);
@@ -532,7 +532,7 @@ describe("[U8] 域外分支不合成新值（原值透传）", () => {
   });
 });
 
-describe("[U8] 派生边界一次完成 + record 内存零触碰", () => {
+describe("[U8] 派生边界一次完成 + 子代理内存零触碰", () => {
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -549,15 +549,15 @@ describe("[U8] 派生边界一次完成 + record 内存零触碰", () => {
 
     vi.setSystemTime(FROZEN_NOW + AN_HOUR_MS);
 
-    // 物化 = 边界一次求值（非 getter / 延迟计算）——已返回对象不随读取时刻增长。
+    // 落盘 = 边界一次求值（非 getter / 延迟计算）——已返回对象不随读取时刻增长。
     expect(notify!.endedAt).toBe(FROZEN_NOW);
-    // 每次派生视图独立物化：新派生视图取当时时钟。
+    // 每次派生视图独立落盘：新派生视图取当时时钟。
     expect(host.toNotifyRecord(makeEndedAtRecord("sa-fixed-2", { status: "idle" }))!.endedAt).toBe(
       FROZEN_NOW + AN_HOUR_MS,
     );
   });
 
-  it("endedAt 不写回 record 内存（「终态冻结信号」不变量）", () => {
+  it("endedAt 不写回子代理内存（「终态冻结信号」不变量）", () => {
     const host = makeHost();
     const turnTerminal = makeEndedAtRecord("sa-mem", { status: "idle" });
     const legacy = makeEndedAtRecord("sa-mem-legacy", { status: "idle", closedReason: "gc" });
@@ -580,7 +580,7 @@ describe("[U8] 收尾提示投递链复用同一映射（notifyClosed）", () =>
   afterEach(() => {
     vi.useRealTimers();
   });
-  it("idle 写入 journal 记录形态送达：endedAt 物化（收尾时刻 ≈ 结束时刻）+ 载荷固定 closed", () => {
+  it("idle 写入 journal 记录形态送达：endedAt 落盘（收尾时刻 ≈ 结束时刻）+ 载荷固定 closed", () => {
     const pi = makePi();
     const host = makeHost(pi);
 
@@ -751,7 +751,7 @@ describe("v2 播种辅助：SubagentView → 现行主 session 条目族", () =>
     });
     const revived = JSON.parse(serialize(entry)) as Record<string, unknown>;
     expect(revived).toMatchObject({ v: 2, kind: "registered", id: "sa-1", origin: "workflow" });
-    // 顶层 record：无父、无 step、无 parentRunId → 键缺省。
+    // 顶层子代理：无父、无 step、无 parentRunId → 键缺省。
     const top = JSON.parse(serialize(v2RegisteredEntry(makeRecord()))) as Record<string, unknown>;
     expect("parentSubagentId" in top).toBe(false);
     expect("parentRunId" in top).toBe(false);
@@ -880,7 +880,7 @@ describe("classifySubagentEntryData（v2-only）", () => {
 
 // ── [subagent-detail-model-info] modelSource 写侧（直测生产写侧——测试播种 helper
 //    v2-record-entry 不派生该字段，绕开以锁生产行为）─────────────────────────────
-describe("modelSource 写侧：注册/终态条目与 created 帧同域派生视图", () => {
+describe("modelSource 写侧：注册/终态条目与 created 事件同域派生视图", () => {
   it("注册条目：modelSource 在场落键 + 缺省不落键", () => {
     const entry = toRegisteredEntryData({
       id: "sa-1",
@@ -937,7 +937,7 @@ describe("modelSource 写侧：注册/终态条目与 created 帧同域派生视
     expect("modelSource" in noSource).toBe(false);
   });
 
-  it("created 帧载荷：modelSource 同域（与 model/thinkingLevel 同款缺省不落键）", () => {
+  it("created 事件载荷：modelSource 同域（与 model/thinkingLevel 同款缺省不落键）", () => {
     const payload = buildCreatedEventPayload({
       startedAt: 1000,
       id: "sa-1",
@@ -984,7 +984,7 @@ const wdSuccessResult: SubagentResult = {
   toolCalls: [],
 };
 
-/** origin=tool 的 record（executeAndAwait 的 record 形态；mode/ExecutionMode 已随
+/** origin=tool 的子代理（executeAndAwait 的子代理形态；mode/ExecutionMode 已随
  *  [Batch B-4] 删除——runAndFinalize 恒走池槽路径，getPool 由 stub 承载）。 */
 function makeToolRecord(id: string): SubagentState {
   return createSubagentState(id, {
@@ -1147,7 +1147,7 @@ function modelOverride(seq: number): SubagentEvent {
   };
 }
 
-/** 一回合完整生命周期的帧序列（带 seq 单调）。 */
+/** 一回合完整生命周期的事件序列（带 seq 单调）。 */
 function lifecycle(): SubagentEvent[] {
   return [
     created(1),
@@ -1160,7 +1160,7 @@ function lifecycle(): SubagentEvent[] {
   ];
 }
 
-describe("deriveSubagentStatusFromEvents：状态承载帧决定投影", () => {
+describe("deriveSubagentStatusFromEvents：状态承载事件决定投影", () => {
   it("逐点派生：created=running / round-started=running / round-idle=idle / settled=idle / reopened=idle", () => {
     const events = lifecycle();
     const expected = ["running", "running", "idle", "running", "idle", "idle", "idle"];
@@ -1169,7 +1169,7 @@ describe("deriveSubagentStatusFromEvents：状态承载帧决定投影", () => {
     }
   });
 
-  it("记录帧（subagent-bound / subagent-model-override）不改投影", () => {
+  it("记录事件（subagent-bound / subagent-model-override）不改投影", () => {
     const base = [created(1), turnStarted(2, 1)];
     const withAccounting: SubagentEvent[] = [
       ...base,
@@ -1191,7 +1191,7 @@ describe("deriveSubagentStatusFromEvents：状态承载帧决定投影", () => {
     expect(deriveSubagentStatusFromEvents([])).toBe("running");
   });
 
-  it("增量 fold 续接投影：以既有 state 为初值，续读记录帧后仍保持 idle", () => {
+  it("增量 fold 续接投影：以既有 state 为初值，续读记录事件后仍保持 idle", () => {
     const throughIdle = lifecycle().slice(0, 3);
     const initial = foldSubagentEvents(throughIdle);
     expect(initial.status).toBe("idle");
@@ -1212,7 +1212,7 @@ describe("checkSubagentStatusProjection / assertStatusProjection：正常相等�
     expect(runningVerdict.lastEventType).toBe("subagent-turn-started");
   });
 
-  it("构造不一致（events 说 idle、record 说 running）→ 报红，不静默通过", () => {
+  it("构造不一致（events 说 idle、子代理说 running）→ 报红，不静默通过", () => {
     const verdict = checkSubagentStatusProjection({ id: "sa-d2", status: "running" }, lifecycle().slice(0, 3));
     expect(verdict.ok).toBe(false);
     expect(verdict.actual).toBe("running");
@@ -1220,13 +1220,13 @@ describe("checkSubagentStatusProjection / assertStatusProjection：正常相等�
     expect(verdict.lastEventType).toBe("subagent-turn-ended");
   });
 
-  it("构造反向不一致（events 说 running、record 说 idle）→ 报红", () => {
+  it("构造反向不一致（events 说 running、子代理说 idle）→ 报红", () => {
     const verdict = checkSubagentStatusProjection({ id: "sa-d2", status: "idle" }, throughSecondTurnStarted);
     expect(verdict.ok).toBe(false);
     expect(verdict.expected).toBe("running");
   });
 
-  it("空事件流 + record idle → 报红（出生即 running）", () => {
+  it("空事件流 + 子代理 idle → 报红（出生即 running）", () => {
     expect(checkSubagentStatusProjection({ status: "idle" }, []).ok).toBe(false);
   });
 

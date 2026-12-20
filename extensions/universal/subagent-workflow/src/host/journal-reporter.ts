@@ -6,10 +6,10 @@
 // core 闭包红线只约束 core（出口回调由 core 的 journal-notify 注入，见组合根
 // workflow-events.ts 的 setJournalAppendListener 接线）。
 //
-// 链路：core journal 落盘提交点（run 域 terminal-actions / record 域 subagent-store
+// 链路：core journal 落盘提交点（run 域 terminal-actions / 子代理域 subagent-store
 // 族）→ notifyJournalAppended（同步回调）→ 本 reporter（事件按 (domain, fileKey)
 // 分组合并 → select 通道帧，title = SUBAGENT_JOURNAL_MARKER）→ runtime event-adapter
-// marker 路由 → session-records 派生视图（applyJournalReport）。
+// marker 路由 → session-子代理派生视图（applyJournalReport）。
 //
 // 语义（设计 §3.3）：单帧报告覆盖一个文件（fileKey 单数）；事件 = 刚落盘的行对象
 // （seq 已分配），不做水位协商——去重与缺口判定归消费方（fold seq 单调检查构造性

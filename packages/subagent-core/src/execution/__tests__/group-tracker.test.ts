@@ -153,7 +153,7 @@ describe("边沿 → due → 交付触发", () => {
     const { tracker, deliveries } = makeTracker([
       { customType: "subagent-group-notify", details: { groupId: "g1", members: [{ subagentId: "sa-b", reopenGeneration: 0, turn: 1 }] } },
     ], "sa-parent");
-    // 顶层进程 baseline=sa-parent 形态下，无父 record 不属本派发者 → 不入表不交付。
+    // 顶层进程 baseline=sa-parent 形态下，无父子代理不属本派发者 → 不入表不交付。
     tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", parentSubagentId: undefined, status: "idle", turnIndex: 1 }), "turn-ended");
     expect(tracker.memberCount("g1")).toBe(0);
     expect(deliveries).toHaveLength(0);

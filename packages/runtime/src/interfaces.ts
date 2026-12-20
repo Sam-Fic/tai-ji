@@ -257,7 +257,7 @@ export interface ISessionService {
   /**
    * 获取 session 派生的 subagent 列表（从主 session JSONL 的 subagent toolCall/toolResult 提取）。
    * 纯磁盘读取，不依赖 pi 进程活跃。文件不存在或无 subagent 调用时返回空数组。
-   * [RT-4#8] 返回结构化结果：oversize=true（文件 >32MB 预检阈值）时 records 恒空——
+   * [RT-4#8] 返回结构化结果：oversize=true（文件 >32MB 预检阈值）时子代理恒空——
    * 「列表不可用」与「无 subagent」显式分形（reply 透传 oversize 供面板降级提示）。
    */
   getSubagents(sessionId: string): Promise<OversizeAwareResult<Subagent>>
@@ -270,7 +270,7 @@ export interface ISessionService {
   getSubagentHistory(sessionId: string, subagentId: string): Promise<{ messages: Message[]; truncated: boolean }>
   /**
    * 运行中 subagent 流状态只读快照（B2 subagent-stream-chunk §4.1，session.getSubagentStreamState
-   * RPC 后端）。found=false = 该 record 当前无进行中流（未开始 / 已定稿 / 无在管 tee），
+   * RPC 后端）。found=false = 该子代理当前无进行中流（未开始 / 已定稿 / 无在管 tee），
    * 此时 msgSeq/lastDeltaSeq 恒 0、lines 恒空数组——协议合法回执，非错误（无独立错误码
    * 词表）。同步内存读（SubagentTee 三元组单次读出，构造性一致无锁）。
    */
@@ -401,11 +401,11 @@ export interface ISessionService {
    */
   applyContextUpdate(sessionId: string, inputTokens: number, totalTokens?: number): void
   /**
-   * W18（data-source-governance P3.1）：自描述 record entry（subagent-record /
-   * workflow-record）失效信号唯一入口（interpreter 经组合根注入；entry_appended 主信号
+   * W18（data-source-governance P3.1）：自描述子代理 entry（subagent-record /
+   * workflow-子代理）失效信号唯一入口（interpreter 经组合根注入；entry_appended 主信号
    * + subagent/workflow 事件兜底信号汇于此）。只做失效（防抖调度），事件 payload 不进
    * 数据缓存——数据写路径唯一 = journal 派生视图重算（applyEntryBatch 双源单点合并，
-   * session-records 同口径）。
+   * session-子代理同口径）。
    */
   invalidateRecordEntries(sessionId: string, customType: string): void
   /**

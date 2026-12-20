@@ -3,7 +3,7 @@
 // 真文件系统 + 真线程协作测试（mkdtemp 自建自清；TAIJI_AGENT_DATA_DIR 指向临时目录）
 // → 集成池（TAIJI_TEST_INTEGRATION=1 真跑；登记表 test-guard/integration-fs-pool.json）。
 // 覆盖（api.md 面板数据通道契约的引擎侧三条）：
-// - 订阅先于写入则事件全收（seq 严格 +1 无缺口，首帧 run.created 在场）
+// - 订阅先于写入则事件全收（seq 严格 +1 无缺口，首事件 run.created 在场）
 // - 后订阅补读 statusView 无重复（磁盘 journal 与已收事件按 seq 对账同集）
 // - 每次提交恰一次发布（活跃 appendAndSync 与非活跃 editJournal 两路；按 seq 去重）
 // - 订阅器异常不反向改变执行（throw 被吞，run 照常落 run.settled）
@@ -107,7 +107,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`Workflow2Engine onJournalEvent 提�
 		rmSync(rig, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 	});
 
-	it("订阅先于写入则事件全收：seq 严格 +1、首帧 run.created 在场、订阅器异常不阻断执行", async () => {
+	it("订阅先于写入则事件全收：seq 严格 +1、首事件 run.created 在场、订阅器异常不阻断执行", async () => {
 		const { ports, received, throwState } = makePorts(2); // 第 2 条事件（首个派发窗口内）注入异常
 		const engine = new Workflow2Engine(ports);
 		const script = writeWorkflowScript(
@@ -178,7 +178,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`Workflow2Engine onJournalEvent 提�
 		const viewAfter = reduce(readEvents(path));
 		expect(viewAfter.modelOverride).toEqual({ provider: "prov", modelId: "model-a" });
 
-		// 提交恰一次：model.overridden 恰发布一次，seq = journal 第三条（首帧 + interrupted + overridden）。
+		// 提交恰一次：model.overridden 恰发布一次，seq = journal 第三条（首事件 + interrupted + overridden）。
 		const overrides = received.filter((e) => e.type === "model.overridden");
 		expect(overrides).toHaveLength(1);
 		expect(overrides[0]?.seq).toBe(3);

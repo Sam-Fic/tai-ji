@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// [D2] 领域类型路径单源检查：`execution/domain/` 是 record 域类型与词汇的**唯一权威路径**。
+// [D2] 领域类型路径单源检查：`execution/domain/` 是子代理域类型与词汇的**唯一权威路径**。
 //
 // 拦两类回退（都不需要语义判断，纯路径/名字面）：
 //   ① `execution/assembly/types.ts` 重新导出领域名（re-export shim 复活 → 路径双源）；

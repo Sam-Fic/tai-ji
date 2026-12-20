@@ -16,11 +16,11 @@
  *   回填通道——重启重放后撤销仍返回原始 segments）；
  * - `{"t":"ok","id":...,"at":...}`：已证实行（v13.1 新增）——重放以会话记录裁决命中
  *   后的已完成索引（省扫描用）。可丢加速索引（非第二事实源）：折叠只填 okIds、
- *   **不删 record**（否则重放无法重扫），索引丢失可重扫重建。
+ *   **不删子代理**（否则重放无法重扫），索引丢失可重扫重建。
  *
- * 读取 = 全量行序重放（后行覆盖前行）：record 建记录 / settled·ack 进终局集 / discard
- * 进弃置集 / meta 并入记录 meta / ok 进已证实集。同 id 先 discard 后 record = 记录复活
- * （新承诺覆盖弃置）；同 id 先 settled 后 record = 判重保持（终局集不撤销——宁可误吞
+ * 读取 = 全量行序重放（后行覆盖前行）：子代理建记录 / settled·ack 进终局集 / discard
+ * 进弃置集 / meta 并入记录 meta / ok 进已证实集。同 id 先 discard 后子代理 = 记录复活
+ * （新承诺覆盖弃置）；同 id 先 settled 后子代理 = 判重保持（终局集不撤销——宁可误吞
  * 不误重投，与内核 store.hasTerminal 注释口径一致）。
  *
  * 目录改名兼容（v13.1 B 档）：目录 `delivery-outbox/` → `delivery-records/` 的迁移由装配
@@ -50,7 +50,7 @@ export interface DiskStoreFs { // oe-exempt:20261017:framework:磁盘投递记�
 }
 
 /** 行型判别字段与记录行负载（文件格式契约，版本演进只加行型不改行义）。 */
-interface RecordLine { // oe-exempt:20261017:framework:投递记录 JSONL record 行形态（版本化行族，坏行容错读）
+interface RecordLine { // oe-exempt:20261017:framework:投递记录 JSONL 子代理行形态（版本化行族，坏行容错读）
   t: 'record'
   r: DeliveryStoreRecord
 }
@@ -74,13 +74,13 @@ interface MetaLine { // oe-exempt:20261017:framework:投递记录 JSONL meta 行
   id: string
   segments: unknown[]
 }
-/** 已证实行（v13.1）：重放裁决命中的已完成索引——可丢加速索引，折叠不删 record。 */
+/** 已证实行（v13.1）：重放裁决命中的已完成索引——可丢加速索引，折叠不删子代理。 */
 interface OkLine { // oe-exempt:20261017:framework:投递记录 JSONL ok 行形态（会话记录裁决命中的已完成索引）
   t: 'ok'
   id: string
   at: number
 }
-/** 行型族（五型：record / settled·ack 同族 / discard / meta / ok）。 */
+/** 行型族（五型：子代理 / settled·ack 同族 / discard / meta / ok）。 */
 type OutboxLine = RecordLine | SettledLine | DiscardLine | MetaLine | OkLine
 
 function isSettledLine(line: OutboxLine): line is SettledLine {
@@ -165,7 +165,7 @@ export function deliveryRecordsFileName(target: string): string {
 
 /**
  * 未结清投递承诺计数（v13.1 D1a close 回执 `pending:N` 口径的单一实现）：
- * records −（耐久终局 ∪ ok）。[C07-4 口径修正] 送达/撤销终局由内核 ack 在终局化时写
+ * 子代理 −（耐久终局 ∪ ok）。[C07-4 口径修正] 送达/撤销终局由内核 ack 在终局化时写
  * settled 行（finalizeEntry / drain），ok 行由重放裁决命中标记完成写（正常送达路径不写 ok）
  * ——只减 ok 会把已送达承诺恒计入未结清（close 回执与归档上报对任何有历史的会话恒误
  * 报）。settled-but-未落地（早 ack 窗，T9）不计入：恢复会话后由重放自动补投
@@ -198,7 +198,7 @@ export class DiskStoreReadError extends Error {
   }
 }
 
-/** record 行专检（r 存在性 + r.id 非空字符串 + r.payload 对象——构造期 TypeError 的两类穿透源）。 */
+/** 子代理行专检（r 存在性 + r.id 非空字符串 + r.payload 对象——构造期 TypeError 的两类穿透源）。 */
 function recordRowShapeError(r: unknown): string | undefined {
   if (typeof r !== 'object' || r === null) return 'record row missing r'
   const rid = (r as { id?: unknown }).id
@@ -250,7 +250,7 @@ export function createDiskDeliveryStore(deps: DiskDeliveryStoreDeps): DiskDelive
   function applyLine(line: OutboxLine): void {
     if (line.t === 'record') {
       records.set(line.r.id, line.r)
-      discardedIds.delete(line.r.id) // discard 后同 id 新 record 行 = 新承诺，记录复活
+      discardedIds.delete(line.r.id) // discard 后同 id 新子代理行 = 新承诺，记录复活
       return
     }
     if (isSettledLine(line)) {
@@ -264,12 +264,12 @@ export function createDiskDeliveryStore(deps: DiskDeliveryStoreDeps): DiskDelive
       return
     }
     if (line.t === 'ok') {
-      // 已证实行：只填 okIds，**不删 record**（重放以会话记录裁决，ok 丢失可重扫）
+      // 已证实行：只填 okIds，**不删子代理**（重放以会话记录裁决，ok 丢失可重扫）
       okIds.add(line.id)
       return
     }
-    // meta 行：segments 并入记录 meta。无 record 在册的 meta 行直接丢弃不保留（此处
-    // 无 else、无暂存结构）；归并恒命中由调用序保证——record 行在条目受理前已 persist
+    // meta 行：segments 并入记录 meta。无子代理在册的 meta 行直接丢弃不保留（此处
+    // 无 else、无暂存结构）；归并恒命中由调用序保证——子代理行在条目受理前已 persist
     // 落盘（耐久承诺先于投递尝试），meta 行只来自提交侧受理后的 attachSegments，恒后到
     const record = records.get(line.id)
     if (record) {

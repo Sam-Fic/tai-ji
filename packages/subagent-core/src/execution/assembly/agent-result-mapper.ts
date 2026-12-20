@@ -29,7 +29,7 @@ const TOOL_ARGS_JSON_MAX_CHARS = 500;
  *   toolCalls (ToolCall[])            → toolCalls (ToolCallEntry[]: name/input)
  *
  * @param r subagents 管道产出的 SubagentResult（runSpawn/collectResult 出口形状）
- * @param subagentId 本调用的 record id（[conformance MF-6] 可选——调用方从 record 透传，
+ * @param subagentId 本调用的子代理 id（[conformance MF-6] 可选——调用方从子代理透传，
  *   经 AgentResult.subagentId 进 workflow2 StepDispatchResult.memberSubagentId；缺省不落键）
  * @returns workflow 编排层消费的 SubagentResult（executeAgentCall/finalizeCall 入参形状）
  */
@@ -47,7 +47,7 @@ export function mapToWorkflowAgentResult(
     durationMs: r.durationMs,
     sessionId: r.sessionId,
     sessionFile: r.sessionFile,
-    // [conformance MF-6] record id 透传（GUI 成员详情入口的定位键）。
+    // [conformance MF-6] 子代理 id 透传（GUI 成员详情入口的定位键）。
     ...(subagentId !== undefined ? { subagentId } : {}),
     usage: r.usage ? mapUsage(r.usage, r.turns) : undefined,
     toolCalls: r.toolCalls ? mapToolCalls(r.toolCalls) : undefined,

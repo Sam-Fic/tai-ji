@@ -23,9 +23,9 @@
 //      （`groupId?: string` 或 `groupId: string | undefined`）——不变量 G2「一个
 //      subagent 至多属一组」的可判定形态：单值字段；数组/映射/集合形态（多组）
 //      一律不匹配声明正则即红。
-//   R3 G1 写点唯一性（文本级兜底）：`groupId` 的帧写入只允许 buildCreatedEventPayload
+//   R3 G1 写点唯一性（文本级兜底）：`groupId` 的事件写入只允许 buildCreatedEventPayload
 //      一处（条件 spread 形态）——created 即创建期，别处落键 = 违反「组身份不可变、
-//      只写一次」。管线透传位的读侧 spread / 投影赋值不受本条约束（只拦「写帧」）。
+//      只写一次」。管线透传位的读侧 spread / 投影赋值不受本条约束（只拦「写事件」）。
 //
 // 退出码：0 全绿 / 1 白名单外出现或声明锚点破坏。
 // 接线：pre-commit（.githooks/install-hooks.sh，锚点路径 staged 触发，对齐 B0
@@ -56,7 +56,7 @@ const DECLARATION_SITES = [
   },
   {
     id: "event",
-    what: "SubagentCreatedEvent.groupId（事件帧，旧帧缺席 = 不成组）",
+    what: "SubagentCreatedEvent.groupId（事件，旧事件缺席 = 不成组）",
     file: "packages/subagent-core/src/execution/persistence/subagent-events.ts",
     decl: "groupId?: string;",
   },
@@ -87,7 +87,7 @@ const DECLARATION_SITES = [
 ];
 
 /**
- * 单源管线透传位（M1 全量——写帧单点、fold 读入、manifest 双向投影、内存源派生、
+ * 单源管线透传位（M1 全量——写事件单点、fold 读入、manifest 双向投影、内存源派生、
  * list 投影、创建参数面、wire 投影）。M1 后新增任何 groupId 出现文件必须登记本表
  * 并附 why；散落消费（读取 groupId 做行为判定）在 M1 是契约违反，直接红。
  */
@@ -146,7 +146,7 @@ const GROUP_ID_RE = /\bgroupId\b/;
  */
 const SINGLE_VALUE_DECL_RE = /^(?:readonly\s+)?groupId\?\s*:\s*string(?:\s*\|\s*undefined)?\s*;?$/;
 
-/** R3 帧写点判据：条件 spread 形态（buildCreatedEventPayload 单点）。 */
+/** R3 事件写点判据：条件 spread 形态（buildCreatedEventPayload 单点）。 */
 const FRAME_WRITE_SNIPPET = "record.groupId !== undefined ? { groupId: record.groupId } : {}";
 
 function listSourceFiles(root) {
@@ -230,17 +230,17 @@ function collectR3FrameWriteViolations() {
   const writerContent = readFileSync(writer, "utf8");
   if (!writerContent.includes(FRAME_WRITE_SNIPPET)) {
     violations.push(
-      `R3 subagent-created 帧写点漂移：buildCreatedEventPayload 的条件落键形态不在场——\n` +
+      `R3 subagent-created 事件写点漂移：buildCreatedEventPayload 的条件落键形态不在场——\n` +
         `    期望片段：${FRAME_WRITE_SNIPPET}\n` +
-        `    G1 = 组身份创建期一次写入；帧写入点漂移须更新本判据并确认仍单点。`,
+        `    G1 = 组身份创建期一次写入；事件写入点漂移须更新本判据并确认仍单点。`,
     );
   }
   const frameWriteOccurrences = collectR3SecondWriterSuspects();
   if (frameWriteOccurrences.length > 0) {
     violations.push(
-      `R3 第二帧写点嫌疑（构造 subagent-created 帧且出现 groupId）：\n` +
+      `R3 第二事件写点嫌疑（构造 subagent-created 事件且出现 groupId）：\n` +
         frameWriteOccurrences.map((f) => `    - ${f}`).join("\n") +
-        `\n  帧写入唯一合法宿主 = subagent-entry-write.ts 的 buildCreatedEventPayload。`,
+        `\n  事件写入唯一合法宿主 = subagent-entry-write.ts 的 buildCreatedEventPayload。`,
     );
   }
   return violations;
@@ -345,7 +345,7 @@ function selfTest() {
     ["groupId?: string | undefined;", true],
     ["groupId?: string[];", false],
     ["groupId?: Record<string, string>;", false],
-    // 非可选形态（无 ?）：违反 additive 缺席语义（旧帧/存量 record 无键必须合法），声明域不允许
+    // 非可选形态（无 ?）：违反 additive 缺席语义（旧事件/存量子代理无键必须合法），声明域不允许
     ["groupId: string;", false],
     ["groupId: string | undefined;", false],
     ["groupIds?: string[];", false],

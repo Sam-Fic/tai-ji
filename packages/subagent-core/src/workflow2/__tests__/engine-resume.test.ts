@@ -82,7 +82,7 @@ function makePorts(behaviors: Record<string, Behavior>, opts: { allowModels?: st
 }
 
 // 条件轮询带间隔 yield（同步忙等会饿死事件循环——worker 线程的 message 回调
-// 在轮询线程让出前永远得不到处理，journal 事件序即被冻结在首帧）。
+// 在轮询线程让出前永远得不到处理，journal 事件序即被冻结在首事件）。
 const POLL_INTERVAL_MS = 25;
 
 async function sleep(ms: number): Promise<void> {
@@ -254,7 +254,7 @@ return { x: x.value, y: y.value };
 		expect(settled?.outcome).toBe("failed");
 		expect(settled?.error).toContain("replay_mismatch");
 		// I4 收敛：在途 ny 在折叠视图中原子收敛为 cancelled（run.settled 应用即收敛，
-		// journal 不另写 step.settled(cancelled) 帧）——零 running 残留。
+		// journal 不另写 step.settled(cancelled) 事件）——零 running 残留。
 		const view = reduce(readEvents(journalPath));
 		expect(view.steps.get(1)?.status).toBe("cancelled");
 		expect([...view.steps.values()].filter((step) => step.status === "running")).toHaveLength(0);
@@ -642,7 +642,7 @@ return { a: a.value, b: b.value };
 		expect(await waitForEvent(journalPath, (e) => e.type === "step.started" && e.stepIndex === 1)).toBeDefined();
 		await engine.interruptRun(mainSessionId, run.runId, "shutdown", "thinking-only probe interrupt");
 
-		// 只换档位，不传 model：无历史覆盖时必须从首帧 spec.model 落全量两半
+		// 只换档位，不传 model：无历史覆盖时必须从首事件 spec.model 落全量两半
 		hold.value = false;
 		await engine.resumeRun({ mainSessionId, runId: run.runId, thinkingLevel: "high" });
 		const settled = (await waitForEvent(journalPath, (e) => e.type === "run.settled")) as

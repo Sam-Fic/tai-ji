@@ -528,13 +528,13 @@ const MUTATION_RPC_REGISTRY: readonly MutationRegistryEntry[] = [
     effectiveFields: ['providerId'],
   },
   // ── 分支二（workspace 域）：最近工作区列表 mutation——两条共用 reply
-  // 'workspace.recentList' { records, degraded? }，写入 recent-workspaces.json 后回读
+  // 'workspace.recentList' { records , degraded? }，写入 recent-workspaces.json 后回读
   // list() 终态列表，前端据 reply 直接更新 store（workspace-message-handler 一次往返
   // 热更新，无 reload 时序竞争）。degraded 是降级信封标记（入参非法 / 超 pin 上限拒绝），
   // optional 不入 effectiveFields（同 mcp ok:false 错误信封先例）。──
   {
-    // record：使用记账写（lastUsedAt/label 刷新 + LRU 淘汰），请求 cwd 原样存储（分支二），
-    // reply records = 写入 + 淘汰后的落盘终态列表。
+    // 子代理：使用记账写（lastUsedAt/label 刷新 + LRU 淘汰），请求 cwd 原样存储（分支二），
+    // reply 子代理 = 写入 + 淘汰后的落盘终态列表。
     type: 'workspace.record',
     branch: 'verbatim',
     contract: 'echo-value',
@@ -860,7 +860,7 @@ const SERVER_MESSAGE_MAP_BASE_BLOCK = extractBlock('export interface ServerMessa
  * subagent / workspace / project / aggregation 九域（mcp 为 pi-mcp-management 设计纳入——add/update/remove 是 mcp.json 配置
  * 状态 mutation；subagent 为 subagent-model-switch 设计纳入——setModel 是执行模型配置
  * mutation，renderer 持显示副本、回执含生效值字段；workspace 为最近工作区列表纳入——
- * record/setPinned 改 recent-workspaces.json 持久化状态，renderer 持列表副本、reply
+ * 子代理/setPinned 改 recent-workspaces.json 持久化状态，renderer 持列表副本、reply
  * 回写后终态列表；project 为 connection-datasync-ssot 写通道命令化纳入——四命令是
  * projects.json 持久化状态的 runtime 唯一写入口，renderer 持缓存视图副本、回执整表提交；
  * aggregation 为 provider-aggregation 设计纳入——saveRoute/deleteRoute 是 aggregation
@@ -1773,7 +1773,7 @@ describe('MUTATION_RPC_REGISTRY 清单检查（ADR-0065 / C-pi-14，D8 机器强
     // 设计内合法产出，同 mcp ok:false 错误信封不在断言范围）
     const subagentSetModelEffectiveModel: HasRequiredField<Extract<ServerMessageMap['subagent.modelSet'], { kind: 'effective' }>, 'effectiveModel'> = true
     const subagentSetModelEffectiveThinking: HasRequiredField<Extract<ServerMessageMap['subagent.modelSet'], { kind: 'effective' }>, 'effectiveThinkingLevel'> = true
-    // workspace 域（最近工作区列表）：echo-value 的 records 必需回显（degraded optional
+    // workspace 域（最近工作区列表）：echo-value 的子代理必需回显（degraded optional
     // 是降级信封标记，不入契约）
     const workspaceRecentListRecords: HasRequiredField<ServerMessageMap['workspace.recentList'], 'records'> = true
     // project 域（connection-datasync-ssot 写通道命令化）：ProjectCommandReply 的完整新

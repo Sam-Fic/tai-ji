@@ -12,10 +12,10 @@
 // [U4 / §3.2.3 准入判据单点] resume 资格从「形态枚举 gate」（closedReason ∈ 可重连集）
 // 切换为物理三件套：锚可解析性（isAnchorResolvable）+ 异进程探针
 //（findForeignLiveInstance）+ 归属匹配（mainSessionId / 直接父，编排层）。任何 idle
-// record 都是候选（万物可续——closedReason/stopReason 只是展示位）；锚不可解析不在此
+// 子代理都是候选（万物可续——closedReason/stopReason 只是展示位）；锚不可解析不在此
 // 拒绝——降级处置 = 同 id 带历史重开（markReopened），编排归 Continuation 派发检查
 //（磁盘重建源 = session 文件本身，冷查候选锚天然可解析；锚失效的现实触发范围 = 内存
-// idle record 的 transcript 被回收，发生在派发时点）。
+// idle 子代理的 transcript 被回收，发生在派发时点）。
 
 import * as fs from "node:fs";
 
@@ -32,7 +32,7 @@ import { isZcodeTranscriptRef } from "../domain/subagent-model.ts";
 
 const logger = getLogger("subagents");
 
-/** SP-2 冷路径按 id 查 record 的 collectRecords 扫描上限（全扫兜底的容量 cap）。
+/** SP-2 冷路径按 id 查子代理的 collectRecords 扫描上限（全扫兜底的容量 cap）。
  *  原定义于 subagent-service.ts，随冷查链搬移；Service.lookupRecordAnyState
  *  （全态查询）同样消费本常量。 */
 export const COLD_LOOKUP_SCAN_LIMIT = 1000;
@@ -44,7 +44,7 @@ export interface ColdLookupDeps {
   /** store 的磁盘全扫（内存未命中 / 索引未热时兜底）。rootFilter 恒 undefined
    *  （冷查不做 root 过滤——归属校验在候选定位之后，见 coldLookupForAction）。 */
   collectRecords: (limit: number, statusFilter: StatusFilter, rootFilter: undefined) => SubagentView[];
-  /** 重建 record 注册进内存 store。（[U2a/B4] register 已收编进 markResumed
+  /** 重建子代理注册进内存 store。（[U2a/B4] register 已收编进 markResumed
    *  ——生产链不调用（resume 回边经 markResumed 幂等再注册）；保留供编排层
    *  显式性与测试断言。） */
   register: (record: SubagentState) => void;
@@ -75,10 +75,10 @@ export interface AnchorProbeShape {
 }
 
 /**
- * [U6 / §3.2.6 要点 1/2] record → transcript 锚的派生单点（引擎中立判别联合）：
+ * [U6 / §3.2.6 要点 1/2] 子代理 → transcript 锚的派生单点（引擎中立判别联合）：
  *   - 显式 transcriptRef（markReopened 写侧 / 后续单元收编的 settle 写点）优先；
  *   - zcode：engineHandle.sessionRef {sessionId, dbPath} 双键齐 → zcode 锚（内存
- *     record 的引擎回填面即锚的单源，避免双写漂移——binding 快照收编归 U7）；
+ *     子代理的引擎回填面即锚的单源，避免双写漂移——binding 快照收编归 U7）；
  *   - pi：sessionFile 在 → pi 锚（现行载体）。
  * 三处皆缺 = 无锚（从未开跑的 entry-born / spawn 窗口期）→ undefined。
  */
@@ -138,7 +138,7 @@ function zcodeSessionEntryExists(dbPath: string, sessionId: string): boolean {
     }
   } catch (err) {
     // 查询异常（库不可读 / SQL 结构不符 / 驱动异常）≠「锚不存在」：消费方按 false 会把
-    // 该 record 判为锚失效并重开对话基线（换基线，代价大）。warn 带定位面（库路径 +
+    // 该子代理判为锚失效并重开对话基线（换基线，代价大）。warn 带定位面（库路径 +
     // sessionId）与恢复指向——排查方向是「会话库为何读不到」而非「会话被清了」。
     logger.warn(
       `[subagents] zcode 锚存在性查询异常（按锚失效降级 → 该 record 将重开对话基线；` +
@@ -170,7 +170,7 @@ export function isAnchorResolvable(record: AnchorProbeShape): boolean {
 
 /** [U4 / §3.2.3] 冷查候选谓词（findColdLookupCandidate 的候选形态判定，判据单点）。
  *
- *  两态状态机下任何 record 都是候选：running（内存接管形态）与 idle（回合收尾 /
+ *  两态状态机下任何子代理都是候选：running（内存接管形态）与 idle（回合收尾 /
  *  磁盘重建单规则产出——旧终态遗留位 closedReason 只是读侧兼容展示位，不参与
  *  资格判定）。形态枚举 gate（closedReason ∈ 可重连集）随「万物可续」消亡。
  *  准入检查（探针 / worktree / 归属）在候选定位之后统一执行。 */
@@ -188,7 +188,7 @@ function isColdLookupCandidate(r: SubagentView): boolean {
  *  resume 会 spawn 第二个 pi 子进程写同一 session JSONL（本代码最忌惮的双写者形态，
  *  v4 A-5/P7 事故模式）。marker 的 pid 是**宿主进程** pid（D3d 失实注释修正：写者 =
  *  宿主的写权声明 acquire——resume 回边 / 接管 / spawn 锚点确立，非子进程 pi
- *  自写），本进程持有的 running record 恒在内存（archive 才移出），可达本冷查分支的
+ *  自写），本进程持有的 running 子代理恒在内存（archive 才移出），可达本冷查分支的
  *  候选必然来自磁盘重建——探针命中即拒绝（ReopenDeniedError，唯一拒绝形态，
  *  错误含 pid 与恢复指引）。 */
 function findColdLookupCandidate(deps: ColdLookupDeps, id: string): SubagentView | undefined {
@@ -221,7 +221,7 @@ function findColdLookupCandidate(deps: ColdLookupDeps, id: string): SubagentView
 function assertAdmissionAllowed(found: SubagentView, id: string): void {
   if (found.worktree === true) {
     // [R5] 历史保全占位按锚形态分流：pi 锚 = session 文件路径，直接指出处；
-    // zcode record 无 sessionFile（历史由隔离会话库经 engineHandle.sessionRef 承载、
+    // zcode 子代理无 sessionFile（历史由隔离会话库经 engineHandle.sessionRef 承载、
     // 不随 worktree checkout 丢失），硬渲染 `${sessionFile}` 会产出 "at undefined"。
     // 拒绝语义本身不变，仅修文案占位的锚准确性。
     const historyNote =
@@ -245,7 +245,7 @@ function assertAdmissionAllowed(found: SubagentView, id: string): void {
   }
 }
 
-/** 磁盘候选重建为可变 record 并 register + 上报（coldLookupForAction 步骤 4）。 */
+/** 磁盘候选重建为可变子代理并 register + 上报（coldLookupForAction 步骤 4）。 */
 function resumeColdRecord(
   deps: ColdLookupDeps,
   found: SubagentView,
@@ -261,13 +261,13 @@ function resumeColdRecord(
     mainSessionId: found.mainSessionId,
     parentSubagentId: found.parentSubagentId,
     depth: found.depth,
-    // [modeless 波1] chatMode 水合丢弃：磁盘残留值不进内存 record（万物可续，
-    // message 资格只看引擎 conversation 能力轴，与 record 无关）。
+    // [modeless 波1] chatMode 水合丢弃：磁盘残留值不进内存子代理（万物可续，
+    // message 资格只看引擎 conversation 能力轴，与子代理无关）。
     // [round2-notify-fix 合并注] 分支侧的 chatMode/collectMode 冷水合不再适用：
     // [collect 退役] 原 sync 批成员身份迁登记态机制已整体删除，collectMode 字段
-    // 出 record，分支针对的「冷水合缺失绕过 messageHandler 硬拒」面结构性消亡。
+    // 出子代理，分支针对的「冷水合缺失绕过 messageHandler 硬拒」面结构性消亡。
     // [A3/S3 修复] 引擎域透传：跨重启重建不透传 engine 时 record.engine=undefined，
-    // resolveRoundEnginePort 按 record.engine ?? DEFAULT_ENGINE_ID 把 zcode record
+    // resolveRoundEnginePort 按 record.engine ?? DEFAULT_ENGINE_ID 把 zcode 子代理
     // 错投 pi 引擎（engine_not_found）。engine 属 identity 域经 createSubagentState 重建；
     // engineHandle 是可变回填域（run resolve 后回填的形态，不在 createSubagentState 签名），
     // 与 sessionFile 同列水合。
@@ -275,14 +275,14 @@ function resumeColdRecord(
     // [A3/S3 修复] 来源身份透传（同 engine 惯例走 createSubagentState 而非水合）：workflow 批
     // 成员收尾归档出内存后，message 冷 resume 漏传 origin 会让检查读 undefined 放行，
     // 成员真的收到消息并回话（违反 one-shot 批成员契约，S3 反向断言）。tool 来源
-    // record 两字段本就 undefined，透传无害。
+    // 子代理两字段本就 undefined，透传无害。
     origin: found.origin,
     parentRunId: found.parentRunId,
     // [conformance MF-1 / G1] 组身份透传（同 origin 惯例）：漏传则冷 resume 成员
     // record.groupId === undefined——GroupTracker.handleEdge 直接忽略（续聊新回合不触发
     // 交付）、四道单漏斗按成员级放行（成员级通知 + 成员级 pending 回潮，正是 §6.2 要
     // 消灭的形态）。前置：found 的磁盘重建源（索引 v5 / probeAndCache fold 补齐）已
-    // 携带 groupId——本透传只是把重建链已有的身份送进内存 record。
+    // 携带 groupId——本透传只是把重建链已有的身份送进内存子代理。
     ...(found.groupId !== undefined ? { groupId: found.groupId } : {}),
     controller: new AbortController(),
   });
@@ -296,7 +296,7 @@ function resumeColdRecord(
   // 读——先到先得无冲突）。
   const anchor = transcriptAnchorOf(found);
   if (anchor !== undefined) record.transcriptRef = anchor;
-  // [review round2] 跨重启 worktree 绑定丢失防护：原 record 创建时启用了 worktree 隔离
+  // [review round2] 跨重启 worktree 绑定丢失防护：原子代理创建时启用了 worktree 隔离
   //（session entry 的 worktree 标志），但 WorktreeHandle 不可序列化、重建后恒缺失。
   // 标记 hadWorktree，冷路径续回合检查据此拒绝续聊（防 spawn cwd 静默回落主 repo 破坏
   // 隔离——正是 worktree 要防的并发写冲突场景）。close 不受影响（close 收尾写入 journal 记录
@@ -305,8 +305,8 @@ function resumeColdRecord(
   // [U5 接管] 拒绝动作将改为自动重建 + patch 恢复（§3.2.5），检查语义届时重写。
   record.hadWorktree = found.worktree === true;
   // [subagent-model-switch §6.2/P7] 用户覆盖记录水合：磁盘候选（fold 派生视图 / 内存源
-  // 派生视图）携带的 modelOverride 随冷 resume 进内存 record——主 agent 重启后解析第 0 层
-  // 的恢复源（新 record 产物恒无覆盖，直接赋值即缺省回填语义）。
+  // 派生视图）携带的 modelOverride 随冷 resume 进内存子代理——主 agent 重启后解析第 0 层
+  // 的恢复源（新子代理产物恒无覆盖，直接赋值即缺省回填语义）。
   type MutableOverrideRecord = { -readonly [K in keyof SubagentState]: SubagentState[K] };
   if (found.modelOverride !== undefined) {
     (record as MutableOverrideRecord).modelOverride = found.modelOverride;
@@ -337,10 +337,10 @@ function resumeColdRecord(
  *
  *  [U4] allowReconnect 参数退役保留：两态下 idle 全候选（万物可续），message 专属的
  *  「可重连集把门」语义消亡——close/cancel 等其余 action 的冷查可见部分随之统一为
- *  「占用位可见即可操作」（对已收尾 record 操作 = 幂等收尾写入 journal 记录，符合新语义）。
+ *  「占用位可见即可操作」（对已收尾子代理操作 = 幂等收尾写入 journal 记录，符合新语义）。
  *  参数保留是因调用方 subagent-access.ts 的签名面（领地外）不做破坏性变更。
  *
- *  @returns 重建的 record；磁盘也无则 undefined
+ *  @returns 重建的子代理；磁盘也无则 undefined
  *  @throws ReopenDeniedError 候选被 worktree 绑定丢失 / 异进程活实例检查拦截
  *  @throws Error parentSubagentId 跨层不匹配（direct parent 错误，与外层校验同文案） */
 export function coldLookupForAction(
@@ -355,7 +355,7 @@ export function coldLookupForAction(
   assertAdmissionAllowed(found, id);
   // [review MF-9] 归属校验先于任何持久化副作用：coldLookup 是 getRecordForAction 的
   // 内存未命中分支，若先 resume/register/report 再由调用方抛归属错误，会在磁盘/
-  // 内存留下幽灵 running record + running transition entry（跨进程双 resume 窗口）。
+  // 内存留下幽灵 running 子代理 + running transition entry（跨进程双 resume 窗口）。
   // mainSessionId 不匹配 → 返回 undefined，由 getRecordForAction 抛统一「not found or
   // not owned」（不区分失败形态，防跨 session 探测）；parentSubagentId 跨层不匹配 →
   // 原样抛 direct parent 错误（与外层校验同文案，保留跨层导航指引）。

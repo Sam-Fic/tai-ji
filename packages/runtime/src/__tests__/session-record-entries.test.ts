@@ -1,5 +1,5 @@
 /**
- * W18 单测：record entry 派生缓存——get_entries 增量拉取编排（mock RPC 层）。
+ * W18 单测：子代理 entry 派生缓存——get_entries 增量拉取编排（mock RPC 层）。
  *
  * 验收对照（w18-acceptance 通过命令 3 / plan W18 验收标准 4）：
  * - 增量拉取：cursor 建立后失效 → client.getEntries(since=cursor)
@@ -25,7 +25,7 @@ import type { IPiEngine, IProcessManager } from '../services/ports/pi-engine.js'
 import type { BusClient } from '../services/message-bus/types.js'
 import { readActivePiEntries } from '../services/session/session-pi-entries.js'
 // [event-push-channel] journal 推送喂入生产路径路由（SessionService 构造期注册 sink）——
-// workflow 域派生信号唯一喂入源（E28 后 workflow2 不写主会话 workflow-record 条目）
+// workflow 域派生信号唯一喂入源（E28 后 workflow2 不写主会话 workflow-子代理条目）
 import { routeJournalReport } from '../services/session/journal-report-router.js'
 
 /** 收集型 mock ws（BusClient 契约）。 */
@@ -88,7 +88,7 @@ function subagentSettledEntry(id: string, entryId: string, extra: Record<string,
   }
 }
 
-/** v2 workflow-record 注册条目（E28 后派生视图不再扫描该族——fixture 仅用于钉「entry 通道不产 workflow 帧」拒读在场断言）。 */
+/** v2 workflow-子代理注册条目（E28 后派生视图不再扫描该族——fixture 仅用于钉「entry 通道不产 workflow 帧」拒读在场断言）。 */
 function workflowRegisteredEntry(runId: string, entryId: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     type: 'custom',
@@ -155,7 +155,7 @@ function received(ws: { sent: string[] }, type: string): ServerMessage[] {
   return ws.sent.map((s) => JSON.parse(s) as ServerMessage).filter((m) => m.type === type)
 }
 
-describe('W18：record entry 派生缓存——增量拉取编排（mock RPC 层）', () => {
+describe('W18：子代理 entry 派生缓存——增量拉取编排（mock RPC 层）', () => {
   beforeEach(() => {
     vi.useFakeTimers()
   })
@@ -175,7 +175,7 @@ describe('W18：record entry 派生缓存——增量拉取编排（mock RPC 层
       data: {
         entries: [
           subagentRegisteredEntry(sid, 'sa-1', 'e-1'),
-          // workflow-record 条目在场（拒读钉）：E28 后派生视图不再扫描该族条目
+          // workflow-子代理条目在场（拒读钉）：E28 后派生视图不再扫描该族条目
           workflowRegisteredEntry('wf-1', 'e-2'),
         ],
         leafId: 'e-2',
@@ -194,9 +194,9 @@ describe('W18：record entry 派生缓存——增量拉取编排（mock RPC 层
       sessionId: sid,
       subagents: [expect.objectContaining({ subagentId: 'sa-1', status: 'running' })],
     })
-    // workflow 帧不随 entry 通道产出（E28 收口：workflow2 不写主会话 workflow-record
+    // workflow 帧不随 entry 通道产出（E28 收口：workflow2 不写主会话 workflow-子代理
     // 条目，entry 扫描器族已拆——workflowUpdate 单源 = workflow2 journal 推送/冷读）。
-    // workflow-record 条目在场也不产帧 = 拒读在场的正向钉。
+    // workflow-子代理条目在场也不产帧 = 拒读在场的正向钉。
     const wfMsgs = received(ws, 'session.workflowUpdate')
     expect(wfMsgs).toHaveLength(0)
     // stateSnapshot last-value（重连恢复语义）：subagents 帧入快照

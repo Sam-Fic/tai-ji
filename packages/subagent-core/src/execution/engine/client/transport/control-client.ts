@@ -186,7 +186,7 @@ export class RuntimeControlClient {
             ? { parentSubagentId: identity.parentSubagentId }
             : {}),
           ...(identity.depth !== undefined ? { depth: identity.depth } : {}),
-          // [S-10] 自申报 record id（channel 树父链挂点）：run 触发的 open 携带，
+          // [S-10] 自申报子代理 id（channel 树父链挂点）：run 触发的 open 携带，
           // probe 先行的通道缺席（wire 可选扩展，runtime 侧 `?? null` 登记）。
           ...(identity.subagentId ? { subagentId: identity.subagentId } : {}),
         },

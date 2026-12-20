@@ -335,7 +335,7 @@ describe('session.getWorkflowRunEvents（§3.1-4 事件流拉取）', () => {
       'utf8',
     )
     const records = makeRecords()
-    // 两通道同码：按 ID 触达仅存旧 record 的 run 显式拒读（静态指引，无重试按钮语义）
+    // 两通道同码：按 ID 触达仅存旧子代理的 run 显式拒读（静态指引，无重试按钮语义）
     const eventsReply = await records.getWorkflowRunEvents(SID, RUN_ID)
     expect(eventsReply).toEqual({ sessionId: SID, runId: RUN_ID, code: 'legacy_format_unsupported', message: expect.any(String) })
     const dagReply = await records.getWorkflowDag(SID, RUN_ID)

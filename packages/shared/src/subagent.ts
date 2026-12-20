@@ -45,7 +45,7 @@ export type {
  *
  * [U6] legacy 兼容值（done/failed/cancelled/crashed/closed）已从类型范围删除：扩展写侧
  * U2 起不再产出，历史 session 数据的旧值在解析边界（runtime normalizeSubagentStatus
- * 归一 + record 派生视图）映射为两态 + stopReason/closedReason 展示位，renderer 永不见
+ * 归一 + 子代理派生视图）映射为两态 + stopReason/closedReason 展示位，renderer 永不见
  * legacy 值（D5「边界归一」）。编译期破坏性收窄（tsc 全量拦截消费方）。
  */
 export type SubagentStatus = 'running' | 'idle'
@@ -128,7 +128,7 @@ export const SUBAGENT_STATUS_COVERAGE_LOCK: _SubagentStatusCoversAll = true
  * 设计 §3.3 D6 三端锚点）。
  *
  * core ③级派生视图 content = `record.result ?? record.error ?? 本值`——本值仅在 result/error
- * 双缺时出现（运行中被杀等；failed record 的 error 文本是真实产出，不走本值）。
+ * 双缺时出现（运行中被杀等；failed 子代理的 error 文本是真实产出，不走本值）。
  * 三端锚定分工（改文案须三处同步，缺一即漂移）：
  * - core（subagent-core session-view-service.ts 的 outcomeOnlyMessages）：生产代码不
  *   import shared（双端复用约束），本地字面量/常量与本值同值 + 锚定注释；
@@ -197,7 +197,7 @@ export interface Subagent {
   /**
    * 派发期模型来源标注（subagent-detail-model-info 2026-10-15）：record.model 的来源
    * ——「派发时是显式指定还是缺省补缺」。与模型覆盖（modelOverride/热切）正交：本字段
-   * 只记录 spawn 时点来源，不随后续切换变化。additive：undefined（存量 record）=
+   * 只记录 spawn 时点来源，不随后续切换变化。additive：undefined（存量子代理）=
    * 来源未知，读侧不展示标注。注意：subagent-core 域内有逐字段等值的本地副本
    * （packages/subagent-core/src/execution/domain/subagent-model.ts 的 SubagentModelSource；
    * core 不依赖 @taiji/shared，双侧值域修改须同步
@@ -264,12 +264,12 @@ export interface Subagent {
    */
   stopReason?: string
   /** [modeless 波4·已删除字段] chatMode（对话模式标志）随 core 写侧停写一同消亡：万物可续后
-   * 「模式」不再是 record 状态——执行态细分（完成 vs 等续聊）无信息量，idle 统一按
+   * 「模式」不再是子代理状态——执行态细分（完成 vs 等续聊）无信息量，idle 统一按
    * 「有 result=完成」展示。旧 entry 携带的该键在 runtime 派生视图层被忽略（读侧容忍）。 */
   /**
    * record 来源身份（H2 W1，设计 subagent-workflow-record-unification §3.3 D1）：
    * 'tool' = 主 agent 经 subagent_start 工具手动派发；'workflow' = workflow 脚本 agent()
-   * 派发（生产写入方 W2 接线，W1 契约与过滤范围先行）。缺省（undefined，存量 record
+   * 派发（生产写入方 W2 接线，W1 契约与过滤范围先行）。缺省（undefined，存量子代理
    * 与未透传的派生视图）= 'tool' 语义，消费方零迁移——renderer 侧栏计数 / 后台工作指示
    * 按 `origin === 'workflow'` 负向过滤。
    */
@@ -277,32 +277,32 @@ export interface Subagent {
   /**
    * [W0 / D1] origin='workflow' 时所属 workflow run id（subagent-record entry data
    * 派生视图透传；与 origin/stepIndex 同族身份域）。runtime 合并派生视图按 (parentRunId,
-   * stepIndex) 关联 run 视图。additive：undefined（存量 record / tool 来源）零迁移。
+   * stepIndex) 关联 run 视图。additive：undefined（存量子代理 / tool 来源）零迁移。
    */
   parentRunId?: string
   /**
    * [W0 / D1] origin='workflow' 时在 run 内的步骤索引（单源 = pump dispatch 的
    * callId/taskIndex，entry data 派生视图透传）。additive：undefined（存量 entry / tool
-   * 来源）= 不参与 run 视图合并（无 stepIndex 的 record 不成行——旧 session 回落
+   * 来源）= 不参与 run 视图合并（无 stepIndex 的子代理不成行——旧 session 回落
    * trace-only 视图的检查判据）。
    */
   stepIndex?: number
   /**
    * [subagent-domain-redesign M1] 所属组 id（G1：创建期确定不可变；G2：单值字段至多
    * 一组）。权威源 = 事件流 subagent-created.groupId（fold 重建链），runtime 投影透传；
-   * 缺省（undefined，存量 record / tool 直派不带组）= 不成组，旧语义零迁移。string
+   * 缺省（undefined，存量子代理 / tool 直派不带组）= 不成组，旧语义零迁移。string
    * 而非字面量联合：组名值域校验归写入侧（GROUP_ID 词表，M2 接线），读侧不收窄。
    */
   groupId?: string
   /**
    * 实际执行引擎 id（P4 路由留痕，设计 D9①/D3：engine 三字段贯通）。缺省 = pi，
    * 由读侧映射（runtime subagent-engine-history 的 extractRecordEngine：undefined/
-   * 空串 → 'pi'，非空透传）——派生视图层只透传不填默认值，存量 record 零迁移。
+   * 空串 → 'pi'，非空透传）——派生视图层只透传不填默认值，存量子代理零迁移。
    * string 而非字面量联合：新引擎接入时 shared 契约不因类型收窄丢字段。
    */
   engine?: string
   /**
-   * 引擎续聊能力派生位（subagent-composer 2026-10-18）：该 record 的引擎声明支持
+   * 引擎续聊能力派生位（subagent-composer 2026-10-18）：该子代理的引擎声明支持
    * conversation 能力轴（native / cold）时 true——GUI 据此决定 drawer subagent 详情页
    * 出不出 composer 输入面（决策：按引擎声明出，不按引擎 id 硬编码）。权威源 =
    * runtime 投影层按引擎 manifest capabilities 派生（core engineConversationCapable，
@@ -339,7 +339,7 @@ export interface Subagent {
    * 回合落定事实快照（subagent-observability §3.3.3/§3.3.6——最近一回合的引擎事实，
    * 「上一回合怎么收尾」的 wire 契约；runtime 派生视图透传产出归 u3
    * session-records.ts / list 条目）。缺省（undefined）= 尚无已完成的回合（首回合在途 /
-   * 存量 record）。消费位：renderer 失败红点判据（红 = failure 非空且非 user.cancelled，
+   * 存量子代理）。消费位：renderer 失败红点判据（红 = failure 非空且非 user.cancelled，
    * §3.3.3⑥）与 SubagentTab/任务托盘 lastTurn 展示（u8）。
    */
   lastTurn?: SubagentLastTurn
@@ -424,7 +424,7 @@ export interface SubagentRecentEffectiveModel {
  *
  * 同构成败推导的单一权威在 subagent-core：deriveSettlementOutcome/projectSettlementOutcome
  * （packages/subagent-core/src/execution/persistence/subagent-execution.ts）。两处消费方
- * 均只读 record.outcome（notify() 派生边界按 deriveSettlementOutcome 物化），不再手写同构派生，
+ * 均只读 record.outcome（notify() 派生边界按 deriveSettlementOutcome 定值），不再手写同构派生，
  * 手写回写由 derive-closed-display-parity 系列测试拦截：
  * - TUI 渲染：extensions/universal/subagent-workflow/src/interface/gui/bg-notify-render.ts
  *   renderRecordLines 的 verb 派发（cancelled → cancelled / failed → failed / 其余 → finished）

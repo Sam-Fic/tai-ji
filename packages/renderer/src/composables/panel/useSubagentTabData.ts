@@ -30,7 +30,7 @@ import { DEFAULT_ENGINE_ID } from '@/constants/engine-icons'
 import { toErrorMessage } from '@taiji/core'
 
 export interface SubagentTabDataDeps {
-  /** 当前选中 subagent 的 record（组件 computed） */
+  /** 当前选中 subagent 的子代理（组件 computed） */
   currentRecord: ComputedRef<Subagent | null>
   /** 兜底派生视图的「无结果」文案（i18n key 由组件注入，composable 不绑 useI18n） */
   noOutcomeText: () => string
@@ -50,7 +50,7 @@ export interface SubagentTabDataDeps {
  */
 const STREAM_SCOPE = 'drawer:subagent'
 
-/** record 实际执行引擎（缺省映射 pi，与 runtime extractRecordEngine 同语义，D5） */
+/** 子代理实际执行引擎（缺省映射 pi，与 runtime extractRecordEngine 同语义，D5） */
 function recordEngine(record: Subagent): string {
   return record.engine || DEFAULT_ENGINE_ID
 }
@@ -113,7 +113,7 @@ export function useSubagentTabData(deps: SubagentTabDataDeps) {
     const history = await subagentStore.fetchAndInject(mainSessionId, subId, (id, msgs) => chatStore.seedSubagentHistory(id, msgs))
     // 空历史兜底判定顺序即优先级（drawer-blank-fix 设计 §7.2，顺序写死禁止颠倒）：
     // ① outcome 先行 → ② task 种入随后；①命中后分区非空 → ②自然跳过（靠分区空检查）。
-    // ① U4 A8 兜底：非 pi record 读链异常返回空（③级保底失效等异常形态）→ 客户端
+    // ① U4 A8 兜底：非 pi 子代理读链异常返回空（③级保底失效等异常形态）→ 客户端
     // outcome 派生视图顶上，详情页不白屏。pi 空结果行为不变（正常空 session 也可能是空）。
     const record = deps.currentRecord.value
     if (
@@ -125,7 +125,7 @@ export function useSubagentTabData(deps: SubagentTabDataDeps) {
       chatStore.setMessages(vid, outcomeFallbackMessages(record, deps.noOutcomeText()))
     }
     // ② task 种入判定随后（drawer-blank-fix 设计 §7.2）：空历史 × 分区空 × task 非空 →
-    // 种入 record.task 用户气泡（来自侧边栏已在 record，零额外 RPC 秒开初始态）。①命中或
+    // 种入 record.task 用户气泡（来自侧边栏已在子代理，零额外 RPC 秒开初始态）。①命中或
     // E-4 已派生（u1 空历史不擦）时分区非空 → 自然跳过，不加额外排除条件。
     // history.length === 0 即「空历史」前提（fetchAndInject 返回值消费点）；非 pi 无 outcome
     // 的 seed 可达场景 = runtime 磁盘扫描滞后窗口（设计 §5.1 变体）。
@@ -145,7 +145,7 @@ export function useSubagentTabData(deps: SubagentTabDataDeps) {
         },
       ])
     }
-    // 恒订阅（U8 scope token；E-4 R3 消解点：订阅时机与 record 状态机解耦）。
+    // 恒订阅（U8 scope token；E-4 R3 消解点：订阅时机与子代理状态机解耦）。
     // [B2 subagent-stream-chunk §4.3] 第 7 参 chunk 通道回调束：增量 chunk / 定稿水位 /
     // 接入拉取（触发点①在订阅建立后执行，时序上已处于 fetchAndInject entry 基线恢复之后）
     // 三入口接 chat store ops 面；失步拉取的执行器（subagentStreamPull）在 chat store 装配点注入。

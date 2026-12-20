@@ -718,7 +718,7 @@ afterEach(async () => {
   resetFakeEngines()
 })
 describe('control server × fd3 raw mirror（进程内桩）', () => {
-  it('镜帧到达 → tee 帧发布 + getStreamStateByRecord 可查；engine_close → record 释放', async () => {
+  it('镜帧到达 → tee 帧发布 + getStreamStateByRecord 可查；engine_close → 子代理释放', async () => {
     const published: Array<{ sid: string; msg: ServerMessage }> = []
     const server = await setupServer({ publish: (sid: string, msg: ServerMessage) => published.push({ sid, msg }) })
 
@@ -742,7 +742,7 @@ describe('control server × fd3 raw mirror（进程内桩）', () => {
     expect(published.some((p) => p.msg.type === 'subagent.stream_chunk' && p.sid === ROOT_SID)).toBe(true)
     expect(server.getStreamStateByRecord('sess-other', RECORD_ID)).toBeUndefined()
 
-    // 通道关闭：引擎准出 → engine_closed → 镜像 record 释放（查询 undefined）
+    // 通道关闭：引擎准出 → engine_closed → 镜像子代理释放（查询 undefined）
     engine.exitWith(0)
     await agent.waitForFrame((f) => f.kind === 'engine_closed', 'engine_closed')
     await waitFor(
@@ -768,10 +768,10 @@ describe('control server × fd3 raw mirror（进程内桩）', () => {
       'gap record degraded',
     )
     expect(server.getStreamStateByRecord(ROOT_SID, RECORD_ID)).toMatchObject({ degraded: true })
-    // 空洞帧未进 live 发布面（写侧丢弃的 record 无完整 live 流）
+    // 空洞帧未进 live 发布面（写侧丢弃的子代理无完整 live 流）
     expect(published.some((p) => p.msg.type === 'subagent.stream_chunk')).toBe(false)
 
-    // 通道 B：正常剧本（同连接，另一 record）不受通道 A 降级影响
+    // 通道 B：正常剧本（同连接，另一子代理）不受通道 A 降级影响
     const b = await openMirrorChannel(agent, fixtureFrames('rec-integration-mirror-b', false), 'ok-open')
     await waitFor(
       () => server.getStreamStateByRecord(ROOT_SID, 'rec-integration-mirror-b')?.found === true,

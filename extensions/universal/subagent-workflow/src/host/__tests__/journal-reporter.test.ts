@@ -141,7 +141,7 @@ describe("帧形状与单文件单帧（①使用者契约）", () => {
       { type: "agent-settled", ts: 3, seq: 3 },
     ]);
 
-    // 组间 FIFO：record 组随后
+    // 组间 FIFO：子代理组随后
     channel.settle(1, JOURNAL_REPORT_ACK);
     await advance(0);
     expect(channel.calls).toHaveLength(3);

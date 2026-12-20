@@ -1274,7 +1274,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       expect(spy).toHaveBeenCalledWith({ mainSessionId: "root-sess-connect", subagentId: ctx.subagentId });
       await fixture.cleanup();
 
-      // 续聊轮：record 锚沿用原 record（resume.subagentId 优先于新 subagentId）
+      // 续聊轮：子代理锚沿用原子代理（resume.subagentId 优先于新 subagentId）
       const resumed = makeEngine();
       const resumedSpy = vi.spyOn(resumed.client, "ensureConnected");
       const { ctx: ctxResume } = makeCtx({ mainSessionId: "root-sess-connect" });
@@ -1390,7 +1390,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   });
 
   describe("失败分界（运行中合成 vs prepare 期 reject）", () => {
-    it("运行中引擎崩溃 → 合成 error outcome（engine_crashed）+ 正常 handle（record 必须收尾）", async () => {
+    it("运行中引擎崩溃 → 合成 error outcome（engine_crashed）+ 正常 handle（子代理必须收尾）", async () => {
       const { engine, cleanup } = makeEngine(undefined, {
         args: [
           FAKE_ENGINE,
@@ -2627,7 +2627,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       // probe（生产链路 = RemoteEngine.probe({mainSessionId})，service 层权威根注入）：
       // 与 run 用同一 (socket, root) 键 → 不再以 env temp 根另建一条连接。
       await client.ensureConnected({ mainSessionId: "real-root" });
-      // run 同根 + record 锚：复用同一连接（无换代重连、无 engine_close grace 等待）。
+      // run 同根 + 子代理锚：复用同一连接（无换代重连、无 engine_close grace 等待）。
       await client.ensureConnected({ mainSessionId: "real-root", subagentId: "run-1" });
 
       const opens = server.frames.filter((f) => f.kind === K.engineOpen);
@@ -2638,7 +2638,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       await client.dispose();
     });
 
-    it("[S-10] run 的 record 锚 → launch.subagentId 上 wire；probe 先行的 open 不携带该键", async () => {
+    it("[S-10] run 的子代理锚 → launch.subagentId 上 wire；probe 先行的 open 不携带该键", async () => {
       const server = await startServer();
       wireEchoEngineProtocol(server);
       const dataDir = mkdtempSync(join(tmpdir(), "u-m3-rt-s10-"));

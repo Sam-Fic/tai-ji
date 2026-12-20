@@ -1207,7 +1207,7 @@ export function ensureStreamSubscription(
       }
       try {
         // [chat-log T-a1] message.* 帧统一经 store.applyRecord（记录顺序门控）——live push 与
-        // 订阅回放（subscribeSession records → routeInbound → 本 handler）同一入口；无 seq 帧
+        // 订阅回放（subscribeSession 子代理 → routeInbound → 本 handler）同一入口；无 seq 帧
         // 走兼容路径行为不变。applyMessageEvent 已内部委托 applyRecord（别名保留）。
         chat.applyRecord(sid, msg)
       } catch (e) {
@@ -1540,7 +1540,7 @@ export function createUseChat(deps: UseChatDeps) {
     ensureStreamSubscription(sid, chat, session, subDeps)
     try {
       if (subagentSeg.subagentId) {
-        // 已开 subagent 追问（§3.1.3 场景 1）：message 定向，subagentId 是浮层选中 record id
+        // 已开 subagent 追问（§3.1.3 场景 1）：message 定向，subagentId 是浮层选中子代理 id
         await deps.chatApi.subagentAction(sid, 'message', {
           subagentId: subagentSeg.subagentId,
           text,

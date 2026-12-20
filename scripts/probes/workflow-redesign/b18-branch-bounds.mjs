@@ -5,8 +5,8 @@
  * 断言面（acceptance B18 ④⑥）：
  * ① 2,000 步 journal 不产平方边：边数只随静态卡/region/臂规模走，与实例数无关
  *    （1,000 vs 2,000 步派生边数恒等；上界 ≤ 3×(callSites+regions+arms)+C）；
- * ② 首帧只解析一次：extension-protocol workflow-canvas 与 renderer canvas2 零 acorn /
- *    parseCallSiteSkeleton 消费（解析只发生在骨架入口）；首帧解析量级证据（233KB 真实
+ * ② 首事件只解析一次：extension-protocol workflow-canvas 与 renderer canvas2 零 acorn /
+ *    parseCallSiteSkeleton 消费（解析只发生在骨架入口）；首事件解析量级证据（233KB 真实
  *    产物 + 50 region 合成脚本）以 FACT 输出，不作为墙钟门禁；
  * ③ 大结果 spill 不影响静态声明派生（>128KiB 结果走 spill 路径后 region/边派生与
  *    非 spill 孪生逐字一致）；
@@ -174,7 +174,7 @@ try {
   rmSync(run2k.tmp, { recursive: true, force: true })
 }
 
-// ── ② 首帧只解析一次：静态消费面零解析器引用 + 解析量级证据 ─────────────────────────
+// ── ② 首事件只解析一次：静态消费面零解析器引用 + 解析量级证据 ─────────────────────────
 {
   const canvasDir = join(repo, 'packages', 'extension-protocol', 'src', 'workflow-canvas')
   const canvasFiles = readdirSync(canvasDir).filter((f) => f.endsWith('.ts')).map((f) => join(canvasDir, f))
@@ -203,7 +203,7 @@ try {
     fact('bounds.parse-real-product-bytes', src.length)
     obs('bounds.real-product-parsed', sk.parsed === true, `parsed=${String(sk.parsed)} sites=${sk.callSites.length} regions=${sk.branchRegions.length}`)
   } catch {
-    fact('bounds.parse-real-product-ms', 'unavailable（.agents 未物化，跳过量级证据）')
+    fact('bounds.parse-real-product-ms', 'unavailable（.agents 未还原，跳过量级证据）')
   }
   const regionCount = 50
   const armsPer = 2

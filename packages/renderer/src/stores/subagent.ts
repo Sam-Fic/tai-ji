@@ -5,7 +5,7 @@
  * 由调用方通过回调注入，store 内不 import 其他 store。
  *
  * 职责：
- * - 共享 subagent 列表（records）—— Sidebar 管理，所有 panel 只读消费
+ * - 共享 subagent 列表（子代理）—— Sidebar 管理，所有 panel 只读消费
  * - streaming 订阅（streamUnsub）—— 非响应式资源表，按 drawer scope token keyed（U8）
  *
  * [HISTORICAL] overlay 展示层已于 U7 移除（drawer tab 化）：
@@ -14,7 +14,7 @@
  * 与 tombstone 防复活（clearedVirtualIds/tryInjectIfNotCleared/clearSubagentTombstones）均为
  * overlay 全屏替换模式的产物。drawer tab 并排模型下，subagent 详情在 drawer SubagentTab 内
  * 自治（直接 fetchAndInject + subscribeStream），不再经 store viewing 状态机。
- * 数据加载层（records / fetchAndInject / subscribeStream / stopStream / streaming delta/finalize）
+ * 数据加载层（子代理 / fetchAndInject / subscribeStream / stopStream / streaming delta/finalize）
  * 完整保留，被 drawer SubagentTab 复用。
  *
  * 虚拟 session ID 格式：`subagent:<mainSessionId>:<subagentId>`（三段式）
@@ -145,7 +145,7 @@ interface SubagentStreamChunkOps {
   applyChunk: (virtualId: string, subagentId: string, msgSeq: number, deltaSeq: number, delta: string) => void
   /** 清除帧携带 msgSeq 时置定稿水位 → chat.sealSubagentStream（sealedMsgSeq 单调；W 路径清除帧无 msgSeq 不调） */
   seal: (virtualId: string, subagentId: string, msgSeq: number) => void
-  /** 触发点①接入拉取（订阅建立完成后运行中 record 主动拉取）→ chat.requestSubagentStreamState（core 在途拉取去重） */
+  /** 触发点①接入拉取（订阅建立完成后运行中子代理主动拉取）→ chat.requestSubagentStreamState（core 在途拉取去重） */
   requestState: (virtualId: string, subagentId: string) => void
   /** session.subagentStreamDegraded 帧（DC-8）→ chat.markSubagentStreamDegraded（与拉取响应 degraded 同一位） */
   markDegraded: (virtualId: string, subagentId: string) => void
@@ -156,13 +156,13 @@ export const useSubagentStore = defineStore('subagent', () => {
   /**
    * 按 sessionId 分区的 subagent 列表（ADR-0049 Map 分区派）。
    * 切走不清、切回直接读 Map 分区；deleteSession 经 clearSession(sid) 精确释放。
-   * 四件套实现单源在 lib/partitioned-session-records（S4 A1，行为逐字等价迁移）。
+   * 四件套实现单源在 lib/partitioned-session-子代理（S4 A1，行为逐字等价迁移）。
    */
   const partition = createPartitionedRecords<Subagent>()
 
   /**
    * 每 session 加载态三件套（loading / loadError / oversize 分区，ADR-0049 派）。
-   * 实现单源在 lib/partitioned-session-records 的 createPartitionedLoadState
+   * 实现单源在 lib/partitioned-session-子代理的 createPartitionedLoadState
    * （待裁决项 1 收敛 2026-10-04，原手抄 71 行退役）；facet 的领域语义注释保留在各
    * 使用点——loading：split 双面板并行拉取任一 pane 的在途/失败不得遮蔽另一 pane；
    * loadError：失败设该 sid 分区错误消息（全局单值形态会把 pane A 的失败显示到 pane B，
@@ -199,9 +199,9 @@ export const useSubagentStore = defineStore('subagent', () => {
 
   /**
    * 响应式视图：指定 session 的 subagent 列表（供组件 computed 订阅，对齐 command.ts commandsOf）。
-   * 切会话时读不同分区，records 变化自动重算。
+   * 切会话时读不同分区，子代理变化自动重算。
    * opts.excludeOrigin：origin 过滤选项（S1 判据单源化——与 hasRunning 同一参数形态，
-   * 调用方需要把 workflow 派发 record 归 workflow 面板时排除，禁止消费侧各写内联 filter
+   * 调用方需要把 workflow 派发子代理归 workflow 面板时排除，禁止消费侧各写内联 filter
    * 形成第二判据）。
    */
   function recordsOf(
@@ -223,14 +223,14 @@ export const useSubagentStore = defineStore('subagent', () => {
    * 该 session 是否有 subagent 仍在 running（供 derivedStatus 计算 hasBackgroundWork）。
    *
    * [two-state-convergence D2 判据单一化] 占用判据 = subagent-bucket 的严格口径 SSOT
-   * （isRunningProjection：running 且 stopReason=∅——轮收条已写 = 本轮不在途的等价
+   * （isRunningProjection：running 且 stopReason=∅——轮回执已写 = 本轮不在途的等价
    * 信号，subagent-observability §3.3.3）——本函数是 import
    * wrapper，禁止在此重组判据字段。历史背景（review findings-confirmation #8）：v4 轮终
    * 迁移故意回写 status='running'（可冷路径 resume）但已携带本轮 result，「已有轮终信号
    * 的 running」不是后台真在跑，不算 working——否则 subagent 完成注入后 derivedStatus
    * 恒 working → isSessionActive 恒 true → 末位 turn 永久「工作中」。
    * origin 过滤（S1 判据单源化）保留在调用点参数：调用方（如 useBackgroundWork）需排除
-   * workflow 派发的 record（生命周期归 workflow run 承载，不算宿主 session 的后台工作）。
+   * workflow 派发的子代理（生命周期归 workflow run 承载，不算宿主 session 的后台工作）。
    */
   function hasRunning(sessionId: string, opts?: { excludeOrigin?: Subagent['origin'] }): boolean {
     return getRecordsBySession(sessionId).some(
@@ -324,7 +324,7 @@ export const useSubagentStore = defineStore('subagent', () => {
    * 指定 subagent 是否「真在流活动中」——虚拟 session working 判定 [review round2 R1-遗留-1]。
    *
    * [two-state-convergence D2 判据单一化] 本函数 = 占用判据 SSOT（isRunningProjection）
-   * 的单 record wrapper：running 且 stopReason=∅（轮收条已写 = 本轮不在途，
+   * 的单子代理 wrapper：running 且 stopReason=∅（轮回执已写 = 本轮不在途，
    * subagent-observability §3.3.3；轮终 running-resumable
    * 不是后台真在跑，见 hasRunning 注释）。与 isRunning 的分工（两口径并存是刻意设计）：
    * isRunning（宽松，running 即 true）供 SubagentTab 决定是否订阅增量流——resumable 续轮
@@ -347,7 +347,7 @@ export const useSubagentStore = defineStore('subagent', () => {
     if (!sessionId) return // 空 sid 不写分区
     loadState.beginLoad(sessionId)
     try {
-      // [RT-4#8] 结构化返回：oversize=true 时 records 恒空（文件 >32MB 列表不可用）——
+      // [RT-4#8] 结构化返回：oversize=true 时子代理恒空（文件 >32MB 列表不可用）——
       // 置降级标志 + 保留旧分区数据（不可用 ≠ 删空），面板显示降级提示而非空列表。
       // [待裁决项 4] found=false = 会话不在册（pi 延迟落盘窗口 / 扫描竞态）——「读不到
       // 会话」≠「会话数据为空」，保留分区不覆盖；found=true 的空列表是真实空，直接覆盖
@@ -374,7 +374,7 @@ export const useSubagentStore = defineStore('subagent', () => {
   /** 清空所有 subagent 分区 + 停止所有 streaming（全局重置场景用） */
   function clearSubagents(): void {
     for (const pid of streamUnsub.keys()) stopStream(pid)
-    // RD-3#12：全局重置须整表替换 records + 全清 loading/error（+ oversize）三 facet，
+    // RD-3#12：全局重置须整表替换子代理 + 全清 loading/error（+ oversize）三 facet，
     // 与 clearSession 全清语义对齐——残留 loading=true → spinner 永转 / 残留 error → 错误态卡死。
     partition.recordsBySession.value = new Map()
     loadState.clearAll()
@@ -439,8 +439,8 @@ export const useSubagentStore = defineStore('subagent', () => {
    *
    * 拉取触发接线（§4.3，执行体在 core 状态机，本函数只做分派与接入编排）：
    * - ② 首见缺前缀 / ③ 失步（跳号）：chunk 帧进 chunkOps.applyChunk 后由 core 状态机判定
-   *   （新建分区 + deltaSeq > 0 必失步入缓冲并触发拉取；同 record 单在途去重）。
-   * - ① 接入拉取：双键订阅挂载**完成之后**，对订阅范围内运行中 record 主动拉取一次——
+   *   （新建分区 + deltaSeq > 0 必失步入缓冲并触发拉取；同子代理单在途去重）。
+   * - ① 接入拉取：双键订阅挂载**完成之后**，对订阅范围内运行中子代理主动拉取一次——
    *   覆盖「流已停顿、等不到下一条 chunk」的角落；时序由调用方编排保证（loadSubagentData
    *   中本函数在 fetchAndInject 即 entry 基线恢复完成之后执行，拉取结果不会被后到的整体
    *   恢复抹掉）。运行中判定用宽松口径 isRunning（resumable 续轮仍有真实流活动，拉取是
@@ -456,7 +456,7 @@ export const useSubagentStore = defineStore('subagent', () => {
    *
    * @param scope drawer scope token（消费方传固定常量，如 SubagentTab 的 STREAM_SCOPE）
    * @param mainSessionId 主 session ID（WS 事件订阅键：旧 widget 通道帧路由 key）
-   * @param subagentId subagent record id（过滤 chunk / stream_delta payload.subagentId）
+   * @param subagentId subagent 子代理 id（过滤 chunk / stream_delta payload.subagentId）
    * @param virtualId 虚拟 session ID（tee 帧路由 key + chatStore.messages 分区 key + 各收尾入口目标）
    * @param chatApplyDelta chatStore.applySubagentStreamDelta（注入，W 路径全量替换 + core 拉取响应应用复用）
    * @param chatFinalizeStream chatStore.finalizeSubagentStream（注入，清除帧收尾入口）
@@ -479,7 +479,7 @@ export const useSubagentStore = defineStore('subagent', () => {
     streamUnsub.set(scope, () => {
       for (const unsub of unsubs) unsub()
     })
-    // [B2 §4.3 触发点①] 接入拉取：订阅建立完成之后对运行中 record 主动拉取一次。
+    // [B2 §4.3 触发点①] 接入拉取：订阅建立完成之后对运行中子代理主动拉取一次。
     if (chunkOps && isRunning(mainSessionId, subagentId)) {
       chunkOps.requestState(virtualId, subagentId)
     }
@@ -494,7 +494,7 @@ export const useSubagentStore = defineStore('subagent', () => {
    */
   async function cancelSubagent(sessionId: string, subagentId: string): Promise<void> {
     const prevRecords = getRecordsBySession(sessionId)
-    // 乐观更新（假设成功）：不可变 map 替换目标 record
+    // 乐观更新（假设成功）：不可变 map 替换目标子代理
     applyRecords(
       sessionId,
       prevRecords.map((s) =>

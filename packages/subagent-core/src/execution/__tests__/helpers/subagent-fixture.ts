@@ -1,6 +1,6 @@
 // src/execution/__tests__/helpers/subagent-fixture.ts
 //
-// 存量成员 record fixture 单源（原 batch-finalized.test.ts ⇔ sync-collect-recovery.test.ts
+// 存量成员子代理 fixture 单源（原 batch-finalized.test.ts ⇔ sync-collect-recovery.test.ts
 // 各持一份 22 行逐字同形 memberRecord，仅 task/slug/mainSessionId 三处默认值不同）。
 // 收敛为 createMemberRecord(defaults) 工厂：各文件传自己的默认值，call site 形态不变；
 // SubagentView 增必填字段时只改此处。

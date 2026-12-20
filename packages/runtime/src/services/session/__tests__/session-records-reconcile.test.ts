@@ -25,7 +25,7 @@
  *
  * 数据目录隔离：SessionEventProjection 首建会 attach() 冷读 getSubagentRecordsDir(sid,
  * getConfigDir()) 真实目录（事件源缺省语义）。globalSetup 钉扎的 tmp 数据目录是全部
- * worker 共享的——fs-pool 在册文件（session-records-projection.test.ts 等）并行运行
+ * worker 共享的——fs-pool 在册文件（session-子代理-projection.test.ts 等）并行运行
  * 期间会在共享目录写 sid='s1' 的真实事件 fixture，本文件的投影冷读若撞上该窗口，
  * attach 折叠出事件源派生记录 → endBatch 补发先于 entry 批发布 → 基线帧数断言假红
  * （2026-12-10 dev-merge-gates coverage 轮实测）。修法与 session-records.test.ts 同款
@@ -315,7 +315,7 @@ describe('送达水位发布门', () => {
     // [登记 §3.3 迁移] 原「running 中仅步骤数变化（trace +1）也出信号」断言保留语义但换源：
     // agentCalls 由 run journal fold 供源——步骤数/步骤状态维度由 journal 推送（step.started
     // 等）驱动，entry 通道不可达。该维度由 session-records.test.ts「派生视图驱动信号」用例
-    // （world 装置 + run journal 追加 record 终态 → stepStatuses 翻转）覆盖。
+    // （world 装置 + run journal 追加子代理终态 → stepStatuses 翻转）覆盖。
   })
 
   it('fullRebuild 内容不变零帧（cursor 自愈全量重新拉取旧形态发冗余帧——A5 已知差异锁定）', async () => {
@@ -347,7 +347,7 @@ describe('A3 检查/发布门跳自愈（注入单测）', () => {
     const { records, publish, client } = makeRecords({ hasSession: vi.fn(() => alive) })
     const fire = registerSession(records)
     await seedRound(records, fire, client, [...subagentRecordEntries('sa-1', 'running', 'e1')], 'e1')
-    // merge 已完成（cache 有 record）但 publish 未发生 → 水位滞留
+    // merge 已完成（cache 有子代理）但 publish 未发生 → 水位滞留
     expect(publish).not.toHaveBeenCalled()
 
     // 检查恢复 + pi 侧无新增（fetch 空增量）——merge 信号基线下无帧可发，水位门必须补发
@@ -406,10 +406,10 @@ describe('agent_settled 路径（reconcileRecordEntries）', () => {
   beforeEach(() => { vi.useFakeTimers() })
   afterEach(() => { vi.useRealTimers() })
 
-  it('扫描域门：纯聊天 session（缓存为空、从未派生 record）对账 no-op', async () => {
+  it('扫描域门：纯聊天 session（缓存为空、从未派生子代理）对账 no-op', async () => {
     const { records, client } = makeRecords()
     const fire = registerSession(records)
-    fire('s1') // 注册即缓存就位，但从未有 record → 域外
+    fire('s1') // 注册即缓存就位，但从未有子代理 → 域外
     records.reconcileRecordEntries('s1')
     await Promise.resolve()
     await Promise.resolve()

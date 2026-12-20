@@ -46,7 +46,7 @@ export interface GroupDeliveryDeps { // oe-exempt:20261214:framework:交付宿�
   fullRecordOf(id: string): GroupMemberFullRecord | undefined;
   /** artifacts 目录（mainSessionId 树内分区，sessionArtifactsDir 同源闭包）。 */
   artifactsDir(): string;
-  /** 派发者身份展示（根层 "root"，否则派发 record id）。 */
+  /** 派发者身份展示（根层 "root"，否则派发子代理 id）。 */
   dispatcherLabel(): string;
   /** 组级 pending 注销（交付兑现——collect_results 等待集释放）。 */
   unregisterGroupPending(groupId: string): void;

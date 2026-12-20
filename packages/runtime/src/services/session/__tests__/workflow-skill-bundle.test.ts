@@ -57,7 +57,7 @@ function runRecord(agentCalls: WorkflowRunRecord['agentCalls']): WorkflowRunReco
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
 describe('workflow-agent-call-member-key', () => {
 describe('projectSubagentModelDetailIntoRuns — agentCall.memberSubagentId 透出（成员键单源）', () => {
-  it('权威成员在场 → agentCall.memberSubagentId = 成员 record id（无覆盖/生效值也透出——回执态读取键在首次切换前就位）', () => {
+  it('权威成员在场 → agentCall.memberSubagentId = 成员子代理 id（无覆盖/生效值也透出——回执态读取键在首次切换前就位）', () => {
     const runs = [runRecord([{ id: 0, agent: 'dev-W1', status: 'running' }])]
     const subagents = [
       memberRecord({ subagentId: 'rec-member-1', parentRunId: 'wf-1', stepIndex: 0 }),
@@ -71,7 +71,7 @@ describe('projectSubagentModelDetailIntoRuns — agentCall.memberSubagentId 透�
     expect(projected?.agentCalls[0]?.recentEffectiveModel).toBeUndefined()
   })
 
-  it('成员圈定全 miss（无成员 record / parentRunId·stepIndex 缺席）→ 不造键（原引用返回）', () => {
+  it('成员圈定全 miss（无成员子代理 / parentRunId·stepIndex 缺席）→ 不造键（原引用返回）', () => {
     const run = runRecord([{ id: 0, agent: 'dev-W1', status: 'running' }])
     const runs = [run]
 
@@ -87,7 +87,7 @@ describe('projectSubagentModelDetailIntoRuns — agentCall.memberSubagentId 透�
     expect(run.agentCalls[0]?.memberSubagentId).toBeUndefined()
   })
 
-  it('一键多 attempt：权威成员（running 优先）的 record id 透出——显示权威与步骤行一致', () => {
+  it('一键多 attempt：权威成员（running 优先）的子代理 id 透出——显示权威与步骤行一致', () => {
     const runs = [runRecord([{ id: 0, agent: 'dev-W1', status: 'running' }])]
     const subagents = [
       memberRecord({ subagentId: 'rec-attempt-1', parentRunId: 'wf-1', stepIndex: 0, status: 'idle', startedAt: 900 }),

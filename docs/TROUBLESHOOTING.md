@@ -226,7 +226,7 @@ printenv | grep TAIJI_SUBAGENT_CONTROL
 grep "transport selected" ~/.taiji/agent/logs/subagents-*.log
 ```
 
-托管态 transport 失败是显式错误（不静默回落 local）：`engine_transport_unavailable`（connect/hello 失败——runtime 未运行或正在重启）、`engine_transport_lost`（连接中途丢失——runtime 崩溃/重启）、`engine_open_timeout`（runtime 侧 engine_open/spawn 停滞）、`engine_frame_too_large` / `engine_backpressure_overflow`（帧上限/背压溢出）——恢复 = 重启 taiji 后重跑（连接不原地重试）。引擎执行器解析失败呈现 `engine_not_found`（`resolveEngineNodeLaunch` 路径不可解析或执行器探针失败，恢复指引随错误文案）；executor 探针结果按进程缓存，失败后需重启相关进程才会重探。raw mirror 丢弃/seq 空洞 → `degraded:true`：live 视图停止更新但不影响 run，reload 查看历史即可。机制细节见 `infra/subagent-control/` 源码注释与 [architecture/subagent-engine-protocolization.md](architecture/subagent-engine-protocolization.md)。
+托管态 transport 失败是显式错误（不静默回落 local）：`engine_transport_unavailable`（connect/hello 失败——runtime 未运行或正在重启）、`engine_transport_lost`（连接中途丢失——runtime 崩溃/重启）、`engine_open_timeout`（runtime 侧 engine_open/spawn 停滞）、`engine_frame_too_large` / `engine_backpressure_overflow`（事件上限/背压溢出）——恢复 = 重启 taiji 后重跑（连接不原地重试）。引擎执行器解析失败呈现 `engine_not_found`（`resolveEngineNodeLaunch` 路径不可解析或执行器探针失败，恢复指引随错误文案）；executor 探针结果按进程缓存，失败后需重启相关进程才会重探。raw mirror 丢弃/seq 空洞 → `degraded:true`：live 视图停止更新但不影响 run，reload 查看历史即可。机制细节见 `infra/subagent-control/` 源码注释与 [architecture/subagent-engine-protocolization.md](architecture/subagent-engine-protocolization.md)。
 
 ### 7. bash 工具里启动 Electron 二进制被静默降级纯 node 模式（ELECTRON_RUN_AS_NODE=1）
 
@@ -316,7 +316,7 @@ H1 后续聊要点：每轮续聊 = 独立 run（`RunParams.resume` 续写原 se
 
 > 权威 SSOT：[architecture/subagent-record-persistence-consolidation.md](architecture/subagent-record-persistence-consolidation.md)（§3.3 检查分级 / §3.1 意图级 API 表）；约束登记 C-data-20。
 
-record 持久化写侧（事件文件 `<recordsDir>/<id>.events` / `.binding` 绑定 sidecar（旧名 `.record-binding` 读侧回落兼容读，旧名遗留文件随会话删除仍要清）/ `.alive` 写权声明 / manifest / sessions-index / `subagent-record` entry）的唯一写入口 = `SubagentStore` 意图原语（`packages/subagent-core/src/execution/persistence/subagent-store.ts`）；事件流是 record 域唯一事实源（收条由 `subagent-settled` / `subagent-turn-ended` 帧承载；旧帧名 `record-*` 三代旧名兼容读），manifest 是带水位（eventsStamp）纯索引派生视图。两级检查：eslint `no-restricted-imports`（store 外禁 import 写函数，模块边界一级拦截）+ pre-commit `scripts/check-record-write-surface.mjs`（写函数 / 字面量直写形态 grep 门兜底，含 `.events` 事件文件直写判定）。
+record 持久化写侧（事件文件 `<recordsDir>/<id>.events` / `.binding` 绑定 sidecar（旧名 `.record-binding` 读侧回落兼容读，旧名遗留文件随会话删除仍要清）/ `.alive` 写权声明 / manifest / sessions-index / `subagent-record` entry）的唯一写入口 = `SubagentStore` 意图原语（`packages/subagent-core/src/execution/persistence/subagent-store.ts`）；事件流是 record 域唯一事实源（回执由 `subagent-settled` / `subagent-turn-ended` 事件承载；旧事件名 `record-*` 三代旧名兼容读），manifest 是带水位（eventsStamp）纯索引派生视图。两级检查：eslint `no-restricted-imports`（store 外禁 import 写函数，模块边界一级拦截）+ pre-commit `scripts/check-record-write-surface.mjs`（写函数 / 字面量直写形态 grep 门兜底，含 `.events` 事件文件直写判定）。
 
 - 处置：改调 SubagentStore 意图原语（`settleSession` / `settleTurn` / `markReopened` / `settleOut` / `acquireWriteLease` / `reportSessionTransition`；legacy 终态桥接族 `markFinalized` / `markCancelled` 保留至读侧兼容收尾）；读函数不受限。复跑：`node scripts/check-record-write-surface.mjs`（应输出 store 外零命中）。
 - 误拦判定：新写侧确属 store 外自有域时，在检查脚本 `EXTENSION_DOMAIN_ALLOWLIST` 登记文件并注明设计依据（登记处即登记），禁止行内豁免绕过。
@@ -469,7 +469,7 @@ VITE_E2E=true VITE_MOCK=true pnpm run build:e2e
 
 **现象**：验收/调试经 CDP 捕获 console 时，流式虚拟列表跟随滚动的采样窗口内出现多条 `[console.error] source=window-onerror: ResizeObserver loop completed with undelivered notifications.`（典型：对话流行数 liveness 采样类剧本）。
 
-**判定**：Chromium 机制性噪声，环境类、非产品缺陷——同一帧内 ResizeObserver 回调改布局导致投递循环超限，浏览器以 ErrorEvent 冒泡到 window.onerror。判定依据：触发场景吻合 renderer 的 ResizeObserver 使用点（对话流五个 composable，rAF-RO 时序见 docs/testing/01-chat-panel-composer.md）；同 step 的功能断言全部通过。
+**判定**：Chromium 机制性噪声，环境类、非产品缺陷——同一事件内 ResizeObserver 回调改布局导致投递循环超限，浏览器以 ErrorEvent 冒泡到 window.onerror。判定依据：触发场景吻合 renderer 的 ResizeObserver 使用点（对话流五个 composable，rAF-RO 时序见 docs/testing/01-chat-panel-composer.md）；同 step 的功能断言全部通过。
 
 **排障**：e2e/验收任务书含「无 error 级 console」字面判据时，命中本条按归因豁免（带保留通过），豁免须在验收记录留痕（归因 + 功能断言通过证据），禁止静默吞；功能断言同窗失败则不适用本条，按真实缺陷归因。
 
@@ -587,7 +587,7 @@ Windows 等效：`tasklist /FI "PID eq <pid>"` 核对单进程；按命令行定
 - **症状**：workflow 脚本的 run 级 `model` 参数、`agent()` 调用参数或 agent frontmatter 显式写了模型，实际执行却用了另一个模型（面板/命令切换过的模型）。
 - **机制**：subagent/workflow 执行域的模型解析链有第 0 层「用户覆盖」——用户经面板模型选择器或 `/subagent-model` 命令对某 subagent 会话 / workflow run 下达过实时切换后，覆盖值优先级最高（压过 frontmatter 与脚本/调用参数显式指定，用户覆盖赢）；覆盖作用域 = 该会话/run 的剩余执行（含中断后 resume 与主 agent 重启后重开）。机制 SSOT：ADR-0129；术语见 docs/CONTEXT.md「模型覆盖」词条。
 - **三步排查**：
-  1. **查覆盖记账在场**：workflow run → run 事件 journal（`<数据目录>` 下 workflow-state 的 `<runId>.record.jsonl` 文件）grep `model-override` 帧；chat 域 subagent → record 事件文件 grep `subagent-model-override` 帧。覆盖帧在场 = 用户覆盖赢生效，属预期行为而非 bug。
+  1. **查覆盖记账在场**：workflow run → run 事件 journal（`<数据目录>` 下 workflow-state 的 `<runId>.record.jsonl` 文件）grep `model-override` 事件；chat 域 subagent → record 事件文件 grep `subagent-model-override` 事件。覆盖事件在场 = 用户覆盖赢生效，属预期行为而非 bug。
   2. **resume 场景查生效值**：journal 的 `run-resumed` 事件携带生效模型——三档回落：resume 显式参数（协议预留）> 持久化覆盖记录 > run 创建时模型。
   3. **查成员实际执行模型**：成员 pi session 文件的 `model_change` 条目序列（尾条目 = 当前实际使用模型，审计权威）。
 - **处置**：需要脚本显式模型赢时，对该目标再次切换即可（覆盖替换幂等——新覆盖值压旧值，不存在叠加）；确认从未切换过而模型仍不符预期，才按模型解析回归排查（三层解析：调用参数 > frontmatter > ctxModel）。
@@ -624,7 +624,7 @@ git -C <barePath> for-each-ref --format='%(refname)' refs/remotes/origin | xargs
 **各层恢复动作**：
 
 - **第 1 层判停滞且进程存活**（事件循环挂死形态）→ 自动处置链，无需人工：sample 调用栈取证 → 强杀 → 自动恢复接回会话 → steer 注入原因提示（agent 带死因上下文继续）；恢复重试耗尽降级死亡发声 + 用户手动重开。进程已死形态不进自动链，维持第 0 层显式重开语义。
-- **第 2 层判死** → 自动 abort（pi 事件循环活可接收）+ steer 注入原因提示；abort 悬挂超升级窗自动升级强杀（机器判死分型 `probe_stall_auto_quit`，走同上自动恢复）。边界：转后台后同回合仍占用且静默超 T 照常判死——pending 后台任务无帧流信号可作锚点（完成通知经 steer 注入开新回合），占用回合的持续静默即停滞目标形态；pi 整体挂死由第 1 层探测兜底。降级形态只有提示无判死：`httpIdleTimeoutMs=0`（禁用模型请求超时）、自愈窗实际配置值 ≥ T、转后台关闭（idleBackgroundSec=null）——三类配置下第 2 层自动判定出口缺失，属显式登记边界非缺陷。
+- **第 2 层判死** → 自动 abort（pi 事件循环活可接收）+ steer 注入原因提示；abort 悬挂超升级窗自动升级强杀（机器判死分型 `probe_stall_auto_quit`，走同上自动恢复）。边界：转后台后同回合仍占用且静默超 T 照常判死——pending 后台任务无事件流信号可作锚点（完成通知经 steer 注入开新回合），占用回合的持续静默即停滞目标形态；pi 整体挂死由第 1 层探测兜底。降级形态只有提示无判死：`httpIdleTimeoutMs=0`（禁用模型请求超时）、自愈窗实际配置值 ≥ T、转后台关闭（idleBackgroundSec=null）——三类配置下第 2 层自动判定出口缺失，属显式登记边界非缺陷。
 - **用户停止**（停止按钮 / 右键强制退出）语义不变：挂死对象上停止经升级窗自动强杀收尾，恢复归用户显式重开。
 
 **强杀取证产物（sample 调用栈存档）**：强杀执行前 macOS `sample <pid> 2` 采样 2 秒调用栈，落会话存储树 logs 域 `<数据目录>/ext-sessions/<sessionId>/logs/stall-sample-<时间戳>.txt`；非 macOS 跳过留痕，取证失败不阻断强杀。生命周期 = 随会话删除整树自动回收（ADR-0151 整树软删），无独立保留期——排查历史停滞时产物是否还在取决于会话是否还活着。
@@ -662,7 +662,7 @@ head -2 <dataDir>/agent/sessions/--<cwd>--/*.jsonl  # 首行 header entry（type
 
 **形态**：判死自动恢复（或 SIGKILL 崩溃恢复）后，剧本/探针的回合终态等待（waitTurnEnd 类，只扫客户端本地累计事件）超时，表现为「恢复后回合零推进」——实为观测通路断了，不是回合没跑。
 
-**判定**：先读 pi RPC 帧序列（runtime 对 pi stdout 的 tee 日志 `ext-sessions/<sessionId>/logs/pi-<date>.jsonl`，决定性证据）：`switch_session` 成功 → prompt started → `agent_start`/`turn_start` → 流式回复 → `turn_end`/`agent_end` 全在 = pi 侧回合完整收尾，假红在观测侧。再对照客户端订阅通路：会话删除路径（含判死强杀、进程异常退出）汇聚 `removeSessionEntry` 步骤 13 = `MessageBus.clearSession` 清除该会话全部订阅者（session-entry-removal.ts:28），restore 后 runtime 不代客户端重订阅（设计预期消费者重订阅，session-lifecycle.ts:512-516 注释）——订阅建立在恢复完成锚之后、且目标帧只出现在 subscribe 应答快照里（live 广播已错过）时，等待器永等超时。
+**判定**：先读 pi RPC 事件序列（runtime 对 pi stdout 的 tee 日志 `ext-sessions/<sessionId>/logs/pi-<date>.jsonl`，决定性证据）：`switch_session` 成功 → prompt started → `agent_start`/`turn_start` → 流式回复 → `turn_end`/`agent_end` 全在 = pi 侧回合完整收尾，假红在观测侧。再对照客户端订阅通路：会话删除路径（含判死强杀、进程异常退出）汇聚 `removeSessionEntry` 步骤 13 = `MessageBus.clearSession` 清除该会话全部订阅者（session-entry-removal.ts:28），restore 后 runtime 不代客户端重订阅（设计预期消费者重订阅，session-lifecycle.ts:512-516 注释）——订阅建立在恢复完成锚之后、且目标事件只出现在 subscribe 应答快照里（live 广播已错过）时，等待器永等超时。
 
 **恢复**：恢复完成锚（restore 应答 / 恢复成功日志行）之后重订阅，从 subscribe 应答快照的 lastSeq 续传并显式消费快照内历史帧，再等 live 广播；禁止在无订阅前提下用「step3 卡且 step4 也卡」推断产品侧问题。
 ### 33. LLM 网络代理分流失效：配了代理规则的服务商仍直连失败（pi 升级后高发）

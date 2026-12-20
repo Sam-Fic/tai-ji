@@ -16,7 +16,7 @@
 //     （ack 两阶段，R9-2 语义；handler 缺失时本地去重告警 + cancelled）；
 //   - childSpawned / childStateChanged 上报（core 镜像数据源）。
 //
-// 保留在 core 的面（deviations 登记）：record 状态回写与续聊回合派发
+// 保留在 core 的面（deviations 登记）：子代理状态回写与续聊回合派发
 // （ConversationContinuation）在 core 侧。回合执行与 agent_settled 回合结束已由
 // 本包承载（[modeless 波2] agent_end 回合收敛不 kill + agent_settled resolve 并收割
 // 是唯一语义；[H1 U5] 原 chat-session 会话管理器已删除——续聊 = 新 run + resume
@@ -113,7 +113,7 @@ export interface SpawnRunCallbacks {
 
 /** runSpawnOnce 的入参（协议 EngineRunParams 的引擎侧还原形态）。 */
 export interface SpawnRunParams {
-  /** record 锚（= run.params.runId）。 */
+  /** 子代理锚（= run.params.runId）。 */
   subagentId: string;
   /** 完整 task 文本（含 schema 指令——协议 task.prompt）。 */
   task: string;
@@ -159,7 +159,7 @@ export interface SpawnRunParams {
    */
   extensionPaths?: string[];
   /**
-   * [D4] record 身份信封（协议 ctx.identity 的还原）——整封写进子进程身份 env 的
+   * [D4] 子代理身份信封（协议 ctx.identity 的还原）——整封写进子进程身份 env 的
    * slug / startedAt / mode 三键；缺省不写，壳读者按回落语义工作。
    */
   identity?: {
@@ -552,7 +552,7 @@ function collectRunResult(
   // 成功边界（agent_settled 到达）已按回合清零 record.turnCount（SP-9）——收集前
   // 以 resolve 时刻快照恢复真实回合数（成功 run 的 outcome.turns/usage.turns 不为
   // 0；[P5 统计] 快照已按失败尝试排除）；失败路径 agent_settled 未到达，快照
-  // 缺省，record 值即真实值。
+  // 缺省，子代理值即真实值。
   if (runEnd.settledTurnCount !== undefined) record.turnCount = runEnd.settledTurnCount;
   // [M2 D3] 送达失败分支优先：tracker 已结算（timeout/lost → engine_prompt_not_delivered；
   // rejected → engine_prompt_rejected），退出码只是杀链后果（SIGKILL → 137），
@@ -722,7 +722,7 @@ function buildCollectOutcomeArgs(
  * 失败构造（collectOutcome，与中途 abort 的 143 路径同形），错误文案取宿主 cancel
  * 通道的既有措辞——server.ts `cancel` → `Error("cancelled by host: <reason>")`，经
  * `signal.reason` 承载（不新造错误码）；reason 缺失/非 Error/空串时回落同口径固定
- * 文案。不 emit error 事件（取消无失败面，事件/镜像面零产出）。宿主侧 record 的
+ * 文案。不 emit error 事件（取消无失败面，事件/镜像面零产出）。宿主侧子代理的
  * cancelled 终态判定基于自身 signal 事实（terminal-actions 的 aborted 参数），本
  * 结果只承载引擎侧终态载荷。
  */
@@ -756,7 +756,7 @@ export async function runSpawnOnce(
   // [quota-call-refresh §G2] 生效模型 stamp 播种（双写之一，另一处 = identity 同步监听
   // 路径的 get_state 应答，取先生效者）：值 = 本 run 的 canonical 请求模型
   // （pi 路由恒有值，见 requireCanonicalModelRef）——run 启动即持有，不等握手回包。
-  // 注册表条目跨 run 保留（record 复用时接续，不在此处重置）。
+  // 注册表条目跨 run 保留（子代理复用时接续，不在此处重置）。
   setRecordModel(params.subagentId, `${modelRef.provider}/${modelRef.id}`);
   // [M2 D3] prompt 回执 tracker（spawn 成功后装配；finally 必达 dispose——正常
   // 完成 / 异常 / 取消三路都经过）。

@@ -4,7 +4,7 @@
  * - 真单文件 `workflow/runs/<runId>.jsonl`（首帧 scriptSource、9 类事件含 run.logged
  *   与精确 seq 因果混排、零 toolCalls 大数组、保留 sessionFile 与 toolCallCount）
  * - 稳态目录仅 1 文件（无 .log / bundle.js / results/ / <runId>.json / 主会话
- *   workflow-record）
+ *   workflow-子代理）
  * - workflow_control status 可查、collect_results 阻塞收取、符合 WorkflowResultContract
  *   的单条幂等 wf-done:<runId> 通知
  *
@@ -146,7 +146,7 @@ return { topic: $ARGS.topic, summary: summary.value.summary, verified: verdict.o
     obs('T1/outcome-done', events[events.length - 1].outcome === 'done', { outcome: events[events.length - 1].outcome })
     obs('T1/phase-occurrences', events.filter((e) => e.type === 'phase.entered').length === 2, { phases: events.filter((e) => e.type === 'phase.entered').map((e) => `${e.occurrenceIndex}:${e.phase}`) })
 
-    // 主会话零 workflow-record / workflow-state-link 直写
+    // 主会话零 workflow-子代理 / workflow-state-link 直写
     let sessionText = sessionJsonlText(dirs)
     obs('T1/no-main-session-workflow-record', sessionText.includes('"workflow-record"') === false, { hasRecord: sessionText.includes('"workflow-record"') })
 

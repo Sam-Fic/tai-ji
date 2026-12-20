@@ -388,7 +388,7 @@ describe("pendingNotificationsExtension factory", () => {
 		});
 
 		// ── 复活登记（resumed 申报）─────────────────────────
-		// [事故回归 2026-12] 终态翻活续跑的 record / run 用同一 id 重新登记；写侧必须
+		// [事故回归 2026-12] 终态翻活续跑的子代理 / run 用同一 id 重新登记；写侧必须
 		// 放行并透传申报，否则差集对复活后的运行期结构性漏计（goal 防线放行 continuation）。
 
 		it("resume 申报 register event → 落盘 resumed: true（不被重复注册门吞掉）", () => {

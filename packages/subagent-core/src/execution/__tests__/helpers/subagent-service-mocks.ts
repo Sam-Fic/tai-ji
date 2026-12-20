@@ -99,7 +99,7 @@ export function aliveStoreModule(actual: typeof import("../../persistence/alive-
 export function stateMarkerModule() {
   return {
     STATE_SIDECAR_EXT: ".state",
-    // 创建即知 sessionFile 后，record 创建/收尾路径会触达 binding 读写；本组用例只测
+    // 创建即知 sessionFile 后，子代理创建/收尾路径会触达 binding 读写；本组用例只测
     // 编排逻辑不测持久化——no-op 化防 "No export defined on the mock"。
     readBinding: () => undefined,
     writeBinding: () => true,

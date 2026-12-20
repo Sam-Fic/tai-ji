@@ -113,9 +113,9 @@ export default function subagentsWorkflowExtension(pi: ExtensionAPI): void {
   // action 转发 runtime MessageManageService）。
   registerMessageManageTool(pi);
   registerSubagentsCommand(pi);
-  // /fork 与 /new 的父级联关闭 handler（record 池 CAS 转终态 + archive + worktree
+  // /fork 与 /new 的父级联关闭 handler（子代理池 CAS 转终态 + archive + worktree
   // 清理）。历史：旧装配点 setupWorkflowDomain 随旧 workflow 域退役后本挂点一度零
-  // importer（/new、/fork 后旧 record 与子进程不再级联关闭），生产入口在此显式接回；
+  // importer（/new、/fork 后旧子代理与子进程不再级联关闭），生产入口在此显式接回；
   // 与 setupModelEvents 同理——事件 handler 必须在 factory 期一次性注册，不要挪进按
   // session 装配的模块。
   setupSubagentsCascadeEvents(pi);

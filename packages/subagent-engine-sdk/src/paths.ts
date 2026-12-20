@@ -14,7 +14,7 @@ import { join } from 'node:path';
  * 双方 import 同一份纯函数，禁止各自拼字符串漂移。
  *
  * 布局：`<dataDir>/engines/<engineId>/<pool-key>/journal-<subagentId>.jsonl`
- * 隔离池跨任务保留复用；journal 生命周期跟随 record，不随池删除（D5）。
+ * 隔离池跨任务保留复用；journal 生命周期跟随子代理，不随池删除（D5）。
  */
 
 /** 路径段安全编码后的最大字符数（防超长段击穿文件名长度上限；runtime 校验侧同源）。 */

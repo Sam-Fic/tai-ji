@@ -7,7 +7,7 @@
 //      findWorkflow2RunSettledEvent；
 //   ③ assertRunNotTerminalForSwitch：wf2 run.settled 存在即按已终局拒绝；
 //   ④ findRunSettlementEvidence：wf2 run.settled → terminal（outcome 派生 reason）；
-//      无帧/缺失/损坏 → 一律 running（保守活跃，绝不误判 missing 注销 pending）；
+//      无事件/缺失/损坏 → 一律 running（保守活跃，绝不误判 missing 注销 pending）；
 //   ⑤ appendWorkflowJournalEvent：锁内重读分配 seq + 串行并发写 + 缺失 journal 不建残档
 //      + lifecycle 收口（running/terminal 拒绝零写入，dmg-r1-1 锁定）；
 //   ⑥ SubagentService.setModel workflow-run 域：wf2 run 覆盖写入 workflow2 journal
@@ -120,11 +120,11 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     it("scanRunJournal：损坏的 wf2 journal 返回空数组（保守，不抛派发主链）", async () => {
       const path = workflowRunJournalPathIn(wf2RunsDir(), RUN_ID);
       mkdirSync(wf2RunsDir(), { recursive: true });
-      writeFileSync(path, '{"v":1,"seq":1,"ts":1,"type":"run.logged"}\n', "utf8"); // 首帧非 run.created → 硬拒
+      writeFileSync(path, '{"v":1,"seq":1,"ts":1,"type":"run.logged"}\n', "utf8"); // 首事件非 run.created → 硬拒
       await expect(scanRunJournal(RUN_ID)).resolves.toEqual({ format: "wf2", events: [] });
     });
 
-    it("scanRunJournal：旧 runId 仍走旧 scanRunEvents（旧 record 流语义不变）", async () => {
+    it("scanRunJournal：旧 runId 仍走旧 scanRunEvents（旧子代理流语义不变）", async () => {
       const legacyDir = join(dir, "legacy-journal");
       mkdirSync(legacyDir, { recursive: true });
       setRunEventJournalDirForTest(legacyDir);
@@ -175,7 +175,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       await expect(assertRunNotTerminalForSwitch(settledRunId)).rejects.toThrow(new RegExp(settledRunId));
     });
 
-    it("findRunSettlementEvidence：wf2 run.settled → terminal（outcome 派生 reason）；无帧/缺失/损坏 → running（绝不 missing）", async () => {
+    it("findRunSettlementEvidence：wf2 run.settled → terminal（outcome 派生 reason）；无事件/缺失/损坏 → running（绝不 missing）", async () => {
       const liveRunId = "wf2-1700000000000-000000000003";
       await seedWf2Journal(liveRunId);
       expect(findRunSettlementEvidence(wf2RunsDir(), liveRunId)).toEqual({ kind: "running" });
@@ -220,7 +220,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       expect(events.map((e) => e.type)).toEqual(["run.created", "run.interrupted", "model.overridden"]);
       expect(events[2]).toMatchObject({ seq: 3, provider: "p", modelId: "m", thinkingLevel: "high" });
 
-      // 缺失 journal：严格读抛出 → 零写入（不创建缺首帧残档）
+      // 缺失 journal：严格读抛出 → 零写入（不创建缺首事件残档）
       const missingPath = workflowRunJournalPathIn(wf2RunsDir(), "wf2-1700000000000-0000000000dd");
       await expect(
         appendWorkflowJournalEvent(missingPath, { type: "model.overridden", provider: "p", modelId: "m" }),
@@ -248,7 +248,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     });
 
     it("running/terminal 态 journal：写门 lifecycle 收口拒绝且零写入（dmg-r1-1 锁定）", async () => {
-      // running（首帧 run.created 即运行态）：活跃 run 权威写者 = 引擎 runtime.writer，
+      // running（首事件 run.created 即运行态）：活跃 run 权威写者 = 引擎 runtime.writer，
       // 宿主写门拒绝外部追加（对齐 engine.setModel 磁盘分支），文件字节不变。
       const runningPath = await seedWf2Journal(RUN_ID);
       const before = readFileSync(runningPath, "utf8");

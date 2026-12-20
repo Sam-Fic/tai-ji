@@ -12,7 +12,7 @@
  *   不再产生拒绝广播、不再拦提交（排队取代拒绝，D5），消息由内核在册持有。
  *
  * 本文件是「busy 退役断言」与 dispatcher 投递错误路径的唯一归宿（原 message-dispatcher-precheck.test.ts
- * 的独有断言已收编：prompt 失败 isGenerating 复位并入投递失败用例、workspace.record 降级单列；
+ * 的独有断言已收编：prompt 失败 isGenerating 复位并入投递失败用例、workspace.record降级单列；
  * send-rejection 侧同构用例已删除，仅存 clientUuid 透传用例）。
  *
  * 来源（分节注释见内）：
@@ -85,7 +85,7 @@ interface HarnessOptions {
   sessionByClient?: Partial<IManagedSessionView>
   /** [CP6 移植] deps.getSession 的返回视图（收尾窗回调重查/置位断言用；缺省同 session）。 */
   sessionView?: unknown
-  /** workspace.record 同步抛错（best-effort 副作用的降级路径用例注入）。 */
+  /** workspace.record同步抛错（best-effort 副作用的降级路径用例注入）。 */
   recordWorkspaceError?: Error
 }
 
@@ -323,16 +323,16 @@ describe('MessageDispatcher × 内核出站交接（u2）', () => {
     expect(h.session.occupancy?.turn).toBe('idle')
   })
 
-  it('workspace.record 抛同步异常 → 注册表 best-effort catch（warn 留痕）+ 投递不受阻（原 precheck W6 收编）', async () => {
+  it('workspace.record抛同步异常 → 注册表 best-effort catch（warn 留痕）+ 投递不受阻（原 precheck W6 收编）', async () => {
     const h = makeHarness({ recordWorkspaceError: new Error('cache boom') })
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       const result = await h.dispatcher.sendMessage('s1', 'hello')
       await h.flush()
-      // 不向上抛，prompt 正常受理（record 失败不阻断发消息主流程）
+      // 不向上抛，prompt 正常受理（子代理失败不阻断发消息主流程）
       expect(result.blocked).toBe(false)
       expect(h.client.prompt).toHaveBeenCalledTimes(1)
-      // prompt 成功置位不回退（record 副作用失败不影响状态机）
+      // prompt 成功置位不回退（子代理副作用失败不影响状态机）
       expect(isGeneratingTurn(h.session.occupancy?.turn)).toBe(true)
       // 有诊断信号（非 fail-silent）
       expect(warnSpy).toHaveBeenCalled()
@@ -1145,7 +1145,7 @@ describe('撤回信号广播（插件镜像重建路径：与派生态失效恒�
     const signalOrder = h.signalSpy.mock.invocationCallOrder[0]!
     expect(signalOrder).toBeGreaterThan(h.client.prompt.mock.invocationCallOrder[0]!)
     expect(signalOrder).toBeGreaterThan(h.client.getEntries.mock.invocationCallOrder[1]!)
-    // 恒配对：records 失效路径先行同批触发（同处 invalidateDerived 私有入口）
+    // 恒配对：子代理失效路径先行同批触发（同处 invalidateDerived 私有入口）
     expect(h.invalidateSpy).toHaveBeenCalledTimes(1)
     expect(h.invalidateSpy.mock.invocationCallOrder[0]).toBeLessThan(signalOrder)
   })
@@ -1205,7 +1205,7 @@ describe('⑤ 复核裁决臂（read-failed / chain-broken / parent-not-reached�
 
     const reply = await h.revoke('e2')
     expect(reply).toEqual({ sessionId: SID, revoked: false, error: 'nav-failed' })
-    // read-failed = 不确定态 → 防御性失效（records 失效 + 信号广播恒配对各一次）
+    // read-failed = 不确定态 → 防御性失效（子代理失效 + 信号广播恒配对各一次）
     expect(h.invalidateSpy).toHaveBeenCalledTimes(1)
     expect(h.signalSpy).toHaveBeenCalledTimes(1)
     expect(h.signalSpy).toHaveBeenCalledWith(SID)
@@ -1313,7 +1313,7 @@ interface WorkflowRunProjection {
   status: string
 }
 
-/** mock records 派生视图（A9 数据源——形态对齐组合根消费方，不 import session-records）。 */
+/** mock 子代理派生视图（A9 数据源——形态对齐组合根消费方，不 import session-子代理）。 */
 interface WorkflowRecordsProjection {
   getWorkflows(sessionId: string): Promise<{ records: WorkflowRunProjection[] }>
 }

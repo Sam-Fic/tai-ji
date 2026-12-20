@@ -143,11 +143,11 @@ export function createSubagentState(
     startedAt: number;
     /** 根 Pi session ID（session 隔离过滤用）。递归链上所有层同值。 */
     mainSessionId?: string;
-    /** 直接父 subagent record ID。顶层为 undefined。 */
+    /** 直接父 subagent 子代理 ID。顶层为 undefined。 */
     parentSubagentId?: string;
     /** subagent 递归深度。顶层=0。 */
     depth?: number;
-    /** [modeless 波1] chatMode 停写删除——「模式」不再是 record 状态（万物可续）。 */
+    /** [modeless 波1] chatMode 停写删除——「模式」不再是子代理状态（万物可续）。 */
     /** 实际执行引擎 id（P4 路由留痕，D9①）。缺省视为 pi（存量零迁移）。 */
     engine?: string;
     /** [A3/S3 修复] 来源身份冷 resume透传——origin/parentRunId 与 engine 同属 identity
@@ -195,7 +195,7 @@ export function createSubagentState(
     // 不再被 turn_end 清空）。reducer 侧对缺省 undefined 另有 ??= 兜底。
     errors: [],
     // 对话回合计数（首回合 = 0，每完成一回合 finalizeTurnToIdle +1）。modeless 波1 起
-    // 全 record 自增（万物可续）。
+    // 全子代理自增（万物可续）。
     turnIndex: 0,
 
     // 完成（completeLegacyClosed 唯一写点）
@@ -211,12 +211,12 @@ export function createSubagentState(
 
 // ============================================================
 // 事件更新（薄委托 SDK reducer 单源——journal-replay.ts 是 updateFromEvent 唯一实现，
-// live 累积与 journal 事件流 fold 共用；「record 事件流 fold ≡ 内存单源」等价断言 =
+// live 累积与 journal 事件流 fold 共用；「子代理事件流 fold ≡ 内存单源」等价断言 =
 // __tests__/reducer-parity.test.ts）
 // ============================================================
 
 /**
- * 从 AgentEvent 更新 record。唯一事件更新入口——实现体在 SDK journal-replay.ts
+ * 从 AgentEvent 更新子代理。唯一事件更新入口——实现体在 SDK journal-replay.ts
  * （§3.3.5 双 reducer 合一：core SubagentState 结构满足 ReplayRecordView，
  * 直接作为 fold 容器传入；新语义 = turn_end 不再清 lastError、error 经
  * appendErrorFact 写入记录 errors 只追加数组）。
@@ -306,7 +306,7 @@ export function deriveEventLog(
  *
  * 参数类型放宽为 `{ turns: readonly Turn[] }` 结构子集——SubagentState 和
  * ReconstructedRecord 都满足，磁盘重建路径（subagent-store）可复用此函数派生
- * displayItems，而非给空数组（否则终态 record 详情看不到 text）。
+ * displayItems，而非给空数组（否则终态子代理详情看不到 text）。
  */
 export function getDisplayItems(record: { turns: readonly Turn[] }): DisplayItem[] {
   const items: DisplayItem[] = [];
@@ -384,7 +384,7 @@ export function getFullText(record: SubagentState): string {
  *
  * 规则与 output-collector.getFullText（pi-subagent-cli 镜像实现）同源：turns[].text
  * 过滤空串后以空行连接。权威源 = 子会话记录聚合出的 turns；record.result 只是
- * 可丢缓存（副本剃刀 #4）——settled entry 的 result 由同一规则在写点物化，本函数
+ * 可丢缓存（副本剃刀 #4）——settled entry 的 result 由同一规则在写点定值，本函数
  * 按需重算必须与其逐字相等（验收 case D5）。
  */
 export function rebuildResult(record: SubagentState): string {
@@ -454,7 +454,7 @@ export function getTotalUsage(record: SubagentState): AgentUsageTotal | undefine
 }
 
 // ============================================================
-// 意图原语（record 两态机内存侧：CAS 收尾 / 冻结 / 回边）
+// 意图原语（子代理两态机内存侧：CAS 收尾 / 冻结 / 回边）
 // ============================================================
 
 /**
@@ -503,7 +503,7 @@ export function trySettleLegacyClosed(
  * permanentSessionStatusMachine（事件 enter-running：仅 idle 源合法）——表外拒绝
  * 经 result 策略返回 false 保形。
  *
- * 用途：message 链对 idle record 的接管（U4 准入单点接线）；不清收尾位——
+ * 用途：message 链对 idle 子代理的接管（U4 准入单点接线）；不清收尾位——
  * stopReason/closedReason 的清除归接管编排（对齐 resumeClosed 桥接语义），
  * 本原语只做占用位翻转。
  */
@@ -514,12 +514,12 @@ export function tryEnterRunning(record: SubagentState): boolean {
 }
 
 /**
- * [v8.5 D → U2 桥接] 已收尾 record 的接管回边：idle → running，清除收尾语义位。
+ * [v8.5 D → U2 桥接] 已收尾子代理的接管回边：idle → running，清除收尾语义位。
  *
  * 旧语义（closed → running 透明重生）随终态概念删除而迁移：磁盘重建/内存中的
  * 「已收尾」形态在两态下即 idle（桥接不变量，closedReason 有值为旧终态遗留），
  * message 链接管时经本函数翻回 running。running 入态防御性 no-op：接管是已收尾
- * record 的专属回边，不是万能改写器。U4 准入判据单点重写（resumeOrThrow 合并）
+ * 子代理的专属回边，不是万能改写器。U4 准入判据单点重写（resumeOrThrow 合并）
  * 后本函数由新接管原语承接。
  *
  * [state-machine-infrastructure M2 迁移] 抢锁前置判定走
@@ -548,10 +548,10 @@ export function resumeClosed(
  *
  * [state-machine-infrastructure 机器管辖外登记（待验证检查点 2）] 重建是「初始态
  * 确定」不是「转移」——本原语是磁盘重建的恢复通道，不经 permanentSessionStatusMachine
- * 判定（D6-M2 边界声明：session-reconstructor 重建终态 record 的直写位）。
+ * 判定（D6-M2 边界声明：session-reconstructor 重建终态子代理的直写位）。
  *
- * 仅用于 session-reconstructor 从 session.jsonl 重建终态 record 时——
- * 重建的 record 没有 running 状态需要保护，直接赋值即可。
+ * 仅用于 session-reconstructor 从 session.jsonl 重建终态子代理时——
+ * 重建的子代理没有 running 状态需要保护，直接赋值即可。
  * 禁止在正常执行流程中使用此函数（应使用 trySettleLegacyClosed）。
  */
 export function markReconstructedStatus(
@@ -601,7 +601,7 @@ export function completeLegacyClosed(
  * settleWorkflowRecord 的写侧注入（finalizeRecord 归 SubagentLifecycle 显式接口，
  * 经调用方闭包回指）。
  */
-export interface WorkflowRecordSettleExec { // oe-exempt:20260929:framework:record settle exec contract per design D15
+export interface WorkflowRecordSettleExec { // oe-exempt:20260929:framework:子代理 settle exec contract per design D15
   finalizeRecord: (result: SubagentResult, closedReason: "gc" | "cancelled") => Promise<void>;
 }
 
@@ -610,7 +610,7 @@ export interface WorkflowRecordSettleExec { // oe-exempt:20260929:framework:reco
  * finalizeRecord。CAS 拒绝（cancel/dispose 抢先 settle）静默跳过——既有语义逐字保持。
  *
  * [D1 拆边 Class C] 原定义在 `orchestration/terminal-actions.ts`，2026-09-30 下沉本模块：
- * 函数体只读 record 两态状态位 + 委托注入点——不读 run 生命周期 / 转移表 / 通知侧，
+ * 函数体只读子代理两态状态位 + 委托注入点——不读 run 生命周期 / 转移表 / 通知侧，
  * 是记录级持久化原语（编排语义零耦合），故归 persistence，编排侧不再被 execution
  * 反向 import。
  */
@@ -651,7 +651,7 @@ export async function settleWorkflowRecord(
  * 勿当 bug 改回 cancelled 造成派生矛盾。
  *
  * 唯一写点 completeLegacyClosed 调用本函数冻结 record.turnOutcome；通知 payload（notifier 派生视图
- * 边界）与无 turnOutcome 字段的存量/重建 record 由 projectSettlementOutcome 兜底复用本函数。
+ * 边界）与无 turnOutcome 字段的存量/重建子代理由 projectSettlementOutcome 兜底复用本函数。
  */
 export function deriveSettlementOutcome(
   closedReason: SubagentClosedReason | undefined,
@@ -675,8 +675,8 @@ export function deriveSettlementOutcome(
  * [W2 D5 兼容位] closedReason 是读侧兼容位（设计 D5：随 W4 sunset 退役），本谓词是
  * 其唯一读点——兼容位收缩时只改此处。
  *
- * @param record 结构子集（SubagentState / Subagent / entry 快照均满足）——
- *   谓词只消费两态状态位与 closedReason 遗留位，不要求完整 record。
+ * @param 子代理结构子集（SubagentState / Subagent / entry 快照均满足）——
+ *   谓词只消费两态状态位与 closedReason 遗留位，不要求完整子代理。
  */
 export function isLegacyClosedSettled(record: {
   /** 内存源两态位（B5 改名后的 SubagentState.status）。 */
@@ -694,7 +694,7 @@ export function isLegacyClosedSettled(record: {
 /**
  * 派生视图层 turnOutcome 唯一出口：running / 回合之间 idle → undefined（turnOutcome 语义只适用
  * 旧终态遗留形态）；旧终态（isLegacyClosedSettled 命中）→ 一等 turnOutcome
- * 字段直读优先，字段缺失（存量/磁盘重建 record——turnOutcome 持久化不在 U3 领地内）
+ * 字段直读优先，字段缺失（存量/磁盘重建子代理——turnOutcome 持久化不在 U3 领地内）
  * 时回退 deriveSettlementOutcome(closedReason, error) 兜底——单一权威函数，消费方零手写推导。
  * 返回值联合含 "closed-legacy" 预留态，消费方必须处理。
  */
@@ -715,7 +715,7 @@ export function projectSettlementOutcome(record: {
   // 的回合之间 idle 无 closedReason，不派生 settlementOutcome——非终态语义）。
   if (!isLegacyClosedSettled(record)) return undefined;
   // [Batch B-2 改名] 双字段兜底直读（内存源 settlementOutcome / 条目重建源 turnOutcome
-  // ——两分支同有 status 位，原 "status" in record 判别随字段统一退化；optional 字段
+  // ——两分支同有 status 位，原 "status" in 子代理判别随字段统一退化；optional 字段
   // 不参与 in 窄化，故按结构子集读双字段取先）。missing = 存量/重建无 turnOutcome。
   const outcomeRecord = record as { settlementOutcome?: TurnOutcome; turnOutcome?: TurnOutcome };
   const turnOutcome = outcomeRecord.settlementOutcome ?? outcomeRecord.turnOutcome;

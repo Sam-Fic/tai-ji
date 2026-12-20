@@ -279,7 +279,7 @@ function accumulateTokenFields(
 
 /**
  * [行为保持] 单条 assistant 消息 parts 内全部 step-finish tokens 的累加（原内层
- * parts 循环提取）：input/output 直取，cache 是 record 时再累加 read/write——
+ * parts 循环提取）：input/output 直取，cache 是子代理时再累加 read/write——
  * 判定与累加顺序与原实现逐条一致。
  */
 function accumulateStepFinishTokens(parts: unknown[], acc: TokenTotalAcc): void {

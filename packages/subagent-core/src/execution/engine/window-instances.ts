@@ -5,7 +5,7 @@
 // §3.1 机制 2 / §3.3 决策 6 / §5 U1。
 //
 // per-window 引擎（manifest `taiji.subagentEngine.processModel` = 'per-window'，缺省）
-// 的实例生命周期归「派发窗口」（一个 workflow run 或一个 chat record 轮次）：窗口内
+// 的实例生命周期归「派发窗口」（一个 workflow run 或一个 chat 子代理轮次）：窗口内
 // 首次取用时创建并登记、后续复用，窗口收尾统一 dispose——薄壳死 = 孙进程同进程组
 // 连带收割。shared-service 引擎（如 zcode）不进本表，透传 engine/registry.ts 的
 // 进程级单例路径（现状即终态）：isSharedServiceProcessModel 供接线方在实例创建

@@ -9,7 +9,7 @@
  *
  *   R1 重建/快照路径硬禁（无豁免）——以下位置出现 Date.now() 即红：
  *     ① store.ts 的 materializeInflightSnapshot / applySnapshotInflightMessages /
- *        mergeInflightToolsIntoPersistent 函数体（快照重建 + 在飞层物化/编排 + 在飞工具
+ *        mergeInflightToolsIntoPersistent 函数体（快照重建 + 在飞层合并/编排 + 在飞工具
  *        尾窗合并写点——PF-card08-1 补登：切回快照面带「兼容回退」注释的伪造同样硬禁）；
  *     ② store.ts 的定稿重建链（applyFileLogPendingEnd / applyConfirmedEntry /
  *        applyFileLogSnapshot / recordFinalizedThinkingTimes / joinFinalizedThinkingTimes /
@@ -25,7 +25,7 @@
  *     a. 出现处同行 / 上一行 / 紧邻上方连续注释块 / 所在函数的引导注释块 含「兼容回退」
  *        （S1 统一注释后的既定形态：帧戳优先、缺戳回退接收时刻，非主路径）；
  *     b. 命中下方 ALLOWED_STAMP_SITES 放行登记表（逐条附理由）——「创建时刻即事实」族
- *        （用户气泡 / 系统提示行 / 收尾时刻 / 锚点丢失防御物化），设计盖章点对照表
+ *        （用户气泡 / 系统提示行 / 收尾时刻 / 锚点丢失防御合并），设计盖章点对照表
  *        已登记「不改」的行，不属于过程块时间链。
  *
  * 反例自测（每次运行内置）：内存构造违例字符串喂同一 scanFile 断言能红、正例断言能绿，
@@ -50,7 +50,7 @@ const R1_STORE_FUNCTIONS = [
   'recordFinalizedThinkingTimes',
   'joinFinalizedThinkingTimes',
   // [PF-card08-1] 快照合并面漏登写点补齐：待确认层整体替换（F11 join 第 4 重建点所在）、
-  // 在飞层物化编排者、在飞工具尾窗合并（MF-B 运行中工具 startTime 写点）——三者均在
+  // 在飞层合并编排者、在飞工具尾窗合并（MF-B 运行中工具 startTime 写点）——三者均在
   // 重建/快照路径，带「兼容回退」注释的 Date.now() 也必须红（R2 放行不适用于本名单）。
   'applySnapshotPendingWithLocalBubbles',
   'applySnapshotInflightMessages',
@@ -76,7 +76,7 @@ const ALLOWED_STAMP_SITES = new Map([
   ['notice-record.ts::skillNotice', 'skill 注入提示行创建：客户端时钟即事实'],
   ['complete-streaming.ts::finalizeAttemptAssistant', '收尾时刻即事实：willRetry 中间失败收尾无对应帧（设计盖章点对照表登记不改）'],
   ['complete-streaming.ts::appendFallbackErrorBubble', '错误气泡收尾时刻即事实（对照表登记不改）'],
-  ['finalized-rebuild.ts::rebuildAssistantOnFinalize', '锚点丢失防御物化：entry 时刻优先、缺 entry 时刻回退物化时刻——新建气泡的创建事实（legacy 定稿 join 参考实现，join 起止不含时钟）'],
+  ['finalized-rebuild.ts::rebuildAssistantOnFinalize', '锚点丢失防御合并：entry 时刻优先、缺 entry 时刻回退合并时刻——新建气泡的创建事实（legacy 定稿 join 参考实现，join 起止不含时钟）'],
   ["registry.ts::message.branchSummary", '系统提示行非过程块：帧值（readBranchSummary 的 payload.timestamp）优先、缺戳回退现状（设计盖章点对照表「不改」行，核对登记注释在 handler 上方）'],
 ])
 
@@ -296,7 +296,7 @@ function selfTest() {
   ], 'R1')
   expectRed('R1：applySnapshotInflightMessages 带兼容回退注释仍硬禁', 'packages/core/src/domain/chat/store.ts', [
     'function applySnapshotInflightMessages(st, inflight, state) {',
-    '  // 兼容回退：快照缺戳时物化当前时刻',
+    '  // 兼容回退：快照缺戳时取当前时刻',
     '  st.inflightMessages = new Map([["k", { timestamp: Date.now() }]])',
     '}',
   ], 'R1')

@@ -60,7 +60,7 @@ export interface GroupResultFileInput { // oe-exempt:20261214:framework:文件�
   groupId: string;
   /** 交付序号（账本条数派生，1 起）。 */
   delivery: number;
-  /** 派发者身份（根层 "root"，否则派发 record id）。 */
+  /** 派发者身份（根层 "root"，否则派发子代理 id）。 */
   dispatcher: string;
   members: GroupResultFileMember[];
 }

@@ -7,7 +7,7 @@
  * 核心思路：
  * - **subagent 后代**：parentSubagentId 精确链挂载（undefined→顶层 main，==父.id→挂父下）。
  *   三级数据源优先级（DM4）：① manifest.parentSubagentId ② identity.data.parentSubagentId
- *   ③ 都缺→undefined（顶层/flat 回退）。旧机制 record 全 undefined→全挂 main（flat-fallback）。
+ *   ③ 都缺→undefined（顶层/flat 回退）。旧机制子代理全 undefined→全挂 main（flat-fallback）。
  * - **workflow-call 后代**：指针递归——读 subagent node 的 sessionFile 的 workflow-state-link
  *   → calls[].sessionFile（每个 call 作子 node）→ 递归读 call session 的 workflow-state-link
  *   （嵌套 workflow）。复用 M2 resolveWorkflows/readRunSnapshot 容错（ES4）。
@@ -37,7 +37,7 @@ import type { SessionRef, WorkflowRef } from './family.js'
  * 执行树节点（DM1）。
  *
  * children 可同时含 subagent 后代（parentSubagentId 链）与 workflow-call 后代（指针递归），
- * 任意深度相互嵌套。workflow-call 节点无 record manifest（call 复用 subagent session，P-wfreuse）。
+ * 任意深度相互嵌套。workflow-call 节点无子代理 manifest（call 复用 subagent session，P-wfreuse）。
  */
 export interface ExecutionTreeNode {
   type: 'main' | 'subagent' | 'workflow-call'
@@ -53,7 +53,7 @@ export interface ExecutionTreeNode {
   depth: number
   /** 全树共享的顶层 main session id（旧机制=直接父，版本探测区分） */
   mainSessionId: string
-  /** 精确直接父 record id（depth=0 顶层 subagent / main 为 undefined） */
+  /** 精确直接父子代理 id（depth=0 顶层 subagent / main 为 undefined） */
   parentSubagentId?: string
   /** subagent 专属（manifest.agent / identity.data.agent） */
   agent?: string
@@ -101,14 +101,14 @@ const SESSION_ID_SLICE = 8
 // ============================================================
 
 /**
- * 解析单个 record 的 parentSubagentId（DM4 优先级）。
+ * 解析单个子代理的 parentSubagentId（DM4 优先级）。
  *
- * ① manifest.parentSubagentId（M3a 落盘后新 record，最高优先级）
+ * ① manifest.parentSubagentId（M3a 落盘后新子代理，最高优先级）
  * ② identity.data.parentSubagentId（session jsonl 尾行，新版本 session-runner 才写）
  * ③ 都缺→undefined（顶层 subagent / flat 回退）
  *
  * ② 需读 sessionFile 尾行（IO），仅在 ① 缺时触发；当前本机旧数据 ① 全缺、② 采样也全缺，
- * 绝大多数走 ③（flat 回退），M3a 落地后新 record 走 ①。
+ * 绝大多数走 ③（flat 回退），M3a 落地后新子代理走 ①。
  */
 async function resolveParentSubagentId(
   manifest: RecordManifest,
@@ -129,20 +129,20 @@ async function resolveParentSubagentId(
 }
 
 // ============================================================
-// 版本探测 + 相关 record 收集（旧机制 mainSessionId 链）
+// 版本探测 + 相关子代理收集（旧机制 mainSessionId 链）
 // ============================================================
 
 /**
- * 收集属于 mainSessionId 树的所有 record（ES3 旧机制兼容）。
+ * 收集属于 mainSessionId 树的所有子代理（ES3 旧机制兼容）。
  *
- * 新机制：所有同树 record 的 mainSessionId === 顶层 main（全树共享）。
- * 旧机制：record 的 mainSessionId === 直接父 subagent 的 session id（非 main）。
+ * 新机制：所有同树子代理的 mainSessionId === 顶层 main（全树共享）。
+ * 旧机制：子代理的 mainSessionId === 直接父 subagent 的 session id（非 main）。
  *
- * BFS 从 mainSessionId 出发：每轮收 mainSessionId===当前节点 的 record，并把该 record 的
- * session id 入队（旧机制下，嵌套后代的 mainSessionId===父 session id）。新机制下 record 的
- * session id 不会是其他 record 的 mainSessionId（全=main），BFS 不扩散——兼容两种机制。
+ * BFS 从 mainSessionId 出发：每轮收 mainSessionId===当前节点 的子代理，并把该子代理的
+ * session id 入队（旧机制下，嵌套后代的 mainSessionId===父 session id）。新机制下子代理的
+ * session id 不会是其他子代理的 mainSessionId（全=main），BFS 不扩散——兼容两种机制。
  *
- * 不丢弃任何相关 record（ES3 准则：旧数据必须兼容回退）。
+ * 不丢弃任何相关子代理（ES3 准则：旧数据必须兼容回退）。
  */
 function collectRelatedRecords(
   mainSessionId: string,
@@ -199,10 +199,10 @@ interface BuildContext {
  * 挂载 subagent 后代（parentSubagentId 精确链 + flat 回退）。
  *
  * 挂载条件（任一）：
- * - parentSubagentId === nodeSubagentId（精确链：node 是父 subagent record）
+ * - parentSubagentId === nodeSubagentId（精确链：node 是父 subagent 子代理）
  * - node.type==='main' && parentSubagentId===undefined（顶层 subagent：父是 main；含 flat 回退）
  *
- * 旧机制 record 全 parentSubagentId===undefined → 全挂 main（flat-fallback 的体现）。
+ * 旧机制子代理全 parentSubagentId===undefined → 全挂 main（flat-fallback 的体现）。
  * 递归挂载嵌套后代（visitedRecord 防环 ES1，MAX_DEPTH 截断 ES2）。
  */
 async function attachSubagentChildren(
@@ -285,7 +285,7 @@ async function attachWorkflowChildren(ctx: BuildContext, node: ExecutionTreeNode
 
   // MF-1 跨集合去重：收集本节点已有的 subagent 直接子节点 sessionFile。call session 在新机制下
   // 同时被 parentSubagentId 链（作 subagent 子节点）与 workflow 指针（作 workflow-call 子节点）命中，
-  // 两套去重集合（visitedRecord record id 维度 / expandedSessions sessionFile 维度）键空间不同会双重挂载。
+  // 两套去重集合（visitedRecord 子代理 id 维度 / expandedSessions sessionFile 维度）键空间不同会双重挂载。
   // 仅对「同一父节点」去重——目标已是本节点 subagent 子节点时跳过 wf-call（非环，不标 truncated）；
   // 不同父节点的交叉引用（如环 A→B→A）不受影响，保留以触发环检测（设计 §4.1 场景 3「每个 call session 只出现一次」）。
   const subagentChildFiles = new Set<string>()
@@ -362,12 +362,12 @@ async function attachWorkflowChildrenOfTree(
  *   携带 manifest 元数据；复用其 mainSessionId（新机制=顶层 main）拉全树记录，再由
  *   attachSubagentChildren 按 parentSubagentId 链只挂该 subagent 的后代（§5.5 决策五）。
  *
- * 流程：① listRecordManifests 扫所有 record；② 探测 root 形态 + collectRelatedRecords 收集；
+ * 流程：① listRecordManifests 扫所有子代理；② 探测 root 形态 + collectRelatedRecords 收集；
  * ③ resolveParentSubagentId 解析每节点 parentSubagentId（DM4 三级）；④ subagent 后代按 parentSubagentId
  * 精确链挂载；⑤ workflow-call 后代指针递归（resolveWorkflows）；⑥ visited Set 防环 + MAX_DEPTH 截断。
  *
  * 错误契约（ES1-5）全容错：环/深度超限截断标 truncated 不抛错；wf-state GC→children=[]；
- * 无后代→单节点树（totalNodes=1）。绝不丢弃 record。
+ * 无后代→单节点树（totalNodes=1）。绝不丢弃子代理。
  */
 export async function buildExecutionTree(
   mainSessionId: string,
@@ -383,7 +383,7 @@ export async function buildExecutionTree(
     (m) => extractSessionIdFromFilename(basename(m.sessionFile)) === mainSessionId,
   )
 
-  // ①② 收集相关 record：subagent root 复用其 mainSessionId（新机制=顶层 main）拉全树记录，
+  // ①② 收集相关子代理：subagent root 复用其 mainSessionId（新机制=顶层 main）拉全树记录，
   // 再由 attachSubagentChildren 按 parentSubagentId 链只挂该 subagent 的后代（§5.5）；
   // main root 直接用 mainSessionId 收全树。旧机制 subagent root 无精确链 → 单节点（已知局限，§10）。
   const collectRoot = rootManifest?.mainSessionId || mainSessionId
@@ -397,7 +397,7 @@ export async function buildExecutionTree(
     parentOf.set(m.id, parentSubagentId)
     if (parentSubagentId !== undefined) hasPreciseLink = true
   }
-  // sourceMode（ES5）：无 record → precise（确定无后代）；有 record 但全无 parentSubagentId →
+  // sourceMode（ES5）：无子代理 → precise（确定无后代）；有子代理但全无 parentSubagentId →
   // flat-fallback（旧机制回退）；有任何精确链 → precise。
   const sourceMode: 'precise' | 'flat-fallback' =
     related.length > 0 && !hasPreciseLink ? 'flat-fallback' : 'precise'

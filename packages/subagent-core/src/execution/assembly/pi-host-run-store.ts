@@ -9,12 +9,12 @@
 // session 树一级目录的 workflow/runs/（same/cross-session 两形态一次覆盖）。
 //
 // 候选与判据同源（workflow-run-store-convergence U2 枚举改接）：候选 runId 集合
-// = state 目录下的 record 事件流文件族（<runId><RUN_EVENTS_SUFFIX>，
+// = state 目录下的子代理事件流文件族（<runId><RUN_EVENTS_SUFFIX>，
 // runId 从文件名提取）——**journal 在即候选在**，不依赖 state 快照文件存在性
 // （候选完备性正方向；反方向「快照在而 journal 不在」的残留 run 不再进枚举，
 // 该形态本就无从收编——判定核与收编入口都以 journal 为证据源，设计 §3.1
 // 步骤 2）。status 不再读快照行（快照对 v2 run 永停 running，非事实源），改调
-// 共享判定核 findRunSettlementEvidence（journal run-settled 尾向帧 ∨ manifest
+// 共享判定核 findRunSettlementEvidence（journal run-settled 尾向事件 ∨ manifest
 // 终局面 + 保守矩阵，与对账 sweep 判据字节级同源）：running → "running"；
 // terminal → 对应终态词（reason）；missing → 候选跳过不入结果——候选来自
 // journal 文件族，「journal 不存在」的 missing 仅竞态窗口（枚举中文件被删）
@@ -29,7 +29,7 @@
 //
 // v1 旧形态触达（[D16⑥]，D15「触达 v1 形态实体直接跳过 + warn 留痕」）：旧
 // journal 后缀（.events.jsonl）= 旧写入方 run 的确定标记——[D1] 历史数据处置
-// 不读不写不主动删，枚举构造性跳过（不在 record 流候选族）+ 每目录一条聚合
+// 不读不写不主动删，枚举构造性跳过（不在子代理流候选族）+ 每目录一条聚合
 // warn 留痕（core logger，与判定核读错 warn 同通道）。旧件随裁决点 7 对账清理
 // （reapOrphanRuns 的候选并集含旧 journal 后缀）自然消亡，不新增删除动作。
 //
@@ -57,7 +57,7 @@ import { listWorkflowRunsDirs } from "./workflow-state-root.ts";
 const logger = getLogger("pi-host-run-store");
 
 /** 旧 journal 后缀（[D1] 前旧写入方的事件流后缀）——v1 旧形态 run 的确定标记：
- *  在场即该 run 不属 record 流候选族（构造性跳过 + warn 留痕，见文件头注）。 */
+ *  在场即该 run 不属子代理流候选族（构造性跳过 + warn 留痕，见文件头注）。 */
 const LEGACY_JOURNAL_SUFFIX = ".events.jsonl";
 
 /**
@@ -75,7 +75,7 @@ const LEGACY_JOURNAL_SUFFIX = ".events.jsonl";
  * 不经两态机快照）——快照写面不再是枚举读侧的职责（判据读者已随 D6 改接换源；
  * 候选来源已随 U2 改接换 journal 文件族）。
  */
-export interface WorkflowRunEnumerationStore { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
+export interface WorkflowRunEnumerationStore { // oe-exempt:20260929:framework:workflow/子代理协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   loadAll(): Promise<Array<{ runId: string; stateDir: string; status: string }>>;
 }
 

@@ -2530,14 +2530,14 @@ export const settings = {
   },
 }
 
-// Mock workspace domain（W3：最近工作区记录，mock 返回 3 条 records 供 E2E 验证）
+// Mock workspace domain（W3：最近工作区记录，mock 返回 3 条子代理供 E2E 验证）
 
 /**
  * 固定 3 条样例（lastUsedAt 递减，最新在前），供 T4.1/T4.3 E2E 验证 popover 渲染与搜索过滤。
  * label = cwd basename（与 runtime workspace-message-handler 的 label 派生一致）。
  *
- * 抽为模块级内部函数而非 workspace.listRecent 方法内联：record 需复用同一份数据，
- * 早期实现 record 调 this.listRecent() 依赖 this 绑定——但 workspace 对象方法被解构赋值
+ * 抽为模块级内部函数而非 workspace.listRecent 方法内联：子代理需复用同一份数据，
+ * 早期实现子代理调 this.listRecent() 依赖 this 绑定——但 workspace 对象方法被解构赋值
  * 或脱离对象调用（如 `const { record } = workspace; record(cwd)`）时 this=undefined → 抛错。
  * 提到模块级避免该 this 绑定陷阱（S12 修复）。
  */
@@ -2667,9 +2667,9 @@ const workspaceImpl = {
   async listRecent(): Promise<import('@taiji/shared').RecentWorkspaceRecord[]> {
     return listRecentRecords()
   },
-  // record 不再依赖 this.listRecent（this 绑定陷阱，见 listRecentRecords 注释），直接调模块级函数
+  // 子代理不再依赖 this.listRecent（this 绑定陷阱，见 listRecentRecords 注释），直接调模块级函数
   async record(_cwd: string): Promise<import('@taiji/shared').RecentWorkspaceRecord[]> {
-    // Mock record：模拟写入后返回最新列表（与 listRecent 一致，简化实现）
+    // Mock 子代理：模拟写入后返回最新列表（与 listRecent 一致，简化实现）
     return listRecentRecords()
   },
   // detect：mock 恒返 not-repo（三态检测，真实进程层驱动）

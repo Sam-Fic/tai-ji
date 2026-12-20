@@ -348,7 +348,7 @@ describe("conformance C5：read 降级链（协议黑盒 + reducer 等价性）"
 //   engine_crashed，message = "…exited unexpectedly: signal SIGTERM…" + stderr 尾
 //   400 字符）→ core 上层 = Continuation 失败分支收尾 settleTurnFailed（idle 可
 //   恢复 + 失败通知，禁 completed 谎报）——原 adopt 链（adoptResumableAfterEngineDeath：
-//   failed 如实 + record 保持 resumable + 监督器接管）已随 subagent-observability
+//   failed 如实 + 子代理保持 resumable + 监督器接管）已随 subagent-observability
 //   u3 §3.3.3 退役删除（run-orchestration-write-lease.test.ts 头注退役注记为锚）。
 //
 // 对照既有语义：

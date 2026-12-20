@@ -473,7 +473,7 @@ describe('parseQuotaWatchFinishedNotify（quota-watch:finished 三态解析，�
     expect(parseQuotaWatchFinishedNotify({ ...base, providerId: '' })).toBeNull()
   })
 
-  it('details 非 record（null / 原始类型 / 数组）→ null（契约 accept 拒收，防御不崩溃）', () => {
+  it('details 非子代理（null / 原始类型 / 数组）→ null（契约 accept 拒收，防御不崩溃）', () => {
     expect(parseQuotaWatchFinishedNotify(null)).toBeNull()
     expect(parseQuotaWatchFinishedNotify('nope')).toBeNull()
     expect(parseQuotaWatchFinishedNotify(42)).toBeNull()
@@ -767,7 +767,7 @@ describe('parseSubagentGroupNotifyDetails（subagent-group-notify 组交付 deta
     expect(parseSubagentGroupNotifyDetails({ ...base, members: [[member()]] })).toBeNull()
   })
 
-  it('details 非 record（null / 原始类型 / 数组）→ null（契约 accept 拒收，防御不崩溃）', () => {
+  it('details 非子代理（null / 原始类型 / 数组）→ null（契约 accept 拒收，防御不崩溃）', () => {
     expect(parseSubagentGroupNotifyDetails(null)).toBeNull()
     expect(parseSubagentGroupNotifyDetails('nope')).toBeNull()
     expect(parseSubagentGroupNotifyDetails(42)).toBeNull()

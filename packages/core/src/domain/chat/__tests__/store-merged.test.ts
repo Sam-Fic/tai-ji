@@ -579,7 +579,7 @@ describe("lifecycle-effects", () => {
     // [chat-log T-b2] restored 横幅的本地 liveOnly 直插已删除：runtime 在恢复成功出口
     // （pi-respawn onRestoreSuccess）同时发 session.restored 帧与
     // message.notice{kind:'pi-respawn', variant:'restored'} 记录帧，投影归
-    // effects/notice-record.ts（随 records 回放可达，切回 / 重连后仍在）。
+    // effects/notice-record.ts（随子代理回放可达，切回 / 重连后仍在）。
     it('revive 复位 dead 态 + 重订阅（恢复横幅由 runtime notice 记录承载）', () => {
       f.session.markDead('s1')
       expect(f.session.getList().find((s) => s.id === 's1')?.status).toBe('dead')
@@ -1267,7 +1267,7 @@ describe("streaming-state-machine", () => {
       expect(partition().buffer).toHaveLength(0)
     })
 
-    it('TC-C3+4 失步（> expected）入 buffer 并触发拉取；在途去重（同 record 至多一个在途拉取）', () => {
+    it('TC-C3+4 失步（> expected）入 buffer 并触发拉取；在途去重（同子代理至多一个在途拉取）', () => {
       const { sm, messages, VID, RID, partition, pullInFlight, pullCalls } = makeChunkMachine()
 
       sm.applySubagentStreamChunk(VID, RID, 1, 0, 'a')
@@ -1527,7 +1527,7 @@ describe("streaming-state-machine", () => {
     it('TC-P2b 回放中再遇跳号 → 再次拉取（在途槽已随响应 settle 清，再触发 run 新槽）', async () => {
       const { sm, messages, VID, RID, partition, pullInFlight, pullCalls, resolvePull, flush } = makeChunkMachine()
       sm.applySubagentStreamChunk(VID, RID, 1, 2, 'c2') // 失步（跳过 0/1）
-      sm.applySubagentStreamChunk(VID, RID, 1, 5, 'f5') // 继续失步（同 record 单在途）
+      sm.applySubagentStreamChunk(VID, RID, 1, 5, 'f5') // 继续失步（同子代理单在途）
       expect(pullCalls).toHaveLength(1)
 
       resolvePull()!({ found: true, msgSeq: 1, lastDeltaSeq: 1, lines: ['a', 'mid'] })
@@ -1590,7 +1590,7 @@ describe("streaming-state-machine", () => {
       sm.applySubagentStreamChunk(VID2, RID, 1, 0, 'a')
       sm.applySubagentStreamChunk(VID_OTHER, RID, 1, 0, 'a')
 
-      sm.clearSubagentChunkState(VID) // record/分区级：整 vid 名下
+      sm.clearSubagentChunkState(VID) // 子代理/分区级：整 vid 名下
       expect(sm._chunkPartitionsForTest.has(VID)).toBe(false)
 
       sm.clearSubagentChunkStateForSession('s1') // session 级：按三段式中段归属

@@ -1,6 +1,6 @@
 // src/execution/__tests__/run-orchestration-zcode-chat.test.ts
 //
-// [U6b] zcode chatMode record 的 Continuation 宿主侧接线验收（impl-plan §2 U6b 行，
+// [U6b] zcode chatMode 子代理的 Continuation 宿主侧接线验收（impl-plan §2 U6b 行，
 // 设计 subagent-permanent-session-model.md §3.2.6 要点 3/4）：
 //   - B-firstround：executeViaEngine 非 pi 分支（zcode conversation:'cold'）走
 //     Continuation.startFirstRound
@@ -172,7 +172,7 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
     store = (service as unknown as ServiceInternals).store;
   });
 
-  /** [W1/D3] 读 record 事件文件全部事件行（journal 落点 = getSubagentRecordsDir，
+  /** [W1/D3] 读子代理事件文件全部事件行（journal 落点 = getSubagentRecordsDir，
    *  与 manifest 同目录——观察面独立于被测 store）。
    *  [session-store-layout-inversion] 观察点与生产写侧同源：分区键 = initSession sid，
    *  dataDir = 被测 env 注入值（= 生产 store 目录解析的同一取值）。 */
@@ -305,9 +305,9 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
     expect(record.engineHandle).toMatchObject({
       sessionRef: { sessionId: "sess_cold_2", dbPath: zcodeDb },
     });
-    // 回填经 store.reportSessionTransition 感知落 subagent-bound 帧（[W1/D2 停写写点]
+    // 回填经 store.reportSessionTransition 感知落 subagent-bound 事件（[W1/D2 停写写点]
     // 改写面：engineHandle 过程投影不再落 v1 快照 entry——事件文件是新承载，
-    // zcode 运行窗口锚定经 bound manifest 物化（D2 决策 9）对 GUI 可见）。
+    // zcode 运行窗口锚定经 bound manifest 落盘（D2 决策 9）对 GUI 可见）。
     const boundEvents = scanSubagentEvents(record.id).filter((e) => e.type === "subagent-bound");
     expect(boundEvents.at(-1)).toMatchObject({
       type: "subagent-bound",
@@ -324,7 +324,7 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
     });
   });
 
-  it("[B-routing→modeless] 未注册引擎 id：message 资格引擎轴 fail-closed 拒绝（与 record 无关），不崩宿主", async () => {
+  it("[B-routing→modeless] 未注册引擎 id：message 资格引擎轴 fail-closed 拒绝（与子代理无关），不崩宿主", async () => {
     await seedZcodeSession("sess_cold_1");
     const handle = await service.execute({
       task: "zcode cold chat",
@@ -343,7 +343,7 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
     await expect(service.chatActions.deliverChatMessage(record, "second round")).rejects.toThrow(
       /cannot continue this subagent by message/,
     );
-    // record 不受损（idle 可续，无回合推进）
+    // 子代理不受损（idle 可续，无回合推进）
     expect(record.turnIndex).toBe(1);
     expect(record.status).toBe("idle");
   });

@@ -91,17 +91,17 @@ describe("last-used-model", () => {
     __resetLastUsedModelForTesting()
   })
 
-  describe('last-used-model · 基本 lookup/record', () => {
+  describe('last-used-model · 基本 lookup/子代理', () => {
     it('未加载时 lookup 返回 undefined', () => {
       expect(lookup()).toBeUndefined()
     })
 
-    it('record 后 lookup 返回记录值', () => {
+    it('子代理后 lookup 返回记录值', () => {
       record('provider/model')
       expect(lookup()).toBe('provider/model')
     })
 
-    it('多次 record 以最后一次为准', () => {
+    it('多次子代理以最后一次为准', () => {
       record('provider/model-A')
       record('provider/model-B')
       expect(lookup()).toBe('provider/model-B')
@@ -220,7 +220,7 @@ describe("last-used-model", () => {
   })
 
   describe('last-used-model · deferred persist', () => {
-    it('loadOnce 期间 record → 加载完成后补写', async () => {
+    it('loadOnce 期间子代理 → 加载完成后补写', async () => {
       const kv = new MemKV()
       const setSpy = vi.spyOn(kv, 'set')
       provideMockPlatform(kv)
@@ -238,8 +238,8 @@ describe("last-used-model", () => {
       )
     })
 
-    it('加载窗口内 record 的新值不被在途 KV 旧值覆写（内存 + 最终落盘均为新值）', async () => {
-      // KV 已有旧值；record 发生在 KV get 在途时
+    it('加载窗口内子代理的新值不被在途 KV 旧值覆写（内存 + 最终落盘均为新值）', async () => {
+      // KV 已有旧值；子代理发生在 KV get 在途时
       const gated = new GatedKV()
       await gated.set(LAST_USED_MODEL_KEY, JSON.stringify('provider/stale'))
       const setSpy = vi.spyOn(gated, 'set')
@@ -253,7 +253,7 @@ describe("last-used-model", () => {
       await new Promise<void>((resolve) => setTimeout(resolve, 0))
       await new Promise<void>((resolve) => setTimeout(resolve, 0))
 
-      // 内存：KV 旧快照不覆写 record 新值
+      // 内存：KV 旧快照不覆写子代理新值
       expect(lookup()).toBe('provider/fresh')
       // 落盘：deferred 补写收敛的也是新值（非旧值回写）
       expect(setSpy).toHaveBeenCalledWith(
@@ -263,7 +263,7 @@ describe("last-used-model", () => {
       expect(await gated.get(LAST_USED_MODEL_KEY)).toBe(JSON.stringify('provider/fresh'))
     })
 
-    it('加载窗口内 record 新值后 KV 读失败 → 内存新值保留', async () => {
+    it('加载窗口内子代理新值后 KV 读失败 → 内存新值保留', async () => {
       const gated = new GatedKV()
       vi.spyOn(gated, 'get').mockRejectedValue(new Error('read error'))
       gated.closeGate()
@@ -373,17 +373,17 @@ describe("model-thinking-memory", () => {
       vi.restoreAllMocks()
     })
 
-    it('round-trip：record 写穿 KV → 重置内存态重载 → lookup 读回（G2 持久化语义）', async () => {
+    it('round-trip：子代理写穿 KV → 重置内存态重载 → lookup 读回（G2 持久化语义）', async () => {
       const stub = new StubKV()
       provideStubKV(stub)
-      // 生产时序：u4 组装时先触发预载，record 随后到达（加载前 record 只写内存，写穿挂起）
+      // 生产时序：u4 组装时先触发预载，子代理随后到达（加载前子代理只写内存，写穿挂起）
       mtmLoadOnce()
       await flushAsync()
       mtmRecord('builtin:bigmodel-coding-plan/GLM-5.3', 'max')
       mtmRecord('builtin:bigmodel-coding-plan/GLM-5.3-Flash', 'high')
       await flushAsync()
       // key 值格式校验：权威 localStorage key + Record<复合串 key, ThinkingLevel value>
-      // 两次 record（loaded 态）各写穿一次，链序保证最终落盘为最新全量表
+      // 两次子代理（loaded 态）各写穿一次，链序保证最终落盘为最新全量表
       expect(stub.setWrites).toHaveLength(2)
       expect(stub.setWrites[0][0]).toBe('taiji:model-thinking-memory')
       expect(stub.setWrites[0][0]).toBe(MODEL_THINKING_MEMORY_KEY)
@@ -400,7 +400,7 @@ describe("model-thinking-memory", () => {
       expect(mtmLookup('builtin:bigmodel-coding-plan/GLM-5.3-Flash')).toBe('high')
     })
 
-    it('E1：KV JSON 损坏 → 空表启动（不抛不吞），record 仍可写穿自愈', async () => {
+    it('E1：KV JSON 损坏 → 空表启动（不抛不吞），子代理仍可写穿自愈', async () => {
       const stub = new StubKV()
       stub.rawGet = '{"p/m1": "max",'
       provideStubKV(stub)
@@ -441,7 +441,7 @@ describe("model-thinking-memory", () => {
       expect(cb).toHaveBeenCalledTimes(1)
     })
 
-    it('E6：record 非法档位值 → 拦截，内存与 KV 均无写入', async () => {
+    it('E6：子代理非法档位值 → 拦截，内存与 KV 均无写入', async () => {
       const stub = new StubKV()
       provideStubKV(stub)
       mtmLoadOnce()
@@ -516,12 +516,12 @@ describe("model-thinking-memory", () => {
       expect(mtmLookup('p/m1')).toBe('max')
     })
 
-    it('加载窗口内 record：内存值优先不被 KV 旧快照覆写，加载完成后补写收敛 KV', async () => {
+    it('加载窗口内子代理：内存值优先不被 KV 旧快照覆写，加载完成后补写收敛 KV', async () => {
       const stub = new StubKV({ 'p/m1': 'low', 'p/m2': 'high' })
       stub.closeGate()
       provideStubKV(stub)
       mtmLoadOnce()
-      // KV 快照在途（旧值 low）时 record 新值——挂起写穿，不能拿局部表覆写整表
+      // KV 快照在途（旧值 low）时子代理新值——挂起写穿，不能拿局部表覆写整表
       mtmRecord('p/m1', 'max')
       stub.openGateNow()
       await flushAsync()
@@ -536,7 +536,7 @@ describe("model-thinking-memory", () => {
       provideStubKV(stub)
       const stale = vi.fn()
       mtmOnLoaded(stale)
-      // idle 期 record：挂起写穿，重置后该挂起被丢弃（KV 不落局部快照）
+      // idle 期子代理：挂起写穿，重置后该挂起被丢弃（KV 不落局部快照）
       mtmRecord('p/m2', 'low')
       __resetModelThinkingMemoryForTesting()
       expect(mtmLookup('p/m2')).toBeUndefined()
@@ -1764,14 +1764,14 @@ describe("create-kv-slot", () => {
       vi.restoreAllMocks()
     })
 
-    it('未加载时 record 不丢：在途 KV 旧快照不覆写内存新值，加载完成后补写落盘完整收敛', async () => {
+    it('未加载时子代理不丢：在途 KV 旧快照不覆写内存新值，加载完成后补写落盘完整收敛', async () => {
       const stub = new StubKV({ sk: JSON.stringify({ m1: 'old', m2: 'keep' }) })
       stub.closeLoadGate()
       provideStubKV(stub)
       const slot = assembleMapSlot('sk')
 
       slot.loadOnce() // KV get 在途
-      slot.writeEntry('m1', 'new') // 加载窗口内 record——内存立即可见，写穿挂起
+      slot.writeEntry('m1', 'new') // 加载窗口内子代理——内存立即可见，写穿挂起
       expect(slot.map.get('m1')).toBe('new')
 
       stub.releaseLoadGate()
@@ -1783,7 +1783,7 @@ describe("create-kv-slot", () => {
       expect(stub.peek('sk')).toBe(JSON.stringify({ m1: 'new', m2: 'keep' }))
     })
 
-    it('加载完成前 record 零写穿——补写只在加载完成后发生', async () => {
+    it('加载完成前子代理零写穿——补写只在加载完成后发生', async () => {
       const stub = new StubKV({ sk: JSON.stringify({ m1: 'old' }) })
       stub.closeLoadGate()
       provideStubKV(stub)
@@ -1864,7 +1864,7 @@ describe("create-kv-slot", () => {
       vi.restoreAllMocks()
     })
 
-    it('loadOnce 未调用时 record → 加载完成后补写（idle 窗口与 loading 窗口同等挂起）', async () => {
+    it('loadOnce 未调用时子代理 → 加载完成后补写（idle 窗口与 loading 窗口同等挂起）', async () => {
       const stub = new StubKV()
       provideStubKV(stub)
       const slot = assembleSingleValueSlot('sk')
@@ -1877,7 +1877,7 @@ describe("create-kv-slot", () => {
       expect(stub.setWrites).toEqual([['sk', JSON.stringify('early')]])
     })
 
-    it('加载完成后 record 直接入链写穿（非 deferred）', async () => {
+    it('加载完成后子代理直接入链写穿（非 deferred）', async () => {
       const stub = new StubKV()
       provideStubKV(stub)
       const slot = assembleSingleValueSlot('sk')
@@ -2057,7 +2057,7 @@ describe("create-kv-slot", () => {
       const slot = assembleMapSlot('sk')
       const stale = vi.fn()
       slot.onLoaded(stale)
-      slot.writeEntry('m2', 'v2') // idle 期 record：挂起写穿
+      slot.writeEntry('m2', 'v2') // idle 期子代理：挂起写穿
 
       slot.reset() // 容器清理 + 槽位生命周期重置（模块 __reset 组合形态）
       expect(stub.setWrites).toHaveLength(0) // 挂起写被丢弃（KV 不落局部快照）

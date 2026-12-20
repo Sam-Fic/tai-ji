@@ -1,7 +1,7 @@
 /**
  * RemoteLinkController 单测（真实 loopback WS + FakeRemoteRuntime）。
  *
- * 覆盖：direct/record 连接成功路径（相位序列 / hostInfo / token 透传 / 存档回写）、
+ * 覆盖：direct/子代理连接成功路径（相位序列 / hostInfo / token 透传 / 存档回写）、
  * 失败分类（auth-rejected / version-incompatible / protocol-error / timeout / closed）、
  * 快照装饰（remote 活跃三字段 + seq 透传；idle/failed 原样引用）、断线退避重连
  * （reconnecting + attempt + 重连成功回 connected + 重连成功后按代理登记的订阅集
@@ -159,7 +159,7 @@ describe('RemoteLinkController', () => {
     expect(portPayloads[portPayloads.length - 1]!.mode).toBe('remote-proxy')
   })
 
-  it('record connect：按存档连（token 不进 renderer 载荷）+ 成功回写 lastConnectedAt', async () => {
+  it('子代理 connect：按存档连（token 不进 renderer 载荷）+ 成功回写 lastConnectedAt', async () => {
     await runtime.start()
     const view = controller.hosts.save({ name: '存档主机', host: '127.0.0.1', port: runtime.port, token: REMOTE_TOKEN })
 
@@ -170,7 +170,7 @@ describe('RemoteLinkController', () => {
     expect(updated?.lastConnectedAt).toBe(clockMs)
   })
 
-  it('connectedRecordId：record 连接成功返回该 id，disconnect 后返回 null（直连恒 null）', async () => {
+  it('connectedRecordId：子代理连接成功返回该 id，disconnect 后返回 null（直连恒 null）', async () => {
     await runtime.start()
     const view = controller.hosts.save({ name: '存档主机', host: '127.0.0.1', port: runtime.port, token: REMOTE_TOKEN })
     expect(controller.connectedRecordId()).toBeNull()
@@ -226,7 +226,7 @@ describe('RemoteLinkController', () => {
 
   it('存档记账写盘失败不改变连接语义（乙2-1 / 丙1-4 / 丙1-5：连接保持 connected，不落 failed）', async () => {
     await runtime.start()
-    // record 形态：lastConnectedAt 记账抛错仍 ok + connected（用例内局部持有，用完即
+    // 子代理形态：lastConnectedAt 记账抛错仍 ok + connected（用例内局部持有，用完即
     // dispose——中途重赋值 this.controller 会泄漏在途连接的退避循环，污染后续用例）
     const recDir = mkdtempSync(join(tmpdir(), 'remote-link-archive-rec-'))
     const seed = new RemoteHostStore({ safeStorage: fakeSafeStorage, dataDir: recDir })
@@ -318,7 +318,7 @@ describe('RemoteLinkController', () => {
     expect(controller.getStatus().phase).toBe('failed')
   })
 
-  it('recordId 不存在 → failed record-not-found（列表刷新指引）', async () => {
+  it('record-not-found 不存在 → failed record-not-found（列表刷新指引）', async () => {
     const outcome = await controller.connect({ kind: 'record', recordId: 'ghost' })
     expect(outcome).toEqual({ ok: false, failure: 'record-not-found', detail: expect.stringContaining('ghost') })
   })

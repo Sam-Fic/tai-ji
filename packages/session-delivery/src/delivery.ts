@@ -284,8 +284,8 @@ export interface DeliveryHandleV2 extends DeliveryHandle {
   isInflightBatchMember(id: string): boolean
   /**
    * 撤销语义改写的持久复活写点（[DR2-2]）：persist-failed parked 形态（撤销遇 ack 写
-   * 失败，磁盘 = record + discard 折叠）的条目被用户重试（resync）/ 改口（edit）受理
-   * 时，磁盘以同 id 新 record 行重新受理（折叠语义「discard 后同 id 新 record = 记录
+   * 失败，磁盘 = 子代理 + discard 折叠）的条目被用户重试（resync）/ 改口（edit）受理
+   * 时，磁盘以同 id 新子代理行重新受理（折叠语义「discard 后同 id 新子代理 = 记录
    * 复活」），重试承诺重新受重放保护（送达回执前退出 → 重启重放补投）。payloadOverride
    * = 改口新正文（形态由调用方按原条目通道重建）；缺省持久条目当前 payload。身份字段
    * （lane/intent/receiptAnchor/unmarked/meta）取自内核条目单一事实源。D8 先持久后
@@ -325,7 +325,7 @@ export interface DeliveryHandleV2 extends DeliveryHandle {
   edit(id: string, payload: DeliveryPayload): boolean
   /**
    * [DG-2] 编辑耐久原语（payload 唯一写方收口）：耐久覆盖（store.persist 同 id 新
-   * record 行）与内存替换（edit 原语语义）**同一调用**——替换前置门在落盘前裁决，
+   * 子代理行）与内存替换（edit 原语语义）**同一调用**——替换前置门在落盘前裁决，
    * persist 失败整体拒绝（内存不动）。适配层不再直写 store.persist 换 payload，
    * 「磁盘 = 新文 / 内核 = 旧文」的分歧窗口结构上不可达（live 与 reload 恒等）。
    *
@@ -403,8 +403,8 @@ function isThenable(v: unknown): v is Promise<SendReceipt | void> {
 /**
  * 合批拼接（D4：调用方预格式化，内核只拼接）。
  * 多条以 "\n\n---\n\n" join；custom 批次的 details 包装为 { batch: true, items }，
- * items 元素 = 各消息的 details（custom 且有 details 时，notifier 的 record 即在
- * details 下，渲染器按 item 顶层 record 字段读）或 payload 本身（text / 无 details）。
+ * items 元素 = 各消息的 details（custom 且有 details 时，notifier 的子代理即在
+ * details 下，渲染器按 item 顶层子代理字段读）或 payload 本身（text / 无 details）。
  * 单条批次原样返回（payload 引用透传，TextPayload.images 保留，D9④）。
  */
 function buildBatchPayload(messages: DeliveryMessage[]): DeliveryMessage {
@@ -584,9 +584,9 @@ export function createDelivery(
   const store: DeliveryStore | undefined = config?.store
 
   /**
-   * 受理前写入记录（耐久承诺先于投递尝试）。抛错 = 承诺未写入 → 调用方拒收条目（send
+   * 受理前写入记录（耐久承诺先于投递尝试）。抛错 = 承诺未写入 → 调用方拒回执目（send
    * 返回 persist-failed / sendChecked 同步 throw），不进入投递流程。
-   * record = 条目创建时点的持久化派生数据（intent 按条目定型解析——重入队时按原档重报）。
+   * 子代理 = 条目创建时点的持久化派生数据（intent 按条目定型解析——重入队时按原档重报）。
    */
   function persistRecord(e: KernelEntry, payloadOverride?: DeliveryPayload): void {
     if (!store) return
@@ -604,9 +604,9 @@ export function createDelivery(
 
   /**
    * 撤销语义改写的持久复活写点（[DR2-2] persist-failed parked 形态的重试/改口受理）：
-   * [DR-5] 写序下撤销遇 ack 写失败，磁盘 = record + discard（折叠层记录已移除）而条目
+   * [DR-5] 写序下撤销遇 ack 写失败，磁盘 = 子代理 + discard（折叠层记录已移除）而条目
    * parked failed 留守内核——用户 resync 重试 / edit 改口受理即「撤销语义被投递意图
-   * 覆盖」，磁盘以同 id 新 record 行重新受理（折叠语义「discard 后同 id 新 record =
+   * 覆盖」，磁盘以同 id 新子代理行重新受理（折叠语义「discard 后同 id 新子代理 =
    * 记录复活」），重试承诺重新受重放保护（送达回执前退出 → 重启重放补投）。身份字段
    * （lane/intent/receiptAnchor/unmarked/meta）取自内核条目单一事实源——重放保真重报
    * 不丢凭据档位。D8 先持久后受理：写失败显式返回 false（调用方不受理、回执
@@ -746,7 +746,7 @@ export function createDelivery(
     // [DR-5] discard 前置于 ack（同构②收口）：撤销终局的磁盘权威序 = discard → settled。
     // discard 写失败即在任一内存变更前抛 DeliveryAckPersistError 中止（条目不终态，磁盘
     // 保持「未终局」形态）——旧序（ack 先行）在「ack 成功、discard 失败」窗会留下与送达
-    // 终局同形的 record + settled，重启重放按 T9 补投已撤销正文；前移后该窗不复存在，
+    // 终局同形的子代理 + settled，重启重放按 T9 补投已撤销正文；前移后该窗不复存在，
     // 且 ack 失败窗（discard 已落盘）的重放折叠同样不复活。
     if (state === 'cancelled') discardStore(e.id) // [C04-4/C07-3/DR-5] 撤销终局补写 discard 行（写失败上抛中止终态登记）
     ackStore(e.id, state)
@@ -1519,7 +1519,7 @@ export function createDelivery(
     //   （registry 编排）按显式忙拒应答（不再降级 unconfirmed 收回路径）。
     if (e.state === 'queued' && inflightBatch.includes(e) && handoffStartedIds.has(e.id)) return false
     e.payload = payload
-    // msg 与条目 payload 单一真值：onSettled per-message 契约的消费方（通知 record 等）
+    // msg 与条目 payload 单一真值：onSettled per-message 契约的消费方（通知子代理等）
     // 拿到的必须是替换后内容
     e.msg.payload = payload
     e.updatedAt = now()
@@ -1568,7 +1568,7 @@ export function createDelivery(
   }
 
   /**
-   * [DG-2] 覆盖写的磁盘形态（内核 = payload 唯一写方）：磁盘记录在盘 → 同 id 新 record
+   * [DG-2] 覆盖写的磁盘形态（内核 = payload 唯一写方）：磁盘记录在盘 → 同 id 新子代理
    * 行后者覆盖 + meta.rev 递增 + recordedAt 刷新（rev = 承诺代数，editQueued 回执读回源，
    * 与折叠层写形一致）；记录已折叠 / 缺席（discard 撤销形态 [DR2-2] 等）→ 按条目当前档
    * 重建记录行复活承诺（persistRecord，reviveDurableRecord 同形）。终局在盘的拒绝已在

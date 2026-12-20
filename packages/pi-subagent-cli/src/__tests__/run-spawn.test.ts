@@ -1205,7 +1205,7 @@ describe("subagent-observability 判定链事实化（§3.3.1 验收）", () => 
     const h = makeStubHarness({
       getStateData: { ...SUCCESS_IDENTITY },
       onPrompt: (child) => {
-        // 失败尝试（usage 计入 record 但属失败波——不进轮收条计账）
+        // 失败尝试（usage 计入子代理但属失败波——不进轮回执计账）
         child.writeStdoutLine({
           type: "message_end",
           message: { usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0 }, stopReason: "error", errorMessage: "429: rate limited" },

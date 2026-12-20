@@ -597,7 +597,7 @@ describe("/subagent-model runId 域成功链路", () => {
 		expect(engine.setModel).not.toHaveBeenCalled();
 	});
 
-	it("provider/modelId 缺失 → delegate 分流（record 域单实现自验并落错误信封，引擎零触碰）", async () => {
+	it("provider/modelId 缺失 → delegate 分流（子代理域单实现自验并落错误信封，引擎零触碰）", async () => {
 		const handler = captureModelSwitchHandler();
 		await handler(
 			JSON.stringify({ requestId: "req-model-8", runId: RUN_ID }),
@@ -605,7 +605,7 @@ describe("/subagent-model runId 域成功链路", () => {
 		);
 		const engine = processSlot().assembly?.engine as { setModel: ReturnType<typeof vi.fn> };
 		expect(engine.setModel).not.toHaveBeenCalled();
-		// delegate 通道的 record 域单实现按自身协议校验（缺 provider → invalid_payload），
+		// delegate 通道的子代理域单实现按自身协议校验（缺 provider → invalid_payload），
 		// 信封键同用 requestId——runId 域未介入
 		const envelope = readEnvelope("req-model-8");
 		expect(envelope?.scope).toBe("error");
@@ -628,7 +628,7 @@ describe("/subagent-model runId 域成功链路", () => {
 	it("畸形 JSON 载荷 → delegate 分流（不进 runId 域，引擎零触碰）", async () => {
 		const handler = captureModelSwitchHandler();
 		await handler("{oops-not-json", msFakeCtx(() => {}));
-		// delegate 通道消费畸形载荷（record 域单实现 own 校验）；runId 域未介入：
+		// delegate 通道消费畸形载荷（子代理域单实现 own 校验）；runId 域未介入：
 		// 引擎 setModel 未被调，模型切换信箱也不落 runId 域信封。
 		const engine = processSlot().assembly?.engine as { setModel: ReturnType<typeof vi.fn> };
 		expect(engine.setModel).not.toHaveBeenCalled();
@@ -1163,7 +1163,7 @@ afterEach(() => {
 });
 
 describe("/subagent-model 单注册点两域分流", () => {
-	it("subagentId（聊天域）载荷委托 record 域单实现并落结果文件（不再被当畸形丢弃）", async () => {
+	it("subagentId（聊天域）载荷委托子代理域单实现并落结果文件（不再被当畸形丢弃）", async () => {
 		const { pi, commands } = captureCommands();
 		registerWorkflow2Commands(pi);
 		const handler = commands.get("subagent-model");
@@ -1177,7 +1177,7 @@ describe("/subagent-model 单注册点两域分流", () => {
 
 		const envelope = readEnvelope("req-record-1");
 		expect(envelope).toBeDefined();
-		// 未装配 Service → record 域单实现的 fail-closed 回执（而不是 invalid JSON 误判）。
+		// 未装配 Service → 子代理域单实现的 fail-closed 回执（而不是 invalid JSON 误判）。
 		expect(envelope?.scope).toBe("error");
 		expect((envelope?.error as { code?: string }).code).toBe("subagent_runtime_not_ready");
 
@@ -1216,7 +1216,7 @@ describe("/subagent-model 单注册点两域分流", () => {
 		expect(String((envelope?.error as { message?: string }).message ?? "")).toMatch(/root session id not bound|engine not assembled yet/);
 	});
 
-	it("runId 载荷由 workflow2 分支本地处理（错误 envelope 来自引擎，不落 record 域）", async () => {
+	it("runId 载荷由 workflow2 分支本地处理（错误 envelope 来自引擎，不落子代理域）", async () => {
 		const { pi, commands } = captureCommands();
 		const engine = assembleWorkflow2(pi);
 		bindWorkflow2Factory(pi, engine);
@@ -1232,7 +1232,7 @@ describe("/subagent-model 单注册点两域分流", () => {
 		const envelope = readEnvelope("req-run-1");
 		expect(envelope?.scope).toBe("error");
 		const code = (envelope?.error as { code?: string }).code;
-		// 引擎侧拒绝（未知名 run），而不是 record 域的 subagent_runtime_not_ready。
+		// 引擎侧拒绝（未知名 run），而不是子代理域的 subagent_runtime_not_ready。
 		expect(code).toBeDefined();
 		expect(code).not.toBe("subagent_runtime_not_ready");
 		expect(notifies.some((n) => n.startsWith("error:"))).toBe(true);

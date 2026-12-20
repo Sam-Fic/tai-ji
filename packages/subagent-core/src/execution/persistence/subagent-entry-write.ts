@@ -112,13 +112,13 @@ export function toSettledEntryData(source: SettledEntrySource, endedAt: number):
   };
 }
 
-/** subagent-settled 帧的 result 摘要锚长度（截断摘要——全文只在 v2 终态条目一次性写）。 */
+/** subagent-settled 事件的 result 摘要锚长度（截断摘要——全文只在 v2 终态条目一次性写）。 */
 const SETTLED_RESULT_SUMMARY_MAX_CHARS = 200;
 
 export function summarizeResultForJournal(result: string | undefined): string | undefined {
   if (result === undefined) return undefined;
   // 空串保真（[subagent-observability §3.3.3 空正文语义]）：空串 = 无文本输出
-  // （纯工具调用收尾），帧上键在场值空串——读侧可区分「空串」与「缺席」；旧帧
+  // （纯工具调用收尾），事件上键在场值空串——读侧可区分「空串」与「缺席」；旧事件
   // 键缺席仍 = 未记录（不伪造空串）。
   return result.length <= SETTLED_RESULT_SUMMARY_MAX_CHARS
     ? result
@@ -184,8 +184,8 @@ const INTERRUPTED_FAMILY_STOP_REASONS: readonly string[] = [
 /**
  * D4 双面证据第二条的判别（「终态条目已存在且非 interrupted」）：settled 条目
  * 在场且停因非 interrupted 族才构成跳过证据——interrupted 族条目是「条目范围先行
- * 写、journal 帧缺失」的不对称窗口残留（appendEvent fire-and-forget 失败 /
- * 局部损坏），不构成跳过证据，收编须放行以追加 settled 帧修复 journal；停因
+ * 写、journal 事件缺失」的不对称窗口残留（appendEvent fire-and-forget 失败 /
+ * 局部损坏），不构成跳过证据，收编须放行以追加 settled 事件修复 journal；停因
  * 缺失（契约外残缺形态）保守计为真终态（宁保留不重复）。
  */
 export function isNonInterruptedSettledEvidence(st: V2EntryState | undefined): boolean {
@@ -243,7 +243,7 @@ export function buildEntryOnlyOrphanSettledEntry(
   };
 }
 
-/** 收编产物的 subagent-settled 帧（统计终值取 fold 回合结束快照、缺帧诚实 0——判定半边在容器）。 */
+/** 收编产物的 subagent-settled 事件（统计终值取 fold 回合结束快照、缺事件诚实 0——判定半边在容器）。 */
 export function buildAdoptedSettledEvent(
   fold: SubagentEventFoldState,
   id: string,
@@ -260,7 +260,7 @@ export function buildAdoptedSettledEvent(
   };
 }
 
-/** 收编产物的 manifest 派生视图（derivedManifestRecord 同族形态——身份域取 created 帧、引擎域取 bound 帧、终局域取收编停因）。 */
+/** 收编产物的 manifest 派生视图（derivedManifestRecord 同族形态——身份域取 created 事件、引擎域取 bound 事件、终局域取收编停因）。 */
 export function buildAdoptedManifestProjection(
   fold: SubagentEventFoldState,
   id: string,
@@ -277,7 +277,7 @@ export function buildAdoptedManifestProjection(
     status: "running", // legacy 三态词形：无 closedReason → running（executionStatus 承载两态权威词）
     executionStatus: "idle",
     // [W4 收敛] 收编停因上派生视图：sweep 判据第三级（findAdoptedStopReasonSync）经它把
-    // 收编 record 判 terminal，注销条目 reason 落 interrupted 族（mapReasonToStatus
+    // 收编子代理判 terminal，注销条目 reason 落 interrupted 族（mapReasonToStatus
     // → aborted），不再误走 missing 分支的 expired。
     stopReason,
     createdAt: identity.startedAt,
@@ -287,12 +287,12 @@ export function buildAdoptedManifestProjection(
     slug: identity.slug,
     ...(bound !== undefined ? { engine: bound.engine } : {}),
     ...(bound !== undefined ? { engineHandle: bound.engineHandle } : {}),
-    // [H2 W1 / D3 缺陷五] 来源身份与覆盖记录随收编派生视图下行（identity created 帧承载
+    // [H2 W1 / D3 缺陷五] 来源身份与覆盖记录随收编派生视图下行（identity created 事件承载
     // 身份、fold 承载覆盖——收编的 workflow 成员对 run 级查询保持可见）。
     ...(identity.origin === "workflow" ? { origin: "workflow" as const } : {}),
     ...(identity.parentRunId !== undefined ? { parentRunId: identity.parentRunId } : {}),
     ...(identity.stepIndex !== undefined ? { stepIndex: identity.stepIndex } : {}),
-    // [M1] 组身份随收编派生视图下行（created 帧承载，缺席不落键）。
+    // [M1] 组身份随收编派生视图下行（created 事件承载，缺席不落键）。
     ...(identity.groupId !== undefined ? { groupId: identity.groupId } : {}),
     ...(fold.modelOverride !== undefined
       ? {
@@ -308,10 +308,10 @@ export function buildAdoptedManifestProjection(
   };
 }
 
-// ── [W1 / D3] 事件帧载荷构造与引擎域签名（subagent-created/bound/settled——容器写
+// ── [W1 / D3] 事件载荷构造与引擎域签名（subagent-created/bound/settled——容器写
 // ── 点的载荷构造半边；幂等判定与 append 编排留在容器）──────────────
 
-/** subagent-created 帧载荷（register 写点——D3 表行 1 身份域全量）。 */
+/** subagent-created 事件载荷（register 写点——D3 表行 1 身份域全量）。 */
 export function buildCreatedEventPayload(
   record: SubagentState,
 ): SubagentEventInput {
@@ -325,7 +325,7 @@ export function buildCreatedEventPayload(
     origin: record.origin === "workflow" ? "workflow" : "tool",
     ...(record.parentRunId !== undefined ? { parentRunId: record.parentRunId } : {}),
     ...(record.stepIndex !== undefined ? { stepIndex: record.stepIndex } : {}),
-    // [M1] 组身份只在提供时落键（旧帧缺席 = 不成组，additive 兼容）
+    // [M1] 组身份只在提供时落键（旧事件缺席 = 不成组，additive 兼容）
     ...(record.groupId !== undefined ? { groupId: record.groupId } : {}),
     mainSessionId: record.mainSessionId ?? "",
     ...(record.parentSubagentId !== undefined ? { parentSubagentId: record.parentSubagentId } : {}),
@@ -341,13 +341,13 @@ export function buildCreatedEventPayload(
 }
 
 /**
- * 引擎域签名对比（reportSessionTransition 写点——D3 表行 2）。归一形态：pi record
- * 的 engineHandle 缺省 = 空 sessionRef 桶（写入与对比共用同一归一，避免「record
+ * 引擎域签名对比（reportSessionTransition 写点——D3 表行 2）。归一形态：pi 子代理
+ * 的 engineHandle 缺省 = 空 sessionRef 桶（写入与对比共用同一归一，避免「子代理
  * 缺省 undefined vs 写入归一值」的伪差异把每次过程 transition 都误判为引擎域变化，
  * 事件流随高频调用放大）。签名三元组 = sessionFile/engine/engineHandle；**世代
- * 不参与签名**——世代递增由 subagent-reopened 帧单点承载（D3 表行 6），reopen 后
- * 的 transition 再落 bound 帧会重复表达同一迁移。
- * [Batch C-8] engineHandle.poolKey 字段删除（恒 'shared'；旧 bound 帧的 poolKey 键
+ * 不参与签名**——世代递增由 subagent-reopened 事件单点承载（D3 表行 6），reopen 后
+ * 的 transition 再落 bound 事件会重复表达同一迁移。
+ * [Batch C-8] engineHandle.poolKey 字段删除（恒 'shared'；旧 bound 事件的 poolKey 键
  * 读侧忽略——签名对比只比新形状归一值）。
  */
 export function isBoundSignatureUnchanged(
@@ -366,7 +366,7 @@ export function isBoundSignatureUnchanged(
   );
 }
 
-/** subagent-bound 帧载荷（spawn 回填——引擎域归一形态同签名对比）。 */
+/** subagent-bound 事件载荷（spawn 回填——引擎域归一形态同签名对比）。 */
 export function buildBoundEventPayload(
   record: SubagentState,
 ): SubagentEventInput {
@@ -374,15 +374,15 @@ export function buildBoundEventPayload(
     type: "subagent-bound",
     ts: Date.now(),
     sessionFile: record.sessionFile ?? "",
-    // 写侧同源裁决：损坏 record（有锚无 engine）不得被写成 engine='pi'——那是把
-    // 读数损坏固化成合法词形；正常 pi record 仍按缺省写 pi。
+    // 写侧同源裁决：损坏子代理（有锚无 engine）不得被写成 engine='pi'——那是把
+    // 读数损坏固化成合法词形；正常 pi 子代理仍按缺省写 pi。
     engine: resolveEngineRouteId(record, record.id),
     engineHandle: record.engineHandle ?? { sessionRef: {} },
     reopenGeneration: record.reopenGeneration ?? 0,
   };
 }
 
-/** subagent-settled 帧载荷（终局写点——stopReason 缺省 interrupted 保守兜底）。 */
+/** subagent-settled 事件载荷（终局写点——stopReason 缺省 interrupted 保守兜底）。 */
 export function buildSettledEventPayload(
   record: SubagentState,
   endedAt: number,

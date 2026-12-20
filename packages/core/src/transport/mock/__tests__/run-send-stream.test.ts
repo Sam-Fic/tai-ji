@@ -803,14 +803,14 @@ describe("mock-domains", () => {
 
   // ── mock workspace / quota / project / preset ───────────────────────────────
   describe('mock workspace / quota / project / preset domain', () => {
-    it('workspace：listRecent/record 同源 + detect not-repo', async () => {
+    it('workspace：listRecent/子代理同源 + detect not-repo', async () => {
       const recent = await workspace.listRecent()
       expect(recent).toHaveLength(3)
       // lastUsedAt 按调用时刻取 Date.now()（ms 级漂移），比对 cwd 序列而非全等
       expect((await workspace.record('/any')).map((r) => r.cwd)).toEqual(recent.map((r) => r.cwd))
       expect(await workspace.detect('/any')).toMatchObject({ mode: 'not-repo' })
       // pin（mock 无持久化，恒 applied）/ 默认会话目录（固定演示路径，真实路径 runtime 动态推导）
-      // setPinned 返回的 records 同样按调用时刻取 Date.now()（同上行 lastUsedAt 漂移口径），比对 cwd 序列而非全等
+      // setPinned 返回的子代理同样按调用时刻取 Date.now()（同上行 lastUsedAt 漂移口径），比对 cwd 序列而非全等
       expect((await workspace.setPinned('/any', true)).records.map((r) => r.cwd)).toEqual(recent.map((r) => r.cwd))
       expect(await workspace.defaultSessionDir()).toBe('/tmp/taiji-mock/defaultSession')
     })

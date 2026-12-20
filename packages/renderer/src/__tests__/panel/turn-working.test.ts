@@ -771,7 +771,7 @@ describe('Turn · subagent 轮终 running-resumable → isWorkingTurn false（re
     } as import('@taiji/shared').Subagent
   }
 
-  it('record running + result（轮终回写）→ sessionActive false → 末位 turn「已工作」+ trace 收起', async () => {
+  it('子代理 running + result（轮终回写）→ sessionActive false → 末位 turn「已工作」+ trace 收起', async () => {
     const { computed, ref } = await import('vue')
     const { useSessionActive } = await import('@/composables/panel/useSessionActive')
     const { useSubagentStore } = await import('@/stores/subagent')
@@ -815,7 +815,7 @@ describe('Turn · subagent 轮终 running-resumable → isWorkingTurn false（re
     expect(wrapper.find('[data-testid="agg-summary-row"]').exists()).toBe(false)
   })
 
-  it('record closed（重开后形态）与 running + result（live 轮终）派生一致（live ≡ reload 语义）', async () => {
+  it('子代理 closed（重开后形态）与 running + result（live 轮终）派生一致（live ≡ reload 语义）', async () => {
     const { computed, ref } = await import('vue')
     const { useSessionActive } = await import('@/composables/panel/useSessionActive')
     const { useSubagentStore } = await import('@/stores/subagent')
@@ -835,7 +835,7 @@ describe('Turn · subagent 轮终 running-resumable → isWorkingTurn false（re
     expect(reloadFinal).toBe(false)
   })
 
-  it('record running + result 占位形态「(empty)」（one-shot 空文本轮终，R2-1）→ sessionActive false', async () => {
+  it('子代理 running + result 占位形态「(empty)」（one-shot 空文本轮终，R2-1）→ sessionActive false', async () => {
     const { computed, ref } = await import('vue')
     const { useSessionActive } = await import('@/composables/panel/useSessionActive')
     const { useSubagentStore } = await import('@/stores/subagent')
@@ -848,7 +848,7 @@ describe('Turn · subagent 轮终 running-resumable → isWorkingTurn false（re
 
     // [R2-1] one-shot 空文本成功轮：轮终写点补的占位「(empty)」（extensions subagent-finalize
     // 第四分支）经 extractor 派生视图为 Subagent.result——判据只看非 undefined，占位形态
-    // 同样排除 working。写点若保持 undefined（修复前），此 record 会让末位 turn 永久「工作中」
+    // 同样排除 working。写点若保持 undefined（修复前），此子代理会让末位 turn 永久「工作中」
     sub.applyRecords('s-oneshot-empty', [makeSubagent({ status: 'idle', result: '(empty)', stopReason: 'completed' })])
     expect(sessionActive.value).toBe(false)
   })
@@ -883,7 +883,7 @@ describe('Turn · subagent 虚拟 session 轮终 running-resumable 不再卡 str
     } as import('@taiji/shared').Subagent
   }
 
-  it('虚拟 session 轮终 record（running + result）→ forceWorking false、isRunning 仍 true（订阅口径保留）、末位 turn「已工作」+ trace 收起', async () => {
+  it('虚拟 session 轮终子代理（running + result）→ forceWorking false、isRunning 仍 true（订阅口径保留）、末位 turn「已工作」+ trace 收起', async () => {
     const { computed, ref } = await import('vue')
     const { useSessionActive } = await import('@/composables/panel/useSessionActive')
     const { useSubagentStore, subagentVirtualId } = await import('@/stores/subagent')
@@ -926,7 +926,7 @@ describe('Turn · subagent 虚拟 session 轮终 running-resumable 不再卡 str
     expect(wrapper.find('[data-testid="agg-summary-row"]').exists()).toBe(false)
   })
 
-  it('虚拟 session 真 running record（无 result）→ forceWorking true、末位 turn「工作中」+ spinner', async () => {
+  it('虚拟 session 真 running 子代理（无 result）→ forceWorking true、末位 turn「工作中」+ spinner', async () => {
     const { computed, ref } = await import('vue')
     const { useSessionActive } = await import('@/composables/panel/useSessionActive')
     const { useSubagentStore, subagentVirtualId } = await import('@/stores/subagent')
@@ -964,7 +964,7 @@ describe('Turn · subagent 虚拟 session 轮终 running-resumable 不再卡 str
     sub.applyRecords('s-virt-flip', [makeSubagent({ status: 'running' })])
     expect(forceWorking.value).toBe(true)
 
-    // 轮终迁移（WS 推送 record 更新，[U6] idle + result + completed 实收形态）
+    // 轮终迁移（WS 推送子代理更新，[U6] idle + result + completed 实收形态）
     sub.applyRecords('s-virt-flip', [makeSubagent({ status: 'idle', result: '轮终产出', stopReason: 'completed' })])
     expect(forceWorking.value).toBe(false)
   })

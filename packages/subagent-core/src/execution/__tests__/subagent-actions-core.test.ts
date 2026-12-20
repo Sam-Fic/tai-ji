@@ -227,7 +227,7 @@ describe("⛔4 recordToListItem（终态映射，快照 = pi-sw 实测）", () =
     expect(recordToListItem(makeRec({ id: "bg-s2", status: "idle" })).status).toBe("idle");
   });
 
-  it("running record → item（displayAgentName 短名 + duration 实时）", () => {
+  it("running 子代理 → item（displayAgentName 短名 + duration 实时）", () => {
     expect(
       recordToListItem(
         makeRec({
@@ -255,7 +255,7 @@ describe("⛔4 recordToListItem（终态映射，快照 = pi-sw 实测）", () =
     });
   });
 
-  it("closed record：outcome 一等直读 + duration = (endedAt - startedAt)/1000", () => {
+  it("closed 子代理：outcome 一等直读 + duration = (endedAt - startedAt)/1000", () => {
     expect(
       recordToListItem(
         makeRec({
@@ -421,7 +421,7 @@ describe("⛔4 startHandler（校验 + 启动，快照 = pi-sw 实测）", () =>
   });
 
   it("model 拒单向上传播：execute 抛裁决错误 → 原样穿越 handler（无受理响应产出，execute 不重试）", async () => {
-    // 裁决发生在 service.execute 内部（IDENTITY 解析 → resolveModel），在 record 创建 /
+    // 裁决发生在 service.execute 内部（IDENTITY 解析 → resolveModel），在子代理创建 /
     // runSpawn 之前——错误直接向上传播为 tool isError。resolveModel 层的拒单行为
     //（含双路径）由 model-ref.test.ts + model-resolver.test.ts 锁定；本用例锁定
     // handler 层传播语义：异常穿越 startHandler，不产出任何受理响应。
@@ -496,7 +496,7 @@ describe("⛔4 listHandler（limit 夹紧 + 过滤 + enrich，快照 = pi-sw 实
       },
     });
     expect(collectRecords).toHaveBeenCalledWith(20, "all", false);
-    // light record（getFullRecord undefined）回退原样派生视图
+    // light 子代理（getFullRecord undefined）回退原样派生视图
     expect(getFullRecord).toHaveBeenCalledWith("bg-2");
   });
 
@@ -546,7 +546,7 @@ describe("⛔4 listHandler（limit 夹紧 + 过滤 + enrich，快照 = pi-sw 实
     expect(r.response.items.map((i) => i.subagentId)).toEqual(["old", "new"]);
   });
 
-  it("includeWorkflow:true → collectRecords 第三参 true（workflow record 派生视图放行，排查通道）", () => {
+  it("includeWorkflow:true → collectRecords 第三参 true（workflow 子代理派生视图放行，排查通道）", () => {
     // 过滤责任在 store 层（collectRecords 第三参），listHandler 只透传——stub 按第三参
     // 分流返回，模拟 store 的 includeWorkflow 放行形态。
     const toolRecord = makeRec({ id: "tool-1", startedAt: 1 });
@@ -616,7 +616,7 @@ describe("⛔4 cancelHandler（检查 + 归属判定 + CAS 失败映射，快照
     });
   });
 
-  it("[modeless 波1] cancel 语义统一：record（running）→ service.cancel 打断在途回合（无 close 别名归档）", async () => {
+  it("[modeless 波1] cancel 语义统一：子代理（running）→ service.cancel 打断在途回合（无 close 别名归档）", async () => {
     const closeSubagent = vi.fn(async () => {});
     const r = await cancelHandler(
       makeService({
@@ -627,7 +627,7 @@ describe("⛔4 cancelHandler（检查 + 归属判定 + CAS 失败映射，快照
       { subagentId: "bg-1" },
     );
     expect(r).toEqual({ subagentId: "bg-1", response: { cancelled: true } });
-    // cancel 不再是 close(force) 别名（归档归 close action；record 留 idle 可续聊）
+    // cancel 不再是 close(force) 别名（归档归 close action；子代理留 idle 可续聊）
     expect(closeSubagent).not.toHaveBeenCalled();
   });
 
@@ -715,7 +715,7 @@ describe("⛔4 messageHandler（检查 + upgrade + 投递，快照 = pi-sw 实�
     });
   });
 
-  it("record → deliverChatMessage(text trim) + 领域对象（[H1 U6] interrupt 退役；[modeless 波1] 全 record 同路；[subagent-message-steer] 回执带 delivery 形态）", async () => {
+  it("子代理 → deliverChatMessage(text trim) + 领域对象（[H1 U6] interrupt 退役；[modeless 波1] 全子代理同路；[subagent-message-steer] 回执带 delivery 形态）", async () => {
     const deliverChatMessage = vi.fn(async () => ({ delivery: "dispatched" as const, deduped: false }));
     const chatRecord = makeExecRecord({ id: "bg-1", slug: "src-slug" });
     const r = await messageHandler(
@@ -731,7 +731,7 @@ describe("⛔4 messageHandler（检查 + upgrade + 投递，快照 = pi-sw 实�
     expect(deliverChatMessage).toHaveBeenCalledWith(chatRecord, "go on", undefined);
   });
 
-  it("[modeless 波1·升级删除] running record 收 message → 直接投递（无 chatMode 置位）", async () => {
+  it("[modeless 波1·升级删除] running 子代理收 message → 直接投递（无 chatMode 置位）", async () => {
     const deliverChatMessage = vi.fn(async () => ({ delivery: "dispatched" as const, deduped: false }));
     const rec = makeExecRecord({ id: "bg-1", status: "running" });
     await messageHandler(
@@ -788,7 +788,7 @@ describe("⛔4 messageHandler（检查 + upgrade + 投递，快照 = pi-sw 实�
     expect(deliverChatMessage).not.toHaveBeenCalled();
   });
 
-  it("[S3 域边界] workflow-origin record 收 message → 硬拒，文案含 list 检查指引 + workflow_run 重跑指引", async () => {
+  it("[S3 域边界] workflow-origin 子代理收 message → 硬拒，文案含 list 检查指引 + workflow_run 重跑指引", async () => {
     const deliverChatMessage = vi.fn(async () => ({ delivery: "dispatched" as const, deduped: false }));
     const wfRec = makeExecRecord({ id: "bg-wf", origin: "workflow" });
     const err = await errOf(() =>
@@ -807,7 +807,7 @@ describe("⛔4 messageHandler（检查 + upgrade + 投递，快照 = pi-sw 实�
 
   // [round2-notify-fix 合并注] 原「collect:'sync' 批成员硬拒续聊」回归锁随 modeless
   // 波1/波3 删除：chatMode/collectMode 字段消亡，sync 批成员批完成即自动归档、通知走
-  // 统一回合结束形态（批缓冲路由面消亡），message 对任何归属内 record 直接续聊——被锁的
+  // 统一回合结束形态（批缓冲路由面消亡），message 对任何归属内子代理直接续聊——被锁的
   // 检查行为是 main 设计上有意移除的，不再保留测试。
 
   it("getRecordForAction 拒绝 + 无终态快照 → 原错误透传（文案最准原则）", async () => {
@@ -849,7 +849,7 @@ describe("⛔4 messageHandler（检查 + upgrade + 投递，快照 = pi-sw 实�
     expect(caught instanceof ReopenDeniedError).toBe(true);
   });
 
-  it("[U4 缩型] endedMessageGuard：同树 idle record 归属通过（getRecordForAction 成功）→ 无形态拒绝，正常投递", async () => {
+  it("[U4 缩型] endedMessageGuard：同树 idle 子代理归属通过（getRecordForAction 成功）→ 无形态拒绝，正常投递", async () => {
     // [U4 / §3.2.3 万物可续] 「主动关闭」文案消亡：user-close/cancelled 遗留位不再
     // 拒绝 message——getRecordForAction 准入放行后直达 deliverChatMessage。
     for (const closedReason of ["user-close", "cancelled", "gc", "parent-new"] as const) {
@@ -946,7 +946,7 @@ describe("⛔4 closeHandler（v13.1 D1 close 四行回执：忙时拒绝 / 归�
     });
   });
 
-  it("force:true / 缺省 false → closeSubagent(record, force) 透传 + closed:true", async () => {
+  it("force:true / 缺省 false → closeSubagent(子代理, force) 透传 + closed:true", async () => {
     const record = makeExecRecord({ id: "bg-1" });
     const closeForce = vi.fn(async () => ({ closed: true as const }));
     const r1 = await closeHandler(
@@ -1117,7 +1117,7 @@ describe("⛔4 forkFromHandler（检查链 + slug 派生 + prompt 包装，快�
   });
 
   it("检查 4：异进程活实例（.alive 恒活外部 pid）→ another-process 文案（双宿主形态）", async () => {
-    // [U4b/E2] 双宿主形态：宿主 A 持有中的 record（.alive = A 进程的活 pid 声明）被
+    // [U4b/E2] 双宿主形态：宿主 A 持有中的子代理（.alive = A 进程的活 pid 声明）被
     // 宿主 B 冷查重建，B fork-from 该源时检查 4 现查探针命中 → 拒绝（源仍在异进程
     // 运行，接续会读到半截历史）。[U1/A4] self-pid 排除后「异进程」不能用本测试进程
     // pid 模拟，改恒活外部 pid 1（launchd/init：kill(1,0) → EPERM → isProcessAlive 判活）。
@@ -1154,7 +1154,7 @@ describe("⛔4 forkFromHandler（检查链 + slug 派生 + prompt 包装，快�
     });
   });
 
-  it("[U4 检查 4 删除] cancelled / user-close 源 → fork-from 放行（万物可续后对任何 idle record 分叉）", async () => {
+  it("[U4 检查 4 删除] cancelled / user-close 源 → fork-from 放行（万物可续后对任何 idle 子代理分叉）", async () => {
     // [U4 / §3.2.3] 主动告别不再是 fork 例外：检查 4 随形态枚举 gate 消亡——
     // message 与 fork-from 的「guard 一致性拒绝」双双转为放行。
     const sessionFile = path.join(forkDir, "sess-closed.jsonl");
@@ -1356,7 +1356,7 @@ describe("recordToListItem 回合落定事实字段（subagent-observability u3�
     expect("swept" in item).toBe(false);
   });
 
-  it("[B4 退役] swept 派生视图已删：失联标注不再上浮（旧帧读容忍归 subagent-events 帧位，B0 #19）", () => {
+  it("[B4 退役] swept 派生视图已删：失联标注不再上浮（旧事件读容忍归 subagent-events 事件位，B0 #19）", () => {
     const item = recordToListItem(
       makeRec({
         id: "bg-lr-swept",
@@ -1385,7 +1385,7 @@ describe("recordToListItem 回合落定事实字段（subagent-observability u3�
     // turns 随聚合字段派生（落定时点的累计 turn 数——makeRec 基线 turns=1）。
     expect(handled.lastTurn).toEqual({ promptDisposition: "handled", turns: 1 });
 
-    // 存量 record（无回合落定事实）→ lastTurn/lastError/swept 键缺省（JSON 形态零新增键）。
+    // 存量子代理（无回合落定事实）→ lastTurn/lastError/swept 键缺省（JSON 形态零新增键）。
     const legacy = recordToListItem(makeRec({ id: "bg-lr-legacy" }));
     expect("lastRound" in legacy).toBe(false);
     expect("lastError" in legacy).toBe(false);
@@ -1452,7 +1452,7 @@ describe("listHandler 组合链：evidence/lastTurn/lastError 两路在场（F1-
   });
 
   it("磁盘路：全量重建 full 无 lastRound/evidence（buildRecord 形态）→ 漏斗条目 fold 派生事实补缺；lastError 取 full", () => {
-    // 漏斗 light 形态（扫描探测路径 projectFoldToLight 派生）：lastRound 带落定帧
+    // 漏斗 light 形态（扫描探测路径 projectFoldToLight 派生）：lastRound 带落定事件
     // turns 快照与 stderrTeePath、evidence 漏斗附加；在途形态 light.turns = 0。
     const funneled = makeRec({
       id: "bg-disk-1",
@@ -1652,7 +1652,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
     expect(record.status).toBe("running");
     expect(record.closedReason).toBeUndefined();
     expect(record.endedAt).toBeUndefined();
-    // [modeless 波1] chatMode 水合丢弃（旧持久化残留键不进内存 record）
+    // [modeless 波1] chatMode 水合丢弃（旧持久化残留键不进内存子代理）
     //（undefined）→ 重建 false（升级置位归 Continuation revive 格 + gate，不在重建层）
     // 身份/续聊字段从磁盘候选回填
     expect(record.sessionFile).toBe(sessionFile);
@@ -1671,10 +1671,10 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
   });
 
   // [round2-notify-fix 合并注] 原「冷重建水合 collectMode」回归锁随 modeless 波1/波3
-  // 删除：collectMode 字段已出 record（message 资格只看引擎能力轴，sync 成员身份迁
+  // 删除：collectMode 字段已出子代理（message 资格只看引擎能力轴，sync 成员身份迁
   // 登记态且跨重启不复活），被锁的水合行为是 main 设计上有意移除的。
 
-  it("[P4-① ⛔ two-state-convergence U4] 回合结束 idle record（settleTurn 产物：idle + .state 落定 + 无 closedReason）跨重启 readopt：wasClosed=true 三件套全量 + transition 恰一条 + .state 删除", () => {
+  it("[P4-① ⛔ two-state-convergence U4] 回合结束 idle 子代理（settleTurn 产物：idle + .state 落定 + 无 closedReason）跨重启 readopt：wasClosed=true 三件套全量 + transition 恰一条 + .state 删除", () => {
     // U4 写侧翻边后正常回合结束 = idle 形态落盘（stopReason=completed + .state 落定
     // {status:"idle",reason:"completed"}，closedReason 无、endedAt 无）——跨重启
     // message 冷查链 wasClosed = status!=='running' = true 路径，与旧 closed 可重连
@@ -1785,7 +1785,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
   });
 
   it("[R5] worktree 绑定丢失 zcode 形态（sessionFile undefined）→ 拒绝文案不产出 at undefined，改述隔离会话库承载", () => {
-    // zcode record 的历史由隔离会话库经 engineHandle.sessionRef 承载、不随 worktree
+    // zcode 子代理的历史由隔离会话库经 engineHandle.sessionRef 承载、不随 worktree
     // checkout 丢失——sessionFile 占位按锚形态分流，硬渲染会产出 "at undefined"。
     // 拒绝语义（ReopenDeniedError）不变，仅修文案占位准确性。
     const deps = makeDeps({
@@ -1930,7 +1930,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
     const deps = makeDeps({ disk: [makeFound({ sessionFile: undefined })] });
 
     // acquire 失败 = 双写风险敞口，禁止 best-effort 吞错续跑（§3.4/D3c——旧形态
-    // 「跳过 sidecar 翻转、重生照常完成」随回边收编消灭：无锚点的 running record
+    // 「跳过 sidecar 翻转、重生照常完成」随回边收编消灭：无锚点的 running 子代理
     // 缺跨进程写权声明，正是 D3 要防的事故形态入口）。
     expect(() => coldLookupForAction(deps, "sa-cold-1", true)).toThrow(/no sessionFile anchor/);
     expect(vi.mocked(deps.register)).not.toHaveBeenCalled();
@@ -2132,7 +2132,7 @@ describe("[U6] transcriptAnchorOf / isAnchorResolvable 引擎分派", () => {
     const record = coldLookupForAction(deps, "sa-cold-1", true)!;
     // engine 域（identity）：消费方 resolveRoundEnginePort 分派依据，缺省即错投 pi
     expect(record.engine).toBe("zcode");
-    // engineHandle 域（run 后回填的引擎定位符）：record → SubagentView 派生视图 / 锚派生
+    // engineHandle 域（run 后回填的引擎定位符）：子代理 → SubagentView 派生视图 / 锚派生
     // 单源（transcriptAnchorOf 消费方），重建后须在场
     expect(record.engineHandle).toBe(engineHandle);
     // pi 候选缺省形态不破坏：engine/engineHandle 均 undefined 透传为 undefined
@@ -2160,12 +2160,12 @@ describe("[U6] transcriptAnchorOf / isAnchorResolvable 引擎分派", () => {
 //   - sessionFile/round 从磁盘重建结果回填（round 无磁盘持久化 → undefined）
 //
 // fixture 构造参照 subagent-store.test.ts 的 writeSessionJsonl（真实 .jsonl 文件，
-// identity custom entry + assistant message；无终态落定帧 → 重建兜底 idle +
+// identity custom entry + assistant message；无终态落定事件 → 重建兜底 idle +
 // interrupted-by-restart，冷查接管后翻 running 跨重启可续聊态）。
 
 
 /** 写一个最小合法 session.jsonl（session header + identity entry + 1 条 assistant message）。
- *  不写任何终态落定（.alive / 事件流 subagent-settled 帧）→ 重建兜底 idle，冷查接管翻 running。 */
+ *  不写任何终态落定（.alive / 事件流 subagent-settled 事件）→ 重建兜底 idle，冷查接管翻 running。 */
 function writeSessionJsonl(
   sessionsDir: string,
   identity: {
@@ -2274,21 +2274,21 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
     for (const d of restartDirs) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  it("内存 miss + 磁盘 running（无 .alive）→ 重建 record：chatMode 水合保留（无持久化为 false，[H1 U6]）、sessionFile 回填、register 进内存", () => {
+  it("内存 miss + 磁盘 running（无 .alive）→ 重建子代理：chatMode 水合保留（无持久化为 false，[H1 U6]）、sessionFile 回填、register 进内存", () => {
     // identity entry 故意不带 chatMode 字段——证明重建分支只水合持久化 chatMode
     //（[H1 U6] 无条件置位已迁 Continuation revive 格 + gate；one-shot 跨重启重建
     // false 后经 message 链 gate 升级置位）
     const file = writeSessionJsonl(sessionsDir, { id: "sa-restart-1", mainSessionId: "root-session" });
-    // [U5] 生产前置：磁盘 record 必有创建帧（createRegisteredRecord await register
-    // 的构造性不变量）。夹具补齐 in-flight（created 无落定帧）形态——否则冷查重建的
-    // markResumed → register 落首帧异步路径，内存登记延后，下方同步断言落空。
+    // [U5] 生产前置：磁盘子代理必有创建事件（createRegisteredRecord await register
+    // 的构造性不变量）。夹具补齐 in-flight（created 无落定事件）形态——否则冷查重建的
+    // markResumed → register 落首事件异步路径，内存登记延后，下方同步断言落空。
     seedTerminalRecord(recordsDir, { id: "sa-restart-1", startedAt: 1_700_000_000_000, inFlight: true, mainSessionId: "root-session" });
     expect(store.getMutable("sa-restart-1")).toBeUndefined(); // 前置：内存确无
 
     const record = service.chatActions.getRecordForAction("sa-restart-1");
 
-    // [modeless 波1] chatMode 水合丢弃：磁盘无（或有）该键均不进内存 record
-    //（message 资格只看引擎轴，与 record 无关）
+    // [modeless 波1] chatMode 水合丢弃：磁盘无（或有）该键均不进内存子代理
+    //（message 资格只看引擎轴，与子代理无关）
     // sessionFile 从磁盘重建结果回填
     expect(record.sessionFile).toBe(file);
     // round 从 found 回填：light 磁盘重建无 round（内存态字段，跨重启不恢复）→ undefined
@@ -2305,15 +2305,15 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
     expect(service.chatActions.getRecordForAction("sa-restart-1")).toBe(record);
   });
 
-  it("mainSessionId 校验仍生效：异树 record（other-session）→ throw not found or not owned", () => {
-    // mainSessionFilter 传 undefined（扫全量磁盘），异树 record 会被 find 命中并重建，
+  it("mainSessionId 校验仍生效：异树子代理（other-session）→ throw not found or not owned", () => {
+    // mainSessionFilter 传 undefined（扫全量磁盘），异树子代理会被 find 命中并重建，
     // 但后置校验 record.mainSessionId !== this.mainSessionId 必须拦截
     writeSessionJsonl(sessionsDir, { id: "sa-foreign", mainSessionId: "other-session" });
 
     expect(() => service.chatActions.getRecordForAction("sa-foreign")).toThrow(/not found or not owned/);
   });
 
-  it("直接父校验仍生效：孙级 record（parentSubagentId=sa-parent）→ 主进程 throw direct parent", () => {
+  it("直接父校验仍生效：孙级子代理（parentSubagentId=sa-parent）→ 主进程 throw direct parent", () => {
     writeSessionJsonl(sessionsDir, {
       id: "sa-grand",
       mainSessionId: "root-session",
@@ -2325,7 +2325,7 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
     expect(() => service.chatActions.getRecordForAction("sa-grand")).toThrow(/direct parent/);
   });
 
-  it("[U4 万物可续] 事件流终态落定（subagent-settled 帧）→ 冷查重建放行（idle 全候选，停因只是展示位）", () => {
+  it("[U4 万物可续] 事件流终态落定（subagent-settled 事件）→ 冷查重建放行（idle 全候选，停因只是展示位）", () => {
     const file = writeSessionJsonl(sessionsDir, { id: "sa-fin", mainSessionId: "root-session" });
     // 终态落定已换源到事件流（`.state` sidecar 退场）；结算形态 = 冷查重建的 idle 候选。
     seedTerminalRecordForSessionFile(file, recordsDir, { stopReason: "disconnected" });
@@ -2336,10 +2336,10 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
     expect(store.getMutable("sa-fin")).toBe(record); // 重建注册
   });
 
-  it("[a3rv 归因] workflow-origin record 归档后、索引未预热（无 list 前置）→ 冷查仍能定位（origin 过滤只属展示侧，D7 检查可达）", () => {
+  it("[a3rv 归因] workflow-origin 子代理归档后、索引未预热（无 list 前置）→ 冷查仍能定位（origin 过滤只属展示侧，D7 检查可达）", () => {
     // 复现 a3rv 重验：批成员收尾（idle+gc）归档出内存后直接 message（无 action:'list'
     // 预热 idToFile 索引）。修复前冷查兜底全扫吃 [H2 W1] origin 展示过滤 → 同树
-    // workflow record 被滤 → 候选 undefined → 「not found or not owned」上转，
+    // workflow 子代理被滤 → 候选 undefined → 「not found or not owned」上转，
     // endedMessageGuard 误分流「different session tree」；D7 workflow-origin 检查
     // 不可达。修复后冷查口径 includeWorkflow:true（治理语义），候选定位成功，
     // origin/parentRunId 随 resurrectColdRecord 透传（1543b39c1）。
@@ -2371,7 +2371,7 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
   // 场景：worktree:true 的 subagent 在父进程重启后续聊。WorktreeHandle
   // 不可序列化、重建后恒缺失，若无检查 → 冷路径 resume 的 spawn cwd 静默回落主 repo
   //（隔离失效，正是 worktree 要防的并发写冲突场景）。
-  it("[review round2] worktree record 跨重启重建 → hadWorktree 标记 + 续聊被拒（行动语言）", async () => {
+  it("[review round2] worktree 子代理跨重启重建 → hadWorktree 标记 + 续聊被拒（行动语言）", async () => {
     clearEngines();
     const fake = registerFakePiEngine();
     // [H1 U6] 每回合 = 新 run + resume 锚点（旧 interact 冷路径替身注入随 interact 面退役），
@@ -2390,7 +2390,7 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
     );
   });
 
-  it("[review round2] 非 worktree record 跨重启重建 → 续聊不受 worktree 检查拦截（向后兼容）", async () => {
+  it("[review round2] 非 worktree 子代理跨重启重建 → 续聊不受 worktree 检查拦截（向后兼容）", async () => {
     clearEngines();
     const fake = registerFakePiEngine();
     // identity entry 无 worktree 字段（旧文件）→ found.worktree undefined → hadWorktree false
@@ -2440,7 +2440,7 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
     };
     expect(svc.resumeWorkflowMemberRecord("sa-revive-missing").kind).toBe("missing");
 
-    // 磁盘 record（内存 miss）→ memberColdLookupDeps 冷查重建链
+    // 磁盘子代理（内存 miss）→ memberColdLookupDeps 冷查重建链
     writeSessionJsonl(sessionsDir, { id: "sa-revive-cold", mainSessionId: "root-session" });
     seedTerminalRecord(recordsDir, { id: "sa-revive-cold", startedAt: 1_700_000_000_000, inFlight: true, mainSessionId: "root-session" });
     const cold = svc.resumeWorkflowMemberRecord("sa-revive-cold");
@@ -2461,7 +2461,7 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
 //      totalTokens/turns + 末回合 result；缺省 fail-soft）。
 //
 // mock 手法：registerFakePiEngine 协议替身 + 真实 store/state-marker/alive-store
-//（fixture 用临时目录写真实 .jsonl + 事件流终态帧（.events）+ .binding，
+//（fixture 用临时目录写真实 .jsonl + 事件流终态事件（.events）+ .binding，
 // 自建自删，不触碰真实数据目录——测试红线）。
 
 
@@ -2588,12 +2588,12 @@ describe("[U4 / §3.2.3] 万物可续矩阵：closedReason × message + 唯一�
     "parent-new",
   ] as const)("停因=%s（旧 closedReason 值）的磁盘 record 收 message → 同 id 续聊（resume 触达原文件）", async (reason) => {
     const file = writeResumeSessionJsonl(sessionsDir, { id: `sa-u4-${reason}`, mainSessionId: "root-session-cur" });
-    // 终态落定已换源到事件流（subagent-settled 帧）——`.state` sidecar 退场。
+    // 终态落定已换源到事件流（subagent-settled 事件）——`.state` sidecar 退场。
     seedTerminalRecordForSessionFile(file, recordsDir, { stopReason: reason });
 
     const result = await messageHandler(service, { subagentId: `sa-u4-${reason}`, text: "follow up" });
     expect(result.response.accepted).toBe(true);
-    expect(result.subagentId).toBe(`sa-u4-${reason}`); // 同 id，不开新 record
+    expect(result.subagentId).toBe(`sa-u4-${reason}`); // 同 id，不开新子代理
 
     await vi.waitFor(() => expect(fake.runs.length).toBe(1));
     // resume 锚点 = 原 sessionFile 续写（锚可解析 → 非 reopen 降级）
@@ -2628,11 +2628,11 @@ describe("[U4 / §3.2.3] 万物可续矩阵：closedReason × message + 唯一�
 
   // ── ③ reopen 降级：锚失效 + message ─────────────────────────────────────
 
-  it("锚失效（内存 idle record 的 transcript 被回收）+ message → markReopened：round 归零 + epoch+1 + stopReason=reopened + 新锚 binding + 摘要注入 + resume:undefined", async () => {
-    // 场景构造：冷查重建（内存 idle record，锚文件在盘）→ 删除 transcript 文件
-    //（模拟 30 天 GC 回收）→ message。可达性说明：record 出内存 + 文件被删 = 冷查
+  it("锚失效（内存 idle 子代理的 transcript 被回收）+ message → markReopened：round 归零 + epoch+1 + stopReason=reopened + 新锚 binding + 摘要注入 + resume:undefined", async () => {
+    // 场景构造：冷查重建（内存 idle 子代理，锚文件在盘）→ 删除 transcript 文件
+    //（模拟 30 天 GC 回收）→ message。可达性说明：子代理出内存 + 文件被删 = 冷查
     // 找不到（磁盘重建源 = jsonl/manifest）——「锚失效 + message」的现实触发范围 =
-    // record 仍在内存（或 manifest 源重建）而 transcript 被回收。
+    // 子代理仍在内存（或 manifest 源重建）而 transcript 被回收。
     const file = writeResumeSessionJsonl(sessionsDir, { id: "sa-u4-reopen", mainSessionId: "root-session-cur" });
     const record = service.chatActions.getRecordForAction("sa-u4-reopen");
     // 模拟既往回合状态（binding 快照域有值——摘要来源）
@@ -2682,7 +2682,7 @@ describe("[U4 / §3.2.3] 万物可续矩阵：closedReason × message + 唯一�
 
   // ── ④ 归属拒绝（跨 session 树）保留 ────────────────────────────────────
 
-  it("跨 session 树 record（mainSessionId 异树）→ not owned 归属拒绝 + fork-from 分叉指引", async () => {
+  it("跨 session 树子代理（mainSessionId 异树）→ not owned 归属拒绝 + fork-from 分叉指引", async () => {
     writeResumeSessionJsonl(sessionsDir, { id: "sa-u4-foreigen", mainSessionId: "old-root-session" });
 
     const err = await messageHandler(service, { subagentId: "sa-u4-foreigen", text: "hi" }).catch((e: unknown) => e);
@@ -2701,7 +2701,7 @@ describe("[U4 / §3.2.3] 万物可续矩阵：closedReason × message + 唯一�
     await vi.waitFor(() => expect(fake.runs.length).toBe(1));
     // 锚不可解析 → 引导 message reopen 的检查 5 文案，已在
     // subagent-actions-core.test.ts 单元面锁定（集成测试侧无独立构造价值：jsonl 删除后
-    // record 随磁盘源消失，检查 2 先于检查 5 命中）。
+    // 子代理随磁盘源消失，检查 2 先于检查 5 命中）。
   });
 });
 

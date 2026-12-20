@@ -185,8 +185,8 @@ export interface EngineRouteResult {
 /**
  * 路由 + 探针编排（SAR run 入口调用）。
  *
- * 失败形态（全部抛结构化错误，调用方转 SubagentResult.error；路由先于 record 创建，
- * 失败不产生半截 record）：
+ * 失败形态（全部抛结构化错误，调用方转 SubagentResult.error；路由先于子代理创建，
+ * 失败不产生半截子代理）：
  *   - 请求 id 未注册：EngineNotFoundError（engine_not_found，含来源定位与安装指引）
  *   - probe 失败：EngineError(engine_probe_failed)（含逐项 check 摘要与恢复指引）
  */

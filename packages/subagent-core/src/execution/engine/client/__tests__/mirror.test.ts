@@ -56,7 +56,7 @@ describe("SpawnedChildrenMirror", () => {
     expect(events).toEqual(["killedAll"]);
   });
 
-  it("同一 pid 的 childStateChanged 覆盖原项；多 record 各自独立", () => {
+  it("同一 pid 的 childStateChanged 覆盖原项；多子代理各自独立", () => {
     const mirror = new SpawnedChildrenMirror();
     mirror.recordSpawned(101, "rec-1");
     mirror.recordSpawned(102, "rec-2");

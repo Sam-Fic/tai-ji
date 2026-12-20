@@ -724,7 +724,7 @@ WHERE u.task_type='interactive'
 ① 单元：spawn env 含 `ZCODE_SESSION_DB_PATH` 且等于 `zcodeSessionDbPath(engineDataDir)`，且不含 `ZCODE_SESSION_DB`；
 ② 单元：run 应答 `handle.data.sessionRef`（回合锚回填源）与终态 handle 的 `dbPath` 相等；两站点白名单集合成员判定一致；
 ③ 单元：journal TTL 清理检查（A9，[池抽象降级] 后经 `cleanupExpiredJournals` 公共 API + 引擎包结构断言）；
-④ 集成（fake-server）：create 帧后断言 fake 侧收到的 env 含隔离路径；
+④ 集成（fake-server）：create 事件后断言 fake 侧收到的 env 含隔离路径；
 ⑤ 真机：A1/A2/A3 各跑一次（本设计成文时已用探针 `probe2.mjs` 预验证 F1/F2；E3 的「运行期删除」行为
    需在实施期补一条真机探针，观测「unlink 后写入 + 重启后新库」实际形态）。
    **降级路径**：若探针与 E3 描述不符，**仅回改 E3/A8② 措辞**，D4（禁止运行期删除）与方案不变——本设计不依赖该行为的精确形态。

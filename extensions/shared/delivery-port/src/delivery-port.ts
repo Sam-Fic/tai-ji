@@ -3,7 +3,7 @@
 // pi 半区投递端口主体（设计 .tmp/tech-design/unified-delivery.md §3.7 组件表）：
 // 把 pi 扩展运行时端口接线成 @zhushanwen/session-delivery v3 内核的 port 半区
 // 装配——custom 投递路径唯一执行者。与记录集（notify-ledger）的四步生命周期逐条对位：
-//   ① record（受理前落盘）→ deliver 入口 appendEntry（outbox，plain entry）；
+//   ① 子代理（受理前落盘）→ deliver 入口 appendEntry（outbox，plain entry）；
 //   ② deliver（投递）→ 内核 on-accept 受理即出站 → pi.sendMessage 直达唯一队列
 //     （两档出队由 pi 原生 steer/followUp 队列承载，本端口零注入时机代码——提交
 //     侧缓冲只决定「何时把记录交给内核」，不持注入队列、零自建出队机制）；
@@ -51,7 +51,7 @@
 // 不进投递内核）+ onCollectArrival 唤醒等待器；未命中 → push 现状零变化。挂起不独立
 // 持久化，投递日志即耐久层：崩溃后差集重放按未投递重投（push），收取过的条目写
 // collected 终局（ack outcome 扩值）构造性退出差集。等待器三 API（collectArm 五态
-// 快照 / consume 全键展开收取 / collectRelease 解散等待集 + 未收条目直通内核
+// 快照 / consume 全键展开收取 / collectRelease 解散等待集 + 未回执目直通内核
 // flush——边沿即投，攒批窗已删 §3.3.7③）。session 替换路径 abort 先于 dispose 归并中断语义；extension 重载在
 // collect 阻塞期不可达（设计 §3.1 [重绑] 登记），dispose 只做在途等待器 warn 留痕
 // 不变量检查，不定义唤醒与返回语义。
@@ -232,7 +232,7 @@ function createKernelAssembly(deps: KernelAssemblyDeps): { kernel: ReturnType<ty
       legacySettledIds: readonly string[];
     } {
       // 本端口介质 = session entry（outbox − delivered − ack 差集重放），无磁盘
-      // JSONL 行型：records 取 outbox 全量（含终局项，供重扫不丢承诺）；okIds 恒空
+      // JSONL 行型：子代理取 outbox 全量（含终局项，供重扫不丢承诺）；okIds 恒空
       // （本通道重放不依赖已证实索引，送达事实由 message_end 回执即 ack 承载）；
       // corruptLines 恒 0（无行解析面）；legacySettledIds 恒空（无历史 ack 行迁移面）。
       return {
@@ -316,7 +316,7 @@ interface CollectFaceDeps {
   /** 挂起条目收取时摘除失败策略项（deliver 登记的提交时选项不残留）。 */
   failurePolicies: Map<string, DeliveryFailurePolicy>;
   warn(msg: string, err?: unknown): void;
-  /** 解散等待集后未收条目的直通放行（进 pumpDirect 分组放行管线——边沿即投，攒批窗已删 §3.3.7③）。 */
+  /** 解散等待集后未回执目的直通放行（进 pumpDirect 分组放行管线——边沿即投，攒批窗已删 §3.3.7③）。 */
   routeDirect(records: readonly JournalRecord[]): void;
 }
 
@@ -593,7 +593,7 @@ export function createDeliveryPort(
   });
 
   // ─── collect 挂起子系统（result-collect 设计 §3.1②；实现见 createCollectFace）───
-  // routeDirect = 解散等待集后未收条目的直通放行（进 pumpDirect 分组放行管线——
+  // routeDirect = 解散等待集后未回执目的直通放行（进 pumpDirect 分组放行管线——
   // 边沿即投，攒批窗已删 §3.3.7③，不逐条唤醒泵）。
   const collectFace = createCollectFace({
     host,
@@ -958,7 +958,7 @@ interface PendingBaseline {
   /**
    * 当前活跃集（register − unregister 差集，世代抵消口径单点 = protocol
    * applyPendingDiff）。第四态判据必须读它而不是裸 unregisteredIds：复活登记
-   * （终态翻活续跑的 record / run id 不变，带 reviveEpoch 申报）之后，旧注销 entry
+   * （终态翻活续跑的子代理 / run id 不变，带 reviveEpoch 申报）之后，旧注销 entry
    * 仍在册，裸判「曾注销」会把正在跑的任务误判成「无载荷已完结」。
    */
   activeIds: Set<string>;

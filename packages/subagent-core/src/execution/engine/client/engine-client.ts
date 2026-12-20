@@ -184,8 +184,8 @@ export class EngineClient {
    */
   private requestedMainSessionId: string | undefined;
   /**
-   * [S-10] 本次通道的自申报 record id（launch.subagentId wire 扩展，channel 树父链
-   * 挂点）。值源 = run 的 record 锚（ctx.resume?.subagentId ?? ctx.subagentId，RemoteEngine
+   * [S-10] 本次通道的自申报子代理 id（launch.subagentId wire 扩展，channel 树父链
+   * 挂点）。值源 = run 的子代理锚（ctx.resume?.subagentId ?? ctx.subagentId，RemoteEngine
    * 注入）；仅在 open 消费（通道生命周期内不可变——同通道后续 run 复用首挂点，
    * 该 run 的子孙收割依赖进程组 + 连接 fan-out 结构性兜底，与 probe 先行通道同形态）。
    */
@@ -394,7 +394,7 @@ export class EngineClient {
    * 生效；有在途 run 时保持旧连接并 warn（根会话在单 pi 进程生命周期内不变，跨根
    * 切换只可能来自宿主误用）。
    *
-   * [S-10] bind.subagentId 可选：run 路径的 record 锚（ctx.resume?.subagentId ??
+   * [S-10] bind.subagentId 可选：run 路径的子代理锚（ctx.resume?.subagentId ??
    * ctx.subagentId），open 时随 launch 上 wire（channel 树父链挂点）；probe 路径无值。
    *
    * [R2A-N2 单飞] 连接与根换绑是同一个串行状态迁移：所有调用方在这里统一排队到
@@ -539,7 +539,7 @@ export class EngineClient {
       // （探针 / standalone）传空串占位，由 runtime transport 以 control env 回落。
       // local 实现忽略（types.ts mainSessionId 注）。
       mainSessionId: this.requestedMainSessionId ?? "",
-      // [S-10] record 锚（launch.subagentId，channel 树父链挂点）：run 触发的 open
+      // [S-10] 子代理锚（launch.subagentId，channel 树父链挂点）：run 触发的 open
       // 携带；probe 先行 / 无 run 上下文的 open 缺席（undefined 不上 wire）。
       ...(this.requestedSubagentId !== undefined ? { subagentId: this.requestedSubagentId } : {}),
     });
@@ -670,7 +670,7 @@ export class EngineClient {
 
   /** cancel 受理帧；终态收敛由调用方（RemoteEngine）等 run 应答。 */
   async cancelRun(subagentId: string, reason: string): Promise<void> {
-    // wire 帧键 runId 冻结（B0-13b）；值 = record id（subagentId 局部名）。
+    // wire 帧键 runId 冻结（B0-13b）；值 = 子代理 id（subagentId 局部名）。
     await this.request("cancel", { runId: subagentId, reason });
   }
 

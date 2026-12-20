@@ -6,7 +6,7 @@
 // journal（事件账本 JSONL）写入方 = 本包多入口（run 域双写者——引擎 runtime.writer
 // 与宿主写门 appendWorkflowJournalEvent，按驻留归属分治：进程内引擎驻留 run（running /
 // interrupted 在引擎内存表内）归引擎写者，非驻留 interrupted 归宿主写门，登记见
-// data-source-registry #9；record 域 subagent-store 族）；推送点 = 落盘提交点之后（推送
+// data-source-registry #9；子代理域 subagent-store 族）；推送点 = 落盘提交点之后（推送
 // 语义与事实源同点——推的内容就是刚落盘的行，seq 已分配）。本模块是这条通道的 core 侧出口：
 //   - 监听者由壳层（extensions/universal/subagent-workflow host/journal-reporter）注册，
 //     core 同步调用、绝不 await 返回值——落盘主链不被推送拖住；
@@ -56,7 +56,7 @@ export function notifyJournalAppended(
   if (listener === null || events.length === 0) return;
   try {
     listener(domain, fileKey, events);
-  // eslint-disable-next-line taste/no-silent-catch -- 推送出口故障刻意静默：壳层 bug 不得打断落盘主链；丢一帧由消费方 seq 缺口补读收敛，记日志徒增 core logger 噪音面
+  // eslint-disable-next-line taste/no-silent-catch -- 推送出口故障刻意静默：壳层 bug 不得打断落盘主链；丢一事件由消费方 seq 缺口补读收敛，记日志徒增 core logger 噪音面
   } catch {
     // 同上：静默是接受的。
   }

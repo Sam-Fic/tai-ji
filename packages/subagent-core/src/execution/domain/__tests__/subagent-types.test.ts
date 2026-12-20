@@ -1,7 +1,7 @@
 // src/execution/domain/__tests__/subagent-types.test.ts
 //
 // [subagent-observability u-foundation] SubagentStopReason 停因词表枚举完整性测试锚
-// （设计 §3.3.3 轮收条事实化 + §3.4「NEW_STOP_REASONS/ROUND_TERMINAL_STOP_REASONS
+// （设计 §3.3.3 轮回执事实化 + §3.4「NEW_STOP_REASONS/ROUND_TERMINAL_STOP_REASONS
 // 常量锚与枚举完整性测试同批」——三词表锚之一的 subagent-types 同位）。
 //
 // 锁定范围：
@@ -9,7 +9,7 @@
 //      迁移期旧值四个分区的并集）；
 //   ② 轮终写入值域 ROUND_TERMINAL_STOP_REASONS = 引擎原值三态（stop/error/aborted
 //      ——停因只存事实，u3 判定链接线后的唯一轮终写入词表）；
-//   ③ 迁移期旧值 completed/failed 仍在解析词表（历史帧解析放行 + 双写期写侧兼容，
+//   ③ 迁移期旧值 completed/failed 仍在解析词表（历史事件解析放行 + 双写期写侧兼容，
 //      迁移完删旧值 §3.4——本用例在删值批随成员一并删除）；
 //   ④ 词表混淆防线：引擎原值不与派生展示词混写（「cancelled 族」是 FailureCause
 //      分型不是停因值——不新增 cancelled 停因成员的裁决锚）；
@@ -28,7 +28,7 @@ import {
 } from "../subagent-types.ts";
 import { isValidStopReason } from "../subagent-model.ts";
 
-describe("SubagentStopReason 枚举完整性（subagent-observability §3.3.3 轮收条事实化词表）", () => {
+describe("SubagentStopReason 枚举完整性（subagent-observability §3.3.3 轮回执事实化词表）", () => {
   it("全枚举 = 归档族 7 值（6 写值 + disconnected 读侧兜底）+ 宿主中断/重开 4 值 + 引擎原值 3 值 + 迁移期旧值 2 值 = 16 无重复", () => {
     expect(STOP_REASONS).toHaveLength(16);
     expect(new Set(STOP_REASONS).size).toBe(STOP_REASONS.length);
@@ -59,7 +59,7 @@ describe("SubagentStopReason 枚举完整性（subagent-observability §3.3.3 �
     expect(TURN_TERMINAL_STOP_REASONS).not.toContain("failed");
   });
 
-  it("迁移期旧值 completed/failed 仍在解析词表（历史帧解析放行 + 双写期兼容；迁移完删旧值时本用例随成员同批删除）", () => {
+  it("迁移期旧值 completed/failed 仍在解析词表（历史事件解析放行 + 双写期兼容；迁移完删旧值时本用例随成员同批删除）", () => {
     expect([...LEGACY_INFERRED_STOP_REASONS]).toEqual(["completed", "failed"]);
     for (const legacy of LEGACY_INFERRED_STOP_REASONS) {
       expect(STOP_REASONS).toContain(legacy);
@@ -68,7 +68,7 @@ describe("SubagentStopReason 枚举完整性（subagent-observability §3.3.3 �
   });
 
   it("无 cancelled 停因值（「cancelled 族」是 FailureCause 分型不是停因——防第二套中止词表）", () => {
-    // CLOSED_REASONS 的 'cancelled' 是旧 closed 终态历史成员（归档族，历史帧解析
+    // CLOSED_REASONS 的 'cancelled' 是旧 closed 终态历史成员（归档族，历史事件解析
     // 放行）；引擎原值/中断族/轮终写入值域不新增任何 cancelled 形态停因。
     expect(TURN_TERMINAL_STOP_REASONS).not.toContain("cancelled");
     expect(NEW_STOP_REASONS).not.toContain("cancelled");

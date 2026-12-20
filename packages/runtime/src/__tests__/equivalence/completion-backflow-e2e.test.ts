@@ -4,7 +4,7 @@
  * [HISTORICAL] 迁移说明：CompletionBackflow（settled → 纯文本回流注入父会话）已随
  * notify-once 废弃删除（设计 U3）。原 e2e 守护的「子会话完成 → runtime 侧检测 → 父会话
  * 收到通知」链路，终态形态 = 子会话完成 → ClaimLedger 兑现（settle）→ watch respond
- * payload（extension 侧据此 record 进 B-ledger 送达父会话——文案构造/投递归
+ * payload（extension 侧据此子代理进 B-ledger 送达父会话——文案构造/投递归
  * extensions/universal/session-manager 的 notify-content/watch-orchestration 测试族）。
  * 本资产保留的 e2e 价值 = **真实 pi settle 边沿驱动真实状态机与桥接助手**：真 spawn 子 pi、
  * 真 sendDirect 投递（受理回执 arm→inject）、真 agent_settled 兑现、respond payload 携

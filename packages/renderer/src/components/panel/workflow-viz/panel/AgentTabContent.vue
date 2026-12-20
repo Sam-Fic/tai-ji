@@ -85,7 +85,7 @@ const view = computed(() => deriveCallView(props.call, props.runStatus))
 
 /**
  * 复用 useSubagentTabData 三段式管线（与 drawer SubagentTab 同一套实现，零新拉取链）：
- * currentRecord = 按 memberSubagentId 查成员 record（task 气泡种入：磁盘历史未落盘的
+ * currentRecord = 按 memberSubagentId 查成员子代理（task 气泡种入：磁盘历史未落盘的
  * 窗口内先显任务提示词）；独立 streamScope 防与 drawer 订阅互踩。
  */
 const { loadError, loadSubagentData, stopSubagentStream } = useSubagentTabData({

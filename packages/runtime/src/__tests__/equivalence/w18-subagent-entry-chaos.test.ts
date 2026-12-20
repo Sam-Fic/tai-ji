@@ -13,7 +13,7 @@
  * get_entries 增量 → journal 派生视图 entry 源摄入 → 合并 → publish），只拦截事件投递层
  * 模拟广播丢失。
  *
- * 收敛依据：extension 在 record 状态迁移点既 append 自描述 v2 条目（entry_appended
+ * 收敛依据：extension 在子代理状态迁移点既 append 自描述 v2 条目（entry_appended
  * 主信号）又发 subagent-bg-notify / workflow-result 事件（兜底信号）——主信号被拦截时，
  * 兜底事件仍触发失效 → 重新拉取把「已持久化的 v2 条目」一并拉到 → 派生合并快照收敛到
  * entry 源扫描的权威值（与主信号在位时同值——这就是等价性断言）。

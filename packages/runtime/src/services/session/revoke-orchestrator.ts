@@ -53,7 +53,7 @@ export interface RevokeOrchestratorDeps {
   ensureActive(sessionId: string): Promise<IPiEngine>
   /**
    * workflow running 检查（①——D2 待验证② 落点核实结论：subagent-workflow 内存态在
-   * pi 进程内不可同步达，runtime 侧唯一权威通道 = 磁盘 JSONL 扫描（W17 workflow-record
+   * pi 进程内不可同步达，runtime 侧唯一权威通道 = 磁盘 JSONL 扫描（W17 workflow-子代理
    * entry，run 启动冷路径立即落盘）。异步通道 → 临界区后第一个 await；安全性不依赖
    * 归属——置位先行已封 check-then-act 缝隙，「无 await」只是 occupancy 检查与置位
    * 同段的二层加固（设计 D2 ①原文）。
@@ -265,7 +265,7 @@ export class RevokeOrchestrator {
  * 派生态失效 + 撤回信号广播（恒配对入口——全部失效点唯一走此处，结构性杜绝单路径）：
  * SessionRecords 全量重算路径（invalidateDerivedState）与插件镜像重建路径（经
    * deps.notifyEntryInvalidation 注入回调广播 REVOKED_SIGNAL_CUSTOM_TYPE）消费同一
-   * 「活跃路径已变更」事实，只失效 records 路径会
+   * 「活跃路径已变更」事实，只失效子代理路径会
    * 复现 scheduler-manager 面板残留缺陷（插件镜像折叠输入含被撤子树 op）。调用点 =
    * ④ 幂等分支 + ⑤ post-signal 三防御分支 + ⑤′ 确认点——均为树回退已确认或防御性
    * 不确定态，广播的镜像重建幂等（重新拉取经 readEntries 活跃路径过滤，树未回退时收敛到

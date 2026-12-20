@@ -150,7 +150,7 @@ export function setupWorkflow2Lifecycle(pi: ExtensionAPI, deps: Workflow2Lifecyc
 			assembledOk = false;
 			logger.warn("[workflow2] session service assembly failed — dispatch will fail closed until next session_start", { reason: err instanceof Error ? err.message : String(err) });
 		}
-		// [容器扩展点统一 §6.6 U9] subagent 托盘初始推送 + record 变更订阅：attach 必须在
+		// [容器扩展点统一 §6.6 U9] subagent 托盘初始推送 + 子代理变更订阅：attach 必须在
 		// service 装配之后（订阅 queries.onChange 需要 service 实例；初始推送经
 		// collectRecords 磁盘重建覆盖冷读）。attach 失败不阻断会话启动其余步骤。
 		if (assembledOk) {
@@ -186,7 +186,7 @@ export function setupWorkflow2Lifecycle(pi: ExtensionAPI, deps: Workflow2Lifecyc
 			return;
 		}
 		// 非 reload：会话真离开。各步独立围栏（失败留痕不跳过后续清理）：
-		// SubagentService.dispose（abort/kill/级联关 record/flush notify/store dispose）
+		// SubagentService.dispose（abort/kill/级联关子代理/flush notify/store dispose）
 		// → 推送通道 detach → dialogQueue.rejectAll（settle 所有 pending dialog Promise，
 		// 防闭包泄漏）→ 全部 running 中断 → 解绑 mainSessionId + 清本 session 基线。
 		const sessionId = sessionIdOf(ctx);

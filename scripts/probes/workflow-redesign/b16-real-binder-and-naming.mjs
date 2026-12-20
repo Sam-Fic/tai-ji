@@ -288,7 +288,7 @@ if (AGENTS_PRESENT) {
   const total = (agentsDetail.dev?.sites ?? 0) + (agentsDetail.pr?.sites ?? 0) + (agentsDetail.merge?.sites ?? 0)
   obs('b16.agents.24of24', total === 24 && agentsBoundOk, `total=${total} detail=${JSON.stringify(agentsDetail)}`)
 } else {
-  obs('b16.agents.24of24', false, '.agents/workflows 未物化（workspace symlink 缺失）——B16 无法对账 24 写点')
+  obs('b16.agents.24of24', false, '.agents/workflows 未还原（workspace symlink 缺失）——B16 无法对账 24 写点')
 }
 
 // ── ③ 零 phase 泄漏（helper 定义点恒 null；dev/pr 全集）──

@@ -288,7 +288,7 @@ export function finalizeCompleteStreamingBubbles(
   // [chat-log T-b2] 停止 / 截断提示行的本地插入点已删除：runtime 在 agent_end 翻译点产
   // `message.notice{kind:'turn-stopped' | 'turn-truncated'}` 记录帧（api.md 登记表 notice 行），
   // 投影归 effects/notice-record.ts（含「本回合有无 assistant 气泡」的实体守卫）——随
-  // records 回放可达，切回 / 重连后仍在（原 liveOnly 行重开即消失）。双发期内
+  // 子代理回放可达，切回 / 重连后仍在（原 liveOnly 行重开即消失）。双发期内
   // message.complete 帧本身不再追加提示行（防同一提示两行）。
   //
   // [HISTORICAL] 原两处插入（缺陷 3 dispatching 窗口停止 / 缺陷 7 终态截断）与它们的幂等 /

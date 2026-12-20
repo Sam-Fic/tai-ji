@@ -33,19 +33,19 @@ import type { AgentFailureKind, EngineProtocolErrorCode } from "@zhushanwen/suba
  *    interrupted），可经 run-resumed 复活，非终局；
  * 3. **time_limited 从 RunErrorCode 成员升格为 outcome 值**：超时终局从
  *    「failed 终局 + errorCode=time_limited 细分」升为独立 outcome；RunErrorCode
- *    词表中 time_limited 成员保留为历史帧解析（解析词表纪律），新写入方不再
+ *    词表中 time_limited 成员保留为历史事件解析（解析词表纪律），新写入方不再
  *    产出该 errorCode；
  * 4. **call 级（agent-settled 载荷）随共用类型重构随改不拆分**：本类型为
  *    run-settled 与 agent-settled 共用——call 级实际值域 = done/failed/cancelled
  *    三值（time_limited 为 run 级终局、interrupted 已移出 outcome——均不出现在
- *    call 帧，沿用「ask 级实装取值 = result.failureKind 映射」的值域边界纪律）。
+ *    call 事件，沿用「ask 级实装取值 = result.failureKind 映射」的值域边界纪律）。
  *
  * [subagent-observability §3.3.8] **partially_succeeded 第五值（行为反转登记）**：
  * run 级 outcome 从「result.error 有无」改为成员交付债结算集合的派生物——存在失败
  * 且存在非失败 → partially_succeeded；无失败但存在部分交付（产物契约部分满足）同值。
  * run 级终局（budget_limited/time_limited/cancelled）优先于成员集合派生；call 级
  * （agent-settled 载荷）实际值域仍 = done/failed/cancelled 三值（time_limited 为
- * run 级终局；partially_succeeded 是 run 级聚合形态，不出现在 call 帧）。
+ * run 级终局；partially_succeeded 是 run 级聚合形态，不出现在 call 事件）。
  *
  * 值域跟随锚：shared `WorkflowRunOutcome`（派生视图推算的输出口径的第三份字面量，
  * core↔shared 依赖方向不允许物理单源）经 runtime 侧双包值级等价断言钉住
@@ -69,7 +69,7 @@ export type WorkflowSettlementOutcome = (typeof ALL_RUN_OUTCOMES)[number];
  *   EngineProtocolErrorCode 而非只留模板面——固定词表是该 union 的权威枚举源，
  *   SDK 侧词表演进（含非 engine_ 前缀的新码）自动跟进；
  * - 失败分类：AgentFailureKind（stale_context / schema_deterministic / unknown——
- *   已 @deprecated（ADR-0158：FailureCause 五维判别联合替换），保留为历史帧解析
+ *   已 @deprecated（ADR-0158：FailureCause 五维判别联合替换），保留为历史事件解析
  *   兼容；新写入方失败分类 = FailureCause，产出侧分类器 classifyFailureKind 已
  *   退役。类型经 orchestration/models/types.ts re-export）。
  *
@@ -82,13 +82,13 @@ export type WorkflowSettlementOutcome = (typeof ALL_RUN_OUTCOMES)[number];
  * （SDK error-codes.ts 透传侧，预算耗尽是宿主侧裁决非引擎上报，借用即伪造自
  * 报）；AgentFailureKind 是 agent 级失败分诊三态（预算耗尽不是 agent 失败形态）。
  *
- * [D2] time_limited 保留为历史帧解析成员：升格为 WorkflowSettlementOutcome 独立值后，新写入方
- * 不再产出该 errorCode（超时终局直写 outcome=time_limited、无码），存量帧携带
+ * [D2] time_limited 保留为历史事件解析成员：升格为 WorkflowSettlementOutcome 独立值后，新写入方
+ * 不再产出该 errorCode（超时终局直写 outcome=time_limited、无码），存量事件携带
  * 该值的解析按词表成员纪律放行（解析词表而非「现存写入方」登记，删值破坏历史
- * 帧解析——同 idle-evicted 纪律）。
+ * 事件解析——同 idle-evicted 纪律）。
  *
- * [D2] run-interrupted 帧的细分语境成员（中断来源标记，非终局码——中断是转移
- * 事件非终局帧，errorCode 字段承载来源）：
+ * [D2] run-interrupted 事件的细分语境成员（中断来源标记，非终局码——中断是转移
+ * 事件非终局事件，errorCode 字段承载来源）：
  * - `crashed`：崩溃收编（recoverCrashedRuns 装配，D15 入口接线）——进程死亡后
  *   壳侧重启对遗留 running run 的中断转移；
  * - `terminated`：terminate 被动失联（session 切换/关闭；D11 对 resume 来源 run
@@ -96,11 +96,11 @@ export type WorkflowSettlementOutcome = (typeof ALL_RUN_OUTCOMES)[number];
  *   词表」纪律，设计 §3.1 事件表 run-interrupted 行已登记两成员）；
  * - `startup-sweep`：runtime 启动扫描收编（现行成员复用——设计 §3.1 事件表
  *   明示「startup-sweep 为 RunErrorCode 现行成员复用」；u1b 波改经 D15 入口后
- *   成为 run-interrupted 帧的写入方）。
+ *   成为 run-interrupted 事件的写入方）。
  *
  * interrupted_abandoned / idle-evicted 同族保留（解析词表纪律）：历史写入方
  * （abandon 7 天窗终局化 / 30 天内存回收机制）已随 [D9] 与 ADR-0081 退役归零，
- * append-only record 流的存量帧携带该值，删值破坏历史帧解析——成员保留，
+ * append-only 子代理流的存量事件携带该值，删值破坏历史事件解析——成员保留，
  * 无新写入方。
  */
 export type RunErrorCode =
@@ -123,7 +123,7 @@ export type RunErrorCode =
  *   cancelled — 轮中止、run 取消、编排性收尾打断（interrupted 族宿主侧打断）；
  *   lost      — 失联清点（宿主重启代际 + pid 探活事实，§3.3.4 合并清点产物）；
  *   no_result — 无果：退出无 settle 无结果、清理扫描无事实可依、或轮被扩展接管
- *               （细因经轮收条 promptDisposition 披露；与 lost 的边界 = 有无
+ *               （细因经轮回执 promptDisposition 披露；与 lost 的边界 = 有无
  *               「宿主重启」事实）。
  *
  * 权威落点 = 本文件（core 写侧产值）；extension-protocol 的六值 MappedPendingStatus
@@ -160,7 +160,7 @@ export type ResolvedSettlementReason = SettlementReason | "unknown";
  *
  * 单源导出（barrel 上收）：core 内部全部落/扫点（本文件 recordPath、
  * run-state-evidence / run-registry 的成对裁剪与扫描）+ 壳侧镜像消费点
- * （终局通知的 eventsJournalPath、record store 的流路径构造）统一 import 本
+ * （终局通知的 eventsJournalPath、子代理 store 的流路径构造）统一 import 本
  * 常量——后缀字面量散布多处时任何一侧单独改动都是静默漂移（watcher 失配 /
  * 指针失效）。
  *
@@ -174,7 +174,7 @@ export const RUN_EVENTS_SUFFIX = ".record.jsonl";
  * 历史值 20 偏紧——描述性 slug 如 "audit-structured-output"（23）/ "fix-subagent-wf-tools"（21）
  * 会撞上限，放宽到 35 兼顾「短到能塞进 TUI 标题行」与「容纳合理描述性 kebab-case 名」。
  * 放本文件的原因：约束对象是 AgentCallOpts.description（slug 的源字段，见下方 slug 派生说明），
- * 与字段同文件；subagent-actions-core（slug 校验）、subagent-service（record slug 截断）
+ * 与字段同文件；subagent-actions-core（slug 校验）、subagent-service（子代理 slug 截断）
  * 与壳侧 tool schema maxLength 共享引用。
  */
 export const SLUG_MAX_LENGTH = 35;

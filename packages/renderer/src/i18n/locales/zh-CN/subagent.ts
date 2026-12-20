@@ -13,7 +13,7 @@ export default {
     subagentStreamDegraded: '实时流已降级，内容以落盘为准；刷新后可见完整历史',
     /** 停因词悬停提示（SubagentTab 标题栏 subagent-stop-reason；存量缺键补齐） */
     subagentStopReason: '上一轮停因',
-    /** 轮收条失败分类悬停提示（subagent-observability §3.4 u8：lastTurn.failure 事实） */
+    /** 轮回执失败分类悬停提示（subagent-observability §3.4 u8：lastTurn.failure 事实） */
     subagentLastTurnFailure: '上一轮失败分类：{cause}',
     /** 被接管标注悬停提示（§3.3.1 P6 第三形态：prompt 未启动 run，无停因与成败） */
     subagentHandledPrompt: '本条任务未启动执行（被扩展接管），无停因与结果',

@@ -348,7 +348,7 @@ describe("[U5 / §3.2.5 close 行] 收尾写入 journal 记录编排：worktree 
     expect(calls.unregistered).toEqual([{ id: "sa-archive-1", reason: "completed" }]);
   });
 
-  it("archiveIdleRecord（idle record close）：kill 链记录 + settleOut（不终态化——status 保持）", async () => {
+  it("archiveIdleRecord（idle 子代理 close）：kill 链记录 + settleOut（不终态化——status 保持）", async () => {
     killChildSpy.mockClear();
     const { deps } = makeLifecycleDeps();
     const lifecycle = new SubagentLifecycle(deps);
@@ -422,7 +422,7 @@ describe("v13.1 D1 close 分流：忙时拒绝 / 立即归档（无挂起机制�
     expect(record.lastAbandonedTurn).toEqual({ reopenGeneration: record.reopenGeneration ?? 0, turn: record.turnIndex ?? 0 });
   });
 
-  it("D1a 附（AB-01）：无 sessionFile 的 record 省略 pending（不回落 record.id 查询）", async () => {
+  it("D1a 附（AB-01）：无 sessionFile 的子代理省略 pending（不回落 record.id 查询）", async () => {
     const { SubagentLifecycle } = await import("../service/subagent-lifecycle.ts");
     const { deps } = makeLifecycleDeps();
     const record = makeIntentRecord("sa-force-close-nokey", { status: "running" });
@@ -456,7 +456,7 @@ describe("[U5 / §3.2.2 事件表] 已收尾会话 + message → revive 翻 runn
     const record = makeIntentRecord("sa-reactivate", { status: "idle" });
     await store.register(record);
 
-    // close 收尾写入 journal 记录（record 留内存 idle——占用位不动）
+    // close 收尾写入 journal 记录（子代理留内存 idle——占用位不动）
     expect(store.settleOut(record)).toBe(true);
     expect(record.status).toBe("idle");
     expect(store.getMutable("sa-reactivate")).toBe(record); // 收尾 ≠ 内存回收
@@ -504,7 +504,7 @@ describe("[U5 / §3.2.2 事件表] 已收尾会话 + message → revive 翻 runn
     // 幂等：重复收尾（handle 已清）零影响
     expect(store.settleOut(record)).toBe(true);
     expect(record.hadWorktree).toBe(true);
-    // 无 worktree record：零影响（hadWorktree 不被误置）
+    // 无 worktree 子代理：零影响（hadWorktree 不被误置）
     const bare = makeIntentRecord("sa-markarch-bare");
     await store.register(bare);
     store.settleOut(bare);
@@ -556,7 +556,7 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
     return { host, calls };
   }
 
-  it("rebuilt：handle 回填 record（后续回合/收尾回收复用）+ 正常 resume 续回合派发", async () => {
+  it("rebuilt：handle 回填子代理（后续回合/收尾回收复用）+ 正常 resume 续回合派发", async () => {
     const handle = Object.freeze({ path: "/tmp/wt-rb", branch: `pi-sub-sa-wt-rb`, baseCommit: "abc", mainCwd: "/repo" });
     const record = makeIntentRecord("sa-wt-rb", { hadWorktree: true, worktreeHandle: undefined });
     const { host, calls } = makeTestRig(record, async () => ({ kind: "rebuilt", handle }));
@@ -605,7 +605,7 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
     expect(calls.dispatched[0]!.resume).toBeUndefined();
     expect(calls.dispatched[0]!.task).toContain("Session reopened");
     expect(calls.dispatched[0]!.task).toContain("u5 intent task");
-    // 不推进世代（markReopened CAS 仅收 idle——record 已 running；U4 偏差同族登记）
+    // 不推进世代（markReopened CAS 仅收 idle——子代理已 running；U4 偏差同族登记）
     expect(record.reopenGeneration ?? 0).toBe(epochBefore);
     expect(record.turnIndex ?? 0).toBe(roundBefore);
   });
@@ -628,7 +628,7 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
   });
 
   it("gate=false 时 running 直派路径跳过 gate（engineSupportsConversation 只驻 reviveOrThrow——本 describe 族用例可达性的行为锚）", async () => {
-    // [modeless 波1] fixture 行为锁定：makeTestRig 族的 record 恒 running（回合之间直派），
+    // [modeless 波1] fixture 行为锁定：makeTestRig 族的子代理恒 running（回合之间直派），
     // message 资格 gate（conversation 位）不在该路径——gate=false 也照常派发，
     // 防将来 gate 被挪进 dispatch 路径时本族 mock 形态静默变语义。
     const record = makeIntentRecord("sa-gate-skip", { status: "running" });
@@ -644,7 +644,7 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
     expect(record.status).toBe("running");
   });
 
-  it("[§4 在途门] 重建 await 窗口内 cancel 抢先收尾 → 本回合作废，不走回合开始簿记（不把已收尾 record 翻回 running）", async () => {
+  it("[§4 在途门] 重建 await 窗口内 cancel 抢先收尾 → 本回合作废，不走回合开始簿记（不把已收尾子代理翻回 running）", async () => {
     const handle = Object.freeze({ path: "/tmp/wt-race", branch: "pi-sub-sa-wt-race", baseCommit: "abc", mainCwd: "/repo" });
     const record = makeIntentRecord("sa-wt-race", { hadWorktree: true, worktreeHandle: undefined });
     const { host, calls } = makeTestRig(record, async () => {
@@ -681,7 +681,7 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
 describe("[U5] notifyId epoch 防撞：epoch>0 → `id:epoch:round`（epoch=0 恒旧格式）", () => {
   it("回合通知幂等键按 epoch 分段（`id:round` / `id:epoch:round`）", async () => {
     // port.deliver 受理断言（unified-delivery 波 2 生产装配形态——notifyId 在 notify
-    // 派生边界物化为 port.deliver 的幂等键 id）
+    // 派生边界定值为 port.deliver 的幂等键 id）
     const notifyPorts = await import("../../core/notify-ports.ts");
     const { createNotifier } = await import("../notify/notifier.ts");
     const acceptedIds: string[] = [];

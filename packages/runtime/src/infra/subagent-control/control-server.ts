@@ -445,7 +445,7 @@ export class SubagentControlServer {
     for (const conn of [...this.conns.values()]) {
       this.destroyConnection(conn, 'runtime_shutdown')
     }
-    // 兜底：异常顺序下可能残留未随连接释放的 record/行泵（disposeChannel/disposeAll 幂等）
+    // 兜底：异常顺序下可能残留未随连接释放的子代理/行泵（disposeChannel/disposeAll 幂等）
     this.mirror.disposeAll()
     await new Promise<void>((resolve) => {
       if (this.server === null) {
@@ -1265,7 +1265,7 @@ export class SubagentControlServer {
     }
     this.registry.remove(rec.channelId)
     this.ctxs.delete(rec.channelId)
-    // [M3 D6] 镜像读取侧释放：channel 行泵 + 该通道全部 record 的 tee/磁盘日志
+    // [M3 D6] 镜像读取侧释放：channel 行泵 + 该通道全部子代理的 tee/磁盘日志
     this.mirror.disposeChannel(rec.channelId)
     if (ctx.exitSeen) {
       try {
@@ -1321,7 +1321,7 @@ export class SubagentControlServer {
       const ctx = this.ctxs.get(rec.channelId)
       if (ctx === undefined) continue
       this.terminateChannel(ctx, SUBAGENT_CONTROL_CLOSED_REASONS.killedByControl, `connection_closed:${why}`)
-      // 镜像读取侧立即释放（record 仍在内部条目清单 = exit 未达，finalizeClosed 延后——本通道
+      // 镜像读取侧立即释放（子代理仍在内部条目清单 = exit 未达，finalizeClosed 延后——本通道
       // 的 fd3 已随 socket 死亡失去消费方，不得残留；disposeChannel 幂等）。
       this.mirror.disposeChannel(rec.channelId)
     }

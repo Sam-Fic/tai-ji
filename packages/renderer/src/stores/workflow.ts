@@ -5,7 +5,7 @@
  * 由调用方通过回调注入，store 内不 import 其他 store。
  *
  * 职责：
- * - 共享 workflow 列表（records）—— 所有消费方（composer 任务托盘 / workflow-viz overlay
+ * - 共享 workflow 列表（子代理）—— 所有消费方（composer 任务托盘 / workflow-viz overlay
  *   实况视图）只读消费
  * - [可视化 U5/D11] 事件流缓存（runId 分区 + LRU5 + 活跃 run 锚 + workflowUpdate 信号
  *   联动 force 重新拉取）—— workflow-viz 面板（overlay 右栏实况面板）消费
@@ -84,7 +84,7 @@ export interface WorkflowRunEventsEntry {
   /** RPC 通道错误消息（恢复指引展示位）。 */
   errorMessage?: string
   /**
-   * oversize 降级标志（[RT-4#8] 语义同 subagent/workflow 列表款，run 粒度）：record
+   * oversize 降级标志（[RT-4#8] 语义同 subagent/workflow 列表款，run 粒度）：子代理
    * 文件超 32MB 读取上限——runtime 不全文读取，events 恒空数组 + 本标志置位；
    * 「不可用」与「无数据」（eventsEmpty）显式分形，事件流子页按标志显示降级提示。
    */
@@ -96,13 +96,13 @@ export const useWorkflowStore = defineStore('workflow', () => {
   /**
    * 按 sessionId 分区的 workflow 列表（ADR-0049 Map 分区派）。
    * 切走不清、切回直接读 Map 分区；deleteSession 经 clearSession(sid) 精确释放。
-   * 四件套实现单源在 lib/partitioned-session-records（S4 A1，行为逐字等价迁移）。
+   * 四件套实现单源在 lib/partitioned-session-子代理（S4 A1，行为逐字等价迁移）。
    */
   const partition = createPartitionedRecords<WorkflowRunRecord>()
 
   /**
    * 每 session 加载态三件套（loading / loadError / oversize 分区，ADR-0049 派）。
-   * 实现单源在 lib/partitioned-session-records 的 createPartitionedLoadState
+   * 实现单源在 lib/partitioned-session-子代理的 createPartitionedLoadState
    * （待裁决项 1 收敛 2026-10-04，原手抄 71 行退役）；facet 的领域语义注释保留在各
    * 使用点——与 subagent store 同款（loading：split 双面板互不遮蔽；loadError：失败设
    * 该 sid 分区错误消息、分区数据保留旧值不清空；oversize：[RT-4#8] 列表不可用降级提示，
@@ -157,7 +157,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
 
   /**
    * 响应式视图：指定 session 的 workflow 列表（供组件 computed 订阅，对齐 command.ts commandsOf）。
-   * 切会话时读不同分区，records 变化自动重算。
+   * 切会话时读不同分区，子代理变化自动重算。
    */
   function recordsOf(sessionId: string): ComputedRef<WorkflowRunRecord[]> {
     return partition.recordsOf(sessionId)
@@ -331,7 +331,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
           status: 'ready',
           events: reply.events,
           // oversize 降级标志透传（[RT-4#8] 分形：events 恒空 + oversize=true——
-          // 「record 过大不可用」，与「run 无事件」显式区分，子页按标志降级提示）
+          // 「子代理过大不可用」，与「run 无事件」显式区分，子页按标志降级提示）
           ...(reply.oversize ? { oversize: true } : {}),
         })
       } else {
@@ -386,7 +386,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
    * - in-flight 合并：同 sid 在途期间的新调用共享在途 promise（不另起 RPC），同时置 dirty；
    * - 可再武装 dirty 补充拉取：在途完成时 dirty 置位 → 清位补充拉取一次；补充拉取在途期间新信号
    *   同样置 dirty → 再补，不设递归上限。只合并不补充拉取会丢更新（起步竞态：run-created
-   *   拉取在途期间 record 落盘；终态吞没：最后终态信号合并进 stale 在途拉取）；封顶版
+   *   拉取在途期间子代理落盘；终态吞没：最后终态信号合并进 stale 在途拉取）；封顶版
    *   dirty（只补一次）会在补充拉取在途窗口复刻终态吞没，故 dirty 必须可再武装。
    *
    * 现行调用拓扑：托盘首次拉取/retry（useTrayCounts，D13 首次拉取触发迁移）、abort 后刷新
@@ -483,7 +483,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
     // 增量信号 → 立即拉取完整列表；running 信号后列表为空先归因再出声（两级分流，
     // 空列表 ≠ 未落盘）：① 拉取失败（loadError 分区置位）→ console.error 已留痕，不打
     // 「未落盘」warn（RPC 拉不到 ≠ 数据未落盘）；② oversize 降级读（主 session 文件
-    // >32MB，records 恒空、分区不覆盖）→ 已知设计内行为（[RT-4#8]，runtime 预检已有
+    // >32MB，子代理恒空、分区不覆盖）→ 已知设计内行为（[RT-4#8]，runtime 预检已有
     // warn 留痕 + oversizeOf facet 驱动面板降级提示），此处静默跳过；③ 两者皆无且列表
     // 真空 → 才可能是「未落盘」，显式 warn（诊断信号，非补偿——不延迟重新拉取）
     void loadWorkflows(sid).then(() => {
@@ -498,8 +498,8 @@ export const useWorkflowStore = defineStore('workflow', () => {
     // [可视化 U5/D4] overlay 活跃 run 的事件流重新拉取（§3.1-4：overlay 订阅 run 级信号
     // 触发 getWorkflows + 事件流重新拉取——store 内聚合接线，信号处理链零改动）。force
     // 覆盖 ready 缓存；在途丢弃检查由 performLoadRunEvents 内建（信号到达时 overlay 已切
-    // 走的结果自动丢弃）。无 500ms 延迟：事件流与 getWorkflows 同链读 record 文件，信号
-    // 由 runtime 派生视图发出时 record 帧已落盘（构造性时序，无需时间平抑兜底）。
+    // 走的结果自动丢弃）。无 500ms 延迟：事件流与 getWorkflows 同链读子代理文件，信号
+    // 由 runtime 派生视图发出时子代理帧已落盘（构造性时序，无需时间平抑兜底）。
     const anchor = activeWorkflowRun.value
     if (anchor !== null && anchor.sessionId === sid) {
       void loadWorkflowRunEvents(sid, anchor.runId, { force: true })
@@ -512,7 +512,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
 
   /** 清空所有 workflow 分区（全局重置场景用） */
   function clearWorkflows(): void {
-    // RD-3#12：整表替换 records + 全清 loading/error（+ oversize）三 facet，与 clearSession
+    // RD-3#12：整表替换子代理 + 全清 loading/error（+ oversize）三 facet，与 clearSession
     // 全清对齐——残留 loading=true → spinner 永转 / 残留 error → 错误态卡死。
     partition.recordsBySession.value = new Map()
     loadState.clearAll()

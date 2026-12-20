@@ -14,7 +14,7 @@
  * - index.ts（本文件）: 工厂入口（EventBus 写侧监听 + session 基准 + 查询 tool）
  *
  * 事件契约（emit 端三组，与 extension-dependencies.json 本包条目 reason 同口径：
- * ① subagent-core——notify-host.ts（register + record 终态化 unregister——finalizeRun
+ * ① subagent-core——notify-host.ts（register + 子代理终态化 unregister——finalizeRun
  *   直落后的残留发射面，观测通道 = sweep reconciled WARN）/ orchestration/lifecycle.ts
  *   （register 主链）；
  * ② base-tool-enhance——bash 派生视图（notify.ts register/unregister 主链 +
@@ -45,7 +45,7 @@
  *   位置计数事实，差集判据在 protocol 现算）
  *
  * ── 复活登记（2026-12 事故根修）─────────────────────────────────
- * subagent record / workflow run 的 id 在终态翻活续跑（冷查复活 / workflow 同名成员
+ * subagent 子代理 / workflow run 的 id 在终态翻活续跑（冷查复活 / workflow 同名成员
  * 复用 / run resume）时**不变**——同一个运行实体重新登记。注册面早年按「id 全局唯一
  * ⇒ register 只出现一次」建设（重复注册忽略 + 注销全局抵消），复活形态据此被结构性
  * 漏计：差集读不到运行中的实体 → goal 的 agent_end 防线放行 continuation → 「有空闲

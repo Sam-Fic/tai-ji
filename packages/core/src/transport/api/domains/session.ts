@@ -283,7 +283,7 @@ export async function getSubagentHistory(sessionId: string, subagentId: string):
  * 拉取 subagent 进行中流状态（B2 subagent-stream-chunk §4.1，与 getSubagentHistory 同域同模式）：
  * SubagentTee 既有内存状态的只读快照，增量 chunk 消息的失步恢复与接入首次拉取通道。
  * reply payload（同名 reply，payload 消费型）：{ found, msgSeq, lastDeltaSeq, lines }——
- * found=false = 该 record 当前无进行中流（未开始或已定稿，设计内合法回执非错误）；
+ * found=false = 该子代理当前无进行中流（未开始或已定稿，设计内合法回执非错误）；
  * found=true 时 lines = 当前消息累积全文（textAccumulated split 形态，消费端复用现有
  * 全量替换入口），lastDeltaSeq = 这份全文包含到第几条 delta（水位去重判据）。
  * 消费端接线 = chat store requestSubagentStreamState（经 ChatStoreOptions.subagentStreamPull
@@ -327,7 +327,7 @@ export function setSubagentEngineDefaultModel(
 
 /**
  * 获取 session 派生的 workflow 列表（runtime 侧数据源 = events-projection 派生视图，
- * 由 v2 workflow 注册/终态条目 + record 流 fold 得出，见 runtime workflow-extractor）。
+ * 由 v2 workflow 注册/终态条目 + 子代理流 fold 得出，见 runtime workflow-extractor）。
  * reply payload 是 { sessionId, workflows, oversize?, found? }——结构化返回（oversize 语义同
  * getSubagents：true = 文件过大列表不可用，恒空数组；found 语义同 getSubagents：false =
  * 会话不在册，store 保留既有分区）。
@@ -339,7 +339,7 @@ export async function getWorkflows(
 }
 
 /**
- * 拉取单 run 的 record 事件流原文（workflow-visualization §3.1-4 D4 事件流拉模式通道；
+ * 拉取单 run 的子代理事件流原文（workflow-visualization §3.1-4 D4 事件流拉模式通道；
  * 大字段 2KB 截断 + truncatedFields 标注见 WorkflowRunEventEntry）。
  * reply = WorkflowRunEventsReply：成功 { sessionId, runId, events } / 结构化领域回执
  * { sessionId, runId, code, message }（两臂恒带 sessionId——C-comm-05；错误臂不走统一

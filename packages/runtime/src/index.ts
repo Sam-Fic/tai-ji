@@ -119,7 +119,7 @@ import * as fs from 'node:fs'
 import { ExtensionService } from './services/extension-service.js'
 import { SkillRegistry } from './services/skill-registry.js'
 // [A1 接线] skill 注入映射源（D7 切源）：delivery registry 的 SkillInjector 与
-// dispatcher/records 共用 sessionService 的晚绑定源（见下方 bindSkillMappingSource）。
+// dispatcher/子代理共用 sessionService 的晚绑定源（见下方 bindSkillMappingSource）。
 import { SkillInjector } from './services/session/skill-injector.js'
 import { PluginRegistry } from './services/plugin-service/plugin-registry.js'
 import { PluginService } from './services/plugin-service/plugin-service.js'
@@ -487,7 +487,7 @@ async function main(): Promise<void> {
   // 非权威，supervisor runtime.port 通道并行）。
   registerRuntimeInstance(getDataDir(), port)
 
-  // 旧域 startup sweep（record 域孤儿 run 收编）随 workflow 终态重写退役：run 域
+  // 旧域 startup sweep（子代理域孤儿 run 收编）随 workflow 终态重写退役：run 域
   // 持久化收敛到 workflow2 单文件 journal，启动收编由下方 retention 清扫与 extension
   // 侧 session-lifecycle 的 startupSweep 承接（同一 ADR-0122 判定层语义）。
 
@@ -948,7 +948,7 @@ async function main(): Promise<void> {
   const suppressedDeaths = new Set<string>()
 
   // @data-owner #45（data-source-registry.md）：session-manager 通知债权账本（notify-once
-  // U2）——内部 Map 族（records 主账 + bySession/byParent 索引 + settle/death/undelivered
+  // U2）——内部 Map 族（子代理主账 + bySession/byParent 索引 + settle/death/undelivered
   // 计数器）为 runtime 内存态，唯一写入口 = ClaimLedger 方法族，空值语义与已知代价见主表 #45。
   const claimLedger = createClaimLedger()
 
@@ -1164,18 +1164,18 @@ async function main(): Promise<void> {
       onTraceSync: (sid, trigger) => {
         sessionService.syncTraceEntries(sid, trigger)
       },
-      // W18（data-source-governance P3.1）：自描述 record entry（subagent-record /
-      // workflow-record）到达 → 派生缓存失效。sessionService 同
+      // W18（data-source-governance P3.1）：自描述子代理 entry（subagent-record /
+      // workflow-子代理）到达 → 派生缓存失效。sessionService 同
       // thinkingLevelState 的延迟解析模式（createAdapter 闭包先于 sessionService 构造，
       // 调用发生在 session 创建后，引用恒就绪）。
       onRecordEntriesInvalidated: (sid, customType) => {
         sessionService.invalidateRecordEntries(sid, customType)
         // AP-4（U2）：plugin 订阅路径——custom entry 失效信号按 (sessionId, customType)
         // 双匹配订阅注册表，命中者定向 notify 对应 Worker；无订阅者零开销。
-        // record 三族早退门在 invalidateRecordEntries 内部保留，本路径不受扰。
+        // 子代理三族早退门在 invalidateRecordEntries 内部保留，本路径不受扰。
         pluginService.notifyEntryInvalidation(sid, customType)
       },
-      // [reload-closeout D2] 送达水位对账路径（agent_settled，fire-and-forget）：重跑 record
+      // [reload-closeout D2] 送达水位对账路径（agent_settled，fire-and-forget）：重跑子代理
       // 派生管线，发布门 = 已发布快照水位——检查/发布门处丢的帧下轮触发必补发（回调
       // 内部自带扫描域门与 inflight 合并，不阻塞 interpret 批次；agent_settled 边沿单路径，
       // 15s 定时兜底已随 ADR-0122 退役，见 session-records.ts 退役登记）。
@@ -1323,7 +1323,7 @@ async function main(): Promise<void> {
       await service.archive(sid)
     },
   },
-  // [A1 接线] skill 注入映射源与 dispatcher/records 共源（sessionService.skillSource
+  // [A1 接线] skill 注入映射源与 dispatcher/子代理共源（sessionService.skillSource
   // 晚绑定占位——下方 SkillRegistry 构造后 bind，三个注入挂点一份映射源，D7 单权威）。
   new SkillInjector(sessionService.skillMappingSource))
   // [MF-1-7 装配收编] 投递注册表后置注入 SessionService（转发给 dispatcher 受理路径 + revoke
@@ -1400,7 +1400,7 @@ async function main(): Promise<void> {
   pluginService.setSessionService(sessionService)
   // [U7 插件镜像重建 + MF-1-7 装配收编] 撤回信号广播路径后置注入（原
   // setActiveRevocationSignalNotifier 活动槽已删除，经 SessionService setter 显式流转给
-  // revoke 编排）：RevokeOrchestrator 派生态失效时点（树回退确认后，与 records 失效路径恒配对）
+  // revoke 编排）：RevokeOrchestrator 派生态失效时点（树回退确认后，与子代理失效路径恒配对）
   // 按 (sessionId, 'taiji:revoked') 双匹配命中插件订阅注册表定向 notify（scheduler-manager
   // 据此丢弃累计镜像全量重建）。
   sessionService.setRevocationSignalNotifier((sessionId) => {

@@ -482,20 +482,20 @@ describe('MessageStream 虚拟 session forceWorking 接线（R1-遗留-1）', ()
     useChatStore().hydrate(VIRTUAL_ID, virtualHistory())
   })
 
-  it('轮终 record（running + result，running-resumable）→ 末位 turn.isStreaming=false（不卡 streaming）', async () => {
+  it('轮终子代理（running + result，running-resumable）→ 末位 turn.isStreaming=false（不卡 streaming）', async () => {
     const sub = useSubagentStore()
     sub.applyRecords(MAIN_SID, [makeSubagent({ status: 'idle', result: '本轮产出正文', stopReason: 'completed' })])
     expect(await mountAndReadStreaming()).toBe('false')
   })
 
-  it('真 running record（无 result）→ 末位 turn.isStreaming=true（仍显示 working）', async () => {
+  it('真 running 子代理（无 result）→ 末位 turn.isStreaming=true（仍显示 working）', async () => {
     const sub = useSubagentStore()
     sub.applyRecords(MAIN_SID, [makeSubagent({ status: 'running' })])
     expect(await mountAndReadStreaming()).toBe('true')
   })
 
-  it('主 session id（非虚拟）不受 subagent record 影响 → 末位 turn.isStreaming=false', async () => {
-    // 主 session 分区注入同一形态消息；record 存在真 running 也不该经 forceWorking 传导
+  it('主 session id（非虚拟）不受 subagent 子代理影响 → 末位 turn.isStreaming=false', async () => {
+    // 主 session 分区注入同一形态消息；子代理存在真 running 也不该经 forceWorking 传导
     useChatStore().hydrate(MAIN_SID, virtualHistory())
     const sub = useSubagentStore()
     sub.applyRecords(MAIN_SID, [makeSubagent({ status: 'running' })])

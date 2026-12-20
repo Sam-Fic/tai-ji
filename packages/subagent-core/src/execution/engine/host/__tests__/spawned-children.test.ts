@@ -58,7 +58,7 @@ describe("core 侧 spawnedChildren 状态镜像（W6；W3 纯镜像形态）", (
     expect(hasLiveProcessHandleCore("sa-b")).toBe(false);
   });
 
-  it("不存在的 record killAll：返回 0（幂等）", () => {
+  it("不存在的子代理 killAll：返回 0（幂等）", () => {
     expect(markAllSpawnedChildrenDead()).toBe(0);
   });
 

@@ -11,11 +11,11 @@
  * G01/G03/G04）。
  *
  * [c2 outbox 先行重排（wave-2.5 / A-02-02 登记窗消除）] 受理（sendMessage → 内核 persist
- * 落盘 outbox record）前移到 nav 信令之前，出站由 revoking hold 挂起到 finally 释放边沿：
+ * 落盘 outbox 子代理）前移到 nav 信令之前，出站由 revoking hold 挂起到 finally 释放边沿：
  * 满足全仓投递共有的「受理前 persist 先于一切副作用」不变量（delivery.ts:1028-1037 同款，
  * ADR-0122 创建顺序契约），「nav 落盘与内核受理之间」的不可自动恢复崩溃窗（A-02-02 登记
  * 形态）结构性消除——最坏崩溃形态退化为「编辑退化为追发、零数据丢失」（CW-4 可行性探针
- * 16/16）。残余形态登记：崩溃落在 record 落盘与 label 落盘之间 → 重启重放把编辑稿发到旧
+ * 16/16）。残余形态登记：崩溃落在子代理落盘与 label 落盘之间 → 重启重放把编辑稿发到旧
  * leaf（追发，界面如实显示）。受理成功即记 acceptedClientUuid；返回 ok 前的任何失败分支
  * 或异常经 finally 撤销受理条目（registry.cancel 既有撤销管道，消费回执；hold 释放前撤销
  * 保证零出站——撤销未兑现形态见 finally 注释的 R1-02 部分修与内核残余登记），失败码语义
@@ -75,7 +75,7 @@ export interface EditResendOrchestratorDeps { // oe-exempt:20261201:framework:�
   ensureActive(sessionId: string): Promise<IPiEngine>
   /** workflow running 检查（session_tree 会触发 subagent-workflow 终止后台 run——照搬撤回前置检查）。 */
   hasRunningWorkflow(sessionId: string): Promise<boolean>
-  /** 派生态失效（records 丢 cursor 全量重建；时序契约同撤回——只允许在复核通过或不确定态后触发）。 */
+  /** 派生态失效（子代理丢 cursor 全量重建；时序契约同撤回——只允许在复核通过或不确定态后触发）。 */
   invalidateDerivedState(sessionId: string): void
   /** 插件信号广播路径（notifyEntryInvalidation(sid, 'taiji:revoked') 同串——单一失效信号串，未来订阅方零改动）。 */
   notifyEntryInvalidation(sessionId: string): void
@@ -180,7 +180,7 @@ export class EditResendOrchestrator {
     if (!registry.beginRevokeHold(sessionId)) {
       return { ok: false, error: 'busy', reason: 'another revoke/edit orchestration in progress' }
     }
-    // 受理记账位（c2 重排）：置位 = sendMessage 已受理（内核条目已创建、outbox record 已
+    // 受理记账位（c2 重排）：置位 = sendMessage 已受理（内核条目已创建、outbox 子代理已
     // 耐久落盘）；置位后任何失败分支 / 异常经 finally 撤销该条目。succeeded 单独记——
     // 成功返回不撤销。两标志都在 try 外声明供 finally 判定。
     let acceptedClientUuid: string | undefined
@@ -338,7 +338,7 @@ export class EditResendOrchestrator {
 
     // ── 受理编辑稿（c2 outbox 先行重排：受理前移到 nav 信令之前）────────────────────
     // dispatcher.sendMessage = BeforeSend hook + submitToKernel：hook 否决在受理阶段短路
-    //（树未动、内核零条目）；受理成功即 persistBeforeAccept 同步落盘 outbox record（内核
+    //（树未动、内核零条目）；受理成功即 persistBeforeAccept 同步落盘 outbox 子代理（内核
     // 受理即耐久），出站被 revoking hold 挂起到 finally 释放边沿——「登记窗」（nav 落盘与
     // 内核受理之间的不可自动恢复段）结构性消除（A-02-02 / CW-4）。
     const sent = await this.deps.sendMessage(sessionId, content, undefined, clientUuid)
@@ -504,7 +504,7 @@ export class EditResendOrchestrator {
   }
 
   /**
-   * 派生态失效 + 插件信号广播恒配对（撤回 invalidateDerived 同款）：records 全量重算路径与
+   * 派生态失效 + 插件信号广播恒配对（撤回 invalidateDerived 同款）：子代理全量重算路径与
    * 插件镜像重建路径消费同一「活跃路径已变更」事实。失效串沿用 'taiji:revoked'（单一失效
    * 信号串，编辑重发不另立串——现无订阅方，未来订阅方零改动）。调用点 = 复核段不确定态
    *（ensureActive 重取失败 + 复核四防御分支，含 target-on-chain——acceptance B5 防御性失效

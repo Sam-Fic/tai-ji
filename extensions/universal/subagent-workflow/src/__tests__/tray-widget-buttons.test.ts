@@ -18,7 +18,7 @@
 
 import { beforeEach, describe, expect, it } from "vitest";
 
-// ── 共用 fixture 单点（tray-widget-test-fixtures：mock 注册 / record fixture / 树解包辅助；
+// ── 共用 fixture 单点（tray-widget-test-fixtures：mock 注册 / 子代理 fixture / 树解包辅助；
 // subagent-core 走真实现（runSummary 真派生视图）——本文件只测 build* 纯函数，不装推送器。
 
 import {

@@ -641,7 +641,7 @@ describe('C 组：出站交接窗忙拒与交接前生效（C01-2/C04-5/C07-6 �
     h.registry.dispose('s1')
   })
 
-  it('countUnsettled 口径：records −（耐久终局 ∪ ok）——正常送达不计入（C07-4）', () => {
+  it('countUnsettled 口径：子代理 −（耐久终局 ∪ ok）——正常送达不计入（C07-4）', () => {
     const store = makeMemStore()
     const h = makeHarness({ store })
     h.registry.getOrCreateDelivery('s1')

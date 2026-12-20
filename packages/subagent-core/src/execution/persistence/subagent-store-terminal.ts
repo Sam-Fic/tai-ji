@@ -10,7 +10,7 @@
 //     persistSettleSnapshot——U7 统计口径的写侧载荷）与写权 release 锚分派
 //     （releaseWriteLeaseImpl）。
 //
-// 变化原因 = 「record 持久化终态/收尾写侧的编排规则」：写序（D8 v7）、锚分派
+// 变化原因 = 「子代理持久化终态/收尾写侧的编排规则」：写序（D8 v7）、锚分派
 // （pi/zcode 双路径）、CAS 语义、词汇双写派生视图的选择集中在此文件。
 //
 // [D7 写侧约束] 本文件不 import 任何 `.alive`/manifest 写函数——
@@ -58,11 +58,11 @@ export interface TerminalCtx {
   /** 终态 manifest 落盘（subagent-store.ts 私有 writeTerminalManifest 注入位）。 */
   writeTerminalManifest: (record: SubagentState) => void;
   /**
-   * [W1 / D3 表行 5] 终局事件 + v2 终态条目（subagent-settled 帧，settleSession 写点；
+   * [W1 / D3 表行 5] 终局事件 + v2 终态条目（subagent-settled 事件，settleSession 写点；
    * archive 真终局路径同款注入位）。幂等检查（fold 已 settled 跳过）在被调侧。
    */
   settleViaJournal: (record: SubagentState, endedAt: number) => void;
-  /** [W1 / D3] record 事件追加注入位（markReopened 的 subagent-reopened 帧）。 */
+  /** [W1 / D3] 子代理事件追加注入位（markReopened 的 subagent-reopened 事件）。 */
   appendJournalEvent: (record: SubagentState, input: SubagentEventInput) => void;
   /**
    * [② 读侧换源] fold 访问注入位（markResumed 的 resume 基线水合消费——
@@ -79,7 +79,7 @@ export interface TerminalCtx {
  * markFinalized / markCancelled 差异仅 warn 标签，编排规则单源于此。
  *
  * 失败语义（§3.4）：binding 快照 best-effort 不阻断主流程；磁盘终态由事件流的
- * subagent-settled 帧判定（落定 sidecar 已退场），本编排不再有「先写落定失败即
+ * subagent-settled 事件判定（落定 sidecar 已退场），本编排不再有「先写落定失败即
  * 整体放弃」的前置失败路径，恒返回 true。
  */
 function legacyTerminalWrite(
@@ -159,7 +159,7 @@ export function markCancelledImpl(record: SubagentState, ctx: TerminalCtx): bool
  * resumeClosed 内存翻回 + register——acquire 失败**响亮抛错**（禁止 best-effort
  * 吞错续跑：acquire 失败 = 双写风险敞口）。磁盘终态位已随落定 sidecar 退场（③）：
  * 磁盘终态由事件流折叠判定，重开不再需要清理磁盘终态位，`wasClosed` 的翻回由
- * subagent-reopened 帧表达。reportTransition（entry 上报）留编排层（纯投递副作用，
+ * subagent-reopened 事件表达。reportTransition（entry 上报）留编排层（纯投递副作用，
  * 失败不破坏状态一致性）。
  *
  * 两种接管形态统一（wasClosed 判别）：closed 候选与 running 候选（跨重启磁盘重建）
@@ -176,10 +176,10 @@ export function markCancelledImpl(record: SubagentState, ctx: TerminalCtx): bool
  * [U7 / §3.2.7] resume 统计基线水合先于 acquire/register：冷 resume 链的 createSubagentState
  * 产物 turnCount/totalTokens/round/epoch 全部归零，不水合则 register/reportSessionTransition
  * 的 entry 派生视图以归零值 last-writer-wins 覆盖磁盘原值（GUI 快修批次⑤根因）——
- * 事件流折叠（settle/回合落定帧，[② 读侧换源] 后的权威终值）恢复基线，新回合增量
+ * 事件流折叠（settle/回合落定事件，[② 读侧换源] 后的权威终值）恢复基线，新回合增量
  * 在其上累加（跨回合连续）。
  *
- * @param record 调用方重建的可变 record（createSubagentState 产物）
+ * @param 子代理调用方重建的可变子代理（createSubagentState 产物）
  * @param wasClosed 磁盘候选是否为 closed 形态（cold-lookup 的 found.status 判定）
  * @throws Error acquire 或终态位删除失败（含双锚皆缺——无锚点无法声明写权）；
  *         zcode 锚被异进程持有时 ReopenDeniedError（含 pid 与恢复指引）。
@@ -222,7 +222,7 @@ export function markResumedImpl(record: SubagentState, wasClosed: boolean, ctx: 
     // acquire-first：先声明写权——失败即中止，终态位未删（D3c (i)/(ii) 形态锚）。
     ctx.acquireLease(leaseBase, { pid: process.pid, id, startedAt: Date.now() });
     // 终态落定（`.state` 与旧名 sidecar）已退场（③）：磁盘终态由事件流折叠决定，
-    // 重开不再需要清理磁盘终态位——`wasClosed` 的翻回由 subagent-reopened 帧表达。
+    // 重开不再需要清理磁盘终态位——`wasClosed` 的翻回由 subagent-reopened 事件表达。
     void wasClosed;
   } catch (err) {
     logger.error(
@@ -240,7 +240,7 @@ export function markResumedImpl(record: SubagentState, wasClosed: boolean, ctx: 
   resumeClosed(record);
   ctx.register(record);
   // [resume 登记 · 设计注] markResumed 是一切冷查动作（message / close / setModel）
-  // 共用的原语，**不在**这里发resume 登记——close 与 model switch 对归档 record 的冷查
+  // 共用的原语，**不在**这里发resume 登记——close 与 model switch 对归档子代理的冷查
   // 不跑任何回合，没有配对注销，在此发射会留下永久活跃 pending（goal 永久 defer 的
   // 镜像卡死）。resume 登记的发射缝 = 「确定会跑回合」的写点：chat 域 startTurn
   // （回合结束注销配对）/ workflow 成员复用（tryResumeWorkflowMember，成员终局注销配对）
@@ -280,26 +280,26 @@ export function releaseWriteLeaseImpl(record: SubagentState, ctx: TerminalCtx): 
 /**
  * 意图原语：回合收尾（settle）。§3.2.2 事件表 settle 行——「回合完成 / 失败 / 中断
  * 收尾」统一落 idle + stopReason 展示值写入；承接 markFinalized / markCancelled
- * 的回合收尾角色（两旧原语 U5 退役）。**不终态化**：record 留内存 idle（随时可接
+ * 的回合收尾角色（两旧原语 U5 退役）。**不终态化**：子代理留内存 idle（随时可接
  * 下一条 message），closedReason 不写（桥接不变量的新侧——settle 产出的 idle 不
  * 携带旧终态遗留位）。
  *
- * CAS：仅 running 可收尾（对 idle record 重复 settle = 非法迁移，拒绝返回 false
+ * CAS：仅 running 可收尾（对 idle 子代理重复 settle = 非法迁移，拒绝返回 false
  * + warn 留痕——与 trySettleLegacyClosed 抢锁语义同族）。
  *
  * 写序（D8；`.state` 落定随 ③ 退场后的现行形态）：
- *   ① 终态停因/时间由 subagent-settled 事件帧承载（下方 ④，幂等检查在被调侧）；
+ *   ① 终态停因/时间由 subagent-settled 事件承载（下方 ④，幂等检查在被调侧）；
  *   ② usage 快照落 binding（§3.2.7 统计口径——binding 快照为基准；含 round 推进）；
  *   ③ manifest 派生视图（settle 非终态 → legacy "running"——session-reader 视角
  *      的活跃成员，§3.2.8 下行映射）。
  *
- * **`.alive` 跨回合保留**（§3.2.4——settle 不释放写权声明，idle record 随时可能
+ * **`.alive` 跨回合保留**（§3.2.4——settle 不释放写权声明，idle 子代理随时可能
  * 续写同一 transcript）；副作用编排（进程按 idle timer 回收等）留调用方。
  * record.endedAt 不写（非终态，duration 语义保持 running 起算）。
  *
  * @param stopReason 展示值（成功/失败回合用旧值族、中断回合用 interrupted 族——
  *        值域见 types.ts SubagentStopReason；展示 + 排障，U6 起参与 isOccupied 判定）。
- * @returns true = 收尾完成；false = CAS 拒绝（record 非 running）。
+ * @returns true = 收尾完成；false = CAS 拒绝（子代理非 running）。
  */
 export function settleSessionImpl(record: SubagentState, stopReason: SubagentStopReason, ctx: TerminalCtx): boolean {
   // [state-machine-infrastructure M2 迁移] CAS 前置判定走机器（settle：仅 running 源
@@ -314,7 +314,7 @@ export function settleSessionImpl(record: SubagentState, stopReason: SubagentSto
   record.stopReason = stopReason;
   const settledAt = Date.now();
   // [U7 / §3.2.7 统计口径单基准] settle 快照锚分派（U6-D2 交接收编）：
-  //   - pi：子 session 文件锚（现行——binding 快照；落定由 subagent-settled 帧承载）；
+  //   - pi：子 session 文件锚（现行——binding 快照；落定由 subagent-settled 事件承载）；
   //   - zcode：transcriptRef 派生锚键承载 binding 快照（zcode 无 pi 文件锚是常态
   //     形态非异常，不 warn）；
   //   - 双锚皆缺（spawn 窗口期 / 从未开跑）：warn 留痕（现行）。
@@ -337,11 +337,11 @@ export function settleSessionImpl(record: SubagentState, stopReason: SubagentSto
       detail: { id: record.id },
     });
   }
-  // ③ [W1 / D3 表行 5] subagent-settled 帧 + v2 终态条目（settleSession 是终局写点
+  // ③ [W1 / D3 表行 5] subagent-settled 事件 + v2 终态条目（settleSession 是终局写点
   // 之一——D3 映射表「archive / settleSession / legacy 终态」；幂等检查在被调侧）。
-  // endedAt 取收尾时点（settle 非终态不写 record.endedAt——事件帧的终局时间戳）。
-  // **先事件后派生**（[④ 纯索引水位] 写序约束）：manifest 物化嵌 `<id>.events`
-  // 水位，事件追加必须在物化之前，水位在写点才构造性新鲜。
+  // endedAt 取收尾时点（settle 非终态不写 record.endedAt——事件的终局时间戳）。
+  // **先事件后派生**（[④ 纯索引水位] 写序约束）：manifest 落盘嵌 `<id>.events`
+  // 水位，事件追加必须在落盘之前，水位在写点才构造性新鲜。
   ctx.settleViaJournal(record, settledAt);
   // ④ manifest 派生视图（非终态如实 legacy running）。
   commitDerivedTransition(record, ctx);
@@ -362,17 +362,17 @@ export function settleSessionImpl(record: SubagentState, stopReason: SubagentSto
  * [U7 / U6-D2 收编] zcode 锚同款落盘（锚键基底派生，见 zcodeAnchorBasePath）。
  * **binding 写失败 = 拒绝重开**（§3.4 失败语义）：epoch 未落盘时推进内存世代会让
  * 二次 reopen 防撞击穿——内存侧回滚（transcriptRef/round/epoch/stopReason 还原，
- * record 保持原 idle 形态可重试）并返回 false，走调用方既有拒绝路径（resumeOrThrow
+ * 子代理保持原 idle 形态可重试）并返回 false，走调用方既有拒绝路径（resumeOrThrow
  * 响亮报错 + Recovery 指引，不崩进程）。残留 lastAbandonedTurn 不迁移（跨 epoch
- * 自然失效，§3.2.7——判定第一步以 record 当前 epoch 为基准丢弃旧世代回注）。
+ * 自然失效，§3.2.7——判定第一步以子代理当前 epoch 为基准丢弃旧世代回注）。
  * `.alive` 写权声明迁移归调用方编排（acquireWriteLease 于新锚确立时）。
  *
- * @returns true = 重开完成；false = CAS 拒绝（record 非 idle）或 binding 持久化
- *          失败（内存侧已回滚，record 保持重开前形态）。
+ * @returns true = 重开完成；false = CAS 拒绝（子代理非 idle）或 binding 持久化
+ *          失败（内存侧已回滚，子代理保持重开前形态）。
  */
 export function markReopenedImpl(record: SubagentState, transcriptRef: TranscriptRef, ctx: TerminalCtx): boolean {
   // [state-machine-infrastructure M2 迁移] 准入判定走机器自环行（reopened：仅 idle
-  // 源合法——不翻边，成功后 record 仍 idle，翻边归调用链紧随的 tryEnterRunning；
+  // 源合法——不翻边，成功后子代理仍 idle，翻边归调用链紧随的 tryEnterRunning；
   // 不发翻边事件、与翻边判定同词表同构，留域内 CAS 即双轨）。binding 写盘失败 →
   // 逐字段回滚 + return false 契约留域内（D2 事务语义裁决：M2 维持域内实现）。
   if (!permanentSessionStatusMachine.transition(record.status, "reopened").ok) {
@@ -412,7 +412,7 @@ export function markReopenedImpl(record: SubagentState, transcriptRef: Transcrip
     );
     return false;
   }
-  // [W1 / D3 表行 6] subagent-reopened 帧（epoch 递增 + round 归零——binding 持久化
+  // [W1 / D3 表行 6] subagent-reopened 事件（epoch 递增 + round 归零——binding 持久化
   // 成功后写入：事件文件与 binding 的 epoch 同源单点，写失败拒绝重开时事件不落）。
   ctx.appendJournalEvent(record, {
     type: "subagent-reopened",
@@ -429,7 +429,7 @@ export function markReopenedImpl(record: SubagentState, transcriptRef: Transcrip
 
 /**
  * [U7 / §3.2.7] settle 快照的统计域 patch（turns/tokens 终值 + round/epoch/放弃回合
- * 标记——binding 为统计单基准的写侧载荷）。endedAt 取 record 终值（非终态 settle
+ * 标记——binding 为统计单基准的写侧载荷）。endedAt 取子代理终值（非终态 settle
  * 恒 undefined，与 settleSession「不写 endedAt」语义一致——快照槽位保留供
  * markFinalized/markCancelled 终态路径 merge 复用）。
  */
@@ -496,7 +496,7 @@ export function identityBindingPayload(record: SubagentState): BindingIdentityPa
     thinkingLevel: record.thinkingLevel,
     worktree: record.worktreeHandle !== undefined || record.hadWorktree === true,
     // [H2 S3 / W0 D1] 来源身份三字段：引擎子文件身份侧在本 sidecar 上，漏写则重启后
-    // workflow record 逃过 D1 派生视图过滤 / run 视图步骤索引静默缺失。
+    // workflow 子代理逃过 D1 派生视图过滤 / run 视图步骤索引静默缺失。
     origin: record.origin,
     parentRunId: record.parentRunId,
     stepIndex: record.stepIndex,
@@ -504,9 +504,9 @@ export function identityBindingPayload(record: SubagentState): BindingIdentityPa
 }
 
 /**
- * [U7] record → 完整 binding 载荷（merge-or-create 的 create 路径与 markReopened
- * 新锚旁落盘共用——身份域取 settle/reopen 时点的内存 record（齐全非残缺），对齐
- * 「binding 缺失不造残缺身份」原则的合法例外：调用时点 record 身份已定型）。
+ * [U7] 子代理 → 完整 binding 载荷（merge-or-create 的 create 路径与 markReopened
+ * 新锚旁落盘共用——身份域取 settle/reopen 时点的内存子代理（齐全非残缺），对齐
+ * 「binding 缺失不造残缺身份」原则的合法例外：调用时点子代理身份已定型）。
  *
  * 结构 = 身份域子载荷（identityBindingPayload 单源）+ 统计快照 + 可选 transcriptRef。
  */
@@ -547,11 +547,11 @@ export function persistSettleSnapshot(basePath: string, record: SubagentState, t
  * 清句（S5 修复——收尾即绑定消亡，重建检查据 hadWorktree 触发）两写侧。
  *
  * 幂等：release 对缺失 marker 静默、worktree 清句对无 handle no-op（重复 close /
- * dispose 重复调用无害）。record 留内存 idle（收尾 ≠ 内存回收——占用位不动，
+ * dispose 重复调用无害）。子代理留内存 idle（收尾 ≠ 内存回收——占用位不动，
  * message 随时可续聊重开）。
  *
  * session-reader 下行映射（§3.2.8）：本原语经 derivedManifestRecord 映射——
- * 收尾 record（idle、无 closedReason）legacy status="running" +
+ * 收尾子代理（idle、无 closedReason）legacy status="running" +
  * executionStatus="idle"（两态权威词）双写。对外契约只有 running/ended 两态，
  * 旧版 session-reader 视其为活跃成员（行为变化登记：原「归入已完成分区」的
  * archived→closed 下行随 intent 概念删除而退役，§3.4 方案 A 裁决）。

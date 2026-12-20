@@ -17,7 +17,7 @@
  *    第 n 条 register（祖传第 1 条即 1），注销上界 = 该注销落盘时点此 id 已登记过的
  *    世数，覆盖判据 = 上界 ≥ 世号。
  *
- * 为什么必须有已申报档：subagent record / workflow run 的 id 在**复活续跑**（终态翻活：
+ * 为什么必须有已申报档：subagent 子代理 / workflow run 的 id 在**复活续跑**（终态翻活：
  * 冷查复活 / workflow 同名成员复用 / run resume）时不变——同一个运行实体重新登记。
  * 全局抵消化让差集永久漏计这些运行中实体，goal 的 agent_end 防线据此放行 continuation，
  * 形成「有空闲就催、催了又停不下来」的死循环（2026-12 事故根因）。
@@ -104,7 +104,7 @@ export interface PendingEntriesScan {
 /**
  * 单趟扫描 entries 按 customType 分流（容错对齐 pending 侧 S-10：null/非对象
  * 元素先检查再访问字段）。register 侧 registerEntries 不校验 id（合法性判定归差集
- * 层）；unregister 仅收 string id。data 用最小结构类型 Record<string, unknown>，
+ * 层）；unregister 仅收 string id。data 用最小结构类型Record<string, unknown>，
  * 消费方自行窄化。字段映射视图（registerTypes / unregisterStatuses）顺路产出：
  * collect 链路的 type/outcome 映射规则单点在本次扫描（delivery-port 快照基线与
  * pending-notifications 终局回填此前各持一份同构扫描器且首见语义已分歧，MF-2-1
@@ -397,7 +397,7 @@ export const MAPPED_PENDING_STATUSES: ReadonlySet<string> = new Set(Object.value
  *   cancelled — 轮中止、run 取消、编排性收尾打断（interrupted 族宿主侧打断）；
  *   lost      — 失联清点（宿主重启代际 + pid 探活事实，§3.3.4 合并清点产物）；
  *   no_result — 无果：退出无 settle 无结果、清理扫描无事实可依、或轮被扩展接管
- *               （细因经轮收条 promptDisposition 披露；与 lost 的边界 = 有无
+ *               （细因经轮回执 promptDisposition 披露；与 lost 的边界 = 有无
  *               「宿主重启」事实）。
  *
  * 依赖方向：core → 本包（权威写侧产值在 core run-vocabulary；本包按协议单点纪律

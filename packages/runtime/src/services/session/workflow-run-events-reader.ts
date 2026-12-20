@@ -81,7 +81,7 @@ function readWorkflow2JournalFile(journalPath: string): Workflow2Event[] {
 import { parseWorkflow2EventFileLine } from './events-projection-run2-line.js'
 
 /**
- * record 读侧投影服务（SessionRecords 单实例持有——DAG 成功缓存随服务实例生命周期、
+ * 子代理读侧投影服务（SessionRecords 单实例持有——DAG 成功缓存随服务实例生命周期、
  * LRU 上界 5，runId → 骨架+兼容 dag 仅缓存成功结果）。sessionId 经参数透传进 reply 两臂
  * （协议恒带——C-comm-05 会话隔离），会话定界本身归 SessionRecords 的路径发现。
  */

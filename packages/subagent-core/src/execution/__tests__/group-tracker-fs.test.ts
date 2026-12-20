@@ -49,7 +49,7 @@ function fullRec(id: string, over: Partial<SubagentView> = {}): SubagentView {
 }
 
 describe("rebuildGroupMembers（fold 重建，真 FS）", () => {
-  it("带 groupId 帧按归属入表；崩溃即空闲（fold running → idle + interrupted-by-restart）", async () => {
+  it("带 groupId 事件按归属入表；崩溃即空闲（fold running → idle + interrupted-by-restart）", async () => {
     const { writeFileSync } = await import("node:fs");
     const dir = mkdtempSync(join(tmpdir(), "grp-rebuild-"));
     try {
@@ -61,7 +61,7 @@ describe("rebuildGroupMembers（fold 重建，真 FS）", () => {
       });
       const idle = (id: string) => JSON.stringify({ type: "subagent-turn-ended", seq: 2, ts: 2000, id, turn: 1, stopReason: "stop" });
       const running = (id: string) => JSON.stringify({ type: "subagent-turn-started", seq: 3, ts: 3000, id, turn: 1, reopenGeneration: 0 });
-      // 完成回合后被收终（settled 帧在后）：fold 同持 roundIdle(stop) 与 settled(interrupted)。
+      // 完成回合后被收终（settled 事件在后）：fold 同持 roundIdle(stop) 与 settled(interrupted)。
       const settled = (id: string, seq: number) => JSON.stringify({ type: "subagent-settled", seq, ts: 4000, id, stopReason: "interrupted", endedAt: 4000, turns: 1, totalTokens: 10 });
       writeFileSync(join(dir, "sa-a.events"), [created("sa-a", "g1"), idle("sa-a")].join("\n"));
       writeFileSync(join(dir, "sa-b.events"), [created("sa-b", "g1"), idle("sa-b"), running("sa-b")].join("\n"));
@@ -79,7 +79,7 @@ describe("rebuildGroupMembers（fold 重建，真 FS）", () => {
       // fold running = 本世代在途回合已死 → 崩溃即空闲 + restart 停因（显式上报）。
       expect(b).toMatchObject({ status: "idle", turn: 1, stopReason: "interrupted-by-restart" });
       // [攻击轮 A2] 停因优先级：settled（收终）优先于 roundIdle（过程）——完成回合后
-      // 中断的成员报中断停因，不是被过程帧伪装成 ok。
+      // 中断的成员报中断停因，不是被过程事件伪装成 ok。
       const e = members.find((m) => m.id === "sa-e")!;
       expect(e).toMatchObject({ status: "idle", turn: 1, stopReason: "interrupted" });
     } finally {

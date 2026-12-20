@@ -905,10 +905,10 @@ describe('extractSubagentsFromSessionFile — background sessionFile 回退查�
     expect(records[0].slug).toBe('scan-dir')
   })
 
-  // [W1 / D3] record 事件文件族（<sa-id>.events，无 .jsonl 后缀）结构性忽略断言：
+  // [W1 / D3] 子代理事件文件族（<sa-id>.events，无 .jsonl 后缀）结构性忽略断言：
   // 后缀白名单天然排除；显式断言防未来通配规则回归把事件行当 session 行误读。
   it('[W1] 目录内 *.events 文件族被结构性忽略（匹配不命中事件文件；纯 .events 目录 → null）', () => {
-    // 共存形态：jsonl 与 .events 同目录（records 目录与本目录同 cwd 树相邻）——匹配只落 jsonl
+    // 共存形态：jsonl 与 .events 同目录（子代理目录与本目录同 cwd 树相邻）——匹配只落 jsonl
     writeFileSync(join(mockSubagentDir.dir, 'sa-9.events'), '{"type":"record-journal","id":"sa-9"}\n')
     const subagentJsonl = join(mockSubagentDir.dir, '2026-07-12T17-09-01-293Z_019f574d-c0ed.jsonl')
     writeFileSync(subagentJsonl, JSON.stringify({ type: 'session', id: 'sub-1', cwd: '/proj', timestamp: '2026-07-12T17:09:01Z' }) + '\n')
@@ -1397,8 +1397,8 @@ describe('v2 subagent-record 条目派生视图检查（collectV2SubagentPair / 
 
   // R3-1（H2 阶段 3 一致性审查修复）：origin 透传断言——此前派生视图白名单漏 origin，
   // renderer 过滤面（badge 计数 / hasRunning / 列表桶）origin 恒 undefined，workflow
-  // record 运行期虚亮。检查语义对齐 core readEntryOriginFields：仅认 'tool'|'workflow'
-  // 字面量，非法值/缺省 → undefined（= tool 语义，存量 record 零迁移）。
+  // 子代理运行期虚亮。检查语义对齐 core readEntryOriginFields：仅认 'tool'|'workflow'
+  // 字面量，非法值/缺省 → undefined（= tool 语义，存量子代理零迁移）。
   it('身份域透传：origin 字面量检查 + parentRunId/stepIndex 透传（renderer 过滤面 / run 视图数据源契约）', () => {
     const projected = scanSubagentEntries([
       registeredEntry({ id: 'sub-wf', origin: 'workflow', parentRunId: 'run-1', stepIndex: 2 }),
@@ -1544,7 +1544,7 @@ describe('legacy toolResult 文本 JSON 检查（projectLegacyToolResultData）'
   })
 })
 
-describe('legacy record 构造检查（buildLegacySubagent：sessionFile 三级回退链）', () => {
+describe('legacy 子代理构造检查（buildLegacySubagent：sessionFile 三级回退链）', () => {
   it('sessionFile 回退链：listItem.sessionFile 优先于 toolResult.sessionFile', () => {
     const records = scanSubagentEntries(pair(JSON.stringify({
       action: 'start',
@@ -1760,12 +1760,12 @@ const BG_START_RESULT = JSON.stringify({
 })
 
 describe('scanSubagentEntries · legacy 路径畸形输入（R2-TC S4）', () => {
-  it('toolCall block action!==start（list）→ 跳过该块，不产出 record；同批合法 start 块正常配对', () => {
+  it('toolCall block action!==start（list）→ 跳过该块，不产出子代理；同批合法 start 块正常配对', () => {
     const records = scanSubagentEntries([
       assistantEntry([
         // action: 'list' 的 subagent toolCall——非 start，须被 projectSubagentStartArgs 丢弃。
         // 故意带合法 startParam + bgResponse toolResult：若 action 检查缺失，该块会通过
-        // startParam 形状检查（重叠防护穿透）凭空产出 ghost record——此构造使 action 检查独立可观测。
+        // startParam 形状检查（重叠防护穿透）凭空产出 ghost 子代理——此构造使 action 检查独立可观测。
         {
           type: 'toolCall',
           name: 'subagent',
@@ -1774,7 +1774,7 @@ describe('scanSubagentEntries · legacy 路径畸形输入（R2-TC S4）', () =>
         },
         startBlock('tc-ok', { agent: 'worker', task: 'Do work', slug: 'work' }),
       ]),
-      // tc-list 的 toolResult 带 bgResponse（若 toolCall 未被丢弃即可配对成 record）
+      // tc-list 的 toolResult 带 bgResponse（若 toolCall 未被丢弃即可配对成子代理）
       toolResultEntry('tc-list', JSON.stringify({ action: 'list', subagentId: 'bg-ghost', sessionFile: null, bgResponse: { status: 'running', message: 'detached' } })),
       toolResultEntry('tc-ok', BG_START_RESULT),
     ])
@@ -1803,7 +1803,7 @@ describe('scanSubagentEntries · legacy 路径畸形输入（R2-TC S4）', () =>
     expect(records).toEqual([])
   })
 
-  it('toolResult text 合法 JSON 但非 object（string/array）→ 整条丢弃；不产出 record', () => {
+  it('toolResult text 合法 JSON 但非 object（string/array）→ 整条丢弃；不产出子代理', () => {
     // JSON.parse 成功 ≠ 形状正确：'"just a string"' / '[1,2]' 都是合法 JSON
     const records = scanSubagentEntries([
       assistantEntry([startBlock('tc-s', { task: 'S' })]),

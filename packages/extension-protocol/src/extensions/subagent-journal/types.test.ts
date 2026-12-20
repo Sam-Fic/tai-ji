@@ -43,7 +43,7 @@ describe('isSubagentJournalReport 形状检查', () => {
     expect(isSubagentJournalReport(valid)).toBe(true)
   })
 
-  it('合法帧（record 域 + sessionId 在场 + 空 events）放行', () => {
+  it('合法帧（子代理域 + sessionId 在场 + 空 events）放行', () => {
     expect(
       isSubagentJournalReport({
         domain: 'record',

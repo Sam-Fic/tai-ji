@@ -55,11 +55,11 @@ const itemIds = (items: SubagentListItem[]) => items.map((i) => i.subagentId);
 
 describe("listHandler 组查询语义（MF-4）", () => {
   it("组含 running+delivered 成员 → 全返回（组查询绕过默认 running filter）", () => {
-    // store 侧形态：全 record 流含 running + idle（已交付落定）成员。
+    // store 侧形态：全子代理流含 running + idle（已交付落定）成员。
     const records = [
       makeRec({ id: "sa-run", groupId: "g1", status: "running", startedAt: 3 }),
       makeRec({ id: "sa-done", groupId: "g1", status: "idle", endedAt: 5, startedAt: 2 }),
-      // 他组 record（验证过滤正确性）。
+      // 他组子代理（验证过滤正确性）。
       makeRec({ id: "sa-other", groupId: "g2", status: "idle", endedAt: 6, startedAt: 1 }),
     ];
     const collectRecords = vi.fn(() => records);
@@ -69,8 +69,8 @@ describe("listHandler 组查询语义（MF-4）", () => {
     expect(collectRecords).toHaveBeenCalledWith(MAX_LIST_LIMIT, "all", false);
   });
 
-  it("limit 小于成员数 → 组员不被他组 record 挤丢（组过滤在截断前）", () => {
-    // 大量他组 record 占满窗口（模拟 limit 截断形态），目标组 3 员在窗口尾部。
+  it("limit 小于成员数 → 组员不被他组子代理挤丢（组过滤在截断前）", () => {
+    // 大量他组子代理占满窗口（模拟 limit 截断形态），目标组 3 员在窗口尾部。
     const crowd = Array.from({ length: 10 }, (_, i) => makeRec({ id: `sa-c${i}`, groupId: `g-crowd-${i}`, status: "idle", endedAt: 9, startedAt: 100 + i }));
     const members = [
       makeRec({ id: "sa-m1", groupId: "g1", status: "idle", endedAt: 8, startedAt: 3 }),

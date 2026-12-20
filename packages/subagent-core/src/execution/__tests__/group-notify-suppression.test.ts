@@ -119,7 +119,7 @@ describe("对账候选排除：本派发者组员（组交付覆盖位）", () =
 // ── ② groupId 非空但非本 baseline → 不抑制（组交付不会覆盖它，抑制即丢通知）──
 
 describe("跨派发者组员不排除（G4 不命中）", () => {
-  it("补投照常发生（该 record 无组交付覆盖，补投是完成信号唯一恢复通道）", async () => {
+  it("补投照常发生（该子代理无组交付覆盖，补投是完成信号唯一恢复通道）", async () => {
     const { result, submits } = await runReconcile(
       // baseline=undefined（根层）下 parentSubagentId=sa-other 的组员属别的派发者树。
       [reconcileRecord({ id: "sa-foreign", groupId: "g1", parentSubagentId: "sa-other" })],
@@ -147,7 +147,7 @@ describe("跨派发者组员不排除（G4 不命中）", () => {
 // ── ③ status=running 回合应答不抑制（续聊通道；补投候选结构性不含 running）──
 
 describe("running 回合应答不受组抑制影响", () => {
-  it("running record 恒非补投候选（回合通知有下一回合边沿自然重发，不属补投对象）", () => {
+  it("running 子代理恒非补投候选（回合通知有下一回合边沿自然重发，不属补投对象）", () => {
     expect(isReconcileCandidateRecord({ status: "running" })).toBe(false);
     // 判据面锁定：组员抑制谓词不消费 status——running 载荷的投递通道（settleTurnFailed
     // 直投等）不在抑制集合的作用域内。
@@ -194,7 +194,7 @@ describe("对账对称与非组成员零变化", () => {
   });
 
   it("workflow origin 组员仍被成因/origin 位排除（排除位次序：先旧位后组位）", () => {
-    // workflow record 不携带 groupId（G3 fail-fast），防御性断言 origin 位优先命中。
+    // workflow 子代理不携带 groupId（G3 fail-fast），防御性断言 origin 位优先命中。
     expect(
       isExcludedReconcileRecord({ origin: "workflow", groupId: "g1", parentSubagentId: undefined }, undefined),
     ).toBe(true);

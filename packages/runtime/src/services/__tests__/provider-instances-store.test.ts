@@ -55,7 +55,7 @@ afterEach(() => {
 })
 
 describe('ProviderInstancesStore', () => {
-  it('空文件（不存在）读为空 + 非损坏 + 不物化文件', () => {
+  it('空文件（不存在）读为空 + 非损坏 + 不落盘文件', () => {
     expect(store.listSync()).toEqual([])
     expect(store.isCorruptedSync()).toBe(false)
     expect(existsSync(filePath)).toBe(false)
@@ -101,7 +101,7 @@ describe('ProviderInstancesStore', () => {
 
   it('文件权限 0600（写路径 ensure + 原子写双施）', async () => {
     await store.add({ ...baseInstance, apiKey: 'sk-test' })
-    // ensureFileExists 物化（锁前）与 writeFileAtomic（rename + chmod）后均应 0600
+    // ensureFileExists 落盘（锁前）与 writeFileAtomic（rename + chmod）后均应 0600
     expect(statSync(filePath).mode & 0o777).toBe(0o600)
     const store2 = new ProviderInstancesStore(join(dir, 'nested', 'pinst.json'))
     await store2.add({ ...baseInstance })
@@ -362,7 +362,7 @@ describe('ProviderInstancesStore', () => {
     )
   })
 
-  it('构造时目录尚不存在：无残留可回收，不物化任何文件', () => {
+  it('构造时目录尚不存在：无残留可回收，不落盘任何文件', () => {
     const nested = join(dir, 'nested', 'provider-instances.json')
     const { lines } = captureWarn(() => new ProviderInstancesStore(nested).listSync())
     expect(lines).toEqual([])
@@ -426,7 +426,7 @@ describe('ProviderInstancesStore runIfIdNotInstance（通用写通道占用裁�
     expect(existsSync(`${filePath}.lock`)).toBe(false)
   })
 
-  it('id 未被实例占用 → write 执行并透传结果；不物化实例文件，锁目录用后即删', async () => {
+  it('id 未被实例占用 → write 执行并透传结果；不落盘实例文件，锁目录用后即删', async () => {
     const write = vi.fn(async () => 'written')
     await expect(store.runIfIdNotInstance('openai', write)).resolves.toBe('written')
     expect(write).toHaveBeenCalledTimes(1)
@@ -802,7 +802,7 @@ describe('ProviderInstancesStore 删除中断登记（恢复记录）', () => {
   const modeOf = (): string => (statSync(journalPath()).mode & 0o777).toString(8)
   const firstInstanceRecord = { id: 'anthropic', firstInstance: true, oldDefault: { provider: 'anthropic', modelId: 'claude-sonnet-4-5' } }
 
-  it('无登记：读为空数组、零告警、不物化文件；清除不存在的登记同样不物化', () => {
+  it('无登记：读为空数组、零告警、不落盘文件；清除不存在的登记同样不落盘', () => {
     const { result, lines } = captureWarn(() => store.listInterruptedDeletes())
     expect(result).toEqual([])
     expect(lines).toEqual([])

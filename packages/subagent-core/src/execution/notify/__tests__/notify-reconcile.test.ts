@@ -1,8 +1,8 @@
 // src/execution/notify/__tests__/notify-reconcile.test.ts
 //
 // 通知对账补投（completion-signal-delivery u3）行为锁：
-//   - RL8  notifyId 构造一致（补投路径与主路径对同 record 产出相同 id——构造漂移
-//          会导致补投用错键 → 判重失效双投；F1-13 起 epoch 透传：reopen record 的
+//   - RL8  notifyId 构造一致（补投路径与主路径对同子代理产出相同 id——构造漂移
+//          会导致补投用错键 → 判重失效双投；F1-13 起 epoch 透传：reopen 子代理的
 //          补投键 = `id:epoch` 与主路径 notifyClosed 同构，且送达痕迹/投递日志判据
 //          按世代命中——旧世代在册条目不误阻断新世代完成信号）；
 //   - RL10 rejected 立即单次重提（deliver 计数恰 2 + fake timers 零句柄——与 bash
@@ -17,7 +17,7 @@
 //          id 不混入、totalRounds 文案回合、collectKey 申报）；
 //   - A4   回合结束收尾 idle 候选（canvas reviewer one-shot 形态的完成信号补投——A4
 //          熔断修复回归）：settleTurn 落盘形态（idle 无 closedReason）候选命中、
-//          宿主中断/重开族排除、record 级送达痕迹防双投、跨边沿幂等。
+//          宿主中断/重开族排除、子代理级送达痕迹防双投、跨边沿幂等。
 //
 // 测试方法：三重判据全部经注入替身消费（NotifyReconcileSource / DeliveryPortHandle
 // 结构兼容 mock），零真进程零真磁盘；readSessionEntriesFromFile 的坏行容错用 tmpdir
@@ -90,7 +90,7 @@ function makeFakePort(options: { swallowIds?: Set<string>; rejectIds?: Set<strin
   return { handle, deliverCalls };
 }
 
-/** 对账 record 替身（legacy closed 终态形态——补投候选的磁盘读形态）。 */
+/** 对账子代理替身（legacy closed 终态形态——补投候选的磁盘读形态）。 */
 const reconcileRecord = (id: string, extra: Partial<ReconcileNotifyRecord> = {}): ReconcileNotifyRecord => ({
   id,
   agent: "explorer",
@@ -106,7 +106,7 @@ const reconcileRecord = (id: string, extra: Partial<ReconcileNotifyRecord> = {})
 const turnSettledRecord = (id: string, extra: Partial<ReconcileNotifyRecord> = {}): ReconcileNotifyRecord =>
   reconcileRecord(id, { status: "idle", closedReason: undefined, stopReason: "stop", ...extra });
 
-/** 静态对账事实源（records / entries 直给，调用计数可断言）。 */
+/** 静态对账事实源（子代理 / entries 直给，调用计数可断言）。 */
 function makeSource(records: ReconcileNotifyRecord[], entries: unknown[] = []) {
   return {
     listReconcileRecords: vi.fn(() => records),
@@ -142,7 +142,7 @@ afterEach(() => {
 // ─── RL8：notifyId 构造一致（补投与主路径同构造） ─────────────────────────────
 
 describe("RL8 notifyId 构造一致（补投路径与主路径共用 buildNotifyId）", () => {
-  it("同 record 经主路径 notify 与补投管道 submitNotify→notify 产出相同幂等键", async () => {
+  it("同子代理经主路径 notify 与补投管道 submitNotify→notify 产出相同幂等键", async () => {
     const fake = makeFakePort();
     configureNotifyDomain({ getDeliveryPort: () => fake.handle });
     const notifier = createNotifier({
@@ -188,7 +188,7 @@ describe("RL8 notifyId 构造一致（补投路径与主路径共用 buildNotify
     configureNotifyDomain({ getDeliveryPort: () => fake.handle });
     const notifier = createNotifier({ sendMessage: () => {} });
     const submitted: BgNotifyRecord[] = [];
-    // record 带 round（历史回合计数）——补投键仍为裸 id（notifyClosed 同款）。
+    // 子代理带 round（历史回合计数）——补投键仍为裸 id（notifyClosed 同款）。
     await reconcile(makeSource([reconcileRecord("bg-rounds", { turn: 4 })]), "resume", submitted);
     notifier.notify(submitted[0]!);
     expect(fake.deliverCalls[0]?.envelope.id).toBe("bg-rounds");
@@ -197,10 +197,10 @@ describe("RL8 notifyId 构造一致（补投路径与主路径共用 buildNotify
   });
 });
 
-// ─── RL8 epoch>0：reopen record 的键构造与跨世代判定（F1-13） ──────────────────
+// ─── RL8 epoch>0：reopen 子代理的键构造与跨世代判定（F1-13） ──────────────────
 
 describe("RL8 epoch>0（F1-13：补投键 id[:epoch] 与主路径同构 + 跨世代条目不误阻断）", () => {
-  it("补投键与主路径 notifyClosed 同 record 构造一致（epoch=2 → id:2），payload 透传 epoch", async () => {
+  it("补投键与主路径 notifyClosed 同子代理构造一致（epoch=2 → id:2），payload 透传 epoch", async () => {
     const fake = makeFakePort();
     configureNotifyDomain({ getDeliveryPort: () => fake.handle });
     const notifier = createNotifier({ sendMessage: () => {} });
@@ -219,7 +219,7 @@ describe("RL8 epoch>0（F1-13：补投键 id[:epoch] 与主路径同构 + 跨世
     const mainPathId = fake.deliverCalls[0]?.envelope.id;
     expect(mainPathId).toBe("bg-epoch:2"); // 字节形态 id:<num>（段名不进字符串——磁盘判重契约）
 
-    // 补投路径：record 带 epoch=2 → 判据键与 payload 同构造。
+    // 补投路径：子代理带 epoch=2 → 判据键与 payload 同构造。
     const submitted: BgNotifyRecord[] = [];
     await reconcile(makeSource([reconcileRecord("bg-epoch", { reopenGeneration: 2 })]), "resume", submitted);
     expect(submitted[0]?.reopenGeneration).toBe(2); // payload 透传（送达条目 details 携带世代——后续边沿世代判定的事实源）
@@ -230,7 +230,7 @@ describe("RL8 epoch>0（F1-13：补投键 id[:epoch] 与主路径同构 + 跨世
 
   it("跨 epoch 旧条目不误阻断（F1-13 叠加场景复现）：世代 0 归档/补投裸 id 条目 + 世代 0 回合条目在册 → 新世代完成信号补投仍触发", async () => {
     const submitted: BgNotifyRecord[] = [];
-    // reopen 过的 record（epoch=2）回合结束收尾 idle；会话在册的全是世代 0 旧条目：
+    // reopen 过的子代理（epoch=2）回合结束收尾 idle；会话在册的全是世代 0 旧条目：
     //   - 世代 0 归档提示/补投条目（键与 details.id 均裸 id，epoch 字段缺席）；
     //   - 世代 0 回合应答（键 id:1——与世代 1 终态键 `bg-gen:1` 字符串同形的形态歧义
     //     撞键源，只有条目侧世代字段能消歧）；
@@ -279,7 +279,7 @@ describe("RL8 epoch>0（F1-13：补投键 id[:epoch] 与主路径同构 + 跨世
       makeSource(
         [turnSettledRecord("bg-cur", { reopenGeneration: 2 })],
         [
-          // 本世代回合应答：details 携带 record id + 世代 2（payload.reopenGeneration 透传形态）。
+          // 本世代回合应答：details 携带子代理 id + 世代 2（payload.reopenGeneration 透传形态）。
           { customType: "subagent-bg-notify", content: "round reply", details: { id: "bg-cur", notifyId: "bg-cur:2:3", deliveryId: "bg-cur:2:3", reopenGeneration: 2 } },
         ],
       ),
@@ -308,7 +308,7 @@ describe("RL8 epoch>0（F1-13：补投键 id[:epoch] 与主路径同构 + 跨世
     expect(submitted).toHaveLength(0);
   });
 
-  it("resolveReconcileRecordEpoch：内存源优先；磁盘源读 .events fold（reopened 帧世代）；文件缺席/目录缺席归 undefined", () => {
+  it("resolveReconcileRecordEpoch：内存源优先；磁盘源读 .events fold（reopened 事件世代）；文件缺席/目录缺席归 undefined", () => {
     const dir = fs.mkdtempSync(join(tmpdir(), "taiji-notify-epoch-"));
     try {
       const id = "sa-epoch-file";
@@ -326,7 +326,7 @@ describe("RL8 epoch>0（F1-13：补投键 id[:epoch] 与主路径同构 + 跨世
         memoryEpochOf: () => undefined,
         recordsDir: () => dir,
       });
-      expect(viaFile).toBe(2); // fold 世代 = 最后携带世代帧（reopened）的 epoch
+      expect(viaFile).toBe(2); // fold 世代 = 最后携带世代的事件（reopened）的 epoch
 
       // 内存源优先（磁盘文件在场也不读——直返内存值）。
       const viaMemory = resolveReconcileRecordGeneration(id, {
@@ -567,7 +567,7 @@ describe("RL14 三入口必触发（编排互调同一对账函数，漏挂任�
     source.listReconcileRecords.mockClear();
     source.readSessionEntries.mockClear();
     host.runReconcile("resume");
-    // 编排已进入（records 扫描发生），但无候选短路——entries 全读取不发生。
+    // 编排已进入（子代理扫描发生），但无候选短路——entries 全读取不发生。
     expect(source.listReconcileRecords).toHaveBeenCalledTimes(1);
     expect(source.readSessionEntries).not.toHaveBeenCalled();
   });
@@ -603,7 +603,7 @@ describe("D5 排除位真值表 + 三重判据逐行（防误补投）", () => {
     expect(isExcludedReconcileRecord({ closedReason: "gc", origin: undefined })).toBe(false);
   });
 
-  it("origin 位：workflow origin 终态 record 整体排除（cancelled 与 gc 皆然）", async () => {
+  it("origin 位：workflow origin 终态子代理整体排除（cancelled 与 gc 皆然）", async () => {
     const submitted: BgNotifyRecord[] = [];
     const result = await reconcile(
       makeSource([
@@ -758,14 +758,14 @@ describe("回合结束收尾 idle 候选（settleTurn 形态——A4 缺陷回�
     expect(submitted).toHaveLength(0);
   });
 
-  it("防双投：主路径回合应答已送达（details.id 记录级痕迹）→ 补投被阻断（裸键查询对回合键不可见，record 级通道承接）", async () => {
+  it("防双投：主路径回合应答已送达（details.id 记录级痕迹）→ 补投被阻断（裸键查询对回合键不可见，子代理级通道承接）", async () => {
     const submitted: BgNotifyRecord[] = [];
     const result = await reconcile(
       makeSource(
         [turnSettledRecord("sa-delivered")],
         [
           // 主路径回合应答条目形态：notifyId/deliveryId 均为回合键（id:round），
-          // details.id 携带一等 record id。
+          // details.id 携带一等子代理 id。
           {
             customType: "subagent-bg-notify",
             content: "round reply",
@@ -836,7 +836,7 @@ describe("补投 payload 与受理形态（D6①：补投的是主路径本要�
     expect(fake.deliverCalls[0]?.opts).toEqual({ collectKey: ["bg-collect"] });
     const details = fake.deliverCalls[0]?.envelope.payload.details as Record<string, unknown>;
     expect(details.notifyId).toBe("bg-collect");
-    expect(details.turnOutcome).toBeDefined(); // turnOutcome 物化（deriveSettlementOutcome 单一权威）
+    expect(details.turnOutcome).toBeDefined(); // turnOutcome 定值（deriveSettlementOutcome 单一权威）
     notifier.dispose();
   });
 

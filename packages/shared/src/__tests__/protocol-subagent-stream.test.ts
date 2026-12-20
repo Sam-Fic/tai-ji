@@ -5,7 +5,7 @@
  *  - SC1: ServerMessageMap 含 'subagent.stream_chunk'（transient 语义，唯一内容推送通道）
  *  - SC2: ClientMessageType / ClientMessageMap 含 'session.getSubagentStreamState'
  *  - SC3: ServerMessageMap / ReplyPayloadMap 含同名 reply，形状 { found, msgSeq, lastDeltaSeq, lines }
- *  - SC4: found:false 边界形态可构造（该 record 无进行中流 = 合法回执，非错误）
+ *  - SC4: found:false 边界形态可构造（该子代理无进行中流 = 合法回执，非错误）
  *  - SC5: 失败走既有统一 error envelope（'error' 条目原样承载，无新增错误帧/错误码）
  *
  * 模式与 protocol-seq.test.ts 一致。编译期防线的实际生效范围（探针实证）：AssertHasKey

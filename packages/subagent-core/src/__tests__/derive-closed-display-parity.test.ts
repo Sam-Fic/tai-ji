@@ -59,7 +59,7 @@ describe("deriveSettlementOutcome — 单一权威终态派生（行为锚定）
 });
 
 describe("projectSettlementOutcome — 派生视图唯一出口（行为锚定）", () => {
-  it("running → undefined；closed 一等 turnOutcome 直读；存量 record 兜底派生", () => {
+  it("running → undefined；closed 一等 turnOutcome 直读；存量子代理兜底派生", () => {
     expect(projectSettlementOutcome({ status: "running" })).toBeUndefined();
     expect(projectSettlementOutcome({ status: "idle", closedReason: "gc", turnOutcome: "failed" })).toBe("failed");
     expect(projectSettlementOutcome({ status: "idle", closedReason: "gc", error: "boom" })).toBe("failed");

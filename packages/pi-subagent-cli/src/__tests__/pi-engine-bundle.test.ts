@@ -403,7 +403,7 @@ describe("pi-engine", () => {
         }),
       );
       const { outcome } = await runP;
-      // [F1-33/F1-40] promptDisposition 透传（引擎产出 → 协议应答，宿主轮收条数据源）
+      // [F1-33/F1-40] promptDisposition 透传（引擎产出 → 协议应答，宿主轮回执数据源）
       expect(outcome.promptDisposition).toBe("handled");
       // [F1-34] observations 透传
       expect(outcome.observations).toEqual(["structured output was never called"]);

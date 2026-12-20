@@ -26,7 +26,7 @@ import { command } from '../request'
  * 已记账型不携带档位值（无回读源，档位由下次解析按现役候选链推导）。
  */
 export async function setModel(params: {
-  /** chat 域目标：subagent 会话 record id。与 runId 二选一。 */
+  /** chat 域目标：subagent 会话子代理 id。与 runId 二选一。 */
   subagentId?: string
   /** workflow 域目标：run id（run 级全切，聚合应答）。与 subagentId 二选一。 */
   runId?: string

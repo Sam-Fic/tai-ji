@@ -17,8 +17,8 @@
 //     b64——`chunk.toString('utf8')` 逐 chunk 解码会把多字节字符劈坏）；
 //   - `seq` **per subagentId** 单调递增（跨 run 不重置），**丢弃也递增**（丢弃由 runtime
 //     侧 seq 空洞检测 + degraded 显式标注）。引擎进程可服务多个 run；workflow 成员复用
-//     会让同一 subagentId 在后续 run 再次派发——计数归进程级 per-record 注册表持有，
-//     writer（per run）只取初始值并递增，因此「同一 record 的 seq 只增不回落」在跨 run
+//     会让同一 subagentId 在后续 run 再次派发——计数归进程级每子代理注册表持有，
+//     writer（per run）只取初始值并递增，因此「同一子代理的 seq 只增不回落」在跨 run
 //     面同样成立（读取侧 RecordMirror 生命周期 = 通道/引擎进程，两侧口径一致）；
 //   - 写策略 = 非阻塞 best-effort：fd3 不存在/写失败/队列 >1MB → 丢弃并计数，warn
 //     一次；不阻塞 pi stdout 消费、不影响 run（live 流是派生视图，权威数据仍是 pi
@@ -58,19 +58,19 @@ export type RawMirrorFrame = {
   /** 一个完整 stdout 行的原始字节（不含行尾 \n；runtime 侧按行重建时补回）。 */
   b64: string;
   /**
-   * [quota-call-refresh §G2/G3] 组帧时该 record 的生效模型 canonical 词形
+   * [quota-call-refresh §G2/G3] 组帧时该子代理的生效模型 canonical 词形
    * "provider/id"（additive 可选）：孙进程自报生效模型，runtime 侧透传给 renderer
    * 做引擎路径调用计数归因（禁归因到主 agent 当前模型——裁决③）。
    *
    * stamp 缺席（未播种 / 非 pi 引擎路径）→ 帧不带本字段（旧形态帧，消费方按「无自归因
-   * 数据」跳过计数）。值恒来自进程内 per-record stamp 注册表（见
+   * 数据」跳过计数）。值恒来自进程内每子代理 stamp 注册表（见
    * {@link setRecordModel}），不在本模块做形状校验（runtime 解析侧容错）。
    */
   m?: string;
 };
 
 /**
- * per-record seq 计数器（引擎进程级共享；writer 取初始值后原地递增）。
+ * 每子代理 seq 计数器（引擎进程级共享；writer 取初始值后原地递增）。
  * 不作 run 结束重置：同 subagentId 的第二轮 run 必须接续上一轮的序号，否则读取侧
  * 会把 seq 回落判为空洞并永久停发 live 流。
  */
@@ -82,7 +82,7 @@ export type RawMirrorSeqRegistry = {
 };
 
 /**
- * 创建 per-record 计数器注册表。条目随引擎进程生命周期保留（每个被镜像过的
+ * 创建每子代理计数器注册表。条目随引擎进程生命周期保留（每个被镜像过的
  * subagentId 一条，值是小整数）——不按 run 清理，正是跨 run 单调契约的载体。
  */
 export function createRawMirrorSeqRegistry(): RawMirrorSeqRegistry {
@@ -99,10 +99,10 @@ export function createRawMirrorSeqRegistry(): RawMirrorSeqRegistry {
   };
 }
 
-// ── per-record 生效模型 stamp（quota-call-refresh §G2/G3）────────────────────
+// ── 每子代理生效模型 stamp（quota-call-refresh §G2/G3）────────────────────
 
 /**
- * per-record 生效模型 stamp（引擎进程级共享；writer 组帧时读当前值写入帧 `m`）。
+ * 每子代理生效模型 stamp（引擎进程级共享；writer 组帧时读当前值写入帧 `m`）。
  *
  * 值 = canonical "provider/id" 词形（pi 路由 spawn 恒带 `--model`，故播种值恒存在）；
  * undefined = 未播种（孙进程生效模型未知）→ 帧不带 `m`，renderer 跳过该帧计数
@@ -116,8 +116,8 @@ export type RawMirrorModelRegistry = {
 };
 
 /**
- * 创建 per-record stamp 注册表。与 {@link createRawMirrorSeqRegistry} 同款进程级
- * per-record 模式：条目不随 run 清理（run 结束不重置——record 复用时接续上一轮的
+ * 创建每子代理 stamp 注册表。与 {@link createRawMirrorSeqRegistry} 同款进程级
+ * 每子代理模式：条目不随 run 清理（run 结束不重置——子代理复用时接续上一轮的
  * 生效模型，热切后的值不得因 run 边界回退），writer 只读当前值。
  */
 export function createRawMirrorModelRegistry(): RawMirrorModelRegistry {
@@ -135,14 +135,14 @@ export function createRawMirrorModelRegistry(): RawMirrorModelRegistry {
 }
 
 /**
- * 写 per-record 生效模型 stamp（生产入口：spawn 播种 / get_state 握手 / setModel 回读
+ * 写每子代理生效模型 stamp（生产入口：spawn 播种 / get_state 握手 / setModel 回读
  * 三处调用）。进程级注册表单例——subagentId 跨 run 复用同一 stamp。
  */
 export function setRecordModel(subagentId: string, ref: string): void {
   fd3ModelRegistry.stampFor(subagentId).ref = ref;
 }
 
-/** 读 per-record 生效模型 stamp（undefined = 未播种）。 */
+/** 读每子代理生效模型 stamp（undefined = 未播种）。 */
 export function getRecordModel(subagentId: string): string | undefined {
   return fd3ModelRegistry.stampFor(subagentId).ref;
 }
@@ -204,7 +204,7 @@ export type RawMirrorWriterOptions = {
   /** 告警出口（缺省 SDK logger.warn；测试注入捕获）。 */
   warn?: (message: string) => void;
   /**
-   * per-record seq 计数器（引擎进程级共享；缺省新建从 0 起的独立计数器——单测/一次性
+   * 每子代理 seq 计数器（引擎进程级共享；缺省新建从 0 起的独立计数器——单测/一次性
    * 写入器形态）。生产工厂按 subagentId 从 {@link RawMirrorSeqRegistry} 取同一实例。
    */
   seqCounter?: RawMirrorSeqCounter;
@@ -217,7 +217,7 @@ export type RawMirrorWriterOptions = {
 };
 
 /**
- * 创建 per-run 写入器（`seq` 来自 per-record 计数器，不随 run 重置）。行切分缓冲用
+ * 创建 per-run 写入器（`seq` 来自每子代理计数器，不随 run 重置）。行切分缓冲用
  * Buffer 列表（防超长行跨 chunk 累积的 O(n²) 拷贝）；仅完整行（\n 界）才产出帧——
  * 残留尾部随 run 结束丢弃（NDJSON 语义，与 pumpNdjsonLines 一致）。
  */
@@ -390,7 +390,7 @@ export type SharedFd3Sink = RawMirrorSink & {
  * 自己的 pi 子进程 stdout。若每个 per-run 写入器各持一个 fd3 WriteStream，大帧
  * （>PIPE_BUF）在管道上的 `write(2)` 会跨流字节交错、劈坏帧界；共享单流后所有帧经
  * 同一 Writable 队列按序整体写入，交错只发生在帧边界（帧自带 subagentId/seq，读取侧按
- * record 归属）。fd3 属引擎进程、跨 run 复用——autoClose:false、从不由本流 close，
+ * 子代理归属）。fd3 属引擎进程、跨 run 复用——autoClose:false、从不由本流 close，
  * 进程退出统一回收。
  *
  * [C-U4] per-run 回调收进注册表，流上只挂**一个** drain 与一个 error 监听器：
@@ -433,18 +433,18 @@ export function createSharedFd3Sink(
   };
 }
 
-/** 进程级 per-record seq 注册表（长驻引擎跨 run 服务同一 record 时序号连续）。 */
+/** 进程级每子代理 seq 注册表（长驻引擎跨 run 服务同一子代理时序号连续）。 */
 const fd3SeqRegistry = createRawMirrorSeqRegistry();
 
 /**
- * 进程级 per-record 生效模型 stamp 注册表（quota-call-refresh §G2/G3）。
+ * 进程级每子代理生效模型 stamp 注册表（quota-call-refresh §G2/G3）。
  *
  * 播种三处（均写 {@link setRecordModel}，取先生效者）：① spawn 启动 = `params.model`
  * （pi 路由恒有值，canonical provider/id）；② get_state 握手结果 `.then`；③ identity
  * 同步监听路径（任一 get_state 应答都先过 extractGetStateFields，不依赖 sessionFile
  * 在手）。热切更新 = setModel 的 switched 结局回写（control-responses）。
  *
- * 与 seq 注册表同款：条目不随 run 清理（record 复用时接续；run 结束不重置）。
+ * 与 seq 注册表同款：条目不随 run 清理（子代理复用时接续；run 结束不重置）。
  */
 const fd3ModelRegistry = createRawMirrorModelRegistry();
 
@@ -513,7 +513,7 @@ export function createFd3RawMirrorWriter(opts: {
     warn,
     sink,
     seqCounter: fd3SeqRegistry.counterFor(opts.subagentId),
-    // [quota-call-refresh] 帧 `m` 读进程级 per-record stamp（每帧现读，热切即时生效）。
+    // [quota-call-refresh] 帧 `m` 读进程级每子代理 stamp（每帧现读，热切即时生效）。
     getModel: () => getRecordModel(opts.subagentId),
   });
 }

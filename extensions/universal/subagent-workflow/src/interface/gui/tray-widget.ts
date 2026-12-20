@@ -106,7 +106,7 @@ function rowSubLabelOf(record: SubagentView): string {
  * 统一防误触形态，M4 pin 门控到位前 confirm 是唯一防误触闸）；failed 行重试（同任务
  * 重派发新记录，天然可恢复故无 confirm）。
  *
- * 重试渲染条件：仅当 record 同时含可重派发任务原文（task）与短标签（slug）时渲染
+ * 重试渲染条件：仅当子代理同时含可重派发任务原文（task）与短标签（slug）时渲染
  * （判据见下方行内注释）；缺任一字段的失败行只保留 hostAction「查看」入口（行点击
  * 导航不受影响）。
  *
@@ -250,7 +250,7 @@ export function buildSubagentTrayWidget(
 // ── 推送器（session_start/shutdown 驱动的 per-factory 实例）──────────────────
 
 /**
- * subagent 托盘 widget 推送器。attach = 订阅 record 变更 + 初始推送（collectRecords
+ * subagent 托盘 widget 推送器。attach = 订阅子代理变更 + 初始推送（collectRecords
  * 磁盘重建覆盖冷读）；detach = 取消订阅。推送失败首败 warn 留痕（不重试——下一次
  * onChange 事件驱动重推，绝对投影语义下任何一帧成功即整镜恢复）。
  *

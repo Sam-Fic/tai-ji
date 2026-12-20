@@ -23,11 +23,11 @@ function makeRecord(over: Partial<SubagentProjectionRecord> = {}): SubagentProje
 }
 
 describe('isRunningProjection 占用谓词', () => {
-  it('running 且无停因 → true（「轮收条已写 = 本轮不在途」的等价信号）', () => {
+  it('running 且无停因 → true（「轮回执已写 = 本轮不在途」的等价信号）', () => {
     expect(isRunningProjection(makeRecord({ status: 'running', stopReason: undefined }))).toBe(true)
   })
 
-  it('running + 停因在场（轮收条残留）→ false（stopReason 子句排除）', () => {
+  it('running + 停因在场（轮回执残留）→ false（stopReason 子句排除）', () => {
     expect(isRunningProjection(makeRecord({ status: 'running', stopReason: 'failed' }))).toBe(false)
     expect(isRunningProjection(makeRecord({ status: 'running', stopReason: 'completed' }))).toBe(false)
   })

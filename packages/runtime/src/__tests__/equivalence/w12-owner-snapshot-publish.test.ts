@@ -55,7 +55,7 @@ function makeFixture(overrides: {
   }
   const stats = { contextUsage: { tokens: 5000, contextWindow: 128000, percent: 3.90625 }, ...overrides.stats }
   const client = {
-    // mock 返回宽化为 Record：用例中 mockResolvedValue 翻新权威值（含 tokens:null 等边界形态）
+    // mock 返回宽化为子代理：用例中 mockResolvedValue 翻新权威值（含 tokens:null 等边界形态）
     getCommands: vi.fn(async () => overrides.commands ?? [{ name: 'cmd-a' }] as PiCommandInfo[]),
     getState: vi.fn(async () => state as Record<string, unknown>),
     getSessionStats: vi.fn(async () => stats as Record<string, unknown>),
@@ -359,7 +359,7 @@ describe('W12→W18 阶段 4：session.subagents 数据源 = entry 扫描派生�
     expect(invalidations).toHaveLength(0)
   })
 
-  it('customType 放宽：非 record 域主信号（pi-scheduler:task）同样触发失效回调并透传 customType', () => {
+  it('customType 放宽：非子代理域主信号（pi-scheduler:task）同样触发失效回调并透传 customType', () => {
     // D5「失效转发的三段链路」②③：PiTranslatedEvent / interpreter 回调的 customType
     // 已从三字面量放宽为 string——镜像域信号原样透传，无字面量过滤。
     const sid = 'w18-sub-relaxed'
@@ -485,7 +485,7 @@ describe('W12→W18 阶段 5：session.workflowUpdate 数据源 = entry 扫描�
 
     // 证伪影子路径：事件 payload 不再进任何数据缓存——无 session.workflowUpdate 帧产出
     expect(frames.filter((m) => m.type === 'session.workflowUpdate')).toHaveLength(0)
-    // [E28 收口] workflow-record 条目失效信号退役：workflow 域边沿换 journal 收敛边沿
+    // [E28 收口] workflow-子代理条目失效信号退役：workflow 域边沿换 journal 收敛边沿
     // （B11①：tool-call-end 与 workflow-result 都是「journal 已有新帧」的确定性事实，
     // 触发一次事件源核对）；record-entry-appended 保持任意 customType 透传（消费方
     // invalidateRecordEntries 三族门内 no-op）。

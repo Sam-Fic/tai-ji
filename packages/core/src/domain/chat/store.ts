@@ -133,11 +133,11 @@ function shallowRecordEqual<V>(a: V | undefined, b: V): boolean {
  * 迁移后 retryStates/occupancies 的内部存储 = 单键隔离 KeyedShallowMap（A 会话写只推进
  * A 槽位），但消费方 effects/registry 与 streaming-state-machine（本轮禁改文件）的读写
  * 形态是 `{ value: Map }` + 「整 Map 替换表达单键写」。本视图双向适配：
- * - getter 物化当前快照（非响应式读——消费点全在事件 handler / 收尾遍历，不在 computed 内）;
+ * - getter 固化当前快照（非响应式读——消费点全在事件 handler / 收尾遍历，不在 computed 内）;
  * - setter diff 写回 keyed map：消失键 delete、值同（浅比较）跳过、值异 set——整 Map
  *   替换在 keyed 侧仍落地为单键写，单键隔离语义不破坏。
  *
- * **禁在响应式上下文（computed/watch getter）中读本视图**——物化读会 track 键集版本号，
+ * **禁在响应式上下文（computed/watch getter）中读本视图**——固化读会 track 键集版本号，
  * 任何键写都触发。响应式读永远走 keyed map 本体（store 方法读口）。
  */
 function keyedMapCompatRef<V>(source: KeyedShallowMap<V>): { value: Map<string, V> } {
@@ -546,8 +546,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   }
   function evictVirtualKey(virtualId: string): void {
     lruEvictDeps.deleteMessageKey(virtualId)
-    // [B2 subagent-stream-chunk §4.3] record/分区级：虚拟分区删除时该键名下全部 record
-    // 分区一并清（§4.3「record 级随虚拟分区删除清除」挂点；非三段式键
+    // [B2 subagent-stream-chunk §4.3] 子代理/分区级：虚拟分区删除时该键名下全部子代理
+    // 分区一并清（§4.3「子代理级随虚拟分区删除清除」挂点；非三段式键
     // clearSubagentChunkState 对无分区键幂等 no-op）。
     streamingStateMachine.clearSubagentChunkState(virtualId)
   }
@@ -684,7 +684,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         closedBlocks: new Set(),
         closedTools: new Set(),
         prefixOrdinals: [],
-        // [E1 分层增量物化] 投影切片（空基线，首次重建由脏位驱动）
+        // [E1 分层增量重建] 投影切片（空基线，首次重建由脏位驱动）
         projectedBase: [],
         baseDirty: true,
         sortedOrdinals: [],
@@ -728,7 +728,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   }
 
   /**
-   * [E1 分层增量物化] 持久层升序消息视图：直接消费维护的 sortedOrdinals（O(N) 指针读，
+   * [E1 分层增量重建] 持久层升序消息视图：直接消费维护的 sortedOrdinals（O(N) 指针读，
    * 零排序）——全排序版 persistentMessagesOf 仅保留给冷路径诊断用途。
    * **前置条件**：sortedOrdinals 与 st.persistent 键集同步（写点纪律见 rebuildSortedOrdinals /
    * insertOrdinalSorted）。
@@ -851,7 +851,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     return insertAt
   }
 
-  /** notices 段：按 afterOrdinal 升序逐条并入投影（record 引用复用缓存 + 位置插入）。 */
+  /** notices 段：按 afterOrdinal 升序逐条并入投影（子代理引用复用缓存 + 位置插入）。 */
   function mergeNoticeProjections(sessionId: string, st: SessionFoldState, next: Message[]): void {
     const notices = [...st.notices.entries()]
       .sort((a, b) => a[1].afterOrdinal - b[1].afterOrdinal)
@@ -874,14 +874,14 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   }
 
   /**
-   * [frontend-incremental H1/E1 档位 1 分层增量物化] 文件即日志投影重建（唯一投影来源）。
+   * [frontend-incremental H1/E1 档位 1 分层增量重建] 文件即日志投影重建（唯一投影来源）。
    *
    * 三层分拆 + 脏位驱动：
    * - base（持久层）：仅 baseDirty 重算——sortedOrdinals 升序展开，每条经
    *   truncateToolOutputCached（WeakMap 命中零 encode，无截断历史 100% 原引用 ===）；
    * - pending（待确认层）：仅 pendingDirty 重算（masked 过滤 + 截断缓存同款）；
    * - inflight + notices：每帧直接消费（inflight 体量小；notices 按 NoticeRecord 引用
-   *   复用投影 Message，record 每次内容变化都换新对象——引用即失效信号）。
+   *   复用投影 Message，子代理每次内容变化都换新对象——引用即失效信号）。
    *
    * 拼装后与当前分区逐项引用比较：全部相同（重复确认幂等 / 无变化 hint 帧等）零
    * commitMessages 早退（缺口⑥的收敛点）；有变化才提交新数组（未变消息引用恒等）。
@@ -1421,7 +1421,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     temporaryToolTimes: Map<string, { startTime?: number; endTime?: number }>,
   ): void {
     // [W1/E12 确认路径增量] 基线从 sortedOrdinals 直接展开（免全排序）；累积态跨确认
-    // 增量维护（applyEntry copy-on-write 不 mutate 传入容器，record/mark 均产新引用）。
+    // 增量维护（applyEntry copy-on-write 不 mutate 传入容器，子代理/mark 均产新引用）。
     const previous = orderedPersistentMessages(st)
     const state: ChatViewState = {
       messages: previous,
@@ -2059,12 +2059,12 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     batch.thinkingTouched = true
   }
 
-  /** 批尾单次物化：受影响 text / thinking 块各经 joinBlockChunks 重建 content；全 no-op 返回 undefined。 */
+  /** 批尾单次合并：受影响 text / thinking 块各经 joinBlockChunks 重建 content；全 no-op 返回 undefined。 */
   function materializeDeltaBatch(message: Message, batch: DeltaBatchAccumulator): Message | undefined {
     if (!batch.textTouched && !batch.thinkingTouched) return undefined
     let result = message
     if (batch.textTouched) {
-      // 批尾单次物化：joinBlockChunks 一次重建 content
+      // 批尾单次合并：joinBlockChunks 一次重建 content
       result = { ...result, content: joinBlockChunks(batch.textChunks!), textChunks: batch.textChunks! }
     }
     if (batch.thinkingTouched) {
@@ -2080,7 +2080,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
 
   /**
    * [H1 批内单次 join] 批内多条 delta 累积：偏移门逐条判定（语义与单条版
-   * applyDeltaToInflight 逐条一致），chunks 只追加不物化，批尾对受影响块单次
+   * applyDeltaToInflight 逐条一致），chunks 只追加不合并，批尾对受影响块单次
    * joinBlockChunks 重建 content。全 no-op（偏移不匹配 / 已闭合 / 新建块 from > 0）
    * 返回 undefined（调用方零 commitMessages 早退）。
    */
@@ -2110,7 +2110,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // [thinking-time-fix F4] 合并帧出站盖章（拍尾 flush 时刻）：批内建块起点源
     const frameStamp = typeof payload['timestamp'] === 'number' ? payload['timestamp'] : undefined
     let changed = applyHintProgress(sessionId, st, progress, frameStamp)
-    // [H1 批内单次 join] 批内 delta 按 key 聚合（保持顺序），逐消息单次累积物化；
+    // [H1 批内单次 join] 批内 delta 按 key 聚合（保持顺序），逐消息单次累积合并；
     // [缺口④] closedBlocks 键含 type 维度（runtime 合并器已声明 thinking 与 text 即使
     // contentIndex 相同也不可混）。
     const deltasByKey = new Map<string, Delta[]>()

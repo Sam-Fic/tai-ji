@@ -65,7 +65,7 @@ import { getSubagentRecordsDir } from "../assembly/path-encoding.ts";
 import { makePi, type PiMock } from "./helpers/pi-mock.ts";
 
 
-/** [W1/D3] 读 record 事件文件全部事件行（journal 落点 = getSubagentRecordsDir——
+/** [W1/D3] 读子代理事件文件全部事件行（journal 落点 = getSubagentRecordsDir——
  *  观察面独立于被测 store；usage-feed 集成块消费）。
  *  [session-store-layout-inversion] 观察点与生产写侧同源：分区键 = initSession sid，
  *  dataDir = 被测 env 注入值（= 生产 store 目录解析的同一取值）。 */
@@ -191,7 +191,7 @@ function makeHost(record: SubagentState, overrides: Partial<HostCalls> = {}): {
       calls.finalized.push({ subagentId: rec.id, outcome });
       // 模拟真实 settleTurnToIdle 的 round+1（dedup key 断言依赖）。
       // 刻意不清 closedReason（真实实现清）——notifyGate 门用例需要构造
-      // 「running record + closedReason 残留」的门语义形态（真实链路该形态
+      // 「running 子代理 + closedReason 残留」的门语义形态（真实链路该形态
       // 由 finalize 清除前的窗口构成，门是防御性第二闸）。
       record.turnIndex = (record.turnIndex ?? 0) + 1;
     },
@@ -229,7 +229,7 @@ function makeHost(record: SubagentState, overrides: Partial<HostCalls> = {}): {
       return true;
     },
     startTurn: (rec) => {
-      // [U2b 修复回合/D2] mock host 记委托达点；record 实际清除语义由真实 store 链
+      // [U2b 修复回合/D2] mock host 记委托达点；子代理实际清除语义由真实 store 链
       // 在集成测试侧验证（下方「回合开始 startTurn 接线」用例）。
       calls.order.push(`roundStart:${rec.id}`);
       calls.turnStarts.push(rec.id);
@@ -237,7 +237,7 @@ function makeHost(record: SubagentState, overrides: Partial<HostCalls> = {}): {
     // [v13.1 D1] closeAfterRound 归档消费成员已删；worktree 重建 / 冲突提示保留。
     rebuildWorktree: async (rec) => {
       calls.rebuilt.push(rec.id);
-      // 缺省 mock = 重建成功（无 handle 的 record 回填假 handle——hadWorktree 用例消费）。
+      // 缺省 mock = 重建成功（无 handle 的子代理回填假 handle——hadWorktree 用例消费）。
       return {
         kind: "rebuilt",
         handle: Object.freeze({ path: "/tmp/wt-rebuilt", branch: `pi-sub-${rec.id}`, baseCommit: "abc", mainCwd: "/tmp/repo" }),
@@ -273,7 +273,7 @@ describe("ConversationContinuation — [U4 万物可续] idle → running 翻边
 
       cont.onMessage("continue please");
 
-      // [modeless 波1] 无升级置位——「模式」不是 record 状态，翻边即续聊。
+      // [modeless 波1] 无升级置位——「模式」不是子代理状态，翻边即续聊。
       expect(record.status).toBe("running");
       expect(record.closedReason).toBeUndefined();
       expect(calls.revived).toEqual([record.id]);
@@ -287,7 +287,7 @@ describe("ConversationContinuation — [U4 万物可续] idle → running 翻边
     },
   );
 
-  it("idle + 引擎 conversation 位不过（unsupported）→ 硬拒 + fork/重派指引（[modeless 波1] message 资格 = 引擎轴，与 record 无关）", async () => {
+  it("idle + 引擎 conversation 位不过（unsupported）→ 硬拒 + fork/重派指引（[modeless 波1] message 资格 = 引擎轴，与子代理无关）", async () => {
     const record = makeRecord({ id: "sa-gate-deny", engine: "zcode" });
     record.status = "idle";
     record.closedReason = "disconnected";
@@ -359,7 +359,7 @@ describe("ConversationContinuation — [U4 万物可续] idle → running 翻边
   it("[U4] reopen CAS 拒绝（host.reopenRecord false）→ 同步响亮拒绝，不派发", () => {
     // [锚判据收窄] 真实回收形态（跨重启 fold 重建 → turnCount≥1）：turnCount===0 的
     // 「锚不在盘」走「从未开跑」分支不进 reopen（见下方专属用例），CAS 拒绝只可能
-    // 发生在有历史回合的 record 上。
+    // 发生在有历史回合的子代理上。
     const record = makeRecord({ id: "sa-reopen-cas", turnIndex: 2, turnCount: 2 });
     record.status = "idle";
     fs.rmSync(fixtureFile);
@@ -390,7 +390,7 @@ describe("ConversationContinuation — [U4 万物可续] idle → running 翻边
   });
 
   it("[锚判据收窄] 首回合 flush 前中止/spawn 失败形态（锚字段在、文件不在盘、turnCount=0）→ 按从未开跑全新派发：零 reopen、零世代推进、零摘要", async () => {
-    // record 创建即预写 sessionFile（[sessionFile 发起即已知]），首回合 pi 从未落盘
+    // 子代理创建即预写 sessionFile（[sessionFile 发起即已知]），首回合 pi 从未落盘
     //（flush 前中止 / spawn 失败）→ 文件不在盘 ≠ transcript 被回收。误走 reopen 会
     // 推世代 + 注入「transcript no longer available」零值误导摘要——按「从未开跑」
     // 全新 session 直派（与锚字段缺失同判）。turnCount 只在跨重启 fold 重建时从磁盘
@@ -465,7 +465,7 @@ describe("ConversationContinuation — 队列端口缺席的忙时回落（[suba
     expect(cont.hasActiveTurn).toBe(true); // 在途回合保持
   });
 
-  it("拒绝不产生任何状态副作用：record 字段与在途回合标识不变", async () => {
+  it("拒绝不产生任何状态副作用：子代理字段与在途回合标识不变", async () => {
     const record = makeRecord({});
     const { host, calls } = makeHost(record);
     const cont = new ConversationContinuation(record, host);
@@ -488,7 +488,7 @@ describe("ConversationContinuation — 队列端口缺席的忙时回落（[suba
     expect(cont.hasActiveTurn).toBe(true);
   });
 
-  it("record 终态化后 onRunSettled → 整体 early-return：不簿记、不通知（close 抢先）", async () => {
+  it("子代理终态化后 onRunSettled → 整体 early-return：不簿记、不通知（close 抢先）", async () => {
     const record = makeRecord({});
     record.status = "idle";
     record.closedReason = "user-close";
@@ -533,7 +533,7 @@ describe("ConversationContinuation — [S1 P1] cancel 废弃回合身份 + 迟�
     expect(cont.hasActiveTurn).toBe(true);
 
     // cancel 编排（subagent-lifecycle cancelBackground 的 Continuation 面）：abort 回合 +
-    // 回合身份废弃；record settle 为 idle 由调用方承接（此处最小模拟）。
+    // 回合身份废弃；子代理 settle 为 idle 由调用方承接（此处最小模拟）。
     cont.abortActiveTurn();
     expect(cont.hasActiveTurn).toBe(false);
     record.status = "idle";
@@ -571,7 +571,7 @@ describe("ConversationContinuation — [S1 P1] cancel 废弃回合身份 + 迟�
     expect(record.turnIndex).toBe(0); // 无簿记 → round 不跳（createSubagentState 初值 0，迟到回合不给 roundNo 位多跳 +1）
     expect(calls.dispatched.length).toBe(2); // 无 drain 派发（迟到应答不带队列语义）
     expect(cont.hasActiveTurn).toBe(true); // 新回合在途标记不被误清
-    // warn 留痕：含 record id 与双方 runId（派发序号形态——旧 #r1 vs 新 #r2）
+    // warn 留痕：含子代理 id 与双方 runId（派发序号形态——旧 #r1 vs 新 #r2）
     expect(loggerMock.warn).toHaveBeenCalledWith(
       expect.stringContaining("stale round outcome dropped for sa-stale-drop"),
     );
@@ -637,10 +637,10 @@ describe("ConversationContinuation — 回合末分流（D7）与通知侧", () 
     // 单点承载，error 再嵌即成双段指引（双拼防线锚）。
     expect(notify.error).not.toContain("Recovery:");
     expect(notify.error).not.toContain("action:'message'");
-    // dedup key = record:round：round 已随簿记 +1 → 失败通知与上一回合成功通知 key 分离
+    // dedup key = 子代理:round：round 已随簿记 +1 → 失败通知与上一回合成功通知 key 分离
     expect(record.turnIndex).toBe(2);
     expect(notify.turn).toBe(2);
-    // 不经 route(record)——其正文恒读 record.result = 前值，直接复用会以旧正文冒充失败通知
+    // 不经 route(子代理)——其正文恒读 record.result = 前值，直接复用会以旧正文冒充失败通知
     expect(calls.routed.length).toBe(0);
     expect(calls.finalized[0]!.outcome).toEqual({ kind: "failed", reason: "engine_crashed: child died" });
   });
@@ -713,7 +713,7 @@ describe("ConversationContinuation — 回合末分流（D7）与通知侧", () 
     const { host, calls } = makeHost(record);
     const cont = new ConversationContinuation(record, host);
     // [U5] cancelBackground 已先行（settle interrupted + 放弃回合标记 {epoch 0, round 1}
-    // ——失败 settle 的 round 推进（=1）不越过标记回合）→ 迟到失败帧经 gate 标记命中
+    // ——失败 settle 的 round 推进（=1）不越过标记回合）→ 迟到失败事件经 gate 标记命中
     // 丢弃（防双发）。
     record.lastAbandonedTurn = { reopenGeneration: 0, turn: 1 };
 
@@ -723,12 +723,12 @@ describe("ConversationContinuation — 回合末分流（D7）与通知侧", () 
     expect(calls.notified.length).toBe(0); // gate 阻断——防双发
   });
 
-  it("[U5] 失败分支：编排性关闭（parent-fork）后迟到帧被入口 status 检查拦截（防僵尸回执）", async () => {
+  it("[U5] 失败分支：编排性关闭（parent-fork）后迟到事件被入口 status 检查拦截（防僵尸回执）", async () => {
     const record = makeRecord({});
     const { host, calls } = makeHost(record);
     const cont = new ConversationContinuation(record, host);
     // [U5] disposeAllRecords(parent-fork) 编排性关闭形态（settle interrupted-by-parent
-    // 翻 idle + 放弃回合标记）——迟到失败帧在 onRunSettled 入口被 status 检查拦截
+    // 翻 idle + 放弃回合标记）——迟到失败事件在 onRunSettled 入口被 status 检查拦截
     //（v4 A-6 僵尸回执防御的承接面；[u-arch] gate ①删除后防线 = status 检查 +
     // 回合身份检查 + notifyId 记录集）。
     record.status = "idle";
@@ -779,7 +779,7 @@ describe("ConversationContinuation — 回合末分流（D7）与通知侧", () 
 
     await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
     // 回合开始簿记经 host.startTurn 委托 store 原语（status=running + result
-    // 清除 + 迁移上报一体——原三行现场写消灭）；record 实际清除语义由
+    // 清除 + 迁移上报一体——原三行现场写消灭）；子代理实际清除语义由
     // 真实 store 链在集成测试侧验证。委托先于 dispatch（spinner 恢复时序锚点）。
     expect(calls.turnStarts).toEqual([record.id]);
     expect(calls.order.indexOf(`roundStart:${record.id}`)).toBeLessThan(
@@ -805,9 +805,9 @@ function makeService(): {
   fake: FakePiEnginePort;
 } {
   const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "cont-integration-"));
-  // journal/records 落盘隔离（同 live-usage describe 先例——测试红线：不触真实数据
-  // 目录）。initSession 的通知对账会补投 records 树内的收尾 idle record，数据目录
-  // 跨用例共享时前一用例的 record 会被补投进本用例的 pi 计数（对账判据覆盖回合结束
+  // journal/子代理落盘隔离（同 live-usage describe 先例——测试红线：不触真实数据
+  // 目录）。initSession 的通知对账会补投子代理树内的收尾 idle 子代理，数据目录
+  // 跨用例共享时前一用例的子代理会被补投进本用例的 pi 计数（对账判据覆盖回合结束
   // 收尾形态后暴露的隔离未结清债权）。
   process.env.TAIJI_AGENT_DATA_DIR = path.join(agentDir, "engine-data");
   clearEngines();
@@ -826,7 +826,7 @@ function makeService(): {
   return { agentDir, service, store, pi, fake };
 }
 
-/** chatMode 续聊 record（首回合已完成，等待续聊）。 */
+/** chatMode 续聊子代理（首回合已完成，等待续聊）。 */
 function makeChatRecord(id: string, agentDir: string): SubagentState {
   const record = createSubagentState(id, {
     agent: "general-purpose",
@@ -865,7 +865,7 @@ describe("集成：chat 回合末分流（D7）——成功回合 / 失败回合
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  it("成功回合：round+1 + result = 本回合 content + 完成通知晚于簿记（次序断言）+ record 落 idle（[two-state-convergence U4] 翻边）", async () => {
+  it("成功回合：round+1 + result = 本回合 content + 完成通知晚于簿记（次序断言）+ 子代理落 idle（[two-state-convergence U4] 翻边）", async () => {
     const record = makeChatRecord("sa-round-ok", agentDir);
     await store.register(record);
     const routeOrder: string[] = [];
@@ -955,7 +955,7 @@ describe("集成：chat 回合末分流（D7）——成功回合 / 失败回合
     expect(content).toContain("Recovery");
     const details = calls[0]?.[0]?.details as { notifyId?: string } | undefined;
     expect(details?.notifyId).toBe(`${record.id}:2`);
-    // 失败通知不经 route(record)——route 零调用（防旧正文冒充失败通知）。
+    // 失败通知不经 route(子代理)——route 零调用（防旧正文冒充失败通知）。
     // [H1 U6] roundBaseTurnIndex 负向断言随 base 死记录字段退役删除。
   });
 
@@ -1008,12 +1008,12 @@ describe("集成：v13.1 D1 close 四行分流（忙时拒绝 / force abort+归�
       running: true,
       hint: "wait for execution to settle, or force:true",
     });
-    // 零副作用：不打断在跑执行、不归档、record 仍 running 且不在途标记未被清
+    // 零副作用：不打断在跑执行、不归档、子代理仍 running 且不在途标记未被清
     expect(signal.aborted).toBe(false);
     expect(record.status).toBe("running");
     expect(record.stopReason).toBeUndefined();
     expect(record.endedAt).toBeUndefined();
-    // 归档判定（真实信号）：record 仍在 store 的 running 集合内（settleOut 未执行）
+    // 归档判定（真实信号）：子代理仍在 store 的 running 集合内（settleOut 未执行）
     expect(store.listRunningMutable().some((r) => r.id === record.id)).toBe(true);
     // 在途执行保持可收敛（未被打断）
     fake.runs[0]!.settle({ content: "round done" });
@@ -1031,7 +1031,7 @@ describe("集成：v13.1 D1 close 四行分流（忙时拒绝 / force abort+归�
 
     // abort 当前执行（in-flight round 的回合级 signal 被 abort）
     expect(signal.aborted).toBe(true);
-    // 归档 = settleOut（intent archived + `.alive` release）；record 留内存 idle
+    // 归档 = settleOut（intent archived + `.alive` release）；子代理留内存 idle
     expect(outcome).toEqual({ closed: true });
     expect(record.status).toBe("idle");
     expect(store.listRunningMutable().some((r) => r.id === record.id)).toBe(false);
@@ -1052,7 +1052,7 @@ describe("集成：v13.1 D1 close 四行分流（忙时拒绝 / force abort+归�
 
     expect(outcome).toEqual({ closed: true });
     // 归档判据 = 归档点补发注销（pending:unregister，reason=completed）——settleOut
-    // 不改 status（running + intent=archived 是归档态）；「已收起」提示对 running record
+    // 不改 status（running + intent=archived 是归档态）；「已收起」提示对 running 子代理
     // 被 toNotifyRecord 的在跑抑制跳过（既有语义，非本用例断言面））
     expect(pi.events.emit).toHaveBeenCalledWith(
       "pending:unregister",
@@ -1087,7 +1087,7 @@ describe("集成：v13.1 D1 close 四行分流（忙时拒绝 / force abort+归�
 
   it("D1a 附（AB-01）：计数键 = 目标会话 id，无 sessionFile 省略 pending（不回落 record.id）", async () => {
     const record = makeChatRecord("sa-close-nokey", agentDir);
-    record.sessionFile = undefined; // zcode record / pi spawn 窗形态：无会话文件锚
+    record.sessionFile = undefined; // zcode 子代理 / pi spawn 窗形态：无会话文件锚
     await store.register(record);
     const consulted: string[] = [];
     const counting = new SubagentService({
@@ -1169,11 +1169,11 @@ describe("集成：[S1 P1] cancel 后续聊——被取消回合迟到 run 应�
     expect(record.status).toBe("running");
 
     // 旧回合（round 2）迟到失败应答：cancel 合成 abortedRunOutcome 的 reject 形态，
-    // 到达时 record 已被 revive 翻回 running（status 检查失守）——回合身份校验拦截
+    // 到达时子代理已被 revive 翻回 running（status 检查失守）——回合身份校验拦截
     fake.runs[0]!.fail(new Error("engine_run_failed: run sa-s1-late aborted before terminal answer"));
     await new Promise((resolve) => setTimeout(resolve, 30));
 
-    // 迟到零副作用：无失败簿记（round 不多跳到 2）、无失败通知、record 不被标 failed
+    // 迟到零副作用：无失败簿记（round 不多跳到 2）、无失败通知、子代理不被标 failed
     expect(record.turnIndex).toBe(1);
     // [U6/D4 回合开始清点族扩字段] 在途期上回合停因不可见（revive 格同步清 stopReason——
     // isOccupied 终态判据依赖；显式裁决代价，two-state-convergence §3.1）。
@@ -1258,7 +1258,7 @@ describe("集成：one-shot（非 chatMode）settleOneShotTurn 四分支零变�
     expect(record.status).toBe("idle");
     expect(record.result).toBe("done");
     expect(record.closedReason).toBeUndefined();
-    // 重复 settle 幂等（record 非 running → CAS 前置直接返回）
+    // 重复 settle 幂等（子代理非 running → CAS 前置直接返回）
     await settleOneShot(record, { text: "done again", success: true }, false);
     expect(record.result).toBe("done");
   });
@@ -1309,7 +1309,7 @@ describe("集成：引擎死亡 → Continuation 单发失败通知（D8 监督�
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  it("chatMode 回合 run reject（engine_crashed）→ 失败通知单发 + record 落 idle 可续聊", async () => {
+  it("chatMode 回合 run reject（engine_crashed）→ 失败通知单发 + 子代理落 idle 可续聊", async () => {
     const record = makeChatRecord("sa-engine-death", agentDir);
     await store.register(record);
 
@@ -1321,7 +1321,7 @@ describe("集成：引擎死亡 → Continuation 单发失败通知（D8 监督�
       }),
     );
 
-    // MF-6：record 回合结束落 idle 可续聊（容器不被销毁——用户再 message 自动 resume；
+    // MF-6：子代理回合结束落 idle 可续聊（容器不被销毁——用户再 message 自动 resume；
     // [two-state-convergence U4/D3] 翻边后 idle 即 resumable）
     await vi.waitFor(() => expect(record.status).toBe("idle"), { interval: 1 });
     // 单发：Continuation 失败通知恰一条
@@ -1360,8 +1360,8 @@ describe("集成：stale-child 派发前兜底（红线②）", () => {
 
     await service.chatActions.deliverChatMessage(record, "next round");
 
-    // kill 记录（镜像置死——[H1 U6] 协议 cancel 帧随 interact 面退役，真实杀链 =
-    // 回合级 abort signal → cancel 帧 + 引擎回合末收割）
+    // kill 记录（镜像置死——[H1 U6] 协议 cancel 事件随 interact 面退役，真实杀链 =
+    // 回合级 abort signal → cancel 事件 + 引擎回合末收割）
     expect(killChildSpy).toHaveBeenCalledWith(record.id, "stale-child guard (dispatch)");
     // 有界退出窗（STALE_CHILD_EXIT_WAIT_MS=300ms）后派发——双写窗收敛
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
@@ -1418,7 +1418,7 @@ describe("集成：[A5] message 资格引擎轴判定本体直测（engineSuppor
 // 保真（live 落后于 replay 的倒挂）。修复 = runWorkflowEngineTask observedEvent 同款
 // 喂入恢复（reducer 与重放同源，C5 守护）。本组用例锁三形态：
 //   1. chat 回合（kickOffChatRound chatMode 分支）：实时累积 + 回合结束 entry 保真 + 跨回合持续
-//      （Continuation 回合之间共用同一 record 实例）+ close 终态 entry 保真；
+//      （Continuation 回合之间共用同一子代理实例）+ close 终态 entry 保真；
 //   2. pi one-shot（kickOffChatRound 非 chatMode 分支——修复前连 onEvent 都不传）：
 //      实时累积 + outcome 写入不重置（completeLegacyClosed 只读不重置契约）；
 //   3. 非 pi 引擎（one-shot 派发——修复前事件只喂 journal）：
@@ -1525,7 +1525,7 @@ describe("集成：live usage 喂入（H2 Gate B）——chat 回合 / pi one-sh
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  /** 本 record 的 entry 序列（appendEntry 捕获派生视图）。 */
+  /** 本子代理的 entry 序列（appendEntry 捕获派生视图）。 */
   function entriesFor(id: string): SubagentEntryV2[] {
     // id 是 v2 两族（registered / settled）共有字段，无需按 kind 窄化。
     return entries.filter((e) => e.id === id);
@@ -1547,11 +1547,11 @@ describe("集成：live usage 喂入（H2 Gate B）——chat 回合 / pi one-sh
     fake.runs[0]!.emitEvent({ type: "turn_end" });
     fake.runs[0]!.emitEvent({ type: "message_end", usage: { input: 7, output: 3, cacheRead: 0, cacheWrite: 0 } });
 
-    // live record 实时累积（修复前：回合实际消耗 LLM 而 record 恒 0）
+    // live 子代理实时累积（修复前：回合实际消耗 LLM 而子代理恒 0）
     expect(record.totalTokens).toBe(190); // (100+50+20+10) + (7+3)
     expect(record.turnCount).toBe(1);
 
-    // 回合结束 settle → [W1/D3 表行 4] subagent-turn-ended 帧携带非零回合统计快照（chat 域
+    // 回合结束 settle → [W1/D3 表行 4] subagent-turn-ended 事件携带非零回合统计快照（chat 域
     // 回合结束不终态——终态 = close；v1 回合结束 entry 过程面已停写）。
     fake.runs[0]!.settle({ content: "round one reply" });
     await vi.waitFor(() => expect(record.turnIndex).toBe(2), { interval: 1 });
@@ -1563,7 +1563,7 @@ describe("集成：live usage 喂入（H2 Gate B）——chat 回合 / pi one-sh
       expect(idleEvents.at(-1)).toMatchObject({ stopReason: "completed", totalTokens: 190 });
     }, { interval: 1 });
 
-    // 跨回合持续：Continuation 回合之间共用同一 record 实例，第二回合继续累积
+    // 跨回合持续：Continuation 回合之间共用同一子代理实例，第二回合继续累积
     await service.chatActions.deliverChatMessage(record, "round two");
     await vi.waitFor(() => expect(fake.runs.length).toBe(2), { interval: 1 });
     fake.runs[1]!.emitEvent({
@@ -1574,14 +1574,14 @@ describe("集成：live usage 喂入（H2 Gate B）——chat 回合 / pi one-sh
     expect(record.totalTokens).toBe(200);
 
     // [U5] close 收尾 → 收尾写入 journal 记录 entry totalTokens/turns 保真（list /
-    // 重启重建源读到的形态；record 不终态化——settleTurn 落 idle（
+    // 重启重建源读到的形态；子代理不终态化——settleTurn 落 idle（
     // [two-state-convergence U4/D3] 翻边），entry status 派生视图随之）
     fake.runs[1]!.settle({ content: "round two reply" });
     await vi.waitFor(() => expect(record.turnIndex).toBe(3), { interval: 1 });
     await service["closeSubagent"](record, false);
-    // idle record close = 立即收尾写入 journal 记录（同步完成）。[W1/D3] close 收尾（settleOut
-    // ——release + manifest 派生视图）不在 D3 事件表（record 未终局，message 可续）：
-    // 统计终值的持久化锚 = 第二回合 round-idle 帧（200/2），close 本身零新增事件行。
+    // idle 子代理 close = 立即收尾写入 journal 记录（同步完成）。[W1/D3] close 收尾（settleOut
+    // ——release + manifest 派生视图）不在 D3 事件表（子代理未终局，message 可续）：
+    // 统计终值的持久化锚 = 第二回合 round-idle 事件（200/2），close 本身零新增事件行。
     const eventsAfterClose = scanSubagentEventsFor(process.env["TAIJI_AGENT_DATA_DIR"], record.id);
     expect(eventsAfterClose.filter((e) => e.type === "subagent-turn-ended").at(-1)).toMatchObject({
       stopReason: "completed",
@@ -1626,10 +1626,10 @@ describe("集成：live usage 喂入（H2 Gate B）——chat 回合 / pi one-sh
     });
     const record = store.getMutable(handle.subagentId);
     expect(record).toBeDefined();
-    expect(record!.totalTokens).toBe(42); // 修复前：事件只喂 journal，record 恒 0
+    expect(record!.totalTokens).toBe(42); // 修复前：事件只喂 journal，子代理恒 0
 
     // 非 pi one-shot 一次 run 即回合末收尾（Continuation settleTurn：idle 翻边；
-    // [W1/D3 表行 4] round-idle 帧承载统计快照——旧 finalizeEngineOutcome closed/gc
+    // [W1/D3 表行 4] round-idle 事件承载统计快照——旧 finalizeEngineOutcome closed/gc
     // 终态化已删，v1 回合结束 entry 过程面停写）。
     zcode.runs[0]!.settle("done");
     await vi.waitFor(() => expect(record!.status).toBe("idle"), { interval: 1 });
@@ -1642,7 +1642,7 @@ describe("集成：live usage 喂入（H2 Gate B）——chat 回合 / pi one-sh
 });
 
 // ============================================================
-// [U6 / §3.2.6] zcode record 的 Continuation 续聊派发：resumeAnchor 引擎分派
+// [U6 / §3.2.6] zcode 子代理的 Continuation 续聊派发：resumeAnchor 引擎分派
 //（zcode 锚 {sessionId, dbPath} → 引擎侧 resume 读 + 新 session 注入）+ 锚缺失/
 // 失效分支。[U3] zcode 锚不进 reopen 降级（库派生预检查退役——见
 // conversation-continuation.ts reviveOrThrow 注），失效形态锁定零 reopen 带锚派发。
@@ -1662,7 +1662,7 @@ describe("ConversationContinuation — [U6] zcode 锚分派与续聊派发", () 
     fs.rmSync(zcodeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  /** zcode record（sessionFile 恒 undefined；锚 = engineHandle.sessionRef）。 */
+  /** zcode 子代理（sessionFile 恒 undefined；锚 = engineHandle.sessionRef）。 */
   function makeZcodeRecord(over: {
     sessionId?: string;
     dbPath?: string;
@@ -1680,7 +1680,7 @@ describe("ConversationContinuation — [U6] zcode 锚分派与续聊派发", () 
         },
       },
     });
-    // 注：engineHandle.poolKey 是持久化 record 形状成员（读侧检查要求非空，值恒 'shared'），
+    // 注：engineHandle.poolKey 是持久化子代理形状成员（读侧检查要求非空，值恒 'shared'），
     // 不随 [池抽象降级] 协议范围退役删除——resume 锚（ResumeAnchor）才不再携带 poolKey。
   }
 
@@ -1763,7 +1763,7 @@ describe("ConversationContinuation — [U6] zcode 锚分派与续聊派发", () 
     });
   });
 
-  it("锚缺失（zcode record 无 engineHandle——从未开跑）→ 全新 session 直派（resume:undefined、无摘要）", async () => {
+  it("锚缺失（zcode 子代理无 engineHandle——从未开跑）→ 全新 session 直派（resume:undefined、无摘要）", async () => {
     const record = makeZcodeRecord({});
     record.engineHandle = undefined;
     record.status = "idle";
@@ -1855,7 +1855,7 @@ describe("集成：锚失效处置真链（pi reopen 链 + U1b 循环专防 + D1
     fs.rmSync(zcodeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  /** zcode record（idle、sessionFile 恒 undefined、锚 = engineHandle.sessionRef）。
+  /** zcode 子代理（idle、sessionFile 恒 undefined、锚 = engineHandle.sessionRef）。
    *  engine 走 makeRecord overrides 通道（SubagentState.engine readonly——创建期
    *  确定不可变，测试经 Object.assign 注入替身值）。model 缺省 undefined = [U4/R4]
    *  用户未指定形态（显式 undefined 经 Object.assign 覆盖 makeRecord 的默认留痕）。 */
@@ -1951,7 +1951,7 @@ describe("集成：锚失效处置真链（pi reopen 链 + U1b 循环专防 + D1
   it("[U1b] pi 循环专防：sessionFile 回填点清空 transcriptRef → 第二条消息走派生键活锚不再重开（与 zcode 同构）", async () => {
     const record = makeChatRecord("sa-pi-loop", agentDir);
     // [锚判据收窄] 真实回收形态 = 跨重启 fold 重建产物（30 天 TTL GC 只在启动扫描，
-    // 运行中文件不被删）→ turnCount 从磁盘 stats 恢复 ≥1；内存态 record turnCount
+    // 运行中文件不被删）→ turnCount 从磁盘 stats 恢复 ≥1；内存态子代理 turnCount
     // 恒 0、文件不在盘 = 首回合从未落盘形态（走「从未开跑」，不进 reopen）。本用例
     // 测「有历史回合的锚被回收」的循环专防，按 fold 恢复形态补 turnCount。
     record.turnCount = 1;
@@ -2001,7 +2001,7 @@ describe("集成：锚失效处置真链（pi reopen 链 + U1b 循环专防 + D1
     // record.model 留空（旧实现扁平化 ""）
     expect(record?.model).toBeUndefined();
     // 宿主 taskSpec 条件携带：record.model 缺席 → engine.run 的 task 不带 model 键
-    //（引擎侧 create 帧无 model 键的断言在 zcode-subagent-cli 侧 U4 用例）
+    //（引擎侧 create 事件无 model 键的断言在 zcode-subagent-cli 侧 U4 用例）
     expect("model" in zcode.runs[0]!.task).toBe(false);
   });
 
@@ -2184,7 +2184,7 @@ type MockPi = PiMock;
 
 function setup(): { agentDir: string; service: SubagentService; store: SubagentStore; pi: MockPi; fake: FakePiEnginePort } {
   const agentDir = makeTmpAgentDir();
-  // journal/records 落盘隔离（同 makeService 先例——initSession 对账会读 records 树）。
+  // journal/子代理落盘隔离（同 makeService 先例——initSession 对账会读子代理树）。
   process.env.TAIJI_AGENT_DATA_DIR = path.join(agentDir, "engine-data");
   clearEngines();
   const fake = registerFakePiEngine();
@@ -2245,7 +2245,7 @@ describe("T2④ service-side kill convergence", () => {
     const ok = service.cancel(record.id);
     expect(ok).toBe(true);
     expect(killChildSpy).toHaveBeenCalledWith(record.id, "cancelBackground");
-    // [H1 U6] 在途 run 的实际终止经 controller.abort → 回合级 signal（cancel 帧 + 杀链）；
+    // [H1 U6] 在途 run 的实际终止经 controller.abort → 回合级 signal（cancel 事件 + 杀链）；
     // 旧 interact cancel 受理断言随 interact 面退役。
     // [U5] cancel 新语义：settle idle + interrupted + 放弃回合标记——不终态化
     //（无 closedReason；worktree 不动）。
@@ -2739,7 +2739,7 @@ describe("Continuation busy 受理（subagent-message-steer）", () => {
 });
 
 describe("启动重放（drainQueuedForReplay）", () => {
-  it("idle record + 未结清承诺 → revive + 聚合补投 + 兑现", async () => {
+  it("idle 子代理 + 未结清承诺 → revive + 聚合补投 + 兑现", async () => {
     const store = makeMemoryStore();
     const queue = new ChatDeliveryQueue("sa-dq", store);
     queue.enqueue("missed msg", "tc-3");
@@ -2755,7 +2755,7 @@ describe("启动重放（drainQueuedForReplay）", () => {
     expect(queue.pendingCount()).toBe(0);
   });
 
-  it("archived record（closedReason 在册）→ 跳过（承诺随 record 死信，不复活）", () => {
+  it("archived 子代理（closedReason 在册）→ 跳过（承诺随子代理死信，不复活）", () => {
     const store = makeMemoryStore();
     const queue = new ChatDeliveryQueue("sa-dq", store);
     queue.enqueue("missed msg");

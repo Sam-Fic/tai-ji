@@ -100,7 +100,7 @@ const POLL_INTERVAL_MS = 300
 const REBOOT_TIMEOUT_MS = 90_000
 /** 引擎侧计数事件的落定等待（孙进程终态 → tee 帧 → monitor → RPC → HTTP）上限。 */
 const QUOTA_SETTLE_TIMEOUT_MS = 120_000
-/** 孙进程 record 终态等待上限（mock 轮次多轮串行，B2 有 ~20 轮节流轮次）。 */
+/** 孙进程子代理终态等待上限（mock 轮次多轮串行，B2 有 ~20 轮节流轮次）。 */
 const SUBAGENT_TERMINAL_TIMEOUT_MS = 300_000
 
 // ── 断言失败（带期望 vs 实际，main 统一打印）─────────────────────────────
@@ -744,7 +744,7 @@ function mainDispatchScript({ modelRef, task, slug, notifyText }) {
   ]
 }
 
-/** 等孙进程 record 离开 running（终态判定走 subagent.list，禁固定 sleep 后断言）。 */
+/** 等孙进程子代理离开 running（终态判定走 subagent.list，禁固定 sleep 后断言）。 */
 /** 单条 subagent 记录是否已到终态（status 非 running / 带 stopReason / 带 outcome 任一）。 */
 function isSubagentTerminal(record) {
   return (record && record.status !== 'running') || record?.stopReason !== undefined || record?.outcome !== undefined
@@ -1832,7 +1832,7 @@ async function runEnginePath() {
 /**
  * T4 引擎归因到孙进程生效模型（裁决③核心）：主会话 provider A、孙进程派发显式 provider B。
  *
- * 归因判据：tee 帧 payload.model 由引擎侧 per-record stamp 经 raw-mirror `m` → runtime
+ * 归因判据：tee 帧 payload.model 由引擎侧每子代理 stamp 经 raw-mirror `m` → runtime
  * mirror lastModel 透传（孙进程自报生效模型）。若归因错到主 agent 模型，则 A 的端点被刷、
  * B 零命中——反向可判。
  *
@@ -1963,7 +1963,7 @@ async function waitForSubagentRequestsAtLeast(instance, model, min) {
   }
 }
 
-/** record 终态收敛断言 + 双端点计数契约登记（B/C 请求总数）。 */
+/** 子代理终态收敛断言 + 双端点计数契约登记（B/C 请求总数）。 */
 async function assertSubagentTerminalAndCounts(proto, instance, sessionId, slug) {
   const { record } = await waitForSubagentTerminal(proto, sessionId, slug)
   assertThat(
@@ -2098,7 +2098,7 @@ async function runEngineHotSwitchAttribution() {
 
     await sendTurn(proto, sessionId, 'dispatch one subagent on provider B (engine-hot-switch)', 1)
 
-    // 等 record 出现并拿到 subagentId（setModel 寻址键）
+    // 等子代理出现并拿到 subagentId（setModel 寻址键）
     const subagentId = await waitForSubagentId(proto, sessionId, slug)
     diag(`subagent subagentId=${subagentId}`)
 
@@ -2121,7 +2121,7 @@ async function runEngineHotSwitchAttribution() {
   }
 }
 
-/** 等目标 slug 的 record 出现并返回 subagentId（setModel 寻址键；条件轮询）。 */
+/** 等目标 slug 的子代理出现并返回 subagentId（setModel 寻址键；条件轮询）。 */
 async function waitForSubagentId(proto, sessionId, slug) {
   const deadline = Date.now() + SUBAGENT_TERMINAL_TIMEOUT_MS
   while (Date.now() < deadline) {

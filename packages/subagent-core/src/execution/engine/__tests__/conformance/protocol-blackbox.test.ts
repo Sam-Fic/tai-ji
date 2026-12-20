@@ -48,7 +48,7 @@ const FIXTURE_DIR = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__"
 const FAKE_ENGINE = join(FIXTURE_DIR, "fake-engine-protocol.mjs");
 const FIXTURE = join(FIXTURE_DIR, "smoke-run.fixture.json");
 
-/** fixture 的白名单可比形态（record:engine-fixtures 产物 schema v1）。 */
+/** fixture 的白名单可比形态（子代理:engine-fixtures 产物 schema v1）。 */
 interface EngineProtocolFixture {
   schemaVersion: number;
   engineId: string;
@@ -309,7 +309,7 @@ describe("协议黑盒：fixture 回放结构等价（基线三层①）", () =>
     }
   });
 
-  it("录制产物回放校验：recorded.fixture.json（record:engine-fixtures 产物）结构不变量", async () => {
+  it("录制产物回放校验：recorded.fixture.json（子代理:engine-fixtures 产物）结构不变量", async () => {
     // 录制/复跑闭环（设计 §4）：录制脚本产物 schemaVersion 1 + 脱敏不变量 +
     // 事件通知 seq 单调 + 反向通道覆盖。真机引擎录制时产物替换本文件即可把同一
     // 套结构断言升格为该引擎的协议层基线（不逐字段 diff 正文）。

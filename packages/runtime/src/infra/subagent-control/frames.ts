@@ -69,7 +69,7 @@ export type EngineLaunchSpecWire = {
   parentSubagentId?: string
   depth?: number
   /**
-   * 本通道的自申报 record id（可选 wire 扩展，设计帧表未列）：channel 树的父链挂点——
+   * 本通道的自申报子代理 id（可选 wire 扩展，设计帧表未列）：channel 树的父链挂点——
    * 嵌套通道以 parentSubagentId 指向父通道的 subagentId 建树（递归收割的登记面）。缺省
    * null：该通道无树挂点，收割依赖进程组 + 连接 fan-out 的结构性保证（嵌套 task pi
    * 死亡必关其连接）。

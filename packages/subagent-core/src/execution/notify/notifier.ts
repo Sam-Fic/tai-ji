@@ -59,15 +59,15 @@ export const NOTIFY_CUSTOM_TYPE = SUBAGENT_BG_NOTIFY_CUSTOM_TYPE;
 // ============================================================
 
 /**
- * notify 门的 record 状态入参（永久会话模型 §3.2.7 通知 gate 的判据源，
- * 全部从 SubagentState 同名字段直传——调用点 `notifyGateAllowsDelivery(record)`）。
- * [B5 对齐] 字段名 = record 内存字段名（reopenGeneration / turnIndex）——gate 直传
- * record（结构化类型无编译护栏），入参名漂移成死读点会让 currentEpoch/inboundTurn
- * 恒 `?? 0`，带放弃标记的 record 全部通知被吞（cancel 后续聊新回合成功通知静默丢失，
+ * notify 门的子代理状态入参（永久会话模型 §3.2.7 通知 gate 的判据源，
+ * 全部从 SubagentState 同名字段直传——调用点 `notifyGateAllowsDelivery(子代理)`）。
+ * [B5 对齐] 字段名 = 子代理内存字段名（reopenGeneration / turnIndex）——gate 直传
+ * 子代理（结构化类型无编译护栏），入参名漂移成死读点会让 currentEpoch/inboundTurn
+ * 恒 `?? 0`，带放弃标记的子代理全部通知被吞（cancel 后续聊新回合成功通知静默丢失，
  * 攻击视角二 MF-5 根因）。
  */
 export interface NotifyGateRecordState {
-  /** record 当前世代（标记判定的比较基准——非标记槽世代；跨世代重复帧由
+  /** 子代理当前世代（标记判定的比较基准——非标记槽世代；跨世代重复事件由
    *  notifyId（id:epoch:round）投递日志判重承接）。 */
   readonly reopenGeneration?: SubagentReopenGeneration;
   /** 放弃回合标记（gate 判据，单槽）：abort（cancel / 编排性关闭打断）时置在途回合。 */
@@ -84,12 +84,12 @@ export interface NotifyGateRecordState {
  * 防双发），判据源 = 「放弃标记」单维（收尾/静默场景由放弃回合标记 + 回合身份检查 +
  * notifyId 记录集三层承接——原 intent=archived 静默 gate 随 intent 概念删除退役）：
  *
- *   放弃回合标记命中 → 阻断（承接原 cancelled 阻断防双发）。比较基准 = record 当前
+ *   放弃回合标记命中 → 阻断（承接原 cancelled 阻断防双发）。比较基准 = 子代理当前
  *   epoch，非标记槽 epoch——reopen 后标记残留旧 epoch，按标记槽比较会把新世代
  *   全部正常回合通知吞掉：标记非空、标记槽世代 = 当前世代且回注回合 ≤ 标记回合 → 丢弃。
- *   标记槽世代 ≠ 当前世代（reopen 残留）→ 标记自然失效；跨世代重复帧的最终防线 =
+ *   标记槽世代 ≠ 当前世代（reopen 残留）→ 标记自然失效；跨世代重复事件的最终防线 =
  *   notifyId（id:epoch:round）投递日志判重（reopen 前最后回合必已同步写入记录，晚到
- *   回注必为重复帧——设计 §3.2.7 论证）。
+ *   回注必为重复事件——设计 §3.2.7 论证）。
  *
  * [v13.1 D1] 收尾回合豁免概念随 closeAfterRound 挂起机制删除而退役：close 在途执行
  * 改为忙时拒绝，不存在「等待收尾回合的 close」——门的判据收敛为放弃回合标记单维。
@@ -98,7 +98,7 @@ export interface NotifyGateRecordState {
  *
  * 正常回合通知不该被旧标记吞的论证（为何比较 record.turnIndex 而非标记槽）：正常回合 N
  * settle 后 turnIndex 已推进（settleTurn +1），回注回合 = record.turnIndex > 标记回合 →
- * 放行，重复帧由 notifyId 去重兜底；只有「被显式放弃的回合」才进标记（stopReason 单值会被
+ * 放行，重复事件由 notifyId 去重兜底；只有「被显式放弃的回合」才进标记（stopReason 单值会被
  * 新回合覆盖，无法承载 per-round 终局）。
  *
  * 消费方：Continuation 成功/失败分支双闸 + drain 丢弃通知 + 泛化派发主干尾部
@@ -109,7 +109,7 @@ export function notifyGateAllowsDelivery(
 ): boolean {
   const currentEpoch = state.reopenGeneration ?? 0;
   // 标记槽在当前世代且回注回合 ≤ 标记回合 → 丢弃（防双发）。标记槽世代 ≠
-  // 当前世代（reopen 残留）→ 标记自然失效，跨世代重复帧由 notifyId 去重承接。
+  // 当前世代（reopen 残留）→ 标记自然失效，跨世代重复事件由 notifyId 去重承接。
   const mark = state.lastAbandonedTurn;
   if (mark != null && mark.reopenGeneration === currentEpoch) {
     const inboundTurn = state.turnIndex ?? 0;
@@ -127,7 +127,7 @@ const notifyLogger = getLogger("subagents");
  * （notify-reconcile）都满足）。
  */
 export interface NotifyIdParts {
-  /** record id（幂等键主干）。 */
+  /** 子代理 id（幂等键主干）。 */
   readonly id: string;
   /** 当前回合（!= null 时键带回合段）。 */
   readonly turn?: number;
@@ -171,7 +171,7 @@ export interface BgNotifyRecord {
   /** L2 关闭原因子枚举（仅 status="closed" 时有意义）。内部诊断 + turnOutcome 兜底派生输入。 */
   closedReason?: SubagentClosedReason;
   /**
-   * 终态三态对外语义（U3 C-outcome）。notify() 派生视图边界物化：closed 入参缺省时按
+   * 终态三态对外语义（U3 C-outcome）。notify() 派生视图边界定值：closed 入参缺省时按
    * deriveSettlementOutcome(closedReason, error) 兜底填充（所有可达流程下与 completeLegacyClosed
    * 冻结的 record.settlementOutcome 等价——toNotifyRecord 构造点在 completeLegacyClosed 之后；
    * 该构造点属 U3 领地外，不透传本字段）。buildLlmContent 与 bg-notify-render 只读本字段。
@@ -201,9 +201,9 @@ export interface BgNotifyRecord {
   /** [wave2 → modeless 波1] 子 agent session 文件路径（全文恢复通道）。
    *  全体透传（toNotifyRecord 无条件携带）——通知末尾追加
    *  "Full transcript: <path>" 指针行，父 LLM 可按需读全文；万物可续下每个
-   *  record 都要能被 message/fork 定位。缺失时 buildLlmContent 省略整行。 */
+   *  子代理都要能被 message/fork 定位。缺失时 buildLlmContent 省略整行。 */
   sessionFile?: string;
-  /** [U2] 通知身份键（派生视图边界物化 = dedupe key：`id` / `id:round`；[U5 / §3.2.3]
+  /** [U2] 通知身份键（派生视图边界定值 = dedupe key：`id` / `id:round`；[U5 / §3.2.3]
    *  世代>0 时扩为 `id:epoch:round` / `id:epoch`（无回合形态——reopen 后第二次
    *  close 不与首回合 close 撞键，世代 0 恒旧格式，磁盘记录集零迁移；数字段格式不变）。
    *  投递日志条目 / 回执匹配 / 幂等判重共用——details 携带（不进文案，G4 字节锁定
@@ -235,7 +235,7 @@ export interface BgNotifyRecord {
    * 失败回合（failure 非空非 user.cancelled）写失败摘要 + cause + 恢复指引；中止回合
    * （user.cancelled / aborted 停因）写「本回合被中止」+ 来源；被接管回合
    * （promptDisposition=handled）写接管事实；正常回合带结果正文（空正文写「本回合
-   * 完成，无文本输出」——UC-15）。缺省 = 回合落定缺席（迁移期回落帧），文案回落
+   * 完成，无文本输出」——UC-15）。缺省 = 回合落定缺席（迁移期回落事件），文案回落
    * 既有形态。 */
   lastTurnFailure?: FailureCause;
   lastTurnStopReason?: "stop" | "error" | "aborted";
@@ -334,7 +334,7 @@ function buildTurnReplyContent(record: BgNotifyRecord): string {
     );
   }
   if (record.error !== undefined) {
-    // ③' 迁移期回落：回合失败但回合落定分类缺席（旧格式 record / 合成失败）——如实出
+    // ③' 迁移期回落：回合失败但回合落定分类缺席（旧格式子代理 / 合成失败）——如实出
     // 失败形态，禁落 ⑤「completed」把失败回合包装成成功应答（判定输入 = error 字段
     // 非空；分类事实在场时走 ③ 结构化文案）。
     return `Subagent "${agent}" (${id})${turnLabel} failed: ${record.error}\n\n${FAILURE_RECOVERY_TAIL}${transcriptTail(record)}`;
@@ -366,14 +366,14 @@ function buildLlmContent(record: BgNotifyRecord): string {
   const id = record.id;
   // [wave2 指针行 → modeless 波1] 回合通知携带本回合增量，异步 flush 窗口丢失时不可
   // 重发，恢复通道是 session 文件全文。全体透传 sessionFile（万物可续——每个
-  // record 都要能被 message/fork 定位）；cancelled/gc-failed 不追加（无成功结果
+  // 子代理都要能被 message/fork 定位）；cancelled/gc-failed 不追加（无成功结果
   // 可读，指针无意义）；缺失时省略整行（追加空串 = 输出逐字节不变）。
   const transcriptPointer = record.sessionFile
     ? `\n\nFull transcript: ${record.sessionFile}`
     : "";
   switch (record.status) {
     case "closed": {
-      // U3 C-outcome：终态文案只读 turnOutcome（notify() 派生视图边界已物化；?? 兜底为防御
+      // U3 C-outcome：终态文案只读 turnOutcome（notify() 派生视图边界已定值；?? 兜底为防御
       // 完整性——单一权威函数，非同构重写）。判定先于 patchFile——失败回合也会写
       // patchFile（doFinalizeRecord Step 0 对 worktreeHandle 无条件 collectPatch），
       // failed 分支不展示 patch 提示，否则 worktree 失败并存时 LLM 被告知 completed
@@ -456,7 +456,7 @@ function createDirectSendHandle(port: DeliveryPort): DeliveryHandle {
  * 送达凭据、重启差集重放均在端口侧（本函数零时机代码）。端口缺席：降级直发兜底
  * （createDirectSendHandle）+ warn 留痕 + 诊断计数（per-notifier 首次 + 计数递增
  * 限流——降级是装配级状态而非逐条通知事件）。
- * 本函数职责：BgNotifyRecord → 预格式化 content + notifyId 物化。
+ * 本函数职责：BgNotifyRecord → 预格式化 content + notifyId 生成。
  *
  * @param host 宿主能力注入（直发兜底的 sendMessage）
  * @returns BgNotifier 接口
@@ -629,11 +629,11 @@ export function createNotifier(host: NotifierHost): BgNotifier {
     notify(record: BgNotifyRecord): void {
       if (disposed) return;
 
-      // U3 C-outcome：派生视图边界物化 outcome——closed payload 缺省时按单一权威
+      // U3 C-outcome：派生视图边界定值 outcome——closed payload 缺省时按单一权威
       // deriveSettlementOutcome 兜底填充，content 与 details（GUI pane 消费）均携带一等 outcome；
       // 所有可达流程下与 record.settlementOutcome 等价（toNotifyRecord 在 completeLegacyClosed 之后
-      // 构造）。running（回合通知）语义上无 outcome，不物化。消源自 record 的浅拷贝
-      // ——不改写入方对象（BgNotifyRecord 由调用方持有）。notifyId 同批物化（U2：
+      // 构造）。running（回合通知）语义上无 outcome，不定值。消源自子代理的浅拷贝
+      // ——不改写入方对象（BgNotifyRecord 由调用方持有）。notifyId 同批生成（U2：
       // dedupe key 与记录集身份键同源，details 携带供回执匹配）。
       // notifyId 构造（单一导出 buildNotifyId——主路径与补投路径共用，RL8）：
       // dedupKey 显式覆盖优先（drain 丢弃通知等派生通知的独立去重身份），缺省 =

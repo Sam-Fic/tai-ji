@@ -38,7 +38,7 @@ const logger = getLogger("subagents");
 /** 组边沿六原语词表（词汇与发射点归 domain/group-types；此处 re-export 供消费方同源引用）。 */
 export type { MemberEdgeKind };
 
-/** 边沿载荷：record 的判据子集（store 传 SubagentState 本体，结构满足本形）。 */
+/** 边沿载荷：子代理的判据子集（store 传 SubagentState 本体，结构满足本形）。 */
 export interface MemberEdgeRecord { // oe-exempt:20261214:framework:store 边沿载荷判据子集（SubagentState 结构满足——域契约单实现合法）
   readonly id: string;
   readonly groupId?: string;
@@ -111,7 +111,7 @@ export function readGroupLedger(entries: readonly unknown[]): GroupLedgerView {
   };
 }
 
-/** 账本折叠态（三类条目逐帧累加；闭包 → 显式 ctx 传参，逐条目拆分）。 */
+/** 账本折叠态（三类条目逐事件累加；闭包 → 显式 ctx 传参，逐条目拆分）。 */
 interface GroupLedgerFold {
   coveredByGroup: Map<string, Set<string>>;
   deliveriesByGroup: Map<string, Map<string, number>>;
@@ -119,7 +119,7 @@ interface GroupLedgerFold {
   groupMembersByOutboxId: Map<string, { groupId: string; members: unknown }>;
 }
 
-/** [readGroupLedger 拆分] 单条目派发（三类 customType 逐帧归并；陌生类型忽略）。 */
+/** [readGroupLedger 拆分] 单条目派发（三类 customType 逐事件归并；陌生类型忽略）。 */
 function applyGroupLedgerEntry(fold: GroupLedgerFold, entry: Record<string, unknown>): void {
   if (entry.customType === SUBAGENT_GROUP_NOTIFY_CUSTOM_TYPE) {
     applyLedgerNotifyEntry(fold, entry);
@@ -246,7 +246,7 @@ export interface GroupTrackerDeps { // oe-exempt:20261214:framework:tracker 依�
 /**
  * 组跟踪器：成员表（按 groupId）+ 边沿 upsert + due 判定 + 交付触发。
  *
- * 归属判据（G4）：parentSubagentId === baselineSubagentId——跨派发者 / 跨进程树的 record
+ * 归属判据（G4）：parentSubagentId === baselineSubagentId——跨派发者 / 跨进程树的子代理
  * 不进本派发者的组（组键 = (派发者, groupId)，不同派发者可同名）。
  */
 export class GroupTracker {
@@ -297,7 +297,7 @@ export class GroupTracker {
   private handleEdge(record: MemberEdgeRecord, edge: MemberEdgeKind): void {
     // G4 归属判据消费谓词单源（isGroupMemberOfOwnBaseline——与通知漏斗 / 对账候选
     // 共用同一实现，防三处手写漂移）：groupId 非空且 parentSubagentId === baseline。
-    // 跨派发者 / 跨进程树的 record 不进本派发者的组（组键 = (派发者, groupId)，不同
+    // 跨派发者 / 跨进程树的子代理不进本派发者的组（组键 = (派发者, groupId)，不同
     // 派发者可同名）。谓词命中同时窄化 groupId 为 string（判据含空串拒绝）。
     if (!isGroupMemberOfOwnBaseline(record, this.deps.baselineSubagentId())) return;
     const groupId = record.groupId;
@@ -380,7 +380,7 @@ export class GroupTracker {
     this.deliveredKeys.add(notifyId);
   }
 
-  // ── 边沿记录的展示字段读取（record 本体经边沿传入时是 SubagentState；
+  // ── 边沿记录的展示字段读取（子代理本体经边沿传入时是 SubagentState；
   // fold 重建路径在 rebuildGroupMembers 内组装同形事实——两处字段语义一致）。──
   private slugOf(record: MemberEdgeRecord): string {
     const slug = (record as { slug?: unknown }).slug;
@@ -401,8 +401,8 @@ export class GroupTracker {
 /**
  * 从事件流 fold 重建本派发者的组成员表（session_start 对账的事实重建源）。
  *
- * 扫描 recordsDir 全部 `.events` 文件 → fold → 首帧 identity.groupId 在场且
- * parentSubagentId === baseline 的 record 入表。崩溃即空闲恢复规则与 store 磁盘重建
+ * 扫描 recordsDir 全部 `.events` 文件 → fold → 首事件 identity.groupId 在场且
+ * parentSubagentId === baseline 的子代理入表。崩溃即空闲恢复规则与 store 磁盘重建
  * 单规则同源（MF-1）：fold 仍 running 的成员 = 本世代在途回合已死（进程生死二态）→
  * 按 idle + interrupted-by-restart 建表（restart 族不跳过——设计 §6.3，重启后显式上报）。
  * 读失败（ENOENT / 权限）跳过该文件——宽容读侧，漏员不炸对账。
@@ -461,7 +461,7 @@ function parseSubagentEventLines(content: string): SubagentEvent[] {
 
 /** [trackedMemberOf 拆分] 停因选择（攻击轮 A2）：settled（收终事实）优先于 turnReceipt（过程事实）；
  *  fold 仍 running = 本世代在途回合已死 → interrupted-by-restart。完成过回合后被中断的成员
- *  （fold 同持两帧）必须报中断停因，报成回合停因会把中断伪装成 ok。 */
+ *  （fold 同持两事件）必须报中断停因，报成回合停因会把中断伪装成 ok。 */
 function memberStopReasonOf(foldState: SubagentEventFoldState): string | undefined {
   if (foldState.status === "running") return "interrupted-by-restart";
   return foldState.settled?.stopReason ?? foldState.turnReceipt?.stopReason;

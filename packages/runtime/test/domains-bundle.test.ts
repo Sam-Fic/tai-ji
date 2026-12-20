@@ -4274,7 +4274,7 @@ describe('plugin-hooks e2e — Worker host (plugin-bootstrap.handleMessage)', ()
     const invokeSpy = vi.spyOn(harness.service.rpcServer, 'invoke')
     // [pi1-disposition-chat-flow D7①] context 用 event-interpreter 平铺形态（bridge 包装
     // 形状分支已随退役删除；生产调用形态 = { event, ...payload }）
-    // ExecuteHookFn 的 context 形参是宽松 Record（event-interpreter 生产路径传平铺对象，
+    // ExecuteHookFn 的 context 形参是宽松子代理（event-interpreter 生产路径传平铺对象，
     // 经组合根注入绕过 HookContext 严格注解）；直调 service 方法同形态，cast 对齐。
     const result = await harness.service.executeHooks('onPiEvent', {
       event: 'agent_start',
@@ -5312,7 +5312,7 @@ describe('Entry 失效订阅四路清理接线', () => {
 describe('组合根 onRecordEntriesInvalidated 两路注入', () => {
   const source = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8')
 
-  it('session 路径保留：invalidateRecordEntries 仍在注入体内（record 三族行为不受扰）', () => {
+  it('session 路径保留：invalidateRecordEntries 仍在注入体内（子代理三族行为不受扰）', () => {
     expect(source).toContain('sessionService.invalidateRecordEntries(sid, customType)')
   })
 
@@ -7478,7 +7478,7 @@ describe('workflow-extractor', () => {
  * workflow-extractor 测试（[ADR-0095] v1 读侧删除后的骨架契约）。
  *
  * 提取器已不再从 entry 派生 WorkflowRunRecord（workflow 列表唯一数据源 =
- * events-projection 的 record 流 fold + v2 注册/终态条目）——本文件锚定
+ * events-projection 的子代理流 fold + v2 注册/终态条目）——本文件锚定
  * session-file-extraction 共享骨架的读失败分级与预检语义，以及「历史格式条目
  * （v1 快照 / v2 条目 / workflow-state-link 指针）恒不产出」的删除回归。
  */
@@ -7523,10 +7523,10 @@ describe('extractWorkflowsFromSessionFile', () => {
     expect(records).toEqual([])
   })
 
-  // [ADR-0095] 删除回归：历史格式条目（workflow-record v1 全量快照 / v2 注册条目 /
-  // workflow-state-link 指针）一律不派生 records——v1 读侧删除后冷路径恒空，
+  // [ADR-0095] 删除回归：历史格式条目（workflow-子代理 v1 全量快照 / v2 注册条目 /
+  // workflow-state-link 指针）一律不派生子代理——v1 读侧删除后冷路径恒空，
   // 历史 run 从本提取器数据范围退空即预期行为（列表数据源 = events-projection 派生视图）。
-  it('历史格式条目（v1 快照 / v2 条目 / state-link 指针）恒不产出 records', () => {
+  it('历史格式条目（v1 快照 / v2 条目 / state-link 指针）恒不产出子代理', () => {
     const snapshot = {
       v: 'wf-run-v2',
       runId: 'wf-hist',
@@ -7921,7 +7921,7 @@ describe('SessionService.getSubagentHistory engine routing (P5)', () => {
     else process.env.TAIJI_AGENT_DATA_DIR = prevDataDir
   })
 
-  it('routes zcode record to the engine chain (tier3 outcome-only)', async () => {
+  it('routes zcode 子代理 to the engine chain (tier3 outcome-only)', async () => {
     writeFileSync(
       join(tempDir, 'main.jsonl'),
       `${subagentRegisteredEntry()}\n${subagentSettledEntry({
@@ -7939,7 +7939,7 @@ describe('SessionService.getSubagentHistory engine routing (P5)', () => {
     expect(messages[1]?.content).toBe('routed outcome')
   })
 
-  it('routes zcode record to journal tier when journal exists inside engines root', async () => {
+  it('routes zcode 子代理 to journal tier when journal exists inside engines root', async () => {
     const poolDir = join(tempDir, 'engines', 'zcode', 'reviewer')
     mkdirSync(poolDir, { recursive: true })
     const eventsPath = join(poolDir, 'journal-bg-route-1.jsonl')
@@ -7966,14 +7966,14 @@ describe('SessionService.getSubagentHistory engine routing (P5)', () => {
     expect(messages[1]?.content).toBe('journal answer')
   })
 
-  it('keeps pi records on the existing JSONL chain (sessionFile missing → [])', async () => {
-    // pi record（无 engine 字段）：路由段落回现有链——sessionFile 为 null 时现有行为 = []
+  it('keeps pi 子代理 on the existing JSONL chain (sessionFile missing → [])', async () => {
+    // pi 子代理（无 engine 字段）：路由段落回现有链——sessionFile 为 null 时现有行为 = []
     // （v2 终态条目缺席 ⇒ engine/sessionFile 均缺省）
     writeFileSync(join(tempDir, 'main.jsonl'), `${subagentRegisteredEntry()}\n`, { flag: 'a' })
 
     const svc = createSvc(tempDir)
-    // 现有链路读取了主 session 文件（派生视图冷启动流式扫描定位 record）——路由前置
-    // 数据范围真实经过了会话文件读取（record 命中即文件已读，路由确实落在 pi 分支）
+    // 现有链路读取了主 session 文件（派生视图冷启动流式扫描定位子代理）——路由前置
+    // 数据范围真实经过了会话文件读取（子代理命中即文件已读，路由确实落在 pi 分支）
     const subagents = await svc.getSubagents(MAIN_SESSION_ID_m2)
     expect(subagents.records.map((r) => r.subagentId)).toEqual(['bg-route-1'])
     expect(subagents.records[0]?.engine).toBeUndefined()
@@ -8105,7 +8105,7 @@ describe('normalizeSubagentStatus（[U6] 两态直出 + legacy 展示位合成�
 // ← workspace-network-bundle.test.ts
 // ======================================================================
 
-/** setPinned/defaultSessionDir 用例共用的最小 store stub（record/list 透传已在上组覆盖） */
+/** setPinned/defaultSessionDir 用例共用的最小 store stub（子代理/list 透传已在上组覆盖） */
 function storeStub(): RecentWorkspacesStore {
   return {
     record: vi.fn(),
@@ -8368,29 +8368,29 @@ describe('WorkspaceService — behavior', () => {
     service = new WorkspaceService(mockStore)
   })
 
-  it('record delegates to store.record', () => {
+  it('子代理 delegates to store.record', () => {
     service.record('/project/test')
     expect(mockStore.record).toHaveBeenCalledWith('/project/test')
   })
 
-  it('record skips empty string (INV-1 primary guard)', () => {
+  it('子代理 skips empty string (INV-1 primary guard)', () => {
     service.record('')
     expect(mockStore.record).not.toHaveBeenCalled()
   })
 
   // 方案 A homedir 检查（自 workspace-service-homedir.test.ts 并入）：
   // homedir 是失效 cwd 的兜底目标，作为「最近工作区」无记录价值——service 层堵死。
-  it('record(homedir) → store.record 不被调用（方案A homedir 检查）', () => {
+  it('record(homedir) → store.record不被调用（方案A homedir 检查）', () => {
     service.record(homedir())
     expect(mockStore.record).not.toHaveBeenCalled()
   })
 
-  it('record skips whitespace-only string (INV-1 primary guard)', () => {
+  it('子代理 skips whitespace-only string (INV-1 primary guard)', () => {
     service.record('   ')
     expect(mockStore.record).not.toHaveBeenCalled()
   })
 
-  it('record skips undefined (INV-1 primary guard)', () => {
+  it('子代理 skips undefined (INV-1 primary guard)', () => {
     service.record(undefined as unknown as string)
     expect(mockStore.record).not.toHaveBeenCalled()
   })
@@ -10819,7 +10819,7 @@ describe('event-adapter：agent_settled → record-reconcile-trigger（组合注
     ])
   })
 
-  it('entry_appended（record 主信号）不追加对账触发（对账路径不挂 entry 级信号）', () => {
+  it('entry_appended（子代理主信号）不追加对账触发（对账路径不挂 entry 级信号）', () => {
     const out = translate(
       { type: 'entry_appended', entry: { type: 'custom', customType: 'subagent-record' } } as unknown as PiEvent,
       's1',
@@ -11062,7 +11062,7 @@ describe('MessageDispatcher occupancy 挂点', () => {
     const workspace = { record: vi.fn() } as unknown as WorkspaceService
     const publish = vi.fn((_sid: string, msg: ServerMessage) => { seq.push(`frame:${msg.type}`) })
     // [u2 投递所有权内核] 出站交接经内核适配层（dispatcher 只提交；交接异步）——fixture 按真实
-    // 装配接内核（session 视图 / ensureActive / workspace.record 与组合根同源）
+    // 装配接内核（session 视图 / ensureActive / workspace.record与组合根同源）
     const registry = createSessionDeliveryRegistry({
       getSession: (sid) => svc.getSession(sid),
       ensureActive: svc.ensureActive as (sid: string) => Promise<IPiEngine>,
@@ -11084,7 +11084,7 @@ describe('MessageDispatcher occupancy 挂点', () => {
     const frames = occupancyFrames(publish)
     expect(frames).toEqual([{ sessionId: 's1', turn: 'dispatching', compacting: false, bash: false, handingOff: false }])
     // 帧序（[RT-4#10] 合并收尾）：occupancy 置位先于 prompt——RPC 往返窗内对预检/回收豁免
-    // 不再呈 idle；lastActiveAt/record 记账侧（D-18「成功才显示 working」）仍在 prompt
+    // 不再呈 idle；lastActiveAt/子代理记账侧（D-18「成功才显示 working」）仍在 prompt
     // 受理成功后（markSessionActive 尾置，occupancy 同值转移去重不二播）
     expect(seq.indexOf('prompt')).toBeGreaterThanOrEqual(0)
     expect(seq.indexOf('frame:session.occupancy')).toBeLessThan(seq.indexOf('prompt'))
@@ -11604,7 +11604,7 @@ describe('convertPiHistory - contentBlocks 到达顺序（循环内 push）', ()
 
   // ── custom message（pi CustomMessage，扩展经 sendMessage 注入）──
   describe('custom message（role:"custom"）', () => {
-    it('subagent-bg-notify 单条 → system + customType + bgNotify(单条 record)', () => {
+    it('subagent-bg-notify 单条 → system + customType + bgNotify(单条子代理)', () => {
       const raw = [
         {
           role: 'custom',
@@ -12873,9 +12873,9 @@ function makeHandler_m3() {
 
   const ctx = {
     send: vi.fn(),
-    // payload 用 unknown（非 Record<string, unknown>）：reply<T> 泛型让 payload 收窄为
+    // payload 用 unknown（非Record<string, unknown>）：reply<T> 泛型让 payload 收窄为
     // ServerMessageMap[T] union，组 A 把无 index signature 的 SkillCacheInvalidatedPayload 加进 union 后，
-    // 该 union 不再可赋值给 Record<string, unknown>（tsc 报 index signature 缺失）。unknown 类型安全
+    // 该 union 不再可赋值给Record<string, unknown>（tsc 报 index signature 缺失）。unknown 类型安全
     // （不假装知道 payload 形状），replies.push 不受影响（数组元素类型含 unknown）。
     reply: vi.fn((_ws: unknown, id: string | undefined, type: string, payload: unknown) => {
       replies.push({ id, type, payload })

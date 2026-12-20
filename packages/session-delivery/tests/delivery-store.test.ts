@@ -1,6 +1,6 @@
 /**
  * v3 DeliveryStore 持久化存储端口契约（设计 unified-delivery §3.5.1 / §3.5.5）：
- * - persist 先于投递尝试（耐久承诺先于投递，与记录集 record 先于 deliver 同律）
+ * - persist 先于投递尝试（耐久承诺先于投递，与记录集子代理先于 deliver 同律）
  * - 终局 delivered / cancelled 时 ack（含 drain 全量终局）
  * - persist 失败 = 承诺未落 → 拒收（send rejected / sendChecked throw），不投递
  * - forget 失败 discard（无终局语义的记录无痕移除）/ retain 失败记录保留
@@ -48,7 +48,7 @@ describe('DeliveryStore 契约：persist 先于投递尝试', () => {
     }
   })
 
-  it('record 携带重建投递所需最小信息（id/lane/payload/intent/anchor）', () => {
+  it('子代理携带重建投递所需最小信息（id/lane/payload/intent/anchor）', () => {
     const { store, port } = makeStoreWithPort()
     const handle = createDelivery(port, { store })
     try {

@@ -24,7 +24,7 @@
 
 /** Worker bootstrap 需要的 workerData 载荷（ctx 在宿主侧已冻结为只读）。 */
 export type WorkerDataPayload = {
-	/** 完整单文件脚本源码（首帧快照；resume 只认首帧，绝不读磁盘现行文件）。 */
+	/** 完整单文件脚本源码（首事件快照；resume 只认首事件，绝不读磁盘现行文件）。 */
 	scriptSource: string;
 	/** 经 @pi-meta parameters 校验后的纯业务只读入参。 */
 	args: Record<string, unknown>;

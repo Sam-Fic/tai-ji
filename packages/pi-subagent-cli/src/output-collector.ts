@@ -96,7 +96,7 @@ export function isEngineSpawnDeliveryErrorMsg(msg: string | undefined): boolean 
  * 改由收尾边沿结构化事实一次产出（classifyFailureCause → FailureCause 判别联合），
  * 本函数不再参与 outcome 生产路径。保留导出 = 存量跨包测试（subagent-core
  * execute-agent-call.test.ts）仍 import 其词表谓词；全量删除随设计 §3.4 枚举清理项
- * （RunErrorCode failureKind 成员族与 record 侧 failureKind 字段同批清理）执行。
+ * （RunErrorCode failureKind 成员族与子代理侧 failureKind 字段同批清理）执行。
  */
 export function classifyFailureKind(
   msg: string | undefined,
@@ -396,7 +396,7 @@ export function describeKillFailure(err: unknown): string {
 // Result 收集
 // ============================================================
 
-/** collectOutcome 的入参（session 身份 + 执行控制字段，执行内容从 record 读）。 */
+/** collectOutcome 的入参（session 身份 + 执行控制字段，执行内容从子代理读）。 */
 export interface CollectResultArgs {
   startTime: number;
   success: boolean;
@@ -430,7 +430,7 @@ export interface CollectResultArgs {
   /**
    * [P5 统计] 最终尝试的 turns 切片基（auto_retry_start 边界处的 turns 数）：
    * usage 聚合只取切片之后的 turns——回合落定 usage 记最终尝试值，失败尝试 usage
-   * 不再静默计入（可经 record 事件流查询）。undefined = 无重试，全量聚合。
+   * 不再静默计入（可经子代理事件流查询）。undefined = 无重试，全量聚合。
    */
   finalAttemptTurnBase?: number;
   /** [P5 统计] auto_retry_start 帧计数（重试波次，随 outcome 上报可见）。 */

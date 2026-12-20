@@ -3,11 +3,11 @@
  * u-runtime-rpc）：
  *
  * - 注册点：SessionMessageHandler routes 认领 session.getSubagentStreamState
- * - found true 分支：进行中 record → reply 原样透传 tee 三元组（found/msgSeq/lastDeltaSeq/lines）
+ * - found true 分支：进行中子代理 → reply 原样透传 tee 三元组（found/msgSeq/lastDeltaSeq/lines）
  * - record 路由：record-a / record-b 交替请求各自返回，非本 record 请求不串；
  *   跨 sessionId 请求（subagentId 在管但归属不一致）→ found:false
- * - found false 分支：未知 record（无在管 tee）→ 缺省形态 0/0/[]；
- *   已定稿 record（source 报 found:false）→ 原样透传；
+ * - found false 分支：未知子代理（无在管 tee）→ 缺省形态 0/0/[]；
+ *   已定稿子代理（source 报 found:false）→ 原样透传；
  *   数据源未注入（存量测试构造形态）→ found:false 且不抛
  *
  * 装置：真实 SessionService（桩集仿 session-service-background-task.test.ts createSetup
@@ -147,10 +147,10 @@ describe('SessionMessageHandler.handles（subagent-stream-state 域）', () => {
   })
 })
 
-// ── found true 分支 + record 路由 ─────────────────────────────────
+// ── found true 分支 + 子代理路由 ─────────────────────────────────
 
-describe('session.getSubagentStreamState：found true 与 record 路由', () => {
-  it('进行中 record → tee 三元组原样透传（found true 分支）', async () => {
+describe('session.getSubagentStreamState：found true 与子代理路由', () => {
+  it('进行中子代理 → tee 三元组原样透传（found true 分支）', async () => {
     const service = createService()
     service.setSubagentStreamStateSource(fakeSource)
     const ctx = mockContext(service)
@@ -160,7 +160,7 @@ describe('session.getSubagentStreamState：found true 与 record 路由', () => 
     expect(payload).toEqual(STATE_A)
   })
 
-  it('record-a / record-b 交替请求各自返回（非本 record 请求不串）', async () => {
+  it('record-a / record-b 交替请求各自返回（非本子代理请求不串）', async () => {
     const service = createService()
     service.setSubagentStreamStateSource(fakeSource)
     const ctx = mockContext(service)
@@ -189,7 +189,7 @@ describe('session.getSubagentStreamState：found true 与 record 路由', () => 
 // ── found false 分支 ──────────────────────────────────────────────
 
 describe('session.getSubagentStreamState：found false', () => {
-  it('未知 record（无在管 tee，source undefined）→ 缺省形态 0/0/[]', async () => {
+  it('未知子代理（无在管 tee，source undefined）→ 缺省形态 0/0/[]', async () => {
     const service = createService()
     service.setSubagentStreamStateSource(fakeSource)
     const ctx = mockContext(service)
@@ -199,7 +199,7 @@ describe('session.getSubagentStreamState：found false', () => {
     expect(payload).toEqual({ found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [] })
   })
 
-  it('已定稿 record（source 报 found:false）→ 原样透传不加工', async () => {
+  it('已定稿子代理（source 报 found:false）→ 原样透传不加工', async () => {
     const service = createService()
     service.setSubagentStreamStateSource(fakeSource)
     const ctx = mockContext(service)

@@ -62,7 +62,7 @@
 //
 // ==================== 关联键总纲 ====================
 // runId = 渲染与事件路由键（event / streamDelta / askUser）；subagentId =
-// record 镜像键（childSpawned / childStateChanged）；新通道/新事件按消费方选键，
+// 子代理镜像键（childSpawned / childStateChanged）；新通道/新事件按消费方选键，
 // 注释点名消费方。
 //
 // ==================== 存量落位 / 遗留清单 + 重审触发条件 ====================

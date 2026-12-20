@@ -7,7 +7,7 @@
  * 管线消亡）。
  *
  * 数据来源优先级：
- * 1. **自描述 `subagent-record` entry（W16 v1，权威）**：pi-subagent-workflow 在 record 状态
+ * 1. **自描述 `subagent-record` entry（W16 v1，权威）**：pi-subagent-workflow 在子代理状态
  *    迁移点（register/archive/reportSessionTransition）经 pi.appendEntry 落完整快照（customType
  *    常量 = @zhushanwen/subagent-core 的 SUBAGENT_RECORD_CUSTOM_TYPE，经 barrel 消费）。读取方无需逆向解析 toolCall/toolResult。
  * 2. **legacy 解析（降级兜底）**：无自描述 entry 命中（W16 改造前创建的旧 session）时走
@@ -125,7 +125,7 @@ function optNumber(v: unknown): number | undefined {
  * origin 字面量检查（H2 R3-1 修复：自描述派生透传 origin，renderer 侧栏计数 / 后台工作
  * 指示 / 列表桶按 `origin === 'workflow'` 负向过滤）。检查语义对齐 core subagent-store.ts
  * readEntryOriginFields：仅认 'tool' | 'workflow' 字面量，非法值/缺省 → undefined =
- * "tool" 语义（存量 record 零迁移）。
+ * "tool" 语义（存量子代理零迁移）。
  */
 function projectOrigin(v: unknown): 'tool' | 'workflow' | undefined {
   return v === 'workflow' || v === 'tool' ? v : undefined
@@ -411,7 +411,7 @@ function collectLegacyToolCalls(content: unknown[], toolCalls: Map<string, Legac
 /**
  * [legacy] 单个 content block → subagent start toolCall（非命中返回 null）。
  * agent 兜底对齐 pi-subagent-workflow DEFAULT_AGENT_NAME。LLM 没传 agent 时 pi 实际启动的就是
- * general-purpose，不是"未知"。真实值会在 record 合并时被 notify.agent 覆盖（见 agent 优先级链）。
+ * general-purpose，不是"未知"。真实值会在子代理合并时被 notify.agent 覆盖（见 agent 优先级链）。
  */
 function parseLegacyToolCallBlock(block: unknown): { id: string; info: LegacySubagentToolCall } | null {
   if (typeof block !== 'object' || block === null) return null
@@ -696,8 +696,8 @@ function listSubagentJsonlFiles(mainCwd: string): { dir: string; files: string[]
 
   let files: string[]
   try {
-    // [W1 / D3] 后缀白名单结构性忽略 *.events 文件族（record 事件文件无 .jsonl 后缀
-    // ——与 records 目录同 cwd 树相邻，防御性按后缀排除：误读会拿事件行当 session 行）
+    // [W1 / D3] 后缀白名单结构性忽略 *.events 文件族（子代理事件文件无 .jsonl 后缀
+    // ——与子代理目录同 cwd 树相邻，防御性按后缀排除：误读会拿事件行当 session 行）
     files = readdirSync(dir).filter(
       (f) => f.endsWith('.jsonl') && !f.endsWith('.finalized') && !f.endsWith('.events'),
     )

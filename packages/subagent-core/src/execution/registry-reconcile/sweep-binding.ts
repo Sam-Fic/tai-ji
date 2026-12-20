@@ -40,11 +40,11 @@ export function settlementEvidenceToRunState(state: RunSettlementEvidence): Supe
 }
 
 /**
- * [subagent-observability §3.3.4/§3.3.6 失联结清判定位] 轮收条停因 → 失联结清态
- * （reconcile-sweep 直通族的「在途被重启打断 → lost」事实判定位，走查补）：轮收条
- * 已写且停因 = 宿主重启打断族（interrupted-by-restart——崩溃重建单规则的无收条
- * 回落值；「失联清点轮收条补写」历史写点已退役，停因值由重建单规则承载）→
- * 该 record 的在途轮被宿主重启打断，其 pending
+ * [subagent-observability §3.3.4/§3.3.6 失联结清判定位] 轮回执停因 → 失联结清态
+ * （reconcile-sweep 直通族的「在途被重启打断 → lost」事实判定位，走查补）：轮回执
+ * 已写且停因 = 宿主重启打断族（interrupted-by-restart——崩溃重建单规则的无回执
+ * 回落值；「失联清点轮回执补写」历史写点已退役，停因值由重建单规则承载）→
+ * 该子代理的在途轮被宿主重启打断，其 pending
  * 债未经轮终发射点②结清 → 补结清为 lost（失联）。正常轮终（completed/failed——
  * 结清已随轮终发射点②完成）与其余形态归 active 不动。
  * 返回 undefined = 非失联形态（调用方回落既有分流）。
@@ -75,7 +75,7 @@ export interface ReconcileSweepBinding { // oe-exempt:20260928:framework:sweep �
 
 /**
  * 注册对账 sweep（发射点枚举⑤）：对「本 session register entry × 对应
- * record/run ∈ 终态集 ∪ 已离场/不存在」差集补发 unregister——appendEntry 权威落盘
+ * 子代理/run ∈ 终态集 ∪ 已离场/不存在」差集补发 unregister——appendEntry 权威落盘
  * （唯一写路径，不经 emit——写法论证见 reconcile-sweep.ts 头注）。[F2] 判据按类型
  * 分流：subagent 走 SubagentStore，workflow/畸形走共享判定核（findRunSettlementEvidence——[W2/V1 D6] 判据源改接 journal/manifest 终态证据），
  * bash 无收尾通道保守跳过（显式偏差 impl-plan §5）。触发点 = initSession（session
@@ -116,12 +116,12 @@ export function runPendingReconcileSweepForService(binding: ReconcileSweepBindin
           }
           return lostSettlementOf(disk.stopReason) ?? "active";
         }
-        // [W4 收敛] v2 收编 record 的第三级判据：v1 磁盘读侧（findLightById）不含
-        // 收编产物（events 帧 + manifest 派生视图），无本级时收编 record 落 missing 分支
+        // [W4 收敛] v2 收编子代理的第三级判据：v1 磁盘读侧（findLightById）不含
+        // 收编产物（events 事件 + manifest 派生视图），无本级时收编子代理落 missing 分支
         // 被误注销为 expired——注销词统一手术的修复点（与 run 侧 D6 判据源改接
         // findRunSettlementEvidence 同构：判据接终局证据，不接两态机持久化字段）。
         // [subagent-observability u3] 收编停因 = 宿主重启打断族（interrupted-by-restart）
-        // → 结清值 lost（失联结清判定位同款事实——收编 record 的在途轮同被重启打断，
+        // → 结清值 lost（失联结清判定位同款事实——收编子代理的在途轮同被重启打断，
         // 债未经轮终发射点②结清）；其余收编停因维持直通。
         const adoptedStopReason = binding.getStore().findAdoptedStopReasonSync(id);
         if (adoptedStopReason !== undefined) {
@@ -131,7 +131,7 @@ export function runPendingReconcileSweepForService(binding: ReconcileSweepBindin
       },
       // [F2] type=workflow 及畸形条目的收尾判据（设计 D2 sweep 判据补全——
       // 「终态集 ∪ 已离场/不存在」对 workflow run 同样成立）。
-      // [W2/V1 D6 判据源改接] 判据源 = journal run-settled 帧 ∨ manifest 终局条目
+      // [W2/V1 D6 判据源改接] 判据源 = journal run-settled 事件 ∨ manifest 终局条目
       //（经 [U1] 共享判定核 findRunSettlementEvidence）——两态机持久化快照字段
       // 退役（活体写点删除后 v2 run 的 state 快照永停 running，旧判据对全部 v2
       // run 永判 active = sweep 结构性静默失效）。判定矩阵保守侧（非终态/坏链/

@@ -1823,7 +1823,7 @@ describe('EventInterpreter · workflow 事件 → 派生缓存失效（W18 直�
       send,
       onRecordEntriesInvalidated: (sid, customType) => { invalidations.push({ sessionId: sid, customType }) },
       // [E28 收口] workflow 域边沿（tool-call-end / workflow-result）换 journal 收敛边沿：
-      // workflow2 不写主会话 workflow-record 条目，失效信号退役，改触发一次事件源核对。
+      // workflow2 不写主会话 workflow-子代理条目，失效信号退役，改触发一次事件源核对。
       onWorkflowJournalReconcile: (sid) => { journalReconciles.push(sid) },
     })
   }
@@ -1869,7 +1869,7 @@ describe('EventInterpreter · workflow 事件 → 派生缓存失效（W18 直�
   }
 
   // ── U1：workflow tool-call-end → 失效回调 ──────────────────────
-  it('U1: workflow tool-call-end → journal 收敛边沿（E28 后不再失效 workflow-record），不产 session.workflowUpdate 帧', () => {
+  it('U1: workflow tool-call-end → journal 收敛边沿（E28 后不再失效 workflow-子代理），不产 session.workflowUpdate 帧', () => {
     const interpreter = makeInterpreter('sid-wf')
 
     interpreter.interpret([

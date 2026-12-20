@@ -101,7 +101,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 		expect(() => readJournalEvents(path)).toThrow(/seq gap/);
 	});
 
-	it("首帧缺失（非 run.created 开场）→ JournalCorruptedError", () => {
+	it("首事件缺失（非 run.created 开场）→ JournalCorruptedError", () => {
 		const path = workflowRunJournalPath(ROOT_SID, RUN_ID, dir);
 		writeRawJournal(path, [secondFrameLine()]);
 		expect(() => readJournalEvents(path)).toThrow(JournalCorruptedError);
@@ -138,7 +138,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 		try {
 			const writer = new JournalWriter(path, 2);
 			await expect(writer.append({ type: "run.logged", level: "log", message: "will fail" } as never)).rejects.toThrow(/data_dir_unhealthy/);
-			// 失败尝试零落盘：文件字节无损，只有首帧
+			// 失败尝试零落盘：文件字节无损，只有首事件
 			const events = readJournalEvents(path);
 			expect(events.map((e) => e.seq)).toEqual([1]);
 			expect(readFileSync(path, "utf8").endsWith("\n")).toBe(true);

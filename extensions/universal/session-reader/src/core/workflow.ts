@@ -1,10 +1,10 @@
 // ============================================================
-// workflow 概览解析与渲染（w5 新增 → [D16③] record 流换源）
+// workflow 概览解析与渲染（w5 新增 → [D16③] 子代理流换源）
 // ============================================================
 //
 // 本文件消费 discovery/workflows.ts 的 readRunSnapshot（v1/旧指针档——返 unknown
 // 原始快照对象，NEW/OLD 双格式分支）与 record 流文本（[D16③] v2 档——recordPath
-// 锚点语义重定义为 record 流路径后的新数据源），把 unknown/事件流行类型化为
+// 锚点语义重定义为子代理流路径后的新数据源），把 unknown/事件流行类型化为
 // WorkflowOverview，再渲染为人类可读文本。零 IO：parseRunSnapshot /
 // parseRunRecordStream / renderWorkflowOverview 喂 mock 即可单测（w5
 // TC-wf-core-pure-logic，对齐 session-reader core/* 纯逻辑约定）。
@@ -74,7 +74,7 @@ export interface WorkflowOverview {
   runId: string
   /** WorkflowRef.stateFile 透传 */
   stateFile: string
-  /** NEW state.status / OLD 顶层 status / record 流派生视图（[D2] 三态：running | interrupted | done） */
+  /** NEW state.status / OLD 顶层 status / 子代理流派生视图（[D2] 三态：running | interrupted | done） */
   status: string
   /** details 格式标记（随 details.runs 透传给程序化消费方，文本渲染不读）。v2 读侧形状与 v1 一致（pi-subagent-workflow 8.x 一次性生命周期） */
   version: 'wf-run-v1' | 'wf-run-v2'
@@ -196,7 +196,7 @@ export function parseRunSnapshot(
     return parseNewRunSnapshot(snapshot, v, runId, stateFile)
   }
 
-  // [cleanup-legacy] OLD 格式（callCache 双轨）分支已删——旧 record 快照随旧引擎
+  // [cleanup-legacy] OLD 格式（callCache 双轨）分支已删——旧子代理快照随旧引擎
   // 退役，workflow_read 旧格式显式不兼容（对齐 B11④ 口径），返回 null。
   return null
 }
@@ -273,16 +273,16 @@ export function renderWorkflowOverview(overview: WorkflowOverview): string {
   return lines.join('\n')
 }
 
-// ---- parseRunRecordStream（[D16③] record 事件流 → WorkflowOverview）----
+// ---- parseRunRecordStream（[D16③] 子代理事件流 → WorkflowOverview）----
 
-/** record 事件流逐行宽容解析后的最小行视图（type 判别 + 载荷按需读）。 */
+/** 子代理事件流逐行宽容解析后的最小行视图（type 判别 + 载荷按需读）。 */
 interface RecordStreamLine {
   type: unknown
   ts?: unknown
   [key: string]: unknown
 }
 
-/** 流解析产物：run 装配侧（runId 透传 + stateFile=record 流路径）。 */
+/** 流解析产物：run 装配侧（runId 透传 + stateFile=子代理流路径）。 */
 interface RecordStreamFold {
   workflowName?: string
   startedAt?: number
@@ -315,7 +315,7 @@ function parseRecordStreamLine(line: string): RecordStreamLine | undefined {
 }
 
 /**
- * record 事件流 → WorkflowOverview（[D16③] 概览链换源；[D2]/[D3]/[D4] 词表）：
+ * 子代理事件流 → WorkflowOverview（[D16③] 概览链换源；[D2]/[D3]/[D4] 词表）：
  * - run-created：workflowName + startedAt（ISO 换算）；
  * - agent-started：call 行骨架（agentName / phase / 首见生效）；
  * - agent-settled：call 终局（outcome/durationMs + result 全文的 sessionFile/
@@ -480,7 +480,7 @@ interface JournalFoldState {
   }>
 }
 
-/** 单行 journal → Record（空行 / 坏行 / 非对象形状一律 undefined）。 */
+/** 单行 journal → 子代理（空行 / 坏行 / 非对象形状一律 undefined）。 */
 function parseJournalLine(line: string): Record<string, unknown> | undefined {
   const trimmed = line.trim()
   if (trimmed === '') return undefined

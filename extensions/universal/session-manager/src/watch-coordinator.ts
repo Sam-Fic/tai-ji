@@ -5,17 +5,17 @@
 //      P4 既有 emit 写侧零改动）+ 开表（watch fire-and-forget，不传 timeout——D2/P1）
 //   2. watch 应答处理：unregister（reason 原词 emit——pending-notifications 写侧经
 //      mapReasonToStatus 族映射落 status，4 个新 reason 的 default 误标防线就在那一跳，
-//      本侧不再预映射）+ 默认 record + 两例外（D3）：
-//        例外1 cancelled/orphaned → 静默（逐笔即时 unregister，不 record、不动死亡槽）；
-//        例外2 死亡新闻槽 (sessionId, deathSeq) 键去重 → 同键首条 record 死亡新闻 + fulfills N，
+//      本侧不再预映射）+ 默认子代理 + 两例外（D3）：
+//        例外1 cancelled/orphaned → 静默（逐笔即时 unregister，不子代理、不动死亡槽）；
+//        例外2 死亡新闻槽 (sessionId, deathSeq) 键去重 → 同键首条子代理死亡新闻 + fulfills N，
 //             同键后续仅 unregister；
 //   3. 逐笔即时 flush（攒批窗已删）：单次 flush 内多笔仍按分拣键 (sessionId, reason)
-//      归类、批身份 settleSeq/deathSeq 定 record 边界——跨 session 不合批由分组键自然
-//      排除；cancelled/orphaned 逐笔即时（不 record）；
+//      归类、批身份 settleSeq/deathSeq 定子代理边界——跨 session 不合批由分组键自然
+//      排除；cancelled/orphaned 逐笔即时（不子代理）；
 //   4. session_start 重启收尾路径（D7③）：活跃 type 'session' register 重开 watch
 //      （入参 = entry id 即 notifyId，P4 三键零改动），每 entry 独立 handler 禁串行 await。
 //
-// 合批的 record 幂等键 = 批内首个响应的 notifyId（A6 口径：每 notifyId 至多一条、
+// 合批的子代理幂等键 = 批内首个响应的 notifyId（A6 口径：每 notifyId 至多一条、
 // fulfills 总数守恒；death 槽同语义——同槽只出一条）。fulfillsN = runtime 直供本批
 // 兑现总笔数（同批应答同值，设计 D3 合批段；缺席回退批内应答笔数）。
 
@@ -211,7 +211,7 @@ export function createWatchCoordinator(deps: WatchCoordinatorDeps): WatchCoordin
 		const reason = parsed.reason;
 		if (reason === "cancelled" || reason === "orphaned") {
 			// 例外1：静默（主 abort 处理完毕 / 归属失效 / fail-closed / orphan 吸收态）——
-			// 逐笔即时 unregister，不入攒批窗、不 record、不动死亡槽。
+			// 逐笔即时 unregister，不入攒批窗、不子代理、不动死亡槽。
 			unregisterPending(notifyId, reason);
 			return;
 		}
@@ -226,7 +226,7 @@ export function createWatchCoordinator(deps: WatchCoordinatorDeps): WatchCoordin
 		queue = [];
 		if (items.length === 0) return;
 		// 两层模型（D3）：① 分拣键 (sessionId, reason) 定处理类别；② 批身份 settleSeq/
-		// deathSeq 定 record 边界（同批身份才合一条 record——跨轮同 status 合流由 seq
+		// deathSeq 定子代理边界（同批身份才合一条子代理——跨轮同 status 合流由 seq
 		// 边界排除，防违背 A7）。Map 保序：先到的分拣组先占死亡槽（例外2 的「首条」语义）。
 		const sortGroups = new Map<string, QueuedRespond[]>();
 		for (const item of items) {
@@ -255,7 +255,7 @@ export function createWatchCoordinator(deps: WatchCoordinatorDeps): WatchCoordin
 		const first = batch[0];
 		const reason = first.reason;
 		if (isDeath) {
-			// 例外2：死亡新闻槽 (sessionId, deathSeq) 键去重——同键首条 record 死亡新闻，
+			// 例外2：死亡新闻槽 (sessionId, deathSeq) 键去重——同键首条子代理死亡新闻，
 			// 后续仅 unregister（content 确定性：kind 不再决定文案，消除到达序 nondeterminism；
 			// arm→watch 微窗竞态下迟到 watch 不二次发声）。
 			const slot = deathSlotKey(

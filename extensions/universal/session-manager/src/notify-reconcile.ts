@@ -72,7 +72,7 @@
 //         计数字段）。
 //   ④ 域过滤 = 判据只取 register type === "session" 条目。pending 表混装四域
 //     写方（protocol 写方注释登记），跨域条目不过滤则「无独立主路径投递键 →
-//     三重判据结构性全命中」的误报形态跨域成立（subagent record id ≠ 其通知
+//     三重判据结构性全命中」的误报形态跨域成立（subagent 子代理 id ≠ 其通知
 //     键 notifyId、workflow runId ≠ wf-done 投递键、bash 条目与本域判据及
 //     base-tool-enhance 域判据重复扫同一域）。域内先例 = recoverStaleRegisters
 //     的 type === "session" 判定（watch-coordinator 同款）。

@@ -113,7 +113,7 @@ globalThis.__overlayProbeApi = {
   },
   getWorkflows(sessionId) {
     apiLog.workflows.push({ sessionId })
-    // 回 running record：避免 triggerWorkflowReload 的「running 信号后列表为空」诊断 warn 通路
+    // 回 running 子代理：避免 triggerWorkflowReload 的「running 信号后列表为空」诊断 warn 通路
     return Promise.resolve({ workflows: [makeRun('run-1', 'running')], found: true })
   },
   getWorkflowRunEvents(sessionId, runId) {

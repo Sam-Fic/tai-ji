@@ -90,10 +90,10 @@ const STOP_REASON_MAP: Record<string, string> = {
 
 /**
  * 扩展交互表面 kind 词表（pi1-disposition-chat-flow D6①，三值）：dialog / notify / widget——
- * 每值物化于一族 WS 消息并驱动前端路由（值值有消费点，无死值；set_editor_text 是
+ * 每值承载于一族 WS 消息并驱动前端路由（值值有消费点，无死值；set_editor_text 是
  * runtime/前端内部状态上报，不进本词表、出口与载荷维持现状——见映射表各行归类）。
  * 词表止点：本类型是 kind 词表在仓内的唯一驻留点（合法持有点），taiji 协议侧（WS 载荷、
- * 前端路由）不出现 kind 字段——kind 经下方帧类型映射物化为消息类型本身。
+ * 前端路由）不出现 kind 字段——kind 经下方帧类型映射承载为消息类型本身。
  * 以类型联合驻留而非值常量 + typeof 派生：三出口按 pi method 分发、帧类型经
  * EXTENSION_UI_KIND_FRAME 静态映射，词表无运行时值消费点（type-only 值常量是 lint 红形态）。
  * [HISTORICAL] bridge 通道分支（bridgeEvent/bridgeIntercept 候选值）随 plugin-bridge 整体
@@ -105,7 +105,7 @@ type ExtensionUiKind = 'dialog' | 'notify' | 'widget'
  * kind → WS 消息族主帧类型（D6②：三值各对应一族 WS 消息；消费点 = 下方三个翻译出口经本表
  * 取帧类型——dialog 出口 extensionDialogBroadcast / notify 出口 translateNotifyRequest /
  * widget 出口 translateSetWidgetRequest 纯文本分支。widget 族的 widgetGui 分支与 subagent-stream
- * 内部事件是同族细化帧，不占词表值）。Record 键集穷尽：词表新值缺帧类型即编译红。
+ * 内部事件是同族细化帧，不占词表值）。子代理键集穷尽：词表新值缺帧类型即编译红。
  */
 const EXTENSION_UI_KIND_FRAME: Record<ExtensionUiKind, ServerMessageType> = {
   dialog: EXTENSION_EVENTS.DIALOG as ServerMessageType,
@@ -397,7 +397,7 @@ function emptyMessagesDegradedTurnEnd(sid: string, willRetry: boolean): PiTransl
 /**
  * agent_end 的回合级提示 notice 记录帧（T-b2，api.md 登记表 notice 行 / 对账表
  * 「停止 / 截断提示行」行）：原 core `complete-streaming.ts` 的本地派生插入点
- * （appendTurnNoticeLine）迁为 runtime 产记录——随快照与 records 回放，切回 / 重连可得。
+ * （appendTurnNoticeLine）迁为 runtime 产记录——随快照与子代理回放，切回 / 重连可得。
  *
  * - `turn-truncated`：stopReason ∈ {max_tokens, content_filter}（长度上限 / 内容过滤）。
  *   runtime 是 stopReason 的唯一权威源（pi agent_end 帧直传），无条件产。
@@ -825,7 +825,7 @@ function translateCanvasSelect(
   const payload = parseSelectOptionsPayload(event)
   // 契约总守卫一次收窄 action + params；params 侧的断言同 session-manager 分支
   // （translateSessionManagerSelect 的 `as Record<string, unknown>`）——中间事件的
-  // params 槽是宽 Record，契约 interface 无 index signature，结构守卫后放宽传值。
+  // params 槽是宽子代理，契约 interface 无 index signature，结构守卫后放宽传值。
   if (isCanvasMarkerRequest(payload)) {
     return [{ kind: 'canvas-ui', requestId, sessionId: sid, action: payload.action, params: payload.params as Record<string, unknown> }]
   }
@@ -1167,7 +1167,7 @@ function assistantTurnStart(sid: string): PiTranslatedEvent[] {
 function handleMessageStart(event: PiMessageStartEvent, sid: string): PiTranslatedEvent[] {
   // pi 事件是强类型契约（ADR-0037），但 message_start.message 含 pi 声明之外的运行时字段
   // （summary / tokensBefore / fromId / customType / details / display），且 assistant turn 开始时
-  // message 缺省。此处局部放宽为 Record 提取这些超范围字段。
+  // message 缺省。此处局部放宽为子代理提取这些超范围字段。
   const msg = event.message as unknown as Record<string, unknown> | undefined
   if (!msg) {
     // assistant turn 开始（无 role）。
@@ -1615,10 +1615,10 @@ function handleCompactionEnd(event: PiCompactionEndEvent, _sid: string): PiTrans
  *
  * pi 只对 extension appendEntry 发射本事件（agent-session.ts appendEntry 回调唯一发射点，
  * message entry 不发射——W25 契约测试固化）。历史形态只对 subagent-record /
- * workflow-record / plan-state 三族产出失效信号；放宽（D5「失效转发的三段链路」①）后
+ * workflow-子代理 / plan-state 三族产出失效信号；放宽（D5「失效转发的三段链路」①）后
  * 任何 type==='custom' 且 customType 为 string 的 entry 一律产出失效信号（customType
  * 透传）——「避免无关 entry 触发拉取」的既有约束改由派发层订阅者存在性守住（无订阅者
- * no-op）；record 三族消费方 invalidateRecordEntries 的内部 customType 早退门保留，
+ * no-op）；子代理三族消费方 invalidateRecordEntries 的内部 customType 早退门保留，
  * 非三族 customType 到达即早退，三族既有行为不变（每加一个镜像消费者不再改适配点）。
  *
  * 事件 payload（entry 对象）不进任何数据缓存：失效信号只携带 customType，数据本体由
@@ -1659,10 +1659,10 @@ function handleAgentSettled(_event: PiAgentSettledEvent, _sid: string): PiTransl
 // compaction_start/compaction_end 在 M4 移出此列（改事件驱动，interpreter 唯一编排 compaction 生命周期）。
 // agent_start 在 M5 移出此列——其 hook 分支在 translate() 内单独消费（onPiEvent/agent_start hook，
 // 消费方是插件 executeHooks，S1）。若放回 NULL_EVENTS 会被此处 short-circuit，hook 分支不可达。
-// [W18] entry_appended 移出此列——产出失效信号（handleEntryAppended：record 三族派生缓存
+// [W18] entry_appended 移出此列——产出失效信号（handleEntryAppended：子代理三族派生缓存
 // markDirty → 防抖 get_entries 增量重新拉取；customType 已从三字面量放宽为任意 string——D5
 // 「失效转发的三段链路」①，「避免无关 entry 触发拉取」由派发层订阅者存在性守住，
-// record 三族消费方 invalidateRecordEntries 内部早退门保留）。
+// 子代理三族消费方 invalidateRecordEntries 内部早退门保留）。
 // （W21 TODO(W18) 锚点在此兑现；message entry 不发射本事件，W25 契约）。
 // [W21] message_end 移出此列——重构 message entry 喂前端 reducer（handleMessageEnd，实时 feed
 // 权威载体）。pi 上游未来若为常规 message append 补发射 entry_appended：只换喂入源头
@@ -1978,7 +1978,7 @@ export class EventAdapter {
           // [chat-log T-b2] stream_warn 的 notice 记录化双发（api.md 登记表 notice 行）：
           // 原 message.stream_warn 帧（core liveOnly system 直插）与 message.notice{stream-warn}
           // 记录帧同发——前者随 perf-batch / 后续枝退役，后者是提示行的持久载体（随快照与
-          // records 回放，切回 / 重连可得）。同 seq 段、同一失败原因只提示一次（去重不变）。
+          // 子代理回放，切回 / 重连可得）。同 seq 段、同一失败原因只提示一次（去重不变）。
           events = [
             {
               kind: 'message',

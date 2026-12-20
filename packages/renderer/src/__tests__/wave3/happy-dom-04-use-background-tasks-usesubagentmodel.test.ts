@@ -1253,7 +1253,7 @@ describe('useSubagentModel — 回执写状态（禁乐观写）', () => {
     expect(toastMocks.error.mock.calls[0]?.[0]).toContain('engine_state_readback_failed')
   })
 
-  it('跨端键对齐：成员显示键域 = 成员 record id（聚合应答 member.runId ≡ 面板 agentCall.memberSubagentId），session id / taskIndex 不在键域', async () => {
+  it('跨端键对齐：成员显示键域 = 成员子代理 id（聚合应答 member.runId ≡ 面板 agentCall.memberSubagentId），session id / taskIndex 不在键域', async () => {
     apiMocks.setModel.mockResolvedValue({
       members: [
         { runId: 'rec-member-1', state: 'switched', effectiveModel: { provider: 'p', modelId: 'm-a' } },
@@ -1316,7 +1316,7 @@ describe('useSubagentModel — thinking 档位同步（§6.4）', () => {
     expect(resolveSubagentThinkingLevel({ effectiveModel: 'p/m', thinkingLevel: 'low' }, 'high')).toBe('low')
     expect(resolveSubagentThinkingLevel({ effectiveModel: 'p/m' }, 'high')).toBe('high')
     expect(resolveSubagentThinkingLevel(undefined, 'high')).toBe('high')
-    // 盖章值也缺省（record 无 thinkingLevel）：槽位整体缺省（面板隐藏 thinking 槽）
+    // 盖章值也缺省（子代理无 thinkingLevel）：槽位整体缺省（面板隐藏 thinking 槽）
     expect(resolveSubagentThinkingLevel(undefined, undefined)).toBeUndefined()
   })
 })

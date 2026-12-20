@@ -676,7 +676,7 @@ describe('subagent-live-reload', () => {
         expect(f.msg.type).toBe('session.subagentEntriesAppended')
       }
 
-      // B2 chunk 契约（§4.2）：内容通道 = 增量 stream_chunk——msgSeq = per-record assistant
+      // B2 chunk 契约（§4.2）：内容通道 = 增量 stream_chunk——msgSeq = 每个子代理独立的 assistant
       // 消息序号（从 1 起，3 条 assistant 消息 = 1/2/3）、deltaSeq = per-message 从 0 递增、
       // delta 原样转发；R 路径不再产生携带 lines 全文的 stream_delta
       const chunkFrames = frames.filter(

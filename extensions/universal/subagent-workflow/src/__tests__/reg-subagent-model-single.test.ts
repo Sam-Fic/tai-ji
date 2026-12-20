@@ -113,7 +113,7 @@ describe("组合根 /subagent-model 注册面", () => {
 			error?: { code?: string };
 		};
 		expect(envelope.scope).toBe("error");
-		// 未装配 Service → record 域单实现的 fail-closed 回执。
+		// 未装配 Service → 子代理域单实现的 fail-closed 回执。
 		expect(envelope.error?.code).toBe("subagent_runtime_not_ready");
 	});
 });

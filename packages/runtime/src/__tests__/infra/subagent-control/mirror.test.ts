@@ -187,7 +187,7 @@ describe('SubagentMirrorHub：连续帧 → tee 发布 + 状态查询', () => {
     expect(logs.get(REC)?.chunks.map((b) => b.toString('utf8'))).toEqual([`${start}\n`, `${delta}\n`, `${end}\n`])
   })
 
-  it('[quota-call-refresh §G2] 帧 m → per-record last-seen → tee entry 帧 payload 带 model', () => {
+  it('[quota-call-refresh §G2] 帧 m → 每子代理 last-seen → tee entry 帧 payload 带 model', () => {
     const { hub, published } = makeHub()
     hub.openChannel('ch-1', MAIN_SID)
 
@@ -251,7 +251,7 @@ describe('SubagentMirrorHub：连续帧 → tee 发布 + 状态查询', () => {
 })
 
 describe('SubagentMirrorHub：seq 空洞 → degraded（显式标注，不静默）', () => {
-  it('空洞帧不发布 live、置 degraded:true、磁盘镜像仍写；其它 channel/record 不受影响', () => {
+  it('空洞帧不发布 live、置 degraded:true、磁盘镜像仍写；其它 channel/子代理不受影响', () => {
     const { hub, published, warnings, logs } = makeHub()
     hub.openChannel('ch-1', MAIN_SID)
     hub.openChannel('ch-2', 'sess-mirror-other')
@@ -271,7 +271,7 @@ describe('SubagentMirrorHub：seq 空洞 → degraded（显式标注，不静默
     // 磁盘镜像是证据面：空洞帧照写（逐帧字节不丢）
     expect(logs.get(REC)?.chunks.map((b) => b.toString('utf8'))).toHaveLength(3)
 
-    // 另一 channel/record 的连续帧不受影响（隔离边界；其 live chunk 照发）
+    // 另一 channel/子代理的连续帧不受影响（隔离边界；其 live chunk 照发）
     hub.ingestBytes('ch-2', Buffer.from(encodeFrame('rec-other', 0, piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })), 'utf8'))
     hub.ingestBytes('ch-2', Buffer.from(encodeFrame('rec-other', 1, piLine({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '正常' } })), 'utf8'))
     expect(published.filter((p) => p.msg.type === 'subagent.stream_chunk')).toHaveLength(beforeGap + 1)
@@ -334,7 +334,7 @@ describe('SubagentMirrorHub：seq 空洞 → degraded（显式标注，不静默
     expect(published.filter((p) => p.msg.type === 'subagent.stream_chunk')).toHaveLength(0)
   })
 
-  it('degraded 后 satisfy：后续帧不再重建 record tee 输出（state 保持降级标注）', () => {
+  it('degraded 后 satisfy：后续帧不再重建子代理 tee 输出（state 保持降级标注）', () => {
     const { hub } = makeHub()
     hub.openChannel('ch-1', MAIN_SID)
     hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 0, piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })), 'utf8'))
@@ -345,7 +345,7 @@ describe('SubagentMirrorHub：seq 空洞 → degraded（显式标注，不静默
 })
 
 describe('SubagentMirrorHub：通道生命周期', () => {
-  it('openChannel 幂等；disposeChannel 释放 record（查询 undefined）且 end 磁盘镜像', () => {
+  it('openChannel 幂等；disposeChannel 释放子代理（查询 undefined）且 end 磁盘镜像', () => {
     const { hub, published, logs } = makeHub()
     hub.openChannel('ch-1', MAIN_SID)
     hub.openChannel('ch-1', MAIN_SID) // 幂等：不产生第二个行泵（重复帧不双发）
@@ -357,17 +357,17 @@ describe('SubagentMirrorHub：通道生命周期', () => {
     expect(hub.getStreamStateByRecord(MAIN_SID, REC)).toBeUndefined()
     expect(hub.recordCount).toBe(0)
     expect(logs.get(REC)?.ended).toBe(1)
-    // dispose 后再来帧（迟到数据）无通道可路由 → no-op，不重建 record
+    // dispose 后再来帧（迟到数据）无通道可路由 → no-op，不重建子代理
     hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 2, piLine({ type: 'message_end', message: { role: 'assistant', content: [] } })), 'utf8'))
     expect(hub.recordCount).toBe(0)
   })
 
-  it('[S-8] 同 record 跨通道（同 mainSessionId）：各通道独立镜像（seq 各自从 0 连续）、查询取最新、dispose 只释放本通道', () => {
+  it('[S-8] 同子代理跨通道（同 mainSessionId）：各通道独立镜像（seq 各自从 0 连续）、查询取最新、dispose 只释放本通道', () => {
     const { hub, warnings } = makeHub()
     hub.openChannel('ch-1', MAIN_SID)
     hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 0, piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })), 'utf8'))
     hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 1, piLine({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'from-ch1' } })), 'utf8'))
-    // 换代重连形态：ch-2 是新引擎进程，同一 record 的写侧计数器重新从 0 起——
+    // 换代重连形态：ch-2 是新引擎进程，同一子代理的写侧计数器重新从 0 起——
     // 身份键含 channelId 时这是两个独立镜像（不混串、不误降级）。
     hub.openChannel('ch-2', MAIN_SID)
     hub.ingestBytes('ch-2', Buffer.from(encodeFrame(REC, 0, piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })), 'utf8'))

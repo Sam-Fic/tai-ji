@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 // scripts/check-record-write-surface.mjs
 //
-// [H4 / S4 / D7] record 持久化写点唯一入口检查（grep 门——文本级兜底；模块边界
+// [H4 / S4 / D7] 子代理持久化写点唯一入口检查（grep 门——文本级兜底；模块边界
 // 的一级拦截 = eslint no-restricted-imports，见 eslint.config.mjs subagent-core 块）。
 //
 // 设计基线：
 //   - docs/architecture/subagent-record-persistence-consolidation.md §3.3 D7
-//     （record 持久化收敛，写点从 9 处收敛为 SubagentStore 唯一写入口）
+//     （子代理持久化收敛，写点从 9 处收敛为 SubagentStore 唯一写入口）
 //   - docs/adr/decisions.md ADR-0094（W1 介质归位：journal 唯一事实源 + 主 session
-//     每实体注册/终态两条 v2 小条目 + 物化派生视图；v1 全量快照写点停写，唯一残余 =
+//     每实体注册/终态两条 v2 小条目 + 落盘汇总（manifest）；v1 全量快照写点停写，唯一残余 =
 //     v1 实体孤儿纠偏兼容层）
 //
 // 检查项（W1 后口径，R1-R7）：
@@ -18,29 +18,29 @@
 //      （D7 谱系 #2：v1 模式 writeStateMarker 是模块私有函数，恒零命中假绿——
 //       模式必须用真实导出名；轮 5 补 .alive 写/删两名，堵对 alive 面恒零检查的
 //       盲区；U2 补 writeSettledState（轮收尾 .state 写点，消费入口 =
-//       SubagentStore.settleSession），堵对 idle 收条面恒零检查的同型盲区。
-//       writeBinding/updateBinding（UF-1 绑定 sidecar）不在 record
+//       SubagentStore.settleSession），堵对 idle 回执面恒零检查的同型盲区。
+//       writeBinding/updateBinding（UF-1 绑定 sidecar）不在子代理
 //       终态写点收敛范围，不拦——边界登记见 eslint.config.mjs subagent-core 块注释，
 //       run-orchestration 的 binding 回填是登记内合法调用点）
 //   R2 subagent-record custom entry 直写：append 条目调用（appendEntry /
 //      appendSettledEntry 等以 Entry 结尾的写通道名）与 customType 引用
 //      （SUBAGENT_RECORD_CUSTOM_TYPE 常量或 "subagent-record" 字面量）在调用窗口
 //      内同现，只许 store 家族（subagent-store.ts 本体 + subagent-store-turns.ts 的
-//      SubagentEventsWriteFace 容器——W1 v2 两条款写点宿主）与常量定义所在文件
+//      SubagentEventsWriteFace 容器——W1 v2 两条登记条目写点宿主）与常量定义所在文件
 //      （subagent-entry.ts）。appendEntry 是 pi 全局通路，全域禁不可行，按
 //      customType 限定到「写」形态（读侧失效回调/类型声明不拦）。
-//   R3 workflow-record entry 全域禁写（[cleanup-legacy] 反转）：append 条目调用 ×
-//      customType 引用（WORKFLOW_RECORD_CUSTOM_TYPE 常量或 "workflow-record" 字面量）
+//   R3 workflow-子代理 entry 全域禁写（[cleanup-legacy] 反转）：append 条目调用 ×
+//      customType 引用（WORKFLOW_RECORD_CUSTOM_TYPE 常量或 "workflow-子代理" 字面量）
 //      在任何文件出现即违规——四写点宿主（lifecycle.ts / 壳 jsonl-run-store.ts /
 //      terminal-actions.ts / resume-run.ts）已随旧引擎编排面退役，主会话
-//      workflow-record 写点全部清零，回潮即红（读侧消费不拦——runtime extractor
+//      workflow-子代理写点全部清零，回潮即红（读侧消费不拦——runtime extractor
 //      的存量条目派生视图照旧）。
 //   R4 v1 快照派生视图构造器拒绝（W1 新增，subagent-record 族；登记 §3.3 后全域拒绝）：
 //      v1 全量快照写点与其兼容层（toSubagentRecordEntry / reportSubagent）
 //      已随「项目未上线、无 v1 数据」整体删除——白名单清空，任何位置再出现
 //      toSubagentRecordEntry 调用即回潮（含定义文件本身）：新写点一律走 v2 条目
 //      构造器（toRegisteredEntryData / toSettledEntryData）。
-//   R5 workflow-record v1 快照载荷形态拒绝（W1 新增，全域无豁免）：workflow-record
+//   R5 workflow-子代理 v1 快照载荷形态拒绝（W1 新增，全域无豁免）：workflow-子代理
 //      写点窗口内出现 v1 快照形态标记（`v: 1` 载荷字面量 / toWorkflowRecordEntryData
 //      构造器 / snapshot 直传）即违规——含 R3 白名单宿主自身（四宿主的写点必须
 //      全部是 v2 形态，回潮 v1 快照即检查红）。
@@ -48,14 +48,14 @@
 //      `eventLog:` / `displayItems:` 字段写形态即违规（ADR-0094：运行态死字节
 //      不进主 session 条目；v1 兼容层的整对象派生视图不经字段字面量，不误伤）。
 //   R7 事件文件直写拒绝（W1 新增）：appendFileSync/appendFile 调用行起 4 行
-//      窗口内含 `.events` 路径字面量只许 subagent-events.ts（record 事件文件唯一
+//      窗口内含 `.events` 路径字面量只许 subagent-events.ts（子代理事件文件唯一
 //      写者）与 run-events.ts（run journal 唯一写者）——事件文件的追加必须经
 //      两模块的原语入口，禁止在别处构造 .events 路径直接 append（窗口判定与
 //      R2-R6 同构，覆盖 prettier 拆行形态）。
 //
 // 白名单逐域（D7 ③ + ADR-0078 写点清单）：
 //   - store 家族：subagent-store.ts（R1+R2 豁免，唯一写入口本体）+
-//     subagent-store-turns.ts（R2 豁免——SubagentEventsWriteFace 容器，v2 两条款
+//     subagent-store-turns.ts（R2 豁免——SubagentEventsWriteFace 容器，v2 两条登记条目
 //     写点 + 事件追加注入位的共享写点基础设施）
 //   - 写点载体定义文件：state-marker.ts / alive-store.ts / sessions-index.ts /
 //     manifest-store.ts（R1 定义行豁免：函数/类方法定义处，非调用方）
@@ -84,7 +84,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** R1 八名模式：真实导出名（D7 v2，含 .alive 写/删两名——轮 5 补；含 U2 轮收尾写点；
- *  manifest-store 的 bound 物化写点 materializeBoundRecordManifest——2026-09-29 补，
+ *  manifest-store 的 bound 落盘写点 materializeBoundRecordManifest——2026-09-29 补，
  *  此前它不在名单内，subagent-store-turns.ts 直接 import 调用可整条绕过本检查）。 */
 export const WRITE_FN_RE = /\b(writeFinalizedState|writeCancelledState|writeSettledState|writeManifest|materializeBoundRecordManifest|saveIndex|writeAliveMarker|removeAliveMarker)\s*\(/;
 
@@ -106,14 +106,14 @@ export const APPEND_ENTRY_CALL_RE = /\bappend(?:[A-Z]\w*)?Entry\b/;
  *  用常量名，纯字面量正则会漏）。 */
 export const SUBAGENT_RECORD_TYPE_RE = /\bSUBAGENT_RECORD_CUSTOM_TYPE\b|["'`]subagent-record["'`]/;
 
-/** workflow-record customType 引用（常量或字面量双形态）。 */
+/** workflow-子代理 customType 引用（常量或字面量双形态）。 */
 export const WORKFLOW_RECORD_TYPE_RE = /\bWORKFLOW_RECORD_CUSTOM_TYPE\b|["'`]workflow-record["'`]/;
 
 /** R4 v1 快照派生视图构造器（subagent-record 族）——调用形态（带括号），barrel 的
  *  re-export 行（无括号）天然不命中。 */
 export const V1_SNAPSHOT_PROJECTOR_RE = /\btoSubagentRecordEntry\s*\(/;
 
-/** R5 workflow-record v1 快照载荷形态标记：v1 版本字面量 / v1 构造器名（W1 已删，
+/** R5 workflow-子代理 v1 快照载荷形态标记：v1 版本字面量 / v1 构造器名（W1 已删，
  *  回潮即红）/ snapshot 直传。 */
 export const WF_V1_PAYLOAD_RE = /\bv:\s*1\b|\btoWorkflowRecordEntryData\s*\(|\bsnapshot\b/;
 
@@ -144,7 +144,7 @@ function callWindow(lines, i) {
 /** store 本体（R1+R2+R4 豁免）——唯一写入口本体，含全部合法调用与注释提及。 */
 const STORE_FILE = "packages/subagent-core/src/execution/persistence/subagent-store.ts";
 
-/** store 家族补充：SubagentEventsWriteFace 容器（R2 豁免——v2 两条款写点宿主，
+/** store 家族补充：SubagentEventsWriteFace 容器（R2 豁免——v2 两条登记条目写点宿主，
  *  W1 写点接线层，见 subagent-store-turns.ts 头注释）。 */
 const JOURNAL_FACE_FILE = "packages/subagent-core/src/execution/persistence/subagent-store-turns.ts";
 
@@ -165,7 +165,7 @@ const ENTRY_DEFINITION_FILES = new Set([
   "packages/subagent-core/src/execution/persistence/subagent-entry.ts",
 ]);
 
-/** R7 白名单：事件文件追加入口（record 事件文件 + run journal 的唯一写点，经
+/** R7 白名单：事件文件追加入口（子代理事件文件 + run journal 的唯一写点，经
  *  shared/jsonl-event-stream.ts 基座落地——§3.1.3 后 append/scan 单源，两域只提供策略）。 */
 const EVENTS_WRITER_FILES = new Set([
   "packages/subagent-core/src/execution/persistence/subagent-events.ts",
@@ -325,11 +325,11 @@ function scanWindowRules(rel, i, window, flags, violations) {
     violations.push(
       `${rel}:${i + 1} [R2] customType "subagent-record" 的 entry 直写出现在 store 家族外——` +
         `record 主记录 entry 的写点归 SubagentStore（register/archive/收编内置）与` +
-        `SubagentEventsWriteFace 容器（v2 两条款写点）。Recovery: 改调 store 公开原语或` +
+        `SubagentEventsWriteFace 容器（v2 两条登记条目写点）。Recovery: 改调 store 公开原语或` +
         `reportSubagent（appendEntry 是 pi 全局通路，record 域 customType 限定唯一，D7 ②）。`,
     );
   }
-  // R3：workflow-record entry 全域禁写（[cleanup-legacy] 反转——写点宿主已退役）。
+  // R3：workflow-子代理 entry 全域禁写（[cleanup-legacy] 反转——写点宿主已退役）。
   if (hasWorkflowType) {
     violations.push(
       `${rel}:${i + 1} [R3] customType "workflow-record" 的 entry 写点出现——` +
@@ -338,7 +338,7 @@ function scanWindowRules(rel, i, window, flags, violations) {
         `Recovery: workflow run 数据一律落 workflow/runs/<runId>.jsonl journal（workflow2 单文件存储），勿写主会话条目。`,
     );
   }
-  // R5：workflow-record v1 快照载荷形态（全域拒绝，含四宿主自身）。
+  // R5：workflow-子代理 v1 快照载荷形态（全域拒绝，含四宿主自身）。
   if (hasWorkflowType && WF_V1_PAYLOAD_RE.test(window)) {
     violations.push(
       `${rel}:${i + 1} [R5] workflow-record 写点携带 v1 快照载荷形态（v:1 / snapshot 直传）——` +

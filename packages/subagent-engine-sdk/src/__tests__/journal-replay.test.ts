@@ -4,7 +4,7 @@
 // usage 累加、索引外/孤儿 tool_end、同名多实例 LIFO 配对、message_end error、
 // compaction no-op、派生 strip、sessionIdFromHandle 运行时 guard）。
 // 全部走导出 API；直接往 record.turns[] 构造 running toolCall 是 ReplayRecordView
-// 的公开契约范围（源码注释明示「重建 record 的历史 running toolCall（索引未覆盖）」
+// 的公开契约范围（源码注释明示「重建子代理的历史 running toolCall（索引未覆盖）」
 // 为支持场景，journal 重建产物无 tool_start 索引）。
 
 import { describe, expect, it } from "vitest";
@@ -22,7 +22,7 @@ import type {
   InternalToolCall,
 } from "../protocol/contract-types.ts";
 
-/** 事件序列驱动 reducer 后返回 record（各用例共用入口）。 */
+/** 事件序列驱动 reducer 后返回子代理（各用例共用入口）。 */
 function replayRecord(events: AgentEvent[]) {
   const record = createReplayRecord();
   for (const ev of events) updateFromEvent(record, ev);
@@ -54,7 +54,7 @@ describe("journal-replay reducer 边界契约", () => {
     );
   });
 
-  it("重建 record 的 running toolCall（无 tool_start 索引）：滞后 tool_end 跨 turn 全扫配对，不 push 幽灵项", () => {
+  it("重建子代理的 running toolCall（无 tool_start 索引）：滞后 tool_end 跨 turn 全扫配对，不 push 幽灵项", () => {
     const record = createReplayRecord();
     const running: InternalToolCall = {
       toolName: "bash",
@@ -168,7 +168,7 @@ describe("errors 只追加 + lastError 派生（subagent-observability §3.3.5�
     expect(record.lastError).toBeUndefined();
   });
 
-  it("旧 record 无 errors 字段（磁盘重建兼容形态）→ ??= 兜底初始化，不崩且照常入账", () => {
+  it("旧子代理无 errors 字段（磁盘重建兼容形态）→ ??= 兜底初始化，不崩且照常入账", () => {
     const record = createReplayRecord();
     // 模拟旧版本 fold 产物：无 errors 字段
     delete (record as { errors?: unknown }).errors;

@@ -43,7 +43,7 @@ export const DEFAULT_GRACE_TURNS = 2;
 /**
  * [subagent-observability §3.3.9/UC-10] turn 预算耗尽事实（abort 边沿一次产出）。
  *   used  — abort 时的轮数（onTurnEnd 入参原值，失败尝试计入：limiter 裁决发生在
- *           turn_end 边沿，P5 失败尝试切片是轮收条计账口径，不影响执法边沿事实）；
+ *           turn_end 边沿，P5 失败尝试切片是轮回执计账口径，不影响执法边沿事实）；
  *   limit — 显式 maxTurns 上界（unbounded 时 limiter 永不 abort，本事实不产出）。
  */
 export interface TurnBudgetExhaustion {

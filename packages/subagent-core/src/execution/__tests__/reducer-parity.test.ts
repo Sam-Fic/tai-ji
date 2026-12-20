@@ -1,6 +1,6 @@
 // src/execution/__tests__/reducer-parity.test.ts
 //
-// [subagent-observability §3.3.5] reducer 合一后的等价断言：「record 事件流 fold ≡
+// [subagent-observability §3.3.5] reducer 合一后的等价断言：「子代理事件流 fold ≡
 // 内存单源」。前身是双实现对拍（core subagent-execution.updateFromEvent vs SDK
 // journal-replay.updateFromEvent 两份逐字副本互为基准）——合一后 updateFromEvent 的
 // 唯一实现在 SDK journal-replay.ts（core 薄委托），「两实现漂移」这一失效模式已构造性
@@ -8,7 +8,7 @@
 //
 //   ① live 路径   = createSubagentState（core 活体容器）+ updateFromEvent 逐事件累积
 //   ② fold 路径   = createReplayRecord（SDK 重放容器）+ SDK updateFromEvent 逐事件 fold
-//   ③ 端到端投影  = eventsToSessionView（journal 重放出口）≡ live record 经
+//   ③ 端到端投影  = eventsToSessionView（journal 重放出口）≡ live 子代理经
 //                   toReplayedTurn / aggregateUsage 的同一投影
 //
 // ①② 逐字段等价锁「容器形状无关」（SubagentState ⊇ ReplayRecordView 可互换）；
@@ -79,7 +79,7 @@ function expectSameState(core: SubagentState, fold: ReplayRecordView): void {
   expect(fold.errors).toEqual(core.errors);
 }
 
-/** 端到端：eventsToSessionView（journal fold 出口）≡ live record 的同一投影。 */
+/** 端到端：eventsToSessionView（journal fold 出口）≡ live 子代理的同一投影。 */
 function expectFoldProjectionParity(events: readonly AgentEvent[], core: SubagentState): void {
   const view = eventsToSessionView(events, "pi", "sess-parity");
   expect(view.source).toBe("journal");
@@ -125,7 +125,7 @@ describe("reducer 合一等价（事件流 fold ≡ 内存单源）", () => {
   it("分段断言：toolCall 配对与幽灵兜底等价（tool_end 无 start / 跨回合滞后 tool_end）", () => {
     const events: AgentEvent[] = [
       { type: "tool_start", toolName: "grep", args: { pattern: "x" } },
-      // 无配对的 tool_end（外部注入工具 / 丢帧）→ 两侧都应 push 已完成项
+      // 无配对的 tool_end（外部注入工具 / 丢事件）→ 两侧都应 push 已完成项
       { type: "tool_end", toolName: "orphan", args: { q: 1 }, result: { details: "r" } },
       { type: "turn_end" },
       // turn_end 之后的滞后 tool_end → 跨回合倒序配对兜底
@@ -248,10 +248,10 @@ describe("rebuildResult：全部执行文本按序拼接", () => {
 });
 
 describe("D5 断言：重建值与父会话 settled entry 的 result 逐字相等", () => {
-  it("多回合执行后：终态条目 result（写侧构造器） === rebuildResult(record)", () => {
+  it("多回合执行后：终态条目 result（写侧构造器） === rebuildResult(子代理)", () => {
     const record = makeRebuildRecord([turn("round 1 answer"), turn("round 2 answer"), turn("round 3 answer")]);
-    // 回合结束物化规则（settleTurn）：rec.result = outcome.content，其中
-    // outcome.content = getFullText(record)（pi-subagent-cli collectOutcome）。
+    // 回合结束落盘规则（settleTurn）：rec.result = outcome.content，其中
+    // outcome.content = getFullText(子代理)（pi-subagent-cli collectOutcome）。
     record.result = getFullText(record);
 
     const entry = toSettledEntryData(settledEntrySourceOf(record), 1_780_000_123_456);

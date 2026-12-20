@@ -18,7 +18,7 @@
 export type SubagentJournalDomain = 'run' | 'record'
 
 /**
- * 单条 journal 事件（run 域 = run journal 行 / record 域 = record 事件行——域内
+ * 单条 journal 事件（run 域 = run journal 行 / 子代理域 = 子代理事件行——域内
  * 词表校验归读侧与文件行同一解析器，本层只校验跨域共同信封）。
  */
 export interface SubagentJournalEvent { // oe-exempt:20261003:framework:跨进程 marker 通道 wire 协议契约（形状检查消费，协议类型先立）
@@ -41,9 +41,9 @@ export interface SubagentJournalEvent { // oe-exempt:20261003:framework:跨进�
  * fileKey = runId 或 sa-id；多文件积压由写侧按组逐帧发送）。
  */
 export interface SubagentJournalReport { // oe-exempt:20261003:framework:跨进程 marker 通道 wire 协议契约（单帧报告形状，协议类型先立）
-  /** 事件所属域（run / record 判别）。 */
+  /** 事件所属域（run / 子代理判别）。 */
   domain: SubagentJournalDomain
-  /** 文件键：run 域 = runId，record 域 = record id（sa-id）。 */
+  /** 文件键：run 域 = runId，子代理域 = 子代理 id（sa-id）。 */
   fileKey: string
   /** 本帧事件（写入序；写侧落盘提交点之后的增量批次）。 */
   events: SubagentJournalEvent[]

@@ -126,7 +126,7 @@ export interface IWorktreeService {
   list(cwd: string): Promise<WorktreeListResult>
   /**
    * 后台刷新默认远端的 remote-tracking ref（打开仓库预热）。永不抛：预热失败仅日志留痕，
-   * 不影响调用方主流程——workspace.record 的 fire-and-forget 调用依赖此契约。
+   * 不影响调用方主流程——workspace.record的 fire-and-forget 调用依赖此契约。
    */
   prefetchDefaultRemote(cwd: string): Promise<void>
 }

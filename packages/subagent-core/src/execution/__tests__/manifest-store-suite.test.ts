@@ -3,7 +3,7 @@
 // [round5-g 合并产物] manifest-store.ts 持久化测试簇四合一，来源：
 // - manifest-parentid.test.ts（parentSubagentId 落盘/向后兼容）
 // - manifest-store-tmp-recovery.test.ts（sweepTmpFiles 静默删除 + listAllSync 分通道）
-// - records-cwd-isolation.test.ts（mainSessionId 树物理隔离）
+// - 子代理-cwd-isolation.test.ts（mainSessionId 树物理隔离）
 // - run-terminal-manifest.test.ts（run 级终局派生视图写读）
 
 import * as fs from "node:fs";
@@ -67,7 +67,7 @@ describe("ManifestStore — parentSubagentId 落盘 (M3a)", () => {
   });
 
   // ── TC-m3a-new-record-parentid ──
-  it("新 record 落盘含 parentSubagentId（depth>=1 读回直接父 record id）", async () => {
+  it("新子代理落盘含 parentSubagentId（depth>=1 读回直接父子代理 id）", async () => {
     const record = makeBaseManifest({
       id: "rec-child",
       parentSubagentId: "sa-parent-1",
@@ -79,8 +79,8 @@ describe("ManifestStore — parentSubagentId 落盘 (M3a)", () => {
     expect(readBack?.parentSubagentId).toBe("sa-parent-1");
   });
 
-  it("顶层 record（parentSubagentId 缺失）落盘读回仍 undefined", async () => {
-    // 顶层 subagent parentSubagentId=undefined（父是 main，main 无 record）
+  it("顶层子代理（parentSubagentId 缺失）落盘读回仍 undefined", async () => {
+    // 顶层 subagent parentSubagentId=undefined（父是 main，main 无子代理）
     const record = makeBaseManifest({ id: "rec-top" });
     await store.writeManifest(record);
 
@@ -124,7 +124,7 @@ describe("ManifestStore — parentSubagentId 落盘 (M3a)", () => {
     await store.writeManifest(withParent);
     expect(await store.readManifest("rec-with-parent")).not.toBeNull();
 
-    // 不含 parentSubagentId —— 仅 5 必填（旧格式 / 顶层 record）
+    // 不含 parentSubagentId —— 仅 5 必填（旧格式 / 顶层子代理）
     const minimal = {
       id: "rec-minimal",
       mainSessionId: "session-main",
@@ -282,11 +282,11 @@ describe("[A11] listAllSync 目录读失败分通道", () => {
   });
 });
 
-// ══════ 来源: records-cwd-isolation.test.ts ══════
+// ══════ 来源: 子代理-cwd-isolation.test.ts ══════
 
-// src/__tests__/records-cwd-isolation.test.ts
+// src/__tests__/子代理-cwd-isolation.test.ts
 //
-// T5（F1 端到端补充）：验证 records 目录分区物理隔离——不同归属会话（mainSessionId）
+// T5（F1 端到端补充）：验证子代理目录分区物理隔离——不同归属会话（mainSessionId）
 // 的 manifest 互相不可见：一个会话树的 ManifestStore 读不到另一棵树的 manifest。
 //
 // [session-store-layout-inversion] 分区键演化：旧布局 getSubagentRecordsDir(agentDir, cwd)
@@ -309,7 +309,7 @@ afterEach(() => {
   fs.rmSync(tmpDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 });
 
-/** 写一个最小合法的 manifest 到指定 records 目录。 */
+/** 写一个最小合法的 manifest 到指定子代理目录。 */
 function writeManifest(recordsDir: string, id: string): string {
   fs.mkdirSync(recordsDir, { recursive: true });
   const rec: SubagentManifest = {
@@ -324,17 +324,17 @@ function writeManifest(recordsDir: string, id: string): string {
   return filePath;
 }
 
-describe("[F1/T5] records mainSessionId tree physical isolation", () => {
+describe("[F1/T5] 子代理 mainSessionId tree physical isolation", () => {
   it("ManifestStore bound to session tree A cannot read tree B's manifest (physical isolation)", () => {
     const sidA = "sid-iso-tree-a";
     const sidB = "sid-iso-tree-b";
     const recordsDirA = getSubagentRecordsDir(sidA, tmpDataDir);
     const recordsDirB = getSubagentRecordsDir(sidB, tmpDataDir);
 
-    // 两棵会话树的 records 目录必须物理不同（已在 T1 路径层覆盖，这里再断言一次作为前提）
+    // 两棵会话树的子代理目录必须物理不同（已在 T1 路径层覆盖，这里再断言一次作为前提）
     expect(recordsDirA).not.toBe(recordsDirB);
 
-    // 只在 A 树的 records 目录写一个 manifest
+    // 只在 A 树的子代理目录写一个 manifest
     writeManifest(recordsDirA, "rec-tree-a");
 
     const storeA = new ManifestStore(() => recordsDirA);

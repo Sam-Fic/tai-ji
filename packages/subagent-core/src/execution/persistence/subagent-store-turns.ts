@@ -5,7 +5,7 @@
 //   - startTurn（回合开始重置——字段①②⑤ + [U6/D4] stopReason 清点）；
 //   - settleTurn（回合末收尾簿记全集①-⑫——[two-state-convergence U4/D3] 回合结束翻边
 //     写 idle + A-lite 回合结束磁盘写点 binding 快照（回合结束停因由 subagent-turn-ended 事件
-//     帧承载）+ pending 结清发射点②
+//     事件承载）+ pending 结清发射点②
 //     + [B2] 回合结束 manifest 派生视图——session-reader manifest 直读主路径的数据源）。
 //     [subagent-observability u3 §3.3.3] 回合落定事实化：停因存引擎原值（事实优先，
 //     迁移期回落旧推断值）+ 失败分类/接管三态/usage 事实快照 + 空正文语义；
@@ -19,8 +19,8 @@
 // 回合语义演进（SP-5 升级链、回合落定事实化、U7 统计口径的回合结束快照）集中在此。
 // binding settle 快照本体在终态原语轴（subagent-store-terminal.ts），本文件消费。
 //
-// [D7 写侧约束] 同终态轴：两个 manifest 物化面（回合结束派生视图
-// writeDerivedManifest / bound 物化 materializeBoundManifest）均经 ctx 或写侧构造
+// [D7 写侧约束] 同终态轴：两个 manifest 落盘面（回合结束派生视图
+// writeDerivedManifest / bound 落盘 materializeBoundManifest）均经 ctx 或写侧构造
 // 参数注入，本文件零 R1 字面、零写函数 import（manifest-store 写函数调用字面只留
 // subagent-store.ts——写侧检查 R1 的豁免清单）。依赖方向单向：rounds → {terminal, rebuild}，
 // 不回 import store。
@@ -38,8 +38,8 @@ import { zcodeAnchorBasePath } from "./state-marker.ts";
 import { persistSettleSnapshot } from "./subagent-store-terminal.ts";
 import { summarizeResultForJournal } from "./subagent-entry-write.ts";
 import { zcodeRefOf } from "./subagent-store-rebuild.ts";
-// [W1 / U2a] 事件文件写侧接线层（fold 缓存 + 写点幂等判定 + 物化编排）的依赖范围：
-// u0 契约层原语（词表/fold/seq 单源）+ terminal 轴载荷构造 + manifest 物化写侧。
+// [W1 / U2a] 事件文件写侧接线层（fold 缓存 + 写点幂等判定 + 落盘编排）的依赖范围：
+// u0 契约层原语（词表/fold/seq 单源）+ terminal 轴载荷构造 + manifest 落盘写侧。
 import * as fs from "node:fs";
 
 import { SUBAGENT_RECORD_CUSTOM_TYPE } from "./subagent-entry.ts";
@@ -81,11 +81,11 @@ const logger = getLogger("subagents");
 
 /**
  * 回合原语实现的 store 通道（D7 写侧注入，同 TerminalCtx 口径——注入名避开
- * R1 七名）。records 传共享 Map 引用（与容器同一 Map，零拷贝——写入直达成
+ * R1 七名）。子代理传共享 Map 引用（与容器同一 Map，零拷贝——写入直达成
  * store 内存态，与原 this.records 访问同对象）。
  */
 export interface TurnsCtx {
-  /** 内存 record 表（SubagentStore.records 的共享引用）。 */
+  /** 内存子代理表（SubagentStore.records 的共享引用）。 */
   records: Map<string, SubagentState>;
   /**
    * [B2 / 簿记⑫] 回合结束 manifest 派生视图写（subagent-store.ts 构造点绑定
@@ -101,16 +101,16 @@ export interface TurnsCtx {
   /**
    * [resume 登记] 回合开始 pending:register 补发（resumed 申报；未注入时容器侧 no-op）。
    * 与 emitPendingUnregister 同点成对——回合开始在册、回合结束注销，resume 续跑期间差集恒计入
-   * 该 record（goal 防线判据）。首世登记已被 createRegisteredRecord 发射，listener 侧
+   * 该子代理（goal 防线判据）。首世登记已被 createRegisteredRecord 发射，listener 侧
    * 对「id 仍活跃」的resume 申报去重（同世重复广播），故首回合不产生第二条 entry。
    */
   emitPendingResumeRegister: (record: SubagentState) => void;
   reportSessionTransition: (record: SubagentState) => void;
   /**
-   * [W1 / D3 表行 3/4] record 事件追加注入位（startTurn 的
-   * subagent-turn-started 帧 / settleTurn 的 subagent-turn-ended 帧——record 回合
+   * [W1 / D3 表行 3/4] 子代理事件追加注入位（startTurn 的
+   * subagent-turn-started 事件 / settleTurn 的 subagent-turn-ended 事件——子代理回合
    * 粒度事件进 journal 是 D5 增量裁决：`.state` sidecar 已退场，回合结束终局只由
-   * 事件帧承载，不进则事实源缺回合终局一档）。幂等/落盘收在被调侧（容器
+   * 事件承载，不进则事实源缺回合终局一档）。幂等/落盘收在被调侧（容器
    * appendJournal 单点）。
    */
   appendJournalEvent: (record: SubagentState, input: SubagentEventInput) => void;
@@ -144,7 +144,7 @@ export function appendEventImpl(id: string, event: AgentEvent, ctx: TurnsCtx): b
  * status=running + result 清除 + stopReason 清除——§5.4 isStreaming 公式要求 result
  * undefined 才显示 streaming，不清则续轮流仍显示 waiting；[U6] isOccupied 终态判据
  * （`running && stopReason === undefined`）要求在途期 stopReason 必为空——回合结束写入
- * 的上回合停因（settleTurnImpl 簿记⑩）不清则第 2+ 回合在途 record 被确定性误排除
+ * 的上回合停因（settleTurnImpl 簿记⑩）不清则第 2+ 回合在途子代理被确定性误排除
  * （A2 第二回合 spinner+badge+1 必挂）。代价裁决（two-state-convergence §3.1）：在途期
  * 上回合停因不可见（与「stopReason=上回合停因」语义的显式冲突裁决）。resume 格同步清
  * （conversation-continuation resumeOrThrow）与本清点同族。统一写点：Continuation
@@ -164,14 +164,14 @@ export function appendEventImpl(id: string, event: AgentEvent, ctx: TurnsCtx): b
  * ——三种来源与「在途双回合开始」的内存形态完全同形：running + stopReason/result/
  * endedAt 全 undefined）∪ idle（回合结束后直接回合开始 / reopen 后——markReopened 保持
  * idle 翻边归回合开始），且 onAbandoned→drain（acquire 被打断、无 run 产生、不终态化）
- * 的合法连续回合开始连事件流 fold 也同形（同 round 双 started 帧无 idle 帧）。原语层
+ * 的合法连续回合开始连事件流 fold 也同形（同 round 双 started 事件无 idle 事件）。原语层
  * 加「running 拒绝门」只能拒绝全部合法回合开始（误伤首回合/续回合/resume 主链）或写成
  * 永不触发的检查。双回合开始的生产防护在 Continuation 编排层构造性成立
  * （dispatchTurnGuarded 的 activeRunId 单飞窗 + 终态门 + 复查到回合开始之间无 await
  * 的同步段），本原语不设不可判定的门。
  *
  * @returns false = id 不在内存（debug 留痕，无副作用）。
- * @throws Error record 终态簿记已冻结（endedAt 已设——翻活终态的调用即 bug，
+ * @throws Error 子代理终态簿记已冻结（endedAt 已设——翻活终态的调用即 bug，
  *         fail-fast，对齐 settleTurn A3 断言；生产链经 voidTurnFinalChain
  *         承接为 error 留痕，不升格未处理拒绝）。
  */
@@ -209,7 +209,7 @@ export function startTurnImpl(id: string, ctx: TurnsCtx): boolean {
   // [modeless 波1] 上回合失败 error 随回合开始清点（失败回合 settleTurn 写入的镜像清除）。
   rec.stopReason = undefined;
   rec.error = undefined;
-  // [W1 / D3 表行 3] subagent-turn-started 帧（resumeTurn / reopen 后续回合——首回合经
+  // [W1 / D3 表行 3] subagent-turn-started 事件（resumeTurn / reopen 后续回合——首回合经
   // created→bound 隐含，续回合显式写入；round = 将要跑的回合计数）。
   ctx.appendJournalEvent(rec, {
     type: "subagent-turn-started",
@@ -234,7 +234,7 @@ export function startTurnImpl(id: string, ctx: TurnsCtx): boolean {
 /**
  * 意图原语：回合末收尾——**写 idle**（[two-state-convergence U4/D3] A-lite 桥接退役：
  * 「回合已收尾」回归 §3.2.2 事件表 `running --settle--> idle` 的单字段编码，对齐
- * settleSession（回合落定由 subagent-turn-ended 事件帧承载，`.state` 落定已退场）
+ * settleSession（回合落定由 subagent-turn-ended 事件承载，`.state` 落定已退场）
  * /重建单规则。message 资资格核验已核验（设计 D3 + [modeless
  * 波1] SP-5 记录级升级门 canUpgradeToConversation 消亡）：资格 = 引擎能力轴
  * engineSupportsConversation（不查 status）；message 准入走 tryEnterRunning CAS
@@ -242,11 +242,11 @@ export function startTurnImpl(id: string, ctx: TurnsCtx): boolean {
  * 本就是 resume 直通路径的设计输入）。簿记全集（①-⑫）：
  *   ① status 写 idle；② result 按 outcome 写入（成功=content / 失败=前值??
  *      失败摘要 + lastError）；③ round+1；④ closedReason 清除（[S10]）；⑤ resumable
- *      字段已退役（[U5/D4] idle 即 resumable——字段从 record/entry 契约整体删除，
+ *      字段已退役（[U5/D4] idle 即 resumable——字段从子代理/entry 契约整体删除，
  *      无簿记动作）；⑥ idleSince 已退役（30 天空闲回收判据锚，ADR-0081，无簿记动作）；
  *      ⑦ **`.alive` 保留**
  *      （D3a 跨回合延续——写权声明至 release 单出口[终态原语 settleOut]，回合结束
- *      record 随时续聊 spawn 写同一 sessionFile，删则回合后跨进程防御
+ *      子代理随时续聊 spawn 写同一 sessionFile，删则回合后跨进程防御
  *      空窗）；⑧ pending 结清发射点②（进程已死，从活跃后代差集移除——经
  *      setPendingUnregister 注入，未注入时跳过；[§3.3.6] 结清枚举新写入方按回合结束
  *      事实产 completed/failed/no_result）；⑨ reportSessionTransition（entry
@@ -256,7 +256,7 @@ export function startTurnImpl(id: string, ctx: TurnsCtx): boolean {
  *      事实快照 rec.lastTurn（failure/promptDisposition/usage 等内存读侧权威源）；
  *      ⑪ [A-lite / U7] 回合结束磁盘写点（锚分派对齐 settleSession：
  *      pi 路径 sessionFile binding 快照 / zcode 路径锚键 binding 快照——`.state`
- *      落定已退场，回合结束停因由 subagent-turn-ended 事件帧承载；正常回合结束后宿主崩溃
+ *      落定已退场，回合结束停因由 subagent-turn-ended 事件承载；正常回合结束后宿主崩溃
  *      resume 水合 turns/tokens 不归零）；⑫ [B2] 回合结束 manifest 派生视图
  *      （ctx.writeDerivedManifest——session-reader manifest 直读主路径的数据源，
  *      idle 派生视图 = legacy "running" + executionStatus "idle"；缓存性质重复写
@@ -266,7 +266,7 @@ export function startTurnImpl(id: string, ctx: TurnsCtx): boolean {
  * @param outcome 回合结束结果（kind 判别：success=content / 失败=reason）
  * @returns false = id 不在内存（debug 留痕，无副作用）或**在途门拒绝**（状态已非
  *          running——warn 留痕，零副作用；见下方 CAS 段）。
- * @throws Error record 终态簿记已冻结（endedAt 已设——翻活终态的调用即 bug，
+ * @throws Error 子代理终态簿记已冻结（endedAt 已设——翻活终态的调用即 bug，
  *         fail-fast，对齐 settleTurnToIdle A3 断言）。
  */
 /**
@@ -297,7 +297,7 @@ function settleTurnResult(rec: SubagentState, outcome: SubagentTurnSettlementOut
  * settleSession 写法——pi 路径 sessionFile 快照 / zcode 路径 transcriptRef 派生锚键 /
  * 无锚 warn 留痕。正常回合结束后宿主崩溃 → markResumed 的 resume 水合需 binding
  * 快照在场（turns/tokens 不归零，U7 目标在最常见形态成立）。`.state` 落定已退场：
- * 回合落定由 subagent-turn-ended 事件帧承载，终态权威 = 事件流折叠
+ * 回合落定由 subagent-turn-ended 事件承载，终态权威 = 事件流折叠
  * （stateMarkerFromFold），本写点只写 binding 快照。U4 翻边后回合收尾形态内存侧与
  * 磁盘侧同词（重建单规则「一律 idle」不再有桥接例外）。
  * best-effort 语义同 settleSession（失败 warn 留痕不抛——内存态已收尾，磁盘侧滞后由
@@ -326,7 +326,7 @@ function failureOf(outcome: SubagentTurnSettlementOutcome): FailureCause | undef
 
 /**
  * [subagent-observability §3.3.3 停因事实化] 回合结束停因写入值（内存展示位 rec.stopReason
- * 与 subagent-turn-ended 帧 stopReason 同源）：
+ * 与 subagent-turn-ended 事件 stopReason 同源）：
  *   - 被接管回合（promptDisposition=handled）→ undefined（引擎未执行无停因，且
  *     「正常收尾」派生判据要求引擎停因 stop——本形态构造性不满足）；
  *   - 引擎停因事实在场 → 写引擎原值（stop/error/aborted——停因只存事实，
@@ -360,7 +360,7 @@ function turnSettlementReasonOf(outcome: SubagentTurnSettlementOutcome): Settlem
 /** 回合落定事实快照组装（SubagentState.lastTurn 载体——只收事实字段，缺省不落键）。
  *  turns = 落定时点的累计回合数（调用方传 rec.turnCount 定格——live 计数器在下一回合
  *  会推进，落定值只能随落定快照）；settledAt = 落定时点（settleTurnImpl 一次取值，
- *  与 subagent-turn-ended 帧 ts 同值单源）。 */
+ *  与 subagent-turn-ended 事件 ts 同值单源）。 */
 function turnFactsOf(
   outcome: SubagentTurnSettlementOutcome,
   turns: number,
@@ -382,11 +382,11 @@ function turnFactsOf(
 }
 
 /**
- * [W1 / D3 表行 4] subagent-turn-ended 帧载荷组装（settleTurnImpl 拆出）：回合落定
+ * [W1 / D3 表行 4] subagent-turn-ended 事件载荷组装（settleTurnImpl 拆出）：回合落定
  * ——停因（引擎原值优先 + 迁移期回落，与内存展示位同源见 turnStopReasonOf；事实
  * 字段 engineStopReason/failure/promptDisposition/usage/retryAttempts/observations
  * 并行产出，§3.4）+ 回合统计快照 + result 摘要锚 + 失败原因原文；`.state` sidecar 已
- * 退场，本事件帧是回合落定的唯一承载。
+ * 退场，本事件是回合落定的唯一承载。
  * 摘要锚与 subagent-settled 同款截断（summarizeResultForJournal 单源）——承接 v1 回合结束
  * result 显示信号（U8b），本回合 rec.result 已在②定稿。error 原文锚（W1 终态同步
  * F2-2 裁决）：失败回合承载 outcome.reason——v1 rec.error 显示信号的 journal 承接；
@@ -417,7 +417,7 @@ function buildTurnEndedEvent(
     ...(outcome.usage !== undefined ? { usage: outcome.usage } : {}),
     ...(outcome.retryAttempts !== undefined ? { retryAttempts: outcome.retryAttempts } : {}),
     ...(outcome.observations !== undefined ? { observations: outcome.observations } : {}),
-    // [§3.3.6 evidence 取证指针] 失败回合的引擎诊断 tee 路径随落定帧落盘（仅诊断引用
+    // [§3.3.6 evidence 取证指针] 失败回合的引擎诊断 tee 路径随落定事件落盘（仅诊断引用
     // ——文件受引擎侧轮转清理管辖，读侧不假设其永存）。
     ...(outcome.stderrTeePath !== undefined ? { stderrTeePath: outcome.stderrTeePath } : {}),
     turns: rec.turnCount,
@@ -425,7 +425,7 @@ function buildTurnEndedEvent(
     resultSummary: summarizeResultForJournal(nextResult),
     error: outcome.kind === "failed" ? outcome.reason : undefined,
     // 事件流自承载绑定侧独有字段（.binding 退场的前置）：回合被弃置的标记。
-    // [Batch B/C 改名] 内存 mark → 事件帧磁盘形状（键 reopenGeneration/turn；旧形状读侧忽略）。
+    // [Batch B/C 改名] 内存 mark → 事件磁盘形状（键 reopenGeneration/turn；旧形状读侧忽略）。
     ...(rec.lastAbandonedTurn !== undefined
       ? { lastAbandonedTurn: abandonedTurnMarkToDiskMark(rec.lastAbandonedTurn) }
       : {}),
@@ -450,7 +450,7 @@ export function settleTurnImpl(id: string, outcome: SubagentTurnSettlementOutcom
     );
   }
   // [回合轴 CAS] 在途门：只在「在途（running）」时允许回合结束。此前唯一保护是上面的
-  // endedAt 终态冻结检查——cancel（settleSession 有意不写 endedAt）或迟到应答把 record
+  // endedAt 终态冻结检查——cancel（settleSession 有意不写 endedAt）或迟到应答把子代理
   // 收成 idle 后再回合结束，会静默多推一回合：round 二次递增 + binding 快照被覆写 +
   // 多写一条 subagent-turn-ended 事件行（事件流事实源被污染）。三类生产调用链
   // （settleOneShotTurn / finalizeFailed / chat 域 onRunSettled）均在 running 门下，
@@ -476,8 +476,8 @@ export function settleTurnImpl(id: string, outcome: SubagentTurnSettlementOutcom
   // 直接写入（见 turnStopReasonOf；被接管回合无停因不写；旧引擎无事实回落派生展示词，
   // 迁移期回落）。status 已翻 idle（U4 翻边）；中断族走 settleSession interrupted 族不经
   // 本原语，值域无冲突。endedAt 内存位不写（终态冻结信号，写了会击穿方法头 A3 断言
-  // ——同 record 跨回合结束第二次即抛错；对齐 settleSession「非终态不写 endedAt」先例），
-  // 落定时间戳进 lastTurn.settledAt（与磁盘帧 ts 同值单源——不进 endedAt 终态语义）。
+  // ——同子代理跨回合结束第二次即抛错；对齐 settleSession「非终态不写 endedAt」先例），
+  // 落定时间戳进 lastTurn.settledAt（与磁盘事件 ts 同值单源——不进 endedAt 终态语义）。
   // 回合落定事实快照随⑩同点写入（内存读侧权威源，下回合开始
   // 不清——「上一回合怎么收尾」跨回合可见）。
   rec.stopReason = turnStopReasonOf(outcome);
@@ -495,12 +495,12 @@ export function settleTurnImpl(id: string, outcome: SubagentTurnSettlementOutcom
   // running → completed）。
   ctx.emitPendingUnregister(id, turnSettlementReasonOf(outcome));
   // ⑨ entry 上报（best-effort 过程面）→ [W1 / D2 停写写点] reportSessionTransition
-  // 不再落 v1 快照 entry，只做引擎域回填感知（subagent-bound 帧）。
+  // 不再落 v1 快照 entry，只做引擎域回填感知（subagent-bound 事件）。
   ctx.reportSessionTransition(rec);
   ctx.appendJournalEvent(rec, buildTurnEndedEvent(rec, rec.stopReason, rec.result, outcome, settledAt));
   // ⑫ [B2] 回合结束 manifest 派生视图（session-reader manifest 直读主路径的数据源）：
   // 回合结束 record 留内存 idle（U4 翻边），不经任何终态/回收写点——缺本写则 records/
-  // 目录长期缺席该 record，外部直读只能落 entry 慢兜底。写的是派生视图（缓存性质，
+  // 目录长期缺席该子代理，外部直读只能落 entry 慢兜底。写的是派生视图（缓存性质，
   // 与 settleSession 的 manifest 落盘字节同源），跨回合重复写幂等无害。
   ctx.writeDerivedManifest(rec);
   ctx.notifyChange();
@@ -511,7 +511,7 @@ export function settleTurnImpl(id: string, outcome: SubagentTurnSettlementOutcom
 // （原实现：引擎死亡收养 error/result/stopReason='failed' 三写——W4 死亡纳管态
 // running+stopReason='failed' 的唯一写点）。退役语义：判定链修复（u1 §3.3.1）后引擎
 // 死亡走正常回合结束（退出码非 0 → error 停因），纳管语义被吸收，failed 不再是回合结束
-// 存储值（LEGACY_INFERRED_STOP_REASONS 迁移位仅供历史帧解析）。生产调用点已随
+// 存储值（LEGACY_INFERRED_STOP_REASONS 迁移位仅供历史事件解析）。生产调用点已随
 // adopt 派发链先行退役（现仅测试直调可达）——本删除与两测试锚
 // （subagent-store-intent-api.test.ts adoptEngineDeath describe / run-orchestration-
 // write-lease.test.ts 用例 2/5 退役语义锚）同批清理（设计「删旧值撞类型错/测试红时
@@ -519,11 +519,11 @@ export function settleTurnImpl(id: string, outcome: SubagentTurnSettlementOutcom
 
 
 // ============================================================
-// [W1 / U2a] SubagentEventsWriteFace——record 事件文件写侧接线层
+// [W1 / U2a] SubagentEventsWriteFace——子代理事件文件写侧接线层
 // ============================================================
 //
 // 为什么在本文件：事件写入的调用点主体 = TurnsCtx/TerminalCtx 注入位（回合粒度
-// 帧 / reopened / settled 均经轴文件 ctx 写入）——face 是这些注入位的共享写侧
+// 事件 / reopened / settled 均经轴文件 ctx 写入）——face 是这些注入位的共享写侧
 // 基础设施，与回合簿记同文件聚合（容器经薄转发消费，见 subagent-store.ts 各写点）。
 //
 // 同步性设计（写点是同步方法，pi 工具 handler 同步链直调）：
@@ -549,9 +549,9 @@ export class SubagentEventsWriteFace {
     /** recordsDir 晚绑定取值（与 manifest 同目录——mainSessionId 树内分区，宿主
      *  进程 initSession 后才定位；fold/append 时点现取）。 */
     private readonly getRecordsDir: () => string,
-    /** 主 session 条目上报通道（v2 两条款经 pi appendEntry 落主 session——D1）。 */
+    /** 主 session 条目上报通道（v2 两条登记条目经 pi appendEntry 落主 session——D1）。 */
     private readonly appendEntry: (customType: string, data: unknown) => void,
-    /** bound manifest 物化写侧（D2 决策 9）——subagent-store.ts 构造点绑定
+    /** bound manifest 落盘写侧（D2 决策 9）——subagent-store.ts 构造点绑定
      *  materializeBoundRecordManifest(recordsDir, derivedManifestRecord(recordToSubagent(rec)))。
      *  经构造参数注入的理由同 TurnsCtx 的 writeDerivedManifest：manifest 写函数调用
      *  字面只留 subagent-store.ts（R1 豁免清单），本文件不 import 写函数。 */
@@ -594,11 +594,11 @@ export class SubagentEventsWriteFace {
   // ── 写点（幂等判定在 face，容器零判定逻辑）────────────────
 
   /**
-   * register 写点（D3 表行 1）：subagent-created 帧（唯一事实写）+ v2 注册条目
-   * （身份与锚点）。幂等：事件文件已有创建帧（resume / 重启后重注册）时跳过
+   * register 写点（D3 表行 1）：subagent-created 事件（唯一事实写）+ v2 注册条目
+   * （身份与锚点）。幂等：事件文件已有创建事件（resume / 重启后重注册）时跳过
    * 两面——事件文件是「已注册」的判定权威。
-   * [U5] 首帧 = 身份写入，不经 appendEvent（其 .catch 只 log 不 rethrow = 过程面
-   * 「可丢」语义）——直写 journal，失败原样抛出：首帧落盘失败 = record 身份未立，
+   * [U5] 首事件 = 身份写入，不经 appendEvent（其 .catch 只 log 不 rethrow = 过程面
+   * 「可丢」语义）——直写 journal，失败原样抛出：首事件落盘失败 = 子代理身份未立，
    * 上层（register → createRegisteredRecord → 派发链）必须响亮失败（零内存登记、
    * 零引擎 spawn），不可静默降级为「内存有 / 磁盘无」。落盘成功后才推进派生面
    * （推送 / foldCache / v2 entry——失败路径零推进，缓存不得持有幽灵事件）。
@@ -614,8 +614,8 @@ export class SubagentEventsWriteFace {
 
   /**
    * reportSessionTransition 写点（D2 停写写点的接替面 / D3 表行 2）：引擎域
-   * （sessionFile/engine/engineHandle）相对已写入 bound 帧变化时落 subagent-bound
-   * 帧（spawn 回填）+ bound manifest 物化一次（D2 决策 9：zcode 运行窗口锚定；
+   * （sessionFile/engine/engineHandle）相对已写入 bound 事件变化时落 subagent-bound
+   * 事件（spawn 回填）+ bound manifest 落盘一次（D2 决策 9：zcode 运行窗口锚定；
    * 锚定就绪检查与写失败降级在 materializeBoundRecordManifest）。引擎域未变
    * （高频 turns 归约后的过渡调用）时零写入。
    */
@@ -627,7 +627,7 @@ export class SubagentEventsWriteFace {
       return; // 引擎域签名未变：零追加（事件流不随过程调用放大）
     }
     this.appendEvent(record.id, buildBoundEventPayload(record));
-    // bound manifest 物化（与回合结束记录⑫同款派生视图——manifest 是物化派生视图不是
+    // bound manifest 落盘（与回合结束记录⑫同款派生视图——manifest 是落盘派生视图不是
     // 条目；检查（pi 子文件存在性 / zcode 零探查）与写失败降级在被调函数内）。
     // 经构造参数注入调用（本文件不 import manifest 写函数，见构造函数注释）。
     this.materializeBoundManifest(record);
@@ -635,7 +635,7 @@ export class SubagentEventsWriteFace {
 
   /**
    * 终局写点（D3 表行 5；settleSession 与 archive 真终局共用注入位）：subagent-settled
-   * 帧 + v2 终态条目（终态条目是 result 全文的唯一落点——事件行只存摘要锚）。
+   * 事件 + v2 终态条目（终态条目是 result 全文的唯一落点——事件行只存摘要锚）。
    * 幂等：fold 已 settled 即跳过两面（archive 真终局在 settleSession 之后的重复
    * 终局写点不再追加）。
    */
@@ -656,7 +656,7 @@ export class SubagentEventsWriteFace {
    * - **同步预推进**：seq 预测 = 缓存水位 + 1，立即应用进缓存。必须同步：写点是
    *   同步方法，同一调用链中下一个写点的幂等判定（foldOf）在本调用返回前执行——
    *   缓存等微任务推进会读到滞后态（实测：回合轴 startTurn →
-   *   reportSessionTransition 链中 bound 帧被重复写入）。
+   *   reportSessionTransition 链中 bound 事件被重复写入）。
    * - **then 校验**：断层（full.seq > 水位+1）= 外部写入，作废缓存重装载；恰落后
    *   一格 = 按落盘真值补齐；≤ 水位 = 缓存已含或已领先（同步段连续 append 正常态）。
    * - fs 错误响亮 error（唯一事实源写失败不可静默），缓存回滚（预推进撤销——

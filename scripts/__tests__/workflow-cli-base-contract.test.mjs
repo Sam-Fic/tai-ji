@@ -5,7 +5,7 @@
  * 背景：dev-merge-gates 曾漏传 --base（脚本自身回退 merge-base(github/main, HEAD)），把整条 dev 线
  * 未发布内容吃进增量口径（443 笔 / 2h12m vs 显式传值 7m）。本锁防同款回潮。
  *
- * 执行形态双轨：本机 pre-commit 校实时 .agents 实体（worktree 内 .agents 是 symlink）；CI 物化
+ * 执行形态双轨：本机 pre-commit 校实时 .agents 实体（worktree 内 .agents 是 symlink）；CI 还原
  * refs/skills-snapshot 副本。两侧都没有该文件（如只在仓内跑且 .agents 缺失）→ SKIP 出声不红。
  */
 import { describe, expect, it } from 'vitest'
@@ -45,7 +45,7 @@ const srcCache = Object.fromEntries(
 const available = Object.values(srcCache).every((t) => t !== undefined)
 
 describe.skipIf(!available)('G1-2 ③ workflow 共享源 CLI 调用参数契约锁', () => {
-  it('存在性（.agents 实体在场；CI 由 refs/skills-snapshot 物化）', () => {
+  it('存在性（.agents 实体在场；CI 由 refs/skills-snapshot 还原）', () => {
     expect(available).toBe(true)
   })
 

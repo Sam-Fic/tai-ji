@@ -18,13 +18,13 @@ export const MAX_PORT = 65535 as const
 /** pi-subagents 扩展的 subagent 工具族名集合（识别 subagent 调用用，SSOT）。
  *  该扩展通过本集合内名字的 tool 执行子 agent，前端据此判定特殊渲染。
  *  拆分新名（tool-declaration-slimming D3）：subagent_start（委派）/ subagent_manage
- *  （list/cancel/close）/ subagent_message（message/fork-from）——三工具的 record
+ *  （list/cancel/close）/ subagent_message（message/fork-from）——三工具的子代理
  *  都走 subagent-record 体系（start 派发 + manage 状态迁移 + message 续聊均触发
- *  record 失效信号），故同集合。
+ *  子代理失效信号），故同集合。
  *  旧名 'subagent' 保留（tool-declaration-slimming §4 影响面修正声明：历史会话
  *  toolCall 渲染依赖旧名在集——拆分前落盘的会话按旧名渲染 agentgraph 块）。
  *  刻意不含 'subagents' / 'subagent_batch'（批量派发 tool 新旧名——它跑的是 workflow
- *  run 不是 subagent record，见 WORKFLOW_TOOL_NAMES 注释）；两集合判定并存处
+ *  run 不是 subagent 子代理，见 WORKFLOW_TOOL_NAMES 注释）；两集合判定并存处
  *  （Block.vue isSubagent 分支在前）双收录会把批量块误路由进 subagent 分支。 */
 export const SUBAGENT_TOOL_NAMES: ReadonlySet<string> = new Set([
   'subagent',
@@ -35,13 +35,13 @@ export const SUBAGENT_TOOL_NAMES: ReadonlySet<string> = new Set([
 
 /** pi-subagent-workflow 扩展的 workflow 族 tool 名集合（识别 workflow run 调用用，SSOT）。
  *  该扩展通过本集合内名字的 tool 执行 workflow run，event-interpreter 据此
- *  做 W18 record 失效兜底分类（entry_appended 主信号丢失时的双保险收敛）。
+ *  做 W18 子代理失效兜底分类（entry_appended 主信号丢失时的双保险收敛）。
  *  拆分新名（tool-declaration-slimming D3）：workflow_run（启动）/ workflow_control
  *  （status/abort/resume）——两者执行的都是 workflow run 域（abort/resume 迁移
- *  record 状态，触发 record 失效信号），故同集合。
+ *  子代理状态，触发子代理失效信号），故同集合。
  *  旧名 'workflow' 保留（同上：历史会话 toolCall 渲染依赖）。
  *  'subagent_batch' = 批量派发入口（N 个独立任务一次派发，handler 转译 runWorkflow("batch")）：
- *  执行的是一次性 workflow run（record 快照为 workflow-record entry），故与 'workflow'
+ *  执行的是一次性 workflow run（子代理快照为 workflow-子代理 entry），故与 'workflow'
  *  同集合——单收录是零 runtime 改动的唯一全对解（D1 裁决：进 SUBAGENT 集合会误触发
  *  subagent-record 失效分支，双收录则两分支双打）。旧名 'subagents' 保留（历史会话
  *  toolCall 渲染依赖——工具出生（2026-09-16）至改名日落盘的会话按旧名渲染）。 */
@@ -515,8 +515,8 @@ export const CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES: number = OUTBOUND_FRAME_WAR
  *
  * 全量读入口统一 statSync 大小预检：① getHistoryFromFilePath（含 subagent 历史
  * 消费方）② 离线尾读 fallback ③ findLastEntryField fallback ④ readSessionJsonlText
- * （Trace 视图）⑤ restore 附着 normalize ⑥ workflow record 事件流拉取
- * （workflow-run-events-reader，2026-10-02 增——record 含无上界 worker-log 行且信号
+ * （Trace 视图）⑤ restore 附着 normalize ⑥ workflow 子代理事件流拉取
+ * （workflow-run-events-reader，2026-10-02 增——子代理含无上界 worker-log 行且信号
  * force 重新拉取放大读侧）。超限按调用方语义分档降级（逆序分块读 / oversize 标记 /
  * 跳过 normalize + warn），消除「读巨文件 → OOM」恶性循环。
  *

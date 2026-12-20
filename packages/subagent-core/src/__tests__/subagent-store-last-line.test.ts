@@ -83,7 +83,7 @@ describe("孤儿恢复与子文件末行内容解耦（超长末行 / 截断行�
       },
     });
     fs.writeFileSync(mainFile, mainEntry + "\n", "utf8");
-    // 子文件锚在场 → 收编走 journal 面（recoverOrphanRecords）：写首帧 subagent-created
+    // 子文件锚在场 → 收编走 journal 面（recoverOrphanRecords）：写首事件 subagent-created
     fs.mkdirSync(path.join(rootDir, "records"), { recursive: true });
     fs.writeFileSync(
       path.join(rootDir, "records", `${id}.events`),
@@ -198,7 +198,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
   let manifestStore: ManifestStore;
 
   beforeEach(() => {
-    // [DS3] 两层布局：sessions/records 平级落同一 rootDir（对齐生产 <enc> 段结构），
+    // [DS3] 两层布局：sessions/子代理平级落同一 rootDir（对齐生产 <enc> 段结构），
     // sessions-index.json 落 dirname(sessionsDir)=rootDir 内随 afterEach 清理，
     // 不写 os.tmpdir() 本身（并行 worker 共写会跨文件污染）。
     rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "fr8-"));
@@ -213,10 +213,10 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
     fs.rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  it("should recover orphan records from manifest when session.jsonl is missing", async () => {
+  it("should recover orphan 子代理 from manifest when session.jsonl is missing", async () => {
     const store = new SubagentStore(() => sessionsDir, manifestStore);
 
-    // Write a manifest record (simulating a subagent that crashed before writing session.jsonl)
+    // Write a manifest 子代理 (simulating a subagent that crashed before writing session.jsonl)
     await manifestStore.writeManifest({
       id: "orphan-1",
       mainSessionId: "session-main",
@@ -236,7 +236,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
     expect(records[0].endedAt).toBe(2000);
   });
 
-  it("should not duplicate records already recovered from session.jsonl", async () => {
+  it("should not duplicate 子代理 already recovered from session.jsonl", async () => {
     // Create a session.jsonl with an identity entry (simulating successful reconstruction)
     const sessionId = "existing-session";
     const timestamp = "2026-07-18T12-00-00-000Z";
@@ -255,7 +255,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
       },
     }) + "\n");
 
-    // Also write a manifest for the same record
+    // Also write a manifest for the same 子代理
     await manifestStore.writeManifest({
       id: "existing-1",
       mainSessionId: "session-main",
@@ -269,12 +269,12 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
     const store = new SubagentStore(() => sessionsDir, manifestStore);
     const records = store.collectRecords(100, "all", "session-main");
 
-    // Should have exactly 1 record (no duplication)
+    // Should have exactly 1 子代理 (no duplication)
     const matching = records.filter((r) => r.id === "existing-1");
     expect(matching).toHaveLength(1);
   });
 
-  it("should filter manifest records by mainSessionId", async () => {
+  it("should filter manifest 子代理 by mainSessionId", async () => {
     const store = new SubagentStore(() => sessionsDir, manifestStore);
 
     await manifestStore.writeManifest({
@@ -341,10 +341,10 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
     expect(records.find((r) => r.id === "status-cancelled")?.status).toBe("idle");
   });
 
-  it("mapManifestStatus 越界值返回 null：collectRecords 跳过损坏 record（不降级 failed）", async () => {
+  it("mapManifestStatus 越界值返回 null：collectRecords 跳过损坏子代理（不降级 failed）", async () => {
     const store = new SubagentStore(() => sessionsDir, manifestStore);
 
-    // 合法 record（对照组）
+    // 合法子代理（对照组）
     await manifestStore.writeManifest({
       id: "good",
       mainSessionId: "session-main",
@@ -366,16 +366,16 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
     }));
 
     const records = store.collectRecords(100, "all", "session-main");
-    // 只剩 good——损坏 record 被跳过 + console.warn,不误显示为 failed
+    // 只剩 good——损坏子代理被跳过 + console.warn,不误显示为 failed
     expect(records).toHaveLength(1);
     expect(records[0].id).toBe("good");
     expect(records[0].status).toBe("idle");
   });
 
-  it("in-memory records should take priority over manifest records", async () => {
+  it("in-memory 子代理 should take priority over manifest 子代理", async () => {
     const store = new SubagentStore(() => sessionsDir, manifestStore);
 
-    // Register a running record in memory
+    // Register a running 子代理 in memory
     await store.register({
       id: "memory-record",
       agent: "worker",
@@ -411,7 +411,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
 
     const records = store.collectRecords(100, "all", "session-main");
     expect(records).toHaveLength(1);
-    // Memory record should win
+    // Memory 子代理 should win
     expect(records[0].status).toBe("running");
     expect(records[0].agent).toBe("worker");
   });
@@ -545,7 +545,7 @@ describe("TC-1: 嵌套 A→B→C 的 mainSessionId 全部指向 ROOT", () => {
     fs.rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  it("三层嵌套 record 的 mainSessionId 全部指向同一 ROOT（磁盘重建 + collectRecords 过滤）", () => {
+  it("三层嵌套子代理的 mainSessionId 全部指向同一 ROOT（磁盘重建 + collectRecords 过滤）", () => {
     const ROOT_SESSION = "root-session-001";
     const store = new SubagentStore(() => tmpDir);
 
@@ -568,7 +568,7 @@ describe("TC-1: 嵌套 A→B→C 的 mainSessionId 全部指向 ROOT", () => {
     const records = store.collectRecords(100, "all", ROOT_SESSION);
     const ids = records.map((r) => r.id);
 
-    // 全部 3 条 record 可见
+    // 全部 3 条子代理可见
     expect(ids).toContain("sa-a");
     expect(ids).toContain("sa-b");
     expect(ids).toContain("sa-c");
@@ -580,7 +580,7 @@ describe("TC-1: 嵌套 A→B→C 的 mainSessionId 全部指向 ROOT", () => {
     }
   });
 
-  it("mainSessionId 不匹配时深层 record 被过滤（隔离防护）", () => {
+  it("mainSessionId 不匹配时深层子代理被过滤（隔离防护）", () => {
     const ROOT_SESSION = "root-session-001";
     const OTHER_SESSION = "other-session-999";
     const store = new SubagentStore(() => tmpDir);
@@ -715,7 +715,7 @@ describe("TC-2: collectRecords 返回全树（含深层）", () => {
     const ROOT_SESSION = "root-filter-001";
     const store = new SubagentStore(() => tmpDir);
 
-    // 3 条磁盘 idle record（SP-2: 无 sidecar → 旧 idle，v4 B-1 重建为 running）
+    // 3 条磁盘 idle 子代理（SP-2: 无 sidecar → 旧 idle，v4 B-1 重建为 running）
     writeSessionJsonl(path.join(tmpDir, "a.jsonl"), {
       id: "sa-a", agent: "worker", task: "task A", startedAt: 1000,
       mainSessionId: ROOT_SESSION, depth: 0,

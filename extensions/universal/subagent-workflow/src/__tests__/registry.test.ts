@@ -496,7 +496,7 @@ describe("transparent-resume", () => {
 
   /** 写一个最小合法 subagent session.jsonl。identity 前置 model_change/thinking_level_change——
  *  light 重建只从头两处 change entry 读 model/thinkingLevel（parseIdentityFromText 找到
- *  identity 即停），respawn 时经 record identity 复原进 SpawnResumeOpts（防漂移）。 */
+ *  identity 即停），respawn 时经子代理 identity 复原进 SpawnResumeOpts（防漂移）。 */
   function writeSessionJsonl(
     sessionsDir: string,
     identity: {
@@ -557,7 +557,7 @@ describe("transparent-resume", () => {
   }
 
   /** 存量 .cancelled sidecar 残留 fixture。落定 sidecar 读侧已退场（③）：本文件在场
- *  不参与任何判定（惰性残留），仅用于验证带此残留的 record 照常被识别与放行。 */
+ *  不参与任何判定（惰性残留），仅用于验证带此残留的子代理照常被识别与放行。 */
   function writeTombstone(sessionFile: string, id: string): void {
     fs.writeFileSync(
       `${sessionFile}.cancelled`,
@@ -566,10 +566,10 @@ describe("transparent-resume", () => {
     );
   }
 
-  /** [W1 / D3] 读 record 事件文件的帧序列（type；turn-started 帧附 `:turn`）。
+  /** [W1 / D3] 读子代理事件文件的帧序列（type；turn-started 帧附 `:turn`）。
  *  [W1 / D1] 停写 v1 快照后运行态事实源 = 事件文件——回合/收尾的写入 journal 记录断言改锚
  *  帧序列；路径推导与 SubagentService 装配同源（getSubagentRecordsDir）。 */
-  function readSubagentEventFrames(id: string): string[] {
+  function readSubagentEventLines(id: string): string[] {
     const eventsPath = path.join(getSubagentRecordsDir(ROOT_SID), `${id}.events`);
     const raw = fs.readFileSync(eventsPath, "utf8");
     return raw
@@ -581,7 +581,7 @@ describe("transparent-resume", () => {
       });
   }
 
-  /** service 的根会话 id（store 目录分区键——sessions/records 同树同键）。 */
+  /** service 的根会话 id（store 目录分区键——sessions/子代理同树同键）。 */
   const ROOT_SID = "root-session-cur";
 
   describe("透明重生 + fork-from 恢复通道（壳侧真链路）", () => {
@@ -595,7 +595,7 @@ describe("transparent-resume", () => {
       for (const k of IDENTITY_ENV_KEYS) delete process.env[k];
       agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "swf-transparent-resume-"));
       // [session-store-layout-inversion D2/D3] 数据根经 env 注入（生产链同形态）；
-      // sessions/records 两目录由分区键 ROOT_SID 派生（不再有 agentDir/enc 段）。
+      // sessions/子代理两目录由分区键 ROOT_SID 派生（不再有 agentDir/enc 段）。
       vi.stubEnv("TAIJI_AGENT_DATA_DIR", agentDir);
       sessionsDir = getSubagentSessionDir(ROOT_SID);
       fs.mkdirSync(sessionsDir, { recursive: true });
@@ -651,11 +651,11 @@ describe("transparent-resume", () => {
           expect(snap?.sessionFile).toBe(file); // 身份字段复原：原 session 文件
         });
         const snap = service.queries.findRecord("sa-d-happy");
-        // [modeless 波5] chatMode 字段消亡：模式不是 record 状态，message 直接续聊
+        // [modeless 波5] chatMode 字段消亡：模式不是子代理状态，message 直接续聊
         expect(snap?.chatMode).toBeUndefined();
 
         // resume 触达（协议 engine.run 捕获）：原 sessionFile 作为续写锚点传递；
-        // model 从 record identity 复原（fixture 的 model_change entry → ctxModel 解析兜底）。
+        // model 从子代理 identity 复原（fixture 的 model_change entry → ctxModel 解析兜底）。
         await vi.waitFor(() => expect(fake.runs.length).toBe(1));
         expect(fake.runs[0].ctx.subagentId).toBe("sa-d-happy");
         expect(fake.runs[0].task.prompt).toBe("continue the work");
@@ -663,15 +663,15 @@ describe("transparent-resume", () => {
         expect(fake.runs[0].ctx.ctxModel).toMatchObject({ provider: "p", id: "m-1" });
 
         // subagent-record v2 注册条目落盘（[W1 / D1] 停写 v1 快照后 entry 面 = 注册/
-        // 终态两条小条目；「状态翻 running」的事实写入 journal 记录 = subagent-turn-started 帧（波 7 改名前旧名 record-round-started）；
+        // 终态两条小条目；「状态翻 running」的事实写入 journal 记录 = subagent-turn-started 事件（波 7 改名前旧名 record-round-started）；
         // 事件流缺席的遗留记录重生时补记录 created 帧 + 注册条目）。
         const entries = pi.appendEntry.mock.calls.filter((c) => c[0] === "subagent-record");
         expect(entries.length).toBeGreaterThan(0);
         const lastEntry = entries[entries.length - 1][1] as { v?: number; kind?: string; id?: string };
         expect(lastEntry).toMatchObject({ v: 2, kind: "registered", id: "sa-d-happy" });
-        const frames = readSubagentEventFrames("sa-d-happy");
-        expect(frames).toContain("subagent-created");
-        expect(frames).toContain("subagent-turn-started:0");
+        const lines = readSubagentEventLines("sa-d-happy");
+        expect(lines).toContain("subagent-created");
+        expect(lines).toContain("subagent-turn-started:0");
 
         // 重生后的死因语义位已清（无 closed 态残留）
         expect(snap?.closedReason).toBeUndefined();
@@ -682,7 +682,7 @@ describe("transparent-resume", () => {
         // 结构性验证：notifier dedup key = `${id}:${round}`；重生记录 round 重建为 undefined →
         // 首回合应答 settle 时 round=(0)+1=1 —— 与旧实例在另一进程的通知互不可见。
         // [W1 / D1·D3] v1 快照 entry 停写后 round 快照位消亡：回合推进的事实源 = 事件
-        // 文件（subagent-turn-started → subagent-turn-ended 帧序；波 7 改名前旧名 record-round-*）+ 记录态收尾翻边（idle）。
+        // 文件（subagent-turn-started → subagent-turn-ended 事件序；波 7 改名前旧名 record-round-*）+ 记录态收尾翻边（idle）。
         const file = writeSessionJsonl(sessionsDir, { id: "sa-d-notify", mainSessionId: "root-session-cur" });
 
         await messageHandler(service, { subagentId: "sa-d-notify", text: "go" });
@@ -695,12 +695,12 @@ describe("transparent-resume", () => {
           expect(all.length).toBeGreaterThan(0);
           // 回合推进的事实写入 journal 记录：round-started(round 0) 在前、回合落定 round-idle 在后
           // ——第二回合 dedup key 的 round 基数（=1）由该记录态派生。
-          const frames = readSubagentEventFrames("sa-d-notify");
-          expect(frames).toContain("subagent-turn-started:0");
+          const lines = readSubagentEventLines("sa-d-notify");
+          expect(lines).toContain("subagent-turn-started:0");
           // 回合落定帧自带累计回合数（[② 读侧换源] round 进帧）：回合结束帧 = subagent-turn-ended:1
           // ——第二回合 dedup key 的 round 基数（=1）直接在帧载荷可见。
-          expect(frames).toContain("subagent-turn-ended:1");
-          expect(frames.indexOf("subagent-turn-ended:1")).toBeGreaterThan(frames.indexOf("subagent-turn-started:0"));
+          expect(lines).toContain("subagent-turn-ended:1");
+          expect(lines.indexOf("subagent-turn-ended:1")).toBeGreaterThan(lines.indexOf("subagent-turn-started:0"));
           // 收尾翻边：回合结束后记录态 idle（第二回合起 key 正常递增的记录态前提）
           expect(service.queries.findRecord("sa-d-notify")?.status).toBe("idle");
           return all;
@@ -805,7 +805,7 @@ describe("transparent-resume", () => {
     // ============================================================
 
     describe("回归边界", () => {
-      it("[U4] close action 对遗留中断 record → 放行（idle 全候选：对已收尾 record 操作 = 幂等收尾/归档）", async () => {
+      it("[U4] close action 对遗留中断子代理 → 放行（idle 全候选：对已收尾子代理操作 = 幂等收尾/归档）", async () => {
         const file = writeSessionJsonl(sessionsDir, { id: "sa-d-closestrict", mainSessionId: "root-session-cur" });
 
         // [U4 万物可续] getRecordForAction 冷查不再按 allowReconnect 把门——close 的

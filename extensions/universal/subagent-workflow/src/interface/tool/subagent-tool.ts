@@ -417,7 +417,7 @@ const executeSubagentStart: SubagentStartExecuteCb = async (
   const service = assertServiceAvailable();
 
   // 路径类参数检查（三通道对称审查 + MF-13）：skillPath/cwd 在进入 handler 前
-  // immediate throw，不产生半启动 record（与 action 枚举检查同风格）。
+  // immediate throw，不产生半启动子代理（与 action 枚举检查同风格）。
   if (params.skillPath !== undefined) assertSafeStartPath(params.skillPath, "skillPath");
   if (params.cwd !== undefined) assertSafeStartPath(params.cwd, "cwd");
 

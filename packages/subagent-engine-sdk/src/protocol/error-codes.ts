@@ -11,8 +11,8 @@
 //                               ——core 生成，不属「引擎 error 帧透传」
 //   engine_capability_mismatch  manifest 声明 ≠ 握手能力位（被 gate 位多声明 → run 失败
 //                               + 清理前置副作用；非 gate 位不一致 → 仅 warn）
-//   engine_model_unknown        validateModel 未命中且 dynamic=false → 同步拒（record 不创建）
-//   engine_model_mismatch       dynamic=true 运行期引擎拒绝 → run 失败 + record 标 failed
+//   engine_model_unknown        validateModel 未命中且 dynamic=false → 同步拒（子代理不创建）
+//   engine_model_mismatch       dynamic=true 运行期引擎拒绝 → run 失败 + 子代理标 failed
 //   engine_handshake_timeout    （历史码：握手时间窗已删，码表保留供旧版本帧解析）
 //   engine_crashed              进程意外退出 → 在途 run 失败（附 stderr 尾
 //                               STDERR_TAIL_CHARS=400 字符）；重建最多 3 次退避 1s/2s/4s
@@ -96,7 +96,7 @@ export const ENGINE_TRANSPORT_ERROR_CODES = [
 export type EngineTransportErrorCode = (typeof ENGINE_TRANSPORT_ERROR_CODES)[number];
 
 /**
- * 引擎侧 spawn/送达错误码的 recovery 文案（键完整性由类型 Record + 测试锁定）。
+ * 引擎侧 spawn/送达错误码的 recovery 文案（键完整性由类型子代理 + 测试锁定）。
  * detail 由消费方拼装（诊断五元组 / pi error 文本），文案只给恢复动作。
  */
 export const ENGINE_SPAWN_DELIVERY_ERROR_RECOVERY: Record<
@@ -114,7 +114,7 @@ export const ENGINE_SPAWN_DELIVERY_ERROR_RECOVERY: Record<
     "then restart taiji and re-run the task.",
 };
 
-/** runtime 控制面传输错误码的 recovery 文案（键完整性由类型 Record + 测试锁定）。 */
+/** runtime 控制面传输错误码的 recovery 文案（键完整性由类型子代理 + 测试锁定）。 */
 export const ENGINE_TRANSPORT_ERROR_RECOVERY: Record<
   EngineTransportErrorCode,
   string
@@ -287,7 +287,7 @@ export function engineConversationUnsupportedError(engineId: string): EngineSdkE
 /**
  * resume 会话形态（run.params.resume——唯一会话形态键）派发前的同步 gate：
  * manifest conversation 位 unsupported 即抛 engineConversationUnsupportedError
- * ——进程/record 创建前同步拒（A6 方向防御：manifest/实装漂移时引擎侧自拒，
+ * ——进程/子代理创建前同步拒（A6 方向防御：manifest/实装漂移时引擎侧自拒，
  * 与 core capability-gate 同一能力位，防两侧判据漂移）。[modeless 波2] 协议
  * task 的 conversation 键已删，本 gate 只对 resume 形态键生效。
  */

@@ -6,7 +6,7 @@
 // 布局（终态）：`<root>/<mainSessionId>/workflow/runs/<runId>.record.jsonl`
 //   —— <root> = shared getSessionStoreDir() = `<dataDir>/ext-sessions/`。
 // 分区键 = mainSessionId（run 创建记录字段，词表 run-events.ts RunCreatedEvent；
-// 嵌套派发全层同值）。record 与 session 的关联从「cwd 目录分区 + mainSessionId
+// 嵌套派发全层同值）。子代理与 session 的关联从「cwd 目录分区 + mainSessionId
 // 字段」升级为「目录级即字段级」——run 记录随 session 整树回收，删除链零清单。
 //
 // 旧布局 `<agentDir>/sessions/<cwd-slug>/workflow-state/`（encodeCwd 分区 +
@@ -46,7 +46,7 @@ import { resolveSessionStoreBase } from "./store-base.ts";
  * terminal-actions 的转移写点、resume-run、workflow-dispatch、model-switch 记账）
  * 与读链（run-event-journal 的模块锚解析）全部经无参形态取目录，把 sid 穿过
  * 这条链 = 一次跨编排层的大重构，超出布局反转的范围。锚的写点唯一 =
- * SessionBaselines.initSession（与 record 域 store 目录的 resolveStoreMainSessionId
+ * SessionBaselines.initSession（与子代理域 store 目录的 resolveStoreMainSessionId
  * 同一时点、同一取值），/new /resume 换 session 时随 initSession 覆写——目录绑定
  * session 生命周期（u-subagent 同款晚绑定纪律）。
  *
@@ -64,7 +64,7 @@ export function setPiWorkflowMainSessionId(sessionId: string): void {
  * 解绑进程级锚（测试复位用）。
  *
  * 生产 dispose 链不清锚（当前无挂点，刻意如此）：session_shutdown 收尾的
- * terminateRunningRuns 转移帧仍须落当前 session 树——先 clear 会让收尾链的无参
+ * terminateRunningRuns 转移事件仍须落当前 session 树——先 clear 会让收尾链的无参
  * 推导 fail-fast 抛错；锚的生命周期 = 下一次 initSession 覆写。
  */
 export function clearPiWorkflowMainSessionId(): void {
@@ -77,7 +77,7 @@ export function hasPiWorkflowMainSessionId(): boolean {
 }
 
 /**
- * workflow run 状态目录（`<root>/<mainSessionId>/workflow/runs/`）——record 事件流
+ * workflow run 状态目录（`<root>/<mainSessionId>/workflow/runs/`）——子代理事件流
  * 与终局 manifest 的同目录落点。
  *
  * 公式单源在 shared getSessionWorkflowRunsDir（sessionId 过 isPiSessionId 同域

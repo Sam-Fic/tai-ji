@@ -14,7 +14,7 @@
 //   - lastSpawnedChild(mockSpawn)：从 mock.results 取回最近 spawn 返回的 FakeChild
 //   - waitForSpawn(mockSpawn)：轮询等 spawn 被调（比 vi.waitFor 在该 vitest 版本下可靠）
 //   - emitStdoutLine / sessionHeader：构造 stdout 行的辅助
-//   - makeRecord / makeOpts / makeCtx：构造最小合法的 record/opts/ctx（3 文件一致）
+//   - makeRecord / makeOpts / makeCtx：构造最小合法的子代理/opts/ctx（3 文件一致）
 //
 // 各测试文件 vi.mock 模式（每文件独立声明，vitest 的 vi.mock 是文件作用域）：
 //   ```ts
@@ -193,7 +193,7 @@ export function mockSessionFileExists(
   mockExistsSync.mockImplementation((p: unknown) => String(p) === sessionFilePath);
 }
 
-// ── record / opts / ctx 构造（3 文件一致的最小合法形状）──
+// ── 子代理 / opts / ctx 构造（3 文件一致的最小合法形状）──
 
 /** 构造最小合法的 SubagentState（runSpawn 入参）。 */
 export function makeRecord(id = "run-1") {

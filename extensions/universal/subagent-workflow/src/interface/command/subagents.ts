@@ -3,7 +3,7 @@
 // /subagents 命令。薄壳——打开 list overlay（等同原 /subagents list [<id>]）。
 // 同名 tool（批量派发入口，模型调用点）见 interface/tool/tool-subagents.ts——两者无共享状态、无调用关系。
 //
-// 解析：args[0] 直接作可选 <id>（聚焦该 record）。
+// 解析：args[0] 直接作可选 <id>（聚焦该子代理）。
 // RPC 模式（taiji GUI）：解析 cancel/message/start action 直接执行，不打开 TUI。
 // message/start 为 GUI 定向消息通道（设计 §3.3.3）：GUI 经 client.prompt 短路
 // extension 命令（不经主 agent LLM），TUI 分支不消费这两个 verb（行为零变化）。
@@ -275,20 +275,20 @@ export function registerSubagentsCommand(pi: ExtensionAPI): void {
       const trimmed = prefix.trimStart();
       const parts = trimmed.split(/\s+/).filter(Boolean);
 
-      // 第一级：cancel 动词（带尾随空格，选中后继续补 record id）
+      // 第一级：cancel 动词（带尾随空格，选中后继续补子代理 id）
       if (parts.length <= 1) {
         return [
           { label: "cancel", value: "cancel ", description: "Cancel a running subagent" },
         ].filter((opt) => opt.label.startsWith(trimmed.toLowerCase()));
       }
 
-      // 第二级：cancel 后补全当前 session 的 record id
+      // 第二级：cancel 后补全当前 session 的子代理 id
       if (parts[0] === "cancel") {
         try {
           const service = getSubagentService();
           if (!service) return null;
-          // collectRecords 合并内存(running) + 磁盘重建 record，按 mainSessionId 过滤。
-          // cancel 只对 running 有效，但全部列出便于用户辨认（终态 record 会被 service 拒绝）。
+          // collectRecords 合并内存(running) + 磁盘重建子代理，按 mainSessionId 过滤。
+          // cancel 只对 running 有效，但全部列出便于用户辨认（终态子代理会被 service 拒绝）。
           const records = service.queries.collectRecords(LIST_LIMIT);
           if (records.length === 0) return null;
           return records.map((r) => ({

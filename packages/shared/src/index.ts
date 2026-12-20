@@ -535,7 +535,7 @@ export {
 } from './project'
 // [subagent-observability §3.3.3⑤] FailureCause 族 = sdk 权威的 type-only re-export
 // （subagent.ts 内转出口；wire 载体 = Subagent.lastTurn.failure，renderer 红点
-// 判据与 u8 测试的数据源）。SubagentLastTurn = 轮收条事实快照契约（F4）。
+// 判据与 u8 测试的数据源）。SubagentLastTurn = 轮回执事实快照契约（F4）。
 export type {
   Subagent,
   SubagentStatus,

@@ -5,7 +5,7 @@
  * - 成功：mock client.prompt 回调写 tmp 结果文件 → 应答映射（chat 两型 / run 级聚合）
  *   + 文件读后即删；
  * - 文件缺失：prompt 正常解析但无文件 → 通道失败；
- * - resolveSessionId 定位锚（workflow2 journal / record events 存在性）；
+ * - resolveSessionId 定位锚（workflow2 journal / 子代理 events 存在性）；
  * - handler 集成：生产网关注入 SubagentMessageHandler → 不再回 unwired 兜底。
  *
  * 测试框架：vitest（从子包目录运行）；落盘全在 mkdtemp tmp。
@@ -39,7 +39,7 @@ beforeEach(() => {
   sessionCwd = join(root, 'proj')
   mkdirSync(join(root, 'agent', 'sessions', '--slug--'), { recursive: true })
   mkdirSync(sessionCwd, { recursive: true })
-  // 通道机制用例的默认锚：record 事件文件 / workflow2 journal 在场 = 目标可解析
+  // 通道机制用例的默认锚：子代理事件文件 / workflow2 journal 在场 = 目标可解析
   //（解析锚用例单独覆盖缺锚形态）
   seedSubagentEvent('sa-1')
   seedWorkflow2Journal(WF2_RUN_ID)
@@ -146,11 +146,11 @@ function seedSubagentEvent(subagentId: string, ownerSessionId: string = SESSION_
 }
 // ── workflow2 journal fixture（[E28 收口] runId→session 解析单源 = workflow2 journal）──
 //
-// 旧词表（unversioned run-created 帧 + *.record.jsonl 文件名）已随旧读臂退役
+// 旧词表（unversioned run-created 事件 + *.record.jsonl 文件名）已随旧读臂退役
 //（裁决 2=A 一刀切拒读）——run 域 fixture 恒用 v:1 信封 9 类事件 + wf2- 词表 runId。
 
 /** workflow2 journal 事件 fixture（v:1 信封——v!==1 被域行解析器拒；形态对齐
- *  session-records / workflow-viz 同族迁移）。 */
+ *  session-子代理 / workflow-viz 同族迁移）。 */
 function wf2Event(fields: Record<string, unknown>): Record<string, unknown> {
   return { v: 1, ts: 1, ...fields }
 }
@@ -326,7 +326,7 @@ describe('createSubagentModelSwitchGateway — 检查', () => {
   })
 
   it('resolveSessionId：多会话扫描序下只命中 events 所在会话树（mainSessionId 锚校验；D3-A4 语义在新布局的形态）', () => {
-    // [session-store-layout-inversion D2] records 目录按会话 id 分区后，「同 cwd 多会话
+    // [session-store-layout-inversion D2] 子代理目录按会话 id 分区后，「同 cwd 多会话
     // 共享目录」不复存在；归属判定守卫的现存职责 = 首个会话树内无该 events 时不因
     // 扫描首序误命中 + 命中会话的 created 帧 mainSessionId 精确归属（D3-A4 回归的
     // 新布局形态）。
@@ -339,7 +339,7 @@ describe('createSubagentModelSwitchGateway — 检查', () => {
       deps({ scanSessions: () => [scannedSession(), other as ScannedSessionMeta] }),
     )
     expect(gw.resolveSessionId({ subagentId: 'sa-owned-by-other' })).toBe(OTHER_ID)
-    // 反向：另一 record 种在 main-1 树（created 锚帧 mainSessionId=main-1）——
+    // 反向：另一子代理种在 main-1 树（created 锚帧 mainSessionId=main-1）——
     // 目录存在性命中 main-1 且锚等 → 归属 main-1（不误路由 OTHER）。
     seedSubagentEvent('sa-owned-by-first', SESSION_ID)
     expect(gw.resolveSessionId({ subagentId: 'sa-owned-by-first' })).toBe(SESSION_ID)
@@ -375,7 +375,7 @@ describe('createSubagentModelSwitchGateway — 检查', () => {
   })
 
   it('[退役锁] 旧格式 run journal（.record.jsonl 旧词表帧）不再被解析为切换目标（[E28 收口] 裁决 2=A 拆臂）', async () => {
-    // 旧词表形态原样在场（unversioned run-created 帧 + *.record.jsonl 文件名）：
+    // 旧词表形态原样在场（unversioned run-created 事件 + *.record.jsonl 文件名）：
     // 旧读臂已拆除，仅存旧格式的 run 不再被解析为切换目标——resolveSessionId
     // 不命中（undefined），setModel 按 target_not_found 分型拒绝（恢复 = 重新发起）。
     seedLegacyRunJournal('wf-legacy', SESSION_ID)
@@ -410,7 +410,7 @@ describe('createSubagentModelSwitchGateway — 检查', () => {
     const OTHER_ID = 'main-session-2'
     const other = { ...scannedSession(), id: OTHER_ID, lastModified: 1 }
     // events 落 OTHER_ID 树（created 帧 mainSessionId=OTHER_ID——目录分区键与锚帧
-    // 归属一致，新布局 D2：record 只在归属会话的树内被找到）
+    // 归属一致，新布局 D2：子代理只在归属会话的树内被找到）
     const recordsDir = getSubagentRecordsDir(OTHER_ID, root)
     mkdirSync(recordsDir, { recursive: true })
     const bigTask = 'y'.repeat(64 * 1024)

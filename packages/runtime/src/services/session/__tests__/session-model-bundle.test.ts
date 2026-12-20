@@ -667,7 +667,7 @@ function recordEventsHeaderLine(subagentId: string): string {
 }
 
 
-/** record 事件文件写入口（头行 + 事件行，与 core createSubagentEventStream 落盘形态同构）。 */
+/** 子代理事件文件写入口（头行 + 事件行，与 core createSubagentEventStream 落盘形态同构）。 */
 function writeSubagentEventsFile(recordsDir: string, subagentId: string, events: Array<Record<string, unknown>>): string {
   mkdirSync(recordsDir, { recursive: true })
   const filePath = subagentEventsPath(recordsDir, subagentId)
@@ -855,7 +855,7 @@ describe('getRunOverride — run 域 journal 覆盖查询', () => {
     }
   })
 
-  it('record 事件文件后缀与 workflow2 journal 后缀互不混用（SUBAGENT_EVENTS_SUFFIX ≠ .jsonl）', () => {
+  it('子代理事件文件后缀与 workflow2 journal 后缀互不混用（SUBAGENT_EVENTS_SUFFIX ≠ .jsonl）', () => {
     expect(SUBAGENT_EVENTS_SUFFIX).toBe('.events')
     // RUN_EVENTS_SUFFIX barrel 兼容导出已随 E28 拆除——run 域唯一读面 = workflow2 `.jsonl`
     //（model-override-query 直拼字面量；旧 `.record.jsonl` 一刀切不读）。

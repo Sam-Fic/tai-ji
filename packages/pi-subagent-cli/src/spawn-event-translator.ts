@@ -63,7 +63,7 @@ export interface EngineRoundErrorFact {
  *   turnsAtSettle        — 失败尝试排除后的轮数（P5：turns 计数排除失败尝试）；
  *   finalAttemptTurnBase — 最终尝试的 turns 切片基（record.turns 下标——auto_retry_start
  *                          边界处的 turnCount 快照）；收集侧据此对 usage 聚合切片，
- *                          轮收条 usage 记最终尝试值（失败尝试 usage 不静默计入）；
+ *                          轮回执 usage 记最终尝试值（失败尝试 usage 不静默计入）；
  *   retryAttempts        — auto_retry_start 帧计数（重试波次数，随 outcome 上报）；
  *   stopReason           — 最后一条 assistant 消息停因（成功轮 = 非 error/aborted 停因；
  *                          引擎停因词表展示口径 stop/error/aborted——非 error/aborted 的
@@ -213,7 +213,7 @@ function handleToolExecutionUpdate(agentEvent: AgentEventSink): void {
  * 一次消费）。字段语义：
  *   lastStopReason / lastErrorMessage — 最后一条 assistant 消息停因事实（message_end）；
  *   pendingErrorFact — 未消费的引擎 error 事实：stopReason=error/aborted 置位，后续
- *                      非 error 停因（重试恢复后的成功响应）清除——判据不依赖 record
+ *                      非 error 停因（重试恢复后的成功响应）清除——判据不依赖子代理
  *                      lastError（reducer turn_end 会清空它，u2 归属）；
  *   rawStopReason / lastDiagnostics — 结构化输入原样透传留证（§3.3.2 停止丢弃）：
  *                      与停因事实同帧绑定（message_end 帧携带则记、不携带则清），
@@ -281,7 +281,7 @@ function handleAgentEnd(
   // 旧 core runSpawn 的 routeAgentEnd（agent_end → 非 willRetry → 终结子进程 → close →
   // runSpawn resolve）在 W7 协议化提取时丢失，导致 run 永不终态（事件流出齐全、
   // outcome 悬挂）。此处承载轮终收敛语义：message_end/turn_end 已先于 agent_end
-  // 到达并累积进 record，run 的 resolve 挂 agent_settled（真空闲），收割在其后
+  // 到达并累积进子代理，run 的 resolve 挂 agent_settled（真空闲），收割在其后
   // （[modeless 波2] 唯一语义，无分支）。
   // 旧实现的 pending 后代 keep-alive 分支（session 文件 pending:register 差集
   // 判活 + no-progress timer + notifier steer 唤醒）未随迁移——本执行器口径是
@@ -337,7 +337,7 @@ function adjudicateAbortSource(
 /**
  * agent_settled → 轮计数与 limiter 标志按轮重置 + run resolve 点回调。
  * [subagent-observability P5 计账] 快照含失败尝试排除后的轮数与 usage 切片基——
- * 失败尝试（auto_retry_start 边界之前累积的 turns）不再静默计入轮收条计数。
+ * 失败尝试（auto_retry_start 边界之前累积的 turns）不再静默计入轮回执计数。
  */
 function handleAgentSettled(
   record: ReturnType<typeof createReplayRecord>,

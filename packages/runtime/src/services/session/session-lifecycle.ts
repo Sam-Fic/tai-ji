@@ -10,7 +10,7 @@
  * + onSessionRegistered 同步直发——直接方法调用扇出,禁异步 bus/microtask;订阅扇出
  * 不设异常隔离、异常直接传播（与迁移前 Facade 体内顺序调用等价）。S3 期订阅者是
  * Facade（组装根在 Facade 构造器,按迁移前体内顺序执行 registerReplicatedStates →
- * ensureRecordEntriesCache → reconciler）,S5/S6 后换成 projection/record 模块自身。
+ * ensureRecordEntriesCache → reconciler）,S5/S6 后换成 projection/子代理模块自身。
  *
  * 其余 Facade 协作经 ILifecycleSessionOps 窄接口（10 方法,调用点实测,见
  * session-internal.ts）;adapterFactory/send 闭包经 ISessionRegisterDeps 窄依赖注入
@@ -548,7 +548,7 @@ export class SessionLifecycle implements ISessionRegistry {
     //      SESSION_NOT_FOUND → 台账噪音 + 无效恢复尝试。
     //      判别器 = registry 成员查询（W4a：btwCascadeOps.getLine，键 = 线 session id；
     //      旧 isBtwVirtualId 前缀判别随键切换同批替换，设计 §3.3.6 迁移表）。
-    //   ② projection / records / capability-reconciler → **保留**
+    //   ② projection / 子代理 / capability-reconciler → **保留**
     //      （D6：btw 线是一等会话，消息通路与状态投影白得）。
     //   ③ spawn marker（pi-spawn-markers.json）→ **不豁免**（非本点订阅者，结论一并登记）：
     //      reap 判据③按「任一 --extension/--skill 与清单精确相等」匹配，btw spawn 与主

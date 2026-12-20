@@ -49,7 +49,7 @@ export interface OutboxEntryDataV1 { // oe-exempt:20261017:framework:投递日�
   notifyId: string;
   /** 预格式化通知正文（重放原样投递）。 */
   content: string;
-  /** details record（对 journal 不透明，透传给注入 details）。 */
+  /** details 子代理（对 journal 不透明，透传给注入 details）。 */
   record: object;
   /** v1 送达通道（缺省 = DEFAULT_NOTIFY_CUSTOM_TYPE 旧格式）。 */
   deliveryCustomType?: string;
@@ -114,7 +114,7 @@ export interface JournalRecord { // oe-exempt:20261017:framework:投递日志记
 
 /** 扫描结果（构造期全量 + 运行时增量维护的基线形态）。 */
 export interface JournalScan { // oe-exempt:20261017:framework:投递日志差集扫描契约（session_start 重放）
-  /** outbox 记录（id → record；后写覆盖——同 id 多条 entry 取最新）。 */
+  /** outbox 记录（id → 子代理；后写覆盖——同 id 多条 entry 取最新）。 */
   outbox: Map<string, JournalRecord>;
   /** 终局 id（ack ∪ discard）。 */
   ackedIds: Set<string>;
@@ -139,10 +139,10 @@ export function isPlainObject(v: unknown): v is Record<string, unknown> {
  *   pi sendCustomMessage 的忙时分支即 steer 队列（agent-session.js:1762-1768），
  *   语义等价 steer 档）；
  * - payload = { kind:"custom", customType: deliveryCustomType ?? 默认通道,
- *   content, display:true, details: record }（单条消息形态回构）；
+ *   content, display:true, details: 子代理 }（单条消息形态回构）；
  * - recordedAt = 扫描时点（v1 无写入时点字段，重放只用于展示与排序，取扫描时点）。
  *
- * 字段形态不符（content 非 string / record 非对象）返回 undefined（该 entry 视为
+ * 字段形态不符（content 非 string / 子代理非对象）返回 undefined（该 entry 视为
  * 噪音跳过，不抛——重放扫描对存量脏数据宽容，对齐账本扫描的逐条 guard 形态）。
  */
 export function mapV1OutboxData(data: unknown, scannedAt: number): JournalRecord | undefined {

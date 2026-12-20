@@ -568,7 +568,7 @@ jobs:
       #（gitignored，fresh checkout 不存在）——先 prepare 再跑。pnpm exec 同 taste-lint step
       # 理由（显式本地 bin，防 npx registry 静默拉版）。
       # .agents 实体已脱离 git 跟踪（workspace 根单一实体 + worktree symlink，ADR 见
-      # docs/adr/decisions.md）——CI 从 skills snapshot ref 物化出 .agents 树供检查读取；
+      # docs/adr/decisions.md）——CI 从 skills snapshot ref 还原出 .agents 树供检查读取；
       # snapshot 缺失时 fail-fast 给修复指引（设计 cross-worktree-skill-sync.md D4/U4）。
       - name: Materialize .agents from skills snapshot
         run: |
@@ -852,7 +852,7 @@ jobs:
       # 非 workspace 结构接线对账（S1，PR #20 组 D 改为检查；与 pre-commit 结构接线段同源——
       # D7 通则：pre-commit 之外的 CI 面同源拦截，防本地 hook 被绕过）
       # .agents 实体已脱离 git 跟踪（workspace 根单一实体 + worktree symlink，ADR 见
-      # docs/adr/decisions.md）——CI 从 skills snapshot ref 物化出 .agents 树供检查读取；
+      # docs/adr/decisions.md）——CI 从 skills snapshot ref 还原出 .agents 树供检查读取；
       # snapshot 缺失时 fail-fast 给修复指引（设计 cross-worktree-skill-sync.md D4/U4）。
       - name: Materialize .agents from skills snapshot
         run: |
@@ -1034,8 +1034,8 @@ jobs:
         continue-on-error: true
         run: node scripts/check-subagent-service-boundary.mjs
 
-      # H4 record 持久化写点检查（与 pre-commit 同源直调；检查全量扫描
-      # packages/*/src + extensions/**/src 不依赖 staged 上下文）：store 外 record
+      # H4 子代理持久化写点检查（与 pre-commit 同源直调；检查全量扫描
+      # packages/*/src + extensions/**/src 不依赖 staged 上下文）：store 外子代理
       # 写点直写（R1 六名写函数 + R2 subagent-record entry）零命中——本地 hook 按
       # staged 路径触发，触发范围外的包在 CI 面等价拦截（D7 通则，同上行 H3 /
       # D9-① 的挂载理由）。
@@ -1177,8 +1177,8 @@ jobs:
       # workflow 方言 lint 门禁（workflow-dag-packages-re §2.6 gate D-L，与 pre-commit
       # 2g+ 段同一脚本同一判定）：仓内产物 + _shared 内核方言段零 error +
       # parseWorkflowDag 对拍。lint 本体是 subagent-core TS 源（脚本内经 tsx/esm api
-      # 加载）。.agents 实体不入 git（ADR-0086）：best-effort 从 skills snapshot 物化
-      # 后纳入扫描；物化失败仅跳过 .agents 源（packages 源照扫），不阻塞其余
+      # 加载）。.agents 实体不入 git（ADR-0086）：best-effort 从 skills snapshot 还原
+      # 后纳入扫描；还原失败仅跳过 .agents 源（packages 源照扫），不阻塞其余
       # invariants（D7 通则，CI 无 staged 上下文即全量等价拦截）。
       - name: Workflow scripts dialect lint gate (D-L)
         id: workflow-scripts-lint
@@ -1296,8 +1296,8 @@ jobs:
           cache: pnpm
 
       # snapshot 缺失时 fail-fast 给修复指引（设计 cross-worktree-skill-sync.md D4/U4）。
-      # E2E-WFBASE-01 等消费 .agents/workflows 共享产物的 rule 依赖本物化（与 Invariants /
-      # e2e-visual 等 job 的物化 step 同款；缺失时相关用例按 skipIf 出声跳过而非假红）。
+      # E2E-WFBASE-01 等消费 .agents/workflows 共享产物的 rule 依赖本还原步骤（与 Invariants /
+      # e2e-visual 等 job 的还原 step 同款；缺失时相关用例按 skipIf 出声跳过而非假红）。
       - name: Materialize .agents from skills snapshot
         run: |
           if ! git fetch origin refs/skills-snapshot:refs/skills-snapshot; then

@@ -351,7 +351,7 @@ describe('A4-create-prompt-vitest: handleCreate 初始 prompt 直投不走内核
 // ─── A5: D7 置位副作用 ────────────────────────────────────────────────────
 
 describe('A5-d7-sideeffects-vitest: D7 保留的置位副作用在 port.send 成功后发生', () => {
-  it('投递前不置位；prompt 受理成功后 occupancy dispatching/lastActiveAt/record 一并发生', async () => {
+  it('投递前不置位；prompt 受理成功后 occupancy dispatching/lastActiveAt/子代理一并发生', async () => {
     const h = makeHarness()
     const before = h.view.lastActiveAt
     const handle = h.registry.getOrCreateDelivery('s1')
@@ -362,7 +362,7 @@ describe('A5-d7-sideeffects-vitest: D7 保留的置位副作用在 port.send 成
     expect(h.view.occupancy.turn).toBe('dispatching')
     expect(h.view.lastActiveAt).toBeGreaterThanOrEqual(before)
     expect(h.calls).toEqual(expect.arrayContaining(['record:/test/workspace']))
-    // 顺序：ensureActive → prompt → record（副作用后于 prompt 受理）
+    // 顺序：ensureActive → prompt → 子代理（副作用后于 prompt 受理）
     expect(h.calls.indexOf('prompt')).toBeLessThan(h.calls.indexOf('record:/test/workspace'))
   })
 

@@ -212,7 +212,7 @@ describe("renderBgNotifyMessage", () => {
 
   // ── model 显示 ──
 
-  it("record 带 model → 内容含 model 字符串（agent 后、状态描述前）", () => {
+  it("子代理带 model → 内容含 model 字符串（agent 后、状态描述前）", () => {
     const { theme } = makeTheme();
     const comp = renderBgNotifyMessage(
       { details: { status: "closed", agent: "general-purpose", model: "anthropic/sonnet-4-5", id: "bg-1", result: "ok" } },
@@ -226,7 +226,7 @@ describe("renderBgNotifyMessage", () => {
     expect(joined).toContain("finished");
   });
 
-  it("record 无 model → 向后兼容，不渲染 model 段不崩", () => {
+  it("子代理无 model → 向后兼容，不渲染 model 段不崩", () => {
     const { theme } = makeTheme();
     const comp = renderBgNotifyMessage(
       { details: { status: "closed", agent: "worker", id: "bg-2", result: "r" } },
@@ -291,7 +291,7 @@ describe("renderBgNotifyMessage", () => {
 
   it("[collect 退役] 多行单条（result + patch + error 分行）边框完整：所有中间行含 │", () => {
     // 原批量形态 { batch: true, items }（sync 批通知产物）随 notifyBatch 删除——
-    // 边框回归测试改用单条 record 的多行渲染载荷驱动。
+    // 边框回归测试改用单条子代理的多行渲染载荷驱动。
     const { theme } = makeTheme();
     const comp = renderBgNotifyMessage(
       {

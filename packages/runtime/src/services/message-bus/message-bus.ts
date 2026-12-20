@@ -201,7 +201,7 @@ export const TOPIC_TABLE: Readonly<Record<string, TopicKind>> = {
   'session.restored': 'stream',
   'session.restoreFailed': 'stream',
   // subagent live 流降级一次性信号（DC-8，subagent-control-delivery-residue）：低频（每
-  // record 至多一次）+ 需可靠送达——stream 入 ring（session.restored / terminal.writeFailed
+  // 子代理至多一次）+ 需可靠送达——stream 入 ring（session.restored / terminal.writeFailed
   // 同款理由）；消费端幂等（降级位单次翻转），回放重复帧零副作用。缺席丢失的兜底 =
   // 接入拉取（session.getSubagentStreamState 的 degraded 字段是权威来源）。
   'session.subagentStreamDegraded': 'stream',
@@ -547,7 +547,7 @@ export class MessageBus implements IMessageBus {
     const startedAt = Date.now()
     // ── chat-log perf-batch：delta 同拍合并（batch / both 模式）────────────────
     // 逐条 delta 帧折算进待发批、延迟到拍尾；任何其他帧先把待发批冲刷掉再走原路径，
-    // 保证「delta 不晚于其后同拍发布的 record / hint」跨过消费方。
+    // 保证「delta 不晚于其后同拍发布的子代理 / hint」跨过消费方。
     // 逐条 delta 不在此单独过 C-comm-14 检查（折算后不是 wire 帧）：合并后的
     // message.delta_batch 在出站单点（DeltaBatchBusAdapter.sendTo / broadcastSelective、
     // ChatLogBusSink.broadcastLoggedRecord）由 guardSerializedOutboundFrame 做等价双档判定。
@@ -557,7 +557,7 @@ export class MessageBus implements IMessageBus {
     }
     // ── chat-log perf-batch / conflation-ack：delta 出站决策先于本帧 ────────────
     // 待发批先冲刷（或折入 ack 扣留批），再按本帧类型作废被权威体取代的扣留批——delta 的
-    // 出站决策不晚于其后同拍发布的 record / hint。
+    // 出站决策不晚于其后同拍发布的子代理 / hint。
     this.deltaBatch.beforeFrame(sessionId, message)
     const state = this.getOrCreateSession(sessionId)
     const topic = topicOf(message.type)

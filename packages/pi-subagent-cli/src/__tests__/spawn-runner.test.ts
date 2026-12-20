@@ -98,7 +98,7 @@ describe("raw-mirror", () => {
       run1.tap(Buffer.from("a\nb\n", "utf8"));
       run1.dispose();
 
-      // 其它 record 不受影响：各自的计数器从 0 起
+      // 其它子代理不受影响：各自的计数器从 0 起
       const other = createRawMirrorWriter({
         subagentId: "rec-other",
         sink,
@@ -159,7 +159,7 @@ describe("raw-mirror", () => {
 
   // ── [quota-call-refresh §G2/G3] 生效模型 stamp → 帧 `m` ──
 
-  describe("raw mirror 生效模型 stamp（per-record 注册表 + 帧 m）", () => {
+  describe("raw mirror 生效模型 stamp（每子代理注册表 + 帧 m）", () => {
     it("getModel 注入 → 每帧带当前 stamp 值 m（v/subagentId/seq/b64 原契约不变）", () => {
       const { sink, frames } = collectingSink();
       const writer = createRawMirrorWriter({
@@ -197,7 +197,7 @@ describe("raw-mirror", () => {
       expect(frames.every((f) => !("m" in f))).toBe(true);
     });
 
-    it("per-record stamp 注册表：同 subagentId 恒同一实例 + 跨 writer 接续（run 边界不重置）", () => {
+    it("每子代理 stamp 注册表：同 subagentId 恒同一实例 + 跨 writer 接续（run 边界不重置）", () => {
       const registry = createRawMirrorModelRegistry();
       const { sink, frames } = collectingSink();
       const read = () => registry.stampFor("rec-reuse-model").ref;
@@ -1613,7 +1613,7 @@ describe("spawn-event-translator", () => {
       expect(h.deltas).toEqual([]); // 工具输出绝不进 text_delta/onDelta 通道
     });
 
-    it("不污染聊天记录：活性信号对 record 零写入（无正文/思考/工具条目/错误）", () => {
+    it("不污染聊天记录：活性信号对子代理零写入（无正文/思考/工具条目/错误）", () => {
       const h = makeHarness();
       h.feed(JSON.stringify({ type: "tool_execution_start", toolCallId: "call_bash_1", toolName: "bash" }));
       h.feed(toolUpdateLine());
@@ -1624,7 +1624,7 @@ describe("spawn-event-translator", () => {
       expect(h.record.lastError).toBeUndefined();
       expect(h.record.totalTokens).toBe(0);
       expect(h.record.turnCount).toBe(0);
-      // 工具输出文本不出现在 record 的任何字段（取证：整条 record 序列化后不含输出）
+      // 工具输出文本不出现在子代理的任何字段（取证：整条子代理序列化后不含输出）
       expect(JSON.stringify(h.record)).not.toContain("partial build output");
     });
 
@@ -1737,7 +1737,7 @@ describe("spawn-event-translator", () => {
         h.feed(JSON.stringify(row.raw));
 
         expect(h.events).toEqual(row.expected);
-        // 过滤行对 record 零写入（无工具条目——live 工具块计数 ≡ reload 的 record 侧锚点）
+        // 过滤行对子代理零写入（无工具条目——live 工具块计数 ≡ reload 的子代理侧锚点）
         if (row.expected.length === 0) {
           expect(JSON.stringify(h.record)).not.toContain(row.raw.toolCallId as string);
         }
@@ -1757,7 +1757,7 @@ describe("spawn-event-translator", () => {
         ACTIVITY_EVENT, // 嵌套 update 豁免——嵌套窗口内活性信号照发
         { type: "tool_end", toolName: "codemode", args: { code: "await tools.read({path:'a'})" }, result: { content: [{ type: "text", text: "script done" }] }, isError: false },
       ]);
-      // record 只有外层一个工具条目（嵌套不写 record）——live 工具块计数 ≡ reload
+      // 子代理只有外层一个工具条目（嵌套不写子代理）——live 工具块计数 ≡ reload
       expect(h.record.turns[0]?.toolCalls).toHaveLength(1);
       expect(h.record.turns[0]?.toolCalls[0]?.toolName).toBe("codemode");
     });
@@ -1789,7 +1789,7 @@ describe("spawn-event-translator", () => {
     ];
 
     for (const row of ROWS) {
-      it(`result.content ${row.name} → tool_end 逐块透传 + record 保留`, () => {
+      it(`result.content ${row.name} → tool_end 逐块透传 + 子代理保留`, () => {
         const h = makeHarness();
         h.feed(
           JSON.stringify({
@@ -1809,7 +1809,7 @@ describe("spawn-event-translator", () => {
         if (row.details !== undefined) {
           expect(toolEnd?.result?.details).toEqual(row.details);
         }
-        // record（journal 重放路径）同样保留 image 块——GUI reload 路径的提取源
+        // 子代理（journal 重放路径）同样保留 image 块——GUI reload 路径的提取源
         const rec = h.record.turns[0]?.toolCalls[0];
         expect(rec?.result?.content).toEqual(row.content);
       });
@@ -2049,15 +2049,15 @@ describe("spawn-event-translator", () => {
     });
   });
 
-  // [subagent-observability §3.3.1 P3 队列事实 + P5 journal 帧]
+  // [subagent-observability §3.3.1 P3 队列事实 + P5 journal 事件]
   //
   // P3：pi 1.0.0 _runAgentPrompt 循环（agent-session.js:1354-1368）——follow-up/steer
   // 队列非空时 agent_end 后 run 继续（agent.continue()），此刻 agent_end 是中间边沿；
-  // 队列事实取自 queue_update 事件（_emitQueueUpdate 入队/出队逐帧刷新）。中间边沿不
+  // 队列事实取自 queue_update 事件（_emitQueueUpdate 入队/出队逐事件刷新）。中间边沿不
   // 判终（onAgentEnd/onErroredEnd 都不发），回合结束判定留给队列排空后的末边沿。
-  // F1-32：auto_retry_start/end 边界帧翻译进 journal（{type:"auto_retry", phase, ...}），
-  // 失败尝试轨迹不静默；帧为观测面，record 派生视图零写入（reducer no-op）。
-  describe("[subagent-observability §3.3.1] P3 队列事实边沿门控 + auto_retry journal 帧", () => {
+  // F1-32：auto_retry_start/end 边界事件翻译进 journal（{type:"auto_retry", phase, ...}），
+  // 失败尝试轨迹不静默；事件为观测面，子代理派生视图零写入（reducer no-op）。
+  describe("[subagent-observability §3.3.1] P3 队列事实边沿门控 + auto_retry journal 事件", () => {
     const queueLine = (steering: string[], followUp: string[] = []): string =>
       JSON.stringify({ type: "queue_update", steering, followUp });
     const stopLine = (): string =>
@@ -2080,7 +2080,7 @@ describe("spawn-event-translator", () => {
       expect(agentEndSeen).toBe(0); // 中间边沿：不置 clean、不判终
       expect(erroredSeen).toBe(false);
 
-      // 队列排空（出队帧）→ 续 run 完成 → 末边沿判终
+      // 队列排空（出队事件）→ 续 run 完成 → 末边沿判终
       h.feed(queueLine([], []));
       h.feed(stopLine());
       h.feed(JSON.stringify({ type: "turn_end" }));
@@ -2125,7 +2125,7 @@ describe("spawn-event-translator", () => {
       expect(errored).toMatchObject({ stopReason: "error", errorMessage: "429: rate limited" });
     });
 
-    it("F1-32：auto_retry_start/end 翻译为 auto_retry journal 帧（边界事实字段原样承载）", () => {
+    it("F1-32：auto_retry_start/end 翻译为 auto_retry journal 事件（边界事实字段原样承载）", () => {
       const h = makeHarness();
       h.feed(errorLine());
       h.feed(JSON.stringify({ type: "turn_end" }));
@@ -2147,7 +2147,7 @@ describe("spawn-event-translator", () => {
       expect(h.events).toContainEqual({ type: "auto_retry", phase: "end", attempt: 1, success: true });
     });
 
-    it("F1-32：auto_retry 帧对 record 零写入（观测面——失败尝试不混进 turns 聚合）", () => {
+    it("F1-32：auto_retry 事件对子代理零写入（观测面——失败尝试不混进 turns 聚合）", () => {
       const h = makeHarness();
       h.feed(errorLine());
       h.feed(JSON.stringify({ type: "turn_end" }));
@@ -2155,7 +2155,7 @@ describe("spawn-event-translator", () => {
       h.feed(JSON.stringify({ type: "auto_retry_start", attempt: 1, maxAttempts: 3, delayMs: 5, errorMessage: "boom" }));
       h.feed(JSON.stringify({ type: "auto_retry_end", success: false, attempt: 1, finalError: "boom" }));
 
-      // 帧本身不产生 turn / usage / toolCall（P5 统计锚在引擎收尾快照，不依赖宿主消费）
+      // 事件本身不产生 turn / usage / toolCall（P5 统计锚在引擎收尾快照，不依赖宿主消费）
       expect(h.events.filter((e) => e.type === "auto_retry")).toHaveLength(2);
       expect(h.record.turns).toHaveLength(1); // 仅失败尝试的 message_end 产出的 turn
       expect(JSON.stringify(h.record)).not.toContain("auto_retry");

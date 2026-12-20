@@ -58,15 +58,15 @@ export interface EngineLaunchSpec { // oe-exempt:20261018:framework:extension↔
    * 忽略（standalone 无 runtime 归属概念）。
    */
   mainSessionId: string;
-  /** 嵌套：父 task pi 的 record id（来自 PI_SUBAGENT_SELF_SUBAGENT_ID）。 */
+  /** 嵌套：父 task pi 的子代理 id（来自 PI_SUBAGENT_SELF_SUBAGENT_ID）。 */
   parentSubagentId?: string;
   /** 嵌套深度（来自 PI_SUBAGENT_DEPTH）。 */
   depth?: number;
   /**
-   * [S-10] 本通道的自申报 record id（wire 可选扩展）：channel 树的父链挂点——
+   * [S-10] 本通道的自申报子代理 id（wire 可选扩展）：channel 树的父链挂点——
    * 嵌套通道以 parentSubagentId 指向父通道的 subagentId 建树（runtime findDescendantIds
    * 递归收割的登记面）。值源 = run 的 `ctx.resume?.subagentId ?? ctx.subagentId`（与引擎侧
-   * buildRunIdentityParams 同一 record 锚），仅在 open 由 run 触发时携带（probe 先行
+   * buildRunIdentityParams 同一子代理锚），仅在 open 由 run 触发时携带（probe 先行
    * 建立的通道无 run 上下文 → 缺席，收割依赖进程组 + 连接 fan-out 的结构性保证）。
    * local 实现忽略（standalone 无 runtime 归属概念）。
    */

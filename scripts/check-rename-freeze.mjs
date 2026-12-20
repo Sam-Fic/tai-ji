@@ -55,8 +55,8 @@ const FROZEN_ITEMS = [
   {
     id: "B0-02",
     name: "旧事件名三代（record-round-* / record-execution-* / record-* 本体；LEGACY 归一映射 → subagent-*）",
-    why: "存量 .events 文件里的三代旧帧名（波 7 record-round-*、[Batch B] record-execution-*、[Batch D] record-* 本体），靠归一映射读入；历史 session 永久存在 → 映射实际永久保留",
-    migration: "映射表不可删（逐键列举不通配）；删除前必须确认全仓无旧帧（不可判定）——实际等于永久保留。[Batch D 2026-12] 映射扁平化到现行名 subagent-*，三代旧名同表逐键归一，锚点更新（映射语义不变：旧名读入归一）",
+    why: "存量 .events 文件里的三代旧事件名（波 7 record-round-*、[Batch B] record-execution-*、[Batch D] record-* 本体），靠归一映射读入；历史 session 永久存在 → 映射实际永久保留",
+    migration: "映射表不可删（逐键列举不通配）；删除前必须确认全仓无旧事件（不可判定）——实际等于永久保留。[Batch D 2026-12] 映射扁平化到现行名 subagent-*，三代旧名同表逐键归一，锚点更新（映射语义不变：旧名读入归一）",
     anchors: [
       { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-round-started": "subagent-turn-started"' },
       { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-round-idle": "subagent-turn-ended"' },
@@ -73,16 +73,16 @@ const FROZEN_ITEMS = [
   },
   {
     id: "B0-03",
-    name: "事件族 9 名（7 个磁盘帧类型 subagent-*，三代旧名经 B0-02 映射读；+ 2 个 runtime interpreter 事件 kind）",
+    name: "事件族 9 名（7 个磁盘事件类型 subagent-*，三代旧名经 B0-02 映射读；+ 2 个 runtime interpreter 事件 kind）",
     // DRIFT：清单源起时把 9 名全记在 subagent-events.ts SUBAGENT_EVENT_TYPES 一处；
-    // 实测（含清单源起基线工作树）为 7+2 拆分——磁盘帧 7 类在 SUBAGENT_EVENT_TYPES，
+    // 实测（含清单源起基线工作树）为 7+2 拆分——磁盘事件 7 类在 SUBAGENT_EVENT_TYPES，
     // record-entry-appended / record-reconcile-trigger 是 runtime 事件解释器词表
     // （event-adapter → event-interpreter → renderer 消费链），两处均为冻结锚。
-    // [Batch D 2026-12] 磁盘帧 7 名词根 record-* → subagent-*（写侧只写新名，三代旧名
+    // [Batch D 2026-12] 磁盘事件 7 名词根子代理-* → subagent-*（写侧只写新名，三代旧名
     // 经 B0-02 映射读，锚点随词表更新）；interpreter kind 是 runtime→renderer 通道
-    // 自有词（不在磁盘帧词表），名不变。
-    why: "磁盘帧已落盘 <id>.events；interpreter kind 在 renderer 消费链判定——磁盘帧名不得再改（新名只追加，旧名归映射读 B0-02）；interpreter kind 改名 = 老 renderer 分支失联",
-    migration: "磁盘帧：写侧新名只追加 + 旧名映射读；interpreter kind：读侧双识别映射 + 长期共存",
+    // 自有词（不在磁盘事件词表），名不变。
+    why: "磁盘事件已落盘 <id>.events；interpreter kind 在 renderer 消费链判定——磁盘事件名不得再改（新名只追加，旧名归映射读 B0-02）；interpreter kind 改名 = 老 renderer 分支失联",
+    migration: "磁盘事件：写侧新名只追加 + 旧名映射读；interpreter kind：读侧双识别映射 + 长期共存",
     anchors: [
       { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"subagent-created",' },
       { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"subagent-bound",' },
@@ -263,7 +263,7 @@ const FROZEN_ITEMS = [
     // DRIFT：subagent-notify 扩展已解散，workflow-result / subagent-bg-notify 两 customType
     // 的声明 SSOT 现在位于 extension-protocol（原扩展目录已不存在）。
     // [E28 收口] workflow-record-entry.ts 已拆除（runtime 旧读臂切 legacy_format_unsupported
-    // 后整族退役）——workflow-record 锚点迁至 extension-protocol contracts 注册表；
+    // 后整族退役）——workflow-子代理锚点迁至 extension-protocol contracts 注册表；
     // workflow-state-link 生产面归零（读侧不再识别旧指针条目），契约登记项随 C-ext-33
     // 双门同步移除。
     // [B0-14 显式接受（攻击视角二 S2，恢复动作 3）] workflow-state-link 读侧已退役：
@@ -300,7 +300,7 @@ const FROZEN_ITEMS = [
     name: "存量字段读容忍（closedReason / round / worktree / patchFile / resumable / chatMode / displayItems / eventLog）",
     // DRIFT（登记时点实测，语义未失守）：① v1 全量快照 entry 形态已随「项目未上线、
     // 无 v1 数据」整体删除（subagent-entry.ts 头注），本条现行语义 = 存量字段读容忍
-    // 不撤——旧 entry 仍可解析。② resumable / chatMode 已从 record 契约删除字段本体，
+    // 不撤——旧 entry 仍可解析。② resumable / chatMode 已从子代理契约删除字段本体，
     // 容忍语义文档化（「读侧自然忽略 / 宽容形状」注释）——锚点 = 该文档注释仍在；
     // 注释消失 = 容忍依据失登记，红。③ displayItems / eventLog 现役载体 = 读模型
     // （assembly/types.ts）+ 写面死字节守卫（check-record-write-surface R6）。
@@ -314,7 +314,7 @@ const FROZEN_ITEMS = [
       // DRIFT（B5 批登记）：round 读容忍锚由 subagent-model.ts 内存字段声明迁至 binding
       // 载荷磁盘键声明——B5 A5 把内存字段改名 roundIndex（reopenGeneration 同批），
       // 磁盘键 `round` 字节不变；冻结名字的现行承载位 = binding 载荷（写读两侧唯一
-      // 磁盘键位）+ idle/settled 帧的 round 值域（subagent-events）。锚点更新不改变
+      // 磁盘键位）+ idle/settled 事件的 round 值域（subagent-events）。锚点更新不改变
       // 「名字不得变」语义，冻结对象自始至终是磁盘键。
       { file: "packages/subagent-core/src/execution/persistence/state-marker.ts", pattern: /^\s*turn\?:/m },
       // [Batch B/C] 旧键 round/epoch 读侧归一/忽略锚（normalizeLegacyBindingKeys）
@@ -358,11 +358,11 @@ const FROZEN_ITEMS = [
   {
     id: "B0-19",
     name: "读侧字段名 swept",
-    why: "存量帧可能带该键；删读点 = 旧数据丢标注",
+    why: "存量事件可能带该键；删读点 = 旧数据丢标注",
     migration: "字段名冻结；解析容忍保留（派生视图字段可按主方案删除，读容忍不可删）",
     // [B4 退役登记] 派生视图字段（SubagentListItem/LastRoundView.swept）已按主方案
     // 口径删除（清点写点不存在，标注不再上浮——B4 同 commit 登记理由）；读容忍位
-    // 保持：swept = subagent-events 帧字段。
+    // 保持：swept = subagent-events 事件字段。
     // [D15 退役登记 2026-12-15] batchFinalized 声明位（subagent-model.ts）随 redesign
     // §5.2 删除——写点随 sync 批机制退役后零读零写，磁盘存量键容忍由「多余 JSON
     // 字段无害」结构容忍承接（B0-16 ④ 同批登记），本条锚点随之收敛到 swept 一处。
@@ -381,27 +381,27 @@ const FROZEN_ITEMS = [
   },
   {
     id: "B0-21",
-    name: "B5 写点映射的磁盘键（[Batch B/C 改名后键位：.events 帧 turn/reopenGeneration/turnOutcome · v2 entry task/status/turnOutcome · bg-notify 载荷 reopenGeneration；旧键经解析层归一/忽略）",
+    name: "B5 写点映射的磁盘键（[Batch B/C 改名后键位：.events 事件 turn/reopenGeneration/turnOutcome · v2 entry task/status/turnOutcome · bg-notify 载荷 reopenGeneration；旧键经解析层归一/忽略）",
     // [F2b 补登记（攻击视角二 S1）] B5 泛词消歧只改内存字段名（taskPrompt /
     // executionPhase / settlementOutcome / roundIndex / reopenGeneration），磁盘键
     // 字节不变——写点映射行是磁盘键的现行承载位。锚点取映射行字面量：内存字段
     // 再改名时漏改映射行 = 磁盘载荷缺键（写入侧崩）或错键（历史数据失联），映射行
     // 消失/漂移即红。binding 载荷 round/epoch 的声明侧锚已在 B0-16（state-marker），
     // 本条补齐其余写点。
-    why: "已落盘 .events 帧与 v2 entry / bg-notify 载荷的磁盘键名；无版本磁盘 schema，改名 = 历史 session 解析失联",
+    why: "已落盘 .events 事件与 v2 entry / bg-notify 载荷的磁盘键名；无版本磁盘 schema，改名 = 历史 session 解析失联",
     migration: "读侧双识别 + 长期共存；新名只能追加（同 B0-01）",
     anchors: [
-      // .events 帧键 turn/reopenGeneration：record-turn-started（store-turns 217-218）/
+      // .events 事件键 turn/reopenGeneration：record-turn-started（store-turns 217-218）/
       // record-turn-ended（store-turns 410）/ record-reopened（terminal 420-421）/
       // record-bound（entry-write 381）/ settle 快照 binding patch（terminal 443-446）
-      // .events 帧键 turn/reopenGeneration：record-turn-started（store-turns 217-218）/
+      // .events 事件键 turn/reopenGeneration：record-turn-started（store-turns 217-218）/
       // record-turn-ended（store-turns 410）/ record-reopened（terminal 420-421）/
       // record-bound（entry-write 381）/ settle 快照 binding patch（terminal 443-446）
       { file: "packages/subagent-core/src/execution/persistence/subagent-store-turns.ts", contains: "turn: rec.turnIndex ?? 0," },
       { file: "packages/subagent-core/src/execution/persistence/subagent-store-turns.ts", contains: "reopenGeneration: rec.reopenGeneration ?? 0," },
       { file: "packages/subagent-core/src/execution/persistence/subagent-store-terminal.ts", contains: "reopenGeneration: record.reopenGeneration ?? 0," },
       { file: "packages/subagent-core/src/execution/persistence/subagent-store-terminal.ts", contains: "turn: 0," },
-      // settled .events 帧磁盘键 turnOutcome（终局写点——读侧 outcome 旧键归一已存在）
+      // settled .events 事件磁盘键 turnOutcome（终局写点——读侧 outcome 旧键归一已存在）
       { file: "packages/subagent-core/src/execution/persistence/subagent-entry-write.ts", contains: "{ turnOutcome: record.settlementOutcome }" },
       { file: "packages/subagent-core/src/execution/persistence/subagent-entry-write.ts", contains: "reopenGeneration: record.reopenGeneration ?? 0," },
       // v2 entry 磁盘键 task/status/turnOutcome（registered entry task 映射行 + settled

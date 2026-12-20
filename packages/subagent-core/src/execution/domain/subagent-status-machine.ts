@@ -21,7 +21,7 @@
 //     - turn-started   ← startTurn 的 running 源支（幂等重申自环——合法
 //                          轮始源态横跨 running ∪ idle，D6-M2 两行承载）
 //     - reopened        ← markReopened（idle 态内世代推进原语——CAS 仅收 idle、
-//                          成功后 record 仍 idle；翻边归调用链紧随的 tryEnterRunning）
+//                          成功后子代理仍 idle；翻边归调用链紧随的 tryEnterRunning）
 //
 // 机器管辖外（域内保留，显式排除——不写 status 的原语与直写通道）：
 //   - markFinalized / markCancelled：纯持久化收尾，内存翻边由调用方
@@ -55,7 +55,7 @@ export const permanentSessionStatusMachine = defineStateMachine({
   name: "permanent-session-status",
   states: STATUS_STATES,
   // 出生构造不经机器（createSubagentState status:"running" 字面量直写）；initial 只承载
-  // 声明完整性，record 诞生即 running。
+  // 声明完整性，子代理诞生即 running。
   initial: "running",
   // 事件词表按性质三组（设计 §2.2）：业务边沿（领域事实，长期保留）/ CAS 幂等·实现
   // 痕迹（为 CAS 语义或历史终态概念残留而设）/ 迁移兼容（迁移遗留，写者消失即删）。
@@ -92,7 +92,7 @@ export const permanentSessionStatusMachine = defineStateMachine({
     { from: "running", on: "settle-legacy-closed", to: "idle" },
     { from: "running", on: "turn-ended", to: "idle" },
     { from: "running", on: "settle", to: "idle" },
-    // markReopened 准入自环行：不翻边（成功后 record 仍 idle），与翻边判定同词表
+    // markReopened 准入自环行：不翻边（成功后子代理仍 idle），与翻边判定同词表
     // 同构——留域内 CAS 即双轨，故进机器（from idle to idle）
     { from: "idle", on: "reopened", to: "idle" },
   ],

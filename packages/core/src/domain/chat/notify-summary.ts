@@ -33,13 +33,13 @@ export type NotifyOutcome = 'success' | 'failed' | 'neutral'
  * 「N 个后台任务完成 · M 失败 ●●● · 26m03s」的四类信息一一对应本结构字段。
  */
 export interface NotifySummary {
-  /** 去重后 record 数（single→1 / batch→items.length / workflow-result→1） */
+  /** 去重后子代理数（single→1 / batch→items.length / workflow-result→1） */
   count: number
   /** 去重后判失败数 */
   failedCount: number
   /** 去重后非成功非失败数（cancelled / 消息级 parse null / workflow neutral） */
   neutralCount: number
-  /** 去重后逐 record 判定（序 = record 首见序）——状态点列按此序逐点渲染 */
+  /** 去重后逐子代理判定（序 = 子代理首见序）——状态点列按此序逐点渲染 */
   outcomes: NotifyOutcome[]
   /** 去重后实际含 endedAt 值记录（含 endedAt >= startedAt 检查）的 max(endedAt) − min(startedAt)；
    *  无含值记录时不写入（= 不显耗时）。workflow 无时间字段不计入。 */
@@ -59,10 +59,10 @@ interface NotifyRecordEntry {
   endedAt?: number
 }
 
-/** 隐藏通知消息的展开结果：record 列表 + 消息级解析失败计数 */
+/** 隐藏通知消息的展开结果：子代理列表 + 消息级解析失败计数 */
 interface NotifyExtraction {
   records: NotifyRecordEntry[]
-  /** 消息级 parse null（details 缺失/畸形：旧 session / 第三方写入）——不产出 record、
+  /** 消息级 parse null（details 缺失/畸形：旧 session / 第三方写入）——不产出子代理、
    *  不计入 count，只增 neutralCount（D5）。 */
   unparsed: number
 }
@@ -93,13 +93,13 @@ function judgeBgNotifyRecord(record: BgNotifyRecord): NotifyOutcome {
   }
 }
 
-/** 隐藏通知消息 → record 列表（D5 record 口径）：subagent-bg-notify single→1 /
+/** 隐藏通知消息 → 子代理列表（D5 子代理口径）：subagent-bg-notify single→1 /
  *  batch→items.length；workflow-result→1（去重键 details.runId）；managed-session-notify→1
  *  （去重键 details.notifyId，D9）；quota-watch:finished→1（去重键 msg.id——投递侧一次守望
  *  终态 = 一条消息（arm.ts 每终态一次 deliverWatchFinished），session 不作去重键，否则同窗
  *  同 session 第二次守望终态被吞计致 count/failedCount 失真，dmg-r1-4）。
  *  message 级 parse null
- *  → 零 record + unparsed 1。 */
+ *  → 零子代理 + unparsed 1。 */
 function extractNotifyRecords(msg: Message): NotifyExtraction {
   if (msg.customType === WORKFLOW_RESULT_CUSTOM_TYPE) {
     const notify = parseWorkflowResultNotify(msg.details)
@@ -169,8 +169,8 @@ function extractNotifyRecords(msg: Message): NotifyExtraction {
   }
 }
 
-/** record 去重（D5）：同 id 取 round 最大者（round ?? -1 排序：归档/提示类让位于轮终；
- *  全部无 round 时取首条）。Map 保序——去重后序 = record 首见序（状态点列按此序渲染）。 */
+/** 子代理去重（D5）：同 id 取 round 最大者（round ?? -1 排序：归档/提示类让位于轮终；
+ *  全部无 round 时取首条）。Map 保序——去重后序 = 子代理首见序（状态点列按此序渲染）。 */
 function dedupeNotifyRecords(entries: NotifyRecordEntry[]): NotifyRecordEntry[] {
   const byKey = new Map<string, NotifyRecordEntry>()
   for (const entry of entries) {
@@ -247,7 +247,7 @@ export interface FoldedNoticeRow {
   endReason?: 'natural' | 'timeout'
   /** 耗时 ms（bash / subagent 有；workflow / managed / quota-watch 无时间字段 → undefined 不显） */
   durationMs?: number
-  /** 任务身份（bash taskId / subagent record id / workflow runId / managed notifyId /
+  /** 任务身份（bash taskId / subagent 子代理 id / workflow runId / managed notifyId /
    *  quota-watch sessionId） */
   id: string
 }

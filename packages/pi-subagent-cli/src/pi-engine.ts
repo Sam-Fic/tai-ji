@@ -11,7 +11,7 @@
 //     --session 续写原文件；agent_settled resolve + 收割——D7）。U5 起 registry 本体
 //     与 interact 控制范围已删除（续聊不经 interact——deliverChatMessage 面 = U2 建
 //     ConversationContinuation 后的 run 域派发）；
-//   - 宿主编排侧（executeAndAwait / record 状态回写 / idle 定时器）→ core
+//   - 宿主编排侧（executeAndAwait / 子代理状态回写 / idle 定时器）→ core
 //     （W3 改线消费本引擎的事件范围）；
 //   - read：①级 pi 原生读取依赖 core session-reconstructor（§2.7「保持 core」），
 //     引擎包 read 走 ②级 journal 重放（SDK journal-replay）→ ③级 outcome-only
@@ -295,7 +295,7 @@ function resolveEngineDataRootOrThrow(explicit: string | undefined): string {
 
 /** run 的 spawn 入参还原（协议 EngineRunParams → SpawnRunParams；首回合与续聊回合
  * 共用同一派发形态——[H1 U3/U6] chat-run 统一 + resume 键为唯一会话形态键，设计 §3.3 D6/D7）：
- *   - record 锚：续聊回合 = ctx.resume.subagentId（childSpawned 帧的关联键），
+ *   - 子代理锚：续聊回合 = ctx.resume.subagentId（childSpawned 帧的关联键），
  *     首回合 = runId；
  *   - resume 锚点穿透：ctx.resume.resume.sessionRef.sessionFile → resumeSessionFile →
  *     spawn-args `--session` 续写原文件（首回合无锚点 = 新建）。 */
@@ -347,7 +347,7 @@ function resolveResumeSessionFile(resumeParams: EngineRunContext["resume"]): str
     : refString(resumeParams.resume?.sessionRef ?? {}, "sessionFile");
 }
 
-/** 身份域：record 锚（续聊回合 = ctx.resume.subagentId（childSpawned 帧的关联键），
+/** 身份域：子代理锚（续聊回合 = ctx.resume.subagentId（childSpawned 帧的关联键），
  * 首回合 = runId）+ agent 名 + canonical model。hasResume 决定 agent 兜底名
  * （续聊回合 chat-agent / 首回合 workflow-agent）。 */
 function buildRunIdentityParams(
@@ -384,7 +384,7 @@ function buildRunOptionalFlags(task: AgentCallOpts, ctx: EngineRunContext): Part
     // [D2 扩展加载显式化] 孙进程扩展路径集透传（协议 ctx 还原 → spawn-args 逐项拼
     // --extension；undefined 不挂键 = 不拼）。
     ...(ctx.extensionPaths !== undefined ? { extensionPaths: ctx.extensionPaths } : {}),
-    // [D4] record 身份信封透传（spawn-runner 据此写子进程身份 env；undefined 不挂键）
+    // [D4] 子代理身份信封透传（spawn-runner 据此写子进程身份 env；undefined 不挂键）
     ...(ctx.identity !== undefined ? { identity: ctx.identity } : {}),
     // [no-ask 孙进程快照] 全托管派发时刻快照透传（spawn-runner 据此写子进程 env
     // TAIJI_AGENT_NO_ASK=1；仅 true 挂键，false 不产生拦截面）。

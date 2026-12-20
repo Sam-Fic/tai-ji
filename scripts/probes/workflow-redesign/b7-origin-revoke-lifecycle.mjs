@@ -8,7 +8,7 @@
  *   wf-done）。经真实 SubagentService + 真实 core handler（b7-probe-ext 采集）。
  * ② running 态树导航（桌面撤回/编辑信令同路）被 session_before_tree 门取消；
  *   中止（转 terminal）后放行 —— session_tree 静默打断被结构性阻断。
- * ③ 停写 workflow-record 后通知对账边沿补投漏发通知：
+ * ③ 停写 workflow-子代理后通知对账边沿补投漏发通知：
  *   delivery-port 未绑定的实例跑出的终局 run（通知缺失）→ 换完整实例 resume 会话
  *   → 对账边沿（session_start / agent_settled / 切回）补投（恰一条、契约字段齐）；
  *   probe_reload 驱动 session_start(reload) 边沿验证补投 + 幂等（已补投不再重投）。

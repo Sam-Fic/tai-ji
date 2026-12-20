@@ -1,7 +1,7 @@
 // journal schema v2 定形与 v1 兼容读映射的单测锁定（设计「待验证检查点 1」，
 // unified-delivery.impl-plan §0：检查点 1 → u2-delivery-port）。
 // 锁定范围：① v2 outbox/ack data 字段定形与形态校验宽容度；② v1（notify 账本）
-// 映射函数全字段（notifyId→id / timing / customType 通道映射 / record→details）；
+// 映射函数全字段（notifyId→id / timing / customType 通道映射 / 子代理→details）；
 // ③ 差集扫描基线（outbox 后写覆盖 / ack 双形态 / delivered details-id 双形态与
 // 接受域）。schema 漂移在此红。
 import { describe, expect, it } from "vitest";
@@ -92,7 +92,7 @@ describe("v2 outbox data 定形（readOutboxDataV2）", () => {
 // ── ② v1 兼容读映射（检查点 1 锁定核心）─────────────────────────────────────
 
 describe("v1 账本 entry 映射（mapV1OutboxData）", () => {
-	it("缺省通道 v1：notifyId→id、timing=steer、customType=默认通道、record→details、display=true", () => {
+	it("缺省通道 v1：notifyId→id、timing=steer、customType=默认通道、子代理→details、display=true", () => {
 		const rec = mapV1OutboxData({ v: 1, notifyId: "id-1:0", content: "body", record: { notifyId: "id-1:0", outcome: "completed" } }, T0);
 		expect(rec).toEqual({
 			id: "id-1:0",

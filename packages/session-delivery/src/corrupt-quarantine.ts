@@ -67,7 +67,7 @@ interface QuarantineCorruptLine {
   extraSalvages?: unknown[]
 }
 
-/** 行内 id 提取（顶层 id 优先，record 行嵌套 r.id 兼容——两种行形的身份键）。 */
+/** 行内 id 提取（顶层 id 优先，子代理行嵌套 r.id 兼容——两种行形的身份键）。 */
 function quarantinedRowIdOf(row: unknown): string | undefined {
   const r = row as { t?: unknown; id?: unknown; r?: { id?: unknown } }
   if (typeof r?.id === 'string' && r.id !== '') return r.id
@@ -75,7 +75,7 @@ function quarantinedRowIdOf(row: unknown): string | undefined {
   return undefined
 }
 
-/** kind 行型分类：record / terminal（settled·ack·discard）/ ok / other（meta 等无判重语义行型）。 */
+/** kind 行型分类：子代理 / terminal（settled·ack·discard）/ ok / other（meta 等无判重语义行型）。 */
 function quarantinedRowKindOf(row: unknown): QuarantineRowKind {
   const t = (row as { t?: unknown }).t
   if (t === 'record') return 'record'
@@ -156,10 +156,10 @@ function isWellFormedOutboxLine(trimmed: string): boolean {
 }
 
 /**
- * [DR-3] 守卫分行型：record 候选维持原两守卫（同 id 任意合法行在册 = 重启重复提取
+ * [DR-3] 守卫分行型：子代理候选维持原两守卫（同 id 任意合法行在册 = 重启重复提取
  * 去重 / 防覆盖既有折叠态；本行之后同 id 终局/弃置行 = 序倒置翻转折叠态）；
- * terminal/ok 候选仅拒「同型同行已在册」与「同 id record 行在本行之后」——焊接在
- * 坏行尾部的终局/弃置行因同 id record 天然在册是常态前置（撤销/取消先写 record），
+ * terminal/ok 候选仅拒「同型同行已在册」与「同 id 子代理行在本行之后」——焊接在
+ * 坏行尾部的终局/弃置行因同 id 子代理天然在册是常态前置（撤销/取消先写子代理），
  * 判「重复」不提取会让撤销意图丢失（重启重放把已撤销承诺补投复活，C02-1 修复目的
  * 被守卫抵消）。settled 丢失由重放自愈/可丢不再单列（ok 丢失同理可丢索引）。
  */
@@ -167,7 +167,7 @@ function salvageRowAccepted(validRows: readonly QuarantineValidRow[], lineIndex:
   const duplicateElsewhere =
     candidateKind === 'record'
       ? validRows.some((v) => v.id === sid)
-      : validRows.some((v) => v.id === sid && v.kind === candidateKind) // [DR-3] terminal/ok 仅同型在册才拒（record 在册是常态前置不构成重复）
+      : validRows.some((v) => v.id === sid && v.kind === candidateKind) // [DR-3] terminal/ok 仅同型在册才拒（子代理在册是常态前置不构成重复）
   const recordAfter = validRows.some((v) => v.lineIndex > lineIndex && v.id === sid && v.kind === 'record')
   const terminalAfter =
     candidateKind === 'record'
@@ -248,7 +248,7 @@ function loadArchivedFragments(fs: DiskStoreFs, sideFile: string): Set<string> {
  * 候选已作为合法行在册（同 id 同型；此前隔离焊接已落盘）= 覆盖；任一候选不在册 =
  * 未覆盖（焊接守卫对它同样不救：守卫拒收的正是「已在册」与「序倒置」，前者覆盖、
  * 后者隔离通道也无能为力）。无任何可解析候选（完全残行）= 未覆盖（内容不可知，
- * 可能吞有 record 行）。与 archive 路径的提取面同一扫描器（scanCorruptQuarantineLines /
+ * 可能吞有子代理行）。与 archive 路径的提取面同一扫描器（scanCorruptQuarantineLines /
  * collectSalvageStarts），判定口径不漂移。
  */
 function corruptLineCoveredOf(trimmed: string, validRows: readonly QuarantineValidRow[]): boolean {

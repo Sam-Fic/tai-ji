@@ -1,10 +1,10 @@
 // src/execution/persistence/subagent-entry.ts
 //
-// subagent record 自描述持久化 entry 的形态权威（v2 单形态）。
+// subagent 子代理自描述持久化 entry 的形态权威（v2 单形态）。
 //
 // v2（W1 [D1]，当前且唯一版本）：主 session 条目 = 「注册 + 终态两条小条目」——
 // 运行态数据移出主 session JSONL（eventLog/displayItems 端到端死字节停写），事实源 =
-// record 事件文件（subagent-events.ts）。
+// 子代理事件文件（subagent-events.ts）。
 //
 // v1 全量快照形态（W16 [D4]）与其写点/读侧已随「项目未上线、无 v1 数据」整体删除
 // （登记 §3.3，2026-09-30）——本文件不再持有 v1 接口、派生视图函数与版本分支：读侧按
@@ -16,7 +16,7 @@
 import type { TurnOutcome, SubagentOrigin, SubagentStopReason } from "../domain/subagent-types.ts";
 import type { SubagentModelSource } from "../domain/subagent-model.ts";
 
-/** 自描述 record entry 的 customType。写点字面量与本常量的等值由
+/** 自描述子代理 entry 的 customType。写点字面量与本常量的等值由
  *  __tests__/subagent-store.test.ts 断言钉住（消费方引用本常量，勿用裸字符串）。
  *
  * @experimental execution 运行时侧（U10① D6）：一个 minor 周期内允许签名微调。 */
@@ -32,7 +32,7 @@ export const SUBAGENT_RECORD_CUSTOM_TYPE = "subagent-record";
  */
 export const SUBAGENT_RECORD_ENTRY_VERSION = 2;
 
-/** v2 条目判别键词表（两族同构：workflow-record v2 同款 registered/settled）。 */
+/** v2 条目判别键词表（两族同构：workflow-子代理 v2 同款 registered/settled）。 */
 export const SUBAGENT_RECORD_ENTRY_KINDS = ["registered", "settled"] as const;
 
 export type SubagentEntryKind = (typeof SUBAGENT_RECORD_ENTRY_KINDS)[number];
@@ -61,7 +61,7 @@ export interface SubagentRegisteredEntryData {
   modelSource?: SubagentModelSource;
   /** 根 session id（session 隔离过滤用）。 */
   mainSessionId: string;
-  /** 直接父 record id（层级树构建用；顶层缺省）。 */
+  /** 直接父子代理 id（层级树构建用；顶层缺省）。 */
   parentSubagentId?: string;
   /** subagent 递归深度（顶层 = 0）。 */
   depth: number;

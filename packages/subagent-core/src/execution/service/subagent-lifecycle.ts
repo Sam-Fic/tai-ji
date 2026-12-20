@@ -9,7 +9,7 @@
 // #3/#8/#10/#13）。两文件组间零互调（已验证——终态组方法只消费 deps + 组内互调），
 // 各自独立 deps，壳分别装配——聚合间零 import（G2 / R1 打样模式 3）。
 //
-// 单一职责：record 的**终态迁移**——dispose 批量回收（含否决记录 #3 的 onParentFork/
+// 单一职责：子代理的**终态迁移**——dispose 批量回收（含否决记录 #3 的 onParentFork/
 // onParentNew 编排性关闭 + GC timer）、close action 三路分流、cancel CAS 抢锁终态、
 // finalize 簇（doFinalizeRecord 委托）。**本聚合 = store 与终态迁移入口的唯一宿主
 // （D5，H4「意图级写操作」落点）**：H4 后续在本聚合接口侧上收敛持久化。
@@ -91,7 +91,7 @@ export interface RecordLifecycleDeps {
   readonly getSessionsDir: () => string;
   /** pi 句柄（manifest 写失败事件 appendEntry；initSession 时点晚绑定，dispose 后 null）。 */
   readonly getPi: () => PiLike | null;
-  /** [C-5 显式回调] record 终态化路径的宿主侧收尾汇聚点（#14 Continuation 实例清理，
+  /** [C-5 显式回调] 子代理终态化路径的宿主侧收尾汇聚点（#14 Continuation 实例清理，
    *  本体在壳）。disposeAllRecords/cancelBackground 直调点 + doFinalizeRecord
    *  deps.onFinalized 钩子统一经此回调。 */
   readonly onRecordFinalizedCleanup: (subagentId: string) => void;
@@ -108,7 +108,7 @@ export interface RecordLifecycleDeps {
    * [v13.1 D1a][AB-01] 目标未结清投递承诺计数（close 回执 `pending:N` 数据源）。参数 =
    * **目标会话 id**——投递记录文件的键空间 = 目标 sessionId（runtime
    * createDiskDeliveryStoreForSession 同键空间；docs/domain-model.md 收件箱聚合身份 =
-   * 目标 sessionId）；record.id（sa-/bg-/run- 族）不是合法键，承诺不挂在 record 名下。
+   * 目标 sessionId）；record.id（sa-/bg-/run- 族）不是合法键，承诺不挂在子代理名下。
    * 缺席 = close 回执省略 pending（未知不虚构 0）。
    */
   readonly countUnsettledDeliveries?: (sessionId: string) => number | undefined;
@@ -121,7 +121,7 @@ export interface RecordLifecycleDeps {
 }
 
 /**
- * 域 #4/#11/#17/#18 聚合：record 终态迁移写侧（R3 自 SubagentService 抽取）。
+ * 域 #4/#11/#17/#18 聚合：子代理终态迁移写侧（R3 自 SubagentService 抽取）。
  */
 export class SubagentLifecycle {
   private readonly deps: RecordLifecycleDeps;
@@ -133,7 +133,7 @@ export class SubagentLifecycle {
   // ── 域 #4 回收侧 ──
 
   /**
-   * SP-4: 关闭所有活跃 record——[U5 / §3.2.5 编排性关闭] 改**自动收起**（设计事件表
+   * SP-4: 关闭所有活跃子代理——[U5 / §3.2.5 编排性关闭] 改**自动收起**（设计事件表
    * running+active --编排性关闭--> idle+archived 行 / K10 决策）：
    *
    *   - **立即打断**在途回合（不挂起、不等收尾——主 session 已 fork/new，进程随宿主
@@ -154,7 +154,7 @@ export class SubagentLifecycle {
    *
    *  @param reason 关闭原因（parent-fork / parent-new / parent-shutdown——只作日志
    *         与 stopReason 映射输入）
-   *  @returns 被收起的 record 数量
+   *  @returns 被收起的子代理数量
    */
   disposeAllRecords(reason: SubagentClosedReason): number {
     const stopReason: SubagentStopReason =
@@ -165,7 +165,7 @@ export class SubagentLifecycle {
       // [嵌套连带关闭留痕] 活跃的嵌套子（depth>0）随父回合末回收被连带关闭 = 其在跑
       // 工作丢失且宿主注册表无独立接管（U6「每回合=新进程」的结构性限制，2026-09-14
       // 嵌套载体实测：子 workflow 尚未跑完即被 parent-shutdown 关闭，父方对失败无感
-      // ——sa-6619371b/sa-d0885b60 现场）。顶层 record 的连带关闭是编排常态不另作声
+      // ——sa-6619371b/sa-d0885b60 现场）。顶层子代理的连带关闭是编排常态不另作声
       // 张；嵌套子的连带关闭值得显式留痕供编排方排查。
       if (record.status === "running" && record.depth > 0) {
         logger.warn(
@@ -218,13 +218,13 @@ export class SubagentLifecycle {
     return count;
   }
 
-  /** SP-4: /fork 新 session 时清理旧 record。
+  /** SP-4: /fork 新 session 时清理旧子代理。
    *  调用 disposeAllRecords("parent-fork")。由 index.ts 的 session_before_fork handler 触发。 */
   onParentFork(): number {
     return this.disposeAllRecords("parent-fork");
   }
 
-  /** SP-4: /new 创建全新 session 时清理旧 record。
+  /** SP-4: /new 创建全新 session 时清理旧子代理。
    *  调用 disposeAllRecords("parent-new")。由 index.ts 的 session_before_switch
    *  （reason==="new"）handler 触发。 */
   onParentNew(): number {
@@ -265,10 +265,10 @@ export class SubagentLifecycle {
    *                         → 立即归档收尾（archiveIdleRecord）
    *   idle                  → 立即归档收尾（幂等——已 archived 时 settleOut no-op）
    *
-   * 归档=资源收尾（record 留内存 idle + archived，可寻回续聊），不自动取消未结清投递
+   * 归档=资源收尾（子代理留内存 idle + archived，可寻回续聊），不自动取消未结清投递
    * （承诺保持原状，回执附 `pending:N`；重放对已归档 target 跳过并上报）。
    *
-   * @param record 目标 record（getRecordForAction 已校验归属）
+   * @param 子代理目标子代理（getRecordForAction 已校验归属）
    * @param force true=立即终止（中断在途执行）/ false=空闲才归档
    */
   async closeSubagent(record: SubagentState, force: boolean): Promise<CloseSubagentResult> {
@@ -284,7 +284,7 @@ export class SubagentLifecycle {
     await this.archiveIdleRecord(record);
     // [AB-01] 计数键 = 目标会话 id（record.sessionFile 派生，sessionIdOfPiSessionFile
     // 单源）：投递记录文件按目标 sessionId 命名，record.id 键永远读不到真实文件（把
-    // 「未知」谎报成 0）。无 sessionFile（zcode record / pi spawn 窗未回填）= pending
+    // 「未知」谎报成 0）。无 sessionFile（zcode 子代理 / pi spawn 窗未回填）= pending
     // 不可知 → 省略（不回落 record.id——回落即重犯键空间错位）。
     // [subagent-message-steer] 本通道分量（record.id 键承诺队列）与主通道分量各自
     // 未知不虚构 0，都在场时求和（两类未结清承诺同报）。
@@ -318,8 +318,8 @@ export class SubagentLifecycle {
     this.deps.getStore().settleOut(record);
     // 归档点补发注销（pending-notifications registry 记录——通知由通知链自有路径）。
     this.deps.getNotifyHost().emitPendingUnregister(record.id, "completed");
-    // 「已收起」提示（[modeless 波1] 全 record——万物可续下归档提示对任何 record
-    // 都有信息：record 仍在、可寻回复活）。归档后调用：toNotifyRecord 的 archived
+    // 「已收起」提示（[modeless 波1] 全子代理——万物可续下归档提示对任何子代理
+    // 都有信息：子代理仍在、可寻回复活）。归档后调用：toNotifyRecord 的 archived
     // 分支放行 closed 载荷。
     this.deps.getNotifyHost().notifyClosed(record, true);
   }
@@ -353,10 +353,10 @@ export class SubagentLifecycle {
   }
 
   /**
-   * 无在跑回合 record 的手动收起（close action 的 idle / 无活进程分支）。
+   * 无在跑回合子代理的手动收起（close action 的 idle / 无活进程分支）。
    *
    * 显式回收保活进程（归档后无人再杀它）。随后走 {@link archiveSubagent} 归档编排
-   * （不终态化——record 留内存 idle + archived，message 寻回可续聊）。
+   * （不终态化——子代理留内存 idle + archived，message 寻回可续聊）。
    */
   async archiveIdleRecord(record: SubagentState): Promise<void> {
     // [W3] 实际终止在引擎进程内（kill 链记录 + abort 驱动）。
@@ -375,8 +375,8 @@ export class SubagentLifecycle {
 
   // ── 域 #17 取消 ──
 
-  /** 取消 background record（[U5] cancel = 暂停这一回合：中断 + settle + 放弃回合标记，
-   *  不终态化）。false = record 非 running（无在途回合可中断——idle/已收尾态）。 */
+  /** 取消 background 子代理（[U5] cancel = 暂停这一回合：中断 + settle + 放弃回合标记，
+   *  不终态化）。false = 子代理非 running（无在途回合可中断——idle/已收尾态）。 */
   cancel(id: string): boolean {
     this.deps.assertReady();
     const record = this.deps.getStore().getMutable(id);
@@ -385,33 +385,33 @@ export class SubagentLifecycle {
   }
 
   /**
-   * 取消 background record——[U5 / §3.2.5 cancel 行] 新语义：abort 当前回合（Continuation
+   * 取消 background 子代理——[U5 / §3.2.5 cancel 行] 新语义：abort 当前回合（Continuation
    * D2 打断编排）→ settle 为 idle + stopReason=interrupted → **置放弃回合标记**
    * lastAbandonedTurn={reopenGeneration, turn}（通知 gate ②判据，随 settle 的 binding 快照
    * 持久化）。**不再终态化**（旧 CAS closed+cancelled + `.state` cancelled tombstone +
-   * worktree cleanup + manifest cancelled 全部退役）——record 留内存 idle 随时可续聊
+   * worktree cleanup + manifest cancelled 全部退役）——子代理留内存 idle 随时可续聊
    * （G4：cancel 不是处决）；取消回合不产生完成通知（settle 簿记既有承接——旧
-   * route(record) 完成回注删除，中断回合的迟到引擎帧由 gate ②标记判定丢弃）。
+   * route(子代理) 完成回注删除，中断回合的迟到引擎事件由 gate ②标记判定丢弃）。
    *
-   * stop 手段（abort/kill/disarm/在途回合打断）无条件先执行：对 idle record 幂等无害，
+   * stop 手段（abort/kill/disarm/在途回合打断）无条件先执行：对 idle 子代理幂等无害，
    * 且保证 cancel 语义 = 进程必死（[M6/T2④] kill 链 + escalation 保留——abort 回合级
    * signal 驱动引擎停回合，kill 链对已退出子进程是幂等记录）。
    *
    * CAS：仅 running 放行（settleSession 内部判定）。没抢到（竞态已 settle）返回 false，
    * 不重复置标记（竞态赢家的 settle 语义优先——[A2-1] 防双收尾精神保留）。
    *
-   * @returns true = 中断完成；false = record 非 running（无在途回合，cancel 无对象）。
+   * @returns true = 中断完成；false = 子代理非 running（无在途回合，cancel 无对象）。
    */
   private cancelBackground(record: SubagentState): boolean {
     record.controller?.abort();
     // [M6/T2④] 显式 kill：abort 回合级 signal 驱动引擎停回合（cancel 帧 → 收敛），
     // killRecordChildWithEscalation 保证镜像/残留进程必死。
     killRecordChildWithEscalation(record.id, "cancelBackground");
-    // 在途回合打断（cancel 语义 = 停下这一回合；Continuation 实例保留：record 未消亡，
+    // 在途回合打断（cancel 语义 = 停下这一回合；Continuation 实例保留：子代理未消亡，
     // 续聊经 continuationFor 复用）。
     this.deps.abortContinuationTurn(record.id);
     // [M1 sessionFile 锚点提升] 先于 settle 原语——写侧随之携带锚点（spawn 窗口期
-    // cancel 的 record 经 engineHandle 提升后落真实子文件）。
+    // cancel 的子代理经 engineHandle 提升后落真实子文件）。
     this.promoteSessionFileFromEngineHandle(record);
     if (record.status !== "running") {
       return false; // 无在途回合可中断（idle / 竞态已 settle）
@@ -474,7 +474,7 @@ export class SubagentLifecycle {
    * cancel/dispose 抢先 settle 后 double bookkeeping（与簿记之间无 await——单线程
    * 同步段原子）。
    *
-   * [W3 契约变更⑤退役] 旧 worktree cleanup 随终态化退役：失败回合 record 留内存，
+   * [W3 契约变更⑤退役] 旧 worktree cleanup 随终态化退役：失败回合子代理留内存，
    * worktree 随续聊保留 / 随归档（close）回收。
    */
   async finalizeFailed(record: SubagentState, err: unknown): Promise<SubagentResult> {

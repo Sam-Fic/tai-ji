@@ -15,9 +15,9 @@
 // C2 静态门禁：旧名只许出现在设计文档与登记表）：本文件现存类型 = 拆解后的
 // **内存执行控制器状态载体** `SubagentState`，不再是领域聚合根。拆解语义：
 //   - 会话角色（列表/状态推导视图）→ `.agent.json`（spawnSource + parentAgentSessionId，
-//     runtime session-file-utils 维护；subagent spawn 链写点 = record 侧 sessionFile
+//     runtime session-file-utils 维护；subagent spawn 链写点 = 子代理侧 sessionFile
 //     回填时补写）——无独立领域类型；
-//   - 执行历史/回合计数 → 事件流（`subagent-turn-*` 帧）+ 会话记录派生；
+//   - 执行历史/回合计数 → 事件流（`subagent-turn-*` 事件）+ 会话记录派生；
 //   - 结果全文 → rebuildResult 按需重建（波 5 已落）；status → fold 缓存投影 +
 //     一致性核对（波 5 已落）；
 //   - 队列/收尾挂起 → 已随波 1/波 3 删除（承诺集即队列；忙时拒绝）；
@@ -26,11 +26,11 @@
 //   - 剩余字段（身份域/legacy 兼容位/live 累积）→ 本接口登记保留，退役条件见
 //     run/impact/d2-orchestration-dismantle.md §2.1 逐字段表。
 //
-// [§2.4 类型归位 第二批] 本文件还承载 record 域的**单次调用结果**（原定义在
-// `execution/assembly/types.ts`）：`SubagentResult`（record 内嵌的单次
+// [§2.4 类型归位 第二批] 本文件还承载子代理域的**单次调用结果**（原定义在
+// `execution/assembly/types.ts`）：`SubagentResult`（子代理内嵌的单次
 // agent 调用结果值对象）、判定谓词 `isValidStopReason`、两个判别联合检查
 // （`isPiTranscriptRef` / `isZcodeTranscriptRef`）、`DEFAULT_AGENT_NAME`。
-// [⑥ 清理] `isReconnectableFinalReason` 随 manifest 重物化族（rematerialize*）退场删除
+// [⑥ 清理] `isReconnectableFinalReason` 随 manifest 重建落盘族（rematerialize*）退场删除
 // ——唯一消费点已消失，失效的检查不留。
 //
 // 依赖方向：只依赖 `./subagent-types.ts`（同层词汇）与 SDK 契约类型（`Turn` /
@@ -149,7 +149,7 @@ export function isPiTranscriptRef(ref: TranscriptRef): ref is PiTranscriptRef {
  * 协议 usage → 回合落定 usage 快照（AgentOutcomeUsage → AgentUsageTotal 单点适配）。
  * 两域形状差异：协议终态带 contextTokens/turns、无 total；回合落定快照（SubagentResult.usage
  * / SubagentTurnSettlementOutcome.usage / SubagentTurnFacts.usage 同一词表）按 {@link AgentUsageTotal}
- * 字段口径派生 total = 四项之和。contextTokens/turns 不进快照（回合落定回合数由回合结束帧
+ * 字段口径派生 total = 四项之和。contextTokens/turns 不进快照（回合落定回合数由回合结束事件
  * turns 字段承载）。settle 两调用点（one-shot / chat 回合）共用，防两处手写漂移。
  */
 export function turnUsageSnapshot(usage: AgentOutcomeUsage): AgentUsageTotal {
@@ -196,7 +196,7 @@ export function isZcodeTranscriptRef(ref: TranscriptRef): ref is ZcodeTranscript
   return ref.engine === "zcode";
 }
 
-/** 一次 session 执行的完整结果。collectResult 产出，写入 Record.outcome。 */
+/** 一次 session 执行的完整结果。collectResult 产出，写入 record.outcome。 */
 export interface SubagentResult { // oe-exempt:20260930:framework:领域值对象——单次 agent 调用结果（§2.4 归位搬迁，非新增抽象）
   text: string;
   turns: number;
@@ -206,7 +206,7 @@ export interface SubagentResult { // oe-exempt:20260930:framework:领域值对�
   /**
    * 失败分诊结构化标签（type-only 引用零运行时依赖）。
    * @deprecated [subagent-observability §3.4，ADR-0158] 随 AgentFailureKind 保留为旧
-   * record 帧与历史 journal 的解析兼容；新写入方失败分类一律产 {@link FailureCause}
+   * 子代理事件与历史 journal 的解析兼容；新写入方失败分类一律产 {@link FailureCause}
    * （下方 failure 字段）。产出侧残留仅引擎送达错误码前缀确定性分诊
    * （AgentOutcome.failureKind 透传）；缺省 = undefined（字段缺位），不承载重试判定
    * （重试判定在 FailureCause.retryable 三态）。
@@ -266,7 +266,7 @@ export interface SubagentResult { // oe-exempt:20260930:framework:领域值对�
  * 只取事实维度——跨包形状一致由 runtime 投影产出侧 + 对拍测试锚定）。
  */
 export interface SubagentTurnFacts { // oe-exempt:20260930:framework:领域值对象——回合落定事实快照（subagent-observability §3.3.3）
-  /** 引擎停因原值（值域 = TURN_TERMINAL_STOP_REASONS；undefined = 迁移期回落帧 / 被接管回合）。 */
+  /** 引擎停因原值（值域 = TURN_TERMINAL_STOP_REASONS；undefined = 迁移期回落事件 / 被接管回合）。 */
   engineStopReason?: (typeof TURN_TERMINAL_STOP_REASONS)[number];
   /** 失败分类（收尾边沿一次产出，只读不可替换——§3.3.2）。undefined = 无失败发生。 */
   failure?: FailureCause;
@@ -276,13 +276,13 @@ export interface SubagentTurnFacts { // oe-exempt:20260930:framework:领域值�
   turns?: number;
   /** 回合落定 usage 快照（最终尝试值，P5 统计）。undefined = 引擎未上报。 */
   usage?: AgentUsageTotal;
-  /** 重试尝试计数（auto_retry_start 帧数）。undefined = 无重试事实。 */
+  /** 重试尝试计数（auto_retry_start 事件数）。undefined = 无重试事实。 */
   retryAttempts?: number;
   /**
-   * 回合落定时点（settleTurn 写点一次取值，与 subagent-turn-ended 帧 ts 同值——
+   * 回合落定时点（settleTurn 写点一次取值，与 subagent-turn-ended 事件 ts 同值——
    * 同一落定事实的内存/磁盘双侧单源）。消费方 = 组交付文件 durationMs（两态模型无
    * 终态 endedAt，回合落定时点是唯一收终事实）。undefined = 旧数据（settledAt
-   * 引入前落定）/ 回落帧。
+   * 引入前落定）/ 回落事件。
    */
   settledAt?: number;
   /** 观察性事实（§3.3.10 降级通道，不改写 failure）。undefined = 无观察项。 */
@@ -296,7 +296,7 @@ export interface SubagentTurnFacts { // oe-exempt:20260930:framework:领域值�
 }
 
 /**
- * 内存执行控制器的 per-record 状态载体（v13.1 C 档拆解后的形态——原领域聚合根
+ * 内存执行控制器的每子代理状态载体（v13.1 C 档拆解后的形态——原领域聚合根
  * 已解体退役，不设别名，拆解去向见文件头注与 design.md 拆解去向表）。
  *
  * 汇总设计：一次执行的完整内容（text/thinking/toolCalls/usage）按 turn 汇总在
@@ -326,7 +326,7 @@ export interface SubagentState { // oe-exempt:20260930:framework:内存执行控
    * @taiji/shared，双侧值域修改须同步）。'explicit' = task 参数显式指定；'frontmatter'
    * = agent .md 声明；'preference' = settings 偏好补缺；'default' = 引擎/链路自解析
    * （未指定）。与 model 覆盖（modelOverride/热切）正交——只记 spawn 时点来源。
-   * additive：undefined（存量 record）= 来源未知。创建期确定，不可变。
+   * additive：undefined（存量子代理）= 来源未知。创建期确定，不可变。
    */
   readonly modelSource?: SubagentModelSource;
   readonly thinkingLevel: string | undefined;
@@ -346,18 +346,18 @@ export interface SubagentState { // oe-exempt:20260930:framework:内存执行控
   readonly task: string;
   /**
    * 人类可读的短标签（≤35 字符），简述本次 subagent「在做什么」。
-   * 区别于 agent（类型名）/ task（完整 prompt）。旧持久化 record 反序列化时缺失兜底空串。
+   * 区别于 agent（类型名）/ task（完整 prompt）。旧持久化子代理反序列化时缺失兜底空串。
    */
   readonly slug: string;
   readonly startedAt: number;
-  /** 根 Pi session ID（session 隔离过滤用）。递归链上所有层 record 同值。 */
+  /** 根 Pi session ID（session 隔离过滤用）。递归链上所有层子代理同值。 */
   readonly mainSessionId: string | undefined;
-  /** 直接父 subagent record ID（层级树构建用）。顶层 record 为 undefined。 */
+  /** 直接父 subagent 子代理 ID（层级树构建用）。顶层子代理为 undefined。 */
   readonly parentSubagentId: string | undefined;
   /** subagent 递归深度。顶层（主 session 直接创建）=0，每层嵌套 +1。 */
   readonly depth: number;
   /**
-   * 来源身份（H2 W1，D1）。缺省（undefined）语义 = "tool"（存量 record 零迁移）；
+   * 来源身份（H2 W1，D1）。缺省（undefined）语义 = "tool"（存量子代理零迁移）；
    * "workflow" = workflow 脚本 agent() 派发（生产写入方 W2 接线）。过滤在派生视图/查询
    * 消费方（list 默认滤 workflow origin），store 治理侧（孤儿恢复/resume）全量可见。
    * 持久化经 subagent-record entry。
@@ -365,21 +365,21 @@ export interface SubagentState { // oe-exempt:20260930:framework:内存执行控
   readonly origin?: SubagentOrigin;
   /**
    * origin="workflow" 时所属 workflow run 的 id（W2 写入）；tool 来源恒 undefined。
-   * W2 run 视图进度 / W3 下钻按本 id 查询本 run 的 record 集（内存 ∪ 磁盘重建口径，
+   * W2 run 视图进度 / W3 下钻按本 id 查询本 run 的子代理集（内存 ∪ 磁盘重建口径，
    * collectRecordsByParentRunId）。持久化经 subagent-record entry。
    */
   readonly parentRunId?: string;
   /**
    * [W0 / D1] origin="workflow" 时在 run 内的步骤索引（派发单源 = pump dispatch 的
-   * callId/taskIndex，创建时随 originFields 写入）。additive：undefined（存量 record /
+   * callId/taskIndex，创建时随 originFields 写入）。additive：undefined（存量子代理 /
    * tool 来源）零迁移。持久化经 subagent-record entry 与 binding sidecar（两持久化路径
    * 漏映射则重启后本字段回落 undefined，run 视图关联键缺失）。
    */
   readonly stepIndex?: number;
   /**
    * [subagent-domain-redesign M1] 所属组 id（G1：创建期身份域，reopen / 续聊不改——
-   * 唯一写点 = register 的 subagent-created 帧；G2：单值字段，至多属一组）。undefined
-   * （存量 record / tool 直派不带组）= 不成组，旧语义零迁移。持久化权威 = 事件流
+   * 唯一写点 = register 的 subagent-created 事件；G2：单值字段，至多属一组）。undefined
+   * （存量子代理 / tool 直派不带组）= 不成组，旧语义零迁移。持久化权威 = 事件流
    * `subagent-created.groupId` 键（缺席 = 不成组）；manifest 与读模型是派生索引/投影
    * （可丢可重建）。v2 注册条目不承载本字段（身份权威在事件流，载体表裁决）。
    * 行为面（M2 已落）：组交付族全链路消费——start `group` 参数、组成员级通知与
@@ -389,12 +389,12 @@ export interface SubagentState { // oe-exempt:20260930:framework:内存执行控
   readonly groupId?: string;
   /**
    * [modeless 波1·已删除字段] chatMode（对话模式标志）停写删除：万物可续后
-   * 「模式」不再是 record 状态——每个 record 回合结束落 idle 可续聊（message 即续、
+   * 「模式」不再是子代理状态——每个子代理回合结束落 idle 可续聊（message 即续、
    * fork 可继承）。旧持久化数据（entry / binding / session identity）残留键读侧
    * 自然忽略，legacy 缺省归 chat 语义与 modeless 天然一致，零迁移。
    */
   /**
-   * 实际执行引擎 id（P4 路由留痕，D9①）。创建时确定不可变；缺省（存量 record）
+   * 实际执行引擎 id（P4 路由留痕，D9①）。创建时确定不可变；缺省（存量子代理）
    * = pi 派生视图（消费方零迁移）。持久化经 subagent-record entry。
    */
   readonly engine?: string;
@@ -410,7 +410,7 @@ export interface SubagentState { // oe-exempt:20260930:framework:内存执行控
   engineHandle?: { sessionRef: Record<string, string>; eventsPath?: string };
   // [modeless 波3·已删除字段] collectMode 随「collect = 派发时路由选项」语义消亡：
   // sync 批成员身份 = collectCoordinator 登记态（executeViaEngine 派发时点注册），
-  // 非 record 身份；旧 entry 残留键读侧自然忽略，零迁移。
+  // 非子代理身份；旧 entry 残留键读侧自然忽略，零迁移。
 
   // ── 状态（实时更新）──
   /**
@@ -424,14 +424,14 @@ export interface SubagentState { // oe-exempt:20260930:framework:内存执行控
    * 桥接不变量：本字段非 undefined ⟺ 旧「closed 终态」（配合 status="idle"）；
    * 新 settle 路径（settleSession）不写本字段（不终态化）。新权威展示位 =
    * {@link stopReason}；U3+ 收缩后本字段退役。
-   * 向后兼容：旧 record 无此字段，按 gc 处理（通用完成/失败）。
+   * 向后兼容：旧子代理无此字段，按 gc 处理（通用完成/失败）。
    */
   closedReason?: SubagentClosedReason;
   /**
    * 终局三态派生缓存（U3 C-outcome 对外语义 + B5 泛词消歧命名——原 `outcome` 与
    * workflow 四值 / protocol 5 值 / bg-notify 三值同词不同值域）。completeLegacyClosed
    * 唯一写入点按 deriveSettlementOutcome 一次计算，消费方只读本字段不再自行推导。
-   * 向后兼容：旧 record / 磁盘重建 record 无此字段，派生视图层按
+   * 向后兼容：旧子代理 / 磁盘重建子代理无此字段，派生视图层按
    * projectSettlementOutcome 兜底（closed-legacy 语义）。v2 settled entry 冻结键
    * `outcome?:` 写点映射。
    */
@@ -442,7 +442,7 @@ export interface SubagentState { // oe-exempt:20260930:framework:内存执行控
   // B0-16/B0-19）锚点同批撤销。
 
   // ── 永久会话模型新维度（§3.2.1；u-foundation 类型范围，U2 实装写点）──
-  // 全部可选、缺省 undefined = 旧语义零迁移（现有 record 构造不破坏）。
+  // 全部可选、缺省 undefined = 旧语义零迁移（现有子代理构造不破坏）。
   /**
    * 展示维度：上一回合为什么停（值域见 {@link SubagentStopReason}——引擎原值 + 宿主中断族 +
    * 旧推断值迁移位）。undefined = 从未收尾 / 旧数据 / 被接管回合（引擎未执行无停因）。
@@ -467,7 +467,7 @@ export interface SubagentState { // oe-exempt:20260930:framework:内存执行控
   lastAbandonedTurn?: SubagentAbandonedTurnMark | null;
   /**
    * 对话记录指针（引擎中立判别联合）。undefined = 锚尚未回填（spawn 窗口期）/
-   * 旧 record（迁移期仍读 sessionFile / engineHandle 派生视图）。
+   * 旧子代理（迁移期仍读 sessionFile / engineHandle 派生视图）。
    */
   transcriptRef?: TranscriptRef;
 
@@ -497,7 +497,7 @@ export interface SubagentState { // oe-exempt:20260930:framework:内存执行控
    */
   lastTurn?: SubagentTurnFacts;
   /**
-   * 对话回合计数（modeless 波1 起全 record 语义；B5 泛词消歧命名——对齐
+   * 对话回合计数（modeless 波1 起全子代理语义；B5 泛词消歧命名——对齐
    * stepIndex/taskIndex 词族）。首回合运行时 = 0；每完成一回合
    * （finalizeTurnToIdle 进 idle）+1，undefined 时视为 0。binding 载荷 /
    * bg-notify 载荷 / notifyId 拼接点的冻结键 `round` 写点映射。
@@ -534,10 +534,10 @@ export interface SubagentState { // oe-exempt:20260930:framework:内存执行控
   worktreeHandle?: WorktreeHandle;
 
   /**
-   * [review round2] 该 record 创建时启用了 worktree 隔离（跨重启磁盘重建时从 session
+   * [review round2] 该子代理创建时启用了 worktree 隔离（跨重启磁盘重建时从 session
    * entry 的 worktree 标志恢复）。handle 本体不可序列化——跨重启后 worktreeHandle 恒
    * undefined，续聊（冷路径 resume）须拒绝（防 cwd 静默回落主 repo 破坏隔离）。仅内存
-   * record 使用，与持久化无关；execute() 新建 record 不设（有真 handle 时无意义）。
+   * 子代理使用，与持久化无关；execute() 新建子代理不设（有真 handle 时无意义）。
    */
   hadWorktree?: boolean;
 

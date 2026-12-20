@@ -34,7 +34,7 @@ import type {
 import { abandonedTurnMarkFromDiskMark } from "./subagent-events.ts";
 import type { SubagentBoundEvent, SubagentEventFoldState, SubagentModelOverrideEvent } from "./subagent-events.ts";
 import type { SubagentManifest } from "./manifest-store.ts";
-// [U7 / §3.2.6 引擎中立锚] transcriptAnchorOf（cold-lookup 导出接口）：record →
+// [U7 / §3.2.6 引擎中立锚] transcriptAnchorOf（cold-lookup 导出接口）：子代理 →
 // transcript 锚的派生单点（显式 transcriptRef 优先 / zcode engineHandle.sessionRef
 // 单源 / pi sessionFile 载体）——settleSession/markResumed 的锚分派消费它，与
 // isAnchorResolvable / Continuation resumeAnchor 同源防三处判据漂移。cold-lookup 对
@@ -60,7 +60,7 @@ const logger = getLogger("subagents");
  * [R4/D6-③ 空串归一] 水合读侧的 model 空串 → 缺席归一（禁空串哨兵纪律覆盖持久化
  * 读写两侧）：写侧（R4 起）record.model 缺席恒为 undefined，但存量磁盘数据与新链
  * 的防御机制侧可能残留 ""（旧写侧「仅满足非可选类型」的 `?? ""` 产物）——空串若回流进
- * record，taskSpecWithModel 对 `""` 仍带键，引擎侧「压掉 defaultModelSelection」
+ * 子代理，taskSpecWithModel 对 `""` 仍带键，引擎侧「压掉 defaultModelSelection」
  * 会经空串路径静默回归。四处水合点（entry 派生视图 / manifest 派生视图 / 孤儿合并 / binding
  * 检查）统一归一。
  */
@@ -98,7 +98,7 @@ export interface SidecarMatrix {
  *          full === light 是哨兵（「已尝试但无详情可补」，如无 assistant message
  *          的文件），避免重复全文重读；stat 戳变化时随 light 一起重置重试。
  *
- * 校验：jsonl + 终态 sidecar + record 绑定（[UF-1]）的 stat 戳对比（终态戳为该组文件 .state/.finalized/.cancelled 的合并戳，见 state-marker.statStateStamp；[U4a / D3b (a)] alive 戳已随 externalInstance 派生视图移除——light 态不依赖 .alive，探活读侧走现查探针）。任何写操作至少改变一个戳 →
+ * 校验：jsonl + 终态 sidecar + 子代理绑定（[UF-1]）的 stat 戳对比（终态戳为该组文件 .state/.finalized/.cancelled 的合并戳，见 state-marker.statStateStamp；[U4a / D3b (a)] alive 戳已随 externalInstance 派生视图移除——light 态不依赖 .alive，探活读侧走现查探针）。任何写操作至少改变一个戳 →
  * 只重建该文件，其余 N-1 个复用缓存（statSync 毫秒级，取代旧的整体失效重扫）。
  */
 export interface FileCacheEntry {
@@ -107,7 +107,7 @@ export interface FileCacheEntry {
   light: SubagentView;
   full: SubagentView | undefined;
   jsonl: Stamp;
-  /** [UF-1] record 绑定 sidecar 戳（null = 无绑定文件）。 */
+  /** [UF-1] 子代理绑定 sidecar 戳（null = 无绑定文件）。 */
   binding: Stamp | null;
   /**
    * 事件文件（`<recordsDir>/<id>.events`）戳（null = 无事件文件/无 id）。
@@ -132,7 +132,7 @@ export interface NegativeFileEntry {
 /** fileCache 值类型：正常条目或负缓存条目。 */
 export type FileCacheValue = FileCacheEntry | NegativeFileEntry;
 
-/** scanFile 单文件本回合 stat 戳集合（jsonl + record 绑定写侧戳；[U4a / D3b (a)] alive
+/** scanFile 单文件本回合 stat 戳集合（jsonl + 子代理绑定写侧戳；[U4a / D3b (a)] alive
  *  戳退役——light 态不依赖 .alive，省去每文件一次 statSync）。binding 戳在统计/身份
  *  读侧换源事件流后只剩缓存键职责（绑定写点仍在——写点退场是后续批次），写侧每次
  *  覆盖写都会变 mtime，仍能正确击穿缓存。 */
@@ -168,12 +168,12 @@ export function compareRecords(a: SubagentView, b: SubagentView): number {
  * manifest 快照（session-reader 直读主路径数据源，停写需其先切，副本剃刀 #5），
  * 不是事件流也不是 v2 条目，故不并入投影函数族；退役条件 = session-reader 切换
  * 后 manifest.status 停写（design.md「受限遗留」条款）。与投影的一致性由写侧保证
- * （manifest executionStatus 与 fold.status 同点物化）。
+ * （manifest executionStatus 与 fold.status 同点落盘）。
  *
  * manifest 写 running/closed/cancelled 三态（SubagentManifest.status union——
  * session-reader 兼容契约，保留），但磁盘文件可能陈旧（含历史 "completed"/"failed"/
  * "error" 值、被外部篡改）。越界值返回 null——manifestToSubagent 据此返回 null，
- * collectRecords 跳过损坏 record 并 console.warn，不因单个坏文件崩溃。
+ * collectRecords 跳过损坏子代理并 console.warn，不因单个坏文件崩溃。
  *
  * [U2 两态迁移] 旧终态三值（closed/completed/failed/cancelled）统一映射 idle；
  * closedReason 兼容位由 manifestToSubagent 映射（桥接不变量：idle ∧ closedReason
@@ -373,8 +373,8 @@ export function v2PairToRecord(
 
 
 /**
- * [U7 / §3.2.6] record 的 zcode 锚（cold-lookup transcriptAnchorOf 派生单点的 zcode
- * 筛选形态——显式 transcriptRef 优先 / engineHandle.sessionRef 单源）。pi record 恒
+ * [U7 / §3.2.6] 子代理的 zcode 锚（cold-lookup transcriptAnchorOf 派生单点的 zcode
+ * 筛选形态——显式 transcriptRef 优先 / engineHandle.sessionRef 单源）。pi 子代理恒
  * undefined（sessionFile 载体在，锚分派的 pi 路径优先）。
  */
 export function zcodeRefOf(record: SubagentState): ZcodeTranscriptRef | undefined {
@@ -454,7 +454,7 @@ function isValidModelOverrideShape(
 }
 
 /**
- * ModelOverride 规范拷贝单点（record/fold/manifest 各载体间的字段级复制——thinkingLevel
+ * ModelOverride 规范拷贝单点（子代理/fold/manifest 各载体间的字段级复制——thinkingLevel
  * 缺省不落键，消费方 `'thinkingLevel' in obj` 判定与序列化键集恒定）。此前 fold→light 补
  * 派生视图 / 终态 manifest / derived manifest / 水合四处手写同构 spread，收拢防第三处副本漂移。
  */
@@ -475,7 +475,7 @@ export function sameNullableStamp(a: Stamp | null, b: Stamp | null): boolean {
   return sameStamp(a, b);
 }
 
-/** 缓存条目与本回合 stat 戳全同（jsonl + 终态 sidecar + record 绑定，null 语义对齐）→ 零读取复用。 */
+/** 缓存条目与本回合 stat 戳全同（jsonl + 终态 sidecar + 子代理绑定，null 语义对齐）→ 零读取复用。 */
 export function isFreshCache(cached: FileCacheValue, stamps: FileStamps, events: Stamp | null): boolean {
   if (!sameStamp(cached.jsonl, stamps.jsonl) || !sameNullableStamp(cached.binding, stamps.binding)) {
     return false;
@@ -578,8 +578,8 @@ export function receiptStatisticsFromFold(fold: SubagentEventFoldState | undefin
 /**
  * [U7 / §3.2.7 统计口径单基准 + subagent-model-switch §6.2] fold → light 补派生视图
  * （store 扫描探测路径装配后调用）：统计域换源折叠（turn/totalTokens/turns/endedAt
- * 在场即派生）+ 覆盖记录补派生视图（fold 有覆盖帧时 light 补带 modelOverride，冷 resume
- * 水合与内存表重建据此恢复）。索引命中路径不派生——覆盖帧追加必改 events 戳（缓存键
+ * 在场即派生）+ 覆盖记录补派生视图（fold 有覆盖事件时 light 补带 modelOverride，冷 resume
+ * 水合与内存表重建据此恢复）。索引命中路径不派生——覆盖事件追加必改 events 戳（缓存键
  * 第四维）→ 索引条目过期 → 落回探测分支，构造性无丢失窗口。
  */
 export function projectFoldToLight(
@@ -595,18 +595,18 @@ export function projectFoldToLight(
     light.modelOverride = copyModelOverride(fold.modelOverride);
   }
   // [subagent-observability §3.3.3/§3.3.6] 回合落定事实快照派生视图（fold 的回合落定
-  // 帧 → lastTurn）——重启后 fold 重建路径的内存读侧恢复源（与内存写点 rec.lastTurn
-  // 同形）。result/turns 事实在落定帧上（resultSummary 摘要锚 + turns 快照），随
+  // 事件 → lastTurn）——重启后 fold 重建路径的内存读侧恢复源（与内存写点 rec.lastTurn
+  // 同形）。result/turns 事实在落定事件上（resultSummary 摘要锚 + turns 快照），随
   // lastTurn 事实字段一并派生（list 消费方零二次查询）。
   const lastTurn = lastTurnFromFold(fold);
   if (lastTurn !== undefined) light.lastTurn = lastTurn;
 }
 
 /**
- * [subagent-observability §3.3.6] 回合落定帧 → lastTurn 读模型（fold 重建路径与
- * fold 直查通道共用的纯派生单点）。result 取落定帧 resultSummary 摘要锚（空串 =
- * 无文本输出——§3.3.3 空正文语义）；turns 取帧累计回合数快照；事实字段（engineStopReason/failure/promptDisposition/usage/retryAttempts/observations/stderrTeePath）直读透传。
- * undefined = fold 缺席或无回合落定（从未收尾 / 存量旧帧）。
+ * [subagent-observability §3.3.6] 回合落定事件 → lastTurn 读模型（fold 重建路径与
+ * fold 直查通道共用的纯派生单点）。result 取落定事件 resultSummary 摘要锚（空串 =
+ * 无文本输出——§3.3.3 空正文语义）；turns 取事件累计回合数快照；事实字段（engineStopReason/failure/promptDisposition/usage/retryAttempts/observations/stderrTeePath）直读透传。
+ * undefined = fold 缺席或无回合落定（从未收尾 / 存量旧事件）。
  */
 export function lastTurnFromFold(
   fold: SubagentEventFoldState | undefined,
@@ -622,7 +622,7 @@ export function lastTurnFromFold(
     ...(receipt.usage !== undefined ? { usage: receipt.usage } : {}),
     ...(receipt.retryAttempts !== undefined ? { retryAttempts: receipt.retryAttempts } : {}),
     ...(receipt.observations !== undefined ? { observations: receipt.observations } : {}),
-    // 回合落定时点（帧 ts = settle 写点事实——与内存写点 lastTurn.settledAt 同值单源）。
+    // 回合落定时点（事件 ts = settle 写点事实——与内存写点 lastTurn.settledAt 同值单源）。
     settledAt: receipt.ts,
     ...(receipt.stderrTeePath !== undefined ? { stderrTeePath: receipt.stderrTeePath } : {}), // [§3.3.6] 诊断引用透传（仅引用不假设永存）。
     // [B4 已删除字段] swept 派生视图透传随退役删除（同 assembly/types.ts 登记）。
@@ -680,7 +680,7 @@ interface FoldIdentityFields {
   origin: SubagentOrigin | undefined;
   parentRunId: string | undefined;
   stepIndex: number | undefined;
-  /** [M1] 组身份（subagent-created 帧读入；缺席 = 不成组）。 */
+  /** [M1] 组身份（subagent-created 事件读入；缺席 = 不成组）。 */
   groupId: string | undefined;
 }
 
@@ -688,7 +688,7 @@ interface FoldIdentityFields {
  * fold 身份域归一（subagent-store 补齐 origin 消费单源——[S3b origin 补齐] 见
  * subagent-store.probeAndCache）：subagent-created 必需标量校验 + optional 域安全读取。
  * identity entry 写点（subagent-workflow session-lifecycle appendSubagentIdentityEntry）
- * 载荷缺 origin/parentRunId 期，fold（subagent-created 帧，宿主 register 恒写 origin）
+ * 载荷缺 origin/parentRunId 期，fold（subagent-created 事件，宿主 register 恒写 origin）
  * 是这两域唯一可靠的重建源——归一判据单源，禁止调用方裸读 fold.identity 裸收 JSON 值。
  */
 export function identityFromFoldSource(fold: SubagentEventFoldState | undefined): FoldIdentityFields | undefined {
@@ -730,7 +730,7 @@ export function identityFromFoldSource(fold: SubagentEventFoldState | undefined)
  * 子文件没有 identity entry 时，身份域改由事件流折叠取得（事件流是唯一事实源）：
  * 身份域 + model/thinkingLevel/worktree 全部取 fold 的 subagent-created 载荷（这些
  * 字段读侧的唯一来源；worktree 缺席 = 未启用，不回落 false），sessionFile 取调用方
- * 传入的子文件路径（引擎绑定域属 subagent-bound 帧，列表扫描的 base 必须携带本文件
+ * 传入的子文件路径（引擎绑定域属 subagent-bound 事件，列表扫描的 base 必须携带本文件
  * 路径），forkDepth 头部途经信息事件载荷不承载恒 undefined。
  *
  * 形状检查复用 identityFromFoldSource（单源，不复制第二份判据）：身份域损坏 →
@@ -896,11 +896,11 @@ export function buildRecord(
   }
 
   // ── [U3 / §3.2.4] 重建单规则：重建一律得 idle，stopReason 取自事件流落定
-  //（fold 折出的终局/回合结束帧；无落定则 interrupted-by-restart）。崩溃恢复不再区分
+  //（fold 折出的终局/回合结束事件；无落定则 interrupted-by-restart）。崩溃恢复不再区分
   //「终态不可逆 / 纳管可保留 / 直断 gc」——不存在不可逆终态；崩溃后 running 只在
   // 回合在途时有意义，必然空闲。
   // [v13.1 波 7 收编登记] 本行是 SM-2「崩溃即空闲」恢复规则（进程生死二态），
-  // **有意覆盖**事件流投影（fold.status 在崩溃后的 subagent-turn-started 尾帧上
+  // **有意覆盖**事件流投影（fold.status 在崩溃后的 subagent-turn-started 尾事件上
   // 恒 running——进程已死则事实为 idle）：恢复规则不是第二套派生，是投影结果上的
   // 生存态修正；登记处 = subagent-events.ts SubagentEventFoldState.status 注释（波 5）。
   markReconstructedStatus(rec, "idle");
@@ -934,7 +934,7 @@ export function buildRecord(
  *  旧 status 三态是 session-reader 直读的派生视图字段（永久保留），新字段是内部权威
  *  词汇的写侧过渡锚（D5 词汇全景①③并存）。[U2 两态] 内部权威词汇无 closed——
  *  终态化后的 executionStatus = idle（closedReason 遗留位区分死因）。
- *  [U8 / B-restart] engine/engineHandle 域随终态派生视图下行（zcode 终态 record 的
+ *  [U8 / B-restart] engine/engineHandle 域随终态派生视图下行（zcode 终态子代理的
  *  manifest 兜底锚，与 derived/batch 派生视图同域）。 */
 export function terminalManifestRecord(record: SubagentState): SubagentManifest {
   return {
@@ -972,15 +972,15 @@ export function terminalManifestRecord(record: SubagentState): SubagentManifest 
  *      workflow D7 例外族（旧监督器放弃支已随 924ace33f 清退））→
  *      cancelled（reason='cancelled'）/ closed 二分；
  *   2. 其余（running / 回合之间 idle（settleSession 无 closedReason）/ close 收尾
- *      record）→ running
- *      （session-reader 视角的活跃成员，§3.2.8 行为变化声明：可续聊 record =
- *      活跃会话——settle/回合结束后 stopReason=interrupted/completed/failed 的 record
+ *      子代理）→ running
+ *      （session-reader 视角的活跃成员，§3.2.8 行为变化声明：可续聊子代理 =
+ *      活跃会话——settle/回合结束后 stopReason=interrupted/completed/failed 的子代理
  *      也映射 running，
  *      「为什么停」经 executionStatus + 下游 stopReason 通道表达，不翻旧终态：
- *      settle 的 record 仍可 message 续聊，映射 closed 会让旧版把它当已完成分区成员，
+ *      settle 的子代理仍可 message 续聊，映射 closed 会让旧版把它当已完成分区成员，
  *      message resume 后再翻回 running = 状态反复横跳，比恒 running 更漂移）。
  *      [u-arch] 原收起位 → closed 第一分支随收起概念删除退役
- *      （close 收尾 record 映射 running——对外两态下旧 reader 的 closed 分区
+ *      （close 收尾子代理映射 running——对外两态下旧 reader 的 closed 分区
  *      语义不再被本仓维护为 close 专属，§3.4 方案 A 裁决）。
  * derivedManifestRecord 唯一消费（[collect 退役] batchManifestRecord 派生视图随批写侧删除）。
  */
@@ -1002,9 +1002,9 @@ function legacyManifestStatusFields(
  * 数据源 = SubagentView 派生视图（identity entry/binding + `.state` sidecar 矩阵，
  * D1「.state 权威 + entry 尽力」）——词汇双写同终态写侧。
  * [U2 两态桥接] 旧 status 三态派生收尾 legacyManifestStatusFields 单点：
- * settleSession 的回合之间 idle（无 closedReason）与 settleOut 的收尾 record
+ * settleSession 的回合之间 idle（无 closedReason）与 settleOut 的收尾子代理
  * 如实映射 legacy "running"（session-reader 视角的活跃成员，§3.2.8 下行映射）。
- * [U8 / B-restart] engine/engineHandle 域下行（zcode record 重启可见性兜底——
+ * [U8 / B-restart] engine/engineHandle 域下行（zcode 子代理重启可见性兜底——
  * manifest 源派生视图据此恢复引擎身份与锚）。
  */
 export function derivedManifestRecord(rec: SubagentView): SubagentManifest {
@@ -1098,7 +1098,7 @@ export function recordToSubagent(r: SubagentState): SubagentView {
     agent: r.agent,
     status: r.status,
     closedReason: r.closedReason,
-    // [U2 additive] 展示维度随本派生视图进读侧与 bound/settle manifest 物化；持久化路径
+    // [U2 additive] 展示维度随本派生视图进读侧与 bound/settle manifest 落盘；持久化路径
     // 已换源 = v2 条目构造器直取字段 + 事件流 fold 重建（v1 全量快照 entry 已停写，
     // 不再经本派生视图）；undefined 自然缺省，旧 entry 零迁移。
     stopReason: r.stopReason,
@@ -1137,17 +1137,17 @@ export function recordToSubagent(r: SubagentState): SubagentView {
     // entry 无 origin，重启后重建链拿不到来源、D1 派生视图过滤全失效（同型先例：H1 U5
     // 缺字段事故）。
     // [W0 / D1] stepIndex 同族随派生视图持久化——漏派生则 entry 恒无 stepIndex（run 视图
-    // 关联键静默缺失）。undefined 经 JSON.stringify 自然缺省，存量 record 序列化字节
+    // 关联键静默缺失）。undefined 经 JSON.stringify 自然缺省，存量子代理序列化字节
     // 不变（零迁移）。
     origin: r.origin,
     parentRunId: r.parentRunId,
     stepIndex: r.stepIndex,
-    // [M1] 组身份随内存源派生视图（持久化权威 = subagent-created 帧，本派生视图透传；
-    // undefined 自然缺省——存量 record 序列化字节不变，零迁移）。
+    // [M1] 组身份随内存源派生视图（持久化权威 = subagent-created 事件，本派生视图透传；
+    // undefined 自然缺省——存量子代理序列化字节不变，零迁移）。
     groupId: r.groupId,
     // [subagent-model-switch §6.2] 用户覆盖记录随内存源派生视图（读模型可见部分——冷 resume
     // 水合的候选数据源 + 覆盖状态查询通道）。持久化权威 = subagent-model-override 事件
-    // 帧（写点 = store.markModelOverride），本派生视图只透传内存值；undefined 自然缺省。
+    // 事件（写点 = store.markModelOverride），本派生视图只透传内存值；undefined 自然缺省。
     modelOverride: r.modelOverride,
     // [subagent-observability §3.3.3/§3.3.6] 回合落定事实快照（settleTurn 写点产出，
     // 直读透传——「上一回合怎么收尾」的内存读侧权威源）+ §3.3.5 派生 lastError（最后
@@ -1159,12 +1159,12 @@ export function recordToSubagent(r: SubagentState): SubagentView {
 }
 
 // ============================================================
-// resume 统计基线水合（读侧半边——事件流折叠 → 内存 record 基线）
+// resume 统计基线水合（读侧半边——事件流折叠 → 内存子代理基线）
 // ============================================================
 
 /**
  * [U7 / §3.2.7] resume 统计基线水合：事件流折叠（唯一事实源，[② 读侧换源] 后取代
- * binding 快照读侧）→ 内存 record 基线。max 合并防御调用方传入已带统计的形态
+ * binding 快照读侧）→ 内存子代理基线。max 合并防御调用方传入已带统计的形态
  * （水合只增不减——防归零覆盖的语义本体）；epoch 同款 max（跨重启单调防撞）；
  * lastAbandonedTurn / transcriptRef / lastTurn / lastError 仅缺省回填（非空不
  * 覆盖，调用方冷查水合值优先）。
@@ -1174,7 +1174,7 @@ export function recordToSubagent(r: SubagentState): SubagentView {
  */
 /**
  * [subagent-model-switch §6.2/P7] 用户覆盖记录水合（缺省回填，非空不覆盖——与
- * transcriptRef 同构）：事件流 subagent-model-override 帧的折叠产物是跨重启后解析
+ * transcriptRef 同构）：事件流 subagent-model-override 事件的折叠产物是跨重启后解析
  * 第 0 层的恢复源（主 agent 重启 → 冷 resume → record.modelOverride 在场 → 续聊回合
  * 解析命中覆盖）。折叠缺席（从未覆盖）时保持 undefined 零影响。
  */
@@ -1190,18 +1190,18 @@ function hydrateModelOverride(
 /**
  * [subagent-observability §3.3.6/§3.3.5] 回合落定事实与 lastError 水合（缺省回填，
  * 非空不覆盖——与 transcriptRef 同构）：
- *   - lastTurn ← 最近回合落定帧（fold.turnReceipt）的事实字段。组装独立于
- *     {@link lastTurnFromFold}：读模型字段集不同——record 内的 SubagentTurnFacts 只收
+ *   - lastTurn ← 最近回合落定事件（fold.turnReceipt）的事实字段。组装独立于
+ *     {@link lastTurnFromFold}：读模型字段集不同——子代理内的 SubagentTurnFacts 只收
  *     「派生不出来的事实」（result 正文经读侧 summarize 从聚合字段派生，不重复
  *     存储；turns 收进快照——聚合字段 turnCount 是 live 计数器，落定值随落定定格）。
- *   - lastError ← 最新带失败原文的落定帧（新旧以 lastEvent 判定，另一帧作回落）
+ *   - lastError ← 最新带失败原文的落定事件（新旧以 lastEvent 判定，另一事件作回落）
  *     ——「最后一个非空回合失败」在 fold 单槽落定上的等价形。
  *
- * 数据源 = 既有事件帧，零数据格式变更。已知边界：跨「失败回合 → 成功回合」后更早
+ * 数据源 = 既有事件，零数据格式变更。已知边界：跨「失败回合 → 成功回合」后更早
  * 回合的失败原文 fold 不保留（单槽落定），此形态 lastError 以最近落定为准——完整
- * 等价需事件流逐帧扫描或 fold 扩展失败事实槽。
+ * 等价需事件流逐事件扫描或 fold 扩展失败事实槽。
  */
-/** 帧上停因值的引擎三态收窄（历史/异常宽词表值不入 SubagentTurnFacts——值域检查归一，
+/** 事件上停因值的引擎三态收窄（历史/异常宽词表值不入 SubagentTurnFacts——值域检查归一，
  *  isValidClosedReason 同款先例）。 */
 function isTurnTerminalStopReason(v: string | undefined): v is (typeof TURN_TERMINAL_STOP_REASONS)[number] {
   return v !== undefined && (TURN_TERMINAL_STOP_REASONS as readonly string[]).includes(v);
@@ -1216,7 +1216,7 @@ function hydrateTurnFactsAndError(record: SubagentState, fold: SubagentEventFold
   hydrateLastError(record, fold, idle);
 }
 
-/** fold.turnReceipt 落定帧 → record 内 SubagentTurnFacts（只收「派生不出来的事实」字段集，见 hydrateTurnFactsAndError 头注）。 */
+/** fold.turnReceipt 落定事件 → 子代理内 SubagentTurnFacts（只收「派生不出来的事实」字段集，见 hydrateTurnFactsAndError 头注）。 */
 function turnFactsFromReceipt(
   idle: NonNullable<SubagentEventFoldState["turnReceipt"]>,
 ): SubagentTurnFacts {
@@ -1230,12 +1230,12 @@ function turnFactsFromReceipt(
     ...(idle.usage !== undefined ? { usage: idle.usage } : {}),
     ...(idle.retryAttempts !== undefined ? { retryAttempts: idle.retryAttempts } : {}),
     ...(idle.observations !== undefined ? { observations: idle.observations } : {}),
-    // 回合落定时点（帧 ts = settle 写点事实，与内存写点同值单源——组交付 durationMs 消费）。
+    // 回合落定时点（事件 ts = settle 写点事实，与内存写点同值单源——组交付 durationMs 消费）。
     settledAt: idle.ts,
   };
 }
 
-/** lastError 水合（缺省回填，非空不覆盖）：最近帧带失败原文优先；最近帧无失败时回落另一落定槽（失败事实只追加不清空的内存语义——成功落定不抹掉更早的失败原文）。 */
+/** lastError 水合（缺省回填，非空不覆盖）：最近事件带失败原文优先；最近事件无失败时回落另一落定槽（失败事实只追加不清空的内存语义——成功落定不抹掉更早的失败原文）。 */
 function hydrateLastError(
   record: SubagentState,
   fold: SubagentEventFoldState,

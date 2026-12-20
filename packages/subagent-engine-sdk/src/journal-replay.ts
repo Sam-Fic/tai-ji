@@ -3,7 +3,7 @@
 // journal → SessionView 的纯派生视图（引擎侧原语，自 core
 // execution/engine/common/journal-replay.ts + subagent-execution.ts reducer 核心 +
 // common/session-view-projection.ts 迁入 @zhushanwen/subagent-engine-sdk）。
-// 迁移处置（impl-plan §2.1 journal-replay 行）：**纯派生视图部分（entry → record 的
+// 迁移处置（impl-plan §2.1 journal-replay 行）：**纯派生视图部分（entry → 子代理的
 // reducer）下沉 SDK，journal I/O 与②级降级链留 core**——
 //   - SDK 版 = eventsToSessionView（事件流 → SessionView，live/replay 共用 reducer
 //     语义）+ reducer 本体（updateFromEvent 及其私有 handler）+ Turn → ReplayedTurn
@@ -12,7 +12,7 @@
 //   - 留 core = replayJournal（journal 文件 I/O）+ replayJournalToSessionView（read
 //     第②级降级编排）——core 侧引用切换已完成（core 依赖 SDK 方向合法）。
 //
-// record 形态：SDK 侧 reducer 操作 ReplayRecordView（turns/turnCount/totalTokens/
+// 子代理形态：SDK 侧 reducer 操作 ReplayRecordView（turns/turnCount/totalTokens/
 // lastError/errors 五字段视图）——core ExecutionRecord 留 core（类型闭包表裁决），其结构
 // 满足本视图（W2 双向可赋值断言验证）。重放场景不需要 identity 字段（agent/model/
 // task 等只服务派生视图与持久化，reducer 不触碰），不搬 createSubagentState 全量 identity。
@@ -21,10 +21,10 @@
 // 的**唯一实现**；core `execution/persistence/subagent-execution.ts` 为薄委托（deep import
 // 本文件，绕开 SDK barrel 的 spawn/env/child_process 图——历史上经 barrel 引入曾与
 // core 持久化测试的 vi.mock("node:child_process") 冲突，故加 ./journal-replay 子导出）。
-// 「record 事件流 fold ≡ 内存单源」等价断言 = core reducer-parity.test.ts（fold 重放
+// 「子代理事件流 fold ≡ 内存单源」等价断言 = core reducer-parity.test.ts（fold 重放
 // 结果 ≡ live 累积，同一实现的调用路径级等价仍是断言对象）。
 //
-// CJS 多 entry 内联副本的实例分裂影响 = runningToolIndex WeakMap（按 record 实例
+// CJS 多 entry 内联副本的实例分裂影响 = runningToolIndex WeakMap（按子代理实例
 // 隔离）各自为政，无跨实例语义。
 
 import type {
@@ -52,7 +52,7 @@ export interface ErrorFact {
 }
 
 /**
- * reducer 的 record 视图（core ExecutionRecord 的结构子集：reducer 只触碰这五个字段）。
+ * reducer 的子代理视图（core ExecutionRecord 的结构子集：reducer 只触碰这五个字段）。
  * core ExecutionRecord 满足本视图（W2 断言挂靠点）；SDK 内自持 createReplayRecord 产出。
  */
 export interface ReplayRecordView {
@@ -61,7 +61,7 @@ export interface ReplayRecordView {
   totalTokens: number;
   lastError: string | undefined;
   /**
-   * 轮失败事实只追加数组（§3.3.5）。缺省 undefined 视为空（磁盘重建的旧 record
+   * 轮失败事实只追加数组（§3.3.5）。缺省 undefined 视为空（磁盘重建的旧子代理
    * 兼容——reducer 以 `??=` 兜底初始化，不要求构造方预置）。
    */
   errors?: ErrorFact[];
@@ -104,7 +104,7 @@ export function addUsage(prev: AgentUsage | undefined, next: AgentUsage): AgentU
 }
 
 // ============================================================
-// 创建（重放场景的 record 构造）
+// 创建（重放场景的子代理构造）
 // ============================================================
 
 /** 创建一个空 turn（text/thinking 空，无 toolCalls，未结束）。 */
@@ -112,7 +112,7 @@ export function emptyTurn(): Turn {
   return { text: "", thinking: "", toolCalls: [], usageDelta: undefined, closed: false };
 }
 
-/** 重放场景的 record 构造（对齐 core eventsToSessionView 内 createSubagentState 后的 reducer 视图）。 */
+/** 重放场景的子代理构造（对齐 core eventsToSessionView 内 createSubagentState 后的 reducer 视图）。 */
 export function createReplayRecord(): ReplayRecordView {
   return {
     // turns[] 初始化为 [空 turn]——第一个 turn 从创建即存在，
@@ -169,9 +169,9 @@ function findRunningToolCall(
 /**
  * [perf] running toolCall 倒序索引：tool_start push 位置入索引，tool_end 弹尾定位
  *（尾部 = 最后 push 的同名项，与 findRunningToolCall 倒序全扫的语义等价），把每次
- * tool_end 的 O(所有 turns × toolCalls) 扫描降为 O(1)。WeakMap 按 record 实例隔离
+ * tool_end 的 O(所有 turns × toolCalls) 扫描降为 O(1)。WeakMap 按子代理实例隔离
  *（createSubagentState 新实例从空索引开始，不影响旧实例）。
- * 索引 miss（重建 record 的历史 running toolCall / 外部注入工具无 tool_start）
+ * 索引 miss（重建子代理的历史 running toolCall / 外部注入工具无 tool_start）
  * 回退 findRunningToolCall 全扫兜底——正确性不依赖索引完整性。
  */
 const runningToolIndex = new WeakMap<ReplayRecordView, Map<string, Array<{ turn: Turn; idx: number }>>>();
@@ -245,7 +245,7 @@ function matchRunningToolCall(
       return [item.turn, item.idx] as const;
     }
   }
-  // 兜底：重建 record 的历史 running toolCall（索引未覆盖）、索引项被外部路径
+  // 兜底：重建子代理的历史 running toolCall（索引未覆盖）、索引项被外部路径
   // 置非 running 等场景——保持与旧实现一致的跨 turn 倒序全扫。
   return findRunningToolCall(record, toolName);
 }
@@ -295,7 +295,7 @@ function applyTurnEnd(record: ReplayRecordView): void {
 
 /**
  * [§3.3.5] 轮失败事实入账单点：append ErrorFact + lastError 派生刷新（唯一写点）。
- * 空串 / 缺席不入账（无信息失败事实不占位）；`??=` 兜底磁盘重建的旧 record
+ * 空串 / 缺席不入账（无信息失败事实不占位）；`??=` 兜底磁盘重建的旧子代理
  * （无 errors 字段，缺省 undefined 视为空）。lastError = 最后追加的非空 message
  * ——数组 append-only 且项非空，尾项即「最后一个非空轮失败」。
  *
@@ -345,7 +345,7 @@ function applyErrorEvent(
 }
 
 /**
- * 从 AgentEvent 更新 record。所有数据收敛进 record.turns[]。
+ * 从 AgentEvent 更新子代理。所有数据收敛进 record.turns[]。
  *   - text/thinking：流式累积进 currentTurn()（完整内容，非切片）
  *   - tool_start/end：push 进 currentTurn().toolCalls（含完整 result）
  *     tool_end 跨 turn 扫描找 running 同名 toolCall（兜底滞后事件）
@@ -395,13 +395,13 @@ export function updateFromEvent(record: ReplayRecordView, event: AgentEvent): vo
       return;
 
     // ── armed：武装确认回执（[D3 协议版 P6]，协议语义见 contract-types）——监控
-    //    信号不进 record 派生视图，消费方 = 宿主等待门 + run 事件 journal（C3 第④步
+    //    信号不进子代理派生视图，消费方 = 宿主等待门 + run 事件 journal（C3 第④步
     //    双侧 reducer no-op 义务的 SDK 侧）
     case "armed":
       return;
 
     // ── auto_retry：pi 原生重试边界帧（[subagent-observability §3.3.1 P5]）——
-    //    观测面（journal 留痕失败尝试轨迹），不进 record 派生视图：失败尝试的
+    //    观测面（journal 留痕失败尝试轨迹），不进子代理派生视图：失败尝试的
     //    turns/usage 切片与 retryAttempts 计数由引擎收尾快照一次产出（outcome
     //    字段承载），reducer 写入会让失败尝试静默混进 turns 聚合，恰违背 P5 计账。
     case "auto_retry":

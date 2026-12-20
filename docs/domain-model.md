@@ -150,7 +150,7 @@ session 存储域（SessionLifecycle 写、SessionScanner 读、文件系统为�
 ## subagent 会话回合债权域
 > 机制纪律：record 会话状态权威 = subagent-core RecordStore 意图原语族（唯一写入口，C-data-20），回合成败判定唯一产点 = 引擎收尾边沿（pi 引擎适配层），债权结清唯一裁决 = 回合结束事实（pending 注销枚举 SettlementReason）。统一语言词条（回合落定 / 失败分类 / 债权结清 / 失联清点 / 被接管回合）见 [CONTEXT.md](CONTEXT.md)；决策登记 [ADR-0158](adr/decisions.md)～[ADR-0163](adr/decisions.md)。
 
-subagent 体系的领域模型在「会话 + 执行 + 债权」框架下组织（permanent-session 模型，万物可续）：**record 是会话**不是任务——两态（running/idle）+ 归档 + 复活（归档唤醒续聊），没有也不需要任务终局（失败可续聊、成功也可续聊）；**执行**（agent run）是一次派发到落定（settled）的有界过程——可含多输入（回合之间追加延长同一次执行，不新起；执行在途时新消息**受理入队 + steer 送达**——[subagent-message-steer] R10 改裁决（2026-12-12 用户裁决：与 composer 对在跑会话输入后发送等价）：先承诺后受理（投递记录 `delivery-records/<subagentId>.jsonl`，键 = record.id），pi 引擎插播（prompt + streamingBehavior:'steer'）由落定边沿按会话记录裁决消费、未消费/插播不可用承诺留守，回合边界或启动重放补投，实装 `packages/subagent-core/src/execution/assembly/conversation-continuation.ts` onMessage + `chat-delivery-queue.ts`；[HISTORICAL] v13.1 D1 忙拒形态已被本裁决替换）与多 attempt（同一次执行内的失败重试不新起执行），是成败判定的承载单位；**进程边界 ≠ 执行边界**（一个 pi 进程先后承载多次执行，执行由派发与落定的边沿界定）；**record 是状态投影，内容权威是子会话记录**（record 由事件流折叠物化两态与统计，消息正文以子会话记录为准）；**债权**是一笔「等待这次执行结果」的请求（派发即欠、落定结清、失联也是结清形态，对齐 managed session 债权模型 ADR-0087）；**run** 是一次性编排，有终局（与 record 无终局不矛盾——run 终局由成员交付结算集合派生，见 [ADR-0159](adr/decisions.md)）。
+subagent 体系的领域模型在「会话 + 执行 + 债权」框架下组织（permanent-session 模型，万物可续）：**record 是会话**不是任务——两态（running/idle）+ 归档 + 复活（归档唤醒续聊），没有也不需要任务终局（失败可续聊、成功也可续聊）；**执行**（agent run）是一次派发到落定（settled）的有界过程——可含多输入（回合之间追加延长同一次执行，不新起；执行在途时新消息**受理入队 + steer 送达**——[subagent-message-steer] R10 改裁决（2026-12-12 用户裁决：与 composer 对在跑会话输入后发送等价）：先承诺后受理（投递记录 `delivery-records/<subagentId>.jsonl`，键 = record.id），pi 引擎插播（prompt + streamingBehavior:'steer'）由落定边沿按会话记录裁决消费、未消费/插播不可用承诺留守，回合边界或启动重放补投，实装 `packages/subagent-core/src/execution/assembly/conversation-continuation.ts` onMessage + `chat-delivery-queue.ts`；[HISTORICAL] v13.1 D1 忙拒形态已被本裁决替换）与多 attempt（同一次执行内的失败重试不新起执行），是成败判定的承载单位；**进程边界 ≠ 执行边界**（一个 pi 进程先后承载多次执行，执行由派发与落定的边沿界定）；**record 是状态投影，内容权威是子会话记录**（record 由事件流折叠落盘两态与统计，消息正文以子会话记录为准）；**债权**是一笔「等待这次执行结果」的请求（派发即欠、落定结清、失联也是结清形态，对齐 managed session 债权模型 ADR-0087）；**run** 是一次性编排，有终局（与 record 无终局不矛盾——run 终局由成员交付结算集合派生，见 [ADR-0159](adr/decisions.md)）。
 
 **`close` 与 `archive` 不可互换**：`close` = 资源收尾——子代理 record 的收起写点 `settleOut` 回收 worktree、释放 `.alive` 写权、刷新 manifest 派生视图（record 归已结束桶，消息仍可续聊，[ADR-0067](adr/decisions.md)）；`archive` = 物理搬移——session 主文件与旁挂、附件目录整体搬入归档目录并压缩，可一键恢复原位（[ADR-0153](adr/decisions.md)）。前者是会话生命周期动作，后者是存储层位置变更；用错词会把「会话告一段落」误读成「文件被搬走」。
 
@@ -167,7 +167,7 @@ subagent 体系的领域模型在「会话 + 执行 + 债权」框架下组织�
 
 不变量 G1–G6（全部可核对，违反即缺陷）：
 
-1. **G1 组成员身份不可变**——`groupId` 创建期冻结（唯一写点 = register 的 subagent-created 帧），reopen / 续聊不改；跨重启三条冷读路径（索引命中 / identity-entry 头部 / 冷复活）与 fold 重建路径都读回（重启后 `subagent_manage list` 组过滤仍命中、冷复活成员仍走组静默漏斗）
+1. **G1 组成员身份不可变**——`groupId` 创建期冻结（唯一写点 = register 的 subagent-created 事件），reopen / 续聊不改；跨重启三条冷读路径（索引命中 / identity-entry 头部 / 冷复活）与 fold 重建路径都读回（重启后 `subagent_manage list` 组过滤仍命中、冷复活成员仍走组静默漏斗）
 2. **G2 一个 subagent 至多属一组**——`groupId` 单值可选字段（数组/映射形态不过声明正则即红，机检 R2）
 3. **G3 组只对 tool 来源开放**——workflow 域派发同时收到 `originFields` 与 `groupId` 即 fail-fast throw（零 record 副作用；唯一构造入口 `createRegisteredRecord`，无绕过入口）
 4. **G4 组键派发者内唯一**——归属判据 = `parentSubagentId === baselineSubagentId`（崩溃恢复 fold 重建同判据）；跨 mainSessionId 隔离为结构性（recordsDir 按 mainSessionId 分区）

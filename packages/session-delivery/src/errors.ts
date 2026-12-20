@@ -74,7 +74,7 @@ export class DeliveryAckPersistError extends Error {
  * throw（出站首败等）= 承诺已 persist，走「已受理并留队、补投归重放对账接管」路径
  * （D9：armed 保留，重放接管；[C02-3/C04-6] 回执禁 retry 话术——同正文重发 = 双投）。
  *
- * 结构化字段：entryId = 被拒收条目 id。cause 的原文并入 message（回执要给用户可操作
+ * 结构化字段：entryId = 被拒回执目 id。cause 的原文并入 message（回执要给用户可操作
  * 的原因——「磁盘满」与「权限不足」的恢复动作不同，只报分型等于把原因藏起来）。
  */
 export class DeliveryPersistFailedError extends Error {

@@ -130,7 +130,7 @@ describe("reduce 折叠不变量", () => {
 		expect(() => applyEvent(view, gapped)).toThrow(JournalCorruptedError);
 	});
 
-	it("I8：首帧 seq 必须为 1", () => {
+	it("I8：首事件 seq 必须为 1", () => {
 		const f = new EventFactory();
 		const badFirst = { ...firstFrame(f), seq: 2 };
 		expect(() => reduce([badFirst])).toThrow(JournalCorruptedError);
@@ -168,7 +168,7 @@ describe("reduce 折叠不变量", () => {
 		expect(entry?.message.length).toBeLessThan(longMessage.length);
 	});
 
-	it("首帧必须 run.created；空流拒", () => {
+	it("首事件必须 run.created；空流拒", () => {
 		const f = new EventFactory();
 		expect(() => reduce([])).toThrow(JournalCorruptedError);
 		// 机器先行（errorPolicy: 'throw'）：init 态收 run.logged 表外 → IllegalTransitionError

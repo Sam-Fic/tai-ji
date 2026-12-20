@@ -463,7 +463,7 @@ describe("use-chat-disposition", () => {
   }
 
   /** extension.error 帧工厂（runtime event-adapter handleExtensionError 实发 payload 形态：
- * shared 侧该 type 为 Record<string, unknown> 占位，字段经 useChat 检查收窄） */
+ * shared 侧该 type 为Record<string, unknown> 占位，字段经 useChat 检查收窄） */
   function extensionErrorFrame(
     sid: string,
     fields: { extensionName: string; error: string; errorEvent: string },

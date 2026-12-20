@@ -8,9 +8,9 @@
  * - 旧 {"t":"ack"} 行读侧兼容（legacy）：折叠进终局集（两型同义）；
  * - discard（历史兼容行型，写点已随 D9 退役）→ loadUndelivered 跳过且 hasTerminal 为假；
  * - 文件损坏容错：坏 JSON 行 / 半行 / 未知行型跳过不炸加载 + corruptLines 计数（D4）；
- * - 行序归并：discard 后同 id record 复活；settled 后同 id record 判重保持（宁可误吞
- *   不误重投）；ok 行折叠只填 okIds 不删 record（重放可重扫）；
- * - loadAll 全量读：无参三返回 + records 含已 ok/已终局项；
+ * - 行序归并：discard 后同 id 子代理复活；settled 后同 id 子代理判重保持（宁可误吞
+ *   不误重投）；ok 行折叠只填 okIds 不删子代理（重放可重扫）；
+ * - loadAll 全量读：无参三返回 + 子代理含已 ok/已终局项；
  * - markOk 写盘字面（{"t":"ok"}）+ 折叠；
  * - attachSegments meta 补记：loadUndelivered 的 record.meta.segments 取回，后写覆盖先写；
  * - persist 抛错上抛（内核拒收语义：耐久承诺未写入）。
@@ -106,7 +106,7 @@ describe('DiskDeliveryStore — DeliveryStore 端口契约', () => {
     // 重启视角：新实例重读文件，同记录同样不可见（两读口同源）
     const revived = createDiskDeliveryStore({ fs, dir: DIR, file: FILE })
     expect(revived.loadAll().records).toEqual([])
-    // discard 后同 id 新 record = 记录复活（新承诺覆盖弃置，既有折叠语义不变）
+    // discard 后同 id 新子代理 = 记录复活（新承诺覆盖弃置，既有折叠语义不变）
     store.persist(recordOf('a'))
     expect(store.loadAll().records.map((r) => r.id)).toEqual(['a'])
   })
@@ -140,7 +140,7 @@ describe('DiskDeliveryStore — DeliveryStore 端口契约', () => {
     expect(store.hasTerminal('a')).toBe(true)
   })
 
-  it('行序归并：discard 后同 id record 复活；ack 后同 id record 判重保持', () => {
+  it('行序归并：discard 后同 id 子代理复活；ack 后同 id 子代理判重保持', () => {
     const fs = memFs()
     const store = createDiskDeliveryStore({ fs, dir: DIR, file: FILE })
     store.persist(recordOf('a'))
@@ -167,7 +167,7 @@ describe('DiskDeliveryStore — segments 补记扩展', () => {
 
   it('同 id 多次补记按后写覆盖先写；无记录在册的 meta 行为孤儿不炸', () => {
     const { fs, store } = newStore()
-    store.attachSegments('ghost', [{ v: 1 }]) // 孤儿 meta 行（record 行从未出现）
+    store.attachSegments('ghost', [{ v: 1 }]) // 孤儿 meta 行（子代理行从未出现）
     store.persist(recordOf('a'))
     store.attachSegments('a', [{ v: 1 }])
     store.attachSegments('a', [{ v: 2 }])
@@ -209,7 +209,7 @@ describe('DiskDeliveryStore — 失败语义', () => {
 })
 
 describe('DiskDeliveryStore — 读失败分型（失败语义折叠修复：读失败 ≠ 空文件）', () => {
-  /** 预置一个 record 行 + 一个 ack 行，再让 readFileSync 定向抛错（文件存在但不可读）。 */
+  /** 预置一个子代理行 + 一个 ack 行，再让 readFileSync 定向抛错（文件存在但不可读）。 */
   function brokenReadFs(): DiskStoreFs & { files: Map<string, string>; repair: () => void } {
     const base = memFs()
     base.files.set(
@@ -243,7 +243,7 @@ describe('DiskDeliveryStore — 读失败分型（失败语义折叠修复：读
     const store = createDiskDeliveryStore({ fs, dir: DIR, file: FILE })
     expect(() => store.loadUndelivered()).toThrow(DiskStoreReadError)
     fs.repair()
-    // 同一实例：loaded 未被失败置位，重读文件 → 内存派生数据完整（record a 在册、b 判重）
+    // 同一实例：loaded 未被失败置位，重读文件 → 内存派生数据完整（子代理 a 在册、b 判重）
     expect(store.loadUndelivered().map((r) => r.id)).toEqual(['a'])
     expect(store.hasTerminal('b')).toBe(true)
   })
@@ -270,10 +270,10 @@ describe('DiskDeliveryStore — v13.1 行型族（settled 写侧 / ack legacy �
     expect(store.hasTerminal('legacy-1')).toBe(true)
     expect(store.loadUndelivered()).toEqual([]) // 终局排除语义不变
     const all = store.loadAll()
-    expect(all.records.map((r) => r.id)).toEqual(['legacy-1']) // 终局不删 record（重放以会话记录裁决）
+    expect(all.records.map((r) => r.id)).toEqual(['legacy-1']) // 终局不删子代理（重放以会话记录裁决）
   })
 
-  it('ok 行折叠：markOk 写盘字面 {"t":"ok"} + 只填 okIds 不删 record（重放可重扫）', () => {
+  it('ok 行折叠：markOk 写盘字面 {"t":"ok"} + 只填 okIds 不删子代理（重放可重扫）', () => {
     const { fs, store } = newStore()
     store.persist(recordOf('ok-1'))
     store.markOk('ok-1')
@@ -281,7 +281,7 @@ describe('DiskDeliveryStore — v13.1 行型族（settled 写侧 / ack legacy �
     expect(lines[1]).toEqual({ t: 'ok', id: 'ok-1', at: expect.any(Number) })
     const all = store.loadAll()
     expect(all.okIds).toEqual(['ok-1'])
-    expect(all.records.map((r) => r.id)).toEqual(['ok-1']) // ok 不删 record
+    expect(all.records.map((r) => r.id)).toEqual(['ok-1']) // ok 不删子代理
     expect(store.hasTerminal('ok-1')).toBe(false) // ok 非终局
     expect(store.loadUndelivered().map((r) => r.id)).toEqual(['ok-1']) // 未终局集不变
   })
@@ -302,7 +302,7 @@ describe('DiskDeliveryStore — v13.1 行型族（settled 写侧 / ack legacy �
     expect(all.records.map((r) => r.id).sort()).toEqual(['a', 'b']) // 好行照常折叠
   })
 
-  it('loadAll 无参全量读：records 含已 ok / 已终局项，okIds 与 records 并存', () => {
+  it('loadAll 无参全量读：子代理含已 ok / 已终局项，okIds 与子代理并存', () => {
     const { fs, store } = newStore()
     store.persist(recordOf('r-ok'))
     store.persist(recordOf('r-term'))
@@ -329,7 +329,7 @@ describe('DiskDeliveryStore — v13.1 行型族（settled 写侧 / ack legacy �
   })
 })
 
-describe('DiskDeliveryStore — 旧布局只读兼容层（B 档目录改名 delivery-outbox → delivery-records）', () => {
+describe('DiskDeliveryStore — 旧布局只读兼容层（B 档目录改名 delivery-outbox → delivery-子代理）', () => {
   const LEGACY_FILE = '/mem-outbox-legacy/s1.jsonl'
 
   function legacyStore(fs: DiskStoreFs) {
@@ -397,7 +397,7 @@ function fsAppendRawAt(fs: DiskStoreFs, path: string, raw: string): void {
   fs.appendFileSync(path, raw)
 }
 
-/** 原始 record 行序列化（好行构造）。 */
+/** 原始子代理行序列化（好行构造）。 */
 function recordLineRaw(id: string): string {
   return `${JSON.stringify({ t: 'record', r: recordOf(id) })}\n`
 }
@@ -422,7 +422,7 @@ describe('磁盘布局契约（deliveryRecordFileId / deliveryRecordsFileName，
   })
 })
 
-describe('countUnsettledRecords — 未结清口径（records −（耐久终局 ∪ ok），C07-4）', () => {
+describe('countUnsettledRecords — 未结清口径（子代理 −（耐久终局 ∪ ok），C07-4）', () => {
   const rec = (id: string): DeliveryStoreRecord => ({
     id,
     lane: 'direct',
@@ -594,7 +594,7 @@ describe('withCorruptLineQuarantine — 读侧消费方装配点', () => {
 })
 
 describe('disk-store 联动（形状门 + markOk 容错）', () => {
-  it('形状门：record 形状不符行计损坏且不产幽灵记录；settled 缺 id 不产幽灵终局', () => {
+  it('形状门：子代理形状不符行计损坏且不产幽灵记录；settled 缺 id 不产幽灵终局', () => {
     const fs = memFs()
     fs.files.set(FILE, `${quarantineRecordLineRaw('a')}{"t":"record","r":{}}\n{"t":"settled","at":1}\n`)
     const store = createDiskDeliveryStore({ fs, dir: DIR, file: FILE, log: () => {} })
@@ -653,7 +653,7 @@ describe('assessCorruptLines — [DG-3] 只读损坏评估（计数读点专用�
     expect(assessCorruptLines(fs, FILE)).toEqual({ corruptLines: 1, uncoveredLines: 0 })
   })
 
-  it('完全残行（无可解析候选）→ uncovered（内容不可知，可能吞有 record 行）', () => {
+  it('完全残行（无可解析候选）→ uncovered（内容不可知，可能吞有子代理行）', () => {
     const fs = memFs()
     fs.files.set(FILE, `${quarantineRecordLineRaw('a')}{"t":"rec\n`)
     expect(assessCorruptLines(fs, FILE)).toEqual({ corruptLines: 1, uncoveredLines: 1 })
@@ -683,7 +683,7 @@ describe('焊接候选行型守卫（[DR-3] terminal/ok/other 同权提取 + 段
     return `${JSON.stringify({ t: 'record', r: { id: 'half' } }).slice(0, 24)}${candidate}\n`
   }
 
-  it('焊接 discard 行 + 同 id record 在册 → 提取（terminal 仅同型在册才拒，record 在册是常态前置）', () => {
+  it('焊接 discard 行 + 同 id 子代理在册 → 提取（terminal 仅同型在册才拒，子代理在册是常态前置）', () => {
     const fs = memFs()
     const discardRow = JSON.stringify({ t: 'discard', id: 'a', at: 3 })
     fs.files.set(FILE, `${quarantineRecordLineRaw('a')}${corruptLineWith(discardRow)}`)

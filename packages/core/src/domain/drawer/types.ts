@@ -51,7 +51,7 @@ export interface OpenDrawerOptions { // oe-exempt:20261003:framework:类型契�
   commandName?: string
   /** files tab 打开后立即展示的文件路径（变更集卡点击文件行时传入，强制 diff 模式） */
   filePath?: string
-  /** subagent tab 定位键（D3）：打开时经 openSubagent 编排选中该 record 的对话流
+  /** subagent tab 定位键（D3）：打开时经 openSubagent 编排选中该子代理的对话流
    *  （virtualId = subagent:<mainSid>:<subagentId>，mainSid = drawer 域绑定的焦点会话）；
    *  无对应记录时落 subagent 默认标签页 + 一行 warning（不弹错不打断） */
   subagentId?: string

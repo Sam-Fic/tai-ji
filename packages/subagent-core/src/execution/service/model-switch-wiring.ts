@@ -5,7 +5,7 @@
 // 编排本体 model-switch.ts 只依赖注入范围不持有装配实现）。
 //
 //   - assertRunNotTerminalForSwitch：run 非终局判定（§7.2 步骤①附加校验）——直读
-//     run-settled 帧判终局（findRunSettledEvent 具名单点）；
+//     run-settled 事件判终局（findRunSettledEvent 具名单点）；
 //   - assertRunNotRunningForSwitch：run 活跃判定（§7.2 步骤①附加校验，dmg-r2-2）——
 //     scanRunJournal fold lifecycle === "running" 在零转发零写位拒绝；
 //   - persistRunOverrideForSwitch：run 级覆盖持久化（步骤③写侧）——持有者路由单写者
@@ -43,10 +43,10 @@ export const MODEL_SWITCH_MEMBER_LIST_LIMIT = 500;
 
 /**
  * workflow run 非终局检查（§7.2 步骤①附加校验——终局 fail-fast，§7.5「run 已终局」
- * 行）。终局判法 = 直读 run-settled 帧（findRunSettledEvent 具名单点——不变量
- * 「终局 ⟺ 事件流存在 run-settled 帧」，转移表构造性保证；run-state-evidence 同款
- * 直读先例，不经编排层 fold 派生视图）。存在终局帧即拒绝，outcome 从 run-settled
- * 帧载荷取（与 fold 的 terminalOutcome fromEvent 同源）；无终局帧 = 未终局，
+ * 行）。终局判法 = 直读 run-settled 事件（findRunSettledEvent 具名单点——不变量
+ * 「终局 ⟺ 事件流存在 run-settled 事件」，转移表构造性保证；run-state-evidence 同款
+ * 直读先例，不经编排层 fold 派生视图）。存在终局事件即拒绝，outcome 从 run-settled
+ * 事件载荷取（与 fold 的 terminalOutcome fromEvent 同源）；无终局事件 = 未终局，
  * interrupted（可 resume）/ missing 放行。磁盘扫描 IO → async，编排层步骤①
  * await（写入前拦截）。
  */
@@ -109,7 +109,7 @@ export async function persistRunOverrideForSwitch(runId: string, override: Model
       );
     }
     // 持有者路由（dmg-r2-1）：写门（锁内重读磁盘分配 seq）对进程内引擎驻留 run 追加
-    // 即第二写者（引擎 stale 内存游标下一帧必落同 seq → stream_corrupted）——驻留且
+    // 即第二写者（引擎 stale 内存游标下一事件必落同 seq → stream_corrupted）——驻留且
     // 归属同源改道引擎写者，仅非驻留 run 才落磁盘写门。
     if (
       await setModelOnResidentWorkflowRun(
@@ -142,8 +142,8 @@ export async function persistRunOverrideForSwitch(runId: string, override: Model
 /**
  * run 级已受理成员 runId 全量清单（§7.4 全量切走的转发）：collectRecordsByParentRunId
  * 四源合并（内存 ∪ 磁盘重建 ∪ entry ∪ manifest）——全状态不过滤，「已受理」判据 =
- * 成员 record 已创建（P9 异步窗口内的调用已有 record）；**不做宿主侧存活预判**（进程
- * 存活事实的权威在引擎侧，宿主 record 状态只是派生视图——已退出成员由引擎 not-active
+ * 成员子代理已创建（P9 异步窗口内的调用已有子代理）；**不做宿主侧存活预判**（进程
+ * 存活事实的权威在引擎侧，宿主子代理状态只是派生视图——已退出成员由引擎 not-active
  * 应答承接，§7.4）。mainSessionFilter 口径与 queries.collectRecordsByParentRunId
  * 一致（mainSessionId → sessionId → undefined 兜底，会话隔离红线）。
  */
@@ -158,7 +158,7 @@ export function listAcceptedMemberRunIdsForSwitch(
 }
 
 /**
- * 成员到引擎的转发（U5 ResolveMemberEnginePort 生产实装）：成员 record 引擎留痕 →
+ * 成员到引擎的转发（U5 ResolveMemberEnginePort 生产实装）：成员子代理引擎留痕 →
  * 与派发链同一裁决单点（resolveEngineRouteId）+ 同一窗口实例解析——pi 成员窗口键
  * = parentRunId（与 routeWorkflowEngine 的 piEngine 注入同源，run-orchestration
  * resolveChatEnginePort 窗口感知形态）；非 pi 成员走 resolveWorkflowWindowEnginePort
@@ -166,10 +166,10 @@ export function listAcceptedMemberRunIdsForSwitch(
  *
  * 三源查找（D3 缺陷五）：getMutable（内存）→ findLightById（文件扫描）→
  * findByIdManifestFallback（manifest 兜底——zcode 成员无子 session 文件不在扫描集、
- * settle 后出内存，bound 物化的 manifest 是其磁盘唯一载体；缺兜底 = 无码 plain Error
+ * settle 后出内存，bound 落盘的 manifest 是其磁盘唯一载体；缺兜底 = 无码 plain Error
  * 误入聚合失败名单分型 readback 失败）。
  *
- * 解析失败（成员 record 三源全 miss / parentRunId 留痕缺失）throw → 聚合归失败名单，
+ * 解析失败（成员子代理三源全 miss / parentRunId 留痕缺失）throw → 聚合归失败名单，
  * 不中断其余成员（run-model-switch-aggregate 契约）。capability not-applicable 判定
  * **不在此拦**——聚合层预检先于引擎调用（§8 场景 7 步骤④），unsupported 引擎成员
  * 必须到达预检落 not-applicable（拦在这里会错位进失败名单）；仅对「native 位 +

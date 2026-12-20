@@ -1782,7 +1782,7 @@ describe('修复波 3：耐久写失败回执族（persist-failed 显式失败�
 
 // ── wave-4 修剪回归（prune-findings C04-1/C04-2/C04-3）：裸标记送达归属 + 合批拆分健壮性 ──
 
-/** 重放用磁盘记录替身（种子单条 record；hasTerminal=false → 命中走 markOk 记录 / miss 走重报） */
+/** 重放用磁盘记录替身（种子单条子代理；hasTerminal=false → 命中走 markOk 记录 / miss 走重报） */
 function makeOkStore(seed: DeliveryStoreRecord): DeliveryStore & { okIds: Set<string> } {
   const okIds = new Set<string>()
   return {

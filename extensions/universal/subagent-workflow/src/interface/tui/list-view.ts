@@ -1,8 +1,8 @@
 // src/interface/tui/list-view.ts
 //
 // /subagents list 全屏带框左右分屏 overlay。
-//   左列：record 列表（状态图标 + agent + mode + 绝对时长）
-//   右列：选中 record 详情（eventLog + result/error，可翻屏）
+//   左列：子代理列表（状态图标 + agent + mode + 绝对时长）
+//   右列：选中子代理详情（eventLog + result/error，可翻屏）
 //
 // 布局（margin:0 全屏覆盖，自画视觉边距盖住底下对话流）：
 //   overlay 覆盖整个终端；框外留 1 行/1 列空白（applyPadding 画），框在内侧。
@@ -93,7 +93,7 @@ let activeView: { close: () => void } | null = null;
  *   ║       return new SubagentsListComponent(...)                       ║
  *   ║     }, { overlay:true, overlayOptions:{margin:0, width:"100%"}})   ║
  *   ║                                                                    ║
- *   ║  directId 不在 records 中 → notify 警告，仍打开列表                ║
+ *   ║  directId 不在子代理中 → notify 警告，仍打开列表                ║
  *   ╚══════════════════════════════════════════════════════════════════╝
  */
 export async function createSubagentsView(
@@ -131,7 +131,7 @@ export async function createSubagentsView(
       };
 
       // 订阅 store 变化 → invalidate + requestRender（store 驱动重渲）。
-      // 必须 invalidate：render 命中 width×rows 缓存会返回旧行——最后一个 running record
+      // 必须 invalidate：render 命中 width×rows 缓存会返回旧行——最后一个 running 子代理
       // 完成、且无其他 running 时 animTimer 不再 invalidate（hasRunning=false 提前返回），
       // 导致 running→done 状态翻转永不重绘。invalidateFn 在 component 创建后绑定。
       // holder：onChange 注册时 component 尚未创建，用 ref 延后绑定 invalidate
@@ -140,7 +140,7 @@ export async function createSubagentsView(
       // debounce：streaming 期间 text_delta 每个 token 都触发 store 变化，若每次都
       // 全屏 invalidate + requestRender，重绘频率极高，pi diff 引擎在高频重绘下
       // 易产生 cell 残留（视觉重影）。节流到 ONCHANGE_DEBOUNCE_MS，animTimer（250ms）
-      // 兜底刷新。终态变化（record 完成）延迟可接受。
+      // 兜底刷新。终态变化（子代理完成）延迟可接受。
       let renderDebounce: ReturnType<typeof setTimeout> | undefined;
       const unsubscribe = service.queries.onChange(() => {
         if (state.disposed) return;
@@ -175,7 +175,7 @@ export async function createSubagentsView(
       );
       invalidateRef.fn = () => component.invalidate();
 
-      // 动画 timer：有 running record 时定期 invalidate + requestRender，
+      // 动画 timer：有 running 子代理时定期 invalidate + requestRender，
       // 让 spinner 丝滑换帧、elapsed 实时跳动（行数恒定，安全——对照
       // tool-render.ts 的 setInterval 模式 + dev guide §8160a5d13 安全分析）。
       const animTimer = setInterval(() => {

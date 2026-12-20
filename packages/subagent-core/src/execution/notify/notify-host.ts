@@ -72,7 +72,7 @@ export interface NotifyHostDeps {
   getBaselineSubagentId?: () => string | undefined;
   /**
    * 对账补投事实源（completion-signal-delivery D5/D7② 可选注入——缺席 = 对账不挂，
-   * 既有构造方零改动）。生产构造点供给：records 全量（终态态）+ 主 session entries
+   * 既有构造方零改动）。生产构造点供给：子代理全量（终态态）+ 主 session entries
    * 读取（notify-reconcile.readSessionEntriesFromFile 同源闭包）。
    */
   getReconcileSource?: () => NotifyReconcileSource | undefined;
@@ -82,15 +82,15 @@ export interface NotifyHostDeps {
 export interface NotifyHost {
   /** background 完成回注（原 Service.notifyComplete）。 */
   notifyComplete(record: SubagentState): void;
-  /** [C-1] close 归档提示通知（原 Service.notifyClosed；[modeless 波1] 全 record）。 */
+  /** [C-1] close 归档提示通知（原 Service.notifyClosed；[modeless 波1] 全子代理）。 */
   notifyClosed(record: SubagentState, emptyBody?: boolean): void;
   /**
    * pending-notifications 注册（原模块函数 emitPendingRegister，pi 经 deps 取）。
-   * 只覆盖「id 首次出生」的登记（新建 record / 新 run）。
+   * 只覆盖「id 首次出生」的登记（新建子代理 / 新 run）。
    */
   emitPendingRegister(id: string, name?: string, collectRootId?: string): void;
   /**
-   * [M2] record 维度的 pending 登记路由（组成员改走组级——单漏斗）：record.groupId 在场
+   * [M2] 子代理维度的 pending 登记路由（组成员改走组级——单漏斗）：record.groupId 在场
    * → 登记 `group:<groupId>`（resume 申报形——组可在交付后经新成员重新激活，listener
    * 对「id 仍活跃」的同世申报去重，重复派发不产生第二条 entry）；缺席 → 既有成员登记。
    * 消费方 = run-orchestration 两处派发落点。
@@ -106,13 +106,13 @@ export interface NotifyHost {
    *   - chat 域 startTurn（SubagentStore 注入位）——回合结束 settleTurn 注销配对；
    *   - workflow 成员复用 tryResumeWorkflowMember——成员终局注销配对；
    *   - run resume（resume-run）——run 终局注销配对。
-   * close / model-switch 对归档 record 的冷查（markResumed）**不发**——不跑回合、
+   * close / model-switch 对归档子代理的冷查（markResumed）**不发**——不跑回合、
    * 无配对注销，发了就是永久活跃幻影（goal 永久 defer）。
    */
   emitPendingResumeRegister(record: SubagentState): void;
   /** pending-notifications 注销（原模块函数 emitPendingUnregister）。 */
   emitPendingUnregister(id: string, reason: string): void;
-  /** record → BgNotifyRecord 映射（notifyComplete/notifyClosed 与 Continuation
+  /** 子代理 → BgNotifyRecord 映射（notifyComplete/notifyClosed 与 Continuation
    *  成功回合直发通道共用；检查放行逻辑单一权威在本文件）。 */
   toNotifyRecord(record: SubagentState): BgNotifyRecord | undefined;
   /** 单条直发——已越过 toNotifyRecord 检查的成品通知（Continuation 失败回合直投）。 */
@@ -264,12 +264,12 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
     pi.on?.("agent_settled", () => runReconcile("agent_settled"));
   };
 
-  /** record → BgNotifyRecord（notifier.notify 入参映射，内部不外露）。
+  /** 子代理 → BgNotifyRecord（notifier.notify 入参映射，内部不外露）。
    *  v4 B-1：检查放行 closed（终态，含 cancelled）、idle（对话模式回合完成，notify 主 agent G1）
    *  或 isResumable（running + 无活进程——SP-5 one-shot 成功完成 / MF-6 失败回合回退）。
    *  正在执行（running + 活进程 + 非 timer-armed）返回 undefined（调用方 notifyComplete 跳过）。
    *  SP-1: closed 统一终态，closedReason 由 BgNotifyRecord 携带。
-   *  [U5] archived 放行：归档编排的 notifyClosed「已收起」提示载体——归档后 record
+   *  [U5] archived 放行：归档编排的 notifyClosed「已收起」提示载体——归档后子代理
    *  idle 且无 closedReason（新 settle 语义），旧三判据全 false 会吞掉提示；archived
    *  → closed 载荷（completed 文案族）。 */
   const toNotifyRecord = (
@@ -277,17 +277,17 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
   ): BgNotifyRecord | undefined => {
     // [H2 W2 / D6] workflow origin 回注全静默（单漏斗 origin gate）：完成/关闭/失败
     // 回注经此全部拒绝——workflow agent 结果由脚本返回值承载（无 message 对端），
-    // 回注只会把已隐藏的 record 通知主 agent（设计 D6 出口枚举化；失败回注同静默，
+    // 回注只会把已隐藏的子代理通知主 agent（设计 D6 出口枚举化；失败回注同静默，
     // v3 扩）。单漏斗盖住全部调用点（notifyComplete/notifyClosed/Continuation 成功
     // 回合直发通道全经此，禁止散改调用点）；监督器 steer 通知族不经本漏斗——随
-    // adopt 豁免对 workflow record 零触发。
+    // adopt 豁免对 workflow 子代理零触发。
     if (record.origin === "workflow") return undefined;
     // [subagent-domain-redesign §6.2 M2 / G4 单源细化] 本派发者组员的成员级通知静默，
     // 组交付（group-delivery）是唯一出口（含续聊回合——GROUP_DELIVERY_RULE 承诺
     // "messaging a member produces the next delivery"，回合应答若另投即与下一轮组
     // 交付双投）。判据消费谓词单源 isGroupMemberOfOwnBaseline（与 tracker 边沿 /
     // 对账候选共用）：groupId 非空且 parentSubagentId === 本进程 baseline。groupId
-    // 非空但非本派发者的 record 不静默——它的组交付不存在（tracker G4 不跟踪、组
+    // 非空但非本派发者的子代理不静默——它的组交付不存在（tracker G4 不跟踪、组
     // 账本不覆盖），静默即丢通知（旧版无 baseline 段的全拒正是该缺口）。
     if (isGroupMemberOfOwnBaseline(record, deps.getBaselineSubagentId?.())) return undefined;
     const snap = snapshot(record);
@@ -307,7 +307,7 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
     // idle（含失败回合回退）→ running（回合完成，等待 message 续）。
     // [modeless 波1·SP-5 统一] one-shot 成功回合不再折 closed——统一 idle 留守 +
     // 回合结束通知带 result（closed 载荷只留给 legacy 终态遗留 / 归档提示；
-    // record 的 closed 终态通知延到 idle GC 到期归档后的需要时点）。worktree patchFile
+    // 子代理的 closed 终态通知延到 idle GC 到期归档后的需要时点）。worktree patchFile
     // 的 git apply 提示仍在 closed+completed 分支文案——one-shot worktree 回合结束通知
     // 随 SP-5 统一迁移 running 形态，patch 回收指针改由 result 回合通知后的
     // fork/close 流程承接（GUI 波 4 收尾）。
@@ -320,15 +320,15 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
       result: snap.result,
       error: snap.error,
       startedAt: snap.startedAt,
-      // [U8 / 设计 §3.3 D5 耗时来源] endedAt 物化域 = running 回合结束——在派生视图边界一次
+      // [U8 / 设计 §3.3 D5 耗时来源] endedAt 定值域 = running 回合结束——在派生视图边界一次
       // 合成固定值（进返回对象的数值不随调用方读取时刻增长）。根因：回合结束收尾
       // settleTurn 不写内存 endedAt（「终态冻结信号」不变量），running 回合结束载荷的
       // endedAt 恒缺失 → bg-notify 边界行的耗时恒不显。域外分支不合成新值（原值
       // 透传：legacyClosed 有则透传、无则保持 undefined）；收尾提示经 notifyClosed
-      // 复用本映射 → 物化判定必须落在派生视图边界而非各调用点。快照已有值优先
+      // 复用本映射 → 定值判定必须落在派生视图边界而非各调用点。快照已有值优先
       // （settleTurnFailed / drain-drop 两条自带 endedAt 的既有构造路径保真）；
-      // record 内存零触碰——本函数只读快照，不回写 record.endedAt。
-      // [collect 退役 merge] 原批成员物化维度（batchMember 折 closed 同缺内存值）
+      // 子代理内存零触碰——本函数只读快照，不回写 record.endedAt。
+      // [collect 退役 merge] 原批成员定值维度（batchMember 折 closed 同缺内存值）
       // 随批机制删除移除。
       endedAt: notifyStatus === "running" ? (snap.endedAt ?? Date.now()) : snap.endedAt,
       patchFile: record.patchFile,
@@ -340,7 +340,7 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
       // SP-1: closedReason 透传给 notifier（L2 原因，供通知文案按需展示）。
       closedReason: record.closedReason,
       // [subagent-observability §3.3.7①] 回合落定事实透传（回合应答文案五分支判定输入
-      // ——failure/停因/接管三态；缺省 = 回合落定缺席的迁移期回落帧，文案回落旧形态）。
+      // ——failure/停因/接管三态；缺省 = 回合落定缺席的迁移期回落事件，文案回落旧形态）。
       ...(record.lastTurn?.failure !== undefined ? { lastTurnFailure: record.lastTurn.failure } : {}),
       ...(record.lastTurn?.engineStopReason !== undefined
         ? { lastTurnStopReason: record.lastTurn.engineStopReason }
@@ -349,16 +349,16 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
         ? { lastTurnDisposition: record.lastTurn.promptDisposition }
         : {}),
       // [modeless 波1] sessionFile 全体透传：通知末尾追加 Full transcript 指针行
-      //（全文恢复通道，见 notifier.buildLlmContent）。万物可续——每个 record 都要
+      //（全文恢复通道，见 notifier.buildLlmContent）。万物可续——每个子代理都要
       // 能被 message/fork 定位（旧「仅 chatMode 透传」随 chatMode 消亡）。
       sessionFile: record.sessionFile,
     };
   };
 
   return {
-    /** background 完成回注（record → BgNotifyRecord 映射 + notifier.notify）。
+    /** background 完成回注（子代理 → BgNotifyRecord 映射 + notifier.notify）。
      *  正在执行（running + 活进程 + 非 timer-armed）静默跳过——notify 只对 closed
-     *  （legacy 终态遗留）或回合结束收尾 idle（[modeless 波1] 全 record：回合完成 /
+     *  （legacy 终态遗留）或回合结束收尾 idle（[modeless 波1] 全子代理：回合完成 /
      *  失败回合回退）有意义。SP-1: closed 统一终态（done/failed/crashed 合并），
      *  closedReason 携带 L2 原因。 */
     notifyComplete(record: SubagentState): void {
@@ -375,8 +375,8 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
      *  "completed after N turns."（C-2）。
      *
      *  close 归档语义调用（archiveSubagent——markArchived 成功后；[modeless 波1] 全
-     *  record 归档均提示，旧 chatMode 门随字段消亡删除——万物可续下「已收起」对
-     *  任何 record 都是有信息的：record 仍在，可寻回续聊）。cancel 走 cancelBackground
+     *  子代理归档均提示，旧 chatMode 门随字段消亡删除——万物可续下「已收起」对
+     *  任何子代理都是有信息的：子代理仍在，可寻回续聊）。cancel 走 cancelBackground
      *  自己的注销发射，不经本方法。幂等性：两条 close 路径均由 closeSubagent 的
      *  status 分流检查（幂等 no-op）/ CAS 抢锁保证只执行一次，本方法自身不重复发送；
      *  迟到的回合收尾 .then 通知与回合通知同 key=`id:round`，被投递日志按同 key 永久

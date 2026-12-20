@@ -22,7 +22,7 @@
  * 宿主 HOME 下 zcode 会话库相对段（`~/.zcode/cli/db/db.sqlite`，绝对路径 =
  * join(os.homedir(), ...suffix)）。2026-09 会话库隔离后定位为「存量兼容锚点」：
  * 新 handle.dbPath 恒为隔离库路径（ZCODE_ISOLATED_DB_SEGMENTS），本段仅用于
- * 白名单集合第二项放行「共享 HOME 时代」record 已落盘的宿主绝对路径。
+ * 白名单集合第二项放行「共享 HOME 时代」子代理已落盘的宿主绝对路径。
  */
 export const ZCODE_HOST_DB_SUFFIX = ['.zcode', 'cli', 'db', 'db.sqlite'] as const;
 

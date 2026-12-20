@@ -1,11 +1,11 @@
 // src/execution/notify/notify-reconcile.ts
 //
 // 通知对账补投（completion-signal-delivery 设计 D5：subagent 域一次性终态通知的
-// 补投载体 = record 终态事实源 + 维护链三入口，与 bash 域 pending-reconcile 同构
+// 补投载体 = 子代理终态事实源 + 维护链三入口，与 bash 域 pending-reconcile 同构
 // 判据、不并入其实现——「主路径不发者排除」的排除位语义随域参数化）。
 //
 // 三重磁盘事实判据（bash 域 pending-reconcile 同构）：
-//   候选 = record 收尾位命中 ∧ 排除位未命中 ∧ 送达痕迹未命中 ∧ 投递日志无该幂等键条目
+//   候选 = 子代理收尾位命中 ∧ 排除位未命中 ∧ 送达痕迹未命中 ∧ 投递日志无该幂等键条目
 //
 // 候选状态位（isReconcileCandidateRecord，域侧单一落点）覆盖两形态：
 //   - legacy closed 终态存量：idle ∧ closedReason 有值（isLegacyClosedSettled 命中
@@ -18,9 +18,9 @@
 //     outcome 经 deriveSettlementOutcome 单一权威派生——失败回合如实落 failed 文案，不谎报）。
 //   送达痕迹判定分形态 + 世代匹配（F1-13 结论 A：epoch 透传后三通道全按世代判定，
 //   旧世代在册条目不阻断新世代查询）：
-//     - legacy closed 形态查裸键（notifyId/deliveryId——同 record 的回合条目不得
+//     - legacy closed 形态查裸键（notifyId/deliveryId——同子代理的回合条目不得
 //       阻断 close 归档提示补投；可达集内该形态恒世代 0，跨世代不适用）；
-//     - 回合结束收尾形态扩位到 record 级（details.id + details.reopenGeneration 世代匹配——主路径
+//     - 回合结束收尾形态扩位到子代理级（details.id + details.reopenGeneration 世代匹配——主路径
 //       回合应答已送达 = 完成信号已在会话；按裸 id 无世代查询会命中旧世代条目，
 //       reopen 后误阻断新世代完成信号）。键通道（notifyId/deliveryId）同样世代
 //       匹配：世代 0 回合键 `id:round` 与世代 e 终态键 `id:epoch` 存在字符串同形
@@ -35,11 +35,11 @@
 //   workflow origin 回注全静默（notify-host toNotifyRecord 单漏斗）——主路径对
 //   cancelled 成因不发任何通知（notifier buildLlmContent 的 cancelled 文案分支是旧
 //   CAS 终态化时代遗留、现行无产生路径）；成因位按全 origin 落位还封住磁盘存量的
-//   历史遗留形态（旧 CAS 时代取消对全部 background record 写 closed+cancelled、不限
+//   历史遗留形态（旧 CAS 时代取消对全部 background 子代理写 closed+cancelled、不限
 //   origin，经 manifest 重建恢复 closedReason 且 binding 缺失时 origin 缺席——不在
 //   排除位二覆盖内）。该形态三重判据会全命中误报候选，补投将投出主路径本就不发的
 //   「Subagent … cancelled.」通知（V10 行为锁锁定对话流无的形态）。
-//   排除位二（origin 位）：origin="workflow" 的终态 record 整体排除（cancelled 与 gc
+//   排除位二（origin 位）：origin="workflow" 的终态子代理整体排除（cancelled 与 gc
 //   皆然）——成员结果由脚本返回值承载、对父回合隐藏是 origin gate 的既有裁决；run
 //   收尾通知由 subagent-workflow 域 wf-done 承载；无主路径同构 payload 可构造。
 //   排除位三（组交付覆盖位）：本派发者组员（isGroupMemberOfOwnBaseline——G4 单源）
@@ -48,7 +48,7 @@
 //   isExcludedReconcileRecord 注释（单一落点）。跨派发者组员不排除：它的组交付
 //   不存在（tracker G4 不跟踪），补投是完成信号的唯一恢复通道。
 //   回合级停因（lastTurn stopReason aborted）是回合应答文案输入、非判据输入——判据只
-//   消费 record 终态；回合通知（round 键）有下一回合边沿自然重发，不属补投对象
+//   消费子代理终态；回合通知（round 键）有下一回合边沿自然重发，不属补投对象
 //   （设计范围外②）。
 //
 // 与 bash 域共享判据语义的载体关系：三重事实骨架与幂等键提取在
@@ -89,11 +89,11 @@ import { buildNotifyId, type BgNotifyRecord } from "./notifier.ts";
 const logger = getLogger("subagents");
 
 /**
- * 对账扫描的 record 上界（queries.collectRecords 的 limit 截断参数，生产装配消费）。
- * 量级权衡（U3 检查点「record 扫描范围」实施期结论，就地登记）：会话内 record 数百
+ * 对账扫描的子代理上界（queries.collectRecords 的 limit 截断参数，生产装配消费）。
+ * 量级权衡（U3 检查点「子代理扫描范围」实施期结论，就地登记）：会话内子代理数百
  * 级，10_000 已是数量级冗余上限；collectRecords 的 limit 只是合并内存(running) +
  * 磁盘(重建) 两源后的 slice（截断前合并不做 IO 放大），该值取大取小无扫描成本差异
- * ——取足够大常量防极端膨胀截断（截断尾部 = 最老 record 的 rejected 补投永远排不
+ * ——取足够大常量防极端膨胀截断（截断尾部 = 最老子代理的 rejected 补投永远排不
  * 进；全量扫描语义最干净）。对照 subagent-actions-core listHandler 的 limit 夹紧
  * （下限 1 / 上限 MAX_LIST_LIMIT，list 工具消费面对用户输入 rawLimit 的防御——
  * 对账装配路径不经此：subagent-access 直转 store，本常量全额生效）与 store 层
@@ -102,15 +102,15 @@ const logger = getLogger("subagents");
 export const NOTIFY_RECONCILE_SCAN_LIMIT = 10_000;
 
 /**
- * 对账侧 record 事实的结构子集（queries.collectRecords 返回的 SubagentView 天然
+ * 对账侧子代理事实的结构子集（queries.collectRecords 返回的 SubagentView 天然
  * 满足；deps 注入形态使编排与 store 形态解耦，单测可造轻量替身）。
  *
  * 世代字段由生产装配点补齐（resolveReconcileRecordEpoch：内存源 getMutable 直读，
- * 磁盘重建源读 record 事件流 fold）——SubagentView 公开面不携带该字段（notify 域
+ * 磁盘重建源读子代理事件流 fold）——SubagentView 公开面不携带该字段（notify 域
  * 自有投影类型承载，不扩散到 list 读模型）。前版「无 epoch 字段、键恒裸 id」的边界
  * 论证（「epoch>0 的 legacy closed 被 workflow origin 排除位封住」）只覆盖 legacy
- * closed 形态；A4 扩位新增的回合结束收尾 idle 形态在 reopen 过的 record（epoch>0）上
- * 可达——补投键裸 id 与主路径 notifyClosed 对同 record 的 `id:epoch` 构造漂移
+ * closed 形态；A4 扩位新增的回合结束收尾 idle 形态在 reopen 过的子代理（epoch>0）上
+ * 可达——补投键裸 id 与主路径 notifyClosed 对同子代理的 `id:epoch` 构造漂移
  * （RL8），且旧世代裸 id 条目在册会经送达痕迹通道误阻断新世代完成信号（F1-13）。
  */
 export interface ReconcileNotifyRecord { // oe-exempt:20261101:wip:共享判据骨架先行，域侧第二实现随 u5 两域映射交付
@@ -136,7 +136,7 @@ export interface ReconcileNotifyRecord { // oe-exempt:20261101:wip:共享判据�
   readonly stopReason?: SubagentStopReason;
   /**
    * 回合落定事实快照（结构子集 = SubagentLastTurnView 的 result 位）。磁盘重建源
-   * （重启后对账的主形态）不恢复顶层 result（fold 投影把回合结束 result 放在落定帧
+   * （重启后对账的主形态）不恢复顶层 result（fold 投影把回合结束 result 放在落定事件
    * lastTurn.result——subagent-store-rebuild lastTurnFromFold），本位是其读侧通道。
    */
   readonly lastTurn?: { result?: string };
@@ -150,7 +150,7 @@ export interface ReconcileNotifyRecord { // oe-exempt:20261101:wip:共享判据�
    */
   readonly groupId?: string;
   /**
-   * [组交付覆盖位判据输入] 直接父 subagent record id（SubagentView.
+   * [组交付覆盖位判据输入] 直接父 subagent 子代理 id（SubagentView.
    * parentSubagentId 同源透传）——isGroupMemberOfOwnBaseline 的 G4 比对段。
    */
   readonly parentSubagentId?: string;
@@ -161,9 +161,9 @@ export interface ReconcileNotifyRecord { // oe-exempt:20261101:wip:共享判据�
    *
    * 数据源（生产装配 resolveReconcileRecordEpoch 单点提取）：内存源 SubagentState.
    * reopenGeneration 直读；磁盘重建源读 `.events` 事件流 fold（subagent-bound /
-   * subagent-turn-started / subagent-reopened 三类帧携带世代，事件流是唯一事实源；旧帧
+   * subagent-turn-started / subagent-reopened 三类事件携带世代，事件流是唯一事实源；旧事件
    * `epoch` 键读侧忽略 → 同义归 0）。主 session entry 源与 manifest 源不携带该字段
-   * ——两源只补「扫描缺员的 zcode record」与「重建失败 orphan」，这些形态缺省按
+   * ——两源只补「扫描缺员的 zcode 子代理」与「重建失败 orphan」，这些形态缺省按
    * 世代 0 语义退化 = 旧格式裸 id 键，行为与透传前一致（不引入新缺陷）。
    */
   readonly reopenGeneration?: number;
@@ -174,7 +174,7 @@ export interface ReconcileNotifyRecord { // oe-exempt:20261101:wip:共享判据�
  */
 export interface NotifyReconcileSource { // oe-exempt:20261101:wip:共享判据骨架先行，域侧第二实现随 u5 两域映射交付
 
-  /** 全量 record（含终态、不过滤 origin——排除位在判据内落位，真值表逐行可测）。 */
+  /** 全量子代理（含终态、不过滤 origin——排除位在判据内落位，真值表逐行可测）。 */
   listReconcileRecords(): ReconcileNotifyRecord[];
   /** 当前会话 entries（送达痕迹 + 投递日志两事实源）。 */
   readSessionEntries(): unknown[];
@@ -183,15 +183,15 @@ export interface NotifyReconcileSource { // oe-exempt:20261101:wip:共享判据�
 /** 单次对账结果（日志 + 测试断言范围）。 */
 export interface NotifyReconcileResult { // oe-exempt:20261101:wip:共享判据骨架先行，域侧第二实现随 u5 两域映射交付
 
-  /** 扫描的 record 总数。 */
+  /** 扫描的子代理总数。 */
   scanned: number;
   /** 预检候选数（收尾位 ∧ 排除位未命中）。 */
   candidates: number;
-  /** 补投已受理（deliver 返回 accepted/swallowed——swallowed = 幂等命中，已被更早通道送达）的 record id。 */
+  /** 补投已受理（deliver 返回 accepted/swallowed——swallowed = 幂等命中，已被更早通道送达）的子代理 id。 */
   redelivered: string[];
-  /** 送达痕迹命中而跳过的 record id。 */
+  /** 送达痕迹命中而跳过的子代理 id。 */
   skippedDelivered: string[];
-  /** 投递日志条目命中而跳过的 record id。 */
+  /** 投递日志条目命中而跳过的子代理 id。 */
   skippedJournaled: string[];
 }
 
@@ -201,7 +201,7 @@ export interface NotifyReconcileResult { // oe-exempt:20261101:wip:共享判据�
  */
 export interface ReconcileNotifyFacts { // oe-exempt:20261101:wip:共享判据骨架先行，域侧第二实现随 u5 两域映射交付
 
-  /** 事实一：record 收尾位命中（域事实源判定 = isReconcileCandidateRecord）。 */
+  /** 事实一：子代理收尾位命中（域事实源判定 = isReconcileCandidateRecord）。 */
   isTerminal: boolean;
   /** 排除位（两排除位的合取）：cancelled 成因（全 origin）∨ workflow origin。真 = 非候选。 */
   excludedByOrigin: boolean;
@@ -235,7 +235,7 @@ export function isReconcileNotifyCandidate(facts: ReconcileNotifyFacts): boolean
  *   closed 载荷的 patchHint（主路径回合应答是 running 形态不带 patchHint——SP-5 注释）
  *   ——抑制该成员即丢指引，豁免单投（信息增量：指引非纯重复，代价仅 worktree 组员的
  *   结果正文两条）。
- *   groupId 非空但非本派发者的 record 不排除：它的组交付不存在（tracker G4 不跟踪），
+ *   groupId 非空但非本派发者的子代理不排除：它的组交付不存在（tracker G4 不跟踪），
  *   补投是其完成信号的唯一恢复通道（排除即永久丢通知）。
  *
  * @param baselineSubagentId 本进程派发者身份（可选；缺席 = undefined 根层语义——根层
@@ -271,7 +271,7 @@ export function isExcludedReconcileRecord(
  * 该回合应答形态（§3.3.7① 回合应答五分支覆盖），完成信号可经补投恢复。
  *
  * bash 域同构性：两域事实一都是「本域权威状态机的非活跃位直读」（bash = registry
- * 终态枚举；本域 = record 两态 idle 位 + 收尾停因排除位），排除位语义随域参数化
+ * 终态枚举；本域 = 子代理两态 idle 位 + 收尾停因排除位），排除位语义随域参数化
  * （骨架单源见文件头）；域间差异（任务终态 vs 回合收尾）由各自状态机承载，判据
  * 骨架消费方式一致。
  */
@@ -286,11 +286,11 @@ export function isReconcileCandidateRecord(record: {
 }
 
 /**
- * 通知条目的世代索引：幂等键或 record id → 已在册世代集合。
+ * 通知条目的世代索引：幂等键或子代理 id → 已在册世代集合。
  *
- * 世代 = 条目 payload 的 epoch 字段（BgNotifyRecord 透传，notifier notify 物化）；
+ * 世代 = 条目 payload 的 epoch 字段（BgNotifyRecord 透传，notifier notify 定值）；
  * 缺席/0/非正数归世代 0——世代字段引入前的存量条目恒为世代 0 产物（epoch 是
- * reopen 防撞维度，世代>0 的 record 经主路径构造的 payload 恒携带该字段）。
+ * reopen 防撞维度，世代>0 的子代理经主路径构造的 payload 恒携带该字段）。
  * 判据查询按世代命中（generationHit）：旧世代在册条目不阻断新世代查询（F1-13
  * 跨世代误阻断修复的判定基元）。
  */
@@ -323,10 +323,10 @@ function indexGenerationKey(index: NotifyGenerationIndex, key: unknown, gen: num
  * 键通道）。
  *
  * 判定通道两条，任一命中即收：details.notifyId（主路径 payload 携带，notifier notify
- * 物化）/ details.deliveryId（port 受理时统一写入 details 的送达凭据键——与
+ * 定值）/ details.deliveryId（port 受理时统一写入 details 的送达凭据键——与
  * envelope.id 同值）。世代 = details.reopenGeneration（payload 透传）。刻意不用 content 文本
- * 兜底、不收 details.id（record id）：
- * content 内的 record id 文本会让回合条目误命中终态键 → 漏补投。痕迹收集宁滥勿缺
+ * 兜底、不收 details.id（子代理 id）：
+ * content 内的子代理 id 文本会让回合条目误命中终态键 → 漏补投。痕迹收集宁滥勿缺
  * （多收集 → 该键漏补投，方向保守——反向误判才产生双投）。
  *
  * 容错对齐 bash 域同款纪律：null/非对象元素跳过；只扫本域 customType 条目
@@ -352,17 +352,17 @@ export function collectDeliveredNotifyGenerations(
 }
 
 /**
- * 从会话 entries 提取「已有完成通知条目在册」的 record id 世代索引（回合结束收尾形态的
+ * 从会话 entries 提取「已有完成通知条目在册」的子代理 id 世代索引（回合结束收尾形态的
  * 送达痕迹通道，见文件头「送达痕迹判定分形态」段）。
  *
  * 背景：主路径对回合结束收尾形态发的是回合应答（幂等键 `id[:epoch]:round`），补投键是
  * `id[:epoch]` 终态键——裸键痕迹/投递日志对「主路径已送达」结构性不命中，无本通道时
- * 每个已完成成员会在对账边沿被重复补投。回合应答条目的 details 携带一等 record id
- * （payload 展开，notifier notify 物化）+ 世代（payload.reopenGeneration 透传），按 (details.id,
+ * 每个已完成成员会在对账边沿被重复补投。回合应答条目的 details 携带一等子代理 id
+ * （payload 展开，notifier notify 定值）+ 世代（payload.reopenGeneration 透传），按 (details.id,
  * details.reopenGeneration) 收集即按世代完整的痕迹——旧世代条目不阻断新世代查询（F1-13：reopen
- * 过的 record 世代 0 旧条目在册时，按裸 id 无世代查询会误阻断新世代完成信号）。
+ * 过的子代理世代 0 旧条目在册时，按裸 id 无世代查询会误阻断新世代完成信号）。
  *
- * 只对回合结束收尾形态消费（legacy closed 候选维持裸键判定——同 record 的历史回合条目
+ * 只对回合结束收尾形态消费（legacy closed 候选维持裸键判定——同子代理的历史回合条目
  * 不得阻断 close 归档提示补投，现行语义不变）。收集宁滥勿缺（多收集 → 漏补投，
  * 方向保守；反向误判才产生双投）。容错纪律与 collectDeliveredNotifyGenerations 同款。
  */
@@ -504,13 +504,13 @@ export function readSessionEntriesFromFile(sessionFile: string | undefined): unk
 }
 
 /**
- * 单 record 世代提取（生产装配点 listReconcileRecords 的逐条映射用——
+ * 单子代理世代提取（生产装配点 listReconcileRecords 的逐条映射用——
  * ReconcileNotifyRecord.reopenGeneration 的唯一填充通道，F1-13 结论 A；
  * [Batch C-5 改名] 原名 resolveReconcileRecordEpoch）。
  *
  * 提取序：内存源优先（store.getMutable 返回的 SubagentState.reopenGeneration 直读——运行时
  * 权威值，零 fs 成本）；磁盘重建源读 `.events` 事件流 fold（subagent-bound /
- * subagent-turn-started / subagent-reopened 三类帧携带世代，行解析与 fold 语义单源
+ * subagent-turn-started / subagent-reopened 三类事件携带世代，行解析与 fold 语义单源
  * 复用 subagent-events 导出原语——SubagentEventsWriteFace.foldOf 的同义装载组合）。
  *
  * 缺席语义（恒返回 undefined = 世代 0）：内存未命中且 recordsDir 缺席（纯内存测试
@@ -548,18 +548,18 @@ export function resolveReconcileRecordGeneration(
  * 通知对账编排（三入口唯一入口；同步——fs 读 + deliver 同步受理，session_start 链
  * 内毫秒级）。幂等：重复执行时已补投键有投递日志条目/送达痕迹抵消，判据不再命中。
  *
- * 成本下界（设计检查点登记）：预检先行短路——record 收尾位量级扫描（会话内 record
+ * 成本下界（设计检查点登记）：预检先行短路——子代理收尾位量级扫描（会话内子代理
  * 数，light 头部扫描 + per-file 缓存）先行，无候选不触 entries 全读取。
  *
  * 失败吞掉记 warn（对账/补投失败无害：候选三判据仍命中，下一对账边沿幂等重查）——
  * 调用方（notify-host 两入口 / 扩展侧切回接线）不需自行 try-catch。
  */
 /**
- * 单 record 的三事实装配（复杂度拆出——终判循环体的 facts 构造）：
+ * 单子代理的三事实装配（复杂度拆出——终判循环体的 facts 构造）：
  *  - isTerminal / excludedByOrigin：预检判定的复判（内存过滤已保证为真，判据函数
  *    真值表逐行可测）；
  *  - delivered 分形态（见文件头）：legacy closed 形态查裸键；回合结束收尾形态扩位到
- *    record 级（details.id + 世代匹配——主路径回合应答已送达即完成信号在册，阻断
+ *    子代理级（details.id + 世代匹配——主路径回合应答已送达即完成信号在册，阻断
  *    重复补投）。三通道全按世代命中：旧世代在册条目不阻断新世代查询（世代 0 回合
  *    键 `id:round` 与世代 e 终态键 `id:epoch` 存在字符串同形，只有条目侧世代字段
  *    能消歧）。
@@ -586,7 +586,7 @@ function buildReconcileFacts(
 
 /**
  * 补投 payload 构造（复杂度拆出——终判循环体的 payload 组装）= notifyClosed 同款
- * closed 终态形态（D6①：补投的是该 record 的完成信号——legacy closed 形态即主路径
+ * closed 终态形态（D6①：补投的是该子代理的完成信号——legacy closed 形态即主路径
  * 本要发的那条通知；回合结束收尾形态为该回合完成信号的终态载体，outcome 经 deriveSettlementOutcome
  * 单一权威派生，失败回合如实落 failed 文案）：round 置 undefined（与回合通知键区分，
  * 终态不被判重吞）、回合数改经 totalTurns 进文案、世代透传（payload.reopenGeneration 经
@@ -602,8 +602,8 @@ function buildReconcileRedeliverPayload(record: ReconcileNotifyRecord): BgNotify
     closedReason: record.closedReason,
     agent: record.agent,
     model: record.model,
-    // 回合结束 result：内存源顶层直读；磁盘重建源顶层不恢复（fold 投影在落定帧）——
-    // lastTurn.result 摘要锚回落（截断语义随落定帧，全文走 transcript 指针行）。
+    // 回合结束 result：内存源顶层直读；磁盘重建源顶层不恢复（fold 投影在落定事件）——
+    // lastTurn.result 摘要锚回落（截断语义随落定事件，全文走 transcript 指针行）。
     result: record.result ?? record.lastTurn?.result,
     error: record.error,
     startedAt: record.startedAt,
@@ -661,8 +661,8 @@ export async function runNotifyReconcileMaintenance(deps: {
 
     for (const record of candidates) {
       // 补投幂等键 = 主路径同构造的终态键（round 置 undefined——回合 id 不混入；
-      // epoch 透传 = record 当前世代，`id[:epoch]` 形态与主路径 notifyClosed 对同
-      // record 的构造一致（RL8——F1-13 结论 A：裸 id 恒定构造在 reopen record 的
+      // epoch 透传 = 子代理当前世代，`id[:epoch]` 形态与主路径 notifyClosed 对同
+      // 子代理的构造一致（RL8——F1-13 结论 A：裸 id 恒定构造在 reopen 子代理的
       // 回合结束收尾形态上与主路径漂移）。buildNotifyId 单一导出。
       const recordEpoch = record.reopenGeneration ?? 0;
       const notifyId = buildNotifyId({ id: record.id, reopenGeneration: record.reopenGeneration, turn: undefined });

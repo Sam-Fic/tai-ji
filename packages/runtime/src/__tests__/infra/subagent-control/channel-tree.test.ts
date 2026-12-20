@@ -91,7 +91,7 @@ describe('channel 树登记面：findDescendantIds 图遍历', () => {
 
   it('环形申报不死循环：parentSubagentId/subagentId 成环时有限终止且不含自身', () => {
     const registry = new ControlChannelRegistry()
-    // 三环：A 的父是 C 的 record、B 的父是 A 的 record、C 的父是 B 的 record——
+    // 三环：A 的父是 C 的子代理、B 的父是 A 的子代理、C 的父是 B 的子代理——
     // 从 A 出发沿父链走会绕回 A，visited 必须截断；自身不得入列（父链终止不杀自己）
     registerChannel(registry, { channelId: 'ch-a', subagentId: 'rec-A', parentSubagentId: 'rec-C' })
     registerChannel(registry, { channelId: 'ch-b', subagentId: 'rec-B', parentSubagentId: 'rec-A' })

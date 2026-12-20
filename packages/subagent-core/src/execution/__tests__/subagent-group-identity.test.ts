@@ -1,13 +1,13 @@
 // src/execution/__tests__/subagent-group-identity.test.ts
 //
 // [subagent-domain-redesign M1] 组身份（groupId）全链路落位规格——纯 additive：
-// identity 域 → subagent-created 帧 → fold → manifest 派生索引 → 读模型（视图/list/
+// identity 域 → subagent-created 事件 → fold → manifest 派生索引 → 读模型（视图/list/
 // wire 之外的本批 core 面）逐环节透出；无组路径全链路 undefined（旧语义零迁移）；
-// 旧帧（无 groupId 键）解析不报错。
+// 旧事件（无 groupId 键）解析不报错。
 //
 // 本批契约 = 字段存在但零消费：本文件只验透传与缺席语义，不验任何行为
 // （组通知 / 成员静默 / 工具参数属 M2）。机器面 = scripts/check-subagent-group-contract.mjs
-// （登记表 + G1 帧写点唯一 + G2 单值形态）；本文件是行为面（fold/投影纯函数）。
+// （登记表 + G1 事件写点唯一 + G2 单值形态）；本文件是行为面（fold/投影纯函数）。
 //
 // 全部用例为 mock 逻辑（纯函数 + deps 注入假 store，零真 FS——TEST-STRATEGY
 // 单测判据；真落盘往返由既有 subagent-origin.test.ts 同族集成门控资产覆盖）。
@@ -59,7 +59,7 @@ function makeRecord(over: Partial<SubagentState> = {}, groupId?: string): Subage
   });
 }
 
-/** 构造 subagent-created 帧（groupId 经 Partial 覆盖注入；seq/ts 必填）。 */
+/** 构造 subagent-created 事件（groupId 经 Partial 覆盖注入；seq/ts 必填）。 */
 function makeCreatedEvent(id: string, over: Partial<SubagentCreatedEvent> = {}): SubagentCreatedEvent {
   return {
     type: "subagent-created",
@@ -93,8 +93,8 @@ describe("M1 identity 域（创建期一次确定）", () => {
   });
 });
 
-describe("M1 事件帧（subagent-created.groupId）", () => {
-  it("identity 带 groupId → 帧带键；不带 → 键缺席", () => {
+describe("M1 事件（subagent-created.groupId）", () => {
+  it("identity 带 groupId → 事件带键；不带 → 键缺席", () => {
     const withGroup = buildCreatedEventPayload(makeRecord({}, "g1"));
     expect(withGroup).toMatchObject({ type: "subagent-created", groupId: "g1" });
 
@@ -103,8 +103,8 @@ describe("M1 事件帧（subagent-created.groupId）", () => {
     expect(JSON.parse(JSON.stringify(withoutGroup))).not.toHaveProperty("groupId");
   });
 
-  it("旧帧兼容：手工构造无 groupId 键的旧帧行解析不报错，fold 后 identity.groupId = undefined", () => {
-    // 旧帧字面 fixture（键集合 = M1 前的 created 帧形态；JSON 文本级构造）
+  it("旧事件兼容：手工构造无 groupId 键的旧事件行解析不报错，fold 后 identity.groupId = undefined", () => {
+    // 旧事件字面 fixture（键集合 = M1 前的 created 事件形态；JSON 文本级构造）
     const legacyLine = JSON.stringify({
       type: "subagent-created",
       seq: 1,
@@ -125,7 +125,7 @@ describe("M1 事件帧（subagent-created.groupId）", () => {
     expect(state.identity?.groupId).toBeUndefined();
   });
 
-  it("fold：带 groupId 的 created 帧 → state.identity.groupId 可读", () => {
+  it("fold：带 groupId 的 created 事件 → state.identity.groupId 可读", () => {
     const state = foldOf(makeCreatedEvent("sa-1", { groupId: "g1" }));
     expect(state.identity?.groupId).toBe("g1");
   });
@@ -196,7 +196,7 @@ describe("M1 manifest 派生索引（可丢可重建）", () => {
     expect(manifestToSubagent(legacy)?.groupId).toBeUndefined();
   });
 
-  it("buildAdoptedManifestProjection → groupId 随 created 帧下行", () => {
+  it("buildAdoptedManifestProjection → groupId 随 created 事件下行", () => {
     const fold = foldOf(makeCreatedEvent("sa-1", { groupId: "g1" }));
     expect(buildAdoptedManifestProjection(fold, "sa-1", "interrupted", 2000)?.groupId).toBe("g1");
     const bare = foldOf(makeCreatedEvent("sa-2"));
@@ -220,7 +220,7 @@ describe("M1 读模型（视图 / list / 内存源派生）", () => {
 });
 
 describe("M1 创建参数面（createRegisteredRecord identity 参数）", () => {
-  /** 假 deps：register 捕获 record，零磁盘。 */
+  /** 假 deps：register 捕获子代理，零磁盘。 */
   function makeRecordAccess(registered: SubagentState[]): SubagentAccess {
     return new SubagentAccess({
       assertReady: () => {},
@@ -249,7 +249,7 @@ describe("M1 创建参数面（createRegisteredRecord identity 参数）", () =>
   };
   const opts = { task: "t", slug: "group-test", mode: "background" } as never;
 
-  it("groupId 形参 → 注册 record 带组身份；缺省 → undefined（旧语义零迁移）", async () => {
+  it("groupId 形参 → 注册子代理带组身份；缺省 → undefined（旧语义零迁移）", async () => {
     const captured: SubagentState[] = [];
     await makeRecordAccess(captured).createRegisteredRecord(identity, opts, undefined, "g1");
     expect(captured[0]?.groupId).toBe("g1");
@@ -257,7 +257,7 @@ describe("M1 创建参数面（createRegisteredRecord identity 参数）", () =>
     const bare: SubagentState[] = [];
     await makeRecordAccess(bare).createRegisteredRecord(identity, opts);
     expect(bare[0]?.groupId).toBeUndefined();
-    // 帧写点单源联动：无组 record → buildCreatedEventPayload 无键（G1 唯一写点的缺席半边）
+    // 事件写点单源联动：无组子代理 → buildCreatedEventPayload 无键（G1 唯一写点的缺席半边）
     expect("groupId" in buildCreatedEventPayload(bare[0]!)).toBe(false);
   });
 });

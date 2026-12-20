@@ -89,7 +89,7 @@ export interface FamilyIndex {
  * 权威承接，列表视图保持廉价是本判据的设计核心）。
  */
 export interface ZcodeFamilyNode {
-  /** record id（= sa-id，manifest 文件名 stem）。作 SubagentRef.sessionId（pi 孤儿链同款：entry.id = manifest.id） */
+  /** 子代理 id（= sa-id，manifest 文件名 stem）。作 SubagentRef.sessionId（pi 孤儿链同款：entry.id = manifest.id） */
   id: string
   /** subagent 的发起 session id（subagentsByRoot 挂载键，与 pi identity.data.mainSessionId 同语义） */
   mainSessionId: string
@@ -123,7 +123,7 @@ export function buildZcodeSubagentsByRoot(
   const byRoot = new Map<string, SubagentRef[]>()
   for (const n of nodes) {
     const ref: SubagentRef = {
-      // zcode 节点无 subagent session 文件，sessionId 用 record id（pi 孤儿链同款占位）
+      // zcode 节点无 subagent session 文件，sessionId 用子代理 id（pi 孤儿链同款占位）
       sessionId: n.id,
       mainSessionId: n.mainSessionId,
       slug: n.slug,

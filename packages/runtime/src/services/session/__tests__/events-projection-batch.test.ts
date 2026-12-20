@@ -91,7 +91,7 @@ function journalReport(
   }
 }
 
-/** 写一个 record 事件文件（首行 header + 一条 created 事件，u0 契约形态）。 */
+/** 写一个子代理事件文件（首行 header + 一条 created 事件，u0 契约形态）。 */
 function writeRecordFile(recordsDir: string, id: string, events: ReadonlyArray<SubagentCreatedEvent | SubagentSettledEvent>): void {
   const lines = [
     JSON.stringify({ type: 'subagent-events', id }),

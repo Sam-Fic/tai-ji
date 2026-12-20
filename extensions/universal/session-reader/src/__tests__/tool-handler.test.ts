@@ -421,7 +421,7 @@ describe("zcode-routing", () => {
     saId: string,
     opts: { sessionRef?: Record<string, string>; omitEngineHandle?: boolean; engine?: string | true } = {},
   ): void {
-    // [session-store-layout-inversion D6/单新根] records 读侧 = 存储树分区固定位置
+    // [session-store-layout-inversion D6/单新根] 子代理读侧 = 存储树分区固定位置
     // <root>/<rootSid>/subagents/records/（旧根 <agentDir>/subagents 不再读写）。
     const recordsDir = join(dirname(agentDir), 'ext-sessions', ROOT_SESSION, 'subagents', 'records')
     mkdirSync(recordsDir, { recursive: true })
@@ -695,8 +695,8 @@ describe("zcode-routing", () => {
     })
 
     it('③b pi 形态 entry（engine 缺省、sessionRef 无 dbPath）在场 + manifest 缺位 → zcode_record_not_found（engine 判别防误归因 anchor_missing）', async () => {
-      // 回归 A1：pi record register() 先于 manifest settle 的窗口——manifest 缺位 +
-      // entry 为 pi 形态。pi record 不是「旧版本 zcode 产物」（导入对话框指引不适用），
+      // 回归 A1：pi 子代理 register() 先于 manifest settle 的窗口——manifest 缺位 +
+      // entry 为 pi 形态。pi 子代理不是「旧版本 zcode 产物」（导入对话框指引不适用），
       // 必须落 zcode_record_not_found；误归因 missing-dbPath → zcode_anchor_missing 即红。
       createZcodeDb(dbPath, '0.16.5', [sessBRows()])
       writeLiveMainSession([piRecordLine('e-pi-1', SA_M)])

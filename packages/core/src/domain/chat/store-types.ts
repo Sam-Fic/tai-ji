@@ -17,7 +17,7 @@ export interface SnapshotMeta {
   pending?: Message[]
   /** W 时刻在飞块全量体 + 运行中工具输出尾窗 */
   inflight?: InflightSnapshot
-  /** 提示记录段（按 afterOrdinal 升序；替换后按序重投影，core notice-record 单点）。 */
+  /** 提示记录段（按 afterOrdinal 升序；替换后按序重投影，core notice-子代理单点）。 */
   notices?: NoticeRecord[]
   /** 变更集记录段（按 afterOrdinal 升序；替换后按序重投影，core file_changes 单点）。 */
   fileChanges?: FileChangeRecord[]
@@ -96,7 +96,7 @@ export interface SessionFoldState {
    * undefined = 本地无基线（窗口内首条 model_change 只写基线不出行——旧行为不变）。
    */
   lastModel?: { provider: string; modelId: string }
-  // ── [frontend-incremental E1 档位 1 分层增量物化] 投影派生切片（仅 store.ts 读写，
+  // ── [frontend-incremental E1 档位 1 分层增量重建] 投影派生切片（仅 store.ts 读写，
   //    随 foldStates.delete(sid) 同步销毁；初始化完整干净见 getFoldState）──
   /** 持久层投影（已截断缓存，升序）：仅 baseDirty 时重算，未变消息引用恒等复用。 */
   projectedBase: Message[]
@@ -114,7 +114,7 @@ export interface SessionFoldState {
   projectedPending: Message[]
   /** 待确认层脏位：st.pending / localUser.masked 任一写点置位。 */
   pendingDirty: boolean
-  /** 提示记录投影缓存：键 = notice key，record 引用不变时复用 message（record 每次内容
+  /** 提示记录投影缓存：键 = notice key，子代理引用不变时复用 message（子代理每次内容
    *  变化都换新对象——引用即内容恒等的失效信号，无手工比对）。 */
   projectedNotices: Map<string, { record: NoticeRecord; message: Message }>
   /** 已送达 toolResult id 累积态（applyConfirmedEntry 增量回写，替代每条确认全表 flatMap）。 */

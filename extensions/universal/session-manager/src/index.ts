@@ -396,7 +396,7 @@ export default function sessionManagerExtension(pi: ExtensionAPI): void {
 	// logger 持久化通道接入（appendEntry custom entry，不进 LLM 上下文）
 	setPiHandle(pi);
 
-	// watch 桥编排（notify-once U4）：工具结果 arm / watch 应答两层攒批 record /
+	// watch 桥编排（notify-once U4）：工具结果 arm / watch 应答两层攒批子代理 /
 	// session_start 重启收尾路径共用同一闭包状态（label 缓存 + 死亡新闻槽 + 攒批队列）。
 	const coordinator = createWatchCoordinator({
 		pi,

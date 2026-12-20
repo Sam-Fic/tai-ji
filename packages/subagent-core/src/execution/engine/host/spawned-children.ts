@@ -109,7 +109,7 @@ export function registerSpawnedChildForRecord(subagentId: string, child: ChildPr
 }
 
 /**
- * 单 record 终止记账（镜像置死位）：实际终止在引擎进程内（协议 interact cancel /
+ * 单子代理终止记账（镜像置死位）：实际终止在引擎进程内（协议 interact cancel /
  * close 或 run 域 cancel 帧承载）；宿主侧调用点是终止意图的记账侧，宿主进程组级
  * 收割兜底 = EngineClient killAll（EnginePort.dispose / abort 杀链，见 remote-engine）。
  */

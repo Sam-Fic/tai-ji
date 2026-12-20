@@ -203,7 +203,7 @@ describe("subagent-actions", () => {
   	});
 
   	// [U3 C-outcome] start bgResponse：旧字段保留；outcome 为契约完备位，start 时点
-  	// record 未终态恒 undefined（JSON.stringify 落键省略），终态成败经 list items 披露。
+  	// 子代理未终态恒 undefined（JSON.stringify 落键省略），终态成败经 list items 披露。
   	it("[U3] start bgResponse JSON：status/mode/message 旧字段保留，outcome 起点为 undefined", () => {
   		const r = adapter({
   			action: "start",
@@ -644,7 +644,7 @@ describe("tool-prompt-contract", () => {
       expect(description).toContain('{"action":"list"');
       expect(description).toContain('{"action":"cancel","cancelParam":{"subagentId":"sa-');
       expect(description).toContain('{"action":"close","closeParam":{"subagentId":"sa-');
-      // A6 id 格式锚落位：sa-<uuid> 连字符（弱模型照抄示例，sa_ 下划线永远匹配不到真实 record）
+      // A6 id 格式锚落位：sa-<uuid> 连字符（弱模型照抄示例，sa_ 下划线永远匹配不到真实子代理）
       expect(description).toContain('"subagentId":"sa-');
       expect(description).not.toContain('"sa_');
     });

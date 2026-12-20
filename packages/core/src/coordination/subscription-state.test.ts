@@ -475,7 +475,7 @@ describe("route-inbound", () => {
     })
   })
 
-  describe('configureRouteInbound — ROUTE_TABLE Record 直查等价（Q1-4）', () => {
+  describe('configureRouteInbound — ROUTE_TABLE 子代理直查等价（Q1-4）', () => {
     beforeEach(() => {
       resetSubscriptionStates()
     })
@@ -501,11 +501,11 @@ describe("route-inbound", () => {
         const ports = makePorts()
         const effects = makeEffects()
         const dispatcher = configureRouteInbound(ports, effects)
-        // 有 sid → 命中 Record 条目（dispatchSession + 对应 effect 回调）
+        // 有 sid → 命中子代理条目（dispatchSession + 对应 effect 回调）
         dispatcher(sessionMsg(type, type === 'session.subagents' ? { subagents: [] } : type === 'session.subagentEntriesAppended' ? { subagentId: 'rec-1', entries: [] } : {}))
         expect(ports.events.dispatchSession).toHaveBeenCalledTimes(1)
         // 无 sid → 走 dispatchGlobal + globalEffect 默认路径（这 5 个条目未声明 globalEffect，
-        // 行为与 Record 化前一致）
+        // 行为与子代理化前一致）
         dispatcher({ type, payload: {} } as unknown as ServerMessage)
         expect(ports.events.dispatchGlobal).toHaveBeenCalledTimes(1)
       }
@@ -516,7 +516,7 @@ describe("route-inbound", () => {
       const effects = makeEffects()
       const dispatcher = configureRouteInbound(ports, effects)
 
-      // 裸 Record 下标访问会命中 Object 原型成员（truthy 但无 handle → TypeError）。
+      // 裸子代理下标访问会命中 Object 原型成员（truthy 但无 handle → TypeError）。
       // hasOwn 检查后语义与旧 .find 严格等价：视为未注册 type。
       expect(() =>
         dispatcher(sessionMsg('constructor', {})),
@@ -1692,7 +1692,7 @@ describe("respawn-notice", () => {
   })
 
   // [chat-log T-b2] 原「整体替换保留 liveOnly system」过渡期规则（preserveLiveOnlyNotices）已
-  // 删除：taiji 自产提示行改为 runtime `message.notice` 记录，随 records 回放承载——快照整体
+  // 删除：taiji 自产提示行改为 runtime `message.notice` 记录，随子代理回放承载——快照整体
   // 替换后由记录重放收敛（见 domain/chat/__tests__/chat-log-notice-record.test.ts）。本 describe
   // 保留 respawnPending 生命周期断言（过渡态分区与 notice 记录正交）。
   describe('chat store respawnPending 生命周期（notice 记录化后与提示条投影正交）', () => {
@@ -1956,7 +1956,7 @@ describe("use-connection-seq-gap", () => {
 });
 
 // ======== 来源：conflation-ack 枝 K1（client.ack 回水位协议）=======
-// runtime 出站层按 ack 事实合并同块 delta（判据 = 已回水位 < 该批产生时的 record seq），
+// runtime 出站层按 ack 事实合并同块 delta（判据 = 已回水位 < 该批产生时的子代理 seq），
 // 故消费侧必须真的回水位：水位前进才发、回放 burst 不逐帧发、纯文本流式期零额外帧。
 describe('client.ack 回水位（chat-log conflation-ack）', () => {
   /** 动态 import 结算（route-inbound 的回水位端口经动态 import 装配，等它就绪） */

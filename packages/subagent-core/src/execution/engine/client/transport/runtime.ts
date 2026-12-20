@@ -150,7 +150,7 @@ export class RuntimeEngineTransport implements EngineTransport {
       mainSessionId,
       ...(parentSubagentId.length > 0 ? { parentSubagentId } : {}),
       ...(depth !== undefined ? { depth } : {}),
-      // [S-10] subagentId 不经 env 回落：record 锚只在 run 路径存在（EngineClient
+      // [S-10] subagentId 不经 env 回落：子代理锚只在 run 路径存在（EngineClient
       // requestedSubagentId → spec），probe 先行的通道显式缺席（树挂点语义见
       // types.ts EngineLaunchSpec.subagentId 注释）。
       ...(spec.subagentId !== undefined && spec.subagentId.length > 0 ? { subagentId: spec.subagentId } : {}),

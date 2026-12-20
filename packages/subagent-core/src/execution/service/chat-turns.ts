@@ -95,7 +95,7 @@ import { PRIORITY_BACKGROUND } from "./service-constants.ts";
 import { bestEffortPiCall } from "../assembly/best-effort.ts";
 import type { AgentStreamSink } from "../../shared/agent-stream.ts";
 
-/** 启动重放扫描 record 列表的上限（与收尾/对账扫描同口径）。 */
+/** 启动重放扫描子代理列表的上限（与收尾/对账扫描同口径）。 */
 const REPLAY_DELIVERY_RECORD_SCAN_LIMIT = 500;
 
 /**
@@ -162,7 +162,7 @@ export interface ChatTurnsDeps {
    *  只由 close 的立即路径调用——无「收尾回合通知之后」时序约束）。 */
   readonly archiveSubagent: (record: SubagentState, source: string) => Promise<void>;
   /** [RunOrchestration 协作回调] engine.run taskSpec 装配单一来源（executeOptions
-   *  协议映射 + model = record 留痕词形覆盖 + thinkingLevel = record 盖章解析产物
+   *  协议映射 + model = 子代理留痕词形覆盖 + thinkingLevel = 子代理盖章解析产物
    *  携带——F1-17，调用参数显式档位优先）。 */
   readonly taskSpecWithModel: (
     opts: ExecuteOptions,
@@ -174,13 +174,13 @@ export interface ChatTurnsDeps {
   readonly outcomeToAgentResult: (record: SubagentState, outcome: AgentOutcome) => SubagentResult;
   /** [RunOrchestration 协作回调] one-shot 回合结束收尾（成功/失败 settle + abort cancel
    *  语义 + D7 workflow origin 分支）。[modeless 波1] 消费方只剩 workflow 域
-   *  runAndFinalize（chat 域全 record 改经 Continuation 回合结束记录）。 */
+   *  runAndFinalize（chat 域全子代理改经 Continuation 回合结束记录）。 */
   readonly settleOneShotTurn: (
     record: SubagentState,
     result: SubagentResult,
     aborted: boolean,
   ) => Promise<void>;
-  /** [RunOrchestration 协作回调] record 绑定 sidecar 写（sessionFile 回填点统一入口，
+  /** [RunOrchestration 协作回调] 子代理绑定 sidecar 写（sessionFile 回填点统一入口，
    *  含 acquireWriteLease 写权声明）。 */
   readonly writeBindingForRecord: (record: SubagentState) => void;
   /** [RunOrchestration 协作回调] 分层并发配额（depth 越深可用配额越少，下限 1）。 */
@@ -223,15 +223,15 @@ export class ChatTurns {
     return this.deps.getMainSessionId();
   }
 
-  // [H1 U6] resumesInFlight（record 级在途 resume 检查，[review MF1]）随 resumeColdTurn
+  // [H1 U6] resumesInFlight（子代理级在途 resume 检查，[review MF1]）随 resumeColdTurn
   // 退役删除——Continuation 的 activeRunId 同步占位单飞（dispatchTurnGuarded）构造性
   // 承接防双写者语义。chatTurnRoutes（subagentId 键反向通道路由表）随 interact 面退役删除。
 
   /**
-   * [H1 U2] ConversationContinuation 实例表（subagentId 键）：record 的续聊编排承载
-   * （§3.4）。[modeless 波1] 创建点 = 全 record 首回合派发前（四象限归并）/ message
-   * 到达；清理点 = record 终态化路径（onRecordFinalizedCleanup）。跨重启冷查
-   * （cold-lookup）重建会创建新 record 对象——continuationFor 对缓存实例做绑定
+   * [H1 U2] ConversationContinuation 实例表（subagentId 键）：子代理的续聊编排承载
+   * （§3.4）。[modeless 波1] 创建点 = 全子代理首回合派发前（四象限归并）/ message
+   * 到达；清理点 = 子代理终态化路径（onRecordFinalizedCleanup）。跨重启冷查
+   * （cold-lookup）重建会创建新子代理对象——continuationFor 对缓存实例做绑定
    * 一致性检查，换新即重建。
    */
   private readonly continuations = new Map<string, ConversationContinuation>();
@@ -241,7 +241,7 @@ export class ChatTurns {
   // dispatchTurnGuarded / dispatchTurnAsync）、EPIPE/steer 协议知识（随 interact 面消亡）。
 
   /**
-   * message 统一投递入口（modeless：全 record）——经 ConversationContinuation.onMessage
+   * message 统一投递入口（modeless：全子代理）——经 ConversationContinuation.onMessage
    *（§3.4 / D4 状态迁移表 / [subagent-message-steer] 受理入队语义）：
    *
    *   - running（回合之间 idle）→ 先兑付持久承诺（补投 FIFO）→ 新回合派发（新 run +
@@ -250,7 +250,7 @@ export class ChatTurns {
    *     承诺留守）；
    *   - idle → revive 翻边（引擎 conversation 能力轴 message 资格 + tryEnterRunning）。
    *
-   * @param record 目标 record（messageHandler 已做归属校验 + 升级 gate）
+   * @param 子代理目标子代理（messageHandler 已做归属校验 + 升级 gate）
    * @param text 消息正文
    * @param clientUuid 幂等键（工具层 toolCallId 透传；同键重复受理只投一次）
    * @returns 受理回执的送达形态（dispatched / steer / queued）
@@ -279,11 +279,11 @@ export class ChatTurns {
    * Continuation 回合同路）。`continuation` 存在 = Continuation 回合（chat 域统一进
    * run 域的新编排）：
    *   - 应答/reject/acquire 打断三分回调回流 Continuation（回合末分流 D7 单点收敛）；
-   *   - 不终态化 acquire-abort（打断 ≠ cancel——record 保持 running）；
+   *   - 不终态化 acquire-abort（打断 ≠ cancel——子代理保持 running）；
    *   - 回合末通知归属 Continuation 双闸（成功 gate→route / 失败独立载荷过门），
    *     主干尾部回注跳过（防双 route）。
    * [modeless 波1] continuation 必填化：one-shot 主干分支（settleOneShotTurn 终态
-   * 收尾 + 尾部回注）随四象限归并消亡——全 record 的回合都是 Continuation 回合
+   * 收尾 + 尾部回注）随四象限归并消亡——全子代理的回合都是 Continuation 回合
    * （万物可续：回合结束 settleTurn 留守、失败 MF-6 落 idle 可恢复）。one-shot 语义
    * 终态收尾只剩 workflow 域（runAndFinalize → settleOneShotTurn D7 分支）。
    */
@@ -317,7 +317,7 @@ export class ChatTurns {
       } catch {
         // S1: 排队中被 abort（signal.aborted）走 cancelled，与已运行被 abort 一致。
         // [H1 U2] Continuation 回合例外：abort 来源可能是打断（D2——回合级 signal，
-        // record 保持 running）而非 cancel（record 级，cancelBackground 已终态化）。
+        // 子代理保持 running）而非 cancel（子代理级，cancelBackground 已终态化）。
         // 不终态化（abort 不终态化），经 onAbandoned 回流 Continuation（cancel 场景
         // 该回调内终态检查 early-return，行为等价）。
         continuation.onAbandoned();
@@ -362,7 +362,7 @@ export class ChatTurns {
       } catch (err) {
         // 回合 run 失败（prepare 期 reject / 引擎进程死亡 / cancel 后未收敛合成终态）：
         // [modeless 波1 / MF-6] 不销毁对话，回退可恢复（session 文件在盘，续聊 run
-        // 接续）。cancel 抢先时 record 已终态化（Continuation 内终态检查），仅吞错。
+        // 接续）。cancel 抢先时子代理已终态化（Continuation 内终态检查），仅吞错。
         continuation.onRejected(err);
       } finally {
         this.deps.getPool().release();
@@ -383,13 +383,13 @@ export class ChatTurns {
    *
    * [H2 Gate B 修复] live reducer 喂入（runWorkflowEngineTask observedEvent 同款）：
    * W3 删 inproc pi 引擎时，原 engines/pi/session-runner.ts agentEvent 出口的
-   * updateFromEvent(record, event) 一并消失——chat 回合（Continuation）与 tool
+   * updateFromEvent(子代理, event) 一并消失——chat 回合（Continuation）与 tool
    * one-shot 在 live 通路零喂入，record.turns/totalTokens 恒 0（journal-replay /
    * session-view-service 重放路径反而保真，live ≡ replay 契约被破坏）。此处恢复：
    * reducer 与重放路径同源（C5 守护），事件序 = 引擎协议事件序，message_end(usage)
-   * 携带 token 增量。Continuation 回合之间共用同一 record 实例（continuationFor 绑定），
+   * 携带 token 增量。Continuation 回合之间共用同一子代理实例（continuationFor 绑定），
    * 跨回合累积天然持续。喂入窗口 = run await 窗口——cancel 抢先终态化后 run
-   * 收敛前到达的残余事件仅写内存 record 不落盘（终态 entry 已写，后续无
+   * 收敛前到达的残余事件仅写内存子代理不落盘（终态 entry 已写，后续无
    * reportSessionTransition），且事件流随 kill 枯竭，与 workflow 域修法同一取舍（不
    * 加状态检查，维持单一形态）。
    *
@@ -398,7 +398,7 @@ export class ChatTurns {
    *（原 host/handleReady 反向通道已退役）——**覆写**语义（旧 sessionId 必须被替换，
    * 否则 transcriptAnchorOf 派生的 resume 锚停在旧 session，引擎侧注入的历史每回合
    * 缺最新一回合）。落 entry 经 store.reportSessionTransition（appendEvent 既有
-   * engineHandle 派生视图通道——GUI 经 entry 重建 record 即拿到新锚）。pi 会话锚
+   * engineHandle 派生视图通道——GUI 经 entry 重建子代理即拿到新锚）。pi 会话锚
    * 在派发时已知（record.sessionFile 创建即写入 + ctx.sessionFile 透传 --session），
    * 回合末 outcome.sessionFile 仅作兜底赋值。
    */
@@ -416,11 +416,11 @@ export class ChatTurns {
     };
     return engine.run(
       // resume 锚点回合引擎侧覆盖 model 解析（taskSpec 装配单一来源见 taskSpecWithModel；
-      // thinkingLevel 携带 record 盖章解析产物——F1-17，调用参数显式档位优先）。
+      // thinkingLevel 携带子代理盖章解析产物——F1-17，调用参数显式档位优先）。
       this.deps.taskSpecWithModel(opts, record.model, record.thinkingLevel),
       {
         subagentId: record.id,
-        // [D4] record 身份信封（引擎写进任务子进程身份 env；构造单点 = identityEnvelopeOf）
+        // [D4] 子代理身份信封（引擎写进任务子进程身份 env；构造单点 = identityEnvelopeOf）
         identity: identityEnvelopeOf(record),
         signal,
         ...(stream !== undefined ? { stream } : {}),
@@ -488,7 +488,7 @@ export class ChatTurns {
   //   - armChatIdleTimer（idle 相位帧 → idle timer 挂载）→ 相位帧消费方退役；
   //     [u7a 重接] arm 语义由 Continuation.settleTurnSuccess 回合结束记录后的
   //     回合结束在途翻边承载（活句柄保活 + D5 在途推送，见 conversation-continuation.ts）
-  //     ——idle record 留内存可续聊、不终态化（原 30 天内存回收机制已退役，见 ADR）。
+  //     ——idle 子代理留内存可续聊、不终态化（原 30 天内存回收机制已退役，见 ADR）。
   //   - backfillChatAnchor（idle 帧锚点回填）→ sessionFile 回填改由 run 应答
   //     outcome.sessionFile 承载（+ writeBindingForRecord 落盘，UF-1）。
   //   - onChatTurnFailed（failed 相位分诊）→ Continuation.onRunSettled 失败分支
@@ -509,10 +509,10 @@ export class ChatTurns {
    *     可达）：窗口实例解析单点——未注册的 shared-service 引擎仍由单点内 registry
    *     透传同步 throw EngineNotFoundError，kickOffChatTurn 的 Continuation 调用点
    *     在 dispatchTurnAsync 的 try 内，同步 throw 被 catch 转失败回合末分流（失败
-   *     通知可达，record 保持可续聊）。
+   *     通知可达，子代理保持可续聊）。
    *
-   * [U3 pi-workflow-run-resource-model] 回合窗口实例改道（窗口 = chat record 回合，
-   * 设计 §3.3 决策 2：回合 running 期间复用、回合 idle 即释放、不等 record 关闭）：解析
+   * [U3 pi-workflow-run-resource-model] 回合窗口实例改道（窗口 = chat 子代理回合，
+   * 设计 §3.3 决策 2：回合 running 期间复用、回合 idle 即释放、不等子代理关闭）：解析
    * 经窗口实例单点（resolveWorkflowWindowEnginePort / pi 走 pi-host-binding 的窗口
    * 感知形态），窗口键 = record.id——per-window 引擎在本回合窗口内首触创建并登记
    * （U1 表）、回合内复用同一实例，零 registry 触达（registry 惰性单例是薄壳跨窗口
@@ -531,7 +531,7 @@ export class ChatTurns {
    *     cancel 抢先回合（status 检查 / 回合身份迟到检查拦截）与排队窗放弃（onAbandoned）
    *     不经 settleTurn——其窗口实例由 abortContinuationTurn /
    *     onRecordFinalizedCleanup 两个打断/终态汇聚点补释（见各自接线处）。
-   *   ② subagent-lifecycle.ts :566 finalizeFailed（record 创建期失败的失败回合直写）：
+   *   ② subagent-lifecycle.ts :566 finalizeFailed（子代理创建期失败的失败回合直写）：
    *     发生在首回合派发（kickOffChatTurn）之前，回合窗口实例尚未创建，无需释放接线。
    *   ③ run-orchestration.ts :745/:748 settleOneShotTurn：workflow 域专属（消费方
    *     只剩 workflow 域 runAndFinalize），窗口收尾归 U2 的 finalizeRun 接线管辖。
@@ -542,7 +542,7 @@ export class ChatTurns {
   ): EnginePort {
     // 引擎路由裁决单点（resolveEngineRouteId）：engine 缺省 → pi；带原生引擎锚却无
     // engine 字段（身份域损坏）→ 显式抛 RecordEngineIdentityError，禁止静默把原生引擎
-    // record 投给 pi 引擎进程。
+    // 子代理投给 pi 引擎进程。
     const engineId = resolveEngineRouteId(record, record.id);
     if (engineId === DEFAULT_ENGINE_ID) return resolveHostPiEnginePort(undefined, record.id);
     return resolveWorkflowWindowEnginePort(record.id, engineId);
@@ -566,7 +566,7 @@ export class ChatTurns {
    * 协作回调面；[modeless 波1] 四象限归并后的唯一派发路径）：continuationFor
    * ensure + startFirstTurn（首回合 task = dispatchTurn([opts.task])，无 resume——
    * 新 session，锚点由 run 应答回填）。opts 全量透传（保 schema/maxTurns 等首回合
-   * 声明——Continuation 续回合按 record 最小重建；identity 从 record.model 重建等价）。
+   * 声明——Continuation 续回合按子代理最小重建；identity 从 record.model 重建等价）。
    */
   startFirstChatTurn(record: SubagentState, opts: ExecuteOptions): void {
     this.continuationFor(record).startFirstTurn(opts);
@@ -574,7 +574,7 @@ export class ChatTurns {
 
   /**
    * Continuation 实例解析（ensure 语义）。跨重启 revive（cold-resurrect）会重建新
-   * record 对象并 register——缓存实例的 record 绑定不一致时重建（Continuation 的
+   * 子代理对象并 register——缓存实例的子代理绑定不一致时重建（Continuation 的
    * 状态写必须落 store 在册对象）。
    */
   continuationFor(record: SubagentState): ConversationContinuation {
@@ -619,8 +619,8 @@ export class ChatTurns {
           this.deps.getStore().startTurn(rec.id);
         },
         // [U5 / §3.2.5] worktree 绑定丢失自动重建（三失败形态在 outcome 判别联合内）。
-        // [S5 修复] repoPath 传进程 cwd——与 create() 的 mainCwd 同源（record/session/
-        // binding 全按 encodeCwd(cwd) 物理分区，扫得到 record 的进程 cwd 必与创建时
+        // [S5 修复] repoPath 传进程 cwd——与 create() 的 mainCwd 同源（子代理/session/
+        // binding 全按 encodeCwd(cwd) 物理分区，扫得到子代理的进程 cwd 必与创建时
         // 一致）；reconstruct 不再依赖注册表反查（收尾 cleanup 已删条目）。
         rebuildWorktree: (rec) =>
           this.deps.getWorktreeManager().reconstruct(this.deps.getCwd(), rec.id, rec.patchFile),
@@ -694,7 +694,7 @@ export class ChatTurns {
    * [modeless 波1] 首回合全量声明透传：input.firstTurnSpec（executeViaEngine 的
    * opts）存在时优先消费——schema/maxTurns/skillPath 等首回合声明不因走 Continuation
    * 编排而丢失（旧 chatMode 首回合亦有此缺口，归并后一并修复）；缺省（续回合）按
-   * record 最小重建。task 恒以 input.task 为准（检查段可能注入 reopen 摘要 /
+   * 子代理最小重建。task 恒以 input.task 为准（检查段可能注入 reopen 摘要 /
    * worktree 重建提示前缀），worktree 恒以 record.worktreeHandle 现值为准。
    * identity 恒从 record.model 重建（resolved 留痕词形往返自洽，等价；[R4/D6-④]
    * record.model 缺席 = 用户未指定 → resolved.model 留空、任务不带 model，与首回合
@@ -770,19 +770,19 @@ export class ChatTurns {
 
   /**
    * [modeless 波1] message 资格的引擎能力轴检查（原 SP-5 升级 gate 的 canUpgradeTo
-   * Conversation 记录级门删除后保留的引擎轴）：record 所属引擎经引擎路由裁决单点
+   * Conversation 记录级门删除后保留的引擎轴）：子代理所属引擎经引擎路由裁决单点
    * resolveEngineRouteId 解析（engine 留痕 ?? 默认引擎；带原生引擎锚却无 engine
    * 字段 = 身份域损坏，显式抛错不回落 pi）——该引擎 capabilities().conversation 非
-   * 'unsupported' 才放行（pi native / zcode cold 均可续）。与 record 无关——万物可续
-   * 后不存在「一次性 record 不可续」的记录级形态。引擎未注册 = 无法验证续聊能力，
+   * 'unsupported' 才放行（pi native / zcode cold 均可续）。与子代理无关——万物可续
+   * 后不存在「一次性子代理不可续」的记录级形态。引擎未注册 = 无法验证续聊能力，
    * fail-closed 拒绝。消费双写点：①messageHandler 入口（subagent-actions-core）
    * ②Continuation revive 翻边格。
    *
    * 入参型面 = Pick<engine> + 可选 engineHandle/id：壳侧与 Continuation 的声明侧只
-   * 保证 engine 字段，运行期传入的是完整 record；锚判据与错误定位需读 engineHandle/id
+   * 保证 engine 字段，运行期传入的是完整子代理；锚判据与错误定位需读 engineHandle/id
    * （领地外签名不因此改动）。
    *
-   * @throws RecordEngineIdentityError record 带原生引擎锚却无 engine 字段（身份域损坏）
+   * @throws RecordEngineIdentityError 子代理带原生引擎锚却无 engine 字段（身份域损坏）
    */
   engineSupportsConversation(
     record: Pick<SubagentState, "engine"> & {
@@ -800,12 +800,12 @@ export class ChatTurns {
   }
 
   /**
-   * record 终态化路径的宿主侧收尾汇聚点（[H1 U2] Continuation 实例清理——终态后
+   * 子代理终态化路径的宿主侧收尾汇聚点（[H1 U2] Continuation 实例清理——终态后
    * 容器不再接收 message，实例滞留即泄漏；[H1 U6] 路由注销侧已随 interact 面退役）。
    *
    * [U3 pi-workflow-run-resource-model] 终态补释：不经过回合 idle 收尾（finalizeTurnToIdle）
-   * 就消亡的窗口实例在此兜底释放——「回合被打断后 record 直接归档/终态化」路径
-   * 没有回合结束记录，漏释 = 薄壳随 record 滞留（G1）。fire-and-forget：本汇聚点是同步
+   * 就消亡的窗口实例在此兜底释放——「回合被打断后子代理直接归档/终态化」路径
+   * 没有回合结束记录，漏释 = 薄壳随子代理滞留（G1）。fire-and-forget：本汇聚点是同步
    * 链（doFinalizeRecord onFinalized 钩子），disposeAll 自身收集失败留痕不抛。
    */
   onRecordFinalizedCleanup(subagentId: string): void {
@@ -815,11 +815,11 @@ export class ChatTurns {
 
   /**
    * [subagent-message-steer] 启动重放（消费方 = SubagentService.replayQueuedChat-
-   * Deliveries，宿主 session_start 边沿 fire-and-forget）：扫描内存 record 集，对
-   * 持有未结清承诺的 record 逐个补投（drainQueuedForReplay——archived/workflow/
-   * 在途回合收窄闸在闸内）。范围 = 内存 record（终态化/归档 record 不在内存恢复面
-   * ——close 回执 pending:N 已申报，承诺随 record 死信；manifest-only record 本就
-   * 无承诺写入面）。逐 record 隔离：单个失败留痕不阻断其余（与 continuation 容器
+   * Deliveries，宿主 session_start 边沿 fire-and-forget）：扫描内存子代理集，对
+   * 持有未结清承诺的子代理逐个补投（drainQueuedForReplay——archived/workflow/
+   * 在途回合收窄闸在闸内）。范围 = 内存子代理（终态化/归档子代理不在内存恢复面
+   * ——close 回执 pending:N 已申报，承诺随子代理死信；manifest-only 子代理本就
+   * 无承诺写入面）。逐子代理隔离：单个失败留痕不阻断其余（与 continuation 容器
    * 的围栏纪律同形）。
    */
   replayQueuedChatDeliveries(): void {
@@ -851,7 +851,7 @@ export class ChatTurns {
   }
 
   /**
-   * 对话模式回合完成收尾：委托 settleTurnToIdle（record 进 idle，保留内存 + worktree）。
+   * 对话模式回合完成收尾：委托 settleTurnToIdle（子代理进 idle，保留内存 + worktree）。
    * 与 finalizeRecord 对称的委托方法，deps 同源注入。[H1 U2 / D7] 入参改回合结束 outcome
    * 判别联合（成功 = content / 失败 = reason——result 写入规则归 subagent-finalize 单点）。
    * Continuation 回合末分流（success/failed 两分支）消费；one-shot SP-5 共享点已
@@ -920,8 +920,8 @@ export class ChatTurns {
    * [U3 pi-workflow-run-resource-model] 打断面窗口实例补释：消费方 = cancelBackground /
    * disposeAllRecords 的立即打断路径——被取消回合不再有回合结束记录（回合身份已废弃，迟到
    * 应答按迟到丢弃，settleTurn 不可达），其窗口实例若不在此释放，cancel 中断的
-   * record 在续聊/归档前会一直持有薄壳（G1：回合已死、进程常驻）。释放与引擎停回合链
-   * （killRecordChildWithEscalation）正交：薄壳 dispose 收割自身进程组，record 侧
+   * 子代理在续聊/归档前会一直持有薄壳（G1：回合已死、进程常驻）。释放与引擎停回合链
+   * （killRecordChildWithEscalation）正交：薄壳 dispose 收割自身进程组，子代理侧
    * 镜像记录不受影响；续聊 revive 的新回合经回合窗口解析单点重新创建实例（respawn）。
    * fire-and-forget（同步打断链无 await 位；disposeAll 失败收集留痕不抛）。
    */

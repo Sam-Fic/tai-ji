@@ -31,7 +31,7 @@ import type { Workflow2Engine } from "@zhushanwen/subagent-core/workflow2";
 
 const logger = getLogger("workflow2-commands");
 
-/** requestId 文件名白名单（与 core record id 白名单同式）：非白名单值不落盘（防路径穿越）。 */
+/** requestId 文件名白名单（与 core 子代理 id 白名单同式）：非白名单值不落盘（防路径穿越）。 */
 const REQUEST_ID_PATTERN = /^[\w-]{1,128}$/;
 
 /** 补全列表的 lifecycle 分组序（api.md：running → interrupted → terminal）。 */
@@ -212,7 +212,7 @@ export function registerWorkflow2Commands(pi: ExtensionAPI): void {
  * - `workflow-run`：requestId 过白名单、恰好只有 runId、provider/modelId 齐备——
  *   本模块消费（wf2 引擎 setModel；非 wf2 形态的 runId 走 invalid_params 信封）。
  * - `delegate`：其余一切形态（subagentId 域、二选一违约、requestId 缺失/非法、
- *   JSON 畸形）交 subagent-model.ts 的 runSubagentModelRpc——那边是 record 域与
+ *   JSON 畸形）交 subagent-model.ts 的 runSubagentModelRpc——那边是子代理域与
  *   错误 envelope 的单实现，重复一份校验就会再度分裂出两套回执语义。
  */
 type SubagentModelClassification =

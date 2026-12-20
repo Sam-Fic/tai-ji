@@ -1119,7 +1119,7 @@ describe('跨写通道占用竞态：创建实例与通用保存对同一 base i
   /**
    * 真实 ConfigService：真实实例 store + 真实 auth.json；凭据写通道 = 写 auth.json（生产
    * AuthService.saveCredential 的同款落点）。configStore 用桩：setProvider 路径只读到
-   * 「无既有条目」，载荷只带 apiKey 时不物化 models.json 条目（与通用保存的真实行为一致）。
+   * 「无既有条目」，载荷只带 apiKey 时不落盘 models.json 条目（与通用保存的真实行为一致）。
    */
   function makeConfigService(instancesStore: ConstructorParameters<typeof ConfigService>[8] = store): ConfigService {
     const service = new ConfigService(

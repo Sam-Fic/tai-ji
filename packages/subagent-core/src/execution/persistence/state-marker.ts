@@ -12,7 +12,7 @@
 // 本文件的 readBinding 只剩写侧 merge-or-create 消费（subagent-store-terminal 的
 // persistSettleSnapshot / updateBinding）；binding 写点（spawn 回填 / settle 快照
 // / reopen）仍在，写点退场是后续批次。`.state`/`.finalized`/`.cancelled` 落定 sidecar
-// 全族已退场（③）——落定由 `record-settled` / `record-turn-ended` 事件帧承载，
+// 全族已退场（③）——落定由 `record-settled` / `record-turn-ended` 事件承载，
 // BindingMarker 只剩内存落定词汇（折叠派生视图 stateMarkerFromFold 的产物形态）。
 //
 // 清理：`.binding` 随子代理会话文件族归删主会话级联删除（runtime
@@ -50,7 +50,7 @@ export type SettlementVocabulary = "idle" | "finalized" | "cancelled";
 /**
  * 内存落定词汇（折叠派生视图 {@link ../subagent-store-rebuild.stateMarkerFromFold} 的产物
  * 形态——`.state` sidecar 已退场，落定由 `record-settled` / `record-turn-ended`
- * 事件帧承载，本类型不再是磁盘格式；现役产物只含 status:"idle" 形态）。
+ * 事件承载，本类型不再是磁盘格式；现役产物只含 status:"idle" 形态）。
  */
 export interface BindingMarker {
   status: SettlementVocabulary;
@@ -62,11 +62,11 @@ export interface BindingMarker {
 
 
 // ============================================================
-// record 绑定 sidecar（UF-1：宿主侧 id→file 映射的写读）
+// 子代理绑定 sidecar（UF-1：宿主侧 id→file 映射的写读）
 // ============================================================
 
 /**
- * 绑定 sidecar 载荷（v1）。字段集 = subagent-store 磁盘重建 light record 所需的
+ * 绑定 sidecar 载荷（v1）。字段集 = subagent-store 磁盘重建 light 子代理所需的
  * 全部身份域（IdentityHeaderRecon 派生视图源）+ 对话形态域（turn）。
  * undefined 字段经 JSON.stringify 自然缺省（读侧检查归一）。
  * [modeless 波1] chatMode 字段停写删除（legacy binding 残留键读侧自然忽略——
@@ -78,7 +78,7 @@ export interface RecordBinding {
   subagentId: string;
   /** 根 Pi session id（session 隔离过滤与归属校验用；initSession 前的异常窗口 undefined）。 */
   mainSessionId?: string;
-  /** 直接父 record id（跨层归属校验用；顶层 undefined）。 */
+  /** 直接父子代理 id（跨层归属校验用；顶层 undefined）。 */
   parentSubagentId?: string;
   /** 递归深度（顶层 0）。 */
   depth: number;
@@ -101,24 +101,24 @@ export interface RecordBinding {
    * 来源身份（H2 S3 修复：引擎子文件身份侧 origin 透传）。undefined（存量 binding）
    * = "tool" 语义，消费方零迁移——engine-CLI 化后子 session 文件无 identity entry，
    * 本 sidecar 是磁盘重建侧 origin 过滤（subagents list / TUI overlay）的唯一承载，
-   * 漏本字段则收尾/重启后 workflow record 逃过派生视图过滤（Gate B S3 FAIL 根因）。
+   * 漏本字段则收尾/重启后 workflow 子代理逃过派生视图过滤（Gate B S3 FAIL 根因）。
    */
   origin?: SubagentOrigin;
   /**
    * origin="workflow" 时所属 workflow run id；tool 来源恒缺省。W2/W3 run 视图按
-   * collectRecordsByParentRunId 从本字段回查本 run 的 record 集。
+   * collectRecordsByParentRunId 从本字段回查本 run 的子代理集。
    */
   parentRunId?: string;
   /**
    * [W0 / D1] origin="workflow" 时在 run 内的步骤索引（与 origin/parentRunId 同族
    * 身份域）。undefined（存量 binding / tool 来源）= 不派生（读侧检查归一）；
-   * identityFromBinding 重建路径据此恢复，漏本字段则重启后 record 无 stepIndex
+   * identityFromBinding 重建路径据此恢复，漏本字段则重启后子代理无 stepIndex
    * （run 视图关联键静默缺失——同族字段漏派生事故先例 H2 S3）。
    */
   stepIndex?: number;
   /**
    * 终态 usage 快照（[H2 A3]，终态写点 Step3a 随 .state 同步更新 binding）：
-   * totalTokens/turns/endedAt 三字段的 record 终值。light 列表侧据此恢复 usage
+   * totalTokens/turns/endedAt 三字段的子代理终值。light 列表侧据此恢复 usage
    * （子文件无 identity entry，全量重建侧不可用；round 补派生同款先例）。
    * undefined（存量 binding / 非终态写点）= 不派生（读侧检查归一）。
    */
@@ -137,7 +137,7 @@ export interface RecordBinding {
   reopenGeneration?: SubagentReopenGeneration;
   /**
    * [§3.2.6 / u-foundation 类型范围] 对话记录指针（引擎中立判别联合，pi=sessionFile /
-   * zcode=sessionId+dbPath）——binding 是锚的持久化承载面之一（内存 record 同名
+   * zcode=sessionId+dbPath）——binding 是锚的持久化承载面之一（内存子代理同名
    * 字段 + 主 session entry engineHandle.sessionRef 为另两面）。undefined（存量
    * binding / spawn 窗口期）= 锚未回填，读侧不参与重建（U6 续聊链接线消费）。
    */
@@ -169,7 +169,7 @@ export function zcodeAnchorBasePath(ref: { sessionId: string; dbPath: string }):
 }
 
 /**
- * 写 record 绑定 sidecar（原子写：独占创建 tmp → rename 覆盖目标）。
+ * 写子代理绑定 sidecar（原子写：独占创建 tmp → rename 覆盖目标）。
  *
  * 大多数调用点（spawn 回填点 / settle 快照）是 best-effort 记录侧：I/O 失败只 warn
  * 不抛——绑定缺失只影响跨重启恢复能力，不得影响当前进程的派发推进。失败经返回值
@@ -237,7 +237,7 @@ function isAbandonedTurnMarkShape(v: unknown): v is SubagentAbandonedTurnDiskMar
  * 失败（非 ENOENT）/解析失败时不回落旧名（损坏即无绑定，不静默换源）。
  *
  * 返回 undefined：文件缺失（新旓名都不在）/ JSON 损坏 / 版本不识别 / 关键身份域缺失或类型非法
- * （subagentId/agent/task/startedAt 是重建 light record 的最低要求，残缺载荷
+ * （subagentId/agent/task/startedAt 是重建 light 子代理的最低要求，残缺载荷
  * 拒绝重建——与 rebuildEntryRecord 的损坏 entry 跳过语义同向，不把损坏残留误判成
  * 可恢复身份）。可选域（mainSessionId/parentSubagentId/turn/thinkingLevel）类型非法
  * 时归一 undefined，不影响整体判读。
@@ -263,7 +263,7 @@ export function readBinding(sessionFile: string): RecordBinding | undefined {
     try {
       raw = fs.readFileSync(`${sessionFile}${LEGACY_BINDING_SIDECAR_EXT}`, "utf-8");
     } catch {
-      // 旧名也缺 = 真「无绑定」（正常——未回填 sessionFile 的 record 无绑定）。
+      // 旧名也缺 = 真「无绑定」（正常——未回填 sessionFile 的子代理无绑定）。
       return undefined;
     }
   }
@@ -328,7 +328,7 @@ function normalizeLegacyBindingKeys(raw: Record<string, unknown>): Record<string
 }
 
 /**
- * 身份必填域检查 + 映射（subagentId/agent/task/startedAt 是重建 light record 的最低
+ * 身份必填域检查 + 映射（subagentId/agent/task/startedAt 是重建 light 子代理的最低
  * 要求，残缺载荷拒绝重建）。检查表达式自 readBinding 原样搬移：短路
  * 求值顺序与判读结果逐字节等价（C-data-20 解析权威）；校验通过后在本函数内完成
  * 必填域收窄映射（抽成纯布尔检查会丢失调用方的 TS 属性收窄）。
@@ -390,7 +390,7 @@ function normalizeOptionalBindingFields(
     slug: strOr(parsed.slug, ""),
     turn: numOrUndefined(parsed.turn),
     // [R4/D6-③] model 空串归一缺席：undefined/缺省/""（存量 binding 空串残留）→
-    // undefined = 用户未指定——空串若回流进 record，「压掉 defaultModelSelection」
+    // undefined = 用户未指定——空串若回流进子代理，「压掉 defaultModelSelection」
     // 经 taskSpec 空串带键路径静默回归（禁空串哨兵，持久化读写两侧纪律）。
     model: modelOrUndefined(parsed.model),
     thinkingLevel: strOrUndefined(parsed.thinkingLevel),

@@ -86,7 +86,7 @@ const VERT_CENTER_DIVISOR = 2;
 /** spinner 帧切换粒度（与 Date.now() 配合选帧）。 */
 const SPINNER_FRAME_MS = 250;
 /**
- * [perf] 同帧 records 共享窗口（swf-perf-impl cleanup TC3/IF3/DM5）。
+ * [perf] 同帧子代理共享窗口（swf-perf-impl cleanup TC3/IF3/DM5）。
  * 250ms 动画帧内 hasRunning 与 buildLines（含 detail 路径 children 计算）各自
  * collectRecords(LIST_LIMIT) 全量合并扫描（内存 running + 磁盘 light 重建）——帧内合一。
  * 取值 50：须 < store 事件 debounce 120ms（事件驱动渲染大概率 TTL 已过走新鲜扫描）
@@ -103,7 +103,7 @@ const TITLE_RIGHT = "Detail";
 /**
  * 全屏带框左右分屏 list 组件。
  *
- * 不缓存行（render 每次重建；records 经 collectRecordsFrame 帧缓存拉取——TTL 50ms 内
+ * 不缓存行（render 每次重建；子代理经 collectRecordsFrame 帧缓存拉取——TTL 50ms 内
  * 同帧共享一份，保证 store 变化后刷新由 TTL/事件 debounce 兜底，见 FRAME_TTL_MS）。
  * 缓存的是「上次 render 的 width×rows」（用于 invalidate 后强制重建）。
  */
@@ -113,7 +113,7 @@ export class SubagentsListComponent implements Component {
   private closeFn: () => void = () => {};
   /** 动画 timer 句柄（dispose 兜底清理）。 */
   private animTimer: ReturnType<typeof setInterval> | undefined;
-  /** [perf] 帧缓存：TTL 内复用同一份 records（collectRecordsFrame，TC3/IF3/DM5）。 */
+  /** [perf] 帧缓存：TTL 内复用同一份子代理（collectRecordsFrame，TC3/IF3/DM5）。 */
   private frameRecords: SubagentView[] | undefined;
   private frameAt = 0;
 
@@ -137,13 +137,13 @@ export class SubagentsListComponent implements Component {
     this.animTimer = timer;
   }
 
-  /** 是否有 running record（动画 timer 据此决定是否刷新）。 */
+  /** 是否有 running 子代理（动画 timer 据此决定是否刷新）。 */
   hasRunning(): boolean {
     return this.collectRecordsFrame().some((r) => r.status === "running");
   }
 
   /**
-   * [perf] 帧缓存读取（TC3/IF3/DM5）：TTL（FRAME_TTL_MS=50ms）内复用同一份 records，
+   * [perf] 帧缓存读取（TC3/IF3/DM5）：TTL（FRAME_TTL_MS=50ms）内复用同一份子代理，
    * 过期/未缓存则调 service.collectRecords 刷新 {frameRecords, frameAt}。
    * hasRunning / handleInput / buildLines / buildDetailContent(children) 四个消费点统一走这里。
    * invalidate() 刻意不清帧缓存：invalidate 在 timer 序列（hasRunning→invalidate→requestRender）
@@ -224,7 +224,7 @@ export class SubagentsListComponent implements Component {
    * 分三个分支（基于内框尺寸）：
    *   1. 终端太矮（< MIN_TERM_ROWS）→ 紧凑提示，不画框
    *   2. 空列表 → 紧凑小框（不填满全屏）
-   *   3. 有 records → 分屏满屏框（detailMode 控制右侧预览 vs 完整翻屏，不再切全屏页）
+   *   3. 有子代理 → 分屏满屏框（detailMode 控制右侧预览 vs 完整翻屏，不再切全屏页）
    */
   private buildLines(width: number, rows: number): string[] {
     // 内框尺寸（减去左右 1 列 + 顶底 1 行的视觉边距）
@@ -241,7 +241,7 @@ export class SubagentsListComponent implements Component {
       // 真正的空列表（无任何 subagent）→ 紧凑小框
       innerLines = this.renderEmptyBox(innerWidth);
     } else {
-      // 有 records（即使 filter 无匹配，也保留分屏布局——只清空左右内容区）
+      // 有子代理（即使 filter 无匹配，也保留分屏布局——只清空左右内容区）
       this.state.selectedIdx = Math.min(this.state.selectedIdx, Math.max(0, records.length - 1));
       innerLines = this.renderSplitBox(records, innerWidth, innerRows);
     }
@@ -406,7 +406,7 @@ export class SubagentsListComponent implements Component {
         + b(t, "┬") + segFillColored(rightTitleStyled, dash(t), rightWidth) + b(t, "┤"),
     );
 
-    // body：左列 record 列表 + 右列（预览 or 完整翻屏）
+    // body：左列子代理列表 + 右列（预览 or 完整翻屏）
     const { leftLines, rightLines } = this.splitBoxBodyLines(records, selectedFull, inDetail, leftWidth, rightWidth, bodyH, detailContent);
     const bodyRows = Math.max(leftLines.length, rightLines.length, bodyH);
     for (let i = 0; i < bodyRows; i++) {
@@ -447,11 +447,11 @@ export class SubagentsListComponent implements Component {
   }
 
   /**
-   * 左列：record 列表（带视口窗口）。阶段 2（detailMode）时非锚定行 dim，锚定行用 ▶。
+   * 左列：子代理列表（带视口窗口）。阶段 2（detailMode）时非锚定行 dim，锚定行用 ▶。
    *
-   * 视口窗口 [startIdx, startIdx+count)：record 数超过 bodyH 时只渲染选中行附近的窗口，
+   * 视口窗口 [startIdx, startIdx+count)：子代理数超过 bodyH 时只渲染选中行附近的窗口，
    * 保证 leftLines.length <= bodyH → bodyRows = bodyH 恒定 → 帧行不溢出终端。
-   * 溢出会导致 overlay 无法清屏，残留旧帧行（递归场景 record 多，必然触发）。
+   * 溢出会导致 overlay 无法清屏，残留旧帧行（递归场景子代理多，必然触发）。
    * 窗口由 renderSplitBox 按 selectedIdx 居中算定，此处只做切片渲染。
    */
   private renderLeftColumn(records: SubagentView[], width: number, startIdx: number, count: number): string[] {
@@ -488,7 +488,7 @@ export class SubagentsListComponent implements Component {
     return lines;
   }
 
-  /** 右列：选中 record 的预览（阶段 1）。bodyH 截断防小终端溢出（见 renderSplitBox 不变量）。 */
+  /** 右列：选中子代理的预览（阶段 1）。bodyH 截断防小终端溢出（见 renderSplitBox 不变量）。 */
   private renderRightPreview(record: SubagentView | null, width: number, bodyH: number): string[] {
     const t = this.theme;
     if (!record) return [t.fg("dim", "(no record selected)")];
@@ -512,7 +512,7 @@ export class SubagentsListComponent implements Component {
     ));
     // 完整 id(含 background 时间戳): cancel/read session file 需精确引用. 左列只显示短编号.
     lines.push(truncLine(t.fg("dim", `id: ${record.id}`), width));
-    // 层级：父 subagent（顶层显示 root）——不需要外部数据，record 自带 parentSubagentId。
+    // 层级：父 subagent（顶层显示 root）——不需要外部数据，子代理自带 parentSubagentId。
     lines.push(truncLine(
       t.fg("dim", `parent: ${record.parentSubagentId ? shortId(record.parentSubagentId) : "(root)"}`),
       width,
@@ -623,7 +623,7 @@ export class SubagentsListComponent implements Component {
       : "");
 
     // 层级信息（方案 B）：parent + children，让递归链可追溯。
-    // parent 不需外部数据；children 需查同 session 的 record（collectRecords 有磁盘缓存，开销可接受）。
+    // parent 不需外部数据；children 需查同 session 的子代理（collectRecords 有磁盘缓存，开销可接受）。
     const parentLabel = record.parentSubagentId ? shortId(record.parentSubagentId) : "(root)";
     content.push(truncLine(t.fg("dim", `parent: ${parentLabel}`), width));
     const childIds = this.collectRecordsFrame()
@@ -728,7 +728,7 @@ export class SubagentsListComponent implements Component {
   }
 }
 
-/** 计算 record 已耗时秒（endedAt 优先，否则 now - startedAt）。
+/** 计算子代理已耗时秒（endedAt 优先，否则 now - startedAt）。
  *  委托给 Core 层共享 helper computeElapsedSeconds，消除发散。 */
 function elapsedSec(r: SubagentView): number {
   return computeElapsedSeconds(r);

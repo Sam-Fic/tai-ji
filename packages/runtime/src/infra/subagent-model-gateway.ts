@@ -41,7 +41,7 @@ const RESULT_FILE_MAX_BYTES = 256 * 1024
 const CHANNEL_ERROR_CODE = 'subagent_model_switch_channel_failed'
 
 /**
- * 目标 id 白名单：`[\w-]{1,128}`（与 core record id 白名单同式——runId/subagentId 来自
+ * 目标 id 白名单：`[\w-]{1,128}`（与 core 子代理 id 白名单同式——runId/subagentId 来自
  * wire payload，进文件系统路径前防穿越；生产源（sa-uuid / wf-id）字符集 ⊆ 白名单）。
  */
 const TARGET_ID_PATTERN = /^[\w-]{1,128}$/
@@ -416,21 +416,21 @@ function anchorMainSessionId(parsed: unknown): string | undefined {
 }
 
 /**
- * record / run 事件文件首帧的 mainSessionId 读取（会话归属精确判定锚；subagentId 侧
+ * 子代理 / run 事件文件首帧的 mainSessionId 读取（会话归属精确判定锚；subagentId 侧
  * = D3-A4 缺陷修复，runId 侧 = dmg-r2-5 缺陷修复，同一形态）。按 createdType 过滤
  *（subagent 侧 = 'subagent-created'，run 侧 = 'run.created'——workflow2 域自有词汇不在改名范围）多行扫描取值，不假设固定行号。只读文件头 4KB
  * 窗口；created 帧行自身超窗时（run-created 帧 scriptSource 全文 / subagent-created 帧
  * task 全文可达数十 KB——mainSessionId 不保证在载荷前部：subagent-created 帧字段序
  * task 在锚之前，buildCreatedEventPayload 实装）按行尾补读延伸该行后正常 parse。
  * legacyCreatedType = 旧帧名兼容读（[Batch D] 改名前存量事件文件的 created 帧名
- * 'record-created'；新写侧只产出新名），可选——只影响首帧命中判定。
+ * 'record-created'；新写侧只产出新名），可选——只影响首事件命中判定。
  * 窗口内无 created 帧或解析失败返回 undefined（缺失语义归调用方裁决——subagentId 侧
  * 归未命中，runId 侧回落目录存在性）；坏行（半写 / 超上界巨行）warn 留痕后同判
  * 无锚（见 parseTruncatedAnchorLine）。命中首个 created 帧即返回（root 缺失亦终止
  * 扫描——created 帧恒在文件头部，无后续可扫）。
  */
 function readEventsMainSessionId(eventsFile: string, createdType: string, legacyCreatedType?: string): string | undefined {
-  // 常规文件前置（同 readWorkflow2JournalMainSessionId——records 目录同名 FIFO 的
+  // 常规文件前置（同 readWorkflow2JournalMainSessionId——子代理目录同名 FIFO 的
   // 挂死面同族，shared regular-file 原语）。打开失败 / 非常规文件归无锚
   // （调用方按未命中裁决——读侧不抛，检查读不炸扫描链）。
   let fd: number
@@ -460,7 +460,7 @@ function readEventsMainSessionId(eventsFile: string, createdType: string, legacy
 export function createSubagentModelSwitchGateway(deps: SubagentModelGatewayDeps): SubagentModelSwitchGateway {
   /**
    * 目标 → session 元数据（id + cwd 数据根）解析；解析不到 undefined（信封缺省语义）。
-   * 定位锚与覆盖查询（model-override-query）同源：subagentId = records 目录事件文件存在
+   * 定位锚与覆盖查询（model-override-query）同源：subagentId = 子代理目录事件文件存在
    * 性（manifest 对偶，D3 落点；subagentEventsPath 自带 id 白名单防穿越）+ created 帧
    * mainSessionId 精确归属；runId = 该 session workflow runs 目录内 journal 存在性 +
    * 首帧 mainSessionId 精确归属（[session-store-layout-inversion D2/D3] 分区键即
@@ -491,10 +491,10 @@ export function createSubagentModelSwitchGateway(deps: SubagentModelGatewayDeps)
           // 归属判定 = created 帧 mainSessionId 精确匹配（D3-A4 缺陷修复：
           // recordsDir 由 cwd 派生、多会话共享同一目录——目录存在性只作快速过滤，
           // 首个命中会把请求路由到非归属会话的 pi 进程，宿主归属校验拒绝）。
-          // [Batch D 兼容读] 第二参 = 旧帧名 record-created（改名前存量事件文件）。
+          // [Batch D 兼容读] 第二参 = 旧事件名 record-created（改名前存量事件文件）。
           return readEventsMainSessionId(eventsFile, 'subagent-created', 'record-created') === s.id
         } catch {
-          return false // 非法 record id = 白名单拒绝 = 未命中（检查读侧不抛）
+          return false // 非法子代理 id = 白名单拒绝 = 未命中（检查读侧不抛）
         }
       })
     }

@@ -1336,7 +1336,7 @@ export class SessionMessageHandler {
   }
 
   // engine-provider-unification D5：per-engine 默认模型偏好写入（写入校验 + 同锁 RMW 在
-  // session-records；reply 回显 engineId/modelRef——mutation 分支二原样存储）
+  // session-子代理；reply 回显 engineId/modelRef——mutation 分支二原样存储）
   private async handleSessionSetSubagentEngineDefaultModel(msg: Extract<ClientMessage, { type: 'session.setSubagentEngineDefaultModel' }>, ws: WsType): Promise<void> {
     const { engineId, modelRef } = msg.payload
     await this.ctx.sessionService.setSubagentEngineDefaultModel(engineId, modelRef)
@@ -1391,7 +1391,7 @@ export class SessionMessageHandler {
   }
 
   /** workflow 生命周期操作（tray-panel-interact §3.3 D4：abort 与 resume 同款转发通道——
-   *  action 经 payload 原样透传，runtime 侧零分支；差异全在 session-records 的
+   *  action 经 payload 原样透传，runtime 侧零分支；差异全在 session-子代理的
    *  `/workflows <action> <runId>` 拼串（命令轮无模型调用，resume 资格归扩展侧）。 */
   private async handleSessionWorkflowAction(msg: Extract<ClientMessage, { type: 'session.workflowAction' }>, ws: WsType): Promise<void> {
     await this.ctx.sessionService.workflowAction(msg.payload.sessionId, msg.payload.action, msg.payload.runId)
@@ -1661,7 +1661,7 @@ export class SessionMessageHandler {
    * client.ack（chat-log api.md「命令」节）：消费方回水位（无 reply）。
    *
    * [chat-log conflation-ack] 路由到 bus 出站合并层：更新该连接的已 ack 水位，追平扣留
-   * 起点时只放行该连接被合并的同块 delta 批。合并判据 = ack 事实（`已 ack 水位 < 该批产生时的 record
+   * 起点时只放行该连接被合并的同块 delta 批。合并判据 = ack 事实（`已 ack 水位 < 该批产生时的子代理
    * seq`），零定时器 / 零延迟窗口（ADR-0190）。
    */
   private async handleClientAck(msg: Extract<ClientMessage, { type: 'client.ack' }>, ws: WsType): Promise<void> {

@@ -105,7 +105,7 @@ export interface EngineRunContext {
    */
   sessionDir?: string;
   /**
-   * 宿主派发时已确定的 subagent session 文件绝对路径（record.sessionFile，pi record
+   * 宿主派发时已确定的 subagent session 文件绝对路径（record.sessionFile，pi 子代理
    * 创建时即生成）——经 wire ctx.sessionFile 送达 pi 引擎：fresh run（无 resume 锚）
    * 组装 `--session <path>`，使 sessionFile 发起即已知（运行中读取历史可用）。
    * resume 回合仍以 resume 锚的 sessionFile 为准。zcode 等不消费该字段的引擎忽略。
@@ -113,7 +113,7 @@ export interface EngineRunContext {
    */
   sessionFile?: string;
   /**
-   * [D4 record 身份信封] 协议 `run.params.ctx.identity` 的宿主侧值（唯一构造点 =
+   * [D4 子代理身份信封] 协议 `run.params.ctx.identity` 的宿主侧值（唯一构造点 =
    * `identityEnvelopeOf`）——引擎据此写任务子进程身份 env 的 slug / startedAt。
    */
   identity?: {
@@ -131,8 +131,8 @@ export interface EngineRunContext {
   /**
    * [W3 v1.x → H1 U6 终态] 会话形态参数（协议 run.params.resume 的 EngineRunContext
    * 承载位，键已随 U6 键切换从 `chat` 泛化为 `resume`）：
-   *   - subagentId：core 预建 record 的关联键（引擎据此上报 childSpawned/childStateChanged
-   *     的 record 键形态与 handle 锚定）——会话形态回合（message 续聊回合，task.conversation
+   *   - subagentId：core 预建子代理的关联键（引擎据此上报 childSpawned/childStateChanged
+   *     的子代理键形态与 handle 锚定）——会话形态回合（message 续聊回合，task.conversation
    *     协议键已随 modeless 波2 删除）必传；
    *   - resume：续聊锚点（record.sessionFile 续写原文件；pi 消费
    *     sessionRef.sessionFile——对照协议化设计前 SpawnResumeOpts.sessionFile 的锚点面）。
@@ -151,7 +151,7 @@ export interface EngineRunContext {
  *
  * handle 语义（设计 §3.3.5 run 错误语义三条）：prepare 期错误（credential_missing /
  * model_not_available / prompt_too_large）在进程创建前 reject、不产生 handle；运行中
- * 失败不 reject——合成 error outcome + 正常 handle 返回（record 必须收尾）；abort 走
+ * 失败不 reject——合成 error outcome + 正常 handle 返回（子代理必须收尾）；abort 走
  * 完杀链后同前（exitCode=null + error 含杀链标记）。
  */
 export interface EngineRunResult {
@@ -261,7 +261,7 @@ export interface EnginePort {
    *
    * 错误语义：翻译不可达（目标通道缺失 / 模型无等价）同步 throw = 显式失败
    * （首败即停，错误自带恢复指引），禁静默回落、禁伪造兜底。消费点：
-   * resolveIdentityForRoute 四层解析后、validateModel 与 record stamp 前——record/
+   * resolveIdentityForRoute 四层解析后、validateModel 与子代理 stamp 前——子代理/
    * 上报侧呈现实际发给引擎的 ref（UI 跟随事实）。
    */
   translateModelRef?(modelRef: string): string;
@@ -353,12 +353,12 @@ export function staticModelListOf(
 }
 
 /**
- * [D4] record → 身份信封（宿主侧**唯一构造点**）：引擎把它整封写进任务子进程的
+ * [D4] 子代理 → 身份信封（宿主侧**唯一构造点**）：引擎把它整封写进任务子进程的
  * 身份 env（SDK `SUBAGENT_IDENTITY_ENV` 的 slug / startedAt / mode）。
  *
  * 三处 run 组装点（workflow 派发 / 会话回合 / chat 回合）共用本函数——身份字段的取值
  * 口径只有一处，避免「某条派发链漏填某个键 → 该链的子代理身份条目缺字段」。
- * `slug` 空串不上 wire（record 允许空 slug）；`startedAt` 是 record 不变式字段，恒有值。
+ * `slug` 空串不上 wire（子代理允许空 slug）；`startedAt` 是子代理不变式字段，恒有值。
  * [Batch B-4] mode 段随 wire identity.mode 退役删除。
  */
 export function identityEnvelopeOf(record: {

@@ -355,7 +355,7 @@ export function useSubagentModel() {
  * 派发期模型来源展示三元组（SubagentTab header 消费）：触发器 title（切换指引 +
  * 当前实际盖章 ref 全值——标签可能被截断）、来源标注文案、来源完整语义 title。
  * 来源字段 = record.modelSource（spawn 时点标注，与 modelOverride/热切正交；
- * undefined = 存量 record 无字段，三元组全 undefined，消费方不展示）。
+ * undefined = 存量子代理无字段，三元组全 undefined，消费方不展示）。
  */
 export function useSubagentModelSourceBadge(
   record: ComputedRef<Subagent | null>,

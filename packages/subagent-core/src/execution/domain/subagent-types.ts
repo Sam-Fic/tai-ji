@@ -1,6 +1,6 @@
 // src/execution/domain/subagent-types.ts
 //
-// [§2.4 类型归位 第一批] record 域的**状态与身份词汇**（原定义在
+// [§2.4 类型归位 第一批] 子代理域的**状态与身份词汇**（原定义在
 // `execution/assembly/types.ts`，属「领域概念住在应用层目录」的错位）。
 //
 // 归位口径（登记 §2.4 已裁决）：类型若是「业务不变量与业务语言的载体、且不依赖任何
@@ -13,7 +13,7 @@
 // 退役词表删除（字段删除 + 消费分支收编，见 subagent-actions-core mapExternalState 删除段）。
 //
 // 现状：`execution/assembly/types.ts` 不再 re-export 本文件——领域词汇的权威路径 =
-// execution/domain/，消费方 import 直达本文件；record 聚合（SubagentState）在同
+// execution/domain/，消费方 import 直达本文件；子代理聚合（SubagentState）在同
 // 目录 subagent-model.ts。
 //
 // 依赖方向：本文件零内部依赖（只用 TS 内置与 SDK 类型），不得 import assembly 或
@@ -46,11 +46,11 @@ export type SubagentStatus = "running" | "idle";
 
 /**
  * record 来源身份（H2 W1，设计 subagent-workflow-record-unification §3.3 D1 建议新增）：
- *   "tool"     — 主 agent 经 subagent 工具手动派发（现状全部 record）；
+ *   "tool"     — 主 agent 经 subagent 工具手动派发（现状全部子代理）；
  *   "workflow" — workflow 脚本内 agent() 调用派发（生产写入方 W2 executeWorkflowAgent 接线）。
- * 缺省语义 = "tool"：存量 record / 未传字段的 entry 反序列化产物一律视为手动派发，
+ * 缺省语义 = "tool"：存量子代理 / 未传字段的 entry 反序列化产物一律视为手动派发，
  * 四个派生视图消费方（subagent_manage action:'list' / renderer 侧栏计数 / renderer 后台工作指示 /
- * TUI /subagents）对缺省 record 的可见性与历史行为完全一致（零迁移）。
+ * TUI /subagents）对缺省子代理的可见性与历史行为完全一致（零迁移）。
  */
 export type SubagentOrigin = "tool" | "workflow";
 
@@ -110,8 +110,8 @@ export const CLOSED_REASONS: readonly SubagentClosedReason[] = [
  * `Exclude<WorkflowSettlementOutcome, "interrupted">` 派生别名取消——interrupted 已移出
  * WorkflowSettlementOutcome，Exclude 失去意义。本域（execution/subagent-record）词表改为独立
  * 实体字面量、与 WorkflowSettlementOutcome 解耦：设计 D2 只裁决了 run 域词表改名
- * （completed→done）与 call 级（run 域 agent-settled 帧）随改传导，未裁决
- * execution/subagent-record 域（Out of scope 射程外——本域 outcome 语义是 record
+ * （completed→done）与 call 级（run 域 agent-settled 事件）随改传导，未裁决
+ * execution/subagent-record 域（Out of scope 射程外——本域 outcome 语义是子代理
  * 终局形态，与 run 域 status/outcome 同词原则无涉），本域写入值保持不变。消费方
  * （project/list/notify 文案/渲染器）只读本字段，不再各自手写成败推导 switch。
  *
@@ -125,8 +125,8 @@ export const CLOSED_REASONS: readonly SubagentClosedReason[] = [
 export type TurnOutcome = "completed" | "failed" | "cancelled";
 
 /**
- * 对外派生视图的 outcome 联合：含历史 record（outcome 字段诞生前的存量数据）兼容态。
- * 派生视图层（projectSettlementOutcome 唯一出口）对无 outcome 字段的 closed record 按
+ * 对外派生视图的 outcome 联合：含历史子代理（outcome 字段诞生前的存量数据）兼容态。
+ * 派生视图层（projectSettlementOutcome 唯一出口）对无 outcome 字段的 closed 子代理按
  * deriveSettlementOutcome(closedReason, error) 兜底派生；"closed-legacy" 预留给连派生输入都
  * 不足以判读的存量形态，消费方必须处理该成员（不得因未知值崩溃）。
  */
@@ -136,7 +136,7 @@ export type SubagentProjectedOutcome = TurnOutcome | "closed-legacy";
 // SubagentStatus 两态（running/idle）——同事实双词表（state=active 与 status=running 同义）
 // 的冗余映射随 mapExternalState 一并删除（C-9 裁决）。
 // [Batch B-4 删除登记] ExecutionMode（唯一值 "background"，modeless 波5 已删 chat 模式）
-// 已删除：record.mode 字段 / created 帧载荷 mode 键 / wire identity.mode / 身份 env
+// 已删除：record.mode 字段 / created 事件载荷 mode 键 / wire identity.mode / 身份 env
 // PI_SUBAGENT_MODE 同批退役；存量磁盘 mode 键读侧自然忽略（多余 JSON 键无害）。
 
 /**
@@ -153,9 +153,9 @@ export type SubagentProjectedOutcome = TurnOutcome | "closed-legacy";
  *                                    的回合落定补写复用本值，清点事实落回合落定附注）
  *     interrupted-by-parent        — 编排性关闭打断在途回合（宿主 session fork/new 自动收尾）
  *     reopened                     — 锚失效带历史重开（§3.2.3 reopen 降级，epoch+1 的首回合）
- *   归档族（SubagentClosedReason 可写 6 值沿用 + disconnected 读侧兜底——历史帧解析放行的事实词）
+ *   归档族（SubagentClosedReason 可写 6 值沿用 + disconnected 读侧兜底——历史事件解析放行的事实词）
  *   迁移期旧值（completed / failed——旧推断值存储位退役中）
- *     历史帧解析按解析词表纪律放行；写侧产出随 u3 判定链接线改引擎原值后，双写期
+ *     历史事件解析按解析词表纪律放行；写侧产出随 u3 判定链接线改引擎原值后，双写期
  *     并行产出结束即删（§3.4「迁移完删旧值」——删除时撞类型错/测试红有既定归宿：
  *     本联合成员 + STOP_REASONS 成员 + ROUND_TERMINAL 旧展示断言同批清理）。
  *
@@ -198,7 +198,7 @@ export const TURN_TERMINAL_STOP_REASONS = ["stop", "error", "aborted"] as const 
 
 /**
  * [迁移期] 旧推断值 completed/failed（原 ROUND_TERMINAL 成员，[A-lite] 独立写入位）：
- * 存储位退役中——历史帧解析放行 + 双写期写侧兼容（u3 接线前现状写点仍产此值），
+ * 存储位退役中——历史事件解析放行 + 双写期写侧兼容（u3 接线前现状写点仍产此值），
  * 迁移完删旧值（§3.4，退役条件登记于 SubagentStopReason 类型注释）。
  */
 export const LEGACY_INFERRED_STOP_REASONS = ["completed", "failed"] as const satisfies readonly SubagentStopReason[];
@@ -232,11 +232,11 @@ export type SubagentReopenGeneration = number;
  * 放弃回合标记（§3.2.7 通知 gate ②判据，单槽）：abort（用户 cancel / 编排性关闭
  * 打断）时置为在途回合 {reopenGeneration, turn}；reopen（世代 +1）后残留标记自然失效（跨
  * 世代丢弃是去重语义的正确执行）。迟到回注判定**显式两步**（比较基准 =
- * record 当前世代 {@link SubagentReopenGeneration}，非标记槽世代）：①回注世代 ≠ record 当前世代 → 丢弃；
+ * 子代理当前世代 {@link SubagentReopenGeneration}，非标记槽世代）：①回注世代 ≠ 子代理当前世代 → 丢弃；
  * ②同世代且回注回合 ≤ 标记回合 → 丢弃；否则放行。
  * [Batch B-3 改名] 原名 SubagentAbandonedRoundMark（字段 round→turn）。
  */
-export interface SubagentAbandonedTurnMark { // oe-exempt:20260930:framework:领域值对象——record 回合弃置标记（§2.4 归位搬迁，非新增抽象）
+export interface SubagentAbandonedTurnMark { // oe-exempt:20260930:framework:领域值对象——子代理回合弃置标记（§2.4 归位搬迁，非新增抽象）
   readonly reopenGeneration: SubagentReopenGeneration;
   readonly turn: number;
 }
@@ -257,14 +257,14 @@ export interface ZcodeTranscriptRef { // oe-exempt:20260930:framework:领域值�
 /**
  * 对话记录指针（§3.2.6 引擎中立锚，判别联合以 engine 字段判别）：会话历史的物理
  * 定位。与 SDK 协议层 EngineHandleData.sessionRef 是同一概念的两层派生视图——传输层
- * 弱类型 Record<string,string>，领域层强类型判别联合。锚的可解析性表达资源维度
+ * 弱类型Record<string,string>，领域层强类型判别联合。锚的可解析性表达资源维度
  * （在 / 被回收），无独立字段；失效时 message 走 reopen 降级（§3.2.3）。
  */
 export type TranscriptRef = PiTranscriptRef | ZcodeTranscriptRef;
 
 /** alive marker：跨进程写权声明载体（写者 = 宿主进程；acquire/release 见
  *  alive-store 模块头；startedAt 仅载体字段，判活不消费——pid 单判据）。 */
-export interface AliveClaim { // oe-exempt:20260930:framework:领域值对象——record 存活标记（§2.4 归位搬迁，非新增抽象）
+export interface AliveClaim { // oe-exempt:20260930:framework:领域值对象——子代理存活标记（§2.4 归位搬迁，非新增抽象）
   readonly pid: number;
   readonly id: string;
   readonly startedAt: number;

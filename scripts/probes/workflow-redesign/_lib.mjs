@@ -90,7 +90,7 @@ function label(dirs) {
 /**
  * 宿主身份 env 消毒（探针自身运行在 subagent 进程内时必需）：剥掉全部跨进程身份
  * 贯穿键（PI_SUBAGENT_* / TAIJI_SUBAGENT_* / PI_SESSION_FILE / TAIJI_AGENT_*），
- * 防被测 pi 把自己当成派发子进程、record/journal 落进宿主会话树。
+ * 防被测 pi 把自己当成派发子进程、子代理/journal 落进宿主会话树。
  */
 function sanitizedEnv() {
   const env = {}
@@ -258,7 +258,7 @@ export async function waitForEvent(pi, runsDir, type, timeoutMs = 90000) {
   }, timeoutMs)
 }
 
-/** 主会话 session JSONL 全文（workflow-record / workflow-result 通知检索用）。 */
+/** 主会话 session JSONL 全文（workflow-子代理 / workflow-result 通知检索用）。 */
 export function sessionJsonlText(dirs) {
   const files = [];
   (function walk(dir) {

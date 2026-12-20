@@ -48,8 +48,8 @@ const logger = getLogger("subagents");
  *  跨进程传递，使主进程 /subagents 能看到完整递归树。
  *  语义：env 描述「子进程自己的身份」，不是父的身份（决策 1）。
  *  [MF-3] 第 4 个 env：真 ROOT 的 cwd（PI_SUBAGENT_ROOT_CWD）。worktree 模式下子进程 spawn cwd =
- *  checkout 路径，若按各自 cwd 编码落盘目录，深层 record 写到 enc(worktree) 段、ROOT 磁盘重建
- *  扫不到 → 全树可见性深度 ≥ 2 断裂。子进程经本 env 拿 ROOT cwd，sessions 与 records 两套目录
+ *  checkout 路径，若按各自 cwd 编码落盘目录，深层子代理写到 enc(worktree) 段、ROOT 磁盘重建
+ *  扫不到 → 全树可见性深度 ≥ 2 断裂。子进程经本 env 拿 ROOT cwd，sessions 与子代理两套目录
  *  统一编码在 enc(ROOT cwd) 段（与身份贯穿同构，见 session-runner 注入点）。
  *  [R1] 常量 SSOT 随消费主体（initSession/initExecContextBaseline/rootCwd 推导）自壳文件
  *  迁入本聚合并 export——壳经 import 消费（壳→聚合正向合法），禁聚合→壳反向 import（D4）。
@@ -200,13 +200,13 @@ export class SessionBaselines {
   private staleReadLoggedGeneration = -1;
 
 
-  /** 当前 Pi session ID（本进程 pi session，事件路由等用；record 过滤不用它）。initSession 时注入。 */
+  /** 当前 Pi session ID（本进程 pi session，事件路由等用；子代理过滤不用它）。initSession 时注入。 */
   private _sessionId: string | null = null;
 
   /** 主 session 文件（initSession 按值直传——jiti 多实例下闭包缓存不可靠，见 SessionInit 注释）。 */
   private _mainSessionFile: string | undefined;
 
-  /** 所属根 session ID（record 归属过滤用）。根进程 = sessionId（自己是 root）；
+  /** 所属根 session ID（子代理归属过滤用）。根进程 = sessionId（自己是 root）；
    *  子进程 = env PI_SUBAGENT_MAIN_SESSION_ID 贯穿的真 ROOT（initSession 读取）。
    *  与 sessionId 正交：sessionId 是本进程 pi session（事件路由等），mainSessionId 是所属根
    *  （collectRecords filter 用，与 createRegisteredRecord 的 mainSessionId 盖章同源——子进程
@@ -223,9 +223,9 @@ export class SessionBaselines {
   /** fork 深度基线（同 ALS 断裂问题：forkDepthAls.getStore() 兜底用）。根进程=0。 */
   private forkDepthBaseline = 0;
 
-  /** [MF-3] 所属根进程 cwd（sessions/records 落盘目录编码键）。
+  /** [MF-3] 所属根进程 cwd（sessions/子代理落盘目录编码键）。
    *  根进程=自身 cwd（构造时 init.cwd）；子进程=env PI_SUBAGENT_ROOT_CWD 贯穿的真 ROOT cwd。
-   *  worktree 模式下子进程 this.cwd 是 checkout 路径，若按它编码目录，深层 record 落到
+   *  worktree 模式下子进程 this.cwd 是 checkout 路径，若按它编码目录，深层子代理落到
    *  enc(worktree) 段、ROOT 扫描不到 → 全树可见性深度 ≥ 2 断裂（与 mainSessionId 同构）。 */
   private readonly _rootCwd: string;
 
@@ -246,8 +246,8 @@ export class SessionBaselines {
     this.deps = deps;
     this.uiRequestHandler = init.uiRequestHandler;
     // [MF-3] rootCwd env 推导随字段迁入（原壳构造器逻辑逐行等价）：读 env PI_SUBAGENT_ROOT_CWD
-    // （根进程无 env → init.cwd）。sessions 与 records 两套目录必须同源（同一 rootCwd），
-    // 否则 enc 段不变量断裂（只改其一会让同 record 的 session 文件与 manifest 分落两段，
+    // （根进程无 env → init.cwd）。sessions 与子代理两套目录必须同源（同一 rootCwd），
+    // 否则 enc 段不变量断裂（只改其一会让同子代理的 session 文件与 manifest 分落两段，
     // GC/重建互相找不到）——推导在构造期一次完成，壳经 this.rootCwd 读取。
     const envRootCwd = process.env[ENV_ROOT_CWD];
     this._rootCwd = envRootCwd && envRootCwd !== "" ? envRootCwd : init.cwd;
@@ -335,7 +335,7 @@ export class SessionBaselines {
     const envRoot = process.env[ENV_MAIN_SESSION_ID];
     this._mainSessionId = envRoot ?? init.sessionId;
     // workflow 域 run 状态目录锚（`<root>/<rootSid>/workflow/runs/`，分区键同
-    // record 域 store 目录的 resolveStoreMainSessionId——两域同树同键）。
+    // 子代理域 store 目录的 resolveStoreMainSessionId——两域同树同键）。
     setPiWorkflowMainSessionId(this._mainSessionId);
     this.initExecContextBaseline(envRoot, init.sessionId);
     // revive（dispose 的逆操作：/resume /fork /new 后复活）——壳 _disposed 旗标经 deps
@@ -346,10 +346,10 @@ export class SessionBaselines {
     this.deps.getStore().resume();
     this.deps.getNotifyHost().resume();
     // 孤儿终态恢复（放 initSession 末尾：setPi 已注入（appendEntry 可用）、
-    // mainSessionId 已建立（过滤当前根的 record）；单扫描者判据见 recoverOrphansIfRootProcess）
+    // mainSessionId 已建立（过滤当前根的子代理）；单扫描者判据见 recoverOrphansIfRootProcess）
     this.deps.recoverOrphans();
-    // 注册对账 sweep（须在孤儿恢复之后——孤儿恢复把「重启前在途」record 一律纠偏
-    // idle 等 revive（[U5/D4 MF-1]：磁盘重建单规则恒 idle）；sweep 再对终态 record
+    // 注册对账 sweep（须在孤儿恢复之后——孤儿恢复把「重启前在途」子代理一律纠偏
+    // idle 等 revive（[U5/D4 MF-1]：磁盘重建单规则恒 idle）；sweep 再对终态子代理
     // 补发注销落盘——「注销经对账 sweep 保证落盘」的编排点）。
     this.deps.runPendingReconcileSweep();
     // [M2] 组对账（§6.3 唯一非边沿入口，revive 链内旁挂一次）：fold 重建 + 同一 due

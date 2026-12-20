@@ -893,14 +893,14 @@ describe('guardOutboundPushFrame（push 通路检查纯函数）', () => {
     expect(warnSpy).toHaveBeenCalledOnce() // replaced 也记一条大帧告警
   })
 
-  it('record 类占位形态：tool_call_start 的 arguments 超限 → 类型保持 record {truncated,reason,originalBytes}', () => {
+  it('子代理类占位形态：tool_call_start 的 arguments 超限 → 类型保持子代理 {truncated,reason,originalBytes}', () => {
     const msg = makeToolCallStartFrame({ content: 'w'.repeat(5000), file_path: '/tmp/a.txt' })
     const r = guardOutboundPushFrame(msg, 's1', SMALL_OPTS_m2)
     expect(r.action).toBe('replaced')
     if (r.action !== 'replaced') return
     expect(r.fieldPaths).toEqual(['payload.entry.arguments'])
     const args = (r.message.payload as { entry: { arguments: Record<string, unknown> } }).entry.arguments
-    // record 契约保持：仍是 plain object，不谎报为其他类型
+    // 子代理契约保持：仍是 plain object，不谎报为其他类型
     expect(typeof args).toBe('object')
     expect(args['truncated']).toBe(true)
     expect(args['reason']).toBe('payload_too_large')

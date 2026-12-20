@@ -13,7 +13,7 @@ import type { SubagentView } from "@zhushanwen/subagent-core";
 // 常量
 // ============================================================
 
-/** list 收集的 record 上限（足够覆盖一个活跃 session）。factory/key/组件共用。 */
+/** list 收集的子代理上限（足够覆盖一个活跃 session）。factory/key/组件共用。 */
 export const LIST_LIMIT = 100;
 
 // ============================================================

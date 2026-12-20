@@ -190,7 +190,7 @@ export interface AgentCallOpts { // oe-exempt:20261023:framework:调用契约接
 // §3.4，ADR-0158]）：新写入方失败分类一律产 FailureCause（class×kind 封闭矩阵），
 // 「可重试」判定的现行承载 = FailureCause.retryable 三态 + retry-rules extension
 // verdict（§3.3.2 硬规则③）——execute-agent-call 重试矩阵已删（失败单次即终态），
-// 本词表不再有任何重试判定点。三值保留作旧 record 帧与历史 journal 的解析兼容：
+// 本词表不再有任何重试判定点。三值保留作旧子代理事件与历史 journal 的解析兼容：
 // stale_context（pi session context 被 compact/cancel/替换）/ schema_deterministic
 // （确定性 schema 失败）/ unknown（其余一切失败）。产出侧残留 = pi 引擎
 // output-collector（packages/pi-subagent-cli/）[D5-③ 改轨] 引擎送达错误码前缀确定性
@@ -259,7 +259,7 @@ export interface AgentResult { // oe-exempt:20261023:framework:执行结果载�
  * [subagent-observability §3.3.1/§3.3.8 P6] pi 接管三态（AgentOutcome.promptDisposition
  * 协议透传，经 outcomeToWorkflowResult 到本形态）。handled = 本条 prompt 未启动任何
  * run（被既有会话接管）——run 终局成员交付结算消费：被接管成员判 cancelled（未交付
- * 且非失败），agent-settled 帧跳写（resume 落重派集）；缺省 = 事实缺席（旧格式放行）。
+ * 且非失败），agent-settled 事件跳写（resume 落重派集）；缺省 = 事实缺席（旧格式放行）。
  */
   promptDisposition?: "started" | "queued" | "handled";
  /**
@@ -276,10 +276,10 @@ export interface AgentResult { // oe-exempt:20261023:framework:执行结果载�
  */
   sessionFile?: string;
  /**
- * [conformance MF-6] 本调用的 subagent record id（§7 M2 顺带项，修 RW §2.1 断链）：
- * workflow2 引擎把它经 StepDispatchResult.memberSubagentId 写进 journal step 帧，
+ * [conformance MF-6] 本调用的 subagent 子代理 id（§7 M2 顺带项，修 RW §2.1 断链）：
+ * workflow2 引擎把它经 StepDispatchResult.memberSubagentId 写进 journal step 事件，
  * GUI 成员详情入口（SubagentTab / AgentTabContent / WorkflowVizOverlayHost）据此定位
- * record——此前 AgentResult 不携带 record id，写点恒缺席。由 dispatch 链生产点从
+ * 子代理——此前 AgentResult 不携带子代理 id，写点恒缺席。由 dispatch 链生产点从
  * record.id 透传（非引擎协议字段，纯宿主侧载荷）；缺省 undefined = 旧调用方/失败
  * 早退形态（零迁移）。
  */
@@ -346,10 +346,10 @@ export interface ExecutionTraceNode { // oe-exempt:20261023:framework:追踪节�
   sessionFile?: string;
 }
 
-// [H2 W3] `live?: SubagentState` 字段已删除（设计 subagent-workflow-record-
+// [H2 W3] `live?: SubagentState` 字段已删除（设计 subagent-workflow-子代理-
 // unification.md D2：trace node 的 live 字段删除，只保留 result 终态摘要）。运行期
 // 实时进度改由 views 经 store 查询 collectRecordsByParentRunId(parentRunId) 订阅
-// 真实 record（origin:"workflow"），不再经 pump 旁路 progress record 挂载。
+// 真实子代理（origin:"workflow"），不再经 pump 旁路 progress 子代理挂载。
 
 /**
  * Trace.update 用的 patch（字段全可选）。

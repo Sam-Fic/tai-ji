@@ -73,10 +73,10 @@
 >   ②**自灭主判据改 stdio EOF**（stdin EOF/EPIPE），超时只对 **in-flight 反向请求**计时（env 改 `TAIJI_ENGINE_HOST_REQUEST_TIMEOUT_MS`），A8④ 补「静默长任务不被自灭」负向验收（ADR-0047 反向通道版）；
 >   ③**「孙进程零残留」限定范围**（一代子进程 + 组内后代；pi rpc-mode detached 后代按 §3.9 已接受代价，量级表述据实修正）；④conformance 静态断言加 allowlist（探测/收割命令例外）。
 >
-> - v11（2026-09-08，**分层拆分**）：设计层收敛后，按 dev-flow 分层把**实现级细节**下沉到 subagent-engine-protocolization.impl-plan.md（已删除，git 可追溯；实施细节现由代码承载）（帧字段级 JSON / env 键表与生成物名 / manifest 字段表 / pidfile 命名与清扫判据 / 自灭阈值 / conformance 断言形式 / W 单元领地与测试命令）；
+> - v11（2026-09-08，**分层拆分**）：设计层收敛后，按 dev-flow 分层把**实现级细节**下沉到 subagent-engine-protocolization.impl-plan.md（已删除，git 可追溯；实施细节现由代码承载）（事件字段级 JSON / env 键表与生成物名 / manifest 字段表 / pidfile 命名与清扫判据 / 自灭阈值 / conformance 断言形式 / W 单元领地与测试命令）；
 >   本文件保留决策、不变量、数据流、错误语义、验收场景与粗粒度拆分。R9 的实现级残留改在 plan §7.2 跟踪。
 > **分层声明（2026-09-08）**：本文件是**设计层**（决策 / 不变量 / 数据流 / 错误语义 / 验收场景 / 下一层拆分）。
-> **实现级细节（帧字段级 JSON、env 键表与生成物名、pidfile 命名与清扫判据、自灭阈值、conformance 断言形式、
+> **实现级细节（事件字段级 JSON、env 键表与生成物名、pidfile 命名与清扫判据、自灭阈值、conformance 断言形式、
 > 单元领地与测试命令）的 SSOT 已由代码承载（原下沉目标 subagent-engine-protocolization.impl-plan.md 已删除，git 可追溯）**。
 > 后续改动实现级细节直接改代码并以本文件对应章节为入口；本文件只在**决策或语义**变化时修订。
 
@@ -588,7 +588,7 @@ pi 依赖宿主服务侧更重——**两者拆分成本都不小**；zcode 仍�
 - **pi 实例构造点（代理形态）**：`subagent-service.ts:377` 的 `new PiEngine({getService})` 是字段初始化器（**构造期 eager**）
   → 代理必须**构造同步、不读 descriptor**（缺包/坏包**不在构造期 throw**，descriptor 首次使用时才解析），
   否则与 D4「派发期 `engine_not_found`、坏包不拖累其他引擎」冲突。
-- **观测点**：A2/A3 增「首个 await 前的路由决策可观测（engine id 已定）」「跨进程 run 首帧延迟符合预算」。
+- **观测点**：A2/A3 增「首个 await 前的路由决策可观测（engine id 已定）」「跨进程 run 首事件延迟符合预算」。
 
 ### 3.6 宿主侧（三个宿主，不是两个）
 
@@ -630,7 +630,7 @@ pi 依赖宿主服务侧更重——**两者拆分成本都不小**；zcode 仍�
 
 | 符号 | 兼容形态 | 移除条件 |
 |------|---------|---------|
-| `markAllSpawnedChildrenDead()` | 转交 `EngineClient.killAll()`（语义不变：杀 per-record children + 触发引擎 dispose） | 两个宿主改用新 API 后 |
+| `markAllSpawnedChildrenDead()` | 转交 `EngineClient.killAll()`（语义不变：杀各子代理的子进程 + 触发引擎 dispose） | 两个宿主改用新 API 后 |
 | `registerZcodeEngine(engineDataDir)` | 薄壳：确保 id `zcode` 的 CLI descriptor 已注册，并把 `engineDataDir` 记入 descriptor（见下映射） | zsw 改用发现器后 |
 | `createZcodeEngine(deps)` | 返回 `RemoteEngine('zcode')`（实现 `EnginePort`） | 同上 |
 

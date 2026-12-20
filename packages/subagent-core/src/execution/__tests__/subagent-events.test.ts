@@ -1,6 +1,6 @@
 // src/execution/__tests__/subagent-events.test.ts
 //
-// [W1 / D3] record 事件文件契约测试：词表 / 首行头行 / seq 信封 / journal 读写
+// [W1 / D3] 子代理事件文件契约测试：词表 / 首行头行 / seq 信封 / journal 读写
 // 原语 / fold 纯函数族。
 //
 // 设计 D3 映射表逐项对应锚（code review 核对面——验收③）：
@@ -19,7 +19,7 @@
 //
 // fixture 一律 mkdtempSync 自建自删（tmpdir），不触碰真实数据目录。
 //
-// 整合来源（round 5-g 测试提速，主被测对象 = record 事件journal 持久层）：
+// 整合来源（round 5-g 测试提速，主被测对象 = 子代理事件journal 持久层）：
 //   event-tail.test.ts（journal tail 续读原语）/ record-identity-fold.test.ts
 //   （SubagentStore 身份换源折叠）/ record-store-rebuild-v-gate.test.ts（v2 条目版本门）。
 //   四件共享 subagent-events 的格式 SSOT，全簇零 mock。文件级 tmpdir hook 已下沉本段各 describe。
@@ -120,7 +120,7 @@ describe("词表钉住（D3 映射表逐项对应 6 类 + [subagent-model-switch
   afterEach(() => {
     fs.rmSync(journalDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
-  it("事件类型全集恰为 7 类且互异（前 6 类增删须先改设计 D3 表；第 7 类 = subagent-model-switch §6.2 覆盖记录帧）", () => {
+  it("事件类型全集恰为 7 类且互异（前 6 类增删须先改设计 D3 表；第 7 类 = subagent-model-switch §6.2 覆盖记录事件）", () => {
     expect([...SUBAGENT_EVENT_TYPES]).toEqual([
       "subagent-created",
       "subagent-bound",
@@ -209,7 +209,7 @@ describe("journal 读写原语（seq 单调分配 / scan 宽容解析）", () =>
     expect(events.map((e) => e.type)).toEqual(["subagent-created", "subagent-settled"]);
   });
 
-  it("scan 对不存在文件返回空流（record 未写入记录 / 已清理）", async () => {
+  it("scan 对不存在文件返回空流（子代理未写入记录 / 已清理）", async () => {
     expect(await createSubagentEventStream(() => journalDir).scan("sa-none")).toEqual([]);
   });
 
@@ -225,7 +225,7 @@ describe("journal 读写原语（seq 单调分配 / scan 宽容解析）", () =>
     expect(events.map((e) => e.type)).toEqual(["subagent-created", "subagent-settled"]);
   });
 
-  it("record id 白名单：路径穿越形态拒绝（防 ../ 注入）", () => {
+  it("子代理 id 白名单：路径穿越形态拒绝（防 ../ 注入）", () => {
     expect(() => subagentEventsPath(journalDir, "../evil")).toThrow(/非法 subagent id/);
     expect(() => subagentEventsPath(journalDir, ".hidden")).toThrow(/非法 subagent id/);
     expect(subagentEventsPath(journalDir, "sa-1").endsWith(`sa-1${SUBAGENT_EVENTS_SUFFIX}`)).toBe(true);
@@ -261,7 +261,7 @@ describe("行解析（parseSubagentEventLine / parseSubagentEventFileLine）", (
   });
 });
 
-describe("[v13.1 波 7 改名兼容] 旧名 record-round-* 帧解析层归一（存量磁盘零改写）", () => {
+describe("[v13.1 波 7 改名兼容] 旧名 record-round-* 事件解析层归一（存量磁盘零改写）", () => {
   beforeEach(() => {
     journalDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-events-unit-"));
   });
@@ -270,8 +270,8 @@ describe("[v13.1 波 7 改名兼容] 旧名 record-round-* 帧解析层归一（
     fs.rmSync(journalDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  it("旧名帧解析归一为新词（新对象，不突变入参；磁盘旧文件零改写）", () => {
-    // [旧帧归一强化] 载荷键用旧磁盘形态 round（写侧只写新键 turn；旧帧载荷键 = round，
+  it("旧名事件解析归一为新词（新对象，不突变入参；磁盘旧文件零改写）", () => {
+    // [旧事件归一强化] 载荷键用旧磁盘形态 round（写侧只写新键 turn；旧事件载荷键 = round，
     // normalizeLegacyPayloadKeys 归一对 round → turn）。
     const raw = { type: "record-round-idle", seq: 3, ts: 42, round: 2, turns: 4, totalTokens: 9 };
     const parsed = parseSubagentEventLine(raw);
@@ -288,11 +288,11 @@ describe("[v13.1 波 7 改名兼容] 旧名 record-round-* 帧解析层归一（
     ).toBe("subagent-turn-started");
   });
 
-  it("旧名帧过解析门（文件行解析器与信封校验同门）", () => {
+  it("旧名事件过解析门（文件行解析器与信封校验同门）", () => {
     const legacyStarted = parseSubagentEventFileLine(
       '{"type":"record-round-started","seq":2,"ts":41,"round":1,"epoch":0}',
     );
-    // 归一后帧型 + 载荷值断言：round → turn 值随迁；epoch 旧键按 C-5 裁决读侧忽略
+    // 归一后事件类型 + 载荷值断言：round → turn 值随迁；epoch 旧键按 C-5 裁决读侧忽略
     //（不映射）→ reopenGeneration 键不在（fold 读点同义归 0）。
     expect(legacyStarted).toMatchObject({ type: "subagent-turn-started", seq: 2, turn: 1 });
     expect("reopenGeneration" in (legacyStarted as object)).toBe(false);
@@ -303,8 +303,8 @@ describe("[v13.1 波 7 改名兼容] 旧名 record-round-* 帧解析层归一（
     expect(parseSubagentEventLine({ type: "record-round-unknown", seq: 1, ts: 1 })).toBeNull();
   });
 
-  it("[Batch D] 第三代旧名（record-* 本体）解析层归一为 subagent-*（三代旧名逐键映射，不通配）", () => {
-    // record-* 本体七类逐一归一（键逐一列举，无通配——词表外 record-* 形态仍拒）。
+  it("[Batch D] 第三代旧名（子代理-* 本体）解析层归一为 subagent-*（三代旧名逐键映射，不通配）", () => {
+    // 子代理-* 本体七类逐一归一（键逐一列举，无通配——词表外子代理-* 形态仍拒）。
     const legacyCases = [
       ["record-created", "subagent-created"],
       ["record-bound", "subagent-bound"],
@@ -317,9 +317,9 @@ describe("[v13.1 波 7 改名兼容] 旧名 record-round-* 帧解析层归一（
     for (const [legacyType, newType] of legacyCases) {
       expect(parseSubagentEventLine({ type: legacyType, seq: 1, ts: 1 })?.type).toBe(newType);
     }
-    // 词表外 record-* 形态仍拒（映射表逐键、不通配的结构性边界）。
+    // 词表外子代理-* 形态仍拒（映射表逐键、不通配的结构性边界）。
     expect(parseSubagentEventLine({ type: "record-unknown", seq: 1, ts: 1 })).toBeNull();
-    // 入参不被突变（磁盘旧帧零改写）。
+    // 入参不被突变（磁盘旧事件零改写）。
     const raw = { type: "record-settled", seq: 2, ts: 2, stopReason: "completed", endedAt: 3, turns: 1, totalTokens: 0 };
     parseSubagentEventLine(raw);
     expect((raw as { type: string }).type).toBe("record-settled");
@@ -335,8 +335,8 @@ describe("[v13.1 波 7 改名兼容] 旧名 record-round-* 帧解析层归一（
     expect(isSubagentEventHeader({ type: "subagent-events-x", id: "sa-1" })).toBe(false);
   });
 
-  it("旧名帧 fold 出与同名帧一致的派生状态（status / turn）", () => {
-    // 旧名帧以磁盘原始 JSONL 行形态构造（真实兼容面 = 行字符串 → 解析 → fold）。
+  it("旧名事件 fold 出与同名事件一致的派生状态（status / turn）", () => {
+    // 旧名事件以磁盘原始 JSONL 行形态构造（真实兼容面 = 行字符串 → 解析 → fold）。
     const legacyLines = [
       '{"type":"subagent-created","seq":1,"ts":1,"id":"sa-1","agent":"a","task":"t","slug":"s","origin":"tool","mainSessionId":"r","depth":0,"mode":"background","startedAt":1}',
       '{"type":"record-round-started","seq":2,"ts":2,"round":1,"epoch":0}',
@@ -358,7 +358,7 @@ describe("[v13.1 波 7 改名兼容] 旧名 record-round-* 帧解析层归一（
     expect(folded.lastEvent?.type).toBe("subagent-turn-ended");
   });
 
-  it("新旧名混序文件：归一后 fold 幂等且序语义保持（旧帧在前新帧在后）", () => {
+  it("新旧名混序文件：归一后 fold 幂等且序语义保持（旧事件在前新事件在后）", () => {
     const mixedLines = [
       '{"type":"subagent-created","seq":1,"ts":1,"id":"sa-1","agent":"a","task":"t","slug":"s","origin":"tool","mainSessionId":"r","depth":0,"mode":"background","startedAt":1}',
       '{"type":"record-round-started","seq":2,"ts":2,"round":1,"epoch":0}',
@@ -475,7 +475,7 @@ describe("fold 纯函数族（全量 / 增量 / 幂等）", () => {
     expect(base.lastSeq).toBe(0);
   });
 
-  it("空序列 / 残文件（无 created 帧）宽容：identity 缺席不炸", () => {
+  it("空序列 / 残文件（无 created 事件）宽容：identity 缺席不炸", () => {
     expect(foldSubagentEvents([])).toEqual(INITIAL_RECORD_EVENT_FOLD_STATE);
     const orphan = foldSubagentEvents([{ type: "subagent-turn-ended", seq: 1, ts: 1, turn: 1, stopReason: "completed", turns: 1, totalTokens: 1 }]);
     expect(orphan.identity).toBeUndefined();
@@ -529,7 +529,7 @@ describe("journal 写读闭环（append → scan → fold）", () => {
 // watch 三原语退役删除（实时性归推送通道，见 event-tail.ts 头注）。
 //
 // 验收⑤锚：fixture（含中部坏行、不完整尾行）上「分多次续读拼接」与「一次全量
-// 读 + fold」等价（run/record 两域共用的域无关原语——本套件用 record 域解析器
+// 读 + fold」等价（run/子代理两域共用的域无关原语——本套件用子代理域解析器
 // 作真实注入点，另以裸行解析器覆盖域无关分支）。
 //
 // fixture 一律 mkdtempSync 自建自删（tmpdir），不触碰真实数据目录。
@@ -632,7 +632,7 @@ describe("readEventTail（offset 续读原语）", () => {
     // 不注入（run 域形态的缺省调用）：头行 + 坏行都计入
     const noInject = readEventTail(filePath, 0, parseSubagentEventFileLine);
     expect(noInject.skippedLines).toBe(2);
-    // 注入（record 域接线形态）：只计真坏行
+    // 注入（子代理域接线形态）：只计真坏行
     const injected = readEventTail(filePath, 0, parseSubagentEventFileLine, isSubagentEventHeaderLine);
     expect(injected.skippedLines).toBe(1);
     expect(injected.events).toHaveLength(1);
@@ -773,9 +773,9 @@ describe("验收⑤：续读拼接 ≡ 全量 fold（fixture 含中部坏行 + �
 // subagent-created；sessionFile/engine/engineHandle 在 subagent-bound；落定与统计在
 // subagent-settled / subagent-turn-ended）。
 //
-// 本套件锁定的关键难点 = **折叠的 id 入口**：折叠要 record id，而子文件没有 identity
+// 本套件锁定的关键难点 = **折叠的 id 入口**：折叠要子代理 id，而子文件没有 identity
 // entry 时 id 无从由身份来。结构性入口 = 事件目录本身（文件名主名即 id，文件内
-// subagent-bound 帧携带 sessionFile）——本套件用「无 binding sidecar」的 fixture 证明
+// subagent-bound 事件携带 sessionFile）——本套件用「无 binding sidecar」的 fixture 证明
 // 身份确实来自折叠路径而非绑定路径（fixture 里没有 .binding 文件，断言其不存在）。
 //
 // fixture 一律 mkdtempSync 自建自删（tmpdir），不触碰真实数据目录。
@@ -816,7 +816,7 @@ function writeIdentityLessChildSession(sessionsDir: string): string {
 }
 
 /** 事件流身份 fixture：subagent-created（全身份域 + model/thinkingLevel/worktree）。
- *  经生产 journal 写入（非手写帧——seq 分配与头行契约单源）。 */
+ *  经生产 journal 写入（非手写事件——seq 分配与头行契约单源）。 */
 async function seedCreatedFrame(recordsDir: string): Promise<void> {
   const journal = createSubagentEventStream(() => recordsDir);
   await journal.append(RECORD_ID, {
@@ -840,7 +840,7 @@ async function seedCreatedFrame(recordsDir: string): Promise<void> {
 }
 
 /** 损坏身份 fixture：subagent-created 载荷 task 为 number（类型漂移）。
- *  手写帧——损坏形态无法经生产 journal（类型层已拒绝），只能直接落盘构造。 */
+ *  手写事件——损坏形态无法经生产 journal（类型层已拒绝），只能直接落盘构造。 */
 function seedCorruptCreatedFrame(recordsDir: string, sessionFile: string): void {
   const created = {
     type: "subagent-created",
@@ -871,7 +871,7 @@ function seedCorruptCreatedFrame(recordsDir: string, sessionFile: string): void 
   );
 }
 
-/** subagent-bound 帧（折叠路径与子文件的唯一结构链接：sessionFile）。 */
+/** subagent-bound 事件（折叠路径与子文件的唯一结构链接：sessionFile）。 */
 async function seedBoundFrame(recordsDir: string, sessionFile: string): Promise<void> {
   const journal = createSubagentEventStream(() => recordsDir);
   await journal.append(RECORD_ID, {
@@ -884,7 +884,7 @@ async function seedBoundFrame(recordsDir: string, sessionFile: string): Promise<
   });
 }
 
-/** 终局帧（落定换源面：终态落定 = 折叠结果，非 .state sidecar）。 */
+/** 终局事件（落定换源面：终态落定 = 折叠结果，非 .state sidecar）。 */
 async function seedSettledFrame(recordsDir: string): Promise<void> {
   const journal = createSubagentEventStream(() => recordsDir);
   await journal.append(RECORD_ID, {
@@ -946,10 +946,10 @@ describe("[身份换源] 无 identity entry 子文件的身份域 = 事件流折
     expect(rec.worktree).toBe(true);
     // 子文件锚（折叠路径必须把扫描到的文件路径带回 base）
     expect(rec.sessionFile).toBe(file);
-    // 终态落定（折叠的 subagent-settled 帧，非 .state sidecar）
+    // 终态落定（折叠的 subagent-settled 事件，非 .state sidecar）
     expect(rec.status).toBe("idle");
     expect(rec.stopReason).toBe("completed");
-    // [② 读侧换源] 统计域已换源折叠落定：endedAt/turns/totalTokens 取 settled 帧
+    // [② 读侧换源] 统计域已换源折叠落定：endedAt/turns/totalTokens 取 settled 事件
     //（原 binding 快照派生视图随读侧换源退场——登记项的落地翻转）。
     expect(rec.endedAt).toBe(STARTED_AT + 2000);
     expect(rec.turns).toBe(1);
@@ -963,7 +963,7 @@ describe("[身份换源] 无 identity entry 子文件的身份域 = 事件流折
     expect(store.collectRecords(10, "all", undefined, true)).toEqual([]);
   });
 
-  it("边界：有事件文件但缺 subagent-bound 帧（无 sessionFile 链接）→ 不重建（id 入口是结构性链接，不猜测）", async () => {
+  it("边界：有事件文件但缺 subagent-bound 事件（无 sessionFile 链接）→ 不重建（id 入口是结构性链接，不猜测）", async () => {
     writeIdentityLessChildSession(sessionsDir);
     await seedCreatedFrame(recordsDir);
 
@@ -991,13 +991,13 @@ describe("[身份换源] 无 identity entry 子文件的身份域 = 事件流折
 });
 // 来源段：record-store-rebuild-v-gate.test.ts
 //
-// record 读侧：主 session entry 通道的版本门（当前只剩 v2）。
+// 子代理读侧：主 session entry 通道的版本门（当前只剩 v2）。
 //
 // 两面：
 //   1. 版本门零幻影（登记 §3.3）：v1 全量快照兼容层已随兼容层删除，entry 通道
 //      只剩当前版本——非当前版本（v1 快照 / future-v / missing-v）与未知 kind
 //      的行在 collectV2EntryPairs 结构性跳过（不猜测、不产半构造派生视图）；
-//   2. v2 条目对 → record 派生视图：身份域取注册条目（缺注册条目不成实体 → null），
+//   2. v2 条目对 → 子代理派生视图：身份域取注册条目（缺注册条目不成实体 → null），
 //      终局域取终态条目；无终态条目 = running（引擎域回落 journal 的 bound 事件，
 //      终态条目在场时优先）；条目契约不承载的字段（详情域 / patchFile / worktree
 //      / round / batchFinalized）一律缺席。
@@ -1143,9 +1143,9 @@ describe("collectV2EntryPairs：entry 通道版本门（非当前版本跳过，
   });
 });
 
-// ── 2. v2 条目对 → record 派生视图（身份域注册条目 / 终局域终态条目）──
+// ── 2. v2 条目对 → 子代理派生视图（身份域注册条目 / 终局域终态条目）──
 
-describe("v2PairToRecord：v2 条目对 → record 派生视图", () => {
+describe("v2PairToRecord：v2 条目对 → 子代理派生视图", () => {
   it("registered + settled → 身份域取注册条目，终局域取终态条目", () => {
     const rec = v2PairToRecord("sa-v2", { registered: V2_REGISTERED, settled: V2_SETTLED });
     expect(rec).not.toBeNull();
@@ -1230,7 +1230,7 @@ describe("v2PairToRecord：v2 条目对 → record 派生视图", () => {
     expect(rec?.engineHandle).toEqual(V2_SETTLED.engineHandle);
   });
 
-  it("端到端：混合 v1 快照行的主 session 全文 → 每 id 一条 record（v1 行像不存在）", () => {
+  it("端到端：混合 v1 快照行的主 session 全文 → 每 id 一条子代理（v1 行像不存在）", () => {
     const content = [
       v1SnapshotLine(),
       entryLine(V2_REGISTERED),
@@ -1308,9 +1308,9 @@ describe("buildRecord：lastError 透传（subagent-observability §3.3.5）", (
 
 // ── 4. lastRoundFromFold：result 摘要锚的空串保真（subagent-observability
 //    §3.3.3 空正文语义）——读侧可区分「空串 = 无文本输出」与「缺席 = 未记录」；
-//    旧帧（无 resultSummary 键）行为不变（存量零迁移锁定）。
+//    旧事件（无 resultSummary 键）行为不变（存量零迁移锁定）。
 
-describe("lastRoundFromFold：resultSummary 空串保真与旧帧缺席", () => {
+describe("lastRoundFromFold：resultSummary 空串保真与旧事件缺席", () => {
   const idleBase = {
     type: "subagent-turn-ended",
     ts: 900,
@@ -1319,14 +1319,14 @@ describe("lastRoundFromFold：resultSummary 空串保真与旧帧缺席", () => 
     totalTokens: 10,
   } as const;
 
-  it("落定帧 resultSummary 空串 → lastRound.result 空串（键在场，非异常不告警语义）", () => {
+  it("落定事件 resultSummary 空串 → lastRound.result 空串（键在场，非异常不告警语义）", () => {
     const fold = foldSubagentEvents([{ ...idleBase, seq: 1, resultSummary: "" }]);
     const lastTurn = lastTurnFromFold(fold);
     expect(lastTurn).toBeDefined();
     expect(lastTurn).toHaveProperty("result", "");
   });
 
-  it("落定帧无 resultSummary（旧帧形态）→ lastRound 无 result 键（缺席 = 未记录，不伪造空串）", () => {
+  it("落定事件无 resultSummary（旧事件形态）→ lastRound 无 result 键（缺席 = 未记录，不伪造空串）", () => {
     const fold = foldSubagentEvents([{ ...idleBase, seq: 1 }]);
     const lastTurn = lastTurnFromFold(fold);
     expect(lastTurn).toBeDefined();

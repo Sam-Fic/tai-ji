@@ -2,7 +2,7 @@
  * delta 同拍合并器（chat-log perf-batch / conflation-ack）。
  *
  * 同拍边界 = 同步段结束的 queueMicrotask checkpoint，不是时间窗。任何非 delta 帧发布前先
- * flush，保证 delta 不晚于其后同拍发布的 record / hint。批不占 seq、不入 ring，权威体仍由
+ * flush，保证 delta 不晚于其后同拍发布的子代理 / hint。批不占 seq、不入 ring，权威体仍由
  * block_end / message_end 承载。
  *
  * ack 滞后合并按连接隔离：每个连接独立持有 ack 水位、上一条批 seq 锚、held 与纪元。A 的
@@ -179,7 +179,7 @@ export class DeltaBatchCoalescer {
     appendDeltaToAccumulator(this.ensureBatch(sessionId), delta)
   }
 
-  /** 拍尾物化一次，再按各连接自己的上一条批 / ack 事实决定发送或扣留。 */
+  /** 拍尾合并一次，再按各连接自己的上一条批 / ack 事实决定发送或扣留。 */
   flush(sessionId: string): void {
     const batch = this.pending.get(sessionId)
     if (batch === undefined) return

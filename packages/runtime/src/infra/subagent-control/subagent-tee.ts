@@ -2,7 +2,7 @@
  * subagent tee 翻译层（M3 relay-spawn-transport §3.3 D6 / §3.4.4；自 relay-tee.ts
  * 迁移改名——翻译逻辑行为不变，新增 degraded 显式降级标注）。
  *
- * 每个 raw mirror record 一个实例：镜像字节（引擎 fd3 的 stdout 原始行）→
+ * 每个 raw mirror 子代理一个实例：镜像字节（引擎 fd3 的 stdout 原始行）→
  * event-adapter 纯翻译函数（PiEvent → PiTranslatedEvent[]，独立实例语义——不与主 pi
  * 会话的 adapter/interpreter 共享任何状态）→ entry 化提取 → WS 帧广播：
  *   ① session.subagentEntriesAppended {sessionId: mainSid, subagentId: subagentId, entries}
@@ -10,7 +10,7 @@
  *      tool_call_* 帧的 entry 形态同构，live ≡ reload 构造性成立）；
  *   ② subagent.stream_chunk {sessionId: 虚拟分区 id, subagentId, msgSeq, deltaSeq, delta}
  *      ——text_delta 增量内容推送（B2 subagent-stream-chunk §4.2：delta 原样转发，双序号
- *      标识拼合位置；msgSeq = per-record assistant 消息序号从 1 起、message_start 递进，
+ *      标识拼合位置；msgSeq = 每个子代理独立的 assistant 消息序号从 1 起、message_start 递进，
  *      deltaSeq = per-message 从 0 递增；transient 直传，断连即丢，失步/接入走
  *      session.getSubagentStreamState 拉取）；
  *   ③ subagent.stream_delta {lines: undefined, msgSeq} ——assistant 定稿清除信号（R 路径
@@ -35,10 +35,10 @@
  *
  * 隔离范式（对齐 interpreter W1 per-event try-catch）：单事件（单行）翻译/提取/发布失败
  * 只丢弃该事件 + warn（含 subagentId 与原始字节 tail），不连坐后续事件、不影响编排通路、
- * 不杀进程。连续 ≥TEE_MAX_CONSECUTIVE_FAILURES 失败 → 放弃该 record 的 tee 分支
+ * 不杀进程。连续 ≥TEE_MAX_CONSECUTIVE_FAILURES 失败 → 放弃该子代理的 tee 分支
  * （feed 变 no-op，drawer 降级快照 + reload 路径）。
  *
- * stderr 不进 tee（镜像通道只有 stdout）；record 结束/通道关闭由读取侧调 dispose
+ * stderr 不进 tee（镜像通道只有 stdout）；子代理结束/通道关闭由读取侧调 dispose
  * （行缓冲/累积文本/锚点缓存全释放）。
  */
 import type { ServerMessage, ServerMessageMap } from '@taiji/shared'
@@ -62,14 +62,14 @@ export type SubagentTeePublish = (sessionId: string, msg: ServerMessage) => void
 export type SubagentTeeOptions = {
   /** 主 session id（帧归属 + bus 路由键）；M3 下 = control 通道的 mainSessionId。 */
   mainSessionId: string
-  /** record id（虚拟分区第三段；镜像帧按 subagentId 归属）。 */
+  /** 子代理 id（虚拟分区第三段；镜像帧按 subagentId 归属）。 */
   subagentId: string
   /** WS 帧发布（组合根注入 messageBus.publish 的定向包装）。 */
   publish: SubagentTeePublish
   /**
    * [quota-call-refresh §G2] 生效模型读取 thunk（每帧发布时调用一次）：返回值写入
    * `session.subagentEntriesAppended` 帧 payload 的 `model` 字段（additive；undefined =
-   * 帧不带该字段）。注入方 = SubagentMirrorHub 的 per-record last-seen stamp
+   * 帧不带该字段）。注入方 = SubagentMirrorHub 的每子代理 last-seen stamp
    * （`() => rec.lastModel`）。
    */
   getModel?: () => string | undefined
@@ -80,7 +80,7 @@ export type SubagentTeeOptions = {
  * reply payload 逐字段一致——RPC 层路由到对应 tee 原样透传）。
  */
 export type SubagentTeeStreamState = {
-  /** 该 record 当前有进行中的 assistant 流（未开始/已定稿/已销毁 = false，此时其余字段恒 0/0/[]）。 */
+  /** 该子代理当前有进行中的 assistant 流（未开始/已定稿/已销毁 = false，此时其余字段恒 0/0/[]）。 */
   found: boolean
   /** 当前 assistant 消息序号（从 1 起，message_start 递进）。 */
   msgSeq: number
@@ -104,7 +104,7 @@ type TeeFrameState = {
   toolCallContentIndex: Map<string, number>
   /** 当前 assistant 消息的 text 累积（chunk 流的拉取数据源，getStreamState lines 形态）。 */
   textAccumulated: string
-  /** per-record assistant 消息序号（chunk.msgSeq，从 1 起——首条 message_start 递进到 1）。 */
+  /** 每个子代理独立的 assistant 消息序号（chunk.msgSeq，从 1 起——首条 message_start 递进到 1）。 */
   msgSeq: number
   /** 当前消息已发布 delta 条数（下一条 chunk 的 deltaSeq；per-message 从 0 递增）。 */
   deltaSeq: number
@@ -156,7 +156,7 @@ export class SubagentTee {
     this.lineBuffer = ''
   }
 
-  /** 镜像字节入口（同一 record 的读取侧按到达顺序喂入；降级/放弃后为 no-op）。 */
+  /** 镜像字节入口（同一子代理的读取侧按到达顺序喂入；降级/放弃后为 no-op）。 */
   feed(bytes: Buffer): void {
     if (this._abandoned || this._degraded || this.state === null) return
     this.lineBuffer += bytes.toString('utf-8')
@@ -173,7 +173,7 @@ export class SubagentTee {
     }
   }
 
-  /** 销毁实例（record 结束/通道关闭时读取侧调用）：缓冲全释放。幂等。 */
+  /** 销毁实例（子代理结束/通道关闭时读取侧调用）：缓冲全释放。幂等。 */
   dispose(): void {
     this.state = null
     this.lineBuffer = ''
@@ -226,7 +226,7 @@ export class SubagentTee {
         this.consumeEvent(ev, state, entries)
       }
       if (entries.length > 0) {
-        // [quota-call-refresh §G2] 帧 model = 该 record 当前生效模型（孙进程自报，禁归因到
+        // [quota-call-refresh §G2] 帧 model = 该子代理当前生效模型（孙进程自报，禁归因到
         // 主 agent 当前模型——裁决③）。thunk 缺席/返回 undefined → 帧不带该字段（旧形态）。
         const model = this.opts.getModel?.()
         this.opts.publish(this.opts.mainSessionId, {
@@ -273,7 +273,7 @@ export class SubagentTee {
           // message_end 的 entry 定稿取代）。B2 chunk 契约：消息边界推进——msgSeq 递进
           //（从 1 起）、deltaSeq 归零、流进入 in-flight。翻译层对 user/system/toolResult
           // 的 message_start 产 noop（event-adapter handleMessageStart），此处只见 assistant
-          // turn，msgSeq 即 per-record assistant 消息序号。
+          // turn，msgSeq 即每子代理 assistant 消息序号。
           const messageId = (ev.message.payload as { messageId?: unknown }).messageId
           state.currentMessageId = typeof messageId === 'string' ? messageId : undefined
           state.textAccumulated = ''

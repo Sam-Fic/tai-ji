@@ -22,7 +22,7 @@
  *    → 三分处置（自有条目回队首重投 / 带标记无记录条目按 transcript 扫描重建 / 无标记
  *    外来文本收养）。撤销两段式编排（clear_queue 全收 + 三分处置 + transcript 校验）、
  *    resync、notify-once 债权桥、disposition 受理终局全部保持行为不变（§3.6 保持行）。
- * 5. **磁盘投递记录**（§3.8 文本行，波 4；v13.1 B 档目录改名 delivery-records）：
+ * 5. **磁盘投递记录**（§3.8 文本行，波 4；v13.1 B 档目录改名 delivery-子代理）：
  *    受理前 persist（内核经 config.store 驱动，本层经 deps.createDeliveryStore 装配磁盘
  *    实现）→ 终局 delivered/cancelled 后 ack（写 settled 行，单调累积；读侧旧 ack 行兼容）
  *    → reattach / pi 重生后 `'pi-restored'` 对账尾部重放（replayDeliveries，v13.1）：
@@ -487,7 +487,7 @@ export interface SessionDeliveryRegistry {
   replayDeliveries(sessionId: string): Promise<void>
   /**
    * [v13.1 D1a] 目标未结清投递承诺数（close 回执 `pending:N` 的数据源）：口径 =
-   * `store.loadAll()` 的 records 减去 okIds（discard 行按 store 折叠语义已不在 records
+   * `store.loadAll()` 的子代理减去 okIds（discard 行按 store 折叠语义已不在子代理
    * 内）。undefined = 无持久 store（未知，不虚构 0）。
    */
   countUnsettled(sessionId: string): number | undefined
@@ -885,7 +885,7 @@ interface RuntimeState {
   storeSegments?: (id: string, segments: readonly unknown[]) => void
   /**
    * 重放单飞标志（v13.1 §1.4 D-06）：同一 target 至多一次重放在跑。进程级一次性闸
-   * （旧的一进程一次重放标记）退役——重放幂等性由 per-record 补投标记（redeliveredIds，
+   * （旧的一进程一次重放标记）退役——重放幂等性由 逐条补投标记（redeliveredIds，
    * D-09/V-08：每承诺每进程至多补投一次，重启 = 新生命周期）与 ok 已完成索引承载。
    */
   replaying: boolean
@@ -1159,7 +1159,7 @@ export function createSessionDeliveryRegistry(
     try {
       deps.recordWorkspace(view.cwd)
     } catch (e) {
-      // best-effort：record 失败仅 warn 不传播
+      // best-effort：子代理失败仅 warn 不传播
       warn('workspace.record failed (non-blocking), sid=', sessionId, e)
     }
   }
@@ -1984,7 +1984,7 @@ export function createSessionDeliveryRegistry(
   /**
    * disposeCleared 单条文本的三分归类（D3①②③，判据见 disposeCleared 头注释）：把该文本
    * 应得的处置追加进 buckets——own 命中 id 列表 / rebuild 身份项 / adopt 原文。文本既有
-   * 标记但全部不构成投递身份（无 record 承接且非尾附锚）时按③收养，不丢弃。
+   * 标记但全部不构成投递身份（无子代理承接且非尾附锚）时按③收养，不丢弃。
    */
   function classifyClearedText(
     text: string,
@@ -2031,7 +2031,7 @@ export function createSessionDeliveryRegistry(
       }
     }
     if (!dispatched && !reclaimTarget) {
-      // 全部提取 id 均非尾附锚且无 record 承接：标记字面量不构成投递身份 → 按外来
+      // 全部提取 id 均非尾附锚且无子代理承接：标记字面量不构成投递身份 → 按外来
       // 文本收养（新 id 正常投递），不丢弃
       buckets.adopt.push(text)
     }
@@ -2154,7 +2154,7 @@ export function createSessionDeliveryRegistry(
    *   双投（命令重复执行）；
    * - ①'' 撤销意图 skip：pendingRevoke / redeemedRevokes 在册 = 用户撤销意图未消——
    *   重放不复活已撤销消息（取消终局行与新承诺行在磁盘同形，内存意图集是唯一区分锚）；
-   * - ①''' per-record 补投标记 skip（D-09/V-08）：本进程已补投过的承诺不再补——重放
+   * - ①''' 逐条补投标记 skip（D-09/V-08）：本进程已补投过的承诺不再补——重放
    *   可重复触发不无限重投；重启 = 新生命周期可再补一次（at-least-once 准确定义）；
    * - ② transcript 判重（id 精确匹配，v13.1 F41 裁决键）：custom = JSONL custom_message
    *   的 details.deliveryId（transcriptCustomDetailsVerdict 三态裁决）；带标记 text =
@@ -2223,7 +2223,7 @@ export function createSessionDeliveryRegistry(
     return true
   }
 
-  /** 归档未结清上报（未结清数口径 = records − 终局 − ok，C07-4 同口径；>0 才投错误气泡）。 */
+  /** 归档未结清上报（未结清数口径 = 子代理 − 终局 − ok，C07-4 同口径；>0 才投错误气泡）。 */
   function reportArchivedUnsettled(sessionId: string, store: DeliveryStore, all: ReturnType<DeliveryStore['loadAll']>): void {
     const terminalIds = new Set(store.loadTerminalIds())
     const unsettled = all.records.filter((r) => !all.okIds.includes(r.id) && !terminalIds.has(r.id)).length
@@ -2319,7 +2319,7 @@ export function createSessionDeliveryRegistry(
   }
 
   /**
-   * ① 族 skip 门（在册非 D10 / 收养双胞胎 / 撤销意图 / per-record 补投标记）。
+   * ① 族 skip 门（在册非 D10 / 收养双胞胎 / 撤销意图 / 逐条补投标记）。
    * 返回 skip 理由（undefined = 不 skip）；inRegistryEntry 随返回带出（②/②' 段共用）。
    */
   function replaySkipReasonOf(
@@ -2350,7 +2350,7 @@ export function createSessionDeliveryRegistry(
       warn('replay: revoke intent held for record — skipped (no resurrection), sid=', sessionId, 'id=', id)
       return { skipped: true }
     }
-    // ①''' per-record 补投标记（D-09/V-08）：本进程已补投过 → skip；重启 = 新生命周期
+    // ①''' 逐条补投标记（D-09/V-08）：本进程已补投过 → skip；重启 = 新生命周期
     if (rt.redeliveredIds.has(id)) return { skipped: true }
     return { skipped: false, inRegistryEntry }
   }
@@ -2501,7 +2501,7 @@ export function createSessionDeliveryRegistry(
    * 提交会被判重吞（终局 = 已完结语义）——本通道绕开内核直接走 port 级派发链
    *（deliverCustomOne / deliverOne：waitDeliverable → ensureActive → pi 受理），语义 =
    * deliverChatMessage 的「入队不 abort」：目标在跑时 steer/followUp 并入当前批次，
-   * 不中止在途执行（T7）。补投登记 per-record 内存标记（D-09），失败显式上报且承诺
+   * 不中止在途执行（T7）。补投登记 逐条内存标记（D-09），失败显式上报且承诺
    * 保持原状（下一触发点重放再补——at-least-once）。
    */
   async function redeliverRecordDirect(
@@ -3116,7 +3116,7 @@ export function createSessionDeliveryRegistry(
   }
 
   /**
-   * [v13.1 D1a] 目标未结清投递承诺数。[C07-4 口径修正] records −（耐久终局 ∪ ok）：
+   * [v13.1 D1a] 目标未结清投递承诺数。[C07-4 口径修正] 子代理 −（耐久终局 ∪ ok）：
    * 送达/撤销终局由内核 ack 在终局化时写 settled 行（finalizeEntry / drain），ok 行由
    * 重放裁决命中标记完成写（正常送达路径不写 ok）——只减 ok 会把已送达承诺恒计入未结清
    * （close 回执 pending:N 与归档上报对任何有历史的会话恒误报）。settled-but-未落地
@@ -3129,7 +3129,7 @@ export function createSessionDeliveryRegistry(
     if (!store) return undefined
     try {
       // [DG-3] 损坏行只读评估（assess 与 archive 分离，零写副作用）：存在未被提取覆盖
-      // 的损坏行 = 折叠视图可能永久漏计 record 行——计数未知，回执省略 pending（不谎报
+      // 的损坏行 = 折叠视图可能永久漏计子代理行——计数未知，回执省略 pending（不谎报
       // 0，与读失败同族 fail-visible）；已隔离文件（焊接行已在册）按覆盖放行。
       const target = corruptQuarantineTargetOf(store)
       if (target !== undefined) {
@@ -3143,7 +3143,7 @@ export function createSessionDeliveryRegistry(
         }
       }
       const all = store.loadAll()
-      // 口径单源 = session-delivery countUnsettledRecords（[C07-4] records −（耐久终局 ∪ ok）；
+      // 口径单源 = session-delivery countUnsettledRecords（[C07-4] 子代理 −（耐久终局 ∪ ok）；
       // 本地只保留 store 解析与读失败分型）
       return countUnsettledRecords(all, store.loadTerminalIds())
     } catch (e) {
@@ -3225,7 +3225,7 @@ export function createSessionDeliveryRegistry(
 
   /**
    * pending 层判定：投递记录命中且无终局行（settled/ack/ok 都不算 pending——早 ack 与
-   * 已证实形态不可再当排队承诺操作）；discard 行已由 store 折叠移出 records。
+   * 已证实形态不可再当排队承诺操作）；discard 行已由 store 折叠移出子代理。
    */
   function queuedRecordOf(
     store: DeliveryStore,
@@ -3287,7 +3287,7 @@ export function createSessionDeliveryRegistry(
   }
 
   /**
-   * 磁盘层同 id 覆盖（E 档硬约束 2 的耐久化写点）：同 id 新 record 行后者覆盖（store
+   * 磁盘层同 id 覆盖（E 档硬约束 2 的耐久化写点）：同 id 新子代理行后者覆盖（store
    * 折叠语义）+ meta.rev 递增。已终局 / 已证实记录拒绝覆盖（非 pending，防已送达承诺
    * 被改写后重放复活）。结果三分：{ok:true, rev} = 覆盖落盘；{ok:false, why:'not-pending'}
    * = 记录缺席/非排队形态；{ok:false, why:'persist-failed'} = 写盘失败（[C07-13]——
@@ -3336,9 +3336,9 @@ export function createSessionDeliveryRegistry(
 
   /**
    * [DR2-2] 撤销意图抑制条目的磁盘承诺复活（**resync 重试腿**——重试不换 payload，与
-   * edit 腿的 overwriteDurableRecord 分工）：被抑制条目的磁盘形态 = record + discard
+   * edit 腿的 overwriteDurableRecord 分工）：被抑制条目的磁盘形态 = 子代理 + discard
    * （[DR-5] 写序下 discard 先于失败的 ack 落盘，折叠层已把记录移除）——重试受理前经
-   * 内核复活写点重写同 id record 行，保证「送达回执前退出 → 重启重放补投」。复活写
+   * 内核复活写点重写同 id 子代理行，保证「送达回执前退出 → 重启重放补投」。复活写
    * 失败返回 false，抑制保留（意图未兑现），该条不重排；成功 = 清抑制（撤销语义已被
    * 重投意图覆盖）。
    */

@@ -5,10 +5,10 @@
  * - composer 通道（Composer 右簇）：仅模型触发器与来源 badge（SubagentChannelModel；
  *   ModelSelectPopover 真组件，切换回执写状态禁乐观写）——不渲染任何指标/统计行
  *   （T015 裁决③：维持改造前现状），身份由二级 tab 短名/ title 承载；
- * - 只读行（SubagentTab 只读行，SubagentChannelStats）：身份 + 引擎 + 诊断（停因词 / 轮收条失败分类 / 被接管）；
+ * - 只读行（SubagentTab 只读行，SubagentChannelStats）：身份 + 引擎 + 诊断（停因词 / 轮回执失败分类 / 被接管）；
  * - 停发门判据：isSubagentStopped（只读行 + lane 发送拒绝同源）。
  *
- * 虚拟 id（与 useSubagentHeaderMeta 同源）：三段式 chat 域 record。
+ * 虚拟 id（与 useSubagentHeaderMeta 同源）：三段式 chat 域子代理。
  */
 import { computed, type ComputedRef, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -42,7 +42,7 @@ export interface SubagentChannelState { // oe-exempt:20261217:framework:通道�
   agent: ComputedRef<string>
   /** 引擎名（缺省 pi） */
   engine: ComputedRef<string>
-  /** 可否切换模型（switchRecord 在场 = chat 域 record） */
+  /** 可否切换模型（switchRecord 在场 = chat 域子代理） */
   hasModelSwitch: ComputedRef<boolean>
   /** 模型显示态（四分支合成，与头部旧逻辑同源） */
   modelLabel: ComputedRef<string | undefined>
@@ -79,7 +79,7 @@ export function useSubagentChannel(
     displayOf,
   })
 
-  /** chat 域 record（三段式虚拟 id） */
+  /** chat 域子代理（三段式虚拟 id） */
   const chatMeta = computed<Subagent | null>(() => {
     const vid = activeTab.value
     if (!vid || !isSubagentVirtualId(vid)) return null

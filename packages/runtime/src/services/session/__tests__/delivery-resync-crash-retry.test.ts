@@ -12,7 +12,7 @@
  * 判重防双发）。未命中保持只读（不复活被 idle 回收的 session，既有裁决边界）。
  *
  * 场景矩阵：
- * 1. 崩溃后重试未送达条目：dispose 丢弃运行时态（磁盘 record 留存）→ resync → 恢复 +
+ * 1. 崩溃后重试未送达条目：dispose 丢弃运行时态（磁盘子代理留存）→ resync → 恢复 +
  *    重投（原 id in-flight、prompt 收到原文）→ 回执 deduped=[]（条目未确认送达，权威状态
  *    以 session.delivery 快照为单源）；
  * 2. 崩溃后重试已送达条目（首败歧义：文本已进 transcript 未及回执）：不重投，补 delivered
@@ -171,7 +171,7 @@ describe('崩溃断连后 resync manual retry 恢复（§6.22 failed 重试 / A5
       'A in-flight before crash',
     )
     // 销毁收敛链等价（onSessionExit → removeSessionEntry → delivery.dispose）：failed 留守
-    // 条目随运行时态丢弃，磁盘 outbox record 行留存（persistBeforeAccept 的耐久承诺）。
+    // 条目随运行时态丢弃，磁盘 outbox 子代理行留存（persistBeforeAccept 的耐久承诺）。
     registry.dispose('s1')
     // 清崩溃前基线（submit 受理路径的 ensureActive 调用不属于被测行为）
     h.ensureActiveCalls.length = 0

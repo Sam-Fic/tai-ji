@@ -7,17 +7,17 @@
 // 回收」的文件——
 //   1. 引擎 journal（engines/<engineId>/<分组>/journal-*.jsonl 与池时代 refs.json
 //      残留，经 cleanupExpiredJournals）。journal 是引擎运行证据域而非会话下挂内容
-//      ——record 主数据（主 session 文件里的 subagent-record entry）由引擎侧管理，
-//      其删除对 core 无触发点：done record 的 journal 没有精确回收锚，workflow 域
-//      （subagentId 占位无 record 生命周期锚）同样无锚，只能按 mtime 兜底回收。子代理
-//      会话文件（<root>/<mainSessionId>/subagents/ 树：*.jsonl / sidecar / records
+//      ——子代理主数据（主 session 文件里的 subagent-record entry）由引擎侧管理，
+//      其删除对 core 无触发点：done 子代理的 journal 没有精确回收锚，workflow 域
+//      （subagentId 占位无子代理生命周期锚）同样无锚，只能按 mtime 兜底回收。子代理
+//      会话文件（<root>/<mainSessionId>/subagents/ 树：*.jsonl / sidecar / 子代理
 //      manifest / *.events；<root> = 会话存储树根 getSessionStoreDir()，布局推导
 //      权威 = assembly/path-encoding.ts）不再有 TTL 清理——归属级联删除（主会话删
 //      → 族删），外部删除主文件场景接受残留。
 //   2. worktree .patch 备份（<root>/<mainSessionId>/subagents/sessions/<branch>.patch，
 //      落盘源 = worktree/worktree-patch-collection.ts）。按 branch 命名、与 .jsonl
 //      basename 无关联，v2 条目契约不承载 patchFile/branch（subagent-store-rebuild
-//      缺省纪律，权威源在 manifest 与子 session 文件）——级联的引用并集（record id
+//      缺省纪律，权威源在 manifest 与子 session 文件）——级联的引用并集（子代理 id
 //      ∪ sessionFile）无锚可达。该清理原由 session-file-gc 孤儿 sidecar 名单承担
 //      （[MF#2]），随机制废弃一并断链（ADR-0133 误判为接受残留——正常路径产物永久
 //      堆积不成立，原注释即以「避免永久堆积」为清理义务依据），恢复为仅 *.patch 的

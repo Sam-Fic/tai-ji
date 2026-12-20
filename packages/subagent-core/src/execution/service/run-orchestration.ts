@@ -24,7 +24,7 @@
 //     / writeBindingForRecord / effectiveMaxConcurrentFor / resolveChatEnginePort 六项
 //     编排原语（壳装配闭包指本聚合实例方法）。
 //
-// 单一职责：run 域执行编排——execute/executeAndAwait 入口（路由 → identity → record
+// 单一职责：run 域执行编排——execute/executeAndAwait 入口（路由 → identity → 子代理
 // 创建 → worktree → detached 引擎 run）、引擎死亡分诊（adopt）、终态收尾
 //（settleOneShotTurn 含 D7 workflow origin 分支）、pool/worktree 资源装配与回收。
 //
@@ -138,7 +138,7 @@ function turnReceiptCommonFields(result: SubagentResult): Pick<
  *   initSession 注入的运行时可变态现读（SessionBaselines 经壳 getter 透传）。
  * - R3 聚合显式接口（resolveIdentity/resolveIdentityForEngine/createRegisteredRecord/
  *   buildEarlyFailedHandle/finalizeRecord/finalizeFailed/finalizeAborted）：
- *   身份解析/record 创建/意愿动作收尾的跨聚合协作
+ *   身份解析/子代理创建/意愿动作收尾的跨聚合协作
  *  （壳装配指 SubagentAccess/SubagentLifecycle 实例方法，聚合间零私有互调——G2）。
  * - ChatTurns 协作回调（startFirstChatTurn/kickOffChatTurn，2026-09-13 design-code-sync
  *   接线）：executeViaEngine 的 chat 域回合派发（本体在 ChatTurns，壳装配闭包指其
@@ -179,8 +179,8 @@ export interface RunOrchestrationDeps {
     agentConfig: AgentConfig | undefined,
     opts: ExecuteOptions,
   ) => ResolvedIdentity;
-  /** [R3 SubagentAccess 显式接口] 按 mode 生成 id + controller，创建 record 并注册。
-   *  [U5] 返回 promise（首帧落盘完成才算创建；失败响亮抛出）。 */
+  /** [R3 SubagentAccess 显式接口] 按 mode 生成 id + controller，创建子代理并注册。
+   *  [U5] 返回 promise（首条事件落盘完成才算创建；失败响亮抛出）。 */
   readonly createRegisteredRecord: (
     identity: ResolvedIdentity,
     opts: ExecuteOptions,
@@ -202,7 +202,7 @@ export interface RunOrchestrationDeps {
   readonly finalizeAborted: (record: SubagentState) => Promise<SubagentResult>;
   /** [D3-A4 窗口键自管] executeAndAwait（runAndFinalize 独占路径）的 one-shot 窗口
    *  引擎收尾：窗口键 = record.id（与 journal subagentId 同键）。chat 域回合 dispose 归
-   *  ChatTurns、workflow 域归 finalizeRun（run.runId）——本路径 record origin=tool
+   *  ChatTurns、workflow 域归 finalizeRun（run.runId）——本路径子代理 origin=tool
    *  且不经两者，窗口实例无配对方会永久驻留（孤儿）。fire-and-forget（void），
    *  幂等（重复收尾构造性 no-op）。 */
   readonly disposeWindowEngine: (windowKey: string, reason: string, context: string) => void;
@@ -210,7 +210,7 @@ export interface RunOrchestrationDeps {
    *  （continuationFor ensure + startFirstTurn——本体在 ChatTurns；executeViaEngine
    *  消费。[modeless 波1] 四象限（isPiRoute × chatMode）归并后的唯一派发路径：
    *  opts/identity 全量透传保 schema/maxTurns 等首回合声明（Continuation 续回合按
-   *  record 最小重建）；kickOffChatTurn 回调随 one-shot 分支消亡删除。 */
+   *  子代理最小重建）；kickOffChatTurn 回调随 one-shot 分支消亡删除。 */
   readonly startFirstChatTurn: (
     record: SubagentState,
     opts: ExecuteOptions,
@@ -286,8 +286,8 @@ export class RunOrchestration {
 
     // ── 1.5 引擎路由（D2 单路 + D3-② 路由单点：统一经 routeEngineForHost）──
     // 唯一实现在 engine/routing.ts（pi 同步短路 + registry 注入收敛于此）；本调用点
-    // 只装配三层输入与注入件。时机：路由（含 probe）在 record 创建前完成——引擎未
-    // 注册 / probe 失败 / 全局配置读不出来都在此 throw，不产生孤儿 record，也不换
+    // 只装配三层输入与注入件。时机：路由（含 probe）在子代理创建前完成——引擎未
+    // 注册 / probe 失败 / 全局配置读不出来都在此 throw，不产生孤儿子代理，也不换
     // 引擎执行。pi 请求路径同步短路（routed 非 Promise，零微任务——首个 await 前完成
     // 路由决策；执行经进程边界，「run 内首个 await 前已触达 executeAndAwait」的旧
     // 时序契约由引擎协议化设计 §3.5.3 作废放宽）。
@@ -305,7 +305,7 @@ export class RunOrchestration {
       routing: routingInput,
       // [U2 pi-workflow-run-resource-model] probe 通道经窗口实例解析单点改道（不再
       // 直连 registry getEngine——惰性单例是薄壳跨窗口常驻的根源）。本入口（GUI 直派
-      // 链）的窗口 = chat record 回合，其窗口实例挂载归 U3 接线；窗口键 undefined =
+      // 链）的窗口 = chat 子代理回合，其窗口实例挂载归 U3 接线；窗口键 undefined =
       // 解析单点内透传 registry（shared-service 保形 + per-window 引擎不被创建成
       // 无人登记的孤儿实例），U3 接线后改为携带回合窗口键。
       // [2026-10-13 进程形态修复] shared-service 引擎（zcode）已经由 descriptor
@@ -334,7 +334,7 @@ export class RunOrchestration {
    *   2. 不经 chat 回合 kick-off（detached 回注）→ 不注入 followUp 完成通知（BC-11，结果直接返回 workflow）
    *   3. T2 删 sync 时 executeAndAwait 不受牵连（独立方法）
    *
-   * 共享：runSpawn + ConcurrencyPool + record + pending emit（D-A4）。
+   * 共享：runSpawn + ConcurrencyPool + 子代理 + pending emit（D-A4）。
    */
   async executeAndAwait(
     opts: ExecuteOptions,
@@ -348,8 +348,8 @@ export class RunOrchestration {
     const identity = await this.deps.resolveIdentity(opts);
 
     // ── 步骤 2: RECORD 创建（mode="background" 进池）──
-    // [U5] await 首帧落盘：写失败 = 本方法 reject（SAR.run catch 转结果错误）——
-    // record 未入内存索引、pending 未登记、零引擎 spawn。
+    // [U5] await 首条事件落盘：写失败 = 本方法 reject（SAR.run catch 转结果错误）——
+    // 子代理未入内存索引、pending 未登记、零引擎 spawn。
     const record = await this.deps.createRegisteredRecord(identity, opts);
     // [M2] pending 登记路由（组成员改走组级——notify-host 单漏斗）。
     this.deps.getNotifyHost().emitPendingRegisterForRecord(record);
@@ -358,7 +358,7 @@ export class RunOrchestration {
     // Workflow path receives boolean only (AgentCallOpts.worktree: boolean) — WorktreeHandle is a
     // main-thread non-serializable object that cannot cross worker postMessage, so no object branch
     // here (unlike execute() :445-447 which serves the subagent-tool path).
-    // On create failure, finalizeFailed cleans up the record, then
+    // On create failure, finalizeFailed cleans up the 子代理, then
     // throw lets SAR.run() convert it to an SubagentResult.error (not return-handle like execute()).
     let worktreeHandle: WorktreeHandle | undefined;
     if (opts.worktree === true) {
@@ -366,7 +366,7 @@ export class RunOrchestration {
       // 失败语义：executeAndAwait 对齐「失败 throw」，SAR.run 的 catch 会转成 SubagentResult.error
       // （cancelled 呈现对齐 cancel 抢先路径）。赋值→终态检查→runAndFinalize 同一同步段。
       // 检查结果经标志位带出 try（检查 throw 不能落在 try 内——会被下方 catch 当作
-      // create 失败再走 finalizeFailed，对已 closed 的 record 语义未定义）。
+      // create 失败再走 finalizeFailed，对已 closed 的子代理语义未定义）。
       let cancelledDuringCreate = false;
       try {
         worktreeHandle = await this.deps.getWorktreeManager().create(this.deps.getCwd(), record.id);
@@ -375,7 +375,7 @@ export class RunOrchestration {
         // worktree 派生视图与 Continuation 重建检查（hadWorktree && !worktreeHandle）靠本
         // 标志承载——缺置 = 收尾后检查第一条不满足、重建永不触发。
         record.hadWorktree = true;
-        // [U5 判据] cancel/dispose 抢先 = record 已离 running（settleSession settle 为
+        // [U5 判据] cancel/dispose 抢先 = 子代理已离 running（settleSession settle 为
         // idle——新语义不写 closedReason，status 单判据即收尾判读；两态状态机下
         // running 才有在途任务）。赋值后同同步段检查：已收尾则主动 cleanup（幂等，
         // 抢先路径的收尾回收覆盖）+ throw cancelled（不进回合——避免子进程白跑）。
@@ -383,7 +383,7 @@ export class RunOrchestration {
           cancelledDuringCreate = true;
         }
       } catch (err) {
-        // finalizeFailed: CAS→finalizeRecord→emitUnregister (record already registered above).
+        // finalizeFailed: CAS→finalizeRecord→emitUnregister (子代理 already registered above).
         // throw (not return-handle): executeAndAwait's caller SAR.run() catches and wraps into
         // SubagentResult.error. Diverges from execute() which returns buildEarlyFailedHandle
         // because the two methods have different return types.
@@ -430,14 +430,14 @@ export class RunOrchestration {
     //   - worktreePath 仅供日志/trace 关联（如定位某条 session jsonl 的 worktree 来源），无运行时语义。
     //   - **不可作为后续 agent 的 cwd**——目录已删，复用会 ENOENT。
     //   - wave 内 worktree 复用（spec-w §2 "wave 内 8 action 共享 worktree"）在 pi 当前架构下
-    //     不可行：worktree 绑定单次 agent() record，每次 executeAndAwait 结束 finalizeRecord
+    //     不可行：worktree 绑定单次 agent() 子代理，每次 executeAndAwait 结束 finalizeRecord
     //     无条件 cleanup，worktree 无法跨 action 存活。wave 改用主 cwd。
     wfResult.worktreePath = record.worktreeHandle?.path;
     return wfResult;
   }
 
   /**
-   * [UF-1] record 绑定 sidecar 写（sessionFile 回填点统一入口）。
+   * [UF-1] 子代理绑定 sidecar 写（sessionFile 回填点统一入口）。
    *
    * engine-CLI 化后子 session 文件不含身份 entry（旧 PI_SUBAGENT_SELF_SUBAGENT_ID
    * 注入链消失），跨重启后 coldLookupForAction（findLightById + collectRecords）
@@ -459,7 +459,7 @@ export class RunOrchestration {
     // 身份域载荷经单源构造器（identityBindingPayload，登记 §3.1.5）——本处不再逐字段
     // 手写：新增身份字段只改构造器一处，settle/reopen 全载荷路径自动同步。
     // [H2 S3] 来源身份随绑定落盘：引擎子文件身份侧（binding sidecar）是磁盘重建
-    // origin 的唯一现行载体，漏写则收尾/重启后 workflow record 逃过 D1 派生视图过滤。
+    // origin 的唯一现行载体，漏写则收尾/重启后 workflow 子代理逃过 D1 派生视图过滤。
     // [W0 / D1] stepIndex 同族随绑定落盘——漏写则 identityFromBinding 重建路径
     // 恢复不出步骤索引（run 视图关联键静默缺失）。
     writeBinding(sessionFile, identityBindingPayload(record));
@@ -469,8 +469,8 @@ export class RunOrchestration {
    * chat 域统一执行入口（D2 单路：全引擎——含 pi——经此进入 EnginePort）。路由
    *（routeEngineForHost：三层 + pi 同步短路 + probe/检查）已由 execute 完成——这里
    * 只剩 unsupported 预检 → identity（pi 链解析 / 非 pi 按目标引擎校验，
-   * [u-h2 D2-1/D2-2]）→ record 创建+盖章 → worktree → detached 引擎 run。
-   * 全部同步拒绝发生在 record 创建前（不产生孤儿 record）。
+   * [u-h2 D2-1/D2-2]）→ 子代理创建+盖章 → worktree → detached 引擎 run。
+   * 全部同步拒绝发生在子代理创建前（不产生孤儿子代理）。
    */
   async executeViaEngine(
     opts: ExecuteOptions,
@@ -480,27 +480,27 @@ export class RunOrchestration {
     // [Batch B-4] mode 形参随 ExecutionMode 删除退役。
     const engine = route.engine;
     // [D3-④ 预检 capabilities 化] 唯一实现 = common/capability-gate（capabilities
-    // 驱动，含 maxTurns 扩位）。检查点固定为：execute/executeViaEngine 同步段、record
-    // 创建前（engine.capabilities() 同步可得）——承接「全部同步拒绝发生在 record
-    // 创建前、不产生孤儿 record」不变量（其后的 startFirstChatTurn 派发链是
+    // 驱动，含 maxTurns 扩位）。检查点固定为：execute/executeViaEngine 同步段、子代理
+    // 创建前（engine.capabilities() 同步可得）——承接「全部同步拒绝发生在子代理
+    // 创建前、不产生孤儿子代理」不变量（其后的 startFirstChatTurn 派发链是
     // fire-and-forget，检查若只落在 engine.run 内则拒绝异步化为「派发成功 +
-    // 静默失败 record」）。
+    // 静默失败子代理」）。
     // [W3 契约变更③补注（协议化能力位方向判定）] 同步拒只覆盖「manifest 少声明」
     // 方向；**manifest 多声明**（声明支持而引擎实际不支持）由首个 run 的协议握手
-    // `initialize` 发现 → engine_capability_mismatch 该 run 失败 + record 标 failed，
+    // `initialize` 发现 → engine_capability_mismatch 该 run 失败 + 子代理标 failed，
     // 并**清理 run 前已建的前置副作用**（worktree 经 finalizeFailed → finalizeRecord
     // Step 3b cleanupWorktreeIfBound 清理）。非 gate 位不一致（无论强弱）一律
     // warn 留痕不阻断（诊断范围归 EngineClient，设计 §3.3 能力位段）。
     assertTaskShapeSupported(engine.id, engine.capabilities(), opts);
 
-    // 沿既有拆解方向：identity 分支构造 → resolveIdentityForRoute、record 盖章 →
+    // 沿既有拆解方向：identity 分支构造 → resolveIdentityForRoute、子代理盖章 →
     // stampEngineOnRecordOpts（[modeless 波1] 派发分流四象限已归并为
     // startFirstChatTurn 单路径）。worktree 段保持内联：[create-await 竞态检查]
     // 的「赋值 → 收尾检查 → kick-off 同一同步段」实现约束禁止在检查与 kick-off 间
     // 插入 await，不宣 extract。
     const { isPiRoute, engineModel, modelSource, identity } = await this.resolveIdentityForRoute(opts, preIdentity, route);
     const recordOpts: ExecuteOptions = this.stampEngineOnRecordOpts(opts, route, engineModel, modelSource, isPiRoute);
-    // [U5] await 首帧落盘：写失败 = 本方法 reject（工具链收失败）——record 未入内存
+    // [U5] await 首条事件落盘：写失败 = 本方法 reject（工具链收失败）——子代理未入内存
     // 索引、pending 未登记、零引擎 spawn、零 worktree（后续段不可达）。
     // [M2] opts.groupId 透传（§6.1：subagent_start group 参数进 identity；G3 在
     // createRegisteredRecord 内 fail-fast——workflow 域双收即 throw）。
@@ -511,7 +511,7 @@ export class RunOrchestration {
     this.deps.getNotifyHost().emitPendingRegisterForRecord(record);
 
     // ── worktree 创建（仅 worktree===true 或已传入 handle 时）──
-    // record 先创建，worktree 失败时可 finalizeFailed（record 已在 store 中）。
+    // 子代理先创建，worktree 失败时可 finalizeFailed（子代理已在 store 中）。
     // worktree 必须显式开启：worktree===true 创建新 worktree；worktree===undefined/false 不创建。
     // fork 不隐含 worktree（UC-1 fork 可独立使用，fork 仅继承上下文，在 parent cwd 跑）。
     // 带 worktree 的任务经上方预检 gate 过滤（caps.sandbox='none' 同步拒绝），此段
@@ -531,7 +531,7 @@ export class RunOrchestration {
         // [S5 修复] 创建即置 hadWorktree（与 executeAndAwait 步骤 2.5 同款）：close 收尾清句
         //（settleOut）后 worktree 派生视图与 Continuation 重建检查靠本标志承载。
         record.hadWorktree = true;
-        // [create-await 竞态检查] create 的 await 窗口内 cancel/dispose 可把 record
+        // [create-await 竞态检查] create 的 await 窗口内 cancel/dispose 可把子代理
         // settle 成已收尾态（[U5 判据] status 离 running 即已收尾——cancel/dispose
         // 抢先 settle 时读到的 worktreeHandle 可能仍是 undefined（收尾回收被跳过）。
         // 赋值后同同步段检查：已收尾则主动 cleanup（幂等，抢先的 fire-and-forget
@@ -548,10 +548,10 @@ export class RunOrchestration {
       }
     }
 
-    // [modeless 波1·四象限归并] isPiRoute × chatMode 分派分支消亡——全 record 首回合
+    // [modeless 波1·四象限归并] isPiRoute × chatMode 分派分支消亡——全子代理首回合
     // 经 ChatTurns Continuation 编排（chat 语义：resume 键恒置、回合结束 settleTurn
     // 留守、失败 MF-6 落 idle 可恢复）。opts/identity 全量透传保 schema/maxTurns 等
-    // 首回合声明（Continuation 续回合按 record 最小重建）。worktree===true 分支已回填
+    // 首回合声明（Continuation 续回合按子代理最小重建）。worktree===true 分支已回填
     // record.worktreeHandle，Continuation 派发时经 record.worktreeHandle 读取；对象形态
     // 注入不回填（见上方外部契约范围登记）。
     void engine;
@@ -565,16 +565,16 @@ export class RunOrchestration {
    * 原样提取（判据与解析调用逐字节等价）：
    *   - pi：pi 链三层解析在路由后执行（现状三层解析链行为零变化；含 resolveModel
    *     失败的跨引擎候选提示，D2-4）；
-   *   - 非 pi：跳过 pi registry，model 按目标引擎校验（同步期 throw，record 创建前
+   *   - 非 pi：跳过 pi registry，model 按目标引擎校验（同步期 throw，子代理创建前
    *     ——场景 2 错误；ctxModel 不透传，缺省语义归引擎，D2-1③）。
    * [u-h2 D2-1③] 非 pi 的 model 源 = 调用参数 > agent .md frontmatter（作者显式声明不
    * 忽略）——frontmatter 声明须真正透传给引擎（taskSpec.model 消费 opts.model），
-   * 不能只进 record 留痕；无显式 model 时引擎落自身缺省（validateModel(undefined) 裁决）。
+   * 不能只进子代理留痕；无显式 model 时引擎落自身缺省（validateModel(undefined) 裁决）。
    * [engine-provider-unification D6] 非 pi 解析式扩为四层：task 显式 > agent frontmatter
    * > settings 用户偏好（engineDefaults[engineId]，派发时点直读磁盘）> 引擎缺省（全
-   * 缺席 → undefined，create 帧省略 model 键，引擎自解析）。偏好层排在 frontmatter 之后
+   * 缺席 → undefined，create 事件省略 model 键，引擎自解析）。偏好层排在 frontmatter 之后
    * （作者显式声明不被全局偏好压掉——既有层序保持）；偏好补缺值经 stampEngineOnRecordOpts
-   * 写入 record.opts.model 后与显式指定同形（record 消费方只关心「用了哪个模型」）。
+   * 写入 record.opts.model 后与显式指定同形（子代理消费方只关心「用了哪个模型」）。
    * [engine-ref-translation D2] 四层产物再经引擎翻译侧（EnginePort.translateModelRef）
    * 改写为引擎原生 ref（zai-coding-cn ↔ account:bigmodel-individual-coding-plan，
    * 2026-10-14 用户裁决）；显式层翻译失败抛错、偏好层翻译后不在引擎清单则跳过——
@@ -625,9 +625,9 @@ export class RunOrchestration {
   }
 
   /**
-   * [metrics-gate cyclo 偿还·第二回合 / 行为保持] executeViaEngine 的 record 盖章路由
+   * [metrics-gate cyclo 偿还·第二回合 / 行为保持] executeViaEngine 的子代理盖章路由
    * 结果提取（D5 字节级守护的执行侧落点；嵌套三元改早返回，判据与产物逐字节等价）：
-   *   - pi 纯缺省/显式 pi：不盖 engine 键（pi record entry 序列化产物不得新增 engine
+   *   - pi 纯缺省/显式 pi：不盖 engine 键（pi 子代理 entry 序列化产物不得新增 engine
    *     键，undefined 经 JSON 省略）——与旧 pi 主路径 piOpts 剥离语义逐字节一致；
    *   - 非 pi：engine=route.engineId 显式盖章 + model 覆写（frontmatter 声明透传，
    *     u-h2 D2-1③）。路由不换引擎，故 route.engineId 恒等于三层指定的那个 id。
@@ -656,7 +656,7 @@ export class RunOrchestration {
 
   /**
    * workflow 域"干活 + 收尾"（sync await；[W3] 执行叶 = 协议 engine.run——原 inproc
-   * runSpawn 链随 inproc pi 引擎目录 删除消亡，journal 接线 / record 终态迁移语义保持）。
+   * runSpawn 链随 inproc pi 引擎目录 删除消亡，journal 接线 / 子代理终态迁移语义保持）。
    * 编排分段保持「装配（池槽/worktree）→ 执行 → 回收（finally）→ 错误收尾 → 终态收尾」。
    */
   async runAndFinalize(
@@ -696,7 +696,7 @@ export class RunOrchestration {
     try {
       const runCtx: EngineRunContext = {
         subagentId: record.id,
-        // [D4] record 身份信封（引擎写进任务子进程身份 env；构造单点 = identityEnvelopeOf）
+        // [D4] 子代理身份信封（引擎写进任务子进程身份 env；构造单点 = identityEnvelopeOf）
         identity: identityEnvelopeOf(record),
         // [no-ask 孙进程快照] 派发时刻现读（构造即快照；false 不上 wire，孙进程
         // env 缺失 = 谓词 fail-open 不拦截）。
@@ -729,7 +729,7 @@ export class RunOrchestration {
       this.deps.disposeWindowEngine(record.id, "one-shot-failed", "executeAndAwait runAndFinalize failure cleanup");
       // engine.run prepare 期 reject（进程创建前）→ 合成 failed result + 收尾。
       // swallow（不 re-throw）：sync 调用方拿到合成 failed result，避免异常逃逸到
-      // tool 层 + record 卡 running。（[H1 U6] 旧 chatMode 分支 finalizeChatSpawnFailure
+      // tool 层 + 子代理卡 running。（[H1 U6] 旧 chatMode 分支 finalizeChatSpawnFailure
       // 已随 resumeColdTurn/旧 chat 载体退役——回合不经 runAndFinalize，
       // Continuation 回合收尾归 onTurnRejected/onRunSettled。）
       return this.deps.finalizeFailed(record, err);
@@ -740,9 +740,9 @@ export class RunOrchestration {
     // v4 B-1: status 恒为 closed。cancelled 折入 closed（closedReason='cancelled'）。
     await this.settleOneShotTurn(record, result, signal?.aborted === true);
     // [D3-A4] one-shot 窗口收尾（record.id 键）：executeAndAwait 语义 = 单次执行等
-    // 结果、无续聊对端（结果直接返回调用方，不经 chat kick-off）——record 终态后窗口
+    // 结果、无续聊对端（结果直接返回调用方，不经 chat kick-off）——子代理终态后窗口
     // 引擎无消费方，与 ChatTurns 的「round idle dispose」同款（续聊经窗口解析单点
-    // 重建实例）。origin=tool 的 record 不经 finalizeRun（按 run.runId dispose）与
+    // 重建实例）。origin=tool 的子代理不经 finalizeRun（按 run.runId dispose）与
     // ChatTurns（按 record.id dispose 但只辖 chat 域回合）——本方法是该窗口的唯一
     // 配对方。
     this.deps.disposeWindowEngine(record.id, "one-shot-settled", "executeAndAwait runAndFinalize settle cleanup");
@@ -750,10 +750,10 @@ export class RunOrchestration {
   }
 
   /** engine.run taskSpec 装配单一来源（runAndFinalize 与 kickOffChatTurn 共用）：
-   *  executeOptions 协议映射 + worktree 隔离合流（withWorktreeCwd）+ model = record
+   *  executeOptions 协议映射 + worktree 隔离合流（withWorktreeCwd）+ model = 子代理
    *  留痕词形（resolved 解析产物，joinEngineModelRef 规范形）覆盖——原 identity.resolved
    *  经 runSpawn --model 兜底的协议等价承载。[F1-17] thinkingLevel 同形携带解析链
-   *  最终产物（= record 盖章值；§6.2「跨回合档位以解析链为准」的执行通道落地）——
+   *  最终产物（= 子代理盖章值；§6.2「跨回合档位以解析链为准」的执行通道落地）——
    *  调用参数显式档位优先（候选链最高层语义保持），无解析档位不动原值。 */
   taskSpecWithModel(
     opts: ExecuteOptions,
@@ -769,7 +769,7 @@ export class RunOrchestration {
 
   /**
    * one-shot 回合结束收尾（[U5 / §3.2.2 事件表 settle 行] 终态化退役；[modeless 波1]
-   * 消费方只剩 workflow 域 runAndFinalize——chat 域全 record 改经 Continuation 回合结束
+   * 消费方只剩 workflow 域 runAndFinalize——chat 域全子代理改经 Continuation 回合结束
    * 簿记）：成功/失败回合 settle（settleTurn——落 idle 等续聊 [two-state-convergence
    * U4/D3]，万物可续 G1）；被 abort 的回合走 cancel 语义（interrupted + 放弃回合标记）。
    * CAS 前置检查失败（cancel/dispose 抢先 settle）静默跳过。[v13.1 D1] closeAfterRound
@@ -886,7 +886,7 @@ export class RunOrchestration {
     return Math.max(1, this.deps.getPool().maxConcurrent - record.depth);
   }
 
-  /** [U04 提取·装配] 池槽获取：pooled（background）record 排队 acquire。成功返回 undefined
+  /** [U04 提取·装配] 池槽获取：pooled（background）子代理排队 acquire。成功返回 undefined
    *  继续执行；失败返回终态 result 供调用方 early-return（该路径在 try/finally 之前，
    *  不触发回合资源回收——与原控制流逐字节一致）。 */
   async acquirePoolOrFinalize(

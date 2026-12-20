@@ -55,7 +55,7 @@ export {
 export {
   // v3 波 4（统一消息投递 §3.8 文本行）：磁盘投递记录——DeliveryStore 的 runtime 半区
   // 实现（fs 窄接口注入，本包零 node:fs import；目录/文件路径由 runtime 侧动态推导；
-  // v13.1 行型族 = record / settled·ack / discard / meta / ok，读失败 DiskStoreReadError）
+  // v13.1 行型族 = 子代理 / settled·ack / discard / meta / ok，读失败 DiskStoreReadError）
   createDiskDeliveryStore,
   // 读失败显式分型（读失败 ≠ 空文件）：消费方 instanceof 判别 / 诊断定位
   DiskStoreReadError,

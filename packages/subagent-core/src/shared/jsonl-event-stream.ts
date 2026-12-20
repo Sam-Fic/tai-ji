@@ -9,8 +9,8 @@
 //
 // 差异经策略注入（本文件零域知识）：
 //   - pathFor：文件路径构造（含各自的 id 白名单校验——非法 id 在此抛错）；
-//   - headerFor / isHeader：可选首行头行（record 域有，run 域无）；
-//   - parseLine：行校验器（各自的词表与信封判据——record 要求 seq 必填、run 容忍
+//   - headerFor / isHeader：可选首行头行（子代理域有，run 域无）；
+//   - parseLine：行校验器（各自的词表与信封判据——子代理要求 seq 必填、run 容忍
 //     存量无 seq 行）；
 //   - scanWarn：坏行 warn 文案（各自的日志标签与计数字段名）。
 //
@@ -21,7 +21,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 /** 泛型 journal 的域策略（各域唯一实装点提供）。 */
-export interface JsonlEventStreamStrategy<TInput, TEvent extends { seq?: number }> { // oe-exempt:20260930:framework:shared 泛型基座的策略注入契约——record / run 两域各提供一份策略对象（两个真实变体），基座只此一个泛型实现属参数化 seam 常态，非单实现投机抽象
+export interface JsonlEventStreamStrategy<TInput, TEvent extends { seq?: number }> { // oe-exempt:20260930:framework:shared 泛型基座的策略注入契约——子代理 / run 两域各提供一份策略对象（两个真实变体），基座只此一个泛型实现属参数化 seam 常态，非单实现投机抽象
   /** id → 文件绝对路径（须一并做该域的 id 白名单校验，非法即抛）。 */
   pathFor(id: string): string;
   /** 首行头行载荷（文件不存在时先落一行）；无头行契约的域返回 undefined。 */
@@ -71,7 +71,7 @@ export class JsonlEventStream<TInput extends object, TEvent extends { seq?: numb
     const filePath = this.strategy.pathFor(id);
     // 惰性一次：目录缺失自建（recursive 幂等），scan 侧不建目录（只读）。目录锚
     // pathFor 产物（而非构造期固定值）——目录随 session 切换晚绑定推导的域
-    //（record 事件文件随 mainSessionId 树）切换后新目录照常确保，无需重建 journal。
+    //（子代理事件文件随 mainSessionId 树）切换后新目录照常确保，无需重建 journal。
     const parentDir = dirname(filePath);
     if (this.ensuredDir !== parentDir) {
       mkdirSync(parentDir, { recursive: true });

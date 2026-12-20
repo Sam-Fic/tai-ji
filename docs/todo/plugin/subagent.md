@@ -371,7 +371,7 @@ subagent 是第 4 个；`drawerTab` 来源 `:386 useDrawerControl().activeTab`�
 | 流降级提示 | `:90-98` | `chatStore.isSubagentStreamDegraded`（`streamDegraded` `:258-263`） |
 | 错误态 | `:101-118` | `loadError` + outcome 摘要兜底（`:275-280`）+ retry（`:114-116`，`reload` `:328-331`） |
 | **对话流** | `:125-129` | `<MessageStream :session-id="activeTab" :main-session-id="panelStore.focusedSessionId ?? undefined" />` |
-| 已停诊断行 | `:132-141` | 已停 chatCapable 实例（`composerVisible && channelStopped`，G9/F21 停发门同源 judge）：已停文案 + 停因词/轮收条失败诊断（复用 `SubagentChannelDiagnostics`，`data-testid="drawer-subagent-stopped-diagnostics"`；停发门在 lane.send） |
+| 已停诊断行 | `:132-141` | 已停 chatCapable 实例（`composerVisible && channelStopped`，G9/F21 停发门同源 judge）：已停文案 + 停因词/轮回执失败诊断（复用 `SubagentChannelDiagnostics`，`data-testid="drawer-subagent-stopped-diagnostics"`；停发门在 lane.send） |
 | composer 带 / 只读行 | `:143-153` | composer 带 `:143-149`（`<Composer :session-id="activeTab" :show-btw="false" subagent />` `:148`；子代理 composer 不渲染指标/统计行，`metricsSlot` 恒 `absent`）；只读行 `:153`（`SubagentChannelStats` 仅 readonly 形态，`data-testid="drawer-subagent-readonly"`） |
 
 关键：`:127 :key="activeTab"` 在 `MessageStream` 上（切 tab 重挂对话流）+ `:125` 直接复用主对话流 `MessageStream`，

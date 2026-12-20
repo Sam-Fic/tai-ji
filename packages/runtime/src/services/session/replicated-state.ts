@@ -21,7 +21,7 @@
  *   sessionName undefined 必须覆盖旧名，否则影子状态复活，D1b 反例回归）。
  * - 规则 2（wire 层空值归一）：JSON 序列化会丢弃值为 undefined 的 key，「显式空值」
  *   到 wire 层退化为「key 缺失」。fetchSnapshot 结果先按 fieldsNullSemantics 归一：
- *   - 'explicit-null' 登记（如 sessionName）：key 缺失 → 物化为显式 undefined → 合并覆盖；
+ *   - 'explicit-null' 登记（如 sessionName）：key 缺失 → 展开为显式 undefined → 合并覆盖；
  *   - 'required' 登记（如 thinkingLevel，无空值语义、永不 guard）：key 缺失 = 协议异常，
  *     按快照失败处理（退避重试 + 保留旧值），禁止当「字段不动」；
  *   - 未登记字段 key 缺失 = 不在本快照域内，保持当前值（merge 的 spread 语义）。
@@ -50,7 +50,7 @@ import { toErrorMessage } from '../../utils/errors.js'
  * - 磁盘扫描占位值检查（modelId ''/tokenCount 0，W15）不属本原语——占位符不是权威空值。
  */
 export type FieldNullSemantic =
-  /** key 缺失 = 显式空值（合法态，如 sessionName 未命名）→ 物化为显式 undefined，合并时整字段覆盖 */
+  /** key 缺失 = 显式空值（合法态，如 sessionName 未命名）→ 展开为显式 undefined，合并时整字段覆盖 */
   | 'explicit-null'
   /** 无空值语义（值域不含空、永不 guard，如 thinkingLevel）→ key 缺失 = 协议异常，按快照失败处理 */
   | 'required'
@@ -106,12 +106,12 @@ export function ownerSnapshotMerge<T extends object>(snapshot: T, current: T): T
  *
  * JSON 序列化丢弃值为 undefined 的 key，故 wire 快照上「显式空值」表现为「key 缺失」。
  * 本函数把 wire 形态还原为内存语义：
- * - 'explicit-null' 字段 key 缺失 → 物化为自有属性 undefined（合并时整字段覆盖）；
+ * - 'explicit-null' 字段 key 缺失 → 展开为自有属性 undefined（合并时整字段覆盖）；
  * - 'required' 字段 key 缺失 → 抛 {@link WireSnapshotSchemaError}（协议异常，
    *   由调用方按快照失败处理：退避重新拉取 + 保留旧值）；
  * - 未登记字段不动（key 缺失 = 不在快照域内，合并保持当前值）。
  *
- * 返回浅拷贝（需要物化时），不修改 fetchSnapshot 返回的原始对象。
+ * 返回浅拷贝（需要展开时），不修改 fetchSnapshot 返回的原始对象。
  */
 export function normalizeWireSnapshot<T>(raw: T, semantics: FieldsNullSemantics): T {
   const fields = Object.keys(semantics)
@@ -131,7 +131,7 @@ export function normalizeWireSnapshot<T>(raw: T, semantics: FieldsNullSemantics)
     const keyMissing = !(field in record)
     if (semantic === 'explicit-null') {
       if (keyMissing) {
-        // 物化显式空值：禁止把 wire 层 key 缺失当「字段不动」
+        // 展开显式空值：禁止把 wire 层 key 缺失当「字段不动」
         normalizedRecord[field] = undefined
       }
     } else if (keyMissing) {

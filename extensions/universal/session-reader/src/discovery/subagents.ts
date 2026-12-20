@@ -32,7 +32,7 @@ import { resolveWorkflows, resolveWorkflow2Runs, workflow2RunsDirOf } from './wo
  * @throws sessionId 不在任意 main session header → Error（M3 tool-adapter 层转 F1 恢复指引）
  */
 export async function buildFamilyFromFs(sessionId: string, agentDir: string): Promise<Family> {
-  // ---- 0. record manifest 索引（U4：sessionFile → manifest，供 alive 扫描查富字段）----
+  // ---- 0. 子代理 manifest 索引（U4：sessionFile → manifest，供 alive 扫描查富字段）----
   // manifest 主路径：alive 文件的 meta.path 命中索引 → 透 task/slug/model/status/sessionFile 全字段。
   // 索引未命中（场景 A：嵌套 subagent 的 manifest 不在当前 agentDir，11.5%）走 P-fallback 回退 identity。
   const manifests = await listRecordManifests(agentDir)
@@ -235,7 +235,7 @@ async function collectSubagentIdentities(
 }
 
 /**
- * 步骤 3：records manifest → 孤儿（cleanedUp，ES-orphan-manifest）。
+ * 步骤 3：子代理 manifest → 孤儿（cleanedUp，ES-orphan-manifest）。
  * manifest 由终态 finalize / sync 批落标出口写入（创建时不写），.jsonl 被 GC 后仍
  * 残留。alive 的（sessionFile 已在步骤 2
  * 扫到）跳过；未扫到的 = 文件已 GC → 孤儿。用 manifest 完整富字段填 SubagentRef，
@@ -381,7 +381,7 @@ function parseTailIdentityLine(line: string): TailIdentity | undefined {
 }
 
 // ============================================================
-// records manifest（孤儿 / cleanedUp 来源）
+// 子代理 manifest（孤儿 / cleanedUp 来源）
 // ============================================================
 
 export interface RecordManifest {
@@ -403,7 +403,7 @@ export interface RecordManifest {
   /** 终态 completed/failed/running（探针 20/20 全有；旧 manifest 缺→undefined） */
   status?: string
   /**
-   * 直接父 subagent 的 record id（M3a 落盘镜像；depth=0 顶层 subagent 为 undefined）。
+   * 直接父 subagent 的子代理 id（M3a 落盘镜像；depth=0 顶层 subagent 为 undefined）。
    *
    * session-reader 读侧镜像（IF2）：manifest 主路径透出，旧 manifest 缺此字段（undefined）。
    * isRecordManifest 校验不改（3 必填不变）。buildExecutionTree（core/execution-tree.ts）
@@ -452,14 +452,14 @@ async function tryReadManifest(path: string): Promise<RecordManifest | undefined
 
 /**
  * 扫描 records/*.json —— subagent 注册清单（读侧单新根，[session-store-layout-inversion]
- * D6 裁决：旧布局存量原位保留、不再读写——旧 record 从 agent 面 result/find 消失是该
+ * D6 裁决：旧布局存量原位保留、不再读写——旧子代理从 agent 面 result/find 消失是该
  * 裁决取舍清单明示项，不做旧根兼容扫描）。
  * 每个 manifest 由终态 finalize 或 rebuildIndexes 投影写入（创建时不写），持久存在即使
  * .jsonl 被 GC。坏 manifest（缺必填字段/JSON 损坏）跳过，不中断扫描。
  *
  * 单新根：`<dataDir>/ext-sessions`（dataDir = dirname(agentDir)，布局 B agentDir =
  * `<dataDir>/agent`；树根段镜像 shared SESSION_STORE_DIR_SEGMENT，对拍机检锚点 =
- * scripts/check-artifact-dir-formula-sync.mjs 域 9）。新布局 records 在
+ * scripts/check-artifact-dir-formula-sync.mjs 域 9）。新布局子代理在
  * `<root>/<sid>/subagents/records/`（分区键 = mainSessionId，嵌套派发全层同值——
  * 嵌套 subagent 的 manifest 同落根会话分区，固定位置扫描完整覆盖）。扫描剪枝：
  * `<root>/` 一级只进 isPiSessionId 形态目录（不进 logs/attachments 等大目录），每个

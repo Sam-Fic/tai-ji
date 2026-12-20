@@ -1,6 +1,6 @@
 import type { Segment } from './segments'
 // workflow-result 通知的 reason 判据词表镜像（类型级引用：workflow.ts 只导出类型、无运行时值，
-// 镜像表 WORKFLOW_DONE_REASON_OUTCOME 以 Record 穷尽性把增删值收敛到编译期）
+// 镜像表 WORKFLOW_DONE_REASON_OUTCOME 以子代理穷尽性把增删值收敛到编译期）
 import type { WorkflowDoneReason } from './workflow'
 // notify 通道 customType 词表单源（extension-protocol）：生产侧（壳 sendMessage /
 // subagent-core notifier）与全部消费方 import 同一常量，双侧等值构造性成立
@@ -143,10 +143,10 @@ export interface SubagentDirectiveData {
 }
 
 // ── details 对象检查（防御解析器族共用）────────────────────────────
-/** details 收窄为 Record：非对象形态（null / 原始类型 / 数组）→ null（防御性解析，不信任运行时形状）。 */
+/** details 收窄为子代理：非对象形态（null / 原始类型 / 数组）→ null（防御性解析，不信任运行时形状）。 */
 function asDetailsRecord(details: unknown): Record<string, unknown> | null {
   if (!details || typeof details !== 'object' || Array.isArray(details)) return null
-  // as 安全性：上方 typeof + Array.isArray 检查已排除全部非 Record 形态。
+  // as 安全性：上方 typeof + Array.isArray 检查已排除全部非子代理形态。
   return details as Record<string, unknown>
 }
 
@@ -202,7 +202,7 @@ export const PI_RESPAWN_NOTICE_CUSTOM_TYPE = 'pi-respawn-notice'
 
 /**
  * skill 注入提示行 customType（notice{kind:'skill'} 记录的投影载体）。投影方（core
- * notice-record）与渲染方（renderer MessageStream → SkillNoticeInline）共用本常量，
+ * notice-子代理）与渲染方（renderer MessageStream → SkillNoticeInline）共用本常量，
  * 禁字面量漂移；不进 system-notices 登记表：core 记录投影的 customType，不经 pi
  * sendMessage/appendEntry 通道（同表头 liveOnly 排除口径）。
  */
@@ -583,7 +583,7 @@ export interface BgNotifyRecord {
   closedReason?: string
   /**
    * 终态三态对外语义（仅 closed 通知携带；running 轮次通知语义上无终局，缺省）。
-   * 写侧在 notify() 派生边界物化（closed 缺省时按 closedReason+error 派生）——消费侧
+   * 写侧在 notify() 派生边界定值（closed 缺省时按 closedReason+error 派生）——消费侧
    * 读本字段即得一等成败判定，无需自行从 closedReason 派生。
    * [Batch B-2 改名] wire 键 outcome → turnOutcome；旧 details 的 outcome 键由
    * parseBgNotifyDetails 归一兼容读。
@@ -593,12 +593,12 @@ export interface BgNotifyRecord {
    * [Batch B-3 改名] wire 键 round → turn（旧键归一兼容读）。 */
   turn?: number
   /**
-   * 通知身份键（写侧 notify() 派生边界物化 = 去重/回执匹配键：`id` / `id:round`，
+   * 通知身份键（写侧 notify() 派生边界定值 = 去重/回执匹配键：`id` / `id:round`，
    * 世代 epoch>0 扩为 `id:epoch:round`）。凭此可跨进程识别「同一条通知的重复注入」；
    * 只进 details 不进 LLM 文案。
    */
   notifyId?: string
-  /** 当前 producer 的会话指针、世代与轮收条事实；旧记录可缺省。 */
+  /** 当前 producer 的会话指针、世代与轮回执事实；旧记录可缺省。 */
   sessionFile?: string
   /** [Batch C-5 改名] wire 键 epoch → reopenGeneration（旧 epoch 键读侧忽略）。 */
   reopenGeneration?: number
@@ -748,7 +748,7 @@ function renamedNumberFieldWriter(
   }
 }
 
-/** 可选字段拷贝表：数组顺序 = record 属性写入顺序（JSON.stringify 序列化依赖属性序，重排即 WS 帧/落盘字节漂移） */
+/** 可选字段拷贝表：数组顺序 = 子代理属性写入顺序（JSON.stringify 序列化依赖属性序，重排即 WS 帧/落盘字节漂移） */
 const OPTIONAL_RECORD_FIELD_WRITERS: ReadonlyArray<RecordFieldWriter> = [
   stringFieldWriter('model'),
   stringFieldWriter('result'),
@@ -913,7 +913,7 @@ export interface WorkflowResultNotify {
  *
  * 失败分级（D5，消费侧落点不同）：
  * - runId 缺失 / 非 string / 空串 → null：去重键不可得，消费侧落「消息级」中性
- *   （不产出 record、只增 neutralCount）
+ *   （不产出子代理、只增 neutralCount）
  * - reason 缺失 / 词表外 → outcome:'neutral'：记录级中性
  */
 export function parseWorkflowResultNotify(details: unknown): WorkflowResultNotify | null {
@@ -959,7 +959,7 @@ type QuotaWatchFinishReasonValue =
   | 'no-result'
 
 /**
- * reason → 三态判定镜像表（Record 穷尽性由编译器强制）：recovered（提前检测到窗口翻新）
+ * reason → 三态判定镜像表（子代理穷尽性由编译器强制）：recovered（提前检测到窗口翻新）
  * 与 deadline（等到截止时刻窗口翻新后退出）= 等待成功结束；terminated = 用户主动取消
  * （中性，不冒充成败）；其余四值为失败收尾 → failed。
  */
@@ -995,7 +995,7 @@ export interface QuotaWatchFinishedNotify {
  *
  * 失败分级（workflow-result 同口径）：
  * - sessionId / providerId 任一缺失 / 非串 / 空串 → null：身份不可得，消费侧落
- *   「消息级」中性（不产出 record、只增 neutralCount）
+ *   「消息级」中性（不产出子代理、只增 neutralCount）
  * - reason 缺失 / 词表外 → outcome:'neutral'：记录级中性（不静默当成功）
  */
 export function parseQuotaWatchFinishedNotify(details: unknown): QuotaWatchFinishedNotify | null {

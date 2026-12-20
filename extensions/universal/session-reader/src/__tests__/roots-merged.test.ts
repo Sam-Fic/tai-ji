@@ -508,7 +508,7 @@ describe("find", () => {
   }
 
   /**
- * 建 records manifest（U5 fixture）。manifest 由终态 finalize 或 sync 批落标出口写入
+ * 建子代理 manifest（U5 fixture）。manifest 由终态 finalize 或 sync 批落标出口写入
  * records/<sa-id>.json（创建时不写），sessionFile 指向 alive subagent session 的绝对路径
  * （find 用 extractSessionIdFromFilename 从该路径提取 sessionId 建索引）。
  */
@@ -2244,7 +2244,7 @@ describe("tool-handler", () => {
       expect(text).toContain('1 turns · 4 entries · ')
     })
 
-    it('② 两 action 一致性：export {format:"outline"} 物化全文 === outline content 文本（旁支行同形态）', async () => {
+    it('② 两 action 一致性：export {format:"outline"} 落盘全文 === outline content 文本（旁支行同形态）', async () => {
       await writeForkSession()
       const outline = await handleSessionRead(
         { action: 'outline', session: SID, allBranches: true },
@@ -2976,7 +2976,7 @@ describe("tool-handler", () => {
     })
 
     it('v2 终态条 engine 缺省（pi 形态 v2）→ zcode_record_not_found（D5 engine 判别防误归因）', async () => {
-      // pi record 的 v2 终态条：engine 缺省、sessionRef 无 dbPath——不是「zcode 锚不完整」，
+      // pi 子代理的 v2 终态条：engine 缺省、sessionRef 无 dbPath——不是「zcode 锚不完整」，
       // 不适用旧版本产物指引；误归因 missing-dbPath → zcode_anchor_missing 即红
       await writeLiveEntryLine(v2SettledData())
       await expect(

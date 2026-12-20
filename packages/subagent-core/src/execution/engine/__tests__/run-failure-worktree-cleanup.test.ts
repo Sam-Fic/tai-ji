@@ -2,7 +2,7 @@
 // 链路锚定单测。
 //
 // 设计权威源：docs/architecture/subagent-engine-protocolization.md §3.3 能力位段（manifest
-// 多声明 → initialize 发现 → engine_capability_mismatch 该 run 失败 + record 标 failed
+// 多声明 → initialize 发现 → engine_capability_mismatch 该 run 失败 + 子代理标 failed
 // + **清理 run 前已建的前置副作用**）；impl-plan §2.3 契约变更⑤。
 //
 // 链路事实（2026-09-09 grep/read 实测，W3 以测试锚定防后续单元破坏）：
@@ -24,7 +24,7 @@ import { createSubagentState } from "../../persistence/subagent-execution.ts";
 import type { SubagentResult, SubagentState } from "../../domain/subagent-model.ts";
 import type { WorktreeHandle } from "../../assembly/types.ts";
 
-/** 最小 record（走唯一创建入口，worktree 绑定可注入；status running 供终态迁移——
+/** 最小子代理（走唯一创建入口，worktree 绑定可注入；status running 供终态迁移——
  *  [B5 夹具对齐] 旧手写对象的 task/status 死键随 `as unknown as` 绕过 tsc，攻击视角二 MF-3）。 */
 function makeRecord(worktreeHandle?: WorktreeHandle): SubagentState {
   const record = createSubagentState("sa-w3-cleanup", {

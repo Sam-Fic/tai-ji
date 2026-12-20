@@ -890,7 +890,7 @@ describe("domains", () => {
 
   // ── workspace 域 ───────────────────────────────────────────────────────────
   describe('workspace 域', () => {
-    it('listRecent / record 解包 records', async () => {
+    it('listRecent / 子代理解包子代理', async () => {
       mockCommand.mockResolvedValueOnce({ records: [{ cwd: '/a' }] })
       await expect(workspace.listRecent()).resolves.toEqual([{ cwd: '/a' }])
       expect(mockCommand.mock.calls[0].slice(0, 2)).toEqual(['workspace.listRecent', {}])
@@ -907,7 +907,7 @@ describe("domains", () => {
       expect(mockCommand.mock.calls[0].slice(0, 2)).toEqual(['workspace.detect', { cwd: '/ws/proj' }])
     })
 
-    it('setPinned 解包 records + degraded 透传（pin 上限拒绝降级链路）', async () => {
+    it('setPinned 解包子代理 + degraded 透传（pin 上限拒绝降级链路）', async () => {
       mockCommand.mockResolvedValueOnce({ records: [{ cwd: '/a' }], degraded: true })
       await expect(workspace.setPinned('/a', true)).resolves.toEqual({ records: [{ cwd: '/a' }], degraded: true })
       expect(mockCommand.mock.calls[0].slice(0, 2)).toEqual(['workspace.setPinned', { cwd: '/a', pinned: true }])

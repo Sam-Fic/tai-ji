@@ -74,7 +74,7 @@ export interface SessionsIndexEntry {
   depth: number;
   /**
    * [R4/D6-① 连带] undefined = 探测拿不到 model（尾部探测无 model_change 途经）或
-   * record 本身未指定模型（缺席语义）——旧「空串合法」哨兵随 R4 禁空串纪律退役，
+   * 子代理本身未指定模型（缺席语义）——旧「空串合法」哨兵随 R4 禁空串纪律退役，
    * 存量索引条目的 "" 会被读侧归一（buildRecord 消费链）。
    */
   model: string | undefined;
@@ -93,7 +93,7 @@ export interface SessionsIndexEntry {
   /**
    * [subagent-domain-redesign G1 / conformance MF-1] 所属组 id（undefined = 不成组）。
    * v5 升版理由与 origin v4 同构：v4 条目产自「探测侧不投影 groupId」的旧写侧，成员
-   * record 的组身份在索引命中路径恒缺席——重启后 list {group} 查空、冷 resume 成员退化为
+   * 子代理的组身份在索引命中路径恒缺席——重启后 list {group} 查空、冷 resume 成员退化为
    * 成员级通知（组身份不可变 G1 跨重启失守）。升版作废旧索引一次性重探（探测侧
    * probeAndCache 现从 fold 补齐 groupId，新条目维度在位）。
    */
@@ -111,7 +111,7 @@ export interface SessionsIndexEntry {
   receipt?: { stopReason: string; endedAt: number };
   /**
    * 落定统计域（v3 引入）：[② 读侧换源] 后 light 的 turns/totalTokens 来自折叠落定
-   * （subagent-settled / subagent-turn-ended 帧）——索引自承后快路径零内容读取即可回答
+   * （subagent-settled / subagent-turn-ended 事件）——索引自承后快路径零内容读取即可回答
    * 「停时多少量」，不必读事件文件。与 receipt 同生同灭（有落定才有统计）；缺席 =
    * 无落定（在途中断）或 v2 存量索引（消费侧 undefined 容忍，下回合戳变化重探补齐）。
    * round 不入索引（既有缺口，见 subagent-store.buildEntryFromIndex 消费侧登记）。
@@ -255,7 +255,7 @@ export function validateIndexEntry(
 // ============================================================
 
 /** 磁盘顶层已通过形态校验后的窄化视图（version 数值 + entries 对象）。
- *  type alias（非 interface）——赋给 Record<string, unknown> 依赖隐式索引签名。 */
+ *  type alias（非 interface）——赋给Record<string, unknown> 依赖隐式索引签名。 */
 type ValidIndexTop = {
   version: number;
   entries: Record<string, unknown>;

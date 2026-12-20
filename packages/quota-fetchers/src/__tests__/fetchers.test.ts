@@ -963,7 +963,7 @@ describe('fetchQuotaJson 共享骨架（[u10/G4] 非 2xx body 释放）', () => 
 })
 
 // ── Set-Cookie 透传（对齐 declarative-fetch fetchPrimary 语义）：骨架拿到响应即
-// 捕获 Set-Cookie，成功 / 非 2xx / parse 分支均挂载，无则不物化空键——cookie 滑动
+// 捕获 Set-Cookie，成功 / 非 2xx / parse 分支均挂载，无则不挂空键——cookie 滑动
 // 续期载体，回写归 quota-service。──
 
 describe('fetchQuotaJson 共享骨架 — Set-Cookie 透传', () => {
@@ -987,7 +987,7 @@ describe('fetchQuotaJson 共享骨架 — Set-Cookie 透传', () => {
     })
   })
 
-  it('ok 分支：响应无 Set-Cookie → 不物化 setCookies 空键', async () => {
+  it('ok 分支：响应无 Set-Cookie → 不挂 setCookies 空键', async () => {
     const { fetchQuotaJson, isRecord } = await import('../types.js')
     const resp = respWithCookies('{"a":1}', [])
 

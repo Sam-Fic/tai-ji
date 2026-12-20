@@ -197,8 +197,8 @@ export interface ChatDeliveryQueueDeps {  // oe-exempt:20261212:framework:注入
 }
 
 /**
- * 一个 chat record 一个实例（生命周期 = Continuation 实例——跨重启冷查重建新
- * record 对象时随之重建，内存 steered 偏移表丢弃属安全方向：无偏移 = verdict
+ * 一个 chat 子代理一个实例（生命周期 = Continuation 实例——跨重启冷查重建新
+ * 子代理对象时随之重建，内存 steered 偏移表丢弃属安全方向：无偏移 = verdict
  * 无法裁决 = 承诺留守重投，不产生吞消息）。宿主未注入承诺存储端口
  * （SubagentServiceInit.createChatDeliveryStore 缺席，如 npm 裸消费方）时
  * Continuation 侧不建队列，busy 行为回落 v13.1 D1 忙时拒绝（见 conversation-continuation）。

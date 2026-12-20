@@ -535,7 +535,7 @@ describe("session_start 差集重放", () => {
 		expect(h.sent).toHaveLength(0);
 	});
 
-	it("v1 记录集存量重放：notifyId 映射 id、通道映射、record→details；分组放行外部通道逐条", () => {
+	it("v1 记录集存量重放：notifyId 映射 id、通道映射、子代理→details；分组放行外部通道逐条", () => {
 		const h = makeHost({
 			entries: [
 				{ type: "custom", customType: V1_OUTBOX_CUSTOM_TYPE, data: { v: 1, notifyId: "leg-1", content: "legacy body", record: { notifyId: "leg-1" } } },
@@ -929,7 +929,7 @@ describe("collectArm 五态快照", () => {
 		deliverManaged(port, "mg-c1", ["k-c"]);
 		expect(port.consume()).toHaveLength(1);
 		port.collectRelease();
-		expect(h.sent).toHaveLength(0); // 已收条目不恢复 push（收取构造性不可再投）
+		expect(h.sent).toHaveLength(0); // 已回执目不恢复 push（收取构造性不可再投）
 	});
 });
 
@@ -981,7 +981,7 @@ describe("collect 中断形态（§4 单测分工）", () => {
 		expect(second.recover()).toBe(0);
 	});
 
-	it("重放作用域：旧 entries 再 bind → recover() 返回未收条目数（延迟投递正向断言）", () => {
+	it("重放作用域：旧 entries 再 bind → recover() 返回未回执目数（延迟投递正向断言）", () => {
 		const h = makeHost({
 			entries: [
 				pendingRegister("k-rebind"),
@@ -1097,7 +1097,7 @@ function makeCaptureHost() {
 }
 
 describe("store 装配面（v13.1 loadAll / markOk 适配契约）", () => {
-  it("空记录集 loadAll：records / okIds / corruptLines 恒空（session-entry 介质无磁盘行型）", () => {
+  it("空记录集 loadAll：子代理 / okIds / corruptLines 恒空（session-entry 介质无磁盘行型）", () => {
     const { host } = makeCaptureHost();
     const port = createDeliveryPort(host);
     const store = captured.store;
@@ -1111,7 +1111,7 @@ describe("store 装配面（v13.1 loadAll / markOk 适配契约）", () => {
     expect(port).toBeDefined(); // handle 面自检（本测试经构造期装配捕获 store）
   });
 
-  it("受理后 loadAll：records 取 outbox 全量（含未终局项，重放不丢承诺）；ok 通道恒空", () => {
+  it("受理后 loadAll：子代理取 outbox 全量（含未终局项，重放不丢承诺）；ok 通道恒空", () => {
     const { host } = makeCaptureHost();
     const port = createDeliveryPort(host);
     const store = captured.store!;

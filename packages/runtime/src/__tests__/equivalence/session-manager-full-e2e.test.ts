@@ -210,7 +210,7 @@ function openMarkerChain(): MarkerChain {
     // 用例覆盖，此处只需保证新调用不打断链路。
     getSummary: (id: string) => ({
       id,
-      // 存在性材料（respond 前二次存在性校验的唯一读源）：子会话内存在册——fake 物化
+      // 存在性材料（respond 前二次存在性校验的唯一读源）：子会话内存在册——fake 写入
       // spawnSource/parentAgentSessionId 供断言面，存在性门只判在册（U9-W2 catch-up 快照应答）。
       ...(id === childId ? { spawnSource: 'agent', parentAgentSessionId: PARENT_SESSION_ID } : {}),
     }),

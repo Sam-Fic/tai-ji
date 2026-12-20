@@ -30,7 +30,7 @@ import type { AgentCallOpts } from "../../../shared/agent-call-types.ts";
 /** 派发登记用例共用的 run 键（collectRootId 断言锚）。 */
 export const PARENT_RUN_ID = "run-pending-reg";
 
-/** workflow 形态 record（origin + parentRunId 注入；id 前缀由调用方给）。 */
+/** workflow 形态子代理（origin + parentRunId 注入；id 前缀由调用方给）。 */
 export function makeWorkflowRecord(id: string, parentRunId = PARENT_RUN_ID): SubagentState {
   return {
     ...createSubagentState(id, {
@@ -45,7 +45,7 @@ export function makeWorkflowRecord(id: string, parentRunId = PARENT_RUN_ID): Sub
 }
 
 /** 出生/复活两用例共用的 WorkflowDispatch 直构夹具（行为零变化的原两份 makeDeps）。
- *  返回形状由实现推断（deps / dispatch / record / 两个登记捕获桩），消费方只解构。 */
+ *  返回形状由实现推断（deps / dispatch / 子代理 / 两个登记捕获桩），消费方只解构。 */
 export function makeDispatchPendingHarness() {
   const identity: ResolvedIdentity = {
     agent: "general-purpose",
@@ -73,7 +73,7 @@ export function makeDispatchPendingHarness() {
     resolveChatEnginePort: () => engine,
     resolveIdentity: vi.fn(async () => identity),
     resolveIdentityForEngine: vi.fn(() => identity),
-    // [U5] async：await 首帧落盘 promise（真实链 register 落盘完成后才返 record）。
+    // [U5] async：await 首条事件落盘 promise（真实链 register 落盘完成后才返子代理）。
     createRegisteredRecord: async () => record,
     peekMemberMemory: () => undefined,
     getNotifyHost: () => notifyHost,

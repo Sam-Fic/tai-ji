@@ -193,7 +193,7 @@ describe("API 链集合成员判定（EnginePort.read，D2 第二站点）", () 
     expect(view.source).toBe("outcome-only");
   });
 
-  it("dbPath = 池内相对路径（池时代旧 record）→ 池目录解析后放行①级", async () => {
+  it("dbPath = 池内相对路径（池时代旧子代理）→ 池目录解析后放行①级", async () => {
     mockedRead.mockResolvedValue(nativeView("from pool db"));
     const view = await engine.read(makeHandle({ sessionId: "sess-1", dbPath: "db.sqlite" }));
     expect(mockedRead).toHaveBeenCalledTimes(1);
@@ -496,7 +496,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       // 失败形态（非成功）：异常终态口径 exitCode=null、content 空
       expect(r.outcome.exitCode).toBeNull();
       expect(r.outcome.content).toBe("");
-      // run 不 reject——正常 handle 返回（record 必须收尾），sessionId 留痕进 sessionRef
+      // run 不 reject——正常 handle 返回（子代理必须收尾），sessionId 留痕进 sessionRef
       //（dbPath 形态随 2026-09 会话库隔离为隔离库绝对路径——zcodeSessionDbPath(engineDataDir)）
       expect(r.outcome.sessionId).toBe(GOLDEN_SESSION_ID);
       expect(r.handle.data.sessionRef).toEqual({ sessionId: GOLDEN_SESSION_ID, dbPath: zcodeSessionDbPath(dataDir) });

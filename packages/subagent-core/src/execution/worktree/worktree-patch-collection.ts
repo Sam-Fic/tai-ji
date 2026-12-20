@@ -26,8 +26,8 @@ import type { WorktreeManager } from "./worktree-manager.ts";
  * 续聊重建时无备份可恢复，形态①降级承接）。
  */
 export async function collectWorktreePatch(opts: {
-  /** 目标 record（读 worktreeHandle；`patch.written` 时回填 patchFile；分区键 =
-   *  record.mainSessionId——嵌套派发全层同值，.patch 与 sessions/records 同树）。 */
+  /** 目标子代理（读 worktreeHandle；`patch.written` 时回填 patchFile；分区键 =
+   *  record.mainSessionId——嵌套派发全层同值，.patch 与 sessions/子代理同树）。 */
   record: SubagentState;
   /** WorktreeManager 取值（调用时点解引用——与各聚合 deps 的晚绑定口径一致）。 */
   getWorktreeManager: () => WorktreeManager;
@@ -38,7 +38,7 @@ export async function collectWorktreePatch(opts: {
   if (!handle) return;
   const mainSessionId = opts.record.mainSessionId;
   if (mainSessionId === undefined) {
-    // record 尚未盖章 mainSessionId（spawn 窗口异常态）——无分区键可落，best-effort
+    // 子代理尚未盖章 mainSessionId（spawn 窗口异常态）——无分区键可落，best-effort
     // 跳过（patch 缺失 = 续聊重建无备份，形态①降级承接，与 collectPatch 失败同向）。
     bestEffort(
       new Error("collectWorktreePatch: record.mainSessionId undefined (pre-bind window) — patch skipped"),

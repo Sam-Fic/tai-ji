@@ -31,10 +31,10 @@ function toIso(ms: number): string {
  * 透传——run 详情侧按成员标识逐成员携带、聚合范围不取单一值）：
  * - **覆盖状态**：run 级覆盖（query.getRunOverride）分发到该 run 全部 agentCall 条目
  *   （run 级全切是 run 作用域意图，各成员条目携带同值；无覆盖不造键）；
- * - **成员标识**：权威成员的 record id 透传到 agentCall.memberSubagentId——run 级模型
- *   切换聚合应答的成员标识（listAcceptedMemberRunIdsForSwitch 的 record id）与前端
+ * - **成员标识**：权威成员的子代理 id 透传到 agentCall.memberSubagentId——run 级模型
+ *   切换聚合应答的成员标识（listAcceptedMemberRunIdsForSwitch 的子代理 id）与前端
  *   成员回执显示态键（subagentMemberDisplayKey(runId, memberSubagentId)）的单源对齐锚，
- *   读端造键只认本字段（成员回执态键域 = 成员 record id，非 pi session uuid）；
+ *   读端造键只认本字段（成员回执态键域 = 成员子代理 id，非 pi session uuid）；
  * - **最近生效值**：成员 Subagent 的增强产物（调用方先经 enhanceSubagentDetails
  *   派生——含 pi session model_change 尾条目读取与「仅 pi 成员」判定）按
  *   (parentRunId, stepIndex) 圈定后透传到对应 agentCall。同族替换可只发生在部分成员，
@@ -43,7 +43,7 @@ function toIso(ms: number): string {
  * - **盖章模型**：成员 record.model 透传到 agentCall.model（v2 投影骨架行无 model
  *   域——RunAskStepFold 无此字段，本增强是 call.model 在现行投影链上的唯一填充点，
  *   前端展示链五级回退的兜底分支数据面）。透传经注入的显示词汇翻译（引擎原生 ref →
- *   pi 词汇，见 session-records 注入侧注释；未注入 = 原样透传）。
+ *   pi 词汇，见 session-子代理注入侧注释；未注入 = 原样透传）。
  *
  * 纯函数（无 IO；显示词汇翻译由调用方注入）；输入 runs/subagents 均为已合并派生产物，
  * 无增强项时返回原引用（零拷贝快路径，调用方 getWorkflows 每次读 RPC 消费）。
@@ -90,8 +90,8 @@ export function projectSubagentModelDetailIntoRuns(
 
 /**
  * [projectSubagentModelDetailIntoRuns 拆分] 成员圈定索引：(parentRunId, stepIndex) →
- * 权威 record（同判据 pickAuthoritativeRecord：running 优先，次取 startedAt 最新）+
- * 并行绑定索引 (parentRunId, record id) → record——后者供成员复用续写行反查（续写
+ * 权威子代理（同判据 pickAuthoritativeRecord：running 优先，次取 startedAt 最新）+
+ * 并行绑定索引 (parentRunId, 子代理 id) → 子代理——后者供成员复用续写行反查（续写
  * call.id 与复用 record.stepIndex 错位，stepIndex 索引对复用行永远 miss，见
  * workflow-step-merge.buildMemberBindingIndex 同型注释）。独立小函数：嵌套循环与
  * undefined 长链是圈复杂度计数大户，主遍历函数保持平铺。
@@ -130,7 +130,7 @@ function buildMemberIndexByRun(subagents: Subagent[]): {
  * 自有覆盖——run 级全切是 run 作用域意图，分发到该 run 全部条目）。四字段全缺席 =
  * 无增强项（零拷贝快路径保留条件）。成员标识恒透出（member 在场即携带，不等覆盖/
  * 生效值在场）——它是回执显示态的读取键，切换发生时面板数据源可能尚无任何覆盖载荷
- * （首次切换前两者恒缺席）。subagentId = record 创建事件 identity.id
+ * （首次切换前两者恒缺席）。subagentId = 子代理创建事件 identity.id
  * （projectV2Subagent 身份域），与聚合应答成员标识
  * （listAcceptedMemberRunIdsForSwitch 的 SubagentState.id）同源。
  * 盖章模型：member.model 在场即透传（经注入的显示词汇翻译；未注入原样透传）——
@@ -207,7 +207,7 @@ function enhanceRunAgentCalls(
 ): WorkflowRunRecord | undefined {
   let changed = false
   const agentCalls = run.agentCalls.map((call) => {
-    // 复用续写行 stepIndex 圈定 miss 时按绑定键反查被复用 record（同 workflow-step-merge
+    // 复用续写行 stepIndex 圈定 miss 时按绑定键反查被复用子代理（同 workflow-step-merge
     // 复用行关联）——否则该行 model/override/回执键增强永久缺失
     const member =
       byStep?.get(call.id) ??

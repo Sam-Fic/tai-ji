@@ -116,8 +116,8 @@ export interface ModelSwitchDeps { // oe-exempt:20261006:framework:setModel 编�
   /** 模型服务（步骤①校验 + 步骤③内存记录表写入）。 */
   readonly getModelService: () => ModelSwitchModelService;
 /**
- * chat 域覆盖写入原语（store.markModelOverride——内存 record 字段 + record 事件
- * 文件帧，持久化权威）。返回 false = record 非内存实例（未注册 / 已回收 / 重建
+ * chat 域覆盖写入原语（store.markModelOverride——内存子代理字段 + 子代理事件
+ * 事件文件，持久化权威）。返回 false = 子代理非内存实例（未注册 / 已回收 / 重建
  * 对象），两面都未写——调用方（writeChatOverride）必须同步跳过内存记录表，禁止
  * 「持久化缺失而内存生效」的双介质状态（dmg-r1-10）。
  */
@@ -146,7 +146,7 @@ readonly markModelOverride: (record: SubagentState, override: ModelOverride) => 
   readonly runAggregate: (input: RunModelSwitchAggregateInput) => Promise<RunSwitchAggregateResult>;
   /**
    * workflow run 非终局检查（步骤①附加校验——终局 fail-fast，§7.5「run 已终局」
-   * 行）。生产实装 = run registry fold 终局判定（record fold 唯一权威，无第二判据）；
+   * 行）。生产实装 = run registry fold 终局判定（子代理 fold 唯一权威，无第二判据）；
    * `void | Promise<void>`：终局判定经 run 事件流扫描（磁盘 IO），编排 await 它——
    * 异步校验仍在全部写入前完成（步骤①语义不变），终局抛错走 catch 转 error 应答。
    */
@@ -176,7 +176,7 @@ readonly markModelOverride: (record: SubagentState, override: ModelOverride) => 
 // 编排实现
 // ============================================================
 
-/** ModelRef 结构 → canonical ref 词形（组帧单点——结构化形状的拆装收在宿主编排层，
+/** ModelRef 结构 → canonical ref 词形（组装事件载荷单点——结构化形状的拆装收在宿主编排层，
  *  SDK contract-types ModelRef 注释的语义）。模块内私有——词形只服务本编排层的
  *  预检与记录，无外部消费方。 */
 function canonicalRefOf(modelRef: ModelRef): string {
@@ -393,13 +393,13 @@ async function switchChatModel(
 
 const logger = getLogger("subagents");
 
-/** chat 域覆盖写入（步骤③写侧）：持久化（store 原语——record 字段 + 事件帧）+
+/** chat 域覆盖写入（步骤③写侧）：持久化（store 原语——子代理字段 + 事件）+
  *  内存记录表。切换不改写 record.model 盖章值（不变量 5 由 store 原语保证）。
  *
- *  写入返回值门（dmg-r1-10）：false = record 非内存实例，持久化两面（事件帧 +
- *  record 字段）都未写——内存记录表同步跳过，只 warn 上浮（消除「内存覆盖生效 /
- *  重启丢失、详情载荷查询无覆盖」的双介质劈叉）；该形态 = 调用方传入重建 record
- *  的集成缺陷信号（正常链 record 来自内存表），warn 后应答形态不变（引擎已实际
+ *  写入返回值门（dmg-r1-10）：false = 子代理非内存实例，持久化两面（事件 +
+ *  子代理字段）都未写——内存记录表同步跳过，只 warn 上浮（消除「内存覆盖生效 /
+ *  重启丢失、详情载荷查询无覆盖」的双介质劈叉）；该形态 = 调用方传入重建子代理
+ *  的集成缺陷信号（正常链子代理来自内存表），warn 后应答形态不变（引擎已实际
  *  切换的行 1 场景转报失败反而虚构），缺陷由 warn 日志暴露给排障链。 */
 function writeChatOverride(
   deps: ModelSwitchDeps,

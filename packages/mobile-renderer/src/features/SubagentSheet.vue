@@ -44,7 +44,7 @@ const stage = ref<'list' | 'detail'>('list')
 const records = ref<Subagent[]>([])
 const oversize = ref(false)
 const loaded = ref(false)
-/** 详情态选中的 record（列表项点击写入；stopReason 等字段刷新随重拉同步） */
+/** 详情态选中的子代理（列表项点击写入；stopReason 等字段刷新随重拉同步） */
 const selected = ref<Subagent | null>(null)
 /** 待直落的子代理 id（open watch 写入，清单拉取后消费一次——spec 直落意图只对本次打开生效） */
 let pendingInitialId: string | undefined
@@ -67,11 +67,11 @@ function reloadList(sid: string): void {
       records.value = reply.subagents
       oversize.value = reply.oversize === true
       loaded.value = true
-      // 详情态下的重拉（停止收敛路径）同步刷新选中 record 引用
+      // 详情态下的重拉（停止收敛路径）同步刷新选中子代理引用
       if (selected.value) {
         selected.value = reply.subagents.find((r) => r.subagentId === selected.value?.subagentId) ?? selected.value
       }
-      // 直落详情（u-activity 进行中屏子代理行；record 在册才推进，不在册保持列表态）
+      // 直落详情（u-activity 进行中屏子代理行；子代理在册才推进，不在册保持列表态）
       const target = initial !== undefined ? reply.subagents.find((r) => r.subagentId === initial) : undefined
       if (target) openDetail(target)
     })

@@ -467,7 +467,7 @@ describe('W4 chat store — subagent streaming 收尾（U8/U9）', () => {
       .mockResolvedValueOnce({ found: true, msgSeq: 1, lastDeltaSeq: 2, lines: ['a', 'b', 'c'] })
       .mockResolvedValueOnce({ found: true, msgSeq: 1, lastDeltaSeq: 4, lines: ['a', 'b', 'c', 'd', 'e'] })
 
-    // 跳过 deltaSeq=1,2：失步入缓冲 + 拉取（同 record 首个在途）
+    // 跳过 deltaSeq=1,2：失步入缓冲 + 拉取（同子代理首个在途）
     store.applySubagentStreamChunk(THREE_SEG_VID, RECORD_ID, 1, 4, 'e')
     expect(pullMock()).toHaveBeenCalledTimes(1)
 
@@ -539,7 +539,7 @@ describe('W4 chat store — subagent streaming 收尾（U8/U9）', () => {
     expect(store.getMessages(THREE_SEG_VID)).toHaveLength(0)
   })
 
-  it('清除挂点·record 级：evictVirtualKey 清该虚拟键名下 chunk 分区 + 登记 evicted（chunk 不复活分区）', () => {
+  it('清除挂点·子代理级：evictVirtualKey 清该虚拟键名下 chunk 分区 + 登记 evicted（chunk 不复活分区）', () => {
     const store = useChatStore()
     seedStreamingChunk(store)
 

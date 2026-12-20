@@ -2,8 +2,8 @@
 //
 // 锁定 subagent 文件族目录公式契约（[session-store-layout-inversion D2/D3]）：
 // 分区键 = mainSessionId，落点 = session 存储树 `<root>/<mainSessionId>/subagents/`。
-// sessions / records / model-switch 三目录同树（同一 mainSessionId 分区），随会话删除
-// 整树回收；漂移会导致同一 record 的三族文件分落两棵树（GC/重建互相找不到）。
+// sessions / 子代理 / model-switch 三目录同树（同一 mainSessionId 分区），随会话删除
+// 整树回收；漂移会导致同一子代理的三族文件分落两棵树（GC/重建互相找不到）。
 import * as path from "node:path";
 
 import { getSubagentModelSwitchResultsDir, getSubagentRecordsDir, getSubagentSessionDir } from "../assembly/path-encoding.ts";
@@ -85,13 +85,13 @@ describe("getSubagentSessionDir", () => {
 });
 
 describe("getSubagentRecordsDir", () => {
-  it("returns <root>/<mainSessionId>/subagents/records", () => {
+  it("returns <root>/<mainSessionId>/subagents/子代理", () => {
     const result = getSubagentRecordsDir(SID, DATA_DIR);
     expect(result).toBe(path.join(getSessionStoreDir(DATA_DIR), SID, "subagents", "records"));
   });
 
   it("shares the same session tree with getSubagentSessionDir for same sid", () => {
-    // records 与 sessions 在同一棵根会话树内，仅尾段不同（records vs sessions）。
+    // 子代理与 sessions 在同一棵根会话树内，仅尾段不同（子代理 vs sessions）。
     // worktree 场景三者恒等的前提就靠这个共享分区。
     const sessions = getSubagentSessionDir(SID, DATA_DIR);
     const records = getSubagentRecordsDir(SID, DATA_DIR);
@@ -110,13 +110,13 @@ describe("getSubagentRecordsDir", () => {
 });
 
 describe("getSubagentModelSwitchResultsDir", () => {
-  it("returns <root>/<mainSessionId>/subagents/model-switch（与 records 同树，§7.1.1 同源同族）", () => {
+  it("returns <root>/<mainSessionId>/subagents/model-switch（与子代理同树，§7.1.1 同源同族）", () => {
     const result = getSubagentModelSwitchResultsDir(SID, DATA_DIR);
     expect(result).toBe(path.join(getSessionStoreDir(DATA_DIR), SID, "subagents", "model-switch"));
   });
 
   it("shares the same session tree with getSubagentRecordsDir for same sid", () => {
-    // §7.1.1 要素 3：结果目录与 records 目录同树——extension 写入侧与 runtime 读取侧
+    // §7.1.1 要素 3：结果目录与子代理目录同树——extension 写入侧与 runtime 读取侧
     // 共用本 helper，同源性由结构保证（两侧不同源 = 通道回执永不命中）。
     expect(path.dirname(getSubagentModelSwitchResultsDir(SID, DATA_DIR))).toBe(
       path.dirname(getSubagentRecordsDir(SID, DATA_DIR))

@@ -4,12 +4,12 @@
 //
 // 分层铁律：
 //   - Core 不 import Runtime/TUI（零 Pi 依赖，可单测）
-//   - Runtime 编排 Core，产出 Details/Record 给 TUI
-//   - TUI 只读 Record/Details 快照，永不持有可变引用
+//   - Runtime 编排 Core，产出 Details/子代理给 TUI
+//   - TUI 只读子代理/Details 快照，永不持有可变引用
 
 import type { GuiRenderResult } from "@zhushanwen/extension-protocol";
 // [§2.3/§2.4] SDK 契约类型：本文件仍直接使用的只有 WorktreeHandle（SubagentView 等
-// 剩余族的字段）；Turn / ToolCall / AgentUsageTotal / AgentFailureKind 随 record 聚合与
+// 剩余族的字段）；Turn / ToolCall / AgentUsageTotal / AgentFailureKind 随子代理聚合与
 // SubagentResult 迁入 execution/domain/subagent-model.ts，由那里直接从 SDK 取——本文件对它们
 // 仅保留 re-export（见下方 SDK re-export 块）。
 // [subagent-model-switch] ModelRef / SetModelErrorCode 供模型切换聚合应答三组件消费。
@@ -64,7 +64,7 @@ import type { FailureCause, AgentUsageTotal } from "@zhushanwen/subagent-engine-
 
 
 // ============================================================
-// Agent 事件流（Core → Record 的唯一更新驱动）
+// Agent 事件流（Core → 子代理的唯一更新驱动）
 // ============================================================
 
 // [S4 簇 3 收编] 事件流契约类型单源化（type-only）：AgentEvent / AgentUsage /
@@ -76,7 +76,7 @@ import type { FailureCause, AgentUsageTotal } from "@zhushanwen/subagent-engine-
 //
 // AgentEvent 语义锚定（SDK 侧注释指向本处的对照权威源，勿删）：
 //   - Pi session.subscribe 上报的事件。Runtime 把它喂给 updateFromEvent。
-//   - 设计：AgentEvent 携带 updateFromEvent 收尾进 record 所需的**全部数据**——
+//   - 设计：AgentEvent 携带 updateFromEvent 收尾进子代理所需的**全部数据**——
 //     tool_end 带 result（供 turn.toolCalls 存完整 ToolCall），无需翻译层旁路累积。
 //
 //   ACP 词汇对照（D11 注记级校准，零行为变更；新引擎实现者按本表对齐语义）：
@@ -215,7 +215,7 @@ export class DirtyWorktreeError extends Error {
  * - `model` / `thinkingLevel`：本次切换的目标意图（已过 U2 宿主编排的公共校验步骤①
  *   ——canonical ref + 目录 + 凭据 + 档位预检；聚合层只做转发与分派，不重复校验）。
  * - `memberRunIds`：该 run 已受理成员的 runId 全量清单（不做宿主侧存活预判——进程
- *   存活事实的权威在引擎侧，宿主 record 状态只是派生视图，§7.4）。
+ *   存活事实的权威在引擎侧，宿主子代理状态只是派生视图，§7.4）。
  */
 export interface RunModelSwitchAggregateInput {
   /** 所属 workflow run 的 id（聚合应答 summary 的归属键）。 */
@@ -292,7 +292,7 @@ export interface RunSwitchAggregateResult {
 
 /**
  * Tool 返回的 details（内层扁平结构）。
- * 由 project(record) 唯一产出——sync/bg 两路径字段一致。
+ * 由 project(子代理) 唯一产出——sync/bg 两路径字段一致。
  * 含 sessionFile（供外层 SubagentToolResult 分组 + spinner 判断）。
  *
  * 分层（spec FR-3）：此为**内层**，不感知 action/外层分组。
@@ -308,7 +308,7 @@ export interface SubagentToolDetails {
   agent: string;
   model: string | undefined;
   thinkingLevel: string | undefined;
-  /** 短标签（≤35 字符），来自 record.slug。旧 record 反序列化时为空串。 */
+  /** 短标签（≤35 字符），来自 record.slug。旧子代理反序列化时为空串。 */
   slug: string;
   turns: number;
   totalTokens: number;
@@ -346,7 +346,7 @@ export interface ExecuteOptions {
   /**
    * 派发期模型来源（record.modelSource 盖章源——resolveIdentityForRoute/
    * resolveWorkflowIdentity 四层解析产物；stampEngineOnRecordOpts 写入 recordOpts 后
-   * 经 createRegisteredRecord 落 record）。undefined = 未标注（存量调用方/pi 路由未指定）。
+   * 经 createRegisteredRecord 落子代理）。undefined = 未标注（存量调用方/pi 路由未指定）。
    */
   modelSource?: SubagentModelSource;
   thinkingLevel?: string;
@@ -381,7 +381,7 @@ export interface ExecuteOptions {
   /**
    * [subagent-domain-redesign §6.1 M2] 所属组 id（subagent_start `group` 参数透传，
    * 可选 1..35 字符 [A-Za-z0-9._-]）。undefined = 不成组，行为与无组路径逐字节一致。
-   * 值域校验在 startHandler 入口（record 创建前，零副作用）；workflow 域调用方不传
+   * 值域校验在 startHandler 入口（子代理创建前，零副作用）；workflow 域调用方不传
    * （G3：originFields × groupId 双收在 createRegisteredRecord fail-fast）。
    */
   groupId?: string;
@@ -391,7 +391,7 @@ export interface ExecuteOptions {
   // 投递。pi 对未知字段静默放行，存量调用形态的 collect 值不进本选项。
   /**
    * 实际执行引擎 id（P4 路由留痕）：pi 引擎由 PiEngine.run 在还原 opts 时写入；
-   * 缺省（历史调用方不设）= pi 派生视图。createRegisteredRecord 读入 record identity。
+   * 缺省（历史调用方不设）= pi 派生视图。createRegisteredRecord 读入子代理 identity。
    */
   engine?: string;
   // 注：fork 深度不从外部传入（曾暴露 parentForkDepth，改用 ALS 后 execute 内部从调用链派生，
@@ -419,7 +419,7 @@ export type ExecutionHandle = {
 export interface SubagentListItem {
   subagentId: string;
   agent: string;
-  /** 短标签（≤35 字符），来自 record.slug。旧 record 反序列化时为空串。 */
+  /** 短标签（≤35 字符），来自 record.slug。旧子代理反序列化时为空串。 */
   slug: string;
   /** 原始内部状态（两态主字段，running|idle；对外只留 status）。 */
   status: SubagentStatus;
@@ -429,12 +429,12 @@ export interface SubagentListItem {
   totalTokens: number;
   /** session jsonl 文件名（窗口期内可能 undefined）。 */
   sessionFile?: string;
-  /** 直接父 subagent record ID（顶层 record 为 undefined）。[v4 A-6] 从
+  /** 直接父 subagent 子代理 ID（顶层子代理为 undefined）。[v4 A-6] 从
    *  record.parentSubagentId 派生，配合 A-5 直接父检查（message/close 仅作用于直接子）。 */
   parentSubagentId?: string;
   /**
    * 终态三态对外语义（U3 C-outcome 一等披露，projectSettlementOutcome 唯一出口）：
-   * completed / failed / cancelled，历史 record 无 turnOutcome 字段时兜底派生，
+   * completed / failed / cancelled，历史子代理无 turnOutcome 字段时兜底派生，
    * 不可判读的存量形态为 "closed-legacy"。GUI pane / agent 据此判读成败，
    * 无需翻 error 字段原文（S5）。
    */
@@ -442,7 +442,7 @@ export interface SubagentListItem {
   /**
    * [subagent-observability §3.3.6 查询入口补全] 最近一回合的回合落定事实（引擎停因
    * 原值 / 失败分类 / 接管三态 / 结果正文摘要 / turns / usage——「上一回合怎么收尾」
-   * 的查询侧真相通道）。undefined = 尚无已完成的回合（首回合在途 / 存量 record）。
+   * 的查询侧真相通道）。undefined = 尚无已完成的回合（首回合在途 / 存量子代理）。
    */
   lastTurn?: SubagentLastTurnView;
   /**
@@ -456,15 +456,15 @@ export interface SubagentListItem {
    */
   lastError?: string;
   // [B4 已删除字段] swept（失联清点附注）派生视图消费随退役删除：清点写点不存在、
-  // 存量标注不再上浮进 list 条目；旧帧/旧 entry 残留键由 subagent-events 帧读容忍位承接
+  // 存量标注不再上浮进 list 条目；旧事件/旧 entry 残留键由 subagent-events 事件读容忍位承接
   // （解析不报错不丢弃，B0 #19）。
   /**
-   * 来源身份（H2 W1）：undefined（存量 list 形态 / record 无 origin）= "tool" 语义。
-   * includeWorkflow 打开后 list 条目与手动派发 record 靠本字段区分（排查 workflow
+   * 来源身份（H2 W1）：undefined（存量 list 形态 / 子代理无 origin）= "tool" 语义。
+   * includeWorkflow 打开后 list 条目与手动派发子代理靠本字段区分（排查 workflow
    * run's subagents 场景的辨识数据）。
    */
   origin?: SubagentOrigin;
-  /** origin="workflow" 时所属 workflow run id；tool 来源恒缺省（同 record 侧）。 */
+  /** origin="workflow" 时所属 workflow run id；tool 来源恒缺省（同子代理侧）。 */
   parentRunId?: string;
   /**
    * [subagent-domain-redesign M1] 所属组 id（与 SubagentView.groupId 同源派生视图；
@@ -496,19 +496,19 @@ export interface SubagentLastTurnView {
   /** 本回合结束时的累计回合数。 */
   turns?: number;
   /**
-   * 回合落定时点（帧 ts = settle 写点事实；与内存 lastTurn.settledAt 同值单源）。
+   * 回合落定时点（事件 ts = settle 写点事实；与内存 lastTurn.settledAt 同值单源）。
    * core-only 证据链字段（组交付 durationMs 消费）——shared SubagentLastTurn 暂不承载
    * （同 stderrTeePath 的登记偏差先例，parity 测试方向 shared ⊆ core 不受影响）。
    */
   settledAt?: number;
   /** 回合落定 usage 快照（最终尝试值）。 */
   usage?: AgentUsageTotal;
-  /** 重试尝试计数（auto_retry_start 帧数）。 */
+  /** 重试尝试计数（auto_retry_start 事件数）。 */
   retryAttempts?: number;
   /**
    * 观察性事实（引擎侧摘要，如「SO 未调用」——§3.3.10 分源表述：观察降级落此处，
    * 不改写 failure）。undefined = 无观察项。注意承载分源：交付谓词缺项在 worker
-   * 脚本侧执行，不经本字段——落脚本结果 observations / run 终局帧 partialMembers /
+   * 脚本侧执行，不经本字段——落脚本结果 observations / run 终局事件 partialMembers /
    * workflow_control 成员行 missingDeliverables 三面。
    */
   observations?: string[];
@@ -523,7 +523,7 @@ export interface SubagentLastTurnView {
 
 /** [§3.3.6] list 条目 evidence 取证指针（journal 事件文件 + fold 水位 + 引擎诊断 tee 路径）。 */
 export interface SubagentListEvidence {
-  /** record 事件文件绝对路径（journal 落盘事实源——seq 区间读侧的物理定位）。 */
+  /** 子代理事件文件绝对路径（journal 落盘事实源——seq 区间读侧的物理定位）。 */
   eventsFile?: string;
   /**
    * fold 水位 = 已接受事件的最高 seq（journal seq 区间 [1, lastSeq] 的上界——
@@ -558,7 +558,7 @@ export interface BgResponse {
   /** 启动提示文案（"detached, will notify on completion"）。 */
   message: string;
   /**
-   * 终态三态语义（U3 C-outcome 对外 JSON 契约完备位）。start 时点 record 尚未终态，
+   * 终态三态语义（U3 C-outcome 对外 JSON 契约完备位）。start 时点子代理尚未终态，
    * 恒 undefined（JSON.stringify 落键省略）；终态成败语义经 list items[].turnOutcome
    * 披露。旧字段 status/mode/message 原样保留（向后兼容）。
    */
@@ -668,14 +668,14 @@ export type SubagentToolResult =
  *  [v8.5 B] 断联恢复通道——新 subagent 以 --fork 方式继承旧会话历史，源文件只读
  *  不续写（pi fork 建 branched session，copy-on-write）。 */
 export interface ForkFromResponse {
-  /** 新 subagent record id（接续对话用 action:'message'）。 */
+  /** 新 subagent 子代理 id（接续对话用 action:'message'）。 */
   newSubagentId: string;
   /** 作为继承源的旧 subagent session jsonl 绝对路径。 */
   sourceSessionFile: string;
 }
 
 // ============================================================
-// TUI list 视图的合并 record（4 源 merge 后的形状）
+// TUI list 视图的合并子代理（4 源 merge 后的形状）
 // ============================================================
 
 /** /subagents list 左列展示单元。来自内存(running) 或 session.jsonl 重建(终态)。 */
@@ -725,9 +725,9 @@ export interface SubagentView {
   /** 终态三态对外语义（U3 C-outcome）。磁盘重建源一等直读；无字段的存量兜底走 projectSettlementOutcome。 */
   turnOutcome?: TurnOutcome;
   startedAt: number;
-  /** 根 Pi session ID（session 隔离过滤用）。递归链上所有层 record 同值。 */
+  /** 根 Pi session ID（session 隔离过滤用）。递归链上所有层子代理同值。 */
   mainSessionId: string | undefined;
-  /** 直接父 subagent record ID（层级树构建用）。顶层 record 为 undefined。 */
+  /** 直接父 subagent 子代理 ID（层级树构建用）。顶层子代理为 undefined。 */
   parentSubagentId: string | undefined;
   /** subagent 递归深度。顶层 =0，每层嵌套 +1。 */
   depth: number;
@@ -745,7 +745,7 @@ export interface SubagentView {
   /**
    * [W0 / D1] origin="workflow" 时在 run 内的步骤索引（与 SubagentState.stepIndex
    * 同源派生视图 / entry 与 binding 重建）。additive：undefined（存量磁盘重建源 / tool
-   * 来源）零迁移，读侧不参与 run 视图关联（无 stepIndex 的 record 不成行）。
+   * 来源）零迁移，读侧不参与 run 视图关联（无 stepIndex 的子代理不成行）。
    */
   stepIndex?: number;
   /**
@@ -764,7 +764,7 @@ export interface SubagentView {
   /**
    * 用户覆盖记录（[subagent-model-switch §6.2]，与 {@link SubagentState.modelOverride}
    * 同源派生视图：内存源 recordToSubagent / 事件流折叠 scanFile 补充派生视图）。additive：
-   * undefined（存量 / 从未覆盖）零迁移。持久化权威 = subagent-model-override 事件帧
+   * undefined（存量 / 从未覆盖）零迁移。持久化权威 = subagent-model-override 事件
    * （写点 = store.markModelOverride），本字段是读模型可见部分（冷 resume 水合 + 覆盖
    * 状态查询通道）。
    */
@@ -785,10 +785,10 @@ export interface SubagentView {
    */
   worktree?: boolean;
   /**
-   * 对话回合计数（modeless 波1 起全 record 语义）。随回合事件帧持久化
+   * 对话回合计数（modeless 波1 起全子代理语义）。随回合事件持久化
    * （turn-started 携带 / turn-ended 推进 / reopened 归零），跨重启由
    * projectFoldToLight（磁盘重建）/ hydrateResumeBaseline（冷 resume 水合）从事件流
-   * 折叠恢复。undefined = 尚无回合事件（新 record 首回合运行前）。内存源由
+   * 折叠恢复。undefined = 尚无回合事件（新子代理首回合运行前）。内存源由
    * recordToSubagent 从 SubagentState.turnIndex 派生视图（[Batch B-3 改名] 原字段名 round）。
    */
   turnIndex?: number;
@@ -799,7 +799,7 @@ export interface SubagentView {
   /** fork 模式下的 worktree handle。 */
   worktreeHandle?: WorktreeHandle;
   /**
-   * 实际执行引擎 id（P4 路由留痕）。缺省 = pi 派生视图（存量 record 零迁移）；
+   * 实际执行引擎 id（P4 路由留痕）。缺省 = pi 派生视图（存量子代理零迁移）；
    * GUI 警告条/引擎标记的数据源之一。
    */
   engine?: string;
@@ -849,7 +849,7 @@ export interface SubagentsGlobalConfig {
 // ============================================================
 
 /**
- * Record 的只读视图。store.snapshot() 返回。
+ * 子代理的只读视图。store.snapshot() 返回。
  * TUI 拿到此类型，保证不会回写 Core 状态。
  *
  * 不含 eventLog——snapshot 的消费点（cancel 判 status、hasRunning 判 status、

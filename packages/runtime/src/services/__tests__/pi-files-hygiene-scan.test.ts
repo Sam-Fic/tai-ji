@@ -632,7 +632,7 @@ describe('登记表与真实源码', () => {
     expect(hook).toContain(`"${EXTENSION_FEED_PACKAGE_PREFIX}"`)
   })
 
-  it('实例创建编排里物化实例进 models.json（真实源码副本）必红', () => {
+  it('实例创建编排里写入实例进 models.json（真实源码副本）必红', () => {
     // 创建编排的占用读在 store 锁内（addWithId），编排单元不直接调实例读通道——它的实例证据
     // 来自形参类型（ProviderInstancesServiceDeps，decl:instance-typed），写入口照样必红
     const files = readSourceSet(REPO_ROOT, [SERVICE])

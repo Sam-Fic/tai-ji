@@ -52,9 +52,9 @@ const SUBAGENT_RECORD_ENTRY_V2 = 2
  *   **锚只取自终态条**：registered 条目不携带 engineHandle，且设计 D1 裁决
  *   「sessionRef 双键取自终态条」；kind 非法 = unknown-kind 跳过。v1 全量快照形态
  *   已随兼容层删除，不再命中，2026-09-30 登记 §3.3）；
- * - `data.id === saId`（record id 即 sa-id，subagent-access.ts `sa-${uuid}`）
+ * - `data.id === saId`（子代理 id 即 sa-id，subagent-access.ts `sa-${uuid}`）
  * - `engineHandle.sessionRef.sessionId` / `.dbPath` 均为非空 string（F8 双键齐判据的
- *   锚字段部分；pi record 的 sessionRef 无 dbPath → 天然不命中，无需 engine 判别）
+ *   锚字段部分；pi 子代理的 sessionRef 无 dbPath → 天然不命中，无需 engine 判别）
  */
 function zcodeAnchorOfEntry(entry: Entry, saId: string): ZcodeAnchor | undefined {
   if (entry.type !== 'custom' || entry.customType !== SUBAGENT_RECORD_CUSTOM_TYPE) return undefined
@@ -74,7 +74,7 @@ function isAnchorEligibleRecordEntryVersion(d: Record<string, unknown>): boolean
 }
 
 /** [zcodeAnchorOfEntry 拆分] engineHandle.sessionRef 双键提取（sessionId/dbPath
- * 均非空 string 才命中；pi record 的 sessionRef 无 dbPath → 天然不命中）。 */
+ * 均非空 string 才命中；pi 子代理的 sessionRef 无 dbPath → 天然不命中）。 */
 function extractZcodeSessionRefAnchor(engineHandle: unknown): ZcodeAnchor | undefined {
   if (typeof engineHandle !== 'object' || engineHandle === null) return undefined
   const ref: unknown = (engineHandle as Record<string, unknown>).sessionRef
@@ -90,7 +90,7 @@ function extractZcodeSessionRefAnchor(engineHandle: unknown): ZcodeAnchor | unde
  * 在候选主 session 文件里按 sa-id 定位 zcode 锚。
  *
  * 取条语义（设计 §2.5 裁决，subagent-core collectLastRecordEntries 逐字同构——
- * 「主 session 全文 → 每 id 末条 record data」，subagent-store-rebuild.ts:212-227）：
+ * 「主 session 全文 → 每 id 末条子代理 data」，subagent-store-rebuild.ts:212-227）：
  * 同一 sa-id 每次状态迁移写一条全量快照 entry 且 sessionRef 每轮覆写（F16），故
  * 同文件内后条覆盖前条 = 文件顺序末条。**禁止另创取首条/合并语义**（附录 B-6）。
  * W1 v2 双形态下末条锚定语义不变：registered 条目不命中（无 engineHandle），

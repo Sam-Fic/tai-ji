@@ -6,7 +6,7 @@
 // `.agent.json`（spawnSource + parentAgentSessionId）此前唯一生产写点在 runtime
 // managed session 创建路径（packages/runtime session-file-utils.persistAgentBinding），
 // subagent spawn 链产出的子会话零写点——「角色推导视图」对子代理会话不成立。
-// 本模块补齐：pi record 在事件流 subagent-bound 记录写入点（sessionFile 已知）同步补写
+// 本模块补齐：pi 子代理在事件流 subagent-bound 记录写入点（sessionFile 已知）同步补写
 // 角色标记，磁盘形态与 runtime 读侧（readAgentBinding）契约一致。
 //
 // 格式 SSOT = runtime session-file-utils 的 persistAgentBinding
@@ -18,7 +18,7 @@
 //     existsSync=false → 静默跳过；回合结束 outcome 回填会再次触发 bound 签名变化
 //     时的同点重试——写侧幂等，重复调用无害）。
 //   - 幂等：sidecar 已在且内容一致 → 零写入；已在不一致 → 不覆盖（写点只服务
-//     本 record 的首次绑定，异内容意味着另一写者已介入，覆盖 = 越权）。
+//     本子代理的首次绑定，异内容意味着另一写者已介入，覆盖 = 越权）。
 //   - 失败不反噬主链：角色标记是推导辅助事实，不是投递/生命周期事实——写失败
 //     debug 留痕，不抛错。
 //
@@ -88,18 +88,18 @@ function readSessionHeaderId(sessionFile: string): string | undefined {
 }
 
 /**
- * subagent record 的角色标记 sidecar 写点（spawn 链补齐，runtime managed 路径之外的
+ * subagent 子代理的角色标记 sidecar 写点（spawn 链补齐，runtime managed 路径之外的
  * 唯一生产写点）。
  *
- * @param record 已回填 sessionFile 的 pi record（zcode record 无 sessionFile，天然跳过）
- * @param parentSessionId 父 agent session id（顶层 = mainSessionId；嵌套 = 父 record 的
+ * @param 子代理已回填 sessionFile 的 pi 子代理（zcode 子代理无 sessionFile，天然跳过）
+ * @param parentSessionId 父 agent session id（顶层 = mainSessionId；嵌套 = 父子代理的
  *        session id——解析由调用方完成，undefined = 不可解析，跳过不写）
  * @returns true = 已落盘或已确认在场（调用方可停试）；false = 本次跳过（JSONL 延迟
  *          写入窗口 / 父 session id 未回填——调用方在后续 transition 重试）
  */
 export function writeSubagentRoleBinding(record: SubagentState, parentSessionId: string | undefined): boolean {
   const sessionFile = record.sessionFile;
-  // zcode record 无 sessionFile（隔离库锚）；pi spawn 窗口 sessionFile 未回填同样跳过。
+  // zcode 子代理无 sessionFile（隔离库锚）；pi spawn 窗口 sessionFile 未回填同样跳过。
   if (sessionFile === undefined || parentSessionId === undefined || parentSessionId === "") return false;
   const sidecarPath = `${sessionFile}.agent.json`;
   try {
@@ -112,7 +112,7 @@ export function writeSubagentRoleBinding(record: SubagentState, parentSessionId:
     });
     if (existsSync(sidecarPath)) {
       // [C05-3 2b] 非常规文件（FIFO/socket/device）前置 lstat：不打开不挂起（readFileSync
-      // 打开 FIFO 会永久阻塞且 record transition 同步链上无墙钟可依，ADR-0190）——按
+      // 打开 FIFO 会永久阻塞且子代理 transition 同步链上无墙钟可依，ADR-0190）——按
       // 「本跳过、后续 transition 重试」同态 fail-visible 降级（debug 含形态与恢复动作；
       // 本文件日志口径 = debug，与既有 sidecar 读写点一致），不读取、不覆盖、不反噬主链。
       // [DR-9] 形态名词与 isFile 判别的全仓单源 = @zhushanwen/extension-protocol fs-guard
@@ -161,9 +161,9 @@ export function writeSubagentRoleBinding(record: SubagentState, parentSessionId:
 }
 
 /**
- * record 的父 agent session id 解析（角色标记的 parentAgentSessionId 供源）。
+ * 子代理的父 agent session id 解析（角色标记的 parentAgentSessionId 供源）。
  *
- * 嵌套（parentSubagentId 在册且父 record 已回填 pi sessionFile）→ 父 record 的
+ * 嵌套（parentSubagentId 在册且父子代理已回填 pi sessionFile）→ 父子代理的
  * session id（直属父会话）；否则 → mainSessionId（顶层子代理的父会话 = 根会话）。
  * 双缺（zcode 根树等无 pi 根会话形态）→ undefined（调用方跳过，角色标记缺席 =
  * 推导视图诚实未知）。

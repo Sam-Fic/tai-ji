@@ -36,7 +36,7 @@ export default defineConfig({
   // 否则打包后 require('@taiji/shared') 找不到（runtime 子进程无 node_modules）
   // @zhushanwen/subagent-core：双端复用的语义导出——runtime 源码以静态 import 消费
   // barrel 与 engine/engine-discovery-scan 语义子入口（startupSweep / model gateway
-  // 常量与摘要 / model ref 解析 / record 自定义类型 / session 记录读取 + 纯常量+纯函数，
+  // 常量与摘要 / model ref 解析 / 子代理自定义类型 / session 记录读取 + 纯常量+纯函数，
   // 设计 §3.3.1 例外条款）；esbuild 按 exports 的 import 条件解析到 src TS 源码直接
   // 内联编译进 bundle（产物内模块标记均为 subagent-core/src/*，该包 dist CJS 不是
   // runtime 打包载体——require 条件只服务外部 CJS 消费方）。禁止扩大消费方到

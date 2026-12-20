@@ -124,7 +124,7 @@ export function createLifecycleEffects(deps: LifecycleEffectsDeps, notices: Life
 
     // [chat-log T-b2] 恢复提示条的 liveOnly 直插已删除：runtime 在恢复成功出口（pi-respawn
     // onRestoreSuccess）同时发布 session.restored 帧与 message.notice{kind:'pi-respawn',
-    // variant:'restored'} 记录帧，投影归 effects/notice-record.ts——随 records 回放可达，
+    // variant:'restored'} 记录帧，投影归 effects/notice-record.ts——随子代理回放可达，
     // 切回 / 重连后仍在（原 liveOnly 行重开即消失）。双发期内两帧同发，本处不再直插
     // （防同一横幅两行）。
     onSessionRestored(sessionId, _payload) {

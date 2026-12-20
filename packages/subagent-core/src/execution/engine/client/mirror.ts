@@ -28,7 +28,7 @@ const logger = getLogger("subagents");
 export interface MirrorEntry {
   /** 引擎内一次性子进程 pid（镜像 key）。 */
   readonly pid: number;
-  /** 归属 record id。 */
+  /** 归属子代理 id。 */
   readonly subagentId: string;
   /** running = 在跑；exited = 自然/被杀退出。 */
   state: "running" | "exited";
@@ -60,7 +60,7 @@ export class SpawnedChildrenMirror {
   private readonly entries = new Map<number, MirrorEntry>();
   private readonly listeners = new Set<MirrorListener>();
 
-  /** `host/childSpawned`：落项（此前该 record 无句柄——失效语义 1）。 */
+  /** `host/childSpawned`：落项（此前该子代理无句柄——失效语义 1）。 */
   recordSpawned(pid: number, subagentId: string): void {
     this.entries.set(pid, {
       pid,

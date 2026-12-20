@@ -79,7 +79,7 @@ describe("T5① child process skips orphan recovery scan", () => {
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  it("root process (no self-record env) runs the orphan recovery scan", () => {
+  it("root process (no self-子代理 env) runs the orphan recovery scan", () => {
     const { service: root, recover, entryOnly } = makeServiceWithRecoverySpies();
     root.initSession({ pi: makePi(), sessionId: "root-session-2" });
     expect(recover).toHaveBeenCalledTimes(1);

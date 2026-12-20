@@ -27,8 +27,8 @@
  *   UDS-D9  出站首败留队 + 显式上报；重启后重放接管补投
  *   UDS-D10 断连未知：回排队 + 上报「未知」（不标失败）；会话记录裁决补投
  *   UDS-D2 status 是投影：真 SubagentStore 写点逐点核对（缓存值 == 事件流派生值）；
- *           构造 events/record 不一致 → 一致性检查报红（ok=false / 断言抛错）
- *   UDS-D5 结果可重建：多轮执行（真轮终物化）后 archive 写出父会话 settled entry——
+ *           构造 events/子代理不一致 → 一致性检查报红（ok=false / 断言抛错）
+ *   UDS-D5 结果可重建：多轮执行（真实轮终落盘）后 archive 写出父会话 settled entry——
  *           rebuildResult() 与该 entry 的 result 逐字相等（非末条，全部轮次拼接）
  *   UDS-B1 旧 delivery-outbox/ 启动 rename；旧目录一版兼容读（旧记录可读）；新写入只
  *           落 delivery-records/（含新旧目录并存时的兼容读形态）
@@ -100,7 +100,7 @@ async function load() {
     RevokeOrchestrator: roMod.RevokeOrchestrator,
     createMessageManageService: msMod.createMessageManageService,
   }
-  // 波 7（C 档）：角色标记跨包往返的 runtime 读侧 + record 写面派生纯函数。
+  // 波 7（C 档）：角色标记跨包往返的 runtime 读侧 + 子代理写面派生纯函数。
   const [sfiMod] = await Promise.all([import('../../infra/pi/session-file-utils.js')])
   MOD.readAgentBinding = sfiMod.readAgentBinding
   MOD.writeSubagentRoleBinding = coreMod.writeSubagentRoleBinding
@@ -265,7 +265,7 @@ async function attach(h, sid = 's1') {
 
 /**
  * 探针内置 id 空间：投递身份必须是合法 uuid 形态（MSG_ID_TAG_RE 身份段 = uuid 或
- * `m-<base36>-<seq>` 收养形态）——随意构造 'u-t4-record' 会让裸标记不被识别，
+ * `m-<base36>-<seq>` 收养形态）——随意构造 'u-t4-子代理' 会让裸标记不被识别，
  * 拆段/判重全部退化为「无 id」形态（判据失真）。
  */
 function uid(seq) {
@@ -776,7 +776,7 @@ async function udsB1() {
 async function udsB2() {
   const legacyTerminalId = uid(0xb2a)
   const freshId = uid(0xb2b)
-  // 历史文件形态：record + 旧 ack 行（写侧已不产生 ack 行，直接构造落盘）
+  // 历史文件形态：子代理 + 旧 ack 行（写侧已不产生 ack 行，直接构造落盘）
   mkdirSync(recordsDir('b2'), { recursive: true })
   appendFileSync(
     recordsFile('b2'),
@@ -816,7 +816,7 @@ async function udsB2() {
   assert(revived.loadTerminalIds().includes(legacyTerminalId), '旧 ack 行仍在终局集')
 }
 
-// ── D2 / D5：subagent-core 真实写点驱动（轻量；record 壳为内存替身，写点走真实现）──
+// ── D2 / D5：subagent-core 真实写点驱动（轻量；子代理壳为内存替身，写点走真实现）──
 
 /** turn 最小合法形态（与 SDK Turn 同形；D5 只看 text 聚合）。 */
 function makeTurn(text) {
@@ -824,7 +824,7 @@ function makeTurn(text) {
 }
 
 /**
- * 最小合法 subagent record（字段集与 core createSubagentState 同形）。
+ * 最小合法 subagent 子代理（字段集与 core createSubagentState 同形）。
  *
  * 不 import core 的 createSubagentState：保持内核 barrel 导出面最小（D2/D5 的验收面
  * 只依赖投影函数与重建函数）；字段漂移由探针运行时失败显式上报。
@@ -868,7 +868,7 @@ function makeSubagent(id, over = {}) {
 /**
  * 真 SubagentStore 装配：sessionsDir/manifestDir 均落 WORK_ROOT（临时目录），
  * pi 通道为内存替身（捕获 appendEntry 载荷 = 父会话条目写面）。
- * 事件文件（record journal）与 manifest 均真实落盘。
+ * 事件文件（子代理 journal）与 manifest 均真实落盘。
  */
 function makeSubagentStore(tag, capturedEntries) {
   const { SubagentStore } = MOD
@@ -885,7 +885,7 @@ function makeSubagentStore(tag, capturedEntries) {
   return { store, recordsDir }
 }
 
-/** 读真实 record 事件文件并解析（头行/坏行宽容；与生产读侧同一解析器）。 */
+/** 读真实子代理事件文件并解析（头行/坏行宽容；与生产读侧同一解析器）。 */
 function readSubagentEvents(recordsDir, id) {
   const file = join(recordsDir, `${id}.events`)
   if (!existsSync(file)) return []
@@ -902,7 +902,7 @@ function readSubagentEvents(recordsDir, id) {
  *
  * ① 真实写点逐点核对：register / startTurn / settleTurn 每次落账后，
  *    record.status（缓存值）与事件流派生值相等（ok=true，lastEvent 对应生命周期帧）。
- * ② 构造不一致：events 与 record 两个方向各造一次——一致性检查必须报红
+ * ② 构造不一致：events 与子代理两个方向各造一次——一致性检查必须报红
  *    （ok=false，派生值指向事件流真值），断言函数必须抛错（不静默通过）。
  */
 async function udsD2() {
@@ -946,13 +946,13 @@ async function udsD2() {
   assertEqual(lastLifecycle?.type, 'subagent-turn-ended', '最后一条状态承载帧 = subagent-turn-ended')
   assertEqual(MOD.deriveSubagentStatusFromEvents(events), 'idle', '两轮结束后派生值 = idle')
 
-  // 反例①：events 说 idle、record 缓存说 running（典型写点漂移）。
+  // 反例①：events 说 idle、子代理缓存说 running（典型写点漂移）。
   const staleRunning = MOD.checkSubagentStatusProjection({ id, status: 'running' }, events)
   assert(staleRunning.ok === false, 'D2 不一致（record=running / events=idle）必须报红')
   assertEqual(staleRunning.actual, 'running', '报红：actual = 缓存值')
   assertEqual(staleRunning.expected, 'idle', '报红：expected = 事件流派生值')
 
-  // 反例②：events 说 running（去掉所有轮终帧）、record 缓存说 idle。
+  // 反例②：events 说 running（去掉所有轮终帧）、子代理缓存说 idle。
   const startedOnly = events.filter((e) => e.type !== 'subagent-turn-ended')
   const staleIdle = MOD.checkSubagentStatusProjection({ id, status: 'idle' }, startedOnly)
   assert(staleIdle.ok === false, 'D2 不一致（record=idle / events=running）必须报红')
@@ -992,11 +992,11 @@ async function udsD2() {
 /**
  * UDS-D5：结果可重建。
  *
- * 三轮执行走真实轮终物化（startTurn / settleTurn）：每轮 content 按
- * 生产规则产出（collectOutcome 的 content = getFullText(record)），轮终写入
+ * 三轮执行走真实轮终落盘（startTurn / settleTurn）：每轮 content 按
+ * 生产规则产出（collectOutcome 的 content = getFullText(子代理)），轮终写入
  * record.result；最后 endedAt + archive → 真实 settleViaJournal 写出父会话
  * settled entry（result 全文唯一落点）。断言：
- *   rebuildResult(record) === settledEntry.result（逐字）且包含首轮正文（非末条）。
+ *   rebuildResult(子代理) === settledEntry.result（逐字）且包含首轮正文（非末条）。
  * 反例对照：只留末轮文本的缓存值与重建值不相等（断言有牙）。
  */
 async function udsD5() {
@@ -1024,7 +1024,7 @@ async function udsD5() {
   await flush(8)
 
   const expected = 'round 1 line A\n\nround 1 line B\n\nround 2 answer\n\nround 3 answer'
-  assertEqual(resultAfterRound.at(-1), expected, '最后一轮轮终物化 = 全部轮次文本拼接')
+  assertEqual(resultAfterRound.at(-1), expected, '最后一轮轮终落盘 = 全部轮次文本拼接')
   assertEqual(MOD.rebuildResult(record), expected, 'rebuildResult = 全部执行文本按序拼接（非末条）')
   assert(MOD.rebuildResult(record).includes('round 1 line A'), 'D5 重建包含首轮文本（不是只取末条）')
 
@@ -1424,7 +1424,7 @@ async function udsC1() {
   assertEqual(MOD.readAgentBinding(childFile), { spawnSource: 'agent', parentAgentSessionId: ROOT_SID },
     '顶层角色标记：core 写点 → runtime 读侧契约一致')
 
-  // 嵌套：父会话 = 父 record 的 session id（sessionFile 文件名解析），非 mainSessionId
+  // 嵌套：父会话 = 父子代理的 session id（sessionFile 文件名解析），非 mainSessionId
   //（供源差异是本断言的核心：nested 的 sidecar 指 parent-sid，不是 root-sid）。
   const parent = makeSubagent('sa-c1-parent', { sessionFile: parentFile, mainSessionId: ROOT_SID })
   store.register(parent)

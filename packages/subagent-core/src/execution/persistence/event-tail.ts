@@ -1,6 +1,6 @@
 // src/execution/persistence/event-tail.ts
 //
-// [W1 D6 → event-push-channel W-P3] journal tail 读取原语（域无关层，run / record
+// [W1 D6 → event-push-channel W-P3] journal tail 读取原语（域无关层，run / 子代理
 // 两域共用）。
 //
 // 定位（event-push-channel 退役后）：journal 实时性的载体 = 写入方（subagent-core）
@@ -9,7 +9,7 @@
 // 1. offset 续读（readEventTail）：per-file 字节偏移，只推进到完整行边界——
 //    runtime 派生视图的缺口补读与冷读入口（events-projection readFromOffset）；
 // 2. 幂等全量重读：文件变短（截断/重建）→ 偏移归零重读——重复行的去重归域
-//    fold（record 域 seq 单调检查构造性保证；run 域 seq 由 W1 补齐）。
+//    fold（子代理域 seq 单调检查构造性保证；run 域 seq 由 W1 补齐）。
 //
 // [event-push-channel W-P3 退役登记] watch 族三原语（目录级 fs.watch / 30s 周期复查
 // 兜底 / 5s 失败重挂 + 200ms 合并）已整体删除——ADR-0122「活状态走订阅推送，存储只
@@ -24,9 +24,9 @@
 //   沿用全量 scan 的「保守停在最近一致态」（停会永久卡住增量游标）。
 //
 // 层归属：本模块零领域依赖（不 import run-events / subagent-events）——行解析器
-// 经 parseLine 注入（record 域 = parseSubagentEventFileLine；run 域 =
+// 经 parseLine 注入（子代理域 = parseSubagentEventFileLine；run 域 =
 // parseWorkflowRunEventFileLine，runtime 侧单源）；头行判定经 isHeader 注入
-// （record 域 = isSubagentEventHeaderLine；命中静默跳过不计坏行，与
+// （子代理域 = isSubagentEventHeaderLine；命中静默跳过不计坏行，与
 // JsonlEventStream.scanFile 的 strategy.isHeader 同构）。日志策略同构注入
 // （调用方按 skippedLines 自持），判定与策略分离。
 
@@ -59,7 +59,7 @@ export function splitCompleteLines(buffer: string): { lines: string[]; remainder
 export type EventLineParser<T> = (line: string) => T | undefined;
 
 /** 单次续读结果。 */
-export interface EventTailChunk<T> { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
+export interface EventTailChunk<T> { // oe-exempt:20260929:framework:workflow/子代理协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   /** 本次新读出的完整事件行（写入序）。 */
   events: T[];
   /** 下次续读起点（字节偏移；只落在完整行边界——不完整尾行不计入）。 */

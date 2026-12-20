@@ -27,7 +27,7 @@ export type ControlChannelInit = {
   mainSessionId: string
   parentSubagentId: string | null
   depth: number | null
-  /** 自申报 record id（树父链挂点；launch.subagentId 可选扩展）。 */
+  /** 自申报子代理 id（树父链挂点；launch.subagentId 可选扩展）。 */
   subagentId: string | null
   pidFile: string
 }

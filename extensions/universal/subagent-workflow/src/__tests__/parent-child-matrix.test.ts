@@ -5,7 +5,7 @@
 // [M2/M7 重写] 旧套件在测试内手写 legacy 终态桥接原语（已随 W2/V3 说谎签名退役）/recentlyCascaded 模拟
 // （平行复刻生产逻辑），生产代码任何回归恒绿。现改为两层真实驱动：
 //   Block 1: 真实 SubagentService.onParentFork / onParentNew / disposeAllRecords
-//            → 断言 record 转 closed + closedReason + archive + pending:unregister
+//            → 断言子代理转 closed + closedReason + archive + pending:unregister
 //   Block 2: 真实 index.ts factory 注册的 session_before_fork / session_before_switch
 //            handler 驱动同一真实 Service → 断言事件接线与 reason 门控
 //
@@ -76,7 +76,7 @@ function makePi(): { pi: PiLike; eventsEmit: ReturnType<typeof vi.fn> } {
   return { pi, eventsEmit };
 }
 
-/** 暴露私有字段供测试注入 record（对齐 subagent-service-parent-guard.test.ts 模式）。 */
+/** 暴露私有字段供测试注入子代理（对齐 subagent-service-parent-guard.test.ts 模式）。 */
 interface ServiceInternals {
   store: SubagentStore;
 }
@@ -140,7 +140,7 @@ describe("SP-4 级联关闭（真实 SubagentService）", () => {
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  it("[U5] onParentFork：running record 编排性收尾（settle idle + interrupted-by-parent + 放弃回合标记，不终态化留内存可续聊）", async () => {
+  it("[U5] onParentFork：running 子代理编排性收尾（settle idle + interrupted-by-parent + 放弃回合标记，不终态化留内存可续聊）", async () => {
     const record = makeRunningRecord("sa-fork-1");
     await store.register(record);
 
@@ -155,13 +155,13 @@ describe("SP-4 级联关闭（真实 SubagentService）", () => {
     expect(record.lastAbandonedTurn).toEqual({ reopenGeneration: 0, round: 0 });
     // 在途 controller 立即打断
     expect(record.controller?.signal.aborted).toBe(true);
-    // record 留内存（settle ≠ 内存回收——旧 session 树内 message 可续聊；
+    // 子代理留内存（settle ≠ 内存回收——旧 session 树内 message 可续聊；
     // listRunningMutable 只收 running——settle 后离开 running 集，getMutable 仍可达）
     expect(store.getMutable("sa-fork-1")).toBeDefined();
     expect(store.listRunningMutable()).toHaveLength(0);
   });
 
-  it("[U5] onParentNew：running record 编排性收尾（interrupted-by-parent）", async () => {
+  it("[U5] onParentNew：running 子代理编排性收尾（interrupted-by-parent）", async () => {
     const record = makeRunningRecord("sa-new-1");
     await store.register(record);
 
@@ -173,7 +173,7 @@ describe("SP-4 级联关闭（真实 SubagentService）", () => {
     expect(store.getMutable("sa-new-1")).toBeDefined();
   });
 
-  it("多个 running record 全部级联收尾，返回 count 与 record 数一致", async () => {
+  it("多个 running 子代理全部级联收尾，返回 count 与子代理数一致", async () => {
     const records = [
       makeRunningRecord("sa-multi-1"),
       makeRunningRecord("sa-multi-2"),
@@ -193,7 +193,7 @@ describe("SP-4 级联关闭（真实 SubagentService）", () => {
     expect(store.listRunningMutable()).toHaveLength(0);
   });
 
-  it("级联收尾对每个被关 record 发 pending:unregister（[U5] reason=completed——收尾点补发注销）", async () => {
+  it("级联收尾对每个被关子代理发 pending:unregister（[U5] reason=completed——收尾点补发注销）", async () => {
     const record = makeRunningRecord("sa-pending-1");
     await store.register(record);
 
@@ -205,7 +205,7 @@ describe("SP-4 级联关闭（真实 SubagentService）", () => {
     });
   });
 
-  it("幂等：无活跃 record 返回 0；级联后再次调用返回 0（record 已收尾离场）", async () => {
+  it("幂等：无活跃子代理返回 0；级联后再次调用返回 0（子代理已收尾离场）", async () => {
     expect(service.onParentNew()).toBe(0);
 
     const record = makeRunningRecord("sa-idem-1");
@@ -280,7 +280,7 @@ describe("SP-4 index.ts 事件接线", () => {
     expect(registered.has("session_before_tree")).toBe(false);
   });
 
-  it("[M2] session_before_switch(reason:'new') 触发 /new 级联：record 编排性收尾（[U5] interrupted-by-parent）", async () => {
+  it("[M2] session_before_switch(reason:'new') 触发 /new 级联：子代理编排性收尾（[U5] interrupted-by-parent）", async () => {
     const record = makeRunningRecord("sa-wire-new-1");
     await store.register(record);
     const onParentNewSpy = vi.spyOn(service, "onParentNew");
@@ -296,7 +296,7 @@ describe("SP-4 index.ts 事件接线", () => {
     expect(store.getMutable("sa-wire-new-1")).toBeDefined();
   });
 
-  it("[M2] session_before_switch(reason:'resume') 不级联：/resume 回到已有 session，record 保持 running", async () => {
+  it("[M2] session_before_switch(reason:'resume') 不级联：/resume 回到已有 session，子代理保持 running", async () => {
     const record = makeRunningRecord("sa-wire-resume-1");
     await store.register(record);
     const onParentNewSpy = vi.spyOn(service, "onParentNew");
@@ -315,7 +315,7 @@ describe("SP-4 index.ts 事件接线", () => {
     expect(store.getMutable("sa-wire-resume-1")).toBe(record);
   });
 
-  it("session_before_fork 触发 /fork 级联：record 编排性收尾（[U5] interrupted-by-parent）", async () => {
+  it("session_before_fork 触发 /fork 级联：子代理编排性收尾（[U5] interrupted-by-parent）", async () => {
     const record = makeRunningRecord("sa-wire-fork-1");
     await store.register(record);
     const onParentForkSpy = vi.spyOn(service, "onParentFork");

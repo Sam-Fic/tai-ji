@@ -168,7 +168,7 @@ export function getSessionLogsDir(sessionId: string, dataDir: string): string {
 /**
  * subagent 记录目录（`<root>/<sessionId>/subagents/`，域 9）。
  *
- * 分区键 = mainSessionId（record 字段是既有关联权威）；子结构
+ * 分区键 = mainSessionId（子代理字段是既有关联权威）；子结构
  * sessions/（子代理会话 jsonl）· records/（record 执行状态）· model-switch/（模型
  * 切换交接信箱）· message/（定向消息信箱）见四个具名子函数。
  *

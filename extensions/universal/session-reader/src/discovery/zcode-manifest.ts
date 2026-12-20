@@ -25,7 +25,7 @@ import type { ZcodeFamilyNode } from '../core/family.js'
  * `listRecordManifests`（subagents.ts）一行不改——pi manifest 仍走原扫描路径，本单元
  * 的谓词**不走** isRecordManifest。判别规则与 runtime `transcriptAnchorOf` 同构
  * （F8：`engine === 'zcode'` 第一判据 + sessionRef 双键齐）。用 `engine` 判别而非
- * 「engineHandle 存在性」的理由见 D5 不采用项 ②（pi record 提升后 engineHandle 仍持久化，
+ * 「engineHandle 存在性」的理由见 D5 不采用项 ②（pi 子代理提升后 engineHandle 仍持久化，
  * 存在性判别会误路由）。
  */
 
@@ -83,7 +83,7 @@ function isZcodeEngine(m: ManifestJson): boolean {
 
 /**
  * 第二判据：`engineHandle.sessionRef` 双键（sessionId/dbPath）均为非空 string → 锚。
- * （F8 判据的锚字段部分；pi record 的 sessionRef 无 dbPath → 天然不齐。）
+ * （F8 判据的锚字段部分；pi 子代理的 sessionRef 无 dbPath → 天然不齐。）
  */
 function zcodeAnchorOf(m: ManifestJson): ZcodeAnchor | undefined {
   const handle = asObject(m.engineHandle)
@@ -171,7 +171,7 @@ function toZcodeManifestRecord(m: ManifestJson): ZcodeManifestRecord | undefined
  * 固定位置 `<root>/<mainSessionId>/subagents/records/`（根推导与分区枚举复用 roots.ts
  * 的 resolveSessionStoreRoot / listSessionStorePartitions——同包单源防漂移）。旧布局
  * `<agentDir>/subagents/<cwdSlug>/records/` 不再读写（D6 存量不迁移不读取——旧 zcode
- * record 从 agent 面消失是 D6 取舍清单明示项）。
+ * 子代理从 agent 面消失是 D6 取舍清单明示项）。
  */
 const SUBAGENTS_DIR = 'subagents'
 const RECORDS_DIR = 'records'

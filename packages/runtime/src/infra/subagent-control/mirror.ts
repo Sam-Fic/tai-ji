@@ -4,19 +4,19 @@
  * 引擎进程 stdout 的原始字节经 fd3 pipe 以 NDJSON 帧 `{v, subagentId, seq, b64}` 到达
  * （引擎侧 writer = pi-subagent-cli/src/raw-mirror.ts）。本模块把镜像帧还原为字节行，
  * 按 `(mainSessionId, subagentId, channelId)` 找/建 SubagentTee（首个 mirror 帧登记；
- * engine_closed / control close → dispose 该通道全部 record），并同步落盘磁盘镜像
+ * engine_closed / control close → dispose 该通道全部子代理），并同步落盘磁盘镜像
  * `pi-subagent-<date>-<subagentId>.jsonl`。
  *
  * seq 连续性检查（D6）：写侧 seq **per subagentId** 单调递增（引擎进程级计数器，跨 run
- * 接续、丢弃也递增），读取侧 record 生命周期 = 通道（= 引擎进程），两侧口径一致——
+ * 接续、丢弃也递增），读取侧子代理生命周期 = 通道（= 引擎进程），两侧口径一致——
  * workflow 成员复用使同 subagentId 第二轮 run 继续沿用同一 RecordMirror。因此首帧
- * `seq === 0`（该 record 在本引擎进程的首次镜像）、其后严格 `last+1`；任一不满足即判定
- * 该 record 的 live 派生视图出现空洞，`markDegraded()` 停止发布 live entries/chunks 并让
+ * `seq === 0`（该子代理在本引擎进程的首次镜像）、其后严格 `last+1`；任一不满足即判定
+ * 该子代理的 live 派生视图出现空洞，`markDegraded()` 停止发布 live entries/chunks 并让
  * 状态查询带 `degraded: true`（显式标注，不静默）。磁盘镜像与 reload 腿不受影响：tee
  * 只是可由权威数据（pi session 文件 + journal）重建的派生视图。
  *
  * 帧解析容错：畸形行（非 JSON/字段缺失）丢弃 + 计数，不抛出不升连——单个坏帧不影响
- * 其他 record/channel；attributable 的空洞语义仍由 seq 检查承担（坏帧同样消耗写侧 seq，
+ * 其他子代理/channel；attributable 的空洞语义仍由 seq 检查承担（坏帧同样消耗写侧 seq，
  * 其后的首个完整帧自然触发 degraded）。
  *
  * 隔离边界：本模块不做 WS 帧内容翻译（SubagentTee 负责）；control server 只在
@@ -63,7 +63,7 @@ export type SubagentMirrorHubOptions = {
   warn?: (message: string) => void
 }
 
-/** 单 record 的镜像状态（tee + 磁盘日志 + seq 水位；数据形状用 type 别名）。 */
+/** 单子代理的镜像状态（tee + 磁盘日志 + seq 水位；数据形状用 type 别名）。 */
 type RecordMirror = {
   mainSessionId: string
   subagentId: string
@@ -71,10 +71,10 @@ type RecordMirror = {
   tee: SubagentTee
   log: MirrorLogSink
   /** 已处理帧的最大 seq（首个帧登记；其后必须 +1 连续）。跨 run 保留：写侧 seq 按
-   * subagentId 进程级单调，record 复用（workflow 成员第二轮）时必须接续而非重置。 */
+   * subagentId 进程级单调，子代理复用（workflow 成员第二轮）时必须接续而非重置。 */
   lastSeq: number | undefined
   /**
-   * [quota-call-refresh §G2] per-record last-seen 生效模型（引擎侧 per-record stamp 的
+   * [quota-call-refresh §G2] 每子代理 last-seen 生效模型（引擎侧每子代理 stamp 的
    * 读取侧镜像）：每个带 `m` 的帧刷新，tees 组帧时经 getModel thunk 现读。无 `m` 帧
    * 保持 last-known（不因缺字段回退）。
    */
@@ -84,7 +84,7 @@ type RecordMirror = {
 
 /**
  * seq 连续性判定（纯函数，单测直构）：写侧 seq 按 subagentId 在引擎进程内单调递增
- *（per-record 计数器，跨 run 不重置）、丢弃也递增，因此该 record 在本引擎进程的
+ *（每子代理计数器，跨 run 不重置）、丢弃也递增，因此该子代理在本引擎进程的
  * 首帧必为 seq 0（首帧被写侧丢弃时，读取侧首个到达帧 seq>0 = 空洞，必须显式降级）；
  * 其后必须严格 last+1。
  */
@@ -126,10 +126,10 @@ export function parseRawMirrorLine(line: string): RawMirrorWireFrame | null {
 }
 
 /**
- * record 身份键（含 channelId，S-8）：同一 (mainSessionId, subagentId) 在多 channel 场景
- * （换代重连窗口内新旧引擎进程并存、record 复用）必须各持独立镜像——写侧 seq 是
+ * 子代理身份键（含 channelId，S-8）：同一 (mainSessionId, subagentId) 在多 channel 场景
+ * （换代重连窗口内新旧引擎进程并存、子代理复用）必须各持独立镜像——写侧 seq 是
  * per-subagentId **进程级**计数器，两个引擎进程各自从 0 递增，若共身份键会把两路帧序
- * 混进同一 record（seq 断裂误降级 + record 生命周期绑定首个 channel、释放延后到
+ * 混进同一子代理（seq 断裂误降级 + 子代理生命周期绑定首个 channel、释放延后到
  * owner channel 关闭）。channel 入键后每通道一个镜像、随本通道关闭释放。
  */
 function mirrorKey(mainSessionId: string, subagentId: string, channelId: string): string {
@@ -177,7 +177,7 @@ class ChannelMirrorReader {
 }
 
 /**
- * 镜像 hub：通道 → 行泵 + record → tee/日志 的双索引。组合根形态 = control server
+ * 镜像 hub：通道 → 行泵 + 子代理 → tee/日志 的双索引。组合根形态 = control server
  * 每实例一个（`SubagentControlServer` 私有字段）；查询入口
  * {@link getStreamStateByRecord} 供组合根 getSubagentStreamState 路由消费。
  */
@@ -206,13 +206,13 @@ export class SubagentMirrorHub {
     this.readers.get(channelId)?.ingest(chunk)
   }
 
-  /** 通道关闭（engine_closed / control close / server destroy）：行泵 + 该通道 record 全释放。 */
+  /** 通道关闭（engine_closed / control close / server destroy）：行泵 + 该通道子代理全释放。 */
   disposeChannel(channelId: string): void {
     this.readers.get(channelId)?.dispose()
     this.readers.delete(channelId)
     const keys = this.channelRecords.get(channelId)
     if (keys !== undefined) {
-      // [S-8] 身份键含 channelId：keys 集合内的 record 全归本通道，逐一释放即可。
+      // [S-8] 身份键含 channelId：keys 集合内的子代理全归本通道，逐一释放即可。
       for (const key of keys) {
         this.disposeRecord(key)
       }
@@ -233,7 +233,7 @@ export class SubagentMirrorHub {
   /**
    * RPC 路由：流状态查询（session.getSubagentStreamState 的 control 侧数据源）。
    * 跨 session 查询（无匹配）返回 undefined——组合根按缺省形态处理。
-   * [S-8] 键含 channelId 后同一 (session, record) 可有多通道镜像（换代重连窗口）；
+   * [S-8] 键含 channelId 后同一 (session, 子代理) 可有多通道镜像（换代重连窗口）；
    * 查询面无 channel 维度，取最近登记的一个（Map 迭代序 = 插入序，新 channel 的
    * 镜像后建 = 当前活跃流；旧 channel 的镜像随其关闭释放）。
    */
@@ -245,7 +245,7 @@ export class SubagentMirrorHub {
     return latest?.tee.getStreamState()
   }
 
-  /** 在册 record 数（仅测试/诊断消费）。 */
+  /** 在册子代理数（仅测试/诊断消费）。 */
   get recordCount(): number {
     return this.records.size
   }
@@ -262,7 +262,7 @@ export class SubagentMirrorHub {
     }
   }
 
-  /** 已解析帧路由（record 查找/登记 + seq 检查 + 落盘 + live feed）。 */
+  /** 已解析帧路由（子代理查找/登记 + seq 检查 + 落盘 + live feed）。 */
   routeFrame(channelId: string, mainSessionId: string, frame: RawMirrorWireFrame): void {
     const key = mirrorKey(mainSessionId, frame.subagentId, channelId)
     let rec = this.records.get(key)
@@ -275,7 +275,7 @@ export class SubagentMirrorHub {
           mainSessionId: mainSessionId,
           subagentId: frame.subagentId,
           publish: this.publish,
-          // [quota-call-refresh §G2] 帧 model 来源 = per-record last-seen thunk（每帧现读，
+          // [quota-call-refresh §G2] 帧 model 来源 = 每子代理 last-seen thunk（每帧现读，
           // 热切后下一帧即带新生效模型）。
           getModel: () => rec?.lastModel,
         }),

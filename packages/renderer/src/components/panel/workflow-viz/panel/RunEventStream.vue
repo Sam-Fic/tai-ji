@@ -43,7 +43,7 @@
       <p class="text-[length:var(--text-xs)] text-neutral-fg">{{ t('panel.workflowViz.eventsOversize') }}</p>
       <p class="max-w-[420px] text-[length:var(--text-2xs)] leading-relaxed text-neutral-dim">{{ t('panel.workflowViz.eventsOversizeHint') }}</p>
     </div>
-    <!-- 空事件流（ready + 零行：record 未落首帧窗口） -->
+    <!-- 空事件流（ready + 零行：record 未落首事件窗口） -->
     <div v-else-if="!entry || !entry.events || entry.events.length === 0" class="flex flex-1 items-center justify-center" data-testid="wf-viz-events-empty">
       <p class="text-[length:var(--text-xs)] text-neutral-dim">{{ t('panel.workflowViz.eventsEmpty') }}</p>
     </div>
@@ -118,7 +118,7 @@ interface EventRowView {
   truncatedKeys: string[]
 }
 
-/** 类型着色：转移帧 accent / agent 帧 neutral / 故障与重试 danger / 诊断 log faint。 */
+/** 类型着色：转移事件 accent / agent 事件 neutral / 故障与重试 danger / 诊断 log faint。 */
 function typeClassOf(type: WorkflowRunEventEntry['type']): string {
   switch (type) {
     case 'run-created':

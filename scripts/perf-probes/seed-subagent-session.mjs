@@ -70,7 +70,7 @@ for (let i = 0; i < count; i++) {
   // sub 会话 JSONL（user + assistant，drawer 打开拉取非空的保证）
   // 首行 identity entry（customType='subagent-identity'）是 subagent-core 磁盘重建的唯一身份源
   // （session-reconstructor.readIdentityHeader → detectIdentity）：缺它时扩展侧 RecordStore
-  // 看不见该 record（主 session 的 v2 条目面刻意只对 zcode 放开，pi entry-only 不重物化），
+  // 看不见该子代理（主 session 的 v2 条目面刻意只对 zcode 放开，pi entry-only 不落盘），
   // 后果 = 托盘 subagent widget 投影为空、抽屉导航按 subagentId 定位不可用。真实子进程由
   // session-lifecycle 写同一形态（IDENTITY_CUSTOM_TYPE），本行逐字对齐其字段集。
   const identity = {

@@ -28,7 +28,7 @@ export function unregisterActiveChild(subagentId: string, child: ChildProcess): 
   if (activeChildren.get(subagentId) === child) activeChildren.delete(subagentId);
 }
 
-/** 按 record 取活跃子进程（undefined = 无句柄，对齐 getChildByRecord 语义）。 */
+/** 按子代理取活跃子进程（undefined = 无句柄，对齐 getChildByRecord 语义）。 */
 export function getActiveChild(subagentId: string): ChildProcess | undefined {
   return activeChildren.get(subagentId);
 }
@@ -47,7 +47,7 @@ export interface DisposeReapTally {
  * 全量收割（dispose）：SIGKILL 直杀（pi-rpc killPiProcess 单源）+ 结果三分类记账。
  *
  * 杀决策落盘（2026-09-24 事故取证补口）：dispose 全量收割会连坐杀掉**正在运行**的
- * record 子进程（pi 子进程直杀）——该决策必留 warn 第一现场，且计数按真实结果报
+ * 子代理子进程（pi 子进程直杀）——该决策必留 warn 第一现场，且计数按真实结果报
  * （killing X, finished Y, leaked Z——leaked 带 pid/reason）：「杀了 N 个」在杀链
  * 失败时是假事实，泄漏形态必须如实上报。杀链 promise 同步 settle（deliverSignal
  * 不等收尸），await 仅微任务级——dispose 收割语义上「即时」返回终值。
@@ -76,7 +76,7 @@ export async function killAllActiveChildren(): Promise<DisposeReapTally> {
     activeChildren.delete(subagentId);
   }
   if (tally.killed.length > 0 || tally.leaked.length > 0) {
-    // 运行中 record 被 dispose 连坐杀 / 杀失败泄漏：上游断连形态的触发指纹，
+    // 运行中子代理被 dispose 连坐杀 / 杀失败泄漏：上游断连形态的触发指纹，
     // warn 级必达（TAIJI_AGENT_EXT_LOG=1 即落盘，无需 DEBUG 档）
     const leakedDetail = tally.leaked
       .map((l) => `${l.subagentId}(pid=${String(l.pid)}, reason=${l.reason})`)

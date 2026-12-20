@@ -35,7 +35,7 @@ export const GROUP_ID_MAX_LENGTH = SLUG_MAX_LENGTH;
 export const GROUP_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
 
 /**
- * 组员归属判据（G4 镜像单源）：record 是否属于「本进程派发者」的组。
+ * 组员归属判据（G4 镜像单源）：子代理是否属于「本进程派发者」的组。
  *
  * 三个消费方共用同一实现（防手写漂移——通知漏斗 / 对账候选 / tracker 边沿各写一遍
  * 判据会在词表演化时静默分叉）：
@@ -48,9 +48,9 @@ export const GROUP_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
  * 性拒绝使空串 groupId 恒按非组员处理——空串不是合法组身份，组交付不覆盖它，抑制
  * 即丢通知。
  *
- * @param record 判据子集（groupId / parentSubagentId；SubagentState、
+ * @param 子代理判据子集（groupId / parentSubagentId；SubagentState、
  *               SubagentView、ReconcileNotifyRecord 结构均满足）
- * @param baselineSubagentId 本进程派发者身份（根层 undefined；嵌套 = 派发者 record id）
+ * @param baselineSubagentId 本进程派发者身份（根层 undefined；嵌套 = 派发者子代理 id）
  */
 export function isGroupMemberOfOwnBaseline<T extends { readonly groupId?: string; readonly parentSubagentId?: string }>(
   record: T,

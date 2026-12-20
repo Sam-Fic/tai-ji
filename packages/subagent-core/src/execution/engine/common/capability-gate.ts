@@ -26,7 +26,7 @@
 //     「先派一次任务触发握手」（gate 读 manifest，握手不参与同步判据，那个指引是空转）；
 //   - **多声明**（manifest 声明支持而引擎实际不支持）→ gate 读不到（同步部分只有
 //     manifest），由首个 run 的协议握手 `initialize` 发现 → engine_capability_mismatch
-//     该 run 失败 + record 标 failed + **清理 run 前已建的前置副作用**（worktree：
+//     该 run 失败 + 子代理标 failed + **清理 run 前已建的前置副作用**（worktree：
 //     executeViaEngine 在 kickOffChatTurn 派发前创建，经 finalizeFailed → finalizeRecord
 //     Step 3b cleanupWorktreeIfBound 清理）。判定函数 = 本文件
 //     assertGateCapabilitiesMatched（core 侧判据；协议客户端握手尾接线归 client/ 领地）。
@@ -35,8 +35,8 @@
 //     留痕不阻断（诊断范围 = EngineClient.warnOnManifestDiagnostics）。
 //
 // 调用点仍是两处（单点的是实现，不是调用点）：
-//   - chat 域：executeViaEngine 同步段、record 创建前（engine.capabilities() 同步可得，
-//     承接「全部同步拒绝发生在 record 创建前、不产生孤儿 record」不变量）；
+//   - chat 域：executeViaEngine 同步段、子代理创建前（engine.capabilities() 同步可得，
+//     承接「全部同步拒绝发生在子代理创建前、不产生孤儿子代理」不变量）；
 //   - workflow 域：SAR.run 路由后、engine.run 前（同模块调用）。
 //
 // 行为变化声明：唯一有意行为变化 = workflow 域 zcode+worktree 由漏拦变拦截（修复
@@ -65,7 +65,7 @@ const MANIFEST_RECOVERY_TAIL = "修 manifest capabilities / 升级引擎包（�
 
 /**
  * 调用前预检：任务形状中的能力参数对引擎 capabilities 逐一对照，声明不支持即抛
- * EngineError(engine_capability_unsupported)——同步 throw、进程/record 创建前，文案
+ * EngineError(engine_capability_unsupported)——同步 throw、进程/子代理创建前，文案
  * 含 capabilities 依据与恢复指引（修 manifest / 升级引擎包 / 调整任务参数）。
  *
  * fork 判据说明（借位裁定）：fork 依赖父 session 上下文继承（父会话文件作为分叉源），
@@ -120,7 +120,7 @@ export function assertTaskShapeSupported(
  * 只判被 gate 判据涉及的能力位中「manifest 声明可用、引擎应答不支持」的多声明
  * 方向（少声明方向在派发前已被 assertTaskShapeSupported 同步拦，握手不会发生——gate
  * 先行的结构性结果）；命中抛 EngineError(engine_capability_mismatch)，由首个 run 的
- * 协议路径转化为该 run 失败 + record 标 failed + 清理前置副作用（契约变更⑤）。
+ * 协议路径转化为该 run 失败 + 子代理标 failed + 清理前置副作用（契约变更⑤）。
  * 非 gate 位不一致不进本判定（无论强弱一律 warn 留痕，归 EngineClient 诊断范围）。
  *
  * 各 gate 位的「manifest 可用」取值语义与 assertTaskShapeSupported 逐条对偶：
@@ -173,13 +173,13 @@ export function assertGateCapabilitiesMatched(
  * [modeless 波1] message 被引擎 conversation 位拒绝时的统一错误构造（文案/错误码/
  * 恢复指引单一权威）。原 SP-5 升级 gate 的「canUpgradeToConversation 记录级门」
  * 随 chatMode 消亡删除——message 资格 = 引擎 conversation 能力（pi native /
- * zcode cold 均可续），与 record 无关。
+ * zcode cold 均可续），与子代理无关。
  *
  * 两个写点共同消费（改动这两处必须协同）：
  *   - 写点①messageHandler 入口：subagent-actions-core；
  *   - 写点②Continuation resume 翻边格：conversation-continuation。
  *
- * unsupported 引擎的 record 收到 message 即拒——续聊行为悬空（Continuation 续聊轮
+ * unsupported 引擎的子代理收到 message 即拒——续聊行为悬空（Continuation 续聊轮
  * 依赖引擎 resume 能力），guard 文案指引 fork/重派。
  */
 export function engineConversationMessageUnsupportedError(engineId: string): EngineError {

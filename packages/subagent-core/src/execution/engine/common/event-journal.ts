@@ -7,7 +7,7 @@
 // onEvent 统一落盘，read 第②级（journal 重放）与探针 golden 语料共用同一份产物。
 //
 // 写入纪律（§3.3.6）：onEvent 回调内追加写（有界缓冲 + 批量 flush），run 终态后
-// flush 并 fsync 一次。journal 不随池删（D5），生命周期跟随 record。
+// flush 并 fsync 一次。journal 不随池删（D5），生命周期跟随子代理。
 //
 // 失败语义：journal 是降级链第②级（尽力而为的数据源）——写失败不炸主流程：
 // warn 一次 + 置 failed，后续 append 丢弃、close 立即返回（不静默：warn 有留痕）。
@@ -136,7 +136,7 @@ export class JournalWriter {
     this.closed = true;
     await this.flush();
     if (this.failed || !this.wrote) return;
-    // fsync 一次（§3.3.6）：进程崩溃后已 flush 的行不丢——record 读第②级的一致性依据。
+    // fsync 一次（§3.3.6）：进程崩溃后已 flush 的行不丢——子代理读第②级的一致性依据。
     // fsync 段与 writeChunk 同款 failed 收尾（warn 留证 + 不上抛，不置 failed——数据已
     // 落盘，只是 sync 保证级别受损，文件仍可作②级数据源）：close 不抛是 event-journal-wiring
     // 的接线契约（调用点在 run 成功/失败收尾与 finally 语义中，close 抛错会把成功 run

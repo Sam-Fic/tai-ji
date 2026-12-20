@@ -11,7 +11,7 @@
 // 无消费方不进协议（占位先行即违宪，判据 6/7 把关）；A 型同形改名默认 additive 双读，
 // B 型机制替换同批合法（对端同仓 + ADR 登记），major 与 minor 协商触发条件见
 // ADR-0071。判据（字段/载体归属）全文 = engine-protocol.ts 头注；新通道按关联键总纲
-// 选键——subagentId = record 镜像键（childSpawned/childStateChanged）、runId = 渲染与
+// 选键——subagentId = 子代理镜像键（childSpawned/childStateChanged）、runId = 渲染与
 // 事件路由键（streamDelta/askUser）、host/log 无关联键；通道注释点名消费方。
 //
 // 应答约定：数据范围类回 {ok:true}；人机交互类走 ack 两阶段——先回 {ack:true}，结果异步到达

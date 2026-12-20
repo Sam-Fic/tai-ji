@@ -29,7 +29,7 @@ import {
 } from "./types.ts";
 import { transitionLifecycle } from "./machine.ts";
 
-/** 折叠入口：空数组非法（事件流至少含首帧 run.created）。 */
+/** 折叠入口：空数组非法（事件流至少含首事件 run.created）。 */
 export function reduce(events: readonly WorkflowRunEvent[]): WorkflowRun {
   if (events.length === 0) {
     throw new JournalCorruptedError("empty event stream (missing first frame run.created)");
@@ -71,7 +71,7 @@ export function applyEvent(prev: WorkflowRun | undefined, event: WorkflowRunEven
   }
 }
 
-/** seq 严格 +1 校验（首帧 seq === 1；I8）。磁盘读侧 journal-store 亦校验，此处
+/** seq 严格 +1 校验（首事件 seq === 1；I8）。磁盘读侧 journal-store 亦校验，此处
  * 对一切消费路径（内存事件注入 / 测试）兜底同一不变量。 */
 function assertSeqContinuity(prev: WorkflowRun | undefined, event: WorkflowRunEvent): void {
   if (prev !== undefined && event.seq !== prev.seq + 1) {
@@ -117,7 +117,7 @@ function stateOf(run: WorkflowRun): "init" | "running" | "interrupted" | "termin
   return run.lifecycle === "terminal" ? "terminal" : run.lifecycle;
 }
 
-/** 首帧初始化聚合（run.created 是唯一进入点）。 */
+/** 首事件初始化聚合（run.created 是唯一进入点）。 */
 function initRun(event: WorkflowRunEvent): WorkflowRun {
   if (event.type !== "run.created") {
     throw new JournalCorruptedError(`first frame must be run.created, got ${event.type}`);

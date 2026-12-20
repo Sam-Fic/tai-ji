@@ -17,7 +17,7 @@ import type { AgentStreamSink } from "../../shared/agent-stream.ts";
 import type { SubagentService } from "../subagent-service.ts";
 
 /**
- * SAR 直调（无 workflow run 上下文）时的 parentRunId 占位——record 仍带
+ * SAR 直调（无 workflow run 上下文）时的 parentRunId 占位——子代理仍带
  * origin:"workflow" 进 store，但不隶属任何 run（views 按真实 runId 查询
  * collectRecordsByParentRunId 天然不中；治理通道 `subagent_manage action:'list'
  * includeWorkflow:true` 仍可查）。
@@ -42,7 +42,7 @@ export interface SubprocessAgentRunnerDeps {
  *   - result 形状不变（AgentResult——executeWorkflowAgent 返回类型即 orchestration
  *     AgentResult，零映射）
  *   - 路由失败/预检命中/嵌套超限经 service 同步抛错（§3.4 同步抛错回脚本 + D3
- *     路由先于 record 创建的构造性推论：不产生孤儿 record）——传播形态与
+ *     路由先于子代理创建的构造性推论：不产生孤儿子代理）——传播形态与
  *     workflowAgentDispatch 注入路径一致（dispatch 闭包同样不吞错），pump 侧
  *     dispatchCall catch 兜底回发。
  */

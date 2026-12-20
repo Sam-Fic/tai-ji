@@ -11,8 +11,8 @@
 //     无原生状态可删）与 .pool-cleanup-failed 标记机制；
 //   - cleanupSpawnedFiles（生产零调用的单次性产物清理）。
 // journal 回收只剩本文件唯一机制：30 天 mtime TTL（定时器接线 =
-// engine-journal-gc.ts）——record 主数据的死亡（主 session 文件被引擎侧管理）对
-// core 无触发点，done record 的 journal 没有精确回收锚，按 mtime 兜底回收是既有口径的
+// engine-journal-gc.ts）——子代理主数据的死亡（主 session 文件被引擎侧管理）对
+// core 无触发点，done 子代理的 journal 没有精确回收锚，按 mtime 兜底回收是既有口径的
 // 落地（原 D8 分域「journal 依赖 30 天 TTL 自然回收」）。
 //
 // 目录枚举边界（保留原 A9 检查形态）：扫描把 engines/<engineId>/ 下每个子目录都
@@ -58,7 +58,7 @@ export interface PoolFsDeps {
  * 按 TTL 回收全部引擎目录的超龄 journal：engines/<engineId>/<分组>/ 下 journal-*.jsonl
  * 与池时代残留 refs.json，mtime 超龄即删；目录内可清理条目清空且目录已空 → 移除目录
  * 本身（目录内仍有其他文件——如 zcode session-db 的 db.sqlite——时保留）。
- * 语义 = 「journal 依赖 30 天 TTL 自然回收」（record 主数据由引擎侧主 session 文件
+ * 语义 = 「journal 依赖 30 天 TTL 自然回收」（子代理主数据由引擎侧主 session 文件
  * 管理，其删除对 core 无触发点，只能靠 mtime 兜底）。
  */
 export function cleanupExpiredJournals(

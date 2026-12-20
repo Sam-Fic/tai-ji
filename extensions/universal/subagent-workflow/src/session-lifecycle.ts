@@ -34,9 +34,9 @@ import {
 } from "@zhushanwen/subagent-core";
 import { IDENTITY_CUSTOM_TYPE, type SubagentIdentityData } from "@zhushanwen/subagent-core";
 import { startEngineJournalGcTimer } from "@zhushanwen/subagent-core";
-// [W1 / D5] session_start 兜底触发点的统一保留维护回合：入口 + 目录锚——record 域 =
+// [W1 / D5] session_start 兜底触发点的统一保留维护回合：入口 + 目录锚——子代理域 =
 // getSubagentRecordsDir（分区键 mainSessionId，布局单源在 core）；run 域清理随旧
-// record 形态退役（orphan-run-reap 对账段随 [cleanup-legacy] 一并拆除）。
+// 子代理形态退役（orphan-run-reap 对账段随 [cleanup-legacy] 一并拆除）。
 import { runRetentionMaintenanceSweep } from "@zhushanwen/subagent-core";
 import { getSubagentRecordsDir } from "@zhushanwen/subagent-core";
 import { resolvePiWorkflowRunsDir } from "@zhushanwen/subagent-core";
@@ -134,7 +134,7 @@ function resolveMainSessionFileById(sessionId: string): string | undefined {
 /**
  * [session-store-layout-inversion D2/D3] workflow 域 run 状态目录（session 存储树内
  * `<root>/<mainSessionId>/workflow/runs/`）——分区键 = mainSessionId，目录绑定 session
- * 生命周期（/new /resume 换 sid 须跟切，record 随整树回收）。
+ * 生命周期（/new /resume 换 sid 须跟切，子代理随整树回收）。
  *
  * 旧形态（slug 探测 `<agentDir>/sessions/<cwd-slug>/workflow-state/`，已知限制 =
  * slug 锚 process.cwd() 而非 session cwd）随布局反转退役——cwd 分区键消除后
@@ -160,7 +160,7 @@ export function resolveMainSessionId(ctx: ExtensionContext): string {
 // ── [裁决点 7] 存活 session 引用集采集（壳侧注入点，core 不 import pi SDK）──────
 //
 // 全池 session 文件流式扫描（sessions 根 + 全 slug 子目录的 *.jsonl），逐文件
-// 提 workflow run 的注册引用并集——v2-only：只认 v2 注册条目（workflow-record
+// 提 workflow run 的注册引用并集——v2-only：只认 v2 注册条目（workflow-子代理
 // custom entry，data.kind === "registered" → data.runId）。v1 全量快照条目 /
 // pre-W17 link 指针条目不再解析（用户 2026-10-30 裁决：无 v1/link 存量数据，
 // 旧格式条目按不存在处理——两侧读侧语义一致，均与 jsonl-run-store loadAll
@@ -210,7 +210,7 @@ export interface SessionLifecycleDeps {
    * existing-??-new + 仅 !existing 时 set 的单例语义（D8——jiti 多实例分裂靠
    * globalThis Symbol 单例防护，/resume /fork 复用既有实例）。裸 new 禁止绕过
    * 单例检查出现在默认实现里（否则每个 session_start 新建实例，GC timer 翻倍、
-   * record store 状态分裂）。
+   * 子代理 store 状态分裂）。
    */
   createServices?: (pi: ExtensionAPI, ctx: ExtensionContext) => ServicesBundle;
   /**
@@ -262,7 +262,7 @@ function createOrReuseServices(pi: ExtensionAPI, ctx: ExtensionContext): Service
   // [v13.1 D1a] countUnsettledDeliveries 宿主注入（波 3 报告 §3.2 登记的接线项）：
   // close 回执 pending:N 的数据源 = 磁盘投递记录（delivery-records/<subagentId>.jsonl，
   // 口径/路径单源在 session-delivery；读失败/裸 pi 缺 dataDir → undefined = 回执省略
-  // pending 字段不虚构 0）。实现见 ./delivery-records-count.ts。
+  // pending 字段不虚构 0）。实现见 ./delivery-子代理-count.ts。
   // [subagent-message-steer] busy 受理承诺存储端口同批注入（同目录不同键族：本工厂
   // 键 = record.id；实现 ./chat-delivery-store.ts）。缺席端口 = 裸 pi 宿主 → busy
   // 回落忙时拒绝（core 侧语义，不静默丢）。
@@ -390,7 +390,7 @@ function appendSubagentIdentityEntry(pi: ExtensionAPI): void {
  * 当前进程是否「被派发的 subagent 子进程」。
  *
  * 判据 = PI_SUBAGENT_SELF_SUBAGENT_ID 非空（引擎 spawn 链 child-env 的
- * applyLinkageIdentityKeys 每次派发注入的自身 record id；主进程与人工 export
+ * applyLinkageIdentityKeys 每次派发注入的自身子代理 id；主进程与人工 export
  * 空值均不命中）——与 appendSubagentIdentityEntry 的身份写入判据同一 env 键。
  * 显式传 env 供测试注入。
  */
@@ -459,7 +459,7 @@ async function runProcessLevelMaintenance(
   }
 
   // [U4c / G1] 缓存降级重建（boot 全量路径）：boot revive 已完成（createOrReuseServices
-  // 内 initSession 的孤儿恢复/可重连 entry 重物化先于本 helper），此处全量重建可丢
+  // 内 initSession 的孤儿恢复/可重连 entry 重建落盘先于本 helper），此处全量重建可丢
   // 缓存——manifest 幂等补缺 + sessions-index 经首扫自愈重写。进程级维护（磁盘域
   // 全量），oncePerProcess 检查防双跑；/resume /fork 同进程复用实例时跳过（惰性查询
   // 兜底，且终态写点本身维持 manifest 就位）。

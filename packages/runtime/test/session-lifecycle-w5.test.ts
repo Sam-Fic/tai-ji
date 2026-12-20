@@ -1,9 +1,9 @@
 /**
- * W5 → F7（remote-host-parity）演进：session-lifecycle create 的 workspace.record 调用面。
+ * W5 → F7（remote-host-parity）演进：session-lifecycle create 的 workspace.record调用面。
  *
  * [F7 重写] 原「create cwd 不存在时静默降级 homedir」已退役（T002 配套必改 2）——
- * resolveCreateCwd 对显式路径不命中 existsSync 改抛 cwd_not_found（零创建、record 不触达）；
- * 空串（E7 两空场景）仍落 homedir（宿主默认目录语义，record 参数为 homedir，
+ * resolveCreateCwd 对显式路径不命中 existsSync 改抛 cwd_not_found（零创建、子代理不触达）；
+ * 空串（E7 两空场景）仍落 homedir（宿主默认目录语义，子代理参数为 homedir，
  * workspace-service 层 homedir 过滤负责不入列表）。
  *
  * Mock 策略：vi.mock('node:fs') 控制 existsSync；其余依赖全注入 mock。
@@ -86,7 +86,7 @@ function makeMocks() {
   return { lifecycle, recordFn, pm }
 }
 
-describe('W5: session-lifecycle create record 调用（homedir 过滤归位 service 层）', () => {
+describe('W5: session-lifecycle create 子代理调用（homedir 过滤归位 service 层）', () => {
   beforeEach(() => vi.clearAllMocks())
 
   it('cwd 未降级（existsSync=true）→ workspaceService.record 被调用，参数为 cwd', async () => {
@@ -97,16 +97,16 @@ describe('W5: session-lifecycle create record 调用（homedir 过滤归位 serv
     expect(recordFn).toHaveBeenCalledWith('/my/repo')
   })
 
-  it('cwd 降级到 homedir（existsSync=false）→ record 仍被调用，参数为 homedir（过滤由 service 层负责）', async () => {
+  it('cwd 降级到 homedir（existsSync=false）→ 子代理仍被调用，参数为 homedir（过滤由 service 层负责）', async () => {
     fsMock.existsSync.mockImplementation((p?: string) => p === homedir())
     const { lifecycle, recordFn } = makeMocks()
     await lifecycle.create('', 'empty-select')
-    // [方案A] 空串（E7 两空场景）落 homedir，lifecycle record（service 层 homedir 检查负责过滤）
+    // [方案A] 空串（E7 两空场景）落 homedir，lifecycle 子代理（service 层 homedir 检查负责过滤）
     expect(recordFn).toHaveBeenCalledTimes(1)
     expect(recordFn).toHaveBeenCalledWith(homedir())
   })
 
-  it('显式 cwd 不存在（existsSync=false）→ cwd_not_found 零创建，record 不触达（F7）', async () => {
+  it('显式 cwd 不存在（existsSync=false）→ cwd_not_found 零创建，子代理不触达（F7）', async () => {
     fsMock.existsSync.mockReturnValue(false)
     const { lifecycle, recordFn } = makeMocks()
     await expect(lifecycle.create('/deleted/path', 'deleted')).rejects.toMatchObject({
@@ -115,14 +115,14 @@ describe('W5: session-lifecycle create record 调用（homedir 过滤归位 serv
     expect(recordFn).not.toHaveBeenCalled()
   })
 
-  it('surface=btw 的 create → record 不被调用（W5 工作区历史判据切换，回归防护）', async () => {
+  it('surface=btw 的 create → 子代理不被调用（W5 工作区历史判据切换，回归防护）', async () => {
     fsMock.existsSync.mockReturnValue(true)
     const { lifecycle, recordFn } = makeMocks()
     await lifecycle.create('/repo', 'repo', { surface: 'btw' })
     expect(recordFn).not.toHaveBeenCalled()
   })
 
-  it('surface 缺省（生产主路径）→ record 被调用', async () => {
+  it('surface 缺省（生产主路径）→ 子代理被调用', async () => {
     fsMock.existsSync.mockReturnValue(true)
     const { lifecycle, recordFn } = makeMocks()
     await lifecycle.create('/repo', 'repo')

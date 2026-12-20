@@ -33,15 +33,15 @@ export type { SpawnRunParams };
  *   - depth：引擎自身 env 的层数 + 1（子进程 = 父进程 + 1）；
  *   - forkDepth：引擎自身 env 原值（root 侧一次设定，链上不变）；
  *   - parentSubagentId：引擎自身 env 的 selfSubagentId（嵌套时引擎自己也是某个 run 的
- *     子进程，那正是本次子进程的父 record id）；
- *   - mode：继承引擎自身 env（嵌套场景），缺席缺省 "background"（子代理 record 的
+ *     子进程，那正是本次子进程的父子代理 id）；
+ *   - mode：继承引擎自身 env（嵌套场景），缺席缺省 "background"（子代理子代理的
  *     常规形态；壳读者对非法值同款兜底）；
  *   - worktree：引擎自身 env 或本次 run 声明任一为真即写 "true"。
- *   - slug / startedAt：引擎无从得知（record 级字段，协议未携带）→ 不写；壳读者
- *     分别按「可选」与「Date.now()」回落。补齐它们需要把 record 身份挂上协议（登记见
+ *   - slug / startedAt：引擎无从得知（子代理级字段，协议未携带）→ 不写；壳读者
+ *     分别按「可选」与「Date.now()」回落。补齐它们需要把子代理身份挂上协议（登记见
  *     已归档设计档案 §2.7 遗留）。
  */
-/** 链路定位键写入（applyIdentityEnvToChildEnv 拆出）：root 链 / 深度 / 父 record。
+/** 链路定位键写入（applyIdentityEnvToChildEnv 拆出）：root 链 / 深度 / 父子代理。
  * 值源分层见主函数注释——run 参数优先、引擎自身 env 回落（嵌套链贯穿）。 */
 function applyLinkageIdentityKeys(
   childEnv: Record<string, string>,
@@ -100,7 +100,7 @@ function applyContentIdentityKeys(
   const key = SUBAGENT_IDENTITY_ENV;
   childEnv[key.agent] = params.agent;
   childEnv[key.task] = truncateTaskForEnv(params.task);
-  // [D4] record 身份信封优先（宿主派发的权威值）；缺席时按既有继承/缺省语义回落。
+  // [D4] 子代理身份信封优先（宿主派发的权威值）；缺席时按既有继承/缺省语义回落。
   const identity = params.identity;
   const slug = identity?.slug ?? parentEnv[key.slug];
   if (slug !== undefined && slug !== "") childEnv[key.slug] = slug;
@@ -113,7 +113,7 @@ export function applyIdentityEnvToChildEnv(
   childEnv: Record<string, string>,
   params: Pick<SpawnRunParams, "subagentId" | "agent" | "task" | "cwd" | "mainSessionId"> & {
     worktree?: boolean;
-    /** [D4] record 身份信封：在场时写 slug / startedAt 两键（缺省不写）。 */
+    /** [D4] 子代理身份信封：在场时写 slug / startedAt 两键（缺省不写）。 */
     identity?: { slug?: string; startedAt?: number };
   },
   parentEnv: NodeJS.ProcessEnv,

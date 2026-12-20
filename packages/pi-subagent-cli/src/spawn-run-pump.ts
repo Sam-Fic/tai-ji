@@ -103,7 +103,7 @@ export interface RunEndState {
    * resolve 时刻的真实轮数快照（agent_settled 传出，见 SdkTranslatorOpts.onAgentSettled；
    * [P5 计账] 已按失败尝试排除）。agent_settled 消费方随后按轮清零 record.turnCount
    * （SP-9），收集侧以本快照恢复成功 run 的真实轮数；undefined = agent_settled 未到达
-   * （失败路径），record 值即真实值。
+   * （失败路径），子代理值即真实值。
    */
   settledTurnCount?: number;
   /**
@@ -254,7 +254,7 @@ export function createSessionIdentityTracker(
       if (found === undefined) return;
       // 走既有回填面（与 M2 回补同一条路）：sessionFile 落位（collectOutcome 的
       // outcome.sessionFile 生效）——run 在 agent_settled 已应答，close 兜底是
-      // record 补 transcript 锚点的最后时机（只补 sessionFile，sessionId 已知不再变更）。
+      // 子代理补 transcript 锚点的最后时机（只补 sessionFile，sessionId 已知不再变更）。
       applyGetStateFields({ sessionFile: found });
     },
     clearStateListeners() {

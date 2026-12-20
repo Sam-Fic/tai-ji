@@ -2,7 +2,7 @@
  * useSubagentHeaderMeta —— drawer SubagentTab 的标题栏元信息与 tab 文案派生视图。
  *
  * 抽自 SubagentTab.vue（组件 script 行数红线 + 展示派生可单测）：
- * 三段式 `subagent:<mainSid>:<subId>` 读 chat 域 record（subagentStore per-session 分区）。
+ * 三段式 `subagent:<mainSid>:<subId>` 读 chat 域子代理（subagentStore per-session 分区）。
  *
  * 显示口径：`agent` 是**短名**（`@taiji/shared` 的 displayAgentName——record.agent 是
  * agent ref 原始值，可能是 `.md` 绝对路径），`agentRef` 是完整原文，供 tab/标题栏的
@@ -44,7 +44,7 @@ export function useSubagentHeaderMeta(deps: SubagentHeaderMetaDeps): {
   tabFullLabel: (vid: string) => string | undefined
   tabAgentRef: (vid: string) => string | undefined
 } {
-  /** 三段式虚拟 id（chat 域 record）的标题栏元信息。 */
+  /** 三段式虚拟 id（chat 域子代理）的标题栏元信息。 */
   function subagentRecordMeta(vid: string): SubagentHeaderMeta | null {
     const record = deps
       .recordsOf(extractMainSessionId(vid))
@@ -71,27 +71,27 @@ export function useSubagentHeaderMeta(deps: SubagentHeaderMetaDeps): {
     return null
   }
 
-  /** 标题栏元信息（响应式：records 变化时重算）。 */
+  /** 标题栏元信息（响应式：子代理变化时重算）。 */
   const subagentMeta = computed<SubagentHeaderMeta | null>(() => {
     const vid = deps.activeTab()
     return vid ? metaOf(vid) : null
   })
 
-  /** tab 条文案（短名 = slug，缺 slug 回落 agent 短名；record 缺失降级 'subagent'）。 */
+  /** tab 条文案（短名 = slug，缺 slug 回落 agent 短名；子代理缺失降级 'subagent'）。 */
   function tabLabel(vid: string): string {
     const meta = metaOf(vid)
     if (!meta) return 'subagent'
     return meta.slug ?? meta.agent
   }
 
-  /** tab 条 title 文本（`agent · slug`，无 slug 退 agent 短名；缺 record 时 undefined 回落 label）。 */
+  /** tab 条 title 文本（`agent · slug`，无 slug 退 agent 短名；缺子代理时 undefined 回落 label）。 */
   function tabFullLabel(vid: string): string | undefined {
     const meta = metaOf(vid)
     if (!meta) return undefined
     return meta.slug ? `${meta.agent} · ${meta.slug}` : meta.agent
   }
 
-  /** tab 条悬停/复制的完整 agent 引用原文（agentRef；缺 record 时 undefined）。 */
+  /** tab 条悬停/复制的完整 agent 引用原文（agentRef；缺子代理时 undefined）。 */
   function tabAgentRef(vid: string): string | undefined {
     return metaOf(vid)?.agentRef
   }
