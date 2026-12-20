@@ -13,6 +13,8 @@
  *    跟随新模型最高档）；原档显式且新模型支持 → 按**新模型** map 重算 runtime value 写入
  *    （carried = UI key 语义，跨 map 不漂移）；原档显式且新模型不支持（含跨体系不可映射）→
  *    patch 钳制写入新模型最高档 runtime value。
+ * 5. 写入在途单飞锁禁用面：模型/思考行内触发器与删除钮同锁禁用（disabled 透传），
+ *    非在途（设置页路径 disabled 缺省）不受波及照常编辑。
  *
  * 下半区 —— ModelTiersPopover 内容体 + ModelTiersButton 宿主（E18/F11/F17/E24），锚定：
  * 1. 列表渲染：生效表按档位行渲染（stub 层按 data-tier-id 对账）/ 空表空态文案 /
@@ -230,6 +232,37 @@ describe('ModelTierRow（F9/F15 行编辑器）', () => {
     offRow!.click()
     await Promise.resolve()
     expect(wrapper.emitted('update')?.[0]).toEqual([{ thinkingLevel: 'off' }])
+    wrapper.unmount()
+  })
+
+  it('写入在途（单飞锁）：模型/思考行内触发器与删除钮同锁禁用，禁用面内点击不开行内弹层', async () => {
+    seedTwoProviders()
+    const wrapper = mount(ModelTierRow, {
+      props: { tier: { id: 'fast', model: 'prov-a/m1' }, disabled: true },
+    })
+    // 用户可见 DOM 断言：写窗口内两个行内触发器带 disabled（与删除钮 :disabled 对齐，
+    // 防在途写窗口内的行内选择被单飞锁静默丢弃）
+    expect(wrapper.find('[data-testid="tier-model-btn-fast"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="tier-level-btn-fast"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="tier-del-fast"]').attributes('disabled')).toBeDefined()
+    // 禁用面内点模型钮不开行内弹层（portal 内无候选行）且不上抛 update
+    await wrapper.find('[data-testid="tier-model-btn-fast"]').trigger('click')
+    await Promise.resolve()
+    expect(document.body.querySelector('[data-testid^="tier-model-item-"]')).toBeNull()
+    expect(wrapper.emitted('update')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('非写入在途（disabled 缺省 = 设置页路径）：行内触发器可开弹层照常上抛，不受写锁波及', async () => {
+    seedTwoProviders()
+    const wrapper = mount(ModelTierRow, {
+      props: { tier: { id: 'fast', model: 'prov-a/m1' } },
+      attachTo: document.body,
+    })
+    expect(wrapper.find('[data-testid="tier-model-btn-fast"]').attributes('disabled')).toBeUndefined()
+    await pickSecondModel(wrapper, 'fast')
+    const patch = wrapper.emitted('update')?.[0]?.[0] as { model?: string } | undefined
+    expect(patch?.model).toBe('prov-b/m2')
     wrapper.unmount()
   })
 })

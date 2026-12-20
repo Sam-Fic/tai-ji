@@ -34,11 +34,14 @@
       :title="tier.id"
     >{{ tier.id }}</span>
 
-    <!-- 模型按钮 + 行内模型选择（嵌套 Popover：侧出 right/start，避免盖住外层 popover 锚列） -->
+    <!-- 模型按钮 + 行内模型选择（嵌套 Popover：侧出 right/start，避免盖住外层 popover 锚列）。
+         写入在途与删除钮同一把单飞锁禁用（disabled 透传至 trigger 原生 button）：
+         防在途写窗口内的行内选择发出第二个写被单飞锁静默丢弃。 -->
     <Popover v-model:open="modelOpen">
       <PopoverTriggerButton
         :open="modelOpen"
         variant="text"
+        :disabled="disabled"
         class="min-w-0 flex-1 flex-col items-start gap-0 rounded-sm px-2 py-[2px] text-left"
         :data-testid="`tier-model-btn-${tier.id}`"
         :title="t('panel.modelTiers.pickModel')"
@@ -78,6 +81,7 @@
       <PopoverTriggerButton
         :open="levelOpen"
         variant="text"
+        :disabled="disabled"
         class="shrink-0 rounded-sm px-[6px] text-[length:var(--text-2xs)]"
         :data-testid="`tier-level-btn-${tier.id}`"
         :title="t('panel.modelTiers.pickLevel')"
@@ -221,6 +225,9 @@ function uiKeyOfRuntime(value: string, map?: Record<string, string | null>): Thi
 }
 
 function onPickModel(payload: RowModelPickPayload): void {
+  // 写入在途兜底：写窗口开启时弹层可能尚未随 disabled 关闭（禁用只拦新开合，不拦已开
+  // 弹层的既有点选）——此处丢弃点选比放行进 persist 被单飞锁静默吞掉可观察（重选即可）。
+  if (props.disabled) return
   const modelRef = payload.providerId ? `${payload.providerId}/${payload.id}` : payload.id
   const target = settingsStore.providers.value
     .find((p) => p.id === payload.providerId)
@@ -246,6 +253,7 @@ function onPickModel(payload: RowModelPickPayload): void {
 }
 
 function onPickLevel(option: ThinkingLevelOption): void {
+  if (props.disabled) return // 写入在途兜底：同 onPickModel，已开弹层的点选不放行进写
   emit('update', { thinkingLevel: resolveThinkingValue(option.level, tierLevelMap.value) })
   levelOpen.value = false
 }
