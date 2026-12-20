@@ -71,11 +71,10 @@ export interface ChatDeliveryStoreRecord {  // oe-exempt:20261212:framework:sess
   meta?: { clientUuid?: string; [key: string]: unknown };
 }
 
-/** loadAll 返回形态（DiskStoreLoadAllResult 结构镜像，具名化供测试替身消费）。 */
+/** loadAll 返回形态（内核 DiskStoreLoadAllResult 收敛后结构镜像：{records} 单字段
+ *  ——okIds/corruptLines 已随内核 loadAll 形状收敛删除；具名化供测试替身消费）。 */
 export interface ChatDeliveryStoreLoadAll {  // oe-exempt:20261212:framework:DiskStoreLoadAllResult 结构镜像（端口返回契约）
   readonly records: readonly ChatDeliveryStoreRecord[];
-  readonly okIds: readonly string[];
-  readonly corruptLines: number;
 }
 
 /**
@@ -93,11 +92,7 @@ export interface ChatDeliveryStorePort {  // oe-exempt:20261212:framework:宿主
   /** 未终局承诺集（verdict / 补投 / 计数的数据源；只读投影）。 */
   loadUndelivered(): readonly ChatDeliveryStoreRecord[];
   /** 全量读（clientUuid 幂等扫描的数据源——含已终局项：终局承诺的同键重发同样判重）。 */
-  loadAll(): {
-    readonly records: readonly ChatDeliveryStoreRecord[];
-    readonly okIds: readonly string[];
-    readonly corruptLines: number;
-  };
+  loadAll(): ChatDeliveryStoreLoadAll;
 }
 
 /** 受理回执的送达形态词表（MessageResponse.delivery 值域）。 */
