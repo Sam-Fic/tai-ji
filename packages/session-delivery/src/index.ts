@@ -85,3 +85,23 @@ export {
   corruptQuarantineInfoOf,
   type CorruptQuarantineInfo,
 } from './corrupt-quarantine.js'
+
+export {
+  // 消息 outbox 契约（message-domain L0 锁定）：未送达消息唯一持久形态与纯函数语义；
+  // 磁盘 IO 与存在性探测在 runtime outbox-store.ts（OutboxStorage 同步实现）
+  type OutboxIntent,
+  type OutboxMessage,
+  type OutboxState,
+  type OutboxStorage,
+  OUTBOX_FILE_NAME,
+  createEmptyOutboxState,
+  upsertPending,
+  removePending,
+  markAttempted,
+  markDeliveredSlot,
+  clearDeliveredSlot,
+  type OutboxPresence,
+  type OutboxPresenceProbe,
+  type StartupPlan,
+  takeStartupPlan,
+} from './outbox.js'
