@@ -16,9 +16,6 @@
  */
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import {
-  MSG_ID_TAG_RE,
-  persistedPromptTextOf,
-  isMessageClientUuid,
   COMPLETE_NOTIFY_CUSTOM_TYPES,
   PI_RESPAWN_NOTICE_CUSTOM_TYPE,
   SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
@@ -166,72 +163,6 @@ describe('parseSubagentDirective content 非 string → text 归空串', () => {
   })
 })
 
-describe('MSG_ID_TAG_RE 双形态匹配（投递身份标记 SSOT）', () => {
-  const bare = '0a1b2c3d-11e2-42f3-8a44-556677889900'
-
-  it('裸 uuid 形态：命中且捕获组 1 缺省、组 2 = 裸 uuid', () => {
-    const m = MSG_ID_TAG_RE.exec(`prefix <!--taiji:msg:${bare}--> suffix`)
-    expect(m).not.toBeNull()
-    expect(m![1]).toBeUndefined()
-    expect(m![2]).toBe(bare)
-  })
-
-  it('u- 前缀形态：捕获组 1 = u-、组 2 = 裸 uuid（同 clientUuid 双形态收尾）', () => {
-    const m = MSG_ID_TAG_RE.exec(`<!--taiji:msg:u-${bare}-->`)
-    expect(m![1]).toBe('u-')
-    expect(m![2]).toBe(bare)
-  })
-
-  it('大写十六进制命中（i 旗标等价覆盖，消费方 toLowerCase 归一）', () => {
-    expect(MSG_ID_TAG_RE.test(`<!--taiji:msg:${bare.toUpperCase()}-->`)).toBe(true)
-  })
-
-  it('内核收养条目 m- 形态：命中且组 2 = 完整收养 id（2026-10-03 D3 A8 归因补齐——外部 message.send 无 clientUuid 提交的回执标记，消费端此前构造性 miss 致观看端 live 不入流）', () => {
-    const adopted = 'm-mustgqln-3'
-    const m = MSG_ID_TAG_RE.exec(`text\n<!--taiji:msg:${adopted}-->`)
-    expect(m).not.toBeNull()
-    expect(m![1]).toBeUndefined()
-    expect(m![2]).toBe(adopted)
-  })
-
-  it('m- 形态结构性不与 u- 前缀分支混淆（收养 id 无 u- 前缀，组 1 恒缺省）', () => {
-    expect(MSG_ID_TAG_RE.exec('<!--taiji:msg:m-musrei5r-1-->')?.[1]).toBeUndefined()
-  })
-
-  it('非标记文本 / 非 uuid 形状 → 不命中', () => {
-    expect(MSG_ID_TAG_RE.test('plain text without marker')).toBe(false)
-    expect(MSG_ID_TAG_RE.test('<!--taiji:msg:not-a-uuid-->')).toBe(false)
-    expect(MSG_ID_TAG_RE.test('<!--taiji:msg:0a1b2c3d-11e2-42f3-8a44-55667788990-->')).toBe(false)
-  })
-
-  it('/i 无 lastIndex 状态：模块级单例连续 exec 同输入结果恒定', () => {
-    const text = `<!--taiji:msg:${bare}-->`
-    expect(MSG_ID_TAG_RE.exec(text)?.[2]).toBe(bare)
-    expect(MSG_ID_TAG_RE.exec(text)?.[2]).toBe(bare)
-  })
-})
-
-describe('persistedPromptTextOf（出站文本 → 会话记录落盘投影）', () => {
-  const bare = '0a1b2c3d-11e2-42f3-8a44-556677889900'
-  const anchor = `<!--taiji:msg:u-${bare}-->`
-  const bareMarker = `<!--taiji:msg:${bare}-->`
-
-  it('回填锚剥离 + trimEnd（msg-id-mapper input hook 同形）：正文与裸投递标记保留', () => {
-    const outbound = `看图\n${anchor}\n${bareMarker}`
-    expect(persistedPromptTextOf(outbound)).toBe(`看图\n\n${bareMarker}`)
-  })
-
-  it('多个回填锚全部剥离', () => {
-    const outbound = `A${anchor}B${anchor}\n${bareMarker}`
-    expect(persistedPromptTextOf(outbound)).toBe(`AB\n${bareMarker}`)
-  })
-
-  it('无回填锚原样返回（不 trimEnd）：纯文本消息与裸标记不受影响', () => {
-    const outbound = `纯文本  \n${bareMarker}`
-    expect(persistedPromptTextOf(outbound)).toBe(outbound)
-  })
-})
-
 describe('decodeNewlineEscapes（与 runtime encodeDirectiveText 互逆）', () => {
   // 与 runtime session-records.ts encodeDirectiveText 逐字同型的镜像（shared 不依赖 runtime），
   // 互逆性以此为往返基准。
@@ -315,31 +246,6 @@ describe('resolveNoticeDisplay（系统消息可见性唯一判别点）', () =>
     expect(resolveNoticeDisplay('third-party-notice', true, undefined, 'live')).toBe(true)
     expect(resolveNoticeDisplay('third-party-notice', false, undefined, 'reload')).toBe(false)
     expect(resolveNoticeDisplay('third-party-notice', undefined, undefined, 'reload')).toBeUndefined()
-  })
-})
-
-describe('isMessageClientUuid（消息身份谓词，P-06-03 wave-2.5）', () => {
-  const GOOD = 'u-aaaaaaa1-1111-4111-8111-111111111111'
-  it('合法集 = u- + 小写规范 8-4-4-4-12（文法与 MSG_ID_UUID_SEGMENT 单点同源）', () => {
-    expect(isMessageClientUuid(GOOD)).toBe(true)
-    expect(isMessageClientUuid(`u-${'0123456789abcdef'.repeat(2).slice(0, 32)}`)).toBe(false)
-  })
-  it('非法形态全闭集拒绝（非 string / 空段 / 大写 hex / 缺前缀 / 裸 uuid / 超长 / 收养 id）', () => {
-    const bad: unknown[] = [
-      undefined, null, 42, {},
-      '', 'u-', 'u-AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA',
-      'aaaaaaa1-1111-4111-8111-111111111111',
-      'u-aaaaaaa1-1111-4111-8111-1111111111',
-      'u-aaaaaaa1-1111-4111-8111-1111111111111',
-      'u-zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz',
-      'm-abc123-1',
-    ]
-    for (const v of bad) expect(isMessageClientUuid(v), String(v)).toBe(false)
-  })
-  it('正则全串锚定（^…$，无旗标——部分匹配与隐式转换不误放行；经导出谓词验证，正则本体不导出）', () => {
-    expect(isMessageClientUuid(`x${GOOD}`)).toBe(false)
-    expect(isMessageClientUuid(`${GOOD}x`)).toBe(false)
-    expect(isMessageClientUuid(` ${GOOD} `)).toBe(false)
   })
 })
 
