@@ -8673,31 +8673,6 @@
    "owner": "packages/runtime",
    "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
    "note": "R2 态 + 集成池登记（mkfifo 真 fs + 子进程读面探针，test-guard/integration-fs-pool.json；本地默认不收集，TAIJI_TEST_INTEGRATION=1 真跑）。2026-12-18 CI 补登记：该用例真跑 2.40s 被 slow 门禁默认轨判红——集成门控资产漏本表 E2E-INTEG 登记（仅 integration-fs-pool 有），豁免集 keyed by 本表故判入默认组；登记后归入门控豁免轨。serial=真 的理由 = mkfifo + 子进程协作共享 tmp 目录族。"
-  },
-  {
-   "id": "E2E-RECORD-07",
-   "summary": "一次性幂等 purge 脚本：引擎事件日志残留与 legacy .record.jsonl 清理（按 dataDir 幂等删，dry-run 支持；临时迁移工具，跑完即删）",
-   "scope": [
-    "scripts/purge-engine-event-log-residue.mjs",
-    "scripts/purge-legacy-run-record-files.mjs"
-   ],
-   "layer": "L1",
-   "assets": [
-    {
-     "kind": "script",
-     "ref": "scripts/purge-engine-event-log-residue.mjs"
-    },
-    {
-     "kind": "script",
-     "ref": "scripts/purge-legacy-run-record-files.mjs"
-    }
-   ],
-   "trigger": "on-diff",
-   "serial": false,
-   "run": "node --check scripts/purge-engine-event-log-residue.mjs && node --check scripts/purge-legacy-run-record-files.mjs",
-   "owner": "packages/subagent-core",
-   "authority": "docs/adr/decisions.md",
-   "note": "R2 态；临时迁移脚本，执行完毕后脚本本体与本条 rule 一并删除。"
   }
  ]
 }

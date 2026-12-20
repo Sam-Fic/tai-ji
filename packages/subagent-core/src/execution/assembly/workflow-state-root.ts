@@ -18,7 +18,7 @@
 //
 // 消费面边界 [MANDATORY]：显式 sid 推导锚「入参 sid」——任何进程、任何调用点
 // 传入同一个 sid 即得同一个目录（布局单源的全部价值）。runtime 进程侧的读面
-// 不猜 sid：枚举走 pi-host-run-store（扫 session 存储树一级），收编链
+// 不猜 sid：枚举走 listWorkflowRunsDirs（扫 session 存储树一级），收编链
 // runLogDir 由枚举产物注入（ADR-0081）。**无参形态锚进程级当前 mainSessionId**
 // （见 setPiWorkflowMainSessionId）——只在 pi 进程内、session_start 之后调用才
 // 与写侧落盘一致。
@@ -107,7 +107,7 @@ export function resolvePiWorkflowRunsDir(mainSessionId?: string, dataDir?: strin
  * sessionId 形态的一级目录一律跳过（isPiSessionId，D7 树内遍历规约——防未来手放
  * 进存储树根的非会话目录被误枚举/误清）。
  *
- * 读错分通道（与 pi-host-run-store 的候选目录扫描层同纪律）：树根 ENOENT =
+ * 读错分通道（与目录枚举消费方的候选目录扫描层同纪律）：树根 ENOENT =
  * 从未落盘的正常空态（返回空数组）；EACCES / EIO 等真 IO 故障上抛——静默折叠成
  * 空集会让持续 IO 故障伪装成「0 个 run 待对账」。
  *

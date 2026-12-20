@@ -1,4 +1,4 @@
-// run-log-store.test.ts — 运行日志存储层契约（自愈 / 硬拒 / spill / legacy 守卫）。
+// run-log-store.test.ts — 运行日志存储层契约（自愈 / 硬拒 / spill / 新格式目录枚举）。
 //
 // 真文件系统协作测试（mkdtemp 自建自清；fs-guard 白名单 tmpdir）→ 集成池
 // （TAIJI_TEST_INTEGRATION=1 真跑；登记表 test-guard/integration-fs-pool.json）。
@@ -10,11 +10,11 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 
-import { RunLogCorruptedError, LegacyFormatError, type WorkflowRunEvent } from "../domain/types.ts";
+import { RunLogCorruptedError, type WorkflowRunEvent } from "../domain/types.ts";
 import { generateWorkflowRunId } from "../domain/ids.ts";
 import { reduce } from "../domain/reduce.ts";
-import { assertNotLegacyRunOnly, listNewFormatRunIds } from "../storage/legacy-guard.ts";
 import { RunLogWriter, RESULT_SPILL_THRESHOLD_BYTES, readRunLogEvents, readRunLogText, workflowRunLogPath } from "../storage/run-log-store.ts";
+import { listNewFormatRunIds } from "../storage/run-log-listing.ts";
 import { setLogAppendListener } from "../../execution/persistence/log-notify.ts";
 import { SpillWriter, runArtifactsDir } from "../storage/spill.ts";
 import { Workflow2Engine, Workflow2Error, type Workflow2EnginePorts } from "../engine/engine.ts";
@@ -203,29 +203,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 });
 
 describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
-  `legacy 守卫：.record.jsonl 一刀切${INTEGRATION_DESCRIBE_SUFFIX}`,
+  `新格式 runId 目录枚举（排除旧后缀与异形文件）${INTEGRATION_DESCRIBE_SUFFIX}`,
   () => {
-	it("仅存 legacy .record.jsonl → assertNotLegacyRunOnly 抛 legacy_format_unsupported", () => {
-		const runsDir = join(dir, "runs");
-		mkdirSync(runsDir, { recursive: true });
-		writeFileSync(join(runsDir, `${RUN_ID}.record.jsonl`), "{}\n", "utf8");
-		expect(() => assertNotLegacyRunOnly(runsDir, RUN_ID)).toThrow(LegacyFormatError);
-		try {
-			assertNotLegacyRunOnly(runsDir, RUN_ID);
-		} catch (err) {
-			expect((err as LegacyFormatError).code).toBe("legacy_format_unsupported");
-		}
-	});
-
-	it("新格式在场（并存）→ 放行；都不存在 → 放行", () => {
-		const runsDir = join(dir, "runs");
-		mkdirSync(runsDir, { recursive: true });
-		writeFileSync(join(runsDir, `${RUN_ID}.record.jsonl`), "{}\n", "utf8");
-		writeFileSync(join(runsDir, `${RUN_ID}.jsonl`), `${firstFrameLine()}\n`, "utf8");
-		expect(() => assertNotLegacyRunOnly(runsDir, RUN_ID)).not.toThrow();
-		expect(() => assertNotLegacyRunOnly(runsDir, generateWorkflowRunId())).not.toThrow();
-	});
-
 	it("listNewFormatRunIds 只收新格式 .jsonl（排除 .record.jsonl 与锁目录/异形文件）", () => {
 		const runsDir = join(dir, "runs");
 		mkdirSync(runsDir, { recursive: true });
@@ -236,25 +215,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 		const ids = listNewFormatRunIds(runsDir);
 		expect(ids).toEqual([RUN_ID]);
 		expect(readdirSync(runsDir).length).toBe(4);
-	});
-
-	it("engine.statusView 按 id 查 legacy-only run → legacy_format_unsupported（不误报 stream_corrupted/missing）", () => {
-		const ports: Workflow2EnginePorts = {
-			dispatchStep: async () => ({ ok: true, value: "", rawText: "", durationMs: 0 }),
-			assertModelAvailable: () => {},
-			registerPending: () => {},
-			unregisterPending: () => {},
-			deliverSettlement: () => true,
-			workspace: dir,
-		};
-		const engine = new Workflow2Engine(ports);
-		// runsDir 经 resolvePiWorkflowRunsDir（env TAIJI_AGENT_DATA_DIR；fs-guard 固定 tmp）。
-		// 直接以同公式预写 legacy 文件（写路径与 engine 读路径同源 @taiji/shared 公式）。
-		const legacyOnlyId = generateWorkflowRunId();
-		const runsDir = runArtifactsDir(ROOT_SID, undefined).replace(/artifacts$/, "workflow/runs");
-		mkdirSync(runsDir, { recursive: true });
-		writeFileSync(join(runsDir, `${legacyOnlyId}.record.jsonl`), "{}\n", "utf8");
-		expect(() => engine.statusView(ROOT_SID, legacyOnlyId)).toThrow(LegacyFormatError);
 	});
 });
 
@@ -469,7 +429,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 	it("运行日志缺失 → stream_corrupted 三段式（零写入）", () => {
 		const path = workflowRunLogPath(ROOT_SID, RUN_ID, dir);
 		expect(() => readRunLogText(path)).toThrow(RunLogCorruptedError);
-		expect(() => readRunLogText(path)).toThrow(/runLog file missing/);
+		expect(() => readRunLogText(path)).toThrow(/workflow run log file missing/);
 		expect(() => readRunLogText(path)).toThrow(/Recovery:/);
 		expect(existsSync(path)).toBe(false);
 	});

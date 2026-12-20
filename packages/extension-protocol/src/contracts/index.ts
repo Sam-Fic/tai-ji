@@ -29,7 +29,6 @@ import { ExtensionLogPiEngineCliContract as Contract29 } from "./pi-engine-cli__
 import { ExtensionLogPiEngineQueryContract as Contract30 } from "./pi-engine-query__log"
 import { ExtensionLogPiEngineContract as Contract32 } from "./pi-engine__log"
 import { ExtensionLogPiExecSkillsContract as Contract33 } from "./pi-exec-skills__log"
-import { ExtensionLogPiHostRunStoreContract as Contract34 } from "./pi-host-run-store__log"
 import { ExtensionLogPiHostContract as Contract35 } from "./pi-host__log"
 import { ExtensionLogPiPermissionAstContract as Contract36 } from "./pi-permission/ast__log"
 import { ExtensionLogPiPermissionContract as Contract37 } from "./pi-permission__log"
@@ -47,7 +46,6 @@ import { ExtensionLogRecordEventsContract as Contract48 } from "./record-events_
 import { RenameSessionContract as Contract49 } from "./rename-session"
 import { ExtensionLogRenameSessionContract as Contract50 } from "./rename-session__log"
 import { ExtensionLogRetryRulesContract as Contract51 } from "./retry-rules__log"
-import { ExtensionLogRunEventDispatchContract as Contract52 } from "./run-event-dispatch__log"
 import { ExtensionLogRunEventLogContract as Contract53 } from "./run-event-log__log"
 import { ExtensionLogRunStateEvidenceContract as Contract55 } from "./run-state-evidence__log"
 import { ExtensionLogSchedulerContract as Contract56 } from "./scheduler__log"
@@ -126,7 +124,6 @@ export const CONTRACTS = {
   'pi-engine-query:log': { ...Contract30, id: 'pi-engine-query:log' },
   'pi-engine:log': { ...Contract32, id: 'pi-engine:log' },
   'pi-exec-skills:log': { ...Contract33, id: 'pi-exec-skills:log' },
-  'pi-host-run-store:log': { ...Contract34, id: 'pi-host-run-store:log' },
   'pi-host:log': { ...Contract35, id: 'pi-host:log' },
   'pi-permission/ast:log': { ...Contract36, id: 'pi-permission/ast:log' },
   'pi-permission:log': { ...Contract37, id: 'pi-permission:log' },
@@ -146,7 +143,6 @@ export const CONTRACTS = {
   'rename-session': { ...Contract49, id: 'rename-session' },
   'rename-session:log': { ...Contract50, id: 'rename-session:log' },
   'retry-rules:log': { ...Contract51, id: 'retry-rules:log' },
-  'run-event-dispatch:log': { ...Contract52, id: 'run-event-dispatch:log' },
   'run-event-log:log': { ...Contract53, id: 'run-event-log:log' },
   'run-state-evidence:log': { ...Contract55, id: 'run-state-evidence:log' },
   'scheduler:log': { ...Contract56, id: 'scheduler:log' },

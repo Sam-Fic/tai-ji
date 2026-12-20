@@ -1994,8 +1994,8 @@ export class SessionRecords {
   /**
    * [裁决 2=A 旧格式一刀切] legacy record 在场判定（`<runsDir>/<runId>.record.jsonl`
    * statSync 存在性）：runId 白名单同 resolveWorkflow2RunLogPath（路径穿越防线单源），
-   * 后缀字面量 = 旧格式固定名（格式已冻结，不再单源常量——core RUN_EVENTS_SUFFIX
-   * 兼容导出随 E28 拆除）。
+   * 后缀字面量 = 旧格式固定名（core 同名常量已随残留清理批次删除，本处保留字面量服务
+   * legacy-only 拒读回执；磁盘残留本身已被一次性 purge 清除）。
    */
   private hasLegacyWorkflowRecord(sessionId: string, runId: string): boolean {
     if (!isWorkflowRunId(runId)) return false

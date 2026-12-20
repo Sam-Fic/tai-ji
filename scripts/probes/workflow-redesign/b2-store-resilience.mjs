@@ -12,8 +12,8 @@
  *   ② 中段损坏行 / seq 断档 → 硬拒续跑、零事件写入、interrupted 无损；
  *   ③ run.logged 超 200 条硬帽 → 恰追加 1 条 truncated:true 标记，冗余日志丢弃；
  *   ④ 单条结果 >128KB 溢出 artifacts/ 留 spillRef；常规结果内联且零 toolCalls、
- *      保留 toolCallCount 与 sessionFile；旧 .record.jsonl 读/续跑一律报
- *      legacy_format_unsupported。
+ *      保留 toolCallCount 与 sessionFile；旧 .record.jsonl 不进 runId 列表（残留已
+ *      purge 清除、旧格式守卫已删，引擎对 legacy-only run 按 strictRead 硬拒）。
  */
 import { register } from 'node:module'
 import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, statSync } from 'node:fs'
@@ -50,10 +50,10 @@ process.env.TAIJI_AGENT_DATA_DIR = dataDir
 const wf2 = join(repo, 'packages', 'subagent-core', 'src', 'workflow2')
 const { generateWorkflowRunId } = await import(join(wf2, 'domain', 'ids.ts'))
 const { reduce } = await import(join(wf2, 'domain', 'reduce.ts'))
-const { RunLogCorruptedError, LegacyFormatError } = await import(join(wf2, 'domain', 'types.ts'))
+const { RunLogCorruptedError } = await import(join(wf2, 'domain', 'types.ts'))
 const { RunLogWriter, readRunLogEvents, workflowRunLogPath, RESULT_SPILL_THRESHOLD_BYTES } = await import(join(wf2, 'storage', 'run-log-store.ts'))
+const { listNewFormatRunIds } = await import(join(wf2, 'storage', 'run-log-listing.ts'))
 const { runArtifactsDir } = await import(join(wf2, 'storage', 'spill.ts'))
-const { assertNotLegacyRunOnly, listNewFormatRunIds } = await import(join(wf2, 'storage', 'legacy-guard.ts'))
 const { Workflow2Engine, Workflow2Error } = await import(join(wf2, 'engine', 'engine.ts'))
 
 const SID = 'probe-b2-session'
@@ -118,7 +118,7 @@ function makeEngine(dispatchByName) {
 }
 
 function errCodeOf(err) {
-  return err instanceof Workflow2Error ? err.code : err instanceof LegacyFormatError ? err.code : err instanceof RunLogCorruptedError ? err.code : `(${err?.constructor?.name})`
+  return err instanceof Workflow2Error ? err.code : err instanceof RunLogCorruptedError ? err.code : `(${err?.constructor?.name})`
 }
 
 async function writeScript(name, body) {
@@ -332,21 +332,19 @@ return {
     && delivered[0].details.runLogPath === path,
     `delivery outcome=${delivered[0]?.outcome} runLogPath in rig=${delivered[0]?.details?.runLogPath === path}`)
 
-  // 旧格式一刀切：仅存 .record.jsonl 的 run → 读/续跑一律 legacy_format_unsupported
+  // 旧格式残留清除后：仅存 .record.jsonl 的 run 不进列表，引擎按 strictRead 硬拒（不再有 legacy 守卫）
   const legacyRunId = generateWorkflowRunId()
   const legacyPath = join(RUNS_DIR, `${legacyRunId}.record.jsonl`)
   mkdirSync(RUNS_DIR, { recursive: true })
   writeFileSync(legacyPath, '{"legacy":true}\n{"legacy":true}\n', 'utf8')
   const legacyBytes = readFileSync(legacyPath)
-  let guardCode = ''
-  try { assertNotLegacyRunOnly(RUNS_DIR, legacyRunId) } catch (err) { guardCode = errCodeOf(err) }
   let statusError = ''
   try { engine.statusView(SID, legacyRunId) } catch (err) { statusError = errCodeOf(err) }
   let resumeError = ''
   try { await engine.resumeRun({ mainSessionId: SID, runId: legacyRunId }) } catch (err) { resumeError = errCodeOf(err) }
   obs('b2.legacy.all-channels',
-    guardCode === 'legacy_format_unsupported' && statusError === 'legacy_format_unsupported' && resumeError === 'legacy_format_unsupported',
-    `guard=${guardCode || 'NO THROW'} status=${statusError || 'NO THROW'} resume=${resumeError || 'NO THROW'}`)
+    statusError === 'stream_corrupted' && resumeError === 'stream_corrupted',
+    `status=${statusError || 'NO THROW'} resume=${resumeError || 'NO THROW'}`)
   obs('b2.legacy.untouched',
     readFileSync(legacyPath).equals(legacyBytes) && !existsSync(join(RUNS_DIR, `${legacyRunId}.jsonl`)) && !existsSync(join(RUNS_DIR, `${legacyRunId}.jsonl.lock`)),
     'legacy file byte-identical; no new-format file or lock created')

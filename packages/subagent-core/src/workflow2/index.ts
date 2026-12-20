@@ -11,7 +11,6 @@ export {
   LIFECYCLE_STATES,
   INTERRUPT_CAUSES,
   RunLogCorruptedError,
-  LegacyFormatError,
   isEventType,
   type WorkflowSettlementOutcome,
   type LifecycleState,
@@ -64,7 +63,7 @@ export {
   RESULT_SPILL_THRESHOLD_BYTES,
   type PendingEvent,
 } from "./storage/run-log-store.ts";
-export { assertNotLegacyRunOnly, listNewFormatRunIds, legacyRecordPath } from "./storage/legacy-guard.ts";
+export { listNewFormatRunIds } from "./storage/run-log-listing.ts";
 export { redactRunViewEcho } from "./storage/redact.ts";
 export { SpillWriter, runArtifactsDir } from "./storage/spill.ts";
 export { checkScriptStaticSafety, type SandboxStaticViolation } from "./sandbox/static-check.ts";

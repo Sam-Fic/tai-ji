@@ -103,10 +103,9 @@ const WORKFLOW_RECORD_CUSTOM_TYPE = 'workflow-record'
 const WORKFLOW_RECORD_ENTRY_V2 = 2
 
 /**
- * run record 流文件名尾段（`<runId>.record.jsonl`）。写侧 subagent-core
- * RUN_EVENTS_SUFFIX 同值（[D1] 子代理单源后缀）——v2 注册条目的
- * recordPath 锚点后缀判定用（新锚点直读 record 流；旧 `.events.jsonl` 锚点 =
- * 历史实体分流），本地持有 + 测试检查漂移。
+ * run record 流文件名尾段（`<runId>.record.jsonl`，旧格式固定名，写入方已退役）
+ * ——v2 注册条目的 recordPath 锚点后缀判定用（新锚点直读 record 流；旧
+ * `.events.jsonl` 锚点 = 历史实体分流），本地持有 + 测试检查漂移。
  */
 export const RUN_RECORD_STREAM_SUFFIX = '.record.jsonl'
 

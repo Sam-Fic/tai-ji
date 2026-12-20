@@ -490,12 +490,12 @@ export {
 } from "./execution/domain/group-types.ts";
 export { assertValidGroupId } from "./execution/assembly/subagent-actions-core.ts";
 
-// [E28 收口] 旧 `.record.jsonl` 兼容读窗口随 runtime 读臂切 legacy_format_unsupported
-// 整体拆除：RUN_EVENTS_SUFFIX / ALL_RUN_OUTCOMES / RUN_EVENT_TYPES / RunOutcome /
-// WorkflowRunEvent 的 barrel 读侧导出全部退役（内部消费走同层相对 import，不受影响）；
-// parseWorkflowDag + script-analysis 方言文件族已 git rm（唯一消费者 = 已拆除的 runtime
-// 旧读臂）；workflow-record-entry 读侧分类族同批拆除（runtime v2 条目扫描随条目通道
-// 消费面退役）。
+// [E28 收口 + 残留清理] 旧 `.record.jsonl` 兼容读窗口随 runtime 读臂切 legacy_format_unsupported
+// 整体拆除：ALL_RUN_OUTCOMES / RUN_EVENT_TYPES / RunOutcome / WorkflowRunEvent 的 barrel 读侧
+// 导出退役；RUN_EVENTS_SUFFIX 常量本体也已随遗留残留清理与旧格式守卫删除（内部消费走同层相对
+// import，不受影响）；parseWorkflowDag + script-analysis 方言文件族已 git rm（唯一消费者 =
+// 已拆除的 runtime 旧读臂）；workflow-record-entry 读侧分类族同批拆除（runtime v2 条目扫描随
+// 条目通道消费面退役）。
 
 // workflow 脚本资产面：registry 契约 + 实现（[cleanup-legacy] lintScript /
 // workflow-files / skill-discovery 随 workflow_script 工具退役——runtime 侧静态蓝图
@@ -562,12 +562,6 @@ export {
   clearPiWorkflowMainSessionId,
   hasPiWorkflowMainSessionId,
 } from "./execution/assembly/workflow-state-root.ts";
-
-// createPiHostRunEnumeration：pi 宿主 workflow run 的读侧枚举 store（数据根活源
-// + session 存储树一级 sid 目录的 workflow/runs/）。消费方 = startupSweep 的枚举
-// 注入（runtime 启动扫描；原 pi 壳定时器装配点已随机制退役）——跨包消费，需
-// barrel 面；见 pi-host-run-store.ts 头注的分层边界。
-export { createPiHostRunEnumeration } from "./execution/assembly/pi-host-run-store.ts";
 
 // [Q2/D9-1] run 注册表（D5 状态机派生视图范围）。[D9]（workflow-run-resume-revision）
 // abandon 放弃窗终局化（abandonElapsedInterruptedRuns 及常量/env 通道）已随功能

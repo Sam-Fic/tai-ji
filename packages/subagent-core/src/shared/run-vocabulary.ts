@@ -5,8 +5,7 @@
 //
 // 为什么下沉：这些名字原先定义在 `orchestration/run-events.ts` 与
 // `orchestration/models/types.ts`，但消费方大量在 `execution/`（manifest-store /
-// state-marker / run-state-evidence / pi-host-run-store /
-// workflow-dispatch / subagent-actions-core）——「持久化层读编排层的词汇」构成
+// state-marker / run-state-evidence / workflow-dispatch / subagent-actions-core）——「持久化层读编排层的词汇」构成
 // execution → orchestration 反向边。词汇本身是纯数据（无编排行为），下沉到 shared
 // 直接消边，零语义变更。
 //
@@ -149,26 +148,6 @@ export type SettlementReason = (typeof ALL_SETTLEMENT_REASONS)[number];
  * 解析函数落点 = u1（extension-protocol pending-entries 改写处消费本类型）。
  */
 export type ResolvedSettlementReason = SettlementReason | "unknown";
-/**
- * run record 事件流文件名尾段（`<runId>.record.jsonl` 的 `.record.jsonl`）。
- *
- * [D1] record 单源存储收敛改名（`.events.jsonl` → `.record.jsonl`）：record 流是
- * run 域唯一事实源（append-only），文件名换新后缀使旧格式两件套（旧运行日志
- * `.events.jsonl` + state 快照 `<runId>.jsonl`）与新流在文件名层面天然可分——
- * 全部读取路径只认本后缀（旧两件不读、不写、不主动删，历史 run 从壳侧读侧
- * 消失即 D1 历史数据处置的预期行为）。
- *
- * 单源导出（barrel 上收）：core 内部全部落/扫点（本文件 recordPath、
- * run-state-evidence / run-registry 的成对裁剪与扫描）+ 壳侧镜像消费点
- * （终局通知的 runLogPath、子代理 store 的流路径构造）统一 import 本
- * 常量——后缀字面量散布多处时任何一侧单独改动都是静默漂移（watcher 失配 /
- * 指针失效）。
- *
- * 已知范围外同值副本：session-reader 包（跨包无 core 依赖边，物理单源结构性
- * 不可行——与 D5 core↔shared 同款约束）本地持有旧值常量，其发现链重锚随宿主
- * 读侧适配批（D16 ③）同批落地。
- */
-export const RUN_EVENTS_SUFFIX = ".record.jsonl";
 /**
  * slug 最大长度（D6 合流迁入本文件，原权威定义在已删除的 execution/execute-options-mapper.ts）。
  * 历史值 20 偏紧——描述性 slug 如 "audit-structured-output"（23）/ "fix-subagent-wf-tools"（21）

@@ -10,7 +10,7 @@
 // [session-store-layout-inversion D2/D3] 本模块全程 dir 参数化（stateDir 一律由
 // 调用方传入），不持有任何布局字面量——换根因此落在目录枚举方：孤儿对账/TTL 的
 // 触发面枚举 = session 存储树一级 sid 目录的 `<root>/<rootSid>/workflow/runs/`
-// （壳 session-lifecycle 的 stateDirs 集合 + core pi-host-run-store 的枚举）。
+// （壳 session-lifecycle 的 stateDirs 集合 + core listWorkflowRunsDirs 的枚举）。
 //
 // 依赖方向：子代理事件文件族的枚举与 fold 资格判定消费同域 subagent-events；
 // run 事件词表与载荷契约经 shared 层单源消费（run-vocabulary）。

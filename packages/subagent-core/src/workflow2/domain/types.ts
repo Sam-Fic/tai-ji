@@ -267,15 +267,6 @@ export class RunLogCorruptedError extends Error {
   }
 }
 
-/** 旧格式拒读错误（仅存 .record.jsonl 的旧 run；一刀切不兼容，裁决 2=A）。 */
-export class LegacyFormatError extends Error {
-  readonly code = "legacy_format_unsupported";
-  constructor(message: string) {
-    super(`legacy_format_unsupported: ${message}`);
-    this.name = "LegacyFormatError";
-  }
-}
-
 /** 状态机表外转移错误（吸收态不可逆 / 暂停态受限出边）：词表与错误类型单源
  * @zhushanwen/state-machine 的 IllegalTransitionError，本域不再自建第二类。 */
 export { IllegalTransitionError } from "@zhushanwen/state-machine";

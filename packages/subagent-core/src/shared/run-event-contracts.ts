@@ -15,7 +15,7 @@
 // - WorkflowRunEvent 判别联合 + WorkflowRunEventInput（写侧无 seq 形态）
 // - RunEventLog（运行日志接口形态；实装在 execution/persistence/run-event-log.ts）
 //
-// 词表值（RUN_EVENT_TYPES / RUN_EVENTS_SUFFIX）权威在 shared/run-vocabulary.ts；
+// 词表值（RUN_EVENT_TYPES）权威在 shared/run-vocabulary.ts；
 // 状态机（RUN_MACHINE / transition）与 fold 族留 orchestration/run-events.ts。
 //
 // 层归属：shared。零 orchestration/execution 依赖——仅 shared 词表 + shared Agent 调用

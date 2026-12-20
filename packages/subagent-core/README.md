@@ -51,7 +51,7 @@
 |--------|------|
 | `@zhushanwen/subagent-core/engine/paths` | 引擎数据目录路径推导（engines 根 / 池目录 / 运行日志 路径） |
 | `@zhushanwen/subagent-core/engine/engine-discovery-scan` | 引擎发现扫描（runtime 冷启动回退链深路径消费：`session-records.ts`） |
-| `@zhushanwen/subagent-core/workflow2` | workflow2 域全量出口，四段：领域（事件类型词表 / 生命周期状态机 / 运行日志 事件 reduce / 骨架解析 `parseCallSiteSkeleton` / 调用点绑定）、存储（`RunLogWriter` 单写者 + seq 链 / 目录锁 `acquireLock` / spill / legacy-guard）、沙箱（`checkScriptStaticSafety` / worker script builder / `WorkflowWorkerHost`）、引擎（`Workflow2Engine` 装配 + 端口类型 + replay 顺序）。workflow 域唯一消费面，不入主 barrel（closure 检查把关） |
+| `@zhushanwen/subagent-core/workflow2` | workflow2 域全量出口，四段：领域（事件类型词表 / 生命周期状态机 / 运行日志 事件 reduce / 骨架解析 `parseCallSiteSkeleton` / 调用点绑定）、存储（`RunLogWriter` 单写者 + seq 链 / 目录锁 `acquireLock` / spill / 新格式目录枚举 `listNewFormatRunIds`）、沙箱（`checkScriptStaticSafety` / worker script builder / `WorkflowWorkerHost`）、引擎（`Workflow2Engine` 装配 + 端口类型 + replay 顺序）。workflow 域唯一消费面，不入主 barrel（closure 检查把关） |
 
 ### 资产子入口
 

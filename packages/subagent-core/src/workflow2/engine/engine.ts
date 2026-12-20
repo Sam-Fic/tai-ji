@@ -64,10 +64,10 @@ import {
 import { checkScriptStaticSafety } from "../sandbox/static-check.ts";
 import { WorkflowWorkerHost, type WorkerExitInfo, type WorkerOutboundMessage } from "../sandbox/worker-host.ts";
 import { RunLogWriter, readRunLogEvents, type PendingEvent } from "../storage/run-log-store.ts";
+import { listNewFormatRunIds } from "../storage/run-log-listing.ts";
 import { redactForEcho, redactRunViewEcho, redactSecrets } from "../storage/redact.ts";
 import { SpillWriter, maxSpilledPart, runArtifactsDir } from "../storage/spill.ts";
 import { RESULT_UNAVAILABLE_NOTE, restoreSettledEnvelope, restoreSpilledResult, spillRefsOf } from "./spill-restore.ts";
-import { assertNotLegacyRunOnly, listNewFormatRunIds } from "../storage/legacy-guard.ts";
 import { GLOBAL_SLOT_KEYS } from "../../shared/global-slots.ts";
 import { Workflow2Error } from "./errors.ts";
 import { ReplaySettleOrder } from "./replay-order.ts";
@@ -82,7 +82,7 @@ export { reduce, applyEvent } from "../domain/reduce.ts";
 export { MAX_RUN_LOG_EVENTS, MAX_RUN_LOG_MESSAGE_CHARS } from "../domain/types.ts";
 export { outcomeToContractReason, extractScriptOutcomeTag, buildNotifyFirstLine, computeRunOutcome } from "../domain/script-outcome.ts";
 export { workflowRunLogPath, workflowRunLockPath, RESULT_SPILL_THRESHOLD_BYTES } from "../storage/run-log-store.ts";
-export { listNewFormatRunIds } from "../storage/legacy-guard.ts";
+export { listNewFormatRunIds } from "../storage/run-log-listing.ts";
 export type { AgentStepOpts, Workflow2EnginePorts, RunSummaryRow, StepDetailRow } from "./ports.ts";
 
 /** 回放 mismatch 错误里的 hash 前缀长度。 */
@@ -373,7 +373,6 @@ export class Workflow2Engine {
     let lockRelease: (() => void) | undefined;
     try {
       lockRelease = this.acquireResumeLockOrThrow(path, input.runId);
-      assertNotLegacyRunOnly(this.runsDir(input.mainSessionId), input.runId);
       const { events, view } = this.strictRead(path, input.runId);
       const firstFrame = this.assertResumableState(input, events, view);
       const { settledIndexes, envelopes } = this.buildReplayEnvelopes(input, events, view);
@@ -724,7 +723,7 @@ export class Workflow2Engine {
     return true;
   }
 
-  // ── status 投影（内存活跃 + 磁盘同源 reduce；旧 .record.jsonl 不混入）────
+  // ── status 投影（内存活跃 + 磁盘同源 reduce）────────────────────
 
   statusView(mainSessionId: string, runId: string): { summary: RunSummaryRow; steps: StepDetailRow[]; view: WorkflowRun } {
     // 归属守卫（与 abortRun/setModel 同判据）：内存 runtime 只按属主会话供给；不匹配
@@ -732,11 +731,6 @@ export class Workflow2Engine {
     // 另一个会话拿 runId 就能读出 spec.args / scriptSource 与步骤明细。
     const owned = this.runs.get(runId);
     const runtime = owned !== undefined && owned.mainSessionId === mainSessionId ? owned : undefined;
-    if (runtime === undefined) {
-      // 磁盘读面：legacy-only run 先守卫（api.md：按 id 显式查询报
-      // legacy_format_unsupported，不落 stream_corrupted/missing 误判）。
-      assertNotLegacyRunOnly(this.runsDir(mainSessionId), runId);
-    }
     const view = runtime !== undefined ? runtime.view : this.strictRead(this.runLogPath(mainSessionId, runId), runId).view;
     // 回显面与磁盘事实分治：本方法三处出口都进模型/用户上下文（workflow_control
     // status 回吐、托盘详情、session_read 家族跳转），视图一律过 redactRunViewEcho。
@@ -1237,7 +1231,6 @@ export class Workflow2Engine {
         throw err;
       }
       try {
-        assertNotLegacyRunOnly(this.runsDir(mainSessionId), runId);
         const { events, view } = this.strictRead(path, runId);
         const writer = new RunLogWriter(path, events.length + 1);
         let live = view;
