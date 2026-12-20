@@ -1,5 +1,11 @@
 # @zhushanwen/pi-file-lock
 
+## 0.5.2
+
+### Patch Changes
+
+- 512cfc8e81: chore: republish under npm trusted publisher (OIDC) to validate the publishing setup
+
 ## 0.5.1
 
 ### Patch Changes

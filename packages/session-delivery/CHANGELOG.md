@@ -1,5 +1,11 @@
 # @zhushanwen/session-delivery
 
+## 2.3.1
+
+### Patch Changes
+
+- 512cfc8e81: chore: republish under npm trusted publisher (OIDC) to validate the publishing setup
+
 ## 2.3.0
 
 ### Minor Changes

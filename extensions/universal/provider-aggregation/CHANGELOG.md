@@ -1,5 +1,11 @@
 # @zhushanwen/pi-provider-aggregation
 
+## 0.3.1
+
+### Patch Changes
+
+- 512cfc8e81: chore: republish under npm trusted publisher (OIDC) to validate the publishing setup
+
 ## 0.3.0
 
 ### Minor Changes

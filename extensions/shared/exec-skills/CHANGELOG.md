@@ -1,5 +1,11 @@
 # @zhushanwen/pi-exec-skills
 
+## 0.2.5
+
+### Patch Changes
+
+- 512cfc8e81: chore: republish under npm trusted publisher (OIDC) to validate the publishing setup
+
 ## 0.2.4
 
 ### Patch Changes

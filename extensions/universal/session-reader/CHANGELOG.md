@@ -1,5 +1,11 @@
 # @zhushanwen/pi-session-reader
 
+## 0.16.2
+
+### Patch Changes
+
+- 512cfc8e81: chore: republish under npm trusted publisher (OIDC) to validate the publishing setup
+
 ## 0.16.1
 
 ### Patch Changes

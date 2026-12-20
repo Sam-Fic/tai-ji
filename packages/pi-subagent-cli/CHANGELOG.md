@@ -1,5 +1,11 @@
 # @zhushanwen/pi-subagent-cli
 
+## 0.14.1
+
+### Patch Changes
+
+- 512cfc8e81: chore: republish under npm trusted publisher (OIDC) to validate the publishing setup
+
 ## 0.14.0
 
 ### Minor Changes

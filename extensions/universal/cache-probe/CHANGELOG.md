@@ -1,5 +1,11 @@
 # @zhushanwen/pi-cache-probe
 
+## 0.3.10
+
+### Patch Changes
+
+- 512cfc8e81: chore: republish under npm trusted publisher (OIDC) to validate the publishing setup
+
 ## 0.3.9
 
 ### Patch Changes
