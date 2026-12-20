@@ -11,7 +11,7 @@
 //
 // fake registry 走 ModelRegistryLike duck-typing（model-resolver.ts 契约），不用 vi.mock。
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { expandTierRef, type ModelTierTableRead } from "@zhushanwen/extension-protocol/model-tiers";
 import { formatModelTierList, type ModelTierEntry } from "../../shared/injection-render.ts";
@@ -98,6 +98,66 @@ describe("formatModelTierList", () => {
     const out = formatModelTierList([{ id: "fast", model: 'p/m< "&' }], { guide: "g" });
     expect(out).toContain('p/m&lt; &quot;&amp;');
     expect(out).not.toContain('p/m<');
+  });
+});
+
+// ── readEffectiveModelTiers 防线形态（prune 变异保护面，mock fs 分流零真盘）───
+// B-P2/A-P2/B-P4（regularFileGate 三态门）、A-P3/B-P3/C-P5（读序会话先读）的仓内
+// 变异锚：摘 gate 行 / 读序行后本 describe 用例红。真 FIFO/权限协作形态归探针层
+// （B16/B19 + R1 交付探针），这里只锚「分类与读序」的可 mock 断言面。
+
+vi.mock("@zhushanwen/extension-protocol/fs-guard", () => ({
+  regularFileGate: (path: string) => {
+    if (path === "/fake-agents/tiers-mock-sid-a/model-tiers.json") return { kind: "regular" };
+    if (path === "/fake-agents/fifo-sid/model-tiers.json") return { kind: "special", noun: "FIFO" };
+    if (path === "/fake-agents/eaccs-sid/model-tiers.json") {
+      return { kind: "error", reason: "EACCES: permission denied, lstat" };
+    }
+    return { kind: "missing" };
+  },
+}));
+
+vi.mock("@taiji/shared/session-store-paths", () => ({
+  getSessionModelTiersPath: (sid: string) => `/fake-agents/${sid}/model-tiers.json`,
+}));
+
+vi.mock("./store-base.ts", () => ({
+  resolveSessionStoreBase: () => undefined,
+}));
+
+vi.mock("node:fs", () => ({
+  readFileSync: (path: string) => {
+    if (path === "/fake-agents/tiers-mock-sid-a/model-tiers.json") {
+      return JSON.stringify({ version: 1, tiers: [{ id: "fast", model: "s/f", thinkingLevel: "low" }] });
+    }
+    if (path === "/fake-global/model-tiers.json") {
+      throw Object.assign(new Error("EACCES: permission denied, open"), { code: "EACCES" });
+    }
+    throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+  },
+}));
+
+vi.mock("@zhushanwen/extension-protocol/model-tiers", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@zhushanwen/extension-protocol/model-tiers")>();
+  return { ...actual };
+});
+
+describe("readEffectiveModelTiers 防线形态（mock fs 分流）", () => {
+  it("会话覆盖在场 → source=session，全局 io-error 不短路压过（A-P3/B-P3/C-P5 读序）", () => {
+    const read = readEffectiveModelTiers("tiers-mock-sid-a", "/fake-agents");
+    expect(read).toMatchObject({ status: "ok", source: "session" });
+  });
+
+  it("会话文件被 FIFO 置换 → invalid + 形态名词，不打开不挂起（B-P2）", () => {
+    const read = readEffectiveModelTiers("fifo-sid", "/fake-agents");
+    expect(read).toMatchObject({ status: "invalid", source: "session" });
+    if (read.status === "invalid") expect(read.reason).toContain("FIFO");
+  });
+
+  it("lstat 本身失败（EACCES）→ io-error 可见，不静默当 missing（A-P2/B-P4）", () => {
+    const read = readEffectiveModelTiers("eaccs-sid", "/fake-agents");
+    expect(read).toMatchObject({ status: "invalid", source: "session" });
+    if (read.status === "invalid") expect(read.reason).toContain("EACCES");
   });
 });
 
