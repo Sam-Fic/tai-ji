@@ -75,16 +75,29 @@ OUTPOST_CALLSITES = [
     # --- 已挂注入（用户内容） ---
     (
         "services/session/session-delivery-registry.ts",
-        "await client.prompt(text, opts.images, opts.behavior)",
+        "client.prompt(injection.text, payload.images, behavior)",
         "injected",
-        "[u2 内核化] deliverOne 单点出站（port.send 逐条实现 + sendDirect 共用；landing 首发 / "
-        "session_manager send / completion-backflow 三消费方均经此）：唯一调用方在 "
-        "injector.inject 之后按注入后文本调用（deliverOne 内 injection.text → "
-        "promptAwaitingCompaction 透传），compacting 拒绝持有重提时文本不换，复用同一"
-        "已注入文本；前一版 deliverText 调用点随重构消失，旧条目 "
-        "client.prompt(injection.text, undefined, streamingBehavior) 已替换；命令档"
-        "条件传参形态（原第 5 参 0=不限时档，U1 D14③）随 ADR-0112 超时档位删除"
-        "与本条合并为单一形态",
+        "[消息域 L3 registry-rewrite] flushOutbox 单点出站（port.send text 分支）：唯一调用方在 "
+        "injector.inject 之后按注入后文本调用（sendTextOutbound 内 injection.text → prompt "
+        "透传，images/behavior 同参透传），compacting 拒绝走内核 deferred 'compaction-wait' "
+        "重提时文本不换，复用同一已注入文本；本条替换旧 registry 条目 "
+        "await client.prompt(text, opts.images, opts.behavior)（deliverOne 形态随消息域收敛删除）",
+    ),
+    (
+        "services/session/session-delivery-registry.ts",
+        "client.prompt(injection.text, undefined, undefined)",
+        "injected",
+        "[消息域 L3 registry-rewrite] sendDirect（handleCreate 初始 prompt，新 session 必 idle）："
+        "injector.inject 之后按注入后文本直投（不经内核/outbox）；旧形态经 deliverOne 共用 "
+        "出站单点，收敛后 sendDirect 独立 prompt 调用，注入语义不变",
+    ),
+    (
+        "services/session/session-delivery-registry.ts",
+        "client.prompt(injection.text, undefined, toStreamingBehavior('interrupt-at-turn-boundary'))",
+        "injected",
+        "[消息域 L3 registry-rewrite] sendDirect processing 拒绝重试腿：同一已注入文本带 "
+        "streamingBehavior 立即重发恰一次（Agent is already processing 幽灵 turn 异常形态），"
+        "文本不换不重复注入",
     ),
     (
         "services/session/session-records.ts",

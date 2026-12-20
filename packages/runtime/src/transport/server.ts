@@ -32,6 +32,7 @@ import type { SkillRegistry } from '../services/skill-registry.js'
 // ConnectionManager.onDisconnect 清理 + changeSetInvalidated 定向发布。
 import type { IMessageBus } from '../services/message-bus/message-bus.js'
 import { createSessionDeliveryRegistry } from '../services/session/session-delivery-registry.js'
+import { createOutboxStore } from '../services/session/outbox-store.js'
 import type { SessionDeliveryRegistry } from '../services/session/session-delivery-registry.js'
 import type { MessageManageService } from '../services/session/message-manage-service.js'
 // notify-once U3：通知债权状态机（组合根 index.ts 构造，经 optional 注入 SessionManagerHandler）
@@ -580,6 +581,7 @@ export class RuntimeServer implements IMessageBroker {
           // [A2 D-A2-2] 退化实例无 bus——skill 注入文本处理照常、notice 发布 no-op
           //（与组合根注入的正例形成显式降级，上方 warn 已留痕）。
           getMessageBus: () => null,
+          outboxStore: createOutboxStore(),
         }),
       sendExtensionUiResponse: (sessionId, requestId, response, method) => {
         // requestId 只在发起方 pi 进程的 pending 表有效——按 sessionId 直发，
