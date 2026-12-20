@@ -592,11 +592,6 @@ describe('SessionMessageHandler —— session.abortHandoff 路由', () => {
 // ════════════════ 来源: session-message-handler-image-routes.test.ts ════════════════
 // ---- 原文件头注释 ----
 // SessionMessageHandler 业务持久化写 WS 路由测试（ipc-converge-a3 W2）。
-// 锁定 session.writeImage / session.migrateImage 的 ack 路由（[消息域重构] writeSegments
-// 旧兼容通道已随 RPC 退役，路由用例同批删除）：
-// - 正常 → 调 sessionService.writeImage/migrateImage → reply
-// session.writeImage:result / session.migrateImage:result
-// - 失败 → sendError（write_image_failed / migrate_image_failed）
 // 带 msg.id + payload.sessionId（缺失 sessionId 的消息前端忽略，见 AGENTS.md 规则 7）
 // 安全检查本身（20MB 上限 / mimeType image/* / name sanitize 防目录穿越 / fromPath 白名单 /
 // segments.json 原子写）在 test/session-service.test.ts「业务持久化写安全检查」覆盖，

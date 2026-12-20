@@ -209,7 +209,6 @@ describe("effects-delivery-receipt", () => {
   const UUID = '3f2504e0-4f89-41d3-9a0c-0305e82c3301'
   const CLIENT_UUID = `u-${UUID}`
 
-  /** appendUser 模拟 store 契约真实落流（气泡 id = 入参 id 原样）——确认链「有则消费」幂等臂依赖 messages 分区可观察。 */
   function makeCtx(localMessages: Message[] = []): MessageEffectContext {
     const messages = ref(new Map([[SID, shallowRef(localMessages)]]))
     return {
@@ -230,7 +229,6 @@ describe("effects-delivery-receipt", () => {
     }
   }
 
-  /** 发送端本地气泡（appendUser 契约：气泡 id = runtime 签发 messageId）。 */
   function localBubble(id: string): Message {
     return { id, role: 'user', content: [{ type: 'text', text: '本地乐观气泡' }], status: 'complete', timestamp: 0 }
   }
@@ -265,10 +263,8 @@ describe("effects-delivery-receipt", () => {
 
       // 派生视图转 delivered（队列区随帧隐去；u3c 渲染消费）
       expect(getDeliveryProjection(SID)[0]?.state).toBe('delivered')
-      // 无本地气泡 → 确认链「无气泡则 append」臂：气泡 id = marker 提取的裸 messageId
       expect(ctx.appendUser).toHaveBeenCalledTimes(1)
       expect(ctx.appendUser).toHaveBeenCalledWith(SID, segs, UUID)
-      // 帧消费终止：权威 reducer 喂入（consumed=true 只喂不 overlay）
       expect(ctx.applyEntryFrame).toHaveBeenCalledTimes(1)
     })
 
@@ -330,7 +326,6 @@ describe("effects-delivery-receipt", () => {
       const ctx = makeCtx()
 
       dispatchMessageEvent(ctx, SID, userEndFrame(SID, '排队消息', UUID))
-      // 第二次同标记帧（pi 重复事件 / 帧重放形态）：首帧气泡已入流 → 有则消费，无二次 append
       dispatchMessageEvent(ctx, SID, userEndFrame(SID, '排队消息', UUID))
 
       expect(ctx.appendUser).toHaveBeenCalledTimes(1)
@@ -348,12 +343,10 @@ describe("effects-delivery-receipt", () => {
       expect(list[0]?.role).toBe('user')
       // 权威喂入：reducer buffer 收到同一 entry（applyEntryFrameWithOverlay 内部）
       expect(ctx.applyEntryFrame).toHaveBeenCalledTimes(1)
-      // 不走 appendUser（appendUser 是确认链「无气泡则 append」臂的通道；无标记帧由调用方 overlay 入流）
       expect(ctx.appendUser).not.toHaveBeenCalled()
     })
 
     it('AC-seal: user 帧到达即封口流内 streaming assistant（steer-turn-seal——旧 turn 随送达事实收尾，确认与外来直发两条入流子路径共用边界）', () => {
-      // 带标记回执形态（命中）——封口在子路径分派前，任何形态（含 AC7 无标记外来直发）都应触发
       replaceDeliveryProjection(SID, [entry()])
       const ctx = makeCtx()
 
@@ -392,13 +385,6 @@ describe("effects-delivery-receipt", () => {
     })
   })
 
-  // ── 多标记帧（历史合批残留/粘贴形态）：确认链单一行为——提取取首、整帧一次入流 ──
-
-  /**
- * 多标记帧（历史合批残留/正文粘贴形态）：BATCH_SEP（'\n\n---\n\n'）连接文本 + 各自尾标记。
- * entry 形态与 helpers.userEndFrame 同构（多标记变体本地构造——helpers 头注释「本地版有语义
- * 差异时保留各文件实现」纪律，不动共享 fixture）。
- */
   function composedEndFrame(sid: string, parts: { text: string; marker: string }[]): ServerMessage {
     const fullText = parts
       .map(({ text, marker }) => `${text}\n<!--taiji:msg:${marker}-->`)
@@ -429,14 +415,12 @@ describe("effects-delivery-receipt", () => {
         { text: '排队消息 B', marker: UUID_B },
       ]))
 
-      // 确认链只消费提取到的首个 marker id：整帧剥标记文本一次入流（条目式逐段入流随 morph 机制退役）
       expect(ctx.appendUser).toHaveBeenCalledTimes(1)
       expect(ctx.appendUser).toHaveBeenCalledWith(
         SID,
         [{ type: 'text', text: '排队消息 A\n\n---\n\n排队消息 B' }],
         UUID,
       )
-      // 只有首标记条目转态；其余条目等下一帧或 drain 全量回收
       expect(getDeliveryProjection(SID).map((e) => e.state)).toEqual(['delivered', 'delivering'])
     })
 
@@ -464,7 +448,6 @@ describe("effects-delivery-receipt", () => {
       dispatchMessageEvent(ctx, SID, userEndFrame(SID, '外来消息', UUID))
 
       expect(ctx.appendUser).toHaveBeenCalledTimes(1)
-      // 气泡 id = marker 提取的裸 messageId（撤回/编辑 target 同源——见 store.appendUser 注释）
       expect(ctx.appendUser).toHaveBeenCalledWith(SID, [{ type: 'text', text: '外来消息' }], UUID)
       expect(getDeliveryProjection(SID)[0]?.state).toBe('delivered')
     })
@@ -488,15 +471,12 @@ describe("effects-delivery-receipt", () => {
 
   describe('派生视图缺条目的 message_end(user) 显示承接（确认链不误伤无投影形态）', () => {
     it('AC-D1: 协议直发形态（派生视图无条目）→ 剥标记入流原文（修前静默消费 = live 缺失）', () => {
-      // 派生视图刻意不置条目（订阅 sync 早退窗口 / 补齐时序缺口形态）；确认链
-      //「无气泡则 append」臂直接承接显示（乐观气泡等价形态，status complete 由 appendUser 契约产出）
       const ctx = makeCtx()
 
       dispatchMessageEvent(ctx, SID, userEndFrame(SID, '直发消息', UUID))
 
       expect(ctx.appendUser).toHaveBeenCalledTimes(1)
       expect(ctx.appendUser).toHaveBeenCalledWith(SID, [{ type: 'text', text: '直发消息' }], UUID)
-      // 权威喂 reducer 照常（consumed=true 只喂不 overlay）
       expect(ctx.applyEntryFrame).toHaveBeenCalledTimes(1)
     })
   })
@@ -510,7 +490,6 @@ describe("user-delivery", () => {
   const getDeliveryProjection = (sid: string): readonly DeliveryFrameEntry[] =>
     getDeliveryProjectionRef().value.get(sid) ?? []
 
-/** appendUser 模拟 store 契约真实落流（气泡 id = 入参 id 原样）——「有则消费」幂等臂依赖 messages 分区可观察。 */
   function makeCtx(localMessages: Message[] = []): MessageEffectContext {
     const messages = ref(new Map([[SID, shallowRef(localMessages)]]))
     return {
@@ -535,7 +514,6 @@ describe("user-delivery", () => {
     return { messageId: UUID, preview: 'hi', state: 'delivering', lane: 'direct', ...over }
   }
 
-  /** 发送端本地乐观气泡（appendUser 契约：气泡 id = runtime 签发 messageId，hasLocalBubble 按 id 匹配）。 */
   function localBubble(id: string): Message {
     return { id, role: 'user', content: [{ type: 'text', text: '本地乐观气泡' }], status: 'complete', timestamp: 0 }
   }
@@ -558,7 +536,6 @@ describe("user-delivery", () => {
   describe('D4 外来注入按普通入流（确认链单一行为：有则消费 / 无则剥标记入流）', () => {
     it('D4-AC1: 观看端无本地气泡的 direct 条目 → 剥标记入流挂裸 messageId（显示承接不丢）', () => {
       // 场景：双端同看会话，A 端 direct 投递路径发消息（session_manager 注入同形态），B 端
-      // 无本地乐观气泡 → 确认链「无气泡则 append」臂承接显示（挂裸 messageId，不静默丢显示）
       replaceDeliveryProjection(SID, [entry({ lane: 'direct' })])
       const ctx = makeCtx()
 
@@ -568,7 +545,6 @@ describe("user-delivery", () => {
       const expected: Segment[] = [{ type: 'text', text: '外来消息' }]
       expect(ctx.appendUser).toHaveBeenCalledTimes(1)
       expect(ctx.appendUser).toHaveBeenCalledWith(SID, expected, UUID)
-      // 回执消费照常：派生视图转 delivered（与入流判定正交）
       expect(getDeliveryProjection(SID)[0]?.state).toBe('delivered')
     })
 
@@ -584,7 +560,6 @@ describe("user-delivery", () => {
     })
 
     it('D4-AC3: 发送端本地同 id 气泡 → 不入流（防双插语义不变，气泡原位保持）', () => {
-      // hasLocalBubble 命中 → 「有则消费」臂（同 id 精确匹配，与 lane 无关）
       replaceDeliveryProjection(SID, [entry({ lane: 'direct' })])
       const ctx = makeCtx([localBubble(UUID)])
 
@@ -626,10 +601,6 @@ describe("user-delivery", () => {
     })
 
     it('D4-AC7: m- 收养形态标记不再命中确认链（收养机制退役）→ consumed=false，显示承接归调用方 overlay 入流', () => {
-      // 旧场景：外部 message.send 不带 clientUuid → registry 收养生成 m-<token>-<n> 回显标记。
-      // 新契约下消息身份由 runtime 签发（无收养面），m- 形态不在提取词表（shared 只认裸/legacy
-      // u- uuid）：extractMessageId miss → consumed=false → 调用方 overlay 入流承接显示
-      //（剥标记由 reducer 共用 stripMarkers 承担，历史会话显示不回退）。
       const ADOPTED = 'm-mustgqln-3'
       const ctx = makeCtx()
 

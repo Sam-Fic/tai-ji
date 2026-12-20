@@ -773,24 +773,11 @@ describe("apply-entry-equivalence", () => {
   // ── steer/followUp 投递气泡 live ≡ reload（steer-bubble u4 / D3 + §4 AC-7）→ [投递所有权内核 u3b] 机制迁移 ──
   //
   // 锁定对象（断言强度不变）：steer/followUp 等非 direct 投递路径的用户气泡，live 通路与
-  // reload 通路逐字段等价。live 侧走**真实 store + 真实 registry 确认链 + session.delivery
   // 派生视图**（applyMessageEvent，custom-start-equivalence 同款范式），重放侧 = 同内容 pi 持久化
   // entry（uuidv7 id）直接 replayEntries——归一后逐字段 deep-equal。
   //
-  // [消息域重构] 前身 morph 回填 / 纯文本降级两分支随 morph 机制与降级恢复路径整体退役；
-  // 新契约单一行为：统一 submit 受理回执后的乐观气泡（appendUser 挂 runtime 签发 messageId）
-  // 原位保留（session.delivery 帧只落派生视图，队列区展示），message_end(user) 帧携带裸标记
-  // →「有则消费」臂（权威喂 reducer，不重复入流）/ 无气泡则剥标记入流一次（气泡 id = messageId）。
   //
-  // [marker 单一身份源] live 气泡 id = appendUser 入参 messageId；重放派生视图 id = marker 提取
-  // 的 messageId（pi transcript 文本尾标记随落盘，reducer 同点提取）——两侧 id 同源相等，
-  // 归一只剥 piEntryId / timestamp 两异源字段；timestamp 用时钟窗容差（ref 侧 = appendUser
-  // 客户端时钟，重放侧 = pi 落盘时刻，差值为投递延迟）。其余字段（role / content segments /
-  // status / contentBlocks …）逐字段相等。
   //
-  // 内容前提（P2 探针 ✅）：帧文本尾 = 投递文本 + `\n<!--taiji:msg:<id>-->` 裸标记。已知例外：
-  // file/mention 徽章 segments 无法从 entry 反解（重开降级纯文本，D5 已裁决维持现状 +
-  // segments sidecar 按 messageId 回填）——不进本组断言范围。
   describe('投递气泡确认链 live ≡ reload（消息域重构：气泡原位保留 + marker 单一身份源）', () => {
     beforeEach(() => {
       setActivePinia(createPinia())
@@ -811,9 +798,6 @@ describe("apply-entry-equivalence", () => {
       return { store, dispose: () => scope.stop() }
     }
 
-    /** message_end(user) 帧构造（event-adapter handleMessageEnd 重构形态：entry **无 id**——
-   * pi 在 emit 之后才 appendMessage 分配 uuidv7；content parts 数组为 P2 探针实证形态）。
-   * markerId 非空时按内核出站形态在文本尾附加裸标记（`\n<!--taiji:msg:<id>-->`）。 */
     function userEndFrame(sid: string, text: string, at: number, markerId?: string): ServerMessage {
       return {
         type: 'message.message_end',
@@ -844,12 +828,9 @@ describe("apply-entry-equivalence", () => {
       }
     }
 
-    /** 派生视图条目态读口（确认链转态断言用；响应式读口组装快照，范式同其余测试文件）。 */
     const getDeliveryEntryState = (sid: string, messageId: string): string | undefined =>
       (getDeliveryProjectionRef().value.get(sid) ?? []).find((e) => e.messageId === messageId)?.state
 
-    /** session.delivery 帧条目落位（handleSessionDelivery 第一步 = replaceDeliveryProjection，
-   *  D7 单一数据源——回执的命中依据；条目身份 = messageId） */
     function seedDeliveryEntry(
       sid: string,
       messageId: string,
@@ -858,14 +839,11 @@ describe("apply-entry-equivalence", () => {
       replaceDeliveryProjection(sid, [{ messageId, preview: 'p', state: 'delivering', lane }])
     }
 
-    /** ref 气泡归一：剥两异源字段——piEntryId（appendUser 构造点已剥，对称防御性同剥）、
-   * timestamp（客户端时钟 vs pi 落盘时刻）。id 同源（marker 单一身份源），不剥。 */
     function stripHetero(m: Message): Record<string, unknown> {
       const { piEntryId: _pid, timestamp: _ts, ...rest } = m
       return rest as Record<string, unknown>
     }
 
-    /** id 同源断言（marker 单一身份源：live 气泡 id = 重放派生 id = messageId）+ ref timestamp 时钟窗容差断言 */
     function expectIdSameAndTsWindow(
       live: Message,
       replay: Message,
@@ -886,28 +864,22 @@ describe("apply-entry-equivalence", () => {
       const sid = 's-steer-confirm'
       const text = 'streaming 中追加的补充说明'
       const segments: Segment[] = [{ type: 'text', text }]
-      // live 前置链：统一 submit 受理回执（appendUser 挂 runtime 签发 messageId）→ session.delivery
-      // 帧非 direct 投递路径（气泡原位保留，条目仅落派生视图——队列区展示）
       const messageId = '3f2504e0-4f89-41d3-9a0c-0305e82c3301'
       s.store.appendUser(sid, segments, messageId)
       seedDeliveryEntry(sid, messageId, 'steer')
       expect(s.store.getMessages(sid).some((m) => m.id === messageId)).toBe(true)
 
-      // 内核送达：message_end(user) 帧携带裸标记 → 「有则消费」臂（权威喂 reducer，不重复入流）
       const t0 = Date.now()
       s.store.applyMessageEvent(sid, userEndFrame(sid, text, t0, messageId))
       const t1 = Date.now()
 
-      // G1 用户可见：气泡恰一条（原位保留，segments 引用不变——badge 不丢）
       const refUsers = s.store.getMessages(sid).filter((m) => m.role === 'user')
       expect(refUsers).toHaveLength(1)
       const live = refUsers[0]!
       expect(live).toMatchObject({ role: 'user', status: 'complete', content: segments })
       expect(toRaw(live.content)).toBe(segments)
-      // 派生视图条目转 delivered（队列行随即隐去）
       expect(getDeliveryEntryState(sid, messageId)).toBe('delivered')
 
-      // 重放派生视图：同内容持久化 entry（标记随文本落盘；pi 落盘 timestamp = 帧 timestamp）
       const replayState = replayEntries([persistedUserEntry(steerPiId(1), `${text}\n<!--taiji:msg:${messageId}-->`, t0)])
       expect(replayState.messages.filter((m) => m.role === 'user')).toHaveLength(1)
       const replay = replayState.messages[0]!
@@ -916,10 +888,6 @@ describe("apply-entry-equivalence", () => {
       expect(stripHetero(live)).toEqual(stripHetero(replay))
       expectIdSameAndTsWindow(live, replay, messageId, [t0, t1], t0)
 
-      // reducer 权威镜像同构：live 侧帧 entry（无 id → marker 提取 id）与重放（uuidv7 entry id
-      // + marker 覆写 id）同源收敛（id = messageId）——剥 piEntryId 后逐字段一致。timestamp 两侧
-      // fixture 同值可直比（差异只在 ref 侧 appendUser 客户端时钟，上方窗断言已覆盖）。此维度
-      // 对三条路径共用（message_end 帧恒先喂 reducer，E5c 不再重复）。
       const liveReducer = s.store.testInternals._entryStatesForTest.get(sid)!.state.messages
       expect(liveReducer).toHaveLength(1)
       const { piEntryId: _lp, ...liveReducerMsg } = liveReducer[0]!
@@ -931,8 +899,6 @@ describe("apply-entry-equivalence", () => {
     it('E5b: 无本地气泡的投递（外来注入形态）→ 确认链「无气泡则 append」臂剥标记入流 ref 气泡 ≡ 重放派生视图——多 text part 拼接同源', () => {
       const s = makeStore()
       const sid = 's-foreign-plain'
-      // 外来条目（session_manager 注入形态）：派生视图有条目、无本地乐观气泡（未经本地
-      // submit → 无 appendUser）——显示责任由确认链「无气泡则 append」臂承接（挂裸 messageId）。
       const foreignId = '3f2504e0-4f89-41d3-9a0c-0305e82c3301'
       seedDeliveryEntry(sid, foreignId, 'steer')
       // 帧内容用多 text part：live extractUserContentText 顺序拼接与重放 reducer
@@ -964,7 +930,6 @@ describe("apply-entry-equivalence", () => {
       const refUsers = s.store.getMessages(sid).filter((m) => m.role === 'user')
       expect(refUsers).toHaveLength(1)
       const live = refUsers[0]!
-      // 入流形态：拼接文本包成单 text segment（剥标记后 textToSegments，降级可见不静默）
       expect(live.content).toEqual([{ type: 'text', text: joined }])
       // 显示层纯度：内核裸标记不入气泡文本（与 reload 派生视图同规则剥离；上一条 toEqual 已含
       // 全等语义，此处对标记字面量再显式断言一条，防后续断言弱化时标记泄漏回气泡）
@@ -990,8 +955,6 @@ describe("apply-entry-equivalence", () => {
       const replay = replayState.messages[0]!
 
       expect(stripHetero(live)).toEqual(stripHetero(replay))
-      // marker 单一身份源：live 气泡 id 与重放派生 id 同源相等（重放侧 reducer 同点提取标记 id，
-      // pi uuidv7 entry id 被 marker 覆写——store.appendUser 注释）
       expect(live.id).toBe(foreignId)
       expect(replay.id).toBe(foreignId)
       // timestamp 异源容差（共享 helper 同款断言）：live 客户端时钟窗 / 重放 pi 落盘时刻 2000
@@ -1013,25 +976,19 @@ describe("apply-entry-equivalence", () => {
       const sid = 's-receipt-idempotent'
       const text = '注意用中文回复'
       const segments: Segment[] = [{ type: 'text', text }]
-      // live 前置链：统一 submit 受理回执（appendUser 挂 messageId）→ queued 投递路径帧
-      //（气泡原位保留，条目仅落派生视图）
       const messageId = '2c2109e0-0000-4000-8000-000000000003'
       s.store.appendUser(sid, segments, messageId)
       seedDeliveryEntry(sid, messageId, 'queued')
 
-      // 内核送达（首个确认帧）：派生视图转 delivered + 气泡已在场 → 只权威喂 reducer 不重复入流
       const t0 = Date.now()
       s.store.applyMessageEvent(sid, userEndFrame(sid, text, t0, messageId))
       const t1 = Date.now()
       expect(s.store.getMessages(sid).filter((m) => m.role === 'user')).toHaveLength(1)
       const live = s.store.getMessages(sid).filter((m) => m.role === 'user')[0]!
 
-      // 迟到重复确认帧（pi 重复事件 / 帧重放形态）：同 id 气泡在场 → 「有则消费」臂
-      // ——不二次入流（多插盯防 = 前身「确认帧抵消无双插」同判据）
       s.store.applyMessageEvent(sid, userEndFrame(sid, text, t0, messageId))
       expect(s.store.getMessages(sid).filter((m) => m.role === 'user')).toHaveLength(1)
 
-      // 回执 ref 气泡 vs 同 entry 重放派生视图（ref timestamp = 受理 appendUser 点时钟，窗口 t0/t1）
       const replayState = replayEntries([persistedUserEntry(steerPiId(3), `${text}\n<!--taiji:msg:${messageId}-->`, t0)])
       const replay = replayState.messages[0]!
       expect(stripHetero(live)).toEqual(stripHetero(replay))
@@ -1343,9 +1300,6 @@ describe("apply-entry-equivalence", () => {
   }
 
   describe('[two-state-convergence U7] subagent-record 轮终翻边 entry 序列等价回放（P2）', () => {
-    /** 翻边序列（v2 条目族）：注册 → 轮终终态 → 第二轮注册（revive 轮始）→ 第二轮终态。
-   *  v1「同 id 全量快照后到覆盖」在 v2 由 registered / settled 各自后到覆盖表达——identity
-   *  取末条 registered、终局取末条 settled，两轮翻边语义等价（终态条目出现即 idle）。 */
     const FLIP_SEQUENCE: Record<string, unknown>[] = [
       subagentRegisteredEntry({ id: 'sa-flip' }),
       // 轮终终态（v2：settled 携带 result + stopReason + endedAt）
