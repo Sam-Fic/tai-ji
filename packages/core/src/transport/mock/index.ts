@@ -1632,7 +1632,7 @@ function mockRetryRulesBuiltin(): RetryableErrorRule[] {
 //（真实校验/落盘归 runtime services/model-tiers 域，view 的三态/源派生同构：覆盖存在
 // 即整表取代全局默认，两份都空 = empty）。
 const MOCK_TIERS_PATH_GLOBAL = '/mock/agent/config/model-tiers.json'
-const mockGlobalModelTiers: ModelTierInput[] = []
+const mockGlobalModelTiers: ModelTierInput[] = [] // @data-owner #132
 const mockSessionModelTiers = new Map<string, ModelTierInput[]>() // @data-owner #132
 const modelTiersSub = makeMockSubscription(() => ({ view: mockGlobalModelTiersView() }))
 
