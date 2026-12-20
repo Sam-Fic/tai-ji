@@ -17,10 +17,9 @@
 // ── 提交侧缓冲与按通道分组放行（§3.7 批组隔离行；攒批窗已退役）─────────────
 // 全部提交先落盘再进提交缓冲（directBuffer），由放行泵按通道分组交给内核：
 //   - 默认通道组（subagent-bg-notify）：边沿即投——落盘受理后立即经 merge-commit
-//     hold 逐条提交内核（注入门禁 hold → 内核 retain → 条目 queued 聚合）→
-//     kernel.flush() → 内核 buildBatchPayload 合成一条 {batch:true, items} 消息
-//     一次 sendMessage 入队（同组多成员近同时到达时仍是合法批形态——分组放行
-//     语义保留，窗口等待已删）；
+//     hold 逐条提交内核（注入门禁 hold → 内核留队聚合）→ kernel.flush() 一次出站
+//     （消息域收敛后内核一条目一次 send，组内聚合出站形态归本端口提交侧承载——
+//     L5 通知域重写接手；窗口等待已删）；
 //   - 外部通道组（workflow-result / managed-session-notify 等）：逐条提交、逐条
 //     消息（记录集 [u9] 分组规则——batch 合并形态对外部通道无消费契约）。
 // [subagent-observability §3.3.7③] 攒批窗（60s 滑动窗口 + mergeBuffer +
@@ -62,8 +61,9 @@
 // rejected("persist-failed")，不进投递流程）。内核侧 store.persist 因此有意 no-op：
 // 成员记录若由内核 persist 再落盘会与成员记录双写（重放差集把同一条当两条重建，
 // 合批投出后成员记录无法单独处理完毕 → 必然双投）。port 的内核句柄是本闭包私有面，
-// store 的 no-op 形态不外泄。store 其余职责（ack / discard / loadUndelivered /
-// loadTerminalIds / hasTerminal）照常承载。
+// store 的 no-op 形态不外泄。store 其余职责（ack / loadUndelivered / loadAll——
+// DeliveryStore 最小面，消息域收敛后 discard/loadTerminalIds/hasTerminal/markOk
+// 写点已随内核收敛退役）照常承载。
 
 import { createDelivery } from "@zhushanwen/session-delivery";
 import type {
@@ -208,22 +208,10 @@ function createKernelAssembly(deps: KernelAssemblyDeps): { kernel: ReturnType<ty
       host.appendEntry(ACK_CUSTOM_TYPE, { v: DELIVERY_PORT_ACK_VERSION, id });
       state.ackedIds.add(id);
     },
-    discard(id: string): void {
-      // forget 失败条目的持久标记：append-only 介质下与 ack 同列（outcome:"discarded"），
-      // 重放差集同判「不再重投」。port 半区 retain 为主，本路径仅显式覆写 forget 可达。
-      host.appendEntry(ACK_CUSTOM_TYPE, { v: DELIVERY_PORT_ACK_VERSION, id, outcome: "discarded" });
-      state.ackedIds.add(id);
-    },
     loadUndelivered(): readonly DeliveryStoreRecord[] {
       return [...state.outbox.values()]
         .filter((r) => !state.ackedIds.has(r.id) && !state.deliveredIds.has(r.id))
         .map(toStoreRecord);
-    },
-    loadTerminalIds(): readonly string[] {
-      return [...state.ackedIds, ...state.deliveredIds];
-    },
-    hasTerminal(id: string): boolean {
-      return state.ackedIds.has(id) || state.deliveredIds.has(id);
     },
     loadAll(): {
       records: readonly DeliveryStoreRecord[];
@@ -241,10 +229,6 @@ function createKernelAssembly(deps: KernelAssemblyDeps): { kernel: ReturnType<ty
         corruptLines: 0,
         legacySettledIds: [],
       };
-    },
-    markOk(_id: string): void {
-      // 有意 no-op：ok 是可丢加速索引，只服务磁盘 JSONL 重放的标记完成；本端口重放
-      // 以 session_start 差集裁决（outbox − delivered − ack），写入 ok 反而制造第二事实源。
     },
   };
 
@@ -854,15 +838,17 @@ export function createDeliveryPort(
 
   /**
    * 重绑交接面（bindDeliveryPort 专用，dispose 前调用）：内核 entriesFull 快照中
-   * state=delivering 的已受理 id 集。delivering = 已交递 pi（sendMessage 完成，注入
-   * 由 pi 侧异步完成）——pi 持有必达，后继重放对它们构成同条通知双投（A4 真机实证
-   * recoveryReplays=1 + notify=2），交接预占封住；queued（merge-commit-hold 残留）
-   * 与 failed（retain 留守）未出站——dispose 丢弃后由后继重放恢复，不在交接集合。
+   * attempted pending（已交递 pi、注入由 pi 侧异步完成，内核受理后置 attempted——
+   * 收敛后 pending 涵盖未投/已交/留队，attempted 区分已交递）的已受理 id 集。
+   * 已交递条目由
+   * pi 持有必达，后继重放对它们构成同条通知双投（A4 真机实证
+   * recoveryReplays=1 + notify=2），交接预占封住；未投条目（merge-commit-hold 残留
+   * / 首败留队）未出站——dispose 丢弃后由后继重放恢复，不在交接集合。
    */
   function takeInFlightHandoff(): ReadonlySet<string> {
     const handoff = new Set<string>();
     for (const entry of kernel.entriesFull().active) {
-      if (entry.state === "delivering") handoff.add(entry.id);
+      if (entry.state === "pending" && entry.attempted === true) handoff.add(entry.id);
     }
     return handoff;
   }

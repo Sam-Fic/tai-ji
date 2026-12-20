@@ -381,7 +381,7 @@
         {
           "package": "@zhushanwen/pi-extension-logger",
           "type": "package",
-          "reason": "代码层静态 import getLogger（src/msg-id-mapper.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
+          "reason": "package.json 依赖声明暂留：原强依赖载体（消息身份映射模块，import getLogger）已随身份链收敛删除，本包源码现零 import getLogger——声明清理归 host-internals 身份节点收尾，届时本登记条目随声明同步删除"
         }
       ]
     },

@@ -430,11 +430,11 @@ describe("失败保留策略（onFailure 覆写）", () => {
 		vi.useRealTimers();
 	});
 
-	it("显式 forget 已随 D9 收敛：首败留队 + 显式上报，不再 discard（承诺不无痕消失）", () => {
+	it("显式申报失败策略：首败留队 + 显式上报，承诺不无痕消失", () => {
 		const h = makeHost();
 		h.sendThrows.value = true; // 注入通道全程 throw
 		const port = createDeliveryPort(h.host);
-		expect(port.deliver(defaultEnvelope({ id: "fg-1" }), { onFailure: "forget" }).kind).toBe("accepted");
+		expect(port.deliver(defaultEnvelope({ id: "fg-1" }), { onFailure: "retain" }).kind).toBe("accepted");
 		// 提交链两段：首投被 commitAsBatch 注入门禁 hold（设计内等待，不计首败、无终局落盘）
 		// → kernel.flush() 重提 → 真注入 throw（首败语义生效）。
 		expect(h.sent).toHaveLength(0);
@@ -452,11 +452,11 @@ describe("失败保留策略（onFailure 覆写）", () => {
 		expect(h.sent).toHaveLength(1);
 	});
 
-	it("提交窗 hold 拒不计首败：forget 条目不被 discard、留册，重提送达成功", () => {
+	it("提交窗 hold 拒不计首败：条目留册，重提送达成功", () => {
 		const h = makeHost();
 		const port = createDeliveryPort(h.host);
 		// 边沿即投仍经 commitAsBatch 提交窗：首投被注入门禁 hold（设计内等待）
-		expect(port.deliver(defaultEnvelope({ id: "hd-1" }), { onFailure: "forget" }).kind).toBe("accepted");
+		expect(port.deliver(defaultEnvelope({ id: "hd-1" }), { onFailure: "retain" }).kind).toBe("accepted");
 		// kernel.flush() 重提 → 送达成功（旧实现此处 hold 被误计首败 → discard 永久丢弃）
 		expect(h.sent).toHaveLength(1);
 		expect(h.sent[0].message.details).toMatchObject({ deliveryId: "hd-1" });

@@ -24,6 +24,13 @@ import sys
 
 # (旧路径, 引用文件完整相对路径) → 理由。按完整路径精确匹配。空表为常态；登记即声明该条目属文件头两类豁免之一：残留引用类 =「不随迁移更新是有意为之」，误伤类 =「命中行不引用旧路径、属匹配口径副作用」。
 PATH_REF_EXEMPT = {
+    # 消息域重构退役面阴性探针（spec 冻结资产，引用即检查语义——retirement-guard
+    # 同族）：storage-outbox-shape 断言 corrupt-quarantine 保持已删（防复活），
+    # integration-legacy-deletion 的删除清单登记同语义。
+    ("packages/session-delivery/src/corrupt-quarantine.ts",
+     "spec/probes/storage-outbox-shape.mjs"): "retirement-guard",
+    ("packages/session-delivery/src/corrupt-quarantine.ts",
+     "spec/probes/integration-legacy-deletion.mjs"): "retirement-guard",
     # usage 统计页重构退役面阴性扫描探针（static-cleanup.mjs）：断言旧扫描链/旧组件
     # 保持不存在（防复活）——引用即检查语义本身，同 workflow-redesign retirement-guard 先例。
     ("packages/core/src/domain/usage/usage-aggregate.ts",

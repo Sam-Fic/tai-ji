@@ -9,14 +9,14 @@
 /**
  * 「用户主动回收」对挂起 sendChecked waiter 的 reject 错误类。
  *
- * 产生点（delivery.ts）：cancel 终结条目（queued/failed 本地终结 + delivering 收回确认）
- * 与 drain 全量回收时的 waiter reject。语义：文本已回草稿（V9/V11），条目已被内核
- * 终结——不是投递失败，消费方（registry dispose 错误分级）据 instanceof 判别后
- * 只记日志、不进用户可见错误范围。
+ * 产生点（delivery.ts）：cancel 终结条目时的 waiter reject。语义：条目已被内核
+ * 移除（撤销即出系统）——不是投递失败，消费方据 instanceof 判别后只记日志、不进
+ * 用户可见错误范围。
  *
  * 结构化字段（原文案契约的语义信息转字段，文案漂移不再击穿判别）：
- * - kind：回收方式。'cancelled' = cancel(id) 单条回收；'drained' = drain() 全量回收。
- * - entryId：被回收条目 id（drain 全量回收无单条目指向，undefined）。
+ * - kind：回收方式。'cancelled' = cancel(id) 单条回收（现行唯一产生形态；
+ *   'drained' 词表保留自历史 drain 全量回收，已随内核收敛退役）。
+ * - entryId：被回收条目 id。
  *
  * message 保持历史文案形态（`delivery cancelled: <id>` / `delivery drained`）：
  * 日志与诊断输出字节级不变，判别不再依赖它。

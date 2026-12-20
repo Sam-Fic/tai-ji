@@ -35,7 +35,7 @@ interface SchedulerSendOptions {
  *
  * - deliverDispatch: 到期 dispatch 的投递入口（unified-delivery 迁移，2026-10-25
  *   裁决）——生产实现经投递端口 port.deliver，注入参数与直发逐字一致，失败语义
- *   forget。详见方法注释。
+ *   retain（留队并上报——消息域收敛后失败策略单值）。详见方法注释。
  * - persistTasks: 任务集全量快照落盘（任务库与会话事实分离，2026-10-30 裁决）。
  *   生产实现 = 独立 JSON 快照文件的原子替换写；pi 会话 JSONL 只承载 dispatch 注入
  *   消息与用户对话，不承载任务数据。失败必须被调用方 try-catch（落盘失败语义：
@@ -59,10 +59,9 @@ export interface SchedulerBackend {
    *   形态与直发兜底完全相同（同 customType / content / display，
    *   deliverAs steer 档 + triggerTurn 直唤参数），仅 details 追加端口送达凭据
    *   deliveryId。
-   * - 失败语义 forget（v13.1 D9 失败政策统一：首败留队 + 显式上报）：受理后注入失败
-   *   不上抛、不写 discard 终局（写点已退役），条目 failed 留守（同实例 recover 幂等
-   *   不自动重投）——重试由 scheduler 既有「failed 记账 + 下个 tick 重试」单通道
-   *   承载，避免双通道重投造成用户重复提醒。
+   * - 失败语义 retain（首败留队 + 显式上报；消息域收敛后失败策略单值）：受理后注入
+   *   失败不上抛、条目留册（同实例 recover 幂等不自动重投）——重试由 scheduler 既有
+   *   「failed 记账 + 下个 tick 重试」单通道承载，避免双通道重投造成用户重复提醒。
    * - 幂等键（idempotencyKey，必填）：调用方构造的每轮唯一键
    *   `${taskId}:${dispatchEpoch}`——taskId 恒定，裸 taskId 会被端口按终局条目
    *   永久判重吞掉（从第二轮起任务永不再提醒），epoch 必须含轮次维度。
@@ -145,7 +144,7 @@ export class PiSchedulerBackend implements SchedulerBackend {
    * 到期 dispatch 的投递入口（unified-delivery 迁移；接口契约见 SchedulerBackend
    * .deliverDispatch 注释）。port.deliver 同步返回受理回执：
    * - accepted：受理即记账（受理前已落投递日志 outbox，注入直达 pi 唯一队列）。
-   *   注入期失败（受理后 sendMessage throw）不在此上抛——端口按 forget 首败即弃
+   *   注入期失败（受理后 sendMessage throw）不在此上抛——端口按留队并上报收尾
    *   （2026-10-25 裁决），该轮提醒丢失为已裁决代价（丢一轮 << 重投造成重复提醒）。
    * - swallowed：同轮重复提交（幂等键命中在途/终局条目）——消息已在系统内，
    *   按已受理返回（重复走 failed 记账会双通道重投）。
@@ -173,7 +172,7 @@ export class PiSchedulerBackend implements SchedulerBackend {
           timing: 'steer',
           payload: { kind: 'custom', customType: msg.customType, content: msg.content, display: msg.display },
         },
-        { onFailure: 'forget' },
+        { onFailure: 'retain' },
       )
       if (receipt.kind === 'rejected') {
         throw new Error(`scheduler dispatch rejected by delivery port (${receipt.reason}; key=${idempotencyKey})`)

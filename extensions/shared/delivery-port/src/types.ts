@@ -46,11 +46,10 @@ export interface DeliveryEnvelope { // oe-exempt:20261017:framework:统一投递
 /** deliver 提交选项（§3.4：通知域 = steer + retain + details-id；攒批窗已删，无合批选项）。 */
 export interface DeliveryDeliverOptions { // oe-exempt:20261017:framework:统一投递对外 API 契约（deliver 提交选项面）
   /**
-   * 失败保留策略（内核首败处置）。缺省 "retain"（留账：下一边沿 / compaction 唤醒 /
-   * session_start 重放重投——通知域无人值守语义）；显式 "forget" = 首败即弃（discard
-   * 持久标记，重启不复活）。重放重建的条目不携带本选项（按缺省 retain 重投）：
-   * forget 条目首败即落终局列、不在重放差集，仅「首败前崩溃」的残留条目按 retain
-   * 重投（通知域安全侧——多留账不丢不重）。
+   * 失败保留策略（内核首败处置；消息域收敛后词表单值 "retain"——留队并上报：
+   * 首败条目留册 + 显式上报，下一边沿 / compaction 唤醒 / session_start 重放重投，
+   * 通知域无人值守语义）。重放重建的条目不携带本选项（按缺省 retain 重投，
+   * 通知域安全侧——多留账不丢不重）。
    */
   onFailure?: DeliveryFailurePolicy;
   /**
