@@ -323,7 +323,7 @@ describe('prune wave1 · 常规文件守卫下的读路径（B5-1 补充）', ()
   })
 })
 
-// ── [chat-log] 块累积偏移锚 / 文件索引 ordinal 链 / 绑定门面（装配分支覆盖） ──
+// ── [chat-log] 块累积偏移锚 / 文件索引 clientUuid 映射 / 绑定门面（装配分支覆盖） ──
 describe('[chat-log] block tracker / file index / binding 装配分支', () => {
   it('BlockTextTracker.accumulate：二次 delta 返回块内绝对偏移锚', () => {
     const tracker = new BlockTextTracker()
