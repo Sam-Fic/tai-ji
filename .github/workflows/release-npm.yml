@@ -37,6 +37,43 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Trusted publisher 预检（OIDC）：pnpm publish 在 OIDC 不可用时静默退回 NODE_AUTH_TOKEN，
+      # CI 照样绿灯但 trusted publisher 配置未被验证。这里显式走同一跳 token exchange，
+      # 失败即红灯并打印 registry 原始响应。
+      - name: Probe npm trusted publisher (OIDC)
+        run: |
+          cat > "$RUNNER_TEMP/oidc-probe.mjs" <<'EOF'
+          const pkgs = process.argv.slice(2)
+          const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL
+          const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN
+          if (!requestUrl || !requestToken) {
+            console.error('[FAIL] id-token env missing (workflow lacks permissions: id-token: write)')
+            process.exit(1)
+          }
+          const url = new URL(requestUrl)
+          url.searchParams.set('audience', 'npm:registry.npmjs.org')
+          const tr = await fetch(url, { headers: { Accept: 'application/json', Authorization: `Bearer ${requestToken}` } })
+          if (!tr.ok) { console.error('[FAIL] id-token fetch', tr.status, await tr.text()); process.exit(1) }
+          const { value: idToken } = await tr.json()
+          const [, payloadB64] = idToken.split('.')
+          const claims = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'))
+          console.log('[INFO] claims:', JSON.stringify({ repository: claims.repository, job_workflow_ref: claims.job_workflow_ref, ref: claims.ref, environment: claims.environment }))
+          let failed = false
+          for (const pkg of pkgs) {
+            const escaped = pkg.replace('/', '%2f')
+            const res = await fetch(`https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/${escaped}`, {
+              method: 'POST',
+              headers: { Accept: 'application/json', Authorization: `Bearer ${idToken}`, 'Content-Length': '0' },
+              body: '',
+            })
+            const body = await res.text()
+            console.log(res.ok ? `[OK] ${pkg}` : `[FAIL] ${pkg}: HTTP ${res.status} ${body}`)
+            if (!res.ok) failed = true
+          }
+          process.exit(failed ? 1 : 0)
+          EOF
+          node "$RUNNER_TEMP/oidc-probe.mjs" @zhushanwen/pi-canvas
+
       - uses: pnpm/action-setup@v4
 
       - uses: actions/setup-node@v4
@@ -139,43 +176,6 @@ jobs:
       # 硬拦截：红则 job 失败、changeset publish 不执行（报错含恢复指引）。
       - name: Publish surface guard
         run: node scripts/check-publish-surface.mjs
-
-      # Trusted publisher 预检（OIDC）：pnpm publish 在 OIDC 不可用时静默退回 NODE_AUTH_TOKEN，
-      # CI 照样绿灯但 trusted publisher 配置未被验证。这里显式走同一跳 token exchange，
-      # 失败即红灯并打印 registry 原始响应。
-      - name: Probe npm trusted publisher (OIDC)
-        run: |
-          cat > "$RUNNER_TEMP/oidc-probe.mjs" <<'EOF'
-          const pkgs = process.argv.slice(2)
-          const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL
-          const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN
-          if (!requestUrl || !requestToken) {
-            console.error('[FAIL] id-token env missing (workflow lacks permissions: id-token: write)')
-            process.exit(1)
-          }
-          const url = new URL(requestUrl)
-          url.searchParams.set('audience', 'npm:registry.npmjs.org')
-          const tr = await fetch(url, { headers: { Accept: 'application/json', Authorization: `Bearer ${requestToken}` } })
-          if (!tr.ok) { console.error('[FAIL] id-token fetch', tr.status, await tr.text()); process.exit(1) }
-          const { value: idToken } = await tr.json()
-          const [, payloadB64] = idToken.split('.')
-          const claims = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'))
-          console.log('[INFO] claims:', JSON.stringify({ repository: claims.repository, job_workflow_ref: claims.job_workflow_ref, ref: claims.ref, environment: claims.environment }))
-          let failed = false
-          for (const pkg of pkgs) {
-            const escaped = pkg.replace('/', '%2f')
-            const res = await fetch(`https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/${escaped}`, {
-              method: 'POST',
-              headers: { Accept: 'application/json', Authorization: `Bearer ${idToken}`, 'Content-Length': '0' },
-              body: '',
-            })
-            const body = await res.text()
-            console.log(res.ok ? `[OK] ${pkg}` : `[FAIL] ${pkg}: HTTP ${res.status} ${body}`)
-            if (!res.ok) failed = true
-          }
-          process.exit(failed ? 1 : 0)
-          EOF
-          node --input-type=module "$RUNNER_TEMP/oidc-probe.mjs" @zhushanwen/pi-canvas
 
       - name: Publish to npm
         run: pnpm changeset publish
