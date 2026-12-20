@@ -297,7 +297,6 @@ describe('A 组：registry.locateEntry / revokeQueued / editQueued（outbox 契�
     await h.flush()
     const id = h.outboxStore.load('s1').pending.find((m) => m.content === '要撤回的正文')?.messageId
     expect(id).toBeDefined()
-    // 已交通道（attempted）撤销的事实凭据：clearQueue 返回携带标记的原文 = pi 确认出队
     h.client.clearQueue.mockResolvedValue({ steering: [`要撤回的正文 ${markerLiteral(id!)}`], followUp: [] } as never)
 
     const outcome = await h.registry.revokeQueued('s1', `u-${id}`)

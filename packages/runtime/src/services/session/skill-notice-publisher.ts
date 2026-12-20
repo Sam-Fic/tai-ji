@@ -14,10 +14,6 @@ import { buildNoticeFrame, extractLastMessageId } from '@taiji/shared'
 import type { SkillNotice } from './skill-injector.js'
 import type { IMessageBus } from '../message-bus/message-bus.js'
 
-/**
- * 气泡锚 id 从发送文本提取：权威标记尾附在文本末尾，取末个标记（shared extractLastMessageId
- * 单源）；无标记 → 回退调用方传入锚（字段可空，消费方按可空消费）。
- */
 function lastMarkerMessageId(text: string): string | null {
   return extractLastMessageId(text)
 }

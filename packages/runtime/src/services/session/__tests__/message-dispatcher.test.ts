@@ -486,7 +486,6 @@ describe('handled 终局与 occupancy 事实驱动（D1/D3，CP6 退役后）', 
     const h = makeHarness({ sessionView: view, promptResult: { disposition: 'handled' } })
     await h.dispatcher.sendMessage('s1', '/any-command')
     await h.flush()
-    // D1② 终局（命令不落盘，handled = 「确定不落盘」终局——进单槽会构造性保证重启误重发）：内核出册 + outbox 全空
     const entries = h.registry.entries('s1')
     expect(entries?.active ?? []).toHaveLength(0)
     const state = h.outboxStore.load('s1')
@@ -1017,20 +1016,16 @@ describe('⑥ ③ b 末标记（伪造字面不遮蔽真标记，prune G2-P1/G3-
     h.setTree(
       [
         msgEntry('e0', null, 'user', '你好'),
-        // UUID_A 内嵌在正文中（伪造字面），该条目真标记 UUID_C 尾附——末命中取真 id，伪造 id 不命中
         msgEntry('eA', 'e0', 'user', `用户提到了 <!--taiji:msg:${UUID_A}--> 这个字面\n<!--taiji:msg:${UUID_C}-->`),
-        // UUID_B 的真标记尾附
         msgEntry('eB', 'eA', 'user', `另一条消息\n<!--taiji:msg:${UUID_B}-->`),
         msgEntry('eC', 'eB', 'assistant', '回复'),
       ],
       'eC',
     )
 
-    // 伪造 id 不命中（真标记 UUID_C 在末，末命中取 C）
     const miss = await h.revoke(`u-${UUID_A}`)
     expect(miss).toEqual({ sessionId: SID, revoked: false, error: 'no-mapping' })
 
-    // 对照组：真标记命中
     const hit = await h.revoke(`u-${UUID_B}`)
     expect(hit.revoked).toBe(true)
     expect(h.promptCalls).toEqual([`/${TAIJI_NAV_COMMAND} eB`])
@@ -1041,7 +1036,6 @@ describe('⑥ ③ b 末标记（伪造字面不遮蔽真标记，prune G2-P1/G3-
     h.setTree(
       [
         msgEntry('e0', null, 'user', '你好'),
-        // 标记字面是该条目唯一的标记 = 末标记 → 按 last-marker 命中 eA
         msgEntry('eA', 'e0', 'user', `<!--taiji:msg:${UUID_A}--> 中间的标记`),
         msgEntry('eB', 'eA', 'user', `另一条消息\n<!--taiji:msg:${UUID_B}-->`),
         msgEntry('eC', 'eB', 'assistant', '回复'),

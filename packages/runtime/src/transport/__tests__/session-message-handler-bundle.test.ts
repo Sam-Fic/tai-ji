@@ -765,7 +765,6 @@ describe('delivery.cancel（V9/V10：queued 可撤 / 不可撤不谎报）', () 
     await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: MARKED_CONTENT }), WS)
     const idA = (replyOf(h, 'delivery.submit') as { messageId: string }).messageId
     expect(frameUuidsOf(h)).toEqual([idA])
-    // 已交通道（attempted）撤销的事实凭据：clearQueue 返回携带标记的原文 = pi 确认出队
     h.piClient.clearQueue.mockResolvedValue({ steering: [h.promptFn.mock.calls[0]![0] as string], followUp: [] })
 
     await h.handler.handleSessionMessage(msg('delivery.cancel', { sessionId: SID, messageId: idA }), WS)

@@ -36,8 +36,6 @@ import {
 import { deriveToolResultOutputs, isLooseRecord, isPlainRecord, parseDiffStat } from './apply-entry-utils'
 
 // [消息域重构] 投递标记剥除与身份提取统一消费 shared message-identity 单源（stripMarkers
-// 宽松体含 legacy u-/m- 形态，extractLastMessageId 末命中严格解析——权威标记恒为出站文本
-// 最后一个标记，用户正文内嵌伪造标记字面恒在其前）——本文件原手写
 // DEFER_FLUSH_MARKER_RE_GLOBAL 已删，显示剥除与 id 派生共用同一实现，禁再手写标记正则。
 // ── user 消息 skill 标记反解析（D7 兜底通道，三链路共用 SSOT；R4 升级三形态）────────
 

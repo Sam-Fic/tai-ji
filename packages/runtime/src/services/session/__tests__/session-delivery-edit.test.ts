@@ -185,8 +185,6 @@ describe('delivery.peek / delivery.edit 编排（outbox 契约）', () => {
     expect(slots).toEqual([`A0 ${markerLiteral(ra.messageId)}`, `B3 ${markerLiteral(rb.messageId)}`, `C0 ${markerLiteral(rc.messageId)}`])
     expect(h.outboxStore.load('s1').pending.find((m) => m.messageId === rb.messageId)?.content).toBe('B3')
 
-    // 混合撤销（A 离场，B/C 保持相对序；已出站的 A0 不因撤销重投）：A 已交通道（attempted），
-    // 撤回命中以 clearQueue 返回携带标记文本为凭（事实驱动）
     const slotsBeforeCancel = slots.length
     h.client.clearQueue.mockResolvedValue({ steering: [slots[0]!], followUp: [] } as never)
     const cancelReply = await h.registry.cancel('s1', ra.messageId)

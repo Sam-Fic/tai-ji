@@ -33,17 +33,6 @@ export function isValidProviderId(value: string): boolean {
 /** 用法行（起守望工具与命令共用同一文法——api.md「工具」节：取值与文法同命令位置参数）。 */
 export { USAGE_LINE as QUOTA_WAIT_USAGE_LINE }
 
-/**
- * taiji GUI 用户消息尾附的投递身份标记（`<!--taiji:msg:<uuid>-->`，投递通道尾附）。
- * [窄镜像 shared message-identity（MESSAGE_ID_UUID_SEGMENT 单形态 uuid 段）]——本包
- * 独立发布不依赖 @taiji/shared，uuid 段（8-4-4-4-12 hex，严格小写）手抄；漂移防线 =
- * quota-watch-protocol-parity.test.ts 轴③（读双源对拍 uuid 段）+
- * check-cross-process-literals 单向核对单源（本文件不在其登记表内，见 prune G3-P6）。legacy
- * `u-`/`m-` 旧形态不剥：新写只写
- * 单形态（裸 uuid），旧标记只存在于旧会话文本，不会出现在 GUI 新提交里。GUI 形态下
- * pi 把用户原文（含标记）原样传给扩展命令 handler，标记对参数文法是纯传输噪声——
- * 不剥则任意 GUI 调用都多出一个参数 token（T1 真机实证）。
- */
 const GUI_DELIVERY_MARKER_TOKEN = /^<!--taiji:msg:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-->$/
 
 /** 空白分词（命令参数不含引号语义——provider id 与时刻文法都是无空格 token）；

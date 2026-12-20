@@ -46,7 +46,6 @@ export function createOutboxStore(options: OutboxStoreOptions = {}): SyncOutboxS
     load(sessionId) {
       const file = outboxFileOf(sessionId)
       if (existsSync(file) && !isRegularFileSync(file)) {
-        // [C05-3] FIFO/socket/device 不 open（readFileSync 开 FIFO 永久挂起无墙钟可依，ADR-0190）
         quarantineCorruptFile(file, { tag: 'outbox-store', reason: `not a regular file (${specialFileKindOf(file)})`, cause: new Error('non-regular file') })
         return createEmptyOutboxState()
       }

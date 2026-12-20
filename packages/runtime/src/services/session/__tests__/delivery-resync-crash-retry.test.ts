@@ -142,7 +142,6 @@ describe('崩溃断连后启动校验恢复（verifyOutboxOnStartup）', () => {
     await r1.sendDirect('s1', 'warmup')
     const warmupPrompts = client2.promptCalls.length
     expect(warmupPrompts).toBeGreaterThanOrEqual(1)
-    // mock 无 pi 事件流，warmup 的 dispatching 态手工回落 idle（verify busy 判定前提）
     h.viewOf('s1').occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false } as IManagedSessionView['occupancy']
 
     await r1.verifyOutboxOnStartup('s1')
@@ -185,7 +184,6 @@ describe('崩溃断连后启动校验恢复（verifyOutboxOnStartup）', () => {
     await r1.verifyOutboxOnStartup('s1')
     await new Promise((resolve) => setTimeout(resolve, 20))
 
-    // probe 通道建立尝试（ensureActive 拉活失败即 deferred）——不产生任何 prompt 出站
     expect(h.ensureActiveCalls).toEqual(['s1'])
     expect(h.outboxStore.load('s1').pending).toHaveLength(1)
   })

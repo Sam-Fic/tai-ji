@@ -91,13 +91,6 @@ function userEntryText(entry: RawTreeEntry): string {
   return piContentText(entry.message.content)
 }
 
-/**
- * 末标记锚（revoke-orchestrator 文件头注释锚②的取代形态）：权威标记由出站链在文本
- * 最后追加（先展开后尾附标记），pi 图片归一化提示段会尾附在标记之后——endsWith 锚定
- * 会对这类已落盘消息 miss；末命中提取构造性区分用户正文内嵌的伪造标记字面（恒在权威
- * 标记之前），识别面同时超集于「标记恒尾附」的旧不变量。共享单源提取（不手写 marker
- * 正则），提取已归一小写。
- */
 function endsWithMarkerFor(text: string, bareId: string): boolean {
   return extractLastMessageId(text) === bareId.toLowerCase()
 }

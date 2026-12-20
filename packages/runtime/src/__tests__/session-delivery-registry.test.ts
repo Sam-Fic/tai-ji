@@ -341,7 +341,7 @@ describe('启动校验（verifyOutboxOnStartup 三态 + 单槽）', () => {
     const h = makeHarness({ transcript: [] })
     await h.registry.sendDirect('s1', 'warmup') // 附着 client（probe 的 entries 读取通道）
     const warmup = h.promptCalls.length
-    h.view.occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false } // mock 无 pi 事件流，手工回落 sendDirect 的 dispatching
+    h.view.occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false }
     h.saveOutbox('s1', {
       pending: [outboxMessage({ messageId: '22222222-2222-4222-8222-222222222222', content: '崩溃前', createdAt: 1, attempted: true })],
       lastDelivered: null,

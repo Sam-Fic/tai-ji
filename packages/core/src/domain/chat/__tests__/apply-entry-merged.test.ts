@@ -865,7 +865,6 @@ describe("apply-entry-equivalence", () => {
       const text = 'streaming 中追加的补充说明'
       const segments: Segment[] = [{ type: 'text', text }]
       const messageId = '3f2504e0-4f89-41d3-9a0c-0305e82c3301'
-      // 窗口下界取 appendUser 之前（乐观气泡 timestamp = appendUser 调用点时钟；t0 之后取会跨毫秒假红）
       const tAppend = Date.now()
       s.store.appendUser(sid, segments, messageId)
       seedDeliveryEntry(sid, messageId, 'steer')
