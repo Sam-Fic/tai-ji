@@ -5,8 +5,11 @@
 //   - 非 pi 引擎路由：opts.model 档位名（无 "/"）在进入引擎解析/翻译之前已展开为
 //     具体串（此前裸档位名直进引擎翻译层，引擎侧报「模型不存在」，B-2）；档位自带
 //     thinkingLevel 合成（调用显式值优先）；
-//   - 非 pi 展开失败信封保持既有形态（no_tiers / tier_not_found 错误码前缀，零派发
-//     零引擎 spawn）；
+//   - 非 pi 查表未命中（no_tiers / tier_not_found）回退透传：原串交引擎 validateModel
+//     裁决（N1 短名回归修复——zcode 等引擎原生支持无斜杠短名，taiji 侧不再以档位
+//     信封拒收）；tier_table_invalid 不回退（表坏是真故障，信封保持）；
+//   - pi 路由信封保持（no_tiers / tier_not_found 错误码前缀，零派发零引擎 spawn——
+//     pi 目录全等匹配无短名语义，N1 不改 pi 分支）；
 //   - 含 "/" 具体模型串透传（表不存在也不劫持——expandTierRef 单源判据）；
 //   - pi 路由回归：前置展开后 pi 链解析产物与既有形态一致（壳展开点对具体串透传，
 //     防双展开——T2/T4 真机探针的 mock 层等价锚）。
@@ -181,31 +184,50 @@ describe("chat 档位展开前置（B-2 非 pi 路由 + pi 回归）", () => {
     expect(nonPi.tasks[0]!.thinkingLevel).toBe("low");
   });
 
-  it("非 pi 路由：展开失败信封保持既有形态（no_tiers 前缀，零派发零引擎 spawn）", async () => {
-    // 不播种快照 + agentDir 无全局表 → 生效表 empty → no_tiers。
-    await expect(
-      service.execute({
-        taskPrompt: "nonpi no tiers",
-        slug: "tiers-nonpi-empty",
-        engine: "fake-nonpi",
-        model: "fast",
-      }),
-    ).rejects.toThrow(/^no_tiers: /);
-    expect(nonPi.tasks.length).toBe(0);
+  it("非 pi 路由：无表时短名透传引擎裁决（no_tiers 不再拒绝，N1）", async () => {
+    // 不播种快照 + agentDir 无全局表 → 生效表 empty → no_tiers：非 pi 路由回退，
+    // 原串交引擎 validateModel 裁决（假引擎无翻译/校验面 → 原样到达 run task）。
+    await service.execute({
+      taskPrompt: "nonpi shortname no table",
+      slug: "tiers-nonpi-shortname-nt",
+      engine: "fake-nonpi",
+      model: "mimo-v2.6-pro",
+    });
+    await vi.waitFor(() => expect(nonPi.tasks.length).toBe(1), { interval: 1 });
+    expect(nonPi.tasks[0]!.model).toBe("mimo-v2.6-pro");
     expect(piEngine.runs.length).toBe(0);
   });
 
-  it("非 pi 路由：档位未命中信封保持（tier_not_found 前缀，含可用档位清单）", async () => {
+  it("非 pi 路由：有表未命中短名透传引擎裁决（tier_not_found 不再拒绝，N1）", async () => {
     modelService.setRunTierTable("root-session", TIERS);
+    await service.execute({
+      taskPrompt: "nonpi shortname miss",
+      slug: "tiers-nonpi-shortname-miss",
+      engine: "fake-nonpi",
+      model: "mimo-v2.6-pro",
+    });
+    await vi.waitFor(() => expect(nonPi.tasks.length).toBe(1), { interval: 1 });
+    expect(nonPi.tasks[0]!.model).toBe("mimo-v2.6-pro");
+    expect(piEngine.runs.length).toBe(0);
+  });
+
+  it("非 pi 路由：tier_table_invalid 不回退（表坏是真故障，信封保持）", async () => {
+    modelService.setRunTierTable("root-session", {
+      status: "invalid",
+      source: "global",
+      path: "(unresolved)",
+      reason: "tier table read chain failed: invalid sessionId",
+    });
     await expect(
       service.execute({
-        taskPrompt: "nonpi tier miss",
-        slug: "tiers-nonpi-miss",
+        taskPrompt: "nonpi invalid table",
+        slug: "tiers-nonpi-invalid",
         engine: "fake-nonpi",
-        model: "nope",
+        model: "mimo-v2.6-pro",
       }),
-    ).rejects.toThrow(/^tier_not_found: .*(deep, fast|fast, deep)/);
+    ).rejects.toThrow(/^tier_table_invalid: /);
     expect(nonPi.tasks.length).toBe(0);
+    expect(piEngine.runs.length).toBe(0);
   });
 
   it("非 pi 路由：含 / 具体模型串透传（无表也不劫持）", async () => {
@@ -232,6 +254,34 @@ describe("chat 档位展开前置（B-2 非 pi 路由 + pi 回归）", () => {
     // 具体串含 "/" 也按透传判据直通——结构性防重，产物不变）。
     expect(piEngine.runs[0]!.task.model).toBe("mockllm/mock-fast");
     expect(piEngine.runs[0]!.task.thinkingLevel).toBe("high");
+    expect(nonPi.tasks.length).toBe(0);
+  });
+
+  it("pi 路由：档位未命中信封保持（tier_not_found 前缀，N1 不改 pi 分支）", async () => {
+    // pi 目录全等匹配无短名语义：查表未命中仍以档位信封拒绝（与 N1 前行为一致），
+    // 不透传 pi 链（pi 对裸短名无引擎侧裁决面）。
+    modelService.setRunTierTable("root-session", TIERS);
+    await expect(
+      service.execute({
+        taskPrompt: "pi shortname envelope",
+        slug: "tiers-pi-shortname",
+        model: "mimo-v2.6-pro",
+      }),
+    ).rejects.toThrow(/^tier_not_found: /);
+    expect(piEngine.runs.length).toBe(0);
+    expect(nonPi.tasks.length).toBe(0);
+  });
+
+  it("pi 路由：无表信封保持（no_tiers 前缀，零派发零引擎 spawn）", async () => {
+    // 不播种快照 + agentDir 无全局表 → 生效表 empty → no_tiers：pi 路由不回退。
+    await expect(
+      service.execute({
+        taskPrompt: "pi no tiers",
+        slug: "tiers-pi-empty",
+        model: "fast",
+      }),
+    ).rejects.toThrow(/^no_tiers: /);
+    expect(piEngine.runs.length).toBe(0);
     expect(nonPi.tasks.length).toBe(0);
   });
 });

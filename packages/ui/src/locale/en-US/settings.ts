@@ -851,7 +851,6 @@ export default {
     saveFailed: 'Save failed: {reason}',
     loadFailed: 'Failed to read the tier table: {reason}',
     retry: 'Retry',
-    thinkingTitle: 'Thinking level',
     corruptTitle: 'Tier table is corrupt',
     corruptHint: 'The file exists but cannot be parsed (no fallback to the other table — both sides must see the same table). Repair or rewrite the file, then retry.',
     storageNote: 'Storage: {path} (runtime is the sole writer) · Changes save immediately; sessions without an override pick them up on the next message.',

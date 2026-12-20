@@ -8,7 +8,10 @@
 //     run 归属会话 id，R1-N2 语义不回归）；
 //   - thinkingLevel 三层序在非 pi 路由同样成立：脚本显式值 > 档位自带值 >
 //     run 级继承（inheritThinkingLevel 合成保持，随展开块一并覆盖非 pi）；
-//   - 展开失败信封保持既有形态（tier_not_found 错误码前缀，零引擎 spawn）；
+//   - 非 pi 查表未命中（no_tiers / tier_not_found）回退透传：原串交引擎
+//     validateModel 裁决（N1 短名回归修复——非 pi 引擎原生支持无斜杠短名）；
+//     tier_table_invalid 不回退（表坏是真故障，信封保持）；
+//   - pi 路由信封保持（tier_not_found 错误码前缀，零引擎 spawn——N1 不改 pi 分支）；
 //   - pi 路由回归：展开写回 opts/execOpts 后 resolveIdentity 收到具体串（壳展开点
 //     对含 "/" 串透传，防双展开），既有三层序语义不变。
 //
@@ -159,7 +162,26 @@ describe("workflow 成员级档位展开前置（B-2 非 pi 路由）", () => {
     expect(fake.tasks[0]!.thinkingLevel).toBe("medium");
   });
 
-  it("非 pi 路由：展开失败信封保持既有形态（tier_not_found 前缀，零引擎 spawn）", async () => {
+  it("非 pi 路由：无表时短名透传引擎裁决（no_tiers 不再拒绝，N1）", async () => {
+    const h = harnessWithTiers();
+    resolveTierRef.mockImplementation((): ModelTierResolution =>
+      ({
+        kind: "error",
+        code: "no_tiers",
+        message: 'model "mimo-v2.6-pro" looks like a tier id, but this session has no model tiers configured.',
+        availableTierIds: [],
+      }));
+    const opts: AgentCallOpts = { prompt: "调研 F", description: "research-f", model: "mimo-v2.6-pro", engine: "fake-nonpi" };
+    const result = await h.dispatch.executeWorkflowAgent(opts, RUN_ID);
+
+    expect(result.subagentId).toBe(h.record.id);
+    // 回退透传：opts.model 原串保持（不展开不写回），引擎收到原串裁决。
+    expect(opts.model).toBe("mimo-v2.6-pro");
+    expect(fake.tasks).toHaveLength(1);
+    expect(fake.tasks[0]!.model).toBe("mimo-v2.6-pro");
+  });
+
+  it("非 pi 路由：有表未命中短名透传引擎裁决（tier_not_found 不再拒绝，N1）", async () => {
     const h = harnessWithTiers();
     resolveTierRef.mockImplementation((): ModelTierResolution =>
       ({
@@ -169,7 +191,28 @@ describe("workflow 成员级档位展开前置（B-2 非 pi 路由）", () => {
         availableTierIds: ["deep", "fast"],
       }));
     const opts: AgentCallOpts = { prompt: "调研 C", description: "research-c", model: "nope", engine: "fake-nonpi" };
-    await expect(h.dispatch.executeWorkflowAgent(opts, RUN_ID)).rejects.toThrow(/^tier_not_found: /);
+    const result = await h.dispatch.executeWorkflowAgent(opts, RUN_ID);
+
+    expect(result.subagentId).toBe(h.record.id);
+    // 回退透传：原串直达引擎（假引擎无翻译/校验面 → 原样到达 run task）；
+    // thinkingLevel 无档位自带值 → run 级继承兑底（与具体串透传同形）。
+    expect(opts.model).toBe("nope");
+    expect(fake.tasks).toHaveLength(1);
+    expect(fake.tasks[0]!.model).toBe("nope");
+    expect(fake.tasks[0]!.thinkingLevel).toBeUndefined();
+  });
+
+  it("非 pi 路由：tier_table_invalid 不回退（表坏是真故障，信封保持）", async () => {
+    const h = harnessWithTiers();
+    resolveTierRef.mockImplementation((): ModelTierResolution =>
+      ({
+        kind: "error",
+        code: "tier_table_invalid",
+        message: "The model tier table is invalid ((unresolved): tier table read chain failed: x).",
+        availableTierIds: [],
+      }));
+    const opts: AgentCallOpts = { prompt: "调研 G", description: "research-g", model: "mimo-v2.6-pro", engine: "fake-nonpi" };
+    await expect(h.dispatch.executeWorkflowAgent(opts, RUN_ID)).rejects.toThrow(/^tier_table_invalid: /);
     expect(fake.tasks).toHaveLength(0);
   });
 });
@@ -190,6 +233,23 @@ describe("workflow 成员级 pi 路由回归（前置展开防双展开 + 三层
     const identityCall = vi.mocked(h.deps.resolveIdentity).mock.calls[0]!;
     expect(identityCall[0]!.model).toBe("mockllm/mock-fast");
     expect(identityCall[0]!.thinkingLevel).toBe("high");
+  });
+
+  it("pi 路由：档位未命中信封保持（tier_not_found 前缀，N1 不改 pi 分支）", async () => {
+    // pi 目录全等匹配无短名语义：查表未命中仍以档位信封拒绝，不透传 pi 链。
+    const h = harnessWithTiers();
+    resolveTierRef.mockImplementation((): ModelTierResolution =>
+      ({
+        kind: "error",
+        code: "tier_not_found",
+        message: 'model "nope" is not a model tier of this session and not a "provider/modelId" ref.',
+        availableTierIds: ["deep", "fast"],
+      }));
+    const opts: AgentCallOpts = { prompt: "调研 H", description: "research-h", model: "nope" };
+    await expect(h.dispatch.executeWorkflowAgent(opts, RUN_ID)).rejects.toThrow(/^tier_not_found: /);
+    expect(fake.tasks).toHaveLength(0);
+    // 零 pi 链解析（信封在校验期拒绝，identity 解析未触达）。
+    expect(vi.mocked(h.deps.resolveIdentity).mock.calls).toHaveLength(0);
   });
 
   it("pi 路由：脚本显式档位压过档位自带值（三层序顶层保持）", async () => {

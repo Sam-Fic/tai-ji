@@ -8723,14 +8723,6 @@
         {
           "kind": "probe",
           "ref": "scripts/model-tiers-probe/b21-managed-tier-not-found.mjs"
-        },
-        {
-          "kind": "probe",
-          "ref": "packages/subagent-core/src/execution/__tests__/run-orchestration-tiers.test.ts"
-        },
-        {
-          "kind": "probe",
-          "ref": "packages/subagent-core/src/execution/__tests__/workflow-dispatch-tiers-routing.test.ts"
         }
       ],
       "trigger": "on-diff",
@@ -8786,14 +8778,6 @@
         {
           "kind": "script",
           "ref": "scripts/model-tiers-probe/b24-read-enum-gate.mjs"
-        },
-        {
-          "kind": "probe",
-          "ref": "packages/subagent-core/src/execution/__tests__/run-orchestration-tiers.test.ts"
-        },
-        {
-          "kind": "probe",
-          "ref": "packages/subagent-core/src/execution/__tests__/workflow-dispatch-tiers-routing.test.ts"
         }
       ],
       "trigger": "on-diff",

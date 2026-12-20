@@ -8,9 +8,10 @@
  *    （thinkingLevel 缺省 = 「默认最高档」）。
  * 3. B-3b 不可用判定：providerId + id 精确匹配，无跨 provider 裸 id 回退
  *    （ghost/gpt-5 不因其他 provider 有 gpt-5 而显示可用）。
- * 4. C-9 换模型档位三分支：原档缺省 → patch 不带 thinkingLevel（保持缺省，跟随新模型最高档）；
- *    原档显式且新模型支持 → patch 不带 thinkingLevel（保留）；原档显式且新模型不支持（含跨
- *    体系不可映射）→ patch 钳制写入新模型最高档 runtime value。
+ * 4. C-9 换模型档位三分支（fix-r2B N3 后）：原档缺省 → patch 不带 thinkingLevel（保持缺省，
+ *    跟随新模型最高档）；原档显式且新模型支持 → 按**新模型** map 重算 runtime value 写入
+ *    （carried = UI key 语义，跨 map 不漂移）；原档显式且新模型不支持（含跨体系不可映射）→
+ *    patch 钳制写入新模型最高档 runtime value。
  *
  * mock 策略：@taiji/core getSettingsStore 打桩（providers + models 目录反查面），
  * useModelPickerData / ModelPickerPanel 真实使用（候选构建链与生产同源）。i18n 用全局实例
@@ -21,7 +22,7 @@ import { ref } from 'vue'
 import { mount } from '@vue/test-utils'
 
 const settingsStoreState = {
-  models: ref([]) as unknown as { value: Array<{ id: string; name: string; providerId: string; providerName?: string }> },
+  models: ref([]) as unknown as { value: Array<{ id: string; name: string; providerId: string; providerName?: string; thinkingLevelMap?: Record<string, string | null> }> },
   providers: ref([]) as unknown as { value: Array<{ id: string; name?: string; models: Array<{ id: string; thinkingLevelMap?: Record<string, string | null>; supportedLevels?: string[] }> }> },
   defaultModel: ref(''),
 }
@@ -36,10 +37,10 @@ vi.mock('@taiji/core', async (importOriginal) => {
 
 const ModelTierRow = (await import('@/components/panel/ModelTierRow.vue')).default
 
-/** 预置双 provider 目录（m1 带旧体系 map；m2 为新模型，各分支测试覆写 supportedLevels）。 */
+/** 预置双 provider 目录（m1 带旧体系 map，providers/models 两侧同源；m2 为新模型，各分支测试覆写）。 */
 function seedTwoProviders(): void {
   settingsStoreState.models.value = [
-    { id: 'm1', name: 'Model One', providerId: 'prov-a', providerName: 'Provider A' },
+    { id: 'm1', name: 'Model One', providerId: 'prov-a', providerName: 'Provider A', thinkingLevelMap: { off: 'off', medium: 'medium', max: 'xhigh' } },
     { id: 'm2', name: 'Model Two', providerId: 'prov-b', providerName: 'Provider B' },
   ]
   settingsStoreState.providers.value = [
@@ -143,16 +144,35 @@ describe('换模型档位三分支（C-9：undefined 保持 / 显式保留 / 钳
     wrapper.unmount()
   })
 
-  it('② 原档显式且新模型支持：patch 只带 model，显式档原样保留（写侧展开语义承接）', async () => {
+  it('② 原档显式且新模型支持：按新模型 map 重算 runtime value 写入（carried = UI key 语义）', async () => {
     seedTwoProviders()
     settingsStoreState.providers.value[1]!.models[0]!.supportedLevels = ['off', 'low', 'medium', 'high']
     const wrapper = mount(ModelTierRow, {
       props: { tier: { id: 'fast', model: 'prov-a/m1', thinkingLevel: 'medium' } },
     })
     await pickSecondModel(wrapper, 'fast')
-    const patch = wrapper.emitted('update')?.[0]?.[0] as { model?: string; thinkingLevel?: string } | undefined
-    expect(patch).toEqual({ model: 'prov-b/m2' })
-    expect(Object.keys(patch!)).not.toContain('thinkingLevel')
+    // m2 无 map（all-levels）→ 重算结果 = key 自身 'medium'
+    expect(wrapper.emitted('update')?.[0]).toEqual([{ model: 'prov-b/m2', thinkingLevel: 'medium' }])
+    wrapper.unmount()
+  })
+
+  it('② 跨 map 重算（sonnet minimal → inkling）：旧 runtime 反查 UI key 后按新模型 map 取值，不保留旧值', async () => {
+    seedTwoProviders()
+    // 旧模型 = sonnet 形态：minimal → 'low'；新模型 = inkling 形态：minimal → 'minimal'
+    // （map 双侧同源覆写：providers 是换模型重算源，models 目录是旧 runtime 反查源）
+    const sonnetMap = { off: 'off', minimal: 'low', medium: 'medium', max: 'max' }
+    settingsStoreState.providers.value[0]!.models[0]!.thinkingLevelMap = sonnetMap
+    settingsStoreState.models.value[0]!.thinkingLevelMap = sonnetMap
+    const inklingMap = { off: 'off', minimal: 'minimal', medium: 'medium', high: 'high' }
+    settingsStoreState.providers.value[1]!.models[0]!.thinkingLevelMap = inklingMap
+    settingsStoreState.providers.value[1]!.models[0]!.supportedLevels = ['off', 'minimal', 'medium', 'high']
+    const wrapper = mount(ModelTierRow, {
+      props: { tier: { id: 'fast', model: 'prov-a/m1', thinkingLevel: 'low' } },
+    })
+    await pickSecondModel(wrapper, 'fast')
+    // 用户原选「极简」：旧 runtime 'low' 反查 UI key 'minimal' ∈ 新模型可用集 → 按新 map
+    // 重算为 'minimal'；若保留旧值 'low' 则 UI 反查漂移成「低」（N3 缺陷形态）
+    expect(wrapper.emitted('update')?.[0]).toEqual([{ model: 'prov-b/m2', thinkingLevel: 'minimal' }])
     wrapper.unmount()
   })
 

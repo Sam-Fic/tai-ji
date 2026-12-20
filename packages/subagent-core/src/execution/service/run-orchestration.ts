@@ -57,7 +57,7 @@ import { isNoAskActive } from "@zhushanwen/extension-protocol";
 // 溯源行格式单源在 extension-protocol（与 workflow 成员级同源），合成单源在
 // assembly/tier-resolution（壳 expandTierOrFail 同一份）。
 import { modelTierTrailLine } from "@zhushanwen/extension-protocol/model-tiers";
-import { expandTierResolution } from "../assembly/tier-resolution.ts";
+import { expandTierResolution, isEngineAdjudicableTierMiss } from "../assembly/tier-resolution.ts";
 
 import type { AgentResult as WorkflowAgentResult, AgentCallOpts } from "../../shared/agent-call-types.ts";
 import { mapToWorkflowAgentResult } from "../assembly/agent-result-mapper.ts";
@@ -510,8 +510,9 @@ export class RunOrchestration {
     // 一次；sid 锚定 / 防双展开 / 错误信封语义见 expandTierInChatOpts）。命中时下游
     // 模型门（pi 三层解析 / 非 pi 引擎翻译与校验）失败前置溯源行——与 workflow 成员
     // 级 resolveWorkflowIdentity 同构；只包 identity 段（record 创建及其后的失败与
-    // 既有 pi 行为同界，不扩溯源面）。
-    const tierTrail = this.expandTierInChatOpts(opts);
+    // 既有 pi 行为同界，不扩溯源面）。路由侧 isPiRoute 入参供 N1 短名回退判定
+    //（非 pi 查表未命中透传引擎裁决，pi 信封不变）。
+    const tierTrail = this.expandTierInChatOpts(opts, route.engineId === DEFAULT_ENGINE_ID);
     let routedIdentity: {
       isPiRoute: boolean;
       engineModel: string | undefined;
@@ -602,10 +603,15 @@ export class RunOrchestration {
    * 返回档位命中溯源行（C-P1/B6：展开成功、下游模型门失败时前置归因行）；透传/未
    * 命中返回 undefined。展开失败（tier_not_found / no_tiers / tier_table_invalid）
    * throw 带错误码前缀的 Error——信封形态与壳路径既有形态一致（校验型失败，零派发）。
+   * [model-tiers N1 回退] 非 pi 路由的 no_tiers / tier_not_found 不 throw：该两码只
+   * 证「不是档位」，非 pi 引擎原生支持短名，原串透传给引擎 validateModel 裁决
+   * （判据与理由单源 isEngineAdjudicableTierMiss）；pi 路由保持既有信封，
+   * tier_table_invalid 两路由均不回退（表坏是真故障）。
    */
-  private expandTierInChatOpts(opts: ExecuteOptions): string | undefined {
+  private expandTierInChatOpts(opts: ExecuteOptions, isPiRoute: boolean): string | undefined {
     if (opts.model === undefined || opts.model.includes("/")) return undefined;
     const resolution = this.deps.getModelService().resolveTierRef(opts.model);
+    if (!isPiRoute && isEngineAdjudicableTierMiss(resolution)) return undefined;
     const expanded = expandTierResolution(resolution, opts.thinkingLevel);
     const trail = resolution.kind === "tier" ? modelTierTrailLine(resolution.id, expanded.model) : undefined;
     opts.model = expanded.model;

@@ -78,7 +78,7 @@ function summarizeReasonForLog(reason: string): string {
  * 消费点是本注入器的 formatModelTierList 调用）。
  */
 const MODEL_TIERS_GUIDE =
-	"The following model tiers are defined for this session. When delegating through subagent / workflow / managed-session tools, pass the tier id as the `model` value; it expands to the concrete model and thinking level shown. Tier ids are user-defined and may change between turns, so always pass the tier id instead of hardcoding the concrete model.";
+	"The following model tiers are defined for this session. When delegating through subagent / workflow / managed-session tools, pass the tier id as the `model` value; it expands to the concrete model and thinking level shown. Tier ids are user-defined and may change between turns, so always pass the tier id instead of hardcoding the concrete model. Tier ids take precedence over concrete model ids from `<available_provider_models>` when a matching tier exists for this session.";
 
 /**
  * 注册 before_agent_start handler，注入 `<available_model_tiers>` 段。

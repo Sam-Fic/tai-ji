@@ -4,6 +4,7 @@
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const results = []
 const assert = (id, ok, detail = '') => {
@@ -18,8 +19,10 @@ const configDir = join(agentDir, 'config')
 mkdirSync(configDir, { recursive: true })
 
 try {
+  // 探针自身位置 → 仓根（scripts/model-tiers-probe/ 上两级）→ subagent-core 被测模块；禁写死本机绝对路径（AGENTS.md 规则 22）
+  const repoRoot = fileURLToPath(new URL('../../', import.meta.url))
   const { readEffectiveModelTiers } = await import(
-    '/Users/zhushanwen/Code/tai-ji-workspace/feat--custom-level-model/packages/subagent-core/src/execution/assembly/model-tiers.ts'
+    `${repoRoot}packages/subagent-core/src/execution/assembly/model-tiers.ts`
   )
 
   // 形态 1：手改文件 off-enum thinkingLevel → 整表 invalid + 枚举词

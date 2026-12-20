@@ -135,8 +135,8 @@ export function parseModelSelector(input: string): ParsedModelSelector {
  * 供「先校验格式、再落盘/回显」的调用方使用，替代各自手写的正则或切分。
  *
  * 语义刻意宽于 extension-protocol isPureModelRef（档位表用）：本判据放行带
- * `:thinkingLevel` 后缀的串（scoped-models 写入侧要收带后缀条目落盘）与段内空白
- * 判定——纯引用（无后缀 + 无空白）判据见 isPureModelRef，两判据用途不同不合并。
+ * `:thinkingLevel` 后缀的串（scoped-models 写入侧要收带后缀条目落盘），也不判空白
+ * ——纯引用（无后缀 + 无空白）判据见 isPureModelRef，两判据用途不同不合并。
  */
 export function isModelRef(input: string): boolean {
   const { provider, id } = parseModelSelector(input);

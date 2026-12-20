@@ -856,7 +856,6 @@ export default {
     saveFailed: '保存失败：{reason}',
     loadFailed: '档位表读取失败：{reason}',
     retry: '重试',
-    thinkingTitle: '思考等级',
     corruptTitle: '档位表损坏',
     corruptHint: '文件存在但无法解析（不回落另一张表，避免两处看到不同的表）。修复文件或直接重写后重试。',
     storageNote: '存储：{path}（runtime 唯一写方）· 改动即保存，未覆盖的会话在下一条消息立即生效。',

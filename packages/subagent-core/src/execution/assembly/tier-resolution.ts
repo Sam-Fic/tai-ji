@@ -29,6 +29,22 @@ export interface ExpandedTierRef { // oe-exempt:20261220:framework:档位展开�
 }
 
 /**
+ * 非 pi 路由档位未命中的引擎回退判据（model-tiers N1 短名回归修复）：这两个码 =
+ * 「该串不是本会话档位」的否决性事实，而非「档位设施坏了」——非 pi 引擎（zcode 等）
+ * 原生支持无斜杠短名（引擎翻译层无斜杠原样透传 / 短名取默认 provider），原串应交
+ * 引擎 validateModel 裁决而非被 taiji 侧错误信封拒绝（档位名正则不含 `.`，
+ * `glm-4.6` 这类引擎短名也无法用档位定义绕开）。不在回退列：pi 路由（目录全等
+ * 匹配无短名语义，既有信封保持）；tier_table_invalid（表坏 = 生效表语义未知，
+ * 透传 = 掩盖真故障）。
+ */
+export function isEngineAdjudicableTierMiss(resolution: ModelTierResolution): boolean {
+  return (
+    resolution.kind === "error" &&
+    (resolution.code === "no_tiers" || resolution.code === "tier_not_found")
+  );
+}
+
+/**
  * 档位决议合成（单源；error 即 throw——调用方语境是派发编排，异常由工具错误回执 /
  * 成员级失败分项承担零派发语义）。
  */

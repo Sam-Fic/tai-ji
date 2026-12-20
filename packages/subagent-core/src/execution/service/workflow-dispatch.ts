@@ -31,7 +31,7 @@ import { getLogger } from "../../core/logger.ts";
 import { SHARED_POOL_KEY } from "@zhushanwen/subagent-engine-sdk";
 import { isNoAskActive } from "@zhushanwen/extension-protocol";
 import { modelTierTrailLine } from "@zhushanwen/extension-protocol/model-tiers";
-import { expandTierResolution } from "../assembly/tier-resolution.ts";
+import { expandTierResolution, isEngineAdjudicableTierMiss } from "../assembly/tier-resolution.ts";
 
 import type { AgentResult as WorkflowAgentResult, AgentCallOpts } from "../../shared/agent-call-types.ts";
 import { SLUG_MAX_LENGTH } from "../../shared/run-vocabulary.ts";
@@ -617,13 +617,21 @@ export class WorkflowDispatch {
           opts.model,
           await this.deps.getRunRootSessionId(parentRunId),
         );
-        const expanded = expandTierResolution(resolution, opts.thinkingLevel);
-        tierTrail = resolution.kind === "tier" ? modelTierTrailLine(resolution.id, expanded.model) : undefined;
-        opts.model = expanded.model;
-        execOpts.model = expanded.model;
-        if (opts.thinkingLevel === undefined && expanded.thinkingLevel !== undefined) {
-          opts.thinkingLevel = expanded.thinkingLevel;
-          execOpts.thinkingLevel = expanded.thinkingLevel;
+        // [model-tiers N1 回退] 非 pi 路由 no_tiers / tier_not_found 不展开不拒：
+        // 该两码只证「不是档位」，非 pi 引擎原生支持短名，原串透传给引擎
+        // validateModel 裁决（判据与理由单源 isEngineAdjudicableTierMiss）——
+        // 跳过展开写回，opts/execOpts.model 保持原串，thinkingLevel 留给显式值与
+        // run 级继承既有合成链（与具体串透传同形）；pi 路由保持既有错误信封，
+        // tier_table_invalid 两路由均不回退（表坏是真故障）。回退态无溯源行。
+        if (isPiRoute || !isEngineAdjudicableTierMiss(resolution)) {
+          const expanded = expandTierResolution(resolution, opts.thinkingLevel);
+          tierTrail = resolution.kind === "tier" ? modelTierTrailLine(resolution.id, expanded.model) : undefined;
+          opts.model = expanded.model;
+          execOpts.model = expanded.model;
+          if (opts.thinkingLevel === undefined && expanded.thinkingLevel !== undefined) {
+            opts.thinkingLevel = expanded.thinkingLevel;
+            execOpts.thinkingLevel = expanded.thinkingLevel;
+          }
         }
       }
       if (opts.thinkingLevel === undefined && inheritThinkingLevel !== undefined) {

@@ -14,9 +14,11 @@
     enabled 过滤后全量）不中 → 名字位显「模型不可用」+ 配置值加注（demo .pick-btn.missing 同款）。
     纯派生展示不做保存期阻止（派发期报错归 B6）。
 
-    换模型档位三分支（C-9 单源，E20 ②收敛）：选中新模型时按原 thinkingLevel 分派——
-    ① 缺省（undefined）→ 保持缺省（patch 不带 thinkingLevel，写侧展开语义 = 保留旧值，
-    派发期跟随新模型最高档）；② 显式档且新模型支持 → 原样保留（同①不带 key）；
+    换模型档位三分支（C-9 单源，E20 ②收敛；fix-r2B N3 跨 map 重算）：选中新模型时按原
+    thinkingLevel 分派——① 缺省（undefined）→ 保持缺省（patch 不带 thinkingLevel，写侧
+    展开语义 = 保留旧值，派发期跟随新模型最高档）；② 显式档且新模型支持 → carried 的是
+    UI key 语义，按**新模型** map 重算 runtime value 写入（跨 map 换模型不漂移：sonnet
+    minimal→"low" 换 inkling 后重算为 "minimal"，而非保留旧 "low" 显示成「低」）；
     ③ 显式档且新模型不支持 → 钳制写入新模型最高档（runtime value 随 patch 上抛）。
     「支持」判定：原 runtime value 经旧模型 thinkingLevelMap 严格反查回 UI key（反查不到
     = 跨体系不可映射），key ∈ normalizeSupportedLevels(新模型 supportedLevels)。
@@ -226,10 +228,17 @@ function onPickModel(payload: RowModelPickPayload): void {
   // 换模型档位三分支（C-9，本组件单源；写侧 { ...tier, ...patch } 展开语义承接「保持」）
   const previous = props.tier.thinkingLevel
   const oldKey = previous !== undefined ? uiKeyOfRuntime(previous, tierLevelMap.value) : undefined
-  const carried = oldKey !== undefined && normalizeSupportedLevels(target?.supportedLevels).includes(oldKey)
   const patch: { model: string; thinkingLevel?: string } = { model: modelRef }
-  if (previous !== undefined && !carried) {
-    // 钳制写入：新模型最高可用档经其 map 映射为 runtime value（E20 ②）
+  if (
+    previous !== undefined &&
+    oldKey !== undefined &&
+    normalizeSupportedLevels(target?.supportedLevels).includes(oldKey)
+  ) {
+    // ② 显式档且新模型支持：carried = UI key 语义，按新模型 map 重算 runtime value
+    // 写入（跨 map 换模型不漂移，fix-r2B N3；新模型无 map 时重算结果 = key 自身）
+    patch.thinkingLevel = resolveThinkingValue(oldKey, target?.thinkingLevelMap)
+  } else if (previous !== undefined) {
+    // ③ 钳制写入：新模型最高可用档经其 map 映射为 runtime value（E20 ②）
     patch.thinkingLevel = resolveThinkingValue(highestAvailableLevel(target?.supportedLevels), target?.thinkingLevelMap)
   }
   emit('update', patch)
