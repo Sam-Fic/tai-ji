@@ -24,6 +24,7 @@ export const layers = [
       id: "l1-shared-identity",
       goal: "承接 l0-identity-contract：shared 单源 marker 落地（message.ts/index.ts 改导出、revoke-restore 单一剥离函数、message-metadata 主键 messageId 并保留旧键只读兼容）",
       writes: [
+        "packages/shared/src/message-identity-last.ts",
         "packages/shared/src/message.ts",
         "packages/shared/src/index.ts",
         "packages/shared/src/revoke-restore.ts",
