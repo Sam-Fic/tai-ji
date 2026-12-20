@@ -1,4 +1,5 @@
-import { closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
+import { closeSync, openSync, readFileSync, statSync } from 'node:fs'
+import { readJsonlTailVerifiableLine } from '../infra/pi/jsonl-tail-read.js'
 import type { ClaimLedger, DeathCause, RespondPayload, RespondTarget, SettleOutcome } from '../services/session/notify-claims.js'
 import { toErrorMessage, isEnoent } from '../utils/errors.js'
 import type { SessionManagerWatchRespondPayload } from '@zhushanwen/extension-protocol'
@@ -12,12 +13,6 @@ const SETTLE_EXTRACT_THREW: SettleOutcome = 'error'
 
 /** stderr 摘要上限（诊断价值 > 完整性，防爆量撑爆文案）。 */
 const STDERR_TAIL_LIMIT = 400
-
-/** ④ 尾行校验的初始窗口（64 KiB）；行首不在窗口内时按倍率扩窗。 */
-const BYTES_PER_KIB = 1024
-const TAIL_CHECK_WINDOW_KIB = 64
-const TAIL_CHECK_WINDOW_BYTES = TAIL_CHECK_WINDOW_KIB * BYTES_PER_KIB
-const TAIL_CHECK_WINDOW_GROWTH = 8
 
 const OUTBOX_CUSTOM_TYPE = 'delivery-port-outbox'
 const ACK_CUSTOM_TYPE = 'delivery-port-ack'
@@ -55,64 +50,30 @@ export function collectStderrTail(stderr: string): string | undefined {
 }
 
 /**
- * ④ 尾行校验的窗口内取行（DR-5）：返回最后一个「行首可证明在窗口内」的非空行；null = 空文件；
- * 'truncated' = 最后一个非空行行首在窗口外，调用方需扩窗重读。
+ * 主 JSONL 尾行格式校验本体（④；stat/读/解析失败都归 fail-visible 出声，不抛）。
+ * 尾窗读机械下沉共享原语 readJsonlTailVerifiableLine（message-domain 改造：64KiB 起步
+ * ×8 扩窗 + 行首完整性判定单实现，见 infra/pi/jsonl-tail-read.ts）；本函数只承载 settle
+ * 语义——读到行即 JSON.parse 校验，解析失败 = 文件损坏/截断，notify as failed。
  */
-function lastVerifiableLineOf(text: string, windowStart: number): string | null | 'truncated' {
-  const lines = text.split('\n')
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i]!.trim()
-    if (line === '') continue
-    if (i === 0 && windowStart > 0) return 'truncated'
-    return line
-  }
-  return null
-}
-
-/** 主 JSONL 尾行格式校验本体（④；stat/读/解析失败都归 fail-visible 出声，不抛）。 */
 function verifyJsonlTailFormat(sessionFile: string, fileSize: number): boolean {
-  let window = TAIL_CHECK_WINDOW_BYTES
-  for (;;) {
-    const start = Math.max(0, fileSize - window)
-    let fd: number
-    try {
-      fd = openSync(sessionFile, 'r')
-    } catch (e) {
-      console.warn(
-        `[session-manager] settle outcome basis unreadable (tail read open failed) — notify as failed, not completed: ${sessionFile} (${toErrorMessage(e)})`,
-      )
-      return false
-    }
-    let line: string | null | 'truncated'
-    try {
-      const length = fileSize - start
-      const buf = Buffer.alloc(length)
-      const bytesRead = readSync(fd, buf, 0, length, start)
-      line = lastVerifiableLineOf(buf.toString('utf-8', 0, bytesRead), start)
-    } catch (e) {
-      console.warn(
-        `[session-manager] settle outcome basis unreadable (tail read failed) — notify as failed, not completed: ${sessionFile} (${toErrorMessage(e)})`,
-      )
-      return false
-    } finally {
-      closeSync(fd)
-    }
-    if (line === 'truncated') {
-      window *= TAIL_CHECK_WINDOW_GROWTH
-      continue
-    }
-    if (line !== null) {
-      try {
-        JSON.parse(line)
-      } catch (e) {
-        console.warn(
-          `[session-manager] settle outcome basis tail line is not valid JSON (truncated/corrupted) — notify as failed, not completed: ${sessionFile} (${toErrorMessage(e)})`,
-        )
-        return false
-      }
-    }
-    return true
+  const read = readJsonlTailVerifiableLine(sessionFile, fileSize)
+  if (read.status === 'unreadable') {
+    console.warn(
+      `[session-manager] settle outcome basis unreadable (tail ${read.stage} failed) — notify as failed, not completed: ${sessionFile} (${read.reason})`,
+    )
+    return false
   }
+  if (read.line !== null) {
+    try {
+      JSON.parse(read.line)
+    } catch (e) {
+      console.warn(
+        `[session-manager] settle outcome basis tail line is not valid JSON (truncated/corrupted) — notify as failed, not completed: ${sessionFile} (${toErrorMessage(e)})`,
+      )
+      return false
+    }
+  }
+  return true
 }
 
 /** ① 常规文件前置（主 JSONL + `.meta.json` sidecar）：返回主文件大小，不合规则 warn 并返回 null。 */

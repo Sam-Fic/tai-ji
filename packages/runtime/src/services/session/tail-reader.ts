@@ -19,8 +19,6 @@ export type { TailReaderDeps, TailReaderDump, TailReaderSnapshot, TailReaderSnap
 
 const UNMATCHED_LINE_LIMIT = 256
 const SAMPLE_PRECISION = 3
-/** 同一坏行的有界跳过阈值（filelog F-03）：连续两拍仍在同一序号位 → 跳过该行越过。 */
-const MALFORMED_SKIP_STRIKES = 2
 
 /** 首行身份读的成功形态（readTailFileIdentityInfo 的 ok 分支）。 */
 type OkTailIdentity = { status: 'ok'; id?: string; bytesRead: number }
@@ -42,7 +40,6 @@ export class TailReader {
   private observedMessageStart = false
   private observedTurnComplete = false
   private preparedResult: ServerMessage | undefined
-  private malformedStrikes = { ordinal: -1, count: 0 }
   /**
    * [prune B5-2/C7-1] 本拍/本次快照装配期间的读失败信号：在场时显式快照回错误形态、
    * 推送跳过——读错误绝不折叠成「文件身份变化」或空快照。每拍 tick 开始时复位。
@@ -127,7 +124,6 @@ export class TailReader {
     this.confirmedEntryIds.clear()
     this.confirmationsRevisionValue = 0
     this.skippedMalformedOrdinals.clear()
-    this.malformedStrikes = { ordinal: -1, count: 0 }
     this.fileIndex.reset()
     this.tracker.reset()
     this.trackerFloorOrdinal = undefined
@@ -454,11 +450,10 @@ export class TailReader {
     }
     let scan: ReturnType<typeof scanTailFileChunk>
     try {
-      // filelog F-03：同一坏行连续 MALFORMED_SKIP_STRIKES 拍（游标仍停在它之前）→
-      // 有界跳过（坏行占序号位后越过），防持久坏行把尾读永久卡死；其余情况游标停坏行前重试
-      const skip = this.malformedStrikes.ordinal === this.tailOrdinal + 1
-        && this.malformedStrikes.count >= MALFORMED_SKIP_STRIKES
-      scan = scanTailFileChunk(filePath, this.cursor, this.tailOrdinal, size, skip ? { malformedAction: 'skip' } : undefined)
+      // filelog F-03（message-domain 改造）：坏行直接按行跳过——占一个物理序号位后越过
+      // 继续扫，防坏行把尾读永久卡死（原「连续两拍同位才跳」的计数机制退场：坏行的
+      // 恢复本就靠快照重建，跳过时机不影响正确性，直接跳过省掉两拍等待）。
+      scan = scanTailFileChunk(filePath, this.cursor, this.tailOrdinal, size, { malformedAction: 'skip' })
     } catch (error) {
       console.warn(`[tail-reader] read failed sid=${this.sessionId}:`, error)
       this.readFailure = error instanceof Error ? error.message : String(error)
@@ -485,8 +480,7 @@ export class TailReader {
       }
       lines.push(line)
     }
-    this.updateMalformedStrikes(scan)
-    this.reportSkippedMalformed(scan)
+    this.noteSkippedMalformedLines(scan)
     return {
       lines,
       chainChangedLines,
@@ -497,25 +491,18 @@ export class TailReader {
     }
   }
 
-  private updateMalformedStrikes(scan: ReturnType<typeof scanTailFileChunk>): void {
-    if (scan.malformed !== undefined) {
-      this.malformedStrikes = scan.malformed.ordinal === this.malformedStrikes.ordinal
-        ? { ordinal: scan.malformed.ordinal, count: this.malformedStrikes.count + 1 }
-        : { ordinal: scan.malformed.ordinal, count: 1 }
-      console.warn(`[tail-reader] malformed JSON sid=${this.sessionId} ordinal=${scan.malformed.ordinal}; cursor held before line`)
-      return
-    }
-    this.malformedStrikes = { ordinal: -1, count: 0 }
-  }
-
-  private reportSkippedMalformed(scan: ReturnType<typeof scanTailFileChunk>): void {
+  /**
+   * 坏行跳过上报（filelog F-03）：坏行已按行跳过（占序号位后越过），每序号 warn 一次
+   * （skippedMalformedOrdinals 去重）；跳过/恢复后推一次快照——消费方从文件重建，缺口的
+   * 坏行序号位不产生确认帧。
+   */
+  private noteSkippedMalformedLines(scan: ReturnType<typeof scanTailFileChunk>): void {
     if (scan.skippedMalformed === undefined || scan.skippedMalformed.length === 0) return
     for (const bad of scan.skippedMalformed) {
       if (this.skippedMalformedOrdinals.has(bad.ordinal)) continue
       this.skippedMalformedOrdinals.add(bad.ordinal)
-      console.warn(`[tail-reader] malformed JSON skipped after ${MALFORMED_SKIP_STRIKES} ticks sid=${this.sessionId} ordinal=${bad.ordinal}`)
+      console.warn(`[tail-reader] malformed JSON skipped sid=${this.sessionId} ordinal=${bad.ordinal}`)
     }
-    // 跳过/恢复后推一次快照：消费方从文件重建，缺口的坏行序号位不产生确认帧
     this.pushCurrentSnapshot()
   }
 
