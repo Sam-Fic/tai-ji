@@ -104,13 +104,13 @@ export const layers = [
   [
     {
       id: "l3-registry-rewrite",
-      goal: "承接 l2-outbox-store 与 l2-session-delivery-kernel：session-delivery-registry 重写（outbox + message_end delivered + 单槽 + 压缩瞬态，删 reconcile/replay/200ms/holdEdgeTick/平行表）",
+      goal: "承接 l2-outbox-store 与 l2-session-delivery-kernel：session-delivery-registry 重写（outbox + message_end delivered + 单槽 + 压缩瞬态，删 reconcile/replay/200ms/holdEdgeTick/平行表）；同 id 重发/重试前按 messageId 查 pi entries 判重（幂等，新 id 即新消息）；输入/失败/瞬态穷举与伪造标记只认在册 id，以 lifecycle 穷举表为验收锚",
       writes: ["packages/runtime/src/services/session/session-delivery-registry.ts"],
-      sourceRefs: ["intent-01", "intent-17", "intent-19", "intent-20"],
+      sourceRefs: ["intent-01", "intent-09", "intent-13", "intent-17", "intent-19", "intent-20"],
     },
     {
       id: "l3-dispatcher-transport",
-      goal: "承接 l2-consumer-adapt 与 l2-session-delivery-kernel：message-dispatcher 命令短路/提示模板展开/segments 直写、session-message-handler 6 RPC 与 transport 帧映射",
+      goal: "承接 l2-consumer-adapt 与 l2-session-delivery-kernel：message-dispatcher 命令短路/提示模板展开/segments 直写、session-message-handler 6 RPC 与 transport 帧映射（输入情况穷举与失败重试穷举以 lifecycle 穷举表为验收锚）",
       writes: [
         "packages/runtime/src/services/session/message-dispatcher.ts",
         "packages/runtime/src/services/session/prompt-template*.ts",
@@ -401,6 +401,6 @@ export const exclusions = [
   "SCALAR_STATE_DEBOUNCE_MS 的 record-entry 失效防抖退役不做（独立机制，不随本次删）；代价：该防抖与标量快照改造并存。",
   "命令在对话流持久可见（taiji.command custom entry）不做（新产品需求，非投递正确性）；代价：命令执行结果仍不持久展示。",
   "旧 delivery-records/*.jsonl 启动一次性迁移不做（旧在途忽略 + warn，旧会话只读兼容）；代价：升级瞬间未落盘的旧在途消息丢失需用户重发。",
-  "移动端未送达重发幂等 requestKey 不做（runtime 生成 messageId、无客户端幂等键，回执丢失重发按新消息处理）；代价：移动端回执丢失重发可能双投一条。",
+  "移动端传输层 requestKey 不做（runtime 生成 messageId 且 runtime 恢复路径按 messageId 幂等；仅 renderer 回执丢失后人为重发按新消息处理）；代价：极少数回执丢失场景下用户手动重发会产生一条重复消息。",
   "单槽只护最后一条：接受写盘失败 + 继续发新消息双重故障下前一条丢失（用户裁决）；代价：极端双重故障下前一条消息不可恢复。",
 ];
