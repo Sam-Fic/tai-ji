@@ -19,7 +19,8 @@
       "packages/shared/src/session-occupancy.ts",
       "packages/shared/src/revoke-restore.ts",
       "packages/shared/src/chat-notice.ts",
-      "packages/shared/src/session-list-predicates.ts"
+      "packages/shared/src/session-list-predicates.ts",
+      "packages/shared/src/message-identity.ts"
     ],
     "runtime": [
       "packages/runtime/probes/chat-log-filelog/**",

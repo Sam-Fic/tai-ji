@@ -324,6 +324,10 @@
     {
       "file": "workspace.ts",
       "purpose": "RecentWorkspaceRecord — 最近工作区记录 DTO"
+    },
+    {
+      "file": "message-identity.ts",
+      "purpose": "消息身份契约（设计锁定）：单形态 marker 构造/提取/剥离（含 legacy 只读）与 isMessageId 形态校验的单一权威源，跨 shared/runtime/core/renderer 共用。"
     }
   ]
 }
