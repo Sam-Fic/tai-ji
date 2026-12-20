@@ -51,7 +51,6 @@
       "src/execution/domain/__tests__/subagent-types.test.ts",
       "src/execution/engine/__tests__/common/data-dir.test.ts",
       "src/execution/engine/__tests__/common/errors.test.ts",
-      "src/execution/engine/__tests__/common/pool-manager.test.ts",
       "src/execution/engine/__tests__/common/session-view-service.test.ts",
       "src/execution/engine/__tests__/conformance/golden-replay.zcode.test.ts",
       "src/execution/engine/__tests__/conformance/protocol-blackbox.test.ts",

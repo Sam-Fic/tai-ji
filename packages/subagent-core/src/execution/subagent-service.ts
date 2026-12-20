@@ -113,12 +113,11 @@ import { coldLookupForAction, type ColdLookupDeps } from "./assembly/cold-lookup
 import { resumeClosed } from "./persistence/subagent-execution.ts";
 import type { MemberResumeOutcome } from "./service/workflow-dispatch.ts";
 // [subagent-model-switch §6.2 读取规则 / §7.5 覆盖持久化行（U4b 接线）] workflow 域
-// 覆盖的 miss 重建读侧（scanRunEvents）与 run 覆盖事件的折叠单点
-// （latestModelOverride）。折叠语义消费方单点（「消费方单点 latestModelOverride」）
-// 优先于拆边纪律——手写折叠即双轨；本体与 scanRunEvents 同在
+// 覆盖的 miss 重建读侧（scanRunLogWithReadStatus）与 run 覆盖事件的折叠单点
+// （latestWorkflow2ModelOverride）。折叠语义消费方单点（「消费方单点 latestWorkflow2ModelOverride」）
+// 优先于拆边纪律——手写折叠即双轨；本体与 scanRunLog 同在
 // persistence/run-event-log.ts（同域读侧折叠原语），直连同址。
 import {
-  latestModelOverride,
   latestWorkflow2ModelOverride,
   scanRunLogWithReadStatus,
 } from "./persistence/run-event-log.ts";
@@ -389,7 +388,7 @@ export class SubagentService {
     // 第 0 层读宿主内存表；内存 miss——主 agent 进程重启后首次解析——按域从持久化
     // 权威重建）。本闭包 = chat 域重建（执行记录链最新记录的 modelOverride 字段——
     // 事件流折叠派生视图——scanFile 补派生 + 冷 resume 水合的读侧）。workflow 域（runId 键）
-    // 的 miss 重建 = deps.rebuildRunOverride 独立通道（运行日志折叠 latestModelOverride
+    // 的 miss 重建 = deps.rebuildRunOverride 独立通道（运行日志折叠 latestWorkflow2ModelOverride
     // 单点，WorkflowDispatch 装配段注入），由 workflow-dispatch 派发链消费——注意
     // runId 键仍会先经本闭包（ModelConfigService.getModelOverride 对任意 miss 键调
     // rebuildOverride）：getFullRecord(runId) 查无（runId 非子代理 id，恒 undefined
@@ -554,26 +553,22 @@ export class SubagentService {
       // ——内存命中直返 + chat 域同步重建闭包）。
       getModelOverride: (key) => this.modelService.getModelOverride(key),
       // [§6.2 读取规则 / U4a 事件管线消费] workflow 域 miss 重建（主 agent 重启后
-      // 首次派发）：run 事件流折叠产物 latestModelOverride 单点（「最新一条，覆盖旧
+      // 首次派发）：run 事件流折叠产物 latestWorkflow2ModelOverride 单点（「最新一条，覆盖旧
       // 覆盖值不叠加」，不变量 2）→ ModelOverride 词形转换 → 回填内存表（与
       // getModelOverride 的 rebuild 回填同语义，后续派发内存命中不再读运行日志）。
       // resume 不带参数也吃持久化覆盖的管线终点（运行日志覆盖事件 → 本折叠 → 派发
       // 侧覆写 / taskSpec 二次咨询 / resume 重盖章三个消费点）。
       rebuildRunOverride: async (runId) => {
-        // [F1-18] 负缓存命中（已扫无覆盖）直接返回空，不再 scanRunEvents 重扫——
+        // [F1-18] 负缓存命中（已扫无覆盖）直接返回空，不再 scanRunLog 重扫——
         // 从未切换过的 run 每次派发都经此处，重扫是派发热路径的重复运行日志 I/O。
         // 负缓存只短路运行日志重扫：切换发生时 setModelOverride 写内存表在前，
         // getModelOverride 内存命中先于本函数，负缓存不遮蔽任何内存写。
         if (this.overrideRebuildNegativeCache.has(runId)) return undefined;
         const scan = await scanRunLogWithReadStatus(runId);
-        const folded =
-          scan.format === "wf2"
-            ? latestWorkflow2ModelOverride(scan.events)
-            : latestModelOverride(scan.events);
+        const folded = latestWorkflow2ModelOverride(scan.events);
         if (folded === undefined) {
           // wf2 读失败 ≠ 合法空流（运行日志损坏/IO 故障）：不登记负缓存，下次派发
-          // 重扫自然重试——防止瞬态读故障把该 run 的覆盖重建永久短路。legacy 分支
-          // 读失败直接上抛，同样走不到登记。
+          // 重扫自然重试——防止瞬态读故障把该 run 的覆盖重建永久短路。
           if (!scan.readOk) return undefined;
           // 空载登记（成功读取且确认无覆盖）：后续派发不再重扫该 run 的运行日志。
           this.overrideRebuildNegativeCache.add(runId);

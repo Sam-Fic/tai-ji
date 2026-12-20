@@ -12,7 +12,7 @@
  *
  * 读取语义 = 尾向扫描首条命中即权威值：两域 fold 对覆盖帧都是「后写整替、无清除帧」
  * （subagent-events.ts applySubagentEvent 的 modelOverride case / run-events.ts
- * latestModelOverride 单点注释）——最新一条覆盖帧 ≡ fold 槽位终值，构造性等价。
+ * latestWorkflow2ModelOverride 单点注释）——最新一条覆盖帧 ≡ fold 槽位终值，构造性等价。
  *
  * 读取形态 = 尾块倒序（subagent-model-switch U1 确立的成本口径：详情载荷
  * 组装路径的同步尾读；live 帧发布受水位 diff 门控非高频）。pi session 侧的同款

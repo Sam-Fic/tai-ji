@@ -339,7 +339,7 @@ export interface RunResumedEvent extends EventEnvelope { // oe-exempt:20260929:f
  * `provider/modelId`，读取面按同语法拆回）。thinkingLevel 仅在用户切换时显式选择
  * 档位才记录（§6.2：缺席时下一回合档位按现役候选链对新模型完整裁决）。
  *
- * 折叠语义（消费面单点 latestModelOverride）：生效覆盖值 = 最新一条，覆盖旧覆盖
+ * 折叠语义（消费面单点 latestWorkflow2ModelOverride）：生效覆盖值 = 最新一条，覆盖旧覆盖
  * 值不叠加（设计不变量 2：至多一个用户覆盖值）。
  */
 export interface WorkflowModelOverride { // oe-exempt:20261023:framework:载荷契约接口（自 orchestration/run-events.ts 搬迁，单实现常态）
@@ -475,7 +475,7 @@ type DistributiveOmit<T, K extends keyof never> = T extends unknown ? Omit<T, K>
  *      直写理由，写序 = run-resumed 转移之后、接管之前，失败走接管回滚围栏）。
  * 引擎侧事件经既有 run 事件通道上报后由写点写入记录，引擎不直接写运行日志。类型层
  * 无法约束调用方，该约束由实装与守卫共同保证。写点登记三处保持一致：本接口
- * append 方法级注释 + run-event-log.ts scanRunEvents 读面注释。
+ * append 方法级注释 + run-event-log.ts 读面注释。
  */
 export interface RunEventLog { // oe-exempt:20261023:framework:载荷契约接口（自 orchestration/run-events.ts 搬迁，单实现常态）
   /**
@@ -486,7 +486,7 @@ export interface RunEventLog { // oe-exempt:20261023:framework:载荷契约接�
    * 携带 runId，目标文件定位不依赖事件形态。
    *
  * 单写者约束（[F1-17] 裁决后形态——合法写点三处，与接口头注 / run-event-log
- * .ts scanRunEvents 读面注释三处一致）：合法调用方 = terminal-actions 的
+ * .ts 读面注释三处一致）：合法调用方 = terminal-actions 的
  * dispatchRunTrigger（唯一投递入口——活体链与经 interruptRun /
  * settleRunAccounting 的收编冷路径都经它；resume 的复活转移由 resume-run 在锁
  * 段内经同一入口投递）+ terminal-actions.appendTransition 的运行日志.append

@@ -2,7 +2,7 @@
 //
 // wf2 兼容读/写层回归锚（v0.13.13 workflow run log 唯一事实源）：
 //   ① 统一读面 scanRunLog：wf2 runId → workflow run log（保守空读，不抛派发主链）；
-//      旧 runId → 旧 `.record.jsonl` scanRunEvents 语义不变；
+//      非 wf2 runId → 合法空流（旧 `.record.jsonl` 读面已随 Batch 3b 退役）；
 //   ② 折叠：latestWorkflow2ModelOverride（最后一条 model.overridden）/
 //      findWorkflow2RunSettledEvent；
 //   ③ assertRunNotTerminalForSwitch：wf2 run.settled 存在即按已终局拒绝；
@@ -46,8 +46,7 @@ import {
   workflowRunLogPathIn,
   type PendingEvent,
 } from "../../../workflow2/storage/run-log-store.ts";
-import { createRunEventLog, scanRunLog, setRunEventLogDirForTest } from "../run-event-log.ts";
-import { findWorkflow2RunSettledEvent, latestWorkflow2ModelOverride } from "../run-event-log.ts";
+import { findWorkflow2RunSettledEvent, latestWorkflow2ModelOverride, scanRunLog } from "../run-event-log.ts";
 import { findRunSettlementEvidence } from "../run-state-evidence.ts";
 
 const DESCRIBE_SUFFIX = INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : "";
@@ -67,7 +66,6 @@ beforeEach(() => {
 
 afterEach(() => {
   clearPiWorkflowMainSessionId();
-  setRunEventLogDirForTest(undefined);
   if (originalDataDir === undefined) delete process.env.TAIJI_AGENT_DATA_DIR;
   else process.env.TAIJI_AGENT_DATA_DIR = originalDataDir;
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
@@ -105,48 +103,26 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       await seedWf2RunLog(RUN_ID, [{ type: "model.overridden", provider: "p", modelId: "m", thinkingLevel: "high" }]);
 
       const scan = await scanRunLog(RUN_ID);
-      expect(scan.format).toBe("wf2");
-      if (scan.format !== "wf2") return;
       expect(scan.events.map((e) => e.type)).toEqual(["run.created", "model.overridden"]);
 
       const missing = await scanRunLog("wf2-1700000000000-0000000000ff");
-      expect(missing).toEqual({ format: "wf2", events: [] });
+      expect(missing).toEqual({ events: [] });
 
       clearPiWorkflowMainSessionId();
       const unbound = await scanRunLog(RUN_ID);
-      expect(unbound).toEqual({ format: "wf2", events: [] });
+      expect(unbound).toEqual({ events: [] });
     });
 
     it("scanRunLog：损坏的 wf2 运行日志返回空数组（保守，不抛派发主链）", async () => {
       const path = workflowRunLogPathIn(wf2RunsDir(), RUN_ID);
       mkdirSync(wf2RunsDir(), { recursive: true });
       writeFileSync(path, '{"v":1,"seq":1,"ts":1,"type":"run.logged"}\n', "utf8"); // 首事件非 run.created → 硬拒
-      await expect(scanRunLog(RUN_ID)).resolves.toEqual({ format: "wf2", events: [] });
+      await expect(scanRunLog(RUN_ID)).resolves.toEqual({ events: [] });
     });
 
-    it("scanRunLog：旧 runId 仍走旧 scanRunEvents（旧子代理流语义不变）", async () => {
-      const legacyDir = join(dir, "legacy-run-log");
-      mkdirSync(legacyDir, { recursive: true });
-      setRunEventLogDirForTest(legacyDir);
-      const legacyRunId = "wf-1700000000000-legacy";
-      const runLog = createRunEventLog(legacyDir);
-      await runLog.append(legacyRunId, {
-        type: "run-created",
-        runId: legacyRunId,
-        workflowName: "legacy-demo",
-        argsSummary: "{}",
-        ts: 1,
-      });
-      await runLog.append(legacyRunId, {
-        type: "model-override",
-        model: { provider: "p", modelId: "m" },
-        ts: 2,
-      });
-
-      const scan = await scanRunLog(legacyRunId);
-      expect(scan.format).toBe("legacy");
-      if (scan.format !== "legacy") return;
-      expect(scan.events.map((e) => e.type)).toEqual(["run-created", "model-override"]);
+    it("scanRunLog：非 wf2 runId（旧 .record.jsonl 形态已退役）→ 合法空流", async () => {
+      const scan = await scanRunLog("wf-1700000000000-legacy");
+      expect(scan).toEqual({ events: [] });
     });
 
     it("latestWorkflow2ModelOverride：取最后一条 model.overridden（provider/modelId/thinkingLevel/ts）", async () => {
@@ -155,7 +131,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         { type: "model.overridden", provider: "p2", modelId: "m2" },
       ]);
       const scan = await scanRunLog(RUN_ID);
-      if (scan.format !== "wf2") return;
       const folded = latestWorkflow2ModelOverride(scan.events);
       expect(folded).toMatchObject({ model: { provider: "p2", modelId: "m2" } });
       expect(folded?.thinkingLevel).toBeUndefined();
@@ -197,7 +172,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       writeFileSync(corruptPath, "{broken\n", "utf8");
       expect(findRunSettlementEvidence(wf2RunsDir(), corruptRunId)).toEqual({ kind: "running" });
 
-      // 旧格式分支行为不变：无运行日志/manifest → missing
+      // 非 wf2 runId（旧 .record.jsonl 形态已退役，读面收缩后视同不存在）→ missing
       expect(findRunSettlementEvidence(wf2RunsDir(), "wf-old-missing")).toEqual({ kind: "missing" });
     });
   },

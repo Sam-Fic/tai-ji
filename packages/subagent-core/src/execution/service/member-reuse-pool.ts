@@ -30,7 +30,7 @@
 //   构造性承接）。
 //
 // 子代理读通道经 MemberReusePoolIo 注入（生产装配 = terminal-actions 的
-// scanRunEvents——运行日志单写者纪律：读侧不自建运行日志实例绕过 no-op 测试防线）。
+// scanRunLog——运行日志读面单源，不自建运行日志实例）。
 // 本模块不 import worker-message-pump / terminal-actions（消费方反向 import 本模块
 // 做收尾清空接线，双向直依赖会成环；编排侧导入侧直连本模块）。
 //
@@ -51,7 +51,7 @@ export type MemberReuseScanEvent = WorkflowRunEvent | Workflow2RunEvent;
 /**
  * 子代理读注入点（[D6] 收窄：原 appendEvent 通道随 member-pool 词表成员删除——
  * 绑定写入归 agent-started 事件，由 pump dispatchAgentCall 链承载，不经本注入点）。
- * 生产装配在消费方（workflow-dispatch / terminal-actions 的 scanRunEvents 组装）。
+ * 生产装配在消费方（workflow-dispatch 的 scanRunLog 组装）。
  */
 export interface MemberReusePoolIo { // oe-exempt:20260927:framework:复用绑定 ports IO 契约（子代理读侧）——生产实现经 terminal-actions 单源，测试 fake 为第二变体
   /** 顺序扫描某 run 的全部事件（fold 重建的读通道；wf2 兼容读层返回 wf2 事件形状）。 */

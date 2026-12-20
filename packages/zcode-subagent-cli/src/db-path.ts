@@ -11,7 +11,7 @@
 //
 // 路径单一来源纪律（不变量 2）：spawn env 的 ZCODE_SESSION_DB_PATH 值、后续
 // handle.sessionRef.dbPath 与两读取站点的白名单集合，全部由本模块两个构造函数
-// 产出，禁止任何消费方手拼字面量（与 resolvePoolDir 同款纪律）。构造函数的路径
+// 产出，禁止任何消费方手拼字面量（与 `resolvePoolDir` 同款纪律）。构造函数的路径
 // 段常量同源自 @zhushanwen/subagent-engine-sdk zcode-db-paths.ts（跨侧契约根，
 // 与 runtime 读侧 import 同一常量——非本包私有重声明）。
 
@@ -27,12 +27,9 @@ import {
  * 隔离会话库绝对路径（单一构造函数，唯一权威）：
  * `<engineDataDir>/engines/zcode/session-db/db.sqlite`。
  *
- * 选址在引擎事件流水分组目录之外（不落 `engines/zcode/shared/`——[池抽象降级
- * 2026-09-13] 后那是引擎事件流水固定分组目录，清理机制 = `cleanupExpiredEngineArtifacts`
- * 的 mtime TTL，refs 计数/deletePoolNativeState 已删，设计 D1/F11）；引擎事件流水
- * 路径不变（磁盘字面量仍为 `engines/zcode/shared/journal-<subagentId>.jsonl`，保持旧名）。
- * `cleanupExpiredEngineArtifacts` 会把 `engines/<engineId>/` 下每个子目录枚举，
- * `session-db/` 中的 `db.sqlite*` 不匹配任何删除条件（GC 检查 = 验收场景 A9）。
+ * 选址在 `engines/zcode/` 下独立子目录（`session-db/`），与任何引擎分组目录同父不同名
+ * ——目录级分离（设计 D1/F11）；引擎事件流水已退役（宿主侧写链/清扫段均已删，残余由
+ * 一次性 purge 清理），隔离库不存在被引擎产物清理误扫的面。
  *
  * @param engineDataDir 引擎数据目录（`deps.engineDataDir()`；禁硬编码，一律由入参推导）
  */

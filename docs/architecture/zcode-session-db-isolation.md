@@ -186,7 +186,7 @@ ZCode GUI 左侧边栏会话列表 ← 用户看到「凭空多出来的会话�
 | F8 | 当前 taiji 已产生 50 条 zcode 会话（今日 10:34–13:17），全在宿主库；这 50 条**当前 0 条**在索引里——因为所在三个 worktree 不在 GUI workspace 列表 | 双库交叉 + `recentProjects` 对比 | 【实测】 |
 | F9 | 每条会话额外触发 1 次标题生成模型调用（50 条会话 → 50 条 `session_title` 用量行，37.8k input / 898 output tokens） | `model_usage` 统计 | 【实测】 |
 | F10 | 引擎**无删除会话 RPC**（24 个 `session/*` 方法里没有 delete/archive），`session/close` 只回收内存，SQLite 行保留 | engine 协议方法表盘点 + zsw 残留清理设计 | 【实测】 |
-| F11 | **池目录删除器会删池内一切非 运行日志 条目**（含 `db.sqlite*`）：`deletePoolNativeState`（`pool-manager.ts:378`，定义行）由 `releasePoolRef`（`:181`）与 `cleanupExpiredPoolRefs`（`:234` 定义 → `:284` 删除调用点）触发；当前休眠（`acquirePool` 生产零调用方），但**不是设计保证** | `packages/subagent-core/src/execution/engine/common/pool-manager.ts:13-18/181/234/378`（行号 2026-09-13 复核） | 【实测】 |
+| F11 | **原池目录删除器会删池内一切非 运行日志 条目**（含 `db.sqlite*`）——该删除器与引擎分组目录清扫段已随引擎事件流水退役删除（Batch 3a），现行无任何自动清理引擎分组目录的机制 | —（机制已删，无源码锚点） | 【实测】 |
 | F12 | 生产 GUI 详情页的①级读**不经过** core 壳侧 `EnginePort.read()`：链路为 `session-records.ts:313 → readEngineSubagentHistory → readSubagentHistoryMessages → session-view-service.ts:473 → readZcodeNativeTier(:161 白名单)`；`EnginePort.read()`（`zcode-engine.ts:889`）在本仓**无生产调用方**（成文时点实测）。**v12 实态（W11 协议化后）**：runtime ①级读改经 `registerNativeSessionReader` 协议 read（`subagent-engine-history.ts:229`）——①级放行判定内聚引擎包 `zcode-engine.ts` `read()`（:921，白名单集合判定 :936），两条链路同判同源；`readZcodeNativeTier` 符号已不存在（行号 2026-09-13 复核） | 全仓 `rg '\.read\('` + 上述链路逐跳 read；v12 实态 = `registerNativeSessionReader` / `zcode-engine.ts:921` 逐跳 read（2026-09-09，行号 09-13 复核） | 【实测】 |
 
 ### 2.4 影响面量化（改造前）
@@ -338,10 +338,9 @@ pi 扩展进程（taiji）/ zsw CLI 进程
    zcode.cjs app-server（常驻；连接/会话/事件语义零变化）
       │ ② 会话行落**隔离库**（我们独占；任务间 WAL 并发同前）
       ▼
-   <engineDataDir>/engines/zcode/session-db/db.sqlite     ← 运行日志分组目录之外（`cleanupExpiredEngineArtifacts`
-                                                         [池抽象降级后更名，原 cleanupExpiredPoolRefs] 会把
-                                                         `engines/<id>/*` 每个子目录**枚举**，但 db.sqlite*
-                                                         不匹配任何删除条件——由 A9 断言，见 D4）
+   <engineDataDir>/engines/zcode/session-db/db.sqlite     ← 引擎分组目录之外独立子目录（引擎事件流水
+                                                         清扫段已随 Batch 3a 退役，无自动清理机制触达
+                                                         session-db/——结构断言见 A9，见 D4）
       │ ③ handle.sessionRef.dbPath = 隔离库绝对路径（运行中回填 + 终态 handle 同源）
       ▼
    读取链（两条独立白名单，均需放行隔离路径）
@@ -428,14 +427,10 @@ pi 扩展进程（taiji）/ zsw CLI 进程
 - **重审触发条件**：隔离库 > 2GB，或最早行龄 > 90 天，或用户报告磁盘异常 → 启动 TTL 清理（W6，**预期 ≈45 天内就绪**——先就绪再触发，不再是硬 T+2 周）。
 - **显式判定**：**可接受**（首期不做自动删除）。依据：量级可控 + 我们独占 + 通道明确。
 - **禁止**：运行期删除隔离库文件（在途会话句柄会失效，D6 E3 已按事实改写）。
-- **与运行日志 TTL 清理的边界（措辞与实装对齐，作用域已限定；[池抽象降级 2026-09-13] 后口径）**：隔离库**不在运行日志分组目录内**；`cleanupExpiredEngineArtifacts`
-  （`pool-manager.ts`，[池抽象降级] 更名自 `cleanupExpiredPoolRefs`，refs 引用计数机制已删）把
-  `engines/<engineId>/` 下**每个子目录**都遍历，`session-db/` 因此会被当作「伪分组」枚举。
-  对 `db.sqlite*`：**不匹配任何删除条件**（清理目标只有引擎事件流水旧名族文件与池时代 `refs.json` 残留）。
-  **但作用域仅限 `db.sqlite*`**：若该目录内出现超龄引擎事件流水旧名族文件，会被当孤儿产物删。
-  实践不可达（无代码往该目录写运行日志），但这是**隐式假设**，不是结构保证
-  → 由 **A9 检查测试**（core `pool-manager.test.ts` + 引擎包 `zcode-session-db-pool-gc.test.ts`
-  枚举/结构断言）固定。
+- **与引擎产物清理的边界**：隔离库位于 `engines/zcode/session-db/`，与任何引擎分组目录
+  （`engines/zcode/<group>/`）**目录级分离**——引擎事件流水退役后宿主侧清扫段已删，
+  现行不存在枚举/清理 `engines/<engineId>/` 子目录的机制。结构前提由引擎包
+  `zcode-session-db-pool-gc.test.ts` 的目录级分离断言固定（A9）。
 
 #### D5 明确不动的面（防实施者过度扩展）
 
@@ -694,9 +689,8 @@ WHERE u.task_type='interactive'
 3. **白名单封闭**：①级读取只放行 `zcodeDbPathAllowlist(dataDir)` 集合内的精确绝对路径。
 4. **存量零迁移**：改造不修改、不删除任何既有 record 与宿主库行（清理是独立通道 D7，需用户授权）。
 5. **失败不静默**：隔离库不可用时任务显式失败（不回落写宿主库——回落会让污染静默复活）。
-6. **隔离库不在运行日志分组目录内**：`zcodeSessionDbPath()` 的结果不在 `resolvePoolDir(dataDir,'zcode','shared')` 之下；
-   TTL 扫描（`cleanupExpiredEngineArtifacts`，[池抽象降级] 更名）会**枚举** `session-db/`，但 `db.sqlite*` 不匹配任何删除条件
-   （运行日志名条目除外——实践不可达）——由 A9 经公共 API + 枚举断言。
+6. **隔离库不在引擎分组目录内**：`zcodeSessionDbPath()` 的结果不在 `resolvePoolDir(dataDir,'zcode','shared')` 之下；
+   两者同父不同子（目录级分离）——由 A9 结构断言固定（引擎产物清扫段已随引擎事件流水退役删除，现行无自动清理机制触达隔离库）。
 
 ---
 
@@ -715,7 +709,7 @@ WHERE u.task_type='interactive'
 | A6 | 并发与崩溃 | 并发 3 个任务；运行中 `kill -9` app-server | 3 个会话各归各（隔离库行数 = 3）；在途任务失败、下一任务自动重建 | G2 |
 | A7 | 无宿主残留 | A1–A6 后统计宿主库新增行 | 宿主库新增 subagent 行 = 0（判定方法：以 A1–A6 的 record sessionId 为白名单查宿主库）；`tasks-index` 无新增任务 | G1/G5 |
 | A8 | 失败路径 | ①隔离库父目录 `chmod 000`；②运行期 unlink `db.sqlite*`（主文件 + `-wal`/`-shm`，按 E3 事实核验） | ①任务显式失败且错误含路径与恢复指引，**宿主库零新增**；②在途会话数据落已 unlink inode、重启后自动重建新库、旧 record 降 outcome-only（内容历史不可回放，summary 占位可见） | D6 |
-| A9 | 池 GC 检查（反向不变量，**经公共 API + 枚举断言**）[池抽象降级 2026-09-13 修订：`acquirePool`/`releasePoolRef`/refs 机制已删，现行形态 = core `pool-manager.test.ts` 的 `cleanupExpiredEngineArtifacts` 超龄 db.sqlite 不删断言 + 引擎包 `zcode-session-db-pool-gc.test.ts` 结构检查（隔离库与任意分组目录双向前缀分离 / db 文件名族与运行日志名族不相交）] | 原规格（历史）：`dataDir=mkdtempSync()` 下写入隔离库三件套后经 `acquirePool`+`releasePoolRef`+`cleanupExpiredPoolRefs` 断言不删；现行等价断言经 `cleanupExpiredEngineArtifacts(dataDir, 0)` 触达 | ①隔离库三件套**字节不变**；②目录级分离结构断言；③运行日志分组目录内可清理条目清空后目录回收、`db.sqlite*` 目录保留 | 不变量 6 |
+| A9 | 隔离库目录级分离结构检查（引擎产物清扫段已随引擎事件流水退役删除；现行断言面 = 引擎包 `zcode-session-db-pool-gc.test.ts` 结构检查：隔离库与任意分组目录双向前缀分离、`session-db` 目录名固定） | 目录级结构断言（纯路径函数，无落盘） | ①隔离库不在任何分组目录之内、不反向包含；②`session-db` 与分组目录同父不同名 | 不变量 6 |
 | A10 | 存量零迁移（反向不变量） | 改造前后对比宿主库行数 / 既有 record 文件 | 宿主库行数与 record 内容**逐字节不变**（除新会话）；无任何自动删除 | 不变量 4 |
 | A11 | 存量行清理通道（W5） | 用 D7 规格对自身 record 白名单做 dry-run → **先在 ZCode GUI 打开含我们会话的 worktree**（让索引侧有可观测行）→ 停机窗口执行 | **四数报告 + 删除集 == 参照 SQL 结果**（白名单总数 / 白名单∩宿主库 / 派生删除集 / 删除集总数）；**I2 时间戳交叉验证全部通过**（无一条中止）；**I3/I3b 无命中**；**反向 fixture 两条**（混入用户 `fork` id → 中止；混入普通用户 interactive+generated 且时间戳差数小时 id → 必须中止）；**无确认参数且非 TTY → 拒绝**；`--confirm-count` 错值 → 拒绝；**确认凭证落盘且与删除集总数匹配**；**索引侧归零** + 预检命中项两侧同时剔除并报告 + 索引删除失败时残留清单落盘、补删后归空；执行后宿主库 11 表 + `input_history` + 派生行零残留；SET NULL 修改行数与 FK 失败中止记录（若发生）已报告。**实现级步骤与 fixture 由代码承载（原 impl-plan §2.5/§7.2 已删除，git 可追溯；入口 = `scripts/zcode-session-db-cleanup.mjs` 及其测试）** | G5 |
 | A12 | 伴生写侧登记准确性（反向不变量） | A1–A6 后 diff `~/.zcode/` 增量（排除已知 GUI 面 `v2/tasks-index.sqlite`、`v2/telemetry-state.json` 与第二宿主 `zsw/`） | 增量面与 §2.4.1 表列出的面一致（无未登记的新写侧）；若出现未登记项 → 回写登记表并重审判定 | 已接受代价登记 |
@@ -723,7 +717,7 @@ WHERE u.task_type='interactive'
 **探针挂钩**（随代码落地）：
 ① 单元：spawn env 含 `ZCODE_SESSION_DB_PATH` 且等于 `zcodeSessionDbPath(engineDataDir)`，且不含 `ZCODE_SESSION_DB`；
 ② 单元：run 应答 `handle.data.sessionRef`（回合锚回填源）与终态 handle 的 `dbPath` 相等；两站点白名单集合成员判定一致；
-③ 单元：运行日志 TTL 清理检查（A9，[池抽象降级] 后经 `cleanupExpiredEngineArtifacts` 公共 API + 引擎包结构断言）；
+③ 单元：隔离库目录级分离结构检查（A9，引擎包结构断言）；
 ④ 集成（fake-server）：create 事件后断言 fake 侧收到的 env 含隔离路径；
 ⑤ 真机：A1/A2/A3 各跑一次（本设计成文时已用探针 `probe2.mjs` 预验证 F1/F2；E3 的「运行期删除」行为
    需在实施期补一条真机探针，观测「unlink 后写入 + 重启后新库」实际形态）。

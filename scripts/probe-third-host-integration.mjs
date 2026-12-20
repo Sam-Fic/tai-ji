@@ -12,7 +12,7 @@
 //   S5① 列 agents        —— discoverAgents（tmp fixture agentDir）
 //   S5② run workflow      —— normalizeWorkflowRef + loadWorkflowScriptByPath
 //                             （内置 review-fix-loop.js，断言 @pi-meta parameters 参数解析）
-//   S5③ 崩溃恢复          —— recoverCrashedRuns（kill -9 模拟：createRunEventLog
+//   S5③ 崩溃恢复          —— recoverCrashedRuns（kill -9 模拟：wf2 run log 落盘
 //                             落 run-created + agent-started 帧构造 running 残留 →
 //                             宿主子代理 fold loadAll → recover 中断收编，断言
 //                             interrupted 暂停态 + run-interrupted 帧 + hooks 回调

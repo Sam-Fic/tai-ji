@@ -38,7 +38,7 @@ import { assertModelInCatalog } from "../../shared/model-catalog.ts";
 // [D3 协议版 P6] armed 回执登记投递（runId 键入口；observedEvent 消费点）。value
 // import 方向 execution/service → orchestration/pump：pump 的传递闭包（persistence/
 // assembly/orchestration 内部）不 import execution/service，无循环。
-// [U4 → D15/D6 → D1 Class C 第 3 步] scanRunEvents 直连持久化层（运行日志目录解析
+// [U4 → D15/D6 → D1 Class C 第 3 步] scanRunLog 直连持久化层（运行日志目录解析
 // 集群随「目录解析是持久化策略」一并迁 execution/persistence/run-event-log.ts），
 // 供成员复用绑定的子代理读注入点（MemberReusePoolIo 生产装配）——读侧仍单源，
 // 写侧单写者纪律（唯一写者 = orchestration/terminal-actions）不变。本 import 即
@@ -207,7 +207,7 @@ export interface WorkflowDispatchDeps {
   readonly getModelOverride: (key: string) => ModelOverride | undefined;
   /**
    * [subagent-model-switch §6.2 读取规则 / §7.4] workflow 域覆盖的 miss 重建通道
-   * （主 agent 重启后首次派发：内存表 miss → run 事件流折叠产物，latestModelOverride
+   * （主 agent 重启后首次派发：内存表 miss → run 事件流折叠产物，latestWorkflow2ModelOverride
    * 单点——U4a 运行日志覆盖事件的派发侧消费方；resume 不带参数也吃持久化覆盖的
    * 管线终点）。命中后由装配方回填内存表（回填与折叠同点完成，后续派发内存命中
    * 不再读运行日志）。异步 = 折叠需读 run 事件流文件。
@@ -224,13 +224,13 @@ export class WorkflowDispatch {
 
   /**
    * [U4 → D6 → D1 Class C] 成员复用绑定的子代理读注入点（本聚合单点装配；scan 经
-   * persistence/run-event-log 的 scanRunEvents 同源解析，不自建运行日志实例）。
+   * persistence/run-event-log 的 scanRunLog 同源解析，不自建运行日志实例）。
    * append 通道随 [D6] 绑定消解删除——绑定随 agent-started 事件写入（pump
    * dispatchAgentCall 链），登记收尾只改内存（member-reuse-pool.registerMemberRecord）。
    */
   private readonly memberReusePoolIo: MemberReusePoolIo = {
     scanEvents: async (runId) => {
-      // 按 runId 形态分流（wf2 读 workflow run log；旧 runId 保持原 scanRunEvents 语义）。
+      // 读面 = workflow2 run log（统一保守读；非 wf2 runId 回合法空流）。
       const scan = await scanRunLog(runId);
       return scan.events;
     },

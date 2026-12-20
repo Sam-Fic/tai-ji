@@ -5,7 +5,7 @@
 // 设计决策（C-ext-15 同源推导要求单源）：engines 根锚定 getDataDir() 顶层。
 //
 // 本文件路径是 core package.json exports `./engine/paths` 子入口的解析目标，
-// 不可移动/删除（semver 面无损）；core 内消费方（pool-manager / routing 测试）import
+// 不可移动/删除（semver 面无损）；core 内消费方（routing 测试等）import
 // 路径保持不变。
 
 export {

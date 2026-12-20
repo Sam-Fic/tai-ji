@@ -1,14 +1,10 @@
 // src/__tests__/engine-artifact-gc.test.ts
 //
-// 锁定引擎事件流水产物 TTL 回收包装的边界（数据安全风险）：
-//   - cleanupEngineArtifacts：30 天 TTL 生效（超龄 `journal-*.jsonl` 回收、未到期保留、
-//     不可清理名（如 zcode session-db 的 db.sqlite）零触碰——删除判据细节由
-//     pool-manager.test.ts 深度覆盖，本文件锁包装层接线）
-//   - engines 根不存在 / dataDir 解析失败不外抛（best-effort）
+// 锁定引擎产物 TTL 回收包装的边界（数据安全风险）：
+//   - cleanupEngineArtifacts：worktree .patch 孤儿清扫（仅 *.patch 按 mtime TTL，
+//     级联领地 .jsonl / sidecar 零触碰）；存储树根不存在 / dataDir 解析失败不外抛
+//     （best-effort）
 //   - startEngineArtifactGcTimer：接线即扫一次 + 24h 复扫 + stop
-//   - worktree .patch 孤儿清扫：仅 *.patch 按 mtime TTL，级联领地
-//     （.jsonl / sidecar）零触碰；无参时清扫根走 getSessionStoreDir 缺省推导
-//     （与写侧同源——生产接线恒无参，清扫恒生效）
 //
 // 范围注记（2026-10-12 裁决）：子代理会话文件（session 存储树 subagents 域的 .jsonl /
 // sidecar / manifest / .events 族）不在本 GC 范围——回收归删主会话级联（runtime
@@ -60,21 +56,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** 在引擎事件流水目录内建一个文件（文件名用清扫目标字面量 `journal-*`），mtime 设为指定天数前。 */
-function createEngineFile(relPath: string, daysAgo: number): string {
-  const fullPath = path.join(tmpDataDir, "engines", relPath);
-  fs.mkdirSync(path.dirname(fullPath), { recursive: true });
-  fs.writeFileSync(fullPath, "{}\n", "utf-8");
-  const targetTime = Date.now() / 1000 - daysAgo * 86400;
-  fs.utimesSync(fullPath, targetTime, targetTime);
-  return fullPath;
-}
-
 /** 在 session 存储树的 <sid>/subagents/sessions 段内建一个文件（worktree .patch 落盘布局，
  *  session-store-layout-inversion D2/D3 换根后形态），mtime 设为指定天数前。 */
 const PATCH_TREE_SID = "sid-gc-patch-tree";
-function createSubagentFile(relPath: string, daysAgo: number): string {
-  const fullPath = path.join(tmpDataDir, "ext-sessions", PATCH_TREE_SID, "subagents", relPath);
+function createSubagentFile(relPath: string, daysAgo: number, sid: string = PATCH_TREE_SID): string {
+  const fullPath = path.join(tmpDataDir, "ext-sessions", sid, "subagents", relPath);
   fs.mkdirSync(path.dirname(fullPath), { recursive: true });
   fs.writeFileSync(fullPath, "patch\n", "utf-8");
   const targetTime = Date.now() / 1000 - daysAgo * 86400;
@@ -83,36 +69,7 @@ function createSubagentFile(relPath: string, daysAgo: number): string {
 }
 
 // ============================================================
-// cleanupEngineArtifacts
-// ============================================================
-
-describe("cleanupEngineArtifacts", () => {
-  it("超龄引擎事件流水产物随清理轮回收，未到期保留", () => {
-    const oldArtifact = createEngineFile(path.join("zcode", "shared", "journal-bg-1.jsonl"), 31);
-    const youngArtifact = createEngineFile(path.join("zcode", "shared", "journal-bg-2.jsonl"), 5);
-    cleanupEngineArtifacts();
-    expect(fs.existsSync(oldArtifact)).toBe(false);
-    expect(fs.existsSync(youngArtifact)).toBe(true);
-  });
-
-  it("不可清理名零触碰（zcode 隔离会话库 db.sqlite 同池共存不被误删）", () => {
-    const db = createEngineFile(path.join("zcode", "session-db", "db.sqlite"), 31);
-    cleanupEngineArtifacts();
-    expect(fs.existsSync(db)).toBe(true);
-  });
-
-  it("engines 根不存在时不抛（从未落引擎事件流水 = 无可清理）", () => {
-    expect(() => cleanupEngineArtifacts()).not.toThrow();
-  });
-
-  it("dataDir 解析失败不外抛（未配置宿主服务 = best-effort 吞掉）", () => {
-    dataDirHolder.throwOnCall = true;
-    expect(() => cleanupEngineArtifacts()).not.toThrow();
-  });
-});
-
-// ============================================================
-// worktree .patch 孤儿清扫（无条件执行；文件头范围声明 2）
+// cleanupEngineArtifacts: worktree patch sweep
 // ============================================================
 
 describe("cleanupEngineArtifacts: worktree patch sweep", () => {
@@ -136,6 +93,11 @@ describe("cleanupEngineArtifacts: worktree patch sweep", () => {
 
   it("传 dataDir：存储树根不存在不抛（从未有过会话 = 合法空态）", () => {
     expect(() => cleanupEngineArtifacts(tmpDataDir)).not.toThrow();
+  });
+
+  it("dataDir 解析失败不外抛（未配置宿主服务 = best-effort 吞掉）", () => {
+    dataDirHolder.throwOnCall = true;
+    expect(() => cleanupEngineArtifacts()).not.toThrow();
   });
 
   it("不传 dataDir：清扫根经 resolveSessionStoreBase（getEngineDataDir 通道）推导，超龄 .patch 仍回收", () => {
@@ -167,7 +129,7 @@ describe("startEngineArtifactGcTimer", () => {
   it("接线即立即扫一次（不等第一个复扫点）", () => {
     vi.useFakeTimers();
     try {
-      const old = createEngineFile(path.join("pi", "shared", "journal-timer-startup.jsonl"), 31);
+      const old = createSubagentFile("sessions/feat-timer-startup.patch", 31, "sid-gc-timer");
       const stop = startEngineArtifactGcTimer();
       stop();
       expect(fs.existsSync(old)).toBe(false);
@@ -176,12 +138,12 @@ describe("startEngineArtifactGcTimer", () => {
     }
   });
 
-  it("24h 复扫清理接线后新出现的超龄引擎事件流水产物；未到复扫点不清理", () => {
+  it("24h 复扫清理接线后新出现的超龄 .patch；未到复扫点不清理", () => {
     vi.useFakeTimers();
     try {
       const stop = startEngineArtifactGcTimer();
-      // 接线后新出现的超龄引擎事件流水产物：复扫点前保留
-      const pending = createEngineFile(path.join("pi", "shared", "journal-timer-pending.jsonl"), 31);
+      // 接线后新出现的超龄 .patch：复扫点前保留
+      const pending = createSubagentFile("sessions/feat-timer-pending.patch", 31, "sid-gc-timer");
       vi.advanceTimersByTime(RESWEEP_INTERVAL_MS - 1);
       expect(fs.existsSync(pending)).toBe(true);
       // 到 24h 复扫点 → 清理
@@ -198,7 +160,7 @@ describe("startEngineArtifactGcTimer", () => {
     try {
       const stop = startEngineArtifactGcTimer();
       stop();
-      const late = createEngineFile(path.join("pi", "shared", "journal-timer-after-stop.jsonl"), 31);
+      const late = createSubagentFile("sessions/feat-timer-after-stop.patch", 31, "sid-gc-timer");
       vi.advanceTimersByTime(3 * RESWEEP_INTERVAL_MS);
       expect(fs.existsSync(late)).toBe(true);
     } finally {

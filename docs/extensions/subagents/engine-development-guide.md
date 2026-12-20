@@ -283,7 +283,7 @@
 
 | 落点 | 义务 |
 |---|---|
-| `engines/<id>/shared/`（存量池时代兼容目录） | 固定分组（SDK `SHARED_POOL_KEY`）仅用于 zcode `read` 旧相对 dbPath 锚定兼容；[引擎事件流水退役] 写链已删，存量 `run-log-*.jsonl` 由 `pool-manager.ts` `cleanupExpiredEngineArtifacts` 按 30 天 mtime TTL 过渡清扫（purge 批后清扫段退役）——引擎不得自建第二套清理 |
+| `engines/<id>/shared/`（存量池时代兼容目录） | 固定分组（SDK `SHARED_POOL_KEY`）仅用于 zcode `read` 旧相对 dbPath 锚定兼容；宿主侧引擎事件流水已退役（写链删除 + 残余一次性 purge），引擎不得往此目录写 |
 | 会话库隔离模式（zcode 先例） | spawn env 覆写 `ZCODE_SESSION_DB_PATH` + 清空别名键；路径单一来源 `zcodeSessionDbPath()`（`<engineDataDir>/engines/zcode/session-db/db.sqlite`）；与 GUI 引擎库分离（约束 C-ext-20，[zcode-session-db-isolation.md](../../architecture/zcode-session-db-isolation.md)）。隔离条目 TTL sweep 引擎侧（C-data-22：30 天同窗 / 活跃豁免集 / 进程级 24h 节流，`zcode-engine.ts:720-729`） |
 | 新增写侧登记义务 | 引擎新增任何磁盘写侧必须显式登记清理通道，或登记「无清理可接受」判定及理由。先例（设计 4（schemaEnforcement 升级，已裁决未实施）裁决）：`mcp/` 脚本目录——单文件恒覆盖、内容随包版本、无累积增长 → 「无清理通道」判定可接受 |
 

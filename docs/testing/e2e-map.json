@@ -8676,25 +8676,28 @@
   },
   {
    "id": "E2E-RECORD-07",
-   "summary": "引擎产物清扫（engine-artifact-gc + pool-manager 残留清扫）：journal-* 旧字面量目录清扫谓词与过期窗口（L1 mock 批，TAIJI_TEST_INTEGRATION 门控）",
+   "summary": "一次性幂等 purge 脚本：引擎事件日志残留与 legacy .record.jsonl 清理（按 dataDir 幂等删，dry-run 支持；临时迁移工具，跑完即删）",
    "scope": [
-    "packages/subagent-core/src/execution/persistence/engine-artifact-gc.ts",
-    "packages/subagent-core/src/execution/engine/common/pool-manager.ts",
-    "packages/subagent-core/src/execution/__tests__/engine-artifact-gc.test.ts"
+    "scripts/purge-engine-event-log-residue.mjs",
+    "scripts/purge-legacy-run-record-files.mjs"
    ],
    "layer": "L1",
    "assets": [
     {
-     "kind": "spec",
-     "ref": "packages/subagent-core/src/execution/__tests__/engine-artifact-gc.test.ts"
+     "kind": "script",
+     "ref": "scripts/purge-engine-event-log-residue.mjs"
+    },
+    {
+     "kind": "script",
+     "ref": "scripts/purge-legacy-run-record-files.mjs"
     }
    ],
    "trigger": "on-diff",
    "serial": false,
-   "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/subagent-core exec vitest run src/execution/__tests__/engine-artifact-gc.test.ts",
+   "run": "node --check scripts/purge-engine-event-log-residue.mjs && node --check scripts/purge-legacy-run-record-files.mjs",
    "owner": "packages/subagent-core",
-   "authority": "docs/TEST-STRATEGY.md",
-   "note": "R2 态 + 用例级门控；B3a 退役清扫段后本条 rule 随测试一并退役。"
+   "authority": "docs/adr/decisions.md",
+   "note": "R2 态；临时迁移脚本，执行完毕后脚本本体与本条 rule 一并删除。"
   }
  ]
 }

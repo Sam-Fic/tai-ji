@@ -5,7 +5,7 @@
 // 编排本体 model-switch.ts 只依赖注入范围不持有装配实现）。
 //
 //   - assertRunNotTerminalForSwitch：run 非终局判定（§7.2 步骤①附加校验）——直读
-//     run-settled 事件判终局（findRunSettledEvent 具名单点）；
+//     run.settled 事件判终局（findWorkflow2RunSettledEvent 具名单点）；
 //   - assertRunNotRunningForSwitch：run 活跃判定（§7.2 步骤①附加校验，dmg-r2-2）——
 //     scanRunLog fold lifecycle === "running" 在零转发零写位拒绝；
 //   - persistRunOverrideForSwitch：run 级覆盖持久化（步骤③写侧）——持有者路由单写者
@@ -16,14 +16,11 @@
 
 import type { SubagentStore } from "../persistence/subagent-store.ts";
 import {
-  findRunSettledEvent,
   findWorkflow2RunSettledEvent,
-  resolveRunEventLog,
   scanRunLog,
   workflow2RunLogPathFor,
 } from "../persistence/run-event-log.ts";
 import type { ModelOverride } from "../domain/subagent-model.ts";
-import { isWorkflowRunId } from "../../workflow2/domain/ids.ts";
 import { reduce } from "../../workflow2/domain/reduce.ts";
 import { setModelOnResidentWorkflowRun } from "../../workflow2/engine/engine.ts";
 import { appendWorkflowRunLogEvent } from "../../workflow2/storage/run-log-store.ts";
@@ -43,24 +40,16 @@ export const MODEL_SWITCH_MEMBER_LIST_LIMIT = 500;
 
 /**
  * workflow run 非终局检查（§7.2 步骤①附加校验——终局 fail-fast，§7.5「run 已终局」
- * 行）。终局判法 = 直读 run-settled 事件（findRunSettledEvent 具名单点——不变量
- * 「终局 ⟺ 事件流存在 run-settled 事件」，转移表构造性保证；run-state-evidence 同款
- * 直读先例，不经编排层 fold 派生视图）。存在终局事件即拒绝，outcome 从 run-settled
+ * 行）。终局判法 = 直读 run.settled 事件（findWorkflow2RunSettledEvent 具名单点——
+ * 不变量「终局 ⟺ 事件流存在 run.settled 事件」，转移表构造性保证；run-state-evidence
+ * 同款直读先例，不经编排层 fold 派生视图）。存在终局事件即拒绝，outcome 从 run.settled
  * 事件载荷取（与 fold 的 terminalOutcome fromEvent 同源）；无终局事件 = 未终局，
  * interrupted（可 resume）/ missing 放行。磁盘扫描 IO → async，编排层步骤①
  * await（写入前拦截）。
  */
 export async function assertRunNotTerminalForSwitch(runId: string): Promise<void> {
   const scan = await scanRunLog(runId);
-  if (scan.format === "wf2") {
-    const settled = findWorkflow2RunSettledEvent(scan.events);
-    if (settled === undefined) return;
-    throw new Error(
-      `workflow run 已终局（${settled.outcome ?? "settled"}），无后续步骤可应用模型覆盖，` +
-        `不可切换（runId=${runId}）`,
-    );
-  }
-  const settled = findRunSettledEvent(scan.events);
+  const settled = findWorkflow2RunSettledEvent(scan.events);
   if (settled === undefined) return;
   throw new Error(
     `workflow run 已终局（${settled.outcome ?? "settled"}），无后续步骤可应用模型覆盖，` +
@@ -73,14 +62,13 @@ export async function assertRunNotTerminalForSwitch(runId: string): Promise<void
  * running 是确定性可判条件（scanRunLog 共享 reduce() fold 唯一权威判读），必须
  * 在步骤①（零转发零写）拒绝——拖延到步骤③写门（run_already_running）时成员已在
  * 步骤②转发、内存覆盖已写，rejected 应答与副作用矛盾，且运行日志未写、重启后覆盖
- * 丢失成员被旧 argv 压回。写门 run_already_running 保留作 ①③ 间竞态兜底。legacy
- * run（非 wf2 词表，lifecycle 判定不适用）与 wf2 保守空流（文件缺失 / 读失败）放行
- * （与 assertRunNotTerminalForSwitch 同款保守读语义；竞态由写门兜底）。磁盘扫描
- * IO → async，编排层步骤① await（写入前拦截）。
+ * 丢失成员被旧 argv 压回。写门 run_already_running 保留作 ①③ 间竞态兜底。
+ * 保守空流（文件缺失 / 读失败）放行（与 assertRunNotTerminalForSwitch 同款保守
+ * 读语义；竞态由写门兜底）。磁盘扫描 IO → async，编排层步骤① await（写入前拦截）。
  */
 export async function assertRunNotRunningForSwitch(runId: string): Promise<void> {
   const scan = await scanRunLog(runId);
-  if (scan.format !== "wf2" || scan.events.length === 0) return;
+  if (scan.events.length === 0) return;
   const view = reduce(scan.events);
   if (view.lifecycle !== "running") return;
   throw new Error(
@@ -90,52 +78,42 @@ export async function assertRunNotRunningForSwitch(runId: string): Promise<void>
 }
 
 /**
- * run 级模型覆盖持久化（setModel 步骤③写侧）：
- * - wf2 runId（isWorkflowRunId）：旧 `.record.jsonl` 运行日志已退役——持有者路由单写者
- *   （dmg-r2-1）：进程内引擎驻留 run（running / interrupted 在引擎内存表内，runtime.writer
- *   独家持 seq）先改道引擎写者（与 engine.setModel 内存分支同一写通道），仅非驻留
- *   run 落安全追加写门（进程内串行 + 跨进程锁 + 锁内重读分配 seq + lifecycle 收口——
- *   running/terminal 拒绝保留作 ①③ 竞态与跨进程形态兜底，承接的合法态 = 非驻留
- *   interrupted 预置续跑模型）；
- * - 旧 runId：既有 `.record.jsonl` 运行日志 `model-override` 事件（行为不变）。
+ * run 级模型覆盖持久化（setModel 步骤③写侧）：仅 wf2 run（isWorkflowRunId）可达——
+ * 旧 `.record.jsonl` 运行日志已随 Batch 3b 退役（写分支删除）。持有者路由单写者
+ * （dmg-r2-1）：进程内引擎驻留 run（running / interrupted 在引擎内存表内，runtime.writer
+ * 独家持 seq）先改道引擎写者（与 engine.setModel 内存分支同一写通道），仅非驻留
+ * run 落安全追加写门（进程内串行 + 跨进程锁 + 锁内重读分配 seq + lifecycle 收口——
+ * running/terminal 拒绝保留作 ①③ 竞态与跨进程形态兜底，承接的合法态 = 非驻留
+ * interrupted 预置续跑模型）。
  */
 export async function persistRunOverrideForSwitch(runId: string, override: ModelOverride): Promise<void> {
-  if (isWorkflowRunId(runId)) {
-    const runLogPath = workflow2RunLogPathFor(runId);
-    if (runLogPath === undefined) {
-      throw new Error(
-        `workflow run log path not resolvable for ${runId}: mainSessionId anchor unbound (before initSession). ` +
-          `Recovery: call setPiWorkflowMainSessionId(sid) at session_start, then retry setModel.`,
-      );
-    }
-    // 持有者路由（dmg-r2-1）：写门（锁内重读磁盘分配 seq）对进程内引擎驻留 run 追加
-    // 即第二写者（引擎 stale 内存游标下一事件必落同 seq → stream_corrupted）——驻留且
-    // 归属同源改道引擎写者，仅非驻留 run 才落磁盘写门。
-    if (
-      await setModelOnResidentWorkflowRun(
-        runLogPath,
-        runId,
-        override.ref.provider,
-        override.ref.modelId,
-        override.thinkingLevel,
-      )
-    ) {
-      return;
-    }
-    await appendWorkflowRunLogEvent(runLogPath, {
-      type: "model.overridden",
-      provider: override.ref.provider,
-      modelId: override.ref.modelId,
-      ...(override.thinkingLevel !== undefined ? { thinkingLevel: override.thinkingLevel } : {}),
-    });
+  const runLogPath = workflow2RunLogPathFor(runId);
+  if (runLogPath === undefined) {
+    throw new Error(
+      `workflow run log path not resolvable for ${runId}: mainSessionId anchor unbound (before initSession) ` +
+        `or non-workflow2 runId (legacy .record.jsonl retired). ` +
+        `Recovery: call setPiWorkflowMainSessionId(sid) at session_start, then retry setModel.`,
+    );
+  }
+  // 持有者路由（dmg-r2-1）：写门（锁内重读磁盘分配 seq）对进程内引擎驻留 run 追加
+  // 即第二写者（引擎 stale 内存游标下一事件必落同 seq → stream_corrupted）——驻留且
+  // 归属同源改道引擎写者，仅非驻留 run 才落磁盘写门。
+  if (
+    await setModelOnResidentWorkflowRun(
+      runLogPath,
+      runId,
+      override.ref.provider,
+      override.ref.modelId,
+      override.thinkingLevel,
+    )
+  ) {
     return;
   }
-  const { runLog } = resolveRunEventLog();
-  await runLog.append(runId, {
-    type: "model-override",
-    model: { provider: override.ref.provider, modelId: override.ref.modelId },
+  await appendWorkflowRunLogEvent(runLogPath, {
+    type: "model.overridden",
+    provider: override.ref.provider,
+    modelId: override.ref.modelId,
     ...(override.thinkingLevel !== undefined ? { thinkingLevel: override.thinkingLevel } : {}),
-    ts: override.setAt,
   });
 }
 
