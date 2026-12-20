@@ -3,7 +3,7 @@
  * 消息域收敛：两态派生重写帧装配）。
  *
  * 职责两面：
- * 1. **帧 DTO 装配**：内核条目 → 协议帧条目 `{clientUuid, preview, state, lane, intent}`。
+ * 1. **帧 DTO 装配**：内核条目 → 协议帧条目 `{messageId, preview, state, lane, intent}`。
  *    数据来源**必须是 handle 的派生视图** `projection()`（pending 全量 + delivered 最近
  *    50 条完整条目，内核派生视图边界）——全量视图/内部结构不进帧。state 由内核两态 +
  *    attempted/lastError 派生 wire 四态（见 frameStateOfEntry，唯一状态源 = 内核条目
@@ -84,8 +84,8 @@ function deliveryFrameEntries(projection: DeliveryEntriesProjection): DeliveryFr
 
 function toFrameEntry(entry: DeliveryEntry): DeliveryFrameEntry {
   return {
-    // wire 字段名仍 clientUuid，值 = 内核条目 id（= runtime messageId；消息域收敛）
-    clientUuid: entry.id,
+    // [消息域重构] wire 字段名已收口为 messageId（值 = 内核条目 id = runtime messageId）
+    messageId: entry.id,
     preview: deliveryPreview(entry.payload.content),
     state: frameStateOfEntry(entry),
     lane: FRAME_LANE_OF[entry.lane],

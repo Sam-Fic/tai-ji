@@ -35,16 +35,15 @@ function memOutboxStore(): SyncOutboxStorage {
 
 describe('session-message-handler-client-uuid', () => {
 /**
- * 签发入口 clientUuid 形态校验单测（P-06-03 wave-2.5：runtime WS handler 边界 fail-closed，
+ * 签发入口 messageId 形态校验单测（[消息域重构] wire 字段收口：runtime WS handler 边界 fail-closed，
  * registry isDeliveryClientId 单点谓词——裸 uuid 新单形态 + legacy `u-<uuid>` 前缀只读
  * 兼容，i 旗标容忍历史大写 hex）。
  *
  * 覆盖四入口的拒绝面与放行面：
- * - session.editAndResend：畸形 clientUuid → invalid_payload，编排零调用（树操作/受理之前）
- * - delivery.submit：畸形 clientUuid → invalid_payload，受理入口零调用
+ * - session.editAndResend：畸形 messageId → invalid_payload，编排零调用（树操作/受理之前）
+ * - delivery.submit：sessionId/content 缺失或空 → invalid_payload（[消息域重构] 载荷无 id 字段，身份由 registry 签发）
  * - message.send：畸形 clientUuid → invalid_payload；缺省（undefined）放行（可选字段）；
  *   裸 uuid 新形态放行（消息身份契约换源后的产生形态）
- * - session.writeSegments：entry.clientUuid 畸形 → invalid_payload；缺省放行（sidecar 可选键）；
  *   合法 u- 形态放行（R2-08 wave-4：放行面与拒绝面同测，闭合过拒变异体）
  *
  * 不覆盖：非 string / 空串等既有 invalid_payload 分支（各 handler 原有单测已锁）；
@@ -102,25 +101,25 @@ async function call(handler: SessionMessageHandler, m: ClientMessage): Promise<v
   await handler.handleSessionMessage(m, {} as never)
 }
 
-describe('签发入口 clientUuid 形态校验（P-06-03 wave-2.5）', () => {
+describe('签发入口 messageId 形态校验（[消息域重构] wire 字段收口）', () => {
   it('session.editAndResend：畸形形态全闭集 → invalid_payload，编排零调用', async () => {
     const editAndResend = vi.fn()
     for (const bad of BAD_UUIDS) {
       const { handler, errors } = makeHandler({ editAndResend })
-      await call(handler, { type: 'session.editAndResend', id: 'm1', payload: { sessionId: SID, targetId: GOOD_UUID, content: 'E', clientUuid: bad } } as unknown as ClientMessage)
+      await call(handler, { type: 'session.editAndResend', id: 'm1', payload: { sessionId: SID, targetId: GOOD_UUID, content: 'E', messageId: bad } } as unknown as ClientMessage)
       expect(errors, bad).toHaveLength(1)
       expect(errors[0]?.code, bad).toBe('invalid_payload')
     }
     expect(editAndResend).not.toHaveBeenCalled()
   })
 
-  it('delivery.submit：畸形形态全闭集 → invalid_payload，受理入口零调用', async () => {
-    const sendMessage = vi.fn()
-    for (const bad of BAD_UUIDS) {
+  it('delivery.submit：sessionId/content 缺失或空 → invalid_payload，受理入口零调用（[消息域重构] 载荷无 id 字段——身份由 registry 签发，无 id 形态校验面）', async () => {
+    const sendMessage = vi.fn(async () => ({ blocked: false, receipt: { messageId: GOOD_BARE_UUID, clientUuid: GOOD_BARE_UUID, state: 'pending', lane: 'direct' } }))
+    for (const bad of [{ content: 'E' }, { sessionId: SID }, { sessionId: '', content: 'E' }]) {
       const { handler, errors } = makeHandler({ sendMessage })
-      await call(handler, { type: 'delivery.submit', id: 'm1', payload: { sessionId: SID, content: 'E', clientUuid: bad } } as unknown as ClientMessage)
-      expect(errors, bad).toHaveLength(1)
-      expect(errors[0]?.code, bad).toBe('invalid_payload')
+      await call(handler, { type: 'delivery.submit', id: 'm1', payload: bad } as unknown as ClientMessage)
+      expect(errors, JSON.stringify(bad)).toHaveLength(1)
+      expect(errors[0]?.code, JSON.stringify(bad)).toBe('invalid_payload')
     }
     expect(sendMessage).not.toHaveBeenCalled()
   })
@@ -147,29 +146,6 @@ describe('签发入口 clientUuid 形态校验（P-06-03 wave-2.5）', () => {
     expect(sendMessage).toHaveBeenCalledWith(SID, 'E', undefined, GOOD_BARE_UUID)
   })
 
-  it('session.writeSegments：entry.clientUuid 畸形 → invalid_payload；缺省键放行；合法 u- 形态放行', async () => {
-    // 回执形状对齐现行契约（session-service.writeSegmentsMetadata → Promise<{ evicted }>）：
-    // handler 透传淘汰凭据（[prune RV-10]），无淘汰回空 payload；替身返回无淘汰回执。
-    const writeSegmentsMetadata = vi.fn(async () => ({ evicted: 0 }))
-    for (const bad of BAD_UUIDS) {
-      const { handler, errors } = makeHandler({ writeSegmentsMetadata })
-      await call(handler, { type: 'session.writeSegments', id: 'm1', payload: { sessionId: SID, entry: { clientUuid: bad, segments: [{ type: 'text', text: 'E' }], timestamp: 1 } } } as unknown as ClientMessage)
-      expect(errors, bad).toHaveLength(1)
-      expect(errors[0]?.code, bad).toBe('invalid_payload')
-    }
-    // defer flush 链条目无 clientUuid（可选键）→ 放行
-    const okHarness = makeHandler({ writeSegmentsMetadata })
-    await call(okHarness.handler, { type: 'session.writeSegments', id: 'm2', payload: { sessionId: SID, entry: { deferEntryId: 'q-1', segments: [], timestamp: 1 } } } as unknown as ClientMessage)
-    expect(okHarness.errors).toHaveLength(0)
-    expect(okHarness.replies).toHaveLength(1)
-    // 合法 u- 形态放行（R2-08 wave-4：闭合「凡带 clientUuid 一律拒绝」的过拒变异体——
-    // 放行面与拒绝面同测，判据行删改任一方向必红）
-    const goodHarness = makeHandler({ writeSegmentsMetadata })
-    await call(goodHarness.handler, { type: 'session.writeSegments', id: 'm3', payload: { sessionId: SID, entry: { clientUuid: GOOD_UUID, segments: [{ type: 'text', text: 'E' }], timestamp: 1 } } } as unknown as ClientMessage)
-    expect(goodHarness.errors).toHaveLength(0)
-    expect(goodHarness.replies).toHaveLength(1)
-    expect(writeSegmentsMetadata).toHaveBeenCalledWith(SID, expect.objectContaining({ clientUuid: GOOD_UUID }))
-  })
 })
 })
 
@@ -184,7 +160,7 @@ describe('session-message-handler-delivery', () => {
  *
  * 覆盖：
  * - handles/routes 认领 delivery.submit / cancel / drain / resync（协议配对用例面）
- * - submit：reply 形态（clientUuid + 帧四态之一 + lane）+ 帧发布（条目可见、preview 剥投递
+ * - submit：reply 形态（messageId + 帧四态之一 + lane）+ 帧发布（条目可见、preview 剥投递
  *   标记 + 截断）+ 内核状态迁移经 onChange 跟随（queued → in-flight）
  * - 持有态（compacting）：lane/state 双 queued（V9 队列态可撤的帧形态前提）
  * - 帧数据源 = 内核 entries() **派生视图**（D9②/D5③）：cancelled 不映射、delivered 派生视图、
@@ -225,7 +201,7 @@ describe('session-message-handler-delivery', () => {
 
 const SID = 'sess-delivery-1'
 const SID_UNKNOWN = 'sess-delivery-unknown'
-// 消息域收敛：wire clientUuid = runtime 签发裸 uuid（submit 受理即签发，传入值仅过形态校验）
+// [消息域重构] wire 载荷无 id 字段，messageId 由 registry 签发（submit 受理即签发，回执返回）
 const UUID_A = '11111111-1111-4111-8111-111111111111'
 const UUID_B = '22222222-2222-4222-8222-222222222222'
 const UUID_C = '33333333-3333-4333-8333-333333333333'
@@ -387,7 +363,7 @@ function makeHarness(
     lastFrame: () => frames()[frames().length - 1],
     frameUuids: () => {
       const entries = frames()[frames().length - 1]?.payload.entries ?? []
-      return entries.map((e) => e.clientUuid)
+      return entries.map((e) => e.messageId)
     },
     attachSubscriber: () => {
       const client: BusClient = {
@@ -450,24 +426,24 @@ describe('delivery 域 RPC 认领（D5 四 RPC）', () => {
 // ── delivery.submit ──────────────────────────────────────────────
 
 describe('delivery.submit 受理 + 帧装配（D1/D5/D9②）', () => {
-  it('idle session：reply {clientUuid=签发 id, state=queued, lane=direct} + 帧含该条目（lane=direct）', async () => {
+  it('idle session：reply {messageId=签发 id, state=queued, lane=direct} + 帧含该条目（lane=direct）', async () => {
     const h = makeHarness()
     subscribeLive(h)
 
     await h.handler.handleSessionMessage(
-      msg('delivery.submit', { sessionId: SID, content: MARKED_CONTENT, clientUuid: UUID_A }),
+      msg('delivery.submit', { sessionId: SID, content: MARKED_CONTENT }),
       WS,
     )
 
     expect(h.errors).toHaveLength(0)
-    const reply = replyOf(h, 'delivery.submit') as { clientUuid: string; state: string; lane: string } | undefined
-    // 消息域收敛：wire clientUuid = registry 签发 runtime messageId（传入值仅过形态校验）
-    expect(reply?.clientUuid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+    const reply = replyOf(h, 'delivery.submit') as { messageId: string; state: string; lane: string } | undefined
+    // [消息域重构] wire messageId = registry 签发领域 id（回执返回，请求载荷不带 id）
+    expect(reply?.messageId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
     expect(reply?.state).toBe('queued')
     expect(reply?.lane).toBe('direct')
-    // 用户可见断言：队列区唯一数据源帧里出现该条目（clientUuid = 签发 id，可 morph/可撤）；
+    // 用户可见断言：队列区唯一数据源帧里出现该条目（messageId = 签发 id，可撤/可编辑）；
     // intent = B1 透传（缺省提交按内核缺省定型 interrupt-at-turn-boundary）
-    expect(frameEntries(h)).toEqual([{ clientUuid: reply?.clientUuid, preview: expect.any(String), state: 'queued', lane: 'direct', intent: 'interrupt-at-turn-boundary' }])
+    expect(frameEntries(h)).toEqual([{ messageId: reply?.messageId, preview: expect.any(String), state: 'queued', lane: 'direct', intent: 'interrupt-at-turn-boundary' }])
   })
 
   it('preview = 展示派生视图：剥除投递标记（双形态）+ 按 DELIVERY_PREVIEW_MAX_CHARS 截断，禁止当全文', async () => {
@@ -475,7 +451,7 @@ describe('delivery.submit 受理 + 帧装配（D1/D5/D9②）', () => {
     subscribeLive(h)
 
     await h.handler.handleSessionMessage(
-      msg('delivery.submit', { sessionId: SID, content: MARKED_CONTENT, clientUuid: UUID_A }),
+      msg('delivery.submit', { sessionId: SID, content: MARKED_CONTENT }),
       WS,
     )
 
@@ -490,7 +466,7 @@ describe('delivery.submit 受理 + 帧装配（D1/D5/D9②）', () => {
     subscribeLive(h)
 
     await h.handler.handleSessionMessage(
-      msg('delivery.submit', { sessionId: SID, content: 'hello', clientUuid: UUID_A }),
+      msg('delivery.submit', { sessionId: SID, content: 'hello' }),
       WS,
     )
     expect(frameEntries(h)[0]?.state).toBe('queued')
@@ -509,13 +485,13 @@ describe('delivery.submit 受理 + 帧装配（D1/D5/D9②）', () => {
     subscribeLive(h)
 
     await h.handler.handleSessionMessage(
-      msg('delivery.submit', { sessionId: SID, content: 'hello', clientUuid: UUID_A }),
+      msg('delivery.submit', { sessionId: SID, content: 'hello' }),
       WS,
     )
     await h.flush()
 
-    expect(replyOf(h, 'delivery.submit')).toEqual({ clientUuid: expect.any(String), state: 'queued', lane: 'queued' })
-    expect(frameEntries(h)[0]).toEqual({ clientUuid: expect.any(String), preview: 'hello', state: 'queued', lane: 'queued', intent: 'interrupt-at-turn-boundary' })
+    expect(replyOf(h, 'delivery.submit')).toEqual({ messageId: expect.any(String), state: 'queued', lane: 'queued' })
+    expect(frameEntries(h)[0]).toEqual({ messageId: expect.any(String), preview: 'hello', state: 'queued', lane: 'queued', intent: 'interrupt-at-turn-boundary' })
   })
 
   it('生成中（generating）：lane=steer（lane 判定单一实现归 runtime 内核，D1）', async () => {
@@ -523,7 +499,7 @@ describe('delivery.submit 受理 + 帧装配（D1/D5/D9②）', () => {
     subscribeLive(h)
 
     await h.handler.handleSessionMessage(
-      msg('delivery.submit', { sessionId: SID, content: 'hello', clientUuid: UUID_A }),
+      msg('delivery.submit', { sessionId: SID, content: 'hello' }),
       WS,
     )
 
@@ -540,12 +516,12 @@ describe('delivery.submit × BeforeSend hook（hook 属受理阶段：veto 不�
     subscribeLive(h)
 
     await h.handler.handleSessionMessage(
-      msg('delivery.submit', { sessionId: SID, content: 'hello', clientUuid: UUID_A }),
+      msg('delivery.submit', { sessionId: SID, content: 'hello' }),
       WS,
     )
 
-    expect(h.sendMessageSpy).toHaveBeenCalledWith(SID, 'hello', undefined, UUID_A, undefined, undefined)
-    expect(replyOf(h, 'delivery.submit')).toMatchObject({ clientUuid: expect.any(String) })
+    expect(h.sendMessageSpy).toHaveBeenCalledWith(SID, 'hello', undefined, undefined, undefined, undefined)
+    expect(replyOf(h, 'delivery.submit')).toMatchObject({ messageId: expect.any(String) })
   })
 
   it('hook 否决 → error envelope（message_blocked，带请求 id）+ 零受理（帧无条目、无 reply）', async () => {
@@ -555,7 +531,7 @@ describe('delivery.submit × BeforeSend hook（hook 属受理阶段：veto 不�
     subscribeLive(h)
 
     await h.handler.handleSessionMessage(
-      msg('delivery.submit', { sessionId: SID, content: '被拦的消息', clientUuid: UUID_A }, 'req-blocked'),
+      msg('delivery.submit', { sessionId: SID, content: '被拦的消息' }, 'req-blocked'),
       WS,
     )
 
@@ -574,7 +550,7 @@ describe('delivery.submit × BeforeSend hook（hook 属受理阶段：veto 不�
     })
 
     await h.handler.handleSessionMessage(
-      msg('delivery.submit', { sessionId: SID, content: 'hello', clientUuid: UUID_A }),
+      msg('delivery.submit', { sessionId: SID, content: 'hello' }),
       WS,
     )
 
@@ -604,23 +580,23 @@ describe('帧数据源 = 内核派生视图（两态收敛：delivered 入帧 / 
 
     const ids: string[] = []
     for (const [uuid, content] of [[UUID_A, 'msg-A'], [UUID_B, 'msg-B'], [UUID_C, 'msg-C']] as const) {
-      await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content, clientUuid: uuid }), WS)
-      ids.push((replyOf(h, 'delivery.submit') as { clientUuid: string }).clientUuid)
+      await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content }), WS)
+      ids.push((replyOf(h, 'delivery.submit') as { messageId: string }).messageId)
     }
     await h.flush()
     const [idA, idB, idC] = ids as [string, string, string]
     // A → 撤销离场；B → delivered（送达回执，直接经内核句柄驱动）
     expect(h.handle.confirmDelivered(idB)).toBe(true)
-    await h.handler.handleSessionMessage(msg('delivery.cancel', { sessionId: SID, clientUuid: idA }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.cancel', { sessionId: SID, messageId: idA }), WS)
 
     const entries = frameEntries(h)
     // 内核派生视图序：活跃条目（FIFO）在前、delivered 窗口在后；离场条目结构性缺席
-    expect(entries.map((e) => [e.clientUuid, e.state])).toEqual([
+    expect(entries.map((e) => [e.messageId, e.state])).toEqual([
       [idC, 'queued'],
       [idB, 'delivered'],
     ])
     // 帧条目字段集 = D5 四字段 + B1 intent 透传
-    expect(Object.keys(entries[0] ?? {}).sort()).toEqual(['clientUuid', 'intent', 'lane', 'preview', 'state'])
+    expect(Object.keys(entries[0] ?? {}).sort()).toEqual(['intent', 'lane', 'messageId', 'preview', 'state'])
     // 撤销与送达都已离场（活跃集只剩 C）
     expect(h.registry.entries(SID)?.active.map((e) => e.id)).toEqual([idC])
   })
@@ -689,7 +665,7 @@ describe('帧数据源 = 内核派生视图（两态收敛：delivered 入帧 / 
     await vi.advanceTimersByTimeAsync(1)
     const frames = sent.filter((m) => m.type === 'session.delivery') as ServerMessage<'session.delivery'>[]
     expect(frames.length).toBeGreaterThanOrEqual(1)
-    expect(frames[frames.length - 1]?.payload.entries.map((e) => e.clientUuid)).toContain(seeded.messageId)
+    expect(frames[frames.length - 1]?.payload.entries.map((e) => e.messageId)).toContain(seeded.messageId)
     registry.disposeAll()
   })
 
@@ -730,7 +706,7 @@ describe('帧数据源 = 内核派生视图（两态收敛：delivered 入帧 / 
     await vi.advanceTimersByTimeAsync(1)
     const frames = sent.filter((m) => m.type === 'session.delivery') as ServerMessage<'session.delivery'>[]
     expect(frames.length).toBeGreaterThanOrEqual(2)
-    expect(frames[frames.length - 1]?.payload.entries.map((e) => e.clientUuid)).toContain(seeddB.messageId)
+    expect(frames[frames.length - 1]?.payload.entries.map((e) => e.messageId)).toContain(seeddB.messageId)
 
     // release 后本 topic 退订 + 内核变更不再发帧（session 销毁清理语义）
     topic.release(SID)
@@ -753,15 +729,15 @@ describe('session.delivery state topic（D5：last-value / 不入 ring / 重连�
     // 先经真实入口装配（D4-4 后帧只经 onChange 产生，last-value 收敛才有帧可收敛）
     subscribeLive(h)
 
-    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'A', clientUuid: UUID_A }), WS)
-    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'B', clientUuid: UUID_B }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'A' }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'B' }), WS)
     const activeIds = h.registry.entries(SID)?.active.map((e) => e.id) ?? []
     expect(activeIds).toHaveLength(2)
 
     const snapshot = h.bus.subscribe(SID, h.attachSubscriber())
     const deliveryFrames = snapshot.stateSnapshot.filter((m) => m.type === 'session.delivery')
     expect(deliveryFrames).toHaveLength(1)
-    expect((deliveryFrames[0]?.payload as ServerMessage<'session.delivery'>['payload']).entries.map((e) => e.clientUuid)).toEqual(activeIds)
+    expect((deliveryFrames[0]?.payload as ServerMessage<'session.delivery'>['payload']).entries.map((e) => e.messageId)).toEqual(activeIds)
     // state 类不入 ring：ring 里没有 delivery 帧（重连恢复靠 stateSnapshot 回放而非回放窗口）
     expect(snapshot.snapshot.some((m) => m.type === 'session.delivery')).toBe(false)
   })
@@ -769,13 +745,13 @@ describe('session.delivery state topic（D5：last-value / 不入 ring / 重连�
   it('session.subscribe reply 的 stateSnapshot 含 delivery 帧（切 session/重连队列区恢复装配侧，V5）', async () => {
     const h = makeHarness({ session: { occupancy: { turn: 'idle', compacting: true, bash: false, handingOff: false } } })
 
-    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'A', clientUuid: UUID_A }), WS)
-    const idA = (replyOf(h, 'delivery.submit') as { clientUuid: string }).clientUuid
+    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'A' }), WS)
+    const idA = (replyOf(h, 'delivery.submit') as { messageId: string }).messageId
     await h.handler.handleSessionMessage(msg('session.subscribe', { sessionId: SID }), WS)
 
     const payload = replyOf(h, 'session.subscribe') as { stateSnapshot: ServerMessage[] } | undefined
     const frame = payload?.stateSnapshot.find((m) => m.type === 'session.delivery') as ServerMessage<'session.delivery'> | undefined
-    expect(frame?.payload.entries.map((e) => e.clientUuid)).toEqual([idA])
+    expect(frame?.payload.entries.map((e) => e.messageId)).toEqual([idA])
   })
 })
 
@@ -786,11 +762,11 @@ describe('delivery.cancel（V9/V10：queued 可撤 / 不可撤不谎报）', () 
     const h = makeHarness({ session: { occupancy: { turn: 'idle', compacting: true, bash: false, handingOff: false } } })
     subscribeLive(h)
 
-    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: MARKED_CONTENT, clientUuid: UUID_A }), WS)
-    const idA = (replyOf(h, 'delivery.submit') as { clientUuid: string }).clientUuid
+    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: MARKED_CONTENT }), WS)
+    const idA = (replyOf(h, 'delivery.submit') as { messageId: string }).messageId
     expect(frameUuidsOf(h)).toEqual([idA])
 
-    await h.handler.handleSessionMessage(msg('delivery.cancel', { sessionId: SID, clientUuid: idA }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.cancel', { sessionId: SID, messageId: idA }), WS)
 
     const reply = replyOf(h, 'delivery.cancel')
     expect(reply?.cancelled).toBe(true)
@@ -805,9 +781,9 @@ describe('delivery.cancel（V9/V10：queued 可撤 / 不可撤不谎报）', () 
 
     // 用户原文以换行结尾（多行输入末尾空行）：内核尾附标记后 cancel → 草稿须保留该尾换行
     const rawContent = '第一段\n\n'
-    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: rawContent, clientUuid: UUID_A }), WS)
-    const idA = (replyOf(h, 'delivery.submit') as { clientUuid: string }).clientUuid
-    await h.handler.handleSessionMessage(msg('delivery.cancel', { sessionId: SID, clientUuid: idA }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: rawContent }), WS)
+    const idA = (replyOf(h, 'delivery.submit') as { messageId: string }).messageId
+    await h.handler.handleSessionMessage(msg('delivery.cancel', { sessionId: SID, messageId: idA }), WS)
 
     const reply = replyOf(h, 'delivery.cancel')
     expect(reply?.cancelled).toBe(true)
@@ -819,9 +795,9 @@ describe('delivery.cancel（V9/V10：queued 可撤 / 不可撤不谎报）', () 
     const h = makeHarness({ session: { occupancy: { turn: 'idle', compacting: true, bash: false, handingOff: false } } })
     subscribeLive(h)
 
-    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'A', clientUuid: UUID_A }), WS)
-    const idA = (replyOf(h, 'delivery.submit') as { clientUuid: string }).clientUuid
-    await h.handler.handleSessionMessage(msg('delivery.cancel', { sessionId: SID, clientUuid: UUID_UNKNOWN }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'A' }), WS)
+    const idA = (replyOf(h, 'delivery.submit') as { messageId: string }).messageId
+    await h.handler.handleSessionMessage(msg('delivery.cancel', { sessionId: SID, messageId: UUID_UNKNOWN }), WS)
 
     const reply = replyOf(h, 'delivery.cancel')
     expect(reply?.cancelled).toBe(false)
@@ -840,15 +816,15 @@ describe('delivery.drain（V11：全量回收回草稿 + 空条目集帧形态�
     const h = makeHarness({ session: { occupancy: { turn: 'idle', compacting: true, bash: false, handingOff: false } } })
     subscribeLive(h)
 
-    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'first', clientUuid: UUID_A }), WS)
-    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'second', clientUuid: UUID_B }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'first' }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'second' }), WS)
     const ids = h.registry.entries(SID)?.active.map((e) => e.id) ?? []
 
     await h.handler.handleSessionMessage(msg('delivery.drain', { sessionId: SID }), WS)
 
-    const reply = replyOf(h, 'delivery.drain') as { sessionId: string; entries: { clientUuid: string; content: string }[] }
+    const reply = replyOf(h, 'delivery.drain') as { sessionId: string; entries: { messageId: string; content: string }[] }
     expect(reply.sessionId).toBe(SID)
-    expect(reply.entries.map((e) => [e.clientUuid, e.content])).toEqual([
+    expect(reply.entries.map((e) => [e.messageId, e.content])).toEqual([
       [ids[0], 'first'],
       [ids[1], 'second'],
     ])
@@ -865,17 +841,17 @@ describe('delivery.resync（消息域收敛：返回当前 pending 投影）', (
     const h = makeHarness()
     subscribeLive(h)
 
-    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'A', clientUuid: UUID_A }), WS)
-    const idA = (replyOf(h, 'delivery.submit') as { clientUuid: string }).clientUuid
+    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'A' }), WS)
+    const idA = (replyOf(h, 'delivery.submit') as { messageId: string }).messageId
     expect(h.handle.confirmDelivered(idA)).toBe(true) // 送达回执（条目离场入 delivered 窗口）
-    await h.handler.handleSessionMessage(msg('delivery.resync', { sessionId: SID, clientUuids: [idA, UUID_UNKNOWN] }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.resync', { sessionId: SID, messageIds: [idA, UUID_UNKNOWN] }), WS)
 
     const reply = replyOf(h, 'delivery.resync') as { sessionId: string; deduped: string[] }
     expect(reply.sessionId).toBe(SID)
     expect(reply.deduped).toEqual([]) // 无仍 pending 条目（对账/判重语义退役，重连对账经帧）
     expect(Object.keys(reply)).toEqual(['sessionId', 'deduped']) // 条目权威在帧，reply 不复述
     // 存留条目（delivered 窗口内）经 onChange 帧可见（confirmDelivered 变更单发）
-    expect(frameEntries(h).map((e) => [e.clientUuid, e.state])).toEqual([[idA, 'delivered']])
+    expect(frameEntries(h).map((e) => [e.messageId, e.state])).toEqual([[idA, 'delivered']])
   })
 
   it('仍 pending 条目 → deduped 含其 id（held 场景无迁移噪声）', async () => {
@@ -883,9 +859,9 @@ describe('delivery.resync（消息域收敛：返回当前 pending 投影）', (
     h.promptFn.mockRejectedValueOnce(new Error('Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.'))
     subscribeLive(h)
 
-    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'A', clientUuid: UUID_A }), WS)
-    const idA = (replyOf(h, 'delivery.submit') as { clientUuid: string }).clientUuid
-    await h.handler.handleSessionMessage(msg('delivery.resync', { sessionId: SID, clientUuids: [] }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'A' }), WS)
+    const idA = (replyOf(h, 'delivery.submit') as { messageId: string }).messageId
+    await h.handler.handleSessionMessage(msg('delivery.resync', { sessionId: SID, messageIds: [] }), WS)
 
     expect(replyOf(h, 'delivery.resync')).toEqual({ sessionId: SID, deduped: [idA] })
   })
@@ -906,12 +882,12 @@ describe('delivery.peek / delivery.edit（D6：handler 委托接线）', () => {
 
   it('peek 命中 queued 条目：全文剥标记返回（用户侧文本，cancel reply 同口径）', async () => {
     const h = makeHarness()
-    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: MARKED_CONTENT, clientUuid: UUID_A }), WS)
-    const idA = (replyOf(h, 'delivery.submit') as { clientUuid: string }).clientUuid
-    await h.handler.handleSessionMessage(msg('delivery.peek', { sessionId: SID, clientUuid: idA }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: MARKED_CONTENT }), WS)
+    const idA = (replyOf(h, 'delivery.submit') as { messageId: string }).messageId
+    await h.handler.handleSessionMessage(msg('delivery.peek', { sessionId: SID, messageId: idA }), WS)
 
-    const reply = replyOf(h, 'delivery.peek') as { clientUuid: string; found: boolean; content?: string }
-    expect(reply.clientUuid).toBe(idA)
+    const reply = replyOf(h, 'delivery.peek') as { messageId: string; found: boolean; content?: string }
+    expect(reply.messageId).toBe(idA)
     expect(reply.found).toBe(true)
     // content 剥出站裸标记（单点剥离 stripDeliveryMarkers），preview 截断不适用于全文通道
     expect(reply.content).toBe(stripDeliveryMarkers(MARKED_CONTENT))
@@ -919,10 +895,10 @@ describe('delivery.peek / delivery.edit（D6：handler 委托接线）', () => {
 
   it('peek 未知条目：found:false（条目不在内核活跃集，renderer 提示后放弃预填）', async () => {
     const h = makeHarness()
-    await h.handler.handleSessionMessage(msg('delivery.peek', { sessionId: SID, clientUuid: UUID_UNKNOWN }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.peek', { sessionId: SID, messageId: UUID_UNKNOWN }), WS)
 
-    const reply = replyOf(h, 'delivery.peek') as { clientUuid: string; found: boolean }
-    expect(reply).toEqual({ clientUuid: UUID_UNKNOWN, found: false })
+    const reply = replyOf(h, 'delivery.peek') as { messageId: string; found: boolean }
+    expect(reply).toEqual({ messageId: UUID_UNKNOWN, found: false })
   })
 
   it('edit 未交通道条目（deferred 留守）：edited:true 透传（原位替换语义归 session-delivery-edit 测试）', async () => {
@@ -930,21 +906,21 @@ describe('delivery.peek / delivery.edit（D6：handler 委托接线）', () => {
     // 压缩拒绝 → deferred 留守（条目未交通道，attempted=false → 可原位替换）
     h.promptFn.mockRejectedValue(new Error('Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.'))
     subscribeLive(h)
-    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: MARKED_CONTENT, clientUuid: UUID_A }), WS)
-    const idA = (replyOf(h, 'delivery.submit') as { clientUuid: string }).clientUuid
+    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: MARKED_CONTENT }), WS)
+    const idA = (replyOf(h, 'delivery.submit') as { messageId: string }).messageId
     await h.flush()
-    await h.handler.handleSessionMessage(msg('delivery.edit', { sessionId: SID, clientUuid: idA, content: 'after' }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.edit', { sessionId: SID, messageId: idA, content: 'after' }), WS)
 
-    // handler 契约 = registry outcome 原样 reply（clientUuid + edited）；替换后的重投
+    // handler 契约 = registry outcome 原样 reply（messageId + edited）；替换后的重投
     // 文本/时序是 registry 内核语义（session-delivery-edit.test.ts 已锁定），此处不重复断言
-    const reply = replyOf(h, 'delivery.edit') as { clientUuid: string; edited: boolean }
-    expect(reply).toEqual({ clientUuid: idA, edited: true })
+    const reply = replyOf(h, 'delivery.edit') as { messageId: string; edited: boolean }
+    expect(reply).toEqual({ messageId: idA, edited: true })
   })
 
-  it('字段校验：peek 缺 clientUuid / edit 空 content → invalid_payload（不静默吞）', async () => {
+  it('字段校验：peek 缺 messageId / edit 空 content → invalid_payload（不静默吞）', async () => {
     const h = makeHarness()
     await h.handler.handleSessionMessage(msg('delivery.peek', { sessionId: SID }), WS)
-    await h.handler.handleSessionMessage(msg('delivery.edit', { sessionId: SID, clientUuid: UUID_A, content: '  ' }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.edit', { sessionId: SID, messageId: UUID_A, content: '  ' }), WS)
 
     expect(h.errors).toHaveLength(2)
     for (const e of h.errors) {
@@ -956,8 +932,8 @@ describe('delivery.peek / delivery.edit（D6：handler 委托接线）', () => {
 
   it('registry 未注入：peek / edit 各报 delivery_unsupported（可选注册表防御分支）', async () => {
     const h = makeHarness({ withRegistry: false })
-    await h.handler.handleSessionMessage(msg('delivery.peek', { sessionId: SID, clientUuid: UUID_A }), WS)
-    await h.handler.handleSessionMessage(msg('delivery.edit', { sessionId: SID, clientUuid: UUID_A, content: 'x' }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.peek', { sessionId: SID, messageId: UUID_A }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.edit', { sessionId: SID, messageId: UUID_A, content: 'x' }), WS)
 
     expect(h.errors).toHaveLength(2)
     for (const e of h.errors) expect(e.code).toBe('delivery_unsupported')
@@ -979,15 +955,15 @@ describe('帧单发收敛（D4-4：首配快照一次 + 同一变更恰好一帧
   it('订阅首配快照恰好一帧：订阅前的内核变更不丢（全量派生视图补齐），且订阅前零帧白发', async () => {
     const h = makeHarness(held)
     // 订阅前提交：onChange 未装配、bus 无订阅者 → 零帧（不白发），事实由首配快照覆盖
-    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'A', clientUuid: UUID_A }), WS)
-    const idA = (replyOf(h, 'delivery.submit') as { clientUuid: string }).clientUuid
+    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'A' }), WS)
+    const idA = (replyOf(h, 'delivery.submit') as { messageId: string }).messageId
     expect(h.frames()).toHaveLength(0)
 
     await h.handler.handleSessionMessage(msg('session.subscribe', { sessionId: SID }), h.attachSubscriber() as never)
     const payload = replyOf(h, 'session.subscribe') as { stateSnapshot: ServerMessage[] } | undefined
     const frames = payload?.stateSnapshot.filter((m) => m.type === 'session.delivery') ?? []
     expect(frames).toHaveLength(1)
-    expect((frames[0] as ServerMessage<'session.delivery'>).payload.entries.map((e) => e.clientUuid)).toEqual([idA])
+    expect((frames[0] as ServerMessage<'session.delivery'>).payload.entries.map((e) => e.messageId)).toEqual([idA])
   })
 
   it('同一状态变更恰好一帧：submit 受理只产一帧（RPC 入口 sync 幂等重发半边已删）', async () => {
@@ -996,31 +972,31 @@ describe('帧单发收敛（D4-4：首配快照一次 + 同一变更恰好一帧
     // 首配空帧走 reply 的 stateSnapshot（bus.subscribe 注册在 sync 发布之后），广播从零起算
     expect(h.frames()).toHaveLength(0)
 
-    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'A', clientUuid: UUID_A }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'A' }), WS)
 
     // 条目创建（内核变更 1 次）→ onChange 恰好 1 帧；旧实现此处 sync 再发一帧 = 双发
     expect(h.frames()).toHaveLength(1)
-    const idA = (replyOf(h, 'delivery.submit') as { clientUuid: string }).clientUuid
-    expect(frameEntries(h).map((e) => [e.clientUuid, e.state])).toEqual([[idA, 'queued']])
+    const idA = (replyOf(h, 'delivery.submit') as { messageId: string }).messageId
+    expect(frameEntries(h).map((e) => [e.messageId, e.state])).toEqual([[idA, 'queued']])
   })
 
   it('cancel / drain 经 onChange 单发：每次真实内核变更恰好一帧 + RPC 应答零额外帧', async () => {
     const h = makeHarness(held)
     subscribeLive(h)
 
-    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'A', clientUuid: UUID_A }), WS)
-    const idA = (replyOf(h, 'delivery.submit') as { clientUuid: string }).clientUuid
+    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'A' }), WS)
+    const idA = (replyOf(h, 'delivery.submit') as { messageId: string }).messageId
     const afterSubmit = h.frames().length
     expect(afterSubmit).toBeGreaterThanOrEqual(1)
 
-    await h.handler.handleSessionMessage(msg('delivery.cancel', { sessionId: SID, clientUuid: idA }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.cancel', { sessionId: SID, messageId: idA }), WS)
     // 条目离场（1 次内核变更）→ 恰好多 1 帧且条目消失
     expect(h.frames().length).toBe(afterSubmit + 1)
     expect(frameEntries(h)).toEqual([])
     const afterCancel = h.frames().length
 
-    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'B', clientUuid: UUID_B }), WS)
-    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'C', clientUuid: UUID_C }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'B' }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'C' }), WS)
     expect(h.frames().length).toBeGreaterThan(afterCancel)
     expect(frameEntries(h).length).toBe(2)
 
@@ -1034,13 +1010,13 @@ describe('帧单发收敛（D4-4：首配快照一次 + 同一变更恰好一帧
     const h = makeHarness(held)
     subscribeLive(h)
 
-    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'A', clientUuid: UUID_A }), WS)
-    const idA = (replyOf(h, 'delivery.submit') as { clientUuid: string }).clientUuid
+    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'A' }), WS)
+    const idA = (replyOf(h, 'delivery.submit') as { messageId: string }).messageId
     expect(h.handle.confirmDelivered(idA)).toBe(true)
     const beforeResync = h.frames().length
     expect(beforeResync).toBeGreaterThanOrEqual(2) // 创建 + delivered 回执，各自一帧
 
-    await h.handler.handleSessionMessage(msg('delivery.resync', { sessionId: SID, clientUuids: [idA] }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.resync', { sessionId: SID, messageIds: [idA] }), WS)
     expect(h.frames().length).toBe(beforeResync)
     // reply 照常（投影直达），帧面零扰动——「无变更不重发」锁死
     expect(replyOf(h, 'delivery.resync')).toEqual({ sessionId: SID, deduped: [] })
@@ -1053,10 +1029,10 @@ describe('delivery 域防御路径', () => {
   it('注册表未注入（测试最小 mock 形态）→ 四 RPC 各报 delivery_unsupported + sessionId', async () => {
     const h = makeHarness({ withRegistry: false })
 
-    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'x', clientUuid: UUID_A }), WS)
-    await h.handler.handleSessionMessage(msg('delivery.cancel', { sessionId: SID, clientUuid: UUID_A }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'x' }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.cancel', { sessionId: SID, messageId: UUID_A }), WS)
     await h.handler.handleSessionMessage(msg('delivery.drain', { sessionId: SID }), WS)
-    await h.handler.handleSessionMessage(msg('delivery.resync', { sessionId: SID, clientUuids: [] }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.resync', { sessionId: SID, messageIds: [] }), WS)
 
     expect(h.errors.map((e) => e.code)).toEqual([
       'delivery_unsupported',
@@ -1068,22 +1044,23 @@ describe('delivery 域防御路径', () => {
     expect(h.replies).toHaveLength(0)
   })
 
-  it('字段校验：submit 缺 clientUuid / resync 缺 sessionId → invalid_payload（不静默吞）', async () => {
+  it('字段校验：resync 缺 sessionId → invalid_payload（不静默吞）；submit 载荷无 id 字段合法受理（[消息域重构] 身份由 registry 签发）', async () => {
     const h = makeHarness()
 
     await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'x' }), WS)
     await h.handler.handleSessionMessage(msg('delivery.resync', { sessionId: '' }), WS)
 
-    expect(h.errors.map((e) => e.code)).toEqual(['invalid_payload', 'invalid_payload'])
-    expect(h.promptFn).not.toHaveBeenCalled() // 非法请求不进内核
+    // submit 合法受理（reply 到达）；resync 非法 → invalid_payload
+    expect(h.errors.map((e) => e.code)).toEqual(['invalid_payload'])
+    expect(h.replies.some((r) => r.type === 'delivery.submit')).toBe(true)
   })
 
   it('releaseDeliveryTopic（session 销毁清理）：解绑后不再发帧；重装收敛到 session.subscribe 唯一入口（D4-4）', async () => {
     const h = makeHarness({ session: { occupancy: { turn: 'idle', compacting: true, bash: false, handingOff: false } } })
     subscribeLive(h)
 
-    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'A', clientUuid: UUID_A }), WS)
-    const idA = (replyOf(h, 'delivery.submit') as { clientUuid: string }).clientUuid
+    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'A' }), WS)
+    const idA = (replyOf(h, 'delivery.submit') as { messageId: string }).messageId
     const afterSubmit = h.frames().length
     h.handler.releaseDeliveryTopic(SID)
 
@@ -1096,7 +1073,7 @@ describe('delivery 域防御路径', () => {
     expect(h.frames().length).toBe(afterSubmit)
 
     // delivery.* RPC 不再是装配入口（D4-4）：submit 照常受理、但零帧（无 onChange 订阅）
-    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'B', clientUuid: UUID_B }), WS)
+    await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: 'B' }), WS)
     expect(h.errors).toHaveLength(0)
     expect(h.frames().length).toBe(afterSubmit)
 
@@ -1108,7 +1085,7 @@ describe('delivery 域防御路径', () => {
     expect(frames).toHaveLength(1)
     const activeIds = h.registry.entries(SID)?.active.map((e) => e.id) ?? []
     expect(
-      (frames[0] as ServerMessage<'session.delivery'>).payload.entries.map((e) => [e.clientUuid, e.state]),
+      (frames[0] as ServerMessage<'session.delivery'>).payload.entries.map((e) => [e.messageId, e.state]),
     ).toEqual([
       ...activeIds.map((id) => [id, 'queued'] as [string, string]),
       [idA, 'delivered'],
@@ -1143,7 +1120,7 @@ describe('帧 DTO 装配纯函数', () => {
 // ── 局部辅助（依赖 Harness 的方法封装，保持用例体短） ──────────────
 
 function frameUuidsOf(h: Harness): string[] {
-  return frameEntries(h).map((e) => e.clientUuid)
+  return frameEntries(h).map((e) => e.messageId)
 }
 })
 
@@ -1221,7 +1198,7 @@ function msg(payload: Record<string, unknown>, id = 'req-1'): ClientMessage {
 }
 
 const WS = {} as never
-const BASE_PAYLOAD = { sessionId: SID, targetId: TARGET, content: '编辑后的文本', clientUuid: DRAFT_UUID }
+const BASE_PAYLOAD = { sessionId: SID, targetId: TARGET, content: '编辑后的文本', messageId: DRAFT_UUID }
 
 async function runEdit(h: Harness, payload: Record<string, unknown> = BASE_PAYLOAD): Promise<void> {
   await h.handler.handleSessionMessage(msg(payload), WS)
@@ -1258,7 +1235,7 @@ describe('成功臂映射', () => {
     expect(h.replies[0]?.payload).toEqual({
       sessionId: SID,
       edited: true,
-      submit: { clientUuid: DRAFT_UUID, state: 'queued', lane: 'direct' },
+      submit: { messageId: DRAFT_UUID, state: 'queued', lane: 'direct' },
     })
     expect(h.attachSegments).toHaveBeenCalledWith(SID, DRAFT_UUID, segments)
   })
@@ -1269,7 +1246,7 @@ describe('成功臂映射', () => {
     expect(h.replies[0]?.payload).toEqual({
       sessionId: SID,
       edited: true,
-      submit: { clientUuid: DRAFT_UUID, state: 'delivered', lane: 'steer', isCommand: true },
+      submit: { messageId: DRAFT_UUID, state: 'delivered', lane: 'steer', isCommand: true },
     })
     expect(h.attachSegments).not.toHaveBeenCalled()
   })

@@ -78,6 +78,9 @@ import { SEARCH_MOCK, SEARCH_RECENTS, SEARCH_SUGGESTED_COUNT, type SearchItem } 
 // 相对路径直达定义处（new-task-search/types.ts）：经 '@taiji/core' barrel 回引会成环，ESM 序隐患
 import type { Section } from '../../domain/new-task-search/types'
 import { runSendStream, type Timing } from './run-send-stream'
+// mock 自生成 messageId（[消息域重构] 消息身份由服务端签发——mock 无 runtime，同形态自签发；
+// randomUuid = core 唯一 uuid 入口，secure-context 安全包装）
+import { randomUuid } from '../../utils/random-uuid.js'
 import { makeMockSubscription, type GlobalHandler } from './subscription'
 import { emptySubscribeReply } from './subscribe-reply'
 import * as events from '../api/events'
@@ -415,10 +418,10 @@ const timers = new Set<ReturnType<typeof setTimeout>>()
  * abort 据此区分「有在途投递可补终态帧」与「流已自然走完」（后者 abort 不补帧，保持既有行为）。
  */
 // taste:allow-no-data-owner W24-EX-D（VITE_MOCK 测试基建，登记草稿）：在途投递条目跟踪（abort 终态帧依据 + cancel 判定源，非 GUI 数据）
-const inflightDeliveryEntries = new Map<string, { clientUuid: string; preview: string; text: string }>()
+const inflightDeliveryEntries = new Map<string, { messageId: string; preview: string; text: string }>()
 
 /**
- * 已被 cancelDelivery 收回的条目（sessionId → clientUuid 集）：runSendStream 的取消检查点位
+ * 已被 cancelDelivery 收回的条目（sessionId → messageId 集）：runSendStream 的取消检查点位
  * 据此中断该条目的流式序列（收回后继续产出 assistant 回复 = 伪造「已撤条目仍有回合」事实，
  * 真实内核对 queued 条目收回后永不投递）。流 settle 后随条目清理。
  */
@@ -1031,11 +1034,7 @@ const sessionImpl = {
     await sleep(TIMING.ack)
     return { path: payload.fromPath }
   },
-  /** Mock writeSegments：ack 型 stub（无淘汰 = 空回执，与 protocol 回执形状同构 [prune RV2-12]）。 */
-  async writeSegments(_payload: { sessionId: string; entry: import('@taiji/shared').SegmentsMetadataEntry }): Promise<import('@taiji/shared').ServerMessageMap['session.writeSegments:result']> {
-    await sleep(TIMING.ack)
-    return {}
-  },
+  // [消息域重构] Mock writeSegments 已删除（RPC 退役：sidecar 归 runtime 受理时直写）。
   /** Mock removeAttachment（mobile 债务 W2）：ack 型 stub（removed:true——mock 无真实文件系统）。 */
   async removeAttachment(_payload: { sessionId: string; fileName: string }): Promise<import('@taiji/shared').ServerMessageMap['session.removeAttachment:result']> {
     await sleep(TIMING.ack)
@@ -1217,7 +1216,7 @@ const chatImpl = {
         type: 'session.delivery',
         payload: {
           sessionId,
-          entries: [{ clientUuid: delivery.clientUuid, preview: delivery.preview, state: 'failed', lane: 'direct' }],
+          entries: [{ messageId: delivery.messageId, preview: delivery.preview, state: 'failed', lane: 'direct' }],
         },
       })
     }
@@ -1291,23 +1290,24 @@ const chatImpl = {
   async submitDelivery(
     sessionId: string,
     text: string,
-    clientUuid: string,
     _images?: Array<{ data: string; mimeType: string }>,
     _segments?: Segment[],
     _intent?: 'interrupt-at-turn-boundary' | 'after-run',
   ): Promise<ServerMessageMap['delivery.submit']> {
+    // mock 无 runtime：消息身份按同形态自签发（真实链路 = registry randomUUID）
+    const messageId = randomUuid()
     cancelled.delete(sessionId)
     await sleep(TIMING.ack)
     emit(sessionId, {
       type: 'session.delivery',
       payload: {
         sessionId,
-        entries: [{ clientUuid, preview: text.slice(0, DELIVERY_PREVIEW_MAX_CHARS), state: 'delivering', lane: 'direct' }],
+        entries: [{ messageId, preview: text.slice(0, DELIVERY_PREVIEW_MAX_CHARS), state: 'delivering', lane: 'direct' }],
       },
     })
     // 登记在途条目（abort 终态帧依据 + cancelDelivery 判定源）：流序列 settle（complete 或
     // cancelled 退出）即清，避免流走完后 session 再 abort 被误补 failed 帧。
-    inflightDeliveryEntries.set(sessionId, { clientUuid, preview: text.slice(0, DELIVERY_PREVIEW_MAX_CHARS), text })
+    inflightDeliveryEntries.set(sessionId, { messageId, preview: text.slice(0, DELIVERY_PREVIEW_MAX_CHARS), text })
     // [受理先于执行] 流启动推迟到 reply 之后（宏任务）：真实通道里 runtime 回受理 ack 后
     // pi 才开跑（受理事实先于执行事实）；mock 的同步 fire-and-forget 曾让 assistant 首事件
     // 抢在 reply 前落 chat store——appendUser（reply 后上屏）被排到 assistant 之后，分组
@@ -1320,20 +1320,20 @@ const chatImpl = {
         emit,
         sleep,
         pushSession,
-        isCancelled: (s) => cancelled.has(s) || cancelledDeliveryEntries.get(s)?.has(clientUuid) === true,
+        isCancelled: (s) => cancelled.has(s) || cancelledDeliveryEntries.get(s)?.has(messageId) === true,
         TIMING,
       })
         .catch((e) => {
           console.error('[mock] send stream failed:', e)
         })
         .finally(() => {
-          if (inflightDeliveryEntries.get(sessionId)?.clientUuid === clientUuid) {
+          if (inflightDeliveryEntries.get(sessionId)?.messageId === messageId) {
             inflightDeliveryEntries.delete(sessionId)
           }
-          cancelledDeliveryEntries.get(sessionId)?.delete(clientUuid)
+          cancelledDeliveryEntries.get(sessionId)?.delete(messageId)
         })
     }, 0)
-    return { clientUuid, state: 'queued', lane: 'direct' }
+    return { messageId, state: 'queued', lane: 'direct' }
   },
 
   /**
@@ -1346,10 +1346,9 @@ const chatImpl = {
     sessionId: string,
     _targetId: string,
     content: string,
-    clientUuid: string,
     segments?: Segment[],
   ): Promise<import('@taiji/shared').SessionEditAndResendReply> {
-    const submit = await this.submitDelivery(sessionId, content, clientUuid, undefined, segments)
+    const submit = await this.submitDelivery(sessionId, content, undefined, segments)
     return { sessionId, edited: true, submit }
   },
 
@@ -1365,7 +1364,7 @@ const chatImpl = {
    * - drain：空条目集 → forceQuit 提示 N=0 不显示（与「队列本就没有条目」同形）；
    * - resync：空去重集 → 无本地残留可去重。
    */
-  async cancelDelivery(sessionId: string, clientUuid: string): Promise<ServerMessageMap['delivery.cancel']> {
+  async cancelDelivery(sessionId: string, messageId: string): Promise<ServerMessageMap['delivery.cancel']> {
     await sleep(TIMING.ack)
     // [P-07-8 wave-1 门面对齐] 回执形态对齐真 runtime：本 mock 受理且未终局的条目如实回
     // cancelled:true + 全文（真 queued 条目收回同款——cancelDelivery reply 契约 §3.4/D7），
@@ -1373,17 +1372,17 @@ const chatImpl = {
     // 无内核持有，不伪造收回事实）。恒 false 的旧形态会与 P-07-1 的 reply 消费叠加——
     // 编辑重发未送达分支在 mock 下永远走「竞态落败」拒绝。
     const pending = inflightDeliveryEntries.get(sessionId)
-    if (pending?.clientUuid === clientUuid) {
+    if (pending?.messageId === messageId) {
       inflightDeliveryEntries.delete(sessionId)
       if (!cancelledDeliveryEntries.has(sessionId)) cancelledDeliveryEntries.set(sessionId, new Set())
-      cancelledDeliveryEntries.get(sessionId)!.add(clientUuid)
+      cancelledDeliveryEntries.get(sessionId)!.add(messageId)
       emit(sessionId, {
         type: 'session.delivery',
         payload: { sessionId, entries: [] },
       })
-      return { clientUuid, cancelled: true, content: pending.text }
+      return { messageId, cancelled: true, content: pending.text }
     }
-    return { clientUuid, cancelled: false, reason: `mock: no kernel backing for ${sessionId}` }
+    return { messageId, cancelled: false, reason: `mock: no kernel backing for ${sessionId}` }
   },
 
   async drainDelivery(sessionId: string): Promise<ServerMessageMap['delivery.drain']> {
@@ -1391,7 +1390,7 @@ const chatImpl = {
     return { sessionId, entries: [] }
   },
 
-  async resyncDelivery(sessionId: string, _clientUuids: string[]): Promise<ServerMessageMap['delivery.resync']> {
+  async resyncDelivery(sessionId: string, _messageIds: string[]): Promise<ServerMessageMap['delivery.resync']> {
     await sleep(TIMING.ack)
     return { sessionId, deduped: [] }
   },
@@ -1402,19 +1401,19 @@ const chatImpl = {
    * 答 not-found；编辑发送链据此走「按普通新消息发出」的降级通路（mock 模式下 ✎ 编辑 =
    * 编辑草稿后正常发送，行为连贯不阻塞）。
    */
-  async peekDelivery(_sessionId: string, clientUuid: string): Promise<ServerMessageMap['delivery.peek']> {
+  async peekDelivery(_sessionId: string, messageId: string): Promise<ServerMessageMap['delivery.peek']> {
     await sleep(TIMING.ack)
-    return { clientUuid, found: false }
+    return { messageId, found: false }
   },
 
   async editDelivery(
     _sessionId: string,
-    clientUuid: string,
+    messageId: string,
     _content: string,
     _segments?: Segment[],
   ): Promise<ServerMessageMap['delivery.edit']> {
     await sleep(TIMING.ack)
-    return { clientUuid, edited: false, reason: 'not-found' }
+    return { messageId, edited: false, reason: 'not-found' }
   },
 
   // [u5a/MF-1-8 退役] `steer` / `followUp` mock 镜像已删除（连同其 queue_update 镜像链，见上方注）：

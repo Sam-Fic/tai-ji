@@ -344,13 +344,12 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       // 本用例事件起点（fixture 复用——it 1 的事件不进本次 live 侧）
       const startIdx = fx.collectEvents().length
 
-      // 一轮带工具调用的 turn；生产 useChat 发送语义：pendingSend + 乐观 appendUser（overlay 路径）
-      // + inflight 挂账（submit 同轮；user 回执帧落 ② 计数抵消——缺挂账则帧落 ③ 外来入流，
-      // ref 双计 user。2026-10-15 A3 外来入流修复后该场景缺省首次显形）
+      // 一轮带工具调用的 turn；[消息域重构] 生产 useChat 发送语义：pendingSend + 乐观
+      // appendUser（overlay 路径，气泡 id = 受理回执 messageId）；inflight 手工挂账已退役
+      //（确认收口 = message_end 按 messageId 查气泡消费——缺 id 则帧落外来入流，ref 双计 user）
       const text = 'Use the bash tool to run the command `echo w22-store` and reply with its exact output.'
       store.addPendingSend(sid)
-      store.appendUser(sid, textToSegments(text))
-      store.incrementInflight(sid, 1)
+      store.appendUser(sid, textToSegments(text), '60000000-0000-4000-8000-000000000001')
       // runTurn 原语取代手工计数基线：空闲起步 prompt → 只等本轮 agent_end
       await fx.runTurn({ message: text }, TURN_TIMEOUT_MS)
 

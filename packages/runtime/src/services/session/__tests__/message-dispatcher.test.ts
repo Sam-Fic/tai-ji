@@ -492,9 +492,8 @@ describe('handled 终局与 occupancy 事实驱动（D1/D3，CP6 退役后）', 
     const state = h.outboxStore.load('s1')
     expect(state.pending).toHaveLength(0)
     expect(state.lastDelivered).not.toBeNull()
-    // [L3 退役面] session.deliveryHandled 一对一通知随 settleAcceptedEntry/notifyDeliveryHandled
-    // 族删除（L3 commit 6330f77d69）；L4 帧层接手前端挂起清除
-    expect(h.published.filter((m) => m.type === 'session.deliveryHandled')).toHaveLength(0)
+    // [消息域重构退役] session.deliveryHandled 事件已从协议删除（命令短路终局 = prompt 响应），
+    // 「零通知」断言随之失去类型面（原 L3 退役面断言，L4 协议删除后不再可比对）。
   })
 
   it('幂等门：handled 不覆盖 generating（turn 事件已推进时不覆盖真实状态）', async () => {
@@ -516,7 +515,6 @@ describe('handled 终局与 occupancy 事实驱动（D1/D3，CP6 退役后）', 
     await h.flush()
     // queued/started 不驱动界面（D4）：无回落、无通知，occupancy 由 turn-start 事件推进
     expect(view.occupancy.turn).toBe('dispatching')
-    expect(h.published.filter((m) => m.type === 'session.deliveryHandled').length).toBe(0)
   })
 
   it('无 disposition 字段（pi < 1.0 / mock）：全链路与升级前一致（无回落、无通知）', async () => {
@@ -525,7 +523,6 @@ describe('handled 终局与 occupancy 事实驱动（D1/D3，CP6 退役后）', 
     await h.dispatcher.sendMessage('s1', 'legacy prompt')
     await h.flush()
     expect(view.occupancy.turn).toBe('dispatching')
-    expect(h.published.filter((m) => m.type === 'session.deliveryHandled').length).toBe(0)
   })
 })
 

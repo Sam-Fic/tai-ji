@@ -159,27 +159,27 @@ describe("domains", () => {
       expect(mockCommand.mock.calls[0][0]).toBe('message.abortBash')
     })
 
-    // ── [投递所有权内核 u3b/D5] delivery 四面封装 ──
+    // ── [投递所有权内核 u3b/D5] delivery 四面封装（[消息域重构] 载荷无 clientUuid——身份由 runtime 签发）──
     it('delivery.submit：type/payload 透传（无 images 不带键）+ reply 解包', async () => {
-      mockCommand.mockImplementation(async () => ({ clientUuid: 'u-x', state: 'delivering', lane: 'direct' }))
-      const r = await chat.submitDelivery('s1', 'hi', 'u-x')
+      mockCommand.mockImplementation(async () => ({ messageId: 'm-x', state: 'delivering', lane: 'direct' }))
+      const r = await chat.submitDelivery('s1', 'hi')
       expect(mockCommand.mock.calls[0][0]).toBe('delivery.submit')
-      expect(mockCommand.mock.calls[0][1]).toEqual({ sessionId: 's1', content: 'hi', clientUuid: 'u-x' })
-      expect(r).toEqual({ clientUuid: 'u-x', state: 'delivering', lane: 'direct' })
+      expect(mockCommand.mock.calls[0][1]).toEqual({ sessionId: 's1', content: 'hi' })
+      expect(r).toEqual({ messageId: 'm-x', state: 'delivering', lane: 'direct' })
       const images = [{ data: 'abc', mimeType: 'image/png' }]
-      await chat.submitDelivery('s1', 'hi', 'u-x', images)
-      expect(mockCommand.mock.calls[1][1]).toEqual({ sessionId: 's1', content: 'hi', images, clientUuid: 'u-x' })
+      await chat.submitDelivery('s1', 'hi', images)
+      expect(mockCommand.mock.calls[1][1]).toEqual({ sessionId: 's1', content: 'hi', images })
     })
 
     it('delivery.cancel / drain / resync 走对应 type + payload 形状', async () => {
       mockCommand.mockImplementation(async () => ({ sessionId: 's1', entries: [] }))
-      await chat.cancelDelivery('s1', 'u-x')
-      expect(mockCommand.mock.calls[0]).toEqual(['delivery.cancel', { sessionId: 's1', clientUuid: 'u-x' }])
+      await chat.cancelDelivery('s1', 'm-x')
+      expect(mockCommand.mock.calls[0]).toEqual(['delivery.cancel', { sessionId: 's1', messageId: 'm-x' }])
       await chat.drainDelivery('s1')
       expect(mockCommand.mock.calls[1][0]).toBe('delivery.drain')
       expect(mockCommand.mock.calls[1][1]).toEqual({ sessionId: 's1' })
-      await chat.resyncDelivery('s1', ['u-a', 'u-b'])
-      expect(mockCommand.mock.calls[2]).toEqual(['delivery.resync', { sessionId: 's1', clientUuids: ['u-a', 'u-b'] }])
+      await chat.resyncDelivery('s1', ['m-a', 'm-b'])
+      expect(mockCommand.mock.calls[2]).toEqual(['delivery.resync', { sessionId: 's1', messageIds: ['m-a', 'm-b'] }])
     })
 
     it('streamSubscribe 经 events.on 注册并返回其取消函数', () => {
@@ -712,7 +712,7 @@ describe("domains", () => {
       expect(mockCommand.mock.calls[1].slice(0, 2)).toEqual(['session.unsubscribe', { sessionId: 's1' }])
     })
 
-    it('图片持久化与 segments sidecar 写', async () => {
+    it('图片持久化写（[消息域重构] segments sidecar 写 RPC 已退役，不再有写入口）', async () => {
       const imgPayload = { sessionId: 's1', base64: 'b64', mimeType: 'image/png', name: 'n.png' }
       const imgReply = { path: '/p', fileName: 'n.png', displayName: 'n.png', id: 'i1', persisted: true }
       mockCommand.mockResolvedValueOnce(imgReply)
@@ -722,9 +722,6 @@ describe("domains", () => {
       mockCommand.mockResolvedValueOnce({ path: '/p2' })
       await expect(session.migrateImage({ fromPath: '/f', sessionId: 's1', fileName: 'n.png' })).resolves.toEqual({ path: '/p2' })
       expect(mockCommand.mock.calls[1][0]).toBe('session.migrateImage')
-
-      await expect(session.writeSegments({ sessionId: 's1', entry: { id: 'e' } as never })).resolves.toEqual({})
-      expect(mockCommand.mock.calls[2][0]).toBe('session.writeSegments')
     })
 
     it('trace / system prompt / 导入', async () => {

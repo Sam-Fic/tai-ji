@@ -317,7 +317,6 @@ describe("mock-domains", () => {
       const img = await session.writeImage({ sessionId: 's1', base64: 'x', mimeType: 'image/png', name: 'n.png' })
       expect(img.persisted).toBe(true)
       expect((await session.migrateImage({ fromPath: '/a', sessionId: 's1', fileName: 'a' })).path).toBe('/a')
-      await expect(session.writeSegments({ sessionId: 's1', entry: {} as never })).resolves.toEqual({})
       const cand = await session.importCandidates({} as never)
       expect(cand.total).toBe(0)
       await expect(session.importSession({} as never)).rejects.toMatchObject({ code: 'import_source_missing' })
@@ -395,7 +394,7 @@ describe("mock-domains", () => {
     it('submitDelivery：完整流式闭环（message_start → … → complete(usage)）', async () => {
       const frames: ServerMessageUnion[] = []
       const un = chat.streamSubscribe('s-send', (m) => frames.push(m))
-      await chat.submitDelivery('s-send', 'hello', 'u-send-1')
+      await chat.submitDelivery('s-send', 'hello')
       await waitFor(() => frames.some((m) => m.type === 'message.complete'))
       un()
       const types = frames.filter((m) => m.type !== 'session.delivery').map((m) => m.type)
@@ -437,13 +436,15 @@ describe("mock-domains", () => {
     it('submitDelivery：提交 → session.delivery 快照帧（delivering/direct）+ 流式闭环；受理回执 state=queued（P-07-8 门面对齐）', async () => {
       const frames: ServerMessageUnion[] = []
       const un = chat.streamSubscribe('s-queue', (m) => frames.push(m))
-      const reply = await chat.submitDelivery('s-queue', 'queue-text', 'u-queue-1')
+      const reply = await chat.submitDelivery('s-queue', 'queue-text')
       // 受理回执 = 真.runtime 同款 queued（受理时刻条目未出站）；快照帧仍 delivering 供演示
-      expect(reply).toEqual({ clientUuid: 'u-queue-1', state: 'queued', lane: 'direct' })
+      expect(reply.state).toBe('queued')
+      expect(reply.lane).toBe('direct')
+      expect(typeof reply.messageId).toBe('string')
       const snapshot = frames.find((m) => m.type === 'session.delivery')
       expect(snapshot, 'submitDelivery 应广播 session.delivery 快照帧').toBeTruthy()
-      const entries = (snapshot!.payload as { entries: Array<{ clientUuid: string; preview: string; state: string; lane: string }> }).entries
-      expect(entries).toEqual([{ clientUuid: 'u-queue-1', preview: 'queue-text', state: 'delivering', lane: 'direct' }])
+      const entries = (snapshot!.payload as { entries: Array<{ messageId: string; preview: string; state: string; lane: string }> }).entries
+      expect(entries).toEqual([{ messageId: reply.messageId, preview: 'queue-text', state: 'delivering', lane: 'direct' }])
       await waitFor(() => frames.some((m) => m.type === 'message.complete'))
       un()
     })
@@ -452,11 +453,9 @@ describe("mock-domains", () => {
     // core mock 补齐后回归门面范式）——断言「协议合法最小响应，不伪造投递事实」。
     it('cancelDelivery/drainDelivery/resyncDelivery：协议合法最小响应（不伪造投递事实）', async () => {
       const cancelled = await chat.cancelDelivery('s-del', 'u-del-1')
-      expect(cancelled).toEqual({
-        clientUuid: 'u-del-1',
-        cancelled: false,
-        reason: 'mock: no kernel backing for s-del',
-      })
+      expect(cancelled.cancelled).toBe(false)
+      expect(cancelled.reason).toBe('mock: no kernel backing for s-del')
+      expect(typeof cancelled.messageId).toBe('string')
       expect(await chat.drainDelivery('s-del')).toEqual({ sessionId: 's-del', entries: [] })
       expect(await chat.resyncDelivery('s-del', [])).toEqual({ sessionId: 's-del', deduped: [] })
     })
@@ -469,9 +468,10 @@ describe("mock-domains", () => {
       setMockTiming({ ...FAST_TIMING, startGap: 20 })
       const frames: ServerMessageUnion[] = []
       const un = chat.streamSubscribe('s-cancel', (m) => frames.push(m))
-      await chat.submitDelivery('s-cancel', 'CANCEL-ME-FULL-TEXT', 'u-cancel-1')
-      const reply = await chat.cancelDelivery('s-cancel', 'u-cancel-1')
-      expect(reply).toEqual({ clientUuid: 'u-cancel-1', cancelled: true, content: 'CANCEL-ME-FULL-TEXT' })
+      const submitted = await chat.submitDelivery('s-cancel', 'CANCEL-ME-FULL-TEXT')
+      const submittedId = submitted.messageId
+      const reply = await chat.cancelDelivery('s-cancel', submittedId)
+      expect(reply).toEqual({ messageId: submittedId, cancelled: true, content: 'CANCEL-ME-FULL-TEXT' })
       // 派生视图清条目（真实内核收回后条目离开 active 集 → 帧不含它）
       const lastDelivery = [...frames].reverse().find((m) => m.type === 'session.delivery')
       expect((lastDelivery!.payload as { entries: unknown[] }).entries).toEqual([])

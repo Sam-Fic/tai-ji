@@ -250,9 +250,10 @@ export type ClientMessageType =
   // @deprecated（v13.1 E 档 V-12）：同 revokeMessage——agent 入口归 message_manage。
   | 'session.editAndResend'
   // wave:runtime-patch ipc-converge-a3 W2：业务持久化写迁 WS（session 数据单一出口归 runtime）。
-  // session.writeImage 粘贴截图落地 attachments；session.migrateImage landing tmpdir→attachments 迁移；
-  // session.writeSegments 追加/覆盖 segments.json sidecar。原 main IPC handler，现 runtime session-service。
-  | 'session.writeImage' | 'session.migrateImage' | 'session.writeSegments'
+  // session.writeImage 粘贴截图落地 attachments；session.migrateImage landing tmpdir→attachments 迁移。
+  // [消息域重构] session.writeSegments 已删除：segments.json sidecar 由 runtime 受理时直写
+  // （消息域收敛——segments 快照随 delivery.submit 载荷上网，前端不再写 sidecar）。
+  | 'session.writeImage' | 'session.migrateImage'
   // session.removeAttachment（mobile 债务 W2）：壳层移除附件 → runtime 删 attachments 文件。
   // 只收 fileName 不收 path（防路径穿越——落点由 getAttachmentsDir(sessionId) 推导）；
   // 回执 removed:false + reason 是裁决不是错误（referenced=已发送附件仍被对话引用，必须保留）。
@@ -626,7 +627,7 @@ export const CLIENT_MESSAGE_TYPES = [
   'session.setSubagentDefaultEngine',
   'session.setSubagentEngineDefaultModel', 'session.setThinkingLevel', 'session.subagentAction',
   'session.subscribe', 'session.switch', 'session.unarchive', 'session.unsubscribe', 'session.workflowAction',
-  'session.writeImage', 'session.writeSegments',
+  'session.writeImage',
   // ── subagent 域 ──
   'subagent.setModel',
   // ── terminal 域 ──
@@ -1220,26 +1221,25 @@ export interface ClientMessageMap {
   'session.switch': { sessionId: string }
   'session.restore': { sessionId: string }
   'session.forceQuit': { sessionId: string }
-  // session.revokeMessage（消息撤回设计 D2）：targetId = 消息 id 原样（不钉 clientUuid 形态）。
-  // renderer 消息 id 有两个互斥空间——live 乐观气泡 `u-<uuid>`（= clientUuid）与 history
-  // 基线 / 重开后的 pi entryId（8 位 hex）；把 clientUuid 定死为入参会使「同一 session 第二次
-  // 撤回 / 重开后撤回」对全部消息失效（刷新后 clientUuid 不再可从消息取到）。两形态的运行时
-  // 分派定位是编排侧职责（U4），契约层统一为 string。例外：U8 外来条目保留原 id 可为裸 uuid 形态
-  // （chat store appendUser 无前缀校验）——撤回分派对 uuid 形态目标走裸标记通道 b 收编
-  // （见 revoke-orchestrator locateTarget）。
+  // session.revokeMessage（消息撤回设计 D2）：targetId = 消息 id 原样（不钉形态）。
+  // [消息域重构] 消息 id 两个互斥空间——live 乐观气泡（= runtime messageId）与 history
+  // 基线 / 重开后的 pi entryId（8 位 hex）；形态分派定位是编排侧职责（locateTarget），
+  // 契约层统一为 string。例外：U8 外来条目保留原 id 可为裸 uuid 形态——撤回分派对 uuid
+  // 形态目标走裸标记通道收编（见 revoke-orchestrator locateTarget）。
   // @deprecated（v13.1 E 档 V-12）：agent 侧入口 = message_manage 工具；本帧 renderer 专用。
   'session.revokeMessage': { sessionId: string; targetId: string }
   // session.editAndResend（edit-resend 设计）：targetId = 被编辑 user 消息 id 原样（live 态
-  // `u-<uuid>` clientUuid / 基线与重开态 pi entryId，形态分派定位 = 撤回同款 locateTarget）。
-  // content = 编辑后文本（segmentsToPrompt 产物 + 富消息的 msg-id-mapper 标记，与 delivery.submit
-  // 同一文本构造）；clientUuid = 新消息 id（内核条目 id 与出站标记身份源，与 delivery.submit 同义）。
+  // runtime messageId / 基线与重开态 pi entryId，形态分派定位 = 撤回同款 locateTarget）。
+  // content = 编辑后文本（segmentsToPrompt 产物，与 delivery.submit 同一文本构造）；
+  // messageId = 新消息 id（[消息域重构] 由 runtime 签发——与 delivery.submit 同义，wire
+  // 字段名 clientUuid 已收口为 messageId）。
   // segments 缺省不带键；images 不在 payload（P-07-5 wave-1 死契约面清理：全仓零生产者，
   // 唯一调用方恒传 undefined——删除而非保留死参数）。
   'session.editAndResend': {
     sessionId: string
     targetId: string
     content: string
-    clientUuid: string
+    messageId: string
     segments?: Segment[]
   }
   // ^ @deprecated（v13.1 E 档 V-12）：agent 侧入口 = message_manage 工具；本帧 renderer 专用。
@@ -1358,10 +1358,10 @@ export interface ClientMessageMap {
   // wave:runtime-patch ipc-converge-a3 W2：业务持久化写 WS 请求 payload（从 main IPC 原样搬，零字段变更）。
   // writeImage：base64 解码后写 attachments（sessionId 空降级 tmpdir，persisted 反映落地位置）。
   // migrateImage：landing 落 tmpdir 的图，session 创建后 move 到 attachments（fromPath 白名单守门）。
-  // writeSegments：追加/覆盖 segments.json sidecar（同 clientUuid 覆盖，atomic 写）。
+  // [消息域重构] session.writeSegments 载荷已删除（RPC 整体退役）：segments.json sidecar
+  // 由 runtime 受理时直写（segments 随 delivery.submit 载荷上网）。
   'session.writeImage': { sessionId: string; base64: string; mimeType: string; name: string }
   'session.migrateImage': { fromPath: string; sessionId: string; fileName: string }
-  'session.writeSegments': { sessionId: string; entry: SegmentsMetadataEntry }
   // session.removeAttachment（mobile 债务 W2）：删 attachments 文件。只收 fileName（writeImage
   // 生成形态 = <uuid>-<name>.<ext>）不收 path——runtime 按 getAttachmentsDir(sessionId) 推导落点。
   'session.removeAttachment': { sessionId: string; fileName: string }
@@ -1432,16 +1432,17 @@ export interface ClientMessageMap {
   'message.abortBash': { sessionId: string }
   // ── delivery 域（投递所有权内核 D1/D5，u-contracts 契约先行；行为实现归 u1/u2/u3a）──
   // delivery.submit：renderer 统一提交入口（D1——renderer 不做 lane 路由，乐观气泡后一律
-  // submit，lane 判定单一实现归 runtime 内核）。clientUuid 必填（D2 裸标记身份源 + 判重锚）；
+  // submit，lane 判定单一实现归 runtime 内核）。[消息域重构] 消息身份由 runtime 签发：
+  // 请求载荷不再携带 clientUuid（旧可选兼容字段已删），回执返回 runtime 生成的 messageId。
   // images 可选（形态对齐 message.send，D9④ TextPayload.images 协议范围）。reply 携带初始
   // lane 与条目态（D5）；同步失败走 error envelope（内核 FIFO 无界，正常路径无拒绝态）。
-  // segments 可选（ADR-0043 快照）：富消息提交时随 payload 上网，runtime 按 clientUuid
-  // 持有快照——cancel/drain reply 回草稿时原样返回（提交侧不传 = 纯文本恢复，不携带）。
+  // segments 可选（ADR-0043 快照）：富消息提交时随 payload 上网，runtime 受理时按
+  // messageId 直写 segments.json sidecar——cancel/drain reply 回草稿时原样返回（提交侧
+  // 不传 = 纯文本恢复，不携带）。
   'delivery.submit': {
     sessionId: string
     content: string
     images?: Array<{ data: string; mimeType: string }>
-    clientUuid: string
     segments?: Segment[]
     /** 投递意图（B1 裁决：timing 是用户意图，lane 是内核派生；缺省 = 内核缺省 = steer 语义）。
      *  词表与 @zhushanwen/session-delivery DeliveryIntent 逐字对齐（两包互不依赖的协议对齐义务，
@@ -1453,24 +1454,24 @@ export interface ClientMessageMap {
   // 条目由对账器下轮兜底）。reply 携带全文 + segments 快照（D7/ADR-0043）——segments 源 =
   // 提交时随 delivery.submit 上网的快照（runtime 持有），renderer 刷新后从 session.delivery
   // 帧恢复的条目本地无原始 segments，chips 回草稿依赖 reply。
-  'delivery.cancel': { sessionId: string; clientUuid: string }
+  'delivery.cancel': { sessionId: string; messageId: string }
   // delivery.drain：forceQuit 全量回收（D10——abort 不清队列，仅 forceQuit drain），V11。
   // reply 返回全部条目文本（发送序）供草稿恢复，含 segments 快照（D7/ADR-0043；快照源同上）。
   'delivery.drain': { sessionId: string }
-  // delivery.resync：断连/刷新重连后 renderer 重报本地未确认条目（D5），clientUuid 幂等
-  // 去重（内核查 tombstone 判重表，D5②）。reply.deduped = 命中终态判重记录的 uuid（已
-  // delivered/cancelled，renderer 据此丢弃本地残留）；存留条目的权威状态经 session.delivery
+  // delivery.resync：断连/刷新重连后 renderer 重报本地未确认条目（D5），messageId 幂等
+  // 去重（[消息域重构] 语义收缩 = 返回当前 pending 投影，对账/判重退役）。reply.deduped =
+  // 仍 pending 的条目 id（调用方据此对账本地残留）；存留条目的权威状态经 session.delivery
   // 全量快照帧恢复（last-value 单源，reply 不重复携带，防双源分叉）。
-  'delivery.resync': { sessionId: string; clientUuids: string[] }
+  'delivery.resync': { sessionId: string; messageIds: string[] }
   // delivery.peek（chat-flow-consistency D6）：✎ 编辑预填的只读取回通道——返回条目全文 +
   // segments 快照（队列行 preview 是截断文本，禁止当全文消费）。found=false = 条目已不在
   // 内核活跃集（已投递 / 已撤销 / runtime 重启），前端提示后放弃本次编辑（锚定随之解除）。
-  'delivery.peek': { sessionId: string; clientUuid: string }
+  'delivery.peek': { sessionId: string; messageId: string }
   // delivery.edit（chat-flow-consistency D6）：发送侧原位替换——语义 = 替换指定条目内容且
   // 排队位置保持不变（条目 id 不变）；收回-全部-保序重投是 runtime 编排内部细节，上层不可
   // 依赖。content/segments 形态与 delivery.submit 一致（segments 快照随替换更新，后续撤销
   // 回草稿取新快照）。
-  'delivery.edit': { sessionId: string; clientUuid: string; content: string; segments?: Segment[] }
+  'delivery.edit': { sessionId: string; messageId: string; content: string; segments?: Segment[] }
   'config.getProviders': Record<string, never>
   // 进入 Settings Provider 页时触发远程模型目录刷新（无参：刷新列表内全部 catalog provider）
   'config.refreshProviderCatalogs': Record<string, never>
@@ -2014,12 +2015,8 @@ export type ServerMessageType =
   // 与 session.occupancy 同模式——重连/切回 session 自动恢复，不依赖广播时序）。
   // 数据源 = 内核 entries() 派生视图（D9②，D5③ 修剪规则）。QueueBubble 单一数据源（D7）。
   | 'session.delivery'
-  // session.deliveryHandled（pi1-disposition-chat-flow D1③）：出站条目被 pi 接管（handled
-  // disposition）的终局通知——一次性事件消息，非 last-value 快照（不登记 message-bus
-  // STATE_TYPE_KEY_MAP，无 stateSnapshot 重连回放；缺席即丢失，丢失后的收敛由孤儿对账
-  // 承接 D1⑤）。内核一对一通知前端，前端按 handled 同形态静默清除（移除乐观气泡 +
-  // 清 dispatching 占位（clearPendingSend，纯 Set 操作）+ 递减在途计数，无错误提示 U2①）。
-  | 'session.deliveryHandled'
+  // [消息域重构退役] session.deliveryHandled 已删除：命令短路终局 = prompt 响应
+  // （delivery.submit 回执 isCommand + pi 回合事件正常入流），前端不再登记/收尾命令条目。
   // session.revokeMessage（消息撤回设计 D2/D8）：revokeMessage RPC 的 reply type（与 request
   // 同名——delivery.* / session.subscribe 同款 payload 消费型同名模式）。
   // @deprecated（v13.1 E 档 V-12）：agent 入口归 message_manage，renderer 专用。
@@ -2244,7 +2241,7 @@ export type ServerMessageType =
   | 'git.diff:result'
   | 'file.write.create:result' | 'file.write.rename:result' | 'file.write.delete:result'
   // wave:runtime-patch ipc-converge-a3 W2：业务持久化写 reply（:result 后缀复用 file.write.create:result 约定）
-  | 'session.writeImage:result' | 'session.migrateImage:result' | 'session.writeSegments:result'
+  | 'session.writeImage:result' | 'session.migrateImage:result'
   | 'session.removeAttachment:result'
   | 'git.status:result'
   | 'workspace.recentList'
@@ -2715,7 +2712,7 @@ export const TAIJI_NAV_LABEL_EDITED = 'taiji:edited'
 export type RevokeMessageErrorCode =
   // isStreaming / isCompacting / settling / isBashRunning / revoking 进行中（D2 ① 检查全维）
   | 'busy'
-  // targetId 定位失败（clientUuid 空间双通道均 miss，或 entryId 空间目标不在文件——基线 stale）
+  // targetId 定位失败（messageId / piEntryId 双通道均 miss，或 entryId 空间目标不在文件——基线 stale）
   | 'no-mapping'
   // __taiji_nav__ 命令探测耗尽（host-internals 为 mandatory infrastructure 不可禁，正常不触达）
   | 'extension-missing'
@@ -2745,7 +2742,7 @@ export type SessionRevokeMessageReply =
  * session.editAndResend 的 reply（edit-resend 设计 / docs/edit-resend/api.md）。
  *
  * 成功形态：edited:true + submit——树已回退并复核通过，编辑后文本已被投递内核受理；
- * submit 与 delivery.submit 的 reply 同构（DeliverySubmitReply：clientUuid / state / lane /
+ * submit 与 delivery.submit 的 reply 同构（DeliverySubmitReply：messageId / state / lane /
  * 可选 isCommand），内核出站在 hold 释放边沿发生（revoking hold 挂起），reply 不等送达。
  * 错误形态：edited:false + error 失败码闭集（P-04-01 wave-1 修复新增第七码 'content-blocked'
  * ——编辑稿载荷形态守卫：trim 后以 `/` 开头的命令形态文本（images 形态攻击面已随 P-07-5
@@ -2830,9 +2827,9 @@ export type WorkflowRunEventsReply =
 // ── delivery 域具名 DTO（投递所有权内核 D5/D7，u-contracts 契约先行）────────────
 
 /**
- * session.delivery 帧条目（D5）：{clientUuid, preview, state, lane}。
+ * session.delivery 帧条目（D5；[消息域重构] 字段名收口 clientUuid → messageId）。
  *
- * - clientUuid = 内核条目 id（出站裸标记身份源 D2，resync/收养判重锚 D5②）。
+ * - messageId = 内核条目 id（runtime 签发的领域消息 id，出站标记身份源；resync 对账锚）。
  * - preview 为文本预览（runtime 侧可能截断），**禁止当全文消费**——草稿恢复一律用
  *   delivery.cancel / delivery.drain reply 的全文 + segments 快照（D7/ADR-0043）。
  * - state 四态（无 'cancelled'——D5③ 规定 cancelled 不出现在本帧；delivered 有展示窗口，
@@ -2847,7 +2844,7 @@ export type WorkflowRunEventsReply =
  *   （旧 runtime 帧）= 消费方回退「—」占位，禁止回退读 lane。内核提交时定型
  *   （msg.intent ?? config.intent，与 DeliveryStoreRecord.intent 同解析）。
  */export interface DeliveryFrameEntry {
-  clientUuid: string
+  messageId: string
   preview: string
   state: 'queued' | 'delivering' | 'delivered' | 'failed'
   lane: 'direct' | 'steer' | 'queued'
@@ -2855,16 +2852,16 @@ export type WorkflowRunEventsReply =
   intent?: 'interrupt-at-turn-boundary' | 'after-run'
 }
 
-/** delivery.submit 的 reply（D5）：初始 lane 与条目态（同帧条目字段语义，见 DeliveryFrameEntry）。 */
+/** delivery.submit 的 reply（D5；[消息域重构] messageId = runtime 签发领域 id）：初始 lane 与条目态（同帧条目字段语义，见 DeliveryFrameEntry）。 */
 export interface DeliverySubmitReply {
-  clientUuid: string
+  messageId: string
   state: DeliveryFrameEntry['state']
   lane: DeliveryFrameEntry['lane']
   /**
-   * 命令标志（pi1-disposition-chat-flow U1⑨ / D14③ G3 闸③）：内核命令识别结果
-   * （D2①——文本以 `/` 开头且剥前导 `/` 后与 get_commands 清单 extension 命令逐字
-   * 精确命中）随受理回执返回。向后兼容可选字段：true = 识别为命令（前端 pendingSend
-   * 不挂 30s 空窗计时器 U2⑤；终局凭据 = session.deliveryHandled D1③ 或错误回执）；
+   * 命令标志（pi1-disposition-chat-flow U1⑨ / D14③ G3 闸③；[消息域重构] 终局语义重定义）：
+   * 内核命令识别结果（D2①——文本以 `/` 开头且剥前导 `/` 后与 get_commands 清单 extension
+   * 命令逐字精确命中）随受理回执返回。true = 识别为命令（命令短路不建 outbox 不写 marker，
+   * 终局 = prompt 响应——pi 回合事件正常入流，前端不再登记/收尾命令条目）；
    * false/缺省 = 普通消息（旧 runtime 不发该字段，链路行为与升级前一致）。
    */
   isCommand?: boolean
@@ -2872,11 +2869,11 @@ export interface DeliverySubmitReply {
 
 /** delivery.cancel 的 reply：cancelled=false = 不可撤（已 delivered 或收回失败，§3.4——条目由对账器下轮兜底，前端提示「已投递不可撤」）。 */
 export interface DeliveryCancelReply {
-  clientUuid: string
+  messageId: string
   cancelled: boolean
   /** 撤销成功时携带完整文本与 segments 快照（D7/ADR-0043），供文本回输入框草稿（V9）。 */
   content?: string
-  /** 撤销成功时携带原始 segments 快照（提交时随 delivery.submit 上网、runtime 按 clientUuid 持有；rebuild/adopt 等无提交快照的条目不带）。 */
+  /** 撤销成功时携带原始 segments 快照（提交时随 delivery.submit 上网、runtime 受理时直写 sidecar 后按 messageId 持有；rebuild 等无提交快照的条目不带）。 */
   segments?: Segment[]
   /** cancelled=false 时的人类可读原因。 */
   reason?: string
@@ -2884,7 +2881,7 @@ export interface DeliveryCancelReply {
 
 /** delivery.drain 的 reply 条目（D7/ADR-0043）：全文 + segments 快照，草稿恢复最小单元。 */
 export interface DeliveryDrainReplyEntry {
-  clientUuid: string
+  messageId: string
   content: string
   /** 提交时随 delivery.submit 上网的原始 segments 快照（无提交快照的条目不带）。 */
   segments?: Segment[]
@@ -2896,7 +2893,7 @@ export interface DeliveryDrainReply {
   entries: DeliveryDrainReplyEntry[]
 }
 
-/** delivery.resync 的 reply（D5）：deduped = 命中终态判重记录（D5② tombstone）的 uuid；存留条目权威状态经 session.delivery 快照帧恢复（last-value 单源）。 */
+/** delivery.resync 的 reply（D5）：deduped = 仍 pending 的条目 id（调用方对账本地残留）；存留条目权威状态经 session.delivery 快照帧恢复（last-value 单源）。 */
 export interface DeliveryResyncReply {
   sessionId: string
   deduped: string[]
@@ -2909,7 +2906,7 @@ export interface DeliveryResyncReply {
  * （已投递 / 已撤销 / runtime 重启），前端提示后放弃本次编辑。
  */
 export interface DeliveryPeekReply {
-  clientUuid: string
+  messageId: string
   found: boolean
   /** 条目全文（found=true 恒携带；runtime 契约承诺非空文本）。 */
   content?: string
@@ -2932,7 +2929,7 @@ export interface DeliveryPeekReply {
  *   条目未被替换、磁盘仍旧文，回执显式失败；写盘恢复后重试即落盘。
  */
 export interface DeliveryEditReply {
-  clientUuid: string
+  messageId: string
   edited: boolean
   reason?: 'delivered' | 'unconfirmed' | 'cancelled' | 'not-found' | 'busy' | 'persist-failed'
 }
@@ -3462,9 +3459,8 @@ export interface ServerMessageMapBase {
   // 仅最近 deliveredWindow 条完整条目；cancelled 不进入本帧（D5③）——稳态帧体积有界。
   // QueueBubble 的单一数据源（D7）。
   'session.delivery': { sessionId: string; entries: DeliveryFrameEntry[] }
-  // session.deliveryHandled（pi1-disposition-chat-flow D1③）：handled 终局通知 payload——
-  // clientUuid 定位被接管的出站条目（= 提交时 clientUuid，与内核 tombstone id 同源 D1②）。
-  'session.deliveryHandled': { sessionId: string; clientUuid: string }
+  // [消息域重构退役] session.deliveryHandled 载荷已删除（事件整体退役）：命令短路终局 =
+  // prompt 响应（pi 回合事件正常入流），前端不再登记/收尾命令条目。
   // session.revokeMessage（消息撤回设计 D2/D8）：revokeMessage RPC 的 reply（与 request 同名，
   // payload 消费型）。形状见 SessionRevokeMessageReply——成功 = revoked:true + 消息原文
   //（草稿回填，D7）；错误 = revoked:false + error 六码闭集（D8 错误规格表 SSOT）。
@@ -3831,8 +3827,7 @@ export interface ServerMessageMapBase {
   'session.writeImage:result': { path: string; fileName: string; displayName: string; id: string; persisted: boolean }
   /** session.migrateImage:result：迁移后新路径（调用方据此更新 segment.path） */
   'session.migrateImage:result': { path: string }
-  /** session.writeSegments:result：ack（atomic 写成功）。[prune RV-10] drop-oldest 在役：累计 512 条 / 4MB 触顶后新条目从最旧起淘汰写入（不拒绝），回执 evicted = 本次淘汰条数、reason = 淘汰原因（无淘汰时缺省）；[RV2-12] core useChat 防御式消费 evicted > 0 → 每会话一次 toast + 结构化 warn 留痕 */
-  'session.writeSegments:result': { evicted?: number; reason?: string }  /**
+  /** [消息域重构退役] session.writeSegments:result 已随 RPC 整体删除：segments.json sidecar 由 runtime 受理时直写，前端不再消费淘汰回执。 */  /**
    * degraded=true：本次 reply 是降级形态（入参 cwd 无效等校验失败），子代理仍为当前
    * 已记录列表（RPC 契约要求 pending Promise 必然 resolve）。可选字段，正常路径缺省。
    */
@@ -4639,7 +4634,6 @@ export interface ReplyPayloadMap {
   // wave:runtime-patch ipc-converge-a3 W2：业务持久化写 request→reply 映射（payload 消费型，domain 读 reply 字段）
   'session.writeImage': ServerMessageMap['session.writeImage:result']
   'session.migrateImage': ServerMessageMap['session.migrateImage:result']
-  'session.writeSegments': ServerMessageMap['session.writeSegments:result']
   'session.removeAttachment': ServerMessageMap['session.removeAttachment:result']
   'file.tree.expand': ServerMessageMap['file.tree.expand:result']
   'git.diff': ServerMessageMap['git.diff:result']

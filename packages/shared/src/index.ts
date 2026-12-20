@@ -142,6 +142,9 @@ export type {
 export type { Segment } from './segments'
 export { segmentsToText, textToSegments, segmentsToPrompt, normalizeContent, normalizeSegmentOrder, needsBoundarySpace } from './segments'
 export type { SegmentsMetadataFile, SegmentsMetadataEntry } from './message-metadata'
+// [消息域重构] sidecar 条目身份解析单点（先 messageId 后旧键只读回落）——runtime
+// attachment-store 去重判定消费（L1 落地时补 barrel 导出）
+export { segmentsEntryMessageId } from './message-metadata'
 export type {
   SessionStatus, SessionSummary, SessionGroup, SessionSurface,
 } from './session'

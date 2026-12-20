@@ -24,6 +24,15 @@ import sys
 
 # (旧路径, 引用文件完整相对路径) → 理由。按完整路径精确匹配。空表为常态；登记即声明该条目属文件头两类豁免之一：残留引用类 =「不随迁移更新是有意为之」，误伤类 =「命中行不引用旧路径、属匹配口径副作用」。
 PATH_REF_EXEMPT = {
+    # 消息域重构 l4-protocol-transport 退役面：message-client-uuid.ts（u- 发号器）已删，
+    # spec 三处引用皆阴性语义——layers.mjs writes 表登记删除责任、integration-legacy-deletion
+    # 删除清单、renderer-protocol-messageid 探针断言不存在（防复活），同 corrupt-quarantine 先例。
+    ("packages/core/src/domain/chat/message-client-uuid.ts",
+     "spec/layers.mjs"): "retirement-guard",
+    ("packages/core/src/domain/chat/message-client-uuid.ts",
+     "spec/probes/integration-legacy-deletion.mjs"): "retirement-guard",
+    ("packages/core/src/domain/chat/message-client-uuid.ts",
+     "spec/probes/renderer-protocol-messageid.mjs"): "retirement-guard",
     # 消息域重构退役面阴性探针（spec 冻结资产，引用即检查语义——retirement-guard
     # 同族）：storage-outbox-shape 断言 corrupt-quarantine 保持已删（防复活），
     # integration-legacy-deletion 的删除清单登记同语义。

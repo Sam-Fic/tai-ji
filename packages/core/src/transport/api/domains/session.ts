@@ -429,7 +429,7 @@ export function abortHandoff(sessionId: string): Promise<void> {
 
 /**
  * 撤回已送达消息（消息撤回设计 §3.3 D2/D8）：runtime 七步编排（树内回退）的 renderer 入口。
- * targetId = 消息 id 原样（live 态 `u-<uuid>` clientUuid 空间 / 基线与重开态 pi entryId 空间，
+ * targetId = 消息 id 原样（live 态 runtime messageId / 基线与重开态 pi entryId 空间，
  * 形态分派在 runtime）。reply 判别字段 revoked：成功臂 content = transcript entry 原文（含
  * 投递裸标记，剥标记与整批切条在消费侧 revoke-restore.ts）；错误臂 error 六码闭集按 D8 呈现。
  */
@@ -527,16 +527,8 @@ export function migrateImage(payload: {
 }): Promise<{ path: string }> {
   return command('session.migrateImage', payload)
 }
-/** 追加/覆盖 segments.json sidecar（atomic 写）。回执携带淘汰信息（[prune RV-10/RV2-12]：
- * sidecar 上界 drop-oldest 触发时 evicted = 本次写入淘汰的最旧条目数、reason = 淘汰原因；
- * 缺省 = 无淘汰。调用方不得丢弃回执——淘汰意味着最旧结构化段重载不再回填，消费方据此
- * 上浮可见诊断）。 */
-export function writeSegments(payload: {
-  sessionId: string
-  entry: import('@taiji/shared').SegmentsMetadataEntry
-}): Promise<import('@taiji/shared').ServerMessageMap['session.writeSegments:result']> {
-  return command('session.writeSegments', payload)
-}
+// [消息域重构] writeSegments 已删除：segments.json sidecar 由 runtime 受理时直写
+// （segments 快照随 delivery.submit 载荷上网），前端不再有 sidecar 写入口。
 
 /** 删除 attachments 附件文件（mobile 债务 W2：壳层移除附件后同步清理 runtime 落盘）。
  *  只收 fileName 不收 path（防路径穿越）；removed=false + reason 是 runtime 裁决不是错误。 */

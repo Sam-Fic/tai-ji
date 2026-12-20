@@ -4,19 +4,7 @@
  */
 import type { WebSocket as WsType } from 'ws'
 import type { ClientMessage, ClientMessageType, ServerMessage, PlanStateView, Segment, SessionSummary, SessionRevokeMessageReply, SessionEditAndResendReply, WorkflowRunEventsReply, WorkflowDagReply, SessionSurface, SessionGroup, ConfirmedEntry, Message, ServerMessageMap, ResyncReason } from '@taiji/shared'
-import { MESSAGE_BLOCKED_CODE, NOTICE_APPEND_DETAILS_MAX_BYTES, NOTICE_APPEND_LOG_UNAVAILABLE, NOTICE_APPEND_TEXT_MAX_BYTES, NOTICE_APPEND_TOO_LARGE, buildNoticeFrame, isResyncReason, isMessageId, MESSAGE_ID_UUID_SEGMENT } from '@taiji/shared'
-
-/**
- * wire 层消息身份过渡双形态谓词（裸 uuid 或 legacy `u-<uuid>`）：仅 session.writeSegments
- * 旧 renderer 兼容通道消费（segments sidecar 旧 clientUuid 键只读兼容，设计 §1「旧键只读
- * 兼容」）。签发入口（delivery.submit / message.send / session.editAndResend）已收敛
- * shared isMessageId 单形态；本谓词随 L4 协议改名收口后删除。
- */
-const LEGACY_DELIVERY_KEY_RE = new RegExp(`^(?:u-)?${MESSAGE_ID_UUID_SEGMENT}$`, 'i')
-
-function isLegacyDeliveryKey(value: unknown): value is string {
-  return typeof value === 'string' && LEGACY_DELIVERY_KEY_RE.test(value)
-}
+import { MESSAGE_BLOCKED_CODE, NOTICE_APPEND_DETAILS_MAX_BYTES, NOTICE_APPEND_LOG_UNAVAILABLE, NOTICE_APPEND_TEXT_MAX_BYTES, NOTICE_APPEND_TOO_LARGE, buildNoticeFrame, isResyncReason, isMessageId } from '@taiji/shared'
 
 /**
  * segments 快照登记（MF-1-2 / ADR-0043，delivery.submit 与 editAndResend 成功臂共用）：
@@ -165,7 +153,7 @@ export interface SessionHandlerContext extends MessageHandlerContext {
       sessionId: string,
       targetId: string,
       content: string,
-      clientUuid: string,
+      messageId: string,
     ): Promise<EditResendOutcome>
     getWorkflowRunEvents?(sessionId: string, runId: string): Promise<WorkflowRunEventsReply>
     getWorkflowDag?(sessionId: string, runId: string): Promise<WorkflowDagReply>
@@ -624,7 +612,6 @@ export class SessionMessageHandler {
     'session.subagentAction': (msg, ws) => this.handleSessionSubagentAction(msg, ws),
     'session.writeImage': (msg, ws) => this.handleSessionWriteImage(msg, ws),
     'session.migrateImage': (msg, ws) => this.handleSessionMigrateImage(msg, ws),
-    'session.writeSegments': (msg, ws) => this.handleSessionWriteSegments(msg, ws),
     'session.removeAttachment': (msg, ws) => this.handleSessionRemoveAttachment(msg, ws),
     'session.subscribe': (msg, ws) => this.handleSessionSubscribe(msg, ws),
     // chat-log T-b1：消费方回水位（无 reply；出站合并消费归 perf-batch 枝）。
@@ -1501,26 +1488,6 @@ export class SessionMessageHandler {
     }
   }
 
-  private async handleSessionWriteSegments(msg: Extract<ClientMessage, { type: 'session.writeSegments' }>, ws: WsType): Promise<void> {
-    // segments.json sidecar atomic 写。sessionId 空拒绝。
-    // 回执带淘汰凭据（[prune RV-10] drop-oldest 在役）：触顶写入回 evicted/reason，
-    // 无淘汰恒空 payload；失败走 sendError 显式失败；core 消费侧对 evicted 可选键
-    // 防御式读取（0 早退）并升级可见诊断（RV2-12 toast）。
-    const { sessionId, entry } = msg.payload
-    // entry.clientUuid 形态校验（P-06-03 wave-2.5，可选键——旧 renderer 兼容通道过
-    // 过渡双形态谓词 isLegacyDeliveryKey）：clientUuid 是 sidecar 主键，与消息身份同域；
-    // 畸形键会让重开对账（piEntryId→clientUuidMap→segments.json[clientUuid]）结构性失配。
-    if (entry !== null && typeof entry === 'object' && entry.clientUuid !== undefined && !isLegacyDeliveryKey(entry.clientUuid)) {
-      return this.ctx.sendError(ws, 'invalid_payload', 'session.writeSegments entry.clientUuid must be of form u-<uuid>', msg.id, { sessionId })
-    }
-    try {
-      const { evicted } = await this.ctx.sessionService.writeSegmentsMetadata(sessionId, entry)
-      return this.ctx.reply(ws, msg.id, 'session.writeSegments:result', evicted > 0 ? { evicted, reason: 'sidecar-cap-drop-oldest' } : {})
-    } catch (err) {
-      return this.ctx.sendError(ws, 'write_segments_failed', toErrorMessage(err), msg.id, { sessionId })
-    }
-  }
-
   private async handleSessionRemoveAttachment(msg: Extract<ClientMessage, { type: 'session.removeAttachment' }>, ws: WsType): Promise<void> {
     // 壳层移除附件（mobile 债务 W2）。fileName 结构校验 + sidecar 引用裁决在
     // sessionService.removeAttachment；removed:false 是裁决不是错误（照常 reply），
@@ -2080,14 +2047,13 @@ export class SessionMessageHandler {
   // = 常态双发（浪费 + 「同一状态两帧」的消费者歧义）。
 
   private async handleDeliverySubmit(msg: Extract<ClientMessage, { type: 'delivery.submit' }>, ws: WsType): Promise<void> {
-    const { sessionId, content, images, clientUuid, segments, intent } = msg.payload
+    const { sessionId, content, images, segments, intent } = msg.payload
     const registry = this.requireDeliveryRegistry(ws, msg, sessionId)
     if (!registry) return
-    // 字段校验（协议范围防御）：消息身份由 runtime 生成（intent-07），wire clientUuid 承载
-    // runtime messageId；形态校验收敛 shared isMessageId 单形态（裸 uuid）——畸形串的出站
-    // 标记会携带任意文本进模型上下文（不过 BeforeSend hook）且条目滞留非终态。
-    if (typeof sessionId !== 'string' || sessionId === '' || typeof content !== 'string' || !isMessageId(clientUuid)) {
-      return this.ctx.sendError(ws, 'invalid_payload', 'delivery.submit requires non-empty sessionId, content and clientUuid of form <uuid>', msg.id, { sessionId })
+    // 字段校验（协议范围防御；[消息域重构] 请求载荷不再携带 clientUuid——消息身份由
+    // registry 签发，回执返回 messageId；畸形串不可能再从 wire 进入出站标记）。
+    if (typeof sessionId !== 'string' || sessionId === '' || typeof content !== 'string' || content === '') {
+      return this.ctx.sendError(ws, 'invalid_payload', 'delivery.submit requires non-empty sessionId and content', msg.id, { sessionId })
     }
     // intent 词表校验（B1：可选字段，词表外 fail-closed——畸形 intent 不静默当缺省）
     if (intent !== undefined && intent !== 'interrupt-at-turn-boundary' && intent !== 'after-run') {
@@ -2097,7 +2063,7 @@ export class SessionMessageHandler {
     // 模板展开 + 内核提交」的唯一组合点）——hook 与 `/` 分型属受理阶段（hook 是用户意图
     // veto/transform 一次语义，挂在提交入口而非内核投递执行点：重投不得重复过 hook）；
     // extension 命令短路在此同步终局（不进 outbox，回执 isCommand=true）。
-    const outcome = await this.ctx.sessionService.sendMessage(sessionId, content, images, clientUuid, undefined, intent)
+    const outcome = await this.ctx.sessionService.sendMessage(sessionId, content, images, undefined, undefined, intent)
     if (outcome.blocked) {
       // hook 否决：dispatcher 已广播 message.error（错误气泡），此处走 error envelope（带
       // msg.id）让 renderer 回滚乐观气泡——与 message.send blocked 先例同构，不得 reply success。
@@ -2111,7 +2077,7 @@ export class SessionMessageHandler {
     // segments 快照登记（MF-1-2 / ADR-0043）：受理回执后按 messageId 交注册表持有，
     // cancel 回草稿时随全文返回。[接缝 registry-rewrite] segments sidecar 直写归 registry
     // 受理面（新接口），本通道仅在注册表仍暴露 attachSegments 时转发；缺席 = 直写已在
-    // 受理内完成，跳过不重写（旧 renderer writeSegments 兼容通道独立于本路径）。
+    // 受理内完成，跳过不重写（[消息域重构] writeSegments 旧兼容通道已随 RPC 删除）。
     if (Array.isArray(segments) && segments.length > 0) {
       attachSegmentsIfSupported(registry, sessionId, receipt.messageId, segments)
     }
@@ -2122,8 +2088,8 @@ export class SessionMessageHandler {
     // 兼容可选字段）：前端据此对命令条目不挂 30s 空窗计时器（U2⑤）；收尾凭据 =
     // session.deliveryHandled 终局通知或错误回执。
     return this.ctx.reply(ws, msg.id, 'delivery.submit', {
-      // wire 字段名仍 clientUuid，值 = runtime messageId（消息域收敛；L4 协议改名收口）
-      clientUuid: receipt.messageId,
+      // [消息域重构] wire 字段名已收口为 messageId（值 = runtime 签发领域 id）
+      messageId: receipt.messageId,
       // 受理时刻条目态（映射缺席兜底 'queued'，不谎报终态）
       state: receipt.state ?? 'queued',
       lane: receipt.lane ?? 'direct',
@@ -2132,21 +2098,21 @@ export class SessionMessageHandler {
   }
 
   private async handleDeliveryCancel(msg: Extract<ClientMessage, { type: 'delivery.cancel' }>, ws: WsType): Promise<void> {
-    const { sessionId, clientUuid } = msg.payload
+    const { sessionId, messageId } = msg.payload
     const registry = this.requireDeliveryRegistry(ws, msg, sessionId)
     if (!registry) return
-    if (typeof sessionId !== 'string' || sessionId === '' || typeof clientUuid !== 'string' || clientUuid === '') {
-      return this.ctx.sendError(ws, 'invalid_payload', 'delivery.cancel requires non-empty sessionId and clientUuid', msg.id, { sessionId })
+    if (typeof sessionId !== 'string' || sessionId === '' || typeof messageId !== 'string' || messageId === '') {
+      return this.ctx.sendError(ws, 'invalid_payload', 'delivery.cancel requires non-empty sessionId and messageId', msg.id, { sessionId })
     }
     // queued/failed 本地移除；in-flight 走 clear_queue 收回-重投（D3 复用对账路径）。
     // 不可撤（已 delivered / 收回失败）→ cancelled:false + reason（§3.4），条目由对账器兜底。
-    const outcome = await registry.cancel(sessionId, clientUuid)
+    const outcome = await registry.cancel(sessionId, messageId)
     // content 剥除出站裸标记（草稿恢复是用户侧文本，投递元数据不进输入框；u3c restoreDraft 直取）
     const content = outcome.cancelled && outcome.content !== undefined ? stripDeliveryMarkers(outcome.content) : undefined
     // segments 快照（MF-1-2）：提交时经 attachSegments 持有的原始 segments，撤销成功才返回
     // （渲染侧按 ADR-0043 Segment[] 整段恢复 chips；无快照的条目不带键 → 纯文本恢复链）
     return this.ctx.reply(ws, msg.id, 'delivery.cancel', {
-      clientUuid,
+      messageId,
       cancelled: outcome.cancelled,
       ...(content !== undefined ? { content } : {}),
       ...(outcome.cancelled && outcome.segments !== undefined ? { segments: outcome.segments } : {}),
@@ -2167,7 +2133,7 @@ export class SessionMessageHandler {
     return this.ctx.reply(ws, msg.id, 'delivery.drain', {
       sessionId,
       entries: drained.map((d) => ({
-        clientUuid: d.clientUuid,
+        messageId: d.clientUuid,
         content: stripDeliveryMarkers(d.content),
         ...(d.segments !== undefined ? { segments: d.segments } : {}),
       })),
@@ -2194,20 +2160,20 @@ export class SessionMessageHandler {
 
   /** 条目全文取回（chat-flow-consistency D6）：✎ 编辑预填只读通道，条目不动。 */
   private async handleDeliveryPeek(msg: Extract<ClientMessage, { type: 'delivery.peek' }>, ws: WsType): Promise<void> {
-    const { sessionId, clientUuid } = msg.payload
+    const { sessionId, messageId } = msg.payload
     const registry = this.requireDeliveryRegistry(ws, msg, sessionId)
     if (!registry) return
-    if (typeof sessionId !== 'string' || sessionId === '' || typeof clientUuid !== 'string' || clientUuid === '') {
-      return this.ctx.sendError(ws, 'invalid_payload', 'delivery.peek requires non-empty sessionId and clientUuid', msg.id, { sessionId })
+    if (typeof sessionId !== 'string' || sessionId === '' || typeof messageId !== 'string' || messageId === '') {
+      return this.ctx.sendError(ws, 'invalid_payload', 'delivery.peek requires non-empty sessionId and messageId', msg.id, { sessionId })
     }
-    const outcome = registry.peek(sessionId, clientUuid)
+    const outcome = registry.peek(sessionId, messageId)
     if (!outcome) {
-      return this.ctx.reply(ws, msg.id, 'delivery.peek', { clientUuid, found: false })
+      return this.ctx.reply(ws, msg.id, 'delivery.peek', { messageId, found: false })
     }
     // content 剥除出站裸标记（编辑预填是用户侧文本——cancel reply 同口径，单点剥离）
     const content = outcome.content !== undefined ? stripDeliveryMarkers(outcome.content) : undefined
     return this.ctx.reply(ws, msg.id, 'delivery.peek', {
-      clientUuid,
+      messageId,
       found: true,
       ...(content !== undefined ? { content } : {}),
       ...(outcome.segments !== undefined ? { segments: outcome.segments } : {}),
@@ -2216,18 +2182,18 @@ export class SessionMessageHandler {
 
   /** 原位编辑（chat-flow-consistency D6）：发送侧替换条目内容且排队位置保持不变。 */
   private async handleDeliveryEdit(msg: Extract<ClientMessage, { type: 'delivery.edit' }>, ws: WsType): Promise<void> {
-    const { sessionId, clientUuid, content, segments } = msg.payload
+    const { sessionId, messageId, content, segments } = msg.payload
     const registry = this.requireDeliveryRegistry(ws, msg, sessionId)
     if (!registry) return
-    if (typeof sessionId !== 'string' || sessionId === '' || typeof clientUuid !== 'string' || clientUuid === '' || typeof content !== 'string' || content.trim() === '') {
-      return this.ctx.sendError(ws, 'invalid_payload', 'delivery.edit requires non-empty sessionId, clientUuid and content', msg.id, { sessionId })
+    if (typeof sessionId !== 'string' || sessionId === '' || typeof messageId !== 'string' || messageId === '' || typeof content !== 'string' || content.trim() === '') {
+      return this.ctx.sendError(ws, 'invalid_payload', 'delivery.edit requires non-empty sessionId, messageId and content', msg.id, { sessionId })
     }
     // segments 快照随替换更新（仅接受数组形态，同 delivery.submit 的 JSON 防御先例）
-    const outcome = await registry.edit(sessionId, clientUuid, {
+    const outcome = await registry.edit(sessionId, messageId, {
       content,
       ...(Array.isArray(segments) && segments.length > 0 ? { segments } : {}),
     })
-    return this.ctx.reply(ws, msg.id, 'delivery.edit', { clientUuid, ...outcome })
+    return this.ctx.reply(ws, msg.id, 'delivery.edit', { messageId, ...outcome })
   }
 
   // ── 消息撤回（message-revoke 设计 §3.3 D2，U4）────────────────────────────
@@ -2265,18 +2231,19 @@ export class SessionMessageHandler {
     // 'blocked' / 'kernel-unwired' 是 runtime 内部标记码，翻译为 error envelope（与
     // delivery.submit 同码；c2 重排后两码都发生在受理阶段——树未动族，core 收敛 =
     // 重拉 history + sendFailed toast 承载原因，不再分流「树已回退 / 未回退」两族）。
-    const { sessionId, targetId, content, clientUuid, segments } = msg.payload
+    const { sessionId, targetId, content, messageId, segments } = msg.payload
     if (
       typeof sessionId !== 'string' || sessionId === '' ||
       typeof targetId !== 'string' || targetId === '' ||
       typeof content !== 'string' || content === '' ||
-      !isMessageId(clientUuid)
+      !isMessageId(messageId)
     ) {
-      // clientUuid 形态校验（消息域收敛，shared isMessageId 单点）：签发入口创建内核条目 id
-      // 与出站标记身份——畸形串会让标记携带任意文本进模型上下文（不过 BeforeSend hook）且
-      // 条目滞留非终态。fail-closed 在任何树操作 / 受理之前；不校验 targetId（live 态消息 id
-      // 与重开态 pi entryId 两空间，形态分派归 locateTarget）。
-      return this.ctx.sendError(ws, 'invalid_payload', 'session.editAndResend requires non-empty sessionId, targetId, content and clientUuid of form <uuid>', msg.id, { sessionId })
+      // messageId 形态校验（shared isMessageId 单点；[消息域重构] wire 字段名 clientUuid
+      // 已收口为 messageId）：签发入口创建内核条目 id 与出站标记身份——畸形串会让标记携带
+      // 任意文本进模型上下文（不过 BeforeSend hook）且条目滞留非终态。fail-closed 在任何树
+      // 操作 / 受理之前；不校验 targetId（live 态消息 id 与重开态 pi entryId 两空间，形态分派
+      // 归 locateTarget）。
+      return this.ctx.sendError(ws, 'invalid_payload', 'session.editAndResend requires non-empty sessionId, targetId, content and messageId of form <uuid>', msg.id, { sessionId })
     }
     const editAndResend = this.ctx.sessionService.editAndResend
     if (!editAndResend) {
@@ -2285,7 +2252,7 @@ export class SessionMessageHandler {
       return this.ctx.sendError(ws, 'edit_resend_unsupported', 'edit-resend orchestrator not available', msg.id, { sessionId })
     }
     try {
-      const outcome = await editAndResend.call(this.ctx.sessionService, sessionId, targetId, content, clientUuid)
+      const outcome = await editAndResend.call(this.ctx.sessionService, sessionId, targetId, content, messageId)
       if (!outcome.ok) {
         return this.replyEditAndResendFailure(ws, msg.id, sessionId, outcome)
       }
@@ -2344,8 +2311,8 @@ export class SessionMessageHandler {
       sessionId,
       edited: true,
       submit: {
-        // wire 字段名仍 clientUuid，值 = runtime messageId（消息域收敛；L4 协议改名收口）
-        clientUuid: view.messageId,
+        // [消息域重构] wire 字段名已收口为 messageId（值 = runtime 签发领域 id）
+        messageId: view.messageId,
         state: view.state ?? 'queued',
         lane: view.lane ?? 'direct',
         ...(view.isCommand === true ? { isCommand: true } : {}),

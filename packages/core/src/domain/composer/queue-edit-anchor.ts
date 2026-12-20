@@ -16,8 +16,8 @@
 
 /** 锚定分区的值形状（per-session 一份；壳侧分区容器持有） */
 export interface QueueEditAnchorPartition { // oe-exempt:20261024:framework:双壳同源契约（桌面 composer-shell + 移动壳 app-runtime 两消费方共用，判定逻辑单源）
-  /** 锚定的来源条目 id（内核条目 id = 乐观气泡 id `u-<uuid>`）；null = 无编辑态 */
-  clientUuid: string | null
+  /** 锚定的来源条目 id（runtime 签发的领域消息 id）；null = 无编辑态 */
+  messageId: string | null
 }
 
 /** ✎ 点击的登记结果（Q4 单锚定不变式三裁决） */
@@ -35,16 +35,16 @@ export type QueueEditStartOutcome =
  * - 同一行再点 → 'already-editing-same'（幂等 no-op）；
  * - 另一行 → 'conflict'（壳层提示「正在编辑另一条消息，请先放弃编辑」）。
  */
-export function startQueueEdit(partition: QueueEditAnchorPartition, clientUuid: string): QueueEditStartOutcome {
-  if (partition.clientUuid === clientUuid) return 'already-editing-same'
-  if (partition.clientUuid !== null) return 'conflict'
-  partition.clientUuid = clientUuid
+export function startQueueEdit(partition: QueueEditAnchorPartition, messageId: string): QueueEditStartOutcome {
+  if (partition.messageId === messageId) return 'already-editing-same'
+  if (partition.messageId !== null) return 'conflict'
+  partition.messageId = messageId
   return 'started'
 }
 
 /** 解除锚定（放弃编辑 / 发送完成 / 条目离场 / 清空草稿共用单点）。 */
 export function clearQueueEdit(partition: QueueEditAnchorPartition): void {
-  partition.clientUuid = null
+  partition.messageId = null
 }
 
 /**
@@ -55,9 +55,9 @@ export function clearQueueEdit(partition: QueueEditAnchorPartition): void {
  * rows 入参 = 壳层既有派生队列行（core `deliveryQueueEntries` 产物），本函数不重复谓词。
  */
 export function isQueueEditAlive(
-  rows: ReadonlyArray<{ clientUuid: string }>,
-  anchorClientUuid: string | null,
+  rows: ReadonlyArray<{ messageId: string }>,
+  anchorMessageId: string | null,
 ): boolean {
-  if (anchorClientUuid === null) return false
-  return rows.some((r) => r.clientUuid === anchorClientUuid)
+  if (anchorMessageId === null) return false
+  return rows.some((r) => r.messageId === anchorMessageId)
 }
