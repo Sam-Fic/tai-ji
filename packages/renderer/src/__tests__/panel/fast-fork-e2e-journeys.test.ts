@@ -69,6 +69,8 @@ vi.mock('@/api', () => ({ project: { load: vi.fn().mockResolvedValue({ projects:
   chat: { ...composerChatApiSpy, submitDelivery: submitDeliveryMock },
   model: { switchModel: vi.fn() },
   composer: { getMentionCandidates: vi.fn().mockResolvedValue([]), getFileCandidates: vi.fn().mockResolvedValue([]) },
+  // config 域（档位徽标订阅在 composer 档位入口 mount 链消费——useModelTiers setup 期挂）
+  config: { onModelTiers: () => () => {} },
 }))
 // 断言别名：send 等 spy = helper 单例（@/api chat 域展开同一批 vi.fn）
 const chatApiMock = composerChatApiSpy
