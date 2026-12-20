@@ -984,8 +984,8 @@ const wdSuccessResult: SubagentResult = {
   toolCalls: [],
 };
 
-/** origin=tool 的 record（executeAndAwait 的 record 形态；modeless 后域模型唯一
- *  ExecutionMode="background"——runAndFinalize 恒走池槽路径，getPool 由 stub 承载）。 */
+/** origin=tool 的 record（executeAndAwait 的 record 形态；mode/ExecutionMode 已随
+ *  [Batch B-4] 删除——runAndFinalize 恒走池槽路径，getPool 由 stub 承载）。 */
 function makeToolRecord(id: string): SubagentState {
   return createSubagentState(id, {
     agent: "reviewer",

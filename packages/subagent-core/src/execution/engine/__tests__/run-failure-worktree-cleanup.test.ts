@@ -24,7 +24,7 @@ import { createSubagentState } from "../../persistence/subagent-execution.ts";
 import type { SubagentResult, SubagentState } from "../../domain/subagent-model.ts";
 import type { WorktreeHandle } from "../../assembly/types.ts";
 
-/** 最小 record（走唯一创建入口，worktree 绑定可注入；executionPhase running 供终态迁移——
+/** 最小 record（走唯一创建入口，worktree 绑定可注入；status running 供终态迁移——
  *  [B5 夹具对齐] 旧手写对象的 task/status 死键随 `as unknown as` 绕过 tsc，攻击视角二 MF-3）。 */
 function makeRecord(worktreeHandle?: WorktreeHandle): SubagentState {
   const record = createSubagentState("sa-w3-cleanup", {

@@ -125,7 +125,7 @@ function makePi() {
 }
 
 function makeRecord(over: Partial<SubagentState>): SubagentState {
-  // executionPhase/status 不走 identity 参数面（出生构造恒 running）——测试用 MutableRecord
+  // status 不走 identity 参数面（出生构造恒 running）——测试用 MutableRecord
   // 映射覆写（与 store 写点同款形态），避免 identity 参数面静默吞键。
   const { status, ...rest } = over;
   const record = createSubagentState("sa-x", {

@@ -118,7 +118,7 @@ function makeDetails(over: Partial<SubagentToolDetails> = {}): SubagentToolDetai
 
 function makeExecRecord(over: Partial<SubagentState> = {}): SubagentState {
   // [B5 夹具对齐] 走唯一创建入口——旧手写对象的 task/status 死键随单 cast 绕过 tsc，
-  // 新字段形态（taskPrompt/executionPhase）由工厂给定（攻击视角二 MF-3）。
+  // 新字段形态（task/status）由工厂给定（攻击视角二 MF-3）。
   const rec = createSubagentState(over.id ?? "bg-1", {
     agent: "/home/u/agents/reader.md",
     model: "prov/m1",
@@ -213,7 +213,7 @@ const CTX_MODEL = { id: "m1", name: "Model One", provider: "prov", reasoning: tr
 // ============================================================
 // 终态映射 / list 派生视图
 // ============================================================
-describe("⛔4 mapExternalState / recordToListItem（终态映射，快照 = pi-sw 实测）", () => {
+describe("⛔4 recordToListItem（终态映射，快照 = pi-sw 实测）", () => {
 
   beforeAll(() => {
     vi.useFakeTimers({ now: FROZEN_NOW });
@@ -221,7 +221,7 @@ describe("⛔4 mapExternalState / recordToListItem（终态映射，快照 = pi-
   afterAll(() => {
     vi.useRealTimers();
   });
-  it("SubagentExecutionStatus → ExternalState 两态映射", () => {
+  it("status 两态（ExternalState 已随 [Batch C-9] 删除，占位锁值域）", () => {
     expect("running").toBe("running"); /* [Batch C-9] mapStatus/ExternalState 删除 */
   });
 
@@ -392,7 +392,7 @@ describe("⛔4 startHandler（校验 + 启动，快照 = pi-sw 实测）", () =>
     });
     expect(execute).toHaveBeenCalledTimes(1);
     expect(execute.mock.calls[0]![0]).toEqual({
-      task: "long task", // trim 生效（B5 泛词消歧：execute 参数 task → taskPrompt）
+      task: "long task", // trim 生效（B5 泛词消歧：execute 参数 task 同名透传）
       slug: "long-running",
       agent: "/x/agent.md",
       model: "prov/m2",

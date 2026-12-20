@@ -535,9 +535,9 @@ afterEach(() => {
 // re-export 壳同名符号）在合并文件内冲突，别名 ExecutionAgentResult——体用点 1 处随改
 // （函数返回类型标注，断言零改动）。
 {
-/** 最小 record（走唯一创建入口——executionPhase/roundIndex 等新字段形态由工厂给定，
+/** 最小 record（走唯一创建入口——status/turnIndex 等新字段形态由工厂给定，
  *  禁手写对象 + 单 cast 的旧键形态：单 cast 绕过 tsc，settleRoundToIdle CAS 门读
- *  executionPhase 得 undefined 即整套件红，攻击视角二 MF-2）。 */
+ *  status 得 undefined 即整套件红，攻击视角二 MF-2）。 */
 function makeMinimalRecord(overrides: Partial<SubagentState> = {}): SubagentState {
   const record = createSubagentState(overrides.id ?? "finalize-test", {
     agent: "worker",
@@ -7438,7 +7438,7 @@ function makeBinding(overrides: {
 }
 
 /** 内存 SubagentState 替身（走唯一创建入口；字段访问范围：id/agent/slug/
- *  executionPhase/closedReason/result/mainSessionId/startedAt）。 */
+ *  status/closedReason/result/mainSessionId/startedAt）。 */
 function makeRecord(overrides: Partial<SubagentState> = {}): SubagentState {
   const rec = createSubagentState(overrides.id ?? "bg-1", {
     agent: "worker",
