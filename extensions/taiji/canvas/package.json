@@ -12,6 +12,11 @@
     "canvas"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhushanwen321/tai-ji.git",
+    "directory": "extensions/taiji/canvas"
+  },
   "files": [
     "index.ts",
     "src/**/*.ts",

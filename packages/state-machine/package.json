@@ -37,6 +37,11 @@
   ],
   "sideEffects": false,
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhushanwen321/tai-ji.git",
+    "directory": "packages/state-machine"
+  },
   "scripts": {
     "build": "tsup",
     "typecheck": "tsc --noEmit",

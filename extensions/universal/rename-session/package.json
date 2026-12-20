@@ -73,5 +73,10 @@
     "typebox": {
       "optional": true
     }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhushanwen321/tai-ji.git",
+    "directory": "extensions/universal/rename-session"
   }
 }

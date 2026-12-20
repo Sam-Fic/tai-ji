@@ -20,6 +20,11 @@
     "extension"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhushanwen321/tai-ji.git",
+    "directory": "extensions/universal/plan"
+  },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "^1.8.0",
     "@earendil-works/pi-tui": "^1.8.0",

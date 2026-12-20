@@ -4,6 +4,11 @@
   "description": "pi subagent engine as an independent CLI package (W7 of subagent-engine-protocolization): speaks engine-protocol v1 over NDJSON stdio, depends only on @zhushanwen/subagent-engine-sdk + @zhushanwen/pi-rpc (pi process RPC layer, U1 consolidation; never subagent-core)",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhushanwen321/tai-ji.git",
+    "directory": "packages/pi-subagent-cli"
+  },
   "engines": {
     "node": ">=22.19.0"
   },

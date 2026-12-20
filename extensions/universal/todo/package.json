@@ -20,6 +20,11 @@
     "list"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhushanwen321/tai-ji.git",
+    "directory": "extensions/universal/todo"
+  },
   "files": [
     "src/",
     "index.ts"

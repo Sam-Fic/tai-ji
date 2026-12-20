@@ -22,6 +22,11 @@
     "mapping"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhushanwen321/tai-ji.git",
+    "directory": "extensions/taiji/host-internals"
+  },
   "files": [
     "src/",
     "index.ts"
