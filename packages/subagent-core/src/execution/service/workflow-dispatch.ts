@@ -30,8 +30,13 @@ import { getLogger } from "../../core/logger.ts";
 
 import { SHARED_POOL_KEY } from "@zhushanwen/subagent-engine-sdk";
 import { isNoAskActive } from "@zhushanwen/extension-protocol";
-import { modelTierTrailLine } from "@zhushanwen/extension-protocol/model-tiers";
-import { expandTierResolution, isEngineAdjudicableTierMiss } from "../assembly/tier-resolution.ts";
+import {
+  isAdjudicableTierMiss,
+  modelTierTrailLine,
+  tierMissHintLine,
+  type TierMissFallthrough,
+} from "@zhushanwen/extension-protocol/model-tiers";
+import { expandTierResolution } from "../assembly/tier-resolution.ts";
 
 import type { AgentResult as WorkflowAgentResult, AgentCallOpts } from "../../shared/agent-call-types.ts";
 import { SLUG_MAX_LENGTH } from "../../shared/run-vocabulary.ts";
@@ -592,8 +597,10 @@ export class WorkflowDispatch {
     const isPiRoute = route.engineId === DEFAULT_ENGINE_ID;
     // [C-P1 溯源行] 档位命中留痕（成员级入口）：展开成功后的串在下游门（目录断言 /
     // identity 解析）失败时前置 `tier "<id>" → "<configured model>"`（与壳路径同构，
-    // 格式单源 modelTierTrailLine）；透传/未命中为 undefined，下游失败原样上抛。
-    const tierTrail = await this.expandCallTierRef(route, opts, execOpts, parentRunId);
+    // 格式单源 modelTierTrailLine）；透传态无 trail。未命中透传态（miss，pi 路由专属）
+    // 在下游 catalog 否决时前置档位语境行（tierMissHintLine——档位清单 + 恢复动作，
+    // 既有 Did-you-mean / 跨引擎候选不被档位门截断），见方法尾 catch。
+    const { trail: tierTrail, miss: tierMiss } = await this.expandCallTierRef(route, opts, execOpts, parentRunId);
     try {
       if (opts.thinkingLevel === undefined && inheritThinkingLevel !== undefined) {
         opts.thinkingLevel = inheritThinkingLevel;
@@ -629,9 +636,14 @@ export class WorkflowDispatch {
       if (!isPiRoute && engineModel !== undefined) execOpts.model = engineModel;
       return identity;
     } catch (err) {
-      if (tierTrail === undefined) throw err;
+      // 命中态前置溯源行（C-P1）；未命中透传态前置档位语境行（api.md 错误回执表
+      // 第 5 行，两态互斥）；透传/无档位语义原样重抛。
       const reason = err instanceof Error ? err.message : String(err);
-      throw new Error(`${tierTrail}\n${reason}`);
+      if (tierTrail !== undefined) throw new Error(`${tierTrail}\n${reason}`);
+      if (tierMiss !== undefined) {
+        throw new Error(`${tierMissHintLine(tierMiss.raw, tierMiss.availableTierIds)}\n${reason}`);
+      }
+      throw err;
     }
   }
 
@@ -640,7 +652,8 @@ export class WorkflowDispatch {
    *（resolveWorkflowModel / resolveIdentityForEngine）——档位表查询是 taiji 侧
    * 会话语义，不随引擎分叉（B-2：非 pi 路由此前以裸档位名直进引擎翻译层，引擎
    * 侧报「模型不存在」）。仅调用参数显式 model 参与（frontmatter 声明不接受档位
-   * 名——现有校验显式拒绝，设计显式不做）；run 级覆盖（applyDispatchOverride 已
+   * 名——现有校验显式拒绝；偏离设计 §3.3 的 agentConfig.model 展开，见偏差登记
+   * D3）；run 级覆盖（applyDispatchOverride 已
    * 在 resolveWorkflowIdentity 之前覆写为 canonical ref，含 "/"）与具体模型串命中
    * 透传条件不展开。展开产物 = provider/modelId 写回 opts/execOpts（「展开值入引
    * 擎」口径：catalog 断言、identity 解析、record 留痕、spawn 词形全链见展开值；
@@ -650,16 +663,18 @@ export class WorkflowDispatch {
    * ——档位名是脚本对该调用完整模型选择（模型 + 思考档）的点名，档位定义压过
    * run 级继承；run 级继承兜底具体串/无显式模型调用（既有继承语义保持）。
    *
-   * 返回 C-P1 溯源行（档位命中时）；透传/未命中返回 undefined。原位 mutate
-   * opts/execOpts（展开值写回，含档位自带 thinkingLevel 的补位）。
+   * 返回 { trail, miss }：trail = C-P1 溯源行（档位命中时）；miss = 档位未命中透传
+   * 语境（pi 路由专属——透传后由调用方 catch 在下游 catalog 否决错误上前置
+   * tierMissHintLine）。原位 mutate opts/execOpts（展开值写回，含档位自带
+   * thinkingLevel 的补位）。
    */
   private async expandCallTierRef(
     route: EngineRouteResult,
     opts: AgentCallOpts,
     execOpts: ExecuteOptions,
     parentRunId: string,
-  ): Promise<string | undefined> {
-    if (opts.model === undefined || opts.model.includes("/")) return undefined;
+  ): Promise<{ trail?: string; miss?: TierMissFallthrough }> {
+    if (opts.model === undefined || opts.model.includes("/")) return {};
     const isPiRoute = route.engineId === DEFAULT_ENGINE_ID;
     // [C-P8 成员派发锚定] 按 run 归属会话解析档位表（R1-N2）：run 在途期间进程
     // 被切会话（standalone pi /new|/resume 可达）后，无 sid 直调 = 解析到新会话
@@ -669,13 +684,19 @@ export class WorkflowDispatch {
       opts.model,
       await this.deps.getRunRootSessionId(parentRunId),
     );
-    // [model-tiers N1 回退] 非 pi 路由 no_tiers / tier_not_found 不展开不拒：
-    // 该两码只证「不是档位」，非 pi 引擎原生支持短名，原串透传给引擎
-    // validateModel 裁决（判据与理由单源 isEngineAdjudicableTierMiss）——
-    // 跳过展开写回，opts/execOpts.model 保持原串，thinkingLevel 留给显式值与
-    // run 级继承既有合成链（与具体串透传同形）；pi 路由保持既有错误信封，
-    // tier_table_invalid 两路由均不回退（表坏是真故障）。回退态无溯源行。
-    if (!isPiRoute && isEngineAdjudicableTierMiss(resolution)) return undefined;
+    // [model-tiers N1 回退 + 未命中透传] no_tiers / tier_not_found 不展开不拒
+    // （判据与理由单源 isAdjudicableTierMiss——该两码只证「不是本会话档位」，不证
+    // 「该串非法」）：非 pi 路由原串透传给引擎 validateModel 裁决（引擎原生支持短
+    // 名）——跳过展开写回，opts/execOpts.model 保持原串，thinkingLevel 留给显式值
+    // 与 run 级继承既有合成链（与具体串透传同形），无溯源行；pi 路由原串交既有
+    // catalog 裁决链终审（D8 目录断言 / resolveModel → assertCanonicalModelRef →
+    // notFoundError → withCrossEngineHint），miss 语境供调用方 catch 前置档位语境
+    // 行（tierMissHintLine）。tier_table_invalid 两路由均不透传（表坏是真故障，
+    // 走 expandTierResolution 终审信封）。
+    if (resolution.kind === "error" && isAdjudicableTierMiss(resolution)) {
+      if (!isPiRoute) return {};
+      return { miss: { raw: opts.model, availableTierIds: resolution.availableTierIds } };
+    }
     const expanded = expandTierResolution(resolution, opts.thinkingLevel);
     const tierTrail = resolution.kind === "tier" ? modelTierTrailLine(resolution.id, expanded.model) : undefined;
     opts.model = expanded.model;
@@ -684,7 +705,7 @@ export class WorkflowDispatch {
       opts.thinkingLevel = expanded.thinkingLevel;
       execOpts.thinkingLevel = expanded.thinkingLevel;
     }
-    return tierTrail;
+    return { trail: tierTrail };
   }
 
   /** [executeWorkflowAgent 阶段拆分] record 引擎留痕（盖章规则：pi 纯缺省不盖键，

@@ -29,6 +29,14 @@ import {
 /** set/clear 失败的统一错误码（api.md 消息面：错误信封 code 词表）。 */
 const SET_MODEL_TIERS_FAILED = 'set_model_tiers_failed'
 
+/**
+ * bus 缺席显形已警告的 sessionId 集合（warn-once 去重，模块级 Set——run-event-journal
+ * warnWf2ReadOnce 同款先例）：同一会话在无 bus 装配下多次 set/clear 只打一条警告，
+ * 对齐 publishModelTiers 头注释声明的 warn-once 契约；不同 sessionId 各自首见仍告
+ * （定位信息不丢）。仅去重日志，reply / 数据面零影响。
+ */
+const busMissingWarnedSessionIds = new Set<string>()
+
 /** session 覆盖表三 RPC 的 handler（挂 SessionMessageHandler case 表）。 */
 export class ModelTiersSessionMessageHandler {
   constructor(private ctx: SessionHandlerContext) {}
@@ -93,9 +101,13 @@ export class ModelTiersSessionMessageHandler {
   private publishModelTiers(sessionId: string, view: ModelTiersView): void {
     const bus = this.ctx.messageBus
     if (!bus) {
-      console.warn(
-        `[model-tiers] session.modelTiers broadcast dropped: sessionId=${sessionId} — message bus not wired (expected always-injected by composition root)`,
-      )
+      // warn-once（busMissingWarnedSessionIds 去重）：最小 mock 装配下同一会话只显形一次。
+      if (!busMissingWarnedSessionIds.has(sessionId)) {
+        busMissingWarnedSessionIds.add(sessionId)
+        console.warn(
+          `[model-tiers] session.modelTiers broadcast dropped: sessionId=${sessionId} — message bus not wired (expected always-injected by composition root)`,
+        )
+      }
       return
     }
     const message: ServerMessage<'session.modelTiers'> = {

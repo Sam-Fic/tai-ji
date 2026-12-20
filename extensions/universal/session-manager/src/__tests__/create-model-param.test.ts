@@ -9,8 +9,8 @@
 //     toParams（resolveCreateLaunch / 协议 payload）读到的都是展开后串 + thinkingLevel
 //     缺省（显式优先）；
 //   - set_session_model：同钩子覆盖（provider/modelId 拆分入 payload）；
-//   - 未定义档位名 → throw tier_not_found（先于 validate 与通道往返：零 select 调用、
-//     不创建会话，B21 断言形态）；
+//   - 未定义档位名 → 档位门不终审透传 validate 否决（错误前置档位语境行）：零
+//     select 调用、不创建会话（B21 断言形态保持）；
 //   - 含 "/" 具体模型串透传（零行为变化回归锚）。
 //
 // 档位解析器经进程级槽注入假 resolver（session-manager 不依赖 subagent-core——生产形态
@@ -249,7 +249,9 @@ describe("managed session 档位展开钩子（E14，validate 前单一钩子）
 		expect(payload.params.thinkingLevel).toBe("high");
 	});
 
-	it("未定义档位名 → throw tier_not_found 且零通道往返（不创建会话，B21）", async () => {
+	it("未定义档位名 → 档位门不终审透传 validate 否决：前置档位语境行 + available 清单，零通道往返（B21）", async () => {
+		// miss 态 params 零改动，validate（assertModelAvailable 目录全等）终审否决；
+		// 错误前置 tierMissHintLine 语境行——仍先于通道往返（零 select 调用，不创建会话）。
 		registerModelTierResolver((raw) => {
 			const hit = TIERS.find((t) => t.id === raw);
 			return hit === undefined
@@ -262,15 +264,22 @@ describe("managed session 档位展开钩子（E14，validate 前单一钩子）
 				: { kind: "tier", id: hit.id, model: hit.model, thinkingLevel: hit.thinkingLevel };
 		});
 		const h = createTierHarness();
-		await expect(
-			h.tool("create_managed_session").execute(
+		let message = "";
+		try {
+			await h.tool("create_managed_session").execute(
 				"call-3",
 				{ cwd: "/work", model: "nope" },
 				undefined,
 				undefined,
 				h.ctx,
-			),
-		).rejects.toThrow(/^tier_not_found: /);
+			);
+			expect.unreachable("expected execute to reject");
+		} catch (err) {
+			message = err instanceof Error ? err.message : String(err);
+		}
+		expect(message.startsWith('model-tiers: "nope" is not a tier of this session')).toBe(true);
+		expect(message).toContain("Available tiers: deep, fast");
+		expect(message).toContain("is not an available model");
 		expect(h.selectMock).not.toHaveBeenCalled();
 	});
 

@@ -56,8 +56,8 @@ import { isNoAskActive } from "@zhushanwen/extension-protocol";
 // [model-tiers B-2 前移] chat 域档位名展开（引擎分支之前，pi / 非 pi 共用一次）：
 // 溯源行格式单源在 extension-protocol（与 workflow 成员级同源），合成单源在
 // assembly/tier-resolution（壳 expandTierOrFail 同一份）。
-import { modelTierTrailLine } from "@zhushanwen/extension-protocol/model-tiers";
-import { expandTierResolution, isEngineAdjudicableTierMiss } from "../assembly/tier-resolution.ts";
+import { modelTierTrailLine, isAdjudicableTierMiss } from "@zhushanwen/extension-protocol/model-tiers";
+import { expandTierResolution } from "../assembly/tier-resolution.ts";
 
 import type { AgentResult as WorkflowAgentResult, AgentCallOpts } from "../../shared/agent-call-types.ts";
 import { mapToWorkflowAgentResult } from "../assembly/agent-result-mapper.ts";
@@ -510,8 +510,9 @@ export class RunOrchestration {
     // 一次；sid 锚定 / 防双展开 / 错误信封语义见 expandTierInChatOpts）。命中时下游
     // 模型门（pi 三层解析 / 非 pi 引擎翻译与校验）失败前置溯源行——与 workflow 成员
     // 级 resolveWorkflowIdentity 同构；只包 identity 段（record 创建及其后的失败与
-    // 既有 pi 行为同界，不扩溯源面）。路由侧 isPiRoute 入参供 N1 短名回退判定
-    //（非 pi 查表未命中透传引擎裁决，pi 信封不变）。
+    // 既有 pi 行为同界，不扩溯源面）。未命中透传态无溯源行（pi 路由的档位语境行由
+    // 壳展开点 expandTierOrFail 前置，见其 catch）。路由侧 isPiRoute 入参供
+    // expandTierInChatOpts 的透传判据消费。
     const tierTrail = this.expandTierInChatOpts(opts, route.engineId === DEFAULT_ENGINE_ID);
     let routedIdentity: {
       isPiRoute: boolean;
@@ -594,24 +595,28 @@ export class RunOrchestration {
    * 壳展开（expandTierInOverride），非 pi 路由漏展开（裸档位名直进引擎翻译层，引擎侧
    * 报「模型不存在」，B-2）。判据与语义同 workflow 成员级：不含 "/" 才查表
    * （expandTierRef 单源——含 "/" 具体串透传，表存在也不劫持）；仅调用参数显式 model
-   * 参与（frontmatter 声明不接受档位名——现有校验显式拒绝，设计显式不做）；产物写回
-   * opts.model / opts.thinkingLevel（调用显式 thinkingLevel 优先于档位自带值）。
+   * 参与（frontmatter 声明不接受档位名——现有校验显式拒绝；偏离设计 §3.3 的
+   * agentConfig.model 展开，见偏差登记 D3）；产物写回 opts.model / opts.thinkingLevel
+   * （调用显式 thinkingLevel 优先于档位自带值）。
    * pi 路由防双展开：resolveIdentity → resolveModel 壳展开点拿到展开后的具体串，按
    * 「含 / 透传」直通，无二次查表（结构性保证，非标志位）。
    * sid 锚定 = 无参 resolveTierRef（ModelConfigService 会话锚 init.sessionId——与 pi
    * 壳路径既有锚定同源，chat 域零回归；成员级的 run 归属锚定不适用本域）。
    * 返回档位命中溯源行（C-P1/B6：展开成功、下游模型门失败时前置归因行）；透传/未
-   * 命中返回 undefined。展开失败（tier_not_found / no_tiers / tier_table_invalid）
-   * throw 带错误码前缀的 Error——信封形态与壳路径既有形态一致（校验型失败，零派发）。
-   * [model-tiers N1 回退] 非 pi 路由的 no_tiers / tier_not_found 不 throw：该两码只
-   * 证「不是档位」，非 pi 引擎原生支持短名，原串透传给引擎 validateModel 裁决
-   * （判据与理由单源 isEngineAdjudicableTierMiss）；pi 路由保持既有信封，
-   * tier_table_invalid 两路由均不回退（表坏是真故障）。
+   * 命中返回 undefined。tier_table_invalid throw 带错误码前缀的 Error——信封形态与
+   * 壳路径既有形态一致（校验型失败，零派发）。
+   * [model-tiers N1 回退 + 未命中透传] no_tiers / tier_not_found 不 throw（判据与理由
+   * 单源 isAdjudicableTierMiss——该两码只证「不是本会话档位」，不证「该串非法」）：
+   * pi 路由原串交既有 catalog 裁决链终审（resolveIdentity → resolveModel →
+   * assertCanonicalModelRef → notFoundError → withCrossEngineHint，Did-you-mean 与
+   * D2-4 跨引擎提示不被档位门截断；未命中错误由壳展开点前置 tierMissHintLine 档位
+   * 语境行），非 pi 路由原串交引擎 validateModel 裁决（引擎原生支持短名）；
+   * tier_table_invalid 两路由均不透传（表坏是真故障）。
    */
   private expandTierInChatOpts(opts: ExecuteOptions, isPiRoute: boolean): string | undefined {
     if (opts.model === undefined || opts.model.includes("/")) return undefined;
     const resolution = this.deps.getModelService().resolveTierRef(opts.model);
-    if (!isPiRoute && isEngineAdjudicableTierMiss(resolution)) return undefined;
+    if (resolution.kind === "error" && isAdjudicableTierMiss(resolution)) return undefined;
     const expanded = expandTierResolution(resolution, opts.thinkingLevel);
     const trail = resolution.kind === "tier" ? modelTierTrailLine(resolution.id, expanded.model) : undefined;
     opts.model = expanded.model;

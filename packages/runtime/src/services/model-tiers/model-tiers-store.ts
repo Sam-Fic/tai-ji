@@ -21,6 +21,7 @@ import { dirname } from 'node:path'
 
 import {
   getModelTiersConfigPath,
+  summarizeReasonForLog,
   validateModelTiers,
   type ModelTierTableRead,
 } from '@zhushanwen/extension-protocol/model-tiers'
@@ -34,41 +35,8 @@ import { withFileLockSync } from '../../utils/file-lock.js'
 /** JSON 序列化缩进（ext-config 落盘链同款：2 空格 + 尾换行，跨进程对端可读）。 */
 const MODEL_TIERS_JSON_INDENT = 2
 
-/**
- * 被拒字段型 reason 词形（C-P11 结构化摘要的解析对象）：`<字段路径> <JSON 字符串字面量>
- * <静态判据尾串>`——id/model/thinkingLevel 四类被拒错误共用此形（校验器单源产出，
- * 字面量恒 JSON.stringify 单行产物）。只匹配字符串字面量：被拒值可携带密钥样串的
- * 就是用户手填的字符串字段；非字符串字面量（null/数字/对象）无脱敏面，不匹配即
- * 原文透传。
- */
-const REJECTED_FIELD_REASON_RE = /^([\w.[\]]+) ("(?:[^"\\]|\\.)*") (.+)$/
-
-/** 字面量对应的被拒值长度（字符串字面量解引号后长度；非字符串/解析失败保底字面量长度）。 */
-function rejectedValueLen(literal: string): number {
-  try {
-    const parsed: unknown = JSON.parse(literal)
-    if (typeof parsed === 'string') return parsed.length
-  } catch {
-    // 形态外输入防线（正常仅来自校验器 JSON.stringify 产物，必为合法 JSON）：
-    // 摘要降级为字面量长度，不阻断读链。
-    return literal.length
-  }
-  return literal.length
-}
-
-/**
- * 损坏原因的日志摘要（C-P11 结构化形态）：`<字段路径>: rejected (valueLen=<N>) <静态
- * 判据尾串>`。只留字段路径、被拒值长度与判据文本，不携带任何被拒字段原值片段——
- * 截断≠脱敏（原值位于 reason 开头，前 N 字符截断照样整段进日志）；UI 错误态仍带
- * reason 全文（B18 显式错误态），本摘要只服务日志出口。无字段路径的结构性 reason
- * （"not an object with version/tiers" 等）本身不含用户值，原样透传。
- */
-function summarizeReasonForLog(reason: string): string {
-  const match = REJECTED_FIELD_REASON_RE.exec(reason)
-  if (match === null) return reason
-  const [, fieldPath, literal, causeTail] = match
-  return `${fieldPath}: rejected (valueLen=${rejectedValueLen(literal)}) ${causeTail}`
-}
+// 被拒字段型 reason 摘要（C-P11）：词形与 helper 单源在 extension-protocol/model-tiers
+//（reason 词形生产者同文件）——runtime 写服务与 pi 注入器共用，不再留镜像副本（dmg-r1-4）。
 
 /** 档位写操作结果：ok 携带写后读回终态 view；errors 逐条可读，直接进错误信封（零写入）。 */
 export type ModelTiersMutation =

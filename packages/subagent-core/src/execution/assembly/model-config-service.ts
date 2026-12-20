@@ -19,10 +19,13 @@ import { expandTierResolution } from "./tier-resolution.ts";
 import { readScopedModels } from "./scoped-models.ts";
 import {
   expandTierRef,
+  isAdjudicableTierMiss,
   modelTierTrailLine,
   registerModelTierResolver,
+  tierMissHintLine,
   type ModelTierResolution,
   type ModelTierTableRead,
+  type TierMissFallthrough,
 } from "@zhushanwen/extension-protocol/model-tiers";
 import {
   type AgentConfig,
@@ -34,6 +37,24 @@ import {
 import type { ModelOverride } from "../domain/record-model.ts";
 import type { SubagentsGlobalConfig } from "./types.ts";
 import { GLOBAL_SLOT_KEYS } from "../../shared/global-slots.ts";
+
+// ============================================================
+// notFoundError 标记本地判读（model-validation.ts RefNotFoundMarker 同款本地声明——
+// 标记由 shared/model-ref notFoundError 挂载，结构化判读不跨模块引类型）
+// ============================================================
+
+interface RefNotFoundLike {
+  refNotFound?: boolean;
+  refInput?: string;
+}
+
+/** 读错误上的 refNotFound 标记（仅「pi registry 未命中」形态有；无标记返回 undefined）。 */
+function readRefNotFoundMarker(err: unknown): { refInput: string } | undefined {
+  if (!(err instanceof Error)) return undefined;
+  const marker = err as Error & RefNotFoundLike;
+  if (marker.refNotFound !== true || marker.refInput === undefined) return undefined;
+  return { refInput: marker.refInput };
+}
 
 // ============================================================
 // 类型
@@ -110,14 +131,15 @@ export class ModelConfigService {
    */
   private readonly modelOverrides = new Map<string, ModelOverride>();
   /**
-   * run 级档位表快照（E4，「下一条消息生效」的机制本体），按会话 id 分键（C-P8：
-   * 进程级单例服务，同进程切会话后 A 的在途解析必须回到 A 的表）：注入器在
-   * before_agent_start 现读发布（唯一发布方——initModel 不播种，C-P2）；派发解析
-   * 按会话键查表，未发布回落现读（B22，「快照空 = 本进程尚无 run」是生产可达形态）。
-   * 键 = sessionId（注入器发布时的 ctx 会话 id）；无会话上下文的直接驱动（探针）
-   * 以 undefined 键承载。
+   * 当前会话的 run 级档位表快照（E4，「下一条消息生效」的机制本体），单槽承载
+   * （dmg-r1-5 生命周期收口：原按会话分键的 Map 只增不删，进程级单例下换会话残留累积
+   * 到退出；单槽 = 注入器每 run 发布覆盖写，零累积）：槽带发布时会话 id，解析时仅
+   * 当请求 sid 与槽 sid 同会话才采信快照——注入段与派发解析同源（E4，同一份读结果）
+   * 只对当前会话成立；显式 sid ≠ 当前会话（C-P8 在途解析锚回原会话）现读该会话
+   * 生效表（readEffectiveModelTiers(sid) 即原会话的表，锚定语义不变）。无会话上下文
+   * 的直接驱动（探针）以 undefined sid 承载（与 undefined 键同形）。
    */
-  private readonly runTierTables = new Map<string | undefined, ModelTierTableRead>();
+  private runTierTable: { sid: string | undefined; read: ModelTierTableRead } | undefined;
   /**
    * 内存 miss 的按域重建通道（晚绑定回调，装配注入）：chat 域从执行记录链最新记录的
    * modelOverride 字段重建（subagent-service 装配闭包 → store 查询），workflow 域从
@@ -276,8 +298,11 @@ export class ModelConfigService {
     // 错误原文指向的是展开值（mockllm/ghost-model），不含档位名——归因链断裂。前置
     // 行把「哪个档位解析到了哪个配置值」钉回错误头部（api.md 错误回执表第 4 行）。
     const tierTrail: string[] = [];
-    const expandedOverride = this.expandTierInOverride(override, tierTrail);
-    const expandedUserOverride = this.expandTierInUserOverride(userOverride, tierTrail);
+    // 未命中透传语境：未命中裸串原样进纯函数裁决，被 catalog 否决（refNotFound）时
+    // 在错误前置档位语境行（见下方 catch）。
+    const tierMisses: TierMissFallthrough[] = [];
+    const expandedOverride = this.expandTierInOverride(override, tierTrail, tierMisses);
+    const expandedUserOverride = this.expandTierInUserOverride(userOverride, tierTrail, tierMisses);
     // ctxModel 优先用显式传入（execute 路径），其次用 session 缓存（renderCall 路径）。
     // ctxThinking 恒读 session 缓存（"都不指定"象限的继承源，无 per-call 语义）。
     // scopedAllowList 现读 providers.json（文件即真相，无快照陈旧；空数组 = 未启用）。
@@ -292,12 +317,29 @@ export class ModelConfigService {
         this._ctxThinking,
       );
     } catch (err) {
-      // 展开后的串失败 → 前置档位溯源行（每命中一条一行，保持错误原文在后续行——
+      // 档位命中的展开值失败 → 前置档位溯源行（每命中一条一行，保持错误原文在后续行——
       // 分类化文案与恢复动作完整保留，B5/B9 的错误码前缀取证字样不动）。展开零命中
       // （tierTrail 空）→ 原样重抛，零行为变化。
-      if (tierTrail.length === 0) throw err;
+      // 未命中透传串被 catalog 否决（notFoundError 的 refNotFound/refInput 结构化标记，
+      // shared/model-ref 单源挂载）→ 前置档位语境行（tierMissHintLine：可用档位清单
+      // + 恢复动作）；标记保留到包装错误——下游 withCrossEngineHint（record-access
+      // 既有链）依赖该标记追加跨引擎候选段。其余错误（非未命中裁决形态）不附加。
+      const marker = readRefNotFoundMarker(err);
+      const missLines = marker !== undefined
+        ? tierMisses.map((m) => tierMissHintLine(m.raw, m.availableTierIds))
+        : [];
+      if (tierTrail.length === 0 && missLines.length === 0) throw err;
       const reason = err instanceof Error ? err.message : String(err);
-      throw new Error(`${tierTrail.join("\n")}\n${reason}`);
+      const prefix = [...tierTrail, ...missLines].join("\n");
+      const wrapped = new Error(`${prefix}\n${reason}`) as Error & {
+        refNotFound?: boolean;
+        refInput?: string;
+      };
+      if (marker !== undefined) {
+        wrapped.refNotFound = true;
+        wrapped.refInput = marker.refInput;
+      }
+      throw wrapped;
     }
   }
 
@@ -316,18 +358,23 @@ export class ModelConfigService {
 
   /** 按指定会话 sid 解析（槽闭包锚定点；当前会话路径走无参 resolveTierRef）。 */
   private resolveTierRefFor(sid: string | undefined, raw: string): ModelTierResolution {
-    const read = this.runTierTables.get(sid) ?? this.readTierTableNow(sid);
+    // 单槽快照仅在同会话请求时采信（槽带发布时会话 id，dmg-r1-5）；异会话/未发布现读
+    // （B22：「快照空 = 本进程尚无 run」是生产可达形态；C-P8 在途锚定由现读该会话
+    // 生效表承担）。
+    const snap = this.runTierTable;
+    const read = snap !== undefined && snap.sid === sid ? snap.read : this.readTierTableNow(sid);
     return expandTierRef(read, raw);
   }
 
-  /** 直写指定会话的 run 级快照（注入器 before_agent_start 现读后按事件会话发布——注入段与解析同源）。 */
+  /** 直写当前会话的 run 级快照（注入器 before_agent_start 现读后按事件会话发布——注入段与解析同源）。 */
   setRunTierTable(sessionId: string | undefined, read: ModelTierTableRead): void {
-    this.runTierTables.set(sessionId, read);
+    this.runTierTable = { sid: sessionId, read };
   }
 
-  /** 当前会话的 run 级快照（undefined = 未发布；无会话上下文时取 undefined 键桶）。 */
+  /** 当前会话的 run 级快照（undefined = 未发布或槽已被其他会话的发布覆盖）。 */
   getRunTierTable(): ModelTierTableRead | undefined {
-    return this.runTierTables.get(this._sessionId);
+    const snap = this.runTierTable;
+    return snap !== undefined && snap.sid === this._sessionId ? snap.read : undefined;
   }
 
   /** 快照未发布时的现读通道（B22；不回写快照）。 */
@@ -361,11 +408,12 @@ export class ModelConfigService {
   private expandTierInOverride(
     override?: { model?: string; thinkingLevel?: string },
     tierTrail?: string[],
+    tierMisses?: TierMissFallthrough[],
   ): { model?: string; thinkingLevel?: string } | undefined {
     if (override === undefined || override.model === undefined || override.model.includes("/")) {
       return override;
     }
-    const expanded = this.expandTierOrFail(override.model, override.thinkingLevel, tierTrail);
+    const expanded = this.expandTierOrFail(override.model, override.thinkingLevel, tierTrail, tierMisses);
     return { ...override, model: expanded.model, thinkingLevel: expanded.thinkingLevel };
   }
 
@@ -373,28 +421,38 @@ export class ModelConfigService {
   private expandTierInUserOverride(
     userOverride?: { model: string; thinkingLevel?: string },
     tierTrail?: string[],
+    tierMisses?: TierMissFallthrough[],
   ): { model: string; thinkingLevel?: string } | undefined {
     if (userOverride === undefined || userOverride.model.includes("/")) {
       return userOverride;
     }
-    const expanded = this.expandTierOrFail(userOverride.model, userOverride.thinkingLevel, tierTrail);
+    const expanded = this.expandTierOrFail(userOverride.model, userOverride.thinkingLevel, tierTrail, tierMisses);
     return { ...userOverride, model: expanded.model, thinkingLevel: expanded.thinkingLevel };
   }
 
   /**
-   * 档位命中展开：工具显式 thinkingLevel 优先于档位自带值；展开失败（tier_not_found /
-   * no_tiers / tier_table_invalid）throw 带错误码前缀的 Error——文案经工具错误回执
-   * 直达 LLM（B5/B9 分类化回执的取证字样），合成单源 expandTierResolution。
-   * 命中时向 tierTrail 追加一行溯源（`tier "<id>" → "<展开值>"`，B6 前置行单源；
-   * 收集与抛错分立——trail 只在「展开成功、下游门失败」路径消费）。
+   * 档位命中展开：工具显式 thinkingLevel 优先于档位自带值。命中时向 tierTrail 追加一行
+   * 溯源（`tier "<id>" → "<展开值>"`，B6 前置行单源；收集与抛错分立——trail 只在
+   * 「展开成功、下游门失败」路径消费）。
+   * 未命中（no_tiers / tier_not_found，isAdjudicableTierMiss）不终审：原串原样返回
+   * （透传，零改写），交 resolveModel 纯函数既有 catalog 裁决链（assertCanonicalModelRef
+   * → notFoundError → 上游 withCrossEngineHint）终审——Did-you-mean 与跨引擎提示不被
+   * 档位门截断；miss 语境收集供 resolveModel catch 在 catalog 否决错误上前置
+   * tierMissHintLine 档位语境行。tier_table_invalid 仍 throw（表坏是真故障，透传 =
+   * 掩盖）。
    */
   private expandTierOrFail(
     raw: string,
     explicitThinkingLevel: string | undefined,
     tierTrail?: string[],
+    tierMisses?: TierMissFallthrough[],
   ): { model: string; thinkingLevel?: string } {
     const resolution = this.resolveTierRef(raw);
     if (resolution.kind === "error") {
+      if (isAdjudicableTierMiss(resolution)) {
+        tierMisses?.push({ raw, availableTierIds: resolution.availableTierIds });
+        return { model: raw, thinkingLevel: explicitThinkingLevel };
+      }
       throw new Error(`${resolution.code}: ${resolution.message}`);
     }
     if (resolution.kind === "tier" && tierTrail !== undefined) {

@@ -5,11 +5,10 @@
 //   - 非 pi 引擎路由：opts.model 档位名（无 "/"）在进入引擎解析/翻译之前已展开为
 //     具体串（此前裸档位名直进引擎翻译层，引擎侧报「模型不存在」，B-2）；档位自带
 //     thinkingLevel 合成（调用显式值优先）；
-//   - 非 pi 查表未命中（no_tiers / tier_not_found）回退透传：原串交引擎 validateModel
-//     裁决（N1 短名回归修复——zcode 等引擎原生支持无斜杠短名，taiji 侧不再以档位
-//     信封拒收）；tier_table_invalid 不回退（表坏是真故障，信封保持）；
-//   - pi 路由信封保持（no_tiers / tier_not_found 错误码前缀，零派发零引擎 spawn——
-//     pi 目录全等匹配无短名语义，N1 不改 pi 分支）；
+//   - 查表未命中（no_tiers / tier_not_found）两路由均不终审透传：非 pi 原串交引擎
+//     validateModel 裁决（N1 短名回归修复——zcode 等引擎原生支持无斜杠短名）；pi
+//     原串交既有 catalog 裁决链（Did-you-mean / 跨引擎候选不被档位门截断，未命中
+//     错误前置档位语境行）；tier_table_invalid 不透传（表坏是真故障，信封保持）；
 //   - 含 "/" 具体模型串透传（表不存在也不劫持——expandTierRef 单源判据）；
 //   - pi 路由回归：前置展开后 pi 链解析产物与既有形态一致（壳展开点对具体串透传，
 //     防双展开——T2/T4 真机探针的 mock 层等价锚）。
@@ -257,30 +256,45 @@ describe("chat 档位展开前置（B-2 非 pi 路由 + pi 回归）", () => {
     expect(nonPi.tasks.length).toBe(0);
   });
 
-  it("pi 路由：档位未命中信封保持（tier_not_found 前缀，N1 不改 pi 分支）", async () => {
-    // pi 目录全等匹配无短名语义：查表未命中仍以档位信封拒绝（与 N1 前行为一致），
-    // 不透传 pi 链（pi 对裸短名无引擎侧裁决面）。
+  it("pi 路由：档位未命中透传 catalog 裁决链（前置档位语境行 + registry 候选，零派发）", async () => {
+    // 档位门不终审（错误链不截断裁决）：查表未命中原串交 pi 链 resolveModel →
+    // assertCanonicalModelRef（registry 全等裁决，含 similar 候选），错误前置
+    // tierMissHintLine 语境行；record 创建前拒绝（零引擎 spawn 零派发不变）。
     modelService.setRunTierTable("root-session", TIERS);
-    await expect(
-      service.execute({
+    let message = "";
+    try {
+      await service.execute({
         taskPrompt: "pi shortname envelope",
         slug: "tiers-pi-shortname",
         model: "mimo-v2.6-pro",
-      }),
-    ).rejects.toThrow(/^tier_not_found: /);
+      });
+      expect.unreachable("expected execute to reject");
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    }
+    expect(message.startsWith('model-tiers: "mimo-v2.6-pro" is not a tier of this session')).toBe(true);
+    expect(message).toContain("Available tiers: deep, fast");
+    expect(message).toContain("is not a registry entry");
     expect(piEngine.runs.length).toBe(0);
     expect(nonPi.tasks.length).toBe(0);
   });
 
-  it("pi 路由：无表信封保持（no_tiers 前缀，零派发零引擎 spawn）", async () => {
-    // 不播种快照 + agentDir 无全局表 → 生效表 empty → no_tiers：pi 路由不回退。
-    await expect(
-      service.execute({
+  it("pi 路由：无表 → 无档位语境行 + catalog 未命中候选（零派发零引擎 spawn）", async () => {
+    // 不播种快照 + agentDir 无全局表 → 生效表 empty → 无档位可用：pi 路由不终审，
+    // 原串交 catalog 裁决链（错误前置「无档位」语境行）。
+    let message = "";
+    try {
+      await service.execute({
         taskPrompt: "pi no tiers",
         slug: "tiers-pi-empty",
         model: "fast",
-      }),
-    ).rejects.toThrow(/^no_tiers: /);
+      });
+      expect.unreachable("expected execute to reject");
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    }
+    expect(message.startsWith('model-tiers: "fast" is not a tier (this session has no model tiers configured)')).toBe(true);
+    expect(message).toContain("is not a registry entry");
     expect(piEngine.runs.length).toBe(0);
     expect(nonPi.tasks.length).toBe(0);
   });

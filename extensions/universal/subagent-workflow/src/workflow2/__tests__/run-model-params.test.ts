@@ -35,24 +35,30 @@ describe("expandRunModelParams（workflow 工具 run 级档位展开）", () => 
 	it("档位名命中 → model = provider/modelId（无 :level 后缀，splitProviderModel 消费形）+ 返回溯源行", () => {
 		registerModelTierResolver((raw) => expandTierRef(okRead(), raw));
 		const params: { model?: string; thinkingLevel?: string } = { model: "fast" };
-		const trail = expandRunModelParams(params);
+		const outcome = expandRunModelParams(params);
 		expect(params.model).toBe("mockllm/mock-fast");
 		expect(params.model?.includes(":")).toBe(false);
 		expect(params.thinkingLevel).toBe("medium");
-		// C-P1：返回溯源行（execute catch 对下游失败前置——run 级入口与壳路径同构）
-		expect(trail).toBe('tier "fast" → "mockllm/mock-fast"');
+		// C-P1：返回 expanded 态（execute catch 对下游失败前置——run 级入口与壳路径同构）
+		expect(outcome).toEqual({ kind: "expanded", trail: 'tier "fast" → "mockllm/mock-fast"' });
 	});
 
-	it("具体模型串透传（含 / 直接返回，零改动；trail undefined）", () => {
+	it("具体模型串透传（含 / 直接返回，零改动；none 态）", () => {
 		registerModelTierResolver((raw) => expandTierRef(okRead(), raw));
 		const params: { model?: string; thinkingLevel?: string } = { model: "mockllm/mock-deep:low" };
-		expect(expandRunModelParams(params)).toBeUndefined();
+		expect(expandRunModelParams(params)).toEqual({ kind: "none" });
 		expect(params.model).toBe("mockllm/mock-deep:low");
 	});
 
-	it("未定义档位名 → throw tier_not_found 前缀（工具错误回执取证字样）", () => {
+	it("未定义档位名 → miss 透传（params 零改动，语境原料供 catch 前置档位语境行）", () => {
+		// 档位门不终审（错误链不截断裁决）：原串交引擎 assertModelAvailable port 终审。
 		registerModelTierResolver((raw) => expandTierRef(okRead(), raw));
-		expect(() => expandRunModelParams({ model: "nope" })).toThrow(/^tier_not_found: /);
+		const params: { model?: string; thinkingLevel?: string } = { model: "nope" };
+		expect(expandRunModelParams(params)).toEqual({
+			kind: "miss",
+			miss: { raw: "nope", availableTierIds: ["deep", "fast"] },
+		});
+		expect(params.model).toBe("nope");
 	});
 
 	it("槽未注册 → throw no_tiers 前缀（显式不当空表）", () => {

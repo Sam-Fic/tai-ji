@@ -19,6 +19,7 @@ import {
   registerModelTierResolver,
   resolveEffectiveTable,
   resolveModelTierRefSync,
+  tierMissHintLine,
   validateModelTiers,
   type ModelTierTableRead,
 } from './model-tiers'
@@ -339,10 +340,10 @@ describe('expandTierParam（结构体形入口共用合成，E13 run 级 / E14 m
   it('档位名命中 → model 回写 provider/modelId + thinkingLevel 缺省注入 + 返回溯源行（C-P1）', () => {
     installResolver()
     const params: { model?: string; thinkingLevel?: string } = { model: 'fast' }
-    const trail = expandTierParam(params)
+    const outcome = expandTierParam(params)
+    expect(outcome).toEqual({ kind: 'expanded', trail: 'tier "fast" → "p/fast"' })
     expect(params.model).toBe('p/fast')
     expect(params.thinkingLevel).toBe('medium')
-    expect(trail).toBe('tier "fast" → "p/fast"')
   })
 
   it('调用方显式 thinkingLevel 优先于档位自带值', () => {
@@ -361,10 +362,10 @@ describe('expandTierParam（结构体形入口共用合成，E13 run 级 / E14 m
     expect('thinkingLevel' in params ? params.thinkingLevel : undefined).toBeUndefined()
   })
 
-  it('含 "/" 具体模型串透传（不重建对象，thinkingLevel 不被触碰；返回 undefined）', () => {
+  it('含 "/" 具体模型串透传（不重建对象，thinkingLevel 不被触碰；返回 none）', () => {
     installResolver()
     const params: { model?: string; thinkingLevel?: string } = { model: 'p/other:low', thinkingLevel: 'high' }
-    expect(expandTierParam(params)).toBeUndefined()
+    expect(expandTierParam(params)).toEqual({ kind: 'none' })
     expect(params.model).toBe('p/other:low')
     expect(params.thinkingLevel).toBe('high')
   })
@@ -376,11 +377,28 @@ describe('expandTierParam（结构体形入口共用合成，E13 run 级 / E14 m
     expect(params.model).toBeUndefined()
   })
 
-  it('未定义档位名 → throw tier_not_found 前缀（错误文案含恢复动作）', () => {
+  it('未定义档位名 → miss 透传（params 零改动，携带 raw + 可用档位清单供下游前置语境行）', () => {
+    // 档位门不终审（错误链不截断裁决）：miss 态由调用方交下游 concrete-ref 裁决链终审。
     installResolver()
-    const params: { model?: string; thinkingLevel?: string } = { model: 'nope' }
-    expect(() => expandTierParam(params)).toThrow(/^tier_not_found: /)
-    expect(() => expandTierParam(params)).toThrow(/Available tiers: deep, fast/)
+    const params: { model?: string; thinkingLevel?: string } = { model: 'nope', thinkingLevel: 'low' }
+    expect(expandTierParam(params)).toEqual({
+      kind: 'miss',
+      miss: { raw: 'nope', availableTierIds: ['deep', 'fast'] },
+    })
+    expect(params.model).toBe('nope')
+    expect(params.thinkingLevel).toBe('low')
+  })
+
+  it('tierMissHintLine（错误回执表第 5 行单源）：有档位/无档位两形', () => {
+    expect(tierMissHintLine('nope', ['deep', 'fast'])).toContain('Available tiers: deep, fast')
+    expect(tierMissHintLine('fast', [])).toContain('this session has no model tiers configured')
+  })
+
+  it('tier_table_invalid → 仍 throw 前缀（表坏是真故障，不透传）', () => {
+    registerModelTierResolver((raw) =>
+      expandTierRef({ status: 'invalid', source: 'global', path: '/x/t.json', reason: 'boom' }, raw),
+    )
+    expect(() => expandTierParam({ model: 'fast' })).toThrow(/^tier_table_invalid: /)
   })
 
   it('槽未注册 → throw no_tiers 前缀（显式不当空表）', () => {

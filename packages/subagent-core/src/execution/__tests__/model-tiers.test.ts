@@ -5,9 +5,9 @@
 // - readEffectiveModelTiers 的 missing 语义（真文件系统断言归探针——B7/B9/B18 的
 //   损坏文件形态由探针层覆盖；单测只触「文件不存在」这一零写入路径）
 // - ModelConfigService 壳展开（E11）：命中展开 / 显式 thinkingLevel 优先 / 含 / 透传 /
-//   三类失败 throw（错误码前缀 = B5/B9 取证字样）/ 快照优先（T4 语义）/
-//   initModel 不播种快照（C-P2：快照只由注入器发布）+ 会话分键快照（C-P8）+
-//   进程级解析槽注册（闭包锚定注册时会话）。
+//   未命中透传 catalog 裁决链（tier_table_invalid 终审，错误码前缀 = B5/B9 取证字样）/
+//   快照优先（T4 语义）/ initModel 不播种快照（C-P2：快照只由注入器发布）+
+//   单槽快照仅同会话采信（C-P8 + S-2）+ 进程级解析槽注册（闭包锚定注册时会话）。
 //
 // fake registry 走 ModelRegistryLike duck-typing（model-resolver.ts 契约），不用 vi.mock。
 
@@ -241,11 +241,21 @@ describe("ModelConfigService 档位壳展开", () => {
     expect(resolved.thinkingLevel).toBe("high");
   });
 
-  it("未定义档位名 throw，message 以 tier_not_found 前缀开头并含可用档位", () => {
+  it("未定义档位名 → 透传 catalog 裁决链：前置档位语境行 + registry 未命中候选（不终审）", () => {
     const service = makeService();
     service.setRunTierTable(SERVICE_SID, okRead(GLOBAL_TIERS));
-    expect(() => service.resolveModel("", { model: "nope" })).toThrow(/^tier_not_found: /);
-    expect(() => service.resolveModel("", { model: "nope" })).toThrow(/Available tiers: deep, fast/);
+    let message = "";
+    try {
+      service.resolveModel("", { model: "nope" });
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    }
+    // 语境行首行（tierMissHintLine：可用档位清单 + 恢复动作）；随后是既有 registry
+    // 未命中错误（Did-you-mean / similar 候选）——档位门不截断 catalog 错误恢复链。
+    expect(message.startsWith('model-tiers: "nope" is not a tier of this session')).toBe(true);
+    expect(message).toContain("Available tiers: deep, fast");
+    expect(message).toContain("is not a registry entry");
+    expect(message).toContain("mockllm/");
   });
 
   it("快照为 invalid → throw tier_table_invalid 前缀（不回落现读，B9）", () => {
@@ -260,12 +270,20 @@ describe("ModelConfigService 档位壳展开", () => {
     expect(() => service.resolveModel("", { model: "fast" })).toThrow(/\/x\/model-tiers\.json/);
   });
 
-  it("快照未发布 → 现读回落（missing → no_tiers，B22 语义；生产可达形态）", () => {
+  it("快照未发布 → 现读回落（missing → 无档位 → 透传 catalog，B22 语义；生产可达形态）", () => {
     // C-P2 后 initModel 不播种：新 Service 在首个 before_agent_start 发布前就是
-    // 「快照空」形态，解析现读文件（agentDir 不存在 → missing → no_tiers）。
+    // 「快照空」形态，解析现读文件（agentDir 不存在 → missing → 无档位可用）。
+    // 未命中不终审：透传 catalog 裁决链，错误前置无档位语境行。
     const service = makeService();
     expect(service.getRunTierTable()).toBeUndefined();
-    expect(() => service.resolveModel("", { model: "fast" })).toThrow(/^no_tiers: /);
+    let message = "";
+    try {
+      service.resolveModel("", { model: "fast" });
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    }
+    expect(message.startsWith('model-tiers: "fast" is not a tier (this session has no model tiers configured)')).toBe(true);
+    expect(message).toContain("is not a registry entry");
   });
 
   it("档位目标模型不在注册表 → 现有 catalog 错误（not_found，B6 的现有分类化通道）", () => {
@@ -308,7 +326,7 @@ describe("ModelConfigService 档位壳展开", () => {
     expect(service.resolveTierRef("p/m")).toEqual({ kind: "model", ref: "p/m" });
   });
 
-  it("同进程切会话：快照按会话分键，B 会话解析 B 的表不串 A 的快照（C-P8）", () => {
+  it("同进程切会话：单槽快照仅同会话采信，B 会话解析 B 的表不串 A 的快照（C-P8 + S-2 单槽）", () => {
     const service = makeService();
     const sidB = "019c0e58-7a11-7d70-bbbb-5f9d1e83a1a2";
     service.setRunTierTable(SERVICE_SID, okRead([{ id: "fast", model: "mockllm/mock-deep", thinkingLevel: "low" }]));
@@ -318,33 +336,31 @@ describe("ModelConfigService 档位壳展开", () => {
       sessionId: sidB,
     });
     expect(service.resolveTierRef("fast")).toMatchObject({ kind: "error", code: "no_tiers" });
-    // B 发布自己的快照后解析 B 的展开值（与 A 已发布的快照互不串扰）。
+    // B 发布自己的快照后解析 B 的展开值（单槽被 B 的发布覆盖，零跨会话累积——S-2）。
     service.setRunTierTable(sidB, okRead([{ id: "fast", model: "mockllm/mock-fast", thinkingLevel: "high" }]));
     expect(service.resolveTierRef("fast")).toMatchObject({ kind: "tier", model: "mockllm/mock-fast", thinkingLevel: "high" });
-    // A 的快照仍分键保留：显式锚定 A 的解析回到 A 的表。
-    expect(service.resolveTierRef("fast", SERVICE_SID)).toMatchObject({
-      kind: "tier",
-      model: "mockllm/mock-deep",
-      thinkingLevel: "low",
-    });
+    expect(service.getRunTierTable()).toMatchObject({ status: "ok", source: "global" });
+    // 锚定 A 的解析不采信 B 的槽快照（单槽按发布 sid 匹配）：现读 A 生效表（测试零写盘
+    // 原则下 agentDir 不存在 → 无档位可用）——锚定语义 = 回 A 的会话，不串 B 的表。
+    expect(service.resolveTierRef("fast", SERVICE_SID)).toMatchObject({ kind: "error", code: "no_tiers" });
   });
 
-  it("切会话后 A 时代的槽闭包解析回 A 的表（initModel 闭包锚定 init.sessionId，C-P8）", () => {
+  it("切会话后槽闭包随 initModel 重锚，显式锚定 A 的解析回 A 的会话（单槽不采信 B 快照；C-P8）", () => {
     const service = makeService();
     const sidB = "019c0e58-7a11-7d70-bbbb-5f9d1e83a1a3";
     service.setRunTierTable(SERVICE_SID, okRead([{ id: "fast", model: "mockllm/mock-deep", thinkingLevel: "low" }]));
     // A 时代捕获的槽消费（进程级槽闭包 = initModel(A) 注册、锚定 SERVICE_SID）。
     const resolveViaSlot = () => resolveModelTierRefSync("fast");
     expect(resolveViaSlot()).toMatchObject({ kind: "tier", model: "mockllm/mock-deep", thinkingLevel: "low" });
-    // 切会话：initModel(B) 换槽闭包（锚定 sidB）；B 解析走 B。
+    // 切会话：initModel(B) 换槽闭包（锚定 sidB）；B 解析走 B（发布 B 快照后同会话采信）。
     service.initModel({
       modelRegistry: makeRegistry([makeModel("mock-fast"), makeModel("mock-deep")]),
       sessionId: sidB,
     });
     service.setRunTierTable(sidB, okRead([{ id: "fast", model: "mockllm/mock-fast", thinkingLevel: "high" }]));
     expect(resolveViaSlot()).toMatchObject({ kind: "tier", model: "mockllm/mock-fast", thinkingLevel: "high" });
-    // A 时代在途闭包（生产形态 = 派发链捕获的解析闭包）仍解析回 A 的表。
-    const aEraClosure = (raw: string) => service.resolveTierRef(raw, SERVICE_SID);
-    expect(aEraClosure("fast")).toMatchObject({ kind: "tier", model: "mockllm/mock-deep", thinkingLevel: "low" });
+    // A 时代在途解析（生产形态 = 派发链显式传 run 归属会话 id）：不采信 B 的槽快照，
+    // 现读 A 生效表（agentDir 不存在 → 无档位可用——锚定回 A 的会话，不串 B 的表）。
+    expect(service.resolveTierRef("fast", SERVICE_SID)).toMatchObject({ kind: "error", code: "no_tiers" });
   });
 });

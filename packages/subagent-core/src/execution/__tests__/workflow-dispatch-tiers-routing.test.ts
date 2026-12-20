@@ -8,10 +8,10 @@
 //     run 归属会话 id，R1-N2 语义不回归）；
 //   - thinkingLevel 三层序在非 pi 路由同样成立：脚本显式值 > 档位自带值 >
 //     run 级继承（inheritThinkingLevel 合成保持，随展开块一并覆盖非 pi）；
-//   - 非 pi 查表未命中（no_tiers / tier_not_found）回退透传：原串交引擎
-//     validateModel 裁决（N1 短名回归修复——非 pi 引擎原生支持无斜杠短名）；
-//     tier_table_invalid 不回退（表坏是真故障，信封保持）；
-//   - pi 路由信封保持（tier_not_found 错误码前缀，零引擎 spawn——N1 不改 pi 分支）；
+//   - 查表未命中（no_tiers / tier_not_found）两路由均不终审透传：非 pi 原串交引擎
+//     validateModel 裁决（N1 短名回归修复——非 pi 引擎原生支持无斜杠短名）；pi 原串
+//     交既有 catalog 裁决链（D8 断言否决，错误前置档位语境行）；
+//     tier_table_invalid 不透传（表坏是真故障，信封保持）；
 //   - pi 路由回归：展开写回 opts/execOpts 后 resolveIdentity 收到具体串（壳展开点
 //     对含 "/" 串透传，防双展开），既有三层序语义不变。
 //
@@ -235,8 +235,10 @@ describe("workflow 成员级 pi 路由回归（前置展开防双展开 + 三层
     expect(identityCall[0]!.thinkingLevel).toBe("high");
   });
 
-  it("pi 路由：档位未命中信封保持（tier_not_found 前缀，N1 不改 pi 分支）", async () => {
-    // pi 目录全等匹配无短名语义：查表未命中仍以档位信封拒绝，不透传 pi 链。
+  it("pi 路由：档位未命中透传 catalog 裁决链（D8 断言否决 + 前置档位语境行，零 identity 解析零引擎 spawn）", async () => {
+    // 档位门不终审（错误链不截断裁决）：查表未命中原串交既有 catalog 裁决链，
+    // D8 目录断言否决（available 清单错误），catch 前置 tierMissHintLine 语境行；
+    // record 创建前拒绝不变（identity 解析未触达、零引擎 spawn）。
     const h = harnessWithTiers();
     resolveTierRef.mockImplementation((): ModelTierResolution =>
       ({
@@ -246,9 +248,18 @@ describe("workflow 成员级 pi 路由回归（前置展开防双展开 + 三层
         availableTierIds: ["deep", "fast"],
       }));
     const opts: AgentCallOpts = { prompt: "调研 H", description: "research-h", model: "nope" };
-    await expect(h.dispatch.executeWorkflowAgent(opts, RUN_ID)).rejects.toThrow(/^tier_not_found: /);
+    let message = "";
+    try {
+      await h.dispatch.executeWorkflowAgent(opts, RUN_ID);
+      expect.unreachable("expected dispatch to reject");
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    }
+    expect(message.startsWith('model-tiers: "nope" is not a tier of this session')).toBe(true);
+    expect(message).toContain("Available tiers: deep, fast");
+    expect(message).toContain("is not a canonical model ref");
     expect(fake.tasks).toHaveLength(0);
-    // 零 pi 链解析（信封在校验期拒绝，identity 解析未触达）。
+    // 零 pi 链 identity 解析（D8 断言在 identity 解析之前拒绝——不变量保持）。
     expect(vi.mocked(h.deps.resolveIdentity).mock.calls).toHaveLength(0);
   });
 

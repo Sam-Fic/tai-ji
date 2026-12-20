@@ -26,7 +26,10 @@ import type {
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import type { ModelTierTableRead } from "@zhushanwen/extension-protocol/model-tiers";
+import {
+	summarizeReasonForLog,
+	type ModelTierTableRead,
+} from "@zhushanwen/extension-protocol/model-tiers";
 import {
 	formatModelTierList,
 	getModelConfigService,
@@ -35,42 +38,8 @@ import {
 
 const logger = getLogger("injector");
 
-/**
- * 被拒字段型 reason 词形（C-P11 结构化摘要的解析对象，与 runtime 侧同词表）：
- * `<字段路径> <JSON 字符串字面量> <静态判据尾串>`。只匹配字符串字面量——被拒值可
- * 携带密钥样串的就是用户手填的字符串字段；非字符串字面量无脱敏面，原文透传。
- */
-const REJECTED_FIELD_REASON_RE = /^([\w.[\]]+) ("(?:[^"\\]|\\.)*") (.+)$/;
-
-/** 字面量对应的被拒值长度（字符串字面量解引号后长度；非字符串/解析失败保底字面量长度）。 */
-function rejectedValueLen(literal: string): number {
-	try {
-		const parsed: unknown = JSON.parse(literal);
-		if (typeof parsed === "string") return parsed.length;
-	} catch {
-		// 形态外输入防线（正常仅来自校验器 JSON.stringify 产物，必为合法 JSON）：
-		// 摘要降级为字面量长度，不阻断读链。
-		return literal.length;
-	}
-	return literal.length;
-}
-
-/**
- * 损坏原因的日志摘要（C-P11 同构出口）：`<字段路径>: rejected (valueLen=<N>) <静态
- * 判据尾串>`——不复述 read.reason 全文。原值位于 reason 开头（`tiers[0].model "<原值>"
- * must …`），整段或前缀截断进扩展日志都等于把被拒内容原样回吐；UI 错误态仍带全文
- * （B18 显式错误态），本摘要只服务日志出口。
- *
- * 同构约定：与 runtime 写服务侧 summarizeReasonForLog（packages/runtime/src/services/
- * model-tiers/model-tiers-store.ts，单源说明见彼）同形态同词表——两侧消费同一校验器
- * reason 词形，helper 不跨包引线（扩展不依赖 runtime 包）本地实现，改形态须两侧同批。
- */
-function summarizeReasonForLog(reason: string): string {
-	const match = REJECTED_FIELD_REASON_RE.exec(reason);
-	if (match === null) return reason;
-	const [, fieldPath, literal, causeTail] = match;
-	return `${fieldPath}: rejected (valueLen=${rejectedValueLen(literal)}) ${causeTail}`;
-}
+// 被拒字段型 reason 摘要（C-P11）：词形与 helper 单源在 extension-protocol/model-tiers
+//（reason 词形生产者同文件）——runtime 写服务与本注入器共用，不再留镜像副本（dmg-r1-4）。
 
 /**
  * 档位段注入引导文案（宿主注入——core 渲染函数不内嵌平台文案，同 MODEL_LIST_GUIDE

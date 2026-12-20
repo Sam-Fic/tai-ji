@@ -2,7 +2,10 @@
 //
 // 档位决议 → 展开产物合成单点（model-tiers E11/E13/E14 共用）：
 // - error 决议 throw `<code>: <message>`（expandTierRef 统一文案含恢复动作——错误码
-//   前缀是 B5/B9 分类化回执的取证字样，文案单源在 extension-protocol expandTierRef）；
+//   前缀是 B5/B9 分类化回执的取证字样，文案单源在 extension-protocol expandTierRef）。
+//   注意：调用方在 error 决议中先分流出可透传未命中（isAdjudicableTierMiss，单源在
+//   extension-protocol——pi 路由交既有 catalog 裁决链、非 pi 交引擎裁决，不终审），
+//   到达本函数的 error 只剩 tier_table_invalid（表坏 = 真故障，不透传）；
 // - model 决议（含 "/" 具体串）→ ref 原样透传，thinkingLevel 保留显式值；
 // - tier 决议 → provider/modelId + thinkingLevel 合成（调用方显式值优先于档位自带值
 //   ——「显式请求压过档位缺省」，与壳 override 词形、workflow 脚本逐调用两个入口
@@ -26,22 +29,6 @@ import type { ModelTierResolution } from "@zhushanwen/extension-protocol/model-t
 export interface ExpandedTierRef { // oe-exempt:20261220:framework:档位展开结果契约类型先立（单实现是契约常态）
   model: string;
   thinkingLevel?: string;
-}
-
-/**
- * 非 pi 路由档位未命中的引擎回退判据（model-tiers N1 短名回归修复）：这两个码 =
- * 「该串不是本会话档位」的否决性事实，而非「档位设施坏了」——非 pi 引擎（zcode 等）
- * 原生支持无斜杠短名（引擎翻译层无斜杠原样透传 / 短名取默认 provider），原串应交
- * 引擎 validateModel 裁决而非被 taiji 侧错误信封拒绝（档位名正则不含 `.`，
- * `glm-4.6` 这类引擎短名也无法用档位定义绕开）。不在回退列：pi 路由（目录全等
- * 匹配无短名语义，既有信封保持）；tier_table_invalid（表坏 = 生效表语义未知，
- * 透传 = 掩盖真故障）。
- */
-export function isEngineAdjudicableTierMiss(resolution: ModelTierResolution): boolean {
-  return (
-    resolution.kind === "error" &&
-    (resolution.code === "no_tiers" || resolution.code === "tier_not_found")
-  );
 }
 
 /**

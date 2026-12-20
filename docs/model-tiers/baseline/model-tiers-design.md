@@ -159,3 +159,15 @@
 - 单元：契约解析/展开、四象限与档位组合、未定义档位报错文案、thinking 钳制、injector XML 渲染（空表不注入 / 排序稳定）。
 - 行为：改档位 → 下一条用户消息派发用新模型；会话覆盖不影响其他会话；未覆盖会话跟随默认表；run 内 steer 不换档；档位缺失报错可操作；managed session 工具按调用方表解析。
 - UI：popover 改即生效 + 多窗广播同步 + 下拉复用组件与思考联动 + 设置页默认表 + 窄宽密度聚合不破版。
+
+## 8. 实现偏差说明（D 登记）
+
+实现与本文的实质偏差按 D 编号登记（纪律：偏差不回写正文、不冒充「设计显式不做」；新偏差先登记再合入）：
+
+- **D1 广播键名**（偏离 §3.2）：实际广播键为 `session.modelTiers` / `config.modelTiers`（reply 与广播同形 payload），非本节的 `session.modelTiersChanged` / `config.modelTiersChanged`。理由：reply 读回与广播同步共用同一消息类型与 payload 形态，消费侧以服务端终态校准；独立 `*Changed` 事件类型无消费方，双类型徒增对账面。契约文案锚 docs/model-tiers/api.md §5。
+- **D2 全局默认表路径**（偏离 §1/§3.1）：实际为 `<agentDir>/config/model-tiers.json`（`getPiAgentDir()` 基座，与 providers.json 同目录的 taiji 扩展域配置惯例），非本文的 `<dataDir>/config/model-tiers.json`。CONTEXT.md 与 feature-map 已按 agentDir 口径更新；会话覆盖路径不变（仍在 ext-sessions 树内域）。
+- **D3 frontmatter model 不做档位展开**（偏离 §3.3 接入点表）：实际仅 override.model（调用参数显式指定）与 userOverride.model 两词形展开；agentConfig.model（.md frontmatter 声明）不做档位展开，现有校验对 frontmatter 档位名显式拒绝。理由：frontmatter 是作者静态声明，接受动态会话词汇（档位）会让同一 agent 声明跨会话语义不可预测；档位是调用方会话的词汇，由调用参数显式点名。
+- **D4 展开落点与注入器文件名**（偏离 §3.4/§3.3 接入点表）：run 级 / managed session 的展开落点在工具入口（extension-protocol `expandTierParam`，进程级槽消费）与派发编排（run-orchestration / workflow-dispatch / 壳 expandTierOrFail），非本文锚的 workflow2 `engine.ts` 内；注入器文件名实际为 `model-tiers-injector.ts`，非 `model-tier-list-injector.ts`。理由：工具入口展开才能让「展开值入引擎」成立（引擎 input.model 是首帧存储唯一源，port 只有校验权无替换权）；文件名对齐 injectors 目录既有命名序（model-list-injector → model-tiers-injector）。
+- **D5 错误链裁决**（补充 §3.3 失败语义）：裸 id 档位未命中（no_tiers / tier_not_found，表 valid）不终审——原串透传各域既有 concrete-ref 裁决链（pi 目录断言 / 非 pi 引擎 validateModel / session-manager available 清单），被否决的错误前置档位语境行（可用档位清单 + 恢复动作）；仅 tier_table_invalid 与槽未注册保持终审。理由：不透传会截断既有 Did-you-mean 候选与跨引擎提示错误恢复链（回归基线行为）。契约形态见 docs/model-tiers/api.md §4。
+
+另：run 级快照机制（注入器每 run 发布、派发解析同读，本文章节未及——实施期新增的「下一条消息生效」一致性机制）由源码注释承载（model-config-service / model-tiers-injector），不在本文重复展开。
