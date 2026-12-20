@@ -1,26 +1,12 @@
 // src/execution/engine/common/session-view-service.ts
 //
 // 非 pi 引擎子代理的 GUI 历史详情读取链单一实现（dual-track-convergence D1：
-// journal 读取链收敛）。收敛三段：①三级降级链编排（引擎原生 reader → journal 重放
-// → outcome-only）②SessionView → HistoryMessage[] 派生视图（原 runtime 手写版）③引擎
-// 分发（reader registry 查表，取代引擎 id 硬编码分支——接入第三引擎 runtime 零改动）。
+// 读取链收敛）。收敛三段：①两级降级链编排（引擎原生 reader → outcome-only）
+// ②SessionView → HistoryMessage[] 派生视图（原 runtime 手写版）③引擎分发（reader
+// registry 查表，取代引擎 id 硬编码分支——接入第三引擎 runtime 零改动）。
 //
-// 收益口径（设计 D1 / r2 审查钉正）：守护对称（生产路径从零测试手写副本切到
-// conformance C5 守护的 updateFromEvent reducer）+ engine-generic 正确性
-// （message_end 携带 error 的记录语义就位）；对现役 zcode 是内容 parity——同一
-// journal 输入，新旧链派生视图输出等价（zcode 现役 journal 形态 = coarse 两事件
-// [message_end(usage), turn_end] 与失败态 [error(, message_end, turn_end)]，两者
-// 的新旧派生视图逐字段一致，见 __tests__ 的 parity 用例）。
-//
-// ②级重放的 reducer 唯一性：turns 累积走 subagent-execution.updateFromEvent（C5
-// conformance 守护实现，journal 重放与 live 通路共用同一 reducer）——本模块不持有
-// 第二套事件 reducer。与原 runtime 手写 reducer 的两个已知派生视图差异均为现役不可达
-// 形态（zcode journal 不产出），属「记录语义就位」的新增行为而非 parity 破坏：
-// - message_end 带 error 且其后无 turn_end 清除 → 记录进末条 assistant 的
-//   status='error' + error 字段（原手写版不记——设计 §2.2 #1 漂移维度，收敛方向
-//   以守护实现为准）；
-// - 交错多 error 事件（独立 error 事件 × N 且与 turn_end 交错）→ 收敛为单条合成消息
-//   消息（现役 zcode 每任务至多 emit 一个 error 事件，形态不可达）。
+// [引擎 journal 退役] 原②级 journal 重放分支已删（唯一权威源原则：引擎会话内容是
+// 权威，宿主侧 event journal 属冗余双写）；适配器层降级链终端收敛为 outcome-only。
 //
 // pi 分支维持现状（A1 守护）：pi 历史走 runtime 自有 JSONL 直读链
 // （session-service.getSubagentHistory），不经本模块；engineId='pi' 的防御分支
@@ -33,20 +19,12 @@
 // 证据面由 zcode 包 e2e 接替，原 svs-zcode-dbpath 守护测试随迁删除）。
 
 import { randomUUID } from "node:crypto";
-import { isAbsolute, relative, resolve } from "node:path";
 
 // 相对 import 用 .js 形态（本文件是双端复用模块，被 taiji runtime import——对齐
 // 先例：runtime tsconfig 无 allowImportingTsExtensions，.ts 形态在 runtime tsc 下报
 // TS5097；.js 后缀经 bundler/ESM 解析器 substitution 到 .ts）。
-// aggregateUsage 单源 SDK（原 ./session-view-projection.js 逐字等价双活副本已删）。
-// 包名 import 在 runtime 编译图可解析（先例：dialog-queue.ts 同式 import SDK barrel）。
-import { aggregateUsage } from "@zhushanwen/subagent-engine-sdk";
 import { getLogger } from "../../../core/logger.js";
-import { createSubagentState, updateFromEvent } from "../../persistence/subagent-execution.js";
-import type { Turn } from "../../assembly/types.js";
-import { resolveEnginesRoot } from "../paths.js";
 import type { SessionView } from "../types.js";
-import { replayJournal } from "./event-journal.js";
 import type {
   EngineHandleView,
   EngineToolCallSource,
@@ -177,13 +155,13 @@ export function extractEngineId(record: SubagentSnapshot): string {
 
 /**
  * 引擎原生 reader（①级）：handle + dataDir → SessionView。
- * 返回 undefined = 本级不可达/失败（编排层降②级）；reader 内部自行留 debug 日志。
+ * 返回 undefined = 本级不可达/失败（编排层落 outcome-only）；reader 内部自行留 debug 日志。
  * 双端复用约束（设计 §3.3.7）：实现必须无状态纯函数、不 import 引擎运行时件。
  *
  * [W11/H1] 本模块零静态引擎依赖：①级 reader 全部经注入点注册——生产调用方 =
  * runtime 协议客户端（W8 subagent-engine-history 把「协议 read」注册为引擎原生
  * reader，引擎 id 动态、zcode sqlite 直读在引擎进程内完成）；注册表初始为空，
- * 未注册引擎直接落②级 journal。
+ * 未注册引擎直接落 outcome-only。
  */
 export type NativeSessionReader = (
   handle: EngineHandleView,
@@ -224,39 +202,10 @@ export function resetNativeSessionReaders(): void {
 }
 
 // ============================================================
-// ②级：宿主 event journal 重放（C5 守护 reducer）
+// 派生视图（HistoryTurnView[] / SessionView → HistoryMessage[]）
 // ============================================================
 
-/**
- * ②级：eventsPath 白名单 + 重放。返回 undefined = 本级不可达 / 重放无内容（降③级）。
- */
-function readJournalTier(
-  record: SubagentSnapshot,
-  handle: EngineHandleView,
-  dataDir: string,
-): HistoryMessage[] | undefined {
-  const eventsPath = handle.eventsPath;
-  if (eventsPath === undefined) {
-    logger.debug("[session-view-service] tier2 skipped: no eventsPath in handle");
-    return undefined;
-  }
-  if (!isStrictlyUnder(resolveEnginesRoot(dataDir), eventsPath)) {
-    logger.warn(
-      `[session-view-service] eventsPath escapes engines root, reject tier2: ${eventsPath}`,
-    );
-    return undefined;
-  }
-  const messages = replayEventsToHistory(replayJournal(eventsPath), record);
-  if (messages === undefined) {
-    logger.debug(
-      `[session-view-service] tier2 journal replay produced no content, degrade to outcome-only ` +
-        `(path=${eventsPath})`,
-    );
-  }
-  return messages;
-}
-
-/** ①②级共用的中间 turn 形状（映射到 HistoryMessage 前的聚合单元）。 */
+/** ①级派生视图的中间 turn 形状（映射到 HistoryMessage 前的聚合单元）。 */
 interface HistoryTurnView {
   text: string;
   thinking: string;
@@ -264,110 +213,12 @@ interface HistoryTurnView {
   usage?: { input: number; output: number };
 }
 
-/**
- * journal 事件流 → HistoryMessage[]（②级重放的派生视图半段）。
- *
- * turns 累积 = updateFromEvent（C5 守护 reducer，唯一实现）。本函数只做映射决策：
- * - 有内容 turn（text/thinking/toolCalls 任一非空）→ 逐 turn 映射（per-turn
- *   usageDelta → Message.usage，与旧手写 reducer 的 message_end 挂点一致）；
- * - 无内容但事件流含独立 error 事件（或 reducer 记录的 lastError 存活）→ 合成单条
- *   assistant（旧手写 reducer 的 applyErrorEvent「错误文本落空 turn」语义的映射；
- *   现役 zcode 失败 journal 即此形态）；
- * - 全空 → undefined（降③级——zcode 成功 journal 的 coarse 两事件重放无内容，
- *   与旧链 sawAssistantContent=false 同落点）。
- */
-function replayEventsToHistory(
-  events: ReturnType<typeof replayJournal>,
-  record: SubagentSnapshot,
-): HistoryMessage[] | undefined {
-  if (events.length === 0) return undefined;
-  // createSubagentState 参数取 journal-replay.ts eventsToSessionView 的同款中性占位——
-  // 子代理身份字段不参与映射（映射输入是外部子代理快照），只需 turns 累积容器
-  const replayRecord = createSubagentState("journal-replay", {
-    agent: "journal-replay",
-    model: "",
-    task: "",
-    slug: "",
-    startedAt: 0,
-  });
-  for (const ev of events) updateFromEvent(replayRecord, ev);
-
-  const contentTurns = replayRecord.turns.filter(hasTurnContent);
-  if (contentTurns.length > 0) {
-    const messages = turnsToMessages(
-      contentTurns.map(turnToHistoryTurnView),
-      record,
-    );
-    // message_end.error 的记录语义（engine-generic，现役 zcode 不可达）：存活至重放
-    // 末尾的 lastError 落到末条 assistant 的 status/error 字段——守护实现的记录
-    // 随派生视图就位（设计 D1「未来 parser 演进或新引擎接入产出该形态时正确生效」）。
-    if (replayRecord.lastError !== undefined) {
-      applyAccountedError(messages, replayRecord.lastError);
-    }
-    return messages;
-  }
-
-  const materializedError = firstStandaloneErrorMessage(events) ?? replayRecord.lastError;
-  if (materializedError !== undefined) {
-    // 合成单条 assistant：text = 首个 error 事件文本；usage = 全 turn 聚合
-    // （[error, message_end(usage), turn_end] 形态下 usage 落在无内容 turn 上，
-    // 聚合后随合成消息带出——与旧链「同 turn text+usage」逐字段一致）。
-    const usage = aggregateUsage(replayRecord.turns);
-    return turnsToMessages(
-      [
-        {
-          text: materializedError,
-          thinking: "",
-          toolCalls: [],
-          ...(usage !== undefined ? { usage: { input: usage.input, output: usage.output } } : {}),
-        },
-      ],
-      record,
-    );
-  }
-  return undefined;
-}
-
 function hasTurnContent(turn: { text: string; thinking: string; toolCalls: unknown[] }): boolean {
   return turn.text !== "" || turn.thinking !== "" || turn.toolCalls.length > 0;
 }
 
-/** Turn（reducer 内部态）→ 映射中间形状（usageDelta → usage，剥内部字段）。 */
-function turnToHistoryTurnView(turn: Turn): HistoryTurnView {
-  return {
-    text: turn.text,
-    thinking: turn.thinking,
-    toolCalls: turn.toolCalls,
-    ...(turn.usageDelta !== undefined
-      ? { usage: { input: turn.usageDelta.input, output: turn.usageDelta.output } }
-      : {}),
-  };
-}
-
-/** 事件流中首个独立 error 事件的 message（合成分支的数据源；非 reducer，纯过滤）。 */
-function firstStandaloneErrorMessage(events: ReturnType<typeof replayJournal>): string | undefined {
-  for (const ev of events) {
-    if (ev.type === "error" && typeof ev.message === "string" && ev.message.length > 0) {
-      return ev.message;
-    }
-  }
-  return undefined;
-}
-
-/** 存活 lastError → 末条 assistant 记录（status='error' + error 字段同源）。 */
-function applyAccountedError(messages: HistoryMessage[], lastError: string): void {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i];
-    if (msg !== undefined && msg.role === "assistant") {
-      msg.status = "error";
-      msg.error = lastError;
-      return;
-    }
-  }
-}
-
 // ============================================================
-// 派生视图（HistoryTurnView[] / SessionView → HistoryMessage[]）
+// 派生视图（SessionView → HistoryMessage[]）
 // ============================================================
 
 /** ①级 SessionView → HistoryMessage[]（usage 聚合挂最后一个 turn 供 GUI 展示）。 */
@@ -389,7 +240,7 @@ function sessionViewToMessages(
   return turnsToMessages(turns, record);
 }
 
-/** HistoryTurnView[] → HistoryMessage[]（①②级共用派生视图；user task 前置一条）。 */
+/** HistoryTurnView[] → HistoryMessage[]（①级派生视图；user task 前置一条）。 */
 function turnsToMessages(
   turns: HistoryTurnView[],
   record: SubagentSnapshot,
@@ -460,11 +311,11 @@ function extractTextFromContent(content: unknown[] | undefined): string | undefi
 }
 
 // ============================================================
-// ③级：outcome-only（摘要卡数据源）
+// 降级终端：outcome-only（摘要卡数据源）
 // ============================================================
 
 /**
- * ③级：outcome-only 派生视图（子代理现有字段就够）。①②级都不可达时兜底，
+ * outcome-only 派生视图（子代理现有字段就够）。①级不可达时兜底，
  * 永不返回空数组（详情页至少有 task/结果）。
  */
 function outcomeOnlyMessages(record: SubagentSnapshot): HistoryMessage[] {
@@ -493,23 +344,23 @@ function outcomeOnlyMessages(record: SubagentSnapshot): HistoryMessage[] {
 }
 
 // ============================================================
-// 主入口（三级降级编排）
+// 主入口（两级降级编排：①级原生 reader → outcome-only）
 // ============================================================
 
 /**
- * 非 pi 子代理的历史详情读取（三级降级主入口，D1 收敛后的唯一生产实现）。
+ * 非 pi 子代理的历史详情读取（两级降级主入口，D1 收敛后的唯一生产实现）。
  *
- * 降级顺序 ①→②→③ 逐级尝试，每级失败留 debug/warn 日志不抛崩溃（GUI 详情页
+ * 降级顺序 ①→outcome-only 逐级尝试，每级失败留 debug/warn 日志不抛崩溃（GUI 详情页
  * 永不白屏报错，设计 A8）。engineId='pi' 返回 []（pi 的①级 = 调用方现有 JSONL
- * 直读链，A1 守护）。未注册 reader 的引擎（W11 后 = 宿主未接线协议 reader 的
- * 进程）跳过①级直落②级 journal——子代理字段就够，详情页至少有摘要卡。
+ * 直读链，A1 守护）。未注册 reader 的引擎（宿主未接线协议 reader 的进程）跳过
+ * ①级直接落 outcome-only——子代理字段就够，详情页至少有摘要卡。
  *
  * 唯一抛出面 = extractEngineId 的引擎身份检查：子代理带原生引擎锚却无 engine
  * 字段（身份域损坏）时显式抛 RecordEngineIdentityError，不降级也不投 pi 读链——
  * 静默换读取目标会跨引擎误读历史。
  *
  * @param 子代理  子代理快照（engine/engineHandle 为不可信源，内部检查消费）
- * @param dataDir taiji 数据根（journal/dbPath 白名单经 paths.ts 布局 SSOT 推导）
+ * @param dataDir taiji 数据根（引擎 dbPath 白名单经 paths.ts 布局 SSOT 推导）
  * @throws RecordEngineIdentityError 子代理引擎身份域损坏（有原生锚、无 engine 字段）
  */
 export async function readSubagentHistoryMessages(
@@ -526,36 +377,26 @@ export async function readSubagentHistoryMessages(
     );
     return outcomeOnlyMessages(record);
   }
-  // [W11/H1] ①级 reader 全经注入：未注册（W11 后注册表初始为空——宿主未接线协议
-  // reader 的进程）不可跳过②级——journal 是宿主自有数据，与引擎 reader 无关，
-  // 未注册 reader 的引擎仍走②→③（与「reader 失败降②级」同构）。
+  // [W11/H1] ①级 reader 全经注入：未注册（注册表初始为空——宿主未接线协议
+  // reader 的进程）直接落 outcome-only。
   const reader = lookupNativeSessionReader(engineId);
   if (reader !== undefined) {
     const native = await reader(handle, dataDir);
     if (native !== undefined) {
       // ①级判空降级（设计 D3）：读成功但 turns 无实质内容（text/thinking/toolCalls
-      // 全空，与②级 replayEventsToHistory 的 contentTurns 判定同语义）= 本级不可用，
-      // 降②级——「仅 task」空壳派生视图（窗口 B）不再从①级放行。
+      // 全空）= 本级不可用——「仅 task」空壳派生视图（窗口 B）不从①级放行。
       if (native.turns.some(hasTurnContent)) return sessionViewToMessages(native, record);
       logger.debug(
         `[session-view-service] tier1 native view has no substantive content ` +
-          `(turns=${native.turns.length}), degrade to journal tier ` +
+          `(turns=${native.turns.length}), degrade to outcome-only ` +
           `(subagentId=${record.subagentId})`,
       );
     }
   } else {
     logger.debug(
       `[session-view-service] engine '${engineId}' has no native reader tier, ` +
-        `fall through to journal tier (subagentId=${record.subagentId})`,
+        `fall through to outcome-only (subagentId=${record.subagentId})`,
     );
   }
-  const journaled = readJournalTier(record, handle, dataDir);
-  if (journaled !== undefined) return journaled;
   return outcomeOnlyMessages(record);
-}
-
-/** 路径白名单判定（语义复刻 runtime path-utils.isStrictlyUnder：严格子路径，不含自身）。 */
-function isStrictlyUnder(parent: string, child: string): boolean {
-  const rel = relative(resolve(parent), resolve(child));
-  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 }

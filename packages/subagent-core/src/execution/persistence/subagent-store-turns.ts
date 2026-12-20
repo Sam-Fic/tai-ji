@@ -62,10 +62,10 @@ import type {
   SubagentEventFoldState,
 } from "./subagent-events.ts";
 import {
-  buildBoundEventPayload,
+  anchorFieldsOf,
+  anchorSignatureOf,
   buildCreatedEventPayload,
   buildSettledEventPayload,
-  isBoundSignatureUnchanged,
   settledEntrySourceOf,
   toRegisteredEntryData,
   toSettledEntryData,
@@ -210,7 +210,7 @@ export function startTurnImpl(id: string, ctx: TurnsCtx): boolean {
   rec.stopReason = undefined;
   rec.error = undefined;
   // [W1 / D3 表行 3] subagent-turn-started 事件（resumeTurn / reopen 后续回合——首回合经
-  // created→bound 隐含，续回合显式写入；round = 将要跑的回合计数）。
+  // created 隐含，续回合显式写入；round = 将要跑的回合计数）。
   ctx.appendJournalEvent(rec, {
     type: "subagent-turn-started",
     ts: Date.now(),
@@ -424,6 +424,10 @@ function buildTurnEndedEvent(
     totalTokens: rec.totalTokens,
     resultSummary: summarizeResultForJournal(nextResult),
     error: outcome.kind === "failed" ? outcome.reason : undefined,
+    // [bound 事件退役 2026-12-20] 晚知锚字段并入回合落定事件：fork 运行中发现 /
+    // zcode 回合末回填的 sessionFile / engine / engineHandle 随本事件落盘
+    // （created 创建期未带锚时的唯一事件流落点）。
+    ...anchorFieldsOf(rec),
     // 事件流自承载绑定侧独有字段（.binding 退场的前置）：回合被弃置的标记。
     // [Batch B/C 改名] 内存 mark → 事件磁盘形状（键 reopenGeneration/turn；旧形状读侧忽略）。
     ...(rec.lastAbandonedTurn !== undefined
@@ -495,7 +499,8 @@ export function settleTurnImpl(id: string, outcome: SubagentTurnSettlementOutcom
   // running → completed）。
   ctx.emitPendingUnregister(id, turnSettlementReasonOf(outcome));
   // ⑨ entry 上报（best-effort 过程面）→ [W1 / D2 停写写点] reportSessionTransition
-  // 不再落 v1 快照 entry，只做引擎域回填感知（subagent-bound 事件）。
+  // 不再落 v1 快照 entry，只做锚定派生视图物化（manifest 落盘）；事件面锚字段随
+  // 下方 turn-ended 事件落盘（bound 事件已退役）。
   ctx.reportSessionTransition(rec);
   ctx.appendJournalEvent(rec, buildTurnEndedEvent(rec, rec.stopReason, rec.result, outcome, settledAt));
   // ⑫ [B2] 回合结束 manifest 派生视图（session-reader manifest 直读主路径的数据源）：
@@ -544,6 +549,13 @@ export class SubagentEventsWriteFace {
   /** id → fold 当前态（写点幂等判定与 append 增量推进的单点状态；dispose/resume
    *  由容器调 resetFoldCache 重置——事件文件可能已被外部/清理通道改变）。 */
   private readonly foldCache = new Map<string, SubagentEventFoldState>();
+  /**
+   * id → 已物化锚签名（reportSessionTransition 写点 manifest 派生视图去重）。
+   * 为何不用 fold.anchor 对比：created 已带创建期锚（fold.anchor 当场即有值），
+   * 拿它当「已物化」判据会把创建期 manifest 落盘跳过；内存签名记录只在本次物化
+   * 后写，重启后首 transition 重落一次（幂等）。
+   */
+  private readonly materializedAnchorSignatures = new Map<string, string>();
 
   constructor(
     /** recordsDir 晚绑定取值（与 manifest 同目录——mainSessionId 树内分区，宿主
@@ -589,6 +601,7 @@ export class SubagentEventsWriteFace {
   /** dispose / resume 后的缓存复位（事件文件可能已被改变，按需重装载）。 */
   resetFoldCache(): void {
     this.foldCache.clear();
+    this.materializedAnchorSignatures.clear();
   }
 
   // ── 写点（幂等判定在 face，容器零判定逻辑）────────────────
@@ -613,21 +626,23 @@ export class SubagentEventsWriteFace {
   }
 
   /**
-   * reportSessionTransition 写点（D2 停写写点的接替面 / D3 表行 2）：引擎域
-   * （sessionFile/engine/engineHandle）相对已写入 bound 事件变化时落 subagent-bound
-   * 事件（spawn 回填）+ bound manifest 落盘一次（D2 决策 9：zcode 运行窗口锚定；
-   * 锚定就绪检查与写失败降级在 materializeBoundRecordManifest）。引擎域未变
-   * （高频 turns 归约后的过渡调用）时零写入。
+   * reportSessionTransition 写点（锚定落盘）：引擎锚（sessionFile/engine/
+   * engineHandle）相对上次物化变化时落一次 running manifest（D2 决策 9：zcode
+   * 运行窗口锚定；fork 运行中发现即见）。
+   * [bound 事件退役 2026-12-20] 本写点不再追加锚事件（原 subagent-bound 已退役）——
+   * 事件面锚字段由 created（创建即知）与 turn-ended / settled（晚知）承载；本写点
+   * 只负责落盘派生视图（manifest）与锚定就绪检查/写失败降级在被调函数内。
    */
-  syncBoundEvent(record: SubagentState): void {
+  syncAnchor(record: SubagentState): void {
     const { sessionFile, engine, engineHandle } = record;
-    // 全缺 = spawn 未回填（无锚可写入）：零写入（transition 的过程面消费到此为止）。
+    // 全缺 = spawn 未回填（无锚可落盘）：零写入（transition 的过程面消费到此为止）。
     if (sessionFile === undefined && engineHandle === undefined && engine === undefined) return;
-    if (isBoundSignatureUnchanged(this.foldOf(record.id).bound, sessionFile, engine, engineHandle)) {
-      return; // 引擎域签名未变：零追加（事件流不随过程调用放大）
+    const signature = anchorSignatureOf(record);
+    if (this.materializedAnchorSignatures.get(record.id) === signature) {
+      return; // 锚签名未变：零重复物化
     }
-    this.appendEvent(record.id, buildBoundEventPayload(record));
-    // bound manifest 落盘（与回合结束记录⑫同款派生视图——manifest 是落盘派生视图不是
+    this.materializedAnchorSignatures.set(record.id, signature);
+    // 锚定 manifest 落盘（与回合结束记录⑫同款派生视图——manifest 是落盘派生视图不是
     // 条目；检查（pi 子文件存在性 / zcode 零探查）与写失败降级在被调函数内）。
     // 经构造参数注入调用（本文件不 import manifest 写函数，见构造函数注释）。
     this.materializeBoundManifest(record);
@@ -656,7 +671,7 @@ export class SubagentEventsWriteFace {
    * - **同步预推进**：seq 预测 = 缓存水位 + 1，立即应用进缓存。必须同步：写点是
    *   同步方法，同一调用链中下一个写点的幂等判定（foldOf）在本调用返回前执行——
    *   缓存等微任务推进会读到滞后态（实测：回合轴 startTurn →
-   *   reportSessionTransition 链中 bound 事件被重复写入）。
+   *   reportSessionTransition 链中锚事件曾被重复写入）。
    * - **then 校验**：断层（full.seq > 水位+1）= 外部写入，作废缓存重装载；恰落后
    *   一格 = 按落盘真值补齐；≤ 水位 = 缓存已含或已领先（同步段连续 append 正常态）。
    * - fs 错误响亮 error（唯一事实源写失败不可静默），缓存回滚（预推进撤销——

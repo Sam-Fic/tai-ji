@@ -305,12 +305,12 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
     expect(record.engineHandle).toMatchObject({
       sessionRef: { sessionId: "sess_cold_2", dbPath: zcodeDb },
     });
-    // 回填经 store.reportSessionTransition 感知落 subagent-bound 事件（[W1/D2 停写写点]
-    // 改写面：engineHandle 过程投影不再落 v1 快照 entry——事件文件是新承载，
-    // zcode 运行窗口锚定经 bound manifest 落盘（D2 决策 9）对 GUI 可见）。
-    const boundEvents = scanSubagentEvents(record.id).filter((e) => e.type === "subagent-bound");
-    expect(boundEvents.at(-1)).toMatchObject({
-      type: "subagent-bound",
+    // 回填经 store.reportSessionTransition 物化 manifest 锚定（[W1/D2 停写写点] 改写面：
+    // engineHandle 过程投影不再落 v1 快照 entry）；[bound 事件退役] 晚知锚随
+    // turn-ended 事件落盘（事件流锚字段）。
+    const endedEvents = scanSubagentEvents(record.id).filter((e) => e.type === "subagent-turn-ended");
+    expect(endedEvents.at(-1)).toMatchObject({
+      type: "subagent-turn-ended",
       engineHandle: { sessionRef: { sessionId: "sess_cold_2", dbPath: zcodeDb } },
     });
     // 第三回合 resume 锚已推进到新 session（闭环：锚随回合自更新）——seed 新条目对齐

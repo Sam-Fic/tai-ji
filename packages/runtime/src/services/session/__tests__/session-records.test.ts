@@ -574,7 +574,6 @@ describe('refreshRecordEntries：拉取与发布', () => {
           engine: 'zcode',
           engineHandle: {
             sessionRef: { sessionId: 'z-1', dbPath: '/engines/zcode/session-db/db.sqlite' },
-            eventsPath: '/engines/zcode/shared/journal.jsonl',
             poolKey: 'shared',
           },
         })],
@@ -593,7 +592,6 @@ describe('refreshRecordEntries：拉取与发布', () => {
         entries: [...subagentRecordEntry('sa-1', 'done', 'e9', {
           engine: 'zcode',
           engineHandle: {
-            eventsPath: '/engines/zcode/shared/journal.jsonl',
             sessionRef: { dbPath: '/engines/zcode/session-db/db.sqlite', sessionId: 'z-1' },
             poolKey: 'shared',
           },

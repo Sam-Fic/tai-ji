@@ -1188,7 +1188,7 @@ describe("SubagentStore", () => {
       store.reportSessionTransition(r);
 
       // v1 快照 entry（turns/engineHandle 过程投影）停写——可观测面移交事件文件
-      // （subagent-bound 事件引擎域感知，record-store-v2-journal.test.ts 覆盖）。
+      // （锚字段随 created / 落定类事件落盘——bound 事件已退役）。
       expect(appended).toHaveLength(0);
     });
 
@@ -1461,42 +1461,64 @@ describe("子代理写侧 v2：事件写点映射逐点（W1 D3 表对照）", (
     expect(() => bareStore.startTurn("sa-revive-bare")).not.toThrow();
   });
 
-  it("spawn 回填（reportSessionTransition 引擎域感知）→ subagent-bound 事件 + bound manifest 落盘", async () => {
-    const captured: unknown[] = [];
-    const store = makeStore(captured);
-    const rec = v2MakeRecord({ id: "sa-v2-bound", engine: "pi" });
+  it("[bound 事件退役] 创建期已知锚随 created 事件落盘（sessionFile / engine / reopenGeneration），事件流无 bound", async () => {
+    const store = makeStore();
+    const sessionFile = path.join(sessionsDir, "sa-created-anchor.jsonl");
+    fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
+    // 生产形态：createRegisteredRecord 在 register 前写入 sessionFile（创建期即知）。
+    const rec = v2MakeRecord({ id: "sa-created-anchor", engine: "pi", sessionFile });
     await store.register(rec);
 
-    // spawn 应答回填：sessionFile + engineHandle（writeBindingForRecord 之后的
-    // reportSessionTransition 感知链）。
-    const sessionFile = path.join(sessionsDir, "sa-v2-bound.jsonl");
-    fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8"); // 锚定就绪（子文件在盘）
-    rec.sessionFile = sessionFile;
-    store.reportSessionTransition(rec);
-
-    const events = await v2ScanEvents(recordsDir, "sa-v2-bound");
-    expect(events.map((e) => e.type)).toEqual(["subagent-created", "subagent-bound"]);
-    expect(events[1]).toMatchObject({
-      type: "subagent-bound",
+    const events = await v2ScanEvents(recordsDir, "sa-created-anchor");
+    expect(events.map((e) => e.type)).toEqual(["subagent-created"]);
+    expect(events[0]).toMatchObject({
+      type: "subagent-created",
       sessionFile,
       engine: "pi",
       reopenGeneration: 0,
     });
+  });
+
+  it("spawn 回填（reportSessionTransition 锚定物化）→ 无 bound 事件、manifest 落盘；晚知锚随 turn-ended 落盘", async () => {
+    const captured: unknown[] = [];
+    const store = makeStore(captured);
+    const rec = v2MakeRecord({ id: "sa-v2-anchor", engine: "pi" });
+    await store.register(rec);
+
+    // spawn 应答回填：sessionFile + engineHandle（writeBindingForRecord 之后的
+    // reportSessionTransition 感知链）。
+    const sessionFile = path.join(sessionsDir, "sa-v2-anchor.jsonl");
+    fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8"); // 锚定就绪（子文件在盘）
+    rec.sessionFile = sessionFile;
+    store.reportSessionTransition(rec);
+
+    // [bound 事件退役] 本写点不再追加锚事件——created 是唯一已有事件（本 fixture 注册后
+    // 才回填 sessionFile，故创建期锚缺席）。
+    const events = await v2ScanEvents(recordsDir, "sa-v2-anchor");
+    expect(events.map((e) => e.type)).toEqual(["subagent-created"]);
 
     // bound manifest 落盘（D2 决策 9）：running 投影落 records/<id>.json。
-    const manifestPath = path.join(recordsDir, "sa-v2-bound.json");
+    const manifestPath = path.join(recordsDir, "sa-v2-anchor.json");
     expect(fs.existsSync(manifestPath)).toBe(true);
     expect(JSON.parse(fs.readFileSync(manifestPath, "utf8") as string)).toMatchObject({
-      id: "sa-v2-bound",
+      id: "sa-v2-anchor",
       status: "running",
       executionStatus: "running",
       sessionFile,
     });
 
-    // 引擎域未变的重复 transition：零追加（高频 turns 归约不放大事件面）。
+    // 锚未变的重复 transition：零追加（高频 turns 归约不放大事件面）。
     store.reportSessionTransition(rec);
-    const eventsAfter = await v2ScanEvents(recordsDir, "sa-v2-bound");
-    expect(eventsAfter).toHaveLength(2);
+    const eventsAfter = await v2ScanEvents(recordsDir, "sa-v2-anchor");
+    expect(eventsAfter).toHaveLength(1);
+
+    // 晚知锚并入回合落定事件（turn-ended 载荷带 sessionFile / engine）。
+    store.settleTurn("sa-v2-anchor", { kind: "success", content: "done" });
+    const afterTurn = await v2ScanEvents(recordsDir, "sa-v2-anchor");
+    expect(afterTurn.find((e) => e.type === "subagent-turn-ended")).toMatchObject({
+      sessionFile,
+      engine: "pi",
+    });
   });
 
   it("startTurn → subagent-turn-started 事件；settleTurn → subagent-turn-ended 事件（回合统计快照）", async () => {
@@ -1517,12 +1539,11 @@ describe("子代理写侧 v2：事件写点映射逐点（W1 D3 表对照）", (
     const events = await v2ScanEvents(recordsDir, "sa-v2-round");
     expect(events.map((e) => e.type)).toEqual([
       "subagent-created",
-      "subagent-bound",
       "subagent-turn-started",
       "subagent-turn-ended",
     ]);
-    expect(events[2]).toMatchObject({ type: "subagent-turn-started", turn: 0, reopenGeneration: 0 });
-    expect(events[3]).toMatchObject({
+    expect(events[1]).toMatchObject({ type: "subagent-turn-started", turn: 0, reopenGeneration: 0 });
+    expect(events[2]).toMatchObject({
       type: "subagent-turn-ended",
       stopReason: "completed",
       turns: 3,
@@ -1530,7 +1551,7 @@ describe("子代理写侧 v2：事件写点映射逐点（W1 D3 表对照）", (
     });
 
     // 回合落定 = subagent-turn-ended 事件（③：`.state` 已退场，落定不再落 sidecar）。
-    expect(events[3]).toMatchObject({ type: "subagent-turn-ended", stopReason: "completed" });
+    expect(events[2]).toMatchObject({ type: "subagent-turn-ended", stopReason: "completed" });
   });
 
   it("settleSession → subagent-settled 事件 + v2 终态条目；archive 真终局同款（endedAt 判定）", async () => {
@@ -1549,10 +1570,9 @@ describe("子代理写侧 v2：事件写点映射逐点（W1 D3 表对照）", (
     let events = await v2ScanEvents(recordsDir, "sa-v2-settled");
     expect(events.map((e) => e.type)).toEqual([
       "subagent-created",
-      "subagent-bound",
       "subagent-settled",
     ]);
-    expect(events[2]).toMatchObject({
+    expect(events[1]).toMatchObject({
       type: "subagent-settled",
       stopReason: "interrupted",
       turns: 0,
@@ -1637,11 +1657,10 @@ describe("子代理写侧 v2：事件写点映射逐点（W1 D3 表对照）", (
     let events = await v2ScanEvents(recordsDir, "sa-v2-reopen");
     expect(events.map((e) => e.type)).toEqual([
       "subagent-created",
-      "subagent-bound",
       "subagent-settled",
       "subagent-reopened",
     ]);
-    expect(events[3]).toMatchObject({ type: "subagent-reopened", reopenGeneration: 1, turn: 0 });
+    expect(events[2]).toMatchObject({ type: "subagent-reopened", reopenGeneration: 1, turn: 0 });
 
     // 重开后的新回合：round-started 事件（fold 侧清除 settled——可续实体回边）。
     store.startTurn("sa-v2-reopen");
@@ -1666,11 +1685,10 @@ describe("子代理写侧 v2：事件写点映射逐点（W1 D3 表对照）", (
     const events = v2ReadEventLines(recordsDir, "sa-v2-seq").filter(
       (e) => (e.type as string) !== "subagent-events",
     );
-    // 事件行（排除头行后 6 条）seq = 1..6 严格递增。
-    expect(events.map((e) => e.seq)).toEqual([1, 2, 3, 4, 5, 6]);
+    // 事件行（排除头行后 5 条）seq = 1..5 严格递增。
+    expect(events.map((e) => e.seq)).toEqual([1, 2, 3, 4, 5]);
     expect(events.map((e) => e.type)).toEqual([
       "subagent-created",
-      "subagent-bound",
       "subagent-turn-started",
       "subagent-turn-ended",
       "subagent-turn-started",
@@ -2109,8 +2127,8 @@ describe("[S3b origin 补齐] identity entry 缺 origin 时从 fold 补齐", () 
 // 预写路径 pi 永不写）；闭合机制 = 读取链（getMutable）惰性反查：子 pi 启动期立即
 // 落盘（forkFrom 同步写盘）+ session_start hook 把子代理 id 写进 identity custom
 // entry（PI_SUBAGENT_SELF_SUBAGENT_ID 注入链，fork 派发同链），反查即命中。write-back
-// 与创建点预写链同构（binding 快照 + subagent-bound 事件）——runtime 抽屉的磁盘派生
-// 视图即见 sessionFile，回合中可读。
+// 与创建点预写链同构（binding 快照 + manifest 锚定；事件面晚知锚随 turn-ended /
+// settled 落盘——bound 事件已退役）；runtime 抽屉的磁盘派生视图即见 sessionFile。
 describe("[B2 identity 反查回填] fork sessionFile 空窗闭合", () => {
   let tmpDir: string;
   let rootDir: string;
@@ -2144,12 +2162,12 @@ describe("[B2 identity 反查回填] fork sessionFile 空窗闭合", () => {
     });
   }
 
-  it("fork 子代理（无预写锚）读取触发反查回填 + write-back（binding sidecar + subagent-bound 事件 sessionFile 同路径）", async () => {
+  it("fork 子代理（无预写锚）读取触发反查回填 + write-back（binding sidecar + manifest）；晚知锚随 turn-ended 落盘", async () => {
     const mainSessionId = `sess-b2-${randomUUID()}`;
     const record = forkRecord(mainSessionId, "sa-b2-fork-hit");
     const expectedFile = forkFixture(mainSessionId, record.id);
     const recordsDir = getSubagentRecordsDir(mainSessionId);
-    // 事件面接线（getManifestDir = recordsDir）：write-back 的 subagent-bound 事件落盘依赖
+    // 事件面接线（getManifestDir = recordsDir）：write-back 的 manifest 锚定落盘依赖
     const store = new SubagentStore(() => tmpDir, undefined, undefined, () => recordsDir);
     await store.register(record);
 
@@ -2160,13 +2178,16 @@ describe("[B2 identity 反查回填] fork sessionFile 空窗闭合", () => {
 
     // write-back 面 ①：binding sidecar（身份快照，跨重启 id→file 映射）
     expect(fs.existsSync(`${expectedFile}${BINDING_SIDECAR_EXT}`)).toBe(true);
-    // write-back 面 ②：subagent-bound 事件（磁盘派生视图投影 sessionFile 的载体）
-    return createSubagentEventStream(() => recordsDir).scan(record.id).then((events) => {
-      const bound = events.find((e) => e.type === "subagent-bound");
-      expect(bound).toBeDefined();
-      expect(
-        (bound as { sessionFile?: string } | undefined)?.sessionFile,
-      ).toBe(expectedFile);
+    // write-back 面 ②：manifest 锚定落盘（锚定就绪即写 running 投影）
+    expect(fs.existsSync(path.join(recordsDir, `${record.id}.json`))).toBe(true);
+    // [bound 事件退役] 事件面锚字段随落定类事件落盘（本写点不追加锚事件）：
+    // 回合落定后 turn-ended 携带 sessionFile（fork 运行中发现的晚知锚）。
+    store.startTurn(record.id);
+    store.settleTurn(record.id, { kind: "success", content: "done" });
+    const events = await createSubagentEventStream(() => recordsDir).scan(record.id);
+    expect(events.some((e) => e.type === "subagent-bound")).toBe(false);
+    expect(events.filter((e) => e.type === "subagent-turn-ended").at(-1)).toMatchObject({
+      sessionFile: expectedFile,
     });
   });
 

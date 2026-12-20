@@ -1420,7 +1420,6 @@ describe('v2 subagent-record 条目派生视图检查（collectV2SubagentPair / 
   it('engine/engineHandle 透传：终态条目携带则原样派生视图，缺省则键不出现（不填默认值）', () => {
     const engineHandle = {
       sessionRef: { sessionId: 'z-1', dbPath: '/db/z.sqlite' },
-      eventsPath: '/journal/z.jsonl',
       poolKey: 'shared',
     }
     const withEngine = scanSubagentEntries([
@@ -1590,7 +1589,6 @@ describe('subagent-extractor-engine', () => {
  *
  * 锁定：
  * - 终态条目 engine/engineHandle 逐项映射（sessionRef 键不枚举整体透传）
- * - engineHandle 无 eventsPath → 该键缺席（可选字段）
  * - 仅注册条目（未终态）→ engine/engineHandle 均 undefined，status=running
  * - 派生视图产物喂读侧 extractRecordEngine：缺省/空串 → 'pi'，非空透传（读写两侧对齐）
  *
@@ -1652,7 +1650,6 @@ describe('scanSubagentEntries · engine/engineHandle 派生视图（v2：终态�
         engine: 'zcode',
         engineHandle: {
           sessionRef: { sessionId: 's-1', dbPath: 'pool/zcode.db' },
-          eventsPath: '/abs/engines/zcode/p1/journal.jsonl',
           poolKey: 'p1',
         },
       }),
@@ -1661,12 +1658,11 @@ describe('scanSubagentEntries · engine/engineHandle 派生视图（v2：终态�
     expect(records[0].engine).toBe('zcode')
     expect(records[0].engineHandle).toEqual({
       sessionRef: { sessionId: 's-1', dbPath: 'pool/zcode.db' },
-      eventsPath: '/abs/engines/zcode/p1/journal.jsonl',
       poolKey: 'p1',
     })
   })
 
-  it('终态条目 engineHandle 无 eventsPath → 映射省略该键（可选字段）', () => {
+  it('终态条目 engineHandle 仅 sessionRef → 映射逐字透传', () => {
     const records = scanSubagentEntries([
       registeredEntry('sa-2'),
       settledEntry('sa-2', {
@@ -1675,7 +1671,6 @@ describe('scanSubagentEntries · engine/engineHandle 派生视图（v2：终态�
       }),
     ])
     expect(records[0].engineHandle).toEqual({ sessionRef: { sessionId: 's-2' }, poolKey: 'p2' })
-    expect(records[0].engineHandle?.eventsPath).toBeUndefined()
   })
 
   it('仅注册条目（未终态）→ engine/engineHandle 均 undefined（绑定只随终态条目落盘）', () => {

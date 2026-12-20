@@ -13,9 +13,8 @@
 //     ConversationContinuation 后的 run 域派发）；
 //   - 宿主编排侧（executeAndAwait / 子代理状态回写 / idle 定时器）→ core
 //     （W3 改线消费本引擎的事件范围）；
-//   - read：①级 pi 原生读取依赖 core session-reconstructor（§2.7「保持 core」），
-//     引擎包 read 走 ②级 journal 重放（SDK journal-replay）→ ③级 outcome-only
-//     降级链（deviations 登记：①级留在 core 侧过渡期链路，W10 conformance 定夺）。
+//   - read：无自有会话存储——降级链终端 outcome-only（引擎 journal 退役后无②级
+//     重放；pi 子代理历史生产链走 runtime sessionFile JSONL 直读，不经本方法）。
 //
 // capabilities 与 core PiEngine.capabilities() 逐位一致（manifest 快照同源）。
 
@@ -53,14 +52,12 @@ import {
   type SpawnRunResult,
   runSpawnOnce,
 } from "./spawn-runner.ts";
-import { replayJournalToSessionView } from "./read-fallback.ts";
-
 const logger = getLogger("pi-engine");
 
 /** PiEngine 构造依赖。 */
 export interface PiEngineDeps {
   /**
-   * 数据根（journal 重放的锚 + run 前置 fail-fast 校验对象）。来源 = 显式注入
+   * 数据根（run 前置 fail-fast 校验对象）。来源 = 显式注入
    * 或 env TAIJI_AGENT_DATA_DIR——注意协议 initialize 的 hostInfo.dataRoot 引擎**不
    * 消费**（initialize 仅版本协商 + capabilities 应答）；权威 session 目录也不由
    * 它推导（ctx.sessionDir 宿主注入，Option C）。缺失时 run 报错
@@ -174,8 +171,7 @@ export class PiEngine implements EnginePort {
     // handle）。dataDir 本身不参与 sessionDir 推导——session 目录唯一源 = 宿主注入
     // ctx.sessionDir（Option C）。
     resolveEngineDataRootOrThrow(this.deps.dataDir);
-    // [池抽象降级 2026-09-13] 原 onPoolResolved 恒值声明已随 poolKey 协议范围退役删除
-    //（journal 固定落 engines/pi/shared/，宿主侧路径构造即终值）。
+    // [池抽象降级 2026-09-13] 原 onPoolResolved 恒值声明已随 poolKey 协议范围退役删除。
 
     const cwd = task.cwd ?? process.cwd();
     const spawn = this.deps.spawnRunner ?? runSpawnOnce;
@@ -187,13 +183,10 @@ export class PiEngine implements EnginePort {
   }
 
   /**
-   * read 三级降级（协议化形态）：②级 journal 重放（SDK journal-replay 纯派生视图）
-   * → ③级 outcome-only。①级 pi 原生读取（session-reconstructor）按 §2.7 保持
-   * core，不随迁（deviations 登记）。
+   * read：pi 无自有会话存储——恒 outcome-only（引擎 journal 退役后无②级重放；
+   * pi 子代理历史生产链走 runtime sessionFile JSONL 直读，不经本方法）。
    */
-  async read(handle: EngineHandle): Promise<SessionView> {
-    const journaled = replayJournalToSessionView(handle, PI_ENGINE_ID);
-    if (journaled !== undefined) return journaled;
+  async read(_handle: EngineHandle): Promise<SessionView> {
     return { engineId: PI_ENGINE_ID, turns: [], source: "outcome-only" };
   }
 

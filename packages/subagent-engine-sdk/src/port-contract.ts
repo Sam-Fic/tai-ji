@@ -63,15 +63,13 @@ export interface EngineStream {
 }
 
 /**
- * journal 固定分组 key（值锚定，**只承载、不透传**）：journal 落盘路径
- * `<dataDir>/engines/<engineId>/<本值>/journal-<subagentId>.jsonl` 的第二段，两引擎恒
- * 本值（pi / zcode 均无池化实现——pi = PI_CODING_AGENT_DIR 全局一份，zcode = 共享
- * 宿主 HOME）。[池抽象降级 2026-09-13] poolKey 协议范围（EngineRunContext/run.params.ctx/
- * host/poolResolved 通道/EngineHandleData）已整体退役，本常量不再跨进程透传，仅
- * 三类消费：① journal 落盘路径构造（core event-journal-wiring）；② 存量子代理兼容
- * （zcode read 旧相对 dbPath 的锚定分支 + 持久化 engineHandle.poolKey 字段——
- * subagent-store 读侧检查要求非空，值恒本常量）；③ 引擎数据目录布局 SSOT paths.ts
- * 的签名参数。**值逐字不变**（存量 journal 落盘路径与记录含该值分段，改名不改值）。
+ * 存量池时代分组 key（值锚定，**只承载、不透传**）：`<dataDir>/engines/<engineId>/<本值>/`
+ * 的第二段，两引擎恒本值（pi / zcode 均无池化实现——pi = PI_CODING_AGENT_DIR 全局一份，
+ * zcode = 共享宿主 HOME）。[池抽象降级 2026-09-13] poolKey 协议范围
+ * （EngineRunContext/run.params.ctx/host/poolResolved 通道/EngineHandleData）已整体退役，
+ * 本常量不再跨进程透传。[引擎 journal 退役] 写侧消费已删，现仅剩：① zcode read 旧
+ * 相对 dbPath 的锚定分支（池时代存量子代理兼容）；② 引擎数据目录布局 SSOT paths.ts
+ * 的签名参数。**值逐字不变**（存量记录含该值分段，改名不改值）。
  */
 export const SHARED_POOL_KEY = "shared";
 

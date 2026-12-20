@@ -1493,7 +1493,7 @@ describe("集成：live usage 喂入（H2 Gate B）——chat 回合 / pi one-sh
     vi.restoreAllMocks();
     killChildSpy.mockClear();
     prevDataDirEnv = process.env["TAIJI_AGENT_DATA_DIR"];
-    // journal 落盘隔离（非 pi 引擎用例 wireEventJournal 写盘；测试红线：不触真实数据目录）
+    // 引擎数据目录隔离（测试红线：不触真实数据目录）
     agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "cont-usage-feed-"));
     process.env.TAIJI_AGENT_DATA_DIR = path.join(agentDir, "engine-data");
     clearEngines();

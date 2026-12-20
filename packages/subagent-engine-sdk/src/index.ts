@@ -53,10 +53,6 @@ export * from "./control-env.ts";
 export * from "./error-message.ts";
 export * from "./best-effort.ts";
 
-// journal 文件读取单源（S4 簇 6：core event-journal 与 zcode journal-io 的
-// replayJournal/parseLine 逐字等价双副本收编；JournalWriter 写侧留 core）。
-export * from "./journal-io.ts";
-
 // 引擎进程内契约范围七符号 + parseCtxModel（S4 簇 1：pi/zcode port-types.ts 本地镜像
 // 收编，两包改 re-export shim。收主 barrel 不进 protocol/——EngineRunContext 含
 // AbortSignal/回调非序列化成员；全量任务声明名 EngineAgentCallOpts 避让 protocol

@@ -2988,14 +2988,14 @@ afterEach(() => {
   it("markResumed 水合基线 → 新回合增量在基线上累加（round N 的 turn 基点 = 事件流累计值）", () => {
     const child = path.join(sessionsDir, "child.jsonl");
     writeIdentityChild(child, "bg-1");
-    // 事件流播种：created → bound(epoch 1) → round-started(3) → round-idle
+    // 事件流播种：created（带锚）→ round-started(3) → round-idle
     //（回合统计快照 + 放弃回合标记——收编与 revive 水合的折叠源）。
     seedTerminalRecord(manifestDir, {
       id: "bg-1",
       startedAt: 1,
       stopReason: "completed",
       mainSessionId: "root-1",
-      boundSessionFile: child,
+      sessionFile: child,
       idleTurn: {
         turn: 3,
         ts: 900,
@@ -3083,14 +3083,6 @@ afterEach(() => {
     writeIdentityChild(child, "bg-facts");
     const stream = createSubagentEventStream(() => manifestDir);
     await seedCreated(stream, "bg-facts");
-    await stream.append("bg-facts", {
-      type: "subagent-bound",
-      ts: 1,
-      sessionFile: child,
-      engine: "pi",
-      engineHandle: { sessionRef: { sessionFile: child } },
-      reopenGeneration: 0,
-    });
     await stream.append("bg-facts", { type: "subagent-turn-started", ts: 2, turn: 0, reopenGeneration: 0 });
     await stream.append("bg-facts", {
       type: "subagent-turn-ended",
@@ -3098,6 +3090,10 @@ afterEach(() => {
       turn: 1,
       stopReason: "failed",
       engineStopReason: "error",
+      // [bound 事件退役] 晚知锚字段并入回合落定事件。
+      sessionFile: child,
+      engine: "pi",
+      engineHandle: { sessionRef: { sessionFile: child } },
       failure: {
         class: "provider",
         kind: "rate_limited",
@@ -4486,7 +4482,7 @@ afterEach(() => {
 //      写失败 warn 不阻断派发主路径）——写侧保留（读侧已换源事件流，绑定剩
 //      戳职责与跨进程负缓存击穿职责）；
 //   ② 读侧：subagent-store scanFile 在 identity miss 时据事件流折叠重建 light
-//      （created 身份域 + bound.sessionFile 反查键，模拟重启后空内存），
+//      （created 身份域 + created 锚反查键，模拟重启后空内存），
 //      findLightById/collectRecords 恢复 id→file 解析；
 //   ③ 全链：getRecordForAction（coldLookupForAction）→ 折叠重建 → register →
 //      deliverChatMessage 续聊发起（resume 锚点续写原文件）；
@@ -4666,7 +4662,7 @@ describe("[UF-1] subagent-store 据事件流折叠重建（跨重启空内存场
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  /** 播种 in-flight 事件流（created 身份域 + bound 反查键，无落定事件）。 */
+  /** 播种 in-flight 事件流（created 身份域 + created 锚反查键，无落定事件）。 */
   function seedInFlightEvents(file: string, over: Partial<Parameters<typeof seedTerminalRecord>[1]> = {}): void {
     seedTerminalRecord(recordsDir, {
       id: "sa-bind-1",
@@ -4675,13 +4671,13 @@ describe("[UF-1] subagent-store 据事件流折叠重建（跨重启空内存场
       task: "binding task",
       slug: "bind-test",
       mainSessionId: "root-session",
-      boundSessionFile: file,
+      sessionFile: file,
       inFlight: true,
       ...over,
     });
   }
 
-  it("collectRecords：无 identity 子文件 + 事件流（bound 反查键）→ 重建 idle light（id/mainSessionId/sessionFile）", () => {
+  it("collectRecords：无 identity 子文件 + 事件流（created 锚反查键）→ 重建 idle light（id/mainSessionId/sessionFile）", () => {
     const file = writePlainChildSession(sessionsDir);
     seedInFlightEvents(file);
     const store = new SubagentStore(() => sessionsDir, undefined, undefined, () => recordsDir);
@@ -4731,7 +4727,7 @@ describe("[UF-1] subagent-store 据事件流折叠重建（跨重启空内存场
     expect(store.findLightById("sa-bind-1")).toBeUndefined();
   });
 
-  it("[②B] 负缓存事件侧信号：bound 事件追加进既有事件文件且无 binding 写 → 下次扫描必须可见", async () => {
+  it("[②B] 负缓存击穿：锚回填后 reportSessionTransition 增量维护反查索引（无 binding 写）→ 下次扫描必须可见", async () => {
     // 时序（生产形态：spawn 未回填 → 首扫负缓存 → 回填写入 journal 记录）：负缓存条目没有 id、
     // 不能按 `<id>.events` 取戳，jsonl/binding 戳全不变——若无事件侧反查，回填后的
     // 子代理在磁盘扫描层永久不可见（列表侧有内存源遮蔽，archive 除名后即暴露）。
@@ -4752,9 +4748,8 @@ describe("[UF-1] subagent-store 据事件流折叠重建（跨重启空内存场
     expect(firstScan).toHaveLength(1);
     expect(firstScan[0]!.sessionFile).toBeUndefined();
 
-    // ② 回填：sessionFile 确定 + reportSessionTransition → subagent-bound 事件追加进既有
-    //    事件文件（syncBoundEvent 只追加事件，不写 binding；同进程 noteFileToSubagentId
-    //    增量维护反查索引）。
+    // ② 回填：sessionFile 确定 + reportSessionTransition → 同进程 noteFileToSubagentId
+    //    增量维护反查索引（bound 事件已退役——本写点不再追加事件、不写 binding）。
     rec.sessionFile = file;
     store.reportSessionTransition(rec);
 
@@ -4883,7 +4878,7 @@ describe("[H2 S3] subagent-store 据事件流重建 origin（D1 派生视图过�
       startedAt: STARTED_AT,
       origin: "workflow",
       parentRunId: "wf-run-1",
-      boundSessionFile: file,
+      sessionFile: file,
       inFlight: true,
     });
     const store = new SubagentStore(() => sessionsDir, undefined, undefined, () => recordsDir);
@@ -4904,7 +4899,7 @@ describe("[H2 S3] subagent-store 据事件流重建 origin（D1 派生视图过�
     seedTerminalRecord(recordsDir, {
       id: "sa-bind-1",
       startedAt: STARTED_AT,
-      boundSessionFile: file,
+      sessionFile: file,
       inFlight: true,
     });
     const store = new SubagentStore(() => sessionsDir, undefined, undefined, () => recordsDir);
@@ -4922,7 +4917,7 @@ describe("[H2 S3] subagent-store 据事件流重建 origin（D1 派生视图过�
       startedAt: STARTED_AT,
       origin: "workflow",
       parentRunId: "wf-run-2",
-      boundSessionFile: file,
+      sessionFile: file,
       stopReason: "disconnected",
     });
     const store = new SubagentStore(() => sessionsDir, undefined, undefined, () => recordsDir);
@@ -4942,7 +4937,7 @@ describe("[H2 S3] subagent-store 据事件流重建 origin（D1 派生视图过�
       startedAt: STARTED_AT,
       origin: "workflow",
       parentRunId: "wf-run-u",
-      boundSessionFile: file,
+      sessionFile: file,
       stopReason: "disconnected",
       turns: 4,
       totalTokens: 60725,
@@ -4962,7 +4957,7 @@ describe("[H2 S3] subagent-store 据事件流重建 origin（D1 派生视图过�
     seedTerminalRecord(recordsDir, {
       id: "sa-bind-1",
       startedAt: STARTED_AT,
-      boundSessionFile: file,
+      sessionFile: file,
       inFlight: true,
     });
     const store = new SubagentStore(() => sessionsDir, undefined, undefined, () => recordsDir);
@@ -5079,7 +5074,7 @@ describe("[W0 / D1] binding 载荷 stepIndex（生产构造点）与折叠重建
       origin: "workflow",
       parentRunId: "wf-run-step",
       stepIndex: 2,
-      boundSessionFile: file,
+      sessionFile: file,
       inFlight: true,
     });
 
@@ -5098,7 +5093,7 @@ describe("[W0 / D1] binding 载荷 stepIndex（生产构造点）与折叠重建
       startedAt: STARTED_AT,
       origin: "workflow",
       parentRunId: "wf-run-old",
-      boundSessionFile: file,
+      sessionFile: file,
       inFlight: true,
     });
     const store = new SubagentStore(() => sessionsDir, undefined, undefined, () => recordsDir);
@@ -5232,13 +5227,13 @@ describe("[UF-1] SubagentService 集成：回填点绑定落盘 + 跨重启 mess
 
   it("③ 跨重启全链：事件流 fixture → getRecordForAction 重建 register → deliverChatMessage 续写原文件", async () => {
     const file = writePlainChildSession(sessionsDir);
-    // 身份源 = 事件流（[身份换源第二步]）：created 身份域 + bound 反查键（在途形态，
+    // 身份源 = 事件流（[身份换源第二步]）：created 身份域 + created 锚反查键（在途形态，
     // 与重启前「等待续聊」语义一致）。
     seedTerminalRecord(getSubagentRecordsDir(PARTITION_SID, agentDir), {
       id: "sa-bind-1",
       startedAt: STARTED_AT,
       mainSessionId: "root-session",
-      boundSessionFile: file,
+      sessionFile: file,
       inFlight: true,
     });
 
@@ -5265,7 +5260,7 @@ describe("[UF-1] SubagentService 集成：回填点绑定落盘 + 跨重启 mess
       id: "sa-bind-1",
       startedAt: STARTED_AT,
       mainSessionId: "root-session",
-      boundSessionFile: file,
+      sessionFile: file,
       stopReason: "disconnected",
     });
 

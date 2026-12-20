@@ -102,8 +102,9 @@ vi.mock("../persistence/manifest-store.ts", () => {
   }
   return {
     ManifestStore: vi.fn(function (_recordsDir: string) { return new FakeManifestStore(); }),
-    // [sessionFile 发起即已知] createRegisteredRecord 创建期即落 subagent-bound 事件 →
-    // materializeBoundRecordManifest 写侧落盘被调用（本测试只观察 stream 工厂入参）。
+    // [sessionFile 发起即已知] createRegisteredRecord 创建期即把锚随 created 事件落盘 →
+    // reportSessionTransition 物化 anchored manifest（materializeBoundRecordManifest）
+    // 写侧被调用（本测试只观察 stream 工厂入参）。
     materializeBoundRecordManifest: vi.fn(() => false),
     withEventsWatermark: vi.fn((_dir: string, manifest: unknown) => manifest),
     MANIFEST_INDENT_SPACES: 2,

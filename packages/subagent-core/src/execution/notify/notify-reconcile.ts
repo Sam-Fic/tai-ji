@@ -160,9 +160,9 @@ export interface ReconcileNotifyRecord { // oe-exempt:20261101:wip:共享判据�
    * [Batch C-5 改名] 原字段名 epoch。
    *
    * 数据源（生产装配 resolveReconcileRecordEpoch 单点提取）：内存源 SubagentState.
-   * reopenGeneration 直读；磁盘重建源读 `.events` 事件流 fold（subagent-bound /
-   * subagent-turn-started / subagent-reopened 三类事件携带世代，事件流是唯一事实源；旧事件
-   * `epoch` 键读侧忽略 → 同义归 0）。主 session entry 源与 manifest 源不携带该字段
+   * reopenGeneration 直读；磁盘重建源读 `.events` 事件流 fold（subagent-reopened /
+   * subagent-turn-started 与 created 携带世代，旧 bound 行第四代兼容读折算同槽位；
+   * 事件流是唯一事实源；旧事件 `epoch` 键读侧忽略 → 同义归 0）。主 session entry 源与 manifest 源不携带该字段
    * ——两源只补「扫描缺员的 zcode 子代理」与「重建失败 orphan」，这些形态缺省按
    * 世代 0 语义退化 = 旧格式裸 id 键，行为与透传前一致（不引入新缺陷）。
    */
@@ -509,8 +509,8 @@ export function readSessionEntriesFromFile(sessionFile: string | undefined): unk
  * [Batch C-5 改名] 原名 resolveReconcileRecordEpoch）。
  *
  * 提取序：内存源优先（store.getMutable 返回的 SubagentState.reopenGeneration 直读——运行时
- * 权威值，零 fs 成本）；磁盘重建源读 `.events` 事件流 fold（subagent-bound /
- * subagent-turn-started / subagent-reopened 三类事件携带世代，行解析与 fold 语义单源
+ * 权威值，零 fs 成本）；磁盘重建源读 `.events` 事件流 fold（subagent-reopened /
+ * subagent-turn-started 与 created 携带世代，旧 bound 行第四代兼容读折算同槽位；行解析与 fold 语义单源
  * 复用 subagent-events 导出原语——SubagentEventsWriteFace.foldOf 的同义装载组合）。
  *
  * 缺席语义（恒返回 undefined = 世代 0）：内存未命中且 recordsDir 缺席（纯内存测试

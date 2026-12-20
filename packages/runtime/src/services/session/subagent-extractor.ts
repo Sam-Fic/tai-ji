@@ -142,8 +142,8 @@ function isPlainRecord(v: unknown): v is Record<string, unknown> {
  * projectEngineHandle 与 subagent-engine-history 的 extractRecordEngineHandle 两份
  * guard 各自演进，收敛取本侧的严格语义——sessionRef 含非 string 值整体拒绝）：
  * - sessionRef 非 plain object 或含非 string 值 → 整个字段不映射；键不枚举整体透传
- * - eventsPath optString（可选）
  * [Batch C-8] poolKey 检查删除（检查已收敛 core parseEngineHandle；字段退役）
+ * [引擎 journal 退役] eventsPath 字段同批退役（旧记录多余键结构化忽略）
  */
 
 /** JSONL 中的 message entry 结构（简化） */

@@ -330,11 +330,10 @@ export interface Subagent {
   /**
    * 引擎自描述定位符（非 pi 引擎的历史详情读取键，读侧检查语义见 runtime
    * subagent-engine-history 的 SubagentEngineHandle）。sessionRef 为引擎自定义键值
-   * （zcode = { sessionId, dbPath }），整体透传不枚举内部键；eventsPath 绝对路径
-   * （读前校验前缀白名单）。缺省 = pi（走 JSONL 直读链）。
-   * [Batch C-8] poolKey 字段删除（恒 'shared'；wire 旧值读侧忽略）。
+   * （zcode = { sessionId, dbPath }），整体透传不枚举内部键。缺省 = pi（走 JSONL
+   * 直读链）。[引擎 journal 退役] eventsPath 字段删除（wire 旧值读侧忽略）。
    */
-  engineHandle?: { sessionRef: Record<string, string>; eventsPath?: string }
+  engineHandle?: { sessionRef: Record<string, string> }
   /**
    * 回合落定事实快照（subagent-observability §3.3.3/§3.3.6——最近一回合的引擎事实，
    * 「上一回合怎么收尾」的 wire 契约；runtime 派生视图透传产出归 u3

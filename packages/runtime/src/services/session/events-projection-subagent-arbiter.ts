@@ -54,7 +54,7 @@ function resolveSubagentStatus(
  * settled 终局停因 → 轮终回执停因（lastEvent 为 turn-ended 时 turnReceipt 即最新回执）
  * → reopened 窗口展示词（事件词表 subagent-reopened 无停因载荷，由 lastEvent.type 映射
  * ——对齐 v1 markReopenedImpl 写 stopReason='reopened'）；在飞（turn-started /
- * created / bound）轮始清点无停因——turnReceipt/settledEntry 的旧值不得透传（v1
+ * created）轮始清点无停因——turnReceipt/settledEntry 的旧值不得透传（v1
  * startTurnImpl 上轮停因随轮始清点 + isOccupied 的 stopReason 子句依赖；
  * F2-1：第二轮 running + 「completed」矛盾组合即旧值透传所致）。
  */
@@ -124,23 +124,24 @@ function resolveSubagentStats(
 }
 
 /**
- * [projectV2Subagent 拆分] 绑定半边归并：engine 绑定（subagent-bound 事件）优先，
- * 条目面兜底；sessionFile 同构（bound 携带则胜出，null 为契约缺省）。engineHandle
- * 两侧同形（结构化 sessionRef 整体透传）——投影出口剥 poolKey（[Batch C-8] 池抽象
- * 退役后的死键：存量旧事件/旧条目可能残留，wire 契约已删字段，透传即脏出站）。
+ * [projectV2Subagent 拆分] 绑定半边归并：引擎锚（fold.anchor——created / turn-ended /
+ * settled 锚字段归并，旧 bound 事件读侧折算同槽位）优先，条目面兜底；sessionFile 同构
+ *（锚携带则胜出，null 为契约缺省）。engineHandle 两侧同形（结构化 sessionRef 整体
+ * 透传）——投影出口剥 poolKey（[Batch C-8] 池抽象退役后的死键：存量旧事件/旧条目
+ * 可能残留，wire 契约已删字段，透传即脏出站）。
  */
 function resolveSubagentBinding(
-  bound: SubagentEventFoldState['bound'],
+  anchor: SubagentEventFoldState['anchor'],
   settledEntry: SubagentSettledEntryData | undefined,
 ) {
-  const handle = bound?.engineHandle ?? settledEntry?.engineHandle
+  const handle = anchor?.engineHandle ?? settledEntry?.engineHandle
   return {
-    sessionFile: bound?.sessionFile ?? settledEntry?.sessionFile ?? null,
-    engine: bound?.engine ?? settledEntry?.engine,
+    sessionFile: anchor?.sessionFile ?? settledEntry?.sessionFile ?? null,
+    engine: anchor?.engine ?? settledEntry?.engine,
     engineHandle:
       handle === undefined
         ? undefined
-        : { sessionRef: handle.sessionRef, ...(handle.eventsPath !== undefined ? { eventsPath: handle.eventsPath } : {}) },
+        : { sessionRef: handle.sessionRef },
   }
 }
 
@@ -187,7 +188,7 @@ export function projectV2Subagent(
   const startedAt = identity.startedAt
   const endedAt = settled?.endedAt ?? settledEntry?.endedAt
   const stats = resolveSubagentStats(settled, turnReceipt, settledEntry)
-  const binding = resolveSubagentBinding(fold?.bound, settledEntry)
+  const binding = resolveSubagentBinding(fold?.anchor, settledEntry)
   const modelFields = resolveSubagentModelFields(registered, settledEntry, fold)
   return {
     subagentId: identity.id,

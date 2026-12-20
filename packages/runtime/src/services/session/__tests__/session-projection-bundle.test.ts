@@ -931,7 +931,7 @@ function recordJournalLines(id: string, events: SubagentEvent[]): string[] {
 function emptyFold(): SubagentEventFoldState {
   return {
     identity: undefined,
-    bound: undefined,
+    anchor: undefined,
     turn: undefined,
     reopenGeneration: undefined,
     turnReceipt: undefined,
@@ -1438,14 +1438,10 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     // 事件源：created + bound + settled(completed)；条目：settled(interrupted)——冲突下 事件源胜出
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: {
-        type: 'subagent-bound' as const,
-        seq: 2,
-        ts: 1500,
+      anchor: {
         sessionFile: '/sub/sa-1.jsonl',
         engine: 'pi',
-        engineHandle: { sessionRef: {}, poolKey: 'shared' },
-        reopenGeneration: 0,
+        engineHandle: { sessionRef: {} },
       },
       turn: undefined,
       reopenGeneration: 0,
@@ -1512,7 +1508,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
   it('running 期模型回落 created 帧留痕（settled 条目缺席）+ modelSource 随身份域映射', () => {
     const fold = {
       identity: createdEvent('sa-1', 1, { model: 'zai-coding-plan/GLM-5.3', modelSource: 'explicit' }),
-      bound: undefined,
+      anchor: undefined,
       turn: undefined,
       reopenGeneration: 0,
       turnReceipt: undefined,
@@ -1537,7 +1533,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       { ...settledEntry, modelSource: 'preference' },
       {
         identity: createdEvent('sa-1', 1, { model: 'p/m', modelSource: 'explicit' }),
-        bound: undefined,
+        anchor: undefined,
         turn: undefined,
         reopenGeneration: 0,
         turnReceipt: undefined,
@@ -1557,7 +1553,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       undefined,
       {
         identity: createdEvent('sa-1', 1, { modelSource: 'frontmatter' }),
-        bound: undefined,
+        anchor: undefined,
         turn: undefined,
         reopenGeneration: 0,
         turnReceipt: undefined,
@@ -1590,7 +1586,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
   it('轮终形态：round-idle 在场、settled 缺席 → idle + turnReceipt 统计透传', () => {
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: undefined,
+      anchor: undefined,
      turn: 1,
       reopenGeneration: 0,
       turnReceipt: {
@@ -1636,7 +1632,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     }
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: undefined,
+      anchor: undefined,
      turn: 2,
       reopenGeneration: 0,
       turnReceipt,
@@ -1659,7 +1655,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     // 与条目停因都不得泄漏（v1 轮始清点后 stopReason=undefined）
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: undefined,
+      anchor: undefined,
      turn: 1,
       reopenGeneration: 1,
       turnReceipt: {
@@ -1686,7 +1682,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
   it('reopened 窗口（重开完成、新轮未始）→ idle（markReopened CAS 只接受 idle、不翻 running）', () => {
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: undefined,
+      anchor: undefined,
      turn: 0,
       reopenGeneration: 1,
       turnReceipt: {
@@ -1728,7 +1724,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     }
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: undefined,
+      anchor: undefined,
      turn: 1,
       reopenGeneration: 0,
       turnReceipt,
@@ -1756,7 +1752,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     }
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: undefined,
+      anchor: undefined,
      turn: 2,
       reopenGeneration: 1,
       turnReceipt,
@@ -1774,7 +1770,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
   it('终局条目优先：settled 在场（晚于 round-idle）→ 条目全文 / 终局摘要锚', () => {
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: undefined,
+      anchor: undefined,
      turn: 1,
       reopenGeneration: 0,
       turnReceipt: {
@@ -1818,7 +1814,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     }
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: undefined,
+      anchor: undefined,
      turn: 1,
       reopenGeneration: 0,
       turnReceipt,
@@ -1845,7 +1841,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     }
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: undefined,
+      anchor: undefined,
      turn: 2,
       reopenGeneration: 0,
       turnReceipt,
@@ -1872,7 +1868,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     }
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: undefined,
+      anchor: undefined,
      turn: 1,
       reopenGeneration: 0,
       turnReceipt,
@@ -1892,7 +1888,7 @@ describe('mergeEventProjection（单点合并）', () => {
     const sources = initialEventProjectionSources()
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: undefined, turn: undefined, reopenGeneration: undefined, turnReceipt: undefined,
+      anchor: undefined, turn: undefined, reopenGeneration: undefined, turnReceipt: undefined,
       settled: undefined, reopened: undefined, modelOverride: undefined, lastSeq: 1, lastEvent: undefined,
       status: 'running' as const,
     }
@@ -1908,7 +1904,7 @@ describe('mergeEventProjection（单点合并）', () => {
     const foreign = createdEvent('sa-foreign')
     foreign.mainSessionId = 's-other'
     sources.recordFolds.set('sa-foreign', {
-      identity: foreign, bound: undefined, turn: undefined, reopenGeneration: undefined,
+      identity: foreign, anchor: undefined, turn: undefined, reopenGeneration: undefined,
       turnReceipt: undefined, settled: undefined, reopened: undefined, modelOverride: undefined, lastSeq: 1, lastEvent: undefined,
       status: 'running' as const,
     })
@@ -1927,7 +1923,7 @@ describe('mergeEventProjection（单点合并）', () => {
     )
     sources.recordFolds.set('sa-1', {
       identity: createdEvent('sa-1'),
-      bound: undefined, turn: undefined, reopenGeneration: undefined, turnReceipt: undefined,
+      anchor: undefined, turn: undefined, reopenGeneration: undefined, turnReceipt: undefined,
       settled: settledSubagentEvent(),
       reopened: undefined,
       modelOverride: undefined,

@@ -71,7 +71,7 @@ export interface AnchorProbeShape {
   sessionFile?: string;
   transcriptRef?: TranscriptRef;
   engine?: string;
-  engineHandle?: { sessionRef: Record<string, string>; eventsPath?: string };
+  engineHandle?: { sessionRef: Record<string, string> };
 }
 
 /**

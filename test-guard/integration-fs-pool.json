@@ -1,8 +1,8 @@
 {
   "_meta": {
     "purpose": "真文件系统协作测试池（mkdtemp 闭包判据）登记表：门控关闭时各包不收集这些文件，TAIJI_TEST_INTEGRATION=1 时真跑。入池判据 = 测试文件本体或其一阶本地 import 的同仓文件命中 mkdtemp（二阶不扩）；实现唯一同源 = scripts/integration-fs-pool-scan.mjs。生成器 = scripts/gen-integration-fs-pool.mjs；漂移检查 = scripts/check-integration-fs-pool.mjs；裁决与口径 = docs/TEST-STRATEGY.md「新写测试判据」（2026-12-03 用户裁决：单测只留 mock 型）与测试耗时防劣化设计 §4 第 5 步（闭包扩容，两轮动态验证后落盘）。",
-    "generatedAt": "2026-12-18T14:57:26.334Z",
-    "totalFiles": 405
+    "generatedAt": "2026-12-20T08:06:31.449Z",
+    "totalFiles": 403
   },
   "packages": {
     "packages/core": [
@@ -229,12 +229,12 @@
       "src/__tests__/ipc-endpoint.test.ts"
     ],
     "packages/subagent-core": [
-      "src/__tests__/subagent-store-cache.test.ts",
-      "src/__tests__/subagent-store-index.test.ts",
-      "src/__tests__/subagent-store-last-line.test.ts",
       "src/__tests__/review-fix-loop-script.test.ts",
       "src/__tests__/review-fix-loop-utils.test.ts",
       "src/__tests__/rfl-parity-guard.test.ts",
+      "src/__tests__/subagent-store-cache.test.ts",
+      "src/__tests__/subagent-store-index.test.ts",
+      "src/__tests__/subagent-store-last-line.test.ts",
       "src/execution/__tests__/agent-registry.test.ts",
       "src/execution/__tests__/agents-assembly.test.ts",
       "src/execution/__tests__/alive-store.test.ts",
@@ -247,23 +247,22 @@
       "src/execution/__tests__/logger-quiet-suite.test.ts",
       "src/execution/__tests__/manifest-store-suite.test.ts",
       "src/execution/__tests__/model-config-service.test.ts",
-      "src/execution/__tests__/subagent-created-write-failure.test.ts",
-      "src/execution/__tests__/subagent-events.test.ts",
-      "src/execution/__tests__/subagent-group-identity-coldread.test.ts",
-      "src/execution/__tests__/subagent-origin.test.ts",
-      "src/execution/__tests__/subagent-store-intent-api.test.ts",
-      "src/execution/__tests__/subagent-store-persistence-suite.test.ts",
-      "src/execution/__tests__/subagent-store.test.ts",
       "src/execution/__tests__/run-orchestration-write-lease.test.ts",
       "src/execution/__tests__/run-orchestration-zcode-chat.test.ts",
       "src/execution/__tests__/run-orchestration.test.ts",
       "src/execution/__tests__/session-reconstructor.test.ts",
       "src/execution/__tests__/state-marker.test.ts",
       "src/execution/__tests__/subagent-actions-core.test.ts",
+      "src/execution/__tests__/subagent-created-write-failure.test.ts",
+      "src/execution/__tests__/subagent-events.test.ts",
+      "src/execution/__tests__/subagent-group-identity-coldread.test.ts",
+      "src/execution/__tests__/subagent-origin.test.ts",
       "src/execution/__tests__/subagent-service-multiproc-guard.test.ts",
+      "src/execution/__tests__/subagent-store-intent-api.test.ts",
+      "src/execution/__tests__/subagent-store-persistence-suite.test.ts",
+      "src/execution/__tests__/subagent-store.test.ts",
       "src/execution/__tests__/worktree-reconcile.integration.test.ts",
       "src/execution/__tests__/worktree-registry.test.ts",
-      "src/execution/engine/__tests__/common/event-journal-wiring.test.ts",
       "src/execution/engine/__tests__/common/pool-manager.test.ts",
       "src/execution/engine/__tests__/common/session-view-service.test.ts",
       "src/execution/engine/__tests__/conformance/contract-suite.test.ts",
@@ -302,7 +301,6 @@
     ],
     "packages/zcode-subagent-cli": [
       "src/__tests__/appserver-launcher.test.ts",
-      "src/__tests__/journal-io.test.ts",
       "src/__tests__/preparer.test.ts",
       "src/__tests__/reader.test.ts",
       "src/__tests__/session-channel.test.ts",

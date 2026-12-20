@@ -1169,7 +1169,7 @@ describe("deriveSubagentStatusFromEvents：状态承载事件决定投影", () =
     }
   });
 
-  it("记录事件（subagent-bound / subagent-model-override）不改投影", () => {
+  it("记录事件（subagent-model-override / 退役 bound 兼容读折算）不改投影", () => {
     const base = [created(1), turnStarted(2, 1)];
     const withAccounting: SubagentEvent[] = [
       ...base,

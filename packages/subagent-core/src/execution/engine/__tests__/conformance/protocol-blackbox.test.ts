@@ -12,8 +12,8 @@
 //   - 错误帧：run 失败帧 / 未知方法帧（码原样透传）/ initialize 版本越界
 //     （engine_protocol_mismatch → 客户端直接不可用，不重建）；
 //   - fixture 回放结构等价：事件类型序列 / 顺序 / seq 单调 / 字段白名单逐字段比对
-//     （排除 text_delta 文本内容等不可复现字段——设计 §4 基线三层①）+ journal 往返
-//     保真 + assertAgentEventInvariants；
+//     （排除 text_delta 文本内容等不可复现字段——设计 §4 基线三层①）+
+//     assertAgentEventInvariants；
 //   - POSIX 组探测（R9-4/A3 前提）：childSpawned 上报的 pid 做 kill(-pid, 0)，
 //     不在同组即告警——本套件验证探测通路；Windows 无外部判据，仅 SDK 层保证
 //     （显式登记，见文件末 describe 与 deviations）。
@@ -35,7 +35,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { EngineClient } from "../../client/engine-client.ts";
 import { localSpawnEnv } from "../local-spawn-env.ts";
-import { JournalWriter, replayJournal } from "../../common/event-journal.ts";
 import type { AgentEvent } from "../../../assembly/types.ts";
 import { assertAgentEventInvariants, checkAgentEventInvariants } from "./agent-event-invariants.ts";
 import {
@@ -291,19 +290,6 @@ describe("协议黑盒：fixture 回放结构等价（基线三层①）", () =>
       // ④ 排除项自证：text_delta 文本内容参与流式拼接不变量（3a），但内容本身
       //    不做逐字段 diff（不可复现字段——设计 §4）
       assertAgentEventInvariants(h.events, { granularity: "stream", content: result.outcome.content });
-
-      // ⑤ journal 往返保真（回放层事件落 journal 后重读等价）
-      const eventsPath = join(dataDir, "blackbox-journal.jsonl");
-      const writer = new JournalWriter({
-        path: eventsPath,
-        subagentId: "w10-blackbox",
-        engineId: fixture.engineId,
-      });
-      for (const event of h.events) writer.append(event);
-      await writer.close();
-      const replayed = replayJournal(eventsPath) as AgentEvent[];
-      expect(replayed.map((e) => e.type)).toEqual(h.events.map((e) => e.type));
-      expect(JSON.stringify(replayed)).toBe(JSON.stringify(h.events));
     } finally {
       await h.client.dispose();
     }
@@ -452,7 +438,7 @@ describe("contract.agent-events", () => {
 
 });
 
-// ── 来源区块：golden-replay.pi.test.ts（pi golden 回放 + journal 往返 + parseSpawnLine）──
+// ── 来源区块：golden-replay.pi.test.ts（pi golden 回放 + parseSpawnLine）──
 describe("golden-replay.pi", () => {
   interface PiGoldenFile {
     events: AgentEvent[];
@@ -467,27 +453,9 @@ describe("golden-replay.pi", () => {
   );
   const golden = JSON.parse(readFileSync(fixturePath, "utf8")) as PiGoldenFile;
 
-  describe("pi golden 回放（conformance C3/C5-journal，免 LLM）", () => {
+  describe("pi golden 回放（conformance C3，免 LLM）", () => {
     it("golden 事件序列满足全部产出不变量（流式口径：text_delta 拼接 === content）", () => {
       assertAgentEventInvariants(golden.events, { granularity: "stream", content: golden.content });
-    });
-
-    it("journal 往返保真：golden 序列经 JournalWriter 落盘后 replayJournal 逐事件相等", async () => {
-      const dir = mkdtempSync(join(tmpdir(), "pi-golden-journal-"));
-      const writer = new JournalWriter({
-        path: join(dir, "journal-sa-pi-golden.jsonl"),
-        subagentId: "sa-pi-golden",
-        engineId: "pi",
-      });
-      try {
-        for (const ev of golden.events) writer.append(ev);
-        await writer.close();
-        const replayed = replayJournal(writer.path);
-        // 深比较（含 undefined 键缺省语义——JSON 序列化后 undefined 字段自然消失，两侧同构）
-        expect(replayed).toEqual(golden.events);
-      } finally {
-        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-      }
     });
 
     it("parseSpawnLine 回归：实录行形态（header/事件行）识别不漂移", () => {

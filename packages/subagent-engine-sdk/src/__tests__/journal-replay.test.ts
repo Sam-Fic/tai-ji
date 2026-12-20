@@ -2,7 +2,7 @@
 //
 // journal-replay reducer 边界契约（primitives.test.ts 已覆盖主链路，本文件只补缺口：
 // usage 累加、索引外/孤儿 tool_end、同名多实例 LIFO 配对、message_end error、
-// compaction no-op、派生 strip、sessionIdFromHandle 运行时 guard）。
+// compaction no-op）。
 // 全部走导出 API；直接往 record.turns[] 构造 running toolCall 是 ReplayRecordView
 // 的公开契约范围（源码注释明示「重建子代理的历史 running toolCall（索引未覆盖）」
 // 为支持场景，journal 重建产物无 tool_start 索引）。
@@ -11,14 +11,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   createReplayRecord,
-  eventsToSessionView,
-  sessionIdFromHandle,
   updateFromEvent,
 } from "../journal-replay.ts";
 import type {
   AgentEvent,
   AgentUsage,
-  EngineHandleData,
   InternalToolCall,
 } from "../protocol/contract-types.ts";
 
@@ -176,38 +173,5 @@ describe("errors 只追加 + lastError 派生（subagent-observability §3.3.5�
     updateFromEvent(record, { type: "turn_end" });
     expect(record.errors).toEqual([{ message: "legacy boom", at: expect.any(Number) }]);
     expect(record.lastError).toBe("legacy boom");
-  });
-});
-
-describe("eventsToSessionView 派生与 sessionIdFromHandle", () => {
-  it("ReplayedTurn.toolCalls 导出纯净形状（无 _status/startedTs 内部态）；无 usage → undefined；未传 sessionId → 键缺省", () => {
-    const view = eventsToSessionView(
-      [
-        { type: "tool_start", toolName: "bash", args: { cmd: "ls" } },
-        { type: "tool_end", toolName: "bash", result: { content: [] }, isError: true },
-      ],
-      "zcode",
-    );
-    expect(view.turns[0]!.toolCalls).toEqual([
-      { toolName: "bash", args: { cmd: "ls" }, result: { content: [] }, isError: true },
-    ]);
-    expect(view.usage).toBeUndefined();
-    expect("sessionId" in view).toBe(false);
-  });
-
-  it("sessionIdFromHandle：字符串透传；运行时非字符串 → undefined（引擎自定义键 guard）", () => {
-    const handle: EngineHandleData = {
-      v: 1,
-      engineId: "zcode",
-      sessionRef: { sessionId: "s-1" },
-      adapterVersion: "1",
-    };
-    expect(sessionIdFromHandle(handle)).toBe("s-1");
-    // sessionRef 是引擎自定义键空间，运行时值不受类型约束（guard 的存在理由）
-    const malformed = {
-      ...handle,
-      sessionRef: { sessionId: 42 },
-    } as unknown as EngineHandleData;
-    expect(sessionIdFromHandle(malformed)).toBeUndefined();
   });
 });

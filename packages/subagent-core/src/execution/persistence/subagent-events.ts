@@ -10,7 +10,8 @@
 //
 // 本模块承载（契约层，写点接线归 U2a / 读侧消费归 U3）：
 // 1. 六类事件词表（判别键 type）——与设计 D3 映射表逐项对应，每类事件的 doc
-//    注释标注「对应现状写点」；
+//    注释标注「对应现状写点」；原第 7 类 subagent-bound 已退役（[bound 事件退役
+//    2026-12-20] 锚字段并入 created / turn-ended / settled，旧文件经第四代兼容读折算）；
 // 2. 行级单调 seq 信封——W2 通知去重键（终态事件身份）的载体（设计目标 4）；
 // 3. 事件文件首行头行形态 `{"type":"subagent-events","id":...}`——无 .jsonl 后缀
 //    代价的补偿（文件自描述；检查点④：session-reader 首行读命中非 session header
@@ -171,15 +172,17 @@ export function isSubagentEventHeaderLine(line: string): boolean {
 
 // ── 事件词表（D3 映射表，恰好 6 类）────────────────────────────
 
-/** 事件类型全集（判别键）。恰好 7 个——[subagent-model-switch §6.2] 增补第 7 类
- *  `subagent-model-override`（chat 域用户覆盖记录的持久化事件，见事件接口注释）。
+/** 事件类型全集（判别键）。恰好 6 个——created / turn-started / turn-ended /
+ *  settled / reopened / model-override。
+ *  [bound 事件退役 2026-12-20] 原第 2 类 `subagent-bound` 退役（第 7 类是
+ *  subagent-model-override）：锚字段（sessionFile / engine / engineHandle）并入
+ *  created（创建即知）与 turn-ended / settled（晚知）的锚字段；存量 `.events` 里
+ *  的旧 bound 行经 {@link RETIRED_SUBAGENT_EVENT_TYPES} 读侧折算（词表不含退役名、
+ *  写侧永不产出——SubagentEventInput 类型层构造性保证）。
  *  [Batch D 改名] 词根子代理-* → subagent-*；旧名（三代）经 LEGACY 映射读侧归一。
- *  原始 6 类的增删须先改设计 D3 映射表再动此词表；本类由 subagent-model-switch
- *  设计 §6.2 裁决的载体语义（执行记录新增字段）按现行事实源架构落位
- *  （运行态写入的唯一合法落点 = 事件文件，登记实施单元 runlog）。 */
+ *  词表成员的增删须先改设计 D3 映射表再动此词表。 */
 export const SUBAGENT_EVENT_TYPES = [
   "subagent-created",
-  "subagent-bound",
   "subagent-turn-started",
   "subagent-turn-ended",
   "subagent-settled",
@@ -188,6 +191,20 @@ export const SUBAGENT_EVENT_TYPES = [
 ] as const;
 
 export type SubagentEventType = (typeof SUBAGENT_EVENT_TYPES)[number];
+
+/**
+ * 第四代兼容读：已退役的事件名（[bound 事件退役 2026-12-20]）。
+ *
+ * 为什么单列而不在 SUBAGENT_EVENT_TYPES：写侧词表 7 → 6（绑定事件类型从事件流
+ * 移除）；存量 `.events` 文件里的旧 bound 行（三代旧名经 LEGACY 映射归一后即
+ * `subagent-bound`）读侧仍须可解析——解析产物是 {@link SubagentRetiredBoundEvent}
+ * （只出现在读侧的折算载体），fold 把字段折算进 anchor 槽位 + reopenGeneration。
+ */
+export const RETIRED_SUBAGENT_EVENT_TYPES = [
+  "subagent-bound",
+] as const;
+
+export type RetiredSubagentEventType = (typeof RETIRED_SUBAGENT_EVENT_TYPES)[number];
 
 /**
  * 旧名兼容映射表（改名兼容读，写侧只写现行名），三代旧名逐键列举（不通配）：
@@ -200,6 +217,9 @@ export type SubagentEventType = (typeof SUBAGENT_EVENT_TYPES)[number];
  * 读入时归一为新名词表（磁盘旧事件零改写，fold/比较面只见新词）。写侧只写新名
  *（subagent-store-turns 两事件 + record-restart-sweep 合成事件）。新名只能追加、不得再改
  *（第四次改名须先补版本字段，对齐 B 档「格式演进」裁决）。
+ * [bound 事件退役 2026-12-20] `record-bound` 的归一目标仍是退役名 `subagent-bound`
+ *（映射形状不变，历史冻结锚）；退役名经第四代兼容读折算进新承载（见
+ * normalizeRetiredBoundEvent）。
  */
 const LEGACY_SUBAGENT_EVENT_TYPE_ALIAS_MAP = {
   "record-round-started": "subagent-turn-started",
@@ -213,14 +233,16 @@ const LEGACY_SUBAGENT_EVENT_TYPE_ALIAS_MAP = {
   "record-settled": "subagent-settled",
   "record-reopened": "subagent-reopened",
   "record-model-override": "subagent-model-override",
-} as const satisfies Record<string, SubagentEventType>;
+} as const satisfies Record<string, SubagentEventType | RetiredSubagentEventType>;
 
 /**
- * 旧事件名词归一（波 7 改名兼容读侧唯一入口）：旧名 → 新名，词表外返回 undefined。
- * 函数形态（非裸映射表导出）——消费方只经由本入口查询，映射表私有使「归一词表」
- * 不会被子包逐字复制（改名第三次演进时改表不改消费方）。
+ * 旧事件名词归一（波 7 改名兼容读侧唯一入口）：旧名 → 新名（或退役名），词表外
+ * 返回 undefined。函数形态（非裸映射表导出）——消费方只经由本入口查询，映射表私有
+ * 使「归一词表」不会被子包逐字复制（改名第三次演进时改表不改消费方）。
  */
-export function LEGACY_SUBAGENT_EVENT_TYPE_ALIASES(eventType: string): SubagentEventType | undefined {
+export function LEGACY_SUBAGENT_EVENT_TYPE_ALIASES(
+  eventType: string,
+): SubagentEventType | RetiredSubagentEventType | undefined {
   return LEGACY_SUBAGENT_EVENT_TYPE_ALIAS_MAP[eventType as keyof typeof LEGACY_SUBAGENT_EVENT_TYPE_ALIAS_MAP];
 }
 
@@ -235,6 +257,21 @@ export function LEGACY_SUBAGENT_EVENT_TYPE_ALIASES(eventType: string): SubagentE
 export interface SubagentEventEnvelope {
   seq: number;
   ts: number;
+}
+
+/**
+ * 引擎锚（子代理会话定位三件：sessionFile / engine / engineHandle）。
+ *
+ * 承载面 = subagent-created（创建期已知的锚：pi 常规派发发起即知）与
+ * subagent-turn-ended / subagent-settled（晚知锚：fork 运行中发现 / zcode 回合末
+ * 回填 / 取消前提升）的载荷字段，以及第四代兼容读折算的退役 bound 事件；fold 把
+ * 这些字段归并进 {@link SubagentEventFoldState.anchor} 单槽位（后写覆盖，缺席保旧）。
+ * 三字段均可缺席（= 该维尚未知）：sessionFile 缺席与空串同义（未知）。
+ */
+export interface SubagentEventAnchor {
+  sessionFile?: string;
+  engine?: string;
+  engineHandle?: { sessionRef: Record<string, string> };
 }
 
 /**
@@ -271,6 +308,16 @@ export interface SubagentCreatedEvent extends SubagentEventEnvelope { // oe-exem
   depth: number;
   startedAt: number;
   /**
+   * [bound 事件退役 2026-12-20] 引擎锚（创建期已知形态）：sessionFile 发起即知
+   *（pi 常规派发）；engine 恒写（resolveEngineRouteId 归一，缺省 pi）；engineHandle
+   * 创建期通常未确立（缺席）。fork 派发 / zcode 的晚知锚由 turn-ended / settled 承载。
+   */
+  sessionFile?: string;
+  engine?: string;
+  engineHandle?: { sessionRef: Record<string, string> };
+  /** 创建时写权世代（恒 0；旧 bound 事件读侧折算同槽位）。 */
+  reopenGeneration?: SubagentReopenGeneration;
+  /**
    * 模型留痕（与 .binding 的 model 同源；undefined = 用户未指定模型，
    * 引擎自身缺省解析）。写入点 = 记录创建，故与 created 事件同生。
    */
@@ -287,20 +334,22 @@ export interface SubagentCreatedEvent extends SubagentEventEnvelope { // oe-exem
 }
 
 /**
- * `subagent-bound`——spawn 回填（sessionFile / 引擎身份已知）。
- *
- * 对应现状写点（D3 表行 2）：.binding 写点（spawn 回填）。D2 的
- * subagent-bound manifest 落盘（zcode 运行窗口锚定）以本事件为产生点。
+ * `subagent-bound`——**已退役**（[bound 事件退役 2026-12-20]）：不再属于事件词表
+ *（SUBAGENT_EVENT_TYPES 6 类）、写侧永不产出；仅作为第四代兼容读的折算载体
+ *（parseSubagentEventLine 对存量 `.events` 旧 bound 行的解析产物）。fold 把
+ * sessionFile / engine / engineHandle 折算进锚槽位、reopenGeneration 折算进世代槽位
+ *（等价于旧版 bound 事件的折叠效果）。候选字段形态归一在
+ * normalizeRetiredBoundEvent 内完成（缺省/坏值不炸读）。
  */
-export interface SubagentBoundEvent extends SubagentEventEnvelope { // oe-exempt:20260929:framework:workflow/子代理协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
+export interface SubagentRetiredBoundEvent extends SubagentEventEnvelope {
   type: "subagent-bound";
-  /** 子 session 文件绝对路径。 */
+  /** 子 session 文件绝对路径（旧行缺失/坏值归一为 "" = 未知）。 */
   sessionFile: string;
-  /** 实际执行引擎 id（缺省语义 = pi 由写侧归一后写入）。 */
+  /** 实际执行引擎 id（旧行缺失归一为缺省 pi）。 */
   engine: string;
-  /** 引擎自描述定位符（与 manifest / entry 的 engineHandle 同形——sessionRef 整体透传）。 */
-  engineHandle: { sessionRef: Record<string, string>; eventsPath?: string };
-  /** 绑定生效的世代（与 .binding 的 reopenGeneration 同源）。 */
+  /** 引擎自描述定位符（旧行缺失/坏值归一为 { sessionRef: {} }）。 */
+  engineHandle: { sessionRef: Record<string, string> };
+  /** 绑定生效的世代（旧行缺失归一为 0；旧键 `epoch` 按 C-5 裁决读侧忽略）。 */
   reopenGeneration: SubagentReopenGeneration;
 }
 
@@ -310,7 +359,7 @@ export interface SubagentBoundEvent extends SubagentEventEnvelope { // oe-exempt
  * [Batch B 改名] 旧名 `record-execution-started`（波 7 前身 `record-round-started`）
  * 解析层归一兼容，存量旧名事件读入即映射到本类型——磁盘零改写。
  *
- * 对应现状写点（D3 表行 3）：resumeTurn / reopen 后续回合（首回合经 created→bound
+ * 对应现状写点（D3 表行 3）：resumeTurn / reopen 后续回合（首回合经 created
  * 隐含，续回合显式写入——子代理回合粒度事件进事件文件 是 D5 增量裁决：不进则
  * .state 仍是事实源，事实源介质数降不到 1）。
  */
@@ -417,6 +466,14 @@ export interface SubagentTurnEndedEvent extends SubagentEventEnvelope { // oe-ex
    * 其永存）。additive 可选字段，旧事件缺席零迁移。
    */
   stderrTeePath?: string;
+  /**
+   * [bound 事件退役 2026-12-20] 晚知引擎锚（回合落定时点已知形态）：fork 运行中
+   * 发现 / zcode 回合末回填的 sessionFile / engine / engineHandle 并入本事件
+   * （created 创建期未带时的晚知锚落点；旧 bound 事件已退役）。
+   */
+  sessionFile?: string;
+  engine?: string;
+  engineHandle?: { sessionRef: Record<string, string> };
 }
 
 /**
@@ -441,6 +498,14 @@ export interface SubagentSettledEvent extends SubagentEventEnvelope { // oe-exem
    * 保持小；D3 载荷要点「result 摘要锚」的字面落点）。
    */
   resultSummary?: string;
+  /**
+   * [bound 事件退役 2026-12-20] 晚知引擎锚（终局收尾时点已知形态）：取消 / 中断
+   * 等不经回合落定（turn-ended）直接 settleSession 的路径在此携带锚（fork 运行中
+   * 发现 / 取消前锚提升），保证终态事件仍可单独给出会话锚。
+   */
+  sessionFile?: string;
+  engine?: string;
+  engineHandle?: { sessionRef: Record<string, string> };
 }
 
 /**
@@ -484,10 +549,9 @@ export interface SubagentModelOverrideEvent extends SubagentEventEnvelope { // o
   setAt: number;
 }
 
-/** 子代理事件判别联合（D3 词表全集 + [subagent-model-switch] 第 7 类；判别键 = type）。 */
-export type SubagentEvent =
+/** 现行事件判别联合（词表 6 类；判别键 = type）。 */
+export type ActiveSubagentEvent =
   | SubagentCreatedEvent
-  | SubagentBoundEvent
   | SubagentTurnStartedEvent
   | SubagentTurnEndedEvent
   | SubagentSettledEvent
@@ -495,16 +559,25 @@ export type SubagentEvent =
   | SubagentModelOverrideEvent;
 
 /**
- * 写侧入参形态：事件去掉 seq（seq 由 事件文件单写者分配——单调性的构造性保证，
- * 调用方无法传错）。DistributiveOmit 使联合逐成员 Omit（保持判别键窄化能力）。
+ * 子代理事件判别联合（读侧形态）= 现行 6 类 + 第四代兼容读折算的退役 bound
+ * 事件。退役载体只会来自旧 `.events` 行的解析层——写侧入参类型
+ *（SubagentEventInput）不含它，写侧构造不出 bound 事件。
  */
-export type SubagentEventInput = DistributiveOmit<SubagentEvent, "seq">;
+export type SubagentEvent = ActiveSubagentEvent | SubagentRetiredBoundEvent;
+
+/**
+ * 写侧入参形态：现行事件去掉 seq（seq 由事件文件单写者分配——单调性的构造性
+ * 保证，调用方无法传错）。DistributiveOmit 使联合逐成员 Omit（保持判别键窄化
+ * 能力）；不含退役 bound 载体（写侧不再写 bound）。
+ */
+export type SubagentEventInput = DistributiveOmit<ActiveSubagentEvent, "seq">;
 
 type DistributiveOmit<T, K extends keyof never> = T extends unknown ? Omit<T, K> : never;
 
 // ── 行解析（宽容：坏行返回 null，跳过 + 计数归调用方）──────────
 
 const SUBAGENT_EVENT_TYPE_SET: ReadonlySet<string> = new Set(SUBAGENT_EVENT_TYPES);
+const RETIRED_SUBAGENT_EVENT_TYPE_SET: ReadonlySet<string> = new Set(RETIRED_SUBAGENT_EVENT_TYPES);
 
 /**
  * 值级事件行判定：JSON 对象 + type 落词表内（含旧名——归一后返回）+ seq 正整数 +
@@ -517,19 +590,61 @@ const SUBAGENT_EVENT_TYPE_SET: ReadonlySet<string> = new Set(SUBAGENT_EVENT_TYPE
  * 词表——磁盘旧事件零改写，下游（fold / 比较面）只见新词；归一产物是新对象
  * （不突变入参）。载荷键旧名（`round`/`outcome`/`lastAbandonedRound`）同层归一为新键
  * （Batch B「旧名读侧兼容」）；`epoch` 旧键按裁决读侧忽略（不映射，见 C-5 裁决登记）。
+ * [第四代兼容读 · bound 事件退役 2026-12-20] 旧 bound 行（`subagent-bound` 本体及
+ * 三代旧名 `record-bound` 归一后的同一名）解析为 {@link SubagentRetiredBoundEvent}
+ * （字段形态归一），fold 折算进锚槽位 + 世代槽位——旧文件零改写。
  */
 export function parseSubagentEventLine(value: unknown): SubagentEvent | null {
   if (typeof value !== "object" || value === null) return null;
   const rec = value as { type?: unknown; seq?: unknown; ts?: unknown };
   if (typeof rec.type !== "string") return null;
   const legacyType = LEGACY_SUBAGENT_EVENT_TYPE_ALIASES(rec.type);
-  if (legacyType === undefined && !SUBAGENT_EVENT_TYPE_SET.has(rec.type)) return null;
+  const isKnownType = SUBAGENT_EVENT_TYPE_SET.has(rec.type) || RETIRED_SUBAGENT_EVENT_TYPE_SET.has(rec.type);
+  if (legacyType === undefined && !isKnownType) return null;
   if (typeof rec.seq !== "number" || !Number.isSafeInteger(rec.seq) || rec.seq < 1) return null;
   if (typeof rec.ts !== "number" || !Number.isFinite(rec.ts)) return null;
-  const normalized = legacyType === undefined
+  const resolvedType = legacyType ?? rec.type;
+  const normalized = resolvedType === rec.type
     ? ({ ...(value as object) } as SubagentEvent)
-    : ({ ...(value as object), type: legacyType } as SubagentEvent);
-  return normalizeLegacyCreatedEvent(normalizeLegacyPayloadKeys(normalized));
+    : ({ ...(value as object), type: resolvedType } as SubagentEvent);
+  const keyNormalized = normalizeLegacyCreatedEvent(normalizeLegacyPayloadKeys(normalized));
+  return RETIRED_SUBAGENT_EVENT_TYPE_SET.has(keyNormalized.type)
+    ? normalizeRetiredBoundEvent(keyNormalized)
+    : keyNormalized;
+}
+
+/** engineHandle 值域护栏（未知 JSON 不裸收；sessionRef 值全 string；旧键 eventsPath/
+ *  poolKey 读侧忽略——归一产物只留 sessionRef）。 */
+function isEngineHandleLike(v: unknown): v is { sessionRef: Record<string, string> } {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+  const rec = v as { sessionRef?: unknown };
+  if (typeof rec.sessionRef !== "object" || rec.sessionRef === null || Array.isArray(rec.sessionRef)) return false;
+  for (const entry of Object.values(rec.sessionRef as Record<string, unknown>)) {
+    if (typeof entry !== "string") return false;
+  }
+  return true;
+}
+
+/**
+ * [第四代兼容读] 退役 bound 事件归一：旧行字段折算为读侧载体（缺省/坏值归一，
+ * 不因旧载荷形状差异炸读）：sessionFile 非 string → ""；engine 非空串 → 缺省 "pi"；
+ * engineHandle 形状不合法 → { sessionRef: {} }；reopenGeneration 非数值 → 0
+ *（旧键 `epoch` 仍按 C-5 裁决忽略）。
+ */
+function normalizeRetiredBoundEvent(event: SubagentEvent): SubagentRetiredBoundEvent {
+  const raw = event as unknown as Record<string, unknown>;
+  return {
+    type: "subagent-bound",
+    seq: event.seq,
+    ts: event.ts,
+    sessionFile: typeof raw.sessionFile === "string" ? raw.sessionFile : "",
+    engine: typeof raw.engine === "string" && raw.engine.length > 0 ? raw.engine : "pi",
+    engineHandle: isEngineHandleLike(raw.engineHandle) ? raw.engineHandle : { sessionRef: {} },
+    reopenGeneration:
+      typeof raw.reopenGeneration === "number" && Number.isFinite(raw.reopenGeneration)
+        ? raw.reopenGeneration
+        : 0,
+  };
 }
 
 /**
@@ -622,11 +737,15 @@ export function parseSubagentEventFileLine(line: string): SubagentEvent | undefi
 export interface SubagentEventFoldState { // oe-exempt:20260929:framework:workflow/子代理协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   /** 身份域（首条 subagent-created 写入；undefined = 文件缺创建事件——残文件/全坏行形态）。 */
   identity: SubagentCreatedEvent | undefined;
-  /** 引擎绑定（subagent-bound 写入；zcode 运行窗口锚定的数据源）。 */
-  bound: SubagentBoundEvent | undefined;
+  /**
+   * 引擎锚（created / turn-ended / settled 的锚字段归并；退役 bound 事件第四代
+   * 兼容读折算同槽位；zcode 运行窗口锚定的数据源）。undefined = 尚无所知锚
+   *（旧 bound 事件读入后同旧 fold 语义给出锚对象）。
+   */
+  anchor: SubagentEventAnchor | undefined;
   /** 当前回合计数（turn-started 携带 / reopened 归零；undefined = 无回合事件）。 */
   turn: number | undefined;
-  /** 当前世代（bound / turn-started / reopened 携带；undefined = 恒 0 语义；旧事件 `epoch` 键读侧忽略 → 同义归 0）。 */
+  /** 当前世代（created / bound 折算 / turn-started / reopened 携带；undefined = 恒 0 语义；旧事件 `epoch` 键读侧忽略 → 同义归 0）。 */
   reopenGeneration: SubagentReopenGeneration | undefined;
   /** 最近一次回合落定（stopReason + 回合统计快照）。 */
   turnReceipt: SubagentTurnEndedEvent | undefined;
@@ -641,7 +760,7 @@ export interface SubagentEventFoldState { // oe-exempt:20260929:framework:workfl
    *
    * 语义：最后一条「状态承载事件」决定值——subagent-created / subagent-turn-started =
    * running；subagent-turn-ended / subagent-settled / subagent-reopened = idle；记录事件
-   *（subagent-bound / subagent-model-override）不改状态；空流 = 出生 running
+   *（subagent-model-override 与第四代兼容读折算的退役 bound）不改状态；空流 = 出生 running
    *（createSubagentState 的 status:"running" 字面量同源）。
    *
    * 一致性契约（journal-aligned）：内存 record.status 与本字段只在「事件已写入记录的
@@ -667,7 +786,7 @@ export interface SubagentEventFoldState { // oe-exempt:20260929:framework:workfl
 /** fold 初始态（全量 fold 起点；增量 fold 以既有 state 传入）。 */
 export const INITIAL_RECORD_EVENT_FOLD_STATE: SubagentEventFoldState = {
   identity: undefined,
-  bound: undefined,
+  anchor: undefined,
   turn: undefined,
   reopenGeneration: undefined,
   turnReceipt: undefined,
@@ -680,6 +799,37 @@ export const INITIAL_RECORD_EVENT_FOLD_STATE: SubagentEventFoldState = {
   lastEvent: undefined,
 };
 
+/** 事件载荷中的锚字段抽取（created / turn-ended / settled 共用；全缺返回 undefined）。 */
+function anchorOfEvent(event: {
+  sessionFile?: unknown;
+  engine?: unknown;
+  engineHandle?: unknown;
+}): SubagentEventAnchor | undefined {
+  const anchor: SubagentEventAnchor = {
+    ...(typeof event.sessionFile === "string" ? { sessionFile: event.sessionFile } : {}),
+    ...(typeof event.engine === "string" ? { engine: event.engine } : {}),
+    ...(isEngineHandleLike(event.engineHandle) ? { engineHandle: event.engineHandle } : {}),
+  };
+  return anchor.sessionFile === undefined && anchor.engine === undefined && anchor.engineHandle === undefined
+    ? undefined
+    : anchor;
+}
+
+/** 锚槽位归并（后写覆盖、缺席保旧）。 */
+function mergeAnchor(
+  prev: SubagentEventAnchor | undefined,
+  next: SubagentEventAnchor | undefined,
+): SubagentEventAnchor | undefined {
+  if (next === undefined) return prev;
+  if (prev === undefined) return next;
+  return {
+    ...prev,
+    ...(next.sessionFile !== undefined ? { sessionFile: next.sessionFile } : {}),
+    ...(next.engine !== undefined ? { engine: next.engine } : {}),
+    ...(next.engineHandle !== undefined ? { engineHandle: next.engineHandle } : {}),
+  };
+}
+
 /**
  * 单步应用（纯函数，不可变更新）。
  *
@@ -691,10 +841,32 @@ export function applySubagentEvent(
   event: SubagentEvent,
 ): SubagentEventFoldState {
   switch (event.type) {
-    case "subagent-created":
-      return { ...state, identity: event, status: "running", lastSeq: event.seq, lastEvent: event };
+    case "subagent-created": {
+      const anchor = mergeAnchor(state.anchor, anchorOfEvent(event));
+      return {
+        ...state,
+        identity: event,
+        anchor,
+        ...(event.reopenGeneration !== undefined ? { reopenGeneration: event.reopenGeneration } : {}),
+        status: "running",
+        lastSeq: event.seq,
+        lastEvent: event,
+      };
+    }
     case "subagent-bound":
-      return { ...state, bound: event, reopenGeneration: event.reopenGeneration, lastSeq: event.seq, lastEvent: event };
+      // [第四代兼容读] 退役绑定事件折算：锚字段 + 世代折算到对应槽位（旧文件折叠
+      // 结果与旧版 bound 事件等价）。写侧不再产出本事件。
+      return {
+        ...state,
+        anchor: mergeAnchor(state.anchor, {
+          sessionFile: event.sessionFile,
+          engine: event.engine,
+          engineHandle: event.engineHandle,
+        }),
+        reopenGeneration: event.reopenGeneration,
+        lastSeq: event.seq,
+        lastEvent: event,
+      };
     case "subagent-turn-started":
       // 回合开始 = 离开终态（可续实体从终态回边续跑的时序锚）
       return {
@@ -707,17 +879,27 @@ export function applySubagentEvent(
         lastEvent: event,
       };
     case "subagent-turn-ended":
-      // 回合结束 = 回合计数推进（事件载荷自带累计回合数——[② 读侧换源] resume 水合的折叠源）。
+      // 回合结束 = 回合计数推进（事件载荷自带累计回合数——[② 读侧换源] resume 水合的折叠源）；
+      // 晚知锚字段（fork 运行中发现 / zcode 回合末回填）同点归并进锚槽位。
       return {
         ...state,
         turnReceipt: event,
         turn: event.turn,
+        anchor: mergeAnchor(state.anchor, anchorOfEvent(event)),
         status: "idle",
         lastSeq: event.seq,
         lastEvent: event,
       };
     case "subagent-settled":
-      return { ...state, settled: event, status: "idle", lastSeq: event.seq, lastEvent: event };
+      // 终局收尾同点归并晚知锚（取消 / 中断不经 turn-ended 直接 settle 的路径）。
+      return {
+        ...state,
+        settled: event,
+        anchor: mergeAnchor(state.anchor, anchorOfEvent(event)),
+        status: "idle",
+        lastSeq: event.seq,
+        lastEvent: event,
+      };
     case "subagent-reopened":
       return {
         ...state,

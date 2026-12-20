@@ -58,8 +58,7 @@ function makeService(): {
   runOrchestration: ServiceInternals["runOrchestration"];
 } {
   const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "write-lease-"));
-  // 引擎数据目录指 tmp（journal 落盘根——runAndFinalize 的 wireEventJournal 消费；
-  // 测试红线：不触真实数据目录，workflow-agent-dispatch.test.ts 同款范式）。
+  // 引擎数据目录指 tmp（run 链 tmp 隔离；测试红线：不触真实数据目录）。
   process.env.TAIJI_AGENT_DATA_DIR = path.join(agentDir, "engine-data");
   clearEngines();
   const fake = registerFakePiEngine();

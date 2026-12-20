@@ -102,7 +102,7 @@ SQLite；引擎侧只读（`reader.ts`）用于 GUI 详情页的「①级 sqlite
 
 > 历史读取三级降级链的 gloss（首次出现即定义，避免只熟悉 subagent-core 的读者猜）：
 > **①级 = 读引擎原生会话存储**（zcode 读 SQLite / pi 读 JSONL，内容最全）；
-> **②级 = 重放宿主 event journal**（`handle.journalPath`，任务运行中逐事件落盘）；
+> **[引擎 journal 退役 2026-12-20]** 原②级 = 重放宿主 event journal 已删除——读链两级：①隔离库原生读取 → outcome-only（task + 终态文本）；
 > **③级 = outcome-only**（只有终态文本，内容最少）。降级方向恒 ①→②→③，`SessionView.source` 标记实际命中级。
 
 **设计目标**（从使用者体验倒推）
@@ -398,10 +398,10 @@ pi 扩展进程（taiji）/ zsw CLI 进程
 
 | record 时代 | `sessionRef.dbPath` 形态 | 改造后行为 |
 |------------|------------------------|-----------|
-| 池时代（2026-09 前） | 相对路径（`.zcode/cli/db/db.sqlite`） | 走池目录锚定分支（[池抽象降级] 锚定 key 用 SDK SHARED_POOL_KEY 常量承载，值恒 'shared'——协议范围 poolKey 已删，池时代真实池 key 不再随 handle 传输；锚定目录不存在时自然降②级 journal） |
+| 池时代（2026-09 前） | 相对路径（`.zcode/cli/db/db.sqlite`） | 走池目录锚定分支（[池抽象降级] 锚定 key 用 SDK SHARED_POOL_KEY 常量承载，值恒 'shared'——协议范围 poolKey 已删，池时代真实池 key 不再随 handle 传输；锚定目录不存在时自然落 outcome-only） |
 | 共享 HOME 时代（2026-09–本次改造） | 宿主库绝对路径 | 白名单集合第二项放行 → ①级可读（**不迁移、不删除**） |
 | 本次改造后 | 隔离库绝对路径 | 集合第一项放行 |
-| **误配（env 未传播）** | 隔离库落在 `HostServices.dataRoot()`（pi agent dir）下 | 读侧集合按 runtime dataDir 构造 → **不含**该路径 → ①级**静默**降②级 journal；修 env 后恢复。由单元断言「两站点 dataDir 相等」在测试期拦截 |
+| **误配（env 未传播）** | 隔离库落在 `HostServices.dataRoot()`（pi agent dir）下 | 读侧集合按 runtime dataDir 构造 → **不含**该路径 → ①级不可达落 outcome-only；修 env 后恢复。由单元断言「两站点 dataDir 相等」在测试期拦截 |
 
 隔离库是**新建**的，不导入任何历史会话；宿主库里的历史行保持原样（处置见 §2.4.4 / D7）。
 
@@ -422,7 +422,7 @@ pi 扩展进程（taiji）/ zsw CLI 进程
   日增量（统一口径 = **8h 活跃**）：≈ 130 会话/日 × 0.35MB ≈ **45MB/日**（区间 40–50MB/日；24h 口径为 ≈140MB/日，本设计统一采 8h 口径，§2.4.4 同源）。
   → 阈值时间预期：`>2GB` ≈ **45 天**；行龄 90 天对应 **≈4GB**。
 - **恢复路径（含代价）**：删除 `session-db/db.sqlite*` 即可（引擎下次启动重建）。
-  **代价**：隔离库是**唯一**①级历史源 → 删库 = 全部 subagent 历史降②级 journal（journal 自身靠 30 天 TTL 兜底回收），
+  **代价**：隔离库是**唯一**①级历史源 → 删库 = 全部 subagent 历史降 outcome-only（显式降级，非静默；引擎 journal 已退役），
   **且无 per-session 删除粒度**（W6 前）。
   **前置条件**：无在途任务 + 引擎已 dispose（或宿主退出）；运行期删除见 D6 E3。
 - **重审触发条件**：隔离库 > 2GB，或最早行龄 > 90 天，或用户报告磁盘异常 → 启动 TTL 清理（W6，**预期 ≈45 天内就绪**——先就绪再触发，不再是硬 T+2 周）。
@@ -453,8 +453,8 @@ pi 扩展进程（taiji）/ zsw CLI 进程
 | 触发 | 信号 | 引擎行为 | 用户可见 / 恢复 |
 |------|------|---------|----------------|
 | E1 隔离库不可写（权限 / 磁盘满） | `Failed to open SQLite session database at <path>`（`kind: open_failed`；引擎自身 `ensureParentDir` 会建父目录，故**不是**「父目录不存在」） | 任务失败，错误含隔离库路径 | 检查 `engineDataDir` 权限与磁盘后重试（错误文案带路径） |
-| E2 隔离库 schema 迁移失败（zcode 升级） | app-server 启动期迁移报错 | 任务失败（与宿主库同语义） | 备份并删除隔离库文件后重试（库可重建；历史详情降②级 journal，record 不丢） |
-| E3 运行期删除隔离库文件 | app-server 启动期已打开 store（`openStartupSessionStore` + `startup.sqlite_migration`）；unlink 后**既有 fd 继续写已删 inode**，新库只在 app-server 重启后出现 | 在途任务数据写入已 unlink 的 inode（重启后不可见）；重启后自动重建新库 | **禁止运行期删除**；需停机窗口（无在途任务 + 引擎 dispose 后）。恢复：重启宿主后自动建新库，历史详情降②级。**unlink 集合 = `db.sqlite*`（含 `-wal`/`-shm`）**——只删主文件而留残留 WAL/SHM 时，观测形态与断言不一致（E2 的恢复动作已用 glob，口径统一） |
+| E2 隔离库 schema 迁移失败（zcode 升级） | app-server 启动期迁移报错 | 任务失败（与宿主库同语义） | 备份并删除隔离库文件后重试（库可重建；历史详情降 outcome-only，record 不丢） |
+| E3 运行期删除隔离库文件 | app-server 启动期已打开 store（`openStartupSessionStore` + `startup.sqlite_migration`）；unlink 后**既有 fd 继续写已删 inode**，新库只在 app-server 重启后出现 | 在途任务数据写入已 unlink 的 inode（重启后不可见）；重启后自动重建新库 | **禁止运行期删除**；需停机窗口（无在途任务 + 引擎 dispose 后）。恢复：重启宿主后自动建新库，历史详情降 outcome-only。**unlink 集合 = `db.sqlite*`（含 `-wal`/`-shm`）**——只删主文件而留残留 WAL/SHM 时，观测形态与断言不一致（E2 的恢复动作已用 glob，口径统一） |
 | E4 env 被宿主覆盖 | —— | 引擎侧**覆盖式写入** `ZCODE_SESSION_DB_PATH` 并**清空** `ZCODE_SESSION_DB`；配置分层 `Cli > Env > …` 保证 env 压过用户 config | 无 |
 | E5 隔离库路径与宿主库同路径（误配） | 单元测试检查 | 断言两者恒不等 | 无（配置错误在测试期拦截） |
 | E6 多进程首开迁移竞争 | 两个宿主/进程同时首开隔离库 | 引擎自带迁移锁（`ZCODE_FILE_LOCK_TIMEOUT`）；失败按 E2 恢复 | 重试；仍失败按 E2 |
@@ -714,7 +714,7 @@ WHERE u.task_type='interactive'
 | A5 | 共享范围零回归 | 任务里验证：模型凭据可用（非 `engine_credential_missing`）、项目插件 / MCP 继承、`pnpm` 安装不触发 store 翻转 | 全部与改造前一致；`~/.zcode/cli/config.json` 未被本改造改写 | G2/G3 |
 | A6 | 并发与崩溃 | 并发 3 个任务；运行中 `kill -9` app-server | 3 个会话各归各（隔离库行数 = 3）；在途任务失败、下一任务自动重建 | G2 |
 | A7 | 无宿主残留 | A1–A6 后统计宿主库新增行 | 宿主库新增 subagent 行 = 0（判定方法：以 A1–A6 的 record sessionId 为白名单查宿主库）；`tasks-index` 无新增任务 | G1/G5 |
-| A8 | 失败路径 | ①隔离库父目录 `chmod 000`；②运行期 unlink `db.sqlite*`（主文件 + `-wal`/`-shm`，按 E3 事实核验） | ①任务显式失败且错误含路径与恢复指引，**宿主库零新增**；②在途会话数据落已 unlink inode、重启后自动重建新库、旧 record 降②级 journal 仍可读 | D6 |
+| A8 | 失败路径 | ①隔离库父目录 `chmod 000`；②运行期 unlink `db.sqlite*`（主文件 + `-wal`/`-shm`，按 E3 事实核验） | ①任务显式失败且错误含路径与恢复指引，**宿主库零新增**；②在途会话数据落已 unlink inode、重启后自动重建新库、旧 record 降 outcome-only（内容历史不可回放，summary 占位可见） | D6 |
 | A9 | 池 GC 检查（反向不变量，**经公共 API + 枚举断言**）[池抽象降级 2026-09-13 修订：`acquirePool`/`releasePoolRef`/refs 机制已删，现行形态 = core `pool-manager.test.ts` 的 `cleanupExpiredJournals` 超龄 db.sqlite 不删断言 + 引擎包 `zcode-session-db-pool-gc.test.ts` 结构检查（隔离库与任意分组目录双向前缀分离 / db 文件名族与 journal 名族不相交）] | 原规格（历史）：`dataDir=mkdtempSync()` 下写入隔离库三件套后经 `acquirePool`+`releasePoolRef`+`cleanupExpiredPoolRefs` 断言不删；现行等价断言经 `cleanupExpiredJournals(dataDir, 0)` 触达 | ①隔离库三件套**字节不变**；②目录级分离结构断言；③journal 分组目录内可清理条目清空后目录回收、`db.sqlite*` 目录保留 | 不变量 6 |
 | A10 | 存量零迁移（反向不变量） | 改造前后对比宿主库行数 / 既有 record 文件 | 宿主库行数与 record 内容**逐字节不变**（除新会话）；无任何自动删除 | 不变量 4 |
 | A11 | 存量行清理通道（W5） | 用 D7 规格对自身 record 白名单做 dry-run → **先在 ZCode GUI 打开含我们会话的 worktree**（让索引侧有可观测行）→ 停机窗口执行 | **四数报告 + 删除集 == 参照 SQL 结果**（白名单总数 / 白名单∩宿主库 / 派生删除集 / 删除集总数）；**I2 时间戳交叉验证全部通过**（无一条中止）；**I3/I3b 无命中**；**反向 fixture 两条**（混入用户 `fork` id → 中止；混入普通用户 interactive+generated 且时间戳差数小时 id → 必须中止）；**无确认参数且非 TTY → 拒绝**；`--confirm-count` 错值 → 拒绝；**确认凭证落盘且与删除集总数匹配**；**索引侧归零** + 预检命中项两侧同时剔除并报告 + 索引删除失败时残留清单落盘、补删后归空；执行后宿主库 11 表 + `input_history` + 派生行零残留；SET NULL 修改行数与 FK 失败中止记录（若发生）已报告。**实现级步骤与 fixture 由代码承载（原 impl-plan §2.5/§7.2 已删除，git 可追溯；入口 = `scripts/zcode-session-db-cleanup.mjs` 及其测试）** | G5 |
@@ -749,5 +749,5 @@ W4 在合入前完成；W5/W6 独立排期（不阻塞 G1）。
 **风险与回退**：最大的未知是 **A2（真实 GUI 侧边栏零污染）**——若隔离库仍被 GUI 索引到
 （说明 GUI 有第二条发现通道），回退 = **撤 W1 env 注入 + 同步回退 W2 handle 回填（两站点）**，
 白名单改动向后兼容（撤注后隔离路径不再产生，存量分支不受影响），
-并按方案 B 补 `titleGenerationEnabled:false` 减害。只撤 env 不撤 handle 会让新 record 指向空隔离库、①级读取静默降②级。
+并按方案 B 补 `titleGenerationEnabled:false` 减害。只撤 env 不撤 handle 会让新 record 指向空隔离库、①级不可达落 outcome-only。
 次高未知是 **A5/A6** 暴露「共享库假设」被别处依赖（例如某插件按宿主库路径读历史），处置同上。

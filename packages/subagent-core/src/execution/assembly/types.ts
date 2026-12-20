@@ -805,10 +805,11 @@ export interface SubagentView {
   engine?: string;
   /**
    * 引擎自描述定位符（U1：EngineHandleData 的持久化消费方子集，引擎无关——
-   * sessionRef 整体透传不枚举内部键）。read 降级链①②级的数据源（runtime
+   * sessionRef 整体透传不枚举内部键）。read 降级链①级的数据源（runtime
    * subagent-engine-history）；缺省 = pi（走 JSONL 直读链）。
+   * [引擎 journal 退役] eventsPath 字段删除。
    */
-  engineHandle?: { sessionRef: Record<string, string>; eventsPath?: string };
+  engineHandle?: { sessionRef: Record<string, string> };
   // [modeless 波3·已删除字段] collectMode 快照派生视图随字段消亡删除（读侧丢弃，
   // 存量 entry 残留键零迁移）。
   // [B4 已删除字段] batchFinalized（离开批终局标记）派生视图随退役删除：无写点、

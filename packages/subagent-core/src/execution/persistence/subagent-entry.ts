@@ -103,7 +103,7 @@ export interface SubagentSettledEntryData {
    * 引擎自描述定位符（session-reader 末条锚定依赖——sessionRef 双键取自本条，
    * 不升级则 zcode 锚链兜底对新记录失效，D1 版本门补齐清单同款义务）。
    */
-  engineHandle?: { sessionRef: Record<string, string>; eventsPath?: string };
+  engineHandle?: { sessionRef: Record<string, string> };
   sessionFile?: string;
   /** 终局结果全文（一次性写——事件文件只存摘要锚，本条目是全文唯一落点）。 */
   result?: string;

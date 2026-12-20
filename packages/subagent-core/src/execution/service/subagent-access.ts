@@ -389,8 +389,9 @@ export class SubagentAccess {
     // ——subagent_start / workflow 派发链收失败 = 零内存登记、零 pending 登记、
     // 零引擎 spawn（「内存有 ⟺ 磁盘有创建事件」构造性成立，不再有幽灵子代理）。
     await this.deps.getStore().register(record);
-    // sessionFile 已知时立即落 subagent-bound 事件（引擎域绑定事件 + bound manifest 落盘）
-    // ——journal 推送使运行中 getSubagents 投影即带 sessionFile（抽屉历史读取可用）。
+    // 创建期已知锚（sessionFile 上方赋值先于 register）已随 created 事件落盘；
+    // 此处 reportSessionTransition 只物化锚定 manifest（running 投影——运行中
+    // getSubagents 即带 sessionFile，抽屉历史读取可用）。
     if (record.sessionFile !== undefined) {
       this.deps.getStore().reportSessionTransition(record);
     }

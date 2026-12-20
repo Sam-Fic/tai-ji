@@ -32,7 +32,7 @@ import type {
   SubagentSettledEntryData,
 } from "./subagent-entry.ts";
 import { abandonedTurnMarkFromDiskMark } from "./subagent-events.ts";
-import type { SubagentBoundEvent, SubagentEventFoldState, SubagentModelOverrideEvent } from "./subagent-events.ts";
+import type { SubagentEventAnchor, SubagentEventFoldState, SubagentModelOverrideEvent } from "./subagent-events.ts";
 import type { SubagentManifest } from "./manifest-store.ts";
 // [U7 / §3.2.6 引擎中立锚] transcriptAnchorOf（cold-lookup 导出接口）：子代理 →
 // transcript 锚的派生单点（显式 transcriptRef 优先 / zcode engineHandle.sessionRef
@@ -275,18 +275,18 @@ export function collectV2EntryPairs(content: string): Map<string, V2EntryPair> {
 
 /**
  * 引擎域回落（v2PairToRecord 拆出）：settled 条目字段优先，缺终态条目时回落
- * journal bound 事件（条目契约不承载 engine/engineHandle/sessionFile——引擎定位
- * 的权威源在运行态 journal）。sessionFile 的 bound 回落拒绝空串（bound 事件
- * sessionFile 必填但写侧可能落 ""，与 modelOrUndefined 同款归一纪律）。
+ * journal 的锚字段（条目契约不承载 engine/engineHandle/sessionFile——引擎定位
+ * 的权威源在运行态 journal 的锚槽位）。sessionFile 回落拒绝空串（旧事件写侧
+ * 可能落 ""，与 modelOrUndefined 同款归一纪律）。
  */
 function v2EngineDomain(
   settled: SubagentSettledEntryData | undefined,
-  bound: SubagentBoundEvent | undefined,
+  anchor: SubagentEventAnchor | undefined,
 ): Pick<SubagentView, "engine" | "engineHandle" | "sessionFile"> {
-  const engine = settled?.engine ?? bound?.engine;
-  const engineHandle = settled?.engineHandle ?? bound?.engineHandle;
+  const engine = settled?.engine ?? anchor?.engine;
+  const engineHandle = settled?.engineHandle ?? anchor?.engineHandle;
   const sessionFile = settled?.sessionFile
-    ?? (bound !== undefined && bound.sessionFile !== "" ? bound.sessionFile : undefined);
+    ?? (anchor?.sessionFile !== undefined && anchor.sessionFile !== "" ? anchor.sessionFile : undefined);
   return {
     sessionFile,
     ...(engine !== undefined ? { engine } : {}),
@@ -317,7 +317,7 @@ function v2SettledOutcome(
  * [登记 §3.3] v2 条目对 → SubagentView（entry 面重建）。
  *
  * 身份域取注册条目（缺注册条目的终态行不成实体——身份无所出，返回 null）；终局域取
- * 终态条目；运行态记录（无终态条目）的引擎域回落 journal 的 bound 事件（条目契约
+ * 终态条目；运行态记录（无终态条目）的引擎域回落 journal 的锚槽位（条目契约
  * 不承载 engine/sessionFile，回落组装见 v2EngineDomain）。
  *
  * 缺省纪律：v2 条目契约不承载的字段（patchFile / worktree / round / closedReason /
@@ -327,7 +327,7 @@ function v2SettledOutcome(
 export function v2PairToRecord(
   id: string,
   pair: V2EntryPair,
-  bound?: SubagentBoundEvent,
+  anchor?: SubagentEventAnchor,
 ): SubagentView | null {
   const registered = pair.registered;
   if (registered === undefined) return null;
@@ -366,7 +366,7 @@ export function v2PairToRecord(
     ...v2SettledOutcome(settled),
     eventLog: [],
     displayItems: [],
-    ...v2EngineDomain(settled, bound),
+    ...v2EngineDomain(settled, anchor),
   };
 }
 
@@ -390,10 +390,11 @@ function isPlainObjectShape(v: unknown): v is Record<string, unknown> {
 
 /** engineHandle entry 值的运行时 guard（未知 JSON 不裸收；形状与 runtime 读侧
  *  subagent-engine-history 的 extractRecordEngineHandle 检查语义对齐：sessionRef
- *  值全 string 才收，eventsPath 可选 string；[Batch C-8] poolKey 判据删除）。 */
+ *  值全 string 才收；[引擎 journal 退役] eventsPath 判据删除（存量记录含该键结构化忽略）。
+ */
 export function isEngineHandleShape(
   v: unknown,
-): v is { sessionRef: Record<string, string>; eventsPath?: string } {
+): v is { sessionRef: Record<string, string> } {
   if (!isPlainObjectShape(v)) return false;
   // [Batch C-8] poolKey 检查删除：池退役后恒 'shared'，存量磁盘 engineHandle 的
   // poolKey 键读侧自然忽略（多余 JSON 键无害），不再是定位符完整性判据。
@@ -403,7 +404,6 @@ export function isEngineHandleShape(
   for (const value of Object.values(v.sessionRef)) {
     if (typeof value !== "string") return false;
   }
-  if (v.eventsPath !== undefined && typeof v.eventsPath !== "string") return false;
   return true;
 }
 
@@ -730,7 +730,8 @@ export function identityFromFoldSource(fold: SubagentEventFoldState | undefined)
  * 子文件没有 identity entry 时，身份域改由事件流折叠取得（事件流是唯一事实源）：
  * 身份域 + model/thinkingLevel/worktree 全部取 fold 的 subagent-created 载荷（这些
  * 字段读侧的唯一来源；worktree 缺席 = 未启用，不回落 false），sessionFile 取调用方
- * 传入的子文件路径（引擎绑定域属 subagent-bound 事件，列表扫描的 base 必须携带本文件
+ * 传入的子文件路径（引擎锚域属事件锚字段——bound 事件退役后并入 created / turn-ended /
+ * settled，列表扫描的 base 必须携带本文件
  * 路径），forkDepth 头部途经信息事件载荷不承载恒 undefined。
  *
  * 形状检查复用 identityFromFoldSource（单源，不复制第二份判据）：身份域损坏 →

@@ -160,7 +160,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
   │  （C-data-20：store 唯一写入口，eslint + pre-commit 检查）
   ▼
 磁盘                                                其他面
-  records/<sa-id>.events   record 事件流（六类事件）  ← 唯一事实源（subagent-settled / subagent-turn-ended 事件承载回执）
+  records/<sa-id>.events   record 事件流（六类事件；原 subagent-bound 已退役并入锚字段）  ← 唯一事实源（subagent-settled / subagent-turn-ended 事件承载回执）
   .alive      {pid}                                  ← 跨进程写权声明
   .binding  身份 + usage 快照                  ← light 重建源（读侧身份/统计域已换源事件流折叠）
   manifest (records/<id>.json)                        ← 带 eventsStamp 水位纯索引派生视图（session-reader）

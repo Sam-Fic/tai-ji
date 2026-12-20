@@ -2441,9 +2441,10 @@ function stringRecordEquals(a: Record<string, string>, b: Record<string, string>
 }
 
 /**
- * [engine 域浅比较] engineHandle 字段级：sessionRef 键值逐一比对 + eventsPath 标量比对
+ * [engine 域浅比较] engineHandle 字段级：sessionRef 键值逐一比对
  *（zcode 锚 = sessionRef.{sessionId,dbPath}，sessionId 换新即真变化）。
  * [Batch C-8] poolKey 比对删除（字段已退役；存量 handle 的 poolKey 键读侧忽略）。
+ * [引擎 journal 退役] eventsPath 比对删除（字段已退役）。
  */
 function engineHandleEquals(
   a: Subagent['engineHandle'],
@@ -2452,7 +2453,6 @@ function engineHandleEquals(
   if (a === b) return true
   if (a === undefined || b === undefined) return false
   return stringRecordEquals(a.sessionRef, b.sessionRef)
-    && a.eventsPath === b.eventsPath
 }
 
 /**

@@ -7,15 +7,17 @@
 //   | 词表成员              | 载荷要点                                    | 对应现状写点 |
 //   | subagent-created        | 身份域全量(id/agent/task/slug/origin/       | register + 注册条目 |
 //   |                       | parentRunId?/stepIndex?/mainSessionId/     |              |
-//   |                       | parentSubagentId?/depth/mode/startedAt)      |              |
-//   | subagent-bound          | sessionFile/engine/engineHandle/epoch      | spawn 回填（.binding 写点）|
+//   |                       | parentSubagentId?/depth/mode/startedAt/      |              |
+//   |                       | 锚字段 sessionFile?/engine/engineHandle?      |              |
 //   | subagent-turn-started  | round 序号/epoch                           | resumeRound / reopen 后续回合 |
 //   | subagent-turn-ended     | stopReason/回合统计(turns/tokens 快照)/      | 回合结束 settleTurn（.state 写点）|
-//   |                       | result 摘要锚?                            |              |
+//   |                       | result 摘要锚? / 晚知锚字段                   |              |
 //   | subagent-settled        | stopReason/outcome/error?/endedAt/         | archive / settleSession / legacy 终态 |
-//   |                       | 统计终值/result 摘要锚                     |              |
+//   |                       | 统计终值/result 摘要锚 / 晚知锚字段           |              |
 //   | subagent-reopened       | epoch 递增/round 归零                      | markReopened |
-// 恰好 6 类（下方词表钉住）；每事件行携带行级单调 seq（W2 通知去重键载体）+ ts。
+// 恰好 6 类（下方词表钉住）；[bound 事件退役 2026-12-20] 原 subagent-bound 退役
+// （锚字段并入 created / turn-ended / settled，旧文件第四代兼容读折算）。
+// 每事件行携带行级单调 seq（W2 通知去重键载体）+ ts。
 //
 // fixture 一律 mkdtempSync 自建自删（tmpdir），不触碰真实数据目录。
 //
@@ -39,12 +41,12 @@ import {
   isSubagentEventHeaderLine,
   parseSubagentEventFileLine,
   parseSubagentEventLine,
+  RETIRED_SUBAGENT_EVENT_TYPES,
   SUBAGENT_EVENT_TYPES,
   subagentEventsPath,
   SUBAGENT_EVENTS_SUFFIX,
   SUBAGENT_EVENTS_HEADER_TYPE,
   toSubagentEventHeader,
-  type SubagentBoundEvent,
   type SubagentCreatedEvent,
   type SubagentEvent,
   type SubagentEventInput,
@@ -111,7 +113,7 @@ function settledInput(over: Partial<SettledInput> = {}): SettledInput {
   };
 }
 
-describe("词表钉住（D3 映射表逐项对应 6 类 + [subagent-model-switch] 第 7 类）", () => {
+describe("词表钉住（D3 映射表逐项对应 6 类；[bound 事件退役 2026-12-20] 7 → 6）", () => {
 
   beforeEach(() => {
     journalDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-events-unit-"));
@@ -120,10 +122,9 @@ describe("词表钉住（D3 映射表逐项对应 6 类 + [subagent-model-switch
   afterEach(() => {
     fs.rmSync(journalDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
-  it("事件类型全集恰为 7 类且互异（前 6 类增删须先改设计 D3 表；第 7 类 = subagent-model-switch §6.2 覆盖记录事件）", () => {
+  it("事件类型全集恰为 6 类且互异（bound 已退役并入锚字段；model-override 保留为第 6 类）", () => {
     expect([...SUBAGENT_EVENT_TYPES]).toEqual([
       "subagent-created",
-      "subagent-bound",
       "subagent-turn-started",
       "subagent-turn-ended",
       "subagent-settled",
@@ -131,6 +132,11 @@ describe("词表钉住（D3 映射表逐项对应 6 类 + [subagent-model-switch
       "subagent-model-override",
     ]);
     expect(new Set(SUBAGENT_EVENT_TYPES).size).toBe(SUBAGENT_EVENT_TYPES.length);
+    // 退役名不在现役词表（仅第四代兼容读的旧行折算载体）。
+    expect([...RETIRED_SUBAGENT_EVENT_TYPES]).toEqual(["subagent-bound"]);
+    for (const retired of RETIRED_SUBAGENT_EVENT_TYPES) {
+      expect(SUBAGENT_EVENT_TYPES).not.toContain(retired);
+    }
   });
 
   it("头行 type 与事件词表命名空间不相交（头行不是事件——fold 不会误吞）", () => {
@@ -325,6 +331,36 @@ describe("[v13.1 波 7 改名兼容] 旧名 record-round-* 事件解析层归一
     expect((raw as { type: string }).type).toBe("record-settled");
   });
 
+  it("[第四代兼容读 · bound 事件退役] 旧 .events 行的 subagent-bound / record-bound 解析折算进锚槽位（旧文件零改写）", () => {
+    const oldLines = [
+      '{"type":"subagent-created","seq":1,"ts":1,"id":"sa-1","agent":"a","task":"t","slug":"s","origin":"tool","mainSessionId":"r","depth":0,"startedAt":1}',
+      '{"type":"subagent-bound","seq":2,"ts":2,"sessionFile":"/tmp/sa-1.jsonl","engine":"pi","engineHandle":{"sessionRef":{"sessionId":"s1"}},"reopenGeneration":0}',
+      '{"type":"record-bound","seq":3,"ts":3,"sessionFile":"/tmp/sa-1.jsonl","engine":"zcode","engineHandle":{"sessionRef":{"sessionId":"s2"}},"reopenGeneration":2}',
+    ];
+    const parsed = oldLines
+      .map((line) => parseSubagentEventFileLine(line))
+      .filter((e): e is SubagentEvent => e !== undefined);
+    // 旧 bound 行归一为退役折算载体（不进词表，但读侧可解析）。
+    expect(parsed.map((e) => e.type)).toEqual(["subagent-created", "subagent-bound", "subagent-bound"]);
+    const folded = foldSubagentEvents(parsed);
+    // 锚字段折算进 anchor 槽位（后写覆盖）+ 世代折算：折叠结果与旧版 bound 等价。
+    expect(folded.anchor).toEqual({
+      sessionFile: "/tmp/sa-1.jsonl",
+      engine: "zcode",
+      engineHandle: { sessionRef: { sessionId: "s2" } },
+    });
+    expect(folded.reopenGeneration).toBe(2);
+    expect(folded.status).toBe("running"); // 记录事件不改状态
+    // 旧载荷缺字段（仅 type + 信封）：归一缺省不炸读。
+    expect(parseSubagentEventLine({ type: "subagent-bound", seq: 2, ts: 2 })).toMatchObject({
+      type: "subagent-bound",
+      sessionFile: "",
+      engine: "pi",
+      engineHandle: { sessionRef: {} },
+      reopenGeneration: 0,
+    });
+  });
+
   it("[Batch D] 旧头行 record-events 读侧兼容识别（写侧只写 subagent-events）", () => {
     // 值级头行判定：新旧行 type 双识别。
     expect(isSubagentEventHeader({ type: "record-events", id: "sa-1" })).toBe(true);
@@ -389,39 +425,74 @@ describe("fold 纯函数族（全量 / 增量 / 幂等）", () => {
   /** 全生命周期样例序列（含 round 往返与 reopen 回边）。 */
   function lifecycleEvents(): SubagentEvent[] {
     return [
-      { ...createdInput(), seq: 1 },
       {
-        type: "subagent-bound",
-        seq: 2,
-        ts: 1780000001000,
+        ...createdInput(),
+        // [bound 事件退役] 创建期已知锚随 created 事件携带。
         sessionFile: "/tmp/sessions/sa-1.jsonl",
         engine: "pi",
         engineHandle: { sessionRef: {} },
         reopenGeneration: 0,
+        seq: 1,
       },
-      { type: "subagent-turn-started", seq: 3, ts: 1780000002000, turn: 1, reopenGeneration: 0 },
-      { type: "subagent-turn-ended", seq: 4, ts: 1780000050000, turn: 1, stopReason: "completed", turns: 1, totalTokens: 1000 },
-      { ...settledInput(), seq: 5 },
-      { type: "subagent-reopened", seq: 6, ts: 1780000200000, reopenGeneration: 1, turn: 0 },
-      { type: "subagent-turn-started", seq: 7, ts: 1780000201000, turn: 1, reopenGeneration: 1 },
+      { type: "subagent-turn-started", seq: 2, ts: 1780000002000, turn: 1, reopenGeneration: 0 },
+      { type: "subagent-turn-ended", seq: 3, ts: 1780000050000, turn: 1, stopReason: "completed", turns: 1, totalTokens: 1000 },
+      { ...settledInput(), seq: 4 },
+      { type: "subagent-reopened", seq: 5, ts: 1780000200000, reopenGeneration: 1, turn: 0 },
+      { type: "subagent-turn-started", seq: 6, ts: 1780000201000, turn: 1, reopenGeneration: 1 },
     ];
   }
 
-  it("全量 fold：身份/绑定/回合/epoch/水位逐字段落位", () => {
+  it("全量 fold：身份/锚/回合/epoch/水位逐字段落位", () => {
     const state = foldSubagentEvents(lifecycleEvents());
     expect(state.identity?.id).toBe("sa-test-1");
-    expect(state.bound?.engine).toBe("pi");
+    expect(state.anchor?.engine).toBe("pi");
+    expect(state.anchor?.sessionFile).toBe("/tmp/sessions/sa-1.jsonl");
     expect(state.reopenGeneration).toBe(1);
     expect(state.turn).toBe(1);
     expect(state.turnReceipt?.stopReason).toBe("completed");
-    expect(state.lastSeq).toBe(7);
+    expect(state.lastSeq).toBe(6);
     expect(state.lastEvent?.type).toBe("subagent-turn-started");
   });
 
+  it("锚字段归并：created 带锚 → turn-ended / settled 晚知锚覆盖（缺席保旧）", () => {
+    const events: SubagentEvent[] = [
+      { ...createdInput(), seq: 1 },
+      {
+        type: "subagent-turn-ended",
+        seq: 2,
+        ts: 2,
+        turn: 1,
+        stopReason: "completed",
+        turns: 1,
+        totalTokens: 10,
+        sessionFile: "/tmp/late.jsonl",
+        engine: "zcode",
+        engineHandle: { sessionRef: { sessionId: "s-1" } },
+      },
+      {
+        type: "subagent-settled",
+        seq: 3,
+        ts: 3,
+        stopReason: "interrupted",
+        endedAt: 3,
+        turns: 1,
+        totalTokens: 10,
+        // engine 缺席：保旧值；sessionFile 后写覆盖。
+        sessionFile: "/tmp/late-2.jsonl",
+      },
+    ];
+    const state = foldSubagentEvents(events);
+    expect(state.anchor).toEqual({
+      sessionFile: "/tmp/late-2.jsonl",
+      engine: "zcode",
+      engineHandle: { sessionRef: { sessionId: "s-1" } },
+    });
+  });
+
   it("settled 非吸收：subagent-settled 落终态，reopened/round-started 清除（可续实体回边）", () => {
-    const throughSettle = foldSubagentEvents(lifecycleEvents().slice(0, 5));
+    const throughSettle = foldSubagentEvents(lifecycleEvents().slice(0, 4));
     expect(throughSettle.settled?.stopReason).toBe("completed");
-    const afterReopen = foldSubagentEvents(lifecycleEvents().slice(0, 6));
+    const afterReopen = foldSubagentEvents(lifecycleEvents().slice(0, 5));
     expect(afterReopen.settled).toBeUndefined();
     expect(afterReopen.reopenGeneration).toBe(1);
     expect(afterReopen.turn).toBe(0);
@@ -435,8 +506,8 @@ describe("fold 纯函数族（全量 / 增量 / 幂等）", () => {
 
   it("增量 fold = 全量 fold：分两段以中间 state 续 fold，结果等价", () => {
     const events = lifecycleEvents();
-    const midState = foldSubagentEvents(events.slice(0, 4));
-    const incremental = foldSubagentEvents(events.slice(4), midState);
+    const midState = foldSubagentEvents(events.slice(0, 3));
+    const incremental = foldSubagentEvents(events.slice(3), midState);
     expect(incremental).toEqual(foldSubagentEvents(events));
   });
 
@@ -455,16 +526,24 @@ describe("fold 纯函数族（全量 / 增量 / 幂等）", () => {
   });
 
   it("seq 回退边界：乱序行（seq ≤ 水位）跳过、不炸、不回滚状态", () => {
-    const events = lifecycleEvents();
     const regressed: SubagentEvent[] = [
-      events[0]!,
-      events[4]!,
-      events[1]!, // 回退：seq 2 ≤ 水位 5 → 跳过
+      { ...createdInput(), seq: 1 },
+      { ...settledInput(), seq: 5 },
+      {
+        type: "subagent-turn-ended",
+        seq: 2,
+        ts: 2,
+        turn: 1,
+        stopReason: "completed",
+        turns: 1,
+        totalTokens: 1,
+        sessionFile: "/tmp/late.jsonl", // 回退行：seq 2 ≤ 水位 5 → 跳过
+      },
     ];
     const state = foldSubagentEvents(regressed);
     expect(state.lastSeq).toBe(5);
     expect(state.settled?.seq).toBe(5);
-    expect(state.bound).toBeUndefined(); // 被跳过的回退行未应用
+    expect(state.anchor).toBeUndefined(); // 被跳过的回退行锚字段未应用
   });
 
   it("applySubagentEvent 单步纯函数：不可变更新（原 state 不被 mutate）", () => {
@@ -741,7 +820,7 @@ describe("验收⑤：续读拼接 ≡ 全量 fold（fixture 含中部坏行 + �
     expect(seg2.skippedLines).toBe(0); // 且不计坏行（完整行边界外的字节不属于任何行）
     expect(seg2.nextOffset).toBe(seg1.nextOffset); // 偏移停在完整行边界
 
-    // 段间注入②：补齐 bound 行 + 一条完整坏行（中部坏行）
+    // 段间注入②：补齐 legacy bound 行（第四代兼容读折算）+ 一条完整坏行（中部坏行）
     fs.appendFileSync(
       filePath,
       ',"ts":2,"sessionFile":"/s","engine":"pi","engineHandle":{"sessionRef":{},"poolKey":"shared"},"epoch":0}\n{"broken\n',
@@ -769,9 +848,9 @@ describe("验收⑤：续读拼接 ≡ 全量 fold（fixture 含中部坏行 + �
 // binding 兜底路径已退场，折叠是 identity entry 之外的唯一身份源，统计域同源）。
 //
 // 背景（event-sourcing 收敛）：`.state` 落定与 `.binding` 读侧均已退场，
-// 事件流是身份域与统计域的唯一事实源（身份域 + model/thinkingLevel/worktree 在
-// subagent-created；sessionFile/engine/engineHandle 在 subagent-bound；落定与统计在
-// subagent-settled / subagent-turn-ended）。
+// 事件流是身份域与统计域的唯一事实源（身份域 + model/thinkingLevel/worktree +
+// 锚字段 sessionFile/engine/engineHandle 在 subagent-created——bound 事件退役后锚并入
+// created / 落定类事件；落定与统计在 subagent-settled / subagent-turn-ended）。
 //
 // 本套件锁定的关键难点 = **折叠的 id 入口**：折叠要子代理 id，而子文件没有 identity
 // entry 时 id 无从由身份来。结构性入口 = 事件目录本身（文件名主名即 id，文件内
@@ -815,9 +894,10 @@ function writeIdentityLessChildSession(sessionsDir: string): string {
   return file;
 }
 
-/** 事件流身份 fixture：subagent-created（全身份域 + model/thinkingLevel/worktree）。
+/** 事件流身份 fixture：subagent-created（全身份域 + model/thinkingLevel/worktree +
+ *  锚字段——[bound 事件退役] 锚并入 created；sessionFile 入参给出时落键）。
  *  经生产 journal 写入（非手写事件——seq 分配与头行契约单源）。 */
-async function seedCreatedFrame(recordsDir: string): Promise<void> {
+async function seedCreatedFrame(recordsDir: string, sessionFile?: string): Promise<void> {
   const journal = createSubagentEventStream(() => recordsDir);
   await journal.append(RECORD_ID, {
     type: "subagent-created",
@@ -833,6 +913,13 @@ async function seedCreatedFrame(recordsDir: string): Promise<void> {
     parentSubagentId: "sa-parent",
     depth: 1,
     startedAt: STARTED_AT,
+    ...(sessionFile !== undefined
+      ? {
+          sessionFile,
+          engine: "pi",
+          engineHandle: { sessionRef: { subagentId: RECORD_ID } },
+        }
+      : {}),
     model: "prov/model-fold",
     thinkingLevel: "high",
     worktree: true,
@@ -871,17 +958,38 @@ function seedCorruptCreatedFrame(recordsDir: string, sessionFile: string): void 
   );
 }
 
-/** subagent-bound 事件（折叠路径与子文件的唯一结构链接：sessionFile）。 */
-async function seedBoundFrame(recordsDir: string, sessionFile: string): Promise<void> {
-  const journal = createSubagentEventStream(() => recordsDir);
-  await journal.append(RECORD_ID, {
+/**
+ * 旧 .events 文件 fixture（第四代兼容读面）：手写 legacy 行（subagent-bound）——
+ * 写侧 SubagentEventInput 已无法构造 bound 事件，旧文件只能手写 JSONL 构造。
+ */
+function seedLegacyBoundFile(recordsDir: string, sessionFile: string): void {
+  const created = {
+    type: "subagent-created",
+    seq: 1,
+    ts: STARTED_AT,
+    id: RECORD_ID,
+    agent: "general-purpose",
+    task: "fold identity task",
+    slug: "fold-slug",
+    origin: "tool",
+    mainSessionId: "root-session",
+    depth: 1,
+    startedAt: STARTED_AT,
+  };
+  const bound = {
     type: "subagent-bound",
+    seq: 2,
     ts: STARTED_AT + 500,
     sessionFile,
     engine: "pi",
     engineHandle: { sessionRef: { subagentId: RECORD_ID } },
     reopenGeneration: 1,
-  });
+  };
+  fs.writeFileSync(
+    subagentEventsPath(recordsDir, RECORD_ID),
+    `${JSON.stringify(toSubagentEventHeader(RECORD_ID))}\n${JSON.stringify(created)}\n${JSON.stringify(bound)}\n`,
+    "utf-8",
+  );
 }
 
 /** 终局事件（落定换源面：终态落定 = 折叠结果，非 .state sidecar）。 */
@@ -915,10 +1023,9 @@ describe("[身份换源] 无 identity entry 子文件的身份域 = 事件流折
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  it("created + bound + settled 事件在（无 .binding）→ collectRecords 重建，身份字段与落定全部来自折叠", async () => {
+  it("created（带锚）+ settled 事件在（无 .binding）→ collectRecords 重建，身份字段与落定全部来自折叠", async () => {
     const file = writeIdentityLessChildSession(sessionsDir);
-    await seedCreatedFrame(recordsDir);
-    await seedBoundFrame(recordsDir, file);
+    await seedCreatedFrame(recordsDir, file);
     await seedSettledFrame(recordsDir);
     // 负前提（本用例的全部意义）：「绑定路径不存在」——identity 只可能来自折叠。
     expect(fs.existsSync(`${file}${BINDING_SIDECAR_EXT}`)).toBe(false);
@@ -963,7 +1070,7 @@ describe("[身份换源] 无 identity entry 子文件的身份域 = 事件流折
     expect(store.collectRecords(10, "all", undefined, true)).toEqual([]);
   });
 
-  it("边界：有事件文件但缺 subagent-bound 事件（无 sessionFile 链接）→ 不重建（id 入口是结构性链接，不猜测）", async () => {
+  it("边界：有事件文件但缺锚字段（无 sessionFile 链接）→ 不重建（id 入口是结构性链接，不猜测）", async () => {
     writeIdentityLessChildSession(sessionsDir);
     await seedCreatedFrame(recordsDir);
 
@@ -981,12 +1088,22 @@ describe("[身份换源] 无 identity entry 子文件的身份域 = 事件流折
 
   it("折叠路径命中后 findLightById 可直查（id→file 索引随扫描建立）", async () => {
     const file = writeIdentityLessChildSession(sessionsDir);
-    await seedCreatedFrame(recordsDir);
-    await seedBoundFrame(recordsDir, file);
+    await seedCreatedFrame(recordsDir, file);
 
     const store = new SubagentStore(() => sessionsDir, undefined, undefined, () => recordsDir);
     expect(store.collectRecords(10, "all", undefined, true)).toHaveLength(1);
     expect(store.findLightById(RECORD_ID)?.id).toBe(RECORD_ID);
+  });
+
+  it("[第四代兼容读] 旧 .events 文件（created + legacy subagent-bound 行）→ 折算锚槽位后仍重建", () => {
+    const file = writeIdentityLessChildSession(sessionsDir);
+    seedLegacyBoundFile(recordsDir, file);
+
+    const store = new SubagentStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const records = store.collectRecords(10, "all", undefined, true);
+    expect(records).toHaveLength(1);
+    expect(records[0]!.id).toBe(RECORD_ID);
+    expect(records[0]!.sessionFile).toBe(file);
   });
 });
 // 来源段：record-store-rebuild-v-gate.test.ts
@@ -998,7 +1115,7 @@ describe("[身份换源] 无 identity entry 子文件的身份域 = 事件流折
 //      只剩当前版本——非当前版本（v1 快照 / future-v / missing-v）与未知 kind
 //      的行在 collectV2EntryPairs 结构性跳过（不猜测、不产半构造派生视图）；
 //   2. v2 条目对 → 子代理派生视图：身份域取注册条目（缺注册条目不成实体 → null），
-//      终局域取终态条目；无终态条目 = running（引擎域回落 journal 的 bound 事件，
+//      终局域取终态条目；无终态条目 = running（引擎域回落 journal 锚槽位，
 //      终态条目在场时优先）；条目契约不承载的字段（详情域 / patchFile / worktree
 //      / round / batchFinalized）一律缺席。
 //
@@ -1080,14 +1197,10 @@ function v1SnapshotLine(over: Record<string, unknown> = {}): string {
   });
 }
 
-const BOUND_EVENT: SubagentBoundEvent = {
-  type: "subagent-bound",
-  seq: 2,
-  ts: 1780000001000,
+const ANCHOR = {
   sessionFile: "/tmp/sessions/sa-bound.jsonl",
   engine: "pi",
   engineHandle: { sessionRef: { sessionId: "s-bound" } },
-  reopenGeneration: 0,
 };
 
 // ── 1. 版本门：非当前版本 / 未知 kind 跳过（零幻影）──────────────
@@ -1208,23 +1321,23 @@ describe("v2PairToRecord：v2 条目对 → 子代理派生视图", () => {
     expect(v2PairToRecord("sa-v2", {})).toBeNull();
   });
 
-  it("无终态条目时引擎域回落 bound 事件（引擎/sessionFile/engineHandle）", () => {
-    const rec = v2PairToRecord("sa-v2", { registered: V2_REGISTERED }, BOUND_EVENT);
+  it("无终态条目时引擎域回落锚槽位（引擎/sessionFile/engineHandle）", () => {
+    const rec = v2PairToRecord("sa-v2", { registered: V2_REGISTERED }, ANCHOR);
     expect(rec?.status).toBe("running");
     expect(rec?.engine).toBe("pi");
     expect(rec?.sessionFile).toBe("/tmp/sessions/sa-bound.jsonl");
-    expect(rec?.engineHandle).toEqual(BOUND_EVENT.engineHandle);
+    expect(rec?.engineHandle).toEqual(ANCHOR.engineHandle);
   });
 
-  it("无终态条目且无 bound → 引擎域缺席（不产半构造引擎锚）", () => {
+  it("无终态条目且无锚 → 引擎域缺席（不产半构造引擎锚）", () => {
     const rec = v2PairToRecord("sa-v2", { registered: V2_REGISTERED });
     expect(rec?.engine).toBeUndefined();
     expect(rec?.sessionFile).toBeUndefined();
     expect(rec?.engineHandle).toBeUndefined();
   });
 
-  it("终态条目与 bound 事件同时在场 → 终态条目胜出", () => {
-    const rec = v2PairToRecord("sa-v2", { registered: V2_REGISTERED, settled: V2_SETTLED }, BOUND_EVENT);
+  it("终态条目与锚同时在场 → 终态条目胜出", () => {
+    const rec = v2PairToRecord("sa-v2", { registered: V2_REGISTERED, settled: V2_SETTLED }, ANCHOR);
     expect(rec?.engine).toBe("zcode");
     expect(rec?.sessionFile).toBe("/tmp/sessions/sa-v2.jsonl");
     expect(rec?.engineHandle).toEqual(V2_SETTLED.engineHandle);
@@ -1238,7 +1351,7 @@ describe("v2PairToRecord：v2 条目对 → 子代理派生视图", () => {
       entryLine({ ...V2_REGISTERED, id: "sa-run", task: "still running" }),
     ].join("\n") + "\n";
     const records = [...collectV2EntryPairs(content)]
-      .map(([id, pair]) => v2PairToRecord(id, pair, BOUND_EVENT))
+      .map(([id, pair]) => v2PairToRecord(id, pair, ANCHOR))
       .filter((r) => r !== null);
     expect(records.map((r) => r.id).sort()).toEqual(["sa-run", "sa-v2"]);
     const settled = records.find((r) => r.id === "sa-v2");

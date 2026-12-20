@@ -517,9 +517,10 @@ describe("manifest-store", () => {
       store.reportSessionTransition(rec);
       expect(fs.existsSync(path.join(recordsDir, "sa-guard-heal.json"))).toBe(false);
 
-      // 事件文件已落 bound 事件（事实源不受检查影响——检查只管 manifest 派生视图）。
+      // [bound 事件退役] 本写点不再追加锚事件（事实源不受检查影响——检查只管 manifest
+      // 派生视图）；锚字段随 created / 落定类事件落盘，本 fixture 的晚知锚随 turn-ended 走。
       const events = v2ReadEventLines(recordsDir, "sa-guard-heal");
-      expect(events.some((e) => e.type === "subagent-bound")).toBe(true);
+      expect(events.some((e) => e.type === "subagent-bound")).toBe(false);
 
       // 下一落盘点（回合结束 settleTurn 的 writeDerivedManifest）自愈补写。
       fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
@@ -528,6 +529,9 @@ describe("manifest-store", () => {
         fs.readFileSync(path.join(recordsDir, "sa-guard-heal.json"), "utf8") as string,
       ) as { executionStatus: string };
       expect(manifest.executionStatus).toBe("idle");
+      // 晚知锚随回合落定事件落盘（sessionFile 锚保留在事件流）。
+      const afterSettle = v2ReadEventLines(recordsDir, "sa-guard-heal");
+      expect(afterSettle.find((e) => e.type === "subagent-turn-ended")).toMatchObject({ sessionFile });
     });
 
     it("断言三（zcode 粒度）：sessionRef 双键在场即落盘（会话行级判读，非 dbPath 文件存在级）", async () => {
@@ -1181,8 +1185,8 @@ describe("record-store-orphan-revive", () => {
   //     落盘，无 .state sidecar——[U3] 直断防重锚写点已删）。
   describe("[U4a / D3b (a″)] 孤儿恢复活实例跳过：现查探针（pid 单判据）", () => {
     /** 崩溃前形态种子（事件文件在场 = 归收编入口 recoverOrphanRecords）：真实写点落
-     *  subagent-created / subagent-bound 事件（bound 携带 sessionFile 锚——活实例探针的探查
-     *  对象），主 session 落同源 v2 注册条目。 */
+     *  subagent-created 事件（携带 sessionFile 锚——[bound 事件退役] 锚并入 created；
+     *  活实例探针的探查对象），主 session 落同源 v2 注册条目。 */
     async function seedJournalOrphan(id: string): Promise<{
       sessionsDir: string;
       recordsDir: string;
@@ -1201,12 +1205,12 @@ describe("record-store-orphan-revive", () => {
         } as never,
         () => recordsDir,
       );
-      const rec = v2MakeRecord({ id, mainSessionId: "sess-orphan" });
-      await seedStore.register(rec); // subagent-created 事件 + v2 注册条目（身份 + 锚点）
       const sessionFile = path.join(sessionsDir, `${id}.jsonl`);
       fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
-      rec.sessionFile = sessionFile;
-      seedStore.reportSessionTransition(rec); // subagent-bound 事件（sessionFile 锚写入记录）
+      const rec = v2MakeRecord({ id, mainSessionId: "sess-orphan" });
+      rec.sessionFile = sessionFile; // 创建期即知锚（先于 register——与生产 createRegisteredRecord 同序）
+      await seedStore.register(rec); // subagent-created 事件（带锚）+ v2 注册条目（身份 + 锚点）
+      seedStore.reportSessionTransition(rec); // 物化锚定 manifest（bound 事件已退役，无事件追加）
       // 主 session 只落注册条目（崩溃前无终态条目）。
       v2AppendMainSessionLine(mainFile, SUBAGENT_RECORD_CUSTOM_TYPE, captured[0]?.data);
       return { sessionsDir, recordsDir, mainFile, sessionFile };
@@ -1530,7 +1534,7 @@ describe("record-store-orphan-revive", () => {
       // 空 journal（从未写入记录）。
       expect(store.adoptInterruptedRecord("sa-never-existed")).toBe("skippedMissing");
 
-      // 坏链：事件文件只有 bound 事件（created 事件损坏/缺失的残文件形态）。
+      // 坏链：事件文件只有落定事件（created 事件损坏/缺失的残文件形态）。
       fs.writeFileSync(
         subagentEventsPath(recordsDir, "sa-broken-chain"),
         `${JSON.stringify({ type: "record-journal", id: "sa-broken-chain" })}\n`,
@@ -1538,12 +1542,15 @@ describe("record-store-orphan-revive", () => {
       );
       const journal = createSubagentEventStream(() => recordsDir);
       await journal.append("sa-broken-chain", {
-        type: "subagent-bound",
+        type: "subagent-turn-ended",
         ts: Date.now(),
+        turn: 1,
+        stopReason: "completed",
+        turns: 1,
+        totalTokens: 0,
         sessionFile: "/tmp/x.jsonl",
         engine: "pi",
         engineHandle: { sessionRef: {} },
-        reopenGeneration: 0,
       });
       expect(store.adoptInterruptedRecord("sa-broken-chain")).toBe("skippedNoIdentity");
 

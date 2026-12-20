@@ -134,9 +134,9 @@ describe("register 首事件/冷路径边沿时序（事件面假体注入）", 
   }): SubagentStore {
     const store = new SubagentStore(() => "/unused-sessions");
     const fakeFace = {
-      foldOf: () => ({ identity: behavior.identityAtFold, bound: undefined, turn: undefined, reopenGeneration: undefined, turnReceipt: undefined, settled: undefined, reopened: undefined }),
+      foldOf: () => ({ identity: behavior.identityAtFold, anchor: undefined, turn: undefined, reopenGeneration: undefined, turnReceipt: undefined, settled: undefined, reopened: undefined }),
       syncCreation: behavior.syncCreation ?? (() => Promise.resolve()),
-      syncBoundEvent: vi.fn(),
+      syncAnchor: vi.fn(),
       settleViaJournal: vi.fn(),
       appendJournal: vi.fn(),
     };

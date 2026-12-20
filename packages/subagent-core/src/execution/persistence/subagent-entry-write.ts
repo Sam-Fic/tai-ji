@@ -201,7 +201,7 @@ export function buildAdoptedSettledEntry(
   stopReason: SubagentStopReason,
   now: number,
 ): SubagentSettledEntryData {
-  const bound = fold.bound;
+  const anchor = fold.anchor;
   return {
     v: SUBAGENT_RECORD_ENTRY_VERSION,
     kind: "settled",
@@ -213,9 +213,9 @@ export function buildAdoptedSettledEntry(
     totalTokens: fold.turnReceipt?.totalTokens ?? 0,
     model: undefined,
     thinkingLevel: undefined,
-    ...(bound !== undefined ? { engine: bound.engine } : {}),
-    ...(bound !== undefined ? { engineHandle: bound.engineHandle } : {}),
-    ...(bound !== undefined && bound.sessionFile !== "" ? { sessionFile: bound.sessionFile } : {}),
+    ...(anchor?.engine !== undefined ? { engine: anchor.engine } : {}),
+    ...(anchor?.engineHandle !== undefined ? { engineHandle: anchor.engineHandle } : {}),
+    ...(anchor?.sessionFile !== undefined && anchor.sessionFile !== "" ? { sessionFile: anchor.sessionFile } : {}),
   };
 }
 
@@ -260,7 +260,7 @@ export function buildAdoptedSettledEvent(
   };
 }
 
-/** 收编产物的 manifest 派生视图（derivedManifestRecord 同族形态——身份域取 created 事件、引擎域取 bound 事件、终局域取收编停因）。 */
+/** 收编产物的 manifest 派生视图（derivedManifestRecord 同族形态——身份域取 created 事件、锚域取 fold.anchor、终局域取收编停因）。 */
 export function buildAdoptedManifestProjection(
   fold: SubagentEventFoldState,
   id: string,
@@ -269,7 +269,7 @@ export function buildAdoptedManifestProjection(
 ): SubagentManifest | undefined {
   const identity = fold.identity;
   if (identity === undefined) return undefined; // 坏链检查在容器侧先行（skippedNoIdentity）
-  const bound = fold.bound;
+  const anchor = fold.anchor;
   return {
     id,
     mainSessionId: identity.mainSessionId || "",
@@ -282,11 +282,11 @@ export function buildAdoptedManifestProjection(
     stopReason,
     createdAt: identity.startedAt,
     completedAt: now,
-    ...(bound !== undefined && bound.sessionFile !== "" ? { sessionFile: bound.sessionFile } : {}),
+    ...(anchor?.sessionFile !== undefined && anchor.sessionFile !== "" ? { sessionFile: anchor.sessionFile } : {}),
     task: identity.task,
     slug: identity.slug,
-    ...(bound !== undefined ? { engine: bound.engine } : {}),
-    ...(bound !== undefined ? { engineHandle: bound.engineHandle } : {}),
+    ...(anchor?.engine !== undefined ? { engine: anchor.engine } : {}),
+    ...(anchor?.engineHandle !== undefined ? { engineHandle: anchor.engineHandle } : {}),
     // [H2 W1 / D3 缺陷五] 来源身份与覆盖记录随收编派生视图下行（identity created 事件承载
     // 身份、fold 承载覆盖——收编的 workflow 成员对 run 级查询保持可见）。
     ...(identity.origin === "workflow" ? { origin: "workflow" as const } : {}),
@@ -308,8 +308,43 @@ export function buildAdoptedManifestProjection(
   };
 }
 
-// ── [W1 / D3] 事件载荷构造与引擎域签名（subagent-created/bound/settled——容器写
+// ── [W1 / D3] 事件载荷构造与锚字段（subagent-created/turn-ended/settled——容器写
 // ── 点的载荷构造半边；幂等判定与 append 编排留在容器）──────────────
+
+/**
+ * 事件载荷的引擎锚字段（[bound 事件退役 2026-12-20] 锚信息并进其他事件）：
+ * `created`（创建期已知的锚——pi 常规派发 sessionFile 发起即知）与 `turn-ended` /
+ * `settled`（晚知锚——fork 运行中发现 / zcode 回合末回填 / 取消前锚提升）共用
+ * 本单源，避免锚字段写读两侧漂移。sessionFile 仅已知时落键（缺席 = 未知）；
+ * engine 恒落归一值（缺省 pi）。
+ */
+export function anchorFieldsOf(record: SubagentState): {
+  sessionFile?: string;
+  engine: string;
+  engineHandle?: SubagentState["engineHandle"];
+} {
+  return {
+    ...(record.sessionFile !== undefined ? { sessionFile: record.sessionFile } : {}),
+    // 写侧同源裁决：损坏子代理（有锚无 engine）不得被写成 engine='pi'——那是把
+    // 读数损坏固化成合法词形；正常 pi 子代理仍按缺省写 pi。
+    engine: resolveEngineRouteId(record, record.id),
+    ...(record.engineHandle !== undefined ? { engineHandle: record.engineHandle } : {}),
+  };
+}
+
+/**
+ * 引擎锚签名（reportSessionTransition 写点派生视图物化的去重键）。归一形态：
+ * engine 缺省 pi、engineHandle 缺省空 sessionRef 桶（避免「子代理缺省 undefined vs
+ * 归一值」伪差异把每次过程 transition 都误判为锚变化）。**世代不参与签名**——世代
+ * 递增由 subagent-reopened 事件单点承载。
+ * [Batch C-8] engineHandle.poolKey 字段删除（恒 'shared'；旧事件的 poolKey 键读侧
+ * 忽略——签名只比新形状归一值）。
+ */
+export function anchorSignatureOf(record: SubagentState): string {
+  const normEngine = record.engine ?? "pi";
+  const normHandle = record.engineHandle ?? { sessionRef: {} };
+  return JSON.stringify([record.sessionFile ?? "", normEngine, normHandle]);
+}
 
 /** subagent-created 事件载荷（register 写点——D3 表行 1 身份域全量）。 */
 export function buildCreatedEventPayload(
@@ -331,54 +366,17 @@ export function buildCreatedEventPayload(
     ...(record.parentSubagentId !== undefined ? { parentSubagentId: record.parentSubagentId } : {}),
     depth: record.depth,
     startedAt: record.startedAt,
+    // [bound 事件退役 2026-12-20] 引擎锚并入创建事件（创建期已知的 sessionFile /
+    // engine / engineHandle——pi 常规派发发起即知）；fork / zcode 等晚知锚缺席，
+    // 由 turn-ended / settled 携带。
+    ...anchorFieldsOf(record),
+    reopenGeneration: record.reopenGeneration ?? 0,
     // 事件流自承载绑定侧的独有字段（.binding 退场的前置）：模型/档位/worktree
     // 在创建期已知，写入本事件；缺省不落键（undefined = 未指定语义）。
     ...(record.model !== undefined ? { model: record.model } : {}),
     ...(record.modelSource !== undefined ? { modelSource: record.modelSource } : {}),
     ...(record.thinkingLevel !== undefined ? { thinkingLevel: record.thinkingLevel } : {}),
     ...(record.hadWorktree === true ? { worktree: true } : {}),
-  };
-}
-
-/**
- * 引擎域签名对比（reportSessionTransition 写点——D3 表行 2）。归一形态：pi 子代理
- * 的 engineHandle 缺省 = 空 sessionRef 桶（写入与对比共用同一归一，避免「子代理
- * 缺省 undefined vs 写入归一值」的伪差异把每次过程 transition 都误判为引擎域变化，
- * 事件流随高频调用放大）。签名三元组 = sessionFile/engine/engineHandle；**世代
- * 不参与签名**——世代递增由 subagent-reopened 事件单点承载（D3 表行 6），reopen 后
- * 的 transition 再落 bound 事件会重复表达同一迁移。
- * [Batch C-8] engineHandle.poolKey 字段删除（恒 'shared'；旧 bound 事件的 poolKey 键
- * 读侧忽略——签名对比只比新形状归一值）。
- */
-export function isBoundSignatureUnchanged(
-  bound: { sessionFile: string; engine: string; engineHandle: { sessionRef: Record<string, string>; eventsPath?: string } } | undefined,
-  sessionFile: string | undefined,
-  engine: string | undefined,
-  engineHandle: SubagentState["engineHandle"],
-): boolean {
-  if (bound === undefined) return false;
-  const normEngine = engine ?? "pi";
-  const normHandle = engineHandle ?? { sessionRef: {} };
-  return (
-    bound.sessionFile === (sessionFile ?? "") &&
-    bound.engine === normEngine &&
-    JSON.stringify(bound.engineHandle) === JSON.stringify(normHandle)
-  );
-}
-
-/** subagent-bound 事件载荷（spawn 回填——引擎域归一形态同签名对比）。 */
-export function buildBoundEventPayload(
-  record: SubagentState,
-): SubagentEventInput {
-  return {
-    type: "subagent-bound",
-    ts: Date.now(),
-    sessionFile: record.sessionFile ?? "",
-    // 写侧同源裁决：损坏子代理（有锚无 engine）不得被写成 engine='pi'——那是把
-    // 读数损坏固化成合法词形；正常 pi 子代理仍按缺省写 pi。
-    engine: resolveEngineRouteId(record, record.id),
-    engineHandle: record.engineHandle ?? { sessionRef: {} },
-    reopenGeneration: record.reopenGeneration ?? 0,
   };
 }
 
@@ -396,6 +394,9 @@ export function buildSettledEventPayload(
     endedAt,
     turns: record.turnCount,
     totalTokens: record.totalTokens,
+    // [bound 事件退役 2026-12-20] 晚知锚随终局事件落盘（取消 / 中断不经
+    // turn-ended 直接 settleSession 的路径由此保留会话锚）。
+    ...anchorFieldsOf(record),
     ...(summarizeResultForJournal(record.result) !== undefined
       ? { resultSummary: summarizeResultForJournal(record.result) }
       : {}),

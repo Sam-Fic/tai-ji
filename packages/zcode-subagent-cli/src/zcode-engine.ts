@@ -19,9 +19,9 @@
 //     隔离库绝对路径，读侧（本文件 read + session-view-service）按
 //     zcodeDbPathAllowlist 封闭白名单放行（宿主路径仅存量兼容）。原「GUI 会话列表
 //     可见 headless 会话」已接受代价随之撤销。
-//   - journal 分组 key 固定 'shared'（SDK SHARED_POOL_KEY——[池抽象降级 2026-09-13]
-//     poolKey 协议范围已删，值仅承载 journal 落盘路径与存量子代理兼容）：journal 落
-//     engineDataDir/engines/zcode/shared/journal-<subagentId>.jsonl。
+//   - 存量池时代分组 key 固定 'shared'（SDK SHARED_POOL_KEY——[池抽象降级 2026-09-13]
+//     poolKey 协议范围已删）：[引擎 journal 退役] 写侧已停，仅剩 read 旧相对 dbPath
+//     的锚定分支（池时代存量子代理兼容）。
 //
 // run 错误语义（设计 §3.3.5）：
 //   ① prepare 期错误（credential_missing / model_not_available）在进程创建前
@@ -38,7 +38,7 @@
 //
 // schema 仿真接线（D4 emulated 侧）：common/schema-emulation.ts——prompt 拼仿真段、
 // 终态后三级容错提取 + ajv 校验、失败强化重试一次、仍失败报 schema_emulation_failed。
-// read 第②级 journal 降级已接线（common/journal-replay 复用 live reducer）。
+// read 降级链：①sqlite 原生读取 → outcome-only（②级 journal 重放已随引擎 journal 退役删除）。
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -51,7 +51,6 @@ import {
   resolvePoolDir,
   SHARED_POOL_KEY,
 } from "@zhushanwen/subagent-engine-sdk";
-import { replayJournalToSessionView } from "./journal-io.ts";
 import type {
   AgentEvent,
   AgentOutcome,
@@ -127,7 +126,7 @@ const OFF_FAMILY_THINKING_LEVELS: ReadonlySet<string> = new Set(["off", "minimal
 /** ZcodeEngine 构造依赖（全部可注入——测试不依赖真机 CLI/真凭据）。 */
 export interface ZcodeEngineDeps {
   /**
-   * 引擎数据目录（journal 分组根 <dir>/engines/zcode/shared/ 与 stderr 日志落点）。
+   * 引擎数据目录（<dir>/engines/zcode 数据根与 stderr 日志落点）。
    * 来源通道（宿主 dataDir）见 registration.ts 缺省解析。
    */
   engineDataDir: () => string;
@@ -336,7 +335,7 @@ export class ZcodeEngine implements EnginePort {
    * 校验失败时仍进 schema 重试（末次 attempt 语义，schema 重试编排保持现状不动）。
    *
    * 重试轮是独立会话的独立 LLM 调用：token 计入 outcome.usage 总量；事件范围
-   * text_delta 按实际流出（含失败轮——journal 记录真实流水），message_end/turn_end
+   * text_delta 按实际流出（含失败轮——事件流水如实反映失败尝试），message_end/turn_end
    * 只在最终轮终态后合成（不变量 2/5）。
    */
   private async runAppServerAttemptsWithRetry(
@@ -439,7 +438,7 @@ export class ZcodeEngine implements EnginePort {
       onThinkingDelta: (delta) => ctx.onEvent?.({ type: "thinking_delta", delta }),
       // [PR3] 工具执行期活性：非终态非增量的 session/event 帧（tool.updated progress
       // 等，真机探针实证每 ~1s 一帧）→ activity 事件（零载荷纯活性信号——宿主无进展
-      // 守护对任何事件类型刷新；reducer no-op、不落 journal）。zcode 引擎声明
+      // 守护对任何事件类型刷新；reducer no-op）。zcode 引擎声明
       // conversation:"cold"（续聊 = session-store 冷恢复重建 + 新 run + resume 锚点，
       // 无热 steering/chat 域接线），run 域是唯一发射点。
       onActivity: () => ctx.onEvent?.({ type: "activity" }),
@@ -799,7 +798,7 @@ export class ZcodeEngine implements EnginePort {
         emit({ type: "error", message: outcome.error });
       }
     }
-    // coarse 事件（不变量 5：事件 emit 完成先于 run resolve——journal 完整性）
+    // coarse 事件（不变量 5：事件 emit 完成先于 run resolve——live 转发时序）
     for (const ev of synthesizeCoarseEvents(payload.response, payload.usage)) emit(ev);
   }
 
@@ -869,17 +868,15 @@ export class ZcodeEngine implements EnginePort {
   }
 
   /**
-   * D6 read 三级降级：①sqlite 原生读取 → ②宿主 event journal 重放（对齐点①接线：
-   * replayJournalToSessionView 复用 live reducer，重放等价性见 §3.3.6）→ ③outcome-only。
-   * sessionId 缺失（解析失败的 run 无法定位 session）跳过①级；②级依赖
-   * handle.eventsPath（宿主 run 后回填）。dbPath：新 handle 恒为隔离库绝对路径
+   * read 两级降级：①sqlite 原生读取 → outcome-only（②级宿主 event journal 重放
+   * 已随引擎 journal 退役删除）。sessionId 缺失（解析失败的 run 无法定位 session）
+   * 跳过①级直接落 outcome-only。dbPath：新 handle 恒为隔离库绝对路径
    * （zcodeSessionDbPath(engineDataDir)，tier1 白名单集合见方法体——宿主路径仅
    * 「共享 HOME 时代」存量兼容）；旧子代理（池时代）的相对路径仍按池目录锚定
-   * 解析（read 兼容旧数据，池目录不存在时自然落②级 journal 降级）。[池抽象降级
+   * 解析（read 兼容旧数据，池目录不存在时自然落 outcome-only）。[池抽象降级
    * 2026-09-13] 锚定 key 用常量 SHARED_POOL_KEY 承载——协议范围 poolKey 已删，池
    * 时代真实池 key 不再随 handle 传输；若旧子代理的池目录恰为 shared 布局则①级
-   * 仍可达，其余池 key 的旧子代理直接走②级 journal 降级（30 天 TTL 同尺度衰减，
-   * 行为安全）。
+   * 仍可达，其余池 key 的旧子代理直接落 outcome-only。
    */
   async read(handle: EngineHandle): Promise<SessionView> {
     if (handle.data.engineId !== ZCODE_ENGINE_ID) {
@@ -892,14 +889,14 @@ export class ZcodeEngine implements EnginePort {
       // 协议 read 复用本方法同一判定结果，W11 后唯①级放行点）：handle/
       // 子代理来自 append-only JSONL（不可信来源），仅放行 zcodeDbPathAllowlist
       // 集合内精确匹配（隔离库现役 + 宿主库存量兼容；dataDir 与写侧 handle 回填
-      // 同源 deps.engineDataDir），其余绝对路径拒绝 ①级 sqlite 读取、降 journal
-      // 重放——防任意文件读
+      // 同源 deps.engineDataDir），其余绝对路径拒绝 ①级 sqlite 读取（落 outcome-only）
+      // ——防任意文件读
       let dbPath: string | undefined;
       if (path.isAbsolute(dbPathRaw)) {
         if (zcodeDbPathAllowlist(this.deps.engineDataDir()).includes(dbPathRaw)) {
           dbPath = dbPathRaw;
         } else {
-          logger.warn("[zcode-engine] record dbPath 非白名单 db 绝对路径，拒绝 ①级读取降 journal", {
+          logger.warn("[zcode-engine] record dbPath 非白名单 db 绝对路径，拒绝 ①级读取（落 outcome-only）", {
             dbPath: dbPathRaw,
           });
         }
@@ -907,7 +904,7 @@ export class ZcodeEngine implements EnginePort {
         // 相对路径（池时代旧子代理）分支：dbPathRaw 同样来自 append-only JSONL
         // （不可信来源），含 `..` 段可经 join 归一化逃逸池目录、绕过绝对路径分支的
         // 封闭白名单——join 后 resolve 归一化并做池目录前缀包含性校验，越界按非
-        // 白名单同款 warn + 拒绝 ①级、降 journal（防任意文件读的检查缺口补齐）。
+        // 白名单同款 warn + 拒绝 ①级（防任意文件读的检查缺口补齐）。
         const poolDir = path.resolve(
           resolvePoolDir(this.deps.engineDataDir(), ZCODE_ENGINE_ID, SHARED_POOL_KEY),
         );
@@ -915,7 +912,7 @@ export class ZcodeEngine implements EnginePort {
         if (resolved.startsWith(poolDir + path.sep)) {
           dbPath = resolved;
         } else {
-          logger.warn("[zcode-engine] record dbPath 相对路径逃逸池目录，拒绝 ①级读取降 journal", {
+          logger.warn("[zcode-engine] record dbPath 相对路径逃逸池目录，拒绝 ①级读取（落 outcome-only）", {
             dbPath: dbPathRaw,
           });
         }
@@ -924,7 +921,7 @@ export class ZcodeEngine implements EnginePort {
         try {
           return await readZcodeSessionView(dbPath, sessionId);
         } catch (err) {
-          logger.warn("[zcode-engine] native session read failed, degrade to journal replay", {
+          logger.warn("[zcode-engine] native session read failed, degrade to outcome-only", {
             dbPath,
             sessionId,
             reason: toErrorMessage(err),
@@ -932,9 +929,6 @@ export class ZcodeEngine implements EnginePort {
         }
       }
     }
-    // ②级：journal 重放（eventsPath 缺省 / 文件不存在 / 无事件 → undefined 落③级）
-    const journaled = replayJournalToSessionView(handle, ZCODE_ENGINE_ID);
-    if (journaled !== undefined) return journaled;
     return { engineId: ZCODE_ENGINE_ID, turns: [], source: "outcome-only" };
   }
 

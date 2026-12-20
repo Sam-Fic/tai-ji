@@ -13,7 +13,7 @@
 // 壳装配闭包指 run-orchestration 实例方法）。
 //
 // 单一职责：workflow 脚本 agent() 派发链（H2 W2 八步迁移的 service 侧承接）——
-// AgentCallOpts 进站映射、引擎路由 + 预检、origin:"workflow" 子代理注册、journal /
+// AgentCallOpts 进站映射、引擎路由 + 预检、origin:"workflow" 子代理注册、事件转发 /
 // no-progress 守护 / signal 合流 / spawned-children 治理、D7 成功即终态化。与手动
 // subagent 共享的编排原语（池槽 / 终态收尾）经 deps 回调回流 RunOrchestration。
 //
@@ -28,7 +28,6 @@
 
 import { getLogger } from "../../core/logger.ts";
 
-import { SHARED_POOL_KEY } from "@zhushanwen/subagent-engine-sdk";
 import { isNoAskActive } from "@zhushanwen/extension-protocol";
 
 import type { AgentResult as WorkflowAgentResult, AgentCallOpts } from "../../shared/agent-call-types.ts";
@@ -63,7 +62,6 @@ import { resumeAnchorOf } from "../assembly/conversation-continuation.ts";
 import { mapToWorkflowAgentResult } from "../assembly/agent-result-mapper.ts";
 import { updateFromEvent } from "../persistence/subagent-execution.ts";
 import { assertTaskShapeSupported } from "../engine/common/capability-gate.ts";
-import { wireEventJournal } from "../engine/common/event-journal-wiring.ts";
 import type { ExecutionNestingContext } from "../engine/common/nesting-guard.ts";
 import { identityEnvelopeOf } from "../engine/port.ts";
 import type { EnginePort, EngineRunContext } from "../engine/port.ts";
@@ -254,7 +252,7 @@ export class WorkflowDispatch {
    * §3.5 / G1 等同语义）：workflow 脚本 agent() 经 pump 薄转调进此（W3 接线；本
    * 单元入口就位，测试直接调用），与手动 subagent 同一 service 编排——共享池
    * （DefaultConcurrencyPool）、子代理注册进 store（origin:"workflow" +
-   * parentRunId）、journal / no-progress 守护 / spawned-children 治理、终态收尾
+   * parentRunId）、事件转发 / spawned-children 治理、终态收尾
    * （D7 成功即终态化）。编排接管自 SAR.run 八步迁移（W4 已掏空 SAR.run 为纯转调
    * ffbe595c5，
    * ctxModel 孪生检查按清单放弃——resolveIdentity 已有 model 解析，禁止双轨）。
@@ -744,8 +742,7 @@ export class WorkflowDispatch {
   /**
    * executeWorkflowAgent 的执行核（acquire 后主体 + finally 回收）。八步迁移 ④⑤⑥⑦
    * 的落点：
-   *   ④ journal 接线（wireEventJournal 单点；subagentId = record.id——真实子代理在
-   *      store，不再用 SAR 的占位 id）；
+   *   ④ 事件转发（observedEvent 单点；subagentId = record.id——真实子代理在 store）；
    *   ⑤ run 级 signal 直通（原 mergeRunSignals 的 timeoutMs 墙钟合流已删）；
    *   ⑥ spawned-children 注册（dispose killAll 收割兜底，键 = record.id——dispose
    *      通道按进程组终止整组的语义保留，宿主停机/引擎退役场景触发）。
@@ -790,25 +787,20 @@ export class WorkflowDispatch {
       acquired = true;
     }
 
-    const journal = wireEventJournal({ engineId: engine.id, subagentId: record.id, forwardEvents: onEvent });
     // run 级 signal 直通（原 mergeRunSignals 的 timeoutMs 墙钟合流已随 run 域墙钟
     // 机制删除——外部 signal 是唯一 abort 源；缺省恒新 controller 零信号）。
     const runSignalSignal = signal ?? new AbortController().signal;
     try {
-      const journalOnEvent = journal.onEvent;
       const observedEvent = (event: AgentEvent): void => {
-        // [D5] armed 回执的登记消费点已随占位事件删除（占位形态协议版落地前无
-        // 生产写入方——词表无死成员裁决；宿主等待门 remote-engine 的消费方不受
-        // 影响，journal 取证通道不再接收回执）。
         // [H2 A3 修复] live reducer 喂入恢复：W3 删 inproc pi 引擎时，原
         // engines/pi/session-runner.ts agentEvent 出口的 updateFromEvent(子代理, event)
         // 一并消失，协议化 service 侧未重建——record.turns/totalTokens 在 live 通路
         // 零喂入，终态 entry 落盘同为 0（Gate B A3：workflow agent 实际消耗 LLM 而
-        // 子代理恒 0）。此处恢复 workflow 域喂入：reducer 与 journal-replay /
-        // session-view-service 重放路径同源（C5 守护），live ≡ replay 构造性成立；
-        // 事件序 = 引擎协议事件序，message_end(usage) 携带 token 增量。
+        // 子代理恒 0）。此处恢复 workflow 域喂入：reducer 与 SDK journal-replay 的
+        // updateFromEvent 同源，live ≡ replay 构造性成立；事件序 = 引擎协议事件序，
+        // message_end(usage) 携带 token 增量。
         updateFromEvent(record, event);
-        journalOnEvent(event);
+        onEvent?.(event);
       };
 
       // [subagent-model-switch §7.4 P9 窗口封住] taskSpec 组装点二次咨询覆盖记录：
@@ -829,13 +821,8 @@ export class WorkflowDispatch {
       );
       const taskSpec = this.buildTaskSpec(opts, engine, record, effectiveResolved);
       const { handle, outcome } = await engine.run(taskSpec, runCtx);
-      journal.backfillHandle(handle);
       record.engineHandle = {
         sessionRef: handle.data.sessionRef,
-        // 持久化形状保留字段（subagent-store 读侧检查要求非空）；恒 'shared'——
-        // [池抽象降级 2026-09-13] 协议范围 poolKey 已删，无引擎侧实际值。
-        // [Batch C-8] poolKey 字段删除（恒 'shared'；wire/journal 旧键读侧忽略）。
-        eventsPath: journal.path,
       };
       const result = this.deps.outcomeToAgentResult(record, outcome);
       // D7 收尾（origin 分支在 settleOneShotTurn 函数顶部；aborted 判外部 signal）。
@@ -854,10 +841,9 @@ export class WorkflowDispatch {
       // [conformance MF-6] 失败路径同样透传子代理 id（GUI 对失败成员的详情入口同链）。
       return mapToWorkflowAgentResult(failed, record.id);
     } finally {
-      // 归还池槽与 journal 收尾（SAR 同序）。内构 stream 的 widget
-      // 清除（dispose）同经 releaseTurnResources 回收。
+      // 归还池槽（SAR 同序）。内构 stream 的 widget 清除（dispose）同经
+      // releaseTurnResources 回收。
       this.deps.releaseTurnResources(record, pooled && acquired, effectiveStream);
-      await journal.close();
     }
   }
 }

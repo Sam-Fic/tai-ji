@@ -27,7 +27,6 @@ import { ExtensionLogPiCanvasContract as Contract27 } from "./pi-canvas__log"
 import { ExtensionLogPiDeliveryPortContract as Contract28 } from "./pi-delivery-port__log"
 import { ExtensionLogPiEngineCliContract as Contract29 } from "./pi-engine-cli__log"
 import { ExtensionLogPiEngineQueryContract as Contract30 } from "./pi-engine-query__log"
-import { ExtensionLogPiEngineReadFallbackContract as Contract31 } from "./pi-engine/read-fallback__log"
 import { ExtensionLogPiEngineContract as Contract32 } from "./pi-engine__log"
 import { ExtensionLogPiExecSkillsContract as Contract33 } from "./pi-exec-skills__log"
 import { ExtensionLogPiHostRunStoreContract as Contract34 } from "./pi-host-run-store__log"
@@ -125,7 +124,6 @@ export const CONTRACTS = {
   'pi-delivery-port:log': { ...Contract28, id: 'pi-delivery-port:log' },
   'pi-engine-cli:log': { ...Contract29, id: 'pi-engine-cli:log' },
   'pi-engine-query:log': { ...Contract30, id: 'pi-engine-query:log' },
-  'pi-engine/read-fallback:log': { ...Contract31, id: 'pi-engine/read-fallback:log' },
   'pi-engine:log': { ...Contract32, id: 'pi-engine:log' },
   'pi-exec-skills:log': { ...Contract33, id: 'pi-exec-skills:log' },
   'pi-host-run-store:log': { ...Contract34, id: 'pi-host-run-store:log' },

@@ -58,12 +58,12 @@ export interface SubagentManifest {
   engine?: string;
   /**
    * [U8 / B-restart] 引擎自描述定位符（与 SubagentView.engineHandle 同形）：
-   * sessionRef 整体透传不枚举内部键（zcode = { sessionId, dbPath }）、eventsPath
-   * 绝对路径。zcode 子代理重启续聊的锚恢复数据源之一
+   * sessionRef 整体透传不枚举内部键（zcode = { sessionId, dbPath }）。
+   * zcode 子代理重启续聊的锚恢复数据源之一
    * （entry engineHandle.sessionRef 为主，本字段为 manifest 孤儿兜底）。
-   * [Batch C-8] poolKey 字段删除（恒 'shared'；存量 manifest 的 poolKey 键读侧忽略）。
+   * [引擎 journal 退役] eventsPath 字段删除。
    */
-  engineHandle?: { sessionRef: Record<string, string>; eventsPath?: string };
+  engineHandle?: { sessionRef: Record<string, string> };
   /**
    * [H2 W1 / D3 缺陷五] 来源身份三字段（与 SubagentView 同名同形——origin/parentRunId/
    * stepIndex）。manifest 源派生视图（manifestToSubagent）缺 parentRunId 时，workflow 成员
@@ -404,18 +404,19 @@ export class ManifestStore {
 }
 
 // ============================================================
-// [W1 / D2 决策 9] subagent-bound 落盘写侧（子代理域）
+// [W1 / D2 决策 9] 锚定 manifest 落盘写侧（子代理域）
 // ============================================================
 
 /**
- * subagent-bound 时落盘一次 running manifest（spawn 回填点，引擎身份已知）。
+ * 锚定就绪时落盘一次 running manifest（锚回填点，引擎身份已知）。
  *
  * 为什么需要：运行中 zcode 子代理的 sa-id 读取锚定（session-reader 第一层
  * zcode manifest 定点直读需要 engine + sessionRef 双键）在 v1 时代完全依赖过程
  * entry 快照（回合结束 reportSessionTransition 携带 engineHandle）——W1 停写过程
- * entry 后该窗口无锚。修复 = subagent-bound（spawn 回填）落盘一次 status=running
+ * entry 后该窗口无锚。修复 = 锚回填（reportSessionTransition）落盘一次 status=running
  * 的 manifest，zcode 运行窗口锚定经既有第一层直读命中（零新增介质、「两条条目」
- * 口径保持——manifest 是落盘派生视图不是条目）。
+ * 口径保持——manifest 是落盘派生视图不是条目）。[bound 事件退役 2026-12-20]
+ * 事件面的锚字段改由 created / turn-ended / settled 携带；本落盘面不变。
  *
  * 锚定就绪检查（session-reader 孤儿判定的前提不变量「manifest 写点时
  * sessionFile 必已在盘」，discovery/subagents.ts 头注）：无检查的 bound 落盘会把

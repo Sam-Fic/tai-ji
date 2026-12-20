@@ -401,13 +401,11 @@ export interface SubagentState { // oe-exempt:20260930:framework:内存执行控
   /**
    * 引擎自描述定位符（U2：非 pi run resolve 后回填、终态迁移落 entry 前——run 前
    * 缺省不可用）。sessionRef 整体透传（失败终态 sessionId 缺失时仍回填已有部分，
-   * 读侧①级降②级的防御形态）；eventsPath 为 retarget 后实际落盘路径。pi 分支不
-   * 回填（sessionFile 即定位符）。持久化经 subagent-record entry。
+   * 读侧降 outcome-only 的防御形态）。pi 分支不回填（sessionFile 即定位符）。
+   * 持久化经 subagent-record entry。
    */
-  // [Batch C-8 删除] engineHandle.poolKey 字段删除：池抽象退役后恒 'shared'（SDK
-  // SHARED_POOL_KEY），journal 固定落 engines/<engineId>/shared/（磁盘布局字节不变）；
-  // 存量磁盘 engineHandle 的 poolKey 键读侧自然忽略（多余 JSON 键无害）。
-  engineHandle?: { sessionRef: Record<string, string>; eventsPath?: string };
+  // [引擎 journal 退役] eventsPath 字段删除（旧磁盘记录的多余键读侧自然忽略）。
+  engineHandle?: { sessionRef: Record<string, string> };
   // [modeless 波3·已删除字段] collectMode 随「collect = 派发时路由选项」语义消亡：
   // sync 批成员身份 = collectCoordinator 登记态（executeViaEngine 派发时点注册），
   // 非子代理身份；旧 entry 残留键读侧自然忽略，零迁移。

@@ -8,11 +8,11 @@
 //
 //   ① live 路径   = createSubagentState（core 活体容器）+ updateFromEvent 逐事件累积
 //   ② fold 路径   = createReplayRecord（SDK 重放容器）+ SDK updateFromEvent 逐事件 fold
-//   ③ 端到端投影  = eventsToSessionView（journal 重放出口）≡ live 子代理经
-//                   toReplayedTurn / aggregateUsage 的同一投影
 //
-// ①② 逐字段等价锁「容器形状无关」（SubagentState ⊇ ReplayRecordView 可互换）；
-// ③ 锁 journal 重放出口与内存单源的派生一致（rebuild/冷读链的行为前提）。
+// ①② 逐字段等价锁「容器形状无关」（SubagentState ⊇ ReplayRecordView 可互换）。
+// [引擎 journal 退役] 原③端到端投影断言（eventsToSessionView ≡ live 投影）随②级
+// 重放链删除；live ≡ reload 的等价保障由 record 域事件流 fold 链（本文件①②）与
+// apply-entry-equivalence 族继续承载。
 //
 // 覆盖口径：文本/思考增量、toolCall 配对（含 tool_end 无 start 的幽灵兜底）、isError
 // 状态位、turn_end 结束与计数、message_end 的 usage 归一与 totalTokens、error 只追加
@@ -21,10 +21,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  aggregateUsage,
   createReplayRecord,
-  eventsToSessionView,
-  toReplayedTurn,
   updateFromEvent as sdkUpdateFromEvent,
 } from "@zhushanwen/subagent-engine-sdk";
 import type { ReplayRecordView } from "@zhushanwen/subagent-engine-sdk";
@@ -79,14 +76,6 @@ function expectSameState(core: SubagentState, fold: ReplayRecordView): void {
   expect(fold.errors).toEqual(core.errors);
 }
 
-/** 端到端：eventsToSessionView（journal fold 出口）≡ live 子代理的同一投影。 */
-function expectFoldProjectionParity(events: readonly AgentEvent[], core: SubagentState): void {
-  const view = eventsToSessionView(events, "pi", "sess-parity");
-  expect(view.source).toBe("journal");
-  expect(view.turns).toEqual(core.turns.map(toReplayedTurn));
-  expect(view.usage).toEqual(aggregateUsage(core.turns));
-}
-
 const FULL_SEQUENCE: AgentEvent[] = [
   { type: "text_delta", delta: "hel" },
   { type: "text_delta", delta: "lo" },
@@ -105,10 +94,9 @@ const FULL_SEQUENCE: AgentEvent[] = [
 ];
 
 describe("reducer 合一等价（事件流 fold ≡ 内存单源）", () => {
-  it("完整事件序列 live 与 fold 逐字段等价 + journal 投影等价", () => {
+  it("完整事件序列 live 与 fold 逐字段等价", () => {
     const { core, fold } = runBoth(FULL_SEQUENCE);
     expectSameState(core, fold);
-    expectFoldProjectionParity(FULL_SEQUENCE, core);
   });
 
   it("分段断言：文本与思考增量累积等价", () => {

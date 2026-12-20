@@ -17,14 +17,13 @@
 
 /**
  * 子代理携带的引擎 handle 消费方（EngineHandleData 的结构子集，双端契约不变）：
- * eventsPath 绝对路径；sessionRef 内 dbPath 相对池目录 / 绝对路径均可。
+ * sessionRef 内 dbPath 相对池目录 / 绝对路径均可。
  * [Batch C-8] poolKey 字段删除（恒 'shared'；旧 handle 的 poolKey 键读侧忽略）。
+ * [引擎 journal 退役] eventsPath 字段删除（旧 handle 的 eventsPath 键读侧忽略）。
  */
 export interface EngineHandleView {
   /** 引擎自定义定位符（zcode = { sessionId, dbPath }）。 */
   sessionRef: Record<string, string>;
-  /** journal 绝对路径（②级数据源；读前校验 engines 根前缀白名单）。 */
-  eventsPath?: string;
 }
 
 /**
@@ -102,8 +101,8 @@ function isPlainRecord(v: unknown): v is Record<string, unknown> {
  * 维度分叉：extractor 整体拒绝、history 侧逐键过滤——收敛选整体拒绝，坏形状不进
  * 子代理，读侧按缺 handle 降级 outcome-only，两侧行为范围等价落点都是降级）：
  * - sessionRef 非 plain object 或含非 string 值 → undefined（整体拒绝）
- * - eventsPath 可选 string（空串视为缺省）
  * [Batch C-8] poolKey 检查删除（恒 'shared'；旧 handle 的 poolKey 键读侧忽略）。
+ * [引擎 journal 退役] eventsPath 解析删除（旧 handle 的多余键结构化忽略）。
  */
 export function parseEngineHandle(raw: unknown): EngineHandleView | undefined {
   if (!isPlainRecord(raw)) return undefined;
@@ -113,10 +112,5 @@ export function parseEngineHandle(raw: unknown): EngineHandleView | undefined {
     if (typeof value !== "string") return undefined;
     sessionRef[key] = value;
   }
-  const eventsPath =
-    typeof raw.eventsPath === "string" && raw.eventsPath.length > 0 ? raw.eventsPath : undefined;
-  return {
-    sessionRef,
-    ...(eventsPath !== undefined ? { eventsPath } : {}),
-  };
+  return { sessionRef };
 }

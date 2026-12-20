@@ -23,7 +23,7 @@ const ajv = new Ajv({ strict: false });
 const validateSessionParams = ajv.compile(runSessionParamsSchema);
 const validateRequestFrame = ajv.compile(requestFrameSchema);
 
-/** 合法会话形态参数样本（首轮无锚点 / 冷续带锚点 / 含 eventsPath）。 */
+/** 合法会话形态参数样本（首轮无锚点 / 冷续带锚点）。 */
 const sessionParamsSamples = [
   { subagentId: "rec-1" },
   {
@@ -35,8 +35,7 @@ const sessionParamsSamples = [
   {
     subagentId: "rec-9",
     resume: {
-      sessionRef: { sessionFile: "/data/sessions/b.jsonl" },
-      eventsPath: "/data/journals/b.ndjson",
+      sessionRef: { sessionFile: "/data/sessions/b.jsonl", subagentId: "rec-9" },
     },
   },
 ] as const;
@@ -46,7 +45,7 @@ const sessionParamsSamples = [
 // ============================================================
 
 describe("run.params.resume：schema 校验通过（H1 U6 唯一会话形态键）", () => {
-  it("resume 载荷全形态过 runSessionParamsSchema（首轮无锚点 / 冷续带锚点 / 含 eventsPath）", () => {
+  it("resume 载荷全形态过 runSessionParamsSchema（首轮无锚点 / 冷续带锚点）", () => {
     for (const sample of sessionParamsSamples) {
       expect(validateSessionParams(structuredClone(sample)), JSON.stringify(sample)).toBe(true);
     }
@@ -110,19 +109,20 @@ describe("非法 resume 载荷拒绝（runSessionParamsSchema 负向全集）", 
     ).toBe(false);
   });
 
-  it("sessionRef 值非字符串 / eventsPath 非字符串", () => {
+  it("sessionRef 值非字符串；已退役 eventsPath 键拒绝", () => {
     expect(
       validateSessionParams({
         subagentId: "r",
         resume: { sessionRef: { sessionFile: 123 } },
       }),
     ).toBe(false);
+    // [引擎 journal 退役] ResumeAnchor.eventsPath 已删（additionalProperties:false 拒绝旧键）
     expect(
       validateSessionParams({
         subagentId: "r",
         resume: {
           sessionRef: { sessionFile: "/s/a.jsonl" },
-          eventsPath: 42,
+          eventsPath: "/j",
         },
       }),
     ).toBe(false);

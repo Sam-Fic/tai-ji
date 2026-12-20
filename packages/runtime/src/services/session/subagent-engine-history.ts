@@ -8,12 +8,13 @@
  * [W8 起] runtime 成为协议客户端（D9 反转：runtime 不再 import 引擎实现直读）：
  * 三级发现（TAIJI_AGENT_ENGINE_ROOTS + node 解析 + config.json；engines.json 仅 GUI
  * 派生视图不作发现源）装载 cli descriptor → 按需 spawn 引擎 CLI 调协议 read（idle 复用
- * 5min，回收层 dispose 上界 3s 超时即杀）→ 失败降②级 journal（降级 warn 留痕；
+ * 5min，回收层 dispose 上界 3s 超时即杀）→ 失败降 outcome-only（降级 warn 留痕；
  * SessionView.source 契约是 GUI 标注数据源，字段透出归 GUI 消费方）。
+ * [引擎 journal 退役] 原②级 journal 降级已删，降级链两级：协议 read → outcome-only。
  *
  * 接线形态：runtime 把「协议 read」注册为引擎原生 reader（registerNativeSessionReader，
  * 覆盖 core 内建 zcode reader——仅本进程，pi 扩展宿主进程不受影响），core
- * readSubagentHistoryMessages 的三级降级链与 SessionView → HistoryMessage 派生
+ * readSubagentHistoryMessages 的两级降级链与 SessionView → HistoryMessage 派生
  * 原样复用，runtime 零派生代码。
  *
  * 实例管理（设计 §3.6「runtime 侧引擎进程的生命周期」）：
@@ -124,22 +125,22 @@ function ensureProtocolEntry(engineId: string): RuntimeEngineEntry | undefined {
 
 /**
  * 协议 read ①级 reader（引擎原生 reader 形态）：返回 undefined = 本级不可达
- * （发现失败 / 协议失败）→ core 链自动降②级 journal（SessionView.source 契约的
+ * （发现失败 / 协议失败）→ core 链自动落 outcome-only（SessionView.source 契约的
  * 降级标注数据源；降级事实经 warn 留痕供重审触发观测——设计 §3.6「详情页延迟 > 1s
  * 或降级率 > 5%」）。
  */
 // [池抽象降级 2026-09-13] 协议 EngineHandleData 已删 poolKey 字段；
-// [Batch C-8] 持久化子代理形状的 poolKey 字段同批删除（读侧不再检查非空）。
+// [Batch C-8] 持久化子代理形状的 poolKey 字段同批删除（读侧不再检查非空）；
+// [引擎 journal 退役] eventsPath 字段同批删除。
 function protocolReadTier(engineId: string): (handle: {
   sessionRef: Record<string, string>
-  eventsPath?: string
 }, dataDir: string) => Promise<SessionView | undefined> {
   return async (handle) => {
     const entry = ensureProtocolEntry(engineId)
     if (entry === undefined) {
       console.warn(
         `[subagent-engine-history] engine '${engineId}' not discovered by runtime three-tier ` +
-          `scan — protocol read unavailable, degrading to journal tier`,
+          `scan — protocol read unavailable, degrading to outcome-only`,
       )
       return undefined
     }
@@ -149,14 +150,13 @@ function protocolReadTier(engineId: string): (handle: {
           v: 1,
           engineId,
           sessionRef: handle.sessionRef,
-          ...(handle.eventsPath !== undefined ? { eventsPath: handle.eventsPath } : {}),
           adapterVersion: 'runtime-protocol-read',
         },
       })
     } catch (err) {
       console.warn(
         `[subagent-engine-history] engine '${engineId}' protocol read failed, degrading to ` +
-          `journal tier: ${toErrorMessage(err)}`,
+          `outcome-only: ${toErrorMessage(err)}`,
       )
       return undefined
     }
@@ -219,7 +219,7 @@ export function extractRecordEngine(record: Subagent): string {
 }
 
 /**
- * 非 pi 子代理的历史详情读取（runtime ①级 = 协议 read → ②journal → ③outcome）。
+ * 非 pi 子代理的历史详情读取（runtime ①级 = 协议 read → outcome-only）。
  *
  * 每级读取失败留 warn/debug 日志、不因「读不到」崩溃；但「子代理身份域损坏」
  * （有原生引擎锚却无 engine）会抛 RecordEngineIdentityError —— 那是数据损坏，不是
@@ -231,7 +231,7 @@ export function extractRecordEngine(record: Subagent): string {
  * 类型检查守护。
  *
  * @param 子代理  子代理快照（engine/engineHandle 为不可信源，core 链检查消费）
- * @param dataDir taiji 数据根（getDataDir() 产物；协议 read.dataDir 与 journal/
+ * @param dataDir taiji 数据根（getDataDir() 产物；协议 read.dataDir 与
  *                dbPath 白名单经同一份 paths.ts 布局 SSOT 推导，禁自拼）
  */
 export async function readEngineSubagentHistory(record: Subagent, dataDir: string): Promise<Message[]> {

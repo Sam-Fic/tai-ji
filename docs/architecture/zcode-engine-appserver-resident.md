@@ -1,4 +1,6 @@
 # zcode engine app-server 常驻化改造设计（core 侧）
+> **[引擎 journal 退役 2026-12-20，ADR-0220]** 本文中「journal 增量落盘 / ②级 journal 读取 / journalPath 钥匙」等表述为退役前历史设计记录：宿主侧 event journal 写链与②级读链已删除，引擎会话内容权威 = 隔离库（①级协议 read），不可达时落 outcome-only。
+
 
 > **2026-09 breaking 修订（用户拍板，`refactor-zcode-engine-shared-home` 分支落地）**：
 > ① **删除 CLI spawn 降级链**——`TAIJI_ZCODE_MODE` 模式固定变量、probe 冒烟门控（appserver-probe.ts）、
@@ -68,7 +70,7 @@
 | # | 目标 | 使用者视角 |
 |---|------|-----------|
 | G1 | 长驻进程 + 零冷启动 | zsw 用户跑 map-reduce 多任务，第 2 个起 subagent 启动耗时从 ~1.5s 降为 ~0 |
-| G2 | 实时事件流（coarse→stream） | 引擎以 stream 粒度实时流出事件：zsw workflow 终端 live 输出实时刷新；taiji 侧 journal 增量落盘；读取钥匙回填时机 = **回合末**经 run 应答 handle.data.sessionRef 回填（[HISTORICAL] 原「运行中即携带 sessionRef」措辞随 onHandleReady 反向通道退役失准，W4 机制收敛为回合末单点；poolKey/journalPath 随 journal writer 创建即入 entry），subagent 详情页中途打开可见当时进度快照、重开与 live 一致——**后果**：zcode 首回合运行中 drawer 历史走 core ②级 journal 派生（engineHandle 未回填，①级 sqlite 锚不可达）；续聊回合运行中 engineHandle 停留上一回合锚（本回合新 sessionRef 待回合末回填）。GUI live 逐字推送（`subagent.stream_delta` WS 帧）现由 pi 引擎 fd3 raw mirror + runtime `SubagentTee` 承载（M3 relay-spawn-transport，ADR-0145；仅覆盖有 child stdout 的 pi 引擎，zcode 引擎走 app-server RPC 无此镜像机制；subagent-realtime-channel.md 已删除，git 可追溯），**不属本设计**——chat 域 engine 任务的 onEvent 现只接 journal 落盘，无 GUI 广播通道（subagent-service.ts runEngineTask） |
+| G2 | 实时事件流（coarse→stream） | 引擎以 stream 粒度实时流出事件：zsw workflow 终端 live 输出实时刷新；读取钥匙回填时机 = **回合末**（原文「taiji 侧 journal 增量落盘」已随引擎 journal 退役删除）经 run 应答 handle.data.sessionRef 回填（[HISTORICAL] 原「运行中即携带 sessionRef」措辞随 onHandleReady 反向通道退役失准，W4 机制收敛为回合末单点；poolKey/journalPath 随 journal writer 创建即入 entry），subagent 详情页中途打开可见当时进度快照、重开与 live 一致——**后果**：zcode 首回合运行中 drawer 历史落 outcome-only（engineHandle 未回填，①级 sqlite 锚不可达；原②级 journal 已退役）；续聊回合运行中 engineHandle 停留上一回合锚（本回合新 sessionRef 待回合末回填）。GUI live 逐字推送（`subagent.stream_delta` WS 帧）现由 pi 引擎 fd3 raw mirror + runtime `SubagentTee` 承载（M3 relay-spawn-transport，ADR-0145；仅覆盖有 child stdout 的 pi 引擎，zcode 引擎走 app-server RPC 无此镜像机制；subagent-realtime-channel.md 已删除，git 可追溯），**不属本设计**——chat 域 engine 任务的 onEvent 现只接 journal 落盘，无 GUI 广播通道（subagent-service.ts runEngineTask） |
 | G3 | per-session model | 同一常驻进程上，任务 A 与任务 B 各用不同模型，互不干扰 |
 | G4 | 宿主零改动 | pi 壳与 zsw 壳不改一行代码、不发 breaking 版本即获得上述收益 |
 | G5 | 漂移防御内化 | zcode 平台升级导致协议漂移时，core probe/golden/conformance 承接，宿主无感或按 capabilities 声明自适应 |
@@ -107,7 +109,7 @@ spawn 单轮是 D-010（`.taiji-harness/subagent-engine-abstraction/decisions.md
 
 **已具备（不需要动）**：
 
-- `RunContext.onEvent` 回调式事件流全程贯通：engine → journal 增量落盘（`event-journal.ts` append/flush 天然支持流式）→ workflow liveRecord → journal-replay 复用 live reducer。pi 引擎已是 stream 粒度，下游消费链路中 journal ②级读取（reload 路径）与 zsw workflow liveRecord 对 stream 事件无兼容问题；**taiji GUI live 推送不在此列**——chat 域 engine 任务的 onEvent 只接 journal.append，无 stream 通道与 WS 广播（pi 引擎的实时逐字由 fd3 raw mirror + runtime `SubagentTee` 承载，ADR-0145；zcode 引擎无 child stdout 镜像机制，不在本设计范围）。
+- `RunContext.onEvent` 回调式事件流全程贯通：engine → workflow liveRecord（`updateFromEvent` 复用 live reducer）。[引擎 journal 退役] 原 journal 落盘/②级读取已删；pi 引擎已是 stream 粒度，zsw workflow liveRecord 对 stream 事件无兼容问题；**taiji GUI live 推送不在此列**——chat 域 engine 任务的 onEvent 无 stream 通道与 WS 广播（pi 引擎的实时逐字由 fd3 raw mirror + runtime `SubagentTee` 承载，ADR-0145；zcode 引擎无 child stdout 镜像机制，不在本设计范围）。
 - AbortSignal 传递链完整（workflow 域 `mergeTimeoutSignal` / chat 域 record controller → `ctx.signal` → 引擎 abort listener）。
 - `eventGranularity` 能力位**生产代码零消费方**（全仓 grep 证实；唯一 capabilities() 生产消费是 `assertEngineParamSupport`，只看 conversation/steer/sandbox）——coarse→stream 翻转对上层零影响。
 - 隔离池/并发池/降级层（schema-emulation、kill-chain；persona-router 已删除 2026-09-13——零生产接线）与进程形态解耦。
@@ -248,7 +250,7 @@ task ─┘                    │ ① session/create {workspace, mode, model, .
 
 1. **事件不变量沿用 C3 全量**：stream 模式下 text_delta 拼接 == read 全文；终态唯一（turn.terminal 权威）；message_end.usage 完整；tool_start/tool_end 配对（app-server 推送帧能提供 toolCallCount，但首期事件范围若无逐工具帧，tool 事件不合成——granularity 声明与实际流出一致即可）。
 2. **run resolve 先于 journal close**：事件 emit 完成先于 run resolve（现有不变量 5 在流式形态下自然成立——turn.terminal 后 read 兜底完成才 resolve）。
-3. **onPoolResolved 先于首事件 + 回合锚随 run 应答回传**（[HISTORICAL] 原设计为 RunContext 可选回调 `onHandleReady` 在 create 应答后回传，该反向通道已退役）：现行 = 新 sessionRef 随 run 应答 `handle.data.sessionRef` 回传，编排层在回合末整替回填 `record.engineHandle = { sessionRef, poolKey, journalPath }` 并经 `reportSessionTransition` 落 subagent-bound（chat-rounds `applyRoundAnchorFromRunResult`）。
+3. **onPoolResolved 先于首事件 + 回合锚随 run 应答回传**（[HISTORICAL] 原设计为 RunContext 可选回调 `onHandleReady` 在 create 应答后回传，该反向通道已退役）：现行 = 新 sessionRef 随 run 应答 `handle.data.sessionRef` 回传，编排层在回合末整替回填 `record.engineHandle = { sessionRef, poolKey, journalPath }` 并经 `reportSessionTransition` 物化 manifest 锚定、晚知锚随 `subagent-turn-ended` 事件落盘（chat-rounds `applyRoundAnchorFromRunResult`；原 `subagent-bound` 事件已退役）。
 4. **dispose 幂等**：重复调用无副作用；dispose 后首个 run 自动重建（与「进程死后重建」同一代码路径）。
 
 ## §4 验收（真实场景）

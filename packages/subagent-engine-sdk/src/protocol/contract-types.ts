@@ -138,9 +138,9 @@ export interface Turn {
  * 引擎事件（10 种，协议 event.params.event 逐字序列化——「事件与 handle 序列化逐字
  * 兼容」不变量 3 的类型范围）。语义锚点 = pi（ACP 词汇对照见 core execution/assembly/types.ts 注释）。
  *
- * activity = 纯活性信号：双侧 reducer no-op、不开 turn、不写状态、不落 journal
- * （core event-journal-wiring 对其豁免 append），只承诺「引擎活跃时周期性出现」——供宿主
- * 无进展守护刷新判活（长工具执行期）。节流属生产者实现细节，不进协议承诺。
+ * activity = 纯活性信号：双侧 reducer no-op、不开 turn、不写状态、不落盘，
+ * 只承诺「引擎活跃时周期性出现」——宿主现行无判活消费方（无进展自动回收守护已删；
+ * 引擎照常发射，no-op 语义不变）。节流属生产者实现细节，不进协议承诺。
  *
  * armed = [D3 协议版 P6] schema 强制武装确认回执：引擎在启动期武装断言通过 +
  * 孙进程 spawn 成功后上报一次（仅 native 引擎、仅 schema 任务；emulated 引擎无
@@ -249,12 +249,6 @@ export interface EngineHandleData {
   engineId: string;
   /** 引擎自定义定位键值。pi = { subagentId?, sessionFile? }；zcode = { sessionId, dbPath }。 */
   sessionRef: Record<string, string>;
-  /**
-   * journal 绝对路径（read 第②级数据源；宿主读前校验前缀白名单）。缺省 = 无 journal。
-   * [池抽象降级 2026-09-13] 原 poolKey 字段已删除——两引擎 poolKey 恒 'shared'
-   * （SDK SHARED_POOL_KEY），journal 固定落 engines/<engineId>/shared/，字段零信息量。
-   */
-  eventsPath?: string;
   /** probe 实测版本（漂移排查锚点）。 */
   engineVersion?: string;
   /** 适配器版本（golden 样本对齐排查）。 */
@@ -272,8 +266,6 @@ export interface EngineHandleData {
 export interface ResumeAnchor {
   /** 引擎定位键（pi = { subagentId?, sessionFile? }；zcode = { sessionId, dbPath }）。 */
   sessionRef: Record<string, string>;
-  /** journal 绝对路径（read 降级链第②级数据源；无 journal 缺省）。 */
-  eventsPath?: string;
 }
 
 /** Turn → ReplayedTurn：剥离内部态（closed 恒 true——重放物无进行时语义）。 */
@@ -286,17 +278,17 @@ export interface ReplayedTurn {
 }
 
 /**
- * session 历史的引擎中立视图（协议 read 应答）。降级链三级：①引擎原生读取 →
- * ②宿主 event journal 重放 → ③outcome-only。source 字段是 GUI 降级标记数据源。
+ * session 历史的引擎中立视图（协议 read 应答）。降级链两级：①引擎原生读取 →
+ * ②outcome-only。source 字段是 GUI 降级标记数据源。
  */
 export interface SessionView {
   engineId: string;
   sessionId?: string;
-  /** turns[] 派生数据（重放/重建产物）。 */
+  /** turns[] 派生数据（重建产物）。 */
   turns: ReplayedTurn[];
   /** 各 turn usageDelta 聚合。 */
   usage?: AgentUsageTotal;
-  source: "native" | "journal" | "outcome-only";
+  source: "native" | "outcome-only";
 }
 
 // ============================================================

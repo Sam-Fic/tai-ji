@@ -34,7 +34,6 @@ export default defineConfig({
     'logs/stderr-rotation': 'src/logs/stderr-rotation.ts',
     'error-message': 'src/error-message.ts',
     'best-effort': 'src/best-effort.ts',
-    'journal-io': 'src/journal-io.ts',
     'port-contract': 'src/port-contract.ts',
     'cli-entry': 'src/cli-entry.ts',
     'zcode-db-paths': 'src/zcode-db-paths.ts',

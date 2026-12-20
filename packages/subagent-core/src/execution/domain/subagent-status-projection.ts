@@ -15,7 +15,7 @@
 // 投影契约（journal-aligned）：
 //   - 「状态承载事件」= subagent-created / subagent-turn-started（running）与
 //     subagent-turn-ended / subagent-settled / subagent-reopened（idle）；记录事件
-//     （subagent-bound / subagent-model-override）不改变状态。
+//     （subagent-model-override，及第四代兼容读折算的退役 bound）不改变状态。
 //   - 最后一条状态承载事件决定派生值；空流 = 出生 running（createSubagentState 同源）。
 //   - 一致性核对只在「事件已写入记录的写点」成立：tryEnterRunning / resumeClosed 是
 //     尚未落事件的占用声明（claim window）——该窗口内内存 running 与派生 idle 的差异

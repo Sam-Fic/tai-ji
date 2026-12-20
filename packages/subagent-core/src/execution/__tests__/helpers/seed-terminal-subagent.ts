@@ -6,9 +6,11 @@
 // 事件流的 `subagent-settled` 事件（`<recordsDir>/<id>.events`）。测试要造「磁盘上已是
 // 终态的子代理」，就得直接写事件文件。本 helper 是该形态的唯一 fixture 入口（格式
 // 细节单源，避免各测试散落 fs.writeFileSync 手写事件）。三种形态：
-//   - 终局落定：created → [bound →] settled（缺省）；
-//   - 回合落定：created → [bound →] round-started → round-idle（idleTurn 入参）；
-//   - 在途无落定：created → [bound]（inFlight 入参——统计/落定不派生的负向用例）。
+//   - 终局落定：created → settled（缺省）；
+//   - 回合落定：created → round-started → round-idle（idleTurn 入参）；
+//   - 在途无落定：created（inFlight 入参——统计/落定不派生的负向用例）。
+//   - 锚（sessionFile）入参存在时随 created 事件落盘（bound 事件退役后锚并入 created /
+//     落定类事件；本 fixture 用 created 承载）。
 //
 // 关键约束（踩过的坑）：
 //   - 头行 type 是 `subagent-events`（不是 `record-journal`）；
@@ -17,8 +19,8 @@
 //     的停因」应取展示值域的显式成员，别把 legacy 死因词当停因用；
 //   - 无 `subagent-settled` / 回合落定事件 = 记录仍在途（running），别只写 created 事件
 //     就断言终态；
-//   - 无 identity entry 的引擎子文件要被扫描重建，必须带 `boundSessionFile` 事件
-//     （磁盘身份反查路径 identityFromFoldByFile 依赖 bound.sessionFile）。
+//   - 无 identity entry 的引擎子文件要被扫描重建，必须带 `sessionFile`（磁盘身份反查路径
+//     identityFromFoldByFile 依赖 fold.anchor.sessionFile）。
 
 import * as fs from "node:fs";
 
@@ -57,11 +59,11 @@ type SeedTerminalRecordInput = {
   turns?: number;
   totalTokens?: number;
   /**
-   * 追加 `subagent-bound` 事件（磁盘身份反查路径 `identityFromFoldByFile` 依赖
-   * bound.sessionFile）：无 identity entry 的引擎子文件必须带本事件才能被扫描重建
-   * （created 身份域 + bound 反查键）。engine 恒 "pi"（fold 身份路径不消费 engine 域）。
+   * created 事件携带的锚（[bound 事件退役] 锚字段并入 created）：无 identity entry
+   * 的引擎子文件必须带本锚才能被扫描重建（created 身份域 + 锚反查键）。
+   * engine 恒 "pi"（fold 身份路径不消费 engine 域）。
    */
-  boundSessionFile?: string;
+  sessionFile?: string;
   /**
    * 回合落定形态（记录停在回合结束未终局——`subagent-settled` 的替代）：事件序 = created →
    * [bound →] round-started → round-idle。stopReason/endedAt 入参被本形态征用为
@@ -80,11 +82,11 @@ type SeedTerminalRecordInput = {
     lastAbandonedTurn?: SubagentAbandonedTurnMark | null;
   };
   /**
-   * 在途形态（无落定事件）：事件序 = created → [bound]，记录停在回合中/未收尾——
+   * 在途形态（无落定事件）：事件序 = created，记录停在回合中/未收尾——
    * 「无落定 → 统计不派生」负向用例的播种形态。与 idleTurn 互斥（idleTurn 优先）。
    */
   inFlight?: boolean;
-  /** bound / turn-started 事件携带的写权世代（缺省 0）。 */
+  /** turn-started 事件携带的写权世代（缺省 0）。 */
   reopenGeneration?: SubagentReopenGeneration;
 };
 
@@ -107,21 +109,19 @@ function buildSeedFrames(input: SeedTerminalRecordInput): SubagentEventInput[] {
     ...(input.parentSubagentId !== undefined ? { parentSubagentId: input.parentSubagentId } : {}),
     depth: input.depth ?? 0,
     startedAt: input.startedAt,
+    // [bound 事件退役] 锚字段并入 created（sessionFile 已知时）：engine/engineHandle 同写。
+    ...(input.sessionFile !== undefined
+      ? {
+          sessionFile: input.sessionFile,
+          engine: "pi",
+          engineHandle: { sessionRef: { sessionFile: input.sessionFile } },
+        }
+      : {}),
+    reopenGeneration: 0,
     ...(input.model !== undefined ? { model: input.model } : {}),
     ...(input.thinkingLevel !== undefined ? { thinkingLevel: input.thinkingLevel } : {}),
     ...(input.worktree === true ? { worktree: true } : {}),
   };
-  const bound: SubagentEventInput | undefined =
-    input.boundSessionFile !== undefined
-      ? {
-          type: "subagent-bound",
-          ts: input.startedAt,
-          sessionFile: input.boundSessionFile,
-          engine: "pi",
-          engineHandle: { sessionRef: { sessionFile: input.boundSessionFile } },
-          reopenGeneration,
-        }
-      : undefined;
   if (input.idleTurn !== undefined) {
     const idleTurn: SubagentEventInput = {
       type: "subagent-turn-ended",
@@ -138,7 +138,6 @@ function buildSeedFrames(input: SeedTerminalRecordInput): SubagentEventInput[] {
     };
     return [
       created,
-      ...(bound !== undefined ? [bound] : []),
       {
         type: "subagent-turn-started",
         ts: input.startedAt,
@@ -150,7 +149,7 @@ function buildSeedFrames(input: SeedTerminalRecordInput): SubagentEventInput[] {
     ];
   }
   if (input.inFlight === true) {
-    return [created, ...(bound !== undefined ? [bound] : [])];
+    return [created];
   }
   const settled: SubagentEventInput = {
     type: "subagent-settled",
@@ -160,11 +159,11 @@ function buildSeedFrames(input: SeedTerminalRecordInput): SubagentEventInput[] {
     turns: input.turns ?? 0,
     totalTokens: input.totalTokens ?? 0,
   };
-  return [created, ...(bound !== undefined ? [bound] : []), settled];
+  return [created, settled];
 }
 
 /**
- * 播种「created + settled」两事件（可选 bound / 回合落定形态）到 `<recordsDir>/<id>.events`，
+ * 播种「created + settled」两事件（可选锚 / 回合落定形态）到 `<recordsDir>/<id>.events`，
  * 返回事件文件路径。写的是冻结形态（非 process.cwd 依赖）——所有字段来自入参，seq 自动 1..n。
  */
 export function seedTerminalRecord(recordsDir: string, input: SeedTerminalRecordInput): string {
@@ -249,7 +248,7 @@ function readSessionIdentity(sessionFile: string): SessionIdentity {
 export function seedTerminalRecordForSessionFile(
   sessionFile: string,
   recordsDir: string,
-  opts: Pick<SeedTerminalRecordInput, "stopReason" | "endedAt" | "turns" | "totalTokens" | "idleTurn" | "reopenGeneration" | "boundSessionFile">,
+  opts: Pick<SeedTerminalRecordInput, "stopReason" | "endedAt" | "turns" | "totalTokens" | "idleTurn" | "reopenGeneration" | "sessionFile">,
 ): string {
   const identity = readSessionIdentity(sessionFile);
   return seedTerminalRecord(recordsDir, {
@@ -260,6 +259,6 @@ export function seedTerminalRecordForSessionFile(
     ...(opts.totalTokens !== undefined ? { totalTokens: opts.totalTokens } : {}),
     ...(opts.idleTurn !== undefined ? { idleTurn: opts.idleTurn } : {}),
     ...(opts.reopenGeneration !== undefined ? { reopenGeneration: opts.reopenGeneration } : {}),
-    ...(opts.boundSessionFile !== undefined ? { boundSessionFile: opts.boundSessionFile } : {}),
+    ...(opts.sessionFile !== undefined ? { sessionFile: opts.sessionFile } : {}),
   });
 }

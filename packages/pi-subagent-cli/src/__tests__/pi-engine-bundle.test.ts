@@ -1,7 +1,7 @@
 // pi-engine-bundle.test.ts —— pi-subagent-cli 集成池合并产物（2026-12-04 集成池合并 M2）。
-// 共同被测域：pi-engine 域（constants / server / engine-query / read-fallback / temp-prompt）。
+// 共同被测域：pi-engine 域（constants / server / engine-query / temp-prompt）。
 // mock 相容：全簇零 vi.mock。顶层正文按来源 describe 纯前缀分节，it 层名零改动。
-// 域判据：read-fallback.ts 与 temp-prompt.ts 的唯一生产消费方都是 pi-engine.ts；
+// 域判据：temp-prompt.ts 的唯一生产消费方是 pi-engine.ts；
 // constants/server 两产物本就以 pi-engine/server/engine-query 为被测面。
 // registerActiveChild 统一改从 ../active-children.ts 导入（spawn-runner.ts 为其
 // re-export 别名，两来源原导入路径不同、函数同一）。
@@ -9,14 +9,13 @@
 // 来源：
 //   - src/__tests__/constants.test.ts（53 用例，skip 0；round5-G C07 产物：pi-engine + schema-arming + server）
 //   - src/__tests__/server.test.ts（40 用例，skip 0；round5-G C08 产物：engine-query + model-switch-control）
-//   - src/__tests__/read-fallback.test.ts（5 用例，skip 0）
 //   - src/__tests__/temp-prompt.test.ts（5 用例，skip 0）
 
 import { type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import * as fs from 'node:fs'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as os from 'node:os'
 import { dirname, join } from 'node:path'
@@ -25,7 +24,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { EngineSdkError, ENGINE_PROTOCOL_VERSION, type AgentEvent, type EngineCapabilities, type EngineHandleData, type InitializeParams, type ProbeReport, type SessionView, type UiRequest, type UiResponse } from '@zhushanwen/subagent-engine-sdk'
 import { PiEngine, type PiEngineDeps } from '../pi-engine.ts'
-import { type AgentCallOpts, type EngineHandle, type EnginePort, type EngineRunResult, type EngineRunContext } from '../port-types.ts'
+import { type AgentCallOpts, type EnginePort, type EngineRunResult, type EngineRunContext } from '../port-types.ts'
 import { killAllActiveChildren, type SpawnRunCallbacks, type SpawnRunParams, type SpawnRunResult, assertSchemaEnforcementArmed, type SchemaArmingInput } from '../spawn-runner.ts'
 import { registerActiveChild, unregisterActiveChild } from '../active-children.ts'
 import { PI_ADAPTER_VERSION, PI_ENGINE_ID, SCHEMA_ENV_VAR } from '../constants.ts'
@@ -33,7 +32,6 @@ import { EngineProtocolServer } from '../server.ts'
 import { listPiModels, resolvePiAgentDir, validatePiModel } from '../engine-query.ts'
 import { dispatchControlResponse, setModelOnActiveChild } from '../control-responses.ts'
 import { getRecordModel, setRecordModel } from '../raw-mirror.ts'
-import { replayJournalToSessionView } from '../read-fallback.ts'
 import { cleanupTempPrompt, writePromptToTempFile } from '../temp-prompt.ts'
 
 // ======== 来源：constants.test.ts（round5-G C07 产物） ========
@@ -539,38 +537,17 @@ describe("pi-engine", () => {
   //     server.test cancel 用例覆盖；
   //   - 收割链（agent_settled resolve + 杀链）由 run-spawn-once.integration 覆盖。
   describe("PiEngine.read / dispose", () => {
-    it("eventsPath 在 → ②级 journal 重放（source journal）；不在 → ③级 outcome-only", async () => {
-      const dir = fs.mkdtempSync(join(tmpdir(), "pi-cli-test-engine-read-"));
-      try {
-        const eventsPath = join(dir, "journal.jsonl");
-        fs.writeFileSync(
-          eventsPath,
-          [
-            JSON.stringify({ type: "text_delta", delta: "replayed" }),
-            JSON.stringify({ type: "turn_end" }),
-          ].join("\n"),
-        );
-        const { engine } = makeEngine();
-        const journaled = await engine.read({
-          data: {
-            v: 1,
-            engineId: PI_ENGINE_ID,
-            sessionRef: { subagentId: "rec-r1", sessionId: "sess-r1", sessionFile: "/tmp/sess-r1.jsonl" },
-              eventsPath,
-            adapterVersion: PI_ADAPTER_VERSION,
-          },
-        });
-        expect(jouredSource(journaled)).toBe("journal");
-        expect(journaled.sessionId).toBe("sess-r1");
-        expect(journaled.turns[0]?.text).toBe("replayed");
-
-        const outcomeOnly = await engine.read({
-          data: { v: 1, engineId: PI_ENGINE_ID, sessionRef: { subagentId: "rec-r2" }, adapterVersion: PI_ADAPTER_VERSION },
-        });
-        expect(outcomeOnly).toEqual({ engineId: PI_ENGINE_ID, turns: [], source: "outcome-only" });
-      } finally {
-        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-      }
+    it("read 恒 outcome-only（引擎 journal 退役，无②级重放）", async () => {
+      const { engine } = makeEngine();
+      const view = await engine.read({
+        data: {
+          v: 1,
+          engineId: PI_ENGINE_ID,
+          sessionRef: { subagentId: "rec-r1", sessionId: "sess-r1", sessionFile: "/tmp/sess-r1.jsonl" },
+          adapterVersion: PI_ADAPTER_VERSION,
+        },
+      });
+      expect(view).toEqual({ engineId: PI_ENGINE_ID, turns: [], source: "outcome-only" });
     });
 
     it("dispose：全量收割活跃子进程 + EPIPE 计数清空（幂等）", async () => {
@@ -586,11 +563,6 @@ describe("pi-engine", () => {
       await engine.dispose();
     });
   });
-
-  /** SessionView source 提取（窄化助手）。 */
-  function jouredSource(view: { source: string }): string {
-    return view.source;
-  }
 });
 
 // ======== 来源：schema-arming.test.ts ========
@@ -2177,110 +2149,6 @@ describe("model-switch-control", () => {
         manifest.taiji.subagentEngine.capabilities.setModel,
       );
     });
-  });
-});
-
-// ======== 来源：read-fallback.test.ts ========
-//
-// read 第②级降级（journal 重放 → SessionView）单元测试。覆盖率达标时的验收：
-//   - eventsPath 缺失 / 空串 / 文件不存在 → undefined（调用方落 ③级 outcome-only）；
-//   - 裸事件行（{type:...}）与包装事件行（{event:{type:...}}）两种形态都收；
-//   - 单行损坏 / 未知 type 不中断重放（append-only journal 中断写入是已知形态）；
-//   - 全部行无效（events.length === 0）→ undefined；
-//   - 重放派生视图：turns 文本聚合 / usage 聚合 / sessionId 取自 handle.sessionRef。
-//
-// journal 文件一律 mkdtempSync 自建自删（fs-guard 纪律：不触碰真实数据目录）。
-
-function makeHandle(eventsPath?: string, sessionId = "sess-42"): EngineHandle {
-  return {
-    data: {
-      v: 1,
-      engineId: "pi",
-      sessionRef: sessionId === "" ? {} : { subagentId: "rec-1", sessionId },
-      adapterVersion: "1.0.0",
-      ...(eventsPath !== undefined ? { eventsPath } : {}),
-    },
-  };
-}
-
-describe("replayJournalToSessionView（read 第②级：journal 重放）", () => {
-  let dir: string;
-
-  beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), "pi-cli-test-journal-"));
-  });
-
-  afterEach(() => {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-  });
-
-  it("eventsPath 缺失 / 空串 → undefined（③级 outcome-only 降级判据）", () => {
-    expect(replayJournalToSessionView(makeHandle(undefined), "pi")).toBeUndefined();
-    expect(replayJournalToSessionView(makeHandle(""), "pi")).toBeUndefined();
-  });
-
-  it("journal 文件不存在 → undefined（不抛——降级链静默下沉）", () => {
-    const missing = join(dir, "no-such-journal.jsonl");
-    expect(replayJournalToSessionView(makeHandle(missing), "pi")).toBeUndefined();
-  });
-
-  it("裸事件行重放：turns 文本聚合 + usage 聚合 + sessionId 取自 handle.sessionRef", () => {
-    const eventsPath = join(dir, "journal.jsonl");
-    writeFileSync(
-      eventsPath,
-      [
-        JSON.stringify({ type: "text_delta", delta: "hello " }),
-        JSON.stringify({ type: "text_delta", delta: "world" }),
-        // message_end 先于 turn_end（pi 事件序）：usage 并入当前 turn
-        JSON.stringify({
-          type: "message_end",
-          usage: { input: 10, output: 4, cacheRead: 2, cacheWrite: 1, cost: 0.5 },
-        }),
-        JSON.stringify({ type: "turn_end" }),
-      ].join("\n"),
-    );
-
-    const view = replayJournalToSessionView(makeHandle(eventsPath), "pi");
-    expect(view).toBeDefined();
-    expect(view!.source).toBe("journal");
-    expect(view!.engineId).toBe("pi");
-    expect(view!.sessionId).toBe("sess-42");
-    expect(view!.turns).toHaveLength(1);
-    expect(view!.turns[0]!.text).toBe("hello world");
-    expect(view!.turns[0]!.closed).toBe(true);
-    expect(view!.usage).toMatchObject({
-      input: 10,
-      output: 4,
-      cacheRead: 2,
-      cacheWrite: 1,
-      cost: 0.5,
-      total: 17,
-    });
-  });
-
-  it("包装事件行（{event:{...}}）与裸行混收；损坏行 / 未知 type 行跳过不中断", () => {
-    const eventsPath = join(dir, "mixed.jsonl");
-    writeFileSync(
-      eventsPath,
-      [
-        JSON.stringify({ type: "text_delta", delta: "kept" }),
-        "not-json {{{", // 单行损坏（中断写入形态）
-        JSON.stringify({ type: "unknown_future_event", payload: 1 }), // 非 AgentEvent 白名单
-        JSON.stringify({ event: { type: "turn_end" } }), // 包装形态
-        "", // 空行
-      ].join("\n"),
-    );
-
-    const view = replayJournalToSessionView(makeHandle(eventsPath, "sess-mix"), "pi");
-    expect(view).toBeDefined();
-    expect(view!.turns).toHaveLength(1);
-    expect(view!.turns[0]!.text).toBe("kept");
-  });
-
-  it("全部行无效（零有效事件）→ undefined", () => {
-    const eventsPath = join(dir, "garbage.jsonl");
-    writeFileSync(eventsPath, ["not-json", JSON.stringify({ noType: true }), ""].join("\n"));
-    expect(replayJournalToSessionView(makeHandle(eventsPath), "pi")).toBeUndefined();
   });
 });
 

@@ -26,9 +26,8 @@ import {
   resolveEnginesRoot,
   resolveEngineDir,
   resolvePoolDir,
-  resolveJournalPath,
 } from "../paths.ts";
-import { createReplayRecord, updateFromEvent, eventsToSessionView } from "../journal-replay.ts";
+import { createReplayRecord, updateFromEvent } from "../journal-replay.ts";
 import {
   configureLoggerSink,
   getLogger,
@@ -109,15 +108,12 @@ describe("data-dir（impl-plan §2.9 数据根注入矩阵的 SDK 侧三态）",
 });
 
 describe("paths（数据目录布局 SSOT，纯函数）", () => {
-  it("布局：<dataDir>/engines/<engineId>/<poolKey>/journal-<subagentId>.jsonl", () => {
+  it("布局：<dataDir>/engines/<engineId>/<poolKey>/", () => {
     const dataDir = "/tmp/taiji";
     expect(resolveEnginesRoot(dataDir)).toBe(join(dataDir, "engines"));
     expect(resolveEngineDir(dataDir, "zcode")).toBe(join(dataDir, "engines", "zcode"));
     expect(resolvePoolDir(dataDir, "zcode", "shared")).toBe(
       join(dataDir, "engines", "zcode", "shared"),
-    );
-    expect(resolveJournalPath(dataDir, "zcode", "shared", "task-1")).toBe(
-      join(dataDir, "engines", "zcode", "shared", "journal-task-1.jsonl"),
     );
   });
 
@@ -188,28 +184,6 @@ describe("journal-replay（纯派生视图 + reducer，重放等价性语义）"
     expect(orphanTurn.toolCalls[0]?._status).toBe("done");
   });
 
-  it("eventsToSessionView：source 恒 journal + sessionId 提取 + usage 聚合（派生视图出口）", () => {
-    const events: AgentEvent[] = [
-      { type: "text_delta", delta: "answer" },
-      { type: "message_end", usage: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 } },
-      { type: "turn_end" },
-    ];
-    const view = eventsToSessionView(events, "zcode", "sess-1");
-    expect(view.engineId).toBe("zcode");
-    expect(view.sessionId).toBe("sess-1");
-    expect(view.source).toBe("journal");
-    expect(view.turns).toHaveLength(1);
-    // ReplayedTurn：内部态剥离（无 _status/startedTs）、closed 恒 true
-    expect(view.turns[0]).toEqual({
-      text: "answer",
-      thinking: "",
-      toolCalls: [],
-      closed: true,
-    });
-    expect(view.usage).toEqual({
-      input: 1, output: 2, cacheRead: 3, cacheWrite: 4, cost: 0, total: 10,
-    });
-  });
 });
 
 describe("logger facade（时序契约：先缓存后配置透明切换）", () => {

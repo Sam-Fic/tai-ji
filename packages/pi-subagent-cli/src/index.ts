@@ -51,4 +51,3 @@ export {
   STALE_CONTEXT_PATTERNS,
   DETERMINISTIC_SCHEMA_FAILURE_PREFIX,
 } from "./output-collector.ts";
-export { replayJournalToSessionView } from "./read-fallback.ts";

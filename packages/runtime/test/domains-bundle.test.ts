@@ -7939,33 +7939,6 @@ describe('SessionService.getSubagentHistory engine routing (P5)', () => {
     expect(messages[1]?.content).toBe('routed outcome')
   })
 
-  it('routes zcode 子代理 to journal tier when journal exists inside engines root', async () => {
-    const poolDir = join(tempDir, 'engines', 'zcode', 'reviewer')
-    mkdirSync(poolDir, { recursive: true })
-    const eventsPath = join(poolDir, 'journal-bg-route-1.jsonl')
-    writeFileSync(
-      eventsPath,
-      [
-        JSON.stringify({ v: 1, ts: 1, taskId: 'bg-route-1', engineId: 'zcode', seq: 0, event: { type: 'text_delta', delta: 'journal answer' } }),
-        JSON.stringify({ v: 1, ts: 2, taskId: 'bg-route-1', engineId: 'zcode', seq: 1, event: { type: 'turn_end' } }),
-      ].join('\n') + '\n',
-      'utf-8',
-    )
-    writeFileSync(
-      join(tempDir, 'main.jsonl'),
-      `${subagentRegisteredEntry()}\n${subagentSettledEntry({
-        engine: 'zcode',
-        engineHandle: { poolKey: 'reviewer', sessionRef: { dbPath: '.zcode/cli/db/db.sqlite', sessionId: 's1' }, eventsPath },
-      })}\n`,
-      { flag: 'a' },
-    )
-
-    const { messages } = await createSvc(tempDir).getSubagentHistory(MAIN_SESSION_ID_m2, 'bg-route-1')
-
-    expect(messages[1]?.role).toBe('assistant')
-    expect(messages[1]?.content).toBe('journal answer')
-  })
-
   it('keeps pi 子代理 on the existing JSONL chain (sessionFile missing → [])', async () => {
     // pi 子代理（无 engine 字段）：路由段落回现有链——sessionFile 为 null 时现有行为 = []
     // （v2 终态条目缺席 ⇒ engine/sessionFile 均缺省）

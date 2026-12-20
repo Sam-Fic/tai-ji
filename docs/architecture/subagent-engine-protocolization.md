@@ -1,6 +1,6 @@
 # subagent 引擎协议化与外移（engine 插件化：pi-subagent-cli / zcode-subagent-cli）技术设计
 
-> **[HISTORICAL] 部分退役注记（2026-09-11，U7 符号清扫批）**：本文「引擎协议 + 编排壳」主体（发现注册 / NDJSON stdio / manifest 能力位 / conformance 套件）仍现行；但文中 chat 域协议范围已随 [subagent-chat-run-unification.md](subagent-chat-run-unification.md)（H1）退役——EnginePort 的 `interact` 成员（§3.3.5 契约签名 F1 行）、协议正向方法 `interact`（方法映射表，现存方法 9 个）、第 9 反向通道 `host/roundLifecycle`（现存通道 8 条）、契约类型 SSOT 清单中的 `InteractAction`/`InteractResult` 均已删除；续聊 = 新 run + resume 锚点（`RunParams.resume`）。W11 收尾注记与 A2 的 chat 域验收描述为 v1.x 时代史实记录，不逐处改写。读现行协议范围以 `packages/subagent-engine-sdk/src/protocol/{methods,reverse-channels}.ts` 与 [subagent-chat-run-unification.md](subagent-chat-run-unification.md) 为准。
+> **[HISTORICAL] 部分退役注记（2026-09-11，U7 符号清扫批）**：本文「引擎协议 + 编排壳」主体（发现注册 / NDJSON stdio / manifest 能力位 / conformance 套件）仍现行；但文中 chat 域协议范围已随 [subagent-chat-run-unification.md](subagent-chat-run-unification.md)（H1）退役——EnginePort 的 `interact` 成员（§3.3.5 契约签名 F1 行）、协议正向方法 `interact`（方法映射表，现存方法 9 个）、第 9 反向通道 `host/roundLifecycle`（现存通道 8 条）、契约类型 SSOT 清单中的 `InteractAction`/`InteractResult` 均已删除；续聊 = 新 run + resume 锚点（`RunParams.resume`）。W11 收尾注记与 A2 的 chat 域验收描述为 v1.x 时代史实记录，不逐处改写。**[引擎 journal 退役 2026-12-20，ADR-0220]** 本文描述宿主侧 event journal 写盘/②级重放/`eventsPath` 的段落（布局、降级链、journal 落盘义务、runtime 降②级）均为退役前史实记录：写链与②级读链已删除，读链收敛 ①协议 read → outcome-only，`EngineHandleData`/`ResumeAnchor` 的 `eventsPath` 已删。读现行协议范围以 `packages/subagent-engine-sdk/src/protocol/{methods,reverse-channels}.ts` 与 [subagent-chat-run-unification.md](subagent-chat-run-unification.md) 为准。
 
 > **一句话结论**：把 subagent-core 从「内建多引擎实现」改成「**引擎协议 + 编排壳**」——
 > core 只保留路由 / 公共降级层 / journal / record / 协议客户端 / conformance 套件；
@@ -235,12 +235,12 @@ pi 扩展进程 ──spawn──> engine CLI 进程（常驻，per engine id）
      │                       │                  pi    → <pi agent dir>/sessions/*.jsonl
      │                       ├─ launcher wrapper：<engineDataDir>/engines/zcode/appserver-launcher.cjs
      │                       └─ stderr 日志：<engineDataDir>/logs/zcode-appserver-stderr-<pid>.log
-     ├─ journal：<dataRoot>/engines/<engineId>/shared/journal-<subagentId>.jsonl（core 写；分组 key 固定 `'shared'`，[池抽象降级] 无池化）
+     ├─ （已退役）原 journal：<dataRoot>/engines/<engineId>/shared/journal-<subagentId>.jsonl（写链已删，仅存量由 TTL 过渡清扫）
      ├─ record：宿主 record 存储（core 写）
      └─ engines.json：<agentDir>/subagents/engines.json（core 写，runtime/GUI 读）
 
 runtime 进程（GUI 详情页①级读）──spawn（按需 + idle 复用）──> engine CLI 进程
-     └─ 失败 → 降②级 journal（core 的读取链内部降级）
+     └─ 失败 → 降 outcome-only（core 读取链两级：协议 read → outcome-only；②级 journal 已删）
 ```
 
 ### 3.2 方案对比
@@ -347,7 +347,7 @@ runtime 进程（GUI 详情页①级读）──spawn（按需 + idle 复用）�
 **不采用**：「未握手时返回保守能力位」——击穿反例：pi 缺省路径的 `conversation:true` / `maxTurns` /
 `worktree` 会被 `capability-gate` 全部拒掉（G3/G5 首轮即破）。
 
-**事件与背压**：`event.params.event` 即 `AgentEvent` 逐字序列化（事件词表 SSOT = SDK `AGENT_EVENT_TYPE_NAMES`，本文档不复制枚举）；journal 落盘仍在 core。
+**事件与背压**：`event.params.event` 即 `AgentEvent` 逐字序列化（事件词表 SSOT = SDK `AGENT_EVENT_TYPE_NAMES`，本文档不复制枚举）；[引擎 journal 退役] 宿主不再落盘引擎事件流水（原 journal 写链已删）。
 **事件不合并**——A1 要求「事件逐字段等价」，
 合并（16ms/4KB）与逐字段等价不可兼得。
 **stdout/stderr 分工**：stdout 独占 NDJSON（行解析器 + 背压：core 读得慢时靠 OS 管道背压，不做无界缓存）；
@@ -510,7 +510,7 @@ core 与引擎**统一从 SDK 读**——**不引入 core → `@taiji/shared` �
 |----|------|------|
 | 路由三层优先级 + probe（不可用即显式失败，不换引擎） | **core 保留** | `routing.ts` 纯决策，改为面向 descriptor/代理 |
 | capability-gate | **core 保留** | 引擎无关（persona-router 已删除 2026-09-13——零生产接线，随本轮设计代码同步清扫） |
-| journal 落盘 / subagent-store / session-view 派生视图 | **core 保留** | 数据所有权在宿主 |
+| subagent-store / session-view 派生视图（引擎 journal 落盘已退役） | **core 保留** | 数据所有权在宿主；引擎会话内容权威归引擎自有存储 |
 | 引擎进程生命周期（spawn/握手/重建/dispose/杀链） | **core 保留**（新增 `EngineClient`） | 与 `AppServerConnection` 同型但**引擎无关** |
 | conformance 套件 | **core 保留**（改为**协议黑盒套件**） | 引擎作者可用它自测 |
 | **引擎消费型公共层**（schema-emulation / kill-chain / nesting-guard / data-dir / journal-replay 的引擎侧用途） | **移入 SDK 包**（D7） | 它们不是「引擎无关」；但其中 `data-dir` / `journal-replay` / `kill-chain` **当前 import core 内部**，须先拆 seam（D7 逐条表） |
@@ -595,11 +595,11 @@ pi 依赖宿主服务侧更重——**两者拆分成本都不小**；zcode 仍�
 | 宿主 | 现状 | 改造后 | 改动 |
 |------|------|--------|------|
 | **pi 扩展进程**（taiji） | 组合根 `registerPiEngine/registerZcodeEngine`；扩展 `src/index.ts:37/103` 调 `markAllSpawnedChildrenDead` | 发现器自动注册；兼容薄壳保留符号 | **零业务改动**（D8） |
-| **runtime 进程**（taiji） | 直消费 `readSubagentHistoryMessages` 做①级读；**从不 `configureCore`** | 成为**协议客户端**：发现源 = `TAIJI_AGENT_ENGINE_ROOTS` + node 解析 + `config.json` 三级（`engines.json` **仅用于 GUI 派生视图，不可作发现源**——它只有 id，无 bin/command）→ 按需 spawn 引擎 CLI 调 `read`（idle 复用）→ 失败降②级 journal | 需接线（宿主改动，A7 登记） |
+| **runtime 进程**（taiji） | 直消费 `readSubagentHistoryMessages` 做①级读；**从不 `configureCore`** | 成为**协议客户端**：发现源 = `TAIJI_AGENT_ENGINE_ROOTS` + node 解析 + `config.json` 三级（`engines.json` **仅用于 GUI 派生视图，不可作发现源**——它只有 id，无 bin/command）→ 按需 spawn 引擎 CLI 调 `read`（idle 复用）→ 失败降 outcome-only | 需接线（宿主改动，A7 登记） |
 | **zsw CLI** | vendored core + 自持引擎表 + `runner-core.js:75/161/428` 调公共符号 | 兼容薄壳保留符号；vendor 增加引擎包目录 | **业务逻辑零改动**；允许的机械改动 = vendor 刷新 + 发现根注入（D8/A7） |
 
 **runtime 的①级读代价与降级**：冷 spawn 约 150–400ms（本机 zcode CLI 启动量级），idle 复用后 < 50ms；
-引擎包缺失/不可执行 → **降②级 journal**（有文本与 turn 结构，缺工具调用细节），GUI 详情页 `source` 字段标注。
+引擎包缺失/不可执行 → **降 outcome-only**（task + 终态文本，GUI 详情页 `source` 字段标注 outcome-only；引擎 journal 已退役）。
 **显式判定**：可接受；**重审触发条件**：详情页打开延迟 > 1s 或降级率 > 5% → 改为「runtime 常驻引擎连接」
 或「①级结果落盘缓存」。
 

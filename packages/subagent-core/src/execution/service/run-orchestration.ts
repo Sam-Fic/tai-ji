@@ -62,7 +62,6 @@ import { notifyGateAllowsDelivery } from "../notify/notifier.ts";
 // 迁入）。[D1 拆边 Class C] 该单点下沉持久化层（记录级原语：CAS + 委托
 // finalizeRecord，零编排语义），上方 import 已直连 persistence。
 import { assertTaskShapeSupported } from "../engine/common/capability-gate.ts";
-import { wireEventJournal } from "../engine/common/event-journal-wiring.ts";
 import type { ExecutionNestingContext } from "../engine/common/nesting-guard.ts";
 import { resolveHostPiEnginePort } from "../engine/host/pi-host-binding.ts";
 import { identityEnvelopeOf } from "../engine/port.ts";
@@ -201,7 +200,7 @@ export interface RunOrchestrationDeps {
   /** [R3 SubagentLifecycle 显式接口] 排队中被 abort 的收尾（[U5] cancel 语义 settle）。 */
   readonly finalizeAborted: (record: SubagentState) => Promise<SubagentResult>;
   /** [D3-A4 窗口键自管] executeAndAwait（runAndFinalize 独占路径）的 one-shot 窗口
-   *  引擎收尾：窗口键 = record.id（与 journal subagentId 同键）。chat 域回合 dispose 归
+   *  引擎收尾：窗口键 = record.id。chat 域回合 dispose 归
    *  ChatTurns、workflow 域归 finalizeRun（run.runId）——本路径子代理 origin=tool
    *  且不经两者，窗口实例无配对方会永久驻留（孤儿）。fire-and-forget（void），
    *  幂等（重复收尾构造性 no-op）。 */
@@ -656,7 +655,7 @@ export class RunOrchestration {
 
   /**
    * workflow 域"干活 + 收尾"（sync await；[W3] 执行叶 = 协议 engine.run——原 inproc
-   * runSpawn 链随 inproc pi 引擎目录 删除消亡，journal 接线 / 子代理终态迁移语义保持）。
+   * runSpawn 链随 inproc pi 引擎目录 删除消亡，事件转发 / 子代理终态迁移语义保持）。
    * 编排分段保持「装配（池槽/worktree）→ 执行 → 回收（finally）→ 错误收尾 → 终态收尾」。
    */
   async runAndFinalize(
@@ -680,17 +679,13 @@ export class RunOrchestration {
     //（AgentCallOpts.worktree 接受 WorktreeHandle——原 runSpawn 显式传参的协议形态）；
     // checkout 路径经 taskSpecWithModel 的 withWorktreeCwd 合流进 cwd → wire ctx.cwd
     // → 引擎子进程 spawn cwd（隔离生效的承载链）。
-    // [D3-A4] 窗口键 = record.id：executeAndAwait 的 one-shot 窗口（与 journal subagentId
-    // 同键）。缺省路径（registry 直取）的合法用途仅限同步只读消费（execute 路由的
+    // [D3-A4] 窗口键 = record.id：executeAndAwait 的 one-shot 窗口。缺省路径（registry 直取）的合法用途仅限同步只读消费（execute 路由的
     // piEngine probe 输入）——per-window 引擎（pi manifest processModel='per-window'）
     // 经缺省路径只返回 readOnlyEngineProxy，engine.run() 抛 WindowScopeEngineError
     // （D3-A4 实证：canvas reviewer 派发断链）；带键路径 = 窗口实例解析单点
     // get-or-create，probe 与 run 同实例。execute/executeWorkflowAgent 不经本方法
     // （前者回合内解析、后者调用方传入 route.engine），本方法是 executeAndAwait 独占。
     const engine = this.resolveChatEnginePort(record.id);
-    // journal 接线（D6 第②级，workflow 域专用）：forwardEvents = onEvent
-    //（workflow liveRecord 桥接，D-A8）。
-    const journal = wireEventJournal({ engineId: engine.id, subagentId: record.id, forwardEvents: onEvent });
 
     let result: SubagentResult;
     try {
@@ -703,7 +698,7 @@ export class RunOrchestration {
         ...(isNoAskActive() ? { noAsk: true } : {}),
         signal,
         ctxModel: identity.resolved.model,
-        onEvent: journal.onEvent,
+        ...(onEvent !== undefined ? { onEvent } : {}),
         ...(stream !== undefined ? { stream } : {}),
         // [F6] 根 session id 注入（engine_open 归属键权威源；null/空串不上 wire）
         ...(this.mainSessionId !== null && this.mainSessionId !== ""
@@ -718,12 +713,9 @@ export class RunOrchestration {
       );
       record.engineHandle = {
         sessionRef: handle.data.sessionRef,
-        eventsPath: journal.path,
       };
-      await journal.close();
       result = this.outcomeToAgentResult(record, outcome);
     } catch (err) {
-      await journal.close();
       // [D3-A4] 失败路径同样收窗口：run 前 reject（含 WindowScopeEngineError 等）时
       // 窗口实例可能已由解析单点 get-or-create 建出，不收即孤儿。
       this.deps.disposeWindowEngine(record.id, "one-shot-failed", "executeAndAwait runAndFinalize failure cleanup");
