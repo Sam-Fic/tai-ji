@@ -21,6 +21,9 @@ concurrency:
 
 permissions:
   contents: read
+  # npm trusted publishing（OIDC）：pnpm publish 先取 GitHub id-token 换 registry 短时 token
+  # 并自动生成 provenance；缺此权限会退回 NODE_AUTH_TOKEN，trusted publisher 配置不生效。
+  id-token: write
 
 jobs:
   publish:

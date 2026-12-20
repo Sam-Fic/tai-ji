@@ -1,5 +1,11 @@
 # @zhushanwen/pi-smart-context
 
+## 0.6.5
+
+### Patch Changes
+
+- 512cfc8e81: chore: republish under npm trusted publisher (OIDC) to validate the publishing setup
+
 ## 0.6.4
 
 ### Patch Changes

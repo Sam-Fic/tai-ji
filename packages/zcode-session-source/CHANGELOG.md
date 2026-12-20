@@ -1,5 +1,11 @@
 # @zhushanwen/zcode-session-source
 
+## 0.2.15
+
+### Patch Changes
+
+- 512cfc8e81: chore: republish under npm trusted publisher (OIDC) to validate the publishing setup
+
 ## 0.2.14
 
 ### Patch Changes

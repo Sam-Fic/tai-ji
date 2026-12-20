@@ -1,6 +1,6 @@
 {
   "name": "@zhushanwen/pi-extension-logger",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "Shared logging helper for Pi extensions — two-channel routing (audit appendEntry / debug file log; the third AI-realtime channel stays with pi native) (shared library, not a Pi extension - no install.mjs needed)",
   "type": "module",
   "main": "src/index.ts",
@@ -12,6 +12,11 @@
     "observability"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhushanwen321/tai-ji.git",
+    "directory": "extensions/shared/extension-logger"
+  },
   "files": [
     "src/"
   ],

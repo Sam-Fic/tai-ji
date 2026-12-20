@@ -1,5 +1,11 @@
 # @zhushanwen/pi-rename-session
 
+## 0.14.16
+
+### Patch Changes
+
+- 512cfc8e81: chore: republish under npm trusted publisher (OIDC) to validate the publishing setup
+
 ## 0.14.15
 
 ### Patch Changes

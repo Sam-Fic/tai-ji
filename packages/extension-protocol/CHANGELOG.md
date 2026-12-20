@@ -1,5 +1,11 @@
 # @zhushanwen/extension-protocol
 
+## 1.0.1
+
+### Patch Changes
+
+- 512cfc8e81: chore: republish under npm trusted publisher (OIDC) to validate the publishing setup
+
 ## 1.0.0
 
 ### Major Changes

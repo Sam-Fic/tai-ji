@@ -1,6 +1,6 @@
 {
   "name": "@zhushanwen/pi-retry-rules",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "Retryable error rules for Pi — message_end rewrite triggers the native retry loop for throttling-class provider errors, with configurable rules (builtin baseline ⊕ remote overlay ⊕ user custom) and ReDoS-guarded matching.",
   "type": "module",
   "main": "index.ts",
@@ -32,6 +32,11 @@
     "rate-limit"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhushanwen321/tai-ji.git",
+    "directory": "extensions/universal/retry-rules"
+  },
   "files": [
     "src/",
     "!src/__tests__/",

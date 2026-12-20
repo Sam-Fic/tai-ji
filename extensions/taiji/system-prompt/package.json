@@ -1,6 +1,6 @@
 {
   "name": "@zhushanwen/pi-system-prompt",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "System prompt injection extension for Pi — reads config and appends to system prompt",
   "type": "module",
   "main": "src/index.ts",
@@ -19,6 +19,11 @@
     "config"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhushanwen321/tai-ji.git",
+    "directory": "extensions/taiji/system-prompt"
+  },
   "files": [
     "src/",
     "index.ts"

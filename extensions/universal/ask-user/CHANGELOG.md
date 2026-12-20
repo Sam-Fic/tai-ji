@@ -1,5 +1,11 @@
 # @zhushanwen/pi-ask-user
 
+## 7.5.2
+
+### Patch Changes
+
+- 512cfc8e81: chore: republish under npm trusted publisher (OIDC) to validate the publishing setup
+
 ## 7.5.1
 
 ### Patch Changes

@@ -1,6 +1,6 @@
 {
   "name": "@zhushanwen/pi-plan",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Lightweight plan mode for Pi coding agent",
   "type": "module",
   "main": "index.ts",
@@ -20,6 +20,11 @@
     "extension"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhushanwen321/tai-ji.git",
+    "directory": "extensions/universal/plan"
+  },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "^1.8.0",
     "@earendil-works/pi-tui": "^1.8.0",

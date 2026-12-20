@@ -1,6 +1,6 @@
 {
   "name": "@zhushanwen/session-delivery",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "Session message delivery kernel: zero-pi-dependency strategy layer for idempotent, accept-time dispatch of messages into pi sessions",
   "main": "src/index.ts",
   "module": "src/index.ts",
@@ -27,6 +27,11 @@
     "README.md"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhushanwen321/tai-ji.git",
+    "directory": "packages/session-delivery"
+  },
   "scripts": {
     "build": "tsup",
     "typecheck": "tsc --noEmit",

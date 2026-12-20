@@ -1,6 +1,6 @@
 {
   "name": "@zhushanwen/pi-session-path",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Active-path clipping for pi session entries — single shared implementation for state-rebuilding extensions (todo/plan/goal/scheduler), so revoked subtrees stay out of rebuild inputs (shared library, not a Pi extension, zero dependencies).",
   "type": "module",
   "main": "src/index.ts",
@@ -12,6 +12,11 @@
     "shared"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhushanwen321/tai-ji.git",
+    "directory": "extensions/shared/session-path"
+  },
   "files": [
     "src/"
   ],
