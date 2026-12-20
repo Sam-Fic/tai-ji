@@ -24,6 +24,7 @@ import {
   evictLruWithUnsubscribe,
   getPlatform,
   setGapHistoryRefreshPort,
+  SESSION_CREATE_IDEMPOTENCY_KEY,
 } from '@taiji/core'
 import type {
   ChatApiPort,
@@ -60,7 +61,7 @@ const t = i18n.global.t as (key: string, params?: Record<string, unknown>) => st
 /** ChatApiPort 实现：方法引用稳定（模块级函数），组装一次复用 */
 const chatApiPort: ChatApiPort = {
   // 端口适配：ChatApiPort.send 无 images 概念（web 移动壳无 Cmd+V 富呈现落盘通路）。
-  // 消息域收敛：message.send 不再携 clientUuid，端口成员为协议镜像保留（对齐桌面形态）。
+  // 消息域收敛：message.send 不再携旧键，端口成员为协议镜像保留（对齐桌面形态）。
   send: (sid, text, options) => chatApi.send(sid, text, undefined, options),
   // [投递所有权内核 u3b] 统一提交入口（delivery.submit）：lane（direct/steer/queued）由
   // runtime 内核判定——壳只提交不判定。消息身份（messageId）由 runtime 生成并随回执返回。
@@ -90,10 +91,10 @@ const chatApiPort: ChatApiPort = {
 const sessionApiPort: SessionApiPort = {
   list: () => sessionApi.list(),
   switchSession: (id) => sessionApi.switchSession(id),
-  // 第 7 参 clientUuid = create 幂等键透传（remote-use A17/U18：per-open 黏滞槽，
+  // 第 7 参 createIdempotencyKey = create 幂等键透传（remote-use A17/U18：per-open 黏滞槽，
   // 生成/重置在 NewTaskSheet，本端口只逐参透传——此前缺参致移动创建流无幂等键）
-  create: (cwd, label, presetId, projectId, modelOverride, thinkingOverride, clientUuid) =>
-    sessionApi.create(cwd, label, presetId, projectId, modelOverride, thinkingOverride, clientUuid),
+  create: (cwd, label, presetId, projectId, modelOverride, thinkingOverride, createIdempotencyKey) =>
+    sessionApi.create(cwd, label, presetId, projectId, modelOverride, thinkingOverride, createIdempotencyKey),
   rename: (id, label) => sessionApi.rename(id, label),
   remove: (id) => sessionApi.remove(id),
   // [u-renderer-entry] 归档 RPC 透传（SessionApiPort 必选成员；移动壳无归档 UI 入口，
@@ -342,10 +343,10 @@ export interface MobileNewTaskInput {
   firstMessage: string
   /**
    * 创建幂等键（remote-use A17/U18，per-open 黏滞槽）：同一「新建任务」意图的失败重试
-   * 复用同键，runtime 按 clientUuid 幂等返回已建 session（弱网超时重试不双建）。生成与
+   * 复用同键，runtime 按 createIdempotencyKey 幂等返回已建 session（弱网超时重试不双建）。生成与
    * 重置（提交成功/关闭）由表单层按意图生命周期负责——本函数只透传 createSessionFlow。
    */
-  clientUuid?: string
+  createIdempotencyKey?: string
   /**
    * 归属 project id（remote-use-mobile-v2 §6.12 NewTaskSheet 项目 chip 选中透传；
    * 缺省 = 未归类走默认项目兜底，与手输路径同语义）。
@@ -376,7 +377,7 @@ export async function createMobileTask(input: MobileNewTaskInput): Promise<Sessi
     {
       cwd,
       segments,
-      clientUuid: input.clientUuid,
+      [SESSION_CREATE_IDEMPOTENCY_KEY]: input.createIdempotencyKey,
       // §6.12 项目 chip 选中归属（D14 创建时归属语义；缺省 undefined = 默认项目兜底）
       projectId: input.projectId,
     },

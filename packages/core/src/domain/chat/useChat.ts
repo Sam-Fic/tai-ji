@@ -222,7 +222,7 @@ export const EXTENSION_COMMAND_ERROR_RATE_LIMIT_MS = 60_000
 
 /** 同 key 最近弹出时刻（key = extensionName + '\n' + error 文本，不含 sessionId——同 key
  * 跨 session 去重，D10③「同 key（extensionName + error 文本）」）。过期条目在写入前惰性
- * 清扫（无定时器，对齐 user-delivery morphSegmentsBySession TTL 先例）。清理挂点：
+ * 清扫（无定时器，对齐 user-delivery 旧 TTL 清扫先例）。清理挂点：
  * resetChatModuleStateForTest（测试隔离，与同文件其余模块级 Map 同模式）。
  */
 // taste:allow-no-data-owner W24-EX-C（进程内流程状态——toast 展示层限频时刻，非数据一致性
@@ -283,8 +283,8 @@ export function resetChatModuleStateForTest(): void {
   // 带进下一用例的 toast 断言）
   extensionCommandErrorLastShownAt.clear()
   // [u4d] 截断窗口状态随 chat store per-instance，无需模块级 reset
-  // [投递所有权内核 u3b] 清内核派生视图 + morph 段（测试间不 reset 会把上一用例的
-  // session.delivery 派生视图带进下一用例的回执/morph 断言）
+  // [投递所有权内核 u3b] 清内核派生视图（测试间不 reset 会把上一用例的
+  // session.delivery 派生视图带进下一用例的回执断言）
   resetDeliveryProjectionForTest()
   // wave:renderer-subscribe：重置 MessageBus 订阅状态（subscriptionStates 模块级 Map）。
   // 与 streamSubscriptions 同理——测试间不 reset 会泄漏到下一用例
@@ -314,7 +314,7 @@ export function resetChatModuleStateForTest(): void {
  */
 
 /**
- * [消息域重构退役] 孤儿对账（reconcileHandledOrphans / markHandledTargetsSeenInProjection）
+ * [消息域重构退役] 孤儿对账家族已删（旧登记表读取与投影对账）
  * 与 session.deliveryHandled 终局通知消费（handleSessionDeliveryHandled / finalizeHandledEntry）
  * 已随命令条目登记表整体删除：命令短路终局 = prompt 响应（pi 回合事件正常入流），
  * 无独立收尾凭据、无孤儿形态；协议事件 session.deliveryHandled 已删。
@@ -1755,7 +1755,7 @@ export function createUseChat(deps: UseChatDeps) {
       streamSubscriptions.delete(sessionId)
     }
     // [u4d] 截断窗口状态由下方 chat.disposeSession 内统一清理（store 分区），无需单独清
-    // [投递所有权内核 u3b] 清内核派生视图 + morph 段（session 已销毁，帧/回执不再有意义）
+    // [投递所有权内核 u3b] 清内核派生视图 + derived view（session 已销毁，帧/回执不再有意义）
     clearDeliveryProjection(sessionId)
     // [消息投递可靠性 A-bash] 帧观测计数随 session 销毁回收（防 Map 永久增长 + 跨 session 误判）
     bashTerminalFrameCounts.delete(sessionId)
