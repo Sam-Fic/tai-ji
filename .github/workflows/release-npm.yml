@@ -43,8 +43,16 @@ jobs:
       - name: Probe npm trusted publisher (OIDC)
         run: |
           cat > "$RUNNER_TEMP/oidc-probe.mjs" <<'EOF'
-          import { execFileSync } from 'node:child_process'
-          const pkgs = JSON.parse(execFileSync('node', ['scripts/versionable-packages.mjs', '--json'], { encoding: 'utf8' })).packages.filter(p => p.versionable).map(p => p.name)
+          import { readdirSync, readFileSync, existsSync } from 'node:fs'
+          const pkgs = []
+          for (const root of ['extensions/taiji', 'extensions/universal', 'extensions/shared', 'packages']) {
+            for (const d of readdirSync(root)) {
+              const f = `${root}/${d}/package.json`
+              if (!existsSync(f)) continue
+              const j = JSON.parse(readFileSync(f, 'utf8'))
+              if (!j.private && j.name?.startsWith('@zhushanwen/')) pkgs.push(j.name)
+            }
+          }
           const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL
           const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN
           if (!requestUrl || !requestToken) {
