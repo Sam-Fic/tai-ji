@@ -322,6 +322,8 @@ export const layers = [
         "taste-lint/rules/no-chat-ops-in-components.mjs",
         "packages/runtime/src/services/session/session-root-bundle.test.ts",
         "packages/runtime/src/transport/session-manager-send-queue.test.ts",
+        "packages/runtime/src/services/__tests__/aggregation-new-route-binding.test.ts",
+        "packages/runtime/src/interfaces.ts",
         "packages/runtime/src/__tests__/**",
         "packages/runtime/src/services/session/__tests__/**",
         "packages/runtime/src/transport/__tests__/**",
