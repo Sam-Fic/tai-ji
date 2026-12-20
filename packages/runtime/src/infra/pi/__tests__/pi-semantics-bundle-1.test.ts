@@ -574,12 +574,12 @@ describe.skipIf(SKIP_REASON_m2_m2_m2_m2 !== '')(
       expect(drain, 'PS-26 漂移：getSteeringMessages 不再原样返回 steeringQueue.drain()——drain 面出现变换，复核 agent.js createLoopConfig').not.toBeNull()
     })
 
-    it('taiji 标记身份面单源对齐（message-identity 单源 + LLM 视野过滤，msg-id-mapper 退役后）', () => {
-      // [消息域身份契约换源] uuid 段 SSOT = shared message-identity.ts 的
+    it('taiji 标记身份面单源对齐（message-identity 单源 + LLM 视野过滤）', () => {
+      // [消息域身份契约] uuid 段 SSOT = shared message-identity.ts 的
       // MESSAGE_ID_UUID_SEGMENT 单处字面量；提取/构造/剥离单源（extractMessageId /
-      // markerLiteral / stripMarkers），core/runtime 派生面零手写模式段。msg-id-mapper
-      // 已删（TAG_MATCH/TAG_STRIP 随扩展退役）——标记随文本落盘全程存活，LLM 视野
-      // 过滤归 host-internals marker-context-filter 窄镜像。
+      // markerLiteral / stripMarkers），core/runtime 派生面零手写模式段。
+      // 标记随文本落盘全程存活（会话文件谁都不剥），LLM 视野过滤归 host-internals
+      // marker-context-filter 窄镜像。
       // 探针保持源码直读（不 import 生产模块，独立性不变）：提取 segment 重建正则，
       // 行为断言与生产消费方等价。
       const identitySrc = readFileSync(join(REPO_ROOT as string, 'packages', 'shared', 'src', 'message-identity.ts'), 'utf-8')

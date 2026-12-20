@@ -1842,7 +1842,7 @@
   },
   {
    "id": "E2E-XPROCLIT-01",
-   "summary": "跨进程契约字面量多侧对账检查（cross-process-literals）：'taiji.client-msg-id'（runtime entry-tree-builder / revoke-orchestrator × host-internals 扩展 msg-id-mapper 模块三侧）与 'taiji:revoked'（revoke-orchestrator × host-internals 扩展 host-commands 模块 × scheduler-manager 插件三侧）全部生产定义点同串 AST 机检——定义点分属互不可 import 的包，编译期拦截不可行",
+   "summary": "跨进程契约字面量多侧对账检查（cross-process-literals）：'<!--taiji:msg:'（shared message-identity 单源 × host-internals 扩展 marker-context-filter 窄镜像双侧）、'taiji:revoked' 与 'taiji:edited'（runtime revoke-orchestrator 或 shared/protocol.ts × host-internals 扩展 host-commands 模块双侧）与 'taiji' / 'in-flight' / 'reverted-to:'（shared/remote-link.ts 定义点绑定三组）全部生产定义点同串 AST 机检——定义点分属互不可 import 的包，编译期拦截不可行",
    "scope": [
     "scripts/check-cross-process-literals.mjs"
    ],
@@ -2552,7 +2552,7 @@
   },
   {
    "id": "E2E-DELIVERY-01",
-   "summary": "文本投递路径磁盘 outbox 崩溃恢复 mock 层（快速回归）：内核 DiskDeliveryStore 端口契约 + registry 全链（受理落盘 → 重启 → loadUndelivered + reattach 判重 → 未送达重入队 / 已送达不重投 / ack 终局行 / 撤销 cancelled + segments 回填 / 损坏行容错）",
+   "summary": "文本投递 outbox 两态内核崩溃恢复 mock 层（快速回归）：磁盘投递记录端口契约（DiskDeliveryStore——子代理 chat 承诺域写侧 + 旧 delivery-records 目录只读兼容）+ registry 启动单槽校验全链（受理落盘 → 重启 → verifyOutboxOnStartup：present 清除 / absent 同 id 重发 / unknown deferred 等 agent_settled 边沿重查 / resync pending 投影读法）",
    "scope": [
     "packages/session-delivery/src/**",
     "packages/runtime/src/services/session/**"
@@ -2574,14 +2574,14 @@
    ],
    "trigger": "on-diff",
    "serial": false,
-   "run": "pnpm -C packages/session-delivery test && TAIJI_TEST_INTEGRATION=1 pnpm -C packages/runtime exec vitest run src/services/session/__tests__/delivery-resync-crash-retry.test.ts src/services/session/__tests__/session-projection-bundle.test.ts",
+   "run": "pnpm -C packages/session-delivery test && pnpm -C packages/runtime exec vitest run src/services/session/__tests__/delivery-resync-crash-retry.test.ts src/services/session/__tests__/session-projection-bundle.test.ts",
    "owner": "packages/runtime",
    "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-   "note": "统一投递波 4 双层口径的 mock 层（零 token，可进 CI）：覆盖 A9 全部断言点。真实进程层 = E2E-DELIVERY-02（设计 §6 波 4 增补：双层都跑，真实进程层为「应用崩溃重启后未送达消息自动重新入队」的验收判据）"
+   "note": "消息域两态口径的 mock 层（零 token，可进 CI）：覆盖启动单槽校验全部断言点。真实进程层 = E2E-DELIVERY-02（双层口径：双层都跑，真实进程层为「应用崩溃重启后未送达消息自动重新入队」的验收判据）"
   },
   {
    "id": "E2E-DELIVERY-02",
-   "summary": "文本投递路径磁盘 outbox 崩溃恢复 kill -9 runtime 真实进程层：kill -9 runtime 进程 → 重启 → 在途未送达消息自动重新入队（真实场景判据，A13）",
+   "summary": "文本投递 outbox 崩溃恢复 kill -9 runtime 真实进程层：kill -9 runtime 进程 → 重启 → 启动单槽校验（verifyOutboxOnStartup）——槽内已送达清槽、未送达同 id 重发（真实场景判据，A13）",
    "scope": [
     "packages/runtime/src/services/session/**",
     "packages/runtime/src/index.ts",
@@ -2592,10 +2592,6 @@
     {
      "kind": "harness",
      "ref": "packages/runtime/src/services/session/session-delivery-registry.ts"
-    },
-    {
-     "kind": "harness",
-     "ref": "packages/runtime/src/services/session/reattach-delivery-trigger.ts"
     }
    ],
    "trigger": "on-diff",
@@ -2603,7 +2599,7 @@
    "run": "（A13 真机脚本未落建：能力本体锚登记态——脚本落建后同 commit 回填 run 与 spec asset，先例 E2E-BTASK-01）",
    "owner": "packages/runtime",
    "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-   "note": "R2 态（统一投递波 4 / A13 依赖此登记）：真 pi + 真 runtime 进程——kill -9 runtime（pi 存活）→ 重启 → runStartupReattach 恢复链（reattach-delivery-trigger 包装 → reconcile('pi-restored') → outbox 重放）→ 断言未送达消息重新入队、已送达消息不重投（transcript 裸标记判重）；与 E2E-DELIVERY-01 mock 层构成双层口径（设计 §6 波 4 增补）。A13 验收已执行（runlog 含截图 s0-s10 与 summary.jsonl，已随 .tmp 清理不入 git，验收时点证据 git 提交可追溯；观察项 = respawn 后旧 session 队列区派生视图失效，登记 docs/todo/unified-delivery-residuals.md #3）。assets 以被验能力本体登记（真机脚本未落建——validate 强校验 asset 磁盘存在，落建后同 commit 回填 run 与 spec asset，先例 E2E-BTASK-01）。执行口径：空载串行（AGENTS.md e2e 执行准则），真机执行归 u5b committed 后（impl-plan A13/A15 同轮）"
+   "note": "R2 态（消息域两态内核 / A13 依赖此登记）：真 pi + 真 runtime 进程——kill -9 runtime（pi 存活）→ 重启 → verifyOutboxOnStartup（outbox pending 与 lastDelivered 按 messageId 查 pi entries/会话文件：命中删记录/清槽、缺失重发同 id、pi 忙无定论推迟 agent_settled 边沿重查）→ 断言未送达消息重新入队、已送达消息不重投（marker 提取判据）；与 E2E-DELIVERY-01 mock 层构成双层口径。A13 验收已执行（runlog 含截图 s0-s10 与 summary.jsonl，已随 .tmp 清理不入 git，验收时点证据 git 提交可追溯；观察项 = respawn 后旧 session 队列区派生视图失效，登记 docs/todo/unified-delivery-residuals.md #3）。assets 以被验能力本体登记（真机脚本未落建——validate 强校验 asset 磁盘存在，落建后同 commit 回填 run 与 spec asset，先例 E2E-BTASK-01）。执行口径：空载串行（AGENTS.md e2e 执行准则）"
   },
   {
    "id": "E2E-NETPROXY-01",
@@ -7071,7 +7067,7 @@
   },
   {
    "id": "E2E-CHATLOG-06",
-   "summary": "chat-log I1 身份绑定回填：faux 一轮含 toolUse + text 的回合（composer 真实路径下发带哨兵 prompt，投递内核自动附 clientUuid 标记）→ session.logDump 有 bind 记录且 durableKey 与 UI 用户气泡 key 同值、piEntryId 与 pi 会话文件 user entry id 一致；每个 assistant message_end 记录带 durableKey = pi 文件 entry.message.taijiMsgId 且有 bind；分区内 durableKey 唯一；pi 文件零 taiji.client-msg-id / 零 taiji:assistant-entry-id custom entry（真 Electron + 真 pi + faux LLM 零 token）",
+   "summary": "chat-log 身份链真机核验（消息域两态口径）：faux 一轮含 toolUse + text 的回合（composer 真实路径下发带哨兵 prompt，runtime 出站文本尾附单形态 marker）→ pi 会话文件 user entry 文本尾含 marker，UI 用户气泡 key = marker 提取 messageId 且与 pi 会话文件 user entry 对齐；每个 assistant message_end 记录键 = marker 提取；分区内键唯一；pi 文件零 taiji.client-msg-id / 零 taiji:assistant-entry-id custom entry（身份唯一载体 = 文本尾 marker；真 Electron + 真 pi + faux LLM 零 token）",
    "scope": [
     "extensions/taiji/host-internals/src/**",
     "packages/core/src/**",
@@ -7096,7 +7092,7 @@
    "run": "node e2e/chat-log/identity-bind.mjs --repo . --artifacts-dir .run/chat-log-artifacts/identity-bind",
    "owner": "extensions/taiji/host-internals/src",
    "authority": "docs/chat-log-filelog/acceptance.md",
-   "note": "R2 态；资源 app-instance，与其它 chat-log 真机串行。F-I1 按 D-31 验证 live assistant key、live/reload user key=u-、piEntryId 对齐、消息体零 taijiMsgId/taijiEntryId/taiji:assistant-entry-id、每条带标记 user 至多一条 taiji.client-msg-id custom entry、乐观气泡恰一份与 Trace 可定位。会话激活按 sid。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-identity-bind.mjs（未入 git），仓内文件是薄壳。"
+   "note": "R2 态；资源 app-instance，与其它 chat-log 真机串行。F-I1 按 D-31 验证 live assistant key、live/reload user key = marker 提取 messageId、piEntryId 对齐、消息体零 taijiMsgId/taijiEntryId/taiji:assistant-entry-id、pi 文件零 custom entry 身份通道（含 taiji.client-msg-id 在内的历史通道不得复活）、乐观气泡恰一份与 Trace 可定位。会话激活按 sid。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-identity-bind.mjs（未入 git），仓内文件是薄壳。"
   },
   {
    "id": "E2E-CHATLOG-07",
@@ -7241,9 +7237,8 @@
   },
   {
    "id": "E2E-CHATLOG-12",
-   "summary": "chat-log severity 1 断言化探针：伪造标记身份剥除（U1 custom entry 写入契约）、FIFO 非常规文件跳过、notice 快照段字节预算与 notice.append 超限拒绝",
+   "summary": "chat-log severity 1 断言化探针：FIFO 非常规文件跳过、notice 快照段字节预算与 notice.append 超限拒绝",
    "scope": [
-    "extensions/taiji/host-internals/src/msg-id-mapper.ts",
     "packages/runtime/src/infra/pi/session-file-regular.ts",
     "packages/runtime/src/infra/pi/session-file-utils.ts",
     "packages/runtime/src/services/session/history-reader.ts",
@@ -7253,10 +7248,6 @@
    ],
    "layer": "L1",
    "assets": [
-    {
-     "kind": "script",
-     "ref": "extensions/taiji/host-internals/probes/chat-log/B1-prune-sev1.mts"
-    },
     {
      "kind": "script",
      "ref": "packages/runtime/probes/chat-log/B3-prune-sev1.mts"
@@ -7271,10 +7262,10 @@
    "ci": {
     "runnable": true
    },
-   "run": "node --import tsx extensions/taiji/host-internals/probes/chat-log/B1-prune-sev1.mts && (cd packages/runtime && node --import tsx probes/chat-log/B3-prune-sev1.mts && node --import tsx probes/chat-log/B4-prune-sev1.mts)",
+   "run": "(cd packages/runtime && node --import tsx probes/chat-log/B3-prune-sev1.mts && node --import tsx probes/chat-log/B4-prune-sev1.mts)",
    "owner": "packages/runtime/src/services/session",
    "authority": "docs/chat-log-filelog/acceptance.md",
-   "note": "R2 态：上述任一 scope 路径改动时触发，三条断言化探针串行执行；失败必须非零退出。B3 的 2 秒超时只用于测试基建终止变异体子进程，生产读取路径无超时（ADR-0190）。B4 断言单点 = selectSnapshotNotices（file-log-service，filelog-retire 后的裁剪单点）。"
+   "note": "R2 态：上述任一 scope 路径改动时触发，两条断言化探针串行执行；失败必须非零退出。B3 的 2 秒超时只用于测试基建终止变异体子进程，生产读取路径无超时（ADR-0190）。B4 断言单点 = selectSnapshotNotices（file-log-service，filelog-retire 后的裁剪单点）。伪造标记剥除的现行载体 = host-internals marker-context-filter context 钩子（LLM 视野过滤，PS-118；行为锁定 = marker-context-filter 单测 + pi-semantics-bundle-1 源码重建用例），不在本规则探针面。"
   },
   {
    "id": "E2E-CHATLOG-13",

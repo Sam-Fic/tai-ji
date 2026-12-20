@@ -3776,7 +3776,7 @@
     },
     {
       "id": "C-data-30",
-      "summary": "消息身份 = 文件行位置（ordinal）+ entry id，双源皆由 pi 分配（docs/chat-log-filelog/design.md「坐标与身份」节）：identity-bind 写入侧与 message.bind 帧退役（extensions/taiji/host-internals/src/identity-bind.ts 删除，filelog-retire）；pi 文件零新增字段——存量 taijiMsgId / taijiEntryId 读侧忽略（读方已删，entry-tree-builder 的 clientUuidMap 只读 taiji.client-msg-id custom entry）；user 消息重载 key 由 msg-id-mapper 写 taiji.client-msg-id（U1 宿主裁决 2026-12-01 采纳恢复，唯一合法 custom entry 写入）；runtime 侧身份配对 = role + 内容摘要（尾读器单点），不做任何按 timestamp / responseId / 正文的 join；core 消费侧 Message.id = 别名 ?? clientUuidMap ?? entryId",
+      "summary": "消息身份 = runtime 生成单形态 messageId（裸 UUID，isMessageId 形态门禁）；user entry 文本尾 marker（shared message-identity 单源：markerLiteral / extractMessageId / stripMarkers，legacy u- 形态只读兼容）跨 pi 边界，会话文件谁都不剥；显示剥离（core apply-entry-convert）与 LLM context 过滤（host-internals marker-context-filter 窄镜像常量）统一消费单源；重载按 marker 提取（event-interpreter live key / entry-tree-builder extractMessageId），零全文比对零 custom entry 映射；全仓禁止手写标记正则（quota-watch / skill-notice-publisher 消费共享常量或窄镜像）",
       "scope": [
         "extensions/taiji/host-internals/src/**",
         "packages/runtime/src/services/session/tail-reader.ts",

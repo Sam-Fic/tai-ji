@@ -5,9 +5,10 @@
  * 两组契约串的定义点分属互相不可 import 的包（runtime ↔ pi extension ↔ 桌面
  * plugin 各为独立进程/独立构建单元），编译期拦截不可行，多侧手抄仅靠注释纪律
  * 同步，无任何机器信号——本脚本把「多侧同步改」变成可机检的失败：
- *   - 'taiji.client-msg-id'：pi session custom entry，承载 userEntryId → clientUuid
- *     映射（host-internals msg-id-mapper 写入；runtime entry-tree-builder /
- *     tail-reader-file / revoke-orchestrator 读侧消费）
+ *   - '<!--taiji:msg:'：投递标记前缀（消息域重构）——shared message-identity
+ *     单源（构造/提取/剥离）与 host-internals marker-context-filter 窄镜像
+ *     （本包独立发布不依赖 @taiji/shared）；剥离语义对拍由
+ *     pi-semantics-bundle-1 源码重建用例锁定，本组只锁字面量
  *   - 'taiji:revoked'：LabelEntry 撤回信号，runtime 侧以 custom entry 补记失效，
  *     host-internals 扩展（host-commands 模块）消费（scheduler-manager 面板撤回镜像链
  *     已随任务库方案 B 退役，不再登记）
@@ -39,7 +40,7 @@
  *
  * 用法：node scripts/check-cross-process-literals.mjs（全量对账，毫秒级，无需
  * 增量）。import 消费导出纯函数不触发主流程（check-chat-ops-sync.mjs 同款惯例）。
- * 新增跨进程契约串（第三组及以上）时在 GROUPS 登记串值与全部生产定义点文件。
+ * 新增跨进程契约串时在 GROUPS 登记串值与全部生产定义点文件。
  */
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
@@ -60,6 +61,17 @@ const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
  * 跨进程字面量段 pathspec（触发范围 = 登记文件 + 本脚本）。
  */
 const GROUPS = [
+  {
+    // 消息身份标记前缀（消息域重构）：shared message-identity 单源与
+    // host-internals marker-context-filter 窄镜像（本包独立发布不依赖
+    // @taiji/shared），两定义点互不可 import——含串断言锁字面量；剥除语义
+    // 对拍（宽松标记体 / 前导分隔符）由 pi-semantics-bundle-1 源码重建用例锁定
+    literal: '<!--taiji:msg:',
+    files: [
+      'packages/shared/src/message-identity.ts',
+      'extensions/taiji/host-internals/src/marker-context-filter.ts',
+    ],
+  },
   {
     literal: 'taiji:revoked',
     files: [

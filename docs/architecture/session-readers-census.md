@@ -33,7 +33,7 @@
 ## 2. 机器锚点（清单补全的复现命令）
 
 ```bash
-# E1 · extension 侧 getEntries 全量读者（含 extensions/shared 两库：delivery-port 投递端口（session_start 差集重放读点）/ session-path 活跃路径裁剪单一实现；2026-12-13 dev-merge-gates branch-review 第 1 轮 dmg-r1-1 增补锚：可选链形态 `getEntries?.(`（bash-tool.ts:820 entries 读者喂 hasWaitableActiveWork——sleep 盲等拦截 Source ②，当次 diff 引入）不被原字面 `getEntries(` 锚覆盖、可选链逃逸机器检查；两 pattern 取并集，第二 pattern 同时覆盖 `getEntries.` 与 `getEntries?.`（含 §3 host-internals msg-id-mapper 的 `getEntries.call(` 实际语句命中，其登记行既有）；命中侧 bash-tool.ts 已登记于 §3）
+# E1 · extension 侧 getEntries 全量读者（含 extensions/shared 两库：delivery-port 投递端口（session_start 差集重放读点）/ session-path 活跃路径裁剪单一实现；2026-12-13 dev-merge-gates branch-review 第 1 轮 dmg-r1-1 增补锚：可选链形态 `getEntries?.(`（bash-tool.ts:820 entries 读者喂 hasWaitableActiveWork——sleep 盲等拦截 Source ②，当次 diff 引入）不被原字面 `getEntries(` 锚覆盖、可选链逃逸机器检查；两 pattern 取并集，第二 pattern 同时覆盖 `getEntries.` 与 `getEntries?.`；命中侧 bash-tool.ts 已登记于 §3）
 grep -rlnE 'getEntries\(|getEntries\??\.' extensions/ --include='*.ts' | grep -v '\.test\.' | grep -v __tests__
 
 # E2 · extension 侧 fs 直读 .jsonl（审计工具 session-reader + 对账判据磁盘读三域；三个 pattern 取并集——2026-11-02 dev-merge branch-review dmg-r1-6 补第三 pattern：`readSessionFileEntries` 标识符锚承载 session-manager / subagent-workflow / base-tool-enhance 三域「判据事实源磁盘化」的 readFileSync 直读形态，该形态不被 session-core import 与 createReadStream 两 pattern 覆盖；命中侧五文件均已登记于 §3——三域调用侧 + delivery-port 共享读原语定义本体 `delivery-log-read.ts` + barrel re-export `index.ts`，后两文件 2026-11-02 dev-merge branch-review 第 2 轮 dmg-r2-3 补登）
@@ -97,7 +97,6 @@ grep -rnE '(readFileSync|openSync)\([^)]*[sS]essionFile' packages/subagent-core/
 | rename-session | `index.ts` / `llm.ts` / `landing.ts`（`countUserMessages` / `extractUserPromptText` 起名输入） | 照实 | 会话起名是历史事实分析（用户确实说过）；输出为展示性标签，被撤消息进入起名视野属可接受残影（见 §7 边界 ①） | — |
 | smart-context | `index.ts` / `tool.ts` `countCompactions`（压缩计数 + 分档提醒） | 照实 | 压缩已发生、provider 已消耗（与 usage 统计同口径）；分档提醒按真实历史校准 | — |
 | session-reader | `@zhushanwen/session-core` 读取原语（`readTailIdentity` / `createReadStream`，fs 直读 `.jsonl`） | 豁免登记 | 审计工具范围，G2「不从文件/日志中抹除」口径——撤回后旧分支经 session_read 仍可查（A1 验收锚「session 文件仍含 M」的消费方） | — |
-| host-internals（extensions/taiji） | `msg-id-mapper.ts` `resolveUserEntryId`（`sessionManager.getEntries().find(entry => entry.message === userMessage)` 对象身份反查：从宿主 entries 找回本次落盘 user message 自身的 entry id，供写入 `taiji.client-msg-id` 映射 custom entry；E1 锚点由注释 `getEntries()` 命中，实际反查语句在本函数体内；2026-12-08 dev-merge-gates branch-review 第 1 轮 dmg-r1-11 补登，当次新增读者） | 照实 | 反查对象 = 「本次提交确实落盘为哪个 user entry」的已发生事实，读取只服务落盘时刻的身份绑定；不派生展示视图、不注入模型上下文。映射记录的消费在 §4.1 `entry-tree-builder` 重建链（映射回填随活跃路径裁剪构造性覆盖：被撤消息的映射目标不在活跃路径即失效）；宿主不带 getEntries（测试桩 / 非 pi 宿主）返回 undefined 退回 leaf 代理，读取失败不伪造映射 | — |
 
 > **§3 收敛注记**：todo / plan / goal 三行的活跃路径裁剪读点 = `extensions/shared/session-path`（E1 锚点命中该库 `src/index.ts`）。收敛后 `plan/src/state.ts` 不再直接命中 E1（读取语义不变，经共享库流转）；`todo/src/handlers.ts` 的命中为既有 H1 注释提及（`getEntries()` filter-copy 语义说明，非读取点）。
 
@@ -107,7 +106,7 @@ grep -rnE '(readFileSync|openSync)\([^)]*[sS]essionFile' packages/subagent-core/
 
 | 模块 | 读取点 | 归类 | 判定理由 | 接入单元 |
 |------|--------|------|----------|----------|
-| `infra/pi/entry-tree-builder.ts` | `rebuildHistoryFromEntries`（get_entries RPC 全量 → 重建 Message[]，含 host-internals msg-id-mapper 模块 `taiji.client-msg-id` custom entry 映射回填） | 随树 | 对话流历史 = 模型视角派生视图（G2 主张「该消息从未发生」）；leafId 沿 parentId 回溯裁剪。映射回填随裁剪构造性覆盖：被撤消息的映射目标不在活跃路径，映射失效即正确语义 | U6a |
+| `infra/pi/entry-tree-builder.ts` | `rebuildHistoryFromEntries`（get_entries RPC 全量 → 重建 Message[]；身份 = user entry 文本尾 marker 提取（shared extractMessageId 单点），segments.json sidecar 按 messageId 主键回填——旧 clientUuid/deferEntryId 键剥前缀归一只读兼容） | 随树 | 对话流历史 = 模型视角派生视图（G2 主张「该消息从未发生」）；leafId 沿 parentId 回溯裁剪。segments 回填随裁剪构造性覆盖：被撤消息不在活跃路径，其 sidecar 条目不进派生视图即正确语义 | U6a |
 | `infra/pi/session-entry-mapper.ts` | `mapSessionEntries`（RPC / 文件两条历史链共用映射单点） | 随树 | 喂入裁剪后 entries；无分支 session leafId 缺省 = 文件尾 = 现行为 | U6a |
 | `services/session-history.ts` | `getHistoryFromFilePath` + 离线尾读（`tailReadOffline`） | 随树 | 同一历史派生视图的文件源路径；离线尾读等价裁剪 | U6a |
 | `services/session/tail-reader.ts` + `tail-reader-file.ts` + `tail-reader-snapshot.ts`（filelog tail-reader 族） | 活会话 JSONL 逐拍尾读与聊天快照装配：`tail-reader.ts` 编排游标 / 文件身份探测（statSync）、`tail-reader-file.ts` 尾读原语（statSync 预检 + openSync 只读非阻塞打开（O_RDONLY / O_NONBLOCK）+ fstatSync 复核 + 按游标 readSync 增量读）、`tail-reader-snapshot.ts` 快照装配（`selectActiveEntriesFromLeaf(entries, leafEntryId)` 按 leafId 沿 parentId 裁剪 → 消息 / notice / fileChanges 三段；segments sidecar 同步读回填气泡；`readTailReaderEntriesSince` 缺省 activeOnly 同款裁剪）；2026-12-08 dev-merge-gates branch-review 第 1 轮 dmg-r1-11 补登，当次新增读者（§2 R5 锚点同批增补；node:fs 直用登记 = runtime-layering §3④） | 随树 | 对话流实时视图与 §4.1 `session-history.ts` 离线尾读是同一历史派生视图的两条路径（在线逐拍 / 离线窗口）——按 leafId 活跃路径裁剪，被撤子树不进快照；快照整体替换消费方现有视图（重连即覆盖被撤前形态）；notice / fileChanges 段为旁路记录展示叠加，不进模型上下文。逐拍同步只读、写侧零触碰；读失败走显式错误形态 / 跳过推送，不折叠为空快照 | U6a（同 `session-history.ts` 行，派生视图裁剪接线） |

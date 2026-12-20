@@ -436,37 +436,35 @@ Session 级状态，表示 pi 进程正在工作（从用户发送消息到 agen
 
 ### 统一投递（unified delivery，v3）
 
-全部消息发送的统一投递服务：**一个内核 + 两个薄适配 + 唯一队列在 pi**。内核 = `packages/session-delivery/`（v3：条目状态机 / 判重 / 送达凭据 / DeliveryStore 端口，零 pi 依赖零 fs 知识）；两个薄适配 = runtime 适配（`packages/runtime/src/services/session/session-delivery-registry.ts`，文本投递路径：提交入口 + 在途登记 + 撤销编排 + GUI 状态源）与 pi 内投递端口 DeliveryPort（`extensions/shared/delivery-port/`，custom 通知投递路径唯一执行者：通知提交 + 投递日志 + 回执 + 重启重放）。**唯一队列 = pi 原生 steer / followUp 队列**（每 session 一份）——文本 `prompt(streamingBehavior)` 与通知 `sendMessage(deliverAs)` 同队 FIFO，忙时入队不拒；两档注入时机由 pi 队列原生出队承载，taiji 侧零时机代码。renderer 交互能力 = 提交（`delivery.submit`）、编辑预填只读取回（`delivery.peek`，返回条目全文 + segments 快照——队列行 preview 是截断文本，禁止当全文消费）、锚定原位编辑（`delivery.edit`，替换条目内容且排队位置保持不变）与渲染（`session.delivery` 状态广播），不做投递判定。
+全部消息发送的统一投递服务：**一个内核 + 两个薄适配 + 唯一队列在 pi**。内核 = `packages/session-delivery/`（出站通道原语：lane / 受理出站 / 送达凭据申报 / 失败留队，零 pi 依赖零 fs 知识）；两个薄适配 = runtime 适配（`packages/runtime/src/services/session/session-delivery-registry.ts`，文本投递路径：submit 受理 + outbox 两态持久 + 撤销/编辑编排 + GUI 状态源）与 pi 内投递端口 DeliveryPort（`extensions/shared/delivery-port/`，custom 通知投递路径唯一执行者：通知提交 + 投递日志 + 送达凭据 + 启动差集重放）。文本消息域持久态 = **outbox 两态**（未送达 pending / 已 delivered 无副本，见「outbox 单槽」词条）；通知域持久态 = 投递日志 session entry。**唯一队列 = pi 原生 steer / followUp 队列**（每 session 一份）——文本 `prompt(streamingBehavior)` 与通知 `sendMessage(deliverAs)` 同队 FIFO，忙时入队不拒；两档注入时机由 pi 队列原生出队承载，taiji 侧零时机代码。renderer 交互能力 = 提交（`delivery.submit`）、编辑预填只读取回（`delivery.peek`，返回条目全文 + segments 快照——队列行 preview 是截断文本，禁止当全文消费）、锚定原位编辑（`delivery.edit`，替换条目内容且排队位置保持不变）与渲染（`session.delivery` 状态广播），不做投递判定。
 
 **投递方式判定（lane，runtime 单点）**：每条消息的投递路径判定 = runtime `laneOf`（session-delivery-registry.ts），判定源 = occupancy 派生——「回合进行中」（turn ∈ `ACTIVE_TURN_PHASES` = dispatching / generating / settling，shared 单点常量）→ steer；持有期 → queued（持有结束后自动投出），其中压缩窗口（occupancy.compacting）与交接在途（occupancy.handingOff）来自 occupancy 派生，撤回编排走 registry 私有 revoking 标志（session-delivery-registry.ts `currentHold`，不进 occupancy 派生视图通道）、同归 queued 非 occupancy 派生；其余空闲 → direct（立即成为对话流气泡）。settling（收尾中）纳入「回合进行中」由探针 P1 实测背书（pi settling 窗口 steer 受理正确）——回合结束瞬间的追问与生成中的行为一致，进队列区。
 
-**envelope（投递信封）**：投递请求统一包装——payload（判别联合 text / custom）+ timing + 幂等键 id + 提交选项（merge 合批 / onFailure 失败处置 / 通知域另有 collectKey 收取关联键）。机制统一、差异只在提交选项缺省值（text 缺省 forget 失败即弃 + 逐条；custom 缺省 retain 保留记录重投 + 合批）与端点能力（cancel / drain 管控面仅 runtime 端点）。
+**envelope（投递信封）**：投递请求统一包装——payload（判别联合 text / custom）+ timing + 幂等键 id + 提交选项（送达凭据申报 receiptAnchor / onFailure 失败处置 / 通知域另有 collectKey 收取关联键）。机制统一、差异只在提交选项缺省值（text 缺省 = marker 凭据 + 失败留队；custom 缺省 = details-id 凭据 + 投递日志留痕）与端点能力（cancel / drain 管控面仅 runtime 端点）。失败处置词表收敛单值 `retain`（首败留队 + 显式上报，重试 = 用户重发同 id / 启动校验缺失重发，无自动重试循环）。
 
 **期望注入时机（timing）**：提交方声明的注入档位，两档——`steer`（下一个回合边界：当前回合工具执行完、下一回合模型请求前）/ `followUp`（run 将停处延展同一 run）；agent 空闲时两档都立即起一回合。API 字段名 `timing`；内核包内零 pi 词汇词形（`interrupt-at-turn-boundary` / `after-run`），facade 层翻译。缺省 steer（2026-10-16 用户裁决）。
 
-**实际注入时机（actualTiming）**：与 timing 对偶的实际发生形态——immediate（立即注入/入队）/ at-boundary（回合边界出队）/ at-run-end（运行结束出队），唯一例外 compaction-hold（pi 硬拒绝期间的提交侧等待）。
+**实际注入时机（actualTiming）**：与 timing 对偶的实际发生形态——immediate（立即注入/入队）/ at-boundary（回合边界出队）/ at-run-end（运行结束出队），唯一例外 compaction-wait（压缩窗 pi 硬拒绝期间的提交侧等待，compaction_end 边沿重发同 id）。
 
-**条目五态（`DeliveryEntryState`）**：queued（受理登记）/ in-flight（已入 pi 队列、未确认）/ delivered（送达回执命中）/ failed（失败，按 onFailure：forget 失败即弃等用户重发 / retain 保留记录下一边沿或重启重投）/ cancelled（用户撤销）。`session.delivery` 状态广播是派生视图：活跃态全量 + delivered 最近 50 条，cancelled 不进该派生视图（全文经 `delivery.cancel` reply 回草稿）。
+**条目状态（wire 四态派生）**：内核持久两态（outbox 有记录 = 未送达 / 无记录且 pi 文件有 = delivered）+ attempted / lastError 字段派生 wire 四态——queued（未交通道）/ delivering（已交通道）/ delivered（送达回执命中）/ failed（lastError 在，首败留队上报面）。`session.delivery` 状态广播是派生视图（`frameStateOfEntry` 唯一状态源）：pending 全量 + delivered 最近 50 条，撤销不进该派生视图（全文经 `delivery.cancel` reply 回草稿）。
 
-**两阶段回执**：①**受理** = 提交链路收下消息（同步返回）；②**送达** = 消息身份在 transcript 可证（文本 = `message_end` 命中裸标记；通知 = `message_end` 命中 `details.deliveryId`）。受理 ≠ 送达；`sendChecked` 同步 settle 维持受理口径（agent→managed 契约锚）。
+**message_end 即 delivered**：送达判定 = `message_end(user)` 文本尾 marker 提取命中 outbox pending 记录 → removePending + lastDelivered 单槽换槽，即转 delivered（零 get_entries 逐条确认，用户裁决 2026-12-20）；通知路径 = `message_end` 命中 `details.deliveryId`。受理 = submit reply（runtime 签发 messageId + 初始 lane/state），受理 ≠ 送达——未送达事实由 outbox pending 承载，崩溃恢复归启动单槽校验。
 
-**送达凭据（deliveryProof）**：判定「送达了」的证据来源，三档申报——`marker`（文本裸标记）/ `details-id`（通知：port 注入前把条目 id 统一写入消息 `details.deliveryId`，批形态逐项展平）/ `acceptance`（受理即算送达的保守档）。SSOT 在 [decisions.md ADR-0074](adr/decisions.md)。
+**送达凭据申报（receiptAnchor）**：判定「送达了」的证据来源，提交方申报——`marker`（文本投递恒此档：出站文本尾 marker，message_end 命中即 delivered）/ `details-id`（通知：port 注入前把条目 id 统一写入消息 `details.deliveryId`，批形态逐项展平）/ `acceptance`（无回执锚点 agent 通路的受理即算保守档）。SSOT 在 [decisions.md ADR-0074](adr/decisions.md)。
 
 **条目编辑通道（entry edit）**：队列区条目的原位编辑原语（chat-flow-consistency D6）——`delivery.peek` 只读取回（条目全文 + segments 快照，编辑预填；`found=false` = 条目已不在内核活跃集，放弃本次编辑并解除锚定）+ `delivery.edit` 原位替换（语义 = 替换指定条目内容且**排队位置保持不变**，条目 id 不变；收回-全部-保序重投是 runtime 编排内部细节，上层不可依赖）。协议形状锚 `protocol.ts` delivery.peek / delivery.edit 消息注释。
 
-**unconfirmed 回执值**：`delivery.edit` 失败回执（`edited=false` 四值 reason 词表 `delivered` / `unconfirmed` / `cancelled` / `not-found`，Q3 用户裁决采纳的第四值）中的「投递状态未确认」——编辑竞态的注入悬空窗口（改草稿期间条目正被注入）、收回失败、runtime 无权威证据等形态归此值，回执如实化「既未编辑成功也未确定送达」。前端四值处置同构：修改内容按普通新消息发出不丢（内容降级为普通发送），仅 toast 分型。协议形状锚 `protocol.ts` DeliveryEditReply 注释。
+**unconfirmed 回执值**：`delivery.edit` 失败回执（`edited=false` 六值 reason 词表 `delivered` / `unconfirmed` / `cancelled` / `not-found` / `busy` / `persist-failed`）中的「投递状态未确认」——编辑竞态的注入悬空窗口（改草稿期间条目正被注入）、runtime 无权威证据等形态归此值，回执如实化「既未编辑成功也未确定送达」。前端失败处置同构：修改内容按普通新消息发出不丢（内容降级为普通发送），仅 toast 分型。协议形状锚 `protocol.ts` DeliveryEditReply 注释。
 
-**裸标记（bare marker）/ 投递身份（delivery identity）**：文本投递路径机制不变——出站文本尾附 `<!--taiji:msg:<uuid>-->` 为逐消息身份；判定权威 = `DELIVERY_MARKER_ID_RE`（session-delivery-registry.ts）；出站尾附锚口径见 [decisions.md ADR-0077](adr/decisions.md)。
+**marker 单形态（投递身份）**：文本投递路径身份唯一载体——runtime 出站时在文本尾追加单形态 ` <!--taiji:msg:<裸 uuid>-->`（空格分隔，保护 /skill: 首空格解析；`shared message-identity` 单源构造/提取/剥离，messageId 由 runtime 签发）；会话文件谁都不剥，LLM 视野由 context 过滤钩子剥（PS-118），显示层 shared stripMarkers 单源；旧 `u-<uuid>` / 换行形态只读兼容（提取/剥除面宽容，新写恒单形态）。出站尾附锚口径见 [decisions.md ADR-0077](adr/decisions.md)。
 
-**对账器（Reconciler，文本投递路径保留）**：registry 侧既有组件，事件触发（`delivery.cancel` 复用同一路径为撤销入口）执行对账，处置 = `clear_queue` 全收后按裸标记三分（reclaim 重投 / rebuild 重建记录 / adopt 收养）。通知域无 `clear_queue` 式对账组件，对账 = 事件驱动边沿补投（session_start / 切回 / agent_settled 回合收尾三入口共用三重磁盘事实现算判据，事件驱动非定时器——ADR-0122「投递受理失败场景的首败即停边界」段③）。
+**启动单槽校验（verifyOutboxOnStartup）**：文本投递路径唯一恢复通道——读 outbox（pending + lastDelivered 单槽）按 messageId 查 pi entries / 会话文件：命中 → 删记录 / 清槽；缺失 → 重发同 id；查不到定论（pi 存活且忙）→ 推迟到下一 agent_settled 边沿重查（无时间窗，ADR-0190）。运行中残余不一致的边沿通道 = compaction_end（deferred 条目重发）与 agent_settled（deferred 校验重查），事件驱动非定时器。
 
-**重放（replay）**：重启后按投递日志差集把未送达条目重新入队的恢复机制。文本 = runtime 磁盘投递记录（`<getDataDir()>/delivery-records/<sessionId>.jsonl`）启动 loadUndelivered + reattach transcript 判重（文本路径唯一恢复通道）；通知 = 差集重放与补投双通道——差集重放 = DeliveryPort 的 session_start 差集扫描（outbox − delivered − ack，覆盖已受理未送达形态）；补投 = 三重磁盘事实现算判据（收尾位命中 ∧ 送达痕迹未命中 ∧ 投递日志无该幂等键条目——rejected 受理失败丢失形态日志无条目、差集重放结构性无从覆盖）在 session_start / 切回（`__taiji_bg_reconcile__`）/ agent_settled 回合收尾三入口边沿触发，含进程存活形态的运行中恢复（ADR-0122「投递受理失败场景的首败即停边界」段③）。收尾位按域参数化：bash 域 = registry 条目终态；subagent 域 = record 回合结束 idle 收尾位 + 停因非宿主中断/重开族（万物可续生命周期模型下 closedReason 终态门已退役）或 legacy closed 终态存量；session-manager 域 = pending 表注销条目且 reason 应投递类（「应投递而注销」）；subagent-workflow 域 = run log/manifest 终局事件。判据骨架单源 = `extensions/universal/base-tool-enhance/src/background/notify-reconcile-judgement.ts`（subagent-core / session-manager / subagent-workflow 域侧因 core ← extensions 依赖方向红线按同构形态落位并锚定该单源，漂移防线 = 各域真值表测试）；切回边沿的跨域转发 = `extensions/shared/delivery-port/src/reconcile-edge.ts`（三方共同依赖包内进程级注册槽）。已知边界（2026-11-02 D5 终态同步裁决）：主路径回合应答在注入途中（steer 队列 / merge-commit-hold 窗口）时终态补投可产生同 record 双通知（回合应答键与终态键异键不判重）——重复刺激级危害，已接受，不为它建 record 级在途排除通道。运行中被 `clear_queue` 牵连清除的通知运行中不可恢复（扩展范围无队列事实源——投递日志已有条目、不满足补投第三重判据），悬置至重启重放。
-
-**已完结 id 索引**：判重的内存缓存（已完结条目 id 集合），由 DeliveryStore 终局记录在启动 / 重放时构建（loadTerminalIds）；判重顺序 = 在途条目 → 内存索引 → 持久记录。撤销防复活凭据在持久终局记录（v2 的 tombstone 独立机制退役）。
+**差集重放（replay，通知域）**：重启后按投递日志差集把未送达通知重新注入的恢复机制（通知域专有；文本路径恢复 = 启动单槽校验）——DeliveryPort 的 session_start 差集扫描（投递日志未终局条目重放）+ notify-reconcile 单遍驱动器（意图 entry 由扩展在 handleRespond 写、写序 = 意图→注销；`port.recover()` 差集补投，事件驱动非定时器）。切回边沿的跨域转发 = `extensions/shared/delivery-port/src/reconcile-edge.ts`（共同依赖包内进程级注册槽）。
 
 **投递日志（delivery log）**：通知投递路径耐久侧 = 待投记录 / 已投回执两列 session entry（port 经 appendEntry 写，schema v2 + v1 记录集存量兼容读）；持久化承诺先于投递尝试（受理前落盘）。
 
-**持久化存储端口（DeliveryStore）**：内核 v3 端口——`persist / ack / discard / loadUndelivered / loadTerminalIds / hasTerminal`。两实现：runtime 半区 = 磁盘 outbox（fs 注入，内核零 fs 知识）；port 半区 = session entry（persist 为 no-op，落盘由提交层 appendEntry 前置兑现防双写）。
+**持久化存储端口（DeliveryStore）**：内核磁盘端口——`persist / ack / loadUndelivered / loadTerminalIds / hasTerminal`（JSONL 追加行族）。现行服务对象 = 子代理 chat 承诺域（subagent-workflow 写侧，崩溃后 core 启动重放补投）+ 旧 `delivery-records/*.jsonl` 目录只读兼容；文本消息域持久态已改 outbox.json（两态，不经本端口）；通知域持久态 = session entry 投递日志（port 半区，落盘由提交层 appendEntry 前置兑现防双写）。
 
 **compaction 状态标记**：port 提交放行判定——`session_before_compact` 置位 / `session_compact`、`session_compact_failed` 复位三事件维护；标记为真保留记录等待、边沿唤醒重投，为假 sendMessage 直达唯一队列（run 活跃入队不拒 / 空闲起回合）。文本侧 compaction 持有判定在 runtime 侧（既有机制）。
 

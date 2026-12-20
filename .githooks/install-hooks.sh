@@ -3351,10 +3351,10 @@ fi
 # 跨进程契约字面量多侧对账检查
 #   staged 命中任一登记定义文件或检查脚本自身时触发：
 #   scripts/check-cross-process-literals.mjs —— 断言六组跨进程契约串的全部
-#   生产定义点同串：'taiji.client-msg-id'（runtime entry-tree-builder /
-#   session-tree-snapshot / tail-reader-file × host-internals 扩展的
-#   msg-id-mapper 模块）与 'taiji:revoked' / 'taiji:edited'（revoke-orchestrator
-#   或 shared/protocol.ts × host-internals 扩展的 host-commands 模块）；
+#   生产定义点同串：'<!--taiji:msg:'（shared message-identity 单源 ×
+#   host-internals 扩展 marker-context-filter 窄镜像）与 'taiji:revoked' /
+#   'taiji:edited'（revoke-orchestrator 或 shared/protocol.ts × host-internals 扩展的
+#   host-commands 模块）；
 #   'taiji' / 'in-flight' / 'reverted-to:'（remote-access /health 自报 app 标识
 #   与换绑 ack detail 机器标记）值已收 shared/remote-link.ts 常量，按定义点
 #   绑定断言（export const 初始化式逐字比对，排除同文件类型字面量假绿）。定义点
@@ -3368,9 +3368,9 @@ fi
 #   总开关 SKIP_ALL_CHECKS 兜底）。
 # ============================================================================
 
-CROSS_PROC_LIT_PATHS="packages/runtime/src/services/session/revoke-orchestrator.ts packages/shared/src/protocol.ts packages/shared/src/remote-link.ts extensions/taiji/host-internals/src/host-commands.ts scripts/check-cross-process-literals.mjs"
+CROSS_PROC_LIT_PATHS="packages/shared/src/message-identity.ts packages/runtime/src/services/session/revoke-orchestrator.ts packages/shared/src/protocol.ts packages/shared/src/remote-link.ts extensions/taiji/host-internals/src/host-commands.ts extensions/taiji/host-internals/src/marker-context-filter.ts scripts/check-cross-process-literals.mjs"
 CROSS_PROC_LIT_STAGED=$(git diff --cached --name-only -- $CROSS_PROC_LIT_PATHS)
-if echo "$CROSS_PROC_LIT_STAGED" | grep -qE "^packages/runtime/src/services/session/revoke-orchestrator\.ts$|^packages/shared/src/protocol\.ts$|^packages/shared/src/remote-link\.ts$|^extensions/taiji/host-internals/src/host-commands\.ts$|^scripts/check-cross-process-literals\.mjs$"; then
+if echo "$CROSS_PROC_LIT_STAGED" | grep -qE "^packages/shared/src/message-identity\.ts$|^packages/runtime/src/services/session/revoke-orchestrator\.ts$|^packages/shared/src/protocol\.ts$|^packages/shared/src/remote-link\.ts$|^extensions/taiji/host-internals/src/host-commands\.ts$|^extensions/taiji/host-internals/src/marker-context-filter\.ts$|^scripts/check-cross-process-literals\.mjs$"; then
     print_section "[跨进程契约字面量对账]"
     if [ ! -f "scripts/check-cross-process-literals.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-cross-process-literals.mjs（检查脚本被删除）${NC}"
@@ -3635,7 +3635,7 @@ echo -e "  ${GREEN}[+]${NC} pi 资产模型引用漂移检查（extensions .md /
 echo -e "  ${GREEN}[+]${NC} oe-assert 过度设计自动初筛（code-overdesign-audit 三断言：no-reference / single-impl / pass-through，oe-exempt 豁免标记）"
 echo -e "  ${GREEN}[+]${NC} chat store facet 双清单对账（E2E-CHATOPS-01：store.ts ChatStoreOps × taste-lint OPS_FIELDS 双向差集，载体变更时触发）"
 echo -e "  ${GREEN}[+]${NC} useSessionScopedState 调用点 census 静态锁（E2E-CENSUS-01：ADR-0049 入口边界快照对账，.ts/.tsx/.vue 变更时触发）"
-echo -e "  ${GREEN}[+]${NC} 跨进程契约字面量多侧对账（taiji.client-msg-id / taiji:revoked 登记侧变更时触发：AST 字面量同串断言）"
+echo -e "  ${GREEN}[+]${NC} 跨进程契约字面量多侧对账（<!--taiji:msg: / taiji:revoked / taiji:edited 登记侧变更时触发：AST 字面量同串断言）"
 echo -e "  ${GREEN}[+]${NC} 零特征共享池健康度检查（三包测试/config/登记表变更时触发：G1-G7，池内文件引入 mock/门控特征即红）"
 echo -e "  ${GREEN}[+]${NC} 摘要通道静态防线（E 程序：bus 误入 + config.sessions 广播面白名单，runtime/shared 变更时触发）"
 echo -e "  ${GREEN}[+]${NC} 列表行谓词单源防线（E 程序 G8/M3：判据字面跨包副本拦截，TS 源码变更时触发）"
