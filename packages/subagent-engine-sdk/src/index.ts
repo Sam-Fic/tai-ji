@@ -14,7 +14,7 @@ export * from "./schema-emulation.ts";
 export * from "./nesting-guard.ts";
 export * from "./logger.ts";
 export * from "./kill-chain.ts";
-export * from "./journal-replay.ts";
+export * from "./agent-event-reducer.ts";
 export * from "./data-dir.ts";
 export * from "./paths.ts";
 

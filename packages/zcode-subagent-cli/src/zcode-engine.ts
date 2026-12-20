@@ -20,7 +20,7 @@
 //     zcodeDbPathAllowlist 封闭白名单放行（宿主路径仅存量兼容）。原「GUI 会话列表
 //     可见 headless 会话」已接受代价随之撤销。
 //   - 存量池时代分组 key 固定 'shared'（SDK SHARED_POOL_KEY——[池抽象降级 2026-09-13]
-//     poolKey 协议范围已删）：[引擎 journal 退役] 写侧已停，仅剩 read 旧相对 dbPath
+//     poolKey 协议范围已删）：[引擎运行日志退役] 写侧已停，仅剩 read 旧相对 dbPath
 //     的锚定分支（池时代存量子代理兼容）。
 //
 // run 错误语义（设计 §3.3.5）：
@@ -38,7 +38,7 @@
 //
 // schema 仿真接线（D4 emulated 侧）：common/schema-emulation.ts——prompt 拼仿真段、
 // 终态后三级容错提取 + ajv 校验、失败强化重试一次、仍失败报 schema_emulation_failed。
-// read 降级链：①sqlite 原生读取 → outcome-only（②级 journal 重放已随引擎 journal 退役删除）。
+// read 降级链：①sqlite 原生读取 → outcome-only（②级运行日志重放已随引擎运行日志退役删除）。
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -868,8 +868,8 @@ export class ZcodeEngine implements EnginePort {
   }
 
   /**
-   * read 两级降级：①sqlite 原生读取 → outcome-only（②级宿主 event journal 重放
-   * 已随引擎 journal 退役删除）。sessionId 缺失（解析失败的 run 无法定位 session）
+   * read 两级降级：①sqlite 原生读取 → outcome-only（②级宿主 event 运行日志重放
+   * 已随引擎运行日志退役删除）。sessionId 缺失（解析失败的 run 无法定位 session）
    * 跳过①级直接落 outcome-only。dbPath：新 handle 恒为隔离库绝对路径
    * （zcodeSessionDbPath(engineDataDir)，tier1 白名单集合见方法体——宿主路径仅
    * 「共享 HOME 时代」存量兼容）；旧子代理（池时代）的相对路径仍按池目录锚定

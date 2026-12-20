@@ -3,16 +3,16 @@
 // [U5 / §3.2.5 收尾动作] 验收单测族（实施单元 U5 验落定款逐项）：
 //   1. cancel 新语义：abort 当前回合 → settle idle + interrupted + 放弃回合标记（无
 //      closedReason、不终态化）——设计表格 cancel 行 / S1 取消后续聊前置。
-//   2. close 收尾写入 journal 记录编排：worktreeHandle 清句 + worktree 回收（patch 前移落盘）+
+//   2. close 收尾写入运行日志记录编排：worktreeHandle 清句 + worktree 回收（patch 前移落盘）+
 //      `.alive` release + pending 注销补发（completed reason）——设计表格 close 行
 //      资源处置列。
-//   3. 顺序约束 [写死]：收尾回合 settle → 回合通知送达 → 收尾写入 journal 记录（Continuation
+//   3. 顺序约束 [写死]：收尾回合 settle → 回合通知送达 → 收尾写入运行日志记录（Continuation
 //      settle 分支 order 记录集断言——route 先于 archive，防丢收尾回合通知）。
 //   4. worktree 续聊重建三失败形态（worktree-manager.reconstruct：①patch 丢失/分支
 //      不存在 → degrade-reopen；②apply 冲突 → 干净基线 conflict；③IO 错 → 响亮 throw）
 //      ——设计 §3.2.5 worktree 续聊重建段。
 //   5. message 复活：已收尾会话（idle）message 到达 → reviveOrThrow 翻 running
-//      （收尾写入 journal 记录不动占用位，复活由既有 revive 格构造性承接）。
+//      （收尾写入运行日志记录不动占用位，复活由既有 revive 格构造性承接）。
 //   6. notifyId epoch 防撞：epoch>0 回合通知 key = `id:epoch:round`（§3.2.3，reopen
 //      后 round 归零不与历史回合撞键；epoch=0 恒旧格式——磁盘记录集零迁移）。
 //
@@ -322,7 +322,7 @@ function makeLifecycleDeps(overrides: Partial<RecordLifecycleDeps> = {}): {
   return { deps, calls };
 }
 
-describe("[U5 / §3.2.5 close 行] 收尾写入 journal 记录编排：worktree 回收 + patch 前移 + `.alive` 面 + pending 注销补发", () => {
+describe("[U5 / §3.2.5 close 行] 收尾写入运行日志记录编排：worktree 回收 + patch 前移 + `.alive` 面 + pending 注销补发", () => {
   it("archiveSubagent：collectPatch 前移（written 回填 patchFile）→ worktree cleanup → settleOut → 注销（reason=completed）→ notifyClosed", async () => {
     const { deps, calls } = makeLifecycleDeps();
     const lifecycle = new SubagentLifecycle(deps);
@@ -342,8 +342,8 @@ describe("[U5 / §3.2.5 close 行] 收尾写入 journal 记录编排：worktree 
     expect(record.patchFile).toBe(expectedPatchFile);
     // worktree 立即回收
     expect(calls.cleanupHandles).toEqual(["pi-sub-arch"]);
-    // 收尾写入 journal 记录委托达点（settleOut stub 被调——worktreeHandle 清句由真实原语承担）
-    expect(record.status).toBe("running"); // 收尾写入 journal 记录不动占用位
+    // 收尾写入运行日志记录委托达点（settleOut stub 被调——worktreeHandle 清句由真实原语承担）
+    expect(record.status).toBe("running"); // 收尾写入运行日志记录不动占用位
     // 收尾点补发注销（承接原 emitUnregister 语义——reason=completed）
     expect(calls.unregistered).toEqual([{ id: "sa-archive-1", reason: "completed" }]);
   });
@@ -358,13 +358,13 @@ describe("[U5 / §3.2.5 close 行] 收尾写入 journal 记录编排：worktree 
 
     expect(killChildSpy).toHaveBeenCalledWith("sa-archive-idle", "archiveIdleRecord");
     expect(record.status).toBe("idle");
-    // 不终态化：closedReason 恒 undefined（新 settle 语义——收尾写入 journal 记录不写死因）
+    // 不终态化：closedReason 恒 undefined（新 settle 语义——收尾写入运行日志记录不写死因）
     expect(record.closedReason).toBeUndefined();
   });
 });
 
 // ============================================================
-// [U5 / §3.2.5 顺序约束 [写死]] 收尾回合 settle → 通知送达 → 收尾写入 journal 记录
+// [U5 / §3.2.5 顺序约束 [写死]] 收尾回合 settle → 通知送达 → 收尾写入运行日志记录
 // ============================================================
 
 describe("v13.1 D1 close 分流：忙时拒绝 / 立即归档（无挂起机制）", () => {
@@ -445,7 +445,7 @@ describe("v13.1 D1 close 分流：忙时拒绝 / 立即归档（无挂起机制�
 
 // ============================================================
 // [u-arch] message 复活：已收尾会话 message 到达 → reviveOrThrow 翻 running
-// （收尾写入 journal 记录不动占用位，复活由既有 revive 格构造性承接——翻 active 的独立原语
+// （收尾写入运行日志记录不动占用位，复活由既有 revive 格构造性承接——翻 active 的独立原语
 // 已随收起概念删除，message 复活行为不回归）
 // ============================================================
 
@@ -456,7 +456,7 @@ describe("[U5 / §3.2.2 事件表] 已收尾会话 + message → revive 翻 runn
     const record = makeIntentRecord("sa-reactivate", { status: "idle" });
     await store.register(record);
 
-    // close 收尾写入 journal 记录（子代理留内存 idle——占用位不动）
+    // close 收尾写入运行日志记录（子代理留内存 idle——占用位不动）
     expect(store.settleOut(record)).toBe(true);
     expect(record.status).toBe("idle");
     expect(store.getMutable("sa-reactivate")).toBe(record); // 收尾 ≠ 内存回收

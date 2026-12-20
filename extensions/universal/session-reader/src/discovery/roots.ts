@@ -112,7 +112,7 @@ export function resolveStoreSubagentsDir(agentDir: string, mainSessionId: string
 }
 
 /**
- * 存储树某会话分区的 workflow2 journal 域目录
+ * 存储树某会话分区的 workflow run log 域目录
  *（`<root>/<sessionId>/workflow/runs/`；shared getSessionStoreDir 同公式镜像，树根段
  * 经 resolveSessionStoreRoot——对拍机检锚点 scripts/check-artifact-dir-formula-sync.mjs
  * 域 9 只盯本文件，消费方不得手拼第二实现）。sessionId 过 PI_SESSION_ID_PATTERN

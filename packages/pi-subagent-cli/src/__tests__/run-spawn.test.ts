@@ -712,7 +712,7 @@ rl.on("line", (line) => {
 describe("runSpawnOnce 集成（stub 子进程翻译/分诊）", () => {
   // ── 形态 A：stub 子进程（翻译/分诊类，进程内桩——默认单测层） ──
 
-  it("[D5 诊断引用写入 journal 记录] 失败（exit 3）→ 终态应答携带 stderrTeePath 且 tee 文件存在（S2 引擎段）", async () => {
+  it("[D5 诊断引用写入运行日志记录] 失败（exit 3）→ 终态应答携带 stderrTeePath 且 tee 文件存在（S2 引擎段）", async () => {
     const h = makeStubHarness(exit3Script());
     const result = await runSpawnOnce(baseParams(h), callbacksOf(h));
     expect(result.success).toBe(false);
@@ -734,7 +734,7 @@ describe("runSpawnOnce 集成（stub 子进程翻译/分诊）", () => {
     });
   });
 
-  it("[D5 诊断引用写入 journal 记录] 成功 → 终态应答不带 stderrTeePath（tee 存在也不报）", async () => {
+  it("[D5 诊断引用写入运行日志记录] 成功 → 终态应答不带 stderrTeePath（tee 存在也不报）", async () => {
     const h = makeStubHarness();
     const result = await runSpawnOnce(baseParams(h), callbacksOf(h));
     expect(result.success).toBe(true);

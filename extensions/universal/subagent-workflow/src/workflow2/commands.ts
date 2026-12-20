@@ -26,7 +26,7 @@ import { getLogger } from "@zhushanwen/pi-extension-logger";
 
 import { runSubagentModelRpc } from "../interface/command/subagent-model.ts";
 import { openWorkflowsRunPanel } from "../interface/tui/views/WorkflowsView.ts";
-import { getWorkflow2Assembly, requireMainSessionId, subscribeWorkflow2JournalEvents } from "./engine-assembly.ts";
+import { getWorkflow2Assembly, requireMainSessionId, subscribeWorkflow2RunLogEvents } from "./engine-assembly.ts";
 import type { Workflow2Engine } from "@zhushanwen/subagent-core/workflow2";
 
 const logger = getLogger("workflow2-commands");
@@ -171,10 +171,10 @@ export function registerWorkflow2Commands(pi: ExtensionAPI): void {
 				}
 				const engine = getWorkflow2Assembly().engine;
 				await engine.setModel(requireMainSessionId(), runId, provider, modelId, thinkingLevel);
-				// [B11② 派发侧生效] 引擎 journal 落 model.overridden 之外，同步写派发侧
+				// [B11② 派发侧生效] 引擎运行日志落 model.overridden 之外，同步写派发侧
 				// 内存覆盖表（ModelConfigService.setModelOverride——workflow-dispatch 的
 				// applyDispatchOverride 每次派发读取）：后续成员派发（step → AgentCallOpts）
-				// 即以覆盖值 spawn，热切对后续步骤真实生效。缺这一步时覆盖只落在 journal
+				// 即以覆盖值 spawn，热切对后续步骤真实生效。缺这一步时覆盖只落在运行日志
 				// 与步骤印章（bookkeeping），实际成员派发仍是旧模型（实测 r18）。
 				try {
 					const modelService = getModelConfigService();
@@ -422,7 +422,7 @@ async function openWorkflowsPanelByRunIdOrPrefix(
 	deps.ctx.ui.notify(`No workflow run matches '${token}'.`, "warning");
 }
 
-/** 面板打开兜底（journal 不可读等引擎错误 → 可操作 notify，不冒泡炸命令通道）。 */
+/** 面板打开兜底（运行日志不可读等引擎错误 → 可操作 notify，不冒泡炸命令通道）。 */
 async function openWorkflowsPanelSafe(
 	runId: string,
 	deps: { engine: Workflow2Engine; mainSessionId: string; ctx: ExtensionCommandContext },
@@ -430,7 +430,7 @@ async function openWorkflowsPanelSafe(
 	try {
 		await openWorkflowsRunPanel({
 			engine: deps.engine,
-			subscribeJournal: subscribeWorkflow2JournalEvents,
+			subscribeRunLog: subscribeWorkflow2RunLogEvents,
 			mainSessionId: deps.mainSessionId,
 			runId,
 			ctx: deps.ctx,

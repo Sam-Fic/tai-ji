@@ -115,7 +115,7 @@ export function toSettledEntryData(source: SettledEntrySource, endedAt: number):
 /** subagent-settled 事件的 result 摘要锚长度（截断摘要——全文只在 v2 终态条目一次性写）。 */
 const SETTLED_RESULT_SUMMARY_MAX_CHARS = 200;
 
-export function summarizeResultForJournal(result: string | undefined): string | undefined {
+export function summarizeResultForRunLog(result: string | undefined): string | undefined {
   if (result === undefined) return undefined;
   // 空串保真（[subagent-observability §3.3.3 空正文语义]）：空串 = 无文本输出
   // （纯工具调用收尾），事件上键在场值空串——读侧可区分「空串」与「缺席」；旧事件
@@ -130,7 +130,7 @@ export interface V2EntryState { // oe-exempt:20261001:framework:v2 条目定界�
   registered: boolean;
   settled: boolean;
   /** 末条 settled 条目的停因（D4 双面证据第二条的判别输入——interrupted 族条目
-   * 不构成「非 interrupted 终态」跳过证据，收编须放行修复 journal）。 */
+   * 不构成「非 interrupted 终态」跳过证据，收编须放行修复运行日志）。 */
   settledStopReason: SubagentStopReason | undefined;
   mainSessionId: string | undefined;
 }
@@ -184,8 +184,8 @@ const INTERRUPTED_FAMILY_STOP_REASONS: readonly string[] = [
 /**
  * D4 双面证据第二条的判别（「终态条目已存在且非 interrupted」）：settled 条目
  * 在场且停因非 interrupted 族才构成跳过证据——interrupted 族条目是「条目范围先行
- * 写、journal 事件缺失」的不对称窗口残留（appendEvent fire-and-forget 失败 /
- * 局部损坏），不构成跳过证据，收编须放行以追加 settled 事件修复 journal；停因
+ * 写、运行日志事件缺失」的不对称窗口残留（appendEvent fire-and-forget 失败 /
+ * 局部损坏），不构成跳过证据，收编须放行以追加 settled 事件修复运行日志；停因
  * 缺失（契约外残缺形态）保守计为真终态（宁保留不重复）。
  */
 export function isNonInterruptedSettledEvidence(st: V2EntryState | undefined): boolean {
@@ -194,7 +194,7 @@ export function isNonInterruptedSettledEvidence(st: V2EntryState | undefined): b
   return !INTERRUPTED_FAMILY_STOP_REASONS.includes(st.settledStopReason);
 }
 
-/** 收编产物的 v2 终态条目（fold + 收编停因组装——model/thinkingLevel 收编形态 undefined 诚实缺省：journal 无此数据源）。 */
+/** 收编产物的 v2 终态条目（fold + 收编停因组装——model/thinkingLevel 收编形态 undefined 诚实缺省：运行日志无此数据源）。 */
 export function buildAdoptedSettledEntry(
   fold: SubagentEventFoldState,
   id: string,
@@ -397,8 +397,8 @@ export function buildSettledEventPayload(
     // [bound 事件退役 2026-12-20] 晚知锚随终局事件落盘（取消 / 中断不经
     // turn-ended 直接 settleSession 的路径由此保留会话锚）。
     ...anchorFieldsOf(record),
-    ...(summarizeResultForJournal(record.result) !== undefined
-      ? { resultSummary: summarizeResultForJournal(record.result) }
+    ...(summarizeResultForRunLog(record.result) !== undefined
+      ? { resultSummary: summarizeResultForRunLog(record.result) }
       : {}),
   };
 }

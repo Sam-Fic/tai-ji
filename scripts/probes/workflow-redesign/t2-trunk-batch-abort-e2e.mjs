@@ -15,9 +15,9 @@ import { writeFileSync, readdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   createRigDirs, spawnPi, waitReady, mainSessionId, runsDirOf,
-  readJournal, cleanup, obs, fact, finish, sleep, waitIdle,
+  readRunLog, cleanup, obs, fact, finish, sleep, waitIdle,
 } from './_lib.mjs'
-import { startRigWithTps, readJournalById, reduceRun, readWorkflowNotifies } from './t2-lib.mjs'
+import { startRigWithTps, readRunLogById, reduceRun, readWorkflowNotifies } from './t2-lib.mjs'
 
 // 宿主模式 env 隔离（card-07-A9 根因）：探针若在 workflow 子进程里执行（验收与 CI 的
 // 常规环境），`PI_WORKFLOW_SCHEMA` 会被 _lib.sanitizedEnv 原样透传给被测 pi；
@@ -25,7 +25,7 @@ import { startRigWithTps, readJournalById, reduceRun, readWorkflowNotifies } fro
 // turn_end 注入 "You MUST call structured_output" steer（最多 MAX_HOOK_RETRIES=2 次）
 // ——被测会话因此多出 2 个模型回合，各多消耗一步 mock-1 剧本，
 // 回合与剧本错位：scenario B 的 workflow_run 被当成 turn 1 的续轮响应执行，
-// runs 目录在 single-file 断言前就出现第二个 journal（断言测的仍是「目录里只有
+// runs 目录在 single-file 断言前就出现第二个运行日志（断言测的仍是「目录里只有
 // 一个 run」，不是「该 run 只有 1 个文件」）。本探针的会话是普通交互会话，
 // 不声明 workflow schema，必须剥掉该模式 env 再 spawn（不许改断言/加等待掩盖）。
 delete process.env.PI_WORKFLOW_SCHEMA
@@ -81,19 +81,19 @@ function commandNotifyText(pi, fromIndex) {
     .join('\n')
 }
 
-/** 条件等待某 run 的 journal 出现指定 type 事件并返回整本 journal。 */
+/** 条件等待某 run 的运行日志出现指定 type 事件并返回整本运行日志。 */
 async function waitForRunEvent(pi, runsDir, runId, type, timeoutMs) {
-  const journal = await pi.waitFor(() => {
-    const j = readJournalById(runsDir, runId)
+  const runLog = await pi.waitFor(() => {
+    const j = readRunLogById(runsDir, runId)
     if (j === undefined) return undefined
     return j.events.some((e) => e.type === type) ? j : undefined
   }, timeoutMs)
-  if (journal === undefined) {
-    const j = readJournalById(runsDir, runId)
-    const tail = j === undefined ? '<no journal>' : j.events.slice(-20).map((e) => `${e.seq}:${e.type}`).join(', ')
-    throw new Error(`event "${type}" never appeared for ${runId}; journal tail: ${tail}`)
+  if (runLog === undefined) {
+    const j = readRunLogById(runsDir, runId)
+    const tail = j === undefined ? '<no run log>' : j.events.slice(-20).map((e) => `${e.seq}:${e.type}`).join(', ')
+    throw new Error(`event "${type}" never appeared for ${runId}; run log tail: ${tail}`)
   }
-  return journal
+  return runLog
 }
 
 /** 条件等待通知列表中出现指定 runId 的 workflow-result，返回该 entry。 */
@@ -110,7 +110,7 @@ async function waitForNotify(pi, dirs, runId, timeoutMs = 60000) {
  * runsDir 目录清单（单文件布局断言用）。
  *
  * 断言时机 = batch 终局之后、scenario B 发起之前（回合序由 mock 剧本固定）：此刻目录里
- * 只应有 batch 一个 run。多出第二个 journal 不是断言口径问题，而是「某回合多执行了剧本
+ * 只应有 batch 一个 run。多出第二个运行日志不是断言口径问题，而是「某回合多执行了剧本
  * 外的一步」——先查回合/剧本对齐（如宿主 PI_WORKFLOW_SCHEMA 污染），不要放宽本断言。
  */
 function listRunsDir(runsDir) {
@@ -199,8 +199,8 @@ return { succeeded: results.filter((r) => r.ok === true).length, failed };
 
     // ══ 场景 A：并发 batch 部分失败 → partially_succeeded ══════════════════════
     await runTurn(pi, 'Dispatch a two-task batch now.', rig.mock, undefined, 2)
-    const batchRunId = await pi.waitFor(() => readJournal(runsDir)?.runId, 30000)
-    if (batchRunId === undefined) throw new Error(`no batch journal appeared; stderr=${pi.stderrLog.join('').slice(0, 400)}`)
+    const batchRunId = await pi.waitFor(() => readRunLog(runsDir)?.runId, 30000)
+    if (batchRunId === undefined) throw new Error(`no batch run log appeared; stderr=${pi.stderrLog.join('').slice(0, 400)}`)
     fact('batchRunId', batchRunId)
 
     const batchSettled = await waitForRunEvent(pi, runsDir, batchRunId, 'run.settled', 120000)
@@ -230,7 +230,7 @@ return { succeeded: results.filter((r) => r.ok === true).length, failed };
       const files = listRunsDir(runsDir).filter((f) => f.endsWith('.jsonl') && f !== `${batchRunId}.jsonl`)
       return files.length === 1 ? files[0].replace(/\.jsonl$/, '') : undefined
     }, 30000)
-    if (slowRunId === undefined) throw new Error(`no slow journal appeared; files=${listRunsDir(runsDir).join(',') || '<empty>'}; stderr=${pi.stderrLog.join('').slice(0, 400)}`)
+    if (slowRunId === undefined) throw new Error(`no slow run log appeared; files=${listRunsDir(runsDir).join(',') || '<empty>'}; stderr=${pi.stderrLog.join('').slice(0, 400)}`)
     fact('slowRunId', slowRunId)
 
     // turn 3 的 abort 走 /workflows abort 命令面（runId 直接拼进 prompt 文本，无需回填）
@@ -243,7 +243,7 @@ return { succeeded: results.filter((r) => r.ok === true).length, failed };
     const mark3Mark = pi.mark()
     // workflow_control 是 deferred（不声明给模型）：abort 行为级验证走同引擎 /workflows
     // 命令面（commands.ts abort 与工具 execute 共用 engine.abortRun）；行为证据另由
-    // journal run.settled 侧硬断言承接（waitForRunEvent）。
+    // 运行日志 run.settled 侧硬断言承接（waitForRunEvent）。
     await waitIdle(pi)
     await pi.call('prompt', { message: `/workflows abort ${slowRunId}` })
     const abortNotify = await pi.waitFor(() => {
@@ -269,7 +269,7 @@ return { succeeded: results.filter((r) => r.ok === true).length, failed };
     for (let i = 0; i < slowEvents.length; i++) {
       if (slowEvents[i].seq !== i + 1) { seqOk = false; break }
     }
-    obs('T2/abort/journal-seq-integrity', seqOk && slowEvents.length >= 4, { count: slowEvents.length })
+    obs('T2/abort/run-log-seq-integrity', seqOk && slowEvents.length >= 4, { count: slowEvents.length })
 
     const slowNotify = await waitForNotify(pi, dirs, slowRunId)
     obs('T2/abort/notify', slowNotify.details?.notifyId === `wf-done:${slowRunId}` && slowNotify.details?.reason === 'aborted' && slowNotify.details?.outcome === 'cancelled', { details: slowNotify.details })

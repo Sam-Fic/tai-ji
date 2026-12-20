@@ -7,7 +7,7 @@
 //   - assertRunNotTerminalForSwitch：run 非终局判定（§7.2 步骤①附加校验）——直读
 //     run-settled 事件判终局（findRunSettledEvent 具名单点）；
 //   - assertRunNotRunningForSwitch：run 活跃判定（§7.2 步骤①附加校验，dmg-r2-2）——
-//     scanRunJournal fold lifecycle === "running" 在零转发零写位拒绝；
+//     scanRunLog fold lifecycle === "running" 在零转发零写位拒绝；
 //   - persistRunOverrideForSwitch：run 级覆盖持久化（步骤③写侧）——持有者路由单写者
 //     （dmg-r2-1：进程内引擎驻留 run 改道引擎写者，仅非驻留落磁盘写门）；
 //   - listAcceptedMemberRunIdsForSwitch：已受理成员清单（§7.4 全量切走的转发）；
@@ -18,15 +18,15 @@ import type { SubagentStore } from "../persistence/subagent-store.ts";
 import {
   findRunSettledEvent,
   findWorkflow2RunSettledEvent,
-  resolveRunEventJournal,
-  scanRunJournal,
-  workflow2JournalPathFor,
-} from "../persistence/run-event-journal.ts";
+  resolveRunEventLog,
+  scanRunLog,
+  workflow2RunLogPathFor,
+} from "../persistence/run-event-log.ts";
 import type { ModelOverride } from "../domain/subagent-model.ts";
 import { isWorkflowRunId } from "../../workflow2/domain/ids.ts";
 import { reduce } from "../../workflow2/domain/reduce.ts";
 import { setModelOnResidentWorkflowRun } from "../../workflow2/engine/engine.ts";
-import { appendWorkflowJournalEvent } from "../../workflow2/storage/journal-store.ts";
+import { appendWorkflowRunLogEvent } from "../../workflow2/storage/run-log-store.ts";
 import type { EnginePort } from "../engine/port.ts";
 import { resolveEngineRouteId } from "../engine/common/session-view-service.ts";
 import { resolveWorkflowWindowEnginePort } from "../engine/routing.ts";
@@ -51,7 +51,7 @@ export const MODEL_SWITCH_MEMBER_LIST_LIMIT = 500;
  * await（写入前拦截）。
  */
 export async function assertRunNotTerminalForSwitch(runId: string): Promise<void> {
-  const scan = await scanRunJournal(runId);
+  const scan = await scanRunLog(runId);
   if (scan.format === "wf2") {
     const settled = findWorkflow2RunSettledEvent(scan.events);
     if (settled === undefined) return;
@@ -70,41 +70,41 @@ export async function assertRunNotTerminalForSwitch(runId: string): Promise<void
 
 /**
  * workflow run 活跃检查（§7.2 步骤①附加校验——running fail-fast，dmg-r2-2）：
- * running 是确定性可判条件（scanRunJournal 共享 reduce() fold 唯一权威判读），必须
+ * running 是确定性可判条件（scanRunLog 共享 reduce() fold 唯一权威判读），必须
  * 在步骤①（零转发零写）拒绝——拖延到步骤③写门（run_already_running）时成员已在
- * 步骤②转发、内存覆盖已写，rejected 应答与副作用矛盾，且 journal 未写、重启后覆盖
+ * 步骤②转发、内存覆盖已写，rejected 应答与副作用矛盾，且运行日志未写、重启后覆盖
  * 丢失成员被旧 argv 压回。写门 run_already_running 保留作 ①③ 间竞态兜底。legacy
  * run（非 wf2 词表，lifecycle 判定不适用）与 wf2 保守空流（文件缺失 / 读失败）放行
  * （与 assertRunNotTerminalForSwitch 同款保守读语义；竞态由写门兜底）。磁盘扫描
  * IO → async，编排层步骤① await（写入前拦截）。
  */
 export async function assertRunNotRunningForSwitch(runId: string): Promise<void> {
-  const scan = await scanRunJournal(runId);
+  const scan = await scanRunLog(runId);
   if (scan.format !== "wf2" || scan.events.length === 0) return;
   const view = reduce(scan.events);
   if (view.lifecycle !== "running") return;
   throw new Error(
     `workflow run 正在运行，模型切换被拒绝（未转发任何成员、未写任何状态）——活跃 run 的 ` +
-      `journal 由引擎写者独占，热切请走引擎侧模型切换通道，或等 run 中断/结束后再切（runId=${runId}）`,
+      `运行日志由引擎写者独占，热切请走引擎侧模型切换通道，或等 run 中断/结束后再切（runId=${runId}）`,
   );
 }
 
 /**
  * run 级模型覆盖持久化（setModel 步骤③写侧）：
- * - wf2 runId（isWorkflowRunId）：旧 `.record.jsonl` journal 已退役——持有者路由单写者
+ * - wf2 runId（isWorkflowRunId）：旧 `.record.jsonl` 运行日志已退役——持有者路由单写者
  *   （dmg-r2-1）：进程内引擎驻留 run（running / interrupted 在引擎内存表内，runtime.writer
  *   独家持 seq）先改道引擎写者（与 engine.setModel 内存分支同一写通道），仅非驻留
  *   run 落安全追加写门（进程内串行 + 跨进程锁 + 锁内重读分配 seq + lifecycle 收口——
  *   running/terminal 拒绝保留作 ①③ 竞态与跨进程形态兜底，承接的合法态 = 非驻留
  *   interrupted 预置续跑模型）；
- * - 旧 runId：既有 `.record.jsonl` journal `model-override` 事件（行为不变）。
+ * - 旧 runId：既有 `.record.jsonl` 运行日志 `model-override` 事件（行为不变）。
  */
 export async function persistRunOverrideForSwitch(runId: string, override: ModelOverride): Promise<void> {
   if (isWorkflowRunId(runId)) {
-    const journalPath = workflow2JournalPathFor(runId);
-    if (journalPath === undefined) {
+    const runLogPath = workflow2RunLogPathFor(runId);
+    if (runLogPath === undefined) {
       throw new Error(
-        `workflow2 journal path not resolvable for ${runId}: mainSessionId anchor unbound (before initSession). ` +
+        `workflow run log path not resolvable for ${runId}: mainSessionId anchor unbound (before initSession). ` +
           `Recovery: call setPiWorkflowMainSessionId(sid) at session_start, then retry setModel.`,
       );
     }
@@ -113,7 +113,7 @@ export async function persistRunOverrideForSwitch(runId: string, override: Model
     // 归属同源改道引擎写者，仅非驻留 run 才落磁盘写门。
     if (
       await setModelOnResidentWorkflowRun(
-        journalPath,
+        runLogPath,
         runId,
         override.ref.provider,
         override.ref.modelId,
@@ -122,7 +122,7 @@ export async function persistRunOverrideForSwitch(runId: string, override: Model
     ) {
       return;
     }
-    await appendWorkflowJournalEvent(journalPath, {
+    await appendWorkflowRunLogEvent(runLogPath, {
       type: "model.overridden",
       provider: override.ref.provider,
       modelId: override.ref.modelId,
@@ -130,8 +130,8 @@ export async function persistRunOverrideForSwitch(runId: string, override: Model
     });
     return;
   }
-  const { journal } = resolveRunEventJournal();
-  await journal.append(runId, {
+  const { runLog } = resolveRunEventLog();
+  await runLog.append(runId, {
     type: "model-override",
     model: { provider: override.ref.provider, modelId: override.ref.modelId },
     ...(override.thinkingLevel !== undefined ? { thinkingLevel: override.thinkingLevel } : {}),

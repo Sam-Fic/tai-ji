@@ -1,6 +1,6 @@
 // src/execution/__tests__/subagent-events.test.ts
 //
-// [W1 / D3] 子代理事件文件契约测试：词表 / 首行头行 / seq 信封 / journal 读写
+// [W1 / D3] 子代理事件文件契约测试：词表 / 首行头行 / seq 信封 / 运行日志读写
 // 原语 / fold 纯函数族。
 //
 // 设计 D3 映射表逐项对应锚（code review 核对面——验收③）：
@@ -21,8 +21,8 @@
 //
 // fixture 一律 mkdtempSync 自建自删（tmpdir），不触碰真实数据目录。
 //
-// 整合来源（round 5-g 测试提速，主被测对象 = 子代理事件journal 持久层）：
-//   event-tail.test.ts（journal tail 续读原语）/ record-identity-fold.test.ts
+// 整合来源（round 5-g 测试提速，主被测对象 = 子代理事件运行日志持久层）：
+//   event-tail.test.ts（运行日志 tail 续读原语）/ record-identity-fold.test.ts
 //   （SubagentStore 身份换源折叠）/ record-store-rebuild-v-gate.test.ts（v2 条目版本门）。
 //   四件共享 subagent-events 的格式 SSOT，全簇零 mock。文件级 tmpdir hook 已下沉本段各 describe。
 
@@ -72,9 +72,9 @@ import { getSubagentRecordsDir, getSubagentSessionDir } from "../assembly/path-e
 import { SubagentStore } from "../persistence/subagent-store.ts";
 import { BINDING_SIDECAR_EXT } from "../persistence/state-marker.ts";
 
-let journalDir: string;
+let runLogDir: string;
 
-/** subagent-created 写侧入参形态（seq 由 journal 分配——写侧入参无 seq）。 */
+/** subagent-created 写侧入参形态（seq 由运行日志分配——写侧入参无 seq）。 */
 type CreatedInput = Omit<SubagentCreatedEvent, "seq">;
 
 /** subagent-settled 写侧入参形态。 */
@@ -116,11 +116,11 @@ function settledInput(over: Partial<SettledInput> = {}): SettledInput {
 describe("词表钉住（D3 映射表逐项对应 6 类；[bound 事件退役 2026-12-20] 7 → 6）", () => {
 
   beforeEach(() => {
-    journalDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-events-unit-"));
+    runLogDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-events-unit-"));
   });
 
   afterEach(() => {
-    fs.rmSync(journalDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+    fs.rmSync(runLogDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
   it("事件类型全集恰为 6 类且互异（bound 已退役并入锚字段；model-override 保留为第 6 类）", () => {
     expect([...SUBAGENT_EVENT_TYPES]).toEqual([
@@ -147,11 +147,11 @@ describe("词表钉住（D3 映射表逐项对应 6 类；[bound 事件退役 20
 describe("首行头行形态（写侧契约：文件创建时恰一行）", () => {
 
   beforeEach(() => {
-    journalDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-events-unit-"));
+    runLogDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-events-unit-"));
   });
 
   afterEach(() => {
-    fs.rmSync(journalDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+    fs.rmSync(runLogDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
   it("头行序列化形态 = {\"type\":\"subagent-events\",\"id\":...}", () => {
     expect(JSON.stringify(toSubagentEventHeader("sa-1"))).toBe('{"type":"subagent-events","id":"sa-1"}');
@@ -166,10 +166,10 @@ describe("首行头行形态（写侧契约：文件创建时恰一行）", () =
   });
 
   it("首写自动落头行 + 首事件（文件创建点）；续写不重复头行", async () => {
-    const journal = createSubagentEventStream(() => journalDir);
-    await journal.append("sa-1", createdInput());
-    await journal.append("sa-1", settledInput());
-    const content = fs.readFileSync(subagentEventsPath(journalDir, "sa-1"), "utf8");
+    const runLog = createSubagentEventStream(() => runLogDir);
+    await runLog.append("sa-1", createdInput());
+    await runLog.append("sa-1", settledInput());
+    const content = fs.readFileSync(subagentEventsPath(runLogDir, "sa-1"), "utf8");
     const lines = content.split("\n").filter((l) => l.trim().length > 0);
     expect(lines).toHaveLength(3);
     expect(isSubagentEventHeader(JSON.parse(lines[0]!))).toBe(true);
@@ -178,74 +178,74 @@ describe("首行头行形态（写侧契约：文件创建时恰一行）", () =
   });
 });
 
-describe("journal 读写原语（seq 单调分配 / scan 宽容解析）", () => {
+describe("运行日志读写原语（seq 单调分配 / scan 宽容解析）", () => {
 
   beforeEach(() => {
-    journalDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-events-unit-"));
+    runLogDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-events-unit-"));
   });
 
   afterEach(() => {
-    fs.rmSync(journalDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+    fs.rmSync(runLogDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
   it("append 分配行级单调 seq（1 起严格递增）并返回完整事件", async () => {
-    const journal = createSubagentEventStream(() => journalDir);
-    const first = await journal.append("sa-1", createdInput());
-    const second = await journal.append("sa-1", {
+    const runLog = createSubagentEventStream(() => runLogDir);
+    const first = await runLog.append("sa-1", createdInput());
+    const second = await runLog.append("sa-1", {
       type: "subagent-turn-started",
       ts: 1780000001000,
       turn: 1,
       reopenGeneration: 0,
     });
-    const third = await journal.append("sa-1", settledInput());
+    const third = await runLog.append("sa-1", settledInput());
     expect([first.seq, second.seq, third.seq]).toEqual([1, 2, 3]);
     expect(first.type).toBe("subagent-created");
   });
 
-  it("跨 journal 实例续写：seq 从文件末水位 +1（重启后续写不回退）", async () => {
-    await createSubagentEventStream(() => journalDir).append("sa-1", createdInput());
-    const second = await createSubagentEventStream(() => journalDir).append("sa-1", settledInput());
+  it("跨运行日志实例续写：seq 从文件末水位 +1（重启后续写不回退）", async () => {
+    await createSubagentEventStream(() => runLogDir).append("sa-1", createdInput());
+    const second = await createSubagentEventStream(() => runLogDir).append("sa-1", settledInput());
     expect(second.seq).toBe(2);
   });
 
   it("scan 返回写入序事件（头行不在其中）", async () => {
-    const journal = createSubagentEventStream(() => journalDir);
-    await journal.append("sa-1", createdInput());
-    await journal.append("sa-1", settledInput());
-    const events = await journal.scan("sa-1");
+    const runLog = createSubagentEventStream(() => runLogDir);
+    await runLog.append("sa-1", createdInput());
+    await runLog.append("sa-1", settledInput());
+    const events = await runLog.scan("sa-1");
     expect(events.map((e) => e.type)).toEqual(["subagent-created", "subagent-settled"]);
   });
 
   it("scan 对不存在文件返回空流（子代理未写入记录 / 已清理）", async () => {
-    expect(await createSubagentEventStream(() => journalDir).scan("sa-none")).toEqual([]);
+    expect(await createSubagentEventStream(() => runLogDir).scan("sa-none")).toEqual([]);
   });
 
   it("scan 中部坏行宽容跳过（不完整 JSON 行）——事件流不因坏行截断", async () => {
-    const journal = createSubagentEventStream(() => journalDir);
-    await journal.append("sa-1", createdInput());
-    await journal.append("sa-1", settledInput());
+    const runLog = createSubagentEventStream(() => runLogDir);
+    await runLog.append("sa-1", createdInput());
+    await runLog.append("sa-1", settledInput());
     // 手工注入坏行于两事件之间（模拟磁盘半写/外部编辑）
-    const filePath = subagentEventsPath(journalDir, "sa-1");
+    const filePath = subagentEventsPath(runLogDir, "sa-1");
     const lines = fs.readFileSync(filePath, "utf8").split("\n").filter((l) => l.trim().length > 0);
     fs.writeFileSync(filePath, [lines[0], lines[1], '{"type":"subagent-settled", "trunc', lines[2]].join("\n") + "\n");
-    const events = await journal.scan("sa-1");
+    const events = await runLog.scan("sa-1");
     expect(events.map((e) => e.type)).toEqual(["subagent-created", "subagent-settled"]);
   });
 
   it("子代理 id 白名单：路径穿越形态拒绝（防 ../ 注入）", () => {
-    expect(() => subagentEventsPath(journalDir, "../evil")).toThrow(/非法 subagent id/);
-    expect(() => subagentEventsPath(journalDir, ".hidden")).toThrow(/非法 subagent id/);
-    expect(subagentEventsPath(journalDir, "sa-1").endsWith(`sa-1${SUBAGENT_EVENTS_SUFFIX}`)).toBe(true);
+    expect(() => subagentEventsPath(runLogDir, "../evil")).toThrow(/非法 subagent id/);
+    expect(() => subagentEventsPath(runLogDir, ".hidden")).toThrow(/非法 subagent id/);
+    expect(subagentEventsPath(runLogDir, "sa-1").endsWith(`sa-1${SUBAGENT_EVENTS_SUFFIX}`)).toBe(true);
   });
 });
 
 describe("行解析（parseSubagentEventLine / parseSubagentEventFileLine）", () => {
 
   beforeEach(() => {
-    journalDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-events-unit-"));
+    runLogDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-events-unit-"));
   });
 
   afterEach(() => {
-    fs.rmSync(journalDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+    fs.rmSync(runLogDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
   it("信封校验：seq 正整数 + ts 有限数值 + type 落词表", () => {
     expect(parseSubagentEventLine({ type: "subagent-created", seq: 1, ts: 1 })).not.toBeNull();
@@ -269,11 +269,11 @@ describe("行解析（parseSubagentEventLine / parseSubagentEventFileLine）", (
 
 describe("[v13.1 波 7 改名兼容] 旧名 record-round-* 事件解析层归一（存量磁盘零改写）", () => {
   beforeEach(() => {
-    journalDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-events-unit-"));
+    runLogDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-events-unit-"));
   });
 
   afterEach(() => {
-    fs.rmSync(journalDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+    fs.rmSync(runLogDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
   it("旧名事件解析归一为新词（新对象，不突变入参；磁盘旧文件零改写）", () => {
@@ -416,11 +416,11 @@ describe("[v13.1 波 7 改名兼容] 旧名 record-round-* 事件解析层归一
 describe("fold 纯函数族（全量 / 增量 / 幂等）", () => {
 
   beforeEach(() => {
-    journalDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-events-unit-"));
+    runLogDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-events-unit-"));
   });
 
   afterEach(() => {
-    fs.rmSync(journalDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+    fs.rmSync(runLogDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
   /** 全生命周期样例序列（含 round 往返与 reopen 回边）。 */
   function lifecycleEvents(): SubagentEvent[] {
@@ -562,48 +562,48 @@ describe("fold 纯函数族（全量 / 增量 / 幂等）", () => {
   });
 });
 
-describe("journal 写读闭环（append → scan → fold）", () => {
+describe("运行日志写读闭环（append → scan → fold）", () => {
 
   beforeEach(() => {
-    journalDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-events-unit-"));
+    runLogDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-events-unit-"));
   });
 
   afterEach(() => {
-    fs.rmSync(journalDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+    fs.rmSync(runLogDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
   it("落盘事件经 scan 回读后 fold，与内存构造的事件 fold 等价", async () => {
-    const journal = createSubagentEventStream(() => journalDir);
+    const runLog = createSubagentEventStream(() => runLogDir);
     const appended: SubagentEvent[] = [];
-    appended.push(await journal.append("sa-1", createdInput()));
+    appended.push(await runLog.append("sa-1", createdInput()));
     appended.push(
-      await journal.append("sa-1", {
+      await runLog.append("sa-1", {
         type: "subagent-turn-started",
         ts: 1780000001000,
         turn: 1,
         reopenGeneration: 0,
       }),
     );
-    appended.push(await journal.append("sa-1", settledInput()));
-    const scanned = await journal.scan("sa-1");
+    appended.push(await runLog.append("sa-1", settledInput()));
+    const scanned = await runLog.scan("sa-1");
     expect(foldSubagentEvents(scanned)).toEqual(foldSubagentEvents(appended));
   });
 
   it("scan 非头行起始的文件：头行缺席时事件照常解析（头行是写侧契约，读侧宽容）", async () => {
     // 手工构造无头行文件（外部工具产物/历史残骸形态）——读侧不得依赖头行存在
-    const filePath = subagentEventsPath(journalDir, "sa-2");
+    const filePath = subagentEventsPath(runLogDir, "sa-2");
     fs.writeFileSync(
       filePath,
       `${JSON.stringify({ ...createdInput({ id: "sa-2" }), seq: 1 })}\n`,
       "utf8",
     );
-    const events = await createSubagentEventStream(() => journalDir).scan("sa-2");
+    const events = await createSubagentEventStream(() => runLogDir).scan("sa-2");
     expect(events.map((e) => e.type)).toEqual(["subagent-created"]);
     expect(events[0]?.seq).toBe(1);
   });
 });
 // 来源段：event-tail.test.ts
 //
-// [W1 / D6 → event-push-channel W-P3] journal tail 读取原语测试：完整行边界
+// [W1 / D6 → event-push-channel W-P3] 运行日志 tail 读取原语测试：完整行边界
 // （纯函数）/ offset 续读 / 部分行 / 坏行宽容 / 截断重读。目录 watch 族测试随
 // watch 三原语退役删除（实时性归推送通道，见 event-tail.ts 头注）。
 //
@@ -670,8 +670,8 @@ describe("readEventTail（offset 续读原语）", () => {
     fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
   it("首次全量读：头行 + 事件行（域解析器 + 头行判定注入，头行不计坏行）", async () => {
-    const journal = createSubagentEventStream(() => workDir);
-    await journal.append("sa-1", {
+    const runLog = createSubagentEventStream(() => workDir);
+    await runLog.append("sa-1", {
       type: "subagent-created",
       ts: 1,
       id: "sa-1",
@@ -693,8 +693,8 @@ describe("readEventTail（offset 续读原语）", () => {
   });
 
   it("不注入 isHeader 时头行按坏行计入（向后兼容缺省）；注入后真坏行才计数", async () => {
-    const journal = createSubagentEventStream(() => workDir);
-    await journal.append("sa-2", {
+    const runLog = createSubagentEventStream(() => workDir);
+    await runLog.append("sa-2", {
       type: "subagent-created",
       ts: 1,
       id: "sa-2",
@@ -790,10 +790,10 @@ describe("验收⑤：续读拼接 ≡ 全量 fold（fixture 含中部坏行 + �
   it("分三段续读（中途注入坏行/部分行）的事件并集，与一次全量读 + fold 等价", async () => {
     const recordsDir = path.join(workDir, "records");
     fs.mkdirSync(recordsDir);
-    const journal = createSubagentEventStream(() => recordsDir);
+    const runLog = createSubagentEventStream(() => recordsDir);
     const appended: SubagentEvent[] = [];
     appended.push(
-      await journal.append("sa-1", {
+      await runLog.append("sa-1", {
         type: "subagent-created",
         ts: 1,
         id: "sa-1",
@@ -827,7 +827,7 @@ describe("验收⑤：续读拼接 ≡ 全量 fold（fixture 含中部坏行 + �
     );
 
     // 段 3：坏行之后的 settled 事件照常续读
-    appended.push(await journal.append("sa-1", { type: "subagent-settled", ts: 3, stopReason: "completed", endedAt: 3, turns: 1, totalTokens: 10 }));
+    appended.push(await runLog.append("sa-1", { type: "subagent-settled", ts: 3, stopReason: "completed", endedAt: 3, turns: 1, totalTokens: 10 }));
     const seg3 = readEventTail(filePath, seg2.nextOffset, parseSubagentEventFileLine, isSubagentEventHeaderLine);
     expect(seg3.events.map((e) => e.type)).toEqual(["subagent-bound", "subagent-settled"]);
     expect(seg3.skippedLines).toBe(1); // 中部坏行：跳过 + 计数
@@ -896,10 +896,10 @@ function writeIdentityLessChildSession(sessionsDir: string): string {
 
 /** 事件流身份 fixture：subagent-created（全身份域 + model/thinkingLevel/worktree +
  *  锚字段——[bound 事件退役] 锚并入 created；sessionFile 入参给出时落键）。
- *  经生产 journal 写入（非手写事件——seq 分配与头行契约单源）。 */
+ *  经生产运行日志写入（非手写事件——seq 分配与头行契约单源）。 */
 async function seedCreatedFrame(recordsDir: string, sessionFile?: string): Promise<void> {
-  const journal = createSubagentEventStream(() => recordsDir);
-  await journal.append(RECORD_ID, {
+  const runLog = createSubagentEventStream(() => recordsDir);
+  await runLog.append(RECORD_ID, {
     type: "subagent-created",
     ts: STARTED_AT,
     id: RECORD_ID,
@@ -927,7 +927,7 @@ async function seedCreatedFrame(recordsDir: string, sessionFile?: string): Promi
 }
 
 /** 损坏身份 fixture：subagent-created 载荷 task 为 number（类型漂移）。
- *  手写事件——损坏形态无法经生产 journal（类型层已拒绝），只能直接落盘构造。 */
+ *  手写事件——损坏形态无法经生产运行日志（类型层已拒绝），只能直接落盘构造。 */
 function seedCorruptCreatedFrame(recordsDir: string, sessionFile: string): void {
   const created = {
     type: "subagent-created",
@@ -994,8 +994,8 @@ function seedLegacyBoundFile(recordsDir: string, sessionFile: string): void {
 
 /** 终局事件（落定换源面：终态落定 = 折叠结果，非 .state sidecar）。 */
 async function seedSettledFrame(recordsDir: string): Promise<void> {
-  const journal = createSubagentEventStream(() => recordsDir);
-  await journal.append(RECORD_ID, {
+  const runLog = createSubagentEventStream(() => recordsDir);
+  await runLog.append(RECORD_ID, {
     type: "subagent-settled",
     ts: STARTED_AT + 2000,
     stopReason: "completed",
@@ -1115,7 +1115,7 @@ describe("[身份换源] 无 identity entry 子文件的身份域 = 事件流折
 //      只剩当前版本——非当前版本（v1 快照 / future-v / missing-v）与未知 kind
 //      的行在 collectV2EntryPairs 结构性跳过（不猜测、不产半构造派生视图）；
 //   2. v2 条目对 → 子代理派生视图：身份域取注册条目（缺注册条目不成实体 → null），
-//      终局域取终态条目；无终态条目 = running（引擎域回落 journal 锚槽位，
+//      终局域取终态条目；无终态条目 = running（引擎域回落运行日志锚槽位，
 //      终态条目在场时优先）；条目契约不承载的字段（详情域 / patchFile / worktree
 //      / round / batchFinalized）一律缺席。
 //

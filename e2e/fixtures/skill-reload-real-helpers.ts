@@ -27,7 +27,7 @@
  *   reason=...` 与 `[subagent-control] engine closed channelId=... code=... signal=...
  *   reason=...`（infra/subagent-control/control-server.ts）。
  * - workflow-子代理权威 entry：主 session JSONL `{"customType":"workflow-子代理","data":
- *   {v:2,kind}}`（W1 子代理/journal 媒体重定位起现行格式，schema SSOT =
+ *   {v:2,kind}}`（W1 子代理/运行日志媒体重定位起现行格式，schema SSOT =
  *   subagent-core orchestration/workflow-record-entry.ts）：kind=registered（起跑，无
  *   status 字段）与 kind=settled（终局，status ∈ 'done'|'interrupted'）两条小条目——
  *   读取形态同 lastWorkflowRecordFor（registered 映射为 running，settled 取 status）。
@@ -260,7 +260,7 @@ const WORKFLOW_RECORD_ENTRY_V = 2
 
 /**
  * 提取主 session JSONL 内指定 runId 的最后一条 workflow-子代理（W17：last-wins 终态）。
- * v2 条目形态（W1 子代理/journal 媒体重定位起，classifyWorkflowRecordEntryData 同款判别键）：
+ * v2 条目形态（W1 子代理/运行日志媒体重定位起，classifyWorkflowRecordEntryData 同款判别键）：
  * registered = run 起跑（无 status 字段，映射为 running）；settled = 终局（status ∈
  * 'done'|'interrupted'）。测试 session 全新创建只写 v2；v1 快照格式已随该重定位退役。
  */

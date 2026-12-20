@@ -42,7 +42,7 @@ renderer 侧统一经 packages/renderer/src/lib/ipc.ts 的同名封装调用（�
 - `RemoteLinkStatus`：`phase` 必有；`target`（resolving 起有）、`hostInfo`（握手成功后有）、`rttMs`（有样本后有）、`reconnectAttempt`（仅 reconnecting 态）、`failure`（仅 failed 态）按相位可选；进 failed 时清 `target` / `hostInfo`（远端重启终局路径同清 `rttMs`）——推送与 rl:get-status 拉取同口径（契约：idle / failed 无连接目标）。
 - `RemoteHostRecord`：`id`、`name`、`host`、`port`、`token`、`lastConnectedAt?`、`createdAt`；`RemoteHostView = Omit<RemoteHostRecord, 'token'> & { connected?: boolean }`（renderer 可见面的唯一形态；`connected` 语义见 rl:hosts:list 行）。
 - `RuntimeTargetSnapshot` 新增三个可选字段：`mode?: 'local' \| 'remote-proxy'`、`hostInfo?`、`linkStatus?`。本机目标恒缺省（存量产出与消费零改动）；remote 活跃期由 main 装饰：`port` 换为本地代理端口，`seq`、`runtimeId`、`token` 原样透传。
-- `CRASH_JOURNAL_KNOWN_REASONS` 新增 `requested-restart`。
+- `CRASH_LOG_KNOWN_REASONS` 新增 `requested-restart`。
 
 ## 4. WS 协议增量
 

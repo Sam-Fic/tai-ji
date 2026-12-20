@@ -14,7 +14,7 @@ import { writeFileSync, readdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   createRigDirs, startRig, spawnPi, waitReady, mainSessionId, runsDirOf, waitIdle,
-  waitForEvent, readJournal, sessionJsonlText, cleanup, obs, fact, finish, sleep,
+  waitForEvent, readRunLog, sessionJsonlText, cleanup, obs, fact, finish, sleep,
 } from './_lib.mjs'
 
 const dirs = createRigDirs('t1')
@@ -62,7 +62,7 @@ return { topic: $ARGS.topic, summary: summary.value.summary, verified: verdict.o
 `)
 
   // ── mock 剧本（model-keyed；主 agent 队列 = 4 步）────────────────────────────
-  const structuredSummary = { toolCalls: [{ name: 'structured_output', args: { summary: 'workflow single-file journal design' } }], stopReason: 'toolUse' }
+  const structuredSummary = { toolCalls: [{ name: 'structured_output', args: { summary: 'workflow single-file run log design' } }], stopReason: 'toolUse' }
   const structuredVerdict = { toolCalls: [{ name: 'structured_output', args: { onTopic: true } }], stopReason: 'toolUse' }
   const script = {
     'mock-1': [
@@ -97,10 +97,10 @@ return { topic: $ARGS.topic, summary: summary.value.summary, verified: verdict.o
     await pi.call('prompt', { message: 'Start the demo workflow now.' })
     if (!(await pi.waitSettled(mark, 60000))) throw new Error('turn 1 not settled')
     const runId = await pi.waitFor(() => {
-      const journal = readJournal(runsDir)
-      return journal?.runId
+      const runLog = readRunLog(runsDir)
+      return runLog?.runId
     }, 20000)
-    if (runId === undefined) throw new Error(`no journal appeared; stderr=${pi.stderrLog.join('').slice(0, 400)}`)
+    if (runId === undefined) throw new Error(`no run log appeared; stderr=${pi.stderrLog.join('').slice(0, 400)}`)
     fact('runId', runId)
 
     // 剧本占位 <<RUNID>> 回填（浅拷贝替换主队列后续步的 runId）
@@ -114,15 +114,15 @@ return { topic: $ARGS.topic, summary: summary.value.summary, verified: verdict.o
     }
 
     // ── 等 run.settled（条件轮询）───────────────────────────────────────────────
-    const settledJournal = await waitForEvent(pi, runsDir, 'run.settled', 120000)
-    if (settledJournal === undefined) throw new Error('run.settled never appeared')
+    const settledRunLog = await waitForEvent(pi, runsDir, 'run.settled', 120000)
+    if (settledRunLog === undefined) throw new Error('run.settled never appeared')
 
     // ── T1 断言 ────────────────────────────────────────────────────────────────
     const files = existsSync(runsDir) ? readdirSync(runsDir) : []
     obs('T1/single-file', files.filter((f) => f.endsWith('.jsonl')).length === 1, { files })
     obs('T1/no-junk', files.every((f) => f === `${runId}.jsonl`), { files })
 
-    const events = settledJournal.events
+    const events = settledRunLog.events
     fact('events', events.map((e) => `${e.seq}:${e.type}`))
     obs('T1/first-frame-source', events[0]?.type === 'run.created' && typeof events[0].scriptSource === 'string' && events[0].scriptSource.includes('phase("build")'), { firstType: events[0]?.type, hasSource: typeof events[0]?.scriptSource === 'string' })
     let seqOk = true
@@ -142,7 +142,7 @@ return { topic: $ARGS.topic, summary: summary.value.summary, verified: verdict.o
     const settledSteps = events.filter((e) => e.type === 'step.settled')
     obs('T1/sessionFile-present', settledSteps.length === 2 && settledSteps.every((e) => typeof e.sessionFile === 'string' && e.sessionFile.length > 0), { settled: settledSteps.map((e) => ({ i: e.stepIndex, sessionFile: e.sessionFile, toolCallCount: e.toolCallCount })) })
     obs('T1/toolCallCount-present', settledSteps.every((e) => typeof e.toolCallCount === 'number'), { counts: settledSteps.map((e) => e.toolCallCount) })
-    obs('T1/structured-value', settledSteps[0]?.result?.ok === true && settledSteps[0]?.result?.value?.summary === 'workflow single-file journal design', { firstValue: settledSteps[0]?.result?.value })
+    obs('T1/structured-value', settledSteps[0]?.result?.ok === true && settledSteps[0]?.result?.value?.summary === 'workflow single-file run log design', { firstValue: settledSteps[0]?.result?.value })
     obs('T1/outcome-done', events[events.length - 1].outcome === 'done', { outcome: events[events.length - 1].outcome })
     obs('T1/phase-occurrences', events.filter((e) => e.type === 'phase.entered').length === 2, { phases: events.filter((e) => e.type === 'phase.entered').map((e) => `${e.occurrenceIndex}:${e.phase}`) })
 

@@ -44,7 +44,7 @@ gateway 侧请求参数权威：`SessionsSendParamsSchema`（`packages/gateway-p
 | ctx.sessionDir | 会话文件由 gateway 按 agentId 固定布局落盘（`<state>/agents/<agentId>/sessions/`） | src/config/sessions/paths.ts:10-18 | 不可指定，忽略 |
 | resume.subagentId | runId 体系：`idempotencyKey` 兼作 clientRunId | chat.ts:2968 | 关联键换成 runId |
 | resume.sessionRef | sessions.send `key`（sessionKey 指向既有会话即原地续聊）+ `sessionId` 定位 | schema/sessions.ts:144-146；config/sessions/types.ts:207-209 | 见 §6 |
-| resume.journalPath | 无 journal 概念 | — | 缺省 |
+| resume.runLogPath | 无 运行日志 概念 | — | 缺省 |
 
 ## 3. 事件映射表
 

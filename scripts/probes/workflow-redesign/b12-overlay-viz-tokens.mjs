@@ -35,7 +35,7 @@ import {
   obs, finish, fact, sleep,
   createScriptDir,
   makeScript, pushMain, fillMembers,
-  runsDirOf, waitForJournal, waitIdle, findSessionJsonl,
+  runsDirOf, waitForRunLog, waitIdle, findSessionJsonl,
   createProbeInstance,
 } from './b11-lib.mjs'
 
@@ -541,11 +541,11 @@ try {
   await proto.send(sid, 'run the b12 prerun probe')
 
   // run created（零 step 窗口 = 夹具 sleep 9s）即开 overlay。
-  const prerunJournal = await waitForJournal(null, runsDir, (j) => {
+  const prerunRunLog = await waitForRunLog(null, runsDir, (j) => {
     return j.events.some((e) => e.type === 'run.created') && !j.events.some((e) => e.type === 'step.started')
   }, 30_000)
-  obs('prerun.zero-step-window', prerunJournal !== undefined, prerunJournal ? `runId=${prerunJournal.runId}` : 'window missed')
-  const prerunRunId = prerunJournal?.runId ?? ''
+  obs('prerun.zero-step-window', prerunRunLog !== undefined, prerunRunLog ? `runId=${prerunRunLog.runId}` : 'window missed')
+  const prerunRunId = prerunRunLog?.runId ?? ''
   const opened = await openOverlayForRun(page, prerunRunId, 'viz-prerun')
   obs('overlay.open-via-tray', opened, opened ? 'overlay + canvas2 mounted' : 'overlay not opened from tray row')
 

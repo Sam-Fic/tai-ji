@@ -17,7 +17,7 @@ import { writeFileSync, existsSync, readdirSync, readFileSync, rmSync } from 'no
 import { join } from 'node:path'
 import {
   registerTsHook, importEngine, createEngineRig, makeFakePorts, deferred,
-  journalPathOf, runsDirOf, readEvents, waitForEvent, waitFor, waitForView,
+  runLogPathOf, runsDirOf, readEvents, waitForEvent, waitFor, waitForView,
   writeWorkflowScript, childDriverSource, tsHookFileSource, spawnChild, repo,
   obs, fact, finish,
 } from './b37-lib.mjs'
@@ -37,7 +37,7 @@ async function makeInterruptedRun(rig, scriptBody, behaviors) {
   const engine = new Workflow2Engine(fake.ports)
   const scriptPath = writeWorkflowScript(rig.projectDir, `b6-${Math.random().toString(36).slice(2, 8)}`, scriptBody)
   const run = await engine.startRun({ mainSessionId: rig.mainSessionId, scriptPath, args: {} })
-  const jp = journalPathOf(rig, run.runId)
+  const jp = runLogPathOf(rig, run.runId)
   await waitForEvent(jp, (e) => e.type === 'step.started', 30000)
   await engine.interruptRun(rig.mainSessionId, run.runId, 'shutdown', 'b6 probe interrupt')
   const view = await waitForView(jp, reduce, (v) => v.lifecycle === 'interrupted', 30000)
@@ -59,7 +59,7 @@ return "done";
       return { ok: false, error: { code: 'aborted', message: 'gate released' }, durationMs: 1 }
     },
   })
-  const spec = { mode: 'resume', mainSessionId: rig.mainSessionId, runId, journalPath: jp, dataDir: rig.dataDir, gate: 'stdin' }
+  const spec = { mode: 'resume', mainSessionId: rig.mainSessionId, runId, runLogPath: jp, dataDir: rig.dataDir, gate: 'stdin' }
   const a = spawnChild(driverPath, hookPath, spec)
   const b = spawnChild(driverPath, hookPath, spec)
   // Ready-gate（stdin 事件驱动）：双子进程引擎 import 完成后同时放行——亚毫秒级
@@ -109,8 +109,8 @@ return "done";
   })
   const lockDir = `${jp}.lock`
 
-  // 持锁进程：只取锁并长驻，随后被 SIGKILL（残锁制造者）。lockPath 传 journal 路径
-  // （acquireLock 自追加 .lock → 锁目录 = <journal>.lock，与 resume 锁同族同径）。
+  // 持锁进程：只取锁并长驻，随后被 SIGKILL（残锁制造者）。lockPath 传运行日志路径
+  // （acquireLock 自追加 .lock → 锁目录 = <运行日志>.lock，与 resume 锁同族同径）。
   const holder = spawnChild(driverPath, hookPath, { mode: 'lock-only', lockPath: jp, dataDir: rig.dataDir })
   const locked = await waitFor(() => (holder.outNow().includes('LOCKED') ? true : undefined), 30000)
   if (!locked) throw new Error(`lock holder never acquired: ${holder.outNow()}`)
@@ -124,7 +124,7 @@ return "done";
   obs('b6_residual_lock_dir', existsSync(lockDir), lockDir)
 
   // 新进程 resume → 属主死亡事实接管成功
-  const taker = spawnChild(driverPath, hookPath, { mode: 'resume', mainSessionId: rig.mainSessionId, runId, journalPath: jp, dataDir: rig.dataDir })
+  const taker = spawnChild(driverPath, hookPath, { mode: 'resume', mainSessionId: rig.mainSessionId, runId, runLogPath: jp, dataDir: rig.dataDir })
   const takerResult = await taker.done
   fact('takeover', `${takerResult.code}:${takerResult.out.trim().replace(/\n/g, ' | ')}`)
   obs('B6_takeover_resumed', takerResult.code === 0 && takerResult.out.includes('RESUMED'), takerResult.out)

@@ -84,7 +84,7 @@ function reportStalePiSkip(context: string): void {
  *
  * 消费方 = notify-host / subagent-store / subagent-finalize / chat-turns /
  * subagent-service 的 `pi?.` 调用点（通知侧 + 条目范围，全部属「失败不影响主流程判定」
- * 的旁路通道；子代理终态/轮终的磁盘权威面走 journal/manifest，不经此通道）。
+ * 的旁路通道；子代理终态/轮终的磁盘权威面走运行日志/manifest，不经此通道）。
  *
  * `rethrowNonStale: true` 供「失败传播是设计契约、上游有自己的围栏与留痕」的写点
  * （recoverEntryOnlyOrphans 的纠偏 entry，subagent-access try/catch 吸收 + orphanJudged

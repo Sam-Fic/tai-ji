@@ -1323,9 +1323,9 @@ describe('deleteProviderInstance 删除在途窗口', () => {
   })
 
   it('create 先入册（入口的恢复记录快照尚无登记）、删除链后启动 → 锁内生成按在途登记顺延，清理步不误伤新实例', async () => {
-    // 创建入口对恢复记录只快照一次（journaledDeleteIds 取值先于一切 await）：删除链晚于创建
+    // 创建入口对恢复记录只快照一次（interruptedDeleteIds 取值先于一切 await）：删除链晚于创建
     // 入口启动时，锁内生成的占用判定不能依赖那份空快照——在途登记是唯一能拦住「快照已过时、
-    // ① 又已删记录」窗口的防线。恢复记录三面照常透传（journal 与内存登记并存时本行为不变）。
+    // ① 又已删记录」窗口的防线。恢复记录三面照常透传（运行日志与内存登记并存时本行为不变）。
     await store.add(inst('anthropic', 'anthropic', { apiKey: 'base' }))
     await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'old' }))
     const { configStore, patterns } = whitelistStub(['opendesign/*', 'anthropic/*', 'anthropic-2/*'])
@@ -1369,7 +1369,7 @@ describe('deleteProviderInstance 删除在途窗口', () => {
     const deletion = deleteProviderInstance(deps, 'anthropic-2')
     await tailReachedP
     try {
-      // 放行创建的锁内生成：journaledDeleteIds 快照是空的，占用判定只剩在途登记可拦
+      // 放行创建的锁内生成：interruptedDeleteIds 快照是空的，占用判定只剩在途登记可拦
       openCreate()
       expect(await creating).toEqual({ ok: true, id: 'anthropic-3' })
       // 新实例的凭据与白名单 pattern 都在：清理步按被删 id 寻址，没有把残留过户给新实例
@@ -1647,8 +1647,8 @@ describe('resolveProviderBaseUrl（provider 定义层两级）', () => {
 // 删除请求并入这条在途链（deleteInflight 按 id 合并）。
 
 describe('deleteProviderInstance 删除中断跨进程恢复（恢复记录 + 启动期续删）', () => {
-  const journalPath = (): string => `${instancesPath}.delete-pending.json`
-  const journal = (): unknown => JSON.parse(readFileSync(journalPath(), 'utf-8'))
+  const runLogPath = (): string => `${instancesPath}.delete-pending.json`
+  const runLog = (): unknown => JSON.parse(readFileSync(runLogPath(), 'utf-8'))
 
   /** 「重启」：空登记的新 service 模块 + 同一实例文件的新 store。healthy = 清理步全部可用的编排依赖。 */
   async function restart() {
@@ -1680,17 +1680,17 @@ describe('deleteProviderInstance 删除中断跨进程恢复（恢复记录 + �
     const deletion = deleteProviderInstance(deps, 'anthropic-2')
     await reached
     expect(store.getSync('anthropic-2')).toBeUndefined()
-    expect(journal()).toEqual({ version: 1, deletes: [{ id: 'anthropic-2', firstInstance: false, oldDefault: null }] })
-    expect(readFileSync(journalPath(), 'utf-8')).not.toContain('sk-SECRET-INSTANCE-KEY')
+    expect(runLog()).toEqual({ version: 1, deletes: [{ id: 'anthropic-2', firstInstance: false, oldDefault: null }] })
+    expect(readFileSync(runLogPath(), 'utf-8')).not.toContain('sk-SECRET-INSTANCE-KEY')
     openGate()
     expect(await deletion).toEqual({ removed: true })
-    expect(existsSync(journalPath())).toBe(false)
+    expect(existsSync(runLogPath())).toBe(false)
 
     await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'again' }))
     const remove = vi.fn(async () => { throw Object.assign(new Error('ELOCKED provider-instances.json'), { code: 'ELOCKED' }) })
     const failingBeforeStep1 = Object.assign(Object.create(store), { remove }) as unknown as ProviderInstancesServiceDeps['store']
     await expect(deleteProviderInstance(makeDeps({ store: failingBeforeStep1 }), 'anthropic-2')).rejects.toMatchObject({ code: 'ELOCKED' })
-    expect(existsSync(journalPath())).toBe(false)
+    expect(existsSync(runLogPath())).toBe(false)
   })
 
   it('进程在清理步中途被杀（① 已落盘、清理步未完成）→ 重启后被删 id 仍视为占用；启动期续删清尽残留并删除恢复记录，id 恢复可复用', async () => {
@@ -1709,8 +1709,8 @@ describe('deleteProviderInstance 删除中断跨进程恢复（恢复记录 + �
     } as unknown as TaijiProviderStore
     const parked = deleteProviderInstance(makeDeps({ configStore: lifetime1.configStore, extrasStore }), 'anthropic-2')
     await reached
-    expect(existsSync(journalPath())).toBe(true)
-    expect(readFileSync(journalPath(), 'utf-8')).not.toContain('sk-SECRET-INSTANCE-KEY')
+    expect(existsSync(runLogPath())).toBe(true)
+    expect(readFileSync(runLogPath(), 'utf-8')).not.toContain('sk-SECRET-INSTANCE-KEY')
     expect([...lifetime1.patterns]).toContain('anthropic-2/*')
     expect(scoped1.scoped.has('anthropic-2/m1')).toBe(true)
 
@@ -1732,7 +1732,7 @@ describe('deleteProviderInstance 删除中断跨进程恢复（恢复记录 + �
     expect([...lifetime2.patterns]).toContain('anthropic-3/*')
     expect(scoped2.scoped.has('anthropic-2/m1')).toBe(false)
     expect(scoped2.scoped.has('custom-x/m2')).toBe(true)
-    expect(existsSync(journalPath())).toBe(false)
+    expect(existsSync(runLogPath())).toBe(false)
     expect(await fresh.createProviderInstance(deps2, { instanceOf: 'anthropic' as ProviderId, apiKey: 'again' })).toEqual({ ok: true, id: 'anthropic-2' })
 
     // 收尾：放行停在链上的那条删除，让原模块的在途登记了结（后续用例的同 id 删除请求不再并入它）
@@ -1746,14 +1746,14 @@ describe('deleteProviderInstance 删除中断跨进程恢复（恢复记录 + �
     const scoped1 = scopedModelsStub(['anthropic-2/m1'])
     scoped1.failNext()
     await expect(deleteProviderInstance(makeDeps({ extrasStore: scoped1.extrasStore }), 'anthropic-2')).rejects.toThrow('ELOCKED providers.json')
-    expect(existsSync(journalPath())).toBe(true)
+    expect(existsSync(runLogPath())).toBe(true)
 
     const { fresh, healthy } = await restart()
     const scoped2 = scopedModelsStub(['anthropic-2/m1'])
     const deps2 = healthy({ extrasStore: scoped2.extrasStore })
     expect(await fresh.deleteProviderInstance(deps2, 'anthropic-2')).toEqual({ removed: true })
     expect(scoped2.scoped.has('anthropic-2/m1')).toBe(false)
-    expect(existsSync(journalPath())).toBe(false)
+    expect(existsSync(runLogPath())).toBe(false)
     expect(await fresh.deleteProviderInstance(deps2, 'anthropic-2')).toEqual({ removed: false })
   })
 
@@ -1769,7 +1769,7 @@ describe('deleteProviderInstance 删除中断跨进程恢复（恢复记录 + �
     await expect(deleteProviderInstance(deps1, 'anthropic-4')).rejects.toThrow('ELOCKED providers.json')
     const record2 = { id: 'anthropic-2', firstInstance: false, oldDefault: null }
     const record4 = { id: 'anthropic-4', firstInstance: false, oldDefault: null }
-    expect(journal()).toEqual({ version: 1, deletes: [record2, record4] })
+    expect(runLog()).toEqual({ version: 1, deletes: [record2, record4] })
 
     const first = await restart()
     const scoped2 = scopedModelsStub(['anthropic-2/m1', 'anthropic-4/m1'])
@@ -1786,7 +1786,7 @@ describe('deleteProviderInstance 删除中断跨进程恢复（恢复记录 + �
     } finally {
       warn.mockRestore()
     }
-    expect(journal()).toEqual({ version: 1, deletes: [record2] })
+    expect(runLog()).toEqual({ version: 1, deletes: [record2] })
     expect(scoped2.scoped.has('anthropic-2/m1')).toBe(true)
     expect(scoped2.scoped.has('anthropic-4/m1')).toBe(false)
 
@@ -1798,7 +1798,7 @@ describe('deleteProviderInstance 删除中断跨进程恢复（恢复记录 + �
     } finally {
       warnAgain.mockRestore()
     }
-    expect(existsSync(journalPath())).toBe(false)
+    expect(existsSync(runLogPath())).toBe(false)
   })
 
   it('首删预读的 default 基准随登记落盘：default 承载被删实例时，重启后的续删显式重选到启用的兄弟实例，续删不再读盘', async () => {
@@ -1811,7 +1811,7 @@ describe('deleteProviderInstance 删除中断跨进程恢复（恢复记录 + �
       makeDeps({ configStore: makeConfigStoreStub({ getDefaultModel }), extrasStore: scoped1.extrasStore }),
       'anthropic-2',
     )).rejects.toThrow('ELOCKED providers.json')
-    expect(journal()).toEqual({
+    expect(runLog()).toEqual({
       version: 1,
       deletes: [{ id: 'anthropic-2', firstInstance: false, oldDefault: { provider: 'anthropic-2', modelId: 'claude-sonnet-4-5' } }],
     })
@@ -1847,7 +1847,7 @@ describe('deleteProviderInstance 删除中断跨进程恢复（恢复记录 + �
     vi.mocked(lifetime1.configStore.getDefaultModel).mockReturnValue(oldDefault)
     await expect(deleteProviderInstance(makeDeps({ configStore: lifetime1.configStore }), 'anthropic')).rejects.toThrow('settings io')
     expect(await authStorage.get('anthropic')).toBeDefined()
-    expect(journal()).toEqual({ version: 1, deletes: [{ id: 'anthropic', firstInstance: true, oldDefault }] })
+    expect(runLog()).toEqual({ version: 1, deletes: [{ id: 'anthropic', firstInstance: true, oldDefault }] })
 
     const { fresh, restartedStore, healthy } = await restart()
     const configStore2 = makeConfigStoreStub()
@@ -1863,7 +1863,7 @@ describe('deleteProviderInstance 删除中断跨进程恢复（恢复记录 + �
     expect(vi.mocked(extrasStore2.delete).mock.calls).toEqual([['anthropic']])
     expect(configStore2.setDefaultModel).toHaveBeenCalledExactlyOnceWith('anthropic-2', 'claude-fable-5')
     expect(restartedStore.getSync('anthropic-2')).toBeDefined()
-    expect(existsSync(journalPath())).toBe(false)
+    expect(existsSync(runLogPath())).toBe(false)
   })
 
   it('登记指向的 id 现为现存实例（中断后被手工写回同 id）→ 登记陈述的「① 已提交」不成立：撤回登记、不清任何残留（自动续删会连带删掉现存实例）；显式删除该实例时整链重跑', async () => {
@@ -1883,11 +1883,11 @@ describe('deleteProviderInstance 删除中断跨进程恢复（恢复记录 + �
       warn.mockRestore()
     }
     expect(restartedStore.getSync('anthropic-2')).toMatchObject({ apiKey: 'rebuilt' })
-    expect(existsSync(journalPath())).toBe(false)
+    expect(existsSync(runLogPath())).toBe(false)
 
     // 显式删除 = 整链重跑（记录在册，走首删分支），残留与新实例一并清尽
     expect(await fresh.deleteProviderInstance(healthy(), 'anthropic-2')).toEqual({ removed: true })
     expect(restartedStore.getSync('anthropic-2')).toBeUndefined()
-    expect(existsSync(journalPath())).toBe(false)
+    expect(existsSync(runLogPath())).toBe(false)
   })
 })

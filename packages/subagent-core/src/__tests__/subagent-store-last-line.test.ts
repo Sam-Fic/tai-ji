@@ -83,7 +83,7 @@ describe("孤儿恢复与子文件末行内容解耦（超长末行 / 截断行�
       },
     });
     fs.writeFileSync(mainFile, mainEntry + "\n", "utf8");
-    // 子文件锚在场 → 收编走 journal 面（recoverOrphanRecords）：写首事件 subagent-created
+    // 子文件锚在场 → 收编走运行日志面（recoverOrphanRecords）：写首事件 subagent-created
     fs.mkdirSync(path.join(rootDir, "records"), { recursive: true });
     fs.writeFileSync(
       path.join(rootDir, "records", `${id}.events`),

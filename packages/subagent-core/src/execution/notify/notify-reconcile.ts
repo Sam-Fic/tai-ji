@@ -27,7 +27,7 @@
 //       （`x:1` 双义），只有条目侧世代字段（payload.reopenGeneration 透传）能消歧。
 //   主路径 rejected 时条目未落盘、痕迹未命中，补投可达。跨边沿防重由投递日志幂等
 //   键判重承担（补投键 = `id[:epoch]` 终态键，首回合补投受理后 outbox 条目使后续
-//   边沿 journaled 按世代命中）。
+//   边沿 deliveryLogged 按世代命中）。
 //
 // 三个排除位（D5 裁决 + 组交付覆盖位，「主路径不发者排除」原理）：
 //   排除位一（成因位，全 origin）：closedReason="cancelled" → 非候选。现行该成因
@@ -57,7 +57,7 @@
 // 依赖方向 core ← extensions），物理 import 不可达——本文件的骨架与收集器按同构
 // 形态落位，真值组合与字段结构逐一锚定该单源；漂移防线 = 两域真值表测试
 // （u3/u1 各自）+ 全量测试门对账。口径差异显式登记：本域幂等键提取用宽容口径
-// （entry.data.id 直读 + payload.details.reopenGeneration 世代读取，见 collectJournaledDeliveryGenerations
+// （entry.data.id 直读 + payload.details.reopenGeneration 世代读取，见 collectDeliveryLogGenerations
 // 注释），方向保守（误判无条目
 // → 补投被 port 幂等吞并，无实害）。
 //
@@ -192,7 +192,7 @@ export interface NotifyReconcileResult { // oe-exempt:20261101:wip:共享判据�
   /** 送达痕迹命中而跳过的子代理 id。 */
   skippedDelivered: string[];
   /** 投递日志条目命中而跳过的子代理 id。 */
-  skippedJournaled: string[];
+  skippedDeliveryLogged: string[];
 }
 
 /**
@@ -208,7 +208,7 @@ export interface ReconcileNotifyFacts { // oe-exempt:20261101:wip:共享判据�
   /** 事实二：送达痕迹命中（会话 entries 已有该幂等键的通知条目）。 */
   delivered: boolean;
   /** 事实三：投递日志已含该幂等键条目（受理已发生——有条目未送达 = 差集重放职责）。 */
-  journaled: boolean;
+  deliveryLogged: boolean;
 }
 
 /**
@@ -216,7 +216,7 @@ export interface ReconcileNotifyFacts { // oe-exempt:20261101:wip:共享判据�
  * 本域对账编排（三入口共用）与补投终判经同一函数消费——判据演化不产生第二套真值逻辑。
  */
 export function isReconcileNotifyCandidate(facts: ReconcileNotifyFacts): boolean {
-  return facts.isTerminal && !facts.excludedByOrigin && !facts.delivered && !facts.journaled;
+  return facts.isTerminal && !facts.excludedByOrigin && !facts.delivered && !facts.deliveryLogged;
 }
 
 /**
@@ -386,16 +386,16 @@ export function collectDeliveredRecordGenerations(
 /**
  * 投递日志已登记幂等键的世代索引（事实三的事实源）。
  *
- * outbox 条目的 payload 是调用方业务原样（delivery-port journal schema v2——notify
+ * outbox 条目的 payload 是调用方业务原样（delivery-port 投递日志 schema v2——notify
  * 域 payload.details 即 BgNotifyRecord，epoch 字段透传），世代随条目可枚举；ack
  * 终局条目结构上只有 id（无世代字段）——归 wildcard 兜底位。
  */
-export interface JournaledDeliveryGenerations {
+export interface DeliveryLogGenerations {
   /** outbox 条目的世代索引（payload.details.reopenGeneration 读取；details 缺席的非本域 payload 不入索引）。 */
   readonly generations: NotifyGenerationIndex;
   /**
    * 世代不可判定的条目 id（ack 终局 / outbox 载荷缺 details 的形态）。判定仅在
-   * 该键完全无 outbox 世代记录时保守兜底命中（journaledGenerationHit）——outbox
+   * 该键完全无 outbox 世代记录时保守兜底命中（deliveryLogGenerationHit）——outbox
    * 世代记录在场时以世代为准，wildcard 一票阻断会让跨世代消歧失效（同键的旧世代
    * ack 会重新遮住新世代查询，F1-13 修复失效）。
    */
@@ -407,14 +407,14 @@ export interface JournaledDeliveryGenerations {
  * wildcard（ack 终局 / 载荷缺 details）保守兜底——对齐现行「ack 并入是防御性
  * 冗余」的宽容口径（误判有条目 → 补投被 port 幂等吞并，无实害——方向保守）。
  */
-export function journaledGenerationHit(
-  journal: JournaledDeliveryGenerations,
+export function deliveryLogGenerationHit(
+  deliveryLog: DeliveryLogGenerations,
   key: string,
   reopenGeneration: number,
 ): boolean {
-  const gens = journal.generations.get(key);
+  const gens = deliveryLog.generations.get(key);
   if (gens !== undefined) return gens.has(reopenGeneration);
-  return journal.wildcard.has(key);
+  return deliveryLog.wildcard.has(key);
 }
 
 /**
@@ -423,11 +423,11 @@ export function journaledGenerationHit(
  * 宽容口径（与 bash 域经 port 解析单点的实现存在形态分叉，登记见文件头）：outbox
  * 条目 data.id 直读 + payload.details.reopenGeneration 世代读取——受理成功必有 outbox 条目
  * （受理前落盘，append-only 契约）。ack 并入 wildcard 兜底位（同次遍历的防御性
- * 冗余，判定语义见 journaledGenerationHit）。v2 data.id 即幂等键；v1 存量的 data
+ * 冗余，判定语义见 deliveryLogGenerationHit）。v2 data.id 即幂等键；v1 存量的 data
  * 形态可能解析不出（误判「无条目」→ 补投 → port 幂等预检吞并，无实害——方向
  * 对齐「漏补投优于重复投」保守取向）。坏行/畸形 data 跳过。
  */
-export function collectJournaledDeliveryGenerations(entries: readonly unknown[]): JournaledDeliveryGenerations {
+export function collectDeliveryLogGenerations(entries: readonly unknown[]): DeliveryLogGenerations {
   const generations: NotifyGenerationIndex = new Map();
   const wildcard = new Set<string>();
   for (const raw of entries) {
@@ -471,7 +471,7 @@ export function collectJournaledDeliveryGenerations(entries: readonly unknown[])
  * 空跑，下一对账边沿重查）。
  *
  * 读错误 warn 口径（收编回合口径对齐）：extensions 域同构读原语
- * readSessionFileEntries（@zhushanwen/pi-delivery-port session-journal-read.ts
+ * readSessionFileEntries（@zhushanwen/pi-delivery-port delivery-log-read.ts
  * 单源）对读错误 warn + []（warn 即修复信号——静默空跑会把磁盘事实不可得伪装成
  * 「无条目」，沿幽灵态吞补投且无留痕）；本域受 core ← extensions 依赖方向红线
  * 不能反向共享该实现（文件头），读错误静默 catch 与 extensions 域 warn 口径的
@@ -486,7 +486,7 @@ export function readSessionEntriesFromFile(sessionFile: string | undefined): unk
   } catch (err) {
     if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") return [];
     logger.warn(
-      "reconcile journal facts read failed; disk entries treated as empty (candidates retried at next reconcile edge)",
+      "reconcile delivery log facts read failed; disk entries treated as empty (candidates retried at next reconcile edge)",
       { detail: { sessionFile, err: err instanceof Error ? err.message : String(err) } },
     );
     return [];
@@ -570,7 +570,7 @@ function buildReconcileFacts(
   recordEpoch: number,
   delivered: NotifyGenerationIndex,
   deliveredRecordGens: NotifyGenerationIndex,
-  journaled: JournaledDeliveryGenerations,
+  deliveryLogged: DeliveryLogGenerations,
   baselineSubagentId: string | undefined,
 ): ReconcileNotifyFacts {
   const turnSettledIdle = record.status === 'idle' && record.closedReason === undefined
@@ -580,7 +580,7 @@ function buildReconcileFacts(
     delivered:
       generationHit(delivered, notifyId, recordEpoch) ||
       (turnSettledIdle && generationHit(deliveredRecordGens, record.id, recordEpoch)),
-    journaled: journaledGenerationHit(journaled, notifyId, recordEpoch),
+    deliveryLogged: deliveryLogGenerationHit(deliveryLogged, notifyId, recordEpoch),
   }
 }
 
@@ -636,7 +636,7 @@ export async function runNotifyReconcileMaintenance(deps: {
     candidates: 0,
     redelivered: [],
     skippedDelivered: [],
-    skippedJournaled: [],
+    skippedDeliveryLogged: [],
   };
   // 入口无条件 debug 日志（RL14 入口来源可辨；对齐 bash 域编排的 S6 同款形态）。
   logger.debug("notify reconcile dispatch", { detail: { reason: deps.reason } });
@@ -657,7 +657,7 @@ export async function runNotifyReconcileMaintenance(deps: {
     const entries = deps.source.readSessionEntries();
     const delivered = collectDeliveredNotifyGenerations(entries, deps.notifyCustomType);
     const deliveredRecordGens = collectDeliveredRecordGenerations(entries, deps.notifyCustomType);
-    const journaled = collectJournaledDeliveryGenerations(entries);
+    const deliveryLogged = collectDeliveryLogGenerations(entries);
 
     for (const record of candidates) {
       // 补投幂等键 = 主路径同构造的终态键（round 置 undefined——回合 id 不混入；
@@ -666,10 +666,10 @@ export async function runNotifyReconcileMaintenance(deps: {
       // 回合结束收尾形态上与主路径漂移）。buildNotifyId 单一导出。
       const recordEpoch = record.reopenGeneration ?? 0;
       const notifyId = buildNotifyId({ id: record.id, reopenGeneration: record.reopenGeneration, turn: undefined });
-      const facts = buildReconcileFacts(record, notifyId, recordEpoch, delivered, deliveredRecordGens, journaled, baselineSubagentId);
+      const facts = buildReconcileFacts(record, notifyId, recordEpoch, delivered, deliveredRecordGens, deliveryLogged, baselineSubagentId);
       if (!isReconcileNotifyCandidate(facts)) {
         if (facts.delivered) result.skippedDelivered.push(record.id);
-        if (facts.journaled) result.skippedJournaled.push(record.id);
+        if (facts.deliveryLogged) result.skippedDeliveryLogged.push(record.id);
         continue;
       }
       // 补投 payload = notifyClosed 同款 closed 终态形态（组装见 buildReconcileRedeliverPayload）

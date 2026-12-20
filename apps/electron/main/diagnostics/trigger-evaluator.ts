@@ -175,7 +175,7 @@ export interface DatedEvent {
   tsMs: number
 }
 
-export interface ParsedJournal {
+export interface ParsedCrashLog {
   events: DatedEvent[]
   skipped: number
   lastTsMs: number | null
@@ -237,7 +237,7 @@ function toEpochMs(v: unknown): number | null {
  * JSONL 行数组 → 带时间轴事件 + 坏行计数（口径见文件头【坏行】）。
  * 导出供测试/导出侧复用同一解析口径。
  */
-export function parseJournalLines(lines?: readonly string[]): ParsedJournal {
+export function parseRunLogLines(lines?: readonly string[]): ParsedCrashLog {
   const events: DatedEvent[] = []
   let skipped = 0
   let lastTsMs: number | null = null
@@ -421,8 +421,8 @@ function extractWatermarkSample(d: DatedEvent): WatermarkDaySample {
 
 /** 评估 20 条触发条件（唯一输入 = 两本登记清单行数组 + 当前时刻，见文件头）。 */
 export function evaluateTriggerConditions(input: EvaluateTriggerConditionsInput = {}): TriggerEvaluationResult {
-  const main = parseJournalLines(input.mainLines)
-  const runtime = parseJournalLines(input.runtimeLines)
+  const main = parseRunLogLines(input.mainLines)
+  const runtime = parseRunLogLines(input.runtimeLines)
   const nowMs = input.now ?? (main.lastTsMs ?? runtime.lastTsMs)
 
   const noAnchor = nowMs === null

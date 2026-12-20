@@ -16,7 +16,7 @@ import { writeAtomicFileSync } from "../../shared/atomic-write.ts";
 /** 每节固定开销行数（标题 1 + 节前空行 1 + 节尾空行 1——meta 行数另计）。 */
 const SECTION_FIXED_LINES = 3;
 
-/** 交付文件权限（0o600：会话树内容不跟 umask 放宽，与 spill/journal-store 同款）。 */
+/** 交付文件权限（0o600：会话树内容不跟 umask 放宽，与 spill/run-log-store 同款）。 */
 const RESULT_FILE_MODE = 0o600;
 
 /** 交付文件名形态（唯一命名点）：`subagent-group-<groupId>-<n>.md`。

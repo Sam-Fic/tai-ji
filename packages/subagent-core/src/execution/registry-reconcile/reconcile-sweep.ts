@@ -34,7 +34,7 @@
 //  - type=subagent → 子代理差集对账（lookupRecordState）；
 //  - type=workflow 及缺失/未知的畸形条目（normalizePendingType 归 workflow 的偏好）
 //    → workflow run 判据（lookupWorkflowRunState，生产装配经共享判定核
-//    findRunSettlementEvidence——journal run-settled 事件 ∨ manifest 终局条目）：
+//    findRunSettlementEvidence——运行日志 run-settled 事件 ∨ manifest 终局条目）：
 //    终局证据 ∪ 证据缺席（视同不存在）→ 补注销；非终态/坏链/IO 故障由判定核
 //    保守侧按活跃处理跳过（宁挂着不处理不失明——误注销活跃 workflow run 是事故
 //    方向）。deps 未注入该判据时维持保守跳过（向后兼容）。

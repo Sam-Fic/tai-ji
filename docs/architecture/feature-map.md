@@ -58,7 +58,7 @@
 | checkpoint 持久化 | `packages/runtime/src/services/session/runtime-checkpoint.ts`（`lastViewedAt` 条目字段，随 checkpoint 快照写入/读取） |
 | 过滤消费 | `packages/runtime/src/services/startup-reattach.ts` `shouldReattachEntry`（`lastViewedAt` 30min 窗口；活跃窗口常量 = 同文件 `REATTACH_ACTIVE_IDLE_MS` / `REATTACH_ACTIVE_VIEWED_MS`） |
 | 已退役项 | reaper 模块 / `reclaimManagedSession` / `TAIJI_RUNTIME_PI_RECLAIM_*` 阈值与环境旋钮 / real-pi 回收集成测试均不存在（ADR-0122 保留白名单段；清查登记原 defense-mechanism-cleanup.md 已删除，git 历史可追溯） |
-| 历史字段 | `packages/shared/src/crash-journal-schema.ts` 的 `reclaimed` 事件与 `idleMs` / `lastViewedAt` 字段保留，仅供旧 journal 解析，无新写入方 |
+| 历史字段 | `packages/shared/src/crash-log-schema.ts` 的 `reclaimed` 事件与 `idleMs` / `lastViewedAt` 字段保留，仅供旧 运行日志 解析，无新写入方 |
 
 ---
 
@@ -72,7 +72,7 @@
 
 | 块 | 载体 |
 |------|------|
-| E1 崩溃登记 | `packages/shared/src/crash-journal-schema.ts`（event 20 值枚举 SSOT，v7 删 oom）+ runtime writer `packages/runtime/src/infra/crash-journal.ts`（10MB×3 段级联）+ main 双胞胎 `apps/electron/main/logs/crash-journal.ts`；写入点矩阵接线（session 生命周期 / 收割回收 / 条件信号 / supervisor 判别式四挂点 / marker 补记）；约束 C-data-21（2026-09-13 改号）|
+| E1 崩溃登记 | `packages/shared/src/crash-log-schema.ts`（event 20 值枚举 SSOT，v7 删 oom）+ runtime writer `packages/runtime/src/infra/crash-log.ts`（10MB×3 段级联）+ main 双胞胎 `apps/electron/main/logs/crash-log.ts`；写入点矩阵接线（session 生命周期 / 收割回收 / 条件信号 / supervisor 判别式四挂点 / marker 补记）；约束 C-data-21（2026-09-13 改号）|
 | 触发条件评估器 | `apps/electron/main/diagnostics/trigger-evaluator.ts`（附录 A 20 条全状态表纯函数）+ main 每日巡检（越线 WARN + trigger-review 登记事件） |
 | 诊断导出（E7） | `apps/electron/main/diagnostics/export-diagnostic-bundle.ts` + IPC（零新依赖 zip，缺文件降级）+ 设置页 SystemDiagnosticsSection + Panel.vue 死态块入口 + 知情文案三方共用 |
 | E5a checkpoint 恢复 | `packages/runtime/src/services/session/runtime-checkpoint.ts`（五契约：删除属主双轨 / staleness / tmp+rename / 失败现场保留 3 份 / 风暴防护）+ `startup-reattach.ts`（真补集过滤 + 收割 promise 等待 + 高水位即时查询延迟 + 并发 2）+ `infra/mem-pressure.ts` + main 侧冷启动可信度（resolveColdStartTrust / isolateStaleCheckpoint）；约束 C-proc-17 |

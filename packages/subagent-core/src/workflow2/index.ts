@@ -10,7 +10,7 @@ export {
   RUN_OUTCOMES,
   LIFECYCLE_STATES,
   INTERRUPT_CAUSES,
-  JournalCorruptedError,
+  RunLogCorruptedError,
   LegacyFormatError,
   isEventType,
   type WorkflowSettlementOutcome,
@@ -56,14 +56,14 @@ export type {
 } from "./domain/skeleton-types.ts";
 export { createCallSiteBinder, type CallSiteBinder } from "./domain/callsite-bind.ts";
 export {
-  workflowRunJournalPath,
+  workflowRunLogPath,
   workflowRunLockPath,
-  readJournalEvents,
-  readJournalText,
-  JournalWriter,
+  readRunLogEvents,
+  readRunLogText,
+  RunLogWriter,
   RESULT_SPILL_THRESHOLD_BYTES,
   type PendingEvent,
-} from "./storage/journal-store.ts";
+} from "./storage/run-log-store.ts";
 export { assertNotLegacyRunOnly, listNewFormatRunIds, legacyRecordPath } from "./storage/legacy-guard.ts";
 export { redactRunViewEcho } from "./storage/redact.ts";
 export { SpillWriter, runArtifactsDir } from "./storage/spill.ts";

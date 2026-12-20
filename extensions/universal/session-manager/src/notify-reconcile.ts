@@ -18,7 +18,7 @@
 // 机制实锚登记 pi-semantics PS-97：dist/core/session-manager.js :815-820
 // _appendEntry / :794-814 _persist）；内存记录
 // 口径曾把幽灵的送达痕迹/投递日志条目当真 → 「拒收未受理」的键被误判已受理 →
-// 补投结构性静默失效。磁盘事实使 delivered/journaled 语义 = 「JSONL 实际含该键
+// 补投结构性静默失效。磁盘事实使 delivered/deliveryLogged 语义 = 「JSONL 实际含该键
 // 条目」，与受理落盘契约一物一名；sessionFile 缺席（no-persist 形态——_persist
 // no-op 恒成功、无幽灵态）退化内存 entries（该形态内存记录即完整事实）+ warn 留痕。
 // 成本口径：内存记录 ⊇ 盘上条目（幽灵态只会多不会少），内存预检「无 register 条目
@@ -106,7 +106,7 @@ import {
 	scanPendingEntries,
 } from "@zhushanwen/extension-protocol";
 import {
-	collectJournaledDeliveryIds,
+	collectDeliveryLoggedIds,
 	isReconcileNotifyCandidate,
 	resolveReconcileFactEntries,
 	type ReconcileNotifyFacts,
@@ -234,7 +234,7 @@ export function collectDeliveredDeathPairs(entries: readonly unknown[]): Set<str
 // ─── 判据事实源读侧（session JSONL 落盘条目）───
 
 // readSessionFileEntries 已收编 @zhushanwen/pi-delivery-port 单源
-// （session-journal-read.ts，barrel import）——三域物理副本随判据链收编退役；
+// （delivery-log-read.ts，barrel import）——三域物理副本随判据链收编退役；
 // 容错口径（ENOENT 常态空 / 读错误 warn + [] / 脏行单行跳过）与退化语义登记见
 // 该函数头注与文件头「判据事实源磁盘化」段（PS-97）。
 
@@ -289,7 +289,7 @@ export interface NotifyReconcileResult { // oe-exempt:20261101:framework:跨包�
 	/** 送达痕迹/死亡对命中而跳过的 notifyId。 */
 	skippedDelivered: string[];
 	/** 投递日志承载命中而跳过的 notifyId。 */
-	skippedJournaled: string[];
+	skippedDeliveryLogged: string[];
 }
 
 /**
@@ -302,7 +302,7 @@ export interface NotifyReconcileResult { // oe-exempt:20261101:framework:跨包�
  * 判据全部事实源读它的落盘条目（磁盘事实，机制见文件头「判据事实源磁盘化」段）；
  * undefined（no-persist 形态）退化内存 entries（现状行为）+ warn。
  */
-// resolveFactEntries 已收编 @zhushanwen/pi-delivery-port 单源（session-journal-read.ts
+// resolveFactEntries 已收编 @zhushanwen/pi-delivery-port 单源（delivery-log-read.ts
 // resolveReconcileFactEntries，barrel import）——no-persist 退化内存记录 + warn 的域侧
 // 形态两域一致，随判据链收编退役本地副本；domain 标签 = "managed notify reconcile"。
 
@@ -336,14 +336,14 @@ function prefilterManagedCandidates(
 /**
  * 单候选补投终判 + 补投出口（复杂度拆出——终判循环体）：facts 三事实（isTerminal /
  * excludedByOrigin 预检已保证）+ delivered 双源（(a) 通知幂等键已送达 ∧ (b) 死亡对
- * 排除：死亡类 reason 且同 (label, reason) 新闻已送达）+ journaled（载荷键已落盘）。
+ * 排除：死亡类 reason 且同 (label, reason) 新闻已送达）+ deliveryLogged（载荷键已落盘）。
  * submitNotify false（port 缺席/重提链失败）不留痕跳过：判据仍命中，下一对账边沿
  * 幂等重查；true（accepted/swallowed）→ 已投递。
  */
 function reconcileOneManagedCandidate(deps: {
 	reason: string;
 	submitNotify: (notifyId: string, content: string, details: ManagedReconcileNotifyDetails) => boolean;
-}, candidate: { notifyId: string; label: string; reason: ManagedNotifyReason }, deliveredIds: ReadonlySet<string>, deathPairs: ReadonlySet<string>, journaledIds: ReadonlySet<string>, result: NotifyReconcileResult): void {
+}, candidate: { notifyId: string; label: string; reason: ManagedNotifyReason }, deliveredIds: ReadonlySet<string>, deathPairs: ReadonlySet<string>, deliveryLogedIds: ReadonlySet<string>, result: NotifyReconcileResult): void {
 	const facts: ReconcileNotifyFacts = {
 		isTerminal: true, // 预检已保证：已注销 ∧ reason 应投递类
 		excludedByOrigin: false, // 预检已保证：域过滤命中 ∧ 非静默注销类
@@ -351,11 +351,11 @@ function reconcileOneManagedCandidate(deps: {
 			deliveredIds.has(candidate.notifyId) ||
 			(DEATH_NEWS_REASONS.has(candidate.reason) &&
 				deathPairs.has(`${candidate.label}\u0000${candidate.reason}`)),
-		journaled: journaledIds.has(candidate.notifyId),
+		deliveryLogged: deliveryLogedIds.has(candidate.notifyId),
 	};
 	if (!isReconcileNotifyCandidate(facts)) {
 		if (facts.delivered) result.skippedDelivered.push(candidate.notifyId);
-		if (facts.journaled) result.skippedJournaled.push(candidate.notifyId);
+		if (facts.deliveryLogged) result.skippedDeliveryLogged.push(candidate.notifyId);
 		return;
 	}
 	const briefing = buildManagedReconcileBriefing(
@@ -394,7 +394,7 @@ export function runNotifyReconcileMaintenance(deps: {
 		candidates: 0,
 		redelivered: [],
 		skippedDelivered: [],
-		skippedJournaled: [],
+		skippedDeliveryLogged: [],
 	};
 	try {
 		// 内存预检短路（bash 域「候选在册才读盘」同款成本下界）：内存记录 ⊇ 盘上条目
@@ -414,14 +414,14 @@ export function runNotifyReconcileMaintenance(deps: {
 		const unregisterReasons = collectUnregisterReasons(factEntries);
 		const deliveredIds = collectDeliveredManagedNotifyIds(factEntries);
 		const deathPairs = collectDeliveredDeathPairs(factEntries);
-		const journaledIds = collectJournaledDeliveryIds(factEntries);
+		const deliveryLogedIds = collectDeliveryLoggedIds(factEntries);
 
 		result.scanned = scan.registerEntries.length;
 		const prefiltered = prefilterManagedCandidates(scan, unregisterReasons);
 
 		for (const candidate of prefiltered) {
 			result.candidates += 1;
-			reconcileOneManagedCandidate(deps, candidate, deliveredIds, deathPairs, journaledIds, result);
+			reconcileOneManagedCandidate(deps, candidate, deliveredIds, deathPairs, deliveryLogedIds, result);
 		}
 	} catch (err) {
 		logger.warn("managed notify reconcile failed; candidates retried at next reconcile edge", {

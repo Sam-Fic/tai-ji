@@ -13,7 +13,7 @@
 //     落定类事件；本 fixture 用 created 承载）。
 //
 // 关键约束（踩过的坑）：
-//   - 头行 type 是 `subagent-events`（不是 `record-journal`）；
+//   - 头行 type 是 `subagent-events`（不是 `record-events`）；
 //   - `stopReason` 取 SubagentStopReason 值域（`completed` / `interrupted` / `disconnected`
 //     等）——写 SubagentClosedReason 与 SubagentStopReason 重名的值虽然类型上合法，但语义上「已收尾
 //     的停因」应取展示值域的显式成员，别把 legacy 死因词当停因用；
@@ -170,7 +170,7 @@ export function seedTerminalRecord(recordsDir: string, input: SeedTerminalRecord
   const frames = buildSeedFrames(input);
   const file = subagentEventsPath(recordsDir, input.id);
   fs.mkdirSync(recordsDir, { recursive: true });
-  // seq 按数组序 1..n 落盘（事件构造不含 seq——与 journal 单写者的单调分配同构）。
+  // seq 按数组序 1..n 落盘（事件构造不含 seq——与运行日志单写者的单调分配同构）。
   const lines = [
     JSON.stringify(toSubagentEventHeader(input.id)),
     ...frames.map((frame, i) => JSON.stringify({ ...frame, seq: i + 1 })),

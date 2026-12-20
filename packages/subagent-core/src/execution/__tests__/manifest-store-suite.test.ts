@@ -437,7 +437,7 @@ describe("run 终局派生视图三形态写读（验收 a：manifest 侧）", (
     expect(read).not.toHaveProperty("errorCode");
   });
 
-  it("文件落在 <dir>/<runId>.json（与 run state / journal 同 stem 的布局锚）", async () => {
+  it("文件落在 <dir>/<runId>.json（与 run state / 运行日志同 stem 的布局锚）", async () => {
     await writeRunTerminalManifest(dir, makeManifest());
     expect(fs.existsSync(path.join(dir, "wf-1719500000000-abcd.json"))).toBe(true);
   });

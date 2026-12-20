@@ -433,7 +433,7 @@ export class SessionBaselines {
   /**
    * [§1.4 (a)] 轮终收尾的「句柄就绪」现读判定（原 waitForUsablePi 的等待窗已随
    * 时间机制删除——不作时间阈值等待）：绑定可用 → 返回句柄（正常路径）；绑定已作废
-   *（reload/替换窗）或从未注入 → 返回 null（调用方降级为跳过 pi 写——磁盘 journal
+   *（reload/替换窗）或从未注入 → 返回 null（调用方降级为跳过 pi 写——磁盘运行日志
    * / manifest 面不依赖 pi，已在等待前落盘的语义不受影响）。
    */
   usablePiOrSkip(context: string): PiLike | null {

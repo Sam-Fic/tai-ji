@@ -24,9 +24,9 @@ import type { IMessageBroker } from '../interfaces.js'
 import type { IPiEngine, IProcessManager } from '../services/ports/pi-engine.js'
 import type { BusClient } from '../services/message-bus/types.js'
 import { readActivePiEntries } from '../services/session/session-pi-entries.js'
-// [event-push-channel] journal 推送喂入生产路径路由（SessionService 构造期注册 sink）——
+// [event-push-channel] 运行日志推送喂入生产路径路由（SessionService 构造期注册 sink）——
 // workflow 域派生信号唯一喂入源（E28 后 workflow2 不写主会话 workflow-子代理条目）
-import { routeJournalReport } from '../services/session/journal-report-router.js'
+import { routeLogReport } from '../services/session/log-report-router.js'
 
 /** 收集型 mock ws（BusClient 契约）。 */
 function createMockWs(): BusClient & { sent: string[] } {
@@ -110,7 +110,7 @@ function workflowRegisteredEntry(runId: string, entryId: string, extra: Record<s
   }
 }
 
-/** workflow2 journal run 域事件 fixture（与 session-projection-bundle 同形态，v1 信封——v!==1 被解析器拒）。 */
+/** workflow run log run 域事件 fixture（与 session-projection-bundle 同形态，v1 信封——v!==1 被解析器拒）。 */
 function wf2Event(fields: Record<string, unknown>): { type: string; ts: number; seq: number; v: number; [key: string]: unknown } {
   return { v: 1, ts: 1000, ...fields } as { type: string; ts: number; seq: number; v: number; [key: string]: unknown }
 }
@@ -118,7 +118,7 @@ function wf2Event(fields: Record<string, unknown>): { type: string; ts: number; 
 /**
  * 最小装置：真 MessageBus + mock client（getEntries / getState / getSessionStats /
  * getCommands 可编程）。SessionService 构造形态对齐 w12-owner-snapshot-publish。
- * sessionMeta：journal 推送用例透传（ensureProjection 经 scanSessions 找 meta 才建
+ * sessionMeta：运行日志推送用例透传（ensureProjection 经 scanSessions 找 meta 才建
  * 带事件源的投影；缺省 [] = entry-only 降级形态）。
  */
 function makeFixture(sessionMeta: Array<{ id: string; filePath: string }> = []) {
@@ -195,7 +195,7 @@ describe('W18：子代理 entry 派生缓存——增量拉取编排（mock RPC 
       subagents: [expect.objectContaining({ subagentId: 'sa-1', status: 'running' })],
     })
     // workflow 帧不随 entry 通道产出（E28 收口：workflow2 不写主会话 workflow-子代理
-    // 条目，entry 扫描器族已拆——workflowUpdate 单源 = workflow2 journal 推送/冷读）。
+    // 条目，entry 扫描器族已拆——workflowUpdate 单源 = workflow run log 推送/冷读）。
     // workflow-子代理条目在场也不产帧 = 拒读在场的正向钉。
     const wfMsgs = received(ws, 'session.workflowUpdate')
     expect(wfMsgs).toHaveLength(0)
@@ -361,23 +361,23 @@ describe('W18：子代理 entry 派生缓存——增量拉取编排（mock RPC 
     expect(fx.client.getEntries).not.toHaveBeenCalled()
   })
 
-  it('workflow 状态变化才发增量信号（journal 推送驱动：同水位事件不重发，终态发增量）', async () => {
-    // E28 后 workflowUpdate 派生单源 = workflow2 journal（run 域推送喂入）；entry 通道
+  it('workflow 状态变化才发增量信号（运行日志推送驱动：同水位事件不重发，终态发增量）', async () => {
+    // E28 后 workflowUpdate 派生单源 = workflow run log（run 域推送喂入）；entry 通道
     // （get_entries 拉取）不再产出 workflow 帧（上一用例拒读钉）。本用例钉水位 diff
     // 语义在新源下的等价形态：状态变化才发，同水位事件重放不重发。
     const sid = 'w18-wf-diff'
     const ws = createMockWs()
-    // scanSessions 透传 meta：ensureProjection 找到 meta 才建带事件源（run journal 目录）
-    // 的投影——journal 推送的 run 域报告才被接受（entry-only 降级投影恒拒 run 域）。
+    // scanSessions 透传 meta：ensureProjection 找到 meta 才建带事件源（run log 目录）
+    // 的投影——运行日志推送的 run 域报告才被接受（entry-only 降级投影恒拒 run 域）。
     // filePath 为本进程唯一不存在的路径：冷扫描/冷读按缺席静默空读，零磁盘写。
     const fx = makeFixture([{ id: sid, filePath: `/nonexistent-session-record-entries-${process.pid}.jsonl` }])
     fx.bus.subscribe(sid, ws)
     await fx.svc.initializeManagedSession(sid, {} as unknown as IPiEngine, '/tmp', 'test')
     await vi.advanceTimersByTimeAsync(1)
 
-    // run 注册：journal 推送 run.created（seq 1）→ 新 run → 1 条信号（running）
+    // run 注册：运行日志推送 run.created（seq 1）→ 新 run → 1 条信号（running）
     const push = (events: Array<{ type: string; ts: number; seq: number; [key: string]: unknown }>): void => {
-      expect(routeJournalReport(sid, { domain: 'run', fileKey: 'wf-1', events, sessionId: sid, emittedAt: 1000 })).toBe(true)
+      expect(routeLogReport(sid, { domain: 'run', fileKey: 'wf-1', events, sessionId: sid, emittedAt: 1000 })).toBe(true)
     }
     push([wf2Event({ type: 'run.created', seq: 1, runId: 'wf-1', mainSessionId: sid, workflowName: 'test-flow', displayScriptPath: '/tmp/test-flow.js', scriptSource: 'const x = 1', args: {} })])
     let wfMsgs = received(ws, 'session.workflowUpdate')

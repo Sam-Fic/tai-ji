@@ -5,7 +5,7 @@
 //
 // 为什么在这里：终局证据查询与保留期清理是持久化域的读侧与维护职责，与
 // subagent-store.ts / subagent-events.ts 同域；store 写身份退役后本模块不再持有
-// store 之名——journal（<runId>.record.jsonl）与 manifest（<runId>.json）是
+// store 之名——运行日志（<runId>.record.jsonl）与 manifest（<runId>.json）是
 // 判定与清理的事实源，state 快照文件只作为磁盘足迹的一部分被成对清理、
 // 不参与判定。
 //
@@ -36,12 +36,12 @@ import {
   SUBAGENT_EVENTS_SUFFIX,
 } from "./subagent-events.ts";
 import { RUN_EVENTS_SUFFIX, type RunErrorCode, type WorkflowSettlementOutcome } from "../../shared/run-vocabulary.ts";
-import { createRunEventJournal } from "./run-event-journal.ts";
+import { createRunEventLog } from "./run-event-log.ts";
 import type { WorkflowRunEvent } from "../../shared/run-event-contracts.ts";
-// wf2 兼容：wf2 runId 的终局证据读 workflow2 journal（`<stateDir>/<runId>.jsonl`）。
+// wf2 兼容：wf2 runId 的终局证据读 workflow run log（`<stateDir>/<runId>.jsonl`）。
 import { isWorkflowRunId } from "../../workflow2/domain/ids.ts";
 import type { WorkflowRunEvent as Workflow2RunEvent } from "../../workflow2/domain/types.ts";
-import { readJournalEvents, workflowRunJournalPathIn } from "../../workflow2/storage/journal-store.ts";
+import { readRunLogEvents, workflowRunLogPathIn } from "../../workflow2/storage/run-log-store.ts";
 
 const logger = getLogger("run-state-evidence");
 
@@ -70,15 +70,15 @@ export interface PruneStateDeps { // oe-exempt:20260929:framework:workflow/子�
 // ── 统一保留通道（W1 D5：fold 终态 + 保留窗口，废除 cap）──────────
 //
 // W1 D5 清理规则落地（替代 [Q2] 的 manifest 资格 + cap + mtime TTL 三限）：
-// ① 资格判据 = fold 推算为终态（journal 内 run-settled 事件驱动 fold 到 terminal，
+// ① 资格判据 = fold 推算为终态（运行日志内 run-settled 事件驱动 fold 到 terminal，
 //    含收编产生的 interrupted——收编入口幂等追加终态事件后即获资格）∧ 终态时间
-//    超窗（终态时间 = journal 内终态事件时间戳；防御兜底 = 末条事件时间戳）。
-//    manifest 不再参与资格判定（读序 3 降级为「journal 被裁后的终局派生视图」与
+//    超窗（终态时间 = 运行日志内终态事件时间戳；防御兜底 = 末条事件时间戳）。
+//    manifest 不再参与资格判定（读序 3 降级为「运行日志被裁后的终局派生视图」与
 //    abandon 终局化载体），结构性不在候选——永不随裁（孤儿判定依赖）；
 // ② 判据②（无终态事件 ∧ 注册超窗 ∧ mtime 超阈值）默认不启用：阈值未实测校准前
-//    只走判据①。其镜像代价（崩溃后永不重开的会话 journal 滞留）经维护轮候选数
+//    只走判据①。其镜像代价（崩溃后永不重开的会话运行日志滞留）经维护轮候选数
 //    日志监控——持续增长 = 启用判据②校准的反向触发信号（设计 D5 显式声明）；
-// ③ 清理对象按 run 粒度成对删 state 文件 + journal（<runId>.record.jsonl，存在才
+// ③ 清理对象按 run 粒度成对删 state 文件 + 运行日志（<runId>.record.jsonl，存在才
 //    删）；子代理域同判据清 <sa-id>.events 事件文件（manifest 不触碰——其清理
 //    归删主会话级联随族删，不在本维护轮判据内）；
 // ④ 任何失败不抛（辅助清理降级不拖垮主链）：readdir 失败静默放弃本轮该域，单
@@ -117,11 +117,11 @@ export interface PruneTerminalRunFilesOptions { // oe-exempt:20260929:framework:
 
 /** pruneTerminalRunFiles 的执行结果（宿主日志/健康检查侧用）。 */
 export interface PruneTerminalRunFilesResult { // oe-exempt:20260929:framework:workflow/子代理协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
-  /** 扫描到的 state 文件数（glob 命中、排除 journal）。 */
+  /** 扫描到的 state 文件数（glob 命中、排除运行日志）。 */
   scanned: number;
   /** fold 推算为终态的 run 数（无论是否超窗——资格计数）。 */
   eligible: number;
-  /** 本次裁剪的 run 数（state 文件计数；journal 同删不计入）。 */
+  /** 本次裁剪的 run 数（state 文件计数；运行日志同删不计入）。 */
   pruned: number;
   /**
    * 判据②反向锚点候选数：无终态 ∧ 注册超窗的 run 数（D5——持续为 0 = 判据②
@@ -133,23 +133,23 @@ export interface PruneTerminalRunFilesResult { // oe-exempt:20260929:framework:w
 /** 单 run 保留判定（fold 推算 + 时间锚提取；判据①资格与判据②候选的公共输入）。 */
 interface RunRetentionAssessment { // oe-exempt:20260929:framework:workflow/子代理协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   runId: string;
-  /** fold 推算是否终态（含收编产生的 interrupted——终态事件在 journal 内）。 */
+  /** fold 推算是否终态（含收编产生的 interrupted——终态事件在运行日志内）。 */
   terminal: boolean;
   /** 终态时间（run-settled 事件 ts；防御兜底 = 末条事件 ts）。非终态 = undefined。 */
   terminalAt: number | undefined;
   /**
-   * 注册时间（run-created 事件 ts；journal 缺创建事件的存量形态兜底 = state 文件
+   * 注册时间（run-created 事件 ts；运行日志缺创建事件的存量形态兜底 = state 文件
    * mtime——判据②候选计数的锚）。
    */
   registeredAt: number;
 }
 
 /**
- * 单 run 保留判定（D5 判据①的 fold 单源锚定）：scan journal → fold 终态 →
+ * 单 run 保留判定（D5 判据①的 fold 单源锚定）：scan 运行日志 → fold 终态 →
  * 提取终态/注册时间锚。
  *
- * journal 读失败 / fold 停在非终态 = 不获清理资格（宁保留不误裁：误裁活跃 run 是
- * 不可恢复事故方向；崩溃/损坏 journal 的滞留代价由候选数日志监控，见 D5 判据②）。
+ * 运行日志读失败 / fold 停在非终态 = 不获清理资格（宁保留不误裁：误裁活跃 run 是
+ * 不可恢复事故方向；崩溃/损坏运行日志的滞留代价由候选数日志监控，见 D5 判据②）。
  * 判定失败返回 undefined（不可判定 → 跳过该 run，不阻断本轮）。
  */
 async function assessRunRetention(
@@ -160,10 +160,10 @@ async function assessRunRetention(
 ): Promise<RunRetentionAssessment | undefined> {
   let events: readonly WorkflowRunEvent[];
   try {
-    events = await createRunEventJournal(stateDir).scan(runId);
+    events = await createRunEventLog(stateDir).scan(runId);
   } catch (err) {
-    // journal 读失败（EACCES/EIO 等，非 ENOENT——ENOENT 是合法空流）= 不可判定
-    deps.debug(`state retention: journal scan failed, skipped ${runId}: ${deps.toMsg(err)}`);
+    // 运行日志读失败（EACCES/EIO 等，非 ENOENT——ENOENT 是合法空流）= 不可判定
+    deps.debug(`state retention: run log scan failed, skipped ${runId}: ${deps.toMsg(err)}`);
     return undefined;
   }
   let settledAt: number | undefined;
@@ -178,12 +178,12 @@ async function assessRunRetention(
   // run-settled 事件（终态必经该事件写入，转移表构造性保证）。本层只做证据判读，不引入
   // 状态机语义——这正是拆边要的方向。
   const terminal = settledAt !== undefined;
-  // 终态时间 = journal 内终态事件时间戳（run-settled 事件 ts）；「收编无终态事件者
+  // 终态时间 = 运行日志内终态事件时间戳（run-settled 事件 ts）；「收编无终态事件者
   // 取末条事件时间戳」——经转移表构造性不可达（terminal 必经 run-settled 事件），
   // 留防御兜底防未来词表演进破坏该不变量
   const terminalAt = settledAt ?? (terminal ? lastEventTs : undefined);
   if (registeredAt === undefined) {
-    // journal 缺创建事件（存量形态 / 手工构造）→ state 文件 mtime 兜底注册时间
+    // 运行日志缺创建事件（存量形态 / 手工构造）→ state 文件 mtime 兜底注册时间
     try {
       registeredAt = (await stat(stateFull)).mtimeMs;
     } catch (err) {
@@ -194,21 +194,21 @@ async function assessRunRetention(
   return { runId, terminal, terminalAt, registeredAt };
 }
 
-/** 单 run 磁盘足迹成对删（state + journal，存在才删）。返回 state 文件是否删除成功。 */
+/** 单 run 磁盘足迹成对删（state + 运行日志，存在才删）。返回 state 文件是否删除成功。 */
 async function deleteRunFootprint(
   stateDir: string,
   runId: string,
   deps: PruneStateDeps,
 ): Promise<boolean> {
   const stateFull = join(stateDir, `${runId}.jsonl`);
-  const journalFull = join(stateDir, `${runId}${RUN_EVENTS_SUFFIX}`);
+  const runLogFull = join(stateDir, `${runId}${RUN_EVENTS_SUFFIX}`);
   let prunedState = false;
-  for (const full of [stateFull, journalFull]) {
+  for (const full of [stateFull, runLogFull]) {
     try {
       await unlink(full);
       prunedState ||= full === stateFull;
     } catch (err) {
-      if (isEnoentError(err)) continue; // 并发删除已达成目标 / journal 本就不存在
+      if (isEnoentError(err)) continue; // 并发删除已达成目标 / 运行日志本就不存在
       deps.warn(`state retention: failed to delete ${full}: ${deps.toMsg(err)}`);
     }
   }
@@ -216,11 +216,11 @@ async function deleteRunFootprint(
 }
 
 /**
- * 把 state 目录内「fold 终态且超窗」的 run 磁盘足迹（state + journal）裁剪掉
+ * 把 state 目录内「fold 终态且超窗」的 run 磁盘足迹（state + 运行日志）裁剪掉
  * （W1 D5 生产单源——资格语义见上方「统一保留通道」段落注释）。
  *
  * retention 纪律（候选枚举 / fold 终态资格 / 保留窗口 / 任何失败不抛）+ 成对删
- * （state + journal）+ manifest 永不随裁。窗口解析（env 通道）缺省经
+ * （state + 运行日志）+ manifest 永不随裁。窗口解析（env 通道）缺省经
  * {@link resolveStateTtlMs}——窗口是唯一资格判据。
  * 统一维护轮（runRetentionMaintenanceSweep）与直接调用方共用同一实装。
  *
@@ -228,7 +228,7 @@ async function deleteRunFootprint(
  * 通道 = 保留期维护回合（prune 终局足迹）——本函数的
  * 保留窗是无引用判据的盲删除，对本域 run 启用即绕过引用保护（裁决点 7 明文废弃
  * 方向）。判据换源子代理流后本函数的现行形态因此保持**结构性不触新格式 run**：
- * 候选锚定 state 快照族（新格式无快照件——不进候选），journal 后缀 filter 排除
+ * 候选锚定 state 快照族（新格式无快照件——不进候选），运行日志后缀 filter 排除
  * 子代理流。子代理流的「终态 + 超窗」删除资格不落本通道，其清理随对账清理的
  * 无主判定走（有主 run 的子代理流保留是设计内行为——resume 依赖全文）。
  */
@@ -242,7 +242,7 @@ export async function pruneTerminalRunFiles(
 
 /**
  * run 域保留清理实装（pruneTerminalRunFiles 的单源体，统一维护轮同点消费）：
- * 枚举 state 文件候选 → 逐 run fold 判定 → 终态 ∧ 超窗者成对删（state + journal）。
+ * 枚举 state 文件候选 → 逐 run fold 判定 → 终态 ∧ 超窗者成对删（state + 运行日志）。
  * retentionMs undefined（opt-out）= 整轮不裁（窗口是唯一资格判据），仅保留候选计数。
  * 候选锚定与子代理流排除的裁决性理由见 pruneTerminalRunFiles 注释（[D1 后射程]
  * 段）——新格式 run（唯一件 = 子代理流）结构性不进候选，清理由对账清理通道承接。
@@ -267,7 +267,7 @@ async function pruneTerminalRunFootprint(
     }
     return result;
   }
-  // state 文件候选：wf-*.jsonl 且排除 journal（<runId>.record.jsonl）——record 流
+  // state 文件候选：wf-*.jsonl 且排除运行日志（<runId>.record.jsonl）——record 流
   // 不作候选是裁决点 7 引用保护的构成部分（唯一清理通道 = 对账清理），非实现疏漏；
   // 裁决性理由见 pruneTerminalRunFiles 注释 [D1 后射程] 段
   const stateNames = names.filter(
@@ -290,7 +290,7 @@ async function pruneTerminalRunFootprint(
         now - assessment.terminalAt > retentionMs
       ) {
         if (await deleteRunFootprint(stateDir, runId, deps)) result.pruned += 1;
-        deps.debug(`state retention: pruned terminal run files for ${runId} (state + journal)`);
+        deps.debug(`state retention: pruned terminal run files for ${runId} (state + run log)`);
       }
     } else if (now - assessment.registeredAt > windowForCandidates) {
       result.nonTerminalBeyondWindow += 1;
@@ -312,7 +312,7 @@ export interface PruneTerminalRecordEventFilesResult { // oe-exempt:20260929:fra
 }
 
 /**
- * 子代理域保留清理（W1 D5：子代理事件文件与 run journal 同判据——fold 终态 +
+ * 子代理域保留清理（W1 D5：子代理事件文件与 run log 同判据——fold 终态 +
  * 窗口）。运行中/非终态永不清（settled 被 reopened/turn-started 清除 = 回边续跑，
  * 保护语义与 fold 派生视图单源）；manifest（<sa-id>.json）不触碰——其清理归删主会话
  * 级联（随子代理文件族删，runtime session-content-cascade，2026-10-12 裁决）。
@@ -340,14 +340,14 @@ async function pruneTerminalSubagentEventFiles(
   const eventNames = names.filter((n) => n.endsWith(SUBAGENT_EVENTS_SUFFIX));
   result.scanned = eventNames.length;
 
-  const journal = createSubagentEventStream(() => recordsDir);
+  const runLog = createSubagentEventStream(() => recordsDir);
   const now = Date.now();
   const windowForCandidates = retentionMs ?? DEFAULT_STATE_TTL_MS;
   for (const name of eventNames) {
     const id = name.slice(0, -SUBAGENT_EVENTS_SUFFIX.length);
     let events: readonly SubagentEvent[];
     try {
-      events = await journal.scan(id);
+      events = await runLog.scan(id);
     } catch (err) {
       // 非法文件名（assertValidSubagentId）/ 读失败 = 不可判定 → 跳过（宁保留不误裁）
       deps.debug(`state retention: record events scan failed, skipped ${name}: ${deps.toMsg(err)}`);
@@ -393,7 +393,7 @@ function mtimeMsOf(full: string): number {
  * enc 段」两类推导漂移风险。每域至少有一个持锚触发点，覆盖范围由三触发点并集保证
  * （幂等整轮，任一触发点缺一域只影响冗余度不影响覆盖）。 */
 export interface RetentionMaintenanceInput { // oe-exempt:20260929:framework:workflow/子代理协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
-  /** run 域状态目录（workflow-state——state 快照 + journal 成对清理）；undefined = 跳过 run 域。 */
+  /** run 域状态目录（workflow-state——state 快照 + 运行日志成对清理）；undefined = 跳过 run 域。 */
   stateDir?: string;
   /** 子代理事件文件目录（子代理——仅清 *.events，manifest 不触碰）；undefined = 跳过子代理域。 */
   recordsDir?: string;
@@ -422,7 +422,7 @@ function defaultRetentionDeps(): PruneStateDeps {
 
 /**
  * 统一保留维护轮（W1 D5 的执行者，修复「有判据无执行者」缺口）：一个幂等整轮
- * 扫描，run journal prune 与子代理事件文件 prune 同轮完成 + 候选数日志。
+ * 扫描，run log prune 与子代理事件文件 prune 同轮完成 + 候选数日志。
  *
  * 三触发点（新 run 首写 / 新子代理事件文件首写 / session_start 兜底）都消费本
  * 入口（接线归 U7）——record-only 会话（只跑 subagents()）经 record 触发与
@@ -474,7 +474,7 @@ export async function runRetentionMaintenanceSweep(
   const candidates = run.nonTerminalBeyondWindow + record.nonTerminalBeyondWindow;
   if (candidates > 0) {
     deps.warn(
-      `state retention: ${candidates} non-terminal journal(s) registered beyond the retention window ` +
+      `state retention: ${candidates} non-terminal run log(s) registered beyond the retention window ` +
         `(run=${run.nonTerminalBeyondWindow}, record=${record.nonTerminalBeyondWindow}) — criterion-② candidates; ` +
         `sustained growth is the signal to calibrate and enable criterion ② (design D5)`,
     );
@@ -494,40 +494,40 @@ export type RunSettlementEvidence =
   | { kind: "missing" };
 
 /**
- * 按 runId 同步查 run 的终局证据——journal run-settled 事件 ∨ manifest 终局条目的
+ * 按 runId 同步查 run 的终局证据——运行日志 run-settled 事件 ∨ manifest 终局条目的
  * 三态判定核。枚举改接（启动扫描，pi-host-run-store.ts）与对账 sweep 判据
  * （sweep-binding）共用同一份判定逻辑（设计 §3.3 决策 2：抽取共用而非各写一份
  * 尾向扫描——两份尾扫 = 新的一对并存实现，正是该设计要消灭的形态）。同步形态：
  * sweep 在 session_start 同步链内运行（runReconcileSweep 同步契约），不能
- * await——对单 runId 做同步文件读（对齐 sweep 自身的 sync fs 读先例；journal
+ * await——对单 runId 做同步文件读（对齐 sweep 自身的 sync fs 读先例；运行日志
  * 行逐行 JSON.parse + run-settled 尾向扫描，manifest 同步读）。
  *
  * 判定矩阵（[W2 D6] 逐形态锚定保守侧——误注销活跃 run 是事故方向，不可逆）：
- * - journal 与 manifest 均不存在（ENOENT）→ missing（「已归档/不存在视同终态」
+ * - 运行日志与 manifest 均不存在（ENOENT）→ missing（「已归档/不存在视同终态」
  *   ——run 从未写入或已被保留期清理，注册是死亡窗口残留）；
- * - journal 尾向存在 run-settled 事件（append-only 单写者：事件在盘 = 终局已记录，
+ * - 运行日志尾向存在 run-settled 事件（append-only 单写者：事件在盘 = 终局已记录，
  *   行级独立 JSON 不受早先坏行影响）→ terminal + reason（事件 (outcome, errorCode)
  *   经 settledOutcomeToReason 联合派生——[W2 D5] sweep 补注销 reason 统一
  *   派生源第三处；budget_limited/time_limited 细分保留）；
- * - journal 无事件但 manifest 在盘（子代理流缺场 + manifest 残局——现行写侧下
+ * - 运行日志无事件但 manifest 在盘（子代理流缺场 + manifest 残局——现行写侧下
  *   子代理流不被保留期裁剪（prune 候选排除，裁决点 7）、对账清理五件全删不留
  *   manifest，该组合只剩外部删除 / 清理部分失败残局两类来源）→ terminal +
  *   reason（manifest outcome 派生；无码细分退化为 outcome 兜底）；
- * - journal 存在但无 run-settled 事件（run 真未终局，含坏链首事件形态）→ running
+ * - 运行日志存在但无 run-settled 事件（run 真未终局，含坏链首事件形态）→ running
  *   （保守按活跃，不补注销——对齐 adoptInterruptedRun skippedBrokenChain 纪律）；
- * - journal / manifest 读错误（非 ENOENT IO 故障）→ running + warn 留证
+ * - 运行日志 / manifest 读错误（非 ENOENT IO 故障）→ running + warn 留证
  *   （「IO 故障 ≠ 不存在」的保守侧纪律，宁挂着不处理也不误注销）。
  */
-/** journal 尾扫四态（[findRunSettlementEvidence 拆分] 的返回契约）。 */
-type JournalScan =
+/** 运行日志尾扫四态（[findRunSettlementEvidence 拆分] 的返回契约）。 */
+type RunLogScan =
   | { kind: "frame"; settled: Extract<WorkflowRunEvent, { type: "run-settled" }> }
   | { kind: "noFrame" } // 读成功、无 run-settled 事件（真未终局）
   | { kind: "fileMissing" } // ENOENT（从未写入/已清理）
   | { kind: "ioError" }; // 非 ENOENT 读错误（保守挂起）
 
-/** [findRunSettlementEvidence 拆分] journal 尾扫：自尾向头找最近一条 run-settled 事件
+/** [findRunSettlementEvidence 拆分] 运行日志尾扫：自尾向头找最近一条 run-settled 事件
  * （坏行继续向前——append-only 下事件行独立有效；尾部空行静默跳过）。 */
-function scanJournalLastSettledFrame(recordPath: string): JournalScan {
+function scanRunLogLastSettledFrame(recordPath: string): RunLogScan {
   let settled: Extract<WorkflowRunEvent, { type: "run-settled" }> | undefined;
   try {
     const content = readFileSync(recordPath, "utf8");
@@ -609,23 +609,23 @@ function settledOutcomeToReason(outcome: WorkflowSettlementOutcome, errorCode?: 
 }
 
 /**
- * wf2 run 终局证据判定（保守侧）：读 `<stateDir>/<runId>.jsonl`（workflow2 journal）的
+ * wf2 run 终局证据判定（保守侧）：读 `<stateDir>/<runId>.jsonl`（workflow run log）的
  * `run.settled` 事件。存在 → terminal（outcome 经 settledOutcomeToReason 派生）；
  * 无事件 / 文件缺失 / 读失败（损坏/IO）→ 一律 running（保守活跃）。
  *
  * 为什么缺失不能回落 missing：sweep 把 missing 视同终态补注销 pending；wf2 run 的
- * journal 缺失可能是读面时机窗口（跨进程写者/路径装配差异）而非 run 真不存在——
+ * 运行日志缺失可能是读面时机窗口（跨进程写者/路径装配差异）而非 run 真不存在——
  * 误注销活跃 run 是不可逆事故方向。
  */
 function findWorkflow2RunSettlementEvidence(stateDir: string, runId: string): RunSettlementEvidence {
-  const journalPath = workflowRunJournalPathIn(stateDir, runId);
-  if (!existsSync(journalPath)) return { kind: "running" };
+  const runLogPath = workflowRunLogPathIn(stateDir, runId);
+  if (!existsSync(runLogPath)) return { kind: "running" };
   let events: readonly Workflow2RunEvent[];
   try {
-    events = readJournalEvents(journalPath);
+    events = readRunLogEvents(runLogPath);
   } catch (err) {
     logger.warn(
-      `[run-state-evidence] findRunSettlementEvidence workflow2 journal read failed, treating as running (stay registered): ${journalPath}: ` +
+      `[run-state-evidence] findRunSettlementEvidence workflow run log read failed, treating as running (stay registered): ${runLogPath}: ` +
         `${err instanceof Error ? err.message : String(err)}`,
     );
     return { kind: "running" };
@@ -645,22 +645,22 @@ function findWorkflow2RunSettlementEvidence(stateDir: string, runId: string): Ru
 export function findRunSettlementEvidence(stateDir: string, runId: string): RunSettlementEvidence {
   if (isWorkflowRunId(runId)) return findWorkflow2RunSettlementEvidence(stateDir, runId);
   const recordPath = join(stateDir, `${runId}${RUN_EVENTS_SUFFIX}`);
-  const journal = scanJournalLastSettledFrame(recordPath);
-  if (journal.kind === "ioError") {
+  const runLog = scanRunLogLastSettledFrame(recordPath);
+  if (runLog.kind === "ioError") {
     // 非 ENOENT 读错误（EACCES/EIO 等）≠ 文件不存在——保守侧按活跃保留
     //（宁挂着不处理也不误注销），warn 留证防 IO 故障伪装成 missing。
     logger.warn(
-      `[run-state-evidence] findRunSettlementEvidence journal read failed, treating as running (stay registered): ${recordPath}`,
+      `[run-state-evidence] findRunSettlementEvidence run log read failed, treating as running (stay registered): ${recordPath}`,
     );
     return { kind: "running" };
   }
-  if (journal.kind === "frame") {
+  if (runLog.kind === "frame") {
     return {
       kind: "terminal",
-      reason: settledOutcomeToReason(journal.settled.outcome, journal.settled.errorCode),
+      reason: settledOutcomeToReason(runLog.settled.outcome, runLog.settled.errorCode),
     };
   }
-  // journal 无事件：manifest 终局条目（残局防御——现行写侧下子代理流不被保留期
+  // 运行日志无事件：manifest 终局条目（残局防御——现行写侧下子代理流不被保留期
   // 裁剪、对账清理五件全删，正常无此组合；见上方判定矩阵该行注释）
   const manifestPath = join(stateDir, `${runId}.json`);
   try {
@@ -673,9 +673,9 @@ export function findRunSettlementEvidence(stateDir: string, runId: string): RunS
     );
     return { kind: "running" };
   }
-  // 两证据面均缺：journal 存在但无事件 = 真未终局（保守活跃）；journal 也缺 =
+  // 两证据面均缺：运行日志存在但无事件 = 真未终局（保守活跃）；运行日志也缺 =
   // missing（从未写入/已清理——视同终态补注销）。
-  if (journal.kind === "fileMissing") return { kind: "missing" };
+  if (runLog.kind === "fileMissing") return { kind: "missing" };
   return { kind: "running" };
 }
 

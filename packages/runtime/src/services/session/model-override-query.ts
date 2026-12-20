@@ -5,10 +5,10 @@
  * 权威源（shared SubagentModelOverrideStatus 注释锚定）：
  * - chat 域：子代理事件文件（`<recordsDir>/<subagentId><SUBAGENT_EVENTS_SUFFIX>`）的
  *   `subagent-model-override` 帧（core SubagentEventFoldState.modelOverride 槽位的盘上源）；
- * - run 域：workflow2 journal（`<root>/<sid>/workflow/runs/<runId>.jsonl`，
+ * - run 域：workflow run log（`<root>/<sid>/workflow/runs/<runId>.jsonl`，
  *   resolvePiWorkflowRunsDir 派生，与下方定位链同源）的
  *   `model.overridden` 帧（折叠聚合的盘上源；[裁决 2=A/E28 收口] 旧 `.record.jsonl`
- *   回落读臂已拆除——旧 run 无新格式 journal 即无覆盖显示，字段缺席语义）。
+ *   回落读臂已拆除——旧 run 无新格式运行日志即无覆盖显示，字段缺席语义）。
  *
  * 读取语义 = 尾向扫描首条命中即权威值：两域 fold 对覆盖帧都是「后写整替、无清除帧」
  * （subagent-events.ts applySubagentEvent 的 modelOverride case / run-events.ts
@@ -17,7 +17,7 @@
  * 读取形态 = 尾块倒序（subagent-model-switch U1 确立的成本口径：详情载荷
  * 组装路径的同步尾读；live 帧发布受水位 diff 门控非高频）。pi session 侧的同款
  * 尾读已下沉 infra/pi 单点（extractLatestModelChangeFromJsonl 骨架）；本文件读
- * 子代理域独立文件（覆盖帧文件 / run journal，非 pi session `.jsonl`，无树结构
+ * 子代理域独立文件（覆盖帧文件 / run log，非 pi session `.jsonl`，无树结构
  * 无活跃路径需求）且读目标是 session 存储树内独立文件（非 pi session `.jsonl`），
  * 保留 services 层手写尾读形态
  * （runtime-layering §3④ 基线债登记）。登记限制：覆盖帧小载荷
@@ -28,14 +28,14 @@
  * - chat：sessionId → getSubagentRecordsDir(sessionId)（session 存储树根会话分区）
  *   → subagentEventsPath（core 单源，含 subagentId 白名单防穿越）；
  * - run：sessionId → resolvePiWorkflowRunsDir(sessionId)（session 存储树内
- *   `<root>/<sid>/workflow/runs/`，ensureProjection runJournalDir 同式派生）→
+ *   `<root>/<sid>/workflow/runs/`，ensureProjection runLogDir 同式派生）→
  *   `<runId>.jsonl`（workflow2 单文件格式）。[session-store-layout-inversion D2/D3]
  *   分区键即当前 sid——旧形态「scanSessions filePath → dirname/workflow-state」的 cwd 含
  *   `:`/`\` 错位限制随 cwd 分区布局退役。
  *
  * 错误形态：查询是详情载荷组装路径的内嵌步骤，IO/解析失败降级返回 undefined
  * （best-effort 语义，与同族尾读派生一致）——ENOENT = 合法缺省（覆盖从未下达 /
- * journal 未创建）静默返回，其余故障 warn 留痕后 undefined；载荷查询故障不得炸掉
+ * 运行日志未创建）静默返回，其余故障 warn 留痕后 undefined；载荷查询故障不得炸掉
  * 面板列表读 RPC；undefined = 字段缺席 = 无覆盖语义，不虚构。
  */
 import { readSync, closeSync } from 'node:fs'
@@ -60,7 +60,7 @@ const OVERRIDE_TAIL_WINDOW_BYTES = OVERRIDE_TAIL_WINDOW_KB * BYTES_PER_KB
 
 /**
  * run id 白名单：`[\w-]{1,128}`（与 core 子代理 id 白名单 SUBAGENT_ID_PATTERN /
- * gateway TARGET_ID_PATTERN 同式，同式漂移由各处注释锚定）。workflow2 journal 文件名
+ * gateway TARGET_ID_PATTERN 同式，同式漂移由各处注释锚定）。workflow run log 文件名
  * = runId + '.jsonl' 直拼，防穿越校验归本查询读入口，与 getRecordOverride 经
  * subagentEventsPath 白名单防御对称；runId 生产源 = 投影内 core 生成 runId，字符集 ⊆ 白名单。
  */
@@ -119,7 +119,7 @@ function readTailFrame<T>(
     size = opened.size
   } catch (e) {
     if (isEnoent(e)) {
-      return undefined // 文件不存在（覆盖从未下达 / journal 未创建）= 合法缺省 = 无覆盖
+      return undefined // 文件不存在（覆盖从未下达 / 运行日志未创建）= 合法缺省 = 无覆盖
     }
     console.warn(`[model-override-query] ${warnTag} open/stat failed (${toErrorMessage(e)}): ${filePath}`)
     return undefined
@@ -177,7 +177,7 @@ export function createModelOverrideQuery(deps: ModelOverrideQueryDeps): ModelOve
       return toOverrideStatus(frame.ref, frame.thinkingLevel)
     },
 
-    // [session-store-layout-inversion D2/D3] run journal 目录由分区键（当前 sid）直接
+    // [session-store-layout-inversion D2/D3] run log 目录由分区键（当前 sid）直接
     // 派生，不再经会话文件路径反推——cwd 分区布局退役后「scanSessions filePath →
     // dirname/workflow-state」反推链整体消失，窄口第三参（resolved 定位锚）对 run 域
     // 不再有用（保留形参 = 调用方透传链不变）。
@@ -190,13 +190,13 @@ export function createModelOverrideQuery(deps: ModelOverrideQueryDeps): ModelOve
         return undefined
       }
       const runsDir = resolvePiWorkflowRunsDir(sessionId, deps.dataDir)
-      // [B11②] workflow2 journal 单源（`<runId>.jsonl` 的 model.overridden 帧——
+      // [B11②] workflow run log 单源（`<runId>.jsonl` 的 model.overridden 帧——
       // 三参 setModel 的落盘形态，尾向扫描首条命中即权威值）；[裁决 2=A/E28 收口]
-      // 旧 `.record.jsonl` 回落读臂已拆除——旧 run 无新格式 journal 即按无覆盖显示
+      // 旧 `.record.jsonl` 回落读臂已拆除——旧 run 无新格式运行日志即按无覆盖显示
       // （字段缺席 = 无覆盖语义，不虚构）。
-      const wf2JournalPath = join(runsDir, `${runId}.jsonl`)
+      const wf2RunLogPath = join(runsDir, `${runId}.jsonl`)
       const wf2Frame = readTailFrame<Workflow2Event>(
-        wf2JournalPath,
+        wf2RunLogPath,
         parseWorkflow2EventFileLine,
         (event) => event.type === 'model.overridden',
         'run override (wf2)',

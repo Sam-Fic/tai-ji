@@ -1532,7 +1532,7 @@
     },
     {
       "id": "C-ext-13",
-      "summary": "subagent 引擎抽象依赖方向单向：上层→中立类型/EnginePort，adapter→公共降级层；runtime 永不 import adapter 运行时件（launcher/preparer/parser 与 EnginePort 实例），例外仅无状态 reader 模块与中立制品（record+journal）",
+      "summary": "subagent 引擎抽象依赖方向单向：上层→中立类型/EnginePort，adapter→公共降级层；runtime 永不 import adapter 运行时件（launcher/preparer/parser 与 EnginePort 实例），例外仅无状态 reader 模块与中立制品（record+运行日志）",
       "scope": [
         "extensions/universal/subagent-workflow/**",
         "packages/runtime/**"
@@ -1572,7 +1572,7 @@
     },
     {
       "id": "C-ext-15",
-      "summary": "引擎数据目录布局（<dataDir>/engines/<engineId>/<分组 key>/）须经 engine/paths.ts 同源推导（SDK paths SSOT）；[引擎 journal 退役] 原 journal 路径推导已删，池时代分组 key 'shared'（SDK SHARED_POOL_KEY）仅用于 zcode read 旧相对 dbPath 锚定兼容；extension 写侧与 runtime 校验侧禁自拼字符串；record.engine 缺省按 pi 推算（存量 record 零迁移）",
+      "summary": "引擎数据目录布局（<dataDir>/engines/<engineId>/<分组 key>/）须经 engine/paths.ts 同源推导（SDK paths SSOT）；[引擎运行日志退役] 原运行日志路径推导已删，池时代分组 key 'shared'（SDK SHARED_POOL_KEY）仅用于 zcode read 旧相对 dbPath 锚定兼容；extension 写侧与 runtime 校验侧禁自拼字符串；record.engine 缺省按 pi 推算（存量 record 零迁移）",
       "scope": [
         "extensions/universal/subagent-workflow/src/execution/engine/**",
         "packages/runtime/src/services/session/**"
@@ -1757,7 +1757,7 @@
     },
     {
       "id": "C-ext-20",
-      "summary": "zcode 引擎单一 app-server 形态（2026-09 用户拍板）：禁 CLI spawn 链回归（zcode --json 单轮与 probe 冒烟/protocol-drift 降级已删，漂移直接报错）；共享宿主 HOME 不动（禁 HOME 池化回归，spawn env 不覆写 HOME，db/plugins/MCP 继承宿主 HOME）；会话库隔离（spawn env 覆写 ZCODE_SESSION_DB_PATH 并清空别名键 ZCODE_SESSION_DB，会话落独立库 <engineDataDir>/engines/zcode/session-db/db.sqlite，不进 ZCode GUI 侧边栏、不落 engines/zcode/shared/ 池目录；poolKey 协议范围已随池抽象降级整体退役，journal 固定分组 'shared'，磁盘布局不变）；handle.dbPath 与两条读取链（session-view-service ①级 + EnginePort.read）一律按 zcodeDbPathAllowlist(dataDir) 白名单集合成员判定放行（隔离库 + 宿主库存量兼容锚点），禁止还原为宿主路径单值比较",
+      "summary": "zcode 引擎单一 app-server 形态（2026-09 用户拍板）：禁 CLI spawn 链回归（zcode --json 单轮与 probe 冒烟/protocol-drift 降级已删，漂移直接报错）；共享宿主 HOME 不动（禁 HOME 池化回归，spawn env 不覆写 HOME，db/plugins/MCP 继承宿主 HOME）；会话库隔离（spawn env 覆写 ZCODE_SESSION_DB_PATH 并清空别名键 ZCODE_SESSION_DB，会话落独立库 <engineDataDir>/engines/zcode/session-db/db.sqlite，不进 ZCode GUI 侧边栏、不落 engines/zcode/shared/ 池目录；poolKey 协议范围已随池抽象降级整体退役，运行日志固定分组 'shared'，磁盘布局不变）；handle.dbPath 与两条读取链（session-view-service ①级 + EnginePort.read）一律按 zcodeDbPathAllowlist(dataDir) 白名单集合成员判定放行（隔离库 + 宿主库存量兼容锚点），禁止还原为宿主路径单值比较",
       "scope": [
         "packages/zcode-subagent-cli/**",
         "packages/runtime/src/services/session/**"
@@ -2252,11 +2252,11 @@
     },
     {
       "id": "C-proc-16",
-      "summary": "renderer 进程崩溃显式失败（ADR-0122 事实驱动：失败显式上报，手动重试是唯一恢复通道）：render-process-gone（clean-exit 正常退出除外）一次崩溃即加载静态错误页——无自动 reload、无熔断预算、无恢复提示条（OOM 类崩溃 reload 后大概率再崩）；崩溃详情（windowId/reason/exitCode/时间戳）经 main-logger 落 main 侧日志 + crash-journal 崩溃记录（reason 透传 Electron RenderProcessGoneDetails 枚举，评估器数 crash / 按 reason 分类）；renderer JS 错误现场经错误捕获三件套（app.config.errorHandler / window error / unhandledrejection）抑制 Vue 默认整树卸载，并经 renderer-log IPC 落 main 侧日志（每窗口每分钟限流 100 条，超限计数合并为一条汇总行，防错误风暴分钟级刷 GB）；【2026-09-12 恢复登记】原 C-proc-12 被 dev-0.9.17 合并对侧条目撞号占用（该号现为引擎协议边界），改登 C-proc-16",
+      "summary": "renderer 进程崩溃显式失败（ADR-0122 事实驱动：失败显式上报，手动重试是唯一恢复通道）：render-process-gone（clean-exit 正常退出除外）一次崩溃即加载静态错误页——无自动 reload、无熔断预算、无恢复提示条（OOM 类崩溃 reload 后大概率再崩）；崩溃详情（windowId/reason/exitCode/时间戳）经 main-logger 落 main 侧日志 + crash-log 崩溃记录（reason 透传 Electron RenderProcessGoneDetails 枚举，评估器数 crash / 按 reason 分类）；renderer JS 错误现场经错误捕获三件套（app.config.errorHandler / window error / unhandledrejection）抑制 Vue 默认整树卸载，并经 renderer-log IPC 落 main 侧日志（每窗口每分钟限流 100 条，超限计数合并为一条汇总行，防错误风暴分钟级刷 GB）；【2026-09-12 恢复登记】原 C-proc-12 被 dev-0.9.17 合并对侧条目撞号占用（该号现为引擎协议边界），改登 C-proc-16",
       "scope": [
         "apps/electron/main/window/window-factory.ts",
         "apps/electron/main/logs/main-logger.ts",
-        "apps/electron/main/logs/crash-journal.ts",
+        "apps/electron/main/logs/crash-log.ts",
         "apps/electron/main/logs/renderer-log-handler.ts",
         "packages/renderer/src/boot/error-reporter.ts"
       ],
@@ -2299,7 +2299,7 @@
     },
     {
       "id": "C-proc-18",
-      "summary": "滚动重启计划内路径语义（crash-forensics D5）：临界触发经推迟判定（pi 侧 extension 聚合上报绝对计数镜像 ∪ runtime control server 在册引擎通道数；zcode EnginePort.inFlightSnapshot? 注入槽已删 2026-09-13 oe-audit——runtime 进程内无引擎实例零接线，引擎子任务由 pi 侧上报覆盖）→ 推迟有界：上限 30min（TAIJI_ROLLING_RESTART_DEFER_LIMIT_MS 可注入短上限验证），到点强制记 rolling-restart-forced reason=defer-limit（与硬阈值形态区分，absent-report 形态不计入 stale-high 观测占比）→ 双维硬升级（heap ≥92% 或系统 memPressure 越限，reason=hard-threshold）；执行 = 经既有完整 shutdown 序退出（SHUTDOWN_STEP_SEQUENCE 打点 SSOT：首步 cancel-rolling-restart、终端 PTY 全量清理（dispose-terminal-pties）紧随 server.stop 之后（先关入口再杀子进程）、engine-pool-dispose 挂 server.stop 后 closeLogger 前、close-crash-journal 在 closeLogger 前——禁新增任何退出 shortcut）；专用退出码 86（RUNTIME_PLANNED_EXIT_CODE SSOT 在 shared）→ supervisor 走 recordPlanned 分支：立即重启、零退避、零崩溃计数（planned 边不进 counting 状态机）；推迟/预告/红牌状态暴露只读查询 RPC，renderer 重连/刷新后主动拉取恢复横幅（broadcast 早于订阅即丢的时序竞争教训——T-30s 广播只作加速显示）",
+      "summary": "滚动重启计划内路径语义（crash-forensics D5）：临界触发经推迟判定（pi 侧 extension 聚合上报绝对计数镜像 ∪ runtime control server 在册引擎通道数；zcode EnginePort.inFlightSnapshot? 注入槽已删 2026-09-13 oe-audit——runtime 进程内无引擎实例零接线，引擎子任务由 pi 侧上报覆盖）→ 推迟有界：上限 30min（TAIJI_ROLLING_RESTART_DEFER_LIMIT_MS 可注入短上限验证），到点强制记 rolling-restart-forced reason=defer-limit（与硬阈值形态区分，absent-report 形态不计入 stale-high 观测占比）→ 双维硬升级（heap ≥92% 或系统 memPressure 越限，reason=hard-threshold）；执行 = 经既有完整 shutdown 序退出（SHUTDOWN_STEP_SEQUENCE 打点 SSOT：首步 cancel-rolling-restart、终端 PTY 全量清理（dispose-terminal-pties）紧随 server.stop 之后（先关入口再杀子进程）、engine-pool-dispose 挂 server.stop 后 closeLogger 前、close-crash-log 在 closeLogger 前——禁新增任何退出 shortcut）；专用退出码 86（RUNTIME_PLANNED_EXIT_CODE SSOT 在 shared）→ supervisor 走 recordPlanned 分支：立即重启、零退避、零崩溃计数（planned 边不进 counting 状态机）；推迟/预告/红牌状态暴露只读查询 RPC，renderer 重连/刷新后主动拉取恢复横幅（broadcast 早于订阅即丢的时序竞争教训——T-30s 广播只作加速显示）",
       "scope": [
         "packages/runtime/src/services/session/rolling-restart.ts",
         "packages/runtime/src/index.ts",
@@ -2418,11 +2418,11 @@
     },
     {
       "id": "C-data-21",
-      "summary": "崩溃登记双文件单写者 + 写入点矩阵（crash-forensics D1）：main.jsonl（main 进程写：main 自身 + renderer 事件）与 runtime.jsonl（runtime 写：runtime + pi + plugin-worker 事件）各写各的——崩溃瞬间两进程死亡顺序不可控，双文件消除跨进程写竞争，禁单一统一登记由一方代写；schema SSOT = packages/shared/src/crash-journal-schema.ts（event 封闭枚举 + CRASH_JOURNAL_KNOWN_REASONS 分层覆盖锁，新 reason 值须登记元组或声明开放形态）；写入点矩阵固定抑制语义挂点——deleted 挂 removeSessionEntry 汇聚点、pi 计划内终止挂杀链发起处（destroySession 先删 Map 使 exit handler 反查无条目静默，挂 exit handler 事件永不产生）、runtime 自身 shutdown 行由 main 侧写（before-quit 上下文带 runtime.isRunning 在场性 guard / planned 按退出码 86 / 判别式「非 before-quit 且 ≠86 且 stopping=false」才写 crash / liveness 强杀在 forceRestartForLiveness 杀链发起处双写 unresponsive），runtime shutdown 序内禁写 shutdown 行防计划内归因污染；main 自身崩溃走 run/main-running.marker 残留下次启动补记（reason=unclean-exit，先记后删）；条件类信号（frame-truncated / registry-miss / watermark-daily）一并事件化——登记文件是触发条件评估器的唯一输入，禁让评估器解析日志文本行；【2026-09-13 合并改号】原编号 C-data-20 与 dev-0.9.19 重排编号撞车（dev 侧同名条目语义不同且保留原 id），本条改号原样保留",
+      "summary": "崩溃登记双文件单写者 + 写入点矩阵（crash-forensics D1）：main.jsonl（main 进程写：main 自身 + renderer 事件）与 runtime.jsonl（runtime 写：runtime + pi + plugin-worker 事件）各写各的——崩溃瞬间两进程死亡顺序不可控，双文件消除跨进程写竞争，禁单一统一登记由一方代写；schema SSOT = packages/shared/src/crash-log-schema.ts（event 封闭枚举 + CRASH_LOG_KNOWN_REASONS 分层覆盖锁，新 reason 值须登记元组或声明开放形态）；写入点矩阵固定抑制语义挂点——deleted 挂 removeSessionEntry 汇聚点、pi 计划内终止挂杀链发起处（destroySession 先删 Map 使 exit handler 反查无条目静默，挂 exit handler 事件永不产生）、runtime 自身 shutdown 行由 main 侧写（before-quit 上下文带 runtime.isRunning 在场性 guard / planned 按退出码 86 / 判别式「非 before-quit 且 ≠86 且 stopping=false」才写 crash / liveness 强杀在 forceRestartForLiveness 杀链发起处双写 unresponsive），runtime shutdown 序内禁写 shutdown 行防计划内归因污染；main 自身崩溃走 run/main-running.marker 残留下次启动补记（reason=unclean-exit，先记后删）；条件类信号（frame-truncated / registry-miss / watermark-daily）一并事件化——登记文件是触发条件评估器的唯一输入，禁让评估器解析日志文本行；【2026-09-13 合并改号】原编号 C-data-20 与 dev-0.9.19 重排编号撞车（dev 侧同名条目语义不同且保留原 id），本条改号原样保留",
       "scope": [
-        "packages/runtime/src/infra/crash-journal.ts",
-        "packages/shared/src/crash-journal-schema.ts",
-        "apps/electron/main/logs/crash-journal.ts",
+        "packages/runtime/src/infra/crash-log.ts",
+        "packages/shared/src/crash-log-schema.ts",
+        "apps/electron/main/logs/crash-log.ts",
         "packages/runtime/src/services/session/**",
         "packages/runtime/src/services/reap-orphan-pi.ts",
         "packages/runtime/src/infra/pi/event-adapter.ts",
@@ -2777,7 +2777,7 @@
     },
     {
       "id": "C-ext-23",
-      "summary": "session 替换/恢复非破坏语义四支柱（workflow2 引擎现行形态；旧 workflow-events/adoption 侧锚点测试随旧编排域删除退役）：① session_shutdown 处理必须按 reason 分支——reload 保活跳过破坏性终止，非 reload 才广播 abort + run.interrupted(shutdown) 收尾；② 引擎装配槽同进程 factory 重跑（含 pi reload 重求值整个模块图）必须复用同一 Workflow2Engine 实例——引擎与 journal 单写者一一对应，第二实例会让旧引擎在途 run 变成不可中止且 seq 相撞的僵尸；③ host-ui-endpoint 槽的 EngineClient 消费点必须现读（不得构造期固化）；④ session_start 生命周期必须先判定 workflow runs 目录可用性——不可读置 storeHealthy = false + 明确错误回执（发起/续跑以 data_dir_unhealthy fail-fast，不阻塞会话启动），reload 活体接管跳过崩溃恢复收编。执行方式 = 单测锁定（运行载体 = 包内 vitest，authority 所列测试文件即支柱锁定落点：装配 reload 幂等 / session_start 目录健康门控 / 引擎注册幂等 / 槽现读路由；「R2 按改动范围触发」无独立机器触发器，以 CR 的 scope 匹配近似承载），改 scope 面实现必须同批维持这些测试的断言语义，不得为通过测试弱化断言",
+      "summary": "session 替换/恢复非破坏语义四支柱（workflow2 引擎现行形态；旧 workflow-events/adoption 侧锚点测试随旧编排域删除退役）：① session_shutdown 处理必须按 reason 分支——reload 保活跳过破坏性终止，非 reload 才广播 abort + run.interrupted(shutdown) 收尾；② 引擎装配槽同进程 factory 重跑（含 pi reload 重求值整个模块图）必须复用同一 Workflow2Engine 实例——引擎与运行日志单写者一一对应，第二实例会让旧引擎在途 run 变成不可中止且 seq 相撞的僵尸；③ host-ui-endpoint 槽的 EngineClient 消费点必须现读（不得构造期固化）；④ session_start 生命周期必须先判定 workflow runs 目录可用性——不可读置 storeHealthy = false + 明确错误回执（发起/续跑以 data_dir_unhealthy fail-fast，不阻塞会话启动），reload 活体接管跳过崩溃恢复收编。执行方式 = 单测锁定（运行载体 = 包内 vitest，authority 所列测试文件即支柱锁定落点：装配 reload 幂等 / session_start 目录健康门控 / 引擎注册幂等 / 槽现读路由；「R2 按改动范围触发」无独立机器触发器，以 CR 的 scope 匹配近似承载），改 scope 面实现必须同批维持这些测试的断言语义，不得为通过测试弱化断言",
       "scope": [
         "extensions/universal/subagent-workflow/src/workflow2/engine-assembly.ts",
         "extensions/universal/subagent-workflow/src/workflow2/lifecycle.ts",
@@ -3157,7 +3157,7 @@
     },
     {
       "id": "C-ext-28",
-      "summary": "workflow 成员续写双通道分离（域边界）：同 run 同名 agent() 调用的续写走编排层内部复用通道——executeWorkflowAgent 入口分岔（路由/预检序列内、record 创建前），name 复用池命中 → 既有成员 revive 拉起回 running + Continuation 续写轮直调（resume 锚点经 RunContext.resume 携带），登记/清空经 record 事件流承载（[D6] 绑定消解：绑定 = agent-started 载荷 memberSubagentId 字段，与事件同拍写入 journal 记录构造性满足写入序红线；恢复 = fold 重建；收尾清空只释放内存——无 clear 事件，清空语义由终局后无后续 agent-started 事件构造性承接）；外部 message 通道对 workflow-origin record 的拒绝行为保持原样（subagent-actions-core messageHandler 域检查——成员结果由脚本返回值承载、无 message 对端）。禁止把成员续写改道 messageHandler，禁止放宽外部拒绝",
+      "summary": "workflow 成员续写双通道分离（域边界）：同 run 同名 agent() 调用的续写走编排层内部复用通道——executeWorkflowAgent 入口分岔（路由/预检序列内、record 创建前），name 复用池命中 → 既有成员 revive 拉起回 running + Continuation 续写轮直调（resume 锚点经 RunContext.resume 携带），登记/清空经 record 事件流承载（[D6] 绑定消解：绑定 = agent-started 载荷 memberSubagentId 字段，与事件同拍写入运行日志记录构造性满足写入序红线；恢复 = fold 重建；收尾清空只释放内存——无 clear 事件，清空语义由终局后无后续 agent-started 事件构造性承接）；外部 message 通道对 workflow-origin record 的拒绝行为保持原样（subagent-actions-core messageHandler 域检查——成员结果由脚本返回值承载、无 message 对端）。禁止把成员续写改道 messageHandler，禁止放宽外部拒绝",
       "scope": [
         "packages/subagent-core/src/execution/service/workflow-dispatch.ts",
         "packages/subagent-core/src/execution/assembly/subagent-actions-core.ts",
@@ -3330,7 +3330,7 @@
     },
     {
       "id": "C-ext-31",
-      "summary": "pi 子树（extension bundle / 引擎子进程）禁止消费 @taiji/shared 的 env 缺省路径函数（getDataDir 族，内置 C-proc-26 准入检查）：打包态 pi 进程持有 TAIJI_AGENT_DATA_DIR=~/.taiji（入站白名单放行）但没有 TAIJI_AGENT_PACKAGED（C-proc-09 出站 deny 清单剥除），准入检查在该进程内必抛——session_start 装配失败、subagent/workflow 全灭（2026-10-19 起 0.11.8/0.11.9 打包版事故）。session 存储树公式唯一合法通道 = '@taiji/shared/session-store-paths' 纯公式模块（零 env 读写，dataDir 必传）+ subagent-core resolveSessionStoreBase（显式 dataDir → env TAIJI_AGENT_DATA_DIR → 宿主 dataRoot，与 engine journal 同通道）；env 缺省形态只保留在 @taiji/shared/paths 供 runtime/main 消费（env 对完整）",
+      "summary": "pi 子树（extension bundle / 引擎子进程）禁止消费 @taiji/shared 的 env 缺省路径函数（getDataDir 族，内置 C-proc-26 准入检查）：打包态 pi 进程持有 TAIJI_AGENT_DATA_DIR=~/.taiji（入站白名单放行）但没有 TAIJI_AGENT_PACKAGED（C-proc-09 出站 deny 清单剥除），准入检查在该进程内必抛——session_start 装配失败、subagent/workflow 全灭（2026-10-19 起 0.11.8/0.11.9 打包版事故）。session 存储树公式唯一合法通道 = '@taiji/shared/session-store-paths' 纯公式模块（零 env 读写，dataDir 必传）+ subagent-core resolveSessionStoreBase（显式 dataDir → env TAIJI_AGENT_DATA_DIR → 宿主 dataRoot，与 engine event log 同通道）；env 缺省形态只保留在 @taiji/shared/paths 供 runtime/main 消费（env 对完整）",
       "scope": [
         "packages/subagent-core/**",
         "extensions/**",
@@ -3878,7 +3878,7 @@
     },
     {
       "id": "C-sw-02",
-      "summary": "workflow2 脚本静态契约（旧封闭方言世界已退役，现行门禁两道）：① parseCallSiteSkeleton 骨架解析（domain/skeleton.ts 单源）零否决权——parsed:false 允许但必须携带具名 parseError，抛异常即解析器内部错误红；② 零本地 require 闭包红线——workflow2 模板自包含单文件，相对路径 require 一律红（绝对路径与 node: 内建由沙箱 require 白名单运行时拦截，静态面只查相对加载）。机器执行体：pre-commit/CI 的 check-workflow-scripts.mjs 扫 packages/subagent-core/workflows/*.js 与 .agents/workflows/*.js 产物；sandbox static-check 在派发/resume 前对脚本源做零副作用文本扫描（本地 require / 动态 import / process.getBuiltinModule 命中即同步拒绝，不创建 journal）",
+      "summary": "workflow2 脚本静态契约（旧封闭方言世界已退役，现行门禁两道）：① parseCallSiteSkeleton 骨架解析（domain/skeleton.ts 单源）零否决权——parsed:false 允许但必须携带具名 parseError，抛异常即解析器内部错误红；② 零本地 require 闭包红线——workflow2 模板自包含单文件，相对路径 require 一律红（绝对路径与 node: 内建由沙箱 require 白名单运行时拦截，静态面只查相对加载）。机器执行体：pre-commit/CI 的 check-workflow-scripts.mjs 扫 packages/subagent-core/workflows/*.js 与 .agents/workflows/*.js 产物；sandbox static-check 在派发/resume 前对脚本源做零副作用文本扫描（本地 require / 动态 import / process.getBuiltinModule 命中即同步拒绝，不创建运行日志）",
       "scope": [
         "packages/subagent-core/workflows/**",
         ".agents/workflows/**",

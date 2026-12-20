@@ -19,13 +19,13 @@
 // 消费面边界 [MANDATORY]：显式 sid 推导锚「入参 sid」——任何进程、任何调用点
 // 传入同一个 sid 即得同一个目录（布局单源的全部价值）。runtime 进程侧的读面
 // 不猜 sid：枚举走 pi-host-run-store（扫 session 存储树一级），收编链
-// journalDir 由枚举产物注入（ADR-0081）。**无参形态锚进程级当前 mainSessionId**
+// runLogDir 由枚举产物注入（ADR-0081）。**无参形态锚进程级当前 mainSessionId**
 // （见 setPiWorkflowMainSessionId）——只在 pi 进程内、session_start 之后调用才
 // 与写侧落盘一致。
 //
 // 公式本体 import 自 shared 纯公式模块 '@taiji/shared/session-store-paths'（零 env
 // 读写，dataDir 必传）；base 缺省经 store-base resolveSessionStoreBase（显式 dataDir
-// → env TAIJI_AGENT_DATA_DIR → 宿主 dataRoot，与 engine journal 同一通道）。禁止改回
+// → env TAIJI_AGENT_DATA_DIR → 宿主 dataRoot，与 engine event log 同一通道）。禁止改回
 // '@taiji/shared/paths' 的 env 缺省形态——其 C-proc-26 准入检查在打包态 pi/引擎进程内
 // 必抛（C-ext-31，2026-10-19 打包版 subagent 全灭事故根因）。
 
@@ -42,9 +42,9 @@ import { resolveSessionStoreBase } from "./store-base.ts";
 /**
  * 进程级当前 mainSessionId 锚（晚绑定）。
  *
- * 为什么是模块锚而不是逐调用点传参：run journal 的写者链（orchestration/
+ * 为什么是模块锚而不是逐调用点传参：run log 的写者链（orchestration/
  * terminal-actions 的转移写点、resume-run、workflow-dispatch、model-switch 记账）
- * 与读链（run-event-journal 的模块锚解析）全部经无参形态取目录，把 sid 穿过
+ * 与读链（run-event-log 的模块锚解析）全部经无参形态取目录，把 sid 穿过
  * 这条链 = 一次跨编排层的大重构，超出布局反转的范围。锚的写点唯一 =
  * SessionBaselines.initSession（与子代理域 store 目录的 resolveStoreMainSessionId
  * 同一时点、同一取值），/new /resume 换 session 时随 initSession 覆写——目录绑定

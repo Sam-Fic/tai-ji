@@ -206,7 +206,7 @@ export interface SubagentResult { // oe-exempt:20260930:framework:领域值对�
   /**
    * 失败分诊结构化标签（type-only 引用零运行时依赖）。
    * @deprecated [subagent-observability §3.4，ADR-0158] 随 AgentFailureKind 保留为旧
-   * 子代理事件与历史 journal 的解析兼容；新写入方失败分类一律产 {@link FailureCause}
+   * 子代理事件与历史运行日志的解析兼容；新写入方失败分类一律产 {@link FailureCause}
    * （下方 failure 字段）。产出侧残留仅引擎送达错误码前缀确定性分诊
    * （AgentOutcome.failureKind 透传）；缺省 = undefined（字段缺位），不承载重试判定
    * （重试判定在 FailureCause.retryable 三态）。
@@ -404,7 +404,7 @@ export interface SubagentState { // oe-exempt:20260930:framework:内存执行控
    * 读侧降 outcome-only 的防御形态）。pi 分支不回填（sessionFile 即定位符）。
    * 持久化经 subagent-record entry。
    */
-  // [引擎 journal 退役] eventsPath 字段删除（旧磁盘记录的多余键读侧自然忽略）。
+  // [引擎运行日志退役] eventsPath 字段删除（旧磁盘记录的多余键读侧自然忽略）。
   engineHandle?: { sessionRef: Record<string, string> };
   // [modeless 波3·已删除字段] collectMode 随「collect = 派发时路由选项」语义消亡：
   // sync 批成员身份 = collectCoordinator 登记态（executeViaEngine 派发时点注册），
@@ -482,7 +482,7 @@ export interface SubagentState { // oe-exempt:20260930:framework:内存执行控
   lastError: string | undefined;
   /**
    * 回合失败事实只追加数组（subagent-observability §3.3.5；ErrorFact 权威定义在 SDK
-   * journal-replay.ts）。append-only，不因回合结束清除；lastError 由「最后一个非空回合
+   * agent-event-reducer.ts）。append-only，不因回合结束清除；lastError 由「最后一个非空回合
    * 失败」派生刷新（reducer appendErrorFact 单点）。undefined = 旧数据（reducer
    * 侧 `??=` 兜底初始化，读侧按空数组理解）。
    */

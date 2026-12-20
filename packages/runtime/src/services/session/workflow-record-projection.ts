@@ -4,7 +4,7 @@
  * （projectSubagentModelDetailIntoRuns——subagent-model-switch transport 行）。
  *
  * （旧 v2 注册/终态条目派生视图 projectV2Workflow 已随 E28 读臂拆除退役——workflow
- * 域持久化收敛 workflow2 单文件 journal，条目通道不再有消费面。）
+ * 域持久化收敛 workflow2 单文件运行日志，条目通道不再有消费面。）
  */
 import {
   outcomeToContractReason,
@@ -318,7 +318,7 @@ function wf2PhaseEntries(view: Workflow2Run): WorkflowRunPhaseFoldEntry[] {
  */
 export function projectWorkflow2Run(
   view: Workflow2Run,
-  opts: { createdTs?: number; journalPath?: string; skeleton?: CallSiteSkeleton },
+  opts: { createdTs?: number; runLogPath?: string; skeleton?: CallSiteSkeleton },
 ): WorkflowRunRecord {
   const status: WorkflowRunRecord['status'] =
     view.lifecycle === 'terminal' ? 'done' : view.lifecycle
@@ -339,7 +339,7 @@ export function projectWorkflow2Run(
     usedTokens: view.usageTotal.totalTokens,
     totalCallCount: view.steps.size,
     agentCalls: steps.map((step) => wf2StepToAgentCall(opts.skeleton, step)),
-    stateFilePath: opts.journalPath ?? '',
+    stateFilePath: opts.runLogPath ?? '',
     ...(settlement !== undefined ? { outcome: settlement.outcome } : {}),
     ...(settlement?.error !== undefined ? { errorCode: settlement.error } : {}),
     ...(view.phaseOccurrences.length > 0 ? { phases: wf2PhaseEntries(view) } : {}),

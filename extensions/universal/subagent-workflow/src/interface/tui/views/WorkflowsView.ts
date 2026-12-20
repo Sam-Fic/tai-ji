@@ -8,9 +8,9 @@
  * escape/ctrl+c 退出。
  *
  * 数据通道（api.md「数据通道（无轮询）」逐条对应，构造性消除断旧 bug）：
- *   1. 打开面板时**先订阅**目标 run（subscribeWorkflow2JournalEvents）；
+ *   1. 打开面板时**先订阅**目标 run（subscribeWorkflow2RunLogEvents）；
  *   2. 再以 engine.statusView 事实读基线（订阅与读取之间到达的事件按 seq 排队）；
- *   3. JournalViewBuffer 按 event.seq 去重、取 seq 较新的 view；
+ *   3. RunLogViewBuffer 按 event.seq 去重、取 seq 较新的 view；
  *   4. 后续每次提交用事件携带的同源 view 刷新并 requestRender——零 setInterval、
  *      零文件 watcher、零 IF11 签名比对、零乐观状态改写（`a` 只调 engine.abortRun，
  *      视图只在 run.settled 提交后经提交事件更新）。
@@ -30,7 +30,7 @@ import { redactRunViewEcho, type WorkflowRun } from "@zhushanwen/subagent-core/w
 
 import type { ThemeLike } from "../../format/format.ts";
 import { termRows } from "../tui-kit.ts";
-import { buildPanelModel, JournalViewBuffer, parsePanelSkeleton, type PanelModel } from "./panel-model.ts";
+import { buildPanelModel, RunLogViewBuffer, parsePanelSkeleton, type PanelModel } from "./panel-model.ts";
 import {
 	applyPanelScroll,
 	clampPanelNav,
@@ -45,7 +45,7 @@ import { panelBodyHeight, panelStepEntries, renderPanelFrame } from "./panel-ren
 import { stepDetailLineCount, type MemberSnapshot } from "./detail-content.ts";
 import { exportTraceToFile } from "./markdown-export.ts";
 import { MIN_BODY_LINES } from "./view-constants.ts";
-import type { Workflow2JournalSubscriber } from "../../../workflow2/engine-assembly.ts";
+import type { Workflow2RunLogSubscriber } from "../../../workflow2/engine-assembly.ts";
 
 const logger = getLogger("workflow2-tui");
 
@@ -71,7 +71,7 @@ let activePanelView: { close: () => void } | null = null;
 /** 面板打开入口（/workflows 命令面唯一调用点；也供测试直接驱动）。 */
 export async function openWorkflowsRunPanel(input: {
 	engine: WorkflowPanelEnginePort;
-	subscribeJournal: (subscriber: Workflow2JournalSubscriber) => () => void;
+	subscribeRunLog: (subscriber: Workflow2RunLogSubscriber) => () => void;
 	mainSessionId: string;
 	runId: string;
 	ctx: ExtensionContext;
@@ -83,7 +83,7 @@ export async function openWorkflowsRunPanel(input: {
 	await input.ctx.ui.custom<void>((tui, theme, _keybindings, done) => {
 		const tuiLike = tui as TuiLike;
 		const notify: NotifyFn = (message, type) => input.ctx.ui.notify(message, type);
-		const buffer = new JournalViewBuffer();
+		const buffer = new RunLogViewBuffer();
 		let current: WorkflowRun;
 		let model: PanelModel;
 		let state: PanelNavState = initialPanelNavState();
@@ -92,7 +92,7 @@ export async function openWorkflowsRunPanel(input: {
 		const memberSnapshots = new Map<number, MemberSnapshot | undefined>();
 
 		// ── 1. 先订阅（api.md 数据通道第 1 条；订阅先于事实读）────────────────
-		const unsubscribe = input.subscribeJournal((event) => {
+		const unsubscribe = input.subscribeRunLog((event) => {
 			if (disposed) return;
 			if (event.runId !== input.runId || event.mainSessionId !== input.mainSessionId) return;
 			try {
@@ -100,14 +100,14 @@ export async function openWorkflowsRunPanel(input: {
 				buffer.offer({ event: event.event, view: redactRunViewEcho(event.view) });
 				applyCommittedViews();
 			} catch (err) {
-				logger.warn("[workflow2] panel journal handler failed (subscription isolated)", {
+				logger.warn("[workflow2] panel run log handler failed (subscription isolated)", {
 					runId: input.runId,
 					reason: err instanceof Error ? err.message : String(err),
 				});
 			}
 		});
 
-		// ── 2. 事实读基线（失败 = journal 不可读：显式 notify 后关闭，不留死面板）──
+		// ── 2. 事实读基线（失败 = 运行日志不可读：显式 notify 后关闭，不留死面板）──
 		try {
 			const baseline = input.engine.statusView(input.mainSessionId, input.runId);
 			current = buffer.takeBaseline(baseline.view);
@@ -193,7 +193,7 @@ export async function openWorkflowsRunPanel(input: {
 					return;
 				}
 				case "export":
-					// 导出当前最新折叠视图（与屏幕同源；journal 不可证内容不进导出）。
+					// 导出当前最新折叠视图（与屏幕同源；运行日志不可证内容不进导出）。
 					exportTraceToFile(model.view, input.ctx, input.mainSessionId);
 					return;
 				case "scroll": {

@@ -13,7 +13,7 @@
 //     → finalizeFailed（CAS trySettleLegacyClosed 抢到锁）
 //     → finalizeRecord → doFinalizeRecord Step 3b cleanupWorktreeIfBound
 //     → worktreeManager.cleanup(record.worktreeHandle)。
-//   前置副作用唯一实体 = worktree（并发池槽在 kickOffChatRound finally 自回收；journal
+//   前置副作用唯一实体 = worktree（并发池槽在 kickOffChatRound finally 自回收；运行日志
 //   是宿主②级数据源不清理）。本文件直接锚定执行体 doFinalizeRecord 的 worktree 清理
 //   行为——subagent-service.finalizeFailed 的 JSDoc 为链路登记处。
 

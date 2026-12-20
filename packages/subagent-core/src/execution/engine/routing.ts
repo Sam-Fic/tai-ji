@@ -523,7 +523,7 @@ export async function disposeWorkflowWindowEngineState(
 }
 
 /**
- * 测试隔离：清空全部窗口状态 + 网关注入（setRunEventJournalDirForTest 同款 teardown
+ * 测试隔离：清空全部窗口状态 + 网关注入（setRunEventLogDirForTest 同款 teardown
  * 纪律）。生产禁用——进程内窗口状态是全局状态。
  */
 export function resetWorkflowWindowEngineStatesForTest(): void {

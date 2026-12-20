@@ -38,13 +38,13 @@ import { assertModelInCatalog } from "../../shared/model-catalog.ts";
 // [D3 协议版 P6] armed 回执登记投递（runId 键入口；observedEvent 消费点）。value
 // import 方向 execution/service → orchestration/pump：pump 的传递闭包（persistence/
 // assembly/orchestration 内部）不 import execution/service，无循环。
-// [U4 → D15/D6 → D1 Class C 第 3 步] scanRunEvents 直连持久化层（journal 目录解析
-// 集群随「目录解析是持久化策略」一并迁 execution/persistence/run-event-journal.ts），
+// [U4 → D15/D6 → D1 Class C 第 3 步] scanRunEvents 直连持久化层（运行日志目录解析
+// 集群随「目录解析是持久化策略」一并迁 execution/persistence/run-event-log.ts），
 // 供成员复用绑定的子代理读注入点（MemberReusePoolIo 生产装配）——读侧仍单源，
 // 写侧单写者纪律（唯一写者 = orchestration/terminal-actions）不变。本 import 即
 // D1 拆边 Class C 消掉的那条 execution → orchestration 值边（terminal-actions 侧
 // 曾保留同名 re-export 过渡，收尾已删并改直连持久化层）。
-import { scanRunJournal } from "../persistence/run-event-journal.ts";
+import { scanRunLog } from "../persistence/run-event-log.ts";
 // [U4] 成员复用池（决策 4/9/10 的机制本体）。[D1 拆边 Class C 第 4 步] 池本体自
 // orchestration 整体下沉 execution/service（依赖范围核查 = 可下沉：值依赖只有
 // core/logger，类型依赖只有 run-events 的 WorkflowRunEvent；无编排状态机语义）——
@@ -208,9 +208,9 @@ export interface WorkflowDispatchDeps {
   /**
    * [subagent-model-switch §6.2 读取规则 / §7.4] workflow 域覆盖的 miss 重建通道
    * （主 agent 重启后首次派发：内存表 miss → run 事件流折叠产物，latestModelOverride
-   * 单点——U4a journal 覆盖事件的派发侧消费方；resume 不带参数也吃持久化覆盖的
+   * 单点——U4a 运行日志覆盖事件的派发侧消费方；resume 不带参数也吃持久化覆盖的
    * 管线终点）。命中后由装配方回填内存表（回填与折叠同点完成，后续派发内存命中
-   * 不再读 journal）。异步 = 折叠需读 run 事件流文件。
+   * 不再读运行日志）。异步 = 折叠需读 run 事件流文件。
    */
   readonly rebuildRunOverride: (runId: string) => Promise<ModelOverride | undefined>;
 }
@@ -224,14 +224,14 @@ export class WorkflowDispatch {
 
   /**
    * [U4 → D6 → D1 Class C] 成员复用绑定的子代理读注入点（本聚合单点装配；scan 经
-   * persistence/run-event-journal 的 scanRunEvents 同源解析，不自建 journal 实例）。
+   * persistence/run-event-log 的 scanRunEvents 同源解析，不自建运行日志实例）。
    * append 通道随 [D6] 绑定消解删除——绑定随 agent-started 事件写入（pump
    * dispatchAgentCall 链），登记收尾只改内存（member-reuse-pool.registerMemberRecord）。
    */
   private readonly memberReusePoolIo: MemberReusePoolIo = {
     scanEvents: async (runId) => {
-      // 按 runId 形态分流（wf2 读 workflow2 journal；旧 runId 保持原 scanRunEvents 语义）。
-      const scan = await scanRunJournal(runId);
+      // 按 runId 形态分流（wf2 读 workflow run log；旧 runId 保持原 scanRunEvents 语义）。
+      const scan = await scanRunLog(runId);
       return scan.events;
     },
   };
@@ -337,7 +337,7 @@ export class WorkflowDispatch {
     this.deps.getNotifyHost().emitPendingRegister(record.id, record.agent, parentRunId);
     // [U4 决策 9] 登记（每个 name 仅首次派发时一次；续聊 revive 复用同一映射不发新
     // 事件）。写入序红线在池内：先 append 登记事件、后改内存池；append 失败 fail-fast
-    //（不留无 journal 证据的内存孤项）。
+    //（不留无运行日志证据的内存孤项）。
     if (memberName !== undefined) {
       await registerMemberRecord(parentRunId, memberName, record.id, this.memberReusePoolIo);
     }
@@ -796,7 +796,7 @@ export class WorkflowDispatch {
         // engines/pi/session-runner.ts agentEvent 出口的 updateFromEvent(子代理, event)
         // 一并消失，协议化 service 侧未重建——record.turns/totalTokens 在 live 通路
         // 零喂入，终态 entry 落盘同为 0（Gate B A3：workflow agent 实际消耗 LLM 而
-        // 子代理恒 0）。此处恢复 workflow 域喂入：reducer 与 SDK journal-replay 的
+        // 子代理恒 0）。此处恢复 workflow 域喂入：reducer 与 SDK agent-event-reducer 的
         // updateFromEvent 同源，live ≡ replay 构造性成立；事件序 = 引擎协议事件序，
         // message_end(usage) 携带 token 增量。
         updateFromEvent(record, event);
@@ -827,7 +827,7 @@ export class WorkflowDispatch {
       const result = this.deps.outcomeToAgentResult(record, outcome);
       // D7 收尾（origin 分支在 settleOneShotTurn 函数顶部；aborted 判外部 signal）。
       await this.deps.settleOneShotTurn(record, result, signal?.aborted === true);
-      // [conformance MF-6] 子代理 id 随结果透传（journal step 事件 memberSubagentId 的数据源）。
+      // [conformance MF-6] 子代理 id 随结果透传（运行日志 step 事件 memberSubagentId 的数据源）。
       const wfResult = outcomeToWorkflowResult(outcome, record.id);
       return wfResult;
     } catch (err) {
@@ -890,7 +890,7 @@ function outcomeToWorkflowResult(outcome: AgentOutcome, subagentId: string | und
     error: outcome.error,
     sessionId: outcome.sessionId,
     sessionFile: outcome.sessionFile,
-    // [conformance MF-6] 子代理 id 透传（journal step 事件 memberSubagentId 数据源）。
+    // [conformance MF-6] 子代理 id 透传（运行日志 step 事件 memberSubagentId 数据源）。
     ...(subagentId !== undefined ? { subagentId } : {}),
     worktreePath: outcome.worktreePath,
     // [D5 诊断引用登记] 失败伴随的 stderr tee 路径透传（引擎终态应答 → call.result

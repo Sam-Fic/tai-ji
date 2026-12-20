@@ -19,9 +19,9 @@ import { findForeignLiveInstance } from "../persistence/alive-store.ts";
 // 检查 5 的「锚不可解析 → 引导 reopen」分流消费。
 import { isAnchorResolvable } from "./cold-lookup.ts";
 import { computeElapsedSeconds, projectSettlementOutcome } from "../persistence/subagent-execution.ts";
-// [subagent-observability §3.3.6] list lastTurn.result 的摘要锚（journal 摘要同源
+// [subagent-observability §3.3.6] list lastTurn.result 的摘要锚（运行日志摘要同源
 // 截断——与回合落定事件 resultSummary 同一单源）。
-import { summarizeResultForJournal } from "../persistence/subagent-entry-write.ts";
+import { summarizeResultForRunLog } from "../persistence/subagent-entry-write.ts";
 import { SLUG_MAX_LENGTH, GROUP_MAX_MEMBERS } from "../../shared/run-vocabulary.ts";
 import { GROUP_ID_MAX_LENGTH, GROUP_ID_PATTERN, GROUP_DELIVERY_RULE, groupCollectId } from "../domain/group-types.ts";
 import type { StartGroupReceipt } from "./types.ts";
@@ -336,7 +336,7 @@ function listLastTurnOf(r: SubagentView): SubagentLastTurnView | undefined {
   if (lastTurn === undefined) return undefined;
   return {
     ...lastTurn,
-    ...(r.result !== undefined ? { result: summarizeResultForJournal(r.result) } : {}),
+    ...(r.result !== undefined ? { result: summarizeResultForRunLog(r.result) } : {}),
     // 落定自身回合终值优先；live r.turns 仅作旧快照（无 turns 字段）的兼容回落。
     ...(lastTurn.turns === undefined && r.turns !== undefined ? { turns: r.turns } : {}),
   };
@@ -581,7 +581,7 @@ export async function cancelHandler(
   // 原 rec.mode !== "background" 拒绝分支恒不触发，收编删除（controller 检查保留）。
   // [modeless 波1] cancel 语义统一：cancel = 打断在途回合 + settle interrupted（子代理
   // 留 idle 可续聊，不收尾——旧 chatMode 子代理的 close(force:true) 别名分支随
-  // chatMode 消亡删除：cancel 不是收尾动作，收尾写入 journal 记录归 close action）。
+  // chatMode 消亡删除：cancel 不是收尾动作，收尾写入运行日志记录归 close action）。
   // step 3: service.cancel boolean（list-view 契约不变）；false = 已终态（CAS 抢锁失败）。
   // 注意：不嵌入 rec.status——findRecord 快照可能已过期（TOCTOU：cancel 期间 detached
   // 路径 CAS 到 done/failed）。重新查当前状态，避免「status: running」与「already finished」矛盾。

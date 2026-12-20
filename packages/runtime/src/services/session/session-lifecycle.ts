@@ -128,7 +128,7 @@ import { getPiAgentDir, getSessionsDir } from '../../infra/pi/pi-paths.js'
 // plugin sessionData 清理分发（tombstone + 分区摘除 + trash 软删除）。挂点从 removeSessionEntry
 // 汇聚点收窄到本模块 delete——汇聚点四路收殓中三路（pi 崩溃 exit / forceQuit / restore 清场）
 // session 存活，无条件清理会把存活 session 的插件数据 tombstone+trash。跨服务模块级分发
-// 模式同 getCrashJournal（plugin-service 与 session-service 互为依赖，构造注入成环）。
+// 模式同 getCrashLog（plugin-service 与 session-service 互为依赖，构造注入成环）。
 import { clearRemovedSessionData } from '../plugin-service/session-data-store.js'
 // create 幂等化（发现 B）：clientUuid 去重登记表（in-flight 共用 Promise + 成功 TTL 保留）
 import { CreateIdempotencyRegistry } from './create-idempotency.js'

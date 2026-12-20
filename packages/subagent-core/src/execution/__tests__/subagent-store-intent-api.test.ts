@@ -180,14 +180,14 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
   const manifestPathOf = (id: string): string => path.join(manifestDir, `${id}.json`);
 
   /** [W1/D3] 事件文件末条事件行（观察侧独立于被测 store——直读 .events 文件）。 */
-  const lastJournalEvent = (dir: string, id: string): Record<string, unknown> | undefined => {
+  const lastRunLogEvent = (dir: string, id: string): Record<string, unknown> | undefined => {
     try {
       const lines = fs
         .readFileSync(path.join(dir, `${id}.events`), "utf8")
         .split("\n")
         .filter((l) => l.trim().length > 0)
         .map((l) => JSON.parse(l) as Record<string, unknown>);
-      return lines.filter((e) => e.type !== "record-journal").at(-1);
+      return lines.filter((e) => e.type !== "record-run-log").at(-1);
     } catch {
       return undefined;
     }
@@ -235,7 +235,7 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
 
       expect(store.markFinalized(record, "user-close")).toBe(true);
 
-      // 写序：写权声明 → 终态写入 journal 记录（事件/entry/manifest）→ .alive release
+      // 写序：写权声明 → 终态写入运行日志记录（事件/entry/manifest）→ .alive release
       //（③ 后 `.state` 不再是写序中的一环）。
       expect(order).toEqual(["alive-acquire", "alive-release"]);
       // release 时点 manifest 已落盘（.state 先 → manifest 后 → .alive 删）。
@@ -311,7 +311,7 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
       expect(record.result).toBeUndefined();
       // [W1/D3 表行 3] 回合开始迁移落 subagent-turn-started 事件（v1 entry 过程面上报停写）
       expect(appendEntryMock).not.toHaveBeenCalled();
-      expect(lastJournalEvent(manifestDir, "chat-1")).toMatchObject({ type: "subagent-turn-started" });
+      expect(lastRunLogEvent(manifestDir, "chat-1")).toMatchObject({ type: "subagent-turn-started" });
     });
 
     it("[U6/D4 回合开始清点族扩字段] 上回合 stopReason 随回合开始清除（第 2+ 回合在途子代理不携带 stale 停因——renderer isOccupied 终态判据 `running && stopReason===undefined` 的直接检查）", async () => {
@@ -351,7 +351,7 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
         /terminal bookkeeping already frozen/,
       );
       // 零副作用：内存态不动（status/result 保持终态冻结值）、事件文件不追加
-      //（fail-fast 先于一切簿记——回合开始事件不写入 journal 记录）。
+      //（fail-fast 先于一切簿记——回合开始事件不写入运行日志记录）。
       expect(record.status).toBe("idle");
       expect(record.result).toBe("final output");
       expect(countEventLines()).toBe(linesBefore);
@@ -385,7 +385,7 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
       expect(record.status).toBe("running"); // idle→running 翻边（续回合在途）
       expect(record.result).toBeUndefined(); // 上回合结果随回合开始清点（isStreaming 公式）
       expect(record.stopReason).toBeUndefined();
-      expect(lastJournalEvent(manifestDir, "chat-rs-idle")).toMatchObject({
+      expect(lastRunLogEvent(manifestDir, "chat-rs-idle")).toMatchObject({
         type: "subagent-turn-started",
         turn: 1,
       });
@@ -437,7 +437,7 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
       // [W1/D3 表行 4] ⑨ 过程面改走事件文件——subagent-turn-ended 事件携带回合统计快照
       //（result 全文不进事件行，回合结果留在内存/条目；stopReason=completed）。
       expect(appendEntryMock).not.toHaveBeenCalled();
-      expect(lastJournalEvent(manifestDir, "chat-2")).toMatchObject({
+      expect(lastRunLogEvent(manifestDir, "chat-2")).toMatchObject({
         type: "subagent-turn-ended",
         stopReason: "completed",
       });
@@ -934,7 +934,7 @@ describe("settleTurn 正常回合结束磁盘侧（A-lite 簿记⑩⑪）", () =
     expect(readBinding(sessionFile)?.turns).toBe(1);
     expect(readBinding(sessionFile)?.totalTokens).toBe(300);
     // 事件面：subagent-turn-ended 携带失败原因原文（W1 终态同步 F2-2——v1 rec.error
-    // 显示信号的 journal 承接，派生视图 error 供源）
+    // 显示信号的运行日志承接，派生视图 error 供源）
     const failLines = fs
       .readFileSync(path.join(manifestDir, "bg-fail.events"), "utf-8")
       .trim()
@@ -1263,7 +1263,7 @@ describe("list 证据链组合（F1-39/F1-42/F1-46 store 层）", () => {
     const items = store.collectRecords(20, "all", undefined, false);
     const mem = items.find((r) => r.id === "bg-ev-mem");
     expect(mem).toBeDefined();
-    // evidence：journal 物理定位 + fold 水位 + 引擎诊断 tee 路径（最近回合落定透传）。
+    // evidence：运行日志物理定位 + fold 水位 + 引擎诊断 tee 路径（最近回合落定透传）。
     expect(mem?.evidence).toEqual({
       eventsFile: EVENTS_FILE("bg-ev-mem"),
       lastSeq: expect.any(Number),

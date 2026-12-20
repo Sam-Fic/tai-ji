@@ -224,22 +224,22 @@ export { SESSION_MANAGER_MARKER, SESSION_MANAGER_ACTIONS } from './extensions/se
 export { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE, assertCrossSessionSendDetails } from './contracts/session-manager-cross-send'
 export type { CrossSessionSend, CrossSessionSendProducer } from './contracts/session-manager-cross-send'
 
-// ── ./extensions/subagent-journal：journal 事件推送协议（事件报告帧经 select 通道 + marker；
-// 写侧实现在 extensions/universal/subagent-workflow host/journal-reporter + subagent-core 落盘出口
-// notifyJournalAppended，读侧在 runtime event-adapter marker 路由 → session-子代理派生视图）──
+// ── ./extensions/subagent-log：运行日志事件推送协议（事件报告帧经 select 通道 + marker；
+// 写侧实现在 extensions/universal/subagent-workflow host/log-reporter + subagent-core 落盘出口
+// notifyLogAppended，读侧在 runtime event-adapter marker 路由 → session-子代理派生视图）──
 export type {
-  SubagentJournalDomain,
-  SubagentJournalEvent,
-  SubagentJournalReport,
-} from './extensions/subagent-journal/types'
+  SubagentLogDomain,
+  SubagentRunLogEvent,
+  SubagentLogReport,
+} from './extensions/subagent-log/types'
 export {
-  SUBAGENT_JOURNAL_MARKER,
-} from './extensions/subagent-journal/marker'
+  SUBAGENT_LOG_MARKER,
+} from './extensions/subagent-log/marker'
 export {
-  JOURNAL_REPORT_ACK,
-  isSubagentJournalReport,
-  isJournalReportAck,
-} from './extensions/subagent-journal/types'
+  LOG_REPORT_ACK,
+  isSubagentLogReport,
+  isLogReportAck,
+} from './extensions/subagent-log/types'
 
 // ── ./extensions/subagent-notify：subagent-workflow 通知通道词表（custom_message customType 单源：
 // 写侧 = 壳 sendMessage / subagent-core notifier+ledger，读侧 = shared/runtime/core；

@@ -255,8 +255,8 @@ export function extractCustomMessageEntries(file: string, customType: string): R
   return entries.filter((e) => e['type'] === 'custom_message' && e['customType'] === customType)
 }
 
-/** run journal 帧解析：{ type, seq, ts, ...载荷 }（坏行宽容跳过）。 */
-export function readJournalFrames(file: string): Record<string, unknown>[] {
+/** run log 帧解析：{ type, seq, ts, ...载荷 }（坏行宽容跳过）。 */
+export function readRunLogFrames(file: string): Record<string, unknown>[] {
   return parseJsonlLines(file).entries
 }
 
@@ -359,7 +359,7 @@ export function applyRealTrackGate(
   testFn.skip(credSkip !== null, credSkip ?? '')
 }
 
-// ── session / journal / notify 锚 ─────────────────────────────────────────
+// ── session / 运行日志 / notify 锚 ─────────────────────────────────────────
 
 /** 真实进程层 spec 共享收尾（各 spec finally 单行调用）：listener 关闭 → app cleanup →
  *  临时 dataDir 清理（PLAYWRIGHT_DEBUG_KEEP_DATA 置位时保留现场）。listener 关闭
@@ -394,13 +394,13 @@ export async function openMainListenWs(
   return { sid, sub }
 }
 
-/** run journal（<runId>.record.jsonl）等待：缺席落 diag（runtime/pi 日志尾为基座载荷，
- *  diagExtra 供调用方补 console errors / agentTree 等归因载荷），命中返回首个 journal
+/** run log（<runId>.record.jsonl）等待：缺席落 diag（runtime/pi 日志尾为基座载荷，
+ *  diagExtra 供调用方补 console errors / agentTree 等归因载荷），命中返回首个运行日志
  *  文件路径。runId 解析与形态校验留给调用方（各 spec 断言粒度不同）。
  *  搜索根 = <dataDir>/ext-sessions（ADR-0141 session 存储树，workflow/runs/ 域）——
  *  旧 agentDir/sessions 下的 workflow-state 布局已退役（subagent-core index.ts 退役注
  *  2026-10-18），helper 搜索根随布局迁移。 */
-export async function waitForRunJournal(opts: {
+export async function waitForRunRunLog(opts: {
   agentDir: string
   /** dataDir（runtime/pi 日志尾 diag 载荷的取数根） */
   dataDir: string
@@ -410,23 +410,23 @@ export async function waitForRunJournal(opts: {
   diagName: string
   diagExtra?: Record<string, unknown>
 }): Promise<string> {
-  const journalRoot = path.join(opts.dataDir, 'ext-sessions')
-  const journalFound = await waitUntil(
-    () => listFilesRecursive(journalRoot, '.record.jsonl').length > 0,
+  const runLogRoot = path.join(opts.dataDir, 'ext-sessions')
+  const runLogFound = await waitUntil(
+    () => listFilesRecursive(runLogRoot, '.record.jsonl').length > 0,
     opts.timeoutMs,
   )
-  if (!journalFound) {
+  if (!runLogFound) {
     opts.diag(opts.diagName, {
       runtimeLogsTail: readRuntimeLogs(opts.dataDir).slice(-DIAG_LOG_TAIL_CHARS),
       piLogsTail: readPiLogs(opts.dataDir).slice(-DIAG_LOG_TAIL_CHARS),
       ...opts.diagExtra,
     })
   }
-  expect(journalFound, opts.foundMessage).toBe(true)
-  return listFilesRecursive(journalRoot, '.record.jsonl')[0]!
+  expect(runLogFound, opts.foundMessage).toBe(true)
+  return listFilesRecursive(runLogRoot, '.record.jsonl')[0]!
 }
 
-/** journal run-settled 恰 1 帧且 outcome 相符（run 终局断言共享形态）。返回该帧。 */
+/** 运行日志 run-settled 恰 1 帧且 outcome 相符（run 终局断言共享形态）。返回该帧。 */
 export function assertSingleRunSettled(
   frames: Record<string, unknown>[],
   outcome: string,
@@ -464,7 +464,7 @@ export async function locateMainSessionFile(
  * 键在 data.id——at-least-once 幂等闭环）。
  * 「notifyId 字面出现次数」结构性 = 3 ≠ 投递次数。ack 由 message_end 边沿驱动
  * （注入消息落 transcript 时确认送达凭据 → 立即落 ack 终局 entry），等待窗只吸收
- * JSONL flush 延迟；ack 缺席落 diag（diagExtra 供调用方补 journal 帧序等归因载荷）。
+ * JSONL flush 延迟；ack 缺席落 diag（diagExtra 供调用方补运行日志帧序等归因载荷）。
  */
 export async function assertNotifyThreeChannels(opts: {
   sessionFile: string
@@ -482,7 +482,7 @@ export async function assertNotifyThreeChannels(opts: {
     deliveredWorkflowResults.length,
     'notifyDone 送达通道（custom_message × workflow-result）应恰 1 条（幂等键单次投递）',
   ).toBe(1)
-  /** v2 投递日志/ack 条目计数（键 = data.id，data.v=2——journal.ts OutboxEntryDataV2/AckEntryDataV2）。 */
+  /** v2 投递日志/ack 条目计数（键 = data.id，data.v=2——delivery-log.ts OutboxEntryDataV2/AckEntryDataV2）。 */
   const DELIVERY_PORT_ENTRY_VERSION = 2
   const countDeliveryPortEntries = (customType: string): number =>
     extractCustomEntries(opts.sessionFile, customType)

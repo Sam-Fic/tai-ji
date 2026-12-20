@@ -43,7 +43,7 @@ import {
 import { createNotifier, buildNotifyId, type BgNotifyRecord } from "../notifier.ts";
 import {
   collectDeliveredNotifyGenerations,
-  collectJournaledDeliveryGenerations,
+  collectDeliveryLogGenerations,
   isExcludedReconcileRecord,
   isReconcileCandidateRecord,
   isReconcileNotifyCandidate,
@@ -251,7 +251,7 @@ describe("RL8 epoch>0（F1-13：补投键 id[:epoch] 与主路径同构 + 跨世
     expect(result.candidates).toBe(1);
     expect(result.redelivered).toEqual(["bg-gen"]);
     expect(result.skippedDelivered).toEqual([]);
-    expect(result.skippedJournaled).toEqual([]);
+    expect(result.skippedDeliveryLogged).toEqual([]);
     expect(submitted).toHaveLength(1);
   });
 
@@ -291,7 +291,7 @@ describe("RL8 epoch>0（F1-13：补投键 id[:epoch] 与主路径同构 + 跨世
     expect(submitted).toHaveLength(0);
   });
 
-  it("本世代补投受理后跨边沿幂等：outbox id:2 条目（payload.details.reopenGeneration=2）→ journaled 世代命中阻断", async () => {
+  it("本世代补投受理后跨边沿幂等：outbox id:2 条目（payload.details.reopenGeneration=2）→ deliveryLogged 世代命中阻断", async () => {
     const submitted: BgNotifyRecord[] = [];
     const result = await reconcile(
       makeSource(
@@ -304,7 +304,7 @@ describe("RL8 epoch>0（F1-13：补投键 id[:epoch] 与主路径同构 + 跨世
       "agent_settled",
       submitted,
     );
-    expect(result.skippedJournaled).toEqual(["bg-jr"]);
+    expect(result.skippedDeliveryLogged).toEqual(["bg-jr"]);
     expect(submitted).toHaveLength(0);
   });
 
@@ -670,11 +670,11 @@ describe("D5 排除位真值表 + 三重判据逐行（防误补投）", () => {
   });
 
   it("判据骨架真值组合直测（与 bash 域骨架同构的逐一锚定）", () => {
-    expect(isReconcileNotifyCandidate({ isTerminal: true, excludedByOrigin: false, delivered: false, journaled: false })).toBe(true);
-    expect(isReconcileNotifyCandidate({ isTerminal: false, excludedByOrigin: false, delivered: false, journaled: false })).toBe(false);
-    expect(isReconcileNotifyCandidate({ isTerminal: true, excludedByOrigin: true, delivered: false, journaled: false })).toBe(false);
-    expect(isReconcileNotifyCandidate({ isTerminal: true, excludedByOrigin: false, delivered: true, journaled: false })).toBe(false);
-    expect(isReconcileNotifyCandidate({ isTerminal: true, excludedByOrigin: false, delivered: false, journaled: true })).toBe(false);
+    expect(isReconcileNotifyCandidate({ isTerminal: true, excludedByOrigin: false, delivered: false, deliveryLogged: false })).toBe(true);
+    expect(isReconcileNotifyCandidate({ isTerminal: false, excludedByOrigin: false, delivered: false, deliveryLogged: false })).toBe(false);
+    expect(isReconcileNotifyCandidate({ isTerminal: true, excludedByOrigin: true, delivered: false, deliveryLogged: false })).toBe(false);
+    expect(isReconcileNotifyCandidate({ isTerminal: true, excludedByOrigin: false, delivered: true, deliveryLogged: false })).toBe(false);
+    expect(isReconcileNotifyCandidate({ isTerminal: true, excludedByOrigin: false, delivered: false, deliveryLogged: true })).toBe(false);
   });
 });
 
@@ -790,7 +790,7 @@ describe("回合结束收尾 idle 候选（settleTurn 形态——A4 缺陷回�
     const first = await reconcile(source, "session_start", submitted);
     expect(first.redelivered).toEqual([]);
     const second = await reconcile(source, "agent_settled", submitted);
-    expect(second.skippedJournaled).toEqual(["sa-idem"]);
+    expect(second.skippedDeliveryLogged).toEqual(["sa-idem"]);
     expect(submitted).toHaveLength(0);
   });
 });
@@ -868,7 +868,7 @@ describe("补投 payload 与受理形态（D6①：补投的是主路径本要�
   });
 
   it("投递日志宽容口径：outbox 按世代收（payload.details.reopenGeneration）；ack / 载荷缺 details 归兜底位；畸形跳过", () => {
-    const journal = collectJournaledDeliveryGenerations([
+    const deliveryLog = collectDeliveryLogGenerations([
       { customType: "delivery-port-outbox", data: { id: "j-outbox", payload: { details: { reopenGeneration: 2 } } } },
       { customType: "delivery-port-outbox", data: { id: "j-legacy" } }, // 载荷缺 details → 兜底位
       { customType: "delivery-port-ack", data: { id: "j-ack" } },
@@ -876,9 +876,9 @@ describe("补投 payload 与受理形态（D6①：补投的是主路径本要�
       { customType: "delivery-port-outbox" },
       { customType: "delivery-port-outbox", data: { id: 42 } },
     ]);
-    expect(journal.generations.get("j-outbox")).toEqual(new Set([2]));
-    expect(journal.generations.has("j-legacy")).toBe(false);
-    expect(journal.wildcard).toEqual(new Set(["j-legacy", "j-ack"]));
+    expect(deliveryLog.generations.get("j-outbox")).toEqual(new Set([2]));
+    expect(deliveryLog.generations.has("j-legacy")).toBe(false);
+    expect(deliveryLog.wildcard).toEqual(new Set(["j-legacy", "j-ack"]));
   });
 });
 
@@ -896,8 +896,8 @@ describe("跨包判据一致性：core 与 delivery-port 两份 isReconcileNotif
     for (const isTerminal of [false, true]) {
       for (const excludedByOrigin of [false, true]) {
         for (const delivered of [false, true]) {
-          for (const journaled of [false, true]) {
-            combos.push({ isTerminal, excludedByOrigin, delivered, journaled });
+          for (const deliveryLogged of [false, true]) {
+            combos.push({ isTerminal, excludedByOrigin, delivered, deliveryLogged });
           }
         }
       }

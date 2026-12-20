@@ -147,7 +147,7 @@ describe("SP-4 级联关闭（真实 SubagentService）", () => {
     const count = service.onParentFork();
 
     expect(count).toBe(1);
-    // [U5 / §3.2.5 编排性关闭行] settle 回 idle（不终态化）+ settleOut 收尾并写入 journal 记录
+    // [U5 / §3.2.5 编排性关闭行] settle 回 idle（不终态化）+ settleOut 收尾并写入运行日志记录
     //（2026-09-16 裁决：意愿字段已全链路删除，收尾不写任何 intent 位）
     expect(record.status).toBe("idle");
     expect(record.stopReason).toBe("interrupted-by-parent");

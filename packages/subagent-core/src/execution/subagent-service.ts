@@ -15,7 +15,7 @@ import { type ConcurrencyPool, UnlimitedConcurrencyPool } from "./assembly/concu
 // 壳内零消费（装配侧 = ChatTurns deps）。
 // [R1] 转发 getter 返回类型标注（值构造已迁聚合，仅 type 引用）。
 import type { ExecutionNestingContext } from "./engine/common/nesting-guard.ts";
-// [R4] mergeRunSignals / executeOptionsToEngineTaskSpec / SLUG_MAX_LENGTH / journal 接线 /
+// [R4] mergeRunSignals / executeOptionsToEngineTaskSpec / SLUG_MAX_LENGTH / 运行日志接线 /
 // capability 预检等消费已随 R4 域迁 service/run-orchestration.ts +
 // service/workflow-dispatch.ts——壳内零消费（机制注释随消费主体迁移）。
 import { setHostUiRequestEndpoint } from "./engine/host/host-ui-endpoint.ts";
@@ -116,12 +116,12 @@ import type { MemberResumeOutcome } from "./service/workflow-dispatch.ts";
 // 覆盖的 miss 重建读侧（scanRunEvents）与 run 覆盖事件的折叠单点
 // （latestModelOverride）。折叠语义消费方单点（「消费方单点 latestModelOverride」）
 // 优先于拆边纪律——手写折叠即双轨；本体与 scanRunEvents 同在
-// persistence/run-event-journal.ts（同域读侧折叠原语），直连同址。
+// persistence/run-event-log.ts（同域读侧折叠原语），直连同址。
 import {
   latestModelOverride,
   latestWorkflow2ModelOverride,
-  scanRunJournalWithReadStatus,
-} from "./persistence/run-event-journal.ts";
+  scanRunLogWithReadStatus,
+} from "./persistence/run-event-log.ts";
 // [H3/R4] 域 #6/#7/#12/#14/#15 聚合（run 域执行编排）+ [D-R4-1] 拆分的 workflow 族
 // 聚合（executeWorkflowAgent 派发链）+ [2026-09-13 design-code-sync] 拆出的 chat 域
 // 回合编排聚合（Continuation 协作范围 + kickOffChatTurn 族）——聚合组间零互调零
@@ -264,12 +264,12 @@ export class SubagentService {
   });
 
   /** [F1-18 / §6.2 读取规则] workflow 域覆盖重建负缓存（已扫无覆盖的 runId 集）：
-   * 从未被切换过的 run 内存恒 miss，负缓存短路重复的 journal 全量重扫（派发热路径
+   * 从未被切换过的 run 内存恒 miss，负缓存短路重复的运行日志全量重扫（派发热路径
    * 常态开销），形态先例 = member-reuse-pool loadedRuns（每 run 至多一次 scan 含
-   * 空载登记）。只短路 journal 重扫、不遮蔽 setModelOverride 内存写——内存命中查询
+   * 空载登记）。只短路运行日志重扫、不遮蔽 setModelOverride 内存写——内存命中查询
    * 在前（getModelOverride 先查内存表），切换后内存表有值、负缓存永不触发。
-   * 失效通道：journal model-override 事件落盘使「已扫无覆盖」登记为假——resume 写点
-   * 经 applyRunOverrideProjection 写入 journal 记录后作废（F1-18 修复；修复前零失效点，resume
+   * 失效通道：运行日志 model-override 事件落盘使「已扫无覆盖」登记为假——resume 写点
+   * 经 applyRunOverrideProjection 写入运行日志记录后作废（F1-18 修复；修复前零失效点，resume
    * 显式 model 被 stale 登记遮蔽至进程重启）。 */
   private readonly overrideRebuildNegativeCache = new Set<string>();
 
@@ -389,11 +389,11 @@ export class SubagentService {
     // 第 0 层读宿主内存表；内存 miss——主 agent 进程重启后首次解析——按域从持久化
     // 权威重建）。本闭包 = chat 域重建（执行记录链最新记录的 modelOverride 字段——
     // 事件流折叠派生视图——scanFile 补派生 + 冷 resume 水合的读侧）。workflow 域（runId 键）
-    // 的 miss 重建 = deps.rebuildRunOverride 独立通道（journal 折叠 latestModelOverride
+    // 的 miss 重建 = deps.rebuildRunOverride 独立通道（运行日志折叠 latestModelOverride
     // 单点，WorkflowDispatch 装配段注入），由 workflow-dispatch 派发链消费——注意
     // runId 键仍会先经本闭包（ModelConfigService.getModelOverride 对任意 miss 键调
     // rebuildOverride）：getFullRecord(runId) 查无（runId 非子代理 id，恒 undefined
-    // 空手而归）后才由 rebuildRunOverride 走 journal 折叠，闭包被调用、只是对 runId
+    // 空手而归）后才由 rebuildRunOverride 走运行日志折叠，闭包被调用、只是对 runId
     // 恒 miss 不产生错值。
     this.modelService.setOverrideRebuild((key) => this.store.getFullRecord(key)?.modelOverride);
     // [R3] 域 #3/#8/#10/#13 聚合（子代理读建两侧：孤儿恢复/查询派生视图/action 网关/身份解析
@@ -556,26 +556,26 @@ export class SubagentService {
       // [§6.2 读取规则 / U4a 事件管线消费] workflow 域 miss 重建（主 agent 重启后
       // 首次派发）：run 事件流折叠产物 latestModelOverride 单点（「最新一条，覆盖旧
       // 覆盖值不叠加」，不变量 2）→ ModelOverride 词形转换 → 回填内存表（与
-      // getModelOverride 的 rebuild 回填同语义，后续派发内存命中不再读 journal）。
-      // resume 不带参数也吃持久化覆盖的管线终点（journal 覆盖事件 → 本折叠 → 派发
+      // getModelOverride 的 rebuild 回填同语义，后续派发内存命中不再读运行日志）。
+      // resume 不带参数也吃持久化覆盖的管线终点（运行日志覆盖事件 → 本折叠 → 派发
       // 侧覆写 / taskSpec 二次咨询 / resume 重盖章三个消费点）。
       rebuildRunOverride: async (runId) => {
         // [F1-18] 负缓存命中（已扫无覆盖）直接返回空，不再 scanRunEvents 重扫——
-        // 从未切换过的 run 每次派发都经此处，重扫是派发热路径的重复 journal I/O。
-        // 负缓存只短路 journal 重扫：切换发生时 setModelOverride 写内存表在前，
+        // 从未切换过的 run 每次派发都经此处，重扫是派发热路径的重复运行日志 I/O。
+        // 负缓存只短路运行日志重扫：切换发生时 setModelOverride 写内存表在前，
         // getModelOverride 内存命中先于本函数，负缓存不遮蔽任何内存写。
         if (this.overrideRebuildNegativeCache.has(runId)) return undefined;
-        const scan = await scanRunJournalWithReadStatus(runId);
+        const scan = await scanRunLogWithReadStatus(runId);
         const folded =
           scan.format === "wf2"
             ? latestWorkflow2ModelOverride(scan.events)
             : latestModelOverride(scan.events);
         if (folded === undefined) {
-          // wf2 读失败 ≠ 合法空流（journal 损坏/IO 故障）：不登记负缓存，下次派发
+          // wf2 读失败 ≠ 合法空流（运行日志损坏/IO 故障）：不登记负缓存，下次派发
           // 重扫自然重试——防止瞬态读故障把该 run 的覆盖重建永久短路。legacy 分支
           // 读失败直接上抛，同样走不到登记。
           if (!scan.readOk) return undefined;
-          // 空载登记（成功读取且确认无覆盖）：后续派发不再重扫该 run 的 journal。
+          // 空载登记（成功读取且确认无覆盖）：后续派发不再重扫该 run 的运行日志。
           this.overrideRebuildNegativeCache.add(runId);
           return undefined;
         }
@@ -1021,14 +1021,14 @@ export class SubagentService {
           ),
         // [U4a 事件管线消费 / U4b 接线] run 级覆盖意图持久化：run 事件流追加
         // `model-override` 记录事件（事件类型/词表/fold 均为 U4a 产物，本接线复用既有
-        // journal 写入口——非新持久化载体）。写侧说明（[F1-17] 裁决修正）：不走
+        // 运行日志写入口——非新持久化载体）。写侧说明（[F1-17] 裁决修正）：不走
         // dispatchRunTrigger 的真因是 model-override 为非转移记录事件（不占
         // RUN_MACHINE 表行），appendTransition 首行 transition() 对无转移表行
         // 事件必抛 IllegalTransitionError——结构上进不了转移裁决链；RunDispatchSource
-        // = { runId, journalDir? } 对 interrupted 态 run（中断后补切的合法场景，验收
+        // = { runId, runLogDir? } 对 interrupted 态 run（中断后补切的合法场景，验收
         // 场景 3）本可达，不可达的是转移通道而非 run 本身。同款直写先例 =
         // appendRunDiagnosticEvent 的 worker-log 直写（terminal-actions）。改走
-        // journal 单点 append（同实例 keyed 缓存 + seq 单调分配，W1 seq 契约；与
+        // 运行日志单点 append（同实例 keyed 缓存 + seq 单调分配，W1 seq 契约；与
         // 转移事件的 seq 交错合法）。失败上抛 → setModel 报错应答（§7.5 覆盖持久化
         // 行：内存覆盖仍生效——内存写先于本调用）。
         persistRunOverride: (runId, override) => persistRunOverrideForSwitch(runId, override),
@@ -1085,17 +1085,17 @@ export class SubagentService {
   }
 
   /**
-   * [F1-18 修复] workflow run 覆盖记录的宿主派生视图同步（resume 写点的写入 journal 记录后半边）。
+   * [F1-18 修复] workflow run 覆盖记录的宿主派生视图同步（resume 写点的写入运行日志记录后半边）。
    *
-   * journal model-override 事件落盘后宿主两个派生视图必须同步，否则进程存活期内
+   * 运行日志 model-override 事件落盘后宿主两个派生视图必须同步，否则进程存活期内
    * 重派被旧派生视图遮蔽（resume 显式 model 静默丢失）：
    * ① 覆盖记录内存表写值——若该 run 曾有覆盖，getModelOverride 内存命中旧值；
    *    写入后重派走内存命中（与 setModel 写点的双写形态对齐）。
-   * ② 重建负缓存作废——「已扫无覆盖」登记在 journal append 后为假（stale 登记
-   *    会短路 rebuildRunOverride 的 journal 重扫，空载 run 首派即登记）。
+   * ② 重建负缓存作废——「已扫无覆盖」登记在运行日志 append 后为假（stale 登记
+   *    会短路 rebuildRunOverride 的运行日志重扫，空载 run 首派即登记）。
    *
    * 生产调用链 = extension makeDeps 注入 LifecycleDeps.onResumeModelOverrideCommitted
-   * （resume-run appendResumeModelOverride 写入 journal 记录后回调）→ 本方法。载荷结构类型与
+   * （resume-run appendResumeModelOverride 写入运行日志记录后回调）→ 本方法。载荷结构类型与
    * ports.RunOverrideProjection 同构（orchestration → execution 经回调参数传递，
    * 不反向 import）。
    */

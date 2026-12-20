@@ -30,7 +30,7 @@
 //   构造性承接）。
 //
 // 子代理读通道经 MemberReusePoolIo 注入（生产装配 = terminal-actions 的
-// scanRunEvents——journal 单写者纪律：读侧不自建 journal 实例绕过 no-op 测试防线）。
+// scanRunEvents——运行日志单写者纪律：读侧不自建运行日志实例绕过 no-op 测试防线）。
 // 本模块不 import worker-message-pump / terminal-actions（消费方反向 import 本模块
 // 做收尾清空接线，双向直依赖会成环；编排侧导入侧直连本模块）。
 //
@@ -45,7 +45,7 @@ import type { WorkflowRunEvent as Workflow2RunEvent } from "../../workflow2/doma
 
 const logger = getLogger("member-reuse-pool");
 
-/** 绑定折叠可消费的两种事件流形状（旧子代理流 ∪ wf2 journal 流，type 词表不相交）。 */
+/** 绑定折叠可消费的两种事件流形状（旧子代理流 ∪ wf2 运行日志流，type 词表不相交）。 */
 export type MemberReuseScanEvent = WorkflowRunEvent | Workflow2RunEvent;
 
 /**

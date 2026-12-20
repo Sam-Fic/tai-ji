@@ -127,8 +127,8 @@ let storeDir: string
 const SID = '0aaaaaaa-bbbb-7ccc-dddd-000000000001'
 
 
-/** 写一个最小 workflow2 journal（单 run.created 帧——v:1 信封，`<runId>.jsonl`）。 */
-function writeJournal(path: string): void {
+/** 写一个最小 workflow run log（单 run.created 帧——v:1 信封，`<runId>.jsonl`）。 */
+function writeRunLog(path: string): void {
   mkdirSync(join(path, '..'), { recursive: true })
   writeFileSync(
     path,
@@ -149,20 +149,20 @@ afterEach(() => {
 })
 describe('WorkflowRunEventsReader 路径白名单双域', () => {
   it('新树路径（存储树 workflow/runs/）放行：events 正常读出', () => {
-    const journalPath = join(allowDirs.storeDir, SID, 'workflow', 'runs', 'run-1.jsonl')
-    writeJournal(journalPath)
+    const runLogPath = join(allowDirs.storeDir, SID, 'workflow', 'runs', 'run-1.jsonl')
+    writeRunLog(runLogPath)
     const reader = new WorkflowRunEventsReader()
-    const reply = reader.readRunEvents(SID, 'run-1', journalPath)
+    const reply = reader.readRunEvents(SID, 'run-1', runLogPath)
     if (!('events' in reply)) throw new Error(`expected events arm, got ${JSON.stringify(reply)}`)
     expect(reply.events).toHaveLength(1)
     expect(reply.events[0]?.type).toBe('run-created')
   })
 
   it('piAgentDir 路径放行：pi 宿主树域保持放行', () => {
-    const journalPath = join(allowDirs.piAgentDir, 'sessions', '--demo--', 'workflow', 'runs', 'run-1.jsonl')
-    writeJournal(journalPath)
+    const runLogPath = join(allowDirs.piAgentDir, 'sessions', '--demo--', 'workflow', 'runs', 'run-1.jsonl')
+    writeRunLog(runLogPath)
     const reader = new WorkflowRunEventsReader()
-    const reply = reader.readRunEvents(SID, 'run-1', journalPath)
+    const reply = reader.readRunEvents(SID, 'run-1', runLogPath)
     if (!('events' in reply)) throw new Error(`expected events arm, got ${JSON.stringify(reply)}`)
     expect(reply.events).toHaveLength(1)
   })
@@ -171,7 +171,7 @@ describe('WorkflowRunEventsReader 路径白名单双域', () => {
     const outside = mkdtempSync(join(tmpdir(), 'wf-events-reader-outside-'))
     try {
       const recordPath = join(outside, 'run-1.jsonl')
-      writeJournal(recordPath)
+      writeRunLog(recordPath)
       const reader = new WorkflowRunEventsReader()
       const reply = reader.readRunEvents(SID, 'run-1', recordPath)
       if ('events' in reply) throw new Error(`expected error arm, got ${JSON.stringify(reply)}`)
@@ -204,15 +204,15 @@ describe('WorkflowRunEventsReader 路径白名单双域', () => {
 
 describe('WorkflowRunEventsReader.readDag（骨架派生，零否决权）', () => {
   it('首帧 scriptSource 在场 → dag + additive skeleton 成功臂（骨架零否决权，语法错也随 parsed:false 透出）', () => {
-    const journalPath = join(allowDirs.storeDir, SID, 'workflow', 'runs', 'run-dag-ok.jsonl')
-    mkdirSync(join(journalPath, '..'), { recursive: true })
+    const runLogPath = join(allowDirs.storeDir, SID, 'workflow', 'runs', 'run-dag-ok.jsonl')
+    mkdirSync(join(runLogPath, '..'), { recursive: true })
     writeFileSync(
-      journalPath,
+      runLogPath,
       `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1000, runId: 'run-dag-ok', mainSessionId: SID, workflowName: 'flow', displayScriptPath: '/flow.js', scriptSource: 'await agent({ description: "a" })', args: {} })}\n`,
       'utf8',
     )
     const reader = new WorkflowRunEventsReader()
-    const reply = reader.readDag(SID, 'run-dag-ok', journalPath)
+    const reply = reader.readDag(SID, 'run-dag-ok', runLogPath)
     if (!('dag' in reply)) throw new Error(`expected success arm, got ${JSON.stringify(reply)}`)
     expect(reply.dag.nodes.length).toBeGreaterThan(0)
     const raw: unknown = reply
@@ -220,24 +220,24 @@ describe('WorkflowRunEventsReader.readDag（骨架派生，零否决权）', () 
   })
 
   it('首帧无 scriptSource → no_script_source 错误臂', () => {
-    const journalPath = join(allowDirs.storeDir, SID, 'workflow', 'runs', 'run-dag-nosrc.jsonl')
-    mkdirSync(join(journalPath, '..'), { recursive: true })
+    const runLogPath = join(allowDirs.storeDir, SID, 'workflow', 'runs', 'run-dag-nosrc.jsonl')
+    mkdirSync(join(runLogPath, '..'), { recursive: true })
     // 仅 run.logged 帧：无 run.created 首帧 → 源不可得
     writeFileSync(
-      journalPath,
+      runLogPath,
       `${JSON.stringify({ v: 1, type: 'run.logged', seq: 1, ts: 1000, message: 'no source frame' })}\n`,
       'utf8',
     )
     const reader = new WorkflowRunEventsReader()
-    const reply = reader.readDag(SID, 'run-dag-nosrc', journalPath)
+    const reply = reader.readDag(SID, 'run-dag-nosrc', runLogPath)
     if ('dag' in reply) throw new Error(`expected error arm, got ${JSON.stringify(reply)}`)
     expect(reply.code).toBe('no_script_source')
   })
 
-  it('journal 不存在 → record_not_found 错误臂', () => {
-    const journalPath = join(allowDirs.storeDir, SID, 'workflow', 'runs', 'run-dag-404.jsonl')
+  it('运行日志不存在 → record_not_found 错误臂', () => {
+    const runLogPath = join(allowDirs.storeDir, SID, 'workflow', 'runs', 'run-dag-404.jsonl')
     const reader = new WorkflowRunEventsReader()
-    const reply = reader.readDag(SID, 'run-dag-404', journalPath)
+    const reply = reader.readDag(SID, 'run-dag-404', runLogPath)
     if ('dag' in reply) throw new Error(`expected error arm, got ${JSON.stringify(reply)}`)
     expect(reply.code).toBe('record_not_found')
   })

@@ -22,14 +22,14 @@ export {
   mapV1OutboxData,
   readAckId,
   readOutboxDataV2,
-  scanJournal,
+  scanDeliveryLog,
   type AckEntryDataV1,
   type AckEntryDataV2,
-  type JournalRecord,
-  type JournalScan,
+  type DeliveryLogRecord,
+  type DeliveryLogScan,
   type OutboxEntryDataV1,
   type OutboxEntryDataV2,
-} from "./journal.ts";
+} from "./delivery-log.ts";
 
 export type {
   CollectSnapshot,
@@ -63,11 +63,11 @@ export {
 } from "./reconcile-edge.ts";
 
 export {
-  collectJournaledDeliveryIds,
+  collectDeliveryLoggedIds,
   isReconcileNotifyCandidate,
   type ReconcileNotifyFacts,
 } from "./reconcile-judgement.ts";
 
-export { readSessionFileEntries, resolveReconcileFactEntries } from "./session-journal-read.ts";
+export { readSessionFileEntries, resolveReconcileFactEntries } from "./delivery-log-read.ts";
 
 export { createPiDeliveryPortHost, type CreatePiDeliveryPortHostOptions } from "./pi-host.ts";

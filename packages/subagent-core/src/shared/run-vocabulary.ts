@@ -23,7 +23,7 @@ import type { AgentFailureKind, EngineProtocolErrorCode } from "@zhushanwen/suba
  * 层）——脚本判定失败（review-failure）= outcome:done + 脚本返回失败结论（业务
  * 层），两者处置路径不同（前者人工聚合报告，后者修环境重跑），必须分维度表达。
  * aborted 在本词表命名为 cancelled（对齐 D5 词表；DoneReason 存量词表不动，映射
- * 归 journal 写入方实现）。
+ * 归运行日志写入方实现）。
  *
  * [D2] 词表变更登记（现行值域与重构前四值的差异，逐条显式登记）：
  * 1. **completed → done 改名**：与 shared `WorkflowRunStatus` 终局值 'done' 统一
@@ -153,14 +153,14 @@ export type ResolvedSettlementReason = SettlementReason | "unknown";
  * run record 事件流文件名尾段（`<runId>.record.jsonl` 的 `.record.jsonl`）。
  *
  * [D1] record 单源存储收敛改名（`.events.jsonl` → `.record.jsonl`）：record 流是
- * run 域唯一事实源（append-only），文件名换新后缀使旧格式两件套（旧 journal
+ * run 域唯一事实源（append-only），文件名换新后缀使旧格式两件套（旧运行日志
  * `.events.jsonl` + state 快照 `<runId>.jsonl`）与新流在文件名层面天然可分——
  * 全部读取路径只认本后缀（旧两件不读、不写、不主动删，历史 run 从壳侧读侧
  * 消失即 D1 历史数据处置的预期行为）。
  *
  * 单源导出（barrel 上收）：core 内部全部落/扫点（本文件 recordPath、
  * run-state-evidence / run-registry 的成对裁剪与扫描）+ 壳侧镜像消费点
- * （终局通知的 eventsJournalPath、子代理 store 的流路径构造）统一 import 本
+ * （终局通知的 runLogPath、子代理 store 的流路径构造）统一 import 本
  * 常量——后缀字面量散布多处时任何一侧单独改动都是静默漂移（watcher 失配 /
  * 指针失效）。
  *
@@ -195,9 +195,9 @@ export const SLUG_MAX_LENGTH = 35;
 export const GROUP_MAX_MEMBERS = 20;
 
 /**
- * [D1] run journal 事件词表（值权威在本文件）。run 事件载荷契约（信封 + 事件
- * 接口 + journal 接口形态）同居 shared 层：权威在 `shared/run-event-contracts.ts`，
- * journal 实装（`execution/persistence/run-event-journal.ts`）按类型同层导入；
+ * [D1] run log 事件词表（值权威在本文件）。run 事件载荷契约（信封 + 事件
+ * 接口 + 运行日志接口形态）同居 shared 层：权威在 `shared/run-event-contracts.ts`，
+ * 运行日志实装（`execution/persistence/run-event-log.ts`）按类型同层导入；
  * orchestration/run-events.ts 保留 re-export 壳（状态机 / fold 与 barrel 消费零改动）。
  * 值依赖环检查只拦值边——事件接口的类型导入不构成反向依赖。
  */

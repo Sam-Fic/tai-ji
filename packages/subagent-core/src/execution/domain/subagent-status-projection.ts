@@ -12,7 +12,7 @@
 // 事实（SM-2：在跑/空闲是实时事实，崩溃即空闲），投影给出同一事实的事件流推导值，
 // 一致性检查把漂移变成可断言的失败（验收 case D2：不一致报红、正常相等）。
 //
-// 投影契约（journal-aligned）：
+// 投影契约（run-log-aligned）：
 //   - 「状态承载事件」= subagent-created / subagent-turn-started（running）与
 //     subagent-turn-ended / subagent-settled / subagent-reopened（idle）；记录事件
 //     （subagent-model-override，及第四代兼容读折算的退役 bound）不改变状态。

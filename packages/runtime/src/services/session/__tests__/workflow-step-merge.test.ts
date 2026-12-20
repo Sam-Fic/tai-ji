@@ -3,8 +3,8 @@
  * D2 R1-R3 / D4 / D5）。
  *
  * 覆盖（验收对齐设计 §4 与 U2 单测清单；entry 契约 = v2 registered/settled 两条小条目
- * ——v2 条目不承载 trace/agentCalls，其供源在 run journal fold，故 entry 载 trace 的
- * 冷热 fixture 对拍随 v1 快照兼容层删除，对应项改由 journal 派生视图承载）：
+ * ——v2 条目不承载 trace/agentCalls，其供源在 run log fold，故 entry 载 trace 的
+ * 冷热 fixture 对拍随 v1 快照兼容层删除，对应项改由运行日志派生视图承载）：
  * 1. 合并矩阵全形态：trace 独有 / 子代理独有 / 双有 / 一键多子代理收敛（双 running
  *    tiebreak + 僵尸 running × 新 attempt 终态，设计检查点③）/ 无 stepIndex 检查 /
  *    跨 run 桶隔离 / 幂等；
@@ -29,9 +29,9 @@ import {
 } from '../workflow-step-merge.js'
 import { SessionRecords } from '../session-records.js'
 import { SCALAR_STATE_DEBOUNCE_MS } from '../replicated-states.config.js'
-// [event-push-channel] journal 推送喂入生产路径路由（SessionRecords 构造期注册 sink）——
+// [event-push-channel] 运行日志推送喂入生产路径路由（SessionRecords 构造期注册 sink）——
 // workflow run 域派生信号唯一喂入源（E28 后 workflow-子代理条目不再被扫描）
-import { routeJournalReport } from '../journal-report-router.js'
+import { routeLogReport } from '../log-report-router.js'
 import type { IMessageBus } from '../../message-bus/message-bus.js'
 import type { IProcessManager, IPiEngine } from '../../ports/pi-engine.js'
 import type { ISessionStore } from '../../ports/session.js'
@@ -81,7 +81,7 @@ function traceCall(id: number, overrides: Partial<WorkflowAgentCall> = {}): Work
  * `[...subagentRecordEntry({ ... })]`。
  *
  * 身份字段缺省值：agent/slug/task 造数据；mainSessionId 缺省 's1' = SessionRecords
- * harness 的会话 id（journal 派生视图按 mainSessionId === sessionId 过滤注册条目）；
+ * harness 的会话 id（运行日志派生视图按 mainSessionId === sessionId 过滤注册条目）；
  * origin 缺省 'tool'；depth 0；startedAt 缺省 0。overrides 里未识别的键（parentRunId/
  * stepIndex/origin/mainSessionId/agent/slug/task/parentSubagentId/depth/startedAt）进
  * 注册条目；终态键（stopReason/outcome/error/endedAt/turns/totalTokens/model/
@@ -154,7 +154,7 @@ function subagentRecordEntry(
   return entries
 }
 
-/** workflow2 journal run 域事件 fixture（v1 信封；runId 字段仅 run.created 携带）。 */
+/** workflow run log run 域事件 fixture（v1 信封；runId 字段仅 run.created 携带）。 */
 function wf2Event(runId: string, seq: number, fields: Record<string, unknown>): { type: string; ts: number; seq: number; v: number; [key: string]: unknown } {
   const base: Record<string, unknown> = { v: 1, ts: 1000 + seq, seq, ...fields }
   if (fields.type === 'run.created') {
@@ -168,7 +168,7 @@ function wf2Event(runId: string, seq: number, fields: Record<string, unknown>): 
   return base as { type: string; ts: number; seq: number; v: number; [key: string]: unknown }
 }
 
-/** 本文件专属数据目录（hoisted：vi.mock 工厂内引用）——journal 推送用例的投影会 attach
+/** 本文件专属数据目录（hoisted：vi.mock 工厂内引用）——运行日志推送用例的投影会 attach
  * 事件源目录，void 路径防共享数据目录交叉污染（形态对齐 session-子代理-reconcile 文件头）。 */
 const dataDirRef = vi.hoisted(() => ({ dir: '' }))
 
@@ -477,7 +477,7 @@ async function makeSessionRecordsHarness() {
   }
   const records = new SessionRecords({
     pm: { getClient: vi.fn(() => client as unknown as IPiEngine) } as unknown as IProcessManager,
-    // meta 透传：ensureProjection 找到 meta 才建带事件源投影，run 域 journal 推送才被接受
+    // meta 透传：ensureProjection 找到 meta 才建带事件源投影，run 域运行日志推送才被接受
     //（filePath 恒不存在 = 冷扫描静默空读；数据目录 = void 路径见文件头 mock）。
     sessionStore: { scanSessions: vi.fn(() => [{ id: 's1', filePath: `/nonexistent-workflow-step-merge-${process.pid}.jsonl` }]) } as unknown as ISessionStore,
     hasSession: vi.fn(() => true),
@@ -493,9 +493,9 @@ async function makeSessionRecordsHarness() {
       records.invalidateRecordEntries(sid, 'subagent-record')
       await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS)
     },
-    /** run 域 journal 推送（run journal 目录 = void 路径，seq 连续免补读零盘读；fake timers 下同步发布）。 */
+    /** run 域运行日志推送（run log 目录 = void 路径，seq 连续免补读零盘读；fake timers 下同步发布）。 */
     pushRunEvents: (runId: string, events: Array<{ type: string; ts: number; seq: number; v: number; [key: string]: unknown }>) => {
-      expect(routeJournalReport('s1', { domain: 'run', fileKey: runId, events, sessionId: 's1', emittedAt: 1000 })).toBe(true)
+      expect(routeLogReport('s1', { domain: 'run', fileKey: runId, events, sessionId: 's1', emittedAt: 1000 })).toBe(true)
     },
     workflowUpdates: () => publish.mock.calls.filter(([, m]) => (m as { type: string }).type === 'session.workflowUpdate'),
   }
@@ -508,7 +508,7 @@ describe('水位信号（steps / 步骤状态序列）与 V10 信号量上界', 
   it('record-only 成行使 steps 变化触发信号；转态使步骤状态序列变化触发信号（steps 不变）', async () => {
     const h = await makeSessionRecordsHarness()
     h.fire('s1')
-    // 波1：run 注册（journal 推送 run.created——E28 后 run 注册走 workflow2 journal，
+    // 波1：run 注册（运行日志推送 run.created——E28 后 run 注册走 workflow run log，
     // 无步骤行 steps=0）→ 1 条信号（新 run）
     h.pushRunEvents('run-d4', [wf2Event('run-d4', 1, { type: 'run.created' })])
     expect(h.workflowUpdates()).toHaveLength(1)
@@ -536,7 +536,7 @@ describe('水位信号（steps / 步骤状态序列）与 V10 信号量上界', 
   it('V10 信号量上界：4-agent run 全迁移序列的 workflowUpdate 信号条数 ≤ 迁移波次数（无风暴退化）', async () => {
     const h = await makeSessionRecordsHarness()
     h.fire('s1')
-    // 波0：run 注册走 journal 推送（E28 后 workflow-子代理条目退役）
+    // 波0：run 注册走运行日志推送（E28 后 workflow-子代理条目退役）
     h.pushRunEvents('run-v10', [wf2Event('run-v10', 1, { type: 'run.created' })])
     const entryWaves: unknown[][] = [
       ...[1, 2, 3, 4].map((n) => [
@@ -642,7 +642,7 @@ describe('V9 重试三段序列', () => {
     const h = await makeSessionRecordsHarness()
     h.fire('s1')
 
-    // 波0 run 注册（journal 推送 run.created，无步骤行 steps=0）
+    // 波0 run 注册（运行日志推送 run.created，无步骤行 steps=0）
     h.pushRunEvents('run-v9', [wf2Event('run-v9', 1, { type: 'run.created' })])
     expect(h.workflowUpdates()).toHaveLength(1)
 

@@ -33,7 +33,7 @@ import {
   setModelConfigService,
 } from "@zhushanwen/subagent-core";
 import { IDENTITY_CUSTOM_TYPE, type SubagentIdentityData } from "@zhushanwen/subagent-core";
-import { startEngineJournalGcTimer } from "@zhushanwen/subagent-core";
+import { startEngineArtifactGcTimer } from "@zhushanwen/subagent-core";
 // [W1 / D5] session_start 兜底触发点的统一保留维护回合：入口 + 目录锚——子代理域 =
 // getSubagentRecordsDir（分区键 mainSessionId，布局单源在 core）；run 域清理随旧
 // 子代理形态退役（orphan-run-reap 对账段随 [cleanup-legacy] 一并拆除）。
@@ -41,9 +41,9 @@ import { runRetentionMaintenanceSweep } from "@zhushanwen/subagent-core";
 import { getSubagentRecordsDir } from "@zhushanwen/subagent-core";
 import { resolvePiWorkflowRunsDir } from "@zhushanwen/subagent-core";
 // [branch-sandbox-resume B7②] 树导航门的折叠事实单源（workflow2 barrel：
-// listNewFormatRunIds 只认新格式且排除 .record.jsonl；readJournalEvents+reduce
+// listNewFormatRunIds 只认新格式且排除 .record.jsonl；readRunLogEvents+reduce
 // 与引擎/读侧同一折叠）。
-import { listNewFormatRunIds, readJournalEvents, reduce } from "@zhushanwen/subagent-core/workflow2";
+import { listNewFormatRunIds, readRunLogEvents, reduce } from "@zhushanwen/subagent-core/workflow2";
 import { ENV_MAIN_SESSION_ID } from "@zhushanwen/subagent-core";
 import {
   getSubagentService,
@@ -416,7 +416,7 @@ export function setupChildProcessLifecycle(pi: ExtensionAPI): void {
 
 /**
  * 随迁块 4 的进程级维护三连（各 try-catch「失败记日志不阻断」，设计 §3.4）：
- * 引擎 journal TTL 回收 / ADR-035 manifest tmp 恢复 / ADR-035 worktree reaper 扫描。
+ * 引擎运行日志 TTL 回收 / ADR-035 manifest tmp 恢复 / ADR-035 worktree reaper 扫描。
  * （[modeless 波5] 原 [E1] sync 批崩溃恢复接线已摘除；[collect 退役] core 侧
  * recoverSyncCollectBatch 方法本体已删——sync 批机制不存在，无恢复侧可接线。）
  */
@@ -427,16 +427,16 @@ async function runProcessLevelMaintenance(
   deps: SessionLifecycleDeps,
 ): Promise<void> {
   try {
-    // 引擎 journal TTL 回收（30 天 mtime）+ worktree .patch 孤儿清扫（同 TTL，仅
+    // 引擎运行日志 TTL 回收（30 天 mtime）+ worktree .patch 孤儿清扫（同 TTL，仅
     // *.patch 两层枚举——按 branch 命名无会话锚，级联引用并集无锚可达，唯一 mtime
     // 兜底通道）属进程级维护——oncePerProcess 检查防双跑（u-audit-fix）。接线即扫
     // 一次 + 24h 定时复扫（unref 不 hold 进程退出，对齐 main 侧 log-retention 形态）。
     // 子代理会话文件（*.jsonl / sidecar / manifest / *.events）不在本维护面——回收归
     // 删主会话级联（runtime session-content-cascade，2026-10-12 裁决）。
-    oncePerProcess("subagent-workflow:engine-journal-gc", () =>
-      startEngineJournalGcTimer());
+    oncePerProcess("subagent-workflow:engine-artifact-gc", () =>
+      startEngineArtifactGcTimer());
   } catch (err) {
-    logger.warn("[subagents] engine journal gc failed", {
+    logger.warn("[subagents] engine event log gc failed", {
       reason: toErrorMessage(err),
     });
   }
@@ -548,10 +548,10 @@ async function collectRunningWorkflowRunIds(mainSessionId: string): Promise<stri
   const running: string[] = [];
   for (const runId of listNewFormatRunIds(runsDir)) {
     try {
-      const view = reduce(readJournalEvents(path.join(runsDir, `${runId}.jsonl`)));
+      const view = reduce(readRunLogEvents(path.join(runsDir, `${runId}.jsonl`)));
       if (view.lifecycle === "running") running.push(runId);
     } catch (err) {
-      logger.warn("[subagent-workflow] tree gate skipped unreadable workflow journal", {
+      logger.warn("[subagent-workflow] tree gate skipped unreadable workflow run log", {
         detail: { runId, reason: err instanceof Error ? err.message : String(err) },
       });
     }

@@ -1,5 +1,5 @@
 /**
- * markdown-export 单测：`s` 导出契约（api.md 面板节——仅 journal 可证明内容）。
+ * markdown-export 单测：`s` 导出契约（api.md 面板节——仅运行日志可证明内容）。
  * 断言面：身份/lifecycle/outcome/起止/usage、逐 phase/step、seq 混排日志、
  * 脱敏（secret → ***REDACTED***）、无 Budget / 无 Prompt 段 / 无 toolCalls 虚构。
  */
@@ -98,7 +98,7 @@ describe("buildTraceMarkdown", () => {
 		expect(markdown).not.toContain("sk-probe12345678");
 		expect(markdown).toContain("***REDACTED***");
 		expect(markdown).not.toContain("github_pat_0123456789abcdef");
-		// args 不进导出（非 journal 可证回显面内容）。
+		// args 不进导出（非运行日志可证回显面内容）。
 		expect(markdown).not.toContain("should-not-leak-args");
 	});
 

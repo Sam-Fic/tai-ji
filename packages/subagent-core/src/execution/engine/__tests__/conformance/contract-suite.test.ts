@@ -221,7 +221,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`conformance C1：probe 形状（协
 // contract.read-degradation.test.ts —— conformance C5（read 降级链）：不 throw、
 // 坏 handle → 结构化降级（outcome-only）非崩溃。
 //
-// [引擎 journal 退役] 原②级 journal 重放与落盘形态用例已删；read 降级链收敛为
+// [引擎运行日志退役] 原②级运行日志重放与落盘形态用例已删；read 降级链收敛为
 // ①协议 read → outcome-only。core 协议层断言 = read 帧往返 + 错误帧结构化
 // （EngineSdkError，不裸 throw 崩宿主）。
 

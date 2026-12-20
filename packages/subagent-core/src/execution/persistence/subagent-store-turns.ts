@@ -30,22 +30,22 @@ import { getLogger } from "../../core/logger.ts";
 // [u2 reducer 单源 deep import] appendErrorFact = 回合失败事实写入记录单点（errors 只追加
 // + lastError 派生刷新）——u3 把失败回合 settlement 收编进本通道（原直写 rec.lastError
 // 绕过数组的写点删除，双写漂移防线）。
-import { appendErrorFact } from "@zhushanwen/subagent-engine-sdk/journal-replay";
+import { appendErrorFact } from "@zhushanwen/subagent-engine-sdk/agent-event-reducer";
 import type { FailureCause } from "@zhushanwen/subagent-engine-sdk";
 
 import { updateFromEvent } from "./subagent-execution.ts";
 import { zcodeAnchorBasePath } from "./state-marker.ts";
 import { persistSettleSnapshot } from "./subagent-store-terminal.ts";
-import { summarizeResultForJournal } from "./subagent-entry-write.ts";
+import { summarizeResultForRunLog } from "./subagent-entry-write.ts";
 import { zcodeRefOf } from "./subagent-store-rebuild.ts";
 // [W1 / U2a] 事件文件写侧接线层（fold 缓存 + 写点幂等判定 + 落盘编排）的依赖范围：
 // u0 契约层原语（词表/fold/seq 单源）+ terminal 轴载荷构造 + manifest 落盘写侧。
 import * as fs from "node:fs";
 
 import { SUBAGENT_RECORD_CUSTOM_TYPE } from "./subagent-entry.ts";
-// [event-push-channel W-P1] journal 落盘事件出口：落盘提交点把新事件推给壳层
+// [event-push-channel W-P1] 运行日志落盘事件出口：落盘提交点把新事件推给壳层
 // reporter（select marker 通道带回执推送 runtime 派生视图）。
-import { notifyJournalAppended } from "./journal-notify.ts";
+import { notifyLogAppended } from "./log-notify.ts";
 import {
   abandonedTurnMarkToDiskMark,
   INITIAL_RECORD_EVENT_FOLD_STATE,
@@ -109,11 +109,11 @@ export interface TurnsCtx {
   /**
    * [W1 / D3 表行 3/4] 子代理事件追加注入位（startTurn 的
    * subagent-turn-started 事件 / settleTurn 的 subagent-turn-ended 事件——子代理回合
-   * 粒度事件进 journal 是 D5 增量裁决：`.state` sidecar 已退场，回合结束终局只由
+   * 粒度事件进运行日志是 D5 增量裁决：`.state` sidecar 已退场，回合结束终局只由
    * 事件承载，不进则事实源缺回合终局一档）。幂等/落盘收在被调侧（容器
-   * appendJournal 单点）。
+   * appendRunLog 单点）。
    */
-  appendJournalEvent: (record: SubagentState, input: SubagentEventInput) => void;
+  appendRunLogEvent: (record: SubagentState, input: SubagentEventInput) => void;
   notifyChange: () => void;
 }
 
@@ -211,7 +211,7 @@ export function startTurnImpl(id: string, ctx: TurnsCtx): boolean {
   rec.error = undefined;
   // [W1 / D3 表行 3] subagent-turn-started 事件（resumeTurn / reopen 后续回合——首回合经
   // created 隐含，续回合显式写入；round = 将要跑的回合计数）。
-  ctx.appendJournalEvent(rec, {
+  ctx.appendRunLogEvent(rec, {
     type: "subagent-turn-started",
     ts: Date.now(),
     turn: rec.turnIndex ?? 0,
@@ -275,7 +275,7 @@ export function startTurnImpl(id: string, ctx: TurnsCtx): boolean {
  * 收尾），非异常不告警——旧 "(no output this round)" 占位制造随本语义废除）；
  * 失败回合 = 前值保真 ?? 失败摘要 + 失败事实写入记录（[u3 收编 u2 移交] 经 SDK
  * appendErrorFact 单点通道——errors 只追加 + lastError 派生刷新，不再直写
- * rec.lastError 绕过数组）。返回 nextResult（调用方写入 rec.result 并供 journal
+ * rec.lastError 绕过数组）。返回 nextResult（调用方写入 rec.result 并供运行日志
  * 摘要锚消费）。
  */
 function settleTurnResult(rec: SubagentState, outcome: SubagentTurnSettlementOutcome): string | undefined {
@@ -387,9 +387,9 @@ function turnFactsOf(
  * 字段 engineStopReason/failure/promptDisposition/usage/retryAttempts/observations
  * 并行产出，§3.4）+ 回合统计快照 + result 摘要锚 + 失败原因原文；`.state` sidecar 已
  * 退场，本事件是回合落定的唯一承载。
- * 摘要锚与 subagent-settled 同款截断（summarizeResultForJournal 单源）——承接 v1 回合结束
+ * 摘要锚与 subagent-settled 同款截断（summarizeResultForRunLog 单源）——承接 v1 回合结束
  * result 显示信号（U8b），本回合 rec.result 已在②定稿。error 原文锚（W1 终态同步
- * F2-2 裁决）：失败回合承载 outcome.reason——v1 rec.error 显示信号的 journal 承接；
+ * F2-2 裁决）：失败回合承载 outcome.reason——v1 rec.error 显示信号的运行日志承接；
  * 成功回合缺席。「回合开始清残留死因」的派生视图侧语义由供源分流保证（turn-started 后
  * lastEvent 非 turn-ended，本值不透传）。
  */
@@ -422,7 +422,7 @@ function buildTurnEndedEvent(
     ...(outcome.stderrTeePath !== undefined ? { stderrTeePath: outcome.stderrTeePath } : {}),
     turns: rec.turnCount,
     totalTokens: rec.totalTokens,
-    resultSummary: summarizeResultForJournal(nextResult),
+    resultSummary: summarizeResultForRunLog(nextResult),
     error: outcome.kind === "failed" ? outcome.reason : undefined,
     // [bound 事件退役 2026-12-20] 晚知锚字段并入回合落定事件：fork 运行中发现 /
     // zcode 回合末回填的 sessionFile / engine / engineHandle 随本事件落盘
@@ -502,7 +502,7 @@ export function settleTurnImpl(id: string, outcome: SubagentTurnSettlementOutcom
   // 不再落 v1 快照 entry，只做锚定派生视图物化（manifest 落盘）；事件面锚字段随
   // 下方 turn-ended 事件落盘（bound 事件已退役）。
   ctx.reportSessionTransition(rec);
-  ctx.appendJournalEvent(rec, buildTurnEndedEvent(rec, rec.stopReason, rec.result, outcome, settledAt));
+  ctx.appendRunLogEvent(rec, buildTurnEndedEvent(rec, rec.stopReason, rec.result, outcome, settledAt));
   // ⑫ [B2] 回合结束 manifest 派生视图（session-reader manifest 直读主路径的数据源）：
   // 回合结束 record 留内存 idle（U4 翻边），不经任何终态/回收写点——缺本写则 records/
   // 目录长期缺席该子代理，外部直读只能落 entry 慢兜底。写的是派生视图（缓存性质，
@@ -545,7 +545,7 @@ export function settleTurnImpl(id: string, outcome: SubagentTurnSettlementOutcom
 const faceLogger = getLogger("subagents");
 
 export class SubagentEventsWriteFace {
-  private readonly journal: SubagentEventStream;
+  private readonly runLog: SubagentEventStream;
   /** id → fold 当前态（写点幂等判定与 append 增量推进的单点状态；dispose/resume
    *  由容器调 resetFoldCache 重置——事件文件可能已被外部/清理通道改变）。 */
   private readonly foldCache = new Map<string, SubagentEventFoldState>();
@@ -569,12 +569,12 @@ export class SubagentEventsWriteFace {
      *  字面只留 subagent-store.ts（R1 豁免清单），本文件不 import 写函数。 */
     private readonly materializeBoundManifest: (record: SubagentState) => void,
   ) {
-    this.journal = createSubagentEventStream(this.getRecordsDir);
+    this.runLog = createSubagentEventStream(this.getRecordsDir);
   }
 
   // ── fold 读侧 ─────────────────────────────────────────────
 
-  /** 同步 fold（缓存 miss → 文件全量装载；文件缺 ENOENT = 空 journal 态）。 */
+  /** 同步 fold（缓存 miss → 文件全量装载；文件缺 ENOENT = 空运行日志态）。 */
   foldOf(id: string): SubagentEventFoldState {
     const hit = this.foldCache.get(id);
     if (hit !== undefined) return hit;
@@ -583,7 +583,7 @@ export class SubagentEventsWriteFace {
       content = fs.readFileSync(subagentEventsPath(this.getRecordsDir(), id), "utf8");
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-        faceLogger.warn("[subagents] record event journal read failed (treated as empty)", { detail: { id, error: err instanceof Error ? err.message : String(err) } });
+        faceLogger.warn("[subagents] record event run log read failed (treated as empty)", { detail: { id, error: err instanceof Error ? err.message : String(err) } });
       }
       this.foldCache.set(id, INITIAL_RECORD_EVENT_FOLD_STATE);
       return INITIAL_RECORD_EVENT_FOLD_STATE;
@@ -611,16 +611,16 @@ export class SubagentEventsWriteFace {
    * （身份与锚点）。幂等：事件文件已有创建事件（resume / 重启后重注册）时跳过
    * 两面——事件文件是「已注册」的判定权威。
    * [U5] 首事件 = 身份写入，不经 appendEvent（其 .catch 只 log 不 rethrow = 过程面
-   * 「可丢」语义）——直写 journal，失败原样抛出：首事件落盘失败 = 子代理身份未立，
+   * 「可丢」语义）——直写运行日志，失败原样抛出：首事件落盘失败 = 子代理身份未立，
    * 上层（register → createRegisteredRecord → 派发链）必须响亮失败（零内存登记、
    * 零引擎 spawn），不可静默降级为「内存有 / 磁盘无」。落盘成功后才推进派生面
    * （推送 / foldCache / v2 entry——失败路径零推进，缓存不得持有幽灵事件）。
    */
   async syncCreation(record: SubagentState): Promise<void> {
     if (this.foldOf(record.id).identity !== undefined) return;
-    const full = await this.journal.append(record.id, buildCreatedEventPayload(record));
+    const full = await this.runLog.append(record.id, buildCreatedEventPayload(record));
     // [event-push-channel W-P1] 落盘提交点推送（与 appendEvent 的 then 段同语义）。
-    notifyJournalAppended("record", record.id, [full]);
+    notifyLogAppended("record", record.id, [full]);
     this.foldCache.set(record.id, applySubagentEvent(this.foldOf(record.id), full));
     this.appendEntry(SUBAGENT_RECORD_CUSTOM_TYPE, toRegisteredEntryData(record));
   }
@@ -654,7 +654,7 @@ export class SubagentEventsWriteFace {
    * 幂等：fold 已 settled 即跳过两面（archive 真终局在 settleSession 之后的重复
    * 终局写点不再追加）。
    */
-  settleViaJournal(record: SubagentState, endedAt: number): void {
+  settleViaRunLog(record: SubagentState, endedAt: number): void {
     if (this.foldOf(record.id).settled !== undefined) return;
     this.appendEvent(record.id, buildSettledEventPayload(record, endedAt));
     this.appendEntry(SUBAGENT_RECORD_CUSTOM_TYPE, toSettledEntryData(settledEntrySourceOf(record), endedAt));
@@ -662,7 +662,7 @@ export class SubagentEventsWriteFace {
 
   /** 通用事件追加注入位（turn-started / turn-ended / reopened / 收编 settled——
    *  轴文件 ctx 注入与容器收编入口共用；幂等判定由调用方先行）。 */
-  appendJournal(id: string, input: SubagentEventInput): void {
+  appendRunLog(id: string, input: SubagentEventInput): void {
     this.appendEvent(id, input);
   }
 
@@ -681,13 +681,13 @@ export class SubagentEventsWriteFace {
     const cur = this.foldOf(id);
     const predicted = { ...input, seq: cur.lastSeq + 1 } as SubagentEvent;
     this.foldCache.set(id, applySubagentEvent(cur, predicted));
-    return this.journal
+    return this.runLog
       .append(id, input)
       .then((full) => {
         // [event-push-channel W-P1] 落盘提交点推送：推送语义与事实源同点（推的就是
         // 刚落盘的行）。fire-and-forget（出口回调内部自行合并缓冲），失败不反噬落盘
         // 主链——完整性由消费方 seq 缺口补读收敛。
-        notifyJournalAppended("record", id, [full]);
+        notifyLogAppended("record", id, [full]);
         const now = this.foldCache.get(id);
         if (now === undefined || full.seq <= now.lastSeq) return; // 并发清理 / 缓存已含或已领先（连续 append 正常态）
         if (full.seq > now.lastSeq + 1) {
@@ -699,7 +699,7 @@ export class SubagentEventsWriteFace {
       .catch((err: unknown) => {
         this.foldCache.delete(id);
         faceLogger.error(
-          `[subagents] record event journal append failed (id=${id}, type=${String(input.type)}) — fact source write lost: ${err instanceof Error ? err.message : String(err)}`,
+          `[subagents] record event run log append failed (id=${id}, type=${String(input.type)}) — fact source write lost: ${err instanceof Error ? err.message : String(err)}`,
         );
       });
   }

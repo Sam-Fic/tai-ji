@@ -191,7 +191,7 @@ describe("常量镜像自洽", () => {
     expect(new Set(ENGINE_ENV_L0_INFRA_KEYS).size).toBe(ENGINE_ENV_L0_INFRA_KEYS.length);
   });
 
-  it("SHARED_POOL_KEY 值锚定 'shared'（存量 journal 落盘路径分段，L3 收编后改名不改值）", () => {
+  it("SHARED_POOL_KEY 值锚定 'shared'（存量运行日志落盘路径分段，L3 收编后改名不改值）", () => {
     expect(SHARED_POOL_KEY).toBe("shared");
   });
 

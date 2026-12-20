@@ -773,7 +773,7 @@ describe("doFinalizeRecord — manifest status 透传 (M3 4 态)", () => {
       return sessionFile;
     }
 
-  it("sessionFile 缺失 + 反查命中 → 终态落定写入 journal 记录 + .alive 清理 + 子代理/manifest 回填", async () => {
+  it("sessionFile 缺失 + 反查命中 → 终态落定写入运行日志记录 + .alive 清理 + 子代理/manifest 回填", async () => {
       const sessionFile = writeSessionFileWithIdentity("20260901T12000000_ps9.jsonl", "rec-ps9");
       // 预写 .alive 残留（模拟 running 期崩溃恢复窗口的 marker）
       fs.writeFileSync(
@@ -846,7 +846,7 @@ describe("doFinalizeRecord — manifest status 透传 (M3 4 态)", () => {
 
       await doFinalizeRecord(makeDeps(), record, makeMinimalResult(), "closed", "cancelled");
 
-      // subagent-settled 事件写入 journal 记录且内容为终态落定（字段逐项断言，不用 objectContaining
+      // subagent-settled 事件写入运行日志记录且内容为终态落定（字段逐项断言，不用 objectContaining
       // 放宽——重建链路靠这些字段还原）
       const marker = lastSettledEvent(tmpDir, "rec-wire-cancelled");
       expect(marker).toBeDefined();
@@ -867,7 +867,7 @@ describe("doFinalizeRecord — manifest status 透传 (M3 4 态)", () => {
 
         await doFinalizeRecord(makeDeps(), record, makeMinimalResult(), "closed", reason);
 
-        // 终态落定写入 journal 记录且 reason = 真实关因（磁盘重建用它还原 closedReason，
+        // 终态落定写入运行日志记录且 reason = 真实关因（磁盘重建用它还原 closedReason，
         // 不再一律硬编码 gc）
         expect(lastSettledEvent(tmpDir, `rec-wire-${reason}`)?.stopReason).toBe(reason);
         // 兼容期旧名不再被写
@@ -2506,7 +2506,7 @@ afterEach(() => {
   });
 });
 
-// ── ⑤ settleOut 副作用矩阵（写权声明 + 收尾写入 journal 记录写侧）──────────
+// ── ⑤ settleOut 副作用矩阵（写权声明 + 收尾写入运行日志记录写侧）──────────
 
 describe("settleOut 副作用矩阵", () => {
 beforeEach(() => {
@@ -3182,7 +3182,7 @@ afterEach(() => {
     });
     updateFromEvent(rec, { type: "turn_end" });
     rec.turnIndex = 1;
-    // 回合开始写入 journal 记录（round-started 事件携带 round=1——[② 读侧换源] 后重建 round 的折叠源）。
+    // 回合开始写入运行日志记录（round-started 事件携带 round=1——[② 读侧换源] 后重建 round 的折叠源）。
     storeA.startTurn("bg-1");
     expect(storeA.settleSession(rec, "gc")).toBe(true);
     const memTurns = rec.turnCount;
@@ -3372,7 +3372,7 @@ afterEach(() => {
 
     store.settleOut(rec);
     expect(fs.existsSync(`${base}.alive`)).toBe(false);
-    expect(rec.status).toBe("running"); // 收尾写入 journal 记录不动占用位
+    expect(rec.status).toBe("running"); // 收尾写入运行日志记录不动占用位
   });
 
   it("双锚皆缺（spawn 窗口期）→ markResumed 维持响亮硬拒（现行语义保留）", () => {
@@ -4728,7 +4728,7 @@ describe("[UF-1] subagent-store 据事件流折叠重建（跨重启空内存场
   });
 
   it("[②B] 负缓存击穿：锚回填后 reportSessionTransition 增量维护反查索引（无 binding 写）→ 下次扫描必须可见", async () => {
-    // 时序（生产形态：spawn 未回填 → 首扫负缓存 → 回填写入 journal 记录）：负缓存条目没有 id、
+    // 时序（生产形态：spawn 未回填 → 首扫负缓存 → 回填写入运行日志记录）：负缓存条目没有 id、
     // 不能按 `<id>.events` 取戳，jsonl/binding 戳全不变——若无事件侧反查，回填后的
     // 子代理在磁盘扫描层永久不可见（列表侧有内存源遮蔽，archive 除名后即暴露）。
     const file = writePlainChildSession(sessionsDir);
@@ -5867,7 +5867,7 @@ describe("SubagentService", () => {
     // 让 pending-notifications 清理 registry entry，避免两侧状态不一致。
     // 此组验证该 emit 路径。
 
-    it("T-NFR-8: dispose 时每个 running 子代理都 emit pending:unregister(reason=completed)（[U5] 编排性关闭=收尾写入 journal 记录）", async () => {
+    it("T-NFR-8: dispose 时每个 running 子代理都 emit pending:unregister(reason=completed)（[U5] 编排性关闭=收尾写入运行日志记录）", async () => {
       const { service, pi } = makeReadyServiceWithPi();
       await injectRunningBackground(service, "bg-dispose-1");
       await injectRunningBackground(service, "bg-dispose-2");
@@ -5876,7 +5876,7 @@ describe("SubagentService", () => {
       service.dispose();
 
       // 每个 running 子代理都 emit 了 pending:unregister（[U5] reason=completed——
-      // 收尾点补发注销，承接原 emitUnregister 语义挂载收尾写入 journal 记录原语）
+      // 收尾点补发注销，承接原 emitUnregister 语义挂载收尾写入运行日志记录原语）
       expect(pi.events.emit).toHaveBeenCalledWith(
         "pending:unregister",
         expect.objectContaining({ id: "bg-dispose-1", reason: "completed" }),
@@ -6645,7 +6645,7 @@ describe("[v4 A-5 / P7] getRecordForAction 直接父校验", () => {
 //
 // [subagent-model-switch §7.2 目标 5 壳接线] SubagentService.setModel 装配段的
 // 行为测试：deps 闭包走真实通道（ModelConfigService 透传 / store.markModelOverride
-// 写入 journal 记录原语 / chatRounds.resolveEnginePortForSwitch 引擎路由转发）。编排本体
+// 写入运行日志记录原语 / chatRounds.resolveEnginePortForSwitch 引擎路由转发）。编排本体
 // （model-switch.ts 纯函数）的分型处置表已由 model-switch.test.ts 全量覆盖，本文件
 // 只锚壳装配——两文件互补，不重复证明。
 //
@@ -6735,14 +6735,14 @@ describe("SubagentService.setModel 壳接线（§7.2 目标 5）", () => {
     return record;
   }
 
-  it("无活进程 → 纯记录路径：store 写入 journal 记录原语写 record.modelOverride + 已记录型应答（不携带档位）", async () => {
+  it("无活进程 → 纯记录路径：store 写入运行日志记录原语写 record.modelOverride + 已记录型应答（不携带档位）", async () => {
     const record = await makeRecord("sa-shell-switch-1");
     const reply = await service.setModel({ domain: "chat", record }, TARGET_MODEL);
     expect(reply).toEqual({
       scope: "chat",
       reply: { kind: "recorded", notice: "已记录，下次执行生效。" },
     });
-    // 写入 journal 记录原语真实生效（内存子代理字段；盖章值 model 不变量 5 不触碰）
+    // 写入运行日志记录原语真实生效（内存子代理字段；盖章值 model 不变量 5 不触碰）
     expect(record.modelOverride?.ref).toEqual({ provider: "zai-coding-cn", modelId: "glm-5.3-flash" });
     expect(record.model).toBe("zai-coding-cn/glm-5.3");
   });
@@ -7084,7 +7084,7 @@ afterEach(() => {
   beforeEach(() => {
     vi.clearAllMocks();
     agentDir = makeTmpAgentDir();
-    // journal/子代理落盘隔离（测试红线：不触真实数据目录）。initSession 的通知
+    // 运行日志/子代理落盘隔离（测试红线：不触真实数据目录）。initSession 的通知
     // 对账会补投子代理树内的收尾 idle 子代理——数据目录跨用例共享时前一用例的
     // 子代理会被补投进本用例的 pi 计数（对账判据覆盖回合结束收尾形态后暴露的隔离未结清债权）。
     process.env.TAIJI_AGENT_DATA_DIR = path.join(agentDir, "engine-data");
@@ -7187,7 +7187,7 @@ afterEach(() => {
   beforeEach(() => {
     _resetCoreSpawnedChildrenMirrorForTest();
     agentDir = makeTmpAgentDir();
-    // journal/子代理落盘隔离（同 [N2] describe 先例——initSession 对账读子代理树）。
+    // 运行日志/子代理落盘隔离（同 [N2] describe 先例——initSession 对账读子代理树）。
     process.env.TAIJI_AGENT_DATA_DIR = path.join(agentDir, "engine-data");
     const modelService = new ModelConfigService({ agentDir, cwd: agentDir });
     modelService.initModel({

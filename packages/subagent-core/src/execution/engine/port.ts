@@ -9,7 +9,7 @@
 //   - [R4 已实施 2026-08-30] EngineRunContext.onHandleReady——运行中句柄回填通道
 //     （同设计 §3.4 不变量 3：sessionRef 在 create 应答后经本回调送达编排层）。
 //     [池抽象降级 2026-09-13] 原 EngineRunContext.poolKey 字段与 onPoolResolved 回调已删
-//     （两引擎无池化实现，journal 固定落 engines/<id>/shared/，历史头部叙述见 git）。
+//     （两引擎无池化实现，运行日志固定落 engines/<id>/shared/，历史头部叙述见 git）。
 //     [handleReady 退役] onHandleReady 已删除：pi 由宿主派发即生成 sessionFile（ctx.sessionFile
 //     → --session 显式路径）；zcode 锚经 run 应答 handle.data.sessionRef 在回合末回填。
 //   - [u-h2 已实施 2026-09-05] EnginePort.validateModel?()——派发同步期 model 校验侧
@@ -64,11 +64,11 @@ import type {
  * server 实现（未来 driver host）时接口不动。
  */
 export interface EngineRunContext {
-  /** = record.id（`sa-<uuid>`，生产源 subagent-access.ts 的 sa-${crypto.randomUUID()}）——journal 文件名。 */
+  /** = record.id（`sa-<uuid>`，生产源 subagent-access.ts 的 sa-${crypto.randomUUID()}）——运行日志文件名。 */
   subagentId: string;
   /** abort 分级入口（D1：引擎原生中断 → 公共杀链兜底）。 */
   signal?: AbortSignal;
-  /** 事件流出口（host 消费后统一落 journal，D6 第②级）。 */
+  /** 事件流出口（host 消费后统一落运行日志，D6 第②级）。 */
   onEvent?: (event: AgentEvent) => void;
   /**
    * model 解析第三层兜底（现有 D-008 语义不变）——**pi 链路专属兜底**：经
@@ -193,7 +193,7 @@ export interface EnginePort {
    *  续聊回合同走本方法（resume 锚点经 ctx.resume 携带，[H1 U6] interact 面退役）。 */
   run(task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult>;
 
-  /** D6 三级降级链：①引擎原生读取 → ②宿主 event journal（P2）→ ③outcome-only。 */
+  /** D6 三级降级链：①引擎原生读取 → ②宿主 event 运行日志（P2）→ ③outcome-only。 */
   read(handle: EngineHandle): Promise<SessionView>;
 
   /**

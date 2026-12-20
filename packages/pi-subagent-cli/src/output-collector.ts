@@ -4,7 +4,7 @@
 //
 // 差异（协议化裁决，deviations 登记）：core 版从 SubagentState 派生
 // （getFullText/getAllToolCalls/getTotalUsage）；本包的累积器是 SDK
-// journal-replay 的 ReplayRecordView（同一 reducer 的 SDK 下沉副本）——
+// agent-event-reducer 的 ReplayRecordView（同一 reducer 的 SDK 下沉副本）——
 // 派生逻辑在本文件内自持等价实现（turns 聚合），AgentResult 域类型改 SDK
 // AgentOutcome 的载荷子集。失败分诊词表与三态归因逐字保留（产出侧单点）。
 
@@ -440,7 +440,7 @@ export interface CollectResultArgs {
 /** structured-output tool 名（与 structured-output 扩展 TOOL_NAME 一致）。 */
 const STRUCTURED_OUTPUT_TOOL = "structured_output";
 /**
- * 旧名（连字符，工具命名规范改下划线前的注册名）。识别旧 run 的 session/journal
+ * 旧名（连字符，工具命名规范改下划线前的注册名）。识别旧 run 的 session/运行日志
  * 重放记录（resume / 结果补收路径读到的 toolCall.toolName 是旧名）——只用于
  * 读侧兼容识别，不再有任何新产出去写这个值。
  */

@@ -13,7 +13,7 @@
 //   成员承载反查（批首 collectKey 键集 ∪ 条目 id）；③(b) 死亡新闻对排除（同
 //   (label, reason∈{exited,deleted}) 已送达——跨 label 不误伤）；④ 域过滤（四域
 //   混装互斥排除）；补投形态（骨架简报：label/status 两事实入文、不含 sessionId、
-//   fulfills=0——D8⑤/R-1 锁）；幂等收敛（补投受理后 journal 承载抵消）；死亡槽
+//   fulfills=0——D8⑤/R-1 锁）；幂等收敛（补投受理后投递日志承载抵消）；死亡槽
 //   内存态缺席不阻断补投（判据不读死亡槽——SC10 登记）。
 
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -164,7 +164,7 @@ describe("四项读取规则② 静默注销类排除（unregister reason 原词
 
 // ── 四项读取规则③：三类「无独立主路径投递」形态排除 ──
 
-describe("四项读取规则③(a) 合批非首成员排除（承载反查：journal id ∪ collectKey 键集）", () => {
+describe("四项读取规则③(a) 合批非首成员排除（承载反查：投递日志 id ∪ collectKey 键集）", () => {
 	it("批首成功受理形态：成员键被批首条目 collectKey 承载 → 成员零补投；批首自身有条目 id → 整批零补投", () => {
 		const submit = vi.fn(() => true);
 		const result = runNotifyReconcileMaintenance(
@@ -199,7 +199,7 @@ describe("四项读取规则③(a) 合批非首成员排除（承载反查：jou
 		expect(result.redelivered).toEqual(["sm-head", "sm-member"]);
 	});
 
-	// collectJournaledDeliveryIds 行为锁（collectKey 展开 / ack 并入 / 畸形跳过）
+	// collectDeliveryLoggedIds 行为锁（collectKey 展开 / ack 并入 / 畸形跳过）
 	// 已随判据链收编迁 @zhushanwen/pi-delivery-port reconcile-judgement.test.ts
 	// 单点锁定；域侧经编排用例（批首承载反查）覆盖组合行为。
 });
@@ -292,7 +292,7 @@ describe("对账幂等与补投出口", () => {
 		const entriesAfter = [...entries, outboxEntry("sm-1")];
 		const second = runNotifyReconcileMaintenance(makeDeps(entriesAfter, vi.fn(() => true)));
 		expect(second.redelivered).toEqual([]);
-		expect(second.skippedJournaled).toEqual(["sm-1"]);
+		expect(second.skippedDeliveryLogged).toEqual(["sm-1"]);
 	});
 
 	it("送达痕迹抵消（details.notifyId / details.deliveryId 双通道）", () => {
@@ -367,10 +367,10 @@ describe("死亡槽 (sessionId, deathSeq) 内存态缺席不阻断补投", () =>
 
 // ── A1 产品缺陷修复回归（域侧同构）：判据事实源磁盘化 ──
 // 缺陷链（与 bash 域范本同构，范本 = base-tool-enhance pending-reconcile.test.ts
-// 「disk-fact journal source」describe）：pi SessionManager._appendEntry 先
+// 「disk-fact 投递日志 source」describe）：pi SessionManager._appendEntry 先
 // fileEntries.push 后 _persist、persist 失败（真机注入形态 = session JSONL
 // chmod 0444，EACCES 挡写不挡读）无回滚 → 幽灵内存 entry（内存账在册、JSONL 无
-// 行）；判据曾消费 getEntries() 内存账 → delivered/journaled 误真 → 补投静默失效。
+// 行）；判据曾消费 getEntries() 内存账 → delivered/deliveryLogged 误真 → 补投静默失效。
 // 修复后事实源 = session JSONL 落盘条目（deps.sessionFile，index.ts 经
 // getSessionFile() 传入）。单测模拟形态 = 内存 entries 与磁盘文件不一致（幽灵态
 // 的定义特征），与真机 chmod 注入同族（同是「内存有、盘上无」的产物）。
@@ -400,7 +400,7 @@ describe("判据事实源磁盘化（幽灵内存 entry 回归，A1 域侧同构
 			sessionFile: SESSION_FILE,
 			submitNotify: submit,
 		});
-		// 幽灵 journaled 不再误真：补投放行（内存账口径曾沿幽灵态静默吞补投）
+		// 幽灵 deliveryLogged 不再误真：补投放行（内存账口径曾沿幽灵态静默吞补投）
 		expect(result.redelivered).toEqual(["sm-1"]);
 		expect(submit).toHaveBeenCalledTimes(1);
 	});
@@ -422,7 +422,7 @@ describe("判据事实源磁盘化（幽灵内存 entry 回归，A1 域侧同构
 		expect(result.redelivered).toEqual(["sm-1"]);
 	});
 
-	it("outbox entry 在盘上 → 零补投（journaled 读盘正命中，磁盘事实正向抵消）", () => {
+	it("outbox entry 在盘上 → 零补投（deliveryLogged 读盘正命中，磁盘事实正向抵消）", () => {
 		// entries 形态 = 重启后内存账从盘重建的一致形态（内存账 ⊇ 盘上条目是运行时
 		// 构造性前提——人工构造「内存空、盘上有」会撞内存预检短路早退，非真实形态）
 		const diskAndMemory = [registerEntry("sm-1"), unregisterEntry("sm-1", "completed"), outboxEntry("sm-1")];
@@ -435,7 +435,7 @@ describe("判据事实源磁盘化（幽灵内存 entry 回归，A1 域侧同构
 			submitNotify: submit,
 		});
 		expect(result.redelivered).toEqual([]);
-		expect(result.skippedJournaled).toEqual(["sm-1"]);
+		expect(result.skippedDeliveryLogged).toEqual(["sm-1"]);
 		expect(submit).not.toHaveBeenCalled();
 	});
 
@@ -466,7 +466,7 @@ describe("判据事实源磁盘化（幽灵内存 entry 回归，A1 域侧同构
 		});
 		// no-persist 形态 _persist no-op 恒成功：内存 outbox = 真受理 → 不补投
 		expect(result.redelivered).toEqual([]);
-		expect(result.skippedJournaled).toEqual(["sm-1"]);
+		expect(result.skippedDeliveryLogged).toEqual(["sm-1"]);
 		expect(loggerMock.warn).toHaveBeenCalledWith(
 			expect.stringContaining("fell back to in-memory entries"),
 			expect.anything(),

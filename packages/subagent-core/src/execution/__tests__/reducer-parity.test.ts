@@ -2,15 +2,15 @@
 //
 // [subagent-observability §3.3.5] reducer 合一后的等价断言：「子代理事件流 fold ≡
 // 内存单源」。前身是双实现对拍（core subagent-execution.updateFromEvent vs SDK
-// journal-replay.updateFromEvent 两份逐字副本互为基准）——合一后 updateFromEvent 的
-// 唯一实现在 SDK journal-replay.ts（core 薄委托），「两实现漂移」这一失效模式已构造性
+// agent-event-reducer.updateFromEvent 两份逐字副本互为基准）——合一后 updateFromEvent 的
+// 唯一实现在 SDK agent-event-reducer.ts（core 薄委托），「两实现漂移」这一失效模式已构造性
 // 消除，对拍对象随之转为两条调用路径的等价性：
 //
 //   ① live 路径   = createSubagentState（core 活体容器）+ updateFromEvent 逐事件累积
 //   ② fold 路径   = createReplayRecord（SDK 重放容器）+ SDK updateFromEvent 逐事件 fold
 //
 // ①② 逐字段等价锁「容器形状无关」（SubagentState ⊇ ReplayRecordView 可互换）。
-// [引擎 journal 退役] 原③端到端投影断言（eventsToSessionView ≡ live 投影）随②级
+// [引擎运行日志退役] 原③端到端投影断言（eventsToSessionView ≡ live 投影）随②级
 // 重放链删除；live ≡ reload 的等价保障由 record 域事件流 fold 链（本文件①②）与
 // apply-entry-equivalence 族继续承载。
 //

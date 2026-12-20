@@ -75,7 +75,7 @@ describe("output-collector", () => {
     });
 
     // 旧名（连字符，工具命名规范改下划线前）重放兼容：resume / 结果补收读旧 run 的
-    // session/journal 记录时 toolName 是旧名——读侧双名识别，不误判 never called。
+    // session/运行日志记录时 toolName 是旧名——读侧双名识别，不误判 never called。
     it("recognizes legacy hyphen name 'structured-output' (old-run replay)", () => {
       const calls: ToolCall[] = [
         { toolName: "structured-output", result: { details: { legacy: true } } },
@@ -109,7 +109,7 @@ describe("output-collector", () => {
     });
 
     // [F-1 失败吞没修复] 失败调用（pi 失败路径 details 默认 {}）的 details 不是
-    // schema 校验产出——journal 实锤 tool_end isError=true details={} 曾被当
+    // schema 校验产出——运行日志实锤 tool_end isError=true details={} 曾被当
     // parsedOutput，gate 终止/模型自弃的 run 以 parsedOutput={} 静默 completed。
     it("skips failed structured-output call with details:{} (isError=true) — no parsedOutput", () => {
       const calls: ToolCall[] = [

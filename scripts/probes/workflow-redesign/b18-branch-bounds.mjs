@@ -3,7 +3,7 @@
  * B18 探针 C（声明-only 性能/兼容性边界，判定值 B18_BOUNDS_PASS）。
  *
  * 断言面（acceptance B18 ④⑥）：
- * ① 2,000 步 journal 不产平方边：边数只随静态卡/region/臂规模走，与实例数无关
+ * ① 2,000 步运行日志不产平方边：边数只随静态卡/region/臂规模走，与实例数无关
  *    （1,000 vs 2,000 步派生边数恒等；上界 ≤ 3×(callSites+regions+arms)+C）；
  * ② 首事件只解析一次：extension-protocol workflow-canvas 与 renderer canvas2 零 acorn /
  *    parseCallSiteSkeleton 消费（解析只发生在骨架入口）；首事件解析量级证据（233KB 真实
@@ -12,7 +12,7 @@
  *    非 spill 孪生逐字一致）；
  * ④ 零 frontier / 零运行推断边 / Step 上零新增 startedSeq/settledSeq 推断字段（静态扫描
  *    workflow-canvas + canvas2 + domain types/reduce）；
- * ⑤ journal 事件词表封闭（引擎真机 2,001 步 run 事件类型 ⊆ 9 类，零 branch.*）。
+ * ⑤ 运行日志事件词表封闭（引擎真机 2,001 步 run 事件类型 ⊆ 9 类，零 branch.*）。
  *
  * 运行：node scripts/probes/workflow-redesign/b18-branch-bounds.mjs
  * 通过判据：exit 0 且输出含 B18_BOUNDS_PASS。
@@ -25,10 +25,10 @@ import { performance } from 'node:perf_hooks'
 import {
   registerTsHook,
   makeFakePorts,
-  journalPathOf, readEvents, waitForEvent,
+  runLogPathOf, readEvents, waitForEvent,
   obs, fact, finish,
 } from './b37-lib.mjs'
-import { importProbeModules, JOURNAL_EVENT_TYPES } from './b18-lib.mjs'
+import { importProbeModules, RUN_LOG_EVENT_TYPES } from './b18-lib.mjs'
 
 const repo = join(new URL('.', import.meta.url).pathname, '..', '..', '..')
 // 注释剥离（头注释合法提及被禁词——扫描目标是代码消费面不是注释字面）。
@@ -37,11 +37,11 @@ registerTsHook()
 const M = await importProbeModules()
 const { Workflow2Engine, parseCallSiteSkeleton, deriveWorkflowCanvas, deriveCanvasEdges } = M
 
-// ── ①+⑤ 2,000 步真机 run：不产平方边 + journal 词表封闭 ──────────────────────────
+// ── ①+⑤ 2,000 步真机 run：不产平方边 + 运行日志词表封闭 ──────────────────────────
 const LOOP_SCRIPT = (rounds) => [
   '/* @pi-meta',
   'name: b18-bounds-2000',
-  'description: high-step journal fixture with a declared parallel loop',
+  'description: high-step run log fixture with a declared parallel loop',
   'phases:',
   '  - load',
   'parameters:',
@@ -74,10 +74,10 @@ async function runBounds(rounds, tag) {
     const { ports, dispatchLog } = makeFakePorts({})
     const engine = new Workflow2Engine(ports)
     const started = await engine.startRun({ mainSessionId: `b18-bounds-${tag}`, scriptPath, args: {} })
-    const journalPath = journalPathOf({ dataDir, mainSessionId: `b18-bounds-${tag}` }, started.runId)
-    const settled = await waitForEvent(journalPath, (e) => e.type === 'run.settled', 120000)
-    const events = readEvents(journalPath) ?? []
-    return { tmp, events, settled, dispatchLog, scriptPath, journalPath }
+    const runLogPath = runLogPathOf({ dataDir, mainSessionId: `b18-bounds-${tag}` }, started.runId)
+    const settled = await waitForEvent(runLogPath, (e) => e.type === 'run.settled', 120000)
+    const events = readEvents(runLogPath) ?? []
+    return { tmp, events, settled, dispatchLog, scriptPath, runLogPath }
   } finally {
     if (prev === undefined) delete process.env.TAIJI_AGENT_DATA_DIR
     else process.env.TAIJI_AGENT_DATA_DIR = prev
@@ -88,11 +88,11 @@ const run2k = await runBounds(1000, 'r2k')
 try {
   obs('bounds.2001-dispatches', run2k.dispatchLog.length === 2001, `dispatched=${run2k.dispatchLog.length}`)
   obs('bounds.run-settled', run2k.settled?.outcome === 'done', `outcome=${String(run2k.settled?.outcome)}`)
-  const unknown = [...new Set(run2k.events.map((e) => e.type))].filter((t) => !JOURNAL_EVENT_TYPES.includes(t))
-  obs('bounds.journal-nine-types', unknown.length === 0, `unknown=${JSON.stringify(unknown)} total=${run2k.events.length}`)
-  obs('bounds.journal-zero-branch', run2k.events.every((e) => !String(e.type).startsWith('branch.')), '2,000 步 journal 零 branch.*')
+  const unknown = [...new Set(run2k.events.map((e) => e.type))].filter((t) => !RUN_LOG_EVENT_TYPES.includes(t))
+  obs('bounds.run-log-nine-types', unknown.length === 0, `unknown=${JSON.stringify(unknown)} total=${run2k.events.length}`)
+  obs('bounds.run-log-zero-branch', run2k.events.every((e) => !String(e.type).startsWith('branch.')), '2,000 步运行日志零 branch.*')
 
-  // 派生（journal 折叠 → 画布 → 边）：边数与实例数无关（不产平方边）
+  // 派生（运行日志折叠 → 画布 → 边）：边数与实例数无关（不产平方边）
   const sk = parseCallSiteSkeleton(LOOP_SCRIPT(1000))
   const derive = (events, skeleton) => {
     const { canvas } = deriveCanvasFromEvents(events, skeleton)
@@ -271,9 +271,9 @@ try {
       })
       const engine = new Workflow2Engine(ports)
       const started = await engine.startRun({ mainSessionId: `b18-spill-${tag}`, scriptPath, args: {} })
-      const journalPath = journalPathOf({ dataDir, mainSessionId: `b18-spill-${tag}` }, started.runId)
-      const settled = await waitForEvent(journalPath, (e) => e.type === 'run.settled', 30000)
-      return { tmp, events: readEvents(journalPath) ?? [], settled, scriptPath }
+      const runLogPath = runLogPathOf({ dataDir, mainSessionId: `b18-spill-${tag}` }, started.runId)
+      const settled = await waitForEvent(runLogPath, (e) => e.type === 'run.settled', 30000)
+      return { tmp, events: readEvents(runLogPath) ?? [], settled, scriptPath }
     } finally {
       if (prev === undefined) delete process.env.TAIJI_AGENT_DATA_DIR
       else process.env.TAIJI_AGENT_DATA_DIR = prev
@@ -291,7 +291,7 @@ try {
     const skTwin = parseCallSiteSkeleton(twinScript)
     const regionShape = (sk) => JSON.stringify((sk.branchRegions ?? []).map((r) => [r.label, r.arms.map((a) => [a.armId, a.armSeq, a.callSiteIds])]))
     obs('spill.declaration-derivation-identical', regionShape(skSpill) === regionShape(skTwin) && skSpill.branchRegions.length === 1, `regions=${skSpill.branchRegions.length}`)
-    obs('spill.journal-closed', spillRun.events.every((e) => JOURNAL_EVENT_TYPES.includes(e.type)), `types=${JSON.stringify([...new Set(spillRun.events.map((e) => e.type))])}`)
+    obs('spill.run-log-closed', spillRun.events.every((e) => RUN_LOG_EVENT_TYPES.includes(e.type)), `types=${JSON.stringify([...new Set(spillRun.events.map((e) => e.type))])}`)
   } finally {
     rmSync(spillRun.tmp, { recursive: true, force: true })
   }

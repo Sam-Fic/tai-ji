@@ -7240,7 +7240,7 @@ const FULL_STREAM_LINES: Array<Record<string, unknown>> = [
 /**
  * W3 测试：SessionService.getSubagents + getSubagentHistory
  *
- * [W1 / D6 读侧换源] subagent 列表数据源 = journal 派生视图的 entry 源（v2
+ * [W1 / D6 读侧换源] subagent 列表数据源 = 运行日志派生视图的 entry 源（v2
  * subagent-record 注册 + 终态条目对），不再是 legacy toolCall/toolResult 配对。
  *
  * 用真实临时文件验证端到端链路：
@@ -7906,7 +7906,7 @@ describe('SessionService.getSubagentHistory engine routing (P5)', () => {
   beforeEach(() => {
     tempDir = mkdtempSync(join(tmpdir(), 'sa-route-'))
     // session-service 的 getDataDir() 读 TAIJI_AGENT_DATA_DIR——隔离到 tempDir，
-    // journal 前缀白名单按该 dataDir 推导
+    // 运行日志前缀白名单按该 dataDir 推导
     prevDataDir = process.env.TAIJI_AGENT_DATA_DIR
     process.env.TAIJI_AGENT_DATA_DIR = tempDir
     writeFileSync(

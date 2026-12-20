@@ -66,7 +66,7 @@ export async function buildFamilyFromFs(sessionId: string, agentDir: string): Pr
 
   // ---- 6. workflows（enrichRefs 回填已删除，ext-simplify-04 U4/E2：fileName/cwd 占位
   //      零文本读者，family 路径维持 core 层占位空串；富字段的消费者 = formatFamilyText 展示）----
-  // [B11④] workflow2 journal 发现 ∪ 旧注册条目通道，runId 去重（workflow2 优先）。
+  // [B11④] workflow run log 发现 ∪ 旧注册条目通道，runId 去重（workflow2 优先）。
   const wf2Runs = await resolveWorkflow2Runs(workflow2RunsDirOf(agentDir, sessionId), scan.pathToRef)
   const legacyWfRuns = await resolveWorkflows(sessionId, scan.sessionIdToPath, scan.pathToRef)
   const seenWfIds = new Set(wf2Runs.map((w) => w.runId))

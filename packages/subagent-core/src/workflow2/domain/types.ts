@@ -85,7 +85,7 @@ export type Step = {
 	usage?: UsageSummary;
 	durationMs?: number;
 	error?: string;
-	/** 溢出结果完整性摘要（写侧随 spillRef 同事件落 journal；回放校验的权威判据）。 */
+	/** 溢出结果完整性摘要（写侧随 spillRef 同事件落运行日志；回放校验的权威判据）。 */
 	spillSha256?: string;
 }
 
@@ -188,7 +188,7 @@ export type WorkflowRunEvent = WorkflowEventBase &
 				/** 严禁含 toolCalls 大数组（I8；>128KB 溢出 artifacts/ 留 spillRef）。 */
 				result?: StepOutcomeEnvelope;
 				spillRef?: string;
-				/** spillRef 指向内容的 sha256（journal 内摘要 = 回放校验权威判据）。 */
+				/** spillRef 指向内容的 sha256（运行日志内摘要 = 回放校验权威判据）。 */
 				spillSha256?: string;
 				memberSubagentId?: string;
 				sessionFile?: string;
@@ -213,7 +213,7 @@ export type WorkflowRunEvent = WorkflowEventBase &
 				outcome: WorkflowSettlementOutcome;
 				result?: unknown;
 				spillRef?: string;
-				/** spillRef 指向内容的 sha256（journal 内摘要 = 回放校验权威判据）。 */
+				/** spillRef 指向内容的 sha256（运行日志内摘要 = 回放校验权威判据）。 */
 				spillSha256?: string;
 				error?: string;
 				/** 失败步骤明细（partially_succeeded / failed 附）。 */
@@ -227,7 +227,7 @@ export type WorkflowRunSettlement = {
 	settledAt: number;
 	result?: unknown;
 	spillRef?: string;
-	/** journal 内摘要（回放校验权威判据；旁文件 .sha256 降级为诊断）。 */
+	/** 运行日志内摘要（回放校验权威判据；旁文件 .sha256 降级为诊断）。 */
 	spillSha256?: string;
 	error?: string;
 	failedSteps?: Array<{ stepIndex: number; name: string; error?: string }>;
@@ -259,11 +259,11 @@ export type WorkflowRun = {
 }
 
 /** 事件流损坏错误（中段损坏 / seq 断档 / 首事件缺失；code 恒 stream_corrupted）。 */
-export class JournalCorruptedError extends Error {
+export class RunLogCorruptedError extends Error {
   readonly code = "stream_corrupted";
   constructor(message: string) {
     super(`stream_corrupted: ${message}`);
-    this.name = "JournalCorruptedError";
+    this.name = "RunLogCorruptedError";
   }
 }
 

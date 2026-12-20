@@ -1060,7 +1060,7 @@ export default {
     //    itself is shared DIAGNOSTIC_EXPORT_PRIVACY_NOTICE, intentionally not i18n'd) ──
     diagnosticsTitle: 'Diagnostics',
     diagnosticsExportLabel: 'Export diagnostics bundle',
-    diagnosticsExportDesc: 'Pack crash journal and log tails into a zip (contains local paths and session identifiers); you choose where to save it, for troubleshooting only',
+    diagnosticsExportDesc: 'Pack crash log and log tails into a zip (contains local paths and session identifiers); you choose where to save it, for troubleshooting only',
     diagnosticsExportBtn: 'Export Diagnostics',
     diagnosticsConfirmTitle: 'Export diagnostics bundle',
     diagnosticsConfirmExport: 'Export',

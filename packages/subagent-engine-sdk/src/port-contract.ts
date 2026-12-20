@@ -67,7 +67,7 @@ export interface EngineStream {
  * 的第二段，两引擎恒本值（pi / zcode 均无池化实现——pi = PI_CODING_AGENT_DIR 全局一份，
  * zcode = 共享宿主 HOME）。[池抽象降级 2026-09-13] poolKey 协议范围
  * （EngineRunContext/run.params.ctx/host/poolResolved 通道/EngineHandleData）已整体退役，
- * 本常量不再跨进程透传。[引擎 journal 退役] 写侧消费已删，现仅剩：① zcode read 旧
+ * 本常量不再跨进程透传。[引擎运行日志退役] 写侧消费已删，现仅剩：① zcode read 旧
  * 相对 dbPath 的锚定分支（池时代存量子代理兼容）；② 引擎数据目录布局 SSOT paths.ts
  * 的签名参数。**值逐字不变**（存量记录含该值分段，改名不改值）。
  */

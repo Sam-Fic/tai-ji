@@ -275,8 +275,8 @@ export function collectV2EntryPairs(content: string): Map<string, V2EntryPair> {
 
 /**
  * 引擎域回落（v2PairToRecord 拆出）：settled 条目字段优先，缺终态条目时回落
- * journal 的锚字段（条目契约不承载 engine/engineHandle/sessionFile——引擎定位
- * 的权威源在运行态 journal 的锚槽位）。sessionFile 回落拒绝空串（旧事件写侧
+ * 运行日志的锚字段（条目契约不承载 engine/engineHandle/sessionFile——引擎定位
+ * 的权威源在运行态运行日志的锚槽位）。sessionFile 回落拒绝空串（旧事件写侧
  * 可能落 ""，与 modelOrUndefined 同款归一纪律）。
  */
 function v2EngineDomain(
@@ -317,7 +317,7 @@ function v2SettledOutcome(
  * [登记 §3.3] v2 条目对 → SubagentView（entry 面重建）。
  *
  * 身份域取注册条目（缺注册条目的终态行不成实体——身份无所出，返回 null）；终局域取
- * 终态条目；运行态记录（无终态条目）的引擎域回落 journal 的锚槽位（条目契约
+ * 终态条目；运行态记录（无终态条目）的引擎域回落运行日志的锚槽位（条目契约
  * 不承载 engine/sessionFile，回落组装见 v2EngineDomain）。
  *
  * 缺省纪律：v2 条目契约不承载的字段（patchFile / worktree / round / closedReason /
@@ -390,7 +390,7 @@ function isPlainObjectShape(v: unknown): v is Record<string, unknown> {
 
 /** engineHandle entry 值的运行时 guard（未知 JSON 不裸收；形状与 runtime 读侧
  *  subagent-engine-history 的 extractRecordEngineHandle 检查语义对齐：sessionRef
- *  值全 string 才收；[引擎 journal 退役] eventsPath 判据删除（存量记录含该键结构化忽略）。
+ *  值全 string 才收；[引擎运行日志退役] eventsPath 判据删除（存量记录含该键结构化忽略）。
  */
 export function isEngineHandleShape(
   v: unknown,
@@ -506,7 +506,7 @@ export function detectIdentity(file: string, size: number): IdentityHeaderRecon 
  *   - 其余 → undefined（无落定 = 在途中断，与 sidecar 缺席同语义）。
  *
  * 「回合落定须是最后一条事件」不是细节而是必需：续回合记录（turn-ended 之后又 * turn-started）若仍按上一条 turn-ended 映射，会把上一回合的停因当成当前停因写进
- * 运行中的记录——与 journal 派生视图侧「回合开始清残留死因」同一条语义（`lastEvent` 判定）。
+ * 运行中的记录——与运行日志派生视图侧「回合开始清残留死因」同一条语义（`lastEvent` 判定）。
  *
  * 纯函数：不做旧格式上行映射（那是 sidecar 存量兼容范围，随 sidecar 一起退场）。
  */

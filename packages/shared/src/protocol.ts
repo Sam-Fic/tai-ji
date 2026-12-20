@@ -1344,7 +1344,7 @@ export interface ClientMessageMap {
   // 转发通道，命令轮无模型调用）。resume 仅对 interrupted 形态（terminal 由扩展侧资格校验拒绝）。
   'session.workflowAction': { sessionId: string; action: 'abort' | 'resume'; runId: string }
   // workflow 可视化两条拉取 RPC（workflow-visualization 设计 §3.1-4/§3.1-5）：
-  // sessionId 定位 session 的 run journal 目录（workflow/runs/，子代理流所在）+ 对齐 workflowAction
+  // sessionId 定位 session 的 run log 目录（workflow/runs/，子代理流所在）+ 对齐 workflowAction
   // 的双参数先例；runId 为 run 级标识（wf- 前缀）。
   'session.getWorkflowRunEvents': { sessionId: string; runId: string }
   'session.getWorkflowDag': { sessionId: string; runId: string }
@@ -2771,8 +2771,8 @@ export type SessionEditAndResendReply =
  * - legacy_format_unsupported：预留给 wf2- 形态 id 但仅存旧 `.record.jsonl` 的合成形态
  *   （真实旧 run id 不匹配 wf2 id 词表，runtime 读侧路由 record_not_found；工具 / 命令
  *   侧则先经 isWorkflowRunId 词表判 invalid_params；静态指引无重试）；
- * - no_script_source：journal 首帧无冻结 scriptSource（解析器写前冻结缺失）；
- * - record_not_found：journal 文件不存在或已被清理（点击列表中这类 run 打开 overlay
+ * - no_script_source：运行日志首帧无冻结 scriptSource（解析器写前冻结缺失）；
+ * - record_not_found：运行日志文件不存在或已被清理（点击列表中这类 run 打开 overlay
  *   即触发，非边角）；
  * - path_rejected：路径白名单拒绝（防御性返回）。
  */
@@ -3565,9 +3565,9 @@ export interface ServerMessageMapBase {
   'session.purgeArchiveBatch': SessionPurgeArchiveBatchReply
   'config.archives': ConfigArchivesReply
   // session.subagents：当前 session 派生的 subagent 列表。
-  // [W1 读路径换源] 数据源 = runtime 每会话内存派生视图（pi entry 游标 + 子代理事件文件 journal tail
+  // [W1 读路径换源] 数据源 = runtime 每会话内存派生视图（pi entry 游标 + 子代理事件文件运行日志 tail
   //   双增量源喂入，主 session JSONL 不再全文重读——v2 注册/终态条目稀疏化后 entry 通道只承载
-  //   锚点与终态，运行态细粒度来自 journal）。信号形态与字段不动（W3 领地）。
+  //   锚点与终态，运行态细粒度来自运行日志）。信号形态与字段不动（W3 领地）。
   // oversize（RT-4#8）：W1 起仅旧格式惰性兼容读路径可产生（v1 全量快照 entry 时代的 32MB 预检
   //   降级保留在兼容层；v2 条目时代主 session 不再被运行态撑大，该形态对新会话结构性消失）。
   //   true 让「列表不可用」与「无 subagent」显式分形，面板据此显示降级提示；缺省 false
@@ -3636,7 +3636,7 @@ export interface ServerMessageMapBase {
   //（推送只是「drawer 已打开且无后续 chunk」场景的即时性补强，缺席丢失由接入拉取兜底）。
   'session.subagentStreamDegraded': { sessionId: string; subagentId: string }
   // session.workflows：当前 session 派生的 workflow 列表。
-  // [W1 读路径换源] 数据源 = runtime 每会话内存派生视图（pi entry 游标 + run journal（workflow/runs/
+  // [W1 读路径换源] 数据源 = runtime 每会话内存派生视图（pi entry 游标 + run log（workflow/runs/
   //   目录）tail 双增量源喂入）——主 session JSONL 全文重读退役；条目源自 workflow-子代理 v2
   //   注册/终态两条小条目（W17 前旧指针 / W17~W1 v1 快照为兼容读层）。信号形态不动（W3 领地）。
   // oversize（RT-4#8）：与 session.subagents 同款降级标志——W1 起仅旧格式惰性兼容读路径可产生
@@ -3647,8 +3647,8 @@ export interface ServerMessageMapBase {
   // session.workflowUpdate：workflow 状态变化增量信号（三字段信号形态，发起/结束时刻）。
   // 前端收到后调 loadWorkflows RPC 拉取完整列表。与 session.workflows（RPC reply 全量列表）区分。
   // [W1 驱动源换派生视图] 信号形态、三字段载荷与消费时序不动（W3 领地纪律——换驱动源不换协议）；
-  //   产出侧从「entry 失效重新拉取比对」改为「内存派生视图变更」（entry 游标 + journal tail 双源喂入的
-  //   派生视图单点合并，journal 事件胜出仲裁）——renderer 零适配。
+  //   产出侧从「entry 失效重新拉取比对」改为「内存派生视图变更」（entry 游标 + 运行日志 tail 双源喂入的
+  //   派生视图单点合并，运行日志事件胜出仲裁）——renderer 零适配。
   'session.workflowUpdate': { sessionId: string; update: { runId: string; status: string; reason?: string } }
   // ── session-trace（design D4 数据通路 A1，trace-runtime 单元）──
   // session.traceEntries：session.getTraceEntries 的 reply。source 区分数据通路：

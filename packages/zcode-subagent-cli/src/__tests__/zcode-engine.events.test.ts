@@ -187,7 +187,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     expect(onChildSpawned).not.toHaveBeenCalled();
     // 池化时代的产物全部不存在：engines/zcode/ 只含 fs 拦截 launcher 与 session-db/
     // 会话库目录（session-db/ 为 2026-09 会话库隔离新增，W1），无池
-    // config/lockfile/pidfile/journal 目录。两侧排序后比较，防 readdir 顺序不稳定
+    // config/lockfile/pidfile/运行日志目录。两侧排序后比较，防 readdir 顺序不稳定
     const engineDir = fs.readdirSync(path.join(dataDirPath(), "engines", "zcode"));
     expect([...engineDir].sort()).toEqual(["appserver-launcher.cjs", "session-db"].sort());
   }, 15_000);

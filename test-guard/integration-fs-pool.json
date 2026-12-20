@@ -23,7 +23,7 @@
     ],
     "packages/runtime": [
       "src/__tests__/crash-forensics-logger.test.ts",
-      "src/__tests__/crash-journal-session-lifecycle-events.test.ts",
+      "src/__tests__/crash-log-session-lifecycle-events.test.ts",
       "src/__tests__/delivery-records-count-contract.test.ts",
       "src/__tests__/equivalence/attach-lifecycle.test.ts",
       "src/__tests__/equivalence/broadcast-getstate.test.ts",
@@ -68,7 +68,7 @@
       "src/__tests__/wiring-bundle.test.ts",
       "src/cli/__tests__/commands.test.ts",
       "src/cli/__tests__/ws-client.test.ts",
-      "src/infra/__tests__/crash-journal.test.ts",
+      "src/infra/__tests__/crash-log.test.ts",
       "src/infra/__tests__/logger-pi-stream-retirement.test.ts",
       "src/infra/__tests__/logger-tee-rotation.test.ts",
       "src/infra/__tests__/remote-access-read.test.ts",
@@ -119,7 +119,7 @@
       "src/services/migration/parsers/__tests__/parsers-bundle.test.ts",
       "src/services/plugin-service/__tests__/plugin-disabled-registry.test.ts",
       "src/services/plugin-service/__tests__/plugin-host-bundle.test.ts",
-      "src/services/plugin-service/__tests__/plugin-host-process-journal.test.ts",
+      "src/services/plugin-service/__tests__/plugin-host-process-crash-log.test.ts",
       "src/services/plugin-service/__tests__/plugin-host-process-sandbox-env.test.ts",
       "src/services/plugin-service/__tests__/plugin-rpc-server.test.ts",
       "src/services/plugin-service/__tests__/session-data-store-tombstone.test.ts",
@@ -159,7 +159,7 @@
       "src/services/session/__tests__/tail-reader-system-pairing.test.ts",
       "src/services/session/__tests__/trace-sync.test.ts",
       "src/services/session/__tests__/turn-index-store.test.ts",
-      "src/services/session/__tests__/workflow-journal-special-file.test.ts",
+      "src/services/session/__tests__/workflow-run-log-special-file.test.ts",
       "src/services/session/__tests__/workflow-retention.test.ts",
       "src/services/session/__tests__/workflow-skill-bundle.test.ts",
       "src/services/session/__tests__/workflow-viz-run-events-rpc.test.ts",
@@ -240,7 +240,7 @@
       "src/execution/__tests__/alive-store.test.ts",
       "src/execution/__tests__/chat-engine-routing.test.ts",
       "src/execution/__tests__/conversation-continuation.test.ts",
-      "src/execution/__tests__/engine-journal-gc.test.ts",
+      "src/execution/__tests__/engine-artifact-gc.test.ts",
       "src/execution/__tests__/event-tail-fifo.test.ts",
       "src/execution/__tests__/group-delivery.test.ts",
       "src/execution/__tests__/group-tracker-fs.test.ts",
@@ -286,9 +286,9 @@
       "src/shared/__tests__/resource-discovery.test.ts",
       "src/workflow2/__tests__/engine-resume.test.ts",
       "src/workflow2/__tests__/file-lock.test.ts",
-      "src/workflow2/__tests__/journal-events.test.ts",
-      "src/workflow2/__tests__/journal-store-robustness.test.ts",
-      "src/workflow2/__tests__/journal-store.test.ts"
+      "src/workflow2/__tests__/run-log-events.test.ts",
+      "src/workflow2/__tests__/run-log-store-robustness.test.ts",
+      "src/workflow2/__tests__/run-log-store.test.ts"
     ],
     "packages/subagent-engine-sdk": [
       "src/__tests__/cli-entry.test.ts"
@@ -325,7 +325,7 @@
       "main/images/__tests__/image-cache-atomic.test.ts",
       "main/images/__tests__/image-cache-ipc.test.ts",
       "main/images/__tests__/image-cache.test.ts",
-      "main/logs/__tests__/crash-journal.test.ts",
+      "main/logs/__tests__/crash-log.test.ts",
       "main/logs/__tests__/log-retention-ipc.test.ts",
       "main/logs/__tests__/log-retention.test.ts",
       "main/logs/__tests__/main-logger.test.ts",
@@ -440,7 +440,7 @@
       "src/__tests__/roots-merged.test.ts",
       "src/__tests__/roots.test.ts",
       "src/__tests__/tool-handler.test.ts",
-      "src/__tests__/workflow-journal-special-file.test.ts"
+      "src/__tests__/workflow-run-log-special-file.test.ts"
     ],
     "extensions/universal/subagent-workflow": [
       "src/__tests__/delivery-records-count.test.ts",

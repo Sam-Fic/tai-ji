@@ -1,6 +1,6 @@
 import { SNAPSHOT_TMP_PREFIX } from '../../../zcode-session-source/src/recovery.ts';
 import { flushDelivery } from '../../test/helpers/flush-delivery.js';
-import { closeCrashJournal, getCrashJournal, initCrashJournal } from '../infra/crash-journal.js';
+import { closeCrashLog, getCrashLog, initCrashLog } from '../infra/crash-log.js';
 import { closeLogger, createPiSessionLog, initLogger } from '../infra/logger.js';
 import { getPiGlobalAgentDir } from '../infra/pi/pi-maintenance.js';
 import { encodeCwd, getSessionsDir } from '../infra/pi/pi-paths.js';
@@ -71,14 +71,14 @@ const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8')
 
 
 // ======================================================================
-// ← src/__tests__/crash-journal-composition-root-wiring.test.ts
+// ← src/__tests__/crash-log-composition-root-wiring.test.ts
 // ======================================================================
 
 const createdDirs: string[] = []
 
 
 function makeDataDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'crash-journal-root-wiring-'))
+  const dir = mkdtempSync(join(tmpdir(), 'crash-log-root-wiring-'))
   createdDirs.push(dir)
   return dir
 }
@@ -1215,63 +1215,63 @@ async function catchCode_z3(work: () => Promise<unknown>): Promise<string> {
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
 describe('wiring-bundle', () => {
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('crash-journal-composition-root-wiring', () => {
+describe('crash-log-composition-root-wiring', () => {
 afterEach(async () => {
-  await closeCrashJournal() // 单例复位（??= 幂等语义；下个用例可指向新 tmpdir）
+  await closeCrashLog() // 单例复位（??= 幂等语义；下个用例可指向新 tmpdir）
 })
 afterAll(() => {
-  // maxRetries+retryDelay（crash-journal.test.ts 同款）：teardown 与在途异步写竞争吞瞬态
+  // maxRetries+retryDelay（crash-log.test.ts 同款）：teardown 与在途异步写竞争吞瞬态
   for (const dir of createdDirs) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
 })
-describe('runtime 组合根初始化 journal 单例（u-init）', () => {
-  it('index.ts import 并在 main() 内调用 initCrashJournal(getDataDir(), logger)（对齐 initLogger 时序 + 留痕出口注入）', () => {
+describe('runtime 组合根初始化运行日志单例（u-init）', () => {
+  it('index.ts import 并在 main() 内调用 initCrashLog(getDataDir(), logger)（对齐 initLogger 时序 + 留痕出口注入）', () => {
     const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8')
 
     // 接线存在性：import 单例 init + 在组合根调用（唯一生产调用点；main 侧另有双胞胎）。
-    // import 行随 #31 扩为多导出（closeCrashJournal 进 shutdown 序）——断言改为对 init
+    // import 行随 #31 扩为多导出（closeCrashLog 进 shutdown 序）——断言改为对 init
     // 符号的 import 存在性（防字面量与导出清单耦合），close 接线由 shutdown 序测试检查。
-    expect(source).toMatch(/import\s*\{[^}]*initCrashJournal[^}]*\}\s*from\s*'\.\/infra\/crash-journal\.js'/)
-    expect(source).toContain('initCrashJournal(getDataDir(), logger)')
+    expect(source).toMatch(/import\s*\{[^}]*initCrashLog[^}]*\}\s*from\s*'\.\/infra\/crash-log\.js'/)
+    expect(source).toContain('initCrashLog(getDataDir(), logger)')
 
     // 时序：initLogger 之后（initLogger 已验证 getDataDir() 可用）、token 解析 / service
-    // 构造之前（任何一个 service 都可能 append journal，晚于其构造 = 早期事件静默丢）
+    // 构造之前（任何一个 service 都可能 append 运行日志，晚于其构造 = 早期事件静默丢）
     const initLoggerIdx = source.indexOf('initLogger(getDataDir())')
-    const initJournalIdx = source.indexOf('initCrashJournal(getDataDir(), logger)')
+    const initRunLogIdx = source.indexOf('initCrashLog(getDataDir(), logger)')
     const tokenIdx = source.indexOf('const runtimeToken = resolveRuntimeToken()')
     const serviceIdx = source.indexOf('const pm = new ProcessManager(')
     expect(initLoggerIdx).toBeGreaterThan(-1)
     expect(tokenIdx).toBeGreaterThan(-1)
     expect(serviceIdx).toBeGreaterThan(-1)
-    expect(initJournalIdx).toBeGreaterThan(initLoggerIdx)
-    expect(initJournalIdx).toBeLessThan(tokenIdx)
-    expect(initJournalIdx).toBeLessThan(serviceIdx)
+    expect(initRunLogIdx).toBeGreaterThan(initLoggerIdx)
+    expect(initRunLogIdx).toBeLessThan(tokenIdx)
+    expect(initRunLogIdx).toBeLessThan(serviceIdx)
   })
 
-  it('init 前 getCrashJournal() 为 no-op：append 不落盘、crashes 目录不创建（未初始化契约）', () => {
+  it('init 前 getCrashLog() 为 no-op：append 不落盘、crashes 目录不创建（未初始化契约）', () => {
     const dir = makeDataDir()
     expect(() =>
-      getCrashJournal().append({ layer: 'runtime', event: 'crash', detailDigest: 'pre-init' }),
+      getCrashLog().append({ layer: 'runtime', event: 'crash', detailDigest: 'pre-init' }),
     ).not.toThrow()
     expect(existsSync(join(dir, 'logs', 'crashes'))).toBe(false)
   })
 
-  it('init 后 getCrashJournal() 非 no-op：事件真实落 <dataDir>/logs/crashes/runtime.jsonl（生产链路接通）', async () => {
+  it('init 后 getCrashLog() 非 no-op：事件真实落 <dataDir>/logs/crashes/runtime.jsonl（生产链路接通）', async () => {
     const dir = makeDataDir()
-    initCrashJournal(dir)
+    initCrashLog(dir)
 
     // 组合根初始化后，runtime 侧事件经同一单例可见（pi-respawn / 生命周期事件共用）
-    getCrashJournal().append({
+    getCrashLog().append({
       layer: 'pi',
       event: 'auto-respawn',
       reason: 'scheduled',
       sessionId: 's1',
       detailDigest: 'attempt=1 delayMs=5000',
     })
-    await closeCrashJournal()
+    await closeCrashLog()
 
-    const journal = join(dir, 'logs', 'crashes', 'runtime.jsonl')
-    expect(existsSync(journal)).toBe(true)
-    const rows = readFileSync(journal, 'utf8').split('\n').filter((l) => l !== '')
+    const runLog = join(dir, 'logs', 'crashes', 'runtime.jsonl')
+    expect(existsSync(runLog)).toBe(true)
+    const rows = readFileSync(runLog, 'utf8').split('\n').filter((l) => l !== '')
     expect(rows).toHaveLength(1)
     expect(JSON.parse(rows[0]!)).toMatchObject({
       layer: 'pi',

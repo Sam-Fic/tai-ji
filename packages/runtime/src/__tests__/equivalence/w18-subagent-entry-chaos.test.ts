@@ -10,7 +10,7 @@
  * （getEntries 返回 fixture 化 entry 数组，形态对齐 pi appendCustomEntry 契约 +
  * W1 [D1] v2 subagent-record 条目 schema：注册 + 终态两条小条目）。生产代码全链路
  * 真实执行（adapter translate → interpreter 编排 → invalidateRecordEntries → 防抖 →
- * get_entries 增量 → journal 派生视图 entry 源摄入 → 合并 → publish），只拦截事件投递层
+ * get_entries 增量 → 运行日志派生视图 entry 源摄入 → 合并 → publish），只拦截事件投递层
  * 模拟广播丢失。
  *
  * 收敛依据：extension 在子代理状态迁移点既 append 自描述 v2 条目（entry_appended
@@ -19,9 +19,9 @@
  * entry 源扫描的权威值（与主信号在位时同值——这就是等价性断言）。
  *
  * [v1 全量快照兼容层删除后] 等价性对照保留：本 fixture 的 session meta 缺席
- * （scanSessions → []）⇒ recordsDir 不可得 ⇒ entry-only 降级派生视图，journal 源缺席；
+ * （scanSessions → []）⇒ recordsDir 不可得 ⇒ entry-only 降级派生视图，运行日志源缺席；
  * 故此处对照 = 「主信号在位」与「主信号丢失」两条 entry 通路收敛到同一权威快照
- * （journal 胜出仲裁的对照面在 events-projection 单测覆盖）。
+ * （运行日志胜出仲裁的对照面在 events-projection 单测覆盖）。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { ServerMessage } from '@taiji/shared'

@@ -520,7 +520,7 @@ describe("reverseRequest 客户端", () => {
       expect(resp.error).toBeUndefined();
       expect(resp.result).toEqual({ handle: HANDLE, outcome: FAKE_OUTCOME });
 
-      // warn 留痕（logger.warn 经注入 sink 写入 journal 记录，含方法名与 run 上下文）
+      // warn 留痕（logger.warn 经注入 sink 写入运行日志记录，含方法名与 run 上下文）
       expect(logs).toContainEqual(expect.objectContaining({
         level: "warn",
         component: "subagents",

@@ -61,9 +61,9 @@ export interface TerminalCtx {
    * [W1 / D3 表行 5] 终局事件 + v2 终态条目（subagent-settled 事件，settleSession 写点；
    * archive 真终局路径同款注入位）。幂等检查（fold 已 settled 跳过）在被调侧。
    */
-  settleViaJournal: (record: SubagentState, endedAt: number) => void;
+  settleViaRunLog: (record: SubagentState, endedAt: number) => void;
   /** [W1 / D3] 子代理事件追加注入位（markReopened 的 subagent-reopened 事件）。 */
-  appendJournalEvent: (record: SubagentState, input: SubagentEventInput) => void;
+  appendRunLogEvent: (record: SubagentState, input: SubagentEventInput) => void;
   /**
    * [② 读侧换源] fold 访问注入位（markResumed 的 resume 基线水合消费——
    * subagent-store 构造点绑定 `this.eventStreamFace?.foldOf`；事件流未接线返回
@@ -342,7 +342,7 @@ export function settleSessionImpl(record: SubagentState, stopReason: SubagentSto
   // endedAt 取收尾时点（settle 非终态不写 record.endedAt——事件的终局时间戳）。
   // **先事件后派生**（[④ 纯索引水位] 写序约束）：manifest 落盘嵌 `<id>.events`
   // 水位，事件追加必须在落盘之前，水位在写点才构造性新鲜。
-  ctx.settleViaJournal(record, settledAt);
+  ctx.settleViaRunLog(record, settledAt);
   // ④ manifest 派生视图（非终态如实 legacy running）。
   commitDerivedTransition(record, ctx);
   return true;
@@ -414,7 +414,7 @@ export function markReopenedImpl(record: SubagentState, transcriptRef: Transcrip
   }
   // [W1 / D3 表行 6] subagent-reopened 事件（epoch 递增 + round 归零——binding 持久化
   // 成功后写入：事件文件与 binding 的 epoch 同源单点，写失败拒绝重开时事件不落）。
-  ctx.appendJournalEvent(record, {
+  ctx.appendRunLogEvent(record, {
     type: "subagent-reopened",
     ts: Date.now(),
     reopenGeneration: record.reopenGeneration ?? 0,
@@ -556,7 +556,7 @@ export function persistSettleSnapshot(basePath: string, record: SubagentState, t
  * 旧版 session-reader 视其为活跃成员（行为变化登记：原「归入已完成分区」的
  * archived→closed 下行随 intent 概念删除而退役，§3.4 方案 A 裁决）。
  *
- * [state-machine-infrastructure M2 机器管辖外登记] close 收尾写入 journal 记录
+ * [state-machine-infrastructure M2 机器管辖外登记] close 收尾写入运行日志记录
  * 清句（写权 release + worktreeHandle 清句），无 status 写点——显式排除。
  *
  * @returns true = 终态写点完成（幂等，恒 true）。

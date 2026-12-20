@@ -147,7 +147,7 @@ export interface Turn {
  * 孙进程 env/扩展依赖，「武装」概念不适用，恒不上报）。宿主是独立信号源（引擎
  * 自查断言之外的第二道防线——监控信号不与施控同源）：native schema 任务的 run
  * 在等待窗（宿主侧常量）内未收到本事件即 fail-fast。载荷 = 已核验的武装事实
- * （env 变量名 + 必备扩展包名），经宿主落 run 事件 journal（RunArmedEvent.frame）。
+ * （env 变量名 + 必备扩展包名），经宿主落 run 事件运行日志（RunArmedEvent.frame）。
  *
  * 每个成员的 type 经 `EventName<"…">` 受词表约束（编译锁①，见下方词表节）。
  */
@@ -200,7 +200,7 @@ export type AgentEvent =
  *   ③ 兜底——成员绕过 EventName 约束裸加字面量 → _EventVocabSyncLock 爆红。
  * 新增事件变体的同步点分两层，漏改任一处 typecheck 均红且精确指路（验收 A1 演练
  * 实证）：协议范围两笔（词表 + union）即协议范围全同步——schema enum 与遍历型测试断言
- * 自动跟随；同仓消费方另有两处编译期同步点——journal-replay reducer case（穷尽
+ * 自动跟随；同仓消费方另有两处编译期同步点——agent-event-reducer reducer case（穷尽
  * switch never 检查）与 contract-closure 构造冒烟（Record<AgentEventTypeName,…>
  * 漏键爆红）。不 bump 版本、不改任何引擎（演进政策 additive 面，判据全文见头注）。
  */
@@ -209,13 +209,13 @@ export const AGENT_EVENT_TYPE_NAMES = [
   "tool_end", // noop-safe: 旧宿主 default 分支零写入——丢弃仅缺 result，turn 收尾由 turn_end/message_end 承担
   "text_delta", // noop-safe: 旧宿主 default 分支零写入——丢弃仅缺正文增量，不产生半解析状态
   "thinking_delta", // noop-safe: 旧宿主 default 分支零写入——丢弃仅缺推理增量，不产生半解析状态
-  "turn_end", // noop-safe: 旧宿主 default 分支零写入——丢弃则该 turn 滞留进行态，journal 重放仍按序重建
+  "turn_end", // noop-safe: 旧宿主 default 分支零写入——丢弃则该 turn 滞留进行态，运行日志重放仍按序重建
   "message_end", // noop-safe: 旧宿主 default 分支零写入——丢弃仅缺 usage 聚合与结束计量，已累积内容不回滚
   "compaction", // noop-safe: 事件无载荷且现行 reducer 即直接 return——丢弃与处理零差异
   "activity", // noop-safe: 纯活性信号，双侧 reducer 恒 no-op（协议语义见 AgentEvent 头注），丢弃零差异
   "error", // noop-safe: 旧宿主 default 分支零写入——丢弃仅缺 lastError 诊断留痕，已写状态不回滚
   "armed", // noop-safe: 旧宿主无武装等待窗消费点（fail-fast 属宿主新增逻辑），丢弃仅缺武装留痕，schema 强制第一道防线（引擎自查断言）不受损
-  "auto_retry", // noop-safe: 旧宿主 default 分支零写入——丢弃仅缺重试边界留痕（journal 不可查失败尝试轨迹），轮成败判定与 turns/usage 计账不受损（P5 计账锚在引擎侧收尾快照，不依赖宿主消费本帧）
+  "auto_retry", // noop-safe: 旧宿主 default 分支零写入——丢弃仅缺重试边界留痕（运行日志不可查失败尝试轨迹），轮成败判定与 turns/usage 计账不受损（P5 计账锚在引擎侧收尾快照，不依赖宿主消费本帧）
 ] as const satisfies readonly AgentEvent["type"][];
 
 /** 词表派生的事件名联合（编译锁②/③的词表侧源；schema enum 与测试取值同源）。 */
@@ -531,7 +531,7 @@ export const FAILURE_CAUSE_KINDS_BY_CLASS_LOCK: AssertMutuallyAssignable<
 /**
  * @deprecated [subagent-observability §3.3.2，ADR-0158 终态] 三值分诊词表已由
  * {@link FailureCause} 取代（class×kind 封闭矩阵 + retryable 三态）。本类型保留为
- * 历史解析兼容、不删——旧子代理帧与历史 journal 的 failureKind 解析仍依赖该
+ * 历史解析兼容、不删——旧子代理帧与历史运行日志的 failureKind 解析仍依赖该
  * 通道（设计 §3.4「历史解析兼容保留项」）；新写入方失败分类一律产 FailureCause，
  * 产出侧分类器 classifyFailureKind 已退役。
  */
@@ -583,7 +583,7 @@ export interface AgentOutcome {
    * 失败分诊标签（历史解析兼容残留）。
    * @deprecated [subagent-observability §3.4，ADR-0158] 新写入方失败分类一律产
    * {@link FailureCause}（下方 failure 字段）；本字段随 {@link AgentFailureKind} 保留为
-   * 旧子代理帧与历史 journal 的解析兼容。产出侧残留仅引擎送达错误码前缀确定性分诊
+   * 旧子代理帧与历史运行日志的解析兼容。产出侧残留仅引擎送达错误码前缀确定性分诊
    * （pi 引擎 output-collector，[D5-③ 改轨]）；缺省 = undefined（字段缺位），
    * 不承载重试判定（重试判定在 FailureCause.retryable 三态）。
    */

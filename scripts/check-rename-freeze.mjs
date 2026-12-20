@@ -329,7 +329,7 @@ const FROZEN_ITEMS = [
   },
   {
     id: "B0-17",
-    name: "旧 run journal <runId>.record.jsonl 的一刀切排除语义",
+    name: "旧 run log <runId>.record.jsonl 的一刀切排除语义",
     why: "新读侧「一刀切跳过/拒读」是裁决 2=A 的行为；改成迁移/重命名 = 行为变更",
     migration: "排除判定不可改成迁移；要迁必须一次性转换旧文件",
     anchors: [

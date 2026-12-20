@@ -65,7 +65,7 @@ import { getSubagentRecordsDir } from "../assembly/path-encoding.ts";
 import { makePi, type PiMock } from "./helpers/pi-mock.ts";
 
 
-/** [W1/D3] 读子代理事件文件全部事件行（journal 落点 = getSubagentRecordsDir——
+/** [W1/D3] 读子代理事件文件全部事件行（运行日志落点 = getSubagentRecordsDir——
  *  观察面独立于被测 store；usage-feed 集成块消费）。
  *  [session-store-layout-inversion] 观察点与生产写侧同源：分区键 = initSession sid，
  *  dataDir = 被测 env 注入值（= 生产 store 目录解析的同一取值）。 */
@@ -805,7 +805,7 @@ function makeService(): {
   fake: FakePiEnginePort;
 } {
   const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "cont-integration-"));
-  // journal/子代理落盘隔离（同 live-usage describe 先例——测试红线：不触真实数据
+  // 运行日志/子代理落盘隔离（同 live-usage describe 先例——测试红线：不触真实数据
   // 目录）。initSession 的通知对账会补投子代理树内的收尾 idle 子代理，数据目录
   // 跨用例共享时前一用例的子代理会被补投进本用例的 pi 计数（对账判据覆盖回合结束
   // 收尾形态后暴露的隔离未结清债权）。
@@ -1414,14 +1414,14 @@ describe("集成：[A5] message 资格引擎轴判定本体直测（engineSuppor
 //
 // [H2 Gate B] W3 删 inproc pi 引擎（session-runner.ts agentEvent 出口）时，协议化
 // service 侧 chat 回合与 tool one-shot 的 live reducer 喂入（updateFromEvent）一并断链
-// ——record.turns/totalTokens 恒 0，而 journal-replay / session-view-service 重放路径
+// ——record.turns/totalTokens 恒 0，而 agent-event-reducer / session-view-service 重放路径
 // 保真（live 落后于 replay 的倒挂）。修复 = runWorkflowEngineTask observedEvent 同款
 // 喂入恢复（reducer 与重放同源，C5 守护）。本组用例锁三形态：
 //   1. chat 回合（kickOffChatRound chatMode 分支）：实时累积 + 回合结束 entry 保真 + 跨回合持续
 //      （Continuation 回合之间共用同一子代理实例）+ close 终态 entry 保真；
 //   2. pi one-shot（kickOffChatRound 非 chatMode 分支——修复前连 onEvent 都不传）：
 //      实时累积 + outcome 写入不重置（completeLegacyClosed 只读不重置契约）；
-//   3. 非 pi 引擎（one-shot 派发——修复前事件只喂 journal）：
+//   3. 非 pi 引擎（one-shot 派发——修复前事件只喂运行日志）：
 //      实时累积 + 终态 entry 保真（非 pi one-shot 一次 run 即终态化）。
 // 红锚：任一形态喂入行移除即转红（totalTokens 恒 0）。
 
@@ -1573,13 +1573,13 @@ describe("集成：live usage 喂入（H2 Gate B）——chat 回合 / pi one-sh
     fake.runs[1]!.emitEvent({ type: "turn_end" });
     expect(record.totalTokens).toBe(200);
 
-    // [U5] close 收尾 → 收尾写入 journal 记录 entry totalTokens/turns 保真（list /
+    // [U5] close 收尾 → 收尾写入运行日志记录 entry totalTokens/turns 保真（list /
     // 重启重建源读到的形态；子代理不终态化——settleTurn 落 idle（
     // [two-state-convergence U4/D3] 翻边），entry status 派生视图随之）
     fake.runs[1]!.settle({ content: "round two reply" });
     await vi.waitFor(() => expect(record.turnIndex).toBe(3), { interval: 1 });
     await service["closeSubagent"](record, false);
-    // idle 子代理 close = 立即收尾写入 journal 记录（同步完成）。[W1/D3] close 收尾（settleOut
+    // idle 子代理 close = 立即收尾写入运行日志记录（同步完成）。[W1/D3] close 收尾（settleOut
     // ——release + manifest 派生视图）不在 D3 事件表（子代理未终局，message 可续）：
     // 统计终值的持久化锚 = 第二回合 round-idle 事件（200/2），close 本身零新增事件行。
     const eventsAfterClose = scanSubagentEventsFor(process.env["TAIJI_AGENT_DATA_DIR"], record.id);
@@ -1626,7 +1626,7 @@ describe("集成：live usage 喂入（H2 Gate B）——chat 回合 / pi one-sh
     });
     const record = store.getMutable(handle.subagentId);
     expect(record).toBeDefined();
-    expect(record!.totalTokens).toBe(42); // 修复前：事件只喂 journal，子代理恒 0
+    expect(record!.totalTokens).toBe(42); // 修复前：事件只喂运行日志，子代理恒 0
 
     // 非 pi one-shot 一次 run 即回合末收尾（Continuation settleTurn：idle 翻边；
     // [W1/D3 表行 4] round-idle 事件承载统计快照——旧 finalizeEngineOutcome closed/gc
@@ -2184,7 +2184,7 @@ type MockPi = PiMock;
 
 function setup(): { agentDir: string; service: SubagentService; store: SubagentStore; pi: MockPi; fake: FakePiEnginePort } {
   const agentDir = makeTmpAgentDir();
-  // journal/子代理落盘隔离（同 makeService 先例——initSession 对账会读子代理树）。
+  // 运行日志/子代理落盘隔离（同 makeService 先例——initSession 对账会读子代理树）。
   process.env.TAIJI_AGENT_DATA_DIR = path.join(agentDir, "engine-data");
   clearEngines();
   const fake = registerFakePiEngine();
@@ -2260,7 +2260,7 @@ describe("T2④ service-side kill convergence", () => {
     const record = makeRecoveryRecord({ id: "sa-close-idle", status: "idle" });
     await store.register(record);
     await service["closeSubagent"](record, false);
-    // [U5] close = 收尾写入 journal 记录（archiveIdleRecord——kill 链保留；不终态化）。
+    // [U5] close = 收尾写入运行日志记录（archiveIdleRecord——kill 链保留；不终态化）。
     expect(killChildSpy).toHaveBeenCalledWith(record.id, "archiveIdleRecord");
     expect(record.status).toBe("idle");
     // [H1 U6] 旧引擎侧 close force 受理断言随 interact 面退役（无在跑回合无需进程回收，
@@ -2282,14 +2282,14 @@ describe("T2④ service-side kill convergence", () => {
     // 回收侧 ii：kill 收敛到 escalation 入口
     expect(killChildSpy).toHaveBeenCalledWith(running.id, "disposeAllRecords (parent-new)");
     expect(killChildSpy).toHaveBeenCalledWith(idle.id, "disposeAllRecords (parent-new)");
-    // [U5] 编排性关闭：settle idle + interrupted-by-parent + 收尾写入 journal 记录（不终态化
+    // [U5] 编排性关闭：settle idle + interrupted-by-parent + 收尾写入运行日志记录（不终态化
     // ——closedReason 恒 undefined，stopReason 承载展示位）；在途回合置放弃回合标记。
     expect(running.status).toBe("idle");
     expect(idle.status).toBe("idle");
     expect(running.closedReason).toBeUndefined();
     expect(running.stopReason).toBe("interrupted-by-parent");
     expect(running.lastAbandonedTurn).toEqual({ reopenGeneration: 0, turn: 0 });
-    expect(running.worktreeHandle).toBeUndefined(); // 收尾写入 journal 记录 worktreeHandle 清句（S5）
+    expect(running.worktreeHandle).toBeUndefined(); // 收尾写入运行日志记录 worktreeHandle 清句（S5）
   });
 });
 

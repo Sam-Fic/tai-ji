@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { LegacyFormatError } from "../domain/types.ts";
 import { isWorkflowRunId } from "../domain/ids.ts";
 
-/** 旧格式 journal 文件路径（仅作存在性探测，永不读取内容）。 */
+/** 旧格式运行日志文件路径（仅作存在性探测，永不读取内容）。 */
 export function legacyRecordPath(runsDir: string, runId: string): string {
   return join(runsDir, `${runId}.record.jsonl`);
 }
@@ -26,7 +26,7 @@ export function assertNotLegacyRunOnly(runsDir: string, runId: string): void {
   if (existsSync(legacyRecordPath(runsDir, runId))) {
     throw new LegacyFormatError(
       `run ${runId} exists only in the legacy .record.jsonl format. ` +
-				"New engine does not read legacy journals (upgrade裁决 2=A). " +
+				"New engine does not read legacy runLogs (upgrade裁决 2=A). " +
 				"Recovery: re-issue the workflow as a new run; the legacy file ages out with the 30-day terminal retention window.",
     );
   }

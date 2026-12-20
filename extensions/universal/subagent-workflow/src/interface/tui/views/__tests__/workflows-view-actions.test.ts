@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { reduce, type WorkflowRun, type WorkflowRunEvent } from "@zhushanwen/subagent-core/workflow2";
 
 import { invokeAbortWithNotify, openWorkflowsRunPanel, type WorkflowPanelEnginePort } from "../WorkflowsView.ts";
-import type { Workflow2JournalSubscriber } from "../../../../workflow2/engine-assembly.ts";
+import type { Workflow2RunLogSubscriber } from "../../../../workflow2/engine-assembly.ts";
 import { exportTraceToFile } from "../markdown-export.ts";
 import { resolveRunTarget } from "../../../../workflow2/commands.ts";
 
@@ -107,7 +107,7 @@ function mountPanel(opts: { view?: WorkflowRun; statusViewThrows?: boolean; rows
   const notify = vi.fn();
   const requestRender = vi.fn();
   const unsubscribe = vi.fn();
-  let subscriber: Workflow2JournalSubscriber | undefined;
+  let subscriber: Workflow2RunLogSubscriber | undefined;
   const engine: WorkflowPanelEnginePort = {
     statusView: vi.fn(() => {
       if (opts.statusViewThrows === true) throw new Error("stream_corrupted: seq gap");
@@ -128,7 +128,7 @@ function mountPanel(opts: { view?: WorkflowRun; statusViewThrows?: boolean; rows
 
   const opened = openWorkflowsRunPanel({
     engine,
-    subscribeJournal: (s: Workflow2JournalSubscriber) => {
+    subscribeRunLog: (s: Workflow2RunLogSubscriber) => {
       subscriber = s;
       return unsubscribe;
     },
@@ -226,17 +226,17 @@ describe("openWorkflowsRunPanel（面板组件黑盒）", () => {
     expect(h.notify.mock.calls[0]![1]).toBe("error");
   });
 
-  it("journal 事件：同 run 的新 seq 视图推进并 requestRender；异 run / 异会话忽略；关闭后到达的事件不再推进", async () => {
+  it("运行日志事件：同 run 的新 seq 视图推进并 requestRender；异 run / 异会话忽略；关闭后到达的事件不再推进", async () => {
     const h = mountPanel();
     const view = await h.panel();
     const before = view.render(120).join("\n");
     const settledView = reduce(events(true));
-    h.subscriber()!({ mainSessionId: ROOT_SESSION_ID, runId: "wf2-1797174969999-zzzzzzzzzzzz", journalPath: "/j.jsonl", event: { type: "run.settled" } as never, view: settledView });
+    h.subscriber()!({ mainSessionId: ROOT_SESSION_ID, runId: "wf2-1797174969999-zzzzzzzzzzzz", runLogPath: "/j.jsonl", event: { type: "run.settled" } as never, view: settledView });
     expect(h.requestRender).not.toHaveBeenCalled();
-    h.subscriber()!({ mainSessionId: "other-session", runId: RUN_ID, journalPath: "/j.jsonl", event: { type: "run.settled" } as never, view: settledView });
+    h.subscriber()!({ mainSessionId: "other-session", runId: RUN_ID, runLogPath: "/j.jsonl", event: { type: "run.settled" } as never, view: settledView });
     expect(h.requestRender).not.toHaveBeenCalled();
 
-    h.subscriber()!({ mainSessionId: ROOT_SESSION_ID, runId: RUN_ID, journalPath: "/j.jsonl", event: events(true).at(-1) as WorkflowRunEvent, view: settledView });
+    h.subscriber()!({ mainSessionId: ROOT_SESSION_ID, runId: RUN_ID, runLogPath: "/j.jsonl", event: events(true).at(-1) as WorkflowRunEvent, view: settledView });
     expect(h.requestRender).toHaveBeenCalledTimes(1);
     // 终局提交后步骤收敛（I4：在途 forward-step → cancelled）——帧内容随事件推进
     const after = view.render(120).join("\n");
@@ -245,11 +245,11 @@ describe("openWorkflowsRunPanel（面板组件黑盒）", () => {
 
     view.handleInput("\x1b"); // L0 escape → 关闭
     h.requestRender.mockClear();
-    h.subscriber()!({ mainSessionId: ROOT_SESSION_ID, runId: RUN_ID, journalPath: "/j.jsonl", event: events(true).at(-1) as WorkflowRunEvent, view: settledView });
+    h.subscriber()!({ mainSessionId: ROOT_SESSION_ID, runId: RUN_ID, runLogPath: "/j.jsonl", event: events(true).at(-1) as WorkflowRunEvent, view: settledView });
     expect(h.requestRender).not.toHaveBeenCalled();
   });
 
-  it("事实读失败（journal 不可读）→ notify(error) + 关闭 + 退订，返回空视图；重复打开先关前一面板", async () => {
+  it("事实读失败（运行日志不可读）→ notify(error) + 关闭 + 退订，返回空视图；重复打开先关前一面板", async () => {
     const first = mountPanel();
     await first.panel();
     const second = mountPanel({ statusViewThrows: true });

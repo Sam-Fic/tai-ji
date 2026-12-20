@@ -338,7 +338,7 @@
         {
           "package": "@zhushanwen/subagent-core",
           "type": "package",
-          "reason": "测试层等价性断言消费（src/__tests__/workflow-journal.test.ts 经 @zhushanwen/subagent-core/workflow2 barrel import reduce/WorkflowRunEvent，与引擎共享同一 reduce() 折叠单点；生产代码零 import）。消除幻影测试依赖：曾经 vitest alias 深路径读 core src 物理文件绕过包解析，改 barrel 后走 exports 正常解析，需 dependencies 声明 + 本条登记"
+          "reason": "测试层等价性断言消费（src/__tests__/workflow-run-log.test.ts 经 @zhushanwen/subagent-core/workflow2 barrel import reduce/WorkflowRunEvent，与引擎共享同一 reduce() 折叠单点；生产代码零 import）。消除幻影测试依赖：曾经 vitest alias 深路径读 core src 物理文件绕过包解析，改 barrel 后走 exports 正常解析，需 dependencies 声明 + 本条登记"
         }
       ]
     },
@@ -615,7 +615,7 @@
         {
           "package": "@zhushanwen/extension-protocol",
           "type": "package",
-          "reason": "代码层静态 import SUBAGENT_BG_NOTIFY_CUSTOM_TYPE（src/journal.ts top-level import，默认投递通道词表单源），缺失时模块加载即抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import SUBAGENT_BG_NOTIFY_CUSTOM_TYPE（src/delivery-log.ts top-level import，默认投递通道词表单源），缺失时模块加载即抛 Cannot find module，是强依赖"
         },
         {
           "package": "@zhushanwen/session-delivery",
@@ -625,12 +625,12 @@
         {
           "package": "@zhushanwen/pi-extension-logger",
           "type": "package",
-          "reason": "代码层静态 import getLogger（src/session-journal-read.ts top-level import——判据事实源磁盘读侧收编后的 warn 留痕通道），缺失时模块加载即抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import getLogger（src/delivery-log-read.ts top-level import——判据事实源磁盘读侧收编后的 warn 留痕通道），缺失时模块加载即抛 Cannot find module，是强依赖"
         },
         {
           "package": "@zhushanwen/pi-ext-guards",
           "type": "package",
-          "reason": "代码层静态 import toErrorMessage（src/session-journal-read.ts top-level import——读失败/脏行 warn 的错误消息化单点），缺失时模块加载即抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import toErrorMessage（src/delivery-log-read.ts top-level import——读失败/脏行 warn 的错误消息化单点），缺失时模块加载即抛 Cannot find module，是强依赖"
         }
       ]
     },

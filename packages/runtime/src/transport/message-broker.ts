@@ -17,7 +17,7 @@ import { OUTBOUND_FRAME_WARN_BYTES, OUTBOUND_FRAME_TRUNCATE_BYTES } from '@taiji
 import type { ISessionService, IConfigService, IModelService, IMessageBroker, IPluginService, IExtensionService } from '../interfaces.js'
 import { buildDirConfigs, PRESET_SKILL_DIRS, PRESET_AGENT_DIRS, PRESET_EXTENSION_DIRS } from '../services/skill-dir-config.js'
 import type { ArchiveService } from '../services/archive/archive-service.js'
-import { formatReplyOversizeMessage, appendReplyFrameJournal } from '../services/message-bus/outbound-frame-registry.js'
+import { formatReplyOversizeMessage, appendReplyFrameRunLog } from '../services/message-bus/outbound-frame-registry.js'
 import { warnIfBacklogged } from '../utils/backpressure-warn.js'
 import type { ErrorDetails } from './message-context.js'
 import { WS_OPEN } from './connection-manager.js'
@@ -222,7 +222,7 @@ export class ServerMessageBroker implements IMessageBroker {
     if (bytes > this.replyGuard.truncateBytes) {
       console.warn(`[outbound-frame-guard] oversize reply replaced with error envelope: type=${type} sessionId=${sid ?? 'unknown'} bytes=${bytes}`)
       // u1e（crash-forensics D1）：reply 超限整帧替换 → frame-truncated(trunc-tier)。
-      appendReplyFrameJournal('trunc-tier', type, sid, bytes)
+      appendReplyFrameRunLog('trunc-tier', type, sid, bytes)
       this.sendError(ws, 'payload_too_large', formatReplyOversizeMessage(bytes, sid, {
         warnBytes: this.replyGuard.warnBytes,
         truncateBytes: this.replyGuard.truncateBytes,
@@ -233,7 +233,7 @@ export class ServerMessageBroker implements IMessageBroker {
     if (bytes > this.replyGuard.warnBytes) {
       console.warn(`[outbound-frame-guard] large outbound reply (warn): type=${type} sessionId=${sid ?? 'unknown'} bytes=${bytes}`)
       // u1e（crash-forensics D1）：reply 告警档 → frame-truncated(warn-tier)。
-      appendReplyFrameJournal('warn-tier', type, sid, bytes)
+      appendReplyFrameRunLog('warn-tier', type, sid, bytes)
     }
     if (ws.readyState === WS_OPEN) {
       ws.send(text)

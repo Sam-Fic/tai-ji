@@ -137,8 +137,8 @@ describe("register 首事件/冷路径边沿时序（事件面假体注入）", 
       foldOf: () => ({ identity: behavior.identityAtFold, anchor: undefined, turn: undefined, reopenGeneration: undefined, turnReceipt: undefined, settled: undefined, reopened: undefined }),
       syncCreation: behavior.syncCreation ?? (() => Promise.resolve()),
       syncAnchor: vi.fn(),
-      settleViaJournal: vi.fn(),
-      appendJournal: vi.fn(),
+      settleViaRunLog: vi.fn(),
+      appendRunLog: vi.fn(),
     };
     Object.defineProperty(store, "eventStreamFace", { value: fakeFace, configurable: true });
     return store;

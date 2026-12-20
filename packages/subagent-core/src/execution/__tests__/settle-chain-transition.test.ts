@@ -13,9 +13,9 @@
 //    （trySettleLegacyClosed(子代理 + 内联 finalizeRecord 对）不再存在于
 //    run-orchestration / subagent-lifecycle——收尾后唯一剩余点在持久化层 settle 原语。
 //
-// doFinalizeRecord 经 vi.mock 拦截（避免真实 manifest/archive 写侧）；journal 面
+// doFinalizeRecord 经 vi.mock 拦截（避免真实 manifest/archive 写侧）；运行日志面
 // （pump 接线段）走 vitest no-op 防线（本文件不注入目录——断言范围在子代理终态，
-// journal 写入 journal 记录已由 run-event-dispatch / terminal-actions-run-events 两文件锁定）。
+// 运行日志写入运行日志记录已由 run-event-dispatch / terminal-actions-run-events 两文件锁定）。
 //
 // 整合来源（round 5-g 测试提速，主被测对象 = 子代理收尾链与读侧投影五面）：
 //   agent-result-mapper.test.ts（结果映射）/ notify-host-ended-at.test.ts（通知载荷
@@ -443,7 +443,7 @@ describe("mapToWorkflowAgentResult (D-A10)", () => {
 //      endedAt 的既有构造路径保真）；
 //   5. 派生边界一次完成：返回对象固定，时钟推进不追涨（新派生视图才取新时钟）；
 //   6. 子代理内存零触碰：不写回 record.endedAt（「终态冻结信号」不变量）；
-//   7. 收尾提示投递链（notifyClosed）复用同一映射：idle 写入 journal 记录形态落盘 endedAt，
+//   7. 收尾提示投递链（notifyClosed）复用同一映射：idle 写入运行日志记录形态落盘 endedAt，
 //      载荷形态由入口固定 closed。
 //
 // 时钟：vi.useFakeTimers({ toFake: ["Date"] })——只 fake Date，不碰真实定时器
@@ -580,7 +580,7 @@ describe("[U8] 收尾提示投递链复用同一映射（notifyClosed）", () =>
   afterEach(() => {
     vi.useRealTimers();
   });
-  it("idle 写入 journal 记录形态送达：endedAt 落盘（收尾时刻 ≈ 结束时刻）+ 载荷固定 closed", () => {
+  it("idle 写入运行日志记录形态送达：endedAt 落盘（收尾时刻 ≈ 结束时刻）+ 载荷固定 closed", () => {
     const pi = makePi();
     const host = makeHost(pi);
 

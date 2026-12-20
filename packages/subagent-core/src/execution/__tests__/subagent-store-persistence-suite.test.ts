@@ -459,7 +459,7 @@ describe("manifest-store", () => {
       agent: "worker",
       model: "m",
       task: "t",
-      slug: "v2-journal",
+      slug: "v2-run-log",
       startedAt: 1000,
       mainSessionId: "sess-v2",
     });
@@ -1104,7 +1104,7 @@ describe("record-store-orphan-revive", () => {
 
   describe("[PS-10] revive() 复位 orphanJudged（appendEntry 失败后重开可重判）", () => {
     /** entry-only 孤儿播种：主 session 只有 v2 注册条目——无子文件（不在 reconstructAll
-     *  结果集）且无事件文件（journal 缺场），命中 recoverEntryOnlyOrphans。 */
+     *  结果集）且无事件文件（运行日志缺场），命中 recoverEntryOnlyOrphans。 */
     function seedEntryOnlyOrphan(id: string): {
       sessionsDir: string;
       recordsDir: string;
@@ -1130,7 +1130,7 @@ describe("record-store-orphan-revive", () => {
       });
 
       // ── 阶段 1：纠偏 entry 落盘爆炸 → 异常传播（生产由 subagent-access try/catch 吸收），
-      // orphanJudged 已标记；磁盘无事件文件（entry-only 纠偏不建 journal）──
+      // orphanJudged 已标记；磁盘无事件文件（entry-only 纠偏不建运行日志）──
       expect(() => store.recoverEntryOnlyOrphans(mainFile, "sess-orphan")).toThrow(/append entry failed/);
       expect(appended).toHaveLength(0);
       expect(fs.existsSync(subagentEventsPath(recordsDir, "sa-revive-1"))).toBe(false);
@@ -1187,7 +1187,7 @@ describe("record-store-orphan-revive", () => {
     /** 崩溃前形态种子（事件文件在场 = 归收编入口 recoverOrphanRecords）：真实写点落
      *  subagent-created 事件（携带 sessionFile 锚——[bound 事件退役] 锚并入 created；
      *  活实例探针的探查对象），主 session 落同源 v2 注册条目。 */
-    async function seedJournalOrphan(id: string): Promise<{
+    async function seedRunLogOrphan(id: string): Promise<{
       sessionsDir: string;
       recordsDir: string;
       mainFile: string;
@@ -1216,8 +1216,8 @@ describe("record-store-orphan-revive", () => {
       return { sessionsDir, recordsDir, mainFile, sessionFile };
     }
 
-    it("探针活（异宿主 pid 在持声明）→ 跳过收编：零 settled entry、journal 零追加、manifest 未落盘", async () => {
-      const { sessionsDir, recordsDir, mainFile, sessionFile } = await seedJournalOrphan("sa-probe-1");
+    it("探针活（异宿主 pid 在持声明）→ 跳过收编：零 settled entry、运行日志零追加、manifest 未落盘", async () => {
+      const { sessionsDir, recordsDir, mainFile, sessionFile } = await seedRunLogOrphan("sa-probe-1");
       // pid 1（launchd）必然存活且非本测试进程——异宿主「在持声明」的确定性形态
       writeAliveMarker(sessionFile, { pid: 1, id: "sa-probe-1", startedAt: Date.now() });
 
@@ -1225,7 +1225,7 @@ describe("record-store-orphan-revive", () => {
       store.recoverOrphanRecords("sess-orphan", mainFile);
 
       expect(appended).toHaveLength(0); // 跳过：不落任何收编 entry
-      // journal 零追加 + 收编 manifest 未落盘（跳过是构造性的，不止条目面）
+      // 运行日志零追加 + 收编 manifest 未落盘（跳过是构造性的，不止条目面）
       expect(
         v2ReadEventLines(recordsDir, "sa-probe-1").some((e) => e.type === "subagent-settled"),
       ).toBe(false);
@@ -1233,7 +1233,7 @@ describe("record-store-orphan-revive", () => {
     });
 
     it("pid 死（marker 残留但持有者已退）→ 正常收编：v2 idle 终态条目 + subagent-settled 事件（无 .state 防重锚）", async () => {
-      const { sessionsDir, recordsDir, mainFile, sessionFile } = await seedJournalOrphan("sa-probe-2");
+      const { sessionsDir, recordsDir, mainFile, sessionFile } = await seedRunLogOrphan("sa-probe-2");
       // 大 pid 用户空间必然不存在（ESRCH 判死）——原持有宿主已退出的残留 marker 形态
       writeAliveMarker(sessionFile, { pid: 9999999, id: "sa-probe-2", startedAt: Date.now() });
 
@@ -1247,7 +1247,7 @@ describe("record-store-orphan-revive", () => {
       expect(appended[0]?.data.kind).toBe("settled");
       expect(appended[0]?.data.status).toBe("idle");
       expect(appended[0]?.data.stopReason).toBe("interrupted-by-restart");
-      // journal 唯一事实源：收编事件写入记录（幂等语义归第三段收编入口用例）
+      // 运行日志唯一事实源：收编事件写入记录（幂等语义归第三段收编入口用例）
       expect(
         v2ReadEventLines(recordsDir, "sa-probe-2").filter((e) => e.type === "subagent-settled"),
       ).toHaveLength(1);
@@ -1257,7 +1257,7 @@ describe("record-store-orphan-revive", () => {
     });
 
     it("self-pid marker（pid 复用到本进程的残留声明）→ 放行收编：原持有者已死，子代理确为孤儿", async () => {
-      const { sessionsDir, recordsDir, mainFile, sessionFile } = await seedJournalOrphan("sa-probe-3");
+      const { sessionsDir, recordsDir, mainFile, sessionFile } = await seedRunLogOrphan("sa-probe-3");
       // self-pid 排除：findForeignLiveInstance 视同无 foreign——复用窗口内残留 marker
       // 不构成「异宿主在持」，子代理是真孤儿应照常收编
       writeAliveMarker(sessionFile, { pid: process.pid, id: "sa-probe-3", startedAt: Date.now() });
@@ -1279,7 +1279,7 @@ describe("record-store-orphan-revive", () => {
       agent: "worker",
       model: "m",
       task: "t",
-      slug: "v2-journal",
+      slug: "v2-run-log",
       startedAt: 1000,
       mainSessionId: "sess-v2",
     });
@@ -1321,7 +1321,7 @@ describe("record-store-orphan-revive", () => {
     );
   }
 
-  describe("收编入口（W1 D4：journal 重放 + 收编幂等）", () => {
+  describe("收编入口（W1 D4：运行日志重放 + 收编幂等）", () => {
     let rootDir: string;
     let sessionsDir: string;
     let recordsDir: string;
@@ -1381,19 +1381,19 @@ describe("record-store-orphan-revive", () => {
       });
     }
 
-    // [W1 / D4 双面证据第二面判别] interrupted 族条目 = 「条目面先行写、journal 事件
+    // [W1 / D4 双面证据第二面判别] interrupted 族条目 = 「条目面先行写、运行日志事件
     // 缺失」不对称窗口残留（appendEvent fire-and-forget 失败），不构成跳过证据：
-    // 收编放行 → 追加 settled 事件修复 journal（journal 唯一事实源承诺的自愈通道），
+    // 收编放行 → 追加 settled 事件修复运行日志（运行日志唯一事实源承诺的自愈通道），
     // 二次重启由 fold settled 拦截不重复。
-    it("夹具A journal 缺 settled 事件 + interrupted 终态条目 → 收编追加事件修复 journal，二次触发不重复", async () => {
+    it("夹具A 运行日志缺 settled 事件 + interrupted 终态条目 → 收编追加事件修复运行日志，二次触发不重复", async () => {
       await seedCrashedRecord("sa-adopt-orphix");
-      // 崩溃前条目面先行写了一条 interrupted settled（journal 事件因写失败缺失的形态）
+      // 崩溃前条目面先行写了一条 interrupted settled（运行日志事件因写失败缺失的形态）
       appendManualSettledEntry("sa-adopt-orphix", "interrupted");
 
       const captured: unknown[] = [];
       rebootStore(captured);
       const events = v2ReadEventLines(recordsDir, "sa-adopt-orphix");
-      // journal 事件修复：subagent-settled 已追加
+      // 运行日志事件修复：subagent-settled 已追加
       expect(events.filter((e) => e.type === "subagent-settled")).toHaveLength(1);
       // 条目补写跟随收编链（adopted settled，幂等语义见双面证据注释）
       expect(captured.filter((c) => (c as { data: { kind?: string } }).data?.kind === "settled")).toHaveLength(1);
@@ -1406,13 +1406,13 @@ describe("record-store-orphan-revive", () => {
       ).toHaveLength(1);
     });
 
-    it("夹具B journal 缺 settled 事件 + 非 interrupted 条目（completed）→ 保持跳过（双面证据成立）", async () => {
+    it("夹具B 运行日志缺 settled 事件 + 非 interrupted 条目（completed）→ 保持跳过（双面证据成立）", async () => {
       await seedCrashedRecord("sa-adopt-final");
       appendManualSettledEntry("sa-adopt-final", "completed");
 
       const captured: unknown[] = [];
       rebootStore(captured);
-      // 非 interrupted 真终态条目在 → 跳过收编，journal 零追加、条目零回调
+      // 非 interrupted 真终态条目在 → 跳过收编，运行日志零追加、条目零回调
       expect(
         v2ReadEventLines(recordsDir, "sa-adopt-final").filter((e) => e.type === "subagent-settled"),
       ).toHaveLength(0);
@@ -1529,19 +1529,19 @@ describe("record-store-orphan-revive", () => {
       expect(v2ReadEventLines(recordsDir, "sa-adopt-live").some((e) => e.type === "subagent-settled")).toBe(true);
     });
 
-    it("空 journal / journal 未接线 / 坏链：skippedMissing / skippedNoIdentity 分类", async () => {
+    it("空运行日志 / 运行日志未接线 / 坏链：skippedMissing / skippedNoIdentity 分类", async () => {
       const store = new SubagentStore(() => sessionsDir, undefined, undefined, () => recordsDir);
-      // 空 journal（从未写入记录）。
+      // 空运行日志（从未写入记录）。
       expect(store.adoptInterruptedRecord("sa-never-existed")).toBe("skippedMissing");
 
       // 坏链：事件文件只有落定事件（created 事件损坏/缺失的残文件形态）。
       fs.writeFileSync(
         subagentEventsPath(recordsDir, "sa-broken-chain"),
-        `${JSON.stringify({ type: "record-journal", id: "sa-broken-chain" })}\n`,
+        `${JSON.stringify({ type: "record-runLog", id: "sa-broken-chain" })}\n`,
         "utf8",
       );
-      const journal = createSubagentEventStream(() => recordsDir);
-      await journal.append("sa-broken-chain", {
+      const runLog = createSubagentEventStream(() => recordsDir);
+      await runLog.append("sa-broken-chain", {
         type: "subagent-turn-ended",
         ts: Date.now(),
         turn: 1,
@@ -1554,7 +1554,7 @@ describe("record-store-orphan-revive", () => {
       });
       expect(store.adoptInterruptedRecord("sa-broken-chain")).toBe("skippedNoIdentity");
 
-      // journal 未接线（纯内存形态）：恒 skippedMissing。
+      // 运行日志未接线（纯内存形态）：恒 skippedMissing。
       const memStore = new SubagentStore(() => sessionsDir);
       expect(memStore.adoptInterruptedRecord("sa-any")).toBe("skippedMissing");
     });
@@ -1947,10 +1947,10 @@ describe("dispose-manifest-recovery", () => {
       .join("\n");
   }
 
-  /** 播种子代理事件 journal 的 subagent-created 事件（真实写原语——收编路径 fold 的身份源）。
+  /** 播种子代理事件运行日志的 subagent-created 事件（真实写原语——收编路径 fold 的身份源）。
    *
    * [v1 兼容层删除] v2 自愈链的 manifest 落盘出口 = adoptV2Orphans → adoptInterruptedRecord
-   *（「注册条目在 ∧ journal 无终局事件」的不对称窗口补写 manifest），fold 身份事件是硬前提
+   *（「注册条目在 ∧ 运行日志无终局事件」的不对称窗口补写 manifest），fold 身份事件是硬前提
    *（缺事件判 skippedNoIdentity）。v1 时代该场景由全量快照 entry 直读承接；v2 事件文件是
    * 事实源，离线播种须与 entry 族同批造出。
    */
@@ -1971,7 +1971,7 @@ describe("dispose-manifest-recovery", () => {
     return { status: "idle", reason: settled?.stopReason, endedAt: settled?.endedAt };
   }
 
-  async function seedCreatedJournalFrame(recordsDir: string, id: string): Promise<void> {
+  async function seedCreatedRunLogFrame(recordsDir: string, id: string): Promise<void> {
     await createSubagentEventStream(() => recordsDir).append(id, {
       type: "subagent-created",
       ts: 1000,
@@ -2044,7 +2044,7 @@ describe("dispose-manifest-recovery", () => {
       // = D8 判据破坏）。
       const manifestFile = manifestPath(agentDir, "sa-m1");
       expect(fs.existsSync(manifestFile)).toBe(true);
-      // [U5] 编排性关闭 = settle + 收尾写入 journal 记录（不终态化）：settleOut 派生视图——
+      // [U5] 编排性关闭 = settle + 收尾写入运行日志记录（不终态化）：settleOut 派生视图——
       // [u-arch / §3.4 方案 A] 收起概念删除后 legacy status 恒 "running"（可续聊
       // 子代理 = 旧 reader 视角的活跃成员）+ executionStatus = idle（两态权威词）双写。
       const manifest = JSON.parse(fs.readFileSync(manifestFile, "utf-8")) as Record<string, unknown>;
@@ -2124,9 +2124,9 @@ describe("dispose-manifest-recovery", () => {
       expect(err.message).toContain("fork-from");
     });
 
-    it("M1 自愈: manifest 被停机竞态吞掉时，boot 从 entry 族 + journal 收编重落盘反查索引", async () => {
+    it("M1 自愈: manifest 被停机竞态吞掉时，boot 从 entry 族 + 运行日志收编重落盘反查索引", async () => {
       // 离线形态：v2 终态条目（interrupted 族 = 编排性关闭的 settle 停因）已随 pi flush
-      // 落盘、事件文件仅 subagent-created 事件（「条目范围先行写、journal 终局事件缺失」的不对称
+      // 落盘、事件文件仅 subagent-created 事件（「条目范围先行写、运行日志终局事件缺失」的不对称
       // 窗口），manifest 写未及落盘（无 records/<id>.json、无子文件、无绑定 sidecar）。
       // [v1 兼容层删除] v1 全量快照的 closedReason 兼容位已无载体——自愈出口从
       // rematerializeReconnectableEntryManifests（closedReason gate，现无可达输入）转为
@@ -2138,7 +2138,7 @@ describe("dispose-manifest-recovery", () => {
         `${closedEntryLines({ id: "sa-remat", stopReason: "interrupted-by-restart" })}\n`,
         "utf-8",
       );
-      await seedCreatedJournalFrame(recordsDir, "sa-remat");
+      await seedCreatedRunLogFrame(recordsDir, "sa-remat");
       expect(fs.existsSync(manifestPath(agentDir, "sa-remat"))).toBe(false);
 
       const restarted = makeServiceOn(agentDir, { mainSessionFile });
@@ -2267,7 +2267,7 @@ describe("dispose-manifest-recovery", () => {
     // ── [U5] disposeAllRecords 自动收起——编排性关闭语义矩阵 ──
     //
     // [U5 / §3.2.5 编排性关闭行] 终态化退役：dispose = settle（.state 新格式落定
-    // {status:"idle", stopReason: interrupted-by-parent/restart}）+ 收尾写入 journal 记录
+    // {status:"idle", stopReason: interrupted-by-parent/restart}）+ 收尾写入运行日志记录
     //（settleOut：worktreeHandle 清句 + `.alive` release）+ 放弃回合标记。万物可续
     // 下任何 dispose 后子代理均可 message 寻回续聊（U4 锚判据），「可重连集」枚举
     // gate 消亡——矩阵断言改为 .state 磁盘产物 + 收尾资源侧 + 放弃标记（gate ②判据）。
@@ -2302,7 +2302,7 @@ describe("dispose-manifest-recovery", () => {
         expect(marker.status).toBe("idle");
         expect(marker.reason).toBe("interrupted-by-restart");
         expect(typeof marker.endedAt).toBe("number");
-        // 编排性关闭 = settle idle + 收尾写入 journal 记录（无意愿字段）+ 在途回合置放弃标记
+        // 编排性关闭 = settle idle + 收尾写入运行日志记录（无意愿字段）+ 在途回合置放弃标记
         expect(record.status).toBe("idle");
         expect(record.lastAbandonedTurn).toEqual({ reopenGeneration: 0, turn: 0 });
         // release 出口①：.alive 删除（settleOut——收尾即放弃写权）

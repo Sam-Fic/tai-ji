@@ -43,12 +43,12 @@ import { ExtensionLogProviderAggregationContract as Contract45 } from "./provide
 import { ExtensionLogProviderLiveSyncContract as Contract46 } from "./provider-live-sync__log"
 import { QuotaWatchFinishedContract as Contract93 } from "./quota-watch__finished"
 import { ExtensionLogRawMirrorContract as Contract47 } from "./raw-mirror__log"
-import { ExtensionLogRecordEventJournalContract as Contract48 } from "./record-event-journal__log"
+import { ExtensionLogRecordEventsContract as Contract48 } from "./record-events__log"
 import { RenameSessionContract as Contract49 } from "./rename-session"
 import { ExtensionLogRenameSessionContract as Contract50 } from "./rename-session__log"
 import { ExtensionLogRetryRulesContract as Contract51 } from "./retry-rules__log"
 import { ExtensionLogRunEventDispatchContract as Contract52 } from "./run-event-dispatch__log"
-import { ExtensionLogRunEventJournalContract as Contract53 } from "./run-event-journal__log"
+import { ExtensionLogRunEventLogContract as Contract53 } from "./run-event-log__log"
 import { ExtensionLogRunStateEvidenceContract as Contract55 } from "./run-state-evidence__log"
 import { ExtensionLogSchedulerContract as Contract56 } from "./scheduler__log"
 import { ExtensionLogSessionManagerContract as Contract57 } from "./session-manager__log"
@@ -142,12 +142,12 @@ export const CONTRACTS = {
   'skill-notice': { ...Contract96, id: 'skill-notice' },
   'quota-watch:hint': { ...Contract94, id: 'quota-watch:hint' },
   'raw-mirror:log': { ...Contract47, id: 'raw-mirror:log' },
-  'record-event-journal:log': { ...Contract48, id: 'record-event-journal:log' },
+  'record-events:log': { ...Contract48, id: 'record-events:log' },
   'rename-session': { ...Contract49, id: 'rename-session' },
   'rename-session:log': { ...Contract50, id: 'rename-session:log' },
   'retry-rules:log': { ...Contract51, id: 'retry-rules:log' },
   'run-event-dispatch:log': { ...Contract52, id: 'run-event-dispatch:log' },
-  'run-event-journal:log': { ...Contract53, id: 'run-event-journal:log' },
+  'run-event-log:log': { ...Contract53, id: 'run-event-log:log' },
   'run-state-evidence:log': { ...Contract55, id: 'run-state-evidence:log' },
   'scheduler:log': { ...Contract56, id: 'scheduler:log' },
   'session-manager:log': { ...Contract57, id: 'session-manager:log' },

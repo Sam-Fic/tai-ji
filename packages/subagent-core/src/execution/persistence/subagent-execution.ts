@@ -17,17 +17,17 @@
 //   project/snapshot 唯一派生视图入口（两路径字段一致）
 //
 // reducer 单源（subagent-observability §3.3.5 双 reducer 合一）：updateFromEvent 的唯一
-// 实现在 SDK `journal-replay.ts`（与 journal 事件流 fold 共用同一实现——「重放 ≡ live」
-// 由构造性成立 + reducer-parity 等价断言锁定），本模块薄委托。经 `./journal-replay`
+// 实现在 SDK `agent-event-reducer.ts`（与运行日志事件流 fold 共用同一实现——「重放 ≡ live」
+// 由构造性成立 + reducer-parity 等价断言锁定），本模块薄委托。经 `./agent-event-reducer`
 // 子导出 deep import（不经 SDK barrel——barrel 会把 spawn/env/child_process 整图拖进
 // core 持久化模块，与持久化测试的 vi.mock("node:child_process") 冲突）。
 // addUsage / emptyTurn 同源收编：磁盘重建路径（session-reconstructor）经本模块
 // re-export 消费，路径零改动。
 //
-// Core 层叶子原语：领域类型依赖 types.ts；事件归约委托 SDK journal-replay（纯类型
+// Core 层叶子原语：领域类型依赖 types.ts；事件归约委托 SDK agent-event-reducer（纯类型
 // 依赖模块，零 child_process 图）。零 Pi / Runtime / TUI 依赖。
 
-import { addUsage as sdkAddUsage, emptyTurn as sdkEmptyTurn, updateFromEvent as foldAgentEvent } from "@zhushanwen/subagent-engine-sdk/journal-replay";
+import { addUsage as sdkAddUsage, emptyTurn as sdkEmptyTurn, updateFromEvent as foldAgentEvent } from "@zhushanwen/subagent-engine-sdk/agent-event-reducer";
 
 import { permanentSessionStatusMachine } from "../domain/subagent-status-machine.ts";
 import type { SubagentClosedReason, TurnOutcome, SubagentStatus, SubagentProjectedOutcome, SubagentOrigin, SubagentStopReason } from "../domain/subagent-types.ts";
@@ -210,13 +210,13 @@ export function createSubagentState(
 }
 
 // ============================================================
-// 事件更新（薄委托 SDK reducer 单源——journal-replay.ts 是 updateFromEvent 唯一实现，
-// live 累积与 journal 事件流 fold 共用；「子代理事件流 fold ≡ 内存单源」等价断言 =
+// 事件更新（薄委托 SDK reducer 单源——agent-event-reducer.ts 是 updateFromEvent 唯一实现，
+// live 累积与运行日志事件流 fold 共用；「子代理事件流 fold ≡ 内存单源」等价断言 =
 // __tests__/reducer-parity.test.ts）
 // ============================================================
 
 /**
- * 从 AgentEvent 更新子代理。唯一事件更新入口——实现体在 SDK journal-replay.ts
+ * 从 AgentEvent 更新子代理。唯一事件更新入口——实现体在 SDK agent-event-reducer.ts
  * （§3.3.5 双 reducer 合一：core SubagentState 结构满足 ReplayRecordView，
  * 直接作为 fold 容器传入；新语义 = turn_end 不再清 lastError、error 经
  * appendErrorFact 写入记录 errors 只追加数组）。
@@ -230,7 +230,7 @@ export function updateFromEvent(record: SubagentState, event: AgentEvent): void 
 
 // [§3.3.5 合一] 旧私有 handler 副本（currentTurn / findRunningToolCall /
 // runningToolIndex 索引 / applyTextDelta ~ applyErrorEvent）已随 reducer 单源化
-// 删除——实现体唯一存在于 SDK journal-replay.ts，本模块不再持有同形副本。
+// 删除——实现体唯一存在于 SDK agent-event-reducer.ts，本模块不再持有同形副本。
 
 // ============================================================
 // 派生视图（从 turns[] 推导，不存储）

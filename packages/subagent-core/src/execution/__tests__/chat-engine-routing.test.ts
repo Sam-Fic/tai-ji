@@ -630,7 +630,7 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
 });
 
 // ============================================================
-// U2：probe 失败即报错 + engineHandle 回填（引擎 journal 已退役）
+// U2：probe 失败即报错 + engineHandle 回填（引擎运行日志已退役）
 // 设计锚点：D4/D6、U2 行
 // ============================================================
 
@@ -668,7 +668,7 @@ describe("chat 引擎分支 U2：probe 失败 / engineHandle", () => {
     expect(service.queries.collectRecords(10, "all")).toHaveLength(0);
   });
 
-  it("[modeless] chat 域 zcode 回合无 engine journal（原生会话库即数据源）+ engineHandle 经 run 应答 handle 回填", async () => {
+  it("[modeless] chat 域 zcode 回合无 engine event log（原生会话库即数据源）+ engineHandle 经 run 应答 handle 回填", async () => {
     process.env.TAIJI_AGENT_DATA_DIR = agentDir;
     const { service, zcode, pi } = setup(agentDir);
     // [hygiene] dbPath 必须绝对（tmp 域内）：binding sidecar 落 zcodeAnchorBasePath
@@ -697,7 +697,7 @@ describe("chat 引擎分支 U2：probe 失败 / engineHandle", () => {
       expect(rec?.status).toBe("idle");
     }, { interval: 1 });
 
-    // [引擎 journal 退役] 宿主侧 event journal 写链已删除（chat 域本就不接）；
+    // [引擎运行日志退役] 宿主侧 event 运行日志写链已删除（chat 域本就不接）；
     // [W1/D2 停写写点→事件面] engineHandle 过程投影改走事件文件：成功回合 modeless
     // 收口 = settleTurn（round-idle 事件 stopReason: completed，不终态化无 settled
     // 条目）；引擎锚经 turn-ended 事件锚字段承载（[bound 事件退役] 晚知锚并入
@@ -741,7 +741,7 @@ describe("chat 引擎分支 U2：probe 失败 / engineHandle", () => {
       | Record<string, unknown>
       | undefined;
     expect((h?.sessionRef as Record<string, unknown>)?.dbPath).toBe(path.join(agentDir, "sessions.db"));
-    // [Batch C-8 退役] poolKey 协议范围整体删除（journal 固定落 engines/zcode/shared/，
+    // [Batch C-8 退役] poolKey 协议范围整体删除（运行日志固定落 engines/zcode/shared/，
     // 磁盘布局由 SDK SHARED_POOL_KEY 承载）——engineHandle 不再有该键，断言除役形态。
     expect(h ?? {}).not.toHaveProperty("poolKey");
   });
@@ -856,14 +856,14 @@ describe("chat 引擎分支 U2：probe 失败 / engineHandle", () => {
         .split("\n")
         .filter((l) => l.trim().length > 0)
         .map((l) => JSON.parse(l) as Record<string, unknown>)
-        .filter((e) => e.type !== "record-journal");
+        .filter((e) => e.type !== "record-run-log");
     } catch {
       return [];
     }
   }
 });
 
-/** 假 EngineHandle（骨架路径不消费 handle 内容——U2 journal/handle 回填才用）。 */
+/** 假 EngineHandle（骨架路径不消费 handle 内容——U2 运行日志/handle 回填才用）。 */
 function fakeHandle(): EngineHandle {
   return {
     data: { v: 1, engineId: "zcode", sessionRef: {}, adapterVersion: "test" },

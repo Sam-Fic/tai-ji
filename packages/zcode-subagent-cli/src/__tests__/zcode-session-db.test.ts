@@ -45,9 +45,9 @@ const GOLDEN_FULL_TEXT = "你好，任务完成";
 // ——pool-manager 是 core 模块，行为检查留在 core 侧原文件。引擎包侧本节固定
 // 结构前提（设计 zcode-session-db-isolation.md D1/F11）：
 //   ① 隔离库与池目录的分隔是**目录级**的——session-db/ 与任何 poolKey 池目录
-//      （engines/zcode/<poolKey>/，journal 落点）互不为前缀；
-//   ② journal 命名（journal-<subagentId>.jsonl）与 db 文件（db.sqlite*）不同名族——
-//      removeOrphanJournals 的 journal-* 匹配规则对 db 文件恒不命中。
+//      （engines/zcode/<poolKey>/，引擎事件流水产物落点）互不为前缀；
+//   ② 引擎事件流水产物命名（磁盘字面量 `journal-<subagentId>.jsonl`，清扫谓词保持旧名）
+//      与 db 文件（db.sqlite*）不同名族——`journal-*` 匹配规则对 db 文件恒不命中。
 // 两条件任一破坏（未来改路径契约）时 core 侧行为检查会先红——本节提供引擎包内
 // 的早期信号，不需要 core 依赖。
 // ══════════════════════════════════════════════════════════════
@@ -73,7 +73,7 @@ describe("池 GC 结构检查（A9 前提：隔离库与池目录目录级分离
     );
   });
 
-  it("db 文件名族与 journal 名族不相交（journal-*.jsonl 匹配规则对 db.sqlite* 恒不命中）", () => {
+  it("db 文件名族与清扫目标名族不相交（`journal-*.jsonl` 匹配规则对 db.sqlite* 恒不命中）", () => {
     const sessionDb = zcodeSessionDbPath(path.join(path.sep, "data-root"));
     const dbNames = [path.basename(sessionDb), `${path.basename(sessionDb)}-wal`, `${path.basename(sessionDb)}-shm`];
     for (const name of dbNames) {
@@ -105,7 +105,7 @@ describe("路径单一来源（db-path 契约根，不变量 2）", () => {
     expect(zcodeSessionDbPath("/data-root")).toBe(
       path.join("/data-root", "engines", "zcode", "session-db", "db.sqlite"),
     );
-    // D1/F11：engines/zcode/shared/ 是 journal 池目录（deletePoolNativeState 覆盖范围），
+    // D1/F11：engines/zcode/shared/ 是引擎事件流水产物池目录（deletePoolNativeState 覆盖范围），
     // 隔离库不得落在其下——否则池归零/TTL 清理会删掉会话库
     expect(zcodeSessionDbPath("/data-root").includes(path.join("engines", "zcode", "shared"))).toBe(false);
   });

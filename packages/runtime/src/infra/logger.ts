@@ -54,7 +54,7 @@ import { getSessionLogsDir, getSessionStoreDir } from '@taiji/shared/paths'
 import { isPiSessionId } from './pi/pi-paths.js'
 import { createGzip } from 'node:zlib'
 import { isPackaged } from '../utils/runtime-env.js'
-// endAndAwait 单一实现（偏差 #32①：原模块私有复刻与 crash-journal 同构，收敛共享原语；
+// endAndAwait 单一实现（偏差 #32①：原模块私有复刻与 crash-log 同构，收敛共享原语；
 import { endAndAwaitStream } from './stream-end-await.js'
 
 // ── 级别 ────────────────────────────────────────────────────────────

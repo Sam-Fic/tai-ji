@@ -29,7 +29,7 @@ import { cleanupDir, makeHarness as makeHarness_z2, makeTmpDir, type BtwHarness,
 import { createSetup } from './helpers/session-service-setup.js';
 import { markerLiteral, type Message, type ServerMessage } from '@taiji/shared';
 import { getAttachmentsDir } from '@taiji/shared/paths';
-import { SubagentJournalEvent, type SubagentJournalReport } from '@zhushanwen/extension-protocol';
+import { SubagentRunLogEvent, type SubagentLogReport } from '@zhushanwen/extension-protocol';
 import { createDiskDeliveryStore, type DeliveryStore } from '@zhushanwen/session-delivery';
 import { type SubagentCreatedEvent, type SubagentEvent, type SubagentEventFoldState, type SubagentSettledEvent } from '@zhushanwen/subagent-core';
 import { reduce as reduceWf2, type WorkflowRunEvent as Workflow2RunEvent, type WorkflowRun as Workflow2RunView } from '@zhushanwen/subagent-core/workflow2';
@@ -908,7 +908,7 @@ describe('subagent-extractor：session 目录读失败 warn（RT-5#6）', () => 
  * （tail 目录 watcher 冷启动/增量/dispose）。
  *
  * fixture 全部落 mkdtemp 临时目录（mkdtempSync 自建自删，rmSync 全参数）；
- * 子代理事件文件/run journal 形态对齐 u0 契约（subagent-events.ts 六类词表 +
+ * 子代理事件文件/run log 形态对齐 u0 契约（subagent-events.ts 六类词表 +
  * 首行头行 / run-events.ts 七类词表）。测试框架：vitest + fake timers（tailer
  * 周期复查注入短值驱动确定性增量）。
  * 运行：cd packages/runtime && npx vitest run src/services/session/__tests__/events-projection.test.ts
@@ -922,7 +922,7 @@ function recordEventLine(event: SubagentEvent): string {
 }
 
 
-function recordJournalLines(id: string, events: SubagentEvent[]): string[] {
+function recordRunLogLines(id: string, events: SubagentEvent[]): string[] {
   return [JSON.stringify({ type: 'subagent-events', id }), ...events.map(recordEventLine)]
 }
 
@@ -1048,13 +1048,13 @@ function subagentSettledEntry(id: string, over: Record<string, unknown> = {}): R
 
 // ── 有状态派生视图（推送喂入 + 冷读集成）─────────────────────────
 
-/** journal 推送报告构造（event-push-channel 契约形态；emittedAt 诊断范围固定值）。 */
-function journalReport(
+/** 运行日志推送报告构造（event-push-channel 契约形态；emittedAt 诊断范围固定值）。 */
+function runLogReport(
   domain: 'run' | 'record',
   fileKey: string,
   events: ReadonlyArray<SubagentCreatedEvent | SubagentEvent | SubagentSettledEvent | Record<string, unknown>>,
-): { domain: 'run' | 'record'; fileKey: string; events: SubagentJournalEvent[]; sessionId: string; emittedAt: number } {
-  return { domain, fileKey, events: events as SubagentJournalEvent[], sessionId: 's1', emittedAt: 42 }
+): { domain: 'run' | 'record'; fileKey: string; events: SubagentRunLogEvent[]; sessionId: string; emittedAt: number } {
+  return { domain, fileKey, events: events as SubagentRunLogEvent[], sessionId: 's1', emittedAt: 42 }
 }
 
 
@@ -1384,7 +1384,7 @@ function diffEntries(rpcEntries: unknown[], fileEntries: unknown[]): string[] {
 describe('projection-bundle', () => {
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
 describe('events-projection', () => {
-// ── run journal 行解析与 fold ─────────────────────────────────
+// ── run log 行解析与 fold ─────────────────────────────────
 
 describe('scanV2RecordEntries', () => {
   it('registered/settled 分类收集；v1 与 future-v 跳过；workflow-子代理条目不再扫描（[E28 收口] 条目通道消费面退役）', () => {
@@ -2095,7 +2095,7 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
 
 
   it('冷启动：attach 全量读两域事件流 → 合并快照（entry 批先行喂 v2 条目）', () => {
-    writeFileSync(join(recordsDir, 'sa-1.events'), recordJournalLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
+    writeFileSync(join(recordsDir, 'sa-1.events'), recordRunLogLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
     writeFileSync(
       join(runDir, 'wf-1.jsonl'),
       [
@@ -2107,7 +2107,7 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runJournalDir: runDir,
+      runLogDir: runDir,
       onProjectionChange: () => {},
     })
     try {
@@ -2121,7 +2121,7 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
     }
   })
 
-  it('run journal 推送增量：applyJournalReport 喂入追加帧 → 共享 reduce() 推进 → run 派生视图到终局', async () => {
+  it('run log 推送增量：applyLogReport 喂入追加帧 → 共享 reduce() 推进 → run 派生视图到终局', async () => {
     writeFileSync(
       join(runDir, 'wf-1.jsonl'),
       [
@@ -2132,7 +2132,7 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runJournalDir: runDir,
+      runLogDir: runDir,
       onProjectionChange: () => {},
     })
     try {
@@ -2147,7 +2147,7 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
         join(runDir, 'wf-1.jsonl'),
         [JSON.stringify(settledFrame), JSON.stringify(runSettledFrame)].join('\n') + '\n',
       )
-      expect(projection.applyJournalReport(journalReport('run', 'wf-1', [settledFrame, runSettledFrame]))).toBe(true)
+      expect(projection.applyLogReport(runLogReport('run', 'wf-1', [settledFrame, runSettledFrame]))).toBe(true)
       const record = projection.workflows.get('wf-1')!
       expect(record.status).toBe('done')
       expect(record.outcome).toBe('done')
@@ -2157,13 +2157,13 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
     }
   })
 
-  it('推送增量：applyJournalReport 喂入追加事件 → fold 推进 → onChange 驱动（派生视图变更即信号源）', async () => {
-    writeFileSync(join(recordsDir, 'sa-1.events'), recordJournalLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
+  it('推送增量：applyLogReport 喂入追加事件 → fold 推进 → onChange 驱动（派生视图变更即信号源）', async () => {
+    writeFileSync(join(recordsDir, 'sa-1.events'), recordRunLogLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
     const onChange = vi.fn()
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runJournalDir: runDir,
+      runLogDir: runDir,
       onProjectionChange: onChange,
     })
     try {
@@ -2174,7 +2174,7 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
 
       // 写侧落盘追加终态事件 + 推送报告喂入
       appendFileSync(join(recordsDir, 'sa-1.events'), `${recordEventLine(settledSubagentEvent())}\n`)
-      expect(projection.applyJournalReport(journalReport('record', 'sa-1', [settledSubagentEvent()]))).toBe(true)
+      expect(projection.applyLogReport(runLogReport('record', 'sa-1', [settledSubagentEvent()]))).toBe(true)
       expect(projection.subagents.get('sa-1')?.status).toBe('idle')
       expect(projection.subagents.get('sa-1')?.stopReason).toBe('completed')
       expect(onChange).toHaveBeenCalled()
@@ -2186,12 +2186,12 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
   it('坏行宽容 + v2 事件重放幂等（seq 检查）', async () => {
     writeFileSync(
       join(recordsDir, 'sa-1.events'),
-      [...recordJournalLines('sa-1', [createdEvent('sa-1')]), '{broken-line', ''].join('\n') + '\n',
+      [...recordRunLogLines('sa-1', [createdEvent('sa-1')]), '{broken-line', ''].join('\n') + '\n',
     )
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runJournalDir: runDir,
+      runLogDir: runDir,
       onProjectionChange: () => {},
     })
     try {
@@ -2199,7 +2199,7 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
       expect(projection.subagents.get('sa-1')).toBeDefined() // 坏行跳过不炸派生视图
       // 重放同 seq 事件（重复投递形态）：状态不回退
       appendFileSync(join(recordsDir, 'sa-1.events'), `${recordEventLine(createdEvent('sa-1'))}\n`)
-      expect(projection.applyJournalReport(journalReport('record', 'sa-1', [createdEvent('sa-1')]))).toBe(true)
+      expect(projection.applyLogReport(runLogReport('record', 'sa-1', [createdEvent('sa-1')]))).toBe(true)
       const record = projection.subagents.get('sa-1')!
       expect(record.status).toBe('running')
       expect(record.subagentId).toBe('sa-1')
@@ -2209,17 +2209,17 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
   })
 
   it('dispose 后停增量（推送喂入不复活派生视图）', async () => {
-    writeFileSync(join(recordsDir, 'sa-1.events'), recordJournalLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
+    writeFileSync(join(recordsDir, 'sa-1.events'), recordRunLogLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runJournalDir: runDir,
+      runLogDir: runDir,
       onProjectionChange: () => {},
     })
     projection.attach()
     projection.dispose()
     appendFileSync(join(recordsDir, 'sa-1.events'), `${recordEventLine(settledSubagentEvent())}\n`)
-    expect(projection.applyJournalReport(journalReport('record', 'sa-1', [settledSubagentEvent()]))).toBe(false)
+    expect(projection.applyLogReport(runLogReport('record', 'sa-1', [settledSubagentEvent()]))).toBe(false)
     expect(projection.subagents.get('sa-1')?.status).toBe('running')
   })
 
@@ -2229,12 +2229,12 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
   // readdir EIO 不判删档、目录级 ENOENT 按全部缺席落降级分支）。
 
   it('核对正向：size 不变零读零重算（文件内容探针零调用）；追加行后续读捕获（只动事件目录形态）', async () => {
-    writeFileSync(join(recordsDir, 'sa-1.events'), recordJournalLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
+    writeFileSync(join(recordsDir, 'sa-1.events'), recordRunLogLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
     const onChange = vi.fn()
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runJournalDir: runDir,
+      runLogDir: runDir,
       onProjectionChange: onChange,
     })
     try {
@@ -2264,12 +2264,12 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
   it('核对反向（删档降级）：事件文件被删除 → 记录保留按 entry 末态呈现，fold/游标失效清理无滞留', () => {
     writeFileSync(
       join(recordsDir, 'sa-1.events'),
-      [...recordJournalLines('sa-1', [createdEvent('sa-1')]), recordEventLine(settledSubagentEvent())].join('\n') + '\n',
+      [...recordRunLogLines('sa-1', [createdEvent('sa-1')]), recordEventLine(settledSubagentEvent())].join('\n') + '\n',
     )
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runJournalDir: runDir,
+      runLogDir: runDir,
       onProjectionChange: () => {},
     })
     try {
@@ -2289,11 +2289,11 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
   })
 
   it('核对反向（目录级 ENOENT ∧ 派生态在册）：按全部在册事件文件缺席落降级分支（级联崩溃窗口承接）', () => {
-    writeFileSync(join(recordsDir, 'sa-1.events'), recordJournalLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
+    writeFileSync(join(recordsDir, 'sa-1.events'), recordRunLogLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runJournalDir: runDir,
+      runLogDir: runDir,
       onProjectionChange: () => {},
     })
     try {
@@ -2312,11 +2312,11 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
 
   it('核对反向（readdir EIO 分通道负判定）：IO 真故障不判删档（fold 保留）+ warn 留痕，下轮收敛', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    writeFileSync(join(recordsDir, 'sa-1.events'), recordJournalLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
+    writeFileSync(join(recordsDir, 'sa-1.events'), recordRunLogLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runJournalDir: runDir,
+      runLogDir: runDir,
       onProjectionChange: () => {},
     })
     try {
@@ -2354,14 +2354,14 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir: undefined,
-      runJournalDir: undefined,
+      runLogDir: undefined,
       onProjectionChange: () => {},
     })
     try {
       projection.applyEntryBatch([subagentRegisteredEntry('sa-1')])
       expect(projection.hasEventSources()).toBe(false)
-      writeFileSync(join(recordsDir, 'sa-1.events'), recordJournalLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
-      projection.attachEventSources({ recordsDir, runJournalDir: runDir })
+      writeFileSync(join(recordsDir, 'sa-1.events'), recordRunLogLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
+      projection.attachEventSources({ recordsDir, runLogDir: runDir })
       // 同实例升级（entry 批与 fold 状态原位保留）+ 事件 fold 接管
       expect(projection.hasEventSources()).toBe(true)
       expect(projection.subagents.get('sa-1')).toMatchObject({ subagentId: 'sa-1', status: 'running' })
@@ -2444,26 +2444,26 @@ describe('events-projection-push-equivalence', () => {
   }
 
   /** run 域合法事件序列（写入序，seq 单调；[B11①] workflow2 9 类事件词表）：created → phase → 步骤派发/落定 → run settled。 */
-  function runSequence(): SubagentJournalEvent[] {
+  function runSequence(): SubagentRunLogEvent[] {
     return [
-      wf2Journal(1, { type: 'run.created', runId: 'wf-1', mainSessionId: 's1', workflowName: 'flow', displayScriptPath: '/tmp/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000 }),
-      wf2Journal(2, { type: 'phase.entered', occurrenceIndex: 0, phase: 'impl', ts: 1050 }),
-      wf2Journal(3, { type: 'step.started', stepIndex: 0, attempt: 1, name: 'w1', phaseOccurrenceIndex: 0, phase: 'impl', inputHash: 'h0', reuse: false, ts: 1100 }),
-      wf2Journal(4, { type: 'step.settled', stepIndex: 0, attempt: 1, outcome: 'done', durationMs: 700, ts: 1900 }),
-      wf2Journal(5, { type: 'run.settled', outcome: 'done', ts: 2000 }),
+      wf2RunLog(1, { type: 'run.created', runId: 'wf-1', mainSessionId: 's1', workflowName: 'flow', displayScriptPath: '/tmp/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000 }),
+      wf2RunLog(2, { type: 'phase.entered', occurrenceIndex: 0, phase: 'impl', ts: 1050 }),
+      wf2RunLog(3, { type: 'step.started', stepIndex: 0, attempt: 1, name: 'w1', phaseOccurrenceIndex: 0, phase: 'impl', inputHash: 'h0', reuse: false, ts: 1100 }),
+      wf2RunLog(4, { type: 'step.settled', stepIndex: 0, attempt: 1, outcome: 'done', durationMs: 700, ts: 1900 }),
+      wf2RunLog(5, { type: 'run.settled', outcome: 'done', ts: 2000 }),
     ]
   }
 
   /** workflow2 事件信封（[B11①] v1 信封 + seq + ts（缺省 = 1000 + seq*100，同 runSeqEvent 惯例））。 */
-  function wf2Journal(seq: number, over: Record<string, unknown>): SubagentJournalEvent {
-    return { v: 1, seq, ts: 1000 + seq * 100, ...(over as object) } as unknown as SubagentJournalEvent
+  function wf2RunLog(seq: number, over: Record<string, unknown>): SubagentRunLogEvent {
+    return { v: 1, seq, ts: 1000 + seq * 100, ...(over as object) } as unknown as SubagentRunLogEvent
   }
 
-  /** workflow2 journal 文件名（新格式 `<runId>.jsonl`；旧 `.record.jsonl` 被投影排除）。 */
-  const WF2_JOURNAL_NAME = 'wf-1.jsonl'
+  /** workflow run log 文件名（新格式 `<runId>.jsonl`；旧 `.record.jsonl` 被投影排除）。 */
+  const WF2_RUN_LOG_NAME = 'wf-1.jsonl'
 
   /** 子代理域合法事件序列（写入序）：created → bound → round-idle → settled。 */
-  function recordSequence(id: string): SubagentJournalEvent[] {
+  function recordSequence(id: string): SubagentRunLogEvent[] {
     return [
       { type: 'subagent-created', seq: 1, ts: 1000, id, agent: 'worker', task: 'Do work', slug: 'work', origin: 'workflow', parentRunId: 'wf-1', stepIndex: 0, mainSessionId: 's1', depth: 0, mode: 'background', startedAt: 1000 },
       { type: 'subagent-bound', seq: 2, ts: 1500, id, sessionFile: '/sub/sa-1.jsonl', reopenGeneration: 0 },
@@ -2490,7 +2490,7 @@ describe('events-projection-push-equivalence', () => {
     },
   }
 
-  function report(domain: 'run' | 'record', fileKey: string, events: readonly SubagentJournalEvent[]): SubagentJournalReport {
+  function report(domain: 'run' | 'record', fileKey: string, events: readonly SubagentRunLogEvent[]): SubagentLogReport {
     return { domain, fileKey, events: [...events], sessionId: 's1', emittedAt: 42 }
   }
 
@@ -2498,7 +2498,7 @@ describe('events-projection-push-equivalence', () => {
     return new SessionEventProjection({
       sessionId: 's1',
       recordsDir: world.recordsDir,
-      runJournalDir: world.runDir,
+      runLogDir: world.runDir,
       onProjectionChange: onChange,
     })
   }
@@ -2515,31 +2515,31 @@ describe('events-projection-push-equivalence', () => {
       const worldCold = makeWorld('run-cold')
       try {
         // a. 纯推送：先落盘（写侧纪律 = 先写后推），再逐帧推送
-        writeFileSync(join(worldPure.runDir, WF2_JOURNAL_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
+        writeFileSync(join(worldPure.runDir, WF2_RUN_LOG_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
         const projection = makeProjection(worldPure)
         for (const event of events) {
-          expect(projection.applyJournalReport(report('run', 'wf-1', [event]))).toBe(true)
+          expect(projection.applyLogReport(report('run', 'wf-1', [event]))).toBe(true)
         }
         const pure = projection.workflows.get('wf-1')
         projection.dispose()
 
-        writeFileSync(join(worldGap.runDir, WF2_JOURNAL_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
+        writeFileSync(join(worldGap.runDir, WF2_RUN_LOG_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
         const gapProjection = makeProjection(worldGap)
         // 冷读 1 条（帧 1 推送成功并推进偏移）后通道断：帧 2-4 丢失
-        expect(gapProjection.applyJournalReport(report('run', 'wf-1', [events[0]!]))).toBe(true)
+        expect(gapProjection.applyLogReport(report('run', 'wf-1', [events[0]!]))).toBe(true)
         // 通道恢复：帧 5（seq 5 > 水位 1+1）触发缺口补读——从偏移读到文件尾，覆盖 2-5
-        expect(gapProjection.applyJournalReport(report('run', 'wf-1', [events[4]!]))).toBe(true)
+        expect(gapProjection.applyLogReport(report('run', 'wf-1', [events[4]!]))).toBe(true)
         const gapMixed = gapProjection.workflows.get('wf-1')
         gapProjection.dispose()
 
-        writeFileSync(join(worldCold.runDir, WF2_JOURNAL_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
+        writeFileSync(join(worldCold.runDir, WF2_RUN_LOG_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
         const coldProjection = makeProjection(worldCold)
         coldProjection.attach()
         const cold = coldProjection.workflows.get('wf-1')
         coldProjection.dispose()
 
         expect(pure).not.toBeNull()
-        // [B11①] stateFilePath = 投影实例的 runJournalDir 真实路径（每个 world 实例各异）
+        // [B11①] stateFilePath = 投影实例的 runLogDir 真实路径（每个 world 实例各异）
         // ——等价性比较剥离该易变字段，其余逐字段一致。
         const stripVolatile = (r: typeof pure): Record<string, unknown> | null | undefined => {
           if (r === undefined || r === null) return r
@@ -2570,7 +2570,7 @@ describe('events-projection-push-equivalence', () => {
         const projection = makeProjection(worldPure)
         projection.applyEntryBatch([subagentRegisteredEntry])
         for (const event of events) {
-          expect(projection.applyJournalReport(report('record', 'sa-1', [event]))).toBe(true)
+          expect(projection.applyLogReport(report('record', 'sa-1', [event]))).toBe(true)
         }
         const pure = projection.subagents.get('sa-1')
         projection.dispose()
@@ -2582,8 +2582,8 @@ describe('events-projection-push-equivalence', () => {
         ].join('\n') + '\n')
         const gapProjection = makeProjection(worldGap)
         gapProjection.applyEntryBatch([subagentRegisteredEntry])
-        expect(gapProjection.applyJournalReport(report('record', 'sa-1', [events[0]!]))).toBe(true)
-        expect(gapProjection.applyJournalReport(report('record', 'sa-1', [events[3]!]))).toBe(true)
+        expect(gapProjection.applyLogReport(report('record', 'sa-1', [events[0]!]))).toBe(true)
+        expect(gapProjection.applyLogReport(report('record', 'sa-1', [events[3]!]))).toBe(true)
         const gapMixed = gapProjection.subagents.get('sa-1')
         gapProjection.dispose()
 
@@ -2617,10 +2617,10 @@ describe('events-projection-push-equivalence', () => {
       const world = makeWorld('reconnect')
       try {
         // 活体期：推送喂入前 3 帧，pi 进程死亡（后 2 帧已落盘但推送丢失——写侧缓冲即弃）
-        writeFileSync(join(world.runDir, WF2_JOURNAL_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
+        writeFileSync(join(world.runDir, WF2_RUN_LOG_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
         const liveProjection = makeProjection(world)
         for (const event of events.slice(0, 3)) {
-          expect(liveProjection.applyJournalReport(report('run', 'wf-1', [event]))).toBe(true)
+          expect(liveProjection.applyLogReport(report('run', 'wf-1', [event]))).toBe(true)
         }
         const liveAtDeath = liveProjection.workflows.get('wf-1')
         expect(liveAtDeath).toMatchObject({ status: 'running' }) // 中断窗口：步骤 1 在途
@@ -2632,7 +2632,7 @@ describe('events-projection-push-equivalence', () => {
         const recovered = reopened.workflows.get('wf-1')
         reopened.dispose()
 
-        // 收敛终态 = 纯冷读终态（journal 是事实源；推送丢失风险被恢复读覆盖）
+        // 收敛终态 = 纯冷读终态（运行日志是事实源；推送丢失风险被恢复读覆盖）
         const cold = makeProjection(world)
         cold.attach()
         const coldState = cold.workflows.get('wf-1')
@@ -2659,7 +2659,7 @@ describe('events-projection-push-equivalence', () => {
         const projection = makeProjection(world)
         projection.applyEntryBatch([subagentRegisteredEntry])
         for (const event of events.slice(0, 2)) {
-          expect(projection.applyJournalReport(report('record', 'sa-1', [event]))).toBe(true)
+          expect(projection.applyLogReport(report('record', 'sa-1', [event]))).toBe(true)
         }
         expect(projection.subagents.get('sa-1')).toMatchObject({ status: 'running' })
 
@@ -2676,10 +2676,10 @@ describe('events-projection-push-equivalence', () => {
       const events = runSequence()
       const world = makeWorld('final-converged')
       try {
-        writeFileSync(join(world.runDir, WF2_JOURNAL_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
+        writeFileSync(join(world.runDir, WF2_RUN_LOG_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
         const projection = makeProjection(world)
         for (const event of events) {
-          expect(projection.applyJournalReport(report('run', 'wf-1', [event]))).toBe(true)
+          expect(projection.applyLogReport(report('run', 'wf-1', [event]))).toBe(true)
         }
         expect(projection.workflows.get('wf-1')).toMatchObject({ status: 'done', outcome: 'done' })
         projection.dispose()

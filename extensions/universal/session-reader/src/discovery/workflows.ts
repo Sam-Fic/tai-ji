@@ -245,19 +245,19 @@ export async function resolveWorkflows(
 }
 
 // ============================================================
-// [B11④] workflow2 journal 发现链（`<runId>.jsonl` 新格式；旧 .record.jsonl 显式报不兼容）
+// [B11④] workflow run log 发现链（`<runId>.jsonl` 新格式；旧 .record.jsonl 显式报不兼容）
 // ============================================================
 
-/** workflow2 journal 文件名尾段（写侧 `<runId>.jsonl`；与旧 `.record.jsonl` 按后缀天然隔离）。 */
-const WORKFLOW2_JOURNAL_SUFFIX = '.jsonl'
+/** workflow run log 文件名尾段（写侧 `<runId>.jsonl`；与旧 `.record.jsonl` 按后缀天然隔离）。 */
+const WORKFLOW2_RUN_LOG_SUFFIX = '.jsonl'
 
-/** workflow2 journal 路径判定（新格式 `<runId>.jsonl`；旧 `.record.jsonl` 排除）。 */
-export function isWorkflow2JournalPath(path: string): boolean {
-  return path.endsWith(WORKFLOW2_JOURNAL_SUFFIX) && !path.endsWith(RUN_RECORD_STREAM_SUFFIX)
+/** workflow run log 路径判定（新格式 `<runId>.jsonl`；旧 `.record.jsonl` 排除）。 */
+export function isWorkflow2RunLogPath(path: string): boolean {
+  return path.endsWith(WORKFLOW2_RUN_LOG_SUFFIX) && !path.endsWith(RUN_RECORD_STREAM_SUFFIX)
 }
 
 /**
- * journal 只读前置（镜像 core 存储层读前置契约——subagent-core
+ * 运行日志只读前置（镜像 core 存储层读前置契约——subagent-core
  * shared/regular-file.ts 的 openRegularFileSync 同式：O_NONBLOCK open + 同 fd
  * fstat 确认常规文件再读）。
  *
@@ -267,10 +267,10 @@ export function isWorkflow2JournalPath(path: string): boolean {
  * 非常规文件 / 读失败 → undefined（calls=[] 的 run 存在性兕底，与流被清理同
  * 语义）。
  */
-async function readJournalFileGuarded(journalPath: string): Promise<string | undefined> {
+async function readRunLogFileGuarded(runLogPath: string): Promise<string | undefined> {
   let fh: FileHandle
   try {
-    fh = await openFile(journalPath, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK)
+    fh = await openFile(runLogPath, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK)
   } catch {
     return undefined
   }
@@ -296,7 +296,7 @@ export function workflow2RunsDirOf(agentDir: string, sessionId: string): string 
 }
 
 /**
- * [B11④] workflow2 journal → calls 的 sessionFile：逐行宽容解析，`step.settled` 帧
+ * [B11④] workflow run log → calls 的 sessionFile：逐行宽容解析，`step.settled` 帧
  * 取信封两臂同形的 sessionFile（api.md step.settled 契约——执行树跳转指针的
  * 唯一承载位）。成员复用续写多帧同 stepIndex 时首见生效（与 fold 后到覆盖不同——
  * 家族树只需一条入边，首条 = 首派成员）。
@@ -335,14 +335,14 @@ export async function resolveWorkflow2Runs(runsDir: string, pathToRef: Map<strin
     return [] // 目录缺席（独立 pi / 无 workflow run 的会话）= 空集
   }
   const workflows: WorkflowRef[] = []
-  for (const name of names.filter((n) => isWorkflow2JournalPath(n))) {
-    const runId = name.slice(0, -WORKFLOW2_JOURNAL_SUFFIX.length)
-    const journalPath = join(runsDir, name)
-    const content = await readJournalFileGuarded(journalPath)
+  for (const name of names.filter((n) => isWorkflow2RunLogPath(n))) {
+    const runId = name.slice(0, -WORKFLOW2_RUN_LOG_SUFFIX.length)
+    const runLogPath = join(runsDir, name)
+    const content = await readRunLogFileGuarded(runLogPath)
     const sessionFiles = content === undefined ? [] : extractWorkflow2SessionFiles(content)
     workflows.push({
       runId,
-      stateFile: journalPath,
+      stateFile: runLogPath,
       calls: sessionFiles.map((sf) => sessionRefFromPath(sf, pathToRef)),
     })
   }

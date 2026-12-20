@@ -7,7 +7,7 @@
 //   2. 同名成员 inFlight fail-fast（文案改版）：并行同名派发与 resume 重派两种成因
 //      都写进恢复指引，零引擎 spawn。
 //   3. 子代理 id 透传（conformance MF-6）：成功 / 池获取失败早退 / 引擎死亡 swallow
-//      三条出口的结果都携带 record.id（journal step 事件 memberSubagentId 数据源）。
+//      三条出口的结果都携带 record.id（运行日志 step 事件 memberSubagentId 数据源）。
 //
 // 夹具：复用 makeDispatchPendingHarness（mock 型 harness，全部依赖直构 mock，零真实
 // 引擎；vi.mock 注册约束见 harness 头注——本文件无需 vi.mock，绑定表经

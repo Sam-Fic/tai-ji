@@ -57,7 +57,7 @@
       "packages/runtime/src/services/session/workflow-run-events-projectors.ts",
       "packages/runtime/src/services/session/workflow2-events-entry.ts",
       "packages/runtime/src/services/session/history-reader.ts",
-      "packages/runtime/src/services/session/journal-report-router.ts",
+      "packages/runtime/src/services/session/log-report-router.ts",
       "packages/runtime/src/services/session/launch-params.ts",
       "packages/runtime/src/services/session/message-dispatcher.ts",
       "packages/runtime/src/services/session/message-manage-service.ts",

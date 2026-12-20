@@ -208,7 +208,7 @@ describe("session_start runs 目录可用性（card-05-A4）", () => {
 const SWEPT_RUN_ID = "wf2-1797174961944-bb57f5fb0c5c";
 const DONE_RUN_ID = "wf2-1797174962000-aaaaaaaaaaaa";
 
-function journalLines(runId: string, frames: Array<Record<string, unknown>>): string {
+function runLogLines(runId: string, frames: Array<Record<string, unknown>>): string {
 	const created = { v: 1, type: "run.created", seq: 1, ts: 1000, runId, mainSessionId: ROOT_SESSION_ID, workflowName: "swept", displayScriptPath: "/x.js", scriptSource: 'await agent({ description: "a" })', args: {} };
 	return [created, ...frames.map((f, i) => ({ v: 1, seq: i + 2, ts: 1000 + (i + 1) * 10, ...f }))].map((l) => JSON.stringify(l)).join("\n") + "\n";
 }
@@ -271,14 +271,14 @@ function fire(handlers: Map<string, LifecycleHandler[]>, event: string, payload:
 }
 
 describe("session_start 崩溃收编（startup sweep）", () => {
-	it("盘上 running run → 补写 run.interrupted(startup_sweep)；损坏 journal 跳过不阻断；已终态不动；reload 跳过收编", async () => {
+	it("盘上 running run → 补写 run.interrupted(startup_sweep)；损坏运行日志跳过不阻断；已终态不动；reload 跳过收编", async () => {
 		mkdirSync(runsDir, { recursive: true });
 		const running = join(runsDir, `${SWEPT_RUN_ID}.jsonl`);
 		const corrupt = join(runsDir, "wf2-1797174963000-cccccccccccc.jsonl");
 		const done = join(runsDir, `${DONE_RUN_ID}.jsonl`);
-		writeFileSync(running, journalLines(SWEPT_RUN_ID, [STEP_STARTED]));
+		writeFileSync(running, runLogLines(SWEPT_RUN_ID, [STEP_STARTED]));
 		writeFileSync(corrupt, "not-json\n\n");
-		writeFileSync(done, journalLines(DONE_RUN_ID, [RUN_SETTLED_DONE]));
+		writeFileSync(done, runLogLines(DONE_RUN_ID, [RUN_SETTLED_DONE]));
 
 		const harness = setupLifecycleHarness();
 		await fire(harness.handlers, "session_start", { type: "session_start", reason: "reload" }, harness.ctx);
@@ -295,7 +295,7 @@ describe("session_start 崩溃收编（startup sweep）", () => {
 	it("assembleSession 抛错 → 记 warn 不阻断：mainSessionId 仍绑定、收编照常", async () => {
 		mkdirSync(runsDir, { recursive: true });
 		const running = join(runsDir, `${SWEPT_RUN_ID}.jsonl`);
-		writeFileSync(running, journalLines(SWEPT_RUN_ID, [STEP_STARTED]));
+		writeFileSync(running, runLogLines(SWEPT_RUN_ID, [STEP_STARTED]));
 		const harness = setupLifecycleHarness(async () => {
 			throw new Error("service assembly boom");
 		});
@@ -350,8 +350,8 @@ describe("agent_settled 通知对账（终局 run 的 wf-done 幂等补投）", 
 		expect(redeliver).not.toHaveBeenCalled();
 
 		mkdirSync(runsDir, { recursive: true });
-		writeFileSync(join(runsDir, `${DONE_RUN_ID}.jsonl`), journalLines(DONE_RUN_ID, [RUN_SETTLED_DONE]));
-		writeFileSync(join(runsDir, `${SWEPT_RUN_ID}.jsonl`), journalLines(SWEPT_RUN_ID, [STEP_STARTED]));
+		writeFileSync(join(runsDir, `${DONE_RUN_ID}.jsonl`), runLogLines(DONE_RUN_ID, [RUN_SETTLED_DONE]));
+		writeFileSync(join(runsDir, `${SWEPT_RUN_ID}.jsonl`), runLogLines(SWEPT_RUN_ID, [STEP_STARTED]));
 		writeFileSync(join(runsDir, "wf2-1797174963000-cccccccccccc.jsonl"), "garbage\n");
 		await fire(harness.handlers, "agent_settled", { type: "agent_settled" }, harness.ctx);
 		expect(redeliver).toHaveBeenCalledTimes(1);
@@ -370,14 +370,14 @@ describe("workflow2 终局通知对账补投（原独立文件并簇）", () => 
 /** 合法 pi session id 形态（resolvePiWorkflowRunsDir 过 isPiSessionId 同域校验）。 */
 // 独立 sid（与外层用例的 01a26ff7… 区分；形态仍过 isPiSessionId。
 // [HISTORICAL] 独立成文件时代它与本文件共享 global-setup 数据根，需 sid 隔离防维护轮
-// 清走刚 seed 的 journal；并簇后各用例已用 per-test tmp 根，仅作命名惯性保留。）
+// 清走刚 seed 的运行日志；并簇后各用例已用 per-test tmp 根，仅作命名惯性保留。）
 const ROOT_SESSION_ID = "02b37aa8-8ddb-88d2-c2a9-9eda4e214278";
 let runId = "";
 
 // 数据根每用例从当前 env 推导（beforeEach 赋值；此时外层钩子已 vi.stubEnv 到
 // per-test tmp）。不能模块加载期捕获：实现链 resolvePiWorkflowRunsDir →
 // getEngineDataDir 每次调用重读 env，加载期常量会与实现实际读的树错位
-// （journal seed 在 global-setup 根、对账扫描在 per-test 根 → 补投恒 0 次）。
+// （运行日志 seed 在 global-setup 根、对账扫描在 per-test 根 → 补投恒 0 次）。
 let dataDir = "";
 let sessionDir = "";
 let runsDir = "";
@@ -445,7 +445,7 @@ function setupHarness() {
 	};
 }
 
-/** 直写一条 terminal run journal（对账候选；每用例独立 runId——去重窗跨用例持久）。 */
+/** 直写一条 terminal run log（对账候选；每用例独立 runId——去重窗跨用例持久）。 */
 function seedTerminalRun(): string {
 	runId = `wf2-1700000000000-${Math.random().toString(16).slice(2, 14).padEnd(12, "0")}`;
 	mkdirSync(runsDir, { recursive: true });

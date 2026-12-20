@@ -537,7 +537,7 @@ describe("pi-engine", () => {
   //     server.test cancel 用例覆盖；
   //   - 收割链（agent_settled resolve + 杀链）由 run-spawn-once.integration 覆盖。
   describe("PiEngine.read / dispose", () => {
-    it("read 恒 outcome-only（引擎 journal 退役，无②级重放）", async () => {
+    it("read 恒 outcome-only（引擎运行日志退役，无②级重放）", async () => {
       const { engine } = makeEngine();
       const view = await engine.read({
         data: {

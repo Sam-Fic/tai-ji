@@ -7,7 +7,7 @@
 // 24×2 的来源），单点后各自只保留 vi.mock 注册与用例本体。
 //
 // 替形约束（「单测只留 mock 型」红线）：全部依赖直构 mock，零真实引擎零落盘——
-// run-event-journal 的 vi.mock 注册留在各测试文件内（vitest
+// run-event-log 的 vi.mock 注册留在各测试文件内（vitest
 // mock 提升语义限定在单文件注册表，无法跨文件共享）。
 
 import { vi } from "vitest";

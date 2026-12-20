@@ -27,7 +27,7 @@ import { createPiHostServices } from "../host/pi-host.ts";
 import {
 	processSlot,
 	type Workflow2HostHooks,
-	type Workflow2JournalSubscriber,
+	type Workflow2RunLogSubscriber,
 } from "./assembly-slot.ts";
 
 const logger = getLogger("workflow2");
@@ -68,7 +68,7 @@ export function toDispatchResult(result: AgentResult): StepDispatchResult {
 
 /** [toDispatchResult 拆分] 回联可选段（sessionId / memberSubagentId / sessionFile / toolCallCount）。
  *  [conformance MF-6] 子代理 id 映射（宿主 AgentResult.subagentId → 域面 memberSubagentId）：下游
- *  journal step 帧写点与 GUI 成员详情入口的消费链已在位，此前唯独本读取面缺席 → 写点恒
+ *  运行日志 step 帧写点与 GUI 成员详情入口的消费链已在位，此前唯独本读取面缺席 → 写点恒
  *  undefined（RW §2.1 断链的最后一环）。 */
 function dispatchOptionalFieldsOf(result: AgentResult): Pick<
 	StepDispatchResult,
@@ -97,7 +97,7 @@ function dispatchUsageOf(usage: NonNullable<AgentResult["usage"]>): NonNullable<
 }
 
 /** workflow2 会话装配态与订阅者类型：定义在 assembly-slot（槽访问单点），此处 re-export 保持消费面 import 不动。 */
-export type { Workflow2Assembly, Workflow2JournalSubscriber } from "./assembly-slot.ts";
+export type { Workflow2Assembly, Workflow2RunLogSubscriber } from "./assembly-slot.ts";
 
 /** 槽访问函数（processSlot / getWorkflow2Assembly / requireMainSessionId / 测试重置）：单一源 assembly-slot，re-export 保持既有消费面（commands/lifecycle/tools）不动。 */
 export {
@@ -248,14 +248,14 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 			// accepted（已受理出站）与 swallowed（幂等判重——此前已出站）都算已交付。
 			return true;
 		},
-		onJournalEvent(input) {
+		onRunLogEvent(input) {
 			// E30 消费侧扇出（面板/托盘等订阅方）；订阅器异常逐个隔离——一个坏订阅者
 			// 不得吞掉同次提交的其余订阅方，也不得反向改变执行（引擎侧已 try/catch 整体）。
-			for (const subscriber of slot.journalSubscribers) {
+			for (const subscriber of slot.runLogSubscribers) {
 				try {
 					subscriber(input);
 				} catch (err) {
-					logger.warn("[workflow2] journal subscriber failed (isolated; execution unaffected)", {
+					logger.warn("[workflow2] run log subscriber failed (isolated; execution unaffected)", {
 						runId: input.runId,
 						seq: input.event.seq,
 						reason: err instanceof Error ? err.message : String(err),
@@ -318,14 +318,14 @@ export function bindMainSessionId(ctx: ExtensionContext): void {
 }
 
 /**
- * 订阅 E30 journal 提交事件（面板/托盘等消费侧唯一入口）。
+ * 订阅 E30 运行日志提交事件（面板/托盘等消费侧唯一入口）。
  *
  * 订阅时序契约（api.md 数据通道）：面板先经本函数订阅目标 run，再调
  * engine.statusView 事实读基线——订阅与读取之间到达的事件由订阅方按
  * event.seq 去重（取 seq 较新的 view）。返回退订函数（面板关闭时必须调用）。
  */
-export function subscribeWorkflow2JournalEvents(subscriber: Workflow2JournalSubscriber): () => void {
-	const subscribers = processSlot().journalSubscribers;
+export function subscribeWorkflow2RunLogEvents(subscriber: Workflow2RunLogSubscriber): () => void {
+	const subscribers = processSlot().runLogSubscribers;
 	subscribers.add(subscriber);
 	return () => {
 		subscribers.delete(subscriber);

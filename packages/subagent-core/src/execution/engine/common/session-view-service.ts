@@ -5,8 +5,8 @@
 // ②SessionView → HistoryMessage[] 派生视图（原 runtime 手写版）③引擎分发（reader
 // registry 查表，取代引擎 id 硬编码分支——接入第三引擎 runtime 零改动）。
 //
-// [引擎 journal 退役] 原②级 journal 重放分支已删（唯一权威源原则：引擎会话内容是
-// 权威，宿主侧 event journal 属冗余双写）；适配器层降级链终端收敛为 outcome-only。
+// [引擎运行日志退役] 原②级运行日志重放分支已删（唯一权威源原则：引擎会话内容是
+// 权威，宿主侧 event 运行日志属冗余双写）；适配器层降级链终端收敛为 outcome-only。
 //
 // pi 分支维持现状（A1 守护）：pi 历史走 runtime 自有 JSONL 直读链
 // （session-service.getSubagentHistory），不经本模块；engineId='pi' 的防御分支

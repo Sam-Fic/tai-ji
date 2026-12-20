@@ -42,7 +42,7 @@ sessionId 的取法：侧栏会话列表 / `<数据目录>/agent/sessions/<encod
 | 域 | 旧布局路径 | 定位方式 |
 |---|---|---|
 | subagent 记录 | `<数据目录>/agent/subagents/<encodeCwd>/{sessions,records,model-switch}/` | 读 `records/` 下每条 `<subagentId>.json` 的 `mainSessionId` 字段，命中目标 sessionId 的记录连同同 enc 段下对应 `sessions/` 文件一起删 |
-| workflow 运行状态 | `<数据目录>/agent/sessions/<cwd-slug>/workflow-state/<runId>.record.jsonl` | 读每条 journal 首行 run 创建记录的 `mainSessionId` 字段，命中目标 sessionId 的 run 整文件删 |
+| workflow 运行状态 | `<数据目录>/agent/sessions/<cwd-slug>/workflow-state/<runId>.record.jsonl` | 读每条 运行日志 首行 run 创建记录的 `mainSessionId` 字段，命中目标 sessionId 的 run 整文件删 |
 
 > encodeCwd / cwd-slug = 工作目录路径编码成的目录名（例：`/home/user/proj` → `--home-user-proj--`）。
 
@@ -452,11 +452,11 @@ VITE_E2E=true VITE_MOCK=true pnpm run build:e2e
 - **修复配方（存量毒产物，手术式）**：备份 jsonl → 定位毒 entry（assistant + 终态 stopReason + 无 usage）→ 补 `stopReason:'aborted'`（zcode 源有取消证据时）与全零 usage 对象 → 验证：`parseSessionEntries` + PS-41 双谓词零违例 → 重启应用或切走再切回该会话（运行中 pi 进程持旧内存态，改文件不生效于已加载会话）。
 - **排查特征**：「续聊即死 + reading 'totalTokens' + stats WARN」三者并存 = 症状 B；仅 stats WARN（续聊正常）= 症状 A（毒 entry 的 stopReason 恰为 aborted/error 时 2721 跳过、仅 2678 崩）。两者同根（usage 缺键），根治后新导入产物均不再出现；存量产物按修复配方手术。
 
-### 26. workflow run 状态异常排查：run 事件 journal 取证（2026-09-21 run 显式状态机落地）
+### 26. workflow run 状态异常排查：run 事件运行日志取证（2026-09-21 run 显式状态机落地）
 
-- **取证源**：workflow run 生命周期由显式状态机裁决（`subagent-core/src/orchestration/run-events.ts`，`RUN_MACHINE` 机器声明（@zhushanwen/state-machine，[ADR-0152](adr/decisions.md)）+ `transition` 纯函数，表外转移 fail-fast）；record 流 journal 是 run 态权威派生视图源——`<agentDir>/workflow-state/<runId>.record.jsonl`（[D1] record 单源，后缀经 core `RUN_EVENTS_SUFFIX`；workspace 有活跃 session 时为 `<agentDir>/sessions/<slug>/workflow-state/`，推导 = `resolvePiWorkflowStateDir`），JSONL 逐行（`run-created / phase-started / agent-started / agent-retrying / agent-settled / phase-settled / run-interrupted / run-resumed / run-settled`；`agent-started` 载荷携带 `phase?` = 剧本 phase 归属，抽屉分组视图供源；成员词表权威源 = `subagent-core/src/orchestration/run-events.ts` 的 `RUN_EVENT_TYPES`）。旧格式 `.events.jsonl` 两件套不读不写（历史 run 不进 GUI 列表、resume 拒绝，随孤儿对账清理自然消亡）——不是取证源。
-- **判定姿势**：run 卡死/终态异常先读 journal 事件序列对照合法转移表——① 缺 `run-settled` 事件 = run 未终局（查 pump 日志）；② schema 任务武装回执异常：journal 里没有也不该有 `armed` 事件（占位事件已随 D5 删除——回执经运行时事件路由喂入宿主等待门，不落 journal）；现行断言点 = run 终态 failed 且 error 文案含 `[schema-arming]`（宿主 armed 回执等待窗窗满合成失败 outcome，fail-fast 先行——查引擎侧武装断言与 `@zhushanwen/pi-structured-output` 扩展装载；native 引擎 + schema 任务才有武装面，emulated 引擎 / 无 schema 任务豁免不适用本条）；③ debug 日志 `run event dispatch yielded (runId=...)` = 表外转移让位，常见根因是派发链 runId 键错、事件落进占位键（旁证：binding sidecar `.binding` 的 `parentRunId` 为 `sar-unattached` 占位而非真实 runId = 未走 workflowAgentDispatch 通道）。
-- **注册表派生视图**：run 列表态 = journal fold（四相 missing/active/terminal/interrupted），不看文件 mtime；journal 缺失即 missing 相，手工挪动/删除 journal 文件直接改变派生视图结果。
+- **取证源**：workflow run 生命周期由显式状态机裁决（`subagent-core/src/orchestration/run-events.ts`，`RUN_MACHINE` 机器声明（@zhushanwen/state-machine，[ADR-0152](adr/decisions.md)）+ `transition` 纯函数，表外转移 fail-fast）；record 流运行日志是 run 态权威派生视图源——`<agentDir>/workflow-state/<runId>.record.jsonl`（[D1] record 单源，后缀经 core `RUN_EVENTS_SUFFIX`；workspace 有活跃 session 时为 `<agentDir>/sessions/<slug>/workflow-state/`，推导 = `resolvePiWorkflowStateDir`），JSONL 逐行（`run-created / phase-started / agent-started / agent-retrying / agent-settled / phase-settled / run-interrupted / run-resumed / run-settled`；`agent-started` 载荷携带 `phase?` = 剧本 phase 归属，抽屉分组视图供源；成员词表权威源 = `subagent-core/src/orchestration/run-events.ts` 的 `RUN_EVENT_TYPES`）。旧格式 `.events.jsonl` 两件套不读不写（历史 run 不进 GUI 列表、resume 拒绝，随孤儿对账清理自然消亡）——不是取证源。
+- **判定姿势**：run 卡死/终态异常先读运行日志事件序列对照合法转移表——① 缺 `run-settled` 事件 = run 未终局（查 pump 日志）；② schema 任务武装回执异常：运行日志里没有也不该有 `armed` 事件（占位事件已随 D5 删除——回执经运行时事件路由喂入宿主等待门，不落运行日志）；现行断言点 = run 终态 failed 且 error 文案含 `[schema-arming]`（宿主 armed 回执等待窗窗满合成失败 outcome，fail-fast 先行——查引擎侧武装断言与 `@zhushanwen/pi-structured-output` 扩展装载；native 引擎 + schema 任务才有武装面，emulated 引擎 / 无 schema 任务豁免不适用本条）；③ debug 日志 `run event dispatch yielded (runId=...)` = 表外转移让位，常见根因是派发链 runId 键错、事件落进占位键（旁证：binding sidecar `.binding` 的 `parentRunId` 为 `sar-unattached` 占位而非真实 runId = 未走 workflowAgentDispatch 通道）。
+- **注册表派生视图**：run 列表态 = 运行日志 fold（四相 missing/active/terminal/interrupted），不看文件 mtime；运行日志缺失即 missing 相，手工挪动/删除运行日志文件直接改变派生视图结果。
 
 ### 27. 项目 skill 实体（.agents）排障：symlink 形态判定 / 实体还原 / 检出旧 ref 脱钩（2026-09-25 ADR-0086）
 
@@ -541,7 +541,7 @@ Windows 等效：`tasklist /FI "PID eq <pid>"` 核对单进程；按命令行定
 - **症状一：投递日志有 `collected` 条目、对话流却无该通知**——先判定是不是 collect 语义：`collected`（ack outcome 枚举）= 该通知随 `collect_results` 工具返回值到达 agent，**构造性不注入对话流**（双重呈现消除，ADR-0146）；对照 `delivered` = 注入对话流。判据 = 按载体与注入史区分：查该 turn 是否有 collect_results 调用、工具返回的 `collected` 数组是否含此 id。属 collect 语义 = 正常，非投递丢失；确认无 collect 调用却出现 `collected` 终局才按缺陷报（collected 只写于从未注入的挂起条目）。
 - **症状二：缺省 collect 挂满 3_600_000（1h）无返回**——多为 lifetime 债权升级边沿：升级时点已存活的 managed session 的 lifetime 死亡债权键（注册于升级前、无 kind 标记）被缺省等待集计入（无到达边沿，等不到）。三条恢复路径：① agent 显式传 `ids`（目标键集合）即绕过缺省集；② 用户 ESC 中断等待（AbortSignal 正常返回，已收子集保留）；③ runtime 进程重启自愈（claims 为 runtime 内存态，重启后旧 lifetime 键重开 watch 走 fail-closed 即时注销）——managed session 死亡注销亦自愈。判据 = 缺省集含 `type:"session"` 且无 `kind:"lifetime"` 标记的旧注册条目。
 - **症状三：collect 一直等不到某任务（stillOpen 直到超时）**——按「等待中与返回后同、无死因信息」的诚实行为排查三类真残余：① subagent 子进程静默死亡（无终态通知生产者）；② managed watch 应答未达（cancelled/timeout 不动 pending，等待下次 session_start 清理收尾）；③ fork 子 session 继承的父 session register（bash 域永久活跃 / subagent 域等待窗口内无注销）。处置：孤儿等待占比高（>10%）或用户可感知长挂反馈时，重审死亡类 reason 边沿接入（设计登记的重审触发条件）；个别任务确认死亡后显式传剩余 ids 续收。
-- **通用取证**：投递日志（journal）条目的 `collectKey` 键集字段 + ack outcome 值；pending entries 的 register/unregister 对（`kind`/`status` 字段）；机制 SSOT = ADR-0146 + result-collect 设计档案 §3.1 失败路径（设计档案已随 .tmp 清理，不入库；六形态 + [端口缺席]）。
+- **通用取证**：投递日志（运行日志）条目的 `collectKey` 键集字段 + ack outcome 值；pending entries 的 register/unregister 对（`kind`/`status` 字段）；机制 SSOT = ADR-0146 + result-collect 设计档案 §3.1 失败路径（设计档案已随 .tmp 清理，不入库；六形态 + [端口缺席]）。
 
 ### 34. 自装引擎包（TAIJI_AGENT_ENGINE_ROOTS / config.json engines）的发现优先级，与自装旧版包 chat 报 engine_capability_unsupported（协议 v1.x）
 
@@ -587,8 +587,8 @@ Windows 等效：`tasklist /FI "PID eq <pid>"` 核对单进程；按命令行定
 - **症状**：workflow 脚本的 run 级 `model` 参数、`agent()` 调用参数或 agent frontmatter 显式写了模型，实际执行却用了另一个模型（面板/命令切换过的模型）。
 - **机制**：subagent/workflow 执行域的模型解析链有第 0 层「用户覆盖」——用户经面板模型选择器或 `/subagent-model` 命令对某 subagent 会话 / workflow run 下达过实时切换后，覆盖值优先级最高（压过 frontmatter 与脚本/调用参数显式指定，用户覆盖赢）；覆盖作用域 = 该会话/run 的剩余执行（含中断后 resume 与主 agent 重启后重开）。机制 SSOT：ADR-0129；术语见 docs/CONTEXT.md「模型覆盖」词条。
 - **三步排查**：
-  1. **查覆盖记账在场**：workflow run → run 事件 journal（`<数据目录>` 下 workflow-state 的 `<runId>.record.jsonl` 文件）grep `model-override` 事件；chat 域 subagent → record 事件文件 grep `subagent-model-override` 事件。覆盖事件在场 = 用户覆盖赢生效，属预期行为而非 bug。
-  2. **resume 场景查生效值**：journal 的 `run-resumed` 事件携带生效模型——三档回落：resume 显式参数（协议预留）> 持久化覆盖记录 > run 创建时模型。
+  1. **查覆盖记账在场**：workflow run → run 事件运行日志（`<数据目录>` 下 workflow-state 的 `<runId>.record.jsonl` 文件）grep `model-override` 事件；chat 域 subagent → record 事件文件 grep `subagent-model-override` 事件。覆盖事件在场 = 用户覆盖赢生效，属预期行为而非 bug。
+  2. **resume 场景查生效值**：运行日志的 `run-resumed` 事件携带生效模型——三档回落：resume 显式参数（协议预留）> 持久化覆盖记录 > run 创建时模型。
   3. **查成员实际执行模型**：成员 pi session 文件的 `model_change` 条目序列（尾条目 = 当前实际使用模型，审计权威）。
 - **处置**：需要脚本显式模型赢时，对该目标再次切换即可（覆盖替换幂等——新覆盖值压旧值，不存在叠加）；确认从未切换过而模型仍不符预期，才按模型解析回归排查（三层解析：调用参数 > frontmatter > ctxModel）。
 ### 41. 新建 worktree 基线落后 main：幽灵 remote-tracking ref（origin/* 残留镜像，2026-10-20 事故）

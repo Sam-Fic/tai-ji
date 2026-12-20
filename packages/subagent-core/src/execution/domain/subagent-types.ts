@@ -34,7 +34,7 @@
  *（trySettleLegacyClosed ← settleWorkflowRecord 收尾单点；completeLegacyClosed ←
  * doFinalizeRecord 编排性收尾）——旧监督器放弃支已随回合活性监督器整机清退删除
  *（out-of-scope 维持现状）；收尾动作（U5）走 settleSession 只写 stopReason 不写
- * closedReason（不终态化），close 收尾写入 journal 记录走 settleOut（不动占用位）——
+ * closedReason（不终态化），close 收尾写入运行日志记录走 settleOut（不动占用位）——
  * closedReason 不再由 cancel/close/编排性关闭产出。
  *
  * [state-machine-infrastructure M2] 两态词表的翻边判定权威 =

@@ -7,12 +7,12 @@
 //
 // [B13/B14 legacy surface removal] 旧 workflow 域随本分支退役，其生命周期用例随退役面删除：
 //   - run store（JsonlRunStore.loadAll / storeHealthy 回传 / crash recovery / kill-9 中断
-//     收编）：新格式 workflow2 journal 的启动收编（startup_sweep）与回放归
+//     收编）：新格式 workflow run log 的启动收编（startup_sweep）与回放归
 //     subagent-core workflow2 引擎测试（engine-resume / reduce），壳层不再装配 run store；
 //   - registerWorkflowTool 的 lazyDeps 检查出口（store unavailable / Session not initialized）：
 //     工具随旧域退役；
 //   - 孤儿 run 对账清理场景层（orphan-run-reap：终局化移除 + 引用解析 + 宽限窗删五件）：
-//     对账链已删，workflow2 run journal 落 session 存储树（ADR-0141），回收 = 删会话整树。
+//     对账链已删，workflow2 run log 落 session 存储树（ADR-0141），回收 = 删会话整树。
 //
 // fs-pool / e2e-map 登记同步由集成池合并批次统一收口。
 
@@ -41,8 +41,8 @@ vi.mock("@zhushanwen/subagent-core/execution/worktree/worktree-manager.ts", () =
     registerPid = vi.fn();
   },
 }));
-vi.mock("@zhushanwen/subagent-core/execution/persistence/engine-journal-gc.ts", () => ({
-  startEngineJournalGcTimer: vi.fn(),
+vi.mock("@zhushanwen/subagent-core/execution/persistence/engine-artifact-gc.ts", () => ({
+  startEngineArtifactGcTimer: vi.fn(),
 }));
 
 // seam 组（第 1 组 describe）直接 import session-lifecycle——它消费的默认实现走
@@ -86,9 +86,9 @@ import { IDENTITY_CUSTOM_TYPE } from "@zhushanwen/subagent-core";
 import { getSubagentRecordsDir, resolvePiWorkflowRunsDir } from "@zhushanwen/subagent-core";
 // 保留窗口 env 通道仅测试消费，深路径直取（对齐 retention 测试先例）
 import { STATE_TTL_MS_ENV } from "@zhushanwen/subagent-core/execution/persistence/run-state-evidence.ts";
-// engine journal gc 抛错条的观测点：深路径直取 mock 实例（文件顶部 vi.mock 同路径——
+// engine event log gc 抛错条的观测点：深路径直取 mock 实例（文件顶部 vi.mock 同路径——
 // 同一 mock 实例，被测 barrel import 归一到同一物理模块）
-import { startEngineJournalGcTimer } from "@zhushanwen/subagent-core/execution/persistence/engine-journal-gc.ts";
+import { startEngineArtifactGcTimer } from "@zhushanwen/subagent-core/execution/persistence/engine-artifact-gc.ts";
 import type { SessionLifecycleDeps } from "../session-lifecycle.ts";
 import { setupSessionLifecycle } from "../session-lifecycle.ts";
 // 组 1「new 分支」/ 组 3 观测点：单例访问器 + 双 Service 假类（mock 实例，与被测
@@ -412,11 +412,11 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
     expect(initArg.mainSessionFile).toBe("/home/user/.pi/agent/sessions/seam.jsonl");
   });
 
-  it("engine journal gc 抛错不阻断 session_start（catch 记日志，manifest tmp sweep 等后续维护仍执行）", async () => {
-    // 进程级维护首段（engine journal gc 接线）的失败语义侧：startEngineJournalGcTimer
+  it("engine event log gc 抛错不阻断 session_start（catch 记日志，manifest tmp sweep 等后续维护仍执行）", async () => {
+    // 进程级维护首段（engine event log gc 接线）的失败语义侧：startEngineArtifactGcTimer
     // 同步抛错 → runProcessLevelMaintenance 首段 catch 吞掉（失败记日志不阻断），
     // 后续维护（manifest tmp sweep / rebuildIndexes / worktree scan）与装配回传照常。
-    const gcMock = vi.mocked(startEngineJournalGcTimer);
+    const gcMock = vi.mocked(startEngineArtifactGcTimer);
     gcMock.mockImplementation(() => {
       throw new Error("gc timer boom");
     });
@@ -558,12 +558,12 @@ describe("streamSink ctx.mode 检查 — 运行时行为（FR-1/FR-2/AC-1/AC-2�
 // （`<root>/<sid>/workflow/runs/`）+ 子代理域 = getSubagentRecordsDir(sid)
 // （`<root>/<sid>/subagents/records/`）；oncePerProcess 守卫保证单进程只跑一回合。
 
-/** 「N 天前」的 epoch ms（维护回合资格判据锚 = journal 帧 ts）。 */
+/** 「N 天前」的 epoch ms（维护回合资格判据锚 = 运行日志帧 ts）。 */
 function daysAgoMs(days: number): number {
   return Date.now() - days * 86_400_000;
 }
 
-/** 预置 run 域终态磁盘足迹（journal 帧 + state 文件 + 终局 manifest；帧格式与
+/** 预置 run 域终态磁盘足迹（运行日志帧 + state 文件 + 终局 manifest；帧格式与
  *  retention 测试 seedTerminalRun 同源）。 */
 function seedTerminalRunFootprint(
   stateDir: string,
@@ -591,7 +591,7 @@ function seedTerminalRecordFootprint(
 ): void {
   fs.mkdirSync(recordsDir, { recursive: true });
   fs.writeFileSync(path.join(recordsDir, `${id}.events`), [
-    JSON.stringify({ type: "record-journal", id }),
+    JSON.stringify({ type: "record-run-log", id }),
     JSON.stringify({ type: "subagent-created", seq: 1, ts: daysAgoMs(createdDaysAgo), id, agent: "worker", task: "t", slug: "s", origin: "tool", mainSessionId: "root-1", depth: 0, mode: "background", startedAt: daysAgoMs(createdDaysAgo) }),
     JSON.stringify({ type: "subagent-settled", seq: 2, ts: daysAgoMs(settledDaysAgo), stopReason: "completed", outcome: "completed", endedAt: daysAgoMs(settledDaysAgo), turns: 1, totalTokens: 0 }),
   ].join("\n") + "\n", "utf8");
@@ -640,7 +640,7 @@ describe("session_start 兜底触发统一保留维护回合（[W1 / D5 触发�
     const { pi } = createFakePi();
     await setupSessionLifecycle(pi, createFakeCtx("session-maint-1"), {});
 
-    // run 域：壳层维护回合不再接线 run 域（workflow2 journal 落 session 存储树，回收 =
+    // run 域：壳层维护回合不再接线 run 域（workflow run log 落 session 存储树，回收 =
     // 删会话整树，ADR-0141）——盘上旧 run 足迹在本回合「不读不写不主动删」。
     expect(fs.existsSync(path.join(stateDir, "wf-maint-expired.jsonl"))).toBe(true);
     expect(fs.existsSync(path.join(stateDir, "wf-maint-expired.events.jsonl"))).toBe(true);
@@ -680,7 +680,7 @@ describe("session_start 兜底触发统一保留维护回合（[W1 / D5 触发�
 // ── 组 7：session_before_tree 运行态门（branch-sandbox-resume B7②）────────────────
 //
 // 断言面 = 门的对外行为：本会话存在 running run 时树导航被取消（{ cancel: true }）；
-// 无 run / 全部非 running / journal 不可读 → 放行（undefined）。运行态判定锚 = 磁盘折叠
+// 无 run / 全部非 running / 运行日志不可读 → 放行（undefined）。运行态判定锚 = 磁盘折叠
 // 事实（workflow/runs/*.jsonl → reduce → lifecycle），不读内存。注册幂等（模块级标志），
 // 本组经 vi.resetModules + 动态 import 取新世代的 session-lifecycle 模块（放在文件末尾：
 // resetModules 后 mock 工厂重跑，文件顶部静态绑定仍是旧实例，不影响前面各组）。
@@ -692,7 +692,7 @@ describe("session_before_tree 运行态门（B7②）", () => {
   let dataDir: string;
   let runsDir: string;
 
-  function journal(runId: string, frames: Array<Record<string, unknown>>): string {
+  function runLog(runId: string, frames: Array<Record<string, unknown>>): string {
     const created = { v: 1, type: "run.created", seq: 1, ts: 1000, runId, mainSessionId: TREE_SID, workflowName: "gate", displayScriptPath: "/g.js", scriptSource: 'await agent({ description: "a" })', args: {} };
     return [created, ...frames.map((f, i) => ({ v: 1, seq: i + 2, ts: 1010 + i, ...f }))].map((l) => JSON.stringify(l)).join("\n") + "\n";
   }
@@ -756,11 +756,11 @@ describe("session_before_tree 运行态门（B7②）", () => {
     expect(await gate({}, treeCtx("../../escape"))).toBeUndefined();
   });
 
-  it("running run 在场 → 取消树导航（cancel:true）；全部非 running / 损坏 journal 跳过 → 放行", async () => {
+  it("running run 在场 → 取消树导航（cancel:true）；全部非 running / 损坏运行日志跳过 → 放行", async () => {
     fs.mkdirSync(runsDir, { recursive: true });
     const { gate } = await mountGate();
-    fs.writeFileSync(path.join(runsDir, `${RUNNING_ID}.jsonl`), journal(RUNNING_ID, [{ type: "step.started", stepIndex: 0, attempt: 1, name: "a", inputHash: "h", reuse: false }]));
-    fs.writeFileSync(path.join(runsDir, `${SETTLED_ID}.jsonl`), journal(SETTLED_ID, [{ type: "run.settled", outcome: "done" }]));
+    fs.writeFileSync(path.join(runsDir, `${RUNNING_ID}.jsonl`), runLog(RUNNING_ID, [{ type: "step.started", stepIndex: 0, attempt: 1, name: "a", inputHash: "h", reuse: false }]));
+    fs.writeFileSync(path.join(runsDir, `${SETTLED_ID}.jsonl`), runLog(SETTLED_ID, [{ type: "run.settled", outcome: "done" }]));
     fs.writeFileSync(path.join(runsDir, "wf2-1797174963000-cccccccccccc.jsonl"), "not-json\n");
     expect(await gate({}, treeCtx())).toEqual({ cancel: true });
 
@@ -772,7 +772,7 @@ describe("session_before_tree 运行态门（B7②）", () => {
   it("旧格式 .record.jsonl 不计入运行态（裁决 2=A 列表不混入旧格式）", async () => {
     fs.mkdirSync(runsDir, { recursive: true });
     const { gate } = await mountGate();
-    fs.writeFileSync(path.join(runsDir, `${RUNNING_ID}.record.jsonl`), journal(RUNNING_ID, []));
+    fs.writeFileSync(path.join(runsDir, `${RUNNING_ID}.record.jsonl`), runLog(RUNNING_ID, []));
     expect(await gate({}, treeCtx())).toBeUndefined();
   });
 });

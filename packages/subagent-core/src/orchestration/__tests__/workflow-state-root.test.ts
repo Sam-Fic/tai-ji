@@ -13,7 +13,7 @@
 //      （布局单源 = shared getSessionWorkflowRunsDir）；
 //   ② 非法 sid（路径穿越形态）被同域校验拒绝（fail-fast，不落到树外）；
 //   ③ findRunSettlementEvidence(stateDir, runId)（[W2/V1 D6] 判据源改接
-//      journal/manifest 终态证据）在真实布局命中 running/终态/missing；
+//      运行日志/manifest 终态证据）在真实布局命中 running/终态/missing；
 //   ④ sweep 装配链（runPendingReconcileSweepForService，binding 注入 mainSessionId）
 //      端到端：running run 不补注销（修复前被误注销的事故方向）、终态 run 补注销。
 //
@@ -27,7 +27,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { findRunSettlementEvidence } from "../../execution/persistence/run-state-evidence.ts";
 import { RUN_EVENTS_SUFFIX } from "../../shared/run-vocabulary.ts";
-import { createRunEventJournal, setRunEventJournalDirForTest } from "../../execution/persistence/run-event-journal.ts";
+import { createRunEventLog, setRunEventLogDirForTest } from "../../execution/persistence/run-event-log.ts";
 import { SubagentStore } from "../../execution/persistence/subagent-store.ts";
 import { runPendingReconcileSweepForService } from "../../execution/registry-reconcile/sweep-binding.ts";
 import type { ReconcileSweepBinding } from "../../execution/registry-reconcile/sweep-binding.ts";
@@ -99,25 +99,25 @@ describe("listWorkflowRunsDirs（孤儿对账 / 维护轮的触发面枚举）",
 });
 
 describe("findRunSettlementEvidence(stateDir) × 真实 JsonlRunStore 布局（读侧判据——[W2/V1 D6] 改接）", () => {
-  it("真实布局命中：journal 运行中事件 → running；run-settled 事件 → terminal+派生 reason；无文件 → missing", async () => {
+  it("真实布局命中：运行日志运行中事件 → running；run-settled 事件 → terminal+派生 reason；无文件 → missing", async () => {
     const stateDir = path.join(tmpDir, "ext-sessions", SID, "workflow", "runs");
-    setRunEventJournalDirForTest(stateDir);
+    setRunEventLogDirForTest(stateDir);
     try {
-      const journal = createRunEventJournal(stateDir);
-      await journal.append("wf-live", { type: "run-created", runId: "wf-live", workflowName: "test-script", argsSummary: "{}", ts: Date.now() });
-      await journal.append("wf-live", { type: "agent-started", taskIndex: 1, agent: "a", attempt: 1, ts: Date.now() });
-      await journal.append("wf-done", { type: "run-created", runId: "wf-done", workflowName: "test-script", argsSummary: "{}", ts: Date.now() });
-      await journal.append("wf-done", { type: "run-settled", outcome: "done", artifactsDir: stateDir, ts: Date.now() });
+      const runLog = createRunEventLog(stateDir);
+      await runLog.append("wf-live", { type: "run-created", runId: "wf-live", workflowName: "test-script", argsSummary: "{}", ts: Date.now() });
+      await runLog.append("wf-live", { type: "agent-started", taskIndex: 1, agent: "a", attempt: 1, ts: Date.now() });
+      await runLog.append("wf-done", { type: "run-created", runId: "wf-done", workflowName: "test-script", argsSummary: "{}", ts: Date.now() });
+      await runLog.append("wf-done", { type: "run-settled", outcome: "done", artifactsDir: stateDir, ts: Date.now() });
 
       expect(findRunSettlementEvidence(stateDir, "wf-live")).toEqual({ kind: "running" });
       expect(findRunSettlementEvidence(stateDir, "wf-done")).toEqual({ kind: "terminal", reason: "completed" });
       expect(findRunSettlementEvidence(stateDir, "wf-never")).toEqual({ kind: "missing" });
-      // journal 落盘路径形状与 pi 壳 JsonlRunStore 同构：
+      // 运行日志落盘路径形状与 pi 壳 JsonlRunStore 同构：
       // <root>/<rootSid>/workflow/runs/<runId>.record.jsonl（后缀经 RUN_EVENTS_SUFFIX
       // 单源，防再改名漂移）。
       expect(fs.existsSync(path.join(stateDir, `wf-live${RUN_EVENTS_SUFFIX}`))).toBe(true);
     } finally {
-      setRunEventJournalDirForTest(undefined);
+      setRunEventLogDirForTest(undefined);
     }
   });
 });
@@ -135,19 +135,19 @@ describe("sweep 装配链端到端（runPendingReconcileSweepForService × 真�
     vi.stubEnv("TAIJI_AGENT_DATA_DIR", tmpDir);
     const runsDir = resolvePiWorkflowRunsDir(SID);
     expect(runsDir).toBe(path.join(tmpDir, "ext-sessions", SID, "workflow", "runs"));
-    // [W2/V1 D6] sweep 判据源 = journal/manifest 终态证据——收编/事件落账与判据同源注入。
-    setRunEventJournalDirForTest(runsDir);
+    // [W2/V1 D6] sweep 判据源 = 运行日志/manifest 终态证据——收编/事件落账与判据同源注入。
+    setRunEventLogDirForTest(runsDir);
     return { runsDir };
   }
 
-  async function seedJournalIn(dir: string, runId: string, settled?: { outcome: "done" | "failed" | "cancelled" }): Promise<void> {
-    const journal = createRunEventJournal(dir);
-    await journal.append(runId, { type: "run-created", runId, workflowName: "test-script", argsSummary: "{}", ts: Date.now() });
+  async function seedRunLogIn(dir: string, runId: string, settled?: { outcome: "done" | "failed" | "cancelled" }): Promise<void> {
+    const runLog = createRunEventLog(dir);
+    await runLog.append(runId, { type: "run-created", runId, workflowName: "test-script", argsSummary: "{}", ts: Date.now() });
     if (settled !== undefined) {
-      await journal.append(runId, { type: "agent-started", taskIndex: 1, agent: "a", attempt: 1, ts: Date.now() });
-      await journal.append(runId, { type: "run-settled", outcome: settled.outcome, artifactsDir: dir, ts: Date.now() });
+      await runLog.append(runId, { type: "agent-started", taskIndex: 1, agent: "a", attempt: 1, ts: Date.now() });
+      await runLog.append(runId, { type: "run-settled", outcome: settled.outcome, artifactsDir: dir, ts: Date.now() });
     } else {
-      await journal.append(runId, { type: "agent-started", taskIndex: 1, agent: "a", attempt: 1, ts: Date.now() });
+      await runLog.append(runId, { type: "agent-started", taskIndex: 1, agent: "a", attempt: 1, ts: Date.now() });
     }
   }
 
@@ -174,9 +174,9 @@ describe("sweep 装配链端到端（runPendingReconcileSweepForService × 真�
     );
   }
 
-  it("活跃 workflow run（journal 运行中事件在盘）→ sweep 不补注销（修复前被误注销）", async () => {
+  it("活跃 workflow run（运行日志运行中事件在盘）→ sweep 不补注销（修复前被误注销）", async () => {
     const { runsDir } = setupSweep();
-    await seedJournalIn(runsDir, "wf-live");
+    await seedRunLogIn(runsDir, "wf-live");
 
     const sessionFile = path.join(tmpDir, "agent", "main-session.jsonl");
     writeRegister(sessionFile, "wf-live");
@@ -184,14 +184,14 @@ describe("sweep 装配链端到端（runPendingReconcileSweepForService × 真�
     try {
       runPendingReconcileSweepForService(makeBinding(sessionFile, appended), false);
     } finally {
-      setRunEventJournalDirForTest(undefined);
+      setRunEventLogDirForTest(undefined);
     }
     expect(appended).toHaveLength(0); // 活跃 run 不注销——事故方向的回归钉
   });
 
-  it("终态 workflow run（journal run-settled 事件在盘）→ sweep 补注销（reason 经联合派生）", async () => {
+  it("终态 workflow run（运行日志 run-settled 事件在盘）→ sweep 补注销（reason 经联合派生）", async () => {
     const { runsDir } = setupSweep();
-    await seedJournalIn(runsDir, "wf-done", { outcome: "done" });
+    await seedRunLogIn(runsDir, "wf-done", { outcome: "done" });
 
     const sessionFile = path.join(tmpDir, "agent", "main-session.jsonl");
     writeRegister(sessionFile, "wf-done");
@@ -199,7 +199,7 @@ describe("sweep 装配链端到端（runPendingReconcileSweepForService × 真�
     try {
       runPendingReconcileSweepForService(makeBinding(sessionFile, appended), false);
     } finally {
-      setRunEventJournalDirForTest(undefined);
+      setRunEventLogDirForTest(undefined);
     }
     expect(appended).toEqual([
       { customType: "pending:unregister", data: { id: "wf-done", reason: "completed", status: "completed" } },

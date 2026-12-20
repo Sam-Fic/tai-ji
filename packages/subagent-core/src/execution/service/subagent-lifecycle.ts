@@ -509,7 +509,7 @@ export class SubagentLifecycle {
   async finalizeAborted(record: SubagentState): Promise<SubagentResult> {
     const cancelledResult: SubagentResult = { text: "", turns: record.turnCount, durationMs: Date.now() - record.startedAt, success: false, error: "cancelled by user", sessionId: record.id, toolCalls: [] };
     // [P1b-1] 直写通道删除：workflow origin 的 cancelled 终态化收敛至
-    // settleWorkflowRecord 单点（run 域 cancel 语义的 journal 写入 =
+    // settleWorkflowRecord 单点（run 域 cancel 语义的运行日志写入 =
     // cancel-requested → 合成 run-settled(cancelled)，由 finalizeRun 单写点承载）。
     if (record.origin === "workflow") {
       await settleWorkflowRecord(record, cancelledResult, "cancelled", {

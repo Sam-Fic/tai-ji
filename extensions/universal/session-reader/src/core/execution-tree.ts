@@ -269,7 +269,7 @@ async function attachWorkflowChildren(ctx: BuildContext, node: ExecutionTreeNode
   }
 
   // resolveWorkflows 需 sessionIdToPath（node.sessionId → sessionFile）；[B11④] workflow2
-  // journal 直扫发现并联（runId 去重，workflow2 优先——调用链入边同源合并）。
+  // 运行日志直扫发现并联（runId 去重，workflow2 优先——调用链入边同源合并）。
   const sessionIdToPath = new Map<string, string>([[node.sessionId, node.sessionFile]])
   const pathToRef = new Map<string, SessionRef>()
   const runsDir = workflow2RunsDirOf(ctx.agentDir, node.sessionId)

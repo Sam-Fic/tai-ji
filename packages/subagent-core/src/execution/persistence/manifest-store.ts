@@ -61,7 +61,7 @@ export interface SubagentManifest {
    * sessionRef 整体透传不枚举内部键（zcode = { sessionId, dbPath }）。
    * zcode 子代理重启续聊的锚恢复数据源之一
    * （entry engineHandle.sessionRef 为主，本字段为 manifest 孤儿兜底）。
-   * [引擎 journal 退役] eventsPath 字段删除。
+   * [引擎运行日志退役] eventsPath 字段删除。
    */
   engineHandle?: { sessionRef: Record<string, string> };
   /**
@@ -472,7 +472,7 @@ export function materializeBoundRecordManifest(
 //（每 ask 一条，origin="workflow" + parentRunId），run 自身无子代理。run 级
 // outcome 硬套 SubagentManifest 全形会把子代理必填身份字段（mainSessionId 等）
 // 填成假数据，故 run 终局派生视图用同族轻量载体 RunTerminalManifest，落点与 run
-// store / journal 同目录（<workflow-state>/<runId>.json）：
+// store / 运行日志同目录（<workflow-state>/<runId>.json）：
 // - 文件名 = <runId>.json（不命中 run state 保留清理的 wf-*.jsonl glob——终局
 //   持久权威永不随缓存裁剪）；
 // - 「已终局」单源锚定 = 本文件的 outcome 非空（D5 清理规则①）：保留清理的
@@ -492,7 +492,7 @@ export interface RunTerminalManifest {
   errorCode?: RunErrorCode;
   /**
    * [D5 诊断引用登记] 失败终局的子进程 stderr tee 文件绝对路径（成功/cancelled
-   * 缺省）。取值 = 事件 journal 中最后一事件带 stderrTeePath 的 agent-settled（事件流
+   * 缺省）。取值 = 事件运行日志中最后一事件带 stderrTeePath 的 agent-settled（事件流
    * 派生视图，D6「权威在事件流」同款推导纪律——写侧在 persistTerminalProjection，
    * 本类型只定磁盘形状）。旧 manifest 无此字段（undefined = 无取证指针，读侧
    * 检查归一，不炸）；仅诊断引用——文件受引擎侧轮转/过期清理管辖，读侧不得假设
@@ -504,7 +504,7 @@ export interface RunTerminalManifest {
 }
 
 /**
- * runId 白名单：与 run-events.ts journal 写读的 RUN_ID_PATTERN 同源同值（该侧
+ * runId 白名单：与 run-events.ts 运行日志写读的 RUN_ID_PATTERN 同源同值（该侧
  * 未导出——manifest 文件名同样由 runId 直接拼出，路径穿越防线必须两处各自在位；
  * 漂移信号 = 任一侧收紧/放宽未同步，两处测试各自锁定）。
  */

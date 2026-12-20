@@ -172,7 +172,7 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
     store = (service as unknown as ServiceInternals).store;
   });
 
-  /** [W1/D3] 读子代理事件文件全部事件行（journal 落点 = getSubagentRecordsDir，
+  /** [W1/D3] 读子代理事件文件全部事件行（运行日志落点 = getSubagentRecordsDir，
    *  与 manifest 同目录——观察面独立于被测 store）。
    *  [session-store-layout-inversion] 观察点与生产写侧同源：分区键 = initSession sid，
    *  dataDir = 被测 env 注入值（= 生产 store 目录解析的同一取值）。 */
@@ -184,7 +184,7 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
       .split("\n")
       .filter((l) => l.trim().length > 0)
       .map((l) => JSON.parse(l) as Record<string, unknown>)
-      .filter((e) => e.type !== "record-journal");
+      .filter((e) => e.type !== "record-run-log");
   }
 
   afterEach(() => {

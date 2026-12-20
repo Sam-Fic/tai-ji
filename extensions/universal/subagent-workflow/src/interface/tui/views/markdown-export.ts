@@ -1,12 +1,12 @@
 /**
- * `s` 键 journal Markdown 导出（api.md 面板契约：仅 journal 可证明内容）。
+ * `s` 键运行日志 Markdown 导出（api.md 面板契约：仅运行日志可证明内容）。
  *
  * 内容 = Run 身份/lifecycle/outcome/起止/累计 token、逐 PhaseOccurrence、逐 Step
  * 状态/模型/时长/token/error/结果摘要/sessionFile、按 seq 混排的 `run.logged`、
  * 终局 settlement 摘要；视图为脱敏投影（redactRunViewEcho 已应用于面板持有的
  * view，本模块导出前再做一次幂等脱敏——回显面防线双保险）。
  *
- * 明确不导出：Budget（已删域）、Prompt 段、toolCalls 大数组（journal 从不保存，
+ * 明确不导出：Budget（已删域）、Prompt 段、toolCalls 大数组（运行日志从不保存，
  * I8——导出不得编造这些段）、源码坐标（callSiteId 仅内部键）。
  *
  * 本文件构建为纯函数（可单测）；落盘 + notify 的 IO 边在 exportTraceToFile。

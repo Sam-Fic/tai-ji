@@ -92,7 +92,7 @@ const WorkflowRunParams = Type.Object({
 /**
  * 注册 workflow_run（常驻暴露）。发起前置拒绝零副作用（脚本缺失 / meta 非法 /
  * 参数不合 schema / 模型不在目录 / 静态检查命中）→ execute throw（pi agent-loop
- * catch 置 isError:true），不创建 journal。
+ * catch 置 isError:true），不创建运行日志。
  */
 export function registerWorkflowRunTool(pi: ExtensionAPI): void {
 	pi.registerTool({
@@ -131,7 +131,7 @@ export function registerWorkflowRunTool(pi: ExtensionAPI): void {
 						name: started.workflowName,
 						runId: started.runId,
 						status: "running",
-						stateFile: started.journalPath,
+						stateFile: started.runLogPath,
 					},
 				);
 			} catch (err) {

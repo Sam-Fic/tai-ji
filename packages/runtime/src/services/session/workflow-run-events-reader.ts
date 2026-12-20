@@ -1,19 +1,19 @@
 /**
- * workflow run journal 读侧投影族（workflow-visualization U3，B11① 换源 workflow2 单文件
- * journal 后的终态读面）。
+ * workflow run log 读侧投影族（workflow-visualization U3，B11① 换源 workflow2 单文件
+ * 运行日志后的终态读面）。
  *
- * 两个拉取 RPC 的 journal 文件读取面（SessionRecords 经 `workflow/runs/<runId>.jsonl`
+ * 两个拉取 RPC 的运行日志文件读取面（SessionRecords 经 `workflow/runs/<runId>.jsonl`
  * 定位后委托到达；本模块只管「给路径读内容」，路径发现归 SessionRecords）：
  * - readRunEvents：单 run 事件流原文行（WorkflowRunEventEntry 判别联合）。行解析
  *   复用 events-projection-run2-line 的 parseWorkflow2EventFileLine（与活体投影 tailer
  *   同一解析原语 + 同一坏行宽容语义——禁新写解析，任务书红线）；大字段 2KB 截断
  *   （shared WORKFLOW_RUN_EVENT_TRUNCATE_BYTES 单源常量，五字段白名单）+ 每行
  *   truncatedFields 标注。截断载荷仅供展示（D12 防误用边界：resume 的 $ARGS 恢复
- *   与 args 一致性校验在引擎侧读 journal 原文全文字段，不经本通道）。journal 文件超
+ *   与 args 一致性校验在引擎侧读运行日志原文全文字段，不经本通道）。运行日志文件超
  *   READ_PRECHECK_MAX_BYTES（32MB，D5 预检族）时降级——不全文读取（worker-log 行数
  *   无上界 + workflowUpdate 信号 force 重拉会放大读面），events 恒空 + oversize
  *   标志（session.workflows RT-4#8 同款「不可用 ≠ 无数据」分形）。
- * - readDag：journal 首帧 run.created 的 scriptSource 原文（不截断——DAG 解析不经
+ * - readDag：运行日志首帧 run.created 的 scriptSource 原文（不截断——DAG 解析不经
  *   事件流截断通道）→ 共享 parseCallSiteSkeleton（零否决权）→ 骨架 + 兼容 WorkflowDag
  *   派生视图。runId 内存缓存仅缓存成功结果（含 parsed:false——解析结果确定性），
  *   LRU 上界 5（Map 插入序，命中刷序——对齐 renderer 侧事件流缓存
@@ -37,9 +37,9 @@ import {
   type WorkflowRunEventsReply,
 } from '@taiji/shared'
 import {
-  JournalCorruptedError,
+  RunLogCorruptedError,
   parseCallSiteSkeleton,
-  readJournalText,
+  readRunLogText,
   type CallSiteSkeleton,
   type WorkflowRunEvent as Workflow2Event,
 } from '@zhushanwen/subagent-core/workflow2'
@@ -57,11 +57,11 @@ import {
   type Workflow2DagPayload,
 } from './workflow2-events-entry.js'
 
-/** workflow2 journal 全量读（journal 原文只读入口 readJournalText——常规文件前置，
+/** workflow run log 全量读（运行日志原文只读入口 readRunLogText——常规文件前置，
  *  无 heal 写副作用：撕裂尾原样上呈，不在锁外改文件；逐行复用投影解析器——坏行宽容
  *  跳过计 warn，与 tailer 同语义）。 */
-function readWorkflow2JournalFile(journalPath: string): Workflow2Event[] {
-  const content = readJournalText(journalPath)
+function readWorkflow2RunLogFile(runLogPath: string): Workflow2Event[] {
+  const content = readRunLogText(runLogPath)
   const events: Workflow2Event[] = []
   let skipped = 0
   for (const line of content.split('\n')) {
@@ -73,7 +73,7 @@ function readWorkflow2JournalFile(journalPath: string): Workflow2Event[] {
     events.push(event)
   }
   if (skipped > 0) {
-    console.warn(`[workflow-run-events-reader] workflow2 journal skipped ${skipped} line(s) (bad lines): ${journalPath}`)
+    console.warn(`[workflow-run-events-reader] workflow run log skipped ${skipped} line(s) (bad lines): ${runLogPath}`)
   }
   return events
 }
@@ -114,50 +114,50 @@ export class WorkflowRunEventsReader {
   }
 
   /**
-   * 路径白名单守卫（复用 isStrictlyUnder 先例——journalPath 是路由层派生物，
+   * 路径白名单守卫（复用 isStrictlyUnder 先例——runLogPath 是路由层派生物，
    * 不可信）。双域放行 = pi 宿主树（getPiAgentDir，会话 jsonl 本体域）+ session 存储
-   * 树（getSessionStoreDir，run journal `<dataDir>/ext-sessions/<sid>/workflow/runs/`
+   * 树（getSessionStoreDir，run log `<dataDir>/ext-sessions/<sid>/workflow/runs/`
    * 在此）——各自数据的物理域。这是安全边界的放行域枚举，不是数据读取的双根回退
    * （读取本身单新根，D6 旧布局不读）。
    */
-  private isPathAllowed(journalPath: string): boolean {
+  private isPathAllowed(runLogPath: string): boolean {
     return (
-      isStrictlyUnder(getPiAgentDir(), journalPath) ||
-      isStrictlyUnder(getSessionStoreDir(), journalPath)
+      isStrictlyUnder(getPiAgentDir(), runLogPath) ||
+      isStrictlyUnder(getSessionStoreDir(), runLogPath)
     )
   }
 
   /**
-   * 单 run 事件流原文（大字段截断形态）。journalPath 缺席/白名单拒绝由 SessionRecords
+   * 单 run 事件流原文（大字段截断形态）。runLogPath 缺席/白名单拒绝由 SessionRecords
    * 路由层在读取前归一（record_not_found / legacy_format_unsupported）；本方法只接
-   * 已定位的新格式 journal。
+   * 已定位的新格式运行日志。
    */
-  readRunEvents(sessionId: string, runId: string, journalPath: string): WorkflowRunEventsReply {
-    if (!this.isPathAllowed(journalPath)) {
-      console.warn(`[workflow-run-events-reader] journal path rejected by allowlist (runId=${runId}): ${journalPath}`)
-      return { sessionId, runId, code: 'record_not_found', message: 'workflow journal path rejected by allowlist' }
+  readRunEvents(sessionId: string, runId: string, runLogPath: string): WorkflowRunEventsReply {
+    if (!this.isPathAllowed(runLogPath)) {
+      console.warn(`[workflow-run-events-reader] run log path rejected by allowlist (runId=${runId}): ${runLogPath}`)
+      return { sessionId, runId, code: 'record_not_found', message: 'workflow run log path rejected by allowlist' }
     }
     // oversize 预检（D5 预检族 / RT-4#8 降级形态）：statSync ENOENT 不在此判——继续
     // 走读取路径归 record_not_found；非 ENOENT stat 错误按通道错误上抛。
     let oversize = false
     try {
-      oversize = statSync(journalPath).size > READ_PRECHECK_MAX_BYTES
+      oversize = statSync(runLogPath).size > READ_PRECHECK_MAX_BYTES
     } catch (e) {
       if (!isEnoent(e)) throw e
     }
     if (oversize) {
-      console.warn(`[workflow-run-events-reader] journal oversize (runId=${runId}), skip full read: ${journalPath}`)
+      console.warn(`[workflow-run-events-reader] run log oversize (runId=${runId}), skip full read: ${runLogPath}`)
       return { sessionId, runId, events: [], oversize: true }
     }
     let events: Workflow2Event[]
     try {
-      events = readWorkflow2JournalFile(journalPath)
+      events = readWorkflow2RunLogFile(runLogPath)
     } catch (e) {
-      // 只读入口的三段式领域错误（文件缺失 / 非常规文件——该 journal 不可读）归
+      // 只读入口的三段式领域错误（文件缺失 / 非常规文件——该运行日志不可读）归
       // record_not_found 结构化错误臂（含 message 全文）；存储根真故障
       // （data_dir_unhealthy 等）按通道错误上抛（renderer 给重试按钮）。
-      if (e instanceof JournalCorruptedError) {
-        return { sessionId, runId, code: 'record_not_found', message: `workflow journal unreadable: ${e.message}` }
+      if (e instanceof RunLogCorruptedError) {
+        return { sessionId, runId, code: 'record_not_found', message: `workflow run log unreadable: ${e.message}` }
       }
       throw e
     }
@@ -172,11 +172,11 @@ export class WorkflowRunEventsReader {
    * `skeleton` 字段（双层画布新渲染路径的数据源——shared 类型未声明的附加 wire 字段，
    * 消费方经 unknown + 形状守卫窄化，禁 as）。
    */
-  readDag(sessionId: string, runId: string, journalPath: string): WorkflowDagReply {
+  readDag(sessionId: string, runId: string, runLogPath: string): WorkflowDagReply {
     // additive wire 字段扩展（shared 类型未声明）：骨架随成功臂透出，消费方经形状守卫窄化。
     type WorkflowDagReplyWithSkeleton = WorkflowDagReply & { skeleton?: CallSiteSkeleton }
-    if (!this.isPathAllowed(journalPath)) {
-      return { sessionId, runId, code: 'path_rejected', message: `workflow journal path rejected by allowlist: ${journalPath}` }
+    if (!this.isPathAllowed(runLogPath)) {
+      return { sessionId, runId, code: 'path_rejected', message: `workflow run log path rejected by allowlist: ${runLogPath}` }
     }
     const cached = this.dagCache.get(runId)
     if (cached !== undefined) {
@@ -186,17 +186,17 @@ export class WorkflowRunEventsReader {
     }
     let events: Workflow2Event[]
     try {
-      events = readWorkflow2JournalFile(journalPath)
+      events = readWorkflow2RunLogFile(runLogPath)
     } catch (e) {
       // 同 readRunEvents：领域错误（缺失 / 非常规文件）归 record_not_found 结构化臂。
-      if (e instanceof JournalCorruptedError) {
-        return { sessionId, runId, code: 'record_not_found', message: `workflow journal unreadable: ${e.message}` }
+      if (e instanceof RunLogCorruptedError) {
+        return { sessionId, runId, code: 'record_not_found', message: `workflow run log unreadable: ${e.message}` }
       }
       throw e
     }
     const source = workflow2FirstFrameSource(events)
     if (source === undefined) {
-      return { sessionId, runId, code: 'no_script_source', message: 'run journal first frame has no frozen scriptSource' }
+      return { sessionId, runId, code: 'no_script_source', message: 'run log first frame has no frozen scriptSource' }
     }
     const skeleton = parseCallSiteSkeleton(source)
     const dag = workflow2SkeletonToDag(skeleton)

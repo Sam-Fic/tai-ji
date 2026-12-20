@@ -600,7 +600,7 @@ export class MessageDispatcher {
    * [code-harden RT-4#1] 失败语义：编排体 try/finally——detach / destroy / persist 失败
    * 降级为日志，不再阻断收敛；三步终态（full-reset / session.exited 广播 / removeEntry）
    * 在 finally 中必达（占位派生视图复位 + 前端 dead 标记 + 条目摘除），任一步异常只落日志 +
-   * crash journal 登记（runDestroyStepIsolated，reason=destroy-chain-step-failed），不沿调用链上抛。
+   * crash log 登记（runDestroyStepIsolated，reason=destroy-chain-step-failed），不沿调用链上抛。
    * 本链刻意不含 respawn.schedule / config.sessions（用户手动强杀结构性不触发自动恢复，
    * 见 registerSessionExitHandler 注释——respawn 承诺只挂 onSessionExit 链；判死分型的窄化
    * 自动恢复由调用点之后的独立触发链承担，不在本编排内）。

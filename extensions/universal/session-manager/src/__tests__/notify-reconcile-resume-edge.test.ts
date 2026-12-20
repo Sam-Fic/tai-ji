@@ -17,7 +17,7 @@ const { reconcileMock } = vi.hoisted(() => ({
 		candidates: 0,
 		redelivered: [],
 		skippedDelivered: [],
-		skippedJournaled: [],
+		skippedDeliveryLogged: [],
 	})),
 }));
 

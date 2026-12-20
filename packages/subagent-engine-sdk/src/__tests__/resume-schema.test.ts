@@ -116,7 +116,7 @@ describe("非法 resume 载荷拒绝（runSessionParamsSchema 负向全集）", 
         resume: { sessionRef: { sessionFile: 123 } },
       }),
     ).toBe(false);
-    // [引擎 journal 退役] ResumeAnchor.eventsPath 已删（additionalProperties:false 拒绝旧键）
+    // [引擎运行日志退役] ResumeAnchor.eventsPath 已删（additionalProperties:false 拒绝旧键）
     expect(
       validateSessionParams({
         subagentId: "r",

@@ -1766,7 +1766,7 @@ describe("spawn-event-translator", () => {
   // [subagent 派生视图丢失修复] tool_execution_end result 的 content 块形状透传（表驱动）。
   //
   // 丢失形态锚定：subagent 会话图片可见性依赖 tool_end.result.content 里的 image 块
-  // 原样透传（下游 = journal 重放 + GUI 派生视图的提取源）。本层为逐字透传层——result
+  // 原样透传（下游 = 运行日志重放 + GUI 派生视图的提取源）。本层为逐字透传层——result
   // 不压缩不改写，任何形状（纯文本 / 纯 image / 混合交错）逐块保留；此处表驱动锁定
   // 三种形状，防未来「翻译层顺手归一」回归（归一 = image 块丢失）。
   describe("[subagent 派生视图丢失修复] tool_execution_end result content 形状透传（表驱动）", () => {
@@ -1809,7 +1809,7 @@ describe("spawn-event-translator", () => {
         if (row.details !== undefined) {
           expect(toolEnd?.result?.details).toEqual(row.details);
         }
-        // 子代理（journal 重放路径）同样保留 image 块——GUI reload 路径的提取源
+        // 子代理（运行日志重放路径）同样保留 image 块——GUI reload 路径的提取源
         const rec = h.record.turns[0]?.toolCalls[0];
         expect(rec?.result?.content).toEqual(row.content);
       });
@@ -2049,15 +2049,15 @@ describe("spawn-event-translator", () => {
     });
   });
 
-  // [subagent-observability §3.3.1 P3 队列事实 + P5 journal 事件]
+  // [subagent-observability §3.3.1 P3 队列事实 + P5 运行日志事件]
   //
   // P3：pi 1.0.0 _runAgentPrompt 循环（agent-session.js:1354-1368）——follow-up/steer
   // 队列非空时 agent_end 后 run 继续（agent.continue()），此刻 agent_end 是中间边沿；
   // 队列事实取自 queue_update 事件（_emitQueueUpdate 入队/出队逐事件刷新）。中间边沿不
   // 判终（onAgentEnd/onErroredEnd 都不发），回合结束判定留给队列排空后的末边沿。
-  // F1-32：auto_retry_start/end 边界事件翻译进 journal（{type:"auto_retry", phase, ...}），
+  // F1-32：auto_retry_start/end 边界事件翻译进运行日志（{type:"auto_retry", phase, ...}），
   // 失败尝试轨迹不静默；事件为观测面，子代理派生视图零写入（reducer no-op）。
-  describe("[subagent-observability §3.3.1] P3 队列事实边沿门控 + auto_retry journal 事件", () => {
+  describe("[subagent-observability §3.3.1] P3 队列事实边沿门控 + auto_retry 运行日志事件", () => {
     const queueLine = (steering: string[], followUp: string[] = []): string =>
       JSON.stringify({ type: "queue_update", steering, followUp });
     const stopLine = (): string =>
@@ -2100,7 +2100,7 @@ describe("spawn-event-translator", () => {
       h.feed(errorLine());
       h.feed(JSON.stringify({ type: "turn_end" }));
       h.feed(JSON.stringify({ type: "agent_end", willRetry: false, reason: "error" }));
-      expect(errored).toBeUndefined(); // 中间边沿不判终（失败事实已由 error 事件入 journal）
+      expect(errored).toBeUndefined(); // 中间边沿不判终（失败事实已由 error 事件入运行日志）
       expect(agentEndSeen).toBe(0);
 
       // 续 run 成功（非 error 停因清除未消费 error 事实）→ 末边沿干净收尾
@@ -2125,7 +2125,7 @@ describe("spawn-event-translator", () => {
       expect(errored).toMatchObject({ stopReason: "error", errorMessage: "429: rate limited" });
     });
 
-    it("F1-32：auto_retry_start/end 翻译为 auto_retry journal 事件（边界事实字段原样承载）", () => {
+    it("F1-32：auto_retry_start/end 翻译为 auto_retry 运行日志事件（边界事实字段原样承载）", () => {
       const h = makeHarness();
       h.feed(errorLine());
       h.feed(JSON.stringify({ type: "turn_end" }));

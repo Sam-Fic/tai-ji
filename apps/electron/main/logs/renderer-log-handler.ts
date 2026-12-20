@@ -35,7 +35,7 @@ import { RENDERER_LOG } from '@taiji/shared'
 import { getDataDir } from '@taiji/shared/paths'
 import { readMainLogMaxBytes } from './main-logger.js'
 import { mainLogger } from './main-logger.js'
-import { crashJournal } from './crash-journal.js'
+import { crashLog } from './crash-log.js'
 import { noteRendererSessionId } from '../diagnostics/renderer-forensics-registry.js'
 
 // ── 限流常量（设计 D2 原文：每窗口每分钟最多 100 条）─────────────────
@@ -132,7 +132,7 @@ export function handleRendererLogReport(event: RendererLogEventLike | undefined,
     // （与 renderer-error 行共享同一窗口配额，风暴防护对登记清单同样生效）；写失败在 writer
     // 内 best-effort 吞没，不影响 renderer-error 落盘主路径。
     if (payload.source === 'inbound-frame-dropped') {
-      crashJournal.append({
+      crashLog.append({
         layer: 'renderer',
         event: 'inbound-frame-dropped',
         sessionId: payload.sessionId ?? null,

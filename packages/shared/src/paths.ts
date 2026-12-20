@@ -166,7 +166,7 @@ function assertNotLeakedProdDataDir(env: NodeJS.ProcessEnv): void {
  * [HISTORICAL] 缺省反转（2026-09-23）：原缺省 `~/.taiji`（prod），裸跑 runtime
  * （`scripts/validate-runtime-bundle.sh` 与手动 `tsx packages/runtime/src/index.ts`）
  * 在 env 未设时整个进程跑在 prod 数据目录上——validate-runtime-bundle 每次深度
- * 验证都向 `~/.taiji` 写日志/runtime.port/crash journal。反转后 prod 只能被
+ * 验证都向 `~/.taiji` 写日志/runtime.port/crash log。反转后 prod 只能被
  * 「打包 main 显式固定」触达，缺省即安全。
  * [HISTORICAL] 准入检查（2026-09-23 第二批）：2026-09-22 bun test 事故（dev-0.10.4
  * 线，TROUBLESHOOTING #22）——bun test 把 vitest import 映射到 bun:test、不加载

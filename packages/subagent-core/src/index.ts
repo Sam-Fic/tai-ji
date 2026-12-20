@@ -125,13 +125,13 @@ export {
   registerZcodeEngine,
 } from "./execution/engine/d8-compat.ts";
 
-// journal 落盘事件出口（event-push-channel W-P1）：run/子代理两域落盘提交点经
-// notifyJournalAppended 推给壳层 reporter（setJournalAppendListener 注册）——
+// 运行日志落盘事件出口（event-push-channel W-P1）：run/子代理两域落盘提交点经
+// notifyLogAppended 推给壳层 reporter（setLogAppendListener 注册）——
 // 壳层经 select marker 通道带回执推送 runtime，派生视图改推送喂入（watch 族退役）。
 export {
-  setJournalAppendListener,
-  notifyJournalAppended,
-} from "./execution/persistence/journal-notify.ts";
+  setLogAppendListener,
+  notifyLogAppended,
+} from "./execution/persistence/log-notify.ts";
 // W3 后内核宿主 = engine/host（在途推送迁移点 = Continuation 回合在途翻边与
 // EngineClient 反向通道镜像桥接），模块本体不经 engines/pi。
 // killRecordChildWithEscalation 为
@@ -174,7 +174,7 @@ export {
   resolveEngineRouteId,
 } from "./execution/engine/common/session-view-service.ts";
 // [W8] registerNativeSessionReader：runtime 成为协议客户端的①级接入点——宿主把
-// 「协议 read」注册为引擎原生 reader，core 三级降级链（①协议 read → ②journal →
+// 「协议 read」注册为引擎原生 reader，core 三级降级链（①协议 read → ②运行日志 →
 // ③outcome）自动编排（含派生视图），宿主零派生视图代码。壳消费 = runtime
 // subagent-engine-history 的协议 reader 注册。
 export { registerNativeSessionReader } from "./execution/engine/common/session-view-service.ts";
@@ -241,7 +241,7 @@ export {
   type SubagentServiceInit,
 } from "./execution/service/service-bootstrap.ts";
 // notifyGateAllowsDelivery：[U5/K11] 回合完成回注的投递门——放弃回合标记命中阻断
-// （收尾回合构造性豁免——close 收尾写入 journal 记录挂在通知送达之后且不置标记；
+// （收尾回合构造性豁免——close 收尾写入运行日志记录挂在通知送达之后且不置标记；
 // 跨世代重复事件由 notifyId 投递日志判重承接），判据源已从旧「closedReason 形态枚举」
 // 切换为「放弃标记」单维——
 // 投递内核与壳侧 notify 链的共同语义锚点（execution 生产域消费，A2a/U5）。
@@ -324,9 +324,9 @@ export {
   type GlobalConfigReadResult,
 } from "./execution/assembly/config.ts";
 export {
-  cleanupExpiredEngineJournals,
-  startEngineJournalGcTimer,
-} from "./execution/persistence/engine-journal-gc.ts";
+  cleanupEngineArtifacts,
+  startEngineArtifactGcTimer,
+} from "./execution/persistence/engine-artifact-gc.ts";
 export { createUiRequestHandlerForMode } from "./execution/ui/ui-request-handler-factory.ts";
 export { WorktreeManager } from "./execution/worktree/worktree-manager.ts";
 export {
@@ -351,7 +351,7 @@ export { SUBAGENT_RECORD_CUSTOM_TYPE } from "./execution/persistence/subagent-en
 
 // ── W1 [D1/D3/D6]：介质归位契约与 tail 原语（U0 新增行段——既有行零改动，
 // cap 族导出行的删改归 U7）。两族 v2 条目契约（版本常量/classify）+
-// 子代理事件 journal 读写原语（append 单调分配 seq / scan 宽容解析）+
+// 子代理事件运行日志读写原语（append 单调分配 seq / scan 宽容解析）+
 // 域无关 tail 读取器（offset 续读 / 完整行边界 / 坏行宽容 / watch 目录 +
 // 周期复查）。生产消费方（U1 壳写侧 / U2a 子代理写侧 / U3 runtime 读侧 /
 // U5 清理）一律经 barrel 消费。
@@ -393,7 +393,7 @@ export {
   type StatusProjectionVerdict,
   type StatusProjectionTarget,
 } from "./execution/domain/subagent-status-projection.ts";
-// [event-push-channel W-P3] event-tail 的目录 watch 族已退役——journal 实时性归推送
+// [event-push-channel W-P3] event-tail 的目录 watch 族已退役——运行日志实时性归推送
 // 通道，本模块只保留补读与恢复读原语。
 export {
   readEventTail,
@@ -401,7 +401,7 @@ export {
   type EventLineParser,
   type EventTailChunk,
 } from "./execution/persistence/event-tail.ts";
-// 常规文件读前置原语（runtime journal 头窗口 / 尾窗口读与 core 存储读面同一机制——
+// 常规文件读前置原语（runtime 运行日志头窗口 / 尾窗口读与 core 存储读面同一机制——
 // FIFO/socket 挂死面收口，ADR-0190 无看门狗；契约见 shared/regular-file.ts 头注）。
 export { NotRegularFileError, openRegularFileSync } from "./shared/regular-file.ts";
 
@@ -528,12 +528,12 @@ export type {
 // orchestration/file-run-store.ts 迁入 execution/persistence/，RunStore 写实现
 // 身份已退役——生产唯一实现 = pi 壳 JsonlRunStore）。
 // [退役 2026-10-18] 原 [C3 常量上收] STATE_DIR_NAME（"workflow-state"）随
-// session-store-layout-inversion 布局反转整体退役：run journal 新落点 =
+// session-store-layout-inversion 布局反转整体退役：run log 新落点 =
 // `<root>/<sid>/workflow/runs/`（runs 目录分量单源 = shared/paths.ts
 // getSessionWorkflowRunsDir），旧 `<sessionDir>/workflow-state` 布局与其全部
 // 防漂移消费关系消失，全仓零消费点——死导出删除。
 
-// [W1 / D5] 统一保留维护回合入口：run journal prune + 子代理事件文件 prune 同回合
+// [W1 / D5] 统一保留维护回合入口：run log prune + 子代理事件文件 prune 同回合
 // 幂等扫描 + 判据②候选数日志。三触发点（新 run 首写 / 新子代理事件文件首写 /
 // session_start 兜底）都经此单入口消费——壳生产消费必须走 barrel（深路径仅
 // 测试侧 vitest alias 可解析，barrel 先例同上）。

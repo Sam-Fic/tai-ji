@@ -27,7 +27,7 @@
 //   - markFinalized / markCancelled：纯持久化收尾，内存翻边由调用方
 //     trySettleLegacyClosed 先行完成（本机器 settle-legacy-closed 事件承载）。
 //   - completeLegacyClosed：跟随写（前置条件 = trySettleLegacyClosed 已抢锁置 idle）。
-//   - settleOut：close 收尾写权/journal 清句，无 status 写点。
+//   - settleOut：close 收尾写权/运行日志清句，无 status 写点。
 //   - markReconstructedStatus：磁盘重建直写（重建是「初始态确定」不是「转移」，
 //     state-machine-infrastructure 待验证检查点 2 豁免登记）。
 //   - endedAt 终态冻结门（startTurnImpl / settleTurnImpl）：throw 语义，

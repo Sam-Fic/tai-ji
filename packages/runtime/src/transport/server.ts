@@ -864,7 +864,7 @@ export class RuntimeServer implements IMessageBroker {
   async stop(): Promise<void> {
     // A9（b26-F1）：三段清理逐段隔离——单段失败不跳过其余段（pluginService.shutdown 抛错
     // 不得跳过 pi 进程收割与 WS 优雅关闭），逐段留痕后聚合上抛（组合根 shutdown 大 catch
-    // 接住，后续 closeCrashJournal/closeLogger 收尾链照走）。
+    // 接住，后续 closeCrashLog/closeLogger 收尾链照走）。
     const failures: unknown[] = []
     if (this.pluginService) {
       try {

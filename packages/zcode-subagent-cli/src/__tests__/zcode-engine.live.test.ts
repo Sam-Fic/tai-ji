@@ -8,7 +8,7 @@
 // 公网可达）；换机器跑时用 env 覆盖为本机可用模型。共享宿主 HOME + 隔离会话库形态
 // （2026-09 会话库隔离）：HOME 仍为真实宿主值（凭据/插件/MCP 继承不变），会话写入
 // <engineDataDir>/engines/zcode/session-db/db.sqlite（taiji 独占，不进 ZCode GUI
-// 侧边栏）；journal/引擎数据落 /tmp（跑完由本文件 afterAll 清理）。
+// 侧边栏）；运行日志/引擎数据落 /tmp（跑完由本文件 afterAll 清理）。
 
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";

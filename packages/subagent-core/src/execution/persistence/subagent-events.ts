@@ -6,7 +6,7 @@
 // .binding / .alive / 主 session 全量快照 entry / manifest+index），无事件
 // 流——「事实源介质数 = 1」的 W1 目标要求 subagent 域有一个与 run 侧
 // `<runId>.events.jsonl` 同构的事件文件作为唯一事实源（设计 w1-run-子代理-
-// journal-authority §3.3 D3 候选二裁决：独立事件文件、子 session 只做渲染源）。
+// run-log-authority §3.3 D3 候选二裁决：独立事件文件、子 session 只做渲染源）。
 //
 // 本模块承载（契约层，写点接线归 U2a / 读侧消费归 U3）：
 // 1. 六类事件词表（判别键 type）——与设计 D3 映射表逐项对应，每类事件的 doc
@@ -35,7 +35,7 @@
 import { join } from "node:path";
 
 import { getLogger } from "../../core/logger.ts";
-// [§3.1.3 基座单源] append/scan 实现在 shared/jsonl-event-stream.ts（与 run journal
+// [§3.1.3 基座单源] append/scan 实现在 shared/jsonl-event-stream.ts（与 run log
 // 共用同一实现体，差异经策略注入——本文件只提供子代理域策略）。
 import { JsonlEventStream } from "../../shared/jsonl-event-stream.ts";
 // [subagent-observability u3] 回合落定事实字段类型（FailureCause/AgentUsageTotal 权威
@@ -79,7 +79,7 @@ export function abandonedTurnMarkFromDiskMark(
   return { reopenGeneration: mark.reopenGeneration, turn: mark.turn };
 }
 
-const eventLogger = getLogger("record-event-journal");
+const eventLogger = getLogger("record-events");
 
 // ── 文件形态（D3 落点）────────────────────────────────────────
 
@@ -421,7 +421,7 @@ export interface SubagentTurnEndedEvent extends SubagentEventEnvelope { // oe-ex
    */
   observations?: string[];
   /**
-   * [u3 事实字段] 回合落定 usage 快照（最终尝试值——失败尝试 usage 经 journal
+   * [u3 事实字段] 回合落定 usage 快照（最终尝试值——失败尝试 usage 经运行日志
    * auto_retry 事件可查，§3.3.1 P5 统计）。undefined = 引擎未上报结构化 usage。
    */
   usage?: AgentUsageTotal;
@@ -763,7 +763,7 @@ export interface SubagentEventFoldState { // oe-exempt:20260929:framework:workfl
    *（subagent-model-override 与第四代兼容读折算的退役 bound）不改状态；空流 = 出生 running
    *（createSubagentState 的 status:"running" 字面量同源）。
    *
-   * 一致性契约（journal-aligned）：内存 record.status 与本字段只在「事件已写入记录的
+   * 一致性契约（run-log-aligned）：内存 record.status 与本字段只在「事件已写入记录的
    * 写点」保证相等。tryEnterRunning / resumeClosed 是尚未落事件的占用声明——
    * 该窗口内内存 running 与派生 idle 的差异是合法 claim window，不是漂移；
    * 核对调用点（subagent-status-projection.checkSubagentStatusProjection）必须避开该窗口。
@@ -950,7 +950,7 @@ export function foldSubagentEvents(
 /**
  * 子代理事件文件读写接口形态。
  *
- * 单写者约束（对齐 run 侧 RunEventJournal 纪律）：append 的唯一合法调用方 =
+ * 单写者约束（对齐 run 侧 RunEventLog 纪律）：append 的唯一合法调用方 =
  * SubagentStore 状态迁移点（U2a 接线）——子代理域事件经 store 写入，引擎与读侧
  * 不直接写。seq 分配权在 事件文件实装内（文件末水位 + 1），构造性单调。
  */
@@ -971,7 +971,7 @@ export interface SubagentEventStream { // oe-exempt:20260929:framework:workflow/
 /**
  * 创建文件形态的子代理事件文件（唯一创建入口）。
  *
- * 实装体 = shared 泛型基座（JsonlEventStream，与 run journal 单源）；本函数只提供
+ * 实装体 = shared 泛型基座（JsonlEventStream，与 run log 单源）；本函数只提供
  * 子代理域策略：路径（含 id 白名单校验）、首行头行、行校验器（seq 必填）、warn 标签。
  *
  * @param getRecordsDir records 目录晚绑定取值（目录随 mainSessionId 树分区、宿主

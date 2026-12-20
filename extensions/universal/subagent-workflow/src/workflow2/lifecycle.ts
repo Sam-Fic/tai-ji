@@ -27,7 +27,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import {
 	listNewFormatRunIds,
-	readJournalEvents,
+	readRunLogEvents,
 	reduce,
 	resolvePiWorkflowRunsDir,
 	type WorkflowRun,
@@ -36,11 +36,11 @@ import {
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { subscribeResumeReconcile } from "@zhushanwen/pi-delivery-port";
-import { getSubagentService, setJournalAppendListener } from "@zhushanwen/subagent-core";
+import { getSubagentService, setLogAppendListener } from "@zhushanwen/subagent-core";
 
 import { getOrCreateDialogQueue, setupSessionLifecycle, type SessionLifecycleResult } from "../session-lifecycle.ts";
 import { setupWorkflowListInjector } from "../injectors/workflow-list-injector.ts";
-import { createJournalReporter, type JournalReporter } from "../host/journal-reporter.ts";
+import { createLogReporter, type LogReporter } from "../host/log-reporter.ts";
 import { createSubagentTrayWidgetPusher, type SubagentTrayWidgetPusher } from "../interface/gui/tray-widget.ts";
 import {
 	bindMainSessionId,
@@ -68,27 +68,27 @@ export type Workflow2LifecycleDeps = {
 		reason: string | undefined,
 	) => Promise<SessionLifecycleResult | void>;
 	trayWidgetPusher?: SubagentTrayWidgetPusher;
-	journalReporter?: JournalReporter;
+	runLogReporter?: LogReporter;
 };
 
 /** 注册全部生命周期挂点（factory 期调用一次）。 */
 export function setupWorkflow2Lifecycle(pi: ExtensionAPI, deps: Workflow2LifecycleDeps = {}): void {
 	// 推送通道实例（per-factory 闭包，禁模块级共享：同进程多 factory 会串台旧 ctx）——
-	// subagent 托盘件与 journal 推送出口都在本 seam 创建并由 session_start/shutdown 驱动
+	// subagent 托盘件与运行日志推送出口都在本 seam 创建并由 session_start/shutdown 驱动
 	// attach/detach（旧 workflow-events seam 的装配位承接）。
 	const trayWidgetPusher = deps.trayWidgetPusher ?? createSubagentTrayWidgetPusher();
-	const journalReporter = deps.journalReporter ?? createJournalReporter();
+	const runLogReporter = deps.runLogReporter ?? createLogReporter();
 
-	// [event-push-channel W-P1] journal 落盘出口接线：core 两域落盘提交点 → reporter
+	// [event-push-channel W-P1] 运行日志落盘出口接线：core 两域落盘提交点 → reporter
 	// （按 domain/fileKey 分组经 select marker 通道带回收回执）→ runtime 派生视图。
 	// 进程级单监听（后注册覆盖先注册，jiti 重载幂等）；两个消费者各自围栏：一个
 	// 出口故障不阻断另一个、都不反噬 core 落盘主链。run 域帧落盘 = run 生命周期转移
 	// 的权威出口，同帧触发 workflow 托盘重推。
-	setJournalAppendListener((domain, fileKey, events) => {
+	setLogAppendListener((domain, fileKey, events) => {
 		try {
-			journalReporter.onJournalAppended(domain, fileKey, events);
+			runLogReporter.onLogAppended(domain, fileKey, events);
 		} catch (err) {
-			logger.warn(`[workflow2] journal reporter dispatch failed: ${toErrorMessage(err)}`);
+			logger.warn(`[workflow2] run log reporter dispatch failed: ${toErrorMessage(err)}`);
 		}
 		if (domain === "run") scheduleWorkflow2TrayPush();
 	});
@@ -106,9 +106,9 @@ export function setupWorkflow2Lifecycle(pi: ExtensionAPI, deps: Workflow2Lifecyc
 			logger.warn("[workflow2] subagent tray detach failed", { reason: toErrorMessage(err) });
 		}
 		try {
-			journalReporter.detachSession();
+			runLogReporter.detachSession();
 		} catch (err) {
-			logger.warn("[workflow2] journal reporter detach failed", { reason: toErrorMessage(err) });
+			logger.warn("[workflow2] run log reporter detach failed", { reason: toErrorMessage(err) });
 		}
 	};
 
@@ -126,12 +126,12 @@ export function setupWorkflow2Lifecycle(pi: ExtensionAPI, deps: Workflow2Lifecyc
 			return await setupSessionLifecycle(activePi, ctx, {}, { reason });
 		});
 	pi.on("session_start", async (event, ctx) => {
-		// [event-push-channel W-P1] journal 推送出口 attach（事件驱动无初始帧；非 rpc
+		// [event-push-channel W-P1] 运行日志推送出口 attach（事件驱动无初始帧；非 rpc
 		// 模式 reporter 自身 no-op）。
 		try {
-			journalReporter.attachSession(ctx);
+			runLogReporter.attachSession(ctx);
 		} catch (err) {
-			logger.warn("[workflow2] journal reporter attach failed", { reason: toErrorMessage(err) });
+			logger.warn("[workflow2] run log reporter attach failed", { reason: toErrorMessage(err) });
 		}
 		// 双 Service 装配（SubagentService 单例 = dispatchStep 的宿主半边）经旧 seam
 		// 默认 deps（createOrReuseServices 单例语义；deps 全可选）。旧 workflow store
@@ -270,13 +270,13 @@ async function startupSweep(ctx: ExtensionContext): Promise<void> {
 	engine.markHealthy();
 	for (const runId of probe.runIds) {
 		try {
-			const view = foldJournal(join(runsDir, `${runId}.jsonl`));
+			const view = foldRunLog(join(runsDir, `${runId}.jsonl`));
 			if (view === undefined || view.lifecycle !== "running") continue;
 			await engine.interruptRun(mainSessionId, runId, "startup_sweep", "crash recovery sweep at session start");
 			logger.debug("[workflow2] startup sweep adopted interrupted run", { runId });
 		} catch (err) {
 			// 单文件损坏跳过记错，不阻断启动（api.md 降级行为）。
-			logger.warn("[workflow2] startup sweep skipped unreadable journal", { runId, reason: err instanceof Error ? err.message : String(err) });
+			logger.warn("[workflow2] startup sweep skipped unreadable run log", { runId, reason: err instanceof Error ? err.message : String(err) });
 		}
 	}
 }
@@ -332,7 +332,7 @@ async function reconcileNotifies(): Promise<void> {
 		if (!existsSync(runsDir)) return;
 		for (const runId of listNewFormatRunIds(runsDir)) {
 			if (notifiedRunIds.has(runId)) continue;
-			const view = foldJournal(join(runsDir, `${runId}.jsonl`));
+			const view = foldRunLog(join(runsDir, `${runId}.jsonl`));
 			if (view === undefined || view.lifecycle !== "terminal") continue;
 			// 受理成功才入进程内去重窗：投递失败（端口缺席 / rejected）保持候选，下一对账
 			// 边沿幂等重查（幂等键 = wf-done:<runId>；已送达由 delivery-port 判重吞掉，
@@ -345,10 +345,10 @@ async function reconcileNotifies(): Promise<void> {
 	}
 }
 
-/** journal 折叠（读侧共用 engine 严格读；损坏静默跳过）。 */
-function foldJournal(journalPath: string): WorkflowRun | undefined {
+/** 运行日志折叠（读侧共用 engine 严格读；损坏静默跳过）。 */
+function foldRunLog(runLogPath: string): WorkflowRun | undefined {
 	try {
-		return reduce(readJournalEvents(journalPath) as WorkflowRunEvent[]);
+		return reduce(readRunLogEvents(runLogPath) as WorkflowRunEvent[]);
 	} catch {
 		return undefined;
 	}

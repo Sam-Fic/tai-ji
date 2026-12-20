@@ -293,7 +293,7 @@ test('T2 实例页页头/DAG 列/未归属行开对话/明细三段与 trace 列
   const { app, run } = await launchWithShapesRun()
   const { page } = app
   try {
-    // 未归属实例由夹具自带（extra 变量名派发 → 绑定器异形拒绑）：骨架 = journal 首帧
+    // 未归属实例由夹具自带（extra 变量名派发 → 绑定器异形拒绑）：骨架 = 运行日志首帧
     // 冻结源码，运行中改写脚本文件不参与骨架，故本 case 不做文件改写。
     // 未归属分组 = details 折叠盒——先点 summary 展开，条目才可见可点
     const overlay = await openOverlayViaTrayRow(page)

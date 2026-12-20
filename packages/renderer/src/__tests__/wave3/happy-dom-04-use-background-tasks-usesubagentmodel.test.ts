@@ -1231,7 +1231,7 @@ describe('useSubagentModel — 回执写状态（禁乐观写）', () => {
     // switched：成员生效值（引擎回读）+ 生效档位（成员携带时随行）+ overrideIntent
     // （意图受理凭证，dmg-r3-4：宿主 run 级意图恒写——聚合返回后不分成败码统一
     // setModelOverride + persistRunOverride，switched 成员后续重派同样吃 run 级覆盖，
-    // badge 与同批失败成员同屏一致，不等 model-override 帧落 journal 后的载荷重推）
+    // badge 与同批失败成员同屏一致，不等 model-override 帧落运行日志后的载荷重推）
     expect(memberDisplayOf('wf-1', 'sa-a')).toEqual({
       effectiveModel: 'p/m-a',
       overrideIntent: 'p/target',

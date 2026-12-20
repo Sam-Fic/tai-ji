@@ -313,7 +313,7 @@ export class ConversationContinuation {
   } {
     const record = this.record;
     // [u-arch merge] reactivateRecord 挂点随 dev 线意图机制清除移除——寻回语义由
-    // resumeOrThrow 构造性承接（万物可续：close 收尾写入 journal 记录子代理的续聊照常可达）。
+    // resumeOrThrow 构造性承接（万物可续：close 收尾写入运行日志记录子代理的续聊照常可达）。
     if (record.status !== "running") {
       this.resumeOrThrow();
     }

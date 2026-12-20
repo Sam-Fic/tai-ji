@@ -3165,7 +3165,7 @@ describe("tool-handler", () => {
     return path
   }
 
-  /** [B11④] workflow2 journal 首帧 run.created（v:1 信封）。 */
+  /** [B11④] workflow run log 首帧 run.created（v:1 信封）。 */
   function wf2Created(runId: string, workflowName: string, mainSessionId: string = WF_ROOT): Record<string, unknown> {
     return {
       v: 1, type: 'run.created', seq: 1, ts: 1758000000000, runId, mainSessionId, workflowName,
@@ -3196,8 +3196,8 @@ describe("tool-handler", () => {
     return { v: 1, type: 'run.settled', seq, ts: 1758000002000, outcome }
   }
 
-  /** 写 workflow2 journal（`<dataDir>/ext-sessions/<sessionId>/workflow/runs/<runId>.jsonl`，dataDir = dirname(agentDir)）。 */
-  async function wf2Journal(
+  /** 写 workflow run log（`<dataDir>/ext-sessions/<sessionId>/workflow/runs/<runId>.jsonl`，dataDir = dirname(agentDir)）。 */
+  async function wf2RunLog(
     dir: string,
     sessionId: string,
     runId: string,
@@ -3217,7 +3217,7 @@ describe("tool-handler", () => {
     runId: string,
     call: { sessionId?: string; sessionFile?: string },
   ): Promise<string> {
-    return wf2Journal(dir, sessionId, runId, [
+    return wf2RunLog(dir, sessionId, runId, [
       wf2Created(runId, 'test-wf', sessionId),
       wf2StepStarted(2, 0, 'worker'),
       wf2StepSettled(3, 0, call),
@@ -3237,12 +3237,12 @@ describe("tool-handler", () => {
       await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     })
 
-    it('[B11④] workflow2 journal 概览：runs 目录直扫直读——steps 提 sessionFile/sessionId、status 三态、不进 skippedRuns', async () => {
-      const slug = '--wf-journal--'
+    it('[B11④] workflow run log 概览：runs 目录直扫直读——steps 提 sessionFile/sessionId、status 三态、不进 skippedRuns', async () => {
+      const slug = '--wf-run-log--'
       await wfMainSession(dir, slug, WF_ROOT)
       const callSession = join(dir, 'sessions', slug, `${WF_CALL}.jsonl`)
       const runId = wf2Id(1)
-      await wf2Journal(dir, WF_ROOT, runId, [
+      await wf2RunLog(dir, WF_ROOT, runId, [
         wf2Created(runId, 'rec-flow'),
         wf2StepStarted(2, 0, 'rec-step'),
         wf2StepSettled(3, 0, { sessionId: WF_CALL, sessionFile: callSession }),
@@ -3273,7 +3273,7 @@ describe("tool-handler", () => {
       await wfMainSession(dir, slug, WF_ROOT)
       // 活跃：run.created + step.started（无 settled / 终局帧）
       const activeId = wf2Id(1)
-      await wf2Journal(dir, WF_ROOT, activeId, [wf2Created(activeId, 'run-flow'), wf2StepStarted(2, 0, 'in-flight')])
+      await wf2RunLog(dir, WF_ROOT, activeId, [wf2Created(activeId, 'run-flow'), wf2StepStarted(2, 0, 'in-flight')])
       const r1 = await handleSessionRead({ action: 'workflow', session: WF_ROOT }, { agentDir: dir })
       const d1 = r1.details as { runs: Array<{ runId: string; status: string }>; skippedRuns?: unknown[] }
       expect(d1.skippedRuns).toBeUndefined()
@@ -3281,7 +3281,7 @@ describe("tool-handler", () => {
 
       // 中断：另一 run 带 run.interrupted 转移帧 → status interrupted（[D2] 暂停态）
       const intId = wf2Id(2)
-      await wf2Journal(dir, WF_ROOT, intId, [
+      await wf2RunLog(dir, WF_ROOT, intId, [
         wf2Created(intId, 'int-flow'),
         wf2StepStarted(2, 0, 'crashed-step'),
         { v: 1, type: 'run.interrupted', seq: 3, ts: 1758000009000, cause: 'crash', reason: 'process killed' },
@@ -3447,7 +3447,7 @@ describe("tool-handler", () => {
     it('TC-w6-no-runs：无 workflow run→ES-wf-no-runs（提示+👉family，不抛错）', async () => {
       const slug = '--wf-noruns--'
       await wfMainSession(dir, slug, WF_ROOT)
-      // 无 journal（session 存在但未发起 workflow）
+      // 无运行日志（session 存在但未发起 workflow）
 
       const r = await handleSessionRead({ action: 'workflow', session: WF_ROOT }, { agentDir: dir })
       const d = r.details as { runs: unknown[]; runIds: unknown[]; sessionId?: string }
@@ -3461,7 +3461,7 @@ describe("tool-handler", () => {
     })
 
     // [ADR-0095] TC-w6-snapshot-skip（快照不可读 → skippedRuns）随 v1 读侧删除：
-    // 发现链收敛 workflow2 journal 后 run 一律直读（读失败 → running 兜底不 skipped），
+    // 发现链收敛 workflow run log 后 run 一律直读（读失败 → running 兜底不 skipped），
     // skippedRuns 只剩旧格式显式不兼容一臂（见 [裁决 2=A] 用例）。
 
     it('TC-w6-call-jump：workflow 概览 call sessionId 可被 resolveSessionId 深读（outline 跳转，§7 场景 2）', async () => {

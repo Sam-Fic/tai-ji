@@ -6,7 +6,7 @@
  * 真实脚本推断命中冒充正例）。每个正例断言：
  * ② 开跑前零 step 的首帧冻结源码 AST 得到完整声明图（region label/branchId/armId/armSeq/
  *    callSiteIds/entry/join）；运行后只经真实 I10 的 callSiteId→region/arm 映射断言已走臂
- *    实线（taken）、未走臂灰色候选、join 证据正确；journal 事件类型严格 9 类、零 branch.*、
+ *    实线（taken）、未走臂灰色候选、join 证据正确；运行日志事件类型严格 9 类、零 branch.*、
  *    Worker IPC 词表仍 7 条（静态断言 worker-host 消息类型）且 I10 不被反向改写
  *    （branch 包裹版 vs 剥离孪生版 binding 逐名一致）。
  *
@@ -20,12 +20,12 @@ import { join } from 'node:path'
 import {
   registerTsHook, repo,
   makeFakePorts,
-  journalPathOf, readEvents, waitForEvent,
+  runLogPathOf, readEvents, waitForEvent,
   obs, fact, finish,
 } from './b37-lib.mjs'
 import {
   importProbeModules,
-  JOURNAL_EVENT_TYPES, canvasInputOfJournal, siteRegionMap,
+  RUN_LOG_EVENT_TYPES, canvasInputOfRunLog, siteRegionMap,
 } from './b18-lib.mjs'
 
 registerTsHook()
@@ -148,7 +148,7 @@ const CASE_C37_TWIN = meta('b18-c37-fork-twin', ['Review'], [
   'await agent({ name: "post-fork", prompt: "p" });',
 ].join('\n'))
 
-// ── 通用运行器（引擎真机台架：real Worker + 真 journal；fake 只在宿主端口边界）──────
+// ── 通用运行器（引擎真机台架：real Worker + 真运行日志；fake 只在宿主端口边界）──────
 async function runScript(scriptSource, label) {
   const tmp = mkdtempSync(join(tmpdir(), `wf2-b18-${label}-`))
   const dataDir = join(tmp, 'data')
@@ -164,10 +164,10 @@ async function runScript(scriptSource, label) {
     const { ports, dispatchLog } = makeFakePorts({})
     const engine = new Workflow2Engine(ports)
     const started = await engine.startRun({ mainSessionId, scriptPath, args: {} })
-    const journalPath = journalPathOf({ dataDir, mainSessionId }, started.runId)
-    const settled = await waitForEvent(journalPath, (e) => e.type === 'run.settled', 30000)
-    const events = readEvents(journalPath) ?? []
-    return { tmp, journalPath, events, settled, dispatchLog, view: reduce(events) }
+    const runLogPath = runLogPathOf({ dataDir, mainSessionId }, started.runId)
+    const settled = await waitForEvent(runLogPath, (e) => e.type === 'run.settled', 30000)
+    const events = readEvents(runLogPath) ?? []
+    return { tmp, runLogPath, events, settled, dispatchLog, view: reduce(events) }
   } finally {
     if (prevDataDir === undefined) delete process.env.TAIJI_AGENT_DATA_DIR
     else process.env.TAIJI_AGENT_DATA_DIR = prevDataDir
@@ -178,12 +178,12 @@ function cleanup(run) {
   rmSync(run.tmp, { recursive: true, force: true })
 }
 
-/** journal 词表封闭断言（严格 9 类、零 branch.*）。 */
-function assertJournalClean(run, tag) {
+/** 运行日志词表封闭断言（严格 9 类、零 branch.*）。 */
+function assertRunLogClean(run, tag) {
   const types = [...new Set(run.events.map((e) => e.type))]
-  const unknown = types.filter((t) => !JOURNAL_EVENT_TYPES.includes(t))
-  obs(`${tag}.journal-nine-types-closed`, unknown.length === 0, `types=${JSON.stringify(types.sort())} unknown=${JSON.stringify(unknown)}`)
-  obs(`${tag}.journal-zero-branch-events`, run.events.every((e) => !String(e.type).startsWith('branch.')), `zero branch.* 事件`)
+  const unknown = types.filter((t) => !RUN_LOG_EVENT_TYPES.includes(t))
+  obs(`${tag}.run-log-nine-types-closed`, unknown.length === 0, `types=${JSON.stringify(types.sort())} unknown=${JSON.stringify(unknown)}`)
+  obs(`${tag}.run-log-zero-branch-events`, run.events.every((e) => !String(e.type).startsWith('branch.')), `zero branch.* 事件`)
 }
 
 /** 事件类型展开（含 step.started 细节）。 */
@@ -214,7 +214,7 @@ function assertPrerunDeclarationGraph(skeleton, tag, expect) {
 }
 
 function assertRunEvidence(tag, run, skeleton, expect) {
-  assertJournalClean(run, tag)
+  assertRunLogClean(run, tag)
   const settledOk = run.settled !== undefined && run.settled.outcome === 'done'
   obs(`${tag}.run-succeeded`, settledOk, `outcome=${String(run.settled?.outcome)}`)
   const bindings = bindingsOf(run)
@@ -248,7 +248,7 @@ function assertRunEvidence(tag, run, skeleton, expect) {
 }
 
 function assertCanvasDerivation(tag, run, skeleton, expect) {
-  const { canvas } = canvasInputOfJournal(M, run.events, skeleton)
+  const { canvas } = canvasInputOfRunLog(M, run.events, skeleton)
   obs(`${tag}.canvas-region-views`, canvas.branchRegions.length === expect.regions, `views=${canvas.branchRegions.length}`)
   const viewByLabel = new Map(canvas.branchRegions.map((r) => [r.label, r]))
   for (const [label, want] of Object.entries(expect.armTaken)) {
@@ -291,7 +291,7 @@ function assertCanvasDerivation(tag, run, skeleton, expect) {
     declaredEdges: 4,
     candidateEdges: 0,
   })
-  fact('c37.journal-events', run.events.length)
+  fact('c37.run-log-events', run.events.length)
   cleanup(run)
 }
 {

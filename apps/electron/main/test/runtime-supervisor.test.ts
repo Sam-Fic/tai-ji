@@ -1,7 +1,7 @@
 // runtime-supervisor.test.ts —— supervisor 运行时行为测试（无自动重启语义版）。
 // 共同被测业务模块：`supervisor/runtime-supervisor.ts`。mock 全文件生效：
 // electron / ../supervisor/port-discoverer.js / ../supervisor/process-control.js /
-// ../supervisor/port-file.js / ../logs/crash-journal.js。
+// ../supervisor/port-file.js / ../logs/crash-log.js。
 //
 // 内容分节：
 //   - classifyRuntimeExit 判别式真值表（crash-forensics D1）
@@ -18,7 +18,7 @@ import { type BrowserWindow } from 'electron'
 // 广播窗口桩：捕获 webContents.send（runtime-error / runtime-port / runtime-failed 断言范围）
 const getAllWindowsMock = vi.hoisted(() => vi.fn((): unknown[] => []))
 // 登记清单断言范围：捕获 append 调用（接线单测只断言「写了什么行」，不触文件系统）
-const crashJournalAppend = vi.hoisted(() => vi.fn())
+const crashLogAppend = vi.hoisted(() => vi.fn())
 // mock 必须在 import 之前（vitest hoist）
 vi.mock('electron', () => {
   return {
@@ -41,10 +41,10 @@ vi.mock('../supervisor/process-control.js', () => ({
 vi.mock('../supervisor/port-file.js', () => ({
   writePortFile: vi.fn(),
 }))
-vi.mock('../logs/crash-journal.js', () => ({
-  crashJournal: { append: crashJournalAppend },
-  initCrashJournal: vi.fn(),
-  getCrashJournalDir: vi.fn(() => '/tmp/taiji-test/crashes'),
+vi.mock('../logs/crash-log.js', () => ({
+  crashLog: { append: crashLogAppend },
+  initCrashLog: vi.fn(),
+  getCrashLogDir: vi.fn(() => '/tmp/taiji-test/crashes'),
 }))
 
 /** 广播窗口桩捕获的 send sink（installCaptureWindow 重置）。 */
@@ -84,8 +84,8 @@ describe('runtime-supervisor exit 分类与失败广播', () => {
   }
 
   /** 登记清单 append 的全部事件行（断言辅助） */
-  function journalEvents(): Array<Record<string, unknown>> {
-    return crashJournalAppend.mock.calls.map((c) => c[0] as Record<string, unknown>)
+  function runLogEvents(): Array<Record<string, unknown>> {
+    return crashLogAppend.mock.calls.map((c) => c[0] as Record<string, unknown>)
   }
 
   beforeEach(() => {
@@ -127,7 +127,7 @@ describe('runtime-supervisor exit 分类与失败广播', () => {
 
       onExitOf(0)(137)
 
-      expect(journalEvents()).toEqual([
+      expect(runLogEvents()).toEqual([
         { layer: 'runtime', event: 'crash', reason: 'process_exit', exitCode: 137 },
       ])
       expect(spawnMock).toHaveBeenCalledTimes(1)
@@ -141,7 +141,7 @@ describe('runtime-supervisor exit 分类与失败广播', () => {
 
       onExitOf(0)(null)
 
-      expect(journalEvents()).toEqual([
+      expect(runLogEvents()).toEqual([
         { layer: 'runtime', event: 'crash', reason: 'process_exit', exitCode: null },
       ])
     })
@@ -155,7 +155,7 @@ describe('runtime-supervisor exit 分类与失败广播', () => {
       exit(0)
       exit(137)
 
-      expect(crashJournalAppend).not.toHaveBeenCalled()
+      expect(crashLogAppend).not.toHaveBeenCalled()
       expect(sentChannels()).toEqual([])
     })
 
@@ -166,7 +166,7 @@ describe('runtime-supervisor exit 分类与失败广播', () => {
 
       onExitOf(0)(137)
 
-      expect(crashJournalAppend).not.toHaveBeenCalled()
+      expect(crashLogAppend).not.toHaveBeenCalled()
       expect(sentChannels()).toEqual([])
     })
 
@@ -198,7 +198,7 @@ describe('runtime-supervisor exit 分类与失败广播', () => {
         onExitOf(0)(REMOTE_RESTART_EXIT_CODE)
         await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledTimes(2))
 
-        expect(journalEvents()).toEqual([
+        expect(runLogEvents()).toEqual([
           { layer: 'runtime', event: 'auto-respawn', reason: 'requested-restart', exitCode: REMOTE_RESTART_EXIT_CODE },
         ])
         expect(sentChannels()).toEqual(['runtime-restarting'])
@@ -210,7 +210,7 @@ describe('runtime-supervisor exit 分类与失败广播', () => {
         expect(sup.isRunning).toBe(true)
       })
 
-      it('exit 193 后重新 spawn 失败 → runtime-failed 终态广播 + startError 真因，journal 不追加 crash 行', async () => {
+      it('exit 193 后重新 spawn 失败 → runtime-failed 终态广播 + startError 真因，崩溃日志不追加 crash 行', async () => {
         const sup = new RuntimeSupervisor()
         await sup.start()
         spawnMock.mockImplementationOnce(() => {
@@ -220,7 +220,7 @@ describe('runtime-supervisor exit 分类与失败广播', () => {
         onExitOf(0)(REMOTE_RESTART_EXIT_CODE)
         await vi.waitFor(() => expect(sentChannels()).toContain('runtime-failed'))
 
-        expect(journalEvents()).toEqual([
+        expect(runLogEvents()).toEqual([
           { layer: 'runtime', event: 'auto-respawn', reason: 'requested-restart', exitCode: REMOTE_RESTART_EXIT_CODE },
         ])
         expect(sentChannels()).toEqual(['runtime-restarting', 'runtime-failed'])
@@ -235,7 +235,7 @@ describe('runtime-supervisor exit 分类与失败广播', () => {
 
         exit(REMOTE_RESTART_EXIT_CODE)
 
-        expect(crashJournalAppend).not.toHaveBeenCalled()
+        expect(crashLogAppend).not.toHaveBeenCalled()
         expect(sentChannels()).toEqual([])
         expect(spawnMock).toHaveBeenCalledTimes(1)
       })

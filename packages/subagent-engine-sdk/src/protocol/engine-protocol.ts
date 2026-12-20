@@ -14,7 +14,7 @@
 // 现状语义：run.params.resume 为唯一会话形态键；会话形态请求由 conversation 能力门
 // 派发前预检（manifest 无 gate 位 → engine_capability_unsupported + 升级引擎包指引，
 // 判据 6 先例）；事件变体增量同演进政策 ①——新变体进 union，旧宿主 runtime
-// reducer default no-op 安全落空 / journal 豁免范围不感知，协议版本维持 1 不 bump。
+// reducer default no-op 安全落空 / 运行日志豁免范围不感知，协议版本维持 1 不 bump。
 //
 // ==================== 演进政策三条（协议宪法） ====================
 // ① additive 面：新增可选字段/事件变体/方法/反向通道不 bump 版本，旧端对新成员忽略

@@ -76,7 +76,7 @@ export type RendererHeapSampleTrigger = 'session-switch' | 'history-loaded' | 'w
  *
  * 采样时机 = 事件边界（session 切换完成 / session.history 加载完成 / 窗口重新聚焦），
  * main 侧落 mainLogger + 记入 per-webContents 最近一拍，供 render-process-gone 取证
- * （crashJournal lastHeapSample）回答「崩之前堆水位多少」。字段全部可选——
+ * （crashLog lastHeapSample）回答「崩之前堆水位多少」。字段全部可选——
  * performance.memory 缺失 / pinia 未激活时各自省略（不知道 ≠ 没打点）。
  */
 export interface RendererHeapSample {

@@ -22,7 +22,7 @@
 // + reload 跳过 + 目录不可解析 markUnhealthy + Service 装配失败降级；session_shutdown：
 // reload 保活早退 / 非 reload 全量中断（单条失败继续）；session_tree 同款收尾；
 // agent_settled：通知对账（受理成功才入进程内去重窗）。引擎边界经装配槽注入 fake，
-// journal 布景走真磁盘（TAIJI_AGENT_DATA_DIR tmp 树）。
+// 运行日志布景走真磁盘（TAIJI_AGENT_DATA_DIR tmp 树）。
 //
 // ── 域 B4（commands-completion-order）：/workflows 二级补全排序与命令面补支 ──
 // api.md 声明：二级补全按 running → interrupted → terminal 分组、组内 createdAt 倒序（引擎
@@ -81,7 +81,7 @@ function summaryRow(overrides: Record<string, unknown> = {}): Record<string, unk
 		lifecycle: "running",
 		elapsedMs: 100,
 		usage: { input: 1, output: 2, totalTokens: 3 },
-		journalPath: "/tmp/journal.jsonl",
+		runLogPath: "/tmp/run-log.jsonl",
 		...overrides,
 	};
 }
@@ -223,8 +223,8 @@ async function dispatch(handlers: Map<string, AnyHandler[]>, event: string, ...a
 	}
 }
 
-/** 写一条 journal（events 逐行 JSON）。 */
-function seedJournal(runId: string, events: Array<Record<string, unknown>> | string): void {
+/** 写一条运行日志（events 逐行 JSON）。 */
+function seedRunLog(runId: string, events: Array<Record<string, unknown>> | string): void {
 	mkdirSync(lcRunsDir, { recursive: true });
 	const body =
 		typeof events === "string"
@@ -456,12 +456,12 @@ describe("/workflows handler — TUI 面板分派", () => {
 	it("面板打开兜底：openWorkflowsRunPanel 抛错 → error notify（不炸命令通道）", async () => {
 		const rows = [summaryRow()];
 		const { commands } = captureWorkflowCommands(wfFakeEngine({ listSummaries: vi.fn(() => rows) }));
-		openWorkflowsRunPanel.mockRejectedValueOnce(new Error("journal unreadable"));
+		openWorkflowsRunPanel.mockRejectedValueOnce(new Error("run log unreadable"));
 		const notify: NotifyRecord[] = [];
 		await commands.get("workflows")!("", wfFakeCtx("tui", notify));
 		expect(notify[0]?.type).toBe("error");
 		expect(notify[0]?.text).toContain("Cannot open workflow panel");
-		expect(notify[0]?.text).toContain("journal unreadable");
+		expect(notify[0]?.text).toContain("run log unreadable");
 	});
 });
 
@@ -658,7 +658,7 @@ describe("session_start — startupSweep", () => {
 
 	it("仍 running 的磁盘 run → 收编补写中断（startup_sweep 语义）", async () => {
 		const runId = uniqueRunId();
-		seedJournal(runId, [createdEvent(runId)]);
+		seedRunLog(runId, [createdEvent(runId)]);
 		const engine = lcFakeEngine();
 		const { handlers } = setupLifecycle(engine);
 		await dispatch(handlers, "session_start", { type: "session_start", reason: "startup" }, lcFakeCtx());
@@ -669,8 +669,8 @@ describe("session_start — startupSweep", () => {
 	it("单文件损坏 → 跳过记错，其余 run 照常收编", async () => {
 		const corruptId = uniqueRunId();
 		const goodId = uniqueRunId();
-		seedJournal(corruptId, "this is not json at all\n{{{");
-		seedJournal(goodId, [createdEvent(goodId)]);
+		seedRunLog(corruptId, "this is not json at all\n{{{");
+		seedRunLog(goodId, [createdEvent(goodId)]);
 		const engine = lcFakeEngine();
 		const { handlers } = setupLifecycle(engine);
 		await dispatch(handlers, "session_start", { type: "session_start", reason: "startup" }, lcFakeCtx());
@@ -681,11 +681,11 @@ describe("session_start — startupSweep", () => {
 	it("收编单条抛错 → 记错继续其余（降级行为）", async () => {
 		const failId = uniqueRunId();
 		const goodId = uniqueRunId();
-		seedJournal(failId, [createdEvent(failId)]);
-		seedJournal(goodId, [createdEvent(goodId)]);
+		seedRunLog(failId, [createdEvent(failId)]);
+		seedRunLog(goodId, [createdEvent(goodId)]);
 		const engine = lcFakeEngine({
 			interruptRun: vi.fn(async (_sid: string, runId: string) => {
-				if (runId === failId) throw new Error("journal locked");
+				if (runId === failId) throw new Error("run log locked");
 			}),
 		});
 		const { handlers } = setupLifecycle(engine);
@@ -793,7 +793,7 @@ describe("session_shutdown / session_tree — 中断收尾", () => {
 describe("agent_settled — 通知对账", () => {
 	it("终局 run：redeliver 受理成功 → 入去重窗（下一边沿跳过）", async () => {
 		const runId = uniqueRunId();
-		seedJournal(runId, [createdEvent(runId), { seq: 2, type: "run.settled", outcome: "done" }]);
+		seedRunLog(runId, [createdEvent(runId), { seq: 2, type: "run.settled", outcome: "done" }]);
 		const engine = lcFakeEngine({ redeliverSettlement: vi.fn(() => true) });
 		const { handlers } = setupLifecycle(engine);
 		await dispatch(handlers, "agent_settled");
@@ -803,7 +803,7 @@ describe("agent_settled — 通知对账", () => {
 
 	it("redeliver 失败 → 保持候选（下一对账边沿幂等重查）", async () => {
 		const runId = uniqueRunId();
-		seedJournal(runId, [createdEvent(runId), { seq: 2, type: "run.settled", outcome: "done" }]);
+		seedRunLog(runId, [createdEvent(runId), { seq: 2, type: "run.settled", outcome: "done" }]);
 		const engine = lcFakeEngine({ redeliverSettlement: vi.fn(() => false) });
 		const { handlers } = setupLifecycle(engine);
 		await dispatch(handlers, "agent_settled");
@@ -813,7 +813,7 @@ describe("agent_settled — 通知对账", () => {
 
 	it("非终局 run / 目录缺失 / 未绑定 sid → 零 redeliver", async () => {
 		const runId = uniqueRunId();
-		seedJournal(runId, [createdEvent(runId)]);
+		seedRunLog(runId, [createdEvent(runId)]);
 		const engine = lcFakeEngine();
 		const { handlers } = setupLifecycle(engine);
 		await dispatch(handlers, "agent_settled");
@@ -839,7 +839,7 @@ describe("agent_settled — 通知对账", () => {
 
 	it("seed 的 runs 目录与 resolvePiWorkflowRunsDir 同源（布景自检）", () => {
 		const runId = uniqueRunId();
-		seedJournal(runId, [createdEvent(runId)]);
+		seedRunLog(runId, [createdEvent(runId)]);
 		expect(statSync(resolvePiWorkflowRunsDir(LC_SID)).isDirectory()).toBe(true);
 	});
 });
@@ -991,11 +991,11 @@ describe("/workflows RPC 共享命令面", () => {
 		expect(resumeRun).toHaveBeenCalledWith({ mainSessionId: CO_SID, runId: "wf2-1797174961944-bb57f5fb0c5c", model: "p/m2" });
 
 		resumeRun.mockImplementationOnce(async () => {
-			throw new Error("journal corrupted");
+			throw new Error("run log corrupted");
 		});
 		({ ctx, notifies } = coRpcCtx());
 		await handler("resume wf2-1797174961944-bb57f5fb0c5c", ctx);
-		expect(notifies[0]!.text).toBe("journal corrupted");
+		expect(notifies[0]!.text).toBe("run log corrupted");
 	});
 
 	it("未知子命令 → usage", async () => {
@@ -1038,7 +1038,7 @@ describe("/workflows TUI 面板通道", () => {
 		listSummaries.mockReturnValueOnce([row()]);
 		await handler("", ctx);
 		expect(openWorkflowsRunPanel).toHaveBeenCalledTimes(1);
-		expect(openWorkflowsRunPanel).toHaveBeenCalledWith(expect.objectContaining({ runId: "wf2-1797174961944-bb57f5fb0c5c", mainSessionId: CO_SID, engine: expect.objectContaining({ listSummaries }), subscribeJournal: expect.any(Function), ctx }));
+		expect(openWorkflowsRunPanel).toHaveBeenCalledWith(expect.objectContaining({ runId: "wf2-1797174961944-bb57f5fb0c5c", mainSessionId: CO_SID, engine: expect.objectContaining({ listSummaries }), subscribeRunLog: expect.any(Function), ctx }));
 
 		openWorkflowsRunPanel.mockClear();
 		const older = row({ runId: "wf2-1797174961000-aaaaaaaaaaaa", lifecycle: "terminal", outcome: "done", usage: { totalTokens: 10 } });
@@ -1086,14 +1086,14 @@ describe("/workflows TUI 面板通道", () => {
 		expect(notifies[0]!.text).toBe("No workflow run matches 'wf2-9999999999999-zzzzzzzzzzzz'.");
 	});
 
-	it("面板打开失败（journal 不可读）→ 可操作 error notify，不冒泡炸命令通道", async () => {
+	it("面板打开失败（运行日志不可读）→ 可操作 error notify，不冒泡炸命令通道", async () => {
 		const listSummaries = vi.fn(() => [row()]);
 		openWorkflowsRunPanel.mockImplementationOnce(async () => {
-			throw new Workflow2Error("journal_corrupted", "stream_corrupted: seq gap");
+			throw new Workflow2Error("run_log_corrupted", "stream_corrupted: seq gap");
 		});
 		const { ctx, notifies } = coTuiCtx();
 		await coHandler(wfFakeEngine({ listSummaries }))("wf2-1797174961944-bb57f5fb0c5c", ctx);
-		expect(notifies[0]!.text).toBe("Cannot open workflow panel for wf2-1797174961944-bb57f5fb0c5c: [journal_corrupted] stream_corrupted: seq gap");
+		expect(notifies[0]!.text).toBe("Cannot open workflow panel for wf2-1797174961944-bb57f5fb0c5c: [run_log_corrupted] stream_corrupted: seq gap");
 		expect(notifies[0]!.type).toBe("error");
 	});
 

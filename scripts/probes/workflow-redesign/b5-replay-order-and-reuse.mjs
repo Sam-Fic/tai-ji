@@ -15,7 +15,7 @@
  */
 import {
   registerTsHook, importEngine, createEngineRig, makeFakePorts, deferred,
-  journalPathOf, readEvents, waitForEvent, waitForView,
+  runLogPathOf, readEvents, waitForEvent, waitForView,
   writeWorkflowScript, obs, fact, finish,
 } from './b37-lib.mjs'
 
@@ -44,13 +44,13 @@ const tail = await agent({ prompt: "tail", name: "tail" });
 return { order, tail: tail.value };
 `)
   const run = await engine.startRun({ mainSessionId: rig.mainSessionId, scriptPath, args: {} })
-  const jp = journalPathOf(rig, run.runId)
+  const jp = runLogPathOf(rig, run.runId)
   fact('order-runId', run.runId)
 
   // 首跑：pb 先落定（step1 先于 step0）
   await runFirstOrderRound(jp, reduce, { paGate, pbGate })
 
-  // journal 落定序证据：step.settled(1) 先于 step.settled(0)
+  // 运行日志落定序证据：step.settled(1) 先于 step.settled(0)
   const events = readEvents(jp) ?? []
   const settleSeq = events.filter((e) => e.type === 'step.settled').map((e) => e.stepIndex)
   obs('b5_historical_settle_order_1_first', JSON.stringify(settleSeq) === JSON.stringify([1, 0]), JSON.stringify(settleSeq))
@@ -150,7 +150,7 @@ const y = await agent({ prompt: "tail-" + nonce, name: "ny" });
 return { x: x.value, y: y.value };
 `)
   const run = await engine.startRun({ mainSessionId: rig.mainSessionId, scriptPath, args: {} })
-  const jp = journalPathOf(rig, run.runId)
+  const jp = runLogPathOf(rig, run.runId)
   const nyStarted = await waitForEvent(jp, (e) => e.type === 'step.started' && e.stepIndex === 1, 30000)
   if (!nyStarted) throw new Error('frontier never started')
   await engine.interruptRun(rig.mainSessionId, run.runId, 'shutdown', 'drift probe interrupt')
@@ -196,10 +196,10 @@ return {
 };
 `)
   const run = await engine.startRun({ mainSessionId: rig.mainSessionId, scriptPath, args: {} })
-  const jp = journalPathOf(rig, run.runId)
+  const jp = runLogPathOf(rig, run.runId)
   const settled = await waitForView(jp, reduce, (v) => v.lifecycle === 'terminal', 30000)
   assertReuseOutcome(settled, fake)
-  assertReuseJournalEvents(jp)
+  assertReuseRunLogEvents(jp)
   rig.cleanup()
 }
 
@@ -217,11 +217,11 @@ function assertReuseOutcome(settled, fake) {
   obs('B5_reuse_revive_same_member', result?.first === 'member-worker-fixed' && result?.third === 'member-worker-fixed', `${result?.first}/${result?.third}`)
 }
 
-/** 信封 → step.settled 事件透传链：成员身份落 journal、clash 落 failed 信封。 */
-function assertReuseJournalEvents(jp) {
+/** 信封 → step.settled 事件透传链：成员身份落运行日志、clash 落 failed 信封。 */
+function assertReuseRunLogEvents(jp) {
   const events = readEvents(jp) ?? []
   const settledWithMember = events.filter((e) => e.type === 'step.settled' && e.memberSubagentId === 'member-worker-fixed')
-  obs('b5_member_record_id_in_journal', settledWithMember.length === 2, settledWithMember.length)
+  obs('b5_member_record_id_in_runLog', settledWithMember.length === 2, settledWithMember.length)
   const clashEnvelope = events.find((e) => e.type === 'step.settled' && String(e.error ?? '').includes('member_in_flight'))
   obs('b5_clash_settled_failed_envelope', clashEnvelope !== undefined && clashEnvelope.outcome === 'failed', `${clashEnvelope?.outcome}/${String(clashEnvelope?.error ?? '').slice(0, 60)}`)
 }

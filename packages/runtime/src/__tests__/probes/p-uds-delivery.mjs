@@ -868,7 +868,7 @@ function makeSubagent(id, over = {}) {
 /**
  * 真 SubagentStore 装配：sessionsDir/manifestDir 均落 WORK_ROOT（临时目录），
  * pi 通道为内存替身（捕获 appendEntry 载荷 = 父会话条目写面）。
- * 事件文件（子代理 journal）与 manifest 均真实落盘。
+ * 事件文件（子代理运行日志）与 manifest 均真实落盘。
  */
 function makeSubagentStore(tag, capturedEntries) {
   const { SubagentStore } = MOD
@@ -994,7 +994,7 @@ async function udsD2() {
  *
  * 三轮执行走真实轮终落盘（startTurn / settleTurn）：每轮 content 按
  * 生产规则产出（collectOutcome 的 content = getFullText(子代理)），轮终写入
- * record.result；最后 endedAt + archive → 真实 settleViaJournal 写出父会话
+ * record.result；最后 endedAt + archive → 真实 settleViaRunLog 写出父会话
  * settled entry（result 全文唯一落点）。断言：
  *   rebuildResult(子代理) === settledEntry.result（逐字）且包含首轮正文（非末条）。
  * 反例对照：只留末轮文本的缓存值与重建值不相等（断言有牙）。
@@ -1028,7 +1028,7 @@ async function udsD5() {
   assertEqual(MOD.rebuildResult(record), expected, 'rebuildResult = 全部执行文本按序拼接（非末条）')
   assert(MOD.rebuildResult(record).includes('round 1 line A'), 'D5 重建包含首轮文本（不是只取末条）')
 
-  // 父会话 settled entry：真实 archive → settleViaJournal 写面（pi 通道为内存替身）。
+  // 父会话 settled entry：真实 archive → settleViaRunLog 写面（pi 通道为内存替身）。
   record.endedAt = 1_700_000_999_000
   store.archive(record)
   await flush(8)

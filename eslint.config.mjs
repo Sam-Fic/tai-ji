@@ -325,7 +325,7 @@ export default [
       'max-lines': ['warn', { max: 560, skipBlankLines: true, skipComments: true }],
     },
   },
-// events-projection：session/workflow 事件派生视图聚合点（entry 批 + journal 推送双源
+// events-projection：session/workflow 事件派生视图聚合点（entry 批 + 运行日志推送双源
   // 单点合并）。降级派生视图升级路径恢复（W-P2 重构回归修复）净增 9 行代码，509 > 500 微超
   // 即提额（先例 pi-provider-store / server.ts「微超即提额，保留软上限告警」同型）——
   // 再拆属独立重构任务。
@@ -929,13 +929,13 @@ export default [
       'max-lines': ['warn', { max: 520, skipBlankLines: true, skipComments: true }],
     },
   },
-  // [W1 终态同步 2026-09-26] journal-projection.ts：v2 派生视图轮终 status 判据（F1-38
+  // [W1 终态同步 2026-09-26] run-log-projection.ts：v2 派生视图轮终 status 判据（F1-38
   // 两态派据 + 注释）与轮终 result 仲裁（roundIdle.resultSummary 透传，contested
   // 裁决①）合并落地后折算 520 微超 20 行——按「微超即提额」提额 540 保留软上限
   // 告警；派生视图合并单点再拆属独立重构任务。
   // [2026-09-29 gate 复测] 折算 545 再超 5——同型提额 560，「增长即告警」语义维持。
   {
-    files: ['packages/runtime/src/services/session/journal-projection.ts'],
+    files: ['packages/runtime/src/services/session/run-log-projection.ts'],
     rules: {
       'max-lines': ['warn', { max: 560, skipBlankLines: true, skipComments: true }],
     },
@@ -1192,7 +1192,7 @@ export default [
     },
   },
 
-  // run-state-evidence.ts：run 终局证据判定核 + 磁盘保留期维护（journal 与
+  // run-state-evidence.ts：run 终局证据判定核 + 磁盘保留期维护（运行日志与
   // manifest 是判定与清理的事实源，两职责共享同一事实源枚举）。
   {
     files: ['packages/subagent-core/src/execution/persistence/run-state-evidence.ts'],

@@ -65,7 +65,7 @@ export const ENGINE_ENV_L0_INFRA_KEYS: readonly string[] = [
 
 /** buildEngineChildEnv 入参。 */
 export interface EngineChildEnvOptions {
-  /** L0：引擎数据根（隔离库/池/journal 都相对它推导；缺 env 且无注入引擎侧须显式报错） */
+  /** L0：引擎数据根（隔离库/池/运行日志都相对它推导；缺 env 且无注入引擎侧须显式报错） */
   dataDir: string;
   /** L0：执行器路径（descriptor command 的执行体；Electron 二进制时另置 electronRunAsNode） */
   engineNode?: string;

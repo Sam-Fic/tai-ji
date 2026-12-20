@@ -1,7 +1,7 @@
 // src/execution/__tests__/subagent-created-write-failure.test.ts
 //
 // [U5 / §6.7] subagent-created 首事件写失败响亮化（行为轨三步）的回归锚：
-//   1. syncCreation 直写 journal（不经 appendEvent 的 catch-吞错过程面），失败原样抛出；
+//   1. syncCreation 直写运行日志（不经 appendEvent 的 catch-吞错过程面），失败原样抛出；
 //   2. SubagentStore.register 返回首事件落盘 promise，入内存索引在落盘成功之后——
 //      不变量「内存有 ⟺ 磁盘有创建事件」；
 //   3. createRegisteredRecord async（await register），创建失败 = 派发链 reject——
@@ -79,7 +79,7 @@ describe("register 首事件写失败响亮（U5）", () => {
   it("首事件落盘失败 → register reject + 内存零登记 + v2 条目零写入；修复后同 id 重试收敛", async () => {
     const captured: Array<{ customType: string; data: unknown }> = [];
     // recordsDir 路径被普通文件占据（append ENOTDIR）——首事件路径的确定性失败注入
-    //（journal append 惰性建目录，缺目录会被自建，须占位文件阻断）。
+    //（运行日志 append 惰性建目录，缺目录会被自建，须占位文件阻断）。
     const blocker = path.join(rootDir, "blocker");
     fs.writeFileSync(blocker, "occupied by a regular file");
     const doomedDir = path.join(blocker, "records");
@@ -148,14 +148,14 @@ describe("register 首事件写失败响亮（U5）", () => {
 describe("executeWorkflowAgent 创建失败响亮（U5）", () => {
   it("createRegisteredRecord reject → 派发 reject + 零 pending 登记 + 零引擎 spawn", async () => {
     const h = makeDispatchPendingHarness();
-    // 注入首事件写失败（真实链 register → syncCreation → journal.append 的 reject 语义）。
+    // 注入首事件写失败（真实链 register → syncCreation → 运行日志.append 的 reject 语义）。
     // deps 成员 readonly——可写视图覆盖（结构同构，仅本字段替换）。
     (h.deps as { createRegisteredRecord: typeof h.deps.createRegisteredRecord }).createRegisteredRecord = vi.fn(async () => {
-      throw new Error("simulated journal ENOSPC (U5)");
+      throw new Error("simulated run log ENOSPC (U5)");
     });
 
     await expect(h.dispatch.executeWorkflowAgent(pendingRegisterOpts(), "run-u5-fail")).rejects.toThrow(
-      /simulated journal ENOSPC/,
+      /simulated runLog ENOSPC/,
     );
 
     // 零 pending 登记（emitPendingRegister 在 await createRegisteredRecord 之后）。
@@ -230,7 +230,7 @@ describe("execute 全链创建事件写失败（U5 §10.1 #18）", () => {
   });
 
   it("recordsDir 写入受阻 → execute reject：子代理不在内存索引、零引擎 spawn、零 pending:register", async () => {
-    // recordsDir 路径预置为普通文件 → journal append 全量 ENOTDIR（确定性失败注入）。
+    // recordsDir 路径预置为普通文件 → 运行日志 append 全量 ENOTDIR（确定性失败注入）。
     const doomed = getSubagentRecordsDir("root-session", dataDir);
     fs.mkdirSync(path.dirname(doomed), { recursive: true });
     fs.writeFileSync(doomed, "occupied by a regular file");

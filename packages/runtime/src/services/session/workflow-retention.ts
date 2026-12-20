@@ -11,15 +11,15 @@
  * - 只解析新格式 `<runId>.jsonl`（`*.record.jsonl` 一刀切跳过，裁决 2=A）；
  * - 折叠失败（损坏/撕裂尾）→ 跳过保留（宁可多留不可误删——删除是不可逆动作）；
  * - running / interrupted / 终局时间不可判 → 一律保留；
- * - **溢出产物随 journal 连带回收**：`artifacts/wf-<runId>-*.json`（及其 `.sha256` 完整性
- *   判据）是同一 run 的结果副本（可含用户凭据），只删 journal 会留下无主孤儿且不在任何
+ * - **溢出产物随运行日志连带回收**：`artifacts/wf-<runId>-*.json`（及其 `.sha256` 完整性
+ *   判据）是同一 run 的结果副本（可含用户凭据），只删运行日志会留下无主孤儿且不在任何
  *   后续清扫的管辖内；`running/interrupted` 的产物同样不按龄清理。
  * - 会话删树回收不归本模块（session-content-cascade 整树软删随删除链自动覆盖）。
  */
 import { existsSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { listNewFormatRunIds, readJournalEvents, reduce, runArtifactsDir, type WorkflowRun, type WorkflowRunEvent } from '@zhushanwen/subagent-core/workflow2'
+import { listNewFormatRunIds, readRunLogEvents, reduce, runArtifactsDir, type WorkflowRun, type WorkflowRunEvent } from '@zhushanwen/subagent-core/workflow2'
 import { getSessionStoreDir, getSessionWorkflowRunsDir, isPiSessionId } from '@taiji/shared/session-store-paths'
 
 /** 终局留存天数（api.md TERMINAL_RUN_RETENTION_DAYS；常量单源本文件，读写同处）。 */
@@ -28,10 +28,10 @@ const TERMINAL_RUN_RETENTION_DAYS = 30
 const MS_PER_DAY = 86_400_000
 export const TERMINAL_RUN_RETENTION_MS = TERMINAL_RUN_RETENTION_DAYS * MS_PER_DAY
 
-/** journal 折叠（读侧共用引擎严格读；损坏返回 undefined——保留不删）。 */
-function foldJournal(journalPath: string): WorkflowRun | undefined {
+/** 运行日志折叠（读侧共用引擎严格读；损坏返回 undefined——保留不删）。 */
+function foldRunLog(runLogPath: string): WorkflowRun | undefined {
   try {
-    return reduce(readJournalEvents(journalPath) as WorkflowRunEvent[])
+    return reduce(readRunLogEvents(runLogPath) as WorkflowRunEvent[])
   } catch {
     return undefined
   }
@@ -40,11 +40,11 @@ function foldJournal(journalPath: string): WorkflowRun | undefined {
 export type WorkflowRetentionSweepResult = {
   /** 扫描的会话树数（ext-sessions 一级目录）。 */
   sessionTrees: number
-  /** 扫描的 journal 文件数。 */
-  journalsScanned: number
-  /** 删除的过期终局 journal（`<runId>.jsonl` 文件名）。 */
+  /** 扫描的运行日志文件数。 */
+  runLogsScanned: number
+  /** 删除的过期终局运行日志（`<runId>.jsonl` 文件名）。 */
   deleted: string[]
-  /** 随 journal 连带回收的溢出产物文件名（`wf-<runId>-*.json[.sha256]`）。 */
+  /** 随运行日志连带回收的溢出产物文件名（`wf-<runId>-*.json[.sha256]`）。 */
   deletedArtifacts: string[]
   /** 因折叠失败/终局时间不可判而保留的过期候选数（诊断面）。 */
   keptUnreadable: number
@@ -53,7 +53,7 @@ export type WorkflowRetentionSweepResult = {
 /**
  * 单 run 溢出产物回收（含完整性判据 sidecar）。
  *
- * 文件名前缀公式与 storage/journal-store 的 `spillFilePath`/`spillFileNamePrefix` 同源：
+ * 文件名前缀公式与 storage/run-log-store 的 `spillFilePath`/`spillFileNamePrefix` 同源：
  * `wf-<runId>-<part>.json`。此处以局部常量镜像（runtime 只消费 barrel，不能 deep import
  * storage），漂移由 runtime 单测 `workflow-retention.test.ts` 用真实 SpillWriter 两头钉住。
  */
@@ -86,7 +86,7 @@ function removeRunArtifacts(dataDir: string, mainSessionId: string, runId: strin
  * 调用方留痕；零抛出（单目录/单文件失败跳过记 warn，不阻断启动）。
  */
 export function sweepWorkflowRunRetention(dataDir: string, now: number = Date.now()): WorkflowRetentionSweepResult {
-  const result: WorkflowRetentionSweepResult = { sessionTrees: 0, journalsScanned: 0, deleted: [], deletedArtifacts: [], keptUnreadable: 0 }
+  const result: WorkflowRetentionSweepResult = { sessionTrees: 0, runLogsScanned: 0, deleted: [], deletedArtifacts: [], keptUnreadable: 0 }
   const storeDir = getSessionStoreDir(dataDir)
   if (!existsSync(storeDir)) return result
   let entries: string[]
@@ -102,15 +102,15 @@ export function sweepWorkflowRunRetention(dataDir: string, now: number = Date.no
     // 路径拼接，不误扫垃圾目录、无穿越面。
     if (!isPiSessionId(sid)) continue
     // 路径纯公式单源（shared getSessionWorkflowRunsDir——禁手拼第二实现，与
-    // journal-store 写侧同一推导）。
+    // run-log-store 写侧同一推导）。
     const runsDir = getSessionWorkflowRunsDir(sid, dataDir)
     if (!existsSync(runsDir)) continue
     result.sessionTrees += 1
     for (const runId of listNewFormatRunIds(runsDir)) {
       // listNewFormatRunIds 只产 `<id>.jsonl`（排除 *.record.jsonl）——文件名信任推导单点
-      const journalPath = join(runsDir, `${runId}.jsonl`)
-      result.journalsScanned += 1
-      const view = foldJournal(journalPath)
+      const runLogPath = join(runsDir, `${runId}.jsonl`)
+      result.runLogsScanned += 1
+      const view = foldRunLog(runLogPath)
       if (view === undefined) {
         result.keptUnreadable += 1
         continue
@@ -120,15 +120,15 @@ export function sweepWorkflowRunRetention(dataDir: string, now: number = Date.no
       const settledAt = view.settlement?.settledAt
       if (settledAt === undefined || now - settledAt < TERMINAL_RUN_RETENTION_MS) continue
       try {
-        rmSync(journalPath, { force: true })
+        rmSync(runLogPath, { force: true })
         result.deleted.push(runId)
-        // journal 已删 → 它的溢出产物已无任何引用方（无主孤儿），同批回收。
-        // 顺序：先删 journal（权威事实的载体）再删产物——中途崩溃时最多留下孤儿产物，
-        // 不会出现「产物已消失但 journal 仍在」的可回放性损伤。
+        // 运行日志已删 → 它的溢出产物已无任何引用方（无主孤儿），同批回收。
+        // 顺序：先删运行日志（权威事实的载体）再删产物——中途崩溃时最多留下孤儿产物，
+        // 不会出现「产物已消失但运行日志仍在」的可回放性损伤。
         result.deletedArtifacts.push(...removeRunArtifacts(dataDir, sid, runId))
       } catch (err) {
         // best-effort 清扫：单档删除失败不中断整轮（其余到期档照常清理，下轮重试）
-        console.warn(`[workflow-retention] failed to delete expired terminal journal ${runId}: ${err instanceof Error ? err.message : String(err)}`)
+        console.warn(`[workflow-retention] failed to delete expired terminal run log ${runId}: ${err instanceof Error ? err.message : String(err)}`)
       }
     }
   }

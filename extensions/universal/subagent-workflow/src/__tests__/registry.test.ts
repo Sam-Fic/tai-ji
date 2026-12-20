@@ -567,7 +567,7 @@ describe("transparent-resume", () => {
   }
 
   /** [W1 / D3] 读子代理事件文件的帧序列（type；turn-started 帧附 `:turn`）。
- *  [W1 / D1] 停写 v1 快照后运行态事实源 = 事件文件——回合/收尾的写入 journal 记录断言改锚
+ *  [W1 / D1] 停写 v1 快照后运行态事实源 = 事件文件——回合/收尾的写入运行日志记录断言改锚
  *  帧序列；路径推导与 SubagentService 装配同源（getSubagentRecordsDir）。 */
   function readSubagentEventLines(id: string): string[] {
     const eventsPath = path.join(getSubagentRecordsDir(ROOT_SID), `${id}.events`);
@@ -663,7 +663,7 @@ describe("transparent-resume", () => {
         expect(fake.runs[0].ctx.ctxModel).toMatchObject({ provider: "p", id: "m-1" });
 
         // subagent-record v2 注册条目落盘（[W1 / D1] 停写 v1 快照后 entry 面 = 注册/
-        // 终态两条小条目；「状态翻 running」的事实写入 journal 记录 = subagent-turn-started 事件（波 7 改名前旧名 record-round-started）；
+        // 终态两条小条目；「状态翻 running」的事实写入运行日志记录 = subagent-turn-started 事件（波 7 改名前旧名 record-round-started）；
         // 事件流缺席的遗留记录重生时补记录 created 帧 + 注册条目）。
         const entries = pi.appendEntry.mock.calls.filter((c) => c[0] === "subagent-record");
         expect(entries.length).toBeGreaterThan(0);
@@ -678,7 +678,7 @@ describe("transparent-resume", () => {
         expect(snap?.endedAt).toBeUndefined();
       });
 
-      it("完成后回合收尾并写入 journal 记录（round 从 0 重建推进 → 第二回合 key=id:1 的基数成立），不与终态通知互吞", async () => {
+      it("完成后回合收尾并写入运行日志记录（round 从 0 重建推进 → 第二回合 key=id:1 的基数成立），不与终态通知互吞", async () => {
         // 结构性验证：notifier dedup key = `${id}:${round}`；重生记录 round 重建为 undefined →
         // 首回合应答 settle 时 round=(0)+1=1 —— 与旧实例在另一进程的通知互不可见。
         // [W1 / D1·D3] v1 快照 entry 停写后 round 快照位消亡：回合推进的事实源 = 事件
@@ -693,7 +693,7 @@ describe("transparent-resume", () => {
         const entries = await vi.waitFor(() => {
           const all = pi.appendEntry.mock.calls.filter((c) => c[0] === "subagent-record");
           expect(all.length).toBeGreaterThan(0);
-          // 回合推进的事实写入 journal 记录：round-started(round 0) 在前、回合落定 round-idle 在后
+          // 回合推进的事实写入运行日志记录：round-started(round 0) 在前、回合落定 round-idle 在后
           // ——第二回合 dedup key 的 round 基数（=1）由该记录态派生。
           const lines = readSubagentEventLines("sa-d-notify");
           expect(lines).toContain("subagent-turn-started:0");

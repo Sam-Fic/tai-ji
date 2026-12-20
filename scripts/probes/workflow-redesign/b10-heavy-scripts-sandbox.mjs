@@ -17,7 +17,7 @@
  *   aggregator-failure 终局 → workflow-result 通知首行含 [script: terminated=aggregator-failure]
  *   与防偷懒收尾提示（非误导性裸 done），流程中止（无 fix 阶段步骤）；
  * ④ 本地 require 现有 helper（review-fix-loop-utils.cjs）→ 沙箱静态检查 fail-fast 拒载
- *    （isError + 零 journal）。
+ *    （isError + 零运行日志）。
  *
  * 运行：node scripts/probes/workflow-redesign/b10-heavy-scripts-sandbox.mjs（exit 0 + B10_PASS）
  */
@@ -26,7 +26,7 @@ import { join } from 'node:path'
 import { register } from 'node:module'
 import {
   createRigDirs, spawnPi, waitReady, mainSessionId, runsDirOf,
-  cleanup, obs, fact, finish, waitIdle, readJournal, repo,
+  cleanup, obs, fact, finish, waitIdle, readRunLog, repo,
 } from './_lib.mjs'
 import { startRigWithTps, readWorkflowNotifies } from './t2-lib.mjs'
 
@@ -34,7 +34,7 @@ import { startRigWithTps, readWorkflowNotifies } from './t2-lib.mjs'
 // （验收与 CI 的常规环境），`PI_WORKFLOW_SCHEMA` 会被 _lib.sanitizedEnv 原样透传给被测
 // pi；structured-output 扩展据此进入 workflow 模式，在未成功调用 structured_output 的
 // turn_end 注入 retry-reminder steer（最多 2 次）——被测会话多出模型回合，mock-1 剧本
-// 逐回合错位（实测：clean 回合被提前吞掉、后续 journal 探测误认 run）。本探针的会话是
+// 逐回合错位（实测：clean 回合被提前吞掉、后续运行日志探测误认 run）。本探针的会话是
 // 普通交互会话，不声明 workflow schema，必须剥掉该模式 env 再 spawn（不许改断言/加等待掩盖）。
 delete process.env.PI_WORKFLOW_SCHEMA
 
@@ -62,28 +62,28 @@ async function runTurn(pi, message, settleTimeoutMs = 60000) {
 }
 
 async function waitForRunSettled(pi, runsDir, runId, timeoutMs) {
-  const journal = await pi.waitFor(() => {
-    const j = readJournalByIdLocal(runsDir, runId)
+  const runLog = await pi.waitFor(() => {
+    const j = readRunLogByIdLocal(runsDir, runId)
     if (j === undefined) return undefined
     return j.events.some((e) => e.type === 'run.settled') ? j : undefined
   }, timeoutMs)
-  if (journal === undefined) {
-    const j = readJournalByIdLocal(runsDir, runId)
-    const tail = j === undefined ? '<no journal>' : j.events.slice(-15).map((e) => `${e.seq}:${e.type}`).join(', ')
+  if (runLog === undefined) {
+    const j = readRunLogByIdLocal(runsDir, runId)
+    const tail = j === undefined ? '<no run log>' : j.events.slice(-15).map((e) => `${e.seq}:${e.type}`).join(', ')
     throw new Error(`run.settled never appeared for ${runId}; tail: ${tail}`)
   }
-  return journal
+  return runLog
 }
 
-function readJournalByIdLocal(runsDir, runId) {
+function readRunLogByIdLocal(runsDir, runId) {
   const path = join(runsDir, `${runId}.jsonl`)
   if (!existsSync(path)) return undefined
   return { path, runId, events: readFileSync(path, 'utf8').trim().split('\n').filter((l) => l !== '').map((l) => JSON.parse(l)) }
 }
 
-/** 从 journal 提取 RFL 终态 runDir（result.runDir；skill-data 精确清理锚）。 */
-function runDirOf(journal) {
-  const settled = journal.events.find((e) => e.type === 'run.settled')
+/** 从运行日志提取 RFL 终态 runDir（result.runDir；skill-data 精确清理锚）。 */
+function runDirOf(runLog) {
+  const settled = runLog.events.find((e) => e.type === 'run.settled')
   const result = settled?.result
   return result && typeof result === 'object' && typeof result.runDir === 'string' ? result.runDir : undefined
 }
@@ -233,20 +233,20 @@ return { refs: typeof refs };
     const mark1 = await runTurn(pi, 'Run the poison workflow now.')
     const res1 = toolResults(pi, mark1)
     obs('B10/poison-rejected', /"isError":true/.test(res1) && /(local require|static check|sandbox)/i.test(res1), { hit: res1.slice(0, 260) })
-    obs('B10/poison-zero-journal', !existsSync(runsDir) || readdirSync(runsDir).length === 0, { files: existsSync(runsDir) ? readdirSync(runsDir) : [] })
+    obs('B10/poison-zero-run-log', !existsSync(runsDir) || readdirSync(runsDir).length === 0, { files: existsSync(runsDir) ? readdirSync(runsDir) : [] })
 
     // ══ 场景 ①：0 issue → 零修复批次 clean 收敛 ═══════════════════════
     await runTurn(pi, 'Start the clean review-fix-loop now.')
-    const cleanRunId = await pi.waitFor(() => readJournal(runsDir)?.runId, 30000)
-    if (cleanRunId === undefined) throw new Error(`no clean journal appeared; stderr=${pi.stderrLog.join('').slice(0, 400)}`)
+    const cleanRunId = await pi.waitFor(() => readRunLog(runsDir)?.runId, 30000)
+    if (cleanRunId === undefined) throw new Error(`no clean run log appeared; stderr=${pi.stderrLog.join('').slice(0, 400)}`)
     fact('cleanRunId', cleanRunId)
-    const cleanJournal = await waitForRunSettled(pi, runsDir, cleanRunId, 110000)
-    const cleanResult = cleanJournal.events.find((e) => e.type === 'run.settled')?.result
+    const cleanRunLog = await waitForRunSettled(pi, runsDir, cleanRunId, 110000)
+    const cleanResult = cleanRunLog.events.find((e) => e.type === 'run.settled')?.result
     fact('cleanResult', cleanResult)
     obs('B10/clean-terminated', cleanResult?.terminated === 'clean', { terminated: cleanResult?.terminated })
     obs('B10/clean-total-fixed-zero', cleanResult?.totalFixed === 0, { totalFixed: cleanResult?.totalFixed })
-    obs('B10/clean-one-review-step', cleanJournal.events.filter((e) => e.type === 'step.started').length === 1, { steps: cleanJournal.events.filter((e) => e.type === 'step.started').map((e) => e.name) })
-    const cleanRunDir = runDirOf(cleanJournal)
+    obs('B10/clean-one-review-step', cleanRunLog.events.filter((e) => e.type === 'step.started').length === 1, { steps: cleanRunLog.events.filter((e) => e.type === 'step.started').map((e) => e.name) })
+    const cleanRunDir = runDirOf(cleanRunLog)
     if (cleanRunDir) rflRunDirs.push(cleanRunDir)
 
     // ══ 场景 ②：2+1 issues 一批修复后 clean + suggestion_ids 真校验 ════
@@ -255,16 +255,16 @@ return { refs: typeof refs };
       const files = existsSync(runsDir) ? readdirSync(runsDir).filter((f) => f.endsWith('.jsonl') && !f.endsWith('.record.jsonl') && f !== `${cleanRunId}.jsonl`) : []
       return files.length === 1 ? files[0].replace(/\.jsonl$/, '') : undefined
     }, 30000)
-    if (fixRunId === undefined) throw new Error(`no fix journal appeared; stderr=${pi.stderrLog.join('').slice(0, 400)}`)
+    if (fixRunId === undefined) throw new Error(`no fix run log appeared; stderr=${pi.stderrLog.join('').slice(0, 400)}`)
     fact('fixRunId', fixRunId)
-    const fixJournal = await waitForRunSettled(pi, runsDir, fixRunId, 110000)
-    const fixResult = fixJournal.events.find((e) => e.type === 'run.settled')?.result
+    const fixRunLog = await waitForRunSettled(pi, runsDir, fixRunId, 110000)
+    const fixResult = fixRunLog.events.find((e) => e.type === 'run.settled')?.result
     fact('fixResult', fixResult)
     obs('B10/fix-terminated-clean', fixResult?.terminated === 'clean', { terminated: fixResult?.terminated })
     obs('B10/fix-total-fixed-three', fixResult?.totalFixed === 3, { totalFixed: fixResult?.totalFixed })
 
     // suggestion_ids 真校验：fixer 文档收到的 id 集合 ⊆ review 报告实际产出的 id 集合
-    const fixRunDir = runDirOf(fixJournal)
+    const fixRunDir = runDirOf(fixRunLog)
     if (fixRunDir) rflRunDirs.push(fixRunDir)
     const fixerDocPath = fixRunDir ? join(fixRunDir, 'batch-1', 'round-1', 'aggregate-4-fixer-1.md') : undefined
     obs('B10/fixer-doc-present', fixerDocPath !== undefined && existsSync(fixerDocPath), { fixerDocPath })
@@ -284,17 +284,17 @@ return { refs: typeof refs };
       const files = existsSync(runsDir) ? readdirSync(runsDir).filter((f) => f.endsWith('.jsonl') && !f.endsWith('.record.jsonl') && f !== `${cleanRunId}.jsonl` && f !== `${fixRunId}.jsonl`) : []
       return files.length === 1 ? files[0].replace(/\.jsonl$/, '') : undefined
     }, 30000)
-    if (defectRunId === undefined) throw new Error(`no defect journal appeared; stderr=${pi.stderrLog.join('').slice(0, 400)}`)
+    if (defectRunId === undefined) throw new Error(`no defect run log appeared; stderr=${pi.stderrLog.join('').slice(0, 400)}`)
     fact('defectRunId', defectRunId)
-    const defectJournal = await waitForRunSettled(pi, runsDir, defectRunId, 110000)
-    const defectResult = defectJournal.events.find((e) => e.type === 'run.settled')?.result
+    const defectRunLog = await waitForRunSettled(pi, runsDir, defectRunId, 110000)
+    const defectResult = defectRunLog.events.find((e) => e.type === 'run.settled')?.result
     fact('defectResult', defectResult)
     obs('B10/defect-terminated-tag', defectResult?.terminated === 'aggregator-failure', { terminated: defectResult?.terminated })
     // 流程中止：无 fix 阶段步骤（步骤只有 reviewer×1 + aggregator×2——重试一次后终判）
-    const defectStepNames = defectJournal.events.filter((e) => e.type === 'step.started').map((e) => e.name)
+    const defectStepNames = defectRunLog.events.filter((e) => e.type === 'step.started').map((e) => e.name)
     obs('B10/defect-flow-aborted', defectStepNames.length === 3, { steps: defectStepNames })
 
-    const defectRunDir = runDirOf(defectJournal)
+    const defectRunDir = runDirOf(defectRunLog)
     if (defectRunDir) rflRunDirs.push(defectRunDir)
     // 通知首行：[script: terminated=aggregator-failure] + 防偷懒收尾提示
     const defectNotify = await pi.waitFor(() => readWorkflowNotifies(dirs).find((n) => n.details?.runId === defectRunId), 30000)

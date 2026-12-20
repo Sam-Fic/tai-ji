@@ -73,7 +73,7 @@ export interface SubagentRegisteredEntryData {
  *
  * 结束时写一条（收编幂等补写同一形态）：终局 + 摘要 + session-reader 锚链载荷。
  * result 完整文本一次性写（SubagentTab 重启视图依赖，D1 增量裁决）；统计终值与
- * subagent-settled 事件（subagent-events.ts）同源——条目是 journal 的派生视图锚，不是
+ * subagent-settled 事件（subagent-events.ts）同源——条目是运行日志的派生视图锚，不是
  * 第二事实源。
  */
 export interface SubagentSettledEntryData {

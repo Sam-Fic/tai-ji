@@ -1951,7 +1951,7 @@ describe("subagents", () => {
   // 同主名。session-reader 的两层兼容形态在此断言：
   // ① 结构性忽略——subagents 树扫描只收 .jsonl，.events 天然不进候选集（D3「无后缀
   //    的结构性收益」：被忽略或被误读两类风险一次排空）；
-  // ② 首行头行读者兼容——.events 首行是自描述头行 {"type":"record-journal","id":...}
+  // ② 首行头行读者兼容——.events 首行是自描述头行 {"type":"record-events","id":...}
   //    （写侧 subagent-events.ts toSubagentEventHeader 契约），session-reader 对未知文件
   //    读首行判 header 时命中非 session header 即忽略（检查点④：零成本兼容——不改
   //    扫描器即可与该文件族共存）。
@@ -1974,7 +1974,7 @@ describe("subagents", () => {
       await mkdir(recordsDir, { recursive: true })
       const path = join(recordsDir, `${saId}.events`)
       const lines = [
-        JSON.stringify({ type: 'record-journal', id: saId }),
+        JSON.stringify({ type: 'record-run-log', id: saId }),
         JSON.stringify({ type: 'subagent-created', seq: 1, ts: 1, agent: 'dev', task: 't', slug: 's', origin: 'tool', mainSessionId: ROOT, depth: 0, mode: 'sync', startedAt: 1 }),
         JSON.stringify({ type: 'subagent-settled', seq: 2, ts: 2, stopReason: 'end_turn', endedAt: 2, turns: 1, totalTokens: 5 }),
       ]
@@ -1998,7 +1998,7 @@ describe("subagents", () => {
       expect(subRoot!.files.some((f) => f.path.endsWith('.events'))).toBe(false)
     })
 
-    it('首行头行命中非 session header 即忽略：record-journal 头行 → parseSessionHeader 返回 null', async () => {
+    it('首行头行命中非 session header 即忽略：record-events 头行 → parseSessionHeader 返回 null', async () => {
       const eventsPath = await writeEventsFile('sa-ev-1')
       // 检查点④形态：session-reader 对未知文件读首行判 header，非 session 行 → null
       //（即使未来通配规则把 .events 收进候选集，该文件也不会被误认成 session）

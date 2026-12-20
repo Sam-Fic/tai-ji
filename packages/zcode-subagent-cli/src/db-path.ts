@@ -27,11 +27,11 @@ import {
  * 隔离会话库绝对路径（单一构造函数，唯一权威）：
  * `<engineDataDir>/engines/zcode/session-db/db.sqlite`。
  *
- * 选址在 journal 分组目录之外（不落 `engines/zcode/shared/`——[池抽象降级
- * 2026-09-13] 后那是 journal 固定分组目录，清理机制 = `cleanupExpiredJournals`
- * 的 mtime TTL，refs 计数/deletePoolNativeState 已删，设计 D1/F11）；journal
- * 路径不变（仍 `engines/zcode/shared/journal-<subagentId>.jsonl`）。
- * `cleanupExpiredJournals` 会把 `engines/<engineId>/` 下每个子目录枚举，
+ * 选址在引擎事件流水分组目录之外（不落 `engines/zcode/shared/`——[池抽象降级
+ * 2026-09-13] 后那是引擎事件流水固定分组目录，清理机制 = `cleanupExpiredEngineArtifacts`
+ * 的 mtime TTL，refs 计数/deletePoolNativeState 已删，设计 D1/F11）；引擎事件流水
+ * 路径不变（磁盘字面量仍为 `engines/zcode/shared/journal-<subagentId>.jsonl`，保持旧名）。
+ * `cleanupExpiredEngineArtifacts` 会把 `engines/<engineId>/` 下每个子目录枚举，
  * `session-db/` 中的 `db.sqlite*` 不匹配任何删除条件（GC 检查 = 验收场景 A9）。
  *
  * @param engineDataDir 引擎数据目录（`deps.engineDataDir()`；禁硬编码，一律由入参推导）
@@ -57,7 +57,7 @@ export function hostZcodeDbPath(): string {
  * `[隔离库（现役）, 宿主库（仅存量兼容）]`。
  *
  * 子代理/handle 来自 append-only JSONL（不可信来源），两读取站点只做「集合成员判定」，
- * 只放行集合内精确绝对路径，其余拒绝①级、降 journal——防任意文件读。集合形态
+ * 只放行集合内精确绝对路径，其余拒绝①级、降 outcome-only——防任意文件读。集合形态
  * （而非 `||` 列表）使未来第三个合法路径只需改本函数。
  *
  * @param dataDir 构造集合所用 dataDir（两站点各用它打开数据库时的同一个 dataDir；

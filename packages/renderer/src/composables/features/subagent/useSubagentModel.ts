@@ -158,7 +158,7 @@ function applyAggregateModelReply(
         // 意图受理凭证（chat 域 effective 分支 F1-31 同款；dmg-r3-4）：宿主 run 级意图
         // 恒写（model-switch workflow-run 分支聚合返回后不分成败码 setModelOverride +
         // persistRunOverride），switched 成员后续重派同样吃 run 级覆盖——badge 事实依据
-        // = 意图已受理，补写意图 ref 不等 model-override 帧落 journal 后的下次载荷重推
+        // = 意图已受理，补写意图 ref 不等 model-override 帧落运行日志后的下次载荷重推
         // （消除与同批失败成员 badge 同屏不一致的窗口内空窗）
         overrideIntent: intentRef,
         // 成员生效档位为 optional（wire 契约：仅回读成功成员携带）：缺省不写，

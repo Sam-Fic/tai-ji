@@ -10,13 +10,12 @@
  * workflow run 的唯一持久化 = 子代理事件流（`<sessionDir>/workflow-state/
  * <runId>.record.jsonl`，append-only——[D1] record 单源存储收敛，快照文件已删）。
  * 主 session JSONL 里每 run 写 `workflow-子代理` v2 注册/终态两条小条目（身份 +
- * 子代理流路径锚点 / 终局摘要，appendEntry 通路）；runtime 派生视图（journal-
- * projection）以注册条目定界、子代理流 fold 为骨架合成 WorkflowRunRecord。
+ * 子代理流路径锚点 / 终局摘要，appendEntry 通路）；runtime 派生视图（run-log-projection）以注册条目定界、子代理流 fold 为骨架合成 WorkflowRunRecord。
  * v1 全量快照条目与 `workflow-state-link` 指针条目仅作历史 run 的 v1 冻结兼容
  * 读（[D16②]：不再新增事件、不可 resume，跟随裁决点 7 清理消亡）。
  *
- * 扩展源码：workflow2 journal 单文件存储（packages/subagent-core/src/workflow2/
- * storage/journal-store.ts；run 域唯一持久化形态）。
+ * 扩展源码：workflow run log 单文件存储（packages/subagent-core/src/workflow2/
+ * storage/run-log-store.ts；run 域唯一持久化形态）。
  */
 
 // SubagentModelOverrideStatus / SubagentRecentEffectiveModel：wire 详情载荷字段形状
@@ -95,7 +94,7 @@ export interface WorkflowAgentCall {
   agent: string
   /** phase 分组名（trace.phase，如 "Dev-w0(W1)"） */
   phase?: string
-  /** call 状态（trace.status；cancelled = run 终局收尾的在途成员——journal 侧 agent-settled 事件 outcome 同值） */
+  /** call 状态（trace.status；cancelled = run 终局收尾的在途成员——运行日志侧 agent-settled 事件 outcome 同值） */
   status: 'pending' | 'running' | 'done' | 'failed' | 'cancelled'
   /**
    * 执行所用 model（run 详情增强透传成员 record.model——v2 fold 骨架行无此域，
@@ -122,7 +121,7 @@ export interface WorkflowAgentCall {
   error?: string
   /**
    * [P3/D6] 该 ask 最近一次事件边沿的墙钟时间（epoch ms；fold ask 步骤行透出，
-   * 事件 journal fold 派生视图）。可缺省——旧派生视图无此字段，消费侧缺省渲染
+   * 事件运行日志 fold 派生视图）。可缺省——旧派生视图无此字段，消费侧缺省渲染
    * （时长槽/停滞判定省略）。
    */
   lastProgressAt?: number
@@ -148,7 +147,7 @@ export interface WorkflowAgentCall {
    * run 级模型切换聚合应答的成员标识与其同源：前端成员回执显示态键 =
    * subagentMemberDisplayKey(runId, memberSubagentId)，写端聚合应答 member.runId 与读端
    * 本字段对齐（两值域都是成员子代理 id）。缺席 = 该 call 无已创建成员子代理且
-   * 无绑定事件（首派行旧 journal）。
+   * 无绑定事件（首派行旧运行日志）。
    */
   memberSubagentId?: string
   /**
@@ -189,11 +188,11 @@ export interface WorkflowAgentCall {
 }
 
 /**
- * [P3/D6] run 终局形态（子代理事件流 run-settled 终事件 outcome，事件 journal fold 派生视图）。
+ * [P3/D6] run 终局形态（子代理事件流 run-settled 终事件 outcome，事件运行日志 fold 派生视图）。
  * 与 status/reason（DoneReason）正交——「run 自身怎么死的」维度（harness 系统层）。
  *
  * 值域跟随：core ALL_RUN_OUTCOMES 值级等价（time_limited 已随 ADR-0190 墙钟判死
- * 退役 + workflow2 单文件 journal 收敛同步收口——历史事件解析词表归 core RunErrorCode
+ * 退役 + workflow2 单文件运行日志收敛同步收口——历史事件解析词表归 core RunErrorCode
  * 注释登记，协议面不再携带）；runtime 值级等价断言（core ALL_RUN_OUTCOMES ≡ 本词表
  * 成员）。
  *
@@ -266,7 +265,7 @@ export const WORKFLOW_RUN_OUTCOME_LABELS: Record<WorkflowRunOutcome, string> = {
  * - completedAt/usedTokens/totalCallCount：终态条目统计摘要
  * - outcome/errorCode：fold run-settled 终事件优先，终态条目兜底
  * - agentCalls：fold ask 步骤行逐项映射（[P3/D6] lastProgressAt 等派生视图字段随行透出）
- * - stateFilePath：注册条目 recordPath（run 事件 journal 锚——详情面板「run
+ * - stateFilePath：注册条目 recordPath（run 事件运行日志锚——详情面板「run
  *   关联持久化文件」展示位）；缺注册时 ''，消费侧对空串隐藏
  */
 export interface WorkflowRunRecord {
@@ -515,7 +514,7 @@ export interface WorkflowRunAgentSettledEntry extends WorkflowRunEventEntryBase 
   errorCode?: string
   /** 终局尝试的墙钟耗时毫秒。 */
   durationMs: number
-  /** 失败时子进程 stderr tee 文件路径（诊断引用，与 errorCode 一起写入 journal 记录）。 */
+  /** 失败时子进程 stderr tee 文件路径（诊断引用，与 errorCode 一起写入运行日志记录）。 */
   stderrTeePath?: string
   /** 结果全文的截断值（子代理原文为结果对象——本值 = JSON 序列化文本的前缀；截断后禁止 parse 消费）。 */
   result?: string

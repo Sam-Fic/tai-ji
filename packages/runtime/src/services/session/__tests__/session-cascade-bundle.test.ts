@@ -196,9 +196,9 @@ vi.mock('node-pty', async (importOriginal) => {
 
 
 // ── 销毁收敛链 hermetic 化（防真实数据目录 / 真实 ps；同 session-entry-removal.test.ts）──
-vi.mock('../../../infra/crash-journal.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../infra/crash-journal.js')>()
-  return { ...actual, getCrashJournal: () => ({ append: () => {} }), }
+vi.mock('../../../infra/crash-log.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../infra/crash-log.js')>()
+  return { ...actual, getCrashLog: () => ({ append: () => {} }), }
 })
 
 vi.mock('../runtime-checkpoint.js', async (importOriginal) => {

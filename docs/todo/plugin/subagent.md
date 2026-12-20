@@ -57,7 +57,7 @@ composer 入口 → 对话流行内呈现 → drawer 一级 tab → overlay 一�
 | # | 生产（pi extension / subagent-core） | 中转（runtime） | 消费（renderer） | 语义 |
 |---|---|---|---|---|
 | C1 | `subagent-record` / `workflow-record` custom entry 落 pi session JSONL（`subagent-core` 落盘点） | `event-adapter` entry_appended → `SessionEventProjection` fold（`events-projection.ts:548` 类定义）；冷启动 `scanRecordFamilyEntriesFromSessionFile`（`session-file-extraction.ts:123`） | `session.getSubagents` RPC 拉取（`session-message-handler.ts:755-762`）/ `session.subagents` 广播 | **列表快照**（权威） |
-| C2 | 同上（journal 文件 `.record.jsonl` / run journal） | `host/journal-reporter.ts:156` → select + `SUBAGENT_JOURNAL_MARKER` → `event-adapter.ts:2057 consumeJournalReport` → `journal-report-router.ts:43 routeJournalReport` → `events-projection.ts:657 applyJournalReport` | 无直接消费（喂 C1 的 fold） | **推送加速 + 生效回执**（仅应用成功才 ack，`event-adapter.ts:2079`） |
+| C2 | 同上（运行日志 文件 `.record.jsonl` / run log） | `host/log-reporter.ts:156` → select + `SUBAGENT_LOG_MARKER` → `event-adapter.ts:2057 consumeLogReport` → `log-report-router.ts:43 routeLogReport` → `events-projection.ts:657 applyLogReport` | 无直接消费（喂 C1 的 fold） | **推送加速 + 生效回执**（仅应用成功才 ack，`event-adapter.ts:2079`） |
 | C3 | `host/inflight-reporter.ts:129` → select + `SUBAGENT_INFLIGHT_MARKER`（绝对计数帧） | `event-adapter.ts:2015 consumeInflightReport` → `inflight-mirror.ts:105 applyReport`（整值覆盖） | **无前端消费**；唯一读方 `rolling-restart.ts:251,291` | **在途计数**，与 C1 完全正交；两处封口禁广播（`event-adapter.ts:1803`,`:1810`） |
 | C4 | 引擎进程 fd3 raw mirror（仅当引擎由 runtime spawn） | `subagent-tee.ts`：`PiEvent` 翻译 → entry 化 | `session.subagentEntriesAppended`（`:225`）/ `subagent.stream_chunk`（`:282`）/ `subagent.stream_delta`（`:316`） | **子代理对话流实时内容**（live） |
 | C5 | 不适用 | `session-records.ts:916 publishRecordChanges` 水位 diff 后发全量帧 | `session.subagents` → `route-inbound.ts:308` → `useMessageEffects.ts:216 handleSubagents` → `subagentStore.applyRecords`（`stores/subagent.ts:226`） | **列表增量推送**（全量帧，diff 驱动） |
@@ -70,7 +70,7 @@ composer 入口 → 对话流行内呈现 → drawer 一级 tab → overlay 一�
 ```
 pi 进程（@zhushanwen/pi-subagent-workflow 13820 行 / subagent-core 56440 行）
 ├─ subagent-record entry ──┐
-├─ journal 增量（C2）  ────┤
+├─ 运行日志增量（C2）  ────┤
 │                          ▼
 │                  SessionEventProjection（fold + 权威仲裁：running 优先 / startedAt 最新）
 │                          │
@@ -79,7 +79,7 @@ pi 进程（@zhushanwen/pi-subagent-workflow 13820 行 / subagent-core 56440 行
 │                                    └──► RPC reply session.getSubagents（:1080）
 │
 ├─ select + INFLIGHT_MARKER ──► inflightMirror（内存 Map，127 行）──► rollingRestart（不广播）
-├─ select + JOURNAL_MARKER  ──► journalReportRouter ──► SessionEventProjection.applyJournalReport
+├─ select + RUN_LOG_MARKER  ──► runLogReportRouter ──► SessionEventProjection.applyLogReport
 │
 └─ 引擎 fd3 ──► SubagentTee ──► entriesAppended / stream_chunk / stream_delta（transient）
                                          │
@@ -631,7 +631,7 @@ L3 明细：`subagent-tab.test.ts` 803 / `stores/subagent.test.ts` 753（与 L2 
 | runtime 中转 10 文件 | 10 | 6986 |
 | 协议侧 `extension-protocol/src/extensions/subagent-*` | 8 | 497 |
 
-runtime 中转 10 文件明细：`inflight-mirror` 127 / `journal-report-router` 46 /
+runtime 中转 10 文件明细：`inflight-mirror` 127 / `log-report-router` 46 /
 `session-records` 1958 / `events-projection` 822 / `subagent-extractor` 768 /
 `subagent-status` 135 / `workflow-step-merge` 274 / `workflow-record-projection` 411 /
 `event-adapter` 2099 / `subagent-tee` 346。
@@ -728,7 +728,7 @@ runtime 中转 10 文件明细：`inflight-mirror` 127 / `journal-report-router`
 | R4 | 「插件承载详情」所需数据 RPC | `session.getSubagentHistory`（`session-message-handler.ts:764`）、`session.getSubagentStreamState`（`:770`）、`subagent.stream_chunk` 已有 | **零改动**（数据面够用），卡在渲染面缺原语 |
 | R5 | 若新增 `OverlayContent {kind:'subagent'}` | `packages/core/src/domain/overlay/types.ts:55-59` + `overlay/coordination.ts:35 openOverlay` + `workflow-viz-overlay.ts:159-167` 级联 | 小：加类型 + payload + 级联判定分支 |
 
-**runtime 侧的正面事实（改造不触碰）**：`inflight-mirror`（127 行）与 `journal-report-router`（46 行）
+**runtime 侧的正面事实（改造不触碰）**：`inflight-mirror`（127 行）与 `log-report-router`（46 行）
 都是**纯旁路**，既不广播也不落盘；`event-adapter.ts:1803`/`:1810` 双封口结构性禁止 marker 帧进前端。
 `session.subagents` 全量帧（`session-records.ts:916`）与 `session.subagentEntriesAppended`
 （`subagent-tee.ts:225`）是两条独立通道：前者服务列表、后者服务对话流。
@@ -749,7 +749,7 @@ runtime 中转 10 文件明细：`inflight-mirror` 127 / `journal-report-router`
 
 - `interface/gui/subagent-actions.ts`（588 行目录内）：完整 action → GuiComponent 映射；
 - `interface/gui/gui-mappers.ts`：status → `TreeItem.status` / icon 枚举映射（`:34` 注释说明唯一生产调用方）；
-- `host/` 层三个 reporter（inflight 193 / journal 204 / pi-host 545 行）与
+- `host/` 层三个 reporter（inflight 193 / 运行日志 204 / pi-host 545 行）与
   `callMarkerRpc` 通道已验证（`extension-protocol` 的 marker 体系）。
 
 ### 7.4 风险与不可行项

@@ -13,7 +13,7 @@
 //     ConversationContinuation 后的 run 域派发）；
 //   - 宿主编排侧（executeAndAwait / 子代理状态回写 / idle 定时器）→ core
 //     （W3 改线消费本引擎的事件范围）；
-//   - read：无自有会话存储——降级链终端 outcome-only（引擎 journal 退役后无②级
+//   - read：无自有会话存储——降级链终端 outcome-only（引擎运行日志退役后无②级
 //     重放；pi 子代理历史生产链走 runtime sessionFile JSONL 直读，不经本方法）。
 //
 // capabilities 与 core PiEngine.capabilities() 逐位一致（manifest 快照同源）。
@@ -183,7 +183,7 @@ export class PiEngine implements EnginePort {
   }
 
   /**
-   * read：pi 无自有会话存储——恒 outcome-only（引擎 journal 退役后无②级重放；
+   * read：pi 无自有会话存储——恒 outcome-only（引擎运行日志退役后无②级重放；
    * pi 子代理历史生产链走 runtime sessionFile JSONL 直读，不经本方法）。
    */
   async read(_handle: EngineHandle): Promise<SessionView> {
@@ -454,7 +454,7 @@ function toOutcome(result: SpawnRunResult): AgentOutcome {
     ...(result.error !== undefined ? { error: result.error } : {}),
     ...(result.sessionId !== undefined ? { sessionId: result.sessionId } : {}),
     ...(result.sessionFile !== undefined ? { sessionFile: result.sessionFile } : {}),
-    // [D5 诊断引用写入 journal 记录] 失败伴随的 stderr tee 路径透传上协议（spawn-runner 装配，
+    // [D5 诊断引用写入运行日志记录] 失败伴随的 stderr tee 路径透传上协议（spawn-runner 装配，
     // 判据见 AgentOutcome.stderrTeePath 注释）。
     ...(result.stderrTeePath !== undefined ? { stderrTeePath: result.stderrTeePath } : {}),
     // [subagent-observability §3.3.3] 回合结束停因引擎原值透传上协议（CollectedOutcome

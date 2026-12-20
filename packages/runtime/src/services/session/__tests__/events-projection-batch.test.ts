@@ -6,7 +6,7 @@
  *   （A4 剧本「session.subagents 推送帧数 = 1」的单测形态——真机剧本归 D3 验收面）；
  * - 未变化零内容读（D4 最小检测）：重复 attach 对未变化文件 statSync 快路径零内容读
  *   （readEventTail 仍被调、events 恒空）、零新发布；
- * - 增量补读合批（D10）：applyJournalReport 缺口补读批末一次发布；
+ * - 增量补读合批（D10）：applyLogReport 缺口补读批末一次发布；
  * - 空批零发布；
  * - V1 对照计时：91 事件文件冷读（批末一次形态）毫秒级（设计 P1 实测锚点：同量级
  *   「抑制发布时 21 毫秒 / 不抑制 11-12 秒」——改前基线见 deviations 登记）。
@@ -19,7 +19,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SubagentCreatedEvent, SubagentSettledEvent } from '@zhushanwen/subagent-core'
-import type { SubagentJournalReport, SubagentJournalEvent } from '@zhushanwen/extension-protocol'
+import type { SubagentLogReport, SubagentRunLogEvent } from '@zhushanwen/extension-protocol'
 
 // readEventTail 调用观测（D4「未变化零内容读」的断言面）：包装原语记录每次调用的
 // offset 与返回事件数，不改变行为。文件级 mock 对本文件全部用例生效。
@@ -78,14 +78,14 @@ function settledSubagentEvent(seq = 2, over: Partial<SubagentSettledEvent> = {})
   }
 }
 
-function journalReport(
+function runLogReport(
   fileKey: string,
   events: ReadonlyArray<Record<string, unknown>>,
-): SubagentJournalReport {
+): SubagentLogReport {
   return {
     domain: 'record',
     fileKey,
-    events: events as SubagentJournalEvent[],
+    events: events as SubagentRunLogEvent[],
     sessionId: SID,
     emittedAt: 42,
   }
@@ -103,14 +103,14 @@ function writeRecordFile(recordsDir: string, id: string, events: ReadonlyArray<S
 describe('SessionEventProjection 批加载（U1-lite / RL5）', () => {
   let dir: string
   let recordsDir: string
-  let runJournalDir: string
+  let runLogDir: string
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'u1lite-batch-'))
     recordsDir = join(dir, 'records')
-    runJournalDir = join(dir, 'runs')
+    runLogDir = join(dir, 'runs')
     mkdirSync(recordsDir, { recursive: true })
-    mkdirSync(runJournalDir, { recursive: true })
+    mkdirSync(runLogDir, { recursive: true })
   })
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
@@ -120,7 +120,7 @@ describe('SessionEventProjection 批加载（U1-lite / RL5）', () => {
     return new SessionEventProjection({
       sessionId: SID,
       recordsDir,
-      runJournalDir,
+      runLogDir,
       onProjectionChange: onChange,
     })
   }
@@ -203,7 +203,7 @@ describe('SessionEventProjection 批加载（U1-lite / RL5）', () => {
       appendFileSync(join(recordsDir, 'sa-c.events'), `${JSON.stringify(settledSubagentEvent(2))}\n`)
       const ev3 = { type: 'subagent-turn-ended', seq: 3, ts: 3500, stopReason: 'completed', turns: 1 }
       appendFileSync(join(recordsDir, 'sa-c.events'), `${JSON.stringify(ev3)}\n`)
-      const applied = projection.applyJournalReport(journalReport('sa-c', [ev3]))
+      const applied = projection.applyLogReport(runLogReport('sa-c', [ev3]))
       expect(applied).toBe(true)
       expect(projection.subagents.get('sa-c')?.status).toBe('idle')
       expect(onChange).toHaveBeenCalledTimes(1) // 补读批末一次（缺口分支整体一批）
@@ -254,7 +254,7 @@ describe('SessionEventProjection 批加载（U1-lite / RL5）', () => {
     const projection = new SessionEventProjection({
       sessionId: SID,
       recordsDir,
-      runJournalDir,
+      runLogDir,
       onProjectionChange: () => {
         // 批末补发的发布回调在 endBatch 置位之后到达——读点恒批外
         seenDuringChange.push(projection.isBatchLoading())
@@ -274,9 +274,9 @@ describe('V1 对照计时（U1-lite：冷读批末一次形态的毫秒级读）
   it('91 个事件文件冷读（批末一次发布）为毫秒级（设计 P1 锚点：抑制形态 21ms；不抑制形态 11-12s）', () => {
     const dir = mkdtempSync(join(tmpdir(), 'u1lite-v1-'))
     const recordsDir = join(dir, 'records')
-    const runJournalDir = join(dir, 'runs')
+    const runLogDir = join(dir, 'runs')
     mkdirSync(recordsDir, { recursive: true })
-    mkdirSync(runJournalDir, { recursive: true })
+    mkdirSync(runLogDir, { recursive: true })
     try {
       // 91 个事件文件（设计 P1 实测的同量级），每文件 created + settled 两条事件
       for (let i = 0; i < 91; i++) {
@@ -286,7 +286,7 @@ describe('V1 对照计时（U1-lite：冷读批末一次形态的毫秒级读）
       const projection = new SessionEventProjection({
         sessionId: SID,
         recordsDir,
-        runJournalDir,
+        runLogDir,
         onProjectionChange: onChange,
       })
       try {

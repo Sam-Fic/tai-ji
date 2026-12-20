@@ -28,7 +28,7 @@
 // 省 token 价值由 collect_results 批量收取能力取代。保留边界（防误删）：内核
 // buildBatchPayload 与 pumpDirect/commitAsBatch/merge-commit hold（recover 重放、
 // collectRelease 直通、compaction 唤醒仍产合法批形态）、消费方批兼容读分支、
-// collect 挂起子系统、journal 差集重放——全部保留。
+// collect 挂起子系统、投递日志差集重放——全部保留。
 // 分组放行的不变量：内核 queued 集恒来自单次单组放行 → 内核 doSend 的合批产物恒
 // 单通道——批组隔离不依赖时序巧合（混批窗口结构性消除；残余边界见 pumpDirect
 // 注释）。记录/幂等/回执/ack 全程逐条（成员各自独立内核条目，
@@ -93,10 +93,10 @@ import {
   OUTBOX_CUSTOM_TYPE,
   extractDeliveryIds,
   isPlainObject,
-  scanJournal,
-  type JournalRecord,
-  type JournalScan,
-} from "./journal.ts";
+  scanDeliveryLog,
+  type DeliveryLogRecord,
+  type DeliveryLogScan,
+} from "./delivery-log.ts";
 import type {
   CollectedEntry,
   CollectSnapshot,
@@ -178,7 +178,7 @@ function emitBucketLog(host: DeliveryPortHost, bucket: keyof DeliveryPortMetrics
 /** 内核装配对端口闭包态的最小依赖集。 */
 interface KernelAssemblyDeps {
   host: DeliveryPortHost;
-  state: JournalState;
+  state: DeliveryLogState;
   buckets: DeliveryPortMetrics;
   warn(msg: string, err?: unknown): void;
   /** merge-commit 期标志（默认通道组逐条提交内核期间 hold 注入）。 */
@@ -311,13 +311,13 @@ function createKernelAssembly(deps: KernelAssemblyDeps): { kernel: ReturnType<ty
 /** collect 挂起子系统对端口闭包态的最小依赖集（result-collect 设计 §3.1②）。 */
 interface CollectFaceDeps {
   host: DeliveryPortHost;
-  state: JournalState;
+  state: DeliveryLogState;
   isDisposed(): boolean;
   /** 挂起条目收取时摘除失败策略项（deliver 登记的提交时选项不残留）。 */
   failurePolicies: Map<string, DeliveryFailurePolicy>;
   warn(msg: string, err?: unknown): void;
   /** 解散等待集后未回执目的直通放行（进 pumpDirect 分组放行管线——边沿即投，攒批窗已删 §3.3.7③）。 */
-  routeDirect(records: readonly JournalRecord[]): void;
+  routeDirect(records: readonly DeliveryLogRecord[]): void;
 }
 
 /** collect 挂起子系统对端口的路由接口（deliver 分流判定 / handle 装配 / dispose 清理）。 */
@@ -325,7 +325,7 @@ interface CollectFace {
   /** deliver 分流判定：键集 ∩ 在途等待集 ≠ ∅。 */
   hasWaiterFor(collectKeys: readonly string[]): boolean;
   /** 命中等待集的条目入挂起缓冲 + 同步唤醒等待器（到达回调在 deliver 调用栈内触发）。 */
-  suspend(id: string, record: JournalRecord): void;
+  suspend(id: string, record: DeliveryLogRecord): void;
   collectArm(keys: string[]): CollectSnapshot;
   consume(): CollectedEntry[];
   collectRelease(): void;
@@ -342,8 +342,8 @@ interface CollectFace {
  */
 function createCollectFace(deps: CollectFaceDeps): CollectFace {
   const { host, state, failurePolicies, warn } = deps;
-  /** 挂起缓冲（命中等待集的条目；键 = journal 记录 id——收取终局按日志条目写）。 */
-  const collectBuffer = new Map<string, JournalRecord>();
+  /** 挂起缓冲（命中等待集的条目；键 = 投递日志记录 id——收取终局按日志条目写）。 */
+  const collectBuffer = new Map<string, DeliveryLogRecord>();
   /** 在途等待集（collectArm 登记等待态键 / collectRelease 解散；挂起判定匹配集）。 */
   const collectWaitingKeys = new Set<string>();
   /** 挂起到达回调（collectArm 前注册；事件驱动唤醒等待器，无轮询）。 */
@@ -351,8 +351,8 @@ function createCollectFace(deps: CollectFaceDeps): CollectFace {
 
   /** 按收取键定位日志条目（键集包含判定）。同键多条条目取最新（reopen 新世代重新
    * 申报——当前世代的条目才是等待对象；recordedAt 序防御取最新）。 */
-  function findOutboxByCollectKey(key: string): JournalRecord | undefined {
-    let found: JournalRecord | undefined;
+  function findOutboxByCollectKey(key: string): DeliveryLogRecord | undefined {
+    let found: DeliveryLogRecord | undefined;
     for (const rec of state.outbox.values()) {
       if (rec.collectKey?.includes(key) && (found === undefined || rec.recordedAt >= found.recordedAt)) {
         found = rec;
@@ -364,7 +364,7 @@ function createCollectFace(deps: CollectFaceDeps): CollectFace {
   /** 收取条目的载荷与终态字段（type/outcome 对账 pending 基线；载荷原样共享）。 */
   function collectFieldsFor(
     key: string,
-    rec: JournalRecord,
+    rec: DeliveryLogRecord,
     pending: PendingBaseline,
   ): Omit<CollectedEntry, "id"> {
     return {
@@ -537,8 +537,8 @@ export function createDeliveryPort(
   host: DeliveryPortHost,
   options?: { predecessorInFlightIds?: ReadonlySet<string> },
 ): DeliveryPortHandle {
-  const scan = scanJournal(host.readSessionEntries(), Date.now());
-  const state = new JournalState(scan);
+  const scan = scanDeliveryLog(host.readSessionEntries(), Date.now());
+  const state = new DeliveryLogState(scan);
   const buckets: DeliveryPortMetrics = { settleRejected: 0, recoveryReplays: 0 };
   let disposed = false;
   /**
@@ -546,7 +546,7 @@ export function createDeliveryPort(
    * （mergeBuffer）已随攒批窗退役删除（§3.3.7③）——全部受理条目统一进本缓冲
    * 边沿即投；同组多成员近同时到达经 pumpDirect 分组放行仍产合法批形态。
    */
-  const directBuffer = new Map<string, JournalRecord>();
+  const directBuffer = new Map<string, DeliveryLogRecord>();
   /** 已受理 id 索引（deliver 幂等预检的全窗口快路径；内核三级判重对已入内核条目
    *  兜底）。仅增量添加，无淘汰——量级 = 每 session 通知总量（数十~数百）。 */
   const seenIds = new Set<string>();
@@ -570,7 +570,7 @@ export function createDeliveryPort(
   /**
    * 显式覆写的失败保留策略（deliver opts.onFailure → submitToKernel 的单次传递）：
    * 条目在提交缓冲期（compaction 挂起等提交期悬置；攒批窗已删 §3.3.7③）暂存 id → policy，提交内核时
-   * 消费并摘除。不进 JournalRecord / outbox schema（§3.7 耐久职责行 schema 定形，
+   * 消费并摘除。不进 DeliveryLogRecord / outbox schema（§3.7 耐久职责行 schema 定形，
    * 策略是提交时选项非记录字段）。重放重建的条目不在册（缺省 retain）：forget
    * 条目首败即 discard 落终局列、不在重放差集；「首败前崩溃」的残留条目重放按
    * retain 重投（通知域安全侧，多保留记录不丢不重）。
@@ -698,7 +698,7 @@ export function createDeliveryPort(
     // 受理前落盘（耐久承诺先于投递尝试）：appendEntry 抛错 = 承诺未落 → 拒收。
     // 条目 data 携带 collectKey 键集（快照按键定位日志条目的事实源；升级前旧条目
     // 无键照常重放）。
-    const record: JournalRecord = {
+    const record: DeliveryLogRecord = {
       id,
       timing,
       payload: { ...envelope.payload },
@@ -718,7 +718,7 @@ export function createDeliveryPort(
   }
 
   /** 受理前落盘（耐久承诺先于投递尝试）：appendEntry 抛错 = 承诺未落 → false（拒收）。 */
-  function persistOutboxRecord(record: JournalRecord): boolean {
+  function persistOutboxRecord(record: DeliveryLogRecord): boolean {
     try {
       host.appendEntry(OUTBOX_CUSTOM_TYPE, {
         v: DELIVERY_PORT_OUTBOX_VERSION,
@@ -739,7 +739,7 @@ export function createDeliveryPort(
    * 成功在前）——崩溃后差集重放按未投递重投。 */
   function routeAcceptedDelivery(
     id: string,
-    record: JournalRecord,
+    record: DeliveryLogRecord,
     collectKeys: readonly string[] | undefined,
   ): void {
     // collect 挂起分流（result-collect 设计 §3.1②，先于放行）：键集 ∩ 在途
@@ -786,7 +786,7 @@ export function createDeliveryPort(
       if (first === undefined) break;
       const channel = first.payload.customType;
       // 取同通道成员（Map 迭代序 = 到达序，确定性）
-      const group: JournalRecord[] = [];
+      const group: DeliveryLogRecord[] = [];
       for (const rec of directBuffer.values()) {
         if (rec.payload.customType === channel) group.push(rec);
       }
@@ -800,7 +800,7 @@ export function createDeliveryPort(
    * queued 集）→ kernel.flush() 一次出站。组内成员同通道 → doSend 合批产物恒
    * 单通道；单成员组出站即单条消息（buildBatchPayload 单条透传）。
    */
-  function commitAsBatch(group: JournalRecord[]): void {
+  function commitAsBatch(group: DeliveryLogRecord[]): void {
     if (group.length === 0) return;
     mergeCommitting = true;
     try {
@@ -820,7 +820,7 @@ export function createDeliveryPort(
    * custom、放行前已挡 disposed），warn 防御留痕；accepted 出站环节由内核托管
    * （retain 留守 → settled 边沿 / compaction 边沿重投）。
    */
-  function submitToKernel(rec: JournalRecord): void {
+  function submitToKernel(rec: DeliveryLogRecord): void {
     // 显式覆写的失败策略单次消费（deliver 登记 → 此处透传 → 摘除），读取后立即
     // 删除——send throw 也不泄漏；缺省 retain（§3.4 缺省值表通知域语义）。内核按
     // 条目 onFailure 分流首败处置：retain 留守（settled / compaction 边沿重投）/
@@ -1009,11 +1009,11 @@ function keysIntersect(keys: readonly string[], waiting: ReadonlySet<string>): b
 const UNREGISTERED_NO_ENTRY_NOTE = "经 managed 域注销无条目分支完结，无独立载荷快照";
 
 /**
- * journal 记录 → 内核提交消息：注入前统一写 details.deliveryId（§3.3 送达凭据词条：
+ * 投递日志记录 → 内核提交消息：注入前统一写 details.deliveryId（§3.3 送达凭据词条：
  * 身份由注入端附加，业务字段保持原样——details 其余字段不改动）。timing → 内核
  * intent 翻译（内核零 pi 词汇）。
  */
-function toKernelMessage(rec: JournalRecord): DeliveryMessage {
+function toKernelMessage(rec: DeliveryLogRecord): DeliveryMessage {
   return {
     payload: withDeliveryId(rec.payload, rec.id),
     intent: rec.timing === "followUp" ? "after-run" : "interrupt-at-turn-boundary",
@@ -1026,8 +1026,8 @@ function withDeliveryId(payload: CustomPayload, id: string): CustomPayload {
   return { ...payload, details: { ...details, deliveryId: id } };
 }
 
-/** journal 记录 → 内核持久记录派生视图（store.loadUndelivered 的读取单元）。 */
-function toStoreRecord(rec: JournalRecord): DeliveryStoreRecord {
+/** 投递日志记录 → 内核持久记录派生视图（store.loadUndelivered 的读取单元）。 */
+function toStoreRecord(rec: DeliveryLogRecord): DeliveryStoreRecord {
   return {
     id: rec.id,
     lane: "steer",
@@ -1043,14 +1043,14 @@ function toErrorMessage(err: unknown): string {
   return String(err);
 }
 
-/** 运行时增量维护的 journal 状态（构造期全量基线 + 终局/送达增量）。 */
-class JournalState {
-  readonly outbox: Map<string, JournalRecord>;
+/** 运行时增量维护的投递日志状态（构造期全量基线 + 终局/送达增量）。 */
+class DeliveryLogState {
+  readonly outbox: Map<string, DeliveryLogRecord>;
   readonly ackedIds: Set<string>;
   readonly deliveredIds: Set<string>;
   readonly channels: Set<string>;
 
-  constructor(scan: JournalScan) {
+  constructor(scan: DeliveryLogScan) {
     this.outbox = scan.outbox;
     this.ackedIds = scan.ackedIds;
     this.deliveredIds = scan.deliveredIds;

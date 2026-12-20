@@ -781,7 +781,7 @@ describe("SubagentStore", () => {
   });
 
   // ============================================================
-  // [U3 / §3.2.4 + 登记 §3.3] 孤儿恢复两入口：journal 在场收编（recoverOrphanRecords）
+  // [U3 / §3.2.4 + 登记 §3.3] 孤儿恢复两入口：运行日志在场收编（recoverOrphanRecords）
   // 与 entry-only 纠偏（recoverEntryOnlyOrphans）——一律保留 idle，锚在等 revive。
   // 播种全部走 v2 两条登记条目（注册条目定界 + 非 interrupted 终态条目构成收口证据）。
   // ============================================================
@@ -791,7 +791,7 @@ describe("SubagentStore", () => {
       return makeSubagent({ mainSessionId: "sess-orphan", task: "orphan task", ...over });
     }
 
-    /** 带真实磁盘 fixture + appendEntry 捕获的 store（recordsDir 接线 = 事件 journal 面在场）。 */
+    /** 带真实磁盘 fixture + appendEntry 捕获的 store（recordsDir 接线 = 事件运行日志面在场）。 */
     function makeRecoveryStore(): { store: SubagentStore; appended: Array<{ customType: string; data: Record<string, unknown> }> } {
       const appended: Array<{ customType: string; data: Record<string, unknown> }> = [];
       const recordsDir = path.join(rootDir, "records");
@@ -813,10 +813,10 @@ describe("SubagentStore", () => {
     }
 
     /**
-     * [登记 §3.3] 给子代理播种真实事件 journal（收编入口 recoverOrphanRecords 的在场
+     * [登记 §3.3] 给子代理播种真实事件运行日志（收编入口 recoverOrphanRecords 的在场
      * 前提）：created 事件携带身份域 → fold 的 lastSeq>0 且 identity 在场，收编可落地。
      */
-    function seedRecordJournal(id: string, over: Record<string, unknown> = {}): void {
+    function seedRecordRunLog(id: string, over: Record<string, unknown> = {}): void {
       const recordsDir = path.join(rootDir, "records");
       fs.mkdirSync(recordsDir, { recursive: true });
       const created = {
@@ -840,13 +840,13 @@ describe("SubagentStore", () => {
       );
     }
 
-    it("in-flight 孤儿（注册条目残留 running + journal 在场）→ 收编 idle entry + interrupted-by-restart，无直断无 sidecar（[F3] 旧 closed+gc+error 直断退役）", () => {
+    it("in-flight 孤儿（注册条目残留 running + 运行日志在场）→ 收编 idle entry + interrupted-by-restart，无直断无 sidecar（[F3] 旧 closed+gc+error 直断退役）", () => {
       const sessionFile = path.join(tmpDir, "orphan-done.jsonl");
       writeSessionJsonl(sessionFile, {
         id: "sa-orphan-1", agent: "worker", task: "orphan done",
         startedAt: 1000, mainSessionId: "sess-orphan",
       });
-      seedRecordJournal("sa-orphan-1", { task: "orphan done" });
+      seedRecordRunLog("sa-orphan-1", { task: "orphan done" });
       const mainFile = writeMainSession([
         v2RegisteredEntry(seedRecord({ id: "sa-orphan-1", task: "orphan done", startedAt: 1000 })),
       ]);
@@ -870,13 +870,13 @@ describe("SubagentStore", () => {
       expect(found?.status).toBe("idle");
     });
 
-    it("SP-5 完成态残留（注册条目 + journal 在场）→ 同款 idle 收编；result 全文落点迁至子 session 文件（v1 快照 merge 已随兼容层删除）", () => {
+    it("SP-5 完成态残留（注册条目 + 运行日志在场）→ 同款 idle 收编；result 全文落点迁至子 session 文件（v1 快照 merge 已随兼容层删除）", () => {
       const sessionFile = path.join(tmpDir, "orphan-sp5.jsonl");
       writeSessionJsonl(sessionFile, {
         id: "sa-orphan-sp5", agent: "worker", task: "sp5 done",
         startedAt: 6000, mainSessionId: "sess-orphan",
       }, "final answer text");
-      seedRecordJournal("sa-orphan-sp5", { task: "sp5 done", startedAt: 6000 });
+      seedRecordRunLog("sa-orphan-sp5", { task: "sp5 done", startedAt: 6000 });
       const mainFile = writeMainSession([
         v2RegisteredEntry(seedRecord({ id: "sa-orphan-sp5", task: "sp5 done", startedAt: 6000 })),
       ]);
@@ -899,7 +899,7 @@ describe("SubagentStore", () => {
         id: "sa-orphan-res", agent: "worker", task: "resumable orphan",
         startedAt: 7000, mainSessionId: "sess-orphan",
       });
-      seedRecordJournal("sa-orphan-res", { task: "resumable orphan", startedAt: 7000 });
+      seedRecordRunLog("sa-orphan-res", { task: "resumable orphan", startedAt: 7000 });
       const mainFile = writeMainSession([
         v2RegisteredEntry(seedRecord({ id: "sa-orphan-res", task: "resumable orphan", startedAt: 7000 })),
       ]);
@@ -944,7 +944,7 @@ describe("SubagentStore", () => {
       });
       // 制造截断：append 半行 JSON（无换行结尾）——旧实现判「truncated」落 error
       fs.appendFileSync(sessionFile, '{"type":"message","id":"msg-2","pare', "utf-8");
-      seedRecordJournal("sa-orphan-2", { task: "orphan truncated", startedAt: 2000 });
+      seedRecordRunLog("sa-orphan-2", { task: "orphan truncated", startedAt: 2000 });
       const mainFile = writeMainSession([
         v2RegisteredEntry(seedRecord({ id: "sa-orphan-2", task: "orphan truncated", startedAt: 2000 })),
       ]);
@@ -963,7 +963,7 @@ describe("SubagentStore", () => {
         id: "sa-orphan-3", agent: "worker", task: "orphan chat",
         startedAt: 3000, mainSessionId: "sess-orphan", chatMode: true,
       });
-      seedRecordJournal("sa-orphan-3", { task: "orphan chat", startedAt: 3000 });
+      seedRecordRunLog("sa-orphan-3", { task: "orphan chat", startedAt: 3000 });
       const mainFile = writeMainSession([
         v2RegisteredEntry(seedRecord({ id: "sa-orphan-3", task: "orphan chat", startedAt: 3000 })),
       ]);
@@ -990,9 +990,9 @@ describe("SubagentStore", () => {
         id: "sa-orphan-6", agent: "worker", task: "no main entry",
         startedAt: 4500, mainSessionId: "sess-orphan",
       });
-      // sa-orphan-6 的收口证据 = 注册 + 非 interrupted 终态条目；journal 也在场
+      // sa-orphan-6 的收口证据 = 注册 + 非 interrupted 终态条目；运行日志也在场
       //（终态证据判据回归则收编被放行 → 本用例红）。
-      seedRecordJournal("sa-orphan-6", { task: "no main entry", startedAt: 4500 });
+      seedRecordRunLog("sa-orphan-6", { task: "no main entry", startedAt: 4500 });
       const mainFile = writeMainSession([
         // sa-orphan-4 无注册条目；sa-orphan-6 注册 + completed 终态
         v2RegisteredEntry(seedRecord({ id: "sa-orphan-6", task: "no main entry", startedAt: 4500, status: "idle", stopReason: "completed" })),
@@ -1004,7 +1004,7 @@ describe("SubagentStore", () => {
       expect(appended.find((c) => c.data.id === "sa-orphan-6")).toBeUndefined();
     });
 
-    it("entry-born 孤儿（无子文件 + 无 journal，spawn 窗口期死亡）→ idle + interrupted-by-restart（直断 closed+gc+error 退役）", () => {
+    it("entry-born 孤儿（无子文件 + 无运行日志，spawn 窗口期死亡）→ idle + interrupted-by-restart（直断 closed+gc+error 退役）", () => {
       const mainFile = writeMainSession([
         v2RegisteredEntry(seedRecord({ id: "sa-entryonly-1", task: "spawn interrupted", slug: "s", startedAt: 6000 })),
       ]);
@@ -1317,7 +1317,7 @@ function v2MakeRecord(over: Partial<SubagentState> = {}): SubagentState {
     agent: "worker",
     model: "m",
     task: "t",
-    slug: "v2-journal",
+    slug: "v2-run-log",
     startedAt: 1000,
     mainSessionId: "sess-v2",
   });
@@ -1353,7 +1353,7 @@ describe("子代理写侧 v2：事件写点映射逐点（W1 D3 表对照）", (
   let recordsDir: string;
 
   beforeEach(() => {
-    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "record-v2-journal-"));
+    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "record-v2-run-log-"));
     sessionsDir = path.join(rootDir, "sessions");
     recordsDir = path.join(rootDir, "records");
     fs.mkdirSync(sessionsDir, { recursive: true });
@@ -1423,7 +1423,7 @@ describe("子代理写侧 v2：事件写点映射逐点（W1 D3 表对照）", (
 
     const events = await v2ScanEvents(recordsDir, "sa-v2-idem");
     expect(events.filter((e) => e.type === "subagent-created")).toHaveLength(1);
-    expect(capturedB).toHaveLength(0); // 注册条目不重复写（journal 已有创建事件）
+    expect(capturedB).toHaveLength(0); // 注册条目不重复写（运行日志已有创建事件）
   });
 
   it("[复活登记] startTurn → pending:register 补发（rounds ctx 注入位被调用；与回合结束注销成对）", async () => {

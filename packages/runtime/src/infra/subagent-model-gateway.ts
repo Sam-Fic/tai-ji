@@ -11,7 +11,7 @@
  * 直接装配，M1-3 收敛——本端口只保留 setModel + resolveSessionId）。
  *
  * 通道级失败分型（§7.5「runtime→extension 通道」行）：生效状态未知如实报，恢复动作
- * = 重试切换，当前生效状态以面板与记录链/journal 为准——不虚构「未生效」。
+ * = 重试切换，当前生效状态以面板与记录链/运行日志为准——不虚构「未生效」。
  */
 import { randomUUID } from 'node:crypto'
 import { closeSync, existsSync, readFileSync, readSync, unlinkSync } from 'node:fs'
@@ -388,7 +388,7 @@ function isCreatedFrame(parsed: unknown, createdType: string, legacyCreatedType?
 }
 
 /**
- * [B11②] workflow2 journal（`<runId>.jsonl`）首帧 mainSessionId 读取：首帧恒为
+ * [B11②] workflow run log（`<runId>.jsonl`）首帧 mainSessionId 读取：首帧恒为
  * run.created（api.md 9 类事件首帧契约），mainSessionId 字段名与 subagent-created 帧同
  * ——归属锚读取直接复用 readEventsMainSessionId（4KB 首窗 + 行尾补读 + 补读失败
  * warn 留痕，dmg-r3-1）：run.created 帧携带冻结 scriptSource 全文，真实工作流脚本
@@ -396,9 +396,9 @@ function isCreatedFrame(parsed: unknown, createdType: string, legacyCreatedType?
  * 文件身份（新格式 vs 旧 `.record.jsonl`）由调用方的文件名推导确立，本读取器只取
  * 首帧锚字段。打开失败（existsSync 与 open 之间的删除竞争）归无锚。
  */
-function readWorkflow2JournalMainSessionId(journalFile: string): string | undefined {
+function readWorkflow2RunLogMainSessionId(runLogFile: string): string | undefined {
   try {
-    return readEventsMainSessionId(journalFile, 'run.created')
+    return readEventsMainSessionId(runLogFile, 'run.created')
   } catch {
     return undefined
   }
@@ -410,7 +410,7 @@ function readWorkflow2JournalMainSessionId(journalFile: string): string | undefi
  */
 function anchorMainSessionId(parsed: unknown): string | undefined {
   if (!isObject(parsed)) return undefined
-  // [Batch A 兼容读] 旧事件流/旧 workflow journal 首帧键 rootSessionId（新键 mainSessionId）
+  // [Batch A 兼容读] 旧事件流/旧 workflow run log 首帧键 rootSessionId（新键 mainSessionId）
   const root = parsed.mainSessionId ?? parsed.rootSessionId
   return typeof root === 'string' && root !== '' ? root : undefined
 }
@@ -430,7 +430,7 @@ function anchorMainSessionId(parsed: unknown): string | undefined {
  * 扫描——created 帧恒在文件头部，无后续可扫）。
  */
 function readEventsMainSessionId(eventsFile: string, createdType: string, legacyCreatedType?: string): string | undefined {
-  // 常规文件前置（同 readWorkflow2JournalMainSessionId——子代理目录同名 FIFO 的
+  // 常规文件前置（同 readWorkflow2RunLogMainSessionId——子代理目录同名 FIFO 的
   // 挂死面同族，shared regular-file 原语）。打开失败 / 非常规文件归无锚
   // （调用方按未命中裁决——读侧不抛，检查读不炸扫描链）。
   let fd: number
@@ -462,7 +462,7 @@ export function createSubagentModelSwitchGateway(deps: SubagentModelGatewayDeps)
    * 目标 → session 元数据（id + cwd 数据根）解析；解析不到 undefined（信封缺省语义）。
    * 定位锚与覆盖查询（model-override-query）同源：subagentId = 子代理目录事件文件存在
    * 性（manifest 对偶，D3 落点；subagentEventsPath 自带 id 白名单防穿越）+ created 帧
-   * mainSessionId 精确归属；runId = 该 session workflow runs 目录内 journal 存在性 +
+   * mainSessionId 精确归属；runId = 该 session workflow runs 目录内运行日志存在性 +
    * 首帧 mainSessionId 精确归属（[session-store-layout-inversion D2/D3] 分区键即
    * sid——「同 cwd 多会话共享同一目录」的错位面随 cwd 分区布局退役，存在性之外仍
    * 保留 mainSessionId 精确归属判定防串会话）。
@@ -472,13 +472,13 @@ export function createSubagentModelSwitchGateway(deps: SubagentModelGatewayDeps)
     if (target.runId !== undefined) {
       if (!TARGET_ID_PATTERN.test(target.runId)) return undefined
       return sessions.find((s) => {
-        // [B11②] workflow2 journal 单源（`<runId>.jsonl`，首帧 run.created mainSessionId
+        // [B11②] workflow run log 单源（`<runId>.jsonl`，首帧 run.created mainSessionId
         // 归属）；[裁决 2=A/E28 收口] 旧 `.record.jsonl` 回落臂已拆除——仅存旧格式的
         // run 不再被解析为切换目标（按 ID 触达由面板侧按 target_not_found 分型拒绝；
         // 旧 run 恢复动作 = 重新发起）。
-        const wf2JournalFile = join(resolvePiWorkflowRunsDir(s.id, deps.dataDir), `${target.runId}.jsonl`)
-        if (!existsSync(wf2JournalFile)) return false
-        const anchored2 = readWorkflow2JournalMainSessionId(wf2JournalFile)
+        const wf2RunLogFile = join(resolvePiWorkflowRunsDir(s.id, deps.dataDir), `${target.runId}.jsonl`)
+        if (!existsSync(wf2RunLogFile)) return false
+        const anchored2 = readWorkflow2RunLogMainSessionId(wf2RunLogFile)
         return anchored2 === undefined || anchored2 === s.id
       })
     }

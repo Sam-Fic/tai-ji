@@ -13,7 +13,7 @@
  * `seq === 0`（该子代理在本引擎进程的首次镜像）、其后严格 `last+1`；任一不满足即判定
  * 该子代理的 live 派生视图出现空洞，`markDegraded()` 停止发布 live entries/chunks 并让
  * 状态查询带 `degraded: true`（显式标注，不静默）。磁盘镜像与 reload 腿不受影响：tee
- * 只是可由权威数据（pi session 文件 + journal）重建的派生视图。
+ * 只是可由权威数据（pi session 文件 + 运行日志）重建的派生视图。
  *
  * 帧解析容错：畸形行（非 JSON/字段缺失）丢弃 + 计数，不抛出不升连——单个坏帧不影响
  * 其他子代理/channel；attributable 的空洞语义仍由 seq 检查承担（坏帧同样消耗写侧 seq，

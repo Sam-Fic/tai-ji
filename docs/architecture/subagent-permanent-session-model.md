@@ -262,7 +262,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
   running--settle(成功/失败)-->    idle      （stopReason=completed/failed；进程按 idle timer 回收）
       [实施形态 A-lite，阶段 3 裁决]：内存侧轮终保持 running-resumable + stopReason 展示位
       （completed/failed），状态机翻边不发生——派生视图桥接（isDoneProjection）与续聊判定等价，
-      统计承诺经轮终写侧兑现（binding 快照 + subagent-turn-ended 回执事件随每轮终写入 journal 记录，finalizeTurnToIdle 簿记⑩⑪）。
+      统计承诺经轮终写侧兑现（binding 快照 + subagent-turn-ended 回执事件随每轮终写入 运行日志 记录，finalizeTurnToIdle 簿记⑩⑪）。
       事件表行保留为领域语义（「轮终=会话回到可续聊」），中断族（abort/engine death/host
       shutdown）仍真实翻 idle。登记 impl-plan §5 S3-R1。
   running--abort(用户 cancel)-->   idle      （stopReason=interrupted；不写任何「终态」）
@@ -321,7 +321,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 
 重建矩阵从四分支收敛为一条规则：**重建一律得 idle，stopReason 取自折叠回执（`stateMarkerFromFold`；无回执则视为 interrupted-by-restart）**。这是本设计对崩溃恢复复杂度的最大削减——不再需要区分「终态不可逆 / 纳管可保留 / 直断 gc」，因为不存在不可逆终态。
 
-写时机：轮次 settle / abort / 引擎死亡 / 宿主 shutdown 时由对应意图原语写入 journal 记录（finalizeTurnToIdle 落 `subagent-turn-ended` 事件，markSettled 落 `subagent-settled` 事件）；**不再是「死亡证明」，只是「上一轮回执」**。写序 = 事件 append 先、manifest 落盘后——manifest 嵌事件文件 stat 戳水位（eventsStamp），读时对不上即派生视图过期回落重建，写序保证水位构造性新鲜；主 session v2 终态条目与事件同点双写（事件流是事实，条目是锚）。
+写时机：轮次 settle / abort / 引擎死亡 / 宿主 shutdown 时由对应意图原语写入 运行日志 记录（finalizeTurnToIdle 落 `subagent-turn-ended` 事件，markSettled 落 `subagent-settled` 事件）；**不再是「死亡证明」，只是「上一轮回执」**。写序 = 事件 append 先、manifest 落盘后——manifest 嵌事件文件 stat 戳水位（eventsStamp），读时对不上即派生视图过期回落重建，写序保证水位构造性新鲜；主 session v2 终态条目与事件同点双写（事件流是事实，条目是锚）。
 
 **`.alive` 写权声明生命周期（挂载点迁移，语义不变）**：跨轮保留策略不变（settle 不删——idle record 随时可能续写同一 transcript）。release 出口 = ①**close 终态写点（`markSettledOut`）**——放弃写权（worktree 同点回收；原 markArchived 原语已随 2026-09-16 裁决删除，资源收尾职责由 markSettledOut 承接）；②宿主进程退出（marker pid 失效，findForeignLiveInstance pid 单判据自愈）。下游消费方行为核对：worktree 孤儿 reaper / D5b 双向对账（worktree-manager.ts:139）——close 收敛后 marker 删除 → reaper 可回收 worktree；子代理 transcript 的清理归删主会话级联（ADR-0133，无独立 TTL GC），「close 即释放资源」语义不受影响，无回归。
 
@@ -516,7 +516,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 |---|---|---|---|
 | U1 pi-rpc 公共包 | 新包 + runtime rpc-client 薄壳化 + pi-subagent-cli stdin-writer 归并（先并存后切换；旧路径保持单 commit 可恢复） | 独立于状态机改造，先行落地降后续风险；P0 主链路分步迁移 | S7 |
 | U2 领域词汇与状态机 | types.ts 两态 + stopReason/epoch/lastAbandonedTurn + transcriptRef 类型（intent 字段后随 2026-09-16 裁决删除）；store 原语扩展（finalizeTurnToIdle 扩 stopReason、markReopened 新增、markFinalized/markCancelled 退役为 markSettled；markArchived 后随同裁决删除、由 markSettledOut 承接） | 类型先行，后续单元按图施工 | S8 |
-| U3 回执换源与重建矩阵 | 回执写/读换 record 事件流载体（`subagent-settled` / `subagent-turn-ended` 事件写入 journal 记录 + 折叠读侧 `stateMarkerFromFold`）+ 旧终态值读侧上行映射（finalized/cancelled → idle）；buildRecord 收敛为单规则；孤儿恢复简化（删直断分支）；`.alive` release 出口迁移（close 收起点 + 内存回收点）；binding 增字段（transcriptRef / epoch / lastAbandonedTurn） | 磁盘侧先稳，行为侧随后 | S2/S8 |
+| U3 回执换源与重建矩阵 | 回执写/读换 record 事件流载体（`subagent-settled` / `subagent-turn-ended` 事件写入 运行日志 记录 + 折叠读侧 `stateMarkerFromFold`）+ 旧终态值读侧上行映射（finalized/cancelled → idle）；buildRecord 收敛为单规则；孤儿恢复简化（删直断分支）；`.alive` release 出口迁移（close 收起点 + 内存回收点）；binding 增字段（transcriptRef / epoch / lastAbandonedTurn） | 磁盘侧先稳，行为侧随后 | S2/S8 |
 | U4 准入判据切换 | cold-lookup 检查段 + resumeOrThrow 合并为锚判据单点；endedMessageGuard 缩型；fork-from 检查 4/6 调整 | 删 gate 是本设计核心交付 | S1/S2 |
 | U5 动作语义 | cancel=abort+settle+置放弃轮标记、close=终态写点（markSettledOut：worktree 回收 + patch 前移 + `.alive` release + pending 注销补发（reason=completed）+ 顺序约束——原 intent 翻转与 markArchived 已随 2026-09-16 裁决删除）、编排性关闭（disposeAllRecords 改造：立即打断 + 置放弃轮标记）、message 寻回翻位已消亡（message 直接续聊）；worktree 重建链（含 apply 冲突三形态） | 用户可感知语义变化，独立可验 | S5/S9 |
 | U6 zcode transcript 锚 | binding/entry 承载 + interact(resume) 实现 + conversation=cold + entry-born 分支删除；**会话库 TTL 清理通道（§3.2.6 风险登记，通道未落地不发布）** | 依赖 U2 类型；zcode 协议探针（P-1）前置 | S3 |

@@ -19,7 +19,7 @@ import { createTurnLimiter, type TurnBudgetExhaustion } from "./turn-limiter.ts"
  * [U-A6] 工具执行期活性信号载体（`tool_execution_update` → onEvent 通道，不产数据）。
  *
  * 第一类 `activity` 变体已落地（F2 登记项标记完成）：协议封闭联合的专用纯活性信号——双侧
- * reducer no-op、不进任何持久化（引擎 journal 已退役），语义见 SDK
+ * reducer no-op、不进任何持久化（引擎运行日志已退役），语义见 SDK
  * contract-types AgentEvent 注释。历史借用形态（usage/error 双缺省的零写入
  * message_end）见 git 历史。
  */

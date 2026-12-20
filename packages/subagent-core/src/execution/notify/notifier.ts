@@ -225,7 +225,7 @@ export interface BgNotifyRecord {
    */
   dedupKey?: string;
   /** [C-2] close 终态通知的回合统计（文案 "completed after N rounds." 用）。
-   *  仅收尾写入 journal 记录的提示语义（notifyClosed）构造时携带——此时 dedup 身份 round 已被
+   *  仅收尾写入运行日志记录的提示语义（notifyClosed）构造时携带——此时 dedup 身份 round 已被
    *  置 undefined（与回合通知的 id:round key 区分，终态不被吞），回合数改由本字段进
    *  文案。one-shot 完成通知不设置，文案保持 "completed. Result:" 逐字节（G4）。 */
   totalTurns?: number;

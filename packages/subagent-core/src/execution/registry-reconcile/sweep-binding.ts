@@ -77,7 +77,7 @@ export interface ReconcileSweepBinding { // oe-exempt:20260928:framework:sweep �
  * 注册对账 sweep（发射点枚举⑤）：对「本 session register entry × 对应
  * 子代理/run ∈ 终态集 ∪ 已离场/不存在」差集补发 unregister——appendEntry 权威落盘
  * （唯一写路径，不经 emit——写法论证见 reconcile-sweep.ts 头注）。[F2] 判据按类型
- * 分流：subagent 走 SubagentStore，workflow/畸形走共享判定核（findRunSettlementEvidence——[W2/V1 D6] 判据源改接 journal/manifest 终态证据），
+ * 分流：subagent 走 SubagentStore，workflow/畸形走共享判定核（findRunSettlementEvidence——[W2/V1 D6] 判据源改接运行日志/manifest 终态证据），
  * bash 无收尾通道保守跳过（显式偏差 impl-plan §5）。触发点 = initSession（session
  * reattach / session_start 时机，根进程 only——与孤儿恢复同一单扫描者判据，
  * isChildProcess 由调用方传）。与 registry rebuild 的先后时序不作保证，残余窗口由
@@ -87,7 +87,7 @@ export function runPendingReconcileSweepForService(binding: ReconcileSweepBindin
   if (isChildProcess) return;
   try {
     // [U1 判定核抽取] workflow run 判据供给改调共享判定核 findRunSettlementEvidence
-    //（journal 尾向 + manifest 第二证据 + 保守矩阵，单源注释在
+    //（运行日志尾向 + manifest 第二证据 + 保守矩阵，单源注释在
     // persistence/run-state-evidence.ts）——判定核以 stateDir 直接参数化。
     // 目录解析每轮 sweep 一次、闭包内复用。
     // [F-1 修复] stateDir 必须与 pi 壳 JsonlRunStore 的落盘布局同源
@@ -131,7 +131,7 @@ export function runPendingReconcileSweepForService(binding: ReconcileSweepBindin
       },
       // [F2] type=workflow 及畸形条目的收尾判据（设计 D2 sweep 判据补全——
       // 「终态集 ∪ 已离场/不存在」对 workflow run 同样成立）。
-      // [W2/V1 D6 判据源改接] 判据源 = journal run-settled 事件 ∨ manifest 终局条目
+      // [W2/V1 D6 判据源改接] 判据源 = 运行日志 run-settled 事件 ∨ manifest 终局条目
       //（经 [U1] 共享判定核 findRunSettlementEvidence）——两态机持久化快照字段
       // 退役（活体写点删除后 v2 run 的 state 快照永停 running，旧判据对全部 v2
       // run 永判 active = sweep 结构性静默失效）。判定矩阵保守侧（非终态/坏链/

@@ -23,7 +23,7 @@ import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import type { ServerMessage, SubagentModelOverrideStatus, Subagent } from '@taiji/shared'
 import { getSessionStoreDir } from '@taiji/shared/paths'
-import type { SubagentJournalEvent, SubagentJournalReport } from '@zhushanwen/extension-protocol'
+import type { SubagentRunLogEvent, SubagentLogReport } from '@zhushanwen/extension-protocol'
 import { getSubagentRecordsDir, resolvePiWorkflowRunsDir, getSubagentMessageResultsDir } from '@zhushanwen/subagent-core'
 import { logger } from '../../../infra/logger.js'
 import { EventAdapter } from '../../../infra/pi/event-adapter.js'
@@ -32,7 +32,7 @@ import { MessageBus } from '../../message-bus/message-bus.js'
 import type { IProcessManager, IPiEngine } from '../../ports/pi-engine.js'
 import type { ISessionStore } from '../../ports/session.js'
 import { EventInterpreter } from '../event-interpreter.js'
-import { routeJournalReport } from '../journal-report-router.js'
+import { routeLogReport } from '../log-report-router.js'
 import { SCALAR_STATE_DEBOUNCE_MS } from '../replicated-states.config.js'
 import type { SessionRecordsDeps } from '../session-records.js'
 import { SessionRecords, encodeDirectiveText, filterReadableWorkflowSignals } from '../session-records.js'
@@ -566,15 +566,15 @@ describe('断点显形 warn + 发布观测（W0 观测范围）', () => {
 })
 
 describe('发布归因 + workflowFolds fold 证据（可观测性 2026-10-02，event-push-channel 重演）', () => {
-  // 事故场景重放（workflow 详情空窗）：run journal 先落 run-created，entry 路径送注册条目
+  // 事故场景重放（workflow 详情空窗）：run log 先落 run-created，entry 路径送注册条目
   // 后写侧追加 agent-started 并经 marker 通道推送——两路径发布在观测范围上必须可归因、fold
   // 证据可分形。（原「tailer 路径」随 event-tail watch 退役换轨为推送喂入；读活动事实 =
-  // routeJournalReport 送达并应用，不再有 tailer 观测行。）
+  // routeLogReport 送达并应用，不再有 tailer 观测行。）
   it('推送路径发布落 trigger=event-projection + fold 证据推进；entry 路径对称', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'wf-observe-'))
     try {
       const sessionDir = join(dir, 'sessions', 'enc-proj')
-      // 生产同源目录（session-store-layout-inversion D1）：run journal 冷读目录 =
+      // 生产同源目录（session-store-layout-inversion D1）：run log 冷读目录 =
       // resolvePiWorkflowRunsDir = `<root>/<sid>/workflow/runs/`；旧 fixture 写
       // `sessions/<enc>/workflow-state/`（旧布局形态），与冷读目录对不上 → fold 恒 absent
       const runDir = resolvePiWorkflowRunsDir('s1')
@@ -582,10 +582,10 @@ describe('发布归因 + workflowFolds fold 证据（可观测性 2026-10-02，e
       const sessionFile = join(sessionDir, '2026-01-01T00-00-00-000Z_s1.jsonl')
       mkdirSync(sessionDir, { recursive: true })
       writeFileSync(sessionFile, '')
-      // [E28 收口] entry 通道已退役——journal 是唯一种子（workflow2 单文件格式，v:1 信封）
-      const journal = join(runDir, 'wf-1.jsonl')
+      // [E28 收口] entry 通道已退役——运行日志是唯一种子（workflow2 单文件格式，v:1 信封）
+      const runLog = join(runDir, 'wf-1.jsonl')
       writeFileSync(
-        journal,
+        runLog,
         JSON.stringify({ v: 1, type: 'run.created', runId: 'wf-1', mainSessionId: 's1', workflowName: 'f', displayScriptPath: '/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000, seq: 1 }) + '\n',
       )
 
@@ -597,7 +597,7 @@ describe('发布归因 + workflowFolds fold 证据（可观测性 2026-10-02，e
       fire('s1')
       client.getEntries.mockResolvedValue({ data: { entries: [], leafId: 'e1' } })
 
-      // 轮 1（[E28 收口] entry 通道退役：journal fold 冷读是唯一种子，首发归因
+      // 轮 1（[E28 收口] entry 通道退役：运行日志 fold 冷读是唯一种子，首发归因
       // = event-projection；拉取面对账 diff 恒空——水位已在冷读发布时推进）
       records.invalidateRecordEntries('s1', 'subagent-record')
       await flushDebounce()
@@ -612,18 +612,18 @@ describe('发布归因 + workflowFolds fold 证据（可观测性 2026-10-02，e
         workflowFolds: { 'wf-1': { fold: 'present', asks: 0 } },
       })
 
-      // 轮 2（journal 追加 agent-started：写侧落盘后经 marker 通道推送 → 派生视图 fold
+      // 轮 2（运行日志追加 agent-started：写侧落盘后经 marker 通道推送 → 派生视图 fold
       // 推进 → 归因发布；event-tail watch 已随 event-push-channel 退役，读活动事实
-      // = routeJournalReport 送达并应用，不再有 tailer 观测行）
-      const agentStarted: SubagentJournalEvent = {
+      // = routeLogReport 送达并应用，不再有 tailer 观测行）
+      const agentStarted: SubagentRunLogEvent = {
         v: 1, type: 'step.started', stepIndex: 0, attempt: 1, name: 'w1', inputHash: 'h0', reuse: false, ts: 1100, seq: 2,
-      } as unknown as SubagentJournalEvent
-      appendFileSync(journal, JSON.stringify(agentStarted) + '\n')
+      } as unknown as SubagentRunLogEvent
+      appendFileSync(runLog, JSON.stringify(agentStarted) + '\n')
       loggerInfo.mockClear()
-      const report: SubagentJournalReport = {
+      const report: SubagentLogReport = {
         domain: 'run', fileKey: 'wf-1', events: [agentStarted], sessionId: 's1', emittedAt: 1200,
       }
-      expect(routeJournalReport('s1', report)).toBe(true)
+      expect(routeLogReport('s1', report)).toBe(true)
 
       // 发布归因行：trigger=event-projection + fold 证据推进 + 无 elapsedMs（推送路径无轮概念）
       const round2 = framesPublishedEvents()
@@ -647,7 +647,7 @@ describe('发布归因 + workflowFolds fold 证据（可观测性 2026-10-02，e
 describe('workflow 派生视图 meta 可得性（[E28 收口] entry 通道退役后 fold 单源）', () => {
   // [E28 收口] 原「entry-only 降级派生视图 + meta 可得升级」语义随 workflow-子代理条目
   // 通道退役消失：meta 缺席 = 零派生视图（无列表）；meta 可得 = getWorkflows 直查建立
-  // fold 派生视图（journal 冷读，读活动事实 = 读写触点驱动，零定时器）。
+  // fold 派生视图（运行日志冷读，读活动事实 = 读写触点驱动，零定时器）。
   it('meta 缺席 → 零派生视图；meta 可得后 getWorkflows 触发 fold 冷读补齐 + event-projection 发布归因', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'wf-upgrade-'))
     try {
@@ -658,10 +658,10 @@ describe('workflow 派生视图 meta 可得性（[E28 收口] entry 通道退役
       const sessionFile = join(sessionDir, '2026-01-01T00-00-00-000Z_s1.jsonl')
       mkdirSync(sessionDir, { recursive: true })
       writeFileSync(sessionFile, '')
-      // [E28 收口] journal 是唯一种子（workflow2 单文件格式，v:1 信封）
-      const journal = join(runDir, 'wf-1.jsonl')
+      // [E28 收口] 运行日志是唯一种子（workflow2 单文件格式，v:1 信封）
+      const runLog = join(runDir, 'wf-1.jsonl')
       writeFileSync(
-        journal,
+        runLog,
         [
           JSON.stringify({ v: 1, type: 'run.created', runId: 'wf-1', mainSessionId: 's1', workflowName: 'f', displayScriptPath: '/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000, seq: 1 }),
           JSON.stringify({ v: 1, type: 'step.started', stepIndex: 0, attempt: 1, name: 'w1', inputHash: 'h0', reuse: false, ts: 1100, seq: 2 }),
@@ -677,13 +677,13 @@ describe('workflow 派生视图 meta 可得性（[E28 收口] entry 通道退役
       fire('s1')
       client.getEntries.mockResolvedValue({ data: { entries: [], leafId: 'e1' } })
 
-      // 阶段 1：meta 不可得 → 无派生视图（entry 通道已退役，journal 冷读无入口）→ 零 run 信号
+      // 阶段 1：meta 不可得 → 无派生视图（entry 通道已退役，运行日志冷读无入口）→ 零 run 信号
       records.invalidateRecordEntries('s1', 'subagent-record')
       await flushDebounce()
       await flushMicrotasks()
       expect(workflowFramesOf(publish)).toHaveLength(0)
 
-      // 阶段 2：meta 可得（pi 已 flush）→ ensureProjection 建立 + journal 冷读 fold
+      // 阶段 2：meta 可得（pi 已 flush）→ ensureProjection 建立 + 运行日志冷读 fold
       metaVisible = true
       const upgraded = await records.getWorkflows('s1')
       expect(upgraded.records.find((r) => r.runId === 'wf-1')?.agentCalls).toHaveLength(1)
@@ -1253,27 +1253,27 @@ describe('workflow-viz-projection', () => {
  *
  * 运行：cd packages/runtime && npx vitest run src/services/session/__tests__/workflow-viz-projection.test.ts
  */
-// [event-push-channel] journal 推送喂入生产路径路由（SessionRecords 构造期注册 sink）
-// [session-store-layout-inversion D2/D3] run journal 生产同源目录 + 树清理
+// [event-push-channel] 运行日志推送喂入生产路径路由（SessionRecords 构造期注册 sink）
+// [session-store-layout-inversion D2/D3] run log 生产同源目录 + 树清理
 // ── ① 派生视图透出（纯函数直调）────────────────────────────────
 
-// ── ② 水位 diff 扩两维（全链：真实 run journal + journal 推送喂入）──
+// ── ② 水位 diff 扩两维（全链：真实 run log + 运行日志推送喂入）──
 
 // [文件级并行防互踩] 分区键不用 's1'：同包 session-子代理-w0-observe.test.ts 的
 // 树内 fixture 同用该 sid，vitest 多文件并行下双方 finally/afterEach 的整树清理会删掉
-// 对方正在 append 的 journal（ENOENT 偶发红）——本文件用独立 sid 分区，互不可见。
+// 对方正在 append 的运行日志（ENOENT 偶发红）——本文件用独立 sid 分区，互不可见。
 const SID = 's-viz'
 let dir: string
-let runJournalPath: string
+let runLogPath: string
 
-/** journal 追加一帧（append-only，与引擎写侧同构）+ 推送喂入（写侧落盘提交点推
- *  报告，经 journal-report-router 生产路径路由到本 session 派生视图）。 */
+/** 运行日志追加一帧（append-only，与引擎写侧同构）+ 推送喂入（写侧落盘提交点推
+ *  报告，经 log-report-router 生产路径路由到本 session 派生视图）。 */
 function appendFrame(frame: Record<string, unknown>): void {
-  writeFileSync(runJournalPath, `${JSON.stringify(frame)}\n`, { flag: 'a' })
-  expect(routeJournalReport(SID, {
+  writeFileSync(runLogPath, `${JSON.stringify(frame)}\n`, { flag: 'a' })
+  expect(routeLogReport(SID, {
     domain: 'run',
     fileKey: 'run-1',
-    events: [frame as SubagentJournalEvent],
+    events: [frame as SubagentRunLogEvent],
     sessionId: SID,
     emittedAt: Date.now(),
   })).toBe(true)
@@ -1282,7 +1282,7 @@ function appendFrame(frame: Record<string, unknown>): void {
 function makeRecords() {
   const publish = vi.fn()
   const client = {
-    // [E28 收口] entry 通道退役——journal 是唯一种子（run-1.jsonl，beforeEach 落盘）
+    // [E28 收口] entry 通道退役——运行日志是唯一种子（run-1.jsonl，beforeEach 落盘）
     getEntries: vi.fn(async () => ({ data: { entries: [], leafId: 'e1' } })),
     prompt: vi.fn(async () => undefined),
   }
@@ -1298,7 +1298,7 @@ function makeRecords() {
   return { records, publish, client }
 }
 
-/** 订阅 + 首轮触发（attach 冷读 journal fold + 拉取面对账），返回 workflowUpdate 信号读取器。 */
+/** 订阅 + 首轮触发（attach 冷读运行日志 fold + 拉取面对账），返回 workflowUpdate 信号读取器。 */
 async function setupFirstTurn(records: SessionRecords, client: ReturnType<typeof makeRecords>['client']) {
   const handlers: Array<(sessionId: string) => void> = []
   records.subscribe({ onSessionRegistered: (h) => { handlers.push(h) } })
@@ -1321,9 +1321,9 @@ describe('workflowUpdate 水位 diff 扩两维（U3 坑③盲区修复）', () =
     // [session-store-layout-inversion] 生产同源目录 `<root>/<sid>/workflow/runs/`：
     // 冷读目录（ensureProjection 注入 resolvePiWorkflowRunsDir）必须与 fixture 一致
     //（[E28 收口] workflow2 单文件格式 `<runId>.jsonl`，v:1 信封帧）
-    const runJournalDir = resolvePiWorkflowRunsDir(SID)
-    mkdirSync(runJournalDir, { recursive: true })
-    runJournalPath = join(runJournalDir, 'run-1.jsonl')
+    const runLogDir = resolvePiWorkflowRunsDir(SID)
+    mkdirSync(runLogDir, { recursive: true })
+    runLogPath = join(runLogDir, 'run-1.jsonl')
   })
 
   afterEach(() => {
@@ -1335,7 +1335,7 @@ describe('workflowUpdate 水位 diff 扩两维（U3 坑③盲区修复）', () =
 
   it('step 转态发信号：step.settled 落盘（status 翻转）→ 新增一条 workflowUpdate', async () => {
     writeFileSync(
-      runJournalPath,
+      runLogPath,
       `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1000, runId: 'run-1', mainSessionId: SID, workflowName: 'flow', displayScriptPath: '/flow.js', scriptSource: 'await agent({ description: "r" })', args: {} })}\n` +
       `${JSON.stringify({ v: 1, type: 'step.started', seq: 2, ts: 1100, stepIndex: 0, attempt: 1, name: 'reviewer', inputHash: 'h0', reuse: false })}\n`,
     )
@@ -1351,7 +1351,7 @@ describe('workflowUpdate 水位 diff 扩两维（U3 坑③盲区修复）', () =
 
   it('纯脚本 phase 转态发信号：phase.entered 落盘（零 agent 事件）→ 新增一条 workflowUpdate', async () => {
     writeFileSync(
-      runJournalPath,
+      runLogPath,
       `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1000, runId: 'run-1', mainSessionId: SID, workflowName: 'flow', displayScriptPath: '/flow.js', scriptSource: 'const x = 1', args: {} })}\n`,
     )
     const { records, publish, client } = makeRecords()
@@ -1366,7 +1366,7 @@ describe('workflowUpdate 水位 diff 扩两维（U3 坑③盲区修复）', () =
 
   it('run.logged 不纳入 diff 维度（D4 已接受代价）：追加日志帧不发新信号', async () => {
     writeFileSync(
-      runJournalPath,
+      runLogPath,
       `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1000, runId: 'run-1', mainSessionId: SID, workflowName: 'flow', displayScriptPath: '/flow.js', scriptSource: 'const x = 1', args: {} })}\n`,
     )
     const { records, publish, client } = makeRecords()
@@ -1449,12 +1449,12 @@ describe('SessionRecords workflowUpdate 发射链路 — 信号发出时数据�
     rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   })
 
-  /** workflow2 journal 种子（[E28 收口] entry 通道退役——journal fold 是唯一派生源）。 */
-  function seedGateJournal(runId: string): void {
-    const runJournalDir = resolvePiWorkflowRunsDir('sid-gate')
-    mkdirSync(runJournalDir, { recursive: true })
+  /** workflow run log 种子（[E28 收口] entry 通道退役——运行日志 fold 是唯一派生源）。 */
+  function seedGateRunLog(runId: string): void {
+    const runLogDir = resolvePiWorkflowRunsDir('sid-gate')
+    mkdirSync(runLogDir, { recursive: true })
     writeFileSync(
-      join(runJournalDir, `${runId}.jsonl`),
+      join(runLogDir, `${runId}.jsonl`),
       `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1756000000000, runId, mainSessionId: 'sid-gate', workflowName: 'gate-flow', displayScriptPath: '/gate.js', scriptSource: 'const x = 1', args: {} })}\n`,
     )
   }
@@ -1500,12 +1500,12 @@ describe('SessionRecords workflowUpdate 发射链路 — 信号发出时数据�
     return { records, published, register: () => onRegistered?.('sid-gate') }
   }
 
-  it('journal fold 冷读 → invalidate 对账 → bus 收到 workflowUpdate，且同刻 getWorkflows 返回该 run（found=true）', async () => {
-    seedGateJournal('wf-gate-1')
+  it('运行日志 fold 冷读 → invalidate 对账 → bus 收到 workflowUpdate，且同刻 getWorkflows 返回该 run（found=true）', async () => {
+    seedGateRunLog('wf-gate-1')
     const harness = makeHarness([])
     harness.register()
 
-    // 失效信号（防抖 SCALAR_STATE_DEBOUNCE_MS=300 后拉取对账；派生视图 = journal fold 冷读）
+    // 失效信号（防抖 SCALAR_STATE_DEBOUNCE_MS=300 后拉取对账；派生视图 = 运行日志 fold 冷读）
     harness.records.invalidateRecordEntries('sid-gate', 'subagent-record')
     await vi.advanceTimersByTimeAsync(300)
     await vi.waitFor(() => {

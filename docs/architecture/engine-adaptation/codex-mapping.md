@@ -161,7 +161,7 @@ SessionView：engineId="codex"；sessionId=thread.id；usage=read 面不可得�
 
 ### 6.3 ResumeAnchor.sessionRef 构成建议
 
-`sessionRef = { threadId: string, rolloutPath: string }`。threadId 对应 `thread/resume.params.threadId`（首选通道，v2/thread.rs:332-352 注释：running thread 则 rejoin）；rolloutPath 对应 `thread/resume.params.path`（[UNSTABLE]，非运行 thread 时忽略 threadId、按路径加载；running thread 时作一致性校验）。journalPath 仍按协议通用约定承载宿主 event journal。
+`sessionRef = { threadId: string, rolloutPath: string }`。threadId 对应 `thread/resume.params.threadId`（首选通道，v2/thread.rs:332-352 注释：running thread 则 rejoin）；rolloutPath 对应 `thread/resume.params.path`（[UNSTABLE]，非运行 thread 时忽略 threadId、按路径加载；running thread 时作一致性校验）。runLogPath 仍按协议通用约定承载宿主 event 运行日志。
 
 ## 7. 反向通道映射（5 通道；host/handleReady 已退役——会话锚走 run 应答 handle.data.sessionRef）
 

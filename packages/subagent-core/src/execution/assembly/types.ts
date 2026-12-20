@@ -85,7 +85,7 @@ import type { FailureCause, AgentUsageTotal } from "@zhushanwen/subagent-engine-
 //     turn_end / message_end     ↔ ACP prompt turn 终态（stop_reason + usage）
 //     compaction                 ↔ ACP session/compaction
 //     activity                   ↔ 无 ACP 对应（协议内生活性信号：reducer no-op、
-//                                 不落 journal，仅供无进展守护刷新判活）
+//                                 不落运行日志，仅供无进展守护刷新判活）
 //   本协议以 pi 为语义锚点（D3）——命名不迁移，对照表仅保证未来 AcpEngine 适配器
 //   与跨引擎 trace 映射的翻译成本最低。
 export type {
@@ -446,7 +446,7 @@ export interface SubagentListItem {
    */
   lastTurn?: SubagentLastTurnView;
   /**
-   * [§3.3.6] 取证指针（回合落定附注载体）：事件文件定位 + fold 水位（journal seq 区间
+   * [§3.3.6] 取证指针（回合落定附注载体）：事件文件定位 + fold 水位（运行日志 seq 区间
    * 上界）+ 失联清点标注。undefined = 事件流未接线 / 存量形态。
    */
   evidence?: SubagentListEvidence;
@@ -491,7 +491,7 @@ export interface SubagentLastTurnView {
   failure?: FailureCause;
   /** pi 接管三态（handled = 被接管——引擎未执行）。undefined = 无 disposition 事实。 */
   promptDisposition?: "started" | "queued" | "handled";
-  /** 结果正文摘要（journal 摘要锚同源截断；空串 = 无文本输出）。 */
+  /** 结果正文摘要（运行日志摘要锚同源截断；空串 = 无文本输出）。 */
   result?: string;
   /** 本回合结束时的累计回合数。 */
   turns?: number;
@@ -521,12 +521,12 @@ export interface SubagentLastTurnView {
   // [B4 已删除字段] swept 派生视图随退役删除（同 SubagentListItem.swept 登记理由）。
 }
 
-/** [§3.3.6] list 条目 evidence 取证指针（journal 事件文件 + fold 水位 + 引擎诊断 tee 路径）。 */
+/** [§3.3.6] list 条目 evidence 取证指针（运行日志事件文件 + fold 水位 + 引擎诊断 tee 路径）。 */
 export interface SubagentListEvidence {
-  /** 子代理事件文件绝对路径（journal 落盘事实源——seq 区间读侧的物理定位）。 */
+  /** 子代理事件文件绝对路径（运行日志落盘事实源——seq 区间读侧的物理定位）。 */
   eventsFile?: string;
   /**
-   * fold 水位 = 已接受事件的最高 seq（journal seq 区间 [1, lastSeq] 的上界——
+   * fold 水位 = 已接受事件的最高 seq（运行日志 seq 区间 [1, lastSeq] 的上界——
    * append-only 单流下界恒 1；0 = 空流）。
    */
   lastSeq?: number;
@@ -567,7 +567,7 @@ export interface BgResponse {
    * 通知投递契约回显位（U1 预置的契约声明）。恒值
    * "ledger+at-least-once"：主 agent 在当前 run 结束或有限延迟内收到完成通知，
    * 送达保证为 at-least-once + notifyId 幂等可识别（ledger 词取投递日志
-   * delivery journal 泛化义——unified-delivery §3.3；值语义由 pi 半区投递端口
+   * delivery log 泛化义——unified-delivery §3.3；值语义由 pi 半区投递端口
    * 兑现，unified-delivery 波 2）。
    */
   notifyContract: "ledger+at-least-once";
@@ -697,7 +697,7 @@ export interface SubagentView {
    * 展示维度（永久会话模型 §3.2.1，U2 additive 派生视图）：上一回合为什么停。内存源经
    * recordToSubagent 派生视图；磁盘重建走 v2 条目链（subagent-store-rebuild.ts
    * v2PairToRecord / projectFoldToLight——v2 条目契约不承载 closedReason，停因随
-   * journal fold 事实恢复）；legacy closed（存量 entry）的展示归一由 runtime 侧
+   * 运行日志 fold 事实恢复）；legacy closed（存量 entry）的展示归一由 runtime 侧
    * subagent-status.ts derivedStopReason（deriveClosedDisplay 派生）承接。
    * undefined = 从未收尾 / 旧数据。
    */
@@ -807,7 +807,7 @@ export interface SubagentView {
    * 引擎自描述定位符（U1：EngineHandleData 的持久化消费方子集，引擎无关——
    * sessionRef 整体透传不枚举内部键）。read 降级链①级的数据源（runtime
    * subagent-engine-history）；缺省 = pi（走 JSONL 直读链）。
-   * [引擎 journal 退役] eventsPath 字段删除。
+   * [引擎运行日志退役] eventsPath 字段删除。
    */
   engineHandle?: { sessionRef: Record<string, string> };
   // [modeless 波3·已删除字段] collectMode 快照派生视图随字段消亡删除（读侧丢弃，

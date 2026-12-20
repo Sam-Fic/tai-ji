@@ -4,8 +4,8 @@
 // registry 分发查表；②使用者——①级命中 / 空 turns 判空降级 / outcome-only 派生
 // 视图（①级不可达时的摘要卡）；③引擎路由裁决（engine 缺省 / 原生锚 / 身份域损坏）。
 //
-// 引擎 journal 退役后②级重放用例与 event-journal 写侧用例已删（reducer 语义由
-// SDK journal-replay.test.ts 与 reducer-parity.test.ts 延续覆盖）。
+// 引擎运行日志退役后②级重放用例与引擎事件流水写侧用例已删（reducer 语义由
+// SDK agent-event-reducer.test.ts 与 reducer-parity.test.ts 延续覆盖）。
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

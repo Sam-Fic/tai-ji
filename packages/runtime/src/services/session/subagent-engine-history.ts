@@ -3,14 +3,14 @@
  * （W8 宿主接线，设计 §3.6 宿主侧 / impl-plan §2.8）。
  *
  * [W8 前] 本文件是「core session-view-service 三级降级链」的薄调用（①引擎原生
- * reader ②journal ③outcome-only，①级 = core 内建 zcode sqlite 直读）。
+ * reader ②运行日志 ③outcome-only，①级 = core 内建 zcode sqlite 直读）。
  *
  * [W8 起] runtime 成为协议客户端（D9 反转：runtime 不再 import 引擎实现直读）：
  * 三级发现（TAIJI_AGENT_ENGINE_ROOTS + node 解析 + config.json；engines.json 仅 GUI
  * 派生视图不作发现源）装载 cli descriptor → 按需 spawn 引擎 CLI 调协议 read（idle 复用
  * 5min，回收层 dispose 上界 3s 超时即杀）→ 失败降 outcome-only（降级 warn 留痕；
  * SessionView.source 契约是 GUI 标注数据源，字段透出归 GUI 消费方）。
- * [引擎 journal 退役] 原②级 journal 降级已删，降级链两级：协议 read → outcome-only。
+ * [引擎运行日志退役] 原②级运行日志降级已删，降级链两级：协议 read → outcome-only。
  *
  * 接线形态：runtime 把「协议 read」注册为引擎原生 reader（registerNativeSessionReader，
  * 覆盖 core 内建 zcode reader——仅本进程，pi 扩展宿主进程不受影响），core
@@ -131,7 +131,7 @@ function ensureProtocolEntry(engineId: string): RuntimeEngineEntry | undefined {
  */
 // [池抽象降级 2026-09-13] 协议 EngineHandleData 已删 poolKey 字段；
 // [Batch C-8] 持久化子代理形状的 poolKey 字段同批删除（读侧不再检查非空）；
-// [引擎 journal 退役] eventsPath 字段同批删除。
+// [引擎运行日志退役] eventsPath 字段同批删除。
 function protocolReadTier(engineId: string): (handle: {
   sessionRef: Record<string, string>
 }, dataDir: string) => Promise<SessionView | undefined> {

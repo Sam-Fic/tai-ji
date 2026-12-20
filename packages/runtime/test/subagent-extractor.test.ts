@@ -909,7 +909,7 @@ describe('extractSubagentsFromSessionFile — background sessionFile 回退查�
   // 后缀白名单天然排除；显式断言防未来通配规则回归把事件行当 session 行误读。
   it('[W1] 目录内 *.events 文件族被结构性忽略（匹配不命中事件文件；纯 .events 目录 → null）', () => {
     // 共存形态：jsonl 与 .events 同目录（子代理目录与本目录同 cwd 树相邻）——匹配只落 jsonl
-    writeFileSync(join(mockSubagentDir.dir, 'sa-9.events'), '{"type":"record-journal","id":"sa-9"}\n')
+    writeFileSync(join(mockSubagentDir.dir, 'sa-9.events'), '{"type":"record-run-log","id":"sa-9"}\n')
     const subagentJsonl = join(mockSubagentDir.dir, '2026-07-12T17-09-01-293Z_019f574d-c0ed.jsonl')
     writeFileSync(subagentJsonl, JSON.stringify({ type: 'session', id: 'sub-1', cwd: '/proj', timestamp: '2026-07-12T17:09:01Z' }) + '\n')
     const sessionFile = join(tempDir, 'events-coexist.jsonl')

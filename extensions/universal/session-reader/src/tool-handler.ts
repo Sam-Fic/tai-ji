@@ -63,9 +63,9 @@ import {
   listRecordManifests,
   type RecordManifest,
 } from './discovery/subagents.js'
-import { readRunSnapshot, resolveWorkflows, isWorkflow2JournalPath, resolveWorkflow2Runs, workflow2RunsDirOf } from './discovery/workflows.js'
+import { readRunSnapshot, resolveWorkflows, isWorkflow2RunLogPath, resolveWorkflow2Runs, workflow2RunsDirOf } from './discovery/workflows.js'
 import { parseSessionFile, type ParseResult } from '@zhushanwen/session-core'
-import { parseRunSnapshot, parseWorkflow2JournalStream, renderWorkflowOverview, type WorkflowOverview } from './core/workflow.js'
+import { parseRunSnapshot, parseWorkflow2RunLogStream, renderWorkflowOverview, type WorkflowOverview } from './core/workflow.js'
 import { buildTreeView } from './core/tree.js'
 import { segmentTurns } from './core/turns.js'
 import { renderOutline, renderExpand, renderDetail, type OutlineOptions } from './core/render.js'
@@ -1166,12 +1166,12 @@ async function renderSingleWorkflowRun(
     contentParts: string[]
   },
 ): Promise<void> {
-  // [D16③] 概览链换源分流：① workflow2 journal（`<runId>.jsonl`，B11④）→ 直读流经
-  // parseWorkflow2JournalStream 概览（三态 status；step.settled.sessionFile 保跳转指针）；
+  // [D16③] 概览链换源分流：① workflow run log（`<runId>.jsonl`，B11④）→ 直读流经
+  // parseWorkflow2RunLogStream 概览（三态 status；step.settled.sessionFile 保跳转指针）；
   // ② 旧 `.record.jsonl`（裁决 2=A 一刀切）→ 显式报不兼容（不解析不静默）；③ 其余
   // stateFile（v1 快照档空串 / 旧指针档 link path）走原快照链。
-  if (isWorkflow2JournalPath(wf.stateFile)) {
-    await renderRunFromWorkflow2Journal(wf, ctx)
+  if (isWorkflow2RunLogPath(wf.stateFile)) {
+    await renderRunFromWorkflow2RunLog(wf, ctx)
     return
   }
   if (wf.stateFile.endsWith('.record.jsonl')) {
@@ -1200,8 +1200,8 @@ async function renderSingleWorkflowRun(
   ctx.contentParts.push(renderWorkflowOverview(overview))
 }
 
-/** [renderSingleWorkflowRun 拆分] workflow2 journal 直读档（读失败 → 空流解析，running 兜底不 skipped）。 */
-async function renderRunFromWorkflow2Journal(
+/** [renderSingleWorkflowRun 拆分] workflow run log 直读档（读失败 → 空流解析，running 兜底不 skipped）。 */
+async function renderRunFromWorkflow2RunLog(
   wf: WorkflowRef,
   ctx: {
     runs: WorkflowOverview[]
@@ -1216,7 +1216,7 @@ async function renderRunFromWorkflow2Journal(
   } catch {
     content = undefined // 流被清理/不可读 → 空流解析（running 兜底，不 skipped）
   }
-  const overview = parseWorkflow2JournalStream(content, wf.runId, wf.stateFile)
+  const overview = parseWorkflow2RunLogStream(content, wf.runId, wf.stateFile)
   ctx.runs.push(overview)
   ctx.runIds.push(wf.runId)
   ctx.contentParts.push(renderWorkflowOverview(overview))
@@ -1262,7 +1262,7 @@ async function doWorkflow(
     // resolveSessionId 保证（kind==='ok' 前已 existsSync/扫描校验）。
     const sessionIdToPath = new Map<string, string>([[resolved.sessionId, resolved.fileName]])
     const pathToRef = new Map<string, SessionRef>()
-    // [B11④] workflow2 journal 发现（`<runId>.jsonl` 直扫）∪ 旧注册条目通道，runId 去重
+    // [B11④] workflow run log 发现（`<runId>.jsonl` 直扫）∪ 旧注册条目通道，runId 去重
     // （workflow2 优先）；旧格式（仅存 .record.jsonl）不进发现链——按 runId 显式查询时
     // 走 ⑤ 的 legacy 显式报不兼容分支。
     const wf2Runs = await resolveWorkflow2Runs(workflow2RunsDirOf(agentDir, resolved.sessionId), pathToRef)

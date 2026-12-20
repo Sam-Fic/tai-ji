@@ -1,9 +1,9 @@
 /**
- * L2 步骤详情内容构建（纯函数；从 journal 折叠视图读，零 pi 依赖，可单测）。
+ * L2 步骤详情内容构建（纯函数；从运行日志折叠视图读，零 pi 依赖，可单测）。
  *
  * api.md L2 契约：完整步骤事实（状态、模型、时长、tokens、错误、脱敏结果摘要、
- * memberSubagentId/sessionFile）与滚动详情。全部字段只取 journal 可证事实：
- * 不虚构 prompt、不重建 toolCalls 大数组（I8：journal 从不保存）、无 Budget。
+ * memberSubagentId/sessionFile）与滚动详情。全部字段只取运行日志可证事实：
+ * 不虚构 prompt、不重建 toolCalls 大数组（I8：运行日志从不保存）、无 Budget。
  *
  * 单一数据源：buildStepDetailLines 同时供渲染与行数统计（detailLineCount 用
  * 探测宽度调用同一构建器，不复制第二份内容逻辑）。
@@ -178,7 +178,7 @@ function detailMemberLines(
  * 构建 L2 右侧详情完整内容行（渲染与行数统计同源）。
  *
  * memberSnapshot = 组件在进入 L2 时按 sessionFile 一次性事实读的结果
- * （不周期重读成员文件；journal 步骤事实仍由提交事件推进）。
+ * （不周期重读成员文件；运行日志步骤事实仍由提交事件推进）。
  *
  * 结构：渲染段各自具名 helper（header / error / result / member），本函数只做
  * 宽度规整 + 段顺序拼接。

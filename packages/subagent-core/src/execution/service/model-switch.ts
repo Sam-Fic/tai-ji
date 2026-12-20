@@ -155,7 +155,7 @@ readonly markModelOverride: (record: SubagentState, override: ModelOverride) => 
    * workflow run 活跃检查（步骤①附加校验——running fail-fast，dmg-r2-2）：running
    * 是确定性可判条件，必须在零转发零写的本步骤拒绝——写门 run_already_running 只作
    * ①③ 间竞态兜底（拖到步骤③报 rejected 时成员已转发、内存覆盖已写，应答与副作用
-   * 矛盾且 journal 未写、重启后覆盖丢失）。生产实装 = run 事件流 fold running 判定
+   * 矛盾且运行日志未写、重启后覆盖丢失）。生产实装 = run 事件流 fold running 判定
    * （与 assertRunNotTerminal 同源同点）；`void | Promise<void>`：判定经 run 事件流
    * 扫描（磁盘 IO），编排 await 它——异步校验仍在全部写入前完成（步骤①语义不变），
    * 抛错走 catch 转 error 应答。
@@ -164,8 +164,8 @@ readonly markModelOverride: (record: SubagentState, override: ModelOverride) => 
   /** run 级已受理成员 runId 全量清单（全量切走的转发，§7.4——不做宿主侧存活预判）。 */
   readonly listAcceptedMemberRunIds: (runId: string) => string[];
   /**
-   * run 级覆盖意图持久化（U4a journal 覆盖事件——run 事件流是唯一合法持久化写入
-   * 形态）。U4b 接线为真实通道（journal append）。`void | Promise<void>`：编排
+   * run 级覆盖意图持久化（U4a 运行日志覆盖事件——run 事件流是唯一合法持久化写入
+   * 形态）。U4b 接线为真实通道（运行日志 append）。`void | Promise<void>`：编排
    * await 该结果——持久化失败 reject 上抛转报错应答（§7.5 覆盖持久化行「报错应答；
    * 内存覆盖仍生效」——内存写先于本调用，reject 不回滚内存表）。
    */

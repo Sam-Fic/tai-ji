@@ -10,7 +10,7 @@
  *   4. extension-ui 路由到 server（注册超时）
  *   5. subagent/workflow 子代理失效信号（W18 D4：entry_appended 主信号 + bg-notify/
  *      workflow-result/tool-call-end 兜底信号 → onRecordEntriesInvalidated——事件直写
- *      退役，数据写路径唯一 = journal 派生视图重算（sessionService 派生缓存是派生视图快照镜像））
+ *      退役，数据写路径唯一 = 运行日志派生视图重算（sessionService 派生缓存是派生视图快照镜像））
  *
  * 持有的可变态（从 event-adapter 迁来）：
  *   - currentMessageId（message_start 设置，file_changes 挂载目标）
@@ -42,7 +42,7 @@ import type { ServerMessage, ServerMessageType } from '@taiji/shared'
 import type { FileChange } from '@taiji/shared'
 import { SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES } from '@taiji/shared'
 // subagent-record 词表单源 core（与 subagent-extractor/event-adapter 同源消费；
-// workflow-子代理词表随 E28 读臂拆除退役，失效链只剩 subagent 域 + journal 收敛边沿）
+// workflow-子代理词表随 E28 读臂拆除退役，失效链只剩 subagent 域 + 运行日志收敛边沿）
 import { SUBAGENT_RECORD_CUSTOM_TYPE } from '@zhushanwen/subagent-core'
 // [chat-flow-consistency D1] occupancy turn 维声明式状态机基建（ADR-0152 第 5 条承接）
 import { defineStateMachine } from '@zhushanwen/state-machine'
@@ -557,17 +557,17 @@ export interface EventInterpreterOptions {
    */
   onRecordReconcile?: (sessionId: string) => void
   /**
-   * [B11① 尾帧收敛边沿] workflow 域 journal 事件源核对回调：workflow-result 通知到达
-   * 与 workflow 工具 tool-call-end 边沿触发（组合根注入 sessionService.reconcileWorkflowJournal）。
+   * [B11① 尾帧收敛边沿] workflow 域运行日志事件源核对回调：workflow-result 通知到达
+   * 与 workflow 工具 tool-call-end 边沿触发（组合根注入 sessionService.reconcileWorkflowRunLog）。
    *
    * 为什么需要：run 域事件源（workflow/runs/<runId>.jsonl）只经推送喂入/查询核对两路更新，
-   * 而尾帧推送丢失（journal-reporter 半路断包）后投影可能停在缺尾帧的最近一致态——
-   * workflow-result 通知（终局通知到前端）与 workflow 工具结束是「journal 已有新帧」的
+   * 而尾帧推送丢失（log-reporter 半路断包）后投影可能停在缺尾帧的最近一致态——
+   * workflow-result 通知（终局通知到前端）与 workflow 工具结束是「运行日志已有新帧」的
    * 确定性事实边沿，此刻触发一次 reconcileEventSources() 双向对账即收敛（事件驱动拉取，
    * 非定时器非推送补偿——ADR-0122 白名单「事件驱动的对账」）。fire-and-forget：同步读盘
    * 在回调内完成，失败只 warn 不阻塞 interpret 批次。
    */
-  onWorkflowJournalReconcile?: (sessionId: string) => void
+  onWorkflowRunLogReconcile?: (sessionId: string) => void
   /**
    * 成功 compaction 后触发（归因降噪 2026-09-19；组合根注入 GenStatsService.markContextRewritten）。
    *
@@ -578,7 +578,7 @@ export interface EventInterpreterOptions {
   /**
    * W18（data-source-governance P3.1）：自描述子代理 entry 到达 → subagent/workflow/plan
    * 派生缓存失效。组合根注入 sessionService.invalidateRecordEntries——markDirty + 防抖
-   * get_entries(since) 增量重新拉取。数据写路径唯一 = journal 派生视图重算（[W1 / D6] applyEntryBatch
+   * get_entries(since) 增量重新拉取。数据写路径唯一 = 运行日志派生视图重算（[W1 / D6] applyEntryBatch
    * 双源单点合并，session-records.ts 模块头「数据写路径唯一」同口径；派生 Map 是派生视图
    * 合并快照的镜像——syncCacheFromProjection），事件 payload 永不直写缓存
    * （ReplicatedState「事件只做失效」不变量；W12-W18 过渡态例外至此撤销）。
@@ -965,7 +965,7 @@ export class EventInterpreter {
         return true
       case 'record-entry-appended':
         // W18：自描述子代理 entry 到达 → 派生缓存失效（sessionService 防抖增量重新拉取）。
-        // 事件 payload 不进数据缓存——数据写路径唯一 = journal 派生视图重算（[W1 / D6]，
+        // 事件 payload 不进数据缓存——数据写路径唯一 = 运行日志派生视图重算（[W1 / D6]，
         // 上方 onRecordEntriesInvalidated JSDoc 同口径）。
         this.opts.onRecordEntriesInvalidated?.(this.sessionId, ev.customType)
         return true
@@ -1339,14 +1339,14 @@ export class EventInterpreter {
       this.opts.onRecordEntriesInvalidated?.(this.sessionId, SUBAGENT_RECORD_CUSTOM_TYPE)
     }
     if (WORKFLOW_TOOL_NAMES.has(toolName)) {
-      // [B11① 尾帧收敛边沿] workflow 工具结束（发起/status/abort/resume 回执）= journal
+      // [B11① 尾帧收敛边沿] workflow 工具结束（发起/status/abort/resume 回执）= 运行日志
       // 可能有新帧的事实边沿——核对一次事件源（同 handleWorkflowResult 收敛语义）。
       // （workflow-子代理条目失效信号已随 E28 读臂拆除退役——workflow2 不写主会话条目。）
       try {
-        this.opts.onWorkflowJournalReconcile?.(this.sessionId)
+        this.opts.onWorkflowRunLogReconcile?.(this.sessionId)
       } catch (err) {
         // best-effort 收敛边沿：单次核对失败不阻断事件主链（下一条边沿/拉取面照常收敛）
-        console.warn(`[event-interpreter] workflow journal reconcile failed: ${err instanceof Error ? err.message : String(err)}`)
+        console.warn(`[event-interpreter] workflow run log reconcile failed: ${err instanceof Error ? err.message : String(err)}`)
       }
     }
   }
@@ -1492,13 +1492,13 @@ export class EventInterpreter {
   private handleWorkflowResult(msg: ServerMessage): void {
     const payload = msg.payload as { customType?: string } | undefined
     if (payload?.customType !== WORKFLOW_RESULT_CUSTOM_TYPE) return
-    // [B11① 尾帧收敛边沿] 终局通知到达 = journal 已有终局帧的确定性事实——核对一次
+    // [B11① 尾帧收敛边沿] 终局通知到达 = 运行日志已有终局帧的确定性事实——核对一次
     // 事件源（推送尾帧丢失时由此收敛，不等下一轮查询）。
     try {
-      this.opts.onWorkflowJournalReconcile?.(this.sessionId)
+      this.opts.onWorkflowRunLogReconcile?.(this.sessionId)
     } catch (err) {
       // best-effort 收敛边沿：单次核对失败不阻断事件主链（下一条边沿/拉取面照常收敛）
-      console.warn(`[event-interpreter] workflow journal reconcile failed: ${err instanceof Error ? err.message : String(err)}`)
+      console.warn(`[event-interpreter] workflow run log reconcile failed: ${err instanceof Error ? err.message : String(err)}`)
     }
   }
 

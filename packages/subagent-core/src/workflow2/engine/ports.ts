@@ -80,16 +80,16 @@ export interface Workflow2EnginePorts { // oe-exempt:20261212:framework:引擎�
 	findRunningMembers?(input: { runId: string; members: string[] }): Promise<string[]>;
 
 	/**
-	 * journal 提交事件端口（E30 唯一提交事件口，无轮询/无文件 watcher 的数据通道）：
+	 * 运行日志提交事件端口（E30 唯一提交事件口，无轮询/无文件 watcher 的数据通道）：
 	 * 引擎只在 writer.append 成功且 applyEvent 更新内存视图后调用，覆盖首帧 run.created、
-	 * 活跃 appendAndSync 与非活跃 editJournal（resume 临界区同形提交点一并覆盖）；订阅方
+	 * 活跃 appendAndSync 与非活跃 editRunLog（resume 临界区同形提交点一并覆盖）；订阅方
 	 * 时序 = 先订阅目标 run → 再 engine.statusView 事实读 → 订阅与读取之间到达的事件按
 	 * event.seq 排队去重（取 seq 较新的 view）。订阅器异常仅记日志，不反向改变执行。
 	 */
-	onJournalEvent?(input: {
+	onRunLogEvent?(input: {
 		mainSessionId: string;
 		runId: string;
-		journalPath: string;
+		runLogPath: string;
 		event: WorkflowRunEvent;
 		view: WorkflowRunViewAlias;
 	}): void;
@@ -110,7 +110,7 @@ export type RunSummaryRow = {
 	scriptOutcomeTag?: string;
 	elapsedMs: number;
 	usage: { input: number; output: number; totalTokens: number };
-	journalPath: string;
+	runLogPath: string;
 }
 
 /** status（带 runId）的步骤明细行（api.md：stepIndex / status / name / model / duration / tokens / error）。 */

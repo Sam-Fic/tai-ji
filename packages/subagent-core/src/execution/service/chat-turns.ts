@@ -272,7 +272,7 @@ export class ChatTurns {
    *   - 流式 delta 经 run 作用域反向通道回流（runId 键 ctx.stream）；[H1 U6] 回合
    *     相位帧反向通道与 subagentId 键路由已随 chat 域相位机退役，
    *     中段刷新 = run 事件通道既有事件、settle 交棒 = run 应答驱动；
-   *   - chat 域不接 event journal（pi 子代理 session JSONL 即原生数据源——journal
+   *   - chat 域不接 event 运行日志（pi 子代理 session JSONL 即原生数据源——运行日志
    *     接线仅 workflow 域 SAR 与非 pi 引擎路径）。
    *
    * [H1 U2 / D6 泛化] 本方法是 pi 引擎 background 派发的共享主干（one-shot 与
@@ -384,7 +384,7 @@ export class ChatTurns {
    * [H2 Gate B 修复] live reducer 喂入（runWorkflowEngineTask observedEvent 同款）：
    * W3 删 inproc pi 引擎时，原 engines/pi/session-runner.ts agentEvent 出口的
    * updateFromEvent(子代理, event) 一并消失——chat 回合（Continuation）与 tool
-   * one-shot 在 live 通路零喂入，record.turns/totalTokens 恒 0（journal-replay /
+   * one-shot 在 live 通路零喂入，record.turns/totalTokens 恒 0（agent-event-reducer /
    * session-view-service 重放路径反而保真，live ≡ replay 契约被破坏）。此处恢复：
    * reducer 与重放路径同源（C5 守护），事件序 = 引擎协议事件序，message_end(usage)
    * 携带 token 增量。Continuation 回合之间共用同一子代理实例（continuationFor 绑定），
@@ -882,7 +882,7 @@ export class ChatTurns {
   ): Promise<void> {
     // [§1.4 (a)] 回合结束收尾的「句柄就绪」现读判定：pi 绑定可用 → 条目写落进当前权威
     // session（正常路径完成写）；作废（会话替换窗）/ 未注入 → null（下方 FinalizeDeps.pi
-    // 走可选链跳过 pi 写，磁盘 journal/manifest 面不受影响）。headless / 纯内存测试
+    // 走可选链跳过 pi 写，磁盘运行日志/manifest 面不受影响）。headless / 纯内存测试
     // 形态恒返回 null，零等待。
     const roundFinalPi = this.deps.waitForPiReady(
       `turn final to idle (record=${record.id}, outcome=${outcome.kind})`,

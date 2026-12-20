@@ -229,7 +229,7 @@ export interface Subagent {
    * `running && resumable===true → idle` 承接，two-state-convergence D5）。
    *
    * 来源（W1 后双形态终态）：v2 subagent-settled 终态条目一次性写全文（终局写点 =
-   * core settleViaJournal → toSettledEntryData，事件文件只存摘要锚、本字段是全文
+   * core settleViaRunLog → toSettledEntryData，事件文件只存摘要锚、本字段是全文
    * 唯一落点）；存量 v1 快照条目兼容读同名字段（W16 写点 reportSessionTransition
    * 回合结束迁移已停写，留 D7 兼容层）。回合结束迁移写点对空文本回合写占位（本回合正文 /
    * 错误兜底文本 / "(no output this round)" / "(empty)"）。首回合未完成前恒 undefined。
@@ -331,7 +331,7 @@ export interface Subagent {
    * 引擎自描述定位符（非 pi 引擎的历史详情读取键，读侧检查语义见 runtime
    * subagent-engine-history 的 SubagentEngineHandle）。sessionRef 为引擎自定义键值
    * （zcode = { sessionId, dbPath }），整体透传不枚举内部键。缺省 = pi（走 JSONL
-   * 直读链）。[引擎 journal 退役] eventsPath 字段删除（wire 旧值读侧忽略）。
+   * 直读链）。[引擎运行日志退役] eventsPath 字段删除（wire 旧值读侧忽略）。
    */
   engineHandle?: { sessionRef: Record<string, string> }
   /**
@@ -375,13 +375,13 @@ export interface SubagentLastTurn {
    */
   promptDisposition?: 'started' | 'queued' | 'handled'
   /**
-   * 结果正文摘要（本回合产出文本，journal 摘要锚同源截断形态）。空串 = 无文本输出
+   * 结果正文摘要（本回合产出文本，运行日志摘要锚同源截断形态）。空串 = 无文本输出
    * （纯工具调用收尾，非异常不告警——§3.3.3 空正文语义）。
    */
   result?: string
   /** 本回合结束时的累计回合数。 */
   turns?: number
-  /** 回合落定 usage 快照（最终尝试值——失败尝试 usage 经 journal auto_retry 帧可查）。 */
+  /** 回合落定 usage 快照（最终尝试值——失败尝试 usage 经运行日志 auto_retry 帧可查）。 */
   usage?: AgentUsageTotal
   /** 重试尝试计数（auto_retry_start 帧数，§3.3.1 P5 统计规则；无重试 = 0/undefined）。 */
   retryAttempts?: number

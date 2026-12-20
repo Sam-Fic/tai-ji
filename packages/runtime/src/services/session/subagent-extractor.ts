@@ -27,7 +27,7 @@
  * - 移除 sync 模式分支（新版只有 background）
  * - 旧 session JSONL（startParam 无 slug）slug 兜底空串
  *
- * 2026-08-25 P5：分协议历史读取链（record.engine 路由 + ①reader ②journal ③outcome
+ * 2026-08-25 P5：分协议历史读取链（record.engine 路由 + ①reader ②运行日志 ③outcome
  * 三级降级）独立到 ./subagent-engine-history.ts——本文件保持纯 entry 扫描器职责。
  *
  * 2026-09-02 dual-track-convergence D1：engineHandle 检查收敛到 core
@@ -143,7 +143,7 @@ function isPlainRecord(v: unknown): v is Record<string, unknown> {
  * guard 各自演进，收敛取本侧的严格语义——sessionRef 含非 string 值整体拒绝）：
  * - sessionRef 非 plain object 或含非 string 值 → 整个字段不映射；键不枚举整体透传
  * [Batch C-8] poolKey 检查删除（检查已收敛 core parseEngineHandle；字段退役）
- * [引擎 journal 退役] eventsPath 字段同批退役（旧记录多余键结构化忽略）
+ * [引擎运行日志退役] eventsPath 字段同批退役（旧记录多余键结构化忽略）
  */
 
 /** JSONL 中的 message entry 结构（简化） */

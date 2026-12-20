@@ -17,7 +17,7 @@ import { writeFileSync, readFileSync, existsSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   registerTsHook, importEngine, createEngineRig, makeFakePorts, deferred,
-  journalPathOf, readEvents, waitForEvent, waitForView,
+  runLogPathOf, readEvents, waitForEvent, waitForView,
   writeWorkflowScript, obs, fact, finish,
 } from './b37-lib.mjs'
 
@@ -77,7 +77,7 @@ return { a: a.value, b: b.value, c: c.value };
 
   // ── 发起：s0/s1 落定，s2 在途 ──────────────────────────────────────────────────
   const run = await engine.startRun({ mainSessionId: rig.mainSessionId, scriptPath, args: { topic: 'resume' } })
-  const jp = journalPathOf(rig, run.runId)
+  const jp = runLogPathOf(rig, run.runId)
   const frontierStarted = await waitForEvent(jp, (e) => e.type === 'step.started' && e.stepIndex === 2, 30000)
   if (!frontierStarted) throw new Error('frontier step.started(2) never appeared')
   fact('runId', run.runId)
@@ -99,7 +99,7 @@ return { a: a.value, b: b.value, c: c.value };
     rejected = String(err && err.code)
   }
   obs('b4_reject_args_mismatch', rejected === 'args_mismatch', rejected)
-  obs('b4_args_zero_write', readFileSync(jp, 'utf8') === bytesAtInterrupt, 'journal bytes unchanged')
+  obs('b4_args_zero_write', readFileSync(jp, 'utf8') === bytesAtInterrupt, 'run log bytes unchanged')
 
   // ② 未知模型（目录校验 fail-closed）
   rejected = 'no-throw'
@@ -109,7 +109,7 @@ return { a: a.value, b: b.value, c: c.value };
     rejected = String(err && err.code)
   }
   obs('b4_reject_unknown_model', rejected === 'model_not_available', rejected)
-  obs('b4_model_zero_write', readFileSync(jp, 'utf8') === bytesAtInterrupt, 'journal bytes unchanged')
+  obs('b4_model_zero_write', readFileSync(jp, 'utf8') === bytesAtInterrupt, 'run log bytes unchanged')
 
   // ── 原地改写并删空磁盘原脚本与导出（跨升级外部世界全变）───────────────────────────
   writeFileSync(scriptPath, `/* @pi-meta
@@ -175,7 +175,7 @@ module.exports.execute = gone.missingFn;
     rejected = String(err && err.code)
   }
   obs('b4_reject_already_terminal', rejected === 'already_terminal', rejected)
-  obs('b4_terminal_zero_write', readFileSync(jp, 'utf8') === bytesAtTerminal, 'journal bytes unchanged')
+  obs('b4_terminal_zero_write', readFileSync(jp, 'utf8') === bytesAtTerminal, 'run log bytes unchanged')
 
   rig.cleanup()
   process.stdout.write('B4_PASS\n')

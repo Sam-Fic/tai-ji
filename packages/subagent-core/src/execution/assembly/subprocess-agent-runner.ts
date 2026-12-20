@@ -2,7 +2,7 @@
 //
 // [H2 W4] SAR 壳归位（设计 subagent-workflow-record-unification.md §5 W4）：
 // run() 掏空为纯转调 SubagentService.executeWorkflowAgent——编排权（路由/预检/
-// journal/守护/spawned-children/池）彻底归 service 单点（W2 executeWorkflowAgent
+// 运行日志/守护/spawned-children/池）彻底归 service 单点（W2 executeWorkflowAgent
 // 八步迁移承接），本类不再自持任何编排。历史形态（Wave 4 委托重写 → P4 路由 →
 // M3 no-progress 守护落点）随本次掏空退役，行为守护由 workflow-agent-dispatch
 // 测试族（service 落点）承接。

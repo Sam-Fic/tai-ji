@@ -50,8 +50,8 @@ process.env.TAIJI_AGENT_DATA_DIR = dataDir
 const wf2 = join(repo, 'packages', 'subagent-core', 'src', 'workflow2')
 const { generateWorkflowRunId } = await import(join(wf2, 'domain', 'ids.ts'))
 const { reduce } = await import(join(wf2, 'domain', 'reduce.ts'))
-const { JournalCorruptedError, LegacyFormatError } = await import(join(wf2, 'domain', 'types.ts'))
-const { JournalWriter, readJournalEvents, workflowRunJournalPath, RESULT_SPILL_THRESHOLD_BYTES } = await import(join(wf2, 'storage', 'journal-store.ts'))
+const { RunLogCorruptedError, LegacyFormatError } = await import(join(wf2, 'domain', 'types.ts'))
+const { RunLogWriter, readRunLogEvents, workflowRunLogPath, RESULT_SPILL_THRESHOLD_BYTES } = await import(join(wf2, 'storage', 'run-log-store.ts'))
 const { runArtifactsDir } = await import(join(wf2, 'storage', 'spill.ts'))
 const { assertNotLegacyRunOnly, listNewFormatRunIds } = await import(join(wf2, 'storage', 'legacy-guard.ts'))
 const { Workflow2Engine, Workflow2Error } = await import(join(wf2, 'engine', 'engine.ts'))
@@ -59,7 +59,7 @@ const { Workflow2Engine, Workflow2Error } = await import(join(wf2, 'engine', 'en
 const SID = 'probe-b2-session'
 const RUNS_DIR = join(dataDir, 'ext-sessions', SID, 'workflow', 'runs')
 const ARTIFACTS_DIR = join(dataDir, 'ext-sessions', SID, 'artifacts')
-const journalPathOf = (runId) => workflowRunJournalPath(SID, runId, dataDir)
+const runLogPathOf = (runId) => workflowRunLogPath(SID, runId, dataDir)
 
 // ── 断言记账与诊断 ───────────────────────────────────────────────────────────
 const results = []
@@ -93,7 +93,7 @@ async function waitFor(label, cond, { timeoutMs = 30000, intervalMs = 20 } = {})
   }
 }
 
-/** 逐行解析 journal（断言用；行尾 \n 收尾，最后一空段跳过）。 */
+/** 逐行解析运行日志（断言用；行尾 \n 收尾，最后一空段跳过）。 */
 function parseLines(path) {
   return readFileSync(path, 'utf8').split('\n').filter((l) => l.trim() !== '').map((l) => JSON.parse(l))
 }
@@ -118,7 +118,7 @@ function makeEngine(dispatchByName) {
 }
 
 function errCodeOf(err) {
-  return err instanceof Workflow2Error ? err.code : err instanceof LegacyFormatError ? err.code : err instanceof JournalCorruptedError ? err.code : `(${err?.constructor?.name})`
+  return err instanceof Workflow2Error ? err.code : err instanceof LegacyFormatError ? err.code : err instanceof RunLogCorruptedError ? err.code : `(${err?.constructor?.name})`
 }
 
 async function writeScript(name, body) {
@@ -137,18 +137,18 @@ ${body}
 
 // ── 路径护栏：公式目录在隔离区内，env 通道与显式 dataDir 同源 ─────────────────
 {
-  const probe = journalPathOf(generateWorkflowRunId())
+  const probe = runLogPathOf(generateWorkflowRunId())
   const envRunsDir = join(probe, '..')
   obs('b2.rig.path-guard',
     probe.startsWith(rig) && resolve(envRunsDir) === resolve(RUNS_DIR) && runArtifactsDir(SID, dataDir) === ARTIFACTS_DIR,
-    `journal=${probe} artifacts=${runArtifactsDir(SID, dataDir)} (shared 公式，无硬编码绝对路径)`)
+    `运行日志=${probe} artifacts=${runArtifactsDir(SID, dataDir)} (shared 公式，无硬编码绝对路径)`)
 }
 
 // ═══ 场景 ①：EOF 物理无换行撕裂尾 → 截断自愈 + 正常续写 ═════════════════════
 {
   const runId = generateWorkflowRunId()
-  const path = journalPathOf(runId)
-  const writer = new JournalWriter(path, 1)
+  const path = runLogPathOf(runId)
+  const writer = new RunLogWriter(path, 1)
   await writer.append({ type: 'run.created', runId, mainSessionId: SID, workflowName: 'b2-eof', displayScriptPath: '/d/eof.js', scriptSource: 'log(1);', args: {} })
   await writer.append({ type: 'phase.entered', occurrenceIndex: 0, phase: 'main' })
   await writer.append({ type: 'step.started', stepIndex: 0, attempt: 1, name: 's0', phaseOccurrenceIndex: 0, inputHash: 'h0', reuse: false })
@@ -165,7 +165,7 @@ ${body}
     `appended ${readFileSync(path).length - intactBytes.length} torn bytes without trailing newline`)
 
   // 读：截断自愈（完整前缀零损失）
-  const healed = readJournalEvents(path)
+  const healed = readRunLogEvents(path)
   const healedBytes = readFileSync(path)
   obs('b2.eof.heal-prefix', healed.length === 5 && healed[4].type === 'run.interrupted' && healed.every((e, i) => e.seq === i + 1),
     `healed events=${healed.length} last=${healed[4]?.type}#${healed[4]?.seq}`)
@@ -173,11 +173,11 @@ ${body}
     `file restored to intact prefix (${healedBytes.length} bytes, ends with \\n)`)
 
   // 续写：新 writer 从自愈后水位接续
-  const writer2 = new JournalWriter(path, healed.length + 1)
+  const writer2 = new RunLogWriter(path, healed.length + 1)
   await writer2.append({ type: 'run.resumed', host: 'pid-8', replayCount: 1, redispatchCount: 0 })
   await writer2.append({ type: 'run.settled', outcome: 'done' })
   await writer2.flush()
-  const after = readJournalEvents(path)
+  const after = readRunLogEvents(path)
   const raw = readFileSync(path, 'utf8')
   obs('b2.eof.continue-write', after.length === 7 && after[5].type === 'run.resumed' && after[6].type === 'run.settled' && after[6].seq === 7 && raw.endsWith('\n'),
     `7 events seq 1..7; tail=${after[6]?.type}#${after[6]?.seq}; file ends with \\n`)
@@ -189,14 +189,14 @@ ${body}
 // ═══ 场景 ②：中段损坏行 / seq 断档 → 硬拒续跑、零写入、interrupted 无损 ═══════
 {
   const runId = generateWorkflowRunId()
-  const path = journalPathOf(runId)
-  const writer = new JournalWriter(path, 1)
+  const path = runLogPathOf(runId)
+  const writer = new RunLogWriter(path, 1)
   await writer.append({ type: 'run.created', runId, mainSessionId: SID, workflowName: 'b2-mid', displayScriptPath: '/d/mid.js', scriptSource: 'log(1);', args: {} })
   await writer.append({ type: 'step.started', stepIndex: 0, attempt: 1, name: 's0', inputHash: 'h0', reuse: false })
   await writer.append({ type: 'run.interrupted', cause: 'shutdown', reason: 'paused mid-run' })
   await writer.flush()
   const intact = readFileSync(path)
-  const intactEvents = readJournalEvents(path)
+  const intactEvents = readRunLogEvents(path)
   const intactView = reduce(intactEvents)
   obs('b2.mid.setup-interrupted', intactView.lifecycle === 'interrupted' && intactView.steps.get(0)?.status === 'running',
     `fold of intact prefix: lifecycle=${intactView.lifecycle} step0=${intactView.steps.get(0)?.status} (this state must survive rejections losslessly)`)
@@ -207,8 +207,8 @@ ${body}
   writeFileSync(path, lines.join('\n'), 'utf8')
   const corrupted = readFileSync(path)
   let midReadError = ''
-  try { readJournalEvents(path) } catch (err) { midReadError = errCodeOf(err) }
-  obs('b2.mid.reject-read', midReadError === 'stream_corrupted', `readJournalEvents → ${midReadError || 'NO THROW'}`)
+  try { readRunLogEvents(path) } catch (err) { midReadError = errCodeOf(err) }
+  obs('b2.mid.reject-read', midReadError === 'stream_corrupted', `readRunLogEvents → ${midReadError || 'NO THROW'}`)
   obs('b2.mid.zero-write-read', readFileSync(path).equals(corrupted), 'reader left the corrupted file byte-identical (zero writes)')
 
   let midResumeError = ''
@@ -223,7 +223,7 @@ ${body}
   appendFileSync(path, `${gapLine}\n`, { encoding: 'utf8' })
   const gapped = readFileSync(path)
   let gapReadError = ''
-  try { readJournalEvents(path) } catch (err) { gapReadError = errCodeOf(err) }
+  try { readRunLogEvents(path) } catch (err) { gapReadError = errCodeOf(err) }
   let gapResumeError = ''
   try { await makeEngine().engine.resumeRun({ mainSessionId: SID, runId }) } catch (err) { gapResumeError = errCodeOf(err) }
   obs('b2.gap.reject', gapReadError === 'stream_corrupted' && gapResumeError === 'stream_corrupted',
@@ -242,8 +242,8 @@ return { logged: true };
 `)
   const { engine, delivered, unregistered } = makeEngine()
   const started = await engine.startRun({ mainSessionId: SID, scriptPath, args: {} })
-  const path = started.journalPath
-  obs('b2.logcap.started', started.runId.startsWith('wf2-') && path === journalPathOf(started.runId), `runId=${started.runId} journalPath inside rig`)
+  const path = started.runLogPath
+  obs('b2.logcap.started', started.runId.startsWith('wf2-') && path === runLogPathOf(started.runId), `runId=${started.runId} runLogPath inside rig`)
 
   await waitFor('logcap run.settled', () => readFileSync(path, 'utf8').includes('"type":"run.settled"'))
   const events = parseLines(path)
@@ -294,7 +294,7 @@ return {
     return undefined
   })
   const started = await engine.startRun({ mainSessionId: SID, scriptPath, args: {} })
-  const path = journalPathOf(started.runId)
+  const path = runLogPathOf(started.runId)
   await waitFor('spill run.settled', () => readFileSync(path, 'utf8').includes('"type":"run.settled"'))
   const events = parseLines(path)
   const raw = readFileSync(path, 'utf8')
@@ -306,7 +306,7 @@ return {
   obs('b2.spill.big-spilled',
     typeof bigSettled?.spillRef === 'string' && !('result' in bigSettled),
     `big step.settled spillRef=${bigSettled?.spillRef ? 'present' : 'MISSING'} result=${'result' in (bigSettled ?? {}) ? 'LEAKED' : 'absent'}`)
-  // spillRef 现为 basename 指针（回放依据 resolve 单点在 journal-store resolveSpillRef）——
+  // spillRef 现为 basename 指针（回放依据 resolve 单点在 run-log-store resolveSpillRef）——
   // 断言指针形态 + join(artifactsDir) 后的真实落点存在与体量。
   const spillPath = bigSettled?.spillRef !== undefined ? join(ARTIFACTS_DIR, bigSettled.spillRef) : undefined
   obs('b2.spill.artifacts-formula',
@@ -318,7 +318,7 @@ return {
     smallSettled !== undefined && 'result' in smallSettled && smallSettled.result?.ok === true && smallSettled.result?.value?.msg === 'tiny'
       && smallSettled.toolCallCount === 3 && smallSettled.sessionFile === smallSessionFile && smallSettled.usage?.input === 7,
     `small step: result inline (msg=${smallSettled?.result?.value?.msg}), toolCallCount=${smallSettled?.toolCallCount}, sessionFile=${smallSettled?.sessionFile ? 'present' : 'MISSING'}, usage.input=${smallSettled?.usage?.input}`)
-  obs('b2.spill.no-toolcalls', !raw.includes('"toolCalls"'), 'zero "toolCalls" keys anywhere in the journal (大数组禁入)')
+  obs('b2.spill.no-toolcalls', !raw.includes('"toolCalls"'), 'zero "toolCalls" keys anywhere in the 运行日志 (大数组禁入)')
   obs('b2.spill.counters-kept', raw.includes('"toolCallCount":3') && raw.includes('"toolCallCount":9') && raw.includes('"sessionFile":"') ,
     'toolCallCount + sessionFile preserved in the event stream')
   const view = reduce(events)
@@ -328,9 +328,9 @@ return {
     `fold: step0 spillRef=${view.steps.get(0)?.spillRef !== undefined} result=${view.steps.get(0)?.result !== undefined ? 'LEAKED' : 'absent'}; usageTotal.input=${view.usageTotal.input}`)
   obs('b2.spill.script-return', settled?.result?.bigOk === true && settled?.result?.bigLen === bigValue.length && settled?.result?.small === 'tiny',
     `script return proves envelope round-trip: bigLen=${settled?.result?.bigLen} small=${JSON.stringify(settled?.result?.small)}`)
-  obs('b2.spill.notify', delivered.length === 1 && delivered[0].outcome === 'done' && typeof delivered[0]?.details?.eventsJournalPath === 'string'
-    && delivered[0].details.eventsJournalPath === path,
-    `delivery outcome=${delivered[0]?.outcome} eventsJournalPath in rig=${delivered[0]?.details?.eventsJournalPath === path}`)
+  obs('b2.spill.notify', delivered.length === 1 && delivered[0].outcome === 'done' && typeof delivered[0]?.details?.runLogPath === 'string'
+    && delivered[0].details.runLogPath === path,
+    `delivery outcome=${delivered[0]?.outcome} runLogPath in rig=${delivered[0]?.details?.runLogPath === path}`)
 
   // 旧格式一刀切：仅存 .record.jsonl 的 run → 读/续跑一律 legacy_format_unsupported
   const legacyRunId = generateWorkflowRunId()

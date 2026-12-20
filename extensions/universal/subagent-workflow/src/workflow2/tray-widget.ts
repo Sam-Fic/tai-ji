@@ -120,7 +120,7 @@ function traySegment(rows: readonly TrayRow[], locale: UiLocale): GuiComponent[]
 		const presentation = rowPresentationOf(row);
 		const subLabel = rowSubLabelOf(row);
 		const actions = rowActionsOf(row, locale);
-		const fullLabel = row.summary.journalPath;
+		const fullLabel = row.summary.runLogPath;
 		children.push(
 			guiComponent("list-tree", {
 				items: [

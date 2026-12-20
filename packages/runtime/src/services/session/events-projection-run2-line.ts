@@ -1,5 +1,5 @@
 /**
- * workflow2 journal 行解析器（run 域换源 B11① 的域行解析注入面）。
+ * workflow run log 行解析器（run 域换源 B11① 的域行解析注入面）。
  *
  * 与 events-projection-run-line.ts（旧编排域 `.record.jsonl` 行解析器）同构分离：
  * 词表 SSOT = core workflow2 domain types（`@zhushanwen/subagent-core/workflow2`
@@ -33,7 +33,7 @@ const _assertWf2EventTypeWordlist: Exclude<
 const WF2_EVENT_TYPE_SET: ReadonlySet<string> = new Set<string>(WF2_EVENT_TYPES)
 
 /**
- * workflow2 journal 文件行解析器（event-tail parseLine 注入面，workflow2 域）。
+ * workflow run log 文件行解析器（event-tail parseLine 注入面，workflow2 域）。
  * 词表外 / 坏行返回 undefined。
  */
 export function parseWorkflow2EventFileLine(line: string): WorkflowRunEvent | undefined {
@@ -55,8 +55,8 @@ export function parseWorkflow2EventFileLine(line: string): WorkflowRunEvent | un
 }
 
 /**
- * [Batch A 兼容读] 旧 workflow2 journal 帧键名归一（与 core journal-store
- * normalizeLegacyJournalEvent 同形）：run.created 的 mainSessionId 旧键 = rootSessionId；
+ * [Batch A 兼容读] 旧 workflow run log 帧键名归一（与 core run-log-store
+ * normalizeLegacyRunLogEvent 同形）：run.created 的 mainSessionId 旧键 = rootSessionId；
  * step.* 事件顶层与 result 信封的 memberSubagentId 旧键 = memberRecordId。
  * 写侧只写新键；读侧在行解析层归一。
  */
@@ -85,12 +85,12 @@ function normalizeLegacyWorkflow2Event(record: Record<string, unknown>): Record<
   return out
 }
 
-/** workflow2 journal 文件名判定：`<runId>.jsonl` 且排除旧格式 `*.record.jsonl`。 */
-export function isWorkflow2JournalFileName(fileName: string): boolean {
+/** workflow run log 文件名判定：`<runId>.jsonl` 且排除旧格式 `*.record.jsonl`。 */
+export function isWorkflow2RunLogFileName(fileName: string): boolean {
   return fileName.endsWith('.jsonl') && !fileName.endsWith('.record.jsonl')
 }
 
-/** workflow2 journal 文件名 → runId（调用方先过 isWorkflow2JournalFileName）。 */
-export function runIdOfWorkflow2JournalFileName(fileName: string): string {
+/** workflow run log 文件名 → runId（调用方先过 isWorkflow2RunLogFileName）。 */
+export function runIdOfWorkflow2RunLogFileName(fileName: string): string {
   return fileName.slice(0, -'.jsonl'.length)
 }

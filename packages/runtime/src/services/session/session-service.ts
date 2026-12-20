@@ -22,7 +22,7 @@
  * onSessionExit 回调留构造函数:协调 lifecycle/scanner/broker 多方,不归属任一子模块。
  *
  * removeSessionEntry 销毁收敛链（唯一完成入口,四路删除路径汇聚）:[T8 有限拆分 2026-09]
- * 编排段（D1 journal 登记 → checkpoint/mirror 摘除 → Map 删 → respawn.cancel → 销毁扇出 → 四域
+ * 编排段（D1 运行日志登记 → checkpoint/mirror 摘除 → Map 删 → respawn.cancel → 销毁扇出 → 四域
  * dispose → bus.clearSession 全序列）已行为保持抽取至 session-entry-removal.ts——
  * **removeSessionEntry 顺序约束 SSOT（步骤序列 + 与 lifecycle.delete B5 段「didDestroy
  * 先行 → tombstone → dropPartition → trash」的跨文件顺序 + B5 禁止挂回本汇聚链）在该
@@ -61,10 +61,10 @@ import { resolveSkillPaths, resolveExtensionPaths, resolveReplaceSystemPrompt, r
 import { buildSessionSummary, type SessionSummaryProjectionExtras } from './session-summary.js'
 import type { SessionSummaryPublisher } from './session-summary-publisher.js'
 import { createProjectionBusView } from './projection-bus-view.js'
-// D1 journal 登记（crash-forensics §3.3 D1）：crash / deleted 事件的 runtime 侧双写源。
-import { getCrashJournal } from '../../infra/crash-journal.js'
+// D1 运行日志登记（crash-forensics §3.3 D1）：crash / deleted 事件的 runtime 侧双写源。
+import { getCrashLog } from '../../infra/crash-log.js'
 import { captureMachinePiDigest } from '../../infra/crash-correlation.js'
-// crash-forensics journal 登记挂点域（D1 detailDigest 格式化 + D3 checkpoint / D5 mirror 的
+// crash-forensics 运行日志登记挂点域（D1 detailDigest 格式化 + D3 checkpoint / D5 mirror 的
 // attach 预置与 reclaim 摘除，§3.3）：实现迁 crash-forensics-hooks.ts（行为保持抽取，
 // max-lines 门禁），本 Facade 保留调用点。
 import { buildCrashDetailDigest, registerCrashLedgerAttachHooks } from './crash-forensics-hooks.js'
@@ -406,7 +406,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
   private respawn!: RespawnOrchestrator
   /**
    * 销毁收敛链编排（T8 有限拆分 2026-09，行为保持抽取）：removeSessionEntry 汇聚链的
-   * 编排段（D1 journal 登记 → checkpoint/mirror 摘除 → … → bus.clearSession 全序列 + 跨文件 B5
+   * 编排段（D1 运行日志登记 → checkpoint/mirror 摘除 → … → bus.clearSession 全序列 + 跨文件 B5
    * 顺序约束说明）。顺序约束 SSOT 与 deps 接口（= 销毁扇出合作方清单）见
    * session-entry-removal.ts 文件头；本 Facade 只保留公开 wrapper（四路删除路径的调用点
    * 与测试 spyOn 锁定侧不变）。构造器尾部组装（deps 闭包全部惰性动态读，组装位置仅求
@@ -708,7 +708,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     // 销毁收敛链编排组装（T8 有限拆分）：deps 窄注入 = 销毁扇出合作方清单（逐项语义见
     // SessionEntryRemovalDeps docstring）。晚期注入状态（messageBus / onSessionDelete /
     // onSessionDestroyedHandlers）经闭包每次调用动态读——setter 后置注入语义与原字段直读
-    // 逐字等价；模块单例（crash journal / checkpoint / mirror / gate / reaper）由编排器
+    // 逐字等价；模块单例（crash log / checkpoint / mirror / gate / reaper）由编排器
     // 直接 import，不经本组装面。
     this.entryRemoval = new SessionEntryRemovalOrchestrator({
       getSession: (sessionId) => this.lifecycle.get(sessionId),
@@ -755,18 +755,18 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
       const session = this.lifecycle.get(sessionId)
       if (!session) return
       // [code-harden RT-4#1] 本回调体改为「前置段 try + 终态段 finally 必达」结构：
-      // journal 登记/detach 等前置步失败只降级日志；三步终态（session.exited 广播 / full-reset /
+      // 运行日志登记/detach 等前置步失败只降级日志；三步终态（session.exited 广播 / full-reset /
       // removeEntry）与 stopped 终态 / config.sessions / respawn.schedule 收尾在 finally
       // 中继续收敛——任一步异常不再让终态记录/列表广播/自动恢复承诺丢失、异常上抛成
       // uncaughtException 连坐全 runtime。逐步隔离复用 runDestroyStepIsolated（与
-      // removeSessionEntry 编排链同一范式：日志 + crash journal 登记 reason=destroy-chain-step-failed）。
-      // D1 journal 登记（crash-forensics §3.3 D1 写入点矩阵「pi crash」行）：onSessionExit 链是 pi
+      // removeSessionEntry 编排链同一范式：日志 + crash log 登记 reason=destroy-chain-step-failed）。
+      // D1 运行日志登记（crash-forensics §3.3 D1 写入点矩阵「pi crash」行）：onSessionExit 链是 pi
       // 意外死亡的唯一通知路径（intentional destroy 被 process-manager 进程表检查拦截不经
       // 此链），在此记 crash 与既有 session.exited 推送同点双写。stderr 为 rpc-client 透传的
       // 尾部 10 行摘要（getStderrTail 同源形态）；exitCode=null 表达信号致死（回调链不携带
       // signal 名，digest 兜底行注明形态）。fire-and-forget，不阻塞死亡清理链。
-      runDestroyStepIsolated('crash-journal.crash', sessionId, () => {
-        getCrashJournal().append({
+      runDestroyStepIsolated('crash-log.crash', sessionId, () => {
+        getCrashLog().append({
           layer: 'pi',
           event: 'crash',
           sessionId,
@@ -1353,8 +1353,8 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     return this.records.reconcileRecordEntries(sessionId)
   }
 
-  /** [B11① 尾帧收敛边沿] workflow 域 journal 事件源核对（实现迁 session-records.ts，语义见该模块）。 */
-  reconcileWorkflowJournal(sessionId: string): void { return this.records.reconcileWorkflowJournal(sessionId) }
+  /** [B11① 尾帧收敛边沿] workflow 域运行日志事件源核对（实现迁 session-records.ts，语义见该模块）。 */
+  reconcileWorkflowRunLog(sessionId: string): void { return this.records.reconcileWorkflowRunLog(sessionId) }
 
   /** [U1 检查点·同 id 复活布防] 导入落地派生缓存失效委托（实现见 session-子代理同名方法）。 */
   invalidateProjectionAfterImport(sessionId: string): void { return this.records.invalidateProjectionAfterImport(sessionId) }
@@ -1682,7 +1682,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
   async destroyAll(): Promise<void> {
     // 逐步隔离（code-harden RT-4#1，对齐 runDestroyStepIsolated 范式）：shutdown 收敛链
     // 任一步失败不阻断后续清理（detach 扇出 → pm.destroyAll 进程收割 → 内存态清空），
-    // 失败逐步留痕（detach 步进 journal 登记 reason=destroy-chain-step-failed 可归因）。
+    // 失败逐步留痕（detach 步进运行日志登记 reason=destroy-chain-step-failed 可归因）。
     for (const session of this.lifecycle.values()) {
       runDestroyStepIsolated('destroyAll.adapter.detach', session.id, () => session.adapter.detach())
     }

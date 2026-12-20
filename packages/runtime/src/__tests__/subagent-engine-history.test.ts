@@ -138,7 +138,7 @@ describe('subagent-engine-history-protocol', () => {
 // ① 三级发现消费（L1 TAIJI_AGENT_ENGINE_ROOTS → manifest 自注册 → 按需 spawn）；
 // ② read 走协议（native reader 覆盖后 core 链①级 = 协议 read，派生视图复用）；
 // ③ 协议失败降 outcome-only / 引擎未发现降 outcome-only（GUI source 标注的
-//    数据源契约 = SessionView.source，降级事实 warn 留痕；引擎 journal 退役后无②级）；
+//    数据源契约 = SessionView.source，降级事实 warn 留痕；引擎运行日志退役后无②级）；
 // [ADR-0122 退役登记] ④ idle 5min 复用窗口与 ⑤ dispose 聚合上界用例已随机制删除
 // （引擎实例进程级自持，复用语义改为「同实例恒复用直至 shutdown dispose」）。
 
@@ -283,7 +283,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     expect(spawnLogPids()).toHaveLength(1) // 同引擎实例恒复用
   }, 20_000)
 
-  it('③ 协议 read 失败 → outcome-only（引擎 journal 退役，无②级重放）', async () => {
+  it('③ 协议 read 失败 → outcome-only（引擎运行日志退役，无②级重放）', async () => {
     setEnv('FAKE_READ_MODE', 'error')
     const messages = await readEngineSubagentHistory(
       makeRecord({ result: 'sub-agent outcome', engineHandle: { sessionRef: { sessionId: 's-1' } } }),

@@ -610,7 +610,7 @@ export interface PhaseGroup {
   nodes: ExecutionTraceNode[];
   doneCount: number;
   /**
-   * [D3] phase 状态机态的展示位：true = phase-settled 转移已写入 journal 记录（fold 派生视图
+   * [D3] phase 状态机态的展示位：true = phase-settled 转移已写入运行日志记录（fold 派生视图
    * settledAt 有值）。注入折叠派生视图时读派生视图（权威）；未注入（活体聚合 trace 的
    * 既有调用形态）回落「组内全部节点 completed」推导——两者的同源性由测试
    * 断言钉住（同一事件流喂两侧恒等）。

@@ -262,10 +262,10 @@ export function resolveNextInstanceId(baseId: string, occupied: OccupiedLookup):
  */
 const retiringInstanceIds = new Set<string>()
 
-/** 占用集叠加删除在途 id 的只读视图。journaledDeleteIds = 恢复记录里的中断登记 id。 */
-function withRetiring(occupied: OccupiedLookup, journaledDeleteIds: readonly string[] = []): OccupiedLookup {
+/** 占用集叠加删除在途 id 的只读视图。interruptedDeleteIds = 恢复记录里的中断登记 id。 */
+function withRetiring(occupied: OccupiedLookup, interruptedDeleteIds: readonly string[] = []): OccupiedLookup {
   return {
-    has: (candidate: string) => occupied.has(candidate) || retiringInstanceIds.has(candidate) || journaledDeleteIds.includes(candidate),
+    has: (candidate: string) => occupied.has(candidate) || retiringInstanceIds.has(candidate) || interruptedDeleteIds.includes(candidate),
   }
 }
 
@@ -291,7 +291,7 @@ interface InterruptedDelete {
 const interruptedDeletes = new Map<string, InterruptedDelete>()
 
 /** 恢复记录里的中断登记 id（创建期占用判定的输入；store 未提供持久面时为空——仅进程内登记）。 */
-function journaledInterruptedDeleteIds(deps: ProviderInstancesServiceDeps): string[] {
+function listInterruptedDeleteIds(deps: ProviderInstancesServiceDeps): string[] {
   return deps.store.listInterruptedDeletes?.().map(record => record.id) ?? []
 }
 
@@ -299,7 +299,7 @@ function journaledInterruptedDeleteIds(deps: ProviderInstancesServiceDeps): stri
  * 恢复记录里某条中断登记。只在进程内登记缺失时查：上次进程退出前中断的删除只记在盘上。
  * store 读侧已校验 provider 为非空字符串；ProviderId 是运行时不可见的品牌类型，此处断言。
  */
-function readJournaledInterruptedDelete(deps: ProviderInstancesServiceDeps, id: string): InterruptedDelete | undefined {
+function readInterruptedDelete(deps: ProviderInstancesServiceDeps, id: string): InterruptedDelete | undefined {
   const record = deps.store.listInterruptedDeletes?.().find(entry => entry.id === id)
   if (record === undefined) return undefined
   return {
@@ -408,11 +408,11 @@ export async function createProviderInstance(
   // 恢复记录里的中断登记（上次进程退出前中断、尚未续删的删除）同样视为占用，理由与删除
   // 在途相同：清理步按这些 id 寻址，复用会把残留过户给新实例。占用判定直接读恢复记录，
   // 不依赖启动期续删入口是否已经执行——续删在 listen 之后才跑，期间到达的创建同样受保护。
-  const journaledDeleteIds = journaledInterruptedDeleteIds(deps)
+  const interruptedDeleteIds = listInterruptedDeleteIds(deps)
   let id: string
   try {
     id = await deps.store.addWithId(externalOccupied, occupied => {
-      const candidate = resolveNextInstanceId(baseId, withRetiring(occupied, journaledDeleteIds))
+      const candidate = resolveNextInstanceId(baseId, withRetiring(occupied, interruptedDeleteIds))
       if (candidate === AGGREGATION_PROVIDER_ID) {
         throw new InstanceRejected('instance_id_reserved', `生成的实例 id "${candidate}" 撞保留字`)
       }
@@ -571,7 +571,7 @@ export function deleteProviderInstance(
 async function runDelete(deps: ProviderInstancesServiceDeps, id: string): Promise<DeleteProviderInstanceResult> {
   const entry = deps.store.getSync(id)
   // 进程内登记优先；缺失时查恢复记录——上次进程退出前中断的删除只记在盘上
-  const interrupted = interruptedDeletes.get(id) ?? readJournaledInterruptedDelete(deps, id)
+  const interrupted = interruptedDeletes.get(id) ?? readInterruptedDelete(deps, id)
   let firstInstance: boolean
   let oldDefault: { provider: ProviderId; modelId: string } | null
   if (entry === undefined) {

@@ -1,9 +1,9 @@
 // src/execution/persistence/event-tail.ts
 //
-// [W1 D6 → event-push-channel W-P3] journal tail 读取原语（域无关层，run / 子代理
+// [W1 D6 → event-push-channel W-P3] 运行日志 tail 读取原语（域无关层，run / 子代理
 // 两域共用）。
 //
-// 定位（event-push-channel 退役后）：journal 实时性的载体 = 写入方（subagent-core）
+// 定位（event-push-channel 退役后）：运行日志实时性的载体 = 写入方（subagent-core）
 // 落盘提交点经 select marker 通道推送（消费方按 seq 水位判缺口）；本模块只保留
 // 「补读与恢复读」的两个读原语——
 // 1. offset 续读（readEventTail）：per-file 字节偏移，只推进到完整行边界——
@@ -14,7 +14,7 @@
 // [event-push-channel W-P3 退役登记] watch 族三原语（目录级 fs.watch / 30s 周期复查
 // 兜底 / 5s 失败重挂 + 200ms 合并）已整体删除——ADR-0122「活状态走订阅推送，存储只
 // 做恢复源；禁止用监视存储模拟实时」的清拆对象。头注原声明的「extension 与 runtime
-// 各自 tail 同一批 journal 文件」拓扑前提自 W1 起即已漂移（extension 侧全部是按需
+// 各自 tail 同一批运行日志文件」拓扑前提自 W1 起即已漂移（extension 侧全部是按需
 // 全量读，无任何 tail/watch），随退役一并清理。
 //
 // tail 契约的部分行与坏行语义（D6）：
@@ -99,9 +99,9 @@ export function readEventTail<T>(
    */
   isHeader?: (line: string) => boolean,
 ): EventTailChunk<T> {
-  // 读前常规文件前置（与 journal-store 存储读面同一原语 openRegularFileSync：
+  // 读前常规文件前置（与 run-log-store 存储读面同一原语 openRegularFileSync：
   // O_NONBLOCK open + 同 fd fstat，TOCTOU/挂死面分析见 shared/regular-file.ts 头注）。
-  // 已记偏移后 journal 被替换为 FIFO 的形态（offset>0 ∧ size=0 → 走 truncated 全量
+  // 已记偏移后运行日志被替换为 FIFO 的形态（offset>0 ∧ size=0 → 走 truncated 全量
   // 重读臂）正是 readFileSync 永久阻塞的挂死入口；ADR-0190 无看门狗，必须前置挡住。
   let fd: number;
   let size: number;

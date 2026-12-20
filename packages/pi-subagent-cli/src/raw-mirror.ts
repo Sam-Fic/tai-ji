@@ -22,7 +22,7 @@
 //     面同样成立（读取侧 RecordMirror 生命周期 = 通道/引擎进程，两侧口径一致）；
 //   - 写策略 = 非阻塞 best-effort：fd3 不存在/写失败/队列 >1MB → 丢弃并计数，warn
 //     一次；不阻塞 pi stdout 消费、不影响 run（live 流是派生视图，权威数据仍是 pi
-//     session 文件 + journal）。
+//     session 文件 + 运行日志）。
 
 import * as fs from "node:fs";
 import type { Writable } from "node:stream";

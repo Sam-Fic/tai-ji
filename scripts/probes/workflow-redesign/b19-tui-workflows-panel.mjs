@@ -3,12 +3,12 @@
 //
 // B19（workflow-redesign branch-tui-panel）：/workflows TUI 全屏面板真实 pi TUI/PTY 验证。
 // 形态 = 真机（acceptance B19 行逐字）：/usr/bin/script 分配终端 + 真实扩展装载 + mock 模型；
-// 引擎/journal/worker/状态机全真，LLM 边界用 mock（与 t1/t2 同一 rig 族）。
+// 引擎/运行日志/worker/状态机全真，LLM 边界用 mock（与 t1/t2 同一 rig 族）。
 //
 // 断言面（acceptance B19 行 ①②③④ + 波次 4 指令）：
 // ① 无参选择 run（ctx.ui.select）/ 精确 runId / 唯一前缀打开；歧义/零匹配只提示不擅自打开；
 //    overlay 全屏 + L0→L1→L2 三级导航、Enter/Esc/滚动正确；
-// ② 运行中 `a` 与 engine abort 同路径（journal run.settled(cancelled) 落盘后面板才更新——
+// ② 运行中 `a` 与 engine abort 同路径（运行日志 run.settled(cancelled) 落盘后面板才更新——
 //    无乐观改写由单测 + 静态扫描承接）；`s` 在会话存储树 artifacts 域
 //    <dataDir>/ext-sessions/<rootSid>/artifacts/workflow-traces/<runId>.md 生成
 //    脱敏 Markdown（含 phase/step/log/usage；无 Budget / 无 Prompt / 无 toolCalls；secret 全遮蔽）；
@@ -17,7 +17,7 @@
 //    RFL 同名主调/重试与 helper 转发按共享派生落列
 //    （与 GUI 同一 deriveWorkflowCanvas——同源由构造保证，本探针断言 TUI 文本呈现与
 //    共享派生产物一致）；面板帧零 `*` 零 L<行>:<列> 零 rt- 伪造卡；
-// ④ 打开面板后只追加 journal 事件即触发内容更新（`a` → 磁盘 run.settled 先于屏幕更新；
+// ④ 打开面板后只追加运行日志事件即触发内容更新（`a` → 磁盘 run.settled 先于屏幕更新；
 //    零按键自动重绘），初始订阅+status 按 seq 去重（单测承接）；静态扫描零 setInterval /
 //    trace 轮询 / IF11 签名 / 文件 watcher。
 //
@@ -31,7 +31,7 @@ import { fileURLToPath } from 'node:url'
 import {
   createRigDirs, hostAgentDirOf, runsDirOf, cleanup, obs, fact, finish, sleep,
 } from './_lib.mjs'
-import { startRigWithTps, readJournalById, reduceRun } from './t2-lib.mjs'
+import { startRigWithTps, readRunLogById, reduceRun } from './t2-lib.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repo = resolve(here, '..', '..', '..')
@@ -248,16 +248,16 @@ async function runTuiTurn(mock, message, expectedCursor) {
   throw new Error(`turn never advanced to cursor ${expectedCursor} (cursor=${mockCursor(mock)}): "${message.slice(0, 60)}"`)
 }
 
-/** 条件等 journal 事件（磁盘事实）。 */
+/** 条件等运行日志事件（磁盘事实）。 */
 async function waitForRunEvent(runsDir, runId, type, timeoutMs = 60000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    const journal = readJournalById(runsDir, runId)
-    if (journal !== undefined && journal.events.some((e) => e.type === type)) return journal
+    const runLog = readRunLogById(runsDir, runId)
+    if (runLog !== undefined && runLog.events.some((e) => e.type === type)) return runLog
     await sleep(40)
   }
-  const journal = readJournalById(runsDir, runId)
-  const tail = journal === undefined ? '<no journal>' : journal.events.slice(-12).map((e) => `${e.seq}:${e.type}`).join(', ')
+  const runLog = readRunLogById(runsDir, runId)
+  const tail = runLog === undefined ? '<no run log>' : runLog.events.slice(-12).map((e) => `${e.seq}:${e.type}`).join(', ')
   throw new Error(`event "${type}" never appeared for ${runId}; tail: ${tail}`)
 }
 
@@ -531,7 +531,7 @@ log("b19 batch fanout dispatched");
         }
         await sleep(50)
       }
-      throw new Error('batch journal never appeared')
+      throw new Error('batch run log never appeared')
     })()
     fact('batchRunId', batchRunId)
     await waitForRunEvent(runsDir, batchRunId, 'run.settled', 90000)
@@ -552,7 +552,7 @@ log("b19 batch fanout dispatched");
         }
         await sleep(50)
       }
-      throw new Error(`slow journal never appeared; mock requests tail: ${JSON.stringify(rig.mock.requests.slice(-4).map((r) => ({ model: r.model, text: JSON.stringify(r.body ?? r).slice(0, 300) })))}; ext logs: ${dumpExtLogs()}`)
+      throw new Error(`slow run log never appeared; mock requests tail: ${JSON.stringify(rig.mock.requests.slice(-4).map((r) => ({ model: r.model, text: JSON.stringify(r.body ?? r).slice(0, 300) })))}; ext logs: ${dumpExtLogs()}`)
     })()
     fact('slowRunId', slowRunId)
     const slowStarted = await waitForRunEvent(runsDir, slowRunId, 'step.started', 30000)
@@ -572,7 +572,7 @@ log("b19 batch fanout dispatched");
         }
         await sleep(50)
       }
-      throw new Error('rfl journal never appeared')
+      throw new Error('rfl run log never appeared')
     })()
     fact('rflRunId', rflRunId)
     await waitForRunEvent(runsDir, rflRunId, 'run.settled', 90000)
@@ -581,13 +581,13 @@ log("b19 batch fanout dispatched");
       while (Date.now() < deadline && mockCursor(rig.mock) < 8) await sleep(50)
     }
 
-    // I10 绑定事实（同卡分组 / 段游标 / 转发点共享 callSiteId 的 journal 侧证据）。
-    const batchJournal = readJournalById(runsDir, batchRunId)
-    const batchCallSites = batchJournal.events.filter((e) => e.type === 'step.started').map((e) => e.callSiteId)
+    // I10 绑定事实（同卡分组 / 段游标 / 转发点共享 callSiteId 的运行日志侧证据）。
+    const batchRunLog = readRunLogById(runsDir, batchRunId)
+    const batchCallSites = batchRunLog.events.filter((e) => e.type === 'step.started').map((e) => e.callSiteId)
     obs('B19/3a/batch-single-callsite', batchCallSites.length === 3 && new Set(batchCallSites).size === 1 && batchCallSites.every((id) => id !== undefined), { callSiteIds: batchCallSites })
-    const rflJournal = readJournalById(runsDir, rflRunId)
-    const aggStarted = rflJournal.events.filter((e) => e.type === 'step.started' && e.name === 'aggregate')
-    const fwdStarted = rflJournal.events.filter((e) => e.type === 'step.started' && e.name === 'forward-step')
+    const rflRunLog = readRunLogById(runsDir, rflRunId)
+    const aggStarted = rflRunLog.events.filter((e) => e.type === 'step.started' && e.name === 'aggregate')
+    const fwdStarted = rflRunLog.events.filter((e) => e.type === 'step.started' && e.name === 'forward-step')
     obs('B19/3b/agg-pair-distinct-sites', aggStarted.length === 2 && aggStarted[0].callSiteId !== aggStarted[1].callSiteId, { agg: aggStarted.map((e) => e.callSiteId) })
     obs('B19/3c/forward-shared-site-two-phases', fwdStarted.length === 2 && fwdStarted[0].callSiteId === fwdStarted[1].callSiteId && fwdStarted[0].phase === 'Review' && fwdStarted[1].phase === 'Fix', { fwd: fwdStarted.map((e) => `${e.callSiteId}@${e.phase}`) })
 
@@ -618,8 +618,8 @@ log("b19 batch fanout dispatched");
     // ② `a` 中止：与 engine.abortRun 同路径；磁盘 run.settled 先于屏幕更新（零按键重绘）。
     await pi.feed.write('a')
     await waitForRunEvent(runsDir, slowRunId, 'run.settled', 45000)
-    const slowSettled = reduceRun(readJournalById(runsDir, slowRunId).events)
-    obs('B19/2a/abort-journal-cancelled', slowSettled.outcome === 'cancelled' && slowSettled.lifecycle === 'terminal' && slowSettled.steps.every((s) => s.status !== 'running'), { outcome: slowSettled.outcome, steps: slowSettled.steps.map((s) => `${s.stepIndex}:${s.status}`) })
+    const slowSettled = reduceRun(readRunLogById(runsDir, slowRunId).events)
+    obs('B19/2a/abort-run-log-cancelled', slowSettled.outcome === 'cancelled' && slowSettled.lifecycle === 'terminal' && slowSettled.steps.every((s) => s.status !== 'running'), { outcome: slowSettled.outcome, steps: slowSettled.steps.map((s) => `${s.stepIndex}:${s.status}`) })
     await waitScreen('cancelled', 8000, 'panel auto-update after run.settled (no keystrokes)')
     obs('B19/2b/panel-update-only-after-settlement', panelBlock()?.includes('cancelled') === true, { block: (panelBlock() ?? '').split('\n').slice(0, 3).join(' | ') })
 
@@ -720,7 +720,7 @@ log("b19 batch fanout dispatched");
     obs('B19/3f/rfl-agg-collapsed-not-duplicated', rflBlock.includes('aggregate'), { block: rflBlock.split('\n').slice(0, 10).join(' | ') })
 
     // 与 GUI 共享派生一致（同源 deriveWorkflowCanvas 的文本对照）：在探针进程内以同一
-    // journal 折叠 + 共享派生函数计算卡名/实例分布，断言 TUI 呈现的关键行与之同源。
+    // 运行日志折叠 + 共享派生函数计算卡名/实例分布，断言 TUI 呈现的关键行与之同源。
     try {
       const { register } = await import('node:module')
       const HOOK_SRC = `
@@ -738,7 +738,7 @@ export async function resolve(specifier, context, nextResolve) {
       const { deriveWorkflowCanvas } = await import(join(repo, 'packages', 'extension-protocol', 'src', 'workflow-canvas', 'derive.ts'))
       const { parseCallSiteSkeleton } = await import(join(repo, 'packages', 'subagent-core', 'src', 'workflow2', 'domain', 'skeleton.ts'))
       const { reduce } = await import(join(repo, 'packages', 'subagent-core', 'src', 'workflow2', 'domain', 'reduce.ts'))
-      const view = reduce(readJournalById(runsDir, rflRunId).events)
+      const view = reduce(readRunLogById(runsDir, rflRunId).events)
       const skeleton = parseCallSiteSkeleton(view.spec.scriptSource, view.spec.declaredPhases ?? [])
       const canvas = deriveWorkflowCanvas({
         skeleton: {

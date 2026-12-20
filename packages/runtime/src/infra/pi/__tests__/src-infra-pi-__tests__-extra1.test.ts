@@ -4,7 +4,7 @@ import { rebuildHistoryFromEntries } from '../entry-tree-builder.js';
 import { applyEntry, createInitialChatViewState } from '../../../../../core/src/domain/chat/apply-entry.js';
 import { EventAdapter, translate } from '../event-adapter.js';
 import { PiExtensionUiRequestEvent, PiMessageEndEvent, PiMessageStartEvent, PiSessionCustomMessageEntry, PiSessionEntry, PiToolExecutionUpdateEvent, type PiEvent } from '../pi-protocol.js';
-import { CrashJournalWriter, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, type CrashJournalEvent, type PiEntry, type ServerMessage } from '@taiji/shared';
+import { CrashLogWriter, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, type CrashRunLogEvent, type PiEntry, type ServerMessage } from '@taiji/shared';
 import { ASK_USER_MARKER, GUI_WIDGET_MARKER, PERMISSION_APPROVAL_TITLE, PLAN_REVIEW_MARKER, PLAN_SELF_REVIEW_MAX_BYTES, SCHEDULE_CREATE_MARKER, SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE, UI_FORM_MARKER, type ScheduleDraft } from '@zhushanwen/extension-protocol';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

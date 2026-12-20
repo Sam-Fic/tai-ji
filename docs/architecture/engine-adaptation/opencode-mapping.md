@@ -56,7 +56,7 @@ prompt 入口 schema = `SessionPrompt.PromptInput`（`packages/opencode/src/sess
 |---|---|---|---|
 | subagentId | 无 wire 对应（适配器内部关联键自持） | — | 不上 HTTP |
 | resume.sessionRef | `sessionId`（ses_ 前缀）：对已存在 session 直接再 POST prompt 即续聊 | §6 sessionRef 构成 | 无 resume 专用 API——续聊就是同 sessionID 再 prompt（消息追加、历史在库） |
-| resume.journalPath | 无对应（无 journal 概念） | — | 缺省不携 |
+| resume.runLogPath | 无对应（无 运行日志 概念） | — | 缺省不携 |
 
 ## 3. 事件映射表
 
@@ -156,7 +156,7 @@ opencode 两层 message/part（user message → N 个 assistant message，各含
 - `usage`：各 turn 的 assistant.tokens（或其 step-finish parts）聚合为 AgentUsageTotal（total = 四项和；cost 累加）。
 - `source`：native（sqlite + GET messages 可达）。
 
-**ResumeAnchor.sessionRef 构成建议**：`{ sessionId: "<ses_...>", directory: "<创建时 instance 目录>" }`——sessionId 定 session 行，directory 定 serve 实例（session.directory 列 + per-directory 路由，sql.ts:33；跨目录访问必须带 `?directory=`，否则路由不到实例）。journalPath 缺省（无 journal）。
+**ResumeAnchor.sessionRef 构成建议**：`{ sessionId: "<ses_...>", directory: "<创建时 instance 目录>" }`——sessionId 定 session 行，directory 定 serve 实例（session.directory 列 + per-directory 路由，sql.ts:33；跨目录访问必须带 `?directory=`，否则路由不到实例）。runLogPath 缺省（无 运行日志）。
 
 **session 与目录绑定语义**：session 创建即绑定 project/directory/path（CreateInput + ctx）；目录是实例路由键也是 worktree 锚。taiji ctx.sessionDir（宿主权威目录）不可达——数据目录归属 serve 进程（§9）。
 
@@ -194,7 +194,7 @@ opencode 两层 message/part（user message → N 个 assistant message，各含
 | eventGranularity | `stream` | SSE message.part.delta 流式（§3.1） |
 | sandbox | `emulated` | 引擎无 OS sandbox；隔离 = 宿主 worktree（WorktreeHandle）+ ctx.cwd/directory 路由；引擎侧 /experimental/worktree 仅可选辅助（§2） |
 | sessionRead | `full` | GET /session/{id}/message 全量 WithParts（delta 全量校正事件齐备，§6） |
-| resume | `native` | sessionId 锚点直接续聊（§2/§6）；无需 journal |
+| resume | `native` | sessionId 锚点直接续聊（§2/§6）；无需 运行日志 |
 | interrupt | `native` | POST /session/{id}/abort → runner.cancel → Effect interrupt；未决 tool 强转 error+interrupted（handlers/session.ts:232-235；processor.ts:591-607） |
 | permissionMode | `native` | ruleset allow/ask/deny 评估 + asked/replied 双向（permission/index.ts:28-167）；fixed/ignored 由适配器预置 ruleset 模拟 |
 | maxTurns | `true` | 机制存在但为 agent 级 steps（prompt.ts:1178）；per-run 达成须适配器为每次 run 生成临时 agent 定义（.md steps=N）——有并发命名/清理成本，若放弃则声明 false 并宿主自管 limiter |

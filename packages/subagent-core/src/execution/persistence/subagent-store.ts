@@ -225,7 +225,7 @@ export type AdoptInterruptedRecordOutcome =
   | "skippedActive"
   /** 坏链（fold 停在无 created 事件——事件文件损坏/残文件形态）。 */
   | "skippedNoIdentity"
-  /** 空 journal（无事件证据——从未写入记录 / 已过保留期清理 / journal 未接线）。 */
+  /** 空运行日志（无事件证据——从未写入记录 / 已过保留期清理 / 运行日志未接线）。 */
   | "skippedMissing";
 
 /** status 过滤模式（collectRecords 的核心能力参数）。 */
@@ -415,7 +415,7 @@ export class SubagentStore {
     this.pi = pi ?? null;
     this.getSessionsDir = getSessionsDir;
     this.getManifestDir = getManifestDir;
-    // [W1 / D3] 事件 journal 与 manifest 同目录接线（recordsDir = manifestDir，
+    // [W1 / D3] 事件运行日志与 manifest 同目录接线（recordsDir = manifestDir，
     // subagent-service 构造点同语句保证不漂移）。缺省分支（纯内存测试形态）= 事件
     // 面空转，条目面独立工作（register/archive 的 face 缺省分支）。
     this.eventStreamFace =
@@ -447,14 +447,14 @@ export class SubagentStore {
       writeManifestPersisted: (id, m) => this.writeManifestPersisted(id, m),
       writeTerminalManifest: (r) => this.writeTerminalManifest(r),
       // [W1 / D3] 终局事件 + v2 终态条目（settleSession 写点；archive 真终局路径同款）。
-      settleViaJournal: (r, endedAt) => {
-        this.eventStreamFace?.settleViaJournal(r, endedAt);
-        this.verifyStatusProjectionAtJournalWrite(r);
+      settleViaRunLog: (r, endedAt) => {
+        this.eventStreamFace?.settleViaRunLog(r, endedAt);
+        this.verifyStatusProjectionAtRunLogWrite(r);
       },
       // [W1 / D3] 事件追加注入位（markReopened 的 subagent-reopened 事件）。
-      appendJournalEvent: (r, input) => {
-        this.eventStreamFace?.appendJournal(r.id, input);
-        this.verifyStatusProjectionAtJournalWrite(r);
+      appendRunLogEvent: (r, input) => {
+        this.eventStreamFace?.appendRunLog(r.id, input);
+        this.verifyStatusProjectionAtRunLogWrite(r);
       },
       // [② 读侧换源] fold 访问注入位（markResumed 的 resume 基线水合读事件面
       // 折叠——调用时解引用，事件面未接线（纯内存形态）返回 undefined = 水合 no-op）。
@@ -475,10 +475,10 @@ export class SubagentStore {
       emitPendingResumeRegister: (r) => this.pendingResumeRegister?.(r),
       reportSessionTransition: (r) => this.reportSessionTransition(r),
       // [W1 / D3] 事件追加注入位（startTurn/settleTurn 的回合粒度事件——
-      // 子代理回合事件进 journal 是 D5 增量裁决：不进则 .state 仍是事实源）。
-      appendJournalEvent: (r, input) => {
-        this.eventStreamFace?.appendJournal(r.id, input);
-        this.verifyStatusProjectionAtJournalWrite(r);
+      // 子代理回合事件进运行日志是 D5 增量裁决：不进则 .state 仍是事实源）。
+      appendRunLogEvent: (r, input) => {
+        this.eventStreamFace?.appendRunLog(r.id, input);
+        this.verifyStatusProjectionAtRunLogWrite(r);
       },
       notifyChange: () => this.notifyChange(),
     };
@@ -497,11 +497,11 @@ export class SubagentStore {
    * 不一致 = 写点漂移（代码回归）；只 error 留痕不抛——诊断面不阻断执行链，漂移
    * 事实留在日志供定位（恢复动作：同一写点同时更新 status 与生命周期事件）。
    */
-  private verifyStatusProjectionAtJournalWrite(record: SubagentState): void {
+  private verifyStatusProjectionAtRunLogWrite(record: SubagentState): void {
     const fold = this.eventStreamFace?.foldOf(record.id);
     if (fold === undefined || fold.status === record.status) return;
     logger.error(
-      "[subagents] record status projection mismatch at journal write point — status cache drifted from the event stream",
+      "[subagents] record status projection mismatch at run log write point — status cache drifted from the event stream",
       {
         detail: {
           id: record.id,
@@ -529,7 +529,7 @@ export class SubagentStore {
    *  落 subagent-created 事件（唯一事实写）+ 主 session 一条 v2 注册条目（身份与锚点，
    *  经 pi appendEntry 通道；custom entry 不进 LLM context）。幂等：事件文件已有
    *  创建事件（resume / 重启后重注册）时跳过两面。事件面未接线（无 recordsDir 的
-   *  纯内存测试形态）时条目面独立工作（无幂等面——无 journal 证据源可判）。
+   *  纯内存测试形态）时条目面独立工作（无幂等面——无运行日志证据源可判）。
    *  [W1 / D5] 子代理事件文件首写 = 统一保留维护回合的子代理域触发点
    *  （record-only 会话的清理入口——run 域触发点在 pi 壳，本点只传 recordsDir）。
    *  [U5] 返回首事件落盘 promise：首事件路径落盘成功后才入内存索引——不变量
@@ -594,7 +594,7 @@ export class SubagentStore {
    * cancelled 子代理由调用方先写终态 sidecar（cancel 路径），此处只负责移除。
    *
    * [W1 / D1·D2] v1 全量快照 entry 停写。真终局（completeLegacyClosed 已冻结 endedAt）
-   * 时经 settleViaJournal 落 subagent-settled 事件 + v2 终态条目（终态冻结字段在
+   * 时经 settleViaRunLog 落 subagent-settled 事件 + v2 终态条目（终态冻结字段在
    * completeLegacyClosed 已就绪——与 v1「archive 即完整终态记录」同点）；事件面未接线
    * 时条目面独立工作（终态条目照常，零事件）。
    */
@@ -603,8 +603,8 @@ export class SubagentStore {
     this.roleBindingSettled.delete(record.id);
     if (record.endedAt !== undefined) {
       if (this.eventStreamFace !== undefined) {
-        this.eventStreamFace.settleViaJournal(record, record.endedAt);
-        this.verifyStatusProjectionAtJournalWrite(record);
+        this.eventStreamFace.settleViaRunLog(record, record.endedAt);
+        this.verifyStatusProjectionAtRunLogWrite(record);
       }
       // [§1.4 (b)] best-effort：stale pi 抛错留痕不冒泡（PS-30，登记 §1.4）。
       else {
@@ -875,7 +875,7 @@ export class SubagentStore {
    * 写序（事件流形态；`.state` 落定已退场，终局落定由事件承载）：
    *   ① usage 快照落 binding（§3.2.7 统计口径——binding 快照为基准；含 round 推进；
    *      锚分派 pi sessionFile / zcode 派生锚键）；
-   *   ② subagent-settled 事件（settleViaJournal——**先事件后派生**：manifest 落盘嵌
+   *   ② subagent-settled 事件（settleViaRunLog——**先事件后派生**：manifest 落盘嵌
    *      events 水位，事件追加必须在落盘之前）；
    *   ③ manifest 派生投影（settle 非终态 → legacy "running"——session-reader 视角
    *      的活跃成员，§3.2.8 下行映射）。
@@ -946,7 +946,7 @@ export class SubagentStore {
     }
     type MutableRecord = { -readonly [K in keyof SubagentState]: SubagentState[K] };
     (record as MutableRecord).modelOverride = override;
-    this.eventStreamFace?.appendJournal(record.id, {
+    this.eventStreamFace?.appendRunLog(record.id, {
       type: "subagent-model-override",
       ref: { ...override.ref },
       ...(override.thinkingLevel !== undefined ? { thinkingLevel: override.thinkingLevel } : {}),
@@ -1344,7 +1344,7 @@ export class SubagentStore {
    * [subagent-observability §3.3.6] list 条目 evidence 取证指针附加（mergedRecords
    * 查询漏斗单点）：eventsFile = `<recordsDir>/<id>.events`（D3 落点推导——recordsDir
    * 与 manifest 同目录接线，subagent-events.subagentEventsPath）；lastSeq = fold 水位
-   * （eventStreamFace.foldOf——已接受事件最高 seq；journal seq 区间 = [1, lastSeq]，
+   * （eventStreamFace.foldOf——已接受事件最高 seq；运行日志 seq 区间 = [1, lastSeq]，
    * append-only 单流下界恒 1）；stderrTeePath = 最近回合落定携带的引擎诊断 tee 路径
    * （rec.lastTurn 事实透传——仅诊断引用，文件受引擎侧轮转清理管辖，读侧不假设
    * 其永存）。附加在浅拷贝上（磁盘源 light 是 scanFile 缓存条目，原地写会污染缓存
@@ -1491,14 +1491,14 @@ export class SubagentStore {
    *    面，isNonInterruptedSettledEvidence 判别），任一命中即跳过（宁保留不重复：
    *    子代理侧 manifest 非终局专用——回合结束/回收/锚定均写 running 投影，manifest
    *    在场不构成终态证据，与 run 侧三面证据的差异点）。interrupted 族条目不构成
-   *    跳过证据——它是「条目面先行写、journal 事件缺失」不对称窗口的残留，放行收编
-   *    以追加 settled 事件修复 journal（journal 唯一事实源承诺的自愈通道）。
+   *    跳过证据——它是「条目面先行写、运行日志事件缺失」不对称窗口的残留，放行收编
+   *    以追加 settled 事件修复运行日志（运行日志唯一事实源承诺的自愈通道）。
    * 2. 幂等性由「fold 出的当前态是否已终态」判定——收编产物本身是 subagent-settled
    *    事件，下次重入被第 1 条拦截，事件文件重放不随重启追加增长。
    *
    * 收编动作链（adopted 返回值的完整面）：append subagent-settled 事件（stopReason
    * 缺省 interrupted-by-restart；统计终值取 fold 的回合结束快照，缺事件诚实 0）→ 幂等补写
-   * v2 终态条目（engine/engineHandle/sessionFile 取 fold.anchor——「journal
+   * v2 终态条目（engine/engineHandle/sessionFile 取 fold.anchor——「运行日志
    * 整文件损坏但终态条目完好」的反向组合，条目缺则补）→ 落盘 manifest（投影：
    * session-reader 与查询面的重启可见性恢复通道——验收⑤的 v2 新路径）。
    */
@@ -1523,7 +1523,7 @@ export class SubagentStore {
     if (identity === undefined) return "skippedNoIdentity"; // 坏链：created 事件损坏/缺失
     const now = opts?.now ?? Date.now();
     const stopReason = opts?.stopReason ?? "interrupted-by-restart";
-    this.eventStreamFace.appendJournal(id, buildAdoptedSettledEvent(state, id, stopReason, now));
+    this.eventStreamFace.appendRunLog(id, buildAdoptedSettledEvent(state, id, stopReason, now));
     // 载荷构造半边在终态原语轴（v2 条目与事件载荷构造规则）；判定半边（fold 缓存
     // 与活跃保护）留在容器。
     // [§1.4 (b)] best-effort：stale pi 抛错留痕不冒泡（PS-30，登记 §1.4）。
@@ -1541,7 +1541,7 @@ export class SubagentStore {
     if (this.eventStreamFace === undefined) return; // 事件面未接线：收编不可用（与调用方守卫同判）
     for (const [id, st] of v2State) {
       // 定界 = registered ∧ 无「非 interrupted 终态」条目（interrupted 族条目不构成
-      // 跳过证据——journal 事件缺失的不对称窗口残留，放行收编修复 journal，D4）。
+      // 跳过证据——运行日志事件缺失的不对称窗口残留，放行收编修复运行日志，D4）。
       if (!st.registered || isNonInterruptedSettledEvidence(st)) continue;
       if (mainSessionFilter !== undefined && st.mainSessionId !== mainSessionFilter) continue;
       if (this.records.has(id)) continue; // 内存活子代理：在途，不得误杀
@@ -1675,13 +1675,13 @@ export class SubagentStore {
         );
       }, { rethrowNonStale: true });
       logger.warn(
-        `[subagents] entry-only orphan adopted (id=${id}) — settled entry appended (no journal, no child session file)`,
+        `[subagents] entry-only orphan adopted (id=${id}) — settled entry appended (no run log, no child session file)`,
       );
     }
   }
 
   /**
-   * 主 session 全文 → 每 id 末态 v2 记录（entry 面读源；引擎域回落 journal 锚）。
+   * 主 session 全文 → 每 id 末态 v2 记录（entry 面读源；引擎域回落运行日志锚）。
    * 旧名保留（消费方 = entrySourceRecords 缓存读 + subagent-access 的 manifest 重落盘
    * 可见性判定）：语义仍是「每 id 末态 entry 重建的子代理」，形态从 v1 快照换成 v2
    * 注册/终态条目对（登记 §3.3）。

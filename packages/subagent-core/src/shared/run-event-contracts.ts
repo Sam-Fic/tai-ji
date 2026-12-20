@@ -13,7 +13,7 @@
 //   agent-settled / run-interrupted / run-resumed / run-settled /
 //   model-override / worker-log）
 // - WorkflowRunEvent 判别联合 + WorkflowRunEventInput（写侧无 seq 形态）
-// - RunEventJournal（journal 接口形态；实装在 execution/persistence/run-event-journal.ts）
+// - RunEventLog（运行日志接口形态；实装在 execution/persistence/run-event-log.ts）
 //
 // 词表值（RUN_EVENT_TYPES / RUN_EVENTS_SUFFIX）权威在 shared/run-vocabulary.ts；
 // 状态机（RUN_MACHINE / transition）与 fold 族留 orchestration/run-events.ts。
@@ -40,7 +40,7 @@ import type { RunErrorCode, WorkflowSettlementOutcome } from "./run-vocabulary.t
 /**
  * 事件公共信封字段：行级单调序号 + 墙钟时间戳（Date.now() epoch ms）。
  *
- * seq（1 起严格递增，同一 journal 文件内全序；W1 [D1] 起）：同一事件的唯一行
+ * seq（1 起严格递增，同一运行日志文件内全序；W1 [D1] 起）：同一事件的唯一行
  * 身份——W2 通知去重键（终态事件身份）的载体 + tail 截断重建后全量重读的 fold
  * 去重依据（seq ≤ 已见水位的行按重放跳过，见 reduce）。与子代理侧
  * SubagentEventEnvelope（u0）同构——两域 tail 原语（event-tail.ts）的去重语义
@@ -49,9 +49,9 @@ import type { RunErrorCode, WorkflowSettlementOutcome } from "./run-vocabulary.t
  * ts：D5 载荷表未列，但快照投影（calls[].startedAt / lastProgressAt 派生）与
  * 注册表新鲜度判据都要求事件自带时间——投影只消费事件流（快照与事件流双写时
  * 快照必然漂移；三通道采信顺序见 orchestration/run-events.ts 头部「终局证据
- * 读序」权威声明），没有 ts 的 journal 无法支撑投影，故信封层统一携带。
+ * 读序」权威声明），没有 ts 的运行日志无法支撑投影，故信封层统一携带。
  *
- * [W1 存量兼容读，D7] W1 前的 journal 行无 seq 字段——读取面（scan 解析判定与
+ * [W1 存量兼容读，D7] W1 前的运行日志行无 seq 字段——读取面（scan 解析判定与
  * fold 守卫）对「缺失 seq」放行（旧行为完全不变）；携带 seq 的行按正整数契约
  * 校验，坏值 = 坏行。见 isWorkflowRunEventLine 与 reduce 注释。
  */
@@ -60,7 +60,7 @@ export interface EventEnvelope { // oe-exempt:20261023:framework:载荷契约接
   ts: number;
 }
 
-/** `run-created`——run 创建写入记录（journal 首事件）。 */
+/** `run-created`——run 创建写入记录（运行日志首事件）。 */
 export interface RunCreatedEvent extends EventEnvelope { // oe-exempt:20260929:framework:workflow/子代理协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   type: "run-created";
   /**
@@ -70,10 +70,10 @@ export interface RunCreatedEvent extends EventEnvelope { // oe-exempt:20260929:f
   runId: string;
   /**
    * 归属会话锚（根 Pi session id，subagent-created.mainSessionId 同款语义）。run
-   * journal 目录已按 mainSessionId 分区（`<root>/<sid>/workflow/runs/`，同 cwd
+   * 运行日志目录已按 mainSessionId 分区（`<root>/<sid>/workflow/runs/`，同 cwd
    * 共享目录分区随 session-store-layout-inversion 退役），runtime 网关
    * （subagent-model-gateway）在目录级隔离之外仍以本字段做精确归属二次校验——
-   * 防串会话：journal 文件存在性不作归属判据，路由以字段比对为准（形态
+   * 防串会话：运行日志文件存在性不作归属判据，路由以字段比对为准（形态
    * 对齐 subagentId 侧 subagent-created 事件锚）。可选 = 读取面对旧格式行放行（本字段
    * 落地前的流缺失时读侧回落既有存在性判定，存量 run 行为不劣化），写侧契约由
    * 写入方承担（写入点 = terminal-actions dispatchRunCreated，条件式可选项：
@@ -361,15 +361,15 @@ export interface WorkflowModelOverride { // oe-exempt:20261023:framework:载荷�
  * 的 `$MODEL`、不改重建 spec 的 run 级模型、不碰回放一致性比对——覆盖走宿主
  * 派发侧覆写（决策六②），三者在场时回放哈希不受扰动。
  *
- * 写入面 = 宿主切换编排（U4b）经 journal append 单点直写（seq 由 journal 实装
+ * 写入面 = 宿主切换编排（U4b）经运行日志 append 单点直写（seq 由运行日志实装
  * 分配，W1 seq 契约：新写行信封必填正整数 seq）；不经 dispatchRunTrigger——
  * model-override 是非转移记录事件（不占 RUN_MACHINE 表行），
  * appendTransition 首行 transition() 对无转移表行事件必抛 IllegalTransitionError，
- * 结构上进不了转移裁决链（RunDispatchSource = { runId, journalDir? } 对
+ * 结构上进不了转移裁决链（RunDispatchSource = { runId, runLogDir? } 对
  * interrupted 态 run 本可达，见 §8 验收场景 3 中断后补切；不可达的是转移通道而非
  * run 本身，同款直写先例 = appendRunDiagnosticEvent 的 worker-log）。写点 =
- * subagent-service.ts persistRunOverride 闭包（journal.append 的第二合法写点，
- * 登记见 RunEventJournal.append 单写者约束）。
+ * subagent-service.ts persistRunOverride 闭包（运行日志.append 的第二合法写点，
+ * 登记见 RunEventLog.append 单写者约束）。
  */
 export interface ModelOverrideEvent extends EventEnvelope, WorkflowModelOverride { // oe-exempt:20261006:framework:workflow/子代理协议契约类型——与既有 run 事件族同款豁免
   type: "model-override";
@@ -445,12 +445,12 @@ export type WorkflowRunEvent =
   | WorkerLogEvent;
 
 /**
- * 写侧入参形态：事件去掉 seq（seq 由 journal 单写者分配——单调性的构造性保证，
+ * 写侧入参形态：事件去掉 seq（seq 由运行日志单写者分配——单调性的构造性保证，
  * 调用方无法传错；与子代理侧 SubagentEventInput（execution/persistence/
  * subagent-events.ts）同构）。DistributiveOmit
  * 使联合逐成员 Omit（保持判别键窄化能力）。
  *
- * 状态机消费面（TransitionTrigger 的事件族）即本形态——seq 是 journal 存储层的
+ * 状态机消费面（TransitionTrigger 的事件族）即本形态——seq 是运行日志存储层的
  * 信封字段，不参与转移裁决；scan 产物（WorkflowRunEvent，含 seq）经结构化子类型
  * 天然兼容本形态（多余属性在非字面量赋值下合法）。
  */
@@ -458,38 +458,38 @@ export type WorkflowRunEventInput = DistributiveOmit<WorkflowRunEvent, "seq">;
 
 type DistributiveOmit<T, K extends keyof never> = T extends unknown ? Omit<T, K> : never;
 
-// ── journal 接口形态（仅类型签名——实装归 journal 单元）──────
+// ── 运行日志接口形态（仅类型签名——实装归运行日志单元）──────
 
 /**
- * run 事件 journal 的接口形态（append / scan）。
+ * run 事件运行日志的接口形态（append / scan）。
  *
  * 单写者约束（D5；[F1-17] 裁决后按多写点现实登记）：append 的合法写点共三处，
  * 除此之外引擎/读侧一律不写——
  *   1. terminal-actions：dispatchRunTrigger 唯一投递入口（转移事件经
- *      appendTransition 的 journal.append 写入记录）+ 同模块 appendRunDiagnosticEvent
+ *      appendTransition 的运行日志.append 写入记录）+ 同模块 appendRunDiagnosticEvent
  *      的 worker-log 诊断直写（best-effort 非转移诊断事件）；
  *   2. execution 层 subagent-service.ts persistRunOverride 的 model-override
  *      记录直写（非转移事件进不了转移裁决链，登记理由见 append 方法级注释）；
  *   3. orchestration 层 resume-run.ts appendResumeModelOverride 的 model-override
  *      记录直写（resume 显式 model 参数的统一覆盖记录——F1-26 后续项；同款非转移
  *      直写理由，写序 = run-resumed 转移之后、接管之前，失败走接管回滚围栏）。
- * 引擎侧事件经既有 run 事件通道上报后由写点写入记录，引擎不直接写 journal。类型层
+ * 引擎侧事件经既有 run 事件通道上报后由写点写入记录，引擎不直接写运行日志。类型层
  * 无法约束调用方，该约束由实装与守卫共同保证。写点登记三处保持一致：本接口
- * append 方法级注释 + run-event-journal.ts scanRunEvents 读面注释。
+ * append 方法级注释 + run-event-log.ts scanRunEvents 读面注释。
  */
-export interface RunEventJournal { // oe-exempt:20261023:framework:载荷契约接口（自 orchestration/run-events.ts 搬迁，单实现常态）
+export interface RunEventLog { // oe-exempt:20261023:framework:载荷契约接口（自 orchestration/run-events.ts 搬迁，单实现常态）
   /**
    * 追加一条事件（JSONL 单行），返回落盘的完整事件（含分配的 seq）——调用方据
    * 此同步构造 v2 终态条目 / 落盘投影（同一事件的单点载荷源；与子代理侧
    * SubagentEventStream.append 契约同构）。入参是无 seq 的 input 形态（seq 分配权
-   * 在 journal 实装内，构造性单调）；runId 显式传参而非从事件取——仅 run-created
+   * 在运行日志实装内，构造性单调）；runId 显式传参而非从事件取——仅 run-created
    * 携带 runId，目标文件定位不依赖事件形态。
    *
- * 单写者约束（[F1-17] 裁决后形态——合法写点三处，与接口头注 / run-event-journal
+ * 单写者约束（[F1-17] 裁决后形态——合法写点三处，与接口头注 / run-event-log
  * .ts scanRunEvents 读面注释三处一致）：合法调用方 = terminal-actions 的
  * dispatchRunTrigger（唯一投递入口——活体链与经 interruptRun /
  * settleRunAccounting 的收编冷路径都经它；resume 的复活转移由 resume-run 在锁
- * 段内经同一入口投递）+ terminal-actions.appendTransition 的 journal.append
+ * 段内经同一入口投递）+ terminal-actions.appendTransition 的运行日志.append
  * 单写点 + execution 层 model-override 记录直写（subagent-service.ts
  * persistRunOverride，第二合法写点）+ orchestration 层 resume 显式 model 参数的
  * model-override 记录直写（resume-run.ts appendResumeModelOverride，第三合法写点
@@ -497,7 +497,7 @@ export interface RunEventJournal { // oe-exempt:20261023:framework:载荷契约�
  * model-override 是非转移
    * 记录事件（不占 RUN_MACHINE 表行），appendTransition 首行 transition()
    * 对无转移表行事件必抛 IllegalTransitionError——结构上进不了转移裁决链
-   * （RunDispatchSource = { runId, journalDir? } 对 interrupted 态 run 本可达，
+   * （RunDispatchSource = { runId, runLogDir? } 对 interrupted 态 run 本可达，
    * 不可达的是转移通道而非 run 本身）；同款直写先例 = appendRunDiagnosticEvent
    * 的 worker-log 诊断直写。除此之外引擎/读侧一律不写。收编链追加的是
    * run-interrupted 转移事件（[D2] 中断非终局，不再落
@@ -508,7 +508,7 @@ export interface RunEventJournal { // oe-exempt:20261023:framework:载荷契约�
    * 顺序扫描某 run 的全部事件（写入序）。消费方：快照投影（startedAt /
    * lastProgressAt 派生）、注册表投影（事件流停止 = 待恢复态判读）、恢复对账。
    * 终局后过保留期的清理（cap + TTL）不改变 scan 语义——清理后返回空流（该
-   * run 的 journal 通道消失），消费方按 orchestration/run-events.ts 头部「终局
+   * run 的运行日志通道消失），消费方按 orchestration/run-events.ts 头部「终局
    * 证据读序」权威声明降级采信 state 快照 / manifest。
    */
   scan(runId: string): Promise<readonly WorkflowRunEvent[]>;

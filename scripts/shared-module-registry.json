@@ -18,7 +18,7 @@
       "purpose": "Shared constants used by both runtime (Node.js) and renderer (Electron)."
     },
     {
-      "file": "crash-journal-schema.ts",
+      "file": "crash-log-schema.ts",
       "purpose": "崩溃条目清单事件 Schema SSOT（docs/architecture/crash-forensics-and-watchdog.md §3.3 D1）。"
     },
     {

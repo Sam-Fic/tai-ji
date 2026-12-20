@@ -159,7 +159,7 @@ export class SessionNotFoundError extends Error {
  * 一次装配）。为什么不像其他 service 那样经组合根显式注入：查询服务的构造依赖
  * （pm + replicated states）全在 projection 内部，而投影实例是 Facade 私有域、不对
  * transport 暴露——模块槽是「构造点与消费点隔一层私有域」时的既有解法（先例 =
- * `getCrashJournal` / `setBtwCascadeOps`）。
+ * `getCrashLog` / `setBtwCascadeOps`）。
  */
 let activeQuery: SessionStateQuery | undefined
 

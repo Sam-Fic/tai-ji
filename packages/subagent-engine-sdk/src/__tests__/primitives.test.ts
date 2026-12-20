@@ -27,7 +27,7 @@ import {
   resolveEngineDir,
   resolvePoolDir,
 } from "../paths.ts";
-import { createReplayRecord, updateFromEvent } from "../journal-replay.ts";
+import { createReplayRecord, updateFromEvent } from "../agent-event-reducer.ts";
 import {
   configureLoggerSink,
   getLogger,
@@ -126,8 +126,8 @@ describe("paths（数据目录布局 SSOT，纯函数）", () => {
   });
 });
 
-describe("journal-replay（纯派生视图 + reducer，重放等价性语义）", () => {
-  /** 事件序列驱动 reducer 累积后返回 turns（对齐 core journal-replay 消费链）。 */
+describe("agent-event-reducer（纯派生视图 + reducer，重放等价性语义）", () => {
+  /** 事件序列驱动 reducer 累积后返回 turns（对齐 core agent-event-reducer 消费链）。 */
   function replay(events: AgentEvent[]): Turn[] {
     const record = createReplayRecord();
     for (const ev of events) updateFromEvent(record, ev);

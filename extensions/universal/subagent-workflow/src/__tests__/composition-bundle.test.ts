@@ -10,10 +10,10 @@
 // （模块私有，唯一装配通道是 setupSessionLifecycle；经真实 bootstrap + 事件派发驱动）：
 // - 本会话磁盘折叠存在 running workflow run → 拦截树导航（{ cancel: true }）；
 // - 无 run / 全部非 running → 放行（undefined）；
-// - 单 journal 读失败 → 保守跳过（门是撤回背壑不是恢复侧）；
+// - 单运行日志读失败 → 保守跳过（门是撤回背壑不是恢复侧）；
 // - sid 非法（runs 目录解析失败）→ 放行；
 // - 门幂等：同一 runner 只注册一次（module 级 flag）。
-// 布景 = 真磁盘 journal（TAIJI_AGENT_DATA_DIR tmp 树）；双 Service 经单例槽注入 fake
+// 布景 = 真磁盘运行日志（TAIJI_AGENT_DATA_DIR tmp 树）；双 Service 经单例槽注入 fake
 // （与 index-session-start.test.ts 同款 harness）。装配会话与门派发会话用不同 sid
 // （装配维护轮不触碰门侧布景树）。
 //
@@ -125,7 +125,7 @@ async function bootstrapOnce(): Promise<{ handlers: Map<string, Array<(...args: 
 	return { handlers };
 }
 
-function gateSeedJournal(runId: string, events: Array<Record<string, unknown>> | string): void {
+function gateSeedRunLog(runId: string, events: Array<Record<string, unknown>> | string): void {
 	mkdirSync(gateRunsDir, { recursive: true });
 	const body =
 		typeof events === "string"
@@ -245,34 +245,34 @@ describe("session_before_tree 树导航运行态门", () => {
 
 	it("磁盘折叠存在 running run → 拦截 { cancel: true }", async () => {
 		const runId = "wf2-1797174960000-a1b2c3d4e5f6";
-		gateSeedJournal(runId, [gateCreatedEvent(runId)]);
+		gateSeedRunLog(runId, [gateCreatedEvent(runId)]);
 		const verdict = await gateHandler({}, { sessionManager: { getSessionId: () => GATE_SID } });
 		expect(verdict).toEqual({ cancel: true });
 	});
 
 	it("run 已终局（非 running）→ 放行", async () => {
 		const runId = "wf2-1797174960000-a1b2c3d4e5f6";
-		gateSeedJournal(runId, [gateCreatedEvent(runId), { seq: 2, type: "run.settled", outcome: "done" }]);
+		gateSeedRunLog(runId, [gateCreatedEvent(runId), { seq: 2, type: "run.settled", outcome: "done" }]);
 		await expect(gateHandler({}, { sessionManager: { getSessionId: () => GATE_SID } })).resolves.toBeUndefined();
 	});
 
-	it("单 journal 损坏 → 保守跳过（其余 running run 仍拦截）", async () => {
-		gateSeedJournal("wf2-1797174960000-a1b2c3d4e5f6", "not-json{{{");
+	it("单运行日志损坏 → 保守跳过（其余 running run 仍拦截）", async () => {
+		gateSeedRunLog("wf2-1797174960000-a1b2c3d4e5f6", "not-json{{{");
 		const goodId = "wf2-1797174961000-b2c3d4e5f6a1";
-		gateSeedJournal(goodId, [gateCreatedEvent(goodId)]);
+		gateSeedRunLog(goodId, [gateCreatedEvent(goodId)]);
 		const verdict = await gateHandler({}, { sessionManager: { getSessionId: () => GATE_SID } });
 		expect(verdict).toEqual({ cancel: true });
 	});
 
-	it("只有损坏 journal → 放行（不可读 ≠ 在途）", async () => {
-		gateSeedJournal("wf2-1797174960000-a1b2c3d4e5f6", "not-json{{{");
+	it("只有损坏运行日志 → 放行（不可读 ≠ 在途）", async () => {
+		gateSeedRunLog("wf2-1797174960000-a1b2c3d4e5f6", "not-json{{{");
 		await expect(gateHandler({}, { sessionManager: { getSessionId: () => GATE_SID } })).resolves.toBeUndefined();
 	});
 
 	it("sid 非法（runs 目录解析失败）→ 放行（catch 臂）", async () => {
 		await expect(gateHandler({}, { sessionManager: { getSessionId: () => "../evil" } })).resolves.toBeUndefined();
 		// 布景自检：合法 sid 的 runsDir 推导与 seed 路径同源
-		gateSeedJournal("wf2-1797174960000-a1b2c3d4e5f6", [gateCreatedEvent("wf2-1797174960000-a1b2c3d4e5f6")]);
+		gateSeedRunLog("wf2-1797174960000-a1b2c3d4e5f6", [gateCreatedEvent("wf2-1797174960000-a1b2c3d4e5f6")]);
 		expect(resolvePiWorkflowRunsDir(GATE_SID)).toBe(gateRunsDir);
 	});
 

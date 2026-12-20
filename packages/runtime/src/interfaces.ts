@@ -309,7 +309,7 @@ export interface ISessionService {
   /** 触发 workflow 生命周期操作（abort / resume，经扩展 slash command，不经 LLM） */
   workflowAction(sessionId: string, action: 'abort' | 'resume', runId: string): Promise<void>
   /**
-   * 拉取 session trace journal 快照（session-trace design D4 数据通路 A1）。
+   * 拉取 session trace 运行日志快照（session-trace design D4 数据通路 A1）。
    *
    * 路由：活跃 session 走 pi get_entries RPC（权威解析）+ 文件首行补 header；非活跃/
    * RPC 失败降级走 JSONL+sidecar 文件直读（core parse-jsonl 容错）；未落盘返回
@@ -404,7 +404,7 @@ export interface ISessionService {
    * W18（data-source-governance P3.1）：自描述子代理 entry（subagent-record /
    * workflow-子代理）失效信号唯一入口（interpreter 经组合根注入；entry_appended 主信号
    * + subagent/workflow 事件兜底信号汇于此）。只做失效（防抖调度），事件 payload 不进
-   * 数据缓存——数据写路径唯一 = journal 派生视图重算（applyEntryBatch 双源单点合并，
+   * 数据缓存——数据写路径唯一 = 运行日志派生视图重算（applyEntryBatch 双源单点合并，
    * session-子代理同口径）。
    */
   invalidateRecordEntries(sessionId: string, customType: string): void

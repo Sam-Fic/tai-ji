@@ -11,7 +11,7 @@ import {
 	DEFAULT_NOTIFY_CUSTOM_TYPE,
 	OUTBOX_CUSTOM_TYPE,
 	V1_OUTBOX_CUSTOM_TYPE,
-} from "../journal.ts";
+} from "../delivery-log.ts";
 import {
 	_resetDeliveryPortForTest,
 	bindDeliveryPort,
@@ -966,13 +966,13 @@ describe("collect 中断形态（§4 单测分工）", () => {
 		expect(String(inFlightWarns[0]![0])).toMatch(/waiting=1, suspended=1/);
 	});
 
-	it("重放作用域：fork 历史祖先 fixture——接管 session journal 不含旧挂起条目 → recover()=0 负向断言", () => {
-		// 旧 session journal：register + 等待期挂起条目（outbox 无终局）
-		const oldJournal = [
+	it("重放作用域：fork 历史祖先 fixture——接管 session 投递日志不含旧挂起条目 → recover()=0 负向断言", () => {
+		// 旧 session 投递日志：register + 等待期挂起条目（outbox 无终局）
+		const oldDeliveryLog = [
 			pendingRegister("k-fork"),
 			{ type: "custom", customType: OUTBOX_CUSTOM_TYPE, data: { v: 2, id: "mg-old", timing: "steer", payload: { kind: "custom", customType: "managed-session-notify", content: "suspended", display: true }, recordedAt: T0, collectKey: ["k-fork"] } },
 		];
-		const first = createDeliveryPort(makeHost({ entries: [...oldJournal] }).host);
+		const first = createDeliveryPort(makeHost({ entries: [...oldDeliveryLog] }).host);
 		first.dispose();
 		// fork 历史祖先形态：新 session entries 只复制 root→fork 点祖先路径（常规 fork
 		// 分支点早于等待期条目）——挂起条目不在 branch 路径内
@@ -996,7 +996,7 @@ describe("collect 中断形态（§4 单测分工）", () => {
 		expect(h.sent[0]!.message.details).toMatchObject({ deliveryId: "mg-rb" });
 	});
 
-	it("重放作用域边沿（fork 点取当前叶，RPC clone 形态）：新 journal 含等待期条目 → recover() 返回该条目数并重放为 push（已登记边沿）", () => {
+	it("重放作用域边沿（fork 点取当前叶，RPC clone 形态）：新投递日志含等待期条目 → recover() 返回该条目数并重放为 push（已登记边沿）", () => {
 		// createBranchedSession 取当前叶（position:"at"）时祖先路径包含等待期挂起条目，
 		// 副本先于 abort 写盘、恒不含 collected 终局 → 新实例 recover 重放为 push
 		const h = makeHost({
@@ -1123,7 +1123,7 @@ describe("store 装配面（v13.1 loadAll / markOk 适配契约）", () => {
     expect(receipt.kind).toBe("accepted");
     const snapshot = store.loadAll();
     expect(snapshot.records).toHaveLength(1);
-    // DeliveryStoreRecord 形状（payload 保真 + 投递时间），非 journal 行型
+    // DeliveryStoreRecord 形状（payload 保真 + 投递时间），非投递日志行型
     expect(snapshot.records[0]).toMatchObject({
       id: "store-facet-1",
       payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "hi", display: true },

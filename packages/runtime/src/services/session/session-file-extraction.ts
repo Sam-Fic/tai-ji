@@ -6,7 +6,7 @@
  * - 新路径冷启动流式扫描 scanRecordFamilyEntriesFromSessionFile：按块读 + 行预过滤
  *   + 仅子代理族与 plan-state 条目进结果（[U5 plan 冷路径归一 D6] 起 plan-state 条目
  *   同批进产出——getPlanState 冷启动派生的喂数通道；不整串落盘、不解析全部对话行），
- *   journal 派生视图的 entry 源冷启动专用（events-projection.ts 消费）。
+ *   运行日志派生视图的 entry 源冷启动专用（events-projection.ts 消费）。
  *
  * subagent-extractor 与 workflow-extractor 的文件读取骨架此前逐字复制（statSync 预检 →
  * oversize 降级 warn → readFileSync → parseJsonl → entry 扫描），两份漂移即行为分叉；
@@ -135,7 +135,7 @@ export interface RecordFamilyScanResult {
 }
 
 /**
- * 主 session 文件的子代理族条目流式扫描（journal 派生视图的 entry 源喂入面；
+ * 主 session 文件的子代理族条目流式扫描（运行日志派生视图的 entry 源喂入面；
  * [U1 续读化] 起点参数化——startOffset 缺省 0 = 冷启动全量，>0 = 从已读游标续读
  * 增量段）。append-only 前提（AS1）下 startOffset 处恒为行边界（游标只在读完
  * 文件时登记），续读段首行即完整行。

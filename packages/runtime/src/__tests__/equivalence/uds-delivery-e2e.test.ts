@@ -612,7 +612,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         fx = await spawnPiFixture({ sessionDir: piDirOf(dataRoot), fauxResponses: [{ text: LONG_TASK }] })
         const sessionId = (await fx.sendCommand('get_state')).data?.sessionId as string
         const { store, file } = makeStore(dataRoot, 'd1a')
-        // journal 1 条 queued：承诺已落盘、未派发（受理后崩/排队的持久形态）
+        // 运行日志 1 条 queued：承诺已落盘、未派发（受理后崩/排队的持久形态）
         store.persist({
           id: DELIVERY_ID,
           lane: 'direct',

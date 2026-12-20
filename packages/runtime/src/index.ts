@@ -80,11 +80,11 @@ import { getDataDir, getDefaultSessionDir } from '@taiji/shared/paths'
 import { sweepWorkflowRunRetention } from './services/session/workflow-retention.js'
 import { initLogger, closeLogger, logger } from './infra/logger.js'
 import { probeSingleInstance, registerRuntimeInstance } from './infra/single-instance-guard.js'
-// u1b（crash-forensics-and-watchdog D1）runtime journal 单例。初始化是组合根职责（与
-// initLogger 同形态：模块级单例 + 未初始化 no-op）——不初始化则 getCrashJournal()
+// u1b（crash-forensics-and-watchdog D1）runtime 运行日志单例。初始化是组合根职责（与
+// initLogger 同形态：模块级单例 + 未初始化 no-op）——不初始化则 getCrashLog()
 // 恒返回 no-op，pi-respawn / message-bus 检查 / session 生命周期的全部 runtime 侧
 // 事件静默丢弃（crashes/runtime.jsonl 永不创建）。close 挂点属 shutdown 链（u7c）。
-import { initCrashJournal, closeCrashJournal } from './infra/crash-journal.js'
+import { initCrashLog, closeCrashLog } from './infra/crash-log.js'
 import { appendProcessEscapeLog, isContainedStreamError } from './infra/system/uncaught-policy.js'
 // B5（memory-leak-remediation §3.2-B5）：sessionData 软删除实现——经 ITrash port
 // （services/ports/trash.ts）由组合根注入 SessionDataStore（三层约束 C-comm-03：
@@ -488,7 +488,7 @@ async function main(): Promise<void> {
   registerRuntimeInstance(getDataDir(), port)
 
   // 旧域 startup sweep（子代理域孤儿 run 收编）随 workflow 终态重写退役：run 域
-  // 持久化收敛到 workflow2 单文件 journal，启动收编由下方 retention 清扫与 extension
+  // 持久化收敛到 workflow2 单文件运行日志，启动收编由下方 retention 清扫与 extension
   // 侧 session-lifecycle 的 startupSweep 承接（同一 ADR-0122 判定层语义）。
 
   // [B11⑤] workflow run 终局留存清扫（30 天过期 terminal 删除；running/interrupted 永
@@ -499,22 +499,22 @@ async function main(): Promise<void> {
     const retention = sweepWorkflowRunRetention(getDataDir())
     if (retention.deleted.length > 0 || retention.keptUnreadable > 0) {
       logger.info(
-        `[workflow-retention] swept ${retention.journalsScanned} journals across ${retention.sessionTrees} session trees; deleted=${retention.deleted.length} expired-terminal, kept-unreadable=${retention.keptUnreadable}`,
+        `[workflow-retention] swept ${retention.runLogsScanned} runLogs across ${retention.sessionTrees} session trees; deleted=${retention.deleted.length} expired-terminal, kept-unreadable=${retention.keptUnreadable}`,
       )
     }
   } catch (err) {
     logger.warn(`[workflow-retention] sweep failed (non-blocking): ${err instanceof Error ? err.message : String(err)}`)
   }
 
-  // u1b（crash-forensics-and-watchdog D1）：runtime journal 单例初始化。位置与时序对齐上方
+  // u1b（crash-forensics-and-watchdog D1）：runtime 运行日志单例初始化。位置与时序对齐上方
   // initLogger（同处于组合根最早期、数据目录 getDataDir() 可用性已由 initLogger 验证）；
   // 必须在任何 service 可能 append 之前——pi-respawn 的 auto-respawn 四态、message-bus
-  // 检查的 frame-truncated/registry-miss、session 生命周期事件全部经 getCrashJournal()
+  // 检查的 frame-truncated/registry-miss、session 生命周期事件全部经 getCrashLog()
   // 单例落 `<dataDir>/logs/crashes/runtime.jsonl`。幂等；目录创建失败降级 no-op
-  // （旁路设施故障不放大为调用链故障，见 crash-journal.ts 契约）。第二参注入 logger
-  // 单例作留痕出口（write 失败 / endAndAwait 超时 warn/error）——crash-journal 不
-  // import logger，logger → crash-journal 单向（循环依赖零容忍，C-comm-01）。
-  initCrashJournal(getDataDir(), logger)
+  // （旁路设施故障不放大为调用链故障，见 crash-log.ts 契约）。第二参注入 logger
+  // 单例作留痕出口（write 失败 / endAndAwait 超时 warn/error）——crash-log 不
+  // import logger，logger → crash-log 单向（循环依赖零容忍，C-comm-01）。
+  initCrashLog(getDataDir(), logger)
 
   // S1-W1：token 解析在 initLogger 之后（fail-closed warning 落盘）、server 构造之前。
   const runtimeToken = resolveRuntimeToken()
@@ -1182,10 +1182,10 @@ async function main(): Promise<void> {
       onRecordReconcile: (sid) => {
         sessionService.reconcileRecordEntries(sid)
       },
-      // [B11① 尾帧收敛边沿] workflow-result 通知 / workflow 工具结束边沿 → run 域 journal
-      // 事件源核对（推送尾帧丢失后的确定性收敛点；实现见 session-records.reconcileWorkflowJournal）。
-      onWorkflowJournalReconcile: (sid) => {
-        sessionService.reconcileWorkflowJournal(sid)
+      // [B11① 尾帧收敛边沿] workflow-result 通知 / workflow 工具结束边沿 → run 域运行日志
+      // 事件源核对（推送尾帧丢失后的确定性收敛点；实现见 session-records.reconcileWorkflowRunLog）。
+      onWorkflowRunLogReconcile: (sid) => {
+        sessionService.reconcileWorkflowRunLog(sid)
       },
       // W1（fix-chat-flow-order 探针 ②）：agent_settled（run 级联结束，晚于 pi finally 的
       // bash 落盘 flush）→ dispatcher 按序发布 per-session bash 待落列（D2 双分支延迟）。
@@ -1957,7 +1957,7 @@ async function main(): Promise<void> {
       const unsettledClaims = claimLedger.count()
       if (unsettledClaims > 0) {
         console.warn(
-          `[notify-claims] runtime shutdown with ${unsettledClaims} claim record(s) still on the in-memory ledger — pending notifications lost this boot (D7b; persistent claim journal is phase 2)`,
+          `[notify-claims] runtime shutdown with ${unsettledClaims} claim record(s) still on the in-memory ledger — pending notifications lost this boot (D7b; persistent claim run log is phase 2)`,
         )
       }
       claimLedger.dispose()
@@ -1998,12 +1998,12 @@ async function main(): Promise<void> {
     } catch (e) {
       console.error('[runtime] error during shutdown:', e)
     }
-    // D1 journal flush（crash-forensics §3.3 D1）：closeCrashJournal 等 runtime.jsonl 的
+    // D1 运行日志 flush（crash-forensics §3.3 D1）：closeCrashLog 等 runtime.jsonl 的
     // 在途轮转与 WriteStream 缓冲落盘——server.stop→destroyAll 触发的 pi 层 shutdown/
     // deleted 行（#16 计划内排除归因依赖的行）经异步缓冲写入，process.exit 不等待即丢
-    // 尾部。挂点在 closeLogger 之前：journal close 自身的降级日志（轮转失败 warn 等）仍能
+    // 尾部。挂点在 closeLogger 之前：运行日志 close 自身的降级日志（轮转失败 warn 等）仍能
     // 经 logger 落盘。幂等（重复 close no-op），未初始化时直接 resolve。
-    await closeCrashJournal()
+    await closeCrashLog()
     // D10-1（perf W30）：退出 flush——closeLogger 现在需要 await（end 主日志 + 全部 pi
     // session 写流并等待落盘）。process.exit 立即终止进程不等待异步 IO，必须在 flush
     // 完成后才退出，否则缓冲窗口内尾部日志丢失（pi 卡死诊断证据，见 logger.ts 头部）。
