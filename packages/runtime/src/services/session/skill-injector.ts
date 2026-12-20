@@ -137,8 +137,11 @@ const FRONTMATTER_CLOSED_DELIM_LEN = 4
  * stripFrontmatter 镜像：BOM 剥除 → 换行归一 → frontmatter 边界剥离（extractFrontmatter）。
  * 无 frontmatter / 封闭缺失时原文返回；有 frontmatter 时 body 已 trim（对齐实装，pi 展开处
  * 再 trim 一次属幂等，保留同款双 trim 形态以求逐字）。
+ *
+ * 导出供 prompt-template.ts 复用（提示模板展开的 body 剥离同源单实现——两个 pi 展开面
+ * 共用同一 stripFrontmatter 镜像，防双处镜像各自漂移）。
  */
-function stripFrontmatterPi(content: string): string {
+export function stripFrontmatterPi(content: string): string {
   const normalized = stripBomPi(content).replace(/\r\n/g, '\n').replace(/\r/g, '\n')
   if (!normalized.startsWith('---')) return normalized
   const endIndex = normalized.indexOf('\n---', FRONTMATTER_DELIM_LEN)

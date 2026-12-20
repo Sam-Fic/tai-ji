@@ -1,13 +1,13 @@
 /**
- * session.delivery state topic 装配（投递所有权内核 u3a；设计 §3.3 D5/D7/D9② + 计划 u3a 行）。
+ * session.delivery state topic 装配（投递所有权内核 u3a；设计 §3.3 D5/D7/D9② + 计划 u3a 行；
+ * 消息域收敛：两态派生重写帧装配）。
  *
  * 职责两面：
- * 1. **帧 DTO 装配**（D5/D9②）：内核条目 → 协议帧条目 `{clientUuid, preview, state, lane, intent}`。
- *    数据来源**必须是 handle 的派生视图** `projection()`（D9②/D5③：活跃条目全量 + delivered
- *    仅最近 deliveredWindow 条完整条目，cancelled 不映射）——全量视图含 tombstone 元数据与
- *    cancelled 记录，直接装配会把判重内部结构泄漏进帧（D9②「双视图分离」正是为此，
- *    MF-1-13 拆名后派生视图专用入口 = projection，误用全量编译期即红）。
- *    派生视图过滤规则本身归内核（u1），本文件只做形态转换，**不重实现窗口/过滤**（双定义即漂移源）。
+ * 1. **帧 DTO 装配**：内核条目 → 协议帧条目 `{clientUuid, preview, state, lane, intent}`。
+ *    数据来源**必须是 handle 的派生视图** `projection()`（pending 全量 + delivered 最近
+ *    50 条完整条目，内核派生视图边界）——全量视图/内部结构不进帧。state 由内核两态 +
+ *    attempted/lastError 派生 wire 四态（见 frameStateOfEntry，唯一状态源 = 内核条目
+ *    字段，不引入第二状态源）；本文件只做形态转换，**不重实现窗口/过滤**（双定义即漂移源）。
  * 2. **变更驱动发布**（D7/G3）：内核 `onChange` 订阅（条目创建/迁移/终态）→ 发布一帧全量快照。
  *    **禁止轮询**——帧是 last-value 语义，每次变更发一帧即收敛；稳态额外成本 = O(1)/变更。
  *
@@ -25,13 +25,7 @@
  */
 import type { DeliveryFrameEntry, ServerMessage } from '@taiji/shared'
 import { DELIVERY_PREVIEW_MAX_CHARS, stripDeliveryMarkers } from '@taiji/shared'
-import type {
-  DeliveryEntriesProjection,
-  DeliveryEntry,
-  DeliveryEntryState,
-  DeliveryHandleV2,
-  DeliveryLane,
-} from '@zhushanwen/session-delivery'
+import type { DeliveryEntriesProjection, DeliveryEntry, DeliveryHandleV2, DeliveryLane } from '@zhushanwen/session-delivery'
 import type { IMessageBus } from '../services/message-bus/message-bus.js'
 import type { SessionDeliveryRegistry } from '../services/session/session-delivery-registry.js'
 
@@ -45,17 +39,22 @@ import type { SessionDeliveryRegistry } from '../services/session/session-delive
 export { stripDeliveryMarkers }
 
 /**
- * 内核条目态 → 帧条目态（D5③：cancelled 不映射）。`DeliveryEntryState` 全键 Record =
- * **字面量逐字面对齐义务的编译期拦截**（计划 §5 D-2：shared 帧 DTO 内联字面量双定义，
- * 内核侧新增/改名字面量 → 本表缺键即 tsc 红；帧侧改名字面量 → 值不匹配即 tsc 红）。
- * null = 该态不进帧（调用方须显式处理，禁静默透传）。
+ * 内核条目 → wire 四态派生（消息域收敛版）：内核两态（pending/delivered，outbox「有记录
+ * = 未送达」的内存投影）+ attempted/lastError 字段派生 wire 四态，**唯一状态源 = 内核
+ * 条目/outbox 记录字段本身，不引入第二状态源**：
+ * - delivered：已送达（outbox 无记录 / pi user entry marker 命中的投影）。
+ * - failed：pending 且 lastError 在（首败留队上报的可见面；重投受理成功后内核清除
+ *   lastError，派生自然回到 queued/delivering）。
+ * - delivering：pending + 已交通道（attempted）。
+ * - queued：pending + 未交通道（受理起点）。
+ *
+ * 全域函数（不返回 null）：两态收敛后无 cancelled 之类不进帧的条目，投影内每个条目
+ * 都可派生出恰一个 wire 态。
  */
-const FRAME_STATE_OF: Readonly<Record<DeliveryEntryState, DeliveryFrameEntry['state'] | null>> = {
-  queued: 'queued',
-  delivering: 'delivering',
-  delivered: 'delivered',
-  failed: 'failed',
-  cancelled: null,
+export function frameStateOfEntry(entry: DeliveryEntry): DeliveryFrameEntry['state'] {
+  if (entry.state === 'delivered') return 'delivered'
+  if (typeof entry.lastError === 'string' && entry.lastError !== '') return 'failed'
+  return entry.attempted === true ? 'delivering' : 'queued'
 }
 
 /** 内核投递路径 → 帧投递路径（D1；同款编译期对齐表，三值全键）。 */
@@ -63,11 +62,6 @@ const FRAME_LANE_OF: Readonly<Record<DeliveryLane, DeliveryFrameEntry['lane']>> 
   direct: 'direct',
   steer: 'steer',
   queued: 'queued',
-}
-
-/** 内核条目态 → 帧条目态（null = 不映射，见 {@link FRAME_STATE_OF}）。 */
-export function frameStateOf(state: DeliveryEntryState): DeliveryFrameEntry['state'] | null {
-  return FRAME_STATE_OF[state]
 }
 
 /** 内核投递路径 → 帧投递路径（编译期对齐检查经 {@link FRAME_LANE_OF} 全键覆盖）。 */
@@ -82,25 +76,18 @@ export function deliveryPreview(text: string): string {
 
 /**
  * 派生视图 → 帧条目数组（保持内核序：活跃条目 FIFO → delivered 窗口，u3c 队列区按帧序渲染）。
- * 派生视图中残留的 cancelled（内核不映射，理论不可达）跳过而非静默转其他态——不谎报状态。
  * 模块私有：唯一消费点是本文件 publish（帧装配封闭在 topic 装配层）。
  */
 function deliveryFrameEntries(projection: DeliveryEntriesProjection): DeliveryFrameEntry[] {
-  const out: DeliveryFrameEntry[] = []
-  for (const entry of projection.entries) {
-    const frameEntry = toFrameEntry(entry)
-    if (frameEntry !== null) out.push(frameEntry)
-  }
-  return out
+  return projection.entries.map(toFrameEntry)
 }
 
-function toFrameEntry(entry: DeliveryEntry): DeliveryFrameEntry | null {
-  const state = FRAME_STATE_OF[entry.state]
-  if (state === null) return null
+function toFrameEntry(entry: DeliveryEntry): DeliveryFrameEntry {
   return {
+    // wire 字段名仍 clientUuid，值 = 内核条目 id（= runtime messageId；消息域收敛）
     clientUuid: entry.id,
     preview: deliveryPreview(entry.payload.content),
-    state,
+    state: frameStateOfEntry(entry),
     lane: FRAME_LANE_OF[entry.lane],
     // B1 透传（内核已定型 msg.intent ?? config.intent）：timing 徽标数据源，lane 不冒充 timing（§10.12）
     intent: entry.intent,

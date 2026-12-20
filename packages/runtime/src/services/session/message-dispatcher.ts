@@ -34,9 +34,11 @@
  * 注册表创建晚于 SessionService/本类构造，后置注入对齐 setMessageBus 先例）——原进程内
  * 活动槽（getActiveDeliveryRegistry）已删除，依赖在 setter 可见。
  */
+import { randomUUID } from 'node:crypto'
 import type { IDispatcherSessionOps } from './session-internal.js'
 import { runDestroyStepIsolated } from './session-entry-removal.js'
 import type { IPiEngine, IProcessManager } from '../ports/pi-engine.js'
+import { extractExtensionCommandNames, matchCommandName } from '../../infra/pi/pi-protocol.js'
 // [合并裁决] theirs 的 SessionOccupancy / IManagedSessionView 导入不并入：其唯一消费方法
 // rejectCompactIfBusy（同步 compact 编排）已随 dev 线 [C2 /compact 后台化] 退役删除，
 // 合并后文件体无使用点（保留即 unused-import）。
@@ -49,8 +51,9 @@ import { createInflightDedup } from '@taiji/core/foundation/create-inflight-dedu
 import { applySessionOccupancyTransition, IDLE_SESSION_OCCUPANCY, userStoppedGate } from './event-interpreter.js'
 import type { SessionDeliveryRegistry, DeliverySubmitResult } from './session-delivery-registry.js'
 import type { DeliveryIntent } from '@zhushanwen/session-delivery'
-import type { SendPromptReason } from '@taiji/shared'
+import type { DeliveryFrameEntry, SendPromptReason } from '@taiji/shared'
 import { BashDispatcher, type InternalBashDispatchReceipt } from './bash-dispatcher.js'
+import { expandPromptTemplateIfNeeded } from './prompt-template.js'
 
 /**
  * abort 发起方分型（U2 修复）：userStopped 拦截链复用 abort 完整链时区分「用户操作」
@@ -84,6 +87,69 @@ export type SystemCommandOutcome =
   | { kind: 'extension-missing' }
   | { kind: 'pi-reclaimed' }
   | { kind: 'error'; message: string }
+
+// ── 受理回执接缝（registry-rewrite 并行重写桥）────────────────────────────
+
+/**
+ * 受理回执读取视图：消息域收敛形态 {messageId, state}（messageId = runtime 签发领域
+ * 身份，wire 字段名仍 clientUuid；intent-07）。全仓唯一兼容读取面——dispatcher 日志与
+ * handler reply 都经本函数消费回执，禁直读 registry 回执字段。
+ *
+ * [接缝 registry-rewrite] registry 并行重写中：新形态 {messageId, state}，旧形态
+ * {clientUuid, state, lane, isCommand?}。按字段存在性结构化读取，两侧先落地均兼容；
+ * registry 落地后 clientUuid 回退分支死代码化（L7 清）。
+ */
+export interface SubmitReceiptView {
+  messageId: string
+  /** wire 四态；null = 形态缺失（调用方兜底 'queued'，不谎报终态）。 */
+  state: DeliveryFrameEntry['state'] | null
+  lane?: DeliveryFrameEntry['lane']
+  isCommand?: boolean
+}
+
+/** 字段存在性安全读取（对象字面量来源可信——registry/本模块构造，非外部输入）。 */
+function receiptField(result: DeliverySubmitResult, key: string): unknown {
+  const candidate = result as unknown as Record<string, unknown>
+  return candidate[key]
+}
+
+function receiptString(result: DeliverySubmitResult, key: string): string | undefined {
+  const v = receiptField(result, key)
+  return typeof v === 'string' && v !== '' ? v : undefined
+}
+
+/** registry 受理回执 → 读取视图（接缝单点，见 SubmitReceiptView）。 */
+export function submitReceiptOf(result: DeliverySubmitResult): SubmitReceiptView {
+  const messageId = receiptString(result, 'messageId') ?? receiptString(result, 'clientUuid') ?? ''
+  const rawState = receiptField(result, 'state')
+  let state: DeliveryFrameEntry['state'] | null = null
+  if (rawState === 'queued' || rawState === 'delivering' || rawState === 'delivered' || rawState === 'failed') {
+    state = rawState
+  } else if (rawState === 'pending') {
+    // 内核两态受理时刻投影：pending = 未交通道（attempted=false）→ wire 'queued'
+    state = 'queued'
+  }
+  const rawLane = receiptField(result, 'lane')
+  const lane: DeliveryFrameEntry['lane'] | undefined =
+    rawLane === 'direct' || rawLane === 'steer' || rawLane === 'queued' ? rawLane : undefined
+  return {
+    messageId,
+    state,
+    ...(lane !== undefined ? { lane } : {}),
+    ...(receiptField(result, 'isCommand') === true ? { isCommand: true } : {}),
+  }
+}
+
+/**
+ * 命令条受理回执构造（命令短路专用，独立提交类型——不进内核/outbox、不写 marker）。
+ * state='delivered'：命令由 pi 同步执行（不进模型、无 turn），prompt 返回即终局。
+ *
+ * 双字段同值产出（messageId 领域身份 + clientUuid wire 名承载，同值——registry 回执
+ * 契约同款，wire 改名归 L4）；消费方一律经 submitReceiptOf 读取。
+ */
+function commandReceipt(messageId: string): DeliverySubmitResult {
+  return { messageId, clientUuid: messageId, state: 'delivered', lane: 'direct', isCommand: true }
+}
 
 export class MessageDispatcher {
   private sendMessageHook: SendMessageHook | null = null
@@ -232,7 +298,21 @@ export class MessageDispatcher {
       }
     }
 
-    const receipt = this.submitToKernel(sessionId, hookOutcome.modifiedContent ?? content, { images, clientUuid, intent })
+    // ── 命令短路 / 提示模板展开判定（消息域收敛：`/` 前缀输入的独立提交类型）──
+    // 判定对象 = hook 改写后的最终文本（transform 语义 applies to 用户原文）。三类分支：
+    // ① extension 命令精确命中 → 短路（不进 outbox、不写 marker，复用 sendSystemCommand
+    //    的现有 prompt 发送路径，回执 isCommand=true）；
+    // ② prompt 模板命中 → 展开后作普通消息走投递链（marker 由出站点 registry 追加——
+    //    「先展开后加 marker」顺序在本调用结构中成立，无占位符模板不吞 args）；
+    // ③ 其余（含 `<taiji-skill` 芯片——无 `/` 开头形态不进本判定，经 skill-injector
+    //    展开后投递）→ 原文提交内核。
+    const finalContent = hookOutcome.modifiedContent ?? content
+    const slash = await this.resolveSlashInput(sessionId, finalContent)
+    if (slash.kind === 'command') {
+      return this.submitCommandShortCircuit(sessionId, finalContent)
+    }
+
+    const receipt = this.submitToKernel(sessionId, slash.kind === 'expanded' ? slash.content : finalContent, { images, clientUuid, intent })
     // [dmg-r1-1 跨回合终态放行] 内核受理成功 = 新回合周期开启：清上一回合的终态 sidecar，
     // 使本周期终态（新回合完成 done / 失败 error / 再次 abort stopped）不被第一终态优先
     // 检查拦截（否则用户 abort 后继续对话，重启后侧栏永久滞留旧终态——失真根因）。
@@ -243,6 +323,69 @@ export class MessageDispatcher {
       this.svc.clearSessionOutcome(sessionId)
     }
     return { blocked: false, receipt }
+  }
+
+  /**
+   * `/` 前缀输入分型（提交入口的独立提交类型判定，消息域收敛）：
+   * - 'command'：剥前导 `/` 后首段与 get_commands 的 source:'extension' 清单**逐字精确命中**
+   *   （识别集与 pi 侧命令接管判定同口径，source 过滤单点 = infra/pi
+   *   extractExtensionCommandNames；剥斜杠同口径 = matchCommandName）。
+   * - 'expanded'：source:'prompt' 模板命中，content = 展开后文本（pi parseCommandArgs +
+   *   substituteArgs 窄镜像，见 prompt-template.ts）。
+   * - 'message'：未命中或无法确认命令名（pi 未附着 / getCommands 失败）——按普通消息走
+   *   投递链（设计裁决：多一个 queued→delivered 周期，不丢消息；清单缺失窗口内命令文本
+   *   带标记出站，pi 侧按未知命令透传为普通文本，行为与收敛前清单未就绪窗口一致）。
+   *
+   * 探测成本：仅 `/` 前缀文本发起单次 get_commands（ensureCommandAvailable 同款单探测，
+   * 非 `/` 文本零 RPC 开销）。不主动拉起 pi：client 缺失即分型为普通消息。
+   */
+  private async resolveSlashInput(
+    sessionId: string,
+    text: string,
+  ): Promise<{ kind: 'command' } | { kind: 'expanded'; content: string } | { kind: 'message' }> {
+    if (!text.startsWith('/')) return { kind: 'message' }
+    const client = this.pm.getClient(sessionId)
+    if (!client) return { kind: 'message' }
+    let commands: Awaited<ReturnType<IPiEngine['getCommands']>>
+    try {
+      commands = await client.getCommands()
+    } catch (e) {
+      console.warn(`[message-dispatcher] command probe failed (plain-message fallback), sid=${sessionId}:`, toErrorMessage(e))
+      return { kind: 'message' }
+    }
+    const name = matchCommandName(text, extractExtensionCommandNames({ data: { commands } }))
+    if (name !== undefined) return { kind: 'command' }
+    const expanded = expandPromptTemplateIfNeeded(text, commands)
+    return expanded === text ? { kind: 'message' } : { kind: 'expanded', content: expanded }
+  }
+
+  /**
+   * 命令短路提交（独立提交类型终局：prompt 响应即终局，不建 outbox、不写 marker）：
+   * 复用 sendSystemCommand 的现有 prompt 发送路径（ensureActive 拉活 + client.prompt
+   * 同步执行——命令 pi 不进模型、无 turn）。
+   *
+   * 成功 → runtime 签发 messageId 的受理回执（isCommand=true，前端不挂空窗计时器不建
+   * 气泡）；失败 → 首败即停显式上报（message.error 广播用户可见 + reason='error'，回执
+   * 缺席让 handler 走 error envelope 收 pending），不自动重试。
+   */
+  private async submitCommandShortCircuit(
+    sessionId: string,
+    commandLine: string,
+  ): Promise<{ blocked: boolean; rejected?: boolean; receipt?: DeliverySubmitResult; reason?: SendPromptReason }> {
+    const commandName = commandLine.slice(1, commandLine.indexOf(' ') === -1 ? commandLine.length : commandLine.indexOf(' '))
+    const outcome = await this.sendSystemCommand(sessionId, commandLine)
+    if (outcome.kind === 'sent') {
+      const messageId = randomUUID()
+      console.log(`[message-dispatcher] command short-circuit delivered: sid=${sessionId}, id=${messageId}, cmd=/${commandName}`)
+      return { blocked: false, receipt: commandReceipt(messageId) }
+    }
+    const reason = outcome.kind === 'error' ? outcome.message : `command delivery failed (${outcome.kind})`
+    console.error(`[message-dispatcher] command short-circuit failed: sid=${sessionId}, cmd=/${commandName}, kind=${outcome.kind}: ${reason}`)
+    this.messageBus?.publish(sessionId, {
+      type: 'message.error',
+      payload: { sessionId, message: `命令发送失败：/${commandName}（${reason}）` },
+    })
+    return { blocked: false, reason: 'error' }
   }
 
   /**
@@ -346,8 +489,9 @@ export class MessageDispatcher {
       ...(opts.clientUuid !== undefined && { clientUuid: opts.clientUuid }),
       ...(opts.intent !== undefined && { intent: opts.intent }),
     })
+    const view = submitReceiptOf(result)
     console.log(
-      `[message-dispatcher] submitted to delivery kernel: sid=${sessionId}, id=${result.clientUuid}, lane=${result.lane}, state=${result.state}`,
+      `[message-dispatcher] submitted to delivery kernel: sid=${sessionId}, id=${view.messageId}, lane=${view.lane ?? '-'}, state=${view.state ?? '-'}`,
     )
     return result
   }
