@@ -3,17 +3,17 @@
 // @zhushanwen/pi-delivery-port 契约（设计 .tmp/tech-design/unified-delivery.md
 // §3.7 pi 半区组件表 / §3.4 提交选项缺省值表）。
 //
-// 本包是「知 pi 又知内核」的适配层：把 pi 扩展运行时
-// 端口接线成 @zhushanwen/session-delivery v3 内核的 port 半区——custom 投递路径唯一
-// 执行者（outbox 投递日志 / details-id 送达凭据 / session_start 差集重放 / 提交侧
-// 合批与批组隔离 / compaction 等待）。消费方（notifier / session-manager / bash）
-// 经 Symbol.for 进程级槽 getDeliveryPort() 获取实例（C-ext-06 惯例）。包依赖分层：
+// custom 投递路径唯一执行者：以 session entry 投递日志为单一状态机（通知域去通用
+// 内核适配——无通用内核 store 适配层，持久面只有 entry 日志；outbox 投递日志 /
+// details-id 送达凭据 / session_start 差集重放 / compaction 等待）。消费方（notifier /
+// session-manager / bash）经 Symbol.for 进程级槽 getDeliveryPort() 获取稳定代理句柄
+//（C-ext-06 惯例；bind 只替换内部 delegate，消费方持有的引用永不 stale）。包依赖分层：
 // extensions 层消费方与本包同层直依（package.json dependencies）；packages 层
 // subagent-core 受 D9 闭包红线禁 import，经宿主壳注入槽访问器。
 //
 // pi 词汇边界：本文件 timing 的 "steer"/"followUp" 与 host.sendMessage 的
 // deliverAs 是 pi 注入通道词汇，合法持有点 = 本包（pi 半区适配层，ADR-0126 清单
-// 的 extensions 侧同位形态）；内核包零 pi 词汇的纪律由 session-delivery 自守。
+// 的 extensions 侧同位形态）。
 
 import type { CustomPayload, DeliveryFailurePolicy } from "@zhushanwen/session-delivery";
 import type { MappedPendingStatus, SettlementReason } from "@zhushanwen/extension-protocol";
@@ -43,13 +43,14 @@ export interface DeliveryEnvelope { // oe-exempt:20261017:framework:统一投递
   id?: string;
 }
 
-/** deliver 提交选项（§3.4：通知域 = steer + retain + details-id；攒批窗已删，无合批选项）。 */
+/** deliver 提交选项（§3.4：通知域 = steer + retain；攒批窗已删，无合批选项）。 */
 export interface DeliveryDeliverOptions { // oe-exempt:20261017:framework:统一投递对外 API 契约（deliver 提交选项面）
   /**
-   * 失败保留策略（内核首败处置；消息域收敛后词表单值 "retain"——留队并上报：
-   * 首败条目留册 + 显式上报，下一边沿 / compaction 唤醒 / session_start 重放重投，
-   * 通知域无人值守语义）。重放重建的条目不携带本选项（按缺省 retain 重投，
-   * 通知域安全侧——多留账不丢不重）。
+   * 失败保留策略。词表收敛单值 "retain" 且申报与否行为一致：首败留队 + 显式上报，
+   * 下一边沿 / compaction 唤醒 / session_start 重放重投（通知域无人值守语义）。
+   * 字段保留为声明面兼容（scheduler / quota-watch 显式申报点），端口读后即忘——
+   * 无差异化处置面。重放重建的条目不携带本选项（按缺省 retain 重投，通知域安全侧
+   * ——多留账不丢不重）。
    */
   onFailure?: DeliveryFailurePolicy;
   /**
@@ -154,13 +155,11 @@ export interface DeliveryPortHost { // oe-exempt:20261017:framework:pi 能力注
   /** 读当前 session 全部 entry（回执扫描 / 重放扫描；ctx.sessionManager.getEntries()）。 */
   readSessionEntries(): readonly unknown[];
   /**
-   * 主 agent 是否空闲（ctx.isIdle()——含 run 活跃与 compaction 两态）。仅作内核
-   * port.isIdle 供给（内核接口必填成员；内核受理即出站不读忙闲探测，恒不消费）。
-   * 提交侧挂起判定不用本端口——compaction 等待由 compaction 事件标记承载
-   * （见 onSessionBeforeCompact），run 活跃必须放行（sendMessage 入 pi steer 队列
-   * 不拒），isIdle 的复合语义不能承载该区分。
+   * 当前 session id（pi ctx.sessionManager.getSessionId()）。bind 幂等复用的判定键：
+   * 同 sessionId 重复 bind 复用现有实例（仅换宿主接线），session 真正替换才
+   * dispose 重建。
    */
-  isIdle(): boolean;
+  sessionId(): string;
   /**
    * 单通道注入直达唯一队列（pi.sendMessage；两档出队由 pi 原生 steer/followUp
    * 队列承载，本端口零时机代码）。注入类失败（stale / assertActive 等）不在此
@@ -192,7 +191,9 @@ export interface DeliveryPortHost { // oe-exempt:20261017:framework:pi 能力注
 
 /**
  * 投递端口句柄（custom 投递路径唯一执行者的对外形态）。
- * 同 session 必须单例（session_start 重绑 = 旧实例 dispose + 新实例 recover）。
+ * 进程级槽出站的实例是稳定代理：同 session 重复 bind 幂等复用（状态零重建，仅换
+ * 宿主接线），session 真正替换才换内部 delegate——消费方持有的引用在 bind / rebind
+ * / dispose 后仍可安全调用（缺席语义见各方法）。
  */
 export interface DeliveryPortHandle { // oe-exempt:20261017:framework:进程级槽交付的端口句柄契约（消费方读槽面）
   /**
@@ -213,17 +214,8 @@ export interface DeliveryPortHandle { // oe-exempt:20261017:framework:进程级�
   metrics(): DeliveryPortMetrics;
   /** 强制投递尝试（缓冲条目出站 + 内核 flush——外部重触发口）。 */
   flush(): void;
-  /** 销毁：内核 dispose + 退订全部事件订阅 + 摘进程级槽绑定。 */
+  /** 销毁：退订全部事件订阅 + 清提交缓冲 + 摘进程级槽绑定（getDeliveryPort 转缺席）。 */
   dispose(): void;
-  /**
-   * 重绑交接面（bindDeliveryPort 专用消费，dispose 前调用）：返回本实例内核
-   * in-flight（已交递 pi，注入由 pi 侧异步完成）的已受理 id 快照。后继实例把集合
-   * 作为 predecessorInFlightIds 预占——差集重放对这批 id 跳过（消息已在途，重放
-   * 构成同条通知双投，A4 真机实证）；跨进程重启无前驱可交接，崩溃恢复通道不变。
-   * queued / failed（未出站或出站失败——dispose 丢弃）不在集合内，后继重放恢复
-   * 语义不变。
-   */
-  takeInFlightHandoff?(): ReadonlySet<string>;
   /**
    * collect 面（result-collect 设计 §3.1② 端口挂起行为，方法语义以该节为准）。
    * collectArm：同步段登记在途等待集 + 对每个 key 按五态判据定态（快照形态

@@ -30,11 +30,10 @@ function makePi() {
 	return { pi, appended, sent, registered, unsubscribed };
 }
 
-/** fake ctx：sessionManager.getEntries + isIdle 可编程。 */
-function makeCtx(entries: unknown[], idle: boolean) {
+/** fake ctx：sessionManager.getEntries + getSessionId 可编程。 */
+function makeCtx(entries: unknown[], sessionId: string) {
 	return {
-		sessionManager: { getEntries: () => entries },
-		isIdle: () => idle,
+		sessionManager: { getEntries: () => entries, getSessionId: () => sessionId },
 	};
 }
 
@@ -47,12 +46,12 @@ function makeOptions() {
 }
 
 describe("createPiDeliveryPortHost 接线（七端口逐成员）", () => {
-	it("appendEntry / readSessionEntries / isIdle 透传", () => {
+	it("appendEntry / readSessionEntries / sessionId 透传", () => {
 		const { pi, appended } = makePi();
 		const entries = [{ type: "message" }];
 		const host = createPiDeliveryPortHost(
 			pi as never,
-			makeCtx(entries, false) as never,
+			makeCtx(entries, "sess-fixed") as never,
 			makeOptions(),
 		);
 
@@ -60,7 +59,10 @@ describe("createPiDeliveryPortHost 接线（七端口逐成员）", () => {
 		expect(appended).toEqual([{ customType: "custom_x", data: { a: 1 } }]);
 
 		expect(host.readSessionEntries()).toBe(entries);
-		expect(host.isIdle()).toBe(false);
+		expect(host.sessionId()).toBe("sess-fixed");
+		// [消息域收敛] isIdle 已随忙闲探测面退役删除（挂起判定 = compaction 事件标记），
+		// 接线结果不再含该成员（结构断言：host 对象无此键）。
+		expect("isIdle" in host).toBe(false);
 		// [subagent-observability §3.3.7③] hasRunningBackground 已随攒批窗退役删除，
 		// 接线结果不再含该成员（结构断言：host 对象无此键）。
 		expect("hasRunningBackground" in host).toBe(false);
@@ -70,7 +72,7 @@ describe("createPiDeliveryPortHost 接线（七端口逐成员）", () => {
 		const { pi, sent } = makePi();
 		const host = createPiDeliveryPortHost(
 			pi as never,
-			makeCtx([], true) as never,
+			makeCtx([], "sess-fixed") as never,
 			makeOptions(),
 		);
 
@@ -85,7 +87,7 @@ describe("createPiDeliveryPortHost 接线（七端口逐成员）", () => {
 		const { pi, registered, unsubscribed } = makePi();
 		const host = createPiDeliveryPortHost(
 			pi as never,
-			makeCtx([], true) as never,
+			makeCtx([], "sess-fixed") as never,
 			makeOptions(),
 		);
 
@@ -123,7 +125,7 @@ describe("createPiDeliveryPortHost 接线（七端口逐成员）", () => {
 		const logger = { warn: () => {}, debug: () => {} };
 		const host = createPiDeliveryPortHost(
 			pi as never,
-			makeCtx([], true) as never,
+			makeCtx([], "sess-fixed") as never,
 			{ component: "probe", logger },
 		);
 		expect(host.logger).toBe(logger);

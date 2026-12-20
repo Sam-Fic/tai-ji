@@ -38,7 +38,7 @@ import { PiSchedulerBackend } from '../backend.js'
 import type { SchedulerBackendCtx } from '../backend.js'
 import { SchedulerRuntime } from '../runtime.js'
 
-/** port 宿主 mock（结构满足 DeliveryPortHost；idle 恒真 = 提交即注入，免缓冲挂起）。 */
+/** port 宿主 mock（结构满足 DeliveryPortHost；注入无挂起判定，提交即出站）。 */
 function createPortHost(overrides: Partial<DeliveryPortHost> = {}): DeliveryPortHost & {
   appendEntry: ReturnType<typeof vi.fn>
   sendMessage: ReturnType<typeof vi.fn>
@@ -46,7 +46,7 @@ function createPortHost(overrides: Partial<DeliveryPortHost> = {}): DeliveryPort
   return {
     appendEntry: vi.fn(),
     readSessionEntries: () => [],
-    isIdle: () => true,
+    sessionId: () => 'sess-scheduler',
     sendMessage: vi.fn(),
     onMessageEnd: vi.fn(() => () => {}),
     onAgentSettled: vi.fn(() => () => {}),

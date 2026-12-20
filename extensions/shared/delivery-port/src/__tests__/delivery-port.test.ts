@@ -15,24 +15,10 @@ import {
 import {
 	_resetDeliveryPortForTest,
 	bindDeliveryPort,
-	createDeliveryPort,
+	createPort,
 	getDeliveryPort,
 } from "../delivery-port.ts";
 import type { DeliveryPortHost } from "../types.ts";
-import type { DeliveryStore } from "@zhushanwen/session-delivery";
-
-// 透传捕获：createDelivery 参数原样转发真实现，仅旁路记录 config.store 引用（store 装配面用例用）。
-const captured = vi.hoisted(() => ({ store: undefined as DeliveryStore | undefined }));
-vi.mock("@zhushanwen/session-delivery", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@zhushanwen/session-delivery")>();
-  return {
-    ...actual,
-    createDelivery: (port, config) => {
-      captured.store = config.store;
-      return actual.createDelivery(port, config);
-    },
-  };
-});
 
 const T0 = 1_700_000_000_000;
 
@@ -45,11 +31,11 @@ type SentMessage = {
 	details?: unknown;
 };
 
-function makeHost(init: { entries?: unknown[]; idle?: boolean } = {}) {
+function makeHost(init: { entries?: unknown[]; sessionId?: string } = {}) {
 	const entries: unknown[] = init.entries ?? [];
 	const sent: Array<{ message: SentMessage; options: { deliverAs: string; triggerTurn: boolean } }> = [];
 	const callLog: string[] = [];
-	const idle = { value: init.idle ?? true };
+	const sessionId = { value: init.sessionId ?? "sess-1" };
 	const sendThrows = { value: false };
 	const warn = vi.fn();
 	const debug = vi.fn();
@@ -66,7 +52,7 @@ function makeHost(init: { entries?: unknown[]; idle?: boolean } = {}) {
 			entries.push({ type: "custom", customType, data });
 		},
 		readSessionEntries: () => entries,
-		isIdle: () => idle.value,
+		sessionId: () => sessionId.value,
 		sendMessage: (message, options) => {
 			callLog.push(`sendMessage:${message.customType}`);
 			if (sendThrows.value) throw new Error("sendMessage failed (fake)");
@@ -130,7 +116,7 @@ function makeHost(init: { entries?: unknown[]; idle?: boolean } = {}) {
 		entries,
 		sent,
 		callLog,
-		idle,
+		sessionId,
 		sendThrows,
 		warn,
 		debug,
@@ -145,7 +131,7 @@ function makeHost(init: { entries?: unknown[]; idle?: boolean } = {}) {
 	};
 }
 
-type DeliveryPortHandle = ReturnType<typeof createDeliveryPort>;
+type DeliveryPortHandle = ReturnType<typeof createPort>;
 type Envelope = Parameters<DeliveryPortHandle["deliver"]>[0];
 
 const defaultEnvelope = (overrides: Partial<Envelope> = {}): Envelope => ({
@@ -166,7 +152,7 @@ describe("四步对位（受理前落盘 → 注入 → message_end 命中 → a
 
 	it("直通路径：outbox 落盘先于 sendMessage；命中后 ack 落盘且重放差集清零", () => {
 		const h = makeHost();
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		const receipt = port.deliver(defaultEnvelope({ id: "n-1" }));
 		expect(receipt).toEqual({ kind: "accepted", id: "n-1" });
 
@@ -199,14 +185,14 @@ describe("四步对位（受理前落盘 → 注入 → message_end 命中 → a
 
 	it("followUp 档透传 deliverAs", () => {
 		const h = makeHost();
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		port.deliver(defaultEnvelope({ id: "n-2", timing: "followUp" }));
 		expect(h.sent[0].options.deliverAs).toBe("followUp");
 	});
 
 	it("缺省 id 内部生成且注入 details 携带同一 id", () => {
 		const h = makeHost();
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		const receipt = port.deliver(defaultEnvelope());
 		expect(receipt.kind).toBe("accepted");
 		expect(h.sent[0].message.details).toMatchObject({ deliveryId: (receipt as { id: string }).id });
@@ -226,7 +212,7 @@ describe("幂等（同 id 重提交 swallowed）", () => {
 
 	it("缓冲成员同 id 重提交 swallowed", () => {
 		const h = makeHost();
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		expect(port.deliver(defaultEnvelope({ id: "dup-1" })).kind).toBe("accepted");
 		expect(port.deliver(defaultEnvelope({ id: "dup-1" }))).toEqual({ kind: "swallowed", reason: "already-seen" });
 		// 落盘只一份（重复提交不写第二条 outbox 记录）
@@ -239,12 +225,12 @@ describe("幂等（同 id 重提交 swallowed）", () => {
 		// 差集重放承载（见「已送达未 ack」用例）；同 id 直通 deliver 在新实例无在途
 		// 条目即重投。
 		const h = makeHost();
-		const first = createDeliveryPort(h.host);
+		const first = createPort(h.host);
 		first.deliver(defaultEnvelope({ id: "done-1" }));
 		h.injectAndEmit(h.sent[0].message); // 送达 + ack
 		first.dispose();
 
-		const second = createDeliveryPort(h.host); // 新实例（同 session 文件语义）
+		const second = createPort(h.host); // 新实例（同 session 文件语义）
 		second.deliver(defaultEnvelope({ id: "done-1" }));
 		expect(h.sent).toHaveLength(2); // 重投（无在途判重命中）
 		expect(h.debug).not.toHaveBeenCalled();
@@ -252,26 +238,27 @@ describe("幂等（同 id 重提交 swallowed）", () => {
 
 	it("缺省 id 跨实例不与历史终局 dp-N 撞车（时间戳段防 idSeq 实例重置）", () => {
 		// fork / resume 复制历史 entries：dp-1 已终局（outbox + ack 终局列）——
-		// 新实例 loadTerminalIds 播种判重索引，genId 若纯序号会生成同 id 被吞。
+		// 新实例构造期日志扫描播种 seenIds，genId 若纯序号会生成同 id 被吞。
 		const h = makeHost({
 			entries: [
 				{ type: "custom", customType: OUTBOX_CUSTOM_TYPE, data: { v: 2, id: "dp-1", timing: "steer", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "old", display: true }, recordedAt: T0 } },
 				{ type: "custom", customType: ACK_CUSTOM_TYPE, data: { v: 2, id: "dp-1" } },
 			],
 		});
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		const receipt = port.deliver(defaultEnvelope()); // 缺省 id：genId 生成
 		expect(receipt.kind).toBe("accepted");
 		const id = (receipt as { id: string }).id;
 		expect(id).not.toBe("dp-1"); // 不与历史终局 id 撞车
-		expect(h.sent).toHaveLength(1); // 未被内核判重吞（撞 id 会 swallowed 静默丢失）
+		expect(h.sent).toHaveLength(1); // 未被判重吞（撞 id 会 swallowed 静默丢失）
 		expect(h.sent[0].message.details).toMatchObject({ deliveryId: id });
 	});
 });
 
-// ─── 边沿即投与批组隔离（subagent-observability §3.3.7③ 攒批窗退役后行为锁）──
+// ─── 边沿即投与逐条出站（subagent-observability §3.3.7③ 攒批窗退役 + 消息域
+// 合批删除后的行为锁：出站恒一条目一次注入，无批 wrapper）───
 
-describe("边沿即投与批组隔离（攒批窗已删）", () => {
+describe("边沿即投与逐条出站（攒批窗与合批已删）", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
 		vi.setSystemTime(T0);
@@ -282,7 +269,7 @@ describe("边沿即投与批组隔离（攒批窗已删）", () => {
 
 	it("默认通道边沿即投：落盘受理后立即注入（单条无批 wrapper），无窗口等待", () => {
 		const h = makeHost();
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		port.deliver(defaultEnvelope({ id: "b-1", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "first", display: true, details: { id: "b-1", status: "closed", agent: "a", startedAt: T0 } } }));
 		// 边沿即投：无 60s 窗口——落盘受理后同步出站
 		expect(h.sent).toHaveLength(1);
@@ -299,15 +286,14 @@ describe("边沿即投与批组隔离（攒批窗已删）", () => {
 		expect(h.sent).toHaveLength(1);
 	});
 
-	it("同组多成员近同时到达 → 分组放行合成一条批消息（保留边界：pumpDirect/commitAsBatch 批形态）", () => {
+	it("同组多成员近同时到达 → 逐条注入不丢不混（合批已删：一条目一次注入）", () => {
 		const h = makeHost();
-		const port = createDeliveryPort(h.host);
-		// 同步段连续提交：首条触发的 pump 已取走首条，第二条在新一回合 pump 与首条
-		// 内核注入的 merge-commit hold 窗内聚合——同通道批形态仍合法（保留边界断言）
+		const port = createPort(h.host);
+		// 同步段连续提交：各自边沿即投逐条出站；无批 wrapper（历史批形态仅存于
+		// 旧 session 兼容读，出站侧不再产出）
 		port.deliver(defaultEnvelope({ id: "g-1", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "one", display: true, details: { id: "g-1", status: "closed", agent: "a", startedAt: T0 } } }));
 		port.deliver(defaultEnvelope({ id: "g-2", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "two", display: true, details: { id: "g-2", status: "closed", agent: "a", startedAt: T0 } } }));
-		expect(h.sent.length).toBeGreaterThanOrEqual(1);
-		expect(h.sent.length).toBeLessThanOrEqual(2);
+		expect(h.sent).toHaveLength(2); // 逐条注入
 		// 全部条目都出站（不丢）
 		const deliveredIds = h.sent
 			.flatMap((s) => {
@@ -316,13 +302,13 @@ describe("边沿即投与批组隔离（攒批窗已删）", () => {
 			})
 			.sort();
 		expect(deliveredIds).toEqual(["g-1", "g-2"]);
-		// 出站消息恒单通道（批组隔离不变量）
+		// 出站消息恒单通道（出站即各记录自身通道，天然不混）
 		for (const s of h.sent) expect(s.message.customType).toBe(DEFAULT_NOTIFY_CUSTOM_TYPE);
 	});
 
-	it("外部通道逐条批组隔离：立即单独注入，与默认通道不混批", () => {
+	it("外部通道逐条注入：立即单独出站，与默认通道不混批", () => {
 		const h = makeHost();
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		const wf = { kind: "custom" as const, customType: "workflow-result", content: "workflow done", display: true, details: { runId: "r-1", name: "wf", status: "done", reason: "completed", traceLength: 0, notifyId: "wf-done:r-1", outcome: "done" } };
 		expect(port.deliver({ id: "wf-1", payload: wf })).toEqual({ kind: "accepted", id: "wf-1" });
 		expect(h.sent).toHaveLength(1); // 外部通道立即逐条
@@ -338,7 +324,7 @@ describe("边沿即投与批组隔离（攒批窗已删）", () => {
 
 	it("flush() 幂等放行缓冲条目（空缓冲 no-op 不报错）", () => {
 		const h = makeHost();
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		port.flush(); // 空缓冲 no-op
 		expect(h.sent).toHaveLength(0);
 		port.deliver(defaultEnvelope({ id: "f-1" }));
@@ -360,15 +346,15 @@ describe("compaction 等待降级与事件唤醒", () => {
 	});
 
 	it("before_compact 置标记 → 缓冲挂起不注入（落盘已完成）；session_compact 复位唤醒重投", () => {
-		const h = makeHost({ idle: false });
-		const port = createDeliveryPort(h.host);
-		h.fireBeforeCompact(); // compaction 开始边沿（事件标记置位，非 isIdle 判定）
+		const h = makeHost();
+		const port = createPort(h.host);
+		h.fireBeforeCompact(); // compaction 开始边沿（事件标记置位，提交侧挂起唯一判定源）
 		const receipt = port.deliver(defaultEnvelope({ id: "c-1" }));
 		expect(receipt).toEqual({ kind: "accepted", id: "c-1" }); // 受理成功（落盘已完成）
 		expect(h.sent).toHaveLength(0); // 注入被 compaction 等待挂起
 		expect(h.outboxEntries()).toHaveLength(1); // 保留记录
 
-		h.fireCompact(); // 终态边沿：标记复位 + 唤醒（idle 仍 false——唤醒不依赖 idle 翻转）
+		h.fireCompact(); // 终态边沿：标记复位 + 唤醒重投（事件驱动，不依赖 run 忙闲翻转）
 		expect(h.sent).toHaveLength(1);
 		expect(h.sent[0].options.deliverAs).toBe("steer");
 
@@ -377,8 +363,8 @@ describe("compaction 等待降级与事件唤醒", () => {
 	});
 
 	it("session_compact_failed 边沿同样复位唤醒", () => {
-		const h = makeHost({ idle: false });
-		const port = createDeliveryPort(h.host);
+		const h = makeHost();
+		const port = createPort(h.host);
 		h.fireBeforeCompact();
 		port.deliver(defaultEnvelope({ id: "c-2" }));
 		expect(h.sent).toHaveLength(0);
@@ -386,9 +372,9 @@ describe("compaction 等待降级与事件唤醒", () => {
 		expect(h.sent).toHaveLength(1);
 	});
 
-	it("run 活跃（isIdle=false）未 compaction → 照常注入（steer 入 pi 队列不拒）", () => {
-		const h = makeHost({ idle: false }); // run 活跃：无 before_compact，标记 false
-		const port = createDeliveryPort(h.host);
+	it("run 活跃未 compaction → 照常注入（steer 入 pi 队列不拒，挂起判定只用 compaction 标记）", () => {
+		const h = makeHost(); // run 活跃：无 before_compact，标记 false
+		const port = createPort(h.host);
 		const receipt = port.deliver(defaultEnvelope({ id: "run-1" }));
 		expect(receipt).toEqual({ kind: "accepted", id: "run-1" });
 		expect(h.sent).toHaveLength(1); // run 活跃不再挂起——立即放行
@@ -396,27 +382,27 @@ describe("compaction 等待降级与事件唤醒", () => {
 	});
 
 	it("持有期内 settled 边沿只做无谓尝试，仍挂起（无双重注入）", () => {
-		const h = makeHost({ idle: false });
-		const port = createDeliveryPort(h.host);
+		const h = makeHost();
+		const port = createPort(h.host);
 		h.fireBeforeCompact();
 		port.deliver(defaultEnvelope({ id: "c-3" }));
-		h.fireSettled(); // 持有期内内核 flush 驱动：send 拒受理（compaction-wait）→ retain
+		h.fireSettled(); // 持有期内 settled 驱动泵重试：出站前检查拒发（compaction-wait）→ 留队
 		expect(h.sent).toHaveLength(0); // 标记未复位 → 仍挂起
 		h.fireCompact(); // 终态边沿才放行
 		expect(h.sent).toHaveLength(1); // 恰好一次（无双重注入）
 	});
 
-	it("注入 throw → 内核 retain 保留记录 + settleRejected 计数；恢复后 settled 边沿重投", () => {
-		const h = makeHost({ idle: true });
+	it("注入 throw → 留队保留记录 + settleRejected 计数；恢复后 settled 边沿重投", () => {
+		const h = makeHost();
 		h.sendThrows.value = true;
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		expect(port.deliver(defaultEnvelope({ id: "t-1" })).kind).toBe("accepted");
 		expect(h.sent).toHaveLength(0);
 		expect(port.metrics().settleRejected).toBe(1);
-		expect(h.warn).toHaveBeenCalled(); // 失败可见（kernel retain warn + bucket log）
+		expect(h.warn).toHaveBeenCalled(); // 失败可见（留队 warn + bucket log）
 
 		h.sendThrows.value = false;
-		h.fireSettled(); // settled 边沿 → 内核 retain 条目重投（on-accept 旁路 busy gate）
+		h.fireSettled(); // settled 边沿 → 首败留队条目重投
 		expect(h.sent).toHaveLength(1);
 		h.injectAndEmit(h.sent[0].message);
 		expect(h.ackEntries()).toHaveLength(1);
@@ -437,10 +423,9 @@ describe("失败保留策略（onFailure 覆写）", () => {
 	it("显式申报失败策略：首败留队 + 显式上报，承诺不无痕消失", () => {
 		const h = makeHost();
 		h.sendThrows.value = true; // 注入通道全程 throw
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		expect(port.deliver(defaultEnvelope({ id: "fg-1" }), { onFailure: "retain" }).kind).toBe("accepted");
-		// 提交链两段：首投被 commitAsBatch 注入门禁 hold（设计内等待，不计首败、无终局落盘）
-		// → kernel.flush() 重提 → 真注入 throw（首败语义生效）。
+		// 注入同步 throw（首败语义生效）：留队 + 计数，无终局落盘。
 		expect(h.sent).toHaveLength(0);
 		expect(port.metrics().settleRejected).toBe(1);
 		// v13.1 D9：失败政策统一——forget 的 discard 写点退役，承诺留册不无痕消失
@@ -451,47 +436,46 @@ describe("失败保留策略（onFailure 覆写）", () => {
 		h.sendThrows.value = false;
 		// 承诺留册可重放：新实例 session_start 差集（outbox − delivered − ack）仍见该条目，
 		// 重放即重投（原 forget 语义为 discard 后「重放不复活」，现收敛为可重放）。
-		const second = createDeliveryPort(h.host);
+		const second = createPort(h.host);
 		expect(second.recover()).toBe(1);
 		expect(h.sent).toHaveLength(1);
 	});
 
-	it("提交窗 hold 拒不计首败：条目留册，重提送达成功", () => {
+	it("边沿即投直出：条目出站即等凭据，无窗口等待", () => {
 		const h = makeHost();
-		const port = createDeliveryPort(h.host);
-		// 边沿即投仍经 commitAsBatch 提交窗：首投被注入门禁 hold（设计内等待）
+		const port = createPort(h.host);
 		expect(port.deliver(defaultEnvelope({ id: "hd-1" }), { onFailure: "retain" }).kind).toBe("accepted");
-		// kernel.flush() 重提 → 送达成功（旧实现此处 hold 被误计首败 → discard 永久丢弃）
+		// 边沿即投：落盘受理后同步出站（合批已删，提交窗/flush 重提无）
 		expect(h.sent).toHaveLength(1);
 		expect(h.sent[0].message.details).toMatchObject({ deliveryId: "hd-1" });
 		expect(h.ackEntries()).toHaveLength(0); // 无 discard 终局（条目全程未失败）
-		expect(port.metrics().settleRejected).toBe(0); // hold 不计注入失败
+		expect(port.metrics().settleRejected).toBe(0); // 注入成功不计失败
 		const firstFailWarns = h.warn.mock.calls.filter((c) => String(c[0]).includes("first-failure"));
-		expect(firstFailWarns).toHaveLength(0); // 无首败 warn（hold 走设计内等待留痕）
+		expect(firstFailWarns).toHaveLength(0); // 无首败 warn
 		// 送达正常终局
 		h.injectAndEmit(h.sent[0].message);
 		expect(h.ackEntries()[0]!["data"]).toEqual({ v: 2, id: "hd-1" });
 	});
 
-	it("提交窗 hold 拒对 retain 条目同样不计首败：留守不重复计数，重提送达正常终局", () => {
+	it("缺省 retain 同形：出站不重复计数，送达正常终局", () => {
 		const h = makeHost();
-		const port = createDeliveryPort(h.host);
-		port.deliver(defaultEnvelope({ id: "hd-r" })); // 缺省 retain——边沿即投经 commitAsBatch（首投 hold 留守）→ kernel.flush 重提
+		const port = createPort(h.host);
+		port.deliver(defaultEnvelope({ id: "hd-r" })); // 缺省 retain——边沿即投
 		expect(h.sent).toHaveLength(1);
-		expect(port.metrics().settleRejected).toBe(0); // hold 不重复计入失败
+		expect(port.metrics().settleRejected).toBe(0); // 注入成功不重复计入失败
 		const firstFailWarns = h.warn.mock.calls.filter((c) => String(c[0]).includes("first-failure"));
 		expect(firstFailWarns).toHaveLength(0);
 		h.injectAndEmit(h.sent[0].message);
 		expect(h.ackEntries()[0]!["data"]).toEqual({ v: 2, id: "hd-r" }); // ack（无 outcome = 非 discard）
 	});
 
-	it("缺省（不传 onFailure）：首投经提交窗 hold 留守（设计内等待）；重投遇真注入 throw → retain 保留记录，恢复后边沿重投", () => {
-		const h = makeHost({ idle: true });
+	it("缺省（不传 onFailure）：注入遇真 throw → retain 保留记录，恢复后边沿重投", () => {
+		const h = makeHost();
 		h.sendThrows.value = true;
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		expect(port.deliver(defaultEnvelope({ id: "rt-1" })).kind).toBe("accepted");
-		expect(h.ackEntries()).toHaveLength(0); // hold 非失败 + retain 留守：均无终局落盘
-		expect(port.metrics().settleRejected).toBe(1); // 真注入 throw（重投回合）已计数
+		expect(h.ackEntries()).toHaveLength(0); // 注入失败无终局落盘
+		expect(port.metrics().settleRejected).toBe(1); // 真注入 throw 已计数
 		h.sendThrows.value = false;
 		h.fireSettled();
 		expect(h.sent).toHaveLength(1); // settled 边沿重投
@@ -509,14 +493,14 @@ describe("session_start 差集重放", () => {
 		vi.useRealTimers();
 	});
 
-	it("崩溃在注入前：新实例 recover 重投（同组重放批形态）且 replayReplays 计数", () => {
+	it("崩溃在注入前：新实例 recover 重投（逐条独立消息）且 replayReplays 计数", () => {
 		const h = makeHost();
-		const first = createDeliveryPort(h.host);
+		const first = createPort(h.host);
 		first.deliver(defaultEnvelope({ id: "r-1", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "one", display: true, details: { id: "r-1", status: "closed", agent: "a", startedAt: T0 } } }));
 		first.deliver(defaultEnvelope({ id: "r-2", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "two", display: true, details: { id: "r-2", status: "closed", agent: "a", startedAt: T0 } } }));
 		first.dispose(); // 崩溃：进程消亡，outbox entry 留在 session 文件（首实例边即投的 sent 不算送达——无 message_end）
 
-		const second = createDeliveryPort(h.host); // respawn 后 session_start 重新装配
+		const second = createPort(h.host); // respawn 后 session_start 重新装配
 		const sentBefore = h.sent.length;
 		expect(second.recover()).toBe(2);
 		expect(second.metrics().recoveryReplays).toBe(2);
@@ -533,7 +517,7 @@ describe("session_start 差集重放", () => {
 				{ type: "custom_message", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, details: { deliveryId: "sent-1" } },
 			],
 		});
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		expect(port.recover()).toBe(0);
 		expect(h.sent).toHaveLength(0);
 	});
@@ -545,7 +529,7 @@ describe("session_start 差集重放", () => {
 				{ type: "custom", customType: V1_OUTBOX_CUSTOM_TYPE, data: { v: 1, notifyId: "leg-2", content: "wf body", record: { a: 1 }, deliveryCustomType: "workflow-result" } },
 			],
 		});
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		expect(port.recover()).toBe(2);
 		// 分组放行：默认通道 leg-1 单批一条；外部通道 leg-2 逐条一条
 		expect(h.sent).toHaveLength(2);
@@ -557,17 +541,17 @@ describe("session_start 差集重放", () => {
 
 	it("重放幂等：recover 二次调用零动作（在途条目不重复写入记录）", () => {
 		const h = makeHost();
-		const first = createDeliveryPort(h.host);
+		const first = createPort(h.host);
 		first.deliver(defaultEnvelope({ id: "ri-1" }));
 		first.dispose();
-		const second = createDeliveryPort(h.host);
+		const second = createPort(h.host);
 		expect(second.recover()).toBe(1);
 		expect(second.recover()).toBe(0); // 二次 recover：条目已写入记录（in-flight 等回执），不再重放
 		// sent 2 条 = first 实例注入 1（投出未送达——无回执无 ack，差集合法重投）+ 重放 1
 		expect(h.sent).toHaveLength(2);
 	});
 
-	it("重绑交接（in-flight 预占）：前驱已出站条目后继不重放（bindDeliveryPort 双投窗口封住，A4 真机回归）；崩溃形态（无前驱交接）照旧重放", () => {
+	it("同 session 重复 bind 幂等复用：实例不重建、已出站条目不重放（bindDeliveryPort 双投窗口结构性消除，A4 真机回归）；崩溃形态（新实例）照旧重放", () => {
 		const h = makeHost();
 		// 同一 session 的两次 bind（session_start 连发，真机 10ms 级间隔）：第一次
 		// bind 后受理并出站一条（注入完成、凭据未落——pi 异步写 entry 的窗口）。
@@ -581,16 +565,19 @@ describe("session_start 差集重放", () => {
 			).length;
 		expect(deliveredProofCount()).toBe(0); // 凭据未落（注入异步——重放窗口的构成条件）
 
-		// 第二次 bind：交接 in-flight 集合 + dispose 前驱 → 后继 recover 跳过该条
-		// （消息在途必达，重放 = 双投）。sent 恒 1、recoveryReplays 零计数。
+		// 第二次 bind（同 sessionId）：幂等复用现有实例（不 dispose 不重建，仅换宿主
+		// 接线）——已受理条目留在原实例，recover 幂等零动作，sent 恒 1、
+		// recoveryReplays 零计数。双投窗口随「不重建」结构性消除。
 		const second = bindDeliveryPort(h.host);
+		expect(second).toBe(first); // 稳定代理：bind 幂等返回同一句柄
 		expect(second.recover()).toBe(0);
 		expect(h.sent).toHaveLength(1);
+		expect(second.deliver(defaultEnvelope({ id: "rb-2" })).kind).toBe("accepted"); // 复用实例照常受理
 
-		// 对照（崩溃形态）：无前驱交接的新实例（进程重启语义）对同一未凭据 outbox
-		// 照旧重放——崩溃恢复通道不受交接影响。
-		const third = createDeliveryPort(h.host);
-		expect(third.recover()).toBe(1);
+		// 对照（崩溃形态）：进程重启语义的新实例（无前驱状态可复用）对同一未凭据
+		// outbox 照旧重放——崩溃恢复通道不受幂等复用影响。
+		const third = createPort(h.host);
+		expect(third.recover()).toBe(2); // rb-1 + rb-2 均无送达凭据（deliver 后未 message_end）
 	});
 });
 
@@ -606,7 +593,7 @@ describe("受理前落盘（耐久承诺）", () => {
 			if (fail) throw new Error("disk full (fake)");
 			orig(customType, data);
 		};
-		const port = createDeliveryPort(host);
+		const port = createPort(host);
 		fail = true;
 		expect(port.deliver(defaultEnvelope({ id: "pf-1" }))).toEqual({ kind: "rejected", reason: "persist-failed" });
 		expect(h.sent).toHaveLength(0);
@@ -619,7 +606,7 @@ describe("受理前落盘（耐久承诺）", () => {
 
 // ─── 终局持久化失败（磁盘权威）──────────────────────────────
 
-describe("终局持久化失败（磁盘权威：ack 写盘失败 → 内核内存不登记终态）", () => {
+describe("终局持久化失败（磁盘权威：ack 写盘失败 → 内存终态不登记）", () => {
 	it("ack entry 写失败 → message_end 边沿不炸、ack 未落、分型错误经 warn 留痕；写盘恢复后下一边沿补落", () => {
 		const h = makeHost();
 		const orig = h.host.appendEntry;
@@ -628,14 +615,14 @@ describe("终局持久化失败（磁盘权威：ack 写盘失败 → 内核内�
 			if (ackBroken && customType === ACK_CUSTOM_TYPE) throw new Error("disk full (fake)");
 			orig(customType, data);
 		};
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		port.deliver(defaultEnvelope({ id: "af-1" }));
 		expect(h.sent).toHaveLength(1);
 		// message_end 命中 → 内核终局 ack → appendEntry(ack) 抛错：边沿回调不炸
 		//（内核捕获分型错误返回 false，异常不上抛 pi 事件循环）
 		expect(() => h.injectAndEmit(h.sent[0].message)).not.toThrow();
 		expect(h.ackEntries()).toHaveLength(0); // 持久终局未落
-		expect(h.warn.mock.calls.some((c) => String(c[0]).includes("store.ack failed"))).toBe(true);
+		expect(h.warn.mock.calls.some((c) => String(c[0]).includes("ack write failed"))).toBe(true);
 		// 写盘恢复：同一 message 的下一 message_end 边沿重驱动 → ack 补落（重试路径）
 		ackBroken = false;
 		h.fireMessageEnd({ role: "custom", ...h.sent[0].message, timestamp: Date.now() });
@@ -651,14 +638,14 @@ describe("终局持久化失败（磁盘权威：ack 写盘失败 → 内核内�
 			if (customType === ACK_CUSTOM_TYPE) throw new Error("disk full (fake)");
 			orig(customType, data);
 		};
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		port.deliver(defaultEnvelope({ id: "af-2" }));
 		h.injectAndEmit(h.sent[0].message); // 注入事实已落 custom_message entry；ack 写失败
 		expect(h.ackEntries()).toHaveLength(0);
 		port.dispose();
 		// 磁盘权威的送达事实 = 注入 entry 携带的 deliveryId（非 ack entry）：新实例差集
 		// 不含该条，不重投（ack entry 缺席不破坏判重）
-		const revived = createDeliveryPort(h.host);
+		const revived = createPort(h.host);
 		expect(revived.recover()).toBe(0);
 		expect(h.sent).toHaveLength(1);
 		revived.dispose();
@@ -667,17 +654,50 @@ describe("终局持久化失败（磁盘权威：ack 写盘失败 → 内核内�
 
 // ─── 装配槽（C-ext-06 惯例）─────────────────────────────────
 
-describe("进程级槽（bindDeliveryPort / getDeliveryPort）", () => {
-	it("bind 后 getDeliveryPort 返回同实例；重复 bind 替换并 dispose 旧实例", () => {
+describe("进程级槽（bindDeliveryPort / getDeliveryPort 稳定代理）", () => {
+	it("bind 后 getDeliveryPort 返回同实例；同 session 重复 bind 幂等复用（不 dispose）", () => {
 		const h1 = makeHost();
 		const bound = bindDeliveryPort(h1.host);
 		expect(getDeliveryPort()).toBe(bound);
-		const h2 = makeHost();
+		const h1b = makeHost(); // 同 sessionId（默认 sess-1）的新宿主对象
+		const bound2 = bindDeliveryPort(h1b.host);
+		expect(getDeliveryPort()).toBe(bound2);
+		expect(bound2).toBe(bound); // 幂等复用：稳定代理不换对象，实例不重建
+		expect(bound.deliver(defaultEnvelope({ id: "x" })).kind).toBe("accepted"); // 旧引用照常受理
+		_resetDeliveryPortForTest();
+	});
+
+	it("session 真正替换（不同 sessionId）：dispose 旧实例 + 重建，代理句柄本体不变（bind 只换内部 delegate）", () => {
+		const h1 = makeHost({ sessionId: "sess-1" });
+		const bound = bindDeliveryPort(h1.host);
+		bound.deliver(defaultEnvelope({ id: "old-1" }));
+		expect(h1.sent).toHaveLength(1);
+
+		const h2 = makeHost({ sessionId: "sess-2", entries: [] }); // fork/new：换会话
 		const bound2 = bindDeliveryPort(h2.host);
 		expect(getDeliveryPort()).toBe(bound2);
-		expect(bound2).not.toBe(bound);
-		// 旧实例已 dispose：deliver 拒收
-		expect(bound.deliver(defaultEnvelope({ id: "x" })).kind).toBe("rejected");
+		expect(bound2).toBe(bound); // 代理句柄恒定：消费方持有的引用永不 stale
+		// 旧 delegate 已 dispose：经代理路由到新实例；旧实例直接持有者（越过槽）按
+		// disposed 拒收语义降级
+		expect(h2.sent).toHaveLength(0); // 新 session 差集为空，旧条目不跨会话重投
+		const fresh = bindDeliveryPort(makeHost({ sessionId: "sess-2" }).host);
+		expect(fresh).toBe(bound);
+		_resetDeliveryPortForTest();
+	});
+
+	it("显式 dispose 后：槽转缺席、迟到调用按缺席语义收口、再次 bind 重新装配", () => {
+		const h1 = makeHost();
+		const bound = bindDeliveryPort(h1.host);
+		bound.dispose();
+		expect(getDeliveryPort()).toBeUndefined(); // 摘槽（缺席语义）
+		expect(bound.deliver(defaultEnvelope({ id: "x" })).kind).toBe("rejected"); // 迟到持有者
+		expect(bound.recover()).toBe(0);
+		expect(bound.metrics()).toEqual({ settleRejected: 0, recoveryReplays: 0 });
+
+		const h2 = makeHost();
+		const rebound = bindDeliveryPort(h2.host); // dispose 后同 session bind 走新装配
+		expect(getDeliveryPort()).toBe(rebound);
+		expect(rebound.deliver(defaultEnvelope({ id: "y" })).kind).toBe("accepted");
 		_resetDeliveryPortForTest();
 	});
 
@@ -715,7 +735,7 @@ const managedEnvelope = (id: string, overrides: Partial<Envelope> = {}): Envelop
 	id,
 	...overrides,
 });
-const deliverManaged = (port: ReturnType<typeof createDeliveryPort>, id: string, collectKey: string[]) =>
+const deliverManaged = (port: ReturnType<typeof createPort>, id: string, collectKey: string[]) =>
 	port.deliver(managedEnvelope(id), { collectKey });
 
 describe("collect 挂起分流与收取（合批多键）", () => {
@@ -729,7 +749,7 @@ describe("collect 挂起分流与收取（合批多键）", () => {
 
 	it("等待集命中 → 条目挂起（不注入、落盘带 collectKey）+ 到达回调；consume 全键展开写 collected 终局", () => {
 		const h = makeHost({ entries: [pendingRegister("k-a"), pendingRegister("k-b")] });
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		const arrivals = vi.fn();
 		port.onCollectArrival(arrivals);
 
@@ -759,14 +779,14 @@ describe("collect 挂起分流与收取（合批多键）", () => {
 		expect(acks).toHaveLength(1); // 一条条目一个终局（I1）
 		expect(acks[0]!["data"]).toMatchObject({ v: 2, id: "mg-1", outcome: "collected" });
 		// 差集重放排除 collected：重启后新实例零重放、零注入（验收判据③）
-		const second = createDeliveryPort(h.host);
+		const second = createPort(h.host);
 		expect(second.recover()).toBe(0);
 		expect(h.sent).toHaveLength(0);
 	});
 
 	it("显式子集命中同批全键返回：只等 k-a，合批条目 k-a+k-b 一次收齐", () => {
 		const h = makeHost({ entries: [pendingRegister("k-a"), pendingRegister("k-b")] });
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		port.collectArm(["k-a"]); // 等待集只登记 k-a
 
 		const receipt = deliverManaged(port, "mg-2", ["k-a", "k-b"]);
@@ -780,7 +800,7 @@ describe("collect 挂起分流与收取（合批多键）", () => {
 
 	it("collectRelease 解散等待集 + 未收挂起条目直通内核（边沿即投无窗口，恢复 push）", () => {
 		const h = makeHost({ entries: [pendingRegister("k-a")] });
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		port.collectArm(["k-a"]);
 		deliverManaged(port, "mg-3", ["k-a"]);
 		expect(h.sent).toHaveLength(0);
@@ -798,7 +818,7 @@ describe("collect 挂起分流与收取（合批多键）", () => {
 
 	it("onCollectArrival 退订后不再触发；到达回调 throw 不向 deliver 传播", () => {
 		const h = makeHost({ entries: [pendingRegister("k-a")] });
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		const arrivals = vi.fn(() => {
 			throw new Error("waiter gone");
 		});
@@ -830,7 +850,7 @@ describe("collectArm 五态快照", () => {
 				{ type: "custom", customType: ACK_CUSTOM_TYPE, data: { v: 2, id: "done-e1" } },
 			],
 		});
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		const snap = port.collectArm(["k-done"]);
 		expect(snap).toHaveLength(1);
 		expect(snap[0]).toMatchObject({ id: "k-done", state: "ready" });
@@ -846,7 +866,7 @@ describe("collectArm 五态快照", () => {
 				{ type: "custom", customType: OUTBOX_CUSTOM_TYPE, data: { v: 2, id: "pipe-e1", timing: "steer", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "queued", display: true }, recordedAt: T0, collectKey: ["k-pipe"] } },
 			],
 		});
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		const snap = port.collectArm(["k-pipe"]);
 		expect(snap[0]).toMatchObject({ id: "k-pipe", state: "in-push-pipeline" });
 		// 不登记等待集：该键后续新条目到达不挂起（push 零变化）
@@ -868,7 +888,7 @@ describe("collectArm 五态快照", () => {
 		const h = makeHost({
 			entries: [...cases.map((c) => pendingRegister(c.id)), ...cases.map((c) => pendingUnregister(c.id, c.reason, c.status))],
 		});
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		const snap = port.collectArm(cases.map((c) => c.id));
 		expect(snap.map((s) => s.state)).toEqual(["unregistered-no-entry", "unregistered-no-entry", "unregistered-no-entry", "unregistered-no-entry"]);
 		expect(snap[0]!.entry).toMatchObject({ outcome: "cancelled", note: expect.any(String) });
@@ -899,7 +919,7 @@ describe("collectArm 五态快照", () => {
 				pendingRegister("k-no-decl"),
 			],
 		});
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		const snap = port.collectArm(["k-revive", "k-no-decl"]);
 		expect(snap[0]).toEqual({ id: "k-revive", state: "waiting" });
 		expect(snap[1]).toMatchObject({ id: "k-no-decl", state: "unregistered-no-entry" });
@@ -907,7 +927,7 @@ describe("collectArm 五态快照", () => {
 
 	it("waiting：活跃无条目 → 登记等待集（deliver 命中被挂起）", () => {
 		const h = makeHost({ entries: [pendingRegister("k-wait")] });
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		const snap = port.collectArm(["k-wait"]);
 		expect(snap[0]).toEqual({ id: "k-wait", state: "waiting" });
 		expect(h.sent).toHaveLength(0);
@@ -917,7 +937,7 @@ describe("collectArm 五态快照", () => {
 
 	it("未知键（未注册且无条目）：显式 unknown 态——不登记等待集（deliver 不挂起）、不虚构终态", () => {
 		const h = makeHost();
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		const snap = port.collectArm(["k-ghost"]);
 		// 第五态 unknown（MF-1-5）：端口未知判定单点——快照诚实表达，工具侧读本态组装 errors
 		expect(snap[0]).toEqual({ id: "k-ghost", state: "unknown" });
@@ -927,7 +947,7 @@ describe("collectArm 五态快照", () => {
 
 	it("挂起条目 consume 后 collectRelease 幂等（缓冲已清，无第二投）", () => {
 		const h = makeHost({ entries: [pendingRegister("k-c")] });
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		port.collectArm(["k-c"]);
 		deliverManaged(port, "mg-c1", ["k-c"]);
 		expect(port.consume()).toHaveLength(1);
@@ -947,7 +967,7 @@ describe("collect 中断形态（§4 单测分工）", () => {
 
 	it("abort 唤醒归并（AbortSignal 先于 dispose）：工具侧 abort 归并（consume + collectRelease）后 dispose 无在途 warn", () => {
 		const h = makeHost({ entries: [pendingRegister("k-ab")] });
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		port.collectArm(["k-ab"]);
 		deliverManaged(port, "mg-ab", ["k-ab"]);
 		// session 替换路径 abort 先到：等待器被唤醒走归并（已收部分返回 + 解散等待集）
@@ -960,7 +980,7 @@ describe("collect 中断形态（§4 单测分工）", () => {
 
 	it("dispose 在途等待器 → warn 留痕不变量检查（不定义唤醒与返回语义）", () => {
 		const h = makeHost({ entries: [pendingRegister("k-dw")] });
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		port.collectArm(["k-dw"]); // 等待集在途
 		deliverManaged(port, "mg-dw", ["k-dw"]); // 挂起缓冲非空
 		port.dispose();
@@ -975,12 +995,12 @@ describe("collect 中断形态（§4 单测分工）", () => {
 			pendingRegister("k-fork"),
 			{ type: "custom", customType: OUTBOX_CUSTOM_TYPE, data: { v: 2, id: "mg-old", timing: "steer", payload: { kind: "custom", customType: "managed-session-notify", content: "suspended", display: true }, recordedAt: T0, collectKey: ["k-fork"] } },
 		];
-		const first = createDeliveryPort(makeHost({ entries: [...oldDeliveryLog] }).host);
+		const first = createPort(makeHost({ entries: [...oldDeliveryLog] }).host);
 		first.dispose();
 		// fork 历史祖先形态：新 session entries 只复制 root→fork 点祖先路径（常规 fork
 		// 分支点早于等待期条目）——挂起条目不在 branch 路径内
 		const forkedEntries = [pendingRegister("k-fork")];
-		const second = createDeliveryPort(makeHost({ entries: forkedEntries }).host);
+		const second = createPort(makeHost({ entries: forkedEntries }).host);
 		expect(second.recover()).toBe(0);
 	});
 
@@ -991,9 +1011,9 @@ describe("collect 中断形态（§4 单测分工）", () => {
 				{ type: "custom", customType: OUTBOX_CUSTOM_TYPE, data: { v: 2, id: "mg-rb", timing: "steer", payload: { kind: "custom", customType: "managed-session-notify", content: "left behind", display: true }, recordedAt: T0, collectKey: ["k-rebind"] } },
 			],
 		});
-		const first = createDeliveryPort(h.host);
+		const first = createPort(h.host);
 		first.dispose(); // 旧实例消亡（未 consume——挂起条目留旧 session 日志）
-		const second = createDeliveryPort(h.host); // 同 session 重开/resume 再 bind
+		const second = createPort(h.host); // 同 session 重开/resume 再 bind
 		expect(second.recover()).toBe(1); // 差集重放按未投递重投（I2 零丢失）
 		expect(h.sent).toHaveLength(1);
 		expect(h.sent[0]!.message.details).toMatchObject({ deliveryId: "mg-rb" });
@@ -1008,7 +1028,7 @@ describe("collect 中断形态（§4 单测分工）", () => {
 				{ type: "custom", customType: OUTBOX_CUSTOM_TYPE, data: { v: 2, id: "mg-leaf", timing: "steer", payload: { kind: "custom", customType: "managed-session-notify", content: "cloned", display: true }, recordedAt: T0, collectKey: ["k-leaf"] } },
 			],
 		});
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		expect(port.recover()).toBe(1);
 		expect(h.sent).toHaveLength(1); // 重放为 push
 	});
@@ -1020,7 +1040,7 @@ describe("collect 中断形态（§4 单测分工）", () => {
 				{ type: "custom", customType: OUTBOX_CUSTOM_TYPE, data: { v: 2, id: "legacy-1", timing: "steer", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "pre-upgrade", display: true }, recordedAt: T0 } },
 			],
 		});
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		// 无键条目不参与 collect 匹配：arm 该键为 waiting（活跃无条目）
 		expect(port.collectArm(["k-legacy"])[0]!.state).toBe("waiting");
 		// 差集重放照常收录
@@ -1036,7 +1056,7 @@ describe("collect 中断形态（§4 单测分工）", () => {
 			if (customType === ACK_CUSTOM_TYPE) throw new Error("disk full (fake)");
 			orig(customType, data);
 		};
-		const port = createDeliveryPort(host);
+		const port = createPort(host);
 		port.collectArm(["k-wf"]);
 		deliverManaged(port, "mg-wf", ["k-wf"]);
 		const collected = port.consume();
@@ -1064,7 +1084,7 @@ describe("dispose", () => {
 				unsub();
 			};
 		};
-		const port = createDeliveryPort(h.host);
+		const port = createPort(h.host);
 		port.dispose();
 		expect(beforeCompactUnsubbed).toBe(1);
 		expect(port.deliver(defaultEnvelope({ id: "d-1" }))).toEqual({ kind: "rejected", reason: "disposed" });
@@ -1078,61 +1098,31 @@ describe("dispose", () => {
 	});
 });
 
-// ─── store 装配面（v13.1 loadAll / markOk 端口半区适配；透传捕获 mock 复用文件头接线）───
+// ─── 同 session 重绑（rewire）：状态零重建 + 宿主换接 ───────
 
-function makeCaptureHost() {
-  const entries: Array<Record<string, unknown>> = [];
-  const host: DeliveryPortHost = {
-    appendEntry: (customType, data) => {
-      entries.push({ type: "custom", customType, data });
-    },
-    readSessionEntries: () => entries,
-    isIdle: () => true,
-    sendMessage: vi.fn(),
-    onMessageEnd: vi.fn(() => () => {}),
-    onAgentSettled: vi.fn(() => () => {}),
-    onSessionBeforeCompact: vi.fn(() => () => {}),
-    onSessionCompact: vi.fn(() => () => {}),
-    onSessionCompactFailed: vi.fn(() => () => {}),
-    logger: { warn: vi.fn(), debug: vi.fn() },
-  };
-  return { host, entries };
-}
+describe("同 session 重绑（rewire）", () => {
+  it("重绑后受理与 collect 对账读新宿主（旧 pi/ctx stale 契约），幂等索引与受理态保留", () => {
+    const entries: unknown[] = [];
+    const h1 = makeHost({ entries });
+    const port = bindDeliveryPort(h1.host);
+    port.deliver(defaultEnvelope({ id: "rw-1" }));
+    expect(h1.sent).toHaveLength(1);
 
-describe("store 装配面（v13.1 loadAll / markOk 适配契约）", () => {
-  it("空记录集 loadAll：子代理 / okIds / corruptLines 恒空（session-entry 介质无磁盘行型）", () => {
-    const { host } = makeCaptureHost();
-    const port = createDeliveryPort(host);
-    const store = captured.store;
-    expect(store).toBeDefined();
-    expect(store!.loadAll()).toEqual({
-      records: [],
-      okIds: [],
-      corruptLines: 0,
-      legacySettledIds: [],
-    });
-    expect(port).toBeDefined(); // handle 面自检（本测试经构造期装配捕获 store）
+    // 同 sessionId 重绑：新宿主对象共享同一 session entries（真实 pi 语义——同一
+    // 会话文件），实例复用仅换宿主接线。
+    const h2 = makeHost({ entries });
+    const rebound = bindDeliveryPort(h2.host);
+    expect(rebound).toBe(port);
+    expect(rebound.deliver(defaultEnvelope({ id: "rw-2" })).kind).toBe("accepted");
+    expect(h1.sent).toHaveLength(1); // 旧宿主不再被调用（换接完成）
+    expect(h2.sent).toHaveLength(1); // 新宿主承载出站
+
+    // collect 对账基线读新宿主：重绑后新登记的 pending 键可进入 waiting
+    entries.push({ type: "custom", customType: "pending:register", data: { id: "k-rw", type: "bash", name: "task k-rw", registeredAt: T0, sessionId: "s-1" } });
+    expect(rebound.collectArm(["k-rw"])[0]!.state).toBe("waiting");
+
+    // 幂等索引跨重绑保留：同 id 重提被吞（状态零重建）
+    expect(rebound.deliver(defaultEnvelope({ id: "rw-1" }))).toEqual({ kind: "swallowed", reason: "already-seen" });
+    _resetDeliveryPortForTest();
   });
-
-  it("受理后 loadAll：子代理取 outbox 全量（含未终局项，重放不丢承诺）；ok 通道恒空", () => {
-    const { host } = makeCaptureHost();
-    const port = createDeliveryPort(host);
-    const store = captured.store!;
-    const receipt = port.deliver({
-      id: "store-facet-1",
-      timing: "steer",
-      payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "hi", display: true },
-    });
-    expect(receipt.kind).toBe("accepted");
-    const snapshot = store.loadAll();
-    expect(snapshot.records).toHaveLength(1);
-    // DeliveryStoreRecord 形状（payload 保真 + 投递时间），非投递日志行型
-    expect(snapshot.records[0]).toMatchObject({
-      id: "store-facet-1",
-      payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "hi", display: true },
-    });
-    expect(snapshot.okIds).toEqual([]);
-    expect(snapshot.corruptLines).toBe(0);
-  });
-
 });
