@@ -1,14 +1,13 @@
 import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ConfirmedEntry, FileChangeRecord, InflightSnapshot, Message, NoticeRecord, PathVersion, SegmentsMetadataFile } from '@taiji/shared'
-import { overrideSubagentDirectiveDisplay, resolveNoticeDisplay, SUBAGENT_DIRECTIVE_CUSTOM_TYPE } from '@taiji/shared'
+import { overrideSubagentDirectiveDisplay, resolveNoticeDisplay, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, extractMessageId } from '@taiji/shared'
 // paths.ts 是 Node-only 模块，刻意不从 shared barrel 导出；Node 端从子路径 import
 import { getAttachmentsDir } from '@taiji/shared/paths'
 import { isPiSessionId } from '@taiji/shared/session-store-paths'
 import { applyEntry, createInitialChatViewState, replayEntries } from '@taiji/core/domain/chat/apply-entry'
 /** reload 转换链输入的 entry 形态（从 infra/pi 函数签名派生，services 层不拼写 PiXxx 词汇）。 */
 type ReloadScopeEntry = Parameters<typeof applyEntryEndTimes>[1][number]
-type ReloadCustomEntry = Parameters<typeof backfillConvertedSegments>[1][number]
 import { applyEntryEndTimes } from '../../infra/pi/session-entry-mapper.js'
 import { backfillConvertedSegments } from '../../infra/pi/entry-tree-builder.js'
 import type { InflightTracker } from './event-interpreter-inflight-tracker.js'
@@ -24,6 +23,18 @@ import type { TailReaderSnapshot, TailReaderSnapshotQuery } from './tail-reader-
  * 锚 vs 解析产物），调用方有界跳过；解析产物非对象同样视为不一致（inline 分支的
  * malformed 口径）。
  */
+/** pi user message content 的文本化（string 或 text parts 数组——extractMessageId 输入）。 */
+function piContentTextOf(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  let text = ''
+  for (const part of content) {
+    const p = part as { type?: unknown; text?: unknown }
+    if (p && p.type === 'text' && typeof p.text === 'string') text += p.text
+  }
+  return text
+}
+
 function checkOversizeIdConsistent(parsed: unknown, item: TailFileEntry, filePath: string | undefined): boolean {
   if (!isRecord(parsed)) return false
   const parsedId = parsed['id']
@@ -43,8 +54,6 @@ interface TailReaderSnapshotSource {
   pathVersion: PathVersion
   alias: ReadonlyMap<string, string>
   aliasRevision: number
-  clientUuidMap: ReadonlyMap<string, string>
-  clientUuidRevision: number
   /** 已确认（配对或直通发出确认帧）的 entryId 集合：文件领先行与待确认副本互斥的判据。 */
   confirmedEntryIds?: ReadonlySet<string>
   confirmationsRevision?: number
@@ -255,14 +264,11 @@ function applyReloadTransforms(messages: Message[], window: readonly TailFileEnt
     if (display !== message.display) message.display = display
   }
   const scoped: ReloadScopeEntry[] = []
-  const customDataEntries: ReloadCustomEntry[] = []
   for (const item of window) {
     if (item.entry === undefined) continue
-    const entry = item.entry as unknown as ReloadScopeEntry
-    scoped.push(entry)
-    if (entry['type'] === 'custom') customDataEntries.push(entry as unknown as ReloadCustomEntry)
+    scoped.push(item.entry as unknown as ReloadScopeEntry)
   }
-  backfillConvertedSegments(messages, customDataEntries, scoped, segmentsMetadata)
+  backfillConvertedSegments(messages, scoped, segmentsMetadata)
   applyEntryEndTimes(messages, scoped)
 }
 
@@ -367,7 +373,6 @@ function snapshotCacheKey(source: TailReaderSnapshotSource, query?: TailReaderSn
     source.pathVersion.instance,
     source.pathVersion.n,
     source.aliasRevision,
-    source.clientUuidRevision,
     source.confirmationsRevision ?? 0,
     pendingSig,
     `${openCount}:${openTextTotal}`,
@@ -466,6 +471,15 @@ function buildSnapshotMessages(
   lastModel: { provider: string; modelId: string } | undefined,
 ): Message[] {
   const replayable = window.filter((item) => item.entry !== undefined && !excluded.has(item.ordinal))
+  // user 气泡 id = 投递标记的 messageId（marker 即身份，从 entry 原文全文提取；取不到
+  // 保留原 id——reload 与 live 同一 id 空间的锚）。
+  const messageIdByEntryId = new Map<string, string>()
+  for (const item of replayable) {
+    const entry = item.entry as unknown as { type?: unknown; id?: unknown; message?: { role?: unknown; content?: unknown } } | undefined
+    if (entry?.type !== 'message' || typeof entry.id !== 'string' || entry.message?.role !== 'user') continue
+    const messageId = extractMessageId(piContentTextOf(entry.message.content))
+    if (messageId !== null) messageIdByEntryId.set(entry.id, messageId)
+  }
   // [chat-flow-v2 M3] 重放初始态带前缀模型基线：窗口内首个 model_change 与基线比较出行
   //（与游标翻页路径 convertWindowEntries 的基线语义一致——两路派生收敛）。
   return replayEntries(
@@ -474,16 +488,16 @@ function buildSnapshotMessages(
   ).messages.map((message) => {
     // [chat-log filelog R1/F-02] 派生消息（compaction / custom_message / branch_summary /
     // model_change / bashExecution / custom role）不写 piEntryId，其 id 就是来源 entry id——
-    // 序号/别名/clientUuid 查表按 `piEntryId ?? id`，并把解析到的 entry id 回填 piEntryId
+    // 序号/别名/messageId 查表按 `piEntryId ?? id`，并把解析到的 entry id 回填 piEntryId
     // （否则 core 快照按缺 ordinal 丢弃：dev 抛错、生产静默丢行，切回后这些内容全部消失）。
     const sourceEntryId = message.piEntryId ?? message.id
     const ordinal = ordinalByEntryId.get(sourceEntryId)
     const alias = source.alias.get(sourceEntryId)
-    const clientUuid = source.clientUuidMap.get(sourceEntryId)
+    const messageId = message.role === 'user' ? messageIdByEntryId.get(sourceEntryId) : undefined
     return {
       ...message,
       ...(message.piEntryId === undefined && ordinal !== undefined ? { piEntryId: sourceEntryId } : {}),
-      ...(alias !== undefined || clientUuid !== undefined ? { id: alias ?? clientUuid ?? message.id } : {}),
+      ...(alias !== undefined || messageId !== undefined ? { id: alias ?? messageId ?? message.id } : {}),
       ...(ordinal !== undefined ? { ordinal } : {}),
     }
   })

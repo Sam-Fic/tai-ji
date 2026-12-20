@@ -3368,9 +3368,9 @@ fi
 #   总开关 SKIP_ALL_CHECKS 兜底）。
 # ============================================================================
 
-CROSS_PROC_LIT_PATHS="packages/runtime/src/infra/pi/entry-tree-builder.ts packages/runtime/src/services/session/session-tree-snapshot.ts packages/runtime/src/services/session/tail-reader-file.ts packages/runtime/src/services/session/revoke-orchestrator.ts packages/shared/src/protocol.ts packages/shared/src/remote-link.ts extensions/taiji/host-internals/src/msg-id-mapper.ts extensions/taiji/host-internals/src/host-commands.ts scripts/check-cross-process-literals.mjs"
+CROSS_PROC_LIT_PATHS="packages/runtime/src/services/session/revoke-orchestrator.ts packages/shared/src/protocol.ts packages/shared/src/remote-link.ts extensions/taiji/host-internals/src/host-commands.ts scripts/check-cross-process-literals.mjs"
 CROSS_PROC_LIT_STAGED=$(git diff --cached --name-only -- $CROSS_PROC_LIT_PATHS)
-if echo "$CROSS_PROC_LIT_STAGED" | grep -qE "^packages/runtime/src/infra/pi/entry-tree-builder\.ts$|^packages/runtime/src/services/session/session-tree-snapshot\.ts$|^packages/runtime/src/services/session/tail-reader-file\.ts$|^packages/runtime/src/services/session/revoke-orchestrator\.ts$|^packages/shared/src/protocol\.ts$|^packages/shared/src/remote-link\.ts$|^extensions/taiji/host-internals/src/msg-id-mapper\.ts$|^extensions/taiji/host-internals/src/host-commands\.ts$|^scripts/check-cross-process-literals\.mjs$"; then
+if echo "$CROSS_PROC_LIT_STAGED" | grep -qE "^packages/runtime/src/services/session/revoke-orchestrator\.ts$|^packages/shared/src/protocol\.ts$|^packages/shared/src/remote-link\.ts$|^extensions/taiji/host-internals/src/host-commands\.ts$|^scripts/check-cross-process-literals\.mjs$"; then
     print_section "[跨进程契约字面量对账]"
     if [ ! -f "scripts/check-cross-process-literals.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-cross-process-literals.mjs（检查脚本被删除）${NC}"

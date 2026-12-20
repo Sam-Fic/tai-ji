@@ -784,8 +784,6 @@ export class TailReader {
       pathVersion: this.pathVersion,
       alias: this.alias,
       aliasRevision: this.aliasRevision,
-      clientUuidMap: this.fileIndex.clientUuids(),
-      clientUuidRevision: this.fileIndex.clientUuidRevision,
       confirmedEntryIds: this.confirmedEntryIds,
       confirmationsRevision: this.confirmationsRevisionValue,
       tracker: this.tracker,

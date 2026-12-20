@@ -482,7 +482,7 @@ export function convertWindowEntries(
   const scoped = entries.filter((e) => (e as { type?: unknown }).type !== 'session')
   const last = scoped[scoped.length - 1]
   const leafId = last !== undefined && typeof last.id === 'string' ? last.id : undefined
-  const { messages, entryIds, customDataEntries } = mapSessionEntries(scoped, leafId)
+  const { messages, entryIds } = mapSessionEntries(scoped, leafId)
   const baseline = hasHeader ? undefined : windowModelBaseline(scoped, leafId, windowSource)
   if (baseline !== undefined) {
     messages.unshift({ role: 'modelChange', provider: baseline.provider, modelId: baseline.modelId })
@@ -494,7 +494,7 @@ export function convertWindowEntries(
   //（backfillConvertedSegments 单源复用）。回填先于 endedAt 回填，顺序对齐全量路径
   //（convert → backfill → endTimes）。metadata 缺省 null = 不回填（现状纯文本降级）。
   if (segmentsMetadata) {
-    backfillConvertedSegments(converted, customDataEntries, scoped, segmentsMetadata)
+    backfillConvertedSegments(converted, scoped, segmentsMetadata)
   }
   applyEntryEndTimes(converted, scoped)
   return converted

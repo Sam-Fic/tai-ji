@@ -39,8 +39,6 @@ import { GenStatsService } from './services/session/gen-stats-service.js'
 import { createSessionDeliveryRegistry, createDiskDeliveryStoreForSession } from './services/session/session-delivery-registry.js'
 import { createMessageManageService } from './services/session/message-manage-service.js'
 // u4（delivery-ownership-kernel D4②）：compaction 掐断 turn 的续跑判定（新模块，无状态单例）。
-// u4 追加项（A5/V5）：reattach restore 包装——先建投递运行时再触发对账（reconcile 无运行时即 no-op）。
-import { createReattachRestore } from './services/session/reattach-delivery-trigger.js'
 // notify-once U3（组合根接线，实施计划偏差 D-1）：ClaimLedger 构造 + settle/死亡路径；
 // 词形映射、respond 回执与死亡收尾序列助手自 session-manager-handler 模块复用（各自单点）。
 // 债权账本（v13.1 D3：markInjected 锚 = registry onDispatchAccepted 桥接，组合根只透传 meta；
@@ -2191,17 +2189,9 @@ async function main(): Promise<void> {
   // （A3b 冷启动维持 lazy）。restore 走 lifecycle registerSession 汇聚点（onSessionRegistered
   // 挂点随附触发）。内部全容错不抛；外层 .catch 是防御兜底（对齐上方 fire-and-forget 形态）。
   void runStartupReattach({
-    // u4 追加项（A5/V5 缺口）：restore 包装 = 恢复成功后**先建投递内核运行时再触发对账**
-    //（reconcile 无运行时即 no-op → runtime 重启后无提交活动时槽位滞留永不收养）。实现与
-    // 顺序论证见 services/session/reattach-delivery-trigger.ts。
-    restore: createReattachRestore({
-      // [chat-log filelog] runtime 重启后 reattach：无纪元信令——新进程 instance 必变，
-      // 消费方按快照规则 1（instance ≠ 本地）整体替换，路径信息由 pathVersion 承载。
-      restore: (sessionId) => sessionService.restoreSession(sessionId),
-      ensureDeliveryRuntime: (sessionId) => { sessionDelivery.getOrCreateDelivery(sessionId) },
-      reconcile: (sessionId) => sessionDelivery.reconcile(sessionId, 'pi-restored'),
-      log: (message) => console.warn('[reattach]', message),
-    }),
+    // [chat-log filelog] runtime 重启后 reattach：无纪元信令——新进程 instance 必变，
+    // 消费方按快照规则 1（instance ≠ 本地）整体替换，路径信息由 pathVersion 承载。
+    restore: (sessionId) => sessionService.restoreSession(sessionId),
     waitForOrphanReap: () => orphanReapChain,
     // E 程序 N4：reattach-skip 边沿终态编排（两个 skip 点 + 收割链 reject 防御分支）。
     onSessionSkipped: (sessionId, filePath, _reason) => {

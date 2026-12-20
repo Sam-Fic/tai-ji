@@ -4,7 +4,8 @@
  */
 import type { WebSocket as WsType } from 'ws'
 import type { ClientMessage, ClientMessageType, ServerMessage, PlanStateView, SessionSummary, SessionRevokeMessageReply, SessionEditAndResendReply, WorkflowRunEventsReply, WorkflowDagReply, SessionSurface, SessionGroup, ConfirmedEntry, Message, ServerMessageMap, ResyncReason } from '@taiji/shared'
-import { MESSAGE_BLOCKED_CODE, isMessageClientUuid, NOTICE_APPEND_DETAILS_MAX_BYTES, NOTICE_APPEND_LOG_UNAVAILABLE, NOTICE_APPEND_TEXT_MAX_BYTES, NOTICE_APPEND_TOO_LARGE, buildNoticeFrame, isResyncReason } from '@taiji/shared'
+import { MESSAGE_BLOCKED_CODE, NOTICE_APPEND_DETAILS_MAX_BYTES, NOTICE_APPEND_LOG_UNAVAILABLE, NOTICE_APPEND_TEXT_MAX_BYTES, NOTICE_APPEND_TOO_LARGE, buildNoticeFrame, isResyncReason } from '@taiji/shared'
+import { isDeliveryClientId } from '../services/session/session-delivery-registry.js'
 // 归档域错误码闭集（session-archive 设计 D5，u-rpc-wiring）：envelope code 词表成员判定
 // 用（词表外 string code 不透传），值引用——不手抄字面量。
 import { ARCHIVE_ERROR_CODES } from '@taiji/shared'
@@ -1475,9 +1476,9 @@ export class SessionMessageHandler {
     // 防御式读取（0 早退）并升级可见诊断（RV2-12 toast）。
     const { sessionId, entry } = msg.payload
     // entry.clientUuid 形态校验（P-06-03 wave-2.5，可选键——存在即过 shared
-    // isMessageClientUuid 单点）：clientUuid 是 sidecar 主键，与消息身份同域；畸形键
+    // isDeliveryClientId 单点）：clientUuid 是 sidecar 主键，与消息身份同域；畸形键
     // 会让重开对账（piEntryId→clientUuidMap→segments.json[clientUuid]）结构性失配。
-    if (entry !== null && typeof entry === 'object' && entry.clientUuid !== undefined && !isMessageClientUuid(entry.clientUuid)) {
+    if (entry !== null && typeof entry === 'object' && entry.clientUuid !== undefined && !isDeliveryClientId(entry.clientUuid)) {
       return this.ctx.sendError(ws, 'invalid_payload', 'session.writeSegments entry.clientUuid must be of form u-<uuid>', msg.id, { sessionId })
     }
     try {
@@ -1956,10 +1957,10 @@ export class SessionMessageHandler {
     // clientUuid（session-occupancy-send-closure D2）：客户端幂等 id 经 dispatcher 透传，
     // 拒绝广播（预检与 pi 转译两路）原样带回——renderer 消歧发送来源（flush 重放不重入队）。
     const { sessionId, content, images, clientUuid } = msg.payload
-    // clientUuid 形态校验（P-06-03 wave-2.5，可选字段——存在即过 shared isMessageClientUuid
+    // clientUuid 形态校验（P-06-03 wave-2.5，可选字段——存在即过 shared isDeliveryClientId
     // 单点）：透传值成为内核条目 id 与出站标记身份源，畸形串 fail-closed 在受理之前
     //（delivery.submit / session.editAndResend 两签发入口同谓词）。
-    if (clientUuid !== undefined && !isMessageClientUuid(clientUuid)) {
+    if (clientUuid !== undefined && !isDeliveryClientId(clientUuid)) {
       return this.ctx.sendError(ws, 'invalid_payload', 'message.send clientUuid must be of form u-<uuid>', msg.id, { sessionId })
     }
     const result = await this.ctx.sessionService.sendMessage(sessionId, content, images, clientUuid)
@@ -2051,10 +2052,10 @@ export class SessionMessageHandler {
     const registry = this.requireDeliveryRegistry(ws, msg, sessionId)
     if (!registry) return
     // 字段校验（协议范围防御：clientUuid 是内核判重锚 D5② 与出站标记身份源 D2，缺失即无判重语义）。
-    // clientUuid 形态校验（P-06-03 wave-2.5，shared isMessageClientUuid 单点）：签发入口
+    // clientUuid 形态校验（P-06-03 wave-2.5，registry isDeliveryClientId 单点）：签发入口
     // fail-closed 在内核受理之前——畸形串的出站标记会携带任意文本进模型上下文（不过
     // BeforeSend hook）且条目滞留非终态。
-    if (typeof sessionId !== 'string' || sessionId === '' || typeof content !== 'string' || !isMessageClientUuid(clientUuid)) {
+    if (typeof sessionId !== 'string' || sessionId === '' || typeof content !== 'string' || !isDeliveryClientId(clientUuid)) {
       return this.ctx.sendError(ws, 'invalid_payload', 'delivery.submit requires non-empty sessionId, content and clientUuid of form u-<uuid>', msg.id, { sessionId })
     }
     // intent 词表校验（B1：可选字段，词表外 fail-closed——畸形 intent 不静默当缺省）
@@ -2234,9 +2235,9 @@ export class SessionMessageHandler {
       typeof sessionId !== 'string' || sessionId === '' ||
       typeof targetId !== 'string' || targetId === '' ||
       typeof content !== 'string' || content === '' ||
-      !isMessageClientUuid(clientUuid)
+      !isDeliveryClientId(clientUuid)
     ) {
-      // clientUuid 形态校验（P-06-03 wave-2.5，shared isMessageClientUuid 单点）：签发入口
+      // clientUuid 形态校验（P-06-03 wave-2.5，registry isDeliveryClientId 单点）：签发入口
       // 创建内核条目 id 与出站标记身份——畸形串会让标记携带任意文本进模型上下文（不过
       // BeforeSend hook）且条目滞留非终态。fail-closed 在任何树操作 / 受理之前；不校验
       // targetId（live 态 u-<uuid> 与重开态 pi entryId 两空间，形态分派归 locateTarget）。

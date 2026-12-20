@@ -40,7 +40,7 @@
  */
 import type { ServerMessage, ServerMessageType } from '@taiji/shared'
 import type { FileChange } from '@taiji/shared'
-import { SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES } from '@taiji/shared'
+import { SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES, extractMessageId } from '@taiji/shared'
 // subagent-record 词表单源 core（与 subagent-extractor/event-adapter 同源消费；
 // workflow-子代理词表随 E28 读臂拆除退役，失效链只剩 subagent 域 + 运行日志收敛边沿）
 import { SUBAGENT_RECORD_CUSTOM_TYPE } from '@zhushanwen/subagent-core'
@@ -56,7 +56,7 @@ import { FileChangesEmissionState } from './event-interpreter-file-changes.js'
 import { BlockTextTracker } from './event-interpreter-block-tracker.js'
 // [chat-log T-b2] message.turn_complete 记录帧构造单点（agent_end 翻译点双发的记录侧）
 import { buildTurnCompleteFrame } from './event-interpreter-turn-complete.js'
-import { attachLiveUserKey, userKeyRegistry, type UserKeyRegistry } from './user-key-registry.js'
+import { piContentText } from './session-delivery-registry.js'
 
 import { toErrorMessage } from '../../utils/errors.js'
 // [fix-chat-flow-stuck A-6] occupancy 转移边沿 → runtime-checkpoint 占用快照搭车刷新（best-effort 旁路）
@@ -441,8 +441,6 @@ export interface EventInterpreterOptions {
   cwd?: string
   /** WS 帧发送。 */
   send: (msg: ServerMessage) => void
-  /** user message_end 的 clientUuid 摘要队列；缺省用组合根共享实例。 */
-  userKeys?: UserKeyRegistry
   /** 转发前钩子：message_end 在此完成尾读配对，其余帧用于在途观测。 */
   beforeForward?: (msg: ServerMessage) => ServerMessage
   /** 本拍翻译事件全部处理后的尾读触发点；同步执行，无定时器。 */
@@ -889,7 +887,8 @@ export class EventInterpreter {
     const anchorPayload = message.payload as { entry?: unknown; messageId?: string; key?: string }
     const anchorEntry = anchorPayload?.entry as { message?: { role?: unknown; content?: unknown } } | undefined
     if (anchorEntry?.message?.role === 'user') {
-      attachLiveUserKey(this.sessionId, anchorPayload, anchorEntry.message.content, this.opts.userKeys ?? userKeyRegistry)
+      const messageId = extractMessageId(piContentText(anchorEntry.message.content))
+      if (messageId !== null) anchorPayload.key = messageId
     }
     if (anchorEntry?.message?.role !== 'assistant' || this.currentMessageId === undefined) return
     anchorPayload.messageId = this.currentMessageId

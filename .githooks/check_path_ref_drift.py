@@ -224,6 +224,24 @@ PATH_REF_EXEMPT = {
      "scripts/perf-probes/tree-flags-probe.mjs"): "new-path-substring-fp",
     ("probes/vp/vp.mjs",
      "scripts/perf-probes/vp/vp.mjs"): "new-path-substring-fp",
+    # message-domain L1 身份读取链（l1-runtime-identity-readchain）：user-key-registry /
+    # reattach-delivery-trigger 整文件删除。spec/probes 三探针为 !exists 防复活断言（引用
+    # 即检查语义本身，retirement-guard 先例）；spec/layers.mjs 为 tree-plant root 冻结基线
+    # （writes 授权清单登记，节点执行删除后登记保留原样属预期，禁改冻结文件）。
+    ("packages/runtime/src/services/session/user-key-registry.ts",
+     "spec/layers.mjs"): "retirement-guard",
+    ("packages/runtime/src/services/session/user-key-registry.ts",
+     "spec/probes/integration-legacy-deletion.mjs"): "retirement-guard",
+    ("packages/runtime/src/services/session/user-key-registry.ts",
+     "spec/probes/runtime-command-short-circuit.mjs"): "retirement-guard",
+    ("packages/runtime/src/services/session/reattach-delivery-trigger.ts",
+     "spec/layers.mjs"): "retirement-guard",
+    ("packages/runtime/src/services/session/reattach-delivery-trigger.ts",
+     "spec/probes/integration-legacy-deletion.mjs"): "retirement-guard",
+    ("packages/runtime/src/services/session/reattach-delivery-trigger.ts",
+     "spec/probes/runtime-edit-revoke-simplify.mjs"): "retirement-guard",
+    ("packages/runtime/src/services/session/reattach-delivery-trigger.ts",
+     "spec/probes/trunk-startup-slot-verify.mjs"): "retirement-guard",
 }
 
 SCAN_PATHSPEC = [

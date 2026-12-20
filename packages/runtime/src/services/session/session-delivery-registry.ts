@@ -63,8 +63,7 @@ import type {
   TextPayload,
 } from '@zhushanwen/session-delivery'
 import type { Segment } from '@taiji/shared'
-import { markerLiteral, persistedPromptTextOf, MSG_ID_TAG_RE, SKILL_MARKER_TAG, isMessageClientUuid } from '@taiji/shared'
-import { userKeyRegistry } from './user-key-registry.js'
+import { MESSAGE_ID_UUID_SEGMENT, MESSAGE_MARKER_PREFIX, MESSAGE_MARKER_SUFFIX, SKILL_MARKER_TAG, isMessageId, markerLiteral } from '@taiji/shared'
 import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 // [chat-flow-consistency D1 采用 2] 「回合进行中」判定集合唯一函数读口（settling 纳入 steer）
 import { isActiveTurnPhase } from '@taiji/shared'
@@ -569,17 +568,11 @@ export interface SessionDeliveryRegistry {
 // ── 常量与纯工具 ─────────────────────────────────────────────
 
 /**
- * 裸标记提取正则（D2 身份判据，MF-1-1 判据收敛）：双来源合成，除下述两形态外任意标记
- * 文本（用户粘贴的字面 `<!--taiji:msg:...-->` 等）不构成投递身份（B2：不进 rebuild/
- * 回执/收养分派——原 BARE_MARKER_RE 手写体 `[^>]*` 宽松放行任意内容，假标记可经
- * rebuild 路径重复投递）：
- * shared SSOT `MSG_ID_TAG_RE`（source 派生，身份段禁手写）：协议层 clientUuid 形态
- * （`u-<uuid>` 原文 / 裸 `<uuid>`）与本地收养条目 id 形态（`m-<base36 时间戳>-<序号>`，
- * 格式唯一定义点 = 本文件 genLocalId）——收养形态 2026-10-04 起由 shared 身份段
- * （MSG_ID_ADOPTED_SEGMENT）收编，此前双侧各写一半（runtime 认 m- / shared 不认）曾致
- * 消费端回执 miss（D3 验收 A8 归因）。捕获组 2 = 恒为裸身份段（uuid 或收养 id）。
+ * 裸标记提取正则（D2 身份判据）：shared message-identity 常量构造（marker 前后缀 + uuid
+ * 段禁手写），认新单形态（裸 uuid）与 legacy `u-<uuid>`；其余标记文本（用户粘贴的字面
+ * 标记等）不构成投递身份（B2：不进 rebuild/回执/收养分派）。捕获组 1 = 裸身份段。
  */
-const DELIVERY_MARKER_ID_RE = new RegExp(MSG_ID_TAG_RE.source, `${MSG_ID_TAG_RE.flags}g`)
+const DELIVERY_MARKER_ID_RE = new RegExp(`${MESSAGE_MARKER_PREFIX}(?:u-)?(${MESSAGE_ID_UUID_SEGMENT})${MESSAGE_MARKER_SUFFIX}`, 'gi')
 /** 协议层 clientUuid 前缀（renderer 乐观气泡 id 形态 `u-<uuid>`；裸标记取其后段）。 */
 const CLIENT_UUID_PREFIX = 'u-'
 /** 内核合批拼接分隔符（@zhushanwen/session-delivery buildBatchPayload "\n\n---\n\n"）。 */
@@ -615,6 +608,17 @@ const SKILL_MARKER_OPEN_RE = new RegExp(`<${SKILL_MARKER_TAG}[\\s/>]`)
 // 单点驻留——文案项机器检查按此口径）。本模块仅消费分型结果，不再持有文案常量；
 // PS-22/23 探针的锚定对象与报错指引同步迁至 infra/pi/pi-rejection.ts。
 
+const DELIVERY_CLIENT_ID_RE = new RegExp(`^(?:u-)?${MESSAGE_ID_UUID_SEGMENT}$`, 'i')
+
+/**
+ * wire 层消息身份谓词（过渡双形态）：裸 uuid（messageId 新形态）或 legacy `u-<uuid>`
+ * ——与新出站标记可提取域（DELIVERY_MARKER_ID_RE）同域 fail-closed；L4 协议改名收口后
+ * 收敛为 shared isMessageId 单形态。
+ */
+export function isDeliveryClientId(value: unknown): value is string {
+  return typeof value === 'string' && DELIVERY_CLIENT_ID_RE.test(value)
+}
+
 /** 出站裸标记 id 形态：条目 id（协议层 clientUuid `u-<uuid>`）取裸 uuid（u3b 回执契约）。 */
 export function bareMarkerId(id: string): string {
   return id.startsWith(CLIENT_UUID_PREFIX) ? id.slice(CLIENT_UUID_PREFIX.length) : id
@@ -626,27 +630,23 @@ export function withDeliveryMarker(text: string, id: string): string {
 }
 
 /**
- * 提取文本中的全部投递标记 id（裸 id 形态，MF-1-1 判据收敛）：捕获组 2 恒为裸身份段
- * （uuid 或内核收养 `m-` 形态，shared MSG_ID_TAG_RE 单源）；其余形态不返回（B2）。
+ * 提取文本中的全部投递标记 id（裸 id 形态）：捕获组 1 恒为裸身份段（DELIVERY_MARKER_ID_RE
+ * 注释）；其余形态不返回（B2）。
  */
 export function extractMarkerIds(text: string): string[] {
   const out: string[] = []
   for (const m of text.matchAll(DELIVERY_MARKER_ID_RE)) {
-    if (m[2]) out.push(m[2])
+    if (m[1]) out.push(m[1])
   }
   return out
 }
 
 /**
  * 出站全文 → 会话记录 user 文本命中判据（[C04-1] 归属判据的唯一比较点）：会话记录
- * 文本含出站全文原样，或含其落盘投影（persistedPromptTextOf：input hook 剥离发送侧
- * u- 回填锚 + trimEnd 后的形态）任一即命中。带回填锚（图片 / 会话芯片等非纯文本段
- * 消息）的出站文本落盘后不含该锚，只比原样恒 miss。
+ * 文本含出站全文原样即命中。
  */
 function transcriptContainsOutbound(text: string, outbound: string): boolean {
-  if (text.includes(outbound)) return true
-  const persisted = persistedPromptTextOf(outbound)
-  return persisted !== outbound && text.includes(persisted)
+  return text.includes(outbound)
 }
 
 /** 文本集合中是否含指定条目 id 的裸标记（撤销/收回判定用）。 */
@@ -1386,8 +1386,6 @@ export function createSessionDeliveryRegistry(
     entryId: string | undefined,
     settle: 'reject-other' | 'idle',
   ): void {
-    if (entryId !== undefined) userKeyRegistry.remove(sessionId, entryId)
-    if (entryId !== undefined) userKeyRegistry.endPrompt(sessionId, entryId)
     settleDispatching(sessionId, settle)
   }
 
@@ -1541,20 +1539,14 @@ export function createSessionDeliveryRegistry(
     // [A1 切源] session cwd 作 project skill 扫描基准——视图缺失时 undefined = global-only
     //（宁缺毋错，不猜 cwd）
     const injection = await injector.inject(client, text, deps.getSession(sessionId)?.cwd)
-    // [M4] 顺序捕获队头（判定与 markDispatchingIfIdle 同源；transition 前读 idle——置位后
-    // occupancy 进 dispatching，idle 判定须先于它）。busy/steer 不置位 = 退回摘要匹配现状。
-    const idleAtPrompt = occupancyIdle(sessionId)
     // [C01-2] ensureActive/inject 往返窗撤销复查（与持有窗复查同型）：窗内被撤销的条目已
-    // 本地终结（撤销回执属实），文本不得继续出站落会话记录（R1）；先于 user-key 登记执行
-    // ——撤销过的条目不得复活登记（「撤销即出册」纪律）。
+    // 本地终结（撤销回执属实），文本不得继续出站落会话记录（R1）。
     if (entryId !== undefined && !stillActive(handle, entryId)) return
     // [C01-2] 出站交接申报：文本即将进底层通道（prompt RPC）——此后该条目的 pending
     // revoke/edit 由编排层显式忙拒（文本已出本地之手，撤销/替换不再可能拦截），出站完成
     // 后下一边沿重试（受理转 delivering 后走既有收回路径）。
     if (entryId !== undefined) handle.markHandoffStarted(entryId)
-    if (entryId !== undefined) userKeyRegistry.update(sessionId, entryId, injection.text)
     markDispatchingIfIdle(sessionId)
-    if (entryId !== undefined && idleAtPrompt) userKeyRegistry.beginPrompt(sessionId, entryId)
     let disposition: InputDisposition | undefined
     try {
       disposition = await promptOrReject(sessionId, state, client, injection.text, opts)
@@ -3693,15 +3685,15 @@ export function createSessionDeliveryRegistry(
     },
     submit(sessionId, input) {
       // [UDS-R1-resurrect] clientUuid 契约 fail-closed（内核受理门）：标记身份判定 = shared
-      // isMessageClientUuid 单点（`u-<hex uuid>`，与 wire 层 delivery.submit 签发入口同谓词）。
+      // isDeliveryClientId 单点（wire 层 delivery.submit 签发入口同谓词，见下方定义）。
       // 契约外串的尾附标记不被 DELIVERY_MARKER_ID_RE 解析 → splitComposed 定位退化为无 id
       // 段 → deliverOnePreflight 全部条目锚撤销守卫（skipSuppressedOrRevoked / DR2-2 /
       // stillActive）结构性旁路——持有窗内撤销终局后 payload 照常出站（R1 违例；第二条复活
       // 路径根因），message_end 回执与 transcript 裁决同样失锚。缺省路径不受影响：genLocalId
       // 收养形态 `m-<token>-<seq>` 构造性可解析。
-      if (input.clientUuid !== undefined && !isMessageClientUuid(input.clientUuid)) {
+      if (input.clientUuid !== undefined && !isDeliveryClientId(input.clientUuid)) {
         throw new Error(
-          `[session-delivery] submit rejected: clientUuid must be u-<8-4-4-4-12 hex> (isMessageClientUuid) — a malformed id makes the outbound delivery marker unparseable, which bypasses all entry-anchored revocation guards (UDS-R1 resurrection); got: "${input.clientUuid}"`,
+          `[session-delivery] submit rejected: clientUuid must be a message id (bare uuid or legacy u-<uuid>, isDeliveryClientId) — a malformed id makes the outbound delivery marker unparseable, which bypasses all entry-anchored revocation guards (UDS-R1 resurrection); got: "${input.clientUuid}"`,
         )
       }
       const rt = ensureRuntime(sessionId)
@@ -3746,7 +3738,6 @@ export function createSessionDeliveryRegistry(
       return { clientUuid: id, state: entryStateOf(rt, id) ?? 'queued', lane, ...(unmarked ? { isCommand: true } : {}) }
     },
     async cancel(sessionId, clientUuid) {
-      userKeyRegistry.remove(sessionId, clientUuid)
       return cancelEntryOf(sessionId, clientUuid)
     },
     peek(sessionId, clientUuid) {
@@ -3767,7 +3758,6 @@ export function createSessionDeliveryRegistry(
       const rt = runtimes.get(sessionId)
       if (!rt) return { edited: false, reason: 'not-found' }
       const outcome = await editEntry(sessionId, rt, clientUuid, input)
-      if (outcome.edited) userKeyRegistry.update(sessionId, clientUuid, input.content)
       return outcome
     },
     drain(sessionId) {
@@ -3941,7 +3931,6 @@ export function createSessionDeliveryRegistry(
       notifyWaiters(rt)
     },
     dispose(sessionId) {
-      userKeyRegistry.clear(sessionId)
       const rt = runtimes.get(sessionId)
       if (!rt) return
       rt.disposed = true
