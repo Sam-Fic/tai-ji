@@ -418,12 +418,12 @@ describe('B 组：MessageManageService 回执映射（api §2 表）', () => {
     expect(h.revokeQueued).toHaveBeenCalledWith('t1', A)
   })
 
-  it('pending edit 回执：{action:"edited", layer:"pending", rev}', async () => {
+  it('pending edit 回执：{action:"edited", layer:"pending"}（meta.rev 已随内核删除，回执不携 rev）', async () => {
     const h = makeServiceHarness()
     h.locateEntry.mockResolvedValue({ layer: 'pending', deliveryId: A, content: '旧\n<--m-->' })
     h.editQueued.mockResolvedValue({ edited: true, rev: 1 })
     const reply = await h.service.manageMessage('t1', { action: 'edit', deliveryId: A, content: '新正文' })
-    expect(reply).toEqual({ action: 'edited', layer: 'pending', rev: 1 })
+    expect(reply).toEqual({ action: 'edited', layer: 'pending' })
     expect(h.editQueued).toHaveBeenCalledWith('t1', A, '新正文')
   })
 
