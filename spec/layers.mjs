@@ -39,8 +39,21 @@ export const layers = [
         "extensions/universal/provider-aggregation/src/quota-watch/command.ts",
         "packages/extension-protocol/src/contracts/**",
         "packages/extension-protocol/src/system-notices/registry.ts",
+        "packages/core/probes/chat-log/**",
       ],
       sourceRefs: ["intent-11", "intent-19"],
+    },
+    {
+      id: "l1-deletion-ledger",
+      goal: "承接 l0-identity-contract：L1 删除台账（已删除文件的范围认领与删除语义登记：user-key-registry、reattach-delivery-trigger、msg-id-mapper 及其测试与契约衍生文件）",
+      resources: ["deletion-ledger"],
+      sourceRefs: ["intent-19"],
+    },
+    {
+      id: "l1-concurrent-changeset-ledger",
+      goal: "承接 l0-outbox-contract：并发会话 changeset 草稿与 pi-protocol/state-marker/container-navigation 的范围认领与观察（同文件双方改动整体提交纪律的载体节点，不实现只登记）",
+      resources: ["deletion-ledger"],
+      sourceRefs: ["intent-20"],
     },
     {
       id: "l1-runtime-identity-readchain",
@@ -58,6 +71,13 @@ export const layers = [
         "packages/runtime/src/services/session/tail-reader-snapshot.ts",
         "packages/runtime/src/services/ports/session.ts",
         "packages/runtime/src/infra/pi/session-store.ts",
+        "packages/runtime/src/__tests__/services/**",
+        "packages/runtime/src/services/session/__tests__/tail-reader-*.test.ts",
+        "packages/runtime/src/__tests__/infra/pi/entry-tree-builder.test.ts",
+        "packages/runtime/src/services/session/__tests__/message-dispatcher.test.ts",
+        "packages/runtime/src/services/session/__tests__/session-tree-snapshot.test.ts",
+        "packages/runtime/src/services/session/__tests__/session-projection-bundle.test.ts",
+        "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts",
       ],
       sourceRefs: ["intent-07", "intent-17", "intent-19"],
     },
@@ -87,7 +107,7 @@ export const layers = [
     },
     {
       id: "l2-consumer-adapt",
-      goal: "承接 l1-runtime-identity-readchain 与 l1-host-internals-filter：消费面适配（message-dispatcher 去 userKeyRegistry、subagent-workflow chat store/count、subagent-core 结构镜像）",
+      goal: "承接 l1-runtime-identity-readchain 与 l1-host-internals-filter 与 l1-deletion-ledger 与 l1-concurrent-changeset-ledger：消费面适配（message-dispatcher 去 userKeyRegistry、subagent-workflow chat store/count、subagent-core 结构镜像）",
       writes: [
         "packages/runtime/src/services/session/message-dispatcher.ts",
         "extensions/universal/subagent-workflow/src/chat-delivery-store.ts",
@@ -314,6 +334,7 @@ export const taskRoots = [ // oe-exempt:20261220:framework:tree-plant 规格导�
   "packages/runtime/probes/",
   "packages/core/src/domain/chat/",
   "packages/core/src/domain/composer/",
+  "packages/core/src/extension-host/container-navigation.ts",
   "packages/core/src/transport/",
   "packages/core/probes/",
   "packages/renderer/src/",
@@ -346,6 +367,9 @@ export const taskRoots = [ // oe-exempt:20261220:framework:tree-plant 规格导�
   "scripts/perf-probes/",
   "scripts/perf/",
   "extension-dependencies.json",
+  ".changeset/",
+  "packages/runtime/src/infra/pi/pi-protocol.ts",
+  "packages/subagent-core/src/execution/persistence/",
   "AGENTS.md",
 ];
 
