@@ -92,13 +92,16 @@ describe("parseEngineHandle（唯一 guard）", () => {
     ).toEqual({ sessionRef: { sessionId: "s" } });
   });
 
-  it("坏形状整体拒绝：非对象 / poolKey 缺失或空 / sessionRef 非法", () => {
+  it("坏形状整体拒绝：非对象 / sessionRef 非法（poolKey 检查已随 [Batch C-8] 删除——旧 handle 的 poolKey 键读侧忽略）", () => {
     expect(parseEngineHandle(undefined)).toBeUndefined();
     expect(parseEngineHandle("x")).toBeUndefined();
-    expect(parseEngineHandle({ sessionRef: {}, poolKey: "" })).toBeUndefined();
-    expect(parseEngineHandle({ sessionRef: {}, poolKey: 1 })).toBeUndefined();
-    expect(parseEngineHandle({ poolKey: "shared" })).toBeUndefined();
     expect(parseEngineHandle({ sessionRef: [] })).toBeUndefined();
+    // poolKey 不再参与校验：无 sessionRef 的旧 poolKey-only handle 恒拒绝（sessionRef
+    // 是唯一必需域），带 sessionRef 的 handle 无论是否携带 poolKey 键均合法
+    expect(parseEngineHandle({ poolKey: "shared" })).toBeUndefined();
+    expect(parseEngineHandle({ sessionRef: { sessionId: "s" }, poolKey: "" })).toEqual({
+      sessionRef: { sessionId: "s" },
+    });
   });
 
   it("sessionRef 含非 string 值 → 整体拒绝（收敛选 extractor 严格版）", () => {

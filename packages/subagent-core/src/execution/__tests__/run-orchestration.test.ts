@@ -196,7 +196,9 @@ describe("execute() worktree 路径（worktree 与 fork 解耦）", () => {
     // 检查生效：handle 被主动清理（不等 60s reaper）
     expect(cleanupSpy).toHaveBeenCalledWith(handle);
     // 返回 early-failed 形态（details.status 已 closed），而非 kickOff 的 running 形态
-    expect(ret.subagentId).toBe("background");
+    // [Batch B-4] subagentId = 真实 record id（sa-<uuid>）——handle.mode 恒 'background'
+    // 的旧形态随 ExecutionMode 删除退役
+    expect(ret.subagentId).toMatch(/^sa-/);
     expect(ret.details).toMatchObject({ status: "idle" });
   });
 });

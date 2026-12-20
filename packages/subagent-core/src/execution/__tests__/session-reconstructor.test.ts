@@ -631,12 +631,16 @@ describe("轻量 identity 扫描（readIdentityHeader / readIdentityTail / readI
     expect(readIdentityHeader(filePath)).toEqual({
       id: "bg-9",
       agent: "worker",
-      mode: "sync",
+      // [Batch B-4] mode 键读侧丢弃（fixture 的 mode: "sync" 残留键不入派生视图）
       task: "scan",
       slug: "s9",
       startedAt: 42,
       mainSessionId: "sess-R",
       parentSubagentId: undefined,
+      // [H2/W0 身份域扩位] origin/parentRunId/stepIndex 检查归一（缺省 undefined）
+      origin: undefined,
+      parentRunId: undefined,
+      stepIndex: undefined,
       depth: 1,
       forkDepth: 0,
       worktree: undefined,

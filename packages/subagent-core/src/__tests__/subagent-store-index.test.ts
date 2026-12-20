@@ -214,16 +214,21 @@ describe("sessions-index 模块（S1TC10-12）", () => {
     const good = positiveEntry();
     const raw: Record<string, unknown> = {
       good,
-      badTask: { ...good, task: 123 }, // task 为 number
-      badMode: { ...good, mode: "async" }, // mode 越界
-      noStamp: { ...good, mtimeMs: undefined, size: undefined }, // 缺戳字段（JSON 化后缺失）
-      badNeg: { negative: true, mtimeMs: 1 }, // 负条目缺 size
+      badTask: { ...good, task: 123 }, // task 为 number → 条目丢弃
+      // [Batch B-4] mode 键随 ExecutionMode 删除退出校验（读侧忽略）——携带 mode 键
+      // 的条目合法保留，不再计入损坏面
+      badMode: { ...good, mode: "async" },
+      noStamp: { ...good, mtimeMs: undefined, size: undefined }, // 缺戳字段（JSON 化后缺失）→ 条目丢弃
+      badNeg: { negative: true, mtimeMs: 1 }, // 负条目缺 size → 条目丢弃
     };
     fs.writeFileSync(indexPath, JSON.stringify({ version: INDEX_VERSION, pid: 1, entries: raw }));
 
     const loaded = loadIndex(encDir);
-    expect(loaded.entries.size).toBe(1); // 单条目损坏不放大为整体失效
+    expect(loaded.entries.size).toBe(2); // 单条目损坏不放大为整体失效（good + badMode 合法保留）
     expect(loaded.entries.get("good")).toEqual(good);
+    // 索引条目经 JSON 落盘往返（undefined 值键消失）——badMode 比对用往返归一形态
+    //（mode 键读侧忽略 = 原样保留不剥离，非删除）
+    expect(loaded.entries.get("badMode")).toEqual({ ...JSON.parse(JSON.stringify(good)), mode: "async" });
   });
 });
 

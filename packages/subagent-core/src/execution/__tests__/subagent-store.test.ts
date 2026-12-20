@@ -11,6 +11,7 @@
 //
 // 用 tmpdir + 真实 .jsonl fixture（隔离真实文件系统，同 session-reconstructor.test.ts 模式）。
 
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -36,6 +37,7 @@ vi.mock("../persistence/sessions-index.ts", async (importOriginal) => {
 });
 
 import { writeAliveMarker } from "../persistence/alive-store.ts";
+import { BINDING_SIDECAR_EXT } from "../persistence/state-marker.ts";
 // [W1 / U2a] record 事件文件观察点（u0 契约层 scan/路径原语——被测面独立性）。
 import { createSubagentEventStream, subagentEventsPath } from "../persistence/subagent-events.ts";
 import type { SubagentEvent } from "../persistence/subagent-events.ts";
@@ -1139,9 +1141,10 @@ describe("SubagentStore", () => {
       const data = asEntryData(JSON.parse(JSON.stringify(appended[0]?.data)));
       // [W1/D1] v2 注册条目字段集 = 身份与锚点（D1 条目契约表）；turns/status/
       // eventLog/displayItems 等运行态与死字节零携带（turns 投影停写点）。
+      // 字段集断言（双侧字典序——键序契约 = 集合相等，非产出顺序）
       expect(Object.keys(data).sort()).toEqual([
-        "agent", "depth", "id", "kind", "origin",
-        "mainSessionId", "slug", "startedAt", "task", "v",
+        "agent", "depth", "id", "kind", "mainSessionId",
+        "origin", "slug", "startedAt", "task", "v",
       ]);
       expect(data).toMatchObject({
         v: 2,
@@ -2095,5 +2098,120 @@ describe("[S3b origin 补齐] identity entry 缺 origin 时从 fold 补齐", () 
     const store = new SubagentStore(() => rootDir, undefined, undefined, () => path.join(rootDir, "records"));
     const found = store.findLightById("sa-plain-1");
     expect(found?.origin).toBeUndefined();
+  });
+});
+
+// ============================================================
+// [B2 identity 反查回填] fork sessionFile 空窗闭合（读侧惰性反查）
+// ============================================================
+//
+// fork 派发不预写 record.sessionFile（pi fork 分支先 return、--session 被忽略——
+// 预写路径 pi 永不写）；闭合机制 = 读取链（getMutable）惰性反查：子 pi 启动期立即
+// 落盘（forkFrom 同步写盘）+ session_start hook 把 record id 写进 identity custom
+// entry（PI_SUBAGENT_SELF_SUBAGENT_ID 注入链，fork 派发同链），反查即命中。write-back
+// 与创建点预写链同构（binding 快照 + subagent-bound 帧）——runtime 抽屉的磁盘派生
+// 视图即见 sessionFile，回合中可读。
+describe("[B2 identity 反查回填] fork sessionFile 空窗闭合", () => {
+  let tmpDir: string;
+  let rootDir: string;
+  beforeEach(() => {
+    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "b2-fork-"));
+    tmpDir = path.join(rootDir, "sessions");
+    fs.mkdirSync(tmpDir);
+  });
+  afterEach(() => {
+    fs.rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+  });
+
+  /** 反查目录 = getSubagentSessionDir(mainSessionId)（与创建点路径公式同源；测试
+   *  环境 dataDir 经 global-setup 固定 tmp，目录按 mainSessionId 唯一隔离）。 */
+  function forkFixture(mainSessionId: string, recordId: string): string {
+    const sessionsDir = getSubagentSessionDir(mainSessionId);
+    const file = path.join(sessionsDir, `2026-01-01T00-00-00-000Z_${recordId}.jsonl`);
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    writeSessionJsonl(file, { id: recordId, agent: "worker", task: "t", startedAt: 1000, mainSessionId });
+    return file;
+  }
+
+  function forkRecord(mainSessionId: string, id: string, engine?: string): SubagentState {
+    return createSubagentState(id, {
+      agent: "worker",
+      task: "t",
+      slug: "b2-fork",
+      startedAt: 1000,
+      mainSessionId,
+      ...(engine !== undefined ? { engine } : {}),
+    });
+  }
+
+  it("fork record（无预写锚）读取触发反查回填 + write-back（binding sidecar + subagent-bound 帧 sessionFile 同路径）", async () => {
+    const mainSessionId = `sess-b2-${randomUUID()}`;
+    const record = forkRecord(mainSessionId, "sa-b2-fork-hit");
+    const expectedFile = forkFixture(mainSessionId, record.id);
+    const recordsDir = getSubagentRecordsDir(mainSessionId);
+    // 事件面接线（getManifestDir = recordsDir）：write-back 的 subagent-bound 帧落盘依赖
+    const store = new SubagentStore(() => tmpDir, undefined, undefined, () => recordsDir);
+    await store.register(record);
+
+    expect(record.sessionFile, "fork 派发形态：创建点不预写").toBeUndefined();
+
+    const got = store.getMutable(record.id);
+    expect(got?.sessionFile).toBe(expectedFile); // 反查命中 = identity 所在文件（pi 实际落盘路径，与引擎 outcome.sessionFile 同路径语义）
+
+    // write-back 面 ①：binding sidecar（身份快照，跨重启 id→file 映射）
+    expect(fs.existsSync(`${expectedFile}${BINDING_SIDECAR_EXT}`)).toBe(true);
+    // write-back 面 ②：subagent-bound 事件帧（磁盘派生视图投影 sessionFile 的载体）
+    return createSubagentEventStream(() => recordsDir).scan(record.id).then((events) => {
+      const bound = events.find((e) => e.type === "subagent-bound");
+      expect(bound).toBeDefined();
+      expect(
+        (bound as { sessionFile?: string } | undefined)?.sessionFile,
+      ).toBe(expectedFile);
+    });
+  });
+
+  it("write-back 生效：二次读取零扫盘（readdirSync 计数不增——sessionFile 有值短路）", async () => {
+    const mainSessionId = `sess-b2-${randomUUID()}`;
+    const record = forkRecord(mainSessionId, "sa-b2-fork-twice");
+    forkFixture(mainSessionId, record.id);
+    const store = new SubagentStore(() => tmpDir);
+    await store.register(record);
+
+    store.getMutable(record.id); // 首读：反查 + write-back
+    expect(record.sessionFile).toBeDefined();
+
+    const readdir = vi.spyOn(fs, "readdirSync");
+    try {
+      store.getMutable(record.id); // 二次读：短路
+      store.getMutable(record.id);
+      expect(readdir).not.toHaveBeenCalled();
+    } finally {
+      readdir.mockRestore();
+    }
+  });
+
+  it("反查未命中保持 undefined（诚实未知）；后续读取按需再探命中（无负缓存锁死）", async () => {
+    const mainSessionId = `sess-b2-${randomUUID()}`;
+    const record = forkRecord(mainSessionId, "sa-b2-fork-miss");
+    const store = new SubagentStore(() => tmpDir);
+    await store.register(record);
+
+    // 子 pi 尚未落盘（启动极窄窗）：undefined
+    expect(store.getMutable(record.id)?.sessionFile).toBeUndefined();
+
+    // 文件落盘后（identity hook 完成）：下一次读取命中——读取驱动的按需探测，
+    // 无后台重试/轮询机制，也未因前次未命中被锁死。
+    forkFixture(mainSessionId, record.id);
+    expect(store.getMutable(record.id)?.sessionFile).toBeDefined();
+  });
+
+  it("非 pi 引擎（engine:'zcode'，锚归 engineHandle）不反查：文件在盘也不回填", async () => {
+    const mainSessionId = `sess-b2-${randomUUID()}`;
+    const record = forkRecord(mainSessionId, "sa-b2-zcode", "zcode");
+    forkFixture(mainSessionId, record.id); // 同名文件在盘——非 pi 不消费该目录
+    const store = new SubagentStore(() => tmpDir);
+    await store.register(record);
+
+    expect(store.getMutable(record.id)?.sessionFile).toBeUndefined();
   });
 });

@@ -3653,6 +3653,11 @@ describe("reverse-router-slot-read", () => {
   let dataDir: string;
 
   beforeEach(() => {
+    // [环境泄漏防御] 本 describe 的用例是 standalone local transport 形态（真 spawn
+    // fake-engine、无 control 通道意图）。宿主进程若携带 runtime 注入的 control env
+    //（如 TaiJi 内跑测），transport 选择谓词会误路由 runtime transport 并因 env 键集
+    // 不全失败——D9 逃生舱强制 local（生产机制本体，非测试专用通道）。
+    vi.stubEnv("TAIJI_SUBAGENT_TRANSPORT", "local");
     dataDir = mkdtempSync(join(tmpdir(), "d3-slot-read-"));
   });
 
@@ -3826,6 +3831,8 @@ describe("host-askuser-endpoint", () => {
   let dataDir: string;
 
   beforeEach(() => {
+    // [环境泄漏防御] 同 reverse-router-slot-read——standalone 形态强制 local transport
+    vi.stubEnv("TAIJI_SUBAGENT_TRANSPORT", "local");
     dataDir = mkdtempSync(join(tmpdir(), "w6-host-askuser-"));
   });
 

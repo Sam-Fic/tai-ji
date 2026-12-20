@@ -86,7 +86,7 @@ export interface SubagentIdentityData {
   startedAt: number;
   /** 根 Pi session ID（session 隔离过滤用）。旧文件可能缺失。 */
   mainSessionId?: string;
-  /** 直接父 subagent record ID。旧文件缺失 → undefined（顶层）。 */
+  /** 直接父 subagent 的 subagentId。旧文件缺失 → undefined（顶层）。 */
   parentSubagentId?: string;
   /** @deprecated [Batch A 兼容读] 旧 identity entry 键名（新写侧只写 mainSessionId）。 */
   rootSessionId?: string;

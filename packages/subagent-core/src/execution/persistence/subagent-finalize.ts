@@ -16,8 +16,6 @@
 //
 // B9 兜底：completeLegacyClosed/终态原语抛错→后续 cleanup 仍执行。
 
-import * as fs from "node:fs";
-import * as path from "node:path";
 
 import { getLogger } from "../../core/logger.ts";
 
@@ -30,7 +28,9 @@ import type { AgentUsageTotal } from "@zhushanwen/subagent-engine-sdk";
 import { completeLegacyClosed } from "./subagent-execution.ts";
 import type { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { SubagentStore } from "./subagent-store.ts";
-import { readIdentityHeader, readIdentityTail } from "./session-reconstructor.ts";
+// [B2 反查原语共享] findSessionFileBySubagentIdentity 本体已提为 session-file-lookup
+// 共享模块（store 读侧惰性反查回填同源消费）——本文件只保留终态链序言接线。
+import { findSessionFileBySubagentIdentity } from "./session-file-lookup.ts";
 import type { SubagentClosedReason } from "../domain/subagent-types.ts";
 import type { SubagentResult, SubagentState } from "../domain/subagent-model.ts";
 import type { WorktreeManager } from "../worktree/worktree-manager.ts";
@@ -77,41 +77,13 @@ export interface FinalizeDeps {
 }
 
 /**
- * [T1/PS-9] 按 record 身份在 sessionDir 反查 session 文件（record.sessionFile 缺失时用）。
- *
- * 匹配依据：session JSONL 的 identity custom entry 携带 record id（子进程 session_start
- * hook 写入），探测函数与 SubagentStore 列表扫描同源（readIdentityHeader 头部 64KB →
- * readIdentityTail 尾部 64KB；续聊场景 identity 靠尾）。readIdentityAnywhere 需全文读，
- * 本反查是收尾路径的 best-effort，不做。
- *
- * @returns 匹配到的 session 文件绝对路径；目录不可读 / 无匹配返回 undefined（不抛）。
- */
-function findSessionFileBySubagentIdentity(
-  sessionDir: string,
-  subagentId: string,
-): string | undefined {
-  let names: string[];
-  try {
-    names = fs.readdirSync(sessionDir);
-  } catch {
-    return undefined; // 目录缺失/不可读 → 反查跳过，行为退回无反查
-  }
-  for (const name of names) {
-    if (!name.endsWith(".jsonl")) continue;
-    const full = path.join(sessionDir, name);
-    const recon = readIdentityHeader(full) ?? readIdentityTail(full);
-    if (recon?.id === subagentId) return full;
-  }
-  return undefined;
-}
-
-/**
  * [T1/PS-9] Step 序言：sessionFile 缺失时按 record 身份在 sessionDir 反查回填。
  *
  * 放在一切步骤前，让终态原语（archive 派生视图 / binding 快照 / manifest / .alive release）
  * 统一受益。RC-1（握手失败）+ LC-4（收尾反查未命中）的残余形态下，磁盘上 session
  * 文件仍可能真实存在（identity 携带 record.id）——反查命中则终态原语有了锚点，
  * 终态原因不再丢失、alive marker 不再残留；未命中则保持旧行为（best-effort 跳过）。
+ * 反查原语本体 = session-file-lookup.ts（B2 共享，store 读侧回填同源）。
  */
 function resolveMissingSessionFile(deps: FinalizeDeps, record: SubagentState): void {
   if (record.sessionFile || !deps.sessionDir) return;

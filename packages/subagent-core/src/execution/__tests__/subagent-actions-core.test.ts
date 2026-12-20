@@ -271,13 +271,17 @@ describe("⛔4 recordToListItem（终态映射，快照 = pi-sw 实测）", () =
       subagentId: "bg-c1",
       agent: "reader",
       slug: "src-slug",
-      state: "idle",
+      // [state 死键除役] status 唯一两态主字段（ExternalState 随 [Batch C-9] 删除）
       status: "idle",
       duration: 8,
       model: "prov/m1",
       totalTokens: 42,
       sessionFile: "sess-1.jsonl",
+      // [身份域投影] origin/parentSubagentId/parentRunId 随 [M1/H2] 派生视图扩位
+      // （undefined = 顶层 tool 来源零迁移语义）
+      origin: undefined,
       parentSubagentId: undefined,
+      parentRunId: undefined,
       turnOutcome: "completed",
     });
   });
@@ -469,19 +473,23 @@ describe("⛔4 listHandler（limit 夹紧 + 过滤 + enrich，快照 = pi-sw 实
             model: "prov/full",
             totalTokens: 77,
             sessionFile: "sess-1.jsonl",
+            origin: undefined,
             parentSubagentId: undefined,
+            parentRunId: undefined,
           },
           {
             subagentId: "bg-2",
             agent: "reader",
             slug: "two",
-            state: "idle",
+            // [state 死键除役] status 唯一两态主字段（[Batch C-9]）
             status: "idle",
             duration: 4,
             model: "prov/m1",
             totalTokens: 42,
             sessionFile: "sess-1.jsonl",
+            origin: undefined,
             parentSubagentId: undefined,
+            parentRunId: undefined,
             turnOutcome: "completed",
           },
         ],
@@ -608,20 +616,6 @@ describe("⛔4 cancelHandler（检查 + 归属判定 + CAS 失败映射，快照
     });
   });
 
-  it("mode 非 background → unsupported mode 文案（检查分支完整性）", async () => {
-    expect(
-      await errOf(() =>
-        cancelHandler(
-                    makeService({ findRecord: vi.fn(() => makeRec({ id: "bg-1" }) /* [Batch B-4] mode 删除——非法 mode 注入用例退役 */) }),
-          { subagentId: "bg-1" },
-        ),
-      ),
-    ).toEqual({
-      errorName: "Error",
-      message: "Cannot cancel subagent bg-1 (unsupported mode: sync)",
-    });
-  });
-
   it("[modeless 波1] cancel 语义统一：record（running）→ service.cancel 打断在途回合（无 close 别名归档）", async () => {
     const closeSubagent = vi.fn(async () => {});
     const r = await cancelHandler(
@@ -655,7 +649,7 @@ describe("⛔4 cancelHandler（检查 + 归属判定 + CAS 失败映射，快照
     ).toEqual({
       errorName: "Error",
       message:
-        "Subagent bg-1 could not be cancelled (it has no in-flight round; status: unknown (evicted from memory)). " +
+        "Subagent bg-1 could not be cancelled (it has no in-flight turn; status: unknown (evicted from memory)). " +
         "For an idle record use action:'close' to archive it, or action:'message' to continue it.",
     });
   });
@@ -680,7 +674,7 @@ describe("⛔4 cancelHandler（检查 + 归属判定 + CAS 失败映射，快照
     ).toEqual({
       errorName: "Error",
       message:
-        "Subagent bg-1 could not be cancelled (it has no in-flight round; status: idle). " +
+        "Subagent bg-1 could not be cancelled (it has no in-flight turn; status: idle). " +
         "For an idle record use action:'close' to archive it, or action:'message' to continue it.",
     });
   });

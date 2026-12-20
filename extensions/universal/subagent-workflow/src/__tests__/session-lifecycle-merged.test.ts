@@ -292,6 +292,38 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
     expect(Object.keys(identityEntry!.data as object)).not.toContain("mode");
   });
 
+  it("fork 派发形态：fork 链 env 注入 → identity entry 照常写入（record id 匹配键完整——宿主 B2 identity 反查回填的命中依据）", async () => {
+    // [B2 identity 反查回填] fork 派发不预写 record.sessionFile（pi fork 分支忽略
+    // --session），宿主读取链按 identity custom entry 的 record id 反查闭合空窗——
+    // 本用例锁定 fork 派发与普通派发同走 appendSubagentIdentityEntry 写入链（判据
+    // isDispatchedChildProcess 只看 SELF_SUBAGENT_ID 非空，fork 派发同链注入），
+    // forkDepth 越链贯穿（record.id 匹配键 = PI_SUBAGENT_SELF_SUBAGENT_ID）。
+    vi.stubEnv("PI_SUBAGENT_SELF_SUBAGENT_ID", "rec-fork-child-1");
+    vi.stubEnv("PI_SUBAGENT_AGENT", "explorer");
+    vi.stubEnv("PI_SUBAGENT_TASK", "forked continuation");
+    vi.stubEnv("PI_SUBAGENT_SLUG", "fork-cont");
+    vi.stubEnv("PI_SUBAGENT_STARTED_AT", "1700000000003");
+    vi.stubEnv("PI_SUBAGENT_MAIN_SESSION_ID", "root-fork-1");
+    vi.stubEnv("PI_SUBAGENT_DEPTH", "1");
+    vi.stubEnv("PI_SUBAGENT_FORK_DEPTH", "1");
+    const { pi, entries } = createFakePi();
+
+    await setupSessionLifecycle(pi, createFakeCtx(), {});
+
+    const identityEntry = entries.find((e) => e.customType === IDENTITY_CUSTOM_TYPE);
+    expect(identityEntry).toBeDefined();
+    // record id 匹配键（宿主反查 data.id === record.id 的命中依据）
+    expect((identityEntry!.data as Record<string, unknown>).id).toBe("rec-fork-child-1");
+    expect(identityEntry!.data).toMatchObject({
+      agent: "explorer",
+      task: "forked continuation",
+      slug: "fork-cont",
+      mainSessionId: "root-fork-1",
+      depth: 1,
+      forkDepth: 1, // fork 链深度随 env 贯穿（session-runner 注入 parentForkDepth+1）
+    });
+  });
+
   it("可选字段缺失（slug/parentSubagentId/forkDepth/worktree 未注入）：identity 仍写入，可选字段为默认", async () => {
     // 吸收自 index-session-start-identity.test.ts；stubEnv(key, undefined) = 删除
     // 语义（vitest 4 实装核实），显式保证可选键缺席，不依赖外层环境。

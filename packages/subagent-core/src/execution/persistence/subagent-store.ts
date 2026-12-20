@@ -107,7 +107,11 @@ import { SUBAGENT_EVENTS_SUFFIX, subagentEventsPath } from "./subagent-events.ts
 // [身份换源第二步] scanFile 的身份/统计读侧已全部换源事件流折叠——本文件对
 // .binding 只剩戳职责（写面覆盖写变 mtime，击穿缓存），读函数零调用。
 import type { BindingMarker } from "./state-marker.ts";
-import { BINDING_SIDECAR_EXT } from "./state-marker.ts";
+import { BINDING_SIDECAR_EXT, writeBinding } from "./state-marker.ts";
+// [B2 identity 反查回填] fork 派发不预写 sessionFile（pi fork 分支忽略 --session），
+// 回合中空窗由读侧惰性反查闭合（原语与终态链序言同源共享）。
+import { findSessionFileBySubagentIdentity } from "./session-file-lookup.ts";
+import { getSubagentSessionDir } from "../assembly/path-encoding.ts";
 import { SUBAGENT_RECORD_CUSTOM_TYPE } from "./subagent-entry.ts";
 // [W1 / U2a] v2 条目构造 / v2 定界扫描 / 收编组装 / 事件帧载荷构造（纯函数族，
 // 变化轴 = v2 条目与事件载荷构造规则）——终局写点载荷构造单源在终态原语轴。
@@ -172,6 +176,7 @@ import {
   markResumedImpl,
   settleSessionImpl,
   settleOutImpl,
+  identityBindingPayload,
 } from "./subagent-store-terminal.ts";
 import type { TerminalCtx } from "./subagent-store-terminal.ts";
 // [H4 三轴拆分] 回合簿记轴（subagent-store-turns.ts）：appendEvent/startTurn/
@@ -1153,7 +1158,48 @@ export class SubagentStore {
 
   /** 按 id 查找。返回可变 record（仅 runtime 内部用）。 */
   getMutable(id: string): SubagentState | undefined {
-    return this.records.get(id);
+    const record = this.records.get(id);
+    // [B2 identity 反查回填] 读取链惰性补全：fork 派发 record 无预写锚（pi fork 分支
+    // 先 return、--session 被忽略——预写路径 pi 永不写），回合中空窗在此闭合。命中即
+    // write-back（回填 + binding 快照 + subagent-bound 帧），与创建点预写链同构——
+    // runtime 抽屉的磁盘派生视图（entry tail 合并投影）即见 sessionFile，回合中可读。
+    // 守卫 O(1)：有锚 / 非 pi 引擎 / 无分区键直接短路；write-back 后 sessionFile 有值
+    // 同样短路——二次读取零扫盘。未命中保持 undefined 诚实未知（不重试不轮询；每次
+    // 读取是一次独立按需探测，无后台机制）。
+    if (record !== undefined) this.ensureSessionFileForPiRecord(record);
+    return record;
+  }
+
+  /**
+   * [B2] pi record 的 sessionFile 惰性反查回填（fork 空窗闭合）。
+   *
+   * 触发面 = getMutable（回合编排 startTurn/settleTurn 与 cancel/message 等意图原语
+   * 的必经读取点——fork record 派发后回合边界即触发，事件驱动无轮询）。反查目录 =
+   * getSubagentSessionDir(record.mainSessionId)（与创建点路径公式同源）。回填副作用
+   * 链复用 sessionFile 回填族同款（acquireWriteLease 写权声明 + binding 快照 +
+   * reportSessionTransition 落 subagent-bound 帧）；终态链另有 resolveMissingSessionFile
+   * 序言（收尾 best-effort），两者同源原语互不依赖。
+   */
+  private ensureSessionFileForPiRecord(record: SubagentState): void {
+    if (record.sessionFile !== undefined) return;
+    // 引擎判据与创建点 isPiEngine 同口径：缺省 = pi（历史调用方零感知）。
+    if (record.engine !== undefined && record.engine !== "pi") return;
+    const mainSessionId = record.mainSessionId;
+    if (mainSessionId === undefined || mainSessionId === "") return;
+    const resolved = findSessionFileBySubagentIdentity(
+      getSubagentSessionDir(mainSessionId),
+      record.id,
+    );
+    if (resolved === undefined) return;
+    record.sessionFile = resolved;
+    // 锚点确立即声明跨进程写权（D3a 时机①同款）；绑定写 best-effort（记录侧——
+    // writeBinding 原语内部容错，与 run 应答回填族的绑定面一致）。
+    this.acquireWriteLease(resolved, record.id);
+    writeBinding(resolved, identityBindingPayload(record));
+    this.reportSessionTransition(record);
+    getLogger("subagents").warn(
+      `[subagents] sessionFile resolved via identity lookup (fork lazy backfill): ${resolved}`,
+    );
   }
 
   /**
