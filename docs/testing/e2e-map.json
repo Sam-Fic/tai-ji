@@ -8770,6 +8770,10 @@
         {
           "kind": "probe",
           "ref": "scripts/model-tiers-probe/b23-e2e-map-registered.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/model-tiers-probe/b24-read-enum-gate.mjs"
         }
       ],
       "trigger": "on-diff",
