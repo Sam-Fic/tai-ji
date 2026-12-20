@@ -86,6 +86,38 @@ describe('validateModelTiers（写侧）', () => {
     expect(bare.ok).toBe(false)
   })
 
+  it('model 单源判据放行：多斜杠 id 与 ollama tag（B-1：不再拒合法网关型 modelId）', () => {
+    expect(
+      validateModelTiers([{ id: 'fast', model: 'openrouter/anthropic/claude-x' }], { allowedThinkingLevels: ALLOWED }).ok,
+    ).toBe(true)
+    expect(validateModelTiers([{ id: 'fast', model: 'ollama/llama3:8b' }], { allowedThinkingLevels: ALLOWED }).ok).toBe(true)
+  })
+
+  it('model 拒因分形：:level 后缀拒且文案指后缀；形态不符拒且不误说后缀（B-1 文案）', () => {
+    const withLevel = validateModelTiers([{ id: 'fast', model: 'a/b:high' }], { allowedThinkingLevels: ALLOWED })
+    expect(withLevel.ok).toBe(false)
+    if (!withLevel.ok) expect(withLevel.errors[0]).toContain(':high" suffix')
+    for (const bad of ['a/', 'a b/c', 'a/b c', 'no-slash']) {
+      const r = validateModelTiers([{ id: 'fast', model: bad }], { allowedThinkingLevels: ALLOWED })
+      expect(r.ok, `model=${JSON.stringify(bad)}`).toBe(false)
+      if (!r.ok) {
+        expect(r.errors[0]).toContain('provider/modelId')
+        expect(r.errors[0], `model=${JSON.stringify(bad)} 不应误指 :level 后缀`).not.toContain('suffix')
+      }
+    }
+  })
+
+  it('统一投影：schema 外多余键两侧一致剥除，有 thinkingLevel 也不例外（C-8）', () => {
+    const withLevel = validateModelTiers([{ id: 'fast', model: 'a/b', thinkingLevel: 'high', extra: 1 }], {
+      allowedThinkingLevels: ALLOWED,
+    })
+    expect(withLevel.ok).toBe(true)
+    if (withLevel.ok) expect(withLevel.table.tiers[0]).toEqual({ id: 'fast', model: 'a/b', thinkingLevel: 'high' })
+    const noLevel = validateModelTiers([{ id: 'fast', model: 'a/b', extra: 1 }], { allowedThinkingLevels: ALLOWED })
+    expect(noLevel.ok).toBe(true)
+    if (noLevel.ok) expect(noLevel.table.tiers[0]).toEqual({ id: 'fast', model: 'a/b' })
+  })
+
   it('thinkingLevel 不在调用方枚举 → 拒绝（枚举由调用方传入）', () => {
     const result = validateModelTiers([{ id: 'fast', model: 'mockllm/mock-fast', thinkingLevel: 'ultra' }], {
       allowedThinkingLevels: ALLOWED,
@@ -148,6 +180,28 @@ describe('parseModelTierTable（读侧）', () => {
       opts,
     )
     expect(multiline.ok).toBe(false)
+  })
+
+  it('读侧同判：多斜杠 id / ollama tag 放行，:level 后缀拒（B-1 写读同规）', () => {
+    expect(
+      parseModelTierTable({ version: 1, tiers: [{ id: 'fast', model: 'openrouter/anthropic/claude-x' }] }, opts).ok,
+    ).toBe(true)
+    expect(parseModelTierTable({ version: 1, tiers: [{ id: 'fast', model: 'ollama/llama3:8b' }] }, opts).ok).toBe(true)
+    const bad = parseModelTierTable({ version: 1, tiers: [{ id: 'fast', model: 'a/b:high' }] }, opts)
+    expect(bad.ok).toBe(false)
+    if (!bad.ok) expect(bad.reason).toContain(':high" suffix')
+  })
+
+  it('读侧同投影：extra 键无论有无 thinkingLevel 一律剥除（C-8 写读两侧一致）', () => {
+    const withLevel = parseModelTierTable(
+      { version: 1, tiers: [{ id: 'fast', model: 'p/m', thinkingLevel: 'high', extra: 1 }] },
+      opts,
+    )
+    expect(withLevel.ok).toBe(true)
+    if (withLevel.ok) expect(withLevel.table.tiers[0]).toEqual({ id: 'fast', model: 'p/m', thinkingLevel: 'high' })
+    const noLevel = parseModelTierTable({ version: 1, tiers: [{ id: 'fast', model: 'p/m', extra: 1 }] }, opts)
+    expect(noLevel.ok).toBe(true)
+    if (noLevel.ok) expect(noLevel.table.tiers[0]).toEqual({ id: 'fast', model: 'p/m' })
   })
 })
 

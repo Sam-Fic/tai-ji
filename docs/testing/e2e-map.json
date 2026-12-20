@@ -8662,7 +8662,9 @@
       "summary": "派发模型档位（model-tiers）真机 pi 探针族：注入段、派发展开、会话覆盖、run 级快照、派发入口、空表/损坏边界、子进程零派发件——真实 pi 进程 + mock LLM，按改动范围开发期空载串行执行，不进 CI",
       "scope": [
         "scripts/model-tiers-probe/**",
-        "packages/subagent-core/src/execution/__tests__/workflow-dispatch-tiers.test.ts"
+        "packages/subagent-core/src/execution/__tests__/workflow-dispatch-tiers.test.ts",
+        "packages/subagent-core/src/execution/__tests__/run-orchestration-tiers.test.ts",
+        "packages/subagent-core/src/execution/__tests__/workflow-dispatch-tiers-routing.test.ts"
       ],
       "layer": "L2",
       "assets": [
@@ -8721,6 +8723,14 @@
         {
           "kind": "probe",
           "ref": "scripts/model-tiers-probe/b21-managed-tier-not-found.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/subagent-core/src/execution/__tests__/run-orchestration-tiers.test.ts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/subagent-core/src/execution/__tests__/workflow-dispatch-tiers-routing.test.ts"
         }
       ],
       "trigger": "on-diff",
@@ -8739,7 +8749,9 @@
       "summary": "派发模型档位（model-tiers）轻量回归锚：思考档优先级与钳制（B4）/ 写侧校验拒绝（B7）/ 删会话随树回收（B16）/ 损坏读回（B18）/ 写方唯一静态扫描（B20）/ 快照空回落（B22）/ 登记完整性（B23）——进程内驱动或静态扫描，on-diff 命中即 ubuntu CI 真跑",
       "scope": [
         "scripts/model-tiers-probe/**",
-        "packages/subagent-core/src/execution/__tests__/workflow-dispatch-tiers.test.ts"
+        "packages/subagent-core/src/execution/__tests__/workflow-dispatch-tiers.test.ts",
+        "packages/subagent-core/src/execution/__tests__/run-orchestration-tiers.test.ts",
+        "packages/subagent-core/src/execution/__tests__/workflow-dispatch-tiers-routing.test.ts"
       ],
       "layer": "L1",
       "assets": [
@@ -8774,6 +8786,14 @@
         {
           "kind": "script",
           "ref": "scripts/model-tiers-probe/b24-read-enum-gate.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/subagent-core/src/execution/__tests__/run-orchestration-tiers.test.ts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/subagent-core/src/execution/__tests__/workflow-dispatch-tiers-routing.test.ts"
         }
       ],
       "trigger": "on-diff",

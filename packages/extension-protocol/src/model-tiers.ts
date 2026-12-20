@@ -7,7 +7,10 @@
  * 各自生效（会话覆盖文件整表取代全局默认表）。本模块承载两份档位文件共用的契约：
  * 文件形态（`ModelTierTable`）、写侧校验（`validateModelTiers`）、读侧解析
  * （`parseModelTierTable`）、生效表三态（`resolveEffectiveTable`）、档位引用展开
- * （`expandTierRef`）与进程级解析槽（`MODEL_TIER_RESOLVER_SLOT_KEY`）。
+ * （`expandTierRef`）与进程级解析槽（`MODEL_TIER_RESOLVER_SLOT_KEY`）。model 字段的
+ * `provider/modelId` 判据消费同包 model-ref 单源（isPureModelRef，白名单透传调用方
+ * 枚举），本文件不再自持正则（B-1：手写正则比派发侧判据窄，拒收多斜杠与含非
+ * level 冒号的合法 modelId）。仍零外部依赖（model-ref 是同包纯模块）。
  *
  * 为什么 thinkingLevel 枚举由调用方传入（D2 裁决 1）：本包零运行时依赖，不复制第四份
  * 枚举（仓内已有 subagent-core THINKING_ORDER / shared PI_THINKING_LEVELS /
@@ -22,6 +25,8 @@
  * 「Lite ≠ lite」双名误配；id 进 LLM 工具参数与注入段，与 pi 生态系统词汇一致取
  * 小写。名称/数量不设词汇表（G9：纯用户数据，代码零档位名词汇）。
  */
+
+import { isPureModelRef, parseModelRef } from './model-ref'
 
 /** 文件 `version` 字段的唯一合法值（读侧只认 1，其他版本按 invalid，不迁移）。 */
 export const MODEL_TIERS_VERSION = 1
@@ -48,6 +53,7 @@ export const MODEL_TIER_USAGE_HINT =
  */
 export const MODEL_TIER_ID_PATTERN = /^[a-z][a-z0-9_-]{1,23}$/
 
+
 /** 单个档位：id + 展开目标模型（`provider/modelId`，不带 `:level`）+ 可选自带思考档。 */
 export interface ModelTier { // oe-exempt:20261220:framework:档位文件持久化契约类型先立（schema 单实现是契约常态），多形态无需求
 	id: string
@@ -68,10 +74,29 @@ export type ModelTiersValidation =
 	| { ok: false; errors: string[] }
 
 /**
- * `provider/modelId` 形态（两段、无空白、无冒号——`:level` 后缀在写侧显式拒绝，
- * 派发展开产物不需要本模块再判）。
+ * model 字段拒绝 reason 单源（写侧 errors 与读侧 reason 共用一份措辞——两侧文案
+ * 漂移会让同一非法值在保存与读回两条链路上说法不一）。分形拒因：
+ * - 非 string：笼统形态要求；
+ * - `:level` 白名单后缀（parseModelRef 剥出档位）：只对真带白名单后缀的值说
+ *   「不带 :level 后缀」（B-1：旧文案对一切拒值都这么说，多斜杠/含冒号 id 被误
+ *   指引去删后缀）；恢复动作指向 tier.thinkingLevel 字段（档位思考档的落点）；
+ * - 其余（缺 provider 段 / 空 id 段 / 含空白）：形态要求（首个 `/` 切分、两段非空、
+ *   无空白；id 自身可含 `/` 与非白名单冒号如 ollama tag）。
  */
-const MODEL_REF_PATTERN = /^[^/\s:]+\/[^/\s:]+$/
+function modelRefRejectReason(model: unknown, opts: { allowedThinkingLevels: readonly string[] }): string {
+  if (typeof model !== 'string') return 'must be a "provider/modelId" ref'
+  const parsed = parseModelRef(model, { allowedThinkingLevels: opts.allowedThinkingLevels })
+  if (parsed.thinkingLevel !== undefined) {
+    return (
+      `must be a "provider/modelId" ref without a ":${parsed.thinkingLevel}" suffix ` +
+      `(put the level in the tier's "thinkingLevel" field instead)`
+    )
+  }
+  return (
+    'must be a "provider/modelId" ref (the first "/" splits provider and id; both segments non-empty, ' +
+    'no whitespace; the id itself may contain "/" and non-level colons like ollama tags)'
+  )
+}
 
 /**
  * 写侧校验（runtime 唯一写方在落盘前调用；B7 语义单源）。
@@ -121,10 +146,8 @@ export function validateModelTiers(
     } else {
       seen.add(id)
     }
-    if (typeof model !== 'string' || !MODEL_REF_PATTERN.test(model)) {
-      errors.push(
-        `${at}.model ${JSON.stringify(model ?? null)} must be a "provider/modelId" ref without a ":level" suffix`,
-      )
+    if (typeof model !== 'string' || !isPureModelRef(model, opts)) {
+      errors.push(`${at}.model ${JSON.stringify(model ?? null)} ${modelRefRejectReason(model, opts)}`)
     }
     if (thinkingLevel !== undefined) {
       if (typeof thinkingLevel !== 'string' || !opts.allowedThinkingLevels.includes(thinkingLevel)) {
@@ -137,7 +160,7 @@ export function validateModelTiers(
   if (errors.length > 0) return { ok: false, errors }
   return {
     ok: true,
-    table: { version: MODEL_TIERS_VERSION, tiers: (tiers as ModelTier[]).map(stripAbsentThinkingLevel) },
+    table: { version: MODEL_TIERS_VERSION, tiers: (tiers as ModelTier[]).map(normalizeTierProjection) },
   }
 }
 
@@ -189,10 +212,10 @@ export function parseModelTierTable(
       return { ok: false, reason: `${at}.id ${JSON.stringify(id)} is duplicated in the tier table` }
     }
     seen.add(id)
-    if (typeof model !== 'string' || !MODEL_REF_PATTERN.test(model)) {
+    if (typeof model !== 'string' || !isPureModelRef(model, opts)) {
       return {
         ok: false,
-        reason: `${at}.model ${JSON.stringify(model ?? null)} must be a "provider/modelId" ref without a ":level" suffix`,
+        reason: `${at}.model ${JSON.stringify(model ?? null)} ${modelRefRejectReason(model, opts)}`,
       }
     }
     if (thinkingLevel !== undefined && (typeof thinkingLevel !== 'string' || thinkingLevel === '')) {
@@ -211,13 +234,20 @@ export function parseModelTierTable(
   }
   return {
     ok: true,
-    table: { version: MODEL_TIERS_VERSION, tiers: (tiers as ModelTier[]).map(stripAbsentThinkingLevel) },
+    table: { version: MODEL_TIERS_VERSION, tiers: (tiers as ModelTier[]).map(normalizeTierProjection) },
   }
 }
 
-/** thinkingLevel 缺席（undefined）时从对象剥离，保证读回形态与写侧规范化一致。 */
-function stripAbsentThinkingLevel(tier: ModelTier): ModelTier {
-  return tier.thinkingLevel === undefined ? { id: tier.id, model: tier.model } : tier
+/**
+ * 统一投影（C-8）：写侧 normalize 与读侧 parse 同一投影 `= {id, model,
+ * thinkingLevel?}`——schema 外多余键两侧一致剥除（旧实现无 level 剥 extra、有 level
+ * 原样保留 extra 的偶然不对称退役）。多余键不升级为 invalid（宽容读，逐字段值校验
+ * 照常；未知键无语义，投影丢弃即可），保证读回形态与写侧规范化字节一致。
+ */
+function normalizeTierProjection(tier: ModelTier): ModelTier {
+  return tier.thinkingLevel === undefined
+    ? { id: tier.id, model: tier.model }
+    : { id: tier.id, model: tier.model, thinkingLevel: tier.thinkingLevel }
 }
 
 // ---- 路径公式 ---------------------------------------------------------------
@@ -325,7 +355,7 @@ export function expandTierRef(read: ModelTierTableRead, raw: string): ModelTierR
       code: 'tier_table_invalid',
       message:
 				`The model tier table is invalid (${read.path}: ${read.reason}). ` +
-				'Repair the file, or reset the session override via the composer 档位 popover (恢复继承全局默认). No dispatch was performed.',
+				'Repair the file, or reset the session override via the composer tier popover (restores the global default). No dispatch was performed.',
       availableTierIds: [],
     }
   }
@@ -336,7 +366,8 @@ export function expandTierRef(read: ModelTierTableRead, raw: string): ModelTierR
       code: 'no_tiers',
       message:
 				`model "${raw}" looks like a tier id, but this session has no model tiers configured. ` +
-				'Add tiers in the composer "档位" popover or in Settings › 模型档位, or pass a concrete "provider/modelId[:thinkingLevel]".',
+				'Add tiers in the composer tier popover or in Settings › Model tiers (UI labels follow the app language), ' +
+				'or pass a concrete "provider/modelId[:thinkingLevel]".',
       availableTierIds: [],
     }
   }

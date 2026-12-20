@@ -8,9 +8,11 @@
     + 恢复继承链接（仅有覆盖时在场，session.clearModelTiers 删除覆盖文件）；
   ③ 存储与生效说明（set-foot：存储位置 + 下一条消息生效）。
 
-  行内选择复用 panel 组件族（E20 边界裁决：设置页自持行编辑器、行内选择复用 panel 组件——
-  模型下拉 = ModelSelectPopover（ProviderRowCard 默认 pill 同款 trigger-slot 形态）、
-  思考等级列表体 = ThinkingLevelList（E20 D2 裁决①抽取形态，本页自带 Popover 壳））。
+  行编辑器真共用（E19/F10 字面要求，B-3 修复）：档位行 = panel ModelTierRow（composer 同一
+  组件——模型选择/思考等级/不可用判定/换模型三分支钳制全部单源），本页把 update emit 的
+  patch 应用到本地全局表草稿、改动即保存（config.setModelTiers 整表覆盖，runtime 唯一写方，
+  reply + 广播读回终态校准）。不可用判定 = providerId + id 精确查目录（无跨 provider 裸 id
+  回退），第二行正文显配置值（F15「模型不可用 + 配置值」，均由共用组件承接）。
   损坏态（F14/B18 同径）：文件存在但非法 → 显式错误卡（path + 原因），不显示空表、
   不回落另一张表。
 -->
@@ -59,58 +61,13 @@
           <p v-if="rows.length === 0" class="py-1 text-[length:var(--text-sm)] text-neutral-mid" data-testid="model-tiers-empty">
             {{ t('settings.modelTiers.emptyTable') }}
           </p>
-          <div
+          <ModelTierRow
             v-for="row in rows"
             :key="row.id"
-            data-testid="model-tiers-row"
-            class="flex min-h-[32px] items-center gap-2 rounded-sm px-1 hover:bg-surface-hover"
-          >
-            <span
-              class="w-[110px] shrink-0 truncate font-mono text-[length:var(--text-xs)] text-neutral-fg"
-              :title="row.id"
-              :data-testid="`model-tiers-name-${row.id}`"
-            >{{ row.id }}</span>
-            <ModelSelectPopover :selected="row.model" @select="onPickModel(row, $event)">
-              <template #trigger>
-                <PopoverTrigger as-child>
-                  <Button
-                    variant="ghost"
-                    class="h-[24px] shrink-0 rounded-[var(--radius-sm)] px-2 text-[length:var(--text-xs)] font-normal"
-                    :class="modelLabelOf(row) === null ? 'text-danger' : 'text-neutral-fg'"
-                    :title="row.model"
-                    :data-testid="`model-tiers-model-${row.id}`"
-                  >{{ modelLabelOf(row) ?? t('settings.modelTiers.modelUnavailable') }}</Button>
-                </PopoverTrigger>
-              </template>
-            </ModelSelectPopover>
-            <Popover :open="row === thinkingRowFor" @update:open="onThinkingOpen(row, $event)">
-              <PopoverTrigger as-child>
-                <Button
-                  variant="ghost"
-                  class="h-[24px] shrink-0 gap-1 rounded-[var(--radius-sm)] px-2 text-[length:var(--text-xs)] font-normal text-neutral-fg"
-                  :data-testid="`model-tiers-thinking-${row.id}`"
-                >{{ levelLabelOf(row) }} <ChevronDown class="size-[12px] text-neutral-dim" /></Button>
-              </PopoverTrigger>
-              <PopoverContent side="bottom" align="start" :side-offset="6" class="min-w-[140px] rounded-lg p-1">
-                <ThinkingLevelList
-                  :level="levelKeyOf(row)"
-                  :level-map="levelMapOf(row.model)"
-                  :supported-levels="supportedLevels(row.model)"
-                  @select="onPickLevel(row, $event)"
-                />
-              </PopoverContent>
-            </Popover>
-            <span class="flex-1" />
-            <Button
-              variant="ghost"
-              class="h-[24px] w-[24px] shrink-0 p-0 text-neutral-dim hover:text-neutral-fg"
-              :title="t('settings.modelTiers.deleteTier')"
-              :data-testid="`model-tiers-delete-${row.id}`"
-              @click="onDeleteRow(row.id)"
-            >
-              <X class="size-[13px]" />
-            </Button>
-          </div>
+            :tier="row"
+            @remove="onDeleteRow(row.id)"
+            @update="onRowUpdate(row, $event)"
+          />
 
           <!-- 添加行（无改名 F19：名只在添加时输入；无拖拽排序 F20：新档位追加末尾） -->
           <div v-if="adding" class="mt-1 flex flex-col gap-1">
@@ -187,19 +144,15 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
-import { AlertTriangle, ChevronDown, Plus, X } from '@lucide/vue'
+import { AlertTriangle, Plus } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { GroupCard } from '@taiji/ui/features/settings'
-import ModelSelectPopover from '@/components/panel/ModelSelectPopover.vue'
-import ThinkingLevelList from '@/components/panel/ThinkingLevelList.vue'
+import ModelTierRow from '@/components/panel/ModelTierRow.vue'
 import { useModelPickerData } from '@/components/panel/model-picker-data'
 import { getSettingsStore, getSettingsTransport } from '@taiji/core'
-import { splitCompositeModelId, type ModelTiersView, type ProviderId } from '@taiji/shared'
+import type { ModelTiersView } from '@taiji/shared'
 import { MODEL_TIER_ID_PATTERN, type ModelTier } from '@zhushanwen/extension-protocol/model-tiers'
-import { supportedLevelsOf } from '@/composables/features/new-task/supported-levels'
-import { currentThinkingLevelKey, getDisplayLabel, resolveThinkingValue, type ThinkingLevel, type ThinkingLevelOption } from '@/components/panel/thinking-levels'
 import { useSessionStore } from '@/stores/session'
 import { useToast } from '@/composables/useToast'
 import { useModelTiersSessionStatus } from '@/composables/features/settings/use-model-tiers-session-status'
@@ -210,14 +163,14 @@ const settingsStore = getSettingsStore()
 const { t } = useI18n()
 const { error: toastError } = useToast()
 
-/** 行工作副本 = 读回 ModelTier + 行内思考弹层开合 UI 态（下划线段不落盘，persist 时剥离）。 */
-type TierRow = ModelTier & { _thinkingOpen?: boolean }
-
-// ── 全局默认表：读（首拉 + 广播校准）与工作副本 ──────────────────────────
-
+/** 全局表读回视图（存储路径 / 损坏态 / 会话徽标派生源；行编辑面另持 rows 草稿）。 */
 const view = ref<ModelTiersView | null>(null)
-const rows = ref<TierRow[]>([])
+/** 行工作副本 = 读回 ModelTier（行内弹层开合态归共用组件 ModelTierRow 自持）。 */
+const rows = ref<ModelTier[]>([])
 const loadError = ref<string | null>(null)
+
+// 行内模型候选数据源（useModelPickerData：settingsStore.models 常驻订阅，与 composer 同源）
+const { defaultModel } = useModelPickerData()
 
 // 在途写窗口（A-P1）：单飞锁（persistInFlight）+ 排队编辑数（persistQueued）。
 // 窗口内的整表校准（load / 广播）只更新 view、不覆盖 rows——陈旧 calibrate 会复活
@@ -285,7 +238,7 @@ async function drainSaves(): Promise<void> {
     while (persistQueued > 0) {
       persistQueued -= 1
       try {
-        const payload = rows.value.map(({ _thinkingOpen: _uiState, ...tier }) => tier)
+        const payload = rows.value.map((tier) => ({ ...tier }))
         const next = (await transport.setModelTiers(payload)).view
         view.value = next
         if (persistQueued === 0) calibrateRows(next)
@@ -302,7 +255,7 @@ async function drainSaves(): Promise<void> {
   }
 }
 
-// ── 行编辑（添加 / 删除 / 选模型 / 选思考等级）────────────────────────────
+// ── 行编辑（添加 / 删除 / 行 update patch 应用）────────────────────────────
 
 const adding = ref(false)
 const addingName = ref('')
@@ -347,61 +300,14 @@ function onDeleteRow(id: string): void {
   void persist()
 }
 
-/** 模型选中（panel select 事件单 payload：{ modelId, provider }）：复合串回写 + 即存。 */
-function onPickModel(row: TierRow, payload: { modelId: string; provider: ProviderId }): void {
-  row.model = `${payload.provider}/${payload.modelId}`
+/**
+ * 共用行编辑器 patch 应用（B-3a 写路径）：ModelTierRow 上抛的 model / thinkingLevel
+ * 直接并入行草稿（patch 不带 thinkingLevel = 三分支的「保持」两支，写侧展开语义承接；
+ * 钳制值已由共用组件算好）；改动即保存整表覆盖。
+ */
+function onRowUpdate(row: ModelTier, patch: { model?: string; thinkingLevel?: string }): void {
+  Object.assign(row, patch)
   void persist()
-}
-
-// 行内思考弹层开合（单开：record = 当前开弹层的行；v-for 内多 Popover 不持每行布尔态）
-const thinkingRowFor = ref<TierRow | null>(null)
-function onThinkingOpen(row: TierRow, open: boolean): void {
-  thinkingRowFor.value = open ? row : null
-}
-
-/** 思考等级选中：runtime value 映射后回写（清空语义 = 删除行重建，无改名同径的显式取舍）。 */
-function onPickLevel(row: TierRow, option: ThinkingLevelOption): void {
-  row.thinkingLevel = resolveThinkingValue(option.level, levelMapOf(row.model))
-  thinkingRowFor.value = null
-  void persist()
-}
-
-// ── 模型 / 思考等级展示派生（目录缺失 = 「模型不可用」纯展示，不阻止保存，F15 同径）──
-
-const { defaultModel } = useModelPickerData()
-
-/** 行内模型触发器 label：未选 = 「选择模型」；目录命中 = 显示名；查不到 = null（模板显示「模型不可用」）。 */
-function modelLabelOf(row: TierRow): string | null {
-  if (row.model === '') return t('settings.modelTiers.modelPickTitle')
-  const exact = settingsStore.models.value.find((m) => `${m.providerId}/${m.id}` === row.model)
-  if (exact) return exact.name ?? exact.id
-  const bare = splitCompositeModelId(row.model).modelId
-  if (bare === undefined) return null
-  return settingsStore.models.value.find((m) => m.id === bare)?.name ?? null
-}
-
-/** 档位行思考等级显示：未设 = 「最高可用」（派发时该模型最高可用档）；已设 = runtime value 反查 UI label。 */
-function levelLabelOf(row: TierRow): string {
-  const key = levelKeyOf(row)
-  if (!key) return t('settings.modelTiers.thinkingAuto')
-  return getDisplayLabel(key, levelMapOf(row.model), t)
-}
-
-/** 已设 runtime value 的 UI key 反查（ThinkingLevelList 选中对勾定位；未设 = undefined 不高亮）。 */
-function levelKeyOf(row: TierRow): ThinkingLevel | undefined {
-  if (!row.thinkingLevel) return undefined
-  return currentThinkingLevelKey(row.thinkingLevel, levelMapOf(row.model), supportedLevels(row.model))
-}
-
-function levelMapOf(modelRef: string): Record<string, string | null> | undefined {
-  const { providerId, modelId } = splitCompositeModelId(modelRef)
-  if (providerId === undefined || modelId === undefined) return undefined
-  const provider = settingsStore.providers.value.find((p) => p.id === providerId)
-  return provider?.models.find((m) => m.id === modelId)?.thinkingLevelMap ?? undefined
-}
-
-function supportedLevels(modelRef: string): string[] | undefined {
-  return supportedLevelsOf(modelRef, settingsStore.providers.value)
 }
 
 // ── 当前会话覆盖状态（F11）＋ 存储说明 ────────────────────────────────────

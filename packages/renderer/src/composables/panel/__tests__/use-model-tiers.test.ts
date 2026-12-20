@@ -270,4 +270,49 @@ describe('useModelTiers（E17 数据链）', () => {
     expect(getModelTiers).toHaveBeenLastCalledWith('s1')
     host.unmount()
   })
+
+  it('config.modelTiers 帧：覆盖态（source=session）不重拉（C-10：生效表不随全局表变化）', async () => {
+    let globalHandler: ((payload: ModelTiersPayload) => void) | null = null
+    onModelTiers.mockImplementation((handler: (payload: ModelTiersPayload) => void) => {
+      globalHandler = handler
+      return () => {}
+    })
+    getModelTiers.mockResolvedValue({
+      sessionId: 's1',
+      view: viewOf({ source: 'session', tiers: [{ id: 'fast', model: 'p/m1' }] }),
+    })
+    const sidRef = ref<string | null>('s1')
+    const host = mountHost(sidRef)
+    await settle()
+    expect(host.api.partition.value.view?.source).toBe('session')
+    expect(getModelTiers).toHaveBeenCalledTimes(1)
+    globalHandler!({ view: undefined })
+    await settle()
+    // 覆盖态生效表不随全局表变化：不发无效重拉 RPC
+    expect(getModelTiers).toHaveBeenCalledTimes(1)
+    // 分区内容保持不动（不因广播被重写）
+    expect(host.api.partition.value.view?.tiers.map((tier) => tier.id)).toEqual(['fast'])
+    host.unmount()
+  })
+
+  it('config.modelTiers 帧：view 未拉到（source undefined）照拉（首拉收敛窗口不吞广播）', async () => {
+    let globalHandler: ((payload: ModelTiersPayload) => void) | null = null
+    onModelTiers.mockImplementation((handler: (payload: ModelTiersPayload) => void) => {
+      globalHandler = handler
+      return () => {}
+    })
+    let releaseFirst!: (v: unknown) => void
+    getModelTiers.mockReturnValue(new Promise((resolve) => { releaseFirst = resolve }))
+    const sidRef = ref<string | null>('s1')
+    const host = mountHost(sidRef)
+    await settle()
+    // 首拉在途（view 尚未落分区）：全局广播不因 source 未知被跳过
+    globalHandler!({ view: undefined })
+    await settle()
+    expect(getModelTiers).toHaveBeenCalledTimes(2)
+    releaseFirst({ sessionId: 's1', view: viewOf({}) })
+    await settle()
+    expect(host.api.partition.value.view?.source).toBe('global')
+    host.unmount()
+  })
 })

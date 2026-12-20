@@ -14,9 +14,12 @@
     enabled 过滤后全量）不中 → 名字位显「模型不可用」+ 配置值加注（demo .pick-btn.missing 同款）。
     纯派生展示不做保存期阻止（派发期报错归 B6）。
 
-    换模型钳制（E20 ②）：选中新模型 → supportedLevelsOf 反查 ProviderInfo.models[]（U7：
-    supportedLevels 不在 ModelInfo）→ highestAvailableLevel 取最高档 → resolveThinkingValue
-    映射 runtime value 随 patch 一起上抛——表内档位与 UI 显示构造性一致。
+    换模型档位三分支（C-9 单源，E20 ②收敛）：选中新模型时按原 thinkingLevel 分派——
+    ① 缺省（undefined）→ 保持缺省（patch 不带 thinkingLevel，写侧展开语义 = 保留旧值，
+    派发期跟随新模型最高档）；② 显式档且新模型支持 → 原样保留（同①不带 key）；
+    ③ 显式档且新模型不支持 → 钳制写入新模型最高档（runtime value 随 patch 上抛）。
+    「支持」判定：原 runtime value 经旧模型 thinkingLevelMap 严格反查回 UI key（反查不到
+    = 跨体系不可映射），key ∈ normalizeSupportedLevels(新模型 supportedLevels)。
   -->
   <div
     data-testid="model-tier-row"
@@ -125,7 +128,10 @@ import {
   currentThinkingLevelKey,
   getDisplayLabel,
   highestAvailableLevel,
+  isThinkingLevel,
+  normalizeSupportedLevels,
   resolveThinkingValue,
+  type ThinkingLevel,
   type ThinkingLevelOption,
 } from './thinking-levels'
 import { supportedLevelsOf } from '@/composables/features/new-task/supported-levels'
@@ -198,15 +204,35 @@ const levelLabel = computed(() =>
     : t('panel.modelTiers.levelDefault'),
 )
 
+/**
+ * runtime value → UI 档位 key 严格反查（map value 命中或值本身是合法枚举 key；两处都不中
+ * = undefined，换模型判定归「不支持」）。resolveThinkingKey 的严格版——它对反查失败回退
+ * fallback（'high'），换模型判定需要「查不到就钳制」，不允许回退。
+ */
+function uiKeyOfRuntime(value: string, map?: Record<string, string | null>): ThinkingLevel | undefined {
+  if (map) {
+    for (const [key, val] of Object.entries(map)) {
+      if (val === value && isThinkingLevel(key)) return key
+    }
+  }
+  return isThinkingLevel(value) ? value : undefined
+}
+
 function onPickModel(payload: RowModelPickPayload): void {
   const modelRef = payload.providerId ? `${payload.providerId}/${payload.id}` : payload.id
-  const levels = supportedLevelsOf(modelRef, settingsStore.providers.value)
-  // 换模型钳制（E20）：新模型最高可用档经 map 映射为 runtime value 写表
-  const map = settingsStore.providers.value
+  const target = settingsStore.providers.value
     .find((p) => p.id === payload.providerId)
-    ?.models.find((m) => m.id === payload.id)?.thinkingLevelMap
-  const clamped = resolveThinkingValue(highestAvailableLevel(levels), map)
-  emit('update', { model: modelRef, thinkingLevel: clamped })
+    ?.models.find((m) => m.id === payload.id)
+  // 换模型档位三分支（C-9，本组件单源；写侧 { ...tier, ...patch } 展开语义承接「保持」）
+  const previous = props.tier.thinkingLevel
+  const oldKey = previous !== undefined ? uiKeyOfRuntime(previous, tierLevelMap.value) : undefined
+  const carried = oldKey !== undefined && normalizeSupportedLevels(target?.supportedLevels).includes(oldKey)
+  const patch: { model: string; thinkingLevel?: string } = { model: modelRef }
+  if (previous !== undefined && !carried) {
+    // 钳制写入：新模型最高可用档经其 map 映射为 runtime value（E20 ②）
+    patch.thinkingLevel = resolveThinkingValue(highestAvailableLevel(target?.supportedLevels), target?.thinkingLevelMap)
+  }
+  emit('update', patch)
   modelOpen.value = false
 }
 

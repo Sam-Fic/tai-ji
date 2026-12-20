@@ -11,8 +11,9 @@
  * - 订阅：`session.modelTiers` 帧（写成功后 runtime bus.publish 广播，useSessionEvents 编排：
  *   捕获订阅 sid + updateFor(capturedSid) 写「消息所属 sid」分区——AGENTS 规则 8，WS handler
  *   禁裸 update，切 sid 竞态结构性消除）；`config.modelTiers` 帧（全局默认表变更，
- *   config.onModelTiers 全局订阅）→ 当前 sid 重拉（只有继承态受全局表影响，重拉走同一 RPC
- *   冷读，成本一次轻查询；多实例各自订阅各自重拉幂等）。
+ *   config.onModelTiers 全局订阅）→ 当前 sid 仅在非覆盖态（view.source ≠ 'session'）重拉
+ *   （继承态生效表随全局表变化；覆盖态生效表不随全局表变，C-10 不发无效 RPC；重拉走同一
+ *   RPC 冷读，成本一次轻查询；多实例各自订阅各自重拉幂等）。
  * - 写：行编辑全部整表覆盖走 `session.setModelTiers`（继承态首次编辑 = 以当前生效表 view.tiers
  *   派生新表写入——runtime 落会话覆盖文件，复制语义由「生效表内容 + 整表覆盖写」构造性成立，
  *   B10 表二 T3 行）。reply 携带读回终态 view → updateFor 校准；广播帧与 reply 到达序不定，
@@ -142,11 +143,13 @@ export function useModelTiers(sessionIdRef: Ref<string | null>): UseModelTiersRe
     })
   })
 
-  // config.modelTiers 帧（全局默认表变更，无 sid 全局帧）：继承态会话的生效表随全局表变化。
+  // config.modelTiers 帧（全局默认表变更，无 sid 全局帧）：只有继承态会话的生效表随全局表
+  // 变化（覆盖态 source='session' 的生效表来自会话覆盖文件，全局表改动不影响——C-10：
+  // 覆盖态不重拉，省一次无效 RPC）；view 未拉到（source undefined）照拉（首拉收敛）。
   // 处置 = 当前 sid 重拉（一次轻 RPC 冷读拉真值，不本地推测合并——UI 跟随事实）。
   const unsubGlobal = config.onModelTiers(() => {
     const current = sid.value
-    if (current) void refresh(current)
+    if (current && scoped.current.value.view?.source !== 'session') void refresh(current)
   })
   // 实例销毁退订（useSessionEvents 的订阅自退订；全局订阅的退订责任在本 composable）
   if (getCurrentScope()) {

@@ -6,7 +6,9 @@
  *
  * 覆盖面（三视角落 DOM 断言）：
  * ① 分区接线：settings-nav-modelTiers 注册渲染 + 深链直达挂载 ModelTiersSettings（B13 nav 面）；
- * ② 行编辑器：读回行渲染（名/模型显示名）/ 删除行 → config.setModelTiers 整表覆盖调用；
+ * ② 行编辑器（B-3a 真共用 panel ModelTierRow）：读回行渲染（名/模型显示名/配置值正文）/
+ *   删除行 → config.setModelTiers 整表覆盖调用；不可用判定无跨 provider 回退（B-3b：
+ *   ghost/gpt-5 → 模型不可用）；行 update patch 应用写路径；
  * ③ 添加行：非法名 → 界面错误 + 零 RPC（B13 INVALID_NAME_REJECTED_UI 面）；合法名 → RPC 携带新档位；
  * ④ 当前会话状态卡（F11）：source=override → 徽标「本会话覆盖」+ 恢复继承链接 → 点击调
  *   session.clearModelTiers；source=global → 徽标「继承全局默认」+ 链接不在场；
@@ -34,6 +36,7 @@ vi.mock('@/api', () => settingsModalApiModule())
 import { settingsModalApiModule } from '../helpers/settings-modal-api-mock'
 import { inMemoryStorage } from '../helpers/platform-storage-stub'
 import SettingsModal from '@/components/settings/SettingsModal.vue'
+import ModelTierRow from '@/components/panel/ModelTierRow.vue'
 import { makeQuotaModuleStub } from '@taiji/core/testing'
 import { makeSettingsTransportStub } from '../helpers/settings-transport-stub'
 import { useToast } from '@/composables/useToast'
@@ -125,18 +128,18 @@ describe('行编辑器（F10：名/模型/思考等级 + 添加/删除；改动�
     seedCatalog()
     await flushPromises()
 
-    // 行渲染（观察者）：名 + 模型显示名（目录命中）+ 思考等级 label
-    expect(document.body.querySelector('[data-testid="model-tiers-row"]')).not.toBeNull()
-    expect(document.body.querySelector('[data-testid="model-tiers-name-fast"]')!.textContent).toContain('fast')
-    expect(document.body.querySelector('[data-testid="model-tiers-model-fast"]')!.textContent).toContain('GLM-5.3 Flash')
+    // 行渲染（观察者）：名（共用行 data-tier-id 锚）+ 模型显示名（目录命中）+ 配置值正文
+    expect(document.body.querySelector('[data-testid="model-tier-row"][data-tier-id="fast"]')).not.toBeNull()
+    expect(document.body.querySelector('[data-testid="tier-model-btn-fast"]')!.textContent).toContain('GLM-5.3 Flash')
+    expect(document.body.querySelector('[data-testid="tier-model-btn-fast"]')!.textContent).toContain('zhipu/glm-5-3')
 
     // 使用者：点删除 → 整表覆盖 RPC 收空表 → 回填空态提示（reply 读回终态校准）
-    document.body.querySelector<HTMLElement>('[data-testid="model-tiers-delete-fast"]')!
+    document.body.querySelector<HTMLElement>('[data-testid="tier-del-fast"]')!
       .dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await flushPromises()
     expect(setModelTiers).toHaveBeenCalledWith([])
     expect(document.body.querySelector('[data-testid="model-tiers-empty"]')).not.toBeNull()
-    expect(document.body.querySelector('[data-testid="model-tiers-row"]')).toBeNull()
+    expect(document.body.querySelector('[data-testid="model-tier-row"]')).toBeNull()
   })
 
   it('添加行：非法名 → 界面错误提示 + setModelTiers 零调用（文件不变）；合法名 → RPC 携带新档位', async () => {
@@ -173,8 +176,8 @@ describe('行编辑器（F10：名/模型/思考等级 + 添加/删除；改动�
     await flushPromises()
     expect(setModelTiers).toHaveBeenCalledTimes(1)
     expect(setModelTiers.mock.calls[0]![0]).toEqual([{ id: 'deep', model: 'zhipu/glm-5-3' }])
-    expect(document.body.querySelectorAll('[data-testid="model-tiers-row"]').length).toBe(1)
-    expect(document.body.querySelector('[data-testid="model-tiers-name-deep"]')).not.toBeNull()
+    expect(document.body.querySelectorAll('[data-testid="model-tier-row"]').length).toBe(1)
+    expect(document.body.querySelector('[data-testid="model-tier-row"][data-tier-id="deep"]')).not.toBeNull()
   })
 
   it('保存失败：RPC reject → 回滚 + toast 错误显式上报（无乐观残留）', async () => {
@@ -186,13 +189,60 @@ describe('行编辑器（F10：名/模型/思考等级 + 添加/删除；改动�
     seedCatalog()
     await flushPromises()
 
-    document.body.querySelector<HTMLElement>('[data-testid="model-tiers-delete-fast"]')!
+    document.body.querySelector<HTMLElement>('[data-testid="tier-del-fast"]')!
       .dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await flushPromises()
     // 回滚：行仍在（最近持久化态），错误 toast 入队（真实 useToast 单例队列）
-    expect(document.body.querySelector('[data-testid="model-tiers-name-fast"]')).not.toBeNull()
+    expect(document.body.querySelector('[data-testid="model-tier-row"][data-tier-id="fast"]')).not.toBeNull()
     const { toasts } = useToast()
     expect(toasts.value.some((toast) => toast.type === 'error' && toast.message.includes('保存失败'))).toBe(true)
+  })
+
+  it('不可用判定无跨 provider 回退（B-3b）：ghost/gpt-5 → 模型不可用 + 配置值，不显同名裸 id 行名', async () => {
+    mountTiersSection({
+      getModelTiers: async () => ({
+        view: { status: 'ok' as const, source: 'global' as const, tiers: [{ id: 'fast', model: 'ghost/gpt-5' }], path: '/data/agent/config/model-tiers.json' },
+      }),
+    })
+    await flushPromises()
+    // 目录里只有 openai/gpt-5（同名裸 id）：跨 provider 回退不得把它当命中
+    const provider: ProviderInfo = {
+      id: 'openai' as ProviderInfo['id'],
+      name: 'openai',
+      kind: 'catalog',
+      apiKeySet: true,
+      status: 'connected',
+      models: [{ id: 'gpt-5', name: 'GPT-5' }],
+    }
+    const store = getSettingsStore()
+    store.setProviders([provider])
+    store.models.value = [{ providerId: provider.id, id: 'gpt-5', name: 'GPT-5', enabled: true } as ModelInfo]
+    await flushPromises()
+
+    const modelBtn = document.body.querySelector('[data-testid="tier-model-btn-fast"]')!
+    expect(modelBtn.textContent).toContain('模型不可用')
+    expect(modelBtn.textContent).toContain('ghost/gpt-5')
+    expect(modelBtn.textContent).not.toContain('GPT-5')
+  })
+
+  it('共用行编辑器写路径（B-3a）：行 update patch 并入行草稿 → setModelTiers 整表携带钳制档 + 行刷新', async () => {
+    const setModelTiers = vi.fn(async (tiers: Array<{ id: string; model: string; thinkingLevel?: string }>) => ({
+      view: { status: 'ok' as const, source: 'global' as const, tiers: structuredClone(tiers), path: '/data/agent/config/model-tiers.json' },
+    }))
+    const wrapper = mountTiersSection({ getModelTiers: async () => ({ view: oneTierView() }), setModelTiers })
+    await flushPromises()
+    seedCatalog()
+    await flushPromises()
+
+    // 共用行组件上抛 patch（三分支钳制后的形态由 ModelTierRow 单源产出，此处锁设置页应用侧：
+    // patch 并入行草稿 + 改动即保存整表覆盖 + DOM 跟随新模型）
+    const row = wrapper.findComponent(ModelTierRow)
+    expect(row.exists()).toBe(true)
+    row.vm.$emit('update', { model: 'zhipu/glm-5-3', thinkingLevel: 'off' })
+    await flushPromises()
+
+    expect(setModelTiers).toHaveBeenCalledWith([{ id: 'fast', model: 'zhipu/glm-5-3', thinkingLevel: 'off' }])
+    expect(document.body.querySelector('[data-testid="tier-model-btn-fast"]')!.textContent).toContain('GLM-5.3 Flash')
   })
 })
 
@@ -210,8 +260,8 @@ describe('在途保存与编辑合并（A-P1 回归：单飞锁 + 排队编辑 +
   }
 
   const rowIds = (): string[] =>
-    [...document.body.querySelectorAll('[data-testid^="model-tiers-name-"]')].map((e) =>
-      e.getAttribute('data-testid')!.replace('model-tiers-name-', ''),
+    [...document.body.querySelectorAll('[data-testid="model-tier-row"]')].map((e) =>
+      e.getAttribute('data-tier-id')!,
     )
 
   /** 首写挂起、后续写立即返回的保存桩：calls 记录每次载荷序，release/fail 释放首写。 */
@@ -250,11 +300,11 @@ describe('在途保存与编辑合并（A-P1 回归：单飞锁 + 排队编辑 +
     await flushPromises()
     expect(rowIds()).toEqual(['a', 'b', 'c'])
 
-    click('[data-testid="model-tiers-delete-a"]') // persist#1 在途（载荷 [b,c]）
+    click('[data-testid="tier-del-a"]') // persist#1 在途（载荷 [b,c]）
     await flushPromises()
     expect(setModelTiers).toHaveBeenCalledTimes(1)
-    click('[data-testid="model-tiers-delete-b"]') // 在途编辑 → 入队
-    click('[data-testid="model-tiers-delete-c"]') // 在途编辑 → 入队
+    click('[data-testid="tier-del-b"]') // 在途编辑 → 入队
+    click('[data-testid="tier-del-c"]') // 在途编辑 → 入队
     await flushPromises()
     expect(setModelTiers).toHaveBeenCalledTimes(1) // 单飞锁：在途写未返回前不并发
 
@@ -277,7 +327,7 @@ describe('在途保存与编辑合并（A-P1 回归：单飞锁 + 排队编辑 +
     seedCatalog()
     await flushPromises()
 
-    click('[data-testid="model-tiers-delete-a"]') // persist#1 在途（载荷 []）
+    click('[data-testid="tier-del-a"]') // persist#1 在途（载荷 []）
     await flushPromises()
     click('[data-testid="model-tiers-add-btn"]')
     await flushPromises()
@@ -313,9 +363,9 @@ describe('在途保存与编辑合并（A-P1 回归：单飞锁 + 排队编辑 +
     seedCatalog()
     await flushPromises()
 
-    click('[data-testid="model-tiers-delete-a"]') // persist#1 在途（载荷 [b]）
+    click('[data-testid="tier-del-a"]') // persist#1 在途（载荷 [b]）
     await flushPromises()
-    click('[data-testid="model-tiers-delete-b"]') // 在途编辑（rows = []）→ 入队
+    click('[data-testid="tier-del-b"]') // 在途编辑（rows = []）→ 入队
     await flushPromises()
 
     failFirst(new Error('runtime unavailable (disconnected)'))
@@ -340,10 +390,10 @@ describe('在途保存与编辑合并（A-P1 回归：单飞锁 + 排队编辑 +
     seedCatalog()
     await flushPromises()
 
-    click('[data-testid="model-tiers-delete-a"]')
+    click('[data-testid="tier-del-a"]')
     await flushPromises()
     for (const id of ['b', 'c', 'd', 'e', 'f']) {
-      click(`[data-testid="model-tiers-delete-${id}"]`)
+      click(`[data-testid="tier-del-${id}"]`)
       await flushPromises()
     }
     expect(setModelTiers).toHaveBeenCalledTimes(1)
@@ -424,7 +474,7 @@ describe('损坏态（F14：不回落、不显示空表）', () => {
     expect(document.body.querySelector('[data-testid="model-tiers-corrupt"]')).not.toBeNull()
     expect(document.body.querySelector('[data-testid="model-tiers-corrupt-path"]')!.textContent).toContain('model-tiers.json')
     expect(document.body.querySelector('[data-testid="model-tiers-corrupt-error"]')!.textContent).toContain('unsupported version 2')
-    expect(document.body.querySelector('[data-testid="model-tiers-row"]')).toBeNull()
+    expect(document.body.querySelector('[data-testid="model-tier-row"]')).toBeNull()
     expect(document.body.querySelector('[data-testid="model-tiers-add-btn"]')).toBeNull()
   })
 })

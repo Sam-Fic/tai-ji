@@ -335,10 +335,25 @@ export class ModelConfigService {
     try {
       return readEffectiveModelTiers(sid, this.agentRegistryDir);
     } catch (err) {
-      getLogger("model-config").warn("[model-tiers] read failed; treating as empty", {
-        reason: err instanceof Error ? err.message : String(err),
+      // 读链失败（路径推导/宿主配置类异常；readEffectiveModelTiers 内部已把 IO 与
+      // 解析失败归 invalid，能抛到这里只剩 sid 形态断言 / store base 解析失败）折成
+      // invalid 不折成 empty（B4/C4，ADR-0122 ⑧失败显式上报）：empty = 「本会话没配
+      // 档位」的可操作空态，读链坏了不是空态——报 no_tiers 会把用户引去配档位而非修
+      // 读链（core_host_not_configured 被报成「未配置档位」是同族误导）。信封字段
+      // 以 ModelTierTableRead 为准；path 在任何文件路径成功推导之前即失败，不可知，
+      // 以显式标记占位（expandTierRef 的 tier_table_invalid 文案拼 path + reason，
+      // 归因语义由 reason 承载）。
+      const reason = err instanceof Error ? err.message : String(err);
+      getLogger("model-config").warn("[model-tiers] tier table read chain failed; reporting invalid (fail-visible, not empty)", {
+        sessionId: sid,
+        reason,
       });
-      return { status: "empty", source: "none" };
+      return {
+        status: "invalid",
+        source: "global",
+        path: "(unresolved)",
+        reason: `tier table read chain failed: ${reason}`,
+      };
     }
   }
 

@@ -1,14 +1,19 @@
 /**
- * ModelTierRow 渲染测试（model-tiers F9/F15/E23，wave-2）。
+ * ModelTierRow 渲染测试（model-tiers F9/F15/E23，wave-2；B-3b / C-9 补充）。
  *
- * 锁两条用户可见行为（观察者形态 · DOM 断言）：
+ * 锁四条用户可见行为（观察者形态 · DOM 断言）：
  * 1. F15「模型不可用」派生展示：tier.model 查目录不中 → 名字位 = 「模型不可用」（danger 色）
  *    + 配置值加注；命中 → 模型名 + 复合串。
  * 2. 行结构：档位名 / 行内模型按钮 / 行内思考按钮 / 删除钮的 testid 锚点与缺省档占位
  *    （thinkingLevel 缺省 = 「默认最高档」）。
+ * 3. B-3b 不可用判定：providerId + id 精确匹配，无跨 provider 裸 id 回退
+ *    （ghost/gpt-5 不因其他 provider 有 gpt-5 而显示可用）。
+ * 4. C-9 换模型档位三分支：原档缺省 → patch 不带 thinkingLevel（保持缺省，跟随新模型最高档）；
+ *    原档显式且新模型支持 → patch 不带 thinkingLevel（保留）；原档显式且新模型不支持（含跨
+ *    体系不可映射）→ patch 钳制写入新模型最高档 runtime value。
  *
  * mock 策略：@taiji/core getSettingsStore 打桩（providers + models 目录反查面），
- * useModelPickerData / useSessionEvents 真实使用（候选构建链与生产同源）。i18n 用全局实例
+ * useModelPickerData / ModelPickerPanel 真实使用（候选构建链与生产同源）。i18n 用全局实例
  * （zh-CN 默认，文案断言按 zh key 值）。
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -16,8 +21,8 @@ import { ref } from 'vue'
 import { mount } from '@vue/test-utils'
 
 const settingsStoreState = {
-  models: ref([]) as unknown as { value: Array<{ id: string; name: string; providerId: string }> },
-  providers: ref([]) as unknown as { value: Array<{ id: string; models: Array<{ id: string; thinkingLevelMap?: Record<string, string | null> }> }> },
+  models: ref([]) as unknown as { value: Array<{ id: string; name: string; providerId: string; providerName?: string }> },
+  providers: ref([]) as unknown as { value: Array<{ id: string; name?: string; models: Array<{ id: string; thinkingLevelMap?: Record<string, string | null>; supportedLevels?: string[] }> }> },
   defaultModel: ref(''),
 }
 
@@ -30,6 +35,27 @@ vi.mock('@taiji/core', async (importOriginal) => {
 })
 
 const ModelTierRow = (await import('@/components/panel/ModelTierRow.vue')).default
+
+/** 预置双 provider 目录（m1 带旧体系 map；m2 为新模型，各分支测试覆写 supportedLevels）。 */
+function seedTwoProviders(): void {
+  settingsStoreState.models.value = [
+    { id: 'm1', name: 'Model One', providerId: 'prov-a', providerName: 'Provider A' },
+    { id: 'm2', name: 'Model Two', providerId: 'prov-b', providerName: 'Provider B' },
+  ]
+  settingsStoreState.providers.value = [
+    { id: 'prov-a', name: 'Provider A', models: [{ id: 'm1', thinkingLevelMap: { off: 'off', medium: 'medium', max: 'xhigh' } }] },
+    { id: 'prov-b', name: 'Provider B', models: [{ id: 'm2' }] },
+  ]
+}
+
+/** 打开行内模型弹层并点选 prov-b/m2（嵌套 Popover portal 到 body，与思考钮同驱动方式）。 */
+async function pickSecondModel(wrapper: { find: (sel: string) => { trigger: (e: string) => Promise<void> } }, tierId: string): Promise<void> {
+  await wrapper.find(`[data-testid="tier-model-btn-${tierId}"]`).trigger('click')
+  const item = document.body.querySelector(`[data-testid="tier-model-item-${tierId}-m2"]`) as HTMLButtonElement | null
+  expect(item, 'model picker item prov-b/m2 should render in portal').not.toBeNull()
+  item!.click()
+  await Promise.resolve()
+}
 
 describe('ModelTierRow（F9/F15 行编辑器）', () => {
   beforeEach(() => {
@@ -82,6 +108,74 @@ describe('ModelTierRow（F9/F15 行编辑器）', () => {
     offRow!.click()
     await Promise.resolve()
     expect(wrapper.emitted('update')?.[0]).toEqual([{ thinkingLevel: 'off' }])
+    wrapper.unmount()
+  })
+})
+
+describe('模型不可用判定（B-3b：无跨 provider 裸 id 回退）', () => {
+  it('provider 段不在目录（ghost/gpt-5）：即使其他 provider 有同名裸 id，仍显模型不可用 + 配置值', () => {
+    settingsStoreState.models.value = [
+      { id: 'gpt-5', name: 'GPT-5', providerId: 'openai' },
+    ]
+    const wrapper = mount(ModelTierRow, {
+      props: { tier: { id: 'fast', model: 'ghost/gpt-5' } },
+    })
+    const modelBtn = wrapper.find('[data-testid="tier-model-btn-fast"]')
+    expect(modelBtn.text()).toContain('模型不可用')
+    expect(modelBtn.text()).toContain('ghost/gpt-5')
+    // 不回退：裸 id 命中其他 provider 的行名不出现（目录里只有 openai/gpt-5）
+    expect(modelBtn.text()).not.toContain('GPT-5')
+    expect(modelBtn.find('.text-danger').exists()).toBe(true)
+  })
+})
+
+describe('换模型档位三分支（C-9：undefined 保持 / 显式保留 / 钳制写入）', () => {
+  it('① 原档缺省（undefined）：换模型 patch 只带 model，不写死钳制值（继续跟随新模型最高档）', async () => {
+    seedTwoProviders()
+    settingsStoreState.providers.value[1]!.models[0]!.supportedLevels = ['off', 'low', 'medium']
+    const wrapper = mount(ModelTierRow, {
+      props: { tier: { id: 'fast', model: 'prov-a/m1' } },
+    })
+    await pickSecondModel(wrapper, 'fast')
+    const patch = wrapper.emitted('update')?.[0]?.[0] as { model?: string; thinkingLevel?: string } | undefined
+    expect(patch).toEqual({ model: 'prov-b/m2' })
+    expect(Object.keys(patch!)).not.toContain('thinkingLevel')
+    wrapper.unmount()
+  })
+
+  it('② 原档显式且新模型支持：patch 只带 model，显式档原样保留（写侧展开语义承接）', async () => {
+    seedTwoProviders()
+    settingsStoreState.providers.value[1]!.models[0]!.supportedLevels = ['off', 'low', 'medium', 'high']
+    const wrapper = mount(ModelTierRow, {
+      props: { tier: { id: 'fast', model: 'prov-a/m1', thinkingLevel: 'medium' } },
+    })
+    await pickSecondModel(wrapper, 'fast')
+    const patch = wrapper.emitted('update')?.[0]?.[0] as { model?: string; thinkingLevel?: string } | undefined
+    expect(patch).toEqual({ model: 'prov-b/m2' })
+    expect(Object.keys(patch!)).not.toContain('thinkingLevel')
+    wrapper.unmount()
+  })
+
+  it('③ 原档显式且新模型不支持：钳制写入新模型最高档 runtime value', async () => {
+    seedTwoProviders()
+    settingsStoreState.providers.value[1]!.models[0]!.supportedLevels = ['off', 'low', 'medium']
+    const wrapper = mount(ModelTierRow, {
+      props: { tier: { id: 'fast', model: 'prov-a/m1', thinkingLevel: 'xhigh' } },
+    })
+    await pickSecondModel(wrapper, 'fast')
+    // 旧 map max→xhigh 反查 UI key 'max'，新模型可用集不含 → 钳到最高档 medium（m2 无 map，value = key）
+    expect(wrapper.emitted('update')?.[0]).toEqual([{ model: 'prov-b/m2', thinkingLevel: 'medium' }])
+    wrapper.unmount()
+  })
+
+  it('③ 跨体系不可映射（旧 runtime value 无法反查 UI key）：归钳制，不保留原值', async () => {
+    seedTwoProviders()
+    settingsStoreState.providers.value[1]!.models[0]!.supportedLevels = ['off', 'low', 'medium', 'high']
+    const wrapper = mount(ModelTierRow, {
+      props: { tier: { id: 'fast', model: 'prov-a/m1', thinkingLevel: 'deep-think' } },
+    })
+    await pickSecondModel(wrapper, 'fast')
+    expect(wrapper.emitted('update')?.[0]).toEqual([{ model: 'prov-b/m2', thinkingLevel: 'high' }])
     wrapper.unmount()
   })
 })
