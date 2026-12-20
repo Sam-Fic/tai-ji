@@ -35,11 +35,11 @@
  * - base-tool-enhance pending-reconcile.ts（session_start 对账，同款）。
  *
  * entry 契约（与 goal before-agent-start.ts 对齐，读取端按 e.data.id 算差集）：
- * - pending:register → { id, type, name, registeredAt, sessionId, kind?, resumed? }
+ * - pending:register → { id, type, name, registeredAt, sessionId, kind?, resumed?, deathSeq? }
  *   （kind 可选 = managed lifetime 债权标记，session-manager 写侧申报、本 listener
  *   白名单透传落盘——collect_results 缺省等待集排除依据，result-collect 设计 §3.4；
  *   resumed 可选 = 「这次是 resume 登记（同一 id 重新进入运行态）」申报，写侧必须带上否则该 id 的早世代注销
- *   会永久抵消复活后的登记，见下方「复活登记」段）
+ *   会永久抵消复活后的登记，见下方「复活登记」段））
  * - pending:unregister → { id, reason, status }
  *   （注销侧**不**申报任何东西：抵消上界是注销 entry 落盘时点该 id 已登记世数的
  *   位置计数事实，差集判据在 protocol 现算）

@@ -3,8 +3,12 @@
  *
  * 从 session-manager-handler.ts 拆出以控制文件行数；原文件经 re-export 保持既有公开
  * 导出路径（组合根 index.ts 与测试 import 路径零改动）。
+ *
+ * undelivered 读侧（message-domain L5）：ClaimLedger 缩为传输映射后，未送达计数改从
+ * 发起方 session JSONL 投递日志派生，读侧纯函数 = 本文件 countUndeliveredFromDeliveryLog，
+ * 装配端经 SessionManagerHandlerOptions.readUndelivered 接线。
  */
-import { closeSync, openSync, readSync, statSync } from 'node:fs'
+import { closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
 import type { ClaimLedger, DeathCause, RespondPayload, RespondTarget, SettleOutcome } from '../services/session/notify-claims.js'
 import { toErrorMessage, isEnoent } from '../utils/errors.js'
 import type { SessionManagerWatchRespondPayload } from '@zhushanwen/extension-protocol'
@@ -24,6 +28,12 @@ const BYTES_PER_KIB = 1024
 const TAIL_CHECK_WINDOW_KIB = 64
 const TAIL_CHECK_WINDOW_BYTES = TAIL_CHECK_WINDOW_KIB * BYTES_PER_KIB
 const TAIL_CHECK_WINDOW_GROWTH = 8
+
+/** 投递日志 entry customType（v2 现行 + v1 账本存量，与 pi-delivery-port delivery-log 同名常量镜像——runtime 不反向依赖 extensions 包，词形漂移由 delivery-port 测试对拍拦截）。 */
+const OUTBOX_CUSTOM_TYPE = 'delivery-port-outbox'
+const ACK_CUSTOM_TYPE = 'delivery-port-ack'
+const V1_OUTBOX_CUSTOM_TYPE = 'subagent-bg-notify-ledger'
+const V1_ACK_CUSTOM_TYPE = 'subagent-bg-notify-ack'
 
 /** settled outcome → 协议 reason 词形（done→completed、error→failed、stopped→stopped；null 视同 done）。 */
 const SETTLED_REASON_BY_OUTCOME: Record<Exclude<SettleOutcome, null>, 'completed' | 'failed' | 'stopped'> = {
@@ -219,8 +229,6 @@ export function toWatchRespondPayload(
         ...(extra.exitCode !== undefined ? { exitCode: extra.exitCode } : {}),
         ...(extra.stderrTail !== undefined ? { stderrTail: extra.stderrTail } : {}),
       }
-    case 'orphaned':
-      return { reason: 'orphaned', sessionId, ...file }
   }
 }
 
@@ -260,5 +268,85 @@ export function settleClaimsOnDeath(
       ...(extra.stderrTail !== undefined ? { stderrTail: extra.stderrTail } : {}),
     })
   }
-  claims.clearSession(sessionId, { reclaimParentBuckets: cause === 'delete' })
+  claims.clearSession(sessionId)
+}
+
+/**
+ * 投递日志未送达计数（发起方维度；managed 目标维度按 payload details.sessionId 过滤）。
+ *
+ * 差集 = outbox 意图条目（v2/v1 两代兼容读）− ack 终局 − 对话记录送达凭据
+ *（custom_message entry details 携带 deliveryId；不按通道集合门控——凭据 id 为端口
+ * 签发唯一键，跨通道撞键不可达）。文件读失败/缺席 → 0（计数是派生视图，读失败按
+ * 不可知降级，不虚构）。
+ *
+ * targetSessionId 传入时只统计 managed 通知（outbox payload details.sessionId === 目标）
+ * 的未送达——status 消费点的「该目标名下」口径；v1 账本条目无目标事实，不计入目标
+ * 维度（v1 为账本存量，目标维度计数缺一代可接受）。
+ */
+export function countUndeliveredFromDeliveryLog(
+  sessionFile: string | undefined,
+  targetSessionId?: string,
+): number {
+  if (sessionFile === undefined) return 0
+  let text: string
+  try {
+    text = readFileSync(sessionFile, 'utf-8')
+  } catch {
+    return 0
+  }
+  const outboxIds = new Set<string>()
+  const targetIds = new Set<string>()
+  const terminalIds = new Set<string>()
+  for (const line of text.split('\n')) {
+    if (line.trim() === '') continue
+    let entry: unknown
+    try {
+      entry = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (entry === null || typeof entry !== 'object') continue
+    const e = entry as Record<string, unknown>
+    if (e['type'] !== 'custom' && e['type'] !== 'custom_message') continue
+    if (e['type'] === 'custom_message') {
+      const details = e['details']
+      if (details !== null && typeof details === 'object') {
+        const deliveryId = (details as Record<string, unknown>)['deliveryId']
+        if (typeof deliveryId === 'string' && deliveryId !== '') terminalIds.add(deliveryId)
+      }
+      continue
+    }
+    const customType = e['customType']
+    const data = e['data']
+    if (data === null || typeof data !== 'object') continue
+    const d = data as Record<string, unknown>
+    if (customType === OUTBOX_CUSTOM_TYPE && d['v'] === 2) {
+      const id = d['id']
+      if (typeof id !== 'string' || id === '') continue
+      outboxIds.add(id)
+      if (targetSessionId !== undefined) {
+        const payload = d['payload']
+        const details = payload !== null && typeof payload === 'object'
+          ? (payload as Record<string, unknown>)['details']
+          : undefined
+        if (details !== null && typeof details === 'object' &&
+          (details as Record<string, unknown>)['sessionId'] === targetSessionId) {
+          targetIds.add(id)
+        }
+      }
+    } else if (customType === V1_OUTBOX_CUSTOM_TYPE && d['v'] === 1) {
+      const notifyId = d['notifyId']
+      if (typeof notifyId === 'string' && notifyId !== '') outboxIds.add(notifyId)
+    } else if (customType === ACK_CUSTOM_TYPE || customType === V1_ACK_CUSTOM_TYPE) {
+      const id = d['v'] === 2 ? d['id'] : d['notifyId']
+      if (typeof id === 'string' && id !== '') terminalIds.add(id)
+    }
+  }
+  let count = 0
+  for (const id of outboxIds) {
+    if (terminalIds.has(id)) continue
+    if (targetSessionId !== undefined && !targetIds.has(id)) continue
+    count += 1
+  }
+  return count
 }

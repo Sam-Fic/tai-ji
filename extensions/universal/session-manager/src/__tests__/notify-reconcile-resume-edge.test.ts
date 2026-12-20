@@ -12,13 +12,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { reconcileMock } = vi.hoisted(() => ({
-	reconcileMock: vi.fn(() => ({
-		scanned: 0,
-		candidates: 0,
-		redelivered: [],
-		skippedDelivered: [],
-		skippedDeliveryLogged: [],
-	})),
+	reconcileMock: vi.fn(() => ({ replayed: 0, portAbsent: false })),
 }));
 
 vi.mock("../notify-reconcile.ts", async (importOriginal) => {
@@ -62,7 +56,7 @@ afterEach(() => {
 });
 
 describe("session-manager 域切回边沿订阅（D8② 入口③，U2 修复）", () => {
-	it("extension load 后切回派发 → 本域对账闭包以 reason=resume 调编排，deps 从派发 ctx 现读", () => {
+	it("extension load 后切回派发 → 本域对账闭包以 reason=resume 调编排", () => {
 		registerExtension(makeMockPi());
 		const ctx = makeEdgeCtx();
 
@@ -70,14 +64,8 @@ describe("session-manager 域切回边沿订阅（D8② 入口③，U2 修复）
 
 		expect(failures).toEqual([]);
 		expect(reconcileMock).toHaveBeenCalledTimes(1);
-		const deps = reconcileMock.mock.calls[0][0] as {
-			reason: string;
-			entries: readonly unknown[];
-			sessionFile: string | undefined;
-		};
+		const deps = reconcileMock.mock.calls[0][0] as { reason: string };
 		expect(deps.reason).toBe("resume");
-		expect(deps.entries).toEqual(ctx.sessionManager.getEntries());
-		expect(deps.sessionFile).toBe("/sessions/edge.jsonl");
 	});
 
 	it("重复 load（同进程 session 替换形态）覆盖旧订阅：派发只打新闭包一次（无死 handler 双派发）", () => {

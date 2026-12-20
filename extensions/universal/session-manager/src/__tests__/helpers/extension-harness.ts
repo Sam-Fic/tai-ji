@@ -56,6 +56,12 @@ export function mountExtension(select: Mock, entries: unknown[] = []): Extension
 				emitted.push({ event, data });
 			},
 		},
+		// 直落写方通道（pi.appendEntry 同步入账，PS-29/PS-17 生产实锚）：被测扩展经
+		// appendEntry 落盘的条目（死亡槽声明对）进同一 entries 视图，与 ctx.sessionManager
+		// getEntries 共读同一数组——槽声明立即可查。
+		appendEntry: (customType: string, data: unknown) => {
+			entries.push({ type: "custom", customType, data });
+		},
 		getAllTools: vi.fn(() => []),
 		setActiveTools: vi.fn(),
 	} as never);

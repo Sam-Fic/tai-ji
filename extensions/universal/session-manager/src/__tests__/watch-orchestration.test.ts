@@ -104,7 +104,7 @@ type DeliverCall = {
 function plantPort(acceptAll = true): Array<DeliverCall> {
 	const calls: Array<DeliverCall> = [];
 	Reflect.set(globalThis, PORT_SLOT_KEY, {
-		current: {
+		proxy: {
 			deliver: (
 				envelope: {
 					id?: string;
@@ -401,7 +401,7 @@ describe("watch 应答 → 即时子代理（settle 路径）", () => {
 
 	it("port rejected（persist-failed）/槽空降级 → false 不改 unregister 语义", async () => {
 		Reflect.set(globalThis, PORT_SLOT_KEY, {
-			current: {
+			proxy: {
 				deliver: () => ({ kind: "rejected", reason: "persist-failed (fake)" }),
 				flush: () => {},
 			},

@@ -220,7 +220,7 @@ describe('变更中守卫（card-03-2 / card-02-2 / card-03-3）', () => {
 // ─── card-03-1 / card-08-1 / card-01-2：死亡 catch-up 与 abort 语义 ──────────────────
 
 describe('死亡 catch-up 与 abort 语义（card-03-1 / card-08-1 / card-01-2）', () => {
-  it('card-03-1: send 回包→watch 之间目标死亡——迟到 watch 走 catch-up 拿真实死亡原因，undelivered 事实可见', async () => {
+  it('card-03-1: send 回包→watch 之间目标死亡——迟到 watch 走 catch-up 拿真实死亡原因（非 fail-closed 静默吞）', async () => {
     const opts = makeMockOptions({
       sessionService: makeMockSessionService({
         getSummary: vi.fn().mockImplementation((sid: string) => (sid === 's1' ? makeSessionSummary({ id: 's1' }) : undefined)),
@@ -232,16 +232,13 @@ describe('死亡 catch-up 与 abort 语义（card-03-1 / card-08-1 / card-01-2�
     expect(respondAt(opts, 0)).toEqual({ queued: true, willNotify: true })
     // 窗口内目标被删除：死亡收尾（真实链 = delete 死亡处置汇聚点 settleClaimsOnDeath('delete')）
     settleClaimsOnDeath(opts.claims!, 's1', 'delete', handler.watchRespond, () => undefined)
-    // 从未被领取也计入 undeliveredResults（status/list 事实可见；DR-3 语义：此刻 catch-up
-    // 未被领取，事实在册）
-    expect(opts.claims!.undeliveredCount('s1', PARENT)).toBe(1)
+    // 无 watch 死亡 → catch-up 保留真实终态（未投递事实由投递日志口径承载，映射不再计内存桶）
+    expect(opts.claims!.onRespond(PARENT, VALID_NID, false)).toBe('kept')
     // 迟到 watch → catch-up 应答真实死亡原因 'deleted'（非 fail-closed 'cancelled' 静默吞通知）
     await handler.handle('req-watch', PARENT, 'watch', { notifyId: VALID_NID })
     expect(respondAt(opts, 1)).toEqual({ reason: 'deleted', sessionId: 's1', deathSeq: 1, fulfillsN: 1 })
-    // DR-3：送达成功（respond 成功回执）→ 计数回收——已送达不再计「未送达」，与
-    // undeliveredResults 的 not-yet-delivered 声明一致（原断言在应答后仍期望 1，与新语义冲突，
-    // 随 DR-3 修复同步调整断言时序）
-    expect(opts.claims!.undeliveredCount('s1', PARENT)).toBe(0)
+    // DR-3：送达成功（watch respond 内部 onRespond(true)）→ catch-up 已消费；重复回执 absent
+    expect(opts.claims!.onRespond(PARENT, VALID_NID, true)).toBe('absent')
   })
 
   it('card-08-1: abort 只清发起方自己的 claim——他父债权留给真实收尾链结算（DR-11：settle(\'stopped\') 兑现，非死亡处置）', async () => {
@@ -258,7 +255,7 @@ describe('死亡 catch-up 与 abort 语义（card-03-1 / card-08-1 / card-01-2�
     expect(respondAt(opts, 0)).toEqual({ reason: 'cancelled', sessionId: 's1' }) // 只 A 收 cancelled
     expect(opts.claims!.getClaim('parent-a', NID_A)).toBeUndefined()
     // 关键断言：B 的债权零损伤（第三方 abort 不再静默作废他人承诺）
-    expect(opts.claims!.getClaim('parent-b', NID_B)?.state).toBe('injected')
+    expect(opts.claims!.getClaim('parent-b', NID_B)?.dispatched).toBe(true)
     // 真实兑现链（DR-11 回归锚从死亡结算改为真实流程）：agent_settled('stopped') →
     // settle(X,'stopped') 兑现 B 的承诺 → B 迟到 watch 收快照应答（词形 stopped）
     opts.claims!.settle('s1', 'stopped')
@@ -279,8 +276,7 @@ describe('死亡 catch-up 与 abort 语义（card-03-1 / card-08-1 / card-01-2�
     await handler.handle('req-abort', PARENT, 'abort', { sessionId: 's1' })
     // 失败则调用方收错误（card-07-2 映射），债权不动、无 cancel respond
     expect(respondAt(opts, 0).error).toBe(TARGET_NOT_FOUND_ERROR)
-    expect(opts.claims!.getClaim(PARENT, VALID_NID)?.state).toBe('injected')
-    expect(opts.claims!.undeliveredCount('s1', PARENT)).toBe(0)
+    expect(opts.claims!.getClaim(PARENT, VALID_NID)?.dispatched).toBe(true)
   })
 })
 
@@ -471,8 +467,9 @@ describe('记录集谓词与输入上界（card-07-5 / card-08-2 / card-06-2）'
     ledger.settle('s1', 'done')
     expect(extractSettleOutcomeFor(ledger, 's1', { sessionFile }, readOutcome)).toBe(null)
     expect(readOutcome).not.toHaveBeenCalled()
-    // 吸收态（orphaned）：同理零重读（父死亡后目标每回合 agent_settled 不再白读盘）
+    // 派发未兑现的记录已摘除（父死亡）：同理零重读（父死亡后目标每回合 agent_settled 不再白读盘）
     ledger.arm({ parentSid: PARENT, notifyId: 'nid-2', kind: 'claim', sessionId: 's1' })
+    ledger.markInjected(PARENT, 'nid-2')
     ledger.orphanByParent(PARENT)
     expect(extractSettleOutcomeFor(ledger, 's1', { sessionFile }, readOutcome)).toBe(null)
     expect(readOutcome).not.toHaveBeenCalled()
@@ -483,18 +480,19 @@ describe('记录集谓词与输入上界（card-07-5 / card-08-2 / card-06-2）'
     expect(readOutcome).toHaveBeenCalledTimes(1)
   })
 
-  it('card-08-2: 父会话删除后 undeliveredByParent 外层桶同步回收（身份键滞留面关闭）', () => {
+  it('card-08-2: 父会话删除后父键死亡 catch-up 同步回收（身份键滞留面关闭）', () => {
     const ledger = createClaimLedger()
     ledger.arm({ parentSid: PARENT, notifyId: 'n1', kind: 'claim', sessionId: 't1' })
     ledger.arm({ parentSid: PARENT, notifyId: 'n2', kind: 'claim', sessionId: 't2' })
-    ledger.orphanByParent(PARENT)
-    expect(ledger.undeliveredCountForParent(PARENT)).toBe(2)
-    // DR-4 收窄：父桶回收只由「父被真删除」触发——settleClaimsOnDeath('delete') 按 cause
-    // 传 reclaimParentBuckets:true；进程终局退出（'exit'）不回收（见 DR-4 用例）。
-    ledger.clearSession(PARENT, { reclaimParentBuckets: true }) // 父会话被删除
-    expect(ledger.undeliveredCountForParent(PARENT)).toBe(0)
-    expect(ledger.undeliveredCount('t1', PARENT)).toBe(0)
-    expect(ledger.undeliveredCount('t2', PARENT)).toBe(0)
+    ledger.orphanByParent(PARENT) // 父死亡摘除记录
+    expect(ledger.count()).toBe(0)
+    // 父键 catch-up：以 PARENT 为发起方的死亡保留项随父删除一并回收（card-08-2 本意保持）
+    ledger.arm({ parentSid: PARENT, notifyId: 'n3', kind: 'claim', sessionId: 't3' })
+    ledger.onSessionDeath('t3', 'exit') // 无 watch → catch-up 键 = keyOf(PARENT, 'n3')
+    expect(ledger.count()).toBe(1)
+    ledger.clearSession(PARENT) // 父会话被删除
+    expect(ledger.count()).toBe(0)
+    expect(ledger.openWatch(PARENT, 'n3', 'w')).toEqual({ action: 'fail-closed' })
   })
 
   it('card-06-2: search 串钳位到 200 字符（截断即语义）；超大串不进扫描面匹配', async () => {
@@ -686,37 +684,30 @@ describe('定向复审 DR 回归（DR-1..DR-8 / DR-11）', () => {
     expect(realRead).not.toHaveBeenCalled() // 读链未进入（readFileSync 对 FIFO 永久阻塞的构造性防线）
   })
 
-  it('DR-3: 死亡 catch-up 迟到 watch 送达成功 → undelivered 计数回收；失败仍保留（未送达事实不变）', () => {
-    // 成功腿：保留项被成功领取（respond 成功回执）→ 事实从「未送达」变「已送达」，计数回收
+  it('DR-3: 死亡 catch-up 迟到 watch 送达成功 → 消费；失败保留（发起方可重试 watch）', () => {
+    // 成功腿：保留项被成功领取（respond 成功回执）→ catch-up 消费
     const okLedger = createClaimLedger()
     armSent(okLedger, PARENT, VALID_NID, 's1')
-    okLedger.onSessionDeath('s1', 'delete') // 无 watch → catch-up 保留 + undelivered +1
-    expect(okLedger.undeliveredCount('s1', PARENT)).toBe(1)
+    okLedger.onSessionDeath('s1', 'delete') // 无 watch → catch-up 保留
     expect(okLedger.onRespond(PARENT, VALID_NID, true)).toBe('deleted')
-    expect(okLedger.undeliveredCount('s1', PARENT)).toBe(0)
-    expect(okLedger.undeliveredCountForParent(PARENT)).toBe(0)
-    // 失败腿：未送达事实保留（发起方可重试 watch，不双计不回收）
+    expect(okLedger.count()).toBe(0)
+    // 失败腿：保留（发起方可重试 watch，不消费不双计）
     const failLedger = createClaimLedger()
     armSent(failLedger, PARENT, VALID_NID, 's1')
     failLedger.onSessionDeath('s1', 'delete')
-    expect(failLedger.onRespond(PARENT, VALID_NID, false)).toBe('noop')
-    expect(failLedger.undeliveredCount('s1', PARENT)).toBe(1)
+    expect(failLedger.onRespond(PARENT, VALID_NID, false)).toBe('kept')
+    expect(failLedger.count()).toBe(1)
   })
 
-  it('DR-4: 父进程终局退出不回收父键外层桶（孤儿事实保留）；真删除才回收（card-08-2 收窄）', () => {
+  it('DR-4: 父死亡摘除与 clearSession 的叠加序（孤儿摘除后清理幂等）', () => {
     const ledger = createClaimLedger()
     ledger.arm({ parentSid: PARENT, notifyId: 'n1', kind: 'claim', sessionId: 't1' })
-    // 组合根 exit 事件序：orphanByParent(P)（孤儿事实写入记录）→ 终局发声 → clearSession(P)
-    ledger.orphanByParent(PARENT)
-    expect(ledger.undeliveredCountForParent(PARENT)).toBe(1)
-    // exit 形态（不传 reclaim）：修复前此处把刚写入记录的孤儿事实清零（记录在册计数归零）
+    // 组合根 exit 事件序：orphanByParent(P)（记录摘除 + warn 素材）→ 终局发声 → clearSession(P)
+    const batch = ledger.orphanByParent(PARENT)
+    expect(batch.orphaned.map((v) => v.notifyId)).toEqual(['n1'])
+    expect(ledger.count()).toBe(0)
     ledger.clearSession(PARENT)
-    expect(ledger.undeliveredCount('t1', PARENT)).toBe(1)
-    expect(ledger.undeliveredCountForParent(PARENT)).toBe(1)
-    // 父真删除（delete 处置，reclaim）→ 桶回收（card-08-2 本意保持）
-    ledger.clearSession(PARENT, { reclaimParentBuckets: true })
-    expect(ledger.undeliveredCount('t1', PARENT)).toBe(0)
-    expect(ledger.undeliveredCountForParent(PARENT)).toBe(0)
+    expect(ledger.count()).toBe(0)
   })
 
   it('DR-5: 可读但损坏的依据（截断尾行）→ 显式失败；合法尾行与空文件仍 completed（既有口径不扩）', () => {
@@ -815,9 +806,9 @@ describe('定向复审 DR 回归（DR-1..DR-8 / DR-11）', () => {
     // 禁「将自动补投」失真承诺与 retry 话术；hint = 重放接管指引（不误导 re-list）。
     expect(resp2.error).toContain('Model not found: p/m')
     expect(resp2.error).toContain('accepted and queued')
-    expect(resp2.error).toContain('replay reconciliation')
+    expect(resp2.error).toContain('redelivered by startup verification')
     expect(resp2.error).not.toContain('将自动补投')
-    expect(resp2.hint).toContain('delivery promise kept in queue')
+    expect(resp2.hint).toContain('delivery promise kept in outbox')
     expect(resp2.hint).not.toBe(TARGET_NOT_FOUND_HINT)
     expect(resp2.hint).not.toContain('retry')
     // 腿3：内核精确词形（lifecycle delete scanned 抛点）仍映射 + re-list hint（card-01-1 行为保持）
@@ -992,19 +983,18 @@ describe('定向复审第 2 回合 DR2 回归', () => {
     expect(sessionMutationGuard.isMutating('aw')).toBe(false)
   })
 
-  it('DR2-2d: settleClaimsOnDeath 的 cause 接线——delete 回收父键外层桶、exit 不回收（:518 接线锚；直调记录集参数不覆盖本接线）', () => {
-    // delete 腿：父桶回收（修复 :518 若改成恒 true/恒 false 本腿即红）
+  it('DR2-2d: settleClaimsOnDeath 的 cause 接线——两 cause 同收尾序列（映射摘除 + 清理；undelivered 归投递日志读侧，本账不承载）', () => {
+    // delete 腿
     const del = createClaimLedger()
     del.arm({ parentSid: PARENT, notifyId: 'n1', kind: 'claim', sessionId: 't1' })
     del.orphanByParent(PARENT)
-    expect(del.undeliveredCountForParent(PARENT)).toBe(1)
     settleClaimsOnDeath(del, PARENT, 'delete', () => true, () => undefined)
-    expect(del.undeliveredCountForParent(PARENT)).toBe(0)
-    // exit 腿：同事件孤儿事实不抵消（DR-4 语义保持）
+    expect(del.count()).toBe(0)
+    // exit 腿
     const exit = createClaimLedger()
     exit.arm({ parentSid: PARENT, notifyId: 'n1', kind: 'claim', sessionId: 't1' })
     exit.orphanByParent(PARENT)
     settleClaimsOnDeath(exit, PARENT, 'exit', () => true, () => undefined)
-    expect(exit.undeliveredCountForParent(PARENT)).toBe(1)
+    expect(exit.count()).toBe(0)
   })
 })

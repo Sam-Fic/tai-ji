@@ -45,6 +45,7 @@ import { ServerMessageBroker } from './message-broker.js'
 import { SettingsMessageHandler } from './settings-message-handler.js'
 import { SessionMessageHandler } from './session-message-handler.js'
 import { SessionManagerHandler } from './session-manager-handler.js'
+import { countUndeliveredFromDeliveryLog } from './session-manager-notify-bridge.js'
 // problem-solve-canvas U3：canvas 装配（CanvasService 构造封装在 canvas-assembly.ts）
 import { assembleCanvas } from './canvas-assembly.js'
 import type { CanvasMessageHandler } from './canvas-message-handler.js'
@@ -588,7 +589,7 @@ export class RuntimeServer implements IMessageBroker {
         // 不能遍历找「第一个可用 client」（多 active session 会错发 → 发起方 select 挂到超时）。
         // D7① boolean 传导：rpc-client 返回值透传（true = 已写入发起方 pi 进程 stdin，
         // 非 pi 侧消费确认；语义锚见 session-manager-handler WatchRespondFn JSDoc），
-        // `?.` 缺失分支（client 不在）显式归 false 计入 respond 失败（watch 回执 → orphaned）。
+        // `?.` 缺失分支（client 不在）显式归 false 计入 respond 失败（watch 回执保留重试）。
         return this.sessionService.getRpcClient(sessionId)?.sendExtensionUiResponse(requestId, response, method) ?? false
       },
       // [E 程序触发点 #9] agent-managed create 的摘要增量 upsert（publisher diff 无变化零帧；
@@ -602,8 +603,16 @@ export class RuntimeServer implements IMessageBroker {
           console.warn('[session-manager] notifySessionChanged failed:', toErrorMessage(e))
         }
       },
-      // notify-once U3：债权状态机透传（缺席 = 停用象限，见 SessionManagerHandlerOptions.claims）
+      // notify-once U3：债权传输映射透传（缺席 = 停用象限，见 SessionManagerHandlerOptions.claims）
       claims,
+      // message-domain L5：undelivered 计数读侧接线（投递日志派生，读侧 = bridge
+      // countUndeliveredFromDeliveryLog；发起方 session 文件缺席 → 0 不可知降级）。
+      readUndelivered: (parentSessionId, targetSessionId) =>
+        countUndeliveredFromDeliveryLog(
+          this.sessionService.getSummary(parentSessionId)?.sessionFile ??
+            this.sessionService.getSession(parentSessionId)?.sessionFilePath,
+          targetSessionId,
+        ),
       // session-manager-archive-delete U3：归档服务透传（archive action 执行体；缺席 =
       // 停用象限报可操作错误，见 SessionManagerHandlerOptions.archiveService）
       archiveService: archive,

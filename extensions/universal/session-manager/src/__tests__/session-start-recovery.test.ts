@@ -135,7 +135,7 @@ describe("session_start 重启收尾路径（D7③）", () => {
 	it("收尾路径 label 降级源 = register 三键 name（D9 label 两路径的恢复路径）", async () => {
 		const delivered: Array<{ id?: string; content: string }> = [];
 		Reflect.set(globalThis, PORT_SLOT_KEY, {
-			current: {
+			proxy: {
 				deliver: (envelope: { id?: string; payload: { content: string } }) => {
 					delivered.push({ id: envelope.id, content: envelope.payload.content });
 					return { kind: "accepted", id: envelope.id ?? "gen-id" };

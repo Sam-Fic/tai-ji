@@ -467,7 +467,7 @@ describe('P9-accept-receipt-vitest: 受理回执（onSettled delivered → markI
     })
     // 内核 onSendOk 同栈顺序（settleChecked → onSettled delivered → markInjected）：
     // await 返回时回执已落——比 pi stdout 上任何后续 settled 帧的处理更早（FIFO 帧序）
-    expect(h.claims.getClaim('parent-1', NID)?.state).toBe('injected')
+    expect(h.claims.getClaim('parent-1', NID)?.dispatched).toBe(true)
 
     // 模拟组合根 settle 兑现路径（首个 settled 帧到达）→ 即刻兑现，无 armed 悬挂缺口
     const batch = h.claims.settle('s1', 'done')
@@ -506,8 +506,8 @@ describe('P9-accept-receipt-vitest: 受理回执（onSettled delivered → markI
       { payload: { kind: 'text', content: 'b' }, meta: { notifyId: NID2, parentSid: 'parent-1' } },
       { receiptAnchor: 'acceptance' },
     )
-    expect(h.claims.getClaim('parent-1', NID)?.state).toBe('injected')
-    expect(h.claims.getClaim('parent-1', NID2)?.state).toBe('injected')
+    expect(h.claims.getClaim('parent-1', NID)?.dispatched).toBe(true)
+    expect(h.claims.getClaim('parent-1', NID2)?.dispatched).toBe(true)
     expect(h.client.prompt).toHaveBeenCalledTimes(2)
   })
 })

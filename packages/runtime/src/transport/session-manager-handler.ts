@@ -10,12 +10,13 @@
  * setModel（2026-12 set_session_model 工具面：switchModel + setThinkingLevel 串联）。
  * 响应通过 sendExtensionUiResponse 回写 pi（select value 通道）。
  *
- * notify-once 桥接（设计 U3）：本 handler 是债权状态机（ClaimLedger）的受理侧——
+ * notify-once 桥接（设计 U3）：本 handler 是债权传输映射（ClaimLedger）的受理侧——
  * send/create 受理点 arm、watch 单键寻址路由（fail-closed / wait / catch-up 三分支）、
  * handleAbort 入口同步抹除、respond 前二次存在性校验；state→协议 reason 的词形映射
  * （toWatchRespondPayload）、respond 回执循环（deliverRespondTargets）与终局死亡收尾序列
  * （settleClaimsOnDeath）以导出函数形态供组合根 index.ts 共用（settle/death 路径），
- * 保证映射与收尾序列各自单点。
+ * 保证映射与收尾序列各自单点。undelivered 计数不在映射上（投递日志派生，
+ * readUndelivered 选项注入）。
  *
  * [架构备注，PR #189 review] 本 handler 承载业务编排（存在性门 / list 组装（合并/检索/
  * 分页/发起方维度计数）/ history tailTurns 截断；notify-once 导出助手 collectStderrTail /
@@ -174,11 +175,17 @@ export interface SessionManagerHandlerOptions {
    * 无变化零帧） */
   notifySessionChanged: (sessionId: string) => void
   /**
-   * 通知债权状态机（notify-once U2/U3，组合根 index.ts 构造后经 server 注入）。
+   * 通知债权传输映射（notify-once U2/U3，组合根 index.ts 构造后经 server 注入）。
    * **可选 = 停用语义**：缺席（存量测试 / 退化装配）时不 arm、willNotify 恒 false、
-   * watch 走 fail-closed 'cancelled'（旧 runtime 兼容象限的静默降级形态），undeliveredResults 恒 0。
+   * watch 走 fail-closed 'cancelled'（旧 runtime 兼容象限的静默降级形态）。
    */
   claims?: ClaimLedger
+  /**
+   * undelivered 计数读侧（message-domain L5：投递日志派生，读侧实装 = bridge
+   * countUndeliveredFromDeliveryLog，server 装配端接线；缺席 = 恒 0）。
+   * 参数 = (发起方 sessionId, 目标 sessionId?)：目标维度过滤 managed 通知。
+   */
+  readUndelivered?: (parentSessionId: string, targetSessionId?: string) => number
   /**
    * 归档服务（session-manager-archive-delete U3，组合根构造后经 server.setServices
    * optional.archive → assembleSessionManagerHandler 注入）：archive action 的执行体。
@@ -265,6 +272,12 @@ export class SessionManagerHandler {
       this.opts.sessionService.getSession(sessionId)?.sessionFilePath ??
       undefined
     )
+  }
+
+  /** undelivered 计数（message-domain L5：投递日志派生，读侧经 readUndelivered 选项注入；
+   *  缺席 = 恒 0——停用象限与退化装配口径）。 */
+  private undeliveredResults(parentSessionId: string, targetSessionId?: string): number {
+    return this.opts.readUndelivered?.(parentSessionId, targetSessionId) ?? 0
   }
 
   /**
@@ -693,7 +706,7 @@ export class SessionManagerHandler {
         // 同名双写缓存字段（IManagedSessionView.modelId；summary 本就只覆盖活跃会话，
         // getSession 同范围，值与原派生逐字一致）。
         modelId: this.opts.sessionService.getSession(sessionId)?.modelId || undefined,
-        undeliveredResults: this.opts.claims?.undeliveredCount(sessionId, parentSessionId) ?? 0,
+        undeliveredResults: this.undeliveredResults(parentSessionId, sessionId),
       }
     }
     // 内存查无 → 磁盘扫描回退（冷会话：扫描态 status，modelId 缺省）
@@ -701,7 +714,7 @@ export class SessionManagerHandler {
     if (scanned) {
       return {
         status: scanned.status,
-        undeliveredResults: this.opts.claims?.undeliveredCount(sessionId, parentSessionId) ?? 0,
+        undeliveredResults: this.undeliveredResults(parentSessionId, sessionId),
       }
     }
     return { status: 'not_found', undeliveredResults: 0 }
@@ -738,7 +751,7 @@ export class SessionManagerHandler {
       scanEntries: this.listScanEntries(),
       archiveService: this.opts.archiveService,
       listParams: params,
-      undeliveredResults: this.opts.claims?.undeliveredCountForParent(parentSessionId) ?? 0,
+      undeliveredResults: this.undeliveredResults(parentSessionId),
     })
   }
 

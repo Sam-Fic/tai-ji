@@ -79,9 +79,9 @@ interface RespondRecord {  // oe-exempt:20261027:test:
 
 
 /** 桥接测试床：真 ledger + 记录型 respond（boolean 传导恒 true = 写入成功） */
-function makeBed(now?: () => number) {
+function makeBed(_now?: () => number) {
   const ledgers: ClaimLedger[] = []
-  const ledger = createClaimLedger(now ? { now } : {})
+  const ledger = createClaimLedger()
   ledgers.push(ledger)
   const responds: RespondRecord[] = []
   const respond = (parentSid: string, watchId: string, payload: SessionManagerWatchRespondPayload): boolean => {
@@ -308,8 +308,8 @@ describe('U6_SINGLETON_REUSE 迁移：单例 delivery handle 上 envelope meta n
       { payload: { kind: 'text', content: 'one' }, meta: { notifyId: NID2, parentSid: PARENT } },
       { receiptAnchor: 'acceptance' },
     )
-    expect(ledger.getClaim(PARENT, NID2)?.state).toBe('injected') // 单例 handle 上 per-message 回执各自锚定
-    expect(ledger.getClaim(PARENT, NID)?.state).toBe('injected') // 既有记录不被串改
+    expect(ledger.getClaim(PARENT, NID2)?.dispatched).toBe(true) // 单例 handle 上 per-message 回执各自锚定
+    expect(ledger.getClaim(PARENT, NID)?.dispatched).toBe(true) // 既有记录不被串改
     expect(client.prompt).toHaveBeenCalledTimes(1)
     expect(handle).toBe(registry.getOrCreateDelivery(CHILD)) // 单例约束
   })
@@ -341,17 +341,17 @@ describe('U6_MULTI_RUN 迁移：两次 settled 两次 respond（settleSeq 批身
     expect(ledger.count()).toBe(0)
   })
 })
-// ─── TTL 清扫路径（设计 D7；handler watch describe 消费同一助手）───────────────
+// ─── 词形映射（bridge 单点；handler watch describe 消费同一助手）───────────────
 
-describe('TTL 清扫：已挂 watch 的悬挂 claim 转 orphaned → 同步 respond orphaned（防孤儿 promise）', () => {
+describe('词形映射：aborted/death/settled → 协议 reason（F3 裁定映射归 bridge）', () => {
     it('aborted → cancelled 携 sessionId（静默收尾数据源不回带不消费）', () => {
     const payload = toWatchRespondPayload({ type: 'aborted' }, CHILD)
     expect(payload).toEqual({ reason: 'cancelled', sessionId: CHILD })
   })
 
-  it('orphaned → orphaned 携 sessionId', () => {
-    const payload = toWatchRespondPayload({ type: 'orphaned' }, CHILD, { sessionFilePath: FILE })
-    expect(payload).toEqual({ reason: 'orphaned', sessionId: CHILD, sessionFilePath: FILE })
+  it('death → exited/deleted 携 sessionId 与 seq（死亡词形映射归 bridge）', () => {
+    const payload = toWatchRespondPayload({ type: 'death', cause: 'exit', deathSeq: 1, fulfills: 0 }, CHILD, { sessionFilePath: FILE })
+    expect(payload).toEqual({ reason: 'exited', sessionId: CHILD, deathSeq: 1, fulfillsN: 0, sessionFilePath: FILE })
   })
 
   it('settled meta：settleSeq/fulfillsN 直供 + outcome 三词形', () => {
