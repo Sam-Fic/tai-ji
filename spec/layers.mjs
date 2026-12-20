@@ -309,6 +309,10 @@ export const layers = [
       id: "l7-tests-and-probes",
       goal: "承接 l6-replicated-state 与 l6-tail-reader-primitives 与 l6-docs-registry-sync：测试/探针/e2e 资产更新（删旧机制测试、补新契约单测、探针与 e2e-map 同步）",
       writes: [
+        "packages/runtime/src/__tests__/probes/p-adopt.test.ts",
+        "packages/runtime/src/services/session/__tests__/delivery-replay-verdict-fail.test.ts",
+        "packages/runtime/src/services/session/session-root-bundle.test.ts",
+        "packages/runtime/src/transport/session-manager-send-queue.test.ts",
         "packages/runtime/src/__tests__/**",
         "packages/runtime/src/services/session/__tests__/**",
         "packages/runtime/src/transport/__tests__/**",
