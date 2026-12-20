@@ -260,6 +260,40 @@ export function buildAdoptedSettledEvent(
   };
 }
 
+/** 锚域字段落位（sessionFile 已知才落键——缺席 = 未知；engine / engineHandle 已知才落键）。 */
+function adoptedAnchorFields(anchor: SubagentEventFoldState["anchor"]): Partial<SubagentManifest> {
+  if (anchor === undefined) return {};
+  return {
+    ...(anchor.sessionFile !== undefined && anchor.sessionFile !== "" ? { sessionFile: anchor.sessionFile } : {}),
+    ...(anchor.engine !== undefined ? { engine: anchor.engine } : {}),
+    ...(anchor.engineHandle !== undefined ? { engineHandle: anchor.engineHandle } : {}),
+  };
+}
+
+/** [H2 W1 / D3 缺陷五 + M1] 来源身份与组身份随收编派生视图下行（identity created 事件承载，缺席不落键）。 */
+function adoptedIdentityFields(identity: NonNullable<SubagentEventFoldState["identity"]>): Partial<SubagentManifest> {
+  return {
+    ...(identity.origin === "workflow" ? { origin: "workflow" as const } : {}),
+    ...(identity.parentRunId !== undefined ? { parentRunId: identity.parentRunId } : {}),
+    ...(identity.stepIndex !== undefined ? { stepIndex: identity.stepIndex } : {}),
+    ...(identity.groupId !== undefined ? { groupId: identity.groupId } : {}),
+  };
+}
+
+/** 模型覆盖记录随收编派生视图下行（fold 承载覆盖；thinkingLevel 缺席不落子键）。 */
+function adoptedModelOverride(fold: SubagentEventFoldState): Partial<SubagentManifest> {
+  if (fold.modelOverride === undefined) return {};
+  return {
+    modelOverride: {
+      ref: fold.modelOverride.ref,
+      ...(fold.modelOverride.thinkingLevel !== undefined
+        ? { thinkingLevel: fold.modelOverride.thinkingLevel }
+        : {}),
+      setAt: fold.modelOverride.setAt,
+    },
+  };
+}
+
 /** 收编产物的 manifest 派生视图（derivedManifestRecord 同族形态——身份域取 created 事件、锚域取 fold.anchor、终局域取收编停因）。 */
 export function buildAdoptedManifestProjection(
   fold: SubagentEventFoldState,
@@ -269,7 +303,6 @@ export function buildAdoptedManifestProjection(
 ): SubagentManifest | undefined {
   const identity = fold.identity;
   if (identity === undefined) return undefined; // 坏链检查在容器侧先行（skippedNoIdentity）
-  const anchor = fold.anchor;
   return {
     id,
     mainSessionId: identity.mainSessionId || "",
@@ -282,29 +315,11 @@ export function buildAdoptedManifestProjection(
     stopReason,
     createdAt: identity.startedAt,
     completedAt: now,
-    ...(anchor?.sessionFile !== undefined && anchor.sessionFile !== "" ? { sessionFile: anchor.sessionFile } : {}),
+    ...adoptedAnchorFields(fold.anchor),
     task: identity.task,
     slug: identity.slug,
-    ...(anchor?.engine !== undefined ? { engine: anchor.engine } : {}),
-    ...(anchor?.engineHandle !== undefined ? { engineHandle: anchor.engineHandle } : {}),
-    // [H2 W1 / D3 缺陷五] 来源身份与覆盖记录随收编派生视图下行（identity created 事件承载
-    // 身份、fold 承载覆盖——收编的 workflow 成员对 run 级查询保持可见）。
-    ...(identity.origin === "workflow" ? { origin: "workflow" as const } : {}),
-    ...(identity.parentRunId !== undefined ? { parentRunId: identity.parentRunId } : {}),
-    ...(identity.stepIndex !== undefined ? { stepIndex: identity.stepIndex } : {}),
-    // [M1] 组身份随收编派生视图下行（created 事件承载，缺席不落键）。
-    ...(identity.groupId !== undefined ? { groupId: identity.groupId } : {}),
-    ...(fold.modelOverride !== undefined
-      ? {
-        modelOverride: {
-          ref: fold.modelOverride.ref,
-          ...(fold.modelOverride.thinkingLevel !== undefined
-            ? { thinkingLevel: fold.modelOverride.thinkingLevel }
-            : {}),
-          setAt: fold.modelOverride.setAt,
-        },
-      }
-      : {}),
+    ...adoptedIdentityFields(identity),
+    ...adoptedModelOverride(fold),
   };
 }
 

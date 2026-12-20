@@ -78,7 +78,7 @@ import {
   applySessionOccupancyTransition,
   userStoppedGate,
 } from './event-interpreter.js'
-import { extractExtensionCommandNames, extractSkillTemplateCommandNames, matchCommandName } from '../../infra/pi/pi-protocol.js'
+import { extractExtensionCommandNames, extractSkillTemplateCommandNames, matchCommandName, piContentText } from '../../infra/pi/pi-protocol.js'
 import type { InputDisposition } from '../../infra/pi/pi-protocol.js'
 import { classifyPromptRejection, type PromptRejectionReason } from '../../infra/pi/pi-rejection.js'
 
@@ -568,11 +568,20 @@ export interface SessionDeliveryRegistry {
 // ── 常量与纯工具 ─────────────────────────────────────────────
 
 /**
- * 裸标记提取正则（D2 身份判据）：shared message-identity 常量构造（marker 前后缀 + uuid
- * 段禁手写），认新单形态（裸 uuid）与 legacy `u-<uuid>`；其余标记文本（用户粘贴的字面
- * 标记等）不构成投递身份（B2：不进 rebuild/回执/收养分派）。捕获组 1 = 裸身份段。
+ * 内核收养条目 id 段（`m-<base36 时间戳>-<序号>`，genLocalId 唯一定义点的提取面镜像）：
+ * 收养条目（老协议调用方无 clientUuid：plugin-service / 内部调用）出站标记同为投递身份，
+ * 回执/在途回收判据必须认它——ADR-0077 消费端宽松半边，缺它则收养条目回执构造性 miss
+ * （条目滞留 delivering 永不终局）。消息域 L3 收养发号换 bare uuid 后随 genLocalId 一并退役。
  */
-const DELIVERY_MARKER_ID_RE = new RegExp(`${MESSAGE_MARKER_PREFIX}(?:u-)?(${MESSAGE_ID_UUID_SEGMENT})${MESSAGE_MARKER_SUFFIX}`, 'gi')
+const ADOPTED_ID_SEGMENT = 'm-[0-9a-z]+-[0-9a-z]+'
+
+/**
+ * 裸标记提取正则（D2 身份判据）：shared message-identity 常量构造（marker 前后缀 + uuid
+ * 段禁手写），认新单形态（裸 uuid）、legacy `u-<uuid>` 与内核收养 `m-<token>-<n>`；其余
+ * 标记文本（用户粘贴的字面标记等）不构成投递身份（B2：不进 rebuild/回执/收养分派）。
+ * 捕获组 1 = 裸身份段。
+ */
+const DELIVERY_MARKER_ID_RE = new RegExp(`${MESSAGE_MARKER_PREFIX}(?:u-)?(${MESSAGE_ID_UUID_SEGMENT}|${ADOPTED_ID_SEGMENT})${MESSAGE_MARKER_SUFFIX}`, 'gi')
 /** 协议层 clientUuid 前缀（renderer 乐观气泡 id 形态 `u-<uuid>`；裸标记取其后段）。 */
 const CLIENT_UUID_PREFIX = 'u-'
 /** 内核合批拼接分隔符（@zhushanwen/session-delivery buildBatchPayload "\n\n---\n\n"）。 */
@@ -670,20 +679,6 @@ function customDeliveryIdOf(details: unknown): string | undefined {
   const d = details as { kind?: unknown; deliveryId?: unknown }
   if (d.kind !== 'agent-cross-session-send') return undefined
   return typeof d.deliveryId === 'string' && d.deliveryId !== '' ? d.deliveryId : undefined
-}
-
-/** pi message content（parts 数组 / string）→ 纯文本（非 text part 忽略）。
- *  导出供 revoke-orchestrator 复用（transcript entry 原文查取——裸标记扫描与 reply
- *  content 构造共用同一 content 文本化口径，禁双侧手写漂移）。 */
-export function piContentText(content: unknown): string {
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  let text = ''
-  for (const part of content) {
-    const p = part as { type?: unknown; text?: unknown }
-    if (p && p.type === 'text' && typeof p.text === 'string') text += p.text
-  }
-  return text
 }
 
 /** 边沿唤醒后的复核延迟（一个 macrotask）：边沿源（pi 事件流）的各监听路径（interpreter 的

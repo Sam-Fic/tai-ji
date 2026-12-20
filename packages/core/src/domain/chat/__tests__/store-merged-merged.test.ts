@@ -2036,13 +2036,14 @@ describe("useChat", () => {
       f.dispose()
     })
 
-    it('revoked:true 整批形态 → restoreRevokedDraft 两层切条后回填（空行连接）', async () => {
+    it('revoked:true 多标记残留形态（合批已退役）→ 整条原样回填（宁合不裂，不剥任何标记）', async () => {
       const f = makeFixture()
       const batch = `第一条\n${TAG}${JOINER}第二条\n${TAG2}`
       f.chatApi.revokeMessage.mockResolvedValueOnce({ sessionId: 'sr4', revoked: true, content: batch })
       f.chatApi.getHistory.mockResolvedValueOnce({ messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 })
       await f.useChat.revokeMessage('sr4', 'entry-2')
-      expect(f.restoreDraft).toHaveBeenCalledWith('sr4', { text: '第一条\n\n第二条' })
+      // 非尾锚单标记形态（多标记 = 旧合批残留）整条原样回草稿——误剥用户字面 = 内容丢失
+      expect(f.restoreDraft).toHaveBeenCalledWith('sr4', { text: batch })
       f.dispose()
     })
 

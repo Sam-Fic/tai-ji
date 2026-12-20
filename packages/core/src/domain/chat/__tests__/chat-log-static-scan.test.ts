@@ -6,10 +6,17 @@ const root = new URL('../../../../../../', import.meta.url)
 const read = (relative: string): string => readFileSync(new URL(relative, root), 'utf8')
 
 describe('chat-log static-scan 身份不变量（filelog-retire 后）', () => {
-  it('msg-id-mapper 仅写 U1 custom entry（identity-bind 已删，无第二写入点）', () => {
-    const mapper = read('extensions/taiji/host-internals/src/msg-id-mapper.ts')
-    expect(findAppendEntryCalls(mapper, 'msg-id-mapper.ts').map((call) => call.value))
-      .toEqual(['taiji.client-msg-id'])
+  it('identity 写侧无 custom entry 写点（msg-id-mapper 已删，marker 随文本落盘单载体）', () => {
+    // msg-id-mapper 退役后（消息身份契约换源：出站文本尾附 marker，message-identity 单源），
+    // host-internals 全包只剩 system-prompt 留痕一个 appendEntry 写点——identity 不再有
+    // 第二 custom entry 写点（含 taiji.client-msg-id 在内的历史写点不得复活）。
+    const sources = [
+      read('extensions/taiji/host-internals/src/index.ts'),
+      read('extensions/taiji/host-internals/src/host-commands.ts'),
+      read('extensions/taiji/host-internals/src/marker-context-filter.ts'),
+    ]
+    expect(sources.flatMap((src) => findAppendEntryCalls(src).map((call) => call.value)))
+      .toEqual(['taiji:current-system-prompt'])
   })
 
   it('方括号、可选调用与本文件常量参数均识别为 appendEntry', () => {

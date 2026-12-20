@@ -23,12 +23,14 @@ import type { EditResendOutcome } from '../../services/session/edit-resend-orche
 describe('session-message-handler-client-uuid', () => {
 /**
  * 签发入口 clientUuid 形态校验单测（P-06-03 wave-2.5：runtime WS handler 边界 fail-closed，
- * shared isMessageClientUuid 单点谓词）。
+ * registry isDeliveryClientId 单点谓词——裸 uuid 新单形态 + legacy `u-<uuid>` 前缀只读
+ * 兼容，i 旗标容忍历史大写 hex）。
  *
  * 覆盖四入口的拒绝面与放行面：
  * - session.editAndResend：畸形 clientUuid → invalid_payload，编排零调用（树操作/受理之前）
  * - delivery.submit：畸形 clientUuid → invalid_payload，受理入口零调用
- * - message.send：畸形 clientUuid → invalid_payload；缺省（undefined）放行（可选字段）
+ * - message.send：畸形 clientUuid → invalid_payload；缺省（undefined）放行（可选字段）；
+ *   裸 uuid 新形态放行（消息身份契约换源后的产生形态）
  * - session.writeSegments：entry.clientUuid 畸形 → invalid_payload；缺省放行（sidecar 可选键）；
  *   合法 u- 形态放行（R2-08 wave-4：放行面与拒绝面同测，闭合过拒变异体）
  *
@@ -47,13 +49,14 @@ describe('session-message-handler-client-uuid', () => {
 
 const SID = 'sess-client-uuid-guard'
 const GOOD_UUID = 'u-aaaaaaa1-1111-4111-8111-111111111111'
+const GOOD_BARE_UUID = GOOD_UUID.slice(2) // 裸 uuid = 新单形态 wire 产生集
 const BAD_UUIDS = [
   '../etc/passwd',
   'u-',
-  'u-XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX', // 大写 hex 非任何产生方输出
   'u-aaaaaaa1-1111-4111-8111-1111111111', // 35 位缺段
-  'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', // 裸 uuid（session.create 幂等键空间，另一域）
   `u-${GOOD_UUID.slice(2)}-extra`, // 超长
+  'not-a-uuid',
+  'm-lz3k00-7', // 内核收养 id 形态（查找域 id，不是签发 clientUuid）
 ]
 
 interface ErrorFrame { // oe-exempt:20261201:test:测试替身数据形状（sendError 捕获帧的单文件局部形状，非架构契约）
@@ -123,6 +126,12 @@ describe('签发入口 clientUuid 形态校验（P-06-03 wave-2.5）', () => {
     expect(okHarness.errors).toHaveLength(0)
     expect(okHarness.replies).toHaveLength(1)
     expect(sendMessage).toHaveBeenCalledWith(SID, 'E', undefined, undefined)
+    // 裸 uuid（新单形态）放行：消息身份契约换源后的 wire 产生集（messageId 即 clientUuid）
+    const bareHarness = makeHandler({ sendMessage })
+    await call(bareHarness.handler, { type: 'message.send', id: 'm3', payload: { sessionId: SID, content: 'E', clientUuid: GOOD_BARE_UUID } } as unknown as ClientMessage)
+    expect(bareHarness.errors).toHaveLength(0)
+    expect(bareHarness.replies).toHaveLength(1)
+    expect(sendMessage).toHaveBeenCalledWith(SID, 'E', undefined, GOOD_BARE_UUID)
   })
 
   it('session.writeSegments：entry.clientUuid 畸形 → invalid_payload；缺省键放行；合法 u- 形态放行', async () => {

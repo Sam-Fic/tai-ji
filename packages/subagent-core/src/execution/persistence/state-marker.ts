@@ -308,23 +308,33 @@ export function readBinding(sessionFile: string): RecordBinding | undefined {
  * 旧 `epoch` 键按 Batch C-5 裁决**读侧忽略**（不映射，存量 binding 归世代 0）。
  * 写侧只写新键，磁盘旧 binding 零改写。
  */
+/** 旧键 → 新键映射表（Batch B 读侧兼容词表唯一登记处；写侧只写新键）。 */
+const LEGACY_BINDING_KEY_ALIASES: ReadonlyArray<readonly [newKey: string, legacyKey: string]> = [
+  ["subagentId", "recordId"],
+  ["mainSessionId", "rootSessionId"],
+  ["parentSubagentId", "parentRecordId"],
+  ["turn", "round"],
+  ["lastAbandonedTurn", "lastAbandonedRound"],
+];
+
 function normalizeLegacyBindingKeys(raw: Record<string, unknown>): Record<string, unknown> {
   const { recordId, rootSessionId, parentRecordId, round, epoch: _epoch, lastAbandonedRound, ...rest } = raw;
   void _epoch;
-  if (
-    recordId === undefined && rootSessionId === undefined && parentRecordId === undefined &&
-    round === undefined && lastAbandonedRound === undefined
-  ) {
-    return rest;
-  }
-  return {
-    ...rest,
-    ...(rest.subagentId === undefined && recordId !== undefined ? { subagentId: recordId } : {}),
-    ...(rest.mainSessionId === undefined && rootSessionId !== undefined ? { mainSessionId: rootSessionId } : {}),
-    ...(rest.parentSubagentId === undefined && parentRecordId !== undefined ? { parentSubagentId: parentRecordId } : {}),
-    ...(rest.turn === undefined && round !== undefined ? { turn: round } : {}),
-    ...(rest.lastAbandonedTurn === undefined && lastAbandonedRound !== undefined ? { lastAbandonedTurn: lastAbandonedRound } : {}),
+  const legacyValues: Record<string, unknown> = {
+    recordId,
+    rootSessionId,
+    parentRecordId,
+    round,
+    lastAbandonedRound,
   };
+  const hasLegacy = Object.values(legacyValues).some((v) => v !== undefined);
+  if (!hasLegacy) return rest;
+  const adopted: Record<string, unknown> = {};
+  for (const [newKey, legacyKey] of LEGACY_BINDING_KEY_ALIASES) {
+    const legacyValue = legacyValues[legacyKey];
+    if (rest[newKey] === undefined && legacyValue !== undefined) adopted[newKey] = legacyValue;
+  }
+  return { ...rest, ...adopted };
 }
 
 /**

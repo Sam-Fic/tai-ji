@@ -7,8 +7,16 @@
  */
 import { describe, it, expect } from 'vitest'
 import { issueMessageClientUuid } from '../message-client-uuid'
-import { isMessageClientUuid } from '@taiji/shared'
+import { MESSAGE_ID_UUID_SEGMENT } from '@taiji/shared'
 import { createChatStore } from '../store'
+
+/** `u-<uuid>` 形态判定（与发号器 issueMessageClientUuid 构成产生集 = 判定集对账）：
+ *  shared 谓词已随消息身份契约换源退役（message-identity isMessageId 只认裸 uuid），
+ *  协议层 clientUuid 仍是 `u-<uuid>` 词形——L4 协议 messageId 换源前，判定面在本测试内
+ *  与发号器同文件对账（uuid 段仍取 shared 单源常量构造，禁手写模式段）。 */
+const CLIENT_UUID_RE = new RegExp(`^u-${MESSAGE_ID_UUID_SEGMENT}$`)
+const isMessageClientUuid = (value: unknown): value is string =>
+  typeof value === 'string' && CLIENT_UUID_RE.test(value)
 
 describe('issueMessageClientUuid ↔ isMessageClientUuid 对账（产生集 = 判定集）', () => {
   it('连续 N 次签发恒过谓词（wire 三签发入口同谓词 fail-closed，发号器输出必收）', () => {

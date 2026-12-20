@@ -272,7 +272,7 @@ describe('submit clientUuid 契约 fail-closed（UDS-R1 第二复活路径回归
     // → splitComposed 退化为无 id 段 → 撤销后持有释放边照投。fail-closed 在受理门前拦截。
     expect(() =>
       h.registry.submit('s1', { content: '撤销探针', clientUuid: 'u-1a0000r1-0000-4000-8000-000000000001' }),
-    ).toThrowError(/isMessageClientUuid/)
+    ).toThrowError(/isDeliveryClientId/)
     // 无运行时残留（零副作用）：无 prompt、无在册条目、后续合法提交不受影响
     expect(h.promptCalls).toHaveLength(0)
     expect(h.registry.entries('s1')?.active ?? []).toHaveLength(0)
@@ -310,17 +310,18 @@ describe('u2 两阶段回执接线（D2）', () => {
     expect(full.tombstones[0]).toMatchObject({ id, state: 'delivered' })
   })
 
-  it('带回填锚（u- 形态）出站文本：message_end 落盘投影命中 → delivered（input hook 剥锚，队列不滞留）', async () => {
+  it('正文内嵌 legacy u- 锚 + 出站尾附标记：落盘 = 出站原样（专用 input hook 已删）→ message_end 命中 → delivered', async () => {
     const h = makeHarness()
-    const id = 'u-77777777-7777-4777-8777-777777777777'
-    const anchor = `<!--taiji:msg:${id}-->`
-    h.registry.submit('s1', { content: `看图\n${anchor}`, clientUuid: id })
+    const bare = '77777777-7777-4777-8777-777777777777'
+    const id = `u-${bare}`
+    const legacyAnchor = `<!--taiji:msg:u-${bare}-->`
+    h.registry.submit('s1', { content: `看图\n${legacyAnchor}`, clientUuid: id })
     await h.flush()
     const outbound = h.promptCalls[0]![0] as string
-    expect(outbound).toContain(anchor)
-    // pi input hook 落盘形态：剥离 u- 回填锚 + trimEnd（msg-id-mapper TAG_STRIP）
-    const persisted = outbound.replace(/<!--taiji:msg:u-[0-9a-fA-F-]{36}-->/g, '').trimEnd()
-    h.userMessageEnd(persisted)
+    expect(outbound).toContain(legacyAnchor)
+    // msg-id-mapper 退役后无任何 hook 改写提交文本：标记（正文内嵌 legacy 锚 + 尾附真标记）
+    // 全程存活进 transcript，message_end 回执对出站原样命中
+    h.userMessageEnd(outbound)
     const full = h.registry.entries('s1')!
     expect(full.active).toHaveLength(0)
     expect(full.tombstones[0]).toMatchObject({ id, state: 'delivered' })
@@ -1501,18 +1502,19 @@ describe('publishSkillNotices clientUuid 标记提取', () => {
     const { published, bus } = makePublishBus()
     const sentText = `正文 <!--taiji:msg:u-${PASTED_UUID}-->\n<!--taiji:msg:${PUBLISH_AUTH_UUID}-->`
     publishSkillNotices(bus, 's1', sentText, PUBLISH_NOTICES)
+    // 气泡锚 = 末个标记的裸 messageId（extractMessageId 认 legacy u- 前缀并剥前缀归一）
     expect(liveAndRecordClientUuids(published)).toEqual({
-      live: `u-${PUBLISH_AUTH_UUID}`,
-      record: `u-${PUBLISH_AUTH_UUID}`,
+      live: PUBLISH_AUTH_UUID,
+      record: PUBLISH_AUTH_UUID,
     })
   })
 
-  it('仅权威标记时与原口径一致（裸 uuid 归一为 u-<uuid>）', () => {
+  it('仅权威标记时与原口径一致（气泡锚 = 裸 messageId）', () => {
     const { published, bus } = makePublishBus()
     publishSkillNotices(bus, 's1', `正文\n<!--taiji:msg:${PUBLISH_AUTH_UUID}-->`, PUBLISH_NOTICES)
     expect(liveAndRecordClientUuids(published)).toEqual({
-      live: `u-${PUBLISH_AUTH_UUID}`,
-      record: `u-${PUBLISH_AUTH_UUID}`,
+      live: PUBLISH_AUTH_UUID,
+      record: PUBLISH_AUTH_UUID,
     })
   })
 

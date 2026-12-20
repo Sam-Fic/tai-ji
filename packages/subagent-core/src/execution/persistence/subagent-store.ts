@@ -255,6 +255,35 @@ export type RecordStorePi = {
  * @experimental execution 运行时面（设计 docs/design/subagent-core-sink-design.md（已删，git 可追溯） §3.3 D6）：
  * 一个 minor 周期内允许签名微调，稳定后转常规 semver 承诺。
  */
+/**
+ * 事件目录扫描（best-effort）：目录项逐个折叠取锚字段（sessionFile → 子代理 id）并入
+ * byFile。容错口径与重建链同向——目录不可读 / 文件名非法（subagentEventsPath 的 id
+ * 白名单）/ 折叠内部异常一律跳过该条，不得让一个坏名把整回合扫描炸掉；无 `.events`
+ * 后缀的目录项直接忽略。 */
+function scanEventAnchorsInto(
+  dir: string,
+  face: SubagentEventsWriteFace,
+  byFile: Map<string, string>,
+): void {
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return; // 目录不可读：保留上一次装载（或空），本回合折叠腿空转 → 退 binding
+  }
+  for (const name of names) {
+    if (!name.endsWith(SUBAGENT_EVENTS_SUFFIX)) continue;
+    const id = name.slice(0, -SUBAGENT_EVENTS_SUFFIX.length);
+    let sessionFile: string | undefined;
+    try {
+      sessionFile = face.foldOf(id).anchor?.sessionFile;
+    } catch {
+      continue; // 非法文件名 / 折叠内部异常：跳过该条
+    }
+    if (sessionFile !== undefined && sessionFile !== "") byFile.set(sessionFile, id);
+  }
+}
+
 export class SubagentStore {
   private readonly records = new Map<string, SubagentState>();
   private readonly listeners = new Set<ChangeListener>();
@@ -2140,26 +2169,13 @@ export class SubagentStore {
     const dirMtimeMs = statStamp(dir)?.mtimeMs ?? null;
     if (dirMtimeMs === null) return;
     if (this.fileToSubagentId !== null && this.fileToSubagentId.dirMtimeMs === dirMtimeMs) return;
+    // 增量合并语义：保留内存已有映射（同进程锚回填的增量事实——[bound 事件退役] 晚知锚
+    // 到回合落定才进事件流，本窗口内新建 manifest 会改 recordsDir mtime 触发重载，不保留
+    // 则同进程反查会丢）。
     const byFile = this.fileToSubagentId === null
       ? new Map<string, string>()
       : new Map<string, string>(this.fileToSubagentId.byFile);
-    let names: string[];
-    try {
-      names = fs.readdirSync(dir);
-    } catch {
-      return; // 目录不可读：保留上一次装载（或空），本回合折叠腿空转 → 退 binding
-    }
-    for (const name of names) {
-      if (!name.endsWith(SUBAGENT_EVENTS_SUFFIX)) continue;
-      const id = name.slice(0, -SUBAGENT_EVENTS_SUFFIX.length);
-      let sessionFile: string | undefined;
-      try {
-        sessionFile = this.eventStreamFace.foldOf(id).anchor?.sessionFile;
-      } catch {
-        continue; // 非法文件名（subagentEventsPath 的 id 白名单）/ 折叠内部异常：跳过该条
-      }
-      if (sessionFile !== undefined && sessionFile !== "") byFile.set(sessionFile, id);
-    }
+    scanEventAnchorsInto(dir, this.eventStreamFace, byFile);
     this.fileToSubagentId = { dirMtimeMs, byFile };
   }
 

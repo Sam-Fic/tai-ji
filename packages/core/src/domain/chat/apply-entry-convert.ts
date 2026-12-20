@@ -26,7 +26,8 @@ import {
   findSkillDataBlockRange,
   formatTurnErrorPresentation,
   HANDOFF_PROMPT_TEMPLATE,
-  MSG_ID_TAG_BARE_RE,
+  MESSAGE_MARKER_PREFIX,
+  MESSAGE_MARKER_SUFFIX,
   parseSkillMarkers,
   parseSkillsFallbackBlocks,
   textToSegments,
@@ -37,27 +38,26 @@ import { deriveToolResultOutputs, isLooseRecord, isPlainRecord, parseDiffStat } 
 /**
  * [簇 A2] defer 队列 flush 投递确认标记正则（submitQueuedEntry 附加的形态）。
  *
- * 裸 uuid v4 形态（entry.id = crypto.randomUUID()，无 u- 前缀）——与 u- 前缀的 clientUuid
- * 标记（submitSegments / host-internals msg-id-mapper 模块 TAG_MATCH 族，`u-[0-9a-fA-F-]{36}`）id 空间互斥：
- * uuid 字符集不含字母 u，本正则结构上不可能命中 u- 标记（反之 TAG_MATCH 也不命中裸标记
- * ——msg-id-mapper 模块 input hook 不剥裸标记，标记经 pi prompt / steer 通路全程存活、落盘与
- * 回流文本携带标记——已锚定 PS-26 + 探针 pi-semantics-defer-marker-survival：prompt()
- * input hook 是 pi 唯一文本 transform 面且 steer 通路零 hook，回流文本携带 →
- * user-delivery ①a 按 id 确认出队）。全文搜索（标记在 skill 展开块拼接 /
- * BeforeSend hook 改写后可能不在文本尾）。
+ * 投递标记形态契约（message-identity 单源）：runtime 出站尾附单形态
+ * ` <!--taiji:msg:<messageId>-->`，marker 随文本落盘全程存活（原 msg-id-mapper input
+ * hook 剥离面已随消息域重构退役，LLM 视野过滤归 host-internals marker-context-filter）。
+ * 标记体取宽松 `[^>]*`（ADR-0077 剥除宽松授权：显示面必须超集于产生面——legacy
+ * `u-<uuid>` 前缀、旧 `m-` 收养与残缺历史形态一并剥净，识别面遗漏 = 标记字面漏进
+ * 对话流）。全文搜索（标记在 skill 展开块拼接 / hook 改写后可能不在文本尾）。
  *
  * 消费方（两处显示剥除，一律走下方全局派生形态 DEFER_FLUSH_MARKER_RE_GLOBAL，禁复制
  * 字面量）：① convertMessageBody user 派生视图剥标记（下方，live 帧 / reload 重放同点——
  * 显示层不暴露实现标记，剥后派生文本 = 投递原文 = confirmDelivery overlay 文本，同一条
  * 消息的两侧视图同源同值）；② effects/user-delivery 纯文本降级分支的整帧剥标记入流。
  *
- * [MF-1-11 → msg-pipeline-debloat D5-1] 正则本体 = @taiji/shared 的
- * MSG_ID_TAG_BARE_RE 单份常量（uuid 段经 MSG_ID_UUID_SEGMENT 单点构造，捕获组 1 = 裸
- * uuid）；runtime entry-tree-builder 同 import 该常量，无双侧派生器与同步纪律。
+ * [MF-1-11] 字面量单源 = @taiji/shared message-identity 的 MESSAGE_MARKER_PREFIX /
+ * MESSAGE_MARKER_SUFFIX 常量（全仓禁止手写 `<!--taiji:msg:` 字面，独立发布的 pi
+ * extension 经窄镜像常量同步）；uuid 模式段禁手写的 SSOT 约束由 stripMarkers 宽松体
+ * 结构性满足（本正则不解析身份段，身份提取归 extractMessageId 单点）。
  */
 export const DEFER_FLUSH_MARKER_RE_GLOBAL = new RegExp(
-  MSG_ID_TAG_BARE_RE.source,
-  `${MSG_ID_TAG_BARE_RE.flags}g`,
+  `${MESSAGE_MARKER_PREFIX}[^>]*${MESSAGE_MARKER_SUFFIX}`,
+  'g',
 )
 
 // ── user 消息 skill 标记反解析（D7 兜底通道，三链路共用 SSOT；R4 升级三形态）────────

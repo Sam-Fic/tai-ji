@@ -56,7 +56,6 @@ import { FileChangesEmissionState } from './event-interpreter-file-changes.js'
 import { BlockTextTracker } from './event-interpreter-block-tracker.js'
 // [chat-log T-b2] message.turn_complete 记录帧构造单点（agent_end 翻译点双发的记录侧）
 import { buildTurnCompleteFrame } from './event-interpreter-turn-complete.js'
-import { piContentText } from './session-delivery-registry.js'
 
 import { toErrorMessage } from '../../utils/errors.js'
 // [fix-chat-flow-stuck A-6] occupancy 转移边沿 → runtime-checkpoint 占用快照搭车刷新（best-effort 旁路）
@@ -82,7 +81,7 @@ import type {
 } from './types.js'
 // pi 事件名经常量表具名出口引用（pi1-disposition-chat-flow U3⑦，D5⑥ 字面量单点化——
 // onPiEvent 派发载荷 / hook 变体判别的字符串完整值 = 扫描词表词，字面量直写即违规）
-import { PI_EVENT } from '../../infra/pi/pi-protocol.js'
+import { PI_EVENT, piContentText } from '../../infra/pi/pi-protocol.js'
 
 /**
  * [thinking-time-fix F1/E4] 出站时间戳盖章帧词表（协议契约见 @taiji/shared

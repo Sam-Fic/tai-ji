@@ -192,7 +192,11 @@ export class RevokeOrchestrator {
     }
 
     // ── ③ 定位目标 entryId ─────────────────────────────────────────────────────
-    const located = locateTarget(before, targetId)
+    // [身份换源 mid-state] wire targetId 兼容 legacy `u-<uuid>` 词形（renderer 乐观气泡 id）：
+    // locateTarget 锚定面只认裸 uuid messageId（isMessageId），u- 前缀在此剥除后进定位；
+    // 非 uuid 形态（pi entryId 直用）不受影响。L4 协议 messageId 换源后随 wire 词形一并退役。
+    const locateId = targetId.startsWith('u-') ? targetId.slice(2) : targetId
+    const located = locateTarget(before, locateId)
     if (!located) return { sessionId, revoked: false, error: 'no-mapping' }
 
     // ── 派生态失效时序（不在信令前触发——后置到⑤ 校验通过后的失效点）──────────────

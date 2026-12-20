@@ -20,7 +20,7 @@
  * 双清理点 + 测试 reset 钩子按 ADR-0049 分区纪律对齐。登记条目 = 登记表主表 #6
  * （deliveryEntriesBySession 声明处 @data-owner #6）。
  */
-import { textToSegments, MSG_ID_TAG_RE } from '@taiji/shared'
+import { textToSegments, MESSAGE_MARKER_PREFIX, MESSAGE_MARKER_SUFFIX, MESSAGE_ID_UUID_SEGMENT } from '@taiji/shared'
 import type { PiMessageEntry, Segment } from '@taiji/shared'
 import type { MessageEffectContext } from '../effect-types'
 import type { DeliveryFrameEntry } from '../api-port'
@@ -30,20 +30,33 @@ import { isDevMode } from '../../../platform/dev-mode'
 import { createKeyedShallowMap } from '../../../foundation/keyed-shallow-map'
 
 /**
- * [u3b 契约桥] 回执标记提取：SSOT = @taiji/shared 的 MSG_ID_TAG_RE（投递身份标记正则，
- * 双形态 `u-<uuid>` / 裸 `<uuid>`，捕获组 2 = 裸 uuid——本文件原手写体已收敛进该 SSOT，
- * 与 runtime skill-notice-publisher 同源）。只服务送达回执匹配；与显示剥标记
- * DEFER_FLUSH_MARKER_RE_GLOBAL 职责分离（其字符集结构性排除 u- 前缀，显示层只需裸形态），不改 SSOT。
+ * [u3b 契约桥] 回执标记提取：字面量单源 = @taiji/shared message-identity 常量
+ * （MESSAGE_MARKER_PREFIX/SUFFIX + MESSAGE_ID_UUID_SEGMENT，全仓禁手写 `<!--taiji:msg:`），
+ * 本文件原手写体已随消息域重构收敛至此。只服务送达回执匹配；与显示剥标记
+ * DEFER_FLUSH_MARKER_RE_GLOBAL 职责分离（身份段严格解析 vs 宽松剥除，同一条
+ * message-identity 契约的两个消费面）。
  */
 
 /**
- * [R2-b04-2] 回执匹配用全局形态（由 shared SSOT 派生，不复制模式文本）：matchAll 取文本内
- * **全部**标记逐一消费（[dmg-r1-5] 整批口径，对齐 runtime confirmByMessageEnd 的全量提取
- * ——splitComposed 放弃拆分时一帧携带多条目标记，只取尾标记会让其余条目 morph 段等不到
- * 消费，live 对话流缺已提交消息）。防误配由「命中未 delivered 派生视图条目才
- * 消费」判定承接：用户正文自带（粘贴）标记不命中派生视图即跳过，误配无消费方。
+ * 内核收养条目 id 段（`m-<base36 时间戳>-<序号>`）：定义点 = runtime
+ * session-delivery-registry genLocalId（消息域 L4 协议 messageId 换源前仍产生）。
+ * 回执匹配必须继续认收养形态——ADR-0077 消费端宽松半边（缺收养段 = 外部 message.send
+ * 无 clientUuid 提交的回执标记在消费端构造性 miss，观看端 live 无人入流）。
  */
-const MSG_ID_TAG_RE_GLOBAL = new RegExp(MSG_ID_TAG_RE.source, `${MSG_ID_TAG_RE.flags}g`)
+const ADOPTED_ID_SEGMENT = 'm-[0-9a-z]+-[0-9a-z]+'
+
+/**
+ * [R2-b04-2] 回执匹配用全局形态（由 message-identity 常量派生，不复制模式文本）：matchAll
+ * 取文本内**全部**标记逐一消费（[dmg-r1-5] 整批口径）。捕获组 1 = 可选 `u-` 前缀、
+ * 组 2 = 裸身份段（uuid 或内核收养 `m-` 形态）；i 旗标 + 消费端统一 lower 归一。
+ * 防误配由「命中未 delivered 派生视图条目才消费」判定承接：用户正文自带（粘贴）标记
+ * 不命中派生视图即跳过，误配无消费方。
+ */
+const RECEIPT_MARKER_RE = new RegExp(
+  `${MESSAGE_MARKER_PREFIX}(u-)?(${MESSAGE_ID_UUID_SEGMENT}|${ADOPTED_ID_SEGMENT})${MESSAGE_MARKER_SUFFIX}`,
+  'i',
+)
+const MSG_ID_TAG_RE_GLOBAL = new RegExp(RECEIPT_MARKER_RE.source, `${RECEIPT_MARKER_RE.flags}g`)
 
 // ── session.delivery 帧派生视图（D7 队列区单一数据源）──────────────────────────────
 
@@ -183,7 +196,7 @@ function extractUserContentText(entry: PiMessageEntry): string {
 }
 
 /**
- * 帧文本是否携带内核投递标记（双形态 u-<uuid> / 裸 <uuid>，SSOT = MSG_ID_TAG_RE）。
+ * 帧文本是否携带内核投递标记（裸 uuid / legacy u- / 收养 m- 三形态，契约桥见上方 RECEIPT_MARKER_RE）。
  *
  * 消费方 = registry 的 ③ 外来直发判定：带标记帧属送达回执通道管辖（① 已消费，或
  * 「迟到重复回执」形态——派生视图已 delivered + 记账已归零；管辖形态的去重与显示承接
@@ -341,7 +354,7 @@ export function confirmKernelDeliveryOnMessageEnd(
   if (!text) return false
   const markers = [...text.matchAll(MSG_ID_TAG_RE_GLOBAL)]
   if (markers.length === 0) return false
-  // 双形态匹配（契约桥见 MSG_ID_TAG_RE 注释）：裸 uuid（期望形态）/ u-<uuid> 原文。
+  // 多形态匹配（契约桥见 RECEIPT_MARKER_RE 注释）：裸 uuid（新单形态）/ legacy u- 前缀 / 收养 m- 形态。
   // 同帧重复标记按已消费集合拒重（consumeDeliveryReceipt 出新对象不 mutate，局部 entries
   // 引用的 state 判定不随消费更新，由 consumedIds 兜住同 id 双扣）。
   const entries = deliveryEntriesBySession.get(sid) ?? []

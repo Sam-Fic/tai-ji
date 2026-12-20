@@ -17,7 +17,7 @@
 import { isMessageId, markerLiteral } from '@taiji/shared'
 import type { IPiEngine } from '../ports/pi-engine.js'
 import type { IManagedSessionView } from './types.js'
-import { piContentText } from './session-delivery-registry.js'
+import { piContentText } from '../../infra/pi/pi-protocol.js'
 
 /** get_entries entry 的域内宽形态（wire 是 unknown——逐字段检查后使用，与 registry 的 readTranscriptUserTexts 同款防御口径）。数据形状 type alias（非可实现契约接口）。[P-07-5 wave-1] 全仓零外部引用，不导出。 */
 type RawTreeEntry = {

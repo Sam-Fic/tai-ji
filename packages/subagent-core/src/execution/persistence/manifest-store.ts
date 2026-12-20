@@ -170,21 +170,27 @@ const VALID_MANIFEST_STATUSES: ReadonlySet<string> = new Set([
   "failed",     // 向后兼容旧 manifest 数据
 ]);
 
+/** 字符串字段读取（[Batch A 兼容读]）：新键优先，缺席回退旧 manifest 键名（磁盘旧文件
+ * 零改写，写侧只写新键）。两键均非 string → undefined（调用方按必填/可选分派）。 */
+function stringFieldOf(v: Record<string, unknown>, key: string, legacyKey: string): string | undefined {
+  const direct = v[key];
+  if (typeof direct === "string") return direct;
+  const legacy = v[legacyKey];
+  return typeof legacy === "string" ? legacy : undefined;
+}
+
 /**
  * 校验并归一 JSON.parse 产物为 SubagentManifest。
  * 关键字段类型检查——不合法返回 null，调用方据此过滤（防损坏/陈旧文件污染派生视图）。
- * [Batch A 兼容读] 旧 manifest 键名 rootSessionId / parentRecordId 归一为
- * mainSessionId / parentSubagentId（写侧只写新键，磁盘旧文件零改写）。
+ * [Batch A 兼容读] 旧 manifest 键名 rootSessionId / parentRecordId / agentName 归一为
+ * mainSessionId / parentSubagentId / agent（写侧只写新键，磁盘旧文件零改写）。
  */
 function parseManifest(value: unknown): SubagentManifest | null {
   if (typeof value !== "object" || value === null) return null;
   const v = value as Record<string, unknown>;
-  const mainSessionId = typeof v.mainSessionId === "string"
-    ? v.mainSessionId
-    : typeof v.rootSessionId === "string" ? v.rootSessionId : undefined;
-  const agent = typeof v.agent === "string"
-    ? v.agent
-    : typeof v.agentName === "string" ? v.agentName : undefined;
+  const mainSessionId = stringFieldOf(v, "mainSessionId", "rootSessionId");
+  const agent = stringFieldOf(v, "agent", "agentName");
+  const parentSubagentId = stringFieldOf(v, "parentSubagentId", "parentRecordId");
   if (
     typeof v.id !== "string" ||
     mainSessionId === undefined ||
@@ -195,9 +201,6 @@ function parseManifest(value: unknown): SubagentManifest | null {
   ) {
     return null;
   }
-  const parentSubagentId = typeof v.parentSubagentId === "string"
-    ? v.parentSubagentId
-    : typeof v.parentRecordId === "string" ? v.parentRecordId : undefined;
   const { rootSessionId: _root, parentRecordId: _parent, agent: _agentName, ...rest } = v;
   void _root;
   void _parent;

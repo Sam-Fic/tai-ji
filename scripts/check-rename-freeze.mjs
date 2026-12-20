@@ -168,7 +168,10 @@ const FROZEN_ITEMS = [
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*mainSessionId:/m },
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*parentSubagentId\?:/m },
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*agent:/m },
-      { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", contains: "typeof v.agentName === \"string\" ? v.agentName : undefined" },
+      // 锚点随承载形态演化更新（metrics-gate 复杂度收敛批）：agentName 旧键归一读由
+      // parseManifest 内联三元迁至 stringFieldOf(v, key, legacyKey) 单点，旧键字面仍在
+      // legacyKey 参数位——「名字不得变」语义不变，锚点跟随承载位。
+      { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", contains: 'stringFieldOf(v, "agent", "agentName")' },
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*status: "running" \| "closed" \| "cancelled";/m },
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*executionStatus\?:/m },
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*engine\?:/m },
@@ -317,8 +320,11 @@ const FROZEN_ITEMS = [
       // 磁盘键位）+ idle/settled 事件的 round 值域（subagent-events）。锚点更新不改变
       // 「名字不得变」语义，冻结对象自始至终是磁盘键。
       { file: "packages/subagent-core/src/execution/persistence/state-marker.ts", pattern: /^\s*turn\?:/m },
-      // [Batch B/C] 旧键 round/epoch 读侧归一/忽略锚（normalizeLegacyBindingKeys）
-      { file: "packages/subagent-core/src/execution/persistence/state-marker.ts", contains: "rest.turn === undefined && round !== undefined ? { turn: round } : {}" },
+      // [Batch B/C] 旧键 round/epoch 读侧归一/忽略锚（normalizeLegacyBindingKeys）。
+      // 锚点随承载形态演化更新（metrics-gate 复杂度收敛批）：五键归一读由内联展开迁至
+      // LEGACY_BINDING_KEY_ALIASES 映射表，round 旧键字面仍在表行 legacyKey 位——
+      // 「名字不得变」语义不变，锚点跟随承载位。
+      { file: "packages/subagent-core/src/execution/persistence/state-marker.ts", contains: '["turn", "round"],' },
       { file: "packages/subagent-core/src/execution/domain/subagent-model.ts", pattern: /^\s*patchFile\?:/m },
       { file: "packages/subagent-core/src/execution/domain/subagent-model.ts", pattern: /^\s*worktreeHandle\?:/m },
       { file: "packages/subagent-core/src/execution/domain/subagent-model.ts", contains: "已删除字段] chatMode" },

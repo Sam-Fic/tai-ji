@@ -108,6 +108,60 @@ export interface RecordAccessDeps {
  * 字段所有权（r0-inventory 清单①）：#30 coldLookupDeps（唯一消费方 getRecordForAction
  * 冷查分支）。壳零感知其余内部态。
  */
+/** [G3 fail-fast] 组只对 tool 来源开放：workflow 成员同时收到 originFields 与 groupId
+ * 即 throw（双收 = 契约违反，零子代理副作用）。依据：嵌套结构性不可能（子进程无派发
+ * 工具），有派发权的恒为顶层 tool 来源；workflow 域成员不进组（结果由脚本返回值承载，
+ * 静默漏斗语义不同族）。 */
+function assertGroupOriginInvariant(
+  originFields: { origin: "workflow" } | undefined,
+  groupId: string | undefined,
+): void {
+  if (originFields !== undefined && groupId !== undefined) {
+    throw new Error(
+      "G3 invariant violation: group is only available for tool-origin dispatch — " +
+        "workflow members cannot carry a groupId. Dispatch the group member via the tool surface instead.",
+    );
+  }
+}
+
+/** [H2 W2] 来源身份在对象构造点落位（origin/parentRunId 为 readonly，创建期一次性写入
+ * ——与 createSubagentState 的 identity 语义同款「创建时确定，不可变」）；[W0 / D1]
+ * stepIndex 同族落位（readonly 身份域；undefined 自然缺省）。 */
+function buildOriginStampedRecord(
+  base: SubagentState,
+  originFields: { origin: "workflow"; parentRunId: string; stepIndex?: number } | undefined,
+): SubagentState {
+  return originFields !== undefined
+    ? {
+      ...base,
+      origin: originFields.origin,
+      parentRunId: originFields.parentRunId,
+      stepIndex: originFields.stepIndex,
+    }
+    : base;
+}
+
+/** [sessionFile 发起即已知] pi 引擎的 session 文件绝对路径在创建时由宿主生成并写入子代理
+ * （<sessionsDir>/<subagentId>.jsonl）：派发时经协议 ctx.sessionFile 送达 pi 引擎组装
+ * `--session <path>`，运行中读取历史 / 抽屉打开不依赖回合末 outcome.sessionFile 回填。
+ * zcode 等非 pi 引擎不生成（其锚 = engineHandle.sessionRef，由回合末 handle 回填）。
+ * [fork 豁免] fork 派发（fork:true 主 session 继承 / forkFromSessionFile 显式源）不预写：
+ * pi 1.8.0 dist/main.js 的 fork 分支先 return，--session 被忽略，实际落盘路径 = pi 自派生
+ * （forkFrom 写 <ts>_<newSessionId>.jsonl）——预写路径 pi 永不写，回合中投影会指向不存在
+ * 文件。fork 派发回到旧行为：锚由回合末 outcome.sessionFile 回填既有链路兜底（identity
+ * tracker header/get_state 派生 → collectOutcome → run 应答回填）；undefined 时 wire ctx
+ * 省略该字段，spawn argv 自然只含 --fork 不含 --session。 */
+function piSessionFileAnchor(
+  opts: ExecuteOptions,
+  id: string,
+  mainSessionId: string | null,
+): string | undefined {
+  const isPiEngine = opts.engine === undefined || opts.engine === "pi";
+  const isForkDispatch = opts.fork === true || opts.forkFromSessionFile !== undefined;
+  if (!isPiEngine || isForkDispatch || mainSessionId === null || mainSessionId === "") return undefined;
+  return join(getSubagentSessionDir(mainSessionId), `${id}.jsonl`);
+}
+
 export class SubagentAccess {
   private readonly deps: RecordAccessDeps;
 
@@ -298,17 +352,7 @@ export class SubagentAccess {
     const id = `sa-${crypto.randomUUID()}`;
     const controller = new AbortController();
 
-    // [G3 fail-fast，subagent-domain-redesign §5.1/§6.1 M2] 组只对 tool 来源开放：
-    // workflow 成员同时收到 originFields 与 groupId 即 throw（双收 = 契约违反，
-    // 零子代理副作用）。依据：嵌套结构性不可能（子进程无派发工具），有派发权的
-    // 恒为顶层 tool 来源；workflow 域成员不进组（结果由脚本返回值承载，静默漏斗
-    // 语义不同族）。
-    if (originFields !== undefined && groupId !== undefined) {
-      throw new Error(
-        "G3 invariant violation: group is only available for tool-origin dispatch — " +
-          "workflow members cannot carry a groupId. Dispatch the group member via the tool surface instead.",
-      );
-    }
+    assertGroupOriginInvariant(originFields, groupId);
 
     // 从 async 调用链读父执行上下文：主 session 链上无 store → 顶层子代理；
     // B run() 期间包了嵌套上下文，B 内创建 C 时读到 B → C.parentSubagentId=B.id, C.depth=B.depth+1。
@@ -356,33 +400,18 @@ export class SubagentAccess {
     // [H2 W2] 来源身份在对象构造点落位（origin/parentRunId 为 readonly，创建期一次性
     // 写入——与 createSubagentState 的 identity 语义同款「创建时确定，不可变」）。
     // [W0 / D1] stepIndex 同族落位（readonly 身份域；undefined 自然缺省）。
-    const record: SubagentState =
-      originFields !== undefined
-        ? {
-          ...base,
-          origin: originFields.origin,
-          parentRunId: originFields.parentRunId,
-          stepIndex: originFields.stepIndex,
-        }
-        : base;
+    const record: SubagentState = buildOriginStampedRecord(base, originFields);
 
     // [sessionFile 发起即已知] pi 引擎的 session 文件绝对路径在创建时由宿主生成并
     // 写入子代理（<sessionsDir>/<subagentId>.jsonl）：派发时经协议 ctx.sessionFile 送达
     // pi 引擎组装 `--session <path>`（路径不存在时 pi 新建并保留显式路径），运行中
     // 读取历史 / 抽屉打开不再依赖回合末 outcome.sessionFile 回填。zcode 等非 pi 引擎
     // 不生成（其锚 = engineHandle.sessionRef，由回合末 handle 回填）。
-    // [fork 豁免] fork 派发（fork:true 主 session 继承 / forkFromSessionFile 显式源）
-    // 不预写：pi 1.8.0 dist/main.js 的 fork 分支先 return，--session 被忽略，实际落盘
-    // 路径 = pi 自派生（forkFrom 写 <ts>_<newSessionId>.jsonl）——预写路径 pi 永不写，
-    // 回合中投影会指向不存在文件。fork 派发回到旧行为：锚由回合末 outcome.sessionFile
-    // 回填既有链路兜底（identity tracker header/get_state 派生 → collectOutcome →
-    // run 应答回填）；record.sessionFile undefined 时 wire ctx 省略该字段，spawn argv
-    // 自然只含 --fork 不含 --session。
-    const isPiEngine = opts.engine === undefined || opts.engine === "pi";
-    const isForkDispatch = opts.fork === true || opts.forkFromSessionFile !== undefined;
+    // [fork 豁免 / 主 session 缺席豁免] 判定链收拢在 piSessionFileAnchor 单点（注释随迁）。
     const mainSessionId = this.deps.getMainSessionId() ?? this.deps.getSessionId();
-    if (isPiEngine && !isForkDispatch && mainSessionId !== null && mainSessionId !== "") {
-      record.sessionFile = join(getSubagentSessionDir(mainSessionId), `${id}.jsonl`);
+    const sessionFile = piSessionFileAnchor(opts, id, mainSessionId);
+    if (sessionFile !== undefined) {
+      record.sessionFile = sessionFile;
     }
 
     // [U5] 首事件落盘成功才算创建完成（await register promise）：写失败原样抛出

@@ -367,6 +367,40 @@ describe("run：协议载荷 → 本地 AgentCallOpts/EngineRunContext", () => {
     expect(resp.result).toEqual({ handle: HANDLE, outcome: FAKE_OUTCOME });
   });
 
+  it("[Batch A 兼容读] legacy wire 键：resume.recordId → subagentId、ctx.sessionRootId → mainSessionId（读侧归一进 resume 透传通道）", async () => {
+    let captured: EngineRunContext | undefined;
+    const engine = makeEngine({
+      run: vi.fn(async (_task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult> => {
+        captured = ctx;
+        return { handle: { data: { ...HANDLE } }, outcome: { ...FAKE_OUTCOME } };
+      }),
+    });
+    const { server, sink } = makeServer(engine);
+    const init = await request(server, sink, 1, "initialize", INIT_PARAMS);
+    expect(init.error).toBeUndefined();
+
+    // 旧宿主 wire 帧键（SDK 新键命名前的形状）：recordId / sessionRootId
+    server.handleFrame({
+      id: 2,
+      method: "run",
+      params: {
+        runId: "run-legacy",
+        task: { prompt: "续聊" },
+        resume: { recordId: "rec-legacy-1" },
+        ctx: { sessionRootId: "root-legacy-9" },
+      } as unknown as { id: number; method: string; params: unknown },
+    });
+
+    const resp = await sink.waitFor(
+      (f) => f.id === 2 && (f.result !== undefined || f.error !== undefined),
+      "run response",
+    );
+    expect(resp.error).toBeUndefined();
+    // resume.recordId 归一：新键 subagentId 落位（与 SDK RunResumeParams 新键同形）；旧键
+    // 保留不删（兼容读不改写入参形状，消费方只读新键）
+    expect(captured?.resume).toEqual({ recordId: "rec-legacy-1", subagentId: "rec-legacy-1" });
+  });
+
   it("ctx.cwd 缺省（wire 不带）→ task 不合回 cwd（additive 语义——引擎回退自身进程 cwd）", async () => {
     const engine = makeEngine();
     const { server, sink } = makeServer(engine);
