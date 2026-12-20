@@ -72,9 +72,7 @@ import { SubagentManifestWriteFailedContract as Contract74 } from "./subagent__m
 import { SubagentStateWriteFailedContract as Contract75 } from "./subagent__state-write-failed"
 import { SubagentWorktreeRebuildConflictContract as Contract76 } from "./subagent__worktree-rebuild-conflict"
 import { ExtensionLogSubagentsContract as Contract77 } from "./subagents__log"
-import { ExtensionLogTaijiClientMsgIdMapperContract as Contract78 } from "./taiji-client-msg-id-mapper__log"
 import { ExtensionLogTaijiSystemPromptExtensionContract as Contract79 } from "./taiji-system-prompt-extension__log"
-import { TaijiClientMsgIdContract as Contract80 } from "./taiji.client-msg-id"
 import { TaijiCurrentSystemPromptContract as Contract81 } from "./taiji__current-system-prompt"
 import { TaijiSystemPromptContract as Contract83 } from "./taiji__system-prompt"
 import { TodoContextContract as Contract84 } from "./todo-context"
@@ -168,9 +166,7 @@ export const CONTRACTS = {
   'subagent:state-write-failed': { ...Contract75, id: 'subagent:state-write-failed' },
   'subagent:worktree-rebuild-conflict': { ...Contract76, id: 'subagent:worktree-rebuild-conflict' },
   'subagents:log': { ...Contract77, id: 'subagents:log' },
-  'taiji-client-msg-id-mapper:log': { ...Contract78, id: 'taiji-client-msg-id-mapper:log' },
   'taiji-system-prompt-extension:log': { ...Contract79, id: 'taiji-system-prompt-extension:log' },
-  'taiji.client-msg-id': { ...Contract80, id: 'taiji.client-msg-id' },
   'taiji:current-system-prompt': { ...Contract81, id: 'taiji:current-system-prompt' },
   'taiji:system-prompt': { ...Contract83, id: 'taiji:system-prompt' },
   'todo-context': { ...Contract84, id: 'todo-context' },

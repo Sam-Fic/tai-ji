@@ -517,16 +517,6 @@ export const SYSTEM_NOTICES = [
     trigger: 'system prompt 变更留痕',
   },
   {
-    customType: 'taiji.client-msg-id',
-    audience: 'entry',
-    channel: 'immediate',
-    display: false,
-    body: 'payload',
-    dedupe: 'none',
-    owner: '@zhushanwen/pi-host-internals',
-    trigger: 'clientUuid ↔ userEntryId 映射',
-  },
-  {
     customType: 'subagent-identity',
     audience: 'entry',
     channel: 'immediate',

@@ -7,8 +7,9 @@
  *  ② WatchFetchFailureReason ↔ shared QuotaFetchFailureReason（九值词表）+ 派生表
  *    FETCH_FAILURE_REASONS 经 isFailureFetchReason 对联合词表全覆盖
  *  ③ command.ts GUI_DELIVERY_MARKER_TOKEN（投递标记 token 剥离镜像，SSOT = shared
- *    message.ts MSG_ID_TAG_RE）：骨架同构 + shared 全部身份形态（u- 前缀 / 裸 uuid /
- *    内核收养 m- / i 旗标大写 hex）被镜像整串命中——漏配 = GUI 传参多出一个 token（T1）
+ *    message-identity.ts MESSAGE_ID_UUID_SEGMENT）：骨架同构 + uuid 段逐字同源；新
+ *    单形态（裸 uuid）整串命中，legacy u-/m- 与大写 hex 不再剥（消息域重构收窄语义：
+ *    新写只写单形态，旧标记只在旧会话文本）——漏配新形态 = GUI 传参多出一个 token（T1）
  *  ④ QUOTA_WATCH_CLI_FILENAME 产物文件名三处字面量（dmg-r2-6：TS 常量、
  *    bundle-extensions.mjs QUOTA_WATCH_CLI_OUTFILE、verify-staged-extensions.mjs
  *    EXTENSION_CLI_PRODUCTS 曾各自登记无对拍——TS 侧改值时既有 mjs 成对校验不红，
@@ -29,8 +30,6 @@ import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
-import { MSG_ID_TAG_RE } from '@taiji/shared'
-
 import { isFailureFetchReason } from '../quota-watch/protocol.ts'
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url))
@@ -42,6 +41,7 @@ const QUOTA_WATCH_CONSTANTS_SRC = join(REPO_ROOT, 'extensions', 'universal', 'pr
 const BUNDLE_SCRIPT_SRC = join(REPO_ROOT, 'scripts', 'bundle-extensions.mjs')
 const VERIFY_STAGED_SCRIPT_SRC = join(REPO_ROOT, 'scripts', 'verify-staged-extensions.mjs')
 const SHARED_MESSAGE_SRC = join(REPO_ROOT, 'packages', 'shared', 'src', 'message.ts')
+const SHARED_IDENTITY_SRC = join(REPO_ROOT, 'packages', 'shared', 'src', 'message-identity.ts')
 const QUOTA_WATCH_CONTRACT_SRC = join(REPO_ROOT, 'packages', 'extension-protocol', 'src', 'contracts', 'quota-watch__finished.ts')
 
 /**
@@ -66,6 +66,13 @@ function extractMarkerTokenRegex(src: string): RegExp {
   const m = src.match(/const GUI_DELIVERY_MARKER_TOKEN = (\/.*\/)\s*$/m)
   if (!m) throw new Error('command.ts: 未找到 const GUI_DELIVERY_MARKER_TOKEN = /…/ 声明（改名 / 形态变化？）')
   return new RegExp(m[1].slice(1, -1))
+}
+
+/** 从 message-identity.ts 提取 MESSAGE_ID_UUID_SEGMENT 段字面量（新单形态 uuid 段 SSOT）。 */
+function extractUuidSegmentFromIdentity(src: string): string {
+  const m = src.match(/export const MESSAGE_ID_UUID_SEGMENT = '([^']+)'/)
+  if (!m) throw new Error('message-identity.ts: 未找到 MESSAGE_ID_UUID_SEGMENT 字面量声明（改名 / 形态变化？）')
+  return m[1]
 }
 
 /** 从 quota-watch-constants.ts 提取 QUOTA_WATCH_CLI_FILENAME 单引号字面量（轴④）。 */
@@ -127,24 +134,23 @@ describe('quota-watch 跨进程词表 parity（dmg-r1-6）', () => {
     expect(isFailureFetchReason('no-such-reason')).toBe(false)
   })
 
-  it('③ command.ts 投递标记 token 镜像：骨架同构 + 覆盖 shared MSG_ID_TAG_RE 全部身份形态', () => {
+  it('③ command.ts 投递标记 token 窄镜像：uuid 段与 shared message-identity 单形态同源 + legacy 形态不再剥', () => {
     const mirror = extractMarkerTokenRegex(commandSrc)
-    // 骨架同构：镜像锚定全串（tokenize 逐 token 判定），两端字面骨架与 shared 同源
-    expect(mirror.source.startsWith('^<!--taiji:msg:')).toBe(true)
-    expect(mirror.source.endsWith('-->$')).toBe(true)
-    expect(MSG_ID_TAG_RE.source.startsWith('<!--taiji:msg:')).toBe(true)
-    expect(MSG_ID_TAG_RE.source.endsWith('-->')).toBe(true)
-    // shared 承认的每个身份形态都必须被镜像整串命中（漏配 = 标记未被剥离，GUI 传参
+    const segment = extractUuidSegmentFromIdentity(readFileSync(SHARED_IDENTITY_SRC, 'utf8'))
+    // 骨架同构：镜像锚定全串（tokenize 逐 token 判定），uuid 段逐字 = shared 单形态段
+    expect(mirror.source).toBe(`^<!--taiji:msg:${segment}-->$`)
+    // 新单形态（裸 uuid，GUI 唯一产生形态）整串命中（漏配 = 标记未被剥离，GUI 传参
     // 多出一个 token，T1 真机实证的回归面）
     const uuid = '0f1e2d3c-4b5a-4978-8796-aabbccddeeff'
-    for (const marker of [
+    expect(mirror.test(`<!--taiji:msg:${uuid}-->`)).toBe(true)
+    // 收窄语义（消息域重构）：legacy u-/m- 前缀与大写 hex 不再剥——新写只写单形态，
+    // 旧标记只存在于旧会话文本，GUI 新提交不产生
+    for (const legacy of [
       `<!--taiji:msg:u-${uuid}-->`,
-      `<!--taiji:msg:${uuid}-->`,
       `<!--taiji:msg:m-ab12cd-34ef-->`,
-      `<!--taiji:msg:U-${uuid.toUpperCase()}-->`,
+      `<!--taiji:msg:${uuid.toUpperCase()}-->`,
     ]) {
-      expect(MSG_ID_TAG_RE.test(marker)).toBe(true)
-      expect(mirror.test(marker)).toBe(true)
+      expect(mirror.test(legacy)).toBe(false)
     }
   })
 })
