@@ -141,6 +141,7 @@ describe('message.notice 投影（chat-log T-b2）', () => {
 
   it('skill → skill-notice 系统消息（display:false 透明 + details 透传 + 畸形 reason 丢弃）', () => {
     dispatch('s1', 'message.notice', noticePayload('n-skill-1', 'skill', {
+      // [消息域重构] 入参保持旧 clientUuid 字段——锁定旧帧只读兼容读（出口统一 messageId）
       details: { reason: 'skill_missing', skills: ['probe-a', 'probe-b'], clientUuid: 'u-abc' },
     }))
     const msgs = store.getMessages('s1')
@@ -149,7 +150,7 @@ describe('message.notice 投影（chat-log T-b2）', () => {
     expect(projected.customType).toBe(SKILL_NOTICE_CUSTOM_TYPE)
     expect(projected.role).toBe('system')
     expect(projected.display).toBe(false)
-    expect(projected.details).toEqual({ reason: 'skill_missing', skills: ['probe-a', 'probe-b'], clientUuid: 'u-abc' })
+    expect(projected.details).toEqual({ reason: 'skill_missing', skills: ['probe-a', 'probe-b'], messageId: 'u-abc' })
     // key 幂等：同 key 重复投递不产生第二行
     dispatch('s1', 'message.notice', noticePayload('n-skill-1', 'skill', {
       details: { reason: 'skill_missing', skills: ['probe-a'] },

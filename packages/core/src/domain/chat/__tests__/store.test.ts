@@ -220,8 +220,8 @@ describe('createChatStore factory', () => {
     it('appendUser 返回 id（u- 前缀）+ 注入 complete user 消息（segments 保留）', () => {
       const sid = 's1'
       const segs: Segment[] = [{ type: 'skill', name: 'code-review' }, { type: 'text', text: 'please review' }]
-      const id = sut.store.appendUser(sid, segs)
-      expect(id).toMatch(/^u-/)
+      const id = sut.store.appendUser(sid, segs, 'u-30000000-0000-4000-8000-000000000003')
+      expect(id).toBe('u-30000000-0000-4000-8000-000000000003')
       const msgs = sut.store.getMessages(sid)
       expect(msgs).toHaveLength(1)
       expect(msgs[0].role).toBe('user')
@@ -236,7 +236,7 @@ describe('createChatStore factory', () => {
   describe('appendUser entry 化（W2 后修：overlay-only + 权威帧入流）', () => {
     it('overlay-only：ref 消息 id = 返回 id（entry.id 派生）、segments 原样；reducer 不吃乐观 entry（防双计）', () => {
       const sid = 's-w2'
-      const id = sut.store.appendUser(sid, textToSegments('hello'))
+      const id = sut.store.appendUser(sid, textToSegments('hello'), 'u-40000000-0000-4000-8000-000000000004')
       // reducer 不喂：user entry 唯一来源 = 真实 message_end(user)（W22 等价性——乐观 entry
       // 与真实帧双喂会双计同一条 user 消息）
       expect(sut.store.testInternals._entryStatesForTest.get(sid)).toBeUndefined()
@@ -255,7 +255,7 @@ describe('createChatStore factory', () => {
         { type: 'image', id: 'img1', path: '/tmp/x.png', fileName: 'x.png', displayName: 'x.png' },
         { type: 'text', text: 'please review' },
       ]
-      sut.store.appendUser(sid, segs)
+      sut.store.appendUser(sid, segs, 'u-50000000-0000-4000-8000-000000000005')
       const msgs = sut.store.getMessages(sid)
       expect(msgs).toHaveLength(1)
       expect(msgs[0].content).toBe(segs)
@@ -263,15 +263,15 @@ describe('createChatStore factory', () => {
     })
 
     it('clientUuid 形态契约：返回 id 匹配 extension TAG 正则 u-[0-9a-fA-F-]{36}', () => {
-      const id = sut.store.appendUser('s-w2-uuid', textToSegments('x'))
+      const id = sut.store.appendUser('s-w2-uuid', textToSegments('x'), 'u-60000000-0000-4000-8000-000000000006')
       // @zhushanwen/pi-host-internals（msg-id-mapper 模块）TAG_MATCH 锚定该形态——重开 badge 回填链的硬约束
       expect(id).toMatch(/^u-[0-9a-fA-F-]{36}$/)
     })
 
     it('可选 id 参数：缺省自生成（乐观插入现行为回归）/ 提供则气泡沿用（回执保留原 id）', () => {
       // 缺省：两次调用各自生成新 u-<uuid>（乐观插入路径——useChat.submitNewMessage 不传 id）
-      const a = sut.store.appendUser('s-w2-id', textToSegments('a'))
-      const b = sut.store.appendUser('s-w2-id', textToSegments('b'))
+      const a = sut.store.appendUser('s-w2-id', textToSegments('a'), 'u-70000000-0000-4000-8000-000000000007')
+      const b = sut.store.appendUser('s-w2-id', textToSegments('b'), 'u-70000000-0000-4000-8000-000000000008')
       expect(a).toMatch(/^u-/)
       expect(b).toMatch(/^u-/)
       expect(a).not.toBe(b)
@@ -287,8 +287,7 @@ describe('createChatStore factory', () => {
       // live 乐观（ref 派生视图）+ 提交记账（composer submit 真实时序：乐观气泡 + inflight 记账
       // 同轮发生——帧落 ② 计数抵消，ref 不重复入流；无记账的外来直发形态走 ③ 入流，
       // 见 applyEntryFrame describe 的 W21-user-foreign 用例）
-      sut.store.appendUser(sid, textToSegments('same question'))
-      sut.store.incrementInflight(sid, 1)
+      sut.store.appendUser(sid, textToSegments('same question'), 'u-90000000-0000-4000-8000-000000000009')
       // live 权威：真实 message_end(user) 帧（adapter 重构形态：无 id）→ registry → reducer
       sut.store.applyMessageEvent(sid, {
         type: 'message.message_end',
@@ -389,84 +388,9 @@ describe('createChatStore factory', () => {
   // 暂存 / drainN 计数 FIFO / abortPending 文本匹配）已随计数路径整体删除（设计 §3.1 删除范围）——
   // 分区与四个方法不再是 store 面 API，无方法可测。
 
-  // ── [steer-bubble u0/D2] inflight 投递确认计数契约层：state + 增/减/清零 action 面。
-  //    本组只锁 store 层语义；调用方接线（路径 1 消费 +m / send 乐观 ±1 / message_end 确认
-  //    −1 / abort 清零）归 u1/u2 单元 ──
-  describe('inflight 计数（u0 契约层：已显示待确认的投递数）', () => {
-    it('increment/decrement 基本语义：默认步长 1，显式 n 累加（路径 1 实取数 m 形态）', () => {
-      const sid = 's1'
-      sut.store.incrementInflight(sid) // send 乐观 +1 / 路径 1 消费 1 条
-      expect(sut.store.getInflight(sid)).toBe(1)
-      sut.store.incrementInflight(sid, 2) // 路径 1 按实取数 +m
-      expect(sut.store.getInflight(sid)).toBe(3)
-      sut.store.decrementInflight(sid) // message_end 确认 −1
-      expect(sut.store.getInflight(sid)).toBe(2)
-      expect(sut.store.getInflight('other')).toBe(0) // 无记录 = 0
-    })
-
-    it('decrement 归零即删条目（Map 不积累零值）+ 钳制 ≥ 0（不变式，漂移不产生负值）', () => {
-      const sid = 's1'
-      sut.store.incrementInflight(sid, 2)
-      sut.store.decrementInflight(sid, 2)
-      expect(sut.store.getInflight(sid)).toBe(0)
-      expect(sut.store.inflightCounts.value.has(sid)).toBe(false) // 归零即删
-      // 0 上再减（send 失败回滚兜底失效等配额漂移场景）：钳制到 0，不出现负值
-      sut.store.decrementInflight(sid)
-      expect(sut.store.getInflight(sid)).toBe(0)
-    })
-
-    it('n ≤ 0 no-op（drain 实取数为 0 不产生条目）', () => {
-      const sid = 's1'
-      sut.store.incrementInflight(sid, 0)
-      sut.store.decrementInflight(sid, 0)
-      expect(sut.store.inflightCounts.value.has(sid)).toBe(false)
-    })
-
-    it('clearInflight 清零 + 幂等（abort / disposeSession 挂点语义）', () => {
-      const sid = 's1'
-      sut.store.incrementInflight(sid, 3)
-      sut.store.clearInflight(sid)
-      expect(sut.store.getInflight(sid)).toBe(0)
-      sut.store.clearInflight(sid) // 幂等：无条目 no-op
-      expect(sut.store.getInflight(sid)).toBe(0)
-    })
-
-    it('per-session 分区隔离（A/B session 计数互不干扰）', () => {
-      sut.store.incrementInflight('sa', 1)
-      sut.store.incrementInflight('sb', 2)
-      sut.store.decrementInflight('sb', 1)
-      expect(sut.store.getInflight('sa')).toBe(1)
-      expect(sut.store.getInflight('sb')).toBe(1)
-    })
-
-    it('disposeSession 后计数清空（D4：确认基线随分区销毁作废）', () => {
-      const sid = 's1'
-      sut.store.incrementInflight(sid, 2)
-      sut.store.disposeSession(sid)
-      expect(sut.store.getInflight(sid)).toBe(0)
-      expect(sut.store.inflightCounts.value.has(sid)).toBe(false)
-      // 分区隔离：其他 session 不受销毁影响
-      sut.store.incrementInflight('sb', 1)
-      sut.store.disposeSession(sid)
-      expect(sut.store.getInflight('sb')).toBe(1)
-    })
-
-    it('LRU 驱逐后计数保留（D4 豁免验证：不可重建状态，刻意不随驱逐清理）', () => {
-      // 9 个 session 全部 setMessages + touchLru（时间戳递增），s0 最旧被驱逐
-      for (let i = 0; i < 9; i++) {
-        const sid = `s${i}`
-        sut.store.setMessages(sid, [userMsg(`m${i}`, 'x')])
-        sut.store.incrementInflight(sid, 1)
-        sut.store.touchLru(sid)
-      }
-      sut.store.evictIfNeeded()
-      expect(sut.store.getMessages('s0')).toHaveLength(0) // 前置：s0 被驱逐（messages 已清）
-      // 豁免验证：驱逐刻意不清 inflight（与 disposeSession 全清惯例刻意不一致——segments
-      // 与确认基线不可重建，驱逐重进后两路径判定仍依赖）
-      expect(sut.store.getInflight('s0')).toBe(1)
-      expect(sut.store.getInflight('s8')).toBe(1) // 保留 session 不受影响
-    })
-  })
+  // [消息域重构 core-fold 退役] 前身 inflight 计数契约层 describe（增/减/清零/分区隔离/LRU 豁免
+  // 七例）已随投递计数族整体删除——分区与方法不再是 store 面 API，无方法可测（对齐上方
+  // pendingBuffer B1 退役先例）。
 
   // ── [chat-flow-consistency F1] 提交序号：store 层语义（递增单调 / 分区隔离 / 生命周期）。
   //    调用方接线（submitNewMessage 受理确认单点 +1 / 跟随触发 watch 消费）归 useChat 与
@@ -1204,8 +1128,8 @@ describe('createChatStore factory', () => {
     it('message_end（user entry，确认形态：有记账）→ reducer state 累积 user 派生视图；messages ref 不受影响（乐观气泡负责实时渲染）', () => {
       const s = makeStore()
       const sid = 's-w21-user'
-      // composer 场景：乐观气泡已记账（submit 时 incrementInflight）→ 帧是回执，不入流
-      s.store.incrementInflight(sid, 1)
+      // [消息域重构] 记账前置（submit 时 incrementInflight）已随投递计数族退役；
+      // 无标记 user 帧走确认单分支「无气泡则 append」臂
       s.store.applyMessageEvent(sid, msg(sid, 'message.message_end', {
         entry: {
           type: 'message',

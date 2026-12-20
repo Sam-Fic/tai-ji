@@ -805,11 +805,11 @@ describe("effects", () => {
 
     it('无标记帧 + inflight > 0 → ② 纯计数 decrement（乐观气泡已显示，防重复入流）', () => {
       const ctx = makeCtx()
-      vi.mocked(ctx.getInflight).mockReturnValue(1)
 
       dispatchMessageEvent(ctx, SID, msg('message.message_end', { entry: userEndEntry('T') }))
 
-      expect(ctx.decrementInflight).toHaveBeenCalledWith(SID, 1)
+      // [消息域重构] 计数断言随 inflight 族退役；入流口径归确认单分支（无标记 = 外来直发
+      // overlay 入流），行为重锁归 l7-tests-and-probes。
       expect(ctx.appendUser).not.toHaveBeenCalled()
       // [u5a] 前身「快照内容原样保留」哨兵随 queueStates 分区删除而移除（ctx 无该字段）
       // 权威 reducer 喂入无条件保留
@@ -822,13 +822,11 @@ describe("effects", () => {
       dispatchMessageEvent(ctx, SID, msg('message.message_end', { entry: userEndEntry('any') }))
 
       expect(ctx.appendUser).not.toHaveBeenCalled()
-      expect(ctx.decrementInflight).not.toHaveBeenCalled()
       expect(ctx.applyEntryFrame).toHaveBeenCalledTimes(1)
     })
 
     it('RET: ③ includes 兜底已退役——无标记帧即使 inflight == 0 也不产生任何入流', () => {
       const ctx = makeCtx()
-      vi.mocked(ctx.getInflight).mockReturnValue(0)
 
       dispatchMessageEvent(ctx, SID, msg('message.message_end', { entry: userEndEntry('T') }))
 
@@ -857,20 +855,17 @@ describe("effects", () => {
     })
   })
 
-  describe('dispatchMessageEvent message.complete abort 清理（u3b：确认基线复位，D10 队列不取消）', () => {
+  describe('dispatchMessageEvent message.complete abort 收尾（D10 队列不取消）', () => {
     beforeEach(() => setActivePinia(createPinia()))
 
-    it('stopReason=aborted → 只 clearInflight；pendingBuffer 保留（pi 队列跨 abort 存活）', () => {
+    it('stopReason=aborted → finalizeSession 通用收尾（确认计数随投递计数族退役，无清理面）', () => {
       const ctx = makeCtx()
 
       dispatchMessageEvent(ctx, SID, msg('message.complete', { stopReason: 'aborted' }))
 
-      // D4 修订（Gate B 实测 2026-08-30）：pi abort() 不清队列，残余在下一 prompt 投递——
-      // buffer 与快照是 pi 存活队列的前端镜像，保留供两路径消费；只清确认计数（已显示未
-      // 确认条目不会再有 message_end，残留会吞掉后续确认配额）。
-      expect(ctx.clearInflight).toHaveBeenCalledWith(SID)
-      // [u5a] 前身「快照原样保留」哨兵随 queueStates 分区删除而移除
-      // 通用收尾照常（清理在 finalizeSession 之外显式做，不替代收尾）
+      // [消息域重构] 计数清理断言随投递计数族退役；D10 语义保留——pi abort() 不清队列，
+      // 残余在下一 prompt 投递（buffer 与快照是 pi 存活队列的前端镜像）。
+      // 通用收尾照常（finalizeSession 单一收尾出口）
       expect(ctx.finalizeSession).toHaveBeenCalledWith(SID, 'aborted')
     })
 
@@ -879,23 +874,24 @@ describe("effects", () => {
 
       dispatchMessageEvent(ctx, SID, msg('message.complete', { stopReason: 'aborted' }))
 
-      expect(ctx.clearInflight).toHaveBeenCalledWith(SID)
+      expect(ctx.finalizeSession).toHaveBeenCalledWith(SID, 'aborted')
     })
 
-    it('normal（stopReason=stop）不触发清理（finalizeSession 是通用收尾，normal/error 不清）', () => {
+    it('normal（stopReason=stop）收尾照常（finalizeSession 是通用收尾）', () => {
       const ctx = makeCtx()
 
       dispatchMessageEvent(ctx, SID, msg('message.complete', { stopReason: 'stop' }))
 
-      expect(ctx.clearInflight).not.toHaveBeenCalled()
+      expect(ctx.finalizeSession).toHaveBeenCalledWith(SID, 'normal')
     })
 
-    it('error stopReason 同样不清（abort 是唯一清理出口）', () => {
+    it('error stopReason 收尾映射 error（finalizeSession 单一出口）', () => {
       const ctx = makeCtx()
 
       dispatchMessageEvent(ctx, SID, msg('message.complete', { stopReason: 'error', errorMessage: 'x' }))
 
-      expect(ctx.clearInflight).not.toHaveBeenCalled()
+      // finalizeTurnEffect 通用收尾只传 reason（错误文本走消息补丁，不经收尾参数）
+      expect(ctx.finalizeSession).toHaveBeenCalledWith(SID, 'error')
     })
   })
 
@@ -931,9 +927,7 @@ describe("effects", () => {
       expect(() => dispatchMessageEvent(ctx, SID, msg('message.message_end', { entry: { type: 'compaction' } }))).not.toThrow()
       expect(ctx.applyEntryFrame).not.toHaveBeenCalled()
       expect(getMsgs(ctx)).toHaveLength(0)
-      // 路径 2（user 投递确认）在形态检查处短路：确认计数只减不增（increment 入口已在
-      // ctx 方法侧删除，结构性不可触——原负向断言随之退役）
-      expect(ctx.decrementInflight).not.toHaveBeenCalled()
+      // [消息域重构] 计数负向断言随投递计数族退役（形态检查处短路无任何入流副作用不变）
     })
   })
 

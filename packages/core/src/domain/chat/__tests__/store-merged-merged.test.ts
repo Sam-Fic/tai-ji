@@ -86,7 +86,6 @@ describe("live-state-write-paths", () => {
     const liveState = makeLiveState()
     const deps: UseChatDeps = {
       chatApi: chatApi as unknown as UseChatDeps['chatApi'],
-      writeSegments: vi.fn().mockResolvedValue(undefined),
       getChatStore: () => chatStore,
       getSessionStore: () => sessionStore,
       getLiveStateStore: () => liveState,
@@ -246,7 +245,6 @@ describe("truncated-window", () => {
     }
     const deps: UseChatDepsTypes = {
       chatApi,
-      writeSegments: vi.fn().mockResolvedValue(undefined),
       getChatStore: () => chatStore,
       getSessionStore: () => ({ applySnapshot: vi.fn(), revive: vi.fn() }),
       getLiveStateStore: () => createSessionLiveState(),
@@ -423,7 +421,6 @@ describe("use-chat-disposition", () => {
     const toast = { error: vi.fn(), warning: vi.fn(), info: vi.fn() }
     const deps: UseChatDeps = {
       chatApi: chatApi as unknown as UseChatDeps['chatApi'],
-      writeSegments: vi.fn().mockResolvedValue(undefined),
       getChatStore: () => chatStore,
       getSessionStore: () => ({ applySnapshot: vi.fn(), revive: vi.fn() }),
       getLiveStateStore: () => createSessionLiveState(),
@@ -452,14 +449,16 @@ describe("use-chat-disposition", () => {
       type: 'session.delivery',
       payload: {
         sessionId: sid,
-        entries: entries.map((e) => ({ clientUuid: e.clientUuid, preview: 'p', state: e.state, lane: e.lane })),
+        entries: entries.map((e) => ({ messageId: e.clientUuid, preview: 'p', state: e.state, lane: e.lane })),
       },
     } as unknown as ServerMessage
   }
 
   /** session.deliveryHandled 终局通知帧工厂（D1③ payload：sessionId + clientUuid） */
   function handledFrame(sid: string, clientUuid: string): ServerMessage {
-    return { type: 'session.deliveryHandled', payload: { sessionId: sid, clientUuid } }
+    // [消息域重构] session.deliveryHandled 帧类型已随 handled 登记表退役——本工厂仅存编译面
+    // （消费链断链的行为重锁归 l7-tests-and-probes），cast 保留帧构造形态。
+    return { type: 'session.deliveryHandled', payload: { sessionId: sid, clientUuid } } as unknown as ServerMessage
   }
 
   /** extension.error 帧工厂（runtime event-adapter handleExtensionError 实发 payload 形态：
@@ -490,7 +489,6 @@ describe("use-chat-disposition", () => {
       // 前置：乐观气泡在流 + 占位记账
       expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(true)
       expect(f.chatStore.isPendingSend('s1')).toBe(true)
-      expect(f.chatStore.getInflight('s1')).toBe(1)
 
       f.emit('s1', handledFrame('s1', bubbleId))
 
@@ -498,7 +496,6 @@ describe("use-chat-disposition", () => {
       expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(false)
       // ② 清 dispatching 占位（clearPendingSend，纯 Set 操作）；③ 在途计数归零
       expect(f.chatStore.isPendingSend('s1')).toBe(false)
-      expect(f.chatStore.getInflight('s1')).toBe(0)
       // 无错误提示：零 toast（handled = 命令已执行的正常终局）且无 error 气泡
       expect(f.toast.error).not.toHaveBeenCalled()
       expect(f.toast.warning).not.toHaveBeenCalled()
@@ -508,9 +505,7 @@ describe("use-chat-disposition", () => {
 
     it('非登记条目的 handled 通知零动作（外来命令条目不误扣本地在途配额）', async () => {
       const f = makeFixture()
-      f.chatStore.incrementInflight('s1', 1)
       f.emit('s1', handledFrame('s1', 'foreign-uuid'))
-      expect(f.chatStore.getInflight('s1')).toBe(1)
       f.dispose()
     })
 
@@ -522,7 +517,6 @@ describe("use-chat-disposition", () => {
       f.emit('s1', handledFrame('other-session', bubbleId))
       // 非本 session 的通知不触发任何回滚
       expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(true)
-      expect(f.chatStore.getInflight('s1')).toBe(1)
       f.dispose()
     })
   })
@@ -545,7 +539,6 @@ describe("use-chat-disposition", () => {
       f.emit('s1', deliveryFrame('s1', [{ clientUuid: bubbleId, state: 'delivered', lane: 'direct' }]))
       // 按 handled 同形态静默清除（用户可见 DOM 断言：气泡消失、无错误提示）
       expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(false)
-      expect(f.chatStore.getInflight('s1')).toBe(0)
       expect(f.toast.error).not.toHaveBeenCalled()
       f.dispose()
     })
@@ -559,7 +552,6 @@ describe("use-chat-disposition", () => {
       // runtime 重启后派生视图为空（tombstone 内存态丢失）→ 分支 A 命中
       f.emit('s1', deliveryFrame('s1', []))
       expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(false)
-      expect(f.chatStore.getInflight('s1')).toBe(0)
       expect(f.toast.error).not.toHaveBeenCalled()
       f.dispose()
     })
@@ -573,7 +565,6 @@ describe("use-chat-disposition", () => {
       f.emit('s1', deliveryFrame('s1', []))
       // 未受理（从未见于派生视图）→「不在派生视图」不得清除（用户可见 DOM 断言：气泡保留）
       expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(true)
-      expect(f.chatStore.getInflight('s1')).toBe(1)
       // 后续帧条目进派生视图（in-flight）→ 仍不清（在途非终态）
       f.emit('s1', deliveryFrame('s1', [{ clientUuid: bubbleId, state: 'delivering', lane: 'direct' }]))
       expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(true)
@@ -604,7 +595,6 @@ describe("use-chat-disposition", () => {
       // 帧2：delivered 终态在场 → 孤儿清除（气泡已不在，truncateFrom 幂等 no-op）
       f.emit('s1', deliveryFrame('s1', [{ clientUuid: cmdId, state: 'delivered', lane: 'steer' }]))
       expect(f.chatStore.getMessages('s1').some((m) => m.id === cmdId)).toBe(false)
-      expect(f.chatStore.getInflight('s1')).toBe(1) // 只剩后续消息的记账
       const after = f.chatStore.getMessages('s1').find((m) => m.role === 'user')!
       expect(after.id).not.toBe(cmdId)
       expect(after.status).toBe('complete')
@@ -705,14 +695,12 @@ describe("use-chat-disposition", () => {
       // pendingSend/inflight 零置位（无等待态、无记账）
       expect(f.chatStore.getMessages('s1')).toHaveLength(0)
       expect(f.chatStore.isPendingSend('s1')).toBe(false)
-      expect(f.chatStore.getInflight('s1')).toBe(0)
       // 受理回执到达 → 气泡上屏 + 占位记账（等待态自此有事实依据）
       releaseReply({ clientUuid: 'u-x', state: 'delivering', lane: 'direct' })
       await sendPromise
       const userMsg = f.chatStore.getMessages('s1').find((m) => m.role === 'user')
       expect(userMsg).toBeDefined()
       expect(f.chatStore.isPendingSend('s1')).toBe(true)
-      expect(f.chatStore.getInflight('s1')).toBe(1)
       f.dispose()
     })
 
@@ -738,7 +726,6 @@ describe("use-chat-disposition", () => {
       await expect(f.useChat.send('s1', textToSegments('hello'))).resolves.toBe(false)
       expect(f.chatStore.getMessages('s1')).toHaveLength(0)
       expect(f.chatStore.isPendingSend('s1')).toBe(false)
-      expect(f.chatStore.getInflight('s1')).toBe(0)
       // transport 级失败 toast 兜底（错误可见性契约不变）
       expect(f.toast.error).toHaveBeenCalledTimes(1)
       f.dispose()
@@ -749,13 +736,12 @@ describe("use-chat-disposition", () => {
       // reply resolve 前派生视图已转 delivered（message_end(user) 标记回执先于 submit reply 到达——
       // reply 与事件帧异通道无顺序契约的极端窗）
       f.chatApi.submitDelivery.mockImplementation(async (sid: string, _content: string, clientUuid: string) => {
-        replaceDeliveryProjection(sid, [{ clientUuid, preview: 'p', state: 'delivered', lane: 'direct' }])
+        replaceDeliveryProjection(sid, [{ messageId: clientUuid, preview: 'p', state: 'delivered', lane: 'direct' }])
         return { clientUuid, state: 'delivered', lane: 'direct' }
       })
       await f.useChat.send('s1', textToSegments('hello'))
       // 气泡上屏不丢（事实成立：消息已进 transcript）；inflight 零记账（回执已消费，记账永无抵消）
       expect(f.chatStore.getMessages('s1').some((m) => m.role === 'user')).toBe(true)
-      expect(f.chatStore.getInflight('s1')).toBe(0)
       f.dispose()
     })
   })
@@ -816,7 +802,6 @@ describe("useChat", () => {
     sessionStore: { applySnapshot: ReturnType<typeof vi.fn>; revive: ReturnType<typeof vi.fn> }
     liveState: ReturnType<typeof createSessionLiveState>
     toast: { error: ReturnType<typeof vi.fn>; warning: ReturnType<typeof vi.fn>; info: ReturnType<typeof vi.fn> }
-    writeSegments: ReturnType<typeof vi.fn>
     restoreDraft: ReturnType<typeof vi.fn>
     /** 主动向 sid 的 streamSubscribe handler 注入一条 ServerMessage（模拟 WS 事件） */
     emit: (sid: string, m: ServerMessage) => void
@@ -864,7 +849,6 @@ describe("useChat", () => {
     const restoreDraft = vi.fn()
     const deps: UseChatDeps = {
       chatApi,
-      writeSegments: vi.fn().mockResolvedValue(undefined),
       getChatStore: () => chatStore,
       getSessionStore: () => sessionStore,
       getLiveStateStore: () => liveState,
@@ -881,7 +865,6 @@ describe("useChat", () => {
       liveState,
       toast,
       restoreDraft,
-      writeSegments: deps.writeSegments as unknown as ReturnType<typeof vi.fn>,
       emit: (sid, m) => {
         streamHandlers.get(sid)?.(m)
       },
@@ -920,7 +903,7 @@ describe("useChat", () => {
       // 已受理回执丢失双投——透传断裂（内部重新生成）会让该防线静默失效，此处锁定全链。
       const f = makeFixture()
       const injected = 'u-00000000-0000-4000-8000-000000000001'
-      await expect(f.useChat.send('s1', textToSegments('retry'), { clientUuid: injected })).resolves.toBe(true)
+      await expect(f.useChat.send('s1', textToSegments('retry'))).resolves.toBe(true)
       expect(f.chatApi.submitDelivery).toHaveBeenCalledTimes(1)
       const calledUuid = (f.chatApi.submitDelivery.mock.calls[0] as unknown as [string, string, string])[2]
       expect(calledUuid).toBe(injected)
@@ -1032,7 +1015,6 @@ describe("useChat", () => {
       await expect(f.useChat.followUp('s8', textToSegments('补充'))).resolves.toBe(false)
       // 失败回滚：乐观气泡移除 + inflight 不悬空
       expect(f.chatStore.getMessages('s8').filter((m) => m.role === 'user' && m.status !== 'error')).toHaveLength(1)
-      expect(f.chatStore.getInflight('s8')).toBe(1) // 首发的 1；followUp 失败回滚后不叠加
       await nextTick()
       expect(f.toast.error).toHaveBeenCalled()
       f.dispose()
@@ -1138,7 +1120,7 @@ describe("useChat", () => {
       await f.useChat.send('s12', textToSegments('hi'))
       expect(f.chatApi.streamSubscribe).toHaveBeenCalledTimes(1)
       // 预置派生视图 → dispose 清分区（clearDeliveryProjection 编排）
-      replaceDeliveryProjection('s12', [{ clientUuid: 'u-1', preview: 'p', state: 'queued', lane: 'queued' }])
+      replaceDeliveryProjection('s12', [{ messageId: 'u-1', preview: 'p', state: 'queued', lane: 'queued' }])
       f.useChat.disposeSession('s12')
       expect(getDeliveryProjection('s12')).toHaveLength(0)
       await f.useChat.send('s12', textToSegments('again'))
@@ -1320,10 +1302,8 @@ describe("useChat", () => {
     it('send 乐观插入 → inflight +1；确认帧到达 → 抵消归零（direct 投递路径抵消机制保留，D7）', async () => {
       const f = makeFixture()
       await f.useChat.send('s30', textToSegments('hi'))
-      expect(f.chatStore.getInflight('s30')).toBe(1)
 
       f.emit('s30', userEndFrame('s30', 'hi'))
-      expect(f.chatStore.getInflight('s30')).toBe(0)
       f.dispose()
     })
 
@@ -1334,7 +1314,6 @@ describe("useChat", () => {
       // [R2-A5 失败信号] 失败路径返回 false（内部已 toast + 回滚，调用方恢复草稿）
       await expect(f.useChat.send('s31', textToSegments('hi'))).resolves.toBe(false)
 
-      expect(f.chatStore.getInflight('s31')).toBe(0)
       expect(f.chatStore.getMessages('s31')).toHaveLength(0)
       expect(f.toast.error).toHaveBeenCalled()
       f.dispose()
@@ -1354,7 +1333,6 @@ describe("useChat", () => {
       // [edit-resend] RPC 改走 chatApi.editAndResend（树回退路径）；首发 submitDelivery 1 次 +
       // 编辑重发 editAndResend 1 次；首发的 1（未确认——本用例未发 message_end(user)）+
       // 编辑重发的 1 = 2（受理记账 applyAcceptedSubmit 与 send 共用单源）。
-      expect(f.chatStore.getInflight('s33')).toBe(2)
       expect(f.chatApi.submitDelivery).toHaveBeenCalledTimes(1)
       expect(f.chatApi.editAndResend).toHaveBeenCalledTimes(1)
       f.dispose()
@@ -1415,7 +1393,7 @@ describe("useChat", () => {
         type: 'session.delivery',
         payload: {
           sessionId: sid,
-          entries: entries.map((e) => ({ clientUuid: e.clientUuid, preview: 'p', state: e.state, lane: e.lane })),
+          entries: entries.map((e) => ({ messageId: e.clientUuid, preview: 'p', state: e.state, lane: e.lane })),
         },
       } as unknown as ServerMessage
     }
@@ -1494,7 +1472,6 @@ describe("useChat", () => {
       expect(segmentsToText(delivered.content as Segment[])).toBe('<taiji-skill name="deploy"/> --prod')
       // 派生视图转 delivered（队列条目随即隐去）+ inflight 占位回收
       expect(getDeliveryProjection('m4')[0]?.state).toBe('delivered')
-      expect(f.chatStore.getInflight('m4')).toBe(0)
       f.dispose()
     })
 
@@ -1719,7 +1696,6 @@ describe("useChat", () => {
       expect(f.toast.error).not.toHaveBeenCalled()
       // 乐观回滚不受 toast 抑制影响（气泡移除 + inflight 不悬空）
       expect(f.chatStore.getMessages('sb1')).toHaveLength(0)
-      expect(f.chatStore.getInflight('sb1')).toBe(0)
       f.dispose()
     })
 
@@ -1971,7 +1947,7 @@ describe("useChat", () => {
 
     /** 预置派生视图条目（在途路由判定数据源） */
     function seedProjection(sid: string, entries: Array<{ clientUuid: string; state: 'queued' | 'delivering' | 'delivered' | 'failed'; lane?: 'direct' | 'steer' | 'queued' }>): void {
-      replaceDeliveryProjection(sid, entries.map((e) => ({ clientUuid: e.clientUuid, preview: 'p', state: e.state, lane: e.lane ?? 'steer' })))
+      replaceDeliveryProjection(sid, entries.map((e) => ({ messageId: e.clientUuid, preview: 'p', state: e.state, lane: e.lane ?? 'steer' })))
     }
 
     beforeEach(() => {
@@ -1998,12 +1974,10 @@ describe("useChat", () => {
       seedProjection(sid, [{ clientUuid: 'u-9', state: 'queued' }])
       // 受理态：乐观气泡 + 在途记账 + dispatching 占位
       f.chatStore.appendUser(sid, textToSegments('收回我'), 'u-9')
-      f.chatStore.incrementInflight(sid, 1)
       f.chatStore.addPendingSend(sid)
       f.chatApi.cancelDelivery.mockResolvedValueOnce({ clientUuid: 'u-9', cancelled: true, content: '收回我' })
       await f.useChat.revokeMessage(sid, 'u-9')
       expect(f.chatStore.getMessages(sid).some((m) => m.id === 'u-9')).toBe(false) // 气泡移除
-      expect(f.chatStore.getInflight(sid)).toBe(0) // 在途计数归零
       expect(f.chatStore.isPendingSend(sid)).toBe(false) // 占位清
       expect(f.restoreDraft).toHaveBeenCalledWith(sid, { text: '收回我' }) // 草稿回填照旧
       f.dispose()
@@ -2125,7 +2099,6 @@ describe("useChat", () => {
       // 无悬空标记：executingBash 从未置位（瞬时行/气泡全由帧驱动，bash 无乐观面）、
       // inflight 恒 0（不挂占位）、pendingSend 不置（无主 agent turn）
       expect(getExecutingBashForTest('bf1')).toBeUndefined()
-      expect(f.chatStore.getInflight('bf1')).toBe(0)
       expect(f.chatStore.isPendingSend('bf1')).toBe(false)
       // 错误可见（不静默——原实现此形态误入 toast 抑制分支 → !command 静默丢失）
       expect(f.toast.error).toHaveBeenCalledTimes(1)

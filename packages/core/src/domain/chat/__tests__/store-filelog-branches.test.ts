@@ -969,22 +969,16 @@ describe('子代理定向气泡通道一致（m1）', () => {
   })
 })
 
-describe('filelog 分区 inflight 记账（i2）', () => {
-  it('filelog 分区多次提交 incrementInflight 空操作：getInflight 恒 0', () => {
+describe('filelog 分区投递计数（i2）退役', () => {
+  it('[消息域重构] 投递计数族已删：filelog 分区无计数可挂，appendUser 乐观气泡仅入待确认层', () => {
     const store = createChatStore()
     store.applySnapshot(SID, snapshotOf({ watermark: 10 }))
-    store.incrementInflight(SID, 1)
-    store.incrementInflight(SID, 1)
     store.appendUser(SID, [{ type: 'text', text: 'x' }], 'u-i2')
-    expect(store.getInflight(SID)).toBe(0)
   })
 
-  it('模式进入点收口：legacy 阶段计数在首个 filelog 快照到达时清零', () => {
+  it('[消息域重构] 模式进入点无计数收口面：filelog 快照到达仅置位 fileLogMode', () => {
     const store = createChatStore()
-    store.incrementInflight(SID, 2)
-    expect(store.getInflight(SID)).toBe(2)
     store.applySnapshot(SID, snapshotOf({ watermark: 1, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
-    expect(store.getInflight(SID)).toBe(0)
   })
 })
 

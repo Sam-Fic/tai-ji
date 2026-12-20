@@ -59,7 +59,6 @@ import type { RetryState, FinalizeReason } from './store-types'
 import type { HistorySnapshot, SessionFoldState, SnapshotMeta } from './store-types'
 import { isDevMode } from '../../platform/dev-mode'
 import { randomUuid } from '../../utils/random-uuid'
-import { issueMessageClientUuid } from './message-client-uuid'
 // [btw-question D5/AU1] 查看态豁免源：drawer 域公开 barrel（AC10 包名单层放行；drawer
 // 域不回指 chat，无域间环）。装配进 LruEvictDeps.viewedVids——evictIfNeeded 入口对
 // viewed 中非虚拟成员（正在查看的 btw 线）刷新 recency，查看中不落阈值驱逐。
@@ -316,28 +315,12 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   // `abortPending` 已删除：计数路径被设计 §3.1 删除范围明列退役（投递所有权内核 u3b 后零生产
   // 消费方，队列区数据源 = session.delivery 状态帧；提交侧统一 submit 直发，无暂存形态）。
   // 历史见 git（steer-followup-user-bubble-display D2 / W14 D6）。
+  // [消息域重构 core-fold 退役] 投递确认计数分区与计数族（读/增/减/清零四方法）已删：
+  // runtime 受理生成 messageId（乐观气泡直接以 messageId 建），message_end 即 delivered
+  // （filelog 确认走按键收口），无「待确认投递数」可记——确认收口 = store 键层
+  // （pending/localUser）与投影条目状态，无计数通道。
   /**
-   * [steer-bubble u0 / D2]
-   * per-session inflight 投递确认计数（Map 分区，对齐 retryStates 惯例，不可变写保证响应式）。
-   *
-   * 语义 = **已记为待确认的投递数**（投递所有权内核 u3b 后）：统一提交（统一 submit）的
-   * 每条乐观气泡在提交点 +1，其确认帧 message_end(user) 到达时 −1。不变式 inflight ≥ 0
-   * （decrementInflight 钳制，配额漂移不产生负值）；正常路径逐投递归零。
-   *
-   * 维护点两处：
-   * 1. 统一提交记账：appendUser 乐观插入 +1 / RPC 失败 catch 回滚 −1（挂 useChat
-   *    submitNewMessage 调用点，不在 appendUser 内防双计）。
-   * 2. 标记回执回收：message_end(user) 帧命中内核裸标记（送达回执主分支）即 −1；
-   *    ② 纯计数兜底（帧无标记/标记不命中派生视图时 inflight > 0）服务 direct 投递路径等
-   *    无回执命中形态，同一 −1 语义。
-   *
-   * 清零挂点（D4 生命周期完成）：abort（message.complete{stopReason:'aborted'}）与
-   * disposeSession——pi 队列确定性作废后确认基线一并作废，防残留吞掉后续投递的确认
-   * 配额。LRU 驱逐与断连收尾**刻意不清**（D4 豁免，见 lruEvictDeps 处声明注释）。
-   */
-  const inflightCounts = ref<Map<string, number>>(new Map())
-  /**
-   * [chat-flow-consistency F1] per-session 提交序号（Map 分区，对齐 inflightCounts 惯例，
+   * [chat-flow-consistency F1] per-session 提交序号（Map 分区，对齐 retryStates 惯例，
    * 不可变写保证响应式）。
    *
    * 语义 = 「本 session 已受理的用户提交」事实计数器：submitNewMessage 编排单点（send /
@@ -497,12 +480,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    *  changeSetStatuses 前缀条目（此前仅 disposeSession 清理，LRU 驱逐不清 → map 泄漏）。
    *  W21：同回调内联清 entryStates 分区（reducer 累积态随 messages 分区同生共死——驱逐重进后
    *  由 hydrate 全量重放重建，残留旧累积会造成 W22 对账基线陈旧）。
-   *  [steer-bubble D4 豁免声明] 本驱逐回调刻意**不**清 inflightCounts——与「disposeSession
-   *  同点全清」的既有清理惯例不一致是有意为之（steer-bubble D4「刻意保留」）：
-   *  inflight 确认基线是不可重建状态（仅存在于前端，清了即永久丢失/漂移），
-   *  且驱逐重进后标记回执回收仍依赖它；entryStates/anchors/hydrated 是重建型（hydrate 重放可
-   *  恢复）才随驱逐清理。断连收尾（clearIndependentTransient）同理豁免 inflight，见该处注释。
-   *  后续维护勿按惯例顺手补清。 */
+   *  [消息域重构] 投递确认计数分区已随投递计数族退役（无残留可清）；其余豁免叙事见历史提交。 */
   const lruEvictDeps = makeLruEvictDeps(
     messages,
     hydrated,
@@ -1019,12 +997,10 @@ export function createChatStore(options: ChatStoreOptions = {}) {
 
   /**
    * [i2] filelog 模式进入收口（三进入点共用：快照整体替换 / prepend 基线 / 记录帧门控）：
-   * 置位 fileLogMode 并清 inflight 计数——filelog 的确认路径走规则 2/3 按键收口（不派发
-   * legacy effects 的 message_end 减点），legacy 阶段残留的确认基线在本分区永无抵消点。
+   * 置位 fileLogMode——filelog 的确认路径走规则 2/3 按键收口，不派发 legacy effects。
    */
   function enterFileLogMode(sessionId: string, st: SessionFoldState): void {
     st.fileLogMode = true
-    clearInflight(sessionId)
   }
 
   /**
@@ -1552,6 +1528,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     if (identity === undefined) return
     const { ordinal, entryId } = identity
     const key = typeof payload['key'] === 'string' ? payload['key'] : undefined
+    // key 契约（消息域重构）= runtime event-interpreter 从 user entry 尾部 marker 提取的
+    // messageId（共享 extractMessageId 单源；assistant 帧沿用 interpreter live key）——与
+    // appendUser 乐观气泡 id / 待确认层键 / segments sidecar 主键同源同值，命中即收口。
     const type = typeof payload['type'] === 'string' ? payload['type'] : undefined
     const rawEntry = payload['entry']
     if (hasMalformedMessageShape(rawEntry)) {
@@ -2448,8 +2427,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       return
     }
     // [filelog M2-c plain 对应物] 本地乐观气泡按身份保留（与 filelog 规则 1 修订同一语义）：
-    // appendUser 登记的乐观提交（服务端未知的本地事实）不被基线拉取抹掉。按 clientUuid 精确
-    // 身份放回（非内容匹配、无启发式合并——旧合并启发式语义不复活）。
+    // appendUser 登记的乐观提交（服务端未知的本地事实）不被基线拉取抹掉。按 messageId（气泡
+    // id）精确身份放回（非内容匹配、无启发式合并——旧合并启发式语义不复活）。
     const prev = messages.value.get(sessionId)?.value ?? []
     const localRegistry = foldStates.get(sessionId)?.localUser
     const localBubbles = localRegistry === undefined
@@ -2543,9 +2522,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         sealStreamingAssistants,
         appendUser,
         applyEntryFrame,
-        getInflight,
-        decrementInflight,
-        clearInflight,
+        // [消息域重构] 投递计数族已退役：ctx 无 inflight 读写口（registry 确认单分支不再计数）
         // [chat-log T-a2] 回合级在途置位（message_start）——复位统一走 finalizeSession
         setTurnInFlight,
       },
@@ -2703,43 +2680,38 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   }
 
   /**
-   * 追加 user 消息（Segment[]，ADR-0043）。返回 id：useChat 用作 clientUuid 建立重开回填映射
-   * （prompt 标记 `<!--taiji:msg:u-<uuid>-->` + segments sidecar 主键——extension TAG 正则锚定
-   * `u-[0-9a-fA-F-]{36}` 形态，@zhushanwen/pi-host-internals msg-id-mapper 模块）。
+   * 追加 user 消息（Segment[]，ADR-0043）。id 必填 = runtime 受理回执的 messageId（消息域
+   * 重构后领域 id 单一源 = runtime，客户端不再发号）——气泡 id、待确认层键、segments sidecar
+   * 主键与 filelog 确认 key（message_end 的 marker 提取值）四者同源同值，确认收口与撤回
+   * 定位靠同 id 精确匹配。
    *
    * [W2 fix-chat-flow-order D6 → 后修 overlay-only] 消息形态从 user message entry 派生（形态
    * 对照 apply-entry user 分支——segments 原样放 message.content，applyEntry 空态派生），但
-   * **不喂 reducer**：reducer 的 user entry 唯一来源 = 真实 message_end(user) 帧（见实现内
-   * 注释——乐观 entry 也喂会双计，W22 等价性测试捕获）。调用方两处（统一提交的乐观气泡 +
-   * 送达回执的 ② 纯文本降级入流），返回值保持 `u-<uuid>` 形态（clientUuid 映射链不断）。
+   * **不喂 reducer**：reducer 的 user entry 唯一来源 = 真实 message_end(user) 帧（乐观
+   * entry 也喂会双计，W22 等价性测试捕获）。调用方：统一提交的乐观气泡（受理回执后）与
+   * 确认链「无气泡则 append」臂（effects/user-delivery confirmDeliveryOnMessageEnd）。
    *
    * overlay content 覆写回原 segments：entry 反解 content 是纯文本窄化
-   *（skill/file/mention/image badge 不可从 entry 重放推导——重开侧由 segments sidecar +
-   * clientUuidMap 回填，textToSegments 已知限制），live 渲染层必须保留原始 segments；
-   * 引用原样透传（morph 暂存段经送达回执取出的原引用直接进消息流）。
+   *（skill/file/mention/image badge 不可从 entry 重放推导——重开侧由 segments sidecar
+   * 按 messageId 回填，textToSegments 已知限制），live 渲染层必须保留原始 segments；
+   * 引用原样透传。
    * piEntryId 同点剥除（见实现内注释：客户端 entry id 非真实 pi entry id，防 fork 误定位）。
-   *
-   * [消息撤回 U8] 可选 id：送达回执入流重建时传提交 clientUuid 保留原 id（气泡 id 与内核
-   * 条目 id / morph 前乐观气泡 id 对齐——live 窗口撤回定位的锚，见 effect-types
-   * appendUser 注释）；缺省自生成（乐观插入现行为）。id 任意形态照用（外来条目可能为
-   * 内核裸 uuid），无 u- 前缀校验——保留原 id 语义优先于形态约束。
    */
-  function appendUser(sessionId: string, segments: Segment[], id?: string): string {
+  function appendUser(sessionId: string, segments: Segment[], id: string): string {
     const entry: PiMessageEntry = {
       type: 'message',
-      id: id ?? issueMessageClientUuid(),
+      id,
       parentId: null,
       timestamp: new Date().toISOString(),
       message: { role: 'user', content: segments, timestamp: Date.now() },
     }
     // [W2 后修] overlay-only：不喂 reducer（applyEntryFrame）。reducer 的 user entry 唯一来源 =
-    // 真实 message_end(user) 帧（权威、无客户端 id → 位置派生，与重放天然同构——live≡reload
+    // 真实 message_end(user) 帧（权威、marker 提取 messageId 派生 id，与重放天然同构——live≡reload
     // 对 user 类型经权威帧成立）。乐观 entry 若也喂 reducer，同一条 user 消息双计（W22 等
-    // 价性测试捕获；steer 场景 pi 展开文本与乐观 segments 内容失配，内容/替换式去重均不可靠）。
-    // ref 消息形态仍从 entry 派生（与 replay 产物同构的构造保证），id = entry.id 派生的
-    // u-<uuid>（clientUuid 契约不变）。
-    // piEntryId 剥除：reducer 会把 entry.id 回填为 piEntryId，但乐观 entry 的 id 是客户端
-    // 生成（u-<uuid>）非真实 pi entry id——带着假值会改变 fork 截断行为（useForkActions
+    // 价性测试捕获）。
+    // ref 消息形态仍从 entry 派生（与 replay 产物同构的构造保证），id = 入参 messageId。
+    // piEntryId 剥除：reducer 会把 entry.id 回填为 piEntryId，但乐观 entry 的 id 是 runtime
+    // messageId 非真实 pi entry id——带着假值会改变 fork 截断行为（useForkActions
     // 按 piEntryId 精确定位，原直插路径无此字段走 timestamp+role JSONL 匹配兜底）。
     const derived = applyEntry(createInitialChatViewState(), entry)
     const { piEntryId: _clientEntryId, ...derivedMsg } = derived.messages[derived.messages.length - 1]!
@@ -2777,49 +2749,6 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       if (aliasKey === key) return true
     }
     return false
-  }
-
-  // ── inflight 记账/回收（[steer-bubble u0/D2] 契约层：state 见上，调用方接线归 u1/u2）──
-
-  /** 读 per-session inflight 计数。无记录 = 0（归零即删条目，正常路径 Map 多数时间无该 sid）。 */
-  function getInflight(sessionId: string): number {
-    return inflightCounts.value.get(sessionId) ?? 0
-  }
-
-  /**
-   * inflight += n（默认 1）。统一提交乐观记账 +1（useChat submitNewMessage 调用点）。
-   * n ≤ 0 no-op。
-   */
-  function incrementInflight(sessionId: string, n = 1): void {
-    if (n <= 0) return
-    // [i2] filelog 分区空操作：本分区确认路径走规则 2/3 按键收口（applyFileLogRecord 不把
-    // message_end 派发 legacy effects，减点不可达），计数恒只增不减——直接不记。
-    const st = foldStates.get(sessionId)
-    if (st !== undefined && (st.fileLogMode === true || st.pathVersion !== undefined)) return
-    inflightCounts.value = new Map(inflightCounts.value).set(sessionId, getInflight(sessionId) + n)
-  }
-
-  /**
-   * inflight -= n（默认 1）。message_end(user) 确认 −1（u1）/ send 失败回滚 −1（u2）。
-   * 钳制到 0（不变式 ≥ 0）：负值在「inflight > 0」判定上行为与 0 等同，钳制保证值域
-   * 始终符合语义声明。归零即删条目（Map 不积累零值）。
-   */
-  function decrementInflight(sessionId: string, n = 1): void {
-    if (n <= 0) return
-    const next = Math.max(0, getInflight(sessionId) - n)
-    if (next === 0) clearInflight(sessionId)
-    else inflightCounts.value = new Map(inflightCounts.value).set(sessionId, next)
-  }
-
-  /**
-   * inflight 清零（abort / disposeSession 挂点，D4：abort 后已显示未确认条目不会再有
-   * message_end → 确认基线作废；disposeSession 分区整体销毁）。幂等。
-   */
-  function clearInflight(sessionId: string): void {
-    if (!inflightCounts.value.has(sessionId)) return
-    const next = new Map(inflightCounts.value)
-    next.delete(sessionId)
-    inflightCounts.value = next
   }
 
   // ── 提交序号（[chat-flow-consistency F1]，语义见 submitSeqs 声明处）──
@@ -3279,7 +3208,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   }
 
   /** 清理指定 session 的全部 per-session 状态（deleteSession 调用，S3）：Map 分区
-   * messages/retryStates/inflightCounts/compactingReasons/occupancies/historyWindows/submitSeqs + Set
+   * messages/retryStates/compactingReasons/occupancies/historyWindows/submitSeqs + Set
    * 分区 hydrated/pendingSend/failedHistory/respawnPending +
    * changeSetStatuses（前缀过滤）/ entryStates / executingBash / streaming flag 惰性缓存 /
    * subagent chunk 分区状态机 + LRU 时序记录。背景见 ./README.md。 */
@@ -3290,9 +3219,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // retryStates 是深 ref，此写法同样正确触发。统一用"构造新 Map → delete → 赋值"范式。
     // 显式结构类型（对齐原 disposeSession 编排参数）：数组元素统一为 Map<string, unknown>，
     // 避免 TS 将不同 Map 元素推断为具体联合类型导致 new Map(ref.value) 不兼容。
-    // inflightCounts（[steer-bubble D4]）：disposeSession 同步清 inflight——确认基线随分区
-    // 销毁作废（与 LRU 驱逐的刻意豁免不同，见 lruEvictDeps 处声明注释）。
-    const mapRefs: { value: Map<string, unknown> }[] = [messages, inflightCounts, compactingReasons, historyWindows, submitSeqs, baselinePrependTicks, turnInFlight]
+    const mapRefs: { value: Map<string, unknown> }[] = [messages, compactingReasons, historyWindows, submitSeqs, baselinePrependTicks, turnInFlight]
     const setRefs: { value: Set<string> }[] = [hydrated, pendingSend, failedHistory, respawnPending]
     for (const ref of mapRefs) {
       if (ref.value.has(sessionId)) {
@@ -3375,7 +3302,6 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     occupancies: occupanciesStore,
     // [W3 单键隔离迁移] 自动重试态分区（KeyedShallowMap；读口 getRetryState 单键 track）
     retryStates: retryStatesStore,
-    inflightCounts,
     // [chat-flow-consistency F1] 提交序号分区 ref（readers 面；watch 源值载体）
     submitSeqs,
     changeSetStatuses,
@@ -3430,10 +3356,6 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     clearSubagentChunkStateForSession: (sessionId: string) => streamingStateMachine.clearSubagentChunkStateForSession(sessionId),
     applySubagentEntries,
     appendUser,
-    getInflight,
-    incrementInflight,
-    decrementInflight,
-    clearInflight,
     // [chat-flow-consistency F1] 提交序号（bump 归 ops 面，get/submitSeqs ref 归 readers 面）
     bumpSubmitSeq,
     getSubmitSeq,
@@ -3535,7 +3457,7 @@ export type ChatStoreReaders = Pick<
   ChatStoreInstance,
   | 'messages' | 'pendingSend'
   | 'retryStates' | 'changeSetStatuses'
-  | 'failedHistory' | 'hydrated' | 'inflightCounts'
+  | 'failedHistory' | 'hydrated'
   | 'occupancies'
   | 'historyWindows'
   | 'submitSeqs'
@@ -3546,7 +3468,6 @@ export type ChatStoreReaders = Pick<
   | 'sessionPhase' | 'isPendingSend'
   | 'isRespawnPending'
   | 'getBaselinePrependTick'
-  | 'getInflight'
   | 'getSubmitSeq'
   | 'getHistoryWindow'
   | 'isSubagentStreamDegraded'
@@ -3581,7 +3502,6 @@ export type ChatStoreOps = Pick<
   | 'markRespawnPending' | 'clearRespawnPending'
   | 'applyFileChanges' | 'disposeSession' | 'markStreamingBashError'
   | 'touchLru' | 'evictIfNeeded' | 'evictSessionWithVirtual' | 'evictVirtualKey'
-  | 'incrementInflight' | 'decrementInflight' | 'clearInflight'
   | 'bumpSubmitSeq'
   | 'setHistoryWindow' | 'clearHistoryWindow'
   | 'testInternals'

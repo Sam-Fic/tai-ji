@@ -86,15 +86,11 @@ import { noticeRecordEffect } from './notice-record'
 import { randomUuid } from '../../../utils/random-uuid'
 import { applyEntryFrameWithOverlay } from './entry-overlay'
 import { isDevMode } from '../../../platform/dev-mode'
-// [投递所有权内核 u3b] message_end(user) 送达回执（内核标记 id 匹配，C-data-08 修订方向）
-// 归位 effects/user-delivery.ts；① 前身（defer 分区 FIFO 文本匹配）与 queue_update 计数路径
-// （countDrained/drainN）已随内核整体退役（设计 §3.1 删除范围），git 可追溯。
-// ③ 守卫降级（rpc-direct-send-user-bubble）：标记未命中派生视图且无记账的帧降级入流显示。
-import {
-  confirmKernelDeliveryOnMessageEnd,
-  degradeUnmatchedKernelDelivery,
-  hasKernelDeliveryMarker,
-} from './user-delivery'
+// [消息域重构 core-fold] message_end(user) 显示确认单一行为（effects/user-delivery.ts
+// confirmDeliveryOnMessageEnd）：旧三分支（① 内核回执匹配 / ② inflight 计数兜底 / ③ 外来
+// 直发判定）随「乐观气泡 id=messageId 原位保留 + 无投递记账」模型整体退役——确认 = 按
+// marker 提取的 messageId 查气泡：投影条目改状态、对话流气泡有则消费帧 / 无则剥标记入流。
+import { confirmDeliveryOnMessageEnd } from './user-delivery'
 // message.complete 终态段的共享写点与 streaming 气泡收尾（本文件拆出——完整生命周期
 // 注释在 complete-streaming.ts 文件头）
 import {
@@ -115,60 +111,23 @@ export {
 // filelog-retire 退役（压缩与模型切换行由确认的 entry 经 applyEntry 承载）。
 
 /**
- * [投递所有权内核 u3b] message_end(user) 投递确认/兜底显示（三分支：内核回执 / 计数
- * 兜底 / 外来直发判定）：
+ * [消息域重构 core-fold] message_end(user) 确认单分支：filelog key=messageId 命中即确认。
  *
- * - ① 内核送达回执（effects/user-delivery.ts confirmKernelDeliveryOnMessageEnd，最高
- *   优先级）：帧文本尾内核裸标记 id 命中 session.delivery 派生视图条目 → 派生视图转 delivered +
- *   morph 段按序入流 + inflight 占位回收 + 帧消费终止。C-data-08 修订方向：标记 id 精确
- *   匹配（身份非内容）取代计数 FIFO / 文本匹配。
- * - ② inflight > 0 → 纯计数 decrement → 帧消费终止（兜底：外来直发/帧缺失等无派生视图命中
- *   形态——乐观气泡已显示，纯计数抵消防重复入流）。
- * - ③ 外来直发（返回 false，调用方入流）：无内核标记 + 无记账 = runtime 主动注入的
- *   user prompt（canvas 回推等 client.prompt 通知）。此前两分支均放过、无任何实时入流
- *   路径，通知只在切回会话的持久化重放出现（live ≠ reload，画布 D3-A3 验收 8s 计时
- *   超时实证后恢复该分类）。
+ * 旧三分支（① 内核回执标记匹配派生视图 / ② inflight>0 纯计数扣 / ③ 无标记外来直发判定）
+ * 已删：② 的记账前提（统一提交手工 inflight +1）随投递模型退役（store 不再有 inflightCounts）
+ * ，残留即为「只读不写恒 0」的死兜底；①③ 收敛为 user-delivery 的单一行为（marker 提取
+ * messageId 查气泡：投影条目改状态 / 气泡有则消费 / 无则剥标记入流——外来直发的 live 补显
+ * 由「无气泡则 append」臂承接，不再依赖单独的无标记分类）。
  *
- * [HISTORICAL] 旧 ③ 路径 2 includes 兜底与 queue_update 计数路径（路径 1 countDrained/drainN）
- * 已随内核退役：queue_update 帧降级为内核内部回执（不再直驱 UI），队列区数据源 =
- * session.delivery 状态帧单一源（D7）。
- *
- * @returns true = 帧已消费（回执/计数记账，调用方不再入流）；false = 外来直发，调用方
- *          需经 applyEntryFrameWithOverlay 入流。
+ * @returns true = 帧已消费（调用方只做权威喂 reducer）；false = 外来直发（无标记帧），
+ *          调用方需经 applyEntryFrameWithOverlay 入流。
  */
 function confirmUserDeliveryOnMessageEnd(
   ctx: MessageEffectContext,
   sid: string,
   entry: PiMessageEntry,
 ): boolean {
-  // ① 内核送达回执（标记 id 匹配）：命中即消费终止，不走 ②。
-  if (confirmKernelDeliveryOnMessageEnd(ctx, sid, entry)) return true
-  // ② 计数兜底：乐观气泡已显示，纯计数抵消（本帧不重复入流）。
-  if (ctx.getInflight(sid) > 0) {
-    // [R2-b04-3] 兜底触发频率观测（dev 门）：① 未命中落 ② = 标记丢失形态的接管
-    // 频率，原先零痕迹（红线「兜底掩盖正常路径」的观测要求）。钳制幂等机制不变。
-    logDeliveryCountingFallback(sid)
-    ctx.decrementInflight(sid, 1)
-    return true
-  }
-  // ③ 外来直发（无内核标记 + 无记账）：交调用方入流。带标记帧属送达回执通道管辖——
-  // ① 已消费，或「迟到重复回执」形态（派生视图已 delivered + 记账已归零）须静默防双插
-  //（E5c 场景），不按外来处理。管辖帧的显示承接（派生视图缺条目 + 无记账的形态——协议
-  // 直发遇上订阅/补齐时序缺口）由 degradeUnmatchedKernelDelivery 降级入流承担，不再
-  // 无条件静默丢弃（rpc-direct-send-user-bubble：静默 = live 消息缺失直到切回/刷新）。
-  if (hasKernelDeliveryMarker(entry)) return degradeUnmatchedKernelDelivery(ctx, sid, entry)
-  return false
-}
-
-/** [R2-b04-3] ② 计数兜底的 dev 计数/日志（生产零开销；计数跨 session 累计，供频率观察）。 */
-let deliveryCountingFallbackCount = 0
-function logDeliveryCountingFallback(sid: string): void {
-  if (!isDevMode()) return
-  deliveryCountingFallbackCount++
-  console.warn(
-    `[effects] message_end(user) ② counting fallback engaged (total=${deliveryCountingFallbackCount}, sid=${sid})` +
-      ` — receipt missed ① marker match (foreign direct / marker-miss form), decrementing by count`,
-  )
+  return confirmDeliveryOnMessageEnd(ctx, sid, entry)
 }
 
 /**
@@ -630,16 +589,15 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
       // [chat-log T-a1] 锚点读序同 message_start：key（新契约）优先，messageId（旧名）兼容。
       rebuildAssistantOnFinalize(ctx, sid, entry as PiMessageEntry, readString(payload, 'key') ?? readString(payload, 'messageId'))
     }
-    // [steer-bubble u1 / D1+D2] 路径 2：user role 的投递确认/兜底消费（reducer 喂入无条件
-    // 保留在前——路径 2 只是 overlay 显示侧的补充裁决，异常路径不阻断权威喂入）。确认命中
-    // （① 回执 / ② 计数抵消）只做记账不入流（乐观气泡已显示）；未消费 = 外来直发（runtime
-    // 注入的 user prompt，画布回推通知等）→ overlay 入流（权威喂 reducer + ref 入流，A3 缺口修复）。
+    // [steer-bubble u1 / 消息域重构] user role 确认单分支：先封口（steer-turn-seal，见上），
+    // 再按 marker messageId 查气泡消费帧（consumed=true 只权威喂 reducer，乐观气泡原位保留
+    // 不重复入流；consumed=false = 外来直发，权威喂入 + ref 入流一次）。
     if ((entry as PiMessageEntry).message?.role === 'user') {
       // [steer-turn-seal] user 边界封口（先于喂入）：帧到达时 user entry 已写 transcript
       // （pi 内部先发射后落盘，帧到达后 pi 在同一同步续体内完成落盘，RPC 观察面收到帧时
       // entry 已入 transcript），其前 assistant 按 LLM 交替序必然已 message_end——翻掉
       // streaming status 让旧 turn 即时收尾，新 user 气泡入流开出新 turn 后不再与旧 turn
-      // 双工作态。①②③ 三条入流子路径与 direct/steer/queued/外来各车道共用本边界，封口
+      // 双工作态。确认与外来直发两条入流子路径共用本边界，封口
       // 统一在此一处。锚点（全量见 store.sealStreamingAssistants 文档；权威源 = 实装
       // 1.0.0）：交替序 = pi-agent-core/dist/agent-loop.js:117-118,141（clone TS 参照
       // ~/Code/git-fork/pi-mono-workspace 496185f6 agent-loop.ts:182-193,357）；落盘时序 =
@@ -919,11 +877,8 @@ export function dispatchMessageEvent(
     const reason: FinalizeReason = derived.reason === 'normal' ? 'error' : derived.reason
     const errorText = derived.errorText
     try {
-      // [R2-b05-5] complete{aborted} 的 clearInflight 在安全网补做（幂等）：handler 中途
-      // 抛错可能未执行到其 clearInflight，残留 inflight 会被后续 message_end 的 ② 计数
-      // 兜底误消费。对齐 handler 内「abort 只清 inflight（finalizeSession 之外显式做）」
-      // 的顺序与语义；clearInflight 自身失败同样落入下方 catch 仅记录（安全网不成新异常源）。
-      if (reason === 'aborted') ctx.clearInflight(sessionId)
+      // [R2-b05-5] complete{aborted} 无需补做投递记账清理：inflight 计数族已随消息域重构
+      // 退役（无确认基线可残留），安全网只剩 finalizeSession 补收尾。
       ctx.finalizeSession(sessionId, reason, errorText)
     } catch (finalizeError) {
       // best-effort 降级：安全网自身失败时放弃收尾仅记录——不得让安全网成为新异常源

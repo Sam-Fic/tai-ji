@@ -124,16 +124,19 @@ function skillNotice(
   // 具备重同步可得性（T-b2「记录化后切回 / 重连可得」的本枝完成面）。
   // display:false = 不走 systemNotice 通面，渲染唯一入口是 renderer 的 SkillNoticeInline
   // 专用分支（按 details 组装 i18n 文案，core 不持此文案）；畸形 reason 丢弃不投影。
+  // 锚字段 messageId（消息域重构：锚 = runtime 受理生成的 messageId，与气泡 id 同源；
+  // 旧 clientUuid 字段只读兼容读——L1 起 publisher 的字段值已是 marker 提取的 messageId，
+  // 仅字段名未随协议 DTO 改名落地）。
   const reason = detail === undefined ? undefined : readString(detail, 'reason')
   if (reason === undefined || !SKILL_NOTICE_REASONS.includes(reason as SkillNoticeReasonKind)) return undefined
   const skills = detail === undefined ? [] : (readStringArray(detail, 'skills') ?? [])
-  const clientUuid = detail === undefined ? undefined : readString(detail, 'clientUuid')
+  const anchorMessageId = detail === undefined ? undefined : readString(detail, 'messageId') ?? readString(detail, 'clientUuid')
   return {
     id: key,
     role: 'system',
     customType: SKILL_NOTICE_CUSTOM_TYPE,
     content: text ?? '',
-    details: { reason, skills, ...(clientUuid !== undefined ? { clientUuid } : {}) },
+    details: { reason, skills, ...(anchorMessageId !== undefined ? { messageId: anchorMessageId } : {}) },
     display: false,
     status: 'complete',
     timestamp: Date.now(),

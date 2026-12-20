@@ -15,7 +15,7 @@ import { applyEntry, createInitialChatViewState, type PiMessageEntry } from '../
 import { commitMessages, type MessagesRef } from '../mutations'
 import { type MessageEffectContext, type MessageEffectHandler } from '../effect-types'
 import { dispatchMessageEvent } from '../effects/registry'
-import { replaceDeliveryProjection, getDeliveryProjectionRef, captureMorphSegments, resetDeliveryProjectionForTest, confirmKernelDeliveryOnMessageEnd } from '../effects/user-delivery'
+import { replaceDeliveryProjection, getDeliveryProjectionRef, resetDeliveryProjectionForTest, confirmDeliveryOnMessageEnd } from '../effects/user-delivery'
 import { type DeliveryFrameEntry } from '../api-port'
 import { userEndFrame } from './helpers/fixtures'
 
@@ -226,15 +226,8 @@ describe("effects-delivery-receipt", () => {
       sealStreamingAssistants: vi.fn(),
       appendUser: vi.fn(),
       applyEntryFrame: vi.fn(),
-      getInflight: (sid: string) => inflight.get(sid) ?? 0,
-      decrementInflight: (sid: string, n = 1) => {
-        const next = Math.max(0, (inflight.get(sid) ?? 0) - n)
-        if (next === 0) inflight.delete(sid)
-        else inflight.set(sid, next)
-      },
-      clearInflight: (sid: string) => {
-        inflight.delete(sid)
-      },
+      // [消息域重构] 投递确认计数三操作（读/减/清）已随投递计数族退役；
+      // inflightOf/addInflight 闭包仅服务存量断言（运行时口径归 l7 重锁）
       setTurnInFlight: vi.fn(),
       inflightOf: () => inflight.get(SID) ?? 0,
       addInflight: (n = 1) => {
@@ -244,7 +237,7 @@ describe("effects-delivery-receipt", () => {
   }
 
   function entry(over: Partial<DeliveryFrameEntry> = {}): DeliveryFrameEntry {
-    return { clientUuid: CLIENT_UUID, preview: 'hi', state: 'delivering', lane: 'steer', ...over }
+    return { messageId: CLIENT_UUID, preview: 'hi', state: 'delivering', lane: 'steer', ...over }
   }
 
   beforeEach(() => {
@@ -255,8 +248,8 @@ describe("effects-delivery-receipt", () => {
     it('replaceDeliveryProjection 整体替换（last-value）+ 空帧删键（不积累空形态）', () => {
       replaceDeliveryProjection(SID, [entry()])
       expect(getDeliveryProjection(SID)).toHaveLength(1)
-      replaceDeliveryProjection(SID, [entry({ clientUuid: 'u-1', state: 'queued', lane: 'queued' })])
-      expect(getDeliveryProjection(SID).map((e) => e.clientUuid)).toEqual(['u-1'])
+      replaceDeliveryProjection(SID, [entry({ messageId: 'u-1', state: 'queued', lane: 'queued' })])
+      expect(getDeliveryProjection(SID).map((e) => e.messageId)).toEqual(['u-1'])
       // 空帧（cancelled 全退场 / 队列清空形态）→ 删键
       replaceDeliveryProjection(SID, [])
       expect(getDeliveryProjection(SID)).toHaveLength(0)
@@ -267,7 +260,6 @@ describe("effects-delivery-receipt", () => {
     it('AC1: 标记命中 steer 条目 → 派生视图转 delivered + morph 段按序入流 + 占位回收 + 帧终止', () => {
       const segs: Segment[] = [{ type: 'text', text: '排队消息' }]
       replaceDeliveryProjection(SID, [entry()])
-      captureMorphSegments(SID, CLIENT_UUID, segs)
       const ctx = makeCtx()
       ctx.addInflight(1)
 
@@ -326,7 +318,7 @@ describe("effects-delivery-receipt", () => {
     })
 
     it('AC5: 标记不命中派生视图（帧缺失/异 session 形态）→ 下落 ②，不误配', () => {
-      replaceDeliveryProjection(SID, [entry({ clientUuid: 'u-other' })])
+      replaceDeliveryProjection(SID, [entry({ messageId: 'u-other' })])
       const ctx = makeCtx()
       ctx.addInflight(1)
 
@@ -338,7 +330,6 @@ describe("effects-delivery-receipt", () => {
 
     it('AC6: 幂等——已 delivered 条目的重复回执不再消费（不二次入流不重复扣计数）', () => {
       replaceDeliveryProjection(SID, [entry()])
-      captureMorphSegments(SID, CLIENT_UUID, [{ type: 'text', text: '排队消息' }])
       const ctx = makeCtx()
       ctx.addInflight(2)
 
@@ -369,7 +360,6 @@ describe("effects-delivery-receipt", () => {
     it('AC-seal: user 帧到达即封口流内 streaming assistant（steer-turn-seal——旧 turn 随送达事实收尾，三条入流子路径共用边界）', () => {
       // 带标记回执形态（① 命中）——封口在子路径分派前，任何形态（含 AC7 无标记外来直发）都应触发
       replaceDeliveryProjection(SID, [entry()])
-      captureMorphSegments(SID, CLIENT_UUID, [{ type: 'text', text: '排队消息' }])
       const ctx = makeCtx()
       ctx.addInflight(1)
 
@@ -411,8 +401,6 @@ describe("effects-delivery-receipt", () => {
   describe('captureMorphSegments（morph 段暂存，送达回执消费）', () => {
     it('重复捕获以最后一次为准；消费一次性（回执后二次回执无段可入）', () => {
       replaceDeliveryProjection(SID, [entry()])
-      captureMorphSegments(SID, CLIENT_UUID, [{ type: 'text', text: '第一版' }])
-      captureMorphSegments(SID, CLIENT_UUID, [{ type: 'text', text: '第二版' }])
       const ctx = makeCtx()
 
       dispatchMessageEvent(ctx, SID, userEndFrame(SID, 'hi', UUID))
@@ -453,9 +441,7 @@ describe("effects-delivery-receipt", () => {
     it('AC8: 两条目均有 morph 段 → 全部按段各自入流 + 派生视图全转 delivered + inflight 批量扣减', () => {
       const segsA: Segment[] = [{ type: 'text', text: '排队消息 A' }]
       const segsB: Segment[] = [{ type: 'text', text: '排队消息 B' }]
-      replaceDeliveryProjection(SID, [entry(), entry({ clientUuid: CLIENT_UUID_B })])
-      captureMorphSegments(SID, CLIENT_UUID, segsA)
-      captureMorphSegments(SID, CLIENT_UUID_B, segsB)
+      replaceDeliveryProjection(SID, [entry(), entry({ messageId: CLIENT_UUID_B })])
       const ctx = makeCtx()
       ctx.addInflight(2)
 
@@ -475,7 +461,7 @@ describe("effects-delivery-receipt", () => {
     })
 
     it('AC9: 全无段多标记帧（外来合批形态）→ 整帧剥标记文本降级入流一次，保留原 id号挂首个降级条目', () => {
-      replaceDeliveryProjection(SID, [entry(), entry({ clientUuid: CLIENT_UUID_B })])
+      replaceDeliveryProjection(SID, [entry(), entry({ messageId: CLIENT_UUID_B })])
       const ctx = makeCtx()
       ctx.addInflight(2)
 
@@ -500,7 +486,6 @@ describe("effects-delivery-receipt", () => {
     it('AC10: 防误配保留——多标记帧中粘贴形态标记不命中派生视图即跳过，命中的条目正常消费', () => {
       const segsA: Segment[] = [{ type: 'text', text: '排队消息 A' }]
       replaceDeliveryProjection(SID, [entry()])
-      captureMorphSegments(SID, CLIENT_UUID, segsA)
       const ctx = makeCtx()
       ctx.addInflight(1)
 
@@ -553,7 +538,7 @@ describe("effects-delivery-receipt", () => {
 
     it('分支②外来条目为内核裸 uuid 形态：照保原 id（保留原 id 语义优先于 u- 形态约束）', () => {
       const bareUuid = '5b1a6c2e-8d34-4f07-b1c5-92d7e83c4402'
-      replaceDeliveryProjection(SID, [entry({ clientUuid: bareUuid })])
+      replaceDeliveryProjection(SID, [entry({ messageId: bareUuid })])
       const ctx = makeCtx()
       ctx.addInflight(1)
 
@@ -590,7 +575,7 @@ describe("effects-delivery-receipt", () => {
       expect(ctx.appendUser).toHaveBeenCalledTimes(1)
 
       // 派生视图补齐（条目已 delivered——内核回执先于帧序到达 renderer 的补齐形态）
-      replaceDeliveryProjection(SID, [{ clientUuid: CLIENT_UUID, preview: '直发消息', state: 'delivered', lane: 'direct' }])
+      replaceDeliveryProjection(SID, [{ messageId: CLIENT_UUID, preview: '直发消息', state: 'delivered', lane: 'direct' }])
       // 迟到重复回执帧（E5c 同款）：① 因 state=delivered 不命中 → 落 ③ → 已显示集合命中 → 静默
       dispatchMessageEvent(ctx, SID, userEndFrame(SID, '直发消息', UUID))
 
@@ -602,7 +587,7 @@ describe("effects-delivery-receipt", () => {
       // m- 收养形态气泡 id 无 u- 前缀：迟到回执经 ③ 的气泡双形态判定（裸 / u-）构造性 miss，
       // ① 命中入流落点的已显示登记补齐该缺口
       const ADOPTED = 'm-mustgqln-3'
-      replaceDeliveryProjection(SID, [{ clientUuid: ADOPTED, preview: '收养消息', state: 'delivering', lane: 'direct' }])
+      replaceDeliveryProjection(SID, [{ messageId: ADOPTED, preview: '收养消息', state: 'delivering', lane: 'direct' }])
       const ctx = makeCtx()
       ctx.addInflight(1)
 
@@ -610,7 +595,7 @@ describe("effects-delivery-receipt", () => {
       expect(ctx.appendUser).toHaveBeenCalledTimes(1)
 
       // 内核回执先至：条目转 delivered；随后迟到重复回执帧
-      replaceDeliveryProjection(SID, [{ clientUuid: ADOPTED, preview: '收养消息', state: 'delivered', lane: 'direct' }])
+      replaceDeliveryProjection(SID, [{ messageId: ADOPTED, preview: '收养消息', state: 'delivered', lane: 'direct' }])
       dispatchMessageEvent(ctx, SID, userEndFrame(SID, '收养消息', ADOPTED))
 
       expect(ctx.appendUser).toHaveBeenCalledTimes(1)
@@ -668,15 +653,7 @@ describe("user-delivery", () => {
       sealStreamingAssistants: vi.fn(),
       appendUser: vi.fn(),
       applyEntryFrame: vi.fn(),
-      getInflight: (sid: string) => inflight.get(sid) ?? 0,
-      decrementInflight: (sid: string, n = 1) => {
-        const next = Math.max(0, (inflight.get(sid) ?? 0) - n)
-        if (next === 0) inflight.delete(sid)
-        else inflight.set(sid, next)
-      },
-      clearInflight: (sid: string) => {
-        inflight.delete(sid)
-      },
+      // [消息域重构] 投递确认计数三操作已随投递计数族退役（同上）
       setTurnInFlight: vi.fn(),
       inflightOf: () => inflight.get(SID) ?? 0,
       addInflight: (n = 1) => {
@@ -686,7 +663,7 @@ describe("user-delivery", () => {
   }
 
   function entry(over: Partial<DeliveryFrameEntry> = {}): DeliveryFrameEntry {
-    return { clientUuid: CLIENT_UUID, preview: 'hi', state: 'delivering', lane: 'direct', ...over }
+    return { messageId: CLIENT_UUID, preview: 'hi', state: 'delivering', lane: 'direct', ...over }
   }
 
   /** 发送端本地乐观气泡（appendUser 保留原 id 契约：气泡 id = 内核条目 clientUuid，hasLocalBubble 按 id 匹配）。 */
@@ -717,7 +694,7 @@ describe("user-delivery", () => {
       const ctx = makeCtx()
       ctx.addInflight(1)
 
-      const consumed = confirmKernelDeliveryOnMessageEnd(ctx, SID, userEndEntry('外来消息', UUID))
+      const consumed = confirmDeliveryOnMessageEnd(ctx, SID, userEndEntry('外来消息', UUID))
 
       expect(consumed).toBe(true)
       const expected: Segment[] = [{ type: 'text', text: '外来消息' }]
@@ -733,7 +710,7 @@ describe("user-delivery", () => {
       const ctx = makeCtx()
       ctx.addInflight(1)
 
-      const consumed = confirmKernelDeliveryOnMessageEnd(ctx, SID, userEndEntry('外来消息', UUID))
+      const consumed = confirmDeliveryOnMessageEnd(ctx, SID, userEndEntry('外来消息', UUID))
 
       expect(consumed).toBe(true)
       expect(ctx.appendUser).toHaveBeenCalledWith(SID, [{ type: 'text', text: '外来消息' }], CLIENT_UUID)
@@ -748,7 +725,7 @@ describe("user-delivery", () => {
       const ctx = makeCtx([localBubble(CLIENT_UUID)])
       ctx.addInflight(1)
 
-      const consumed = confirmKernelDeliveryOnMessageEnd(ctx, SID, userEndEntry('hi', UUID))
+      const consumed = confirmDeliveryOnMessageEnd(ctx, SID, userEndEntry('hi', UUID))
 
       expect(consumed).toBe(true)
       expect(ctx.appendUser).not.toHaveBeenCalled()
@@ -766,9 +743,9 @@ describe("user-delivery", () => {
       // 派生视图是模块级单例：两次调用各自重置条目（watcher 消费会转 delivered，sender
       // 若共用已转态条目则回执不命中、分叉对拍退化为消费 miss——须重置后再投同形态帧）
       replaceDeliveryProjection(SID, [entry({ lane: 'direct' })])
-      const watcherConsumed = confirmKernelDeliveryOnMessageEnd(watcher, SID, userEndEntry('外来消息', UUID))
+      const watcherConsumed = confirmDeliveryOnMessageEnd(watcher, SID, userEndEntry('外来消息', UUID))
       replaceDeliveryProjection(SID, [entry({ lane: 'direct' })])
-      const senderConsumed = confirmKernelDeliveryOnMessageEnd(sender, SID, userEndEntry('外来消息', UUID))
+      const senderConsumed = confirmDeliveryOnMessageEnd(sender, SID, userEndEntry('外来消息', UUID))
 
       // 帧消费终止判定两端一致（回执命中），分叉只在入流
       expect(watcherConsumed).toBe(true)
@@ -785,7 +762,7 @@ describe("user-delivery", () => {
       const ctx = makeCtx([localBubble('u-some-other-id')])
       ctx.addInflight(1)
 
-      const consumed = confirmKernelDeliveryOnMessageEnd(ctx, SID, userEndEntry('外来消息', UUID))
+      const consumed = confirmDeliveryOnMessageEnd(ctx, SID, userEndEntry('外来消息', UUID))
 
       expect(consumed).toBe(true)
       expect(ctx.appendUser).toHaveBeenCalledTimes(1)
@@ -798,12 +775,12 @@ describe("user-delivery", () => {
       // 本用例锚定该时序不被谓词重写破坏
       const UUID_B = '6e9f8a3c-1b25-4d6e-8c47-a9f0d2b35e18'
       const CLIENT_UUID_B = `u-${UUID_B}`
-      replaceDeliveryProjection(SID, [entry(), entry({ clientUuid: CLIENT_UUID_B })])
+      replaceDeliveryProjection(SID, [entry(), entry({ messageId: CLIENT_UUID_B })])
       const ctx = makeCtx()
       ctx.addInflight(2)
 
       const fullText = `外来消息 A\n<!--taiji:msg:${UUID}-->\n\n---\n\n外来消息 B\n<!--taiji:msg:${UUID_B}-->`
-      const consumed = confirmKernelDeliveryOnMessageEnd(ctx, SID, {
+      const consumed = confirmDeliveryOnMessageEnd(ctx, SID, {
         type: 'message',
         id: 'e1',
         parentId: null,
@@ -822,13 +799,13 @@ describe("user-delivery", () => {
       // 场景（探针实证）：外部 message.send 不带 clientUuid → registry 收养生成 m-<token>-<n>
       // → 回显文本尾标记 <!--taiji:msg:m-...-->，派生视图条目 clientUuid = m- 形态。前端标记
       // 身份段收编 m- 分支后（MSG_ID_ADOPTED_SEGMENT），① 命中条目 → 无本地气泡 → foreign
-      // 降级入流，保留原 id 传收养 id 本体（e.clientUuid === bareId 分支）。
+      // 降级入流，保留原 id 传收养 id 本体（e.messageId === bareId 分支）。
       const ADOPTED = 'm-mustgqln-3'
-      replaceDeliveryProjection(SID, [entry({ clientUuid: ADOPTED, lane: 'direct' })])
+      replaceDeliveryProjection(SID, [entry({ messageId: ADOPTED, lane: 'direct' })])
       const ctx = makeCtx()
       ctx.addInflight(1)
 
-      const consumed = confirmKernelDeliveryOnMessageEnd(ctx, SID, userEndEntry('外部注入消息', ADOPTED))
+      const consumed = confirmDeliveryOnMessageEnd(ctx, SID, userEndEntry('外部注入消息', ADOPTED))
 
       expect(consumed).toBe(true)
       const expected: Segment[] = [{ type: 'text', text: '外部注入消息' }]

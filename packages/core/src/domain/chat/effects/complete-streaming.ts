@@ -212,14 +212,8 @@ export const finalizeTurnEffect: MessageEffectHandler = (ctx, sid, payload) => {
   })
   // 统一收尾（finalizeSession 幂等：entity 已改则 no-op，只清 pendingSend + timer）
   // 此处 message status 已改终态 → finalizeSession 内走「只补 toolCall 收尾」分支。
-  // [steer-bubble u2 / D4 → u3b/D10 修订] abort 只清 inflight（在 finalizeSession 之外显式
-  // 做——finalizeSession 是通用收尾，normal/error 不清）。D10：abort 不取消未送达消息——
-  // 内核 queued/in-flight 条目按原 lane 规则继续投递（对账器/回执驱动），本清零只是确认
-  // 基线复位：已显示未确认条目的 message_end 仍会到达，送达回执（① 标记匹配）按派生视图
-  // 命中消费，② 纯计数兜底见 0 钳制 no-op，不会吞掉后续投递的确认。
-  if (reason === 'aborted') {
-    ctx.clearInflight(sid)
-  }
+  // [消息域重构] abort 无需再清投递确认计数（inflight 族已退役）：D10 语义保留——abort
+  // 不取消未送达消息，queued/in-flight 条目按原 lane 规则继续投递（对账器/回执驱动）。
   finalizeSession(sid, reason)
 }
 
