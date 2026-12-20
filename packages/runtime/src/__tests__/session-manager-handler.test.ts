@@ -870,7 +870,7 @@ describe('SessionManagerHandler', () => {
       await handler.handle('req-list', 'sid-parent', 'list', { limit: 1 }) // 分页/切片不影响计数
       expect(readUndelivered).toHaveBeenCalledWith('sid-parent', undefined)
       const response = respondAt(opts)
-      expect(response.undeliveredResults).toBe(2) // 读侧注入值直透；与分页/检索参数无关
+      expect(response.undeliveredResults).toBe(2)
     })
 
     it('abort → {success}', async () => {
@@ -1283,17 +1283,15 @@ describe('SessionManagerHandler', () => {
       deliverRespondTargets(opts.claims!, abortBatch.targets, handler.watchRespond)
       expect(respondAt(opts)).toEqual({ reason: 'cancelled', sessionId: 's1' })
 
-      // respond 失败保留重试（message-domain L5：无 orphaned 吸收态）：素材在册的迟到
-      // watch 携同素材重答（不再产 orphaned 词形）
       opts.claims!.arm({ parentSid: 'sid-parent', notifyId: VALID_NID2, kind: 'claim', sessionId: 's1' })
       opts.claims!.markInjected('sid-parent', VALID_NID2)
       opts.claims!.settle('s1', 'done')
       opts.claims!.openWatch('sid-parent', VALID_NID2, 'w2')
-      opts.claims!.onRespond('sid-parent', VALID_NID2, false) // respond 失败 → 记录保留
+      opts.claims!.onRespond('sid-parent', VALID_NID2, false)
       await handler.handle('req-orphan', 'sid-parent', 'watch', { notifyId: VALID_NID2 })
       const retryPayload = respondAt(opts, 1) as { reason: string }
-      expect(retryPayload.reason).toBe('completed') // settled 素材重答
-      expect(opts.claims!.getClaim('sid-parent', VALID_NID2)).toBeUndefined() // 重试回执成功即删
+      expect(retryPayload.reason).toBe('completed')
+      expect(opts.claims!.getClaim('sid-parent', VALID_NID2)).toBeUndefined()
     })
 
         it('send 带合法 notifyId → arm + willNotify:true + notifyId/parentSid 穿 envelope meta', async () => {
@@ -1439,7 +1437,7 @@ describe('SessionManagerHandler', () => {
       expect(mock).toHaveBeenCalledTimes(2)
       expect(mock.mock.calls[0]).toEqual(['sid-parent', 'w-abort', JSON.stringify({ reason: 'cancelled', sessionId: 's1' }), 'select'])
       expect(mock.mock.calls[1]).toEqual(['sid-parent', 'req-abort', JSON.stringify({ success: true }), 'select'])
-      expect(opts.claims!.count()).toBe(0) // aborted 回执成功即删除（respond 失败才保留）
+      expect(opts.claims!.count()).toBe(0)
     })
 
     it('status/list 透出 undeliveredResults 事实计数（readUndelivered 读侧注入）', async () => {
@@ -1670,16 +1668,12 @@ describe('SessionManagerHandler', () => {
       const response = respondAt(opts)
       expect(response.error).toBe('会话正在生成中，无法归档 (sessionId=s1)')
       expect(response.code).toBe('archive_generating')
-      // 债权零损伤（验收②前半）：在途 claim 原样在册（派发位在册）
       expect(opts.claims!.getClaim('sid-parent', VALID_NID)?.dispatched).toBe(true)
       // 债权零损伤（验收②后半）：失败后 send 照常 arm、内核回执后照常兑现
       await handler.handle('req-send', 'sid-parent', 'send', { sessionId: 's1', prompt: 'retry', notifyId: LIFETIME_NID })
       expect(respondAt(opts, 1)).toEqual({ queued: true, willNotify: true })
       expect(opts.claims!.getClaim('sid-parent', LIFETIME_NID)?.state).toBe('armed')
       opts.claims!.markInjected('sid-parent', LIFETIME_NID)
-      // 双 claim 各挂 watch（targets 只含挂 watch 的记录）后 settle——
-      // 兑现面 = archive 失败留下的 VALID_NID + 失败后新 arm 的 LIFETIME_NID 全部
-      // 已派发可兑现，「send 后仍可 arm/兑现」的最强形态（验收②）
       opts.claims!.openWatch('sid-parent', VALID_NID, 'w-after-fail-1')
       opts.claims!.openWatch('sid-parent', LIFETIME_NID, 'w-after-fail-2')
       const settleBatch = opts.claims!.settle('s1', 'done')

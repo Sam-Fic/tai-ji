@@ -341,7 +341,6 @@ describe('U6_MULTI_RUN 迁移：两次 settled 两次 respond（settleSeq 批身
     expect(ledger.count()).toBe(0)
   })
 })
-// ─── 词形映射（bridge 单点；handler watch describe 消费同一助手）───────────────
 
 describe('词形映射：aborted/death/settled → 协议 reason（F3 裁定映射归 bridge）', () => {
     it('aborted → cancelled 携 sessionId（静默收尾数据源不回带不消费）', () => {

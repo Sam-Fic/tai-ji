@@ -3,17 +3,11 @@
 // @zhushanwen/pi-delivery-port 契约（设计 .tmp/tech-design/unified-delivery.md
 // §3.7 pi 半区组件表 / §3.4 提交选项缺省值表）。
 //
-// custom 投递路径唯一执行者：以 session entry 投递日志为单一状态机（通知域去通用
-// 内核适配——无通用内核 store 适配层，持久面只有 entry 日志；outbox 投递日志 /
-// details-id 送达凭据 / session_start 差集重放 / compaction 等待）。消费方（notifier /
-// session-manager / bash）经 Symbol.for 进程级槽 getDeliveryPort() 获取稳定代理句柄
-//（C-ext-06 惯例；bind 只替换内部 delegate，消费方持有的引用永不 stale）。包依赖分层：
 // extensions 层消费方与本包同层直依（package.json dependencies）；packages 层
 // subagent-core 受 D9 闭包红线禁 import，经宿主壳注入槽访问器。
 //
 // pi 词汇边界：本文件 timing 的 "steer"/"followUp" 与 host.sendMessage 的
 // deliverAs 是 pi 注入通道词汇，合法持有点 = 本包（pi 半区适配层，ADR-0126 清单
-// 的 extensions 侧同位形态）。
 
 import type { CustomPayload, DeliveryFailurePolicy } from "@zhushanwen/session-delivery";
 import type { MappedPendingStatus, SettlementReason } from "@zhushanwen/extension-protocol";
@@ -43,15 +37,7 @@ export interface DeliveryEnvelope { // oe-exempt:20261017:framework:统一投递
   id?: string;
 }
 
-/** deliver 提交选项（§3.4：通知域 = steer + retain；攒批窗已删，无合批选项）。 */
 export interface DeliveryDeliverOptions { // oe-exempt:20261017:framework:统一投递对外 API 契约（deliver 提交选项面）
-  /**
-   * 失败保留策略。词表收敛单值 "retain" 且申报与否行为一致：首败留队 + 显式上报，
-   * 下一边沿 / compaction 唤醒 / session_start 重放重投（通知域无人值守语义）。
-   * 字段保留为声明面兼容（scheduler / quota-watch 显式申报点），端口读后即忘——
-   * 无差异化处置面。重放重建的条目不携带本选项（按缺省 retain 重投，通知域安全侧
-   * ——多留账不丢不重）。
-   */
   onFailure?: DeliveryFailurePolicy;
   /**
    * 收取关联键（result-collect 设计 §3.1①）：生产方申报的债权键集合——单债权条目 =
@@ -154,11 +140,6 @@ export interface DeliveryPortHost { // oe-exempt:20261017:framework:pi 能力注
   appendEntry(customType: string, data: unknown): void;
   /** 读当前 session 全部 entry（回执扫描 / 重放扫描；ctx.sessionManager.getEntries()）。 */
   readSessionEntries(): readonly unknown[];
-  /**
-   * 当前 session id（pi ctx.sessionManager.getSessionId()）。bind 幂等复用的判定键：
-   * 同 sessionId 重复 bind 复用现有实例（仅换宿主接线），session 真正替换才
-   * dispose 重建。
-   */
   sessionId(): string;
   /**
    * 单通道注入直达唯一队列（pi.sendMessage；两档出队由 pi 原生 steer/followUp
@@ -189,12 +170,6 @@ export interface DeliveryPortHost { // oe-exempt:20261017:framework:pi 能力注
 
 // ─── handle（进程级槽暴露面）────────────────────────────────
 
-/**
- * 投递端口句柄（custom 投递路径唯一执行者的对外形态）。
- * 进程级槽出站的实例是稳定代理：同 session 重复 bind 幂等复用（状态零重建，仅换
- * 宿主接线），session 真正替换才换内部 delegate——消费方持有的引用在 bind / rebind
- * / dispose 后仍可安全调用（缺席语义见各方法）。
- */
 export interface DeliveryPortHandle { // oe-exempt:20261017:framework:进程级槽交付的端口句柄契约（消费方读槽面）
   /**
    * 唯一提交入口（§3.4 端点形态）：受理前 appendEntry 落投递日志 → 提交缓冲 →
@@ -214,7 +189,6 @@ export interface DeliveryPortHandle { // oe-exempt:20261017:framework:进程级�
   metrics(): DeliveryPortMetrics;
   /** 强制投递尝试（缓冲条目出站 + 内核 flush——外部重触发口）。 */
   flush(): void;
-  /** 销毁：退订全部事件订阅 + 清提交缓冲 + 摘进程级槽绑定（getDeliveryPort 转缺席）。 */
   dispose(): void;
   /**
    * collect 面（result-collect 设计 §3.1② 端口挂起行为，方法语义以该节为准）。

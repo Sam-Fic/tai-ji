@@ -1,12 +1,5 @@
 // notify-delivery-discipline.test.ts — recordManagedNotify 的投递接入纪律
-// （unified-delivery 波 2：投递路径切 pi 半区投递端口后的消费纪律锁；message-domain
-// L5 缩减形态——单次重提链随 bind 幂等改造退役，失败处置 = 首败即停 + warn）。
 //
-// 覆盖：契约违例穿透（CompatContractViolation 不转 failed 不重试）；消费点经
-// getDeliveryPort() 动态查槽（禁缓存实例引用）；通道 = managed-session-notify
-// 外部通道（payload.customType，port 批组隔离恒逐条不合批）；槽空降级（port 缺席
-// → warn + false，STANDARDS §11.1）；port rejected（persist-failed）→ 首败即停
-// false + warn（意图条目未落、无差集可重放——恢复通道缺口见 notify-delivery 文件头）。
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLoggerModuleMock, getLoggerMock } from "./helpers/logger-mock.ts";
@@ -36,7 +29,6 @@ type DeliverCall = {
 	collectKey: string[] | undefined;
 };
 
-/** 恒受理桩（calls 只收受理调用）。 */
 function plantPort(): Array<DeliverCall> {
 	const calls: Array<DeliverCall> = [];
 	Reflect.set(globalThis, PORT_SLOT_KEY, {

@@ -238,7 +238,6 @@ describe("幂等（同 id 重提交 swallowed）", () => {
 
 	it("缺省 id 跨实例不与历史终局 dp-N 撞车（时间戳段防 idSeq 实例重置）", () => {
 		// fork / resume 复制历史 entries：dp-1 已终局（outbox + ack 终局列）——
-		// 新实例构造期日志扫描播种 seenIds，genId 若纯序号会生成同 id 被吞。
 		const h = makeHost({
 			entries: [
 				{ type: "custom", customType: OUTBOX_CUSTOM_TYPE, data: { v: 2, id: "dp-1", timing: "steer", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "old", display: true }, recordedAt: T0 } },
@@ -250,13 +249,10 @@ describe("幂等（同 id 重提交 swallowed）", () => {
 		expect(receipt.kind).toBe("accepted");
 		const id = (receipt as { id: string }).id;
 		expect(id).not.toBe("dp-1"); // 不与历史终局 id 撞车
-		expect(h.sent).toHaveLength(1); // 未被判重吞（撞 id 会 swallowed 静默丢失）
+		expect(h.sent).toHaveLength(1);
 		expect(h.sent[0].message.details).toMatchObject({ deliveryId: id });
 	});
 });
-
-// ─── 边沿即投与逐条出站（subagent-observability §3.3.7③ 攒批窗退役 + 消息域
-// 合批删除后的行为锁：出站恒一条目一次注入，无批 wrapper）───
 
 describe("边沿即投与逐条出站（攒批窗与合批已删）", () => {
 	beforeEach(() => {
@@ -289,11 +285,9 @@ describe("边沿即投与逐条出站（攒批窗与合批已删）", () => {
 	it("同组多成员近同时到达 → 逐条注入不丢不混（合批已删：一条目一次注入）", () => {
 		const h = makeHost();
 		const port = createPort(h.host);
-		// 同步段连续提交：各自边沿即投逐条出站；无批 wrapper（历史批形态仅存于
-		// 旧 session 兼容读，出站侧不再产出）
 		port.deliver(defaultEnvelope({ id: "g-1", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "one", display: true, details: { id: "g-1", status: "closed", agent: "a", startedAt: T0 } } }));
 		port.deliver(defaultEnvelope({ id: "g-2", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "two", display: true, details: { id: "g-2", status: "closed", agent: "a", startedAt: T0 } } }));
-		expect(h.sent).toHaveLength(2); // 逐条注入
+		expect(h.sent).toHaveLength(2);
 		// 全部条目都出站（不丢）
 		const deliveredIds = h.sent
 			.flatMap((s) => {
@@ -302,7 +296,6 @@ describe("边沿即投与逐条出站（攒批窗与合批已删）", () => {
 			})
 			.sort();
 		expect(deliveredIds).toEqual(["g-1", "g-2"]);
-		// 出站消息恒单通道（出站即各记录自身通道，天然不混）
 		for (const s of h.sent) expect(s.message.customType).toBe(DEFAULT_NOTIFY_CUSTOM_TYPE);
 	});
 
@@ -348,13 +341,13 @@ describe("compaction 等待降级与事件唤醒", () => {
 	it("before_compact 置标记 → 缓冲挂起不注入（落盘已完成）；session_compact 复位唤醒重投", () => {
 		const h = makeHost();
 		const port = createPort(h.host);
-		h.fireBeforeCompact(); // compaction 开始边沿（事件标记置位，提交侧挂起唯一判定源）
+		h.fireBeforeCompact();
 		const receipt = port.deliver(defaultEnvelope({ id: "c-1" }));
 		expect(receipt).toEqual({ kind: "accepted", id: "c-1" }); // 受理成功（落盘已完成）
 		expect(h.sent).toHaveLength(0); // 注入被 compaction 等待挂起
 		expect(h.outboxEntries()).toHaveLength(1); // 保留记录
 
-		h.fireCompact(); // 终态边沿：标记复位 + 唤醒重投（事件驱动，不依赖 run 忙闲翻转）
+		h.fireCompact();
 		expect(h.sent).toHaveLength(1);
 		expect(h.sent[0].options.deliverAs).toBe("steer");
 
@@ -386,7 +379,7 @@ describe("compaction 等待降级与事件唤醒", () => {
 		const port = createPort(h.host);
 		h.fireBeforeCompact();
 		port.deliver(defaultEnvelope({ id: "c-3" }));
-		h.fireSettled(); // 持有期内 settled 驱动泵重试：出站前检查拒发（compaction-wait）→ 留队
+		h.fireSettled();
 		expect(h.sent).toHaveLength(0); // 标记未复位 → 仍挂起
 		h.fireCompact(); // 终态边沿才放行
 		expect(h.sent).toHaveLength(1); // 恰好一次（无双重注入）
@@ -399,10 +392,10 @@ describe("compaction 等待降级与事件唤醒", () => {
 		expect(port.deliver(defaultEnvelope({ id: "t-1" })).kind).toBe("accepted");
 		expect(h.sent).toHaveLength(0);
 		expect(port.metrics().settleRejected).toBe(1);
-		expect(h.warn).toHaveBeenCalled(); // 失败可见（留队 warn + bucket log）
+		expect(h.warn).toHaveBeenCalled();
 
 		h.sendThrows.value = false;
-		h.fireSettled(); // settled 边沿 → 首败留队条目重投
+		h.fireSettled();
 		expect(h.sent).toHaveLength(1);
 		h.injectAndEmit(h.sent[0].message);
 		expect(h.ackEntries()).toHaveLength(1);
@@ -425,7 +418,6 @@ describe("失败保留策略（onFailure 覆写）", () => {
 		h.sendThrows.value = true; // 注入通道全程 throw
 		const port = createPort(h.host);
 		expect(port.deliver(defaultEnvelope({ id: "fg-1" }), { onFailure: "retain" }).kind).toBe("accepted");
-		// 注入同步 throw（首败语义生效）：留队 + 计数，无终局落盘。
 		expect(h.sent).toHaveLength(0);
 		expect(port.metrics().settleRejected).toBe(1);
 		// v13.1 D9：失败政策统一——forget 的 discard 写点退役，承诺留册不无痕消失
@@ -445,13 +437,12 @@ describe("失败保留策略（onFailure 覆写）", () => {
 		const h = makeHost();
 		const port = createPort(h.host);
 		expect(port.deliver(defaultEnvelope({ id: "hd-1" }), { onFailure: "retain" }).kind).toBe("accepted");
-		// 边沿即投：落盘受理后同步出站（合批已删，提交窗/flush 重提无）
 		expect(h.sent).toHaveLength(1);
 		expect(h.sent[0].message.details).toMatchObject({ deliveryId: "hd-1" });
 		expect(h.ackEntries()).toHaveLength(0); // 无 discard 终局（条目全程未失败）
-		expect(port.metrics().settleRejected).toBe(0); // 注入成功不计失败
+		expect(port.metrics().settleRejected).toBe(0);
 		const firstFailWarns = h.warn.mock.calls.filter((c) => String(c[0]).includes("first-failure"));
-		expect(firstFailWarns).toHaveLength(0); // 无首败 warn
+		expect(firstFailWarns).toHaveLength(0);
 		// 送达正常终局
 		h.injectAndEmit(h.sent[0].message);
 		expect(h.ackEntries()[0]!["data"]).toEqual({ v: 2, id: "hd-1" });
@@ -460,9 +451,9 @@ describe("失败保留策略（onFailure 覆写）", () => {
 	it("缺省 retain 同形：出站不重复计数，送达正常终局", () => {
 		const h = makeHost();
 		const port = createPort(h.host);
-		port.deliver(defaultEnvelope({ id: "hd-r" })); // 缺省 retain——边沿即投
+		port.deliver(defaultEnvelope({ id: "hd-r" }));
 		expect(h.sent).toHaveLength(1);
-		expect(port.metrics().settleRejected).toBe(0); // 注入成功不重复计入失败
+		expect(port.metrics().settleRejected).toBe(0);
 		const firstFailWarns = h.warn.mock.calls.filter((c) => String(c[0]).includes("first-failure"));
 		expect(firstFailWarns).toHaveLength(0);
 		h.injectAndEmit(h.sent[0].message);
@@ -474,8 +465,8 @@ describe("失败保留策略（onFailure 覆写）", () => {
 		h.sendThrows.value = true;
 		const port = createPort(h.host);
 		expect(port.deliver(defaultEnvelope({ id: "rt-1" })).kind).toBe("accepted");
-		expect(h.ackEntries()).toHaveLength(0); // 注入失败无终局落盘
-		expect(port.metrics().settleRejected).toBe(1); // 真注入 throw 已计数
+		expect(h.ackEntries()).toHaveLength(0);
+		expect(port.metrics().settleRejected).toBe(1);
 		h.sendThrows.value = false;
 		h.fireSettled();
 		expect(h.sent).toHaveLength(1); // settled 边沿重投
@@ -565,19 +556,14 @@ describe("session_start 差集重放", () => {
 			).length;
 		expect(deliveredProofCount()).toBe(0); // 凭据未落（注入异步——重放窗口的构成条件）
 
-		// 第二次 bind（同 sessionId）：幂等复用现有实例（不 dispose 不重建，仅换宿主
-		// 接线）——已受理条目留在原实例，recover 幂等零动作，sent 恒 1、
-		// recoveryReplays 零计数。双投窗口随「不重建」结构性消除。
 		const second = bindDeliveryPort(h.host);
-		expect(second).toBe(first); // 稳定代理：bind 幂等返回同一句柄
+		expect(second).toBe(first);
 		expect(second.recover()).toBe(0);
 		expect(h.sent).toHaveLength(1);
-		expect(second.deliver(defaultEnvelope({ id: "rb-2" })).kind).toBe("accepted"); // 复用实例照常受理
+		expect(second.deliver(defaultEnvelope({ id: "rb-2" })).kind).toBe("accepted");
 
-		// 对照（崩溃形态）：进程重启语义的新实例（无前驱状态可复用）对同一未凭据
-		// outbox 照旧重放——崩溃恢复通道不受幂等复用影响。
 		const third = createPort(h.host);
-		expect(third.recover()).toBe(2); // rb-1 + rb-2 均无送达凭据（deliver 后未 message_end）
+		expect(third.recover()).toBe(2);
 	});
 });
 
@@ -659,11 +645,11 @@ describe("进程级槽（bindDeliveryPort / getDeliveryPort 稳定代理）", ()
 		const h1 = makeHost();
 		const bound = bindDeliveryPort(h1.host);
 		expect(getDeliveryPort()).toBe(bound);
-		const h1b = makeHost(); // 同 sessionId（默认 sess-1）的新宿主对象
+		const h1b = makeHost();
 		const bound2 = bindDeliveryPort(h1b.host);
 		expect(getDeliveryPort()).toBe(bound2);
-		expect(bound2).toBe(bound); // 幂等复用：稳定代理不换对象，实例不重建
-		expect(bound.deliver(defaultEnvelope({ id: "x" })).kind).toBe("accepted"); // 旧引用照常受理
+		expect(bound2).toBe(bound);
+		expect(bound.deliver(defaultEnvelope({ id: "x" })).kind).toBe("accepted");
 		_resetDeliveryPortForTest();
 	});
 
@@ -673,13 +659,11 @@ describe("进程级槽（bindDeliveryPort / getDeliveryPort 稳定代理）", ()
 		bound.deliver(defaultEnvelope({ id: "old-1" }));
 		expect(h1.sent).toHaveLength(1);
 
-		const h2 = makeHost({ sessionId: "sess-2", entries: [] }); // fork/new：换会话
+		const h2 = makeHost({ sessionId: "sess-2", entries: [] });
 		const bound2 = bindDeliveryPort(h2.host);
 		expect(getDeliveryPort()).toBe(bound2);
-		expect(bound2).toBe(bound); // 代理句柄恒定：消费方持有的引用永不 stale
-		// 旧 delegate 已 dispose：经代理路由到新实例；旧实例直接持有者（越过槽）按
-		// disposed 拒收语义降级
-		expect(h2.sent).toHaveLength(0); // 新 session 差集为空，旧条目不跨会话重投
+		expect(bound2).toBe(bound);
+		expect(h2.sent).toHaveLength(0);
 		const fresh = bindDeliveryPort(makeHost({ sessionId: "sess-2" }).host);
 		expect(fresh).toBe(bound);
 		_resetDeliveryPortForTest();
@@ -689,13 +673,13 @@ describe("进程级槽（bindDeliveryPort / getDeliveryPort 稳定代理）", ()
 		const h1 = makeHost();
 		const bound = bindDeliveryPort(h1.host);
 		bound.dispose();
-		expect(getDeliveryPort()).toBeUndefined(); // 摘槽（缺席语义）
-		expect(bound.deliver(defaultEnvelope({ id: "x" })).kind).toBe("rejected"); // 迟到持有者
+		expect(getDeliveryPort()).toBeUndefined();
+		expect(bound.deliver(defaultEnvelope({ id: "x" })).kind).toBe("rejected");
 		expect(bound.recover()).toBe(0);
 		expect(bound.metrics()).toEqual({ settleRejected: 0, recoveryReplays: 0 });
 
 		const h2 = makeHost();
-		const rebound = bindDeliveryPort(h2.host); // dispose 后同 session bind 走新装配
+		const rebound = bindDeliveryPort(h2.host);
 		expect(getDeliveryPort()).toBe(rebound);
 		expect(rebound.deliver(defaultEnvelope({ id: "y" })).kind).toBe("accepted");
 		_resetDeliveryPortForTest();
@@ -1098,8 +1082,6 @@ describe("dispose", () => {
 	});
 });
 
-// ─── 同 session 重绑（rewire）：状态零重建 + 宿主换接 ───────
-
 describe("同 session 重绑（rewire）", () => {
   it("重绑后受理与 collect 对账读新宿主（旧 pi/ctx stale 契约），幂等索引与受理态保留", () => {
     const entries: unknown[] = [];
@@ -1108,20 +1090,16 @@ describe("同 session 重绑（rewire）", () => {
     port.deliver(defaultEnvelope({ id: "rw-1" }));
     expect(h1.sent).toHaveLength(1);
 
-    // 同 sessionId 重绑：新宿主对象共享同一 session entries（真实 pi 语义——同一
-    // 会话文件），实例复用仅换宿主接线。
     const h2 = makeHost({ entries });
     const rebound = bindDeliveryPort(h2.host);
     expect(rebound).toBe(port);
     expect(rebound.deliver(defaultEnvelope({ id: "rw-2" })).kind).toBe("accepted");
-    expect(h1.sent).toHaveLength(1); // 旧宿主不再被调用（换接完成）
-    expect(h2.sent).toHaveLength(1); // 新宿主承载出站
+    expect(h1.sent).toHaveLength(1);
+    expect(h2.sent).toHaveLength(1);
 
-    // collect 对账基线读新宿主：重绑后新登记的 pending 键可进入 waiting
     entries.push({ type: "custom", customType: "pending:register", data: { id: "k-rw", type: "bash", name: "task k-rw", registeredAt: T0, sessionId: "s-1" } });
     expect(rebound.collectArm(["k-rw"])[0]!.state).toBe("waiting");
 
-    // 幂等索引跨重绑保留：同 id 重提被吞（状态零重建）
     expect(rebound.deliver(defaultEnvelope({ id: "rw-1" }))).toEqual({ kind: "swallowed", reason: "already-seen" });
     _resetDeliveryPortForTest();
   });

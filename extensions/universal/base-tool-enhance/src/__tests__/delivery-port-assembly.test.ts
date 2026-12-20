@@ -5,9 +5,6 @@
 // ① session_start 触发端口装配且经进程级槽可达（getDeliveryPort）；
 // ② 装配后端口是活的投递通路（deliver → pi.appendEntry outbox + pi.sendMessage
 //   直达唯一队列——用真 deliver 链验证 host 接线正确，非仅槽非空）；
-// ③ 重复 session_start 重绑幂等复用（同 session 不换代理不重建，已受理 id 判重）
-//   ——A4 双投窗口结构性消除；崩溃形态（无前驱交接）的重放恢复由 delivery-port 包
-//   测试承载。
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const { createBashToolDefinitionMock, dataDirRef } = vi.hoisted(() => ({
@@ -140,11 +137,6 @@ describe("session_start 装配统一投递端口（unified-delivery 波 2 装配
 
 		const first = getDeliveryPort()!;
 		// 落一条账（已出站——sendMessage 已交递，注入由 pi 侧异步完成；custom_message
-		// 凭据未落。同 session 重绑复用原实例：in-flight 条目留在原实例，重绑后重放
-		// 与重提都幂等跳过——消息 pi 必达在途，重放构成同条通知双投——A4 真机实证
-		// recoveryReplays=1 + notify=2）。
-		// details 须过 workflow-result producer schema（contracts 断言在 deliver 入口），
-		// 本组验的是重绑生命周期，fixture 用全字段合法载荷。
 		const lifecycleDetails = {
 			runId: "r-1",
 			name: "wf",
@@ -157,14 +149,10 @@ describe("session_start 装配统一投递端口（unified-delivery 波 2 装配
 		first.deliver({ id: "w-1", payload: { kind: "custom", customType: "workflow-result", content: "x", display: true, details: lifecycleDetails } });
 		(pi.sendMessage as ReturnType<typeof vi.fn>).mockClear();
 
-		// 新 session_start（同 entries / 同 sessionId——同 session 文件语义）：幂等复用，
-		// 代理句柄不换（消费方持有的引用永不 stale）
 		fireSessionStart(pi, createMockCtx(entries));
 		const second = getDeliveryPort()!;
 		expect(second).toBe(first);
-		// 已受理 id（in-flight w-1）重提走幂等吞，不产生第二次注入
 		expect(first.deliver({ id: "w-1", payload: { kind: "custom", customType: "workflow-result", content: "x", display: true, details: lifecycleDetails } }).kind).toBe("swallowed");
-		// 新 id 在重绑后的实例上照常受理出站（rewire 换接不破坏通路）
 		expect(first.deliver({ id: "w-2", payload: { kind: "custom", customType: "workflow-result", content: "y", display: true, details: lifecycleDetails } }).kind).toBe("accepted");
 		expect(pi.sendMessage).toHaveBeenCalledTimes(1);
 		expect(pi.sendMessage).toHaveBeenCalledWith(

@@ -232,12 +232,10 @@ describe('死亡 catch-up 与 abort 语义（card-03-1 / card-08-1 / card-01-2�
     expect(respondAt(opts, 0)).toEqual({ queued: true, willNotify: true })
     // 窗口内目标被删除：死亡收尾（真实链 = delete 死亡处置汇聚点 settleClaimsOnDeath('delete')）
     settleClaimsOnDeath(opts.claims!, 's1', 'delete', handler.watchRespond, () => undefined)
-    // 无 watch 死亡 → catch-up 保留真实终态（未投递事实由投递日志口径承载，映射不再计内存桶）
     expect(opts.claims!.onRespond(PARENT, VALID_NID, false)).toBe('kept')
     // 迟到 watch → catch-up 应答真实死亡原因 'deleted'（非 fail-closed 'cancelled' 静默吞通知）
     await handler.handle('req-watch', PARENT, 'watch', { notifyId: VALID_NID })
     expect(respondAt(opts, 1)).toEqual({ reason: 'deleted', sessionId: 's1', deathSeq: 1, fulfillsN: 1 })
-    // DR-3：送达成功（watch respond 内部 onRespond(true)）→ catch-up 已消费；重复回执 absent
     expect(opts.claims!.onRespond(PARENT, VALID_NID, true)).toBe('absent')
   })
 
@@ -467,7 +465,6 @@ describe('记录集谓词与输入上界（card-07-5 / card-08-2 / card-06-2）'
     ledger.settle('s1', 'done')
     expect(extractSettleOutcomeFor(ledger, 's1', { sessionFile }, readOutcome)).toBe(null)
     expect(readOutcome).not.toHaveBeenCalled()
-    // 派发未兑现的记录已摘除（父死亡）：同理零重读（父死亡后目标每回合 agent_settled 不再白读盘）
     ledger.arm({ parentSid: PARENT, notifyId: 'nid-2', kind: 'claim', sessionId: 's1' })
     ledger.markInjected(PARENT, 'nid-2')
     ledger.orphanByParent(PARENT)
@@ -484,11 +481,10 @@ describe('记录集谓词与输入上界（card-07-5 / card-08-2 / card-06-2）'
     const ledger = createClaimLedger()
     ledger.arm({ parentSid: PARENT, notifyId: 'n1', kind: 'claim', sessionId: 't1' })
     ledger.arm({ parentSid: PARENT, notifyId: 'n2', kind: 'claim', sessionId: 't2' })
-    ledger.orphanByParent(PARENT) // 父死亡摘除记录
+    ledger.orphanByParent(PARENT)
     expect(ledger.count()).toBe(0)
-    // 父键 catch-up：以 PARENT 为发起方的死亡保留项随父删除一并回收（card-08-2 本意保持）
     ledger.arm({ parentSid: PARENT, notifyId: 'n3', kind: 'claim', sessionId: 't3' })
-    ledger.onSessionDeath('t3', 'exit') // 无 watch → catch-up 键 = keyOf(PARENT, 'n3')
+    ledger.onSessionDeath('t3', 'exit')
     expect(ledger.count()).toBe(1)
     ledger.clearSession(PARENT) // 父会话被删除
     expect(ledger.count()).toBe(0)
@@ -685,13 +681,11 @@ describe('定向复审 DR 回归（DR-1..DR-8 / DR-11）', () => {
   })
 
   it('DR-3: 死亡 catch-up 迟到 watch 送达成功 → 消费；失败保留（发起方可重试 watch）', () => {
-    // 成功腿：保留项被成功领取（respond 成功回执）→ catch-up 消费
     const okLedger = createClaimLedger()
     armSent(okLedger, PARENT, VALID_NID, 's1')
-    okLedger.onSessionDeath('s1', 'delete') // 无 watch → catch-up 保留
+    okLedger.onSessionDeath('s1', 'delete')
     expect(okLedger.onRespond(PARENT, VALID_NID, true)).toBe('deleted')
     expect(okLedger.count()).toBe(0)
-    // 失败腿：保留（发起方可重试 watch，不消费不双计）
     const failLedger = createClaimLedger()
     armSent(failLedger, PARENT, VALID_NID, 's1')
     failLedger.onSessionDeath('s1', 'delete')
@@ -702,7 +696,6 @@ describe('定向复审 DR 回归（DR-1..DR-8 / DR-11）', () => {
   it('DR-4: 父死亡摘除与 clearSession 的叠加序（孤儿摘除后清理幂等）', () => {
     const ledger = createClaimLedger()
     ledger.arm({ parentSid: PARENT, notifyId: 'n1', kind: 'claim', sessionId: 't1' })
-    // 组合根 exit 事件序：orphanByParent(P)（记录摘除 + warn 素材）→ 终局发声 → clearSession(P)
     const batch = ledger.orphanByParent(PARENT)
     expect(batch.orphaned.map((v) => v.notifyId)).toEqual(['n1'])
     expect(ledger.count()).toBe(0)
@@ -984,13 +977,11 @@ describe('定向复审第 2 回合 DR2 回归', () => {
   })
 
   it('DR2-2d: settleClaimsOnDeath 的 cause 接线——两 cause 同收尾序列（映射摘除 + 清理；undelivered 归投递日志读侧，本账不承载）', () => {
-    // delete 腿
     const del = createClaimLedger()
     del.arm({ parentSid: PARENT, notifyId: 'n1', kind: 'claim', sessionId: 't1' })
     del.orphanByParent(PARENT)
     settleClaimsOnDeath(del, PARENT, 'delete', () => true, () => undefined)
     expect(del.count()).toBe(0)
-    // exit 腿
     const exit = createClaimLedger()
     exit.arm({ parentSid: PARENT, notifyId: 'n1', kind: 'claim', sessionId: 't1' })
     exit.orphanByParent(PARENT)

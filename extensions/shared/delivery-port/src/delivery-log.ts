@@ -281,11 +281,6 @@ export function collectDeliveredIds(
 
 // ─── 全量扫描（构造期 / 重放基线）───────────────────────────
 
-/**
- * 全量扫描当前 session entries 构建投递日志基线（port 构造期一次；运行时增量由
- * createPort 的 DeliveryLogState 维护，不重扫——session 替换 = 新实例重新装配
- * 重新扫描）。channels 从 outbox 记录的通道集现算并并入默认通道。
- */
 export function scanDeliveryLog(entries: readonly unknown[], scannedAt: number): DeliveryLogScan {
   const outbox = new Map<string, DeliveryLogRecord>();
   const ackedIds = new Set<string>();

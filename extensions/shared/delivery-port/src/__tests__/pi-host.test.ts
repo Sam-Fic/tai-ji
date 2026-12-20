@@ -30,7 +30,6 @@ function makePi() {
 	return { pi, appended, sent, registered, unsubscribed };
 }
 
-/** fake ctx：sessionManager.getEntries + getSessionId 可编程。 */
 function makeCtx(entries: unknown[], sessionId: string) {
 	return {
 		sessionManager: { getEntries: () => entries, getSessionId: () => sessionId },
@@ -60,11 +59,9 @@ describe("createPiDeliveryPortHost 接线（七端口逐成员）", () => {
 
 		expect(host.readSessionEntries()).toBe(entries);
 		expect(host.sessionId()).toBe("sess-fixed");
-		// [消息域收敛] isIdle 已随忙闲探测面退役删除（挂起判定 = compaction 事件标记），
 		// 接线结果不再含该成员（结构断言：host 对象无此键）。
 		expect("isIdle" in host).toBe(false);
 		// [subagent-observability §3.3.7③] hasRunningBackground 已随攒批窗退役删除，
-		// 接线结果不再含该成员（结构断言：host 对象无此键）。
 		expect("hasRunningBackground" in host).toBe(false);
 	});
 

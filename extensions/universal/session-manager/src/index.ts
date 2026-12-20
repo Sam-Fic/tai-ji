@@ -247,10 +247,6 @@ async function executeTool(
 
 // ── Extension 入口 ──
 
-/** 对账步 deps 的 ctx 侧最小输入（session_start / agent_settled 两入口的
- * ExtensionContext 与切回槽的 ResumeReconcileContext 结构兼容本子集）。形态仅约束
- * 入参可用面；对账本体（runNotifyReconcileMaintenance）已收敛为端口差集重放驱动器，
- * 不再读 entries/sessionFile（意图事实源 = 投递日志，由 port 内部扫描）。 */
 interface ReconcileSessionContext {
 	sessionManager: {
 		getEntries(): readonly unknown[];
@@ -258,11 +254,6 @@ interface ReconcileSessionContext {
 	};
 }
 
-/**
- * 通知对账步的安全包装（三入口编排的接线形态）：对账本体（runNotifyReconcileMaintenance）
- * 内部已有失败吞掉记 warn 纪律（对账失败无害：意图条目仍在投递日志，下一边沿幂等
- * 重查）。补投出口 = port.recover() 差集重放（outbox 意图 − 终局 → 重入队 → 边沿即投）。
- */
 function runNotifyReconcileSafely(
 	_pi: ExtensionAPI,
 	_ctx: ReconcileSessionContext,
@@ -384,30 +375,13 @@ export default function sessionManagerExtension(pi: ExtensionAPI): void {
 	// 活跃集回归基线；每 entry 独立 handler（禁串行 await）在 coordinator 内保证。
 	pi.on("session_start", (_event: SessionStartEvent, ctx: ExtensionContext) => {
 		coordinator.recoverStaleRegisters(ctx);
-		// 通知对账步（入口①）：session_start 重绑后的确定性边沿——投递日志中未终局的
-		// 意图条目在此差集重放（port.recover，幂等：终局抵消可重入）。与 agent_settled
-		// 入口（下方）互调同一对账函数（runNotifyReconcileMaintenance）。
 		runNotifyReconcileSafely(pi, ctx, "session_start");
 	});
 
-	// 通知对账步入口②：agent_settled 回合收尾边沿——进程存活形态的差集重放兜底入口
-	//（事件驱动、无定时器）。订阅生命周期（RL13 同款）：本注册点 = extension load
-	// 装配期，每 pi 实例恰一次；同进程 session 替换会重建 eventBus 并重新 load
-	// extension，旧实例连同其订阅一并消亡、新实例重新注册——无死 handler 累积
-	//（构造性成立）。高频边沿的常态零成本由端口差集判据兜住（无未终局意图零重放）。
 	pi.on("agent_settled", (_event: unknown, ctx: ExtensionContext) => {
 		runNotifyReconcileSafely(pi, ctx, "agent_settled");
 	});
 
-	// 通知对账步入口③（切回补强边沿，U2 修复）：同进程「切走会话再切回」不重发
-	// session_start（真机实证），本域入口①② 在该场景不可达——切回边沿唯一触发源是
-	// base-tool-enhance 注册的 `__taiji_bg_reconcile__` 内部命令（runtime 在 getCommands
-	// 时 fire-and-forget 触发），本扩展与 base-tool-enhance 无依赖边（跨扩展依赖通道
-	// 不存在），经三方共同依赖包 pi-delivery-port 的进程级注册槽订阅其派发（subagent
-	// 域 SubagentService 单例直转的 A5 先例同族接线）。订阅生命周期（RL13 同款论证）：
-	// 订阅点 = extension load 装配期，同进程 session 替换重新 load extension，新闭包经
-	// 同域 key 覆盖旧订阅，无死 handler 累积；域侧围栏 = 对账本体 catch，异常原则上
-	// 不向派发方传播。
 	subscribeResumeReconcile("session-manager", (ctx) => {
 		runNotifyReconcileSafely(pi, ctx, "resume");
 	});

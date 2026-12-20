@@ -38,7 +38,6 @@ import { PiSchedulerBackend } from '../backend.js'
 import type { SchedulerBackendCtx } from '../backend.js'
 import { SchedulerRuntime } from '../runtime.js'
 
-/** port 宿主 mock（结构满足 DeliveryPortHost；注入无挂起判定，提交即出站）。 */
 function createPortHost(overrides: Partial<DeliveryPortHost> = {}): DeliveryPortHost & {
   appendEntry: ReturnType<typeof vi.fn>
   sendMessage: ReturnType<typeof vi.fn>
