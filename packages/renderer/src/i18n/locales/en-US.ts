@@ -17,6 +17,7 @@ import btw from './en-US/btw'
 import pluginProvider from './en-US/pluginProvider'
 import workflowViz from './en-US/workflow-viz'
 import canvas from './en-US/canvas'
+import modelTiers from './en-US/modelTiers'
 import find from './en-US/find'
 import subagent from './en-US/subagent'
 import archive from './en-US/archive'
@@ -43,6 +44,8 @@ export default {
     ...tray,
     ...workflowViz,
     ...canvas,
+    // modelTiers.ts 并入同 zh-CN（运行时 key = panel.modelTiers.*）
+    ...modelTiers,
     sideDrawer: { ...panel.sideDrawer, ...subagent.sideDrawer },
   },
   workspace,

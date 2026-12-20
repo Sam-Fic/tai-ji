@@ -46,7 +46,7 @@ import {
   workflowRunJournalPathIn,
   type PendingEvent,
 } from "../../../workflow2/storage/journal-store.ts";
-import { createRunEventJournal, scanRunJournal, setRunEventJournalDirForTest } from "../run-event-journal.ts";
+import { createRunEventJournal, scanRunJournal, setRunEventJournalDirForTest, wf2RunRootSessionId } from "../run-event-journal.ts";
 import { findWorkflow2RunSettledEvent, latestWorkflow2ModelOverride } from "../run-event-journal.ts";
 import { findRunSettlementEvidence } from "../run-state-evidence.ts";
 
@@ -77,11 +77,11 @@ function wf2RunsDir(): string {
   return resolvePiWorkflowRunsDir(ROOT_SID);
 }
 
-function createdEvent(runId: string): PendingEvent {
+function createdEvent(runId: string, rootSessionId: string = ROOT_SID): PendingEvent {
   return {
     type: "run.created",
     runId,
-    rootSessionId: ROOT_SID,
+    rootSessionId,
     workflowName: "demo",
     displayScriptPath: "/tmp/demo.js",
     scriptSource: 'log("x");',
@@ -122,6 +122,33 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       mkdirSync(wf2RunsDir(), { recursive: true });
       writeFileSync(path, '{"v":1,"seq":1,"ts":1,"type":"run.logged"}\n', "utf8"); // 首帧非 run.created → 硬拒
       await expect(scanRunJournal(RUN_ID)).resolves.toEqual({ format: "wf2", events: [] });
+    });
+
+    it("wf2RunRootSessionId：锚目录命中 → run.created rootSessionId；非 wf2 runId → undefined", async () => {
+      await seedWf2Journal(RUN_ID);
+      expect(await wf2RunRootSessionId(RUN_ID)).toBe(ROOT_SID);
+      // 非 wf2 runId 形态在路径解析前短路（旧 record 流 run 无归属会话派生）
+      await expect(wf2RunRootSessionId("wf-1700000000000-legacy")).resolves.toBeUndefined();
+    });
+
+    it("wf2RunRootSessionId：锚未命中 → 扫会话树一级各 runs 目录（同进程换锚后原归属树仍在）；两级皆未命中 → undefined", async () => {
+      // run journal 落在原归属会话树（otherSid），进程锚仍指向 ROOT_SID（空目录）→
+      // 锁定「同进程切会话后，在途 run 归属解析走树扫」的 C-P8 成员派发语义。
+      const otherSid = "sid-other-owner";
+      const otherPath = workflowRunJournalPathIn(resolvePiWorkflowRunsDir(otherSid), RUN_ID);
+      const writer = new JournalWriter(otherPath, 1);
+      await writer.append(createdEvent(RUN_ID, otherSid));
+      await writer.flush();
+      expect(await wf2RunRootSessionId(RUN_ID)).toBe(otherSid);
+      // 两级皆未命中（孤立 runId）→ undefined：调用方回落无 sid 解析，不抛
+      await expect(wf2RunRootSessionId("wf2-1700000000000-0000000000ff")).resolves.toBeUndefined();
+    });
+
+    it("wf2RunRootSessionId：损坏 journal → undefined（保守读，不抛派发主链）", async () => {
+      const path = workflowRunJournalPathIn(wf2RunsDir(), RUN_ID);
+      mkdirSync(wf2RunsDir(), { recursive: true });
+      writeFileSync(path, '{broken-json\n', "utf8");
+      await expect(wf2RunRootSessionId(RUN_ID)).resolves.toBeUndefined();
     });
 
     it("scanRunJournal：旧 runId 仍走旧 scanRunEvents（旧 record 流语义不变）", async () => {

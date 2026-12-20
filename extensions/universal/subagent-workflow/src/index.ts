@@ -48,6 +48,7 @@ import { setupEngineAwarenessInjector } from "./injectors/engine-awareness.ts";
 // [subagent-domain-redesign §6.6 U1] fork 会话一次性提示（before_agent_start 返回 message）
 import { setupForkNoticeInjector } from "./injectors/fork-notice.ts";
 import { setupModelListInjector } from "./injectors/model-list-injector.ts";
+import { setupModelTierListInjector } from "./injectors/model-tiers-injector.ts";
 import { setupSubagentListInjector } from "./injectors/subagent-list-injector.ts";
 import { setupSubagentsCascadeEvents } from "./subagents-events.ts";
 import { setupWorkflowListInjector } from "./injectors/workflow-list-injector.ts";
@@ -130,6 +131,10 @@ export default function subagentsWorkflowExtension(pi: ExtensionAPI): void {
   setupSubagentListInjector(pi);
   setupWorkflowListInjector(pi);
   setupModelListInjector(pi);
+  // 派发模型档位段（E15）：与 available_provider_models 同注入点同刷新语义；
+  // 读结果发布 run 级快照（ModelConfigService），注入段与派发解析同源。主进程装配
+  // 块内注册——上方 isDispatchedChildProcess 早返回保证被派发子进程天然不装（B19）。
+  setupModelTierListInjector(pi);
   // [subagent-domain-redesign §6.6 U1] fork 会话一次性提示：fork 判据 = header
   // parentSession/forkEntryId，「只注入一次」靠注入 entry 自身（details.sessionId 去重）。
   // 返回 message 不碰 systemPrompt（C-pi-09）；本段其余 injector 改 systemPrompt 尾部，

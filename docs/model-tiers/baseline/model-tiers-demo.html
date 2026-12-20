@@ -1,0 +1,807 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>派发模型档位 · Composer 方案 demo</title>
+<style>
+  :root{
+    --bg:#242428; --surface:#18181b; --surface-2:#1e1e22; --surface-3:#25252a;
+    --fg:#e6e6e6; --muted:#949494; --border:rgba(255,255,255,.07); --border-strong:rgba(255,255,255,.13);
+    --accent:#7fb89c; --accent-soft:rgba(127,184,156,.12); --warn:#b79c54; --danger:#bf6b6b;
+    --radius-sm:6px; --radius:8px; --radius-lg:12px;
+    --mono:'JetBrains Mono','IBM Plex Mono',ui-monospace,Menlo,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; background:var(--bg); color:var(--fg);
+    font:14px/1.5 system-ui,'PingFang SC','Helvetica Neue','Microsoft YaHei',sans-serif;
+    -webkit-font-smoothing:antialiased; overflow:hidden;
+  }
+  button{font:inherit;color:inherit;background:none;border:none;cursor:pointer;padding:0}
+  input{font:inherit;color:inherit;background:transparent;border:none;outline:none}
+  pre{margin:0;font-family:var(--mono);font-size:11.5px;line-height:1.55;white-space:pre-wrap;word-break:break-all}
+
+  .top{display:flex;align-items:center;gap:14px;padding:12px 20px;border-bottom:1px solid var(--border)}
+  .brand{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--fg);font-weight:500;white-space:nowrap}
+  .dot{width:7px;height:7px;border-radius:50%;background:var(--accent)}
+  .seg{display:flex;gap:2px;padding:2px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius)}
+  .seg button{height:26px;padding:0 10px;border-radius:var(--radius-sm);font-size:12px;color:var(--muted);white-space:nowrap}
+  .seg button:hover{color:var(--fg)}
+  .seg button.on{background:var(--surface-3);color:var(--fg)}
+  .seg.hidden{display:none}
+  .grow{flex:1}
+  .top-hint{font-size:11px;color:var(--muted)}
+
+  .layout{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:16px;padding:16px 20px 20px;height:calc(100vh - 53px);min-height:640px}
+  .stage{min-width:0;position:relative}
+
+  /* 对话视图 */
+  .app{display:flex;height:100%;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);overflow:hidden;min-width:0;position:relative}
+  .side{width:186px;flex-shrink:0;border-right:1px solid var(--border);background:#161619;padding:12px 8px;display:flex;flex-direction:column;gap:4px}
+  .side-title{font-size:11px;color:var(--muted);padding:4px 8px 8px;letter-spacing:.04em}
+  .sess{display:flex;flex-direction:column;align-items:flex-start;gap:1px;padding:8px 10px;border-radius:var(--radius);text-align:left}
+  .sess .t{font-size:12.5px;color:var(--fg)}
+  .sess .s{font-size:11px;color:var(--muted);font-family:var(--mono)}
+  .sess:hover{background:rgba(255,255,255,.03)}
+  .sess.on{background:var(--surface-3)}
+
+  .chat{flex:1;display:flex;flex-direction:column;min-width:0;position:relative}
+  .chat-head{display:flex;align-items:center;gap:8px;padding:12px 18px;border-bottom:1px solid var(--border);flex-shrink:0}
+  .chat-title{font-size:13px;font-weight:500}
+  .chat-sub{font-size:11.5px;color:var(--muted)}
+  .chat-model{margin-left:auto;font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:6px}
+  .chat-model b{color:var(--fg);font-weight:500}
+
+  .msgs{flex:1;overflow:auto;padding:20px 22px;display:flex;flex-direction:column;gap:14px;min-height:0}
+  .msg{max-width:600px;font-size:13.5px}
+  .msg.user{align-self:flex-end;background:var(--surface-3);border:1px solid var(--border);border-radius:12px;padding:8px 12px}
+  .msg .pill{display:inline-block;padding:1px 6px;border-radius:5px;background:var(--accent-soft);color:var(--accent);font-family:var(--mono);font-size:12px}
+  .msg-role{font-size:11px;color:var(--muted);margin-bottom:4px}
+  .msg-text{color:var(--fg);margin-bottom:8px}
+  .tool-call{border:1px solid var(--border);border-radius:var(--radius);background:var(--surface-2);overflow:hidden}
+  .tool-name{padding:6px 10px;font-family:var(--mono);font-size:11.5px;color:var(--muted);border-bottom:1px solid var(--border);display:flex;gap:6px;align-items:center}
+  .tool-name i{width:6px;height:6px;border-radius:50%;background:var(--accent);display:inline-block}
+  .tool-body{padding:8px 10px;font-family:var(--mono);font-size:11.5px;color:var(--fg)}
+  .tool-res{padding:6px 10px;border-top:1px dashed var(--border);font-family:var(--mono);font-size:11.5px}
+  .tool-res.ok{color:var(--accent)}
+  .tool-res.err{color:var(--danger)}
+  .tool-res .sub{color:var(--muted)}
+
+  .composer{margin:10px 16px 14px;border:1px solid var(--border);border-radius:14px;background:#1d1d21;padding:12px 12px 8px;position:relative;flex-shrink:0}
+  .input-text{padding:2px 4px 10px;font-size:13.5px;color:#cfcfd2;min-height:40px}
+  .bar{display:flex;align-items:center;gap:4px}
+  .bar .spacer{flex:1}
+  .bar-btn{display:flex;align-items:center;gap:6px;height:28px;padding:0 8px;border-radius:var(--radius);color:var(--muted);font-size:12px;border:1px solid transparent;white-space:nowrap}
+  .bar-btn:hover{background:rgba(255,255,255,.04);color:var(--fg)}
+  .bar-btn.open{background:var(--surface-3);color:var(--fg);border-color:var(--border)}
+  .bar-btn svg{width:14px;height:14px;flex-shrink:0}
+  .bar-btn .mname{color:var(--fg)}
+  .bar-btn .pname{color:var(--muted);font-size:11px}
+  .badge{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;border-radius:5px;background:var(--accent-soft);color:var(--accent);font-size:10.5px;font-family:var(--mono)}
+  .bar-icon{width:28px;height:28px;border-radius:var(--radius);color:var(--muted);font-size:16px;display:flex;align-items:center;justify-content:center}
+  .bar-icon:hover{background:rgba(255,255,255,.04);color:var(--fg)}
+  .metric-chip{height:24px;padding:0 8px;border-radius:6px;background:rgba(255,255,255,.03);color:var(--muted);font-size:11px;font-family:var(--mono);display:flex;align-items:center;margin-right:2px}
+  .send-btn{width:28px;height:28px;border-radius:var(--radius);background:var(--accent);color:#152019;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:14px;margin-left:2px}
+
+  /* popover（档位面板） */
+  .popover{position:absolute;right:14px;bottom:52px;z-index:40;width:440px;max-width:calc(100% - 28px);background:#1f1f24;border:1px solid var(--border-strong);border-radius:12px;box-shadow:0 18px 48px rgba(0,0,0,.55),0 0 0 1px rgba(0,0,0,.4);padding:12px}
+  .p-head{display:flex;align-items:flex-start;gap:8px;margin-bottom:6px}
+  .p-title{font-size:13px;font-weight:500;display:flex;align-items:center;gap:8px}
+  .p-sub{font-size:11px;color:var(--muted);margin-top:1px}
+  .x{width:24px;height:24px;border-radius:6px;color:var(--muted);font-size:12px;display:flex;align-items:center;justify-content:center;margin-left:auto;flex-shrink:0}
+  .x:hover{background:rgba(255,255,255,.05);color:var(--fg)}
+  .p-section-label{font-size:11px;color:var(--muted);padding:8px 4px 4px;display:flex;align-items:center;gap:8px;letter-spacing:.02em}
+  .src-badge{font-size:10.5px;padding:1px 6px;border-radius:5px;border:1px solid var(--border);color:var(--muted);font-family:var(--mono)}
+  .src-badge.override{color:var(--accent);border-color:rgba(127,184,156,.35);background:var(--accent-soft)}
+  .flash{color:var(--accent);font-size:11px;display:inline-flex;align-items:center;gap:4px}
+  .flash::before{content:'';width:5px;height:5px;border-radius:50%;background:var(--accent)}
+  .sep{height:1px;background:var(--border);margin:8px 0}
+  .inherit-hint{font-size:11px;color:var(--muted);padding:2px 4px 8px;line-height:1.5}
+  .inherit-hint b{color:var(--fg);font-weight:500}
+
+  .tier-row{display:grid;grid-template-columns:56px minmax(0,1fr) 90px 22px;gap:6px;align-items:center;padding:4px;border-radius:8px}
+  .tier-row:hover{background:rgba(255,255,255,.025)}
+  .tier-name{font-family:var(--mono);font-size:11.5px;color:var(--accent);background:var(--accent-soft);border-radius:5px;padding:2px 0;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .tier-name.main{color:var(--muted);background:rgba(255,255,255,.06)}
+  .pick-btn{display:flex;flex-direction:column;align-items:flex-start;gap:0;height:36px;padding:4px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);min-width:0;width:100%}
+  .pick-btn:hover{border-color:var(--border-strong)}
+  .pick-btn .l1{font-size:12px;color:var(--fg);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .pick-btn .l2{font-size:10px;color:var(--muted);font-family:var(--mono);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .pick-btn.missing{border-color:rgba(191,107,107,.5)}
+  .pick-btn.missing .l1{color:var(--danger)}
+  .lv-btn{height:36px;padding:0 6px;border-radius:6px;border:1px solid var(--border);background:transparent;font-size:11px;color:var(--muted);display:flex;align-items:center;justify-content:center;gap:3px}
+  .lv-btn:hover{border-color:var(--border-strong);color:var(--fg)}
+  .del-btn{width:22px;height:22px;border-radius:5px;color:var(--muted);font-size:11px;display:flex;align-items:center;justify-content:center}
+  .del-btn:hover{background:rgba(191,107,107,.15);color:var(--danger)}
+  .add-btn{margin-top:6px;width:100%;height:30px;border:1px dashed var(--border-strong);border-radius:var(--radius);color:var(--muted);font-size:12px}
+  .add-btn:hover{color:var(--fg);border-color:rgba(255,255,255,.25)}
+  .add-row{display:flex;gap:6px;align-items:center;margin-top:6px}
+  .add-row input{flex:1;height:30px;padding:0 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);font-size:12px;font-family:var(--mono)}
+  .add-row input:focus{border-color:var(--accent)}
+  .add-row .ok-btn{height:30px;padding:0 10px;border-radius:6px;background:var(--accent);color:#152019;font-size:12px;font-weight:500}
+  .add-row .cancel-btn{height:30px;padding:0 8px;border-radius:6px;color:var(--muted);font-size:12px}
+  .p-foot{font-size:10.5px;color:var(--muted);padding:10px 4px 0;border-top:1px solid var(--border);margin-top:10px;display:flex;align-items:center;gap:8px}
+  .p-foot .linkbtn{color:var(--fg);font-size:10.5px;text-decoration:underline;text-underline-offset:2px;margin-left:auto}
+  .empty{padding:12px 6px;font-size:12px;color:var(--muted);line-height:1.6}
+
+  /* 复用的下拉：模型选择（对齐 ModelPickerPanel）/ 思考等级（对齐 ThinkingLevelPopover） */
+  .subpop{position:fixed;z-index:70;background:#1f1f24;border:1px solid var(--border-strong);border-radius:12px;box-shadow:0 16px 40px rgba(0,0,0,.55);padding:6px}
+  .subpop.model{width:280px}
+  .subpop.thinking{min-width:132px}
+  .sub-search{display:flex;align-items:center;gap:6px;height:30px;padding:0 8px;border:1px solid var(--border);border-radius:8px;background:var(--surface);margin:2px 2px 4px}
+  .sub-search input{flex:1;font-size:12.5px}
+  .sub-list{max-height:260px;overflow:auto}
+  .provider-label{font-size:10.5px;color:var(--muted);padding:8px 8px 3px;font-family:var(--mono);letter-spacing:.02em}
+  .model-item{display:flex;align-items:center;gap:8px;width:100%;height:30px;padding:0 8px;border-radius:6px;font-size:12.5px;text-align:left}
+  .model-item:hover{background:rgba(255,255,255,.045)}
+  .model-item .mi-n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .model-item .mi-id{font-size:10.5px;color:var(--muted);font-family:var(--mono);max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .model-item .mi-tag{font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(255,255,255,.06);color:var(--muted)}
+  .model-item .tick{color:var(--accent);font-size:12px;width:14px;text-align:center;flex-shrink:0}
+  .tp-head{padding:6px 8px 4px;font-family:var(--mono);font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+  .tp-item{display:flex;align-items:center;gap:8px;width:100%;min-height:28px;padding:5px 8px;border-radius:6px;font-size:12.5px;color:var(--fg);text-align:left}
+  .tp-item:hover{background:rgba(255,255,255,.05)}
+  .tp-item .tp-l{flex:1}
+  .tp-item .tick{color:var(--accent);font-size:12px;opacity:0;width:14px}
+  .tp-item.sel .tick{opacity:1}
+
+  /* 设置视图 */
+  .settings{display:flex;height:100%;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);overflow:hidden}
+  .set-nav{width:186px;flex-shrink:0;border-right:1px solid var(--border);background:#161619;padding:14px 8px;display:flex;flex-direction:column;gap:2px}
+  .set-nav .item{height:30px;padding:0 10px;border-radius:var(--radius);font-size:12.5px;color:var(--muted);display:flex;align-items:center}
+  .set-nav .item.on{background:var(--surface-3);color:var(--fg)}
+  .set-content{flex:1;overflow:auto;padding:24px 28px;min-width:0}
+  .set-content h2{font-size:15px;font-weight:500;margin:0 0 4px}
+  .set-sub{font-size:12px;color:var(--muted);line-height:1.6;margin:0 0 16px;max-width:620px}
+  .set-card{border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--surface-2);padding:12px 14px;max-width:640px}
+  .set-card .tier-row{grid-template-columns:70px minmax(0,1fr) 90px 22px}
+  .set-foot{font-size:11px;color:var(--muted);margin-top:10px;line-height:1.6}
+  .set-foot code{font-family:var(--mono);font-size:10.5px;background:rgba(255,255,255,.05);padding:1px 4px;border-radius:4px}
+
+  /* inspector */
+  .inspector{display:flex;flex-direction:column;gap:12px;overflow:auto;padding-right:2px;min-width:0}
+  .ins-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px 14px;min-width:0}
+  .ins-label{font-size:11px;color:var(--muted);letter-spacing:.02em;margin-bottom:8px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .ins-label .k{font-family:var(--mono);color:var(--fg);font-size:11px}
+  .ins-card pre{color:#cfcfd2}
+  .code-line{font-family:var(--mono);font-size:11.5px;line-height:1.7;color:#cfcfd2}
+  .code-line .kw{color:var(--accent)}
+  .code-line .arrow{color:var(--muted)}
+  .log-item{font-size:11.5px;color:var(--muted);padding:3px 0;border-bottom:1px dashed var(--border);font-family:var(--mono);display:flex;gap:8px}
+  .log-item:last-child{border-bottom:none}
+  .log-item .tm{color:#5f5f63;flex-shrink:0}
+  .hint{font-size:11px;color:var(--muted);line-height:1.6;padding:0 2px}
+  .hint b{color:var(--fg);font-weight:500}
+  .hint code{font-family:var(--mono);font-size:10.5px;background:rgba(255,255,255,.05);padding:1px 4px;border-radius:4px}
+
+  @media (max-width:1040px){
+    .layout{grid-template-columns:1fr;height:auto;overflow:auto}
+    .stage{height:620px}
+  }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="dot"></span>派发模型档位 · Composer 方案 demo</div>
+  <div class="seg" id="viewSeg">
+    <button data-view="session">对话</button>
+    <button data-view="settings">设置 · 全局默认</button>
+  </div>
+  <div class="seg" id="sessionSeg">
+    <button data-session="A">Session A · 本会话覆盖</button>
+    <button data-session="B">Session B · 本会话覆盖</button>
+    <button data-session="C">Session C · 继承默认</button>
+  </div>
+  <div class="grow"></div>
+  <div class="top-hint">档位名/数量全部自定义 · 改动下一条消息即生效</div>
+</header>
+
+<div class="layout">
+  <div class="stage" id="stage"></div>
+  <aside class="inspector" id="inspector"></aside>
+</div>
+
+<script>
+(function(){
+  'use strict';
+
+  var LEVELS = ['off','minimal','low','medium','high','xhigh','max'];
+  var CATALOG = [
+    {p:'zai-coding-cn', id:'glm-5.3-flash', name:'GLM-5.3-Flash', levels:['off','minimal','low','medium','high']},
+    {p:'zai-coding-cn', id:'glm-5.4', name:'GLM-5.4', levels:LEVELS},
+    {p:'kimi-coding', id:'k3.1-pro', name:'Kimi K3.1 Pro', levels:LEVELS},
+    {p:'deepseek', id:'deepseek-flash', name:'DeepSeek V4.1 Flash', levels:['off','low','medium','high','xhigh']},
+    {p:'deepseek', id:'deepseek-pro', name:'DeepSeek V4 Pro', levels:['off','low','medium','high','xhigh','max']},
+    {p:'xiaomi-token-plan-cn', id:'mimo-v2.6-flash', name:'MiMo-V2.6-Flash', levels:LEVELS},
+    {p:'minimax-cn', id:'MiniMax-M4', name:'MiniMax-M4', levels:['off','low','medium','high']},
+    {p:'aggregation', id:'auto', name:'Auto 聚合路由', levels:LEVELS, agg:true}
+  ];
+  var BY_KEY = {};
+  CATALOG.forEach(function(m){ BY_KEY[m.p + '/' + m.id] = m; });
+
+  // 注意：lite / mid / pro 只是 demo 里的「用户自定义数据」，产品侧不写死任何档位名。
+  var state = {
+    view: 'session',        // 'session' | 'settings'
+    session: 'A',
+    globalTiers: [
+      {id:'lite', model:'zai-coding-cn/glm-5.3-flash', level:'medium'},
+      {id:'mid',  model:'zai-coding-cn/glm-5.4',       level:'high'},
+      {id:'pro',  model:'kimi-coding/k3.1-pro',        level:'high'}
+    ],
+    sessions: {
+      A: {
+        title: '修复 composer 布局',
+        mainModel: 'zai-coding-cn/glm-5.4', mainLevel: 'high',
+        dispatchTier: 'mid',
+        tiers: [
+          {id:'lite', model:'zai-coding-cn/glm-5.3-flash', level:'medium'},
+          {id:'mid',  model:'zai-coding-cn/glm-5.4',       level:'high'},
+          {id:'pro',  model:'kimi-coding/k3.1-pro',        level:'high'}
+        ]
+      },
+      B: {
+        title: '调研模型路由',
+        mainModel: 'deepseek/deepseek-flash', mainLevel: 'medium',
+        dispatchTier: 'standard',
+        tiers: [
+          {id:'fast',     model:'deepseek/deepseek-flash', level:'low'},
+          {id:'standard', model:'deepseek/deepseek-flash', level:'high'},
+          {id:'perf',     model:'deepseek/deepseek-pro',   level:'high'},
+          {id:'verify',   model:'deepseek/deepseek-pro',   level:'max'}
+        ]
+      },
+      C: {
+        title: '整理发布说明',
+        mainModel: 'xiaomi-token-plan-cn/mimo-v2.6-flash', mainLevel: 'high',
+        dispatchTier: 'mid',
+        tiers: null   // 继承全局默认
+      }
+    },
+    popover: null,      // {type:'tiers'}（会话档位面板）
+    sub: null,          // {kind:'model'|'thinking', target, rect:{left,right,top,bottom}}
+    subQ: '',           // 模型下拉搜索
+    adding: null,       // 'session' | 'global' | null
+    addError: '',
+    newTierName: '',
+    flash: false,
+    log: []
+  };
+
+  var flashTimer = null;
+  function sess(){ return state.sessions[state.session]; }
+  function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+  function clone(o){ return JSON.parse(JSON.stringify(o)); }
+  function modelOf(key){ return BY_KEY[key] || null; }
+  function modelName(key){ var m = modelOf(key); return m ? m.name : String(key).split('/').pop(); }
+  function providerOf(key){ var m = modelOf(key); return m ? m.p : String(key).split('/')[0]; }
+  function levelsOf(key){ var m = modelOf(key); return m ? m.levels : LEVELS; }
+  function clampLevel(key, level){
+    var ls = levelsOf(key);
+    return ls.indexOf(level) >= 0 ? level : ls[ls.length - 1];
+  }
+  function effTiers(sid){
+    var s = state.sessions[sid];
+    return s.tiers || state.globalTiers;
+  }
+  function isOverride(sid){ return !!state.sessions[sid].tiers; }
+  function findTierIn(tiers, id){
+    for (var i = 0; i < tiers.length; i++) if (tiers[i].id === id) return tiers[i];
+    return null;
+  }
+  function hhmm(){
+    var d = new Date();
+    function p(n){ return (n < 10 ? '0' : '') + n; }
+    return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+  function addLog(text){
+    state.log.unshift({tm: hhmm(), text: text});
+    if (state.log.length > 8) state.log.pop();
+  }
+  function saveEffect(msg){
+    addLog(msg);
+    state.flash = true;
+    if (flashTimer) clearTimeout(flashTimer);
+    flashTimer = setTimeout(function(){ state.flash = false; render(); }, 1500);
+  }
+
+  // ── target 编码 ─────────────────────────────────────────
+  // 'main'                     → 本会话主模型
+  // 's:<sid>:tier:<id>'        → 某会话档位
+  // 'g:tier:<id>'              → 全局默认档位
+  function parseTarget(t){
+    if (t === 'main') return {kind:'main'};
+    var g = t.match(/^g:tier:(.+)$/);
+    if (g) return {kind:'globalTier', id: g[1]};
+    var m = t.match(/^s:([ABC]):tier:(.+)$/);
+    if (m) return {kind:'sessionTier', sid: m[1], id: m[2]};
+    return null;
+  }
+  function targetModel(t){
+    var p = parseTarget(t);
+    if (!p) return '';
+    if (p.kind === 'main') return sess().mainModel;
+    if (p.kind === 'globalTier') { var g = findTierIn(state.globalTiers, p.id); return g ? g.model : ''; }
+    var s = state.sessions[p.sid];
+    var tt = findTierIn(effTiers(p.sid), p.id);
+    return tt ? tt.model : '';
+  }
+  function targetLevel(t){
+    var p = parseTarget(t);
+    if (!p) return '';
+    if (p.kind === 'main') return sess().mainLevel;
+    if (p.kind === 'globalTier') { var g = findTierIn(state.globalTiers, p.id); return g ? g.level : ''; }
+    var tt = findTierIn(effTiers(p.sid), p.id);
+    return tt ? tt.level : '';
+  }
+  function ensureEditable(sid){
+    var s = state.sessions[sid];
+    if (!s.tiers) {
+      s.tiers = clone(state.globalTiers);
+      addLog('session.setModelTiers → 本会话创建覆盖（复制全局默认表）');
+    }
+    return s.tiers;
+  }
+  function setModelForTarget(t, key){
+    var p = parseTarget(t);
+    if (!p) return;
+    if (p.kind === 'main') {
+      var s = sess(); s.mainModel = key; s.mainLevel = clampLevel(key, s.mainLevel);
+      saveEffect('session.setMainModel → ' + key);
+    } else if (p.kind === 'globalTier') {
+      var g = findTierIn(state.globalTiers, p.id);
+      if (!g) return;
+      g.model = key; g.level = clampLevel(key, g.level);
+      saveEffect('config.setModelTiers（全局默认）→ ' + g.id + ' = ' + key + ' · ' + g.level);
+    } else {
+      var list = ensureEditable(p.sid);
+      var tt = findTierIn(list, p.id);
+      if (!tt) return;
+      tt.model = key; tt.level = clampLevel(key, tt.level);
+      saveEffect('session.setModelTiers（会话 ' + p.sid + ' 覆盖）→ ' + tt.id + ' = ' + key + ' · ' + tt.level);
+    }
+    state.sub = null; state.subQ = '';
+    render();
+  }
+  function setLevelForTarget(t, level){
+    var p = parseTarget(t);
+    if (!p) return;
+    if (p.kind === 'main') {
+      sess().mainLevel = level;
+      saveEffect('session.setMainThinking → ' + level);
+    } else if (p.kind === 'globalTier') {
+      var g = findTierIn(state.globalTiers, p.id);
+      if (!g) return;
+      g.level = level;
+      saveEffect('config.setModelTiers（全局默认）→ ' + g.id + '.thinkingLevel = ' + level);
+    } else {
+      var list = ensureEditable(p.sid);
+      var tt = findTierIn(list, p.id);
+      if (!tt) return;
+      tt.level = level;
+      saveEffect('session.setModelTiers（会话 ' + p.sid + ' 覆盖）→ ' + tt.id + '.thinkingLevel = ' + level);
+    }
+    state.sub = null;
+    render();
+  }
+  function addTier(kind, id){
+    id = (id || '').trim();
+    if (!/^[a-z][a-z0-9_-]{1,23}$/.test(id)) { state.addError = '档位名须小写字母开头，仅含 a-z 0-9 _ -，2–24 字符（不含 / 与 :）'; return; }
+    var list = kind === 'global' ? state.globalTiers : ensureEditable(state.session);
+    if (findTierIn(list, id)) { state.addError = '档位名已存在：' + id; return; }
+    if (list.length >= 8) { state.addError = '演示限制：最多 8 个档位'; return; }
+    var s = sess();
+    var baseModel = kind === 'global' ? s.mainModel : s.mainModel;
+    var baseLevel = kind === 'global' ? s.mainLevel : s.mainLevel;
+    list.push({id: id, model: baseModel, level: baseLevel});
+    state.adding = null; state.addError = ''; state.newTierName = '';
+    saveEffect((kind === 'global' ? 'config.setModelTiers（全局默认）' : 'session.setModelTiers（会话覆盖）') + ' → 新增 ' + id);
+    render();
+  }
+  function delTier(t){
+    var p = parseTarget(t);
+    if (!p) return;
+    if (p.kind === 'globalTier') {
+      state.globalTiers = state.globalTiers.filter(function(x){ return x.id !== p.id; });
+      saveEffect('config.setModelTiers（全局默认）→ 删除 ' + p.id);
+    } else if (p.kind === 'sessionTier') {
+      var list = ensureEditable(p.sid);
+      state.sessions[p.sid].tiers = list.filter(function(x){ return x.id !== p.id; });
+      saveEffect('session.setModelTiers（会话 ' + p.sid + ' 覆盖）→ 删除 ' + p.id);
+    }
+    render();
+  }
+  function resetSessionOverride(){
+    state.sessions[state.session].tiers = null;
+    saveEffect('session.clearModelTiers → 会话 ' + state.session + ' 恢复继承全局默认');
+    render();
+  }
+
+  // ── 渲染：会话视图 ──────────────────────────────────────
+  function renderSide(){
+    var html = '<div class="side-title">会话</div>';
+    ['A','B','C'].forEach(function(k){
+      var s = state.sessions[k];
+      html += '<button class="sess ' + (state.session === k ? 'on' : '') + '" data-session="' + k + '">' +
+        '<span class="t">Session ' + k + '</span>' +
+        '<span class="s">' + esc(s.title) + '</span>' +
+      '</button>';
+    });
+    return html;
+  }
+  function renderChatHead(){
+    var s = sess();
+    return '<div class="chat-head">' +
+      '<div><div class="chat-title">Session ' + state.session + ' · ' + esc(s.title) + '</div>' +
+      '<div class="chat-sub">' + effTiers(state.session).length + ' 个可用档位 · ' + (isOverride(state.session) ? '本会话覆盖' : '继承全局默认') + ' · 改动下一条消息生效</div></div>' +
+      '<div class="chat-model">主模型 <b>' + esc(modelName(s.mainModel)) + '</b> · ' + esc(s.mainLevel) + '</div>' +
+    '</div>';
+  }
+  function dispatchResolution(){
+    var s = sess();
+    var tiers = effTiers(state.session);
+    var t = findTierIn(tiers, s.dispatchTier);
+    if (!t) {
+      var ids = tiers.map(function(x){ return x.id; });
+      return {ok:false, text:'✕ 未定义档位 ' + s.dispatchTier + ' — 本会话可用：' + (ids.length ? ids.join('、') : '（无）')};
+    }
+    if (!modelOf(t.model)) return {ok:false, text:'✕ 档位 ' + t.id + ' 指向的模型已不可用：' + t.model};
+    return {ok:true, text:'→ ' + t.model + ' · ' + t.level};
+  }
+  function renderMsgs(){
+    var s = sess();
+    var r = dispatchResolution();
+    return '<div class="msgs">' +
+      '<div class="msg user">用 <span class="pill">' + esc(s.dispatchTier) + '</span> 档派一个 reviewer 跑一遍 diff</div>' +
+      '<div class="msg assistant">' +
+        '<div class="msg-role">assistant</div>' +
+        '<div class="msg-text">好，先查一下本会话的档位表，再派发。</div>' +
+        '<div class="tool-call">' +
+          '<div class="tool-name"><i></i>subagent_start</div>' +
+          '<div class="tool-body">{ "slug": "review", "model": "' + esc(s.dispatchTier) + '" }</div>' +
+          '<div class="tool-res ' + (r.ok ? 'ok' : 'err') + '">' + esc(r.text) + ' <span class="sub">· 主 agent 只传档位名</span></div>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  }
+  function renderComposer(){
+    var s = sess();
+    var openTiers = state.popover && state.popover.type === 'tiers';
+    var mainModelOpen = state.sub && state.sub.kind === 'model' && state.sub.target === 'main';
+    var mainThinkOpen = state.sub && state.sub.kind === 'thinking' && state.sub.target === 'main';
+    return '<div class="composer">' + renderPopover() + renderSubPop() +
+      '<div class="input-text">继续输入消息…</div>' +
+      '<div class="bar">' +
+        '<button class="bar-icon" title="添加">＋</button>' +
+        '<span class="spacer"></span>' +
+        '<span class="metric-chip">18.2k · 4.1s</span>' +
+        '<button class="bar-btn ' + (openTiers ? 'open' : '') + '" data-act="open-tiers" title="派发模型档位">' +
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' +
+          '<path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 13 9 5 9-5"/><path d="m3 17 9 5 9-5"/></svg>' +
+          '<span>档位</span><span class="badge">' + effTiers(state.session).length + '</span></button>' +
+        '<button class="bar-btn ' + (mainModelOpen ? 'open' : '') + '" data-act="open-sub" data-sub="model" data-target="main" title="本会话主模型">' +
+          '<span class="mname">' + esc(modelName(s.mainModel)) + '</span>' +
+          '<span class="pname">' + esc(providerOf(s.mainModel)) + '</span></button>' +
+        '<button class="bar-btn ' + (mainThinkOpen ? 'open' : '') + '" data-act="open-sub" data-sub="thinking" data-target="main" title="思考档位">' + esc(s.mainLevel) + ' ▾</button>' +
+        '<button class="send-btn" title="发送">↑</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  // ── 渲染：档位面板 / 下拉 ───────────────────────────────
+  function flashHTML(){ return state.flash ? '<span class="flash">已生效</span>' : ''; }
+  function tierRowHTML(t, targetPrefix){
+    var target = targetPrefix + t.id;
+    var m = modelOf(t.model);
+    var pickCls = 'pick-btn' + (m ? '' : ' missing');
+    var name = m ? m.name : '模型不可用';
+    var sub = m ? t.model : t.model + '（已从目录消失）';
+    return '<div class="tier-row">' +
+      '<span class="tier-name" title="' + esc(t.id) + '">' + esc(t.id) + '</span>' +
+      '<button class="' + pickCls + '" data-act="open-sub" data-sub="model" data-target="' + esc(target) + '" title="选择模型">' +
+        '<span class="l1">' + esc(name) + '</span><span class="l2">' + esc(sub) + '</span>' +
+      '</button>' +
+      '<button class="lv-btn" data-act="open-sub" data-sub="thinking" data-target="' + esc(target) + '" title="思考等级">' + esc(t.level) + ' ▾</button>' +
+      '<button class="del-btn" data-act="del-tier" data-target="' + esc(target) + '" title="删除档位">✕</button>' +
+    '</div>';
+  }
+  function mainRowHTML(){
+    var s = sess();
+    var m = modelOf(s.mainModel);
+    return '<div class="tier-row">' +
+      '<span class="tier-name main">main</span>' +
+      '<button class="pick-btn' + (m ? '' : ' missing') + '" data-act="open-sub" data-sub="model" data-target="main" title="切换本会话主模型">' +
+        '<span class="l1">' + esc(m ? m.name : '模型不可用') + '</span>' +
+        '<span class="l2">' + esc(s.mainModel) + '</span>' +
+      '</button>' +
+      '<button class="lv-btn" data-act="open-sub" data-sub="thinking" data-target="main" title="思考等级">' + esc(s.mainLevel) + ' ▾</button>' +
+      '<span></span>' +
+    '</div>';
+  }
+  function addTierRowHTML(kind){
+    return '<div class="add-row">' +
+      '<input id="newTierInput" placeholder="档位名（自定义，如 fast / deep）" maxlength="24" value="' + esc(state.newTierName) + '">' +
+      '<button class="ok-btn" data-act="confirm-add" data-kind="' + kind + '">添加</button>' +
+      '<button class="cancel-btn" data-act="cancel-add">取消</button>' +
+    '</div>' + (state.addError ? '<div class="add-err" style="font-size:11px;color:var(--danger);padding:4px 4px 0">' + esc(state.addError) + '</div>' : '');
+  }
+  function renderTiersPopover(){
+    var sid = state.session;
+    var tiers = effTiers(sid);
+    var override = isOverride(sid);
+    var html = '<div class="p-head">' +
+      '<div><div class="p-title">派发模型档位 <span class="src-badge ' + (override ? 'override' : '') + '">' + (override ? '本会话覆盖' : '继承全局默认') + '</span>' + flashHTML() + '</div>' +
+      '<div class="p-sub">本会话 · 主 agent 派发 subagent / workflow 时只传档位名</div></div>' +
+      '<button class="x" data-act="close">✕</button>' +
+    '</div>';
+    if (!override) {
+      html += '<div class="inherit-hint">当前使用设置里的<b>全局默认档位表</b>。编辑任意一项会为本会话创建覆盖（复制当前默认表），不影响其它会话。</div>';
+    }
+    if (!tiers.length) {
+      html += '<div class="empty">还没有档位。可在「设置 · 全局默认」里添加，或直接在本会话添加覆盖。</div>';
+    } else {
+      tiers.forEach(function(t){ html += tierRowHTML(t, 's:' + sid + ':tier:'); });
+    }
+    html += state.adding === 'session' ? addTierRowHTML('session') : '<button class="add-btn" data-act="start-add" data-kind="session">＋ 添加档位</button>';
+    html += '<div class="p-foot">改动即保存 · 下一条消息生效' +
+      (override ? '<button class="linkbtn" data-act="reset-override">恢复继承全局默认</button>' : '<span class="linkbtn" style="text-decoration:none;color:var(--muted)">存于 ext-sessions/' + sid + '/model-tiers.json</span>') +
+    '</div>';
+    return html;
+  }
+  function renderPopover(){
+    if (state.view !== 'session' || !state.popover) return '';
+    return '<div class="popover" role="dialog">' + renderTiersPopover() + '</div>';
+  }
+  function renderSubPop(){
+    if (state.view !== 'session' || !state.sub) return '';
+    var sub = state.sub;
+    if (sub.kind === 'model') return '<div class="subpop model" id="subpop">' + modelPickerBody() + '</div>';
+    return '<div class="subpop thinking" id="subpop">' + thinkingBody(sub.target) + '</div>';
+  }
+  function modelListHTML(target){
+    var q = state.subQ.trim().toLowerCase();
+    var selected = targetModel(target);
+    var groups = {}, order = [];
+    CATALOG.forEach(function(m){
+      var hay = (m.name + ' ' + m.p + '/' + m.id).toLowerCase();
+      if (q && hay.indexOf(q) < 0) return;
+      if (!groups[m.p]) { groups[m.p] = []; order.push(m.p); }
+      groups[m.p].push(m);
+    });
+    if (!order.length) return '<div class="empty" style="padding:10px 8px">没有匹配的模型</div>';
+    var html = '';
+    order.forEach(function(p){
+      html += '<div class="provider-label">' + esc(p) + '</div>';
+      groups[p].forEach(function(m){
+        var key = m.p + '/' + m.id;
+        var sel = key === selected;
+        html += '<button class="model-item" data-act="choose-model" data-key="' + esc(key) + '">' +
+          '<span class="mi-n">' + esc(m.name) + '</span>' +
+          (m.agg ? '<span class="mi-tag">聚合路由</span>' : '') +
+          '<span class="mi-id">' + esc(m.p + '/' + m.id) + '</span>' +
+          '<span class="tick">' + (sel ? '✓' : '') + '</span>' +
+        '</button>';
+      });
+    });
+    return html;
+  }
+  function modelPickerBody(){
+    return '<div class="sub-search">⌕<input id="subSearch" placeholder="搜索模型名 / provider / id" value="' + esc(state.subQ) + '"></div>' +
+      '<div class="sub-list" id="subList">' + modelListHTML(state.sub.target) + '</div>';
+  }
+  function thinkingBody(target){
+    var key = targetModel(target);
+    var current = targetLevel(target);
+    var ls = levelsOf(key);
+    var html = '<div class="tp-head">思考等级</div>';
+    ls.forEach(function(l){
+      var sel = l === current;
+      html += '<button class="tp-item ' + (sel ? 'sel' : '') + '" data-act="choose-level" data-level="' + l + '">' +
+        '<span class="tp-l">' + l + '</span><span class="tick">✓</span></button>';
+    });
+    return html;
+  }
+
+  // ── 渲染：设置视图（全局默认档位表） ─────────────────────
+  function renderSettings(){
+    var tiers = state.globalTiers;
+    var rows = tiers.length
+      ? tiers.map(function(t){ return tierRowHTML(t, 'g:tier:'); }).join('')
+      : '<div class="empty">还没有全局默认档位。点下方「添加档位」开始定义。</div>';
+    var html = '<div class="settings">' +
+      '<aside class="set-nav">' +
+        '<div class="side-title" style="font-size:11px;color:var(--muted);padding:4px 10px 8px">设置</div>' +
+        '<div class="item">通用</div><div class="item">模型与供应商</div>' +
+        '<div class="item on">模型档位</div>' +
+        '<div class="item">扩展</div><div class="item">网络代理</div>' +
+      '</aside>' +
+      '<div class="set-content">' +
+        '<h2>模型档位</h2>' +
+        '<p class="set-sub">全局默认档位表：会话没有单独覆盖时使用。档位名和数量完全自定义，每个档位映射到一个具体模型 + 思考等级。主 agent 派发 subagent / workflow 时只需传档位名。</p>' +
+        '<div class="set-card">' +
+          '<div class="p-section-label" style="padding-top:0">默认档位 ' + flashHTML() + '</div>' +
+          rows +
+          (state.adding === 'global' ? addTierRowHTML('global') : '<button class="add-btn" data-act="start-add" data-kind="global">＋ 添加档位</button>') +
+        '</div>' +
+        '<div class="set-foot">存储：<code>&lt;dataDir&gt;/config/model-tiers.json</code>（runtime 唯一写方）· 改动即保存，<br>未覆盖的会话在下一条用户消息的系统上下文里立刻看到新档位表。</div>' +
+      '</div>' +
+    '</div>';
+    return html;
+  }
+
+  // ── 渲染：inspector ────────────────────────────────────
+  function promptSection(){
+    var tiers = effTiers(state.session);
+    if (!tiers.length) return '（本会话无可用档位 → 不注入该段）';
+    var lines = ['<available_model_tiers>',
+      '  The following model tiers are defined for this session. Pass the tier id as the `model` value when delegating via subagent / workflow tools. Tier ids are user-defined; the concrete model and thinking level they map to can change between turns, so always pass the tier id instead of hardcoding the concrete model.'];
+    tiers.slice().sort(function(a,b){ return a.id < b.id ? -1 : a.id > b.id ? 1 : 0; }).forEach(function(t){
+      lines.push('  <tier><id>' + t.id + '</id><model>' + t.model + '</model><thinkingLevel>' + t.level + '</thinkingLevel></tier>');
+    });
+    lines.push('</available_model_tiers>');
+    return lines.join('\n');
+  }
+  function renderInspector(){
+    var logs = state.log.length
+      ? state.log.map(function(l){ return '<div class="log-item"><span class="tm">' + l.tm + '</span><span>' + esc(l.text) + '</span></div>'; }).join('')
+      : '<div class="hint">改一下档位、模型或思考等级，这里会出现写入事件。</div>';
+
+    if (state.view === 'settings') {
+      document.getElementById('inspector').innerHTML =
+        '<div class="ins-card">' +
+          '<div class="ins-label">全局默认档位表 <span class="k">config/model-tiers.json</span></div>' +
+          '<pre>' + esc(JSON.stringify({version:1, tiers: state.globalTiers.map(function(t){ return {id:t.id, model:t.model, thinkingLevel:t.level}; })}, null, 2)) + '</pre>' +
+        '</div>' +
+        '<div class="ins-card">' +
+          '<div class="ins-label">继承关系</div>' +
+          '<div class="code-line">Session A · 本会话覆盖（不跟随默认表）</div>' +
+          '<div class="code-line">Session B · 本会话覆盖（不跟随默认表）</div>' +
+          '<div class="code-line"><span class="kw">Session C · 继承全局默认</span>（默认表改动下一条消息即可见）</div>' +
+        '</div>' +
+        '<div class="ins-card">' +
+          '<div class="ins-label">事件（runtime 写盘 + 广播）</div>' + logs +
+        '</div>' +
+        '<div class="hint">设置页与会话内档位面板<b>复用同一套行编辑器</b>：模型下拉 = composer 的 <code>ModelPickerPanel</code>，思考等级 = <code>ThinkingLevelPopover</code>（只列当前模型 supportedLevels，换模型时档位按同模型钳制）。</div>';
+      return;
+    }
+
+    var sid = state.session;
+    var s = sess();
+    var override = isOverride(sid);
+    var eff = effTiers(sid);
+    var res = dispatchResolution();
+    var fileObj = override
+      ? JSON.stringify({version:1, tiers: eff.map(function(t){ return {id:t.id, model:t.model, thinkingLevel:t.level}; })}, null, 2)
+      : '（本会话无 model-tiers.json → 使用全局默认表）';
+    document.getElementById('inspector').innerHTML =
+      '<div class="ins-card">' +
+        '<div class="ins-label">生效档位表 <span class="src-badge ' + (override ? 'override' : '') + '">' + (override ? '本会话覆盖' : '继承全局默认') + '</span></div>' +
+        '<pre>' + esc(fileObj) + '</pre>' +
+      '</div>' +
+      '<div class="ins-card">' +
+        '<div class="ins-label">派发解析示例</div>' +
+        '<div class="code-line">subagent_start({ model: <span class="kw">"' + esc(s.dispatchTier) + '"</span> })</div>' +
+        '<div class="code-line" style="' + (res.ok ? '' : 'color:var(--danger)') + '">' + esc(res.ok ? res.text : res.text) + '</div>' +
+      '</div>' +
+      '<div class="ins-card">' +
+        '<div class="ins-label">系统上下文注入段 <span class="k">before_agent_start · 每 run 重读</span></div>' +
+        '<pre>' + esc(promptSection()) + '</pre>' +
+        '<div class="hint" style="padding-top:6px">改档位 → 写文件 → 下一条用户消息的 run 重跑 <code>before_agent_start</code> 时读到新表（与 <code>&lt;available_provider_models&gt;</code> 同一注入点、同一刷新语义；run 内的 steer 不重跑）。</div>' +
+      '</div>' +
+      '<div class="ins-card">' +
+        '<div class="ins-label">事件（runtime 写盘 + 广播）</div>' + logs +
+      '</div>';
+  }
+
+  // ── 主渲染 ──────────────────────────────────────────────
+  function render(){
+    document.querySelectorAll('#viewSeg button').forEach(function(b){
+      b.className = b.dataset.view === state.view ? 'on' : '';
+    });
+    var sessSeg = document.getElementById('sessionSeg');
+    sessSeg.className = 'seg' + (state.view === 'session' ? '' : ' hidden');
+    document.querySelectorAll('#sessionSeg button').forEach(function(b){
+      b.className = b.dataset.session === state.session ? 'on' : '';
+    });
+    var stage = document.getElementById('stage');
+    if (state.view === 'settings') {
+      stage.innerHTML = renderSettings();
+    } else {
+      stage.innerHTML = '<div class="app">' +
+          '<aside class="side">' + renderSide() + '</aside>' +
+          '<div class="chat">' +
+            renderChatHead() + renderMsgs() + renderComposer() +
+          '</div>' +
+        '</div>';
+    }
+    renderInspector();
+    positionSub();
+  }
+  function positionSub(){
+    var el = document.getElementById('subpop');
+    if (!el || !state.sub || !state.sub.rect) return;
+    var r = state.sub.rect, w = el.offsetWidth, h = el.offsetHeight;
+    var left = Math.min(r.right - w, window.innerWidth - w - 8);
+    left = Math.max(8, left);
+    var top = r.top - h - 6;
+    if (top < 58) top = r.bottom + 6;
+    if (top + h > window.innerHeight - 8) top = Math.max(58, window.innerHeight - h - 8);
+    el.style.left = left + 'px';
+    el.style.top = top + 'px';
+  }
+
+  // ── 事件 ────────────────────────────────────────────────
+  document.addEventListener('click', function(e){
+    var el = e.target.closest('[data-view],[data-session],[data-act]');
+    if (!el) return;
+
+    if (el.dataset.view) {
+      state.view = el.dataset.view;
+      state.popover = null; state.sub = null; state.adding = null; state.addError = '';
+      render(); return;
+    }
+    if (el.dataset.session && !el.dataset.act) {
+      state.session = el.dataset.session;
+      state.popover = null; state.sub = null; state.adding = null; state.addError = '';
+      render(); return;
+    }
+
+    var act = el.dataset.act;
+    if (act === 'close') { state.popover = null; state.sub = null; state.adding = null; state.addError = ''; render(); return; }
+    if (act === 'open-tiers') {
+      var same = state.popover && state.popover.type === 'tiers';
+      state.popover = same ? null : {type:'tiers'};
+      state.sub = null; state.adding = null; state.addError = '';
+      render(); return;
+    }
+    if (act === 'open-sub') {
+      var kind = el.dataset.sub, target = el.dataset.target;
+      var sameSub = state.sub && state.sub.kind === kind && state.sub.target === target;
+      if (sameSub) { state.sub = null; render(); return; }
+      var r = el.getBoundingClientRect();
+      state.sub = {kind: kind, target: target, rect: {left:r.left, right:r.right, top:r.top, bottom:r.bottom}};
+      state.subQ = '';
+      render();
+      var si = document.getElementById('subSearch'); if (si) si.focus();
+      return;
+    }
+    if (act === 'choose-model') { setModelForTarget(state.sub.target, el.dataset.key); return; }
+    if (act === 'choose-level') { setLevelForTarget(state.sub.target, el.dataset.level); return; }
+    if (act === 'del-tier') { delTier(el.dataset.target); return; }
+    if (act === 'reset-override') { resetSessionOverride(); return; }
+    if (act === 'start-add') {
+      state.adding = el.dataset.kind; state.addError = ''; state.newTierName = '';
+      render();
+      var ni = document.getElementById('newTierInput'); if (ni) ni.focus();
+      return;
+    }
+    if (act === 'cancel-add') { state.adding = null; state.addError = ''; state.newTierName = ''; render(); return; }
+    if (act === 'confirm-add') { addTier(el.dataset.kind, state.newTierName); return; }
+  });
+
+  document.addEventListener('input', function(e){
+    if (e.target.id === 'subSearch') {
+      state.subQ = e.target.value;
+      var list = document.getElementById('subList');
+      if (list && state.sub) list.innerHTML = modelListHTML(state.sub.target);
+    }
+    if (e.target.id === 'newTierInput') state.newTierName = e.target.value;
+  });
+
+  document.addEventListener('keydown', function(e){
+    if (e.key === 'Escape') {
+      if (state.sub) { state.sub = null; render(); return; }
+      state.popover = null; state.adding = null; render();
+    }
+    if (e.key === 'Enter' && e.target.id === 'newTierInput') {
+      e.preventDefault();
+      addTier(state.adding, e.target.value);
+    }
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

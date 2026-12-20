@@ -156,7 +156,7 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 			else if (level === "warn") logger.warn(`[workflow2] ${message}`, data);
 			else logger.debug(`[workflow2] ${message}`, data);
 		},
-		async dispatchStep({ runId, stepIndex, opts, signal }) {
+		async dispatchStep({ runId, stepIndex, opts, inheritThinkingLevel, signal }) {
 			const service = getSubagentService();
 			if (service === null) {
 				return {
@@ -176,6 +176,9 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 				undefined,
 				undefined,
 				stepIndex,
+				// [model-tiers E13] run 级档位继承缺省走独立通道（不进 opts——候选链最高位
+				// 留给脚本显式值），合成序在 executeWorkflowAgent 展开点承担。
+				inheritThinkingLevel,
 			);
 			return toDispatchResult(result);
 		},

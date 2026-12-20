@@ -110,6 +110,7 @@
     "packages/core/src/transport/__tests__/**",
     "packages/core/src/transport/api/__tests__/errors.test.ts",
     "packages/core/src/transport/api/__tests__/events.test.ts",
+    "packages/core/src/transport/api/__tests__/model-tiers-domains.test.ts",
     "packages/core/src/transport/api/__tests__/pending-sweep.test.ts",
     "packages/core/src/transport/api/__tests__/pending.test.ts",
     "packages/core/src/transport/api/__tests__/request.test.ts",

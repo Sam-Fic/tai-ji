@@ -79,6 +79,10 @@ export type {
   // project.load 回执（connection-datasync-ssot u6a）：状态整表 + revision 水位——
   // core mock project 域 / renderer project store 首发命令 revision 来源，跨包共用
   ProjectLoadReply,
+  // 派发模型档位域（model-tiers）：写请求 tiers 元素 + 读回三态 view（协议面形状；
+  // 档位条目形状 SSOT 在 extension-protocol model-tiers 契约，runtime 写服务 / core
+  // mock / renderer composable 跨包具名消费）
+  ModelTierInput, ModelTiersView,
 } from './protocol'
 // 消息撤回（U3）：__taiji_nav__ 信令命令名常量——U4 runtime 编排跨包消费；
 // 本文件对 protocol.ts 是显式 allowlist（非 export *），漏登记会使常量对下游不可达。

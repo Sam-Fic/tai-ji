@@ -622,6 +622,37 @@ const MUTATION_RPC_REGISTRY: readonly MutationRegistryEntry[] = [
     replyKey: 'aggregation.routeDeleted',
     effectiveFields: ['scopedModels'],
   },
+  // ── 派发模型档位域（model-tiers）：两写一清共三条，reply 均为写/删后读回的服务端终态
+  // view（session.modelTiers / config.modelTiers，payload 带 sessionId 区分 config 域），
+  // 消费侧以服务端终态校准（useModelTiers 分区 store，禁乐观写）。校验失败错误信封
+  // set_model_tiers_failed 不落盘不广播（B7 零写入语义）。──
+  {
+    // session.setModelTiers：校验规范化落盘（transformable），reply view = 写后会话生效表终态
+    //（继承态首次写入即会话覆盖生效，快照脱钩）。
+    type: 'session.setModelTiers',
+    branch: 'transformable',
+    contract: 'effective-value',
+    replyKey: 'session.modelTiers',
+    effectiveFields: ['view'],
+  },
+  {
+    // session.clearModelTiers：删覆盖文件恢复继承 + 读回回落表（transformable——后端删文件后
+    // 回读，reply view = 回落后的生效表终态，幂等）。
+    type: 'session.clearModelTiers',
+    branch: 'transformable',
+    contract: 'effective-value',
+    replyKey: 'session.modelTiers',
+    effectiveFields: ['view'],
+  },
+  {
+    // config.setModelTiers：校验规范化落盘（transformable），reply view = 写后全局默认表终态
+    //（已覆盖会话不受影响，同 config.setRetryRules 读回终态范式）。
+    type: 'config.setModelTiers',
+    branch: 'transformable',
+    contract: 'effective-value',
+    replyKey: 'config.modelTiers',
+    effectiveFields: ['view'],
+  },
   // ── 分支二：ack 豁免清单（reply 无回显字段，豁免理由逐条登记）──
   {
     type: 'preset.setDefault',

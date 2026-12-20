@@ -7,10 +7,10 @@ export default defineConfig({
   // （全量层：94 schema 模块 CONTRACTS 索引 + 按词表查表断言，真实需要全索引的
   // 消费方才付冷载成本）与 workflow-canvas（E31 共享画布派生：纯函数零 DOM 零外部
   // 类型依赖，GUI/TUI 双呈现面共用；不进桶出口避免双向拉桶）。aggregation /
-  // provider-store-paths 两个自足纯模块单列（顶层 exports 语义子入口的 dist 对应物：
+  // provider-store-paths / model-tiers 自足纯模块单列（顶层 exports 语义子入口的 dist 对应物：
   // publishConfig 整体替换后 npm 消费方解析 dist/aggregation.js 等，缺构建条目即
   // ERR_PACKAGE_PATH_NOT_EXPORTED——check-publish-surface 检查项 5 把关）
-  entry: ['src/index.ts', 'src/background-task-entry.ts', 'src/scheduler-store-entry.ts', 'src/contracts-entry.ts', 'src/contracts-index-entry.ts', 'src/fs-guard-entry.ts', 'src/workflow-canvas-entry.ts', 'src/aggregation.ts', 'src/provider-store-paths.ts'],
+  entry: ['src/index.ts', 'src/background-task-entry.ts', 'src/scheduler-store-entry.ts', 'src/contracts-entry.ts', 'src/contracts-index-entry.ts', 'src/fs-guard-entry.ts', 'src/workflow-canvas-entry.ts', 'src/aggregation.ts', 'src/provider-store-paths.ts', 'src/model-tiers.ts', 'src/model-ref.ts'],
   format: ['esm'],
   dts: true,
   clean: true,

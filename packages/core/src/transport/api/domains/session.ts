@@ -8,7 +8,7 @@
  * 注：ServerMessage(id) → pending.resolve 的回灌由 features 层 dispatcher 串联（Wave 3）。
  *      mock 模式下不走本域（api/index 切到 mock 门面）。
  */
-import type { SessionSummary, SessionGroup, SessionSurface, SubagentRecord, WorkflowRunRecord, Message, BatchDeleteResult, ServerMessageMap, ThinkingLevel, ImportCandidatesRequest, ImportCandidatesReply, ImportRequest, ImportReply, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SubagentEngineDefaultModelMutationReply, ArchiveSummary, SessionArchiveReply, SessionPurgeArchiveBatchReply, ResyncReason } from '@taiji/shared'
+import type { SessionSummary, SessionGroup, SessionSurface, SubagentRecord, WorkflowRunRecord, Message, BatchDeleteResult, ServerMessageMap, ThinkingLevel, ImportCandidatesRequest, ImportCandidatesReply, ImportRequest, ImportReply, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SubagentEngineDefaultModelMutationReply, ArchiveSummary, SessionArchiveReply, SessionPurgeArchiveBatchReply, ResyncReason, ModelTierInput } from '@taiji/shared'
 import { PI_THINKING_LEVELS } from '@taiji/shared'
 import { command } from '../request'
 import { send } from '../../ws-client'
@@ -168,6 +168,33 @@ export function getCommands(
   sessionId: string,
 ): Promise<{ sessionId: string; commands: Array<{ name: string; description?: string; source: string }> }> {
   return command('session.getCommands', { sessionId })
+}
+
+// ── 派发模型档位域（model-tiers，session 覆盖表三 RPC）──
+// reply 复用 session.modelTiers 载荷（{ sessionId, view }，view 三态：ok/empty/invalid）。
+// 广播消费在 composable 层（events.on(sid) 捕获订阅 + updateFor(capturedSid)，ADR-0049）；
+// 广播丢失由下次打开 popover 主动拉 get 收敛（ADR-0097 拉为主）。
+
+/** 读会话生效档位表（三态 view；损坏态带 path + error，不回落）。 */
+export function getModelTiers(
+  sessionId: string,
+): Promise<ServerMessageMap['session.modelTiers']> {
+  return command('session.getModelTiers', { sessionId })
+}
+
+/** 整表覆盖写会话档位表（校验失败 runtime 返回 error envelope reject；成功 reply 读回终态）。 */
+export function setModelTiers(
+  sessionId: string,
+  tiers: ModelTierInput[],
+): Promise<ServerMessageMap['session.modelTiers']> {
+  return command('session.setModelTiers', { sessionId, tiers })
+}
+
+/** 恢复继承全局默认（删会话覆盖文件；无覆盖时幂等返回当前 view）。 */
+export function clearModelTiers(
+  sessionId: string,
+): Promise<ServerMessageMap['session.modelTiers']> {
+  return command('session.clearModelTiers', { sessionId })
 }
 
 /**

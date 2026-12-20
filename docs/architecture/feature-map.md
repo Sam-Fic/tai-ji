@@ -20,6 +20,24 @@
 
 ---
 
+## 派发模型档位（model-tiers，2026-12 交付）
+
+### 功能概述
+
+派发模型档位：用户把「模型 + 思考等级」组合起具名档位（fast / deep），subagent / workflow / managed session 派发按名引用、spawn 边界展开为 `provider/id:level`；全局默认表 + 会话覆盖两级档位表，run 级快照保证一个 run 内解析不随文件变化。分级 P1（FEATURE-PRIORITIES §3）；四象限解析规则表与模型解析共用单一语义源（ADR-0218）。能力登记 = verify-taiji capabilities/model-tiers.md（tiers.table / tiers.composer / tiers.settings）+ P0-P1-COVERAGE 矩阵 P1 第 6 行。
+
+### 关键落点
+
+| 面 | 载体 |
+|------|------|
+| 展开 / 解析 | `packages/subagent-core/src/execution/assembly/model-tiers.ts` + `model-config-service.ts`（读侧三态、展开、run 级快照、tier_not_found / no_tiers / tier_table_invalid） |
+| 协议 | `packages/shared/src/protocol.ts` 档位域五 RPC（config.getModelTiers/setModelTiers + session 三 RPC，view `ModelTiersView`；broadcast `config.modelTiers` / `session.modelTiers`） |
+| 存储 | 全局表 `<agentDir>/config/model-tiers.json`；会话覆盖表 ext-sessions 树域 13（`packages/shared/src/paths.ts` 具名推导，删会话随整树回收） |
+| UI | composer 档位 popover（来源徽标 / 行内模型思考联动 / 恢复继承 / 窄宽图标 only）+ 设置页「模型档位」分区（renderer model-tiers 面板） |
+| 验收 | 真机探针族 `scripts/model-tiers-probe/`（T1-T4 + B1-B23，harness 自带 mock LLM）+ UI 薄壳 `e2e/model-tiers/` 七件（剧本实体在 verify-taiji scenarios/model-tiers-b1x-*.mjs）；登记对账 = e2e-map `E2E-TIERS-01`（assets 全集 28 项，B23 探针机器检查） |
+
+---
+
 ## 一、崩溃韧性中短期防治（crash-resilience D1-D7，13 单元；设计文档已删除，git 可追溯）
 
 ### 功能概述

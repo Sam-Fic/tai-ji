@@ -80,26 +80,22 @@ export function assertThinkingLevel(level: string | undefined): ThinkingLevel | 
 // ============================================================
 
 /**
- * 剥离模型字符串尾部 ":thinkingLevel" 后缀（如 "ds-pro:xhigh" → "ds-pro"）。
- * 仅匹配合法 thinking level（THINKING_ORDER 白名单），避免误剥 "foo:bar" 这类无关冒号。
- *
- * 模块私有：对外唯一入口是 parseModelSelector（本函数只返回剥干净的串，单独暴露会
- * 让调用方拿到半个解析结果、把档位丢掉）。
+ * 语法单源声明（B-1/C-1 判据下沉）：`provider/id[:thinkingLevel]` 的解析本体已下沉到
+ * @zhushanwen/extension-protocol/model-ref（parseModelRef）——本包依赖 extension-protocol
+ * （单向），语法判据必须收在依赖箭头下游，否则档位表（model-tiers.ts 经
+ * isPureModelRef 消费）与本模块会各自持一份判据漂移。本文件保留宿主侧职责：
+ * THINKING_ORDER 白名单注入 + 全等裁决（assertCanonicalModelRef）+ 报错候选生成。
  */
-function stripThinkingSuffix(modelStr: string): string {
-  // 按长度降序拼正则避免短串误匹配（如 "off" 先于 "o"——白名单无单字符，防御性保留）
-  const alt = THINKING_ORDER.slice().sort((a, b) => b.length - a.length).join("|");
-  return modelStr.replace(new RegExp(`:(${alt})$`), "");
-}
+import { parseModelRef } from "@zhushanwen/extension-protocol/model-ref";
 
 /**
- * 模型引用串的无损解析（语法单点）。
+ * 模型引用串的无损解析（语法单点；解析本体 = extension-protocol parseModelRef，本
+ * 包装器注入 THINKING_ORDER 白名单并保持既有导出签名/形状）。
  *
  * 语法：`provider/id[:thinkingLevel]`——`/` 取第一个（id 自身可含 `/`）；`:level` 后缀
  * 仅在取值落在 THINKING_ORDER 白名单时才不构成 id（`foo:bar` 这类冒号仍属 id）。
- * 与 stripThinkingSuffix 的差别：本函数**把档位一起返回**，调用方不需要（也不允许）
- * 自己再切一次——历史上就是因为这个函数只返回剥干净的串，模型串里显式写的档位被
- * 无声丢弃。
+ * 本函数**把档位一起返回**，调用方不需要（也不允许）自己再切一次——历史上就是因为
+ * 只返回剥干净的串，模型串里显式写的档位被无声丢弃。
  */
 export interface ParsedModelSelector {
   /** 原始输入串（未处理）。 */
@@ -114,18 +110,22 @@ export interface ParsedModelSelector {
   readonly thinkingLevel?: ThinkingLevel;
 }
 
-/** 解析模型引用串（无损；档位随串返回）。 */
+/** 解析模型引用串（无损；档位随串返回）。签名与语义不变：委托语法单源
+ * extension-protocol parseModelRef（THINKING_ORDER 白名单注入），导出形状
+ * ParsedModelSelector 保持既有调用方零改动。 */
 export function parseModelSelector(input: string): ParsedModelSelector {
-  const ref = stripThinkingSuffix(input);
-  const level = ref === input ? undefined : (input.slice(ref.length + 1) as ThinkingLevel);
-  const slashIdx = ref.indexOf("/");
-  const provider = slashIdx > 0 ? ref.slice(0, slashIdx) : "";
-  const id = slashIdx > 0 ? ref.slice(slashIdx + 1) : "";
+  const parsed = parseModelRef(input, { allowedThinkingLevels: THINKING_ORDER });
+  const level =
+    parsed.thinkingLevel !== undefined
+      ? // 白名单成员回查：parseModelRef 只会剥白名单命中的后缀，这里恒命中；
+        // 回查代替断言（类型收窄有运行时 guard，不裸 cast）。
+        THINKING_ORDER.find((l) => l === parsed.thinkingLevel)
+      : undefined;
   return {
-    input,
-    ref,
-    provider,
-    id,
+    input: parsed.input,
+    ref: parsed.ref,
+    provider: parsed.provider,
+    id: parsed.id,
     ...(level !== undefined ? { thinkingLevel: level } : {}),
   };
 }
@@ -133,6 +133,10 @@ export function parseModelSelector(input: string): ParsedModelSelector {
 /**
  * `provider/id` 形态判据（与解析同源；provider 与 id 都必须非空）。
  * 供「先校验格式、再落盘/回显」的调用方使用，替代各自手写的正则或切分。
+ *
+ * 语义刻意宽于 extension-protocol isPureModelRef（档位表用）：本判据放行带
+ * `:thinkingLevel` 后缀的串（scoped-models 写入侧要收带后缀条目落盘），也不判空白
+ * ——纯引用（无后缀 + 无空白）判据见 isPureModelRef，两判据用途不同不合并。
  */
 export function isModelRef(input: string): boolean {
   const { provider, id } = parseModelSelector(input);

@@ -30,6 +30,13 @@ import { getLogger } from "../../core/logger.ts";
 
 import { SHARED_POOL_KEY } from "@zhushanwen/subagent-engine-sdk";
 import { isNoAskActive } from "@zhushanwen/extension-protocol";
+import {
+  isAdjudicableTierMiss,
+  modelTierTrailLine,
+  tierMissHintLine,
+  type TierMissFallthrough,
+} from "@zhushanwen/extension-protocol/model-tiers";
+import { expandTierResolution } from "../assembly/tier-resolution.ts";
 
 import type { AgentResult as WorkflowAgentResult, AgentCallOpts } from "../../shared/agent-call-types.ts";
 import { SLUG_MAX_LENGTH } from "../../shared/run-vocabulary.ts";
@@ -210,6 +217,16 @@ export interface WorkflowDispatchDeps {
    */
   readonly getModelOverride: (key: string) => ModelOverride | undefined;
   /**
+   * [C-P8 成员派发锚定] 按 runId 取 run 归属会话 id（run.created 首帧 rootSessionId，
+   * 持久化权威字段；装配 = persistence/run-event-journal 的 wf2RunRootSessionId）。
+   * 档位展开解析键用：run 在途期间进程切会话（standalone pi /new|/resume 可达）后，
+   * 无 sid 直调会解析到新会话的表（快照 Map 与现读都按 sid 分键）——显式传归属 sid
+   * 锁定解析回 run 所属会话（applyDispatchOverride 同径：runId 键经 deps 取 run 侧
+   * 事实）。undefined = 归属不可知（非 wf2 runId / journal 不可达），调用方回落无
+   * sid 形态（既有行为）。
+   */
+  readonly getRunRootSessionId: (runId: string) => Promise<string | undefined>;
+  /**
    * [subagent-model-switch §6.2 读取规则 / §7.4] workflow 域覆盖的 miss 重建通道
    * （主 agent 重启后首次派发：内存表 miss → run 事件流折叠产物，latestModelOverride
    * 单点——U4a journal 覆盖事件的派发侧消费方；resume 不带参数也吃持久化覆盖的
@@ -277,6 +294,7 @@ export class WorkflowDispatch {
     onEvent?: (event: AgentEvent) => void,
     stream?: AgentStreamSink,
     stepIndex?: number,
+    inheritThinkingLevel?: string,
   ): Promise<WorkflowAgentResult> {
     this.deps.assertReady();
     // prompt 卫生 fail-fast（2026-11-25 dev-merge-gates 事故加固层）：空/纯空白 task
@@ -305,7 +323,7 @@ export class WorkflowDispatch {
     // [subagent-model-switch §7.4 派发侧覆写] 用户覆盖在 resolveWorkflowIdentity
     // 之前覆写调用参数 model（详见 applyDispatchOverride）。
     await this.applyDispatchOverride(parentRunId, opts, execOpts);
-    const identity = await this.resolveWorkflowIdentity(route, opts, execOpts, agentConfig);
+    const identity = await this.resolveWorkflowIdentity(route, opts, execOpts, agentConfig, parentRunId, inheritThinkingLevel);
     this.stampWorkflowEngineTrace(route, execOpts);
 
     // ── [U4 pi-workflow-run-resource-model 决策 10] 成员复用入口分岔（record 创建
@@ -573,35 +591,121 @@ export class WorkflowDispatch {
     opts: AgentCallOpts,
     execOpts: ExecuteOptions,
     agentConfig: AgentConfig | undefined,
+    parentRunId: string,
+    inheritThinkingLevel?: string,
   ): Promise<ResolvedIdentity> {
     const isPiRoute = route.engineId === DEFAULT_ENGINE_ID;
-    // [listModels 异步面] await：偏好层成员校验可能发协议 listModels 帧（见
-    // resolveWorkflowModel 注释）。
-    const { engineModel, modelSource } = await this.resolveWorkflowModel(route, opts, agentConfig);
-    // [subagent-detail-model-info] execOpts 盖章 modelSource——createRegisteredRecord
-    // 经 opts 读取落 record（与下方 engineModel 覆写同形留痕）。
-    execOpts.modelSource = modelSource;
-    if (isPiRoute) {
-      const declaredModel = opts.model ?? agentConfig?.model;
-      if (declaredModel !== undefined) {
-        const modelService = this.deps.getModelService();
-        assertModelInCatalog(declaredModel, modelService.getModelRegistry(), {
-          source: "workflow agent call",
-          scopedAllowList: modelService.getScopedModels(),
-        });
+    // [C-P1 溯源行] 档位命中留痕（成员级入口）：展开成功后的串在下游门（目录断言 /
+    // identity 解析）失败时前置 `tier "<id>" → "<configured model>"`（与壳路径同构，
+    // 格式单源 modelTierTrailLine）；透传态无 trail。未命中透传态（miss，pi 路由专属）
+    // 在下游 catalog 否决时前置档位语境行（tierMissHintLine——档位清单 + 恢复动作，
+    // 既有 Did-you-mean / 跨引擎候选不被档位门截断），见方法尾 catch。
+    const { trail: tierTrail, miss: tierMiss } = await this.expandCallTierRef(route, opts, execOpts, parentRunId);
+    try {
+      if (opts.thinkingLevel === undefined && inheritThinkingLevel !== undefined) {
+        opts.thinkingLevel = inheritThinkingLevel;
+        execOpts.thinkingLevel = inheritThinkingLevel;
       }
+      // [listModels 异步面] await：偏好层成员校验可能发协议 listModels 帧（见
+      // resolveWorkflowModel 注释）。
+      const { engineModel, modelSource } = await this.resolveWorkflowModel(route, opts, agentConfig);
+      // [subagent-detail-model-info] execOpts 盖章 modelSource——createRegisteredRecord
+      // 经 opts 读取落 record（与下方 engineModel 覆写同形留痕）。
+      execOpts.modelSource = modelSource;
+      if (isPiRoute) {
+        // [D8 派发期对称校验] 目录断言在档位展开之后（「展开值入引擎」口径）：档位名
+        // （无 "/"）不在模型目录，先展开再断言——不展开即被本断言拒绝（A5/A6）。
+        const declaredModel = opts.model ?? agentConfig?.model;
+        if (declaredModel !== undefined) {
+          const modelService = this.deps.getModelService();
+          assertModelInCatalog(declaredModel, modelService.getModelRegistry(), {
+            source: "workflow agent call",
+            scopedAllowList: modelService.getScopedModels(),
+          });
+        }
+      }
+      const identity = isPiRoute
+        ? await this.deps.resolveIdentity(execOpts)
+        : this.deps.resolveIdentityForEngine(
+          route.engine,
+          engineModel,
+          execOpts.agent ?? DEFAULT_AGENT_NAME,
+          agentConfig,
+          execOpts,
+        );
+      if (!isPiRoute && engineModel !== undefined) execOpts.model = engineModel;
+      return identity;
+    } catch (err) {
+      // 命中态前置溯源行（C-P1）；未命中透传态前置档位语境行（api.md 错误回执表
+      // 第 5 行，两态互斥）；透传/无档位语义原样重抛。
+      const reason = err instanceof Error ? err.message : String(err);
+      if (tierTrail !== undefined) throw new Error(`${tierTrail}\n${reason}`);
+      if (tierMiss !== undefined) {
+        throw new Error(`${tierMissHintLine(tierMiss.raw, tierMiss.availableTierIds)}\n${reason}`);
+      }
+      throw err;
     }
-    const identity = isPiRoute
-      ? await this.deps.resolveIdentity(execOpts)
-      : this.deps.resolveIdentityForEngine(
-        route.engine,
-        engineModel,
-        execOpts.agent ?? DEFAULT_AGENT_NAME,
-        agentConfig,
-        execOpts,
-      );
-    if (!isPiRoute && engineModel !== undefined) execOpts.model = engineModel;
-    return identity;
+  }
+
+  /**
+   * [model-tiers B-2 前移] 脚本 agent({ model }) 档位名展开：先于引擎分支解析
+   *（resolveWorkflowModel / resolveIdentityForEngine）——档位表查询是 taiji 侧
+   * 会话语义，不随引擎分叉（B-2：非 pi 路由此前以裸档位名直进引擎翻译层，引擎
+   * 侧报「模型不存在」）。仅调用参数显式 model 参与（frontmatter 声明不接受档位
+   * 名——现有校验显式拒绝；偏离设计 §3.3 的 agentConfig.model 展开，见偏差登记
+   * D3）；run 级覆盖（applyDispatchOverride 已
+   * 在 resolveWorkflowIdentity 之前覆写为 canonical ref，含 "/"）与具体模型串命中
+   * 透传条件不展开。展开产物 = provider/modelId 写回 opts/execOpts（「展开值入引
+   * 擎」口径：catalog 断言、identity 解析、record 留痕、spawn 词形全链见展开值；
+   * 不带 :level 后缀）。pi 路由防双展开：pi 分支 resolveIdentity → resolveModel
+   * 壳（expandTierInOverride）对展开后的具体串按「含 / 透传」直通，无二次查表。
+   * thinkingLevel 三层序：脚本显式值 > 档位自带值 > run 级继承（inheritThinkingLevel）
+   * ——档位名是脚本对该调用完整模型选择（模型 + 思考档）的点名，档位定义压过
+   * run 级继承；run 级继承兜底具体串/无显式模型调用（既有继承语义保持）。
+   *
+   * 返回 { trail, miss }：trail = C-P1 溯源行（档位命中时）；miss = 档位未命中透传
+   * 语境（pi 路由专属——透传后由调用方 catch 在下游 catalog 否决错误上前置
+   * tierMissHintLine）。原位 mutate opts/execOpts（展开值写回，含档位自带
+   * thinkingLevel 的补位）。
+   */
+  private async expandCallTierRef(
+    route: EngineRouteResult,
+    opts: AgentCallOpts,
+    execOpts: ExecuteOptions,
+    parentRunId: string,
+  ): Promise<{ trail?: string; miss?: TierMissFallthrough }> {
+    if (opts.model === undefined || opts.model.includes("/")) return {};
+    const isPiRoute = route.engineId === DEFAULT_ENGINE_ID;
+    // [C-P8 成员派发锚定] 按 run 归属会话解析档位表（R1-N2）：run 在途期间进程
+    // 被切会话（standalone pi /new|/resume 可达）后，无 sid 直调 = 解析到新会话
+    // 的表——显式传 run.created.rootSessionId 锁定解析回 run 所属会话（快照 Map
+    // 与现读同键）。归属不可知（undefined）回落无 sid 形态 = 既有行为。
+    const resolution = this.deps.getModelService().resolveTierRef(
+      opts.model,
+      await this.deps.getRunRootSessionId(parentRunId),
+    );
+    // [model-tiers N1 回退 + 未命中透传] no_tiers / tier_not_found 不展开不拒
+    // （判据与理由单源 isAdjudicableTierMiss——该两码只证「不是本会话档位」，不证
+    // 「该串非法」）：非 pi 路由原串透传给引擎 validateModel 裁决（引擎原生支持短
+    // 名）——跳过展开写回，opts/execOpts.model 保持原串，thinkingLevel 留给显式值
+    // 与 run 级继承既有合成链（与具体串透传同形），无溯源行；pi 路由原串交既有
+    // catalog 裁决链终审（D8 目录断言 / resolveModel → assertCanonicalModelRef →
+    // notFoundError → withCrossEngineHint），miss 语境供调用方 catch 前置档位语境
+    // 行（tierMissHintLine）。tier_table_invalid 两路由均不透传（表坏是真故障，
+    // 走 expandTierResolution 终审信封）。
+    if (resolution.kind === "error" && isAdjudicableTierMiss(resolution)) {
+      if (!isPiRoute) return {};
+      return { miss: { raw: opts.model, availableTierIds: resolution.availableTierIds } };
+    }
+    const expanded = expandTierResolution(resolution, opts.thinkingLevel);
+    const tierTrail = resolution.kind === "tier" ? modelTierTrailLine(resolution.id, expanded.model) : undefined;
+    opts.model = expanded.model;
+    execOpts.model = expanded.model;
+    if (opts.thinkingLevel === undefined && expanded.thinkingLevel !== undefined) {
+      opts.thinkingLevel = expanded.thinkingLevel;
+      execOpts.thinkingLevel = expanded.thinkingLevel;
+    }
+    return { trail: tierTrail };
   }
 
   /** [executeWorkflowAgent 阶段拆分] record 引擎留痕（盖章规则：pi 纯缺省不盖键，

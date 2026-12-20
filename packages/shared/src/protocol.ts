@@ -32,6 +32,10 @@ import type { RuntimeHostInfo, RemoteLinkStatus } from './remote-link'
 // 重试规则域（subagent-observability §3.3.12）：形状 SSOT 在 ./retry-rules，本文件仅登记
 // type→payload 映射
 import type { RetryableErrorRule } from './retry-rules'
+// 派发模型档位域（model-tiers）：档位条目形状 SSOT 在 @zhushanwen/extension-protocol/model-tiers
+// （契约纯模块，D2 裁决零依赖；写侧校验/读侧三态/展开同在彼处），本文件仅登记协议面
+// view 形状与 type→payload 映射
+import type { ModelTier } from '@zhushanwen/extension-protocol/model-tiers'
 // 网络代理域（llm-network-proxy 设计 §3.1/§5 U1）：形状 SSOT 在 ./network-proxy，
 // 本文件仅登记 type→payload 映射
 import type {
@@ -220,6 +224,10 @@ export type ClientMessageType =
   // session.unsubscribe 取消订阅，reply message.status ack。
   // wave:runtime-wiring 已在 ClientMessageMap 补登记 request payload 形状（见下方）。
   | 'session.subscribe' | 'session.unsubscribe'
+  // 派发模型档位域（model-tiers，session 覆盖表三 RPC）：reply/broadcast 复用 session.modelTiers
+  //（payload 带 sessionId，带 sid 帧走 IMessageBus.publish）。set 校验失败 sendError
+  // set_model_tiers_failed 不落盘不广播；clearModelTiers = 删会话覆盖文件恢复继承（幂等回读）。
+  | 'session.getModelTiers' | 'session.setModelTiers' | 'session.clearModelTiers'
   | 'session.getSubagents' | 'session.getSubagentHistory'
   // subagent 流状态拉取（B2 subagent-stream-chunk §4.1）：按 recordId 读 SubagentTee 既有内存
   // 状态的只读快照——增量 chunk 消息的失步恢复与接入首次拉取通道。reply 与 request 同名
@@ -400,6 +408,9 @@ export type ClientMessageType =
   // 重试规则域（subagent-observability §3.3.12）：读 = 合并视图（内置层 + 用户自定义层）；
   // 写 = 仅 customRules 段（内置预设本体走 remote-config 热更新，不经 settings 写）。
   | 'config.getRetryRules' | 'config.setRetryRules'
+  // 派发模型档位域（model-tiers，全局默认表两 RPC）：reply/broadcast 复用 config.modelTiers
+  //（全局帧，ctx.broadcast）。错误形态同 session.setModelTiers。
+  | 'config.getModelTiers' | 'config.setModelTiers'
   // 网络代理（llm-network-proxy 设计 §5 U1）：get/set 配置、test 测试连接（两段探测）、
   // getStats/resetStats 请求统计。reply/broadcast 键见 config.networkProxy / config.networkProxyStats。
   | 'config.getNetworkProxy' | 'config.setNetworkProxy' | 'config.testNetworkProxy'
@@ -565,7 +576,7 @@ export const CLIENT_MESSAGE_TYPES = [
   'config.getQuotaCallRefresh', 'config.getRenameMaxLength',
   'config.getRenameMode', 'config.getRenameModel', 'config.getRenamePrompt', 'config.getRetryConfig',
   'config.getRetryRules', 'config.getSetupScript', 'config.getSmartContextConfig', 'config.getSystemPrompt',
-  'config.getTerminalConfig', 'config.getTimeout', 'config.getWorktreeRootDir', 'config.hasOAuth',
+  'config.getModelTiers', 'config.getTerminalConfig', 'config.getTimeout', 'config.getWorktreeRootDir', 'config.hasOAuth',
   'config.listBuiltinProviders', 'config.listQuotaPresets', 'config.oauthCancel', 'config.oauthLogin',
   'config.oauthLogout', 'config.previewImportProviders', 'config.providerInstances.create',
   'config.providerInstances.delete', 'config.providerInstances.setEnabled', 'config.providerInstances.update',
@@ -573,7 +584,8 @@ export const CLIENT_MESSAGE_TYPES = [
   'config.removeProviderByKind', 'config.resetNetworkProxyStats', 'config.revealProviderApiKey',
   'config.scanAgents', 'config.scanSessionSkills', 'config.scanSkills', 'config.sessions', 'config.setAgent',
   'config.setAgentDirs', 'config.setAutoRenameEnabled', 'config.setBareSetupScript', 'config.setCodemodeEnabled',
-  'config.setDefaultBaseBranch', 'config.setDefaultModel', 'config.setExtensionDirs', 'config.setNetworkProxy',
+  'config.setDefaultBaseBranch', 'config.setDefaultModel', 'config.setExtensionDirs', 'config.setModelTiers',
+  'config.setNetworkProxy',
   'config.setProvider', 'config.setQuotaCallRefresh', 'config.setRenameMaxLength', 'config.setRenameMode', 'config.setRenameModel',
   'config.setRenamePrompt', 'config.setRetryConfig', 'config.setRetryRules', 'config.setScopedModels',
   'config.setSetupScript', 'config.setSkill', 'config.setSkillDirs',
@@ -617,11 +629,13 @@ export const CLIENT_MESSAGE_TYPES = [
   // ── runtime 域 ──
   'runtime.readiness', 'runtime.restart', 'runtime.remoteAccess',
   // ── session 域 ──
-  'session.abortHandoff', 'session.abortPlan', 'session.archive', 'session.compactBackground', 'session.create',
+  'session.abortHandoff', 'session.abortPlan', 'session.archive', 'session.clearModelTiers', 'session.compactBackground', 'session.create',
   'session.delete', 'session.deleteByCwd', 'session.editAndResend', 'session.fetchCurrentSystemPrompt', 'session.forceQuit',
   'session.fork', 'session.getAgentCallFilePath', 'session.getAgentCallHistory', 'session.getCommands',
-  'session.getContext', 'session.getGenStats', 'session.getMessageCount', 'session.getPlanState',
+  'session.getContext', 'session.getGenStats', 'session.getMessageCount', 'session.getModelTiers',
+  'session.getPlanState',
   'session.getState', 'session.getSubagentEngineConfig', 'session.getSubagentHistory',
+  'session.setModelTiers',
   'session.getSubagentStreamState', 'session.getSubagents', 'session.getTraceEntries', 'session.getWorkflowDag',
   'session.getWorkflowRunEvents', 'session.getWorkflows', 'session.handoff', 'session.history', 'session.import',
   'session.importCandidates',
@@ -751,6 +765,22 @@ export interface QuotaFetchResultPayload {
 export interface RetryRulesView {
   builtinRules: RetryableErrorRule[]
   customRules: RetryableErrorRule[]
+}
+
+/** 档位写请求的 tiers 元素（与读回 ModelTier 同形；thinkingLevel 缺省 = 派发时最高可用档）。 */
+export type ModelTierInput = ModelTier
+
+/** 档位表读回 view（session.modelTiers / config.modelTiers 的 reply/broadcast 同形载荷）：
+ *  status/source/tiers/path 直接映射 extension-protocol 三态读 ModelTierTableRead；
+ *  source 由会话覆盖文件存在性派生（不持久化）；empty 态 path = 会话覆盖文件期望路径
+ *  （两份都不存在时唯一可操作落点）；error 仅 invalid 时存在（损坏原因，随 path 一起
+ *  进「档位表损坏」错误态文案）。 */
+export interface ModelTiersView {
+  status: 'ok' | 'empty' | 'invalid'
+  source: 'session' | 'global' | 'none'
+  tiers: ModelTier[]
+  path: string
+  error?: string
 }
 
 /** config.setProvider 除 providerId 外的透传字段，与 IConfigService.setProvider 参数对齐。
@@ -1270,6 +1300,12 @@ export interface ClientMessageMap {
   'session.history': { sessionId: string; cursor?: string; limitTurns?: number; maxBytes?: number; reason?: ResyncReason }
   'session.getCommands': { sessionId: string }
   'session.getContext': { sessionId: string }
+  // 派发模型档位域（session 覆盖表三 RPC，model-tiers）：reply 复用 session.modelTiers 载荷
+  //（payload 带 sessionId + view）。set 的 tiers 整表覆盖（校验失败零写入零广播）。
+  'session.getModelTiers': { sessionId: string }
+  'session.setModelTiers': { sessionId: string; tiers: ModelTierInput[] }
+  // clear = 删会话覆盖文件恢复继承；无覆盖时幂等返回当前 view。
+  'session.clearModelTiers': { sessionId: string }
   // session.getMessageCount（悬停详情卡消息计数，通道 2）：reply 同名 { sessionId, count }。
   // 文件不存在（pi 延迟写入窗口）= count 0（非错误）；读文件失败走 error envelope。
   'session.getMessageCount': { sessionId: string }
@@ -1732,6 +1768,9 @@ export interface ClientMessageMap {
   // 写 = 仅 customRules 段（内置预设本体走 remote-config 热更新，不经 settings 写）。
   'config.getRetryRules': Record<string, never>
   'config.setRetryRules': { customRules: RetryableErrorRule[] }
+  // 派发模型档位域（全局默认表两 RPC，model-tiers）：reply/broadcast 复用 config.modelTiers。
+  'config.getModelTiers': Record<string, never>
+  'config.setModelTiers': { tiers: ModelTierInput[] }
   // 网络代理（llm-network-proxy 设计 §5 U1）：test 带完整配置（测的是表单草稿，未保存也可探测）；
   // getStats 的 range = 统计时间范围档（24h/7d 读侧过滤，all = 截断保尾窗口内累计）。
   'config.getNetworkProxy': Record<string, never>
@@ -2180,6 +2219,10 @@ export type ServerMessageType =
   // w21 data-source-governance：message_end 重构 entry 的实时 feed 载体帧（见 ServerMessageMapBase 条目注释）
   | 'message.message_end'
   | 'session.commands'
+  // 派发模型档位域（model-tiers）：会话覆盖表读写广播（payload 带 sessionId，runtime 走
+  // IMessageBus.publish——带 sid 帧禁 broker.broadcast 哨兵；stream topic 不登 TOPIC_TABLE，
+  // 连接期 RPC 拉取收敛，ADR-0097）。reply/broadcast 同形 { sessionId, view }。
+  | 'session.modelTiers'
   // session.getMessageCount（悬停详情卡消息计数，通道 2）：同名 reply（sendCommand 按 id resolve）。
   | 'session.getMessageCount'
   // session.getState（权威拉取与冷读，W2）：同名 reply（payload 消费型，sendCommand 按 id resolve）。
@@ -2289,6 +2332,9 @@ export type ServerMessageType =
   | 'config.retryConfig'
   // 重试规则域（subagent-observability §3.3.12）：配置 reply/broadcast 多窗口同步（retry 范式）。
   | 'config.retryRules'
+  // 派发模型档位域（model-tiers）：全局默认表读写广播（无 sid 全局帧，ctx.broadcast；
+  // stream 默认不入 TOPIC_TABLE）。reply/broadcast 同形 { view }。
+  | 'config.modelTiers'
   // 网络代理（llm-network-proxy 设计 §5 U1）：配置 reply/broadcast + 统计聚合 reply +
   // 测试连接回执（一次性探测不广播，request/reply 键对形态同 quota.fetch:result 先例）。
   | 'config.networkProxy' | 'config.networkProxyStats' | 'config.networkProxyTest'
@@ -3565,6 +3611,10 @@ export interface ServerMessageMapBase {
   // session.commands：pi 扩展命令列表（fetchAndBroadcastCommands 广播）
   // sourceInfo 透传自 pi get_commands 的 RpcSlashCommand（SKILL.md / extension 文件路径等），可选（旧消费方向后兼容）
   'session.commands': { sessionId: string; commands: Array<{ name: string; description?: string; source: string; sourceInfo?: CommandSourceInfo }> }
+  // session.modelTiers（model-tiers）：会话生效档位表读回（三态 view，reply/broadcast 同形；
+  // runtime 广播走 IMessageBus.publish，seq 由 bus 分配）。单行形状 view 字段首置——
+  // mutation effectiveFields 抽取正则以 「{ 或行首」锚定字段名（ADR-0065 机器检查形态约束）。
+  'session.modelTiers': { view: ModelTiersView; sessionId: string }
   // session.getMessageCount reply（悬停详情卡消息计数，通道 2）：count = 用户+助手消息条数
   //（runtime 流式计数 session JSONL，口径与 core 对话流 reducer 一致——toolResult/system/
   // custom 消息与 compaction/usage 等非对话 entry 不计入）；文件缺失（pi 延迟写入窗口）= 0。
@@ -3928,6 +3978,8 @@ export interface ServerMessageMapBase {
   'config.retryConfig': { config: LlmRetryConfig; configured: boolean }
   // config.retryRules：reply + broadcast 同形（retry 范式）；形状 RetryRulesView（§3.3.12）。
   'config.retryRules': RetryRulesView
+  // config.modelTiers（model-tiers）：全局默认档位表读回（reply/broadcast 同形；无 sid 全局帧）。
+  'config.modelTiers': { view: ModelTiersView }
   // config.networkProxy：reply + broadcast 同形（set 成功后广播多窗口同步，llm-network-proxy 设计 §5 U1）。
   'config.networkProxy': { config: NetworkProxyConfig }
   // config.networkProxyStats：stats 读聚合 reply；truncatedNote = 「累计」档基于截断保尾窗口的标注文案。
@@ -4838,6 +4890,13 @@ export interface ReplyPayloadMap {
   // 终态校准）。
   'config.getRetryRules': ServerMessageMap['config.retryRules']
   'config.setRetryRules': ServerMessageMap['config.retryRules']
+  // 派发模型档位域（model-tiers）：get/set/clear reply 走各自域广播键（set 成功后读回终态
+  // ——写侧校验规范化后的盘上表即生效值；clear 读回回落后的生效表；消费侧以服务端终态校准）。
+  'session.getModelTiers': ServerMessageMap['session.modelTiers']
+  'session.setModelTiers': ServerMessageMap['session.modelTiers']
+  'session.clearModelTiers': ServerMessageMap['session.modelTiers']
+  'config.getModelTiers': ServerMessageMap['config.modelTiers']
+  'config.setModelTiers': ServerMessageMap['config.modelTiers']
   // 网络代理（llm-network-proxy 设计 §5 U1）：get/set reply 走 config.networkProxy（set 后端不
   // 变换请求值，生效值 = 原样落盘配置，C-pi-14 payload 消费型）；test reply 为两段探测结果
   // （一次性探测不广播，内联具名类型——message.bash: BashDispatchReceipt 先例）；getStats/reset

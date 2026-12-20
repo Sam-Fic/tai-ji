@@ -117,6 +117,7 @@ import CommandPopover from '@/components/panel/CommandPopover.vue'
 import { formatAge, skillDisplayName, buildSlashCandidates, buildSessionCandidates, buildSubagentCandidates } from '@/components/panel/command-popover-symbols'
 import { SLASH_COMMAND_SOURCE_KEY } from '@/components/panel/command-popover-source'
 import ThinkingLevelPopover from '@/components/panel/ThinkingLevelPopover.vue'
+import ThinkingLevelList from '@/components/panel/ThinkingLevelList.vue'
 import BrowserOverlay from '@/components/panel/BrowserOverlay.vue'
 import AddMenuPopover from '@/components/panel/AddMenuPopover.vue'
 import ModelPickerPanel from '@/components/panel/ModelPickerPanel.vue'
@@ -588,34 +589,38 @@ describe('D3: props.level 为空时触发器显示占位文案', () => {
 
 // ══ U9: pi 新语义（U6 改锚：可用集读 supportedLevels 下发）——mimo 场景档位渲染 ══
 // xiaomi-token-plan-cn/mimo-v2.6-flash 的 supportedLevels = pi 同源计算默认五档。
+// [E20 抽取后改锚] 可用档列表已收进 ThinkingLevelList（Popover 壳不再自持列表，
+// popover vm 上无 availableOptions）——断言改锚列表体渲染出的档位行
+//（data-testid="thinking-level-row-<level>"，用户可见 DOM）。
+function thinkingRowLevels(wrapper: { findAll: (s: string) => Array<{ attributes: (a: string) => string | undefined }> }): string[] {
+  return wrapper
+    .findAll('[data-testid^="thinking-level-row-"]')
+    .map((w) => (w.attributes('data-testid') ?? '').replace('thinking-level-row-', ''))
+}
+
 describe('U9: mimo 场景（supportedLevels 未下发）→ 渲染默认五档含 minimal，无 xhigh/max', () => {
-  it('DOM 含 5 个档位项：off/minimal/low/medium/high，不含 xhigh/max', async () => {
-    const wrapper = mount(ThinkingLevelPopover, {
+  it('DOM 含 5 个档位行：off/minimal/low/medium/high，不含 xhigh/max', () => {
+    const wrapper = mount(ThinkingLevelList, {
       props: { level: 'high' }, // supportedLevels 不传（undefined = 归一默认五档）
     })
-    // 打开 popover 使档位列表渲染进 DOM
-    await (wrapper.vm as unknown as { open: boolean }).$nextTick()
-    const vm = wrapper.vm as unknown as { availableOptions: Array<{ level: string }> }
-    const renderedLevels = vm.availableOptions.map((o) => o.level)
+    const renderedLevels = thinkingRowLevels(wrapper)
     expect(renderedLevels).toEqual(['off', 'minimal', 'low', 'medium', 'high'])
     expect(renderedLevels).not.toContain('xhigh')
     expect(renderedLevels).not.toContain('max')
   })
 
-  it('supportedLevels=["off"]（non-reasoning 模型，pi 两级门控产物）→ availableOptions 只有 off', () => {
-    const wrapper = mount(ThinkingLevelPopover, {
+  it('supportedLevels=["off"]（non-reasoning 模型，pi 两级门控产物）→ 可用档只有 off', () => {
+    const wrapper = mount(ThinkingLevelList, {
       props: { level: 'off', supportedLevels: ['off'] },
     })
-    const vm = wrapper.vm as unknown as { availableOptions: Array<{ level: string }> }
-    expect(vm.availableOptions.map((o) => o.level)).toEqual(['off'])
+    expect(thinkingRowLevels(wrapper)).toEqual(['off'])
   })
 
   it('U6: supportedLevels 含 xhigh/max 档 → 对应档位渲染（下发集是可用档唯一权威）', () => {
-    const wrapper = mount(ThinkingLevelPopover, {
+    const wrapper = mount(ThinkingLevelList, {
       props: { level: 'max', supportedLevels: ['off', 'high', 'xhigh', 'max'] },
     })
-    const vm = wrapper.vm as unknown as { availableOptions: Array<{ level: string }> }
-    expect(vm.availableOptions.map((o) => o.level)).toEqual(['off', 'high', 'xhigh', 'max'])
+    expect(thinkingRowLevels(wrapper)).toEqual(['off', 'high', 'xhigh', 'max'])
   })
 })
 

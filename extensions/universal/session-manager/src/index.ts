@@ -19,6 +19,7 @@ import {
 	type MarkerRpcResult,
 	type SessionManagerAction,
 } from "@zhushanwen/extension-protocol";
+import { MODEL_TIER_USAGE_HINT, expandTierParam, tierMissHintLine, type ExpandTierParamOutcome } from "@zhushanwen/extension-protocol/model-tiers";
 import { subscribeResumeReconcile } from "@zhushanwen/pi-delivery-port";
 import { getLogger, setPiHandle } from "@zhushanwen/pi-extension-logger";
 import { Type, type Static, type TObject } from "typebox";
@@ -29,6 +30,7 @@ import { recordManagedNotify } from "./notify-delivery.ts";
 import { createWatchCoordinator } from "./watch-coordinator.ts";
 import {
 	assertModelAvailable,
+	hasTierParam,
 	resolveCreateLaunch,
 	resolveSwitchLaunch,
 	THINKING_LEVELS,
@@ -49,9 +51,11 @@ const CreateManagedSessionParams = Type.Object({
 		Type.String({
 			description:
 				'Model for the new session in "provider/modelId" format (e.g. "deepseek/deepseek-v4-pro"). '
-				+ 'CASE-SENSITIVE — must equal an available model exactly; unknown or unauthenticated '
+				+ 'For concrete provider/modelId refs: CASE-SENSITIVE — must equal an available model exactly; unknown or unauthenticated '
 				+ 'models are rejected before the session is created (the error lists the available models). '
-				+ 'Omit to inherit the calling session\'s model. The result carries `modelId` — the model actually in effect.',
+				+ 'A bare id (no "/") is first looked up as a tier id (see the tier sentence below); if it matches no session tier it falls through to the availability check above. '
+				+ 'Omit to inherit the calling session\'s model. The result carries `modelId` — the model actually in effect. '
+				+ MODEL_TIER_USAGE_HINT,
 		}),
 	),
 	thinkingLevel: Type.Optional(
@@ -76,8 +80,10 @@ const SetSessionModelParams = Type.Object({
 	),
 	model: Type.String({
 		description:
-			'Model in "provider/modelId" format — CASE-SENSITIVE and must equal an available model exactly; '
-			+ 'an unknown model fails before anything changes.',
+			'Model in "provider/modelId" format — for concrete refs: CASE-SENSITIVE and must equal an available model exactly; '
+			+ 'an unknown model fails before anything changes. A bare id (no "/") is first looked up as a tier id '
+			+ '(see the tier sentence below); if it matches no session tier it falls through to the availability check. '
+			+ MODEL_TIER_USAGE_HINT,
 	}),
 	thinkingLevel: Type.Optional(
 		Type.Unsafe<string>({ type: "string", enum: [...THINKING_LEVELS], description:
@@ -385,9 +391,39 @@ function registerSessionTool<S extends TObject>(pi: ExtensionAPI, cfg: SessionTo
 					details: { summary: NO_ASK_INTERCEPT_TEXT },
 				};
 			}
-			// 前置校验先于通道往返（create 的 model 存在性校验——见 model-param.ts）
-			cfg.validate?.(params, ctx);
-			return executeTool(ctx, cfg.action, cfg.toParams(params, ctx), cfg.onResult, cfg.toSummary);
+			// [model-tiers E14] 档位展开单一钩子（validate 之前）：params.model 为档位名
+			// （无 "/"）时经进程级槽（subagent-core session_start 注册的解析器闭包，快照
+			// 语义与 subagent / workflow 同源）展开并 in-place 回写 model = provider/modelId
+			// + thinkingLevel 缺省（调用方显式值优先）——validate 与 toParams 读到的都是
+			// 展开后串（D2 裁决 3：validate 与 toParams 各读原始 params，展开必须在这两
+			// 者共同上游）。按调用方会话生效表解析（槽闭包的 ModelConfigService 持本会话
+			// id）。返回三分：命中展开（trail 溯源行）；未命中透传（miss）——裸串原样交
+			// validate（assertModelAvailable 目录全等）终审，下游失败时前置 tierMissHintLine
+			// 档位语境行（既有 available 清单不被档位门截断）；设施级故障（tier_table_invalid
+			// / 槽未注册）仍 throw `<code>: <message>`——先于 validate 与通道往返：零 runtime
+			// 调用、不创建会话、目标会话模型不变（B21 断言形态）。无 model 字段的工具
+			// （七件）直接短路，零行为变化。
+			const tierOutcome: ExpandTierParamOutcome = hasTierParam(params)
+				? expandTierParam(params)
+				: { kind: "none" };
+			const tierTrail = tierOutcome.kind === "expanded" ? tierOutcome.trail : undefined;
+			try {
+				// 前置校验先于通道往返（create 的 model 存在性校验——见 model-param.ts）
+				cfg.validate?.(params, ctx);
+				return await executeTool(ctx, cfg.action, cfg.toParams(params, ctx), cfg.onResult, cfg.toSummary);
+			} catch (err) {
+				// 档位命中的展开值在下游（validate 模型存在性 / 通道往返）失败时前置溯源行
+				// `tier "<id>" → "<configured model>"`（C-P1，与壳路径同构）；未命中透传态
+				// 前置档位语境行（tierMissHintLine，两态互斥）；无档位语义原样重抛。
+				const reason = err instanceof Error ? err.message : String(err);
+				if (tierTrail !== undefined) {
+					throw new Error(`${tierTrail}\n${reason}`);
+				}
+				if (tierOutcome.kind === "miss") {
+					throw new Error(`${tierMissHintLine(tierOutcome.miss.raw, tierOutcome.miss.availableTierIds)}\n${reason}`);
+				}
+				throw err;
+			}
 		},
 	});
 }

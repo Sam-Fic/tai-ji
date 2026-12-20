@@ -27,6 +27,7 @@
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 
+import { MODEL_TIER_USAGE_HINT } from "@zhushanwen/extension-protocol/model-tiers";
 import { THINKING_ORDER } from "@zhushanwen/subagent-core";
 
 import { SLUG_MAX_LENGTH } from "@zhushanwen/subagent-core";
@@ -53,7 +54,7 @@ export const SubagentStartParams = Type.Object({
     // 属跨工具通用纪律，收敛到 <available_subagents> 注入段（subagent-list-injector.ts
     // SUBAGENT_DISPATCH_SHARED_RULES）说一次，原文见 git 历史。Resolution order
     // 是本参数的功能语义（三层优先级链），保留。
-    description: 'Model override in "provider/modelId" format. CASE-SENSITIVE — must equal a registry entry exactly; mismatches are rejected with "Did you mean" suggestions (retry with the exact string). Resolution order (top wins): this param > agent .md frontmatter > the main agent\'s current model. A missing or unauthorized explicit model THROWS — no silent fallback. Omit to inherit.',
+    description: 'Model override in "provider/modelId" format. For concrete provider/modelId refs: CASE-SENSITIVE — must equal a registry entry exactly; mismatches are rejected with "Did you mean" suggestions (retry with the exact string). A bare id (no "/") is first looked up as a tier id (see the tier sentence below); if it matches no session tier it falls through to the exact-match checks above. Resolution order (top wins): this param > agent .md frontmatter > the main agent\'s current model. A missing or unauthorized explicit model THROWS — no silent fallback. Omit to inherit. ' + MODEL_TIER_USAGE_HINT,
   })),
   thinkingLevel: Type.Optional(StringEnum(THINKING_ORDER, {
     description: "Thinking depth (THINKING_ORDER SSOT, includes 'max'). Requires a model — pass model too (an agent .md frontmatter model also counts); thinking alone is rejected. With a model: that level, or that model's highest available level when the level is not supported. Omit with no model at all: inherits the main agent's current model and thinking level.",
@@ -233,9 +234,9 @@ export const SubagentSetModelParams = Type.Object({
   })),
   model: Type.String({
     description:
-      'Model in "provider/modelId" format. CASE-SENSITIVE, must equal a registry entry exactly — ' +
-      'an unknown model fails before anything changes. This parameter is REQUIRED: a thinking level ' +
-      'alone has no model to belong to.',
+      'Model in "provider/modelId" format. For concrete refs: CASE-SENSITIVE, must equal a registry entry exactly — ' +
+      'an unknown model fails before anything changes. A bare id (no "/") is first looked up as a tier id (see the tier sentence below); if it matches no session tier it falls through to the exact-match check. This parameter is REQUIRED: a thinking level ' +
+      'alone has no model to belong to. ' + MODEL_TIER_USAGE_HINT,
   }),
   thinkingLevel: Type.Optional(StringEnum(THINKING_ORDER, {
     description:

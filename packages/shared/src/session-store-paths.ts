@@ -231,3 +231,18 @@ export function getSessionCommentsDir(sessionId: string, dataDir: string): strin
   assertPiSessionId(sessionId)
   return join(getSessionStoreDir(dataDir), sessionId, 'comments')
 }
+
+/**
+ * 派发模型档位覆盖文件（`<root>/<sessionId>/model-tiers.json`，域 13）。
+ *
+ * 会话级档位表（存在即整表取代全局默认表 `<agentDir>/config/model-tiers.json`，
+ * 全局表公式 = extension-protocol getModelTiersConfigPath）；读侧 = subagent-core
+ * model-tiers 读侧，写方 = runtime（唯一写方）。随删除会话整树回收自动覆盖。
+ *
+ * @param sessionId 会话 id（同域校验，非法 throw）
+ * @param dataDir   数据根目录（必传，见 getSessionStoreDir）
+ */
+export function getSessionModelTiersPath(sessionId: string, dataDir: string): string {
+  assertPiSessionId(sessionId)
+  return join(getSessionStoreDir(dataDir), sessionId, 'model-tiers.json')
+}

@@ -306,3 +306,43 @@ describe("resolveModel 四象限", () => {
     expect(() => resolveModel(undefined, reg, { model: "prov/nope" })).toThrow();
   });
 });
+
+// ============================================================
+// 档位表读链失败可见（B4：readTierTableNow 异常归 invalid，不折成 empty）
+// ============================================================
+//
+// 读函数抛异常（非法 sid 触发路径公式 assertPiSessionId fail-fast —— 读链失败的
+// 真实物种；本文件在零特征共享池，vi.mock 被 G3 静态特征拦截，故用真实抛错驱动
+// 同一 catch 分支）。修复前该异常被折成 empty → 派发误报 no_tiers（「未配置档
+// 位」），修复后归 invalid → tier_table_invalid，reason 含 read chain failed。
+
+describe("ModelConfigService readTierTableNow 读链失败（B4）", () => {
+  let agentDir: string;
+
+  beforeEach(() => {
+    agentDir = makeTmpAgentDir();
+  });
+  afterEach(() => {
+    fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+  });
+
+  it("读函数抛异常 → resolveTierRef 报 tier_table_invalid（不再误报 no_tiers）", () => {
+    const svc = makeModelService(agentDir);
+    const resolution = svc.resolveTierRef("fast", "../traversal");
+    expect(resolution).toMatchObject({ kind: "error", code: "tier_table_invalid" });
+    if (resolution.kind === "error") {
+      expect(resolution.message).toContain("read chain failed");
+      expect(resolution.message).not.toContain("no model tiers configured");
+    }
+  });
+
+  it("快照在场的会话不受读链失败影响（run 级快照优先于现读）", () => {
+    const svc = makeModelService(agentDir);
+    svc.setRunTierTable("../traversal", {
+      status: "ok",
+      source: "global",
+      table: { version: 1, tiers: [{ id: "fast", model: "p/f" }] },
+    });
+    expect(svc.resolveTierRef("fast", "../traversal")).toMatchObject({ kind: "tier", model: "p/f" });
+  });
+});

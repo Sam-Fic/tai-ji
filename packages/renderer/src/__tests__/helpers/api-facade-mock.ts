@@ -166,6 +166,8 @@ export function apiConfigDomainMock(extraSubscriptionKeys: readonly string[] = [
     'onDefaults',
     'onSystemPrompt',
     'onTerminalConfig',
+    // model-tiers 档位徽标订阅（useModelTiers，composer 档位入口 mount 链 setup 期挂）
+    'onModelTiers',
     ...extraSubscriptionKeys,
   ]
   return {

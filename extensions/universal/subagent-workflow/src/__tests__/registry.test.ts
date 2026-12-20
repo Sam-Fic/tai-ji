@@ -220,6 +220,9 @@ describe("injector-chain-order", () => {
     "setupSubagentListInjector",
     "setupWorkflowListInjector",
     "setupModelListInjector",
+    // 派发模型档位段（E15，model-tiers）：档位注入段与 models 段同注入点同刷新语义，
+    // 注册序 = models 之后 fork-notice 之前（index.ts 装配序，人工复核过段序无敏感）。
+    "setupModelTierListInjector",
     "setupForkNoticeInjector",
     "setupEngineAwarenessInjector",
   ];

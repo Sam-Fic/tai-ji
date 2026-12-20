@@ -1118,11 +1118,17 @@ export class Workflow2Engine {
       return await this.ports.dispatchStep({
         runId: runtime.runId,
         stepIndex,
+        // [model-tiers E13] opts.thinkingLevel 不再预注入 run 级生效值：run 级档位
+        // 是「继承缺省」（候选链应位于脚本显式值与档位自带值之下），而 opts 内的
+        // thinkingLevel 位 = 派发链纯函数候选链的「调用参数显式档位」（最高位）——
+        // 预注入会让 run 级继承压过档位自带值（B1：脚本 agent({model:"deep"}) 档位
+        // 自带 high 被 run 级 fast:medium 顶掉，实测记录）。改走独立通道
+        // inheritThinkingLevel，由派发侧（executeWorkflowAgent）按三层序合成后落位。
         opts: {
           ...opts,
           ...(effectiveModel !== undefined ? { model: effectiveModel } : {}),
-          ...(effectiveThinking !== undefined ? { thinkingLevel: effectiveThinking } : {}),
         },
+        inheritThinkingLevel: effectiveThinking,
         signal: runtime.dispatchAbort.signal,
       });
     } catch (err) {

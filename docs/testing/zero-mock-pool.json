@@ -317,7 +317,6 @@
       "src/__tests__/stores/stores-pure-bundle.test.ts",
       "src/__tests__/v6-visual/tokens.test.ts",
       "src/components/canvas/canvas-ops.test.ts",
-      "src/components/panel/__tests__/ModelPickerPanel.route-hit.test.ts",
       "src/components/panel/__tests__/terminal-instance-bar.test.ts",
       "src/components/panel/__tests__/terminal-xterm-options.test.ts",
       "src/components/settings/__tests__/settings-models-bundle.test.ts",

@@ -29,28 +29,14 @@
       :side-offset="10"
       class="min-w-[120px] rounded-lg p-1"
     >
-      <!-- head（demo .pop-head：mono 小写字距标，无底色无分隔边） -->
-      <div
-        class="px-2 pb-[4px] pt-[6px] font-mono text-[length:var(--text-3xs)] uppercase tracking-[0.08em] text-neutral-dim"
-      >
-        <span>{{ t('panel.thinkingLevel.title') }}</span>
-      </div>
-      <!-- 可用档位列表（由当前模型的 thinkingLevelMap 动态决定，只显示可用的） -->
-      <Button
-        v-for="opt in availableOptions"
-        :key="opt.level"
-        variant="ghost"
-        class="flex min-h-[28px] w-full items-center gap-2 rounded-sm px-2 py-[5px] font-normal text-[length:var(--text-xs)] text-neutral-mid hover:bg-surface-hover hover:text-neutral-fg"
-        @click="onSelect(opt)"
-      >
-        <span class="flex-1 text-left">{{ getDisplayLabel(opt.level, props.levelMap, t) }}</span>
-        <!-- 选中指示 = 行尾对勾显隐（demo R3：弹层行不进选中范式，行无底/框/字色选中态） -->
-        <Check
-          class="size-[13px] shrink-0 transition-opacity"
-          :stroke-width="2.2"
-          :class="level === opt.level ? 'opacity-100' : 'opacity-0'"
-        />
-      </Button>
+      <!-- 列表体单源（E20 抽取形态）：head + 可用档行 + 选中对勾收在 ThinkingLevelList，
+           主链路与档位行编辑器（ModelTierRow）共用同一列表，禁止另写一份 -->
+      <ThinkingLevelList
+        :level="level"
+        :level-map="levelMap"
+        :supported-levels="supportedLevels"
+        @select="onSelect"
+      />
     </PopoverContent>
   </Popover>
 </template>
@@ -58,17 +44,16 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Check, LoaderCircle, Brain } from '@lucide/vue'
-import { Button } from '@/components/ui/button'
+import { LoaderCircle, Brain } from '@lucide/vue'
 import { Popover, PopoverContent, PopoverTriggerButton } from '@/components/ui/popover'
 import {
   currentThinkingLevelKey,
-  availableThinkingLevelOptions,
-  resolveThinkingValue,
   getDisplayLabel,
-  type ThinkingLevelOption,
+  resolveThinkingValue,
   type ThinkingLevel,
+  type ThinkingLevelOption,
 } from './thinking-levels'
+import ThinkingLevelList from './ThinkingLevelList.vue'
 import { useSwitchingGatedPopoverOpen } from './popover-open-gate'
 
 const emit = defineEmits<{
@@ -118,10 +103,7 @@ watch(() => props.level, (v) => {
   if (v) level.value = currentThinkingLevelKey(v, props.levelMap, props.supportedLevels)
 })
 
-/** 当前模型的可用档位选项（只渲染可用的，不灰显不可用档位；可用集来自 supportedLevels 下发） */
-const availableOptions = computed<ThinkingLevelOption[]>(() =>
-  availableThinkingLevelOptions(props.supportedLevels),
-)
+/** 当前模型的可用档位选项已收进 ThinkingLevelList（本组件不再自持列表） */
 
 const currentLabel = computed(
   () => props.level ? getDisplayLabel(level.value, props.levelMap, t) : t('panel.thinkingLevel.placeholder'),

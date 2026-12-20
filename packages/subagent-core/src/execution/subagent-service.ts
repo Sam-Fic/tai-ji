@@ -121,6 +121,7 @@ import {
   latestModelOverride,
   latestWorkflow2ModelOverride,
   scanRunJournalWithReadStatus,
+  wf2RunRootSessionId,
 } from "./persistence/run-event-journal.ts";
 // [H3/R4] 域 #6/#7/#12/#14/#15 聚合（run 域执行编排）+ [D-R4-1] 拆分的 workflow 族
 // 聚合（executeWorkflowAgent 派发链）+ [2026-09-13 design-code-sync] 拆出的 chat 域
@@ -553,6 +554,10 @@ export class SubagentService {
       // workflow 域作用域键 = parentRunId，读取通道 = U2 内存表单点（getModelOverride
       // ——内存命中直返 + chat 域同步重建闭包）。
       getModelOverride: (key) => this.modelService.getModelOverride(key),
+      // [C-P8 成员派发锚定 / R1-N2] run 归属会话解析通道：run.created 首帧
+      // rootSessionId（持久化权威，两级解析见 wf2RunRootSessionId）——成员派发的档位
+      // 展开锚回 run 所属会话，不吃进程级会话切换串扰。
+      getRunRootSessionId: (runId) => wf2RunRootSessionId(runId),
       // [§6.2 读取规则 / U4a 事件管线消费] workflow 域 miss 重建（主 agent 重启后
       // 首次派发）：run 事件流折叠产物 latestModelOverride 单点（「最新一条，覆盖旧
       // 覆盖值不叠加」，不变量 2）→ ModelOverride 词形转换 → 回填内存表（与
@@ -1069,8 +1074,9 @@ export class SubagentService {
     onEvent?: (event: AgentEvent) => void,
     stream?: AgentStreamSink,
     stepIndex?: number,
+    inheritThinkingLevel?: string,
   ): Promise<WorkflowAgentResult> {
-    return this.workflowDispatch.executeWorkflowAgent(opts, parentRunId, signal, onEvent, stream, stepIndex);
+    return this.workflowDispatch.executeWorkflowAgent(opts, parentRunId, signal, onEvent, stream, stepIndex, inheritThinkingLevel);
   }
 
   /**

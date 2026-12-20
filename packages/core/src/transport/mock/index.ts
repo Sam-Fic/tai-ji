@@ -26,6 +26,7 @@
 import type {
   QuotaPreset,
   Message, ModelInfo, ServerMessageMap, ServerMessageUnion, SessionSummary, SessionGroup, ProviderInfo, BuiltinProviderTemplate,
+  ModelTierInput, ModelTiersView,
   BashDispatchReceipt,
   SkillInfo, AgentInfo, PluginInfo, SetProviderData,
   PluginUiSnapshotPayload,
@@ -1110,6 +1111,23 @@ const sessionImpl = {
     await sleep(TIMING.ack)
     return { sessionId, revoked: false, error: 'no-mapping' }
   },
+
+  // ── 派发模型档位（model-tiers：mock 内存态 stub，与 real domains/session 同接口；
+  // per-session 覆盖分区 Map；继承态 view 派生同构——覆盖存在即整表取代全局默认）──
+  async getModelTiers(sessionId: string): Promise<ServerMessageMap['session.modelTiers']> {
+    await sleep(TIMING.ack)
+    return { sessionId, view: mockSessionModelTiersView(sessionId) }
+  },
+  async setModelTiers(sessionId: string, tiers: ModelTierInput[]): Promise<ServerMessageMap['session.modelTiers']> {
+    await sleep(TIMING.ack)
+    mockSessionModelTiers.set(sessionId, structuredClone(tiers))
+    return { sessionId, view: mockSessionModelTiersView(sessionId) }
+  },
+  async clearModelTiers(sessionId: string): Promise<ServerMessageMap['session.modelTiers']> {
+    await sleep(TIMING.ack)
+    mockSessionModelTiers.delete(sessionId)
+    return { sessionId, view: mockSessionModelTiersView(sessionId) }
+  },
 }
 
 // [G4] 参数全等断言：mock session 任一方法少参/多参/错型（含 override 参数）在此行编译失败
@@ -1608,6 +1626,36 @@ function mockRetryRulesBuiltin(): RetryableErrorRule[] {
   return structuredClone(RETRY_RULES_BASELINE) as RetryableErrorRule[]
 }
 
+// ── 派发模型档位（model-tiers：mock 内存态 stub，与 real domains 同构）──
+// 全局默认表 + per-session 覆盖分区（Map）；get 回内存态、set 深拷贝后广播
+// config.modelTiers（session 域 mock 无广播通道，消费方以 reply 终态校准）；不持久化
+//（真实校验/落盘归 runtime services/model-tiers 域，view 的三态/源派生同构：覆盖存在
+// 即整表取代全局默认，两份都空 = empty）。
+const MOCK_TIERS_PATH_GLOBAL = '/mock/agent/config/model-tiers.json'
+const mockGlobalModelTiers: ModelTierInput[] = [] // @data-owner #134
+const mockSessionModelTiers = new Map<string, ModelTierInput[]>() // @data-owner #134
+const modelTiersSub = makeMockSubscription(() => ({ view: mockGlobalModelTiersView() }))
+
+function mockGlobalModelTiersView(): ModelTiersView {
+  if (mockGlobalModelTiers.length === 0) {
+    return { status: 'empty', source: 'none', tiers: [], path: MOCK_TIERS_PATH_GLOBAL }
+  }
+  return { status: 'ok', source: 'global', tiers: structuredClone(mockGlobalModelTiers), path: MOCK_TIERS_PATH_GLOBAL }
+}
+
+function mockSessionModelTiersView(sessionId: string): ModelTiersView {
+  const override = mockSessionModelTiers.get(sessionId)
+  if (override !== undefined) {
+    return {
+      status: 'ok',
+      source: 'session',
+      tiers: structuredClone(override),
+      path: `/mock/ext-sessions/${sessionId}/model-tiers.json`,
+    }
+  }
+  return mockGlobalModelTiersView()
+}
+
 const configImpl = {
   // 请求型：直接返 fixture 深拷贝（不依赖 sub）。
   // scoped-model D7：与真实门面同形返回 { providers, scopedModels }，scopedModels 与
@@ -2021,6 +2069,21 @@ const configImpl = {
   },
   onRetryRules: (h: (payload: { builtinRules: RetryableErrorRule[]; customRules: RetryableErrorRule[] }) => void) =>
     retryRulesSub.subscribe((p) => h(p)),
+  // ── 派发模型档位（model-tiers：mock 内存态 stub，与 real domains/config 同构）——
+  // get 回内存态三态 view、set 深拷贝后广播 config.modelTiers（真实校验/落盘归 runtime）。
+  async getModelTiers(): Promise<ServerMessageMap['config.modelTiers']> {
+    await sleep(TIMING.ack)
+    return { view: mockGlobalModelTiersView() }
+  },
+  async setModelTiers(tiers: ModelTierInput[]): Promise<ServerMessageMap['config.modelTiers']> {
+    await sleep(TIMING.ack)
+    mockGlobalModelTiers.length = 0
+    mockGlobalModelTiers.push(...structuredClone(tiers))
+    const view = { view: mockGlobalModelTiersView() }
+    modelTiersSub.broadcast(view)
+    return view
+  },
+  onModelTiers: (h: (payload: ServerMessageMap['config.modelTiers']) => void) => modelTiersSub.subscribe((p) => h(p)),
   // ── 网络代理（llm-network-proxy U4：mock 内存态 stub，与 real domains/config 同构；
   //    G4 参数全等断言强制五方法 + 订阅签名对齐）──
   // get 回内存态、set 深拷贝后广播 config.networkProxy；test 恒成功（message/耗时为演示值）；

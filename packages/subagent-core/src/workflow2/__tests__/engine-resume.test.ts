@@ -45,9 +45,21 @@ type Behavior = (call: { stepIndex: number; opts: { name: string; prompt: string
 
 function makePorts(behaviors: Record<string, Behavior>, opts: { allowModels?: string[] } = {}): {
 	ports: Workflow2EnginePorts;
-	dispatchLog: Array<{ name: string; stepIndex: number; reuse: boolean; model?: string; thinkingLevel?: string }>;
+	dispatchLog: Array<{
+		name: string;
+		stepIndex: number;
+		reuse: boolean;
+		model?: string;
+		inheritThinkingLevel?: string;
+	}>;
 } {
-	const dispatchLog: Array<{ name: string; stepIndex: number; reuse: boolean; model?: string; thinkingLevel?: string }> = [];
+	const dispatchLog: Array<{
+		name: string;
+		stepIndex: number;
+		reuse: boolean;
+		model?: string;
+		inheritThinkingLevel?: string;
+	}> = [];
 	const allow = opts.allowModels;
 	const ports: Workflow2EnginePorts = {
 		workspace: "/display-only-workspace",
@@ -69,7 +81,11 @@ function makePorts(behaviors: Record<string, Behavior>, opts: { allowModels?: st
 				stepIndex: call.stepIndex,
 				reuse: call.opts.reuse === true,
 				...(call.opts.model !== undefined ? { model: call.opts.model } : {}),
-				...(call.opts.thinkingLevel !== undefined ? { thinkingLevel: call.opts.thinkingLevel } : {}),
+				// [model-tiers E13] run 级档位走独立通道，不再预注入 opts.thinkingLevel
+				//（三层序合成在宿主 adapter，mock ports 边界只观察通道原值）
+				...(call.inheritThinkingLevel !== undefined
+					? { inheritThinkingLevel: call.inheritThinkingLevel }
+					: {}),
 			});
 			const behavior = behaviors[call.opts.name];
 			if (behavior === undefined) {
@@ -656,10 +672,12 @@ return { a: a.value, b: b.value };
 			| undefined;
 		expect(overridden).toMatchObject({ provider: "mockllm", modelId: "mock-slow", thinkingLevel: "high" });
 		// 重派（断点步 s1 第二次派发）用 run 级生效模型——旧 bug 写空 provider/modelId
-		// 后 effectiveModelOf 折出 "/"，会把空串顶掉 spec.model
+		// 后 effectiveModelOf 折出 "/"，会把空串顶掉 spec.model。档位半边经独立通道
+		// inheritThinkingLevel 下发（E13：三层序合成归宿主 adapter，ports 边界只保
+		// 证通道携带 run 级生效值）
 		const redispatch = dispatchLog.filter((d) => d.name === "s1")[1];
 		expect(redispatch?.model).toBe("mockllm/mock-slow");
-		expect(redispatch?.thinkingLevel).toBe("high");
+		expect(redispatch?.inheritThinkingLevel).toBe("high");
 	});
 
 	it("历史毒化覆盖（空 provider 的 model.overridden）→ 重派回落 spec.model，不派发 '/'", { timeout: 30_000 }, async () => {
