@@ -1,5 +1,11 @@
 # @zhushanwen/pi-ask-user
 
+## 7.5.3
+
+### Patch Changes
+
+- da666f63d7: chore: republish under npm trusted publisher (OIDC provenance verification)
+
 ## 7.5.2
 
 ### Patch Changes

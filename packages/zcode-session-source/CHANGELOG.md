@@ -1,5 +1,11 @@
 # @zhushanwen/zcode-session-source
 
+## 0.2.16
+
+### Patch Changes
+
+- da666f63d7: chore: republish under npm trusted publisher (OIDC provenance verification)
+
 ## 0.2.15
 
 ### Patch Changes

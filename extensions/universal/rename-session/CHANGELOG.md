@@ -1,5 +1,11 @@
 # @zhushanwen/pi-rename-session
 
+## 0.14.17
+
+### Patch Changes
+
+- da666f63d7: chore: republish under npm trusted publisher (OIDC provenance verification)
+
 ## 0.14.16
 
 ### Patch Changes

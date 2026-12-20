@@ -1,5 +1,11 @@
 # @zhushanwen/pi-system-prompt
 
+## 1.5.2
+
+### Patch Changes
+
+- da666f63d7: chore: republish under npm trusted publisher (OIDC provenance verification)
+
 ## 1.5.1
 
 ### Patch Changes
