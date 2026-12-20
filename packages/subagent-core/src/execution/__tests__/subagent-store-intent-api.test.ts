@@ -3,13 +3,13 @@
 // [U1 / record 持久化收敛 §3.1] SubagentStore 意图级操作 API 对外接口专属测试。
 //
 // 覆盖（验落定款 A1/A5/A6）：
-//   - A1 八意图原语齐备（register/appendEvent/startRound/settleRound/
-//     markFinalized/markCancelled/markResurrected/settleOut，
+//   - A1 八意图原语齐备（register/appendEvent/startTurn/settleTurn/
+//     markFinalized/markCancelled/markResumed/settleOut，
 //     [collect 退役] 原 markBatchFinalized 已删；[u-arch] 原 markArchived 更名
 //     settleOut 随意图机制退役收尾；[subagent-observability u3 退役] 原
 //     adoptEngineDeath 已随判定事实化删除，同下方 fns 数组注记口径）
 //     + acquireWriteLease（A6）；
-//   - A5 markResurrected D3c 三中间形态（(ii) acquire 后中断 / (iii) 全成 /
+//   - A5 markResumed D3c 三中间形态（(ii) acquire 后中断 / (iii) 全成 /
 //     acquire 失败）+ running 候选接管形态（跳删终态位仍 acquire）；
 //   - §3.4 失败语义：`.state` 写失败 → 零持久化副作用、record 留 running 形态。
 //
@@ -297,9 +297,9 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
   // batch-finalized.test.ts / sync-collect-recovery.test.ts 读侧检查承接。
 
   // ============================================================
-  // A2 startRound / settleRound 簿记
+  // A2 startTurn / settleTurn 簿记
   // ============================================================
-  describe("startRound（回合开始重置：字段①②⑤ + [U6/D4] stopReason 清点）", () => {
+  describe("startTurn（回合开始重置：字段①②⑤ + [U6/D4] stopReason 清点）", () => {
     it("status=running + result 清除 + entry 上报", async () => {
       const record = makeRecord("chat-1");
       record.result = "prev round";
@@ -317,7 +317,7 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
     it("[U6/D4 回合开始清点族扩字段] 上回合 stopReason 随回合开始清除（第 2+ 回合在途 record 不携带 stale 停因——renderer isOccupied 终态判据 `running && stopReason===undefined` 的直接检查）", async () => {
       const record = makeRecord("chat-1b");
       record.result = "prev round";
-      record.stopReason = "completed"; // 上回合结束写入的展示位（settleRoundImpl 簿记⑩）
+      record.stopReason = "completed"; // 上回合结束写入的展示位（settleTurnImpl 簿记⑩）
       await store.register(record);
       appendEntryMock.mockClear();
 
@@ -331,12 +331,12 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
       expect(store.startTurn("nope")).toBe(false);
     });
 
-    // ── [回合轴 CAS] 终态冻结门（与 settleRound A3 断言同族；判定依据见
-    //    startRoundImpl 方法头）────────────────────────────────
+    // ── [回合轴 CAS] 终态冻结门（与 settleTurn A3 断言同族；判定依据见
+    //    startTurnImpl 方法头）────────────────────────────────
 
     it("[回合轴 CAS] 终态簿记已冻结（endedAt 已设）→ fail-fast 抛错，零副作用", async () => {
       // 形态来源：真终态族写点（markFinalized / markCancelled / completeLegacyClosed）
-      // 之后误派回合开始 = 复活终态（调用方 bug）。settleRound 刻意不写 endedAt
+      // 之后误派回合开始 = 复活终态（调用方 bug）。settleTurn 刻意不写 endedAt
       //（回合结束留内存 idle 可续聊），本门只拦真终态复活。
       const record = makeRecord("chat-rs-frozen", { status: "idle", endedAt: 123, result: "final output" });
       await store.register(record);
@@ -357,8 +357,8 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
       expect(countEventLines()).toBe(linesBefore);
     });
 
-    it("[回合轴 CAS] 终态 record 经 resurrectClosed 解冻后回合开始放行（revive 链不误伤）", async () => {
-      // 合法解冻序列全部在回合开始前清 endedAt：markResurrected → resurrectClosed
+    it("[回合轴 CAS] 终态 record 经 resumeClosed 解冻后回合开始放行（revive 链不误伤）", async () => {
+      // 合法解冻序列全部在回合开始前清 endedAt：markResumed → resumeClosed
       //（idle→running 翻边并清终态位）/ reviveOrThrow（tryEnterRunning 后手动清）
       //——「先回合开始后解冻」的序列不存在，本门不拦 revive 链。
       const record = makeRecord("chat-rs-revived", { status: "idle", endedAt: 123 });
@@ -397,7 +397,7 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
       //（running + stopReason/result/endedAt 全 undefined），首回合出生 / 续回合翻边 /
       // revive 清位三种合法前提也同形——原语层无法构造「只拒双回合开始」的 running 门，
       // 双回合开始的生产防护在 Continuation 编排层（activeRunId 单飞窗 + 终态门）。
-      // 本用例锚定原语层不拒绝的现状语义（详见 startRoundImpl 方法头）。
+      // 本用例锚定原语层不拒绝的现状语义（详见 startTurnImpl 方法头）。
       const record = makeRecord("chat-rs-again");
       await store.register(record);
       expect(store.startTurn("chat-rs-again")).toBe(true);
@@ -409,7 +409,7 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
     });
   });
 
-  describe("settleRound（簿记全集①-⑨；簿记⑦ .alive 保留）", () => {
+  describe("settleTurn（簿记全集①-⑨；簿记⑦ .alive 保留）", () => {
     it("成功回合：result=content、round+1、closedReason 清、翻 idle、注销②、entry 携带新 round", async () => {
       const record = makeRecord("chat-2", { turnIndex: 1 });
       record.closedReason = "gc"; // [S10]：前置残留不清则泄漏进 list 派生视图
@@ -489,7 +489,7 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
       expect(record.result).toBe("r1"); // ② 结果不被覆写
       expect(countTurnReceiptEvents()).toBe(idleEventsAfterFirst); // ⑪ 落定不覆写（落定即回合结束帧）
       expect(loggerMock.warn).toHaveBeenCalledWith(
-        "[subagents] settleRound: CAS rejected (record not running)",
+        "[subagents] settleTurn: CAS rejected (record not running)",
         expect.objectContaining({ detail: expect.objectContaining({ id: "chat-cas", status: "idle" }) }),
       );
     });
@@ -503,7 +503,7 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
   // appendEvent（过程原语）
   // [subagent-observability u3 退役] adoptEngineDeath 用例已随写点退役删除——
   // 退役与归属语义锚（run-orchestration-write-lease.test.ts 用例 2/5）同批清理；
-  // 引擎死亡收尾的现行语义锚 = 回合结束失败事实（settleRound failed 载荷 + 回合落定
+  // 引擎死亡收尾的现行语义锚 = 回合结束失败事实（settleTurn failed 载荷 + 回合落定
   // 事实字段，见 record-store-round-idle-settle.test.ts）。
   // ============================================================
   describe("appendEvent", () => {
@@ -522,9 +522,9 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
   });
 
   // ============================================================
-  // A5 markResurrected（D3c：acquire-first + 单 try 域 + 三中间形态）
+  // A5 markResumed（D3c：acquire-first + 单 try 域 + 三中间形态）
   // ============================================================
-  describe("markResurrected（A5 D3c）", () => {
+  describe("markResumed（A5 D3c）", () => {
     const makeClosedCandidate = (id: string): SubagentState => {
       const record = makeRecord(id);
       record.sessionFile = sessionFile;
@@ -538,7 +538,7 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
       fs.writeFileSync(`${sessionFile}.state`, JSON.stringify({ status: "finalized", reason: "parent-shutdown" }));
       fs.writeFileSync(`${sessionFile}.finalized`, "parent-shutdown");
       const record = makeClosedCandidate("rs-1");
-      // [U5] 生产前置：record 创建经 register（创建帧在盘）——markResurrected 的
+      // [U5] 生产前置：record 创建经 register（创建帧在盘）——markResumed 的
       // ctx.register 走冷路径同步分支（foldOf identity 在场，零写入）。夹具补齐该
       // 不变量，再清空 order 只断言 resurrect 段。
       await store.register(record);
@@ -549,7 +549,7 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
       expect(order).toEqual(["alive-acquire"]); // acquire-first：写权声明先行
       expect(readAliveMarker(sessionFile)).toMatchObject({ pid: process.pid, id: "rs-1" });
       // 终态位 sidecar 已随 ③ 退场：重开不再有磁盘终态位清理动作（磁盘终态由事件流决定）
-      expect(record.status).toBe("running"); // resurrectClosed 内存翻回
+      expect(record.status).toBe("running"); // resumeClosed 内存翻回
       expect(record.closedReason).toBeUndefined();
       expect(store.getMutable("rs-1")).toBe(record); // register
     });
@@ -574,7 +574,7 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
       const record = makeRecord("rs-4");
       record.sessionFile = sessionFile;
       // [U5] 生产前置：创建帧在盘（register 经 createRegisteredRecord await）——
-      // markResurrected 的 ctx.register 走冷路径同步分支。夹具补齐后清 order。
+      // markResumed 的 ctx.register 走冷路径同步分支。夹具补齐后清 order。
       await store.register(record);
       order.length = 0;
 
@@ -663,7 +663,7 @@ describe("findByIdManifestFallback（D3 缺陷五 manifest 兜底单 id 读取�
   });
 
   it("合法 manifest → 返回投影，身份域字段（origin/parentRunId/engine/engineHandle）逐字段可信", async () => {
-    // 先经真实写面物化 manifest（register + settleRound 派生投影），再以重启形态
+    // 先经真实写面物化 manifest（register + settleTurn 派生投影），再以重启形态
     // 的新 store 实例（内存空）走兜底读取——对齐 model-switch-wiring 的重启恢复消费。
     const dbPath = path.join(tmpDir, "session-db", "db.sqlite");
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -770,8 +770,8 @@ describe("markModelOverride 身份守卫臂（非 in-memory 实例拒绝）", ()
 
 // src/execution/__tests__/record-store-round-idle-settle.test.ts
 //
-// [A-lite / 区1-U1 + 区3-U1] settleRound 正常回合结束磁盘侧增补（簿记⑩⑪）的
-// 单元级断言——真实回合结束路径（store.settleRound 直驱，= finalizeRoundOutcome
+// [A-lite / 区1-U1 + 区3-U1] settleTurn 正常回合结束磁盘侧增补（簿记⑩⑪）的
+// 单元级断言——真实回合结束路径（store.settleTurn 直驱，= finalizeRoundOutcome
 // 编排薄壳的最终写点，非 settleSession("gc") 构造）：
 //   1. 成功/失败回合后 `.state` 落定在场（{status:"idle", reason: completed|failed,
 //      endedAt}——回合收尾 idle 形态，重建单规则一律 idle）；
@@ -779,7 +779,7 @@ describe("markModelOverride 身份守卫臂（非 in-memory 实例拒绝）", ()
 //   3. rec.stopReason 内存展示位（completed/failed）且 status 翻 idle（
 //      [two-state-convergence U4/D3] 写侧翻边）、endedAt 不写（A3 终态冻结判据不击穿
 //      ——跨回合结束不抛）；
-//   4. 新 store 实例 markResurrected revive 水合不归零（turns/tokens/round 从
+//   4. 新 store 实例 markResumed revive 水合不归零（turns/tokens/round 从
 //      binding 快照恢复——正常回合结束后宿主崩溃的最常见形态）；
 //   5. zcode 路径锚分派：无 sessionFile 时快照写 transcriptRef 派生锚键、`.state`
 //      不写（对齐 settleSession），revive 水合同样不归零；
@@ -802,7 +802,7 @@ function makeStore(sessionsDir: string, manifestDir: string): SubagentStore {
   return new SubagentStore(() => sessionsDir, undefined, { appendEntry: vi.fn() }, () => manifestDir);
 }
 
-describe("settleRound 正常回合结束磁盘侧（A-lite 簿记⑩⑪）", () => {
+describe("settleTurn 正常回合结束磁盘侧（A-lite 簿记⑩⑪）", () => {
   let tmpDir: string;
   let sessionsDir: string;
   let manifestDir: string;
@@ -863,7 +863,7 @@ describe("settleRound 正常回合结束磁盘侧（A-lite 簿记⑩⑪）", () 
     expect(binding?.turn).toBe(1);
 
     // [U7] 正常回合结束后宿主崩溃的最常见形态：新 store 实例（模拟重启）+ createSubagentState
-    // 产物（统计归零）→ markResurrected revive 水合不归零。wasClosed=true 对齐生产
+    // 产物（统计归零）→ markResumed revive 水合不归零。wasClosed=true 对齐生产
     // 形态（round-terminal 崩溃后 cold-lookup 重建恒 idle 以 wasClosed=true 进入，
     // 顺带覆盖 .state 终态位删除分支）。
     const revivedStore = makeStore(sessionsDir, manifestDir);
@@ -902,7 +902,7 @@ describe("settleRound 正常回合结束磁盘侧（A-lite 簿记⑩⑪）", () 
 
     expect(store.settleTurn("bg-empty-body", { kind: "success", content: "" })).toBe(true);
 
-    // 内存侧空串保真（settleRoundResult 原样透传——空 = 无文本输出，非异常）。
+    // 内存侧空串保真（settleTurnResult 原样透传——空 = 无文本输出，非异常）。
     expect(record.result).toBe("");
     // 帧面键在场值空串——summarize 空串不再归一 undefined；旧帧键缺席仍 = 未记录。
     const lines = fs
@@ -985,7 +985,7 @@ describe("settleRound 正常回合结束磁盘侧（A-lite 簿记⑩⑪）", () 
     expect(binding?.transcriptRef).toEqual(transcriptRef);
     expect(record.stopReason).toBe("completed");
 
-    // revive 水合（zcode 锚）：createSubagentState 产物统计归零 → markResurrected 恢复。
+    // revive 水合（zcode 锚）：createSubagentState 产物统计归零 → markResumed 恢复。
     const revivedStore = makeStore(sessionsDir, manifestDir);
     const revived = makeRecord("bg-zcode", { status: "idle", transcriptRef });
     revivedStore.markResumed(revived, false);
@@ -1016,16 +1016,16 @@ describe("settleRound 正常回合结束磁盘侧（A-lite 簿记⑩⑪）", () 
 });
 
 // ============================================================
-// [subagent-observability §3.3.3/§3.3.6] settleRound 回合落定事实化：
+// [subagent-observability §3.3.3/§3.3.6] settleTurn 回合落定事实化：
 //   - 停因只存事实（引擎原值 engineStopReason 在场 → 展示位写引擎原值；旧引擎无
 //     事实回落派生展示词，迁移期回落）；
-//   - 失败分类/接管三态/usage 事实快照（帧 + rec.lastRound 内存读侧双承载）；
+//   - 失败分类/接管三态/usage 事实快照（帧 + rec.lastTurn 内存读侧双承载）；
 //   - 被接管回合（promptDisposition=handled）：无停因、无失败分类、空正文、结清 no_result；
 //   - pending 结清枚举新写入方（completed/failed/cancelled/no_result 按回合结束事实，
 //     旧 "running" 退役）；
 //   - 失败事实写入记录走 SDK appendErrorFact 单点（errors 只追加 + lastError 派生——u2 移交收编）。
 // ============================================================
-describe("settleRound 回合落定事实化（subagent-observability u3）", () => {
+describe("settleTurn 回合落定事实化（subagent-observability u3）", () => {
   let tmpDir: string;
   let sessionsDir: string;
   let manifestDir: string;
@@ -1060,7 +1060,7 @@ describe("settleRound 回合落定事实化（subagent-observability u3）", () 
     return idles.at(-1);
   };
 
-  it("引擎停因事实在场：停因存引擎原值（error）+ 帧事实字段 + rec.lastRound 快照 + 结清 failed", async () => {
+  it("引擎停因事实在场：停因存引擎原值（error）+ 帧事实字段 + rec.lastTurn 快照 + 结清 failed", async () => {
     const record = makeRecord("bg-fact-error", { sessionFile });
     record.turnCount = 6;
     await store.register(record);
@@ -1214,8 +1214,8 @@ describe("settleRound 回合落定事实化（subagent-observability u3）", () 
 // ============================================================
 // [subagent-observability §3.3.6 F1-39/F1-42/F1-46] list 证据链组合（store 层两路）：
 //   - 内存写点路：collectRecords 漏斗条目 evidence（eventsFile/lastSeq/stderrTeePath）
-//     + lastRound.turns 落定定格；
-//   - 磁盘重建路（新 store 实例 = 模拟重启）：fold 恢复 evidence/lastRound（含
+//     + lastTurn.turns 落定定格；
+//   - 磁盘重建路（新 store 实例 = 模拟重启）：fold 恢复 evidence/lastTurn（含
 //     stderrTeePath 诊断引用）；
 //   - getFullRecord 富化源不产 evidence（全量重建也不恢复 lastRound）——listHandler
 //     富化合并职责的输入侧事实锁定。
@@ -1257,7 +1257,7 @@ describe("list 证据链组合（F1-39/F1-42/F1-46 store 层）", () => {
     ).toBe(true);
   }
 
-  it("内存写点路：漏斗条目 evidence 三字段在场 + lastRound.turns 落定定格；getFullRecord 不产 evidence", async () => {
+  it("内存写点路：漏斗条目 evidence 三字段在场 + lastTurn.turns 落定定格；getFullRecord 不产 evidence", async () => {
     await settleFailedTurn("bg-ev-mem", 6);
 
     const items = store.collectRecords(20, "all", undefined, false);
@@ -1270,7 +1270,7 @@ describe("list 证据链组合（F1-39/F1-42/F1-46 store 层）", () => {
       stderrTeePath: TEE_PATH,
     });
     expect(mem?.evidence?.lastSeq).toBeGreaterThan(0);
-    // 落定自身回合终值（F1-46：settleRound 时点定格，非 live 计数器）。
+    // 落定自身回合终值（F1-46：settleTurn 时点定格，非 live 计数器）。
     expect(mem?.lastTurn).toMatchObject({ engineStopReason: "error", turns: 6, stderrTeePath: TEE_PATH });
 
     // getFullRecord（内存 recordToSubagent 投影）：lastRound 直读在场、evidence 不产
@@ -1280,7 +1280,7 @@ describe("list 证据链组合（F1-39/F1-42/F1-46 store 层）", () => {
     expect(full?.lastTurn).toMatchObject({ engineStopReason: "error", turns: 6 });
   });
 
-  it("磁盘重建路（新 store 实例）：fold 恢复 evidence/lastRound（含诊断 tee 路径）；磁盘 full 不带 evidence", async () => {
+  it("磁盘重建路（新 store 实例）：fold 恢复 evidence/lastTurn（含诊断 tee 路径）；磁盘 full 不带 evidence", async () => {
     await settleFailedTurn("bg-ev-disk", 15);
 
     const revivedStore = makeStore(sessionsDir, manifestDir);

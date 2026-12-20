@@ -737,7 +737,7 @@ describe("trySettleLegacyClosed", () => {
     expect(r.closedReason).toBe("cancelled");
   });
 
-  it("running 入态时 resurrectClosed 防御性 no-op（终态回边仅限 closed）", () => {
+  it("running 入态时 resumeClosed 防御性 no-op（终态回边仅限 closed）", () => {
     const r = makeRecord({ status: "running" });
     expect(resumeClosed(r)).toBe(false);
     expect(r.status).toBe("running");

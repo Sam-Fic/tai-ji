@@ -1413,7 +1413,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     const storeA = makeStore(captured);
     await storeA.register(v2MakeRecord({ id: "sa-v2-idem" }));
 
-    // 模拟重启：全新 store 实例（fold 缓存空），同 id register（markResurrected → register 链）。
+    // 模拟重启：全新 store 实例（fold 缓存空），同 id register（markResumed → register 链）。
     const capturedB: unknown[] = [];
     const storeB = makeStore(capturedB);
     await storeB.register(v2MakeRecord({ id: "sa-v2-idem" }));
@@ -1423,19 +1423,19 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     expect(capturedB).toHaveLength(0); // 注册条目不重复写（journal 已有创建帧）
   });
 
-  it("[复活登记] startRound → pending:register 补发（rounds ctx 注入位被调用；与回合结束注销成对）", async () => {
+  it("[复活登记] startTurn → pending:register 补发（rounds ctx 注入位被调用；与回合结束注销成对）", async () => {
     const revived: SubagentState[] = [];
     const store = makeStore();
-    store.setPendingReviveRegister((record) => revived.push(record));
+    store.setPendingResumeRegister((record) => revived.push(record));
     const rec = v2MakeRecord({ id: "sa-revive-round" });
-    // 写权声明锚：session 文件必须在盘（acquire-first 语义见 markResurrectedImpl）
+    // 写权声明锚：session 文件必须在盘（acquire-first 语义见 markResumedImpl）
     const sessionFile = path.join(sessionsDir, "sa-revive-round.jsonl");
     rec.sessionFile = sessionFile;
     fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
     await store.register(rec);
     store.reportSessionTransition(rec);
 
-    // 发射缝 = 回合开始写点（R2 裁决）：markResurrected 是 message / close / model-switch
+    // 发射缝 = 回合开始写点（R2 裁决）：markResumed 是 message / close / model-switch
     // 共用冷查原语，close/model-switch 不跑回合、无配对注销，发射即永久活跃幻影
     //（goal 永久 defer）。回合开始与簿记⑧回合结束注销同点成对——差集只在「回合在飞」期间计入。
     store.startTurn("sa-revive-round");
@@ -1496,7 +1496,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     expect(eventsAfter).toHaveLength(2);
   });
 
-  it("startRound → subagent-turn-started 帧；settleRound → subagent-turn-ended 帧（回合统计快照）", async () => {
+  it("startTurn → subagent-turn-started 帧；settleTurn → subagent-turn-ended 帧（回合统计快照）", async () => {
     const store = makeStore();
     const rec = v2MakeRecord({ id: "sa-v2-round" });
     await store.register(rec);
@@ -1596,7 +1596,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     expect(events[1]).toMatchObject({
       type: "subagent-settled",
       stopReason: "completed",
-      outcome: "completed",
+      turnOutcome: "completed",
       endedAt: 12345,
       turns: 2,
       totalTokens: 300,
@@ -1691,7 +1691,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
       expect(serialized).not.toContain("eventLog");
       expect(serialized).not.toContain("displayItems");
     }
-    // 两条款恰两条（注册 + 终态）——settleRound 等过程写点零条目。
+    // 两条款恰两条（注册 + 终态）——settleTurn 等过程写点零条目。
     expect(captured).toHaveLength(2);
   });
 });

@@ -250,7 +250,7 @@ describe("rebuildResult：全部执行文本按序拼接", () => {
 describe("D5 断言：重建值与父会话 settled entry 的 result 逐字相等", () => {
   it("多回合执行后：终态条目 result（写侧构造器） === rebuildResult(record)", () => {
     const record = makeRebuildRecord([turn("round 1 answer"), turn("round 2 answer"), turn("round 3 answer")]);
-    // 回合结束物化规则（settleRound）：rec.result = outcome.content，其中
+    // 回合结束物化规则（settleTurn）：rec.result = outcome.content，其中
     // outcome.content = getFullText(record)（pi-subagent-cli collectOutcome）。
     record.result = getFullText(record);
 

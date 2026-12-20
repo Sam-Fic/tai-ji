@@ -88,12 +88,12 @@ export function truncateTaskForEnv(task: string): string {
 }
 
 /** 身份内容键写入（applyIdentityEnvToChildEnv 拆出）：agent/task 直写 + [D4]
- * 身份信封三键（slug/startedAt/mode）——信封优先（宿主派发权威值），缺席按既有
+ * 身份信封两键（slug/startedAt）——信封优先（宿主派发权威值），缺席按既有
  * 继承/缺省语义回落。 */
 function applyContentIdentityKeys(
   childEnv: Record<string, string>,
   params: Pick<SpawnRunParams, "agent" | "task"> & {
-    identity?: { slug?: string; startedAt?: number; mode?: string };
+    identity?: { slug?: string; startedAt?: number };
   },
   parentEnv: NodeJS.ProcessEnv,
 ): void {

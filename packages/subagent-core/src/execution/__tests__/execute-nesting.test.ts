@@ -113,7 +113,7 @@ describe("并发池（D-030~D-032 回归锁）", () => {
     expect(acquireSpy).toHaveBeenCalled();
     // background execute 立即返回 handle（不等完成）
     const handle = await execPromise;
-    expect(handle.subagentId).toBeTruthy(); /* [Batch B-4] handle.mode 随 ExecutionMode 删除 */
+    expect(handle.subagentId).toMatch(/^sa-/);
     clearEngines();
   });
 

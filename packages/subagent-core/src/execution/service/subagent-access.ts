@@ -371,9 +371,17 @@ export class SubagentAccess {
     // pi 引擎组装 `--session <path>`（路径不存在时 pi 新建并保留显式路径），运行中
     // 读取历史 / 抽屉打开不再依赖回合末 outcome.sessionFile 回填。zcode 等非 pi 引擎
     // 不生成（其锚 = engineHandle.sessionRef，由回合末 handle 回填）。
+    // [fork 豁免] fork 派发（fork:true 主 session 继承 / forkFromSessionFile 显式源）
+    // 不预写：pi 1.8.0 dist/main.js 的 fork 分支先 return，--session 被忽略，实际落盘
+    // 路径 = pi 自派生（forkFrom 写 <ts>_<newSessionId>.jsonl）——预写路径 pi 永不写，
+    // 回合中投影会指向不存在文件。fork 派发回到旧行为：锚由回合末 outcome.sessionFile
+    // 回填既有链路兜底（identity tracker header/get_state 派生 → collectOutcome →
+    // run 应答回填）；record.sessionFile undefined 时 wire ctx 省略该字段，spawn argv
+    // 自然只含 --fork 不含 --session。
     const isPiEngine = opts.engine === undefined || opts.engine === "pi";
+    const isForkDispatch = opts.fork === true || opts.forkFromSessionFile !== undefined;
     const mainSessionId = this.deps.getMainSessionId() ?? this.deps.getSessionId();
-    if (isPiEngine && mainSessionId !== null && mainSessionId !== "") {
+    if (isPiEngine && !isForkDispatch && mainSessionId !== null && mainSessionId !== "") {
       record.sessionFile = join(getSubagentSessionDir(mainSessionId), `${id}.jsonl`);
     }
 

@@ -388,7 +388,7 @@ export interface RecordManifest {
   id: string
   mainSessionId: string
   /**
-   * agent 名。[Batch C-7 改名] manifest 磁盘键 agent → agent；normalizeManifestKeys
+   * agent 名。[Batch C-7 改名] manifest 磁盘键 agentName → agent；normalizeManifestKeys
    * 归一旧键（core 写侧只写新键）。
    */
   agent?: string
@@ -413,20 +413,20 @@ export interface RecordManifest {
 }
 
 /** [Batch A + Batch C-7 兼容读] 旧 manifest 键 rootSessionId / parentRecordId /
- * agent 归一为新键（mainSessionId / parentSubagentId / agent）。 */
+ * agentName 归一为新键（mainSessionId / parentSubagentId / agent）。 */
 function normalizeManifestKeys(raw: unknown): unknown {
   if (typeof raw !== 'object' || raw === null) return raw
   const o = raw as Record<string, unknown>
-  const { rootSessionId, parentRecordId, agent, ...rest } = o
-  void agent
+  const { rootSessionId, parentRecordId, agentName, ...rest } = o
+  void agentName
   if (
-    rootSessionId === undefined && parentRecordId === undefined && agent === undefined
+    rootSessionId === undefined && parentRecordId === undefined && agentName === undefined
   ) return rest
   return {
     ...rest,
     ...(rest.mainSessionId === undefined && rootSessionId !== undefined ? { mainSessionId: rootSessionId } : {}),
     ...(rest.parentSubagentId === undefined && parentRecordId !== undefined ? { parentSubagentId: parentRecordId } : {}),
-    ...(rest.agent === undefined && agent !== undefined ? { agent: agent } : {}),
+    ...(rest.agent === undefined && agentName !== undefined ? { agent: agentName } : {}),
   }
 }
 

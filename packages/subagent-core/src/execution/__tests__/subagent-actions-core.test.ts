@@ -221,8 +221,10 @@ describe("⛔4 recordToListItem（终态映射，快照 = pi-sw 实测）", () =
   afterAll(() => {
     vi.useRealTimers();
   });
-  it("status 两态（ExternalState 已随 [Batch C-9] 删除，占位锁值域）", () => {
-    expect("running").toBe("running"); /* [Batch C-9] mapStatus/ExternalState 删除 */
+  it("status 两态原样透传（ExternalState 已随 [Batch C-9] 删除——值域锁 running|idle 直传不映射）", () => {
+    /* [Batch C-9] mapStatus/ExternalState 删除 */
+    expect(recordToListItem(makeRec({ id: "bg-s1", status: "running" })).status).toBe("running");
+    expect(recordToListItem(makeRec({ id: "bg-s2", status: "idle" })).status).toBe("idle");
   });
 
   it("running record → item（displayAgentName 短名 + duration 实时）", () => {
@@ -833,7 +835,7 @@ describe("⛔4 messageHandler（检查 + upgrade + 投递，快照 = pi-sw 实�
     });
   });
 
-  it("ResurrectDeniedError → 原样透传（实例身份保持，不被 fork-from 指引改写）", async () => {
+  it("ReopenDeniedError → 原样透传（实例身份保持，不被 fork-from 指引改写）", async () => {
     const original = new ReopenDeniedError("subagent bg-1 cannot be transparently resumed (worktree binding lost)");
     let caught: unknown;
     try {
@@ -1389,7 +1391,7 @@ describe("recordToListItem 回合落定事实字段（subagent-observability u3�
     // turns 随聚合字段派生（落定时点的累计 turn 数——makeRec 基线 turns=1）。
     expect(handled.lastTurn).toEqual({ promptDisposition: "handled", turns: 1 });
 
-    // 存量 record（无回合落定事实）→ lastRound/lastError/swept 键缺省（JSON 形态零新增键）。
+    // 存量 record（无回合落定事实）→ lastTurn/lastError/swept 键缺省（JSON 形态零新增键）。
     const legacy = recordToListItem(makeRec({ id: "bg-lr-legacy" }));
     expect("lastRound" in legacy).toBe(false);
     expect("lastError" in legacy).toBe(false);
@@ -1416,7 +1418,7 @@ describe("recordToListItem 回合落定事实字段（subagent-observability u3�
 // 断言走 listHandler 全链（collectRecords 漏斗条目 × getFullRecord 富化合并），
 // 不只直调 recordToListItem——evidence 只附加在 collectRecords 的 mergedRecords
 // 浅拷贝上（attachListEvidence 单点），富化替换丢漏斗产物即在本层拦截。
-describe("listHandler 组合链：evidence/lastRound/lastError 两路在场（F1-39）", () => {
+describe("listHandler 组合链：evidence/lastTurn/lastError 两路在场（F1-39）", () => {
 
   beforeAll(() => {
     vi.useFakeTimers({ now: FROZEN_NOW });
@@ -1432,7 +1434,7 @@ describe("listHandler 组合链：evidence/lastRound/lastError 两路在场（F1
       lastTurn: { engineStopReason: "error" },
       evidence: { eventsFile: "/records/bg-mem-1.events", lastSeq: 3 },
     });
-    // 内存富化形态（recordToSubagent 投影）：lastRound/lastError 直读在场，evidence 不产。
+    // 内存富化形态（recordToSubagent 投影）：lastTurn/lastError 直读在场，evidence 不产。
     const full = makeRec({
       id: "bg-mem-1",
       status: "running",
@@ -1545,11 +1547,11 @@ describe("listLastRoundOf turns 语义（F1-46：落定自身回合终值优先�
 // 置位语义迁 Continuation D4 revive 格 + D5 gate，重建只水合持久化 chatMode）。
 // 本文件锁定这些路径的可观察行为：
 //   - 恢复失败：worktree 绑定丢失 / 异进程活实例（closed 与 running 候选）→
-//     ResurrectDeniedError 且内存无残留（register 不被调用）；
-//   - 部分恢复：closed 可重连记录 → resurrectClosed 回边翻回 running + 磁盘终态位
+//     ReopenDeniedError 且内存无残留（register 不被调用）；
+//   - 部分恢复：closed 可重连记录 → resumeClosed 回边翻回 running + 磁盘终态位
 //     同步翻转（.state（L4 现行终态载体）与 legacy .finalized 删除 + .alive 刷新当前
 //     进程）+ register/transition 上报——[U2a/B4] 回边三件套整体收编
-//     store.markResurrected（deps 注入真实 SubagentStore 实例承载）；
+//     store.markResumed（deps 注入真实 SubagentStore 实例承载）；
 //   - [B4/D3c] 恢复源缺失（sessionFile 缺失 / marker 写失败）→ 响亮抛错中止重生主流程
 //     （旧「单 try 吞错续跑」形态消灭——acquire 失败 = 双写风险敞口，§3.4）。
 //
@@ -1590,9 +1592,9 @@ interface DepOverrides {
   baseline?: string;
 }
 
-/** 构造依赖注入桩。markResurrected 经真实 SubagentStore 承载（[U2a/B4] 回边收编 store
+/** 构造依赖注入桩。markResumed 经真实 SubagentStore 承载（[U2a/B4] 回边收编 store
  *  原语——磁盘三件套/内存翻回/register 需真实落盘语义，stub 无法验证）；register 用
- *  spy 包住 store.register 供「内存无残留」断言（markResurrected 内部 register 与
+ *  spy 包住 store.register 供「内存无残留」断言（markResumed 内部 register 与
  *  spy 同一入口）。sessionsDir 经 beforeEach 刷新（describe 作用域变量模块级桥接）。 */
 let currentSessionsDir = "";
 function makeDeps(o: DepOverrides = {}): ColdLookupDeps {
@@ -1678,7 +1680,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
   // 删除：collectMode 字段已出 record（message 资格只看引擎能力轴，sync 成员身份迁
   // 登记态且跨重启不复活），被锁的水合行为是 main 设计上有意移除的。
 
-  it("[P4-① ⛔ two-state-convergence U4] 回合结束 idle record（settleRound 产物：idle + .state 落定 + 无 closedReason）跨重启 readopt：wasClosed=true 三件套全量 + transition 恰一条 + .state 删除", () => {
+  it("[P4-① ⛔ two-state-convergence U4] 回合结束 idle record（settleTurn 产物：idle + .state 落定 + 无 closedReason）跨重启 readopt：wasClosed=true 三件套全量 + transition 恰一条 + .state 删除", () => {
     // U4 写侧翻边后正常回合结束 = idle 形态落盘（stopReason=completed + .state 落定
     // {status:"idle",reason:"completed"}，closedReason 无、endedAt 无）——跨重启
     // message 冷查链 wasClosed = status!=='running' = true 路径，与旧 closed 可重连
@@ -1698,8 +1700,8 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
 
     const record = coldLookupForAction(deps, "sa-cold-1", true)!;
 
-    // 三件套全量（markResurrected wasClosed=true）：
-    //   ① 内存翻回 running（acquire marker 先行 + resurrectClosed 内存翻回）
+    // 三件套全量（markResumed wasClosed=true）：
+    //   ① 内存翻回 running（acquire marker 先行 + resumeClosed 内存翻回）
     expect(record.status).toBe("running");
     //   ② 磁盘终态位不再需要清理（③ 后终态由事件流折叠决定，重开由 subagent-reopened 表达）
     //   ③ .alive 写权声明 acquire 到当前进程
@@ -1773,9 +1775,9 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
     expect(vi.mocked(deps.register)).toHaveBeenCalledTimes(1);
   });
 
-  // ── 恢复失败检查（ResurrectDeniedError + 内存无残留）──
+  // ── 恢复失败检查（ReopenDeniedError + 内存无残留）──
 
-  it("worktree 绑定丢失（跨重启 WorktreeHandle 不可序列化）→ ResurrectDeniedError 拒绝，register 不残留", () => {
+  it("worktree 绑定丢失（跨重启 WorktreeHandle 不可序列化）→ ReopenDeniedError 拒绝，register 不残留", () => {
     const sessionFile = writeSessionFixture();
     const deps = makeDeps({ disk: [makeFound({ sessionFile, worktree: true })] });
 
@@ -1791,7 +1793,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
   it("[R5] worktree 绑定丢失 zcode 形态（sessionFile undefined）→ 拒绝文案不产出 at undefined，改述隔离会话库承载", () => {
     // zcode record 的历史由隔离会话库经 engineHandle.sessionRef 承载、不随 worktree
     // checkout 丢失——sessionFile 占位按锚形态分流，硬渲染会产出 "at undefined"。
-    // 拒绝语义（ResurrectDeniedError）不变，仅修文案占位准确性。
+    // 拒绝语义（ReopenDeniedError）不变，仅修文案占位准确性。
     const deps = makeDeps({
       disk: [
         makeFound({
@@ -1930,7 +1932,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
 
   // ── 恢复源缺失（[B4/D3c] 响亮失败——吞错续跑形态消灭）──
 
-  it("[B4] sessionFile 缺失的 closed 候选 → markResurrected 响亮抛错中止重生（无锚点无法声明写权）", () => {
+  it("[B4] sessionFile 缺失的 closed 候选 → markResumed 响亮抛错中止重生（无锚点无法声明写权）", () => {
     const deps = makeDeps({ disk: [makeFound({ sessionFile: undefined })] });
 
     // acquire 失败 = 双写风险敞口，禁止 best-effort 吞错续跑（§3.4/D3c——旧形态
@@ -2094,7 +2096,7 @@ describe("[U6] transcriptAnchorOf / isAnchorResolvable 引擎分派", () => {
     expect(isAnchorResolvable({})).toBe(false);
   });
 
-  it("[U6] 冷查重建水合：zcode 候选（engineHandle.sessionRef）→ record.transcriptRef 落位（markResurrected 注入桩——zcode 无 sessionFile 锚，真实 store 写权声明侧的 zcode 接线属后续单元）", () => {
+  it("[U6] 冷查重建水合：zcode 候选（engineHandle.sessionRef）→ record.transcriptRef 落位（markResumed 注入桩——zcode 无 sessionFile 锚，真实 store 写权声明侧的 zcode 接线属后续单元）", () => {
     const deps: ColdLookupDeps = {
       findLightById: vi.fn(() =>
         makeFound({
@@ -2285,7 +2287,7 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
     const file = writeSessionJsonl(sessionsDir, { id: "sa-restart-1", mainSessionId: "root-session" });
     // [U5] 生产前置：磁盘 record 必有创建帧（createRegisteredRecord await register
     // 的构造性不变量）。夹具补齐 in-flight（created 无落定帧）形态——否则冷查重建的
-    // markResurrected → register 落首帧异步路径，内存登记延后，下方同步断言落空。
+    // markResumed → register 落首帧异步路径，内存登记延后，下方同步断言落空。
     seedTerminalRecord(recordsDir, { id: "sa-restart-1", startedAt: 1_700_000_000_000, inFlight: true, mainSessionId: "root-session" });
     expect(store.getMutable("sa-restart-1")).toBeUndefined(); // 前置：内存确无
 
@@ -2419,7 +2421,7 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
     expect(service.groupStats("g-unknown")).toEqual({ size: 0, running: 0 });
   });
 
-  it("reviveWorkflowMemberRecord：内存 running → inFlight；内存已收尾 idle → 翻回 revived", async () => {
+  it("resumeWorkflowMemberRecord：内存 running → inFlight；内存已收尾 idle → 翻回 resumed", async () => {
     const svc = service as unknown as {
       resumeWorkflowMemberRecord(id: string): { kind: string; record?: SubagentState };
     };
@@ -2434,11 +2436,11 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
     idle.closedReason = "gc";
     await store.register(idle);
     const revived = svc.resumeWorkflowMemberRecord("sa-revive-idle");
-    expect(revived.kind).toBe("revived");
+    expect(revived.kind).toBe("resumed");
     expect(revived.record?.status).toBe("running");
   });
 
-  it("reviveWorkflowMemberRecord：内存 miss → 冷查重建（revived）/ 查无此人 → missing", () => {
+  it("resumeWorkflowMemberRecord：内存 miss → 冷查重建（resumed）/ 查无此人 → missing", () => {
     const svc = service as unknown as {
       resumeWorkflowMemberRecord(id: string): { kind: string; record?: SubagentState };
     };
@@ -2448,7 +2450,7 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
     writeSessionJsonl(sessionsDir, { id: "sa-revive-cold", mainSessionId: "root-session" });
     seedTerminalRecord(recordsDir, { id: "sa-revive-cold", startedAt: 1_700_000_000_000, inFlight: true, mainSessionId: "root-session" });
     const cold = svc.resumeWorkflowMemberRecord("sa-revive-cold");
-    expect(cold.kind).toBe("revived");
+    expect(cold.kind).toBe("resumed");
     expect(cold.record?.id).toBe("sa-revive-cold");
   });
 });
@@ -2457,7 +2459,7 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
 // [U4 / §3.2.3 准入判据切换] 万物可续集成矩阵（验落定款 4 对应）：
 //   ① 停因（旧 closedReason 7 值，均 ∈ SubagentStopReason）× message → 全部放行或自动降级
 //      reopen（形态枚举 gate 消亡）；
-//   ② 唯一拒绝 = 异进程活实例（ResurrectDeniedError 文案含 pid，统一占用句式）；
+//   ② 唯一拒绝 = 异进程活实例（ReopenDeniedError 文案含 pid，统一占用句式）；
 //   ③ reopen 触发：锚失效 + message → markReopened（round 归零 + epoch+1 +
 //      stopReason=reopened + binding 落盘）+ resume:undefined + 摘要 prompt 注入；
 //   ④ 归属拒绝（跨 session 树 not owned）保留（§3.2.3 判据三）。
@@ -2613,7 +2615,7 @@ describe("[U4 / §3.2.3] 万物可续矩阵：closedReason × message + 唯一�
 
   // ── ② 唯一拒绝 = 异进程活实例 ────────────────────────────────────────────
 
-  it("异进程活实例（.alive + 恒活外部 pid）→ ResurrectDeniedError 含 pid 的统一占用句式（唯一拒绝形态）", async () => {
+  it("异进程活实例（.alive + 恒活外部 pid）→ ReopenDeniedError 含 pid 的统一占用句式（唯一拒绝形态）", async () => {
     const file = writeResumeSessionJsonl(sessionsDir, { id: "sa-u4-alive", mainSessionId: "root-session-cur" });
     seedTerminalRecordForSessionFile(file, recordsDir, { stopReason: "disconnected" });
     writeAliveMarkerFixture(file, FOREIGN_LIVE_PID, Date.now());
@@ -2670,7 +2672,7 @@ describe("[U4 / §3.2.3] 万物可续矩阵：closedReason × message + 唯一�
     // 首回合 prompt = 历史摘要前缀 + 用户消息（§3.2.3 摘要来源契约）
     const prompt = fake.runs[0]!.task.prompt;
     expect(prompt).toContain("[Session reopened]");
-    expect(prompt).toContain("- Completed rounds: 1");
+    expect(prompt).toContain("- Completed turns: 1");
     expect(prompt).toContain("- Usage so far: 500 tokens / 7 turns");
     expect(prompt).toContain("round one conclusion"); // 末回合 result 注入
     expect(prompt.endsWith("continue after gc")).toBe(true);
@@ -2714,7 +2716,7 @@ describe("[U4 / §3.2.3] 万物可续矩阵：closedReason × message + 唯一�
 // ============================================================
 
 describe("[U4] buildReopenSummaryPrompt 模板契约", () => {
-  it("全字段：task/agent/round/totalTokens/turns/lastResult 全注入 + 用户消息在尾", () => {
+  it("全字段：task/agent/turn/totalTokens/turns/lastResult 全注入 + 用户消息在尾", () => {
     const p = buildReopenSummaryPrompt({
       id: "sa-x",
       task: "research abc lib",
@@ -2729,7 +2731,7 @@ describe("[U4] buildReopenSummaryPrompt 模板契约", () => {
     expect(p).toContain("SAME subagent id");
     expect(p).toContain("- Task: research abc lib");
     expect(p).toContain("- Agent: general-purpose");
-    expect(p).toContain("- Completed rounds: 4");
+    expect(p).toContain("- Completed turns: 4");
     expect(p).toContain("- Usage so far: 12345 tokens / 9 turns");
     expect(p).toContain("- Last delivered result: final answer was 42");
     expect(p).toContain("Resume the work from this summary");

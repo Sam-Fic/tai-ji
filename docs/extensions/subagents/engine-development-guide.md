@@ -115,7 +115,7 @@
 | `host/childSpawned` | data-plane | pid + subagentId（:105-108） | 一次性子进程注册（isResumable 镜像谓词 + 诊断留痕）；**不供杀链/收割**（收割只靠进程组）；常驻进程不报（归 dispose） |
 | `host/childStateChanged` | data-plane | pid + subagentId + state + `killed`（**必含**）:115-123 | 子进程状态上报（宿主镜像 `hasLiveProcessHandle`/`isResumable` 同步读，不跨进程查询） |
 
-反向通道一律无墙钟——引擎故障呈现为 stdout 协议帧停发或进程退出，归崩溃路径取证（stderr 尾部缓冲）。已退役通道（已删通道名按检查惯例不加反引号，避免被当作现行代码符号）：host/permission（骨架未接线死通道）、host/poolResolved（池抽象降级）与 host/handleReady（pi 派发即知 sessionFile / zcode 锚随 run 应答 handle.data.sessionRef 回传）已删，通道集收敛为 5。
+反向通道一律无墙钟——引擎故障呈现为 stdout 协议帧停发或进程退出，归崩溃路径取证（stderr 尾部缓冲）。已退役通道（已删通道名按检查惯例不加反引号，避免被当作现行代码符号）：host/permission（骨架未接线死通道）、host/poolResolved（池抽象降级）与 host/handleReady（pi 派发即知 sessionFile / zcode 锚随 run 应答 handle.data.sessionRef 回传——回合末回填：首回合运行中 drawer 历史走 core ②级 journal 派生，续聊回合运行中 engineHandle 停留上一回合锚）已删，通道集收敛为 5。
 
 **SDK 协议码的 core 侧处置表**（引擎作者需知的失败语义，`error-codes.ts:7-20`）：
 

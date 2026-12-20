@@ -475,7 +475,7 @@ describe("executeAndAwait worktree 失败收尾", () => {
       throw createErr;
     });
 
-    // spy store.archive：[U5] 失败轮 settle（settleRound）不终态化——archive
+    // spy store.archive：[U5] 失败轮 settle（settleTurn）不终态化——archive
     // 必须零调用（旧终态化退役）；失败收尾 = record 落 idle 等续聊（
     // [two-state-convergence U4/D3] 翻边后 idle 即 resumable）。
     const store = getStore(service);
@@ -495,7 +495,7 @@ describe("executeAndAwait worktree 失败收尾", () => {
       }),
     ).rejects.toBe(createErr);
 
-    // [U5] 失败 settle 完整执行：archive 零调用 + lastError 落 record（settleRound
+    // [U5] 失败 settle 完整执行：archive 零调用 + lastError 落 record（settleTurn
     // 簿记⑨——失败原因可达）+ record 留内存（万物可续，可续聊；经 getMutable 断言
     // ——翻边后 record 落 idle，不再入 listRunningMutable 的 running 视图）。
     expect(archiveSpy).toHaveBeenCalledTimes(0);

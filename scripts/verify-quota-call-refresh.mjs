@@ -363,9 +363,9 @@ function reservePort() {
 // 写入、不装派发工具（Tool subagent_start not found），且控制通道键会让实例内引擎连宿主
 // runtime。真实用户场景不可达（不在 subagent 内跑验收），剥离开是探针自含性要求。
 const LEAKED_IDENTITY_ENV_KEYS = [
-  // 身份族（判别门 = SELF_RECORD_ID，其余为同族一致性）
+  // 身份族（判别门 = PI_SUBAGENT_SELF_SUBAGENT_ID，其余为同族一致性；
+  // [Batch B-4] PI_SUBAGENT_MODE 已停写退役，不再入清单）
   'PI_SUBAGENT_SELF_SUBAGENT_ID',
-  'PI_SUBAGENT_MODE',
   'PI_SUBAGENT_DEPTH',
   'PI_SUBAGENT_AGENT',
   'PI_SUBAGENT_MAIN_SESSION_ID',

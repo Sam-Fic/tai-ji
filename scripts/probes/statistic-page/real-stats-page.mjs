@@ -230,9 +230,9 @@ function seedFixture(dataDir, fixture) {
     if (s.runId) {
       fs.mkdirSync(path.join(subDir, 'records'), { recursive: true })
       const record = {
-        id: `rec-${s.runId}`, agent: 'general-purpose', mode: 'background', taskPrompt: 'stats probe workflow member',
+        id: `rec-${s.runId}`, agent: 'general-purpose', task: 'stats probe workflow member',
         slug: s.name, parentRunId: s.runId, mainSessionId: s.rootSid, depth: 0,
-        startedAt: startedMs, createdAt: startedMs, endedAt: startedMs + 5000, status: 'settled',
+        startedAt: startedMs, createdAt: startedMs, endedAt: startedMs + 5000, status: 'closed',
       }
       fs.writeFileSync(path.join(subDir, 'records', `${stamp(startedMs)}_${s.runId}.json`), `${JSON.stringify(record, null, 2)}\n`)
     }

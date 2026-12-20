@@ -547,12 +547,11 @@ function normalizeLegacyPayloadKeys(event: SubagentEvent): SubagentEvent {
   if (legacyRound === undefined && legacyOutcome === undefined && legacyAbandoned === undefined) {
     return event;
   }
-  const { round: _r, turnOutcome: _o, lastAbandonedRound: _a, turn: _t, turnOutcome: _to, lastAbandonedTurn: _at, ...rest } = raw;
+  const { round: _r, turnOutcome: _to, lastAbandonedRound: _a, turn: _t, lastAbandonedTurn: _at, ...rest } = raw;
   void _r;
-  void _o;
+  void _to;
   void _a;
   void _t;
-  void _to;
   void _at;
   return {
     ...rest,

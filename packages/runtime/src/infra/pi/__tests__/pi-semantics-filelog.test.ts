@@ -199,6 +199,12 @@ describe.skipIf(PI_DIST === null || PI_DIST === undefined)('PS-117 --session 显
     expect(win, 'PS-117 漂移：_persist 方法消失/改名').not.toBe('')
     expect(win).toContain('if (!this.flushed) {')
     expect(win).toContain('if (!this._hasConversation())')
+    // 首写前父目录可新建（openSync "wx" 前先 mkdirSync recursive）——宿主预写的
+    // <sessionsDir>/<subagentId>.jsonl 父目录在 pi 首次 flush 前可能不存在（
+    // --session 显式路径的父目录由 pi 侧建，宿主只生成路径字符串）。
+    expect(win, 'PS-117 漂移：首写不再确保父目录在（父目录缺失 → openSync "wx" ENOENT）').toContain(
+      'mkdirSync(dirname(this.sessionFile), { recursive: true });',
+    )
     expect(win).toContain('const fd = openSync(this.sessionFile, "wx");')
   })
 })

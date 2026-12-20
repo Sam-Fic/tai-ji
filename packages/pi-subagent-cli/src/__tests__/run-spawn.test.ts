@@ -793,6 +793,30 @@ describe("runSpawnOnce 集成（stub 子进程翻译/分诊）", () => {
     expect(args).not.toContain(fresh);
   });
 
+  it("[fork × --session 互斥] forkSource 有值且 fresh 无 sessionFile → argv 含 --fork <source> 且不含 --session（pi fork 分支忽略 --session，宿主不再传预写路径；outcome 携带 pi 实际文件供回合末回填）", async () => {
+    // [fork 豁免对齐] core 侧 fork 派发不再预写 record.sessionFile（subagent-access
+    // createRegisteredRecord），引擎侧 argv 自然只含 --fork；pi 1.8.0 fork 分支先 return、
+    // --session 被忽略，实际落盘路径由 get_state 应答回传（outcome.sessionFile 回填链）。
+    const forkSource = "/tmp/fake-sessions/main-root.jsonl";
+    const forkedFile = "/tmp/fake-sessions/20260910T010201_00000000-0000-0000-0000-0000000000bb.jsonl";
+    const h = makeStubHarness({
+      getStateData: { sessionFile: forkedFile, sessionId: "fake-fork-1" },
+      onPrompt: emitSuccessEventStream,
+    });
+    const runP = runSpawnOnce({ ...baseParams(h), forkSource }, callbacksOf(h));
+    const child = await nextFakeChild();
+    const result = await runP;
+
+    expect(result.success).toBe(true);
+    const args = child.spawnOptions.args;
+    const forkIdx = args.indexOf("--fork");
+    expect(forkIdx).toBeGreaterThan(-1);
+    expect(args[forkIdx + 1]).toBe(forkSource);
+    expect(args).not.toContain("--session");
+    // outcome 仍带 pi 实际落盘路径（fork 后锚回填的数据源不变）
+    expect(result.sessionFile).toBe(forkedFile);
+  });
+
   it("[D1] params.schema → 子进程 env PI_WORKFLOW_SCHEMA = JSON.stringify 本体（逐字节等值）", async () => {
     // 派生注入验收：schema 本体 → buildChildEnv 派生 → spawn 边界 env 入参，全链单次
     // JSON.stringify、无二次转写/包装。断言点 = spawn 边界入参（execve 透传是 OS

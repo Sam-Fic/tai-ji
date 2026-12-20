@@ -217,7 +217,7 @@ describe("pending 登记路由单漏斗（组员改走组级）", () => {
     expect(emitted[0].data[PENDING_RESUMED_KEY]).toBeUndefined();
   });
 
-  it("emitPendingReviveRegister：组员续聊 → 组级复活登记（交付后重激活面）", () => {
+  it("emitPendingResumeRegister：组员续聊 → 组级复活登记（交付后重激活面）", () => {
     const { pi, emitted } = makePi();
     const host = createNotifyHost({ getPi: () => pi, getIsIdle: () => () => true });
     host.emitPendingResumeRegister(makeRecord({ groupId: "g1" }));

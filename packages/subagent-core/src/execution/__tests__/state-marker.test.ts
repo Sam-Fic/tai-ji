@@ -142,6 +142,15 @@ describe("state-marker", () => {
       fs.writeFileSync(`${sessionFile}.binding`, "{not json", "utf-8");
       expect(readBinding(sessionFile)).toBeUndefined();
     });
+
+    it("新名读取非 ENOENT 失败（EACCES）→ 不回落旧名：warn + undefined（损坏即无绑定，不静默换源）", () => {
+      // 模拟形态：新名以目录形态存在（readFileSync 读目录 = EISDIR，非 ENOENT）——
+      // 旧名在场且完好也不得换源（陈旧身份顶替比无绑定更难排查）。
+      fs.mkdirSync(`${sessionFile}.binding`);
+      fs.writeFileSync(`${sessionFile}.record-binding`, JSON.stringify(makeBinding("prov/legacy-3")), "utf-8");
+      expect(readBinding(sessionFile)).toBeUndefined();
+      expect(fs.existsSync(`${sessionFile}.record-binding`)).toBe(true);
+    });
   });
 });
 

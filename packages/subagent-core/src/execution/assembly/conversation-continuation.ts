@@ -487,6 +487,8 @@ export class ConversationContinuation {
    *     U2 原语契约领地外不可放宽；round 连续保持通知去重键单调，磁盘一致性由 run
    *     应答回填 writeBindingForRecord 保证）——世代推进仅 idle-message 触发的完整
    *     reopen 承担（偏差登记：续回合降级无 epoch/round 重置）；
+   *     [锚判据收窄] turnCount===0（首回合 flush 前中止/spawn 失败）例外：按「从未
+   *     开跑」全新 session 直派，不注入摘要（判据语义见 resumeOrThrow 注）；
    *   - zcode 锚不进预检查分流（库派生视图滞后系统性误判——U3 退役，理由见
    *     resumeOrThrow 注）：带锚正常派发，锚活性由引擎真实 resume 结果承担；
    *   - 锚可解析：原样 resume 续写（透明续聊）。
@@ -522,12 +524,19 @@ export class ConversationContinuation {
         // U2 原语契约领地外不可放宽；round 连续保持通知去重键单调，磁盘一致性由
         // run 应答回填 writeBindingForRecord 保证）——偏差登记见实现单元报告。
         //
+        // [锚判据收窄] 与 resumeOrThrow 同判据（neverRan = turnCount===0，语义详见
+        // 其注）：首回合 flush 前中止/spawn 失败的 record 按「从未开跑」全新 session
+        // 直派，不注入摘要（「transcript 被回收」表述对从未落盘的文件是误导）；
+        // 跑过多回合后的真实回收（turnCount≥1，跨重启 fold 恢复）仍走摘要注入。
+        //
         // [U3] zcode 锚不进本降级：库派生预检查对 zcode 系统性误判（app-server 入库
         // 滞后于 create 应答，分钟级窗 + 部分行永不入库——详见 resumeOrThrow 注），
         // 误触发会丢 resume 通道。zcode 锚活性由引擎真实 resume 结果承担（失败时
         // 引擎注入锚失效声明段），此处带锚正常派发。
         freshSession = true;
-        summaryPrefix = this.reopenSummaryFor(record);
+        if (record.turnCount !== 0) {
+          summaryPrefix = this.reopenSummaryFor(record);
+        }
       }
     }
     if (!record.controller) {
@@ -882,7 +891,15 @@ export class ConversationContinuation {
     // 时引擎注入锚失效声明段，见 zcode-engine buildResumeHistoryPrefix）；pi 锚 =
     // session 文件即时落盘，预检查可靠，保持 reopen。
     const anchor = transcriptAnchorOf(record);
-    if (anchor !== undefined && anchor.engine === "pi" && !isAnchorResolvable(record)) {
+    // [锚判据收窄]「锚在但不可解析」的两个子形态分流（neverRan 判据单源）：pi 锚
+    // 不可解析（sessionFile 在盘不存在）+ turnCount===0 = 首回合 flush 前中止/spawn
+    // 失败——record 创建即预写 sessionFile，pi 从未写盘，「文件不在」≠「transcript
+    // 被回收」，无历史可恢复，误走 reopen 会推世代+注入零值误导摘要。按「从未开跑」
+    // 全新派发处理（不 reopen、不注入摘要）。turnCount 只在跨重启 fold 重建时从磁盘
+    // 恢复（内存侧无递增写点）——真实「transcript 被回收」（跑过多回合后重启再续聊）
+    // turnCount≥1 仍走完整 reopen 降级。
+    const neverRan = record.turnCount === 0;
+    if (anchor !== undefined && anchor.engine === "pi" && !isAnchorResolvable(record) && !neverRan) {
       // 摘要快照先于 markReopened（后者 round 归零——摘要须反映重开前的历史回合数）。
       const summary = buildReopenSummaryPrompt({
         id: record.id,

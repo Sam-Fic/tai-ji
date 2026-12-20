@@ -111,13 +111,13 @@ const PLUMBING_SITES = [
   { file: "packages/subagent-core/src/execution/notify/group-delivery.ts", why: "M2 组交付：文件写 + 有界通知（≤4KB 阶梯）+ port.deliver（collectKey group: 前缀）+ 组级 pending 注销" },
   { file: "packages/subagent-core/src/execution/notify/group-assembly.ts", why: "M2 service 装配工厂（createGroupTracker/runGroupSessionReconcile——壳行数门禁约束的闭包本体外移）" },
   { file: "packages/subagent-core/src/execution/notify/notify-host.ts", why: "M2 pending 登记路由单漏斗（emitPendingRegisterForRecord/revive 对组成员改走 group:<id> 组级）" },
-  { file: "packages/subagent-core/src/execution/persistence/subagent-store.ts", why: "M2 六原语组边沿发射（setMemberEdgeObserver）+ settleRound 成员级 pending 注销对组成员跳过（组级 pending 语义）+ [MF-1/G1] 冷读路径身份补齐（probeAndCache 从 fold 补 groupId / projectIndexEntries 索引投影 / identityBaseFromIndexEntry 索引命中拷贝清单 / getFullRecord 全量重建对 light 补齐）" },
+  { file: "packages/subagent-core/src/execution/persistence/subagent-store.ts", why: "M2 六原语组边沿发射（setMemberEdgeObserver）+ settleTurn 成员级 pending 注销对组成员跳过（组级 pending 语义）+ [MF-1/G1] 冷读路径身份补齐（probeAndCache 从 fold 补 groupId / projectIndexEntries 索引投影 / identityBaseFromIndexEntry 索引命中拷贝清单 / getFullRecord 全量重建对 light 补齐）" },
   { file: "packages/shared/src/message.ts", why: "M2 组通知 wire 读模型：parseSubagentGroupNotifyDetails 防御解析（契约 SubagentGroupNotifyContract 镜像）" },
   { file: "packages/core/src/domain/chat/notify-summary.ts", why: "M2 GUI 聚合：subagent-group-notify 计入 count/failedCount + 折叠明细行（FoldedNoticeType 第六成员）" },
   { file: "extensions/universal/subagent-workflow/src/interface/tool/subagent-tool-schema.ts", why: "M2 工具面 schema：subagent_start group 参数 + subagent_manage listParam.group 过滤（注释提及 groupId 进文件名的值域理由）" },
   // ── [conformance MF-1 / G1] 冷读路径补齐批（组身份跨重启三路径）──
   { file: "packages/subagent-core/src/execution/persistence/sessions-index.ts", why: "[MF-1] SessionsIndexEntry.groupId 索引维度（v5 升版作废旧索引一次性重探）+ loadIndex 可选 string 守卫——索引命中路径组身份可读" },
-  { file: "packages/subagent-core/src/execution/assembly/cold-lookup.ts", why: "[MF-1] resurrectColdRecord 组身份透传（同 origin/engine 惯例走 createSubagentState）——冷复活成员不再退化成员级通知/pending、tracker 边沿不再忽略" },
+  { file: "packages/subagent-core/src/execution/assembly/cold-lookup.ts", why: "[MF-1] resumeColdRecord（冷记录 resume 重建）组身份透传（同 origin/engine 惯例走 createSubagentState）——冷复活成员不再退化成员级通知/pending、tracker 边沿不再忽略" },
   // ── [conformance D21] pi TUI 渲染面 ──
   { file: "extensions/universal/subagent-workflow/src/interface/gui/group-notify-render.ts", why: "[D21] subagent-group-notify 的 pi 独立形态 messageRenderer（details.groupId 防御解析作视觉判据；只读展示，无行为面）" },
   // ── [组交付覆盖位] 对账候选排除（组派发通知重复修复）──

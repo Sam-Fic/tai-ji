@@ -54,7 +54,7 @@ describe("SubagentStopReason 枚举完整性（subagent-observability §3.3.3 �
 
   it("ROUND_TERMINAL_STOP_REASONS = 引擎原值三态 stop/error/aborted（停因只存事实——推断值退出轮终写入值域）", () => {
     expect([...TURN_TERMINAL_STOP_REASONS]).toEqual(["stop", "error", "aborted"]);
-    // 引擎原值是 settleRound 的写入词表（u3 接线后唯一轮终写入方），推断值不在内。
+    // 引擎原值是 settleTurn 的写入词表（u3 接线后唯一轮终写入方），推断值不在内。
     expect(TURN_TERMINAL_STOP_REASONS).not.toContain("completed");
     expect(TURN_TERMINAL_STOP_REASONS).not.toContain("failed");
   });

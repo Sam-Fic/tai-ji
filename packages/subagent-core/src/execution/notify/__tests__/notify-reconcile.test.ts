@@ -16,7 +16,7 @@
 //   - D6① 补投 payload 与主路径同构造（closed 终态形态、round 置 undefined——回合
 //          id 不混入、totalRounds 文案回合、collectKey 申报）；
 //   - A4   回合结束收尾 idle 候选（canvas reviewer one-shot 形态的完成信号补投——A4
-//          熔断修复回归）：settleRound 落盘形态（idle 无 closedReason）候选命中、
+//          熔断修复回归）：settleTurn 落盘形态（idle 无 closedReason）候选命中、
 //          宿主中断/重开族排除、record 级送达痕迹防双投、跨边沿幂等。
 //
 // 测试方法：三重判据全部经注入替身消费（NotifyReconcileSource / DeliveryPortHandle
@@ -102,7 +102,7 @@ const reconcileRecord = (id: string, extra: Partial<ReconcileNotifyRecord> = {})
   ...extra,
 });
 
-/** 回合结束收尾替身（settleRound 落盘形态——idle 无 closedReason，A4 canvas reviewer 形态）。 */
+/** 回合结束收尾替身（settleTurn 落盘形态——idle 无 closedReason，A4 canvas reviewer 形态）。 */
 const turnSettledRecord = (id: string, extra: Partial<ReconcileNotifyRecord> = {}): ReconcileNotifyRecord =>
   reconcileRecord(id, { status: "idle", closedReason: undefined, stopReason: "stop", ...extra });
 
@@ -217,14 +217,14 @@ describe("RL8 epoch>0（F1-13：补投键 id[:epoch] 与主路径同构 + 跨世
       reopenGeneration: 2,
     });
     const mainPathId = fake.deliverCalls[0]?.envelope.id;
-    expect(mainPathId).toBe("bg-reopenGeneration:2");
+    expect(mainPathId).toBe("bg-epoch:2"); // 字节形态 id:<num>（段名不进字符串——磁盘判重契约）
 
     // 补投路径：record 带 epoch=2 → 判据键与 payload 同构造。
     const submitted: BgNotifyRecord[] = [];
     await reconcile(makeSource([reconcileRecord("bg-epoch", { reopenGeneration: 2 })]), "resume", submitted);
     expect(submitted[0]?.reopenGeneration).toBe(2); // payload 透传（送达条目 details 携带世代——后续边沿世代判定的事实源）
     notifier.notify(submitted[0]!);
-    expect(fake.deliverCalls[1]?.envelope.id).toBe("bg-reopenGeneration:2");
+    expect(fake.deliverCalls[1]?.envelope.id).toBe("bg-epoch:2");
     notifier.dispose();
   });
 
@@ -680,7 +680,7 @@ describe("D5 排除位真值表 + 三重判据逐行（防误补投）", () => {
 
 // ─── 回合结束收尾 idle 候选（A4 熔断修复回归：canvas reviewer one-shot 完成信号补投） ──
 
-describe("回合结束收尾 idle 候选（settleRound 形态——A4 缺陷回归锁）", () => {
+describe("回合结束收尾 idle 候选（settleTurn 形态——A4 缺陷回归锁）", () => {
   it("候选命中：canvas reviewer one-shot 形态（idle 无 closedReason + 引擎停因 stop）→ 补投恰 1 条（裸 id 终态键 + collectKey 申报 + details 带 result）", async () => {
     const fake = makeFakePort();
     configureNotifyDomain({ getDeliveryPort: () => fake.handle });
@@ -719,7 +719,7 @@ describe("回合结束收尾 idle 候选（settleRound 形态——A4 缺陷回�
     expect(submitted).toHaveLength(1);
     notifier.notify(submitted[0]!);
     const details = fake.deliverCalls[0]?.envelope.payload.details as Record<string, unknown>;
-    expect(details.outcome).toBe("failed");
+    expect(details.turnOutcome).toBe("failed");
     expect(String(fake.deliverCalls[0]?.envelope.payload.content)).toContain("engine boom");
     notifier.dispose();
   });
@@ -836,7 +836,7 @@ describe("补投 payload 与受理形态（D6①：补投的是主路径本要�
     expect(fake.deliverCalls[0]?.opts).toEqual({ collectKey: ["bg-collect"] });
     const details = fake.deliverCalls[0]?.envelope.payload.details as Record<string, unknown>;
     expect(details.notifyId).toBe("bg-collect");
-    expect(details.outcome).toBeDefined(); // outcome 物化（deriveSettlementOutcome 单一权威）
+    expect(details.turnOutcome).toBeDefined(); // turnOutcome 物化（deriveSettlementOutcome 单一权威）
     notifier.dispose();
   });
 

@@ -149,7 +149,7 @@ describe("跨派发者组员不排除（G4 不命中）", () => {
 describe("running 回合应答不受组抑制影响", () => {
   it("running record 恒非补投候选（回合通知有下一回合边沿自然重发，不属补投对象）", () => {
     expect(isReconcileCandidateRecord({ status: "running" })).toBe(false);
-    // 判据面锁定：组员抑制谓词不消费 status——running 载荷的投递通道（settleRoundFailed
+    // 判据面锁定：组员抑制谓词不消费 status——running 载荷的投递通道（settleTurnFailed
     // 直投等）不在抑制集合的作用域内。
     expect(isGroupMemberOfOwnBaseline({ groupId: "g1", parentSubagentId: undefined }, undefined)).toBe(true);
   });

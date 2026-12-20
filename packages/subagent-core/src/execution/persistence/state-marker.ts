@@ -250,18 +250,20 @@ export function readBinding(sessionFile: string): RecordBinding | undefined {
   try {
     raw = fs.readFileSync(`${sessionFile}${BINDING_SIDECAR_EXT}`, "utf-8");
   } catch (err) {
-    // 新名缺失（兼容窗常态）→ 回落旧名；旧名也缺 = 真「无绑定」（正常——未回填
-    // sessionFile 的 record 无绑定）。非 ENOENT 错误（权限/目录形态等）回落也失败
-    // 时同判无绑定不抛（与既有 catch-all 语义一致），但 warn 留痕（排查信号）。
     const newErrCode = (err as NodeJS.ErrnoException | undefined)?.code;
+    // [回落收窄] 仅 ENOENT（新名缺失，兼容窗常态）回落旧名；非 ENOENT（权限/目录
+    // 形态等）直接 warn + undefined，不换源（损坏即无绑定——静默换源会让损坏的
+    // 新名被旧名陈旧数据顶替，身份错配比无绑定更难排查）。
+    if (newErrCode !== undefined && newErrCode !== "ENOENT") {
+      logger.warn("[subagents] binding sidecar read failed (non-ENOENT; no legacy fallback)", {
+        detail: { sessionFile, code: newErrCode },
+      });
+      return undefined;
+    }
     try {
       raw = fs.readFileSync(`${sessionFile}${LEGACY_BINDING_SIDECAR_EXT}`, "utf-8");
     } catch {
-      if (newErrCode !== undefined && newErrCode !== "ENOENT") {
-        logger.warn("[subagents] binding sidecar read failed (non-ENOENT; legacy fallback also unread)", {
-          detail: { sessionFile, code: newErrCode },
-        });
-      }
+      // 旧名也缺 = 真「无绑定」（正常——未回填 sessionFile 的 record 无绑定）。
       return undefined;
     }
   }

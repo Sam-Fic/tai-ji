@@ -303,8 +303,8 @@ function generationOf(fields: Record<string, unknown>): number {
 }
 
 /** 世代索引命中判定（key 在册且世代集合含查询世代）。 */
-export function generationHit(index: NotifyGenerationIndex, key: string, epoch: number): boolean {
-  return index.get(key)?.has(epoch) ?? false;
+export function generationHit(index: NotifyGenerationIndex, key: string, reopenGeneration: number): boolean {
+  return index.get(key)?.has(reopenGeneration) ?? false;
 }
 
 /** 世代索引收键（单条 details 的一个键位——命中世代并入集合）。 */
@@ -410,10 +410,10 @@ export interface JournaledDeliveryGenerations {
 export function journaledGenerationHit(
   journal: JournaledDeliveryGenerations,
   key: string,
-  epoch: number,
+  reopenGeneration: number,
 ): boolean {
   const gens = journal.generations.get(key);
-  if (gens !== undefined) return gens.has(epoch);
+  if (gens !== undefined) return gens.has(reopenGeneration);
   return journal.wildcard.has(key);
 }
 

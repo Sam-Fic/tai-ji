@@ -521,7 +521,7 @@ describe("manifest-store", () => {
       const events = v2ReadEventLines(recordsDir, "sa-guard-heal");
       expect(events.some((e) => e.type === "subagent-bound")).toBe(true);
 
-      // 下一物化点（回合结束 settleRound 的 writeDerivedManifest）自愈补写。
+      // 下一物化点（回合结束 settleTurn 的 writeDerivedManifest）自愈补写。
       fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
       store.settleTurn("sa-guard-heal", { kind: "success", content: "ok" });
       const manifest = JSON.parse(
@@ -807,7 +807,7 @@ describe("record-store-round-manifest", () => {
     return new SubagentStore(() => sessionsDir, undefined, { appendEntry: vi.fn() }, () => manifestDir);
   }
 
-  describe("settleRound 回合结束派生 manifest 派生视图（B2 簿记⑫）", () => {
+  describe("settleTurn 回合结束派生 manifest 派生视图（B2 簿记⑫）", () => {
     let tmpDir: string;
     let sessionsDir: string;
     let manifestDir: string;
@@ -1452,7 +1452,7 @@ describe("record-store-orphan-revive", () => {
       rebootStore(first);
       expect(v2ReadEventLines(recordsDir, id).filter((e) => e.type === "subagent-settled")).toHaveLength(1);
 
-      // 用户复活续跑：markResurrected 翻回活态 + startRound 落回合开始帧——fold
+      // 用户复活续跑：markResumed 翻回活态 + startTurn 落回合开始帧——fold
       // settled 被 round-started 清除（subagent-events.ts fold 转移），旧 interrupted
       // 终态条目在（stopReason=interrupted-by-restart，中断族不构成跳过证据）。
       const liveStore = new SubagentStore(() => sessionsDir, undefined, v2CapturePi([]), () => recordsDir);
@@ -1776,7 +1776,7 @@ describe("sync-collect-recovery", () => {
 
       // 末条回合结束 idle 自洽（纠偏对象 = 残留 running，回合结束形态不触发 orphan 收编）——
       // 末条 settled 条目直接携带回合结束正文/模型（真实回合结束 entry 全集）。
-      // stopReason 对齐 settleRound 簿记⑩。
+      // stopReason 对齐 settleTurn 簿记⑩。
       const overwritten = readMainFileLastEntries().get("sa-kill9")!;
       expect(overwritten.status).toBe("idle");
       expect(overwritten.stopReason).toBe("completed");

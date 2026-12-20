@@ -4,7 +4,7 @@
 // 设计 subagent-permanent-session-model.md §3.2.6 要点 3/4）：
 //   - B-firstround：executeViaEngine 非 pi 分支（zcode conversation:'cold'）走
 //     Continuation.startFirstRound
-//     ——回合末 settleRound 收口（status 翻 idle [two-state-convergence U4/D3] + round+1 +
+//     ——回合末 settleTurn 收口（status 翻 idle [two-state-convergence U4/D3] + round+1 +
 //     closedReason 清除），不走 kickOffEngineRun（已删）one-shot 编排（finalizeEngineOutcome（已删）
 //     legacy close CAS：status='idle' + closedReason='gc' 且 round 不推进）；
 //   - B-routing：会话回合引擎按 record.engine 经 registry 解析——zcode chatMode 回合
@@ -224,7 +224,7 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
   // 派发参数已删——一切 start 等价，形态由 resume 键承载）
   // ============================================================
 
-  it("[B-firstround] zcode 首回合经 startFirstRound：派发 zcode port、resume={subagentId} 无锚、settle 后 settleRound 收口（running-resumable + round+1），非 one-shot 终态化（idle+closedReason='gc'）", async () => {
+  it("[B-firstround] zcode 首回合经 startFirstRound：派发 zcode port、resume={subagentId} 无锚、settle 后 settleTurn 收口（running-resumable + round+1），非 one-shot 终态化（idle+closedReason='gc'）", async () => {
     const handle = await service.execute({
       task: "zcode cold chat",
       slug: "u6b-first",
@@ -238,7 +238,7 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
     expect(zcode.runs[0]!.ctx.resume).toEqual({ subagentId: record.id });
     expect(zcode.runs[0]!.task.prompt).toBe("zcode cold chat");
 
-    // 回合应答 → Continuation 回合末分流（settleRound：status 翻 idle、
+    // 回合应答 → Continuation 回合末分流（settleTurn：status 翻 idle、
     // round+1、closedReason 清除——[two-state-convergence U4/D3]）——与 kickOffEngineRun（已删）one-shot 编排
     // （finalizeEngineOutcome（已删）：status='idle' + closedReason='gc' + round 不推进）
     // 的判别断言

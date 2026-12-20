@@ -20,7 +20,7 @@ import { groupDoneKey, groupFingerprint } from "../domain/group-types.ts";
 import { edgeRec, makeTracker } from "./group-tracker-fixtures.ts";
 
 describe("边沿 → due → 交付触发", () => {
-  it("register（running）不交付；settleRound（idle）后全 idle → 交付一次；未全员落定的边沿零账本读", () => {
+  it("register（running）不交付；settleTurn（idle）后全 idle → 交付一次；未全员落定的边沿零账本读", () => {
     const { tracker, deliveries, readsOf } = makeTracker();
     tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", status: "running" }), "register");
     expect(deliveries).toHaveLength(0);

@@ -337,15 +337,15 @@ export class SubagentStore {
 
   /**
    * [resume 登记] 回合开始（startTurn）的 pending:register 补发（resumed 申报）。
-   * 装配点 = SubagentService 构造器（setPendingReviveRegister），缺省 no-op（纯内存
+   * 装配点 = SubagentService 构造器（setPendingResumeRegister），缺省 no-op（纯内存
    * 测试形态不发射）。发射缝选择依据见 TerminalCtx 的「resume 登记 · 设计注」——
    * 回合开始与回合结束注销同点成对，close / model-switch 冷查（不跑回合）不产生幻影登记。
    */
-  private pendingReviveRegister: ((record: SubagentState) => void) | undefined;
+  private pendingResumeRegister: ((record: SubagentState) => void) | undefined;
 
   /**
    * [subagent-domain-redesign §6.3 M2] 组成员边沿观察者（六原语各一行发射，唯一注入点
-   * ——与 setPendingUnregister / setPendingReviveRegister 同款单点注入；不挂 service 层
+   * ——与 setPendingUnregister / setPendingResumeRegister 同款单点注入；不挂 service 层
    * 调用点，10 处漏改风险不引入）。装配点 = SubagentService 构造器（组交付面接线），
    * 缺省 no-op（纯内存测试形态不发射）。回调自身兜错（GroupTracker.onMemberEdge 内
    * try/catch），发射侧零包装——边沿语义 = 状态已落定后的同步通知。
@@ -465,8 +465,8 @@ export class SubagentStore {
       emitPendingUnregister: (id, status) => this.pendingUnregister?.(id, status),
       // [resume 登记] 回合开始 = 该 id 重新进入运行态（resume 回合 / 续回合 / reopen 后首回合）——
       // 此处补发resume 登记与簿记⑧的回合结束注销**同点成对**（回合开始在册、回合结束注销，差集
-      // 「回合在飞」期间恒计入该 record）。闭包调用时读 this.pendingReviveRegister。
-      emitPendingResumeRegister: (r) => this.pendingReviveRegister?.(r),
+      // 「回合在飞」期间恒计入该 record）。闭包调用时读 this.pendingResumeRegister。
+      emitPendingResumeRegister: (r) => this.pendingResumeRegister?.(r),
       reportSessionTransition: (r) => this.reportSessionTransition(r),
       // [W1 / D3] 事件追加注入位（startTurn/settleTurn 的回合粒度帧——
       // record 回合事件进 journal 是 D5 增量裁决：不进则 .state 仍是事实源）。
@@ -665,8 +665,8 @@ export class SubagentStore {
    * 申报——发射缝选择依据见字段注释）。
    * 装配点 = SubagentService 构造器（与 setPendingUnregister 同点、同一宿主通道）。
    */
-  setPendingReviveRegister(fn: ((record: SubagentState) => void) | undefined): void {
-    this.pendingReviveRegister = fn;
+  setPendingResumeRegister(fn: ((record: SubagentState) => void) | undefined): void {
+    this.pendingResumeRegister = fn;
   }
 
   /**

@@ -10,7 +10,7 @@
 //   |                       | parentSubagentId?/depth/mode/startedAt)      |              |
 //   | subagent-bound          | sessionFile/engine/engineHandle/epoch      | spawn 回填（.binding 写点）|
 //   | subagent-turn-started  | round 序号/epoch                           | resumeRound / reopen 后续回合 |
-//   | subagent-turn-ended     | stopReason/回合统计(turns/tokens 快照)/      | 回合结束 settleRound（.state 写点）|
+//   | subagent-turn-ended     | stopReason/回合统计(turns/tokens 快照)/      | 回合结束 settleTurn（.state 写点）|
 //   |                       | result 摘要锚?                            |              |
 //   | subagent-settled        | stopReason/outcome/error?/endedAt/         | archive / settleSession / legacy 终态 |
 //   |                       | 统计终值/result 摘要锚                     |              |
@@ -226,8 +226,8 @@ describe("journal 读写原语（seq 单调分配 / scan 宽容解析）", () =>
   });
 
   it("record id 白名单：路径穿越形态拒绝（防 ../ 注入）", () => {
-    expect(() => subagentEventsPath(journalDir, "../evil")).toThrow(/非法 record id/);
-    expect(() => subagentEventsPath(journalDir, ".hidden")).toThrow(/非法 record id/);
+    expect(() => subagentEventsPath(journalDir, "../evil")).toThrow(/非法 subagent id/);
+    expect(() => subagentEventsPath(journalDir, ".hidden")).toThrow(/非法 subagent id/);
     expect(subagentEventsPath(journalDir, "sa-1").endsWith(`sa-1${SUBAGENT_EVENTS_SUFFIX}`)).toBe(true);
   });
 });
@@ -271,22 +271,32 @@ describe("[v13.1 波 7 改名兼容] 旧名 record-round-* 帧解析层归一（
   });
 
   it("旧名帧解析归一为新词（新对象，不突变入参；磁盘旧文件零改写）", () => {
-    const raw = { type: "record-round-idle", seq: 3, ts: 42, turn: 2, turns: 4, totalTokens: 9 };
+    // [旧帧归一强化] 载荷键用旧磁盘形态 round（写侧只写新键 turn；旧帧载荷键 = round，
+    // normalizeLegacyPayloadKeys 归一对 round → turn）。
+    const raw = { type: "record-round-idle", seq: 3, ts: 42, round: 2, turns: 4, totalTokens: 9 };
     const parsed = parseSubagentEventLine(raw);
     expect(parsed).not.toBeNull();
     expect(parsed?.type).toBe("subagent-turn-ended");
+    // 载荷旧键归一：round → turn（值随迁），旧键不残留
+    expect((parsed as { turn?: unknown }).turn).toBe(2);
+    expect("round" in (parsed as object)).toBe(false);
     // 入参对象不被突变（磁盘行字符串重解析恒等价，无隐藏状态）。
     expect((raw as { type: string }).type).toBe("record-round-idle");
-    expect(parseSubagentEventLine({ type: "record-round-started", seq: 2, ts: 41, turn: 2, reopenGeneration: 0 })?.type).toBe(
-      "subagent-turn-started",
-    );
+    expect((raw as { round?: unknown }).round).toBe(2); // 入参旧键原样保留
+    expect(
+      parseSubagentEventLine({ type: "record-round-started", seq: 2, ts: 41, round: 2, epoch: 0 })?.type,
+    ).toBe("subagent-turn-started");
   });
 
   it("旧名帧过解析门（文件行解析器与信封校验同门）", () => {
-    expect(parseSubagentEventFileLine('{"type":"record-round-started","seq":2,"ts":41,"round":1,"epoch":0}')).toMatchObject({
-      type: "subagent-turn-started",
-      seq: 2,
-    });
+    const legacyStarted = parseSubagentEventFileLine(
+      '{"type":"record-round-started","seq":2,"ts":41,"round":1,"epoch":0}',
+    );
+    // 归一后帧型 + 载荷值断言：round → turn 值随迁；epoch 旧键按 C-5 裁决读侧忽略
+    //（不映射）→ reopenGeneration 键不在（fold 读点同义归 0）。
+    expect(legacyStarted).toMatchObject({ type: "subagent-turn-started", seq: 2, turn: 1 });
+    expect("reopenGeneration" in (legacyStarted as object)).toBe(false);
+    expect("round" in (legacyStarted as object)).toBe(false);
     // 旧名 + 坏信封仍是坏行（归一不放宽校验）。
     expect(parseSubagentEventLine({ type: "record-round-idle", seq: 0, ts: 1 })).toBeNull();
     // 旧名仅限映射表逐键列举项；其它 record-round-* 形态仍拒。
@@ -325,7 +335,7 @@ describe("[v13.1 波 7 改名兼容] 旧名 record-round-* 帧解析层归一（
     expect(isSubagentEventHeader({ type: "subagent-events-x", id: "sa-1" })).toBe(false);
   });
 
-  it("旧名帧 fold 出与同名帧一致的派生状态（status / round / roundIdle）", () => {
+  it("旧名帧 fold 出与同名帧一致的派生状态（status / turn）", () => {
     // 旧名帧以磁盘原始 JSONL 行形态构造（真实兼容面 = 行字符串 → 解析 → fold）。
     const legacyLines = [
       '{"type":"subagent-created","seq":1,"ts":1,"id":"sa-1","agent":"a","task":"t","slug":"s","origin":"tool","mainSessionId":"r","depth":0,"mode":"background","startedAt":1}',

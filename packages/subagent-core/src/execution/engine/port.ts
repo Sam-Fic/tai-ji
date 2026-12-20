@@ -114,12 +114,11 @@ export interface EngineRunContext {
   sessionFile?: string;
   /**
    * [D4 record 身份信封] 协议 `run.params.ctx.identity` 的宿主侧值（唯一构造点 =
-   * `identityEnvelopeOf`）——引擎据此写任务子进程身份 env 的 slug / startedAt / mode。
+   * `identityEnvelopeOf`）——引擎据此写任务子进程身份 env 的 slug / startedAt。
    */
   identity?: {
     slug?: string;
     startedAt?: number;
-    mode?: string;
   };
   /**
    * [no-ask 孙进程快照] 全托管模式的派发时刻快照——构造点现读（extension-protocol

@@ -221,7 +221,7 @@ describe("BgNotifier collectKey 申报 — 该操作世代的第一个通知", (
   });
 
   it("首轮通知（round 推进后 =1）申报 collectKey: [id]；后续轮次（round≥2）不申报", () => {
-    // 首个轮终通知：settleRound 轮终簿记先于通知发出（finalizeRoundOutcome 内
+    // 首个轮终通知：settleTurn 轮终簿记先于通知发出（finalizeRoundOutcome 内
     // round 0/undefined → 1），notifier 收到的 record.round = 1。
     notifier.notify(notifyRecord("bg-collect-1", { turn: 1 }));
     notifier.notify(notifyRecord("bg-collect-1", { turn: 2 }));
@@ -803,7 +803,7 @@ function countOccurrences(haystack: string, needle: string): number {
   });
 
   it("③' 迁移期回落（轮失败、分类事实缺席）：失败摘要 + 恢复指引恰好一段（error 原文不嵌尾）", () => {
-    // settleRoundFailed 载荷 error = 失败摘要原文（指引由五分支尾部单点承载）——
+    // settleTurnFailed 载荷 error = 失败摘要原文（指引由五分支尾部单点承载）——
     // 本支若 error 嵌尾即 FAILURE_RECOVERY_TAIL 双拼，单次计数是双拼防线锚。
     notifier.notify(turnRecord({
       result: "",

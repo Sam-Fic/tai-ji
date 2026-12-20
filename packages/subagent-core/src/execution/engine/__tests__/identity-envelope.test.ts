@@ -21,8 +21,8 @@ describe("identityEnvelopeOf（[D4] record → 身份信封）", () => {
     expect(envelope).toEqual({ startedAt: 1 });
   });
 
-  it("mode 段已随 wire identity.mode 退役（[Batch B-4]）——原用例退役", () => {
-    // 断言体随字段删除退役；保留占位保持用例编号连续性。
-    expect(true).toBe(true);
+  it("mode 段不在信封（[Batch B-4] wire identity.mode 退役——键结构性缺席非仅值缺）", () => {
+    const envelope = identityEnvelopeOf({ slug: "s", startedAt: 1 });
+    expect("mode" in envelope!).toBe(false);
   });
 });

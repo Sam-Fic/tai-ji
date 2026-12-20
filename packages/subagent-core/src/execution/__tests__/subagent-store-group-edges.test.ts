@@ -58,7 +58,7 @@ describe("store 六原语组边沿发射（MF-5：删任一 emit 行即红）", 
     expect(log[0].inIndexAtEmit).toBe(true);
   });
 
-  it("startRound：started=true 发射 round-started；unknown id（false）不发射", async () => {
+  it("startTurn：started=true 发射 round-started；unknown id（false）不发射", async () => {
     const store = new SubagentStore(() => "/unused-sessions");
     const log = observe(store);
     await store.register(makeRecord("sa-sr"));
@@ -68,14 +68,14 @@ describe("store 六原语组边沿发射（MF-5：删任一 emit 行即红）", 
     expect(log[1].inIndexAtEmit).toBe(true);
   });
 
-  it("settleRound：round-idle 在 rec.result 写后发射（回调内现读）；CAS 拒绝不发射", async () => {
+  it("settleTurn：round-idle 在 rec.result 写后发射（回调内现读）；CAS 拒绝不发射", async () => {
     const store = new SubagentStore(() => "/unused-sessions");
     const log = observe(store);
     const rec = makeRecord("sa-idle");
     await store.register(rec);
     expect(store.settleTurn("sa-idle", { kind: "success", content: "round text" })).toBe(true);
     expect(log.map((e) => e.kind)).toEqual(["register", "turn-ended"]);
-    // 时序：观察者回调时点 result 已写（发射在 settleRoundImpl 之后）。
+    // 时序：观察者回调时点 result 已写（发射在 settleTurnImpl 之后）。
     expect((log[1].rec as SubagentState).result).toBe("round text");
     // 重复 settle（CAS false）不发射。
     expect(store.settleTurn("sa-idle", { kind: "failed", reason: "late" })).toBe(false);

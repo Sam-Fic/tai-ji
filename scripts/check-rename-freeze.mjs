@@ -394,10 +394,15 @@ const FROZEN_ITEMS = [
       // .events 帧键 turn/reopenGeneration：record-turn-started（store-turns 217-218）/
       // record-turn-ended（store-turns 410）/ record-reopened（terminal 420-421）/
       // record-bound（entry-write 381）/ settle 快照 binding patch（terminal 443-446）
+      // .events 帧键 turn/reopenGeneration：record-turn-started（store-turns 217-218）/
+      // record-turn-ended（store-turns 410）/ record-reopened（terminal 420-421）/
+      // record-bound（entry-write 381）/ settle 快照 binding patch（terminal 443-446）
       { file: "packages/subagent-core/src/execution/persistence/subagent-store-turns.ts", contains: "turn: rec.turnIndex ?? 0," },
       { file: "packages/subagent-core/src/execution/persistence/subagent-store-turns.ts", contains: "reopenGeneration: rec.reopenGeneration ?? 0," },
       { file: "packages/subagent-core/src/execution/persistence/subagent-store-terminal.ts", contains: "reopenGeneration: record.reopenGeneration ?? 0," },
       { file: "packages/subagent-core/src/execution/persistence/subagent-store-terminal.ts", contains: "turn: 0," },
+      // settled .events 帧磁盘键 turnOutcome（终局写点——读侧 outcome 旧键归一已存在）
+      { file: "packages/subagent-core/src/execution/persistence/subagent-entry-write.ts", contains: "{ turnOutcome: record.settlementOutcome }" },
       { file: "packages/subagent-core/src/execution/persistence/subagent-entry-write.ts", contains: "reopenGeneration: record.reopenGeneration ?? 0," },
       // v2 entry 磁盘键 task/status/turnOutcome（registered entry task 映射行 + settled
       // entry status 字面/turnOutcome 条件键 + SettledEntrySource status 映射行）

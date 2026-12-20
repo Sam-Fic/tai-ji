@@ -135,7 +135,7 @@ describe("T5③ cold-lookup running candidate foreign-instance guard", () => {
     vi.spyOn(store, "collectRecords").mockReturnValue([record] as never);
   };
 
-  it("denies resurrection with ResurrectDeniedError when a foreign live instance holds the session", () => {
+  it("denies resurrection with ReopenDeniedError when a foreign live instance holds the session", () => {
     stubColdCandidate({
       id: "sa-foreign",
       status: "running",

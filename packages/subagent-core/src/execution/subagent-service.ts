@@ -380,7 +380,7 @@ export class SubagentService {
     // 发射缝选择依据（close / model-switch 冷查不发、防幻影登记）与全仓发射点清单
     // 见 notify-host.emitPendingResumeRegister 的接口注释。listener 侧对「id 仍活跃」
     // 的resume 申报去重（同世重复广播），首回合不产生第二条 entry。
-    this.store.setPendingReviveRegister((record) => this.notifyHost.emitPendingResumeRegister(record));
+    this.store.setPendingResumeRegister((record) => this.notifyHost.emitPendingResumeRegister(record));
     // [subagent-domain-redesign §6.3 M2] 组边沿观察者接线（唯一注入点——六原语各一行
     // 发射；tracker 内部兜错，store 写链不中断）。tracker 的交付面（文件 + 通知 +
     // pending 注销）全同步，见 groupTracker 字段注释。

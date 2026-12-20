@@ -391,7 +391,7 @@ export function buildSettledEventPayload(
     type: "subagent-settled",
     ts: endedAt,
     stopReason: record.stopReason ?? "interrupted",
-    ...(record.settlementOutcome !== undefined ? { outcome: record.settlementOutcome } : {}),
+    ...(record.settlementOutcome !== undefined ? { turnOutcome: record.settlementOutcome } : {}),
     ...(record.error !== undefined && record.error.length > 0 ? { error: record.error } : {}),
     endedAt,
     turns: record.turnCount,

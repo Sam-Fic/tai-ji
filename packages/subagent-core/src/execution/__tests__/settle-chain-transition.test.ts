@@ -5,7 +5,7 @@
 // 锁四面（验落定款 c：settle 链改调 transition 后直写通道删除）：
 // 1. settleWorkflowRecord 收尾单点：CAS 通过 → exec.finalizeRecord 调用（closedReason
 //    透传）；CAS 拒绝（竞态抢先收尾）→ 静默跳过（现状检查语义）。
-// 2. settleOneShotRound（RunOrchestration）workflow origin 分支：成功/aborted →
+// 2. settleOneShotTurn（RunOrchestration）workflow origin 分支：成功/aborted →
 //    record 终态化（idle + closedReason gc/cancelled）经收尾单点。
 // 3. finalizeFailed / finalizeAborted（SubagentLifecycle）workflow origin 分支：失败/
 //    取消 → 同一收尾单点（静默吞失败路径的间接接入面）。
@@ -126,9 +126,9 @@ describe("settleWorkflowRecord（D7 例外族收尾单点）", () => {
   });
 });
 
-// ── 2. settleOneShotRound（RunOrchestration workflow origin 分支） ──
+// ── 2. settleOneShotTurn（RunOrchestration workflow origin 分支） ──
 
-describe("settleOneShotRound 经收尾单点（workflow origin）", () => {
+describe("settleOneShotTurn 经收尾单点（workflow origin）", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
@@ -230,7 +230,7 @@ describe("finalizeFailed / finalizeAborted 经收尾单点（workflow origin）"
     const result = await lifecycle.finalizeFailed(record, new Error("x"));
 
     expect(result.success).toBe(false);
-    expect(record.status).toBe("running"); // 走 settleRound 分支（running 保持）
+    expect(record.status).toBe("running"); // 走 settleTurn 分支（running 保持）
   });
 });
 
@@ -250,7 +250,7 @@ describe("直写通道删除断言（grep 等价的机器检查）", () => {
   it("run-orchestration.ts 无 workflow origin 直写对（trySettleLegacyClosed + finalizeRecord 内联）", () => {
     const source = readService("run-orchestration.ts");
     expect(source).not.toContain("trySettleLegacyClosed(record");
-    // settleOneShotRound 改调收尾单点
+    // settleOneShotTurn 改调收尾单点
     expect(source).toContain("settleWorkflowRecord(record, result, aborted ? \"cancelled\" : \"gc\"");
   });
 
@@ -432,14 +432,14 @@ describe("mapToWorkflowAgentResult (D-A10)", () => {
 // 来源段：notify-host-ended-at.test.ts
 //
 // [U8 / 设计 §3.3 D5 耗时来源] toNotifyRecord 的 endedAt 物化域单测：
-//   1. running 回合结束（生产 settleRound 收尾形态：status="idle" ∧ 无 closedReason）→
+//   1. running 回合结束（生产 settleTurn 收尾形态：status="idle" ∧ 无 closedReason）→
 //      载荷含 number 型 endedAt（物化前恒 undefined——bg-notify 边界行的耗时恒不显）；
 //   2. ~~批成员（batchMember=true，closed 载荷形态）~~ [collect 退役 merge] 用例随
 //      批机制删除（toNotifyRecord 收窄单参）；
 //   3. legacyClosed（status="idle" ∧ closedReason 有值）保持原值透传（有则透传、
 //      无则不补）——原「archived 归档提示」域外分支已随 2026-09-16 全链路删除裁决
 //      消亡（收尾提示与任务结束同刻，无「收起延迟」失真源）；
-//   4. 快照已有 endedAt 优先于派生时刻（settleRoundFailed / drain-drop 两条自带
+//   4. 快照已有 endedAt 优先于派生时刻（settleTurnFailed / drain-drop 两条自带
 //      endedAt 的既有构造路径保真）；
 //   5. 派生边界一次完成：返回对象固定，时钟推进不追涨（新派生视图才取新时钟）；
 //   6. record 内存零触碰：不写回 record.endedAt（「终态冻结信号」不变量）；
@@ -488,7 +488,7 @@ describe("[U8] 物化域 = running 回合结束 + 批成员", () => {
   it("running 回合结束载荷物化 endedAt = 派生时刻", () => {
     const host = makeHost();
     const record = makeEndedAtRecord("sa-round-idle", { status: "idle" });
-    // 生产形态前提：settleRound 不写内存 endedAt（「终态冻结信号」）——载荷缺值即本单元根因。
+    // 生产形态前提：settleTurn 不写内存 endedAt（「终态冻结信号」）——载荷缺值即本单元根因。
     expect(record.endedAt).toBeUndefined();
 
     const notify = host.toNotifyRecord(record);
@@ -1011,7 +1011,7 @@ function makeOrchestration(result: SubagentResult) {
     finalizeRecord: vi.fn(async () => {}),
     // runCtx 构造消费（mainSessionId 缺省不入 wire）
     getMainSessionId: vi.fn(() => null),
-    // origin=tool 的 settleOneShotRound 簿记（record.status=running 时走 settleRound）
+    // origin=tool 的 settleOneShotTurn 簿记（record.status=running 时走 settleTurn）
     getStore: vi.fn(() => ({ settleTurn: vi.fn(), settleSession: vi.fn() })),
     // [subagent-observability §3.3.7② one-shot 通道放行（u4 并行接线）] 回合应答通知经
     // getNotifyHost().notifyComplete——本文件断言面是窗口收尾配对，替身 no-op 即可。

@@ -359,7 +359,7 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
 
     const handle = await service.execute(baseOpts(agentDir));
     // 不可用 stub：回合派发在首次 engine.run 拒绝（engine_not_found）→ [U5] 失败回合
-    // settle（settleRound 落 idle 可续聊——MF-6 回退可恢复，不终态化销毁；
+    // settle（settleTurn 落 idle 可续聊——MF-6 回退可恢复，不终态化销毁；
     // 拒绝点唯一化在 run；[two-state-convergence U4/D3] 翻边后 idle 即 resumable）。
     await vi.waitFor(() => {
       const rec = service.queries.collectRecords(10, "all").find((r) => r.id === handle.subagentId);
@@ -420,7 +420,7 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
     const handle = await service.execute(baseOpts(agentDir, { engine: "zcode" }));
     await vi.waitFor(() => expect(zcode.runs.length).toBe(1), { interval: 1 });
     expect(service.queries.collectRecords(10, "all")).toHaveLength(1);
-    expect(handle.subagentId).toBeTruthy(); /* [Batch B-4] handle.mode 随 ExecutionMode 删除 */
+    expect(handle.subagentId).toMatch(/^sa-/);
   });
 
   it("[预检] fork:true / worktree:true 同步拒绝", async () => {
@@ -469,6 +469,34 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
     await expect(service.execute(baseOpts(agentDir, { worktree: true }))).resolves.toBeTypeOf("object");
   });
 
+  it("[fork × sessionFile 豁免] fork 派发不预写 sessionFile（pi fork 分支忽略 --session）：record/handle/wire ctx 三点无锚；非 fork fresh 派发保持发起即已知", async () => {
+    const { service, piEngine } = setup(agentDir);
+    // 对照组：fresh 派发 → record.sessionFile 创建期预写（<agentDir> 树内路径）+ wire ctx 携带
+    const plain = await service.execute(baseOpts(agentDir, {}));
+    await vi.waitFor(() => expect(piEngine.runs.length).toBe(1), { interval: 1 });
+    expect(plain.sessionFile).toBeDefined();
+    expect(piEngine.runs[0]!.ctx.sessionFile).toBe(plain.sessionFile);
+
+    // fork:true 主 session 继承派发：不预写（pi fork 分支先 return、--session 被忽略，
+    // 预写路径 pi 永不写 → 锚回归回合末 outcome.sessionFile 回填链）；wire ctx 无
+    // sessionFile 键（spawn argv 自然只含 --fork 不含 --session）
+    const forked = await service.execute(baseOpts(agentDir, { fork: true }));
+    await vi.waitFor(() => expect(piEngine.runs.length).toBe(2), { interval: 1 });
+    expect(forked.sessionFile).toBeUndefined();
+    expect("sessionFile" in piEngine.runs[1]!.ctx).toBe(false);
+    expect(
+      service.queries.collectRecords(10, "running").find((r) => r.id === forked.subagentId)?.sessionFile,
+    ).toBeUndefined();
+
+    // fork-from 显式源形态同判（forkFromSessionFile → taskSpec.forkSource 透传不交）
+    const fromSrc = await service.execute(
+      baseOpts(agentDir, { forkFromSessionFile: path.join(agentDir, "fork-source.jsonl") }),
+    );
+    await vi.waitFor(() => expect(piEngine.runs.length).toBe(3), { interval: 1 });
+    expect(fromSrc.sessionFile).toBeUndefined();
+    expect("sessionFile" in piEngine.runs[2]!.ctx).toBe(false);
+  });
+
   // ============================================================
   // 4. 未注册 engine id
   // ============================================================
@@ -515,7 +543,7 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
     zcode.runImpl = () => Promise.resolve({ handle: fakeHandle(), outcome: doneOutcome("hello result") });
     const handle = await service.execute(baseOpts(agentDir, { engine: "zcode" }));
 
-    // 回合结束 settle（settleRound——落 idle 留守可续聊，round 1）
+    // 回合结束 settle（settleTurn——落 idle 留守可续聊，round 1）
     await vi.waitFor(() => {
       const rec = service.queries.collectRecords(10, "all").find((r) => r.id === handle.subagentId);
       expect(rec?.status).toBe("idle");
@@ -676,7 +704,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
     expect(fs.existsSync(eventsPath)).toBe(false);
 
     // [W1/D2 停写写点→事件面] engineHandle 过程投影改走事件文件：成功回合 modeless
-    // 收口 = settleRound（round-idle 帧 stopReason: completed，不终态化无 settled
+    // 收口 = settleTurn（round-idle 帧 stopReason: completed，不终态化无 settled
     // 条目）；引擎锚经 subagent-bound 帧承载（运行中另经 bound manifest 物化可见），
     // 均无 eventsPath 键。
     const events = scanSubagentEventsFor(agentDir, handle.subagentId);
@@ -708,7 +736,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
       expect(rec?.stopReason).toBe("failed");
     }, { interval: 1 });
 
-    // [W1/D2·D3] 失败回合 modeless 收口 = settleRound（round-idle 帧 stopReason:
+    // [W1/D2·D3] 失败回合 modeless 收口 = settleTurn（round-idle 帧 stopReason:
     // failed，不终态化）——engineHandle 部分回填形态经 subagent-bound 帧承载。
     const events = scanSubagentEventsFor(agentDir, handle.subagentId);
     expect(events.filter((e) => e.type === "subagent-turn-ended").at(-1)).toMatchObject({
@@ -718,7 +746,9 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
       | Record<string, unknown>
       | undefined;
     expect((h?.sessionRef as Record<string, unknown>)?.dbPath).toBe(path.join(agentDir, "sessions.db"));
-    expect(h?.poolKey).toBe("shared");
+    // [Batch C-8 退役] poolKey 协议范围整体删除（journal 固定落 engines/zcode/shared/，
+    // 磁盘布局由 SDK SHARED_POOL_KEY 承载）——engineHandle 不再有该键，断言除役形态。
+    expect(h ?? {}).not.toHaveProperty("poolKey");
   });
 
   // ============================================================
@@ -1156,7 +1186,7 @@ describe("[§1.4 (a)] 回合结束收尾句柄就绪判定（finalizeRoundToIdle
 // 排查与修复记录见 git 提交 2ed6f5133）。
 
 /** dispose 可挂起的窗口实例替身：dispose 进入后停在门上（测试手动放行）；
- *  可注入失败回合应答（error outcome → settleRoundFailed 分支）。 */
+ *  可注入失败回合应答（error outcome → settleTurnFailed 分支）。 */
 class HangingDisposePort extends FakeWindowEnginePort {
   /** dispose 是否已进入（挂起链真实启动的证明——回归场景被实际执行的判据）。 */
   disposeEntered = false;
