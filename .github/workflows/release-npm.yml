@@ -43,7 +43,8 @@ jobs:
       - name: Probe npm trusted publisher (OIDC)
         run: |
           cat > "$RUNNER_TEMP/oidc-probe.mjs" <<'EOF'
-          const pkgs = process.argv.slice(2)
+          import { execFileSync } from 'node:child_process'
+          const pkgs = JSON.parse(execFileSync('node', ['scripts/versionable-packages.mjs', '--json'], { encoding: 'utf8' })).packages.filter(p => p.versionable).map(p => p.name)
           const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL
           const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN
           if (!requestUrl || !requestToken) {
@@ -59,6 +60,7 @@ jobs:
           const claims = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'))
           console.log('[INFO] claims:', JSON.stringify({ repository: claims.repository, job_workflow_ref: claims.job_workflow_ref, ref: claims.ref, environment: claims.environment }))
           let failed = false
+          const summary = {}
           for (const pkg of pkgs) {
             const escaped = pkg.replace('/', '%2f')
             const res = await fetch(`https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/${escaped}`, {
@@ -69,10 +71,13 @@ jobs:
             const body = await res.text()
             console.log(res.ok ? `[OK] ${pkg}` : `[FAIL] ${pkg}: HTTP ${res.status} ${body}`)
             if (!res.ok) failed = true
+            const key = res.ok ? 'OK' : `${res.status} ${body}`
+            summary[key] = (summary[key] || 0) + 1
           }
+          console.log('[SUMMARY]', JSON.stringify(summary))
           process.exit(failed ? 1 : 0)
           EOF
-          node "$RUNNER_TEMP/oidc-probe.mjs" @zhushanwen/pi-canvas
+          node "$RUNNER_TEMP/oidc-probe.mjs"
 
       - uses: pnpm/action-setup@v4
 
