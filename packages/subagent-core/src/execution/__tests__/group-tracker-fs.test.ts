@@ -54,15 +54,15 @@ describe("rebuildGroupMembers（fold 重建，真 FS）", () => {
     const dir = mkdtempSync(join(tmpdir(), "grp-rebuild-"));
     try {
       const created = (id: string, groupId: string | undefined, parent?: string) => JSON.stringify({
-        type: "record-created", seq: 1, ts: 1000, id, agent: "w", task: "t", slug: id,
+        type: "subagent-created", seq: 1, ts: 1000, id, agent: "w", task: "t", slug: id,
         origin: "tool", mainSessionId: "s", depth: 0, startedAt: 1000,
         ...(groupId !== undefined ? { groupId } : {}),
         ...(parent !== undefined ? { parentSubagentId: parent } : {}),
       });
-      const idle = (id: string) => JSON.stringify({ type: "record-turn-ended", seq: 2, ts: 2000, id, turn: 1, stopReason: "stop" });
-      const running = (id: string) => JSON.stringify({ type: "record-turn-started", seq: 3, ts: 3000, id, turn: 1, reopenGeneration: 0 });
+      const idle = (id: string) => JSON.stringify({ type: "subagent-turn-ended", seq: 2, ts: 2000, id, turn: 1, stopReason: "stop" });
+      const running = (id: string) => JSON.stringify({ type: "subagent-turn-started", seq: 3, ts: 3000, id, turn: 1, reopenGeneration: 0 });
       // 完成回合后被收终（settled 帧在后）：fold 同持 roundIdle(stop) 与 settled(interrupted)。
-      const settled = (id: string, seq: number) => JSON.stringify({ type: "record-settled", seq, ts: 4000, id, stopReason: "interrupted", endedAt: 4000, turns: 1, totalTokens: 10 });
+      const settled = (id: string, seq: number) => JSON.stringify({ type: "subagent-settled", seq, ts: 4000, id, stopReason: "interrupted", endedAt: 4000, turns: 1, totalTokens: 10 });
       writeFileSync(join(dir, "sa-a.events"), [created("sa-a", "g1"), idle("sa-a")].join("\n"));
       writeFileSync(join(dir, "sa-b.events"), [created("sa-b", "g1"), idle("sa-b"), running("sa-b")].join("\n"));
       writeFileSync(join(dir, "sa-c.events"), [created("sa-c", undefined)].join("\n"));
@@ -94,10 +94,10 @@ describe("runGroupSessionReconcile（装配行为，真 FS fold）", () => {
     const dir = mkdtempSync(join(tmpdir(), "grp-reconcile-"));
     try {
       const created = (id: string, groupId: string) => JSON.stringify({
-        type: "record-created", seq: 1, ts: 1000, id, agent: "w", task: "t", slug: id,
+        type: "subagent-created", seq: 1, ts: 1000, id, agent: "w", task: "t", slug: id,
         origin: "tool", mainSessionId: "s", depth: 0, startedAt: 1000, groupId,
       });
-      const idle = (id: string) => JSON.stringify({ type: "record-turn-ended", seq: 2, ts: 2000, id, turn: 1, stopReason: "stop" });
+      const idle = (id: string) => JSON.stringify({ type: "subagent-turn-ended", seq: 2, ts: 2000, id, turn: 1, stopReason: "stop" });
       writeFileSync(join(dir, "sa-a.events"), [created("sa-a", "g1"), idle("sa-a")].join("\n"));
 
       // ① 未 covered → 对账补投（唯一非边沿入口；deliver 假体不写账本 → ②仍 due）。

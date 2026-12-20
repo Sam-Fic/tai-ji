@@ -268,7 +268,7 @@ function channelErrorForOutcome(outcome: PromptOutcome): SubagentModelSwitchErro
  * 小帧零额外 IO。 */
 const HEAD_BYTES = 4096
 
-/** 行尾补读上界（dmg-r3-1）：run-created 帧 scriptSource 全文 / record-created 帧
+/** 行尾补读上界（dmg-r3-1）：run-created 帧 scriptSource 全文 / subagent-created 帧
  * task 全文可达数十 KB，上界给足余量又防异常巨行失控读盘（与 RESULT_FILE_MAX_BYTES
  * 同量级）；超界按坏行 warn 留痕。 */
 // eslint-disable-next-line no-magic-numbers -- 上界常数 256KB（256 × 1024，语义见上注）
@@ -339,13 +339,14 @@ function parseAnchorLine(
   headBytes: number,
   createdType: string,
   eventsFile: string,
+  legacyCreatedType?: string,
 ): unknown {
   const line = lines[index] ?? ''
   if (line.trim() === '') return undefined
   try {
     return JSON.parse(line)
   } catch {
-    return parseTruncatedAnchorLine(fd, line, index === lines.length - 1, headBytes, createdType, eventsFile)
+    return parseTruncatedAnchorLine(fd, line, index === lines.length - 1, headBytes, createdType, eventsFile, legacyCreatedType)
   }
 }
 
@@ -362,6 +363,7 @@ function parseTruncatedAnchorLine(
   headBytes: number,
   createdType: string,
   eventsFile: string,
+  legacyCreatedType?: string,
 ): unknown {
   const tail = isLastSegment && headBytes === HEAD_BYTES
     ? readLineTail(fd, headBytes, ANCHOR_LINE_MAX_BYTES - HEAD_BYTES)
@@ -378,14 +380,16 @@ function parseTruncatedAnchorLine(
   }
 }
 
-/** created 帧判定：行解析产物是对象且 type 匹配（多行流里非 created 行由调用方跳过）。 */
-function isCreatedFrame(parsed: unknown, createdType: string): boolean {
-  return isObject(parsed) && parsed.type === createdType
+/** created 帧判定：行解析产物是对象且 type 命中现行/旧名判别集（多行流里非 created 行由调用方跳过）。 */
+function isCreatedFrame(parsed: unknown, createdType: string, legacyCreatedType?: string): boolean {
+  if (!isObject(parsed)) return false
+  const t = (parsed as { type?: unknown }).type
+  return t === createdType || (legacyCreatedType !== undefined && t === legacyCreatedType)
 }
 
 /**
  * [B11②] workflow2 journal（`<runId>.jsonl`）首帧 mainSessionId 读取：首帧恒为
- * run.created（api.md 9 类事件首帧契约），mainSessionId 字段名与 record-created 帧同
+ * run.created（api.md 9 类事件首帧契约），mainSessionId 字段名与 subagent-created 帧同
  * ——归属锚读取直接复用 readEventsMainSessionId（4KB 首窗 + 行尾补读 + 补读失败
  * warn 留痕，dmg-r3-1）：run.created 帧携带冻结 scriptSource 全文，真实工作流脚本
  * 恒超 4KB 首窗，只读首窗会让锚在常态下不可读而静默退化为目录存在性判定。
@@ -414,16 +418,18 @@ function anchorMainSessionId(parsed: unknown): string | undefined {
 /**
  * record / run 事件文件首帧的 mainSessionId 读取（会话归属精确判定锚；subagentId 侧
  * = D3-A4 缺陷修复，runId 侧 = dmg-r2-5 缺陷修复，同一形态）。按 createdType 过滤
- *（'record-created' / 'run-created'）多行扫描取值，不假设固定行号。只读文件头 4KB
- * 窗口；created 帧行自身超窗时（run-created 帧 scriptSource 全文 / record-created 帧
- * task 全文可达数十 KB——mainSessionId 不保证在载荷前部：record-created 帧字段序
+ *（subagent 侧 = 'subagent-created'，run 侧 = 'run.created'——workflow2 域自有词汇不在改名范围）多行扫描取值，不假设固定行号。只读文件头 4KB
+ * 窗口；created 帧行自身超窗时（run-created 帧 scriptSource 全文 / subagent-created 帧
+ * task 全文可达数十 KB——mainSessionId 不保证在载荷前部：subagent-created 帧字段序
  * task 在锚之前，buildCreatedEventPayload 实装）按行尾补读延伸该行后正常 parse。
+ * legacyCreatedType = 旧帧名兼容读（[Batch D] 改名前存量事件文件的 created 帧名
+ * 'record-created'；新写侧只产出新名），可选——只影响首帧命中判定。
  * 窗口内无 created 帧或解析失败返回 undefined（缺失语义归调用方裁决——subagentId 侧
  * 归未命中，runId 侧回落目录存在性）；坏行（半写 / 超上界巨行）warn 留痕后同判
  * 无锚（见 parseTruncatedAnchorLine）。命中首个 created 帧即返回（root 缺失亦终止
  * 扫描——created 帧恒在文件头部，无后续可扫）。
  */
-function readEventsMainSessionId(eventsFile: string, createdType: string): string | undefined {
+function readEventsMainSessionId(eventsFile: string, createdType: string, legacyCreatedType?: string): string | undefined {
   // 常规文件前置（同 readWorkflow2JournalMainSessionId——records 目录同名 FIFO 的
   // 挂死面同族，shared regular-file 原语）。打开失败 / 非常规文件归无锚
   // （调用方按未命中裁决——读侧不抛，检查读不炸扫描链）。
@@ -437,8 +443,8 @@ function readEventsMainSessionId(eventsFile: string, createdType: string): strin
     const head = readHeadWindowLines(fd)
     if (head === undefined) return undefined
     for (let i = 0; i < head.lines.length; i++) {
-      const parsed = parseAnchorLine(fd, head.lines, i, head.headBytes, createdType, eventsFile)
-      if (parsed !== undefined && isCreatedFrame(parsed, createdType)) {
+      const parsed = parseAnchorLine(fd, head.lines, i, head.headBytes, createdType, eventsFile, legacyCreatedType)
+      if (parsed !== undefined && isCreatedFrame(parsed, createdType, legacyCreatedType)) {
         return anchorMainSessionId(parsed)
       }
     }
@@ -482,10 +488,11 @@ export function createSubagentModelSwitchGateway(deps: SubagentModelGatewayDeps)
         try {
           const eventsFile = subagentEventsPath(getSubagentRecordsDir(s.id, deps.dataDir), subagentId)
           if (!existsSync(eventsFile)) return false
-          // 归属判定 = record-created 帧 mainSessionId 精确匹配（D3-A4 缺陷修复：
+          // 归属判定 = created 帧 mainSessionId 精确匹配（D3-A4 缺陷修复：
           // recordsDir 由 cwd 派生、多会话共享同一目录——目录存在性只作快速过滤，
           // 首个命中会把请求路由到非归属会话的 pi 进程，宿主归属校验拒绝）。
-          return readEventsMainSessionId(eventsFile, 'record-created') === s.id
+          // [Batch D 兼容读] 第二参 = 旧帧名 record-created（改名前存量事件文件）。
+          return readEventsMainSessionId(eventsFile, 'subagent-created', 'record-created') === s.id
         } catch {
           return false // 非法 record id = 白名单拒绝 = 未命中（检查读侧不抛）
         }

@@ -118,7 +118,7 @@ describe("spawn 侧写权声明挂钩（D3a v8 时机①——U2b/C3）", () => 
       // [D3a/B5] 回合结束跨回合保留——release 出口只有终态原语（settleOut）
       expect(fs.existsSync(`${sessionFile}.alive`)).toBe(true);
       // [UF-1] 绑定 sidecar 同步落盘（既有行为不回归）
-      expect(fs.existsSync(`${sessionFile}.record-binding`)).toBe(true);
+      expect(fs.existsSync(`${sessionFile}.binding`)).toBe(true);
     } finally {
       h.service.dispose();
       clearEngines();

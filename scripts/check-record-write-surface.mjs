@@ -19,7 +19,7 @@
 //       模式必须用真实导出名；轮 5 补 .alive 写/删两名，堵对 alive 面恒零检查的
 //       盲区；U2 补 writeSettledState（轮收尾 .state 写点，消费入口 =
 //       SubagentStore.settleSession），堵对 idle 收条面恒零检查的同型盲区。
-//       writeRecordBinding/updateRecordBinding（UF-1 绑定 sidecar）不在 record
+//       writeBinding/updateBinding（UF-1 绑定 sidecar）不在 record
 //       终态写点收敛范围，不拦——边界登记见 eslint.config.mjs subagent-core 块注释，
 //       run-orchestration 的 binding 回填是登记内合法调用点）
 //   R2 subagent-record custom entry 直写：append 条目调用（appendEntry /

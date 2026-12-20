@@ -309,7 +309,7 @@ function buildRunParams(
   // [Option C 协议化] session 目录唯一源 = 宿主注入 ctx.sessionDir（宿主
   // getSubagentSessionDir 推导，恒有值上 wire；server 版本门禁结构性排除旧宿主）。
   // 缺失 = 宿主接线错误，fail-fast 不猜——自推导目录与宿主布局不等价，产出的
-  // session 文件与 .record-binding 会落到宿主冷查扫描根之外（读取期才暴露）。
+  // session 文件与 .binding 绑定 sidecar 会落到宿主冷查扫描根之外（读取期才暴露）。
   const sessionDir = ctx.sessionDir;
   if (sessionDir === undefined || sessionDir === "") {
     throw missingSessionDirError();
@@ -335,7 +335,7 @@ function missingSessionDirError(): EngineSdkError {
     "pi-subagent-cli run requires ctx.sessionDir (the authoritative subagent session directory injected by the host per-run), but it is missing on this run's ctx",
     "The host must derive and inject ctx.sessionDir on every run (host getSubagentSessionDir, wired through the protocol run.params.ctx). "
       + "The engine does not fall back to a self-derived directory: derived paths sit outside the host's session scan roots, so session files "
-      + "and .record-binding markers would become invisible to host reads. Fix the host wiring, then re-dispatch the run.",
+      + "and .binding markers (legacy .record-binding) would become invisible to host reads. Fix the host wiring, then re-dispatch the run.",
   );
 }
 

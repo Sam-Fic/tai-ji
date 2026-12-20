@@ -178,9 +178,9 @@ interface SubagentIdentityFields {
    */
   stepIndex: number | undefined;
   /**
-   * [M1] 组身份（组身份权威 = record-created 帧，identity custom entry 本体不承载本字段
+   * [M1] 组身份（组身份权威 = subagent-created 帧，identity custom entry 本体不承载本字段
    * ——同 stepIndex 形态，此处声明是 fold 重建通道的类型载体：identityFromFold 折叠
-   * record-created.groupId 时经 IdentityHeaderRecon 进 buildRecord 落位；子文件
+   * subagent-created.groupId 时经 IdentityHeaderRecon 进 buildRecord 落位；子文件
    * identity entry / 索引命中路径不产出，缺省 undefined = 不成组零迁移）。
    */
   groupId?: string;

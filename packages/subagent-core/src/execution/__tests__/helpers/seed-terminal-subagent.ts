@@ -3,7 +3,7 @@
 // 终态/在途 record 的事件流播种 fixture（`.state` 落定退场后的替代物）。
 //
 // 背景：终态落定（为什么停 / 何时停）的权威载体已从 `.state` sidecar 换到 record
-// 事件流的 `record-settled` 帧（`<recordsDir>/<id>.events`）。测试要造「磁盘上已是
+// 事件流的 `subagent-settled` 帧（`<recordsDir>/<id>.events`）。测试要造「磁盘上已是
 // 终态的 record」，就得直接写事件文件。本 helper 是该形态的唯一 fixture 入口（格式
 // 细节单源，避免各测试散落 fs.writeFileSync 手写帧）。三种形态：
 //   - 终局落定：created → [bound →] settled（缺省）；
@@ -11,11 +11,11 @@
 //   - 在途无落定：created → [bound]（inFlight 入参——统计/落定不派生的负向用例）。
 //
 // 关键约束（踩过的坑）：
-//   - 头行 type 是 `record-events`（不是 `record-journal`）；
+//   - 头行 type 是 `subagent-events`（不是 `record-journal`）；
 //   - `stopReason` 取 SubagentStopReason 值域（`completed` / `interrupted` / `disconnected`
 //     等）——写 SubagentClosedReason 与 SubagentStopReason 重名的值虽然类型上合法，但语义上「已收尾
 //     的停因」应取展示值域的显式成员，别把 legacy 死因词当停因用；
-//   - 无 `record-settled` / 回合落定帧 = 记录仍在途（running），别只写 created 帧
+//   - 无 `subagent-settled` / 回合落定帧 = 记录仍在途（running），别只写 created 帧
 //     就断言终态；
 //   - 无 identity entry 的引擎子文件要被扫描重建，必须带 `boundSessionFile` 帧
 //     （磁盘身份反查路径 identityFromFoldByFile 依赖 bound.sessionFile）。
@@ -57,13 +57,13 @@ type SeedTerminalRecordInput = {
   turns?: number;
   totalTokens?: number;
   /**
-   * 追加 `record-bound` 帧（磁盘身份反查路径 `identityFromFoldByFile` 依赖
+   * 追加 `subagent-bound` 帧（磁盘身份反查路径 `identityFromFoldByFile` 依赖
    * bound.sessionFile）：无 identity entry 的引擎子文件必须带本帧才能被扫描重建
    * （created 身份域 + bound 反查键）。engine 恒 "pi"（fold 身份路径不消费 engine 域）。
    */
   boundSessionFile?: string;
   /**
-   * 回合落定形态（记录停在回合结束未终局——`record-settled` 的替代）：帧序 = created →
+   * 回合落定形态（记录停在回合结束未终局——`subagent-settled` 的替代）：帧序 = created →
    * [bound →] round-started → round-idle。stopReason/endedAt 入参被本形态征用为
    * 回合落定的停因与时间（receiptStatisticsFromFold 的回合落定语义：round-idle 是
    * 最后一条事件时 its ts 即落定时间）。
@@ -94,7 +94,7 @@ function buildSeedFrames(input: SeedTerminalRecordInput): SubagentEventInput[] {
   const reopenGeneration = input.reopenGeneration ?? 0;
   const stopReason = input.stopReason ?? "completed";
   const created: SubagentEventInput = {
-    type: "record-created",
+    type: "subagent-created",
     ts: input.startedAt,
     id: input.id,
     agent: input.agent ?? "worker",
@@ -114,7 +114,7 @@ function buildSeedFrames(input: SeedTerminalRecordInput): SubagentEventInput[] {
   const bound: SubagentEventInput | undefined =
     input.boundSessionFile !== undefined
       ? {
-          type: "record-bound",
+          type: "subagent-bound",
           ts: input.startedAt,
           sessionFile: input.boundSessionFile,
           engine: "pi",
@@ -124,7 +124,7 @@ function buildSeedFrames(input: SeedTerminalRecordInput): SubagentEventInput[] {
       : undefined;
   if (input.idleTurn !== undefined) {
     const idleTurn: SubagentEventInput = {
-      type: "record-turn-ended",
+      type: "subagent-turn-ended",
       ts: input.idleTurn.ts ?? input.startedAt + 1000,
       // 回合结束累计回合数（[② 读侧换源] ——fold.turn 的回合结束推进帧）。
       turn: input.idleTurn.turn,
@@ -140,7 +140,7 @@ function buildSeedFrames(input: SeedTerminalRecordInput): SubagentEventInput[] {
       created,
       ...(bound !== undefined ? [bound] : []),
       {
-        type: "record-turn-started",
+        type: "subagent-turn-started",
         ts: input.startedAt,
         // 回合开始回合数 = 回合结束累计 - 1（startTurn 写「已收尾回合数」的生产行为对齐）。
         turn: Math.max(input.idleTurn.turn - 1, 0),
@@ -153,7 +153,7 @@ function buildSeedFrames(input: SeedTerminalRecordInput): SubagentEventInput[] {
     return [created, ...(bound !== undefined ? [bound] : [])];
   }
   const settled: SubagentEventInput = {
-    type: "record-settled",
+    type: "subagent-settled",
     ts: endedAt,
     stopReason,
     endedAt,

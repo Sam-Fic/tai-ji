@@ -314,11 +314,11 @@ describe("RL8 epoch>0（F1-13：补投键 id[:epoch] 与主路径同构 + 跨世
       const id = "sa-epoch-file";
       // 事件文件：头行 + created + round-idle（世代 0 段）+ reopened（epoch=2）+ 新回合 idle。
       const lines = [
-        JSON.stringify({ type: "record-events", id }),
-        JSON.stringify({ type: "record-created", seq: 1, ts: 1, id, agent: "a", task: "t", slug: "s", origin: "tool", mainSessionId: "r", depth: 0, mode: "chat", startedAt: 1 }),
-        JSON.stringify({ type: "record-turn-ended", seq: 2, ts: 2, turn: 1, turns: 1, totalTokens: 0 }),
-        JSON.stringify({ type: "record-reopened", seq: 3, ts: 3, reopenGeneration: 2, turn: 0 }),
-        JSON.stringify({ type: "record-turn-ended", seq: 4, ts: 4, turn: 1, turns: 1, totalTokens: 0 }),
+        JSON.stringify({ type: "subagent-events", id }),
+        JSON.stringify({ type: "subagent-created", seq: 1, ts: 1, id, agent: "a", task: "t", slug: "s", origin: "tool", mainSessionId: "r", depth: 0, mode: "chat", startedAt: 1 }),
+        JSON.stringify({ type: "subagent-turn-ended", seq: 2, ts: 2, turn: 1, turns: 1, totalTokens: 0 }),
+        JSON.stringify({ type: "subagent-reopened", seq: 3, ts: 3, reopenGeneration: 2, turn: 0 }),
+        JSON.stringify({ type: "subagent-turn-ended", seq: 4, ts: 4, turn: 1, turns: 1, totalTokens: 0 }),
       ];
       fs.writeFileSync(join(dir, `${id}.events`), `${lines.join("\n")}\n`, "utf-8");
 

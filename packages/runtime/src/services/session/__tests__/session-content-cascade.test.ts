@@ -55,7 +55,7 @@ import { getSessionStoreDir } from '@taiji/shared/paths'
 //   agent/                            # agentDir（pi 宿主树）
 //     sessions/<slug>/<name>.jsonl    # sessionsRoot 全池（主会话文件，布局不动）
 
-const SUBAGENT_SIDECAR_EXTS = ['.record-binding', '.agent.json', '.alive', '.state', '.cancelled', '.finalized'] as const
+const SUBAGENT_SIDECAR_EXTS = ['.binding', '.record-binding', '.agent.json', '.alive', '.state', '.cancelled', '.finalized'] as const
 
 // 测试内 fixture 形状载体，非契约接口——类型别名（interface 会被 oe-assert 单实现初筛误拦，
 // 同 terminal-lifecycle-cascade.test.ts 先例）。
@@ -120,7 +120,7 @@ function makePool(): Pool {
       const manifest = join(recordsDir, `${saId}.json`)
       const events = join(recordsDir, `${saId}.events`)
       writeFileSync(manifest, '{}', 'utf8')
-      writeFileSync(events, '{"type":"record-events"}\n', 'utf8')
+      writeFileSync(events, '{"type":"subagent-events"}\n', 'utf8')
       return { sessionFile, sidecars: [...sidecars], manifest, events }
     },
     seedTreeFile: (sid, relPath, content = 'x') => {
@@ -831,7 +831,7 @@ function seedPinnedFamily(sid: string, saId: string): { sessionFile: string; sid
   const manifest = join(recordsDir, `${saId}.json`)
   const events = join(recordsDir, `${saId}.events`)
   writeFileSync(manifest, '{}', 'utf8')
-  writeFileSync(events, '{"type":"record-events"}\n', 'utf8')
+  writeFileSync(events, '{"type":"subagent-events"}\n', 'utf8')
   return { sessionFile, sidecars: [...sidecars], manifest, events }
 }
 

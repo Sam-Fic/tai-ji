@@ -230,7 +230,7 @@ function collectR3FrameWriteViolations() {
   const writerContent = readFileSync(writer, "utf8");
   if (!writerContent.includes(FRAME_WRITE_SNIPPET)) {
     violations.push(
-      `R3 record-created 帧写点漂移：buildCreatedEventPayload 的条件落键形态不在场——\n` +
+      `R3 subagent-created 帧写点漂移：buildCreatedEventPayload 的条件落键形态不在场——\n` +
         `    期望片段：${FRAME_WRITE_SNIPPET}\n` +
         `    G1 = 组身份创建期一次写入；帧写入点漂移须更新本判据并确认仍单点。`,
     );
@@ -238,7 +238,7 @@ function collectR3FrameWriteViolations() {
   const frameWriteOccurrences = collectR3SecondWriterSuspects();
   if (frameWriteOccurrences.length > 0) {
     violations.push(
-      `R3 第二帧写点嫌疑（构造 record-created 帧且出现 groupId）：\n` +
+      `R3 第二帧写点嫌疑（构造 subagent-created 帧且出现 groupId）：\n` +
         frameWriteOccurrences.map((f) => `    - ${f}`).join("\n") +
         `\n  帧写入唯一合法宿主 = subagent-entry-write.ts 的 buildCreatedEventPayload。`,
     );
@@ -254,7 +254,7 @@ function collectR3SecondWriterSuspects() {
       const rel = relative(ROOT, file).replaceAll("\\", "/");
       if (rel === SELF || declarationFiles.has(rel)) continue;
       const content = readFileSync(file, "utf8");
-      if (content.includes("type: \"record-created\"") || content.includes("type: 'record-created'")) {
+      if (content.includes("type: \"subagent-created\"") || content.includes("type: 'subagent-created'")) {
         if (content.includes("groupId") && rel !== "packages/subagent-core/src/execution/persistence/subagent-entry-write.ts") {
           frameWriteOccurrences.push(rel);
         }

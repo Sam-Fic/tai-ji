@@ -23,7 +23,7 @@
 // - 坏行 = 跳过该行并计数（skippedLines），不炸读取、不卡游标——增量读不能
 //   沿用全量 scan 的「保守停在最近一致态」（停会永久卡住增量游标）。
 //
-// 层归属：本模块零领域依赖（不 import run-events / record-events）——行解析器
+// 层归属：本模块零领域依赖（不 import run-events / subagent-events）——行解析器
 // 经 parseLine 注入（record 域 = parseSubagentEventFileLine；run 域 =
 // parseWorkflowRunEventFileLine，runtime 侧单源）；头行判定经 isHeader 注入
 // （record 域 = isSubagentEventHeaderLine；命中静默跳过不计坏行，与

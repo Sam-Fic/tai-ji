@@ -54,7 +54,7 @@ import { runPendingReconcileSweepForService } from "./registry-reconcile/sweep-b
 // [§1.4 修复批顺手修] SubagentStream 未使用导入删除（HEAD 既有 lint error，本文件
 // 入暂存清单时 pre-commit 会拦）；StreamSink 仍被 streamSink getter 消费保留。
 import type { StreamSink } from "./assembly/stream-sink.ts";
-// [R4] state-marker（writeRecordBinding）已迁 run-orchestration；EngineSdkError/
+// [R4] state-marker（writeBinding）已迁 run-orchestration；EngineSdkError/
 // ResumeAnchor（引擎死亡分诊）已迁 run-orchestration。
 import type { SubagentClosedReason } from "./domain/subagent-types.ts";
 import type { SubagentState, ModelOverride } from "./domain/subagent-model.ts";

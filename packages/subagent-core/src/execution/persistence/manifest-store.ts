@@ -76,7 +76,7 @@ export interface SubagentManifest {
   parentRunId?: string;
   stepIndex?: number;
   /**
-   * [subagent-domain-redesign M1] 组身份派生索引（record-created 帧的物化；可丢可重建
+   * [subagent-domain-redesign M1] 组身份派生索引（subagent-created 帧的物化；可丢可重建
    * ——重建 = rebuildIndexes 经 derivedManifestRecord/recordToSubagent 投影链自动带上，
    * `eventsStamp` 水位机制不动）。undefined = 不成组（旧 manifest 零迁移，读侧检查归一）。
    */
@@ -85,7 +85,7 @@ export interface SubagentManifest {
    * [subagent-model-switch §6.2 / 顺带发现 4] 用户覆盖记录快照（与
    * SubagentView.modelOverride 同形）。markModelOverride 写点同步刷新派生 manifest
    * ——磁盘快照在该写点不再停留在陈旧值（快照语义 = 各意图写点的物化派生视图，权威 =
-   * record-model-override 事件帧）。读侧检查同 engineHandle（未知 JSON 不裸收）。
+   * subagent-model-override 事件帧）。读侧检查同 engineHandle（未知 JSON 不裸收）。
    */
   modelOverride?: { ref: { provider: string; modelId: string }; thinkingLevel?: string; setAt: number };
   /**
@@ -97,7 +97,7 @@ export interface SubagentManifest {
    */
   closedReason?: SubagentClosedReason;
   /**
-   * [W4 收敛] v2 收编 record 的被动终局停因（record-settled 帧 stopReason 同名同值
+   * [W4 收敛] v2 收编 record 的被动终局停因（subagent-settled 帧 stopReason 同名同值
    * ——interrupted-by-restart 族）。唯一写入方 = 收编动作链（adoptInterruptedRecord →
    * buildAdoptedManifestProjection；历史「record 侧失联清点」写点已随清点链退役，
    * 停因写入并入收编单点）；回合结束/终态原语派生视图不写——本字段是 sweep 判据
@@ -404,16 +404,16 @@ export class ManifestStore {
 }
 
 // ============================================================
-// [W1 / D2 决策 9] record-bound 物化写侧（record 域）
+// [W1 / D2 决策 9] subagent-bound 物化写侧（record 域）
 // ============================================================
 
 /**
- * record-bound 时物化一次 running manifest（spawn 回填点，引擎身份已知）。
+ * subagent-bound 时物化一次 running manifest（spawn 回填点，引擎身份已知）。
  *
  * 为什么需要：运行中 zcode record 的 sa-id 读取锚定（session-reader 第一层
  * zcode manifest 定点直读需要 engine + sessionRef 双键）在 v1 时代完全依赖过程
  * entry 快照（回合结束 reportSessionTransition 携带 engineHandle）——W1 停写过程
- * entry 后该窗口无锚。修复 = record-bound（spawn 回填）物化一次 status=running
+ * entry 后该窗口无锚。修复 = subagent-bound（spawn 回填）物化一次 status=running
  * 的 manifest，zcode 运行窗口锚定经既有第一层直读命中（零新增介质、「两条条目」
  * 口径保持——manifest 是物化派生视图不是条目）。
  *

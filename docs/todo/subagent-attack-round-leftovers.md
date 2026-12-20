@@ -24,7 +24,7 @@
 
 ### A4 markReopened 不发射组边沿
 
-- 锚点：`packages/subagent-core/src/execution/persistence/subagent-store.ts:682` `emitMemberEdge` 调用面 = register / archived / round-started / round-idle / settled / settled-out 六种；reopen（`subagent-store-terminal.ts` markReopenedImpl，record-reopened 帧写点）不发边沿。
+- 锚点：`packages/subagent-core/src/execution/persistence/subagent-store.ts:682` `emitMemberEdge` 调用面 = register / archived / round-started / round-idle / settled / settled-out 六种；reopen（`subagent-store-terminal.ts` markReopenedImpl，subagent-reopened 帧写点）不发边沿。
 - 风险：组内成员 reopen 后组对账只靠 session_start 兜底边沿，实时面少一次 upsert 触发（due 判定延迟到下一边沿）。
 - 处置方向：边沿枚举加 "reopened" 并接 group-tracker upsert 消费，或裁决 reopen 归 register 族语义（复用现有边沿）。
 

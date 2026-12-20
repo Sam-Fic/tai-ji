@@ -422,15 +422,15 @@ describe('refreshRecordEntries：拉取与发布', () => {
     // record 域 journal 事件报告先到——修复前返回 false（写侧折叠，事件要等下次
     // ensureProjection 触发点才冷读收敛，托盘「进行中」轮内全程停留旧态）。
     const dir = mkdtempSync(join(tmpdir(), 'session-records-early-report-'))
-    // 记录事件文件：record-created（round-started 前置身份帧）+ round-started（running 态事实）
+    // 记录事件文件：subagent-created（round-started 前置身份帧）+ round-started（running 态事实）
     // 目录锚 = getSubagentRecordsDir(sessionId)（session 存储树根会话分区——与生产
     // 同源；分区键即会话 id s1）
     const recordsDir = getSubagentRecordsDir('s1', dir)
     mkdirSync(recordsDir, { recursive: true })
     const eventsPath = join(recordsDir, 'sa-early.events')
-    const created = { type: 'record-events', id: 'sa-early', ver: 1 }
-    const createdFrame = { type: 'record-created', seq: 1, ts: 1000, id: 'sa-early', agent: 'worker', task: 't', slug: 's', origin: 'tool', mainSessionId: 's1', depth: 0, mode: 'background', startedAt: 1000 }
-    const turnStarted = { type: 'record-turn-started', seq: 2, ts: 1100, id: 'sa-early', turn: 1 }
+    const created = { type: 'subagent-events', id: 'sa-early', ver: 1 }
+    const createdFrame = { type: 'subagent-created', seq: 1, ts: 1000, id: 'sa-early', agent: 'worker', task: 't', slug: 's', origin: 'tool', mainSessionId: 's1', depth: 0, mode: 'background', startedAt: 1000 }
+    const turnStarted = { type: 'subagent-turn-started', seq: 2, ts: 1100, id: 'sa-early', turn: 1 }
     writeFileSync(eventsPath, [created, createdFrame, turnStarted].map((l) => JSON.stringify(l)).join('\n') + '\n')
     try {
       piAgentDirRef.dir = dir
@@ -503,14 +503,14 @@ describe('refreshRecordEntries：拉取与发布', () => {
     const recordsDir = getSubagentRecordsDir('s1', dir)
     mkdirSync(recordsDir, { recursive: true })
     const eventsPath = join(recordsDir, 'sa-lr.events')
-    const header = { type: 'record-events', id: 'sa-lr' }
-    const created = { type: 'record-created', seq: 1, ts: 1000, id: 'sa-lr', agent: 'worker', task: 't', slug: 's', origin: 'tool', mainSessionId: 's1', depth: 0, mode: 'background', startedAt: 1000 }
+    const header = { type: 'subagent-events', id: 'sa-lr' }
+    const created = { type: 'subagent-created', seq: 1, ts: 1000, id: 'sa-lr', agent: 'worker', task: 't', slug: 's', origin: 'tool', mainSessionId: 's1', depth: 0, mode: 'background', startedAt: 1000 }
     // 两轮收条事实字段刻意同值（stopReason/turns/totalTokens/resultSummary）——
     // 第二轮仅多 promptDisposition（lastTurn 的键）。
-    const roundIdle1 = { type: 'record-turn-ended', seq: 2, ts: 2000, turn: 1, stopReason: 'stop', turns: 2, totalTokens: 500, resultSummary: 'round reply' }
-    const reopened = { type: 'record-reopened', seq: 3, ts: 3000, reopenGeneration: 2, turn: 0 }
-    const turnStarted = { type: 'record-turn-started', seq: 4, ts: 3100, turn: 2, reopenGeneration: 2 }
-    const roundIdle2 = { type: 'record-turn-ended', seq: 5, ts: 4000, turn: 2, stopReason: 'stop', turns: 2, totalTokens: 500, resultSummary: 'round reply', promptDisposition: 'queued' }
+    const roundIdle1 = { type: 'subagent-turn-ended', seq: 2, ts: 2000, turn: 1, stopReason: 'stop', turns: 2, totalTokens: 500, resultSummary: 'round reply' }
+    const reopened = { type: 'subagent-reopened', seq: 3, ts: 3000, reopenGeneration: 2, turn: 0 }
+    const turnStarted = { type: 'subagent-turn-started', seq: 4, ts: 3100, turn: 2, reopenGeneration: 2 }
+    const roundIdle2 = { type: 'subagent-turn-ended', seq: 5, ts: 4000, turn: 2, stopReason: 'stop', turns: 2, totalTokens: 500, resultSummary: 'round reply', promptDisposition: 'queued' }
     writeFileSync(eventsPath, [header, created, roundIdle1].map((l) => JSON.stringify(l)).join('\n') + '\n')
     interface WireMember {
       subagentId: string
@@ -1898,15 +1898,15 @@ describe('[W1] 读侧换源：磁盘 entry-only 派生视图 / v2 读派生视�
     try {
       // A 树：sa-mine（归属 A）
       writeFileSync(join(worldA.recordsDir, 'sa-mine.events'), [
-        JSON.stringify({ type: 'record-events', id: 'sa-mine' }),
-        JSON.stringify({ type: 'record-created', seq: 1, ts: 1000, id: 'sa-mine', agent: 'worker', task: 'mine', slug: 'm', origin: 'tool', mainSessionId: 's1', depth: 0, mode: 'bg', startedAt: 1000 }),
+        JSON.stringify({ type: 'subagent-events', id: 'sa-mine' }),
+        JSON.stringify({ type: 'subagent-created', seq: 1, ts: 1000, id: 'sa-mine', agent: 'worker', task: 'mine', slug: 'm', origin: 'tool', mainSessionId: 's1', depth: 0, mode: 'bg', startedAt: 1000 }),
       ].join('\n') + '\n')
       // B 树：sa-other（归属 B，与 A 同 cwd——旧布局共享目录场景的对照）
       const recordsDirB = getSubagentRecordsDir('s2', worldA.worldDir)
       mkdirSync(recordsDirB, { recursive: true })
       writeFileSync(join(recordsDirB, 'sa-other.events'), [
-        JSON.stringify({ type: 'record-events', id: 'sa-other' }),
-        JSON.stringify({ type: 'record-created', seq: 1, ts: 1000, id: 'sa-other', agent: 'worker', task: 'other', slug: 'o', origin: 'tool', mainSessionId: 's2', depth: 0, mode: 'bg', startedAt: 1000 }),
+        JSON.stringify({ type: 'subagent-events', id: 'sa-other' }),
+        JSON.stringify({ type: 'subagent-created', seq: 1, ts: 1000, id: 'sa-other', agent: 'worker', task: 'other', slug: 'o', origin: 'tool', mainSessionId: 's2', depth: 0, mode: 'bg', startedAt: 1000 }),
       ].join('\n') + '\n')
       writeFileSync(worldA.sessionFile, JSON.stringify({ type: 'session', id: 's1', cwd }) + '\n')
 
@@ -1929,8 +1929,8 @@ describe('[W1] 读侧换源：磁盘 entry-only 派生视图 / v2 读派生视�
     try {
       // 事件源：created（无 settled）→ running；条目：settled(interrupted) → 事件源胜出显示 running
       writeFileSync(join(world.recordsDir, 'sa-1.events'), [
-        JSON.stringify({ type: 'record-events', id: 'sa-1' }),
-        JSON.stringify({ type: 'record-created', seq: 1, ts: 1000, id: 'sa-1', agent: 'worker', task: 'Do work', slug: 'work', origin: 'workflow', parentRunId: WF2_RUN_ID, stepIndex: 0, mainSessionId: 's1', depth: 0, mode: 'bg', startedAt: 1000 }),
+        JSON.stringify({ type: 'subagent-events', id: 'sa-1' }),
+        JSON.stringify({ type: 'subagent-created', seq: 1, ts: 1000, id: 'sa-1', agent: 'worker', task: 'Do work', slug: 'work', origin: 'workflow', parentRunId: WF2_RUN_ID, stepIndex: 0, mainSessionId: 's1', depth: 0, mode: 'bg', startedAt: 1000 }),
       ].join('\n') + '\n')
       writeFileSync(world.sessionFile, [
         JSON.stringify({ type: 'session', id: 's1', cwd }),
@@ -1974,8 +1974,8 @@ describe('[W1] 读侧换源：磁盘 entry-only 派生视图 / v2 读派生视�
     piAgentDirRef.dir = world.worldDir
     try {
       writeFileSync(join(world.recordsDir, 'sa-1.events'), [
-        JSON.stringify({ type: 'record-events', id: 'sa-1' }),
-        JSON.stringify({ type: 'record-created', seq: 1, ts: 1000, id: 'sa-1', agent: 'worker', task: 'Do work', slug: 'work', origin: 'workflow', parentRunId: WF2_RUN_ID, stepIndex: 0, mainSessionId: 's1', depth: 0, mode: 'bg', startedAt: 1000 }),
+        JSON.stringify({ type: 'subagent-events', id: 'sa-1' }),
+        JSON.stringify({ type: 'subagent-created', seq: 1, ts: 1000, id: 'sa-1', agent: 'worker', task: 'Do work', slug: 'work', origin: 'workflow', parentRunId: WF2_RUN_ID, stepIndex: 0, mainSessionId: 's1', depth: 0, mode: 'bg', startedAt: 1000 }),
       ].join('\n') + '\n')
       writeFileSync(world.sessionFile, [
         JSON.stringify(subagentRegisteredV2('sa-1', WF2_RUN_ID)),
@@ -1997,10 +1997,10 @@ describe('[W1] 读侧换源：磁盘 entry-only 派生视图 / v2 读派生视�
       expect(subFrames).toHaveLength(1)
       expect((subFrames[0]![1] as { payload: { subagents: Array<{ status: string }> } }).payload.subagents[0]!.status).toBe('running')
 
-      // 事件文件追加 record-settled（completed）→ journal 推送报告喂入 → 派生视图变更 publish
+      // 事件文件追加 subagent-settled（completed）→ journal 推送报告喂入 → 派生视图变更 publish
       //（[event-push-channel] 实时路径 = 推送，写侧落盘提交点推报告经生产路由到达派生视图）
       publish.mockClear()
-      const settled = { type: 'record-settled', seq: 2, ts: 3000, stopReason: 'completed', endedAt: 3000, turns: 2, totalTokens: 500 }
+      const settled = { type: 'subagent-settled', seq: 2, ts: 3000, stopReason: 'completed', endedAt: 3000, turns: 2, totalTokens: 500 }
       writeFileSync(join(world.recordsDir, 'sa-1.events'), [
         JSON.stringify(settled),
       ].join('\n') + '\n', { flag: 'a' })
@@ -2038,9 +2038,9 @@ describe('[W1] 读侧换源：磁盘 entry-only 派生视图 / v2 读派生视�
     try {
       // 事件源：created + settled(completed) 已落盘；会话文件仅注册条目（终态条目缺席）
       writeFileSync(join(world.recordsDir, 'sa-1.events'), [
-        JSON.stringify({ type: 'record-events', id: 'sa-1' }),
-        JSON.stringify({ type: 'record-created', seq: 1, ts: 1000, id: 'sa-1', agent: 'worker', task: 'Do work', slug: 'work', origin: 'workflow', parentRunId: 'wf-1', stepIndex: 0, mainSessionId: 's1', depth: 0, mode: 'background', startedAt: 1000 }),
-        JSON.stringify({ type: 'record-settled', seq: 2, ts: 3000, stopReason: 'completed', endedAt: 3000, turns: 2, totalTokens: 500 }),
+        JSON.stringify({ type: 'subagent-events', id: 'sa-1' }),
+        JSON.stringify({ type: 'subagent-created', seq: 1, ts: 1000, id: 'sa-1', agent: 'worker', task: 'Do work', slug: 'work', origin: 'workflow', parentRunId: 'wf-1', stepIndex: 0, mainSessionId: 's1', depth: 0, mode: 'background', startedAt: 1000 }),
+        JSON.stringify({ type: 'subagent-settled', seq: 2, ts: 3000, stopReason: 'completed', endedAt: 3000, turns: 2, totalTokens: 500 }),
       ].join('\n') + '\n')
       writeFileSync(world.sessionFile, `${JSON.stringify(subagentRegisteredV2('sa-1'))}\n`)
       // 混沌注入：get_entries 恒空（entry 源两代都不产出）——派生视图只能来自 事件源
@@ -2174,17 +2174,17 @@ describe('查询真理通道：未激活会话投影 size/游标续读核对（F
   it('只动事件目录不动主文件 → 事件域 readdir 逐文件 size/游标核对捕获（RL2 补建项，目录级单 stat 检不出的形态）', async () => {
     const { world, records } = makeUnactivatedWorld()
     try {
-      // 事件源：record-created 已落盘（running）；会话文件仅注册条目
+      // 事件源：subagent-created 已落盘（running）；会话文件仅注册条目
       writeFileSync(join(world.recordsDir, 'sa-1.events'), [
-        JSON.stringify({ type: 'record-events', id: 'sa-1' }),
-        JSON.stringify({ type: 'record-created', seq: 1, ts: 1000, id: 'sa-1', agent: 'worker', task: 'Do work', slug: 'work', origin: 'workflow', parentRunId: 'wf-1', stepIndex: 0, mainSessionId: 's1', depth: 0, mode: 'bg', startedAt: 1000 }),
+        JSON.stringify({ type: 'subagent-events', id: 'sa-1' }),
+        JSON.stringify({ type: 'subagent-created', seq: 1, ts: 1000, id: 'sa-1', agent: 'worker', task: 'Do work', slug: 'work', origin: 'workflow', parentRunId: 'wf-1', stepIndex: 0, mainSessionId: 's1', depth: 0, mode: 'bg', startedAt: 1000 }),
       ].join('\n') + '\n')
       const first = await records.getSubagents('s1')
       expect(first.records[0]).toMatchObject({ subagentId: 'sa-1', status: 'running' })
 
-      // 另一写者只向事件文件追加 record-settled 行（主文件字节不动）
+      // 另一写者只向事件文件追加 subagent-settled 行（主文件字节不动）
       appendFileSync(join(world.recordsDir, 'sa-1.events'),
-        JSON.stringify({ type: 'record-settled', seq: 2, ts: 3000, stopReason: 'completed', endedAt: 3000, turns: 2, totalTokens: 500 }) + '\n')
+        JSON.stringify({ type: 'subagent-settled', seq: 2, ts: 3000, stopReason: 'completed', endedAt: 3000, turns: 2, totalTokens: 500 }) + '\n')
 
       // 次查询：主文件零重算 + 事件域独立核对续读到新事实（事件源胜出仲裁）
       const second = await records.getSubagents('s1')
@@ -2266,9 +2266,9 @@ describe('查询真理通道：未激活会话投影 size/游标续读核对（F
       // 主文件补终态条目（删档 fixture 语义：主文件注册与终态条目在册、事件文件缺席）
       appendSessionFile([subagentSettledV2('sa-1')])
       writeFileSync(join(world.recordsDir, 'sa-1.events'), [
-        JSON.stringify({ type: 'record-events', id: 'sa-1' }),
-        JSON.stringify({ type: 'record-created', seq: 1, ts: 1000, id: 'sa-1', agent: 'worker', task: 'Do work', slug: 'work', origin: 'workflow', parentRunId: 'wf-1', stepIndex: 0, mainSessionId: 's1', depth: 0, mode: 'bg', startedAt: 1000 }),
-        JSON.stringify({ type: 'record-settled', seq: 2, ts: 3000, stopReason: 'completed', endedAt: 3000, turns: 2, totalTokens: 500 }),
+        JSON.stringify({ type: 'subagent-events', id: 'sa-1' }),
+        JSON.stringify({ type: 'subagent-created', seq: 1, ts: 1000, id: 'sa-1', agent: 'worker', task: 'Do work', slug: 'work', origin: 'workflow', parentRunId: 'wf-1', stepIndex: 0, mainSessionId: 's1', depth: 0, mode: 'bg', startedAt: 1000 }),
+        JSON.stringify({ type: 'subagent-settled', seq: 2, ts: 3000, stopReason: 'completed', endedAt: 3000, turns: 2, totalTokens: 500 }),
       ].join('\n') + '\n')
       // 首查询：fold 值胜出（stopReason completed）
       const first = await records.getSubagents('s1')

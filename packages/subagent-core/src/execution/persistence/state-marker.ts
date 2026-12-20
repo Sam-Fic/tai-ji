@@ -1,17 +1,23 @@
 // src/execution/persistence/state-marker.ts
 //
-// record 绑定 sidecar（`.record-binding`）单一入口 + 落定词汇类型。
+// subagent 绑定 sidecar（`.binding`）单一入口 + 落定词汇类型。
+//
+// [Batch D 改名] sidecar 扩展名 `.record-binding` → `.binding`：写侧只写新名；
+// 读侧（readBinding）新名缺失时回落读旧名 `.record-binding`（一代旧文件兼容读，
+// 不迁移不改写旧文件）；删除级联名单（runtime session-content-cascade 的
+// SUBAGENT_SESSION_SIDECAR_EXTS）新旧两名并收（旧名遗留文件随会话删除仍要清）。
 //
 // [身份换源第二步] 读侧现状：身份域与统计域的读源 = 事件流折叠（subagent-store.scanFile
 // 的 identityFromFoldByFile / receiptStatisticsFromFold / hydrateResumeBaseline）——
-// 本文件的 readRecordBinding 只剩写侧 merge-or-create 消费（subagent-store-terminal 的
-// persistSettleSnapshot / updateRecordBinding）；binding 写点（spawn 回填 / settle 快照
+// 本文件的 readBinding 只剩写侧 merge-or-create 消费（subagent-store-terminal 的
+// persistSettleSnapshot / updateBinding）；binding 写点（spawn 回填 / settle 快照
 // / reopen）仍在，写点退场是后续批次。`.state`/`.finalized`/`.cancelled` 落定 sidecar
 // 全族已退场（③）——落定由 `record-settled` / `record-turn-ended` 事件帧承载，
 // BindingMarker 只剩内存落定词汇（折叠派生视图 stateMarkerFromFold 的产物形态）。
 //
-// 清理：`.record-binding` 随子代理会话文件族归删主会话级联删除（runtime
-// session-content-cascade 的 sidecar 名单含本扩展名；外部删除主文件场景接受残留，
+// 清理：`.binding` 随子代理会话文件族归删主会话级联删除（runtime
+// session-content-cascade 的 sidecar 名单新旧两名并收——旧名 `.record-binding`
+// 遗留文件同样随会话删除回收；外部删除主文件场景接受残留，
 // 2026-10-12 裁决——无孤儿 TTL 清理通道）。
 
 
@@ -24,8 +30,11 @@ import type { SubagentAbandonedTurnDiskMark } from "./subagent-events.ts";
 
 const logger = getLogger("subagents");
 
-/** record 绑定 sidecar 扩展名（UF-1：宿主侧 id→file 映射载体；GC 清理名单与此同源语义）。 */
-export const RECORD_BINDING_SIDECAR_EXT = ".record-binding";
+/** subagent 绑定 sidecar 扩展名（UF-1：宿主侧 id→file 映射载体；GC 清理名单与此同源语义）。 */
+export const BINDING_SIDECAR_EXT = ".binding";
+
+/** 旧 sidecar 扩展名（[Batch D] 改名前落盘；读侧回落识别，写侧不再产出）。 */
+const LEGACY_BINDING_SIDECAR_EXT = ".record-binding";
 
 // ============================================================
 // 类型
@@ -168,12 +177,12 @@ export function zcodeAnchorBasePath(ref: { sessionId: string; dbPath: string }):
  * 写失败必须拒绝重开，见 subagent-store-terminal.markReopenedImpl）。
  *
  * @param sessionFile 锚基底路径：pi = 子 session.jsonl 绝对路径（绑定目标 =
- *        `<sessionFile>.record-binding`）；zcode = {@link zcodeAnchorBasePath} 派生基底
+ *        `<sessionFile>.binding`）；zcode = {@link zcodeAnchorBasePath} 派生基底
  *        （U7 settle 快照收编——扩展名拼接同构，读写两侧共用本函数）。
  * @returns true = 已落盘；false = 写失败（错误已 warn 留痕，处置归调用方）。
  */
-export function writeRecordBinding(sessionFile: string, binding: RecordBinding): boolean {
-  const target = `${sessionFile}${RECORD_BINDING_SIDECAR_EXT}`;
+export function writeBinding(sessionFile: string, binding: RecordBinding): boolean {
+  const target = `${sessionFile}${BINDING_SIDECAR_EXT}`;
   // tmp 名带 pid：多进程共享 sessionsDir 时互不覆盖；wx 独占创建防同进程残留碰撞。
   const tmp = `${target}.${process.pid}.tmp`;
   try {
@@ -221,23 +230,40 @@ function isAbandonedTurnMarkShape(v: unknown): v is SubagentAbandonedTurnDiskMar
 }
 
 /**
- * 读 record 绑定 sidecar。
+ * 读 subagent 绑定 sidecar。
  *
- * 返回 undefined：文件缺失 / JSON 损坏 / 版本不识别 / 关键身份域缺失或类型非法
+ * 读序：优先读新名 `.binding`；新名缺失（ENOENT）时回落读旧名 `.record-binding`
+ *（[Batch D] 改名前存量文件兼容读，一代——不迁移不改写旧文件）。新名在场但读取
+ * 失败（非 ENOENT）/解析失败时不回落旧名（损坏即无绑定，不静默换源）。
+ *
+ * 返回 undefined：文件缺失（新旓名都不在）/ JSON 损坏 / 版本不识别 / 关键身份域缺失或类型非法
  * （subagentId/agent/task/startedAt 是重建 light record 的最低要求，残缺载荷
  * 拒绝重建——与 rebuildEntryRecord 的损坏 entry 跳过语义同向，不把损坏残留误判成
  * 可恢复身份）。可选域（mainSessionId/parentSubagentId/turn/thinkingLevel）类型非法
  * 时归一 undefined，不影响整体判读。
  *
  * @param sessionFile 锚基底路径（pi = 子 session.jsonl；zcode = zcodeAnchorBasePath
- *        派生基底，见 writeRecordBinding 注释——读写同构）。
+ *        派生基底，见 writeBinding 注释——读写同构）。
  */
-export function readRecordBinding(sessionFile: string): RecordBinding | undefined {
+export function readBinding(sessionFile: string): RecordBinding | undefined {
   let raw: string;
   try {
-    raw = fs.readFileSync(`${sessionFile}${RECORD_BINDING_SIDECAR_EXT}`, "utf-8");
-  } catch {
-    return undefined; // sidecar 不存在（正常——未回填 sessionFile 的 record 无绑定）
+    raw = fs.readFileSync(`${sessionFile}${BINDING_SIDECAR_EXT}`, "utf-8");
+  } catch (err) {
+    // 新名缺失（兼容窗常态）→ 回落旧名；旧名也缺 = 真「无绑定」（正常——未回填
+    // sessionFile 的 record 无绑定）。非 ENOENT 错误（权限/目录形态等）回落也失败
+    // 时同判无绑定不抛（与既有 catch-all 语义一致），但 warn 留痕（排查信号）。
+    const newErrCode = (err as NodeJS.ErrnoException | undefined)?.code;
+    try {
+      raw = fs.readFileSync(`${sessionFile}${LEGACY_BINDING_SIDECAR_EXT}`, "utf-8");
+    } catch {
+      if (newErrCode !== undefined && newErrCode !== "ENOENT") {
+        logger.warn("[subagents] binding sidecar read failed (non-ENOENT; legacy fallback also unread)", {
+          detail: { sessionFile, code: newErrCode },
+        });
+      }
+      return undefined;
+    }
   }
   let parsed: Partial<RecordBinding>;
   try {
@@ -301,7 +327,7 @@ function normalizeLegacyBindingKeys(raw: Record<string, unknown>): Record<string
 
 /**
  * 身份必填域检查 + 映射（subagentId/agent/task/startedAt 是重建 light record 的最低
- * 要求，残缺载荷拒绝重建）。检查表达式自 readRecordBinding 原样搬移：短路
+ * 要求，残缺载荷拒绝重建）。检查表达式自 readBinding 原样搬移：短路
  * 求值顺序与判读结果逐字节等价（C-data-20 解析权威）；校验通过后在本函数内完成
  * 必填域收窄映射（抽成纯布尔检查会丢失调用方的 TS 属性收窄）。
  * [Batch B-4] mode 必填域随 ExecutionMode 字段删除退出（存量 binding 的 mode 键
@@ -330,7 +356,7 @@ function projectValidatedIdentityFields(
 
 /**
  * 可选域类型检查归一（非法/缺省 → 各自缺省值，不影响整体判读）。检查表达式自
- * readRecordBinding 原样搬移，逐字段等价。[metrics-gate cyclo 偿还] 逐字段三元检查
+ * readBinding 原样搬移，逐字段等价。[metrics-gate cyclo 偿还] 逐字段三元检查
  * （原单函数 cyclomatic 18）归一为下方同类检查 helper（表驱动降）——每字段仍是一元
  * 表达式，判读结果与求值顺序逐字节等价（行为保持：纯提取，无判据变化）。
  */
@@ -371,7 +397,7 @@ function normalizeOptionalBindingFields(
     origin: originOrUndefined(parsed.origin),
     parentRunId: strOrUndefined(parsed.parentRunId),
     // [W0 / D1] 步骤索引：number 检查（非法/缺省 → undefined = 不派生，存量 binding
-    // 零迁移）；normalize 白名单含本键是 updateRecordBinding read-modify-write
+    // 零迁移）；normalize 白名单含本键是 updateBinding read-modify-write
     // round-trip 不丢字段的结构性保证（读出保留 → spread 合并 → 重写带回）。
     stepIndex: numOrUndefined(parsed.stepIndex),
     // 终态 usage 快照三字段（H2 A3）：number 检查（非法/缺省 → undefined = 不派生）。
@@ -439,13 +465,15 @@ function abandonedTurnOrUndefined(
 }
 
 /**
- * merge 更新 record 绑定 sidecar（[H2 A3] 终态写点专用）：读现有 binding → 合并
- * patch → 原子重写。现有 binding 缺失/损坏时**跳过不造新**（updateRecordBinding 不
+ * merge 更新 subagent 绑定 sidecar（[H2 A3] 终态写点专用）：读现有 binding → 合并
+ * patch → 原子重写。现有 binding 缺失/损坏时**跳过不造新**（updateBinding 不
  * 承担身份创建职责——binding 缺失 = 回填点也未跑过的异常窗口，用部分字段造 binding
- * 会产出残缺身份；writeRecordBinding 才是创建入口）。best-effort 语义同写侧。
+ * 会产出残缺身份；writeBinding 才是创建入口）。读侧经 readBinding 新旧名回落，
+ * 重写恒落新名（旧名文件经 merge 后以新名重建，旧文件残留由删除级联名单收）。
+ * best-effort 语义同写侧。
  */
-export function updateRecordBinding(sessionFile: string, patch: Partial<RecordBinding>): void {
-  const existing = readRecordBinding(sessionFile);
+export function updateBinding(sessionFile: string, patch: Partial<RecordBinding>): void {
+  const existing = readBinding(sessionFile);
   if (existing === undefined) return;
-  writeRecordBinding(sessionFile, { ...existing, ...patch });
+  writeBinding(sessionFile, { ...existing, ...patch });
 }

@@ -663,7 +663,7 @@ function makeQuery(_scanResult: Array<{ id: string; cwd?: string; filePath?: str
 
 /** 事件文件首行头行（与 core toSubagentEventHeader 落盘形态同构；该符号未出 barrel，此处字面同形）。 */
 function recordEventsHeaderLine(subagentId: string): string {
-  return JSON.stringify({ type: 'record-events', id: subagentId })
+  return JSON.stringify({ type: 'subagent-events', id: subagentId })
 }
 
 
@@ -679,7 +679,7 @@ function writeSubagentEventsFile(recordsDir: string, subagentId: string, events:
 
 function overrideEvent(seq: number, provider: string, modelId: string, thinkingLevel?: string): Record<string, unknown> {
   return {
-    type: 'record-model-override',
+    type: 'subagent-model-override',
     seq,
     ts: 1000 + seq,
     ref: { provider, modelId },
@@ -716,7 +716,7 @@ describe('getRecordOverride — chat 域记录覆盖查询', () => {
     const cwd = '/w/proj'
     const recordsDir = getSubagentRecordsDir('main-1', tmpDir)
     writeSubagentEventsFile(recordsDir, 'sa-1', [
-      { type: 'record-created', seq: 1, ts: 1, id: 'sa-1', agent: 'w', task: 't', slug: 'w', origin: 'tool', mainSessionId: 'main-1', depth: 0, mode: 'background', startedAt: 1 },
+      { type: 'subagent-created', seq: 1, ts: 1, id: 'sa-1', agent: 'w', task: 't', slug: 'w', origin: 'tool', mainSessionId: 'main-1', depth: 0, mode: 'background', startedAt: 1 },
       overrideEvent(2, 'p-new', 'm-new', 'high'),
     ])
     const query = makeQuery([{ id: 'main-1', cwd }])
@@ -739,7 +739,7 @@ describe('getRecordOverride — chat 域记录覆盖查询', () => {
     const cwd = '/w/proj'
     const recordsDir = getSubagentRecordsDir('main-1', tmpDir)
     writeSubagentEventsFile(recordsDir, 'sa-1', [
-      { type: 'record-created', seq: 1, ts: 1, id: 'sa-1', agent: 'w', task: 't', slug: 'w', origin: 'tool', mainSessionId: 'main-1', depth: 0, mode: 'background', startedAt: 1 },
+      { type: 'subagent-created', seq: 1, ts: 1, id: 'sa-1', agent: 'w', task: 't', slug: 'w', origin: 'tool', mainSessionId: 'main-1', depth: 0, mode: 'background', startedAt: 1 },
     ])
     const query = makeQuery([{ id: 'main-1', cwd }])
     expect(query.getRecordOverride('main-1', 'sa-1')).toBeUndefined()
@@ -763,7 +763,7 @@ describe('getRecordOverride — chat 域记录覆盖查询', () => {
     const lines = [
       recordEventsHeaderLine('sa-1'),
       JSON.stringify(overrideEvent(1, 'p-ok', 'm-ok')),
-      '{"type":"record-model-override","seq":2,"ts":10', // 半写行（无尾随换行）
+      '{"type":"subagent-model-override","seq":2,"ts":10', // 半写行（无尾随换行）
     ]
     writeFileSync(filePath, lines.join('\n'))
     const query = makeQuery([{ id: 'main-1', cwd }])

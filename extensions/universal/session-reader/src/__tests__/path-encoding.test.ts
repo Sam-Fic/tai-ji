@@ -102,7 +102,6 @@ function memberRecord(overrides: Partial<SubagentView> & { id: string }): Subage
     task: 'cross-package task',
     slug: 'cross',
     status: 'running',
-    mode: 'background',
     startedAt: 1000,
     mainSessionId: ROOT_SESSION,
     parentSubagentId: undefined,
@@ -315,7 +314,7 @@ describe('跨包集成：subagent-core 重建 manifest → session-reader result
     expect(manifest).toMatchObject({
       id: 'sa-cross-1',
       mainSessionId: ROOT_SESSION,
-      agentName: '/agents/worker.md',
+      agent: '/agents/worker.md',
       status: 'running',
       sessionFile: childFiles.get('sa-cross-1'),
     })
@@ -374,7 +373,7 @@ describe("rebuild-manifest-dual-write", () => {
     return {
       id: m.id,
       mainSessionId: m.mainSessionId,
-      agentName: m.agentName,
+      agent: m.agent,
       task: m.task,
       slug: m.slug,
       model: m.model,
@@ -445,9 +444,9 @@ describe("rebuild-manifest-dual-write", () => {
       const record = createSubagentState('sa-dw', {
         agent: 'worker',
         model: 'prov/m1',
-        mode: 'background',
-        // [B5 泛词消歧] 派发 prompt 字段 = taskPrompt（持久化键 `task` 的写点映射位）
-        taskPrompt: 'dual write task',
+        // [Batch B 改名] 派发 prompt 字段统一 task（原 taskPrompt 已并入；mode/ExecutionMode
+        // 字段已删除——createSubagentState 身份域不再收 mode）
+        task: 'dual write task',
         slug: 'dual',
         startedAt: 1000,
         mainSessionId: ROOT_SESSION,
@@ -489,7 +488,7 @@ describe("rebuild-manifest-dual-write", () => {
       const after = (await listRecordManifests(agentDir)).find((m) => m.id === 'sa-dw')
       expect(after).toBeDefined()
       // 字段集保真（身份/富字段逐字段一致）；仅 legacy status 按 ③ 后重建语义如实
-      // 派生 running（终态权威 = 事件流 record-settled 帧，磁盘重建无 closedReason 载体）。
+      // 派生 running（终态权威 = 事件流 subagent-settled 帧，磁盘重建无 closedReason 载体）。
       expect(identityView(after!)).toEqual({ ...viewBefore, status: 'running' })
 
       const rawAfter = JSON.parse(fs.readFileSync(path.join(recordsDir, 'sa-dw.json'), 'utf-8')) as Record<string, unknown>
@@ -511,7 +510,7 @@ describe("rebuild-manifest-dual-write", () => {
       expect(found).toBeDefined()
       expect(found!.status).toBe('running')
       expect(found!.task).toBe('dual write task')
-      expect(found!.agentName).toBe('worker')
+      expect(found!.agent).toBe('worker')
       expect(found!.sessionFile).toBe(childFile)
       expect(found!.parentSubagentId).toBe('sa-parent')
       // 双写过渡字段（[U3 重建单规则] 无 sidecar 重建一律 idle：executionStatus 如实
@@ -1189,7 +1188,7 @@ describe("zcode-manifest", () => {
           id: 'sa-pi',
           mainSessionId: 'root-1',
           sessionFile: '/sessions/pi-sub.jsonl',
-          agentName: 'explorer',
+          agent: 'explorer',
         }),
       )
       // engine:'pi' 显式

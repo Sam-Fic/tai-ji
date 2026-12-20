@@ -1583,8 +1583,8 @@ describe('事件目录独立核对（U1 续读化 RL2）：readdir 逐文件 siz
   }
 
   function createdLine(id: string, seq = 1): string {
-    return JSON.stringify({ type: 'record-events', id }) + '\n' + JSON.stringify({
-      type: 'record-created', seq, ts: 1000 + seq, id, agent: 'worker', task: 'Do work',
+    return JSON.stringify({ type: 'subagent-events', id }) + '\n' + JSON.stringify({
+      type: 'subagent-created', seq, ts: 1000 + seq, id, agent: 'worker', task: 'Do work',
       slug: 'work', origin: 'tool', mainSessionId: 's1', depth: 0, mode: 'bg', startedAt: 1000,
     }) + '\n'
   }
@@ -1598,7 +1598,7 @@ describe('事件目录独立核对（U1 续读化 RL2）：readdir 逐文件 siz
     const projectionBefore = cacheProjectionOf(records)?.projection
 
     appendFileSync(join(recordsDir, 'sa-1.events'), JSON.stringify({
-      type: 'record-settled', seq: 2, ts: 3000, stopReason: 'completed', endedAt: 3000, turns: 2, totalTokens: 500,
+      type: 'subagent-settled', seq: 2, ts: 3000, stopReason: 'completed', endedAt: 3000, turns: 2, totalTokens: 500,
     }) + '\n')
 
     const second = await records.getSubagents('s1')

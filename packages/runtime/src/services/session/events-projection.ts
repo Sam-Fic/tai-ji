@@ -165,12 +165,12 @@ export function initialEventProjectionSources(): EventProjectionSources {
 /**
  * 双源单点合并（纯函数）：sources → 合并快照。
  *
- * - v2 subagent：事件 fold 的 record-created.mainSessionId === sessionId 才进
+ * - v2 subagent：事件 fold 的 subagent-created.mainSessionId === sessionId 才进
  *   投影（records 目录按 mainSessionId 分区——布局反转后每会话独立子目录，
  *   mainSessionId 是 record 域 session 归属权威）；v2 注册条目在 applyEntryBatch
  *   摄入侧按 mainSessionId 过滤（目录级隔离之外的防串会话双保险，保留）；终态条目
  *   与 事件 fold 的会话归属分别信任 append-only 文件同源性（注册先行）与
- *   record-created.mainSessionId 合并侧过滤（终态条目不携 mainSessionId）；
+ *   subagent-created.mainSessionId 合并侧过滤（终态条目不携 mainSessionId）；
  * - v2 workflow：注册/终态条目在场（run 域定界）即投影，事件 fold 按同 runId
  *   合并（事件源胜出）；
  * - 步骤视图合并（W0 输入换源）：合并快照上跑 mergeWorkflowStepRecords 纯函数。
@@ -727,7 +727,7 @@ export class SessionEventProjection {
    * journal tailer 直接消费，无 entry 通道兜底语义。）
    */
   private checkFinalEntryCatchup(): void {
-    // record 域：终态条目在场而 fold 缺 record-settled 帧（record 域同构判据）
+    // record 域：终态条目在场而 fold 缺 subagent-settled 帧（record 域同构判据）
     this.sources.v2SubagentSettled.forEach((entry, id) => {
       const fold = this.sources.recordFolds.get(id)
       if (fold === undefined || this.recordsDir === undefined) return

@@ -6,7 +6,7 @@
 // 归属 store.markFinalized / markCancelled——本文件降级为**副作用编排层**
 // （collectPatch / completeLegacyClosed / worktree cleanup / pending 注销① / onFinalized 钩子，
 // §3.1 副作用归属边界）。文件布局知识（写哪个文件、什么顺序）不再散落此处：D8 v7 写序
-//（binding 快照 → archive/manifest → .alive 删；磁盘落定由 record-settled 帧承载）由
+//（binding 快照 → archive/manifest → .alive 删；磁盘落定由 subagent-settled 帧承载）由
 // store 内部单点保证。
 //
 // [Critical #1 / PR #85 精神保持] manifest 写失败响亮上报不阻断（logger.error +
@@ -186,7 +186,7 @@ export async function doFinalizeRecord(
 
   // ── Step 2: 终态持久化原语归属（B1 迁移点）──
   // cancelled 走 markCancelled，其余 markFinalized。两原语内部写序 = binding 快照 →
-  // archive/manifest → .alive 删（release 出口①，D8 v7；磁盘落定由 record-settled
+  // archive/manifest → .alive 删（release 出口①，D8 v7；磁盘落定由 subagent-settled
   // 帧承载）。生产路径恒 manifestDir 接线（subagent-service 构造点）；缺省异步分支
   // 仅纯内存测试形态。
   let persisted = false;

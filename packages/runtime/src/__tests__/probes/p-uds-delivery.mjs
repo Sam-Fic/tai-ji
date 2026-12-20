@@ -840,7 +840,7 @@ function makeSubagent(id, over = {}) {
     task: 'probe task',
     slug: 'probe',
     startedAt: 1_700_000_000_000,
-    // 绑定锚（轮终 settle 快照落 .record-binding sidecar——临时目录内，不触真实数据）。
+    // 绑定锚（轮终 settle 快照落 .binding sidecar——临时目录内，不触真实数据）。
     sessionFile: join(WORK_ROOT, `${id}.jsonl`),
     mainSessionId: 'root-w5',
     parentSubagentId: undefined,
@@ -942,8 +942,8 @@ async function udsD2() {
   await verifyAtWritePoint('round-idle#2')
 
   const events = readSubagentEvents(recordsDir, id)
-  const lastLifecycle = events.filter((e) => e.type !== 'record-bound' && e.type !== 'record-model-override').at(-1)
-  assertEqual(lastLifecycle?.type, 'record-turn-ended', '最后一条状态承载帧 = record-turn-ended')
+  const lastLifecycle = events.filter((e) => e.type !== 'subagent-bound' && e.type !== 'subagent-model-override').at(-1)
+  assertEqual(lastLifecycle?.type, 'subagent-turn-ended', '最后一条状态承载帧 = subagent-turn-ended')
   assertEqual(MOD.deriveSubagentStatusFromEvents(events), 'idle', '两轮结束后派生值 = idle')
 
   // 反例①：events 说 idle、record 缓存说 running（典型写点漂移）。
@@ -953,7 +953,7 @@ async function udsD2() {
   assertEqual(staleRunning.expected, 'idle', '报红：expected = 事件流派生值')
 
   // 反例②：events 说 running（去掉所有轮终帧）、record 缓存说 idle。
-  const startedOnly = events.filter((e) => e.type !== 'record-turn-ended')
+  const startedOnly = events.filter((e) => e.type !== 'subagent-turn-ended')
   const staleIdle = MOD.checkSubagentStatusProjection({ id, status: 'idle' }, startedOnly)
   assert(staleIdle.ok === false, 'D2 不一致（record=idle / events=running）必须报红')
   assertEqual(staleIdle.expected, 'running', '报红：派生值 = running（最后一条状态帧是 round-started）')
@@ -981,9 +981,9 @@ async function udsD2() {
 
   const finalEvents = readSubagentEvents(recordsDir, id)
   const finalLifecycle = finalEvents
-    .filter((e) => e.type !== 'record-bound' && e.type !== 'record-model-override')
+    .filter((e) => e.type !== 'subagent-bound' && e.type !== 'subagent-model-override')
     .at(-1)
-  assertEqual(finalLifecycle?.type, 'record-reopened', '最后一条状态承载帧 = record-reopened')
+  assertEqual(finalLifecycle?.type, 'subagent-reopened', '最后一条状态承载帧 = subagent-reopened')
   assertEqual(MOD.deriveSubagentStatusFromEvents(finalEvents), 'idle', 'reopened 后派生值 = idle')
 
   console.log(`  UDS-D2 写点核对：${checkpoints.join(' → ')}`)
@@ -1398,11 +1398,11 @@ async function udsC1() {
   // ② SubagentStatus 值域保留（两态词 running|idle，唯一派生点同源）。
   assertEqual(MOD.INITIAL_RECORD_EVENT_FOLD_STATE.status, 'running', '出生语义 = running')
   const createdEvent = {
-    type: 'record-created', seq: 1, ts: 1, id: 'sa-c1', agent: 'a', task: 't', slug: 's',
+    type: 'subagent-created', seq: 1, ts: 1, id: 'sa-c1', agent: 'a', task: 't', slug: 's',
     origin: 'tool', mainSessionId: 'r', depth: 0, mode: 'background', startedAt: 1,
   }
   const settledEvent = {
-    type: 'record-settled', seq: 2, ts: 2, stopReason: 'completed', endedAt: 2, turns: 1, totalTokens: 1,
+    type: 'subagent-settled', seq: 2, ts: 2, stopReason: 'completed', endedAt: 2, turns: 1, totalTokens: 1,
   }
   assertEqual(MOD.deriveSubagentStatusFromEvents([createdEvent, settledEvent]), 'idle', '轮终后派生 = idle')
 

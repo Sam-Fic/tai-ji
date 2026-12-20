@@ -487,8 +487,8 @@ export default [
   // 与字面量写形态）。写点唯一入口 = RecordStore（packages/subagent-core/src/
   // execution/persistence/subagent-store.ts，豁免）；测试文件豁免（mock/替身形态非生产写点）。
   // 边界登记：manifest 写点是 ManifestStore 实例方法（writeManifest）——import 层
-  // 拦不住（装配点构造合法），该面由 grep 门 R1 兜底；writeRecordBinding /
-  // updateRecordBinding（UF-1 绑定 sidecar）不在 record 终态写点收敛范围，不拦。
+  // 拦不住（装配点构造合法），该面由 grep 门 R1 兜底；writeBinding /
+  // updateBinding（UF-1 绑定 sidecar）不在 record 终态写点收敛范围，不拦。
   // barrel（packages/subagent-core/src/index.ts）零导出本组写函数，对外公开的符号不外泄。
   {
     files: ['packages/subagent-core/src/**/*.ts'],

@@ -130,15 +130,15 @@ function setModelParams(subagentId?: string, runId?: string): {
   }
 }
 
-/** 事件文件预置（归属判定锚：信封首行 + record-created 帧 mainSessionId === 会话 id——
+/** 事件文件预置（归属判定锚：信封首行 + subagent-created 帧 mainSessionId === 会话 id——
  *  D3-A4 修复后目录存在性只作过滤，归属按 created 帧 mainSessionId 精确匹配；
- *  真实文件形态 = 首行 record-events 信封（无 mainSessionId）+ 第 2 行 created 帧，
+ *  真实文件形态 = 首行 subagent-events 信封（无 mainSessionId）+ 第 2 行 created 帧，
  *  sa-ef73dfb7 实证——读取器按 type 过滤多行扫描，不假设行号）。 */
 function seedSubagentEvent(subagentId: string, ownerSessionId: string = SESSION_ID): void {
   const recordsDir = getSubagentRecordsDir(ownerSessionId, root)
   mkdirSync(recordsDir, { recursive: true })
-  const envelope = { type: 'record-events', id: subagentId }
-  const created = { type: 'record-created', seq: 1, ts: 1, id: subagentId, mainSessionId: ownerSessionId }
+  const envelope = { type: 'subagent-events', id: subagentId }
+  const created = { type: 'subagent-created', seq: 1, ts: 1, id: subagentId, mainSessionId: ownerSessionId }
   writeFileSync(
     join(recordsDir, `${subagentId}.events`),
     `${JSON.stringify(envelope)}\n${JSON.stringify(created)}\n`,
@@ -402,8 +402,8 @@ describe('createSubagentModelSwitchGateway — 检查', () => {
     expect(gw.resolveSessionId({ runId: WF2_RUN_ID_BIG })).toBe(OTHER_ID)
   })
 
-  it('resolveSessionId：大 task 的 record-created 帧（锚字段被切出 4KB 读窗）行尾补读后归属命中，不误报 not found（dmg-r3-1 回归）', () => {
-    // record-created 生产字段序（core buildCreatedEventPayload）：task 全文在
+  it('resolveSessionId：大 task 的 subagent-created 帧（锚字段被切出 4KB 读窗）行尾补读后归属命中，不误报 not found（dmg-r3-1 回归）', () => {
+    // subagent-created 生产字段序（core buildCreatedEventPayload）：task 全文在
     // mainSessionId 之前——大 task 把锚字段切出读窗，截断行必须读完整行才能取锚
     //（窗口内正则直提取不可达）。双会话 fixture 使「严格等值落空 = not found 误报」
     // 与「精确锚命中」可区分。
@@ -414,9 +414,9 @@ describe('createSubagentModelSwitchGateway — 检查', () => {
     const recordsDir = getSubagentRecordsDir(OTHER_ID, root)
     mkdirSync(recordsDir, { recursive: true })
     const bigTask = 'y'.repeat(64 * 1024)
-    const envelope = { type: 'record-events', id: 'sa-big-task' }
+    const envelope = { type: 'subagent-events', id: 'sa-big-task' }
     const created = {
-      type: 'record-created',
+      type: 'subagent-created',
       ts: 1,
       id: 'sa-big-task',
       agent: 'p',

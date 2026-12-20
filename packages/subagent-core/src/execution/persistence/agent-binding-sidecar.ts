@@ -6,7 +6,7 @@
 // `.agent.json`（spawnSource + parentAgentSessionId）此前唯一生产写点在 runtime
 // managed session 创建路径（packages/runtime session-file-utils.persistAgentBinding），
 // subagent spawn 链产出的子会话零写点——「角色推导视图」对子代理会话不成立。
-// 本模块补齐：pi record 在事件流 record-bound 记录写入点（sessionFile 已知）同步补写
+// 本模块补齐：pi record 在事件流 subagent-bound 记录写入点（sessionFile 已知）同步补写
 // 角色标记，磁盘形态与 runtime 读侧（readAgentBinding）契约一致。
 //
 // 格式 SSOT = runtime session-file-utils 的 persistAgentBinding

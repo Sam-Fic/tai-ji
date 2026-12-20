@@ -163,11 +163,11 @@ subagent 体系的领域模型在「会话 + 执行 + 债权」框架下组织�
 5. **债权结清状态如实**（SettlementReason 封闭五值 completed/failed/cancelled/lost/no_result，fail-visible——词表外解析缺省 unknown，「遇未知按成功」的 fail-open 方向废除）；run 终局如实吸收成员交付（partially_succeeded 入 RunOutcome 值域，一半失败不再显示 done）
 
 ## subagent 组交付域（subagent-domain-redesign，2026-12）
-> 机制纪律：组**不是聚合根**——是派发者维度上的派生投影：成员集合 ← 事件流 `record-created.groupId`（无组注册表文件、无组级状态）；落定态 ← 成员两态（running/idle）；交付历史 ← 主 session entries 的 `subagent-group-notify` 账本（port 确认式送达，幂等键判重）。实现 = `packages/subagent-core/src/execution/domain/group-types.ts`（纯判据叶子）+ `notify/group-tracker.ts`（边沿事实累积表）+ `notify/group-delivery.ts`（交付执行）；声明域机检 = `scripts/check-subagent-group-contract.mjs`（登记表即 SSOT）。
+> 机制纪律：组**不是聚合根**——是派发者维度上的派生投影：成员集合 ← 事件流 `subagent-created.groupId`（无组注册表文件、无组级状态）；落定态 ← 成员两态（running/idle）；交付历史 ← 主 session entries 的 `subagent-group-notify` 账本（port 确认式送达，幂等键判重）。实现 = `packages/subagent-core/src/execution/domain/group-types.ts`（纯判据叶子）+ `notify/group-tracker.ts`（边沿事实累积表）+ `notify/group-delivery.ts`（交付执行）；声明域机检 = `scripts/check-subagent-group-contract.mjs`（登记表即 SSOT）。
 
 不变量 G1–G6（全部可核对，违反即缺陷）：
 
-1. **G1 组成员身份不可变**——`groupId` 创建期冻结（唯一写点 = register 的 record-created 帧），reopen / 续聊不改；跨重启三条冷读路径（索引命中 / identity-entry 头部 / 冷复活）与 fold 重建路径都读回（重启后 `subagent_manage list` 组过滤仍命中、冷复活成员仍走组静默漏斗）
+1. **G1 组成员身份不可变**——`groupId` 创建期冻结（唯一写点 = register 的 subagent-created 帧），reopen / 续聊不改；跨重启三条冷读路径（索引命中 / identity-entry 头部 / 冷复活）与 fold 重建路径都读回（重启后 `subagent_manage list` 组过滤仍命中、冷复活成员仍走组静默漏斗）
 2. **G2 一个 subagent 至多属一组**——`groupId` 单值可选字段（数组/映射形态不过声明正则即红，机检 R2）
 3. **G3 组只对 tool 来源开放**——workflow 域派发同时收到 `originFields` 与 `groupId` 即 fail-fast throw（零 record 副作用；唯一构造入口 `createRegisteredRecord`，无绕过入口）
 4. **G4 组键派发者内唯一**——归属判据 = `parentSubagentId === baselineSubagentId`（崩溃恢复 fold 重建同判据）；跨 mainSessionId 隔离为结构性（recordsDir 按 mainSessionId 分区）

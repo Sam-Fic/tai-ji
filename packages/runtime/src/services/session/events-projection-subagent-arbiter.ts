@@ -30,7 +30,7 @@ function deriveElapsedSeconds(
 /**
  * [projectV2Subagent 拆分] status 两态判据（事件源胜出仲裁的字段级子函数）。
  *
- * status 是两态判据不是终局吸收位判据：轮终收条（record-turn-ended，v1 权威词
+ * status 是两态判据不是终局吸收位判据：轮终收条（subagent-turn-ended，v1 权威词
  * idle 同源）与 reopened（CAS 只接受 idle、不翻 running）都映射 idle；不能用
  * turnReceipt 在场判 idle（turn-started 不清 turnReceipt），以 lastEvent.type 判。
  * fold 在场（含事件文件）时由 fold 定态；窗外无 fold 时终态条目兜底。
@@ -43,7 +43,7 @@ function resolveSubagentStatus(
     return settledEntry !== undefined ? 'idle' : 'running'
   }
   const lastType = fold.lastEvent?.type
-  if (fold.settled !== undefined || lastType === 'record-turn-ended' || lastType === 'record-reopened') {
+  if (fold.settled !== undefined || lastType === 'subagent-turn-ended' || lastType === 'subagent-reopened') {
     return 'idle'
   }
   return 'running'
@@ -52,7 +52,7 @@ function resolveSubagentStatus(
 /**
  * [projectV2Subagent 拆分] 停因供源（随 status 判据同构分流，v1 写侧语义延续）：
  * settled 终局停因 → 轮终收条停因（lastEvent 为 turn-ended 时 turnReceipt 即最新收条）
- * → reopened 窗口展示词（事件词表 record-reopened 无停因载荷，由 lastEvent.type 映射
+ * → reopened 窗口展示词（事件词表 subagent-reopened 无停因载荷，由 lastEvent.type 映射
  * ——对齐 v1 markReopenedImpl 写 stopReason='reopened'）；在飞（turn-started /
  * created / bound）轮始清点无停因——turnReceipt/settledEntry 的旧值不得透传（v1
  * startTurnImpl 上轮停因随轮始清点 + isOccupied 的 stopReason 子句依赖；
@@ -67,8 +67,8 @@ function resolveSubagentStopReason(
   if (fold === undefined) return settledEntry?.stopReason
   if (settled !== undefined) return settled.stopReason
   const lastType = fold.lastEvent?.type
-  if (lastType === 'record-turn-ended') return turnReceipt?.stopReason
-  if (lastType === 'record-reopened') return 'reopened'
+  if (lastType === 'subagent-turn-ended') return turnReceipt?.stopReason
+  if (lastType === 'subagent-reopened') return 'reopened'
   return undefined
 }
 
@@ -86,12 +86,12 @@ function resolveSubagentError(
 ): string | undefined {
   if (fold === undefined) return settledEntry?.error
   if (settled !== undefined) return settled.error
-  if (fold.lastEvent?.type === 'record-turn-ended') return turnReceipt?.error
+  if (fold.lastEvent?.type === 'subagent-turn-ended') return turnReceipt?.error
   return undefined
 }
 
 /**
- * [projectV2Subagent 拆分] result 供源（W1 轮终粒度裁决：record-turn-ended 携带
+ * [projectV2Subagent 拆分] result 供源（W1 轮终粒度裁决：subagent-turn-ended 携带
  * result 摘要锚，承接 v1 U8b 轮终 result 显示信号）：轮终收条晚于终局面（settled
  * 已被 reopened / turn-started 清除，或 turnReceipt.seq 更新）时轮终摘要胜出——
  * 否则终局面优先（v2 终态条目全文是 D1 唯一全文落点，摘要锚兜底）。
@@ -124,19 +124,23 @@ function resolveSubagentStats(
 }
 
 /**
- * [projectV2Subagent 拆分] 绑定半边归并：engine 绑定（record-bound 事件）优先，
+ * [projectV2Subagent 拆分] 绑定半边归并：engine 绑定（subagent-bound 事件）优先，
  * 条目面兜底；sessionFile 同构（bound 携带则胜出，null 为契约缺省）。engineHandle
- * 两侧形态不同（bound = 结构化 sessionRef 整体透传，entry = 同形字符串）——返回
- * 类型按原组装表达式自然推导（union），不在此窄化。
+ * 两侧同形（结构化 sessionRef 整体透传）——投影出口剥 poolKey（[Batch C-8] 池抽象
+ * 退役后的死键：存量旧帧/旧条目可能残留，wire 契约已删字段，透传即脏出站）。
  */
 function resolveSubagentBinding(
   bound: SubagentEventFoldState['bound'],
   settledEntry: SubagentSettledEntryData | undefined,
 ) {
+  const handle = bound?.engineHandle ?? settledEntry?.engineHandle
   return {
     sessionFile: bound?.sessionFile ?? settledEntry?.sessionFile ?? null,
     engine: bound?.engine ?? settledEntry?.engine,
-    engineHandle: bound?.engineHandle ?? settledEntry?.engineHandle,
+    engineHandle:
+      handle === undefined
+        ? undefined
+        : { sessionRef: handle.sessionRef, ...(handle.eventsPath !== undefined ? { eventsPath: handle.eventsPath } : {}) },
   }
 }
 
@@ -162,7 +166,7 @@ function resolveSubagentModelFields(
 /**
  * v2 subagent 实体的合并投影（事件源胜出仲裁的核心）。
  *
- * - 身份域：事件 fold 的 record-created（事实源）优先，注册条目兜底（事件源
+ * - 身份域：事件 fold 的 subagent-created（事实源）优先，注册条目兜底（事件源
  *   被清理的窗外实体）；两者皆缺（无身份锚点）返回 null——正常流注册条目先于
  *   终态条目落盘，终态单独在场属半写残形态。
  * - 运行态（status/stopReason/统计/engine 绑定）：事件 fold 优先；事件 fold 缺席

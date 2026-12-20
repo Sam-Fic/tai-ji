@@ -69,7 +69,7 @@ import type { ExecutionHandle, SubagentView, SubagentToolDetails } from "../asse
 import { clearEngines } from "../engine/registry.ts";
 import { createSubagentState } from "../persistence/subagent-execution.ts";
 import { findForeignLiveInstance, readAliveMarker, writeAliveMarker } from "../persistence/alive-store.ts";
-import { readRecordBinding } from "../persistence/state-marker.ts";
+import { readBinding } from "../persistence/state-marker.ts";
 import { SubagentStore } from "../persistence/subagent-store.ts";
 import { ReopenDeniedError, type SubagentClosedReason } from "../domain/subagent-types.ts";
 import type { SubagentState } from "../domain/subagent-model.ts";
@@ -1360,7 +1360,7 @@ describe("recordToListItem 回合落定事实字段（subagent-observability u3�
     expect("swept" in item).toBe(false);
   });
 
-  it("[B4 退役] swept 派生视图已删：失联标注不再上浮（旧帧读容忍归 record-events 帧位，B0 #19）", () => {
+  it("[B4 退役] swept 派生视图已删：失联标注不再上浮（旧帧读容忍归 subagent-events 帧位，B0 #19）", () => {
     const item = recordToListItem(
       makeRec({
         id: "bg-lr-swept",
@@ -1701,7 +1701,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
     // 三件套全量（markResurrected wasClosed=true）：
     //   ① 内存翻回 running（acquire marker 先行 + resurrectClosed 内存翻回）
     expect(record.status).toBe("running");
-    //   ② 磁盘终态位不再需要清理（③ 后终态由事件流折叠决定，重开由 record-reopened 表达）
+    //   ② 磁盘终态位不再需要清理（③ 后终态由事件流折叠决定，重开由 subagent-reopened 表达）
     //   ③ .alive 写权声明 acquire 到当前进程
     expect(readAliveMarker(sessionFile)).toMatchObject({ pid: process.pid, id: "sa-cold-1" });
     // register + transition entry 恰一条（重生后立刻上报——live ≡ reload，SP-2 先例）
@@ -2169,7 +2169,7 @@ describe("[U6] transcriptAnchorOf / isAnchorResolvable 引擎分派", () => {
 
 
 /** 写一个最小合法 session.jsonl（session header + identity entry + 1 条 assistant message）。
- *  不写任何终态落定（.alive / 事件流 record-settled 帧）→ 重建兜底 idle，冷查接管翻 running。 */
+ *  不写任何终态落定（.alive / 事件流 subagent-settled 帧）→ 重建兜底 idle，冷查接管翻 running。 */
 function writeSessionJsonl(
   sessionsDir: string,
   identity: {
@@ -2329,7 +2329,7 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
     expect(() => service.chatActions.getRecordForAction("sa-grand")).toThrow(/direct parent/);
   });
 
-  it("[U4 万物可续] 事件流终态落定（record-settled 帧）→ 冷查重建放行（idle 全候选，停因只是展示位）", () => {
+  it("[U4 万物可续] 事件流终态落定（subagent-settled 帧）→ 冷查重建放行（idle 全候选，停因只是展示位）", () => {
     const file = writeSessionJsonl(sessionsDir, { id: "sa-fin", mainSessionId: "root-session" });
     // 终态落定已换源到事件流（`.state` sidecar 退场）；结算形态 = 冷查重建的 idle 候选。
     seedTerminalRecordForSessionFile(file, recordsDir, { stopReason: "disconnected" });
@@ -2465,7 +2465,7 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
 //      totalTokens/turns + 末回合 result；缺省 fail-soft）。
 //
 // mock 手法：registerFakePiEngine 协议替身 + 真实 store/state-marker/alive-store
-//（fixture 用临时目录写真实 .jsonl + 事件流终态帧（.events）+ .record-binding，
+//（fixture 用临时目录写真实 .jsonl + 事件流终态帧（.events）+ .binding，
 // 自建自删，不触碰真实数据目录——测试红线）。
 
 
@@ -2592,7 +2592,7 @@ describe("[U4 / §3.2.3] 万物可续矩阵：closedReason × message + 唯一�
     "parent-new",
   ] as const)("停因=%s（旧 closedReason 值）的磁盘 record 收 message → 同 id 续聊（resume 触达原文件）", async (reason) => {
     const file = writeResumeSessionJsonl(sessionsDir, { id: `sa-u4-${reason}`, mainSessionId: "root-session-cur" });
-    // 终态落定已换源到事件流（record-settled 帧）——`.state` sidecar 退场。
+    // 终态落定已换源到事件流（subagent-settled 帧）——`.state` sidecar 退场。
     seedTerminalRecordForSessionFile(file, recordsDir, { stopReason: reason });
 
     const result = await messageHandler(service, { subagentId: `sa-u4-${reason}`, text: "follow up" });
@@ -2675,9 +2675,9 @@ describe("[U4 / §3.2.3] 万物可续矩阵：closedReason × message + 唯一�
     expect(prompt).toContain("round one conclusion"); // 末回合 result 注入
     expect(prompt.endsWith("continue after gc")).toBe(true);
 
-    // 新锚 binding 落盘（markReopened 内 writeRecordBinding——epoch 随 binding 持久化，
+    // 新锚 binding 落盘（markReopened 内 writeBinding——epoch 随 binding 持久化，
     // 跨重启单调防二次 reopen 击穿）
-    const binding = readRecordBinding(record.sessionFile!);
+    const binding = readBinding(record.sessionFile!);
     expect(binding?.subagentId).toBe("sa-u4-reopen");
     expect(binding?.reopenGeneration).toBe(1);
     expect(binding?.transcriptRef).toMatchObject({ engine: "pi", sessionFile: record.sessionFile });

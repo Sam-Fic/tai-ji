@@ -17,7 +17,7 @@
 //   - 会话角色（列表/状态推导视图）→ `.agent.json`（spawnSource + parentAgentSessionId，
 //     runtime session-file-utils 维护；subagent spawn 链写点 = record 侧 sessionFile
 //     回填时补写）——无独立领域类型；
-//   - 执行历史/回合计数 → 事件流（`record-turn-*` 帧）+ 会话记录派生；
+//   - 执行历史/回合计数 → 事件流（`subagent-turn-*` 帧）+ 会话记录派生；
 //   - 结果全文 → rebuildResult 按需重建（波 5 已落）；status → fold 缓存投影 +
 //     一致性核对（波 5 已落）；
 //   - 队列/收尾挂起 → 已随波 1/波 3 删除（承诺集即队列；忙时拒绝）；
@@ -279,7 +279,7 @@ export interface SubagentTurnFacts { // oe-exempt:20260930:framework:领域值�
   /** 重试尝试计数（auto_retry_start 帧数）。undefined = 无重试事实。 */
   retryAttempts?: number;
   /**
-   * 回合落定时点（settleTurn 写点一次取值，与 record-turn-ended 帧 ts 同值——
+   * 回合落定时点（settleTurn 写点一次取值，与 subagent-turn-ended 帧 ts 同值——
    * 同一落定事实的内存/磁盘双侧单源）。消费方 = 组交付文件 durationMs（两态模型无
    * 终态 endedAt，回合落定时点是唯一收终事实）。undefined = 旧数据（settledAt
    * 引入前落定）/ 回落帧。
@@ -378,9 +378,9 @@ export interface SubagentState { // oe-exempt:20260930:framework:内存执行控
   readonly stepIndex?: number;
   /**
    * [subagent-domain-redesign M1] 所属组 id（G1：创建期身份域，reopen / 续聊不改——
-   * 唯一写点 = register 的 record-created 帧；G2：单值字段，至多属一组）。undefined
+   * 唯一写点 = register 的 subagent-created 帧；G2：单值字段，至多属一组）。undefined
    * （存量 record / tool 直派不带组）= 不成组，旧语义零迁移。持久化权威 = 事件流
-   * `record-created.groupId` 键（缺席 = 不成组）；manifest 与读模型是派生索引/投影
+   * `subagent-created.groupId` 键（缺席 = 不成组）；manifest 与读模型是派生索引/投影
    * （可丢可重建）。v2 注册条目不承载本字段（身份权威在事件流，载体表裁决）。
    * 行为面（M2 已落）：组交付族全链路消费——start `group` 参数、组成员级通知与
    * pending 静默漏斗、tracker 组判定与交付、list `group` 过滤；消费点登记表 =
@@ -455,7 +455,7 @@ export interface SubagentState { // oe-exempt:20260930:framework:内存执行控
   /**
    * 世代计数（reopen 防撞；B5 泛词消歧命名——原 `epoch` 与 pending resumed /
    * epoch-ms 时间戳同词多义）：undefined 与 0 同义（常态）。reopen 时 +1；随
-   * `.record-binding` 持久化（跨重启单调是硬要求，见 {@link SubagentReopenGeneration}）；
+   * `.binding` 持久化（跨重启单调是硬要求，见 {@link SubagentReopenGeneration}）；
    * binding 载荷 / bg-notify 载荷 / notifyId 拼接点的冻结键 `epoch` 写点映射。
    */
   reopenGeneration?: SubagentReopenGeneration;

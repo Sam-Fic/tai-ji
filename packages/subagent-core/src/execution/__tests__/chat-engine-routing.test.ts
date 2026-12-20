@@ -645,7 +645,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
     process.env.TAIJI_AGENT_DATA_DIR = agentDir;
     const { service, zcode, pi } = setup(agentDir);
     // [hygiene] dbPath 必须绝对（tmp 域内）：binding sidecar 落 zcodeAnchorBasePath
-    //（`<dbPath>.<sessionId>`）同目录——相对路径会把 `sessions.db.sess-1.record-binding`
+    //（`<dbPath>.<sessionId>`）同目录——相对路径会把 `sessions.db.sess-1.binding`
     // 残留写进测试进程 cwd（包目录泄漏事故，2026-09）。
     const dbPath = path.join(agentDir, "sessions.db");
     zcode.runImpl = (task, ctx) => {
@@ -677,13 +677,13 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
 
     // [W1/D2 停写写点→事件面] engineHandle 过程投影改走事件文件：成功回合 modeless
     // 收口 = settleRound（round-idle 帧 stopReason: completed，不终态化无 settled
-    // 条目）；引擎锚经 record-bound 帧承载（运行中另经 bound manifest 物化可见），
+    // 条目）；引擎锚经 subagent-bound 帧承载（运行中另经 bound manifest 物化可见），
     // 均无 eventsPath 键。
     const events = scanSubagentEventsFor(agentDir, handle.subagentId);
-    expect(events.filter((e) => e.type === "record-turn-ended").at(-1)).toMatchObject({
+    expect(events.filter((e) => e.type === "subagent-turn-ended").at(-1)).toMatchObject({
       stopReason: "completed",
     });
-    expect(events.filter((e) => e.type === "record-bound").at(-1)?.engineHandle).toEqual({
+    expect(events.filter((e) => e.type === "subagent-bound").at(-1)?.engineHandle).toEqual({
       sessionRef: { dbPath, sessionId: "sess-1" },
     });
   });
@@ -709,12 +709,12 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
     }, { interval: 1 });
 
     // [W1/D2·D3] 失败回合 modeless 收口 = settleRound（round-idle 帧 stopReason:
-    // failed，不终态化）——engineHandle 部分回填形态经 record-bound 帧承载。
+    // failed，不终态化）——engineHandle 部分回填形态经 subagent-bound 帧承载。
     const events = scanSubagentEventsFor(agentDir, handle.subagentId);
-    expect(events.filter((e) => e.type === "record-turn-ended").at(-1)).toMatchObject({
+    expect(events.filter((e) => e.type === "subagent-turn-ended").at(-1)).toMatchObject({
       stopReason: "failed",
     });
-    const h = events.filter((e) => e.type === "record-bound").at(-1)?.engineHandle as
+    const h = events.filter((e) => e.type === "subagent-bound").at(-1)?.engineHandle as
       | Record<string, unknown>
       | undefined;
     expect((h?.sessionRef as Record<string, unknown>)?.dbPath).toBe(path.join(agentDir, "sessions.db"));
@@ -725,7 +725,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
   // [handleReady 退役] zcode 回合锚回填 = run 应答 handle.data.sessionRef（回合末单点）
   // ============================================================
 
-  it("[回合锚回填] run 应答 handle.data.sessionRef → record.engineHandle 回填 + reportSessionTransition 落 record-bound", async () => {
+  it("[回合锚回填] run 应答 handle.data.sessionRef → record.engineHandle 回填 + reportSessionTransition 落 subagent-bound", async () => {
     process.env.TAIJI_AGENT_DATA_DIR = agentDir;
     const { service, zcode, pi } = setup(agentDir);
     zcode.runImpl = (task, ctx) => {
@@ -748,7 +748,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
     }, { interval: 1 });
 
     const events = scanSubagentEventsFor(agentDir, handle.subagentId);
-    const bound = events.filter((e) => e.type === "record-bound");
+    const bound = events.filter((e) => e.type === "subagent-bound");
     expect(bound.length).toBeGreaterThan(0);
     expect(bound[bound.length - 1]).toMatchObject({
       engineHandle: { sessionRef: { dbPath: ".zcode/cli/db/db.sqlite", sessionId: "sess-live-1" } },

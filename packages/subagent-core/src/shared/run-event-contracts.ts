@@ -69,12 +69,12 @@ export interface RunCreatedEvent extends EventEnvelope { // oe-exempt:20260929:f
    */
   runId: string;
   /**
-   * 归属会话锚（根 Pi session id，record-created.mainSessionId 同款语义）。run
+   * 归属会话锚（根 Pi session id，subagent-created.mainSessionId 同款语义）。run
    * journal 目录已按 mainSessionId 分区（`<root>/<sid>/workflow/runs/`，同 cwd
    * 共享目录分区随 session-store-layout-inversion 退役），runtime 网关
    * （subagent-model-gateway）在目录级隔离之外仍以本字段做精确归属二次校验——
    * 防串会话：journal 文件存在性不作归属判据，路由以字段比对为准（形态
-   * 对齐 subagentId 侧 record-created 帧锚）。可选 = 读取面对旧格式行放行（本字段
+   * 对齐 subagentId 侧 subagent-created 帧锚）。可选 = 读取面对旧格式行放行（本字段
    * 落地前的流缺失时读侧回落既有存在性判定，存量 run 行为不劣化），写侧契约由
    * 写入方承担（写入点 = terminal-actions dispatchRunCreated，条件式可选项：
    * 宿主会话锚缺席时不落字段——与 scriptPath/model 同款条件式）。

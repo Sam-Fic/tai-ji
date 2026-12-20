@@ -54,33 +54,43 @@ const FROZEN_ITEMS = [
   },
   {
     id: "B0-02",
-    name: "旧事件名 'record-round-*' / 'record-execution-*'（LEGACY 归一映射，两代旧名 → record-turn-*）",
-    why: "存量 .events 文件里的两代旧帧名（波 7 record-round-*、[Batch B] record-execution-*），靠归一映射读入；历史 session 永久存在 → 映射实际永久保留",
-    migration: "映射表不可删；删除前必须确认全仓无旧帧（不可判定）——实际等于永久保留。[Batch B 2026-12] 映射扁平化到现行名 record-turn-*，锚点更新（映射语义不变：旧名读入归一）",
+    name: "旧事件名三代（record-round-* / record-execution-* / record-* 本体；LEGACY 归一映射 → subagent-*）",
+    why: "存量 .events 文件里的三代旧帧名（波 7 record-round-*、[Batch B] record-execution-*、[Batch D] record-* 本体），靠归一映射读入；历史 session 永久存在 → 映射实际永久保留",
+    migration: "映射表不可删（逐键列举不通配）；删除前必须确认全仓无旧帧（不可判定）——实际等于永久保留。[Batch D 2026-12] 映射扁平化到现行名 subagent-*，三代旧名同表逐键归一，锚点更新（映射语义不变：旧名读入归一）",
     anchors: [
-      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-round-started": "record-turn-started"' },
-      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-round-idle": "record-turn-ended"' },
-      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-execution-started": "record-turn-started"' },
-      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-execution-idle": "record-turn-ended"' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-round-started": "subagent-turn-started"' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-round-idle": "subagent-turn-ended"' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-execution-started": "subagent-turn-started"' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-execution-idle": "subagent-turn-ended"' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-created": "subagent-created"' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-bound": "subagent-bound"' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-turn-started": "subagent-turn-started"' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-turn-ended": "subagent-turn-ended"' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-settled": "subagent-settled"' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-reopened": "subagent-reopened"' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-model-override": "subagent-model-override"' },
     ],
   },
   {
     id: "B0-03",
-    name: "事件族 9 名（7 个磁盘帧类型 + 2 个 runtime interpreter 事件 kind；[Batch B] execution-* 两名改 turn-*，旧名经 B0-02 映射读入）",
+    name: "事件族 9 名（7 个磁盘帧类型 subagent-*，三代旧名经 B0-02 映射读；+ 2 个 runtime interpreter 事件 kind）",
     // DRIFT：清单源起时把 9 名全记在 subagent-events.ts SUBAGENT_EVENT_TYPES 一处；
     // 实测（含清单源起基线工作树）为 7+2 拆分——磁盘帧 7 类在 SUBAGENT_EVENT_TYPES，
     // record-entry-appended / record-reconcile-trigger 是 runtime 事件解释器词表
     // （event-adapter → event-interpreter → renderer 消费链），两处均为冻结锚。
-    why: "磁盘帧已落盘 <id>.events；interpreter kind 在 renderer 消费链判定——改名 = 老事件流与老 renderer 分支同时失联",
-    migration: "读侧双识别映射 + 长期共存；新名只能追加",
+    // [Batch D 2026-12] 磁盘帧 7 名词根 record-* → subagent-*（写侧只写新名，三代旧名
+    // 经 B0-02 映射读，锚点随词表更新）；interpreter kind 是 runtime→renderer 通道
+    // 自有词（不在磁盘帧词表），名不变。
+    why: "磁盘帧已落盘 <id>.events；interpreter kind 在 renderer 消费链判定——磁盘帧名不得再改（新名只追加，旧名归映射读 B0-02）；interpreter kind 改名 = 老 renderer 分支失联",
+    migration: "磁盘帧：写侧新名只追加 + 旧名映射读；interpreter kind：读侧双识别映射 + 长期共存",
     anchors: [
-      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-created",' },
-      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-bound",' },
-      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-turn-started",' },
-      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-turn-ended",' },
-      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-settled",' },
-      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-reopened",' },
-      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-model-override",' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"subagent-created",' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"subagent-bound",' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"subagent-turn-started",' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"subagent-turn-ended",' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"subagent-settled",' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"subagent-reopened",' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"subagent-model-override",' },
       { file: "packages/runtime/src/services/session/event-interpreter.ts", contains: "'record-entry-appended'" },
       { file: "packages/runtime/src/services/session/event-interpreter.ts", contains: "'record-reconcile-trigger'" },
     ],
@@ -107,11 +117,13 @@ const FROZEN_ITEMS = [
   },
   {
     id: "B0-06",
-    name: "sidecar 扩展名 '.record-binding'",
-    why: "已落盘绑定 sidecar（epoch/round 身份锚）；级联删除名单同源，漏改 = 孤儿文件",
-    migration: "读侧双扩展名探测 + 迁移重命名；级联删除名单同步",
+    name: "绑定 sidecar 扩展名 '.binding'（旧名 '.record-binding' 读侧回落 + 级联名单并收）",
+    why: "已落盘绑定 sidecar（[Batch D] 前旧名 '.record-binding'，含 epoch/round 时代身份锚存量文件）；级联删除名单同源，漏改 = 孤儿文件",
+    migration: "[Batch D 2026-12] 写侧只写新名 '.binding'；读侧新名缺失回落读旧名（不迁移不改写旧文件，LEGACY 常量锚定）；级联删除名单新旧两名并收",
     anchors: [
-      { file: "packages/subagent-core/src/execution/persistence/state-marker.ts", contains: 'RECORD_BINDING_SIDECAR_EXT = ".record-binding"' },
+      { file: "packages/subagent-core/src/execution/persistence/state-marker.ts", contains: 'BINDING_SIDECAR_EXT = ".binding"' },
+      { file: "packages/subagent-core/src/execution/persistence/state-marker.ts", contains: 'LEGACY_BINDING_SIDECAR_EXT = ".record-binding"' },
+      { file: "packages/runtime/src/services/session/session-content-cascade.ts", contains: "'.binding'," },
       { file: "packages/runtime/src/services/session/session-content-cascade.ts", contains: "'.record-binding'," },
     ],
   },
@@ -302,7 +314,7 @@ const FROZEN_ITEMS = [
       // DRIFT（B5 批登记）：round 读容忍锚由 subagent-model.ts 内存字段声明迁至 binding
       // 载荷磁盘键声明——B5 A5 把内存字段改名 roundIndex（reopenGeneration 同批），
       // 磁盘键 `round` 字节不变；冻结名字的现行承载位 = binding 载荷（写读两侧唯一
-      // 磁盘键位）+ idle/settled 帧的 round 值域（record-events）。锚点更新不改变
+      // 磁盘键位）+ idle/settled 帧的 round 值域（subagent-events）。锚点更新不改变
       // 「名字不得变」语义，冻结对象自始至终是磁盘键。
       { file: "packages/subagent-core/src/execution/persistence/state-marker.ts", pattern: /^\s*turn\?:/m },
       // [Batch B/C] 旧键 round/epoch 读侧归一/忽略锚（normalizeLegacyBindingKeys）
@@ -350,7 +362,7 @@ const FROZEN_ITEMS = [
     migration: "字段名冻结；解析容忍保留（派生视图字段可按主方案删除，读容忍不可删）",
     // [B4 退役登记] 派生视图字段（SubagentListItem/LastRoundView.swept）已按主方案
     // 口径删除（清点写点不存在，标注不再上浮——B4 同 commit 登记理由）；读容忍位
-    // 保持：swept = record-events 帧字段。
+    // 保持：swept = subagent-events 帧字段。
     // [D15 退役登记 2026-12-15] batchFinalized 声明位（subagent-model.ts）随 redesign
     // §5.2 删除——写点随 sync 批机制退役后零读零写，磁盘存量键容忍由「多余 JSON
     // 字段无害」结构容忍承接（B0-16 ④ 同批登记），本条锚点随之收敛到 swept 一处。

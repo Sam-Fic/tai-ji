@@ -1,7 +1,7 @@
 // src/execution/__tests__/subagent-group-identity.test.ts
 //
 // [subagent-domain-redesign M1] 组身份（groupId）全链路落位规格——纯 additive：
-// identity 域 → record-created 帧 → fold → manifest 派生索引 → 读模型（视图/list/
+// identity 域 → subagent-created 帧 → fold → manifest 派生索引 → 读模型（视图/list/
 // wire 之外的本批 core 面）逐环节透出；无组路径全链路 undefined（旧语义零迁移）；
 // 旧帧（无 groupId 键）解析不报错。
 //
@@ -59,10 +59,10 @@ function makeRecord(over: Partial<SubagentState> = {}, groupId?: string): Subage
   });
 }
 
-/** 构造 record-created 帧（groupId 经 Partial 覆盖注入；seq/ts 必填）。 */
+/** 构造 subagent-created 帧（groupId 经 Partial 覆盖注入；seq/ts 必填）。 */
 function makeCreatedEvent(id: string, over: Partial<SubagentCreatedEvent> = {}): SubagentCreatedEvent {
   return {
-    type: "record-created",
+    type: "subagent-created",
     seq: 1,
     ts: 1000,
     id,
@@ -93,10 +93,10 @@ describe("M1 identity 域（创建期一次确定）", () => {
   });
 });
 
-describe("M1 事件帧（record-created.groupId）", () => {
+describe("M1 事件帧（subagent-created.groupId）", () => {
   it("identity 带 groupId → 帧带键；不带 → 键缺席", () => {
     const withGroup = buildCreatedEventPayload(makeRecord({}, "g1"));
-    expect(withGroup).toMatchObject({ type: "record-created", groupId: "g1" });
+    expect(withGroup).toMatchObject({ type: "subagent-created", groupId: "g1" });
 
     const withoutGroup = buildCreatedEventPayload(makeRecord());
     expect("groupId" in withoutGroup).toBe(false);
@@ -106,7 +106,7 @@ describe("M1 事件帧（record-created.groupId）", () => {
   it("旧帧兼容：手工构造无 groupId 键的旧帧行解析不报错，fold 后 identity.groupId = undefined", () => {
     // 旧帧字面 fixture（键集合 = M1 前的 created 帧形态；JSON 文本级构造）
     const legacyLine = JSON.stringify({
-      type: "record-created",
+      type: "subagent-created",
       seq: 1,
       ts: 1000,
       id: "sa-legacy",

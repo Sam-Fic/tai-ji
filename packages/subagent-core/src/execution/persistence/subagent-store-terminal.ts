@@ -22,7 +22,7 @@
 import { getLogger } from "../../core/logger.ts";
 
 import { resumeClosed } from "./subagent-execution.ts";
-import { updateRecordBinding, writeRecordBinding, readRecordBinding, zcodeAnchorBasePath } from "./state-marker.ts";
+import { updateBinding, writeBinding, readBinding, zcodeAnchorBasePath } from "./state-marker.ts";
 import type { RecordBinding } from "./state-marker.ts";
 import type { SubagentManifest } from "./manifest-store.ts";
 import { derivedManifestRecord, hydrateResumeBaseline, recordToSubagent, zcodeRefOf } from "./subagent-store-rebuild.ts";
@@ -58,11 +58,11 @@ export interface TerminalCtx {
   /** 终态 manifest 落盘（subagent-store.ts 私有 writeTerminalManifest 注入位）。 */
   writeTerminalManifest: (record: SubagentState) => void;
   /**
-   * [W1 / D3 表行 5] 终局事件 + v2 终态条目（record-settled 帧，settleSession 写点；
+   * [W1 / D3 表行 5] 终局事件 + v2 终态条目（subagent-settled 帧，settleSession 写点；
    * archive 真终局路径同款注入位）。幂等检查（fold 已 settled 跳过）在被调侧。
    */
   settleViaJournal: (record: SubagentState, endedAt: number) => void;
-  /** [W1 / D3] record 事件追加注入位（markReopened 的 record-reopened 帧）。 */
+  /** [W1 / D3] record 事件追加注入位（markReopened 的 subagent-reopened 帧）。 */
   appendJournalEvent: (record: SubagentState, input: SubagentEventInput) => void;
   /**
    * [② 读侧换源] fold 访问注入位（markResumed 的 resume 基线水合消费——
@@ -79,7 +79,7 @@ export interface TerminalCtx {
  * markFinalized / markCancelled 差异仅 warn 标签，编排规则单源于此。
  *
  * 失败语义（§3.4）：binding 快照 best-effort 不阻断主流程；磁盘终态由事件流的
- * record-settled 帧判定（落定 sidecar 已退场），本编排不再有「先写落定失败即
+ * subagent-settled 帧判定（落定 sidecar 已退场），本编排不再有「先写落定失败即
  * 整体放弃」的前置失败路径，恒返回 true。
  */
 function legacyTerminalWrite(
@@ -90,7 +90,7 @@ function legacyTerminalWrite(
   if (record.sessionFile !== undefined) {
     // 终态 usage 快照随 binding 落盘（维持 doFinalizeRecord Step3a 现状——light
     // 列表侧的唯一低成本 usage 源）。binding 内部 best-effort（缺失不造残缺身份）。
-    updateRecordBinding(record.sessionFile, {
+    updateBinding(record.sessionFile, {
       totalTokens: record.totalTokens,
       turns: record.turnCount,
       endedAt: record.endedAt,
@@ -159,7 +159,7 @@ export function markCancelledImpl(record: SubagentState, ctx: TerminalCtx): bool
  * resumeClosed 内存翻回 + register——acquire 失败**响亮抛错**（禁止 best-effort
  * 吞错续跑：acquire 失败 = 双写风险敞口）。磁盘终态位已随落定 sidecar 退场（③）：
  * 磁盘终态由事件流折叠判定，重开不再需要清理磁盘终态位，`wasClosed` 的翻回由
- * record-reopened 帧表达。reportTransition（entry 上报）留编排层（纯投递副作用，
+ * subagent-reopened 帧表达。reportTransition（entry 上报）留编排层（纯投递副作用，
  * 失败不破坏状态一致性）。
  *
  * 两种接管形态统一（wasClosed 判别）：closed 候选与 running 候选（跨重启磁盘重建）
@@ -222,7 +222,7 @@ export function markResumedImpl(record: SubagentState, wasClosed: boolean, ctx: 
     // acquire-first：先声明写权——失败即中止，终态位未删（D3c (i)/(ii) 形态锚）。
     ctx.acquireLease(leaseBase, { pid: process.pid, id, startedAt: Date.now() });
     // 终态落定（`.state` 与旧名 sidecar）已退场（③）：磁盘终态由事件流折叠决定，
-    // 重开不再需要清理磁盘终态位——`wasClosed` 的翻回由 record-reopened 帧表达。
+    // 重开不再需要清理磁盘终态位——`wasClosed` 的翻回由 subagent-reopened 帧表达。
     void wasClosed;
   } catch (err) {
     logger.error(
@@ -288,7 +288,7 @@ export function releaseWriteLeaseImpl(record: SubagentState, ctx: TerminalCtx): 
  * + warn 留痕——与 trySettleLegacyClosed 抢锁语义同族）。
  *
  * 写序（D8；`.state` 落定随 ③ 退场后的现行形态）：
- *   ① 终态停因/时间由 record-settled 事件帧承载（下方 ④，幂等检查在被调侧）；
+ *   ① 终态停因/时间由 subagent-settled 事件帧承载（下方 ④，幂等检查在被调侧）；
  *   ② usage 快照落 binding（§3.2.7 统计口径——binding 快照为基准；含 round 推进）；
  *   ③ manifest 派生视图（settle 非终态 → legacy "running"——session-reader 视角
  *      的活跃成员，§3.2.8 下行映射）。
@@ -314,7 +314,7 @@ export function settleSessionImpl(record: SubagentState, stopReason: SubagentSto
   record.stopReason = stopReason;
   const settledAt = Date.now();
   // [U7 / §3.2.7 统计口径单基准] settle 快照锚分派（U6-D2 交接收编）：
-  //   - pi：子 session 文件锚（现行——binding 快照；落定由 record-settled 帧承载）；
+  //   - pi：子 session 文件锚（现行——binding 快照；落定由 subagent-settled 帧承载）；
   //   - zcode：transcriptRef 派生锚键承载 binding 快照（zcode 无 pi 文件锚是常态
   //     形态非异常，不 warn）；
   //   - 双锚皆缺（spawn 窗口期 / 从未开跑）：warn 留痕（现行）。
@@ -327,8 +327,8 @@ export function settleSessionImpl(record: SubagentState, stopReason: SubagentSto
     // 造全载荷（对齐 markReopened 创建先例）——统计基准不因回填点失败而永久丢失。
     persistSettleSnapshot(record.sessionFile, record);
   } else if (zcodeAnchor !== undefined) {
-    // [U7 / U6-D2] zcode 锚 settle 快照：锚键基底承载（readRecordBinding/
-    // writeRecordBinding 的键形态对 pi/zcode 同构，见 state-marker 注释）。
+    // [U7 / U6-D2] zcode 锚 settle 快照：锚键基底承载（readBinding/
+    // writeBinding 的键形态对 pi/zcode 同构，见 state-marker 注释）。
     // transcriptRef 显式落位（锚键是派生形态，显式字段让 markResumed 水合
     // 与重启恢复的读侧单源）。
     persistSettleSnapshot(zcodeAnchorBasePath(zcodeAnchor), record, zcodeAnchor);
@@ -337,7 +337,7 @@ export function settleSessionImpl(record: SubagentState, stopReason: SubagentSto
       detail: { id: record.id },
     });
   }
-  // ③ [W1 / D3 表行 5] record-settled 帧 + v2 终态条目（settleSession 是终局写点
+  // ③ [W1 / D3 表行 5] subagent-settled 帧 + v2 终态条目（settleSession 是终局写点
   // 之一——D3 映射表「archive / settleSession / legacy 终态」；幂等检查在被调侧）。
   // endedAt 取收尾时点（settle 非终态不写 record.endedAt——事件帧的终局时间戳）。
   // **先事件后派生**（[④ 纯索引水位] 写序约束）：manifest 物化嵌 `<id>.events`
@@ -357,8 +357,8 @@ export function settleSessionImpl(record: SubagentState, stopReason: SubagentSto
  * CAS：仅 idle 可重开（running = 一回合在途，非法迁移拒绝）。
  *
  * epoch 持久化（跨重启单调是硬要求，丢 epoch 会被二次 reopen 击穿）：pi 锚经
- * writeRecordBinding 在新 sessionFile 旁落盘完整 binding（新锚旁无存量 binding 可
- * merge——updateRecordBinding 不造新，reopen 的新文件锚必须走创建入口）；
+ * writeBinding 在新 sessionFile 旁落盘完整 binding（新锚旁无存量 binding 可
+ * merge——updateBinding 不造新，reopen 的新文件锚必须走创建入口）；
  * [U7 / U6-D2 收编] zcode 锚同款落盘（锚键基底派生，见 zcodeAnchorBasePath）。
  * **binding 写失败 = 拒绝重开**（§3.4 失败语义）：epoch 未落盘时推进内存世代会让
  * 二次 reopen 防撞击穿——内存侧回滚（transcriptRef/round/epoch/stopReason 还原，
@@ -393,14 +393,14 @@ export function markReopenedImpl(record: SubagentState, transcriptRef: Transcrip
   record.reopenGeneration = (record.reopenGeneration ?? 0) + 1;
   record.stopReason = "reopened";
   // 锚分派（U7 / U6-D2）：pi = 子 session 文件锚；zcode = transcriptRef 派生锚键
-  // 基底（state-marker.writeRecordBinding 键形态对 pi/zcode 同构）。epoch/统计基线
+  // 基底（state-marker.writeBinding 键形态对 pi/zcode 同构）。epoch/统计基线
   // 随新锚落盘——旧锚下 binding 保留（历史锚回溯，与 pi 侧旧文件 binding 同族）。
   const anchorBase = isPiTranscriptRef(transcriptRef)
     ? transcriptRef.sessionFile
     : zcodeAnchorBasePath(transcriptRef);
-  if (!writeRecordBinding(anchorBase, fullBindingPayload(record, transcriptRef))) {
+  if (!writeBinding(anchorBase, fullBindingPayload(record, transcriptRef))) {
     // epoch 随 binding 持久化是硬要求（types.ts SubagentReopenGeneration：防撞依赖跨重启单调，丢
-    // epoch 会被二次 reopen 击穿）——拒绝重开 + 回滚（错误详情已由 writeRecordBinding
+    // epoch 会被二次 reopen 击穿）——拒绝重开 + 回滚（错误详情已由 writeBinding
     // warn 留痕，此处补充拒绝语境）。
     record.transcriptRef = prevTranscriptRef;
     record.turnIndex = prevTurn;
@@ -412,14 +412,14 @@ export function markReopenedImpl(record: SubagentState, transcriptRef: Transcrip
     );
     return false;
   }
-  // [W1 / D3 表行 6] record-reopened 帧（epoch 递增 + round 归零——binding 持久化
+  // [W1 / D3 表行 6] subagent-reopened 帧（epoch 递增 + round 归零——binding 持久化
   // 成功后写入：事件文件与 binding 的 epoch 同源单点，写失败拒绝重开时事件不落）。
   ctx.appendJournalEvent(record, {
-    type: "record-reopened",
+    type: "subagent-reopened",
     ts: Date.now(),
     reopenGeneration: record.reopenGeneration ?? 0,
     turn: 0,
-    // 事件流自承载绑定侧独有字段（.record-binding 退场的前置）：谱系引用。
+    // 事件流自承载绑定侧独有字段（.binding 退场的前置）：谱系引用。
     ...(record.transcriptRef !== undefined ? { transcriptRef: record.transcriptRef } : {}),
   });
   ctx.reportSessionTransition(record);
@@ -520,17 +520,17 @@ export function fullBindingPayload(record: SubagentState, transcriptRef: Transcr
 
 /**
  * [U7 / §3.2.7] settle 统计快照落 binding（merge-or-create）：现有 binding merge
- * patch（updateRecordBinding 既有语义）；缺失时全载荷创建（spawn 回填点 best-effort
+ * patch（updateBinding 既有语义）；缺失时全载荷创建（spawn 回填点 best-effort
  * 写失败的窗口下统计基准不丢——「binding 为单基准」的写侧可靠性收尾）。best-effort
- * 语义同写侧（state-marker.writeRecordBinding 内部 warn 不抛）。
+ * 语义同写侧（state-marker.writeBinding 内部 warn 不抛）。
  */
 export function persistSettleSnapshot(basePath: string, record: SubagentState, transcriptRef?: TranscriptRef): void {
-  const existing = readRecordBinding(basePath);
+  const existing = readBinding(basePath);
   if (existing === undefined) {
-    writeRecordBinding(basePath, fullBindingPayload(record, transcriptRef));
+    writeBinding(basePath, fullBindingPayload(record, transcriptRef));
     return;
   }
-  updateRecordBinding(basePath, {
+  updateBinding(basePath, {
     ...settleSnapshotPatch(record),
     ...(transcriptRef !== undefined ? { transcriptRef } : {}),
   });

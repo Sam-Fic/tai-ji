@@ -1118,7 +1118,7 @@
    "run": "node scripts/check-record-write-surface.mjs",
    "owner": "packages/subagent-core",
    "authority": "docs/adr/decisions.md",
-   "note": "R1 态（CI invariants 固定环节 + pre-commit 按路径触发双接线——SSOT = ci.yml invariants 步与 install-hooks.sh RECORD_WRITE_SURFACE 段，触发范围 packages/subagent-core/src、extensions/**/src、脚本自身；单测 scripts/__tests__/check-record-write-surface.test.mjs 同在 CI vitest 层）。设计基线 = ADR-0094（W1 介质归位：journal 唯一事实源 + 注册/终态两条 v2 条目 + 物化派生视图；写侧检查断言随写点收敛更新为 R1-R7——新写点白名单 = 事件文件双写者（record-events/run-events）+ 三 run 条目宿主（pump/lifecycle/壳 jsonl-run-store）+ store 家族（record-store/rounds face），拒绝对象 = v1 快照派生视图构造器（回潮）与载荷形态、eventLog/displayItems 死字节、.events 白名单外直写）；历史基线 = subagent-record-persistence-consolidation §3.3 D7（写侧 9 处收敛 SubagentStore 唯一写入口）。grep 门是文本级兜底，模块边界一级拦截 = eslint no-restricted-imports（eslint.config.mjs subagent-core 块）——本表登记脚本资产的 coverage 与最小触发范围，路径级触发范围由 pre-commit/CI 承担"
+   "note": "R1 态（CI invariants 固定环节 + pre-commit 按路径触发双接线——SSOT = ci.yml invariants 步与 install-hooks.sh RECORD_WRITE_SURFACE 段，触发范围 packages/subagent-core/src、extensions/**/src、脚本自身；单测 scripts/__tests__/check-record-write-surface.test.mjs 同在 CI vitest 层）。设计基线 = ADR-0094（W1 介质归位：journal 唯一事实源 + 注册/终态两条 v2 条目 + 物化派生视图；写侧检查断言随写点收敛更新为 R1-R7——新写点白名单 = 事件文件双写者（subagent-events/run-events）+ 三 run 条目宿主（pump/lifecycle/壳 jsonl-run-store）+ store 家族（record-store/rounds face），拒绝对象 = v1 快照派生视图构造器（回潮）与载荷形态、eventLog/displayItems 死字节、.events 白名单外直写）；历史基线 = subagent-record-persistence-consolidation §3.3 D7（写侧 9 处收敛 SubagentStore 唯一写入口）。grep 门是文本级兜底，模块边界一级拦截 = eslint no-restricted-imports（eslint.config.mjs subagent-core 块）——本表登记脚本资产的 coverage 与最小触发范围，路径级触发范围由 pre-commit/CI 承担"
   },
   {
    "id": "E2E-RECORD-02",
@@ -3591,7 +3591,7 @@
    "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/subagent-core exec vitest run src/execution/__tests__/subagent-store-persistence-suite.test.ts",
    "owner": "packages/subagent-core",
    "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
-   "note": "R2 态 + 用例级门控（文件留 main 默认组，快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）。触发条件 = scope 内终态写路径（record-settled 事件 + 终态 manifest 派生视图 + binding 快照）diff 命中。断言本质 = 终态双写性能水位的采样测量，数字经 console.info 落盘追踪、无阈值断言（负载态墙钟并行组无稳定上界，原 10ms→200ms 抬升阈值已随拆层退役；「双写发生且 persisted + 写序水位」逻辑断言留默认组）；serial=真 的理由 = N=100 真实磁盘同步写。"
+   "note": "R2 态 + 用例级门控（文件留 main 默认组，快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）。触发条件 = scope 内终态写路径（subagent-settled 事件 + 终态 manifest 派生视图 + binding 快照）diff 命中。断言本质 = 终态双写性能水位的采样测量，数字经 console.info 落盘追踪、无阈值断言（负载态墙钟并行组无稳定上界，原 10ms→200ms 抬升阈值已随拆层退役；「双写发生且 persisted + 写序水位」逻辑断言留默认组）；serial=真 的理由 = N=100 真实磁盘同步写。"
   },
   {
    "id": "E2E-INTEG-32",
@@ -7605,7 +7605,7 @@
    "run": "TAIJI_TEST_INTEGRATION=1 TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime test -- src/__tests__/equivalence/uds-delivery-e2e'.test.ts'",
    "owner": "packages/runtime",
    "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-   "note": "R2 触发条件（可判定）：改投递内核（packages/session-delivery/src）、runtime 投递适配层（session-delivery-registry / notify-claims 注入锚 / session-manager-handler 受理回执 / 组合根 onDispatchAccepted 接线）、或 subagent-core record 状态投影/结果重建（record-status-projection / record-events / execution-record）任一时重跑。轻量探针 p-uds-delivery.mjs 与本 spec 同 rule：探针=进程内真内核 + 真磁盘行（T4/T6/T8/T9/T10/T11/D3/D4/D6/D8/D9/D10 + B1/B2 目录改名与行型兼容 + D2 真 SubagentStore 写点逐点核对 status 投影/不一致报红 + D5 多轮执行后 rebuildResult 与父会话 settled entry result 逐字相等 + 波 6 R1-R5：R1/R2 pending 层真 registry 真磁盘行驱动、R3/R4/R5 真 RevokeOrchestrator + pi 树内存仿真），spec=真 pi 进程（T1/T2/T3/T5/T7/D7/D1a-D1d/R1-R5，R3 用 host-internals 扩展提供 __taiji_nav__ 真导航、R4 用无扩展裸 pi 验证能力声明制）。serial=true：spawn 真实 pi 进程（faux LLM，凭证无关、零 token），按 e2e 执行准则空载串行；门控 = TAIJI_TEST_INTEGRATION（SSOT = test-guard/integration-gate.ts）+ faux 层 FAUX_PI_READY（只判 pi binary）。design 波 1 trunk 验收（unified-delivery-semantics，验收基准 docs/acceptance.md T1-T3/T5/T7/D7）。（id 原 E2E-UDS-01：E2E-INTEG-* 前缀 = check-slow-tests 门控资产豁免集的识别前缀，非规范族名随本修复归位。）"
+   "note": "R2 触发条件（可判定）：改投递内核（packages/session-delivery/src）、runtime 投递适配层（session-delivery-registry / notify-claims 注入锚 / session-manager-handler 受理回执 / 组合根 onDispatchAccepted 接线）、或 subagent-core record 状态投影/结果重建（record-status-projection / subagent-events / execution-record）任一时重跑。轻量探针 p-uds-delivery.mjs 与本 spec 同 rule：探针=进程内真内核 + 真磁盘行（T4/T6/T8/T9/T10/T11/D3/D4/D6/D8/D9/D10 + B1/B2 目录改名与行型兼容 + D2 真 SubagentStore 写点逐点核对 status 投影/不一致报红 + D5 多轮执行后 rebuildResult 与父会话 settled entry result 逐字相等 + 波 6 R1-R5：R1/R2 pending 层真 registry 真磁盘行驱动、R3/R4/R5 真 RevokeOrchestrator + pi 树内存仿真），spec=真 pi 进程（T1/T2/T3/T5/T7/D7/D1a-D1d/R1-R5，R3 用 host-internals 扩展提供 __taiji_nav__ 真导航、R4 用无扩展裸 pi 验证能力声明制）。serial=true：spawn 真实 pi 进程（faux LLM，凭证无关、零 token），按 e2e 执行准则空载串行；门控 = TAIJI_TEST_INTEGRATION（SSOT = test-guard/integration-gate.ts）+ faux 层 FAUX_PI_READY（只判 pi binary）。design 波 1 trunk 验收（unified-delivery-semantics，验收基准 docs/acceptance.md T1-T3/T5/T7/D7）。（id 原 E2E-UDS-01：E2E-INTEG-* 前缀 = check-slow-tests 门控资产豁免集的识别前缀，非规范族名随本修复归位。）"
   },
   {
    "id": "E2E-UDS-02",
@@ -8073,7 +8073,7 @@
   },
   {
    "id": "E2E-INTEG-99",
-   "summary": "U5 record-created 首帧写失败响亮化回归：register reject + 内存零登记 + 零 v2 条目 + 冷路径零写入 + 派发链零 spawn 零 pending（TAIJI_TEST_INTEGRATION 门控）",
+   "summary": "U5 subagent-created 首帧写失败响亮化回归：register reject + 内存零登记 + 零 v2 条目 + 冷路径零写入 + 派发链零 spawn 零 pending（TAIJI_TEST_INTEGRATION 门控）",
    "scope": [
     "packages/subagent-core/src/execution/persistence/subagent-store.ts",
     "packages/subagent-core/src/execution/persistence/subagent-store-turns.ts",
@@ -8095,7 +8095,7 @@
   },
   {
    "id": "E2E-RECORD-03",
-   "summary": "subagent 组身份（groupId）契约检查（M1 additive 落位）：登记表机器检查（四处声明域 + 单源管线透传位白名单 / G2 单值可选 string 声明形态 / G1 record-created 帧写点唯一）+ 全链路透传单测（identity→record-created 帧→fold→manifest→读模型逐环带出；无组路径全链 undefined；旧帧无键 fixture 解析不报错；GROUP_MAX_MEMBERS 锁 20）",
+   "summary": "subagent 组身份（groupId）契约检查（M1 additive 落位）：登记表机器检查（四处声明域 + 单源管线透传位白名单 / G2 单值可选 string 声明形态 / G1 subagent-created 帧写点唯一）+ 全链路透传单测（identity→subagent-created 帧→fold→manifest→读模型逐环带出；无组路径全链 undefined；旧帧无键 fixture 解析不报错；GROUP_MAX_MEMBERS 锁 20）",
    "scope": [
     "scripts/check-subagent-group-contract.mjs",
     "packages/subagent-core/src/execution/__tests__/subagent-group-identity.test.ts"

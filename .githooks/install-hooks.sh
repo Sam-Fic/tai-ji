@@ -2533,7 +2533,7 @@ fi
 # subagent 组身份契约检查（scripts/check-subagent-group-contract.mjs，M1）
 #   groupId 登记表机器检查：字段只允许出现在四处声明域（identity / 事件 / manifest /
 #   读模型，DECLARATION_SITES）及单源管线透传位（PLUMBING_SITES）；声明形态锁定 G2
-#   单值可选 string；record-created 帧写入唯一宿主锁定 G1（创建期一次写入）。
+#   单值可选 string；subagent-created 帧写入唯一宿主锁定 G1（创建期一次写入）。
 #   登记表即文档（每条携带承载语义），M2 接行为时必须显式扩表——把「M1 无行为」
 #   从口头承诺变成机器判定。规则本体 = 脚本头注释 + 登记表字段，无平行规约文档。
 #   触发范围：登记表锚点所在包目录 staged 变更（subagent-core / shared / runtime

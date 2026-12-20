@@ -111,7 +111,7 @@ export interface SessionsIndexEntry {
   receipt?: { stopReason: string; endedAt: number };
   /**
    * 落定统计域（v3 引入）：[② 读侧换源] 后 light 的 turns/totalTokens 来自折叠落定
-   * （record-settled / record-turn-ended 帧）——索引自承后快路径零内容读取即可回答
+   * （subagent-settled / subagent-turn-ended 帧）——索引自承后快路径零内容读取即可回答
    * 「停时多少量」，不必读事件文件。与 receipt 同生同灭（有落定才有统计）；缺席 =
    * 无落定（在途中断）或 v2 存量索引（消费侧 undefined 容忍，下回合戳变化重探补齐）。
    * round 不入索引（既有缺口，见 subagent-store.buildEntryFromIndex 消费侧登记）。

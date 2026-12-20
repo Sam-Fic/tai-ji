@@ -15,7 +15,7 @@
 // （壳 session-lifecycle 的 stateDirs 集合 + core pi-host-run-store 的枚举）。
 // 判定与清理语义零变化（宽限窗 / 保留窗 / 终态判据全保留）。
 //
-// 依赖方向：record 事件文件族的枚举与 fold 资格判定消费同域 record-events；
+// 依赖方向：record 事件文件族的枚举与 fold 资格判定消费同域 subagent-events；
 // run 事件词表与载荷契约经 shared 层单源消费（run-vocabulary / run-event-contracts；
 // 本文件只做候选枚举与成对裁剪，不定义后缀词表；fold 终态 = W1 D5 清理资格判据）；
 // reason 派生单点在 orchestration/terminal-actions
@@ -303,7 +303,7 @@ async function pruneTerminalRunFootprint(
 export interface PruneTerminalRecordEventFilesResult { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   /** 扫描到的 *.events 事件文件数。 */
   scanned: number;
-  /** fold 推算为终态（record-settled 在流内且未被回边清除）的 record 数。 */
+  /** fold 推算为终态（subagent-settled 在流内且未被回边清除）的 record 数。 */
   eligible: number;
   /** 本次裁剪的事件文件数。 */
   pruned: number;

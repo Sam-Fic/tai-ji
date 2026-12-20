@@ -4,7 +4,7 @@
  *
  * 权威源（shared SubagentModelOverrideStatus 注释锚定）：
  * - chat 域：record 事件文件（`<recordsDir>/<subagentId><SUBAGENT_EVENTS_SUFFIX>`）的
- *   `record-model-override` 帧（core SubagentEventFoldState.modelOverride 槽位的盘上源）；
+ *   `subagent-model-override` 帧（core SubagentEventFoldState.modelOverride 槽位的盘上源）；
  * - run 域：workflow2 journal（`<root>/<sid>/workflow/runs/<runId>.jsonl`，
  *   resolvePiWorkflowRunsDir 派生，与下方定位链同源）的
  *   `model.overridden` 帧（折叠聚合的盘上源；[裁决 2=A/E28 收口] 旧 `.record.jsonl`
@@ -170,10 +170,10 @@ export function createModelOverrideQuery(deps: ModelOverrideQueryDeps): ModelOve
       const frame = readTailFrame<SubagentEvent>(
         filePath,
         parseSubagentEventFileLine,
-        (event) => event.type === 'record-model-override',
+        (event) => event.type === 'subagent-model-override',
         'record override',
       )
-      if (frame === undefined || frame.type !== 'record-model-override') return undefined
+      if (frame === undefined || frame.type !== 'subagent-model-override') return undefined
       return toOverrideStatus(frame.ref, frame.thinkingLevel)
     },
 

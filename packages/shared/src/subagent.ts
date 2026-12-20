@@ -192,7 +192,7 @@ export interface Subagent {
   task: string
   /** 当前状态（两态：running=本回合有任务正在后台运行 / idle=可接续聊；legacy 终态值 U6 起解析边界归一） */
   status: SubagentStatus
-  /** 执行所用 model（展示用；running 期经 record-created 帧派生，settled 后为盖章值） */
+  /** 执行所用 model（展示用；running 期经 subagent-created 帧派生，settled 后为盖章值） */
   model?: string
   /**
    * 派发期模型来源标注（subagent-detail-model-info 2026-10-15）：record.model 的来源
@@ -228,7 +228,7 @@ export interface Subagent {
    * result 残留的 running 形态只存在于 U4 部署边界旧 entry（runtime 第五归一
    * `running && resumable===true → idle` 承接，two-state-convergence D5）。
    *
-   * 来源（W1 后双形态终态）：v2 record-settled 终态条目一次性写全文（终局写点 =
+   * 来源（W1 后双形态终态）：v2 subagent-settled 终态条目一次性写全文（终局写点 =
    * core settleViaJournal → toSettledEntryData，事件文件只存摘要锚、本字段是全文
    * 唯一落点）；存量 v1 快照条目兼容读同名字段（W16 写点 reportSessionTransition
    * 回合结束迁移已停写，留 D7 兼容层）。回合结束迁移写点对空文本回合写占位（本回合正文 /
@@ -289,7 +289,7 @@ export interface Subagent {
   stepIndex?: number
   /**
    * [subagent-domain-redesign M1] 所属组 id（G1：创建期确定不可变；G2：单值字段至多
-   * 一组）。权威源 = 事件流 record-created.groupId（fold 重建链），runtime 投影透传；
+   * 一组）。权威源 = 事件流 subagent-created.groupId（fold 重建链），runtime 投影透传；
    * 缺省（undefined，存量 record / tool 直派不带组）= 不成组，旧语义零迁移。string
    * 而非字面量联合：组名值域校验归写入侧（GROUP_ID 词表，M2 接线），读侧不收窄。
    */
@@ -348,7 +348,7 @@ export interface Subagent {
 /**
  * 回合落定事实快照（{@link Subagent.lastTurn} 的载荷形状）。
  *
- * 事实维度与回合落定（record-turn-ended 帧）同源——本接口只承载事实不承载推断：
+ * 事实维度与回合落定（subagent-turn-ended 帧）同源——本接口只承载事实不承载推断：
  * 停因是引擎/宿主原值（completed/failed 是派生展示词，不经本通道）；
  * 失败分类是收尾边沿一次产出的 {@link FailureCause}（下游只读不可替换）。
  */

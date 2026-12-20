@@ -83,14 +83,14 @@ describe("孤儿恢复与子文件末行内容解耦（超长末行 / 截断行�
       },
     });
     fs.writeFileSync(mainFile, mainEntry + "\n", "utf8");
-    // 子文件锚在场 → 收编走 journal 面（recoverOrphanRecords）：写首帧 record-created
+    // 子文件锚在场 → 收编走 journal 面（recoverOrphanRecords）：写首帧 subagent-created
     fs.mkdirSync(path.join(rootDir, "records"), { recursive: true });
     fs.writeFileSync(
       path.join(rootDir, "records", `${id}.events`),
       [
-        JSON.stringify({ type: "record-events", id }),
+        JSON.stringify({ type: "subagent-events", id }),
         JSON.stringify({
-          type: "record-created", seq: 1, ts: 1000, id, agent: "worker", task: "t", slug: "s",
+          type: "subagent-created", seq: 1, ts: 1000, id, agent: "worker", task: "t", slug: "s",
           origin: "tool", mainSessionId: "session-main", depth: 0, startedAt: 1000,
         }),
       ].join("\n") + "\n",
@@ -174,9 +174,9 @@ describe("孤儿恢复与子文件末行内容解耦（超长末行 / 截断行�
     fs.writeFileSync(
       path.join(rootDir, "records", "orphan-empty.events"),
       [
-        JSON.stringify({ type: "record-events", id: "orphan-empty" }),
+        JSON.stringify({ type: "subagent-events", id: "orphan-empty" }),
         JSON.stringify({
-          type: "record-created", seq: 1, ts: 1000, id: "orphan-empty", agent: "worker", task: "t",
+          type: "subagent-created", seq: 1, ts: 1000, id: "orphan-empty", agent: "worker", task: "t",
           slug: "s", origin: "tool", mainSessionId: "session-main", depth: 0, startedAt: 1000,
         }),
       ].join("\n") + "\n",

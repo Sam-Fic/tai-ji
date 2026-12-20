@@ -81,7 +81,7 @@ vi.mock("node:fs", async (importOriginal) => {
 
 import { writeAliveMarker, readAliveMarker } from "../persistence/alive-store.ts";
 import { createSubagentState, resumeClosed, trySettleLegacyClosed } from "../persistence/subagent-execution.ts";
-import { readRecordBinding, zcodeAnchorBasePath } from "../persistence/state-marker.ts";
+import { readBinding, zcodeAnchorBasePath } from "../persistence/state-marker.ts";
 import { SubagentStore } from "../persistence/subagent-store.ts";
 import type { SubagentState } from "../domain/subagent-model.ts";
 import type { SubagentView } from "../assembly/types.ts";
@@ -136,7 +136,7 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
   let appendEntryMock: ReturnType<typeof vi.fn<(customType: string, data: unknown) => void>>;
   let store: SubagentStore;
 
-  /** 终态落定读取（③：`.state` 退场，落定 = 事件流最后一条 record-settled 帧）。 */
+  /** 终态落定读取（③：`.state` 退场，落定 = 事件流最后一条 subagent-settled 帧）。 */
   function lastSettledEvent(
     recordsDir: string,
     id: string,
@@ -148,7 +148,7 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
       .trim()
       .split("\n")
       .map((l) => JSON.parse(l) as { type?: string; stopReason?: string; endedAt?: number })
-      .filter((e) => e.type === "record-settled")
+      .filter((e) => e.type === "subagent-settled")
       .at(-1);
   }
 
@@ -240,7 +240,7 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
       expect(order).toEqual(["alive-acquire", "alive-release"]);
       // release 时点 manifest 已落盘（.state 先 → manifest 后 → .alive 删）。
       expect(probe.manifestExistedAtRelease).toBe(true);
-      // 写后即刻可见（同步写，无 fire-and-forget）：终态落定 = record-settled 帧。
+      // 写后即刻可见（同步写，无 fire-and-forget）：终态落定 = subagent-settled 帧。
       expect(lastSettledEvent(manifestDir, "bg-1")?.stopReason).toBe("user-close");
       expect(fs.existsSync(`${sessionFile}.alive`)).toBe(false);
       // manifest 派生视图（同步落盘）。
@@ -309,9 +309,9 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
       expect(store.startTurn("chat-1")).toBe(true);
       expect(record.status).toBe("running");
       expect(record.result).toBeUndefined();
-      // [W1/D3 表行 3] 回合开始迁移落 record-turn-started 帧（v1 entry 过程面上报停写）
+      // [W1/D3 表行 3] 回合开始迁移落 subagent-turn-started 帧（v1 entry 过程面上报停写）
       expect(appendEntryMock).not.toHaveBeenCalled();
-      expect(lastJournalEvent(manifestDir, "chat-1")).toMatchObject({ type: "record-turn-started" });
+      expect(lastJournalEvent(manifestDir, "chat-1")).toMatchObject({ type: "subagent-turn-started" });
     });
 
     it("[U6/D4 回合开始清点族扩字段] 上回合 stopReason 随回合开始清除（第 2+ 回合在途 record 不携带 stale 停因——renderer isOccupied 终态判据 `running && stopReason===undefined` 的直接检查）", async () => {
@@ -386,7 +386,7 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
       expect(record.result).toBeUndefined(); // 上回合结果随回合开始清点（isStreaming 公式）
       expect(record.stopReason).toBeUndefined();
       expect(lastJournalEvent(manifestDir, "chat-rs-idle")).toMatchObject({
-        type: "record-turn-started",
+        type: "subagent-turn-started",
         turn: 1,
       });
     });
@@ -434,11 +434,11 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
       // SettlementReason（成功回合 → completed）——旧恒发字面量 "running"（词表外）
       // 随写入方退役。
       expect(unregister).toHaveBeenCalledWith("chat-2", "completed");
-      // [W1/D3 表行 4] ⑨ 过程面改走事件文件——record-turn-ended 帧携带回合统计快照
+      // [W1/D3 表行 4] ⑨ 过程面改走事件文件——subagent-turn-ended 帧携带回合统计快照
       //（result 全文不进事件行，回合结果留在内存/条目；stopReason=completed）。
       expect(appendEntryMock).not.toHaveBeenCalled();
       expect(lastJournalEvent(manifestDir, "chat-2")).toMatchObject({
-        type: "record-turn-ended",
+        type: "subagent-turn-ended",
         stopReason: "completed",
       });
     });
@@ -473,7 +473,7 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
         fs
           .readFileSync(eventsPath, "utf-8")
           .split("\n")
-          .filter((line) => line.includes('"type":"record-turn-ended"')).length;
+          .filter((line) => line.includes('"type":"subagent-turn-ended"')).length;
 
       expect(store.settleTurn("chat-cas", { kind: "success", content: "r1" })).toBe(true);
       const turnAfterFirst = record.turnIndex;
@@ -822,7 +822,7 @@ describe("settleRound 正常回合结束磁盘侧（A-lite 簿记⑩⑪）", () 
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  /** 回合落定改由事件流承载（③：`.state` 退场）：读最后一条 record-turn-ended 帧。 */
+  /** 回合落定改由事件流承载（③：`.state` 退场）：读最后一条 subagent-turn-ended 帧。 */
   const lastTurnReceipt = (id: string): { stopReason?: string; ts?: number } | undefined => {
     const file = path.join(manifestDir, `${id}.events`);
     if (!fs.existsSync(file)) return undefined;
@@ -831,7 +831,7 @@ describe("settleRound 正常回合结束磁盘侧（A-lite 簿记⑩⑪）", () 
       .trim()
       .split("\n")
       .map((l) => JSON.parse(l) as { type?: string; stopReason?: string; ts?: number })
-      .filter((e) => e.type === "record-turn-ended");
+      .filter((e) => e.type === "subagent-turn-ended");
     return idles.at(-1);
   };
 
@@ -857,7 +857,7 @@ describe("settleRound 正常回合结束磁盘侧（A-lite 簿记⑩⑪）", () 
     expect(idle?.stopReason).toBe("completed");
     expect(typeof idle?.ts).toBe("number");
     // ⑪ binding 快照（U7 统计口径）：turns/totalTokens 在场。
-    const binding = readRecordBinding(sessionFile);
+    const binding = readBinding(sessionFile);
     expect(binding?.turns).toBe(3);
     expect(binding?.totalTokens).toBe(1200);
     expect(binding?.turn).toBe(1);
@@ -876,21 +876,21 @@ describe("settleRound 正常回合结束磁盘侧（A-lite 簿记⑩⑪）", () 
     expect(revived.turnIndex).toBe(1);
   });
 
-  it("[W1 / D3 表行 4] 回合结束帧携带 result 摘要锚（record-settled 同款截断——承接 v1 回合结束 result 显示信号）", async () => {
+  it("[W1 / D3 表行 4] 回合结束帧携带 result 摘要锚（subagent-settled 同款截断——承接 v1 回合结束 result 显示信号）", async () => {
     const record = makeRecord("bg-round-result", { sessionFile });
     await store.register(record);
 
     const longResult = "x".repeat(260);
     expect(store.settleTurn("bg-round-result", { kind: "success", content: longResult })).toBe(true);
 
-    // record-turn-ended 帧的 resultSummary = 截断摘要（200 字 + 省略号，全文不进事件行）
+    // subagent-turn-ended 帧的 resultSummary = 截断摘要（200 字 + 省略号，全文不进事件行）
     const lines = fs
       .readFileSync(path.join(manifestDir, "bg-round-result.events"), "utf-8")
       .trim()
       .split("\n");
     const idle = lines
       .map((l) => JSON.parse(l) as { type?: string; resultSummary?: string; error?: string })
-      .find((e) => e.type === "record-turn-ended");
+      .find((e) => e.type === "subagent-turn-ended");
     expect(idle?.resultSummary).toBe(`${"x".repeat(200)}…`);
     // 成功回合失败原因原文缺席（W1 终态同步 F2-2——error 仅失败回合承载）
     expect(idle?.error).toBeUndefined();
@@ -911,7 +911,7 @@ describe("settleRound 正常回合结束磁盘侧（A-lite 簿记⑩⑪）", () 
       .split("\n");
     const idle = lines
       .map((l) => JSON.parse(l) as Record<string, unknown>)
-      .find((e) => e.type === "record-turn-ended");
+      .find((e) => e.type === "subagent-turn-ended");
     expect(Object.keys(idle ?? {})).toContain("resultSummary");
     expect(idle?.resultSummary).toBe("");
   });
@@ -931,9 +931,9 @@ describe("settleRound 正常回合结束磁盘侧（A-lite 簿记⑩⑪）", () 
     const idle = lastTurnReceipt("bg-fail");
     expect(idle?.stopReason).toBe("failed");
     expect(typeof idle?.ts).toBe("number");
-    expect(readRecordBinding(sessionFile)?.turns).toBe(1);
-    expect(readRecordBinding(sessionFile)?.totalTokens).toBe(300);
-    // 帧面：record-turn-ended 携带失败原因原文（W1 终态同步 F2-2——v1 rec.error
+    expect(readBinding(sessionFile)?.turns).toBe(1);
+    expect(readBinding(sessionFile)?.totalTokens).toBe(300);
+    // 帧面：subagent-turn-ended 携带失败原因原文（W1 终态同步 F2-2——v1 rec.error
     // 显示信号的 journal 承接，派生视图 error 供源）
     const failLines = fs
       .readFileSync(path.join(manifestDir, "bg-fail.events"), "utf-8")
@@ -941,7 +941,7 @@ describe("settleRound 正常回合结束磁盘侧（A-lite 簿记⑩⑪）", () 
       .split("\n");
     const failIdle = failLines
       .map((l) => JSON.parse(l) as { type?: string; error?: string })
-      .find((e) => e.type === "record-turn-ended");
+      .find((e) => e.type === "subagent-turn-ended");
     expect(failIdle?.error).toBe("engine crashed");
   });
 
@@ -977,9 +977,9 @@ describe("settleRound 正常回合结束磁盘侧（A-lite 簿记⑩⑪）", () 
     // zcode 无 pi 文件锚（sessionFile undefined）——`.state` 不写（对齐 settleSession）。
     expect(record.sessionFile).toBeUndefined();
     expect(fs.existsSync(`${sessionFile}.state`)).toBe(false);
-    // binding 快照落锚键基底（`<dbPath>.<sessionId>.record-binding`）。
+    // binding 快照落锚键基底（`<dbPath>.<sessionId>.binding`）。
     const anchorBase = zcodeAnchorBasePath(transcriptRef);
-    const binding = readRecordBinding(anchorBase);
+    const binding = readBinding(anchorBase);
     expect(binding?.turns).toBe(5);
     expect(binding?.totalTokens).toBe(900);
     expect(binding?.transcriptRef).toEqual(transcriptRef);
@@ -1000,10 +1000,12 @@ describe("settleRound 正常回合结束磁盘侧（A-lite 簿记⑩⑪）", () 
     expect(() => store.settleTurn("bg-noanchor", { kind: "success", content: "x" })).not.toThrow();
     expect(record.stopReason).toBe("completed");
     expect(record.status).toBe("idle");
-    // tmpdir 下无任何 `.state` / `.record-binding` 产出（无锚无写侧）。
+    // tmpdir 下无任何 `.state` / `.binding` / 旧名 `.record-binding` 产出（无锚无写侧）。
     const stray = fs
       .readdirSync(tmpDir, { recursive: true })
-      .filter((f) => String(f).endsWith(".state") || String(f).endsWith(".record-binding"));
+      .filter((f) =>
+        [".state", ".binding", ".record-binding"].some((ext) => String(f).endsWith(ext)),
+      );
     expect(stray).toEqual([]);
   });
 
@@ -1054,7 +1056,7 @@ describe("settleRound 回合落定事实化（subagent-observability u3）", () 
       .trim()
       .split("\n")
       .map((l) => JSON.parse(l) as Record<string, unknown>)
-      .filter((e) => e.type === "record-turn-ended");
+      .filter((e) => e.type === "subagent-turn-ended");
     return idles.at(-1);
   };
 
@@ -1115,7 +1117,7 @@ describe("settleRound 回合落定事实化（subagent-observability u3）", () 
     expect(record.stopReason).toBeUndefined();
     expect(record.result).toBe("");
     // 落定快照恒带回合数事实（F1-46：turns 随落定定格——本用例 record 零 turn）；
-    // settledAt = 落定时点（随落定快照，与 record-turn-ended 帧 ts 同值单源）。
+    // settledAt = 落定时点（随落定快照，与 subagent-turn-ended 帧 ts 同值单源）。
     expect(record.lastTurn).toEqual({
       promptDisposition: "handled",
       turns: 0,

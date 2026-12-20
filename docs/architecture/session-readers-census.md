@@ -65,7 +65,7 @@ grep -rlnE '(openSync|readSync|statSync)\(' packages/runtime/src/services/sessio
 # S1 · scripts/ 侧 session 读者（header 读者；2026-10-25 dev-merge branch-review dmg-r1-2 补锚：scripts/ 无构建链 ESM 同语义镜像读者不被 E1/E2/R1/R2/R3/P3/R4 覆盖——既有锚点族 grep 范围只扫 packages/runtime/src、extensions/、resources/plugins，命中侧 sweep-orphan-session-dirs.mjs 已登记于 §4.4 末行。曾增补的 parseSessionFile/diffSessionLines 函数名锚随 s2-session-entry-diff.mjs 审计工具退役删除（workflow-redesign 收尾清查：工具本体与基线清单 main-session-entry-baseline.json 均已删，无等价物），锚点现行承载 = header 词锚的 sweep-orphan-session-dirs.mjs 单读者）
 grep -rln 'readSessionHeaderId\|SESSION_HEADER_TYPE' scripts/ --include='*.mjs'
 
-# C1 · packages/subagent-core 侧 session JSONL 读者（2026-11-02 dev-merge branch-review dmg-r1-6 补锚：core 库被 runtime 依赖、fs 直读主/成员 session .jsonl，此前不在任一锚点 grep 范围内——E1/E2/R1-R4/P3/S1 只扫 extensions/、packages/runtime/src、resources/plugins、scripts/；命中侧 notify-reconcile / session-pending / subagent-store / session-reconstructor / reconcile-sweep 五文件均已登记于 §6 N17-N21。`.alive` / `.record-binding` sidecar 读点为 §1 旁路数据文件（非 .jsonl 内容读者），管道末 grep -v 排除；按文件级对账，同 R2/R4 口径）
+# C1 · packages/subagent-core 侧 session JSONL 读者（2026-11-02 dev-merge branch-review dmg-r1-6 补锚：core 库被 runtime 依赖、fs 直读主/成员 session .jsonl，此前不在任一锚点 grep 范围内——E1/E2/R1-R4/P3/S1 只扫 extensions/、packages/runtime/src、resources/plugins、scripts/；命中侧 notify-reconcile / session-pending / subagent-store / session-reconstructor / reconcile-sweep 五文件均已登记于 §6 N17-N21。`.alive` / `.binding` sidecar 读点为 §1 旁路数据文件（非 .jsonl 内容读者），管道末 grep -v 排除；按文件级对账，同 R2/R4 口径）
 grep -rnE '(readFileSync|openSync)\([^)]*[sS]essionFile' packages/subagent-core/src --include='*.ts' | grep -v '\.test\.' | grep -v __tests__ | grep -vE '\.alive|SIDECAR'
 ```
 

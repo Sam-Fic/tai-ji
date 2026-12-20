@@ -456,7 +456,7 @@ export interface SubagentListItem {
    */
   lastError?: string;
   // [B4 已删除字段] swept（失联清点附注）派生视图消费随退役删除：清点写点不存在、
-  // 存量标注不再上浮进 list 条目；旧帧/旧 entry 残留键由 record-events 帧读容忍位承接
+  // 存量标注不再上浮进 list 条目；旧帧/旧 entry 残留键由 subagent-events 帧读容忍位承接
   // （解析不报错不丢弃，B0 #19）。
   /**
    * 来源身份（H2 W1）：undefined（存量 list 形态 / record 无 origin）= "tool" 语义。
@@ -764,7 +764,7 @@ export interface SubagentView {
   /**
    * 用户覆盖记录（[subagent-model-switch §6.2]，与 {@link SubagentState.modelOverride}
    * 同源派生视图：内存源 recordToSubagent / 事件流折叠 scanFile 补充派生视图）。additive：
-   * undefined（存量 / 从未覆盖）零迁移。持久化权威 = record-model-override 事件帧
+   * undefined（存量 / 从未覆盖）零迁移。持久化权威 = subagent-model-override 事件帧
    * （写点 = store.markModelOverride），本字段是读模型可见部分（冷 resume 水合 + 覆盖
    * 状态查询通道）。
    */

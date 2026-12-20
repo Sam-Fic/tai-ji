@@ -109,7 +109,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 
 1. **展示语义**——GUI 三分色（cancelled 灰 / failed 红 / done 绿，`deriveClosedDisplay`，shared/subagent.ts:209）；
 2. **行为分支**——`isReconnectableFinalReason` 决定 message 能否同 id 重生（cold-lookup.ts:87-89）、`endedMessageGuard` 决定给用户什么拒绝文案（actions-core.ts:240-252）、fork-from 检查 4 拒绝 cancelled/user-close（:732-738）；
-3. **磁盘重建锚**——磁盘收条按 stopReason 落值：现行载体 = record 事件流（`<recordsDir>/<id>.events`）的 `record-settled` / `record-round-idle` 帧，事件流是唯一事实源，读侧经折叠（`stateMarkerFromFold`）取收条；重建矩阵按它落 status。
+3. **磁盘重建锚**——磁盘收条按 stopReason 落值：现行载体 = record 事件流（`<recordsDir>/<id>.events`）的 `subagent-settled` / `subagent-turn-ended` 帧，事件流是唯一事实源，读侧经折叠（`stateMarkerFromFold`）取收条；重建矩阵按它落 status。
 
 三重角色耦合是复杂度之源：改一个 reason 值要同时核对展示、资格、磁盘三面；「为什么停」（信息）与「能不能续」（资格）本无因果关系——被取消的会话和自然结束的会话，其 transcript 完整性是一样的。
 
@@ -160,9 +160,9 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
   │  （C-data-20：store 唯一写入口，eslint + pre-commit 检查）
   ▼
 磁盘                                                其他面
-  records/<sa-id>.events   record 事件流（六类事件帧）  ← 唯一事实源（record-settled / record-round-idle 帧承载收条）
+  records/<sa-id>.events   record 事件流（六类事件帧）  ← 唯一事实源（subagent-settled / subagent-turn-ended 帧承载收条）
   .alive      {pid}                                  ← 跨进程写权声明
-  .record-binding  身份 + usage 快照                  ← light 重建源（读侧身份/统计域已换源事件流折叠）
+  .binding  身份 + usage 快照                  ← light 重建源（读侧身份/统计域已换源事件流折叠）
   manifest (records/<id>.json)                        ← 带 eventsStamp 水位纯索引派生视图（session-reader）
   sessions-index.json                                 ← identity 探测种子（纯性能缓存）
 主 session JSONL 里的 subagent-record entry           ← 锚条目（与事件流同点双写，best-effort）
@@ -262,7 +262,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
   running--settle(成功/失败)-->    idle      （stopReason=completed/failed；进程按 idle timer 回收）
       [实施形态 A-lite，阶段 3 裁决]：内存侧轮终保持 running-resumable + stopReason 展示位
       （completed/failed），状态机翻边不发生——派生视图桥接（isDoneProjection）与续聊判定等价，
-      统计承诺经轮终写侧兑现（binding 快照 + record-round-idle 收条帧随每轮终写入 journal 记录，finalizeTurnToIdle 簿记⑩⑪）。
+      统计承诺经轮终写侧兑现（binding 快照 + subagent-turn-ended 收条帧随每轮终写入 journal 记录，finalizeTurnToIdle 簿记⑩⑪）。
       事件表行保留为领域语义（「轮终=会话回到可续聊」），中断族（abort/engine death/host
       shutdown）仍真实翻 idle。登记 impl-plan §5 S3-R1。
   running--abort(用户 cancel)-->   idle      （stopReason=interrupted；不写任何「终态」）
@@ -299,11 +299,11 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 **降级规则**（判据一失败时）：transcriptRef 不可解析（文件被 GC / zcode 库条目过期）→ **同 id 带历史重开**：
 - record 不换 id（GUI 列表、通知 id:epoch:round 连续性保持）；
 - 新 transcript（pi：新 sessionFile；zcode：新 sessionId）；
-- 第一轮 prompt 自动注入历史摘要，来源 = `.record-binding` 快照（task / agent / round / totalTokens / turns）+ 主 session entry 末条（含上一轮 result）；
+- 第一轮 prompt 自动注入历史摘要，来源 = `.binding` 快照（task / agent / round / totalTokens / turns）+ 主 session entry 末条（含上一轮 result）；
 - round 重置为 0，`epoch` +1（见下），stopReason 置 `reopened`（新增展示值）；
 - 触发方式：仅用户显式 message（不自动重开）。
 
-**epoch 防撞**：record 新增单调递增 `epoch` 字段（常态 0，reopen 时 +1），**随 `.record-binding` 持久化**（binding 增字段），重启经 binding 重建恢复——防撞依赖跨重启单调，丢 epoch 会被二次 reopen 击穿，故持久化是硬要求。通知账本 notifyId 从 `id:round` 扩为 `id:epoch:round`（epoch=0 时保持 `id:round` 旧格式不变，磁盘账本零迁移）——reopen 后 round 归零不会与历史轮撞 notifyId 去重键（同 key 撞车吞通知是该代码库已发生并修复过的事故类：notify-host C-1 终态/轮次同 key 被 60s dedup 吞，靠 round 置 undefined 修复——epoch 是同族防御的构造性根治）。
+**epoch 防撞**：record 新增单调递增 `epoch` 字段（常态 0，reopen 时 +1），**随 `.binding` 持久化**（binding 增字段），重启经 binding 重建恢复——防撞依赖跨重启单调，丢 epoch 会被二次 reopen 击穿，故持久化是硬要求。通知账本 notifyId 从 `id:round` 扩为 `id:epoch:round`（epoch=0 时保持 `id:round` 旧格式不变，磁盘账本零迁移）——reopen 后 round 归零不会与历史轮撞 notifyId 去重键（同 key 撞车吞通知是该代码库已发生并修复过的事故类：notify-host C-1 终态/轮次同 key 被 60s dedup 吞，靠 round 置 undefined 修复——epoch 是同族防御的构造性根治）。
 
 > 为什么同 id 而非 fork-from 新 id：fork-from 的语义是「从某 transcript 分叉新会话」，transcript 没了它语义空洞（检查 6 硬拒的对象正是这个形态）；用户心智里「这还是那个 subagent」，同 id 免去列表出现父子两条的困惑；通知账本经 epoch 防撞后同 id 前提下单调连续。
 
@@ -313,15 +313,15 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 
 | 收条帧 | 语义 | 读侧折叠 |
 |---|---|---|
-| `record-settled` | 终局收条：stopReason + outcome + 统计终值（turns/totalTokens/endedAt 定稿） | 在场即取（`stateMarkerFromFold` → status=idle + reason + endedAt） |
-| `record-round-idle` | 轮终收条：stopReason + 轮统计过程快照（round/usage 的真相源在事件流与 binding，不冗余承载） | 须是**最后一条事件**才取（续轮后旧收条不参与派生，防把上一轮停因当当前停因）；记录停在轮终未终局 |
+| `subagent-settled` | 终局收条：stopReason + outcome + 统计终值（turns/totalTokens/endedAt 定稿） | 在场即取（`stateMarkerFromFold` → status=idle + reason + endedAt） |
+| `subagent-turn-ended` | 轮终收条：stopReason + 轮统计过程快照（round/usage 的真相源在事件流与 binding，不冗余承载） | 须是**最后一条事件**才取（续轮后旧收条不参与派生，防把上一轮停因当当前停因）；记录停在轮终未终局 |
 | （无收条帧） | 在途中断（崩溃）或尚未收敛 | 无收条 = 重建为 idle（两态下 running 只在轮次进行中时有意义，崩溃后必然空闲） |
 
 **旧值兼容**：legacy 终态值（`finalized/cancelled`）读侧上行映射为 `idle` + stopReason（`cancelled→interrupted`）；写侧不再产出旧值，词表位随读侧兼容收尾一并退役。manifest 的 executionStatus 新词（idle）被旧版 session-reader 忽略（RecordManifest 接口无该字段，未知字段跳过），旧 status 字段继续按下行映射写（见 §3.2.8），无破坏。
 
 重建矩阵从四分支收敛为一条规则：**重建一律得 idle，stopReason 取自折叠收条（`stateMarkerFromFold`；无收条则视为 interrupted-by-restart）**。这是本设计对崩溃恢复复杂度的最大削减——不再需要区分「终态不可逆 / 纳管可保留 / 直断 gc」，因为不存在不可逆终态。
 
-写时机：轮次 settle / abort / 引擎死亡 / 宿主 shutdown 时由对应意图原语写入 journal 记录（finalizeTurnToIdle 落 `record-round-idle` 帧，markSettled 落 `record-settled` 帧）；**不再是「死亡证明」，只是「上一轮收条」**。写序 = 事件 append 先、manifest 物化后——manifest 嵌事件文件 stat 戳水位（eventsStamp），读时对不上即派生视图过期回落重建，写序保证水位构造性新鲜；主 session v2 终态条目与事件同点双写（事件流是事实，条目是锚）。
+写时机：轮次 settle / abort / 引擎死亡 / 宿主 shutdown 时由对应意图原语写入 journal 记录（finalizeTurnToIdle 落 `subagent-turn-ended` 帧，markSettled 落 `subagent-settled` 帧）；**不再是「死亡证明」，只是「上一轮收条」**。写序 = 事件 append 先、manifest 物化后——manifest 嵌事件文件 stat 戳水位（eventsStamp），读时对不上即派生视图过期回落重建，写序保证水位构造性新鲜；主 session v2 终态条目与事件同点双写（事件流是事实，条目是锚）。
 
 **`.alive` 写权声明生命周期（挂载点迁移，语义不变）**：跨轮保留策略不变（settle 不删——idle record 随时可能续写同一 transcript）。release 出口 = ①**close 终态写点（`markSettledOut`）**——放弃写权（worktree 同点回收；原 markArchived 原语已随 2026-09-16 裁决删除，资源收尾职责由 markSettledOut 承接）；②宿主进程退出（marker pid 失效，findForeignLiveInstance pid 单判据自愈）。下游消费方行为核对：worktree 孤儿 reaper / D5b 双向对账（worktree-manager.ts:139）——close 收敛后 marker 删除 → reaper 可回收 worktree；子代理 transcript 的清理归删主会话级联（ADR-0133，无独立 TTL GC），「close 即释放资源」语义不受影响，无回归。
 
@@ -348,7 +348,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 领域层抽象：**每个 record 都有一个 transcriptRef**，引擎中立。实施要点：
 
 1. **锚的来源**：pi = 派发即生成的 record.sessionFile（run 应答 outcome.sessionFile 兜底）；zcode = run 应答 `handle.data.sessionRef.{sessionId, dbPath}`（原 onHandleReady 已退役——**数据已在，只是续聊链从不消费它**）。
-2. **锚的承载**：内存 record 的 `transcriptRef` 字段（替代裸 sessionFile 的引擎专属性）；磁盘 = `.record-binding` 增 `transcriptRef` 块 + 主 session entry 的 engineHandle.sessionRef（已有，subagent-entry.ts:99）。
+2. **锚的承载**：内存 record 的 `transcriptRef` 字段（替代裸 sessionFile 的引擎专属性）；磁盘 = `.binding` 增 `transcriptRef` 块 + 主 session entry 的 engineHandle.sessionRef（已有，subagent-entry.ts:99）。
 3. **锚的消费**：续聊链三处硬拒点（conversation-continuation.ts:260-263 锚点检查 / subagent-store.ts:910-914 markResumed 无锚 throw / actions-core.ts:752-759 fork-from 检查 6）统一改为「按 transcriptRef.engine 分派」：
    - pi → 现状路径（`--session <file>` 续写原文件）；
    - zcode → **P-1 探针已测（2026-09-13，zcode 0.16.5 真机 6 轮）**：`session/resume {sessionId}` 原生存在（strict 键集）且**应答自带完整双向 messages 历史**（user/assistant 全量、tokens、parts、timeline 事件、会话快照）——读通道完全成立；但 **resume 后原会话 send 被 -32031 `ZCODE_RUNTIME_MODEL_UNAVAILABLE` 卡死**（restoreWarning 挂起；provider 注入生产形态不解除；协议层 session/setModel 应答成功但不清除——bundle 内部 setModel 路径有清除逻辑、协议 handler 未接通）；CLI `--resume` flag 对 app-server 子命令不生效（create 返回新 id 无预绑定）；`session/fork` 需 workspace checkpoint 非轻量通道。**选型结论：zcode 续聊 = resume 读通道取结构化历史 + `session/create` 新会话注入首轮**——与 §3.2.3 reopen 机制同构（每次续聊换新 sessionId，record.transcriptRef 更新新锚，旧 sessionId 历史仍可经读通道回溯，round/epoch 不变），零依赖 -32031 修复，token 成本经 resume 应答自带的 tokens 数据做裁剪预算。探针脚本：zcode-resume-probe*.mjs + fs-patch.cjs（探针产物已随 .tmp 清理，不入库；复刻 launcher 注入）。
@@ -479,7 +479,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 | K2 | 复活资格 = 锚 + 单写权 + 归属（物理判据） | closedReason 枚举 gate | §2.3 矩阵：形态 gate 制造了全部四个失败模式 |
 | K3 | 锚失效 → 同 id 带历史重开（reopen） | fork-from 新 id / 硬拒 | 方案对比 3 |
 | K4 | cancel=暂停 / close=归档+worktree 回收 / 无显式 delete | cancel/close 终态化（现状） | handoff 共识（用户已接受分界）；worktree 占磁盘大，30 天保留不成立（git-cwt worktree 含 node_modules） |
-| K5 | 磁盘收条降权为「上一轮收条」（由 record 事件流 `record-settled` / `record-round-idle` 帧承载），重建矩阵收敛为「一律 idle」 | 保留终态权威语义 | 无终态后死亡证明无对象；崩溃恢复分支数 4→1 |
+| K5 | 磁盘收条降权为「上一轮收条」（由 record 事件流 `subagent-settled` / `subagent-turn-ended` 帧承载），重建矩阵收敛为「一律 idle」 | 保留终态权威语义 | 无终态后死亡证明无对象；崩溃恢复分支数 4→1 |
 | K6 | transcriptRef 引擎中立（pi=sessionFile / zcode=sessionId+dbPath），承载 binding + entry；zcode 续聊 = resume 读通道取历史 + 新 session 注入（P-1 已测） | pi 专用的 sessionFile 字段继续扩张；原地 resume 续聊（被 -32031 卡死，P-1 探针） | zcode sessionId 已在 run 应答 handle.data.sessionRef 回传，缺的只是消费链；resume 应答自带全量双向历史（P-1），注入形态与 reopen 机制同构 |
 | K7 | 公共包 @zhushanwen/pi-rpc 独立新包 | 进 SDK / 只提类型 | 方案对比 2；两引擎 SDK 依赖纪律 |
 | K8 | busy 判定位置保留两侧差异，公共化判读器与词汇 | 强行统一前置预检或后置裁决 | §2.4 #5：GUI 与 agent 消费方不同，真差异 |
@@ -516,7 +516,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 |---|---|---|---|
 | U1 pi-rpc 公共包 | 新包 + runtime rpc-client 薄壳化 + pi-subagent-cli stdin-writer 归并（先并存后切换；旧路径保持单 commit 可恢复） | 独立于状态机改造，先行落地降后续风险；P0 主链路分步迁移 | S7 |
 | U2 领域词汇与状态机 | types.ts 两态 + stopReason/epoch/lastAbandonedTurn + transcriptRef 类型（intent 字段后随 2026-09-16 裁决删除）；store 原语扩展（finalizeTurnToIdle 扩 stopReason、markReopened 新增、markFinalized/markCancelled 退役为 markSettled；markArchived 后随同裁决删除、由 markSettledOut 承接） | 类型先行，后续单元按图施工 | S8 |
-| U3 收条换源与重建矩阵 | 收条写/读换 record 事件流载体（`record-settled` / `record-round-idle` 帧写入 journal 记录 + 折叠读侧 `stateMarkerFromFold`）+ 旧终态值读侧上行映射（finalized/cancelled → idle）；buildRecord 收敛为单规则；孤儿恢复简化（删直断分支）；`.alive` release 出口迁移（close 收起点 + 内存回收点）；binding 增字段（transcriptRef / epoch / lastAbandonedTurn） | 磁盘侧先稳，行为侧随后 | S2/S8 |
+| U3 收条换源与重建矩阵 | 收条写/读换 record 事件流载体（`subagent-settled` / `subagent-turn-ended` 帧写入 journal 记录 + 折叠读侧 `stateMarkerFromFold`）+ 旧终态值读侧上行映射（finalized/cancelled → idle）；buildRecord 收敛为单规则；孤儿恢复简化（删直断分支）；`.alive` release 出口迁移（close 收起点 + 内存回收点）；binding 增字段（transcriptRef / epoch / lastAbandonedTurn） | 磁盘侧先稳，行为侧随后 | S2/S8 |
 | U4 准入判据切换 | cold-lookup 检查段 + resumeOrThrow 合并为锚判据单点；endedMessageGuard 缩型；fork-from 检查 4/6 调整 | 删 gate 是本设计核心交付 | S1/S2 |
 | U5 动作语义 | cancel=abort+settle+置放弃轮标记、close=终态写点（markSettledOut：worktree 回收 + patch 前移 + `.alive` release + pending 注销补发（reason=completed）+ 顺序约束——原 intent 翻转与 markArchived 已随 2026-09-16 裁决删除）、编排性关闭（disposeAllRecords 改造：立即打断 + 置放弃轮标记）、message 寻回翻位已消亡（message 直接续聊）；worktree 重建链（含 apply 冲突三形态） | 用户可感知语义变化，独立可验 | S5/S9 |
 | U6 zcode transcript 锚 | binding/entry 承载 + interact(resume) 实现 + conversation=cold + entry-born 分支删除；**会话库 TTL 清理通道（§3.2.6 风险登记，通道未落地不发布）** | 依赖 U2 类型；zcode 协议探针（P-1）前置 | S3 |

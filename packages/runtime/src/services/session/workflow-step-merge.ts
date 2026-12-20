@@ -154,7 +154,7 @@ function toIsoTimestamp(ms: number): string {
 
 /**
  * [R1/R2] 权威 record 覆盖 trace 骨架行：状态/时间/错误/sessionId/model 取 record（运行
- * 状态权威——model 是成员创建期盖章的执行模型，record-created 帧 / settled 条目双落点；
+ * 状态权威——model 是成员创建期盖章的执行模型，subagent-created 帧 / settled 条目双落点；
  * trace 侧不供源，见下），编排结构（phase/agent/id）与 ① 独有派生（lastProgressAt/
  * token 拆分——record 只有 totalTokens 总量，无法无损映射 input/output 二元组，保留
  * trace 值）维持 trace。sessionId = record.subagentId（trace.sessionId 语义即 record id——

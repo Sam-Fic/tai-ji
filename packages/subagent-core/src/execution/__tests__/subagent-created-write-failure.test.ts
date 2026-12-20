@@ -1,6 +1,6 @@
 // src/execution/__tests__/subagent-created-write-failure.test.ts
 //
-// [U5 / §6.7] record-created 首帧写失败响亮化（行为轨三步）的回归锚：
+// [U5 / §6.7] subagent-created 首帧写失败响亮化（行为轨三步）的回归锚：
 //   1. syncCreation 直写 journal（不经 appendEvent 的 catch-吞错过程面），失败原样抛出；
 //   2. SubagentStore.register 返回首帧落盘 promise，入内存索引在落盘成功之后——
 //      不变量「内存有 ⟺ 磁盘有创建帧」；
@@ -45,7 +45,7 @@ function makeRecord(id: string, mainSessionId = "sess-u5"): SubagentState {
     agent: "general-purpose",
     model: "prov/model-1",
     slug: "u5",
-    task: "u5 record-created write failure",
+    task: "u5 subagent-created write failure",
     startedAt: 1000,
     mainSessionId,
     controller: new AbortController(),
@@ -53,7 +53,7 @@ function makeRecord(id: string, mainSessionId = "sess-u5"): SubagentState {
 }
 
 function createdFrameCount(eventsContent: string): number {
-  return eventsContent.split("\n").filter((l) => l.includes('"record-created"')).length;
+  return eventsContent.split("\n").filter((l) => l.includes('"subagent-created"')).length;
 }
 
 // ============================================================

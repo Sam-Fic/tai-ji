@@ -2,7 +2,7 @@
 //
 // [unified-delivery-semantics D2] status 是投影：SubagentStatus 由 record 事件流
 // 折叠派生，内存 record.status 只是该派生值的缓存。本模块是投影的**唯一读入口**；
-// 派生值本体落在 record-events 的 SubagentEventFoldState.status 槽位（applySubagentEvent
+// 派生值本体落在 subagent-events 的 SubagentEventFoldState.status 槽位（applySubagentEvent
 // 随事件应用同步更新，增量 fold 以既有 state 为初值天然续接）——写入即派生，读侧
 // 不各自推导。
 //
@@ -13,9 +13,9 @@
 // 一致性检查把漂移变成可断言的失败（验收 case D2：不一致报红、正常相等）。
 //
 // 投影契约（journal-aligned）：
-//   - 「状态承载帧」= record-created / record-turn-started（running）与
-//     record-turn-ended / record-settled / record-reopened（idle）；记录帧
-//     （record-bound / record-model-override）不改变状态。
+//   - 「状态承载帧」= subagent-created / subagent-turn-started（running）与
+//     subagent-turn-ended / subagent-settled / subagent-reopened（idle）；记录帧
+//     （subagent-bound / subagent-model-override）不改变状态。
 //   - 最后一条状态承载帧决定派生值；空流 = 出生 running（createSubagentState 同源）。
 //   - 一致性核对只在「事件已写入记录的写点」成立：tryEnterRunning / resumeClosed 是
 //     尚未落帧的占用声明（claim window）——该窗口内内存 running 与派生 idle 的差异

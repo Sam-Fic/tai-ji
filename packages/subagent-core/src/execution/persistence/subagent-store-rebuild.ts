@@ -500,8 +500,8 @@ export function detectIdentity(file: string, size: number): IdentityHeaderRecon 
  * 折叠状态 → 终态落定（`.state` sidecar 退场的桥，① 读侧换源的落点）。
  *
  * 产出形态 = { status: "idle", reason, endedAt }（`BindingMarker` 的现役 idle 形态）：
- *   - `record-settled` 在场 → 终局落定（endedAt 用事件自带时间）；
- *   - 否则 `record-turn-ended` **且它是最后一条事件** → 回合落定（endedAt 用该事件
+ *   - `subagent-settled` 在场 → 终局落定（endedAt 用事件自带时间）；
+ *   - 否则 `subagent-turn-ended` **且它是最后一条事件** → 回合落定（endedAt 用该事件
  *     时间；记录停在回合结束未终局）；
  *   - 其余 → undefined（无落定 = 在途中断，与 sidecar 缺席同语义）。
  *
@@ -547,7 +547,7 @@ const emptyStatsWithTurn = (turn: number | undefined): FoldStatistics =>
   turn === undefined ? { ...EMPTY_FOLD_STATISTICS } : { ...EMPTY_FOLD_STATISTICS, turn };
 
 /**
- * [② 读侧换源] 落定形统计（light 重建派生视图用）：`record-settled` 在场取终值
+ * [② 读侧换源] 落定形统计（light 重建派生视图用）：`subagent-settled` 在场取终值
  * （turns/totalTokens/endedAt 均为终局定稿）；未终局且回合落定是**最后一条事件**
  * 时取回合结束快照（endedAt 用该事件 ts）；其余（在途 / 回合中续跑）不派生。
  *
@@ -667,7 +667,7 @@ function optNum(v: unknown): number | undefined {
   return typeof v === "number" ? v : undefined;
 }
 
-/** fold 身份域检查派生视图（record-created 必需标量校验 + optional 域安全读取归一）。 */
+/** fold 身份域检查派生视图（subagent-created 必需标量校验 + optional 域安全读取归一）。 */
 interface FoldIdentityFields {
   id: string;
   agent: string;
@@ -680,20 +680,20 @@ interface FoldIdentityFields {
   origin: SubagentOrigin | undefined;
   parentRunId: string | undefined;
   stepIndex: number | undefined;
-  /** [M1] 组身份（record-created 帧读入；缺席 = 不成组）。 */
+  /** [M1] 组身份（subagent-created 帧读入；缺席 = 不成组）。 */
   groupId: string | undefined;
 }
 
 /**
  * fold 身份域归一（subagent-store 补齐 origin 消费单源——[S3b origin 补齐] 见
- * subagent-store.probeAndCache）：record-created 必需标量校验 + optional 域安全读取。
+ * subagent-store.probeAndCache）：subagent-created 必需标量校验 + optional 域安全读取。
  * identity entry 写点（subagent-workflow session-lifecycle appendSubagentIdentityEntry）
- * 载荷缺 origin/parentRunId 期，fold（record-created 帧，宿主 register 恒写 origin）
+ * 载荷缺 origin/parentRunId 期，fold（subagent-created 帧，宿主 register 恒写 origin）
  * 是这两域唯一可靠的重建源——归一判据单源，禁止调用方裸读 fold.identity 裸收 JSON 值。
  */
 export function identityFromFoldSource(fold: SubagentEventFoldState | undefined): FoldIdentityFields | undefined {
   const identity = fold?.identity;
-  if (identity === undefined) return undefined; // 残文件/全坏行形态（record-events 注释）
+  if (identity === undefined) return undefined; // 残文件/全坏行形态（subagent-events 注释）
   if (
     typeof identity.id !== "string" ||
     typeof identity.agent !== "string" ||
@@ -702,7 +702,7 @@ export function identityFromFoldSource(fold: SubagentEventFoldState | undefined)
     typeof identity.startedAt !== "number" ||
     typeof identity.depth !== "number"
   ) {
-    logger.debug("[subagents] identity resolve: corrupt record-created identity, treating as absent", {
+    logger.debug("[subagents] identity resolve: corrupt subagent-created identity, treating as absent", {
       id: identity.id,
     });
     return undefined;
@@ -728,9 +728,9 @@ export function identityFromFoldSource(fold: SubagentEventFoldState | undefined)
  * [身份换源] fold 身份域 → light 身份基底（IdentityHeaderRecon 同形派生视图）。
  *
  * 子文件没有 identity entry 时，身份域改由事件流折叠取得（事件流是唯一事实源）：
- * 身份域 + model/thinkingLevel/worktree 全部取 fold 的 record-created 载荷（这些
+ * 身份域 + model/thinkingLevel/worktree 全部取 fold 的 subagent-created 载荷（这些
  * 字段读侧的唯一来源；worktree 缺席 = 未启用，不回落 false），sessionFile 取调用方
- * 传入的子文件路径（引擎绑定域属 record-bound 帧，列表扫描的 base 必须携带本文件
+ * 传入的子文件路径（引擎绑定域属 subagent-bound 帧，列表扫描的 base 必须携带本文件
  * 路径），forkDepth 头部途经信息事件载荷不承载恒 undefined。
  *
  * 形状检查复用 identityFromFoldSource（单源，不复制第二份判据）：身份域损坏 →
@@ -900,7 +900,7 @@ export function buildRecord(
   //「终态不可逆 / 纳管可保留 / 直断 gc」——不存在不可逆终态；崩溃后 running 只在
   // 回合在途时有意义，必然空闲。
   // [v13.1 波 7 收编登记] 本行是 SM-2「崩溃即空闲」恢复规则（进程生死二态），
-  // **有意覆盖**事件流投影（fold.status 在崩溃后的 record-turn-started 尾帧上
+  // **有意覆盖**事件流投影（fold.status 在崩溃后的 subagent-turn-started 尾帧上
   // 恒 running——进程已死则事实为 idle）：恢复规则不是第二套派生，是投影结果上的
   // 生存态修正；登记处 = subagent-events.ts SubagentEventFoldState.status 注释（波 5）。
   markReconstructedStatus(rec, "idle");
@@ -1142,11 +1142,11 @@ export function recordToSubagent(r: SubagentState): SubagentView {
     origin: r.origin,
     parentRunId: r.parentRunId,
     stepIndex: r.stepIndex,
-    // [M1] 组身份随内存源派生视图（持久化权威 = record-created 帧，本派生视图透传；
+    // [M1] 组身份随内存源派生视图（持久化权威 = subagent-created 帧，本派生视图透传；
     // undefined 自然缺省——存量 record 序列化字节不变，零迁移）。
     groupId: r.groupId,
     // [subagent-model-switch §6.2] 用户覆盖记录随内存源派生视图（读模型可见部分——冷 resume
-    // 水合的候选数据源 + 覆盖状态查询通道）。持久化权威 = record-model-override 事件
+    // 水合的候选数据源 + 覆盖状态查询通道）。持久化权威 = subagent-model-override 事件
     // 帧（写点 = store.markModelOverride），本派生视图只透传内存值；undefined 自然缺省。
     modelOverride: r.modelOverride,
     // [subagent-observability §3.3.3/§3.3.6] 回合落定事实快照（settleTurn 写点产出，
@@ -1174,7 +1174,7 @@ export function recordToSubagent(r: SubagentState): SubagentView {
  */
 /**
  * [subagent-model-switch §6.2/P7] 用户覆盖记录水合（缺省回填，非空不覆盖——与
- * transcriptRef 同构）：事件流 record-model-override 帧的折叠产物是跨重启后解析
+ * transcriptRef 同构）：事件流 subagent-model-override 帧的折叠产物是跨重启后解析
  * 第 0 层的恢复源（主 agent 重启 → 冷 resume → record.modelOverride 在场 → 续聊回合
  * 解析命中覆盖）。折叠缺席（从未覆盖）时保持 undefined 零影响。
  */
@@ -1242,7 +1242,7 @@ function hydrateLastError(
   idle: SubagentEventFoldState["turnReceipt"],
 ): void {
   if (record.lastError !== undefined) return;
-  const newestIsSettled = fold.lastEvent?.type === "record-settled";
+  const newestIsSettled = fold.lastEvent?.type === "subagent-settled";
   const newest = newestIsSettled ? fold.settled?.error : idle?.error;
   const older = newestIsSettled ? idle?.error : fold.settled?.error;
   const errorFact = newest ?? older;

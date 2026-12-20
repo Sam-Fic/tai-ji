@@ -283,7 +283,7 @@ export class SubagentAccess {
    *  dispatch 的 callId 单源），run 视图按 (parentRunId, stepIndex) 关联 record；
    *  undefined（SAR 直调占位路径 / 旧调用方）经 JSON.stringify 自然缺省零迁移。
    *  [M1] groupId（可选）：组身份入 identity 参数面——随创建进 SubagentState.groupId
-   *  并透传进 record-created 帧（buildCreatedEventPayload 单点）；缺省 undefined =
+   *  并透传进 subagent-created 帧（buildCreatedEventPayload 单点）；缺省 undefined =
    *  不成组（旧语义零迁移）。行为面（M2 已落）：组交付族全链路消费（tracker 组判定 /
    *  成员级通知静默漏斗 / list group 过滤；消费点登记表 =
    *  scripts/check-subagent-group-contract.mjs）。 */
@@ -381,7 +381,7 @@ export class SubagentAccess {
     // ——subagent_start / workflow 派发链收失败 = 零内存登记、零 pending 登记、
     // 零引擎 spawn（「内存有 ⟺ 磁盘有创建帧」构造性成立，不再有幽灵 record）。
     await this.deps.getStore().register(record);
-    // sessionFile 已知时立即落 record-bound 事件（引擎域绑定帧 + bound manifest 物化）
+    // sessionFile 已知时立即落 subagent-bound 事件（引擎域绑定帧 + bound manifest 物化）
     // ——journal 推送使运行中 getSubagents 投影即带 sessionFile（抽屉历史读取可用）。
     if (record.sessionFile !== undefined) {
       this.deps.getStore().reportSessionTransition(record);

@@ -2,7 +2,7 @@
 //
 // [subagent-domain-redesign §5.1/§6.2/§6.3 M2] 组（group）派生投影的常量与纯函数叶子。
 //
-// 组不是聚合根：成员集合 ← 事件流 record-created.groupId；落定态 ← 成员两态 status；
+// 组不是聚合根：成员集合 ← 事件流 subagent-created.groupId；落定态 ← 成员两态 status；
 // 交付历史 ← 主 session entries 的 subagent-group-notify 账本。本文件只放「无 IO、
 // 无时钟」的判据与键构造——tracker（notify/group-tracker.ts）与交付
 // （notify/group-delivery.ts）消费，保持判定可表驱动单测。

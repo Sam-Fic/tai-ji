@@ -127,7 +127,7 @@ describe("帧形状与单文件单帧（①使用者契约）", () => {
     // 第一帧在途：同文件第二事件并入待推缓冲组；另一文件组队
     reporter.onJournalAppended("run", "wf-1", [{ type: "agent-started", ts: 2, seq: 2 }]);
     reporter.onJournalAppended("run", "wf-1", [{ type: "agent-settled", ts: 3, seq: 3 }]);
-    reporter.onJournalAppended("record", "sa-1", [{ type: "record-created", ts: 4, seq: 1 }]);
+    reporter.onJournalAppended("record", "sa-1", [{ type: "subagent-created", ts: 4, seq: 1 }]);
     await advance(0);
     expect(channel.calls).toHaveLength(1); // 在途串行化：不并发发帧
 
@@ -181,7 +181,7 @@ describe("失败折叠（设计 D5：缓冲即弃不重推，完整性归消费�
     const channel = makeSelectChannel();
     const reporter = createJournalReporter();
     reporter.attachSession(makeCtx(channel));
-    reporter.onJournalAppended("record", "sa-1", [{ type: "record-created", ts: 1, seq: 1 }]);
+    reporter.onJournalAppended("record", "sa-1", [{ type: "subagent-created", ts: 1, seq: 1 }]);
     await advance(0);
     channel.settle(0, '{"ok":1}');
     await advance(0);

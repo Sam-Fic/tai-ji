@@ -1091,7 +1091,7 @@ describe("runAndFinalize one-shot 窗口收尾（D3-A4 失败路径）", () => {
 
 function created(seq = 1): SubagentEvent {
   return {
-    type: "record-created",
+    type: "subagent-created",
     seq,
     ts: 1_780_000_000_000,
     id: "sa-d2",
@@ -1106,12 +1106,12 @@ function created(seq = 1): SubagentEvent {
 }
 
 function turnStarted(seq: number, turn: number): SubagentEvent {
-  return { type: "record-turn-started", seq, ts: 1_780_000_000_000 + seq, turn, reopenGeneration: 0 };
+  return { type: "subagent-turn-started", seq, ts: 1_780_000_000_000 + seq, turn, reopenGeneration: 0 };
 }
 
 function turnReceipt(seq: number, turn: number): SubagentEvent {
   return {
-    type: "record-turn-ended",
+    type: "subagent-turn-ended",
     seq,
     ts: 1_780_000_000_000 + seq,
     turn,
@@ -1123,7 +1123,7 @@ function turnReceipt(seq: number, turn: number): SubagentEvent {
 
 function settled(seq: number): SubagentEvent {
   return {
-    type: "record-settled",
+    type: "subagent-settled",
     seq,
     ts: 1_780_000_000_000 + seq,
     stopReason: "completed",
@@ -1134,12 +1134,12 @@ function settled(seq: number): SubagentEvent {
 }
 
 function reopened(seq: number): SubagentEvent {
-  return { type: "record-reopened", seq, ts: 1_780_000_000_000 + seq, reopenGeneration: 1, turn: 0 };
+  return { type: "subagent-reopened", seq, ts: 1_780_000_000_000 + seq, reopenGeneration: 1, turn: 0 };
 }
 
 function modelOverride(seq: number): SubagentEvent {
   return {
-    type: "record-model-override",
+    type: "subagent-model-override",
     seq,
     ts: 1_780_000_000_000 + seq,
     ref: { provider: "p", modelId: "m" },
@@ -1169,13 +1169,13 @@ describe("deriveSubagentStatusFromEvents：状态承载帧决定投影", () => {
     }
   });
 
-  it("记录帧（record-bound / record-model-override）不改投影", () => {
+  it("记录帧（subagent-bound / subagent-model-override）不改投影", () => {
     const base = [created(1), turnStarted(2, 1)];
     const withAccounting: SubagentEvent[] = [
       ...base,
       modelOverride(3),
       {
-        type: "record-bound",
+        type: "subagent-bound",
         seq: 4,
         ts: 1_780_000_000_004,
         sessionFile: "/tmp/sa-d2.jsonl",
@@ -1204,12 +1204,12 @@ describe("checkSubagentStatusProjection / assertStatusProjection：正常相等�
 
   it("正常数据相等（真实写点的缓存值 == 事件流派生值）", () => {
     const idleVerdict = checkSubagentStatusProjection({ id: "sa-d2", status: "idle" }, lifecycle().slice(0, 3));
-    expect(idleVerdict).toEqual({ ok: true, actual: "idle", expected: "idle", lastEventType: "record-turn-ended" });
+    expect(idleVerdict).toEqual({ ok: true, actual: "idle", expected: "idle", lastEventType: "subagent-turn-ended" });
 
     const runningVerdict = checkSubagentStatusProjection({ status: "running" }, throughSecondTurnStarted);
     expect(runningVerdict.ok).toBe(true);
     expect(runningVerdict.expected).toBe("running");
-    expect(runningVerdict.lastEventType).toBe("record-turn-started");
+    expect(runningVerdict.lastEventType).toBe("subagent-turn-started");
   });
 
   it("构造不一致（events 说 idle、record 说 running）→ 报红，不静默通过", () => {
@@ -1217,7 +1217,7 @@ describe("checkSubagentStatusProjection / assertStatusProjection：正常相等�
     expect(verdict.ok).toBe(false);
     expect(verdict.actual).toBe("running");
     expect(verdict.expected).toBe("idle");
-    expect(verdict.lastEventType).toBe("record-turn-ended");
+    expect(verdict.lastEventType).toBe("subagent-turn-ended");
   });
 
   it("构造反向不一致（events 说 running、record 说 idle）→ 报红", () => {

@@ -275,7 +275,6 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
     expect(identityEntry!.data).toMatchObject({
       id: "rec-seam-1",
       agent: "worker",
-      mode: "background",
       task: "fix the bug",
       slug: "fix-bug",
       startedAt: 1700000000000,
@@ -287,7 +286,10 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
       // 拒绝续聊的数据源）
       worktree: true,
     });
+    // [Batch B/C 改名] ExecutionMode/mode 字段已删除（modeless 后唯一值 background
+ // 无信息量）——identity entry 不再携 mode 键（旧存量条目残留键读侧自然忽略）。
     expect(Object.keys(identityEntry!.data as object)).not.toContain("chatMode");
+    expect(Object.keys(identityEntry!.data as object)).not.toContain("mode");
   });
 
   it("可选字段缺失（slug/parentSubagentId/forkDepth/worktree 未注入）：identity 仍写入，可选字段为默认", async () => {
@@ -314,10 +316,11 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
     // 必填字段正常
     expect(data.id).toBe("rec-seam-2");
     expect(data.agent).toBe("explorer");
-    expect(data.mode).toBe("background");
     expect(data.startedAt).toBe(1700000000002);
-    // 可选字段缺失 → undefined / false（chatMode 已随 modeless 波1 停写，键不存在）
+    // 可选字段缺失 → undefined / false（chatMode 已随 modeless 波1 停写；[Batch B/C]
+    // mode/ExecutionMode 字段删除——env PI_SUBAGENT_MODE 不再映射进 entry，键不存在）
     expect(Object.keys(data)).not.toContain("chatMode");
+    expect(Object.keys(data)).not.toContain("mode");
     expect(data.slug).toBeUndefined();
     expect(data.parentSubagentId).toBeUndefined();
     expect(data.forkDepth).toBeUndefined();
@@ -546,7 +549,7 @@ function seedTerminalRunFootprint(
   fs.writeFileSync(path.join(stateDir, `${runId}.json`), JSON.stringify({ runId, outcome: "completed" }), "utf8");
 }
 
-/** 预置 record 域终态事件文件（头行 + created + settled 帧；帧格式与 record-events
+/** 预置 record 域终态事件文件（头行 + created + settled 帧；帧格式与 subagent-events
  *  词表同源）+ manifest（<sa-id>.json 不触碰——清理归删主会话级联）。 */
 function seedTerminalRecordFootprint(
   recordsDir: string,
@@ -557,8 +560,8 @@ function seedTerminalRecordFootprint(
   fs.mkdirSync(recordsDir, { recursive: true });
   fs.writeFileSync(path.join(recordsDir, `${id}.events`), [
     JSON.stringify({ type: "record-journal", id }),
-    JSON.stringify({ type: "record-created", seq: 1, ts: daysAgoMs(createdDaysAgo), id, agent: "worker", task: "t", slug: "s", origin: "tool", mainSessionId: "root-1", depth: 0, mode: "background", startedAt: daysAgoMs(createdDaysAgo) }),
-    JSON.stringify({ type: "record-settled", seq: 2, ts: daysAgoMs(settledDaysAgo), stopReason: "completed", outcome: "completed", endedAt: daysAgoMs(settledDaysAgo), turns: 1, totalTokens: 0 }),
+    JSON.stringify({ type: "subagent-created", seq: 1, ts: daysAgoMs(createdDaysAgo), id, agent: "worker", task: "t", slug: "s", origin: "tool", mainSessionId: "root-1", depth: 0, mode: "background", startedAt: daysAgoMs(createdDaysAgo) }),
+    JSON.stringify({ type: "subagent-settled", seq: 2, ts: daysAgoMs(settledDaysAgo), stopReason: "completed", outcome: "completed", endedAt: daysAgoMs(settledDaysAgo), turns: 1, totalTokens: 0 }),
   ].join("\n") + "\n", "utf8");
   fs.writeFileSync(path.join(recordsDir, `${id}.json`), JSON.stringify({ runId: id, outcome: "completed" }), "utf8");
 }

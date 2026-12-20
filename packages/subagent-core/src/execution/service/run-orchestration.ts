@@ -89,7 +89,7 @@ import type { SubagentStore } from "../persistence/subagent-store.ts";
 // [R3] ResolvedIdentity 接口本体在 subagent-access.ts（生产者 resolveIdentity 所属聚合），
 // 本聚合单向 type import（D-R3-2 同款非环形态）。
 import type { ResolvedIdentity } from "./subagent-access.ts";
-import { writeRecordBinding } from "../persistence/state-marker.ts";
+import { writeBinding } from "../persistence/state-marker.ts";
 // [§3.1.5 binding 载荷单源] 身份域载荷与 settle 全载荷共用同一构造器
 // （identityBindingPayload；差异段由 fullBindingPayload 追加）——两处手写的人肉
 // 同步拷贝已删（漏拷贝事故先例 H2 S3 / W0 D1）。
@@ -442,7 +442,7 @@ export class RunOrchestration {
    * engine-CLI 化后子 session 文件不含身份 entry（旧 PI_SUBAGENT_SELF_SUBAGENT_ID
    * 注入链消失），跨重启后 coldLookupForAction（findLightById + collectRecords）
    * 失去 id→file 映射，message 一律「not found or not owned」（U4 基线 S6 ❌）。
-   * 本方法在 record.sessionFile 被回填的代码点落 `<sessionFile>.record-binding`
+   * 本方法在 record.sessionFile 被回填的代码点落 `<sessionFile>.binding`
    * （id→file + mainSessionId 等身份域），subagent-store 扫描侧据它重建身份。
    *
    * [D3a v8 时机① / U2b] 本方法是 sessionFile 回填族（run 应答回填 ×3 站点）的
@@ -462,7 +462,7 @@ export class RunOrchestration {
     // origin 的唯一现行载体，漏写则收尾/重启后 workflow record 逃过 D1 派生视图过滤。
     // [W0 / D1] stepIndex 同族随绑定落盘——漏写则 identityFromBinding 重建路径
     // 恢复不出步骤索引（run 视图关联键静默缺失）。
-    writeRecordBinding(sessionFile, identityBindingPayload(record));
+    writeBinding(sessionFile, identityBindingPayload(record));
   }
 
   /**

@@ -4,7 +4,7 @@
 // `() => ({ getLogger: () => loggerMock })`、loggerMock 同形 { debug, warn, error }、无
 // fakeTimers；16 件逐一复核，无剔除件）：
 // - execution：config / subagent-finalize / model-resolver / permanent-session-state-machine /
-//   permanent-session-stats-baseline / rebuild-indexes / reconcile-sweep / record-binding /
+//   permanent-session-stats-baseline / rebuild-indexes / reconcile-sweep / binding /
 //   subagent-service / batch-finalized / notify-round-chain
 // - orchestration 四节已按 C-data-27 归位拆出 → src/orchestration/__tests__/logger-quiet-suite.test.ts
 //   （member-reuse-pool / worker-message-pump-finalize-run / worker-message-pump-workflow-dispatch /
@@ -97,10 +97,10 @@ import { recordToSubagent } from "../persistence/subagent-store-rebuild.ts";
 import { fullBindingPayload } from "../persistence/subagent-store-terminal.ts";
 import { INDEX_FILENAME, INDEX_VERSION } from "../persistence/sessions-index.ts";
 import {
-  readRecordBinding,
-  updateRecordBinding,
-  writeRecordBinding,
-  RECORD_BINDING_SIDECAR_EXT,
+  readBinding,
+  updateBinding,
+  writeBinding,
+  BINDING_SIDECAR_EXT,
   zcodeAnchorBasePath,
   type RecordBinding,
 } from "../persistence/state-marker.ts";
@@ -562,7 +562,7 @@ function makeMinimalResult(): ExecutionAgentResult {
   };
 }
 
-/** 终态落定读取（③：`.state` 退场，落定 = 事件流最后一条 record-settled 帧）。 */
+/** 终态落定读取（③：`.state` 退场，落定 = 事件流最后一条 subagent-settled 帧）。 */
 function lastSettledEvent(
   recordsDir: string,
   id: string,
@@ -574,7 +574,7 @@ function lastSettledEvent(
     .trim()
     .split("\n")
     .map((l) => JSON.parse(l) as { type?: string; stopReason?: string; endedAt?: number })
-    .filter((e) => e.type === "record-settled")
+    .filter((e) => e.type === "subagent-settled")
     .at(-1);
 }
 
@@ -788,7 +788,7 @@ describe("doFinalizeRecord — manifest status 透传 (M3 4 态)", () => {
 
       // 反查回填 record.sessionFile
       expect(record.sessionFile).toBe(sessionFile);
-      // 终态原因持久化不再丢失（closedReason 写入 record-settled 帧的 stopReason）
+      // 终态原因持久化不再丢失（closedReason 写入 subagent-settled 帧的 stopReason）
       expect(lastSettledEvent(tmpDir, "rec-ps9")?.stopReason).toBe("gc");
       // alive marker 不再残留
       expect(fs.existsSync(`${sessionFile}.alive`)).toBe(false);
@@ -834,7 +834,7 @@ describe("doFinalizeRecord — manifest status 透传 (M3 4 态)", () => {
   //   cancelled → .state {status:"cancelled", endedAt}（重建还原 cancelled 语义 + 精确结束时间）
   //   其余 reason → .state {status:"finalized", reason}（真实 reason 进 sidecar，重建还原 closedReason）
   // 单文件单 status 字段 → 互斥构造性成立；兼容期旧名（.finalized/.cancelled）不再被写。
-  describe("终态落定判别 wiring（closedReason → record-settled 载荷）", () => {
+  describe("终态落定判别 wiring（closedReason → subagent-settled 载荷）", () => {
     it("closedReason=cancelled → 终态落定携带 endedAt 且不写旧名 sidecar", async () => {
       const sessionFile = path.join(tmpDir, "session.jsonl");
       const record = makeMinimalRecord({
@@ -846,7 +846,7 @@ describe("doFinalizeRecord — manifest status 透传 (M3 4 态)", () => {
 
       await doFinalizeRecord(makeDeps(), record, makeMinimalResult(), "closed", "cancelled");
 
-      // record-settled 帧写入 journal 记录且内容为终态落定（字段逐项断言，不用 objectContaining
+      // subagent-settled 帧写入 journal 记录且内容为终态落定（字段逐项断言，不用 objectContaining
       // 放宽——重建链路靠这些字段还原）
       const marker = lastSettledEvent(tmpDir, "rec-wire-cancelled");
       expect(marker).toBeDefined();
@@ -971,7 +971,7 @@ describe("doFinalizeRecord — manifest status 透传 (M3 4 态)", () => {
         doFinalizeRecord(deps, record, makeMinimalResult(), "closed", "gc"),
       ).resolves.toBeUndefined();
 
-      // Step 0 失败不影响后续步骤：终态落定（record-settled 帧）与 manifest 照常落地
+      // Step 0 失败不影响后续步骤：终态落定（subagent-settled 帧）与 manifest 照常落地
       expect(lastSettledEvent(tmpDir, "rec-patch-err")).toBeDefined();
       const manifest = await manifestStore.readManifest("rec-patch-err");
       expect(manifest?.status).toBe("closed");
@@ -2125,9 +2125,9 @@ function runningRecord(over: Partial<SubagentState> = {}): SubagentState {
   return Object.assign(rec, over) as SubagentState;
 }
 
-/** 回填点已跑过的存量 binding（settleSession 的 updateRecordBinding 前置）。 */
+/** 回填点已跑过的存量 binding（settleSession 的 updateBinding 前置）。 */
 function seedBinding(sessionFile: string): void {
-  writeRecordBinding(sessionFile, {
+  writeBinding(sessionFile, {
     v: 1,
     subagentId: "bg-1",
     depth: 0,
@@ -2278,18 +2278,18 @@ afterEach(() => {
     expect(store.getMutable("bg-1")).toBe(rec); // 留内存（随时可续聊）
   });
 
-  it("终态落定面：record-settled 帧承载 {stopReason, endedAt}（③：`.state` 落定退场）", async () => {
+  it("终态落定面：subagent-settled 帧承载 {stopReason, endedAt}（③：`.state` 落定退场）", async () => {
     const store = newStore();
     const rec = runningRecord();
     await store.register(rec);
     store.settleSession(rec, "interrupted");
-    // 终态落定的事实源 = 事件流：读最后一条 record-settled 帧原文。
+    // 终态落定的事实源 = 事件流：读最后一条 subagent-settled 帧原文。
     const settled = fs
       .readFileSync(path.join(manifestDir, `${rec.id}.events`), "utf-8")
       .trim()
       .split("\n")
       .map((l) => JSON.parse(l) as { type?: string; stopReason?: string; endedAt?: number })
-      .filter((e) => e.type === "record-settled")
+      .filter((e) => e.type === "subagent-settled")
       .at(-1);
     expect(settled?.stopReason).toBe("interrupted");
     expect(typeof settled?.endedAt).toBe("number");
@@ -2305,7 +2305,7 @@ afterEach(() => {
     seedBinding(rec.sessionFile!);
     await store.register(rec);
     store.settleSession(rec, "gc");
-    const binding = readRecordBinding(rec.sessionFile!);
+    const binding = readBinding(rec.sessionFile!);
     expect(binding?.totalTokens).toBe(4200);
     expect(binding?.turns).toBe(7);
     expect(binding?.turn).toBe(3);
@@ -2322,7 +2322,7 @@ afterEach(() => {
     store.settleSession(rec, "gc");
     // spawn 回填点 binding 写失败（best-effort）的窗口下，settle 写点承担创建路径——
     // 身份域取 settle 时点内存 record（齐全非残缺，对齐 markReopened 创建先例）。
-    const binding = readRecordBinding(rec.sessionFile!);
+    const binding = readBinding(rec.sessionFile!);
     expect(binding).toBeDefined();
     expect(binding?.subagentId).toBe("bg-1");
     expect(binding?.agent).toBe("general-purpose");
@@ -2402,7 +2402,7 @@ afterEach(() => {
     await store.register(rec);
     const newFile = path.join(sessionsDir, "reopened.jsonl");
     store.markReopened(rec, { engine: "pi", sessionFile: newFile });
-    const binding = readRecordBinding(newFile);
+    const binding = readBinding(newFile);
     expect(binding).toBeDefined();
     expect(binding?.reopenGeneration).toBe(1);
     expect(binding?.turn).toBe(0);
@@ -2425,7 +2425,7 @@ afterEach(() => {
     expect(store.markReopened(rec, ref)).toBe(true);
     expect(rec.reopenGeneration).toBe(1);
     expect(rec.transcriptRef).toEqual(ref);
-    expect(readRecordBinding(`${dbPath}.sess-abc`)?.reopenGeneration).toBe(1);
+    expect(readBinding(`${dbPath}.sess-abc`)?.reopenGeneration).toBe(1);
   });
 
   it("binding 写失败（新锚目录不存在）：拒绝重开 + 内存侧回滚（epoch 随 binding 持久化是硬要求，防二次 reopen 击穿）", async () => {
@@ -2435,7 +2435,7 @@ afterEach(() => {
     rec.stopReason = "interrupted";
     rec.status = "idle";
     await store.register(rec);
-    // 失败注入：新锚落在不存在的子目录——writeRecordBinding 的 tmp 独占创建 ENOENT
+    // 失败注入：新锚落在不存在的子目录——writeBinding 的 tmp 独占创建 ENOENT
     //（warn 留痕不抛），markReopened 必须拒绝而非吞错续跑。
     const badRef: TranscriptRef = {
       engine: "pi",
@@ -2452,7 +2452,7 @@ afterEach(() => {
     const goodRef: TranscriptRef = { engine: "pi", sessionFile: path.join(sessionsDir, "reopened.jsonl") };
     expect(store.markReopened(rec, goodRef)).toBe(true);
     expect(rec.reopenGeneration).toBe(1);
-    expect(readRecordBinding(goodRef.sessionFile!)?.reopenGeneration).toBe(1);
+    expect(readBinding(goodRef.sessionFile!)?.reopenGeneration).toBe(1);
   });
 });
 
@@ -2484,7 +2484,7 @@ afterEach(() => {
     store.markReopened(rec, { engine: "pi", sessionFile: fileB });
     expect(rec.reopenGeneration).toBe(2);
     // 跨重启恢复：新锚旁 binding 携带 epoch，读侧可复原单调计数
-    expect(readRecordBinding(fileB)?.reopenGeneration).toBe(2);
+    expect(readBinding(fileB)?.reopenGeneration).toBe(2);
   });
 
   it("从 binding 恢复的 epoch 继续递增（跨进程防撞链封住）", async () => {
@@ -2495,7 +2495,7 @@ afterEach(() => {
     const fileA = path.join(sessionsDir, "gen-a.jsonl");
     store.markReopened(rec, { engine: "pi", sessionFile: fileA });
     // 模拟跨重启：新 store 实例 + record 从 binding 重建（epoch 读回）
-    const restored = readRecordBinding(fileA)?.reopenGeneration ?? 0;
+    const restored = readBinding(fileA)?.reopenGeneration ?? 0;
     const rec2 = runningRecord();
     rec2.reopenGeneration = restored;
     rec2.status = "idle";
@@ -2725,17 +2725,17 @@ beforeEach(() => {
 afterEach(() => {
   fs.rmSync(psDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 });
-  it("经 writeRecordBinding → readRecordBinding 往返保真", () => {
+  it("经 writeBinding → readBinding 往返保真", () => {
     const sessionFile = path.join(psDir, "sess.jsonl");
     fs.writeFileSync(sessionFile, "{}\n", "utf-8");
-    writeRecordBinding(sessionFile, {
+    writeBinding(sessionFile, {
       ...baseBinding(),
       reopenGeneration: 3,
       transcriptRef: { engine: "zcode", sessionId: "sess-abc", dbPath: "/x/db.sqlite" },
       lastAbandonedTurn: { reopenGeneration: 2, turn: 5 },
     });
 
-    const read = readRecordBinding(sessionFile);
+    const read = readBinding(sessionFile);
     expect(read).toBeDefined();
     expect(read?.reopenGeneration).toBe(3);
     expect(read?.transcriptRef).toEqual({
@@ -2749,16 +2749,16 @@ afterEach(() => {
   it("lastAbandonedRound: null 往返保留（null 与 undefined 同义 = 无标记）", () => {
     const sessionFile = path.join(psDir, "sess.jsonl");
     fs.writeFileSync(sessionFile, "{}\n", "utf-8");
-    writeRecordBinding(sessionFile, { ...baseBinding(), lastAbandonedTurn: null });
+    writeBinding(sessionFile, { ...baseBinding(), lastAbandonedTurn: null });
 
-    expect(readRecordBinding(sessionFile)?.lastAbandonedTurn).toBeNull();
+    expect(readBinding(sessionFile)?.lastAbandonedTurn).toBeNull();
   });
 
   it("损坏载荷守卫归一：非 number epoch / 未知 engine / 缺字段标记 → undefined", () => {
     const sessionFile = path.join(psDir, "sess.jsonl");
     fs.writeFileSync(sessionFile, "{}\n", "utf-8");
     fs.writeFileSync(
-      `${sessionFile}.record-binding`,
+      `${sessionFile}.binding`,
       JSON.stringify({
         ...baseBinding(),
         reopenGeneration: "3",
@@ -2768,7 +2768,7 @@ afterEach(() => {
       "utf-8",
     );
 
-    const read = readRecordBinding(sessionFile);
+    const read = readBinding(sessionFile);
     expect(read).toBeDefined();
     expect(read?.reopenGeneration).toBeUndefined();
     expect(read?.transcriptRef).toBeUndefined();
@@ -2778,9 +2778,9 @@ afterEach(() => {
   it("存量 binding（无新字段）读取零迁移：三字段均 undefined，身份域不受影响", () => {
     const sessionFile = path.join(psDir, "sess.jsonl");
     fs.writeFileSync(sessionFile, "{}\n", "utf-8");
-    writeRecordBinding(sessionFile, baseBinding());
+    writeBinding(sessionFile, baseBinding());
 
-    const read = readRecordBinding(sessionFile);
+    const read = readBinding(sessionFile);
     expect(read?.subagentId).toBe("bg-1");
     expect(read?.reopenGeneration).toBeUndefined();
     expect(read?.transcriptRef).toBeUndefined();
@@ -3065,7 +3065,7 @@ afterEach(() => {
   /** 播种 created 帧身份域（createSubagentState fixture 同款缺省）。 */
   async function seedCreated(stream: ReturnType<typeof createSubagentEventStream>, id: string): Promise<void> {
     await stream.append(id, {
-      type: "record-created",
+      type: "subagent-created",
       ts: 1,
       id,
       agent: "worker",
@@ -3084,16 +3084,16 @@ afterEach(() => {
     const stream = createSubagentEventStream(() => manifestDir);
     await seedCreated(stream, "bg-facts");
     await stream.append("bg-facts", {
-      type: "record-bound",
+      type: "subagent-bound",
       ts: 1,
       sessionFile: child,
       engine: "pi",
       engineHandle: { sessionRef: { sessionFile: child } },
       reopenGeneration: 0,
     });
-    await stream.append("bg-facts", { type: "record-turn-started", ts: 2, turn: 0, reopenGeneration: 0 });
+    await stream.append("bg-facts", { type: "subagent-turn-started", ts: 2, turn: 0, reopenGeneration: 0 });
     await stream.append("bg-facts", {
-      type: "record-turn-ended",
+      type: "subagent-turn-ended",
       ts: 900,
       turn: 1,
       stopReason: "failed",
@@ -3133,9 +3133,9 @@ afterEach(() => {
     writeIdentityChild(child, "bg-ok-facts");
     const stream = createSubagentEventStream(() => manifestDir);
     await seedCreated(stream, "bg-ok-facts");
-    await stream.append("bg-ok-facts", { type: "record-turn-started", ts: 2, turn: 0, reopenGeneration: 0 });
+    await stream.append("bg-ok-facts", { type: "subagent-turn-started", ts: 2, turn: 0, reopenGeneration: 0 });
     await stream.append("bg-ok-facts", {
-      type: "record-turn-ended",
+      type: "subagent-turn-ended",
       ts: 900,
       turn: 1,
       stopReason: "completed",
@@ -3195,7 +3195,7 @@ afterEach(() => {
     expect(memTokens).toBe(300);
 
     // settle 快照（binding 写侧——写侧不变）== 内存终值。
-    const binding = readRecordBinding(child);
+    const binding = readBinding(child);
     expect(binding?.turns).toBe(memTurns);
     expect(binding?.totalTokens).toBe(memTokens);
     expect(binding?.turn).toBe(1);
@@ -3233,9 +3233,9 @@ afterEach(() => {
     await store.register(rec);
     expect(store.settleSession(rec, "gc")).toBe(true);
 
-    // 锚键 = `<dbPath>.<sessionId>` + .record-binding（zcodeAnchorBasePath）。
+    // 锚键 = `<dbPath>.<sessionId>` + .binding（zcodeAnchorBasePath）。
     const base = zcodeAnchorBasePath({ sessionId: "s-1", dbPath });
-    const binding = readRecordBinding(base);
+    const binding = readBinding(base);
     expect(binding).toBeDefined();
     expect(binding?.subagentId).toBe("zc-1");
     expect(binding?.turns).toBe(6);
@@ -3355,13 +3355,13 @@ afterEach(() => {
     expect(rec.reopenGeneration).toBe(2);
     expect(rec.transcriptRef).toEqual(newRef);
 
-    const binding = readRecordBinding(zcodeAnchorBasePath({ sessionId: "s-2", dbPath }));
+    const binding = readBinding(zcodeAnchorBasePath({ sessionId: "s-2", dbPath }));
     expect(binding).toBeDefined();
     expect(binding?.reopenGeneration).toBe(2);
     expect(binding?.turns).toBe(6);
     expect(binding?.transcriptRef).toEqual(newRef);
     // 旧锚键 binding 保留（历史锚回溯，与 pi 侧旧文件 binding 同族）。
-    expect(readRecordBinding(zcodeAnchorBasePath({ sessionId: "s-1", dbPath }))).toBeDefined();
+    expect(readBinding(zcodeAnchorBasePath({ sessionId: "s-1", dbPath }))).toBeDefined();
   });
 
   it("settleOut（zcode 锚）：release 分派（锚键 .alive 删除）", async () => {
@@ -3453,7 +3453,7 @@ afterEach(() => {
     expect(rec.turnIndex).toBe(2);
 
     // 磁盘 binding 写侧原值未被覆盖（merge 读侧不变——写侧快照仍在，读侧已换源）。
-    expect(readRecordBinding(child)?.turns).toBe(5);
+    expect(readBinding(child)?.turns).toBe(5);
   });
 });
 
@@ -3510,7 +3510,7 @@ function writeLegacySessionJsonl(
 
 /** 旧格式 v1 binding（UF-1 起即 v1，新写侧同版本——旧数据无新字段即「旧」形态）。 */
 function writeLegacyBinding(sessionFile: string, id: string, startedAt: number): void {
-  writeRecordBinding(sessionFile, {
+  writeBinding(sessionFile, {
     v: 1,
     subagentId: id,
     mainSessionId: "root-session",
@@ -4037,23 +4037,23 @@ describe("[crash 回归] 索引命中即崩：v3+ 落定统计字段（number �
     fs.rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  it("索引条目带 receipt+turns+totalTokens 且无 .record-binding → 扫描不抛，统计按索引自承值投影", () => {
+  it("索引条目带 receipt+turns+totalTokens 且无 .binding → 扫描不抛，统计按索自称值投影", () => {
     const id = "sa-idx-crash";
     const basename = "20260912T000010_idxcrash.jsonl";
     const file = path.join(sessionsDir, basename);
     writeSessionJsonl(file, { id, task: "index hit task", startedAt: 1000, mainSessionId: "root-session" });
-    // 事件文件（首行头行 + record-settled 终态行；stopReason 取引擎停因词表值 "stop"）。
+    // 事件文件（首行头行 + subagent-settled 终态行；stopReason 取引擎停因词表值 "stop"）。
     // 索引命中腿只 stat 事件文件比戳（eventsMtimeMs/eventsSize），不读内容。
     const eventsPath = path.join(recordsDir, `${id}.events`);
     fs.writeFileSync(
       eventsPath,
       [
-        JSON.stringify({ type: "record-events", id }),
-        JSON.stringify({ type: "record-settled", seq: 1, ts: 1500, stopReason: "stop", outcome: "completed", endedAt: 1500, turns: 3, totalTokens: 120 }),
+        JSON.stringify({ type: "subagent-events", id }),
+        JSON.stringify({ type: "subagent-settled", seq: 1, ts: 1500, stopReason: "stop", outcome: "completed", endedAt: 1500, turns: 3, totalTokens: 120 }),
       ].join("\n") + "\n",
       "utf-8",
     );
-    // 手写 v4 索引：正条目带落定 + 统计域，不写 .record-binding sidecar（默认即无）。
+    // 手写 v4 索引：正条目带落定 + 统计域，不写 .binding sidecar（默认即无）。
     // 四维戳（jsonl mtimeMs/size + events mtimeMs/size）写完数据文件后实测回填。
     const jsonlStat = fs.statSync(file);
     const eventsStat = fs.statSync(eventsPath);
@@ -4468,11 +4468,11 @@ afterEach(() => {
 
 }
 
-// ══════ 来源: src/execution/__tests__/record-binding.test.ts ══════
+// ══════ 来源: src/execution/__tests__/binding.test.ts（[Batch D] 原名 record-binding.test.ts，随 sidecar 改名批更名） ══════
 
-// src/execution/__tests__/record-binding.test.ts
+// src/execution/__tests__/binding.test.ts
 //
-// [UF-1] 跨重启续聊绑定（record↔sessionFile 映射）写侧与事件流重建源。
+// [UF-1] 跨重启续聊绑定（subagent↔sessionFile 映射）写侧与事件流重建源。
 //
 // 背景：engine-CLI 化后子 session 文件只含 {session, model_change,
 // thinking_level_change, message} 条目族（无身份 entry），旧
@@ -4482,7 +4482,7 @@ afterEach(() => {
 //
 // 现行形态（[身份换源第二步] 后，本套件锁定）：
 //   ① 写侧：sessionFile 回填点（回合应答 / idle 帧锚点 / run 域 outcome）经
-//      writeBindingForRecord 落 `<sessionFile>.record-binding`（best-effort，
+//      writeBindingForRecord 落 `<sessionFile>.binding`（[Batch D] 旧名 .record-binding，best-effort，
 //      写失败 warn 不阻断派发主路径）——写侧保留（读侧已换源事件流，绑定剩
 //      戳职责与跨进程负缓存击穿职责）；
 //   ② 读侧：subagent-store scanFile 在 identity miss 时据事件流折叠重建 light
@@ -4493,7 +4493,7 @@ afterEach(() => {
 //   ④ 终态不冲突：折叠落定优先于绑定的 running 形态（buildRecord 既有分支
 //      矩阵构造性保证）；终态后绑定保留——保留选项由此套件锁定；
 //   ⑤ 绑定写失败（只读目录）不阻塞派发主路径。
-//   ⑥ [H2 S3] origin/parentRunId/stepIndex 身份域随 record-created 帧往返保真
+//   ⑥ [H2 S3] origin/parentRunId/stepIndex 身份域随 subagent-created 帧往返保真
 //      （原 binding 身份侧职责已随读侧换源移入事件载荷）。
 //
 // fixture 一律 mkdtempSync 自建自删（tmpdir），不触碰真实数据目录。
@@ -4548,7 +4548,7 @@ function writePlainChildSession(sessionsDir: string): string {
 
 /** 绑定 sidecar fixture（经真实写函数落盘）。 */
 function writeBindingFixture(file: string, overrides: Partial<RecordBinding> = {}): void {
-  writeRecordBinding(file, {
+  writeBinding(file, {
     v: 1,
     subagentId: "sa-bind-1",
     mainSessionId: "root-session",
@@ -4575,7 +4575,7 @@ describe("[UF-1] record 绑定 sidecar 读写（state-marker）", () => {
   let dir: string;
 
   beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), "record-binding-unit-"));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "binding-unit-"));
   });
 
   afterEach(() => {
@@ -4587,12 +4587,12 @@ describe("[UF-1] record 绑定 sidecar 读写（state-marker）", () => {
     fs.writeFileSync(sessionFile, "{}\n", "utf-8");
     writeBindingFixture(sessionFile);
 
-    const target = `${sessionFile}${RECORD_BINDING_SIDECAR_EXT}`;
+    const target = `${sessionFile}${BINDING_SIDECAR_EXT}`;
     expect(fs.existsSync(target)).toBe(true);
     // 原子写收尾：tmp 中间产物不残留
     expect(fs.readdirSync(dir).filter((f) => f.includes(".tmp"))).toEqual([]);
 
-    const binding = readRecordBinding(sessionFile);
+    const binding = readBinding(sessionFile);
     expect(binding).toMatchObject({
       v: 1,
       subagentId: "sa-bind-1",
@@ -4609,24 +4609,24 @@ describe("[UF-1] record 绑定 sidecar 读写（state-marker）", () => {
   it("损坏载荷拒绝重建：JSON 残缺 / 关键身份域缺失 / 版本不识别 / 文件缺失 → undefined", () => {
     const sessionFile = path.join(dir, "child.jsonl");
     fs.writeFileSync(sessionFile, "{}\n", "utf-8");
-    expect(readRecordBinding(sessionFile)).toBeUndefined(); // 文件缺失
+    expect(readBinding(sessionFile)).toBeUndefined(); // 文件缺失
 
-    fs.writeFileSync(`${sessionFile}${RECORD_BINDING_SIDECAR_EXT}`, "{not json", "utf-8");
-    expect(readRecordBinding(sessionFile)).toBeUndefined(); // JSON 损坏
+    fs.writeFileSync(`${sessionFile}${BINDING_SIDECAR_EXT}`, "{not json", "utf-8");
+    expect(readBinding(sessionFile)).toBeUndefined(); // JSON 损坏
 
     fs.writeFileSync(
-      `${sessionFile}${RECORD_BINDING_SIDECAR_EXT}`,
+      `${sessionFile}${BINDING_SIDECAR_EXT}`,
       JSON.stringify({ v: 1, agent: "a", task: "t", startedAt: 1 }),
       "utf-8",
     );
-    expect(readRecordBinding(sessionFile)).toBeUndefined(); // subagentId 缺失
+    expect(readBinding(sessionFile)).toBeUndefined(); // subagentId 缺失
 
     fs.writeFileSync(
-      `${sessionFile}${RECORD_BINDING_SIDECAR_EXT}`,
+      `${sessionFile}${BINDING_SIDECAR_EXT}`,
       JSON.stringify({ v: 2, subagentId: "sa-x", agent: "a", task: "t", startedAt: 1 }),
       "utf-8",
     );
-    expect(readRecordBinding(sessionFile)).toBeUndefined(); // 版本不识别
+    expect(readBinding(sessionFile)).toBeUndefined(); // 版本不识别
   });
 
   it("写失败只 warn 不抛（只读目录）", () => {
@@ -4655,7 +4655,7 @@ describe("[UF-1] subagent-store 据事件流折叠重建（跨重启空内存场
   let recordsDir: string;
 
   beforeEach(() => {
-    agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "record-binding-store-"));
+    agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "binding-store-"));
     sessionsDir = getSubagentSessionDir(PARTITION_SID, agentDir);
     recordsDir = getSubagentRecordsDir(PARTITION_SID, agentDir);
     fs.mkdirSync(sessionsDir, { recursive: true });
@@ -4752,15 +4752,15 @@ describe("[UF-1] subagent-store 据事件流折叠重建（跨重启空内存场
     expect(firstScan).toHaveLength(1);
     expect(firstScan[0]!.sessionFile).toBeUndefined();
 
-    // ② 回填：sessionFile 确定 + reportSessionTransition → record-bound 帧追加进既有
+    // ② 回填：sessionFile 确定 + reportSessionTransition → subagent-bound 帧追加进既有
     //    事件文件（syncBoundEvent 只追加事件，不写 binding；同进程 noteFileToSubagentId
     //    增量维护反查索引）。
     rec.sessionFile = file;
     store.reportSessionTransition(rec);
 
-    // ③ 信号只能来自事件侧：`<file>.record-binding` 不存在（证明 binding 戳不可能
+    // ③ 信号只能来自事件侧：`<file>.binding`（旧名 .record-binding 亦无）不存在（证明 binding 戳不可能
     //    是打破负缓存的信号源）。
-    expect(fs.existsSync(`${file}${RECORD_BINDING_SIDECAR_EXT}`)).toBe(false);
+    expect(fs.existsSync(`${file}${BINDING_SIDECAR_EXT}`)).toBe(false);
 
     // ④ 除名内存源（archive 对 running record = 纯内存除名，零写侧），让末次扫描
     //    只走磁盘层：反查命中 → 打破负缓存 → 正常探测重建 → 可见。
@@ -4777,15 +4777,15 @@ describe("[UF-1] subagent-store 据事件流折叠重建（跨重启空内存场
 // ============================================================
 //
 // [身份换源第二步] 后读侧身份源 = 事件流（identityFromFold 检查归一，D 套件锁定）；
-// binding 写侧载荷单源（identityBindingPayload）与 merge 更新（updateRecordBinding）
-// 仍是生产写侧——本节锁定写侧检查归一行为（读侧检查 readRecordBinding 仍被
+// binding 写侧载荷单源（identityBindingPayload）与 merge 更新（updateBinding）
+// 仍是生产写侧——本节锁定写侧检查归一行为（读侧检查 readBinding 仍被
 // merge-or-create 写点消费，损坏残留不误判成合法载荷）。
 
 describe("[H2 S3] binding 身份侧 origin/parentRunId 往返保真（写侧载荷）", () => {
   let dir: string;
 
   beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), "record-binding-origin-"));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "binding-origin-"));
   });
 
   afterEach(() => {
@@ -4798,35 +4798,35 @@ describe("[H2 S3] binding 身份侧 origin/parentRunId 往返保真（写侧载�
 
     // 往返保真（正例）
     writeBindingFixture(sessionFile, { origin: "workflow", parentRunId: "run-77" });
-    expect(readRecordBinding(sessionFile)).toMatchObject({ origin: "workflow", parentRunId: "run-77" });
+    expect(readBinding(sessionFile)).toMatchObject({ origin: "workflow", parentRunId: "run-77" });
 
     // 缺省负向（存量 binding 零迁移）：undefined = "tool" 语义
     writeBindingFixture(sessionFile);
-    const absent = readRecordBinding(sessionFile)!;
+    const absent = readBinding(sessionFile)!;
     expect(absent.origin).toBeUndefined();
     expect(absent.parentRunId).toBeUndefined();
 
     // 非法值负向（字面量检查，对齐 readEntryOriginFields）
     for (const badOrigin of ["bogus", 1, null]) {
       writeBindingFixture(sessionFile, { origin: badOrigin as unknown as "workflow" });
-      expect(readRecordBinding(sessionFile)!.origin).toBeUndefined();
+      expect(readBinding(sessionFile)!.origin).toBeUndefined();
     }
     writeBindingFixture(sessionFile, { parentRunId: 42 as unknown as string });
-    expect(readRecordBinding(sessionFile)!.parentRunId).toBeUndefined();
+    expect(readBinding(sessionFile)!.parentRunId).toBeUndefined();
   });
 
-  it("[H2 A3] updateRecordBinding merge 更新 usage 快照：合法值保真、非法检查、binding 缺失不造新", () => {
+  it("[H2 A3] updateBinding merge 更新 usage 快照：合法值保真、非法检查、binding 缺失不造新", () => {
     const sessionFile = path.join(dir, "child-usage.jsonl");
     fs.writeFileSync(sessionFile, "{}\n", "utf-8");
 
-    // binding 缺失 → 跳过不造新（updateRecordBinding 不承担身份创建职责）
-    updateRecordBinding(sessionFile, { totalTokens: 100 });
-    expect(readRecordBinding(sessionFile)).toBeUndefined();
+    // binding 缺失 → 跳过不造新（updateBinding 不承担身份创建职责）
+    updateBinding(sessionFile, { totalTokens: 100 });
+    expect(readBinding(sessionFile)).toBeUndefined();
 
     // 合并语义：既有身份字段不动，usage 快照写入
     writeBindingFixture(sessionFile, { origin: "workflow", parentRunId: "run-u" });
-    updateRecordBinding(sessionFile, { totalTokens: 1234, turns: 3, endedAt: 999 });
-    expect(readRecordBinding(sessionFile)).toMatchObject({
+    updateBinding(sessionFile, { totalTokens: 1234, turns: 3, endedAt: 999 });
+    expect(readBinding(sessionFile)).toMatchObject({
       subagentId: "sa-bind-1", // 身份字段保留
       origin: "workflow",
       totalTokens: 1234,
@@ -4836,7 +4836,7 @@ describe("[H2 S3] binding 身份侧 origin/parentRunId 往返保真（写侧载�
 
     // 非法值检查：写侧不会写非法值（类型约束），读侧对磁盘垃圾值归一 undefined
     fs.writeFileSync(
-      `${sessionFile}${RECORD_BINDING_SIDECAR_EXT}`,
+      `${sessionFile}${BINDING_SIDECAR_EXT}`,
       JSON.stringify({
         v: 1, subagentId: "sa-bind-1", agent: "a", task: "t",
         startedAt: STARTED_AT, depth: 0, slug: "s", model: "m", worktree: false,
@@ -4844,7 +4844,7 @@ describe("[H2 S3] binding 身份侧 origin/parentRunId 往返保真（写侧载�
       }),
       "utf-8",
     );
-    const guarded = readRecordBinding(sessionFile)!;
+    const guarded = readBinding(sessionFile)!;
     expect(guarded.totalTokens).toBeUndefined();
     expect(guarded.turns).toBeUndefined();
     expect(guarded.endedAt).toBeUndefined();
@@ -4856,7 +4856,7 @@ describe("[H2 S3] binding 身份侧 origin/parentRunId 往返保真（写侧载�
 // ============================================================
 //
 // Gate B S3 FAIL 根因的现行承载（[身份换源第二步] 后）：origin/parentRunId 随
-// record-created 帧落事件流，读侧检查归一在 identityFromFold（折叠身份派生视图）。
+// subagent-created 帧落事件流，读侧检查归一在 identityFromFold（折叠身份派生视图）。
 // 本套件锁定：帧载荷 → 折叠重建 → 过滤（collectRecords 缺省排除 / includeWorkflow
 // + parentRunId 下钻可见）链路。binding 写侧的同字段载荷单源性由 E 套件锁定。
 
@@ -4866,7 +4866,7 @@ describe("[H2 S3] subagent-store 据事件流重建 origin（D1 派生视图过�
   let recordsDir: string;
 
   beforeEach(() => {
-    agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "record-binding-origin-store-"));
+    agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "binding-origin-store-"));
     sessionsDir = getSubagentSessionDir(PARTITION_SID, agentDir);
     recordsDir = getSubagentRecordsDir(PARTITION_SID, agentDir);
     fs.mkdirSync(sessionsDir, { recursive: true });
@@ -4979,7 +4979,7 @@ describe("[H2 S3] subagent-store 据事件流重建 origin（D1 派生视图过�
 // E. [W0 / D1] binding 轴 stepIndex 往返（生产构造点 → 载荷）+ 折叠重建读侧
 // ============================================================
 //
-// 禁经 state-marker 原语（writeRecordBinding）手构 fixture 断言——原语只验证
+// 禁经 state-marker 原语（writeBinding）手构 fixture 断言——原语只验证
 // schema/normalize 白名单（U0 已覆盖），载荷构造才是生产链路。本套件锁定两个
 // 生产构造点的载荷含 stepIndex（写侧——run 视图关联键的落盘路径），以及读侧
 // （[身份换源第二步] 后 = created 帧折叠重建）不丢字段。
@@ -4992,7 +4992,7 @@ describe("[W0 / D1] binding 载荷 stepIndex（生产构造点）与折叠重建
 
   beforeEach(() => {
     for (const k of IDENTITY_ENV_KEYS) delete process.env[k];
-    agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "record-binding-stepidx-"));
+    agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "binding-stepidx-"));
     // 生产 store 目录经 getSubagentSessionDir(resolveStoreMainSessionId())（env dataDir
     // 兜底）解析——stubEnv 把写删目标收进本 mkdtemp 目录（自建自删红线）。
     vi.stubEnv("TAIJI_AGENT_DATA_DIR", agentDir);
@@ -5041,7 +5041,7 @@ describe("[W0 / D1] binding 载荷 stepIndex（生产构造点）与折叠重建
     }).runOrchestration;
     runOrchestration.writeBindingForRecord(record);
 
-    const binding = readRecordBinding(sessionFile);
+    const binding = readBinding(sessionFile);
     expect(binding).toMatchObject({
       subagentId: "sa-step-write",
       origin: "workflow",
@@ -5148,7 +5148,7 @@ describe("[UF-1] SubagentService 集成：回填点绑定落盘 + 跨重启 mess
 
   beforeEach(() => {
     for (const k of IDENTITY_ENV_KEYS) delete process.env[k];
-    agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "record-binding-svc-"));
+    agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "binding-svc-"));
     // 生产 store 目录经 getSubagentSessionDir(resolveStoreMainSessionId())（env dataDir
     // 兜底）解析——stubEnv 把写删目标收进本 mkdtemp 目录（自建自删红线）。
     vi.stubEnv("TAIJI_AGENT_DATA_DIR", agentDir);
@@ -5186,11 +5186,11 @@ describe("[UF-1] SubagentService 集成：回填点绑定落盘 + 跨重启 mess
     fake.runs[0]!.settle({ content: "second round reply", sessionFile });
 
     // 回合应答（= L2797 回填点）后绑定在盘，身份域与 record 对齐
-    await vi.waitFor(() => expect(fs.existsSync(`${sessionFile}${RECORD_BINDING_SIDECAR_EXT}`)).toBe(true), { interval: 1 });
+    await vi.waitFor(() => expect(fs.existsSync(`${sessionFile}${BINDING_SIDECAR_EXT}`)).toBe(true), { interval: 1 });
     // 回合正常收尾（绑定写不影响派发主路径）——先等回合结束 round+1 完成，再读快照
     //（[A-lite] 回合结束 settleRound 亦 merge binding，读取须在回合结束收尾后无竞态）。
     await vi.waitFor(() => expect(record.turnIndex).toBe(2), { interval: 1 });
-    const binding = readRecordBinding(sessionFile);
+    const binding = readBinding(sessionFile);
     expect(binding).toMatchObject({
       v: 1,
       subagentId: "sa-bind-live",
@@ -5223,7 +5223,7 @@ describe("[UF-1] SubagentService 集成：回填点绑定落盘 + 跨重启 mess
     await vi.waitFor(() => expect(record.turnIndex).toBe(2), { interval: 1 });
     expect(record.sessionFile).toBe(sessionFile);
     // 记录侧如实留痕：绑定缺失 + warn
-    expect(fs.existsSync(`${sessionFile}${RECORD_BINDING_SIDECAR_EXT}`)).toBe(false);
+    expect(fs.existsSync(`${sessionFile}${BINDING_SIDECAR_EXT}`)).toBe(false);
     expect(loggerMock.warn).toHaveBeenCalledWith(
       expect.stringContaining("record binding write failed"),
       expect.anything(),
@@ -7161,7 +7161,7 @@ afterEach(() => {
     expect(record!.status).toBe("idle");
     expect(record!.turnIndex).toBe(1);
     // 锚点回填：run 应答 outcome.sessionFile 已回填 record（[H1 U6] 旧 idle 相位
-    // anchor 驱动退役后的唯一回填点，+ record-binding sidecar 落盘）
+    // anchor 驱动退役后的唯一回填点，+ binding sidecar 落盘）
     expect(record!.sessionFile).toBe(SESSION_FILE);
 
     // 收尾：settle 后 run 续体的 collectCoordinator 回注与 settle 内 notify 同 id:round →

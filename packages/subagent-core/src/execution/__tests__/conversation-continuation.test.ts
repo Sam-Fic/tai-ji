@@ -13,7 +13,7 @@
 // - cancel-close-after-round.test.ts（cancel / disposeAllRecords 立即打断；v13.1 D1 后
 //   挂起机制已删，用例收缩为 cancel/dispose 语义 + close 忙拒关系）
 // - subagent-service-recovery-bounds.test.ts（回收上界 kill 收敛 + subagent-access 越界）
-// 同簇另四件（notify-round-chain / record-binding /
+// 同簇另四件（notify-round-chain / binding /
 // run-orchestration-write-lease / run-orchestration-zcode-chat）经复筛否决并入：其
 // 共同绑定是服务栈底座而非同一业务模块，详见执行报告。
 
@@ -40,7 +40,7 @@ import { ConversationContinuation } from "../assembly/conversation-continuation.
 // markReopenedImpl 写「闭包传入锚」的真实语义）。
 import { transcriptAnchorOf } from "../assembly/cold-lookup.ts";
 // [W1/R1 U1/U1b] zcode 新锚 binding 键基底（真链 binding 落盘断言用）。
-import { zcodeAnchorBasePath, RECORD_BINDING_SIDECAR_EXT } from "../persistence/state-marker.ts";
+import { zcodeAnchorBasePath, BINDING_SIDECAR_EXT } from "../persistence/state-marker.ts";
 import type { AgentCallOpts } from "../../shared/agent-call-types.ts";
 import type {
   ContinuationDispatchInput,
@@ -77,7 +77,7 @@ function scanSubagentEventsFor(dataDir: string | undefined, id: string): Array<R
       .split("\n")
       .filter((l) => l.trim().length > 0)
       .map((l) => JSON.parse(l) as Record<string, unknown>)
-      .filter((e) => e.type !== "record-events");
+      .filter((e) => e.type !== "subagent-events");
   } catch {
     return [];
   }
@@ -1523,14 +1523,14 @@ describe("集成：live usage 喂入（H2 Gate B）——chat 回合 / pi one-sh
     expect(record.totalTokens).toBe(190); // (100+50+20+10) + (7+3)
     expect(record.turnCount).toBe(1);
 
-    // 回合结束 settle → [W1/D3 表行 4] record-turn-ended 帧携带非零回合统计快照（chat 域
+    // 回合结束 settle → [W1/D3 表行 4] subagent-turn-ended 帧携带非零回合统计快照（chat 域
     // 回合结束不终态——终态 = close；v1 回合结束 entry 过程面已停写）。
     fake.runs[0]!.settle({ content: "round one reply" });
     await vi.waitFor(() => expect(record.turnIndex).toBe(2), { interval: 1 });
     expect(record.totalTokens).toBe(190);
     await vi.waitFor(() => {
       const idleEvents = scanSubagentEventsFor(process.env["TAIJI_AGENT_DATA_DIR"], record.id).filter(
-        (e) => e.type === "record-turn-ended",
+        (e) => e.type === "subagent-turn-ended",
       );
       expect(idleEvents.at(-1)).toMatchObject({ stopReason: "completed", totalTokens: 190 });
     }, { interval: 1 });
@@ -1555,12 +1555,12 @@ describe("集成：live usage 喂入（H2 Gate B）——chat 回合 / pi one-sh
     // ——release + manifest 派生视图）不在 D3 事件表（record 未终局，message 可续）：
     // 统计终值的持久化锚 = 第二回合 round-idle 帧（200/2），close 本身零新增事件行。
     const eventsAfterClose = scanSubagentEventsFor(process.env["TAIJI_AGENT_DATA_DIR"], record.id);
-    expect(eventsAfterClose.filter((e) => e.type === "record-turn-ended").at(-1)).toMatchObject({
+    expect(eventsAfterClose.filter((e) => e.type === "subagent-turn-ended").at(-1)).toMatchObject({
       stopReason: "completed",
       totalTokens: 200,
       turns: 2,
     });
-    expect(eventsAfterClose.some((e) => e.type === "record-settled")).toBe(false);
+    expect(eventsAfterClose.some((e) => e.type === "subagent-settled")).toBe(false);
   });
 
   it("pi one-shot：message_end(usage) → totalTokens/turnCount 实时累积；outcome 写入不重置", async () => {
@@ -1607,7 +1607,7 @@ describe("集成：live usage 喂入（H2 Gate B）——chat 回合 / pi one-sh
     await vi.waitFor(() => expect(record!.status).toBe("idle"), { interval: 1 });
     await vi.waitFor(() => {
       expect(
-        scanSubagentEventsFor(process.env["TAIJI_AGENT_DATA_DIR"], record!.id).filter((e) => e.type === "record-turn-ended").at(-1),
+        scanSubagentEventsFor(process.env["TAIJI_AGENT_DATA_DIR"], record!.id).filter((e) => e.type === "subagent-turn-ended").at(-1),
       ).toMatchObject({ stopReason: "completed", totalTokens: 42 });
     }, { interval: 1 });
   });
@@ -1900,7 +1900,7 @@ describe("集成：锚失效处置真链（pi reopen 链 + U1b 循环专防 + D1
     expect(record.transcriptRef).toBeUndefined();
     expect(record.engineHandle?.sessionRef["sessionId"]).toBe("sess_new");
     // D1b ②：新锚 binding 补写照常（身份记录；非 reopen 回合世代未推进，无 epoch 可记）
-    const newBindingPath = `${zcodeAnchorBasePath({ sessionId: "sess_new", dbPath: zcodeDb })}${RECORD_BINDING_SIDECAR_EXT}`;
+    const newBindingPath = `${zcodeAnchorBasePath({ sessionId: "sess_new", dbPath: zcodeDb })}${BINDING_SIDECAR_EXT}`;
     const newBinding = JSON.parse(fs.readFileSync(newBindingPath, "utf-8")) as { subagentId: string; reopenGeneration?: number };
     expect(newBinding.subagentId).toBe(record.id);
     expect(newBinding.reopenGeneration).toBeUndefined();
@@ -1944,7 +1944,7 @@ describe("集成：锚失效处置真链（pi reopen 链 + U1b 循环专防 + D1
     await vi.waitFor(() => expect(record.turnIndex).toBe(1), { interval: 1 });
     expect(record.sessionFile).toBe(newFile);
     expect(record.transcriptRef).toBeUndefined();
-    expect(fs.existsSync(`${newFile}${RECORD_BINDING_SIDECAR_EXT}`)).toBe(true);
+    expect(fs.existsSync(`${newFile}${BINDING_SIDECAR_EXT}`)).toBe(true);
 
     // 第二条消息：新文件在盘（活锚）→ 判锚走派生键 → 正常续聊、无第二次 reopen
     await service.chatActions.deliverChatMessage(record, "第二条");

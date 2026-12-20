@@ -221,7 +221,7 @@ export const STOP_REASONS: readonly SubagentStopReason[] = [
 
 /**
  * 世代计数（§3.2.3 reopen 防撞）：常态 0（undefined 同义），reopen（带历史重开）+1。
- * 单调递增依赖跨重启持久化（随 `.record-binding` 落盘，丢世代会被二次 reopen 击穿）。
+ * 单调递增依赖跨重启持久化（随 `.binding` 落盘，丢世代会被二次 reopen 击穿）。
  * 消费点：通知记录集 notifyId 的世代段（`id:epoch:round` 数字段格式不变——世代 0
  * 保持旧格式，磁盘记录集零迁移）；迟到回注 gate 第一步的世代比较基准。
  * [Batch C-5 改名] 原名 SubagentEpoch；磁盘冻结键 `epoch` 读侧忽略（C-5 裁决）。

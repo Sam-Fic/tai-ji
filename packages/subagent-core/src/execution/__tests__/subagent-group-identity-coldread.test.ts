@@ -9,7 +9,7 @@
 //   ① 索引命中路径：register + 扫描投影 → 索引落盘 → 新 store（重启形态）零内容读取
 //      构造 light——identityBaseFromIndexEntry 携带 groupId → list {group} 命中；
 //   ② identity-entry 头部补齐（probeAndCache）：子文件头 identity entry 不承载 groupId
-//      （record-created 帧是唯一写源）→ 从 fold 补齐（S3b 同款）→ groupId 在位；
+//      （subagent-created 帧是唯一写源）→ 从 fold 补齐（S3b 同款）→ groupId 在位；
 //      另含 fold 直读变体（无 identity entry，identityFromFold 自带 groupId）；
 //   ③ 冷复活续聊：coldLookupForAction 全链（候选定位 → 准入 → resurrect 透传）→
 //      record.groupId 在位 → toNotifyRecord 仍 undefined（成员级通知静默）→ 新回合
@@ -46,7 +46,7 @@ import type { SubagentView } from "../assembly/types.ts";
 const ROOT_SESSION = "sess-root-cold";
 
 /** 写子 session jsonl。identity entry 形态对齐生产（appendSubagentIdentityEntry：
- *  data 不含 groupId——组身份唯一写源是宿主 register 的 record-created 帧）。 */
+ *  data 不含 groupId——组身份唯一写源是宿主 register 的 subagent-created 帧）。 */
 function writeSubSessionJsonl(
   sessionsDir: string,
   opts: { id: string; withIdentityEntry: boolean },
@@ -82,7 +82,7 @@ function writeSubSessionJsonl(
   return file;
 }
 
-/** register 一个带组身份的成员 record（生产写点：record-created 帧 + manifest + v2 条目）。 */
+/** register 一个带组身份的成员 record（生产写点：subagent-created 帧 + manifest + v2 条目）。 */
 async function registerGroupMember(store: SubagentStore, id: string, groupId: string): Promise<SubagentState> {
   const record = createSubagentState(id, {
     agent: "worker",
@@ -192,7 +192,7 @@ describe("G1 冷读路径②：probeAndCache 身份补齐（无索引探测）",
   it("identity entry 头部命中（无 groupId 键）→ fold 补齐 groupId（S3b 同款）", () => {
     writeSubSessionJsonl(sessionsDir, { id: "sa-probe-a", withIdentityEntry: true });
     const store = makeStore(sessionsDir, recordsDir);
-    // register（写 record-created 帧进 .events）先于扫描——探测时 fold 在场。
+    // register（写 subagent-created 帧进 .events）先于扫描——探测时 fold 在场。
     return registerGroupMember(store, "sa-probe-a", "g-probe").then(() => {
       const found = store.collectRecords(100, "all", undefined).find((r) => r.id === "sa-probe-a");
       expect(found).toBeDefined();

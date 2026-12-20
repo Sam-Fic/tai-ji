@@ -112,7 +112,7 @@ export function toSettledEntryData(source: SettledEntrySource, endedAt: number):
   };
 }
 
-/** record-settled 帧的 result 摘要锚长度（截断摘要——全文只在 v2 终态条目一次性写）。 */
+/** subagent-settled 帧的 result 摘要锚长度（截断摘要——全文只在 v2 终态条目一次性写）。 */
 const SETTLED_RESULT_SUMMARY_MAX_CHARS = 200;
 
 export function summarizeResultForJournal(result: string | undefined): string | undefined {
@@ -243,7 +243,7 @@ export function buildEntryOnlyOrphanSettledEntry(
   };
 }
 
-/** 收编产物的 record-settled 帧（统计终值取 fold 回合结束快照、缺帧诚实 0——判定半边在容器）。 */
+/** 收编产物的 subagent-settled 帧（统计终值取 fold 回合结束快照、缺帧诚实 0——判定半边在容器）。 */
 export function buildAdoptedSettledEvent(
   fold: SubagentEventFoldState,
   id: string,
@@ -251,7 +251,7 @@ export function buildAdoptedSettledEvent(
   now: number,
 ): SubagentEventInput {
   return {
-    type: "record-settled",
+    type: "subagent-settled",
     ts: now,
     stopReason,
     endedAt: now,
@@ -308,15 +308,15 @@ export function buildAdoptedManifestProjection(
   };
 }
 
-// ── [W1 / D3] 事件帧载荷构造与引擎域签名（record-created/bound/settled——容器写
+// ── [W1 / D3] 事件帧载荷构造与引擎域签名（subagent-created/bound/settled——容器写
 // ── 点的载荷构造半边；幂等判定与 append 编排留在容器）──────────────
 
-/** record-created 帧载荷（register 写点——D3 表行 1 身份域全量）。 */
+/** subagent-created 帧载荷（register 写点——D3 表行 1 身份域全量）。 */
 export function buildCreatedEventPayload(
   record: SubagentState,
 ): SubagentEventInput {
   return {
-    type: "record-created",
+    type: "subagent-created",
     ts: record.startedAt,
     id: record.id,
     agent: record.agent,
@@ -331,7 +331,7 @@ export function buildCreatedEventPayload(
     ...(record.parentSubagentId !== undefined ? { parentSubagentId: record.parentSubagentId } : {}),
     depth: record.depth,
     startedAt: record.startedAt,
-    // 事件流自承载绑定侧的独有字段（.record-binding 退场的前置）：模型/档位/worktree
+    // 事件流自承载绑定侧的独有字段（.binding 退场的前置）：模型/档位/worktree
     // 在创建期已知，写入本事件；缺省不落键（undefined = 未指定语义）。
     ...(record.model !== undefined ? { model: record.model } : {}),
     ...(record.modelSource !== undefined ? { modelSource: record.modelSource } : {}),
@@ -345,7 +345,7 @@ export function buildCreatedEventPayload(
  * 的 engineHandle 缺省 = 空 sessionRef 桶（写入与对比共用同一归一，避免「record
  * 缺省 undefined vs 写入归一值」的伪差异把每次过程 transition 都误判为引擎域变化，
  * 事件流随高频调用放大）。签名三元组 = sessionFile/engine/engineHandle；**世代
- * 不参与签名**——世代递增由 record-reopened 帧单点承载（D3 表行 6），reopen 后
+ * 不参与签名**——世代递增由 subagent-reopened 帧单点承载（D3 表行 6），reopen 后
  * 的 transition 再落 bound 帧会重复表达同一迁移。
  * [Batch C-8] engineHandle.poolKey 字段删除（恒 'shared'；旧 bound 帧的 poolKey 键
  * 读侧忽略——签名对比只比新形状归一值）。
@@ -366,12 +366,12 @@ export function isBoundSignatureUnchanged(
   );
 }
 
-/** record-bound 帧载荷（spawn 回填——引擎域归一形态同签名对比）。 */
+/** subagent-bound 帧载荷（spawn 回填——引擎域归一形态同签名对比）。 */
 export function buildBoundEventPayload(
   record: SubagentState,
 ): SubagentEventInput {
   return {
-    type: "record-bound",
+    type: "subagent-bound",
     ts: Date.now(),
     sessionFile: record.sessionFile ?? "",
     // 写侧同源裁决：损坏 record（有锚无 engine）不得被写成 engine='pi'——那是把
@@ -382,13 +382,13 @@ export function buildBoundEventPayload(
   };
 }
 
-/** record-settled 帧载荷（终局写点——stopReason 缺省 interrupted 保守兜底）。 */
+/** subagent-settled 帧载荷（终局写点——stopReason 缺省 interrupted 保守兜底）。 */
 export function buildSettledEventPayload(
   record: SubagentState,
   endedAt: number,
 ): SubagentEventInput {
   return {
-    type: "record-settled",
+    type: "subagent-settled",
     ts: endedAt,
     stopReason: record.stopReason ?? "interrupted",
     ...(record.settlementOutcome !== undefined ? { outcome: record.settlementOutcome } : {}),

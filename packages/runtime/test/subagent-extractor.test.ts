@@ -1356,7 +1356,7 @@ describe('v2 subagent-record 条目派生视图检查（collectV2SubagentPair / 
   it('v1 专有字段无 v2 载体：closedReason/eventLog/displayItems/batchFinalized/worktree/round/patchFile/resumable/chatMode 键不出现', () => {
     const v1OnlyFields = {
       closedReason: 'gc',
-      eventLog: [{ type: 'record-created' }],
+      eventLog: [{ type: 'subagent-created' }],
       displayItems: ['x'],
       batchFinalized: true,
       worktree: true,

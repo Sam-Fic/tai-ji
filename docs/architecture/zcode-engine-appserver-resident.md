@@ -248,7 +248,7 @@ task ─┘                    │ ① session/create {workspace, mode, model, .
 
 1. **事件不变量沿用 C3 全量**：stream 模式下 text_delta 拼接 == read 全文；终态唯一（turn.terminal 权威）；message_end.usage 完整；tool_start/tool_end 配对（app-server 推送帧能提供 toolCallCount，但首期事件范围若无逐工具帧，tool 事件不合成——granularity 声明与实际流出一致即可）。
 2. **run resolve 先于 journal close**：事件 emit 完成先于 run resolve（现有不变量 5 在流式形态下自然成立——turn.terminal 后 read 兜底完成才 resolve）。
-3. **onPoolResolved 先于首事件 + 回合锚随 run 应答回传**（[HISTORICAL] 原设计为 RunContext 可选回调 `onHandleReady` 在 create 应答后回传，该反向通道已退役）：现行 = 新 sessionRef 随 run 应答 `handle.data.sessionRef` 回传，编排层在回合末整替回填 `record.engineHandle = { sessionRef, poolKey, journalPath }` 并经 `reportSessionTransition` 落 record-bound（chat-rounds `applyRoundAnchorFromRunResult`）。
+3. **onPoolResolved 先于首事件 + 回合锚随 run 应答回传**（[HISTORICAL] 原设计为 RunContext 可选回调 `onHandleReady` 在 create 应答后回传，该反向通道已退役）：现行 = 新 sessionRef 随 run 应答 `handle.data.sessionRef` 回传，编排层在回合末整替回填 `record.engineHandle = { sessionRef, poolKey, journalPath }` 并经 `reportSessionTransition` 落 subagent-bound（chat-rounds `applyRoundAnchorFromRunResult`）。
 4. **dispose 幂等**：重复调用无副作用；dispose 后首个 run 自动重建（与「进程死后重建」同一代码路径）。
 
 ## §4 验收（真实场景）

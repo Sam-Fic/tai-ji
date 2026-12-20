@@ -244,7 +244,7 @@ describe('合并矩阵全形态（D2 R2/R3）', () => {
         turns: 8,
         model: 'xiaomi-token-plan-cn/mimo-v2.6-flash',
       }),
-      // 存量 record 未指定 model（record-created 帧 / settled 条目双缺）——保持 trace 原值
+      // 存量 record 未指定 model（subagent-created 帧 / settled 条目双缺）——保持 trace 原值
       rec({
         subagentId: 'sa-2',
         parentRunId: 'run-1',
