@@ -33,7 +33,8 @@ function clearPort(): void {
 
 describe("对账步：port.recover() 差集重放驱动器", () => {
 	it("端口在册：recover 返回重放计数透传，幂等重入（0 = 无未终局意图常态）", () => {
-		const recover = vi.fn(() => 2);
+		// 首次重放 2 条，二次重入差集已空返回 0（无未终局意图常态）——纯透传契约下由桩表达
+		const recover = vi.fn().mockReturnValueOnce(2).mockReturnValue(0);
 		plantPort(recover);
 		try {
 			expect(runNotifyReconcileMaintenance({ reason: "session_start" })).toEqual({

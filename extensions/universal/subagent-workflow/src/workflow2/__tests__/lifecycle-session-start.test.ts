@@ -390,7 +390,7 @@ function createPortHost(): DeliveryPortHost & { sendMessage: ReturnType<typeof v
 	return {
 		appendEntry: vi.fn(),
 		readSessionEntries: () => [],
-		isIdle: () => true,
+		sessionId: () => ROOT_SESSION_ID,
 		sendMessage: vi.fn(),
 		onMessageEnd: vi.fn(() => () => {}),
 		onAgentSettled: vi.fn(() => () => {}),

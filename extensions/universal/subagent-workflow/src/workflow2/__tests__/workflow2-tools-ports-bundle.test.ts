@@ -229,7 +229,6 @@ function createPortHost(appendEntryImpl: () => void = () => {}): DeliveryPortHos
 		appendEntry: vi.fn(appendEntryImpl),
 		readSessionEntries: () => [],
 		sessionId: () => "test-session",
-		isIdle: () => true,
 		sendMessage: vi.fn(),
 		onMessageEnd: vi.fn(() => () => {}),
 		onAgentSettled: vi.fn(() => () => {}),
