@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const spies = vi.hoisted(() => ({
-  readEffectiveModelTiers: vi.fn<() => unknown>(),
+  readEffectiveModelTiers: vi.fn<(sid?: string, agentDir?: string) => unknown>(),
 }))
 
 vi.mock('@zhushanwen/subagent-core', () => ({
