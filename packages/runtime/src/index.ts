@@ -37,6 +37,7 @@ import { unbindCanvasOnSessionDeleted } from './services/canvas/canvas-service.j
 import { findPiExecutable } from './infra/pi/find-pi-executable.js'
 import { GenStatsService } from './services/session/gen-stats-service.js'
 import { createSessionDeliveryRegistry, createDiskDeliveryStoreForSession } from './services/session/session-delivery-registry.js'
+import { createOutboxStore } from './services/session/outbox-store.js'
 import { createMessageManageService } from './services/session/message-manage-service.js'
 // u4（delivery-ownership-kernel D4②）：compaction 掐断 turn 的续跑判定（新模块，无状态单例）。
 // notify-once U3（组合根接线，实施计划偏差 D-1）：ClaimLedger 构造 + settle/死亡路径；
@@ -1287,7 +1288,15 @@ async function main(): Promise<void> {
     recordWorkspace: (cwd) => workspaceService.record(cwd),
     // 磁盘投递记录装配（统一投递波 4，§3.8 文本行）：每 session 一个磁盘 DeliveryStore
     //（受理前 persist / 终局 ack / reattach 重放），路径经 getDataDir() 动态推导。
+    // [消息域 L3] 保留：旧磁盘记录只读兼容层（close 回执 countUnsettledOf 计数与子代理
+    // chat promise 域读侧），与 outbox 两态持久层并存，不承载未送达语义。
     createDeliveryStore: (sid) => createDiskDeliveryStoreForSession(sid),
+    // [消息域 L3] outbox 存储装配：未送达消息的唯一持久形态（每 session 一个 outbox.json，
+    // pending 数组 + lastDelivered 单槽）。单实例注入（load/save 自带 sessionId 参数）；
+    // registry 侧 verifyOutboxOnStartup 内部消费（takeStartupPlan 单槽校验 +
+    // createOutboxPresenceProbe pi entries 存在性探测），restore 完成边沿触发（session-service
+    // respawn restore 内核尾部）。
+    outboxStore: createOutboxStore(),
     // [A2 D-A2-2] skillNotice 广播通道（deliverText 注入的 notice 发布用）；组合根
     // messageBus 恒就绪，getter 形态与 SessionRecordsDeps 装配同款。
     getMessageBus: () => messageBus,

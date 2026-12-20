@@ -605,6 +605,16 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
       restore: async (sessionId) => {
         const summary = await this.lifecycle.restoreSession(sessionId)
         this.onRestoreSuccess(sessionId)
+        // [消息域 L3] outbox 启动校验边沿：restore 完成边沿恰一次——本内核是全部恢复
+        // 入口（startup-reattach / 手动 session.restore RPC / 惰性 ensureActive / 崩溃
+        // respawn）的 join 单飞唯一执行点，尾部调用天然满足「每条恢复路径一次」且并发
+        // join 不双跑。pi 进程（重）获取后对 outbox pending 与 lastDelivered 单槽按 pi
+        // entries 存在性裁决（重发同 id / 清槽 / deferred）。fire-and-forget：校验不阻塞
+        // 恢复返回，失败留痕不上抛（恢复成功不因校验翻车；内部 pi 不可用走 deferred 等
+        // 事件边沿，无时间窗）。agent_settled 边沿对 deferred 项的重查归 registry 内部。
+        void this.deliveryRegistry?.verifyOutboxOnStartup(sessionId).catch((e: unknown) => {
+          console.warn(`[session-service] outbox startup verify failed (re-check at next restore/agent_settled edge, sessionId=${sessionId}):`, e)
+        })
         return summary
       },
       publish: (sessionId, msg) => this.messageBus?.publish(sessionId, msg),
@@ -782,10 +792,12 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
       runDestroyStepIsolated('adapter.detach', sessionId, () => {
         session.adapter.detach()
       })
-      // pi 断连事件 → 投递域收尾（ADR-0122 命令终局事件化断连路径）：挂起的在途投递批量
-      // 转显式失败（用户可见「执行结果未确认」上报），不留 in-flight 悬挂。挂点约束 =
-      // 先于 removeSessionEntry——销毁链扇出 delivery dispose（静默清队）与
-      // bus.clearSession（通知不可达），晚于此链点的失败上报送不到前端。
+      // [消息域 L3] pi 断连 → 投递域收尾（语义已变）：旧 D10 批量回排队 + heldForVerdict
+      // 裁决抑制已随两态内核退役；现在的 onPiDisconnected 只做两件——close 的 abort 等待
+      // 在进程死亡边沿收敛（closeDisconnectHandlers，必须有触发点）+ attempted 条目逐条
+      // 「结果未知」上报。断连不当未送达：outbox pending 记录保留（attempted 已置真），
+      // 不终态化不重投；重投裁决归 pi 进程（重）获取的 restore 完成边沿
+      // （verifyOutboxOnStartup 单槽校验），不在此做任何裁决。
       runDestroyStepIsolated('delivery.onPiDisconnected', sessionId, () => {
         this.deliveryRegistry?.onPiDisconnected(sessionId)
       })
