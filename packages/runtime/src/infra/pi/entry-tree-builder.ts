@@ -1,5 +1,5 @@
 import type { Message, Segment, SegmentsMetadataFile } from '@taiji/shared'
-import { extractMessageId } from '@taiji/shared'
+import { extractLastMessageId } from '@taiji/shared'
 import type { PiSessionEntry, PiHistoryToolResult, PiSessionCustomEntry } from './pi-protocol.js'
 import { convertPiHistory } from './message-converter.js'
 import { applyEntryEndTimes, computeActivePathEntries, mapSessionEntries } from './session-entry-mapper.js'
@@ -74,7 +74,7 @@ function buildMessageIdByEntryId(entries: PiSessionEntry[]): Map<string, string>
         }
       }
     }
-    const messageId = extractMessageId(text)
+    const messageId = extractLastMessageId(text)
     if (messageId !== null) messageIdByEntryId.set(entry.id, messageId)
   }
   return messageIdByEntryId

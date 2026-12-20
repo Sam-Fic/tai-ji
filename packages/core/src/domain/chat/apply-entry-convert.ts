@@ -23,7 +23,7 @@ import type {
 } from '@taiji/shared'
 import {
   ASSISTANT_ERROR_FALLBACK_TEXT,
-  extractMessageId,
+  extractLastMessageId,
   findSkillDataBlockRange,
   formatTurnErrorPresentation,
   HANDOFF_PROMPT_TEMPLATE,
@@ -36,7 +36,8 @@ import {
 import { deriveToolResultOutputs, isLooseRecord, isPlainRecord, parseDiffStat } from './apply-entry-utils'
 
 // [消息域重构] 投递标记剥除与身份提取统一消费 shared message-identity 单源（stripMarkers
-// 宽松体含 legacy u-/m- 形态，extractMessageId 严格解析）——本文件原手写
+// 宽松体含 legacy u-/m- 形态，extractLastMessageId 末命中严格解析——权威标记恒为出站文本
+// 最后一个标记，用户正文内嵌伪造标记字面恒在其前）——本文件原手写
 // DEFER_FLUSH_MARKER_RE_GLOBAL 已删，显示剥除与 id 派生共用同一实现，禁再手写标记正则。
 // ── user 消息 skill 标记反解析（D7 兜底通道，三链路共用 SSOT；R4 升级三形态）────────
 
@@ -460,7 +461,7 @@ export function convertMessageBody(
     // skill 块解析在剥后进行——标记在文本尾附加，不影响块区间。
     const deliveryText = stripMarkers(acc.textContent).trimEnd()
     msg.content = parseSkillBlock(deliveryText) ?? textToSegments(deliveryText)
-    const markerMessageId = extractMessageId(acc.textContent)
+    const markerMessageId = extractLastMessageId(acc.textContent)
     if (markerMessageId !== null) msg.id = markerMessageId
   }
   return msg

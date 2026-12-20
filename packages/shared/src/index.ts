@@ -834,3 +834,4 @@ export type { PiPlatform, PiArch, PiAssetAnchor, PiAssets } from './pi-distribut
 // 日志内插值压平（runtime / renderer 同口径单源，P4-2 / P5-6）：用户可控字符串进 console 前必过
 export { sanitizeLogValue } from './log-sanitize'
 export { MESSAGE_ID_UUID_SEGMENT, MESSAGE_ID_UUID_RE, MESSAGE_MARKER_PREFIX, MESSAGE_MARKER_SUFFIX, MESSAGE_MARKER_SEPARATOR, markerLiteral, appendMessageMarker, extractMessageId, stripMarkers, isMessageId } from './message-identity'
+export { extractLastMessageId } from './message-identity-last'

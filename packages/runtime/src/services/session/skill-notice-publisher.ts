@@ -10,21 +10,16 @@
  * 之后才调用——提示描述的注入形态此时才成立；发送失败路径不发（用户可见错误已由
  * 各自的错误通路覆盖）。
  */
-import { MESSAGE_MARKER_PREFIX, MESSAGE_MARKER_SUFFIX, buildNoticeFrame, extractMessageId } from '@taiji/shared'
+import { buildNoticeFrame, extractLastMessageId } from '@taiji/shared'
 import type { SkillNotice } from './skill-injector.js'
 import type { IMessageBus } from '../message-bus/message-bus.js'
 
 /**
- * 气泡锚 id 从发送文本提取：权威标记尾附在文本末尾，正文可能粘贴字面标记——取**末个**
- * 标记（共享常量定位末次出现，extractMessageId 解析，认新形态与 legacy `u-`）;
- * 无标记 → 回退调用方传入锚（字段可空，消费方按可空消费）。
+ * 气泡锚 id 从发送文本提取：权威标记尾附在文本末尾，取末个标记（shared extractLastMessageId
+ * 单源）；无标记 → 回退调用方传入锚（字段可空，消费方按可空消费）。
  */
 function lastMarkerMessageId(text: string): string | null {
-  const end = text.lastIndexOf(MESSAGE_MARKER_SUFFIX)
-  if (end < 0) return null
-  const start = text.lastIndexOf(MESSAGE_MARKER_PREFIX, end)
-  if (start < 0) return null
-  return extractMessageId(text.slice(start, end + MESSAGE_MARKER_SUFFIX.length))
+  return extractLastMessageId(text)
 }
 
 /**

@@ -328,6 +328,10 @@
     {
       "file": "message-identity.ts",
       "purpose": "消息身份契约（设计锁定）：单形态 marker 构造/提取/剥离（含 legacy 只读）与 isMessageId 形态校验的单一权威源，跨 shared/runtime/core/renderer 共用。"
+    },
+    {
+      "file": "message-identity-last.ts",
+      "purpose": "投递身份末标记提取消费契约（message-identity 伴生，产生面文件保持锁定）：确认/定位读链统一取出站文本最后一个标记（权威标记恒末附），用户正文内嵌伪造标记字面恒在真标记之前，末命中构造性防遮蔽（prune G2-P1/G3-P2）。"
     }
   ]
 }

@@ -9,7 +9,7 @@
  * messageId；协议 DTO 改名落地前对旧 clientUuid 只读兼容读。
  * per-session 分区 + 双清理点 + 测试 reset 钩子按 ADR-0049 纪律（登记表主表 #6）。
  */
-import { extractMessageId, stripMarkers, textToSegments } from '@taiji/shared'
+import { extractLastMessageId, stripMarkers, textToSegments } from '@taiji/shared'
 import type { PiMessageEntry } from '@taiji/shared'
 import type { MessageEffectContext } from '../effect-types'
 import type { DeliveryFrameEntry } from '../api-port'
@@ -88,7 +88,7 @@ function markProjectionDelivered(sid: string, id: string): void {
  */
 export function confirmDeliveryOnMessageEnd(ctx: MessageEffectContext, sid: string, entry: PiMessageEntry): boolean {
   const text = extractUserEntryText(entry)
-  const messageId = extractMessageId(text)
+  const messageId = extractLastMessageId(text)
   if (messageId === null) return false
   markProjectionDelivered(sid, messageId)
   if (hasLocalBubble(ctx, sid, messageId)) return true

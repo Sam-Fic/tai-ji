@@ -481,17 +481,18 @@ describe('handled 终局与 occupancy 事实驱动（D1/D3，CP6 退役后）', 
   })
 
 
-  it('handled 响应（输入被接管）：条目 delivered 终局 + outbox 单槽（通知与 occupancy 回落随 command-detection 族删除，前端清除挂起改经 delivery morph / occupancy 帧通道）', async () => {
+  it('handled 响应（输入被接管）：命令终局 = outbox 删记录不进单槽 + dispatching 回落 idle（prune G1-P2/G2-P2）', async () => {
     const view = makeView()
     const h = makeHarness({ sessionView: view, promptResult: { disposition: 'handled' } })
     await h.dispatcher.sendMessage('s1', '/any-command')
     await h.flush()
-    // D1② 终局（delivered——对账器不重投，resync 判重防线继承）：内核出册 + outbox 单槽
+    // D1② 终局（命令不落盘，handled = 「确定不落盘」终局——进单槽会构造性保证重启误重发）：内核出册 + outbox 全空
     const entries = h.registry.entries('s1')
     expect(entries?.active ?? []).toHaveLength(0)
     const state = h.outboxStore.load('s1')
     expect(state.pending).toHaveLength(0)
-    expect(state.lastDelivered).not.toBeNull()
+    expect(state.lastDelivered).toBeNull()
+    expect(view.occupancy?.turn).toBe('idle')
     // [消息域重构退役] session.deliveryHandled 事件已从协议删除（命令短路终局 = prompt 响应），
     // 「零通知」断言随之失去类型面（原 L3 退役面断言，L4 协议删除后不再可比对）。
   })
@@ -586,6 +587,7 @@ describe('abort 入口三分型（chat-flow-consistency 缺陷 2/10）', () => {
 const SID = 's1'
 const UUID_A = '3f2504e0-4f89-41d3-9a0c-0305e82c3301'
 const UUID_B = '11111111-2222-4333-8444-555555555555'
+const UUID_C = '22222222-3333-4222-8444-555555555556'
 
 /** mock session view（occupancy 经转移原语写入——与 registry 测试同款 sentinel 视图）。 */
 function makeView(overrides: Partial<IManagedSessionView> = {}): IManagedSessionView {
@@ -1009,29 +1011,47 @@ describe('⑤ compaction_end 边沿不提前投递（A11：hold 窗口内判定�
   })
 })
 
-describe('⑥ ③ b 末尾锚（内嵌标记字面不误命中）', () => {
-  it('标记字面内嵌非末尾 → 不命中（no-mapping）；末尾真标记命中（对照组）', async () => {
+describe('⑥ ③ b 末标记（伪造字面不遮蔽真标记，prune G2-P1/G3-P2）', () => {
+  it('伪造标记在真标记之前 → 伪造 id 不命中（末命中防遮蔽）；真标记命中（对照组）', async () => {
     const h = makeRevokeHarness({ rewind: { target: 'eB', parent: 'eA' } })
     h.setTree(
       [
         msgEntry('e0', null, 'user', '你好'),
-        // UUID_A 内嵌在正文中（非末尾）——用户原文里的标记字面
-        msgEntry('eA', 'e0', 'user', `用户提到了 <!--taiji:msg:${UUID_A}--> 这个字面，然后继续说`),
-        // UUID_B 的真标记恒尾附
+        // UUID_A 内嵌在正文中（伪造字面），该条目真标记 UUID_C 尾附——末命中取真 id，伪造 id 不命中
+        msgEntry('eA', 'e0', 'user', `用户提到了 <!--taiji:msg:${UUID_A}--> 这个字面\n<!--taiji:msg:${UUID_C}-->`),
+        // UUID_B 的真标记尾附
         msgEntry('eB', 'eA', 'user', `另一条消息\n<!--taiji:msg:${UUID_B}-->`),
         msgEntry('eC', 'eB', 'assistant', '回复'),
       ],
       'eC',
     )
 
-    // 内嵌字面不误命中（恒尾附构造保证真标记在尾）
+    // 伪造 id 不命中（真标记 UUID_C 在末，末命中取 C）
     const miss = await h.revoke(`u-${UUID_A}`)
     expect(miss).toEqual({ sessionId: SID, revoked: false, error: 'no-mapping' })
 
-    // 对照组：末尾锚命中
+    // 对照组：真标记命中
     const hit = await h.revoke(`u-${UUID_B}`)
     expect(hit.revoked).toBe(true)
     expect(h.promptCalls).toEqual([`/${TAIJI_NAV_COMMAND} eB`])
+  })
+
+  it('内嵌标记字面为条目末标记 → 可定位（识别面超集于产生面）', async () => {
+    const h = makeRevokeHarness({ rewind: { target: 'eA', parent: 'e0' } })
+    h.setTree(
+      [
+        msgEntry('e0', null, 'user', '你好'),
+        // 标记字面是该条目唯一的标记 = 末标记 → 按 last-marker 命中 eA
+        msgEntry('eA', 'e0', 'user', `<!--taiji:msg:${UUID_A}--> 中间的标记`),
+        msgEntry('eB', 'eA', 'user', `另一条消息\n<!--taiji:msg:${UUID_B}-->`),
+        msgEntry('eC', 'eB', 'assistant', '回复'),
+      ],
+      'eC',
+    )
+
+    const hit = await h.revoke(`u-${UUID_A}`)
+    expect(hit.revoked).toBe(true)
+    expect(h.promptCalls).toEqual([`/${TAIJI_NAV_COMMAND} eA`])
   })
 })
 

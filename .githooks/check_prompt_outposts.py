@@ -75,13 +75,15 @@ OUTPOST_CALLSITES = [
     # --- 已挂注入（用户内容） ---
     (
         "services/session/session-delivery-registry.ts",
-        "client.prompt(injection.text, payload.images, behavior)",
+        "client.prompt(outboundText, payload.images, behavior)",
         "injected",
         "[消息域 L3 registry-rewrite] flushOutbox 单点出站（port.send text 分支）：唯一调用方在 "
         "injector.inject 之后按注入后文本调用（sendTextOutbound 内 injection.text → prompt "
         "透传，images/behavior 同参透传），compacting 拒绝走内核 deferred 'compaction-wait' "
         "重提时文本不换，复用同一已注入文本；本条替换旧 registry 条目 "
-        "await client.prompt(text, opts.images, opts.behavior)（deliverOne 形态随消息域收敛删除）",
+        "await client.prompt(text, opts.images, opts.behavior)（deliverOne 形态随消息域收敛删除）；"
+        "[prune G2-P8/G3-P2] 变量改名 injection.text → outboundText = appendMessageMarker(injection.text, id)："
+        "身份标记在注入展开之后尾附（marker 恒为出站文本最后一个标记），注入语义不变",
     ),
     (
         "services/session/session-delivery-registry.ts",

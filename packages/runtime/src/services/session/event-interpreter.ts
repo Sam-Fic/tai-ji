@@ -40,7 +40,7 @@
  */
 import type { ServerMessage, ServerMessageType } from '@taiji/shared'
 import type { FileChange } from '@taiji/shared'
-import { SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES, extractMessageId } from '@taiji/shared'
+import { SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES, extractLastMessageId } from '@taiji/shared'
 // subagent-record 词表单源 core（与 subagent-extractor/event-adapter 同源消费；
 // workflow-子代理词表随 E28 读臂拆除退役，失效链只剩 subagent 域 + 运行日志收敛边沿）
 import { SUBAGENT_RECORD_CUSTOM_TYPE } from '@zhushanwen/subagent-core'
@@ -886,7 +886,7 @@ export class EventInterpreter {
     const anchorPayload = message.payload as { entry?: unknown; messageId?: string; key?: string }
     const anchorEntry = anchorPayload?.entry as { message?: { role?: unknown; content?: unknown } } | undefined
     if (anchorEntry?.message?.role === 'user') {
-      const messageId = extractMessageId(piContentText(anchorEntry.message.content))
+      const messageId = extractLastMessageId(piContentText(anchorEntry.message.content))
       if (messageId !== null) anchorPayload.key = messageId
     }
     if (anchorEntry?.message?.role !== 'assistant' || this.currentMessageId === undefined) return

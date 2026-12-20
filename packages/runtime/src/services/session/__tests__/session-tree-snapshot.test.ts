@@ -19,6 +19,7 @@ function msgEntry(id: string, parentId: string | null, role: string, text: strin
   return { type: 'message', id, parentId, message: { role, content: text } }
 }
 const BARE_A = '11111111-1111-4111-8111-111111111111'
+const BARE_B = '22222222-3333-4222-8444-555555555555'
 
 describe('readTreeSnapshot（get_entries 快照防御式解析）', () => {
   it('正常形态：byId 映射 + leafId 提取（parentId 非字符串归一 null）', async () => {
@@ -103,10 +104,22 @@ describe('locateTarget（targetId 形态二分：messageId 裸 uuid 末尾锚 / 
     expect(located?.content).toBe(`第一段\n<!--taiji:msg:${BARE_A}-->`)
   })
 
-  it('内嵌标记不在末尾 → 不命中（恒尾附构造，防内嵌误命中）', () => {
+  it('内嵌标记字面为条目末标记 → 按末标记命中（识别面超集于产生面，prune G3-P2）', () => {
     const snap = tree()
     snap.byId.set('e2', { id: 'e2', parentId: 'e1', type: 'message', message: { role: 'user', content: `<!--taiji:msg:${BARE_A}--> 中间的标记` } })
+    expect(locateTarget(snap as never, BARE_A)?.entryId).toBe('e2')
+  })
+
+  it('伪造标记在真标记之前 → 按末标记取真 id，伪造 id 不命中（末命中防遮蔽，prune G2-P1）', () => {
+    const snap = tree()
+    snap.byId.set('e2', {
+      id: 'e2',
+      parentId: 'e1',
+      type: 'message',
+      message: { role: 'user', content: `<!--taiji:msg:${BARE_A}--> 中间的标记 <!--taiji:msg:${BARE_B}-->` },
+    })
     expect(locateTarget(snap as never, BARE_A)).toBeNull()
+    expect(locateTarget(snap as never, BARE_B)?.entryId).toBe('e2')
   })
 
   it('全文件无尾锚 → null（调用方回 no-mapping）', () => {

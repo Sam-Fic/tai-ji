@@ -142,6 +142,8 @@ describe('崩溃断连后启动校验恢复（verifyOutboxOnStartup）', () => {
     await r1.sendDirect('s1', 'warmup')
     const warmupPrompts = client2.promptCalls.length
     expect(warmupPrompts).toBeGreaterThanOrEqual(1)
+    // mock 无 pi 事件流，warmup 的 dispatching 态手工回落 idle（verify busy 判定前提）
+    h.viewOf('s1').occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false } as IManagedSessionView['occupancy']
 
     await r1.verifyOutboxOnStartup('s1')
     await new Promise((resolve) => setTimeout(resolve, 20))
@@ -164,6 +166,7 @@ describe('崩溃断连后启动校验恢复（verifyOutboxOnStartup）', () => {
     const r1 = createSessionDeliveryRegistry(h.deps)
     await r1.sendDirect('s1', 'warmup')
     const warmupPrompts = client2.promptCalls.length
+    h.viewOf('s1').occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false } as IManagedSessionView['occupancy']
 
     await r1.verifyOutboxOnStartup('s1')
     await new Promise((resolve) => setTimeout(resolve, 20))
@@ -173,7 +176,7 @@ describe('崩溃断连后启动校验恢复（verifyOutboxOnStartup）', () => {
     expect(r1.entries('s1')?.active ?? []).toHaveLength(0)
   })
 
-  it('场景 3 pi 不可用 → 查不到定论：原样保留 + 零出站（deferred）', async () => {
+  it('场景 3 pi 不可用（ensureActive 失败）→ 查不到定论：原样保留 + 零出站（deferred）', async () => {
     const h = makeHarness()
     h.viewOf('s1')
     h.outboxStore.save('s1', { pending: [pendingRecord()], lastDelivered: null })
@@ -182,7 +185,8 @@ describe('崩溃断连后启动校验恢复（verifyOutboxOnStartup）', () => {
     await r1.verifyOutboxOnStartup('s1')
     await new Promise((resolve) => setTimeout(resolve, 20))
 
-    expect(h.ensureActiveCalls).toEqual([])
+    // probe 通道建立尝试（ensureActive 拉活失败即 deferred）——不产生任何 prompt 出站
+    expect(h.ensureActiveCalls).toEqual(['s1'])
     expect(h.outboxStore.load('s1').pending).toHaveLength(1)
   })
 
@@ -198,6 +202,7 @@ describe('崩溃断连后启动校验恢复（verifyOutboxOnStartup）', () => {
     const seeded = r1.submit('s1', { content: 'warmup' })
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(seeded.state).toBe('pending')
+    view.occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false } as IManagedSessionView['occupancy']
 
     // 模拟崩溃遗留 + settled 边沿（deferredVerify → 重查）
     h.outboxStore.save('s1', { pending: [pendingRecord()], lastDelivered: null })
@@ -215,6 +220,7 @@ describe('崩溃断连后启动校验恢复（verifyOutboxOnStartup）', () => {
     h.clients.set('s1', client2)
     const r1 = createSessionDeliveryRegistry(h.deps)
     await r1.sendDirect('s1', 'warmup')
+    h.viewOf('s1').occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false } as IManagedSessionView['occupancy']
 
     await r1.verifyOutboxOnStartup('s1')
     await new Promise((resolve) => setTimeout(resolve, 20))

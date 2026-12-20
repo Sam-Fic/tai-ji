@@ -271,14 +271,16 @@ describe('message_end 确认（两态收敛）', () => {
     expect(h.registry.entries('s1')?.active).toHaveLength(1)
   })
 
-  it('prompt 受理回执 disposition=handled → 直接确认（单槽，不待 message_end）', async () => {
+  it('prompt 受理回执 disposition=handled → 命令终局：outbox 删记录不进单槽（不待 message_end）+ dispatching 回落 idle', async () => {
     const h = makeHarness({ promptResult: { disposition: 'handled' } })
     const r = h.registry.submit('s1', { content: '即达' })
     await h.flush()
     const state = h.outboxStore.load('s1')
     expect(state.pending).toHaveLength(0)
-    expect(state.lastDelivered?.messageId).toBe(r.messageId)
+    expect(state.lastDelivered).toBeNull()
     expect(h.registry.entries('s1')?.active).toHaveLength(0)
+    expect(h.view.occupancy?.turn).toBe('idle')
+    expect(r.messageId).toBeDefined()
   })
 })
 
@@ -339,6 +341,7 @@ describe('启动校验（verifyOutboxOnStartup 三态 + 单槽）', () => {
     const h = makeHarness({ transcript: [] })
     await h.registry.sendDirect('s1', 'warmup') // 附着 client（probe 的 entries 读取通道）
     const warmup = h.promptCalls.length
+    h.view.occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false } // mock 无 pi 事件流，手工回落 sendDirect 的 dispatching
     h.saveOutbox('s1', {
       pending: [outboxMessage({ messageId: '22222222-2222-4222-8222-222222222222', content: '崩溃前', createdAt: 1, attempted: true })],
       lastDelivered: null,
@@ -359,6 +362,7 @@ describe('启动校验（verifyOutboxOnStartup 三态 + 单槽）', () => {
     })
     await h.registry.sendDirect('s1', 'warmup')
     const warmup = h.promptCalls.length
+    h.view.occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false }
     h.saveOutbox('s1', {
       pending: [outboxMessage({ messageId: id, content: '已落盘', createdAt: 1, attempted: true })],
       lastDelivered: null,
@@ -370,9 +374,12 @@ describe('启动校验（verifyOutboxOnStartup 三态 + 单槽）', () => {
     expect(h.outboxStore.load('s1').lastDelivered).toBeNull()
   })
 
-  it('unknown（pi 未附着）→ 原样保留 + deferred；settled 边沿重查仍 unknown 时再 defer', async () => {
+  it('unknown（pi 不可用：ensureActive 失败）→ 原样保留 + deferred；settled 边沿重查仍不可用时再 defer', async () => {
     const id = '44444444-4444-4444-8444-444444444444'
     const h = makeHarness()
+    h.deps.ensureActive = async () => {
+      throw new Error('pi unavailable')
+    }
     h.saveOutbox('s1', {
       pending: [outboxMessage({ messageId: id, content: '待定论', createdAt: 1, attempted: true })],
       lastDelivered: null,
@@ -397,6 +404,7 @@ describe('启动校验（verifyOutboxOnStartup 三态 + 单槽）', () => {
     })
     await h.registry.sendDirect('s1', 'warmup')
     const warmup = h.promptCalls.length
+    h.view.occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false }
     h.saveOutbox('s1', {
       pending: [],
       lastDelivered: outboxMessage({ messageId: id, content: '槽内', createdAt: 1, attempted: true }),
@@ -413,6 +421,7 @@ describe('启动校验（verifyOutboxOnStartup 三态 + 单槽）', () => {
     const h = makeHarness({ transcript: [] })
     await h.registry.sendDirect('s1', 'warmup')
     const warmup = h.promptCalls.length
+    h.view.occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false }
     h.saveOutbox('s1', {
       pending: [],
       lastDelivered: outboxMessage({ messageId: id, content: '槽内丢失', createdAt: 1, attempted: true }),
@@ -429,17 +438,60 @@ describe('启动校验（verifyOutboxOnStartup 三态 + 单槽）', () => {
 })
 
 describe('撤销与草稿回收', () => {
-  it('cancel：{cancelled, content} + outbox 删记录 + clearQueue + 无 message.error', async () => {
+  it('cancel 未交通道（未 attempted）：{cancelled, content} + outbox 删记录 + 无 message.error', async () => {
     const h = makeHarness()
     const r = h.registry.submit('s1', { content: '撤回我' })
-    await h.flush()
     const outcome = await h.registry.cancel('s1', `u-${r.messageId}`)
     expect(outcome.cancelled).toBe(true)
     expect(outcome.content).toBe('撤回我')
     expect(h.pendingOf()).toHaveLength(0)
     expect(h.registry.entries('s1')?.active).toHaveLength(0)
-    expect(h.client.clearQueue).toHaveBeenCalled()
     expect(errorPublishedOf(h)).toHaveLength(0)
+  })
+
+  it('cancel 已交通道且收回命中（clearQueue 返回携带标记文本）→ cancelled:true', async () => {
+    const h = makeHarness()
+    const r = h.registry.submit('s1', { content: '队列中的消息' })
+    await h.flush()
+    expect(h.pendingOf()[0]!.attempted).toBe(true)
+    h.client.clearQueue.mockResolvedValue({ steering: [`队列中的消息 ${markerLiteral(r.messageId)}`], followUp: [] })
+    const outcome = await h.registry.cancel('s1', r.messageId)
+    expect(outcome.cancelled).toBe(true)
+    expect(h.pendingOf()).toHaveLength(0)
+    expect(h.client.clearQueue).toHaveBeenCalled()
+  })
+
+  it('cancel 已交通道且未收回（clearQueue 空清单）→ cancelled:false + reason（如实上报，转已送达层）', async () => {
+    const h = makeHarness()
+    const r = h.registry.submit('s1', { content: '撤不回' })
+    await h.flush()
+    expect(h.pendingOf()[0]!.attempted).toBe(true)
+    const outcome = await h.registry.cancel('s1', r.messageId)
+    expect(outcome.cancelled).toBe(false)
+    expect(outcome.reason).toBeDefined()
+    expect(h.pendingOf()).toHaveLength(1)
+  })
+
+  it('busy（occupancy generating）→ deferred：不探测不重发，settled 边沿恢复后重查收敛', async () => {
+    const id = '88888888-8888-4888-8888-888888888888'
+    const h = makeHarness({ transcript: [] })
+    await h.registry.sendDirect('s1', 'warmup')
+    const warmup = h.promptCalls.length
+    h.view.occupancy = { turn: 'generating', compacting: false, bash: false, handingOff: false }
+    h.saveOutbox('s1', {
+      pending: [outboxMessage({ messageId: id, content: '忙窗记录', createdAt: 1, attempted: true })],
+      lastDelivered: null,
+    })
+    await h.registry.verifyOutboxOnStartup('s1')
+    await h.flush()
+    expect(h.promptCalls).toHaveLength(warmup)
+    expect(h.pendingOf()).toHaveLength(1)
+
+    h.view.occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false }
+    h.emitSettled()
+    await h.flush()
+    expect(h.promptCalls).toHaveLength(warmup + 1)
+    expect(extractMessageId(h.promptCalls[warmup]![0] as string)).toBe(id)
   })
 
   it('cancel 未知 id → {cancelled:false, reason:"not found"}', async () => {
@@ -447,6 +499,13 @@ describe('撤销与草稿回收', () => {
     h.registry.getOrCreateDelivery('s1')
     const outcome = await h.registry.cancel('s1', '77777777-7777-4777-8777-777777777777')
     expect(outcome).toEqual({ cancelled: false, reason: 'not found' })
+  })
+
+  it('G3-P4 会话存活守卫：submit 未注册会话抛错不写盘；attachSegments 未注册会话 no-op', () => {
+    const h = makeHarness()
+    expect(() => h.registry.submit('ghost', { content: '幽灵会话' })).toThrow(/session not registered/)
+    expect(() => h.registry.attachSegments('ghost', '99999999-9999-4999-8999-999999999999', [{ type: 'text', text: 'x' } as never])).not.toThrow()
+    expect(h.outboxStore.load('ghost')).toEqual(createEmptyOutboxState())
   })
 
   it('drain：drafts 全文取回（含 segments）+ outbox 清空 + 内核清空', async () => {

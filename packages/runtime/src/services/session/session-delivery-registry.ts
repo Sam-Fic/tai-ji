@@ -35,7 +35,7 @@ import type { Segment } from '@taiji/shared'
 import {
   MESSAGE_ID_UUID_SEGMENT,
   appendMessageMarker,
-  extractMessageId,
+  extractLastMessageId,
   isActiveTurnPhase,
   isMessageId,
   markerLiteral,
@@ -282,15 +282,16 @@ export interface SessionDeliveryRegistry {
 
 // ── 常量与纯工具 ─────────────────────────────────────────────
 
-const FAILURE_LOG_PREVIEW_CHARS = 32
+const DELIVERY_MESSAGE_ID_META_KEY = 'deliveryMessageId'
 
-function payloadText(payload: DeliveryPayload): string {
-  return payload.content
+function textDeliveryIdOf(msg: DeliveryMessage): string | undefined {
+  const raw = msg.meta?.[DELIVERY_MESSAGE_ID_META_KEY]
+  return typeof raw === 'string' && isMessageId(raw) ? raw : undefined
 }
 
-function failureLogPreview(payload: DeliveryPayload): string {
-  const text = payloadText(payload)
-  return `len=${text.length} head="${text.slice(0, FAILURE_LOG_PREVIEW_CHARS)}"`
+function failureLogPreview(msg: DeliveryMessage): string {
+  const text = msg.payload.kind === 'text' ? msg.payload.content : ''
+  return `len=${text.length} id=${textDeliveryIdOf(msg) ?? 'unknown'}`
 }
 
 function customDeliveryIdOf(details: unknown): string | undefined {
@@ -348,10 +349,11 @@ function buildOutboxSend(msg: OutboxMessage): { message: DeliveryMessage; opts: 
     message: {
       payload: {
         kind: 'text',
-        content: appendMessageMarker(msg.content, msg.messageId),
+        content: msg.content,
         ...(images.length > 0 ? { images } : {}),
       },
       intent: deliveryIntentOf(msg.intent),
+      meta: { [DELIVERY_MESSAGE_ID_META_KEY]: msg.messageId },
     },
     opts: { id: msg.messageId, lane: 'direct', receiptAnchor: 'marker' },
   }
@@ -480,6 +482,15 @@ export function createSessionDeliveryRegistry(
     rt.handle.confirmDelivered(messageId)
   }
 
+  function confirmHandledOf(sessionId: string, messageId: string): void {
+    const rt = runtimes.get(sessionId)
+    if (!rt || rt.disposed) return
+    const prev = deps.outboxStore.load(sessionId)
+    applyOutbox(sessionId, prev, removePending(prev, messageId))
+    rt.handle.confirmDelivered(messageId)
+    settleDispatching(sessionId, 'idle')
+  }
+
   function confirmByMessageEnd(
     sessionId: string,
     message: { role?: unknown; content?: unknown; customType?: unknown; details?: unknown } | undefined,
@@ -493,7 +504,7 @@ export function createSessionDeliveryRegistry(
       return
     }
     if (message.role !== 'user') return
-    const id = extractMessageId(piContentText(message.content))
+    const id = extractLastMessageId(piContentText(message.content))
     if (id === null || !isMessageId(id)) return
     const prev = deps.outboxStore.load(sessionId)
     if (!prev.pending.some((m) => m.messageId === id)) return
@@ -538,24 +549,25 @@ export function createSessionDeliveryRegistry(
     intent: DeliveryIntent,
   ): Promise<{ accepted: true } | { accepted: false; deferred: 'compaction-wait' }> {
     const behavior = toStreamingBehavior(intent)
-    const messageId = extractMessageId(payload.content)
+    const messageId = textDeliveryIdOf(msg)
     userStoppedGate.consumeForExplicitDelivery(sessionId)
     const client = await deps.ensureActive(sessionId)
     watchClient(sessionId, state, client)
     const injection = await injector.inject(client, payload.content, deps.getSession(sessionId)?.cwd)
+    const outboundText = messageId !== undefined ? appendMessageMarker(injection.text, messageId) : injection.text
     markDispatchingIfIdle(sessionId)
     let disposition: InputDisposition | undefined
     try {
-      const res = (await client.prompt(injection.text, payload.images, behavior)) as { disposition?: InputDisposition } | undefined
+      const res = (await client.prompt(outboundText, payload.images, behavior)) as { disposition?: InputDisposition } | undefined
       disposition = res?.disposition
     } catch (e) {
       settleDispatching(sessionId, 'reject-other')
-      if (messageId !== null && classifyBusyRejection(e) === 'compacting') {
+      if (messageId !== undefined && classifyBusyRejection(e) === 'compacting') {
         warn('prompt rejected (compaction in progress) — retained pending, resend same id at compaction_end edge, sid=', sessionId, 'id=', messageId)
         markOutboxAttempted(sessionId, messageId)
         return { accepted: false, deferred: 'compaction-wait' }
       }
-      if (messageId !== null) {
+      if (messageId !== undefined) {
         const lastError = errorMessageOf(e)
         markOutboxAttempted(sessionId, messageId, lastError)
         warn('delivery failed (retained pending, retry same id), sid=', sessionId, 'id=', messageId, lastError)
@@ -563,11 +575,11 @@ export function createSessionDeliveryRegistry(
       throw e
     }
     anchorDispatchAccepted(sessionId, msg)
-    if (messageId !== null) {
+    if (messageId !== undefined) {
       markOutboxAttempted(sessionId, messageId)
-      if (disposition === 'handled') confirmDeliveredOf(sessionId, messageId)
+      if (disposition === 'handled') confirmHandledOf(sessionId, messageId)
     }
-    publishSkillNotices(deps.getMessageBus(), sessionId, payload.content, injection.notices, deps.getWatermark?.(sessionId), messageId ?? undefined)
+    publishSkillNotices(deps.getMessageBus(), sessionId, outboundText, injection.notices, deps.getWatermark?.(sessionId), messageId ?? undefined)
     markSessionActive(sessionId)
     notifySummaryUpsertSafe(sessionId)
     return { accepted: true }
@@ -615,13 +627,21 @@ export function createSessionDeliveryRegistry(
   function flushOutbox(sessionId: string): void {
     const rt = runtimes.get(sessionId)
     if (!rt || rt.disposed || rt.revoking) return
+    if (deps.isSessionArchived?.(sessionId) === true) {
+      warn('flush skipped: session archived — records retained pending, sid=', sessionId)
+      return
+    }
     const state = deps.outboxStore.load(sessionId)
     const lane = laneOf(viewOf(sessionId))
     for (const record of sortPending(state)) {
       if (rt.disposed || rt.revoking) return
+      if (rt.deferredVerify && record.attempted === true) continue
       if (rt.handle.entriesFull().active.some((e) => e.id === record.messageId)) continue
       const { message, opts } = buildOutboxSend(record)
       rt.handle.send(message, { ...opts, lane })
+    }
+    if (rt.deferredVerify) {
+      void verifyOutboxOnStartupOf(sessionId).catch((e: unknown) => warn('flush: startup verify re-check failed, sid=', sessionId, e))
     }
     rt.handle.flush()
   }
@@ -680,7 +700,7 @@ export function createSessionDeliveryRegistry(
       onSettled: (msg, outcome) => {
         deps.onSettledMessage?.(sessionId, msg, outcome)
         if (outcome === 'rejected') {
-          warn('kernel delivery rejected (first-failure stop, retained pending), sid=', sessionId, failureLogPreview(msg.payload))
+          warn('kernel delivery rejected (first-failure stop, retained pending), sid=', sessionId, failureLogPreview(msg))
         }
       },
     })
@@ -714,22 +734,30 @@ export function createSessionDeliveryRegistry(
     if (rt.disposed || rt.verifying) return
     rt.verifying = true
     try {
+      const view = viewOf(sessionId)
+      if (isGeneratingTurn(view?.occupancy?.turn) || view?.occupancy?.compacting === true) {
+        rt.deferredVerify = true
+        warn('startup verify deferred: pi busy — re-check at next agent_settled edge, sid=', sessionId)
+        return
+      }
+      if (rt.client === undefined) {
+        try {
+          watchClient(sessionId, rt, await deps.ensureActive(sessionId))
+        } catch (e) {
+          rt.deferredVerify = true
+          warn('startup verify deferred: pi unavailable — re-check at next edge, sid=', sessionId, e)
+          return
+        }
+      }
       const probe = await createOutboxPresenceProbe({ readActivePiEntries: readActivePiEntriesOf(rt) })
+      if (rt.disposed) return
       const prev = deps.outboxStore.load(sessionId)
       const plan = takeStartupPlan(prev, probe)
       if (plan.verified.length > 0 || plan.resend.length > 0) {
         deps.outboxStore.save(sessionId, plan.nextState)
       }
-      const lane = laneOf(viewOf(sessionId))
-      for (const record of plan.resend) {
-        if (rt.disposed) return
-        if (rt.handle.entriesFull().active.some((e) => e.id === record.messageId)) continue
-        warn('startup verify: resending undelivered message (same id), sid=', sessionId, 'id=', record.messageId)
-        const { message, opts } = buildOutboxSend(record)
-        rt.handle.send(message, { ...opts, lane })
-      }
-      rt.handle.flush()
       rt.deferredVerify = plan.deferred.length > 0
+      flushOutbox(sessionId)
       if (plan.deferred.length > 0) {
         warn('startup verify: verdict deferred — re-check at next agent_settled edge, sid=', sessionId, plan.deferred)
       }
@@ -741,6 +769,7 @@ export function createSessionDeliveryRegistry(
   async function cancelEntryOf(sessionId: string, clientUuid: string): Promise<DeliveryCancelOutcome> {
     const rt = runtimes.get(sessionId)
     if (!rt) return { cancelled: false, reason: 'session delivery unknown' }
+    if (viewOf(sessionId) === undefined) return { cancelled: false, reason: 'session not found' }
     const id = bareMarkerId(clientUuid)
     const state = deps.outboxStore.load(sessionId)
     const record = state.pending.find((m) => m.messageId === id)
@@ -750,11 +779,33 @@ export function createSessionDeliveryRegistry(
     } catch (e) {
       warn('cancel: kernel entry reclaim failed (kept in-memory projection), sid=', sessionId, id, e)
     }
-    applyOutbox(sessionId, state, removePending(state, id))
+    if (record.attempted !== true) {
+      applyOutbox(sessionId, state, removePending(state, id))
+      const primitive = queuePrimitive(rt.client)
+      if (primitive) {
+        void primitive.clearQueue().catch((e: unknown) => warn('cancel: clear_queue failed, sid=', sessionId, e))
+      }
+      return {
+        cancelled: true,
+        content: record.content,
+        ...(record.segments !== undefined && record.segments.length > 0 ? { segments: record.segments as Segment[] } : {}),
+      }
+    }
+    const needle = markerLiteral(id)
+    let recalled = false
     const primitive = queuePrimitive(rt.client)
     if (primitive) {
-      void primitive.clearQueue().catch((e: unknown) => warn('cancel: clear_queue failed, sid=', sessionId, e))
+      try {
+        const cleared = await primitive.clearQueue()
+        recalled = [...cleared.steering, ...cleared.followUp].some((t) => typeof t === 'string' && t.includes(needle))
+      } catch (e) {
+        warn('cancel: clear_queue failed, sid=', sessionId, e)
+      }
     }
+    if (!recalled) {
+      return { cancelled: false, reason: 'handed to pi and not recalled — revoke via delivered-layer tree rewind (session.revokeMessage)' }
+    }
+    applyOutbox(sessionId, state, removePending(state, id))
     return {
       cancelled: true,
       content: record.content,
@@ -765,6 +816,7 @@ export function createSessionDeliveryRegistry(
   function editEntryOf(sessionId: string, clientUuid: string, input: DeliveryEditInput): DeliveryEditOutcome {
     const rt = runtimes.get(sessionId)
     if (!rt) return { edited: false, reason: 'not-found' }
+    if (viewOf(sessionId) === undefined) return { edited: false, reason: 'not-found' }
     const id = bareMarkerId(clientUuid)
     const state = deps.outboxStore.load(sessionId)
     const record = state.pending.find((m) => m.messageId === id)
@@ -774,7 +826,7 @@ export function createSessionDeliveryRegistry(
     const images = imagesOfRecord(record)
     if (live !== undefined && !rt.handle.edit(id, {
       kind: 'text',
-      content: appendMessageMarker(input.content, id),
+      content: input.content,
       ...(images.length > 0 ? { images } : {}),
     })) {
       return { edited: false, reason: 'busy' }
@@ -818,7 +870,6 @@ export function createSessionDeliveryRegistry(
   }
 
   function locateDeliveryIdInTranscript(entries: readonly unknown[], deliveryId: string): DeliveryLocateOutcome | undefined {
-    const needle = markerLiteral(bareMarkerId(deliveryId))
     for (const entry of entries) {
       const e = entry as {
         id?: unknown
@@ -837,7 +888,7 @@ export function createSessionDeliveryRegistry(
       }
       if (e.type === 'message' && e.message?.role === 'user') {
         const text = piContentText(e.message.content)
-        if (text !== '' && text.endsWith(needle)) {
+        if (text !== '' && extractLastMessageId(text) === bareMarkerId(deliveryId)) {
           return { layer: 'landed', entryId: e.id, content: text, role: 'user' }
         }
       }
@@ -963,6 +1014,7 @@ export function createSessionDeliveryRegistry(
     },
     attachSegments(sessionId, clientUuid, segments) {
       if (segments.length === 0) return
+      if (viewOf(sessionId) === undefined) return
       const id = bareMarkerId(clientUuid)
       const state = deps.outboxStore.load(sessionId)
       const record = state.pending.find((m) => m.messageId === id)
@@ -970,6 +1022,12 @@ export function createSessionDeliveryRegistry(
       applyOutbox(sessionId, state, upsertPending(state, { ...record, segments }))
     },
     submit(sessionId, input) {
+      if (deps.isSessionArchived?.(sessionId) === true) {
+        throw new Error(`submit refused: session archived (sid=${sessionId})`)
+      }
+      if (viewOf(sessionId) === undefined) {
+        throw new Error(`submit refused: session not registered (sid=${sessionId})`)
+      }
       const messageId = randomUUID()
       const intent = input.intent ?? 'interrupt-at-turn-boundary'
       const record: OutboxMessage = {
@@ -1019,7 +1077,7 @@ export function createSessionDeliveryRegistry(
           if (!(e instanceof DeliveryReclaimError)) warn('drain: kernel cancel failed, sid=', sessionId, entry.id, e)
         }
       }
-      deps.outboxStore.save(sessionId, createEmptyOutboxState())
+      if (viewOf(sessionId) !== undefined) deps.outboxStore.save(sessionId, createEmptyOutboxState())
       const primitive = queuePrimitive(rt.client)
       if (primitive) {
         void primitive.clearQueue().catch((e: unknown) => warn('drain: clear_queue failed, sid=', sessionId, e))

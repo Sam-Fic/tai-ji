@@ -865,6 +865,8 @@ describe("apply-entry-equivalence", () => {
       const text = 'streaming 中追加的补充说明'
       const segments: Segment[] = [{ type: 'text', text }]
       const messageId = '3f2504e0-4f89-41d3-9a0c-0305e82c3301'
+      // 窗口下界取 appendUser 之前（乐观气泡 timestamp = appendUser 调用点时钟；t0 之后取会跨毫秒假红）
+      const tAppend = Date.now()
       s.store.appendUser(sid, segments, messageId)
       seedDeliveryEntry(sid, messageId, 'steer')
       expect(s.store.getMessages(sid).some((m) => m.id === messageId)).toBe(true)
@@ -886,7 +888,7 @@ describe("apply-entry-equivalence", () => {
 
       // 按字段归一 deep-equal（content segments / role / status / contentBlocks 逐字段）
       expect(stripHetero(live)).toEqual(stripHetero(replay))
-      expectIdSameAndTsWindow(live, replay, messageId, [t0, t1], t0)
+      expectIdSameAndTsWindow(live, replay, messageId, [tAppend, t1], t0)
 
       const liveReducer = s.store.testInternals._entryStatesForTest.get(sid)!.state.messages
       expect(liveReducer).toHaveLength(1)
@@ -977,6 +979,7 @@ describe("apply-entry-equivalence", () => {
       const text = '注意用中文回复'
       const segments: Segment[] = [{ type: 'text', text }]
       const messageId = '2c2109e0-0000-4000-8000-000000000003'
+      const tAppend = Date.now()
       s.store.appendUser(sid, segments, messageId)
       seedDeliveryEntry(sid, messageId, 'queued')
 
@@ -993,7 +996,7 @@ describe("apply-entry-equivalence", () => {
       const replay = replayState.messages[0]!
       expect(stripHetero(live)).toEqual(stripHetero(replay))
       expect(live).toMatchObject({ role: 'user', status: 'complete', content: segments })
-      expectIdSameAndTsWindow(live, replay, messageId, [t0, t1], t0)
+      expectIdSameAndTsWindow(live, replay, messageId, [tAppend, t1], t0)
       s.dispose()
     })
   })

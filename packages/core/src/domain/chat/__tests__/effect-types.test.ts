@@ -406,8 +406,8 @@ describe("effects-delivery-receipt", () => {
   const UUID_B = '6e9f8a3c-1b25-4d6e-8c47-a9f0d2b35e18'
 
   describe('多标记帧（历史合批残留/粘贴形态）→ 首标记单一消费', () => {
-    it('AC8: 首标记条目转 delivered + 整帧剥标记文本一次入流（挂首 id），其余条目不误转', () => {
-      replaceDeliveryProjection(SID, [entry(), entry({ messageId: UUID_B })])
+    it('AC8: 末标记条目转 delivered + 整帧剥标记文本一次入流（挂末 id，prune G2-P1 末命中契约），其余条目不误转', () => {
+      replaceDeliveryProjection(SID, [entry({ messageId: UUID_B }), entry()])
       const ctx = makeCtx()
 
       dispatchMessageEvent(ctx, SID, composedEndFrame(SID, [
@@ -419,7 +419,7 @@ describe("effects-delivery-receipt", () => {
       expect(ctx.appendUser).toHaveBeenCalledWith(
         SID,
         [{ type: 'text', text: '排队消息 A\n\n---\n\n排队消息 B' }],
-        UUID,
+        UUID_B,
       )
       expect(getDeliveryProjection(SID).map((e) => e.state)).toEqual(['delivered', 'delivering'])
     })

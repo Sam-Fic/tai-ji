@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ConfirmedEntry, FileChangeRecord, InflightSnapshot, Message, NoticeRecord, PathVersion, SegmentsMetadataFile } from '@taiji/shared'
-import { overrideSubagentDirectiveDisplay, resolveNoticeDisplay, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, extractMessageId } from '@taiji/shared'
+import { overrideSubagentDirectiveDisplay, resolveNoticeDisplay, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, extractLastMessageId } from '@taiji/shared'
 // paths.ts 是 Node-only 模块，刻意不从 shared barrel 导出；Node 端从子路径 import
 import { getAttachmentsDir } from '@taiji/shared/paths'
 import { isPiSessionId } from '@taiji/shared/session-store-paths'
@@ -477,7 +477,7 @@ function buildSnapshotMessages(
   for (const item of replayable) {
     const entry = item.entry as unknown as { type?: unknown; id?: unknown; message?: { role?: unknown; content?: unknown } } | undefined
     if (entry?.type !== 'message' || typeof entry.id !== 'string' || entry.message?.role !== 'user') continue
-    const messageId = extractMessageId(piContentTextOf(entry.message.content))
+    const messageId = extractLastMessageId(piContentTextOf(entry.message.content))
     if (messageId !== null) messageIdByEntryId.set(entry.id, messageId)
   }
   // [chat-flow-v2 M3] 重放初始态带前缀模型基线：窗口内首个 model_change 与基线比较出行

@@ -14,7 +14,7 @@
  * §6 N13 行登记（原 revoke-orchestrator 内联读点搬家后同 commit 改登记，消费方 = 撤回 +
  * 编辑重发两编排）。
  */
-import { isMessageId, markerLiteral } from '@taiji/shared'
+import { extractLastMessageId, isMessageId } from '@taiji/shared'
 import type { IPiEngine } from '../ports/pi-engine.js'
 import type { IManagedSessionView } from './types.js'
 import { piContentText } from '../../infra/pi/pi-protocol.js'
@@ -92,18 +92,14 @@ function userEntryText(entry: RawTreeEntry): string {
 }
 
 /**
- * 末尾锚（注释锚②语义，见 revoke-orchestrator 文件头）：新形态 marker 恒尾附（出站时
- * 追加一次，模板展开后拼接），legacy `u-` 前缀形态同样落文本尾，锚定「entry 文本末尾
- * 位置」命中：用户原文内嵌的标记字面通常不在末尾，构造性区分；「完美布局的内嵌假标记」
- * 极端形态是 D7 层 2 已知边界（信息论不可分），不在此放宽为全文搜索（会破坏防内嵌误命中
- * 设计）。共享常量构造期望字面（不手写 marker 正则），小写归一比较。
+ * 末标记锚（revoke-orchestrator 文件头注释锚②的取代形态）：权威标记由出站链在文本
+ * 最后追加（先展开后尾附标记），pi 图片归一化提示段会尾附在标记之后——endsWith 锚定
+ * 会对这类已落盘消息 miss；末命中提取构造性区分用户正文内嵌的伪造标记字面（恒在权威
+ * 标记之前），识别面同时超集于「标记恒尾附」的旧不变量。共享单源提取（不手写 marker
+ * 正则），提取已归一小写。
  */
 function endsWithMarkerFor(text: string, bareId: string): boolean {
-  const want = bareId.toLowerCase()
-  const current = markerLiteral(want)
-  const legacy = markerLiteral(`u-${want}`)
-  return text.slice(-current.length).toLowerCase() === current
-    || text.slice(-legacy.length).toLowerCase() === legacy
+  return extractLastMessageId(text) === bareId.toLowerCase()
 }
 
 /** user entry 文本裸标记末尾锚定位（messageId 裸 uuid 与标记内 uuid 全等）。 */

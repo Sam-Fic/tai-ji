@@ -73,15 +73,28 @@ describe('marker-context-filter', () => {
 
   it('非 marker 文本不动且直通（返回 undefined，不产出新数组）', () => {
     const { run } = createHarness()
-    const untouched = [userMessage('plain text'), { role: 'assistant', content: [{ type: 'text', text: `回应 <!--taiji:msg:${UUID}-->` }] }]
+    const untouched = [userMessage('plain text'), { role: 'assistant', content: [{ type: 'text', text: '回应' }] }]
     expect(run(untouched)).toBeUndefined()
-    // 同一批消息里仅 user 带标记：assistant 的标记不在过滤面（用户文本伪造防护面）
+  })
+
+  it('assistant 文本同样剥（模型回显面，prune G3-P1 拓宽）', () => {
+    const { run } = createHarness()
     const mixed = run([
       userMessage(`问 <!--taiji:msg:${UUID}-->`),
       { role: 'assistant', content: `回 <!--taiji:msg:${UUID}-->` },
     ]) as { messages: Array<{ role: string; content: unknown }> }
-    expect(mixed.messages[1]!.content).toBe(`回 <!--taiji:msg:${UUID}-->`)
     expect(mixed.messages[0]!.content).toBe('问')
+    expect(mixed.messages[1]!.content).toBe('回')
+  })
+
+  it('compactionSummary / branchSummary 的 summary 字段剥标记（压缩摘要回显面，prune G3-P1）', () => {
+    const { run } = createHarness()
+    const result = run([
+      { role: 'compactionSummary', summary: `摘要含 <!--taiji:msg:${UUID}--> 标记`, tokensBefore: 1, timestamp: 0 },
+      { role: 'branchSummary', summary: `分支摘要 <!--taiji:msg:${UUID}-->`, fromId: null, timestamp: 0 },
+    ]) as { messages: Array<{ summary: string }> }
+    expect(result.messages[0]!.summary).toBe('摘要含 标记')
+    expect(result.messages[1]!.summary).toBe('分支摘要')
   })
 
   it('多 user 消息批量剥（历史 user 轮次同样进 LLM 视野）', () => {

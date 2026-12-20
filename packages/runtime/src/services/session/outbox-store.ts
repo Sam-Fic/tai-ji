@@ -3,10 +3,12 @@ import { dirname, join } from 'node:path'
 import {
   createEmptyOutboxState,
   OUTBOX_FILE_NAME,
+  type OutboxMessage,
   type OutboxPresenceProbe,
   type OutboxState,
 } from '@zhushanwen/session-delivery'
-import { extractMessageId } from '@taiji/shared'
+import { isRegularFileSync, specialFileKindOf } from '@zhushanwen/extension-protocol/fs-guard'
+import { extractLastMessageId, isMessageId } from '@taiji/shared'
 import { getSessionStoreDir } from '@taiji/shared/paths'
 import { assertPiSessionId } from '@taiji/shared/session-store-paths'
 import { isEnoent } from '../../utils/errors.js'
@@ -43,6 +45,11 @@ export function createOutboxStore(options: OutboxStoreOptions = {}): SyncOutboxS
   return {
     load(sessionId) {
       const file = outboxFileOf(sessionId)
+      if (existsSync(file) && !isRegularFileSync(file)) {
+        // [C05-3] FIFO/socket/device 不 open（readFileSync 开 FIFO 永久挂起无墙钟可依，ADR-0190）
+        quarantineCorruptFile(file, { tag: 'outbox-store', reason: `not a regular file (${specialFileKindOf(file)})`, cause: new Error('non-regular file') })
+        return createEmptyOutboxState()
+      }
       let raw: string
       try {
         raw = readFileSync(file, 'utf8')
@@ -70,12 +77,24 @@ export function createOutboxStore(options: OutboxStoreOptions = {}): SyncOutboxS
   }
 }
 
+function isOutboxMessageShape(value: unknown): value is OutboxMessage {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const m = value as Record<string, unknown>
+  return (
+    isMessageId(m['messageId']) &&
+    typeof m['content'] === 'string' &&
+    (m['intent'] === 'steer' || m['intent'] === 'followUp') &&
+    typeof m['createdAt'] === 'number' &&
+    typeof m['attempted'] === 'boolean'
+  )
+}
+
 function isOutboxStateShape(value: unknown): value is OutboxState {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const v = value as Record<string, unknown>
-  if (!Array.isArray(v['pending'])) return false
+  if (!Array.isArray(v['pending']) || !v['pending'].every(isOutboxMessageShape)) return false
   const last = v['lastDelivered']
-  return last === null || (typeof last === 'object' && last !== null && !Array.isArray(last))
+  return last === null || isOutboxMessageShape(last)
 }
 
 export interface OutboxPresenceProbeOptions { // oe-exempt:20261221:wip:L2 存储层先行交付，消费方在 L3 startup-wiring
@@ -110,7 +129,7 @@ async function deliveredMessageIdsOf(
     if (typeof entry !== 'object' || entry === null) continue
     const v = entry as { type?: unknown; message?: { role?: unknown; content?: unknown } }
     if (v.type !== 'message' || v.message?.role !== 'user') continue
-    const id = extractMessageId(piContentText(v.message.content))
+    const id = extractLastMessageId(piContentText(v.message.content))
     if (id !== null) ids.add(id)
   }
   return ids
